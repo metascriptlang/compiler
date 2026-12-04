@@ -69,3 +69,85 @@ test "a tail call passing a slice of a view parameter still runs in constant sta
 	assert dropFirst(big, 250000) == 250000;
 	assert dropWhileCounting(big, 0) == 300000;
 }
+
+function sumOf(v: Readonly<Span<uint64>>, extra: int32): uint64 {
+	let s: uint64 = 0;
+	for (let i: int32 = 0; i < v.length; i++) s += v[i];
+	return s + (extra as uint64);
+}
+
+function walk(a: uint64[], v: Readonly<Span<uint64>>, depth: int32): uint64 {
+	if (depth == 0) return sumOf(v, a.length);
+	const next: uint64[] = new Array<uint64>(a.length + 1);
+	for (let i: int32 = 0; i < a.length; i++) next[i] = a[i] / 2;
+	return walk(next, a, depth - 1);
+}
+
+class Box {
+	items: uint64[];
+	constructor(items: uint64[]) { this.items = items; }
+}
+
+function walkField(b: Box, v: Readonly<Span<uint64>>, depth: int32): uint64 {
+	if (depth == 0) return sumOf(v, b.items.length);
+	const next: uint64[] = new Array<uint64>(b.items.length + 1);
+	for (let i: int32 = 0; i < b.items.length; i++) next[i] = b.items[i] / 2;
+	return walkField(new Box(next), b.items, depth - 1);
+}
+
+function walkSink(sink a: uint64[], v: Readonly<Span<uint64>>, depth: int32): uint64 {
+	if (depth == 0) return sumOf(v, a.length);
+	const next: uint64[] = new Array<uint64>(a.length + 1);
+	for (let i: int32 = 0; i < a.length; i++) next[i] = a[i] / 2;
+	return walkSink(next, a, depth - 1);
+}
+
+function walkLocalView(a: uint64[], v: Readonly<Span<uint64>>, depth: int32): uint64 {
+	if (depth == 0) return sumOf(v, a.length);
+	const next: uint64[] = new Array<uint64>(a.length + 1);
+	for (let i: int32 = 0; i < a.length; i++) next[i] = a[i] / 2;
+	const w: Readonly<Span<uint64>> = a;
+	return walkLocalView(next, w, depth - 1);
+}
+
+function walkKeepView(a: uint64[], v: Readonly<Span<uint64>>, depth: int32): uint64 {
+	if (depth == 0) return sumOf(v, a.length);
+	const next: uint64[] = new Array<uint64>(a.length + 1);
+	for (let i: int32 = 0; i < a.length; i++) next[i] = a[i] / 2;
+	return walkKeepView(next, v, depth - 1);
+}
+
+function keepOwner(a: uint64[], v: Readonly<Span<uint64>>, depth: int32): uint64 {
+	if (depth == 0) return sumOf(v, a.length);
+	return keepOwner(a, a, depth - 1);
+}
+
+test "a tail call passing a view of an owner parameter the call replaces reads the live array" {
+	const start: uint64[] = [8, 16, 32];
+	assert walk(start, start, 3) == 20;
+}
+
+test "a tail call passing a view of a field of an owner parameter the call replaces reads the live array" {
+	const start: uint64[] = [8, 16, 32];
+	assert walkField(new Box(start), start, 3) == 20;
+}
+
+test "a tail call passing a view of a sink parameter the call replaces reads the live array" {
+	const start: uint64[] = [8, 16, 32];
+	assert walkSink(start.slice(), start, 3) == 20;
+}
+
+test "a tail call passing a view local initialised from an owner parameter the call replaces reads the live array" {
+	const start: uint64[] = [8, 16, 32];
+	assert walkLocalView(start, start, 3) == 20;
+}
+
+test "a tail call keeping its view parameter while the owner parameter is replaced reads the caller's array" {
+	const start: uint64[] = [8, 16, 32];
+	assert walkKeepView(start.slice(), start, 3) == 62;
+}
+
+test "a tail call passing an owner parameter as itself with a view of it still runs in constant stack" {
+	const big: uint64[] = new Array<uint64>(4);
+	assert keepOwner(big, big, 200000) == 4;
+}
