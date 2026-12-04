@@ -293,4 +293,35 @@ bench("struct with string returned 1k", 0, () => {
 	sink += s as float64;
 });
 
+class VShape {
+	area(): float64 { return 0.0; }
+}
+class VCircle extends VShape {
+	r: float64;
+	constructor(r: float64) { super(); this.r = r; }
+	area(): float64 { return this.r * this.r * 3.0; }
+}
+class VRect extends VShape {
+	w: float64;
+	h: float64;
+	constructor(w: float64, h: float64) { super(); this.w = w; this.h = h; }
+	area(): float64 { return this.w * this.h; }
+}
+class VSq extends VRect {
+	constructor(s: float64) { super(s, s); }
+	area(): float64 { return this.w * this.w; }
+}
+const vShapes: VShape[] = [];
+for (let i = 0; i < 1000; i = i + 1) {
+	const k = i % 3;
+	if (k == 0) vShapes.push(new VCircle(1.0));
+	else if (k == 1) vShapes.push(new VRect(2.0, 3.0));
+	else vShapes.push(new VSq(2.0));
+}
+bench("virtual call 1k", 0, () => {
+	let a = 0.0;
+	for (const s of vShapes) a = a + s.area();
+	sink += a;
+});
+
 if (sink < 0) console.log("unreachable", sink);

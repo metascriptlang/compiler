@@ -274,4 +274,32 @@ bench("struct with string returned 1k", 0, function()
 	sink = sink + s
 end)
 
+local VShape = {}
+VShape.__index = VShape
+function VShape.area(self) return 0.0 end
+local VCircle = setmetatable({}, { __index = VShape })
+VCircle.__index = VCircle
+function VCircle.new(r) return setmetatable({ r = r }, VCircle) end
+function VCircle.area(self) return self.r * self.r * 3.0 end
+local VRect = setmetatable({}, { __index = VShape })
+VRect.__index = VRect
+function VRect.new(w, h) return setmetatable({ w = w, h = h }, VRect) end
+function VRect.area(self) return self.w * self.h end
+local VSq = setmetatable({}, { __index = VRect })
+VSq.__index = VSq
+function VSq.new(s) return setmetatable({ w = s, h = s }, VSq) end
+function VSq.area(self) return self.w * self.w end
+local vShapes = {}
+for i = 0, 999 do
+	local k = i % 3
+	if k == 0 then vShapes[#vShapes + 1] = VCircle.new(1.0)
+	elseif k == 1 then vShapes[#vShapes + 1] = VRect.new(2.0, 3.0)
+	else vShapes[#vShapes + 1] = VSq.new(2.0) end
+end
+bench("virtual call 1k", 0, function()
+	local a = 0.0
+	for i = 1, #vShapes do a = a + vShapes[i]:area() end
+	sink = sink + a
+end)
+
 if sink < 0 then print("unreachable", sink) end
