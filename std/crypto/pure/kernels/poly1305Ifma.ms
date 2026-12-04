@@ -5,7 +5,6 @@
  * the multiples s = 20 * r are those of std/crypto/pure/kernels/poly1305x64.ms.
  */
 
-
 when (amd64 || x86_64) {
 	import { pureCpuFeatures } from "../hw";
 }
