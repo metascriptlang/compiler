@@ -128,6 +128,7 @@ import "./inheritedCycleClassification";
 import "./ownedEdge";
 import "./unownedEdge";
 import "./openSlotCycleClassification";
+import "./readonlyArrayHook";
 import "./readonlyRcFlavor";
 import "./immortalConstMark";
 import "./spawnViewCursor";

@@ -91,6 +91,7 @@ let _opRanked: string[] = [];
 let _opRank: HashMap<string, int32> = new HashMap<string, int32>();
 let _opMerged: HashMap<string, Symbol> | null = null;
 let _reusedOps: HashMap<string, Symbol> = new HashMap<string, Symbol>();
+let _opNameKey: HashMap<string, string> = new HashMap<string, string>();
 
 export function sealHookSyms(sealed: boolean): void {
 	_hookSymsSealed = sealed;
@@ -105,10 +106,11 @@ export class HookSymsState {
 	ranked: string[];
 	rank: HashMap<string, int32>;
 	merged: HashMap<string, Symbol> | null;
+	nameKey: HashMap<string, string>;
 }
 
 export function swapHookSyms(next: HookSymsState | null): HookSymsState {
-	const prev: HookSymsState = { shared: _opShared, tables: _opTables, module: _opModule, writing: _opWriting, view: _opView, ranked: _opRanked, rank: _opRank, merged: _opMerged };
+	const prev: HookSymsState = { shared: _opShared, tables: _opTables, module: _opModule, writing: _opWriting, view: _opView, ranked: _opRanked, rank: _opRank, merged: _opMerged, nameKey: _opNameKey };
 	if (next == null) {
 		_opShared = new OpTable();
 		_opTables = new HashMap<string, OpTable>();
@@ -118,6 +120,7 @@ export function swapHookSyms(next: HookSymsState | null): HookSymsState {
 		_opRanked = [];
 		_opRank = new HashMap<string, int32>();
 		_opMerged = null;
+		_opNameKey = new HashMap<string, string>();
 		return prev;
 	}
 	_opShared = next.shared;
@@ -128,6 +131,7 @@ export function swapHookSyms(next: HookSymsState | null): HookSymsState {
 	_opRanked = next.ranked;
 	_opRank = next.rank;
 	_opMerged = next.merged;
+	_opNameKey = next.nameKey;
 	return prev;
 }
 
@@ -149,7 +153,9 @@ export function copyHookSyms(): HookSymsState {
 	for (const table of _opView) view.push(table == _opShared ? shared : table);
 	const rank = new HashMap<string, int32>();
 	for (const [path, at] of _opRank) rank.set(path, at);
-	return { shared, tables, module: _opModule, writing, view, ranked: _opRanked.slice(0), rank, merged: null };
+	const nameKey = new HashMap<string, string>();
+	for (const [name, key] of _opNameKey) nameKey.set(name, key);
+	return { shared, tables, module: _opModule, writing, view, ranked: _opRanked.slice(0), rank, merged: null, nameKey };
 }
 
 export function resetHookSyms(): void {
@@ -162,6 +168,7 @@ export function resetHookSyms(): void {
 	_opRank = new HashMap<string, int32>();
 	_opMerged = null;
 	_reusedOps = new HashMap<string, Symbol>();
+	_opNameKey = new HashMap<string, string>();
 }
 
 export function rankOpModules(paths: Readonly<string[]>, images: Readonly<string[]>): void {
@@ -281,12 +288,7 @@ export function arrayOpElement(elem: Readonly<Type | null>): Readonly<Type | nul
 export function opTypeKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type | null>): string {
 	if (t == null) return "null";
 	if (t.kind == TypeKind.Alias && t.typeReturn != null) return opTypeKeyIn(roots, t.typeReturn);
-	if (t.kind == TypeKind.Array) {
-		const elem = arrayOpElement(t.typeReturn);
-		const elemKey = isReadonlyView(t) && viewsAsReadonlyStruct(elem) ? "ro:" + typeKeyIn(roots, elem)
-			: (arrayCountsThroughRo(t, t.typeReturn) ? "ro:" : "") + opTypeKeyIn(roots, elem);
-		return (isUnownedSlot(t.typeReturn) ? "array:unowned:" : "array:") + elemKey;
-	}
+	if (t.kind == TypeKind.Array) return (isUnownedSlot(t.typeReturn) ? "array:unowned:" : "array:") + arrayElemKeyIn(roots, t);
 	if (t.kind == TypeKind.Ref || t.kind == TypeKind.Ptr) {
 		const counting = isAtomicRef(t) ? "atomic:" : "";
 		return (t.kind == TypeKind.Ref ? "ref:" : "ptr:") + counting + opTypeKeyIn(roots, t.typeReturn);
@@ -294,6 +296,16 @@ export function opTypeKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type |
 	if (t.kind == TypeKind.Cursor) return "cursor:" + opTypeKeyIn(roots, t.typeReturn);
 	if (isReadonlyStructView(t)) return "ro:" + typeKeyIn(roots, t);
 	return typeKeyIn(roots, t);
+}
+
+function arrayElemKeyIn(roots: Readonly<ModuleNameRoots>, arrT: Readonly<Type>): string {
+	const elem = arrayOpElement(arrT.typeReturn);
+	return isReadonlyView(arrT) && viewsAsReadonlyStruct(elem) ? "ro:" + typeKeyIn(roots, elem)
+		: (arrayCountsThroughRo(arrT, arrT.typeReturn) ? "ro:" : "") + opTypeKeyIn(roots, elem);
+}
+
+export function arrayHookSuffix(arrT: Readonly<Type>): string {
+	return "_" + hashToBase36(opTypeKey(arrT));
 }
 
 function arrayCountsThroughRo(arrT: Readonly<Type>, elem: Readonly<Type | null>): boolean {
@@ -455,6 +467,9 @@ export function unrecordedOp(t: Type, op: AttachedOp, name: string): Symbol {
 
 function newOp(key: string, op: AttachedOp, name: string, fnType: Type | null): Symbol {
 	if (_hookSymsSealed) throw new Error(`internal: type-bound op ${key} first requested while C modules are emitted in parallel`);
+	const namedKey = _opNameKey.get(name);
+	if (namedKey != null && namedKey != key) throw new Error(`internal: generated op name '${name}' serves two op keys: ${namedKey} and ${key}`);
+	_opNameKey.set(name, key);
 	const reused = _reusedOps.get(key);
 	if (reused != null && reused.name == name) {
 		reused.symbolType = fnType!;

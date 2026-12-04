@@ -23,7 +23,10 @@ test "array fields are cycle edges only when their element graph reaches the own
 
 function declaresItemArrayOp(c: string, op: string, params: string): boolean {
 	for (const line of c.split("\n")) {
-		if (line.startsWith("void Item__") && line.indexOf("Array" + op + "(") > 0 && line.endsWith(params)) return true;
+		const open = line.indexOf("(");
+		if (!line.startsWith("void Item__") || open < 0 || !line.endsWith(params)) continue;
+		const name = line.substring(0, open);
+		if (name.endsWith(op) && name.contains("Array_")) return true;
 	}
 	return false;
 }

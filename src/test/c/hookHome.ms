@@ -54,8 +54,10 @@ function moduleQualifiedHooks(files: HashMap<string, string>): string {
 	let report = "";
 	for (const file of files.keys()) {
 		for (const line of files.get(file)!.split("\n")) {
+			const open = line.indexOf("(");
+			const name = line.startsWith("void ") && open > 5 ? line.substring(5, open) : "";
 			for (const hook of ["Destroy__", "Copy__", "Sink__", "WasMoved__", "Trace__", "Custody__"]) {
-				if (line.contains(`Array${hook}`) || line.contains(`RefCell${hook}`)) report += `${file}: ${line.trim()}\n`;
+				if ((name.contains("Array") && name.contains(hook)) || line.contains(`RefCell${hook}`)) report += `${file}: ${line.trim()}\n`;
 			}
 		}
 	}
@@ -211,7 +213,7 @@ test "array and ref-array cell hooks two siblings both lift are named by content
 		const files = emitted(dir, entry);
 		const qualified = moduleQualifiedHooks(files);
 		assert qualified == "", `${entry} names an array hook after a module:\n${qualified}`;
-		const seq = duplicateDefinitions(files, "msTuple_", "ArrayDestroy");
+		const seq = duplicateDefinitions(files, "Array_", "Destroy");
 		assert seq == "", seq;
 		const trace = duplicateDefinitions(files, "RefCell", "Trace");
 		assert trace == "", trace;
