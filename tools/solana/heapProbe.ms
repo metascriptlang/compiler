@@ -1,5 +1,3 @@
-@include("runtime/solana/solana.h");
-
 import {
 	InstructionAccount,
 	ProgramError,
@@ -23,8 +21,8 @@ import {
 	setReturnData,
 	signed,
 } from "std/solana";
+import { msSolAlloc } from "std/solana/kernel";
 
-extern function msSolAlloc(size: uint64): uint64;
 
 function seedsLoop(count: uint64): Result<uint64, ProgramError> {
 	const program = programId();

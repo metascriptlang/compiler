@@ -3,32 +3,174 @@
 
 import { SeedSlice, SignerSeeds } from "./addressTables";
 
-export extern function msSolPointer(address: uint64): Ptr<void>;
-export extern function msSolLoadU8(address: uint64): uint8;
-export extern function msSolLoadU16(address: uint64): uint16;
-export extern function msSolLoadU32(address: uint64): uint32;
-export extern function msSolLoadU64(address: uint64): uint64;
-export extern function msSolStoreU8(address: uint64, value: uint8): void;
-export extern function msSolStoreU16(address: uint64, value: uint16): void;
-export extern function msSolStoreU32(address: uint64, value: uint32): void;
-export extern function msSolStoreU64(address: uint64, value: uint64): void;
-export extern function msSolCopy(destination: uint64, source: uint64, length: uint64): void;
-export extern function msSolFill(destination: uint64, value: uint8, length: uint64): void;
-export extern function msSolCompare(left: uint64, right: uint64, length: uint64): int32;
-export extern function msSolSpanAddress(data: Readonly<Span<uint8>>): uint64;
-export extern function msSolStringAddress(text: string): uint64;
-export extern function msSolStringLength(text: string): uint64;
-export extern function msSolTableAddress(table: Span<SeedSlice>): uint64 from "msSolSpanAddress";
-export extern function msSolSeedsAddress(table: Readonly<Span<SeedSlice>>): uint64 from "msSolSpanAddress";
-export extern function msSolSignersAddress(table: Readonly<Span<SignerSeeds>>): uint64 from "msSolSpanAddress";
-export extern function msSolWordsAddress(words: Span<uint64>): uint64 from "msSolSpanAddress";
-export extern function msSolDataRoom(record: uint64): uint64;
-export extern function msSolClaimRecord(address: uint64): void;
-export extern function msSolHostRaise(code: uint64, text: string): void;
+extern function trap(): void from "__builtin_trap";
+extern function copyBytes(to: Ptr<void>, from: Ptr<void>, size: uint64): Ptr<void> from "__builtin_memcpy";
+extern const MS_SOL_ACCOUNT_HEADER_SIZE: uint64;
+extern const MS_SOL_BORROW_OFFSET: uint64;
+extern const MS_SOL_CLAIMED_RECORD: uint8;
+
+when (solana) {
+	export extern struct SolContext from "msSolanaContext" {
+		result: uint64;
+		arenaUsed: uint64;
+		accountCount: uint64;
+		accountTable: uint64;
+		instructionData: uint64;
+		rent: uint64[3];
+	}
+} else {
+	export extern struct SolContext from "msSolanaContext" {
+		input: uint64;
+		result: uint64;
+		accountCount: uint64;
+		accountTable: uint64;
+		instructionData: uint64;
+		programId: uint64;
+		rent: uint64[3];
+	}
+}
+
+export extern function msSolContext(): Ptr<SolContext>;
+
+@inline export function msSolPointer(address: uint64): Ptr<void> {
+	return address as Ptr<void>;
+}
+
+@inline export function msSolLoadU8(address: uint64): uint8 {
+	return (address as Ptr<uint8>)[0];
+}
+
+@inline export function msSolLoadU16(address: uint64): uint16 {
+	let cell: uint16[1] = [0];
+	copyBytes((cell as Span<uint16>) as Ptr<void>, address as Ptr<void>, 2);
+	return cell[0];
+}
+
+@inline export function msSolLoadU32(address: uint64): uint32 {
+	let cell: uint32[1] = [0];
+	copyBytes((cell as Span<uint32>) as Ptr<void>, address as Ptr<void>, 4);
+	return cell[0];
+}
+
+@inline export function msSolLoadU64(address: uint64): uint64 {
+	let cell: uint64[1] = [0];
+	copyBytes((cell as Span<uint64>) as Ptr<void>, address as Ptr<void>, 8);
+	return cell[0];
+}
+
+@inline export function msSolStoreU8(address: uint64, value: uint8): void {
+	(address as Ptr<uint8>)[0] = value;
+}
+
+@inline export function msSolStoreU16(address: uint64, value: uint16): void {
+	let cell: uint16[1] = [value];
+	copyBytes(address as Ptr<void>, (cell as Span<uint16>) as Ptr<void>, 2);
+}
+
+@inline export function msSolStoreU32(address: uint64, value: uint32): void {
+	let cell: uint32[1] = [value];
+	copyBytes(address as Ptr<void>, (cell as Span<uint32>) as Ptr<void>, 4);
+}
+
+@inline export function msSolStoreU64(address: uint64, value: uint64): void {
+	let cell: uint64[1] = [value];
+	copyBytes(address as Ptr<void>, (cell as Span<uint64>) as Ptr<void>, 8);
+}
+
+@inline export function msSolClaimRecord(address: uint64): void {
+	(address as Ptr<uint8>)[MS_SOL_BORROW_OFFSET] = MS_SOL_CLAIMED_RECORD;
+}
+
+when (solana) {
+	export extern function msSolCopy(destination: uint64, source: uint64, length: uint64): void;
+	export extern function msSolFill(destination: uint64, value: uint8, length: uint64): void;
+	export extern function msSolCompare(left: uint64, right: uint64, length: uint64): int32;
+} else {
+	export extern function msSolCopy(destination: uint64, source: uint64, length: uint64): void from "msSolHostCopy";
+	export extern function msSolFill(destination: uint64, value: uint8, length: uint64): void from "msSolHostFill";
+	export extern function msSolCompare(left: uint64, right: uint64, length: uint64): int32 from "msSolHostCompare";
+}
+
+@inline export function msSolSpanAddress<T>(data: Readonly<Span<T>>): uint64 {
+	return (data as Readonly<Ptr<void>>) as uint64;
+}
+
+@inline export function msSolTableAddress(table: Span<SeedSlice>): uint64 {
+	return msSolSpanAddress(table);
+}
+
+@inline export function msSolSeedsAddress(table: Readonly<Span<SeedSlice>>): uint64 {
+	return msSolSpanAddress(table);
+}
+
+@inline export function msSolSignersAddress(table: Readonly<Span<SignerSeeds>>): uint64 {
+	return msSolSpanAddress(table);
+}
+
+@inline export function msSolWordsAddress(words: Span<uint64>): uint64 {
+	return msSolSpanAddress(words);
+}
+
+@inline export function msSolMetasAddress<T>(table: Readonly<Span<T>>): uint64 {
+	return msSolSpanAddress(table);
+}
+
+@inline export function msSolStringAddress(text: string): uint64 {
+	const bytes = text.asBytes();
+	return bytes.length == 0 ? 0 : msSolSpanAddress(bytes);
+}
+
+@inline export function msSolStringLength(text: string): uint64 {
+	return text.asBytes().length as uint64;
+}
+
+// A callee can grow an account without this program counting it, so the room for an account's data is read
+// from where the next record starts in the input: the length the instruction began with plus the runtime's
+// reserve, never from a running count.
+@noinline export function msSolDataRoom(record: uint64): uint64 {
+	const context = msSolContext();
+	const table = context.accountTable as Ptr<uint64>;
+	const count = context.accountCount;
+	let index: uint64 = 0;
+	while (index < count && table[index] != record) { index++; }
+	if (index == count) { return 0; }
+	let next = index + 1;
+	while (next < count && table[next] <= record) { next++; }
+	let end = context.instructionData - 8;
+	if (next < count) {
+		end = table[next];
+	} else {
+		when (solana) {
+			if ((MS_SOLANA_INPUT_START as Ptr<uint64>)[0] != count) { return 0; }
+		} else {
+			if ((context.input as Ptr<uint64>)[0] != count) { return 0; }
+		}
+	}
+	return end - 8 * (next - index) - (record + MS_SOL_ACCOUNT_HEADER_SIZE);
+}
+
+when (solana) {
+	extern const MS_SOLANA_INPUT_START: uint64;
+
+	@inline export function msSolHostRaise(code: uint64, text: string): void {
+		trap();
+	}
+
+	@inline export function msSolProgramId(): uint64 {
+		const data = msSolContext().instructionData;
+		return data + ((data - 8) as Ptr<uint64>)[0];
+	}
+} else {
+	export extern function msSolHostRaise(code: uint64, text: string): void;
+
+	@inline export function msSolProgramId(): uint64 {
+		return msSolContext().programId;
+	}
+}
+
 export extern function msSolHostFaultCodeOf(): uint64;
 export extern function msSolMemoryFaultText(): string from "msSolHostFaultMessage";
 export extern function msSolMemoryClearFault(): void from "msSolHostClearFault";
-export extern function msSolProgramId(): uint64;
 
 // A seed row read through a typed pointer, so the C compiler can forward a row the caller has just written
 @inline export function msSolSeedRowLength(table: uint64, index: uint64): uint64 {
