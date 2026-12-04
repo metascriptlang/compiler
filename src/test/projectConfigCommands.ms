@@ -2,7 +2,7 @@
 // entry file, so it must run the real `msc` over a project whose build.ms is not in the working directory.
 // Run: msc run --target=raiser src/test/projectConfigCommands.ms <msc>
 import { argv, cwd, env, execFileCapture, exit, platform } from "std/process";
-import { ensureDir, exists, readFile, removeAll, writeFile } from "std/fs";
+import { ensureDir, exists, readFile, readFileBytes, removeAll, writeFile } from "std/fs";
 
 interface CaseResult {
 	name: string;
@@ -1412,10 +1412,13 @@ function generatedEntryChecks(): void {
 		`--prefix=${installPfx}`, "helloInstall"]);
 	const compiledBin = `${genAll}/out/hello${localExeExt}`;
 	const installedBin = `${installPfx}/helloInstall`;
-	const c1 = readFile(compiledBin);
-	const c2 = readFile(installedBin);
+	const compiled = readFileBytes(compiledBin);
+	const installed = readFileBytes(installedBin);
+	const sameBytes = compiled.ok && installed.ok &&
+		compiled.value.toHex() == installed.value.toHex();
 	record("generated compile entry: installed artifact matches compiled binary",
-		"match", !installOut.startsWith("exit") && c1.ok && c2.ok && c1.value == c2.value ? "match" : (installOut.startsWith("exit") ? "install-failed" : (exists(installedBin) ? "mismatch" : "missing")));
+		"match", installOut.startsWith("exit") ? "install-failed" :
+			sameBytes ? "match" : exists(installedBin) ? "mismatch" : "missing");
 	const genLib = withDrive(`${root}/genLib`);
 	ensureDir(genLib);
 	put(`${genLib}/build.ms`, [
