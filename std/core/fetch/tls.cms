@@ -2,11 +2,6 @@
 //
 // Reuses doRequestOver / requestWithRedirectsOver from ./client (the entire
 // HTTP/1.1 state machine) and only swaps in TLS transport functions.
-//
-// Sits in std/core/fetch/ alongside ./client so a program importing only
-// plain `std/http` does NOT pull this file (and thus std/crypto/tls /
-// mbedtls) into the alive-set. The @compile chain via std/crypto/tls fires
-// only when one of this module's exports is reachable.
 
 import { tlsConnect, tlsConnectAsync, tlsConnectTimeoutOperation, TlsConnection, read, write, readAsync, writeAsync, close } from "std/crypto/tls";
 import { CryptoError } from "std/crypto/errors";
