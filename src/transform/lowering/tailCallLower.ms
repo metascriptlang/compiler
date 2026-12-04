@@ -136,7 +136,7 @@ function lowerSelfTailCalls(body: Node, name: string, sym: Symbol | null, params
 	if (!hasTailCall(statementized, name, sym)) return statementized;
 	const forwarded = forwardedVarSlots(statementized, name, sym, params, paramSyms);
 	if (forwarded == null) return statementized;
-	if (viewsFrameLocal(statementized, name, sym, params, paramSyms, forwarded)) return statementized;
+	if (viewsDestroyedOwner(statementized, name, sym, params, paramSyms, forwarded)) return statementized;
 
 	const localSyms: (Symbol | null)[] = [];
 	const shadowDecls: Node[] = [];
@@ -233,8 +233,9 @@ function forwardedVarSlots(body: Node, fnName: string, fnSym: Symbol | null, par
 }
 
 // The loop keeps a view argument across the iteration's scope exit, which destroys the
-// frame's owners, so a tail call whose view argument may read one stays recursive.
-function viewsFrameLocal(body: Node, fnName: string, fnSym: Symbol | null, params: string[], paramSyms: Symbol[] | null, forwarded: boolean[]): boolean {
+// frame's owners, and a slot refilled with another value releases the one it held, so a
+// tail call whose view argument may read either stays recursive.
+function viewsDestroyedOwner(body: Node, fnName: string, fnSym: Symbol | null, params: string[], paramSyms: Symbol[] | null, forwarded: boolean[]): boolean {
 	const calls: Node[] = [];
 	collectTailCalls(body, fnName, fnSym, calls);
 	const decls = new HashMap<Symbol, Node>();
@@ -245,7 +246,7 @@ function viewsFrameLocal(body: Node, fnName: string, fnSym: Symbol | null, param
 			if (forwarded[i]) continue;
 			const pt = paramSyms != null ? paramSyms[i].symbolType : args[i].nodeType;
 			if (!isViewType(pt)) continue;
-			if (borrowsFrameLocal(args[i], body, decls, [])) return true;
+			if (borrowsDestroyedOwner(args[i], body, decls, [], paramSyms, forwarded)) return true;
 		}
 	}
 	return false;
@@ -256,12 +257,16 @@ function collectLocalDecls(n: Node, out: HashMap<Symbol, Node>): void {
 	forEachChild(n, (c: Node): void => collectLocalDecls(c, out));
 }
 
-function borrowsFrameLocal(e: Node, body: Node, decls: HashMap<Symbol, Node>, visiting: Symbol[]): boolean {
+function borrowsDestroyedOwner(e: Node, body: Node, decls: HashMap<Symbol, Node>, visiting: Symbol[], paramSyms: Symbol[] | null, forwarded: boolean[]): boolean {
 	const t = e.nodeType;
 	if (isScalarPrimitive(t) || e.kind == NodeKind.NullLiteral) return false;
 	if (e.kind == NodeKind.Identifier) {
 		const s = e.resolvedSym;
 		if (s == null) throw new Error("internal: tail-call argument identifier has no symbol");
+		if (s.symbolKind == SymbolKind.Parameter) {
+			const slot = paramSyms != null ? paramSyms.indexOf(s) : -1;
+			return slot >= 0 && !isViewType(s.symbolType) && !forwarded[slot];
+		}
 		if (s.symbolKind != SymbolKind.Variable || hasFlag(s, SymbolFlag.Global)) return false;
 		if (!isViewType(s.symbolType)) return true;
 		if (visiting.includes(s)) return false;
@@ -270,12 +275,12 @@ function borrowsFrameLocal(e: Node, body: Node, decls: HashMap<Symbol, Node>, vi
 		const init = (decl.data as VariableDeclData).initializer;
 		if (init == null) return true;
 		visiting.push(s);
-		const hit = borrowsFrameLocal(init, body, decls, visiting);
+		const hit = borrowsDestroyedOwner(init, body, decls, visiting, paramSyms, forwarded);
 		visiting.pop();
 		return hit;
 	}
 	if (!isViewType(t) && (e.kind == NodeKind.CallExpr || e.kind == NodeKind.NewExpr || e.kind == NodeKind.ArrayLiteral || e.kind == NodeKind.ObjectLiteral)) return true;
-	return anyChild(e, (c: Node): boolean => borrowsFrameLocal(c, body, decls, visiting));
+	return anyChild(e, (c: Node): boolean => borrowsDestroyedOwner(c, body, decls, visiting, paramSyms, forwarded));
 }
 
 function assignsSym(n: Node, sym: Symbol): boolean {
