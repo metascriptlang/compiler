@@ -11,7 +11,7 @@
 // - Stack-promoted literals: HiddenStdConv(ArrayLiteral, Span<T>) → SizedArray temp on stack
 
 import { Node, NodeKind, DeclKind, HiddenStdConvData, ArrayAccessData, BinaryExprData, ArrayLiteralData, CallExprData, ObjectLiteralData, VariableDeclData, ExprStmtData, ReturnStmtData, IfStmtData, ThrowStmtData, SwitchStmtData, AssertStmtData, MemberExprData, HiddenDerefData, TypeAssertionData, VariableDeclData, SourceLocation, makeLoc, Type, TypeKind } from "../../ast/node";
-import { createSpan, createSizedArray, createArray, createPtr, createPrimitive, peelToStructOrUnion, skipModifier, typedArrayElement, declaredFieldType, isBrandDistinct, brandBase } from "../../checker/types";
+import { createSpan, createSizedArray, createArray, createPtr, createPrimitive, peelToStructOrUnion, skipModifier, typedArrayElement, declaredFieldType, isBrandDistinct, brandBase, isViewType } from "../../checker/types";
 import { takesAddressAtCArg, nonNullMemberOfNullable } from "../../checker/compat";
 import { TransformContext, freshTempSym, freshOwnedSym } from "../context";
 import { walkNode, walkExpandBlocks, replaceInExpr, containsConditionalEval } from "../walker";
@@ -376,8 +376,15 @@ function collectSpanSources(span: Node, definitionOf: ((local: Node) => Node | n
 		else if (isCountedStorage(base.nodeType)) addStorage(out, base, definitionOf, depth);
 	} else if (s.kind == NodeKind.ObjectLiteral) {
 		const ol = s.data as ObjectLiteralData;
+		if (!isSpanTyped(s)) {
+			if (!isViewType(s.nodeType)) return;
+			for (const field of ol.properties) {
+				if (field != null && isViewType(field.nodeType)) collectSpanSources(field, definitionOf, out, depth + 1);
+			}
+			return;
+		}
 		const at = ol.keys.indexOf(SPAN_DATA);
-		if (at < 0 || !isSpanTyped(s)) return;
+		if (at < 0) return;
 		const data = skipConvDfa(ol.properties[at]);
 		if (addSlotStorage(out, data, definitionOf, depth)) return;
 		if (data.kind == NodeKind.BinaryExpr && (data.data as BinaryExprData).operator == "+") {
@@ -722,6 +729,7 @@ function lowerLiteralToSpan(literal: Node, spanType: Type, ctx: TransformContext
 
 const spanFixture = "function use(v: Readonly<Span<int32>>): void {} function useText(v: Readonly<Span<char>>): void {} function useBytes(v: Readonly<Span<uint8>>): void {} "
 	+ "class Inner { items: int32[] = [1, 2, 3, 4]; } class Outer { b: Inner = new Inner(); } "
+	+ "struct Held { s: Readonly<Span<int32>>; n: int32; } function useHeld(h: Held): void {} "
 	+ "function f(xs: int32[], s: string, o: Outer, fixed: int32[4], p: Ptr<int32>, sp: Readonly<Span<int32>>): void { ";
 
 function pathText(n: Node): string {
@@ -771,6 +779,10 @@ test "a slice of a string names the string" { assert sourcesOfLastView("useText(
 test "the bytes of a string name the string" { assert sourcesOfLastView("useBytes(s.asBytes());") == "s"; }
 
 test "a slice of a span local names what the local was cut from" { assert sourcesOfLastView("const w = xs[1..3]; use(w[0..1]);") == "xs"; }
+
+test "a struct literal holding a view names what the view reads" { assert sourcesOfLastView("useHeld({ s: xs, n: 1 });") == "xs"; }
+
+test "a struct literal holding a slice names the sliced path" { assert sourcesOfLastView("useHeld({ s: o.b.items[1..3], n: 1 });") == "o.b.items"; }
 
 test "a slice of a span parameter names nothing" { assert sourcesOfLastView("use(sp[0..1]);") == ""; }
 
