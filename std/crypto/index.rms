@@ -2,12 +2,10 @@
 // exports, compiled into the host. HMAC, the other random forms, key derivation and the cipher/AEAD submodules are
 // not carried on this tier.
 //
-// The names and result types are index.cms's. Raiser runs an async function's body inline
-// (card raiser-async-call-runs-inline), which changes nothing for a body that cannot throw
-// after a suspension, and these bodies never suspend.
+// The names, signatures and result types are index.cms's.
 
 import { Buffer } from "std/core/buffer";
-import { ByteInput, Bytes } from "std/core/buffer/bytes";
+import { ByteInput } from "std/core/buffer/bytes";
 import { encodeHex, encodeBase64 } from "../core/encoding";
 import { CryptoError, CryptoErrorKind, hashFailed, randomFailed } from "./errors";
 export { CryptoError, CryptoErrorKind, cryptoError } from "./errors";
@@ -38,10 +36,8 @@ export function digestSync<D extends ByteInput>(algorithm: HashAlgorithm, data: 
 	return Result.ok(out);
 }
 
-// Parked: compiler card 2026-11-07-raiser-returned-promise-resolve-of-a-result-reads-nil. The async family keeps
-// `Bytes` here until the Raiser runs index.cms's form, a generic `<D extends ByteInput>` returning `Promise.resolve`.
-export async function digest(algorithm: HashAlgorithm, data: Bytes): Promise<Result<Buffer, CryptoError>> {
-	return digestSync(algorithm, data);
+export function digest<D extends ByteInput>(algorithm: HashAlgorithm, data: D): Promise<Result<Buffer, CryptoError>> {
+	return Promise.resolve(digestSync(algorithm, data));
 }
 
 export function sha256Sync<D extends ByteInput>(data: D): Result<Buffer, CryptoError> { return digestSync("sha256", data); }
@@ -50,11 +46,11 @@ export function sha512Sync<D extends ByteInput>(data: D): Result<Buffer, CryptoE
 export function sha1Sync<D extends ByteInput>(data: D): Result<Buffer, CryptoError> { return digestSync("sha1", data); }
 export function md5Sync<D extends ByteInput>(data: D): Result<Buffer, CryptoError> { return digestSync("md5", data); }
 
-export async function sha256(data: Bytes): Promise<Result<Buffer, CryptoError>> { return digestSync("sha256", data); }
-export async function sha384(data: Bytes): Promise<Result<Buffer, CryptoError>> { return digestSync("sha384", data); }
-export async function sha512(data: Bytes): Promise<Result<Buffer, CryptoError>> { return digestSync("sha512", data); }
-export async function sha1(data: Bytes): Promise<Result<Buffer, CryptoError>> { return digestSync("sha1", data); }
-export async function md5(data: Bytes): Promise<Result<Buffer, CryptoError>> { return digestSync("md5", data); }
+export function sha256<D extends ByteInput>(data: D): Promise<Result<Buffer, CryptoError>> { return digest("sha256", data); }
+export function sha384<D extends ByteInput>(data: D): Promise<Result<Buffer, CryptoError>> { return digest("sha384", data); }
+export function sha512<D extends ByteInput>(data: D): Promise<Result<Buffer, CryptoError>> { return digest("sha512", data); }
+export function sha1<D extends ByteInput>(data: D): Promise<Result<Buffer, CryptoError>> { return digest("sha1", data); }
+export function md5<D extends ByteInput>(data: D): Promise<Result<Buffer, CryptoError>> { return digest("md5", data); }
 
 export function randomBytesSync(size: number): Result<Buffer, CryptoError> {
 	if (!(size >= 0) || Math.floor(size) != size || size > 2147483647) {
