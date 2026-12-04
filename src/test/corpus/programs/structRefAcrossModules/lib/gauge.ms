@@ -14,3 +14,9 @@ export function reset(out g: Gauge): void {
 export function bumpLo(this ref g: Gauge): void {
 	g.lo += 2;
 }
+
+export function stepThrough(g: Ptr<Gauge>, step: float64): Ptr<Gauge> {
+	g[].hi = g[].hi + step;
+	g[].n = g[].n + 100;
+	return g;
+}

@@ -26,6 +26,19 @@ function viaCell(): int32 {
 console.log(viaLocal() + viaCell());
 `;
 
+const POINTERS = `struct Pt { x: int32; y: int32; }
+function setX(p: Ptr<Pt>, v: int32): int32 {
+	p[].x = v;
+	return p[].y;
+}
+function viaLocal(): int32 {
+	let a: Pt = { x: 1, y: 2 };
+	const p = a as Ptr<Pt>;
+	return setX(p, 5) + a.x;
+}
+console.log(viaLocal());
+`;
+
 function compiled(source: string): RaiserModule {
 	const dir = tmpDir() + "/ms-structAddress-" + String(Math.floor(Math.random() * 1000000000));
 	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
@@ -68,4 +81,18 @@ test "a scalar struct held in a cell passes the address of the cell's memory" {
 	const mod = compiled(CALLS);
 	const f = named(mod, "viaCell");
 	assert count(f, RaiserOpcode.AddrCell) == 1 && count(f, RaiserOpcode.AddrSlot) == 0, disasmFunc(f);
+}
+
+test "a Ptr of a scalar struct local is the address of its frame block, with no cell" {
+	const mod = compiled(POINTERS);
+	const f = named(mod, "viaLocal");
+	assert count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.AddrSlot) == 1 && count(f, RaiserOpcode.AddrCell) == 0, disasmFunc(f);
+}
+
+test "a callee taking a Ptr of a scalar struct reads and writes it with typed loads and stores" {
+	const mod = compiled(POINTERS);
+	const f = named(mod, "setX");
+	assert count(f, RaiserOpcode.StoreAt) == 1 && count(f, RaiserOpcode.LoadAt) == 1, disasmFunc(f);
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.LoadSlot) == 0 && count(f, RaiserOpcode.StoreSlot) == 0 && count(f, RaiserOpcode.LoadDeref) == 0, disasmFunc(f);
 }
