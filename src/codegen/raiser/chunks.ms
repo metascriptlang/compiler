@@ -124,9 +124,13 @@ function minted(sym: Symbol): boolean {
 	return sym.symFlags.has(SymbolFlag.Anon) || sym.symFlags.has(SymbolFlag.GeneratedOp);
 }
 
-function routineCopyKey(sym: Symbol, symbol: string, key: string): string {
+function copiedRoutine(sym: Symbol): boolean {
+	return sym.instantiatedFrom != null || minted(sym);
+}
+
+function routineCopyKey(sym: Symbol, symbol: string, key: string, clonedFrom: Symbol | null): string {
 	if (sym.symFlags.has(SymbolFlag.GeneratedOp)) return `op/${symbol}/${key}`;
-	if (sym.instantiatedFrom != null || minted(sym)) return `${chunkModuleId(sym.modulePath)}/${symbol}/${key}`;
+	if (copiedRoutine(sym) || (clonedFrom != null && copiedRoutine(clonedFrom))) return `${chunkModuleId(sym.modulePath)}/${symbol}/${key}`;
 	return "";
 }
 
@@ -184,7 +188,7 @@ function addDecl(table: ChunkDecls, decl: ChunkDecl, byKind: HashMap<Symbol, int
 	return at;
 }
 
-function collectDecls(modules: RaiserModuleInput[], registry: DispatchRegistry): ChunkDecls {
+function collectDecls(modules: RaiserModuleInput[], registry: DispatchRegistry, clonedFrom: HashMap<Symbol, Symbol>): ChunkDecls {
 	const table: ChunkDecls = { modules, moduleIds: [], decls: [], routines: new HashMap<Symbol, int32>(), ctors: new HashMap<Symbol, int32>(), inits: new HashMap<Symbol, int32>(), globals: new HashMap<Symbol, int32>(), copyGlobals: new HashMap<Symbol, int32>(), copyStmts: new HashSet<Node>(), notes: [], registry };
 	for (const m of modules) table.moduleIds.push(chunkModuleId(m.modulePath));
 	const keys = new HashMap<string, int32>();
@@ -201,7 +205,7 @@ function collectDecls(modules: RaiserModuleInput[], registry: DispatchRegistry):
 				if (table.routines.has(sym)) continue;
 				const symbol = `${fd.fnName}#${sym.disamb}`;
 				const key = sigKey(sym.symbolType);
-				const copyKey = routineCopyKey(sym, symbol, key);
+				const copyKey = routineCopyKey(sym, symbol, key, clonedFrom.get(sym));
 				if (copyKey != "") table.copyStmts.add(stmt);
 				addDecl(table, { kind: ChunkDeclKind.Function, module: mi, sym, fnName: fd.fnName, paramSyms: runtimeParamSyms(fnNode, fd.fnName), body: fd.fnBody, className: "", classBody: noNodes, ctorBody: nullNode, routine: fnNode.resolvedSym, classSym: null, node: fnNode, symbol, key, copyKey }, table.routines, keys);
 			}
@@ -746,8 +750,8 @@ function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: Dyn
 	}
 }
 
-export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserBuiltChunks {
-	const table = collectDecls(modules, dispatchRegistry);
+export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, clonedFrom: HashMap<Symbol, Symbol>, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserBuiltChunks {
+	const table = collectDecls(modules, dispatchRegistry, clonedFrom);
 	const hostKeepsGlobals = keepGlobals || exported.length > 0;
 	const chunks: RaiserChunk[] = [];
 	for (let mi: int32 = 0; mi < modules.length; mi += 1) chunks.push(compileModuleChunk(table, mi, hostKeepsGlobals));
