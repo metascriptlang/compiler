@@ -2375,6 +2375,7 @@ export function copyTypeShallow(t: Type): Type {
 	c.callConv = t.callConv;
 	c.attachedOps = t.attachedOps;
 	c.sym = t.sym;
+	c.typeInst = t.typeInst;
 	c.optionalFields = t.optionalFields;
 	c.readonlyFields = t.readonlyFields;
 	c.heldFields = t.heldFields;
