@@ -12,6 +12,7 @@ import "./ecdhApiSmoke";
 import "./ecdhInvalidApiVectors";
 import "./ecdhValidApiVectors";
 import "./ecdhAcceptableApiVectors";
+import "./ffWideLimbs";
 import "./montgomeryBounds";
 import "./pcurveBaseTable";
 import "./ed25519ApiVectors";
