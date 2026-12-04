@@ -38,6 +38,7 @@ import {
 	isMinusOne,
 } from "./ff";
 import {
+	RsaBlinding,
 	RsaPublicData,
 	RsaPrivateData,
 	rsaModulusBytes,
@@ -127,11 +128,6 @@ export function rsaPublicOperation(
 	return uintToBytes(y, rsaModulusBytes(key.n));
 }
 
-interface Blinding {
-	vi: uint32[];
-	vf: uint32[];
-}
-
 // A uniform value in [1, n), as `mbedtls_mpi_random` with a minimum of 1.
 function randomBelow(n: Modulus): uint32[] {
 	const bits = uintBitLenPublic(n.v);
@@ -146,7 +142,7 @@ function randomBelow(n: Modulus): uint32[] {
 }
 
 // Vi = Vf^-e mod n for a random Vf, as `rsa_prepare_blinding` on a fresh context.
-function blindingPair(n: Modulus, e: Readonly<uint8[]>): Blinding {
+function blindingPair(n: Modulus, e: Readonly<uint8[]>): RsaBlinding {
 	for (let count = 0; count < 10; count++) {
 		const vf = randomBelow(n);
 		const found = uintGcdModinvOdd(vf, n.v);
@@ -158,6 +154,24 @@ function blindingPair(n: Modulus, e: Readonly<uint8[]>): Blinding {
 		}
 	}
 	throw new Error("rsa: no blinding value is invertible modulo n");
+}
+
+// The key's pair squared modulo n, which keeps Vi * Vf^e = 1; made on first use. Both squares exist before either
+// replaces its value, so a pair on the key always satisfies the relation.
+function blindingOf(key: RsaPrivateData, n: Modulus): RsaBlinding {
+	const held = key.blinding;
+	if (held == null) {
+		const made = blindingPair(n, key.e);
+		key.blinding = made;
+		return made;
+	}
+	const vi = n.sq(held.vi);
+	const vf = n.sq(held.vf);
+	wipeWords(held.vi);
+	wipeWords(held.vf);
+	held.vi = vi;
+	held.vf = vf;
+	return held;
 }
 
 // (p - 1) * r + d for a random 28-byte r, as mbedTLS's exponent blinding.
@@ -192,9 +206,7 @@ export function rsaPrivateOperation(
 	const words: uint32[][] = [p, q, qi];
 	const bytes: uint8[][] = [];
 	try {
-		const blinding = blindingPair(n, key.e);
-		words.push(blinding.vi);
-		words.push(blinding.vf);
+		const blinding = blindingOf(key, n);
 		const t = n.mul(c, blinding.vi);
 		words.push(t);
 		const dpBlinded = blindedExponent(p, key.dp);
@@ -482,6 +494,7 @@ export function rsaGenerateKey(bits: int32): RsaPrivateData {
 			nModulus: modulusFromUint(n),
 			pModulus: modulusFromUint(p),
 			qModulus: modulusFromUint(q),
+			blinding: null,
 		};
 		for (const scratch of [
 			p,

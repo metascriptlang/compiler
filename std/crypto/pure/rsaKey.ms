@@ -1,7 +1,7 @@
 /** RSA key integers as minimal big-endian bytes, shared by the key encodings and both arithmetic backends. */
 
 import { Modulus, wipeModulus } from "./ff";
-import { wipeBytes } from "./secret";
+import { wipeBytes, wipeWords } from "./secret";
 
 /**
  * Key integers as minimal big-endian bytes. The `Modulus` fields carry the Montgomery constants the C arithmetic
@@ -11,6 +11,12 @@ export interface RsaPublicData {
 	n: uint8[];
 	e: uint8[];
 	nModulus: Modulus | null;
+}
+
+/** Vi = Vf^-e mod n and Vf as limbs, kept on the key and squared by each private operation. */
+export interface RsaBlinding {
+	vi: uint32[];
+	vf: uint32[];
 }
 
 export interface RsaPrivateData {
@@ -25,9 +31,10 @@ export interface RsaPrivateData {
 	nModulus: Modulus | null;
 	pModulus: Modulus | null;
 	qModulus: Modulus | null;
+	blinding: RsaBlinding | null;
 }
 
-/** Clears the private integers and prime moduli; the public half (`n`, `e`, `nModulus`) stays usable. */
+/** Clears the private integers, prime moduli and blinding pair; the public half (`n`, `e`, `nModulus`) stays usable. */
 export function rsaWipePrivate(data: RsaPrivateData): void {
 	for (const bytes of [data.d, data.p, data.q, data.dp, data.dq, data.qi]) {
 		wipeBytes(bytes);
@@ -36,6 +43,12 @@ export function rsaWipePrivate(data: RsaPrivateData): void {
 	if (data.qModulus != null) wipeModulus(data.qModulus);
 	data.pModulus = null;
 	data.qModulus = null;
+	const blinding = data.blinding;
+	if (blinding != null) {
+		wipeWords(blinding.vi);
+		wipeWords(blinding.vf);
+		data.blinding = null;
+	}
 }
 
 /** The bit length of a big-endian integer. */
