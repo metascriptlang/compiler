@@ -169,6 +169,7 @@ export function hostRegistrySize(): number {
 let _activeObjectHeap: RaiserObjectHeap | null = null;
 let _activeArrayHeap: RaiserArrayHeap | null = null;
 let _activeProgramArgv: string[] | null = null;
+let _activeSelfCommand: string[] | null = null;
 
 export function setActiveHostHeaps(objHeap: RaiserObjectHeap | null, arrHeap: RaiserArrayHeap | null): void {
 	_activeObjectHeap = objHeap;
@@ -183,8 +184,8 @@ export function activeHostArrayHeap(): RaiserArrayHeap | null {
 	return _activeArrayHeap;
 }
 
-export function hostStateActive(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, programArgv: string[] | null): boolean {
-	return _activeObjectHeap == objHeap && _activeArrayHeap == arrHeap && _activeProgramArgv == programArgv;
+export function hostStateActive(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, programArgv: string[] | null, selfCommand: string[] | null): boolean {
+	return _activeObjectHeap == objHeap && _activeArrayHeap == arrHeap && _activeProgramArgv == programArgv && _activeSelfCommand == selfCommand;
 }
 
 let _hostRaise: string | null = null;
@@ -221,13 +222,11 @@ export function activeProgramArgv(): string[] | null {
 	return _activeProgramArgv;
 }
 
-let _activeSelfCommand: string[] = [];
-
-export function setActiveSelfCommand(command: string[]): void {
+export function setActiveSelfCommand(command: string[] | null): void {
 	_activeSelfCommand = command;
 }
 
-export function activeSelfCommand(): string[] {
+export function activeSelfCommand(): string[] | null {
 	return _activeSelfCommand;
 }
 
@@ -243,7 +242,7 @@ export function _resetHostRegistryForTests(): void {
 	_activeObjectHeap = createStructHeap();
 	_activeArrayHeap = createArrayHeap();
 	_activeProgramArgv = null;
-	_activeSelfCommand = [];
+	_activeSelfCommand = null;
 	_hostRaise = null;
 	_hostRaiseFatal = false;
 	_hostRaised = false;

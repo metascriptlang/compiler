@@ -866,7 +866,7 @@ function _bridgeMsProcessSelfCommand(args: RaiserValue[]): RaiserValue {
 	if (heapOrNull == null) return raiserNil();
 	const heap: RaiserArrayHeap = heapOrNull;
 	const command = activeSelfCommand();
-	if (command.length == 0) {
+	if (command == null) {
 		raiseFromHost("selfCommand has no program to start again: only a program run by `msc run` or `msc x` has one", true);
 		return raiserNil();
 	}

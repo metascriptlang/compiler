@@ -29,7 +29,7 @@ import { ledgerAudit } from "./ledger";
 import { RaiserCopyKind, RaiserCopyPlan, copyTypedValue } from "./valueCopy";
 import { parseIntStr } from "../utils/string";
 import { activeSystem } from "../utils/system";
-import { HostCapability, HostEntry, HostRoutines, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, addHostRoutine, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, setActiveHostHeaps, activeHostObjectHeap, activeHostArrayHeap, setActiveProgramArgv, activeProgramArgv, takeHostRaise, hostRaiseIsFatal, hostRaised, hostStateActive, raiseFromHost } from "./hostRegistry";
+import { HostCapability, HostEntry, HostRoutines, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, addHostRoutine, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, setActiveHostHeaps, activeHostObjectHeap, activeHostArrayHeap, setActiveProgramArgv, activeProgramArgv, setActiveSelfCommand, activeSelfCommand, takeHostRaise, hostRaiseIsFatal, hostRaised, hostStateActive, raiseFromHost } from "./hostRegistry";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxString, unboxFloat, copyToVm } from "./marshal";
 import { int64Bits } from "../utils/stdBackport";
 
@@ -290,6 +290,7 @@ export interface RaiserVM {
 	routines: HostRoutines | null;
 	restrictedReads: int32;   // file-read host calls made under the restricted policy
 	programArgv: string[] | null;   // what the program's `argv` reads; null leaves the host's own argv visible
+	selfCommand: string[] | null;   // what the program's `selfCommand()` reads; null when the run has none
 	floor: number;
 	suspendedRuns: RaiserRun[];
 	hostArgsAt: int32;
@@ -456,7 +457,7 @@ export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM 
 	const thenRuns: RaiserThen[] = [];
 	const sched: RaiserSched = { strands, futures, timers, hostHeld: [] as int64[], nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	const safePoints: number[] = [];
-	return { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), restrictedReads: 0, programArgv: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
+	return { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
 }
 
 // --- Register access ---
@@ -6324,16 +6325,19 @@ function vmHandleCallHost(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 
 	// Save/restore so a bridge that re-enters a nested VM leaves the outer
 	// VM's heaps active when it resumes.
-	const swapState = inPlace < 0 && !hostStateActive(vm.objectHeap, vm.arrayHeap, vm.programArgv);
+	const swapState = inPlace < 0 && !hostStateActive(vm.objectHeap, vm.arrayHeap, vm.programArgv, vm.selfCommand);
 	let prevObjHeap: RaiserObjectHeap | null = null;
 	let prevArrHeap: RaiserArrayHeap | null = null;
 	let prevArgv: string[] | null = null;
+	let prevSelf: string[] | null = null;
 	if (swapState) {
 		prevObjHeap = activeHostObjectHeap();
 		prevArrHeap = activeHostArrayHeap();
 		prevArgv = activeProgramArgv();
+		prevSelf = activeSelfCommand();
 		setActiveHostHeaps(vm.objectHeap, vm.arrayHeap);
 		setActiveProgramArgv(vm.programArgv);
+		setActiveSelfCommand(vm.selfCommand);
 	}
 	const outerFloor = vm.floor;
 	const outerPending = vm.floorPending;
@@ -6367,6 +6371,7 @@ function vmHandleCallHost(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 	if (swapState) {
 		setActiveHostHeaps(prevObjHeap, prevArrHeap);
 		setActiveProgramArgv(prevArgv);
+		setActiveSelfCommand(prevSelf);
 	}
 
 	if (!hostRaised()) {

@@ -45,7 +45,6 @@ import { takeRaiserCompileErrors } from "../codegen/raiser/context";
 import { collectNativeDemands, takeNativeDemands, bridgeSource, isProgramModule } from "../codegen/raiser/nativeBridge";
 import { loadBridgeLibrary } from "../raiser/nativeBridge";
 import { registerNetworkHosts } from "../raiser/hostTable";
-import { setActiveSelfCommand } from "../raiser/hostRegistry";
 import { createContext as createRaiserContext, load as raiserLoad, execute as raiserExecute, RaiserContext } from "../raiser/context";
 import { RaiserModule } from "../raiser/module";
 import { RaiserPrintSink } from "../raiser/marshal";
@@ -7106,12 +7105,13 @@ function linkStorable(opts: CliOptions, outBinary: string, hcr: boolean): boolea
 	return pdbLinkArg(opts.mode, opts.targetOs, opts.ccCompiler, outBinary) == "" && dsymutilArgv(opts.mode, opts.targetOs, opts.ccCompiler, "", outBinary).length == 0;
 }
 
-export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: RaiserPrintSink, auditLedger: boolean = true, restrictedSource: string = "", hostTurns: boolean = false): RaiserContext {
+export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: RaiserPrintSink, auditLedger: boolean = true, restrictedSource: string = "", hostTurns: boolean = false, selfCommand: string[] | null = null): RaiserContext {
 	const ctx = createRaiserContext(false);
 	ctx.auditLedger = auditLedger;
 	ctx.hostTurns = hostTurns;
 	ctx.restrictedSource = restrictedSource;
 	ctx.programArgv = programArgv;
+	ctx.selfCommand = selfCommand;
 	ctx.printSink = printSink;
 	raiserLoad(ctx, mod);
 	raiserExecute(ctx);
@@ -7120,8 +7120,9 @@ export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: R
 }
 
 // The command that starts the program of this run again: this msc, the run flags that shape how the
-// program executes (never output, cache or print flags), then the script; `msc x` names its command.
-function raiserSelfCommand(opts: CliOptions, filePath: string, command: string): string[] {
+// program executes (never output, cache or print flags), then the script; `msc x` takes every word after `x` as the
+// command's own, so there its flags come before `x`.
+function raiserSelfCommand(opts: CliOptions, filePath: string, commandSpec: string): string[] {
 	const flags: string[] = [];
 	if (opts.mode == MODE_RELEASE) flags.push("--release");
 	if (opts.mode == MODE_DANGER) flags.push("--danger");
@@ -7133,11 +7134,11 @@ function raiserSelfCommand(opts: CliOptions, filePath: string, command: string):
 	for (const name of opts.defines.names) {
 		if (!isOptionDefine(opts.defines, name)) flags.push(`-d:${name}=${definedValue(opts.defines, name)}`);
 	}
-	if (command != "") return [execPath, "x", ...flags, command];
+	if (commandSpec != "") return [execPath, ...flags, "x", commandSpec];
 	return [execPath, "run", "--target=raiser", ...flags, isAbsolute(filePath) ? normalize(filePath) : normalize(join(cwd(), filePath))];
 }
 
-export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string = ""): void {
+export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string = "", commandSpec: string = ""): void {
 	const t0 = performance.now();
 	registerNetworkHosts();
 	const raiserMod = compileRaiser(filePath, opts, null, false, true);
@@ -7145,8 +7146,7 @@ export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string =
 
 	const programArgv: string[] = [argv0 != "" ? argv0 : filePath];
 	for (const a of opts.extraArgs) programArgv.push(a);
-	setActiveSelfCommand(raiserSelfCommand(opts, filePath, argv0));
-	const ctx = runRaiser(raiserMod, programArgv, (text: string): void => { console.log(text); }, opts.mode != MODE_DANGER);
+	const ctx = runRaiser(raiserMod, programArgv, (text: string): void => { console.log(text); }, opts.mode != MODE_DANGER, "", false, raiserSelfCommand(opts, filePath, commandSpec));
 
 	if (ctx.lastError != "") {
 		const vm = ctx.vm;
