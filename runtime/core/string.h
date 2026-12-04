@@ -20,18 +20,6 @@
 /* Forward declare array type for split/join */
 typedef struct msStringArray msStringArray;
 
-/* Answer bits of a ++ b: ASCII when both are, non-ASCII when either is, unknown otherwise. */
-static inline int64_t msAsciiBitsJoin(int64_t a, int64_t b) {
-	if ((a & b) == MS_ASCII_BITS) return MS_ASCII_BITS;
-	if ((a == MS_ASCII_CHECKED) | (b == MS_ASCII_CHECKED)) return MS_ASCII_CHECKED;
-	return 0;
-}
-
-/* The ASCII answer of `to`, a fresh a ++ b. */
-static inline void msStringInheritAsciiJoin(msString to, msString a, msString b) {
-	msStringSetAsciiBits(to, msAsciiBitsJoin(msStringAsciiBits(a), msStringAsciiBits(b)));
-}
-
 /* DJB2 hash — used by match lowering for string switch optimization.
  * Must match the compile-time djb2Hash in matchLower.ms. */
 static inline int32_t msStringHash(msString s) {
