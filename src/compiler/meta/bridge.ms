@@ -66,6 +66,8 @@ import { isUnsignedIntegerType } from "../../checker/compat";
 import { adaptedValueOf } from "../../checker/fit";
 import { hasFlag, isTypeSymbol, SymbolFlag, symbolCarried, overloadWinner, holdSymbol } from "../../checker/symbol";
 import { forEachChild } from "../../ast/visitor";
+import { parseSource } from "../../parser/statements/validation";
+import { FieldSink, nodeFields, nodeKindName } from "../../ast/fieldspec";
 import { int64Bits } from "../../utils/stdBackport";
 import { parseIntegerLiteral, parseNumberLiteral } from "../../utils/string";
 import {
@@ -2920,6 +2922,92 @@ test "round-trip JSXElement keeps its positioned tag identifier, nested ones too
 	assert back.typeExpr.location.line == 3 && back.typeExpr.location.column == 9;
 	const inner = (back.data as JSXElementData).jsxChildren[0];
 	assert inner.typeExpr != null && inner.typeExpr.location.line == 4 && inner.typeExpr.location.column == 4;
+}
+
+function jsxElementsIn(node: Node, out: Node[]): void {
+	if (node.kind == NodeKind.JSXElement) out.push(node);
+	forEachChild(node, (child: Node): void => jsxElementsIn(child, out));
+}
+
+function locsText(locs: SourceLocation[] | null): string {
+	if (locs == null) return "none";
+	return locs.map((at): string => at == null ? "null" : `${at.line}:${at.column}-${at.endLine}:${at.endColumn}`).join(",");
+}
+
+test "round-trip JSXElement keeps every segment position of a plain and a dotted tag" {
+	const parsed = parseSource("const v = <View/>;\nconst w = <N.View/>;\n");
+	assert parsed.ok;
+	const elements: Node[] = [];
+	jsxElementsIn(parsed.value, elements);
+	assert elements.length == 2;
+	assert locsText(elements[0].typeExpr!.paramLocations).startsWith("1:12-");
+	assert elements[1].typeExpr!.paramLocations!.length == 2;
+	assert elements[1].typeExpr!.paramLocations![0].line == 2 && elements[1].typeExpr!.paramLocations![0].column == 12;
+	assert elements[1].typeExpr!.paramLocations![1].line == 2 && elements[1].typeExpr!.paramLocations![1].column == 14;
+	for (const element of elements) {
+		const objH = createStructHeap();
+		const arrH = createArrayHeap();
+		const back = valueToNode(nodeToValue(element, objH, arrH), objH, arrH, element.location);
+		const before = locsText(element.typeExpr!.paramLocations);
+		const after = back.typeExpr != null ? locsText(back.typeExpr.paramLocations) : "no tag";
+		assert after == before, `${before} became ${after}`;
+	}
+}
+
+function locText(l: SourceLocation | null): string {
+	return l == null ? "null" : `${l.line}:${l.column}-${l.endLine}:${l.endColumn}`;
+}
+
+function writtenPositions(node: Node | null, out: string[]): void {
+	if (node == null) return;
+	let row = `${nodeKindName(node.kind)} ${locText(node.location)} params=${locsText(node.paramLocations)}`;
+	if (node.typeExpr != null) row = row + ` type=${locText(node.typeExpr.location)}`;
+	const sink: FieldSink = {
+		node: (name: string, n: Node | null): void => {},
+		nodes: (name: string, a: Node[] | null): void => {},
+		nodesNested: (name: string, a: Node[][] | null): void => {},
+		typ: (name: string, t: Type | null): void => {},
+		str: (name: string, v: string): void => {},
+		strArr: (name: string, a: string[] | null): void => {},
+		integer: (name: string, v: int64): void => {},
+		float: (name: string, v: float64): void => {},
+		bool: (name: string, v: boolean): void => {},
+		loc: (name: string, l: SourceLocation | null): void => { row = row + ` ${name}=${locText(l)}`; },
+		locs: (name: string, a: SourceLocation[] | null): void => { row = row + ` ${name}=${locsText(a)}`; },
+		floats: (name: string, a: number[] | null): void => {},
+	};
+	nodeFields(node, sink);
+	out.push(row);
+	writtenPositions(node.typeExpr, out);
+	if (node.typeExprs != null) for (const operand of node.typeExprs) writtenPositions(operand, out);
+	forEachChild(node, (child: Node): void => writtenPositions(child, out));
+}
+
+test "round-trip keeps every position the parser wrote on declarations, parameters, imports and type annotations" {
+	const parsed = parseSource([
+		"import { helper as h, other } from \"./helper\";",
+		"interface Point { x: number; y: Map<string, number>; }",
+		"enum Color { Red, Green }",
+		"class Box {",
+		"\tsize: number = 1;",
+		"\tgrow(by: number): number { return this.size + by; }",
+		"}",
+		"type Pair = { left: number, right: number };",
+		"function sum(first: Point, second?: number): number { return first.x + (second ?? 0); }",
+		"const p: Point = { x: 1, y: new Map<string, number>() };",
+		"for (const item of [1, 2]) { console.log(item.toString()); }",
+		"try { h(); } catch (e) { other(); }",
+		"const f = (z: number): number => z + 1;",
+	].join("\n") + "\n");
+	assert parsed.ok;
+	const before: string[] = [];
+	writtenPositions(parsed.value, before);
+	const objH = createStructHeap();
+	const arrH = createArrayHeap();
+	const after: string[] = [];
+	writtenPositions(valueToNode(nodeToValue(parsed.value, objH, arrH), objH, arrH, parsed.value.location), after);
+	const lost = before.filter((row): boolean => !after.includes(row));
+	assert lost.length == 0 && after.length == before.length, `lost:\n${lost.join("\n")}\ngot:\n${after.filter((row): boolean => !before.includes(row)).join("\n")}`;
 }
 
 test "round-trip JSXElement a macro built without a tag identifier has none" {

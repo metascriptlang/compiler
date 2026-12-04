@@ -1,7 +1,10 @@
 import { MapEntry, createMapProvider, loadModule } from "../../module/loader";
-import { createModuleGraph, ErrorSeverity } from "../../module/graph";
+import { platform } from "std/process";
+import { createModuleGraph, ErrorSeverity, ModuleGraph } from "../../module/graph";
 import { createDefaultConfig, Backend } from "../../module/resolver";
-import { checkModuleGraph, loadStdGlobalImportModules, loadExtraGlobalImportModules } from "../../checker/orchestrator";
+import { checkModuleGraph, loadStdGlobalImportModules, loadExtraGlobalImportModules, createCheckSession, CheckSession } from "../../checker/orchestrator";
+import { GcMode, sgSortRecords } from "../../checker/context";
+import { hostTargetInfo } from "../../checker/types";
 import { setExtraGlobalImports, setModulePasses } from "../../checker/prelude";
 import { resetBuildState } from "../../compiler/buildSession";
 import { resolveRuntimeDir } from "../../utils/path";
@@ -14,12 +17,13 @@ import { helper } from "./helper";
 export function marker(): int32 { return helper(); }
 `;
 
-function diagnostics(passSource: string, macro: string, mainSource: string): string[] {
+function checkWithPass(passSource: string, macro: string, mainSource: string, session: CheckSession | null): ModuleGraph {
 	resetBuildState();
 	const entries: MapEntry[] = [
 		{ entryPath: "/mp/src/pass.ms", entrySource: passSource },
 		{ entryPath: "/mp/src/helper.ms", entrySource: "export function helper(): int32 { return 1; }\n" },
 		{ entryPath: "/mp/src/other.ms", entrySource: "export function other(): int32 { return 2; }\n" },
+		{ entryPath: "/mp/src/parts.ms", entrySource: "export function View(): number { return 1; }\n" },
 		{ entryPath: "/mp/src/main.ms", entrySource: mainSource },
 	];
 	const provider = createMapProvider(entries);
@@ -28,14 +32,19 @@ function diagnostics(passSource: string, macro: string, mainSource: string): str
 	const stdPath = root != "" ? join(root, "std") : "std";
 	const config = createDefaultConfig(Backend.C, stdPath);
 	setExtraGlobalImports(["/mp/src/pass"], "/mp/build.ms");
-	setModulePasses(["/mp/src/pass"], [macro]);
+	if (macro != "") setModulePasses(["/mp/src/pass"], [macro]);
 	const graph = createModuleGraph();
 	loadStdGlobalImportModules(graph, provider, config);
 	loadExtraGlobalImportModules(graph, provider, config);
 	const _loaded = loadModule(graph, "/mp/src/main.ms", provider, config, 1);
-	checkModuleGraph(graph, stdPath, ".cms");
+	checkModuleGraph(graph, stdPath, ".cms", platform, hostTargetInfo(), GcMode.Drc, null, session);
 	setExtraGlobalImports([]);
 	setModulePasses([], []);
+	return graph;
+}
+
+function diagnostics(passSource: string, macro: string, mainSource: string): string[] {
+	const graph = checkWithPass(passSource, macro, mainSource, null);
 	const messages: string[] = [];
 	for (const e of graph.errors) messages.push(e);
 	for (const mod of graph.modules) {
@@ -105,4 +114,85 @@ export macro dropImports(mod: Node): Node {
 test "a modulePass naming a macro its module does not export is an error on that module" {
 	const messages = diagnostics(PASS_HEAD, "missing", MAIN);
 	assert count(messages, "names modulePass 'missing', but this module exports no macro 'missing'") == 1;
+}
+
+const KEEP_PASS = `import { Node, NodeKind } from "std/meta";
+
+export macro keep(mod: Node): Node { return mod; }
+
+export converter view(n: Node): number {
+	return { kind: NodeKind.NumberLiteral, line: n.line, column: n.column, value: 7 };
+}
+`;
+
+const RECORDED = `import { view } from "./pass";
+import * as N from "./parts";
+import { helper as h } from "./helper";
+function View(): number { return 0; }
+const a: number = <View/>;
+const b: number = <N.View/>;
+interface Point { x: number; y: number; }
+enum Color { Red, Green }
+class Box {
+	size: number = 1;
+	grow(by: number): number { return this.size + by; }
+}
+type Pair = { left: number, right: number };
+function sum(first: number, second: number): number { return first + second; }
+const p: Point = { x: 1, y: 2 };
+const c = Color.Green;
+for (const item of [1, 2]) { console.log(item.toString()); }
+try { console.log(h().toString()); } catch (e) { console.log("caught"); }
+const f = (z: number): number => z + 1;
+const pair: Pair = { left: 1, right: 2 };
+console.log((a + b + sum(p.x, pair.left) + new Box().grow(f(1))).toString() + c.toString());
+`;
+
+function mainRecords(macro: string): string[] {
+	const session = createCheckSession(false);
+	const graph = checkWithPass(KEEP_PASS, macro, RECORDED, session);
+	const out: string[] = [];
+	for (const mod of graph.modules) {
+		for (const e of mod.errors) {
+			if (e.severity == ErrorSeverity.Error) out.push(`error ${mod.path}: ${e.message}`);
+		}
+	}
+	const ctx = session.checks.get("/mp/src/main.ms");
+	if (ctx == null) return ["main.ms was not checked"];
+	sgSortRecords(ctx.symRecords);
+	for (const rec of ctx.symRecords) out.push(`${rec.line}:${rec.col}-${rec.colEnd} ${rec.name}${rec.isDecl ? " decl" : ""}`);
+	return out;
+}
+
+const recorded: string[][] = [];
+
+function recordsWithoutAndWithPass(): string[][] {
+	if (recorded.length == 0) {
+		recorded.push(mainRecords(""));
+		recorded.push(mainRecords("keep"));
+	}
+	return recorded;
+}
+
+function recordsDiff(plain: string[], passed: string[]): string {
+	const lost = plain.filter((r): boolean => !passed.includes(r));
+	const gained = passed.filter((r): boolean => !plain.includes(r));
+	return `only without the pass:\n${lost.join("\n")}\nonly with it:\n${gained.join("\n")}`;
+}
+
+function recordsOn(rows: string[], line: string): string[] {
+	return rows.filter((r): boolean => r.startsWith(line));
+}
+
+test "a module pass that returns the module unchanged keeps the symbol of every JSX tag segment at its position" {
+	const both = recordsWithoutAndWithPass();
+	assert both[0].includes("5:20-24 View") && both[0].includes("6:20-21 N") && both[0].includes("6:22-26 View"), both[0].join("\n");
+	const tagLines = ["5:", "6:"];
+	for (const line of tagLines) assert recordsOn(both[1], line).join("\n") == recordsOn(both[0], line).join("\n"), recordsDiff(recordsOn(both[0], line), recordsOn(both[1], line));
+}
+
+test "a module pass that returns the module unchanged keeps every declaration, parameter and import record at its name" {
+	const both = recordsWithoutAndWithPass();
+	assert !both[0].some((r): boolean => r.startsWith("error")), both[0].join("\n");
+	assert both[1].join("\n") == both[0].join("\n"), recordsDiff(both[0], both[1]);
 }
