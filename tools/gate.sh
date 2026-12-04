@@ -1000,11 +1000,17 @@ record_test_peak() {
 }
 # a ticket is "<KB> <gate pid>" in run.*; one whose gate is gone counts for nothing and goes
 live_test_tickets() {
-  local t kb pid
+  local t kb pid windows=0
+  case "$OSTYPE" in cygwin*|msys*|mingw*) windows=1 ;; esac
   for t in "$TEST_RAM"/run.*; do
     [ -f "$t" ] || continue
     read -r kb pid <"$t" 2>/dev/null
-    if kill -0 "$pid" 2>/dev/null; then echo "$t $kb"; else rm -f "$t"; fi
+    if kill -0 "$pid" 2>/dev/null || { [ "$windows" -eq 1 ] && [[ $pid =~ ^[1-9][0-9]*$ ]] &&
+      MSYS2_ARG_CONV_EXCL='*' tasklist.exe /FI "PID eq $pid" /NH /FO CSV 2>/dev/null | grep -Fq ",\"$pid\","; }; then
+      echo "$t $kb"
+    else
+      rm -f "$t"
+    fi
   done
 }
 # KB the test processes on this host hold now: a test compiling (`msc test --time`, so --time comes right after test in every
