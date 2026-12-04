@@ -1,0 +1,70 @@
+import { compileRaiser } from "../../compiler/compile";
+import { newCliOptions } from "../../compiler/options";
+import { RaiserModule, RaiserFunction } from "../../raiser/module";
+import { RaiserOpcode } from "../../raiser/bytecode";
+import { disasmFunc } from "../../raiser/disasm";
+import { mkdirExclusive, removeAll, writeFile } from "std/fs";
+import { tmpDir } from "std/os";
+
+const HIERARCHY = `class Shape {
+	area(): float64 { return 0.0; }
+}
+class Circle extends Shape {
+	r: float64;
+	constructor(r: float64) { super(); this.r = r; }
+	area(): float64 { return this.r * this.r * 3.0; }
+}
+class Rect extends Shape {
+	w: float64;
+	h: float64;
+	constructor(w: float64, h: float64) { super(); this.w = w; this.h = h; }
+	area(): float64 { return this.w * this.h; }
+}
+class Sq extends Rect {
+	constructor(s: float64) { super(s, s); }
+	area(): float64 { return this.w * this.w; }
+}
+function sum(shapes: Shape[]): float64 {
+	let a = 0.0;
+	for (const s of shapes) a = a + s.area();
+	return a;
+}
+console.log(sum([new Circle(1.0), new Rect(2.0, 3.0), new Sq(2.0)]));
+`;
+
+function compiled(source: string): RaiserModule {
+	const dir = tmpDir() + "/ms-virtualDispatch-" + String(Math.floor(Math.random() * 1000000000));
+	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
+	try {
+		const file = dir + "/main.ms";
+		if (!writeFile(file, source).ok) throw new Error(`cannot write ${file}`);
+		return compileRaiser(file, newCliOptions());
+	} finally {
+		removeAll(dir);
+	}
+}
+
+function named(mod: RaiserModule, name: string): RaiserFunction {
+	for (const f of mod.functions) if (f.name == name) return f;
+	throw new Error(`no function ${name}`);
+}
+
+function count(f: RaiserFunction, op: RaiserOpcode): int32 {
+	let n: int32 = 0;
+	for (const inst of f.code) if (inst.op == op) n += 1;
+	return n;
+}
+
+test "the dispatcher tests each override once and forwards the receiver without a checked conversion" {
+	const mod = compiled(HIERARCHY);
+	const f = named(mod, "msDisp_Shape_area");
+	assert count(f, RaiserOpcode.InstanceOf) == 3, disasmFunc(f);
+	assert count(f, RaiserOpcode.ObjConv) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.CallDirect) == 4 && count(f, RaiserOpcode.Call) == 0, disasmFunc(f);
+}
+
+test "the loop calls the dispatcher directly and tests no class itself" {
+	const mod = compiled(HIERARCHY);
+	const f = named(mod, "sum");
+	assert count(f, RaiserOpcode.CallDirect) == 1 && count(f, RaiserOpcode.InstanceOf) == 0, disasmFunc(f);
+}

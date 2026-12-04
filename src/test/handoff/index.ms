@@ -178,6 +178,7 @@ import "./raiserPackedPlaces";
 import "./raiserPackedCalls";
 import "./raiserPackedLegacy";
 import "./raiserCountedBlockCalls";
+import "./raiserVirtualDispatch";
 import "./raiserModuleTdzEntry";
 import "./raiserConstBindingLoadedBeforeLoop";
 import "./raiserCursorBindingKeepsItsInitializer";
