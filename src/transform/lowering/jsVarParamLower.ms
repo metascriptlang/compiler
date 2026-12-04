@@ -12,7 +12,7 @@ import { makeIdentResolved, makeVarDecl, makeNumber, makeString, makeArrayAccess
 import { isRoutineNode } from "../../ast/shape";
 import { projectedPlace } from "../place";
 import { indexedType } from "../coercion/accessJS";
-import { isMaybeType, peelTransparentInstance } from "../../checker/types";
+import { isMaybeType, peelTransparentInstance, skipModifier, unwrapRefNullUnion, isClassOrArrayRef } from "../../checker/types";
 import { nullAccessHead } from "../maybeCarrier";
 
 interface Prologue {
@@ -45,8 +45,16 @@ function isVarType(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Var;
 }
 
+// A Borrow of a class is the reference itself, as on C (`borrowIsPointer`), so it needs no cell on JS.
+function borrowsClassReference(t: Type | null): boolean {
+	if (t == null || t.kind != TypeKind.Borrow) return false;
+	const held = skipModifier(t.typeReturn);
+	const inner = held != null && held.kind == TypeKind.Union ? unwrapRefNullUnion(held) : held;
+	return inner != null && inner.kind == TypeKind.Ref && isClassOrArrayRef(inner);
+}
+
 function isBorrowType(t: Type | null): boolean {
-	return t != null && t.kind == TypeKind.Borrow;
+	return t != null && t.kind == TypeKind.Borrow && !borrowsClassReference(t);
 }
 
 export function calleeFormals(d: CallExprData): readonly Unowned<Type>[] | null {
@@ -117,7 +125,7 @@ function recordParamPrologue(s: Symbol, run: VarParamRun): void {
 
 function sc(node: Node, run: VarParamRun): Node {
 	if (node == null) return node;
-	if (node.kind == NodeKind.HiddenAddr) noteBoxedArg(node, run);
+	if (node.kind == NodeKind.HiddenAddr && !borrowsClassReference(node.nodeType)) noteBoxedArg(node, run);
 	if (isRoutineNode(node)) {
 		run.routineStack.push(node);
 		mapChildren(node, (child: Node): Node => sc(child, run));
@@ -274,6 +282,7 @@ function rw(node: Node, run: VarParamRun): Node {
 			rd.argument = (rd.argument.data as HiddenDerefData).expr;
 		}
 	}
+	if (node.kind == NodeKind.HiddenAddr && borrowsClassReference(node.nodeType)) return rw((node.data as HiddenDerefData).expr, run);
 	if (node.kind == NodeKind.HiddenAddr) {
 		const result = pairize(node, run);
 		result.nodeType = node.nodeType;
