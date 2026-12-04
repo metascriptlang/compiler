@@ -388,13 +388,39 @@ three handle checks and drop the site.
   statement builds and prints the same on both (rtx, 2026-12-04, Node 24, emcc 5.0.5). On that
   candidate the boundary unit modules pass, `wasmmix` reads 163/165 with `typedArrayMisuse` and
   `typedArrayResults` red on main's candidate too (main `8799cc28b3f`, fixed by main `b087957c718`),
-  and the compiler built by itself twice emits the same C (628 files, 0 differing). Not reached,
-  measured in the same run and the same with and without the fix: a function that only JS-side code
-  calls, a module variable's initializer and an import, each naming a JS-only declaration in a module
-  the wasm half loads, still stop the child (`Undefined variable 'jsSeven'`, `Module './p4Api' has
-  no export 'jsSeven'`), because telling them from wasm-placed code needs the parent build's reach;
-  until that is decided such code lives in a module without `@wasm` functions (as `jsAwait` and
-  `jsFunctionKeptThrow` do). Not measured: Chrome; `--release` and `--danger`.
+  and the compiler built by itself twice emits the same C (628 files, 0 differing). The next entry
+  covers the declarations this drop does not reach. Not measured: Chrome; `--release` and `--danger`.
+- **The wasm half binds every JS-only extern function of the modules it loads** (2026-12-04). After
+  the drop above, a function only JS-side code calls, a module variable's initializer and an import,
+  each naming an extern function that a `when (js)` or a `.jms` file declares, still stopped the
+  child (`Undefined variable 'jsSeven'`, `Module './p4Api' has no export 'jsSeven'`), because the
+  child checks every declaration it loads and the plan bound only the externs wasm-placed code
+  reaches. Two ways were weighed. Dropping the JS-side declarations before the child's check, from
+  the reach the parent computes, was rejected: neither reference splits one module's declarations
+  between two targets by reach before checking (the core reference checks every non-generic routine
+  body for its target, `semstmts.nim` `semProcAux`, and an identifier under a false `when` is
+  undeclared, `semexprs.nim` `semWhen`, `lookups.nim` `errorUndeclaredIdentifier`, Nim 15dd34468),
+  and a lifecycle hook or a method the reach missed would vanish without an error. wasm-bindgen
+  declares an imported JS function on a target that cannot call it too, with a body that panics
+  (`crates/macro-support/src/codegen.rs` `extern_fn`, 706a03dc), so code naming it compiles on both
+  sides; the wasm half does the same through the glue a reached extern already gets: the parent
+  binds, after the reached ones, every JS-only extern function of the modules the placed modules
+  import (`compile.ms` `importClosure`, `jsCalls.ms` `planNamedJsCalls`), the child checks the
+  JS-side code that names it, and its dead-code elimination drops that code. Pin
+  `wasmmix/programs/jsOnlyNamedJsSide` (a function, a typed and an inferred initializer, an import
+  from a `when (js)` module and one from a `.jms` file): on a candidate of main `b4d1e47312a` its
+  mixed and tree columns fail (`Cannot resolve module './jsOnlyNamedJsSideDom'`), with the fix it
+  prints the all-JS output; the three repros of the inbox card print `42` `7`, `14`, `14` and `14`.
+  The wasm module does not grow (`jsFunctionKeptThrow`, whose `main.ms` imports three JS-only
+  externs wasm never calls: `app.wasm` 34843 bytes before and after); the JS side carries the glue
+  of each extern bound this way (its `app.js` 16612 to 16861 bytes). The boundary units pass,
+  `wasmmix: 166/166 pass`, `js-wasm check: GREEN` (rtx, 2026-12-04, Node 24, emcc 5.0.5). Bound
+  only when its values cross as copies: an extern that takes a closure, returns a `Promise` or
+  takes or returns a JS object, and a JS-only class, variable or function with a body, stay
+  undeclared in the wasm half, so JS-side code naming one sits under the same `when (js)`
+  (measured: a function calling such an extern with a closure fails outside the `when` and prints
+  `each 0`, `each 1` inside it). Not measured: Chrome; `--release` and `--danger`; the startup cost
+  of the extra glue.
 - **The JS side runs the wasm half's event loop** (2026-11-18). A timer or a promise callback
   wasm-placed code schedules sits in the Emscripten dispatcher (`runtime/promise/dispatchEmcc.c`),
   which an emcc program drains itself by sleeping through JSPI; the wasm half is a library whose
