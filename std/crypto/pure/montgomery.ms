@@ -158,6 +158,132 @@ when (c) {
 		}
 		return out;
 	}
+
+	/** Whether the modulus is the P-256 field prime, whose limbs are literals below. */
+	function isP256(md: Readonly<Modulus>): boolean {
+		return md.p256;
+	}
+
+	function p256Limbs(m: Limbs): boolean {
+		return m[0] == p256M0 && m[1] == p256M1 && m[2] == 0 && m[3] == p256M3 && m[4] == 0 && m[5] == 0;
+	}
+
+	const p256M0: uint64 = 0xffffffffffffffff;
+	const p256M1: uint64 = 0xffffffff;
+	const p256M3: uint64 = 0xffffffff00000001;
+
+	/** The carry out of `x + y + carry`, one 128-bit sum at a time, for a carry of 0 or 1. */
+	@inline
+	function carry3(x: uint64, y: uint64, c: uint64): uint64 {
+		return mulAddHi64(mulAddHi64(0, x, 1, y), x + y, 1, c);
+	}
+
+	@inline
+	function borrow3(x: uint64, y: uint64, borrow: uint64): uint64 {
+		return 1 - carry3(x, ~y, 1 - borrow);
+	}
+
+	/** Five limbs of a running Montgomery product, kept in registers. */
+	struct P256Row {
+		t0: uint64;
+		t1: uint64;
+		t2: uint64;
+		t3: uint64;
+		t4: uint64;
+	}
+
+	/**
+	 * One word of the product: r + ai * b, then divided by 2^64 modulo p. The prime's limbs are literals and
+	 * -p^-1 is 1, so the quotient digit is the low limb itself and the zero limb of p costs nothing.
+	 */
+	@inline
+	function p256Row(ai: uint64, b: Readonly<Limbs>, r: P256Row): P256Row {
+		const l0 = r.t0 + ai * b[0];
+		let c = mulAddHi64(0, r.t0, ai, b[0]);
+		const l1 = r.t1 + ai * b[1];
+		const s1 = l1 + c;
+		c = mulAddHi64(mulAddHi64(0, r.t1, ai, b[1]), l1, 1, c);
+		const l2 = r.t2 + ai * b[2];
+		const s2 = l2 + c;
+		c = mulAddHi64(mulAddHi64(0, r.t2, ai, b[2]), l2, 1, c);
+		const l3 = r.t3 + ai * b[3];
+		const s3 = l3 + c;
+		c = mulAddHi64(mulAddHi64(0, r.t3, ai, b[3]), l3, 1, c);
+		const s4 = r.t4 + c;
+		const s5 = carryOut(r.t4, c, s4);
+		const q = l0;
+		let k = mulAddHi64(0, l0, q, p256M0);
+		const m1 = s1 + q * p256M1;
+		const u0 = m1 + k;
+		k = mulAddHi64(mulAddHi64(0, s1, q, p256M1), m1, 1, k);
+		const u1 = s2 + k;
+		k = carryOut(s2, k, u1);
+		const m3 = s3 + q * p256M3;
+		const u2 = m3 + k;
+		k = mulAddHi64(mulAddHi64(0, s3, q, p256M3), m3, 1, k);
+		const u3 = s4 + k;
+		k = carryOut(s4, k, u3);
+		return { t0: u0, t1: u1, t2: u2, t3: u3, t4: s5 + k };
+	}
+
+	/** `r` minus p when that does not borrow past the fifth limb, copied out in one pass. */
+	@inline
+	function p256Finish(r: P256Row): Limbs {
+		const d0 = r.t0 - p256M0;
+		let borrow = borrowOut(r.t0, p256M0, d0);
+		const d1 = r.t1 - p256M1 - borrow;
+		borrow = borrowOut(r.t1, p256M1, d1);
+		const d2 = r.t2 - borrow;
+		borrow = borrowOut(r.t2, 0, d2);
+		const d3 = r.t3 - p256M3 - borrow;
+		borrow = borrowOut(r.t3, p256M3, d3);
+		const mask = (0 as uint64) - valueBarrier64((r.t4 - borrow) >> 63);
+		return [
+			(d0 & ~mask) | (r.t0 & mask), (d1 & ~mask) | (r.t1 & mask),
+			(d2 & ~mask) | (r.t2 & mask), (d3 & ~mask) | (r.t3 & mask), 0, 0,
+		];
+	}
+
+	function mulP256(a: Readonly<Limbs>, b: Readonly<Limbs>): Limbs {
+		let r: P256Row = { t0: 0, t1: 0, t2: 0, t3: 0, t4: 0 };
+		r = p256Row(a[0], b, r);
+		r = p256Row(a[1], b, r);
+		r = p256Row(a[2], b, r);
+		r = p256Row(a[3], b, r);
+		return p256Finish(r);
+	}
+
+	function addP256(a: Readonly<Limbs>, b: Readonly<Limbs>): Limbs {
+		const s0 = a[0] + b[0];
+		let c = carryOut(a[0], b[0], s0);
+		const s1 = a[1] + b[1] + c;
+		c = carryOut(a[1], b[1], s1);
+		const s2 = a[2] + b[2] + c;
+		c = carryOut(a[2], b[2], s2);
+		const s3 = a[3] + b[3] + c;
+		c = carryOut(a[3], b[3], s3);
+		return p256Finish({ t0: s0, t1: s1, t2: s2, t3: s3, t4: c });
+	}
+
+	function subP256(a: Readonly<Limbs>, b: Readonly<Limbs>): Limbs {
+		const d0 = a[0] - b[0];
+		let borrow = borrow3(a[0], b[0], 0);
+		const d1 = a[1] - b[1] - borrow;
+		borrow = borrow3(a[1], b[1], borrow);
+		const d2 = a[2] - b[2] - borrow;
+		borrow = borrow3(a[2], b[2], borrow);
+		const d3 = a[3] - b[3] - borrow;
+		borrow = borrow3(a[3], b[3], borrow);
+		const mask = (0 as uint64) - valueBarrier64(borrow);
+		const o0 = d0 + (p256M0 & mask);
+		let c = mulAddHi64(0, d0, 1, p256M0 & mask);
+		const o1 = d1 + (p256M1 & mask) + c;
+		c = carry3(d1, p256M1 & mask, c);
+		const o2 = d2 + c;
+		c = mulAddHi64(0, d2, 1, c);
+		const o3 = d3 + (p256M3 & mask) + c;
+		return [o0, o1, o2, o3, 0, 0];
+	}
 } else {
 	import { valueBarrier } from "./secret";
 
@@ -181,6 +307,26 @@ when (c) {
 
 	function limbCount(md: Readonly<Modulus>): int32 {
 		return md.words;
+	}
+
+	function isP256(md: Readonly<Modulus>): boolean {
+		return false;
+	}
+
+	function p256Limbs(m: Limbs): boolean {
+		return false;
+	}
+
+	function mulP256(a: Limbs, b: Limbs): Limbs {
+		throw new Error("montgomery: the P-256 kernels are native only");
+	}
+
+	function addP256(a: Limbs, b: Limbs): Limbs {
+		throw new Error("montgomery: the P-256 kernels are native only");
+	}
+
+	function subP256(a: Limbs, b: Limbs): Limbs {
+		throw new Error("montgomery: the P-256 kernels are native only");
 	}
 
 	function maskOf(flag: uint32): Limb {
@@ -300,6 +446,8 @@ export struct Modulus {
 	/** The size in 32-bit words, 8 or 12, on every backend. */
 	words: int32;
 	m: Limbs;
+	/** Whether m is the P-256 field prime and the native backend takes its straight-line kernels. */
+	p256: boolean;
 	/** -m^-1 mod 2^limbBits. */
 	mPrime: Limb;
 	/** R^2 mod m: multiplying by it enters the Montgomery domain. */
@@ -326,7 +474,7 @@ export function modulus(
 	let inv = m0;
 	for (let i = 0; i < 6; i++) inv *= (2 as Limb) - m0 * inv;
 	return {
-		words, m: limbs(m), mPrime: (0 as Limb) - inv, r2: limbs(r2), one: limbs(one), invExp: limbs(invExp),
+		words, m: limbs(m), p256: p256Limbs(limbs(m)), mPrime: (0 as Limb) - inv, r2: limbs(r2), one: limbs(one), invExp: limbs(invExp),
 	};
 }
 
@@ -352,6 +500,7 @@ export function nonzero(md: Readonly<Modulus>, a: Limbs): uint32 {
 }
 
 export function mul(md: Readonly<Modulus>, a: Limbs, b: Limbs): Limbs {
+	if (isP256(md)) return mulP256(a, b);
 	return md.words == 8 ? mulWords(md, a, b, smallLimbs) : mulWords(md, a, b, largeLimbs);
 }
 
@@ -360,10 +509,12 @@ export function square(md: Readonly<Modulus>, a: Limbs): Limbs {
 }
 
 export function add(md: Readonly<Modulus>, a: Limbs, b: Limbs): Limbs {
+	if (isP256(md)) return addP256(a, b);
 	return md.words == 8 ? addWords(md, a, b, smallLimbs) : addWords(md, a, b, largeLimbs);
 }
 
 export function sub(md: Readonly<Modulus>, a: Limbs, b: Limbs): Limbs {
+	if (isP256(md)) return subP256(a, b);
 	return md.words == 8 ? subWords(md, a, b, smallLimbs) : subWords(md, a, b, largeLimbs);
 }
 
