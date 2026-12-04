@@ -154,6 +154,57 @@ export function run(): int32 {
 }
 `;
 
+const FLOW = `function mapAll<T, U>(each: () => T[], f: (item: T, i: int32) => U): U[] {
+	const out: U[] = [];
+	const xs = each();
+	for (let i: int32 = 0; i < xs.length; i += 1) out.push(f(xs[i], i));
+	return out;
+}
+
+export function For<T>(each: () => T[], children: (item: T) => int32): int32 {
+	let total: int32 = 0;
+	for (const n of mapAll<T, int32>(each, (item: T, i: int32): int32 => children(item) + i)) total += n;
+	return total;
+}
+
+export function plain(): int32 {
+	return 1;
+}
+`;
+
+const FLOW_USED_BY_LIBRARY = FLOW + `
+export function libraryNames(): int32 {
+	return For<string>((): string[] => ["lib"], (s: string): int32 => s.length);
+}
+`;
+
+const PLAIN_VIEW = `import { plain } from "../lib/flow";
+
+export function run(): int32 {
+	return plain();
+}
+`;
+
+const NAMES_VIEW = `import { plain, For } from "../lib/flow";
+
+export function run(): int32 {
+	const names: string[] = ["x", "yy"];
+	return plain() + For<string>((): string[] => names, (s: string): int32 => s.length);
+}
+`;
+
+const ITEMS_VIEW = `import { plain, For } from "../lib/flow";
+
+class Item {
+	label: string = "item";
+}
+
+export function run(): int32 {
+	const items: Item[] = [new Item()];
+	return plain() + For<Item>((): Item[] => items, (item: Item): int32 => item.label.length);
+}
+`;
+
 function freshDir(tag: string): string {
 	const dir = `${tmpDir()}/ms-raiserChunks-${tag}-${String(Math.floor(Math.random() * 1000000000))}`;
 	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
@@ -265,6 +316,46 @@ function viewFiles(): string[][] {
 	return [["app/main.ms", "import { run } from \"./view\";\n\nconsole.log(run());\n"], ["app/build.ms", fixture("newInstance/app/build.ms")], ["app/view.ms", PRESSING_VIEW], ["lib/slots.ms", SLOTS]];
 }
 
+function flowFiles(flow: string, view: string): string[][] {
+	return [["app/main.ms", "import { run } from \"./view\";\n\nconsole.log(run());\n"], ["app/build.ms", fixture("newInstance/app/build.ms")], ["app/view.ms", view], ["lib/flow.ms", flow]];
+}
+
+function editSteps(files: string[][], entryAt: string, edits: string[][][]): string {
+	const dir = freshDir("steps");
+	try {
+		writeProject(dir, files);
+		const entry = `${dir}/${entryAt}`;
+		const session = createBuildSession(true);
+		let before = chunksOf(entry, session);
+		const steps: string[] = [];
+		for (const edit of edits) {
+			writeProject(dir, edit);
+			const after = chunksOf(entry, session);
+			steps.push(changed(before, after));
+			before = after;
+		}
+		return steps.join(" | ");
+	} finally {
+		removeAll(dir);
+	}
+}
+
+function routinesOf(files: string[][], entryAt: string, chunkId: string, prefix: string): string {
+	const dir = freshDir("routines");
+	try {
+		writeProject(dir, files);
+		const built = compileRaiserChunks(`${dir}/${entryAt}`, newCliOptions());
+		const names: string[] = [];
+		for (const c of built.set.chunks) {
+			if (c.id != chunkId) continue;
+			for (const f of c.functions) if (f.source.name.startsWith(prefix)) names.push(f.source.name);
+		}
+		return names.join(",");
+	} finally {
+		removeAll(dir);
+	}
+}
+
 function sameOutput(files: string[][]): string {
 	const out = bothWays(files);
 	return out.startsWith("direct:") || out.includes("error") || out == "" ? out : "";
@@ -309,6 +400,24 @@ test "a handler edit that changes the captured environment of a library generic 
 	assert out == "", out;
 	const thrown = editChanges(viewFiles(), "app/main.ms", [["app/view.ms", THROWING_VIEW]]);
 	assert thrown == "view.ms", thrown;
+}
+
+test "an app edit that starts and stops using a library generic with callbacks changes only the app chunk" {
+	const out = sameOutput(flowFiles(FLOW, NAMES_VIEW));
+	assert out == "", out;
+	const names = editSteps(flowFiles(FLOW, PLAIN_VIEW), "app/main.ms", [[["app/view.ms", NAMES_VIEW]], [["app/view.ms", PLAIN_VIEW]]]);
+	assert names == "view.ms | view.ms", names;
+	const items = editSteps(flowFiles(FLOW, PLAIN_VIEW), "app/main.ms", [[["app/view.ms", ITEMS_VIEW]], [["app/view.ms", PLAIN_VIEW]]]);
+	assert items == "view.ms | view.ms", items;
+}
+
+test "a library that uses its own generic over string keeps that instance when the app starts and stops using it" {
+	const out = sameOutput(flowFiles(FLOW_USED_BY_LIBRARY, NAMES_VIEW));
+	assert out == "", out;
+	const kept = routinesOf(flowFiles(FLOW_USED_BY_LIBRARY, PLAIN_VIEW), "app/main.ms", "../lib/flow.ms", "For_");
+	assert kept != "", "the library chunk holds no instance of For";
+	const steps = editSteps(flowFiles(FLOW_USED_BY_LIBRARY, PLAIN_VIEW), "app/main.ms", [[["app/view.ms", NAMES_VIEW]], [["app/view.ms", PLAIN_VIEW]]]);
+	assert steps == "view.ms | view.ms", steps;
 }
 
 test "every app chunk is the same from a fresh compile, a warm session and another path" {
