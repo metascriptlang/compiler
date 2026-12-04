@@ -126,6 +126,7 @@ import "./awaitWaitPath";
 import "./inheritedCycleClassification";
 import "./ownedEdge";
 import "./unownedEdge";
+import "./arrayEdgeIdentity";
 import "./openSlotCycleClassification";
 import "./readonlyArrayHook";
 import "./readonlyRcFlavor";
