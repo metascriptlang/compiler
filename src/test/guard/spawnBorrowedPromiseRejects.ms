@@ -9,7 +9,8 @@
 // WHAT IT CATCHES: each callback verb on a borrowed promise (pending and settled), a borrowed
 //   promise passed on, and a promise held inside a borrowed object. A routine the task passes
 //   the promise to counts as the task itself when it attaches a callback, directly, one routine
-//   deeper, or through a field it reads; a routine that only awaits the promise stays legal.
+//   deeper, or through a field it reads; a routine that only awaits the promise stays legal. A
+//   closure the task calls counts the same, one level or two deep; a closure that only awaits stays legal.
 //
 // RED MEANS: one of the shapes compiled.
 //
@@ -20,6 +21,8 @@
 // GUARD-CHECK-FAIL spawn's task uses 'p' (passed to 'attach', which attaches a callback to it)
 // GUARD-CHECK-FAIL spawn's task uses 'p' (passed to 'forward', which attaches a callback to it)
 // GUARD-CHECK-FAIL spawn's task uses 'h' (passed to 'attachField', which attaches a callback to it)
+// GUARD-CHECK-FAIL spawn's task uses 'p' (passed to 'cb', which attaches a callback to it)
+// GUARD-CHECK-FAIL spawn's task uses 'p' (passed to 'outer', which attaches a callback to it)
 
 class Holder { p: Promise<int32> | null = null; }
 
@@ -50,7 +53,13 @@ async function main(): Promise<void> {
 	const i = spawn(() => { forward(p); return 1; }); // GUARD-REFUSED
 	const j = spawn(() => { attachField(h); return 1; }); // GUARD-REFUSED
 	const k = spawn(() => { waits(p); return 1; });
-	console.log(`${await a + await b + await c + await d + await e + await f + await g + await i + await j + await k + await p}`);
+	const cb = (): void => { p.then((x: int32) => x + 1); }; // GUARD-REFUSED
+	const outer = (): void => cb();
+	const awaits = async (): Promise<int32> => await p;
+	const l = spawn(() => { cb(); return 1; });
+	const m = spawn(() => { outer(); return 1; });
+	const n = spawn(() => { awaits(); return 1; });
+	console.log(`${await a + await b + await c + await d + await e + await f + await g + await i + await j + await k + await l + await m + await n + await p}`);
 }
 
 await main();
