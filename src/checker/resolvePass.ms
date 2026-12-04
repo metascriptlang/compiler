@@ -456,6 +456,10 @@ function inferScopeFind(name: string): Type | null {
 	return null;
 }
 
+function isOperatorOperand(text: string): boolean {
+	return splitTopLevel(text, "|").length < 2 && splitTopLevel(text, "&").length < 2;
+}
+
 function declareInfer(ctx: CheckerContext, name: string): Type {
 	const declared = inferDeclared;
 	if (declared == null) return createGenericParam(name);
@@ -877,7 +881,7 @@ function resolveMappedMember(m: MappedMember, text: string, ctx: CheckerContext,
 	let mods = m.modifiers;
 	let source: Type | null = null;
 	let constraint: Type;
-	if (m.constraint.startsWith("keyof ")) {
+	if (m.constraint.startsWith("keyof ") && isOperatorOperand(m.constraint)) {
 		source = resolveAnnotation(m.constraint.slice(6, m.constraint.length), ctx, line, col);
 		if (source.kind == TypeKind.Error) return source;
 		mods = mods.incl(MappedModifier.KeyOfDeclared);
@@ -1242,7 +1246,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 	if (trimmed.length > 7 && trimmed.slice(0, 7) == "typeof ") return resolveTypeQuery(ctx, trimmed.slice(7, trimmed.length).trim(), line, col);
 
 	// Tier 3: infer X — produce a GenericParam placeholder for conditional type unification
-	if (trimmed.length > 6 && trimmed.slice(0, 6) == "infer ") {
+	if (trimmed.length > 6 && trimmed.slice(0, 6) == "infer " && isOperatorOperand(trimmed)) {
 		const inferName = trimmed.slice(6, trimmed.length).trim();
 		if (inferName != "") return declareInfer(ctx, inferName);
 	}
@@ -4138,6 +4142,15 @@ test "null | Ptr<boolean> stays Union(Ptr, Null)" {
 test "a readonly property of an object type is named without its modifier" {
 	const s = peelToStructOrUnion(resolveWith("{ readonly mark: string; title: string }"));
 	assert s != null && s.typeNames.length == 2 && s.typeNames[0] == "mark";
+}
+
+test "infer binds tighter than the union around it" {
+	assert resolveWith("{ mark: string | null } extends { mark: infer X | null } ? X : boolean").kind == TypeKind.String;
+}
+
+test "keyof binds tighter than the union of a mapped type's keys" {
+	const s = peelToStructOrUnion(resolveWith("{ [K in keyof { a: string } | \"m\"]: int32 }"));
+	assert s != null && s.kind == TypeKind.Struct && s.typeNames.length == 2 && s.typeNames[1] == "m";
 }
 
 test "string | null wraps as Maybe<string>" {
