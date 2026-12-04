@@ -776,7 +776,12 @@ function cellInner(c: Readonly<Cell>, q: (p: string) => string): string {
 		return "node " + q(esmEntryJs(c)) + " > " + q(c.dir + "out.log") + " 2>&1";
 	}
 	if (c.lane == "raiser") {
-		return MSC_CMD + " run --target=raiser" + RAISER_FLAGS + " " + q(c.bin) + " > " + q(c.dir + "out.log") + " 2> " + q(c.dir + "err.log");
+		// The native cell of an @maxrss program keeps stdout apart from stderr, so its output
+		// is compared as stdout; the Raiser cell takes the same split.
+		const stderrTo = c.spec.maxRssMb >= 0.0 ? "2> " + q(c.dir + "err.log") : "2>&1";
+		const run = MSC_CMD + " run --target=raiser" + RAISER_FLAGS + " " + q(c.bin) + " > " + q(c.dir + "out.log") + " " + stderrTo;
+		const sink = q(c.dir + "toolchain.log");
+		return IS_WIN ? "del /q " + sink + " 2>nul\r\nset \"MSC_DIAGNOSTICS=" + winPath(c.dir) + "toolchain.log\"\r\n" + run : "rm -f " + sink + "; MSC_DIAGNOSTICS=" + sink + " " + run;
 	}
 	if (c.spec.maxRssMb >= 0.0) {
 		// wintime prints the `time -l` RSS line to stderr, same as macOS.
