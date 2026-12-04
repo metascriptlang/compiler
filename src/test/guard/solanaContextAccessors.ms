@@ -43,10 +43,9 @@ function accessor(): string {
 		if (!name.endsWith(".c")) continue;
 		const text = readFile(`${folder}/${name}`);
 		if (!text.ok) continue;
-		const head = text.value.indexOf("static inline uint64_t msSolAccountAt__");
+		const head = text.value.indexOf("static inline uint64_t msSolAccountAt__SstdZsolanaZkernelOcms_u0(uint64_t index_p0) {\n");
 		if (head < 0) continue;
-		const open = text.value.indexOf(") {\n", head);
-		if (open < 0) continue;
+		const open = head;
 		const close = text.value.indexOf("\n}\n", open);
 		if (close > open) return text.value.slice(open, close);
 	}
