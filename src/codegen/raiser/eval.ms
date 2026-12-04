@@ -9,7 +9,7 @@ import { parseAsBuildOf } from "../../parser/context";
 import { checkProgram, checkProgramOnPrelude, preludeBuilding, standalonePreludeCtx, checkProgramWithRegistry, checkProgramWithRegistryCancellable, buildPreludeContext, loadPreludeStdModule, registerSeedSymbols, clearSeedSymbols } from "../../checker/checkPass";
 import { DispatchRegistry, createDispatchRegistry, ExportRegistry, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
 import { sameType } from "../../checker/compat";
-import { withDuVariantsApart, typeDisplayName, createUnifyBindings, unifyType } from "../../checker/types";
+import { withDuVariantsApart, typeDisplayName, createUnifyBindings, unifyType, heldForProcess } from "../../checker/types";
 import { lookupSymbol, isMetaBuiltin } from "../../checker/symbol";
 import { layoutOf, slotKindsOf } from "./valueCopy";
 import { metaNodeModulePath, isMetaNodeSym } from "../../compiler/meta/nodeSym";
@@ -79,7 +79,7 @@ function raiserPreludeCtx(): CheckerContext {
 		const root = resolveRuntimeDir();
 		const stdPath = root != "" ? join(root, "std") : "";
 		_raiserPreludeBuilding = true;
-		_raiserPreludeCtx = keepingComptimeOuter((): CheckerContext => underLiftedOps(_engine != null ? _engine.lifted : freshLiftedOps(), (): CheckerContext => withDuVariantsApart((): CheckerContext => buildPreludeContext(stdPath, ".rms"))));
+		_raiserPreludeCtx = heldForProcess((): CheckerContext => keepingComptimeOuter((): CheckerContext => underLiftedOps(_engine != null ? _engine.lifted : freshLiftedOps(), (): CheckerContext => withDuVariantsApart((): CheckerContext => buildPreludeContext(stdPath, ".rms")))));
 		_raiserPreludeBuilding = false;
 	}
 	return _raiserPreludeCtx;
@@ -598,7 +598,8 @@ function jsTierScope(jsPath: string): Symbol[] | null {
 	const specifier = stdModuleName(jsPath);
 	if (specifier == "" || !(exists(stem + ".rms") || exists(stem + ".ms"))) return null;
 	const root = resolveRuntimeDir();
-	keepingComptimeOuter((): void => loadPreludeStdModule(raiserPreludeCtx(), specifier, root != "" ? join(root, "std") : "", ".rms"));
+	const prelude = raiserPreludeCtx();
+	heldForProcess((): void => keepingComptimeOuter((): void => loadPreludeStdModule(prelude, specifier, root != "" ? join(root, "std") : "", ".rms")));
 	_vmPreludeSyms = null;
 	_vmStdHelpers = null;
 	return scopes.get(stem + ".rms") ?? scopes.get(stem + ".ms") ?? null;

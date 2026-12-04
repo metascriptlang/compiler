@@ -160,12 +160,67 @@ function refuseTypeDuringEmission(): void {
 	if (_queryCachesReadOnly) throw new Error(`internal: a type is created during emission, which reads only the types the checker built`);
 }
 
-// Every type the compile makes stays alive until it exits: a type names the types it is built from Unowned.
-const heldTypes: Type[] = [];
+export function processTypeCount(): int32 {
+	return processHold.types.length as int32;
+}
+
+export function swapHeldTypes(next: TypeHold | null): TypeHold {
+	const prev = _hold;
+	_hold = next ?? processHold;
+	return prev;
+}
+
+function underProcessHold<T>(work: () => T): T {
+	const symbols = swapHeldSymbols(null);
+	const types = swapHeldTypes(null);
+	try {
+		return work();
+	} finally {
+		swapHeldSymbols(symbols);
+		swapHeldTypes(types);
+	}
+}
+
+export function heldForProcess<T>(work: () => T): T {
+	try {
+		return underProcessHold(work);
+	} finally {
+		_wellKnownBaseline = wellKnownTypes().map((t: Type): Type => wellKnownState(t));
+	}
+}
+
+let _wellKnownBaseline: Type[] | null = null;
+
+function wellKnownState(t: Type): Type {
+	const copy = typeOfKind(t.kind);
+	copyWellKnown(t, copy);
+	return copy;
+}
+
+function copyWellKnown(from: Type, to: Type): void {
+	assignType(to, from);
+	to.attachedOps = [...from.attachedOps];
+	to.sym = from.sym;
+	to.typeInst = from.typeInst;
+	to.readonlyView = from.readonlyView;
+	to.mutableView = from.mutableView;
+	to.ownedType = from.ownedType;
+	to.plainType = from.plainType;
+}
+
+export function restoreWellKnownTypes(): void {
+	const known = wellKnownTypes();
+	if (_wellKnownBaseline == null) {
+		_wellKnownBaseline = known.map((t: Type): Type => wellKnownState(t));
+		return;
+	}
+	for (let i = 0; i < known.length; i += 1) copyWellKnown(_wellKnownBaseline![i], known[i]);
+}
 
 export function holdType(t: Type): Type {
 	refuseTypeDuringEmission();
-	heldTypes.push(t);
+	_hold.types.push(t);
+	if (_hold == processHold) _processHeld.add(t);
 	return t;
 }
 
@@ -253,7 +308,31 @@ export function anonStructName(fieldNames: string[], fieldTypes: readonly Unowne
 enum Wrapper { Array, Span, Ref, Arc, Ptr, Cursor, Borrow, Var, OutVar, Sink }
 
 const WRAPPER_KINDS: TypeKind[] = [TypeKind.Array, TypeKind.Span, TypeKind.Ref, TypeKind.Ref, TypeKind.Ptr, TypeKind.Cursor, TypeKind.Borrow, TypeKind.Var, TypeKind.Var, TypeKind.Sink];
-const _wrappers: HashMap<Type, Type>[] = WRAPPER_KINDS.map((kind: TypeKind): HashMap<Type, Type> => new HashMap<Type, Type>());
+
+export class TypeHold {
+	types: Type[] = [];
+	wrappers: HashMap<Type, Type>[] = WRAPPER_KINDS.map((kind: TypeKind): HashMap<Type, Type> => new HashMap<Type, Type>());
+	maybeTypes: Type[] = [];
+	maybeNames: string[] = [];
+	maybeLog: MaybeEntry[] = [];
+	stringLiterals: Map<string, Type> = new Map<string, Type>();
+	numberLiterals: Map<string, Type> = new Map<string, Type>();
+	enumLiterals: HashMap<Type, Map<string, Type>> = new HashMap<Type, Map<string, Type>>();
+	builtinBases: HashMap<string, Type> = new HashMap<string, Type>();
+}
+
+const processHold = new TypeHold();
+let _hold: TypeHold = processHold;
+const _processHeld = new HashSet<Type>();
+
+function derivedFrom(base: Type, derive: () => Type): Type {
+	if (_hold == processHold || !_processHeld.has(base)) return derive();
+	return heldForProcess(derive);
+}
+
+function heldHolds(): TypeHold[] {
+	return _hold == processHold ? [processHold] : [_hold, processHold];
+}
 
 function freshWrapper(kind: TypeKind, inner: Type | null, flags: BitSet<TypeFlag>): Type {
 	return holdType({
@@ -266,10 +345,12 @@ function freshWrapper(kind: TypeKind, inner: Type | null, flags: BitSet<TypeFlag
 function sharedWrapper(slot: Wrapper, inner: Type | null, flags: BitSet<TypeFlag>): Type {
 	const kind = WRAPPER_KINDS[slot as number];
 	if (inner == null) return freshWrapper(kind, inner, flags);
-	const known = _wrappers[slot as number].get(inner);
-	if (known != null && known.typeReturn == inner && known.typeFlags == flags) return known;
+	for (const hold of heldHolds()) {
+		const known = hold.wrappers[slot as number].get(inner);
+		if (known != null && known.typeReturn == inner && known.typeFlags == flags) return known;
+	}
 	const t = freshWrapper(kind, inner, flags);
-	_wrappers[slot as number].set(inner, t);
+	_hold.wrappers[slot as number].set(inner, t);
 	return t;
 }
 
@@ -285,7 +366,8 @@ export function isSharedWrapper(t: Readonly<Type>): boolean {
 	const inner = t.typeReturn;
 	if (inner == null) return false;
 	for (let slot = 0; slot < WRAPPER_KINDS.length; slot += 1) {
-		if (WRAPPER_KINDS[slot] == t.kind && _wrappers[slot].get(inner) == t) return true;
+		if (WRAPPER_KINDS[slot] != t.kind) continue;
+		for (const hold of heldHolds()) if (hold.wrappers[slot].get(inner) == t) return true;
 	}
 	return false;
 }
@@ -427,13 +509,11 @@ export function createEnum(name: string, members: string[], values: number[] = [
 const _resultParams: Type[] = [createGenericParam("T"), createGenericParam("E")];
 const _iteratorResultParam: Type = createGenericParam("T");
 
-const _builtinBases = new HashMap<string, Type>();
-
 function builtinBase(name: string, make: () => Type): Type {
-	const known = _builtinBases.get(name);
+	const known = _hold.builtinBases.get(name) ?? processHold.builtinBases.get(name);
 	if (known != null) return known;
 	const base = make();
-	_builtinBases.set(name, base);
+	_hold.builtinBases.set(name, base);
 	return base;
 }
 
@@ -1058,20 +1138,20 @@ export function duVariantRegistry(): Type[] {
 
 export function resetDuVariantRegistry(): void {
 	_duVariantRegistry = emptyDuVariantRegistry();
-	_builtinBases.clear();
+	_hold.builtinBases.clear();
 }
 
 export function withDuVariantsApart<T>(build: () => T): T {
 	const registry = _duVariantRegistry;
 	const bases: [string, Type][] = [];
-	for (const [name, base] of _builtinBases) bases.push([name, base]);
+	for (const [name, base] of _hold.builtinBases) bases.push([name, base]);
 	resetDuVariantRegistry();
 	try {
 		return build();
 	} finally {
 		_duVariantRegistry = registry;
-		_builtinBases.clear();
-		for (const [name, base] of bases) _builtinBases.set(name, base);
+		_hold.builtinBases.clear();
+		for (const [name, base] of bases) _hold.builtinBases.set(name, base);
 	}
 }
 
@@ -1313,16 +1393,20 @@ export function refuseWrittenSharedTypes(): void {
 		if (isSharedScalar(i as TypeKind)) refuseWritten(writtenFieldOf(_sysTypes[i], i as TypeKind, "", 0, null, plain), (): string => (i as TypeKind).toString());
 	}
 	for (const t of _sealedSysTypes) refuseWritten(writtenFieldOf(t, t.kind, "", 0, null, t.kind == TypeKind.Unknown ? plain.incl(TypeFlag.HasAsgn) : plain), (): string => t.kind.toString());
-	for (let slot = 0; slot < _wrappers.length; slot += 1) {
-		for (const [inner, t] of _wrappers[slot]) {
+	for (const hold of heldHolds()) refuseWrittenHeld(hold, plain);
+}
+
+function refuseWrittenHeld(hold: TypeHold, plain: BitSet<TypeFlag>): void {
+	for (let slot = 0; slot < hold.wrappers.length; slot += 1) {
+		for (const [inner, t] of hold.wrappers[slot]) {
 			const flags = slot == (Wrapper.Sink as number) && t.typeFlags.has(TypeFlag.HasAsgn) ? plain.incl(TypeFlag.HasAsgn) : wrapperFlags(slot as Wrapper);
 			refuseWritten(writtenFieldOf(t, WRAPPER_KINDS[slot], "", 0, t.typeReturn, flags), (): string => `${WRAPPER_KINDS[slot].toString()} of ${inner.kind.toString()} ${inner.typeName}`);
 		}
 	}
-	for (const [value, t] of _stringLiterals) refuseWritten(writtenFieldOf(t, TypeKind.StringLiteral, value, 0, null, plain), (): string => `"${value}"`);
-	for (const [key, t] of _numberLiterals) refuseWritten(writtenFieldOf(t, TypeKind.NumberLiteral, t.typeName, 0, t.typeReturn, plain), (): string => key);
+	for (const [value, t] of hold.stringLiterals) refuseWritten(writtenFieldOf(t, TypeKind.StringLiteral, value, 0, null, plain), (): string => `"${value}"`);
+	for (const [key, t] of hold.numberLiterals) refuseWritten(writtenFieldOf(t, TypeKind.NumberLiteral, t.typeName, 0, t.typeReturn, plain), (): string => key);
 	for (const t of _booleanLiterals) refuseWritten(writtenFieldOf(t, TypeKind.BooleanLiteral, t.typeName, 0, null, plain), (): string => t.typeName);
-	for (const [enumType, members] of _enumLiterals) {
+	for (const [enumType, members] of hold.enumLiterals) {
 		for (const [member, t] of members) refuseWritten(writtenFieldOf(t, TypeKind.EnumLiteral, t.typeName, 1, enumType, plain), (): string => `${t.typeName}.${member}`);
 	}
 }
@@ -1874,9 +1958,6 @@ export function findVariantByStringDiscriminant(unionType: Readonly<Type | null>
 // Wrapper struct { value: T, present: bool } for non-pointer types.
 // Ref/Ptr types are inherently nullable (NULL pointer = sentinel) — no wrapper.
 // Cached per-inner-type identity.
-const _maybeCache: Type[] = [];
-const _maybeCacheNames: string[] = [];
-const _maybeLog: MaybeEntry[] = [];
 
 export interface MaybeEntry {
 	key: string;
@@ -1884,11 +1965,11 @@ export interface MaybeEntry {
 }
 
 export function maybeMark(): int32 {
-	return _maybeLog.length as int32;
+	return _hold.maybeLog.length as int32;
 }
 
 export function maybeEntriesFrom(mark: int32): MaybeEntry[] {
-	return _maybeLog.slice(mark);
+	return _hold.maybeLog.slice(mark);
 }
 
 export function replayMaybeEntries(entries: MaybeEntry[]): void {
@@ -1896,13 +1977,13 @@ export function replayMaybeEntries(entries: MaybeEntry[]): void {
 }
 
 function setMaybeEntry(key: string, t: Type): void {
-	const i = _maybeCacheNames.indexOf(key);
+	const i = _hold.maybeNames.indexOf(key);
 	if (i >= 0) {
-		_maybeCache[i] = t;
+		_hold.maybeTypes[i] = t;
 		return;
 	}
-	_maybeCache.push(t);
-	_maybeCacheNames.push(key);
+	_hold.maybeTypes.push(t);
+	_hold.maybeNames.push(key);
 }
 
 // Stable cache key for Maybe<T> dedup. Named types (struct, interface, class,
@@ -1969,13 +2050,9 @@ export function createMaybeType(inner: Type): Type {
 	// Pointer types are inherently nullable — no wrapper needed (reference parity: nullable pointers)
 	if (inner.kind == TypeKind.Ref || inner.kind == TypeKind.Ptr) return inner;
 	const key = maybeCacheKey(inner);
-	let i = 0;
-	while (i < _maybeCacheNames.length) {
-		if (_maybeCacheNames[i] == key) {
-			if (maybePayloadIs(_maybeCache[i], inner)) return _maybeCache[i];
-			break;
-		}
-		i += 1;
+	for (const hold of heldHolds()) {
+		const i = hold.maybeNames.indexOf(key);
+		if (i >= 0 && maybePayloadIs(hold.maybeTypes[i], inner)) return hold.maybeTypes[i];
 	}
 	const t = emptyType();
 	t.kind = TypeKind.Struct;
@@ -1987,32 +2064,32 @@ export function createMaybeType(inner: Type): Type {
 	propagateToOwner(t, inner);
 	if (!_queryCachesReadOnly) {
 		setMaybeEntry(key, t);
-		_maybeLog.push({ key, type: t });
+		_hold.maybeLog.push({ key, type: t });
 	}
 	return t;
 }
 
 export function maybeCacheSize(): int32 {
-	return _maybeCacheNames.length as int32;
+	return _hold.maybeNames.length as int32;
 }
 
 export function maybeCacheKeys(): string[] {
 	const keys: string[] = [];
-	for (const key of _maybeCacheNames) keys.push(key);
+	for (const key of _hold.maybeNames) keys.push(key);
 	return keys;
 }
 
 export function maybeCacheTypes(): Type[] {
 	const types: Type[] = [];
-	for (const t of _maybeCache) types.push(t);
+	for (const t of _hold.maybeTypes) types.push(t);
 	return types;
 }
 
 export function replayMaybeCache(keys: string[], types: Type[]): void {
 	if (keys.length != types.length) throw new Error(`internal: ${keys.length} Maybe cache keys replayed with ${types.length} types`);
 	for (let i = 0; i < keys.length; i += 1) {
-		_maybeCacheNames.push(keys[i]);
-		_maybeCache.push(types[i]);
+		_hold.maybeNames.push(keys[i]);
+		_hold.maybeTypes.push(types[i]);
 	}
 }
 
@@ -2062,6 +2139,10 @@ export function createArc(inner: Type | null): Type {
 export function createOwned(ref: Type): Type {
 	if (isOwnedRef(ref)) return ref;
 	if (ref.ownedType != null) return ref.ownedType;
+	return derivedFrom(ref, (): Type => ownedOf(ref));
+}
+
+function ownedOf(ref: Type): Type {
 	const c = copyTypeShallow(ref);
 	c.typeFlags = c.typeFlags.incl(TypeFlag.IsOwned);
 	c.plainType = ref;
@@ -2187,6 +2268,10 @@ export function isSinkTypeForParam(t: Readonly<Type | null>): boolean {
 
 export function withoutOwned(t: Type): Type {
 	if (t.plainType != null && !isUnownedRef(t)) return t.plainType;
+	return derivedFrom(t, (): Type => plainOf(t));
+}
+
+function plainOf(t: Type): Type {
 	if (t.kind == TypeKind.Ref && isOwnedRef(t)) {
 		const c = copyTypeShallow(t);
 		c.typeFlags = c.typeFlags.excl(TypeFlag.IsOwned);
@@ -2502,6 +2587,10 @@ export function createReadonlyView(t: Type | null): Type {
 	if (t == null) return null as unknown as Type;
 	if (isReadonlyView(t)) return t;
 	if (t.readonlyView != null) return t.readonlyView;
+	return derivedFrom(t, (): Type => readonlyViewOf(t));
+}
+
+function readonlyViewOf(t: Type): Type {
 	const viewable = t.kind == TypeKind.Array || t.kind == TypeKind.Unknown || t.kind == TypeKind.Span || t.kind == TypeKind.GenericParam
 		|| t.kind == TypeKind.Ptr || (t.kind == TypeKind.Ref && !isAtomicRef(t))
 		|| ((t.kind == TypeKind.Struct || t.kind == TypeKind.Union) && structCarriesRef(t, 0))
@@ -2533,6 +2622,10 @@ export function withoutReadonlyView(t: Type | null): Type {
 	if (t == null) return null as unknown as Type;
 	if (!isReadonlyView(t)) return t;
 	if (t.mutableView != null) return t.mutableView;
+	return derivedFrom(t, (): Type => mutableViewOf(t));
+}
+
+function mutableViewOf(t: Type): Type {
 	const c = copyTypeShallow(t);
 	c.typeFlags = c.typeFlags.excl(TypeFlag.IsReadonly);
 	c.readonlyView = t;
@@ -3142,6 +3235,7 @@ function madeInstance(base: Type | null, name: string, flags: BitSet<TypeFlag>, 
 	if (made == null) return null;
 	for (const known of made) {
 		const inst = known.made;
+		if (_hold == processHold && !_processHeld.has(inst)) continue;
 		if (inst.typeName != name || instanceIdentityFlags(inst.typeFlags) != instanceIdentityFlags(flags) || !sameTypeObjects(inst.typeChildren, args)) continue;
 		inst.typeFlags = inst.typeFlags.union(flags);
 		return inst;
@@ -3608,19 +3702,18 @@ export function destrObjectRestType(srcType: Type | null, taken: string[]): Type
 	return createRef(spelled(createStruct(anonStructName(names, types), names, types, false)));
 }
 
-const _stringLiterals = new Map<string, Type>();
-const _numberLiterals = new Map<string, Type>();
 const _booleanLiterals: Type[] = [];
-const _enumLiterals = new HashMap<Type, Map<string, Type>>();
 
 // StringLiteral: a specific string value as a type (TypeScript parity).
 export function createStringLiteral(value: string): Type {
-	const known = _stringLiterals.get(value);
-	if (known != null) return known;
+	for (const hold of heldHolds()) {
+		const known = hold.stringLiterals.get(value);
+		if (known != null) return known;
+	}
 	const t = emptyType();
 	t.kind = TypeKind.StringLiteral;
 	t.typeName = value;
-	_stringLiterals.set(value, t);
+	_hold.stringLiterals.set(value, t);
 	return t;
 }
 
@@ -3628,14 +3721,16 @@ export function createNumberLiteral(name: string, base: Type): Type {
 	const shared = isSharedScalar(base.kind) && isSysType(base);
 	const key = shared ? name + "|" + (base.kind as number).toString() : "";
 	if (shared) {
-		const known = _numberLiterals.get(key);
-		if (known != null) return known;
+		for (const hold of heldHolds()) {
+			const known = hold.numberLiterals.get(key);
+			if (known != null) return known;
+		}
 	}
 	const t = emptyType();
 	t.kind = TypeKind.NumberLiteral;
 	t.typeName = name;
 	t.typeReturn = base;
-	if (shared) _numberLiterals.set(key, t);
+	if (shared) _hold.numberLiterals.set(key, t);
 	return t;
 }
 
@@ -3673,12 +3768,14 @@ export function isStringLiteral(t: Type | null): boolean {
 // Required for discriminated union narrowing on `ok: true | false` discriminants.
 export function createBooleanLiteral(value: boolean): Type {
 	if (_booleanLiterals.length == 0) {
-		for (const name of ["false", "true"]) {
-			const t = emptyType();
-			t.kind = TypeKind.BooleanLiteral;
-			t.typeName = name;
-			_booleanLiterals.push(t);
-		}
+		underProcessHold((): void => {
+			for (const name of ["false", "true"]) {
+				const t = emptyType();
+				t.kind = TypeKind.BooleanLiteral;
+				t.typeName = name;
+				_booleanLiterals.push(t);
+			}
+		});
 	}
 	return _booleanLiterals[value ? 1 : 0];
 }
@@ -3724,13 +3821,15 @@ function enumStorageOf(t: Readonly<Type>): TypeKind {
 }
 
 export function createEnumLiteral(enumType: Type, memberName: string): Type {
-	let members = _enumLiterals.get(enumType);
+	for (const hold of heldHolds()) {
+		const known = hold.enumLiterals.get(enumType)?.get(memberName);
+		if (known != null && known.typeName == enumType.typeName) return known;
+	}
+	let members = _hold.enumLiterals.get(enumType);
 	if (members == null) {
 		members = new Map<string, Type>();
-		_enumLiterals.set(enumType, members);
+		_hold.enumLiterals.set(enumType, members);
 	}
-	const known = members.get(memberName);
-	if (known != null && known.typeName == enumType.typeName) return known;
 	const t = emptyType();
 	t.kind = TypeKind.EnumLiteral;
 	t.typeName = enumType.typeName;
@@ -8421,7 +8520,7 @@ test "a defaulted binding sheds null" {
 	assert destrDefaultedType(null) == null;
 }
 
-import { makeSymbol, symbolKeyIn } from "./symbol";
+import { makeSymbol, symbolKeyIn, swapHeldSymbols } from "./symbol";
 
 test "a tuple names its nominal members by declaring symbol" {
 	const a = createStruct("TupleCell", ["text"], [stringType()], false);

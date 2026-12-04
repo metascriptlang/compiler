@@ -186,7 +186,7 @@ function preludeModuleDeclares(prelude: CheckerContext, modulePath: string, owne
 	return false;
 }
 
-const _preludeBodyCtxs = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
+let _preludeBodyCtxs = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
 
 export function preludeBodyCtx(ctx: CheckerContext, modulePath: string): CheckerContext {
 	let views = _preludeBodyCtxs.get(ctx);
@@ -217,6 +217,7 @@ export function resetInstantiationState(): void {
 	_instanceHookChecks = [];
 	_hookScans = [];
 	_hookChanges = 0;
+	_preludeBodyCtxs = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
 }
 
 export interface InstanceHookCheck {

@@ -525,12 +525,22 @@ export function makeSymbol(name: string, kind: SymbolKind, symType: Type | null,
 	return makeSymbolState(name, kind, symType, mutable, SymbolState.Hollow);
 }
 
-// Every symbol the compile makes stays alive until it exits: a type names its symbol, and a symbol its owner, Unowned.
-const heldSymbols: Symbol[] = [];
+const processSymbols: Symbol[] = [];
+let heldSymbols: Symbol[] = processSymbols;
 let _symbolsSealed = false;
 
 export function sealSymbols(sealed: boolean): void {
 	_symbolsSealed = sealed;
+}
+
+export function processSymbolCount(): int32 {
+	return processSymbols.length as int32;
+}
+
+export function swapHeldSymbols(next: Symbol[] | null): Symbol[] {
+	const prev = heldSymbols;
+	heldSymbols = next ?? processSymbols;
+	return prev;
 }
 
 export function holdSymbol(sym: Symbol): Symbol {

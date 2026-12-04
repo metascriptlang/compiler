@@ -1733,7 +1733,11 @@ function constructionSummary(w: WriteEffects, cls: Symbol): WriteSummary {
 	return s;
 }
 
-const _summaryDigests = new HashMap<WriteSummary, string>();
+let _summaryDigests = new HashMap<WriteSummary, string>();
+
+export function resetSummaryDigests(): void {
+	_summaryDigests = new HashMap<WriteSummary, string>();
+}
 
 function summaryDigest(s: WriteSummary): string {
 	const memo = _summaryDigests.get(s);

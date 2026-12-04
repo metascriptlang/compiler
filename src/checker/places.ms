@@ -519,6 +519,10 @@ function opaque(t: Type): boolean {
 
 let reachMemo = new HashMap<Type, Type[]>();
 
+export function resetReachMemo(): void {
+	reachMemo = new HashMap<Type, Type[]>();
+}
+
 function reachableFrom(t: Type): Type[] {
 	const known = reachMemo.get(t);
 	if (known != null) return known;
