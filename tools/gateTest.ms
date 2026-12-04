@@ -1,5 +1,7 @@
-import { argv, cwd, envPairs, execFileCapture, exit, pid } from "std/process";
+import { argv, cwd, envPairs, execFileCapture, exit, findOnPath, pid, platform } from "std/process";
+import { tmpDir } from "std/os";
 import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
+import { resolve } from "std/fs/path";
 import { blindToTiers, compilerPath, GRAPH_LANES_WINDOWS, laneLog, partName, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
 import { liveTickets, testPeakKb, Ticket } from "./gate/drive";
@@ -14,21 +16,24 @@ interface CaseResult {
 }
 
 const params = argv.slice(1).filter((a: string): boolean => !a.startsWith("--"));
-const compiler = params.length > 0 && params[0].startsWith("/") ? params[0] : `${cwd()}/${params.length > 0 ? params[0] : "msc"}`;
+const compiler = resolve(params.length > 0 ? params[0] : "msc", cwd());
 
 function makeRoot(): string {
 	let n = performance.now() as int64;
-	while (exists(`/tmp/msc-gate-verdict-${n}`)) n = n + 1;
-	ensureDir(`/tmp/msc-gate-verdict-${n}`);
-	return `/tmp/msc-gate-verdict-${n}`;
+	const base = resolve(platform == "windows" ? tmpDir() : "/tmp", cwd());
+	while (exists(`${base}/msc-gate-verdict-${n}`)) n = n + 1;
+	ensureDir(`${base}/msc-gate-verdict-${n}`);
+	return `${base}/msc-gate-verdict-${n}`;
 }
 
+const shell = platform == "windows" ? findOnPath("bash") : "bash";
 const root = makeRoot();
 const results: CaseResult[] = [];
 const tool = `${root}/gate`;
 const built = execFileCapture(compiler, ["build", "tools/gate.ms", `--output=${tool}`], cwd());
 if (!built.ok) {
-	console.log(`FAIL  tools/gate.ms builds  expected=built actual=${(built.error.output + built.error.errorOutput).trim()}`);
+	const diagnostic = (built.error.output + built.error.errorOutput).trim();
+	console.log(`FAIL  tools/gate.ms builds  expected=built actual=${diagnostic || built.error.message}`);
 	exit(1);
 }
 
@@ -229,7 +234,7 @@ record("a TSan rerun that finds the same race on both sides exonerates the slice
 		.concat(threeRaceSlice), "run logs"));
 
 function inRepo(program: string, args: string[]): string {
-	const r = execFileCapture(program, args, `${root}/repo`);
+	const r = execFileCapture(program == "bash" ? shell : program, args, `${root}/repo`);
 	return (r.ok ? r.value : `${r.error.output}${r.error.errorOutput}exit ${r.error.exitCode}`).trim().split("\n").map((l: string): string => l.trim()).join("|");
 }
 ensureDir(`${root}/repo`);
@@ -265,7 +270,7 @@ record("a failed main setup cannot exonerate a red from trial logs left on disk"
 	failedSetup.includes("new: hookOrder") && failedSetup.includes("reruns in main's checkout did not finish") && !failedSetup.includes("not the slice's: hookOrder") ? "stays new" : failedSetup);
 
 function inCheckout(program: string, args: string[]): string[] {
-	const r = execFileCapture(program, args, cwd());
+	const r = execFileCapture(program == "bash" ? shell : program, args, cwd());
 	return (r.ok ? r.value : `${r.error.output}${r.error.errorOutput}exit ${r.error.exitCode}`).split("\n");
 }
 const imagined = [
@@ -289,7 +294,7 @@ record("every path of the tree, and paths at the edges of each rule, reach the l
 
 ensureDir(`${root}/picked`);
 function inPicked(program: string, args: string[]): string {
-	const r = execFileCapture(program, args, `${root}/picked`);
+	const r = execFileCapture(program == "bash" ? shell : program, args, `${root}/picked`);
 	return (r.ok ? r.value : `${r.error.output}${r.error.errorOutput}exit ${r.error.exitCode}`).trim().split("\n").map((l: string): string => l.trim()).join("|");
 }
 inPicked("bash", ["-c", [
