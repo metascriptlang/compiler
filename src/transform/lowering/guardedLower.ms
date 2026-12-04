@@ -14,7 +14,7 @@ import { lowerForStmt } from "./forLoopLower";
 import { moveDoWhileTestIntoBody, moveWhileTestIntoBody } from "./jumpRetarget";
 import { Spiller, lowerOperandList, lowerAssign } from "./operandOrder";
 import { lowerShortCircuitExpr } from "./conditionalExprLower";
-import { makeIdentResolved, makeBlock, makeVarDecl, makeExprStmt, makeNull, makeIf, makeAssign, makeReturn } from "../util";
+import { makeIdentResolved, makeBlock, makeVarDecl, makeExprStmt, makeIf, makeAssign, makeReturn, makeDefaultValue } from "../util";
 
 export type KindHoister = (node: Node, hoisted: Node[], ctx: TransformContext) => Node;
 
@@ -74,7 +74,7 @@ export function lowerGuardedTernary(expr: Node, hoisted: Node[], ctx: TransformC
 	const cd = expr.data as ConditionalExprData;
 	const loc = expr.location;
 	const t = freshTempSym(ctx, "gtern", expr.nodeType);
-	const letDecl = makeVarDecl(t.name, makeNull(loc), DeclKind.Let, loc);
+	const letDecl = makeVarDecl(t.name, makeDefaultValue(expr.nodeType, loc), DeclKind.Let, loc);
 	letDecl.resolvedSym = t;
 	if (expr.nodeType != null) { letDecl.nodeType = expr.nodeType; }
 	hoisted.push(letDecl);
