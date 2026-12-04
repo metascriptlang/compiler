@@ -1457,6 +1457,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 				const colonIdx = findChar(field, ":");
 				if (colonIdx > 0) {
 					let fname = field.slice(0, colonIdx).trim();
+					if (fname.startsWith("readonly ")) fname = fname.slice(9, fname.length).trim();
 					let fieldIsOptional = false;
 					if (fname.endsWith("?")) {
 						fname = fname.slice(0, fname.length - 1).trim();
@@ -4132,6 +4133,11 @@ test "null | Ptr<boolean> stays Union(Ptr, Null)" {
 	assert t.typeChildren[1].kind == TypeKind.Null;
 	const inner1 = t.typeChildren[0].typeReturn;
 	assert inner1 != null && inner1.kind == TypeKind.Boolean;
+}
+
+test "a readonly property of an object type is named without its modifier" {
+	const s = peelToStructOrUnion(resolveWith("{ readonly mark: string; title: string }"));
+	assert s != null && s.typeNames.length == 2 && s.typeNames[0] == "mark";
 }
 
 test "string | null wraps as Maybe<string>" {
