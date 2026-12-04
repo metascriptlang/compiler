@@ -104,7 +104,7 @@ import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutJsSideCode,
 import { ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
 import { buildWasmHalf, jsCallsModulePath, wasmHalfDefines } from "./wasmBoundary/placementBuild";
 import { installJsOnly, runsJs } from "../checker/effects";
-import { HeldUse, JsOnlyDecl, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, noteJsOnlyDecls, objectViews, planJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
+import { HeldUse, JsOnlyDecl, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, noteJsOnlyDecls, objectViews, planJsCalls, planNamedJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
 import { manifestFor, memberFunctions, initFunctions, BoundaryFunction, BoundaryRefusal, InitCopy, JsObjectOf, MemberAccess, MemberUse } from "./wasmBoundary/manifest";
 import { BoundaryKind } from "./wasmBoundary/boundaryKinds";
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
@@ -2120,6 +2120,20 @@ interface PlacedImporter {
 	ctx: CheckerContext;
 }
 
+function importClosure(graph: ModuleGraph, roots: string[]): HashSet<string> {
+	const seen = new HashSet<string>();
+	const queue = [...roots];
+	while (queue.length > 0) {
+		const path = queue.pop()!;
+		if (seen.has(path)) continue;
+		seen.add(path);
+		const mod = findModule(graph, path);
+		if (mod == null) continue;
+		for (const i of mod.imports) queue.push(i.sourcePath);
+	}
+	return seen;
+}
+
 function placeWasmModules(
 	placed: PlacedModules,
 	graph: ModuleGraph,
@@ -2214,6 +2228,8 @@ function placeWasmModules(
 	const thunks = moveInitializersToWasm(placed, importerPaths, handles, entryPath, errors, functions, wrapperCalledIn, reachedJsOnly, jsOnly, jsObjects.classOf);
 	const jsCalls = planJsCalls(reachedJsOnly, entryPath, wasmNamesOf, jsObjects.classOf, exportsOf, heldUses, jsObjects);
 	for (const e of jsCalls.errors) errors.push(e);
+	const loaded = importClosure(graph, placed.paths);
+	planNamedJsCalls(jsCalls, jsOnly.values().filter((d) => loaded.has(d.modulePath)), entryPath, wasmNamesOf, exportsOf);
 	const heldClasses = jsObjects.found.map((o) => o.sym);
 	for (const r of reachedIn) {
 		for (const e of placedObjectUses(heldClasses, r.path, r.inWasm)) errors.push(e);
