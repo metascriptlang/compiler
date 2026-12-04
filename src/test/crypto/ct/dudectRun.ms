@@ -25,6 +25,7 @@ import { pemDecode } from "std/crypto/pure/pem";
 import { RsaPrivateData } from "std/crypto/pure/rsaKey";
 import { rsaPrivateFromPkcs8, rsaSignPkcs1 } from "std/crypto/pure/rsa";
 import { keyAPkcs8 } from "std/crypto/pure/rsaFixtures";
+import { uintFromBytes, uintToBytes, uintGcdModinvOdd, limbsFor } from "std/crypto/pure/ff";
 import { dudectRun } from "./dudect";
 
 /** A deterministic, non-trivial input of `length` bytes for `seed`. */
@@ -53,15 +54,43 @@ const iv16: uint8[] = [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 const cases: string[] = [
 	"x25519", "ed25519Sign", "p256Sign", "p256Ecdh", "p384Sign", "p384Ecdh", "rsaSignPkcs1", "aesGcmSeal",
 	"aesGcmSealLong", "aesCbcEncrypt", "xchachaSeal", "xchachaSealLong", "sha256", "hmacSha256", "blake2bKeyed", "argon2i",
-	"aesGcm512SealLong", "aesGcm256SealLong", "leakyBranch",
+	"aesGcm512SealLong", "aesGcm256SealLong", "gcdModinv2048", "gcdModinvGeneric", "leakyBranch",
 ];
-const lengths: int32[] = [32, 32, 32, 32, 48, 48, 64, 32, 32, 16, 32, 32, 64, 32, 32, 16, 32, 32, 32];
+const lengths: int32[] = [32, 32, 32, 32, 48, 48, 64, 32, 32, 16, 32, 32, 64, 32, 32, 16, 32, 32, 256, 264, 32];
 if (lengths.length != cases.length) throw new Error(`dudectRun: ${cases.length} cases but ${lengths.length} secret lengths`);
 
 let current = "";
 let rsaKey: RsaPrivateData | null = null;
 let p256Peer: uint8[] = [];
 let p384Peer: uint8[] = [];
+
+/** Deterministic bytes from a wrapping uint32 generator, which also runs under `--release`'s overflow checks. */
+function wrappingBytes(seed: int32, length: int32): uint8[] {
+	const out = new Array<uint8>(length);
+	let s: uint32 = seed as uint32;
+	for (let i = 0; i < length; i++) {
+		s = s * 1103515245 + 12345;
+		out[i] = ((s >> 16) & 255) as uint8;
+	}
+	return out;
+}
+
+/** Gcd and inverse of a secret `a` below a public odd `n`: 2048 bits takes the 33-limb kernel, 2112 the generic one. */
+function gcdModinvOf(secret: Readonly<uint8[]>): uint8[] {
+	const bits = secret.length * 8;
+	const nBytes = wrappingBytes(26, secret.length);
+	nBytes[0] = (nBytes[0] | 0xc0) as uint8;
+	nBytes[nBytes.length - 1] = (nBytes[nBytes.length - 1] | 1) as uint8;
+	const n = uintFromBytes(nBytes, limbsFor(bits));
+	const aBytes = [...secret];
+	aBytes[0] = 0x3f;
+	const a = uintFromBytes(aBytes, limbsFor(bits));
+	if (n == null || a == null) throw new Error("gcdModinv input does not fit");
+	const found = uintGcdModinvOdd(a, n);
+	const gcdBytes = or(uintToBytes(found.gcd, secret.length), "gcd");
+	const inverseBytes = or(uintToBytes(found.inverse, secret.length), "inverse");
+	return [...gcdBytes, ...inverseBytes];
+}
 
 function compute(name: string, secret: uint8[]): uint8[] {
 	if (name == "x25519") return x25519(secret, fixed(2, 32));
@@ -103,6 +132,7 @@ function compute(name: string, secret: uint8[]): uint8[] {
 		if (!result.ok) throw new Error(`argon2: ${result.error}`);
 		return result.value;
 	}
+	if (name == "gcdModinv2048" || name == "gcdModinvGeneric") return gcdModinvOf(secret);
 	if (name == "leakyBranch") {
 		let acc: uint8 = 0;
 		for (let r = 0; r < ((secret[0] & 15) as int32) * 64; r++) acc = acc + message[r % message.length];
