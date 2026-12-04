@@ -5,8 +5,6 @@ import {
 	DecoratedDeclData,
 	FunctionDeclData,
 	CallExprData,
-	ExprStmtData,
-	BlockStmtData,
 	SymbolFlag,
 	SymbolKind,
 } from "../../ast/node";
@@ -46,29 +44,6 @@ export function withoutWasmFunctions(program: Node): Node {
 	return program;
 }
 
-export function withoutJsSideCode(program: Node): Node {
-	const pd = program.data as ProgramData;
-	pd.programStmts = pd.programStmts.filter((stmt) => !isJsSideCode(stmt));
-	return program;
-}
-
-function isJsSideCode(stmt: Node): boolean {
-	return match (stmt.kind) {
-		NodeKind.ExprStmt => (stmt.data as ExprStmtData).expr.kind != NodeKind.MacroInvocation,
-		NodeKind.BlockStmt => (stmt.data as BlockStmtData).statements.every(isBlockSideCode),
-		NodeKind.IfStmt | NodeKind.WhileStmt | NodeKind.DoWhileStmt | NodeKind.ForStmt | NodeKind.ForOfStmt
-			| NodeKind.ForInStmt | NodeKind.SwitchStmt | NodeKind.MatchStmt | NodeKind.TryCatchStmt
-			| NodeKind.ThrowStmt | NodeKind.AssertStmt | NodeKind.DeferStmt => true,
-		_ => false,
-	};
-}
-
-function isBlockSideCode(stmt: Node): boolean {
-	return stmt.kind == NodeKind.VariableDecl
-		|| stmt.kind == NodeKind.DestructuringDecl
-		|| isJsSideCode(stmt);
-}
-
 export function callsWasmWrapper(site: Node, pattern: string, args: Node[]): void {
 	const sym = makeSymbol(pattern, SymbolKind.Function, null, false);
 	sym.nativeName = pattern;
@@ -84,26 +59,4 @@ export function callsWasmWrapper(site: Node, pattern: string, args: Node[]): voi
 	site.data = call;
 	site.resolvedSym = sym;
 	site.nodeType = made;
-}
-
-import { parseSource } from "../../parser/statements/validation";
-import "../../parser/statements/core";
-
-test "the wasm half keeps a user module's declarations and directives, not its top-level code or blocks" {
-	const parsed = parseSource([
-		"console.log(\"once\");",
-		"let n: int32 = 1;",
-		"if (n > 0) { n = 2; }",
-		"for (const x of [1]) n += x;",
-		"{ n = 3; }",
-		"{ let inner: int32 = 4; }",
-		"@emit(\"int keptByC;\");",
-		"export function f(): int32 { return n; }",
-	].join("\n"));
-	if (!parsed.ok) throw new Error(parsed.error);
-	const kept = (withoutJsSideCode(parsed.value).data as ProgramData).programStmts.map((s) => s.kind);
-	assert kept.length == 3;
-	assert kept[0] == NodeKind.VariableDecl;
-	assert kept[1] == NodeKind.ExprStmt;
-	assert kept[2] == NodeKind.ExportDecl;
 }

@@ -14,7 +14,7 @@ import { BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDecl
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
-import { CheckerContext, CheckerError, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isOutsideStdRoot, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
+import { CheckerContext, CheckerError, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
 import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, CheckSession } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramMiddle, transformProgramFinish, TransformHead } from "../transform/index";
@@ -100,7 +100,7 @@ import { expandMacros } from "./meta/expand";
 import { ensureHostTableLoaded, closeHostChildren } from "./meta/hostTable";
 import { CliOptions, Target, CC_PREPARED, MODE_DANGER, MODE_RELEASE, MODE_DEBUG } from "./options";
 import { emitDeclarations, DeclarationModule } from "./declarations";
-import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutJsSideCode, withoutWasmFunctions } from "./wasmBoundary/placement";
+import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutWasmFunctions } from "./wasmBoundary/placement";
 import { ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
 import { buildWasmHalf, jsCallsModulePath, wasmHalfDefines } from "./wasmBoundary/placementBuild";
 import { installJsOnly, runsJs } from "../checker/effects";
@@ -110,7 +110,7 @@ import { BoundaryKind } from "./wasmBoundary/boundaryKinds";
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
 import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
 import { placedModuleErrors, placedImportErrors, placedHeldUses, placedMemberUses, placedObjectUses, publicMemberUses } from "./wasmBoundary/refusals";
-import { isWasmGlueModule, setWasmGlueModule, wasmReachedRoutines } from "../checker/sendable";
+import { isWasmGlueModule, setWasmGlueModule, setWasmHalfEntry, wasmReachedRoutines } from "../checker/sendable";
 import { flowStart, flowStop, flowAddMs, flowsEnabled, flowsWrite } from "./flows";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
 import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
@@ -620,6 +620,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	const provider = createFileSystemProvider();
 	if (opts.wasmHalf) appendWasmPlan(provider, opts);
 	setWasmGlueModule(opts.wasmHalf ? canonicalModulePath(join(dirname(opts.wasmInits), `${JS_CALLS_MODULE}.ms`)) : "");
+	setWasmHalfEntry(opts.wasmHalf ? canonicalModulePath(entryPath) : "");
 
 	// Load preludes FIRST so they end up at the start of graph.loadOrder.
 	// loadOrder is the init order (see genProjectDispatcher in codegen/c/index.ms);
@@ -651,7 +652,6 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	if (graph.errors.length > 0) stopBuild();
 	exitOnModuleErrors(graph, "error");
 	if (testBuild && (opts.testsInDir || opts.testsShards > 1)) dropUntestedTestDecls(graph, testedModules(graph.loadOrder, entryPath, opts));
-	if (opts.wasmHalf) dropJsSideCode(graph, entryPath, config.stdPath);
 
 	if (opts.verbose) verboseLog("cross-module type check");
 	// Pass targetOs through so @platform("...") directives are filtered against
@@ -6271,13 +6271,6 @@ function dropUntestedTestDecls(graph: ModuleGraph, tested: string[]): void {
 			if (stmt == null || stmt.kind != NodeKind.TestDecl) stmts.push(stmt);
 		}
 		d.programStmts = stmts;
-	}
-}
-
-function dropJsSideCode(graph: ModuleGraph, entryPath: string, stdPath: string): void {
-	for (const mod of graph.modules) {
-		if (mod.program == null || mod.path == entryPath || isWasmGlueModule(mod.path) || !isOutsideStdRoot(stdPath, mod.path)) continue;
-		withoutJsSideCode(mod.program);
 	}
 }
 

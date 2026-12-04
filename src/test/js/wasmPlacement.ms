@@ -5,7 +5,8 @@ import "../../parser/statements/core";
 import "../../compiler/meta/decorators";
 import { checkProgram } from "../../checker/checkPass";
 import { hasErrors } from "../../checker/context";
-import { Node, ProgramData } from "../../ast/node";
+import { Node, NodeKind, ProgramData } from "../../ast/node";
+import { isJsSideCode } from "../../checker/sendable";
 import {
 	wasmFunctionNames,
 	withoutWasmFunctions,
@@ -202,4 +203,22 @@ test "a view callback may index and set its Span but not keep it" {
 	const bound = "const f = (v: Span<int32>): void => { kept.push(v); }; "
 		+ "h.view(f);";
 	assert viewError(bound).contains(escapes), viewError(bound);
+}
+
+test "the wasm half keeps a user module's declarations and directives, not its top-level code or blocks" {
+	const stmts = (parsed([
+		"console.log(\"once\");",
+		"let n: int32 = 1;",
+		"if (n > 0) { n = 2; }",
+		"for (const x of [1]) n += x;",
+		"{ n = 3; }",
+		"{ let inner: int32 = 4; }",
+		"@emit(\"int keptByC;\");",
+		"export function f(): int32 { return n; }",
+	].join("\n")).data as ProgramData).programStmts;
+	const kept = stmts.filter((s) => !isJsSideCode(s)).map((s) => s.kind);
+	assert kept.length == 3;
+	assert kept[0] == NodeKind.VariableDecl;
+	assert kept[1] == NodeKind.ExprStmt;
+	assert kept[2] == NodeKind.ExportDecl;
 }

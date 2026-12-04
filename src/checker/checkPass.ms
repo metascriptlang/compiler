@@ -47,7 +47,7 @@ import { engineNodeVirtualKeyType, resolveBorrow, checkEnumExhaustiveness, check
 import { cloneNodeForCheck } from "../monomorphize/clone";
 import { gensymSplicePrefix, rewindTemplateGensym, beginGensymUnit, templateGensymMark } from "./template";
 import { widenArrayBrand, releaseOwnedRead, convertStoredUnionRead, storedTypeOfNullRead, fitNode, fitViewLocal, wrapInConv, joinBranchTypes, fitJoinedBranch, settleYields, isSyncGeneratorFlags, valueOfInPlace, ReadNeed, refuseFunctionTruthiness, checkSwitchCase, kindArmHandled, offersProtocol, widenNumberLiteral, projectNarrowedRead, comparedUnion, widenToSlotUnion, readInStoredLayout } from "./fit";
-import { checkActorMethodModuleState, checkActorNonisolatedField, checkActorStoredClosures, checkActorReplies, checkActorStaticField, checkWasmFunctions } from "./sendable";
+import { checkActorMethodModuleState, checkActorNonisolatedField, checkActorStoredClosures, checkActorReplies, checkActorStaticField, checkWasmFunctions, dropsJsSideCode, isJsSideCode } from "./sendable";
 import { DispatchRegistry, createDispatchRegistry, copyDispatchRegistry } from "./dispatchRegistry";
 import { replayDispatchRecords } from "./context";
 import { preludePackKey, preludePackStamp, tryLoadPreludePack, writePreludePack, PreludeTables, replayPreludeTables } from "./preludePack";
@@ -3894,6 +3894,7 @@ function importedStmtMacro(ctx: CheckerContext, call: Node): Symbol | null {
 }
 
 function keepModuleStmt(ctx: CheckerContext, stmt: Node, out: Node[], emitted: boolean): void {
+	if (dropsJsSideCode(ctx) && isJsSideCode(stmt)) return;
 	if (emitted && stmt.kind != NodeKind.ImportDecl) collectTopLevelStmt(ctx, stmt);
 	out.push(stmt);
 }

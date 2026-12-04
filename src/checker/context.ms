@@ -2052,10 +2052,7 @@ export function nextDisamb(ctx: CheckerContext, modulePath: string, name: string
 }
 
 export function isOutsideResolvedStd(ctx: CheckerContext, path: string): boolean {
-	return isOutsideStdRoot(ctx.preludeCtx != null ? ctx.preludeCtx.stdRoot : ctx.stdRoot, path);
-}
-
-export function isOutsideStdRoot(root: string, path: string): boolean {
+	const root = ctx.preludeCtx != null ? ctx.preludeCtx.stdRoot : ctx.stdRoot;
 	return root != "" && !path.startsWith(root.endsWith("/") ? root : root + "/");
 }
 

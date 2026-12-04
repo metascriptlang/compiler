@@ -1,7 +1,7 @@
 // Actor sendability + this-write isolation rules.
 
 import { stmtsOf } from "./unitsInCheck";
-import { ActorDeclData, ArrayAccessData, ArrayLiteralData, ArrayPatternData, ArrowFunctionData, AwaitExprData, BinaryExprData, CallExprData, ConditionalExprData, ConstructorDeclData, DecoratedDeclData, DestructuringDeclData, ForOfStmtData, FunctionDeclData, FunctionExprData, HiddenDerefData, HiddenStdConvData, IdentifierData, MacroInvocationData, MatchCaseData, MatchExprData, MemberExprData, MethodDeclData, MoveExprData, NewExprData, Node, NodeFlag, NodeKind, ObjectLiteralData, ObjectPatternData, ObjectPatternPropData, OutExprData, PropertyDeclData, ReturnStmtData, SourceLocation, SpreadExprData, Symbol, SymbolKind, TestDeclData, ThrowStmtData, Type, TypeKind, UpdateExprData, VariableDeclData, YieldExprData, BuiltinKind, ProgramData, TypeAssertionData, createNodeAt } from "../ast/node";
+import { ActorDeclData, BlockStmtData, ExprStmtData, ArrayAccessData, ArrayLiteralData, ArrayPatternData, ArrowFunctionData, AwaitExprData, BinaryExprData, CallExprData, ConditionalExprData, ConstructorDeclData, DecoratedDeclData, DestructuringDeclData, ForOfStmtData, FunctionDeclData, FunctionExprData, HiddenDerefData, HiddenStdConvData, IdentifierData, MacroInvocationData, MatchCaseData, MatchExprData, MemberExprData, MethodDeclData, MoveExprData, NewExprData, Node, NodeFlag, NodeKind, ObjectLiteralData, ObjectPatternData, ObjectPatternPropData, OutExprData, PropertyDeclData, ReturnStmtData, SourceLocation, SpreadExprData, Symbol, SymbolKind, TestDeclData, ThrowStmtData, Type, TypeKind, UpdateExprData, VariableDeclData, YieldExprData, BuiltinKind, ProgramData, TypeAssertionData, createNodeAt } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf, decoratorNamed } from "./decoratorHelpers";
 import { CheckerContext, DispatchRegistry, addError, addWarning, dispatchEntryFor, dispatchOverridesFor, isGenericFn, isOutsideResolvedStd } from "./context";
@@ -878,6 +878,36 @@ export function setWasmGlueModule(path: string): void {
 
 export function isWasmGlueModule(path: string): boolean {
 	return wasmGlueModule != "" && path == wasmGlueModule;
+}
+
+let wasmHalfEntry = "";
+
+export function setWasmHalfEntry(path: string): void {
+	wasmHalfEntry = path;
+}
+
+export function dropsJsSideCode(ctx: CheckerContext): boolean {
+	return wasmHalfEntry != ""
+		&& ctx.modulePath != wasmHalfEntry
+		&& !isWasmGlueModule(ctx.modulePath)
+		&& isOutsideResolvedStd(ctx, ctx.modulePath);
+}
+
+export function isJsSideCode(stmt: Node): boolean {
+	return match (stmt.kind) {
+		NodeKind.ExprStmt => (stmt.data as ExprStmtData).expr.kind != NodeKind.MacroInvocation,
+		NodeKind.BlockStmt => (stmt.data as BlockStmtData).statements.every(isBlockSideCode),
+		NodeKind.IfStmt | NodeKind.WhileStmt | NodeKind.DoWhileStmt | NodeKind.ForStmt | NodeKind.ForOfStmt
+			| NodeKind.ForInStmt | NodeKind.SwitchStmt | NodeKind.MatchStmt | NodeKind.TryCatchStmt
+			| NodeKind.ThrowStmt | NodeKind.AssertStmt | NodeKind.DeferStmt => true,
+		_ => false,
+	};
+}
+
+function isBlockSideCode(stmt: Node): boolean {
+	return stmt.kind == NodeKind.VariableDecl
+		|| stmt.kind == NodeKind.DestructuringDecl
+		|| isJsSideCode(stmt);
 }
 
 function refuseExposedStateUse(ctx: CheckerContext, uses: StateUse[]): boolean {
