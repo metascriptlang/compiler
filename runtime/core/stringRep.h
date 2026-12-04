@@ -87,11 +87,6 @@ static inline void msStrCommit(msString* s, int64_t n) {
 	s->p->data[s->len] = '\0';
 }
 
-/* A cache-owned heap string that callers share as a literal; only msStringDestroyForce frees it. */
-static inline void msStrMarkLiteral(msString* s) {
-	if (s->p != NULL) s->p->cap |= MS_STRLIT_FLAG;
-}
-
 /* True when no byte of p[0, len) has the high bit set: 32-byte blocks, then words, then bytes. */
 static inline bool msBytesAscii(const unsigned char* p, int64_t len) {
 	const uint64_t high = 0x8080808080808080ull;
@@ -189,16 +184,6 @@ static inline void msStringDestroy(msString s) {
 	if (msStrIsHeap(s)) {
 		msMemFree(s.p);
 	}
-}
-
-/* Force-free a cache-owned msString that has MS_STRLIT_FLAG set.
- * Caches (e.g. static response cache in net/socket.h) flag their entries as
- * literal so MS callers don't refcount-touch them, but the cache still owns
- * the heap allocation and must free it on eviction. msStringDestroy refuses
- * to free literals (correct for actual literals), so callers needing the
- * eviction semantic use this helper. Not for general use. */
-static inline void msStringDestroyForce(msString s) {
-	if (s.p != NULL) msMemFree(s.p);
 }
 
 /* Append string — slow path: grow, literal COW, self-alias, or src without a
