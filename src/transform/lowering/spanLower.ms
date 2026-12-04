@@ -600,7 +600,9 @@ function lowerRangeAccess(node: Node, ctx: TransformContext): Node {
 	} else if (arrType.kind == TypeKind.SizedArray || arrType.kind == TypeKind.Span) {
 		dataExpr = makeBinary(makeMember(d.array, "data", loc), "+", startExpr, loc);
 	} else if (slicesPointer(d)) {
-		dataExpr = makeBinary(d.array, "+", startExpr, loc);
+		const shifted = makeBinary(d.array, "+", startExpr, loc);
+		shifted.nodeType = d.array.nodeType;
+		dataExpr = makeHiddenStdConv(shifted, spanDataPtr(resultType.typeReturn), loc);
 	} else {
 		return node;
 	}
