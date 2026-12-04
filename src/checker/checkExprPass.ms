@@ -1808,7 +1808,7 @@ function checkBinaryExpr(ctx: CheckerContext, node: Node, expectedType: Type | n
 		}
 	}
 	const heldTarget = storesRight ? heldOfPlace(d.left) : null;
-	const rightExpected = storesRight ? heldTarget ?? leftType : (d.operator == "??" ? nullishArmExpected(expectedType) : wideOperandLiteralSlot(d.right));
+	const rightExpected = storesRight ? heldTarget ?? leftType : (d.operator == "??" ? nullishRightExpected(expectedType, leftType, d.right) : wideOperandLiteralSlot(d.right));
 	const rhsGuarded = d.operator == "&&" || d.operator == "||" || d.operator == "??";
 	if (rhsGuarded) ctx.condEvalDepth = ctx.condEvalDepth + 1;
 	if (d.operator == "instanceof") checkInTypeSlot(ctx, d.right);
@@ -4459,6 +4459,16 @@ function fitArm(ctx: CheckerContext, arm: Node, expectedType: Type, converting: 
 
 function nullishArmExpected(expectedType: Type | null): Type | null {
 	return expectedType != null && isMaybeType(expectedType) ? expectedType.typeReturn : expectedType;
+}
+
+function nullishRightExpected(expectedType: Type | null, leftType: Type | null, right: Node): Type | null {
+	const outer = nullishArmExpected(expectedType);
+	if (outer != null || !takesShapeFromContext(right)) return outer;
+	return nullishPayloadType(leftType);
+}
+
+function takesShapeFromContext(node: Node): boolean {
+	return node.kind == NodeKind.ArrayLiteral || node.kind == NodeKind.ObjectLiteral || node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.FunctionExpr;
 }
 
 function fitNullishArms(ctx: CheckerContext, d: BinaryExprData, leftType: Type | null, rightType: Type | null, expectedType: Type | null, converting: boolean): Type | null {
