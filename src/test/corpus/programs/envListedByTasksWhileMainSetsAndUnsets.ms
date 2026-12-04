@@ -3,7 +3,7 @@
 // @exit: 0
 // @serial
 // @skip-js: the JS backend runs tasks on one thread
-// @skip-raiser: tasks run on the VM's one thread
+// @skip-raiser: design limit: pins the C runtime thread race; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 
 import { env, envPairs } from "std/process";
 

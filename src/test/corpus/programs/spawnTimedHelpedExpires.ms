@@ -3,7 +3,7 @@
 // @stdout: group timed out
 // @exit: 0
 // @skip-js: a spawn deadline is enforced by the C runtime's pool wait
-// @skip-raiser
+// @skip-raiser: a spawn with a deadline has no Raiser host bridge: "no host bridge for 'msSpawn'" at 17:19
 // note: a timed await whose waiter runs the child itself, past the deadline, throws instead of returning the late value; on the loop thread, on a pool worker and through Promise.all (old runtime: the value came back)
 
 function slow(): int32 {

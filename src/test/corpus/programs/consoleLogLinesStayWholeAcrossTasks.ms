@@ -1,5 +1,5 @@
 // @skip-js: one JS thread prints every line, so no two writers can interleave
-// @skip-raiser: the Raiser VM has no thread pool
+// @skip-raiser: design limit: pins the C runtime thread race; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // @stdout: short lines: 3 runs whole
 // @stdout: long lines: 3 runs whole
 import { argv, execFileCapture } from "std/process";

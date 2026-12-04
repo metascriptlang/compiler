@@ -2,7 +2,7 @@
 // Axes: an unrestricted run counts at most the online CPUs (a confined host counts fewer); a child confined to one CPU reports 1 and to two CPUs reports 2, by `taskset` on Linux and `start /affinity` on Windows.
 //
 // @skip-js: the JS backend has no std/os availableParallelism
-// @skip-raiser: std/os has no Raiser tier for CPU counts, and the Raiser VM has no thread pool
+// @skip-raiser: design limit: pins the C runtime pool topology; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // @stdout: unrestricted ok
 // @stdout: pinned 1
 // @stdout: pinned 2

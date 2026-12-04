@@ -1,6 +1,6 @@
 // @stdout: ok=true
 // @serial
-// @skip-raiser: the Raiser runs spawn inline
+// @skip-raiser: design limit: pins the C runtime pool topology; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // @skip-js: JS runs every task on the one thread, so no wait blocks a worker
 // note: more tasks than the 256-thread limit each block their worker in an await of a timer that worker's own loop fires, so each wait settles on its own thread and needs no spare; one spare per wait would reach the limit and stop the program with the thread-limit error.
 import { cpuCount } from "std/os";

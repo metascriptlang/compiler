@@ -4,7 +4,7 @@
 // @exit: 0
 // @serial
 // @skip-js: the io engine is C backend only
-// @skip-raiser: the Raiser has no actors
+// @skip-raiser: design limit: pins the C runtime work stealing; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // note: a send and a read an actor awaits on a visit a pool worker stole are settled by that worker's io engine, which frees each request on its own thread; the count the request held is dropped as the actor's job, so TSan sees no second thread decrement the future's count
 
 import { createSocket, bind, listen, accept, connect, send, recv, close, recvAsync, sendAsync, msIoRunOnce } from "std/net";

@@ -1,7 +1,7 @@
 // @stdout: workers=96 queued ok=true
 // @stdout: deep ok=true
 // @serial
-// @skip-raiser: the Raiser runs spawn inline
+// @skip-raiser: design limit: pins the C runtime pool topology; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // @skip-js: JS runs every task on the one thread, so no wait blocks a worker
 // note: spawnResolverLeafUnderDeepChain on a pool sized as a 96-CPU host sizes it, whatever this host has: more tasks than workers each await a promise the main thread resolves once that task's child has run, so every worker waits and the children run on spare threads. The spares need room beyond the workers under the pool-thread limit; when the limit counted the workers, a host of 64 or more CPUs had none and the wait stopped the process.
 extern function msPoolSetWorkerCount(count: int32): boolean;

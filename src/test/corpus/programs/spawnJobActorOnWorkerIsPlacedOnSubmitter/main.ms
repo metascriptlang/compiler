@@ -2,7 +2,7 @@
 // @stdout: actor served 42 on scheduler 0
 // @serial
 // @skip-js: JS runs every task on the one thread; the program also binds a C fixture
-// @skip-raiser: the Raiser runs spawn inline
+// @skip-raiser: design limit: pins the C runtime pool spares and actor placement; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // note: the same job as spawnJobActorOnSpareIsPlacedOnSubmitter with no wait holding the pool, so the job runs on a worker or on the awaiting main thread, never on a spare. Its actor lands on the same scheduler (the submitting loop thread's, 0) and serves the call.
 
 @include("../spawnJobActorPlacement/placement.h")

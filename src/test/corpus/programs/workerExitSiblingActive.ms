@@ -2,7 +2,7 @@
 // @exit: 3
 // @serial
 // @skip-js: Locked<T> is a C-only synchronization cell; JavaScript has no pool workers
-// @skip-raiser
+// @skip-raiser: design limit: pins the C runtime worker exit; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 
 import { lockedUpdate, lockedRead } from "std/core/promise";
 

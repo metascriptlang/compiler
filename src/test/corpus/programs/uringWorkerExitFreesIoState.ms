@@ -3,7 +3,7 @@
 // @exit: 0
 // @serial
 // @skip-js: the io engine and the io_uring event loop are C backend only
-// @skip-raiser
+// @skip-raiser: design limit: pins the C runtime io_uring worker state; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // note: a pool worker that ran an io_uring receive and an io-engine receive frees its ring, its 4 MB receive buffers and its engine when the pool shuts down (old runtime: LeakSanitizer reports the calloc in __ensureRecvBufs and in msIoEngineCreate once the worker exits). Off Linux the io_uring half reads with a plain recv.
 
 import { createSocket, bind, listen, accept, connect, send, recv, close, recvAsync, msIoRunOnce } from "std/net";

@@ -3,7 +3,7 @@
 // @exit: 0
 // @serial
 // @skip-js: the cycle collector and pool workers are C backend only
-// @skip-raiser
+// @skip-raiser: design limit: pins the C runtime worker exit; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // note: a pool worker whose cycle candidates were all freed still frees its candidate buffer when the pool shuts down (old runtime: LeakSanitizer reports the msRealloc in msCellSeqGrow, under msRegisterCycle, once the worker exits; Linux only, the macOS ledger counts cells, not the buffer)
 
 class Node {

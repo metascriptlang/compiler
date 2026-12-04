@@ -5,7 +5,7 @@
 // @exit: 0
 // @serial
 // @skip-js: the JS backend runs actors on one thread
-// @skip-raiser: msActorStolenVisits is the C runtime's steal count
+// @skip-raiser: design limit: pins the C runtime work stealing; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // note: an actor queued behind another on its owner's run queue wakes an idle worker that steals it, and a thief that leaves work behind wakes the next (old: actors created on one thread ran one after the other and nothing was stolen). Each spinner waits until the steal count reaches its target, at most 5 s, so the output does not depend on how loaded the host is; one actor still runs one message at a time (A2)
 
 @include("runtime/actor/actor.h");

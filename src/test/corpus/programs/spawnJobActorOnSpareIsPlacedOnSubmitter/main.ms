@@ -2,7 +2,7 @@
 // @stdout: actor served 42 on scheduler 0
 // @serial
 // @skip-js: JS runs every task on the one thread, so no wait blocks a worker; the program also binds a C fixture
-// @skip-raiser: the Raiser runs spawn inline
+// @skip-raiser: design limit: pins the C runtime pool spares and actor placement; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // note: every worker awaits a promise that the main thread resolves once that task's child has run, so the children sit queued behind the waiting workers and run on spare threads; the child creates an actor and calls it. The actor lands on the scheduler of the thread that submitted the job (the loop thread, 0), the same as when a worker runs the job (spawnJobActorOnWorkerIsPlacedOnSubmitter), and it serves the call.
 import { cpuCount } from "std/os";
 

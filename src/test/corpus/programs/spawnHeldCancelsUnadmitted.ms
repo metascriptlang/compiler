@@ -6,7 +6,7 @@
 // @stdout: async pending=0
 // @stdout: churn ok
 // @serial
-// @skip-raiser: msPoolPendingPeek reads the C runtime worker pool
+// @skip-raiser: design limit: pins the C runtime pool queue; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // @skip-js: spawn on JS is a microtask that starts after the routine has left, and the JS backend has no exit join for held handles yet: lowerHeldSpawns runs for C only
 // note: a routine that leaves while the handles of tasks borrowing from it (they read its `Pace`) still wait for a worker in an array cancels those tasks before it joins, so a task no worker admitted before the exit never runs. Each routine queues far more 100 ms tasks than there are workers and throws once one has started; the caller reads the entered count right after the routine has left and again 400 ms later, so `entered after exit=0` means no task body started after the exit, `pending=0` (the C pool's queued-task count, read once the cancelled tasks have drained) means each cancelled task left the count exactly once, and `skipped some=true` means the exit did not run every queued task (old compiler: bodies keep starting after the exit; a join without the cancel runs all of them).
 

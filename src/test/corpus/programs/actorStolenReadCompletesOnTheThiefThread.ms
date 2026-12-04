@@ -4,7 +4,7 @@
 // @exit: 0
 // @serial
 // @skip-js: the io engine is C backend only
-// @skip-raiser: the Raiser has no actors
+// @skip-raiser: design limit: pins the C runtime work stealing; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // note: a read an actor starts on a visit a pool worker stole registers on that worker's io engine, which the worker polls between tasks and parks in while the read is pending; the pending read keeps the program's await from ending as unsettled (old runtime with the steal wake alone: one of four reads never completed)
 
 import { createSocket, bind, listen, accept, connect, send, close, recvAsync, msIoRunOnce } from "std/net";

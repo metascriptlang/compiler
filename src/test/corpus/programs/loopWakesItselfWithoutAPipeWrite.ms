@@ -5,7 +5,7 @@
 // @exit: 0
 // @serial
 // @skip-js: the wake pipe and msAdjustTimeout are the C event loop
-// @skip-raiser
+// @skip-raiser: design limit: pins the C runtime loop wake; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // @skip-windows: the loop on Windows wakes through its IOCP port, not a wake pipe
 // note: main sends to an actor homed on its own scheduler. The loop thread is running, so the send writes nothing to its wake pipe (old runtime: one byte per send and per reply, 39,999 writes over 20k CALLs); the loop's next ready-work check still answers 0 ms, as the byte made its next poll return at once, and that turn reports work, as reading the byte did, so a main-thread await does not take the pool lock to prove it is idle (old wake-A runtime: false, +0.25 ms p50 on Haro's echo under load).
 

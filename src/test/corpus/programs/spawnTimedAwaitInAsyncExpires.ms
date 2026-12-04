@@ -2,7 +2,7 @@
 // @stdout: group timed out after the children
 // @exit: 0
 // @skip-js: the JS spawn runs its thunk in one microtask and takes no deadline
-// @skip-raiser
+// @skip-raiser: a spawn with a deadline has no Raiser host bridge: "no host bridge for 'msSpawn'" at 17:19
 // note: an async routine whose timed spawn outlives the deadline throws once the children settle, alone and in Promise.all (old compiler: the single form failed to build, the group returned its late values)
 
 function slow(): int32 {

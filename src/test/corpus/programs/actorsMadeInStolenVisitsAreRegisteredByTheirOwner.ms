@@ -2,7 +2,7 @@
 // @exit: 0
 // @serial
 // @skip-js: the JS backend runs actors on one thread
-// @skip-raiser: msActorStolenVisits is the C runtime's steal count
+// @skip-raiser: design limit: pins the C runtime work stealing; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // note: two spinners on one scheduler run side by side, so a thief runs one visit while the owner keeps going, and each visit makes actors while the main thread makes its own on that scheduler. An actor made on a thread that does not own the scheduler is appended to its registry by the owner; under TSan the old append from the thief was a data race on the registry (I18).
 
 @include("runtime/actor/actor.h");
