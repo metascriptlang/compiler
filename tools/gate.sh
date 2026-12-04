@@ -743,7 +743,9 @@ known_unapproved() {
 }
 
 known_format() {
-  jq -r '
+  local flags=-r
+  case "$OSTYPE" in cygwin*|msys*|mingw*) flags=-br ;; esac
+  jq "$flags" '
     "{\n" + ([to_entries | sort_by(.key)[] |
       "  \(.key | @json): {" +
       (if (.value | length) == 0 then "" else
