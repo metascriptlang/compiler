@@ -21,7 +21,7 @@ when (js) {
  * The working words of one cipher call, allocated once so no block
  * allocates.
  */
-class ChaChaWork {
+struct ChaChaWork {
 	key: uint32[8];
 	nonce: uint32[3];
 	block: uint32[16];
@@ -58,7 +58,7 @@ export function keyWords(key: InputBytes, dst: uint32[]): boolean {
  * `w.block`, feed-forward included.
  */
 function chachaCore(
-	w: ChaChaWork,
+	ref w: ChaChaWork,
 	n0: uint32,
 	n1: uint32,
 	n2: uint32,
@@ -195,7 +195,7 @@ function chachaCore(
  * at `nonceOff`, into `w.key`.
  */
 function hchacha(
-	w: ChaChaWork,
+	ref w: ChaChaWork,
 	key: Readonly<uint32[]>,
 	nonce: InputBytes,
 	nonceOff: int32,
@@ -221,7 +221,7 @@ function hchacha(
  * `counter` into `dst` at `dstOff`.
  */
 function chachaXor(
-	w: ChaChaWork,
+	ref w: ChaChaWork,
 	counter: uint32,
 	src: InputBytes,
 	srcOff: int32,
@@ -277,7 +277,7 @@ function chachaXor(
 }
 
 function startCipher(
-	w: ChaChaWork,
+	ref w: ChaChaWork,
 	key: Readonly<uint32[]>,
 	nonce: InputBytes,
 ): void {
@@ -288,7 +288,7 @@ function startCipher(
 }
 
 function startIetf(
-	w: ChaChaWork,
+	ref w: ChaChaWork,
 	key: Readonly<uint32[]>,
 	nonce: InputBytes,
 ): void {
@@ -313,7 +313,7 @@ export function chacha20Xor(
 	if (nonce.length != 12 || dst.length != src.length) return false;
 	const blocks = ((src.length as int64) + 63) >> 6;
 	if (blocks > 4294967296 - (counter as int64)) return false;
-	const w = newWork();
+	let w = newWork();
 	startIetf(w, key, nonce);
 	chachaXor(w, counter, src, 0, dst, 0, src.length as int32);
 	wipeWork(w);
@@ -328,7 +328,7 @@ function putLengths(lengths: Span<uint8>, aadLength: int64, textLength: int64): 
 }
 
 /** Zeroes the subkey, keystream block and one-time key a call leaves behind. */
-function wipeWork(w: ChaChaWork): void {
+function wipeWork(ref w: ChaChaWork): void {
 	wipeWords(w.key);
 	wipeWords(w.block);
 	wipeBytes(w.authKey);
@@ -340,7 +340,7 @@ function wipeWork(w: ChaChaWork): void {
  * time key from block 0, into `w.tag`.
  */
 function computeTag(
-	w: ChaChaWork,
+	ref w: ChaChaWork,
 	aad: InputBytes,
 	cipher: InputBytes,
 	cipherOff: int32,
@@ -364,7 +364,7 @@ function computeTag(
 
 /** The XChaCha20 subkey of `key` and the first 16 bytes of `nonce`, as 32 little-endian bytes: the key IETF ChaCha20-Poly1305 seals with under the nonce 0x00000000 || nonce[16..24]. */
 export function xchachaSubkey(key: Readonly<uint32[]>, nonce: InputBytes): uint8[] {
-	const w = newWork();
+	let w = newWork();
 	hchacha(w, key, nonce, 0);
 	const out = new Array<uint8>(32);
 	for (let i = 0; i < 8; i++) store32LE(out, 4 * i, w.key[i]);
@@ -396,7 +396,7 @@ export function xchachaSealInto(
 ): boolean {
 	const length = plain.length as int32;
 	if (out.length != 24 + length + 16) return false;
-	const w = newWork();
+	let w = newWork();
 	startCipher(w, key, out);
 	chachaXor(w, 1, plain, 0, out, 24, length);
 	computeTag(w, aad, out, 24, length);
@@ -417,7 +417,7 @@ export function xchachaOpenInto(
 ): boolean {
 	const length = (sealed.length as int32) - 40;
 	if (length < 0 || out.length != length) return false;
-	const w = newWork();
+	let w = newWork();
 	startCipher(w, key, sealed);
 	computeTag(w, aad, sealed, 24, length);
 	const matched = tagMatches(w, sealed, 24 + length);
@@ -478,7 +478,7 @@ function xchachaIetfNonce(nonce: InputBytes): uint8[] {
 }
 
 function tagMatches(
-	w: ChaChaWork,
+	ref w: ChaChaWork,
 	sealed: InputBytes,
 	at: int32,
 ): boolean {
@@ -501,7 +501,7 @@ export function chacha20Poly1305SealInto(
 ): boolean {
 	const length = plain.length as int32;
 	if (nonce.length != 12 || out.length != length + 16) return false;
-	const w = newWork();
+	let w = newWork();
 	startIetf(w, key, nonce);
 	chachaXor(w, 1, plain, 0, out, 0, length);
 	computeTag(w, aad, out, 0, length);
@@ -523,7 +523,7 @@ export function chacha20Poly1305OpenInto(
 ): boolean {
 	const length = (sealed.length as int32) - 16;
 	if (nonce.length != 12 || length < 0 || out.length != length) return false;
-	const w = newWork();
+	let w = newWork();
 	startIetf(w, key, nonce);
 	computeTag(w, aad, sealed, 0, length);
 	const matched = tagMatches(w, sealed, length);
@@ -545,7 +545,7 @@ export function chacha20Poly1305SealAt(
 	length: int32,
 ): boolean {
 	if (nonce.length != 12 || at < 0 || length < 0 || at + length + 16 > buf.length) return false;
-	const w = newWork();
+	let w = newWork();
 	startIetf(w, key, nonce);
 	chachaXor(w, 1, buf, at, buf, at, length);
 	computeTag(w, aad, buf, at, length);
@@ -567,7 +567,7 @@ export function chacha20Poly1305OpenAt(
 	length: int32,
 ): boolean {
 	if (nonce.length != 12 || at < 0 || length < 0 || at + length + 16 > buf.length) return false;
-	const w = newWork();
+	let w = newWork();
 	startIetf(w, key, nonce);
 	computeTag(w, aad, buf, at, length);
 	const matched = tagMatches(w, buf, at + length);
