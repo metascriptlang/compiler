@@ -38,7 +38,7 @@ export struct Point {
 	z: Limbs;
 }
 
-export const p256Math: Readonly<CurveMath> = {
+export const p256Math: Readonly<CurveMath> = @comptime { return {
 	field: modulus(
 		8,
 		[
@@ -97,9 +97,9 @@ export const p256Math: Readonly<CurveMath> = {
 		0xffffffff, 0xffffffff, 0x7fffffff, 0x00000000, 0x00000000, 0x80000000,
 		0x80000000, 0x7fffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
 	]),
-};
+}; };
 
-export const p384Math: Readonly<CurveMath> = {
+export const p384Math: Readonly<CurveMath> = @comptime { return {
 	field: modulus(
 		12,
 		[
@@ -158,7 +158,7 @@ export const p384Math: Readonly<CurveMath> = {
 		0x7fffffff, 0x00000000, 0x80000000, 0x7fffffff, 0xffffffff, 0xffffffff,
 		0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0x7fffffff,
 	]),
-};
+}; };
 
 export function identity(cm: Readonly<CurveMath>): Point {
 	return { x: zeroLimbs(), y: cm.field.one, z: zeroLimbs() };
