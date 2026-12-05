@@ -32,7 +32,7 @@ import { parseNumberLiteral } from "../../utils/string";
 import { monoInstanceName } from "../../monomorphize/registry";
 import { instanceHomeOf, lookupInstanceHook } from "../../checker/instantiate";
 import { walkNode } from "../walker";
-import { canFormAcycle, isAcyclicRefElement, traceReachesCycle, cellTraceHasEdge, custodyReaches, custodyAddsEdge, formsOnlyOwnedCycles } from "../cycles";
+import { canFormAcycle, isAcyclicRefElement, traceReachesCycle, cellTraceHasEdge, custodyReaches, custodyAddsEdge, formsOnlyOwnedCycles, canFormAcycleCountingOwned } from "../cycles";
 import { lookupSymbol, makeSymbol, setFlag, hasFlag, SymbolFlag } from "../../checker/symbol";
 import { CheckerContext, newSym, addError } from "../../checker/context";
 import { checkProgram } from "../../checker/checkPass";
@@ -89,6 +89,8 @@ class LiftCtx {
 	collector: Node[];
 	cyclicCache: NameSet;     // types confirmed cyclic
 	nonCyclicCache: NameSet;  // types confirmed non-cyclic
+	chainCache: NameSet;
+	noChainCache: NameSet;
 	seqTypes: Type[];
 	refCellTraces: Type[];
 	refCellCustodies: Type[];
@@ -163,6 +165,10 @@ function fieldTypeHasHooks(t: Type, typeName: string, hook: string, lctx: LiftCt
 // standard Union path (boolean-discriminated tagged union).
 // ===== Cycle Detection (reference cyclicType) =====
 // Determines if a type can form reference cycles (needed for =trace hook).
+
+function holdsDeepChain(t: Type | null, lctx: LiftCtx): boolean {
+	return canFormAcycleCountingOwned(t, lctx.chainCache, lctx.noChainCache);
+}
 
 function isCyclicType(t: Type, lctx: LiftCtx, visited: NameSet): boolean {
 	return canFormAcycle(t, lctx.cyclicCache, lctx.nonCyclicCache);
@@ -616,6 +622,12 @@ function arrayOp(hook: string, elem: Type, xf: Node, yf: Node, lctx: LiftCtx, bu
 			if (needsElemLoop) {
 				const old = keepOld(xf, lctx, buf, loc);
 				if (!(lctx.raiserBackend && xf.kind == NodeKind.MemberExpr)) genCall("msArrayWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc);
+				const owner = lctx.dropOwner;
+				const cellDestroy = owner != null ? runtimeCellDestroy(elem, createArray(elem), lctx) : "";
+				if (cellDestroy == "msRefArrayDestroy" || (cellDestroy == "msAcyclicRefArrayDestroy" && holdsDeepChain(elem, lctx))) {
+					dropEdge(cellDestroy == "msRefArrayDestroy" ? "msRefArrayDropEdges" : "msAcyclicRefArrayDropEdges", owner as Symbol, old, buf, loc);
+					return;
+				}
 				if (lctx.raiserBackend) loopUnlessRaiserCollectorCleared(elem, old, lctx, buf, loc);
 				else genArrayLoop("destroy", elem, old, clonePath(old, loc), lctx, buf, loc);
 				genCall("msArrayDestroy", hook, clonePath(old, loc), old, buf, loc);
@@ -687,11 +699,11 @@ function refOp(hook: string, xf: Node, yf: Node, empties: boolean, heldType: Typ
 	const flavor = isReadonlyView(heldType) ? "Ro" : "";
 	const decrefFn = atomic ? "msAtomicDecref" : (isCyclic ? "msDecrefCyclic" + flavor : (isAwaitable(heldType) ? "msDecrefFuture" : "msDecref" + flavor));
 	const increfFn = atomic ? "msAtomicIncref" : (isCyclic ? "msIncrefCyclic" + flavor : "msIncref" + flavor);
-	const edgeFn = "msDecrefCyclicEdge" + flavor;
+	const edgeFn = (isCyclic ? "msDecrefCyclicEdge" : "msDecrefAcyclicEdge") + flavor;
 	match (hook) {
 		"destroy" => {
 			const owner = lctx.dropOwner;
-			const edge = owner != null && isCyclic && !atomic;
+			const edge = owner != null && !atomic && (isCyclic || (!isAwaitable(heldType) && holdsDeepChain(heldType, lctx)));
 			if (empties && !isArrayCell(heldType)) {
 				if (edge) takeOutThenDropEdge(edgeFn, owner as Symbol, xf, lctx, buf, loc);
 				else takeOutThenDestroy(decrefFn, "msPtrWasMoved", xf, lctx, buf, loc);
@@ -1911,7 +1923,7 @@ function generateFinalize(typeName: string, cName: string, objType: Type, subjec
 function dropEdgeCall(stmt: Node): Node | null {
 	if (stmt.kind != NodeKind.ExprStmt) return null;
 	const call = (stmt.data as ExprStmtData).expr;
-	return isRuntimeProcCall(call, "msDecrefCyclicEdge") || isRuntimeProcCall(call, "msDecrefCyclicEdgeRo") ? call : null;
+	return isRuntimeProcCall(call, "msDecrefCyclicEdge") || isRuntimeProcCall(call, "msDecrefCyclicEdgeRo") || isRuntimeProcCall(call, "msDecrefAcyclicEdge") || isRuntimeProcCall(call, "msDecrefAcyclicEdgeRo") || isRuntimeProcCall(call, "msRefArrayDropEdges") || isRuntimeProcCall(call, "msAcyclicRefArrayDropEdges") ? call : null;
 }
 
 function leftNoRef(self: Symbol, held: Node, loc: SourceLocation): Node {
@@ -2974,6 +2986,8 @@ function newLiftCtx(ctx: TransformContext, jsBackend: boolean): LiftCtx {
 		collector: [],
 		cyclicCache: createNameSet(),
 		nonCyclicCache: createNameSet(),
+		chainCache: createNameSet(),
+		noChainCache: createNameSet(),
 		seqTypes: [],
 		refCellTraces: [],
 		refCellCustodies: [],
