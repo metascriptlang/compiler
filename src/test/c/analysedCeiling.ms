@@ -66,6 +66,15 @@ test "a rebuild of the same sources finds every module green" {
 	assert second.includes("analysed ceiling:"), "the summary line is printed";
 }
 
+test "a rebuild of the same sources finds no module red, std modules included" {
+	const dir = project("std");
+	writeFile(`${dir}/main.ms`, `import { readFile } from "std/fs";\nconsole.log(JSON.stringify({ a: [1, 2] }));\n`);
+	build(dir);
+	const log = build(dir);
+	const red = log.split("\n").filter((l: string): boolean => l.startsWith("analysed unit: red "));
+	assert red.length == 0, `${red.length} modules red after an unchanged rebuild, e.g. ${red.slice(0, 3).join("; ")}`;
+}
+
 test "a private function added to a callee leaves the importer green" {
 	const dir = project("private");
 	build(dir);

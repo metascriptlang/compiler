@@ -111,6 +111,7 @@ export function leaveLowerReads(previous: string): void {
 export function recordLowerRead(producer: string, kind: string, key: string, digest: string): void {
 	if (_current == "" || producer == _current) return;
 	if (_produce) {
+		if (_turn != "" && !UNIT_READ_KINDS.includes(kind)) return;
 		addProduced(kind, key, digest);
 		if (_dir == "") return;
 	}
