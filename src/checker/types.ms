@@ -6647,7 +6647,7 @@ function genericScan(t: Readonly<Type | null>, active: TypeVisitSet): boolean {
 // ===== Type Query Helpers =====
 
 export function isValueStorage(t: Readonly<Type | null>): boolean {
-	if (t == null) return false;
+	if (t == null || isAwaitable(t)) return false;
 	if ((t.kind == TypeKind.Distinct || t.kind == TypeKind.Alias) && t.typeReturn != null) return isValueStorage(t.typeReturn);
 	const k = t.kind;
 	return k == TypeKind.Struct || k == TypeKind.Array || k == TypeKind.GenericInstance

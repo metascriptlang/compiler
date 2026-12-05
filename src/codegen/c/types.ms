@@ -1018,6 +1018,7 @@ export function getSimpleTypeDesc(t: Readonly<Type>): string {
 export function isPointerType(t: Readonly<Type>): boolean {
 	if (t == null) return false;
 	let inner = skipModifier(t);
+	if (isAwaitable(inner)) return true;
 	if (inner != null) inner = skipModifier(peelTransparentInstance(inner));
 	while (inner != null && distinctBody(inner) != null) inner = skipModifier(peelTransparentInstance(distinctBody(inner)!));
 	if (inner == null) return false;
