@@ -54,10 +54,10 @@ const iv16: uint8[] = [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 /** Each case and the length of the secret dudect varies. */
 const cases: string[] = [
 	"x25519", "ed25519Sign", "p256Sign", "p256Ecdh", "p384Sign", "p384Ecdh", "rsaSignPkcs1", "aesGcmSeal",
-	"aesGcmSealLong", "aesCbcEncrypt", "xchachaSeal", "xchachaSealLong", "sha256", "hmacSha256", "blake2bKeyed", "argon2i",
+	"aesGcmSealLong", "aesCbcEncrypt", "xchachaSeal", "xchachaSealLong", "xchachaSealTail", "sha256", "hmacSha256", "blake2bKeyed", "argon2i",
 	"aesGcm512SealLong", "aesGcm256SealLong", "aesGcmArmSealLong", "gcdModinv2048", "gcdModinvGeneric", "leakyBranch",
 ];
-const lengths: int32[] = [32, 32, 32, 32, 48, 48, 64, 32, 32, 16, 32, 32, 64, 32, 32, 16, 32, 32, 32, 256, 264, 32];
+const lengths: int32[] = [32, 32, 32, 32, 48, 48, 64, 32, 32, 16, 32, 32, 32, 64, 32, 32, 16, 32, 32, 32, 256, 264, 32];
 if (lengths.length != cases.length) throw new Error(`dudectRun: ${cases.length} cases but ${lengths.length} secret lengths`);
 
 let current = "";
@@ -122,9 +122,9 @@ function compute(name: string, secret: uint8[]): uint8[] {
 		return sealed;
 	}
 	if (name == "aesCbcEncrypt") return [...cbcEncrypt(expandKey(secret), iv16, fixed(11, 64))];
-	if (name == "xchachaSeal" || name == "xchachaSealLong") {
+	if (name == "xchachaSeal" || name == "xchachaSealLong" || name == "xchachaSealTail") {
 		const words = new Array<uint32>(8);
-		const plain = fixed(13, name == "xchachaSealLong" ? 1024 : 100);
+		const plain = fixed(13, name == "xchachaSealLong" ? 1024 : name == "xchachaSealTail" ? 200 : 100);
 		const sealed = new Array<uint8>(24 + plain.length + 16);
 		for (let i = 0; i < 24; i++) sealed[i] = (i + 1) as uint8;
 		keyWords(secret, words);

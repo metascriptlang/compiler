@@ -123,7 +123,7 @@ const cases: string[] = [
 	"x25519", "ed25519Public", "ed25519Sign", "p256Public", "p256Sign", "p256Ecdh", "p384Public", "p384Sign", "p384Ecdh",
 	"rsaSignPkcs1", "rsaOaepDecrypt", "rsaSignPkcs1Reuse", "rsaOaepDecryptReuse", "gcdModinv2048", "gcdModinvGeneric", "aesGcmSeal", "aesGcmSealLong", "aesGcmOpen", "aesGcmOpenLong", "aesCbcEncrypt", "aesCbcDecrypt",
 	"aesCbcDecryptLong", "xchachaSeal",
-	"xchachaSealLong", "xchachaOpen", "sha256", "sha512", "hmacSha256", "hkdfSha256", "pbkdf2Sha256", "blake2bKeyed", "argon2i", "argon2id",
+	"xchachaSealLong", "xchachaSealTail", "xchachaOpen", "sha256", "sha512", "hmacSha256", "hkdfSha256", "pbkdf2Sha256", "blake2bKeyed", "argon2i", "argon2id",
 	"leakyBranch", "leakyIndex", "noop",
 ];
 
@@ -207,10 +207,10 @@ function run(name: string, taint: boolean): uint8[] {
 		const cipher = cbcEncrypt(expandKey(fixed(10, 16)), iv16, fixed(11, name == "aesCbcDecryptLong" ? 1024 : 64));
 		return orBytes(cbcDecrypt(held(expandKeyDecrypt(secretOf(10, 16, taint))), iv16, cipher), name);
 	}
-	if (name == "xchachaSeal" || name == "xchachaSealLong" || name == "xchachaOpen") {
+	if (name == "xchachaSeal" || name == "xchachaSealLong" || name == "xchachaSealTail" || name == "xchachaOpen") {
 		const words = new Array<uint32>(8);
 		if (taint) heldWords.push(words);
-		const plain = fixed(13, name == "xchachaSealLong" ? 1024 : 100);
+		const plain = fixed(13, name == "xchachaSealLong" ? 1024 : name == "xchachaSealTail" ? 200 : 100);
 		const sealed = new Array<uint8>(24 + plain.length + 16);
 		for (let i = 0; i < 24; i++) sealed[i] = (i + 1) as uint8;
 		if (name != "xchachaOpen") {
