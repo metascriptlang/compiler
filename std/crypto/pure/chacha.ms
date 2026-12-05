@@ -29,6 +29,8 @@ struct ChaChaWork {
 	tag: uint8[16];
 	zeros: uint8[256];
 	stream: uint8[256];
+	streamAt: uint32;
+	streamLive: boolean;
 }
 
 function newWork(): ChaChaWork {
@@ -40,6 +42,8 @@ function newWork(): ChaChaWork {
 		tag: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 		zeros: [],
 		stream: [],
+		streamAt: 0,
+		streamLive: false,
 	};
 }
 
@@ -256,14 +260,18 @@ function chachaXor(
 		}
 	}
 	when (c) {
-		while (length - done > 64 && streamBlocks(w, cnt)) {
-			const n = Math.min(length - done, 256) as int32;
+		while (length - done > 0) {
+			if (!(w.streamLive && cnt >= w.streamAt && cnt - w.streamAt < 4)) {
+				if (length - done <= 64 || !streamBlocks(w, cnt)) break;
+			}
+			const off = ((cnt - w.streamAt) as int32) << 6;
+			const n = Math.min(length - done, 256 - off) as int32;
 			const from = srcOff + done;
 			const to = dstOff + done;
 			if (from < 0 || to < 0 || from + n > src.length || to + n > dst.length) unreachable("chacha20: a chunk outside the source or the destination");
-			for (let i = 0; i < n; i++) dst[to + i] = src[from + i] ^ w.stream[i];
+			for (let i = 0; i < n; i++) dst[to + i] = src[from + i] ^ w.stream[off + i];
 			done += n;
-			cnt = cnt + 4;
+			cnt = cnt + (((n + 63) >> 6) as uint32);
 		}
 	}
 	while (length - done >= 64) {
@@ -291,10 +299,13 @@ function chachaXor(
 	}
 }
 
-/** Blocks `counter` to `counter + 3` of the key stream into `w.stream` through the vector kernel; false, with `w.stream` unwritten, when the kernel does not run (portable build, counter near its wrap). */
+/** Blocks `counter` to `counter + 3` of the key stream into `w.stream` through the vector kernel, which `chachaXor` then takes for any bytes those blocks cover; false, with `w.stream` unwritten, when the kernel does not run (portable build, counter near its wrap). */
 function streamBlocks(ref w: ChaChaWork, counter: uint32): boolean {
 	when (c) {
-		return chachaHwXor(w.key, w.nonce, counter, w.zeros, 0, w.stream, 0, 256) == 256;
+		if (chachaHwXor(w.key, w.nonce, counter, w.zeros, 0, w.stream, 0, 256) != 256) return false;
+		w.streamAt = counter;
+		w.streamLive = true;
+		return true;
 	} else {
 		return false;
 	}
@@ -361,6 +372,22 @@ function wipeWork(ref w: ChaChaWork): void {
 }
 
 /**
+ * The one-time Poly1305 key, the first 32 bytes of block 0, into `w.authKey`. Under the vector kernel one pass
+ * yields blocks 0 to 3, so blocks 1 to 3 are the first 192 bytes of the stream `chachaXor` takes from block 1; a
+ * message from 256 bytes up has its own kernels, and a pass for the key alone costs what the scalar block does.
+ */
+function deriveAuthKey(ref w: ChaChaWork, length: int32): void {
+	when (c) {
+		if (length < 256 && streamBlocks(w, 0)) {
+			for (let i = 0; i < 32; i++) w.authKey[i] = w.stream[i];
+			return;
+		}
+	}
+	chachaCore(w, w.nonce[0], w.nonce[1], w.nonce[2], 0);
+	for (let i = 0; i < 8; i++) store32LE(w.authKey, 4 * i, w.block[i]);
+}
+
+/**
  * The Poly1305 tag of aad || pad || cipherText || pad || lengths over the one-
  * time key from block 0, into `w.tag`.
  */
@@ -371,8 +398,6 @@ function computeTag(
 	cipherOff: int32,
 	cipherLength: int32,
 ): void {
-	chachaCore(w, w.nonce[0], w.nonce[1], w.nonce[2], 0);
-	for (let i = 0; i < 8; i++) store32LE(w.authKey, 4 * i, w.block[i]);
 	when (c) {
 		if (poly1305HwAead(w.tag, w.authKey, aad, cipher, cipherOff, cipherLength)) return;
 	}
@@ -423,6 +448,7 @@ export function xchachaSealInto(
 	if (out.length != 24 + length + 16) return false;
 	let w = newWork();
 	startCipher(w, key, out);
+	deriveAuthKey(w, length);
 	chachaXor(w, 1, plain, 0, out, 24, length);
 	computeTag(w, aad, out, 24, length);
 	for (let i = 0; i < 16; i++) out[24 + length + i] = w.tag[i];
@@ -444,6 +470,7 @@ export function xchachaOpenInto(
 	if (length < 0 || out.length != length) return false;
 	let w = newWork();
 	startCipher(w, key, sealed);
+	deriveAuthKey(w, length);
 	computeTag(w, aad, sealed, 24, length);
 	const matched = tagMatches(w, sealed, 24 + length);
 	if (matched) chachaXor(w, 1, sealed, 24, out, 0, length);
@@ -528,6 +555,7 @@ export function chacha20Poly1305SealInto(
 	if (nonce.length != 12 || out.length != length + 16) return false;
 	let w = newWork();
 	startIetf(w, key, nonce);
+	deriveAuthKey(w, length);
 	chachaXor(w, 1, plain, 0, out, 0, length);
 	computeTag(w, aad, out, 0, length);
 	for (let i = 0; i < 16; i++) out[length + i] = w.tag[i];
@@ -550,6 +578,7 @@ export function chacha20Poly1305OpenInto(
 	if (nonce.length != 12 || length < 0 || out.length != length) return false;
 	let w = newWork();
 	startIetf(w, key, nonce);
+	deriveAuthKey(w, length);
 	computeTag(w, aad, sealed, 0, length);
 	const matched = tagMatches(w, sealed, length);
 	if (matched) chachaXor(w, 1, sealed, 0, out, 0, length);
@@ -572,6 +601,7 @@ export function chacha20Poly1305SealAt(
 	if (nonce.length != 12 || at < 0 || length < 0 || at + length + 16 > buf.length) return false;
 	let w = newWork();
 	startIetf(w, key, nonce);
+	deriveAuthKey(w, length);
 	chachaXor(w, 1, buf, at, buf, at, length);
 	computeTag(w, aad, buf, at, length);
 	for (let i = 0; i < 16; i++) buf[at + length + i] = w.tag[i];
@@ -594,6 +624,7 @@ export function chacha20Poly1305OpenAt(
 	if (nonce.length != 12 || at < 0 || length < 0 || at + length + 16 > buf.length) return false;
 	let w = newWork();
 	startIetf(w, key, nonce);
+	deriveAuthKey(w, length);
 	computeTag(w, aad, buf, at, length);
 	const matched = tagMatches(w, buf, at + length);
 	if (matched) chachaXor(w, 1, buf, at, buf, at, length);
