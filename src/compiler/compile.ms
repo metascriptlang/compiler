@@ -4413,7 +4413,7 @@ export function buildC(entryPath: string, opts: CliOptions, session: BuildSessio
 function nativeCtxDirty(nc: TransformContext): string {
 	if (nc.pendingTupleOps.length > 0) return "pending tuple operations";
 	if (nc.pendingUnionEqs.length > 0) return "pending union comparisons";
-	if (nc.liftCounter != 0 || nc.liftedEnvNames.length > 0) return "lifted environments";
+	if (nc.liftCounter != 0 || nc.instanceLiftCounters.size > 0 || nc.liftedEnvNames.length > 0) return "lifted environments";
 	if (nc.actorImpls.size > 0) return "actor handlers";
 	if (nc.jsEnumToStrings.length > 0) return "enum text copies";
 	if (nc.tdzFlags.size > 0) return "module flags";
