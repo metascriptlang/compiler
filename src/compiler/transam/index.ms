@@ -908,7 +908,7 @@ function registerEarlyGroup(db: TransAmDb, paths: string[], startVersion: int32)
 			tmpCtx.currentModule = depMod;
 			const collected = cloneNodeForCheck(preCheckParse(db, unit.path, "registerEarlyGroup")!.program);
 			tmpCtx.outOfTree.push(collected);
-			const adoption = earlyAdoptions(db, unit.path);
+			const adoption = round == 0 ? earlyAdoptions(db, unit.path) : heldAdoptions(db, unit.path);
 			tmpCtx.adoptedDecls = adoption.decls;
 			tmpCtx.adoptStmt = (stmt: Node): void => adoptStmt(adoption, stmt);
 			collectTopLevel(tmpCtx, collected);
@@ -1118,9 +1118,13 @@ function earlyAdoptions(db: TransAmDb, filePath: string): Adoption {
 	const checked = dbTree(db, checkNodeKey(fileId));
 	const checkedCtx = db.contexts.get(checkCtxKey(fileId));
 	if (checked != null && checkedCtx != null) return adoptDecls(checked, moduleSymbols(checkedCtx.table, filePath), filePath, db.dispatchRegistry);
+	return heldAdoptions(db, filePath);
+}
+
+function heldAdoptions(db: TransAmDb, filePath: string): Adoption {
 	const entry = findModuleExports(db.exportRegistry, filePath);
 	const held = entry != null ? entry.symbols : previousExports(db.exportStore, filePath);
-	const parsed = dbTree(db, exportNodeKey(fileId));
+	const parsed = dbTree(db, exportNodeKey(getFileId(db.fileInput, filePath)));
 	if (held == null || parsed == null) return new Adoption(db.dispatchRegistry);
 	const exported: Symbol[] = [];
 	for (const info of held) exported.push(info.sym);
