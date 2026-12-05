@@ -101,7 +101,7 @@ import { ensureHostTableLoaded, closeHostChildren } from "./meta/hostTable";
 import { CliOptions, Target, CC_PREPARED, MODE_DANGER, MODE_RELEASE, MODE_DEBUG } from "./options";
 import { emitDeclarations, DeclarationModule } from "./declarations";
 import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutWasmFunctions } from "./wasmBoundary/placement";
-import { ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
+import { InitUnit, ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, keepLineOf, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
 import { buildWasmHalf, jsCallsModulePath, wasmHalfDefines } from "./wasmBoundary/placementBuild";
 import { installJsOnly, runsJs } from "../checker/effects";
 import { HeldUse, JsOnlyDecl, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, noteJsOnlyDecls, objectViews, planJsCalls, planNamedJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
@@ -110,7 +110,7 @@ import { BoundaryKind } from "./wasmBoundary/boundaryKinds";
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
 import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
 import { placedModuleErrors, placedImportErrors, placedHeldUses, placedMemberUses, placedObjectUses, publicMemberUses } from "./wasmBoundary/refusals";
-import { isWasmGlueModule, setWasmGlueModule, setWasmHalfEntry, wasmReachedRoutines } from "../checker/sendable";
+import { isWasmGlueModule, noteWasmHalfUninitialized, setWasmGlueModule, setWasmHalfEntry, wasmReachedRoutines } from "../checker/sendable";
 import { flowStart, flowStop, flowAddMs, flowsEnabled, flowsWrite } from "./flows";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
 import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
@@ -599,7 +599,9 @@ function createWasmPlanModule(provider: SourceProvider, modulePath: string): voi
 
 function appendWasmPlan(provider: SourceProvider, opts: CliOptions): void {
 	for (const path of readWasmPlan(opts).creates) createWasmPlanModule(provider, path);
-	for (const line of readInitThunks(opts)) appendToModule(provider, line.modulePath, thunkSource(line));
+	for (const line of readInitThunks(opts)) {
+		if (!line.keep) appendToModule(provider, line.modulePath, thunkSource(line));
+	}
 	for (const a of readWasmPlan(opts).appends) appendToModule(provider, a.modulePath, `\n${a.source}\n`);
 }
 
@@ -2070,12 +2072,13 @@ function moveInitializersToWasm(
 	for (const cls of handles) {
 		if (cls.declNode != null) roots.push(cls.declNode);
 	}
+	const kept: InitUnit[] = [];
 	const thunks = planInitThunks(programs, paths, roots, (sym: Symbol): void => {
 		const decl = sym.declNode;
 		if (decl == null || !jsOnly.has(decl!)) return;
 		const found = jsOnly.get(decl!)!;
 		if (!reachedJsOnly.includes(found)) reachedJsOnly.push(found);
-	});
+	}, kept);
 	for (let i = 0; i < programs.length; i += 1) {
 		const own = thunks.filter((t) => t.unit.modulePath == paths[i]);
 		if (own.length == 0) continue;
@@ -2117,7 +2120,7 @@ function moveInitializersToWasm(
 			wrapperCalledIn(paths[i], f.exportSymbol);
 		});
 	}
-	return thunks.map(lineOf);
+	return [...thunks.map(lineOf), ...kept.map(keepLineOf)];
 }
 
 interface PlacedRoutines {
@@ -4644,7 +4647,10 @@ resetLiftedOps();
 				printError(applied.error);
 				throw new Error(BUILD_STOPPED);
 			}
-			for (const sym of applied.value) uninitialized.push(sym);
+			for (const sym of applied.value) {
+				uninitialized.push(sym);
+				noteWasmHalfUninitialized(sym);
+			}
 		}
 	}
 

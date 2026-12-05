@@ -881,9 +881,19 @@ export function isWasmGlueModule(path: string): boolean {
 }
 
 let wasmHalfEntry = "";
+let wasmHalfUninitialized = new HashSet<Symbol>();
 
 export function setWasmHalfEntry(path: string): void {
 	wasmHalfEntry = path;
+	wasmHalfUninitialized = new HashSet<Symbol>();
+}
+
+export function noteWasmHalfUninitialized(sym: Symbol): void {
+	wasmHalfUninitialized.add(sym);
+}
+
+export function isWasmHalfUninitialized(sym: Symbol): boolean {
+	return wasmHalfUninitialized.has(sym);
 }
 
 export function dropsJsSideCode(ctx: CheckerContext): boolean {

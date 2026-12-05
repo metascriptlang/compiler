@@ -11,6 +11,7 @@
 
 import { bakesIntoStaticCell, isReadonlyBinding } from "../checker/reachability";
 import { staticDataConstBinding } from "../checker/constFold";
+import { isWasmHalfUninitialized } from "../checker/sendable";
 import { flowStart, flowStop } from "../compiler/flows";
 import { wrapElseIfWhen } from "../transform/lowering/jumpRetarget";
 import { Node, NodeKind, DecoratedDeclData, DeclKind, SourceLocation, makeLoc, ProgramData, NodeFlag, UpdateExprData, OutExprData, FunctionDeclData, ArrowFunctionData, FunctionExprData, MethodDeclData, ConstructorDeclData, BlockStmtData, VariableDeclData, ExprStmtData, ReturnStmtData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, TryCatchStmtData, ThrowStmtData, AssertStmtData, SwitchStmtData, SwitchCaseData, BinaryExprData, UnaryExprData, CallExprData, IdentifierData, NumberLiteralData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ConditionalExprData, NewExprData, ExportDeclData, ClassDeclData, PropertyDeclData, DoWhileStmtData, MoveExprData, AwaitExprData, TypeAssertionData, HiddenDerefData, HiddenStdConvData, MatchStmtData, MatchCaseData, TestDeclData, Symbol, Type, TypeKind, SymbolKind, createNodeAt, AttachedOp } from "../ast/node";
@@ -3325,7 +3326,7 @@ function tearDownGlobals(dctx: DrcContext, baked: Symbol[], staticData: Symbol[]
 			for (const s of destroyBakedCell(vi.sym, loc, dctx)) result.push(s);
 			continue;
 		}
-		if (vi.isCursor || vi.rcInfo.destroyFn == null) continue;
+		if (vi.isCursor || vi.rcInfo.destroyFn == null || isWasmHalfUninitialized(vi.sym)) continue;
 		result.push(makeDestroyCall(vi.sym, vi.rcInfo, loc));
 		if (releaseLeavesSlotNamingIt(vi.rcInfo)) result.push(makeWasMovedCall(vi.sym, vi.rcInfo, loc));
 	}
