@@ -3297,6 +3297,15 @@ export function instantiateGenericBody(gi: Type, declaredParams: string): void {
 	_instantiatedBodies = _instantiatedBodies + 1;
 }
 
+function buildsPhantomStruct(gi: Readonly<Type>): boolean {
+	const base = gi.typeExtra;
+	if (base == null) return false;
+	const inner = base.kind == TypeKind.Ref && base.typeReturn != null ? base.typeReturn : base;
+	const names = splitTopLevel(genericParamNamesOf(genericParamsOf(gi)), ",");
+	return names.length > 0 && names.length <= gi.typeChildren.length && phantomShaped(inner)
+		&& bodyWouldShareTheDeclaration(inner, names.map((n) => splitTopLevel(n, ":")[0].trim()), gi.typeChildren);
+}
+
 function recordsInstance(body: Readonly<Type>): boolean {
 	return body.typeInst == null && body.sym == null && !isMaybeType(body)
 		&& (body.kind == TypeKind.Struct || body.kind == TypeKind.Union || body.kind == TypeKind.Distinct);
@@ -6079,7 +6088,7 @@ function substitutedInstanceAll(t: Type, params: Type[], concretes: readonly Uno
 	shareInstance(gi);
 	if (bodyWaitsForKey(args)) return gi;
 	const sourceBody = t.typeReturn;
-	if (sourceBody != null && typeVisitHas(active, sourceBody)) {
+	if (sourceBody != null && (typeVisitHas(active, sourceBody) || buildsPhantomStruct(gi))) {
 		if (_queryCachesReadOnly) throw new Error(`internal: generic instance '${typeDisplayName(gi)}' would reach emission without its body`);
 		instantiateGenericBody(gi, genericParamsOf(gi));
 	} else if (sourceBody != null) {
