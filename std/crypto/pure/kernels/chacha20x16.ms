@@ -211,7 +211,7 @@ export function chacha512Xor(
 	length: int64,
 ): int64 {
 	when (amd64 || x86_64) {
-		if (!chacha512Available()) return 0;
+		if (length < 1024 || !chacha512Available()) return 0;
 		return xor16(((key as Readonly<Ptr<void>>) as Readonly<Ptr<uint32>>), ((nonce as Readonly<Ptr<void>>) as Readonly<Ptr<uint32>>), counter, readPtr(src, srcOff), writePtr(dst, dstOff), length);
 	} else {
 		return 0;

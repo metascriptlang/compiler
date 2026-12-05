@@ -233,7 +233,7 @@ function chachaXor(
 	let cnt = counter;
 	when (c) {
 		done = chacha512Xor(w.key, w.nonce, counter, src, srcOff, dst, dstOff, length) as int32;
-		done += chachaHwXor(w.key, w.nonce, counter + ((done >> 6) as uint32), src, srcOff + done, dst, dstOff + done, length - done) as int32;
+		if (length - done >= 256) done += chachaHwXor(w.key, w.nonce, counter + ((done >> 6) as uint32), src, srcOff + done, dst, dstOff + done, length - done) as int32;
 		cnt = counter + ((done >> 6) as uint32);
 	}
 	when (js) {
@@ -346,7 +346,8 @@ function computeTag(
 	cipherOff: int32,
 	cipherLength: int32,
 ): void {
-	chachaXor(w, 0, w.authKey, 0, w.authKey, 0, 32);
+	chachaCore(w, w.nonce[0], w.nonce[1], w.nonce[2], 0);
+	for (let i = 0; i < 8; i++) store32LE(w.authKey, 4 * i, w.block[i]);
 	when (c) {
 		if (poly1305HwAead(w.tag, w.authKey, aad, cipher, cipherOff, cipherLength)) return;
 	}
