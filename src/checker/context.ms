@@ -1619,7 +1619,12 @@ export function sgSortRecords(records: SgSymRecord[]): void {
 		const b = records[k];
 		if (b.line < a.line || (b.line == a.line && b.col < a.col)) { sorted = false; break; }
 	}
-	if (sorted) return;
+	if (!sorted) mergeSortRecords(records);
+	dropRepeatedRecords(records);
+}
+
+function mergeSortRecords(records: SgSymRecord[]): void {
+	const n = records.length;
 	const tmp: SgSymRecord[] = [];
 	for (let k = 0; k < n; k += 1) tmp.push(records[k]);
 	let from = records;
@@ -1657,6 +1662,25 @@ export function sgSortRecords(records: SgSymRecord[]): void {
 	if (from != records) {
 		for (let k = 0; k < n; k += 1) records[k] = from[k];
 	}
+}
+
+function dropRepeatedRecords(records: SgSymRecord[]): void {
+	let kept = 0;
+	for (let k = 0; k < records.length; k += 1) {
+		const rec = records[k];
+		let seen = false;
+		for (let j = kept - 1; j >= 0 && records[j].line == rec.line && records[j].col == rec.col; j -= 1) {
+			if (sameRecord(records[j], rec)) { seen = true; break; }
+		}
+		if (seen) continue;
+		records[kept] = rec;
+		kept += 1;
+	}
+	records.shrink(kept);
+}
+
+function sameRecord(a: SgSymRecord, b: SgSymRecord): boolean {
+	return a.colEnd == b.colEnd && a.sym == b.sym && a.isDecl == b.isDecl && a.kind == b.kind && a.name == b.name && a.containerName == b.containerName;
 }
 
 export interface CheckedInstantiation {

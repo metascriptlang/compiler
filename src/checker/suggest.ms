@@ -4208,6 +4208,14 @@ function checkedRecords(src: string): CheckerContext {
 	return checkProgram(pr.value);
 }
 
+function recordsAt(ctx: CheckerContext, line: int32, col: int32): int32 {
+	let n = 0;
+	for (const rec of sortedRecords(ctx)) {
+		if (rec.line == line && rec.col == col) n = n + 1;
+	}
+	return n;
+}
+
 test "a generic body records the names, component tags and attributes it reads from outside it" {
 	const ctx = checkedRecords("function View(): int32 { return 1; }\n"
 		+ "function Card(props: { title: string }): int32 { return 1; }\n"
@@ -4241,6 +4249,17 @@ test "a local in a generic body that shadows a module name records no module sym
 		+ "}\n");
 	const shadowed = sgQueryAtPosition(ctx, 4, 9);
 	assert shadowed == null || shadowed.kind != SymbolKind.Function;
+}
+
+test "an instance checked in its own module adds no second record at a generic body's site" {
+	const ctx = checkedRecords("function helper(n: int32): int32 { return n; }\n"
+		+ "function g<E>(e: E): int32 { return helper(1); }\n"
+		+ "class C<T> {\n"
+		+ "\tm(e: T): int32 { return helper(3); }\n"
+		+ "}\n"
+		+ "const r = g<int32>(1) + new C<int32>().m(1);\n");
+	assert recordsAt(ctx, 2, 37) == 1;
+	assert recordsAt(ctx, 4, 26) == 1;
 }
 
 test "import line: cursor in path triggers ImportPath" {
