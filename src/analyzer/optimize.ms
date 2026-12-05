@@ -1,8 +1,8 @@
 // DRC Post-Optimizer — eliminate redundant RC operation pairs
 //
-// Pattern: wasMoved(x); destroy(x); → remove the destroy
-// When a variable is marked as moved (wasMoved zeroes it), the subsequent
-// destroy is a no-op on a zeroed value. Removing it saves a function call.
+// Pattern: wasMoved(x); destroy(x); with no read of x between → remove both.
+// A statement that leaves the block (return, throw, break, continue) ends every pending pair,
+// because the path it takes may destroy x without passing the removed destroy.
 //
 // Walks all blocks recursively, scanning consecutive statements.
 
@@ -22,30 +22,60 @@ import { testVarSym } from "./scope";
 import { bindCStd } from "../transform/testUtil";
 
 
-function intersect(a: HashSet<Symbol>, b: HashSet<Symbol>): HashSet<Symbol> {
-	const result = new HashSet<Symbol>();
-	for (const s of a) {
-		if (b.has(s)) result.add(s);
+// ===== Pending wasMoved statements =====
+// The wasMoved statements of a block whose variable nothing has read, written or left since.
+
+function pendingFor(pending: Node[], v: Symbol): boolean {
+	for (const wm of pending) {
+		if (opCallTarget(wm, SymbolFlag.WasMovedOp) == v) return true;
+	}
+	return false;
+}
+
+// Removes the pending statements of `v` (all of them when `v` is null) and adds them to `into`.
+function releasePending(pending: Node[], v: Symbol | null, into: HashSet<Node> | null): void {
+	let kept = 0;
+	for (let i = 0; i < pending.length; i += 1) {
+		const wm = pending[i];
+		if (v == null || opCallTarget(wm, SymbolFlag.WasMovedOp) == v) {
+			if (into != null) into.add(wm);
+			continue;
+		}
+		pending[kept] = wm;
+		kept += 1;
+	}
+	while (pending.length > kept) pending.pop();
+}
+
+// The pending statements of both lists whose variable the other list also holds.
+function intersect(a: Node[], b: Node[]): Node[] {
+	const result: Node[] = [];
+	for (const wm of a) {
+		if (pendingFor(b, opCallTarget(wm, SymbolFlag.WasMovedOp) as Symbol)) result.push(wm);
+	}
+	for (const wm of b) {
+		if (pendingFor(a, opCallTarget(wm, SymbolFlag.WasMovedOp) as Symbol)) result.push(wm);
 	}
 	return result;
 }
 
 // ===== Moved-var tracking for branch-aware optimization =====
 
-function collectBlockMoved(block: Node): HashSet<Symbol> {
-	const result = new HashSet<Symbol>();
-	if (block.kind != NodeKind.BlockStmt) return result;
-	scanBlock((block.data as BlockStmtData).statements, result);
-	return result;
+// A dry run: the arm's own pairs are dropped when the walker reaches the arm.
+function collectBlockMoved(block: Node): Node[] {
+	const pending: Node[] = [];
+	if (block.kind != NodeKind.BlockStmt) return pending;
+	scanBlock((block.data as BlockStmtData).statements, pending, new HashSet<Node>());
+	return pending;
 }
 
 // Collect moved vars from if/else — intersection of all branches
-function collectIfMoved(ifNode: Node): HashSet<Symbol> {
+function collectIfMoved(ifNode: Node): Node[] {
 	const d = ifNode.data as IfStmtData;
 	const consMoved = collectBlockMoved(d.consequent);
 
 	// No else — can't guarantee moved on all paths
-	if (d.alternate == null) return new HashSet<Symbol>();
+	if (d.alternate == null) return [];
 
 	// else-if chain: recurse
 	if (d.alternate.kind == NodeKind.IfStmt) {
@@ -81,14 +111,27 @@ function isPairOpCall(node: Node): boolean {
 	return hasFlag(callee.resolvedSym, SymbolFlag.WasMovedOp) || hasFlag(callee.resolvedSym, SymbolFlag.DestroyOp);
 }
 
-function invalidateMentioned(moved: HashSet<Symbol>, node: Node): void {
-	if (moved.size == 0) return;
+function invalidateMentioned(pending: Node[], node: Node): void {
+	if (pending.length == 0) return;
 	if (node.kind == NodeKind.Identifier) {
-		if (node.resolvedSym != null) moved.delete(node.resolvedSym);
+		if (node.resolvedSym != null) releasePending(pending, node.resolvedSym, null);
 		return;
 	}
 	if (isPairOpCall(node)) return;
-	forEachChild(node, (child: Node): void => { invalidateMentioned(moved, child); });
+	forEachChild(node, (child: Node): void => { invalidateMentioned(pending, child); });
+}
+
+function leavesBlock(node: Node): boolean {
+	if (node == null) return false;
+	const k = node.kind;
+	if (k == NodeKind.ReturnStmt || k == NodeKind.ThrowStmt || k == NodeKind.BreakStmt || k == NodeKind.ContinueStmt) return true;
+	if (k == NodeKind.FunctionDecl || k == NodeKind.ArrowFunction || k == NodeKind.FunctionExpr
+		|| k == NodeKind.ClassDecl || k == NodeKind.ActorDecl || k == NodeKind.TestDecl) return false;
+	let found = false;
+	forEachChild(node, (child: Node): void => {
+		if (!found && leavesBlock(child)) found = true;
+	});
+	return found;
 }
 
 
@@ -97,97 +140,102 @@ function invalidateMentioned(moved: HashSet<Symbol>, node: Node): void {
 // Also collects definitely-moved vars from exhaustive if/else branches.
 
 function optimizeBlock(stmts: Node[]): Node[] {
-	return scanBlock(stmts, new HashSet<Symbol>());
+	return scanBlock(stmts, [], new HashSet<Node>());
 }
 
-function scanBlock(stmts: Node[], moved: HashSet<Symbol>): Node[] {
+function scanBlock(stmts: Node[], pending: Node[], dropped: HashSet<Node>): Node[] {
 	const result: Node[] = [];
+	let paired = false;
 
 	for (const stmt of stmts) {
-		if (stmt == null) continue;
+		if (stmt == null || dropped.has(stmt)) continue;
 
-		// Track wasMoved calls — add var to moved set
-		const wmVar = opCallTarget(stmt, SymbolFlag.WasMovedOp);
-		if (wmVar != null) {
-			moved.add(wmVar);
+		if (opCallTarget(stmt, SymbolFlag.WasMovedOp) != null) {
+			pending.push(stmt);
 			result.push(stmt);
 			continue;
 		}
 
-		// Eliminate destroy for definitely-moved vars
 		const dVar = opCallTarget(stmt, SymbolFlag.DestroyOp);
-		if (dVar != null && moved.has(dVar)) {
+		if (dVar != null && pendingFor(pending, dVar)) {
+			releasePending(pending, dVar, dropped);
+			paired = true;
 			continue;
 		}
 
-		invalidateMentioned(moved, stmt);
+		invalidateMentioned(pending, stmt);
+		if (pending.length > 0 && leavesBlock(stmt)) releasePending(pending, null, null);
 
-		// Collect moved vars from exhaustive if/else branches
 		if (stmt.kind == NodeKind.IfStmt) {
-			for (const v of collectIfMoved(stmt)) {
-				moved.add(v);
+			for (const wm of collectIfMoved(stmt)) {
+				pending.push(wm);
 			}
 		}
 
 		result.push(stmt);
 	}
-	return result;
+	if (!paired) return result;
+	const kept: Node[] = [];
+	for (const stmt of result) {
+		if (!dropped.has(stmt)) kept.push(stmt);
+	}
+	return kept;
 }
 
 // ===== Recursive Walker =====
 
-function walkOptimize(node: Node): void {
+function walkOptimize(node: Node, dropped: HashSet<Node>): void {
 	if (node == null) return;
 
 	match (node.kind) {
 		NodeKind.Program => {
 			const d = node.data as ProgramData;
-			d.programStmts = optimizeBlock(d.programStmts);
-			for (const s of d.programStmts) { walkOptimize(s); }
+			d.programStmts = scanBlock(d.programStmts, [], dropped);
+			for (const s of d.programStmts) { walkOptimize(s, dropped); }
 		},
 		NodeKind.BlockStmt => {
 			const d = node.data as BlockStmtData;
-			d.statements = optimizeBlock(d.statements);
-			for (const s of d.statements) { walkOptimize(s); }
+			d.statements = scanBlock(d.statements, [], dropped);
+			for (const s of d.statements) { walkOptimize(s, dropped); }
 		},
-		NodeKind.FunctionDecl => { walkOptimize((node.data as FunctionDeclData).fnBody); },
+		NodeKind.FunctionDecl => { walkOptimize((node.data as FunctionDeclData).fnBody, dropped); },
 		NodeKind.IfStmt => {
 			const d = node.data as IfStmtData;
-			walkOptimize(d.consequent);
-			walkOptimize(d.alternate);
+			walkOptimize(d.consequent, dropped);
+			walkOptimize(d.alternate, dropped);
 		},
-		NodeKind.WhileStmt => { walkOptimize((node.data as WhileStmtData).whileBody); },
-		NodeKind.ForStmt => { walkOptimize((node.data as ForStmtData).forBody); },
-		NodeKind.ForOfStmt => { walkOptimize((node.data as ForOfStmtData).forOfBody); },
-		NodeKind.DoWhileStmt => { walkOptimize((node.data as DoWhileStmtData).doBody); },
+		NodeKind.WhileStmt => { walkOptimize((node.data as WhileStmtData).whileBody, dropped); },
+		NodeKind.ForStmt => { walkOptimize((node.data as ForStmtData).forBody, dropped); },
+		NodeKind.ForOfStmt => { walkOptimize((node.data as ForOfStmtData).forOfBody, dropped); },
+		NodeKind.DoWhileStmt => { walkOptimize((node.data as DoWhileStmtData).doBody, dropped); },
 		NodeKind.TryCatchStmt => {
 			const d = node.data as TryCatchStmtData;
-			walkOptimize(d.tryBody);
-			walkOptimize(d.catchBody);
-			walkOptimize(d.finallyBody);
+			walkOptimize(d.tryBody, dropped);
+			walkOptimize(d.catchBody, dropped);
+			walkOptimize(d.finallyBody, dropped);
 		},
 		NodeKind.SwitchStmt => {
-			for (const c of (node.data as SwitchStmtData).switchCases) { walkOptimize(c); }
+			for (const c of (node.data as SwitchStmtData).switchCases) { walkOptimize(c, dropped); }
 		},
 		NodeKind.SwitchCase => {
 			const d = node.data as SwitchCaseData;
-			d.caseStmts = optimizeBlock(d.caseStmts);
-			for (const s of d.caseStmts) { walkOptimize(s); }
+			d.caseStmts = scanBlock(d.caseStmts, [], dropped);
+			for (const s of d.caseStmts) { walkOptimize(s, dropped); }
 		},
-		NodeKind.ExportDecl => { walkOptimize((node.data as ExportDeclData).exportedDecl); },
+		NodeKind.ExportDecl => { walkOptimize((node.data as ExportDeclData).exportedDecl, dropped); },
 		NodeKind.ClassDecl => {
-			for (const member of (node.data as ClassDeclData).classBody) { walkOptimize(member); }
+			for (const member of (node.data as ClassDeclData).classBody) { walkOptimize(member, dropped); }
 		},
-		NodeKind.MethodDecl => { walkOptimize((node.data as MethodDeclData).methodBody); },
-		NodeKind.ConstructorDecl => { walkOptimize((node.data as ConstructorDeclData).ctorBody); },
-		_ => { forEachChild(node, (child: Node): void => { walkOptimize(child); }); },
+		NodeKind.MethodDecl => { walkOptimize((node.data as MethodDeclData).methodBody, dropped); },
+		NodeKind.ConstructorDecl => { walkOptimize((node.data as ConstructorDeclData).ctorBody, dropped); },
+		_ => { forEachChild(node, (child: Node): void => { walkOptimize(child, dropped); }); },
 	};
 }
 
 // ===== Public Entry Point =====
 
 export function optimizeDrc(program: Node): Node {
-	walkOptimize(program);
+	walkOptimize(program, new HashSet<Node>());
 	return program;
 }
 
@@ -225,13 +273,13 @@ function makeIfElse(cons: Node[], alt: Node[] | null, loc: SourceLocation): Node
 test "eliminates wasMoved+destroy pair" {
 	const x = testVarSym("x");
 	const result = optimizeBlock([makeWmCall(x), makeDestroyCallForTest(x)]);
-	assert result.length == 1;
+	assert result.length == 0;
 }
 
 test "eliminates non-adjacent wasMoved+destroy" {
 	const x = testVarSym("x");
 	const result = optimizeBlock([makeWmCall(x), makeOtherStmt(), makeDestroyCallForTest(x)]);
-	assert result.length == 2;
+	assert result.length == 1;
 }
 
 test "preserves different vars" {
@@ -256,7 +304,7 @@ test "eliminates multiple pairs" {
 	const a = testVarSym("a");
 	const b = testVarSym("b");
 	const result = optimizeBlock([makeWmCall(a), makeDestroyCallForTest(a), makeWmCall(b), makeDestroyCallForTest(b)]);
-	assert result.length == 2;
+	assert result.length == 0;
 }
 
 test "preserves standalone wasMoved" {
@@ -284,7 +332,7 @@ test "a wasMoved on the address of a variable pairs with a destroy on the same a
 	const wm = makeExprStmt(makeCall(makeTypedIdentResolved(wasMoved, null, loc), [makeHiddenAddr(makeIdentResolved(x, loc), loc)], loc), loc);
 	const ds = makeExprStmt(makeCall(makeTypedIdentResolved(destroy, null, loc), [makeHiddenAddr(makeIdentResolved(x, loc), loc)], loc), loc);
 	assert opCallTarget(wm, SymbolFlag.WasMovedOp) == x;
-	assert optimizeBlock([wm, ds]).length == 1;
+	assert optimizeBlock([wm, ds]).length == 0;
 }
 
 test "returns null for non-wasMoved" {
@@ -331,16 +379,17 @@ test "a read between wasMoved and destroy keeps the destroy" {
 	assert result.length == 3;
 }
 
-test "a use of another variable keeps the pair" {
+test "a use of another variable still pairs" {
 	const x = testVarSym("x");
 	const result = optimizeBlock([makeWmCall(x), makeAssignStmt(testVarSym("y")), makeDestroyCallForTest(x)]);
-	assert result.length == 2;
+	assert result.length == 1;
 }
 
 test "a wasMoved after the assignment pairs again" {
 	const x = testVarSym("x");
 	const result = optimizeBlock([makeWmCall(x), makeAssignStmt(x), makeWmCall(x), makeDestroyCallForTest(x)]);
-	assert result.length == 3;
+	assert result.length == 2;
+	assert opCallTarget(result[0], SymbolFlag.WasMovedOp) == x;
 }
 
 test "if/else that both move then reassign keeps the destroy" {
@@ -366,4 +415,32 @@ test "if/else move different vars → preserve both destroys" {
 	const ifNode = makeIfElse([makeWmCall(x)], [makeWmCall(y)], loc);
 	const result = optimizeBlock([ifNode, makeDestroyCallForTest(x), makeDestroyCallForTest(y)]);
 	assert result.length == 3;
+}
+
+test "an if/else that moves in both arms loses both wasMoved calls with the destroy" {
+	const loc = testLoc();
+	const x = testVarSym("x");
+	const ifNode = makeIfElse([makeWmCall(x)], [makeOtherStmt(), makeWmCall(x)], loc);
+	const block = makeBlock([ifNode, makeDestroyCallForTest(x)], loc);
+	walkOptimize(block, new HashSet<Node>());
+	assert (block.data as BlockStmtData).statements.length == 1;
+	const d = ifNode.data as IfStmtData;
+	assert (d.consequent.data as BlockStmtData).statements.length == 0;
+	assert (d.alternate.data as BlockStmtData).statements.length == 1;
+}
+
+test "a return between wasMoved and destroy keeps both" {
+	const loc = testLoc();
+	const x = testVarSym("x");
+	const ret: Node = { kind: NodeKind.ReturnStmt, location: loc, data: { argument: null } };
+	const result = optimizeBlock([makeWmCall(x), makeIfElse([ret], null, loc), makeDestroyCallForTest(x)]);
+	assert result.length == 3;
+}
+
+test "an arm that returns moves nothing for the statements after the if" {
+	const loc = testLoc();
+	const x = testVarSym("x");
+	const ret: Node = { kind: NodeKind.ReturnStmt, location: loc, data: { argument: null } };
+	const result = optimizeBlock([makeIfElse([makeWmCall(x), ret], [makeWmCall(x)], loc), makeDestroyCallForTest(x)]);
+	assert result.length == 2;
 }
