@@ -27,6 +27,8 @@ struct ChaChaWork {
 	block: uint32[16];
 	authKey: uint8[32];
 	tag: uint8[16];
+	zeros: uint8[256];
+	stream: uint8[256];
 }
 
 function newWork(): ChaChaWork {
@@ -36,6 +38,8 @@ function newWork(): ChaChaWork {
 		block: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 		authKey: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 		tag: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+		zeros: [],
+		stream: [],
 	};
 }
 
@@ -251,6 +255,17 @@ function chachaXor(
 			done += blocks << 6;
 		}
 	}
+	when (c) {
+		while (length - done > 64 && streamBlocks(w, cnt)) {
+			const n = Math.min(length - done, 256) as int32;
+			const from = srcOff + done;
+			const to = dstOff + done;
+			if (from < 0 || to < 0 || from + n > src.length || to + n > dst.length) unreachable("chacha20: a chunk outside the source or the destination");
+			for (let i = 0; i < n; i++) dst[to + i] = src[from + i] ^ w.stream[i];
+			done += n;
+			cnt = cnt + 4;
+		}
+	}
 	while (length - done >= 64) {
 		chachaCore(w, w.nonce[0], w.nonce[1], w.nonce[2], cnt);
 		cnt = cnt + 1;
@@ -273,6 +288,15 @@ function chachaXor(
 		const word = w.block[i >> 2];
 		const stream = ((word >> (((i & 3) * 8) as uint32)) & 255) as uint8;
 		dst[dstOff + done + i] = src[srcOff + done + i] ^ stream;
+	}
+}
+
+/** Blocks `counter` to `counter + 3` of the key stream into `w.stream` through the vector kernel; false, with `w.stream` unwritten, when the kernel does not run (portable build, counter near its wrap). */
+function streamBlocks(ref w: ChaChaWork, counter: uint32): boolean {
+	when (c) {
+		return chachaHwXor(w.key, w.nonce, counter, w.zeros, 0, w.stream, 0, 256) == 256;
+	} else {
+		return false;
 	}
 }
 
@@ -333,6 +357,7 @@ function wipeWork(ref w: ChaChaWork): void {
 	wipeWords(w.block);
 	wipeBytes(w.authKey);
 	wipeBytes(w.tag);
+	wipeBytes(w.stream);
 }
 
 /**
