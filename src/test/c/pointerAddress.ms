@@ -72,3 +72,23 @@ test "pointerAddress: a nullable pointer is cast by value, never by the address 
 		assert !c.includes("&(p_p0)"), name + " took the address of the parameter slot";
 	}
 }
+
+function promiseCastEmit(holder: string, body: string): string {
+	const c = compileToC(`struct Held { p: Promise<int32>; }\nfunction read(${holder}): Ptr<void> { ${body} }\n`);
+	return c.ok ? c.value : "error: " + c.error;
+}
+
+test "pointerAddress: a promise is cast by value, never by the address of its slot" {
+	const cases = [
+		{ holder: "p: Promise<int32>", body: "return p as Ptr<void>;" },
+		{ holder: "p: Promise<int32>", body: "const q = p; return q as Ptr<void>;" },
+		{ holder: "h: Held", body: "return h.p as Ptr<void>;" },
+	];
+	for (const item of cases) {
+		const c = promiseCastEmit(item.holder, item.body);
+		assert !c.startsWith("error:"), item.body + ": " + c.slice(0, 400);
+		const from = c.lastIndexOf("read__");
+		assert from >= 0, item.body + ": the routine was not emitted";
+		assert !c.slice(from).includes("(void*)(&("), item.body + " took the address of the slot that holds the promise";
+	}
+}
