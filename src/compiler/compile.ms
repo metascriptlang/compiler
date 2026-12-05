@@ -33,7 +33,7 @@ import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll,
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams } from "../analyzer/sinkInference";
 import { LoweredHomes, LoweredToWrite, LoweredToLoad, ProbedUnits, probeLoweredUnits, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter } from "./transam/lowered";
-import { ContractClaim, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramWrittenFields, noteUnitDecls, restoreContracts, reuseClones, settleUnitFacts } from "../analyzer/writeEffects";
+import { ContractClaim, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramDecls, noteProgramWrittenFields, noteUnitDecls, restoreContracts, reuseClones, settleUnitFacts } from "../analyzer/writeEffects";
 import { DrcContext } from "../analyzer/scope";
 import { generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
 import { SourceInfo, createSourceInfo, appendInfo, keepLines, toSourceMapJson, ignoredFileIndexes } from "../codegen/js/sourcemap";
@@ -5217,6 +5217,9 @@ resetLiftedOps();
 		flowStop("a.decls", fDecls);
 		for (const st of staged) prepareModuleA2(st.tree, checkedMods[st.at].ctx, st.job);
 		for (const st of staged) settleContractsA2(st.job);
+		const fDeclRows = flowStart();
+		noteProgramDecls(writeTables, trees, unitPaths);
+		flowStop("a.declRows", fDeclRows);
 		for (const st of staged) settleModuleA2(checkedMods[st.at].ctx, st.job);
 	}
 	const loweredHomes = loweredRoundTripOn() ? new LoweredHomes() : null;
