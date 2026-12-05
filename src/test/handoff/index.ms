@@ -274,6 +274,7 @@ import "./runtimeProcDeclared";
 import "./echoJsonValue";
 import "./instanceCacheIdentity";
 import "./holderInstanceBody";
+import "./phantomInstanceBody";
 import "./instanceHookIdentity";
 import "./nominalIdentity";
 import "./enumConversionRange";
