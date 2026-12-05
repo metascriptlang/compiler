@@ -1,6 +1,6 @@
 import { Node, Symbol, SymbolKind, SymbolFlag, Type, TypeKind, TypeFlag, strongNodes } from "../../ast/node";
 import { makeSymbol, symbolKey, builtinKindName } from "../../checker/symbol";
-import { createStruct } from "../../checker/types";
+import { createStruct, copyTypeShallow } from "../../checker/types";
 import { CheckerContext, buildExportInfo, errorCount, ExtensionMethod, DispMethodEntry, ExportedSymInfo } from "../../checker/context";
 import { TaText, createText, textOf, hNull, hS as putString, hI as putInt, hB as putBool, nodeText, surfaceText, surfaceTextAndRefs } from "./hash";
 import { createTransAmDb, dbSetFileText, dbParse, dbTypeCheck, TransAmDb } from "./index";
@@ -59,11 +59,25 @@ function putNodes(out: TaText, nodes: Node[] | null): TaText {
 	return out;
 }
 
+// A wrapper or literal type is one object only while this process's sharing tables hold it: a unit that
+// restores types leaves those tables empty, so equal copies are separate objects there. They are written
+// whole each time, because a back-reference to an object makes the text depend on how the type was obtained.
+// None can close a cycle alone: a cycle passes through a declared type, which keeps its back-reference.
+function isKnownByValue(t: Type): boolean {
+	if (t.sym != null) return false;
+	return match (t.kind) {
+		TypeKind.Array | TypeKind.Span | TypeKind.Ref | TypeKind.Ptr | TypeKind.Cursor | TypeKind.Borrow | TypeKind.Var | TypeKind.Sink
+			| TypeKind.StringLiteral | TypeKind.NumberLiteral | TypeKind.BooleanLiteral | TypeKind.EnumLiteral => true,
+		_ => false,
+	};
+}
+
 function putType(st: DigestState, out: TaText, t: Type | null): TaText {
 	if (t == null) return hNull(out);
-	const seen = st.ids.get(t);
+	const byValue = isKnownByValue(t);
+	const seen = byValue ? null : st.ids.get(t);
 	if (seen != null) return putString(out, `@${seen}`);
-	st.ids.set(t, st.ids.size);
+	if (!byValue) st.ids.set(t, st.ids.size);
 	const shape = shapeOf(t.kind);
 	out = putString(putInt(out, t.kind as int32), t.typeName);
 	if (shape != TypeShape.Param && t.sym != null && t.sym.modulePath != st.modulePath) {
@@ -488,4 +502,14 @@ test "an anonymous foreign symbol has no key" {
 	let message = "";
 	try { ifaceDigest(ctx); } catch (e) { message = (e as Error).message; }
 	assert message.contains("is local to its module and has no key"), message;
+}
+
+test "a wrapper type written twice reads the same as one object used twice" {
+	const db = createTransAmDb(100);
+	dbSetFileText(db, DEP, "export let a: string[] = [];\nexport let b: string[] = [];");
+	const ctx = dbTypeCheck(db, DEP)!;
+	const shared = ifaceDigest(ctx);
+	assert ctx.interf[0].symbolType == ctx.interf[1].symbolType;
+	ctx.interf[1].symbolType = copyTypeShallow(ctx.interf[0].symbolType);
+	assert ifaceDigest(ctx) == shared;
 }
