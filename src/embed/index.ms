@@ -1899,6 +1899,28 @@ test "an in-place reload quiesces the old generation and resumes the new one, an
 	const refused = reloadProgramInPlace(app, savedBytes(editor, `${dir}/main.ms`));
 	assert !refused.ok && refused.error.kind == LoadErrorKind.Rejected, refused.ok ? "reloaded" : refused.error.message;
 	if (!refused.ok) assert refused.error.message.includes("after-reload handler") && refused.error.message.includes("rolled back lifecycle.ms"), refused.error.message;
+	if (!refused.ok) assert refused.error.message.includes("cannot resume"), refused.error.message;
 	assert textOf(app, "step") == "v2 3", textOf(app, "step");
+	removeAll(dir);
+}
+
+test "a refused in-place reload names what its before-reload handler or a new initializer threw" {
+	const dir = projectDir();
+	writeFile(`${dir}/lifecycle.ms`, `@beforeReload\nfunction quiesce(): void { throw new Error("cannot quiesce"); }\n\nexport function label(): string { return "v1"; }\n`);
+	writeFile(`${dir}/main.ms`, `import { label } from "./lifecycle";\nexport function step(): string { return label(); }\n`);
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	writeFile(`${dir}/lifecycle.ms`, `export function label(): string { return "v2"; }\n`);
+	const quiesce = reloadProgramInPlace(app, savedBytes(editor, `${dir}/main.ms`));
+	assert !quiesce.ok, "reloaded past a throwing before-reload handler";
+	if (!quiesce.ok) assert quiesce.error.message.includes("before-reload handler") && quiesce.error.message.includes("cannot quiesce"), quiesce.error.message;
+	const fresh = loadProgram(savedBytes(editor, `${dir}/main.ms`));
+	assert fresh.ok, fresh.ok ? "" : fresh.error.message;
+	writeFile(`${dir}/lifecycle.ms`, `function fail(): string { throw new Error("cannot init"); }\nconst first: string = fail();\nexport function label(): string { return first; }\n`);
+	const init = reloadProgramInPlace(fresh.value, savedBytes(editor, `${dir}/main.ms`));
+	assert !init.ok, "reloaded past a throwing initializer";
+	if (!init.ok) assert init.error.message.includes("initializer") && init.error.message.includes("cannot init"), init.error.message;
 	removeAll(dir);
 }
