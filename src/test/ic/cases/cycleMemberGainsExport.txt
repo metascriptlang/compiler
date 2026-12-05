@@ -1,0 +1,59 @@
+A member of an import cycle gains an export the other member calls at once, then two more
+in one edit; the warm build collects the cycle's exports until they settle, as a cold build does.
+#!FILE a.ms
+import { twice } from "./b";
+export function base(): int32 {
+	return 5;
+}
+export function run(): int32 {
+	return twice();
+}
+#!FILE b.ms
+import { base } from "./a";
+export function twice(): int32 {
+	return base() * 2;
+}
+#!FILE main.ms
+import { run } from "./a";
+console.log(`${run()}`);
+#!STEP expect: 10
+#!FILE a.ms
+import { twice } from "./b";
+export function base(): int32 {
+	return 5;
+}
+export function bonus(): int32 {
+	return 7;
+}
+export function run(): int32 {
+	return twice();
+}
+#!FILE b.ms
+import { base, bonus } from "./a";
+export function twice(): int32 {
+	return base() * 2 + bonus();
+}
+#!STEP expect: 17
+#!FILE a.ms
+import { twice } from "./b";
+export function base(): int32 {
+	return 5;
+}
+export function bonus(): int32 {
+	return 7;
+}
+export function more(n: int32): int32 {
+	return n + 1;
+}
+export function most(): int32 {
+	return 2;
+}
+export function run(): int32 {
+	return twice();
+}
+#!FILE b.ms
+import { base, bonus, more, most } from "./a";
+export function twice(): int32 {
+	return base() * 2 + bonus() + more(most());
+}
+#!STEP expect: 20
