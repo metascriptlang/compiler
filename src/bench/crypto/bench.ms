@@ -90,6 +90,14 @@ await benchAsync("ecdsa-p256 sign 64 B", 0, async () => { sink += must(await ecd
 await benchAsync("ecdsa-p256 verify 64 B", 0, async () => { if (await ecdsaVerify(ecPublic, b64, ecSig)) sink += 1; });
 await benchAsync("ecdh-p256 shared", 0, async () => { sink += must(await ecdh(ecKey, ecPublic)).length; });
 
+const ec384Key = must(await EcPrivateKey.generate("p384"));
+const ec384Public = ec384Key.publicKey();
+const ec384Sig = must(await ecdsaSign(ec384Key, b64));
+if (!(await ecdsaVerify(ec384Public, b64, ec384Sig))) throw new Error("ecdsa p384 verify preflight failed");
+await benchAsync("ecdsa-p384 sign 64 B", 0, async () => { sink += must(await ecdsaSign(ec384Key, b64)).length; });
+await benchAsync("ecdsa-p384 verify 64 B", 0, async () => { if (await ecdsaVerify(ec384Public, b64, ec384Sig)) sink += 1; });
+await benchAsync("ecdh-p384 shared", 0, async () => { sink += must(await ecdh(ec384Key, ec384Public)).length; });
+
 bench("sha256 stream 16x64 KB", 1048576, () => {
 	const hasher = createHash("sha256");
 	for (let i = 0; i < 16; i++) hasher.update(b64k);

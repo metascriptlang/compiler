@@ -94,6 +94,13 @@ bench("ecdsa-p256 sign 64 B", 0, () => { sink += crypto.sign("sha256", b64, ec.p
 bench("ecdsa-p256 verify 64 B", 0, () => { if (crypto.verify("sha256", b64, ec.publicKey, ecSig)) sink += 1; });
 bench("ecdh-p256 shared", 0, () => { sink += crypto.diffieHellman({ privateKey: ec.privateKey, publicKey: ec.publicKey }).length; });
 
+const ec384 = crypto.generateKeyPairSync("ec", { namedCurve: "secp384r1" });
+const ec384Sig = crypto.sign("sha256", b64, ec384.privateKey);
+if (!crypto.verify("sha256", b64, ec384.publicKey, ec384Sig)) throw new Error("ecdsa p384 verify preflight failed");
+bench("ecdsa-p384 sign 64 B", 0, () => { sink += crypto.sign("sha256", b64, ec384.privateKey).length; });
+bench("ecdsa-p384 verify 64 B", 0, () => { if (crypto.verify("sha256", b64, ec384.publicKey, ec384Sig)) sink += 1; });
+bench("ecdh-p384 shared", 0, () => { sink += crypto.diffieHellman({ privateKey: ec384.privateKey, publicKey: ec384.publicKey }).length; });
+
 bench("sha256 stream 16x64 KB", 1048576, () => {
 	const hasher = crypto.createHash("sha256");
 	for (let i = 0; i < 16; i++) hasher.update(b64k);
