@@ -270,6 +270,8 @@ void msStringCopy(msString* dest, msString src);
 	(d).p = _ass_src.p; \
 } while(0)
 #define msArrayRefDestroy(arr)         msRefArrayDestroy((msRefArray*)&(arr))
+#define msRefArrayDropEdges(owner, arr) msRefArrayDropEdgesOf((void*)(owner), (msRefArray*)&(arr))
+#define msAcyclicRefArrayDropEdges(owner, arr) msAcyclicRefArrayDropEdgesOf((void*)(owner), (msRefArray*)&(arr))
 #define msArrayRefCopy(d, s)           msArrayRefCopyThen(d, s, msRefArrayDestroy)
 #define msArrayRefSink(d, ...)         msArrayRefSinkThen(msRefArrayDestroy, d, __VA_ARGS__)
 #define msArrayAcyclicRefDestroy(arr)  msAcyclicRefArrayDestroy((msRefArray*)&(arr))
@@ -477,6 +479,15 @@ static inline void* msUnownedGiveRo(void* p) {
 })
 #define msDecrefEdge(owner, p) MS_DECREF_EDGE(owner, p, msDecRefIsLast)
 #define msDecrefCyclicEdge(owner, p) MS_DECREF_EDGE(owner, p, msOrcDecRefIsLast)
+#define msDecrefAcyclicEdge(owner, p) ({ \
+	void* __msAcEdgeP = (void*)(p); \
+	__msAcEdgeP != NULL && msDecRefIsLastKeepRoot(__msAcEdgeP) && msDropEdgeLast((void*)(owner), __msAcEdgeP); \
+})
+#define msDecrefAcyclicEdgeRo(owner, p) ({ \
+	void* __msRoEdgeP = (void*)(p); \
+	if (__msRoEdgeP != NULL) MS_DRC_STAT_ADD(MS_DS_RC_RO_DEC, 1); \
+	__msRoEdgeP != NULL && !msIsImmortal(__msRoEdgeP) && msDecrefAcyclicEdge(owner, __msRoEdgeP); \
+})
 #define msDecrefCyclicEdgeRo(owner, p) ({ \
 	void* __msRoEdgeP = (void*)(p); \
 	if (__msRoEdgeP != NULL) MS_DRC_STAT_ADD(MS_DS_RC_RO_DEC, 1); \
