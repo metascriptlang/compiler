@@ -5,7 +5,7 @@ import { isMaybeType, isNoThrowFunction, peelTransparentInstance } from "./types
 import { DispatchRegistry, createDispatchRegistry, dispatchEntryFor, dispatchOverridesFor } from "./context";
 import { getOpByKeyIn, hookOps, opKeyOfSym } from "../codegen/c/types";
 import { buildModuleNameRoots, ModuleNameRoots } from "../codegen/c/names";
-import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerReadsOn, lowerRowsOn, lowerSymKey, lowerSymKeyOf, recordLowerRead, recordUnitFacts, recordUnitReadsB } from "../compiler/transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerReadsOn, lowerRowsOn, settleFromRows, lowerSymKey, lowerSymKeyOf, recordLowerRead, recordUnitFacts, recordUnitReadsB } from "../compiler/transam/lowerReads";
 import { flowStart, flowStop } from "../compiler/flows";
 
 enum CallRaise { Never, Can, AsBody }
@@ -392,7 +392,7 @@ function walkProgram(node: Node): void {
 	_openValue = outerValue;
 }
 
-function classifyWalkedCalls(): void {
+function classifyWalkedCalls(propagate: boolean): void {
 	for (let i = 0; i < _calls.length; i += 1) {
 		const call = _calls[i];
 		const isNew = call.kind == NodeKind.NewExpr;
@@ -404,8 +404,8 @@ function classifyWalkedCalls(): void {
 		const target = apart ? null : reached;
 		_callVerdicts.push(verdict);
 		_callTargets.push(target != null ? target.id : -1);
-		if (_callOwners[i] >= 0) noteVerdict(verdict, _callTargets[i], _callOwners[i]);
-		if (_callOwners[i] >= 0 && !isNew && isDestroyCall(call)) noteDestroyCaller(callee, _callOwners[i], _callUnits[i]);
+		if (propagate && _callOwners[i] >= 0) noteVerdict(verdict, _callTargets[i], _callOwners[i]);
+		if (propagate && _callOwners[i] >= 0 && !isNew && isDestroyCall(call)) noteDestroyCaller(callee, _callOwners[i], _callUnits[i]);
 	}
 }
 
@@ -458,11 +458,11 @@ function raiseValue(index: int32): void {
 	}
 }
 
-function markWalkedCalls(): void {
+function markWalkedCalls(fromRows: boolean[] | null): void {
 	for (let i = 0; i < _calls.length; i += 1) {
 		const verdict = _callVerdicts[i];
 		const target = _callTargets[i];
-		const raises = verdict == CallRaise.Can || (verdict == CallRaise.AsBody && (target < 0 || _order[target].raises));
+		const raises = fromRows != null ? fromRows[i] : verdict == CallRaise.Can || (verdict == CallRaise.AsBody && (target < 0 || _order[target].raises));
 		_calls[i].flags = _calls[i].flags.incl(raises ? NodeFlag.RaisingCall : NodeFlag.NonRaisingCall);
 		if (raises) raiseValue(_callValues[i]);
 	}
@@ -570,8 +570,16 @@ function raiseRows(units: int32, flagRows: boolean): string[][] {
 	return rows;
 }
 
-// The raise facts settled from the rows alone must be the ones the trees gave: a build that reuses a unit has its rows and not its tree.
-function checkRaiseRows(rows: string[][], flagRows: boolean): void {
+class RaiseSettled {
+	ids: HashMap<string, int32>;
+	raises: boolean[];
+	reads: boolean[];
+	writes: HashMap<string, int32>;
+	bound: HashMap<string, string[]>;
+}
+
+// What the rows alone settle: each routine's raises and error-flag reads, from every unit's seeds and call edges.
+function settleRaiseRows(rows: string[][]): RaiseSettled {
 	const ids = new HashMap<string, int32>();
 	const raises: boolean[] = [];
 	const reads: boolean[] = [];
@@ -649,7 +657,16 @@ function checkRaiseRows(rows: string[][], flagRows: boolean): void {
 			}
 		}
 	}
-	if (flagRows) checkFlagRows(rows, ids, raises, writes, bound);
+	return { ids, raises, reads, writes, bound };
+}
+
+// The raise facts settled from the rows alone must be the ones the trees gave: a build that reuses a unit has its rows and not its tree.
+function checkRaiseRows(rows: string[][], flagRows: boolean): void {
+	const settled = settleRaiseRows(rows);
+	const ids = settled.ids;
+	const raises = settled.raises;
+	const reads = settled.reads;
+	if (flagRows) checkFlagRows(rows, settled);
 	for (const info of _order) {
 		const key = scopedKey(rowKey(info.sym, info.unit), info.unit);
 		const at = ids.get(key)!;
@@ -659,9 +676,9 @@ function checkRaiseRows(rows: string[][], flagRows: boolean): void {
 	}
 }
 
-// The flag each call carries follows from its row and the settled raises of the routines the rows name.
-function checkFlagRows(rows: string[][], ids: HashMap<string, int32>, raises: boolean[], writes: HashMap<string, int32>, bound: HashMap<string, string[]>): void {
-	let call = 0;
+// The flag each call carries, one per F row in call order, from its row and the settled raises of the routines the rows name.
+function flagsFromRows(rows: string[][], settled: RaiseSettled): boolean[] {
+	const flags: boolean[] = [];
 	for (let unit: int32 = 0; unit < rows.length; unit += 1) {
 		for (const row of rows[unit]) {
 			const f = row.split("\t");
@@ -669,20 +686,27 @@ function checkFlagRows(rows: string[][], ids: HashMap<string, int32>, raises: bo
 			let verdict = f[1];
 			let target = f.length > 2 ? scopedKey(f[2], unit) : "";
 			if (verdict == "V") {
-				const closure = bound.get(f[2]);
-				verdict = closure != null && writes.get(f[2]) == 1 ? closure[1] : f[3];
+				const closure = settled.bound.get(f[2]);
+				verdict = closure != null && settled.writes.get(f[2]) == 1 ? closure[1] : f[3];
 				if (closure != null) target = closure[0];
 			}
-			const at = ids.get(target);
-			const fromRows = verdict == "C" || (verdict == "B" && (at == null || raises[at]));
-			const v = _callVerdicts[call];
-			const t = _callTargets[call];
-			const fromTrees = v == CallRaise.Can || (v == CallRaise.AsBody && (t < 0 || _order[t].raises));
-			if (fromRows != fromTrees) throw new Error(`internal: raise rows settle the call at ${_calls[call].location.line}:${_calls[call].location.column} of unit ${unit} as raising=${fromRows}, its trees as raising=${fromTrees}`);
-			call += 1;
+			const at = settled.ids.get(target);
+			flags.push(verdict == "C" || (verdict == "B" && (at == null || settled.raises[at])));
 		}
 	}
-	if (call != _calls.length) throw new Error(`internal: raise rows hold ${call} flag rows for ${_calls.length} calls`);
+	if (flags.length != _calls.length) throw new Error(`internal: raise rows hold ${flags.length} flag rows for ${_calls.length} calls`);
+	return flags;
+}
+
+// The flag each call carries follows from its row and the settled raises of the routines the rows name.
+function checkFlagRows(rows: string[][], settled: RaiseSettled): void {
+	const flags = flagsFromRows(rows, settled);
+	for (let call = 0; call < flags.length; call += 1) {
+		const v = _callVerdicts[call];
+		const t = _callTargets[call];
+		const fromTrees = v == CallRaise.Can || (v == CallRaise.AsBody && (t < 0 || _order[t].raises));
+		if (flags[call] != fromTrees) throw new Error(`internal: raise rows settle the call at ${_calls[call].location.line}:${_calls[call].location.column} of unit ${_callUnits[call]} as raising=${flags[call]}, its trees as raising=${fromTrees}`);
+	}
 }
 
 function recordRaiseReads(unitPaths: string[]): void {
@@ -732,34 +756,50 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	}
 	for (const info of _order) _tables.bodies.add(info.sym);
 	const fCollect = flowStart();
-	const rows = lowerRowsOn() && !classesHoldRoutines && reloadable.length == 0 ? raiseRows(programs.length as int32, pass != "raises") : null;
+	const fromRows = settleFromRows() && pass == "raises" && !classesHoldRoutines && reloadable.length == 0;
+	const rowsAvailable = (lowerRowsOn() || fromRows) && !classesHoldRoutines && reloadable.length == 0;
+	const rows = rowsAvailable ? raiseRows(programs.length as int32, pass != "raises" || fromRows) : null;
 	flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.collect`, fCollect);
 	unseenOrRaisingBaseRaisesDerived();
-	classifyWalkedCalls();
-	const pending: RoutineInfo[] = [];
-	for (const info of _order) {
-		if (info.raises) pending.push(info);
-	}
-	while (pending.length > 0) {
-		const done = pending.pop()!;
-		for (const callerId of done.callers) {
-			const caller = _order[callerId];
-			if (caller.raises) continue;
-			caller.raises = true;
-			pending.push(caller);
+	classifyWalkedCalls(!fromRows);
+	if (fromRows) {
+		const fSettle = flowStart();
+		const settled = settleRaiseRows(rows!);
+		for (const info of _order) {
+			const at = settled.ids.get(scopedKey(rowKey(info.sym, info.unit), info.unit))!;
+			info.raises = settled.raises[at];
+			info.readsErrorFlag = settled.reads[at];
+			if (!info.raises) _tables.raisesNothing.add(info.sym);
+			if (!info.readsErrorFlag) _tables.leavesErrorFlagUnread.add(info.sym);
+		}
+		markWalkedCalls(flagsFromRows(rows!, settled));
+		flowStop("a.raiseRows.settle", fSettle);
+	} else {
+		const pending: RoutineInfo[] = [];
+		for (const info of _order) {
+			if (info.raises) pending.push(info);
+		}
+		while (pending.length > 0) {
+			const done = pending.pop()!;
+			for (const callerId of done.callers) {
+				const caller = _order[callerId];
+				if (caller.raises) continue;
+				caller.raises = true;
+				pending.push(caller);
+			}
+		}
+		for (const info of _order) {
+			if (!info.raises) _tables.raisesNothing.add(info.sym);
+		}
+		spreadErrorFlagReads();
+		markWalkedCalls(null);
+		if (rows != null) {
+			const fSettle = flowStart();
+			if (lowerOracleOn()) checkRaiseRows(rows, pass != "raises");
+			flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.settle`, fSettle);
 		}
 	}
-	for (const info of _order) {
-		if (!info.raises) _tables.raisesNothing.add(info.sym);
-	}
-	spreadErrorFlagReads();
-	markWalkedCalls();
-	if (rows != null) {
-		const fSettle = flowStart();
-		if (lowerOracleOn()) checkRaiseRows(rows, pass != "raises");
-		flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.settle`, fSettle);
-		if (unitPaths.length == programs.length) for (let unit = 0; unit < rows.length; unit += 1) recordUnitFacts(pass, unitPaths[unit], rows[unit]);
-	}
+	if (rows != null && unitPaths.length == programs.length) for (let unit = 0; unit < rows.length; unit += 1) recordUnitFacts(pass, unitPaths[unit], rows[unit]);
 	if (pass == "raises" && lowerReadsOn() && unitPaths.length == programs.length) recordRaiseReads(unitPaths);
 	if (pass != "raises" && lowerReadsOn() && unitPaths.length == programs.length) recordRaiseReadsB(unitPaths);
 	resetWalk();

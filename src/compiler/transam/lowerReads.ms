@@ -29,6 +29,7 @@ let _bodyCheck = false;
 const _bodyDigests = new HashMap<Node, string>();
 const _sealed = new HashSet<string>();
 const _late: string[] = [];
+const _fromRows = env.get("MSC_SETTLE_FROM_ROWS") == "1";
 let _produce = env.get("MSC_LOWER_A") == "1" || env.get("MSC_LOWER_A_ROUNDTRIP") == "1";
 let _producedAt: HashSet<int64> | null = null;
 const _produced = new HashMap<string, HashSet<int64>>();
@@ -71,6 +72,11 @@ export function lowerOracleOn(): boolean {
 // The per-unit rows of the whole-program passes are collected for the oracle's check and for the rows a stage-A unit stores.
 export function lowerRowsOn(): boolean {
 	return _dir != "" || _produce;
+}
+
+// Every module counts as green by its rows: the whole-program passes that take rows settle from the rows alone, so a build that holds the rows and not the trees gives the same facts.
+export function settleFromRows(): boolean {
+	return _fromRows;
 }
 
 function setCurrent(modulePath: string): void {
