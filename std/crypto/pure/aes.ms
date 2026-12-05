@@ -11,6 +11,10 @@ when (c) {
 	import { aesGcm256Available, aesGcm256Seal, aesGcm256Open, aesGcm256OpenFresh } from "./kernels/aesGcm256";
 }
 
+when (arm64) {
+	import { aesGcmArmAvailable, aesGcmArmSeal, aesGcmArmOpen, aesGcmArmOpenFresh } from "./kernels/aesGcmArm";
+}
+
 /**
  * AES-128/192/256 in GCM (12-byte nonce) and CBC with PKCS#7, with no table indexed by the key or the data, the key
  * schedule included. Serial and short work is fixsliced (Adomnicai and Peyrin, "Fixslicing AES-like ciphers", 2020):
@@ -1267,6 +1271,12 @@ function sealGcm(xk: Readonly<Word[]>, nonce: InputBytes, aad: InputBytes, src: 
 			aesGcm256Seal(xk, nonce, aad, src, srcAt, length, dst, dstAt, tag, tagAt);
 			return;
 		}
+		when (arm64) {
+			if (aesGcmArmAvailable()) {
+				aesGcmArmSeal(xk, nonce, aad, src, srcAt, length, dst, dstAt, tag, tagAt);
+				return;
+			}
+		}
 		if (aesHwAvailable()) {
 			aesGcmHwSeal(xk, nonce, aad, src, srcAt, length, dst, dstAt, tag, tagAt);
 			return;
@@ -1295,6 +1305,9 @@ export function gcmDecryptInto(xk: Readonly<Word[]>, nonce: InputBytes, aad: Inp
 	when (c) {
 		if (aesGcm512Available()) return aesGcm512Open(xk, nonce, aad, src, srcAt, length, tag, tagAt, dst, dstAt);
 		if (aesGcm256Available()) return aesGcm256Open(xk, nonce, aad, src, srcAt, length, tag, tagAt, dst, dstAt);
+		when (arm64) {
+			if (aesGcmArmAvailable()) return aesGcmArmOpen(xk, nonce, aad, src, srcAt, length, tag, tagAt, dst, dstAt);
+		}
 		if (aesHwAvailable()) return aesGcmHwOpen(xk, nonce, aad, src, srcAt, length, tag, tagAt, dst, dstAt);
 	}
 	const batch = new Batch();
@@ -1335,6 +1348,12 @@ export function gcmOpen(xk: Readonly<Word[]>, sealed: InputBytes, aad: InputByte
 		if (aesGcm256Available()) {
 			const fresh = outputArray(size);
 			return aesGcm256OpenFresh(xk, sealed[0..12], aad, sealed, 12, size, sealed, 12 + size, fresh, 0) ? fresh : null;
+		}
+		when (arm64) {
+			if (aesGcmArmAvailable()) {
+				const fresh = outputArray(size);
+				return aesGcmArmOpenFresh(xk, sealed[0..12], aad, sealed, 12, size, sealed, 12 + size, fresh, 0) ? fresh : null;
+			}
 		}
 		if (aesHwAvailable()) {
 			const fresh = outputArray(size);
