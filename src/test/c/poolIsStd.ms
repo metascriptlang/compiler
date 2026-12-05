@@ -5,6 +5,10 @@
 // std/core/promise/awaitGroup.cms too, except the group's Windows implementation and the wasm
 // targets' code, which stay in runtime/promise/awaitGroup.c behind its two guards. Runtime
 // behaviour: corpus `asyncSpawnGroupLoopCompletes`, `spawnGroupDestroysSecondError`, `422-spawnTimeoutWait`.
+// The combinators read a future's fields, their input array and their atomic counters in
+// std/core/promise/combinator.cms, through views of the C layouts, not through shims of
+// runtime/promise/combinatorMs.h. Runtime behaviour: corpus `promiseCombinatorsSettle`,
+// `735-promiseAllTyped`, `promiseRaceCrossThread`.
 
 import { execFileResult, cwd, env, platform } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
@@ -92,4 +96,28 @@ test "poolIsStd: the kept await-group C defines the group and the slot pool only
 	for (const name of GROUP) assert !definesIn(rest, name), `${name} is defined by runtime/promise/awaitGroup.c outside the Windows and wasm guard`;
 	for (const name of SLOT) assert !definesIn(rest, name), `${name} is defined by runtime/promise/awaitGroup.c outside the wasm guard`;
 	assert !rest.contains("msSlotPool"), "the slot pool is left in runtime/promise/awaitGroup.c outside the wasm guard";
+}
+
+const COMBINATOR_SHIMS = ["msPromiseArrayCount", "msPromiseArrayAt", "msPromiseHold", "msPromiseRelease", "msPromiseSlots",
+	"msPromiseSlotsZeroed", "msPromiseFreeValueOnDestroy", "msPromiseInputRejected", "msPromiseInputError", "msPromiseInputValue",
+	"msPromiseCompleteEmpty", "msPromiseCellOnDestroy", "msPromiseLoadAcquire", "msPromiseExchangeAcqRel",
+	"msPromiseFetchSubAcqRel", "msPromiseFetchAddAcqRel"];
+const ALL_PROGRAM = [["prog.ms", "async function one(n: int32): Promise<int32> { return n; }\nconst all = await Promise.all([one(1), one(2)]);\nconsole.log(`${all[0] + all[1]}`);\n"]];
+
+test "poolIsStd: the combinators read the future, the input array and their atomic counters through std views" {
+	const c = moduleC("ZpromiseZcombinatorOcms.c", ALL_PROGRAM);
+	assert !c.startsWith("error:"), c;
+	for (const name of COMBINATOR_SHIMS) assert !c.contains(`${name}(`), `std/core/promise/combinator.cms still calls ${name}`;
+	assert c.contains(".base.failed") && c.contains(".base.cancelled"), "a rejected input is not read from the future's base";
+	assert c.contains(".base.valueDestructor = "), "the result's value destructor is not set through the future view";
+	assert c.contains("_Atomic int32_t remaining;") && c.contains("_Atomic int32_t settled;"), "the shared counters are not atomic fields of the state";
+	assert c.contains(".remaining)), 1, memory_order_acq_rel)"), "the last-input test is not an atomic subtract on the state's field";
+	assert c.contains("msPromiseVtMake(") && c.contains("msPromiseVtCollect("), "the element table's routines are not called through the kept C, which reads no error flag after them";
+}
+
+test "poolIsStd: the kept combinator header holds none of those shims" {
+	const kept = readFile(`${cwd()}/runtime/promise/combinatorMs.h`);
+	assert kept.ok;
+	const text = kept.ok ? kept.value : "";
+	for (const name of COMBINATOR_SHIMS) assert !text.contains(`${name}(`), `${name} is still in runtime/promise/combinatorMs.h`;
 }
