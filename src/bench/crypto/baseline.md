@@ -83,7 +83,7 @@ the engine alone; OAEP decrypt and ECDH on C also import and destroy a PSA key p
 the clock; the one-round run of the checked bench (rtx, rc 0, every verify and open row present) shows they time the
 success path.
 
-The numbers in the next two paragraphs are those of 2026-11-05; the table of 2026-12-04 below replaces them.
+The numbers in the next two paragraphs are those of 2026-11-05; the tables of 2026-12-04 and 2026-12-06 below replace them.
 
 C rows behind node: RSA-2048 (sign and decrypt 18x, verify 6x) and P-256 (sign 13x, verify 17x, ECDH 8x) on mbedTLS
 PSA; sha1 (2.6x), blake2b-512 (2.2x) and sha512 (2.1x) at 1 MB; aes-256-cbc (1.35x); the three 25519 rows (1.2-1.9x).
@@ -93,6 +93,60 @@ On 1 MB inputs it runs at a tenth of node (aes-gcm 263 vs 3463 MB/s) or half (sh
 `Buffer` on JS is a plain `Array` and each call copies it into a `Uint8Array` and back (`msAesGcmSeal` and
 `msAesBytes` in `std/crypto/aes/index.jms`). The Sync rows run the portable code and are 4x (ed25519 signSync) to
 160x (sha512) behind node; argon2id takes 118 ms per hash against 1.7 ms on C.
+
+### rtx, 2026-12-06, C and JS against node, after the RSA blinding pair, the `ff.ms` kernels and the 64-bit P-256/P-384 field
+
+Re-measured because arc crypto-node-remeasure landed three changes after the 2026-12-04 rows: the RSA private key keeps its blinding pair and squares it per use, `ff.ms` runs fixed-width Montgomery and gcd kernels, and the P-256/P-384 field runs on 64-bit limbs with a straight-line P-256 multiply. Tree: main `1766391228b` plus the bench commit just before the one that carries this section (rows `ecdsa-p384 sign/verify` and `ecdh-p384 shared` in `bench.ms` and `bench.node.mjs`); the candidate and the js build were made by `./msc` built from that tree in the same call (`msc build src/index.ms --danger --lto=off --output=msc`), the C row by `--release`. rtx (Ryzen 9 9950X, 32 threads), node v24.1.0, arms `candidate js node`, median of three rounds. One `--quiet 20` window of 7 min (ledger `QUIET BEGIN` 2026-12-05T20:09:32Z, `QUIET END` 20:16:30Z), load average 2.45, 4.40, 9.15 before and 1.30, 2.25, 6.43 after (the 1-minute value before is the tail of the one-round smoke run that ended 20 s earlier). `--cores 8` declared for the compiler build; the bench is single-threaded.
+
+```
+echo "candidate js node" > src/bench/crypto/arms     # as 2026-12-04: arms overwritten in the remote copy
+~/metascript/.gate-host/run-remote.sh --quiet 20 --host rtx --cores 8 --job "crypto-node-remeasure: bench rows" -- bash -c \
+  'msc build src/index.ms --danger --lto=off --output=msc; uptime; src/bench/run.sh crypto 3; uptime; \
+   ./msc build scratch/ecBench.ms --release --output=ecBench && ./ecBench'
+```
+
+A ratio is time over node's time (us/op rows) or node's rate over the row's rate (MB/s rows), so above 1 is behind node. The js columns are WebCrypto on the async rows and `std/crypto/pure` on the Sync rows and the `stream` row, as on 2026-12-04. The 2026-12-04 table above has no P-384 rows, so those three have no earlier value.
+
+| row | unit | candidate | js | node | C/node | js/node |
+|---|---|---|---|---|---|---|
+| sha256 digest 32 B | us/op | 0.052 | 0.391 | 0.918 | 0.06 | 0.43 |
+| sha256 digest 1 KB | MB/s | 2413 | 315.2 | 783.1 | 0.32 | 2.48 |
+| sha256 digest 64 KB | MB/s | 2777 | 409.6 | 2640 | 0.95 | 6.45 |
+| sha256 digest 1 MB | MB/s | 2738 | 412.6 | 2746 | 1.00 | 6.65 |
+| sha512 digest 64 B | us/op | 0.221 | 1.358 | 1.121 | 0.20 | 1.21 |
+| sha512 digest 1 MB | MB/s | 998.6 | 176.9 | 1564 | 1.57 | 8.84 |
+| sha256 digest 1 MB async | MB/s | 2744 | 2058 | 2751 | 1.00 | 1.34 |
+| sha1 digest 1 MB | MB/s | 1448 | 480.3 | 2909 | 2.01 | 6.06 |
+| md5 digest 1 MB | MB/s | 1041 | 601.2 | 1182 | 1.14 | 1.97 |
+| blake2b-512 digest 1 MB | MB/s | 947.7 | 123.3 | 1921 | 2.03 | 15.58 |
+| hmac-sha256 32 B | us/op | 0.149 | 1.729 | 1.305 | 0.11 | 1.32 |
+| pbkdf2-sha256 100k | us/op | 6944 | 11756 | 11521 | 0.60 | 1.02 |
+| hkdf-sha256 32 B | us/op | 0.578 | 17.12 | 5.303 | 0.11 | 3.23 |
+| randomBytes 32 B | us/op | 0.129 | 1.384 | 1.227 | 0.11 | 1.13 |
+| argon2id t3 m4M p1 | us/op | 3045 | 29733 | - | - | - |
+| ed25519 sign 64 B | us/op | 13.59 | 23.31 | 16.56 | 0.82 | 1.41 |
+| ed25519 signSync 64 B | us/op | 13.36 | 235.2 | 16.58 | 0.81 | 14.19 |
+| ed25519 verify 64 B | us/op | 34.17 | 60.36 | 45.98 | 0.74 | 1.31 |
+| x25519 shared | us/op | 28.4 | 28.93 | 20.52 | 1.38 | 1.41 |
+| aes-256-gcm seal 1 MB | MB/s | 22083 | 113.1 | 3591 | 0.16 | 31.76 |
+| aes-256-gcm open 1 MB | MB/s | 22473 | 123.2 | 3545 | 0.16 | 28.77 |
+| aes-256-gcm sealSync 1 MB | MB/s | 22231 | 18.29 | 3559 | 0.16 | 194.62 |
+| aes-256-cbc encrypt 1 MB | MB/s | 1535 | 106.4 | 1356 | 0.88 | 12.75 |
+| chacha20-poly1305 seal 1 MB | MB/s | 5589 | 304.1 | 3477 | 0.62 | 11.43 |
+| chacha20-poly1305 open 1 MB | MB/s | 5568 | 304.1 | 3416 | 0.61 | 11.23 |
+| rsa-2048 sign pkcs1 64 B | us/op | 758.5 | 213.7 | 165.1 | 4.59 | 1.29 |
+| rsa-2048 verify pkcs1 64 B | us/op | 14.84 | 28.23 | 12.59 | 1.18 | 2.24 |
+| rsa-2048 oaep decrypt 32 B | us/op | 762.9 | 214.1 | 167.9 | 4.54 | 1.27 |
+| ecdsa-p256 sign 64 B | us/op | 41.04 | 25.68 | 13.07 | 3.14 | 1.97 |
+| ecdsa-p256 verify 64 B | us/op | 156.4 | 45.25 | 33.42 | 4.68 | 1.35 |
+| ecdh-p256 shared | us/op | 140.2 | 92.06 | 50.19 | 2.79 | 1.83 |
+| ecdsa-p384 sign 64 B | us/op | 116.4 | 437.8 | 399.8 | 0.29 | 1.10 |
+| ecdsa-p384 verify 64 B | us/op | 463.8 | 363.5 | 331.9 | 1.40 | 1.10 |
+| ecdh-p384 shared | us/op | 398.6 | 1316 | 612.8 | 0.65 | 2.15 |
+| sha256 stream 16x64 KB | MB/s | 2772 | 399.2 | 2775 | 1.00 | 6.95 |
+Same rows, 2026-12-04 run B to 2026-12-06 (C column, us/op; ratio to node in brackets): rsa-2048 sign 2462 (12.9x) to 758.5 (4.59x); oaep decrypt 2453 (13.8x) to 762.9 (4.54x); rsa verify 20.22 (1.07x) to 14.84 (1.18x); ecdsa-p256 sign 77.05 (5.56x) to 41.04 (3.14x); verify 310.8 (8.72x) to 156.4 (4.68x); ecdh-p256 272.1 (5.13x) to 140.2 (2.79x). Node's own time on the RSA and P-256 rows is 5-13% lower in this window than in run B (RSA sign 190.2 to 165.1 us), so the ratios fall less than the C times do. Rows outside RSA and EC (AES-GCM C 6274 to 22082 MB/s, sha1 1095 to 1448, and others) also differ from 2026-12-04, but this arc changed no code on those paths: other commits landed in between (for example the crypto-wide-kernels arc) and the 2026-12-04 run was at load 13-16, so none of those differences is attributed here.
+
+Stage numbers, same window, `scratch/ecBench.ms` (an untracked scratch of the arc's EC lane; not in the repo): P-256 field multiply 19.2 ns, `mulDoubleBasePublic` 142.9 us (2026-12-04: 38 ns and 299 us); P-384 field multiply 39.1 ns, `mulDoubleBasePublic` 430.2 us (no earlier value). Not measured: m1m, Windows, aarch64, the `noble` arm, any host but rtx; RSA stage split (no timer in the tree; the lanes' same-call numbers are in `docs/STD-CRYPTO.md` §3); one window, so the run-to-run spread of the same tree is not known beyond the smoke run (1 round, load 3.46): RSA sign 770 us, P-256 verify 162 us.
 
 ### rtx, 2026-12-04, C and JS against node, after the `.ms` ports
 

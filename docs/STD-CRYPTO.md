@@ -39,9 +39,45 @@ Numbers: `src/bench/crypto/baseline.md` (m1m and rtx, commands and trees there).
 - **SHA-512 at 1 MB on x86-64** (rtx 741 vs 1564 MB/s on 2026-11-04, m1m tied): then mbedTLS had no x86 SHA-512 kernel and Zen 5 has no SHA-512 instructions, while OpenSSL runs an AVX2/BMI2 kernel. On aarch64 the A64 SHA-512 instructions close the gap. On 2026-12-04 the `.ms` code ran 931 vs 1103 MB/s (1.18x, 1.4x in the loaded run), rtx only.
 - **SHA-256 at 1 MB** within 3-5%: noise-level on loaded hosts.
 
-Since 2026-11-05 RSA, P-256/384, SHA, AES and Poly1305 left mbedTLS for `.ms` code (§2), and rtx was measured again on 2026-12-04 (`baseline.md`, "rtx, 2026-12-04": tree `902c25a92166869e26d533d80b2263f33e249a1e`, node v24.1.0, `--release`, median of three rounds, the lowest-load of two runs at load 16, host `msc` `8189bc23b4`). Behind Node on C in both runs, causes not traced: RSA-2048 sign and OAEP decrypt (13-20x), ECDSA P-256 verify (9-10x) and sign (5.6-6.4x), ECDH P-256 (about 5x), sha1 at 1 MB (2.4-2.6x), blake2b-512 at 1 MB (1.4-2.05x). RSA-2048 verify, sha512 at 1 MB, md5, x25519 and sha256 are within 1.5x; AES-CBC, AES-GCM, ChaCha20-Poly1305, Ed25519, PBKDF2, HKDF and HMAC are at or ahead of Node. Not measured: m1m (load average 410), Windows, any host but rtx.
+Since 2026-11-05 RSA, P-256/384, SHA, AES and Poly1305 left mbedTLS for `.ms` code (§2). rtx was measured on 2026-12-04 and again on 2026-12-06, after three changes to the big-integer code (`baseline.md`, "rtx, 2026-12-06": main `1766391228b` plus the P-384 bench rows, node v24.1.0, `--release`, median of three rounds, one `--quiet` window, load average 2.45 before and 1.30 after, `./msc` built from the tree in the same call). C against Node on the rows that were 5-20x behind (time over Node's time, so above 1 is behind):
 
-On JS, a WebCrypto call copies its `Buffer` (a plain `Array` on that backend) into a `Uint8Array` and back, so a call carrying 1 MB runs at a tenth of Node or less for AES-GCM and 1.45x to 2.4x behind for SHA-256 (rtx, 2026-12-04). The Sync rows run `std/crypto/pure` and range from ahead of Node (sha256 and sha512 on short inputs) to 136x behind (`sealSync` of 1 MB); sha256, sha512 and sha1 at 1 MB are 6-11x behind, blake2b-512 15x, `signSync` 11-13x, causes not traced (`baseline.md`, same table).
+| row (rtx) | 2026-12-04 | 2026-12-06 | Node 2026-12-06 | C/Node, before to after |
+|---|---|---|---|---|
+| RSA-2048 sign | 2462 us | 758.5 us | 165.1 us | 12.9x to 4.59x |
+| RSA-2048 OAEP decrypt | 2453 us | 762.9 us | 167.9 us | 13.8x to 4.54x |
+| RSA-2048 verify | 20.22 us | 14.84 us | 12.59 us | 1.07x to 1.18x |
+| ECDSA P-256 sign | 77.05 us | 41.04 us | 13.07 us | 5.56x to 3.14x |
+| ECDSA P-256 verify | 310.8 us | 156.4 us | 33.42 us | 8.72x to 4.68x |
+| ECDH P-256 | 272.1 us | 140.2 us | 50.19 us | 5.13x to 2.79x |
+| ECDSA P-384 sign | not benched | 116.4 us | 399.8 us | 0.29x |
+| ECDSA P-384 verify | not benched | 463.8 us | 331.9 us | 1.40x |
+| ECDH P-384 | not benched | 398.6 us | 612.8 us | 0.65x |
+
+Node's own time fell 5-13% between the two runs (the host was quieter), so the ratios fall less than the C times, which fell 1.6-3.2x. What each change moved, from the lanes' same-call measurements (rtx, `--release`) except where marked:
+
+| stage | before | after | change |
+|---|---|---|---|
+| RSA-2048 sign | 2.5 ms = 1411 us blinding inverse + 2 x 523 us CRT exponentiation + 60 us | 758.5 us in the 2026-12-06 window | the pair is kept on the key and squared per use (sign 2.45 to 1.08 ms same call), and `ff.ms` runs fixed-width Montgomery and gcd kernels (one CRT exponentiation 541 to 370 us) |
+| P-256 field multiply | 38 ns on 8 x 32-bit limbs (stage timer of 2026-12-04; the lane's same-call run read 53 ns) | 19.2 ns in the 2026-12-06 window (19.5 ns in the lane's same-call run) | four 64-bit limbs, a straight-line multiply, add and subtract |
+| P-256 `mulDoubleBasePublic` | 299 us | 142.9 us in the window (about 150 us same call) | the field change; about 5100 field multiplies per call |
+| P-256 verify | 311 us | 156.4 us | `mulDoubleBasePublic` is 91% of it, the rest (hash, parse, inverse mod n) was not split |
+| P-384 field multiply, `mulDoubleBasePublic` | not measured | 39.1 ns, 430.2 us in the window | on 64-bit limbs; no before value |
+
+The blinding pair of an RSA private key has one owner: a private key reaches `rsaPrivateOperation` only as its mutable type, and a key captured by a `spawn` thunk is a `Readonly` view the checker refuses, so the pair is a plain field with no lock. Signing through a borrowed key in parallel tasks, which does not compile today either, would need a pair per thread (OpenSSL keeps one pair per thread per key). Pin: `src/test/crypto/port/rsaBlindingTest.ms`, C only; the JS tier keeps no pair.
+
+What is left to Node on C after these three changes, row by row (rtx, 2026-12-06):
+
+- **RSA-2048 sign 758.5 us and OAEP decrypt 762.9 us, 4.6x and 4.5x.** The two CRT exponentiations are 2 x 370 us (the lane's number, not re-timed in this window) of the 758.5 us, so the exponentiation is about 97% of the call. The cause is believed to be the per-limb loop of `ff.ms` against Node's assembly big-number multiply; that is a hypothesis, because no stage timer exists for it and Node's side was not profiled. The parked option is an assembly or IFMA kernel.
+- **ECDSA P-256 verify 156.4 us, 4.7x.** `mulDoubleBasePublic` is 142.9 us of it (measured). About 5100 field multiplies at 19.2 ns are 98 us of those (the multiply count is the card's, not re-counted), so about 45 us is add, subtract, select and the rest, not split further. The point formulas still follow the port's source structure; the parked options are Jacobian and affine mixed-add formulas, and an assembly or IFMA field.
+- **ECDSA P-256 sign 41.04 us (3.1x) and ECDH P-256 140.2 us (2.8x).** No stage timer exists for the fixed-base and variable-base multiplies, so their cause is not measured; the same parked options apply.
+- **ECDSA P-384 verify 463.8 us, 1.40x.** `mulDoubleBasePublic` is 430.2 us of it. P-384 sign and ECDH are ahead of Node (0.29x and 0.65x).
+- **RSA-2048 verify 14.84 us, 1.18x**, and the non-RSA rows (sha1 at 1 MB 2.0x, blake2b-512 2.0x, sha512 at 1 MB 1.57x) are outside this arc; their causes are untraced.
+
+Other C rows in the same window: sha256 1.00x, md5 1.14x and x25519 1.38x of Node's time; AES-CBC, AES-GCM, ChaCha20-Poly1305, Ed25519, PBKDF2, HKDF, HMAC and the short hashes are at or ahead of Node.
+
+Not verified: any host but rtx, Windows, aarch64; the run-to-run spread of one tree (one window, plus one smoke round: RSA sign 770 us, P-256 verify 162 us); the JS rows beyond the table in `baseline.md`.
+
+On JS, a WebCrypto call copies its `Buffer` (a plain `Array` on that backend) into a `Uint8Array` and back, so a call carrying 1 MB runs at a tenth of Node or less for AES-GCM and 1.3x to 2.4x behind for SHA-256 (rtx, 2026-12-04 and 2026-12-06). The Sync rows run `std/crypto/pure` and range from ahead of Node (sha256 and sha512 on short inputs) to 136x behind (`sealSync` of 1 MB); sha256, sha512 and sha1 at 1 MB are 6-11x behind, blake2b-512 15x, `signSync` 11-13x, causes not traced (`baseline.md`, same table).
 
 ## 4. Constants made by other implementations
 
