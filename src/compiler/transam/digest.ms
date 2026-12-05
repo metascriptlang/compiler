@@ -1,6 +1,6 @@
 import { Node, Symbol, SymbolKind, SymbolFlag, Type, TypeKind, TypeFlag, strongNodes } from "../../ast/node";
 import { makeSymbol, symbolKey, builtinKindName } from "../../checker/symbol";
-import { createStruct, copyTypeShallow } from "../../checker/types";
+import { createStruct, copyTypeShallow, typeKey, instanceIdentityFlags } from "../../checker/types";
 import { CheckerContext, buildExportInfo, errorCount, ExtensionMethod, DispMethodEntry, ExportedSymInfo } from "../../checker/context";
 import { TaText, createText, textOf, hNull, hS as putString, hI as putInt, hB as putBool, nodeText, surfaceText, surfaceTextAndRefs } from "./hash";
 import { createTransAmDb, dbSetFileText, dbParse, dbTypeCheck, TransAmDb } from "./index";
@@ -14,6 +14,7 @@ enum TypeShape { Plain, Param, Instance }
 class DigestState {
 	modulePath: string;
 	ids: HashMap<Type, int32>;
+	instances: HashMap<string, int32>;
 	expanded: HashSet<Symbol>;
 	foreignByKey: boolean;
 }
@@ -63,6 +64,8 @@ function putNodes(out: TaText, nodes: Node[] | null): TaText {
 // restores types leaves those tables empty, so equal copies are separate objects there. They are written
 // whole each time, because a back-reference to an object makes the text depend on how the type was obtained.
 // None can close a cycle alone: a cycle passes through a declared type, which keeps its back-reference.
+// A generic instance without a declaring symbol is one object only while the instance cache holds it, so it
+// is told apart by its canonical key; the copy takes no number of its own, or the numbers would shift.
 function isKnownByValue(t: Type): boolean {
 	if (t.sym != null) return false;
 	return match (t.kind) {
@@ -77,8 +80,14 @@ function putType(st: DigestState, out: TaText, t: Type | null): TaText {
 	const byValue = isKnownByValue(t);
 	const seen = byValue ? null : st.ids.get(t);
 	if (seen != null) return putString(out, `@${seen}`);
-	if (!byValue) st.ids.set(t, st.ids.size);
 	const shape = shapeOf(t.kind);
+	if (shape == TypeShape.Instance && t.sym == null) {
+		const key = `${typeKey(t)}|${t.typeName}|${instanceIdentityFlags(t.typeFlags).toItems().map((f): string => `${f as int32}`).join(",")}`;
+		const same = st.instances.get(key);
+		if (same != null) return putString(out, `@${same}`);
+		st.instances.set(key, st.ids.size);
+	}
+	if (!byValue) st.ids.set(t, st.ids.size);
 	out = putString(putInt(out, t.kind as int32), t.typeName);
 	if (shape != TypeShape.Param && t.sym != null && t.sym.modulePath != st.modulePath) {
 		out = putString(out, symbolKey(t.sym));
@@ -201,7 +210,7 @@ function putExport(st: DigestState, out: TaText, ctx: CheckerContext, sym: Symbo
 }
 
 export function ifaceDigest(ctx: CheckerContext): string {
-	const st: DigestState = { modulePath: ctx.modulePath, ids: new HashMap<Type, int32>(), expanded: new HashSet<Symbol>(), foreignByKey: false };
+	const st: DigestState = { modulePath: ctx.modulePath, ids: new HashMap<Type, int32>(), instances: new HashMap<string, int32>(), expanded: new HashSet<Symbol>(), foreignByKey: false };
 	let out = putInt(createText(), ctx.interf.length);
 	for (const sym of ctx.interf) out = putExport(st, out, ctx, sym);
 	out = putString(out, ctx.includeDirectives);
@@ -219,6 +228,7 @@ export function dispatchDigest(entries: DispMethodEntry[]): string {
 		const st: DigestState = {
 			modulePath: entry.classSym.modulePath,
 			ids: new HashMap<Type, int32>(),
+			instances: new HashMap<string, int32>(),
 			expanded: new HashSet<Symbol>(),
 			foreignByKey: false,
 		};
@@ -510,6 +520,16 @@ test "a wrapper type written twice reads the same as one object used twice" {
 	const ctx = dbTypeCheck(db, DEP)!;
 	const shared = ifaceDigest(ctx);
 	assert ctx.interf[0].symbolType == ctx.interf[1].symbolType;
+	ctx.interf[1].symbolType = copyTypeShallow(ctx.interf[0].symbolType);
+	assert ifaceDigest(ctx) == shared;
+}
+
+test "a generic instance written twice reads the same as one object used twice" {
+	const db = createTransAmDb(100);
+	dbSetFileText(db, DEP, "export let a: Promise<string> = null as unknown as Promise<string>;\nexport let b: Promise<string> = null as unknown as Promise<string>;");
+	const ctx = dbTypeCheck(db, DEP)!;
+	ctx.interf[1].symbolType = ctx.interf[0].symbolType;
+	const shared = ifaceDigest(ctx);
 	ctx.interf[1].symbolType = copyTypeShallow(ctx.interf[0].symbolType);
 	assert ifaceDigest(ctx) == shared;
 }
