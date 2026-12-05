@@ -364,12 +364,8 @@ extern function msPromiseEnvFree(env: Ptr<void>): void;
 extern function msPromiseThenWatch(fut: Ptr<void>, env: Ptr<void>): void;
 extern function msPromiseCatchWatch(fut: Ptr<void>, env: Ptr<void>): void;
 extern function msPromiseFinallyWatch(fut: Ptr<void>, env: Ptr<void>): void;
-extern function msPromiseInvokeRun(run: Ptr<void>, env: Ptr<void>): void;
 extern function msPromiseInvokeOk(ok: Ptr<void>, output: Ptr<void>, input: Ptr<void>): void;
-extern function msPromiseCallError(fn: Ptr<void>, env: Ptr<void> | null, err: Ptr<void> | null): void;
-extern function msPromiseCallVoid(fn: Ptr<void>, env: Ptr<void> | null): void;
-extern function msPromiseThrown(): boolean;
-extern function msPromiseTakeThrown(): Ptr<void>;
+extern function failWithThrown(fut: Ptr<void>, sink thrown: Error): void from "msFutureFail";
 
 struct ThenEnv {
 	output: Ptr<void>;
@@ -382,9 +378,9 @@ struct ThenEnv {
 	run: Ptr<void>;
 }
 
-@inline function settleFromHandler(output: Ptr<void>): void {
-	if (msPromiseThrown()) msFutureFail(output, msPromiseTakeThrown());
-	else msFutureComplete(output, null);
+@inline function callRejected(fn: Ptr<void>, env: Ptr<void> | null, error: Ptr<void> | null): void {
+	if (env != null) (fn as CFunction<(error: Ptr<void> | null, env: Ptr<void>) => void>)(error, env);
+	else (fn as CFunction<(error: Ptr<void> | null) => void>)(error);
 }
 
 @exportName("msPromiseThenAttach")
@@ -405,22 +401,29 @@ function thenAttach(input: Ptr<void>, fulfilledFn: Ptr<void>, fulfilledEnv: Ptr<
 	return output;
 }
 
+@inline function callThenHandler(e: Ptr<ThenEnv>, rejected: boolean): void {
+	if (rejected) callRejected(e.rejectedFn!, e.rejectedEnv, inputError(e.input));
+	else (e.run as CFunction<(env: Ptr<void>) => void>)(e as Ptr<void>);
+}
+
 @exportName("msFutureThenCb")
 function thenCallback(raw: Ptr<void>): void {
 	const e = raw as Ptr<ThenEnv>;
 	msFutureEdgeSettle(e.output, 0);
-	if (inputRejected(e.input)) {
-		const rejectedFn = e.rejectedFn;
-		if (rejectedFn == null) {
-			msFutureFailShared(e.output, inputError(e.input));
-			msPromiseEnvFree(raw);
-			return;
-		}
-		msPromiseCallError(rejectedFn, e.rejectedEnv, inputError(e.input));
-	} else {
-		msPromiseInvokeRun(e.run, raw);
+	const rejected = inputRejected(e.input);
+	if (rejected && e.rejectedFn == null) {
+		msFutureFailShared(e.output, inputError(e.input));
+		msPromiseEnvFree(raw);
+		return;
 	}
-	settleFromHandler(e.output);
+	try {
+		callThenHandler(e, rejected);
+	} catch (thrown) {
+		failWithThrown(e.output, thrown);
+		msPromiseEnvFree(raw);
+		return;
+	}
+	msFutureComplete(e.output, null);
 	msPromiseEnvFree(raw);
 }
 
@@ -452,12 +455,19 @@ function catchAttach(input: Ptr<void>, output: Ptr<void>, rejectedFn: Ptr<void>,
 function catchCallback(raw: Ptr<void>): void {
 	const e = raw as Ptr<CatchEnv>;
 	msFutureEdgeSettle(e.output, 0);
-	if (inputRejected(e.input)) {
-		msPromiseCallError(e.rejectedFn, e.rejectedEnv, inputError(e.input));
-		settleFromHandler(e.output);
-	} else {
+	if (!inputRejected(e.input)) {
 		msPromiseInvokeOk(e.ok, e.output, e.input);
+		msPromiseEnvFree(raw);
+		return;
 	}
+	try {
+		callRejected(e.rejectedFn, e.rejectedEnv, inputError(e.input));
+	} catch (thrown) {
+		failWithThrown(e.output, thrown);
+		msPromiseEnvFree(raw);
+		return;
+	}
+	msFutureComplete(e.output, null);
 	msPromiseEnvFree(raw);
 }
 
@@ -486,10 +496,16 @@ function finallyAttach(input: Ptr<void>, settledFn: Ptr<void>, settledEnv: Ptr<v
 function finallyCallback(raw: Ptr<void>): void {
 	const e = raw as Ptr<FinallyEnv>;
 	msFutureEdgeSettle(e.output, 0);
-	msPromiseCallVoid(e.settledFn, e.settledEnv);
-	if (inputRejected(e.input)) msFutureFailShared(e.output, inputError(e.input));
-	else msFutureComplete(e.output, inputValue(e.input));
-	msPromiseEnvFree(raw);
+	const env = e.settledEnv;
+	try {
+		if (env != null) (e.settledFn as CFunction<(env: Ptr<void>) => void>)(env);
+		else (e.settledFn as CFunction<() => void>)();
+	} finally {
+		const input = e.input as Ptr<Future>;
+		if (input.base.failed || input.base.cancelled) msFutureFailShared(e.output, input.base.error);
+		else msFutureComplete(e.output, input.value);
+		msPromiseEnvFree(raw);
+	}
 }
 
 extern function msPromiseAllSettledWatch(fut: Ptr<void>, env: Ptr<void>): void;

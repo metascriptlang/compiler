@@ -106,27 +106,7 @@ static inline void msPromiseFinallyWatch(void* fut, void* env) {
 	msPromiseEnvWatch(fut, ((msFutureFinallyEnv*)env)->output, (msClosureFn)msFutureFinallyCb, env, &msFutureFinallyCbOps);
 }
 
-static inline void msPromiseInvokeRun(void* run, void* env) { ((void (*)(void*))run)(env); }
-
 static inline void msPromiseInvokeOk(void* ok, void* output, void* input) { ((void (*)(void*, void*))ok)(output, input); }
-
-static inline void msPromiseCallError(void* fn, void* env, void* err) {
-	if (env) ((void (*)(void*, void*))fn)(err, env);
-	else ((void (*)(void*))fn)(err);
-}
-
-static inline void msPromiseCallVoid(void* fn, void* env) {
-	if (env) ((void (*)(void*))fn)(env);
-	else ((void (*)(void))fn)();
-}
-
-static inline bool msPromiseThrown(void) { return msErr; }
-
-static inline void* msPromiseTakeThrown(void) {
-	void* exception = (void*)msCurrException;
-	msErr = false; msCurrException = NULL;
-	return exception;
-}
 
 /* A closure parameter is a by-value pair a .cms body cannot split, and a raw C function pointer cannot be written in .cms. */
 static inline void* msPromiseClosureFn(msClosure c) { return (void*)c.fn; }
