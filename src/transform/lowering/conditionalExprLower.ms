@@ -41,7 +41,7 @@ import { walkExpandBlocks, expandingInsideTry, mapExprChildren, mapChildren, has
 import { makeIf, makeBlock, makeExprStmt, makeVarDecl, makeAssign, makeIdentResolved, makeTypedIdentResolved, makeNull, makeReturn, makeBool, makeBreak, makeUnary, extractBodyStmts, syntheticToken, makeMember, makeArrayAccess, makeNumber, makeObjectLiteral, makeString, makeCallResolved, compilerFuncSym, makeBinary, makeHiddenStdConv, makeCall, runtimeRef, isValueLayoutType, resultPlaceholder, takeOverDecl } from "../util";
 import { firstStmtKindAfter, stmtCountAfter, firstExprKindAfter, parseInput, getStmts } from "../testUtil";
 import { checkProgram } from "../../checker/checkPass";
-import { peelTransparentInstance, PEEL_MAX_DEPTH, isMaybeType, unwrapMaybeType, isBoolType, isNumeric, isIntegerType, int32Type, createPrimitive, isStringLike } from "../../checker/types";
+import { peelTransparentInstance, PEEL_MAX_DEPTH, isMaybeType, unwrapMaybeType, isBoolType, isNumeric, isIntegerType, int32Type, createPrimitive, isStringLike, isStructType } from "../../checker/types";
 import { readonlyDataConstBinding } from "../../checker/constFold";
 import { nodeHasPositionalNew } from "./newExprLower";
 import { armReadsItsOwnValue, parkArmSources } from "./armTemps";
@@ -433,7 +433,7 @@ function captureSibling(parent: Node, index: int32, child: Node, pre: Node[], wr
 		return child;
 	}
 	if (isCallee) return child;
-	if (bindsRefFormal(parent, index - 1)) return hoistAssignTargetEffects(child, pre, ctx, writes);
+	if (bindsRefFormal(parent, index - 1)) return settleRefPlace(hoistAssignTargetEffects(child, pre, ctx, writes), pre, writes, calls, ctx);
 	if (index == 1 && parent.kind == NodeKind.CallExpr && parent.flags.has(NodeFlag.ExtCall) && !parent.flags.has(NodeFlag.ExtStatic)) {
 		const bound = boundReceiver(child, pre, writes, calls, ctx);
 		if (bound != null) return bound;
@@ -458,6 +458,27 @@ function captureSibling(parent: Node, index: int32, child: Node, pre: Node[], wr
 	const readsBeforeCall = calls && !isReceiver && snapshotsLikeJs(child.nodeType) && holdsStorageRead(child);
 	if (!hasEffect(child) && !readsAnyOf(child, writes) && !readsBeforeCall) return child;
 	return bindOrdered(child, pre, ctx);
+}
+
+function settleRefPlace(place: Node, pre: Node[], writes: Symbol[], calls: boolean, ctx: TransformContext): Node {
+	if (place.kind == NodeKind.MemberExpr) {
+		const md = place.data as MemberExprData;
+		md.object = settleRefObject(md.object, pre, writes, calls, ctx);
+	} else if (place.kind == NodeKind.HiddenDeref || place.kind == NodeKind.HiddenAddr) {
+		const hd = place.data as HiddenDerefData;
+		hd.expr = settleRefPlace(hd.expr, pre, writes, calls, ctx);
+	}
+	return place;
+}
+
+function settleRefObject(object: Node, pre: Node[], writes: Symbol[], calls: boolean, ctx: TransformContext): Node {
+	if (object.kind == NodeKind.HiddenDeref) {
+		const hd = object.data as HiddenDerefData;
+		hd.expr = settleRefObject(hd.expr, pre, writes, calls, ctx);
+		return object;
+	}
+	const bound = boundReceiver(object, pre, writes, calls, ctx);
+	return bound != null ? bound : settleRefPlace(object, pre, writes, calls, ctx);
 }
 
 function boundReceiver(receiver: Node, pre: Node[], writes: Symbol[], calls: boolean, ctx: TransformContext): Node | null {
@@ -492,8 +513,29 @@ function holdsCall(n: Node): boolean {
 
 function storageReadVerdict(n: Node): Visit {
 	if (isFunctionNode(n) || n.kind == NodeKind.HiddenAddr || n.kind == NodeKind.MoveExpr) return Visit.Skip;
-	if (readsBeforeHoist(n)) return Visit.Hit;
+	if (readsBeforeHoist(n) || readsValueStorage(n)) return Visit.Hit;
 	return Visit.Descend;
+}
+
+function readsValueStorage(e: Node): boolean {
+	if (e.kind == NodeKind.TypeAssertion) return readsValueStorage((e.data as TypeAssertionData).asExpr);
+	return isStorageRead(e) && isValueLayoutType(e.nodeType) && !holdsValueAggregate(e.nodeType);
+}
+
+function holdsValueAggregate(t: Type | null): boolean {
+	if (t == null) return false;
+	if (isMaybeType(t)) {
+		const inner = unwrapMaybeType(t);
+		return inner != t && holdsValueAggregate(inner);
+	}
+	if (t.kind == TypeKind.Tuple || isStructType(t)) return true;
+	if (t.kind == TypeKind.Union) {
+		for (let i = 0; i < t.typeChildren.length; i += 1) {
+			if (holdsValueAggregate(t.typeChildren[i])) return true;
+		}
+		return false;
+	}
+	return t.kind == TypeKind.GenericInstance && holdsValueAggregate(t.typeReturn);
 }
 
 function holdsStorageRead(n: Node): boolean {
