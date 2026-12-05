@@ -1,7 +1,7 @@
 /**
  * The blinding pair kept on a private RSA key: every private operation squares it modulo n, so Vi * Vf^e = 1 holds
  * after each operation, the pair is never remade, a refused input leaves it alone and a wipe clears it. Each result
- * is checked by the vendored RSA of src/test/crypto/oracle. Run it on C with `diffTests.ms`.
+ * is checked by the vendored RSA of src/test/crypto/oracle. The JavaScript backend's BigInt arithmetic keeps no pair.
  */
 import { RsaPrivateKey, RsaPublicKey, verifySync, encryptSync } from "../oracle/rsa";
 import { pemDecode, pemEncode } from "std/crypto/pure/pem";
@@ -98,17 +98,28 @@ function exercise(name: string, pem: string): void {
 }
 
 test "the blinding pair of a fixture key stays inverse and squares on every operation" {
-	exercise("fixture 2048", keyAPkcs8);
+	when (c) { exercise("fixture 2048", keyAPkcs8); }
 }
 
 test "the blinding pair of a pure-generated 3072-bit key stays inverse and squares on every operation" {
-	exercise("generated 3072", pemEncode("PRIVATE KEY", rsaPrivateToPkcs8(rsaGenerate(3072))));
+	when (c) { exercise("generated 3072", pemEncode("PRIVATE KEY", rsaPrivateToPkcs8(rsaGenerate(3072)))); }
 }
 
 test "the blinding pair of a vendor-generated 4096-bit key imported from PEM stays inverse and squares" {
-	const generated = RsaPrivateKey.generateSync(4096);
-	assert generated.ok;
-	const exported = generated.value.exportPemSync();
-	assert exported.ok;
-	exercise("imported 4096", exported.value);
+	when (c) {
+		const generated = RsaPrivateKey.generateSync(4096);
+		assert generated.ok;
+		const exported = generated.value.exportPemSync();
+		assert exported.ok;
+		exercise("imported 4096", exported.value);
+	}
+}
+
+test "a private operation on JavaScript leaves no blinding pair on the key" {
+	when (js) {
+		const key = pureOf(keyAPkcs8);
+		const signature = rsaSignPkcs1(key, "sha256", [1, 2, 3]);
+		expect(signature != null, "the JavaScript backend refused to sign");
+		expect(key.blinding == null, "the JavaScript backend left a blinding pair on the key");
+	}
 }
