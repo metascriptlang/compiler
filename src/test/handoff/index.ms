@@ -273,6 +273,7 @@ import "./transformNodeTypes";
 import "./runtimeProcDeclared";
 import "./echoJsonValue";
 import "./instanceCacheIdentity";
+import "./holderInstanceBody";
 import "./instanceHookIdentity";
 import "./nominalIdentity";
 import "./enumConversionRange";
