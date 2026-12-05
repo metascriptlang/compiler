@@ -3,8 +3,7 @@
 //   msc run --release src/bench/crypto/kernels/aesGcmArm.ms
 //
 // Each round times the new kernel and the old one over a call count sized on the old call to take at least ROUND_MS; a
-// row prints the median ns per call of each, the new over the old (below 1 is faster) and each one's best GB/s, the
-// unit `openssl speed` reports in.
+// row prints the median ns per call of each, the new over the old (below 1 is faster) and each one's best GB/s.
 
 import { expandKey } from "std/crypto/pure/aes";
 import { aesGcmHwOpenFresh, aesGcmHwSeal } from "std/crypto/pure/kernels/aesHw";
