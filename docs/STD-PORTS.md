@@ -369,7 +369,8 @@ path (`b5cfb104230`).
 | `raiser/bridge.h` 51 | a raw C function pointer in a struct, `dllexport` |
 | `promise/combinator.h` 415 | macros the codegen emits by name (`MS_PROMISE_ALL_FOR_TI`, `MS_PROMISE_FIRST_FOR`, `MS_DEFINE_FUTURE_THEN_BOXED` in `src/codegen/c/types.ms`); the MetaScript combinators sit on it through `combinatorMs.h` |
 | `promise/moduleEval.h` 45, `dispatch.h` 170 | layout pinned for the owned `dispatchFull.c`; raw function pointer `msModuleGuard`; asm macros |
-| `promise/dispatchMs.h` 65, `combinatorMs.h` 237, `moduleEvalMs.h` 143 | the field reads, macros and atomics under the MetaScript dispatcher, combinators and module evaluator (headers state it) |
+| `promise/dispatchMs.h` 65, `moduleEvalMs.h` 143 | the field reads, macros and atomics under the MetaScript dispatcher and module evaluator (headers state it) |
+| `promise/combinatorMs.h` 184 | under the MetaScript combinators: closure values built for a callback, type-info allocations, and calls through a raw function pointer, which a `.cms` call follows with a test of the error flag the C never made (`msPromiseAllTyped` read 264 instructions against 246 with the two element-table calls in `.cms`, rtx, `--danger --lto=off`, 2026-12-05) |
 | `promise/dispatchEmcc.c` 47 | `emscripten_sleep` (JSPI suspends the wasm stack in it), the host import `msb_wake`, exported `msb_pump`, the `_Noreturn` refusal |
 | `promise/drain.c` 219 | every body kept (inventory 2026-11-23, nothing built): the orphan-failure ledger holds a process-wide mutex; `msDrainUntilIdle` is stored by kept `msArmExitDrain` in an `_Atomic` raw function-pointer hook, and a MetaScript function value is a closure pair; moving it needs the hooks registered as closures at init, a design change not traced |
 | `io/engineSelect.c` 38 | `-DMS_USE_EPOLL` unity selection, until the engines move |
