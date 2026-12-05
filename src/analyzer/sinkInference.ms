@@ -8,7 +8,7 @@ import { callMayRaise, newMayRaise, scopedKey, unitRowKey } from "../checker/rai
 import { boundElement, createSink, getElementType, isUncountedElement } from "../checker/types";
 import { TransformContext } from "../transform/context";
 import { classifyType } from "./classify";
-import { enterLowerReads, lowerOracleOn, lowerRowsOn, lowerReadsOn, lowerSymKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
+import { enterLowerReads, lowerOracleOn, lowerRowsOn, lowerReadsOn, settleFromRows, lowerSymKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
 import { isGeneratorBody, isPtrField } from "./inject";
 import { flowStart, flowStop } from "../compiler/flows";
 
@@ -197,12 +197,31 @@ function settleSinkRows(rows: string[][], heldByDispatch: HashSet<string>, share
 	return settled;
 }
 
-function checkSinkRows(unitRows: string[][], routines: Routine[], rows: SinkRows): void {
+function settleRoutineRows(unitRows: string[][], routines: Routine[], rows: SinkRows): HashMap<string, string> {
 	const heldByDispatch = new HashSet<string>();
 	for (const r of routines) {
 		if (r.heldByDispatch) heldByDispatch.add(routineKey(rows, r));
 	}
-	const settled = settleSinkRows(unitRows, heldByDispatch, rows.sharedType);
+	return settleSinkRows(unitRows, heldByDispatch, rows.sharedType);
+}
+
+// The formals a settled mask names become sinks, once for the formals a shared function type holds.
+function applySettledSinks(settled: HashMap<string, string>, routines: Routine[], rows: SinkRows): void {
+	for (const r of routines) {
+		const key = routineKey(rows, r);
+		const taken = settled.get(rows.sharedType.get(key) ?? key);
+		if (taken == null) continue;
+		const formals = r.sym.symbolType.typeChildren;
+		for (let i = 0; i < formals.length; i += 1) {
+			if (taken.charAt(i) != "1" || formals[i].kind == TypeKind.Sink) continue;
+			if (formals[i].kind == TypeKind.GenericParam) throw new Error(`internal: sink rows: '${r.sym.name}' takes a parameter of a generic parameter's type`);
+			formals[i] = createSink(formals[i]);
+		}
+	}
+}
+
+function checkSinkRows(unitRows: string[][], routines: Routine[], rows: SinkRows): void {
+	const settled = settleRoutineRows(unitRows, routines, rows);
 	for (const r of routines) {
 		const key = routineKey(rows, r);
 		const fromRows = settled.get(rows.sharedType.get(key) ?? key) ?? mask(r.inferred.map((b: boolean): boolean => false));
@@ -224,7 +243,8 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[]): void {
 	});
 	const actorImpls = new HashSet<Symbol>();
 	for (const ctx of ctxs) ctx.actorImpls.forEach((impl: Symbol): void => { actorImpls.add(impl); });
-	const rows = lowerRowsOn() ? new SinkRows() : null;
+	const fromRows = settleFromRows();
+	const rows = lowerRowsOn() || fromRows ? new SinkRows() : null;
 	const routines: Routine[] = [];
 	const candidates = new HashSet<Symbol>();
 	for (let i = 0; i < trees.length; i += 1) {
@@ -255,7 +275,7 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[]): void {
 	const observed = new HashSet<Symbol>();
 	for (const tree of trees) noteObserved(tree, candidates, observed);
 	const observedIn: HashSet<Symbol>[] = [];
-	if (lowerReadsOn()) {
+	if (lowerReadsOn() || rows != null) {
 		for (const tree of trees) {
 			const seen = new HashSet<Symbol>();
 			noteObserved(tree, rows == null ? candidates : null, seen);
@@ -295,7 +315,7 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[]): void {
 			for (const edge of rows.edges) ordered[r.at].push(edge);
 			for (let i = 0; i < hits.length; i += 1) hits[i] = hits[i] || rows.edgeHits[i];
 		}
-		if (skipped) continue;
+		if (skipped || fromRows) continue;
 		for (let i = 0; i < formals.length; i += 1) {
 			if (!hits[i] || !takes[i]) continue;
 			if (rows != null) {
@@ -315,7 +335,8 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[]): void {
 			unitRows.push(sets.concat(ordered[unit]));
 		}
 		const fSettle = flowStart();
-		if (lowerOracleOn()) checkSinkRows(unitRows, routines, rows);
+		if (fromRows) applySettledSinks(settleRoutineRows(unitRows, routines, rows), routines, rows);
+		else if (lowerOracleOn()) checkSinkRows(unitRows, routines, rows);
 		flowStop("a.sinkRows.settle", fSettle);
 		for (let unit = 0; unit < unitRows.length; unit += 1) recordUnitFacts("sinks", ctxs[unit].checkerCtx.modulePath, unitRows[unit]);
 	}
