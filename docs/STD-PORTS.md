@@ -360,7 +360,7 @@ path (`b5cfb104230`).
 | `core/dragonbox.h` 673 | vendored table (Boost licence) plus four accessors; the algorithm is `std/core/number/digits.ms` |
 | `core/system.c` 533 | the codegen's raise ABI: the `msRaise*` family (cold, `_Noreturn`, variadic `msErrorf`), `msThrow`, `msMakeError`, `msErrorDestroy`, `msTestErrorFlag`, `msStringCopy`, `msStrLitConv`, futexes (Windows `GetProcAddress` pointers), the thread-local slots and `msErrorTypeInfo`. 24 `noreturn` uses, which `@exportName` cannot carry |
 | `core/string.c` 200 | allocation and append primitives of the string representation (`msStringNew`, `msStringPrepareAdd`, `msStringAppendSlow`, `msStringClear`, `msStringEquals`), whose C body only `core/array.c`, actor and header callers still use; `msStringParseFloat` is the one name C, JS and the Raiser bridge bind (strtod, `#ifndef MSOS_SOLANA`) |
-| `core/string.h` 238, `stringRep.h` 319, `system.h` 713 | static inlines and layouts the emitted C includes by name |
+| `core/string.h` 238, `stringRep.h` 319, `system.h` 711 | static inlines and layouts the emitted C includes by name |
 | `core/errorf.h` 13 | variadic `msErrorf`, called by 14 runtime files including owned ones (2026-11-22 audit) |
 | `core/export.h`, `hostCpu.h`, `mulWide.h`, `hashBits.h`, `checks.h`, `cpus.h`, `buffer.h`, `bytesAlloc.h` | a macro, cpuid and xgetbv asm, `__SIZEOF_INT128__`, raw bits of a hash input, double-to-integer range macros, affinity masks (`pool.c:47` includes `cpus.h`), and the payload start and uninitialized allocation of a byte array. The last two could move if an uninitialized array primitive exists (not traced) |
 | `core/base64.h` 248 | the SIMD kernels (NEON, AVX2) only; the scalar codec is `std/core/encoding/base64.ms` (`6b928a5177d`) |
