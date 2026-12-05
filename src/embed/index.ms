@@ -276,7 +276,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 export function saveProgram(interp: Interpreter, entryPath: string, targetOs: string = ""): Result<Uint8Array, Diagnostic[]> {
 	const saver = savingFor(interp, targetOs);
 	if (!saver.ok) return Result.err([errorAt(entryPath, saver.error)]);
-	return saveFrom(saver.value, entryPath);
+	return asInterpreter(saver.value.system, saver.value.routines, () => saveFrom(saver.value, entryPath));
 }
 
 function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Diagnostic[]> {
