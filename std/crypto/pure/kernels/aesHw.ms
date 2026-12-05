@@ -7,8 +7,10 @@
  * them (TlsConnection's onDestroy seals its close alert).
  */
 
-import { wipeBytes, declassify } from "../secret";
-import { pureCpuFeatures } from "../hw";
+when (arm64 || amd64 || x86_64) {
+	import { wipeBytes, declassify } from "../secret";
+	import { pureCpuFeatures } from "../hw";
+}
 
 @include("runtime/crypto/cpuFeatures.h");
 
