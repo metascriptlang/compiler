@@ -429,6 +429,39 @@ three handle checks and drop the site.
   (measured: a function calling such an extern with a closure fails outside the `when` and prints
   `each 0`, `each 1` inside it). Not measured: Chrome; `--release` and `--danger`; the startup cost
   of the extra glue.
+- **The wasm half takes its parent's project, and leaves alone the state it does not initialize**
+  (2026-12-05). A mixed build stopped when its `--output` sat inside a project with `build.ms`
+  `globalImports` (UnderRealm's browser build, Neon's converters as the prelude): `internal: the
+  wasm half left module variable 'BOUNDARY_KEY' … uninitialized because no code it keeps names it,
+  yet wasm-placed code reaches it`. Three causes, each measured with a pin:
+  - The child build runs in `<stem>.wasmbuild/` beside the output and found its `build.ms` from
+    there (`utils/path.ms` `findProjectRoot`), so it took the project above the output, or none:
+    the same program built one way inside a project and another outside it, and a `globalImports`
+    prelude that wasm-placed code uses was missing from the child either way. The child now takes
+    the project its parent passes as `-d:projectDir` (`index.ms` `projectRootOf`), as a manifest,
+    not an output directory, decides a crate's build. Pin `wasmmix/programs/projectGlobalImports`
+    (a `@wasm` function calling a prelude function): `Undefined variable 'scaled'` before.
+  - A module variable whose initializer the child drops (it runs code and no wasm-placed code
+    reads it, so the JS side runs it) stayed alive through its module's teardown block, which
+    destroys every global with a destructor, and the check above stopped the build; an unread
+    `int32` global that runs code built. The child now records the globals it leaves
+    uninitialized (`sendable.ms` `noteWasmHalfUninitialized`) and does not tear them down
+    (`analyzer/inject.ms` `tearDownGlobals`), since they hold zero there. Pin
+    `droppedGlobalTeardown` (a class global and a `Map` global).
+  - An initializer that holds a closure (`let mediaFollow = (…) => …` in Neon's `render/bind.ms`)
+    does not run code, so it stayed in both halves and the child's alive set rooted it, reaching
+    state whose initializer the child dropped. The parent's initializer reach, which already plans
+    what wasm-placed code reads, now also reports the code-holding initializers wasm reaches
+    (`initOnce.ms` `planInitThunks`, keep lines in the plan); the child keeps those and drops the
+    other code-holding ones, as it drops the unread ones that run code. Pin
+    `closureGlobalBothHalves` (a closure wasm reads and one only JS-side code reads, over a class
+    global).
+  On a candidate of `wt/js-wasm-one-program` (macro-drop fix, main `f628d216e2c`) the three pins
+  fail mixed; on the candidate with these changes they pass, Neon's repro as of 2026-12-02 builds
+  with its output inside and outside the project and prints `42`, the boundary units pass,
+  `wasmmix: 170/170 pass`, `js-wasm check: GREEN`, and the compiler built by itself twice emits the
+  same C (632 files, 0 differing) (rtx, 2026-12-05, Node 24, emcc 5.0.5). Not measured: Chrome;
+  `--release` and `--danger`; UnderRealm's own build.
 - **The JS side runs the wasm half's event loop** (2026-11-18). A timer or a promise callback
   wasm-placed code schedules sits in the Emscripten dispatcher (`runtime/promise/dispatchEmcc.c`),
   which an emcc program drains itself by sleeping through JSPI; the wasm half is a library whose
