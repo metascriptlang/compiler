@@ -1285,6 +1285,21 @@ test "an interpreter given a system compiles an import only that system holds, a
 	assert intCall(interp, routineOf(interp, "doubled"), [hostValue(boxInt(21))]) == 63;
 }
 
+test "saveProgram compiles through the interpreter's system, for its own OS and for another" {
+	const files = new Map<string, string>();
+	files.set("/virtual/app/main.ms", `import { twice } from "./lib";\nexport function doubled(n: int32): int32 { return twice(n); }\n`);
+	files.set("/virtual/app/lib.ms", `export function twice(n: int32): int32 { return n * 2; }\n`);
+	const created = createInterpreter(resolveRuntimeDir(), [], memorySystem(files, "/home/guest"));
+	if (!created.ok) throw new Error(created.error);
+	const saved = saveProgram(created.value, "/virtual/app/main.ms");
+	assert saved.ok, saved.ok ? "" : saved.error[0].message;
+	const loaded = loadProgram(saved.value);
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	assert intCall(loaded.value, routineOf(loaded.value, "doubled"), [hostValue(boxInt(21))]) == 42;
+	const forIos = saveProgram(created.value, "/virtual/app/main.ms", "ios");
+	assert forIos.ok, forIos.ok ? "" : forIos.error[0].message;
+}
+
 test "a sandboxed guest calls the routines its embedder implements" {
 	implementRoutine("embedTest.sandboxPing", (args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) + 1));
 	implementRoutineInPlace("embedTest.sandboxPong", (vm: RaiserVM): void => { hostReturnInt(vm, hostArgInt(vm, 0) * 2); });
