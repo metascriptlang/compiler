@@ -1,48 +1,11 @@
 /*
  * C primitives under the combinators written in MetaScript (std/core/promise/combinator.cms):
- * the field reads, macros and allocator calls a .cms body cannot name itself.
+ * the closure values, type-info allocations and cast function-pointer calls a .cms body cannot write itself.
  */
 #ifndef MS_COMBINATOR_MS_H
 #define MS_COMBINATOR_MS_H
 
 #include "runtime/promise/combinator.h"
-
-static inline int32_t msPromiseArrayCount(void* arr) {
-	msRefArray* a = (msRefArray*)arr;
-	return (a != NULL && a->p != NULL) ? (int32_t)a->len : 0;
-}
-
-static inline void* msPromiseArrayAt(void* arr, int32_t i) {
-	return ((msRefArray*)arr)->p->data[i];
-}
-
-static inline void msPromiseHold(void* p) { msIncref(p); }
-static inline __attribute__((always_inline)) void msPromiseRelease(void* p) { msDecrefAny(p); }
-
-static inline void** msPromiseSlots(int32_t count) {
-	return (void**)msMemAlloc((size_t)count * sizeof(void*));
-}
-
-static inline void** msPromiseSlotsZeroed(int32_t count) {
-	return (void**)msMemAllocN0((size_t)count, sizeof(void*));
-}
-
-static inline void msPromiseFreeValueOnDestroy(void* fut) {
-	((msFuture*)fut)->base.valueDestructor = msMemFree;
-}
-
-static inline bool msPromiseInputRejected(void* f) {
-	return ((msFuture*)f)->base.failed || ((msFuture*)f)->base.cancelled;
-}
-
-static inline void* msPromiseInputError(void* f) { return ((msFuture*)f)->base.error; }
-static inline void* msPromiseInputValue(void* f) { return ((msFuture*)f)->value; }
-
-static inline void msPromiseCompleteEmpty(void* fut) { msFutureComplete(fut, NULL); }
-
-static inline void msPromiseCellOnDestroy(void* fut) {
-	((msFuture*)fut)->base.valueDestructor = msPromiseAllArrRelease;
-}
 
 static inline void* msPromiseVtMake(const void* vt, int32_t count) {
 	return ((const msPromiseAllVt*)vt)->make(count);
@@ -50,22 +13,6 @@ static inline void* msPromiseVtMake(const void* vt, int32_t count) {
 
 static inline void msPromiseVtCollect(const void* vt, void* arr, int32_t index, void* fut, void* shareFn) {
 	((const msPromiseAllVt*)vt)->collect(arr, index, fut, shareFn);
-}
-
-static inline int32_t msPromiseLoadAcquire(void* p) {
-	return atomic_load_explicit((_Atomic(int32_t)*)p, memory_order_acquire);
-}
-
-static inline int32_t msPromiseExchangeAcqRel(void* p, int32_t v) {
-	return atomic_exchange_explicit((_Atomic(int32_t)*)p, v, memory_order_acq_rel);
-}
-
-static inline int32_t msPromiseFetchSubAcqRel(void* p, int32_t n) {
-	return atomic_fetch_sub_explicit((_Atomic(int32_t)*)p, n, memory_order_acq_rel);
-}
-
-static inline int32_t msPromiseFetchAddAcqRel(void* p, int32_t n) {
-	return atomic_fetch_add_explicit((_Atomic(int32_t)*)p, n, memory_order_acq_rel);
 }
 
 static void msPromiseFirstGenericDeliver(void* result, void* input, void* shareFn, void* dropFn, void* dropEnv) {
