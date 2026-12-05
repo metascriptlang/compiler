@@ -4202,6 +4202,47 @@ test "enum member in match all recorded and queryable" {
 	assert sD.name == "D";
 }
 
+function checkedRecords(src: string): CheckerContext {
+	const pr = parseSource(src);
+	if (!pr.ok) throw new Error("the test source does not parse");
+	return checkProgram(pr.value);
+}
+
+test "a generic body records the names, component tags and attributes it reads from outside it" {
+	const ctx = checkedRecords("function View(): int32 { return 1; }\n"
+		+ "function Card(props: { title: string }): int32 { return 1; }\n"
+		+ "function helper(n: int32): int32 { return n; }\n"
+		+ "function g<E>(e: E): int32 {\n"
+		+ "\tconst k = helper(1);\n"
+		+ "\tconst v = <View />;\n"
+		+ "\tconst w = <Card title=\"one\" />;\n"
+		+ "\treturn k;\n"
+		+ "}\n"
+		+ "class B {\n"
+		+ "\tm<E>(e: E): int32 { return helper(2); }\n"
+		+ "}\n");
+	const read = sgQueryAtPosition(ctx, 5, 12);
+	assert read != null && read.name == "helper" && read.kind == SymbolKind.Function;
+	const tag = sgQueryAtPosition(ctx, 6, 13);
+	assert tag != null && tag.name == "View" && tag.sym != null;
+	const card = sgQueryAtPosition(ctx, 7, 13);
+	assert card != null && card.name == "Card";
+	const attr = sgQueryAtPosition(ctx, 7, 18);
+	assert attr != null && attr.name == "title" && attr.kind == SymbolKind.Property;
+	const methodRead = sgQueryAtPosition(ctx, 11, 29);
+	assert methodRead != null && methodRead.name == "helper";
+}
+
+test "a local in a generic body that shadows a module name records no module symbol" {
+	const ctx = checkedRecords("function helper(n: int32): int32 { return n; }\n"
+		+ "function g<E>(e: E): int32 {\n"
+		+ "\tconst helper = 3;\n"
+		+ "\treturn helper;\n"
+		+ "}\n");
+	const shadowed = sgQueryAtPosition(ctx, 4, 9);
+	assert shadowed == null || shadowed.kind != SymbolKind.Function;
+}
+
 test "import line: cursor in path triggers ImportPath" {
 	// Test importContextFromAST directly with a hand-built ImportDecl node.
 	// Simulates: import { BuildConfig } from "std/build";

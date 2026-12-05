@@ -609,12 +609,12 @@ export function jsxTagPath(ctx: CheckerContext, node: Node): Symbol[] {
 	return path;
 }
 
-function recordJsxTagSym(ctx: CheckerContext, node: Node): void {
+export function recordJsxTagSym(ctx: CheckerContext, node: Node, withProps: boolean): void {
 	if (node.typeExpr == null) return;
 	const tag = node.typeExpr;
 	const base = (tag.data as IdentifierData).name;
 	const dotted = (node.data as JSXElementData).jsxTag.indexOf(".") >= 0;
-	const intrinsics = ctx.jsxMacroArgDepth > 0 && !dotted ? jsxNamespaceMember(ctx, "IntrinsicElements") : null;
+	const intrinsics = withProps && !dotted ? jsxNamespaceMember(ctx, "IntrinsicElements") : null;
 	if (intrinsics != null) ensureShaped(intrinsics, ctx);
 	const path = jsxTagPath(ctx, node);
 	for (let i = 0; i < path.length && tag.paramLocations != null && i < tag.paramLocations.length; i += 1) {
@@ -625,7 +625,7 @@ function recordJsxTagSym(ctx: CheckerContext, node: Node): void {
 	if (sym != null) {
 		tag.resolvedSym = sym;
 		const fn = sym.symbolType;
-		if (ctx.jsxMacroArgDepth > 0 && fn != null && fn.kind == TypeKind.Function && fn.typeChildren != null && fn.typeChildren.length > 0) recordJsxAttrs(ctx, node, fn.typeChildren[0]);
+		if (withProps && fn != null && fn.kind == TypeKind.Function && fn.typeChildren != null && fn.typeChildren.length > 0) recordJsxAttrs(ctx, node, fn.typeChildren[0]);
 	} else if (intrinsics != null) {
 		const attrs = recordJsxProperty(ctx, intrinsics.symbolType, base, tag.location);
 		if (attrs != null) recordJsxAttrs(ctx, node, attrs);
@@ -794,7 +794,7 @@ function checkExprKind(ctx: CheckerContext, node: Node, expectedType: Type | nul
 		// codegen. Still walk the embedded expressions/attribute values so their symbols resolve.
 		NodeKind.JSXElement => {
 			const d = node.data as JSXElementData;
-			recordJsxTagSym(ctx, node);
+			recordJsxTagSym(ctx, node, ctx.jsxMacroArgDepth > 0);
 			if (tryConverterAtBoundary(ctx, node, expectedType)) { return; }
 			reportUnconsumedJsx(ctx, node, "JSX expression", expectedType);
 			checkJsxConsumed(ctx, d.jsxAttrs);

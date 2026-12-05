@@ -33,7 +33,7 @@ import { isBuiltinDirective, decoratorNamed, isWasmPlacementStmt } from "./decor
 import { isComputedGotoMark, computedGotoMarks, isRegisteredMark, refuseComputedGotoMisuse, refuseComputedGotoDecorator } from "./computedGoto";
 import { splitTopLevel, getModuleDir, appendFlag } from "../utils/string";
 import { bindFlowGraph } from "../binder/index";
-import { bindContainerNames, bindModuleNames, bindTemplateBodyNames, releaseNames, paramSymbol } from "./bindNames";
+import { bindContainerNames, bindModuleNames, bindTemplateBodyNames, releaseNames, paramSymbol, genericBodyOutsideReads } from "./bindNames";
 import { getFlowTypeOfReference, isEndOfBodyReachable, isPostSuperFlowNode } from "./flow";
 import { analyzeParamMutations } from "./paramMutationAnalysis";
 import { checkViewBorrows, prepareResultReach } from "./varPartitions";
@@ -42,7 +42,7 @@ import { listMovePaths } from "./movePathsList";
 import { checkActorHookEffects, runDeferredEffectChecks } from "./effects";
 import { checkPointerEscapes } from "./pointerAddress";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
-import { REST_NOT_LAST, checkExpr, checkDefaultInParamScope, carryDefaults, checkComptimeStmt, refuseFallingOffEnd, refuseBareAsyncReturn, formatTypeBrief, awaitReturnedPromise, refuseGeneratorReturnValue, checkBareReturn, giveBareReturnsNull, refuseReturnedPromise, readIsDeferred, usedBeforeDeclaration, enterOwnInitializer, exitOwnInitializer, jsxComponentSym, returnsFromAsyncBody, jsxTagPath } from "./checkExprPass";
+import { REST_NOT_LAST, checkExpr, checkDefaultInParamScope, carryDefaults, checkComptimeStmt, refuseFallingOffEnd, refuseBareAsyncReturn, formatTypeBrief, awaitReturnedPromise, refuseGeneratorReturnValue, checkBareReturn, giveBareReturnsNull, refuseReturnedPromise, readIsDeferred, usedBeforeDeclaration, enterOwnInitializer, exitOwnInitializer, jsxComponentSym, returnsFromAsyncBody, jsxTagPath, recordJsxTagSym } from "./checkExprPass";
 import { engineNodeVirtualKeyType, resolveBorrow, checkEnumExhaustiveness, checkDuplicatePatterns, engineIsCompileErrorSentinel, engineReturnMarshalsToNode, estimateExprEndCol, foldComptimeNodeAliasArgs, macroDepthExceeded, resolveCalleeIdent, rewriteCallAsMacroInvocation, stampCallSite, spliceEndsInValue, unwrapSpliceManyAtExpr, hoistedPrefixSyms, bindRefsTo, coversEveryLiteral, mustCoverEveryValue, reportUncoveredMatch, checkPropagatedErrorAgainst, invokedMacroSym, isDirectiveInvocation, macroDeclOf, markNamesUsed, adoptExpansionResult, foldUserOperatorConstant, typeTraitOf, takeDefaultArgTemps, refusesTypeArm, refuseUnwrittenOut, awaitReturnedThenable, raisedOperand, carriesLength, checkOverloadSets } from "./callResolve";
 import { cloneNodeForCheck } from "../monomorphize/clone";
 import { gensymSplicePrefix, rewindTemplateGensym, beginGensymUnit, templateGensymMark } from "./template";
@@ -1067,6 +1067,19 @@ function markBodyIdentifiersUsed(ctx: CheckerContext, body: Node): void {
 	forEachChild(body, (child: Node): void => { markBodyIdentifiersUsed(ctx, child); });
 }
 
+function recordOutsideReads(ctx: CheckerContext, params: string[], body: Node | null): void {
+	if (body == null) return;
+	for (const read of genericBodyOutsideReads(ctx, params, body)) {
+		if (read.node.kind == NodeKind.JSXElement) {
+			recordJsxTagSym(ctx, read.node, true);
+			continue;
+		}
+		const at = read.node.location;
+		const name = (read.node.data as IdentifierData).name;
+		sgRecordSym(ctx, at.line, at.column, at.column + name.length, read.sym, read.sym.symbolType, read.sym.symbolKind, name, "", false);
+	}
+}
+
 function writtenTypes(node: Node): string[] {
 	const texts: string[] = node.typeArg != "" ? [node.typeArg] : [];
 	match (node.kind) {
@@ -1173,6 +1186,7 @@ function checkFunctionDeclBody(ctx: CheckerContext, node: Node, sym: Symbol): vo
 	const isGeneric = isGenericFn(d.fnFlags);
 	if (isGeneric) {
 		markBodyIdentifiersUsed(ctx, d.fnBody);
+		recordOutsideReads(ctx, d.params, d.fnBody);
 		sym.state = SymbolState.Checked;
 		return;
 	}
@@ -2253,6 +2267,7 @@ function checkClassMemberNode(ctx: CheckerContext, node: Node, className: string
 				else checkMethodBody(ctx, node, sym, classType);
 			} else if (isGenericFn(d.methodFlags)) {
 				markBodyIdentifiersUsed(ctx, d.methodBody);
+				recordOutsideReads(ctx, d.methodParams, d.methodBody);
 			}
 			if (overridden != null) refuseOverrideSignature(ctx, d, className, sym.symbolType, overridden);
 		},

@@ -15,6 +15,11 @@ class BindScope {
 	shadows: string[] = [];
 }
 
+export interface OutsideRead {
+	node: Node;
+	sym: Symbol;
+}
+
 class NameBinder {
 	ctx: CheckerContext;
 	scopes: BindScope[] = [];
@@ -24,6 +29,7 @@ class NameBinder {
 	quoted: Map<Node, Symbol> | null = null;
 	quoteDepth: int32 = 0;
 	atDefinition: boolean = false;
+	outsideReads: OutsideRead[] | null = null;
 
 	constructor(ctx: CheckerContext) {
 		this.ctx = ctx;
@@ -127,6 +133,7 @@ function bindIdentifier(b: NameBinder, node: Node): void {
 	if (b.metaBound != null) {
 		const outer = local != null ? local : boundUnlessLeftToPreludes(b, name);
 		b.metaBound.set(node, outer);
+		if (local == null) noteOutsideRead(b, node, name);
 		if (local == null && b.quoted != null && b.quoteDepth > 0) {
 			const written = writtenSymbol(b, name);
 			if (written != null) b.quoted.set(node, written);
@@ -286,6 +293,10 @@ function bindNode(b: NameBinder, node: Node): void {
 			if (b.quoteDepth > 0) bindNestedMetaBody(b, node);
 		},
 		NodeKind.MacroDecl | NodeKind.ComptimeBlock => {},
+		NodeKind.JSXElement => {
+			if (node.typeExpr != null && lookupBound(b, (node.typeExpr.data as IdentifierData).name) == null) noteOutsideRead(b, node, (node.typeExpr.data as IdentifierData).name);
+			forEachChild(node, (child: Node): void => { bindNode(b, child); });
+		},
 		NodeKind.VariableDecl => {
 			const d = node.data as VariableDeclData;
 			bindNode(b, d.initializer);
@@ -441,6 +452,22 @@ export function bindTemplateBodyNames(ctx: CheckerContext, params: string[], bod
 	openBindScope(b);
 	for (const p of params) declareName(b, p, SymbolKind.Parameter, body);
 	bindNode(b, body);
+}
+
+export function genericBodyOutsideReads(ctx: CheckerContext, params: string[], body: Node): OutsideRead[] {
+	const b = newBinder(ctx);
+	b.metaBound = new Map<Node, Symbol | null>();
+	b.outsideReads = [];
+	openBindScope(b);
+	for (const p of params) declareName(b, p, SymbolKind.Parameter, body);
+	bindNode(b, body);
+	return b.outsideReads;
+}
+
+function noteOutsideRead(b: NameBinder, node: Node, name: string): void {
+	if (b.outsideReads == null) return;
+	const sym = lookupSymbol(b.ctx.table, name);
+	if (sym != null) b.outsideReads.push({ node, sym });
 }
 
 export function bindModuleNames(ctx: CheckerContext, program: Node): Node[] {
