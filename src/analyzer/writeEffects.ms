@@ -16,7 +16,7 @@ import { skipConvDfa } from "./alias";
 import { RcInfo, RcKind, noRcInfo } from "./classify";
 import { returnsBorrow } from "../codegen/c/types";
 import { makeNumber, makeString } from "../checker/literalNodes";
-import { boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, isClassOrArrayRef, withoutUnowned, heldBeyond, opensToHeld, classDistance, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
+import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable, typeDisplayName, boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
 import { isAssignable, sameType } from "../checker/compat";
 import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
 import { cloneTargetIfPure } from "../transform/place";
@@ -301,9 +301,17 @@ export function holderType(t: Type | null): Type | null {
 			cur = withoutReadonlyView(cur);
 			continue;
 		}
-		if (cur.kind == TypeKind.GenericInstance && (cur.typeReturn ?? cur.typeExtra) != null) {
-			cur = cur.typeReturn ?? cur.typeExtra;
-			continue;
+		if (cur.kind == TypeKind.GenericInstance) {
+			if (cur.typeReturn == null && !isAwaitable(cur)) {
+				const decl = genericParamsOf(cur);
+				if (decl != "") instantiateGenericBody(cur, decl);
+				if (cur.typeReturn == null) throw new Error(`internal: holderType: generic instance '${typeDisplayName(cur)}' has no body`);
+			}
+			const next = cur.typeReturn ?? cur.typeExtra;
+			if (next != null) {
+				cur = next;
+				continue;
+			}
 		}
 		return cur.kind == TypeKind.Struct || cur.kind == TypeKind.Array ? cur : null;
 	}
