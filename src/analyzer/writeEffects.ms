@@ -2892,7 +2892,7 @@ export function viewReturnSlots(w: WriteEffects, call: Node): string[] | null {
 		if (!frame.callees.includes(sym)) frame.callees.push(sym);
 	}
 	const slots = routineReturnSlots(w, sym);
-	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "viewReturns", lowerSymKey(sym), slots == null ? "null" : slots.join(","));
+	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "viewReturns", lowerSymKey(sym), slots == null ? "null" : slots.map((x: string): string => slotKey(w, x)).sort().join(","));
 	return slots;
 }
 
