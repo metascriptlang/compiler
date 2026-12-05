@@ -663,59 +663,10 @@ static inline int64_t msUnboxInt64(void* p) { return (int64_t)(intptr_t)p; }
 static inline void* msBoxBool(bool v) { return (void*)(intptr_t)v; }
 static inline bool msUnboxBool(void* p) { return (bool)(intptr_t)p; }
 
-/* ===== Per-Type Read Functions =====
- * All futures now store values inline (typed field). No boxing/unboxing.
- * Primitive spawns: msBoxDouble stores double bits IN the void*, which are
- * bit-compatible with the typed field on little-endian (arm64/x86_64).
- * String/struct spawns: msSpawnInto memcpys from heap box into inline slot. */
-
-static inline double msFutureReadDouble(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	assert(atomic_load_explicit(&f->finished, memory_order_acquire) && "Future not yet finished");
-	if (f->cancelled || f->failed) { msFutureRaiseFrom(f); return 0.0; }
-	return ((msFuture_double*)fp)->value;
-}
-
-static inline int32_t msFutureReadInt32(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	assert(atomic_load_explicit(&f->finished, memory_order_acquire) && "Future not yet finished");
-	if (f->cancelled || f->failed) { msFutureRaiseFrom(f); return 0; }
-	return ((msFuture_int32*)fp)->value;
-}
-
-static inline int64_t msFutureReadInt64(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	assert(atomic_load_explicit(&f->finished, memory_order_acquire) && "Future not yet finished");
-	if (f->cancelled || f->failed) { msFutureRaiseFrom(f); return 0; }
-	return ((msFuture_int64*)fp)->value;
-}
-
-static inline bool msFutureReadBool(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	assert(atomic_load_explicit(&f->finished, memory_order_acquire) && "Future not yet finished");
-	if (f->cancelled || f->failed) { msFutureRaiseFrom(f); return false; }
-	return ((msFuture_bool*)fp)->value;
-}
-
-/* msString needs forward declaration from string header — defined after msBoxString in native.h.
- * For now, use msFutureRead (void*) + cast for string reads. */
-
-/* Legacy untyped read (for combinators, backward compat) */
-static inline void* msFutureRead(void* fp) {
-	msFuture* f = (msFuture*)fp;
-	assert(atomic_load_explicit(&f->base.finished, memory_order_acquire) && "Future not yet finished");
-	if (f->base.cancelled || f->base.failed) { msFutureRaiseFrom(&f->base); return NULL; }
-	void* v = f->value;
-	f->value = NULL;
-	return v;
-}
+/* ===== Value ownership ===== */
 
 /* Owning futures (valueDrop set). The drop routine takes the slot without the
  * finished/failed checks: an unfinished or failed future holds an empty slot. */
-static inline bool msFutureOwnsValue(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	return f->valueDrop != NULL && !f->failed && (!f->crossThreadPublished || f->actorReply);
-}
 static inline void msFutureSetValueDrop(void* fp, msClosure drop) {
 	((msFutureBase*)fp)->valueDrop = (void (*)(void*))drop.fn;
 }
@@ -728,38 +679,6 @@ static inline void msFutureTraceRefValue(void* fp, void* visit) {
 static inline void msFutureTraceClosureValue(void* fp, void* visit) {
 	msClosure* box = (msClosure*)((msFuture*)fp)->value;
 	if (box != NULL) msFutureTraceCell(&box->env, visit);
-}
-static inline void msFutureValueTracedAsRef(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	if (f->valueDrop != NULL) f->valueTrace = msFutureTraceRefValue;
-}
-static inline void msFutureValueTracedAsClosure(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	if (f->valueDrop != NULL) f->valueTrace = msFutureTraceClosureValue;
-}
-static inline void* msFutureDropUnread(void* fp, msClosure drop) {
-	((msFutureBase*)fp)->valueDrop = (void (*)(void*))drop.fn;
-	return fp;
-}
-static inline void* msFutureTakeRaw(void* fp) {
-	msFuture* f = (msFuture*)fp;
-	void* v = f->value;
-	f->value = NULL;
-	return v;
-}
-/* Where an owning future's reader copies from: the slot itself (string, reference)
- * or the heap box the slot points at (boxed values). Neither moves the value. */
-static inline void* msFutureValueAt(void* fp) {
-	msFuture* f = (msFuture*)fp;
-	assert(atomic_load_explicit(&f->base.finished, memory_order_acquire) && "Future not yet finished");
-	if (f->base.cancelled || f->base.failed) { msFutureRaiseFrom(&f->base); return NULL; }
-	return &f->value;
-}
-static inline void* msFutureBoxAt(void* fp) {
-	msFuture* f = (msFuture*)fp;
-	assert(atomic_load_explicit(&f->base.finished, memory_order_acquire) && "Future not yet finished");
-	if (f->base.cancelled || f->base.failed) { msFutureRaiseFrom(&f->base); return NULL; }
-	return f->value;
 }
 
 /* ===== DRC lifecycle ===== */

@@ -1,0 +1,159 @@
+extern type AtomicBool: uint8 from "_Atomic bool";
+extern const memory_order_acquire: int32;
+extern function isFinished(ref location: AtomicBool, order: int32): boolean from "atomic_load_explicit";
+extern function abortUnless(holds: boolean): void from "assert";
+
+type ValueDrop = CFunction<(fut: Ptr<void>) => void>;
+type ValueTrace = CFunction<(fut: Ptr<void>, visit: Ptr<void>) => void>;
+
+extern struct FutureBase from "msFutureBase" {
+	finished: AtomicBool;
+	failed: boolean;
+	cancelled: boolean;
+	crossThreadPublished: boolean;
+	actorReply: boolean;
+	valueDrop: ValueDrop | null;
+	valueTrace: ValueTrace | null;
+}
+
+extern struct Future from "msFuture" { base: FutureBase; value: Ptr<void> | null; }
+extern struct FutureDouble from "msFuture_double" { base: FutureBase; value: float64; }
+extern struct FutureInt32 from "msFuture_int32" { base: FutureBase; value: int32; }
+extern struct FutureInt64 from "msFuture_int64" { base: FutureBase; value: int64; }
+extern struct FutureBool from "msFuture_bool" { base: FutureBase; value: boolean; }
+extern struct StringBits from "msString" { }
+extern struct FutureString from "msFuture_msString" { base: FutureBase; value: StringBits; }
+extern struct Closure from "msClosure" { fn: Ptr<void>; }
+
+extern const MS_EMPTY_STRING: StringBits;
+
+@throws
+extern function msFutureRaiseFrom(f: Ptr<FutureBase>): void;
+extern function raiseUntested(f: Ptr<FutureBase>): void from "msFutureRaiseFrom";
+extern function msFutureTraceRefValue(fut: Ptr<void>, visit: Ptr<void>): void;
+extern function msFutureTraceClosureValue(fut: Ptr<void>, visit: Ptr<void>): void;
+
+@compilerFunc @inline @checks(false)
+function msFutureReadDouble(fp: Ptr<void>): number {
+	const f = fp as Ptr<FutureBase>;
+	abortUnless(isFinished(f.finished, memory_order_acquire));
+	if (f.cancelled || f.failed) {
+		msFutureRaiseFrom(f);
+		return 0.0;
+	}
+	return (fp as Ptr<FutureDouble>).value;
+}
+
+@compilerFunc @inline @checks(false)
+function msFutureReadInt32(fp: Ptr<void>): int32 {
+	const f = fp as Ptr<FutureBase>;
+	abortUnless(isFinished(f.finished, memory_order_acquire));
+	if (f.cancelled || f.failed) {
+		msFutureRaiseFrom(f);
+		return 0;
+	}
+	return (fp as Ptr<FutureInt32>).value;
+}
+
+@compilerFunc @inline @checks(false)
+function msFutureReadInt64(fp: Ptr<void>): int64 {
+	const f = fp as Ptr<FutureBase>;
+	abortUnless(isFinished(f.finished, memory_order_acquire));
+	if (f.cancelled || f.failed) {
+		msFutureRaiseFrom(f);
+		return 0;
+	}
+	return (fp as Ptr<FutureInt64>).value;
+}
+
+@compilerFunc @inline @checks(false)
+function msFutureReadBool(fp: Ptr<void>): boolean {
+	const f = fp as Ptr<FutureBase>;
+	abortUnless(isFinished(f.finished, memory_order_acquire));
+	if (f.cancelled || f.failed) {
+		msFutureRaiseFrom(f);
+		return false;
+	}
+	return (fp as Ptr<FutureBool>).value;
+}
+
+@compilerFunc @inline @checks(false)
+function msFutureReadString(fp: Ptr<void>): StringBits {
+	const f = fp as Ptr<FutureBase>;
+	abortUnless(isFinished(f.finished, memory_order_acquire));
+	if (f.cancelled || f.failed) {
+		msFutureRaiseFrom(f);
+		return MS_EMPTY_STRING;
+	}
+	const slot = fp as Ptr<FutureString>;
+	const v = slot.value;
+	slot.value = MS_EMPTY_STRING;
+	return v;
+}
+
+@compilerFunc @inline @checks(false)
+export function msFutureRead(fp: Ptr<void>): Ptr<void> | null {
+	const f = fp as Ptr<Future>;
+	abortUnless(isFinished(f.base.finished, memory_order_acquire));
+	if (f.base.cancelled || f.base.failed) {
+		msFutureRaiseFrom(f.base as Ptr<FutureBase>);
+		return null;
+	}
+	const v = f.value;
+	f.value = null;
+	return v;
+}
+
+@compilerFunc @inline @checks(false)
+function msFutureOwnsValue(fp: Ptr<void>): boolean {
+	const f = fp as Ptr<FutureBase>;
+	return f.valueDrop != null && !f.failed && (!f.crossThreadPublished || f.actorReply);
+}
+
+@compilerFunc @inline @checks(false)
+function msFutureValueTracedAsRef(fp: Ptr<void>): void {
+	const f = fp as Ptr<FutureBase>;
+	if (f.valueDrop != null) f.valueTrace = msFutureTraceRefValue;
+}
+
+@compilerFunc @inline @checks(false)
+function msFutureValueTracedAsClosure(fp: Ptr<void>): void {
+	const f = fp as Ptr<FutureBase>;
+	if (f.valueDrop != null) f.valueTrace = msFutureTraceClosureValue;
+}
+
+@compilerFunc @inline @checks(false)
+function msFutureDropUnread(sink fp: Ptr<void>, drop: Closure): Ptr<void> {
+	(fp as Ptr<FutureBase>).valueDrop = drop.fn as ValueDrop;
+	return fp;
+}
+
+@compilerFunc @inline @checks(false)
+function msFutureTakeRaw(fp: Ptr<void>): Ptr<void> | null {
+	const f = fp as Ptr<Future>;
+	const v = f.value;
+	f.value = null;
+	return v;
+}
+
+@compilerFunc @inline @checks(false)
+function msFutureValueAt(fp: Ptr<void>): Ptr<void> | null {
+	const f = fp as Ptr<FutureBase>;
+	abortUnless(isFinished(f.finished, memory_order_acquire));
+	if (f.cancelled || f.failed) {
+		raiseUntested(f);
+		return null;
+	}
+	return (f + 1) as Ptr<void>;
+}
+
+@compilerFunc @inline @checks(false)
+function msFutureBoxAt(fp: Ptr<void>): Ptr<void> | null {
+	const f = fp as Ptr<Future>;
+	abortUnless(isFinished(f.base.finished, memory_order_acquire));
+	if (f.base.cancelled || f.base.failed) {
+		raiseUntested(f.base as Ptr<FutureBase>);
+		return null;
+	}
+	return f.value;
+}

@@ -561,15 +561,6 @@ MS_DEFINE_FUTURE_CATCH(msFutureCatch_msString, msFuture_msString)
 MS_PROMISE_ALL_FOR(msString, msFuture_msString, msString, msStringArray, msStringPayload, MS_COPY_MOVE_STRING, msStringArrayDestroy)
 #endif
 
-/* Per-type read for msString. All futures now store values inline. */
-static inline msString msFutureReadString(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	assert(atomic_load_explicit(&f->finished, memory_order_acquire) && "Future not yet finished");
-	if (f->cancelled || f->failed) { msFutureRaiseFrom(f); return MS_EMPTY_STRING; }
-	msString v = ((msFuture_msString*)fp)->value;
-	((msFuture_msString*)fp)->value = MS_EMPTY_STRING;
-	return v;
-}
 static inline msString msFutureTakeStringRaw(void* fp) {
 	msString v = ((msFuture_msString*)fp)->value;
 	((msFuture_msString*)fp)->value = MS_EMPTY_STRING;

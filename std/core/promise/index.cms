@@ -1,5 +1,6 @@
 // Platform-specific @compile (dispatch, pool, selectors) moved to src/compiler/compile.ms
 // — the compiler knows osTarget and picks only the right files.
+import "./future";
 when (wasm || emcc) {
 	import "./dispatchWasm";
 }

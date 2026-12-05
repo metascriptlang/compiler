@@ -132,25 +132,7 @@ extern function msAwaitGroupCheckFailed(group: Ptr<void>): void from "msAwaitGro
 extern function msFutureCheckErr(fut: Ptr<void>): boolean from "msFutureCheckErr";
 
 @compilerFunc @throws
-extern function msFutureRead(fut: Ptr<void>): Ptr<void> from "msFutureRead";
-
-@compilerFunc @throws
 extern function msWaitFor(fut: Ptr<void>): Ptr<void> from "msWaitFor";
-
-@compilerFunc @throws
-extern function msFutureReadDouble(fut: Ptr<void>): number from "msFutureReadDouble";
-
-@compilerFunc @throws
-extern function msFutureReadInt32(fut: Ptr<void>): int32 from "msFutureReadInt32";
-
-@compilerFunc @throws
-extern function msFutureReadInt64(fut: Ptr<void>): int64 from "msFutureReadInt64";
-
-@compilerFunc @throws
-extern function msFutureReadBool(fut: Ptr<void>): boolean from "msFutureReadBool";
-
-@compilerFunc @throws
-extern function msFutureReadString(fut: Ptr<void>): string from "msFutureReadString";
 
 @compilerFunc
 extern function msFutureCompleteT(fut: Ptr<void>, sink value: Ptr<void>): void from "msFutureCompleteT";
@@ -1565,34 +1547,13 @@ extern function msMaybeAccess(m: Ptr<void>, head: string, labels: string): Ptr<v
 extern function msMaybeAccessVal(m: Ptr<void>, head: string, labels: string): Ptr<void>;
 
 @compilerFunc
-extern function msFutureValueAt(fp: Ptr<void>): Ptr<void>;
-
-@compilerFunc
-extern function msFutureBoxAt(fp: Ptr<void>): Ptr<void>;
-
-@compilerFunc
-extern function msFutureOwnsValue(fp: Ptr<void>): boolean;
-
-@compilerFunc
 extern function msFutureSetValueDrop(fp: Ptr<void>, drop: () => void): void;
-
-@compilerFunc
-extern function msFutureDropUnread(sink fp: Ptr<void>, drop: () => void): Ptr<void>;
-
-@compilerFunc
-extern function msFutureValueTracedAsRef(fp: Ptr<void>): void;
-
-@compilerFunc
-extern function msFutureValueTracedAsClosure(fp: Ptr<void>): void;
 
 @compilerFunc
 extern function msActorLendFuture(sink fp: Ptr<void>): Ptr<void>;
 
 @compilerFunc
 extern function msFutureKeepLent(fp: Ptr<void>, sink lent: Ptr<void>, op: int32): void;
-
-@compilerFunc
-extern function msFutureTakeRaw(fp: Ptr<void>): Ptr<void>;
 
 @compilerFunc
 extern function msFutureTakeStringRaw(fp: Ptr<void>): string;
@@ -1965,4 +1926,45 @@ when (bare || solana || wasm || emcc) {
 
 	@compilerFunc
 	extern function msMsgSetPtrShared(m: Ptr<void>, idx: int32, val: Ptr<void>): void;
+}
+
+when (!c) {
+	@compilerFunc @throws
+	extern function msFutureRead(fut: Ptr<void>): Ptr<void> from "msFutureRead";
+
+	@compilerFunc @throws
+	extern function msFutureReadDouble(fut: Ptr<void>): number from "msFutureReadDouble";
+
+	@compilerFunc @throws
+	extern function msFutureReadInt32(fut: Ptr<void>): int32 from "msFutureReadInt32";
+
+	@compilerFunc @throws
+	extern function msFutureReadInt64(fut: Ptr<void>): int64 from "msFutureReadInt64";
+
+	@compilerFunc @throws
+	extern function msFutureReadBool(fut: Ptr<void>): boolean from "msFutureReadBool";
+
+	@compilerFunc @throws
+	extern function msFutureReadString(fut: Ptr<void>): string from "msFutureReadString";
+
+	@compilerFunc
+	extern function msFutureValueAt(fp: Ptr<void>): Ptr<void>;
+
+	@compilerFunc
+	extern function msFutureBoxAt(fp: Ptr<void>): Ptr<void>;
+
+	@compilerFunc
+	extern function msFutureOwnsValue(fp: Ptr<void>): boolean;
+
+	@compilerFunc
+	extern function msFutureDropUnread(sink fp: Ptr<void>, drop: () => void): Ptr<void>;
+
+	@compilerFunc
+	extern function msFutureValueTracedAsRef(fp: Ptr<void>): void;
+
+	@compilerFunc
+	extern function msFutureValueTracedAsClosure(fp: Ptr<void>): void;
+
+	@compilerFunc
+	extern function msFutureTakeRaw(fp: Ptr<void>): Ptr<void>;
 }

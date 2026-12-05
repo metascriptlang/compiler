@@ -1,4 +1,5 @@
 when (!wasm && !emcc) {
+	import { msFutureRead } from "./future";
 	@include("stdatomic.h");
 	@include("runtime/promise/dispatchMs.h");
 
@@ -132,7 +133,6 @@ when (!wasm && !emcc) {
 	extern function msPoolQuiescentWith(mainIdle: CFunction<() => boolean>): boolean;
 	extern function msFutureAddCallback(fut: Ptr<void>, cb: Closure): void;
 	extern function msFutureReturnLent(fut: Ptr<FutureBase>): void;
-	extern function msFutureRead(fut: Ptr<void>): Ptr<void> | null;
 	extern function msActorWaitRunsJobs(awaited: Ptr<void>): boolean;
 
 	const ACTIVE_WAIT_MS = 5;
