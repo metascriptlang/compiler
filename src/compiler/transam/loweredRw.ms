@@ -103,6 +103,7 @@ export class RwVerdict {
 	detail: string = "";
 	open: OpenUnit | null = null;
 	pub: LoadedLowered | null = null;
+	reads: string[][] = [];
 }
 
 // Before any head runs: whether each module's key and the recorded reads that can be asked now still hold. The reads of what an import lowered are asked at the module's head turn.
@@ -202,6 +203,7 @@ export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNo
 	rw.probes.delete(modPath);
 	rw.loadMs += performance.now() - t0;
 	v.loaded = true;
+	v.reads = probe.reads;
 	v.open = open;
 	v.pub = pub;
 	return v;

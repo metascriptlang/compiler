@@ -7,7 +7,7 @@ import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { checkedRowPayload } from "../../checker/stdUnit";
 import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
 import { LoweredHomes, LoweredGuard, LoweredRefs, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey } from "./lowered";
-import { loweredTreeText, lowerDigest, UNIT_READ_KINDS } from "./lowerReads";
+import { loweredTreeText, lowerDigest } from "./lowerReads";
 
 // Stage A: a module's tree after analysis and the raise pass after it, with every read of another module's fact that produced it and the value read, beside the stage-T unit of the same key.
 // What another module owns is named, never copied; a header row per owner pins the unit of that owner a claim's position was taken from.
@@ -334,11 +334,6 @@ function sameBindings(written: Node, read: Node): string {
 	return "";
 }
 
-// A module the stage-T unit loaded took no head or tail turn, so its reads of those kinds are asked again by that unit's own check and are not compared here.
-function notOfUnit(row: string): boolean {
-	return !UNIT_READ_KINDS.includes(row.substring(0, row.indexOf("\t")));
-}
-
 // Run before the unit is written again, because the file of the same key is the one this build replaces.
 function compareStored(c: ACeiling, dir: string, m: LoweredAToWrite, guard: LoweredGuard, treeDigest: string): void {
 	const old = probeLoweredA(dir, m.modPath, guard);
@@ -347,8 +342,8 @@ function compareStored(c: ACeiling, dir: string, m: LoweredAToWrite, guard: Lowe
 		return;
 	}
 	const kinds = new HashSet<string>();
-	const stored = old.reads.filter(notOfUnit);
-	const now = m.reads.filter(notOfUnit);
+	const stored = old.reads;
+	const now = m.reads;
 	differingKinds(stored, now, "", kinds);
 	differingKinds(old.readsB, m.readsB, "B:", kinds);
 	if (kinds.size > 0) {
