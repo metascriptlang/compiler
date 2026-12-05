@@ -1461,6 +1461,17 @@ function generatedEntryChecks(): void {
 }
 
 generatedEntryChecks();
+function forcedIncludeDepFile(): void {
+	const dir = `${root}/bareDepFile`;
+	ensureDir(dir);
+	put(`${dir}/main.ms`, "console.log(\"bare\");\n");
+	const built = run(dir, ["build", "main.ms", "--os=bare", "--colors=off", `--output=${dir}/main.bin`, `--depfile=${dir}/main.d`]);
+	const text = readFile(`${dir}/main.d`);
+	record("an --os=bare build, which force-includes the runtime header, writes a depfile naming its entry",
+		"named", text.ok && text.value.includes("bareDepFile/main.ms") ? "named" : `not named: ${built}`);
+}
+
+forcedIncludeDepFile();
 function report(): void {
 	let failures = 0;
 	console.log(`root ${root}`);
