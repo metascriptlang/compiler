@@ -458,6 +458,20 @@ export struct Modulus {
 	invExp: Limbs;
 }
 
+export struct CurveMath {
+	field: Modulus;
+	order: Modulus;
+	/** The curve's b, Montgomery form. */
+	b: Limbs;
+	/** The base point, Montgomery form. */
+	gx: Limbs;
+	gy: Limbs;
+	/** (p + 1) / 4: both primes are 3 mod 4. */
+	sqrtExp: Limbs;
+	/** (p - 1) / 2, the Legendre exponent. */
+	squareExp: Limbs;
+}
+
 export function zeroLimbs(): Limbs {
 	return emptyLimbs();
 }
