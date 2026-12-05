@@ -9,6 +9,8 @@
 // std/core/promise/combinator.cms, through views of the C layouts, not through shims of
 // runtime/promise/combinatorMs.h. Runtime behaviour: corpus `promiseCombinatorsSettle`,
 // `735-promiseAllTyped`, `promiseRaceCrossThread`.
+// The then, catch and finally callbacks call the user's handler there too, inside a try. Runtime
+// behaviour: corpus `promiseHandlerThrowShapes`, `rejectionReasonIsAnError`, `promiseErrorSharedByFinally`.
 
 import { execFileResult, cwd, env, platform } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
@@ -120,4 +122,58 @@ test "poolIsStd: the kept combinator header holds none of those shims" {
 	assert kept.ok;
 	const text = kept.ok ? kept.value : "";
 	for (const name of COMBINATOR_SHIMS) assert !text.contains(`${name}(`), `${name} is still in runtime/promise/combinatorMs.h`;
+}
+
+const HANDLER_SHIMS = ["msPromiseInvokeRun", "msPromiseCallError", "msPromiseCallVoid", "msPromiseThrown", "msPromiseTakeThrown"];
+const ROUTINE_KEYWORDS = ["if (", "while (", "for (", "switch ("];
+
+function opensRoutine(line: string): boolean {
+	if (!line.endsWith(") {") || line.startsWith(" ") || line.startsWith("\t")) return false;
+	for (const keyword of ROUTINE_KEYWORDS) if (line.startsWith(keyword)) return false;
+	return true;
+}
+
+function routineC(text: string, name: string): string {
+	let body = "";
+	let inside = false;
+	for (const line of text.split("\n")) {
+		if (opensRoutine(line)) inside = line.contains(` ${name}(`);
+		if (inside) body += line + "\n";
+	}
+	return body;
+}
+
+test "poolIsStd: the then and catch callbacks call the handler in a try and move what it threw into the output future" {
+	const c = moduleC("ZpromiseZcombinatorOcms.c", ALL_PROGRAM);
+	assert !c.startsWith("error:"), c;
+	for (const name of HANDLER_SHIMS) assert !c.contains(`${name}(`), `std/core/promise/combinator.cms still calls ${name}`;
+	const thenCb = routineC(c, "msFutureThenCb");
+	const catchCb = routineC(c, "msFutureCatchCb");
+	assert c.contains(".run)(") && thenCb.contains("callThenHandler__"), "the fulfilled handler's routine is not called through its cast pointer in std: " + thenCb;
+	for (const body of [thenCb, catchCb]) {
+		assert body.contains("if (MS_UNLIKELY(msErr)) goto __catch_"), "the handler call is not followed by the try's raise test: " + body;
+		assert body.contains("msPtrWasMoved(thrown_") && body.contains("msFutureFail("), "the caught value is not moved into the output future: " + body;
+		assert !body.contains("msIncRef(thrown_") && !body.contains("msFutureFailShared((*e_1_).output, thrown_"), "the caught value is counted again: " + body;
+		const failAt = body.indexOf("msFutureFail(");
+		assert !body.slice(failAt, body.indexOf("return;", failAt)).contains("msErr"), "the error flag is read between failing the output future and returning: " + body;
+	}
+	assert catchCb.contains("msPromiseInvokeOk("), "a fulfilled input is not passed on by the kept C, which reads no error flag after the per-type routine";
+}
+
+test "poolIsStd: the finally callback forwards the input's result whatever its handler did and leaves the error flag as the handler left it" {
+	const c = moduleC("ZpromiseZcombinatorOcms.c", ALL_PROGRAM);
+	assert !c.startsWith("error:"), c;
+	const finallyCb = routineC(c, "msFutureFinallyCb");
+	assert finallyCb.contains(".settledFn)("), "the finally handler is not called through its cast pointer in std: " + finallyCb;
+	assert finallyCb.contains("if (MS_UNLIKELY(msErr)) goto __finally_"), "a raise in the handler does not continue at the forwarding code: " + finallyCb;
+	assert !finallyCb.contains("__catch_") && !finallyCb.contains("msErr = ") && !finallyCb.contains("msClearException") && !finallyCb.contains("__oldErr_"),
+		"the finally callback clears or saves the error flag: " + finallyCb;
+	assert finallyCb.indexOf("msPromiseEnvFree(") > finallyCb.indexOf("__finally_"), "the env is not released on the path a raise takes: " + finallyCb;
+}
+
+test "poolIsStd: the kept combinator header holds none of the handler-call and error-flag shims" {
+	const kept = readFile(`${cwd()}/runtime/promise/combinatorMs.h`);
+	assert kept.ok;
+	const text = kept.ok ? kept.value : "";
+	for (const name of HANDLER_SHIMS) assert !text.contains(`${name}(`), `${name} is still in runtime/promise/combinatorMs.h`;
 }
