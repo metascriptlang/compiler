@@ -178,6 +178,43 @@ export function libraryNames(): int32 {
 }
 `;
 
+// An async routine of the library, as Neon's flow.ms has: its resume routine is lifted after the async split, numbered after
+// every closure the first lift numbered, the app's instances among them.
+const FLOW_WITH_LATER_CLOSURE = FLOW + `
+export async function later(): Promise<int32> {
+	await Promise.resolve(0);
+	return 1;
+}
+`;
+
+const BOX_WITH_LATER_ASYNC = `export class Box<T> {
+	value: T;
+	constructor(value: T) {
+		this.value = value;
+	}
+	measure(f: (x: T) => int32): int32 {
+		const read = (): int32 => f(this.value);
+		return read();
+	}
+}
+
+export function plain(): int32 {
+	return 1;
+}
+
+export async function later(): Promise<int32> {
+	await Promise.resolve(0);
+	return 1;
+}
+`;
+
+const BOX_VIEW = `import { plain, Box } from "../lib/flow";
+
+export function run(): int32 {
+	return plain() + new Box<string>("xy").measure((s: string): int32 => s.length);
+}
+`;
+
 const PLAIN_VIEW = `import { plain } from "../lib/flow";
 
 export function run(): int32 {
@@ -457,4 +494,13 @@ test "library chunks are the same from a fresh compile and from later compiles i
 		removeAll(dir);
 		removeAll(other);
 	}
+}
+
+test "an app edit that starts and stops using a library generic leaves the library's async routines where they were" {
+	const names = editSteps(flowFiles(FLOW_WITH_LATER_CLOSURE, PLAIN_VIEW), "app/main.ms", [[["app/view.ms", NAMES_VIEW]], [["app/view.ms", PLAIN_VIEW]]]);
+	assert names == "view.ms | view.ms", names;
+	const boxes = editSteps(flowFiles(BOX_WITH_LATER_ASYNC, PLAIN_VIEW), "app/main.ms", [[["app/view.ms", BOX_VIEW]], [["app/view.ms", PLAIN_VIEW]]]);
+	assert boxes == "view.ms | view.ms", boxes;
+	const out = sameOutput(flowFiles(BOX_WITH_LATER_ASYNC, BOX_VIEW));
+	assert out == "", out;
 }
