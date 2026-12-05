@@ -165,6 +165,7 @@ import "./exportedStructEmit";
 import "./loweredRoundTrip";
 import "./loweredUnits";
 import "./analysisOrder";
+import "./stdCryptoNotEmitted";
 import "./heldMemberPlaces";
 import "./storeSeal";
 import "./debugRestoreEqualsCold";
