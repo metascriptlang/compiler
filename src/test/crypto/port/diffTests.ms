@@ -2,7 +2,9 @@
 // src/test/crypto/port/diffTests.ms --tests-in-dir` from the repository root.
 
 import "./aesDiffTest";
+import "./aesSealLayoutTest";
 import "./chachaDiffTest";
+import "./chachaTailTest";
 import "./coreNativeDiffTest";
 import "./ed25519DifferentialTest";
 import "./kdfDifferentialTest";
