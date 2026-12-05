@@ -26,7 +26,7 @@ import { replaceInExpr } from "../transform/walker";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { recordBodyRead } from "../checker/bodyReads";
-import { lowerDigest, lowerNodeDigest, lowerOracleOn, lowerReadsOn, lowerRowsOn, lowerSymKey, lowerSymKeyOf, lowerTypeKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
+import { lowerDigest, lowerNodeDigest, lowerOracleOn, lowerReadsOn, lowerRowsOn, settleFromRows, lowerSymKey, lowerSymKeyOf, lowerTypeKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
 import { flowStart, flowStop } from "../compiler/flows";
 
 const ELEMENT_SLOT = "E";
@@ -3844,19 +3844,45 @@ function unitEdgeReads(tree: Node): Type[] {
 	return reads;
 }
 
+// The types the program reads through an unowned edge: every unit's rows united, each key named by the type a collected tree gave it.
+function settleEdgeReads(unitRows: string[][], typeOf: HashMap<string, Type>): Type[] {
+	const found = new HashSet<string>();
+	const reads: Type[] = [];
+	for (const list of unitRows) {
+		for (const key of list) {
+			if (found.has(key)) continue;
+			found.add(key);
+			const t = typeOf.get(key);
+			if (t == null) throw new Error(`internal: edge reads rows name the type '${key}', which no unit's tree gives`);
+			reads.push(t);
+		}
+	}
+	return reads;
+}
+
 export function noteProgramEdgeReads(tables: WriteSummaries, trees: Node[], unitPaths: string[] = []): void {
+	const fromRows = settleFromRows();
 	const found = new HashSet<Type>();
 	const reads: Type[] = [];
+	const unitRows: string[][] = [];
+	const typeOf = new HashMap<string, Type>();
 	for (let unit = 0; unit < trees.length; unit += 1) {
 		const own = unitEdgeReads(trees[unit]);
+		if (fromRows || (lowerRowsOn() && unitPaths.length == trees.length)) {
+			const keys = own.map((t: Type): string => lowerTypeKey(t));
+			for (let i = 0; i < own.length; i += 1) if (!typeOf.has(keys[i])) typeOf.set(keys[i], own[i]);
+			keys.sort();
+			unitRows.push(keys);
+			if (lowerRowsOn() && unitPaths.length == trees.length) recordUnitFacts("edgeReads", unitPaths[unit], keys);
+		}
+		if (fromRows) continue;
 		for (const t of own) {
 			if (found.has(t)) continue;
 			found.add(t);
 			reads.push(t);
 		}
-		if (lowerRowsOn() && unitPaths.length == trees.length) recordUnitFacts("edgeReads", unitPaths[unit], own.map((t: Type): string => lowerTypeKey(t)).sort());
 	}
-	tables.programEdgeReads = reads;
+	tables.programEdgeReads = fromRows ? settleEdgeReads(unitRows, typeOf) : reads;
 	tables.deathSeenMemo.clear();
 }
 
@@ -3892,18 +3918,48 @@ function unitWrittenFields(tree: Node): FieldWrite[] {
 
 // A new way a lowered tree can write a field must be noted here, or a closure called through that field
 // keeps no count on its env during the call (NIM-REF AN-36).
-export function noteProgramWrittenFields(tables: WriteSummaries, trees: Node[], unitPaths: string[] = []): void {
+function settleWrittenFields(unitRows: string[][], typeOf: HashMap<string, Type | null>): HashMap<string, (Type | null)[]> {
 	const written = new HashMap<string, (Type | null)[]>();
+	const seen = new HashSet<string>();
+	for (const list of unitRows) {
+		for (const row of list) {
+			if (seen.has(row)) continue;
+			seen.add(row);
+			const f = row.split("\t");
+			if (!typeOf.has(f[1])) throw new Error(`internal: written field rows name the holder '${f[1]}', which no unit's tree gives`);
+			const holder = typeOf.get(f[1])!;
+			const holders = written.get(f[0]);
+			if (holders == null) written.set(f[0], [holder]);
+			else if (!holders.includes(holder)) holders.push(holder);
+		}
+	}
+	return written;
+}
+
+export function noteProgramWrittenFields(tables: WriteSummaries, trees: Node[], unitPaths: string[] = []): void {
+	const fromRows = settleFromRows();
+	const written = new HashMap<string, (Type | null)[]>();
+	const unitRows: string[][] = [];
+	const typeOf = new HashMap<string, Type | null>();
 	for (let unit = 0; unit < trees.length; unit += 1) {
 		const own = unitWrittenFields(trees[unit]);
+		if (fromRows || (lowerRowsOn() && unitPaths.length == trees.length)) {
+			const rows = own.map((write: FieldWrite): string => `${write.field}\t${lowerTypeKey(write.holder)}`).sort();
+			for (const write of own) {
+				const key = lowerTypeKey(write.holder);
+				if (!typeOf.has(key)) typeOf.set(key, write.holder);
+			}
+			unitRows.push(rows);
+			if (lowerRowsOn() && unitPaths.length == trees.length) recordUnitFacts("writtenFields", unitPaths[unit], rows);
+		}
+		if (fromRows) continue;
 		for (const write of own) {
 			const holders = written.get(write.field);
 			if (holders == null) written.set(write.field, [write.holder]);
 			else if (!holders.includes(write.holder)) holders.push(write.holder);
 		}
-		if (lowerRowsOn() && unitPaths.length == trees.length) recordUnitFacts("writtenFields", unitPaths[unit], own.map((write: FieldWrite): string => `${write.field}\t${lowerTypeKey(write.holder)}`).sort());
 	}
-	tables.programWrittenFields = written;
+	tables.programWrittenFields = fromRows ? settleWrittenFields(unitRows, typeOf) : written;
 	if (lowerRowsOn() && unitPaths.length == trees.length) tables.writeRows = openWriteRows(unitPaths);
 }
 
