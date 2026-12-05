@@ -71,6 +71,7 @@ Build a candidate per compiler edit, in the same `run-remote.sh` call as the che
 |---|---|---|
 | a function or language invariant in one module | `./msc test <owner-file> --tests-in-dir` | 4–50 s |
 | program output, exit status or lifetime | `MSC=./msc MSCORPUS_ONLY=<exact,names> msc run src/test/corpus/run.ms`; add `MSCORPUS_RAISER=1` when the diff adds or edits that program, and `MSCORPUS_SAN=1` for its SAN contract | 4–10 s per program; the Raiser cells about 0.25 s each |
+| when a call's operands are read, hoisted or snapshotted (`conditionalExprLower.ms`, `operandOrder.ms`) | the owner file, plus `./msc test src/test/handoff/raiserSourceValues.ms` and the corpus programs named `*Order*`, `refArgument*`, `raisingCall*` with `MSCORPUS_RAISER=1`, because `raiserSourceValues` pins a value struct argument at its read-at-call result and no corpus program does | 25 s plus the programs |
 | one lifecycle invariant | `MSC=./msc GUARD_ONLY=<names> msc run --target=raiser src/test/guard/run.ms`; keep its ledger oracle (`guard/README.md`) | 1–5 s per guard |
 | what one program emits | `./msc build <prog.ms> --emit=c`, then read that module's C | seconds |
 | the cost of one flow | `MSPERF_BASE=<old msc> MSPERF_PROGRAMS=711 MSPERF_RUNS=1 msc run src/bench/compiler/run.ms`, read the rows of the flow you changed (`docs/BUILD-PERF.md` §Measuring by flow) | one program per arm |
