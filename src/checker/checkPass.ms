@@ -1069,7 +1069,9 @@ function markBodyIdentifiersUsed(ctx: CheckerContext, body: Node): void {
 
 function recordOutsideReads(ctx: CheckerContext, params: string[], body: Node | null): void {
 	if (body == null) return;
+	const recordsWereOff = ctx.symRecordsOff;
 	for (const read of genericBodyOutsideReads(ctx, params, body)) {
+		ctx.symRecordsOff = read.node.flags.has(NodeFlag.FromTemplate);
 		if (read.node.kind == NodeKind.JSXElement) {
 			recordJsxTagSym(ctx, read.node, true);
 			continue;
@@ -1078,6 +1080,7 @@ function recordOutsideReads(ctx: CheckerContext, params: string[], body: Node | 
 		const name = (read.node.data as IdentifierData).name;
 		sgRecordSym(ctx, at.line, at.column, at.column + name.length, read.sym, read.sym.symbolType, read.sym.symbolKind, name, "", false);
 	}
+	ctx.symRecordsOff = recordsWereOff;
 }
 
 function writtenTypes(node: Node): string[] {

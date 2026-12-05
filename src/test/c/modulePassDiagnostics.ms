@@ -148,9 +148,9 @@ const pair: Pair = { left: 1, right: 2 };
 console.log((a + b + sum(p.x, pair.left) + new Box().grow(f(1))).toString() + c.toString());
 `;
 
-function mainRecords(macro: string): string[] {
+function mainRecords(macro: string, passSource: string = KEEP_PASS, mainSource: string = RECORDED): string[] {
 	const session = createCheckSession(false);
-	const graph = checkWithPass(KEEP_PASS, macro, RECORDED, session);
+	const graph = checkWithPass(passSource, macro, mainSource, session);
 	const out: string[] = [];
 	for (const mod of graph.modules) {
 		for (const e of mod.errors) {
@@ -195,4 +195,36 @@ test "a module pass that returns the module unchanged keeps every declaration, p
 	const both = recordsWithoutAndWithPass();
 	assert !both[0].some((r): boolean => r.startsWith("error")), both[0].join("\n");
 	assert both[1].join("\n") == both[0].join("\n"), recordsDiff(both[0], both[1]);
+}
+
+const TEMPLATE_PASS = KEEP_PASS + `
+export macro template(mod: Node): Node {
+	let stmts: Node[] = [];
+	for (const s of mod.programStmts) {
+		if (s.kind != NodeKind.FunctionDecl || s.fnName != "App") {
+			stmts.push(s);
+			continue;
+		}
+		const L = s.line;
+		const C = s.column;
+		stmts.push({ kind: NodeKind.FunctionDecl, line: L, column: C, fnName: "appTemplate", params: ["env"], fnParamTypes: ["E"], fnBody: s.fnBody, fnFlags: "gen:E", fnReturnType: "number", fnDefaults: [], nativeName: "", nameLocation: s.nameLocation });
+		const call: Node = { kind: NodeKind.CallExpr, line: L, column: C, callee: { kind: NodeKind.Identifier, line: L, column: C, name: "appTemplate" }, arguments: [{ kind: NodeKind.NumberLiteral, line: L, column: C, value: 1, isFloat: false, intVal: 1, outOfRangeText: "", isBitPattern: false }], isDirectCall: false, resolvedOverloadIdx: -1 };
+		stmts.push({ kind: NodeKind.FunctionDecl, line: L, column: C, fnName: "App", params: [], fnParamTypes: [], fnBody: { kind: NodeKind.BlockStmt, line: L, column: C, statements: [{ kind: NodeKind.ReturnStmt, line: L, column: C, argument: call }] }, fnFlags: "", fnReturnType: "number", fnDefaults: [], nativeName: "", nameLocation: s.nameLocation });
+	}
+	return { kind: NodeKind.Program, line: mod.line, column: mod.column, programStmts: stmts };
+}
+`;
+
+const TEMPLATED = `import { view } from "./pass";
+function View(): number { return 0; }
+function Card(props: { title: string }): number { return 1; }
+function App(): number {
+	const v: number = <View />;
+	return <Card title="one" />;
+}
+`;
+
+test "a module pass that moves a component's body into a generic function it builds keeps the tag and attribute records of that body" {
+	const rows = mainRecords("template", TEMPLATE_PASS, TEMPLATED);
+	for (const row of ["5:21-25 View", "6:10-14 Card", "6:15-20 title"]) assert rows.includes(row), rows.join("\n");
 }
