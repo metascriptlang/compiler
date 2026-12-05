@@ -42,8 +42,8 @@ test "ctorOwnership: a constructor moves its arguments into the fresh fields wit
 	assert body != "";
 	assert !body.contains("Incref");
 	assert !body.contains("oldField");
-	assert occurrences(body, "msPtrWasMoved(left_p1)") == 1;
-	assert occurrences(body, "msPtrWasMoved(right_p2)") == 1;
+	assert !body.contains("WasMoved(left_p1)") && !body.contains("WasMoved(right_p2)"), body;
+	assert !body.contains("Decref(left_p1)") && !body.contains("Decref(right_p2)"), body;
 }
 
 test "ctorOwnership: the caller of a constructor that cannot raise carries no error check" {
