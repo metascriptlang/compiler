@@ -1,0 +1,28 @@
+A generator body edit that adds a call of another module's throwing function changes how the importer's
+loop raises, though no signature changes; an importer whose reads equal those of the unit before must
+analyse to the same result.
+#!FILE a.ms
+export function f(x: int32): int32 {
+	if (x > 5) throw new Error("boom");
+	return x;
+}
+#!FILE nums.ms
+import { f } from "./a";
+export function* nums(): Iterator<int32> {
+	yield f(1);
+}
+#!FILE main.ms
+import { nums } from "./nums";
+try {
+	for (const n of nums()) console.log(`${n}`);
+} catch (e) {
+	console.log("caught");
+}
+#!STEP expect: 1; analysed-green:
+#!FILE nums.ms
+import { f } from "./a";
+export function* nums(): Iterator<int32> {
+	yield f(1);
+	yield f(9);
+}
+#!STEP expect: 1\ncaught; analysed-green: a.ms

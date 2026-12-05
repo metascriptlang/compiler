@@ -1099,6 +1099,10 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			green.sort();
 			if (green.join(" ") != expectedGreen) reasons.push(`${where}: modules whose reads equal those of the unit before: [${green.join(" ")}], declared [${expectedGreen}]; ${lineWith(both(warm), "analysed ceiling:")}\n${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`analysed unit: red ${work}/`) || l.startsWith("analysed unit: same reads")).join("\n")}`);
 		}
+		if (watchesAnalysis) {
+			const conflicts = both(warm).split("\n").filter((l: string): boolean => l.startsWith("analysed unit: same reads"));
+			if (conflicts.length > 0) reasons.push(`${where}: a module whose reads equal those of the unit before analysed to another result:\n${conflicts.join("\n")}`);
+		}
 		const warmKeys = renderedDiagnostics(both(warm));
 		const coldKeys = renderedDiagnostics(both(cold));
 		if (warmKeys.join("\n") != coldKeys.join("\n")) reasons.push(`${where}: diagnostics differ from a cold build:\nwith units:\n${warmKeys.join("\n")}\ncold:\n${coldKeys.join("\n")}`);
