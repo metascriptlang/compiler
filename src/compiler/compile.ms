@@ -25,7 +25,7 @@ import { snapshotJsViewArgs } from "../transform/lowering/jsViewArgSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
-import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis } from "./transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordUnitFacts, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis } from "./transam/lowerReads";
 import { loweredAMode, loweredACeilingOn, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
 import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, emittedTreeRow, EmittedRecord } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
@@ -780,7 +780,49 @@ function coreBeforeImages(paths: string[], imagePaths: string[]): int32[] {
 // Every module lifted the hooks it uses; the owner of each keeps its body and the others lose theirs, and the calls that named a
 // lost routine name the owner's, so the passes after lowering walk each hook once and see the one routine they saw before.
 // Trees come in the order modules lower, which is the order owners are ranked.
-function dropNonOwnedHooks(trees: Node[], paths: string[]): void {
+function generatedOpDecls(tree: Node): Symbol[] {
+	const found: Symbol[] = [];
+	for (const stmt of (tree.data as ProgramData).programStmts) {
+		const sym = stmt.kind == NodeKind.FunctionDecl ? stmt.resolvedSym : null;
+		if (sym != null && hasFlag(sym, SymbolFlag.GeneratedOp)) found.push(sym);
+	}
+	return found;
+}
+
+// A unit's hook rows, `G name h|n` for each generated hook routine its tree declares, `h` when the unit is the hook's home.
+// The owner of a name is the home when it declares the name, else the first declaring unit in lowering order; under the reads
+// oracle the election `dropNonOwnedHooks` makes is checked against the owners these rows settle. Returns those owners, null off the oracle.
+function noteHookDecls(trees: Node[], paths: string[]): HashMap<string, string> | null {
+	if (!lowerRowsOn()) return null;
+	const homes = hookHomes();
+	const lists: string[][] = [];
+	for (let i = 0; i < trees.length; i += 1) {
+		const list: string[] = [];
+		for (const sym of generatedOpDecls(trees[i])) list.push(`G\t${sym.name}\t${homes.get(sym.name) == paths[i] ? "h" : "n"}`);
+		list.sort();
+		let at = 0;
+		for (let k = 0; k < list.length; k += 1) if (k == 0 || list[k] != list[k - 1]) list[at++] = list[k];
+		list.length = at;
+		recordUnitFacts("hooks", paths[i], list);
+		lists.push(list);
+	}
+	if (!lowerOracleOn()) return null;
+	const owners = new HashMap<string, string>();
+	const atHome = new HashSet<string>();
+	for (let i = 0; i < lists.length; i += 1) {
+		for (const row of lists[i]) {
+			const f = row.split("\t");
+			if (atHome.has(f[1])) continue;
+			if (f[2] == "h") {
+				owners.set(f[1], paths[i]);
+				atHome.add(f[1]);
+			} else if (!owners.has(f[1])) owners.set(f[1], paths[i]);
+		}
+	}
+	return owners;
+}
+
+function dropNonOwnedHooks(trees: Node[], paths: string[], settled: HashMap<string, string> | null): void {
 	const homes = hookHomes();
 	const owner = new HashMap<string, int32>();
 	for (let i = 0; i < trees.length; i += 1) {
@@ -789,6 +831,13 @@ function dropNonOwnedHooks(trees: Node[], paths: string[]): void {
 			if (sym == null || !hasFlag(sym, SymbolFlag.GeneratedOp)) continue;
 			const held = owner.get(sym.name);
 			if (held == null || (homes.get(sym.name) == paths[i] && homes.get(sym.name) != paths[held])) owner.set(sym.name, i as int32);
+		}
+	}
+	if (settled != null) {
+		if (settled.size != owner.size) throw new Error(`internal: hook rows settle ${settled.size} owners, its trees ${owner.size}`);
+		for (const name of owner.keys()) {
+			const expected = paths[owner.get(name)!];
+			if (settled.get(name) != expected) throw new Error(`internal: hook rows settle '${name}' to '${settled.get(name) ?? "none"}', its trees to '${expected}'`);
 		}
 	}
 	const ownerSym = new HashMap<string, Symbol>();
@@ -5194,8 +5243,11 @@ resetLiftedOps();
 	}
 
 	if (lowerReadsOn() && unitsMode != "load" && !session.keep) beginBodyDigests(aMode == "check");
-	if (unitsMode == "rw" && !session.keep) {
-		dropNonOwnedHooks(staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree), staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath));
+	if (unitsMode != "load" && !session.keep) {
+		const hookTrees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
+		const hookPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
+		const hookOwners = noteHookDecls(hookTrees, hookPaths);
+		if (unitsMode == "rw") dropNonOwnedHooks(hookTrees, hookPaths, hookOwners);
 	}
 	if (unitsMode != "load" && !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc) {
 		const trees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
