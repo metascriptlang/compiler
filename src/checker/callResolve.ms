@@ -3693,9 +3693,10 @@ function inferGenericReturnWithExplicit(fnType: Type, argTypes: Type[], expected
 	}
 	// Resolve the explicit type arg to an actual type
 	const resolvedSym = supplied != null ? null : lookupSymbol(ctx.table, explicitArg);
-	if (supplied == null && resolvedSym == null) return inferGenericReturn(ctx, fnType, argTypes, expectedType, node);
+	const spelled = supplied == null && resolvedSym == null ? resolveAnnotation(explicitArg.trim(), ctx, node.location.line, node.location.column) : null;
+	if (supplied == null && resolvedSym == null && (spelled == null || isUnresolvedType(spelled))) return inferGenericReturn(ctx, fnType, argTypes, expectedType, node);
 	if (resolvedSym != null) ensureShaped(resolvedSym, ctx);
-	const concreteType = supplied != null ? supplied[0] : resolvedSym!.symbolType;
+	const concreteType = supplied != null ? supplied[0] : resolvedSym != null ? resolvedSym.symbolType : spelled!;
 	// Record the type arg as a symbol reference for LSP hover/goto-def
 	if (resolvedSym != null) {
 		const typeArgCol = computeTypeArgCol(node);
@@ -3735,6 +3736,13 @@ function wrapsIntoMaybe(source: Type, formal: Type): boolean {
 	return isAssignable(source, maybe.typeReturn) || arityAdapts(source, maybe.typeReturn);
 }
 
+function selectedNeverNote(formal: Type | null, bindings: UnifyBindings): string {
+	if (formal == null || formal.kind != TypeKind.Never) return "";
+	const bound: string[] = [];
+	for (let bi = 0; bi < bindings.names.length; bi += 1) bound.push(bindings.names[bi] + " = " + typeDisplayName(bindings.types[bi]));
+	return " — the type argument " + bound.join(", ") + " leaves the parameter no value to take";
+}
+
 function fitArgsToBoundFormals(ctx: CheckerContext, node: Node, fnType: Type, bindings: UnifyBindings): void {
 	const cd = node.data as CallExprData;
 	const lim = cd.arguments.length < fnType.typeChildren.length ? cd.arguments.length : fnType.typeChildren.length;
@@ -3750,7 +3758,7 @@ function fitArgsToBoundFormals(ctx: CheckerContext, node: Node, fnType: Type, bi
 			continue;
 		}
 		if (!isAssignable(arg.nodeType, formal) && !needsStdConv(arg.nodeType, formal) && !wrapsIntoMaybe(arg.nodeType, formal)) {
-			addError(ctx, "Argument type mismatch in '" + getCalleeName(cd.callee) + "' arg " + String(ai) + ": got " + typeAsReadName(arg.nodeType) + ", expected " + typeDisplayName(formal) + returnReprRefusal(arg.nodeType, formal, wrappedFnText(arg)) + unownedElementsRefusal(arg.nodeType, formal) + refDerefHint(arg, arg.nodeType, formal) + cstringIntoStringHint(arg.nodeType, formal),
+			addError(ctx, "Argument type mismatch in '" + getCalleeName(cd.callee) + "' arg " + String(ai) + ": got " + typeAsReadName(arg.nodeType) + ", expected " + typeDisplayName(formal) + selectedNeverNote(skipModifier(formal), bindings) + returnReprRefusal(arg.nodeType, formal, wrappedFnText(arg)) + unownedElementsRefusal(arg.nodeType, formal) + refDerefHint(arg, arg.nodeType, formal) + cstringIntoStringHint(arg.nodeType, formal),
 				arg.location.line, arg.location.column);
 			continue;
 		}
@@ -4599,7 +4607,7 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 		}
 		if (isAssignable(checkedT, formalT)) continue;
 		addError(ctx, "Argument type mismatch in '" + getCalleeName(cd.callee) + "' arg " + String(ai)
-			+ ": got " + typeAsReadName(checkedT) + ", expected " + typeDisplayName(formalT) + returnReprRefusal(checkedT, formalT, wrappedFnText(cd.arguments[ai])) + explainStructuralPrefix(checkedT, formalT) + refDerefHint(cd.arguments[ai], checkedT, formalT) + cstringIntoStringHint(checkedT, formalT),
+			+ ": got " + typeAsReadName(checkedT) + ", expected " + typeDisplayName(formalT) + selectedNeverNote(skipModifier(formalT), eb) + returnReprRefusal(checkedT, formalT, wrappedFnText(cd.arguments[ai])) + explainStructuralPrefix(checkedT, formalT) + refDerefHint(cd.arguments[ai], checkedT, formalT) + cstringIntoStringHint(checkedT, formalT),
 			cd.arguments[ai].location.line, cd.arguments[ai].location.column);
 	}
 
