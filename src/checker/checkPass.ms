@@ -39,7 +39,7 @@ import { analyzeParamMutations } from "./paramMutationAnalysis";
 import { checkViewBorrows, prepareResultReach } from "./varPartitions";
 import { checkMovesIn } from "./moveCheck";
 import { listMovePaths } from "./movePathsList";
-import { checkActorHookEffects, runDeferredEffectChecks } from "./effects";
+import { checkActorHookEffects, runDeferredEffectChecks, deferredEffectMark, settleDeferredChecksSince } from "./effects";
 import { checkPointerEscapes } from "./pointerAddress";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
 import { REST_NOT_LAST, checkExpr, checkDefaultInParamScope, carryDefaults, checkComptimeStmt, refuseFallingOffEnd, refuseBareAsyncReturn, formatTypeBrief, awaitReturnedPromise, refuseGeneratorReturnValue, checkBareReturn, giveBareReturnsNull, refuseReturnedPromise, readIsDeferred, usedBeforeDeclaration, enterOwnInitializer, exitOwnInitializer, jsxComponentSym, returnsFromAsyncBody, jsxTagPath, recordJsxTagSym } from "./checkExprPass";
@@ -3796,6 +3796,12 @@ export function runThreePasses(ctx: CheckerContext, program: Node): void {
 	checkBoundProgram(ctx, program, bindProgram(ctx, program));
 }
 
+function checkPreludeModule(ctx: CheckerContext, program: Node): void {
+	const ownChecks = deferredEffectMark();
+	runThreePasses(ctx, program);
+	settleDeferredChecksSince(ctx, ownChecks);
+}
+
 export function enterComptimeOuter(ctx: CheckerContext, program: Node): void {
 	setOuterProgramForComptime(program);
 	if (ctx.exportRegistry != null && ctx.moduleGraph != null && ctx.currentModule != null && ctx.preludeCtx != null) {
@@ -4337,7 +4343,7 @@ function loadPreludeOne(ctx: CheckerContext, stdSpecifier: string, stdPath: stri
 			ctx.interf = [];
 			ctx.interfSet = new HashSet<Symbol>();
 			openScope(ctx.table, ScopeKind.Module);
-			runThreePasses(ctx, pr.value);
+			checkPreludeModule(ctx, pr.value);
 			ctx.preludeInterf.set(stdSpecifier, ctx.interf);
 			for (const exported of ctx.interf) ctx.preludeExports.add(exported);
 			const exports = collectExports(ctx, resolvedPath);
@@ -4514,7 +4520,7 @@ function loadPreludeSubModules(ctx: CheckerContext, program: Node, indexPath: st
 		}
 		openScope(subCtx.table, ScopeKind.Module);
 		subCtx.modulePath = subResolved;
-		runThreePasses(subCtx, subPr.value);
+		checkPreludeModule(subCtx, subPr.value);
 		ctx.preludeModuleScopes.set(subResolved, moduleScopeSymbols(subCtx.table));
 		registerModuleCtx(subResolved, preludeBodyCtx(ctx, subResolved));
 
