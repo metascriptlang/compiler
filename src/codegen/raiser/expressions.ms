@@ -27,10 +27,11 @@ import { demandNativeBridge, isNativeExtern } from "./nativeBridge";
 import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, slotClassesOf, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf } from "./valueCopy";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { nonNullMemberOfNullable } from "../../checker/compat";
-import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getProperty, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable } from "../../checker/types";
+import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getProperty, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, isSinkTypeForParam } from "../../checker/types";
 import { isSlotUnion, storesUnionTag, objectHolderSlots, objectPathHolders } from "../../checker/fit";
 import { SymbolFlag, classDeclNodeOf, hasFlag, makeSymbol } from "../../checker/symbol";
 import { isCtorSignature } from "../../checker/ctorRoutine";
+import { ctorKeepsParam } from "../../checker/ctorSunkParams";
 import { byteViewRefusal, NO_BYTE_MEMORY, pointerOpRefusal, NO_ADDRESS_ARITHMETIC } from "../../checker/byteViews";
 import { isGenericFn } from "../../checker/context";
 import {
@@ -2382,6 +2383,18 @@ function constructorParamTypes(classSym: Symbol, position: int32): Type[] | null
 	return null;
 }
 
+// The arguments the analyzer sinks into a constructor: those its body keeps or declares `sink`; the others are lent.
+function constructorOwnedArgs(ctor: Symbol | null, count: int32): boolean[] {
+	const owned: boolean[] = [];
+	const isCtor = ctor != null && (hasFlag(ctor, SymbolFlag.ClassInit) || ctor.declNode != null && ctor.declNode.kind == NodeKind.ConstructorDecl);
+	const formals = isCtor && ctor!.symbolType != null && ctor!.symbolType.kind == TypeKind.Function ? ctor!.symbolType.typeChildren : null;
+	for (let i = 0; i < count; i += 1) {
+		const declared = formals != null && i + 1 < formals.length ? formals[i + 1] : null;
+		owned.push(isCtor && (declared == null || declared.kind != TypeKind.Varargs) && (ctorKeepsParam(ctor!, i + 1) || isSinkTypeForParam(declared)));
+	}
+	return owned;
+}
+
 function emitCallArgs(s: RaiserCompState, dest: number, args: Node[]): void {
 	for (let i = 0; i < args.length; i = i + 1) {
 		compileExprInto(s, args[i], dest + 1 + i);
@@ -2477,14 +2490,14 @@ function makesFreshCell(s: RaiserCompState, node: Node): boolean {
 // as a scope's final destroys a temporary on every exit. The callee's registers overlap the
 // registers allocated after the call block, so the registers that keep the pairs across the
 // call are reserved before the block.
-function reserveClosureArgs(s: RaiserCompState, call: Node, args: Node[], callee: int32 = -1, params: readonly Unowned<Type>[] | null = null, sinkParams: readonly Unowned<Type>[] | null = null): ClosureArgs {
+function reserveClosureArgs(s: RaiserCompState, call: Node, args: Node[], callee: int32 = -1, params: readonly Unowned<Type>[] | null = null, sinkParams: readonly Unowned<Type>[] | null = null, ownedArgs: boolean[] | null = null): ClosureArgs {
 	const held: int32[] = [];
 	let any = callee >= 0;
 	const declared = sinkParams ?? params;
 	for (let i = 0; i < args.length; i += 1) {
 		const a = args[i];
 		const borrowed = params != null && i < params.length && params[i].kind != TypeKind.Sink;
-		const sunk = declared != null && i < declared.length && declared[i].kind == TypeKind.Sink;
+		const sunk = ownedArgs != null ? ownedArgs[i] : declared != null && i < declared.length && declared[i].kind == TypeKind.Sink;
 		const reg = !sunk && isClosureLiteral(a) ? allocRef(s) : borrowed && materializesFramePlace(s, a) ? allocReg(s, regClassOf(s, a.nodeType)) : -1;
 		held.push(reg);
 		if (reg >= 0) {
@@ -3353,9 +3366,12 @@ function compileNewExpr(s: RaiserCompState, node: Node): int32 {
 					node.location.line, node.location.column);
 				callArgs = [];
 			}
-			const dest = callBlock(s, node.nodeType, callArgs, sym != null ? constructorParamTypes(sym, ctorBodyPosition(node.resolvedSym)) : null);
-			emitCallArgs(s, dest, callArgs);
+			const params = sym != null ? constructorParamTypes(sym, ctorBodyPosition(node.resolvedSym)) : null;
+			const closures = reserveClosureArgs(s, node, callArgs, -1, params, null, constructorOwnedArgs(node.resolvedSym, callArgs.length));
+			const dest = callBlock(s, node.nodeType, callArgs, params);
+			for (let i = 0; i < callArgs.length; i = i + 1) compileClosureArg(s, callArgs[i], dest + 1 + i, closures.held[i]);
 			emitInst(s, raiserABC(RaiserOpcode.Call, dest, funcIdx, callArgs.length));
+			releaseClosureArgs(s, closures);
 			return dest;
 		}
 	}
