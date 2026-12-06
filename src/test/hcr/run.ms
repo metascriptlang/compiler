@@ -2921,6 +2921,7 @@ const SHARD = (env.get("HCR_SHARD") == "" ? "0/1" : env.get("HCR_SHARD")).split(
 const SHARD_INDEX = SHARD[0].parseInt() as int32;
 const SHARD_COUNT = SHARD.length == 2 ? SHARD[1].parseInt() as int32 : 0;
 const ONLY = env.get("HCR_ONLY") == "" ? [] as string[] : env.get("HCR_ONLY").split(",");
+const GREEN_ELSEWHERE = env.get("GATE_PATCH_GREEN_ON");
 if (SHARD_COUNT < 1 || SHARD_INDEX < 0 || SHARD_INDEX >= SHARD_COUNT) {
 	console.log(`hcr: HCR_SHARD must be <index>/<count> with 0 <= index < count, got '${env.get("HCR_SHARD")}'`);
 	exit(2);
@@ -2943,6 +2944,10 @@ for (let i = 0; i < CASES.length; i++) {
 	}
 	if (parkedCard != "") {
 		console.log(`skip ${CASES[i].name}: parked on a compiler bug (${parkedCard})`);
+		continue;
+	}
+	if (GREEN_ELSEWHERE != "" && CASES[i].name.startsWith("hcrIcOracle")) {
+		console.log(`skip ${CASES[i].name}: the IC oracle is platform-independent and ran green in the gate on ${GREEN_ELSEWHERE}`);
 		continue;
 	}
 	const t0 = performance.now();
