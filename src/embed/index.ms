@@ -1524,6 +1524,27 @@ function projectDir(): string {
 	return dir;
 }
 
+test "a saved program elides the moved-from destroy after a std call, and keeps it after a call into a chunk that reloads apart" {
+	const dir = projectDir();
+	writeFile(`${dir}/logic.ms`, `export function label(): string { return "abc"; }\n`);
+	writeFile(`${dir}/main.ms`, `import { label } from "./logic";\n`
+		+ `struct R { id: int32; }\nlet seen: int32 = 0;\nlet dies: int32 = 0;\nlet empties: int32 = 0;\n`
+		+ `function onDestroy(this ref r: R): void { dies += 1; if (r.id == 0) empties += 1; }\n`
+		+ `function sinkR(sink r: R): void { seen += r.id; }\n`
+		+ `function counts(): string { const c = \`seen=\${seen} dies=\${dies} empties=\${empties}\`; seen = 0; dies = 0; empties = 0; return c; }\n`
+		+ `function stdBefore(): void { const x: R = { id: "x".repeat(3).length }; sinkR(x); }\n`
+		+ `function appBefore(): void { const x: R = { id: label().length }; sinkR(x); }\n`
+		+ `export function aroundStd(): string { stdBefore(); return counts(); }\n`
+		+ `export function aroundApp(): string { appBefore(); return counts(); }\n`);
+	const loaded = loadProgram(savedBytes(testInterpreter(), `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const std = textCall(loaded.value, "aroundStd");
+	const apart = textCall(loaded.value, "aroundApp");
+	assert std == "seen=3 dies=1 empties=0", std;
+	assert apart == "seen=3 dies=2 empties=1", apart;
+	removeAll(dir);
+}
+
 test "a reloaded program runs its edited chunk in a fresh VM and reads no unchanged chunk again" {
 	const dir = projectDir();
 	writeFile(`${dir}/logic.ms`, `export function label(): string { return "v1"; }\n`);
