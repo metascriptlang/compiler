@@ -120,6 +120,37 @@ test "module state that JS-side code also uses is refused, at the JS-side use" {
 	assert exportedVar.contains("which is exported");
 }
 
+test "a module const closure is a routine of the module-state refusal, like a function declaration" {
+	const head = "function seed(): int32 { return 40; }\nlet base = seed();\n";
+	assert checkErrorText(
+		head + "const add = (n: int32): int32 => base + n;\n@wasm\nexport function f(): int32 { return add(2); }\n",
+	) == "";
+	assert checkErrorText(
+		head + "const add = function (n: int32): int32 { return base + n; };\n@wasm\nexport function f(): int32 { return [2].map(add)[0]; }\n",
+	) == "";
+	assert checkErrorText(
+		"const inc = (n: int32): int32 => n + 1;\n@wasm\nexport function f(): int32 { return inc(2); }\nexport function g(): int32 { return inc(3); }\n",
+	) == "";
+	const fromTop = checkErrorText(
+		head + "const add = (n: int32): int32 => base + n;\n@wasm\nexport function f(): int32 { return add(2); }\nconst g = add;\n",
+	);
+	assert fromTop.contains(
+		"'add' uses module state that only wasm-placed code may use, and top-level code at 6:11 calls it on the JS side",
+	), fromTop;
+	const asCallback = checkErrorText(
+		head + "const add = (n: int32): int32 => base + n;\n@wasm\nexport function f(): int32 { return add(2); }\n[1].map(add);\n",
+	);
+	assert asCallback.contains("'add' uses module state that only wasm-placed code may use, and top-level code at 6:"), asCallback;
+	const exported = checkErrorText(
+		head + "export const add = (n: int32): int32 => base + n;\n@wasm\nexport function f(): int32 { return add(2); }\n",
+	);
+	assert exported.contains("'add' uses module state that only wasm-placed code may use, and it is exported"), exported;
+	const letClosure = checkErrorText(
+		"let base = 40;\nlet add = (n: int32): int32 => base + n;\n@wasm\nexport function f(): int32 { return add(2); }\nexport function g(): int32 { return base; }\n",
+	);
+	assert letClosure.contains("the module variable 'base' is used by wasm-placed function 'f'"), letClosure;
+}
+
 test "a mutable static field is module state: wasm-placed code and JS-side code cannot share it" {
 	const fromTop = checkErrorText(
 		"class Counter { static total: int32 = 0; }\n@wasm\nexport function bump(): int32 { Counter.total += 1; return Counter.total; }\nconsole.log(`${Counter.total}`);\n",
