@@ -26,7 +26,7 @@ import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordUnitFacts, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, recordSeenReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis, publishedOf, armSettledReads } from "./transam/lowerReads";
-import { loweredAMode, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, verifyAnalysedReuse, writeAnalysedUnions, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
+import { loweredAMode, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
 import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, emittedTreeRow, EmittedRecord } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwGuard, rwSensitive } from "./transam/loweredRw";
@@ -5360,7 +5360,7 @@ resetLiftedOps();
 		if (loweredAProbeVerifyOn()) armSettledReads(settledNow);
 		reuse = decideAnalysedReuse(loweredUnitsDir(), reuseIn, overridesNow, settledNow, SETTLED_READ_KINDS);
 		flowStop("a.reuse", fReuse);
-		if (opts.showTime) console.log(`    ${reuseLine(reuse, staged.length as int32)}`);
+		if (opts.showTime) console.log(`    analysed-reuse candidates: ${reuse.candidates.length} of ${staged.length}`);
 		if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of reuse.listing) console.log(line);
 	}
 	const loweredHomes = loweredRoundTripOn() ? new LoweredHomes() : null;
@@ -5536,7 +5536,7 @@ resetLiftedOps();
 			m.modPath = cm.modPath;
 			m.key = key;
 			m.tree = loweredByPath.get(cm.modPath)!;
-			if (reuse != null && loweredAProbeVerifyOn()) verifyAnalysedReuse(reuse, cm.modPath, m.tree);
+			if (reuse != null && loweredAProbeVerifyOn()) noteAnalysedTree(reuse, cm.modPath, m.tree);
 			m.ctx = cm.ctx;
 			m.rawSource = findModule(graph, cm.modPath)!.rawSource;
 			const heldUnit = rwLoaded.get(cm.modPath);
@@ -5554,13 +5554,18 @@ resetLiftedOps();
 			lateMods.push(late);
 		}
 		flowStop("b.aUnits.keys", fAKeys);
-		if (reuse != null && loweredAProbeVerifyOn() && opts.showTime) console.log(`    analysed-reused verified: ${reuse.verified} of ${reuse.green.size} green modules analysed to the tree their stored unit holds`);
 		const fAWrite = flowStart();
 		const ceiling = loweredACeilingOn() ? new ACeiling() : null;
 		if (reuse != null) writeAnalysedUnions(loweredUnitsDir(), reuse);
-		const aLine = writeLoweredAUnits(loweredUnitsDir(), aMods, loweredConfigText(opts), compilerStamp(), freshHomes, ceiling);
+		const aLine = writeLoweredAUnits(loweredUnitsDir(), aMods, loweredConfigText(opts), compilerStamp(), freshHomes, ceiling, reuse);
 		flowStop("b.aUnits.write", fAWrite);
 		if (opts.showTime) console.log(`    ${aLine}`);
+		if (reuse != null) {
+			finishAnalysedReuse(reuse, loweredAProbeVerifyOn());
+			if (opts.showTime) console.log(`    ${reuseLine(reuse, staged.length as int32)}`);
+			if (loweredAProbeVerifyOn() && opts.showTime) console.log(`    analysed-reused verified: ${reuse.verified} of ${reuse.green.size} green modules analysed to the tree their stored unit holds`);
+			if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of reuse.finalListing) console.log(line);
+		}
 		if (ceiling != null) {
 			if (opts.showTime) console.log(`    ${ceilingLine(ceiling)}`);
 			if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of ceiling.listing) console.log(line);

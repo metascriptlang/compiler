@@ -48,6 +48,7 @@ export class LoweredHomes {
 	mintedBy: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 	keyed: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 	unitIds: HashMap<string, string> = new HashMap<string, string>();
+	symIdentity: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 	fnTypesOf: HashMap<string, Type[]> = new HashMap<string, Type[]>();
 	fnTypeName: HashMap<Type, string> = new HashMap<Type, string>();
 	encodeMs: number = 0;
@@ -165,7 +166,7 @@ export function closeAnalysisWindow(d: AnalysisDelta, w: AnalysisWindow | null):
 	}
 }
 
-// The modules a unit names: those whose claims it takes positions from, and those it names only by key.
+// The modules a unit names: those whose claims it takes positions from, and those it names only by key. Each item is a name and the identity a reader depends on, sorted by name: `claimedItems` for what a claim name stands for, `keyedItems` for what a symbol key stands for.
 export class LoweredRefs {
 	claimed: string[] = [];
 	keyed: string[] = [];
@@ -379,6 +380,8 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 		if (held == null) ownerItems.set(owner, [item]);
 		else if (!held.includes(item)) held.push(item);
 	};
+	const claimedRef = new HashMap<string, string>();
+	const keyedRef = new HashMap<string, string>();
 	const labelClaim = (owner: string, label: string): void => {
 		const held = ownerLabels.get(owner);
 		if (held == null) ownerLabels.set(owner, [label]);
@@ -408,8 +411,12 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 				const owner = claim.substring(1, claim.lastIndexOf("#"));
 				owners.add(owner);
 				labelClaim(owner, `sym ${w.syms[i].name}`);
-				itemClaim(owner, claim, claimedSymbolIdentity(w.syms[i]));
-			} else if (refs != null) keyed.add(keyOwner(w.syms[i]));
+				if (stageT) itemClaim(owner, claim, claimedSymbolIdentity(w.syms[i]));
+				if (refs != null) claimedRef.set(claim, itemSymbolIdentity(reg, w.syms[i]));
+			} else if (refs != null) {
+				keyed.add(keyOwner(w.syms[i]));
+				if (hasSymbolKey(w.syms[i])) keyedRef.set(symbolKey(w.syms[i]), itemSymbolIdentity(reg, w.syms[i]));
+			}
 		}
 		for (let i = 0; i < w.types.length; i += 1) {
 			const claim = reg.typeClaims.get(w.types[i]);
@@ -418,7 +425,8 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 				const owner = claim.substring(1, claim.lastIndexOf("#t"));
 				owners.add(owner);
 				labelClaim(owner, `type k${w.types[i].kind as number} ${lowerTypeKey(w.types[i]).substring(0, 90)}`);
-				itemClaim(owner, claim, claimedTypeIdentity(w.types[i]));
+				if (stageT) itemClaim(owner, claim, claimedTypeIdentity(w.types[i]));
+				if (refs != null) claimedRef.set(claim, claimedTypeIdentity(w.types[i]));
 			}
 		}
 	}
@@ -473,8 +481,13 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 			if (named == null || reg.typeClaims.has(w.types[i])) continue;
 			const claim = reg.symClaims.get(named);
 			if (claim != null) owners.add(claim.substring(1, claim.lastIndexOf("#")));
-			else keyed.add(keyOwner(named));
+			else {
+				keyed.add(keyOwner(named));
+				if (hasSymbolKey(named)) keyedRef.set(symbolKey(named), itemSymbolIdentity(reg, named));
+			}
 		}
+		for (const n of sortedKeys(claimedRef)) refs.claimedItems.push([n, claimedRef.get(n)!]);
+		for (const n of sortedKeys(keyedRef)) refs.keyedItems.push([n, keyedRef.get(n)!]);
 		for (const owner of owners) refs.claimed.push(owner);
 		refs.claimed.sort();
 		for (const owner of keyed) if (owner != "" && !owners.has(owner)) refs.keyed.push(owner);
@@ -701,6 +714,36 @@ function sameSymbol(a: Symbol, b: Symbol): string {
 // What a unit that names another module's claimed symbol or type reads about it: the answer is the same when the owner is lowered again if nothing that tells the symbol apart moved, wherever it sits in the owner's table.
 export function claimedSymbolIdentity(s: Symbol): string {
 	return `${s.name}|${s.symbolKind as number}|${portableModulePath(buildModuleNameRoots(), s.modulePath)}|${s.disamb}|${s.overloadIdx}|${s.nativeName}|${s.exportName}|${s.builtinKind as number}|${s.symbolType == null ? "-" : claimedTypeIdentity(s.symbolType)}`;
+}
+
+function sortedKeys(m: HashMap<string, string>): string[] {
+	const out: string[] = [];
+	for (const k of m.keys()) out.push(k);
+	out.sort();
+	return out;
+}
+
+// What a reader depends on of a symbol another module owns, as a digest, kept for the build because every reader of a symbol asks.
+export function itemSymbolIdentity(reg: LoweredHomes, s: Symbol): string {
+	const held = reg.symIdentity.get(s);
+	if (held != null) return held;
+	const id = hashContent(claimedSymbolIdentity(s));
+	reg.symIdentity.set(s, id);
+	return id;
+}
+
+// The identity an item a reader stored has in this build now, "" when no module of it holds the name: a claim name stands for a symbol or a type, a key for a symbol.
+export function itemIdentityNow(reg: LoweredHomes, kind: string, name: string): string {
+	if (kind == "c") {
+		const at = name.lastIndexOf("#");
+		if (at < 0) throw new Error(`internal: the claim name ${name} has no position`);
+		if (name.charAt(at + 1) == "t" && name.charAt(at + 2) >= "0" && name.charAt(at + 2) <= "9") {
+			const t = reg.homes.typesByName.get(name);
+			return t == null ? "" : claimedTypeIdentity(t);
+		}
+	} else if (kind != "k") throw new Error(`internal: the item kind '${kind}' of ${name} is neither a claim nor a key`);
+	const s = reg.homes.symsByName.get(name);
+	return s == null ? "" : itemSymbolIdentity(reg, s);
 }
 
 // A claimed type is told apart by everything a unit restores of it, flags included, as the reference interns a type by its content: `typeKey` does not tell a read-only view from the type it views, and an owner holds many unions of one key.

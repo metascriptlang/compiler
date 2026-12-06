@@ -5,18 +5,17 @@ import { CheckerContext } from "../../checker/context";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { checkedRowPayload } from "../../checker/stdUnit";
 import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
-import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub } from "./lowered";
+import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub, itemIdentityNow } from "./lowered";
 import { wellKnownTypes } from "../../checker/types";
 import { loweredTreeText, lowerDigest, lowerReadsOf, settledRead, producedFactsOf } from "./lowerReads";
 
 // Stage A: a module's tree after analysis and the raise pass after it, with every read of another module's fact that produced it and the value read, beside the stage-T unit of the same key.
-// What another module owns is named, never copied; a header row per owner pins the unit of that owner a claim's position was taken from, and a row per item names the identity it had.
+// What another module owns is named, never copied; a header row per owner lists it, and a row per item names the identity the unit depended on, so a reader depends on an owner only through the items it names.
 // The body is a full unit: it carries what the head, the tail and the analysis of the module registered, so that it can be read beside modules analysed again.
-const LOWERED_A_MAGIC = "MSLA5";
+const LOWERED_A_MAGIC = "MSLA6";
 const LOWERED_R_MAGIC = "MSLR1";
 // The passes that run after the unit is written: the alive walk and the preparation of each module for emission.
 export const LATE_FACT_KINDS = ["reach", "claims"];
-const LIVE_OWNER = "-";
 
 // "" writes nothing, "write" writes the units, "check" also reads each back and compares it with the tree and reads that were written.
 export function loweredAMode(): string {
@@ -78,7 +77,6 @@ export class AProbe {
 	readsB: string[] = [];
 	facts: string[][] = [];
 	treeDigest: string = "";
-	unitId: string = "";
 	body: string = "";
 }
 
@@ -106,11 +104,11 @@ function headerLines(modPath: string, guard: LoweredGuard): string[] {
 	return [LOWERED_A_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tsource\t${guard.source}`, `G\tconfig\t${escapeP(guard.config)}`, `G\tcompiler\t${escapeP(guard.compiler)}`, `G\tkey\t${guard.key}`];
 }
 
-function ownerRows(refs: LoweredRefs, reg: LoweredHomes): string[][] {
+function ownerRows(refs: LoweredRefs): string[][] {
 	const roots = buildModuleNameRoots();
 	const rows: string[][] = [];
-	for (const owner of refs.claimed) rows.push([owner, reg.unitIds.get(owner) ?? "?", owner]);
-	for (const owner of refs.keyed) rows.push([owner, LIVE_OWNER, rootedModuleKey(roots, owner)]);
+	for (const owner of refs.claimed) rows.push([owner, owner]);
+	for (const owner of refs.keyed) rows.push([owner, rootedModuleKey(roots, owner)]);
 	return rows;
 }
 
@@ -150,7 +148,7 @@ function itemRows(refs: LoweredRefs): string[][] {
 function encodeUnit(m: LoweredAToWrite, guard: LoweredGuard, owners: string[][], items: string[][], body: string, id: string, treeDigest: string): string {
 	const lines = headerLines(m.modPath, guard);
 	lines.push(`T\t${treeDigest}`);
-	for (const o of owners) lines.push(`S\t${escapeP(o[0])}\t${o[1]}\t${escapeP(o[2])}`);
+	for (const o of owners) lines.push(`S\t${escapeP(o[0])}\t${escapeP(o[1])}`);
 	for (const it of items) lines.push(`I\t${it[0]}\t${escapeP(it[1])}\t${escapeP(it[2])}`);
 	for (const row of m.reads) lines.push(`R\t${readRow(row)}`);
 	for (const row of m.readsB) lines.push(`Q\t${readRow(row)}`);
@@ -204,11 +202,11 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 		at = stop + 1;
 		if (line.startsWith("S\t")) {
 			const cols = line.substring(2).split("\t");
-			if (cols.length != 3) {
+			if (cols.length != 2) {
 				probe.reason = "torn";
 				return probe;
 			}
-			probe.owners.push([unescapeP(cols[0]), cols[1], unescapeP(cols[2])]);
+			probe.owners.push([unescapeP(cols[0]), unescapeP(cols[1])]);
 		} else if (line.startsWith("I\t")) {
 			const cols = line.substring(2).split("\t");
 			if (cols.length != 3) {
@@ -253,7 +251,6 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 		}
 	}
 	probe.body = text.substring(at);
-	probe.unitId = sum;
 	if (sum == "" || loweredTextId(probe.body) != sum) {
 		probe.reason = "torn";
 		probe.body = "";
@@ -309,17 +306,17 @@ function ownerOfName(name: string, owners: string[][]): string {
 	if (name.startsWith("@")) return name.substring(1, name.lastIndexOf("#"));
 	let key = name;
 	while (key.lastIndexOf("#") > 0 && isNumber(key.substring(key.lastIndexOf("#") + 1))) key = key.substring(0, key.lastIndexOf("#"));
-	for (const o of owners) if (key.endsWith(`.${o[2]}`)) return o[0];
+	for (const o of owners) if (key.endsWith(`.${o[1]}`)) return o[0];
 	return "a module it does not list";
 }
 
 export function decodeLoweredA(probe: AProbe, modPath: string, ctx: CheckerContext, reg: LoweredHomes): Node {
-	for (const o of probe.owners) {
-		if (o[1] == LIVE_OWNER) continue;
-		const held = reg.unitIds.get(o[0]);
-		if (held != o[1]) throw new Error(`internal: stage-A unit of ${modPath} refers to claims of ${o[0]} taken from its unit ${o[1].substring(0, 8)}, which this build does not have${held == null ? "" : ` (it holds unit ${held.substring(0, 8)})`}`);
-	}
 	const refusal = (name: string): string => `internal: stage-A unit of ${modPath} refers to ${name} of ${ownerOfName(name, probe.owners)}, which this build does not have`;
+	for (const it of probe.items) {
+		const now = itemIdentityNow(reg, it[0], it[1]);
+		if (now == "") throw new Error(refusal(it[1]));
+		if (now != it[2]) throw new Error(`internal: stage-A unit of ${modPath} refers to ${it[1]} of ${ownerOfName(it[1], probe.owners)}, which this build holds as another item (stored ${it[2]}, now ${now})`);
+	}
 	return decodeLowered(probe.body, modPath, ctx, reg, refusal);
 }
 
@@ -431,12 +428,18 @@ export class AReuseIn {
 	tRed: string = "";
 }
 
-// Which modules a stored unit of the same key stands in for, decided before any module is analysed: `green` holds each such module's stored tree digest.
+// Which modules a stored unit of the same key stands in for. The decision before any module is analysed names the candidates: `green` holds each one's stored tree digest and `items` the items it stored. A candidate depends on an owner only through the items it names, so it is green only once each of them has the identity it was stored with in what this build produced (`lateCheckAnalysedReuse`); `finishAnalysedReuse` then lists the modules that are green and those that are not.
 export class AReuse {
 	green: HashMap<string, string> = new HashMap<string, string>();
+	candidates: string[] = [];
+	items: HashMap<string, string[][]> = new HashMap<string, string[][]>();
+	late: HashMap<string, string> = new HashMap<string, string>();
+	producers: HashMap<string, string[]> = new HashMap<string, string[]>();
+	analysedDigest: HashMap<string, string> = new HashMap<string, string>();
 	reasons: HashMap<string, int32> = new HashMap<string, int32>();
 	unsettled: HashMap<string, int32> = new HashMap<string, int32>();
 	listing: string[] = [];
+	finalListing: string[] = [];
 	unions: string[] = [];
 	verified: int32 = 0;
 }
@@ -543,15 +546,11 @@ function readsVerdict(modPath: string, stored: string[], now: string[], override
 	return unsettled.length > 0 ? [`read kind ${unsettled[0]} not settled yet`, first] : [];
 }
 
-// A module is green when its T unit loaded, its stored unit of the same key reads whole, every read that unit stored is a read this build took with that value, or stands on a join that did not move, or on a module that is green itself, and each module whose claims it names is green and wrote the unit it was pinned to.
+// A module is a candidate when its T unit loaded, its stored unit of the same key reads whole, and every read that unit stored is a read this build took with that value, or stands on a join that did not move, or on a module that is a candidate itself.
 export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow: (key: string) => string | null, settledNow: (kind: string, key: string) => string | null, settledKinds: string[]): AReuse {
 	const out = new AReuse();
-	const pathOfKey = new HashMap<string, string>();
 	const inBuild = new HashSet<string>();
-	for (const m of mods) {
-		pathOfKey.set(unitModuleKey(m.modPath), m.modPath);
-		inBuild.add(m.modPath);
-	}
+	for (const m of mods) inBuild.add(m.modPath);
 	out.unions = unionDigests(mods);
 	const before = storedUnions(dir);
 	const unionSame = new HashMap<string, boolean>();
@@ -582,7 +581,6 @@ export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow:
 		probe.facts = [];
 		probe.readsB = [];
 		probe.moves = [];
-		probe.items = [];
 		probes.set(m.modPath, probe);
 		for (const row of probe.published) {
 			const id = `${rowPart(row, 0)}\t${rowPart(row, 1)}`;
@@ -604,28 +602,16 @@ export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow:
 			continue;
 		}
 		deps.set(m.modPath, mine);
+		out.producers.set(m.modPath, mine);
 	}
 	let moved = true;
 	while (moved) {
 		moved = false;
 		for (const m of mods) {
 			if (category.has(m.modPath)) continue;
-			const probe = probes.get(m.modPath)!;
 			for (const p of deps.get(m.modPath)!) {
 				if (inBuild.has(p) && !category.has(p)) continue;
 				red(m.modPath, "read of a red module's fact", p);
-				moved = true;
-				break;
-			}
-			if (category.has(m.modPath)) continue;
-			for (const o of probe.owners) {
-				if (o[1] == LIVE_OWNER) continue;
-				const ownerPath = pathOfKey.get(o[0]);
-				if (ownerPath == m.modPath) continue;
-				if (ownerPath == null) red(m.modPath, "owner not in this build", o[0]);
-				else if (category.has(ownerPath)) red(m.modPath, "owner red", ownerPath);
-				else if (probes.get(ownerPath)!.unitId != o[1]) red(m.modPath, "owner wrote another unit", ownerPath);
-				else continue;
 				moved = true;
 				break;
 			}
@@ -634,8 +620,10 @@ export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow:
 	for (const m of mods) {
 		const why = category.get(m.modPath);
 		if (why == null) {
-			out.green.set(m.modPath, probes.get(m.modPath)!.treeDigest);
-			out.listing.push(`analysed reuse: green ${m.modPath}`);
+			const probe = probes.get(m.modPath)!;
+			out.green.set(m.modPath, probe.treeDigest);
+			out.candidates.push(m.modPath);
+			out.items.set(m.modPath, probe.items);
 			continue;
 		}
 		out.reasons.set(why, (out.reasons.get(why) ?? 0) + 1);
@@ -654,13 +642,56 @@ export function reuseLine(r: AReuse, total: int32): string {
 	return `analysed-reused: ${r.green.size} of ${total} modules (red: ${parts.join(" ")}) unsettled kinds: ${kinds.join(" ")}`;
 }
 
-// A module the decision called green analyses to the tree its stored unit holds, or the build stops naming it.
-export function verifyAnalysedReuse(r: AReuse, modPath: string, tree: Node): void {
-	const stored = r.green.get(modPath);
-	if (stored == null) return;
-	const now = lowerDigest(loweredTreeText(tree));
-	if (stored != now) throw new Error(`internal: ${modPath} was called green from its stored unit and its analysed tree has digest ${now}, the unit's ${stored}`);
-	r.verified += 1;
+// The tree a candidate analyses to, kept to be compared with its stored unit once the late check has said whether it stands.
+export function noteAnalysedTree(r: AReuse, modPath: string, tree: Node): void {
+	if (r.green.has(modPath)) r.analysedDigest.set(modPath, lowerDigest(loweredTreeText(tree)));
+}
+
+// Each item a candidate stored has, among what this build produced for the owners, the identity it was stored with; a candidate with an item that is absent or other is a late miss, named by its first such item.
+export function lateCheckAnalysedReuse(r: AReuse, reg: LoweredHomes): void {
+	for (const modPath of r.candidates) {
+		for (const it of r.items.get(modPath)!) {
+			const now = itemIdentityNow(reg, it[0], it[1]);
+			if (now == it[2]) continue;
+			r.late.set(modPath, `${it[1]}: stored ${it[2]}, now ${now == "" ? "absent" : now}`);
+			break;
+		}
+	}
+	let moved = true;
+	while (moved) {
+		moved = false;
+		for (const modPath of r.candidates) {
+			if (r.late.has(modPath)) continue;
+			for (const p of r.producers.get(modPath)!) {
+				if (!r.late.has(p)) continue;
+				r.late.set(modPath, `read of a late miss: ${p}`);
+				moved = true;
+				break;
+			}
+		}
+	}
+}
+
+// Lists the modules that are green, those that failed the late check as red, and stops the build naming a green module whose analysed tree is not the one its stored unit holds.
+export function finishAnalysedReuse(r: AReuse, verify: boolean): void {
+	for (const modPath of r.candidates) {
+		const miss = r.late.get(modPath);
+		if (miss != null) {
+			r.green.delete(modPath);
+			r.reasons.set("late miss", (r.reasons.get("late miss") ?? 0) + 1);
+			r.finalListing.push(`analysed reuse: late miss ${modPath} (${miss})`);
+			r.finalListing.push(`analysed reuse: red ${modPath} (late miss: ${miss})`);
+			continue;
+		}
+		if (verify) {
+			const stored = r.green.get(modPath)!;
+			const now = r.analysedDigest.get(modPath);
+			if (now == null) throw new Error(`internal: ${modPath} was called green from its stored unit and was not analysed`);
+			if (stored != now) throw new Error(`internal: ${modPath} was called green from its stored unit and its analysed tree has digest ${now}, the unit's ${stored}`);
+			r.verified += 1;
+		}
+		r.finalListing.push(`analysed reuse: green ${modPath}`);
+	}
 }
 
 // Every unit is read among the units alone (`fresh` starts empty, so no object this build goes on to emit from is adopted or relinked): its own names are homed as units are opened, no unit is applied, and only then are the names of all of them linked. A unit that names what no unit defines is counted by name, and a unit read again must write the bytes it was read from.
@@ -709,7 +740,6 @@ function checkFullUnits(dir: string, mods: LoweredAToWrite[], guards: LoweredGua
 		const m = mods[i];
 		const back = openUnitPub(opens[i]);
 		const body = encodeLowered(m.modPath, back.tree, m.ctx, again, back.pub, null, null, new LoweredRefs());
-		again.unitIds.set(unitModuleKey(m.modPath), loweredTextId(body));
 		if (body != probes[i].body) {
 			differ += 1;
 			if (named.length < 4) named.push(`${m.modPath}: ${firstDifference(probes[i].body, body)}`.substring(0, 400) + ` [${namedRowsMoved(probes[i].body, body)}] ${claimedNow(opens[i], again, probes[i].body, body)}`);
@@ -719,7 +749,7 @@ function checkFullUnits(dir: string, mods: LoweredAToWrite[], guards: LoweredGua
 	return `${mods.length} units linked among themselves, ${unresolved} unresolved names, ${texts.length} read and written again to the same bytes`;
 }
 
-export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config: string, compiler: string, check: LoweredHomes | null, ceiling: ACeiling | null = null): string {
+export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config: string, compiler: string, check: LoweredHomes | null, ceiling: ACeiling | null = null, reuse: AReuse | null = null): string {
 	const made = ensureDir(dir);
 	if (!made.ok) throw new Error(`internal: the lowered unit directory ${dir} cannot be made`);
 	const reg = new LoweredHomes();
@@ -739,12 +769,11 @@ export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config:
 		guards.push(guard);
 		const refs = new LoweredRefs();
 		const body = encodeLowered(m.modPath, m.tree, m.ctx, reg, m.pub, null, null, refs);
-		const owners = ownerRows(refs, reg);
+		const owners = ownerRows(refs);
 		owned.push(owners);
 		const items = itemRows(refs);
 		itemLists.push(items);
 		const id = loweredTextId(body);
-		reg.unitIds.set(unitModuleKey(m.modPath), id);
 		const treeDigest = lowerDigest(loweredTreeText(m.tree));
 		if (ceiling != null) compareStored(ceiling, dir, m, guard, treeDigest);
 		const text = encodeUnit(m, guard, owners, items, body, id, treeDigest);
@@ -752,6 +781,7 @@ export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config:
 		bytes += text.length;
 		bodies.push(body);
 	}
+	if (reuse != null) lateCheckAnalysedReuse(reuse, reg);
 	const t1 = performance.now();
 	let checked = "";
 	if (check != null) checked = `, ${checkFullUnits(dir, mods, guards, owned, itemLists, bodies, check)}, checked ${Math.round(performance.now() - t1)}ms`;
