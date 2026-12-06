@@ -169,5 +169,6 @@ import "./stdCryptoNotEmitted";
 import "./heldMemberPlaces";
 import "./storeSeal";
 import "./debugRestoreEqualsCold";
+import "./restoredObjectCompileDir";
 import "./stepSeal";
 import "./atomicCellEmit";
