@@ -1,5 +1,6 @@
 A callee whose parameter becomes a sink changes the sink formals its importer read of it, so the importer is
-called red: the type of the callee's formals, which a read of its hook list names, moves with the sink formal.
+called red: the type of the callee's formals, which a read of its hook list names, moves with the sink formal. The
+module above the importer names only the importer's function, whose identity is unchanged, so it stays reused.
 #!FILE a.ms
 const kept: string[] = [];
 export function eat(s: string): int32 {
@@ -27,4 +28,4 @@ export function eat(s: string): int32 {
 export function held(): int32 {
 	return kept.length;
 }
-#!STEP expect: 5; analysed-reused: ; analysed-red: b.ms read hookList moved
+#!STEP expect: 5; analysed-reused: main.ms; analysed-red: b.ms read hookList moved

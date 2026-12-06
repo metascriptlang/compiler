@@ -1,0 +1,29 @@
+A callee edit that changes an item its importer names: the callee starts to keep the callback it is given, so the
+contract the importer's tree calls it by is another one. The importer is never called reused, whether the decision
+before analysis (a read moved) or the check after it (the item it stored has another identity now) says so.
+#!FILE a.ms
+const kept: ((i: int32) => void)[] = [];
+export function each(n: int32, f: (i: int32) => void): void {
+	for (let i = 0; i < n; i += 1) f(i);
+}
+export function held(): int32 {
+	return kept.length;
+}
+#!FILE main.ms
+import { each, held } from "./a";
+const seen: int32[] = [];
+each(4, (i: int32): void => {
+	seen.push(i);
+});
+console.log(seen.length + held());
+#!STEP expect: 4; analysed-reused:
+#!FILE a.ms
+const kept: ((i: int32) => void)[] = [];
+export function each(n: int32, f: (i: int32) => void): void {
+	kept.push(f);
+	for (let i = 0; i < n; i += 1) f(i);
+}
+export function held(): int32 {
+	return kept.length;
+}
+#!STEP expect: 5; analysed-reused:

@@ -4,8 +4,12 @@
 // file that is missing, foreign, cut short or altered is a reason, never a crash.
 import { execFileResult, cwd, env } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
-import { probeLoweredA, decodeLoweredA, AProbe } from "../../compiler/transam/loweredA";
-import { LoweredGuard, LoweredHomes, loweredTextId } from "../../compiler/transam/lowered";
+import { probeLoweredA, decodeLoweredA, AProbe, AReuse, lateCheckAnalysedReuse, finishAnalysedReuse } from "../../compiler/transam/loweredA";
+import { makeSymbol } from "../../checker/symbol";
+import { SymbolKind } from "../../ast/node";
+import { noneType } from "../../checker/types";
+import { homeSym } from "../../checker/rowCodec";
+import { LoweredGuard, LoweredHomes, loweredTextId, itemIdentityNow } from "../../compiler/transam/lowered";
 import { createContext } from "../../checker/context";
 import { setModuleNameRoots } from "../../codegen/c/names";
 
@@ -281,29 +285,39 @@ function inProject(u: UnitAt, dir: string): boolean {
 }
 
 function claimOwner(u: UnitAt): string {
-	for (const o of u.probe.owners) if (o[1] != "-") return o[0];
+	for (const it of u.probe.items) if (it[0] == "c") return it[1].substring(1, it[1].lastIndexOf("#"));
 	return "";
 }
 
-test "a unit lists each module whose claims it names with the digest of that module's unit" {
+test "a unit lists each module whose items it names, and an item row with the identity it depended on for each" {
 	const dir = project("owners", HOOK_FILES);
 	const built = build(dir, "write");
 	assert built.ok, built.log;
 	const units = unitsIn(dir);
-	let pinned = 0;
+	let claimed = 0;
+	let keyed = 0;
 	for (const u of units) {
 		assert u.probe.reason == "", `${u.path}: ${u.probe.reason}`;
 		for (const o of u.probe.owners) {
 			assert o[0] != u.path, `${u.path} lists itself as an owner`;
-			assert o[2] != "", `${u.path} lists ${o[0]} with no key of its own`;
-			if (o[1] == "-") continue;
-			pinned += 1;
-			const owner = unitOf(units, o[0]);
-			assert owner != null && owner.probe.reason == "", `${u.path} pins ${o[0]}, which has no unit`;
-			assert loweredTextId(owner!.probe.body) == o[1], `${u.path} pins ${o[0]} as ${o[1]}, its unit is ${loweredTextId(owner!.probe.body)}`;
+			assert o[1] != "", `${u.path} lists ${o[0]} with no key of its own`;
+		}
+		for (const it of u.probe.items) {
+			assert it[1] != "" && it[2] != "", `${u.path} has an item with no name or identity`;
+			if (it[0] == "c") {
+				claimed += 1;
+				const owner = it[1].substring(1, it[1].lastIndexOf("#"));
+				assert u.probe.owners.some((o: string[]): boolean => o[0] == owner), `${u.path} names ${it[1]} and does not list ${owner}`;
+				const held = unitOf(units, owner);
+				assert held != null && held!.probe.reason == "", `${u.path} names ${it[1]} of ${owner}, which has no unit`;
+			} else {
+				assert it[0] == "k", `${u.path} has an item of kind ${it[0]}`;
+				keyed += 1;
+			}
 		}
 	}
-	assert pinned > 0, "no unit names a claim of another module";
+	assert claimed > 0, "no unit names a claim of another module";
+	assert keyed > 0, "no unit names a symbol of another module by its key";
 	let main: UnitAt | null = null;
 	for (const u of units) if (inProject(u, dir) && u.path.endsWith("/main.ms")) main = u;
 	assert main != null && claimOwner(main!) != "", "main.ms names no claim of the module that minted the instance and its hook";
@@ -351,7 +365,7 @@ test "a unit whose owner is not in the build is refused by name" {
 		assert message.startsWith(`internal: stage-A unit of ${u.path} refers to `) && message.includes(owner) && message.endsWith(", which this build does not have"), `a pinned owner that is absent: ${message}`;
 		const named = new AProbe();
 		named.body = u.probe.body;
-		for (const o of u.probe.owners) named.owners.push([o[0], "-", o[2]]);
+		for (const o of u.probe.owners) named.owners.push([o[0], o[1]]);
 		message = "";
 		try {
 			decodeLoweredA(named, u.path, createContext(), new LoweredHomes());
@@ -362,4 +376,39 @@ test "a unit whose owner is not in the build is refused by name" {
 		assert !message.includes("a module it does not list"), `the owner of the missing name is not found: ${message}`;
 	}
 	assert tried > 0, "no unit names a claim of another module";
+}
+
+test "a candidate that names an item with another identity than it was stored with, or one that is absent, is a late miss and is never listed green" {
+	setModuleNameRoots({ compiler: root, packages: "", project: root, uniqueNames: new HashMap<string, string>() });
+	const reg = new LoweredHomes();
+	const sym = makeSymbol("f", SymbolKind.Function, noneType(), false);
+	sym.modulePath = `${root}/owner.ms`;
+	assert reg.homes.homeSym("f.0.owner", sym);
+	const now = itemIdentityNow(reg, "k", "f.0.owner");
+	assert now != "";
+	assert itemIdentityNow(reg, "k", "g.0.owner") == "";
+	const r = new AReuse();
+	const names = ["same.ms", "other.ms", "absent.ms", "above.ms"];
+	r.candidates = names;
+	r.items.set("same.ms", [["k", "f.0.owner", now]]);
+	r.items.set("other.ms", [["k", "f.0.owner", "0000000000000000_1"]]);
+	r.items.set("absent.ms", [["k", "g.0.owner", now]]);
+	r.items.set("above.ms", []);
+	r.producers.set("same.ms", []);
+	r.producers.set("other.ms", []);
+	r.producers.set("absent.ms", []);
+	r.producers.set("above.ms", ["other.ms"]);
+	for (const n of names) r.green.set(n, "d");
+	lateCheckAnalysedReuse(r, reg);
+	finishAnalysedReuse(r, false);
+	assert r.finalListing.includes("analysed reuse: green same.ms"), r.finalListing.join("\n");
+	for (const n of ["other.ms", "absent.ms", "above.ms"]) {
+		assert !r.finalListing.includes(`analysed reuse: green ${n}`), `${n} is listed green`;
+		assert !r.green.has(n), `${n} stays in the green set`;
+		assert r.late.has(n), `${n} has no late miss`;
+	}
+	assert r.late.get("absent.ms")!.includes("now absent"), r.late.get("absent.ms")!;
+	assert r.late.get("other.ms")!.includes("stored 0000000000000000_1, now "), r.late.get("other.ms")!;
+	assert r.late.get("above.ms")!.includes("other.ms"), r.late.get("above.ms")!;
+	assert r.reasons.get("late miss") == 3;
 }

@@ -1,7 +1,7 @@
 A callee edit that changes no value its importer read: the importer's reads of the callee (contract, write
-summary, body digest, sink formals) are compared with the settled tables before analysis, yet the importer and the
-module above stay red because each pins the unit id the callee wrote, which a source edit changes. The declared set
-is today's; it grows to b.ms main.ms when an owner is compared by what a reader names of it, not by its unit id.
+summary, body digest, sink formals) are compared with the settled tables before analysis, and what it names of the
+callee (the symbols of its function) is compared by identity with what this build produced for the callee, so the
+importer and the module above it stay reused although the callee's own unit is another one.
 #!FILE a.ms
 export function base(): int32 {
 	return 4;
@@ -20,4 +20,4 @@ console.log(twice());
 export function base(): int32 {
 	return 4;
 }
-#!STEP expect: 8; analysed-reused:
+#!STEP expect: 8; analysed-reused: b.ms main.ms

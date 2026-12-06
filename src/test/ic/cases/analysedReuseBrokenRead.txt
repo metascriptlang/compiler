@@ -1,5 +1,6 @@
-One read of a stored analysed unit made wrong by hand, its seal made again, turns that module red and the module that stands on its facts;
-the build after it writes the unit again and every module is green.
+One read of a stored analysed unit made wrong by hand, its seal made again, turns that module red; the module above it read
+none of its facts and names only items whose identity is unchanged, so it stays reused. The build after it writes the unit
+again and every module is green.
 #!FILE a.ms
 export function base(): int32 {
 	return 4;
@@ -16,7 +17,7 @@ console.log(twice());
 #!FILE main.ms
 import { twice } from "./b";
 console.log(twice());
-#!STEP expect: 8; break-read: b.ms; analysed-reused: a.ms
+#!STEP expect: 8; break-read: b.ms; analysed-reused: a.ms main.ms
 #!FILE main.ms
 import { twice } from "./b";
 console.log(twice());
