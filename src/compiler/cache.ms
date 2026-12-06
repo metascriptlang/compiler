@@ -236,6 +236,7 @@ function treesStamp(subject: string, dirs: string[], prefixes: string[]): string
 
 let _cacheDir = "";
 let _forceRebuild = false;
+let _linkCompanionSuffix = "";
 let _nativeProjectDeps: string[] = [];
 let _nativeProjectDepSet: HashSet<string> = new HashSet<string>();
 let _buildStartMark: number = 0;
@@ -250,7 +251,8 @@ let _compileTimeProcessRan = false;
 
 // Initialize cache with build mode and force flag. Must be called before any cache operations.
 // Reference-aligned: cacheSuffix (_d/_r), optForceFullMake (force bypass).
-export function initCache(mode: number, forceRebuild: boolean, trimRoots: string[] = []): void {
+export function initCache(mode: number, forceRebuild: boolean, trimRoots: string[] = [], linkCompanionSuffix: string = ""): void {
+	_linkCompanionSuffix = linkCompanionSuffix;
 	_stemRoots = stemRootsOf(trimRoots);
 	_projectInputKey = "";
 	_projectInputHashes = [];
@@ -1687,11 +1689,16 @@ const PRE_OUTHASH = "outputHash:";
 
 function outputIdentity(path: string): string {
 	const stamp = changeStamp(path);
-	if (stamp != "" && settled(path)) return `settled:${stamp}`;
-	return `content:${hashFileContent(path)}`;
+	const primary = stamp != "" && settled(path) ? `settled:${stamp}` : `content:${hashFileContent(path)}`;
+	return _linkCompanionSuffix == "" ? primary : `${primary}|${hashFile(path + _linkCompanionSuffix)}`;
 }
 
 function outputMatches(stored: string, path: string): boolean {
+	if (_linkCompanionSuffix != "") {
+		const cut = stored.indexOf("|");
+		if (cut < 0 || stored.slice(cut + 1) != hashFile(path + _linkCompanionSuffix)) return false;
+		stored = stored.slice(0, cut);
+	}
 	if (stored.startsWith("settled:")) return stored == `settled:${changeStamp(path)}`;
 	return stored.startsWith("content:") && stored == `content:${hashFileContent(path)}`;
 }

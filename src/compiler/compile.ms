@@ -4436,7 +4436,7 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 	emitOnlyMode = opts.emitC;
 	icVerifyDump = icVerifyWarmDir != "" ? icVerifyWarmDir : env.get("MSC_IC_VERIFY_DUMP");
 	icVerifyDiagnosticsFile = session.keep ? "" : env.get("MSC_IC_VERIFY_DIAGNOSTICS");
-	initCache(opts.mode, opts.forceRebuild, trimRootList(opts));
+	initCache(opts.mode, opts.forceRebuild, trimRootList(opts), opts.targetOs == "solana" ? ".debug" : "");
 	resetCompiledOFiles();
 	_directiveMemos = session.keep && opts.isHcr ? session.directiveMemos : null;
 	registerCoreParsers();
