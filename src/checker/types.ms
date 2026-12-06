@@ -1139,6 +1139,13 @@ export function duVariantRegistry(): Type[] {
 export function resetDuVariantRegistry(): void {
 	_duVariantRegistry = emptyDuVariantRegistry();
 	_hold.builtinBases.clear();
+	registerBuiltinBaseVariants();
+}
+
+function registerBuiltinBaseVariants(): void {
+	for (const v of builtinBase("Result", resultBase).typeChildren) {
+		if (!_duVariantRegistry.held.has(v)) markDuVariant(v);
+	}
 }
 
 export function withDuVariantsApart<T>(build: () => T): T {
