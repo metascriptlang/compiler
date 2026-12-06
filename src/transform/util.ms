@@ -72,8 +72,17 @@ export function boxedInFuture(raw: Type | null, raiser: boolean): boolean {
 }
 
 export function refInFuture(raw: Type | null, raiser: boolean): boolean {
+	return !raiser && futureHeldRef(raw) != null;
+}
+
+// The reference a future's slot holds for a class or a class-or-null: both are one counted
+// reference in the slot, so both are owned and both read by copy.
+export function futureHeldRef(raw: Type | null): Type | null {
 	const t = futureRepr(raw);
-	return !raiser && t != null && t.kind == TypeKind.Ref;
+	if (t == null) return null;
+	if (t.kind == TypeKind.Ref) return t;
+	const held = t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : null;
+	return held != null && held.kind == TypeKind.Ref ? held : null;
 }
 
 // The future holds a value that has a destructor: the async writer makes it the
@@ -222,7 +231,7 @@ export function makeFutureDropClosure(t: Type | null, ctx: TransformContext, loc
 // future that took the drop, so the statement follows the one that sets the drop.
 export function makeValueTraceStmt(fut: Node, t: Type | null, ctx: TransformContext, loc: SourceLocation): Node | null {
 	if (t == null || !ownedInFuture(t, ctx.raiserBackend)) return null;
-	const repr = futureRepr(t)!;
+	const repr = futureHeldRef(t) ?? futureRepr(t)!;
 	let proc = "";
 	if (refInFuture(t, ctx.raiserBackend) && !isAtomicRef(repr) && !(repr.sym != null && repr.sym.symbolKind == SymbolKind.Actor) && canFormAcycle(repr, ctx.cyclicCache, ctx.acyclicCache)) {
 		proc = "msFutureValueTracedAsRef";
