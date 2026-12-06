@@ -102,6 +102,7 @@ export enum RoutineFlag {
 	Override,
 	Inline,
 	NoInline,
+	ImplicitDerivedConstructor,
 }
 
 const decodedRoutineFlags: HashMap<string, BitSet<RoutineFlag>> = new HashMap<string, BitSet<RoutineFlag>>();
@@ -196,6 +197,7 @@ export function decodeRoutineFlags(text: string): BitSet<RoutineFlag> {
 			"override" => { set = set.incl(RoutineFlag.Override); }
 			"inline" => { set = set.incl(RoutineFlag.Inline); }
 			"noinline" => { set = set.incl(RoutineFlag.NoInline); }
+			"implicitDerivedConstructor" => { set = set.incl(RoutineFlag.ImplicitDerivedConstructor); }
 			"template" => { set = set.incl(RoutineFlag.Template); }
 			"gen:" => { set = set.incl(RoutineFlag.Generic); }
 			"ext:" | "sext:" | "out:" | "ref:" | "sink:" => {}
