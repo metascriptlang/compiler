@@ -1,7 +1,7 @@
 // MetaScript Compiler CLI — Entry point (dispatch only)
 
-import { CliOptions, Target, parseArgs, applyProjectConfig, isCompilerToolCommand } from "./compiler/options";
-import { defineSymbol, definedValue, formatDefines } from "./compiler/defines";
+import { CliOptions, Target, parseArgs, applyProjectConfig, projectRootOf, isCompilerToolCommand } from "./compiler/options";
+import { defineSymbol, formatDefines } from "./compiler/defines";
 import { VERSION, printUsage } from "./compiler/usage";
 import { cmdBuildJS, cmdBuildC, cmdWatchC, cmdRunHcr, cmdRunJS, cmdRunRaiser, cmdTest, cmdTestJS, WatchOptions } from "./compiler/compile";
 import { cmdCheck, cmdDumpTokens, cmdDumpAst, cmdPipeline, cmdRun, cmdFmt, cmdInit, cmdClean } from "./compiler/commands";
@@ -9,7 +9,6 @@ import { lspRunServer } from "./compiler/lsp/server";
 import { resolveCcForTarget, BuildConfig } from "./compiler/buildConfig";
 import { verboseLog } from "./compiler/io";
 import { error, bold, green, cyan } from "./utils/color";
-import { findProjectRoot } from "./utils/path";
 import "./ast/childTableGuard";
 import "./ast/childSlotGuard";
 import "./ast/cloneDepthGuard";
@@ -82,13 +81,6 @@ function applyCOutFile(opts: CliOptions, cfg: BuildConfig): void {
 
 function applyRunEntry(opts: CliOptions, cfg: BuildConfig): void {
 	if (opts.inputFile == "" && cfg.valid && cfg.entry.length > 0) opts.inputFile = cfg.entry;
-}
-
-function projectRootOf(opts: CliOptions): string {
-	if (!opts.wasmHalf) return findProjectRoot(opts.inputFile);
-	const parent = definedValue(opts.defines, "projectDir");
-	if (parent == "") throw new Error("internal: the wasm half was started without its parent's projectDir");
-	return parent;
 }
 
 function reloadOptions(entrySteps: (opts: CliOptions, cfg: BuildConfig) => void): WatchOptions {

@@ -2,7 +2,8 @@
 
 import { argv, cwd, exit, platform, arch, env } from "std/process";
 import { ensureDir, writeFile, removeAll } from "std/fs";
-import { isAbsolute, join, normalize } from "std/fs/path";
+import { dirname, isAbsolute, join, normalize } from "std/fs/path";
+import { findProjectRoot } from "../utils/path";
 import { error, bold, cyan, setColorEnabled } from "../utils/color";
 import { parseIntStr } from "../utils/string";
 import {
@@ -401,6 +402,12 @@ export interface ProjectOverlay {
 }
 
 const OVERLAY_ORIGIN = "the host's project overlay";
+
+export function projectRootOf(opts: CliOptions): string {
+	if (!opts.wasmHalf) return findProjectRoot(opts.inputFile);
+	const parent = definedValue(opts.defines, "projectDir");
+	return parent != "" ? parent : dirname(opts.inputFile);
+}
 
 // The project's build.ms goes in before any source is parsed: target, defines under the
 // command line's -d: switches, then globalImports and their module passes.
@@ -964,6 +971,13 @@ test "only the wasm half child build of a mixed program defines wasmHalf" {
 		seedOptionDefines(opts);
 		assert !isDefined(opts.defines, "wasmHalf");
 	}
+}
+
+test "the wasm half takes its parent's projectDir, and its own source's directory when the parent has no project" {
+	const child = parseForTest(["build", "--os=emcc", "--app=lib", "--wasm-half=a", "-d:projectDir=/p/app", "/s/stage/main.ms"]);
+	assert projectRootOf(child) == "/p/app";
+	const alone = parseForTest(["build", "--os=emcc", "--app=lib", "--wasm-half=a", "/s/stage/main.ms"]);
+	assert projectRootOf(alone) == "/s/stage";
 }
 
 test "build and test refuse --target=raiser instead of building C, whichever order the flags come in" {
