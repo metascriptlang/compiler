@@ -283,6 +283,7 @@ import "./deferBlockCheck";
 import "./forOfPattern";
 import "./viewBorrows";
 import "./viewBorrowPaths";
+import "./viewHandOffPath";
 import "./comptimeStaticMemberTier";
 import "./comptimeGenericTier";
 import "./computedObjectKey";
