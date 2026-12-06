@@ -12,6 +12,9 @@ import {
 	FunctionDeclData,
 	VariableDeclData,
 	ClassDeclData,
+	TypeAliasDeclData,
+	EnumDeclData,
+	InterfaceDeclData,
 	ImportDeclData,
 	SourceLocation,
 } from "../../ast/node";
@@ -334,9 +337,17 @@ function planKindCall(plan: JsCallPlan, views: ObjectView[], modulePath: string)
 	});
 }
 
+export interface JsStub {
+	modulePath: string;
+	exported: boolean;
+	name: string;
+	source: string;
+}
+
 export interface JsCallPlan {
 	calls: JsCall[];
 	errors: BoundaryRefusal[];
+	stubs: JsStub[];
 }
 
 export function planJsCalls(
@@ -348,7 +359,7 @@ export function planJsCalls(
 	uses: HeldUse[] = [],
 	finder: JsObjectFinder | null = null,
 ): JsCallPlan {
-	const plan: JsCallPlan = { calls: [], errors: [] };
+	const plan: JsCallPlan = { calls: [], errors: [], stubs: [] };
 	for (const r of reached) {
 		const at = r.decl.location;
 		const refuse = (code: string, message: string): void => {
@@ -407,34 +418,120 @@ function copiesOnly(c: BoundaryCallback): boolean {
 		&& (c.closures == null || c.closures!.every((k) => k == null));
 }
 
+const STUBBABLE_FLAGS = ["extern", "overload", "inline", "noinline"];
+
+function isWordChar(ch: string): boolean {
+	return ch == "_" || ch == "$" || (ch >= "0" && ch <= "9") || (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z");
+}
+
+function isPlainName(text: string, allowRest: boolean): boolean {
+	const word = allowRest && text.startsWith("...") ? text.slice(3) : text;
+	if (word == "" || (word.charAt(0) >= "0" && word.charAt(0) <= "9")) return false;
+	for (let i = 0; i < word.length; i += 1) if (!isWordChar(word.charAt(i))) return false;
+	return true;
+}
+
+function typeDeclName(decl: Node): string {
+	return match (decl.kind) {
+		NodeKind.ClassDecl => (decl.data as ClassDeclData).className,
+		NodeKind.TypeAliasDecl => (decl.data as TypeAliasDeclData).aliasName,
+		NodeKind.EnumDecl => (decl.data as EnumDeclData).enumName,
+		NodeKind.InterfaceDecl | NodeKind.StructDecl => (decl.data as InterfaceDeclData).interfaceName,
+		_ => "",
+	};
+}
+
+function typeWords(text: string): string[] {
+	const words: string[] = [];
+	let at = "";
+	for (let i = 0; i < text.length; i += 1) {
+		const ch = text.charAt(i);
+		if (isWordChar(ch)) {
+			at += ch;
+		} else {
+			if (at != "") words.push(at);
+			at = "";
+		}
+	}
+	if (at != "") words.push(at);
+	return words;
+}
+
+function stubSource(d: JsOnlyDecl): string | null {
+	const data = d.decl.data as FunctionDeclData;
+	if (!isPlainName(data.fnName, false)) return null;
+	let generics = "";
+	for (const flag of data.fnFlags.split("|")) {
+		if (flag.startsWith("gen:") && flag.indexOf(":", 4) < 0) generics = `<${flag.slice(4)}>`;
+		else if (!STUBBABLE_FLAGS.includes(flag)) return null;
+	}
+	const params: string[] = [];
+	for (let i = 0; i < data.params.length; i += 1) {
+		if (!isPlainName(data.params[i], true)) return null;
+		const optional = i < data.fnDefaults.length && data.fnDefaults[i] != null;
+		const type = data.fnParamTypes[i];
+		params.push(`${data.params[i]}${optional ? "?" : ""}${type != "" ? ": " + type : ""}`);
+	}
+	const result = data.fnReturnType != "" ? data.fnReturnType : "void";
+	return `${d.exported ? "export " : ""}function ${data.fnName}${generics}(${params.join(", ")}): ${result} { throw new Error("'${data.fnName}' is declared for JS only, and wasm-placed code cannot call it"); }`;
+}
+
 export function planNamedJsCalls(
 	plan: JsCallPlan,
 	named: JsOnlyDecl[],
 	entryPath: string,
 	wasmNamesOf: (modulePath: string) => Result<string[], string>,
 	exportsOf: (modulePath: string) => ExportedSymInfo[],
+	finder: JsObjectFinder | null = null,
 ): void {
 	const ordered = named.slice();
 	ordered.sort((a, b) => a.modulePath != b.modulePath ? (a.modulePath < b.modulePath ? -1 : 1)
 		: a.decl.location.line != b.decl.location.line ? a.decl.location.line - b.decl.location.line
 		: a.decl.location.column - b.decl.location.column);
+	const stubbed: JsOnlyDecl[] = [];
 	for (const d of ordered) {
 		const sym = d.decl.resolvedSym;
 		if (!isExternFunction(d.decl) || sym == null) continue;
 		const name = declName(d.decl);
-		if (named.some((o) => o != d && o.modulePath == d.modulePath && declName(o.decl) == name)) continue;
+		const twice = named.some((o) => o != d && o.modulePath == d.modulePath && declName(o.decl) == name);
 		if (plan.calls.some((c) => c.modulePath == d.modulePath && c.name == name)) continue;
 		const inWasm = wasmNamesOf(d.modulePath);
 		if (!inWasm.ok || inWasm.value.includes(name)) continue;
-		const shape = jsCallShape(d.modulePath, entryPath, sym!, d.decl.location, null, isJsOnlyFile(d.modulePath) ? [] : exportsOf(d.modulePath));
-		if (shape.callback == null || shape.errors.length > 0 || !copiesOnly(shape.callback!)) continue;
-		plan.calls.push({
-			modulePath: d.modulePath,
-			name,
-			exported: d.exported,
-			native: sym!.nativeName,
-			callback: shape.callback!,
-		});
+		if (!twice) {
+			const shape = jsCallShape(d.modulePath, entryPath, sym!, d.decl.location, null, isJsOnlyFile(d.modulePath) ? [] : exportsOf(d.modulePath));
+			if (shape.callback != null && shape.errors.length == 0 && copiesOnly(shape.callback!)) {
+				plan.calls.push({
+					modulePath: d.modulePath,
+					name,
+					exported: d.exported,
+					native: sym!.nativeName,
+					callback: shape.callback!,
+				});
+				continue;
+			}
+		}
+		stubbed.push(d);
+	}
+	const heldNames = finder != null ? finder!.found.map((o) => o.name) : [];
+	const typeDecls = named.filter((o) => typeDeclName(o.decl) != "");
+	const classStubbed = (o: JsOnlyDecl): boolean => plan.stubs.some((s) => s.modulePath == o.modulePath && s.name == typeDeclName(o.decl));
+	for (const d of stubbed) {
+		const data = d.decl.data as FunctionDeclData;
+		const source = stubSource(d);
+		if (source == null) continue;
+		const words: string[] = [];
+		for (const t of [...data.fnParamTypes, data.fnReturnType]) for (const w of typeWords(t)) words.push(w);
+		const jsTypes = typeDecls.filter((o) => words.includes(typeDeclName(o.decl)) && !heldNames.includes(typeDeclName(o.decl)));
+		const unstubbable = (o: JsOnlyDecl): boolean => {
+			const own = wasmNamesOf(o.modulePath);
+			return o.decl.kind != NodeKind.ClassDecl || !own.ok || own.value.includes(typeDeclName(o.decl));
+		};
+		if (jsTypes.some(unstubbable)) continue;
+		for (const o of jsTypes) {
+			if (classStubbed(o)) continue;
+			plan.stubs.push({ modulePath: o.modulePath, exported: o.exported, name: typeDeclName(o.decl), source: `${o.exported ? "export " : ""}class ${typeDeclName(o.decl)} {}` });
+		}
+		plan.stubs.push({ modulePath: d.modulePath, exported: d.exported, name: data.fnName, source });
 	}
 }
 
@@ -479,26 +576,30 @@ export function jsCallAppends(
 	calls: JsCall[],
 	callsModule: string,
 	objects: JsObjectClass[] = [],
+	stubs: JsStub[] = [],
 ): PlanAppend[] {
 	const appends: PlanAppend[] = [];
-	const bind = (declaredIn: string, exported: boolean, from: string, name: string): void => {
+	const add = (declaredIn: string, text: string): void => {
 		const modulePath = wasmPlaceOf(declaredIn).path;
-		const bound = `${exported ? "export" : "import"} { ${from} as ${name} } from "${callsModule}";`;
 		const own = appends.find((a) => a.modulePath == modulePath);
-		if (own != null) own!.source += " " + bound;
-		else appends.push({ modulePath, source: bound });
+		if (own != null) own!.source += " " + text;
+		else appends.push({ modulePath, source: text });
+	};
+	const bind = (declaredIn: string, exported: boolean, from: string, name: string): void => {
+		add(declaredIn, `${exported ? "export" : "import"} { ${from} as ${name} } from "${callsModule}";`);
 	};
 	for (const o of objects) bind(o.modulePath, o.exported, viewClassOf(o.name), o.name);
 	for (let i = 0; i < calls.length; i += 1) {
 		if (calls[i].callback.held != null) continue;
 		bind(calls[i].modulePath, calls[i].exported, jsCallName(i as int32), calls[i].name);
 	}
+	for (const stub of stubs) add(stub.modulePath, stub.source);
 	return appends;
 }
 
-export function jsCallCreates(calls: JsCall[], objects: JsObjectClass[] = []): string[] {
+export function jsCallCreates(calls: JsCall[], objects: JsObjectClass[] = [], stubs: JsStub[] = []): string[] {
 	const paths: string[] = [];
-	for (const declaredIn of [...objects.map((o) => o.modulePath), ...calls.map((c) => c.modulePath)]) {
+	for (const declaredIn of [...objects.map((o) => o.modulePath), ...calls.map((c) => c.modulePath), ...stubs.map((s) => s.modulePath)]) {
 		const place = wasmPlaceOf(declaredIn);
 		if (place.created && !paths.includes(place.path)) paths.push(place.path);
 	}
@@ -749,12 +850,15 @@ test "unreached JS-only externs are bound in declaration order whatever order th
 	}
 }
 
-test "an unreached JS-only extern declared twice under one name is left unbound" {
+test "an unreached JS-only extern declared twice under one name gets a stub per signature and no glue call" {
 	const plan = jmsPlan([
 		'export extern function f(x: int32): int32 from "a(#)";',
 		'export extern function f(x: string): int32 from "b(#)";',
 	].join("\n"), [], [], true);
 	assert plan.errors.length == 0 && plan.calls.length == 0;
+	assert plan.stubs.length == 2;
+	assert plan.stubs[0].source.startsWith("export function f(x: int32): int32 { throw new Error(");
+	assert plan.stubs[1].source.startsWith("export function f(x: string): int32 { throw new Error(");
 }
 
 test "an unreached JS-only extern the wasm half declares itself is not bound" {
@@ -762,15 +866,43 @@ test "an unreached JS-only extern the wasm half declares itself is not bound" {
 	assert plan.errors.length == 0 && plan.calls.length == 1 && plan.calls[0].name == "hyp";
 }
 
-test "an unreached JS-only extern that takes a closure, returns a Promise or cannot cross stays unbound without an error" {
+test "an unreached JS-only extern that takes a closure, returns a Promise or cannot cross gets a throwing stub with its own signature" {
 	const plan = jmsPlan([
 		'export extern function hyp(a: float64, b: float64): float64 from "Math.hypot(#, #)";',
 		'export extern function each(n: int32, f: (i: int32) => void): void from "each(#, #)";',
 		'export extern function later(): Promise<int32> from "later()";',
-		'export extern function table(m: Map<string, int32>): void from "table(#)";',
+		'export extern function table(m: Map<string, int32>, k?: string): void from "table(#)";',
 	].join("\n"), [], [], true);
 	assert plan.errors.length == 0;
 	assert plan.calls.length == 1 && plan.calls[0].name == "hyp";
+	assert plan.stubs.map((s) => s.name).join(",") == "each,later,table";
+	assert plan.stubs[0].source.includes("function each(n: int32, f: (i: int32) => void): void { throw new Error(");
+	assert plan.stubs[1].source.includes("function later(): Promise<int32> {");
+	assert plan.stubs[2].source.includes("function table(m: Map<string, int32>, k"), plan.stubs[2].source;
+	assert plan.stubs[0].source.includes("'each' is declared for JS only");
+}
+
+test "a stub for a signature naming a JS-only class declares that class beside it, once" {
+	const plan = jmsPlan([
+		"export extern class Bag {}",
+		'export extern function bag(): Bag from "({})";',
+		'export extern function hits(b: Bag): int32 from "(#).hits";',
+	].join("\n"), [], [], true);
+	assert plan.errors.length == 0 && plan.calls.length == 0;
+	assert plan.stubs.map((s) => s.source.split(" ").slice(0, 3).join(" ")).join(",") == "export class Bag,export function bag():,export function hits(b:";
+}
+
+test "a stub whose signature names a JS-only type it cannot declare is not made" {
+	const plan = jmsPlan([
+		"export type Mode = 1 | 2;",
+		'export extern function pick(m: Mode, f: () => void): void from "pick(#, #)";',
+	].join("\n"), [], [], true);
+	assert plan.errors.length == 0 && plan.calls.length == 0 && plan.stubs.length == 0;
+}
+
+test "the plan appends a stub to the module the wasm half builds from" {
+	const appends = jsCallAppends([], "./glue.mjs", [], [{ modulePath: "/p/dom.jms", exported: true, name: "f", source: "export function f(): void { throw new Error(\"x\"); }" }]);
+	assert appends.length == 1 && appends[0].modulePath == "/p/dom.ms" && appends[0].source.startsWith("export function f()");
 }
 
 test "an extern function of a module that is JS-only by its file becomes a JS call" {

@@ -2255,7 +2255,7 @@ function placeWasmModules(
 	const jsCalls = planJsCalls(reachedJsOnly, entryPath, wasmNamesOf, jsObjects.classOf, exportsOf, heldUses, jsObjects);
 	for (const e of jsCalls.errors) errors.push(e);
 	const loaded = importClosure(graph, placed.paths);
-	planNamedJsCalls(jsCalls, jsOnly.values().filter((d) => loaded.has(d.modulePath)), entryPath, wasmNamesOf, exportsOf);
+	planNamedJsCalls(jsCalls, jsOnly.values().filter((d) => loaded.has(d.modulePath)), entryPath, wasmNamesOf, exportsOf, jsObjects);
 	const heldClasses = jsObjects.found.map((o) => o.sym);
 	for (const r of reachedIn) {
 		for (const e of placedObjectUses(heldClasses, r.path, r.inWasm)) errors.push(e);
@@ -2266,7 +2266,7 @@ function placeWasmModules(
 	}
 	const callsModule = jsCallsModulePath(outStem);
 	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule, jsCalls.calls.map((c) => wasmPlaceOf(c.modulePath).path), objectViews(jsObjects));
-	const plan = encodeThunks(thunks) + encodeCreates(jsCallCreates(jsCalls.calls, jsObjects.found)) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule, jsObjects.found));
+	const plan = encodeThunks(thunks) + encodeCreates(jsCallCreates(jsCalls.calls, jsObjects.found, jsCalls.stubs)) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule, jsObjects.found, jsCalls.stubs));
 	const built = buildWasmHalf(entry.source, entry.exportedFunctions, entry.runtimeMethods, entry.jsLibrary, plan, entry.jsCalls, outStem, opts);
 	if (!built.ok) {
 		printError(built.error);
