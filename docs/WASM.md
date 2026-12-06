@@ -454,12 +454,23 @@ three handle checks and drop the site.
   extern wasm never calls: `app.wasm` 34843 bytes before and after); the JS side carries the glue
   of each extern bound this way (its `app.js` 16612 to 16861 bytes). The boundary units pass,
   `wasmmix: 166/166 pass`, `js-wasm check: GREEN` (rtx, 2026-12-04, Node 24, emcc 5.0.5). Bound
-  only when its values cross as copies: an extern that takes a closure, returns a `Promise` or
-  takes or returns a JS object, and a JS-only class, variable or function with a body, stay
-  undeclared in the wasm half, so JS-side code naming one sits under the same `when (js)`
-  (measured: a function calling such an extern with a closure fails outside the `when` and prints
-  `each 0`, `each 1` inside it). Not measured: Chrome; `--release` and `--danger`; the startup cost
-  of the extra glue.
+  only when its values cross as copies. Since 2026-12-07 an extern that takes a closure, returns a
+  `Promise`, passes a JS class or is overloaded, and that JS-side code of the loaded modules names,
+  is declared in the wasm half by a function with its signature that throws `'<name>' is declared
+  for JS only, and wasm-placed code cannot call it`, as the reference's `extern_fn` gives every
+  import a panicking body off its target (`crates/macro-support/src/codegen.rs`, 706a03dc); each
+  overload gets its own, and a JS-only class its signature names gets an empty `class` beside it
+  (`jsCalls.ms` `planNamedJsCalls`, `jsOnlyDeclsNamedBy`). One no JS-side code names gets nothing,
+  so those builds are unchanged: the mixed `app.js`, `app.wasm` and `app.wasm.mjs` of
+  `jsFunctionKeptThrow`, `jsAwait`, `jsObjectHeld`, `jsOnlyNamedJsSide`, `jsObjectMembers` and
+  `topLevelJsOnly` are byte-identical before and after. Pins `wasmmix/programs/jsOnlyStubClosure`
+  and `jsOnlyStubObject` fail on the installed `b0f951fdd31` (`Undefined variable 'jsTimes'`,
+  `'jsBag'`) and pass on the candidate with the all-JS output; `jsOnlyStubUnnamed` (an unnamed extern
+  whose signature names a type the wasm half cannot see) fails when every extern is declared
+  (`Unresolved type 'Options'`) and passes; `app.wasm` of `jsOnlyStubClosure` is 22554 bytes, the
+  stubs dropped. Still undeclared: an extern whose signature names a JS-only alias, enum or
+  interface, and a JS-only variable or function with a body. Not measured: Chrome; `--release` and
+  `--danger`; enum, union and generic signatures in a stub.
 - **The wasm half takes its parent's project, and leaves alone the state it does not initialize**
   (2026-12-05). A mixed build stopped when its `--output` sat inside a project with `build.ms`
   `globalImports` (UnderRealm's browser build, Neon's converters as the prelude): `internal: the
