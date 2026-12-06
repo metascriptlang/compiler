@@ -2934,6 +2934,11 @@ function namedSources(opts: CliOptions): string[] {
 	return opts.compileEntries.map((entry: string): string => entry.split("\t")[0]);
 }
 
+function namedSourceIdentity(opts: CliOptions): string {
+	if (opts.compileEntries.length == 0) return "";
+	return ` compile=${opts.compileEntries.join(",").replaceAll("\t", ":")}`;
+}
+
 function compileNamedSources(opts: CliOptions, ownerDir: string, includePaths: HashSet<string>, flags: string): string[] {
 	if (opts.compileEntries.length == 0) return [];
 	return processCompileDirectives(opts.compileEntries.join("\n"), ownerDir, includePaths, foreignSourceFlags(flags), opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
@@ -4531,7 +4536,7 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 	outBinary = normalize(outBinary);
 
 	const allFlags0 = cliCompileFlags(opts);
-	const buildIdentityFlags = cliLinkFlags(allFlags0, opts) + defineIdentity(opts.defines) + modulePassIdentity() + frontendIdentity(entryPath, opts, config) + ` compile=${opts.compileEntries.join(",").replaceAll("\t", ":")}`;
+	const buildIdentityFlags = cliLinkFlags(allFlags0, opts) + defineIdentity(opts.defines) + modulePassIdentity() + frontendIdentity(entryPath, opts, config) + namedSourceIdentity(opts);
 	const recordDecides = !session.keep && !opts.emitC && !opts.isHcr && !opts.hcrHost && !opts.genDeps;
 	if (recordDecides && projectRecordCurrent(outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags)) {
 		printDiag(success("Up to date") + " " + bold(outBinary));
