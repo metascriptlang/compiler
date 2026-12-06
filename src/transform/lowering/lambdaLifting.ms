@@ -61,6 +61,27 @@ import {
 	openLoopEnv,
 } from "./lambdaLiftingLoops";
 
+// A generic instance numbers the routines lifted from it with its own counter, kept across both lifts, so adding or
+// dropping an instance renumbers nothing of the module that declares the generic.
+function enterInstanceScope(state: LiftState, sym: Symbol | null, name: string): number | null {
+	if (state.instanceScope != "" || sym == null || sym.instantiatedFrom == null) return null;
+	const outer = state.closureCounter;
+	state.closureCounter = state.ctx.instanceLiftCounters.get(name) ?? 0;
+	state.instanceScope = name;
+	return outer;
+}
+
+function leaveInstanceScope(state: LiftState, outer: number | null): void {
+	if (outer == null) return;
+	state.ctx.instanceLiftCounters.set(state.instanceScope, state.closureCounter);
+	state.closureCounter = outer;
+	state.instanceScope = "";
+}
+
+function scopedFnName(state: LiftState, name: string): string {
+	return state.instanceScope != "" && state.instanceScope != name ? `${state.instanceScope}_${name}` : name;
+}
+
 function mintLiftedSym(state: LiftState, name: string): Symbol {
 	return mintSym(state.ctx, SymbolKind.Function, name, null);
 }
@@ -632,8 +653,9 @@ function walkLift(node: Node, state: LiftState): void {
 			// manufactures orphan closures (void* env, unlowered methods) that codegen later drops.
 			if (routineFlagSet(d.fnFlags).has(RoutineFlag.Generic)) return;
 			const savedName = state.currentFnName;
+			const outerCounter = enterInstanceScope(state, node.resolvedSym, d.fnName);
 			if (d.fnName != "") {
-				state.currentFnName = d.fnName;
+				state.currentFnName = scopedFnName(state, d.fnName);
 				defineVar(state.ss, node.resolvedSym, d.fnName);
 				// Reference parity: captured function refs → closure type
 				registerVarType(state, node.resolvedSym, "msClosure");
@@ -672,6 +694,7 @@ function walkLift(node: Node, state: LiftState): void {
 			state.currentParams = savedParams;
 			state.activeEnvRewrites = savedActiveRewrites;
 			state.currentFnName = savedName;
+			leaveInstanceScope(state, outerCounter);
 		},
 		NodeKind.VariableDecl => {
 			const d = node.data as VariableDeclData;
@@ -778,9 +801,14 @@ function walkLift(node: Node, state: LiftState): void {
 			if (d.className != "") {
 				defineVar(state.ss, node.resolvedSym, d.className);
 			}
+			const outerCounter = enterInstanceScope(state, node.resolvedSym, d.className);
+			const savedName = state.currentFnName;
+			if (outerCounter != null) state.currentFnName = d.className;
 			for (const member of d.classBody) {
 				walkLift(member, state);
 			}
+			state.currentFnName = savedName;
+			leaveInstanceScope(state, outerCounter);
 		},
 		NodeKind.MethodDecl => {
 			const d = node.data as MethodDeclData;

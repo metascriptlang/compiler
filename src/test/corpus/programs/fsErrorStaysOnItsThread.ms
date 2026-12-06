@@ -1,5 +1,4 @@
 // @stdout: present ok=20000 missing ok=0
-// @skip-raiser
 // note: a std/fs call reports its failure through the runtime's last-error slot, which
 //   readFile reads right after the native call. The slot was one process-wide int, so a
 //   spawn worker's successful read cleared another thread's error (a missing file read

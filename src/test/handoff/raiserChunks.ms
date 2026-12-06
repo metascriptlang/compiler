@@ -6,6 +6,7 @@ import { encodeRaiserChunk, encodeRaiserProgram } from "../../raiser/chunk";
 import { RaiserModule } from "../../raiser/module";
 import { mkdirExclusive, ensureDir, removeAll, writeFile, readFile } from "std/fs";
 import { tmpDir } from "std/os";
+import { setRecoverableBuild, BUILD_STOPPED } from "../../compiler/io";
 
 const FIXTURES = "src/test/hcr/fixtures";
 
@@ -175,6 +176,43 @@ export function plain(): int32 {
 const FLOW_USED_BY_LIBRARY = FLOW + `
 export function libraryNames(): int32 {
 	return For<string>((): string[] => ["lib"], (s: string): int32 => s.length);
+}
+`;
+
+// An async routine of the library, as Neon's flow.ms has: its resume routine is lifted after the async split, numbered after
+// every closure the first lift numbered, the app's instances among them.
+const FLOW_WITH_LATER_CLOSURE = FLOW + `
+export async function later(): Promise<int32> {
+	await Promise.resolve(0);
+	return 1;
+}
+`;
+
+const BOX_WITH_LATER_ASYNC = `export class Box<T> {
+	value: T;
+	constructor(value: T) {
+		this.value = value;
+	}
+	measure(f: (x: T) => int32): int32 {
+		const read = (): int32 => f(this.value);
+		return read();
+	}
+}
+
+export function plain(): int32 {
+	return 1;
+}
+
+export async function later(): Promise<int32> {
+	await Promise.resolve(0);
+	return 1;
+}
+`;
+
+const BOX_VIEW = `import { plain, Box } from "../lib/flow";
+
+export function run(): int32 {
+	return plain() + new Box<string>("xy").measure((s: string): int32 => s.length);
 }
 `;
 
@@ -456,5 +494,48 @@ test "library chunks are the same from a fresh compile and from later compiles i
 	} finally {
 		removeAll(dir);
 		removeAll(other);
+	}
+}
+
+test "an app edit that starts and stops using a library generic leaves the library's async routines where they were" {
+	const names = editSteps(flowFiles(FLOW_WITH_LATER_CLOSURE, PLAIN_VIEW), "app/main.ms", [[["app/view.ms", NAMES_VIEW]], [["app/view.ms", PLAIN_VIEW]]]);
+	assert names == "view.ms | view.ms", names;
+	const boxes = editSteps(flowFiles(BOX_WITH_LATER_ASYNC, PLAIN_VIEW), "app/main.ms", [[["app/view.ms", BOX_VIEW]], [["app/view.ms", PLAIN_VIEW]]]);
+	assert boxes == "view.ms | view.ms", boxes;
+	const out = sameOutput(flowFiles(BOX_WITH_LATER_ASYNC, BOX_VIEW));
+	assert out == "", out;
+}
+
+// The checker accepts this; the lowering refuses it, after a kept session's lowering has started writing over what the check left.
+const REFUSED_WHILE_LOWERING = `type Fd = distinct int32;
+function onDestroy(this x: Fd): void { console.log("close"); }
+function open(n: int32): Fd { return n as Fd; }
+function fds(): void { const xs: Fd[] = [open(1), open(2)]; console.log(xs.length.toString()); }
+fds();
+`;
+
+test "a compile the lowering refuses leaves the session's next compile the same as a fresh one" {
+	const dir = freshDir("refused");
+	try {
+		const entry = writeProject(dir, registryFiles());
+		const fresh = chunksOf(entry);
+		const session = createBuildSession(true);
+		chunksOf(entry, session);
+		writeFile(entry, REGISTRY_MAIN + REFUSED_WHILE_LOWERING);
+		let stopped = "compiled";
+		setRecoverableBuild(true);
+		try {
+			chunksOf(entry, session);
+		} catch (e) {
+			stopped = e.message;
+		} finally {
+			setRecoverableBuild(false);
+		}
+		assert stopped == BUILD_STOPPED, stopped;
+		writeFile(entry, REGISTRY_MAIN);
+		const again = chunksOf(entry, session);
+		assert changed(fresh, again) == "", changed(fresh, again);
+	} finally {
+		removeAll(dir);
 	}
 }

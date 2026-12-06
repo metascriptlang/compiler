@@ -1,6 +1,7 @@
 #ifndef MS_SOLANA_H
 #define MS_SOLANA_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -22,15 +23,6 @@ static inline msSolanaContext* msSolContext(void) {
     return msSolanaCurrentContext();
 }
 
-static inline uint64_t msSolAlloc(uint64_t size) {
-    return (uint64_t)msArenaAlloc((size_t)size);
-}
-
-static inline uint64_t msSolScratch(uint64_t size) {
-    if (size > MS_SOLANA_ARENA_SIZE - msSolanaCurrentContext()->arenaUsed) return 0;
-    return (uint64_t)msArenaAlloc((size_t)size);
-}
-
 #else
 
 typedef struct {
@@ -47,8 +39,6 @@ typedef struct {
 } msSolanaContext;
 
 uint64_t msSolHostContext(void);
-uint64_t msSolHostAlloc(uint64_t size);
-uint64_t msSolHostScratch(uint64_t size);
 uint64_t msSolHostInput(uint64_t size);
 void msSolHostEnter(uint64_t input);
 void msSolHostLeave(void);
@@ -63,50 +53,26 @@ uint64_t msSolHostInvocationTotal(void);
 uint64_t msSolHostInvocationAt(uint64_t index);
 void msSolHostSetClock(uint64_t slot, uint64_t epochStart, uint64_t epoch, uint64_t leaderEpoch, uint64_t unixTime);
 void msSolHostSetSysvarStatus(uint64_t status);
-void msSolHostLog(uint64_t address, uint64_t length);
-void msSolHostLog64(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
-void msSolHostLogPubkey(uint64_t address);
-void msSolHostLogData(uint64_t address, uint64_t length);
-void msSolHostLogComputeUnits(void);
-uint64_t msSolHostRemainingComputeUnits(void);
 void msSolHostCopy(uint64_t destination, uint64_t source, uint64_t length);
 void msSolHostFill(uint64_t destination, uint8_t value, uint64_t length);
 int32_t msSolHostCompare(uint64_t left, uint64_t right, uint64_t length);
-uint64_t msSolHostSha256(uint64_t slices, uint64_t count, uint64_t out);
-uint64_t msSolHostCurveValidatePoint(uint64_t curve, uint64_t point, uint64_t result);
-uint64_t msSolHostCreateProgramAddress(uint64_t seeds, uint64_t count, uint64_t programId, uint64_t out);
-uint64_t msSolHostTryFindProgramAddress(uint64_t seeds, uint64_t count, uint64_t programId, uint64_t out, uint64_t bumpOut);
 uint64_t msSolHostInvokeSigned(uint64_t instruction, uint64_t accountInfos, uint64_t accountInfoCount, uint64_t signers, uint64_t signerCount);
-uint64_t msSolHostGetClock(uint64_t out);
-uint64_t msSolHostGetRent(uint64_t out);
 uint64_t msSolHostRentReadTotal(void);
-void msSolHostSetReturnDataAt(uint64_t data, uint64_t length);
-uint64_t msSolHostGetReturnData(uint64_t data, uint64_t length, uint64_t programId);
 
 static inline msSolanaContext* msSolContext(void) {
     return (msSolanaContext*)(uintptr_t)msSolHostContext();
 }
 
-static inline uint64_t msSolAlloc(uint64_t size) {
-    return msSolHostAlloc(size);
-}
-
-static inline uint64_t msSolScratch(uint64_t size) {
-    return msSolHostScratch(size);
-}
+_Static_assert(offsetof(msSolanaContext, rent) == 72 && sizeof(msSolanaContext) == 96,
+    "std/solana/simulatorHost.ms and simulatorContext.ms hold these offsets as constants");
 
 #endif
+
 
 #ifdef MSOS_SOLANA
 /* std/solana/simulatorContext.ms parses the input, through std/solana/kernel.cms. */
 uint64_t msSolEntryAccounts(uint64_t input, uint64_t table, uint64_t limit);
 uint64_t msSolEntryInstructionData(uint64_t input);
-
-static inline void msSolHostRaise(uint64_t code, msString text) {
-    (void)code;
-    (void)text;
-    __builtin_trap();
-}
 
 static inline __attribute__((always_inline)) void msSolStart(const uint8_t* input, uint64_t* table, const uint8_t* instructionData) {
     if (!instructionData) instructionData = (const uint8_t*)msSolEntryInstructionData((uint64_t)input);
@@ -116,119 +82,6 @@ static inline __attribute__((always_inline)) void msSolStart(const uint8_t* inpu
     context->instructionData = (uint64_t)instructionData;
 }
 #endif
-
-static inline uint64_t msSolAccountTable(void) {
-    return msSolContext()->accountTable;
-}
-
-/* A callee can grow an account without this program counting it, so the room for an account's data is read
-   from where the next record starts in the input: the length the instruction began with plus the runtime's
-   reserve, never from a running count. */
-static inline __attribute__((noinline)) uint64_t msSolDataRoom(uint64_t record) {
-    const msSolanaContext* context = msSolContext();
-    const uint64_t* table = (const uint64_t*)context->accountTable;
-    const uint64_t count = context->accountCount;
-    uint64_t index = 0;
-    while (index < count && table[index] != record) index++;
-    if (index == count) return 0;
-    uint64_t next = index + 1;
-    while (next < count && table[next] <= record) next++;
-    uint64_t end = context->instructionData - 8;
-    if (next < count) end = table[next];
-#ifdef MSOS_SOLANA
-    else if (*(const uint64_t*)MS_SOLANA_INPUT_START != count) return 0;
-#else
-    else if (*(const uint64_t*)context->input != count) return 0;
-#endif
-    return end - 8 * (next - index) - (record + MS_SOL_ACCOUNT_HEADER_SIZE);
-}
-
-static inline uint64_t msSolAccountCount(void) {
-    return msSolContext()->accountCount;
-}
-
-static inline uint64_t msSolAccountAt(uint64_t index) {
-    msSolanaContext* context = msSolContext();
-    if (index >= context->accountCount) return 0;
-    const uint64_t address = ((const uint64_t*)context->accountTable)[index];
-    if (address == 0) __builtin_unreachable();
-    return address;
-}
-
-static inline uint64_t msSolAccountSlot(uint64_t index) {
-    return ((const uint64_t*)msSolContext()->accountTable)[index];
-}
-
-static inline uint64_t msSolInstructionData(void) {
-    return msSolContext()->instructionData;
-}
-
-static inline uint64_t msSolInstructionDataLength(void) {
-    return *(const uint64_t*)(msSolContext()->instructionData - 8);
-}
-
-static inline uint64_t msSolProgramId(void) {
-#ifdef MSOS_SOLANA
-    const uint64_t data = msSolContext()->instructionData;
-    return data + *(const uint64_t*)(data - 8);
-#else
-    return msSolContext()->programId;
-#endif
-}
-
-static inline void msSolSetResult(uint64_t code) {
-    msSolContext()->result = code;
-}
-
-static inline uint64_t msSolResult(void) {
-    return msSolContext()->result;
-}
-
-static inline void* msSolPointer(uint64_t address) {
-    return (void*)(uintptr_t)address;
-}
-
-static inline uint8_t msSolLoadU8(uint64_t address) {
-    return *(const uint8_t*)address;
-}
-
-static inline uint16_t msSolLoadU16(uint64_t address) {
-    uint16_t value;
-    __builtin_memcpy(&value, (const void*)address, 2);
-    return value;
-}
-
-static inline uint32_t msSolLoadU32(uint64_t address) {
-    uint32_t value;
-    __builtin_memcpy(&value, (const void*)address, 4);
-    return value;
-}
-
-static inline uint64_t msSolLoadU64(uint64_t address) {
-    uint64_t value;
-    __builtin_memcpy(&value, (const void*)address, 8);
-    return value;
-}
-
-static inline void msSolClaimRecord(uint64_t address) {
-    ((uint8_t*)address)[MS_SOL_BORROW_OFFSET] = MS_SOL_CLAIMED_RECORD;
-}
-
-static inline void msSolStoreU8(uint64_t address, uint8_t value) {
-    *(uint8_t*)address = value;
-}
-
-static inline void msSolStoreU16(uint64_t address, uint16_t value) {
-    __builtin_memcpy((void*)address, &value, 2);
-}
-
-static inline void msSolStoreU32(uint64_t address, uint32_t value) {
-    __builtin_memcpy((void*)address, &value, 4);
-}
-
-static inline void msSolStoreU64(uint64_t address, uint64_t value) {
-    __builtin_memcpy((void*)address, &value, 8);
-}
 
 #ifdef MSOS_SOLANA
 
@@ -310,89 +163,7 @@ static inline uint64_t msSolGetReturnData(uint64_t data, uint64_t length, uint64
     return ((uint64_t (*)(uint64_t, uint64_t, uint64_t))0x5d2245e4ULL)(data, length, programId);
 }
 
-#else
-
-static inline void msSolCopy(uint64_t destination, uint64_t source, uint64_t length) {
-    msSolHostCopy(destination, source, length);
-}
-
-static inline void msSolFill(uint64_t destination, uint8_t value, uint64_t length) {
-    msSolHostFill(destination, value, length);
-}
-
-static inline int32_t msSolCompare(uint64_t left, uint64_t right, uint64_t length) {
-    return msSolHostCompare(left, right, length);
-}
-
-static inline void msSolLog(uint64_t address, uint64_t length) {
-    msSolHostLog(address, length);
-}
-
-static inline void msSolLog64(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
-    msSolHostLog64(a, b, c, d, e);
-}
-
-static inline void msSolLogPubkey(uint64_t address) {
-    msSolHostLogPubkey(address);
-}
-
-static inline void msSolLogData(uint64_t address, uint64_t length) {
-    msSolHostLogData(address, length);
-}
-
-static inline void msSolLogComputeUnits(void) {
-    msSolHostLogComputeUnits();
-}
-
-static inline uint64_t msSolRemainingComputeUnits(void) {
-    return msSolHostRemainingComputeUnits();
-}
-
-static inline uint64_t msSolCreateProgramAddress(uint64_t seeds, uint64_t seedCount, uint64_t programId, uint64_t out) {
-    return msSolHostCreateProgramAddress(seeds, seedCount, programId, out);
-}
-
-static inline uint64_t msSolTryFindProgramAddress(uint64_t seeds, uint64_t seedCount, uint64_t programId, uint64_t out, uint64_t bump) {
-    return msSolHostTryFindProgramAddress(seeds, seedCount, programId, out, bump);
-}
-
-static inline uint64_t msSolInvokeSigned(uint64_t instruction, uint64_t accountInfos, uint64_t accountInfoCount, uint64_t signers, uint64_t signerCount) {
-    return msSolHostInvokeSigned(instruction, accountInfos, accountInfoCount, signers, signerCount);
-}
-
-static inline uint64_t msSolGetClock(uint64_t out) {
-    return msSolHostGetClock(out);
-}
-
-static inline uint64_t msSolGetRent(uint64_t out) {
-    return msSolHostGetRent(out);
-}
-
-static inline uint64_t msSolSha256(uint64_t slices, uint64_t count, uint64_t out) {
-    return msSolHostSha256(slices, count, out);
-}
-
-static inline uint64_t msSolCurveValidatePoint(uint64_t curve, uint64_t point, uint64_t result) {
-    return msSolHostCurveValidatePoint(curve, point, result);
-}
-
-static inline void msSolSetReturnData(const uint8_t* data, int64_t length) {
-    msSolHostSetReturnDataAt((uint64_t)(uintptr_t)data, (uint64_t)length);
-}
-
-static inline uint64_t msSolGetReturnData(uint64_t data, uint64_t length, uint64_t programId) {
-    return msSolHostGetReturnData(data, length, programId);
-}
-
 #endif
-
-/* The rent sysvar is read once per instruction: the context starts zeroed for every instruction and a nonzero
-   lamports-per-byte-year marks the words as read. */
-static inline uint64_t msSolRentAddress(void) {
-    msSolanaContext* context = msSolContext();
-    if (context->rent[0] == 0 && msSolGetRent((uint64_t)(uintptr_t)context->rent) != 0) return 0;
-    return (uint64_t)(uintptr_t)context->rent;
-}
 
 /* The logic is std/solana/simulatorSeeds.ms and simulatorMetas.ms; C only holds their frames, which are not zeroed. */
 uint64_t msSolDeriveAddressAt(uint64_t input, uint64_t last, uint64_t table, uint64_t count, uint64_t bump, uint64_t program, uint64_t out);
@@ -454,19 +225,6 @@ static __attribute__((noinline)) uint64_t msSolInvokeMetas(uint64_t program, uin
     uint64_t infos[64 * 7];
     uint64_t header[5];
     return msSolInvokeMetasAt((uint64_t)(uintptr_t)infos, (uint64_t)(uintptr_t)header, program, metas, count, data, length, signers, signerCount);
-}
-
-static inline uint64_t msSolStringAddress(msString text) {
-    return msStrIsEmpty(text) ? 0 : (uint64_t)msStrData(&text);
-}
-
-static inline uint64_t msSolStringLength(msString text) {
-    return (uint64_t)msStrLen(text);
-}
-
-static inline uint64_t msSolSpanAddress(const void* data, int64_t length) {
-    (void)length;
-    return (uint64_t)(uintptr_t)data;
 }
 
 #endif

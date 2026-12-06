@@ -157,6 +157,7 @@ export function rsaGenerateKey(bits: int32): RsaPrivateData {
 			nModulus: null,
 			pModulus: null,
 			qModulus: null,
+			blinding: null,
 		};
 	}
 }

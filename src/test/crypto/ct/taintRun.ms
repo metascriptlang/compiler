@@ -25,7 +25,7 @@ import { pemDecode } from "std/crypto/pure/pem";
 import { RsaPrivateData, rsaWipePrivate } from "std/crypto/pure/rsaKey";
 import { wipeBytes, wipeWords } from "std/crypto/pure/secret";
 import { rsaPrivateFromPkcs8, rsaSignPkcs1, rsaOaepDecrypt } from "std/crypto/pure/rsa";
-import { Modulus } from "std/crypto/pure/ff";
+import { Modulus, uintFromBytes, uintToBytes, uintGcdModinvOdd, limbsFor } from "std/crypto/pure/ff";
 import { keyAPkcs8, oaepSha256 } from "std/crypto/pure/rsaFixtures";
 
 /** A deterministic, non-trivial secret of `length` bytes for case `seed`. */
@@ -121,11 +121,51 @@ const iv16: uint8[] = [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 
 const cases: string[] = [
 	"x25519", "ed25519Public", "ed25519Sign", "p256Public", "p256Sign", "p256Ecdh", "p384Public", "p384Sign", "p384Ecdh",
-	"rsaSignPkcs1", "rsaOaepDecrypt", "aesGcmSeal", "aesGcmSealLong", "aesGcmOpen", "aesGcmOpenLong", "aesCbcEncrypt", "aesCbcDecrypt",
+	"rsaSignPkcs1", "rsaOaepDecrypt", "rsaSignPkcs1Reuse", "rsaOaepDecryptReuse", "gcdModinv2048", "gcdModinvGeneric", "aesGcmSeal", "aesGcmSealLong", "aesGcmOpen", "aesGcmOpenLong", "aesCbcEncrypt", "aesCbcDecrypt",
 	"aesCbcDecryptLong", "xchachaSeal",
-	"xchachaSealLong", "xchachaOpen", "sha256", "sha512", "hmacSha256", "hkdfSha256", "pbkdf2Sha256", "blake2bKeyed", "argon2i", "argon2id",
+	"xchachaSealLong", "xchachaSealTail", "xchachaOpen", "sha256", "sha512", "hmacSha256", "hkdfSha256", "pbkdf2Sha256", "blake2bKeyed", "argon2i", "argon2id",
 	"leakyBranch", "leakyIndex", "noop",
 ];
+
+/** Deterministic bytes from a wrapping uint32 generator, which also runs under `--release`'s overflow checks. */
+function wrappingBytes(seed: int32, length: int32): uint8[] {
+	const out = new Array<uint8>(length);
+	let s: uint32 = seed as uint32;
+	for (let i = 0; i < length; i++) {
+		s = s * 1103515245 + 12345;
+		out[i] = ((s >> 16) & 255) as uint8;
+	}
+	return out;
+}
+
+/** Gcd and inverse of a secret `a` below a public odd `n`: 2048 bits takes the 33-limb kernel, 2112 the generic one. */
+function gcdModinvOf(bits: int32, taint: boolean): uint8[] {
+	const nBytes = wrappingBytes(26, bits / 8);
+	nBytes[0] = (nBytes[0] | 0xc0) as uint8;
+	nBytes[nBytes.length - 1] = (nBytes[nBytes.length - 1] | 1) as uint8;
+	const n = uintFromBytes(nBytes, limbsFor(bits));
+	const aBytes = wrappingBytes(27, bits / 8);
+	aBytes[0] = 0x3f;
+	const a = uintFromBytes(aBytes, limbsFor(bits));
+	if (n == null || a == null) throw new Error("gcdModinv fixture does not fit");
+	if (taint) {
+		markSecretWords(a);
+		heldWords.push(a);
+	}
+	const found = uintGcdModinvOdd(a, n);
+	const gcdBytes = or(uintToBytes(found.gcd, bits / 8), "gcd");
+	const inverseBytes = or(uintToBytes(found.inverse, bits / 8), "inverse");
+	wipeWords(found.gcd);
+	wipeWords(found.inverse);
+	const out = new Array<uint8>(2 * gcdBytes.length);
+	for (let i = 0; i < gcdBytes.length; i++) {
+		out[i] = gcdBytes[i];
+		out[gcdBytes.length + i] = inverseBytes[i];
+	}
+	wipeBytes(gcdBytes);
+	wipeBytes(inverseBytes);
+	return out;
+}
 
 function run(name: string, taint: boolean): uint8[] {
 	if (name == "x25519") return x25519(secretOf(1, 32, taint), fixed(2, 32));
@@ -142,6 +182,18 @@ function run(name: string, taint: boolean): uint8[] {
 	if (name == "p384Ecdh") return or(ecdhShared(p384, secretOf(5, 48, taint), or(ecPublicPoint(p384, fixed(7, 48)), "peer")), name);
 	if (name == "rsaSignPkcs1") return or(rsaSignPkcs1(rsaKeyTainted(taint), "sha256", message), name);
 	if (name == "rsaOaepDecrypt") return or(rsaOaepDecrypt(rsaKeyTainted(taint), oaepSha256.decodeHex()), name);
+	if (name == "rsaSignPkcs1Reuse") {
+		const key = rsaKeyTainted(taint);
+		wipeBytes(or(rsaSignPkcs1(key, "sha256", message), name));
+		return or(rsaSignPkcs1(key, "sha256", message), name);
+	}
+	if (name == "rsaOaepDecryptReuse") {
+		const key = rsaKeyTainted(taint);
+		wipeBytes(or(rsaOaepDecrypt(key, oaepSha256.decodeHex()), name));
+		return or(rsaOaepDecrypt(key, oaepSha256.decodeHex()), name);
+	}
+	if (name == "gcdModinv2048") return gcdModinvOf(2048, taint);
+	if (name == "gcdModinvGeneric") return gcdModinvOf(2112, taint);
 	if (name == "aesGcmSeal" || name == "aesGcmSealLong") {
 		const plain = secretOf(9, name == "aesGcmSealLong" ? 1024 : 100, taint);
 		return orBytes(gcmSealWithNonce(held(expandKey(secretOf(8, 32, taint))), nonce12, plain, message), name);
@@ -155,10 +207,10 @@ function run(name: string, taint: boolean): uint8[] {
 		const cipher = cbcEncrypt(expandKey(fixed(10, 16)), iv16, fixed(11, name == "aesCbcDecryptLong" ? 1024 : 64));
 		return orBytes(cbcDecrypt(held(expandKeyDecrypt(secretOf(10, 16, taint))), iv16, cipher), name);
 	}
-	if (name == "xchachaSeal" || name == "xchachaSealLong" || name == "xchachaOpen") {
+	if (name == "xchachaSeal" || name == "xchachaSealLong" || name == "xchachaSealTail" || name == "xchachaOpen") {
 		const words = new Array<uint32>(8);
 		if (taint) heldWords.push(words);
-		const plain = fixed(13, name == "xchachaSealLong" ? 1024 : 100);
+		const plain = fixed(13, name == "xchachaSealLong" ? 1024 : name == "xchachaSealTail" ? 200 : 100);
 		const sealed = new Array<uint8>(24 + plain.length + 16);
 		for (let i = 0; i < 24; i++) sealed[i] = (i + 1) as uint8;
 		if (name != "xchachaOpen") {

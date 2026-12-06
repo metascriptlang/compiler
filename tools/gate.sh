@@ -9,6 +9,7 @@ SOLANA_COMPILER='^src/(checker|codegen/c|monomorphize)/|^src/module/cparse/targe
 EMITS='^src/(analyzer|ast|binder|checker|codegen|diagnostics|lexer|module|monomorphize|parser|raiser|transform|utils)/|^src/compiler/(meta/|[^/]+\.ms$)|^src/index\.ms$|^(std|runtime|vendor)/'
 RULES=(
   'tools|^tools/|^build\.ms$'
+  'toolchain|^tools/managedToolchain/|^src/compiler/(cc|toolchain)\.ms$'
   'build|^tools/.*\.ms$'
   'build,tools|^tools/bundler-plugin/|^src/test/js/declarationBundlers/'
   'hcr|^src/test/(hcr|ic)/|^src/compiler/transam/|^src/compiler/(cache|compile|hcrAbi)\.ms$|^src/transform/native/hcr|^(std|runtime)/|^examples/hcrProbe/'
@@ -27,10 +28,10 @@ RULES=(
   'boundary|^src/compiler/(buildConfig|cache|cc|commands|compile|defines|options|toolchain)\.ms$|^src/compiler/(meta/(hostTable|typeQuery)\.ms$|package/)|^src/raiser/hostTable\.ms$|^src/index\.ms$|^src/test/(nativeBuildBoundary|projectConfigCommands|preludePackKey|packageGitDeps)\.ms$|^src/compiler/build/|^std/build/|^(runtime|vendor)/|^std/(fs|process)/'
 )
 DEFAULT_LANES="build suite"
-ORDER="tools build boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san tsan guard solana"
-LADDER="build boundary cache suite lsp hcr tests crypto fmt corpus san guard solana"
-PHASES=("build" "tools boundary cache suite tests crypto wasmmix fmt lsp guard" "hcr" "corpus" "san" "tsan" "solana")
-KNOWN_LANES="boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san tsan guard solana"
+ORDER="tools build boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san tsan guard solana toolchain"
+LADDER="build boundary cache suite lsp hcr tests crypto fmt corpus san guard solana toolchain"
+PHASES=("build" "tools boundary cache suite tests crypto wasmmix fmt lsp guard" "hcr" "corpus" "san" "tsan" "solana" "toolchain")
+KNOWN_LANES="boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san tsan guard solana toolchain"
 # The land gate keeps the lanes that are very cheap, very important or often red (the person, 2026-10-30), from 3 days
 # of gate logs to 2026-10-30 (median wall, runs with a new red): cheap lsp 0.5m, tools 1.1m, solana 1.5m, fmt 2.6m;
 # important build 5.9m, suite 3.5m, tests 5.4m (15%); often red guard 5.0m (11%), hcr 5.7m (11%), and corpus 17m
@@ -52,7 +53,7 @@ after another, and compare every red against src/test/known-red.json.
 
   --base <rev>   diff against <rev> (default: main); uncommitted paths count too
   --release      the full ladder, whatever the diff says
-  --lanes a,b    run exactly these lanes: tools build boundary suite lsp hcr tests crypto wasmmix fmt corpus san tsan guard solana
+  --lanes a,b    run exactly these lanes: tools build boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san tsan guard solana toolchain
   --programs a,b corpus programs the owner picks for corpus and san, beside the ones the change adds or edits; the owner
                  knows what its change reaches, so this replaces the select's emit of every program
   --full        the lanes the diff selects, all of them, corpus and san on every program: the full gate a release
@@ -652,6 +653,9 @@ reds_of() {
     boundary) sed -n 's/^FAIL  \(.*\)  expected=.*$/\1/p; s/^boundary: setup step failed: \(.*\) (root .*$/setup: \1/p' "$log" ;;
     cache) sed -n 's/^FAIL  \(.*\)  expected=.*$/\1/p; s/^cache: setup step failed: \(.*\) (root .*$/setup: \1/p' "$log" ;;
     tools) sed -nE 's/^FAIL (.*): (bash -n|self-test|check|run)$/\1/p' "$log" ;;
+    toolchain)
+      sed -n 's/^FAIL matrix //p' "$log"
+      grep -qx 'matrix: complete' "$log" || echo 'setup: incomplete toolchain matrix' ;;
     suite|tests)
       # a Git Bash tree /c/x prints its files as C:/x: main's triage tree outside the checkout (~/.metascript/gate-main) named
       # every red absolute on d87, none matched the slice's, and main's Windows reds stayed every slice's (2026-12-01)
@@ -2166,8 +2170,8 @@ lane_cmd() {
 }
 
 GRAPH_RUN="$(date +%s).$$"
-GRAPH_LANES="boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests tools tsan wasmmix"
-GRAPH_LANES_WINDOWS="boundary build cache crypto guard suite tests"
+GRAPH_LANES="boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests toolchain tools tsan wasmmix"
+GRAPH_LANES_WINDOWS="boundary build cache crypto guard suite tests toolchain"
 graph_lanes_default() {
   [ "$3" -eq 0 ] || return 0
   case "$1" in Linux) printf '%s' "$GRAPH_LANES" ;; Darwin) printf '%s' "${GRAPH_LANES/ tsan/}" ;; MINGW*|MSYS*|CYGWIN*) printf '%s' "$GRAPH_LANES_WINDOWS" ;; esac
@@ -2278,7 +2282,7 @@ graph_lane_self_test() (
   got="$(test_node src/index.ms) $(test_node src/test/helpers.ms --tests-in-dir) $(test_node src/test/js/index.ms --tests-in-dir) $(test_node src/test/c/index.ms --tests-in-dir --tests-shard=2/3)"
   [ "$got" = "suite tests.helpers tests.js tests.c2" ] || { printf 'FAIL graph lanes: the node of a test job: %s\n' "$got"; bad=1; }
   got="$(graph_lanes_default Linux 0 0)|$(graph_lanes_default Darwin 0 0)|$(graph_lanes_default MINGW64_NT-10.0 0 0)|$(graph_lanes_default Linux 1 0)|$(graph_lanes_default Linux 0 1)|$(graph_lanes_default Darwin 1 1)"
-  [ "$got" = "$GRAPH_LANES|boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests tools wasmmix|boundary build cache crypto guard suite tests|$GRAPH_LANES||" ] || { printf 'FAIL graph lanes: the default by platform and mode: %s\n' "$got"; bad=1; }
+  [ "$got" = "$GRAPH_LANES|boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests toolchain tools wasmmix|boundary build cache crypto guard suite tests toolchain|$GRAPH_LANES||" ] || { printf 'FAIL graph lanes: the default by platform and mode: %s\n' "$got"; bad=1; }
   OUT=$d
   printf 'tools\ttools/gate.sh\ntools\ttools/gate.ms\nbuild\ttools/release.sh\ntools\ttools/wt.sh\ntools\ttools/managedToolchain/archiveTest.ms\ntools\ttools/managedToolchain/archiveBatchContractTest.ms\ntools\ttools/gone.sh\ntools\tsrc/test/js/declarationBundlers/run.mjs\n' >"$d/why"
   got=$(tools_nodes | tr '\n' ' ')
@@ -2397,7 +2401,7 @@ runtime/actor/actor.h|boundary build corpus guard hcr san suite tests wasmmix
 runtime/hcr.c|boundary build corpus hcr suite tests wasmmix
 src/codegen/c/expressions.ms|build corpus fmt solana suite tests wasmmix
 src/transform/lowering/deferLower.ms|build corpus fmt guard san suite tests wasmmix
-src/compiler/cc.ms|boundary build cache corpus fmt solana suite tests wasmmix
+src/compiler/cc.ms|boundary build cache corpus fmt solana suite tests toolchain wasmmix
 src/compiler/compile.ms|boundary build cache corpus fmt hcr solana suite tests wasmmix
 src/compiler/meta/comptime.ms|build corpus fmt guard solana suite tests wasmmix
 src/compiler/lsp/server.ms|build fmt lsp suite
@@ -3279,6 +3283,7 @@ lane_body() {
     hcr) bounded run_sharded_lane hcr HCR_SHARD src/test/hcr/run.ms "${GATE_HCR_SHARDS:-$PAR}" >"$log" 2>&1; rc=$? ;;
     solana) with_slot bounded run_solana_lane >"$log" 2>&1; rc=$? ;;
     crypto) with_slot bounded run_crypto_lane >"$log" 2>&1; rc=$? ;;
+    toolchain) MSC="$CAND" with_slot bounded "$CAND" run tools/managedToolchain/platformMatrix.ms gate >"$log" 2>&1; rc=$? ;;
     wasmmix) with_slot bounded run_wasmmix_lane >"$log" 2>&1; rc=$? ;;
     boundary|corpus|san|tsan|lsp) with_slot bounded env -u FORCE_COLOR NO_COLOR=1 bash -c "$(lane_cmd "$lane")" >"$log" 2>&1; rc=$? ;;
     *) with_slot bounded env -u NO_COLOR -u FORCE_COLOR bash -c "$(lane_cmd "$lane")" >"$log" 2>&1; rc=$? ;;

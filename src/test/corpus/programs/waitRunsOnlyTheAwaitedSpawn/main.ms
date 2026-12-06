@@ -8,7 +8,7 @@
 // @exit: 0
 // @serial
 // @skip-js: `extern function` binds a C symbol; the JS backend has no C linkage
-// @skip-raiser
+// @skip-raiser: design limit: pins the C runtime pool waits; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // note: a wait on the main thread runs only the task it awaits, never a spawned reader that loops until bytes the main thread writes after the wait (old pool: the help-first wait ran a reader inline and the program hung)
 
 @include("./io.h");

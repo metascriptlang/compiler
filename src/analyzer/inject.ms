@@ -11,6 +11,7 @@
 
 import { bakesIntoStaticCell, isReadonlyBinding } from "../checker/reachability";
 import { staticDataConstBinding } from "../checker/constFold";
+import { isWasmHalfUninitialized } from "../checker/sendable";
 import { flowStart, flowStop } from "../compiler/flows";
 import { wrapElseIfWhen } from "../transform/lowering/jumpRetarget";
 import { Node, NodeKind, DecoratedDeclData, DeclKind, SourceLocation, makeLoc, ProgramData, NodeFlag, UpdateExprData, OutExprData, FunctionDeclData, ArrowFunctionData, FunctionExprData, MethodDeclData, ConstructorDeclData, BlockStmtData, VariableDeclData, ExprStmtData, ReturnStmtData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, TryCatchStmtData, ThrowStmtData, AssertStmtData, SwitchStmtData, SwitchCaseData, BinaryExprData, UnaryExprData, CallExprData, IdentifierData, NumberLiteralData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ConditionalExprData, NewExprData, ExportDeclData, ClassDeclData, PropertyDeclData, DoWhileStmtData, MoveExprData, AwaitExprData, TypeAssertionData, HiddenDerefData, HiddenStdConvData, MatchStmtData, MatchCaseData, TestDeclData, Symbol, Type, TypeKind, SymbolKind, createNodeAt, AttachedOp } from "../ast/node";
@@ -39,7 +40,7 @@ import { inferCursors } from "./cursors";
 import { calledRoutineType, isViewCall, returnsView } from "../checker/effects";
 import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
-import { LocalDefs, holderType, borrowedArgsToCopy, addressedHoldersToKeep, addressedHolderSite, argsByAddress, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
+import { LocalDefs, holderType, borrowedArgsToCopy, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { cloneIfPure, cloneTargetIfPure } from "../transform/place";
 import { respanOver } from "../transform/lowering/spanLower";
@@ -684,6 +685,11 @@ function keepHolderAlive(arg: Node, dctx: DrcContext): void {
 }
 
 function keepArgumentAlive(arg: Node, dctx: DrcContext): Node {
+	const read = borrowedReferenceRead(arg);
+	if (read !== arg) {
+		(arg.data as HiddenDerefData).expr = keepArgumentAlive(read, dctx);
+		return arg;
+	}
 	if (viewSources(dctx.writes, arg, dctx.callerDefs).length > 0) return rebaseViewOnKeptSource(arg, dctx);
 	const source = cstringSource(arg);
 	if (source != null) {
@@ -3320,7 +3326,7 @@ function tearDownGlobals(dctx: DrcContext, baked: Symbol[], staticData: Symbol[]
 			for (const s of destroyBakedCell(vi.sym, loc, dctx)) result.push(s);
 			continue;
 		}
-		if (vi.isCursor || vi.rcInfo.destroyFn == null) continue;
+		if (vi.isCursor || vi.rcInfo.destroyFn == null || isWasmHalfUninitialized(vi.sym)) continue;
 		result.push(makeDestroyCall(vi.sym, vi.rcInfo, loc));
 		if (releaseLeavesSlotNamingIt(vi.rcInfo)) result.push(makeWasMovedCall(vi.sym, vi.rcInfo, loc));
 	}

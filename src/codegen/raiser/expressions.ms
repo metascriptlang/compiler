@@ -1463,14 +1463,13 @@ function releaseCells(s: RaiserCompState, regs: int32[]): void {
 
 function compileCellAddress(s: RaiserCompState, hidden: Node, value: Node): int32 {
 	const held = reservedCell(s, hidden);
-	const valueClass = regClassOf(s, value.nodeType);
-	if (held < 0 && (!inRefFile(valueClass) || isStatementBorrow(hidden))) return compileFrameTempAddress(s, value, valueClass);
+	if (held < 0) return compileFrameTempAddress(s, value, regClassOf(s, value.nodeType));
 	const cell = allocBlock(s, [RaiserRegClass.Ref, regClassOf(s, value.nodeType)]);
 	const slot = cell + 1;
 	const reg = compileExpr(s, value);
 	if (reg != slot) emitInst(s, raiserABC(RaiserOpcode.Move, slot, reg, 0));
 	emitInst(s, raiserABC(RaiserOpcode.NewArray, cell, 1, 0));
-	if (held >= 0) emitInst(s, raiserABC(RaiserOpcode.Move, held, cell, 0));
+	emitInst(s, raiserABC(RaiserOpcode.Move, held, cell, 0));
 	const zero = allocWord(s);
 	emitLoadConst(s, zero, raiserInt(0));
 	const dest = allocDyn(s);
@@ -1728,6 +1727,22 @@ function compileInstanceOf(s: RaiserCompState, node: Node, d: BinaryExprData): i
 	return dest;
 }
 
+function condInstanceOf(s: RaiserCompState, d: BinaryExprData, whenTrue: boolean): int32[] | null {
+	const named = d.right.resolvedSym;
+	const isClass = named != null && named.symbolKind == SymbolKind.Class;
+	const key = isClass ? raiserClassKey(named) : classTargetKey(d.right.nodeType);
+	if (key == "") return null;
+	const held = compileExpr(s, d.left);
+	const operand = classTargetOperand(s, isClass ? named.symbolType : d.right.nodeType, key);
+	if (classOfReg(s, held) != RaiserRegClass.Ref) {
+		const dest = allocBool(s);
+		emitInst(s, raiserABC(RaiserOpcode.InstanceOf, dest, held, operand));
+		return jumpIfValue(s, dest, whenTrue);
+	}
+	emitInst(s, raiserABC(RaiserOpcode.BrNotInstance, held, operand, branchField(whenTrue ? 1 : 0)));
+	return whenTrue ? [emitJumpPlaceholder(s)] : [codeLen(s) - 1];
+}
+
 // Operands are compiled; the returned instruction skips the next one when the
 // comparison holds. A value wraps it as `true; skip; false`, a condition as
 // `skip; Jump`. Null and pointer equality are value ops, handled before it.
@@ -1832,6 +1847,12 @@ export function condJumps(s: RaiserCompState, node: Node, whenTrue: boolean): in
 			const taken = condJumps(s, d.right, whenTrue);
 			patchJumpsTo(s, past, codeLen(s));
 			return taken;
+		}
+		if (d.operator == "instanceof") {
+			const refusedTest = refusePointerOp(s, node);
+			if (refusedTest >= 0) return jumpIfValue(s, refusedTest, whenTrue);
+			const fused = condInstanceOf(s, d, whenTrue);
+			if (fused != null) return fused;
 		}
 		if (isComparisonOp(d.operator)) {
 			const refused = refusePointerOp(s, node);

@@ -3986,8 +3986,22 @@ against the declared type (`jsHalf: result expected int32, got 1.5`). Called whi
 function holds the copy of a `Span` or of a `ref` or `out` variable, it throws like a kept
 callback, because the JS code could read or write the original: `a JS function was called while
 'bump' holds a copy of its Span, so a JS write to the array would be lost: take a Vec in 'bump',
-or call it from a function without a Span`. An awaited `Promise` of an enum does not compile on C
-yet (compiler card `2026-11-21-await-of-a-promise-of-an-enum-does-not-compile-on-c`).
+or call it from a function without a Span`. An awaited `Promise` of an enum, nullable too, gives
+the same member on C and JS (`msc run` of `await` on `Promise<Color>` and `Promise<Color | null>`
+printed `1` and `true true` on both, installed compiler `d1989d484d0`, 2026-12-05).
+
+JS-side code of a module that holds `@wasm` functions, or that one imports, may call such an
+extern too, at the top level, in a function or in a module variable's initializer, when its
+parameters and result are among the copies above. One that takes a closure, returns a `Promise` or
+passes a JS object, and a JS-only class, variable or function with a body, is named only from code
+under the same `when (js)`, or from a module without `@wasm` functions:
+
+```ms
+when (js) {
+	extern function jsEach(n: int32, f: (i: int32) => void): void from "…";
+	function show(): void { jsEach(2, (i: int32): void => { console.log(`each ${i}`); }); }
+}
+```
 
 **A JS function that returns a `Promise<T>` is awaited in wasm.** Declared `extern function
 jsLoad(key: string): Promise<string>` under `when (js)`, `await jsLoad(k)` in wasm-placed code
@@ -4239,7 +4253,7 @@ and `refusedClosureField`; a function JS keeps is `jsFunctionKept`, `jsFunctionK
 its example, with a driver that calls `onTick` with 2, 3 and, after `uninstall()`, 4, printed
 `total 2`, `total 5` and the throw built mixed (also `--release` and `--danger`), and `total 2`,
 `total 5`, `total 9` with `--wasm-placement=off` (m1m, 2026-12-03, tree `dbd0221f9212`, the driver
-in a second module; with the driver's calls at the top of the same file it is `topLevelJsOnlyKept`); a callback's `Span` view is `callbackSpanViews` and `callbackSpanGrowth`; the
+in a second module; with the driver's calls at the top of the same file it is `topLevelJsOnlyKept`); JS-side code naming a JS-only extern beside `@wasm` functions is `topLevelJsOnly` and `jsOnlyNamedJsSide`; a callback's `Span` view is `callbackSpanViews` and `callbackSpanGrowth`; the
 `ref`, `out` and `sink` rows and their refusals are `refOutScalars`, `refOutStructs`, `sinkCopies`,
 `refusedModes`, `refAliased`, `keptCallbackDuringRef` and `refForeign`. On m1m 2026-11-09, main
 `379c2cb440b`: all 93 programs and the units, 188/188, pass. Not run:

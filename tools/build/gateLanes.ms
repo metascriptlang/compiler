@@ -88,4 +88,12 @@ export function addGateLanes(): void {
 	if (cryptoSlow != 0) cryptoSuite.push("--slow");
 	lane("crypto", cryptoSuite, testEnvironment);
 	lane("wasmmix", ["bash", "tools/gate/wasmmixLane.sh"], testEnvironment);
+	if (wanted("toolchain")) {
+		const matrix = laneNode(
+			"toolchain",
+			[candidate, "run", "tools/managedToolchain/platformMatrix.ms", "gate"],
+			testEnvironment,
+		);
+		matrix.hasSideEffects = true;
+	}
 }

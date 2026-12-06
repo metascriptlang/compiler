@@ -921,6 +921,7 @@ typedef struct msActorJob {
     msClosure cb;
     void (*drop)(void*);
     void* chain;                  /* the async env this continuation resumes */
+    void* source;                 /* the future whose settling posts it, kept alive until it runs */
     msActorScope startedBy;
     struct msActorJob* liveNext;
     struct msActorJob* livePrev;
@@ -1097,15 +1098,28 @@ static inline void msActorLendNoteIn(msActor* a, void* fut, void* chain) {
     j->lent[j->lentLen++] = (msActorLend){ .fut = fut, .chain = chain, .lender = j->nowRunning, .watched = false, .joined = false };
 }
 
-static inline int msActorRunJobs(msActor* a, msActorJobs* j, int budget) {
+/* A blocking wait inside a visit runs only the jobs that settle or resume a future it depends on (ULTRALOCK T3). */
+static inline bool msActorJobServes(msActorJob* r, const void* awaited) {
+    if (awaited == NULL) return true;
+    if (r->chain != NULL && msFutureWaitsOn(awaited, ((msAsyncCbEnv*)r->chain)->retFut)) return true;
+    return r->source != NULL && msFutureWaitsOn(awaited, r->source);
+}
+
+static inline bool msActorJobMayRun(msActorJobs* j, msActorJob* r, bool busy, const void* awaited) {
+    return (!busy || msActorLendAllows(j, r)) && msActorJobServes(r, awaited);
+}
+
+static inline int msActorRunJobs(msActor* a, msActorJobs* j, int budget, const void* awaited) {
     int n = 0;
     while (n < budget) {
         bool busy = j->lentLen > 0 && msActorLendBusy(j);
+        int32_t h = 0;
+        while (h < j->heldLen && !msActorJobMayRun(j, j->held[h], busy, awaited)) h++;
         msActorJob* r;
-        if (!busy && j->heldLen > 0) {
-            r = j->held[0];
+        if (h < j->heldLen) {
+            r = j->held[h];
             j->heldLen--;
-            memmove(j->held, j->held + 1, (size_t)j->heldLen * sizeof(msActorJob*));
+            memmove(j->held + h, j->held + h + 1, (size_t)(j->heldLen - h) * sizeof(msActorJob*));
             n++;
         } else {
             msMessage* m = msMpscPop(&j->queue);
@@ -1113,7 +1127,7 @@ static inline int msActorRunJobs(msActor* a, msActorJobs* j, int budget) {
             n++;
             r = (msActorJob*)msMsgGetPtr(m, 0);
             if (r == NULL) continue;
-            if (busy && !msActorLendAllows(j, r)) {
+            if (!msActorJobMayRun(j, r, busy, awaited)) {
                 msActorJobHold(a, j, r);
                 continue;
             }
@@ -1173,7 +1187,10 @@ static inline void msActorVisitEnd(msActor* a, msActor* prevActor) {
     msActorJobs* j = a->jobs;
     if (j != NULL) {
         if (!msMpscMarkEmpty(&j->queue)) work = true;
-        else if (j->heldLen > 0) work = !(j->lentLen > 0 && msActorLendBusy(j));
+        else if (j->heldLen > 0) {
+            bool busy = j->lentLen > 0 && msActorLendBusy(j);
+            for (int32_t h = 0; h < j->heldLen && !work; h++) work = msActorJobMayRun(j, j->held[h], busy, NULL);
+        }
         jobsIdle = !work && j->heldLen == 0;
     }
     bool frozen = (atomic_load_explicit(&a->syncFlags, memory_order_seq_cst) & MS_ACTOR_SUSPENDED) != 0;
@@ -1234,7 +1251,7 @@ static inline int msActorProcess(msActor* a, int maxBatch) {
         if (sfp != NULL) {
             if (msActorHasFlag(a, MS_ACTOR_SUSPENDED)) {
                 msRootsEnterActor(&a->roots);
-                int ran = a->jobs != NULL ? msActorRunJobs(a, a->jobs, maxBatch) : 0;
+                int ran = a->jobs != NULL ? msActorRunJobs(a, a->jobs, maxBatch, NULL) : 0;
                 msActorVisitEnd(a, prevActor);
                 return ran;
             }
@@ -1275,7 +1292,7 @@ static inline int msActorProcess(msActor* a, int maxBatch) {
         a->lastActivityMs = msMonoTimeMs();
     }
 
-    int ran = a->jobs != NULL ? msActorRunJobs(a, a->jobs, maxBatch) : 0;
+    int ran = a->jobs != NULL ? msActorRunJobs(a, a->jobs, maxBatch, NULL) : 0;
     int processed = 0;
     bool parked = false;
     while (processed < maxBatch) {

@@ -611,12 +611,12 @@ export function jsxTagPath(ctx: CheckerContext, node: Node): Symbol[] {
 	return path;
 }
 
-function recordJsxTagSym(ctx: CheckerContext, node: Node): void {
+export function recordJsxTagSym(ctx: CheckerContext, node: Node, withProps: boolean): void {
 	if (node.typeExpr == null) return;
 	const tag = node.typeExpr;
 	const base = (tag.data as IdentifierData).name;
 	const dotted = (node.data as JSXElementData).jsxTag.indexOf(".") >= 0;
-	const intrinsics = ctx.jsxMacroArgDepth > 0 && !dotted ? jsxNamespaceMember(ctx, "IntrinsicElements") : null;
+	const intrinsics = withProps && !dotted ? jsxNamespaceMember(ctx, "IntrinsicElements") : null;
 	if (intrinsics != null) ensureShaped(intrinsics, ctx);
 	const path = jsxTagPath(ctx, node);
 	for (let i = 0; i < path.length && tag.paramLocations != null && i < tag.paramLocations.length; i += 1) {
@@ -627,7 +627,7 @@ function recordJsxTagSym(ctx: CheckerContext, node: Node): void {
 	if (sym != null) {
 		tag.resolvedSym = sym;
 		const fn = sym.symbolType;
-		if (ctx.jsxMacroArgDepth > 0 && fn != null && fn.kind == TypeKind.Function && fn.typeChildren != null && fn.typeChildren.length > 0) recordJsxAttrs(ctx, node, fn.typeChildren[0]);
+		if (withProps && fn != null && fn.kind == TypeKind.Function && fn.typeChildren != null && fn.typeChildren.length > 0) recordJsxAttrs(ctx, node, fn.typeChildren[0]);
 	} else if (intrinsics != null) {
 		const attrs = recordJsxProperty(ctx, intrinsics.symbolType, base, tag.location);
 		if (attrs != null) recordJsxAttrs(ctx, node, attrs);
@@ -796,7 +796,7 @@ function checkExprKind(ctx: CheckerContext, node: Node, expectedType: Type | nul
 		// codegen. Still walk the embedded expressions/attribute values so their symbols resolve.
 		NodeKind.JSXElement => {
 			const d = node.data as JSXElementData;
-			recordJsxTagSym(ctx, node);
+			recordJsxTagSym(ctx, node, ctx.jsxMacroArgDepth > 0);
 			if (tryConverterAtBoundary(ctx, node, expectedType)) { return; }
 			reportUnconsumedJsx(ctx, node, "JSX expression", expectedType);
 			checkJsxConsumed(ctx, d.jsxAttrs);
@@ -1810,7 +1810,7 @@ function checkBinaryExpr(ctx: CheckerContext, node: Node, expectedType: Type | n
 		}
 	}
 	const heldTarget = storesRight ? heldOfPlace(d.left) : null;
-	const rightExpected = storesRight ? heldTarget ?? leftType : (d.operator == "??" ? nullishArmExpected(expectedType) : wideOperandLiteralSlot(d.right));
+	const rightExpected = storesRight ? heldTarget ?? leftType : (d.operator == "??" ? nullishRightExpected(expectedType, leftType, d.right) : wideOperandLiteralSlot(d.right));
 	const rhsGuarded = d.operator == "&&" || d.operator == "||" || d.operator == "??";
 	if (rhsGuarded) ctx.condEvalDepth = ctx.condEvalDepth + 1;
 	if (d.operator == "instanceof") checkInTypeSlot(ctx, d.right);
@@ -4503,6 +4503,16 @@ function fitArm(ctx: CheckerContext, arm: Node, expectedType: Type, converting: 
 
 function nullishArmExpected(expectedType: Type | null): Type | null {
 	return expectedType != null && isMaybeType(expectedType) ? expectedType.typeReturn : expectedType;
+}
+
+function nullishRightExpected(expectedType: Type | null, leftType: Type | null, right: Node): Type | null {
+	const outer = nullishArmExpected(expectedType);
+	if (outer != null || !takesShapeFromContext(right)) return outer;
+	return nullishPayloadType(leftType);
+}
+
+function takesShapeFromContext(node: Node): boolean {
+	return node.kind == NodeKind.ArrayLiteral || node.kind == NodeKind.ObjectLiteral || node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.FunctionExpr;
 }
 
 function fitNullishArms(ctx: CheckerContext, d: BinaryExprData, leftType: Type | null, rightType: Type | null, expectedType: Type | null, converting: boolean): Type | null {

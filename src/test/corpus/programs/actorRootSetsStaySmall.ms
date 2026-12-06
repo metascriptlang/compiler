@@ -1,7 +1,6 @@
 // @maxrss: 40
 // @stdout: actor root sets 20000
 // @serial
-// @skip-raiser
 // note: each live actor keeps a cycle root in its own root set; that set starts small, while the thread's root vector starts at 1024 cells (a 1024-cell start per actor measured 94 MB here on linux-x86_64, the small start 18.8 MB)
 
 import { stop, ExitReason } from "std/actor";

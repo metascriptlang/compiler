@@ -15,7 +15,7 @@ import {
 } from "./value";
 
 const NODE_WIRE_META: string[] = ["kind", "line", "column", "endLine", "endColumn", "argOrigin", "declSymHandle", "paramSymHandles",
-	"symHandle", "typeHandle", "nodeType", "resolvedSym", "gensym"];
+	"symHandle", "typeHandle", "nodeType", "resolvedSym", "gensym", "typeAst", "typeAsts"];
 
 export function isNodeWireMetaField(name: string): boolean {
 	return NODE_WIRE_META.includes(name) || name == "boundTypeExpr" || name == "boundTypeExprs" || name == "boundTypeNames";

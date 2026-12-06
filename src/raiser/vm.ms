@@ -29,7 +29,7 @@ import { ledgerAudit } from "./ledger";
 import { RaiserCopyKind, RaiserCopyPlan, copyTypedValue } from "./valueCopy";
 import { parseIntStr } from "../utils/string";
 import { activeSystem } from "../utils/system";
-import { HostCapability, HostEntry, HostRoutines, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, addHostRoutine, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, setActiveHostHeaps, activeHostObjectHeap, activeHostArrayHeap, setActiveProgramArgv, activeProgramArgv, takeHostRaise, hostRaiseIsFatal, hostRaised, hostStateActive, raiseFromHost } from "./hostRegistry";
+import { HostCapability, HostEntry, HostRoutines, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, addHostRoutine, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, setActiveHostHeaps, activeHostObjectHeap, activeHostArrayHeap, setActiveProgramArgv, activeProgramArgv, setActiveSelfCommand, activeSelfCommand, takeHostRaise, hostRaiseIsFatal, hostRaised, hostStateActive, raiseFromHost } from "./hostRegistry";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxString, unboxFloat, copyToVm } from "./marshal";
 import { int64Bits } from "../utils/stdBackport";
 
@@ -290,6 +290,7 @@ export interface RaiserVM {
 	routines: HostRoutines | null;
 	restrictedReads: int32;   // file-read host calls made under the restricted policy
 	programArgv: string[] | null;   // what the program's `argv` reads; null leaves the host's own argv visible
+	selfCommand: string[] | null;   // what the program's `selfCommand()` reads; null when the run has none
 	floor: number;
 	suspendedRuns: RaiserRun[];
 	hostArgsAt: int32;
@@ -456,7 +457,7 @@ export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM 
 	const thenRuns: RaiserThen[] = [];
 	const sched: RaiserSched = { strands, futures, timers, hostHeld: [] as int64[], nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	const safePoints: number[] = [];
-	return { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), restrictedReads: 0, programArgv: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
+	return { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
 }
 
 // --- Register access ---
@@ -531,6 +532,12 @@ function getReg(vm: RaiserVM, t: int32): RaiserValue {
 function getDyn(vm: RaiserVM, t: int32): RaiserValue {
 	const v = getReg(vm, t);
 	return v.kind == RaiserValueKind.Box ? heapBoxValue(vm.arrayHeap, v.intVal) : v;
+}
+
+function heldIsInstance(vm: RaiserVM, h: int64, key: RaiserValue): boolean {
+	const held = handleValue(h);
+	const inner = held.kind == RaiserValueKind.Box ? heapBoxValue(vm.arrayHeap, held.intVal) : held;
+	return inner.kind == RaiserValueKind.Object && raiserIsInstance(heapObjectClass(vm.objectHeap, inner.intVal), key);
 }
 
 // --- Box shells: the shell around a value in a register belongs to the VM, so it is held when a register or slot
@@ -3532,6 +3539,15 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				}
 				break;
 			}
+			case RaiserOpcode.BrNotInstance: {
+				const h = slots[fb + (((word >> 8) & 65535) as int32)];
+				if (h == 0 || !heldIsInstance(vm, h, getFuncConst(func, ((word >> 24) & 65535) as int32))) {
+					const offset = packedBranch(word);
+					if (offset < 0 && --budget < 0) { vm.ip = ip; vm.funcIdx = funcIdx; vm.base = fb; vm.loopCount = vm.loopLimit - budget; vmError(vm, vmLoopLimitMessage(vm)); return; }
+					ip = ip + offset;
+				}
+				break;
+			}
 			case RaiserOpcode.BrNeR: {
 				const ia = ((word >> 8) & 65535) as int32;
 				const ib = ((word >> 24) & 65535) as int32;
@@ -6309,16 +6325,19 @@ function vmHandleCallHost(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 
 	// Save/restore so a bridge that re-enters a nested VM leaves the outer
 	// VM's heaps active when it resumes.
-	const swapState = inPlace < 0 && !hostStateActive(vm.objectHeap, vm.arrayHeap, vm.programArgv);
+	const swapState = inPlace < 0 && !hostStateActive(vm.objectHeap, vm.arrayHeap, vm.programArgv, vm.selfCommand);
 	let prevObjHeap: RaiserObjectHeap | null = null;
 	let prevArrHeap: RaiserArrayHeap | null = null;
 	let prevArgv: string[] | null = null;
+	let prevSelf: string[] | null = null;
 	if (swapState) {
 		prevObjHeap = activeHostObjectHeap();
 		prevArrHeap = activeHostArrayHeap();
 		prevArgv = activeProgramArgv();
+		prevSelf = activeSelfCommand();
 		setActiveHostHeaps(vm.objectHeap, vm.arrayHeap);
 		setActiveProgramArgv(vm.programArgv);
+		setActiveSelfCommand(vm.selfCommand);
 	}
 	const outerFloor = vm.floor;
 	const outerPending = vm.floorPending;
@@ -6352,6 +6371,7 @@ function vmHandleCallHost(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 	if (swapState) {
 		setActiveHostHeaps(prevObjHeap, prevArrHeap);
 		setActiveProgramArgv(prevArgv);
+		setActiveSelfCommand(prevSelf);
 	}
 
 	if (!hostRaised()) {
@@ -9445,6 +9465,47 @@ test "the compare-and-branch forms jump over the next instruction exactly when t
 			assert branchTaken(imms[k], a, b, true) == want, `${imms[k]} ${a} ${b}`;
 		}
 	}
+}
+
+function instanceBranchHolds(fill: RaiserInstruction[], types: RaiserClassType[], keys: int64): boolean {
+	const vm = runInstanceBranch(fill, types, keys);
+	if (vm.error != "") throw new Error(vm.error);
+	return vm.exitValue.intVal == 1;
+}
+
+function runInstanceBranch(fill: RaiserInstruction[], types: RaiserClassType[], keys: int64): RaiserVM {
+	const code: RaiserInstruction[] = [];
+	for (const inst of fill) code.push(inst);
+	code.push(raiserABC(RaiserOpcode.BrNotInstance, 0, 0, branchField(1)));
+	code.push(raiserABC(RaiserOpcode.LoadInt, 1, immField(1), 0));
+	code.push(raiserABC(RaiserOpcode.Halt, 1, 0, 0));
+	const main = createRaiserFunction("main", code, [raiserInt(keys), raiserConstString("text")], 0, 0, 2, [RaiserRegClass.Ref, RaiserRegClass.Word]);
+	main.classTypes = types;
+	return execModule(createRaiserModule("test", [main], 0));
+}
+
+test "BrNotInstance falls through exactly where InstanceOf answers true, for every kind of handle" {
+	const base = createClassType("Base", 0, [101], [], []);
+	const derived = createClassType("Derived", 1, [101, 102], [], []);
+	const unrelated = createClassType("Unrelated", 0, [103], [], []);
+	const cellBase = createClassType("CellBase", 0, [201], ["n"], [RaiserRegClass.Word]);
+	const cellDerived = createClassType("CellDerived", 1, [201, 202], ["n"], [RaiserRegClass.Word]);
+	const types = [base, derived, unrelated, cellBase, cellDerived];
+	const baseKey: int64 = 101 * 64;
+	const derivedKey: int64 = 102 * 64 + 1;
+	const cellBaseKey: int64 = 201 * 64;
+	const make = (index: number): RaiserInstruction[] => [raiserABC(RaiserOpcode.NewObject, 0, index, 0)];
+	assert instanceBranchHolds(make(1), types, baseKey);
+	assert instanceBranchHolds(make(2), types, derivedKey);
+	assert !instanceBranchHolds(make(1), types, derivedKey);
+	assert !instanceBranchHolds(make(3), types, baseKey);
+	assert instanceBranchHolds(make(4), types, cellBaseKey);
+	assert instanceBranchHolds(make(5), types, cellBaseKey);
+	assert !instanceBranchHolds(make(4), types, 202 * 64 + 1);
+	assert !instanceBranchHolds(make(1), types, cellBaseKey);
+	assert !instanceBranchHolds([raiserABC(RaiserOpcode.LoadNil, 0, 0, 0)], types, baseKey);
+	assert !instanceBranchHolds([raiserABC(RaiserOpcode.NewArray, 0, 0, 0)], types, baseKey);
+	assert !instanceBranchHolds([raiserABx(RaiserOpcode.LoadConst, 0, 1)], types, baseKey);
 }
 
 test "a compare-and-branch that jumps backward spends the loop budget and a forward one does not" {

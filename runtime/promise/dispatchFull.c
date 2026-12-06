@@ -1414,6 +1414,7 @@ void* msWaitFor(void* fp) {
 	while (!atomic_load_explicit(&fut->finished, memory_order_acquire)) {
 		if (queued && msPoolRunEdge(fp, true, true)) continue;
 		queued = msFutureHasEdge(fut);
+		if (msActorWaitRunsJobs(fp)) continue;
 		if (!worker) {
 			if (!spare) spare = msPoolCompensate(fp, "an await of a promise");
 			if (!msRunOnce(msMainWaitMs()) && msNothingCanSettle()) msExitUnsettledAwait();
@@ -1441,6 +1442,7 @@ void msWaitForReady(void* fp) {
 	while (!atomic_load_explicit(&fut->finished, memory_order_acquire)) {
 		if (queued && msPoolRunEdge(fp, true, true)) { spins = 0; helped = true; continue; }
 		queued = msFutureHasEdge(fut);
+		if (msActorWaitRunsJobs(fp)) { spins = 0; continue; }
 		if (!worker) {
 			if (!spare) spare = msPoolCompensate(fp, "an await of a promise");
 			if (!msRunOnce(msMainWaitMs()) && msNothingCanSettle()) msExitUnsettledAwait();
@@ -1743,7 +1745,7 @@ static inline __attribute__((always_inline)) void msAsyncStepAs(msAsyncCbEnv* e,
 	msClosure resume = { .fn = (msClosureFn)msAsyncCb, .env = e };
 	const msFutureCbOps* ops = &msAsyncCbOps;
 	if (__builtin_expect(actor != NULL, 0)) {
-		resume = msActorStamp(resume, msAsyncCbEnvDrop, e);
+		resume = msActorStamp(resume, msAsyncCbEnvDrop, e, NULL);
 		ops = NULL;
 	}
 	msFutureAddCallbackOwned(next, resume, ops);

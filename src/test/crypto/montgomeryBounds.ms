@@ -22,7 +22,7 @@ function refused(
 function modulusWithWords(words: int32): Modulus {
 	const md = p256Math.field;
 	return {
-		words, m: md.m, mPrime: md.mPrime, r2: md.r2,
+		words, m: md.m, p256: false, mPrime: md.mPrime, r2: md.r2,
 		one: md.one, invExp: md.invExp,
 	};
 }

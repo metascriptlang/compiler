@@ -1009,8 +1009,8 @@ struct SearchProbe {
 function searchProbe(ccOption: number, ccBinary: string, isCpp: boolean, mode: number, extraFlags: string): SearchProbe | null {
 	const parts = objectCompileArgs(ccOption, ccBinary, isCpp, mode, extraFlags);
 	if (!parts.ok) return null;
-	const args = withoutSearchDirs(parts.value.lead);
-	for (const arg of withoutSearchDirs(parts.value.trail)) args.push(arg);
+	const args = searchProbeArgs(parts.value.lead);
+	for (const arg of searchProbeArgs(parts.value.trail)) args.push(arg);
 	let inputs = `${SEARCH_FORMAT}\n${ccContentIdentity(ccOption, ccBinary)}\n${parts.value.command.path}\n${isCpp}\n${prefixMapsByToken(args).join("\n")}`;
 	for (const name of SEARCH_ENV) inputs = `${inputs}\n${name}=${env.get(name)}`;
 	inputs = `${inputs}${developerToolchain()}`;
@@ -1052,10 +1052,12 @@ function implicitSearch(ccOption: number, ccBinary: string, isCpp: boolean, mode
 	return found;
 }
 
-function withoutSearchDirs(args: string[]): string[] {
+const SEARCH_PROBE_DROPPED = ["-iquote", "-isystem", "-idirafter", "-I", "-include-pch", "-include", "-imacros"];
+
+function searchProbeArgs(args: string[]): string[] {
 	const kept: string[] = [];
 	for (let i = 0; i < args.length; i++) {
-		const kind = ["-iquote", "-isystem", "-idirafter", "-I"].find((flag) => args[i].startsWith(flag)) ?? "";
+		const kind = SEARCH_PROBE_DROPPED.find((flag) => args[i].startsWith(flag)) ?? "";
 		if (kind == "") {
 			kept.push(args[i]);
 		} else if (args[i] == kind) {
@@ -2008,6 +2010,14 @@ function withProjectRecordFixture(name: string, body: (dir: string) => void): vo
 		_compileTimePresentReads = savedPresentReads;
 		_compileTimeProcessRan = savedProcessRan;
 	}
+}
+
+test "the implicit search probe drops search dirs and forced includes with their values" {
+	const kept = searchProbeArgs([
+		"-O2", "-include", "/r/runtime/manual.h", "-I", "/r", "-Iinc", "-isystem", "/s", "-imacros", "/m.h",
+		"-include-pch", "/p.pch", "-include/f.h", "-DMSOS_BARE", "-target", "sbpfv3-solana-solana",
+	]);
+	assert kept.join(" ") == "-O2 -DMSOS_BARE -target sbpfv3-solana-solana";
 }
 
 test "a file's hash reads its bytes: two files differing only in ill-formed UTF-8 bytes hash apart, a text file hashes as its text" {

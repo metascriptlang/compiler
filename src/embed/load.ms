@@ -151,17 +151,28 @@ function runRoutine(vm: RaiserVM, index: int32): string {
 	return failed;
 }
 
-// Runs the before- or after-reload handlers of the first `count` chunks of `set`, in load order; the id of the chunk
-// whose handler threw, or "".
-function failingHandler(vm: RaiserVM, reg: RaiserRegistry, set: RaiserChunkSet, before: boolean, count: int32): string {
+interface HandlerFailure {
+	module: string;
+	error: string;
+}
+
+// Runs the before- or after-reload handlers of the first `count` chunks of `set`, in load order; the chunk whose
+// handler threw and what it threw, or null.
+function failingHandler(vm: RaiserVM, reg: RaiserRegistry, set: RaiserChunkSet, before: boolean, count: int32): HandlerFailure | null {
 	const all = allChunks(set);
 	for (let i = 0; i < count && i < all.length; i += 1) {
 		for (const local of before ? all[i].beforeReload : all[i].afterReload) {
 			const index = placedAt(reg, all[i], local);
-			if (index >= 0 && runRoutine(vm, index) != "") return all[i].id;
+			if (index < 0) continue;
+			const error = runRoutine(vm, index);
+			if (error != "") return { module: all[i].id, error };
 		}
 	}
-	return "";
+	return null;
+}
+
+function resumeFailure(resumed: HandlerFailure | null): string {
+	return resumed != null ? `; resuming then failed in the after-reload handler of module '${resumed.module}': ${resumed.error}` : "";
 }
 
 function chunkIndex(set: RaiserChunkSet, id: string): int32 {
@@ -222,33 +233,32 @@ export function swapSavedProgram(bytes: uint8[], running: LoadedRun): Result<Swa
 	try {
 		const known = allChunks(before).length as int32;
 		const quiesced = failingHandler(vm!, reg, before, true, known);
-		if (quiesced != "") {
-			const resumed = failingHandler(vm!, reg, before, false, chunkIndex(before, quiesced));
-			const also = resumed != "" ? `; resuming then failed in the after-reload handler of module '${resumed}'` : "";
-			return refusal(LoadErrorKind.Rejected, `the before-reload handler of module '${quiesced}' threw${also}`);
+		if (quiesced != null) {
+			const resumed = failingHandler(vm!, reg, before, false, chunkIndex(before, quiesced.module));
+			return refusal(LoadErrorKind.Rejected, `the before-reload handler of module '${quiesced.module}' threw: ${quiesced.error}${resumeFailure(resumed)}`);
 		}
 		const pub = commitLink(reg, vm!.mod, vm!.globals, ls!, unchanged);
-		let failed = "";
+		let failed: HandlerFailure | null = null;
 		let initFailed = false;
 		const all = allChunks(next.set);
-		for (let i = 0; i < all.length - 1 && failed == ""; i += 1) {
+		for (let i = 0; i < all.length - 1 && failed == null; i += 1) {
 			if (!next.fresh[i] || all[i].init < 0) continue;
 			const index = placedAt(reg, all[i], all[i].init);
 			if (index < 0 || awaitsFirstImport(vm!, vm!.mod, index)) continue;
-			if (runRoutine(vm!, index) != "") {
-				failed = all[i].id;
+			const error = runRoutine(vm!, index);
+			if (error != "") {
+				failed = { module: all[i].id, error };
 				initFailed = true;
 			}
 		}
-		if (failed == "") failed = failingHandler(vm!, reg, next.set, false, all.length as int32);
-		if (failed == "") {
+		if (failed == null) failed = failingHandler(vm!, reg, next.set, false, all.length as int32);
+		if (failed == null) {
 			running.artifact = next;
 			return Result.ok({ output, reloaded, reset });
 		}
 		rollbackLink(reg, vm!.mod, pub);
 		const resumed = failingHandler(vm!, reg, before, false, known);
-		const also = resumed != "" ? `; resuming then failed in the after-reload handler of module '${resumed}'` : "";
-		return refusal(LoadErrorKind.Rejected, `the ${initFailed ? "initializer" : "after-reload handler"} of module '${failed}' threw; rolled back ${reloaded.join(",")}${also}`);
+		return refusal(LoadErrorKind.Rejected, `the ${initFailed ? "initializer" : "after-reload handler"} of module '${failed.module}' threw: ${failed.error}; rolled back ${reloaded.join(",")}${resumeFailure(resumed)}`);
 	} finally {
 		vm!.printSink = sink;
 	}

@@ -3,13 +3,10 @@
 // (MS_SOL_MAX_ACCOUNTS), and an instruction of 256 is refused before the program runs.
 // RED MEANS: reading the accounts moved the heap position (the table was allocated again), the
 // 255th account was lost or the instruction data shifted, or 256 accounts reached the program.
-@include("runtime/solana/solana.h");
-
 import { ProgramError, Pubkey, account, accountCount, instructionData, programId } from "std/solana";
 import { HostAccount, REFUSED, run } from "std/solana/host";
 import { exit } from "std/process";
-
-extern function msSolAlloc(size: uint64): uint64;
+import { msSolAlloc } from "std/solana/kernel";
 
 let failed = 0;
 let heapBefore: uint64 = 0;

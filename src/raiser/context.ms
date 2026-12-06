@@ -24,6 +24,7 @@ export interface RaiserContext {
 	auditLedger: boolean;
 	orphanFailures: string[];   // futures that failed with nobody reading them
 	programArgv: string[] | null;   // the program's `argv`; null leaves the host's own argv visible
+	selfCommand: string[] | null;   // the command that starts the program again; null when the run has none
 	printSink: RaiserPrintSink | null;
 	vm: RaiserVM | null;   // the VM of the last execute, kept so a host can call into it
 	restrictedSource: string;   // non-empty: the whole run may call only pure and file-read hosts, and errors name this source
@@ -38,7 +39,7 @@ export function createContext(comptime: boolean = true): RaiserContext {
 	const arrayHeap = createArrayHeap();
 	const objectHeap = createStructHeap();
 	const orphanFailures: string[] = [];
-	return { mod: emptyMod, hasModule: false, lastResult: nilResult, lastOutput: "", arrayHeap, objectHeap, lastError: "", comptime, auditLedger: true, orphanFailures, programArgv: null, printSink: null, vm: null, restrictedSource: "", hostTurns: false };
+	return { mod: emptyMod, hasModule: false, lastResult: nilResult, lastOutput: "", arrayHeap, objectHeap, lastError: "", comptime, auditLedger: true, orphanFailures, programArgv: null, selfCommand: null, printSink: null, vm: null, restrictedSource: "", hostTurns: false };
 }
 
 export function load(ctx: RaiserContext, mod: RaiserModule): void {
@@ -51,6 +52,7 @@ export function execute(ctx: RaiserContext): boolean {
 	const vm = createVM(ctx.mod, ctx.comptime);
 	vm.auditLedger = ctx.auditLedger;
 	vm.programArgv = ctx.programArgv;
+	vm.selfCommand = ctx.selfCommand;
 	vm.printSink = ctx.printSink;
 	vm.hostCallsRestricted = ctx.restrictedSource != "";
 	vm.hostPolicySource = ctx.restrictedSource;

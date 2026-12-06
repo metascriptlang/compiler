@@ -1,7 +1,7 @@
 import { checkSource } from "./helpers";
 import { lookupSymbol, makeSymbol } from "../../checker/symbol";
 import { sameInstanceType, sameInstanceArgs } from "../../checker/instantiate";
-import { createArray, createRef, createReadonlyView, createStruct, createEnum, createDistinct, int32Type, stringType, instantiatedBodyCount, createGenericParam, createGenericInstance, instantiateGenericBody, hasAsgnFlag, substituteParams, typeKey, unwrapRef } from "../../checker/types";
+import { createArray, createRef, createReadonlyView, withoutReadonlyView, createStruct, createEnum, createDistinct, int32Type, stringType, instantiatedBodyCount, createGenericParam, createGenericInstance, instantiateGenericBody, hasAsgnFlag, substituteParams, typeKey, unwrapRef } from "../../checker/types";
 import { CheckerContext } from "../../checker/context";
 import { SymbolKind, Type, TypeKind } from "../../ast/node";
 import { compileToC } from "../helpers";
@@ -54,6 +54,31 @@ type D = Proxy<string[], int32>;
 	assert ctx.errors.length == 0;
 	assert bodiesKeyApart(ctx, "A", "B") == "", bodiesKeyApart(ctx, "A", "B");
 	assert bodiesKeyApart(ctx, "C", "D") == "", bodiesKeyApart(ctx, "C", "D");
+}
+
+function viewsKeepInstance(ctx: CheckerContext, alias: string): string {
+	const instance = instanceNamed(ctx, alias);
+	const body = unwrapRef(instance.typeReturn!);
+	const view = createReadonlyView(body);
+	if (view == body) return `${alias}: the body has no readonly view`;
+	if (view.typeInst == null) return `${alias}: the readonly view of the body records no instance`;
+	if (typeKey(view.typeInst!) != typeKey(instance)) return `${alias}: the readonly view records another instance`;
+	const mutable = withoutReadonlyView(view);
+	return mutable.typeInst == null ? `${alias}: the mutable view of the body records no instance` : "";
+}
+
+test "instanceCacheIdentity: a readonly view of an instance body names the same instance" {
+	const ctx = checkSource(`
+class Box<T> { items: T[]; constructor(items: T[]) { this.items = items; } }
+interface Pair<K, V> { keys: K[]; values: V[]; }
+type A = Box<uint8>;
+type B = Box<string>;
+type C = HashMap<string, int32>;
+type D = Pair<string, int32>;
+type E = Box<Box<int32>>;
+`);
+	assert ctx.errors.length == 0;
+	for (const alias of ["A", "B", "C", "D", "E"]) assert viewsKeepInstance(ctx, alias) == "", viewsKeepInstance(ctx, alias);
 }
 
 test "instanceCacheIdentity: a project class nested in itself keys each instance body by its full arguments" {

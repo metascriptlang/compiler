@@ -16,9 +16,9 @@ import { skipConvDfa } from "./alias";
 import { RcInfo, RcKind, noRcInfo } from "./classify";
 import { returnsBorrow } from "../codegen/c/types";
 import { makeNumber, makeString } from "../checker/literalNodes";
-import { boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
+import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable, typeDisplayName, boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
 import { isAssignable, sameType } from "../checker/compat";
-import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeMember, makeReturn } from "../transform/util";
+import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
 import { cloneTargetIfPure } from "../transform/place";
 import { spanSources } from "../transform/lowering/spanLower";
 import { cstringSource } from "../transform/native/cstringConvLower";
@@ -301,9 +301,17 @@ export function holderType(t: Type | null): Type | null {
 			cur = withoutReadonlyView(cur);
 			continue;
 		}
-		if (cur.kind == TypeKind.GenericInstance && (cur.typeReturn ?? cur.typeExtra) != null) {
-			cur = cur.typeReturn ?? cur.typeExtra;
-			continue;
+		if (cur.kind == TypeKind.GenericInstance) {
+			if (cur.typeReturn == null && !isAwaitable(cur)) {
+				const decl = genericParamsOf(cur);
+				if (decl != "") instantiateGenericBody(cur, decl);
+				if (cur.typeReturn == null) throw new Error(`internal: holderType: generic instance '${typeDisplayName(cur)}' has no body`);
+			}
+			const next = cur.typeReturn ?? cur.typeExtra;
+			if (next != null) {
+				cur = next;
+				continue;
+			}
 		}
 		return cur.kind == TypeKind.Struct || cur.kind == TypeKind.Array ? cur : null;
 	}
@@ -1313,7 +1321,7 @@ function collectDefs(w: WriteEffects, d: LocalDefs, n: Node, nested: boolean): v
 				return;
 			}
 		},
-		NodeKind.HiddenAddr => spoilLocal(d, n),
+		NodeKind.HiddenAddr => { if (!borrowsReferenceValue(n.nodeType)) spoilLocal(d, n); },
 		NodeKind.OutExpr => spoilLocal(d, (n.data as OutExprData).outArg),
 		_ => {},
 	};
@@ -1992,13 +2000,17 @@ export function viewSources(w: WriteEffects, arg: Node | null, defs: LocalDefs |
 
 export function storageBelowCall(w: WriteEffects, view: Node, defs: LocalDefs | null): Node[] | null {
 	let at = skipConvDfa(view);
-	if (at.kind == NodeKind.Identifier && carriesViewInValue(at.nodeType)) {
-		const def = spanLocalDefinition(defs)(at);
+	let named = at;
+	while (named.kind == NodeKind.HiddenDeref) named = skipConvDfa((named.data as HiddenDerefData).expr);
+	if (named.kind == NodeKind.CallExpr && borrowsReferenceValue(named.nodeType)) {
+		at = named;
+	} else if (named.kind == NodeKind.Identifier && (carriesViewInValue(named.nodeType) || borrowsReferenceValue(named.nodeType) || borrowsReferenceValue(named.resolvedSym != null ? named.resolvedSym!.symbolType : null))) {
+		const def = spanLocalDefinition(defs)(named);
 		if (def == null) return null;
 		at = def;
 	}
 	if (at.kind != NodeKind.CallExpr) return null;
-	if (!carriesViewInValue(at.nodeType)) {
+	if (!carriesViewInValue(at.nodeType) && !borrowsReferenceValue(at.nodeType)) {
 		const found = spanSources(at, spanLocalDefinition(defs));
 		if (found.length == 0 || !found.every((source: Node): boolean => isSharedObject(source.nodeType))) return null;
 	}
@@ -2075,7 +2087,16 @@ function returnedValues(n: Node, out: Node[]): boolean {
 
 function pathOverArguments(read: Node, params: Symbol[] | null, call: Node): Node | null {
 	const t = skipConvDfa(read);
-	if (t.kind == NodeKind.HiddenDeref) return pathOverArguments((t.data as HiddenDerefData).expr, params, call);
+	if (t.kind == NodeKind.HiddenDeref || t.kind == NodeKind.HiddenAddr) return pathOverArguments((t.data as HiddenDerefData).expr, params, call);
+	if (t.kind == NodeKind.ArrayAccess) {
+		const ad = t.data as ArrayAccessData;
+		const holder = pathOverArguments(ad.array, params, call);
+		const at = skipConvDfa(ad.index);
+		if (holder == null || at.kind != NodeKind.NumberLiteral) return null;
+		const element = makeArrayAccess(holder, cloneTargetIfPure(at)!, call.location);
+		element.nodeType = t.nodeType;
+		return element;
+	}
 	if (t.kind == NodeKind.MemberExpr) {
 		const md = t.data as MemberExprData;
 		const holder = pathOverArguments(md.object, params, call);
@@ -2105,6 +2126,22 @@ export function spanLocalDefinition(defs: LocalDefs | null): (local: Node) => No
 	};
 }
 
+// A Borrow of a class is the reference itself (LANG.md Borrowed References; C passes the pointer, `borrowIsPointer`),
+// so the callee reads the object the place held at the call, which a write to that place does not change.
+export function borrowsReferenceValue(t: Type | null): boolean {
+	const b = skipModifier(t);
+	if (b == null || b.kind != TypeKind.Borrow) return false;
+	const held = skipModifier(b.typeReturn);
+	const inner = held != null && held.kind == TypeKind.Union ? unwrapRefNullUnion(held) : held;
+	return inner != null && inner.kind == TypeKind.Ref && isClassOrArrayRef(inner);
+}
+
+// The expression a call reads for an argument: for a Borrow of a class, the place the borrow was taken from,
+// because the callee holds the object that place holds.
+export function borrowedReferenceRead(arg: Node): Node {
+	return arg != null && arg.kind == NodeKind.HiddenAddr && borrowsReferenceValue(arg.nodeType) ? (arg.data as HiddenDerefData).expr : arg;
+}
+
 export function argsByAddress(call: Node): boolean[] {
 	const isNew = call.kind == NodeKind.NewExpr;
 	const args = isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
@@ -2116,7 +2153,7 @@ export function argsByAddress(call: Node): boolean[] {
 	for (let at = 0; at < args.length; at += 1) {
 		const a = args[at];
 		const toRefParam = formals != null && formals[at] != null && formals[at].kind == TypeKind.Var;
-		out.push(a != null && (toRefParam || a.kind == NodeKind.HiddenAddr || (at == 0 && receiverByAddress) || (formals != null && writesValueArrayInPlace(formals[at], a))));
+		out.push(a != null && (toRefParam || (a.kind == NodeKind.HiddenAddr && !borrowsReferenceValue(a.nodeType)) || (at == 0 && receiverByAddress) || (formals != null && writesValueArrayInPlace(formals[at], a))));
 	}
 	return out;
 }
@@ -2223,7 +2260,7 @@ function passedByAddress(w: WriteEffects, storage: Node, addressedRoots: Symbol[
 
 export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs | null): boolean[] {
 	const isNew = call.kind == NodeKind.NewExpr;
-	const args = isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
+	const args = (isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments).map(borrowedReferenceRead);
 	const flags: boolean[] = [];
 	const roots: (Symbol | null)[] = [];
 	const slots: string[][] = [];

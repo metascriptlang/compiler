@@ -1,7 +1,7 @@
 // MetaScript Compiler CLI — Entry point (dispatch only)
 
 import { CliOptions, Target, parseArgs, applyProjectConfig, isCompilerToolCommand } from "./compiler/options";
-import { defineSymbol, formatDefines } from "./compiler/defines";
+import { defineSymbol, definedValue, formatDefines } from "./compiler/defines";
 import { VERSION, printUsage } from "./compiler/usage";
 import { cmdBuildJS, cmdBuildC, cmdWatchC, cmdRunHcr, cmdRunJS, cmdRunRaiser, cmdTest, cmdTestJS, WatchOptions } from "./compiler/compile";
 import { cmdCheck, cmdDumpTokens, cmdDumpAst, cmdPipeline, cmdRun, cmdFmt, cmdInit, cmdClean } from "./compiler/commands";
@@ -84,10 +84,17 @@ function applyRunEntry(opts: CliOptions, cfg: BuildConfig): void {
 	if (opts.inputFile == "" && cfg.valid && cfg.entry.length > 0) opts.inputFile = cfg.entry;
 }
 
+function projectRootOf(opts: CliOptions): string {
+	if (!opts.wasmHalf) return findProjectRoot(opts.inputFile);
+	const parent = definedValue(opts.defines, "projectDir");
+	if (parent == "") throw new Error("internal: the wasm half was started without its parent's projectDir");
+	return parent;
+}
+
 function reloadOptions(entrySteps: (opts: CliOptions, cfg: BuildConfig) => void): WatchOptions {
 	return (): Result<CliOptions, string> => {
 		const opts = parseArgs();
-		const cfg = try applyProjectConfig(opts, findProjectRoot(opts.inputFile));
+		const cfg = try applyProjectConfig(opts, projectRootOf(opts));
 		entrySteps(opts, cfg);
 		configureCachePaths(opts.cacheDir, opts.globalCacheDir, opts.globalCache);
 		return Result.ok(opts);
@@ -109,10 +116,11 @@ export function main(): int32 {
 	}
 
 	// Find project root by walking up from the entry file (or CWD) looking for
-	// build.ms. Go/Rust convention: the manifest defines the project root.
+	// build.ms. Go/Rust convention: the manifest defines the project root, and the
+	// wasm half of a mixed build takes its parent's, wherever its output sits.
 	// All manifest operations (build.ms, msc.lock) are relative to this directory.
 	const entryArg = opts.inputFile;
-	const projectRoot = findProjectRoot(entryArg);
+	const projectRoot = projectRootOf(opts);
 	const applied = applyProjectConfig(opts, projectRoot);
 	if (!applied.ok) {
 		console.log(`${error("error")}: ${applied.error}`);

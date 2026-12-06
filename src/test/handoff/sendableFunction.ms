@@ -228,6 +228,34 @@ test "sendableFunction: a function reached through a field of a parameter is jud
 	assert hasError(built, "uses module-level 'hits'"), "a field function built by the caller reaches module state";
 }
 
+const NARROWED = `
+type G = () => int32;
+let hits: int32 = 0;
+class Slot { cb: G | null = null; }
+function apply(f: G): int32 { return f(); }
+function viaParam(cb: G | null): int32 { return cb != null ? apply(cb!) : 0; }
+function viaField(s: Slot): int32 { return s.cb != null ? apply(s.cb!) : 0; }
+function callField(s: Slot): int32 { return s.cb != null ? s.cb!() : 0; }
+function viaCast(cb: G | null): int32 { return apply(cb as G); }
+`;
+
+test "sendableFunction: a non-null assertion or a function cast keeps a parameter's function value judged where its caller builds it" {
+	const pure = "(): int32 => 1";
+	const writes = "(): int32 => { hits = hits + 1; return hits; }";
+	const shapes = [
+		{ name: "a nullable parameter asserted non-null and passed", body: (f: string): string => "viaParam(" + f + ")" },
+		{ name: "a nullable field asserted non-null and passed", body: (f: string): string => "{ const s = new Slot(); s.cb = " + f + "; return viaField(s); }" },
+		{ name: "a nullable field asserted non-null and called", body: (f: string): string => "{ const s = new Slot(); s.cb = " + f + "; return callField(s); }" },
+		{ name: "a nullable parameter cast to its function type and passed", body: (f: string): string => "viaCast(" + f + ")" },
+	];
+	for (const row of shapes) {
+		const accepted = NARROWED + "async function t(): Promise<int32> { return await spawn((): int32 => " + row.body(pure) + "); }";
+		assert strictErrorCount(accepted) == 0, row.name;
+		const charged = NARROWED + "async function t(): Promise<int32> { return await spawn((): int32 => " + row.body(writes) + "); }";
+		assert hasError(charged, "uses module-level 'hits'"), row.name + ", whose caller's closure writes module state";
+	}
+}
+
 const GENERIC_SENDABLE = `
 struct Rows<T> { name: string; keyOf: Sendable<(row: T) => int32>; }
 function rows<T>(name: string, keyOf: Sendable<(row: T) => int32>): Rows<T> { return { name: name, keyOf: keyOf }; }

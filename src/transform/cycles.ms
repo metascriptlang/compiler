@@ -98,6 +98,10 @@ function edgeKindAt(t: Readonly<Type | null>, depth: int32): string {
 		TypeKind.Ref => (isOwnedRef(t) ? "o" : isUnownedRef(t) ? "u" : "p") + edgeKindAt(t.typeReturn, depth + 1),
 		TypeKind.Array | TypeKind.SizedArray | TypeKind.Span => "[" + edgeKindAt(t.typeReturn, depth + 1) + "]",
 		TypeKind.GenericInstance => "<" + t.typeChildren.map((c: Readonly<Type>): string => edgeKindAt(c, depth + 1)).join(",") + ">",
+		TypeKind.Union => {
+			const held = unwrapRefNullUnion(t);
+			return held == null ? "" : edgeKindAt(held, depth + 1);
+		},
 		_ => "",
 	};
 }

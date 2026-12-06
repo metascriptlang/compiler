@@ -3,7 +3,7 @@
 // @exit: 0
 // @serial
 // @skip-js: msAdjustTimeout and the dispatcher's selector fd are the C event loop
-// @skip-raiser
+// @skip-raiser: design limit: pins the C runtime loop wake; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // @skip-windows: an embedding host on Windows waits on the IOCP port, not on a selector fd
 // note: an embedding host (Ion) asks msAdjustTimeout how long it may sleep, then waits on the dispatcher's selector fd itself. Main's last turn ran actor work, which leaves the amortized wake token set; a worker then sends to a main-homed actor. Asking for the delay must drop the token, so the send writes the wake and the host's wait ends (old runtime: the wait slept its whole 1500 ms cap).
 

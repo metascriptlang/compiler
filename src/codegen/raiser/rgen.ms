@@ -30,8 +30,9 @@ import {
 	setRaiserModulePath, getRaiserModulePath,
 	resolveRoutine, RaiserCompState,
 	isScalarClass, allocBool, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, createCompiledFunction,
-	resolveStaticInitGuard,
+	resolveStaticInitGuard, queueRaiserDiagnostics,
 } from "./context";
+import { linkExternsToExports } from "./exportLink";
 import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads } from "./statements";
 import { bodyIsErrorBlind } from "../../checker/raises";
 import { compilePackedExpr, compileExpr, staticCalleeIndex, classTargetKey, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature } from "./expressions";
@@ -905,6 +906,7 @@ export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals
 }
 
 export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserModule {
+	queueRaiserDiagnostics(linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program)));
 	const functions: RaiserFunction[] = [];
 	const globals: RaiserGlobalMap = { items: [] };
 	let globalCount: int32 = 0;

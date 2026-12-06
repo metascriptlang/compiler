@@ -36,12 +36,48 @@ The vendored C (mbedTLS, Monocypher, the reference argon2) is the test oracle un
 Numbers: `src/bench/crypto/baseline.md` (m1m and rtx, commands and trees there). The person closed the C-vs-Node work on 2026-11-03 on the rows the bench had then; the rows below were behind on that date:
 
 - **Ed25519 sign/verify and X25519** (1.1-2.2x behind on both hosts): Monocypher's field is ten 25.5-bit limbs with 32x32-bit products; OpenSSL uses 51-bit limbs with 64x64→128 products (and assembly on x86-64). The fix was a 64-bit-limb field: since 2026-11-24 `pure/fe25519.ms` runs five 51-bit limbs after Go's `crypto/internal/edwards25519/field`, and on m1m Ed25519 signs in 20.9 us and verifies in 52.4 us against Node's 29.1 and 82.0, while X25519 takes 48.3 us against Node's 30.4 (`baseline.md`, the C table after the port).
-- **SHA-512 at 1 MB on x86-64** (rtx 741 vs 1564 MB/s; m1m ties): mbedTLS has no x86 SHA-512 kernel, and Zen 5 has no SHA-512 instructions; OpenSSL runs an AVX2/BMI2 kernel. On aarch64 the A64 SHA-512 instructions close the gap.
+- **SHA-512 at 1 MB on x86-64** (rtx 741 vs 1564 MB/s on 2026-11-04, m1m tied): then mbedTLS had no x86 SHA-512 kernel and Zen 5 has no SHA-512 instructions, while OpenSSL runs an AVX2/BMI2 kernel. On aarch64 the A64 SHA-512 instructions close the gap. On 2026-12-04 the `.ms` code ran 931 vs 1103 MB/s (1.18x, 1.4x in the loaded run), rtx only.
 - **SHA-256 at 1 MB** within 3-5%: noise-level on loaded hosts.
 
-The rows added on 2026-11-05 put more of the C tier behind Node on rtx; their causes are not traced yet: RSA-2048 sign and OAEP decrypt (18x) and verify (6x), P-256 ECDSA and ECDH (8-17x), all on mbedTLS PSA; sha1, blake2b-512 and sha512 at 1 MB (2.1-2.6x); AES-256-CBC (1.35x).
+Since 2026-11-05 RSA, P-256/384, SHA, AES and Poly1305 left mbedTLS for `.ms` code (§2). rtx was measured on 2026-12-04 and again on 2026-12-06, after three changes to the big-integer code (`baseline.md`, "rtx, 2026-12-06": main `1766391228b` plus the P-384 bench rows, node v24.1.0, `--release`, median of three rounds, one `--quiet` window, load average 2.45 before and 1.30 after, `./msc` built from the tree in the same call). C against Node on the rows that were 5-20x behind (time over Node's time, so above 1 is behind):
 
-On JS, a WebCrypto call copies its `Buffer` (a plain `Array` on that backend) into a `Uint8Array` and back, so a call carrying 1 MB runs at a tenth of Node for AES-GCM and half for SHA-256; the Sync rows run `std/crypto/pure` and are 4x to 160x behind Node (`baseline.md`, rtx table of 2026-11-05).
+| row (rtx) | 2026-12-04 | 2026-12-06 | Node 2026-12-06 | C/Node, before to after |
+|---|---|---|---|---|
+| RSA-2048 sign | 2462 us | 758.5 us | 165.1 us | 12.9x to 4.59x |
+| RSA-2048 OAEP decrypt | 2453 us | 762.9 us | 167.9 us | 13.8x to 4.54x |
+| RSA-2048 verify | 20.22 us | 14.84 us | 12.59 us | 1.07x to 1.18x |
+| ECDSA P-256 sign | 77.05 us | 41.04 us | 13.07 us | 5.56x to 3.14x |
+| ECDSA P-256 verify | 310.8 us | 156.4 us | 33.42 us | 8.72x to 4.68x |
+| ECDH P-256 | 272.1 us | 140.2 us | 50.19 us | 5.13x to 2.79x |
+| ECDSA P-384 sign | not benched | 116.4 us | 399.8 us | 0.29x |
+| ECDSA P-384 verify | not benched | 463.8 us | 331.9 us | 1.40x |
+| ECDH P-384 | not benched | 398.6 us | 612.8 us | 0.65x |
+
+Node's own time fell 5-13% between the two runs (the host was quieter), so the ratios fall less than the C times, which fell 1.6-3.2x. What each change moved, from the lanes' same-call measurements (rtx, `--release`) except where marked:
+
+| stage | before | after | change |
+|---|---|---|---|
+| RSA-2048 sign | 2.5 ms = 1411 us blinding inverse + 2 x 523 us CRT exponentiation + 60 us | 758.5 us in the 2026-12-06 window | the pair is kept on the key and squared per use (sign 2.45 to 1.08 ms same call), and `ff.ms` runs fixed-width Montgomery and gcd kernels (one CRT exponentiation 541 to 370 us) |
+| P-256 field multiply | 38 ns on 8 x 32-bit limbs (stage timer of 2026-12-04; the lane's same-call run read 53 ns) | 19.2 ns in the 2026-12-06 window (19.5 ns in the lane's same-call run) | four 64-bit limbs, a straight-line multiply, add and subtract |
+| P-256 `mulDoubleBasePublic` | 299 us | 142.9 us in the window (about 150 us same call) | the field change; about 5100 field multiplies per call |
+| P-256 verify | 311 us | 156.4 us | `mulDoubleBasePublic` is 91% of it, the rest (hash, parse, inverse mod n) was not split |
+| P-384 field multiply, `mulDoubleBasePublic` | not measured | 39.1 ns, 430.2 us in the window | on 64-bit limbs; no before value |
+
+The blinding pair of an RSA private key has one owner: a private key reaches `rsaPrivateOperation` only as its mutable type, and a key captured by a `spawn` thunk is a `Readonly` view the checker refuses, so the pair is a plain field with no lock. Signing through a borrowed key in parallel tasks, which does not compile today either, would need a pair per thread (OpenSSL keeps one pair per thread per key). Pin: `src/test/crypto/port/rsaBlindingTest.ms`, C only; the JS tier keeps no pair.
+
+What is left to Node on C after these three changes, row by row (rtx, 2026-12-06):
+
+- **RSA-2048 sign 758.5 us and OAEP decrypt 762.9 us, 4.6x and 4.5x.** The two CRT exponentiations are 2 x 370 us (the lane's number, not re-timed in this window) of the 758.5 us, so the exponentiation is about 97% of the call. The cause is believed to be the per-limb loop of `ff.ms` against Node's assembly big-number multiply; that is a hypothesis, because no stage timer exists for it and Node's side was not profiled. The parked option is an assembly or IFMA kernel.
+- **ECDSA P-256 verify 156.4 us, 4.7x.** `mulDoubleBasePublic` is 142.9 us of it (measured). About 5100 field multiplies at 19.2 ns are 98 us of those (the multiply count is the card's, not re-counted), so about 45 us is add, subtract, select and the rest, not split further. The point formulas still follow the port's source structure; the parked options are Jacobian and affine mixed-add formulas, and an assembly or IFMA field.
+- **ECDSA P-256 sign 41.04 us (3.1x) and ECDH P-256 140.2 us (2.8x).** No stage timer exists for the fixed-base and variable-base multiplies, so their cause is not measured; the same parked options apply.
+- **ECDSA P-384 verify 463.8 us, 1.40x.** `mulDoubleBasePublic` is 430.2 us of it. P-384 sign and ECDH are ahead of Node (0.29x and 0.65x).
+- **RSA-2048 verify 14.84 us, 1.18x**, and the non-RSA rows (sha1 at 1 MB 2.0x, blake2b-512 2.0x, sha512 at 1 MB 1.57x) are outside this arc; their causes are untraced.
+
+Other C rows in the same window: sha256 1.00x, md5 1.14x and x25519 1.38x of Node's time; AES-CBC, AES-GCM, ChaCha20-Poly1305, Ed25519, PBKDF2, HKDF, HMAC and the short hashes are at or ahead of Node.
+
+Not verified: any host but rtx, Windows, aarch64; the run-to-run spread of one tree (one window, plus one smoke round: RSA sign 770 us, P-256 verify 162 us); the JS rows beyond the table in `baseline.md`.
+
+On JS, a WebCrypto call copies its `Buffer` (a plain `Array` on that backend) into a `Uint8Array` and back, so a call carrying 1 MB runs at a tenth of Node or less for AES-GCM and 1.3x to 2.4x behind for SHA-256 (rtx, 2026-12-04 and 2026-12-06). The Sync rows run `std/crypto/pure` and range from ahead of Node (sha256 and sha512 on short inputs) to 136x behind (`sealSync` of 1 MB); sha256, sha512 and sha1 at 1 MB are 6-11x behind, blake2b-512 15x, `signSync` 11-13x, causes not traced (`baseline.md`, same table).
 
 ## 4. Constants made by other implementations
 
@@ -130,7 +166,18 @@ Matching the vendored C does not reach OpenSSL. At 16 KiB, the port's public sea
 | AES-256-GCM seal, port / OpenSSL | 4.0-5.4 / 20.8-21.5 | 3.7-3.8 / 6.6 |
 | ChaCha20-Poly1305 seal, port / OpenSSL | 2.8-3.0 / 6.2-6.4 | 1.4-1.5 / 1.8 |
 
-OpenSSL's AES-128-GCM reads 23.8-24.5 on rtx and 8.0 on m1m. Its cause is not traced. The x86 kernels here, like the C they match, run AES and GHASH on 128-bit registers and ChaCha20 on 256-bit AVX2 ones, with no AVX-512; the hypothesis for rtx, which has AVX-512 and VAES, is OpenSSL's wider-register GCM and ChaCha20 code, and setting `OPENSSL_ia32cap` to mask those features is the probe that would settle it.
+OpenSSL's AES-128-GCM reads 23.8-24.5 on rtx and 8.0 on m1m. The cause, measured 2026-12-04 by masking OpenSSL's CPU features at 16 KiB: on rtx (Ryzen 9 9950X) `OPENSSL_ia32cap=":~0x60000010000"` (AVX512F, VAES, VPCLMULQDQ off) takes its AES-128/256-GCM from 23.8-24.5 / 20.8-21.5 to 6.7 / 6.3 GB/s, under the 128-bit kernel here (7.2 / 6.3), and ChaCha20 alone from 9.3 to 5.0 against the AVX2 kernel here at 4.7; masking AVX512IFMA (`":~0x200000"`) takes ChaCha20-Poly1305 from 6.3 to 4.4, so its Poly1305 runs on IFMA. On the M3 Max `OPENSSL_armcap=0x7f` (no SHA3 and no 8-block EOR3 schedule) takes AES-128/256-GCM from 8.4 / 7.1 to 6.4 / 6.2, against 6.95 / 6.1 here. An empty `OPENSSL_ia32cap` reads as no features at all (0.2 GB/s), not as the default.
+
+AES-GCM on x86-64 now has two wider kernels before the 128-bit one, chosen at run time by the conditions in `runtime/crypto/cpuFeatures.h` `msCpuDetect`: `pure/kernels/aesGcm512.ms` (VAES and VPCLMULQDQ on zmm with AVX512BW/VL: 16 blocks a pass, H^16..H^1, byte-masked tails) and `pure/kernels/aesGcm256.ms` (the same on ymm with Karatsuba GHASH over H^8..H^1, for VAES without usable zmm). `src/bench/crypto/kernels/aesGcmVaes.ms` on rtx, tree `25200bbe6c3`, 2026-12-04, load 16, beside `openssl speed -evp` in the same window (two runs):
+
+| GB/s (wide kernels best of 9 rounds, 128-bit median) | 512-bit | 256-bit | 128-bit | OpenSSL 3.5.5 |
+|---|---|---|---|---|
+| AES-128-GCM seal, 16 KiB | 25.4 | 14.1 | 6.9 | 26.7-27.0 |
+| AES-128-GCM seal, 1 MiB | 27.2 | 14.6 | 7.2 | |
+| AES-256-GCM seal, 16 KiB | 22.3 | 13.0 | 6.3 | 22.5-23.1 |
+| AES-256-GCM seal, 1 MiB | 24.1 | 13.4 | 5.2 | |
+
+The Sync seal above them (`apiParityBench.ms --measure`, AES-256, 16 KiB) took 1268-1295 ns in that window against the 512-bit kernel's 743: of the difference, the 12-byte nonce costs 133 ns, one `getrandom` system call, and the returned Buffer's allocation 77 ns, zeroed or not (a loop of each, tree `25200bbe6c3`). Both wide kernels pass `src/test/crypto/port/aesGcmVaesKernelDiffTest.ms` against the 128-bit kernel (every length to 1100 bytes, every key size, associated data across vector edges, in place) built default and `--release --cpu=x86_64`, and dudect (`aesGcmSeal`, `aesGcmSealLong`, `aesGcm512SealLong`, `aesGcm256SealLong`) finds no leakage evidence on rtx. Taint does not reach them: under valgrind 3.26 the CPU probe reports only the 128-bit tier (rtx, 2026-12-04), because valgrind runs no VAES or AVX-512.
 
 ### At `--release`, the build an application ships
 

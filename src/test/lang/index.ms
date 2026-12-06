@@ -151,3 +151,5 @@ import "./constructorOverloads";
 import "./templateParts";
 import "./typedArrayFillWrap";
 import "./bufferFieldRoundTrip";
+import "./selfTailCallViews";
+import "./selfTailCallPtr";

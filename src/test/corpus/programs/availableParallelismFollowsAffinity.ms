@@ -2,17 +2,18 @@
 // Axes: an unrestricted run counts at most the online CPUs (a confined host counts fewer); a child confined to one CPU reports 1 and to two CPUs reports 2, by `taskset` on Linux and `start /affinity` on Windows.
 //
 // @skip-js: the JS backend has no std/os availableParallelism
-// @skip-raiser: std/os has no Raiser tier for CPU counts, and the Raiser VM has no thread pool
+// @skip-raiser: design limit: pins the C runtime pool topology; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // @stdout: unrestricted ok
 // @stdout: pinned 1
 // @stdout: pinned 2
-import { argv, execFileCapture, platform } from "std/process";
+import { argv, execFileCapture, platform, selfCommand } from "std/process";
 import { availableParallelism, cpuCount } from "std/os";
 
 function confined(cpus: string, mask: string): string {
+	const self = selfCommand();
 	const child = platform == "windows"
-		? execFileCapture("cmd", ["/c", "start", "/b", "/wait", "/affinity", mask, argv[0], "child"])
-		: execFileCapture("taskset", ["-c", cpus, argv[0], "child"]);
+		? execFileCapture("cmd", ["/c", "start", "/b", "/wait", "/affinity", mask, ...self, "child"])
+		: execFileCapture("taskset", ["-c", cpus, ...self, "child"]);
 	return child.ok ? `pinned ${child.value.trim()}` : `pinned failed ${child.error.message}`;
 }
 

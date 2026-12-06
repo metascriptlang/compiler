@@ -106,10 +106,7 @@ export function isZero(this key: Pubkey): boolean {
 }
 
 when (solana) {
-	@include("runtime/solana/solana.h");
-
-	extern function msSolLoadU64(address: uint64): uint64;
-	extern function msSolSpanAddress(data: Readonly<Span<uint8>>): uint64;
+	import { msSolLoadU64, msSolSpanAddress } from "./memory";
 
 	// The builtin struct `==` is a byte loop: 352 CU for equal keys, measured on LiteSVM 1.4.1.
 	export function `==`(this left: Pubkey, right: Pubkey): boolean {

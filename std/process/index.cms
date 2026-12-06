@@ -41,6 +41,13 @@ export const argv: string[] = argvList();
 
 // The running executable as the OS reports it, however argv[0] was spelled; "" where the OS has no answer.
 export const execPath: string = executablePath();
+
+// The command that starts this same program again, without its own arguments: the file to execute, then its leading arguments.
+export function selfCommand(): string[] {
+	if (execPath == "") throw new Error("selfCommand: the OS reports no executable path for this program");
+	return [execPath];
+}
+
 when (!wasm) {
 	import { processId } from "./host";
 

@@ -616,7 +616,8 @@ function arrayOp(hook: string, elem: Type, xf: Node, yf: Node, lctx: LiftCtx, bu
 			if (needsElemLoop) {
 				const old = keepOld(xf, lctx, buf, loc);
 				if (!(lctx.raiserBackend && xf.kind == NodeKind.MemberExpr)) genCall("msArrayWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc);
-				genArrayLoop("destroy", elem, old, clonePath(old, loc), lctx, buf, loc);
+				if (lctx.raiserBackend) loopUnlessRaiserCollectorCleared(elem, old, lctx, buf, loc);
+				else genArrayLoop("destroy", elem, old, clonePath(old, loc), lctx, buf, loc);
 				genCall("msArrayDestroy", hook, clonePath(old, loc), old, buf, loc);
 			} else {
 				genCall(isU8Elem ? "msArrayUint8Destroy" : "msArrayDestroy", hook, xf, yf, buf, loc);
@@ -671,6 +672,12 @@ function arrayOp(hook: string, elem: Type, xf: Node, yf: Node, lctx: LiftCtx, bu
 		},
 		_ => {},
 	};
+}
+
+function loopUnlessRaiserCollectorCleared(elem: Type, old: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
+	const loop = newBuf();
+	genArrayLoop("destroy", elem, old, clonePath(old, loc), lctx, loop, loc);
+	if (loop.items.length > 0) buf.items.push(makeIf(makeBinary(clonePath(old, loc), "!==", makeNull(loc), loc), makeBlock(loop.items, loc), null as unknown as Node, loc));
 }
 
 // --- Standard atomic reference hook generator ---
@@ -835,9 +842,9 @@ function distinctHookName(d: Type): string {
 
 // Reference tyDistinct arm: a distinct, plain or a generic instance, runs its own hook when it
 // has one and is otherwise its body.
-function distinctOp(hook: string, d: Type, x: Node, y: Node, fieldName: string, xf: Node, yf: Node, lctx: LiftCtx, buf: NodeBuf, visited: NameSet, loc: SourceLocation): void {
+function distinctOp(hook: string, d: Type, x: Node, y: Node, fieldName: string, xf: Node, yf: Node, lctx: LiftCtx, buf: NodeBuf, visited: NameSet, loc: SourceLocation, tuplePosition: number): void {
 	if (!distinctTakesOp(d, hook, lctx)) {
-		fillBody(hook, x, y, fieldName, distinctBody(d) as Type, lctx, buf, visited, loc);
+		fillBody(hook, x, y, fieldName, distinctBody(d) as Type, lctx, buf, visited, loc, tuplePosition);
 	} else if (walksValue(hook, d, lctx)) {
 		ensureHooks(distinctHookName(d), d, null as unknown as Type, d, false, lctx, loc);
 		namedObjOp(hook, d, xf, yf, lctx, buf, loc);
@@ -999,12 +1006,12 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 				return;
 			}
 			if (distinctBody(fieldType) != null) {
-				distinctOp(hook, fieldType, x, y, fieldName, xf, yf, lctx, buf, visited, loc);
+				distinctOp(hook, fieldType, x, y, fieldName, xf, yf, lctx, buf, visited, loc, tuplePosition);
 				return;
 			}
 			const transparentInner = peelTransparentInstance(fieldType);
 			if (transparentInner != fieldType) {
-				fillBody(hook, x, y, fieldName, transparentInner, lctx, buf, visited, loc);
+				fillBody(hook, x, y, fieldName, transparentInner, lctx, buf, visited, loc, tuplePosition);
 				return;
 			}
 			const unwrapped = unwrapGenericInstance(fieldType);
@@ -1077,9 +1084,9 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 		},
 		TypeKind.Distinct | TypeKind.Alias => {
 			if (fieldType.kind == TypeKind.Distinct) {
-				distinctOp(hook, fieldType, x, y, fieldName, xf, yf, lctx, buf, visited, loc);
+				distinctOp(hook, fieldType, x, y, fieldName, xf, yf, lctx, buf, visited, loc, tuplePosition);
 			} else if (fieldType.typeReturn != null) {
-				fillBody(hook, x, y, fieldName, fieldType.typeReturn, lctx, buf, visited, loc);
+				fillBody(hook, x, y, fieldName, fieldType.typeReturn, lctx, buf, visited, loc, tuplePosition);
 			}
 		},
 		_ => { defaultOp(hook, xf, yf, buf, loc); },
@@ -1228,19 +1235,26 @@ function liftInstanceBaseOps(orig: Type, lctx: LiftCtx, loc: SourceLocation): vo
 }
 
 function baseClassOf(t: Type): Type | null {
-	if (classSymOf(t) == null || t.typeExtra == null) return null;
-	const base = unwrapRef(t.typeExtra);
-	return base.kind == TypeKind.Struct && base.typeName != "" ? base : null;
+	const parent = t.kind == TypeKind.GenericInstance ? classParentOf(t) : classSymOf(t) != null ? t.typeExtra : null;
+	if (parent == null) return null;
+	const base = unwrapRef(parent);
+	if (base.kind == TypeKind.GenericInstance) return base;
+	return base.kind == TypeKind.Struct && base.typeName != "" && (t.kind != TypeKind.GenericInstance || classSymOf(base) != null) ? base : null;
 }
 
 // The class a hook walk continues into. A generic instance's body is rebuilt from its fields and
-// keeps no parent, so its parent is read from the instance type, with the declared class's own.
+// keeps no parent, so its parent is read from the instance type; a parent that is itself a generic
+// instance is walked as that instance.
 function hookBaseOf(objType: Type, orig: Type): Type | null {
-	const own = baseClassOf(objType);
-	if (own != null || unwrapRef(orig).kind != TypeKind.GenericInstance) return own;
-	const parent = classParentOf(orig);
-	const base = parent == null ? null : unwrapRef(parent);
-	return base != null && base.kind == TypeKind.Struct && base.typeName != "" && classSymOf(base) != null ? base : null;
+	const inst = unwrapRef(orig);
+	return baseClassOf(inst.kind == TypeKind.GenericInstance ? inst : objType);
+}
+
+function baseBodyOf(base: Type): Type {
+	if (base.kind != TypeKind.GenericInstance) return base;
+	const unwrapped = unwrapGenericInstance(base);
+	if (unwrapped.mangledName == "") throw new Error(`internal: generic base '${base.typeName}' reached hook generation without an instantiated body`);
+	return unwrapped.body;
 }
 
 // The flag sits on the declared class; a generic instance's body is rebuilt without it, so it is read
@@ -1249,6 +1263,10 @@ function flattensInheritedFields(objType: Type, orig: Type): boolean {
 	if (objType.typeFlags.has(TypeFlag.HasInheritedFields)) return true;
 	const inst = unwrapRef(orig);
 	return inst.kind == TypeKind.GenericInstance && inst.typeReturn != null && inst.typeReturn.typeFlags.has(TypeFlag.HasInheritedFields);
+}
+
+function baseRefOf(base: Type): Type {
+	return base.kind == TypeKind.GenericInstance ? createRef(base) : baseSymOf(base).symbolType;
 }
 
 function baseSymOf(base: Type): Symbol {
@@ -1260,6 +1278,10 @@ function baseSymOf(base: Type): Symbol {
 }
 
 function ensureClassHooks(body: Type, lctx: LiftCtx, loc: SourceLocation): void {
+	if (body.kind == TypeKind.GenericInstance) {
+		liftTypeOps(body, lctx, loc);
+		return;
+	}
 	ensureHooks(body.typeName, body, baseSymOf(body).symbolType, body, true, lctx, loc);
 }
 
@@ -1346,7 +1368,7 @@ function baseHookOwner(first: Type | null, hook: string, lctx: LiftCtx): Type | 
 
 function callBaseHook(owner: Type, hook: string, s1: Symbol, s2: Symbol, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
 	ensureClassHooks(owner, lctx, loc);
-	const ownerRef = baseSymOf(owner).symbolType;
+	const ownerRef = baseRefOf(owner);
 	const a1 = makeHiddenSubConv(makeIdentResolved(s1, loc), ownerRef, loc);
 	const args: Node[] = [a1];
 	if (walksCells(hook)) {
@@ -1763,7 +1785,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 
 		const fieldsFlattened = flattensInheritedFields(objType, subject);
 		const owner = fieldsFlattened ? baseHookOwner(base, walk, lctx) : null;
-		const firstOwn = owner != null ? owner.typeNames.length : 0;
+		const firstOwn = owner != null ? baseBodyOf(owner).typeNames.length : 0;
 		if (objType.kind == TypeKind.Union && unwrapRefNullUnion(objType) != null) {
 			x1.nodeType = objType;
 			fillBody(hook, x1, x2, "", objType, lctx, buf, createNameSet(), loc);

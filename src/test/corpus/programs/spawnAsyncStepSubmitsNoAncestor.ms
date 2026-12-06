@@ -1,6 +1,5 @@
 // @stdout: ok=true
 // @serial
-// @skip-raiser: the Raiser runs spawn inline
 // @skip-js: JS has no pool, so no waiter reads another task's frame
 // note: pool tasks call async functions that spawn joined children and suspend before joining them, one per form: handles kept in an array, two handles, and `await Promise.all([spawn, spawn])`, which submits a spawn group from inside the async step. A waiter may run a queued task that a running task of its await joins, found through the task's ancestors on the running threads' stacks; an async step returns while its children are still queued, so they are submitted with no ancestor. Before that, the group's children named the calling task's frame after it had returned (SAN lane: stack-use-after-return in msPoolTaskIn, 3 of 3 runs).
 import { sleepAsync } from "std/core/promise";

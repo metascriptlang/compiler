@@ -1,9 +1,9 @@
 import { compileGlob, globMatch, Glob } from "std/fs/glob";
 
-export const ORDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "tsan", "guard", "solana"];
-export const LADDER = ["build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "fmt", "corpus", "san", "guard", "solana"];
+export const ORDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "tsan", "guard", "solana", "toolchain"];
+export const LADDER = ["build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "fmt", "corpus", "san", "guard", "solana", "toolchain"];
 export const LAND_LANES = ["tools", "build", "suite", "tests", "lsp", "fmt", "solana", "guard", "hcr", "corpus", "san"];
-export const PHASES = [["build"], ["tools", "boundary", "cache", "suite", "tests", "crypto", "wasmmix", "fmt", "lsp", "guard"], ["hcr"], ["corpus"], ["san"], ["tsan"], ["solana"]];
+export const PHASES = [["build"], ["tools", "boundary", "cache", "suite", "tests", "crypto", "wasmmix", "fmt", "lsp", "guard"], ["hcr"], ["corpus"], ["san"], ["tsan"], ["solana"], ["toolchain"]];
 const FLOOR = ["build", "suite"];
 const PROGRAMS = "src/test/corpus/programs/";
 
@@ -52,6 +52,7 @@ function rule(lanes: string, patterns: string[]): Rule {
 
 const RULES: Rule[] = [
 	rule("tools", ["/tools/", "/build.ms"]),
+	rule("toolchain", ["/tools/managedToolchain/", "/src/compiler/{cc,toolchain}.ms"]),
 	rule("build", ["/tools/**/*.ms"]),
 	rule("build,tools", ["/tools/bundler-plugin/", "/src/test/js/declarationBundlers/"]),
 	rule("hcr", ["/src/test/{hcr,ic}/", "/src/compiler/transam/", "/src/compiler/{cache,compile,hcrAbi}.ms", "/src/transform/native/hcr*", "/src/transform/native/hcr*/", "/{std,runtime}/", "/examples/hcrProbe/"]),
@@ -238,6 +239,16 @@ test "a document reaches no lane and a compiler file gets the floor and its rule
 	assert routeOf("src/test/wasmmix/programs/scalars/main.ms").join(",") == "build,suite,wasmmix,fmt";
 	assert routeOf("src/compiler/lsp/server.ms").includes("wasmmix") == false;
 	assert routeOf("src/test/c/solanaLayout.ms").join(",") == "build,suite,tests,solana,fmt";
+}
+
+test "the toolchain scoreboard runs on release or opt-in, not an ordinary land" {
+	const paths = ["src/compiler/toolchain.ms"];
+	const normal = choose(paths, ask(), []);
+	const optIn = choose(paths, ask([], ["toolchain"]), []);
+	const release = choose([], ask([], [], [], true), []);
+	assert normal.ok && !normal.value.lanes.includes("toolchain");
+	assert optIn.ok && optIn.value.lanes.includes("toolchain");
+	assert release.ok && release.value.lanes.includes("toolchain");
 }
 
 test "a land gate keeps the core lanes and names the ones left to the full gate" {

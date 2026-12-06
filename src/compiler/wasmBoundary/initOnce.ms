@@ -198,6 +198,20 @@ function unitRunsCode(u: InitUnit): boolean {
 	return runsCode(u.decl);
 }
 
+export function holdsCode(node: Node | null): boolean {
+	if (node == null) return false;
+	if (node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.FunctionExpr) return true;
+	let found = false;
+	forEachChild(node, (child: Node): void => {
+		if (!found) found = holdsCode(child);
+	});
+	return found;
+}
+
+function unitHoldsCode(u: InitUnit): boolean {
+	return holdsCode(u.shape == InitShape.Destructuring ? u.decl : initializerOf(u));
+}
+
 export function thunkName(u: InitUnit): string {
 	return `msbInit${u.ordinal}`;
 }
@@ -248,6 +262,7 @@ export function planInitThunks(
 	paths: string[],
 	roots: Node[],
 	reachedByWasm: (sym: Symbol) => void = (sym: Symbol): void => {},
+	keptInWasm: InitUnit[] = [],
 ): InitThunk[] {
 	const units: InitUnit[] = [];
 	const unitBySym = new HashMap<Symbol, InitUnit>();
@@ -257,7 +272,7 @@ export function planInitThunks(
 		perModule.push(own);
 		for (const u of own) {
 			units.push(u);
-			if (!unitRunsCode(u)) continue;
+			if (!unitRunsCode(u) && !unitHoldsCode(u)) continue;
 			for (const s of u.syms) unitBySym.set(s, u);
 		}
 	}
@@ -317,7 +332,8 @@ export function planInitThunks(
 					for (const m of (decl.data as ClassDeclData).classBody) {
 						const member = bareMember(m);
 						if (isStaticField(member)) {
-							if (!inWasm(unitFor(member))) {
+							const u = unitFor(member);
+							if (!inWasm(u) || !unitRunsCode(u!)) {
 								visitJs((member.data as PropertyDeclData).propInitializer);
 							}
 						} else if (!wasm.seen.has(member)) {
@@ -327,7 +343,8 @@ export function planInitThunks(
 					}
 				},
 				NodeKind.VariableDecl | NodeKind.DestructuringDecl => {
-					if (!inWasm(unitFor(decl))) visitJs(stmt);
+					const u = unitFor(decl);
+					if (!inWasm(u) || !unitRunsCode(u!)) visitJs(stmt);
 				},
 				_ => visitJs(stmt),
 			}
@@ -337,6 +354,10 @@ export function planInitThunks(
 	const thunks: InitThunk[] = [];
 	for (const u of units) {
 		if (!u.inWasm) continue;
+		if (!unitRunsCode(u)) {
+			keptInWasm.push(u);
+			continue;
+		}
 		const thunk: InitThunk = {
 			unit: u,
 			name: thunkName(u),
@@ -367,6 +388,11 @@ export interface ThunkLine {
 	targets: string[];
 	returns: boolean;
 	getters: int32[];
+	keep: boolean;
+}
+
+export function keepLineOf(u: InitUnit): ThunkLine {
+	return { modulePath: u.modulePath, ordinal: u.ordinal, targets: targetsOf(u), returns: false, getters: [], keep: true };
 }
 
 export function lineOf(t: InitThunk): ThunkLine {
@@ -376,6 +402,7 @@ export function lineOf(t: InitThunk): ThunkLine {
 		targets: targetsOf(t.unit),
 		returns: t.returns,
 		getters: t.getters,
+		keep: false,
 	};
 }
 
@@ -405,7 +432,7 @@ export function encodeThunks(lines: ThunkLine[]): string {
 			l.modulePath,
 			`${l.ordinal}`,
 			l.targets.join(","),
-			l.returns ? "1" : "0",
+			l.keep ? "k" : l.returns ? "1" : "0",
 			l.getters.map((g) => `${g}`).join(","),
 		];
 		text += fields.join("\t") + "\n";
@@ -434,6 +461,7 @@ export function decodeThunks(text: string): Result<ThunkLine[], string> {
 			targets: f[2].split(","),
 			returns: f[3] == "1",
 			getters,
+			keep: f[3] == "k",
 		});
 	}
 	return Result.ok(lines);
@@ -569,6 +597,8 @@ export function applyInitThunks(
 		if (line.modulePath != modulePath) continue;
 		const made = thunkOfLine(units, line);
 		if (!made.ok) return Result.err(made.error);
+		planned.add(line.ordinal);
+		if (line.keep) continue;
 		const thunk = exportedFunctionNamed(program, made.value.name);
 		if (thunk == null) {
 			return Result.err(`internal: the wasm half has no thunk '${made.value.name}' in '${modulePath}'`);
@@ -576,11 +606,10 @@ export function applyInitThunks(
 		const body = (thunk!.data as FunctionDeclData).fnBody.data as BlockStmtData;
 		const run = takeInitializer(program, made.value.unit);
 		body.statements = [run, ...body.statements];
-		planned.add(line.ordinal);
 	}
 	const dropped: Symbol[] = [];
 	for (const u of units) {
-		if (planned.has(u.ordinal) || !unitRunsCode(u)) continue;
+		if (planned.has(u.ordinal) || (!unitRunsCode(u) && !unitHoldsCode(u))) continue;
 		match (u.shape) {
 			InitShape.Variable => {
 				(u.decl.data as VariableDeclData).initializer = null as unknown as Node;
@@ -714,6 +743,7 @@ test "a plan line survives the trip to the wasm half" {
 		targets: ["lo", "hi"],
 		returns: false,
 		getters: [1],
+		keep: false,
 	};
 	const decoded = decodeThunks(encodeThunks([line]));
 	assert decoded.ok;
@@ -738,6 +768,7 @@ test "the wasm half runs a planned initializer in its thunk and drops the rest" 
 		targets: ["seen"],
 		returns: false,
 		getters: [],
+		keep: false,
 	};
 	const dropped = applyInitThunks(program, "m.ms", [line]);
 	assert dropped.ok;
@@ -749,3 +780,24 @@ test "the wasm half runs a planned initializer in its thunk and drops the rest" 
 	assert body.statements.length == 1;
 	assert body.statements[0].kind == NodeKind.ExprStmt;
 }
+
+test "a closure initializer wasm reads stays in both halves, and the wasm half drops one it does not" {
+	const program = checked([
+		"function bump(v: int32): int32 { return v + 1; }",
+		"const used = (n: int32): int32 => bump(n);",
+		"const unused = (n: int32): int32 => bump(n) * 2;",
+		"const table = { pick: (n: int32): int32 => n };",
+		"@wasm",
+		"export function f(n: int32): int32 { return used(n); }",
+	]);
+	const kept: InitUnit[] = [];
+	const thunks = planInitThunks([program], ["m.ms"], wasmRoots(program), (sym: Symbol): void => {}, kept);
+	assert thunks.length == 0;
+	assert kept.map((u) => targetsOf(u)[0]).join(",") == "used";
+	const line = decodeThunks(encodeThunks(kept.map(keepLineOf)));
+	assert line.ok && line.value.length == 1 && line.value[0].keep;
+	const dropped = applyInitThunks(program, "m.ms", line.value);
+	assert dropped.ok;
+	assert dropped.value.map((s) => s.name).join(",") == "unused,table";
+}
+

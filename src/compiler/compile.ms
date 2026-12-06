@@ -14,7 +14,7 @@ import { BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDecl
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
-import { CheckerContext, CheckerError, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isOutsideStdRoot, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
+import { CheckerContext, CheckerError, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
 import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, CheckSession } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramMiddle, transformProgramFinish, TransformHead } from "../transform/index";
@@ -100,21 +100,21 @@ import { expandMacros } from "./meta/expand";
 import { ensureHostTableLoaded, closeHostChildren } from "./meta/hostTable";
 import { CliOptions, Target, CC_PREPARED, MODE_DANGER, MODE_RELEASE, MODE_DEBUG } from "./options";
 import { emitDeclarations, DeclarationModule } from "./declarations";
-import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutJsSideCode, withoutWasmFunctions } from "./wasmBoundary/placement";
-import { ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
+import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutWasmFunctions } from "./wasmBoundary/placement";
+import { InitUnit, ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, keepLineOf, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
 import { buildWasmHalf, jsCallsModulePath, wasmHalfDefines } from "./wasmBoundary/placementBuild";
 import { installJsOnly, runsJs } from "../checker/effects";
-import { HeldUse, JsOnlyDecl, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, noteJsOnlyDecls, objectViews, planJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
+import { HeldUse, JsOnlyDecl, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, noteJsOnlyDecls, objectViews, planJsCalls, planNamedJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
 import { manifestFor, memberFunctions, initFunctions, BoundaryFunction, BoundaryRefusal, InitCopy, JsObjectOf, MemberAccess, MemberUse } from "./wasmBoundary/manifest";
 import { BoundaryKind } from "./wasmBoundary/boundaryKinds";
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
 import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
 import { placedModuleErrors, placedImportErrors, placedHeldUses, placedMemberUses, placedObjectUses, publicMemberUses } from "./wasmBoundary/refusals";
-import { isWasmGlueModule, setWasmGlueModule, wasmReachedRoutines } from "../checker/sendable";
+import { isWasmGlueModule, noteWasmHalfUninitialized, setWasmGlueModule, setWasmHalfEntry, wasmReachedRoutines } from "../checker/sendable";
 import { flowStart, flowStop, flowAddMs, flowsEnabled, flowsWrite } from "./flows";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
 import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
-import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined } from "./defines";
+import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined, isOptionDefine } from "./defines";
 import { resolveCC, requirePreparedToolchain } from "./toolchain";
 import { linkFlags as globalLinkFlags, linkObjects as globalLinkObjects } from "../utils/linkState";
 import { initCache, writeCompileTimeInputs, compileTimeInputsRefusal, buildStartMark, stableOFileFp, fullCompileCmd, isCompileCached, objectStoreKey, nativeStoreSource, moduleStoreSource, restoreNativeObject, restoreModuleObject, publishToStore, computeFingerprint, publishNativeObject, nativeDepFile, registerNativeDependencies, projectCacheChanged, projectRecordCurrent, writeProjectCache, writeProjectDepFile, writeBuildDepFile, stableCFileFp, isCCodeCached, objectMissSummary, writeCSource, writeCompileFingerprintFp, moduleCompileFp, moduleObjectFp, moduleDepFile, publishModuleObject, headerSearch, invalidateCompileCache, isLinkCached, writeLinkCache, linkStoreKey, restoreLinked, publishLinked, cacheDir, headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp, compilerStamp, objectStamp, stdTreeStamp, writePchManifest, pchManifestCurrent, setToolchainHeaderRoot } from "./cache";
@@ -280,8 +280,19 @@ function getSourceLine(source: string, lineNum: number): string {
 	return lineText(source, lineNum as int32);
 }
 
+// MSC_DIAGNOSTICS=<file> appends this run's diagnostics there instead of writing them to stderr, so
+// the program a `msc run` starts is the only writer of stderr.
 function printDiag(line: string): void {
-	writeStderr(line + "\n");
+	const sink = env.get("MSC_DIAGNOSTICS");
+	if (sink == "") {
+		writeStderr(line + "\n");
+		return;
+	}
+	const written = appendFile(sink, line + "\n");
+	if (!written.ok) {
+		writeStderr(`error: cannot write the diagnostic to MSC_DIAGNOSTICS='${sink}': ${written.error.message}\n`);
+		exit(1);
+	}
 }
 
 let eventsPath = "";
@@ -588,7 +599,9 @@ function createWasmPlanModule(provider: SourceProvider, modulePath: string): voi
 
 function appendWasmPlan(provider: SourceProvider, opts: CliOptions): void {
 	for (const path of readWasmPlan(opts).creates) createWasmPlanModule(provider, path);
-	for (const line of readInitThunks(opts)) appendToModule(provider, line.modulePath, thunkSource(line));
+	for (const line of readInitThunks(opts)) {
+		if (!line.keep) appendToModule(provider, line.modulePath, thunkSource(line));
+	}
 	for (const a of readWasmPlan(opts).appends) appendToModule(provider, a.modulePath, `\n${a.source}\n`);
 }
 
@@ -609,6 +622,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	const provider = createFileSystemProvider();
 	if (opts.wasmHalf) appendWasmPlan(provider, opts);
 	setWasmGlueModule(opts.wasmHalf ? canonicalModulePath(join(dirname(opts.wasmInits), `${JS_CALLS_MODULE}.ms`)) : "");
+	setWasmHalfEntry(opts.wasmHalf ? canonicalModulePath(entryPath) : "");
 
 	// Load preludes FIRST so they end up at the start of graph.loadOrder.
 	// loadOrder is the init order (see genProjectDispatcher in codegen/c/index.ms);
@@ -640,7 +654,6 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	if (graph.errors.length > 0) stopBuild();
 	exitOnModuleErrors(graph, "error");
 	if (testBuild && (opts.testsInDir || opts.testsShards > 1)) dropUntestedTestDecls(graph, testedModules(graph.loadOrder, entryPath, opts));
-	if (opts.wasmHalf) dropJsSideCode(graph, entryPath, config.stdPath);
 
 	if (opts.verbose) verboseLog("cross-module type check");
 	// Pass targetOs through so @platform("...") directives are filtered against
@@ -2059,12 +2072,13 @@ function moveInitializersToWasm(
 	for (const cls of handles) {
 		if (cls.declNode != null) roots.push(cls.declNode);
 	}
+	const kept: InitUnit[] = [];
 	const thunks = planInitThunks(programs, paths, roots, (sym: Symbol): void => {
 		const decl = sym.declNode;
 		if (decl == null || !jsOnly.has(decl!)) return;
 		const found = jsOnly.get(decl!)!;
 		if (!reachedJsOnly.includes(found)) reachedJsOnly.push(found);
-	});
+	}, kept);
 	for (let i = 0; i < programs.length; i += 1) {
 		const own = thunks.filter((t) => t.unit.modulePath == paths[i]);
 		if (own.length == 0) continue;
@@ -2106,7 +2120,7 @@ function moveInitializersToWasm(
 			wrapperCalledIn(paths[i], f.exportSymbol);
 		});
 	}
-	return thunks.map(lineOf);
+	return [...thunks.map(lineOf), ...kept.map(keepLineOf)];
 }
 
 interface PlacedRoutines {
@@ -2118,6 +2132,20 @@ interface PlacedImporter {
 	path: string;
 	program: Node;
 	ctx: CheckerContext;
+}
+
+function importClosure(graph: ModuleGraph, roots: string[]): HashSet<string> {
+	const seen = new HashSet<string>();
+	const queue = [...roots];
+	while (queue.length > 0) {
+		const path = queue.pop()!;
+		if (seen.has(path)) continue;
+		seen.add(path);
+		const mod = findModule(graph, path);
+		if (mod == null) continue;
+		for (const i of mod.imports) queue.push(i.sourcePath);
+	}
+	return seen;
 }
 
 function placeWasmModules(
@@ -2214,6 +2242,8 @@ function placeWasmModules(
 	const thunks = moveInitializersToWasm(placed, importerPaths, handles, entryPath, errors, functions, wrapperCalledIn, reachedJsOnly, jsOnly, jsObjects.classOf);
 	const jsCalls = planJsCalls(reachedJsOnly, entryPath, wasmNamesOf, jsObjects.classOf, exportsOf, heldUses, jsObjects);
 	for (const e of jsCalls.errors) errors.push(e);
+	const loaded = importClosure(graph, placed.paths);
+	planNamedJsCalls(jsCalls, jsOnly.values().filter((d) => loaded.has(d.modulePath)), entryPath, wasmNamesOf, exportsOf);
 	const heldClasses = jsObjects.found.map((o) => o.sym);
 	for (const r of reachedIn) {
 		for (const e of placedObjectUses(heldClasses, r.path, r.inWasm)) errors.push(e);
@@ -4386,7 +4416,7 @@ export function buildC(entryPath: string, opts: CliOptions, session: BuildSessio
 function nativeCtxDirty(nc: TransformContext): string {
 	if (nc.pendingTupleOps.length > 0) return "pending tuple operations";
 	if (nc.pendingUnionEqs.length > 0) return "pending union comparisons";
-	if (nc.liftCounter != 0 || nc.liftedEnvNames.length > 0) return "lifted environments";
+	if (nc.liftCounter != 0 || nc.instanceLiftCounters.size > 0 || nc.liftedEnvNames.length > 0) return "lifted environments";
 	if (nc.actorImpls.size > 0) return "actor handlers";
 	if (nc.jsEnumToStrings.length > 0) return "enum text copies";
 	if (nc.tdzFlags.size > 0) return "module flags";
@@ -4617,7 +4647,10 @@ resetLiftedOps();
 				printError(applied.error);
 				throw new Error(BUILD_STOPPED);
 			}
-			for (const sym of applied.value) uninitialized.push(sym);
+			for (const sym of applied.value) {
+				uninitialized.push(sym);
+				noteWasmHalfUninitialized(sym);
+			}
 		}
 	}
 
@@ -6247,13 +6280,6 @@ function dropUntestedTestDecls(graph: ModuleGraph, tested: string[]): void {
 	}
 }
 
-function dropJsSideCode(graph: ModuleGraph, entryPath: string, stdPath: string): void {
-	for (const mod of graph.modules) {
-		if (mod.program == null || mod.path == entryPath || isWasmGlueModule(mod.path) || !isOutsideStdRoot(stdPath, mod.path)) continue;
-		withoutJsSideCode(mod.program);
-	}
-}
-
 function testRootName(entryPath: string): string {
 	const key = hashContent(entryPath);
 	return `_test_${replaceExt(basename(entryPath), "")}_${key.slice(0, key.indexOf("_"))}`;
@@ -6836,46 +6862,51 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 		placePendingInstances((path: string): Node | null => unitProgramAt(unitPaths, unitPrograms, path), unitCtxs);
 	}
 	const restore = lowerFromCheck(unitCtxs, kept != null);
-	const reloadable = opts.isHcr || opts.viaChunks ? hcrReloadablePaths(graph, entryCanonical, opts, config.stdPath) : [];
-	const writeTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
-	const liftTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
-	liftTables.unloweredWritesAnything = true;
-	ensureHostTableLoaded();
-	const inlining = new CallInlining(reloadable);
-	inlining.keepsCarriedBodies = opts.viaChunks;
-	const lowered: Node[] = [];
-	for (let i = 0; i < unitPrograms.length; i += 1) {
-		const modCtx = unitCtxs[i];
-		const monoed = monomorphizeProgram(unitPrograms[i], modCtx);
-		const macroExpanded = expandMacros(monoed, modCtx);
-		const mod = findModule(graph, unitPaths[i]);
-		if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
-		const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
-		const transformed = transformForRaiser(comptimeResolved, modCtx, true, true, liftTables, opts.mode != MODE_DANGER, inlining);
-		if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
-		noteUnitDecls(liftTables, unitPaths[i], transformed);
-		lowered.push(transformed);
-	}
-	if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path)));
-	else if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true);
-	if (kept == null && !opts.isHcr && !opts.viaChunks) noteProgramEdgeReads(writeTables, lowered);
-	for (let i = 0; i < unitPrograms.length; i += 1) {
-		const modCtx = unitCtxs[i];
-		const mod = findModule(graph, unitPaths[i]);
-		const analyzed = analyzeForRaiser(lowered[i], modCtx, writeTables);
-		if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
+	try {
+		const reloadable = opts.isHcr || opts.viaChunks ? hcrReloadablePaths(graph, entryCanonical, opts, config.stdPath) : [];
+		const writeTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
+		const liftTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
+		liftTables.unloweredWritesAnything = true;
+		ensureHostTableLoaded();
+		const inlining = new CallInlining(reloadable);
+		inlining.keepsCarriedBodies = opts.viaChunks;
+		const lowered: Node[] = [];
+		for (let i = 0; i < unitPrograms.length; i += 1) {
+			const modCtx = unitCtxs[i];
+			const monoed = monomorphizeProgram(unitPrograms[i], modCtx);
+			const macroExpanded = expandMacros(monoed, modCtx);
+			const mod = findModule(graph, unitPaths[i]);
+			if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
+			const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
+			const transformed = transformForRaiser(comptimeResolved, modCtx, true, true, liftTables, opts.mode != MODE_DANGER, inlining);
+			if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
+			noteUnitDecls(liftTables, unitPaths[i], transformed);
+			lowered.push(transformed);
+		}
+		if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path)));
+		else if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true);
+		if (kept == null && !opts.isHcr && !opts.viaChunks) noteProgramEdgeReads(writeTables, lowered);
+		for (let i = 0; i < unitPrograms.length; i += 1) {
+			const modCtx = unitCtxs[i];
+			const mod = findModule(graph, unitPaths[i]);
+			const analyzed = analyzeForRaiser(lowered[i], modCtx, writeTables);
+			if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
 
-		const input: RaiserModuleInput = { modulePath: unitPaths[i], program: analyzed };
-		modules.push(input);
-	}
+			const input: RaiserModuleInput = { modulePath: unitPaths[i], program: analyzed };
+			modules.push(input);
+		}
 
-	// Before bytecodegen: the coverage check inside generateRaiserProject
-	// resolves every extern's bridge at the call site, and execution dispatches
-	// through the same registry — load it first or both see an empty table.
-	ensureHostTableLoaded();
-	const clonedFrom = new HashMap<Symbol, Symbol>();
-	for (const [clone, contract] of writeTables.cloneContracts) clonedFrom.set(clone, contract.fn);
-	return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, config.stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [], clonedFrom, restore };
+		// Before bytecodegen: the coverage check inside generateRaiserProject
+		// resolves every extern's bridge at the call site, and execution dispatches
+		// through the same registry — load it first or both see an empty table.
+		ensureHostTableLoaded();
+		const clonedFrom = new HashMap<Symbol, Symbol>();
+		for (const [clone, contract] of writeTables.cloneContracts) clonedFrom.set(clone, contract.fn);
+		return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, config.stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [], clonedFrom, restore };
+	} catch (e) {
+		restore();
+		throw e;
+	}
 }
 
 export function compileRaiserChunks(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false): RaiserBuiltChunks {
@@ -7078,12 +7109,13 @@ function linkStorable(opts: CliOptions, outBinary: string, hcr: boolean): boolea
 	return pdbLinkArg(opts.mode, opts.targetOs, opts.ccCompiler, outBinary) == "" && dsymutilArgv(opts.mode, opts.targetOs, opts.ccCompiler, "", outBinary).length == 0;
 }
 
-export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: RaiserPrintSink, auditLedger: boolean = true, restrictedSource: string = "", hostTurns: boolean = false): RaiserContext {
+export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: RaiserPrintSink, auditLedger: boolean = true, restrictedSource: string = "", hostTurns: boolean = false, selfCommand: string[] | null = null): RaiserContext {
 	const ctx = createRaiserContext(false);
 	ctx.auditLedger = auditLedger;
 	ctx.hostTurns = hostTurns;
 	ctx.restrictedSource = restrictedSource;
 	ctx.programArgv = programArgv;
+	ctx.selfCommand = selfCommand;
 	ctx.printSink = printSink;
 	raiserLoad(ctx, mod);
 	raiserExecute(ctx);
@@ -7091,7 +7123,26 @@ export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: R
 	return ctx;
 }
 
-export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string = ""): void {
+// The command that starts the program of this run again: this msc, the run flags that shape how the
+// program executes (never output, cache or print flags), then the script; `msc x` takes every word after `x` as the
+// command's own, so there its flags come before `x`.
+function raiserSelfCommand(opts: CliOptions, filePath: string, commandSpec: string): string[] {
+	const flags: string[] = [];
+	if (opts.mode == MODE_RELEASE) flags.push("--release");
+	if (opts.mode == MODE_DANGER) flags.push("--danger");
+	if (opts.viaArtifact) flags.push("--via-artifact");
+	else if (opts.viaChunks) flags.push("--via-chunks");
+	if (opts.vmIterations > 0) flags.push(`--max-vm-iterations=${opts.vmIterations}`);
+	if (opts.gcExplicit) flags.push(`--mm=${opts.gcMode}`);
+	if (opts.targetOs != platform) flags.push(`--os=${opts.targetOs}`);
+	for (const name of opts.defines.names) {
+		if (!isOptionDefine(opts.defines, name)) flags.push(`-d:${name}=${definedValue(opts.defines, name)}`);
+	}
+	if (commandSpec != "") return [execPath, ...flags, "x", commandSpec];
+	return [execPath, "run", "--target=raiser", ...flags, isAbsolute(filePath) ? normalize(filePath) : normalize(join(cwd(), filePath))];
+}
+
+export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string = "", commandSpec: string = ""): void {
 	const t0 = performance.now();
 	registerNetworkHosts();
 	const raiserMod = compileRaiser(filePath, opts, null, false, true);
@@ -7099,7 +7150,7 @@ export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string =
 
 	const programArgv: string[] = [argv0 != "" ? argv0 : filePath];
 	for (const a of opts.extraArgs) programArgv.push(a);
-	const ctx = runRaiser(raiserMod, programArgv, (text: string): void => { console.log(text); }, opts.mode != MODE_DANGER);
+	const ctx = runRaiser(raiserMod, programArgv, (text: string): void => { console.log(text); }, opts.mode != MODE_DANGER, "", false, raiserSelfCommand(opts, filePath, commandSpec));
 
 	if (ctx.lastError != "") {
 		const vm = ctx.vm;

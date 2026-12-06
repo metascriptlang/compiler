@@ -85,12 +85,10 @@ export {
 	putU8,
 } from "./buffer";
 
-when (js) {
-	import { msSolMetasAddress } from "./memory";
-} else {
-	import { msSolPointer } from "./memory";
+import { msSolMetasAddress } from "./memory";
 
-	extern function msSolMetasAddress(table: Readonly<Span<InstructionAccount>>): uint64 from "msSolSpanAddress";
+when (!js) {
+	import { msSolPointer } from "./memory";
 }
 
 const MAX_RETURN_DATA: uint64 = 1024;

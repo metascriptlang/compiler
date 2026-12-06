@@ -33,7 +33,7 @@ import { isBuiltinDirective, decoratorNamed, isWasmPlacementStmt } from "./decor
 import { isComputedGotoMark, computedGotoMarks, isRegisteredMark, refuseComputedGotoMisuse, refuseComputedGotoDecorator } from "./computedGoto";
 import { splitTopLevel, getModuleDir, appendFlag } from "../utils/string";
 import { bindFlowGraph } from "../binder/index";
-import { bindContainerNames, bindModuleNames, bindTemplateBodyNames, releaseNames, paramSymbol } from "./bindNames";
+import { bindContainerNames, bindModuleNames, bindTemplateBodyNames, releaseNames, paramSymbol, genericBodyOutsideReads } from "./bindNames";
 import { getFlowTypeOfReference, isEndOfBodyReachable, isPostSuperFlowNode } from "./flow";
 import { analyzeParamMutations } from "./paramMutationAnalysis";
 import { checkViewBorrows, prepareResultReach } from "./varPartitions";
@@ -42,12 +42,12 @@ import { listMovePaths } from "./movePathsList";
 import { checkActorHookEffects, runDeferredEffectChecks } from "./effects";
 import { checkPointerEscapes } from "./pointerAddress";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
-import { REST_NOT_LAST, checkExpr, insideObjectLiteralFunction, checkDefaultInParamScope, carryDefaults, checkComptimeStmt, refuseFallingOffEnd, refuseBareAsyncReturn, formatTypeBrief, awaitReturnedPromise, refuseGeneratorReturnValue, checkBareReturn, giveBareReturnsNull, refuseReturnedPromise, readIsDeferred, usedBeforeDeclaration, enterOwnInitializer, exitOwnInitializer, jsxComponentSym, returnsFromAsyncBody, jsxTagPath } from "./checkExprPass";
+import { REST_NOT_LAST, checkExpr, checkDefaultInParamScope, carryDefaults, checkComptimeStmt, refuseFallingOffEnd, refuseBareAsyncReturn, formatTypeBrief, awaitReturnedPromise, refuseGeneratorReturnValue, checkBareReturn, giveBareReturnsNull, refuseReturnedPromise, readIsDeferred, usedBeforeDeclaration, enterOwnInitializer, exitOwnInitializer, jsxComponentSym, returnsFromAsyncBody, jsxTagPath, recordJsxTagSym, insideObjectLiteralFunction } from "./checkExprPass";
 import { engineNodeVirtualKeyType, resolveBorrow, checkEnumExhaustiveness, checkDuplicatePatterns, engineIsCompileErrorSentinel, engineReturnMarshalsToNode, estimateExprEndCol, foldComptimeNodeAliasArgs, macroDepthExceeded, resolveCalleeIdent, rewriteCallAsMacroInvocation, stampCallSite, spliceEndsInValue, unwrapSpliceManyAtExpr, hoistedPrefixSyms, bindRefsTo, coversEveryLiteral, mustCoverEveryValue, reportUncoveredMatch, checkPropagatedErrorAgainst, invokedMacroSym, isDirectiveInvocation, macroDeclOf, markNamesUsed, adoptExpansionResult, foldUserOperatorConstant, typeTraitOf, takeDefaultArgTemps, refusesTypeArm, refuseUnwrittenOut, awaitReturnedThenable, raisedOperand, carriesLength, checkOverloadSets } from "./callResolve";
 import { cloneNodeForCheck } from "../monomorphize/clone";
 import { gensymSplicePrefix, rewindTemplateGensym, beginGensymUnit, templateGensymMark } from "./template";
 import { widenArrayBrand, releaseOwnedRead, convertStoredUnionRead, storedTypeOfNullRead, fitNode, fitViewLocal, wrapInConv, joinBranchTypes, fitJoinedBranch, settleYields, isSyncGeneratorFlags, valueOfInPlace, ReadNeed, refuseFunctionTruthiness, checkSwitchCase, kindArmHandled, offersProtocol, widenNumberLiteral, projectNarrowedRead, comparedUnion, widenToSlotUnion, readInStoredLayout, refuseUninstantiatedGenericValue } from "./fit";
-import { checkActorMethodModuleState, checkActorNonisolatedField, checkActorStoredClosures, checkActorReplies, checkActorStaticField, checkWasmFunctions } from "./sendable";
+import { checkActorMethodModuleState, checkActorNonisolatedField, checkActorStoredClosures, checkActorReplies, checkActorStaticField, checkWasmFunctions, dropsJsSideCode, isJsSideCode } from "./sendable";
 import { DispatchRegistry, createDispatchRegistry, copyDispatchRegistry } from "./dispatchRegistry";
 import { replayDispatchRecords } from "./context";
 import { preludePackKey, preludePackStamp, tryLoadPreludePack, writePreludePack, PreludeTables, replayPreludeTables } from "./preludePack";
@@ -1117,6 +1117,22 @@ function markBodyIdentifiersUsed(ctx: CheckerContext, body: Node): void {
 	forEachChild(body, (child: Node): void => { markBodyIdentifiersUsed(ctx, child); });
 }
 
+function recordOutsideReads(ctx: CheckerContext, params: string[], body: Node | null): void {
+	if (body == null) return;
+	const recordsWereOff = ctx.symRecordsOff;
+	for (const read of genericBodyOutsideReads(ctx, params, body)) {
+		ctx.symRecordsOff = read.node.flags.has(NodeFlag.FromTemplate);
+		if (read.node.kind == NodeKind.JSXElement) {
+			recordJsxTagSym(ctx, read.node, true);
+			continue;
+		}
+		const at = read.node.location;
+		const name = (read.node.data as IdentifierData).name;
+		sgRecordSym(ctx, at.line, at.column, at.column + name.length, read.sym, read.sym.symbolType, read.sym.symbolKind, name, "", false);
+	}
+	ctx.symRecordsOff = recordsWereOff;
+}
+
 function writtenTypes(node: Node): string[] {
 	const texts: string[] = node.typeArg != "" ? [node.typeArg] : [];
 	match (node.kind) {
@@ -1223,6 +1239,7 @@ function checkFunctionDeclBody(ctx: CheckerContext, node: Node, sym: Symbol): vo
 	const isGeneric = isGenericFn(d.fnFlags);
 	if (isGeneric) {
 		markBodyIdentifiersUsed(ctx, d.fnBody);
+		recordOutsideReads(ctx, d.params, d.fnBody);
 		sym.state = SymbolState.Checked;
 		return;
 	}
@@ -2305,6 +2322,7 @@ function checkClassMemberNode(ctx: CheckerContext, node: Node, className: string
 				else checkMethodBody(ctx, node, sym, classType);
 			} else if (isGenericFn(d.methodFlags)) {
 				markBodyIdentifiersUsed(ctx, d.methodBody);
+				recordOutsideReads(ctx, d.methodParams, d.methodBody);
 			}
 			if (overridden != null) refuseOverrideSignature(ctx, d, className, sym.symbolType, overridden);
 		},
@@ -3970,6 +3988,7 @@ function importedStmtMacro(ctx: CheckerContext, call: Node): Symbol | null {
 }
 
 function keepModuleStmt(ctx: CheckerContext, stmt: Node, out: Node[], emitted: boolean): void {
+	if (dropsJsSideCode(ctx) && isJsSideCode(stmt)) return;
 	if (emitted && stmt.kind != NodeKind.ImportDecl) collectTopLevelStmt(ctx, stmt);
 	out.push(stmt);
 }

@@ -165,6 +165,7 @@ function privateFromSequence(
 		nModulus: rsaModulusOf(values[0]),
 		pModulus: rsaModulusOf(values[3]),
 		qModulus: rsaModulusOf(values[4]),
+		blinding: null,
 	};
 	if (
 		bytesBitLength(key.n) < rsaMinBits ||

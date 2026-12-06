@@ -17,6 +17,7 @@ extern class process {
 	static extern arch: string;
 	static extern argv: string[];
 	static extern execPath: string;
+	static extern execArgv: string[];
 	static extern pid: int32;
 }
 extern function spawnSync(cmd: string, args: string[], options: SpawnOpts): SpawnResult;
@@ -47,6 +48,13 @@ const nodeProcess = hasNodeProcess();
 const nodeArgv: string[] = nodeProcess ? process.argv : [];
 export const argv: string[] = nodeArgv.slice(1);
 export const execPath: string = nodeProcess ? process.execPath : "";
+
+// The command that starts this same program again, without its own arguments: the file to execute, then its leading arguments.
+export function selfCommand(): string[] {
+	if (!nodeProcess || nodeArgv.length < 2) throw new Error("selfCommand: this JavaScript host has no script to start again");
+	return [process.execPath, ...process.execArgv, nodeArgv[1]];
+}
+
 export const pid: int32 = nodeProcess ? process.pid : 0;
 
 // Platform identifier — normalize Node's "win32" to our "windows" so MS code

@@ -2,7 +2,7 @@
 // @stdout: fillers ok=true
 // @stdout: late resolver ok=true
 // @serial
-// @skip-raiser: the Raiser runs spawn inline
+// @skip-raiser: design limit: pins the C runtime pool queue; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // @skip-js: JS runs every task on the one thread, so no wait blocks a worker
 // note: every pool worker spins on a flag and one spawned task sits unclaimed at the head of the queue; 300 spawn-and-await rounds then leave claimed slots behind it, which must not count against the queue's capacity. A spawn from the main thread is queued, never run inline on it: the task spawned last awaits a promise that only main resolves, after the spawn returns, so running it inline would block main on its own later code.
 import { availableParallelism } from "std/os";

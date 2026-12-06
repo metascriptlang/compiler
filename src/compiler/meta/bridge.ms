@@ -67,6 +67,8 @@ import { adaptedValueOf } from "../../checker/fit";
 import { hasFlag, isTypeSymbol, SymbolFlag, symbolCarried, overloadWinner, holdSymbol } from "../../checker/symbol";
 import { monoConcreteTypeName } from "../../monomorphize/clone";
 import { forEachChild } from "../../ast/visitor";
+import { parseSource } from "../../parser/statements/validation";
+import { FieldSink, nodeFields, nodeKindName } from "../../ast/fieldspec";
 import { int64Bits } from "../../utils/stdBackport";
 import { parseIntegerLiteral, parseNumberLiteral } from "../../utils/string";
 import {
@@ -687,16 +689,24 @@ function setStrs(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, h: int64, 
 	wireSet(arrHeap, objHeap, h, name, v);
 }
 
-function setLocs(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, h: int64, name: string, locs: SourceLocation[]): void {
+function locValue(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, l: SourceLocation | null): RaiserValue {
+	if (l == null) return raiserNil();
+	const lh = allocWireObject(objHeap, WIRE_LOC);
+	wireSet(arrHeap, objHeap, lh, "line", raiserInt(l.line));
+	wireSet(arrHeap, objHeap, lh, "column", raiserInt(l.column));
+	wireSet(arrHeap, objHeap, lh, "endLine", raiserInt(l.endLine));
+	wireSet(arrHeap, objHeap, lh, "endColumn", raiserInt(l.endColumn));
+	return raiserObject(lh);
+}
+
+function setLoc(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, h: int64, name: string, l: SourceLocation | null): void {
+	if (l != null) wireSet(arrHeap, objHeap, h, name, locValue(objHeap, arrHeap, l));
+}
+
+function setLocs(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, h: int64, name: string, locs: SourceLocation[] | null): void {
+	if (locs == null) return;
 	const outer = heapAllocArray(arrHeap);
-	for (const l of locs) {
-		const lh = allocWireObject(objHeap, WIRE_LOC);
-		wireSet(arrHeap, objHeap, lh, "line", raiserInt(l.line));
-		wireSet(arrHeap, objHeap, lh, "column", raiserInt(l.column));
-		wireSet(arrHeap, objHeap, lh, "endLine", raiserInt(l.endLine));
-		wireSet(arrHeap, objHeap, lh, "endColumn", raiserInt(l.endColumn));
-		heapArrayPush(arrHeap, outer, raiserObject(lh));
-	}
+	for (const l of locs) heapArrayPush(arrHeap, outer, locValue(objHeap, arrHeap, l));
 	wireSet(arrHeap, objHeap, h, name, raiserArray(outer));
 }
 
@@ -864,6 +874,17 @@ export function builtNodeToValue(node: Node, objHeap: RaiserObjectHeap, arrHeap:
 	return v;
 }
 
+function carriesWrittenTypeAst(node: Node): boolean {
+	if (node.kind == NodeKind.JSXElement || node.kind == NodeKind.CallExpr || node.kind == NodeKind.NewExpr) return false;
+	if (node.typeExpr != null && node.typeExpr.flags.has(NodeFlag.BoundSym)) return false;
+	if (node.typeExprs != null) {
+		for (const operand of node.typeExprs) {
+			if (operand != null && operand.flags.has(NodeFlag.BoundSym)) return false;
+		}
+	}
+	return true;
+}
+
 export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, includeTypeAst: boolean = true): RaiserValue {
 	const node = stripMacroArgWrappers(nodeIn);
 	const handle = heapAllocObject(objHeap);
@@ -894,6 +915,11 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 		const ph = heapAllocArray(arrHeap);
 		for (const p of node.paramSyms) heapArrayPush(arrHeap, ph, raiserInt(registerBoundSym(p) as int64));
 		wireSet(arrHeap, objHeap, handle, "paramSymHandles", raiserArray(ph));
+	}
+	setLocs(objHeap, arrHeap, handle, "paramLocations", node.paramLocations);
+	if (carriesWrittenTypeAst(node)) {
+		if (node.typeExpr != null) setNode(objHeap, arrHeap, handle, "typeAst", node.typeExpr, false);
+		if (node.typeExprs != null) setDefaults(objHeap, arrHeap, handle, "typeAsts", node.typeExprs, false);
 	}
 
 	match (node.kind) {
@@ -1157,6 +1183,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setNode(objHeap, arrHeap, handle, "initializer", d.initializer);
 			const dk = raiserInt(d.declKind as int64);
 			wireSet(arrHeap, objHeap, handle, "declKind", dk);
+			setLoc(objHeap, arrHeap, handle, "nameLocation", d.nameLocation);
 		},
 		NodeKind.IfStmt => {
 			const d = node.data as IfStmtData;
@@ -1192,6 +1219,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setNode(objHeap, arrHeap, handle, "forOfBody", d.forOfBody);
 			setNode(objHeap, arrHeap, handle, "forOfPattern", d.forOfPattern);
 			setStr(objHeap, arrHeap, handle, "forOfLabel", d.forOfLabel);
+			setLoc(objHeap, arrHeap, handle, "bindingLocation", d.bindingLocation);
 		},
 		NodeKind.ForInStmt => {
 			const d = node.data as ForInStmtData;
@@ -1236,6 +1264,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setNode(objHeap, arrHeap, handle, "catchBody", d.catchBody);
 			setNode(objHeap, arrHeap, handle, "finallyBody", d.finallyBody);
 			setBool(arrHeap, objHeap, handle, "hasCatchClause", d.hasCatchClause);
+			setLoc(objHeap, arrHeap, handle, "catchBindingLocation", d.catchBindingLocation);
 		},
 
 		// === Declarations ===
@@ -1249,6 +1278,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setStr(objHeap, arrHeap, handle, "fnReturnType", d.fnReturnType);
 			setDefaults(objHeap, arrHeap, handle, "fnDefaults", d.fnDefaults, includeTypeAst);
 			setStr(objHeap, arrHeap, handle, "nativeName", d.nativeName);
+			setLoc(objHeap, arrHeap, handle, "nameLocation", d.nameLocation);
 		},
 		NodeKind.ImportDecl => {
 			const d = node.data as ImportDeclData;
@@ -1256,6 +1286,8 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setStrs(objHeap, arrHeap, handle, "importAliases", d.importAliases);
 			setStr(objHeap, arrHeap, handle, "importSource", d.importSource);
 			setStrs(objHeap, arrHeap, handle, "importTypeNames", d.importTypeNames);
+			setLocs(objHeap, arrHeap, handle, "nameLocations", d.nameLocations);
+			setLocs(objHeap, arrHeap, handle, "aliasLocations", d.aliasLocations);
 		},
 		NodeKind.ExportDecl => {
 			const d = node.data as ExportDeclData;
@@ -1271,12 +1303,15 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setStr(objHeap, arrHeap, handle, "discriminantType", d.discriminantType);
 			setStrs(objHeap, arrHeap, handle, "variantKeys", d.variantKeys);
 			setStrs(objHeap, arrHeap, handle, "variantTypes", d.variantTypes);
+			setLoc(objHeap, arrHeap, handle, "nameLocation", d.nameLocation);
 		},
 		NodeKind.EnumDecl => {
 			const d = node.data as EnumDeclData;
 			setStr(objHeap, arrHeap, handle, "enumName", d.enumName);
 			setStrs(objHeap, arrHeap, handle, "enumMembers", d.enumMembers);
 			setNums(objHeap, arrHeap, handle, "enumValues", d.enumValues != null ? d.enumValues : []);
+			setLoc(objHeap, arrHeap, handle, "nameLocation", d.nameLocation);
+			setLocs(objHeap, arrHeap, handle, "memberLocations", d.memberLocations);
 		},
 		NodeKind.InterfaceDecl | NodeKind.StructDecl => {
 			const d = node.data as InterfaceDeclData;
@@ -1289,6 +1324,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setStrs(objHeap, arrHeap, handle, "interfaceOptionalFields", d.interfaceOptionalFields);
 			setStr(objHeap, arrHeap, handle, "nativeName", d.nativeName);
 			setStr(objHeap, arrHeap, handle, "typeArg", node.typeArg);
+			setLoc(objHeap, arrHeap, handle, "nameLocation", d.nameLocation);
 		},
 		NodeKind.ClassDecl => {
 			const d = node.data as ClassDeclData;
@@ -1297,12 +1333,14 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setNodes(objHeap, arrHeap, handle, "classBody", d.classBody);
 			setStrs(objHeap, arrHeap, handle, "classImplements", d.classImplements);
 			setStr(objHeap, arrHeap, handle, "typeArg", node.typeArg);
+			setLoc(objHeap, arrHeap, handle, "nameLocation", d.nameLocation);
 		},
 		NodeKind.ActorDecl => {
 			const d = node.data as ActorDeclData;
 			setStr(objHeap, arrHeap, handle, "actorName", d.actorName);
 			setNodes(objHeap, arrHeap, handle, "actorBody", d.actorBody);
 			setStr(objHeap, arrHeap, handle, "typeArg", node.typeArg);
+			setLoc(objHeap, arrHeap, handle, "nameLocation", d.nameLocation);
 		},
 		NodeKind.PropertyDecl => {
 			const d = node.data as PropertyDeclData;
@@ -1324,6 +1362,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setStr(objHeap, arrHeap, handle, "methodReturnType", d.methodReturnType);
 			setDefaults(objHeap, arrHeap, handle, "methodDefaults", d.methodDefaults, includeTypeAst);
 			setStr(objHeap, arrHeap, handle, "nativeName", d.nativeName);
+			setLoc(objHeap, arrHeap, handle, "nameLocation", d.nameLocation);
 		},
 		NodeKind.ConstructorDecl => {
 			const d = node.data as ConstructorDeclData;
@@ -1629,10 +1668,17 @@ function readLocs(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, h: int64,
 		const elem = heapArrayGet(arrHeap, handle, i);
 		if (elem.kind == RaiserValueKind.Object) {
 			result.push(readLoc(arrHeap, objHeap, elem.intVal));
+		} else if (elem.kind == RaiserValueKind.Nil) {
+			result.push(null as unknown as SourceLocation);
 		}
 		i = i + 1;
 	}
 	return result;
+}
+
+function readLocOr(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, h: int64, name: string, absent: SourceLocation): SourceLocation {
+	const v = wireGet(arrHeap, objHeap, h, name);
+	return v.kind == RaiserValueKind.Object ? readLoc(arrHeap, objHeap, v.intVal) : absent;
 }
 
 function readLoc(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, h: int64): SourceLocation {
@@ -1853,6 +1899,9 @@ export function valueToTypedNode(val: RaiserValue, t: Type | null, objHeap: Rais
 						}
 						out.genericDefaults = defaults;
 					}
+					if (wireGet(arrHeap, objHeap, handle, "paramLocations").kind == RaiserValueKind.Array) out.paramLocations = readLocs(objHeap, arrHeap, handle, "paramLocations");
+					if (wireGet(arrHeap, objHeap, handle, "typeAst").kind == RaiserValueKind.Object) out.typeExpr = readNode(objHeap, arrHeap, handle, "typeAst", fallbackLoc);
+					if (wireGet(arrHeap, objHeap, handle, "typeAsts").kind == RaiserValueKind.Array) out.typeExprs = readDefaults(objHeap, arrHeap, handle, "typeAsts", fallbackLoc);
 					readQuotedTypeOperands(out, handle, objHeap, arrHeap, fallbackLoc);
 					const typed = boundTypeOfObject(arrHeap, objHeap, handle);
 					if (typed != null) out.nodeType = typed;
@@ -2263,7 +2312,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const initializer = readNode(objHeap, arrHeap, h, "initializer", loc);
 			const declKind = readInt(arrHeap, objHeap, h, "declKind") as DeclKind;
 			return createNodeAt(NodeKind.VariableDecl, {
-				declName, declType, initializer, declKind, nameLocation: loc,
+				declName, declType, initializer, declKind, nameLocation: readLocOr(objHeap, arrHeap, h, "nameLocation", loc),
 			}, loc);
 		},
 		NodeKind.IfStmt => {
@@ -2300,7 +2349,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const forOfPattern = readNode(objHeap, arrHeap, h, "forOfPattern", loc);
 			return createNodeAt(NodeKind.ForOfStmt, {
 				forOfBinding, forOfIsConst, forOfIterable, forOfBody,
-				forOfPattern, bindingLocation: loc, forOfLabel: readStr(objHeap, arrHeap, h, "forOfLabel"),
+				forOfPattern, bindingLocation: readLocOr(objHeap, arrHeap, h, "bindingLocation", loc), forOfLabel: readStr(objHeap, arrHeap, h, "forOfLabel"),
 			}, loc);
 		},
 		NodeKind.ForInStmt => {
@@ -2343,7 +2392,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			return createNodeAt(NodeKind.TryCatchStmt, {
 				tryBody, catchName, catchBody, finallyBody,
 				hasCatchClause: readBool(arrHeap, objHeap, h, "hasCatchClause"),
-				catchBindingLocation: loc,
+				catchBindingLocation: readLocOr(objHeap, arrHeap, h, "catchBindingLocation", loc),
 			}, loc);
 		},
 
@@ -2359,7 +2408,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const fnDefaults = readDefaults(objHeap, arrHeap, h, "fnDefaults", loc);
 			return createNodeAt(NodeKind.FunctionDecl, {
 				fnName, params, fnParamTypes, fnBody, fnFlags, fnReturnType,
-				fnDefaults, nativeName: readStr(objHeap, arrHeap, h, "nativeName"), nameLocation: loc,
+				fnDefaults, nativeName: readStr(objHeap, arrHeap, h, "nativeName"), nameLocation: readLocOr(objHeap, arrHeap, h, "nameLocation", loc),
 			}, loc);
 		},
 		NodeKind.ImportDecl => {
@@ -2368,7 +2417,8 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const importSource = readStr(objHeap, arrHeap, h, "importSource");
 			const importTypeNames = readStrs(objHeap, arrHeap, h, "importTypeNames");
 			return createNodeAt(NodeKind.ImportDecl, {
-				importNames, importAliases, importSource, nameLocations: [], aliasLocations: [], importTypeNames,
+				importNames, importAliases, importSource, importTypeNames,
+				nameLocations: readLocs(objHeap, arrHeap, h, "nameLocations"), aliasLocations: readLocs(objHeap, arrHeap, h, "aliasLocations"),
 			}, loc);
 		},
 		NodeKind.ExportDecl => {
@@ -2386,14 +2436,15 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 				discriminantType: readStr(objHeap, arrHeap, h, "discriminantType"),
 				variantKeys: readStrs(objHeap, arrHeap, h, "variantKeys"),
 				variantTypes: readStrs(objHeap, arrHeap, h, "variantTypes"),
-				nameLocation: loc,
+				nameLocation: readLocOr(objHeap, arrHeap, h, "nameLocation", loc),
 			}, loc);
 		},
 		NodeKind.EnumDecl => {
 			const enumName = readStr(objHeap, arrHeap, h, "enumName");
 			const enumMembers = readStrs(objHeap, arrHeap, h, "enumMembers");
 			return createNodeAt(NodeKind.EnumDecl, {
-				enumName, enumMembers, enumValues: readNums(objHeap, arrHeap, h, "enumValues"), nameLocation: loc, memberLocations: [], enumInits: [] as Node[],
+				enumName, enumMembers, enumValues: readNums(objHeap, arrHeap, h, "enumValues"),
+				nameLocation: readLocOr(objHeap, arrHeap, h, "nameLocation", loc), memberLocations: readLocs(objHeap, arrHeap, h, "memberLocations"), enumInits: [] as Node[],
 			}, loc);
 		},
 		NodeKind.InterfaceDecl => {
@@ -2403,7 +2454,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const decl = createNodeAt(NodeKind.InterfaceDecl, {
 				interfaceName, interfaceFields, interfaceFieldTypes,
 				interfaceExtends: readStrs(objHeap, arrHeap, h, "interfaceExtends"),
-				nameLocation: loc,
+				nameLocation: readLocOr(objHeap, arrHeap, h, "nameLocation", loc),
 				interfaceFieldVisibility: readStrs(objHeap, arrHeap, h, "interfaceFieldVisibility"),
 				interfaceFieldDecorators: readFieldDecorators(objHeap, arrHeap, h, interfaceFields.length, loc),
 				interfaceOptionalFields: readStrs(objHeap, arrHeap, h, "interfaceOptionalFields"),
@@ -2419,7 +2470,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const decl = createNodeAt(NodeKind.StructDecl, {
 				interfaceName, interfaceFields, interfaceFieldTypes,
 				interfaceExtends: readStrs(objHeap, arrHeap, h, "interfaceExtends"),
-				nameLocation: loc,
+				nameLocation: readLocOr(objHeap, arrHeap, h, "nameLocation", loc),
 				interfaceFieldVisibility: readStrs(objHeap, arrHeap, h, "interfaceFieldVisibility"),
 				interfaceFieldDecorators: readFieldDecorators(objHeap, arrHeap, h, interfaceFields.length, loc),
 				interfaceOptionalFields: readStrs(objHeap, arrHeap, h, "interfaceOptionalFields"),
@@ -2434,7 +2485,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const classBody = readNodes(objHeap, arrHeap, h, "classBody", loc);
 			const classImplements = readStrs(objHeap, arrHeap, h, "classImplements");
 			const decl = createNodeAt(NodeKind.ClassDecl, {
-				className, classExtends, classBody, nameLocation: loc, classImplements,
+				className, classExtends, classBody, nameLocation: readLocOr(objHeap, arrHeap, h, "nameLocation", loc), classImplements,
 			}, loc);
 			decl.typeArg = readStr(objHeap, arrHeap, h, "typeArg");
 			return decl;
@@ -2442,7 +2493,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 		NodeKind.ActorDecl => {
 			const actorName = readStr(objHeap, arrHeap, h, "actorName");
 			const actorBody = readNodes(objHeap, arrHeap, h, "actorBody", loc);
-			const decl = createNodeAt(NodeKind.ActorDecl, { actorName, actorBody, nameLocation: loc }, loc);
+			const decl = createNodeAt(NodeKind.ActorDecl, { actorName, actorBody, nameLocation: readLocOr(objHeap, arrHeap, h, "nameLocation", loc) }, loc);
 			decl.typeArg = readStr(objHeap, arrHeap, h, "typeArg");
 			return decl;
 		},
@@ -2469,7 +2520,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			return createNodeAt(NodeKind.MethodDecl, {
 				methodName, methodParams, methodParamTypes, methodBody,
 				methodIsStatic, methodFlags, methodVisibility, methodReturnType,
-				methodDefaults: readDefaults(objHeap, arrHeap, h, "methodDefaults", loc), nativeName: readStr(objHeap, arrHeap, h, "nativeName"), nameLocation: loc,
+				methodDefaults: readDefaults(objHeap, arrHeap, h, "methodDefaults", loc), nativeName: readStr(objHeap, arrHeap, h, "nativeName"), nameLocation: readLocOr(objHeap, arrHeap, h, "nameLocation", loc),
 			}, loc);
 		},
 		NodeKind.ConstructorDecl => {
@@ -2889,6 +2940,92 @@ test "round-trip JSXElement keeps its positioned tag identifier, nested ones too
 	assert back.typeExpr.location.line == 3 && back.typeExpr.location.column == 9;
 	const inner = (back.data as JSXElementData).jsxChildren[0];
 	assert inner.typeExpr != null && inner.typeExpr.location.line == 4 && inner.typeExpr.location.column == 4;
+}
+
+function jsxElementsIn(node: Node, out: Node[]): void {
+	if (node.kind == NodeKind.JSXElement) out.push(node);
+	forEachChild(node, (child: Node): void => jsxElementsIn(child, out));
+}
+
+function locsText(locs: SourceLocation[] | null): string {
+	if (locs == null) return "none";
+	return locs.map((at): string => at == null ? "null" : `${at.line}:${at.column}-${at.endLine}:${at.endColumn}`).join(",");
+}
+
+test "round-trip JSXElement keeps every segment position of a plain and a dotted tag" {
+	const parsed = parseSource("const v = <View/>;\nconst w = <N.View/>;\n");
+	assert parsed.ok;
+	const elements: Node[] = [];
+	jsxElementsIn(parsed.value, elements);
+	assert elements.length == 2;
+	assert locsText(elements[0].typeExpr!.paramLocations).startsWith("1:12-");
+	assert elements[1].typeExpr!.paramLocations!.length == 2;
+	assert elements[1].typeExpr!.paramLocations![0].line == 2 && elements[1].typeExpr!.paramLocations![0].column == 12;
+	assert elements[1].typeExpr!.paramLocations![1].line == 2 && elements[1].typeExpr!.paramLocations![1].column == 14;
+	for (const element of elements) {
+		const objH = createStructHeap();
+		const arrH = createArrayHeap();
+		const back = valueToNode(nodeToValue(element, objH, arrH), objH, arrH, element.location);
+		const before = locsText(element.typeExpr!.paramLocations);
+		const after = back.typeExpr != null ? locsText(back.typeExpr.paramLocations) : "no tag";
+		assert after == before, `${before} became ${after}`;
+	}
+}
+
+function locText(l: SourceLocation | null): string {
+	return l == null ? "null" : `${l.line}:${l.column}-${l.endLine}:${l.endColumn}`;
+}
+
+function writtenPositions(node: Node | null, out: string[]): void {
+	if (node == null) return;
+	let row = `${nodeKindName(node.kind)} ${locText(node.location)} params=${locsText(node.paramLocations)}`;
+	if (node.typeExpr != null) row = row + ` type=${locText(node.typeExpr.location)}`;
+	const sink: FieldSink = {
+		node: (name: string, n: Node | null): void => {},
+		nodes: (name: string, a: Node[] | null): void => {},
+		nodesNested: (name: string, a: Node[][] | null): void => {},
+		typ: (name: string, t: Type | null): void => {},
+		str: (name: string, v: string): void => {},
+		strArr: (name: string, a: string[] | null): void => {},
+		integer: (name: string, v: int64): void => {},
+		float: (name: string, v: float64): void => {},
+		bool: (name: string, v: boolean): void => {},
+		loc: (name: string, l: SourceLocation | null): void => { row = row + ` ${name}=${locText(l)}`; },
+		locs: (name: string, a: SourceLocation[] | null): void => { row = row + ` ${name}=${locsText(a)}`; },
+		floats: (name: string, a: number[] | null): void => {},
+	};
+	nodeFields(node, sink);
+	out.push(row);
+	writtenPositions(node.typeExpr, out);
+	if (node.typeExprs != null) for (const operand of node.typeExprs) writtenPositions(operand, out);
+	forEachChild(node, (child: Node): void => writtenPositions(child, out));
+}
+
+test "round-trip keeps every position the parser wrote on declarations, parameters, imports and type annotations" {
+	const parsed = parseSource([
+		"import { helper as h, other } from \"./helper\";",
+		"interface Point { x: number; y: Map<string, number>; }",
+		"enum Color { Red, Green }",
+		"class Box {",
+		"\tsize: number = 1;",
+		"\tgrow(by: number): number { return this.size + by; }",
+		"}",
+		"type Pair = { left: number, right: number };",
+		"function sum(first: Point, second?: number): number { return first.x + (second ?? 0); }",
+		"const p: Point = { x: 1, y: new Map<string, number>() };",
+		"for (const item of [1, 2]) { console.log(item.toString()); }",
+		"try { h(); } catch (e) { other(); }",
+		"const f = (z: number): number => z + 1;",
+	].join("\n") + "\n");
+	assert parsed.ok;
+	const before: string[] = [];
+	writtenPositions(parsed.value, before);
+	const objH = createStructHeap();
+	const arrH = createArrayHeap();
+	const after: string[] = [];
+	writtenPositions(valueToNode(nodeToValue(parsed.value, objH, arrH), objH, arrH, parsed.value.location), after);
+	const lost = before.filter((row): boolean => !after.includes(row));
+	assert lost.length == 0 && after.length == before.length, `lost:\n${lost.join("\n")}\ngot:\n${after.filter((row): boolean => !before.includes(row)).join("\n")}`;
 }
 
 test "round-trip JSXElement a macro built without a tag identifier has none" {

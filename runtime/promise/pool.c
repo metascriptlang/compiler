@@ -20,6 +20,7 @@ void msPoolUnwound(int32_t running, int32_t spares, void* error) { (void)running
 void msFutureEdgeAll(void* result, void* const* inputs, int32_t count) { (void)result; (void)inputs; (void)count; }
 void msFutureEdgeSettle(void* result, int32_t index) { (void)result; (void)index; }
 void msFutureEdgeAwait(void* retFut, void* awaited) { (void)retFut; (void)awaited; }
+bool msFutureWaitsOn(const void* awaited, const void* target) { return target == awaited; }
 bool msPoolBusyDec(void) { return false; }
 void msPoolBusyInc(void) {}
 int32_t msPoolPendingPeek(void) { return 0; }
@@ -837,21 +838,39 @@ void msFutureEdgeAwait(void* retFut, void* awaited) {
 
 #define MS_EDGE_WALK_MAX 64
 
-/* The unsettled futures `root` transitively waits on, root first; under gEdgeLock. */
-static int msEdgeCollect(const void** set) {
+/* The futures `root` transitively waits on, root first; under gEdgeLock. Without `settled`, only
+ * the unsettled ones; with it, also an input whose settling has not yet reached its waiter. */
+static int msEdgeCollectIn(const void** set, bool settled) {
 	int n = 1;
 	for (int i = 0; i < n; i++) {
 		msFutureEdge* e = atomic_load_explicit(&((msFutureBase*)set[i])->edge, memory_order_acquire);
 		if (e == NULL) continue;
 		for (int32_t k = 0; k < e->count && n < MS_EDGE_WALK_MAX; k++) {
 			void* t = e->to[k];
-			if (t == NULL || atomic_load_explicit(&((msFutureBase*)t)->finished, memory_order_acquire)) continue;
+			if (t == NULL || (!settled && atomic_load_explicit(&((msFutureBase*)t)->finished, memory_order_acquire))) continue;
 			bool seen = false;
 			for (int j = 0; j < n && !seen; j++) seen = set[j] == t;
 			if (!seen) set[n++] = t;
 		}
 	}
 	return n;
+}
+
+static int msEdgeCollect(const void** set) {
+	return msEdgeCollectIn(set, false);
+}
+
+bool msFutureWaitsOn(const void* awaited, const void* target) {
+	if (target == awaited) return true;
+	if (target == NULL || atomic_load_explicit(&((const msFutureBase*)awaited)->edge, memory_order_acquire) == NULL) return false;
+	const void* set[MS_EDGE_WALK_MAX];
+	set[0] = awaited;
+	msTicketLockAcquire(&gEdgeLock);
+	int n = msEdgeCollectIn(set, true);
+	bool found = false;
+	for (int i = 1; i < n && !found; i++) found = set[i] == target;
+	msTicketLockRelease(&gEdgeLock);
+	return found;
 }
 
 #define MS_FRAME_WALK_MAX 16

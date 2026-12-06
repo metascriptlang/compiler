@@ -64,6 +64,16 @@ export function takeRaiserCompileErrors(): CheckerError[] {
 	return out;
 }
 
+export function queueRaiserDiagnostics(errors: CheckerError[]): void {
+	for (const e of errors) {
+		if (e.fatal) {
+			_refusalsQueued += 1;
+			_lastRefusal = e.message;
+		}
+		_raiserCompileErrors.push(e);
+	}
+}
+
 export function restoreRaiserCompileErrors(errors: CheckerError[]): void {
 	_raiserCompileErrors = errors;
 }

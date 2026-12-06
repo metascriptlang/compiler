@@ -1,12 +1,12 @@
 import { Buffer } from "std/core/buffer";
 import { ByteInput } from "std/core/buffer/bytes";
 import { CryptoError, CryptoErrorKind, cryptoError } from "../errors";
-import { bytesOf, wipeIfCopied, outputBuffer } from "./bytes";
-import { randomOctets } from "./random";
+import { bytesOf, wipeIfCopied, outputArray, outputBuffer } from "./bytes";
+import { randomOctets, randomInto } from "./random";
 import { wipeBytes } from "./secret";
 import {
 	KeySchedule, expandKey, wipeKeySchedule,
-	gcmSealWithNonce, gcmOpen,
+	gcmEncryptInto, gcmOpen,
 	cbcEncrypt as encryptCbc, cbcDecrypt as decryptCbc,
 } from "./aes";
 
@@ -79,9 +79,12 @@ export function sealSync<P extends ByteInput, A extends ByteInput>(
 	aadBytes: A = "",
 ): Result<Buffer, CryptoError> {
 	const schedule = liveSchedule(key, "seal");
-	let nonce: uint8[] = [];
+	const plain = (typeof plainTextBytes == "string" ? plainTextBytes.asBytes() : plainTextBytes);
+	const size = plain.length as int32;
+	const sealed = outputArray(size + 28);
+	const nonce: Span<uint8> = sealed;
 	try {
-		nonce = randomOctets(12);
+		randomInto(sealed, 12);
 	} catch (_error) {
 		return Result.err(cryptoError(
 			CryptoErrorKind.RandomFailed,
@@ -89,9 +92,11 @@ export function sealSync<P extends ByteInput, A extends ByteInput>(
 		));
 	}
 	try {
-		return Result.ok(outputBuffer(gcmSealWithNonce(
-			schedule, nonce, (typeof plainTextBytes == "string" ? plainTextBytes.asBytes() : plainTextBytes), (typeof aadBytes == "string" ? aadBytes.asBytes() : aadBytes),
-		)));
+		gcmEncryptInto(
+			schedule, nonce[0..12], (typeof aadBytes == "string" ? aadBytes.asBytes() : aadBytes),
+			plain, 0, size, sealed, 12, sealed, 12 + size,
+		);
+		return Result.ok(outputBuffer(sealed));
 	} catch (_error) {
 		return Result.err(cryptoError(
 			CryptoErrorKind.EncryptionFailed,

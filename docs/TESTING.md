@@ -407,6 +407,8 @@ Measured 2026-11-06 with the host's copied compiler: m1m (Darwin arm64), default
 
 Measured per-file costs of edit-loop checks, and the checks that do not fit the 60 s budget (`src/test/CLAUDE.md` §Edit loop).
 
+- **Module-pass checker pins, 2026-12-05:** `./msc test src/test/c/modulePassDiagnostics.ms --tests-in-dir` on a candidate of `wt/fix-macro-wire-tag-segments` (main `7b3224727df` plus the slice), rtx, 8 declared cores: **7 tests, 75 s** runner. A slow check: each test checks a small project with std twice (with and without the pass); in the edit loop run it only when the macro wire or module passes change. Load uncontrolled.
+
 - **The whole handoff index, 2026-11-21:** `./msc test src/test/handoff/index.ms --tests-in-dir` on a candidate of main `bd77269e5c0` plus the `wt/ts-satisfies` slice, rtx, 8 declared cores beside three gates: **299 files, 2139 tests, 1706 s wall** (1659 s runner). A slow check: it answers a land-gate red of `src/test/handoff/index.ms`; in the edit loop run the one module. Load uncontrolled, not a speed measurement.
 
 - **Bounded shared-artifact writers, 2026-11-16:** checked source/fixtures match tree `caf5be2e3ce251765cb80b038589613c7dea69d4` (`a12b96eb121`); the admission began at `be8b1538b801` plus that test draft, with no compiler/support change. RTX Linux, two admitted CPUs, checkout-local bootstrap `e91a3058bce4e40cd3108e6ee50855f267207ac56dd47ec321b3e80acdacaead`. One admission built the candidate with `--danger --lto=off --emit-jobs=2` (**103.239 s**, slow), then ran both consumers. Candidate SHA256 `05e61806333fe07c7bada9060f8358fa85a399a0daefdd867d8d14a4aea7a73d`, identical to the framing/self-host candidate.

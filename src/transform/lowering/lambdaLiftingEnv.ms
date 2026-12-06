@@ -84,6 +84,7 @@ export interface LiftState {
 	envStructs: Node[];
 	closureCounter: number;
 	currentFnName: string;
+	instanceScope: string;     // the generic instance being lifted, whose own counter numbers its routines; "" outside one
 	ss: ScopeStack;
 	lastUseCaptures: SymSet;   // Phase F: captures that are last-use (can be moved)
 	currentStmts: Node[];      // Phase F: current statement list (for last-use scan)
@@ -200,6 +201,7 @@ export function createLiftState(ctx: TransformContext): LiftState {
 		envStructs: [],
 		closureCounter: ctx.liftCounter,
 		currentFnName: "anon",
+		instanceScope: "",
 		ss: createScopeStack(),
 		lastUseCaptures: createSymSet(),
 		currentStmts: [],

@@ -276,7 +276,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 export function saveProgram(interp: Interpreter, entryPath: string, targetOs: string = ""): Result<Uint8Array, Diagnostic[]> {
 	const saver = savingFor(interp, targetOs);
 	if (!saver.ok) return Result.err([errorAt(entryPath, saver.error)]);
-	return saveFrom(saver.value, entryPath);
+	return asInterpreter(saver.value.system, saver.value.routines, () => saveFrom(saver.value, entryPath));
 }
 
 function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Diagnostic[]> {
@@ -1285,6 +1285,21 @@ test "an interpreter given a system compiles an import only that system holds, a
 	assert intCall(interp, routineOf(interp, "doubled"), [hostValue(boxInt(21))]) == 63;
 }
 
+test "saveProgram compiles through the interpreter's system, for its own OS and for another" {
+	const files = new Map<string, string>();
+	files.set("/virtual/app/main.ms", `import { twice } from "./lib";\nexport function doubled(n: int32): int32 { return twice(n); }\n`);
+	files.set("/virtual/app/lib.ms", `export function twice(n: int32): int32 { return n * 2; }\n`);
+	const created = createInterpreter(resolveRuntimeDir(), [], memorySystem(files, "/home/guest"));
+	if (!created.ok) throw new Error(created.error);
+	const saved = saveProgram(created.value, "/virtual/app/main.ms");
+	assert saved.ok, saved.ok ? "" : saved.error[0].message;
+	const loaded = loadProgram(saved.value);
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	assert intCall(loaded.value, routineOf(loaded.value, "doubled"), [hostValue(boxInt(21))]) == 42;
+	const forIos = saveProgram(created.value, "/virtual/app/main.ms", "ios");
+	assert forIos.ok, forIos.ok ? "" : forIos.error[0].message;
+}
+
 test "a sandboxed guest calls the routines its embedder implements" {
 	implementRoutine("embedTest.sandboxPing", (args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) + 1));
 	implementRoutineInPlace("embedTest.sandboxPong", (vm: RaiserVM): void => { hostReturnInt(vm, hostArgInt(vm, 0) * 2); });
@@ -1884,6 +1899,28 @@ test "an in-place reload quiesces the old generation and resumes the new one, an
 	const refused = reloadProgramInPlace(app, savedBytes(editor, `${dir}/main.ms`));
 	assert !refused.ok && refused.error.kind == LoadErrorKind.Rejected, refused.ok ? "reloaded" : refused.error.message;
 	if (!refused.ok) assert refused.error.message.includes("after-reload handler") && refused.error.message.includes("rolled back lifecycle.ms"), refused.error.message;
+	if (!refused.ok) assert refused.error.message.includes("cannot resume"), refused.error.message;
 	assert textOf(app, "step") == "v2 3", textOf(app, "step");
+	removeAll(dir);
+}
+
+test "a refused in-place reload names what its before-reload handler or a new initializer threw" {
+	const dir = projectDir();
+	writeFile(`${dir}/lifecycle.ms`, `@beforeReload\nfunction quiesce(): void { throw new Error("cannot quiesce"); }\n\nexport function label(): string { return "v1"; }\n`);
+	writeFile(`${dir}/main.ms`, `import { label } from "./lifecycle";\nexport function step(): string { return label(); }\n`);
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	writeFile(`${dir}/lifecycle.ms`, `export function label(): string { return "v2"; }\n`);
+	const quiesce = reloadProgramInPlace(app, savedBytes(editor, `${dir}/main.ms`));
+	assert !quiesce.ok, "reloaded past a throwing before-reload handler";
+	if (!quiesce.ok) assert quiesce.error.message.includes("before-reload handler") && quiesce.error.message.includes("cannot quiesce"), quiesce.error.message;
+	const fresh = loadProgram(savedBytes(editor, `${dir}/main.ms`));
+	assert fresh.ok, fresh.ok ? "" : fresh.error.message;
+	writeFile(`${dir}/lifecycle.ms`, `function fail(): string { throw new Error("cannot init"); }\nconst first: string = fail();\nexport function label(): string { return first; }\n`);
+	const init = reloadProgramInPlace(fresh.value, savedBytes(editor, `${dir}/main.ms`));
+	assert !init.ok, "reloaded past a throwing initializer";
+	if (!init.ok) assert init.error.message.includes("initializer") && init.error.message.includes("cannot init"), init.error.message;
 	removeAll(dir);
 }

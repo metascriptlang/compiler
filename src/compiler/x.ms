@@ -261,6 +261,6 @@ export function cmdX(projectRoot: string, args: string[], opts: CliOptions): boo
 	opts.projectRoot = root;
 	opts.resolve = loadBuildConfig(join(root, "build.ms"), false).resolve;
 	opts.extraArgs = args.slice(1, args.length);
-	cmdRunRaiser(entryPath, opts, wantCmd);
+	cmdRunRaiser(entryPath, opts, wantCmd, `${declared.packages[hit]}:${wantCmd}`);
 	return true;
 }

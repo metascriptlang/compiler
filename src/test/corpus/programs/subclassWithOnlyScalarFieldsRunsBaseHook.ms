@@ -13,9 +13,17 @@
 // @stdout: leaf hook 66
 // @stdout: base hook 66
 // @stdout: made 7
+// @stdout: made 8
+// @stdout: holder hook 88
+// @stdout: made 9
+// @stdout: holder hook 99
+// @stdout: made 10
+// @stdout: holder hook 100
+// @stdout: made 11
+// @stdout: holder hook 111
 // @stdout: ring hooks 2
 // @stdout: end
-// note: a base class's onDestroy runs for a subclass that adds only scalar fields and has no hook of its own, through a deeper subclass, a generic subclass, a Base-typed local, a Base array and the cycle collector; a subclass with its own hook runs it first and then the base's.
+// note: a base class's onDestroy runs for a subclass that adds only scalar fields and has no hook of its own, through a deeper subclass, a generic subclass, a generic subclass of a generic base (int32 and string arguments, two levels down), a plain subclass of a generic instance, a Base-typed local, a Base array and the cycle collector; a subclass with its own hook runs it first and then the base's.
 
 import { collectCycles } from "std/runtime";
 
@@ -76,6 +84,57 @@ function six(): void {
 	console.log("made 6");
 }
 
+class Holder<T> {
+	id: int32 = 1;
+	v: T;
+	constructor(v: T) {
+		this.v = v;
+	}
+}
+function onDestroy<T>(this h: Holder<T>): void {
+	console.log(`holder hook ${h.id}`);
+}
+class Pair<T> extends Holder<T> {
+	w: T;
+	constructor(v: T) {
+		super(v);
+		this.w = v;
+	}
+}
+class Tri<T> extends Pair<T> {
+	z: T;
+	constructor(v: T) {
+		super(v);
+		this.z = v;
+	}
+}
+class Fixed extends Holder<int32> {
+	k: int32 = 5;
+	constructor() {
+		super(0);
+	}
+}
+function eight(): void {
+	const p = new Pair<int32>(3);
+	p.id = 88;
+	console.log("made 8");
+}
+function nine(): void {
+	const p = new Pair<string>("s");
+	p.id = 99;
+	console.log("made 9");
+}
+function ten(): void {
+	const p = new Tri<string>("t");
+	p.id = 100;
+	console.log("made 10");
+}
+function eleven(): void {
+	const p = new Fixed();
+	p.id = 111;
+	console.log("made 11");
+}
+
 let ringHooks: int32 = 0;
 class RingBase {
 	id: int32 = 0;
@@ -102,6 +161,10 @@ four();
 five();
 six();
 seven();
+eight();
+nine();
+ten();
+eleven();
 collectCycles();
 console.log(`ring hooks ${ringHooks}`);
 console.log("end");

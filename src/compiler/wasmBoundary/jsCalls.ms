@@ -402,6 +402,37 @@ export function planJsCalls(
 	return plan;
 }
 
+function copiesOnly(c: BoundaryCallback): boolean {
+	return c.resultAwaited != true
+		&& (c.closures == null || c.closures!.every((k) => k == null));
+}
+
+export function planNamedJsCalls(
+	plan: JsCallPlan,
+	named: JsOnlyDecl[],
+	entryPath: string,
+	wasmNamesOf: (modulePath: string) => Result<string[], string>,
+	exportsOf: (modulePath: string) => ExportedSymInfo[],
+): void {
+	for (const d of named) {
+		const sym = d.decl.resolvedSym;
+		if (!isExternFunction(d.decl) || sym == null) continue;
+		const name = declName(d.decl);
+		if (plan.calls.some((c) => c.modulePath == d.modulePath && c.name == name)) continue;
+		const inWasm = wasmNamesOf(d.modulePath);
+		if (!inWasm.ok || inWasm.value.includes(name)) continue;
+		const shape = jsCallShape(d.modulePath, entryPath, sym!, d.decl.location, null, isJsOnlyFile(d.modulePath) ? [] : exportsOf(d.modulePath));
+		if (shape.callback == null || shape.errors.length > 0 || !copiesOnly(shape.callback!)) continue;
+		plan.calls.push({
+			modulePath: d.modulePath,
+			name,
+			exported: d.exported,
+			native: sym!.nativeName,
+			callback: shape.callback!,
+		});
+	}
+}
+
 function nativeCallJs(native: string, args: string[]): string {
 	if (!isNativePattern(native)) return `${native}(${args.join(", ")})`;
 	let out = "";
@@ -669,7 +700,7 @@ test "a getter, a constructor, a field initializer and a lifecycle hook that run
 	installJsOnly(null);
 }
 
-function jmsPlan(domSource: string, reachedNames: string[], wasmNames: string[]): JsCallPlan {
+function jmsPlan(domSource: string, reachedNames: string[], wasmNames: string[], bindNamed: boolean = false): JsCallPlan {
 	resetBuildState();
 	const entryPath = canonicalModulePath("src/m.ms");
 	const domPath = canonicalModulePath("src/dom.jms");
@@ -686,7 +717,37 @@ function jmsPlan(domSource: string, reachedNames: string[], wasmNames: string[])
 	const noted = new HashMap<Node, JsOnlyDecl>();
 	noteJsOnlyDecls(program, domPath, noted);
 	const reached = reachedNames.map((n: string): JsOnlyDecl => noted.get(declNamed(program, n))!);
-	return planJsCalls(reached, entryPath, (modulePath: string): Result<string[], string> => Result.ok(wasmNames));
+	const wasmNamesOf = (modulePath: string): Result<string[], string> => Result.ok(wasmNames);
+	const plan = planJsCalls(reached, entryPath, wasmNamesOf);
+	if (bindNamed) planNamedJsCalls(plan, noted.values(), entryPath, wasmNamesOf, (modulePath: string): ExportedSymInfo[] => []);
+	return plan;
+}
+
+const HYP_AND_NOW = [
+	'export extern function hyp(a: float64, b: float64): float64 from "Math.hypot(#, #)";',
+	'export extern function now(): float64 from "Date.now()";',
+].join("\n");
+
+test "a JS-only extern no wasm-placed code calls is bound after the reached ones when its values cross as copies" {
+	const plan = jmsPlan(HYP_AND_NOW, ["hyp"], [], true);
+	assert plan.errors.length == 0;
+	assert plan.calls.length == 2 && plan.calls[0].name == "hyp" && plan.calls[1].name == "now" && plan.calls[1].exported;
+}
+
+test "an unreached JS-only extern the wasm half declares itself is not bound" {
+	const plan = jmsPlan(HYP_AND_NOW, ["hyp"], ["now"], true);
+	assert plan.errors.length == 0 && plan.calls.length == 1 && plan.calls[0].name == "hyp";
+}
+
+test "an unreached JS-only extern that takes a closure, returns a Promise or cannot cross stays unbound without an error" {
+	const plan = jmsPlan([
+		'export extern function hyp(a: float64, b: float64): float64 from "Math.hypot(#, #)";',
+		'export extern function each(n: int32, f: (i: int32) => void): void from "each(#, #)";',
+		'export extern function later(): Promise<int32> from "later()";',
+		'export extern function table(m: Map<string, int32>): void from "table(#)";',
+	].join("\n"), [], [], true);
+	assert plan.errors.length == 0;
+	assert plan.calls.length == 1 && plan.calls[0].name == "hyp";
 }
 
 test "an extern function of a module that is JS-only by its file becomes a JS call" {
