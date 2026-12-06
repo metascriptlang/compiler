@@ -1,0 +1,66 @@
+// The heap region's trunk set, free-chunk index, metadata slab and split are std/core/system/heap/regionIndex.cms,
+// not runtime/allocator.c: the std module's C defines the names the kept allocator calls, and no function of it
+// calls an allocation, string or raise routine, because the allocator runs before any of those can be reached
+// and a check left on would raise, which allocates.
+// Runtime behaviour: guards allocatorReturnsIdlePages, allocatorThreadRegions, allocatorCoreContracts.
+
+import { execFileResult, cwd, env } from "std/process";
+import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
+
+const EXPORTS = ["msHeapRound", "msHeapContains", "msHeapInclude", "msHeapExclude", "msHeapSearchMapping", "msHeapInsertBig",
+	"msHeapRemoveBigHead", "msHeapRemoveBig", "msHeapFindBig", "msHeapSetNextPrevSize", "msHeapUpdateNext", "msHeapSplit"];
+const FORBIDDEN = ["msMemAlloc", "msAlloc", "msString", "msRealloc", "malloc(", "calloc(", "memset(", "memcpy(", "msRaise", "msErrorf", "msThrow", "printf("];
+
+function definesIn(text: string, name: string): boolean {
+	for (const line of text.split("\n")) {
+		if (line.contains(` ${name}(`) && line.endsWith(") {") && !line.startsWith(" ") && !line.startsWith("\t")) return true;
+	}
+	return false;
+}
+
+function moduleC(suffix: string, flags: string[]): string {
+	const root = cwd();
+	const mscEnv = env.get("MSC");
+	const msc = mscEnv != "" ? mscEnv : `${root}/msc`;
+	const at = `${root}/out/allocatorRegionIndexIsStd/${suffix}`;
+	removeAll(at);
+	ensureDir(at);
+	writeFile(`${at}/prog.ms`, "console.log(\"region\");\n");
+	const r = execFileResult(msc, ["build", `${at}/prog.ms`, "--emit=c", "--output=prog"].concat(flags), at);
+	if (r.exitCode != 0) return "error: " + r.errorOutput;
+	for (const mode of readDir(`${at}/out`)) {
+		for (const file of readDir(`${at}/out/${mode}`)) {
+			if (file.endsWith("ZheapZregionU49ndexOcms.c")) {
+				const text = readFile(`${at}/out/${mode}/${file}`);
+				return text.ok ? text.value : "error: unreadable " + file;
+			}
+		}
+	}
+	return "error: no C unit ending ZheapZregionU49ndexOcms.c";
+}
+
+function unitFault(c: string, label: string): string {
+	if (c.startsWith("error:")) return c;
+	for (const name of EXPORTS) if (!definesIn(c, name)) return `${name} is not defined by std/core/system/heap/regionIndex.cms for ${label}`;
+	for (const word of FORBIDDEN) if (c.contains(word)) return `the region index C for ${label} calls ${word}`;
+	return "";
+}
+
+test "allocatorRegionIndexIsStd: the host's region index is defined by the std module's C and calls no allocation, string or raise routine" {
+	assert unitFault(moduleC("host", []), "the host") == "", "the host";
+	assert unitFault(moduleC("release", ["--release"]), "--release") == "", "--release";
+}
+
+test "allocatorRegionIndexIsStd: Windows, Linux and bare wasm32 have the module too" {
+	assert unitFault(moduleC("windows", ["--os=windows"]), "--os=windows") == "", "--os=windows";
+	assert unitFault(moduleC("linux", ["--os=linux"]), "--os=linux") == "", "--os=linux";
+	assert unitFault(moduleC("bareWasm", ["--os=bare", "--cpu=wasm32"]), "bare wasm32") == "", "bare wasm32";
+}
+
+test "allocatorRegionIndexIsStd: the kept allocator calls the module and defines none of it" {
+	const kept = readFile(`${cwd()}/runtime/allocator.c`);
+	assert kept.ok;
+	const text = kept.ok ? kept.value : "";
+	for (const name of EXPORTS) assert !definesIn(text, name), `${name} is still defined by runtime/allocator.c`;
+	for (const name of ["msHeapMetadata", "msHeapFindTrunk", "msHeapMapping", "msHeapRemoveBigFrom"]) assert !text.contains(`${name}(`), `${name} is still in runtime/allocator.c`;
+}
