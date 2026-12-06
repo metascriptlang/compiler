@@ -414,6 +414,10 @@ Ask the owner before porting.
   `promise/future.h`, `actor/*` (3023 lines), and the engines' core: `io/engine.h`,
   `engineReadiness.c`, `engineIOCP.c`, `engineUring.c`, `net/eventLoopUring.h` (their fs-watch
   halves are free). Each needs module-level thread-locals, now available, and moves with its C callers.
+  The allocator's types and constants are in `runtime/allocatorLayout.h` (object code of `allocator.c` unchanged at -O3,
+  four configs, rtx). Its guards reach a std module's calls by `--passC=-D` on libc names and macro constants only: a name
+  the module exports cannot be renamed that way (duplicate symbol), so the page-source swap for the Core, Zero, Idle and
+  Thread fixtures waits for a `-d:`-selected page layer.
 - `iter-fusion`: `core/array.c`, `array.h`, `checkedArith.h`.
 - `std-crypto-ms`: `runtime/crypto/*` (4 files, 308 lines: `cpuFeatures.h` 173, `pureHw.h` 18, `ctValidation.h` 18,
   `randomFill.h` 99, `wc -l` 2026-12-08): `std/crypto/pure/hw.cms` compiles `pureHw.h` with the `cpuFeatures.h` it
