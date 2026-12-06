@@ -225,10 +225,9 @@ when (c) {
 	/** The payload a copy of `view` that leaves the program reads: its address and byte length, or `shared` when
 	 * another view or object holds the view's ArrayBuffer, so the copy would stop sharing it. */
 	export function leavingPayload<T>(view: TypedArray<T>): LeavingPayload {
-		const held = view.storage.store;
-		if (held == null) return { first: viewData(view.storage.own, 0) as uint64, size: view.storage.own.length as int64, shared: false };
-		if (heldCount(held as Ptr<void>) != 0) return { first: 0, size: 0, shared: true };
-		return { first: viewData(held.payload.bytes, 0) as uint64, size: held.payload.bytes.length as int64, shared: false };
+		if (view.storage.store == null) return { first: viewData(view.storage.own, 0) as uint64, size: view.storage.own.length as int64, shared: false };
+		if (heldCount(view.storage.store! as Ptr<void>) != 0) return { first: 0, size: 0, shared: true };
+		return { first: viewData(view.storage.store!.payload.bytes, 0) as uint64, size: view.storage.store!.payload.bytes.length as int64, shared: false };
 	}
 }
 
