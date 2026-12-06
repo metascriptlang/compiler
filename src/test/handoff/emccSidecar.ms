@@ -1,7 +1,7 @@
 // An emcc build writes name.js and name.wasm: both records that judge a build current name every output.
 import { writeFile, removeAll, ensureDir, remove } from "std/fs";
 import { cwd } from "std/process";
-import { writeLinkCache, isLinkCached, writeProjectCache, projectRecordCurrent } from "../../compiler/cache";
+import { emccSidecars, writeLinkCache, isLinkCached, writeProjectCache, projectRecordCurrent } from "../../compiler/cache";
 
 function put(path: string, text: string): void {
 	if (!writeFile(path, text).ok) throw new Error(`cannot write ${path}`);
@@ -26,8 +26,9 @@ function projectCurrent(dir: string): boolean {
 }
 
 function recorded(dir: string): void {
-	writeLinkCache([], [], "-flags", `${dir}/loop.js`, 0, "cc");
-	writeProjectCache([`${dir}/dep.ms`], `${dir}/loop.js`, 0, "cc", 0, "-flags");
+	const sidecars = emccSidecars(`${dir}/loop.js`);
+	writeLinkCache([], [], "-flags", `${dir}/loop.js`, 0, "cc", "", sidecars);
+	writeProjectCache([`${dir}/dep.ms`], `${dir}/loop.js`, 0, "cc", 0, "-flags", sidecars);
 }
 
 test "an emcc output with both files untouched is current" {
@@ -54,4 +55,20 @@ test "an emcc output whose wasm sidecar is missing is not current" {
 	assert !linkCurrent(dir);
 	assert !projectCurrent(dir);
 	removeAll(dir);
+}
+
+test "a js output recorded without sidecars stays current with no wasm beside it" {
+	const dir = fixture("JsOnly");
+	assert remove(`${dir}/loop.wasm`).ok;
+	writeLinkCache([], [], "-flags", `${dir}/loop.js`, 0, "cc");
+	writeProjectCache([`${dir}/dep.ms`], `${dir}/loop.js`, 0, "cc", 0, "-flags");
+	assert linkCurrent(dir);
+	assert projectCurrent(dir);
+	assert linkCurrent(dir);
+	removeAll(dir);
+}
+
+test "an html output names its js and wasm siblings" {
+	assert emccSidecars("a/page.html").join(",") == "a/page.js,a/page.wasm";
+	assert emccSidecars("a/prog").length == 0;
 }
