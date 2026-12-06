@@ -1,0 +1,25 @@
+A module calls a function-typed field of a class declared elsewhere, and a function-typed parameter of its own. Both
+read sink formals that no routine declaration holds; they are answered before analysis from the field's and the
+parameter's function type, so an edit elsewhere leaves the module green.
+#!FILE a.ms
+export class Box {
+	run: (s: string) => int32;
+	constructor(run: (s: string) => int32) {
+		this.run = run;
+	}
+}
+#!FILE b.ms
+import { Box } from "./a";
+export function go(box: Box, f: (s: string) => int32): int32 {
+	return box.run("ab") + f("c");
+}
+#!FILE main.ms
+import { Box } from "./a";
+import { go } from "./b";
+console.log(go(new Box((s: string): int32 => s.length), (s: string): int32 => s.length));
+#!STEP expect: 3; analysed-reused:
+#!FILE main.ms
+import { Box } from "./a";
+import { go } from "./b";
+console.log(go(new Box((s: string): int32 => s.length), (s: string): int32 => s.length) + 0);
+#!STEP expect: 3; analysed-reused: a.ms b.ms

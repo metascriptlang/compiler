@@ -1,0 +1,33 @@
+A module reads the hook list of a type declared elsewhere, a type with a hook and one without. The list is answered
+before analysis for every type a unit names, so an edit elsewhere leaves the reader green.
+#!FILE a.ms
+export class Item {
+	id: int32;
+	constructor(id: int32) {
+		this.id = id;
+	}
+}
+export class Plain {
+	id: int32;
+	constructor(id: int32) {
+		this.id = id;
+	}
+}
+export function onDestroy(this item: Item): void {
+	item.id = 0;
+}
+#!FILE b.ms
+import { Item, Plain } from "./a";
+export function go(n: int32): int32 {
+	const items: Item[] = [new Item(n), new Item(n + 1)];
+	const plains: Plain[] = [new Plain(n)];
+	return items.length + items[0].id + plains[0].id;
+}
+#!FILE main.ms
+import { go } from "./b";
+console.log(go(5));
+#!STEP expect: 12; analysed-reused:
+#!FILE main.ms
+import { go } from "./b";
+console.log(go(5) + 0);
+#!STEP expect: 12; analysed-reused: a.ms b.ms
