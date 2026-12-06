@@ -39,6 +39,7 @@ function main(): void {
 	const x = big(seed);
 	let y = x;
 	y.bytes[(seed + 1) % 1024] = 5;
-	logU64(wide(seed).l + y.tag + (x.bytes[seed % 1024] as uint64) + (x == y ? 1 : 0));
+	const equal = (x == y ? 1 : 0) as uint64;
+	logU64(wide(seed).l + y.tag + (x.bytes[seed % 1024] as uint64) + equal);
 }
 main();

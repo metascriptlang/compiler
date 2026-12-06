@@ -7,6 +7,8 @@
 //   B. Building proper Function/Object types for collected declarations
 
 import { callTypeInstanceHooks, callGenericTypeHook, callActorInstanceType } from "./checkerCallbacks";
+import { BlockStmtData } from "../ast/node";
+import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { firstPrivateField, refuseExtendingPrivateConstructor } from "./visibility";
 import { Node, NodeKind, NodeFlag, TypeAnnotationData, createNodeAt, makeLoc, ProgramData, FunctionDeclData, InterfaceDeclData, ExportDeclData, ClassDeclData, ActorDeclData, MethodDeclData, PropertyDeclData, ConstructorDeclData, TypeAliasDeclData, VariableDeclData, DecoratedDeclData, ExternDeclData, ExternKind, MacroDeclData, IdentifierData, MemberExprData, TypeGenericData, TypeArrayData, TypeUnionData, TypeIntersectionData, TypeFunctionData, TypeObjectData, ObjectLiteralData, TypeAssertionData, DeclKind, Type, TypeKind, TypeFlag, Symbol, SymbolKind, SymbolState, NumberLiteralData, StringLiteralData, BooleanLiteralData, BigIntLiteralData, noFieldDecorators, SourceLocation, CallingConvention, BinaryExprData, UnaryExprData, BuiltinKind, backEdges } from "../ast/node";
 import { createReadonlyArray, getAttachedOp, setAttachedOp, peelThrough, PEEL_ALIAS, peelToStructOrUnion, skipModifier, unwrapRefNullUnion, isUnknownType, isOrdinalEnum, hasGenericParams, UnifyBindings, symGenericParams, builtinGenericParams, declGenericParams, genericParamNamesOf, genericParamsOf, substituteParams, createUnifyBindings, inferredType, errorType, noneType, isUnresolvedType, createReadonlyView, getSysType, numberType, stringType, booleanType, voidType, nullType, neverType, charType, cstringType, createPrimitive, createStringLiteral, createBooleanLiteral, createEnumLiteral, createArray, createFunction, createClosureType, createStruct, createResult, createPromise, createIterator, createUnion, createGenericParam, createDistinct, createGenericInstance, instantiateGenericBody, isResult, getResultOkType, getResultErrType, createSizedArray, createSpan, createBorrow, createPtr, createCursor, createRef, createArc, createLocked, createOwned, createUnowned, isUnownedSlot, withoutUnowned, unownedOutsideArrays, noteSubclass, isPlainFunctionPointer, isOwnedRef, isAtomicRef, isValuePointee, countedReferenceOf, countedReferenceText, boxedCountedReference, boxedReferenceRefusal, boundParamName, createVar, createSink, setMinArity, assignType, isStructType, isNumeric, unwrapRef, propagateToOwner, propagateGenericParam, createConditionalType, setInferParams, evaluateConditionalType, typeDisplayName, emptyType, createTuple, findSharedBooleanDiscriminant, findSharedEnumDiscriminant, enumDiscriminantTypeOf, collectEnumDiscriminantValues, unknownType, createBrandDistinct, nonPrimitiveType, createBitSet, nullableUnionOf, isNullableShape, withoutReadonlyView, isReadonlyView, isMaybeType, isAwaitable, awaitedType, isSysType, isSharedType, createUnionInOrder, nestedViewType, ownedAlternativeOf, findViewType, createOutVar, keyOfType, indexedAccessOf, createKeyOfType, isKeyConstraint, functionSlotOf, getProperty, isPrimitiveKind, isStringLike, unifyType, numberLiteralTypeOf, markDuVariant, bindParam, declaredTypeParams, withDefaultTypeArgs, substituteBound, markDistributive, createIndexedAccessType, createMappedType, evaluateMappedType, unwrapToStruct, brandIntersection, createIntersectionType, mappedRefusal, MappedModifier, mappedIsGeneric, mappedIndexKey, mappedValueAt, peelTransparentInstance, isIterator, spelled, createSendable, createJsKept, copyTypeShallow, plainFunctionPointerType, getMinArity, viewShown, nestedViewShown, viewTypeArgumentFault } from "./types";
@@ -3399,6 +3401,11 @@ function declaresConstructor(body: Node[]): boolean {
 	return false;
 }
 
+function superStatement(args: Node[], loc: SourceLocation): Node {
+	const superCall = createNodeAt(NodeKind.CallExpr, { callee: createNodeAt(NodeKind.Identifier, { name: "super" }, loc), arguments: args, isDirectCall: true, resolvedOverloadIdx: -1 }, loc);
+	return createNodeAt(NodeKind.ExprStmt, { expr: superCall }, loc);
+}
+
 function inheritConstructor(ctx: CheckerContext, node: Node, sym: Symbol, parentSym: Symbol, parentType: Type): void {
 	const d = node.data as ClassDeclData;
 	if (!hasFlag(parentSym, SymbolFlag.HasConstructor) || declaresConstructor(d.classBody)) return;
@@ -3426,8 +3433,7 @@ function inheritConstructor(ctx: CheckerContext, node: Node, sym: Symbol, parent
 			const ref = createNodeAt(NodeKind.Identifier, { name }, loc);
 			args.push(pt.kind == TypeKind.Varargs ? createNodeAt(NodeKind.SpreadExpr, { spreadArg: ref }, loc) : ref);
 		}
-		const superCall = createNodeAt(NodeKind.CallExpr, { callee: createNodeAt(NodeKind.Identifier, { name: "super" }, loc), arguments: args, isDirectCall: true, resolvedOverloadIdx: -1 }, loc);
-		const body = createNodeAt(NodeKind.BlockStmt, { statements: [createNodeAt(NodeKind.ExprStmt, { expr: superCall }, loc)] }, loc);
+		const body = createNodeAt(NodeKind.BlockStmt, { statements: [superStatement(args, loc)] }, loc);
 		const ctorNode = createNodeAt(NodeKind.ConstructorDecl, { ctorParams: params, ctorParamTypes: typeTexts, ctorBody: body, ctorDefaults: [], ctorVisibility: "", ctorParamProps: [], ctorFlags: "" }, loc);
 		ctorNode.nodeType = createFunction(paramTypes, params, voidType());
 		ctorNode.paramLocations = locs;
@@ -3475,6 +3481,7 @@ export function resolveClass(ctx: CheckerContext, node: Node): void {
 	const memberNames: string[] = [];
 	const memberTypes: Unowned<Type>[] = [];
 	const ownOptional: string[] = [];
+	let initializerCtor: Node | null = null;
 	const optionalFields: string[] = [];
 	for (let mi = 0; mi < d.classBody.length; mi += 1) {
 		let member = d.classBody[mi];
@@ -3572,7 +3579,11 @@ export function resolveClass(ctx: CheckerContext, node: Node): void {
 				}
 			}
 		} else if (member.kind == NodeKind.ConstructorDecl) {
-			resolveConstructorType(member, sym, ctx);
+			if (routineFlagSet((member.data as ConstructorDeclData).ctorFlags).has(RoutineFlag.ImplicitDerivedConstructor)) {
+				initializerCtor = member;
+				d.classBody.splice(mi, 1);
+				mi -= 1;
+			} else resolveConstructorType(member, sym, ctx);
 		}
 	}
 	linkCtorSignatures(ctx, sym, d.classBody);
@@ -3687,6 +3698,22 @@ export function resolveClass(ctx: CheckerContext, node: Node): void {
 		}
 	}
 
+	if (initializerCtor != null) {
+		const init = initializerCtor.data as ConstructorDeclData;
+		const block = init.ctorBody.data as BlockStmtData;
+		if (hasFlag(sym, SymbolFlag.InheritsConstructor)) {
+			for (const member of d.classBody) {
+				if (member.kind != NodeKind.ConstructorDecl) continue;
+				const body = (member.data as ConstructorDeclData).ctorBody.data as BlockStmtData;
+				for (const stmt of block.statements) body.statements.push(cloneNodeKeepSem(stmt));
+			}
+		} else {
+			block.statements = [superStatement([], initializerCtor.location)].concat(block.statements);
+			init.ctorFlags = "";
+			d.classBody.push(initializerCtor);
+			resolveConstructorType(initializerCtor, sym, ctx);
+		}
+	}
 	if (hasGenerics) closeScope(ctx.table);
 	inner.typeNames = mergedNames;
 	inner.typeChildren = mergedTypes;

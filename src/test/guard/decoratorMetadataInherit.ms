@@ -102,6 +102,14 @@ class FK extends FP {
 	@probeField f: int32 = 0;
 }
 
+class WithArg {
+	constructor(public value: int32 = 7) { }
+}
+
+class DecoratedWithArg extends WithArg {
+	@probeField doubled: int32 = this.value * 2;
+}
+
 function nestedBuild(): int32 {
 	@tagA1
 	class NP { x: int32 = 1; }
@@ -132,6 +140,8 @@ function main(): int32 {
 	rc += expect(`${gB}`, "2", "twoLevelChainRead");
 	rc += expect(`${fFieldA}`, "1", "fieldDecoratorReadsParentMetadata");
 	rc += expect(`${nA}`, "1", "nestedChainRead");
+	rc += expect(`${new DecoratedWithArg(9).doubled}`, "18", "inheritedArgumentBeforeFieldInitializer");
+	rc += expect(`${new DecoratedWithArg().doubled}`, "14", "inheritedDefaultBeforeFieldInitializer");
 	if (rc == 0) { console.log("GUARD-OK decoratorMetadataInherit"); }
 	return rc;
 }
