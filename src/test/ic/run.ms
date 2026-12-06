@@ -13,6 +13,7 @@ import { readFile, writeFile, readDir, exists, ensureDir, remove, removeAll, cop
 import { parseJson } from "std/serialize/json/parser";
 import { at, length, getDynamicField } from "std/serialize/json/accessors";
 import { asString, asInt32 } from "std/serialize/json/types";
+import { checkedRowPayload, publishRows } from "../../utils/stampDirs";
 
 function slashes(p: string): string {
 	return p.replaceAll("\\", "/");
@@ -94,7 +95,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "emitted-reused"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "break-read", "emitted-reused"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -155,6 +156,25 @@ function parseCase(path: string): IcCase {
 }
 
 // `env: NAME=VALUE` sets a variable for this step's builds and the steps after it; the kept watch session sets it from its replay file.
+// Rewrites the value of the first read the stored analysed unit of a module holds and seals the file again, so that only the read is wrong; "" when done, else why not.
+function breakStoredRead(units: string, name: string): string {
+	for (const f of readDir(units)) {
+		if (!f.endsWith(".a")) continue;
+		const sealed = read(`${units}/${f}`);
+		const text = checkedRowPayload(sealed);
+		if (text == null) continue;
+		const lines = text.split("\n");
+		if (lines.length < 3 || !lines[1].startsWith("K\t") || !lines[1].endsWith(`/${name}`)) continue;
+		for (let i = 0; i < lines.length; i += 1) {
+			if (!lines[i].startsWith("R\t")) continue;
+			lines[i] = `${lines[i]}~`;
+			return publishRows(`${units}/${f}`, lines.join("\n")) ? "" : `cannot write ${units}/${f}`;
+		}
+		return `the unit of ${name} stores no read`;
+	}
+	return `no analysed unit of ${name}`;
+}
+
 function applyStepEnv(step: IcStep): void {
 	const text = step.attrs.get("env");
 	if (text == null) return;
@@ -1029,7 +1049,9 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 	for (const s of steps) for (const f of s.writes.keys()) everWritten.add(f);
 	const state = new HashMap<string, string>();
 	let watchesAnalysis = false;
+	let predictsReuse = false;
 	for (const s of steps) if (s.attrs.has("analysed-green")) watchesAnalysis = true;
+	for (const s of steps) if (s.attrs.has("analysed-reused")) predictsReuse = true;
 	env.set("MSC_NO_GLOBAL_CACHE", "1");
 	for (let k = 0; k < steps.length; k += 1) {
 		const step = steps[k];
@@ -1044,9 +1066,18 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.set("MSC_LOWER_EMITTED", "1");
 		env.set("MSC_LOWER_EMITTED_REUSE", "1");
 		env.set("MSC_CACHE_DIR", `${dir}/warmCache${k}`);
-		if (watchesAnalysis) {
+		if (watchesAnalysis || predictsReuse) {
 			env.set("MSC_LOWER_A", "1");
 			env.set("MSC_LOWER_A_CEILING", "1");
+		}
+		if (predictsReuse) {
+			env.set("MSC_LOWER_A_PROBE", "1");
+			env.set("MSC_LOWER_A_PROBE_VERIFY", "1");
+		}
+		const broken = step.attrs.get("break-read");
+		if (broken != null) {
+			const why = breakStoredRead(`${dir}/units`, broken);
+			if (why != "") reasons.push(`${where}: break-read ${broken}: ${why}`);
 		}
 		const warm = execFileResult(MSC, [...build, "--time", ...defineArgs(steps, k)], work);
 		env.delete("MSC_LOWER_UNITS");
@@ -1056,6 +1087,8 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.delete("MSC_LOWER_EMITTED_REUSE");
 		env.delete("MSC_LOWER_A");
 		env.delete("MSC_LOWER_A_CEILING");
+		env.delete("MSC_LOWER_A_PROBE");
+		env.delete("MSC_LOWER_A_PROBE_VERIFY");
 		const warmFiles: string[] = [];
 		cFilesUnder(emitted, "", warmFiles);
 		for (const f of warmFiles) put(`${dir}/warm${k}/${f}`, read(`${emitted}/${f}`));
@@ -1099,7 +1132,25 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			green.sort();
 			if (green.join(" ") != expectedGreen) reasons.push(`${where}: modules whose reads equal those of the unit before: [${green.join(" ")}], declared [${expectedGreen}]; ${lineWith(both(warm), "analysed ceiling:")}\n${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`analysed unit: red ${work}/`) || l.startsWith("analysed unit: same reads")).join("\n")}`);
 		}
-		if (watchesAnalysis) {
+		const expectedReuse = step.attrs.get("analysed-reused");
+		if (expectedReuse != null) {
+			const reuse: string[] = [];
+			const everGreen: string[] = [];
+			for (const line of both(warm).split("\n")) {
+				if (line.startsWith(`analysed reuse: green ${work}/`)) reuse.push(line.slice(`analysed reuse: green ${work}/`.length, line.length));
+				if (line.startsWith(`analysed unit: green ${work}/`)) everGreen.push(line.slice(`analysed unit: green ${work}/`.length, line.length));
+			}
+			reuse.sort();
+			if (reuse.join(" ") != expectedReuse) reasons.push(`${where}: modules the probe called green: [${reuse.join(" ")}], declared [${expectedReuse}]; ${lineWith(both(warm), "analysed-reused:")}\n${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`analysed reuse: red ${work}/`)).join("\n")}`);
+			const redWant = step.attrs.get("analysed-red");
+			if (redWant != null) {
+				const space = redWant.indexOf(" ");
+				const redLine = `analysed reuse: red ${work}/${redWant.slice(0, space)} (${redWant.slice(space + 1, redWant.length)}`;
+				if (!both(warm).split("\n").some((l: string): boolean => l.startsWith(redLine))) reasons.push(`${where}: no line '${redLine}'; ${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`analysed reuse: red ${work}/${redWant.slice(0, space)} `)).join(" | ")}`);
+			}
+			for (const m of reuse) if (!everGreen.includes(m)) reasons.push(`${where}: the probe called ${m} green, and its reads in the build are not those of the unit before`);
+		}
+		if (watchesAnalysis || predictsReuse) {
 			const conflicts = both(warm).split("\n").filter((l: string): boolean => l.startsWith("analysed unit: same reads"));
 			if (conflicts.length > 0) reasons.push(`${where}: a module whose reads equal those of the unit before analysed to another result:\n${conflicts.join("\n")}`);
 		}

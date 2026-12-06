@@ -1,0 +1,21 @@
+An edit of the module nothing imports leaves every module it imports with a stored analysed unit whose reads
+all still hold: only the edited module is called red before analysis.
+#!FILE a.ms
+export function base(): int32 {
+	return 4;
+}
+#!FILE b.ms
+import { base } from "./a";
+export function twice(): int32 {
+	return base() * 2;
+}
+#!FILE main.ms
+import { twice } from "./b";
+import { base } from "./a";
+console.log(twice() + base());
+#!STEP expect: 12; analysed-reused:
+#!FILE main.ms
+import { twice } from "./b";
+import { base } from "./a";
+console.log(twice() + base() + 1);
+#!STEP expect: 13; analysed-reused: a.ms b.ms

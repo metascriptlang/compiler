@@ -1,0 +1,22 @@
+A callee edit that changes no value its importer read: the importer still reads the callee's contract, which
+nothing settles before analysis, so the callee, its importer and the module above are all called red. The
+declared set is today's; it grows to b.ms main.ms when the contracts are settled before the decision.
+#!FILE a.ms
+export function base(): int32 {
+	return 4;
+}
+#!FILE b.ms
+import { base } from "./a";
+export function twice(): int32 {
+	return base() * 2;
+}
+#!FILE main.ms
+import { twice } from "./b";
+console.log(twice());
+#!STEP expect: 8; analysed-reused:
+#!FILE a.ms
+// the value stays
+export function base(): int32 {
+	return 4;
+}
+#!STEP expect: 8; analysed-reused:
