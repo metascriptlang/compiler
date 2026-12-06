@@ -165,3 +165,4 @@ import "./macFsWatchInStd";
 import "./dispatchLoopIsStd";
 import "./actorMessageIsStd";
 import "./futureReadsAreStd";
+import "./allocatorPagesAreStd";
