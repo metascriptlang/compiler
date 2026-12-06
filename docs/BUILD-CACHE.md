@@ -63,7 +63,7 @@ written by older compilers only, and `gate-ctl` by gates before the records.
   nothing else varied. With `--trimpath` 53 of 53 were equal (the prefix map covers the directory) and
   with `--release` 55 of 55 (no `-g`). The store key held no directory because it drops `-I` paths and
   roots are tokenised only under `--trimpath`. A debug object key now names the compile directory
-  unless a prefix map or `-fdebug-compilation-dir` hides it (`compileDirKey`, `src/compiler/cc.ms`),
+  as the build's prefix maps map it, or by the `-fdebug-compilation-dir` value (`compileDirKey`, `src/compiler/cc.ms`),
   so a debug build at another path compiles its std and runtime objects again instead of restoring
   ones that name another checkout; `--trimpath` keeps sharing them. Pinned by
   `src/test/c/debugRestoreEqualsCold.ms` (Linux only): red on `ef8b28e0fdf` (debug test fails, release
@@ -76,6 +76,16 @@ written by older compilers only, and `gate-ctl` by gates before the records.
   through path prefixes and the argument list, and its `cc` invocation sets no compile directory
   (`src/Compilation.zig` `updateCObject`, commit `16d31ceed5`), so the reference has the same gap and
   gives no mechanism to follow; rustc and Go remap by opt-in flag, which is `--trimpath` here.
+  The first form of that key returned no directory whenever any prefix map was present, though
+  `--trimpath` maps only the project root. Measured on rtx (2026-12-07, host msc `b0f951fdd31`,
+  `src/test/c/restoredObjectCompileDir.ms`): under `--trimpath` with the build started from a directory
+  outside the root, the program restored through the store differed from the cold build in 826559
+  bytes, and from a directory inside the root in 768061; on the candidate both are 0 bytes
+  (`strings` diff empty) and the pin passes, as do `debugRestoreEqualsCold.ms`, `trimpathLinkReuse.ms`
+  and the concurrent-publish check with its native group started outside the root (6 rounds, 0
+  failures). The key follows the reference's rule: it applies the debug prefix maps to the cwd
+  before hashing it and hashes a fixed compilation directory as given. Not measured: macOS and
+  Windows, and the cost of the lost sharing between directories no map covers.
 
 - **A build graph command** (`systemCommand`, `writeFiles` in `build.ms`) is keyed by its tool,
   its arguments and the content of its inputs, each input path relative to the project root
