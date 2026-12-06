@@ -8,10 +8,13 @@
 // @stdout: 3|1|0|6|2|3
 // @stdout: true|true|true|true
 // @stdout: 255|254|-300|-299|4294967296|4294967295
+// @stdout: 2147483647|-2147483648|-2147483648|2147483647
+// @stdout: 255|0|0|255
+// @stdout: 18446744073709551615|1|1|18446744073709551615
 // @stdout: 1|2|3|4
 // @exit: 0
 
-import { Atomic, memory_order } from "std/atomic";
+import { Atomic, MemoryOrder } from "std/atomic";
 
 struct Counters {
 	hits: Atomic<int32>;
@@ -22,15 +25,15 @@ function lines(): void {
 	let a: Atomic<int32> = { value: 0 };
 	a.store(5 as int32);
 	const l1 = a.load();
-	const l2 = a.fetchAdd(2 as int32, memory_order.memory_order_relaxed);
-	const l3 = a.load(memory_order.memory_order_acquire);
+	const l2 = a.fetchAdd(2 as int32, MemoryOrder.Relaxed);
+	const l3 = a.load(MemoryOrder.Acquire);
 	console.log(`${l1}|${l2}|${l3}`);
 
 	let expected = 1 as int32;
 	const miss = a.compareExchange(expected, 9 as int32);
 	console.log(`${miss}|${expected}|${a.load()}`);
 	expected = 7;
-	const hit = a.compareExchange(expected, 9 as int32, memory_order.memory_order_acq_rel);
+	const hit = a.compareExchange(expected, 9 as int32, MemoryOrder.AcquireRelease);
 	console.log(`${hit}|${a.load()}`);
 }
 
@@ -45,7 +48,7 @@ function flag(): void {
 	const first = b.load();
 	const old = b.exchange(false);
 	let expected = false;
-	const won = b.compareExchange(expected, true, memory_order.memory_order_seq_cst, memory_order.memory_order_relaxed);
+	const won = b.compareExchange(expected, true, MemoryOrder.SequentiallyConsistent, MemoryOrder.Relaxed);
 	console.log(`${first}|${old}|${b.load()}|${won}`);
 }
 
@@ -63,6 +66,25 @@ function widths(): void {
 	console.log(`${a}|${b}|${c}|${d}|${e}|${u64.load()}`);
 }
 
+function wraps(): void {
+	let a: Atomic<int32> = { value: 2147483647 };
+	const a1 = a.fetchAdd(1 as int32);
+	const a2 = a.load();
+	const a3 = a.fetchSub(1 as int32);
+	console.log(`${a1}|${a2}|${a3}|${a.load()}`);
+	let b: Atomic<uint8> = { value: 255 };
+	const b1 = b.fetchAdd(1 as uint8);
+	const b2 = b.load();
+	const b3 = b.fetchSub(1 as uint8);
+	console.log(`${b1}|${b2}|${b3}|${b.load()}`);
+	let u: Atomic<uint64> = { value: 0 };
+	u.store(18446744073709551615 as uint64);
+	const u1 = u.fetchAdd(2 as uint64);
+	const u2 = u.load();
+	const u3 = u.fetchSub(2 as uint64);
+	console.log(`${u1}|${u2}|${u3}|${u.load()}`);
+}
+
 function containers(): void {
 	let c: Counters = { hits: { value: 0 }, flags: [{ value: 0 }, { value: 0 }] };
 	c.hits.fetchAdd(1 as int32);
@@ -76,4 +98,5 @@ lines();
 ops();
 flag();
 widths();
+wraps();
 containers();
