@@ -1,4 +1,4 @@
-when (!solana && !wasm && !emcc) {
+when (!solana && !wasm && !emcc && !allocProbePages) {
 	@include("runtime/allocator.h");
 	@include("stdint.h");
 	@emit("#ifndef MS_HEAP_DISCARD_STRICT\n#define MS_HEAP_DISCARD_STRICT 0\n#endif");
@@ -305,6 +305,84 @@ when (!solana && !wasm && !emcc) {
 		@codegenDecl("_Noreturn $# $#$#")
 		function heapFreedTwice(p: Ptr<void>): never {
 			trap();
+		}
+	}
+}
+
+when (allocProbePages && !solana && !wasm && !emcc) {
+	@include("runtime/allocator.h");
+	@include("stdint.h");
+	@emit("void* msProbeTryAllocPages(size_t bytes);\nvoid msProbeDeallocPages(void* p, size_t bytes);\nvoid msProbeResetPages(void);\n_Noreturn void msProbeOutOfMemory(void);\n_Noreturn void msProbeFreedTwice(void* p);");
+
+	import { CSize } from "std/ffi/cTypes";
+
+	type Pages = Ptr<void> | null;
+
+	extern function msProbeTryAllocPages(bytes: CSize): Pages;
+	extern function msProbeDeallocPages(p: Ptr<void>, bytes: CSize): void;
+	extern function msProbeResetPages(): void;
+	extern function msProbeOutOfMemory(): never;
+	extern function msProbeFreedTwice(p: Ptr<void>): never;
+
+	@exportName("msHeapTryAllocPages")
+	@checks(false)
+	function tryAllocPages(bytes: CSize): Pages {
+		return msProbeTryAllocPages(bytes);
+	}
+
+	@exportName("msHeapDeallocPages")
+	@checks(false)
+	function deallocPages(p: Ptr<void>, bytes: CSize): void {
+		msProbeDeallocPages(p, bytes);
+	}
+
+	@exportName("msHeapResetPages")
+	@checks(false)
+	function resetPages(): void {
+		msProbeResetPages();
+	}
+
+	@exportName("msHeapOutOfMemory")
+	@codegenDecl("_Noreturn $# $#$#")
+	function heapOutOfMemory(): never {
+		msProbeOutOfMemory();
+	}
+
+	@exportName("msHeapFreedTwice")
+	@codegenDecl("_Noreturn $# $#$#")
+	function heapFreedTwice(p: Ptr<void>): never {
+		msProbeFreedTwice(p);
+	}
+
+	when (!bare) {
+		@emit("void msProbeDiscardPages(void* p, size_t bytes);\nint msProbeReusePages(void* p, size_t bytes);\nint msProbeKeepFirstPage(void* p, size_t bytes);\nvoid msProbeDropFirstPage(void* p, size_t bytes);");
+		extern function msProbeDiscardPages(p: Ptr<void>, bytes: CSize): void;
+		extern function msProbeReusePages(p: Ptr<void>, bytes: CSize): int32;
+		extern function msProbeKeepFirstPage(p: Ptr<void>, bytes: CSize): int32;
+		extern function msProbeDropFirstPage(p: Ptr<void>, bytes: CSize): void;
+
+		@exportName("msHeapDiscardPages")
+		@checks(false)
+		function discardPages(p: Ptr<void>, bytes: CSize): void {
+			msProbeDiscardPages(p, bytes);
+		}
+
+		@exportName("msHeapReusePages")
+		@checks(false)
+		function reusePages(p: Ptr<void>, bytes: CSize): int32 {
+			return msProbeReusePages(p, bytes);
+		}
+
+		@exportName("msHeapKeepFirstPage")
+		@checks(false)
+		function keepFirstPage(p: Ptr<void>, bytes: CSize): int32 {
+			return msProbeKeepFirstPage(p, bytes);
+		}
+
+		@exportName("msHeapDropFirstPage")
+		@checks(false)
+		function dropFirstPage(p: Ptr<void>, bytes: CSize): void {
+			msProbeDropFirstPage(p, bytes);
 		}
 	}
 }

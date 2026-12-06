@@ -1,6 +1,6 @@
 #include "runtime/allocator.h"
 
-#if MS_HEAP_ENABLED && !MS_HEAP_USE_MALLOC && !MS_HEAP_THREADS && !defined(__wasm__)
+#if MS_HEAP_ENABLED && !MS_HEAP_USE_MALLOC && !MS_HEAP_THREADS && !defined(__wasm__) && !defined(MS_HEAP_PROBE_PAGES)
 
 #include <stdint.h>
 
