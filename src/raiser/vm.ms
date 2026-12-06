@@ -5217,14 +5217,14 @@ function vmReleaseContents(vm: RaiserVM, handle: int64): void {
 				heapArraySetLen(vm.arrayHeap, handle, 0);
 			} else if (base == 0 && !seqUncounted(c) && seqClass(c) == RaiserRegClass.Ref) {
 				const cyclic = seqCyclic(c);
-				for (let i = seqLen(c) - 1; i >= 0; i -= 1) {
+				for (let i = 0; i < seqLen(c); i += 1) {
 					const child = seqLoad(c, i);
 					seqStore(c, i, 0);
 					if (child != 0) vmReleaseChild(vm, child, cyclic);
 				}
 			} else if (base == 0 && !seqUncounted(c) && seqClass(c) == RaiserRegClass.Dyn) {
 				const cyclic = seqCyclic(c);
-				for (let i = seqLen(c) - 1; i >= 0; i -= 1) {
+				for (let i = 0; i < seqLen(c); i += 1) {
 					const held = arrayHeldAt(vm.arrayHeap, handle, i);
 					if (!holdsCount(held.kind)) continue;
 					arrayHeldStore(vm.arrayHeap, handle, i, raiserNil());
@@ -5347,14 +5347,14 @@ function vmReleaseByPlan(vm: RaiserVM, handle: int64, plans: RaiserCopyPlan[], p
 			heapArraySetLen(vm.arrayHeap, handle, 0);
 		} else if (!seqUncounted(c) && seqClass(c) == RaiserRegClass.Ref) {
 			const cyclic = seqCyclic(c);
-			for (let i = seqLen(c) - 1; i >= 0; i -= 1) {
+			for (let i = 0; i < seqLen(c); i += 1) {
 				const held = seqLoad(c, i);
 				seqStore(c, i, 0);
 				vmReleasePlanned(vm, held, plans, plan.children[0], cyclic);
 			}
 		} else if (!seqUncounted(c) && seqClass(c) == RaiserRegClass.Dyn) {
 			const cyclic = seqCyclic(c);
-			for (let i = seqLen(c) - 1; i >= 0; i -= 1) {
+			for (let i = 0; i < seqLen(c); i += 1) {
 				const held = arrayHeldAt(vm.arrayHeap, handle, i);
 				if (!holdsCount(held.kind)) continue;
 				arrayHeldStore(vm.arrayHeap, handle, i, raiserNil());
