@@ -13,7 +13,7 @@ when (!solana && !wasm && !emcc) {
 	extern const MS_HEAP_TRUNK_BITS: uint64;
 	extern const MS_HEAP_WORD_BITS: uint64;
 	extern function msHeapOutOfMemory(): never;
-	extern function msHeapTryAllocPages(bytes: CSize): Ptr<void> | null;
+	extern function msHeapSlabPages(bytes: CSize): Ptr<void> | null;
 
 	extern struct Handle from "msHeapHandle" {}
 	extern struct Chunk from "msHeapChunk" { prevSize: CSize; size: CSize; owner: Ptr<Handle> | null; }
@@ -43,7 +43,7 @@ when (!solana && !wasm && !emcc) {
 
 	@checks(false)
 	function allocPages(bytes: CSize): Ptr<void> {
-		const p = msHeapTryAllocPages(bytes);
+		const p = msHeapSlabPages(bytes);
 		if (p == null) msHeapOutOfMemory();
 		return p as Ptr<void>;
 	}

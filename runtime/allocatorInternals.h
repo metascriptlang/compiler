@@ -23,6 +23,16 @@ MS_HEAP_API int msHeapShelveEmptied(msHeapRegion* a, int keepHeads, size_t most)
 MS_HEAP_API extern msHeapHandle msHeapOnly;
 #endif
 
+/* The region index asks for its slab pages here: under MS_HEAP_USE_MALLOC no page source is linked and the slab is never asked for. */
+static inline void* msHeapSlabPages(size_t bytes) {
+#if MS_HEAP_USE_MALLOC
+    (void)bytes;
+    return NULL;
+#else
+    return msHeapTryAllocPages(bytes);
+#endif
+}
+
 /* The region's trunk set, free-chunk index and metadata slab: std/core/system/heap/regionIndex.cms. */
 MS_HEAP_API size_t msHeapRound(size_t size, size_t alignment);
 MS_HEAP_API int msHeapContains(msHeapRegion* a, uintptr_t address);
