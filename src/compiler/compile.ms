@@ -744,6 +744,7 @@ interface A2Job {
 	preparedContracts: ContractClaim[] | null;
 	transformOps: KeyedOp[];
 	opClosure: HashSet<string>;
+	opView: HashSet<string>;
 	opMarkAt: int32;
 	opHeadEnd: int32;
 	ctorBound: string;
@@ -799,6 +800,17 @@ function importClosure(graph: ModuleGraph, modulePath: string): HashSet<string> 
 
 const _closureDigests = new HashMap<string, string>();
 
+// The modules whose lifted ops a module reuses: its imports that do not import it back. Two modules of an import
+// cycle each lift the ops they demand and the emitter keeps the smallest claimant's definition, so the C of a
+// module never depends on which of the two was lowered first.
+function opViewOf(modulePath: string, closure: HashSet<string>, closureOf: (path: string) => HashSet<string>): HashSet<string> {
+	const view = new HashSet<string>();
+	for (const path of closure) {
+		if (!closureOf(path).has(modulePath)) view.add(path);
+	}
+	return view;
+}
+
 function closureSourceText(graph: ModuleGraph, closure: HashSet<string>): string {
 	const paths: string[] = [];
 	for (const path of closure) paths.push(path);
@@ -843,7 +855,7 @@ function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	const turnBefore = beginTurnReads(job.modPath);
 	if (lowerReadsOn()) noteMacroBodies(checked, "head");
 	if (lowerReadsOn()) recordLowerRead("", "ctorBound", job.modPath, job.ctorBound);
-	enterModuleOps(job.modPath, job.opClosure);
+	enterModuleOps(job.modPath, job.opView);
 	job.opMarkAt = opMark();
 	const opts = job.opts;
 	const modPath = job.modPath;
@@ -906,7 +918,7 @@ function transformTailA2(ctx: CheckerContext, job: A2Job): Node {
 	const turnBefore = beginTurnReads(job.modPath);
 	if (lowerReadsOn()) recordLowerRead("", "asyncBody", job.modPath, job.asyncModuleBody ? "1" : "0");
 	if (lowerReadsOn()) noteMacroBodies(head.program, "tail");
-	enterModuleOps(job.modPath, job.opClosure);
+	enterModuleOps(job.modPath, job.opView);
 	const opts = job.opts;
 	const modPath = job.modPath;
 	const errBase = job.errBase;
@@ -948,7 +960,7 @@ function stopOnAnalysisErrors(ctx: CheckerContext, job: A2Job, from: int32): voi
 function prepareModuleA2(lowered: Node, ctx: CheckerContext, job: A2Job): void {
 	const readsBefore = enterLowerReads(job.modPath);
 	if (lowerReadsOn()) noteForeignSinkFormals(lowered);
-	enterModuleOps(job.modPath, job.opClosure);
+	enterModuleOps(job.modPath, job.opView);
 	const keyedOpMark = opMark();
 	ctx.gcMode = gcModeOf(job.opts.gcMode);
 	ctx.targetOs = job.opts.targetOs;
@@ -970,7 +982,7 @@ function settleContractsA2(job: A2Job): void {
 	const prepared = job.prepared;
 	if (prepared == null) return;
 	const readsBefore = enterLowerReads(job.modPath);
-	enterModuleOps(job.modPath, job.opClosure);
+	enterModuleOps(job.modPath, job.opView);
 	const keyedOpMark = opMark();
 	const _ta0 = performance.now();
 	const _fa0 = flowStart();
@@ -987,7 +999,7 @@ function settleModuleA2(ctx: CheckerContext, job: A2Job): void {
 	const prepared = job.prepared;
 	if (prepared == null) return;
 	const readsBefore = enterLowerReads(job.modPath);
-	enterModuleOps(job.modPath, job.opClosure);
+	enterModuleOps(job.modPath, job.opView);
 	const keyedOpMark = opMark();
 	const _ta0 = performance.now();
 	const _fa0 = flowStart();
@@ -1004,7 +1016,7 @@ function settleModuleA2(ctx: CheckerContext, job: A2Job): void {
 function analyzeModuleA2(hcrLifted: Node, ctx: CheckerContext, job: A2Job): Node {
 	const readsBefore = enterLowerReads(job.modPath);
 	if (lowerReadsOn()) noteForeignSinkFormals(hcrLifted);
-	enterModuleOps(job.modPath, job.opClosure);
+	enterModuleOps(job.modPath, job.opView);
 	const keyedOpMark = opMark();
 	const opts = job.opts;
 	const nativeCtx = job.nativeCtx!;
@@ -4780,6 +4792,14 @@ resetLiftedOps();
 		rwProbeAll(rw, rwOrder, raws, asyncBodies, rwClosures, overridesNow, rwCtorBound);
 		rwRegistryStart = dispatchRegistryVersion(graph.dispatchRegistry);
 	}
+	const closures = new HashMap<string, HashSet<string>>();
+	const opClosureOf = (path: string): HashSet<string> => {
+		const held = closures.get(path) ?? (rwClosures.get(path) ?? null);
+		if (held != null) return held;
+		const made = importClosure(graph, path);
+		closures.set(path, made);
+		return made;
+	};
 	const ctxBefore: int32[][] = [];
 	if (unitsMode == "write") for (const cm of checkedMods) ctxBefore.push(loweredCtxWatch(cm.ctx));
 	for (const at of lowerOrder) {
@@ -4811,7 +4831,8 @@ resetLiftedOps();
 			prepared: null,
 			preparedContracts: null,
 			transformOps: [],
-			opClosure: rwClosures.has(modPath) ? rwClosures.get(modPath)! : importClosure(graph, modPath),
+			opClosure: opClosureOf(modPath),
+			opView: opViewOf(modPath, opClosureOf(modPath), opClosureOf),
 			opMarkAt: 0,
 			opHeadEnd: 0,
 			ctorBound: rwCtorBound.get(modPath) ?? "",
@@ -4824,7 +4845,7 @@ resetLiftedOps();
 			continue;
 		}
 		if (session.keep) {
-			enterModuleOps(modPath, job.opClosure);
+			enterModuleOps(modPath, job.opView);
 			const earlier = session.lowerClaims.get(modPath);
 			if (earlier != null) {
 				reuseClones(writeTables, earlier.contracts);
@@ -4852,7 +4873,7 @@ resetLiftedOps();
 				const verdict = rwLoad(rw, modPath, ctx);
 				if (verdict.loaded) {
 					const pub = verdict.pub!;
-					enterModuleOps(modPath, job.opClosure);
+					enterModuleOps(modPath, job.opView);
 					replayOps(pub.pub.ops.slice(0, pub.pub.headOps));
 					leaveModuleOps();
 					replayOffers(modPath, pub.pub.offers);
@@ -4925,7 +4946,7 @@ resetLiftedOps();
 				const pub = loadedUnit.pub!;
 				stageTApply(loadedUnit.open!);
 				registerModuleProgram(tailPath, pub.tree);
-				enterModuleOps(tailPath, st.job.opClosure);
+				enterModuleOps(tailPath, st.job.opView);
 				replayOps(pub.pub.ops.slice(pub.pub.headOps, pub.pub.ops.length));
 				leaveModuleOps();
 				const unminted = replayMints(pub.pub.mints.slice(pub.pub.mintsHead, pub.pub.mints.length), (path: string): CheckerContext | null => rwCtxOf.get(path) ?? null);
@@ -5003,7 +5024,7 @@ resetLiftedOps();
 			const cm = checkedMods[loadJobs[k].at];
 			const modPath = cm.modPath;
 			const pub = loaded[k].pub;
-			enterModuleOps(modPath, loadJobs[k].job.opClosure);
+			enterModuleOps(modPath, loadJobs[k].job.opView);
 			replayOps(pub.ops);
 			leaveModuleOps();
 			replayOffers(modPath, pub.offers);
