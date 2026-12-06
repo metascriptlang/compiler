@@ -665,8 +665,18 @@ function wideTierPresent(): boolean {
 @inline
 function takeVector(ref st: PolyState, m: Readonly<Ptr<uint8>>, blocks: int64): int64 {
 	when (amd64 || x86_64) {
-		const rp = st.rp as Ptr<uint64>;
-		const wide = poly1305IfmaBlocks(rp + 40, rp, m, blocks);
+		@noInit let hl: uint64[3];
+		const hlp = hl as Ptr<uint64>;
+		hl[0] = st.h0;
+		hl[1] = st.h1;
+		hl[2] = st.h2;
+		const wide = poly1305IfmaBlocks(hlp, st.rp as Ptr<uint64>, m, blocks);
+		if (wide > 0) {
+			st.h0 = hl[0];
+			st.h1 = hl[1];
+			st.h2 = hl[2];
+		}
+		wipeWords(hlp, 3);
 		if (wide > 0) return wide;
 		return polyVecBlocks(st, m, blocks);
 	} else when (arm64) {
