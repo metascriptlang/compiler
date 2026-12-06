@@ -5904,6 +5904,26 @@ that takes a plain pointer (`cmp: (a: Ptr<void>, b: Ptr<void>) => int32` bound t
 fails in the C compiler: the declaration says the C function takes a closure, and a foreign
 declaration is trusted. Write `CFunction<…>` there.
 
+#### Functions that raise nothing: `NoThrow<F>`
+
+`NoThrow<F>` is the function type `F` that raises nothing, the counterpart of `raises: []` on a proc type: a call through a `NoThrow` value carries no error-flag test and does not make its caller a raiser. It wraps a closure type or `CFunction<F>`:
+
+```ms
+type Visit = NoThrow<CFunction<(p: Ptr<void>) => void>>;
+struct Table { visit: Visit; }
+function calm(p: Ptr<void>): void { }
+const t: Table = { visit: calm };   // converts: the checker sees calm raise nothing
+function run(t: Table, p: Ptr<void>): void { t.visit(p); }   // no test after the call; run is not a raiser
+```
+
+- A function value converts to `NoThrow<F>` only where the checker sees it raise nothing: a module function, an extern without `@throws`, or a lambda whose body raises nothing. One that throws, calls a raiser or is marked `@throws` is refused naming the cause; a function value of unknown raises (a `CFunction<F>` parameter) is refused. `x as NoThrow<F>` asserts it, unchecked.
+- The refusal runs at every slot site tested: argument (generic and not), `return`, array element and `push`, default parameter, nested literal field, both arms of a conditional, both sides of `??`, class field initializer, assignment to a variable or a field.
+- A `NoThrow<F>` value converts to `F`. `Box<NoThrow<F>>` and `Box<F>`, and `NoThrow<F>[]` and `F[]`, are distinct and refused in both directions. A generic struct field `NoThrow<CFunction<(x: T) => void>>` holds the quiet function through each instance.
+- `type Wrap<F> = NoThrow<F>` is refused (`NoThrow<F> takes a function type, got 'F'`), as `CFunction<F>` and `Sendable<F>` refuse a type parameter.
+- The verdict is read off the callee expression's type: field, parameter, local, cast, `!`, an `if` narrowing and a call result.
+
+Measured 2026-12-06 on m1m with a candidate of `wt/std-ms-string-lane-nothrow`: `src/test/c/raiseChecks.ms` 26/26 (3 of the 4 new tests red on the base `raises.ms`); `src/test/handoff/noThrowSites.ms` 6/6; corpus `noThrowFunctionValue` prints `55 110 55 54 33` on c, danger, js, esm and the Raiser. Not verified: a `NoThrow` value on the Raiser called with a call as its argument stops at module init with `Move … across register classes` (`noThrowFunctionValueNestedCall`, `@xfail(raiser)`; the same call through `CFunction<F>` runs); a conditional arm that is itself a `NoThrow` value.
+
 #### Extern structs
 
 ```ms
