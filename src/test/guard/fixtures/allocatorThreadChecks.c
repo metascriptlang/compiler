@@ -24,6 +24,7 @@
 #define msHeapFreedTwice msHeapThreadProbeFreedTwice
 #define msHeapKeepFirstPage msHeapThreadProbeKeepFirstPage
 #define msHeapDropFirstPage msHeapThreadProbeDropFirstPage
+#define msHeapShelveEmptied msHeapThreadProbeShelveEmptied
 #define MS_HEAP_KEPT_FIRST_PAGES 2
 #include "../../../../runtime/allocator.c"
 #include <stdio.h>

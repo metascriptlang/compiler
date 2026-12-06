@@ -115,6 +115,7 @@ import "./drc/lock";
 import "./drc/ledger";
 import "./drc/stat";
 import "./heap/pages";
+import "./heap/regionIndex";
 import "./numLitConv";
 when (hcr && c) {
 	import "../../hcr/threadVars";

@@ -148,15 +148,6 @@ static void msHeapCopy(void* dest, const void* source, size_t size) {
 
 #include "allocatorInternals.h"
 
-static msHeapHandle* msHeapOwnerOf(msHeapRegion* a) {
-    return (msHeapHandle*)((unsigned char*)a - offsetof(msHeapHandle, region));
-}
-
-static size_t msHeapRound(size_t size, size_t alignment) {
-    if (size > SIZE_MAX - (alignment - 1)) msHeapOutOfMemory();
-    return (size + alignment - 1) & ~(alignment - 1);
-}
-
 static void* msHeapAllocPages(size_t bytes) {
     void* p = msHeapTryAllocPages(bytes);
     if (!p) msHeapOutOfMemory();
@@ -341,164 +332,12 @@ static inline __attribute__((always_inline)) void msHeapSendFree(msHeapHandle* h
 
 #else
 
-static msHeapHandle msHeapOnly;
+MS_HEAP_API msHeapHandle msHeapOnly;
 #define msHeapHere() MS_HEAP_REGION(&msHeapOnly)
 void msHeapThreadRelease(void) {}
 void msHeapThreadFlush(void) {}
 
 #endif
-
-static void* msHeapMetadata(msHeapRegion* a, size_t size) {
-    msHeapSlab* slab = a->metadata;
-    if (!slab || size > slab->remaining) {
-        slab = msHeapAllocPages(MS_HEAP_PAGE_SIZE);
-        slab->next = a->metadata;
-        slab->remaining = MS_HEAP_PAGE_SIZE - sizeof(*slab);
-        slab->acc = sizeof(*slab);
-        a->metadata = slab;
-    }
-    void* result = (unsigned char*)slab + slab->acc;
-    slab->acc += size;
-    slab->remaining -= size;
-    msHeapZero(result, size);
-    return result;
-}
-
-static msHeapTrunk* msHeapFindTrunk(msHeapRegion* a, uintptr_t key) {
-    msHeapTrunk* trunk = a->starts[key & 255];
-    while (trunk && trunk->key != key) trunk = trunk->next;
-    return trunk;
-}
-
-static int msHeapContains(msHeapRegion* a, uintptr_t address) {
-    uintptr_t page = address / MS_HEAP_PAGE_SIZE;
-    msHeapTrunk* trunk = msHeapFindTrunk(a, page >> MS_HEAP_TRUNK_SHIFT);
-    size_t bit = page & (MS_HEAP_TRUNK_BITS - 1);
-    return trunk && (trunk->bits[bit / MS_HEAP_WORD_BITS] &
-                     ((uintptr_t)1 << (bit % MS_HEAP_WORD_BITS))) != 0;
-}
-
-static void msHeapInclude(msHeapRegion* a, uintptr_t address) {
-    uintptr_t page = address / MS_HEAP_PAGE_SIZE;
-    uintptr_t key = page >> MS_HEAP_TRUNK_SHIFT;
-    msHeapTrunk* trunk = msHeapFindTrunk(a, key);
-    if (!trunk) {
-        trunk = msHeapMetadata(a, sizeof(*trunk));
-        trunk->key = key;
-        trunk->next = a->starts[key & 255];
-        a->starts[key & 255] = trunk;
-    }
-    size_t bit = page & (MS_HEAP_TRUNK_BITS - 1);
-    trunk->bits[bit / MS_HEAP_WORD_BITS] |= (uintptr_t)1 << (bit % MS_HEAP_WORD_BITS);
-}
-
-static void msHeapExclude(msHeapRegion* a, uintptr_t address) {
-    uintptr_t page = address / MS_HEAP_PAGE_SIZE;
-    msHeapTrunk* trunk = msHeapFindTrunk(a, page >> MS_HEAP_TRUNK_SHIFT);
-    size_t bit = page & (MS_HEAP_TRUNK_BITS - 1);
-    if (trunk) trunk->bits[bit / MS_HEAP_WORD_BITS] &=
-        ~((uintptr_t)1 << (bit % MS_HEAP_WORD_BITS));
-}
-
-static unsigned msHeapMsBit(uint32_t bits) {
-    unsigned result = 0;
-    while (bits >>= 1) ++result;
-    return result;
-}
-
-static unsigned msHeapLsBit(uint32_t bits) {
-    return msHeapMsBit(bits & (0u - bits));
-}
-
-static void msHeapMapping(size_t size, unsigned* fl, unsigned* sl) {
-    unsigned high = msHeapMsBit((uint32_t)size);
-    *sl = (unsigned)(size >> (high - 5)) - MS_HEAP_SL_COUNT;
-    *fl = high - MS_HEAP_FL_OFFSET;
-}
-
-static size_t msHeapSearchMapping(size_t size, unsigned* fl, unsigned* sl) {
-    unsigned high = msHeapMsBit((uint32_t)size);
-    size_t step = msHeapRound((size_t)1 << (high - 5), MS_HEAP_PAGE_SIZE);
-    size = msHeapRound(size, step);
-    if (size > MS_HEAP_MAX_BIG) size = MS_HEAP_MAX_BIG;
-    msHeapMapping(size, fl, sl);
-    return size;
-}
-
-static void msHeapInsertBig(msHeapRegion* a, msHeapBig* chunk) {
-    unsigned fl, sl;
-    msHeapMapping(chunk->base.size, &fl, &sl);
-    chunk->prev = NULL;
-    chunk->next = a->matrix[fl][sl];
-    if (chunk->next) chunk->next->prev = chunk;
-    a->matrix[fl][sl] = chunk;
-    a->slBitmap[fl] |= (uint32_t)1 << sl;
-    a->flBitmap |= (uint32_t)1 << fl;
-}
-
-static void msHeapRemoveBigFrom(msHeapRegion* a, msHeapBig* chunk, unsigned fl, unsigned sl) {
-    if (chunk->next) chunk->next->prev = chunk->prev;
-    if (chunk->prev) chunk->prev->next = chunk->next;
-    else a->matrix[fl][sl] = chunk->next;
-    if (!a->matrix[fl][sl]) {
-        a->slBitmap[fl] &= ~((uint32_t)1 << sl);
-        if (!a->slBitmap[fl]) a->flBitmap &= ~((uint32_t)1 << fl);
-    }
-    chunk->next = chunk->prev = NULL;
-}
-
-static inline void msHeapRemoveBigHead(msHeapRegion* a, msHeapBig* chunk, unsigned fl, unsigned sl) {
-    msHeapBig* next = chunk->next;
-    a->matrix[fl][sl] = next;
-    if (next) next->prev = NULL;
-    else {
-        a->slBitmap[fl] &= ~((uint32_t)1 << sl);
-        if (!a->slBitmap[fl]) a->flBitmap &= ~((uint32_t)1 << fl);
-    }
-    chunk->next = chunk->prev = NULL;
-}
-
-static void msHeapRemoveBig(msHeapRegion* a, msHeapBig* chunk) {
-    unsigned fl, sl;
-    msHeapMapping(chunk->base.size, &fl, &sl);
-    msHeapRemoveBigFrom(a, chunk, fl, sl);
-}
-
-static msHeapBig* msHeapFindBig(msHeapRegion* a, unsigned fl, unsigned sl, unsigned* foundFl, unsigned* foundSl) {
-    uint32_t bits = a->slBitmap[fl] & (UINT32_MAX << sl);
-    if (!bits) {
-        bits = a->flBitmap & (UINT32_MAX << (fl + 1));
-        if (!bits) return NULL;
-        fl = msHeapLsBit(bits);
-        bits = a->slBitmap[fl];
-    }
-    *foundFl = fl;
-    *foundSl = msHeapLsBit(bits);
-    return a->matrix[fl][*foundSl];
-}
-
-static void msHeapSetNextPrevSize(msHeapBig* chunk, uintptr_t address) {
-    msHeapChunk* next = (msHeapChunk*)address;
-    next->prevSize = chunk->base.size | (next->prevSize & 1);
-}
-
-static void msHeapUpdateNext(msHeapRegion* a, msHeapBig* chunk) {
-    uintptr_t address = (uintptr_t)chunk + chunk->base.size;
-    if (msHeapContains(a, address)) msHeapSetNextPrevSize(chunk, address);
-}
-
-static msHeapBig* msHeapSplit(msHeapRegion* a, msHeapBig* chunk, size_t size) {
-    msHeapBig* rest = (msHeapBig*)((unsigned char*)chunk + size);
-    msHeapSetSize(&rest->base, chunk->base.size - size);
-    rest->base.prevSize = size;
-    msHeapSetOwner(&rest->base, msHeapOwnerOf(a));
-    rest->next = rest->prev = NULL;
-    rest->zeroed = chunk->zeroed;
-    msHeapSetSize(&chunk->base, size);
-    msHeapInclude(a, (uintptr_t)rest);
-    msHeapUpdateNext(a, rest);
-    return rest;
-}
 
 #if MS_HEAP_THREADS
 #if defined(_WIN32)
@@ -798,15 +637,13 @@ static __attribute__((noinline)) void msHeapShelveSmall(msHeapRegion* a, msHeapS
     a->empties = chunk;
 }
 
-#define MS_HEAP_EMPTIED_END ((msHeapSmall*)1)
-
 static __attribute__((noinline)) void msHeapNoteEmptied(msHeapRegion* a, msHeapSmall* chunk) {
     if (chunk->emptiedNext) return;
     chunk->emptiedNext = a->emptied ? a->emptied : MS_HEAP_EMPTIED_END;
     a->emptied = chunk;
 }
 
-static int msHeapShelveEmptied(msHeapRegion* a, int keepHeads, size_t most) {
+int msHeapShelveEmptied(msHeapRegion* a, int keepHeads, size_t most) {
     msHeapSmall* shelved = NULL;
     msHeapSmall** tail = &shelved;
     while (a->emptied && most--) {
@@ -834,10 +671,6 @@ static __attribute__((noinline)) void msHeapRelistSmall(msHeapRegion* a, msHeapS
     if (chunk->next) chunk->next->prev = chunk;
     head->next = chunk;
     if (chunk->free == MS_HEAP_SMALL_ROOM) msHeapNoteEmptied(a, chunk);
-}
-
-static uintptr_t msHeapHomeMark(msHeapSmall* chunk) {
-    return (uintptr_t)chunk ^ (uintptr_t)0x9e3779b97f4a7c15u;
 }
 
 static size_t msHeapCellOffset(msHeapSmall* chunk, msHeapCell* cell) {

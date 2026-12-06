@@ -24,6 +24,7 @@
 #define msHeapFreedTwice msHeapIdleProbeFreedTwice
 #define msHeapKeepFirstPage msHeapIdleProbeKeepFirstPage
 #define msHeapDropFirstPage msHeapIdleProbeDropFirstPage
+#define msHeapShelveEmptied msHeapIdleProbeShelveEmptied
 #include <stdint.h>
 static int64_t probeNowMs = 1000300;
 static unsigned probeClockReads;

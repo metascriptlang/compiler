@@ -1,0 +1,246 @@
+when (!solana && !wasm && !emcc) {
+	@include("runtime/allocatorInternals.h");
+	@include("stdint.h");
+
+	import { CSize, UIntPtr } from "std/ffi/cTypes";
+
+	extern const SIZE_MAX: CSize;
+	extern const MS_HEAP_PAGE_SIZE: uint64;
+	extern const MS_HEAP_MAX_BIG: uint64;
+	extern const MS_HEAP_FL_OFFSET: uint32;
+	extern const MS_HEAP_SL_COUNT: uint32;
+	extern const MS_HEAP_TRUNK_SHIFT: UIntPtr;
+	extern const MS_HEAP_TRUNK_BITS: uint64;
+	extern const MS_HEAP_WORD_BITS: uint64;
+	extern function msHeapOutOfMemory(): never;
+	extern function msHeapTryAllocPages(bytes: CSize): Ptr<void> | null;
+
+	extern struct Handle from "msHeapHandle" {}
+	extern struct Chunk from "msHeapChunk" { prevSize: CSize; size: CSize; owner: Ptr<Handle> | null; }
+	extern struct Big from "msHeapBig" { base: Chunk; next: Ptr<Big> | null; prev: Ptr<Big> | null; zeroed: CSize; }
+	extern struct Trunk from "msHeapTrunk" { next: Ptr<Trunk> | null; key: UIntPtr; bits: UIntPtr[16]; }
+	extern struct Slab from "msHeapSlab" { remaining: CSize; acc: CSize; next: Ptr<Slab> | null; }
+	const ALL_BITS: uint32 = 0xFFFFFFFF;
+	type Row = (Ptr<Big> | null)[32];
+	extern struct Region from "msHeapRegion" {
+		flBitmap: uint32;
+		slBitmap: uint32[24];
+		matrix: Row[24];
+		metadata: Ptr<Slab> | null;
+		starts: (Ptr<Trunk> | null)[256];
+	}
+
+	extern function msHeapOwnerOf(a: Ptr<Region>): Ptr<Handle>;
+	extern function msHeapSetSize(ref base: Chunk, size: CSize): void;
+	extern function msHeapSetOwner(ref base: Chunk, owner: Ptr<Handle>): void;
+
+	@exportName("msHeapRound")
+	@checks(false)
+	function round(size: CSize, alignment: CSize): CSize {
+		if (size > SIZE_MAX - (alignment - 1)) msHeapOutOfMemory();
+		return (size + alignment - 1) & ~(alignment - 1);
+	}
+
+	@checks(false)
+	function allocPages(bytes: CSize): Ptr<void> {
+		const p = msHeapTryAllocPages(bytes);
+		if (p == null) msHeapOutOfMemory();
+		return p as Ptr<void>;
+	}
+
+	@checks(false)
+	function metadata(a: Ptr<Region>, size: CSize): Ptr<void> {
+		let slab = a.metadata;
+		if (slab == null || size > slab.remaining) {
+			const fresh = allocPages(MS_HEAP_PAGE_SIZE as CSize) as Ptr<Slab>;
+			fresh.next = a.metadata;
+			fresh.remaining = (MS_HEAP_PAGE_SIZE as CSize) - (sizeof Slab as CSize);
+			fresh.acc = sizeof Slab as CSize;
+			a.metadata = fresh;
+			slab = fresh;
+		}
+		const result = ((slab as uint64) + (slab.acc as uint64)) as Ptr<uint8>;
+		slab.acc += size;
+		slab.remaining -= size;
+		for (let i: CSize = 0; i < size; ++i) result[i] = 0;
+		return result as Ptr<void>;
+	}
+
+	@checks(false)
+	function findTrunk(a: Ptr<Region>, key: UIntPtr): Ptr<Trunk> | null {
+		let trunk = a.starts[key & 255];
+		while (trunk != null && trunk.key != key) trunk = trunk.next;
+		return trunk;
+	}
+
+	@exportName("msHeapContains")
+	@checks(false)
+	function contains(a: Ptr<Region>, address: UIntPtr): int32 {
+		const page = address / (MS_HEAP_PAGE_SIZE as UIntPtr);
+		const trunk = findTrunk(a, page >> MS_HEAP_TRUNK_SHIFT);
+		const bit = page & ((MS_HEAP_TRUNK_BITS as UIntPtr) - 1);
+		if (trunk == null) return 0;
+		return (trunk.bits[bit / (MS_HEAP_WORD_BITS as UIntPtr)] & ((1 as UIntPtr) << (bit % (MS_HEAP_WORD_BITS as UIntPtr)))) != 0 ? 1 : 0;
+	}
+
+	@exportName("msHeapInclude")
+	@checks(false)
+	function include(a: Ptr<Region>, address: UIntPtr): void {
+		const page = address / (MS_HEAP_PAGE_SIZE as UIntPtr);
+		const key = page >> MS_HEAP_TRUNK_SHIFT;
+		let trunk = findTrunk(a, key);
+		if (trunk == null) {
+			const fresh = metadata(a, sizeof Trunk as CSize) as Ptr<Trunk>;
+			fresh.key = key;
+			fresh.next = a.starts[key & 255];
+			a.starts[key & 255] = fresh;
+			trunk = fresh;
+		}
+		const bit = page & ((MS_HEAP_TRUNK_BITS as UIntPtr) - 1);
+		trunk.bits[bit / (MS_HEAP_WORD_BITS as UIntPtr)] |= (1 as UIntPtr) << (bit % (MS_HEAP_WORD_BITS as UIntPtr));
+	}
+
+	@exportName("msHeapExclude")
+	@checks(false)
+	function exclude(a: Ptr<Region>, address: UIntPtr): void {
+		const page = address / (MS_HEAP_PAGE_SIZE as UIntPtr);
+		const trunk = findTrunk(a, page >> MS_HEAP_TRUNK_SHIFT);
+		const bit = page & ((MS_HEAP_TRUNK_BITS as UIntPtr) - 1);
+		if (trunk != null) trunk.bits[bit / (MS_HEAP_WORD_BITS as UIntPtr)] &= ~((1 as UIntPtr) << (bit % (MS_HEAP_WORD_BITS as UIntPtr)));
+	}
+
+	@checks(false)
+	function msBit(value: uint32): uint32 {
+		let bits = value;
+		let result: uint32 = 0;
+		bits >>= 1;
+		while (bits != 0) {
+			++result;
+			bits >>= 1;
+		}
+		return result;
+	}
+
+	@checks(false)
+	function lsBit(bits: uint32): uint32 {
+		return msBit(bits & ((0 as uint32) - bits));
+	}
+
+	@checks(false)
+	function mapping(size: CSize, out fl: uint32, out sl: uint32): void {
+		const high = msBit(size as uint32);
+		sl = ((size >> ((high - 5) as CSize)) as uint32) - MS_HEAP_SL_COUNT;
+		fl = high - MS_HEAP_FL_OFFSET;
+	}
+
+	@exportName("msHeapSearchMapping")
+	@checks(false)
+	function searchMapping(request: CSize, out fl: uint32, out sl: uint32): CSize {
+		const high = msBit(request as uint32);
+		const step = round((1 as CSize) << ((high - 5) as CSize), MS_HEAP_PAGE_SIZE as CSize);
+		let size = round(request, step);
+		if (size > (MS_HEAP_MAX_BIG as CSize)) size = MS_HEAP_MAX_BIG as CSize;
+		mapping(size, fl, sl);
+		return size;
+	}
+
+	@exportName("msHeapInsertBig")
+	@checks(false)
+	function insertBig(a: Ptr<Region>, chunk: Ptr<Big>): void {
+		const none: Ptr<Big> | null = null;
+		let fl: uint32 = 0;
+		let sl: uint32 = 0;
+		mapping(chunk.base.size, fl, sl);
+		chunk.prev = none;
+		chunk.next = a.matrix[fl][sl];
+		if (chunk.next != null) chunk.next.prev = chunk;
+		a.matrix[fl][sl] = chunk;
+		a.slBitmap[fl] |= (1 as uint32) << sl;
+		a.flBitmap |= (1 as uint32) << fl;
+	}
+
+	@checks(false)
+	function removeBigFrom(a: Ptr<Region>, chunk: Ptr<Big>, fl: uint32, sl: uint32): void {
+		const none: Ptr<Big> | null = null;
+		if (chunk.next != null) chunk.next.prev = chunk.prev;
+		if (chunk.prev != null) chunk.prev.next = chunk.next;
+		else a.matrix[fl][sl] = chunk.next;
+		if (a.matrix[fl][sl] == null) {
+			a.slBitmap[fl] &= ~((1 as uint32) << sl);
+			if (a.slBitmap[fl] == 0) a.flBitmap &= ~((1 as uint32) << fl);
+		}
+		chunk.next = none;
+		chunk.prev = none;
+	}
+
+	@exportName("msHeapRemoveBigHead")
+	@checks(false)
+	function removeBigHead(a: Ptr<Region>, chunk: Ptr<Big>, fl: uint32, sl: uint32): void {
+		const none: Ptr<Big> | null = null;
+		const next = chunk.next;
+		a.matrix[fl][sl] = next;
+		if (next != null) next.prev = none;
+		else {
+			a.slBitmap[fl] &= ~((1 as uint32) << sl);
+			if (a.slBitmap[fl] == 0) a.flBitmap &= ~((1 as uint32) << fl);
+		}
+		chunk.next = none;
+		chunk.prev = none;
+	}
+
+	@exportName("msHeapRemoveBig")
+	@checks(false)
+	function removeBig(a: Ptr<Region>, chunk: Ptr<Big>): void {
+		let fl: uint32 = 0;
+		let sl: uint32 = 0;
+		mapping(chunk.base.size, fl, sl);
+		removeBigFrom(a, chunk, fl, sl);
+	}
+
+	@exportName("msHeapFindBig")
+	@checks(false)
+	function findBig(a: Ptr<Region>, fl: uint32, sl: uint32, ref foundFl: uint32, ref foundSl: uint32): Ptr<Big> | null {
+		let level = fl;
+		let bits = a.slBitmap[level] & (ALL_BITS << sl);
+		if (bits == 0) {
+			bits = a.flBitmap & (ALL_BITS << (level + 1));
+			if (bits == 0) return null;
+			level = lsBit(bits);
+			bits = a.slBitmap[level];
+		}
+		foundFl = level;
+		foundSl = lsBit(bits);
+		return a.matrix[level][foundSl];
+	}
+
+	@exportName("msHeapSetNextPrevSize")
+	@checks(false)
+	function setNextPrevSize(chunk: Ptr<Big>, address: UIntPtr): void {
+		const next = (address as uint64) as Ptr<Chunk>;
+		next.prevSize = chunk.base.size | (next.prevSize & 1);
+	}
+
+	@exportName("msHeapUpdateNext")
+	@checks(false)
+	function updateNext(a: Ptr<Region>, chunk: Ptr<Big>): void {
+		const address = ((chunk as uint64) + (chunk.base.size as uint64)) as UIntPtr;
+		if (contains(a, address) != 0) setNextPrevSize(chunk, address);
+	}
+
+	@exportName("msHeapSplit")
+	@checks(false)
+	function split(a: Ptr<Region>, chunk: Ptr<Big>, size: CSize): Ptr<Big> {
+		const none: Ptr<Big> | null = null;
+		const rest = ((chunk as uint64) + (size as uint64)) as Ptr<Big>;
+		msHeapSetSize(rest.base, chunk.base.size - size);
+		rest.base.prevSize = size;
+		msHeapSetOwner(rest.base, msHeapOwnerOf(a));
+		rest.next = none;
+		rest.prev = none;
+		rest.zeroed = chunk.zeroed;
+		msHeapSetSize(chunk.base, size);
+		include(a, (rest as uint64) as UIntPtr);
+		updateNext(a, rest);
+		return rest;
+	}
+}
