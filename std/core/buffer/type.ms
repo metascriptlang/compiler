@@ -53,18 +53,25 @@ export class Buffer extends Uint8Array {
 		return this.subarray(begin, end);
 	}
 
+	@inline
 	fill(value: number, offset: number = 0, end: number = this.length): Buffer {
 		const length = this.length;
-		if (offset >= 0 && offset < end && end <= length && end <= 2147483647 && Math.trunc(offset) == offset && Math.trunc(end) == end) {
-			const byte = lowByte(value);
-			when (c) {
-				const into: Span<uint8> = this;
-				const from = offset as int64;
-				cMemset(((into as Ptr<void>) as Ptr<uint8>) + from, byte as int32, ((end as int64) - from) as uint64);
-			} else {
-				super.fill(byte, offset, end);
+		// The constant bounds let both `as int64` drop their range check in --release and the round trip test whole numbers without a libm call.
+		if (offset >= 0 && offset < end && end <= length && end <= 2147483647 && offset <= 2147483647) {
+			const from = offset as int64;
+			const to = end as int64;
+			if ((from as number) == offset && (to as number) == end) {
+				const byte = lowByte(value);
+				when (c) {
+					const into: Span<uint8> = this;
+					cMemset(((into as Ptr<void>) as Ptr<uint8>) + from, byte as int32, (to - from) as uint64);
+				} else {
+					super.fill(byte, offset, end);
+				}
+				return this;
 			}
-		} else fillsRange(offset, end, length);
+		}
+		fillsRange(offset, end, length);
 		return this;
 	}
 
