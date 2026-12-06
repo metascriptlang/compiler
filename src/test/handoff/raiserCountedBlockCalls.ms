@@ -78,8 +78,8 @@ test "a counted block local passed to a function by value is copied as words and
 	const mod = compiled(CALLS);
 	const f = named(mod, "passLoop");
 	assert count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
-	assert count(f, RaiserOpcode.Call) == 2, disasmFunc(f);
-	assert count(f, RaiserOpcode.CallDirect) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.CallDirect) == 2, disasmFunc(f);
+	assert count(f, RaiserOpcode.Call) == 0, disasmFunc(f);
 }
 
 test "a counted block parameter is a block of words in the callee, borrowed and never released by it" {
@@ -96,7 +96,7 @@ test "a sink parameter is a block the callee releases by address, and the caller
 	const f = named(mod, "eat");
 	assert f.callShape != null && f.callShape!.params[0].block && count(f, RaiserOpcode.RcDec) >= 1, disasmFunc(f);
 	const caller = named(mod, "sinkLoop");
-	assert count(caller, RaiserOpcode.NewObject) == 0 && count(caller, RaiserOpcode.Call) == 1, disasmFunc(caller);
+	assert count(caller, RaiserOpcode.NewObject) == 0 && count(caller, RaiserOpcode.CallDirect) == 1, disasmFunc(caller);
 }
 
 test "a counted block returned by value is a block of words in the result slot, received into a local without a cell" {

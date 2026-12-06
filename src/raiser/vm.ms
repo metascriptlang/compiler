@@ -11089,6 +11089,7 @@ test "span ABI legacy call cannot fast enter a one Word block signature" {
 	const vm = spanCallVM(1);
 	const entry = vm.mod.functions[0];
 	entry.blocks[entry.code[0].c + 2] = 0;
+	createRaiserModule("relinked", vm.mod.functions, 0);
 	execLoop(vm);
 	assert vm.error.includes("shape mismatch"), vm.error;
 }
@@ -11123,6 +11124,7 @@ test "span ABI one Word block result is not a shaped scalar result" {
 	const vm = spanCallVM(1);
 	const entry = vm.mod.functions[0];
 	entry.blocks[entry.code[0].c + 2] = SHAPED_SCALAR_SITE;
+	createRaiserModule("relinked", vm.mod.functions, 0);
 	execLoop(vm);
 	assert vm.error.includes("shape mismatch"), vm.error;
 }
@@ -11131,6 +11133,7 @@ test "span ABI mismatched physical argument count is refused before entering" {
 	const vm = spanCallVM(3);
 	const entry = vm.mod.functions[0];
 	entry.blocks[entry.code[0].c + 1] = 2;
+	createRaiserModule("relinked", vm.mod.functions, 0);
 	execLoop(vm);
 	assert vm.error.includes("shape mismatch"), vm.error;
 }
