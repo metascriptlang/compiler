@@ -496,7 +496,7 @@ export function writeAnalysedUnions(dir: string, r: AReuse): void {
 }
 
 // What a stored read stands on once nothing in this build has read it: the value some other kind of evidence gives, or the modules that produced it, or neither. `deps` collects the producers; the verdict is a category and a detail, or none.
-function readsVerdict(modPath: string, stored: string[], now: string[], overridesNow: (key: string) => string | null, unionSame: HashMap<string, boolean>, producerOf: HashMap<string, string[]>, deps: string[], unsettled: string[]): string[] {
+function readsVerdict(modPath: string, stored: string[], now: string[], overridesNow: (key: string) => string | null, settledNow: (kind: string, key: string) => string | null, settledKinds: string[], unionSame: HashMap<string, boolean>, producerOf: HashMap<string, string[]>, deps: string[], unsettled: string[]): string[] {
 	const held = new HashSet<string>();
 	for (const row of stored) held.add(row);
 	for (const row of now) {
@@ -510,6 +510,12 @@ function readsVerdict(modPath: string, stored: string[], now: string[], override
 		const kind = rowPart(row, 0);
 		const key = rowPart(row, 1);
 		const value = rowPart(row, 2);
+		if (settledKinds.includes(kind)) {
+			const current = settledNow(kind, key);
+			if (current == null) return [`${kind} depends on analysis`, `${key}: stored ${value}`];
+			if (current == value) continue;
+			return [`read ${kind} moved`, `${key}: stored ${value}, now ${current}`];
+		}
 		const state = settledRead(kind, key, value);
 		if (state == 1) continue;
 		if (kind == "overrides") {
@@ -538,7 +544,7 @@ function readsVerdict(modPath: string, stored: string[], now: string[], override
 }
 
 // A module is green when its T unit loaded, its stored unit of the same key reads whole, every read that unit stored is a read this build took with that value, or stands on a join that did not move, or on a module that is green itself, and each module whose claims it names is green and wrote the unit it was pinned to.
-export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow: (key: string) => string | null): AReuse {
+export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow: (key: string) => string | null, settledNow: (kind: string, key: string) => string | null, settledKinds: string[]): AReuse {
 	const out = new AReuse();
 	const pathOfKey = new HashMap<string, string>();
 	const inBuild = new HashSet<string>();
@@ -591,7 +597,7 @@ export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow:
 		if (probe == null) continue;
 		const unsettled: string[] = [];
 		const mine: string[] = [];
-		const verdict = readsVerdict(m.modPath, probe.reads, lowerReadsOf(m.modPath), overridesNow, unionSame, producerOf, mine, unsettled);
+		const verdict = readsVerdict(m.modPath, probe.reads, lowerReadsOf(m.modPath), overridesNow, settledNow, settledKinds, unionSame, producerOf, mine, unsettled);
 		if (verdict.length > 0) {
 			red(m.modPath, verdict[0], verdict[1]);
 			for (const kind of unsettled) out.unsettled.set(kind, (out.unsettled.get(kind) ?? 0) + 1);

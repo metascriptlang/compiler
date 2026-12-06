@@ -26,7 +26,7 @@ import { replaceInExpr } from "../transform/walker";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { recordBodyRead } from "../checker/bodyReads";
-import { lowerDigest, lowerNodeDigest, lowerOracleOn, lowerReadsOn, lowerRowsOn, settleFromRows, lowerSymKey, lowerSymKeyOf, lowerTypeKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
+import { lowerDigest, lowerNodeDigest, sinkFormalsText, lowerOracleOn, lowerReadsOn, lowerRowsOn, settleFromRows, lowerSymKey, lowerSymKeyOf, lowerTypeKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
 import { flowStart, flowStop } from "../compiler/flows";
 
 const ELEMENT_SLOT = "E";
@@ -1089,8 +1089,12 @@ function ownerHooksOf(w: WriteEffects, owner: Symbol): Symbol[] {
 
 function hookSummary(w: WriteEffects, t: Type): WriteSummary | null {
 	const s = hookSummaryOf(w, t);
-	if (lowerReadsOn()) recordLowerRead("", "hookList", lowerTypeKey(t), s == null ? "none" : s.hooks.map((h: Symbol): string => lowerSymKey(h)).join(","));
+	if (lowerReadsOn()) recordLowerRead("", "hookList", lowerTypeKey(t), hookListText(s));
 	return s;
+}
+
+function hookListText(s: WriteSummary | null): string {
+	return s == null ? "none" : s.hooks.map((h: Symbol): string => lowerSymKey(h)).join(",");
 }
 
 function hookSummaryOf(w: WriteEffects, t: Type): WriteSummary | null {
@@ -1858,9 +1862,15 @@ function summaryDigest(w: WriteEffects, s: WriteSummary): string {
 	return digest;
 }
 
+function summaryReadKey(s: WriteSummary): string | null {
+	if (s.kind == SummaryKind.Hooks) return `hooks:${s.hooks.map((h: Symbol): string => lowerSymKey(h)).join(",")}`;
+	if (s.sym != null && s.kind != SummaryKind.Closure && s.kind != SummaryKind.Contract) return `${s.kind as number}:${lowerSymKey(s.sym)}`;
+	return null;
+}
+
 function noteSummaryRead(w: WriteEffects, s: WriteSummary): void {
-	if (s.kind == SummaryKind.Hooks) recordLowerRead("", "writeSummary", `hooks:${s.hooks.map((h: Symbol): string => lowerSymKey(h)).join(",")}`, summaryDigest(w, s));
-	else if (s.sym != null && s.kind != SummaryKind.Closure && s.kind != SummaryKind.Contract) recordLowerRead(unitOf(w, s), "writeSummary", `${s.kind as number}:${lowerSymKey(s.sym)}`, summaryDigest(w, s));
+	const key = summaryReadKey(s);
+	if (key != null) recordLowerRead(s.kind == SummaryKind.Hooks ? "" : unitOf(w, s), "writeSummary", key, summaryDigest(w, s));
 }
 
 function settled(w: WriteEffects, s: WriteSummary): WriteSummary {
@@ -1889,6 +1899,46 @@ export function settleUnitFacts(w: WriteEffects): void {
 		rows.settledUnits += 1;
 		if (rows.settledUnits == rows.units.length) checkWriteRows(w, rows);
 	}
+}
+
+export const SETTLED_READ_KINDS = ["contract", "writeSummary", "hookList", "writeBody", "globalSlotType", "sinkFormals"];
+
+// What the tables the settle loop filled give for the reads of SETTLED_READ_KINDS, in the text the recorder writes. A fact the tables do not hold is not answered (null), except a contract: every contract is opened while its module is prepared and settled before the first analysis, so a routine without one reads none. A global slot enters its table when the first write to it is visited, so its value depends on visit order and a slot not yet held is not answered.
+export class SettledReads {
+	w: WriteEffects;
+	values: HashMap<string, string>;
+	bodies: HashMap<string, Symbol>;
+}
+
+export function settledReadsOf(tables: WriteSummaries): SettledReads {
+	const w = onTables(tables);
+	const values = new HashMap<string, string>();
+	const bodies = new HashMap<string, Symbol>();
+	for (const [fn, contract] of tables.contracts) values.set(`contract\t${lowerSymKey(fn)}`, contractText(w, contract));
+	const noteSummary = (s: WriteSummary): void => {
+		const key = summaryReadKey(s);
+		if (key != null && s.done) values.set(`writeSummary\t${key}`, summaryDigest(w, s));
+	};
+	for (const s of tables.routineSummaries.values()) noteSummary(s);
+	for (const s of tables.constructionSummaries.values()) noteSummary(s);
+	for (const s of tables.hookSummaries.values()) noteSummary(s);
+	for (const [t, s] of tables.hookSummaries) values.set(`hookList\t${lowerTypeKey(t)}`, hookListText(s));
+	for (const t of tables.hookless) values.set(`hookList\t${lowerTypeKey(t)}`, hookListText(null));
+	for (const sym of tables.routineDecls.decls.keys()) {
+		bodies.set(lowerSymKey(sym), sym);
+		if (sym.symbolType != null && sym.symbolType.kind == TypeKind.Function) values.set(`sinkFormals\t${lowerSymKey(sym)}`, sinkFormalsText(sym.symbolType.typeChildren));
+	}
+	for (const slot of tables.globalSlotTypes.keys()) values.set(`globalSlotType\t${slot}`, globalDeclValue(w, slot));
+	return { w, values, bodies };
+}
+
+export function settledReadNow(r: SettledReads, kind: string, key: string): string | null {
+	if (kind == "contract") return r.values.get(`contract\t${key}`) ?? "none";
+	if (kind == "writeBody") {
+		const sym = r.bodies.get(key);
+		return sym == null ? null : lowerNodeDigest(r.w.tables.routineDecls.decls.get(sym) ?? unpackDecl(sym.declNode));
+	}
+	return r.values.get(`${kind}\t${key}`) ?? null;
 }
 
 class EffectPart {
@@ -4366,11 +4416,15 @@ export function bindingKeepsContract(w: WriteEffects, fn: Symbol, binding: Node 
 	return !mayWriteAny(w, writes, contract.reads.slots);
 }
 
+function contractText(w: WriteEffects, contract: CallbackContract | null): string {
+	return contract == null ? "none" : `${contract.clone != null ? contract.clone!.name : "-"}|${contract.params.join(",")}|${contract.reads.slots.map((x: string): string => slotKey(w, x)).sort().join(",")}`;
+}
+
 export function cloneForCall(w: WriteEffects, call: Node, defs: LocalDefs | null): Symbol | null {
 	const sym = call.resolvedSym;
 	if (sym == null || call.kind != NodeKind.CallExpr) return null;
 	const contract = w.tables.contracts.get(sym);
-	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "contract", lowerSymKey(sym), contract == null ? "none" : `${contract.clone != null ? contract.clone!.name : "-"}|${contract.params.join(",")}|${contract.reads.slots.map((x: string): string => slotKey(w, x)).sort().join(",")}`);
+	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "contract", lowerSymKey(sym), contractText(w, contract));
 	if (contract == null || contract.clone == null) return null;
 	if (w.tables.reloadableUnits.length > 0) {
 		const unit = w.tables.routineDecls.routineUnits.get(sym);

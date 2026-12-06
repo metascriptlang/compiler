@@ -1,9 +1,9 @@
 import { env } from "std/process";
 import { appendFile, ensureDir, mkdirExclusive, writeFile } from "std/fs";
 import { djb2 } from "std/hash";
-import { Node, NodeKind, DecoratedDeclData, ExportDeclData, MacroDeclData, ProgramData, Symbol, SymbolKind, Type, TypeKind } from "../../ast/node";
+import { Node, NodeKind, CallExprData, DecoratedDeclData, ExportDeclData, MacroDeclData, ProgramData, Symbol, SymbolKind, Type, TypeKind } from "../../ast/node";
 import { forEachChild } from "../../ast/visitor";
-import { hasSymbolKey, symbolKey } from "../../checker/symbol";
+import { SymbolFlag, findOverloadImpl, hasFlag, hasSymbolKey, overloadWinner, symbolKey } from "../../checker/symbol";
 import { typeKey } from "../../checker/types";
 import { nodeText, nodeDigest } from "./hash";
 import { flowStart, flowStop, flowTally } from "../flows";
@@ -86,6 +86,13 @@ export function settledRead(kind: string, key: string, value: string): int32 {
 	return 2;
 }
 
+let _nowOf: ((kind: string, key: string) => string | null) | null = null;
+
+// From here every read of a fact the settled tables answer must take the value the tables gave before analysis, or the build stops naming the fact.
+export function armSettledReads(nowOf: (kind: string, key: string) => string | null): void {
+	_nowOf = nowOf;
+}
+
 export function lowerReadsOn(): boolean {
 	return _dir != "" || _turn != "" || _produce;
 }
@@ -141,6 +148,10 @@ export function leaveLowerReads(previous: string): void {
 // A read of a fact the module under lowering did not produce itself; `producer` "" means not known cheaply and is always kept.
 export function recordLowerRead(producer: string, kind: string, key: string, digest: string): void {
 	if (_current == "" || producer == _current) return;
+	if (_nowOf != null) {
+		const now = _nowOf(kind, key);
+		if (now != null && now != digest) throw new Error(`internal: the read of ${kind} '${key}' took '${digest}' in ${_current}, the settled tables gave '${now}' before analysis`);
+	}
 	if (_produce) {
 		if (_turn != "" && !UNIT_READ_KINDS.includes(kind)) return;
 		addProduced(kind, key, digest);
@@ -431,13 +442,22 @@ export function loweredTreeText(tree: Node): string {
 	return parts.join("\n");
 }
 
-// Sink formals are rewritten program-wide between a module's transform and its analysis, and every read of a callee's formals goes through calledRoutineType, so that one read records the sink formals of the routine it took, under the call's own symbol, in the module the analysis runs for.
+// Sink formals are rewritten program-wide between a module's transform and its analysis, and every read of a callee's formals goes through calledRoutineType, so that one read records the sink formals of the routine it took, under the symbol of the overload the call runs, in the module the analysis runs for.
 export function noteCalleeSinkFormals(call: Node, formals: readonly Unowned<Type>[] | null): void {
 	const sym = call.resolvedSym;
 	if (formals == null || sym == null || !lowerReadsOn()) return;
-	const key = lowerSymKey(sym);
-	if (_current == "" || sym.modulePath == _current) return;
-	recordLowerRead(sym.modulePath, "sinkFormals", key, formals.map((f: Type): string => f.kind == TypeKind.Sink ? "1" : "0").join(""));
+	let callee: Symbol = sym;
+	if (sym.symbolType != null && sym.symbolType.kind == TypeKind.Function) {
+		const winner = overloadWinner(sym, (call.data as CallExprData).resolvedOverloadIdx);
+		const impl = hasFlag(winner, SymbolFlag.OverloadSig) ? findOverloadImpl(sym) : winner;
+		if (impl != null && impl.symbolType != null) callee = impl;
+	}
+	if (_current == "" || callee.modulePath == _current) return;
+	recordLowerRead(callee.modulePath, "sinkFormals", lowerSymKey(callee), sinkFormalsText(formals));
+}
+
+export function sinkFormalsText(formals: readonly Unowned<Type>[]): string {
+	return formals.map((f: Type): string => f.kind == TypeKind.Sink ? "1" : "0").join("");
 }
 
 export function lowerTreeDigest(node: Node): string {
