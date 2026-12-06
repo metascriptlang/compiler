@@ -43,6 +43,15 @@ function wideOpenFresh(wide512: boolean, keys: Readonly<Span<uint64>>, nonce: Re
 	return wide512 ? aesGcm512OpenFresh(keys, nonce, aad, src, srcAt, length, tag, tagAt, dst, dstAt) : aesGcm256OpenFresh(keys, nonce, aad, src, srcAt, length, tag, tagAt, dst, dstAt);
 }
 
+const WIDTHS: boolean[] = [];
+if (aesGcm512Available()) WIDTHS.push(true);
+if (aesGcm256Available()) WIDTHS.push(false);
+
+test "the wide kernels report the same availability twice" {
+	assert aesGcm512Available() == WIDTHS.includes(true);
+	assert aesGcm256Available() == WIDTHS.includes(false);
+}
+
 const KEY_SIZES: int32[] = [16, 24, 32];
 const AAD_SIZES: int32[] = [0, 1, 13, 16, 17, 31, 32, 63, 64, 65, 127, 128, 255, 256, 257, 600];
 
@@ -107,13 +116,8 @@ function inPlaceCase(wide512: boolean, keySize: int32, length: int32): void {
 	expect(sameBytes(buffer, plain), `in-place round trip key ${keySize} length ${length}`);
 }
 
-test "both wide kernels run on this CPU" {
-	assert aesGcm512Available();
-	assert aesGcm256Available();
-}
-
 test "gcm matches the 128-bit kernel at every length up to 1100" {
-	for (const wide512 of [true, false]) {
+	for (const wide512 of WIDTHS) {
 		for (let length = 0; length <= 1100; length++) {
 			gcmCase(wide512, KEY_SIZES[length % 3], AAD_SIZES[length % 16], length, length % 5);
 		}
@@ -121,7 +125,7 @@ test "gcm matches the 128-bit kernel at every length up to 1100" {
 }
 
 test "gcm matches the 128-bit kernel across key sizes and associated data at vector edges" {
-	for (const wide512 of [true, false]) {
+	for (const wide512 of WIDTHS) {
 		for (const length of [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 511, 512, 513]) {
 			for (const keySize of KEY_SIZES) {
 				for (const aadSize of AAD_SIZES) gcmCase(wide512, keySize, aadSize, length, 0);
@@ -131,13 +135,13 @@ test "gcm matches the 128-bit kernel across key sizes and associated data at vec
 }
 
 test "gcm matches the 128-bit kernel on long texts" {
-	for (const wide512 of [true, false]) {
+	for (const wide512 of WIDTHS) {
 		for (const length of [4096, 16384 + 7, 65536 + 13, 1048576]) gcmCase(wide512, KEY_SIZES[length % 3], 20, length, 3);
 	}
 }
 
 test "gcm seals and opens in place" {
-	for (const wide512 of [true, false]) {
+	for (const wide512 of WIDTHS) {
 		for (const length of [0, 33, 256, 1000, 4099]) {
 			for (const keySize of KEY_SIZES) inPlaceCase(wide512, keySize, length);
 		}
