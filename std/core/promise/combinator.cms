@@ -500,12 +500,15 @@ function finallyCallback(raw: Ptr<void>): void {
 	try {
 		if (env != null) (e.settledFn as CFunction<(env: Ptr<void>) => void>)(env);
 		else (e.settledFn as CFunction<() => void>)();
-	} finally {
-		const input = e.input as Ptr<Future>;
-		if (input.base.failed || input.base.cancelled) msFutureFailShared(e.output, input.base.error);
-		else msFutureComplete(e.output, input.value);
+	} catch (thrown) {
+		failWithThrown(e.output, thrown);
 		msPromiseEnvFree(raw);
+		return;
 	}
+	const input = e.input as Ptr<Future>;
+	if (input.base.failed || input.base.cancelled) msFutureFailShared(e.output, input.base.error);
+	else msFutureComplete(e.output, input.value);
+	msPromiseEnvFree(raw);
 }
 
 extern function msPromiseAllSettledWatch(fut: Ptr<void>, env: Ptr<void>): void;
