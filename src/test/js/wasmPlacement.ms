@@ -178,6 +178,9 @@ test "const values and unrelated module state stay usable on both sides" {
 	assert checkErrorText(
 		"let count = 0;\nexport function bump(): int32 { count += 1; return count; }\n@wasm\nexport function twice(n: int32): int32 { return n * 2; }\n",
 	) == "";
+	assert checkErrorText(
+		"let hits = 0;\nlet count = 0;\n@wasm\nexport function hit(): int32 { hits += 1; return hits; }\nexport function bump(): int32 { count += 1; return count; }\nconsole.log(`${count}`);\n",
+	) == "";
 }
 
 const HANDLE_SRC = `
