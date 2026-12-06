@@ -1685,21 +1685,53 @@ const PRE_OUTPUT = "output:";
 const PRE_CMDLINE = "cmdline:";
 const PRE_OUTHASH = "outputHash:";
 
-function outputIdentity(path: string): string {
+export function emccSidecars(output: string): string[] {
+	if (output.endsWith(".js")) return [`${output.slice(0, output.length - 3)}.wasm`];
+	if (output.endsWith(".html")) {
+		const stem = output.slice(0, output.length - 5);
+		return [`${stem}.js`, `${stem}.wasm`];
+	}
+	return [];
+}
+
+function fileIdentity(path: string): string {
 	const stamp = changeStamp(path);
 	if (stamp != "" && settled(path)) return `settled:${stamp}`;
 	return `content:${hashFileContent(path)}`;
 }
 
-function outputMatches(stored: string, path: string): boolean {
+function fileMatches(stored: string, path: string): boolean {
+	if (!exists(path)) return false;
 	if (stored.startsWith("settled:")) return stored == `settled:${changeStamp(path)}`;
 	return stored.startsWith("content:") && stored == `content:${hashFileContent(path)}`;
 }
 
+function sidecarPart(sidecar: string): string {
+	return `${fileIdentity(sidecar)}@${basename(sidecar)}`;
+}
+
+function outputIdentity(path: string, sidecars: string[] = []): string {
+	return [fileIdentity(path)].concat(sidecars.map(sidecarPart)).join("|");
+}
+
+function recordedSidecars(path: string, stored: string): string[] {
+	return stored.split("|").slice(1).map((part: string): string => join(dirname(path), part.slice(part.indexOf("@") + 1)));
+}
+
+function outputMatches(stored: string, path: string): boolean {
+	const parts = stored.split("|");
+	if (!fileMatches(parts[0], path)) return false;
+	const sidecars = recordedSidecars(path, stored);
+	for (let i = 0; i < sidecars.length; i++) {
+		const part = parts[i + 1];
+		if (!part.includes("@") || !fileMatches(part.slice(0, part.indexOf("@")), sidecars[i])) return false;
+	}
+	return true;
+}
+
 function settleOutputLine(cacheFile: string, lines: string[], stored: string, path: string): void {
-	if (stored.startsWith("settled:")) return;
-	const settledIdentity = outputIdentity(path);
-	if (!settledIdentity.startsWith("settled:")) return;
+	const settledIdentity = outputIdentity(path, recordedSidecars(path, stored));
+	if (settledIdentity == stored || settledIdentity.includes("content:")) return;
 	const out: string[] = [];
 	for (const line of lines) {
 		if (line == "") continue;
@@ -1922,7 +1954,8 @@ export function writeProjectCache(
 	ccOption: number,
 	ccBinary: string,
 	mode: number,
-	flags: string
+	flags: string,
+	sidecars: string[] = []
 ): void {
 	if (!exists(outputFile)) return;
 	const command = buildCmdFingerprint(ccOption, ccBinary, mode, flags);
@@ -1958,7 +1991,7 @@ export function writeProjectCache(
 	content = content + `${PRE_CMDLINE}${command}\n`;
 	content = content + `${PRE_CWD}${cwd()}\n`;
 	content = content + `${PRE_INPUTS}${inputs}\n`;
-	content = content + `${PRE_OUTHASH}${outputIdentity(outputFile)}\n`;
+	content = content + `${PRE_OUTHASH}${outputIdentity(outputFile, sidecars)}\n`;
 	content = content + dependencies;
 	atomicWriteFile(record, `${hashContent(content)}\n${content}`);
 }
@@ -2462,12 +2495,12 @@ export function isLinkCached(oFiles: string[], externalInputs: string[], linkFla
 }
 
 // Write link cache after successful link step.
-export function writeLinkCache(oFiles: string[], externalInputs: string[], linkFlags: string, outputFile: string, ccOption: number, ccBinary: string, image: string = ""): void {
+export function writeLinkCache(oFiles: string[], externalInputs: string[], linkFlags: string, outputFile: string, ccOption: number, ccBinary: string, image: string = "", sidecars: string[] = []): void {
 	let content = `${PRE_LINKCMD}${linkFlags}\n`;
 	content = content + `${PRE_TOOLCHAIN}${linkToolchainKey(ccOption, ccBinary)}\n`;
 	content = content + `${PRE_OFILES}${linkObjectsKey(oFiles, image)}\n`;
 	content = content + `${PRE_LINKINPUTS}${externalInputKey(externalInputs)}\n`;
-	content = content + `${PRE_OUTHASH}${outputIdentity(outputFile)}\n`;
+	content = content + `${PRE_OUTHASH}${outputIdentity(outputFile, sidecars)}\n`;
 	atomicWriteFile(linkCacheFile(image), content);
 }
 

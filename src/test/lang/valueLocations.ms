@@ -483,6 +483,16 @@ test "valueLocations: a span of pointers yields a pointer to its first slot" {
 	assert firstSlot[][].n == 1;
 }
 
+async function resolvedTo(n: int32): Promise<int32> { return n; }
+
+test "valueLocations: a promise cast to a pointer is the promise, whichever variable holds it" {
+	const first = resolvedTo(5);
+	const second = first;
+	assert pointerBits(first as Ptr<void>) == pointerBits(second as Ptr<void>);
+	const other = resolvedTo(5);
+	assert pointerBits(first as Ptr<void>) != pointerBits(other as Ptr<void>);
+}
+
 test "valueLocations: an integer holding an address reads the memory there" {
 	let stored: StoredValue = { n: 41 };
 	const bits = pointerBits(stored as Ptr<void>);
