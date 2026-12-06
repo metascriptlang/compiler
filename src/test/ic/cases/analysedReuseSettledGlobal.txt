@@ -1,6 +1,6 @@
 A module reads the type of a module variable that a callee of another module writes, while a borrow of its own is open
 across the call. That read is answered before analysis from the variable's declaration, whichever write is visited first:
-an edit elsewhere leaves the reader green, and a change of the variable's type turns it red (the writer's body digest, which names the type, is the read reported first).
+an edit elsewhere leaves the reader green, and a change of the variable's type turns it red (the writer's body digest, which names the type, is the read reported first); a module that only calls the reader's module and names none of the changed items stays green.
 #!FILE a.ms
 let hits: int32 = 0;
 export function tick(): void {
@@ -33,4 +33,4 @@ export function tick(): void {
 export function seen(): int32 {
 	return hits as int32;
 }
-#!STEP expect: 3; analysed-reused: ; analysed-red: b.ms read
+#!STEP expect: 3; analysed-reused: main.ms; analysed-red: b.ms read
