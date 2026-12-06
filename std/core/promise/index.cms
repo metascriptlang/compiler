@@ -16,6 +16,7 @@ when (!manual && !bare && !solana) {
 	import "./pool";
 	import "./awaitGroup";
 	import "./dispatch";
+	import "./asyncStep";
 }
 when (manual && !bare && !solana) {
 	import "./drainManual";
