@@ -131,6 +131,7 @@ Quoted from the arc's findings (taken at the commit named, not re-run now):
 | Buffer field ops, tree `21c707deae2` | fill 16 B 1.29, 256 B 1.57; `writeUInt32LE` 1.07-1.13; fixed-width reads at 256 B and up 0.74-0.96 | m1m, median of 5, `--release` not run |
 | Buffer field ops in `--release`, tree `fe470835e6b` | readUInt8 1.43-1.44, readUInt32LE 1.12-1.30, writeUInt32LE 1.35-1.50, readDoubleLE 0.94-1.25; the loop differs from `--danger` by the `offset < 2^63` compare of `offset as int64` | m1m, default LTO, median of 7, load 9-14 |
 | Buffer field ops, offset converted once under constant bounds (`fieldStart`, `std/core/buffer/index.cms`) | m1m `--release` and `--danger` alike: readUInt8 1.01-1.06, readUInt32LE 1.03-1.06, writeUInt32LE 0.87-1.00, readDoubleLE 0.94-1.01; rtx 0.75-1.07 | m1m default LTO, median of 9, load 4-5; rtx load 19-35, so its cells are noisy |
+| timers of the threaded dispatcher (`f24e5e2d2ae`; `dispatchFull.c` 1546 to 1224 lines, `dispatch.cms` 441 to 814) | 300k timers on the main thread: danger 1.008 (control 1.017), release 0.904 (control 0.941); 4 workers x 100k timers: danger 1.052 (control 1.115), release 0.969 (control 0.985); the control's spread covers each gap | rtx, `--lto=off`, median of 11 interleaved, load 22-25; no instruction counts (`perf` was unavailable); m1m not measured |
 
 The rows that stay above 1.0 are open work, not accepted loss: the card of the arc names them.
 
