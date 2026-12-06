@@ -970,7 +970,7 @@ typedef struct msActorJobs {
     uint64_t startCount;
 } msActorJobs;
 
-extern void msTimerCancelId(int64_t id);  /* dispatchFull.c */
+extern void msTimerCancelId(int64_t id);  /* std/core/promise/dispatch.cms */
 extern void* msAsyncCurrentChain(void);  /* dispatchFull.c */
 
 static inline void msActorJobUnref(msActorJob* r) {
