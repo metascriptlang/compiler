@@ -182,6 +182,7 @@ import "./raiserCountedBlockCalls";
 import "./raiserCallDepthIsFatal";
 import "./raiserVirtualDispatch";
 import "./raiserStructAddress";
+import "./raiserInlineFields";
 import "./raiserModuleTdzEntry";
 import "./raiserConstBindingLoadedBeforeLoop";
 import "./raiserCursorBindingKeepsItsInitializer";

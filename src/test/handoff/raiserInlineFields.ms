@@ -1,0 +1,102 @@
+import { compileRaiser } from "../../compiler/compile";
+import { newCliOptions } from "../../compiler/options";
+import { RaiserModule, RaiserFunction } from "../../raiser/module";
+import { RaiserOpcode, isSlotLoad, isSlotStore } from "../../raiser/bytecode";
+import { disasmFunc } from "../../raiser/disasm";
+import { mkdirExclusive, removeAll, writeFile } from "std/fs";
+import { tmpDir } from "std/os";
+
+const SOURCE = `struct Pt { x: int64; y: int64; }
+struct Pair { x: int32; y: int32; }
+class H { tag: int64 = 0; p: Pt = { x: 0, y: 0 }; }
+class K { q: Pair = { x: 0, y: 0 }; tail: int64 = 0; }
+function whole(h: H, n: int64): int64 {
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < n; i += 1) {
+		h.p = { x: i, y: i + 1 };
+		s += h.p.x + h.p.y;
+	}
+	return s;
+}
+function part(h: H, n: int64): int64 {
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < n; i += 1) {
+		h.p.x = i;
+		h.p.y += 1;
+	}
+	return h.p.x + h.p.y + s;
+}
+function sum(p: Pt): int64 { return p.x + p.y; }
+function byValue(h: H): int64 { return sum(h.p); }
+function second(k: K): int32 {
+	k.q = { x: 1, y: 2 };
+	return k.q.x + k.q.y + (k.tail as int32);
+}
+function copyOut(h: H): int64 {
+	const q = h.p;
+	h.p.x = 9;
+	return q.x;
+}
+console.log(whole(new H(), 3), part(new H(), 3), byValue(new H()), second(new K()), copyOut(new H()));
+`;
+
+function compiled(source: string): RaiserModule {
+	const dir = tmpDir() + "/ms-inlineFields-" + String(Math.floor(Math.random() * 1000000000));
+	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
+	try {
+		const file = dir + "/main.ms";
+		if (!writeFile(file, source).ok) throw new Error(`cannot write ${file}`);
+		return compileRaiser(file, newCliOptions());
+	} finally {
+		removeAll(dir);
+	}
+}
+
+function named(mod: RaiserModule, name: string): RaiserFunction {
+	for (const f of mod.functions) if (f.name == name) return f;
+	throw new Error(`no function ${name}`);
+}
+
+function count(f: RaiserFunction, op: RaiserOpcode): int32 {
+	let n: int32 = 0;
+	for (const inst of f.code) if (inst.op == op) n += 1;
+	return n;
+}
+
+function slotLoads(f: RaiserFunction): int32 {
+	let n: int32 = 0;
+	for (const inst of f.code) if (isSlotLoad(inst.op)) n += 1;
+	return n;
+}
+
+function slotStores(f: RaiserFunction): int32 {
+	let n: int32 = 0;
+	for (const inst of f.code) if (isSlotStore(inst.op)) n += 1;
+	return n;
+}
+
+test "a whole write and a part read of a scalar struct field of a class allocate no cell and release nothing" {
+	const f = named(compiled(SOURCE), "whole");
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.RcDec) == 0, disasmFunc(f);
+	assert slotLoads(f) == 0 && slotStores(f) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.StoreAt) == 2 && count(f, RaiserOpcode.LoadAt) == 2, disasmFunc(f);
+}
+
+test "a part write of a scalar struct field is one StoreAt and a compound part write one LoadAt and one StoreAt" {
+	const f = named(compiled(SOURCE), "part");
+	assert count(f, RaiserOpcode.StoreAt) == 2 && count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.LoadAt) == 3 && slotLoads(f) == 0, disasmFunc(f);
+}
+
+test "a scalar struct field passed by value to a packed callee and copied into a local allocates no cell" {
+	const mod = compiled(SOURCE);
+	for (const name of ["byValue", "copyOut"]) {
+		const f = named(mod, name);
+		assert count(f, RaiserOpcode.NewObject) == 0 && slotLoads(f) == 0 && count(f, RaiserOpcode.AddrCell) >= 1, disasmFunc(f);
+	}
+}
+
+test "a struct field of 8 bytes at an offset past the cell start is reached by the cell's memory plus the offset, in a class with a field after it" {
+	const f = named(compiled(SOURCE), "second");
+	assert count(f, RaiserOpcode.NewObject) == 0 && slotLoads(f) == 1 && slotStores(f) == 0, disasmFunc(f);
+}

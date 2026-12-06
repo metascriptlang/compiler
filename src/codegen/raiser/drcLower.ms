@@ -10,7 +10,7 @@ import { makeCall, makeTypedIdentResolved } from "../../transform/util";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
 import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf, maybePayloadRunsCopyHook } from "../../transform/lowering/destructorLifting";
-import { storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt, pointerDerefOf, compileAddressOperand } from "./expressions";
+import { storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, storeInlineField, releaseSunkCell } from "./expressions";
 import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted, emitPackedToAddress, emitAddressToPacked, emitPackedToLegacy } from "./packedValues";
 import { fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf } from "./valueCopy";
 import {
@@ -546,12 +546,36 @@ function compileAddressOwnership(s: RaiserCompState, d: CallExprData, row: numbe
 	return false;
 }
 
+// An ownership call on a struct of scalars that sits in a class cell: its parts are stored at the field's address, a move or destroy
+// leaves the value as a plain-data struct stays, and a source held there is copied into a new cell for a destination that is a cell.
+function compileInlineFieldOwnership(s: RaiserCompState, d: CallExprData, row: number): boolean {
+	const target = placeOf(d.arguments[0]);
+	if (inlineFieldOffset(s, target) >= 0) {
+		if (isPairRow(s, d, row)) {
+			const value = placeOf(d.arguments[1]);
+			storeInlineField(s, target, value);
+			if (row == ROW_SINK || isLiftedCellSink(d) || isPackedValueOp(d, AttachedOp.AttachedSink)) releaseSunkCell(s, value);
+			return true;
+		}
+		if (isClearRow(d, row)) return true;
+		return row == ROW_INCREF || row == ROW_DECREF || row == ROW_DECREF_CYCLIC || row == ROW_TRACE || row == ROW_COPY_VALUE && d.arguments.length == 1;
+	}
+	if (d.arguments.length != 2 || !isPairRow(s, d, row) || storedFramePlace(s, target) != null) return false;
+	const source = placeOf(d.arguments[1]);
+	const at = inlineFieldOffset(s, source);
+	if (at < 0) return false;
+	const fresh = emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileInlineAddress(s, source, at), skipModifier(source.nodeType)!)).reg;
+	emitStoreInto(s, d.callee.resolvedSym != null ? d.callee.resolvedSym.name : "", d.arguments[0], fresh);
+	return true;
+}
+
 export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 	if (call.kind != NodeKind.CallExpr) return false;
 	const d = call.data as CallExprData;
 	const row = ownershipRow(d.callee.resolvedSym);
 	const sym = d.callee.resolvedSym;
 	if (d.arguments.length > 0 && compileAddressOwnership(s, d, row)) return true;
+	if (d.arguments.length > 0 && compileInlineFieldOwnership(s, d, row)) return true;
 	if (d.arguments.length > 0) {
 		const frame = storedFramePlace(s, placeOf(d.arguments[0]));
 		if (frame != null) {

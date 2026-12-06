@@ -82,6 +82,7 @@ local scale = makeScale(3)
 local point = { x = 0, y = 0 }
 local origin = { x = 1, y = 2 }
 local holder = { p = point }
+local pairHolder = { p = { x = 0, y = 0 } }
 local counter = 1
 local sqrt = math.sqrt
 
@@ -352,6 +353,24 @@ bench("struct mutated through ref 1k", 0, function()
 		local t = { hits = i, total = 0 }
 		tally(t, i)
 		s = s + t.hits + t.total
+	end
+	sink = sink + s
+end)
+
+bench("scalar struct field 1k", 0, function()
+	local h, s = pairHolder, 0
+	for i = 0, 999 do
+		h.p = { x = i, y = i + 1 }
+		s = s + h.p.x + h.p.y
+	end
+	sink = sink + s
+end)
+
+bench("scalar struct field part 1k", 0, function()
+	local h, s = pairHolder, 0
+	for i = 0, 999 do
+		h.p.x = i
+		s = s + h.p.x
 	end
 	sink = sink + s
 end)

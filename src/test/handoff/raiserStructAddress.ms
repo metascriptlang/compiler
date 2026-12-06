@@ -101,7 +101,7 @@ test "a ref parameter of a scalar struct is read and written at its address with
 test "a scalar struct held in a cell passes the address of the cell's memory" {
 	const mod = compiled(CALLS);
 	const f = named(mod, "viaCell");
-	assert count(f, RaiserOpcode.AddrCell) == 1 && count(f, RaiserOpcode.AddrSlot) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.AddrCell) == 3 && count(f, RaiserOpcode.AddrSlot) == 0 && count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
 }
 
 test "a Ptr of a scalar struct local is the address of its frame block, with no cell" {

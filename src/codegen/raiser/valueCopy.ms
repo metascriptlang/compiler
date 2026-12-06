@@ -1,4 +1,4 @@
-import { Type, TypeKind, TypeFlag, AttachedOp } from "../../ast/node";
+import { Type, TypeKind, TypeFlag, AttachedOp, SymbolKind } from "../../ast/node";
 import { SymbolFlag, hasFlag } from "../../checker/symbol";
 import { userHookOf } from "../../transform/lowering/destructorLifting";
 import { TAG_FIELD, VALUE_FIELD } from "../../transform/lowering/unionTagLower";
@@ -8,7 +8,7 @@ import { RaiserCopyPlan, RaiserCopyKind } from "../../raiser/valueCopy";
 import { peelTransparentInstance, classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, findUnionVariant, setRepr, isAwaitable, numberLiteralBase, literalBase, literalUnionBase, typeDisplayName } from "../../checker/types";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET, placeOffset } from "../../raiser/bytecode";
 import { MemKind, VmPlacement, NOT_MAYBE } from "../../raiser/layout";
-import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, isScalarClass } from "./layout";
+import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, structPlacementFits, isScalarClass } from "./layout";
 import { RaiserSlotShape } from "../../raiser/bytecode";
 import { raiserPackedEligible, raiserCountedBlockEligible, raiserStructSlotUnion } from "../../analyzer/classify";
 import { RaiserValue, RaiserValueKind, createClassType, setClassPlacement, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS } from "../../raiser/value";
@@ -549,10 +549,63 @@ export function regClassOf(s: RaiserCompState, t: Type | null): RaiserRegClass {
 }
 
 // The register class of each field of a struct shape, in the order of its names: the class its slot holds.
+// A field laid inline holds its struct in the cell, so its slot is a Word slot.
 export function slotClassesOf(s: RaiserCompState, shape: Type): RaiserRegClass[] {
+	const kinds = handleSlotClasses(s, shape);
+	const inline = slotInlineOf(s, shape);
+	for (let i = 0; i < inline.length; i += 1) if (inline[i]) kinds[i] = RaiserRegClass.Word;
+	return kinds;
+}
+
+function handleSlotClasses(s: RaiserCompState, shape: Type): RaiserRegClass[] {
 	const kinds: RaiserRegClass[] = [];
 	for (let i = 0; i < shape.typeNames.length; i += 1) kinds.push(i < shape.typeChildren.length ? regClassOf(s, shape.typeChildren[i]) : RaiserRegClass.Dyn);
 	return kinds;
+}
+
+function isClassShape(shape: Type): boolean {
+	return shape.sym != null && shape.sym.symbolKind == SymbolKind.Class && !hasFlag(shape.sym, SymbolFlag.ClosureEnv);
+}
+
+// Per field of the class `t`: whether its struct of scalars sits in the class cell itself. A subclass keeps its base's
+// choice for the fields it inherits and lays its own as handles. The fields are laid inline together or not at all: when the
+// class cannot be placed at the C offsets with them inline, every field keeps a handle word.
+export function slotInlineOf(s: RaiserCompState, t: Type | null): boolean[] {
+	const shape = peelToStructOrUnion(t);
+	if (shape == null || shape.kind != TypeKind.Struct || isMaybeType(shape)) return [];
+	const cached = s.layouts.inlineMasks.get(shape);
+	if (cached != null) return cached;
+	const none: boolean[] = [];
+	for (let i = 0; i < shape.typeNames.length; i += 1) none.push(false);
+	s.layouts.inlineMasks.set(shape, none);
+	const mask = classInlineMask(s, t, shape, none);
+	s.layouts.inlineMasks.set(shape, mask);
+	return mask;
+}
+
+function classInlineMask(s: RaiserCompState, t: Type | null, shape: Type, none: boolean[]): boolean[] {
+	if (!isClassShape(shape)) return none;
+	const parent = classParentOf(t) ?? classParentOf(shape);
+	const mask = none.slice();
+	if (parent != null) {
+		const inherited = slotInlineOf(s, parent);
+		for (let i = 0; i < inherited.length && i < mask.length; i += 1) mask[i] = inherited[i];
+		return mask;
+	}
+	let any = false;
+	for (let i = 0; i < mask.length && i < shape.typeChildren.length; i += 1) {
+		mask[i] = addressedStructOf(s, shape.typeChildren[i]) != null;
+		if (mask[i]) any = true;
+	}
+	if (!any) return none;
+	const kinds = handleSlotClasses(s, shape);
+	for (let i = 0; i < mask.length; i += 1) if (mask[i]) kinds[i] = RaiserRegClass.Word;
+	return structPlacementFits(s.layouts, shape, kinds, maybeValueClassesOf(s, shape), mask) ? mask : none;
+}
+
+export function isInlineSlot(s: RaiserCompState, t: Type | null, slot: number): boolean {
+	const mask = slotInlineOf(s, t);
+	return slot >= 0 && slot < mask.length && mask[slot];
 }
 
 function isClosureValue(t: Type | null): boolean {
@@ -615,9 +668,10 @@ export function slotPlacementOf(s: RaiserCompState, t: Type | null, kinds: Raise
 	if (isClosureValue(t) || shape == null || shape.kind != TypeKind.Struct || isMaybeType(shape)) return null;
 	const parent = classParentOf(t) ?? classParentOf(shape);
 	const maybeValues = maybeValueClassesOf(s, shape);
-	if (parent == null) return vmStructPlacement(s.layouts, shape, kinds, maybeValues, null);
+	const inline = slotInlineOf(s, t);
+	if (parent == null) return vmStructPlacement(s.layouts, shape, kinds, maybeValues, null, inline);
 	const base = slotPlacementOf(s, parent, slotKindsOf(s, parent));
-	return base == null ? null : vmStructPlacement(s.layouts, shape, kinds, maybeValues, base);
+	return base == null ? null : vmStructPlacement(s.layouts, shape, kinds, maybeValues, base, inline);
 }
 
 function maybeValueClassesOf(s: RaiserCompState, shape: Type): RaiserRegClass[] {
@@ -643,6 +697,7 @@ export function placedMaybeValues(s: RaiserCompState, t: Type | null, placement:
 // the offset does not fit the instruction.
 export function slotPlaceOf(s: RaiserCompState, t: Type | null, slot: number): number {
 	const placement = slotPlacementOf(s, t, slotKindsOf(s, t));
+	if (placement != null && placement.extents[slot] != 0) return 0;
 	const offset = placement != null ? placement.offsets[slot] : slot * 8;
 	if (offset > MAX_PLACE_OFFSET) return 0;
 	return slotPlace(offset as int32, placement != null ? placement.mems[slot] : MemKind.I64);
@@ -655,6 +710,7 @@ export function fieldInst(s: RaiserCompState, t: Type | null, name: string, byNa
 	if (classOfReg(s, owner) == RaiserRegClass.Word) return addressedFieldInst(s, t, name, bySlot == RaiserOpcode.LoadSlot, a, b, c);
 	const laid = bySlot == RaiserOpcode.LoadSlot ? memberLayingAlike(s, t, name) : t;
 	const slot = layoutOf(laid).indexOf(name);
+	if (isInlineSlot(s, laid, slot)) throw new Error(`internal: field '${name}' of ${t == null ? "an untyped owner" : typeDisplayName(t)} is laid inline in its cell and is reached by its address, not by ${bySlot == RaiserOpcode.LoadSlot ? "a load" : "a store"} of its slot`);
 	if (slot < 0 || slot > MAX_SLOT) return raiserABC(byName, a, b, c);
 	const value = bySlot == RaiserOpcode.LoadSlot ? a : c;
 	if (classOfReg(s, value as int32) != slotKindsOf(s, laid)[slot]) return raiserABC(byName, a, b, c);

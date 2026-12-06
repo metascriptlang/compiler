@@ -20,6 +20,14 @@ function weighNamed(t: NamedCount): int64 {
 
 struct Tally { hits: int64; total: int64 }
 
+struct Pair { x: int64; y: int64 }
+
+class PairHolder {
+	p: Pair = { x: 0, y: 0 };
+}
+
+const pairHolder = new PairHolder();
+
 function tally(ref t: Tally, i: int64): void {
 	t.hits = t.hits + 1;
 	t.total = t.total + i;
@@ -386,6 +394,26 @@ bench("struct mutated through ref 1k", 0, () => {
 		let t: Tally = { hits: i, total: 0 };
 		tally(t, i);
 		s = s + t.hits + t.total;
+	}
+	sink += s as float64;
+});
+
+bench("scalar struct field 1k", 0, () => {
+	const h = pairHolder;
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		h.p = { x: i, y: i + 1 };
+		s = s + h.p.x + h.p.y;
+	}
+	sink += s as float64;
+});
+
+bench("scalar struct field part 1k", 0, () => {
+	const h = pairHolder;
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		h.p.x = i;
+		s = s + h.p.x;
 	}
 	sink += s as float64;
 });
