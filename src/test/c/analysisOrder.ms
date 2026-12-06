@@ -62,6 +62,8 @@ test "two modules that import each other call each other's callback reader throu
 }
 
 const BOX = "export class Box { s: string = \"\"; }\n";
+const CYCLIC_BOX = "export class Box { s: string = \"\"; next: Box | null = null; }\n";
+const MAP_BOX = "export class Box { s: string = \"\"; kids: Map<string, Box> = new Map<string, Box>(); }\n";
 
 const HOLDER = `export function each(xs: Box[], f: () => void): number {
 	let n = 0;
@@ -87,11 +89,11 @@ ${HOLDER.replace("function each(", `function each${own}(`)}export function via${
 `;
 }
 
-function cycleC(name: string, modules: string[][], imports: string[][], calls: string[]): string {
+function cycleC(name: string, modules: string[][], imports: string[][], calls: string[], box: string = BOX): string {
 	const dir = `${root}/out/analysisOrder/${name}`;
 	removeAll(dir);
 	ensureDir(dir);
-	writeFile(`${dir}/box.ms`, BOX);
+	writeFile(`${dir}/box.ms`, box);
 	for (const m of modules) writeFile(`${dir}/${m[0]}.ms`, m[1]);
 	const head = imports.map((i: string[]): string => `import { ${i[1]} } from "./${i[0]}";\n`).join("");
 	const sum = calls.map((c: string): string => `${c}([new Box()], (): void => { console.log("${c}"); })`).join(" + ");
@@ -129,4 +131,28 @@ test "a callback reader two forwards away in a three-module import cycle emits t
 	const cba = cycleC("forward3", modules, [["c", "viaA"], ["b", "eachB"], ["a", "eachA"]], ["eachA", "eachB", "viaA"]);
 	assert calls(abc, "eachCdollarlent_") > 0, "eachB calls the clone of eachC, which holds a field across its callback";
 	assert abc == cba, "the C of the cycle does not depend on the order of main's imports";
+}
+
+test "the trace routine of a cyclic element's array is defined in the same module whichever module of the import cycle main imports first" {
+	const modules = [["a", forwarder("A", "B")], ["b", holder("B", "A")]];
+	const ab = cycleC("trace2", modules, [["a", "eachA"], ["b", "viaA"]], ["eachA", "viaA"], CYCLIC_BOX);
+	const ba = cycleC("trace2", modules, [["b", "viaA"], ["a", "eachA"]], ["eachA", "viaA"], CYCLIC_BOX);
+	assert ab.contains("RefCellTrace(msRefArray* self_p0"), "the cycle emits the trace routine of Box[]";
+	assert ab == ba, "the C of the cycle does not depend on the order of main's imports";
+}
+
+test "the trace routine of a three-module import cycle is defined in the same module whichever module main imports first" {
+	const modules = [["a", forwarder("A", "B")], ["b", forwarder("B", "C")], ["c", holder("C", "A")]];
+	const abc = cycleC("trace3", modules, [["a", "eachA"], ["b", "eachB"], ["c", "viaA"]], ["eachA", "eachB", "viaA"], CYCLIC_BOX);
+	const cba = cycleC("trace3", modules, [["c", "viaA"], ["b", "eachB"], ["a", "eachA"]], ["eachA", "eachB", "viaA"], CYCLIC_BOX);
+	assert abc.contains("RefCellTrace(msRefArray* self_p0"), "the cycle emits the trace routine of Box[]";
+	assert abc == cba, "the C of the cycle does not depend on the order of main's imports";
+}
+
+test "the trace routine of an array whose element holds a Map of itself is defined in the same module whichever module main imports first" {
+	const modules = [["a", forwarder("A", "B")], ["b", holder("B", "A")]];
+	const ab = cycleC("traceMap", modules, [["a", "eachA"], ["b", "viaA"]], ["eachA", "viaA"], MAP_BOX);
+	const ba = cycleC("traceMap", modules, [["b", "viaA"], ["a", "eachA"]], ["eachA", "viaA"], MAP_BOX);
+	assert ab.contains("RefCellTrace("), "the cycle emits a trace routine";
+	assert ab == ba, "the C of the cycle does not depend on the order of main's imports";
 }
