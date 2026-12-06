@@ -1,5 +1,4 @@
 // @skip-js: a JS object is a reference, so the arm and the object it came from are one value; C copies the fields (card 2026-10-16-match-union-copies-on-c-and-aliases-on-js)
-// @skip-raiser: same value/reference difference as JS
 // @stdout: true false 24
 // @stdout: e3 changed
 // @stdout: bad kept

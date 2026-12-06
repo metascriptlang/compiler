@@ -2,7 +2,6 @@
 // elements start offset (64) plus their sizes, so filling many neighbouring arrays leaves each one intact.
 //
 // @skip-js: a C header import binds C symbols; the JS backend has no C linkage
-// @skip-raiser: the Raiser VM has no host bridge for the header's inline functions
 // @stdout: arrays=64 wrong=0
 // @exit: 0
 
