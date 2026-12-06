@@ -359,6 +359,21 @@ The rounding guard observes the real `madvise`/`mprotect` through `--passC=-Dmad
 built `--lto=off` because the Apple linker drops the interposed `mprotect` definition under LTO (symptom
 measured on m1m; cause not traced).
 
+Small bodies (2026-12-06, tree of this commit, rtx, candidate `--danger --lto=off`, pins `c/futureFailureIsStd`,
+`c/poolRunsGrowIsStd`, `c/actorAnchorIsStd` red 0/2 on the pre-port std and runtime under the same compiler, green 2/2
+after): `core/system.c` lost `msFutureRaiseFrom`, `msFutureDropError`, `msFutureReturnLent` (now `std/core/promise/future.cms`;
+instructions 26, 31, 104 before and after); `promise/pool.c` lost `msPoolRunsGrow` (`pool.cms`) and
+`msPoolConfiguredWorkers` (`pool.cms` reads `MS_POOL_WORKERS`, defaulted to 0 in `poolLayout.h`; `-DMS_POOL_WORKERS=3`
+gives 4 threads with 6 spinning tasks on the old and the new tree, 9 without it on both); `actor/actor.c` lost
+`msActorCurrentNoHoist` and `msActorVisitRunJobs` (`std/core/actor/jobs.cms`; 6 and 390 instructions before and after in
+a program with an actor). Stays C, each probed: `msPoolRunQueued` (storing its stack frame's address in a thread-local
+is refused as an escape; the same store through a callee's parameter is accepted, an enforcement hole, so not a way to
+port it), `msPoolEdgeRuns`, `msPoolEdgeRan` and `msPoolLedgerCollect` (selected by `-D` flags, which a `when` cannot
+test: `when (MS_DRC_LEDGER)` is false under `--passC=-DMS_DRC_LEDGER`), `__ubsan_default_options` (an `@exportName`
+function can return the `const char*`, the `MS_UBSAN_LEAVES_SIGNALS` condition is a `-D` the compiler adds), the actor
+globals and published thread-locals (every reader is kept C), and the Android log pump in `hcr.c` (portable, not
+verified: no android bundle on the Mac, no device or AVD).
+
 ### Kept, with the reason
 
 | File (lines) | Reason |
