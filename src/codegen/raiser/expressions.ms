@@ -27,11 +27,10 @@ import { demandNativeBridge, isNativeExtern } from "./nativeBridge";
 import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, slotClassesOf, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf } from "./valueCopy";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { nonNullMemberOfNullable } from "../../checker/compat";
-import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getProperty, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, isSinkTypeForParam } from "../../checker/types";
+import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getProperty, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable } from "../../checker/types";
 import { isSlotUnion, storesUnionTag, objectHolderSlots, objectPathHolders } from "../../checker/fit";
 import { SymbolFlag, classDeclNodeOf, hasFlag, makeSymbol } from "../../checker/symbol";
 import { isCtorSignature } from "../../checker/ctorRoutine";
-import { ctorKeepsParam } from "../../checker/ctorSunkParams";
 import { byteViewRefusal, NO_BYTE_MEMORY, pointerOpRefusal, NO_ADDRESS_ARITHMETIC } from "../../checker/byteViews";
 import { isGenericFn } from "../../checker/context";
 import {
@@ -44,7 +43,7 @@ import {
 import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue, cellMaybeFieldOf, emitCellMaybeLoad, emitCellMaybeStore } from "./packedValues";
 import { nullAccessHead } from "../../transform/maybeCarrier";
 import { projectedPlace } from "../../transform/place";
-import { readsMemberInPlace } from "../../analyzer/inject";
+import { readsMemberInPlace, ctorTakesArg } from "../../analyzer/inject";
 import { isViewCall } from "../../checker/effects";
 import { packedSlotShapeOf, hookedUnionArm } from "./valueCopy";
 import { isCountedString, isCountedBlock, emitReleaseCounted, emitCountedCopy, emitCountedCellPack, emitCountedBlockToCell } from "./packedValues";
@@ -2385,13 +2384,9 @@ function constructorParamTypes(classSym: Symbol, position: int32): Type[] | null
 
 // The arguments the analyzer sinks into a constructor: those its body keeps or declares `sink`; the others are lent.
 function constructorOwnedArgs(ctor: Symbol | null, count: int32): boolean[] {
-	const owned: boolean[] = [];
 	const isCtor = ctor != null && (hasFlag(ctor, SymbolFlag.ClassInit) || ctor.declNode != null && ctor.declNode.kind == NodeKind.ConstructorDecl);
-	const formals = isCtor && ctor!.symbolType != null && ctor!.symbolType.kind == TypeKind.Function ? ctor!.symbolType.typeChildren : null;
-	for (let i = 0; i < count; i += 1) {
-		const declared = formals != null && i + 1 < formals.length ? formals[i + 1] : null;
-		owned.push(isCtor && (declared == null || declared.kind != TypeKind.Varargs) && (ctorKeepsParam(ctor!, i + 1) || isSinkTypeForParam(declared)));
-	}
+	const owned: boolean[] = [];
+	for (let i = 0; i < count; i += 1) owned.push(isCtor && ctorTakesArg(ctor!, i, count));
 	return owned;
 }
 

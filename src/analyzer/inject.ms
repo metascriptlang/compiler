@@ -2139,7 +2139,7 @@ function ctorOwnsParam(ctor: Symbol, param: int32): boolean {
 	return formals != null && param < formals.length && isSinkTypeForParam(formals[param]);
 }
 
-function ctorTakesArg(ctor: Symbol, argIdx: int32, argCount: int32): boolean {
+export function ctorTakesArg(ctor: Symbol, argIdx: int32, argCount: int32): boolean {
 	return !isRestArg(ctor, argIdx, argCount) && ctorOwnsParam(ctor, argIdx + 1);
 }
 
