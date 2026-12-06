@@ -166,3 +166,6 @@ import "./dispatchLoopIsStd";
 import "./actorMessageIsStd";
 import "./futureReadsAreStd";
 import "./allocatorPagesAreStd";
+import "./futureFailureIsStd";
+import "./poolRunsGrowIsStd";
+import "./actorAnchorIsStd";
