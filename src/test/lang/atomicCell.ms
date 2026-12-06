@@ -1,13 +1,13 @@
 // Language tests: Atomic<T> from std/atomic — every operation, with its result, on int32, uint64 and boolean.
 
-import { Atomic, memory_order, compareExchangeFailureOrder } from "std/atomic";
+import { Atomic, MemoryOrder, compareExchangeFailureOrder } from "std/atomic";
 
-const relaxed = memory_order.memory_order_relaxed;
-const consume = memory_order.memory_order_consume;
-const acquire = memory_order.memory_order_acquire;
-const release = memory_order.memory_order_release;
-const acqRel = memory_order.memory_order_acq_rel;
-const seqCst = memory_order.memory_order_seq_cst;
+const relaxed = MemoryOrder.Relaxed;
+const consume = MemoryOrder.Consume;
+const acquire = MemoryOrder.Acquire;
+const release = MemoryOrder.Release;
+const acqRel = MemoryOrder.AcquireRelease;
+const seqCst = MemoryOrder.SequentiallyConsistent;
 
 test "atomic: a fresh cell is zero and store then load round-trip on int32" {
 	let a: Atomic<int32> = { value: 0 };
@@ -133,4 +133,23 @@ test "atomic: the failure order derived from a single order is release to relaxe
 	assert compareExchangeFailureOrder(consume) == consume;
 	assert compareExchangeFailureOrder(acquire) == acquire;
 	assert compareExchangeFailureOrder(seqCst) == seqCst;
+}
+
+test "atomic: fetchAdd and fetchSub wrap at both ends of int32 and uint8 and of uint64" {
+	let a: Atomic<int32> = { value: 2147483647 };
+	assert a.fetchAdd(1 as int32) == 2147483647;
+	assert a.load() == -2147483648;
+	assert a.fetchSub(1 as int32) == -2147483648;
+	assert a.load() == 2147483647;
+	let b: Atomic<uint8> = { value: 255 };
+	assert b.fetchAdd(1 as uint8) == 255;
+	assert b.load() == 0;
+	assert b.fetchSub(1 as uint8) == 0;
+	assert b.load() == 255;
+	let u: Atomic<uint64> = { value: 0 };
+	u.store(18446744073709551615 as uint64);
+	assert u.fetchAdd(2 as uint64) == 18446744073709551615;
+	assert u.load() == 1;
+	assert u.fetchSub(2 as uint64) == 1;
+	assert u.load() == 18446744073709551615;
 }
