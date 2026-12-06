@@ -1685,21 +1685,44 @@ const PRE_OUTPUT = "output:";
 const PRE_CMDLINE = "cmdline:";
 const PRE_OUTHASH = "outputHash:";
 
-function outputIdentity(path: string): string {
+function outputFiles(path: string): string[] {
+	if (path.endsWith(".js")) return [path, `${path.slice(0, path.length - 3)}.wasm`];
+	if (path.endsWith(".html")) {
+		const stem = path.slice(0, path.length - 5);
+		return [path, `${stem}.js`, `${stem}.wasm`];
+	}
+	return [path];
+}
+
+function fileIdentity(path: string): string {
 	const stamp = changeStamp(path);
 	if (stamp != "" && settled(path)) return `settled:${stamp}`;
 	return `content:${hashFileContent(path)}`;
 }
 
-function outputMatches(stored: string, path: string): boolean {
+function fileMatches(stored: string, path: string): boolean {
+	if (!exists(path)) return false;
 	if (stored.startsWith("settled:")) return stored == `settled:${changeStamp(path)}`;
 	return stored.startsWith("content:") && stored == `content:${hashFileContent(path)}`;
 }
 
+function outputIdentity(path: string): string {
+	return outputFiles(path).map(fileIdentity).join("|");
+}
+
+function outputMatches(stored: string, path: string): boolean {
+	const files = outputFiles(path);
+	const parts = stored.split("|");
+	if (parts.length != files.length) return false;
+	for (let i = 0; i < files.length; i++) {
+		if (!fileMatches(parts[i], files[i])) return false;
+	}
+	return true;
+}
+
 function settleOutputLine(cacheFile: string, lines: string[], stored: string, path: string): void {
-	if (stored.startsWith("settled:")) return;
 	const settledIdentity = outputIdentity(path);
-	if (!settledIdentity.startsWith("settled:")) return;
+	if (settledIdentity == stored || settledIdentity.includes("content:")) return;
 	const out: string[] = [];
 	for (const line of lines) {
 		if (line == "") continue;
