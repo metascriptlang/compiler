@@ -16,7 +16,7 @@ import { flowStart, flowStop } from "../compiler/flows";
 import { wrapElseIfWhen } from "../transform/lowering/jumpRetarget";
 import { Node, NodeKind, DecoratedDeclData, DeclKind, SourceLocation, makeLoc, ProgramData, NodeFlag, UpdateExprData, OutExprData, FunctionDeclData, ArrowFunctionData, FunctionExprData, MethodDeclData, ConstructorDeclData, BlockStmtData, VariableDeclData, ExprStmtData, ReturnStmtData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, TryCatchStmtData, ThrowStmtData, AssertStmtData, SwitchStmtData, SwitchCaseData, BinaryExprData, UnaryExprData, CallExprData, IdentifierData, NumberLiteralData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ConditionalExprData, NewExprData, ExportDeclData, ClassDeclData, PropertyDeclData, DoWhileStmtData, MoveExprData, AwaitExprData, TypeAssertionData, HiddenDerefData, HiddenStdConvData, MatchStmtData, MatchCaseData, TestDeclData, Symbol, Type, TypeKind, SymbolKind, createNodeAt, AttachedOp } from "../ast/node";
 import { forEachChild, anyDescendant, Visit } from "../ast/visitor";
-import { isSinkTypeForParam, boundElement, unownedSlotOf, createPrimitive, typeDisplayName, unwrapRefNullUnion, isUncountedElement, isMaybeType, isTagCarriedUnion, matchUnionBehindInstance, unwrapMaybeType, isAwaitable, isUnresolvedType, isAtomicRef, noneType, isBoolType, declGenericParams, hasNullMember } from "../checker/types";
+import { skipModifier, isSinkTypeForParam, boundElement, unownedSlotOf, createPrimitive, typeDisplayName, unwrapRefNullUnion, isUncountedElement, isMaybeType, isTagCarriedUnion, matchUnionBehindInstance, unwrapMaybeType, isAwaitable, isUnresolvedType, isAtomicRef, noneType, isBoolType, declGenericParams, hasNullMember } from "../checker/types";
 import { holdsNonNullRef } from "../checker/visibility";
 import { declaredTypeOfLocation } from "../checker/fit";
 import { getOpByKey } from "../codegen/c/types";
@@ -41,7 +41,7 @@ import { isViewType } from "../checker/types";
 import { calledRoutineType, isViewCall, returnsView } from "../checker/effects";
 import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
-import { LocalDefs, holderType, borrowedArgsToCopy, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
+import { APPEND_SLOT, mayWrite, LocalDefs, holderType, borrowedArgsToCopy, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { cloneIfPure, cloneTargetIfPure } from "../transform/place";
 import { respanOver } from "../transform/lowering/spanLower";
@@ -569,10 +569,10 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	const cd = node.data as CallExprData;
 	// Recurse on callee
 	cd.callee = processNode(cd.callee, dctx, DrcMode.Normal);
-	if (calleeToCopy(dctx.writes, node, dctx.callerDefs)) cd.callee = keepArgumentAlive(cd.callee, dctx);
+	if (calleeToCopy(dctx.writes, node, dctx.callerDefs)) cd.callee = keepArgumentAlive(cd.callee, dctx, node);
 	if ((dctx.ctx.raiserBackend && borrowedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) || unownedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) {
 		const md = cd.callee.data as MemberExprData;
-		md.object = keepArgumentAlive(md.object, dctx);
+		md.object = keepArgumentAlive(md.object, dctx, node);
 	}
 	const sym = node.resolvedSym;
 
@@ -619,8 +619,8 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 			}
 		}
 		cd.arguments[i] = processNode(cd.arguments[i], dctx, argMode);
-		if (argMode == DrcMode.Normal && keepAlive[i]) cd.arguments[i] = keepArgumentAlive(cd.arguments[i], dctx);
-		if (keepHolder[i]) keepHolderAlive(cd.arguments[i], dctx);
+		if (argMode == DrcMode.Normal && keepAlive[i]) cd.arguments[i] = keepArgumentAlive(cd.arguments[i], dctx, node);
+		if (keepHolder[i]) keepHolderAlive(cd.arguments[i], dctx, node);
 		marks.push(markOperandEnd(dctx, node.location));
 	}
 	viewsOfCall = outerViews;
@@ -658,33 +658,41 @@ function copyValueView(arg: Node, dctx: DrcContext): Node {
 	return makeIdentResolved(tmpSym, arg.location);
 }
 
+// A `T[]` cell is shared, so its copy is a count increment that keeps the object and not the payload a growth
+// reallocates; a call that may grow arrays keeps a copy of the array value the view reads instead.
+function mayGrowCellOf(source: Node, call: Node, dctx: DrcContext): boolean {
+	const t = source.nodeType != null ? skipModifier(source.nodeType) : null;
+	return t != null && t.kind == TypeKind.Ref && t.typeReturn != null && skipModifier(t.typeReturn)!.kind == TypeKind.Array && mayWrite(dctx.writes, call, [APPEND_SLOT], dctx.callerDefs);
+}
+
 // A view reads the buffer of the array or string it was cut from, and a copy of a string or a value array
 // is a new buffer, so the call gets a view cut from the copy, which lives to the end of the scope.
-function rebaseViewOnKeptSource(view: Node, dctx: DrcContext): Node {
+function rebaseViewOnKeptSource(view: Node, dctx: DrcContext, call: Node): Node {
 	const below = storageBelowCall(dctx.writes, view, dctx.callerDefs);
 	if (below != null) {
-		for (const storage of below) keepArgumentAlive(storage, dctx);
+		for (const storage of below) keepArgumentAlive(storage, dctx, call);
 		return copyValueView(view, dctx);
 	}
 	const rebuilt = respanOver(view, spanLocalDefinition(dctx.callerDefs), (held: Node): Node => {
 		const source = cloneTargetIfPure(held);
 		if (source == null) throw new Error("internal: the source of the view argument at " + held.location.line + ":" + held.location.column + " is not a pure path");
-		const copy = keepArgumentAlive(source, dctx);
-		if (copy === source) throw new Error("internal: the source of the view argument at " + held.location.line + ":" + held.location.column + " was not copied");
+		const kept = mayGrowCellOf(source, call, dctx) ? makeHiddenDeref(source, source.location) : source;
+		const copy = keepArgumentAlive(kept, dctx, call);
+		if (copy === kept) throw new Error("internal: the source of the view argument at " + held.location.line + ":" + held.location.column + " was not copied");
 		return copy;
 	});
 	return copyValueView(rebuilt, dctx);
 }
 
-function keepHolderAlive(arg: Node, dctx: DrcContext): void {
+function keepHolderAlive(arg: Node, dctx: DrcContext, call: Node): void {
 	const site = addressedHolderSite(dctx.writes, arg);
 	if (site == null) throw new Error("internal: the by-address argument at " + arg.location.line + ":" + arg.location.column + " lost the object its slot lives in");
 	if (site.kind == NodeKind.MemberExpr) {
 		const md = site.data as MemberExprData;
-		md.object = keepArgumentAlive(md.object, dctx);
+		md.object = keepArgumentAlive(md.object, dctx, call);
 	} else {
 		const hd = site.data as HiddenDerefData;
-		hd.expr = keepArgumentAlive(hd.expr, dctx);
+		hd.expr = keepArgumentAlive(hd.expr, dctx, call);
 	}
 }
 
@@ -698,10 +706,10 @@ function hoistedViewSources(arg: Node, dctx: DrcContext): Node[] {
 	return [];
 }
 
-function keepArgumentAlive(arg: Node, dctx: DrcContext): Node {
+function keepArgumentAlive(arg: Node, dctx: DrcContext, call: Node): Node {
 	const read = borrowedReferenceRead(arg);
 	if (read !== arg) {
-		(arg.data as HiddenDerefData).expr = keepArgumentAlive(read, dctx);
+		(arg.data as HiddenDerefData).expr = keepArgumentAlive(read, dctx, call);
 		return arg;
 	}
 	const hoisted = hoistedViewSources(arg, dctx);
@@ -709,14 +717,14 @@ function keepArgumentAlive(arg: Node, dctx: DrcContext): Node {
 		for (const storage of hoisted) {
 			const source = cloneTargetIfPure(storage);
 			if (source == null) throw new Error("internal: the source of the hoisted view argument at " + storage.location.line + ":" + storage.location.column + " is not a pure path");
-			keepArgumentAlive(source, dctx);
+			keepArgumentAlive(source, dctx, call);
 		}
 		return arg;
 	}
-	if (viewSources(dctx.writes, arg, dctx.callerDefs).length > 0) return rebaseViewOnKeptSource(arg, dctx);
+	if (viewSources(dctx.writes, arg, dctx.callerDefs).length > 0) return rebaseViewOnKeptSource(arg, dctx, call);
 	const source = cstringSource(arg);
 	if (source != null) {
-		(arg.data as CallExprData).arguments[0] = keepArgumentAlive(source, dctx);
+		(arg.data as CallExprData).arguments[0] = keepArgumentAlive(source, dctx, call);
 		return arg;
 	}
 	if (arg.nodeType != null && arg.nodeType.kind == TypeKind.Never) return arg;
@@ -1136,7 +1144,7 @@ function processNew(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	for (let i = 0; i < nd.newArguments.length; i += 1) {
 		const sunk = ctor != null ? ctorTakesArg(ctor, i, nd.newArguments.length) : (isAtomicRef(node.nodeType) && !isRestArg(node.resolvedSym, i, nd.newArguments.length));
 		nd.newArguments[i] = processNode(nd.newArguments[i], dctx, sunk ? DrcMode.SinkArg : DrcMode.Normal);
-		if (!sunk && keepAlive != null && keepAlive[i] && !isRestArg(ctor, i, nd.newArguments.length)) nd.newArguments[i] = keepArgumentAlive(nd.newArguments[i], dctx);
+		if (!sunk && keepAlive != null && keepAlive[i] && !isRestArg(ctor, i, nd.newArguments.length)) nd.newArguments[i] = keepArgumentAlive(nd.newArguments[i], dctx, node);
 		marks.push(markOperandEnd(dctx, node.location));
 	}
 	keepOperandOrder(nd.newArguments, marks, dctx);
