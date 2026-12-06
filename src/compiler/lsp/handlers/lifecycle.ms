@@ -1738,12 +1738,12 @@ test "re-checking a body edit recomputes only the edited file's parse, check and
 
 function wideSource(imports: int32, first: string): string {
 	let head = "";
-	let sum = first;
+	let body = `let y: number = ${first};\n`;
 	for (let i = 0; i < imports; i += 1) {
 		head += `import { bump${i} } from "./dep${i}";\n`;
-		sum += ` + bump${i}(1)`;
+		body += `y = y + bump${i}(1);\n`;
 	}
-	return `${head}const y = ${sum};`;
+	return head + body;
 }
 
 function wideDb(dir: string, imports: int32): TransAmDb {
