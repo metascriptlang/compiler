@@ -43,6 +43,7 @@ import "./bitSetAlgebra";
 import "./sizeofFold";
 import "./numericNarrowing";
 import "./voidValue";
+import "./promiseReadBuiltin";
 import "./promiseThenTyped";
 import "./buildIsolation";
 import "./instanceHome";
