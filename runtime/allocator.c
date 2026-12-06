@@ -501,7 +501,6 @@ static msHeapBig* msHeapSplit(msHeapRegion* a, msHeapBig* chunk, size_t size) {
 }
 
 #if MS_HEAP_THREADS
-#ifndef MS_HEAP_NOW_MS
 #if defined(_WIN32)
 static int64_t msHeapNowMs(void) { return (int64_t)GetTickCount64(); }
 #else
@@ -519,15 +518,13 @@ static int64_t msHeapNowMs(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 #endif
-#define MS_HEAP_NOW_MS() msHeapNowMs()
-#endif
 #ifndef MS_HEAP_CLOCK_EVERY
 #define MS_HEAP_CLOCK_EVERY 64
 #endif
 
 static int64_t msHeapReadClock(msHeapRegion* a) {
     a->clockLeft = MS_HEAP_CLOCK_EVERY;
-    a->clockMs = MS_HEAP_NOW_MS();
+    a->clockMs = msHeapNowMs();
     a->stampMs = a->clockMs - a->clockMs % MS_HEAP_RETURN_STEP_MS;
     return a->clockMs;
 }
@@ -543,7 +540,7 @@ static inline int64_t msHeapClockOfBigOp(msHeapRegion* a) {
 static int64_t* msHeapUnusedSince(msHeapBig* chunk) { return (int64_t*)chunk->data; }
 
 static int64_t msHeapUnusedNow(void) {
-    int64_t now = MS_HEAP_NOW_MS();
+    int64_t now = msHeapNowMs();
     return now - now % MS_HEAP_RETURN_STEP_MS;
 }
 
