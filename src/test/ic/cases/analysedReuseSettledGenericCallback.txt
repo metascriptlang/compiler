@@ -1,0 +1,20 @@
+A module instantiates a generic function of another module that calls its function-typed parameter. The call reads sink
+formals of a parameter that belongs to the generic's module and no routine declaration holds; they are answered before
+analysis from the call's function type, so an edit elsewhere leaves the instantiating module green.
+#!FILE a.ms
+export function apply<T>(f: (x: T) => int32, x: T): int32 {
+	return f(x);
+}
+#!FILE b.ms
+import { apply } from "./a";
+export function go(s: string): int32 {
+	return apply((x: string): int32 => x.length, s) + apply((n: int32): int32 => n + 1, 4);
+}
+#!FILE main.ms
+import { go } from "./b";
+console.log(go("ab"));
+#!STEP expect: 7; analysed-reused:
+#!FILE main.ms
+import { go } from "./b";
+console.log(go("ab") + 0);
+#!STEP expect: 7; analysed-reused: a.ms b.ms
