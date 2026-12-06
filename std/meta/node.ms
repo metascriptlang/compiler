@@ -351,6 +351,7 @@ export enum BuiltinKind {
 	PromisePending,
 	PromiseRace,
 	PromiseRaceFor,
+	PromiseRead,
 	PromiseReject,
 	PromiseResolve,
 	PromiseSettle,

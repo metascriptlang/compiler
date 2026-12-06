@@ -133,7 +133,7 @@ export function isPromiseBuiltin(kind: BuiltinKind): boolean {
 		BuiltinKind.Promise | BuiltinKind.PromiseAll | BuiltinKind.PromiseAllFor | BuiltinKind.PromiseAllSettled
 			| BuiltinKind.PromiseAny | BuiltinKind.PromiseAnyFor | BuiltinKind.PromiseCatch | BuiltinKind.PromiseFail
 			| BuiltinKind.PromiseFinally | BuiltinKind.PromisePending | BuiltinKind.PromiseRace | BuiltinKind.PromiseRaceFor
-			| BuiltinKind.PromiseReject | BuiltinKind.PromiseResolve | BuiltinKind.PromiseSettle | BuiltinKind.PromiseSpawn
+			| BuiltinKind.PromiseRead | BuiltinKind.PromiseReject | BuiltinKind.PromiseResolve | BuiltinKind.PromiseSettle | BuiltinKind.PromiseSpawn
 			| BuiltinKind.PromiseThen => true,
 		_ => false,
 	};
