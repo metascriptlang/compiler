@@ -33,6 +33,7 @@ import "./discriminatedUnion";
 import "./classGeneric";
 import "./macroNodeFieldTyped";
 import "./explicitTargGenericBody";
+import "./explicitExternConditionalParam";
 import "./anonOptionalField";
 import "./refTruthiness";
 import "./genericArraySlice";
