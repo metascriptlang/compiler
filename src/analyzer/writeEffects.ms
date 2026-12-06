@@ -762,12 +762,11 @@ function nativeEffect(w: WriteEffects, s: WriteSummary, call: Node, sym: Symbol,
 	const recv = receiverOf(call);
 	const args = (call.data as CallExprData).arguments;
 	if (recv != null && hasFlag(sym, SymbolFlag.ImportC) && isArrayStorage(recv.nodeType)) {
-		if (appendsTo(call)) appendWrite(w, s, recv, appends);
-		else elementWrite(w, s, recv, stores);
+		resizeWrite(w, s, call, recv, stores, appends);
 	}
 	for (let i = 0; i < args.length; i += 1) {
 		if (args[i] == null || !isArrayStorage(args[i].nodeType)) continue;
-		if (i == 0 && appendsTo(call)) appendWrite(w, s, args[i], appends);
+		if (i == 0) resizeWrite(w, s, call, args[i], stores, appends);
 		else elementWrite(w, s, args[i], stores);
 	}
 	if (recv != null && !hasFlag(sym, SymbolFlag.ImportC)) {
@@ -1025,8 +1024,8 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 						targets.push(a);
 						const inner = (a.data as HiddenDerefData).expr;
 						if (!isArrayStorage(inner.nodeType) || writesArgumentsBySummary(w, n)) continue;
-						if (i == 0 && appendsTo(n)) appendWrite(w, s, inner, appends);
-						else stores.push(inner);
+						if (i == 0 && resizesTo(n)) appendWrite(w, s, inner, appends);
+						if (!(i == 0 && appendsTo(n))) stores.push(inner);
 					}
 					passFunctions(args);
 					for (const c of calleesOf(w, n, s, stores, appends, own, d)) link(w, s, n, c);
@@ -1423,14 +1422,30 @@ function addressWrites(w: WriteEffects, s: WriteSummary, call: Node, params: Sym
 		}
 		writeTarget(w, s, a, params, inCtor, null);
 		const storage = (a.data as HiddenDerefData).expr.nodeType;
-		if (isArrayStorage(storage)) addSlot(s, i == 0 && appendsTo(call) ? appendSlot(w, (a.data as HiddenDerefData).expr) : elementSlotAt(w, (a.data as HiddenDerefData).expr, storage));
+		if (!isArrayStorage(storage)) continue;
+		const array = (a.data as HiddenDerefData).expr;
+		if (i == 0 && resizesTo(call)) addSlot(s, appendSlot(w, array));
+		if (!(i == 0 && appendsTo(call))) addSlot(s, elementSlotAt(w, array, storage));
 	}
+}
+
+function nativeNamed(call: Node, suffixes: string[]): boolean {
+	const sym = call.resolvedSym;
+	return sym != null && sym.nativeName.startsWith("&ms") && suffixes.some((suffix: string): boolean => sym.nativeName.endsWith(suffix));
 }
 
 // The runtime's array push grows the storage in place and leaves every element it held alive.
 function appendsTo(call: Node): boolean {
-	const sym = call.resolvedSym;
-	return sym != null && sym.nativeName.startsWith("&ms") && sym.nativeName.endsWith("ArrayPush");
+	return nativeNamed(call, ["ArrayPush"]);
+}
+
+function resizesTo(call: Node): boolean {
+	return nativeNamed(call, ["ArrayPush", "ArrayPop", "ArrayShift", "ArraySplice", "ArraySplice3", "ArraySetLen", "ArrayShrink"]);
+}
+
+function resizeWrite(w: WriteEffects, s: WriteSummary, call: Node, array: Node, stores: Node[] | null, appends: Node[] | null): void {
+	if (resizesTo(call)) appendWrite(w, s, array, appends);
+	if (!appendsTo(call)) elementWrite(w, s, array, stores);
 }
 
 function isThis(n: Node): boolean {
@@ -1575,6 +1590,27 @@ function absorb(w: WriteEffects, s: WriteSummary, e: Edge): boolean {
 	} else if (e.call == null && c.refParamElementWrites != 0 && elementWritesOfType(w, s, c)) {
 		changed = true;
 	}
+	if (e.call != null && e.call.kind == NodeKind.CallExpr) {
+		const own = s.kind == SummaryKind.Routine || s.kind == SummaryKind.Closure ? summaryDecl(w, s) : null;
+		if (vecResizedByAddress(w, s, e.call, c, own != null ? own.paramSyms : null)) changed = true;
+	}
+	return changed;
+}
+
+function vecResizedByAddress(w: WriteEffects, s: WriteSummary, call: Node, c: WriteSummary, params: Symbol[] | null): boolean {
+	const shared = c.slots.filter((slot: string): boolean => isAppendSlot(slot) && !slot.startsWith(APPEND_SLOT + "<V"));
+	if (shared.length == 0) return false;
+	let changed = false;
+	const args = (call.data as CallExprData).arguments;
+	const formals = calleeFormals(call);
+	for (let i = 0; i < args.length; i += 1) {
+		const a = args[i];
+		if (a == null) continue;
+		const array = a.kind == NodeKind.HiddenAddr ? (a.data as HiddenDerefData).expr : formals != null && i < formals.length && writesValueArrayInPlace(formals[i], a) ? a : null;
+		if (array == null || !isArrayStorage(array.nodeType) || !isValueArray(array.nodeType) || ownsItsBuffer(array, params)) continue;
+		const mine = appendSlot(w, array);
+		if (shared.some((slot: string): boolean => mayBePartOf(w, slotHolder(w, slot), slotHolder(w, mine), 0)) && addSlot(s, mine)) changed = true;
+	}
 	return changed;
 }
 
@@ -1682,6 +1718,7 @@ function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null, byS
 			if ((c.refParamWrites & (1 << i)) != 0 && args[i] != null) writeTarget(w, s, args[i], null, false, null);
 			if ((c.refParamElementWrites & (1 << i)) != 0 && args[i] != null) elementWritesAt(w, s, args[i], null, refParamTarget(w, c, i));
 		}
+		if (call.kind == NodeKind.CallExpr) vecResizedByAddress(w, s, call, settled(w, c), null);
 	}
 	return parts;
 }
