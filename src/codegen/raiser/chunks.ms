@@ -589,6 +589,11 @@ function isLibraryModule(id: string): boolean {
 	return id.startsWith("//") || id.startsWith("../") || id.startsWith("/");
 }
 
+// A library chunk changes only with a restart (reloadRaiserArtifact refuses it), so only a chunk that is not one reloads apart from its callers.
+export function chunkReloadsApart(modulePath: string): boolean {
+	return !isLibraryModule(chunkModuleId(modulePath));
+}
+
 function compileModuleChunk(table: ChunkDecls, mi: int32, hostKeepsGlobals: boolean): RaiserChunk {
 	const input = table.modules[mi];
 	const id = table.moduleIds[mi];

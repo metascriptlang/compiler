@@ -37,7 +37,7 @@ import { BundleUnit, liveUnits, namedExternalImports } from "../codegen/js/reach
 import { stringify, jsonString } from "std/core/json";
 import { createJSHelpers, escapeJSString, JsTreeLayout, createJsTreeLayout, relSpecBetween } from "../codegen/js/emit";
 import { generateRaiserProject, analyzeForRaiser, RaiserModuleInput } from "../codegen/raiser/rgen";
-import { RaiserBuiltChunks, generateRaiserChunks, linkRaiserChunks } from "../codegen/raiser/chunks";
+import { RaiserBuiltChunks, generateRaiserChunks, linkRaiserChunks, chunkReloadsApart } from "../codegen/raiser/chunks";
 import { RaiserChunkSet, encodeRaiserChunk, encodeRaiserProgram } from "../raiser/chunk";
 import { encodeRaiserArtifact, loadRaiserArtifact } from "../raiser/artifact";
 import { RAISER_RUNTIME_FINGERPRINT } from "../raiser/fingerprint";
@@ -6926,7 +6926,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 			noteUnitDecls(liftTables, unitPaths[i], transformed);
 			lowered.push(transformed);
 		}
-		if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path)));
+		if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path) && chunkReloadsApart(path)));
 		else if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true);
 		if (kept == null && !opts.isHcr && !opts.viaChunks) noteProgramEdgeReads(writeTables, lowered);
 		for (let i = 0; i < unitPrograms.length; i += 1) {
