@@ -3323,35 +3323,41 @@ result as owned.
 #### Atomic&lt;T&gt; — an atomic cell (`std/atomic`)
 
 ```typescript
-import { Atomic, memory_order } from "std/atomic";
+import { Atomic, MemoryOrder } from "std/atomic";
 
 let hits: Atomic<int32> = { value: 0 };
 hits.fetchAdd(1 as int32);
 let seen = 1 as int32;
-const won = hits.compareExchange(seen, 9 as int32, memory_order.memory_order_acq_rel);
+const won = hits.compareExchange(seen, 9 as int32, MemoryOrder.AcquireRelease);
 console.log(hits.load(), won, seen); // 9 true 1
 ```
 
 `Atomic<T>` is a struct with one field, `value`, which is the C11 `_Atomic` type of `T`'s width on
 C and a plain `T` on JS and the Raiser (one thread). Operations are extension functions, each with a
-memory order that defaults to `memory_order_seq_cst`: `load`, `store`, `exchange`, `compareExchange`
+memory order that defaults to `MemoryOrder.SequentiallyConsistent`: `load`, `store`, `exchange`, `compareExchange`
 and `compareExchangeWeak` for every `T`, and `fetchAdd`, `fetchSub`, `fetchAnd`, `fetchOr`, `fetchXor`
 for the integers. A compare-exchange takes either a success and a failure order or one order whose
-failure order is derived (`compareExchangeFailureOrder`: release becomes relaxed, acquire-release
-becomes acquire, any other stays). `T` is `int8` to `int64`, `uint8` to `uint64` or `boolean`; any
+failure order is derived (`compareExchangeFailureOrder`: `Release` becomes `Relaxed`, `AcquireRelease`
+becomes `Acquire`, any other stays). `T` is `int8` to `int64`, `uint8` to `uint64` or `boolean`; any
 other `T` is refused where `Atomic<T>` is written (`Type 'string' does not satisfy constraint
 '"Atomic<T> takes an integer or a boolean"'`, and the same for `number`; an enum gets
 `... not an enum`, because an enum would pick the `int32` cell and its compare-exchange would pass a
-narrower `expected` pointer, which C refuses late). `memory_order` is an `extern enum` named as the C
-type, so its members keep the C names (`memory_order.memory_order_acquire`). A local cell needs an
+narrower `expected` pointer, which C refuses late). `MemoryOrder` is an ordinary enum (`Relaxed`, `Consume`, `Acquire`, `Release`, `AcquireRelease`,
+`SequentiallyConsistent`); on C a private `@inline` routine maps each member to the C11 constant by
+name, so a constant order reaches the C compiler as the bare `*_explicit` call (`--danger` emits
+`return atomic_load_explicit(..., __call_N_)` fed by `lower(order)`; clang -O2 on that function
+with `MemoryOrder.Acquire` assembles to `ldapr w0, [x8]`, measured on m1m arm64). On JS and the
+Raiser the order is ignored. `fetchAdd` and `fetchSub` wrap at the width of `T` on every backend, as
+C11 does: `int32` 2147483647 plus 1 is -2147483648, `uint8` 255 plus 1 is 0, `uint64` 2^64-1 plus 2
+is 1, and the subtractions return to the start. A local cell needs an
 initializer (`{ value: 0 }`, `{ value: false }`), because a `ref` receiver counts as a read.
 
 Measured 2026-12-06 on m1m (macOS arm64) with a tree whose std holds the module: lang tests
-`atomicCell` (11 pass: every operation on `int32`, `uint64`, `boolean`, a failing and a succeeding
+`atomicCell` (12 pass: every operation on `int32`, `uint64`, `boolean`, a failing and a succeeding
 compare-exchange, the derived failure order, the other widths), `src/test/c/atomicCellEmit.ms` (3
-pass: `--danger` emits `_Atomic int32_t value;` and `return atomic_load_explicit((&((*a_p0).value)),
-order_p1);` in a `static inline` function), and corpus `atomicCellOperations` (c, danger, js, esm,
-raiser identical; the SAN lane, ASan with the DRC ledger, passes). Not covered, each measured to fail
+pass: `--danger` emits `_Atomic int32_t value;`, `return atomic_load_explicit((&((*a_p0).value)),
+__call_6_1_);` and a `static inline memory_order lower__…`), and corpus `atomicCellOperations` (c, danger, js, esm,
+raiser identical, with the wrap lines `2147483647|-2147483648|-2147483648|2147483647`, `255|0|0|255` and `18446744073709551615|1|1|18446744073709551615`; the SAN lane, ASan with the DRC ledger, passes). Not covered, each measured to fail
 or not tried:
 
 - **A cell reached from `spawn`.** An `Arc<Counter>` holding a cell is refused (`cannot pass an
@@ -3360,9 +3366,6 @@ or not tried:
 - **A raw `_Atomic` field of an `extern struct`.** `atomic_load_explicit<int32>(view.n, order)` with
   `n: Cell<int32>` is `Argument type mismatch in 'atomic_load_explicit' arg 0: got AtomicInt32,
   expected ref <kind:Conditional>`; the operations take only `Atomic<T>`.
-- **JS and the Raiser stop where C wraps.** `fetchAdd(1)` on an `int32` cell holding 2147483647
-  prints `2147483647 -2147483648` on C and stops with `Error: over- or underflow` on JS and the
-  Raiser; `--danger` on JS wraps as C does (the Raiser under `--danger` was not run).
 - A pointer `T`, `AtomicFlag` and the fences are not ported.
 
 #### Spawn Inside Actors
