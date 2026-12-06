@@ -197,7 +197,6 @@ export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNo
 			return v;
 		}
 	}
-	rw.reg.unitIds.set(unitModuleKey(modPath), rw.keys.get(modPath)!);
 	for (const op of pub.pub.ops) noteMinter(rw.reg, op.sym, modPath);
 	for (const f of pub.pub.flagSyms) rw.reg.mintedBy.set(f, modPath);
 	rw.probes.delete(modPath);
@@ -224,7 +223,6 @@ export function rwEncode(rw: RwState, modPath: string, rawSource: string, tree: 
 		else {
 			rw.units.set(modPath, text);
 			rw.snaps.set(modPath, snap);
-			rw.reg.unitIds.set(unitModuleKey(modPath), guard.key);
 		}
 	}
 	if (why != "") {

@@ -47,7 +47,6 @@ export class LoweredHomes {
 	refusal: string = "";
 	mintedBy: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 	keyed: HashMap<string, Symbol> = new HashMap<string, Symbol>();
-	unitIds: HashMap<string, string> = new HashMap<string, string>();
 	symIdentity: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 	fnTypesOf: HashMap<string, Type[]> = new HashMap<string, Type[]>();
 	fnTypeName: HashMap<Type, string> = new HashMap<Type, string>();
