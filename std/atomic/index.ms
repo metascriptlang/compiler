@@ -1,38 +1,38 @@
 export type AtomicInteger = int8 | int16 | int32 | int64 | uint8 | uint16 | uint32 | uint64;
 export type AtomicValue = AtomicInteger | boolean;
+export enum MemoryOrder {
+	Relaxed,
+	Consume,
+	Acquire,
+	Release,
+	AcquireRelease,
+	SequentiallyConsistent,
+}
+
 export type AtomicPlain<T> = T extends int32 ? (int32 extends T ? T : "Atomic<T> takes an integer or a boolean, not an enum") : T extends AtomicValue ? T : "Atomic<T> takes an integer or a boolean";
 
 when (js || raiser) {
-	export enum memory_order {
-		memory_order_relaxed,
-		memory_order_consume,
-		memory_order_acquire,
-		memory_order_release,
-		memory_order_acq_rel,
-		memory_order_seq_cst,
-	}
-
 	export type Cell<T> = T;
 
 	export struct Atomic<T extends AtomicPlain<T>> {
 		value: Cell<T>;
 	}
 
-	function atomic_load_explicit<T>(ref location: Cell<T>, order: memory_order): T {
+	function atomic_load_explicit<T>(ref location: Cell<T>, order: MemoryOrder): T {
 		return location;
 	}
 
-	function atomic_store_explicit<T>(ref location: Cell<T>, value: T, order: memory_order): void {
+	function atomic_store_explicit<T>(ref location: Cell<T>, value: T, order: MemoryOrder): void {
 		location = value;
 	}
 
-	function atomic_exchange_explicit<T>(ref location: Cell<T>, value: T, order: memory_order): T {
+	function atomic_exchange_explicit<T>(ref location: Cell<T>, value: T, order: MemoryOrder): T {
 		const old = location;
 		location = value;
 		return old;
 	}
 
-	function atomic_compare_exchange_strong_explicit<T>(ref location: Cell<T>, ref expected: T, desired: T, success: memory_order, failure: memory_order): boolean {
+	function atomic_compare_exchange_strong_explicit<T>(ref location: Cell<T>, ref expected: T, desired: T, success: MemoryOrder, failure: MemoryOrder): boolean {
 		if (location == expected) {
 			location = desired;
 			return true;
@@ -41,43 +41,53 @@ when (js || raiser) {
 		return false;
 	}
 
-	function atomic_compare_exchange_weak_explicit<T>(ref location: Cell<T>, ref expected: T, desired: T, success: memory_order, failure: memory_order): boolean {
+	function atomic_compare_exchange_weak_explicit<T>(ref location: Cell<T>, ref expected: T, desired: T, success: MemoryOrder, failure: MemoryOrder): boolean {
 		return atomic_compare_exchange_strong_explicit<T>(location, expected, desired, success, failure);
 	}
 
-	function atomic_fetch_add_explicit<T extends AtomicInteger>(ref location: Cell<T>, value: T, order: memory_order): T {
-		const old = location;
-		location = (old + value) as T;
+	function wrapToWidth<T extends AtomicInteger>(sum: uint64): T {
+		const unusedBits = (64 - 8 * sizeof(T)) as uint64;
+		return (int64Bits(sum << unusedBits) >> (unusedBits as int64)) as T;
+	}
+
+	function atomic_fetch_add_explicit<T extends AtomicInteger>(ref location: Cell<T>, value: T, order: MemoryOrder): T {
+		const old: T = location;
+		location = wrapToWidth<T>((old as uint64) + (value as uint64));
 		return old;
 	}
 
-	function atomic_fetch_sub_explicit<T extends AtomicInteger>(ref location: Cell<T>, value: T, order: memory_order): T {
-		const old = location;
-		location = (old - value) as T;
+	function atomic_fetch_sub_explicit<T extends AtomicInteger>(ref location: Cell<T>, value: T, order: MemoryOrder): T {
+		const old: T = location;
+		location = wrapToWidth<T>((old as uint64) - (value as uint64));
 		return old;
 	}
 
-	function atomic_fetch_and_explicit<T extends AtomicInteger>(ref location: Cell<T>, value: T, order: memory_order): T {
+	function atomic_fetch_and_explicit<T extends AtomicInteger>(ref location: Cell<T>, value: T, order: MemoryOrder): T {
 		const old = location;
 		location = (old & value) as T;
 		return old;
 	}
 
-	function atomic_fetch_or_explicit<T extends AtomicInteger>(ref location: Cell<T>, value: T, order: memory_order): T {
+	function atomic_fetch_or_explicit<T extends AtomicInteger>(ref location: Cell<T>, value: T, order: MemoryOrder): T {
 		const old = location;
 		location = (old | value) as T;
 		return old;
 	}
 
-	function atomic_fetch_xor_explicit<T extends AtomicInteger>(ref location: Cell<T>, value: T, order: memory_order): T {
+	function atomic_fetch_xor_explicit<T extends AtomicInteger>(ref location: Cell<T>, value: T, order: MemoryOrder): T {
 		const old = location;
 		location = (old ^ value) as T;
 		return old;
 	}
+
+	@inline
+	function lower(order: MemoryOrder): MemoryOrder {
+		return order;
+	}
 } else {
 	@include("stdatomic.h");
 
-	export extern enum memory_order {
+	extern enum memory_order {
 		memory_order_relaxed,
 		memory_order_consume,
 		memory_order_acquire,
@@ -121,71 +131,81 @@ when (js || raiser) {
 	extern function atomic_fetch_and_explicit<T>(ref location: Cell<T>, value: T, order: memory_order): T;
 	extern function atomic_fetch_or_explicit<T>(ref location: Cell<T>, value: T, order: memory_order): T;
 	extern function atomic_fetch_xor_explicit<T>(ref location: Cell<T>, value: T, order: memory_order): T;
+
+	@inline
+	function lower(order: MemoryOrder): memory_order {
+		if (order == MemoryOrder.Relaxed) return memory_order.memory_order_relaxed;
+		if (order == MemoryOrder.Consume) return memory_order.memory_order_consume;
+		if (order == MemoryOrder.Acquire) return memory_order.memory_order_acquire;
+		if (order == MemoryOrder.Release) return memory_order.memory_order_release;
+		if (order == MemoryOrder.AcquireRelease) return memory_order.memory_order_acq_rel;
+		return memory_order.memory_order_seq_cst;
+	}
 }
 
 @inline
-export function compareExchangeFailureOrder(order: memory_order): memory_order {
-	if (order == memory_order.memory_order_release) return memory_order.memory_order_relaxed;
-	if (order == memory_order.memory_order_acq_rel) return memory_order.memory_order_acquire;
+export function compareExchangeFailureOrder(order: MemoryOrder): MemoryOrder {
+	if (order == MemoryOrder.Release) return MemoryOrder.Relaxed;
+	if (order == MemoryOrder.AcquireRelease) return MemoryOrder.Acquire;
 	return order;
 }
 
 @inline
-export function load<T extends AtomicPlain<T>>(this ref a: Atomic<T>, order: memory_order = memory_order.memory_order_seq_cst): T {
-	return atomic_load_explicit<T>(a.value, order);
+export function load<T extends AtomicPlain<T>>(this ref a: Atomic<T>, order: MemoryOrder = MemoryOrder.SequentiallyConsistent): T {
+	return atomic_load_explicit<T>(a.value, lower(order));
 }
 
 @inline
-export function store<T extends AtomicPlain<T>>(this ref a: Atomic<T>, value: T, order: memory_order = memory_order.memory_order_seq_cst): void {
-	atomic_store_explicit<T>(a.value, value, order);
+export function store<T extends AtomicPlain<T>>(this ref a: Atomic<T>, value: T, order: MemoryOrder = MemoryOrder.SequentiallyConsistent): void {
+	atomic_store_explicit<T>(a.value, value, lower(order));
 }
 
 @inline
-export function exchange<T extends AtomicPlain<T>>(this ref a: Atomic<T>, value: T, order: memory_order = memory_order.memory_order_seq_cst): T {
-	return atomic_exchange_explicit<T>(a.value, value, order);
+export function exchange<T extends AtomicPlain<T>>(this ref a: Atomic<T>, value: T, order: MemoryOrder = MemoryOrder.SequentiallyConsistent): T {
+	return atomic_exchange_explicit<T>(a.value, value, lower(order));
 }
 
 @inline
-export function compareExchange<T extends AtomicPlain<T>>(this ref a: Atomic<T>, ref expected: T, desired: T, success: memory_order, failure: memory_order): boolean {
-	return atomic_compare_exchange_strong_explicit<T>(a.value, expected, desired, success, failure);
+export function compareExchange<T extends AtomicPlain<T>>(this ref a: Atomic<T>, ref expected: T, desired: T, success: MemoryOrder, failure: MemoryOrder): boolean {
+	return atomic_compare_exchange_strong_explicit<T>(a.value, expected, desired, lower(success), lower(failure));
 }
 
 @inline
-export function compareExchange<T extends AtomicPlain<T>>(this ref a: Atomic<T>, ref expected: T, desired: T, order: memory_order = memory_order.memory_order_seq_cst): boolean {
-	return atomic_compare_exchange_strong_explicit<T>(a.value, expected, desired, order, compareExchangeFailureOrder(order));
+export function compareExchange<T extends AtomicPlain<T>>(this ref a: Atomic<T>, ref expected: T, desired: T, order: MemoryOrder = MemoryOrder.SequentiallyConsistent): boolean {
+	return atomic_compare_exchange_strong_explicit<T>(a.value, expected, desired, lower(order), lower(compareExchangeFailureOrder(order)));
 }
 
 @inline
-export function compareExchangeWeak<T extends AtomicPlain<T>>(this ref a: Atomic<T>, ref expected: T, desired: T, success: memory_order, failure: memory_order): boolean {
-	return atomic_compare_exchange_weak_explicit<T>(a.value, expected, desired, success, failure);
+export function compareExchangeWeak<T extends AtomicPlain<T>>(this ref a: Atomic<T>, ref expected: T, desired: T, success: MemoryOrder, failure: MemoryOrder): boolean {
+	return atomic_compare_exchange_weak_explicit<T>(a.value, expected, desired, lower(success), lower(failure));
 }
 
 @inline
-export function compareExchangeWeak<T extends AtomicPlain<T>>(this ref a: Atomic<T>, ref expected: T, desired: T, order: memory_order = memory_order.memory_order_seq_cst): boolean {
-	return atomic_compare_exchange_weak_explicit<T>(a.value, expected, desired, order, compareExchangeFailureOrder(order));
+export function compareExchangeWeak<T extends AtomicPlain<T>>(this ref a: Atomic<T>, ref expected: T, desired: T, order: MemoryOrder = MemoryOrder.SequentiallyConsistent): boolean {
+	return atomic_compare_exchange_weak_explicit<T>(a.value, expected, desired, lower(order), lower(compareExchangeFailureOrder(order)));
 }
 
 @inline
-export function fetchAdd<T extends AtomicInteger>(this ref a: Atomic<T>, value: T, order: memory_order = memory_order.memory_order_seq_cst): T {
-	return atomic_fetch_add_explicit<T>(a.value, value, order);
+export function fetchAdd<T extends AtomicInteger>(this ref a: Atomic<T>, value: T, order: MemoryOrder = MemoryOrder.SequentiallyConsistent): T {
+	return atomic_fetch_add_explicit<T>(a.value, value, lower(order));
 }
 
 @inline
-export function fetchSub<T extends AtomicInteger>(this ref a: Atomic<T>, value: T, order: memory_order = memory_order.memory_order_seq_cst): T {
-	return atomic_fetch_sub_explicit<T>(a.value, value, order);
+export function fetchSub<T extends AtomicInteger>(this ref a: Atomic<T>, value: T, order: MemoryOrder = MemoryOrder.SequentiallyConsistent): T {
+	return atomic_fetch_sub_explicit<T>(a.value, value, lower(order));
 }
 
 @inline
-export function fetchAnd<T extends AtomicInteger>(this ref a: Atomic<T>, value: T, order: memory_order = memory_order.memory_order_seq_cst): T {
-	return atomic_fetch_and_explicit<T>(a.value, value, order);
+export function fetchAnd<T extends AtomicInteger>(this ref a: Atomic<T>, value: T, order: MemoryOrder = MemoryOrder.SequentiallyConsistent): T {
+	return atomic_fetch_and_explicit<T>(a.value, value, lower(order));
 }
 
 @inline
-export function fetchOr<T extends AtomicInteger>(this ref a: Atomic<T>, value: T, order: memory_order = memory_order.memory_order_seq_cst): T {
-	return atomic_fetch_or_explicit<T>(a.value, value, order);
+export function fetchOr<T extends AtomicInteger>(this ref a: Atomic<T>, value: T, order: MemoryOrder = MemoryOrder.SequentiallyConsistent): T {
+	return atomic_fetch_or_explicit<T>(a.value, value, lower(order));
 }
 
 @inline
-export function fetchXor<T extends AtomicInteger>(this ref a: Atomic<T>, value: T, order: memory_order = memory_order.memory_order_seq_cst): T {
-	return atomic_fetch_xor_explicit<T>(a.value, value, order);
+export function fetchXor<T extends AtomicInteger>(this ref a: Atomic<T>, value: T, order: MemoryOrder = MemoryOrder.SequentiallyConsistent): T {
+	return atomic_fetch_xor_explicit<T>(a.value, value, lower(order));
 }
