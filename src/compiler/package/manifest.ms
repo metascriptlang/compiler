@@ -2,11 +2,9 @@ import { exists, readFile, writeFile, join } from "std/fs";
 import { jsonString, stringify } from "std/core/json";
 import { tmpDir } from "../../utils/path";
 import { LineIndex } from "../../utils/sourceLines";
-import { Node, NodeKind, ObjectLiteralData, ProgramData, ImportDeclData } from "../../ast/node";
-import { lex } from "../../lexer/lexer";
-import { TokenKind } from "../../lexer/token";
+import { NodeKind, ObjectLiteralData } from "../../ast/node";
 import {
-	PackageSection, DepsSection, loadBuildConfig, parseBuildProgram, settingsObject, exportsNodes,
+	PackageSection, DepsSection, loadBuildConfig, parseBuildSettings, ProjectInsert,
 } from "../buildConfig";
 
 export function readManifest(buildPath: string): { package: PackageSection, deps: DepsSection, devDeps: DepsSection, valid: boolean } {
@@ -50,7 +48,7 @@ export function manifestErrorMessage(e: ManifestError): string {
 		ManifestError.Unbalanced => "the dependency block has no closing brace",
 		ManifestError.InvalidConfig => "build.ms could not be parsed",
 		ManifestError.NoConfigObject => "build.ms has no literal project settings",
-		ManifestError.ProjectBinding => "declare project({...}) in build.ms before adding dependencies; 'project' already appears in this file",
+		ManifestError.ProjectBinding => "declare one literal project({...}) using a value import from std/build before adding dependencies",
 		ManifestError.NotFound => "dependency not found in build.ms",
 		ManifestError.Write => "failed to write build.ms",
 	};
@@ -68,19 +66,6 @@ function saveManifest(buildPath: string, content: string): Result<void, Manifest
 	return Result.ok(null);
 }
 
-function hasProjectImport(program: Node): boolean {
-	for (const stmt of (program.data as ProgramData).programStmts) {
-		if (stmt.kind != NodeKind.ImportDecl) continue;
-		const decl = stmt.data as ImportDeclData;
-		if (decl.importSource != "std/build") continue;
-		for (let i: int32 = 0; i < decl.importNames.length; i += 1) {
-			const alias = decl.importAliases[i];
-			if (decl.importNames[i] == "project" && (alias == "" || alias == "project")) return true;
-		}
-	}
-	return false;
-}
-
 function editText(content: string, from: int32, to: int32, value: string): string {
 	return content.byteSlice(0, from) + value + content.byteSlice(to, content.byteLength);
 }
@@ -92,24 +77,17 @@ export function addDepToManifest(
 	scope: string,
 ): Result<void, ManifestError> {
 	const content = try loadManifest(buildPath);
-	const parsed = parseBuildProgram(content);
+	const parsed = parseBuildSettings(content);
 	if (!parsed.ok) return Result.err(ManifestError.InvalidConfig);
-	const config = settingsObject(parsed.value);
+	const config = parsed.value.object;
 	const literal = stringify(jsonString(version));
 	const entry = `${stringify(jsonString(name))}: ${literal}`;
 	const section = `${scope}: {\n\t\t${entry},\n\t}`;
 	if (config == null) {
-		if (!exportsNodes(parsed.value)) return Result.err(ManifestError.NoConfigObject);
-		const hasImport = hasProjectImport(parsed.value);
-		if (!hasImport) {
-			const tokens = lex(content);
-			if (!tokens.ok) return Result.err(ManifestError.InvalidConfig);
-			if (tokens.value.some((tok) => tok.kind == TokenKind.Ident && tok.value == "project")) {
-				return Result.err(ManifestError.ProjectBinding);
-			}
-		}
+		if (parsed.value.insert == ProjectInsert.Refuse) return Result.err(ManifestError.ProjectBinding);
+		if (!parsed.value.graph) return Result.err(ManifestError.NoConfigObject);
 		const declaration = `project({\n\t${section},\n});\n`;
-		const prefix = hasImport ? "" : 'import { project } from "std/build";\n';
+		const prefix = parsed.value.insert == ProjectInsert.Reuse ? "" : 'import { project } from "std/build";\n';
 		return saveManifest(buildPath, prefix + declaration + content);
 	}
 

@@ -2,7 +2,7 @@
 
 import { Token, TokenKind, tokenKindToString } from "../lexer/token";
 import { lex } from "../lexer/lexer";
-import { Node } from "../ast/node";
+import { Node, SourceLocation } from "../ast/node";
 
 // ===== Parser State =====
 
@@ -23,6 +23,7 @@ export class ParserState {
 	trailingDecls: Node[];
 	splits: TokenSplit[];
 	sawImportCall: boolean;
+	typeOnlySpecifiers: SourceLocation[] | null;
 }
 
 export interface TokenSplit {
@@ -31,7 +32,7 @@ export interface TokenSplit {
 }
 
 export function createState(tokens: Token[]): ParserState {
-	return { tokens, position: 0, errors: [], panicMode: false, pendingTypeArg: "", noBareArrow: 0, noArrowReturnType: 0, trailingDecls: [], splits: [], sawImportCall: false };
+	return { tokens, position: 0, errors: [], panicMode: false, pendingTypeArg: "", noBareArrow: 0, noArrowReturnType: 0, trailingDecls: [], splits: [], sawImportCall: false, typeOnlySpecifiers: null };
 }
 
 export interface ParserMark {

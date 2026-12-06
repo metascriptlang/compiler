@@ -1,6 +1,6 @@
 // Statement Test Helpers - Convenience functions for parser tests
 
-import { Node, NodeKind, ProgramData, createNodeAt, makeLoc } from "../../ast/node";
+import { Node, NodeKind, ProgramData, SourceLocation, createNodeAt, makeLoc } from "../../ast/node";
 import { createState } from "../cursor";
 import { lex } from "../../lexer/lexer";
 import { parseProgram } from "./core";
@@ -9,10 +9,11 @@ type NodeResult = Result<Node, string>;
 
 // ===== Convenience: lex + parse in one step =====
 
-export function parseSource(input: string): NodeResult {
+export function parseSource(input: string, typeOnlySpecifiers: SourceLocation[] | null = null): NodeResult {
 	const lr = lex(input);
 	if (!lr.ok) return Result.err(lr.error);
 	const state = createState(lr.value);
+	state.typeOnlySpecifiers = typeOnlySpecifiers;
 	const pr = parseProgram(state);
 	if (state.errors.length > 0) return Result.err(state.errors[0]);
 	if (!pr.ok) return Result.err(pr.error);
