@@ -85,3 +85,25 @@ test "dispatchLoopIsStd: the kept dispatcher C defines none of the worker io acc
 	for (const name of IO_ACCOUNTING_THREAD_LOCALS) assert !definesThreadLocal(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
 	assert !text.contains("tlWorkerIoOps") && !text.contains("tlWorkerIoDone") && !text.contains("gWorkerTakenWork"), "a static copy of a counter is left in runtime/promise/dispatchFull.c";
 }
+
+const TIMER_API = ["msProcessTimersIn", "msProcessTimers", "msNextTimerDelayMs", "msTimerFiresHere", "msSleepAsync", "msArmGroupTimer",
+	"msSetTimeout", "msSetInterval", "msTimerCancelId", "msClearTimeout", "msClearInterval", "msMainTimersLive", "msTimersDestroyMain"];
+const TIMER_KEPT_ABSENT = ["msTimerHeapGrow", "msTimerSiftUp", "msTimerSiftDown", "msTimerPush", "msTimerPop", "msTimerDelayFrom", "msTimerArm",
+	"msTimerStampActor", "msArmTimer", "msCancelTimerIn", "msCancelTimer"];
+
+test "dispatchLoopIsStd: the timer heap and the arm, cancel and sleep API are std, behind the ticket lock of the module" {
+	const c = moduleC("ZpromiseZdispatchOcms.c", DISPATCH_PROGRAM);
+	assert !c.startsWith("error:"), c;
+	for (const name of TIMER_API) assert definesIn(c, name), `${name} is not defined by std/core/promise/dispatch.cms`;
+	assert c.contains("msTicketLockAcquire((&(timerLock__"), "dispatch.cms does not take its timer lock";
+	assert c.contains("msTicketLockRelease((&(timerLock__"), "dispatch.cms does not release its timer lock";
+}
+
+test "dispatchLoopIsStd: the kept dispatcher C defines no timer and holds no timer state" {
+	const kept = readFile(`${cwd()}/runtime/promise/dispatchFull.c`);
+	assert kept.ok;
+	const text = kept.ok ? kept.value : "";
+	for (const name of TIMER_API) assert !definesIn(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
+	for (const name of TIMER_KEPT_ABSENT) assert !definesIn(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
+	assert !text.contains("gTimers") && !text.contains("gTimerLock") && !text.contains("gTimerSeq"), "a timer global is left in runtime/promise/dispatchFull.c";
+}
