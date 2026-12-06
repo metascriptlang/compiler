@@ -4,17 +4,17 @@
 export function splitLines(s: string): string[] {
 	const lines: string[] = [];
 	let start = 0;
-	for (let i = 0; i < s.length; i = i + 1) {
-		const ch = s.charAt(i);
-		if (ch == "\n" || ch == "\r") {
-			lines.push(s.slice(start, i));
-			if (ch == "\r" && i + 1 < s.length && s.charAt(i + 1) == "\n") {
+	for (let i = 0; i < s.byteLength; i = i + 1) {
+		const ch = s.byteAt(i);
+		if (ch == "\n".code || ch == "\r".code) {
+			lines.push(s.byteSlice(start, i));
+			if (ch == "\r".code && i + 1 < s.byteLength && s.byteAt(i + 1) == "\n".code) {
 				i += 1;
 			}
 			start = i + 1;
 		}
 	}
-	lines.push(s.slice(start, s.length));
+	lines.push(s.byteSlice(start, s.byteLength));
 	return lines;
 }
 
@@ -112,6 +112,16 @@ test "CRLF line content excludes terminators but preserves spaces and blank line
 	assert lines[1] == "日";
 	assert lines[2] == "";
 	assert lines[3] == "";
+}
+
+test "splitting a source with a non-ASCII character stays linear in its length" {
+	const source = "// é\n" + "const value = 1;\n".repeat(6000);
+	const started = performance.now();
+	const lines = splitLines(source);
+	const elapsed = performance.now() - started;
+	assert lines.length == 6002;
+	assert lines[0] == "// é" && lines[6000] == "const value = 1;";
+	assert elapsed < 4000, `splitting ${source.byteLength} bytes into ${lines.length} lines took ${elapsed} ms`;
 }
 
 function faultOf(line: string, useTabs: boolean): IndentFault | null {
