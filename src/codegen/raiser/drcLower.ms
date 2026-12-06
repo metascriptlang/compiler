@@ -1,4 +1,4 @@
-import { Node, NodeKind, CallExprData, NumberLiteralData, MemberExprData, ArrayAccessData, HiddenDerefData, HiddenStdConvData, SymbolFlag, SymbolKind, AttachedOp, Symbol, Type, TypeKind, TypeFlag } from "../../ast/node";
+import { Node, NodeKind, CallExprData, NumberLiteralData, MemberExprData, ArrayAccessData, HiddenDerefData, HiddenStdConvData, SymbolFlag, AttachedOp, Symbol, Type, TypeKind, TypeFlag } from "../../ast/node";
 import { hasFlag } from "../../checker/symbol";
 import { declaresUserHook } from "../../checker/instantiate";
 import { isMaybeType, isStructType, isIterator, isIteratorResult, needsValueCopy, isPlainDataType, valueCopyRepr, distinctBody, skipModifier, matchUnionBehindInstance } from "../../checker/types";
@@ -324,13 +324,9 @@ function runsUserDestroy(type: Type | null, open: Type[]): boolean {
 	return false;
 }
 
-function isAuthorLocal(sym: Symbol): boolean {
-	return sym.symbolKind != SymbolKind.Temp && !hasFlag(sym, SymbolFlag.HoistedCall);
-}
-
 function runsHookOnZeros(s: RaiserCompState, arg: Node): boolean {
 	const place = placeOf(arg);
-	return localOfPlace(s, place) >= 0 && isAuthorLocal(place.resolvedSym!) && nullIsZeroValue(place.nodeType) && runsUserDestroy(place.nodeType, []);
+	return localOfPlace(s, place) >= 0 && nullIsZeroValue(place.nodeType) && runsUserDestroy(place.nodeType, []);
 }
 
 function isOpOf(type: Type, op: AttachedOp, sym: Symbol): boolean {
