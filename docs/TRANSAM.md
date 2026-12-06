@@ -179,10 +179,21 @@ The reference Zig implementation of this engine keeps 40+ fields in one `TransAm
 |--------|-----------|------|-----|
 | Module per concern | god struct | one file per concern | DRC safety, testability |
 | Dependency tracking | manual `recordDependency()` at each site | frame-based scope | Cannot be forgotten |
-| Cache | pointer-based doubly-linked LRU | one `TaCacheStore`: lookup and invalidation through a `fileId` index, access-clock LRU with linear-scan eviction | DRC does not manage arbitrary graph pointers; an O(1) eviction list is an upgrade to make when a profile asks for it |
+| Cache | pointer-based doubly-linked LRU | one `TaCacheStore` that keeps every record: lookup and invalidation through a `fileId` index, no eviction | A record says whether a value is still current, and the trees and contexts it describes live in the db's own maps, so dropping a record frees nothing large and forces the recompute it exists to avoid (measured below). Salsa `30c8093` evicts the same way round: its LRU drops a memo's value and keeps the dependency record (`src/function/memo.rs` `evict_value_from_memo_for`, `book/src/plumbing/terminology/LRU.md`), and a function without the `lru` option evicts nothing |
 | Early cutoff | output hash per entry, compared with the hash a dependent recorded | `changedAt` revision per entry and per input file, kept by `Preprocess` and `Parse` when an exact comparison shows no change | An equal hash is not equal content: `Az` and `BY` share a hash, and a hash fold only makes a collision rarer |
 | Query results | `*anyopaque` + type id | typed value caches beside `Node` and `CheckerContext` | Type safety, destructors resolve in the owning module |
-| Trivial derivations | all cached | `dbResolveImport` is a plain function | Less memory, less eviction |
+| Trivial derivations | all cached | `dbResolveImport` is a plain function | Less memory |
+
+### Rejected: a limit on the record store
+
+Until 2026-12-06 the store evicted its least recently used record at a capacity, 512 in the LSP. A bound import holds two records (`Preprocess`, `Parse`), and `bindInputs` (`index.ms`) reads a missing record as a changed input, so a closure above about 256 modules bound again in full on every edit. `msc lsp` on `src/compiler/lsp/handlers/completion.ms` (417 bound modules), a comment appended to the entry, per edit, read from the `[LSP-STATS]` line:
+
+| | records | binds | parses | edit to publish |
+|---|---|---|---|---|
+| limit 512 (installed `98e1d514443`, this Mac at load 28-120) | 512 | 413 | 963 | 5.7-8.4 s |
+| no limit (candidate of tree `c4ad7e39afa`, m1m) | 1104 | 1-2 | 1 | 86-93 ms |
+
+The counts are exact; the two times come from different hosts and say only seconds against milliseconds. Below the limit the old store behaved as the new one does (`src/binder/index.ms`, 128 records: 1 bind per edit). Pins: `src/compiler/lsp/handlers/lifecycle.ms` "a body edit of a file with 300 imports binds and recomputes that file alone" and "a comment edit of one of 300 imports binds that import and its importer", both `bound=602` under the limit. A memory limit, when a profile asks for one, drops values (the db's `trees`, `contexts`, `parses`) and keeps their records.
 
 ### Left out
 
@@ -202,7 +213,7 @@ The reference Zig implementation of this engine keeps 40+ fields in one `TransAm
 |-------------|---------------|---------------|
 | `revision.ms` | `types.zig` | `salsa::Revision` |
 | `query.ms` | `types.zig` | `salsa::QueryValue` |
-| `cache.ms` | `cache.zig` | `#[salsa::lru(N)]` |
+| `cache.ms` | `cache.zig` | the memo table's dependency records; `#[salsa::lru(N)]` has no counterpart here |
 | `redGreen.ms` | `red_green.zig` | `salsa::tryMarkGreen` (internal) |
 | `fileInput.ms` | `input_queries.zig` | `base-db/src/lib.rs` |
 | `moduleDeps.ms` | `module_graph.zig` | `hir-def/src/db.rs` (import tracking) |
@@ -210,4 +221,4 @@ The reference Zig implementation of this engine keeps 40+ fields in one `TransAm
 
 ## Not verified here
 
-The "Reference" columns describe a Zig implementation that was not available when this file was written; its file names are carried over from the original design notes, its line numbers were dropped. Performance effects (the speedup from durability, eviction behaviour under load) are not measured in this document. The graph-bound timings in §5 come from one loaded Windows host; Linux and macOS were not measured, and the LSP path was not re-timed after the bound-db changes (they do not run there).
+The "Reference" columns describe a Zig implementation that was not available when this file was written; its file names are carried over from the original design notes, its line numbers were dropped. Performance effects (the speedup from durability) are not measured in this document. The record-limit measurement in §6 was not repeated on Linux or Windows, and no session above 1104 records was measured. The graph-bound timings in §5 come from one loaded Windows host; Linux and macOS were not measured, and the LSP path was not re-timed after the bound-db changes (they do not run there).
