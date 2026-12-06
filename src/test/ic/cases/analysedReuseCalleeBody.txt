@@ -1,6 +1,7 @@
-A callee edit that changes no value its importer read: the importer still reads the callee's contract, which
-nothing settles before analysis, so the callee, its importer and the module above are all called red. The
-declared set is today's; it grows to b.ms main.ms when the contracts are settled before the decision.
+A callee edit that changes no value its importer read: the importer's reads of the callee (contract, write
+summary, body digest, sink formals) are compared with the settled tables before analysis, yet the importer and the
+module above stay red because each pins the unit id the callee wrote, which a source edit changes. The declared set
+is today's; it grows to b.ms main.ms when an owner is compared by what a reader names of it, not by its unit id.
 #!FILE a.ms
 export function base(): int32 {
 	return 4;

@@ -1,0 +1,30 @@
+A callee whose parameter becomes a sink changes the sink formals its importer read of it, so the importer is
+called red: the type of the callee's formals, which a read of its hook list names, moves with the sink formal.
+#!FILE a.ms
+const kept: string[] = [];
+export function eat(s: string): int32 {
+	return s.length;
+}
+export function held(): int32 {
+	return kept.length;
+}
+#!FILE b.ms
+import { eat, held } from "./a";
+export function go(n: int32): int32 {
+	const s = `v${n}`;
+	return eat(s) + s.length + held();
+}
+#!FILE main.ms
+import { go } from "./b";
+console.log(go(5));
+#!STEP expect: 4; analysed-reused:
+#!FILE a.ms
+const kept: string[] = [];
+export function eat(s: string): int32 {
+	kept.push(s);
+	return s.length;
+}
+export function held(): int32 {
+	return kept.length;
+}
+#!STEP expect: 5; analysed-reused: ; analysed-red: b.ms read hookList moved
