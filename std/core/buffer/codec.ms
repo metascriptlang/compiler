@@ -135,17 +135,20 @@ export function writeText(text: Readonly<Span<uint8>>, bytes: EncodingBytes, at:
 	return k - at;
 }
 
+@checks(false)
 @inline
 function unitAt(data: Readonly<Span<uint8>>, index: int64): int32 {
 	return (data[index << 1] as int32) | ((data[(index << 1) + 1] as int32) << 8);
 }
 
+@checks(false)
 @inline
 function pairsAt(data: Readonly<Span<uint8>>, index: int64, units: int64): boolean {
 	const unit = unitAt(data, index);
 	return unit >= 0xD800 && unit < 0xDC00 && index + 1 < units && (unitAt(data, index + 1) & 0xFC00) == 0xDC00;
 }
 
+@checks(false)
 export function ucs2Text(data: Readonly<Span<uint8>>): string {
 	const units = (data.length as int64) >> 1;
 	let size: int64 = 0;
