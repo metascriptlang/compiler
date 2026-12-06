@@ -1,22 +1,5 @@
-#define MSOS_BARE 1
-#undef MS_HEAP_USE_MALLOC
-#define MS_HEAP_USE_MALLOC 0
-#undef MS_ALLOCATOR_H
-#define msHeapAlloc msHeapProbeAlloc
-#define msHeapCalloc msHeapProbeCalloc
-#define msHeapAlloc0 msHeapProbeAlloc0
-#define msHeapRealloc msHeapProbeRealloc
-#define msHeapRealloc0 msHeapProbeRealloc0
-#define msHeapFree msHeapProbeFree
-#define msHeapReset msHeapProbeReset
-#define msHeapThreadRelease msHeapProbeThreadRelease
-#define msHeapThreadFlush msHeapProbeThreadFlush
-#define msHeapTryAllocPages msHeapProbeTryAllocPages
-#define msHeapDeallocPages msHeapProbeDeallocPages
-#define msHeapResetPages msHeapProbeResetPages
-#define msHeapOutOfMemory msHeapProbeOutOfMemory
-#define msHeapFreedTwice msHeapProbeFreedTwice
-#include "../../../../runtime/allocator.c"
+#include "runtime/allocator.h"
+#include "runtime/allocatorInternals.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,7 +17,7 @@ static unsigned fatals;
 static int expectingOOM;
 static jmp_buf oom;
 
-_Noreturn void msHeapOutOfMemory(void) {
+_Noreturn void msProbeOutOfMemory(void) {
 	++fatals;
 	if (expectingOOM) longjmp(oom, 1);
 	fprintf(stderr, "GUARD-FAIL allocator %s: unexpected OOM\n", phase);
@@ -45,7 +28,7 @@ static unsigned refusals;
 static int expectingRefusal;
 static jmp_buf refusal;
 
-_Noreturn void msHeapFreedTwice(void* p) {
+_Noreturn void msProbeFreedTwice(void* p) {
 	++refusals;
 	if (expectingRefusal) longjmp(refusal, 1);
 	fprintf(stderr, "GUARD-FAIL allocator %s: the free of %p was refused\n", phase, p);
@@ -68,7 +51,7 @@ static void reallocIsRefused(void* p, size_t newSize) {
 	CHECK(refusals == before + 1);
 }
 
-void* msHeapTryAllocPages(size_t bytes) {
+void* msProbeTryAllocPages(size_t bytes) {
 	++requests;
 	CHECK(bytes && bytes % 4096 == 0);
 	if (refuseAbove && bytes > refuseAbove) { ++refusedGrowths; return NULL; }
@@ -85,19 +68,21 @@ void* msHeapTryAllocPages(size_t bytes) {
 	return NULL;
 }
 
-void msHeapDeallocPages(void* p, size_t bytes) {
+void msProbeDeallocPages(void* p, size_t bytes) {
 	size_t page = ((unsigned char*)p - ram) / 4096;
 	CHECK(page + bytes / 4096 <= 64);
 	memset(used + page, 0, bytes / 4096);
 }
 
-void msHeapResetPages(void) { memset(used, 0, sizeof(used)); }
+void msProbeResetPages(void) { memset(used, 0, sizeof(used)); }
 
 static void checkBytes(const unsigned char* p, size_t size, unsigned char value) {
 	for (size_t i = 0; i < size; ++i) CHECK(p[i] == value);
 }
 
 int32_t msAllocatorCoreChecks(void) {
+	msHeapReset();
+	requests = 0;
 	phase = "bootstrap";
 	unsigned char* boot = msHeapAlloc(16);
 	CHECK(boot && (uintptr_t)boot % 16 == 0);
@@ -265,7 +250,7 @@ int32_t msAllocatorCoreChecks(void) {
 	CHECK((msHeapPage(gr)->prevSize & ~(size_t)1) == 3 * 4096);
 	msHeapFree(gx);
 	msHeapFree(gr);
-	CHECK(!msHeapContains(msHeapHere(), (uintptr_t)msHeapPage(gr)));
+	CHECK(!msHeapContains(MS_HEAP_REGION(&msHeapOnly), (uintptr_t)msHeapPage(gr)));
 
 	phase = "realloc prefix and zero-size";
 	unsigned char* p = msHeapAlloc(512);
