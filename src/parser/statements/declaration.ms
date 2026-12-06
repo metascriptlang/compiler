@@ -32,7 +32,7 @@ function withTypeModifier(node: Node, typeModifier: boolean): Node {
 	return node;
 }
 
-function parseSpecifierList(state: ParserState): SpecifierList {
+function parseSpecifierList(state: ParserState, captureImportKinds: boolean = false): SpecifierList {
 	const names: string[] = [];
 	const aliases: string[] = [];
 	const locations: SourceLocation[] = [];
@@ -44,8 +44,12 @@ function parseSpecifierList(state: ParserState): SpecifierList {
 		const specifier = current(state);
 		if (!isIdentOrKeyword(specifier.kind)) { break; }
 		const specName = specifier.value;
-		if (typed) typeNames.push(specName);
-		locations.push(makeLoc(specifier.line, specifier.column));
+		const at = makeLoc(specifier.line, specifier.column);
+		if (typed) {
+			typeNames.push(specName);
+			if (captureImportKinds) state.typeOnlySpecifiers?.push(at);
+		}
+		locations.push(at);
 		advance(state);
 		if (!isAtEnd(state) && current(state).kind == TokenKind.As) {
 			advance(state);
@@ -364,7 +368,7 @@ export function parseImportDecl(state: ParserState): NodeResult {
 	}
 
 	advance(state);
-	const specs = parseSpecifierList(state);
+	const specs = parseSpecifierList(state, true);
 	const names = specs.names;
 	const aliases = specs.aliases;
 

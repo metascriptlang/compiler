@@ -7,9 +7,12 @@ import { exists, readFile } from "../utils/system";
 import { registerCoreParsers } from "../parser/statements/core";
 import { parseSource } from "../parser/statements/validation";
 import { resolveImportWithConfig, createDefaultConfig, Backend } from "../module/resolver";
+import { declOfStatement, getDeclName } from "../checker/collectPass";
+import { declaredNames } from "../checker/bindNames";
+import { anyDescendant, Visit } from "../ast/visitor";
 import {
 	Node, NodeKind, NodeFlag, ProgramData, VariableDeclData, ExportDeclData,
-	ExprStmtData, IdentifierData, CallExprData,
+	ExprStmtData, IdentifierData, CallExprData, MemberExprData, ImportDeclData, SourceLocation,
 	ObjectLiteralData, ArrayLiteralData, NumberLiteralData, StringLiteralData, BooleanLiteralData,
 } from "../ast/node";
 
@@ -267,26 +270,110 @@ function nodeBool(node: Node): int32 {
 	return (node.data as BooleanLiteralData).boolValue ? 1 : 0;
 }
 
-function projectSettings(program: Node): Node | null {
-	const pd = program.data as ProgramData;
-	for (let stmt of pd.programStmts) {
-		if (stmt.kind == NodeKind.ExportDecl) stmt = (stmt.data as ExportDeclData).exportedDecl;
+export enum ProjectInsert { Import, Reuse, Refuse }
+
+export interface BuildSettings {
+	object: Node | null;
+	graph: boolean;
+	insert: ProjectInsert;
+}
+
+function typeOnlyImport(
+	stmt: Node,
+	decl: ImportDeclData,
+	index: int32,
+	modifiers: SourceLocation[],
+): boolean {
+	if (stmt.flags.has(NodeFlag.TypeModifier)) return true;
+	if (index >= decl.nameLocations.length) return false;
+	const at = decl.nameLocations[index];
+	return modifiers.some((loc) => loc.line == at.line && loc.column == at.column);
+}
+
+function projectCallee(callee: Node): { name: string, imported: string } {
+	if (callee.kind == NodeKind.Identifier) {
+		return { name: (callee.data as IdentifierData).name, imported: "project" };
+	}
+	if (callee.kind == NodeKind.MemberExpr) {
+		const member = callee.data as MemberExprData;
+		if (member.property == "project" && member.object.kind == NodeKind.Identifier) {
+			return { name: (member.object.data as IdentifierData).name, imported: "*" };
+		}
+	}
+	return { name: "", imported: "" };
+}
+
+function selectBuildSettings(program: Node, modifiers: SourceLocation[]): BuildSettings {
+	const stmts = (program.data as ProgramData).programStmts;
+	const graph = exportsNodes(program);
+	const names = new Set<string>();
+	const unavailable = new Set<string>();
+	const projects = new Map<string, string>();
+	for (const stmt of stmts) {
+		if (stmt.kind == NodeKind.ImportDecl) {
+			const decl = stmt.data as ImportDeclData;
+			for (let i: int32 = 0; i < decl.importNames.length; i += 1) {
+				const name = decl.importAliases[i];
+				if (names.has(name)) unavailable.add(name);
+				names.add(name);
+				const imported = decl.importNames[i];
+				if (decl.importSource != "std/build" || (imported != "project" && imported != "*")) continue;
+				projects.set(name, imported);
+				if (typeOnlyImport(stmt, decl, i, modifiers)) unavailable.add(name);
+			}
+		} else {
+			const local = declOfStatement(stmt);
+			const bindings: string[] = [];
+			if (local.kind == NodeKind.DestructuringDecl) declaredNames(local, bindings);
+			else bindings.push(getDeclName(local));
+			for (const name of bindings) {
+				if (name == "") continue;
+				names.add(name);
+				unavailable.add(name);
+			}
+		}
+	}
+	let insert = !names.has("project") ? ProjectInsert.Import : ProjectInsert.Refuse;
+	if (projects.get("project") == "project" && !unavailable.has("project")) {
+		insert = ProjectInsert.Reuse;
+	}
+	let object: Node | null = null;
+	for (const stmt of stmts) {
+		const decl = declOfStatement(stmt);
 		let call: Node | null = null;
-		if (stmt.kind == NodeKind.VariableDecl) call = (stmt.data as VariableDeclData).initializer;
-		else if (stmt.kind == NodeKind.ExprStmt) call = (stmt.data as ExprStmtData).expr;
+		if (decl.kind == NodeKind.VariableDecl) call = (decl.data as VariableDeclData).initializer;
+		else if (decl.kind == NodeKind.ExprStmt) call = (decl.data as ExprStmtData).expr;
 		if (call == null || call.kind != NodeKind.CallExpr) continue;
 		const cd = call.data as CallExprData;
-		if (cd.callee.kind != NodeKind.Identifier || (cd.callee.data as IdentifierData).name != "project") continue;
-		if (cd.arguments.length == 1 && cd.arguments[0].kind == NodeKind.ObjectLiteral) return cd.arguments[0];
+		const callee = projectCallee(cd.callee);
+		if (callee.name == "") continue;
+		if (projects.get(callee.name) != callee.imported || unavailable.has(callee.name)) {
+			if (callee.name == "project" || projects.has(callee.name)) insert = ProjectInsert.Refuse;
+			continue;
+		}
+		if (object != null || cd.arguments.length != 1 || cd.arguments[0].kind != NodeKind.ObjectLiteral) {
+			return { object: null, graph, insert: ProjectInsert.Refuse };
+		}
+		object = cd.arguments[0];
 	}
-	return null;
+	if (object == null && !graph) object = findConfigObject(program);
+	if (object == null && graph && insert != ProjectInsert.Refuse) {
+		const earlierUse = anyDescendant(program, (node): Visit => {
+			if (node.kind != NodeKind.Identifier && node.kind != NodeKind.MemberExpr) return Visit.Descend;
+			const ref = projectCallee(node);
+			return (node.kind == NodeKind.Identifier && ref.name == "project") ||
+				(ref.name != "" && projects.get(ref.name) == ref.imported) ? Visit.Hit : Visit.Descend;
+		});
+		if (earlierUse) insert = ProjectInsert.Refuse;
+	}
+	return { object, graph, insert };
 }
 
 function buildsNode(expr: Node | null): boolean {
 	return expr != null && (expr.kind == NodeKind.CallExpr || expr.kind == NodeKind.NewExpr);
 }
 
-export function exportsNodes(program: Node): boolean {
+function exportsNodes(program: Node): boolean {
 	const pd = program.data as ProgramData;
 	for (const stmt of pd.programStmts) {
 		if (stmt.kind != NodeKind.ExportDecl) continue;
@@ -295,13 +382,6 @@ export function exportsNodes(program: Node): boolean {
 		if (decl.kind == NodeKind.VariableDecl && buildsNode((decl.data as VariableDeclData).initializer)) return true;
 	}
 	return false;
-}
-
-export function settingsObject(program: Node): Node | null {
-	if (program == null || program.kind != NodeKind.Program) return null;
-	const settings = projectSettings(program);
-	if (settings != null) return settings;
-	return exportsNodes(program) ? null : findConfigObject(program);
 }
 
 function findConfigObject(program: Node): Node | null {
@@ -746,14 +826,14 @@ export function loadBuildConfig(filePath: string, showTime: boolean): BuildConfi
 		return defCfg;
 	}
 
-	const parseResult = parseBuildProgram(source);
+	const parseResult = parseBuildSettings(source);
 	if (!parseResult.ok) {
 		defBs.cacheError = "build: could not parse configuration";
 		return defCfg;
 	}
 
-	const graph = parseResult.value.kind == NodeKind.Program && exportsNodes(parseResult.value);
-	const configObj = settingsObject(parseResult.value);
+	const graph = parseResult.value.graph;
+	const configObj = parseResult.value.object;
 	if (configObj == null) {
 		if (graph) {
 			defCfg.valid = true;
@@ -793,19 +873,20 @@ export interface BuildWarning {
 	line: number;
 }
 
-export function parseBuildProgram(source: string): Result<Node, string> {
+export function parseBuildSettings(source: string): Result<BuildSettings, string> {
 	if (!_parsersRegistered) {
 		registerCoreParsers();
 		_parsersRegistered = true;
 	}
-	return parseSource(source);
+	const modifiers: SourceLocation[] = [];
+	const program = try parseSource(source, modifiers);
+	return Result.ok(selectBuildSettings(program, modifiers));
 }
 
 function parseBuildSource(source: string): Node | null {
 	if (source.length == 0) return null;
-	const parseResult = parseBuildProgram(source);
-	if (!parseResult.ok) return null;
-	return settingsObject(parseResult.value);
+	const parseResult = parseBuildSettings(source);
+	return parseResult.ok ? parseResult.value.object : null;
 }
 
 export function validateBuildConfig(dir: string, source: string): BuildWarning[] {
