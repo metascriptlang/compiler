@@ -4553,7 +4553,7 @@ function vmStepHeap(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: in
 		RaiserOpcode.SameLoc => {
 			const l = getDyn(vm, ib);
 			const r = getDyn(vm, ic);
-			setRegBool(vm, ia, l.kind == r.kind && (l.kind == RaiserValueKind.String ? heapStringEquals(vm.arrayHeap, l, r) : l.intVal == r.intVal && l.floatVal == r.floatVal));
+			setRegBool(vm, ia, sameLocation(vm, l, r));
 		},
 		RaiserOpcode.IsKind => {
 			const v = getDyn(vm, ib);
@@ -4741,6 +4741,21 @@ function vmBoxAddress(vm: RaiserVM, ia: int32, ib: int32): void {
 	} else {
 		vmError(vm, `Box: an address into a Ref register is an integer, not a value of kind ${held.kind}`);
 	}
+}
+
+// Two location values name one place when their kinds and handles agree; an object cell and an address are one place when the address is
+// the cell's memory, as a pointer to the object and a pointer to its first field are on C.
+function sameLocation(vm: RaiserVM, l: RaiserValue, r: RaiserValue): boolean {
+	if (l.kind != r.kind) {
+		if (l.kind == RaiserValueKind.Address) return holdsCellAt(r, addressOfHandle(l.intVal));
+		if (r.kind == RaiserValueKind.Address) return holdsCellAt(l, addressOfHandle(r.intVal));
+		return false;
+	}
+	return l.kind == RaiserValueKind.String ? heapStringEquals(vm.arrayHeap, l, r) : l.intVal == r.intVal && l.floatVal == r.floatVal;
+}
+
+function holdsCellAt(v: RaiserValue, address: int64): boolean {
+	return v.kind == RaiserValueKind.Object && isSeqHandle(v.intVal) && isObjectCell(v.intVal) && seqCellOf(v.intVal) == address;
 }
 
 function vmAddrCell(vm: RaiserVM, ia: int32, ib: int32): void {
@@ -11460,6 +11475,29 @@ test "AddrCell gives the memory of an object cell, which StoreAt writes where Lo
 	const vm = execModule(createRaiserModule("addrCell", [main], 0));
 	assert vm.error == "" && vm.exitValue.intVal == 18, `${vm.error} ${vm.exitValue.intVal}`;
 	assert vmLiveCount(vm) == 0, `${vmLiveCount(vm)}`;
+}
+
+function sameLocationOfCellAndAddressAt(offset: int32, cellFirst: boolean): string {
+	const word = RaiserRegClass.Word;
+	const pt = createClassType("Pt", -1, [], ["x", "y"], [word, word]);
+	const main = mainWithClasses([
+		raiserABC(RaiserOpcode.NewObject, 0, 1, 0),
+		raiserABC(RaiserOpcode.AddrCell, 1, 0, 0),
+		raiserABC(RaiserOpcode.AddI64Imm, 2, 1, immField(offset as int64)),
+		raiserABC(RaiserOpcode.Box, 3, 2, 0),
+		raiserABC(RaiserOpcode.SameLoc, 4, cellFirst ? 0 : 3, cellFirst ? 3 : 0),
+		raiserABC(RaiserOpcode.RcDec, 0, 0, 0),
+		raiserABC(RaiserOpcode.Halt, 4, 0, 0),
+	], [RaiserRegClass.Ref, word, word, RaiserRegClass.Ref, RaiserRegClass.Bool], [pt], ["x", "y"]);
+	const vm = execModule(createRaiserModule("sameLocation", [main], 0));
+	return vm.error != "" ? vm.error : `${vm.exitValue.intVal}`;
+}
+
+test "an object cell and an address are one location when the address is the cell's memory, whichever operand holds which" {
+	assert sameLocationOfCellAndAddressAt(0, true) == "1", sameLocationOfCellAndAddressAt(0, true);
+	assert sameLocationOfCellAndAddressAt(0, false) == "1", sameLocationOfCellAndAddressAt(0, false);
+	assert sameLocationOfCellAndAddressAt(8, true) == "0", sameLocationOfCellAndAddressAt(8, true);
+	assert sameLocationOfCellAndAddressAt(8, false) == "0", sameLocationOfCellAndAddressAt(8, false);
 }
 
 test "AssignInPlace swaps the bytes of an inline field with its source's and frees the source" {
