@@ -11,6 +11,7 @@ import { preludePackStats, writePreludePack, tryLoadPreludePack, emptyPreludeTab
 import { parseSource } from "../../parser/statements/validation";
 import { resolveRuntimeDir } from "../../utils/path";
 import { ModuleGraph, Module } from "../../module/graph";
+import { deferredEffectMark } from "../../checker/effects";
 
 const MAP_SRC = "const m = new Map<string, int32>();\nm.set(\"k\", 1);\nconst s = new HashSet<string>([\"a\"]);\nconsole.log(m.get(\"k\"), s.size);\n";
 const CLASS_SRC = "class A { v: int32; constructor(v: int32 = 3) { this.v = v; } f(): int32 { return this.v; } }\nclass B extends A { f(): int32 { return this.v + 1; } }\nconst x: A = new B();\nconsole.log(x.f());\n";
@@ -56,7 +57,14 @@ test "a view of the shared prelude brings what loading that prelude puts in the 
 	assert perBuildTables(createContext()) == empty;
 	const view = preludeContextFor("", ".cms");
 	assert loaded != empty;
-	assert perBuildTables(view) == loaded;
+	assert perBuildTables(view) == loaded, `view ${perBuildTables(view)}, loaded ${loaded}, empty ${empty}`;
+}
+
+test "a prelude checked from source settles the effect checks its modules queued, so none runs in a later program's check" {
+	resetBuildState();
+	const before = deferredEffectMark();
+	preludeWithoutPack();
+	assert deferredEffectMark() == before, `${deferredEffectMark() - before} deferred effect checks left by the prelude`;
 }
 
 const PACK_ENV = ["HOME", "MSC_GLOBAL_CACHE_DIR", "MSC_NO_GLOBAL_CACHE", "MSC_NO_PRELUDE_PACK"];
@@ -130,6 +138,7 @@ function variantsAfterPack(src: string): string {
 	let shown = "";
 	withPrivatePackCache((std: string): void => {
 		resetBuildState();
+		const baseline = duVariantRegistry().length;
 		const parsed = parseSource(src);
 		if (!parsed.ok) {
 			shown = parsed.error;
@@ -141,11 +150,11 @@ function variantsAfterPack(src: string): string {
 		tables.duVariants = duVariantsFrom(mark);
 		const marked = tables.duVariants.length;
 		const distinct = new HashSet<Type>(tables.duVariants).size;
-		const checked = duVariantRegistry().length;
+		const checked = duVariantRegistry().length - baseline;
 		writePreludePack("buildIsolation-du", "buildIsolation-du-stamp", fresh, tables);
 		resetBuildState();
 		const loaded = tryLoadPreludePack("buildIsolation-du", "buildIsolation-du-stamp");
-		const packed = duVariantRegistry().length;
+		const packed = duVariantRegistry().length - baseline;
 		const facts = `${errorCount(fresh)} errors, ${marked} marks of ${distinct} variants, ${checked} checked, ${packed} packed`;
 		shown = loaded == null ? "the pack did not load"
 			: errorCount(fresh) == 0 && marked > distinct && checked == distinct && packed == checked ? "" : facts;
