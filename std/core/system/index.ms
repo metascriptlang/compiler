@@ -112,6 +112,7 @@ import "./drc/immortal";
 import "./drc/dispose";
 import "./drc/drop";
 import "./drc/lock";
+import "./heap/pages";
 import "./numLitConv";
 when (hcr && c) {
 	import "../../hcr/threadVars";

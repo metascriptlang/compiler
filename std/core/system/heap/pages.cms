@@ -1,0 +1,310 @@
+when (!solana && !wasm && !emcc) {
+	@include("runtime/allocator.h");
+	@include("stdint.h");
+	@emit("#ifndef MS_HEAP_DISCARD_STRICT\n#define MS_HEAP_DISCARD_STRICT 0\n#endif");
+	@emit("_Static_assert((MS_HEAP_PAGE_SIZE & (MS_HEAP_PAGE_SIZE - 1)) == 0, \"heap page size must be a power of two\");");
+
+	import { CSize } from "std/ffi/cTypes";
+
+	extern const MS_HEAP_PAGE_SIZE: uint64;
+	extern const MS_HEAP_DISCARD_STRICT: int32;
+	extern function trap(): never from "__builtin_trap";
+
+	type Pages = Ptr<void> | null;
+
+	when (windows) {
+		@include("windows.h");
+
+		extern const MEM_RESERVE: uint32;
+		extern const MEM_COMMIT: uint32;
+		extern const MEM_DECOMMIT: uint32;
+		extern const MEM_RELEASE: uint32;
+		extern const PAGE_READWRITE: uint32;
+		extern const PAGE_READONLY: uint32;
+		extern struct RegionInfo from "MEMORY_BASIC_INFORMATION" { BaseAddress: Ptr<void>; RegionSize: CSize; State: uint32; }
+		extern function VirtualAlloc(at: Pages, size: CSize, kind: uint32, protect: uint32): Pages;
+		extern function VirtualFree(at: Ptr<void>, size: CSize, kind: uint32): int32;
+		extern function VirtualQuery(at: Ptr<void>, ref info: RegionInfo, size: CSize): CSize;
+
+		@exportName("msHeapTryAllocPages")
+		@checks(false)
+		function tryAllocPages(bytes: CSize): Pages {
+			return VirtualAlloc(null, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+		}
+
+		@exportName("msHeapDeallocPages")
+		@checks(false)
+		function deallocPages(p: Ptr<void>, bytes: CSize): void {
+			if (VirtualFree(p, 0 as CSize, MEM_RELEASE) == 0) trap();
+		}
+
+		@checks(false)
+		function regionStop(at: uint64, end: uint64, ref info: RegionInfo): uint64 {
+			const stop = (info.BaseAddress as uint64) + (info.RegionSize as uint64);
+			return stop > end ? end : stop;
+		}
+
+		@exportName("msHeapDiscardPages")
+		@checks(false)
+		function discardPages(p: Ptr<void>, bytes: CSize): void {
+			let at = p as uint64;
+			const end = at + (bytes as uint64);
+			while (at < end) {
+				let info: RegionInfo = {};
+				if (VirtualQuery(at as Ptr<void>, info, sizeof(RegionInfo) as CSize) == 0) return;
+				const stop = regionStop(at, end, info);
+				if (info.State == MEM_COMMIT) VirtualFree(at as Ptr<void>, (stop - at) as CSize, MEM_DECOMMIT);
+				at = stop;
+			}
+		}
+
+		@exportName("msHeapReusePages")
+		@checks(false)
+		function reusePages(p: Ptr<void>, bytes: CSize): int32 {
+			let at = p as uint64;
+			const end = at + (bytes as uint64);
+			while (at < end) {
+				let info: RegionInfo = {};
+				if (VirtualQuery(at as Ptr<void>, info, sizeof(RegionInfo) as CSize) == 0) return 0;
+				const stop = regionStop(at, end, info);
+				if (info.State != MEM_COMMIT && VirtualAlloc(at as Ptr<void>, (stop - at) as CSize, MEM_COMMIT, PAGE_READWRITE) == null) return 0;
+				at = stop;
+			}
+			return 1;
+		}
+
+		@exportName("msHeapKeepFirstPage")
+		@checks(false)
+		function keepFirstPage(p: Ptr<void>, bytes: CSize): int32 {
+			if (VirtualFree(p, bytes, MEM_DECOMMIT) != 0 && VirtualAlloc(p, MS_HEAP_PAGE_SIZE as CSize, MEM_COMMIT, PAGE_READONLY) != null) return 1;
+			deallocPages(p, bytes);
+			return 0;
+		}
+
+		@exportName("msHeapDropFirstPage")
+		@checks(false)
+		function dropFirstPage(p: Ptr<void>, bytes: CSize): void {
+			deallocPages(p, bytes);
+		}
+
+		@exportName("msHeapResetPages")
+		function resetPages(): void {}
+	}
+
+	when (!windows && !bare) {
+		@include("sys/mman.h");
+		@include("unistd.h");
+		@include("string.h");
+
+		extern const PROT_NONE: int32;
+		extern const PROT_READ: int32;
+		extern const PROT_WRITE: int32;
+		extern const MAP_PRIVATE: int32;
+		extern const MAP_ANONYMOUS: int32;
+		extern const MAP_FIXED: int32;
+		extern const MAP_FAILED: Ptr<void>;
+		extern const _SC_PAGESIZE: int32;
+		extern const __ATOMIC_RELAXED: int32;
+		extern function mmap(at: Pages, size: CSize, protection: int32, flags: int32, fd: int32, offset: int64): Ptr<void>;
+		extern function munmap(at: Ptr<void>, size: CSize): int32;
+		extern function mprotect(at: Ptr<void>, size: CSize, protection: int32): int32;
+		extern function madvise(at: Ptr<void>, size: CSize, advice: int32): int32;
+		extern function sysconf(name: int32): int64;
+		extern function memset(at: Ptr<void>, value: int32, size: CSize): Ptr<void>;
+		extern function __atomic_load_n<T>(ref slot: T, order: int32): T;
+		extern function __atomic_store_n<T>(ref slot: T, value: T, order: int32): void;
+
+		when (macos || ios) {
+			extern const MADV_FREE_REUSABLE: int32;
+			extern const MADV_FREE_REUSE: int32;
+		} else {
+			extern const MADV_DONTNEED: int32;
+		}
+
+		let cachedOsPage: uint64 = 0;
+
+		@exportName("msHeapTryAllocPages")
+		@checks(false)
+		function tryAllocPages(bytes: CSize): Pages {
+			const p = mmap(null, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+			return p == MAP_FAILED ? null : p;
+		}
+
+		@exportName("msHeapDeallocPages")
+		@checks(false)
+		function deallocPages(p: Ptr<void>, bytes: CSize): void {
+			if (munmap(p, bytes) != 0) trap();
+		}
+
+		@checks(false)
+		function osPage(): uint64 {
+			let page = __atomic_load_n(cachedOsPage, __ATOMIC_RELAXED);
+			if (page == 0) {
+				page = sysconf(_SC_PAGESIZE) as uint64;
+				__atomic_store_n(cachedOsPage, page, __ATOMIC_RELAXED);
+			}
+			return page;
+		}
+
+		@exportName("msHeapKeepFirstPage")
+		@checks(false)
+		function keepFirstPage(p: Ptr<void>, bytes: CSize): int32 {
+			const first = osPage();
+			if ((bytes as uint64) > first) deallocPages(((p as uint64) + first) as Ptr<void>, ((bytes as uint64) - first) as CSize);
+			if (mmap(p, first as CSize, PROT_READ, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED) trap();
+			return 1;
+		}
+
+		@exportName("msHeapDropFirstPage")
+		@checks(false)
+		function dropFirstPage(p: Ptr<void>, bytes: CSize): void {
+			deallocPages(p, osPage() as CSize);
+		}
+
+		export struct OsRange { start: uint64; span: uint64; }
+
+		@checks(false)
+		export function osPageRange(at: uint64, bytes: uint64, page: uint64, touched: boolean, ref range: OsRange): boolean {
+			if (bytes == 0) return false;
+			const grow = touched ? page - 1 : 0;
+			const start = (at + page - 1 - grow) & ~(page - 1);
+			const end = (at + bytes + grow) & ~(page - 1);
+			if (end <= start) return false;
+			range.start = start;
+			range.span = end - start;
+			return true;
+		}
+
+		@checks(false)
+		function osPages(p: Ptr<void>, bytes: CSize, touched: boolean, ref range: OsRange): boolean {
+			return osPageRange(p as uint64, bytes as uint64, osPage(), touched, range);
+		}
+
+		@exportName("msHeapDiscardPages")
+		@checks(false)
+		function discardPages(p: Ptr<void>, bytes: CSize): void {
+			let range: OsRange = { start: 0, span: 0 };
+			if (MS_HEAP_DISCARD_STRICT != 0) {
+				memset(p, 0xa5, bytes);
+				if (osPages(p, bytes, false, range) && mprotect(range.start as Ptr<void>, range.span as CSize, PROT_NONE) != 0) trap();
+				return;
+			}
+			when (macos || ios) {
+				if (osPages(p, bytes, false, range)) madvise(range.start as Ptr<void>, range.span as CSize, MADV_FREE_REUSABLE);
+			} else {
+				if (osPages(p, bytes, false, range)) madvise(range.start as Ptr<void>, range.span as CSize, MADV_DONTNEED);
+			}
+		}
+
+		@exportName("msHeapReusePages")
+		@checks(false)
+		function reusePages(p: Ptr<void>, bytes: CSize): int32 {
+			let range: OsRange = { start: 0, span: 0 };
+			if (MS_HEAP_DISCARD_STRICT != 0) {
+				return !osPages(p, bytes, true, range) || mprotect(range.start as Ptr<void>, range.span as CSize, PROT_READ | PROT_WRITE) == 0 ? 1 : 0;
+			}
+			when (macos || ios) {
+				if (osPages(p, bytes, true, range)) madvise(range.start as Ptr<void>, range.span as CSize, MADV_FREE_REUSE);
+			}
+			return 1;
+		}
+
+		@exportName("msHeapResetPages")
+		function resetPages(): void {}
+	}
+
+	when (bare && wasm32) {
+		@emit("extern unsigned char __heap_base;");
+		extern struct HeapByte from "unsigned char" {}
+		extern let heapBase: HeapByte from "__heap_base";
+		extern const SIZE_MAX: uint64;
+		extern const UINTPTR_MAX: uint64;
+		extern function __builtin_wasm_memory_size(memory: int32): uint64;
+		extern function __builtin_wasm_memory_grow(memory: int32, pages: uint64): uint64;
+
+		let pageBase: uint64 = 0;
+		let pageEnd: uint64 = 0;
+		const WASM_PAGE: uint64 = 65536;
+
+		@checks(false)
+		function pageStart(): boolean {
+			if (pageBase != 0) return true;
+			let start = (heapBase as Ptr<HeapByte>) as uint64;
+			if (start > UINTPTR_MAX - (MS_HEAP_PAGE_SIZE - 1)) return false;
+			start = (start + MS_HEAP_PAGE_SIZE - 1) & ~(MS_HEAP_PAGE_SIZE - 1);
+			if (start == 0) start = MS_HEAP_PAGE_SIZE;
+			pageBase = start;
+			pageEnd = start;
+			return true;
+		}
+
+		@exportName("msHeapTryAllocPages")
+		@checks(false)
+		function tryAllocPages(size: CSize): Pages {
+			let bytes = size as uint64;
+			if (bytes == 0 || bytes > SIZE_MAX - (MS_HEAP_PAGE_SIZE - 1)) return null;
+			bytes = (bytes + MS_HEAP_PAGE_SIZE - 1) & ~(MS_HEAP_PAGE_SIZE - 1);
+			if (!pageStart() || bytes > UINTPTR_MAX - pageEnd) return null;
+			const end = pageEnd + bytes;
+			const capacity = __builtin_wasm_memory_size(0) * WASM_PAGE;
+			if (end > capacity) {
+				const pages = (end - capacity + WASM_PAGE - 1) / WASM_PAGE;
+				if (__builtin_wasm_memory_grow(0, pages) == SIZE_MAX) return null;
+			}
+			const p = pageEnd as Ptr<void>;
+			pageEnd = end;
+			return p;
+		}
+
+		@exportName("msHeapDeallocPages")
+		@checks(false)
+		function deallocPages(p: Ptr<void>, size: CSize): void {
+			let bytes = size as uint64;
+			if (bytes > SIZE_MAX - (MS_HEAP_PAGE_SIZE - 1)) trap();
+			bytes = (bytes + MS_HEAP_PAGE_SIZE - 1) & ~(MS_HEAP_PAGE_SIZE - 1);
+			const start = p as uint64;
+			if (start >= pageBase && start <= pageEnd && bytes == pageEnd - start) pageEnd = start;
+		}
+
+		@exportName("msHeapResetPages")
+		function resetPages(): void {
+			if (!pageStart()) heapOutOfMemory();
+			pageEnd = pageBase;
+		}
+	}
+
+	when (!bare) {
+		@include("stdlib.h");
+		@include("runtime/core/errorf.h");
+		extern function msRaiseOutOfMemory(): never;
+		extern function msErrorf(format: cstring, at: Ptr<void>): void;
+		extern function abort(): never;
+
+		@exportName("msHeapOutOfMemory")
+		@codegenDecl("_Noreturn $# $#$#")
+		function heapOutOfMemory(): never {
+			msRaiseOutOfMemory();
+		}
+
+		@exportName("msHeapFreedTwice")
+		@codegenDecl("_Noreturn $# $#$#")
+		function heapFreedTwice(p: Ptr<void>): never {
+			msErrorf("Error: msHeapFree of a block that is not allocated, at %p: it was freed before, or never came from this allocator\n", p);
+			abort();
+		}
+	}
+
+	when (bare) {
+		@exportName("msHeapOutOfMemory")
+		@codegenDecl("_Noreturn $# $#$#")
+		function heapOutOfMemory(): never {
+			trap();
+		}
+
+		@exportName("msHeapFreedTwice")
+		@codegenDecl("_Noreturn $# $#$#")
+		function heapFreedTwice(p: Ptr<void>): never {
+			trap();
+		}
+	}
+}
