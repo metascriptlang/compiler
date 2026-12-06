@@ -210,6 +210,7 @@ import "./raiserFetch";
 import "./embedRoutines";
 import "./raiserWebSocket";
 import "./sendableFunction";
+import "./noThrowFunction";
 import "./slotRelation";
 import "./brandArrayRelations";
 import "./storageMutability";
