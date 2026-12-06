@@ -1,4 +1,3 @@
-// @xfail(raiser): a view of a nested class field reads the array that replaced it on the Raiser: card .inbox/compiler/2026-12-04-raiser-a-view-of-a-nested-class-field-reads-the-replaced-array
 // @stdout: nested 10 10 10
 function churn(): int32 {
 	const junk: string[] = [];
