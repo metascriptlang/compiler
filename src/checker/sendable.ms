@@ -10,7 +10,7 @@ import { Effect, EffectCause, FreshScope, isImmortalModuleConst, moduleSourceOf,
 import { constBindingInitializer } from "./constFold";
 import { MOVED_PREFIX, markConsumedName, symbolConsumeKey } from "./spawnAffinity";
 import { ScopeKind, SymbolFlag, hasFlag, setFlag, lookupSymbol, scopeHolding, isPromiseBuiltin } from "./symbol";
-import { PEEL_ALIAS, createArray, createBitSet, createDistinct, createEnum, createSizedArray, createUnionInOrder, createGenericParam, createRef, createStruct, int32Type, isAwaitable, isPrimitiveKind, peelThrough, isSendableFunction, isStructType, unwrapRefNullUnion, isAtomicRef, isNumeric, isReadonlyView, isValueOnlyType, stringType, typeCarriesRef, typeDisplayName, isUnownedRef, withoutUnowned, getBuiltinKind } from "./types";
+import { PEEL_ALIAS, createArray, createBitSet, createDistinct, createEnum, createSizedArray, createUnionInOrder, createGenericParam, createRef, createStruct, int32Type, isAwaitable, isPrimitiveKind, peelThrough, isSendableFunction, isStructType, unwrapRefNullUnion, isAtomicRef, isNumeric, isReadonlyView, isValueOnlyType, stringType, typeCarriesRef, typeDisplayName, signatureText, isUnownedRef, withoutUnowned, getBuiltinKind } from "./types";
 import { recordBodyRead } from "./bodyReads";
 
 export function hasNonisolatedField(actorSym: Symbol, fieldName: string): boolean {
@@ -2242,6 +2242,29 @@ export function checkSendableSource(ctx: CheckerContext, expr: Node): boolean {
 	addError(ctx, `'${name}' is a plain function value that may capture mutable state, so it does not convert to Sendable<F> — pass a function declaration or a closure, or declare '${name}' as Sendable<F>`,
 		expr.location.line, expr.location.column);
 	return false;
+}
+
+export function checkNoThrowSource(ctx: CheckerContext, expr: Node, target: Type): boolean {
+	const source = peelHidden(expr);
+	const sym = source.kind == NodeKind.Identifier ? source.resolvedSym : null;
+	const seen = source.kind == NodeKind.ArrowFunction || source.kind == NodeKind.FunctionExpr || (sym != null && sym.symbolKind == SymbolKind.Function);
+	const subject = source.kind == NodeKind.ArrowFunction || source.kind == NodeKind.FunctionExpr ? "this function" : "'" + describeExpr(source) + "'";
+	const spelled = "NoThrow<" + signatureText(target) + ">";
+	const refusal = ", so it does not convert to " + spelled + ": catch what it throws inside the function you pass, or write 'as " + spelled + "' to assert that it raises nothing, unchecked";
+	if (!seen) {
+		addError(ctx, subject + " is a function value whose raises are not known" + refusal, expr.location.line, expr.location.column);
+		return false;
+	}
+	if (sym != null && hasFlag(sym, SymbolFlag.Throws)) {
+		addError(ctx, subject + " is marked @throws" + refusal, expr.location.line, expr.location.column);
+		return false;
+	}
+	deferEffectCheck(source, "noThrowSource", (late: CheckerContext): void => {
+		const c = sym != null ? routineEffect(late.dispatchRegistry, sym, Effect.Throws) : walkEffect(late.dispatchRegistry, source, Effect.Throws);
+		if (c == null) return;
+		addError(late, subject + " " + c.text + refusal, expr.location.line, expr.location.column);
+	});
+	return true;
 }
 
 function localClosureOf(ctx: CheckerContext, bindingSym: Symbol): Node | null {

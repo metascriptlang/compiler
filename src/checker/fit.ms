@@ -8,7 +8,7 @@ import { Token, TokenKind, createToken } from "../lexer/token";
 import { variantIndexInUnion, TypeRelation, maybePayloadWidenSlot, structuralMemberIndex, keyDroppedIntoUnion, sameNominal, typeRelation, convertsImplicitly, numericConvRefuses, numericRefusalReason, refusesIntConv, isUnsignedIntegerType, dropsReadonlyView, explainStructuralPrefix, isAnonStructAdoption, isAssignable, isValueStructDecl, valueStructBaseDepth, isNominalMismatch, isReinterpretUnsafe, isStructIntoPtr, needsStdConv, nonNullMemberOfNullable, sameType, unionOrderHint, isStructIntoRef, isRefIntoValue, isAnonLiteralName, crossesCharBoundary, returnReprRefusal, unownedElementsRefusal, arityAdapts, runtimeParams, functionRefusalReason, closureIntoCPointerReason, jsKeptRefusalReason } from "./compat";
 import { CheckerContext, isEngineCheckMode, Severity, ExtensionMethod, isGenericFn, addError, addWarning, sgRecordSym, findAllExtensionsByName, findFirstMatchingExt, getExtFnType, resolveOperatorCall, resolveUserOperator, extDeclaresReceiver, newSym, markUsedIn } from "./context";
 import { unionOfTypes, canonicalizeBranchJoin, isPointerKindJoinPair, joinedPointerMember } from "./flow";
-import { typeAsReadName, heldProperty, heldOfMember, isReadonlyArray, isVarargs, createOwned, ownedClosureIn, peelTransparentInstance, isNullableShape, errorType, createUnionInOrder, heldKindNames, createUnifyBindings, unifyType, closureStorageType, isTagCarriedUnion, inlineVariantStruct, BITSET_MAX_MEMBERS, bitSetElemType, createBitSet, isOrdinalEnum, booleanType, createMaybeType, createPrimitive, createUnion, findUnionVariant, float64Type, hasGenericParams, inferredType, int32Type, integerRank, isAtomicRef, isFloatType, isIntegerType, isMaybeType, isMaybeWrappable, isNarrowingIntConv, isNumeric, unknownRefusal, unknownRefusalText, UnknownRefusal, isWideningInt64Conv, isPrimitiveUnionMember, jsValueKind, isStringLike, withoutNullMember, isUnknownType, isUnresolvedType, nullType, numberType, peelToStructOrUnion, skipModifier, stringType, typeDisplayName, unwrapRef, unwrapRefNullUnion, voidType, withoutReadonlyView, isReadonlyView, typeNameOf, distinctWidenBody, brandBase, distinctBody, PEEL_MAX_DEPTH, PEEL_ALIAS, peelThrough, isAwaitable, awaitedType, isResult, runtimeClassSym, objectConversion, ObjConv, enumOrdinalBounds, literalBase, classAncestorInstance, createIterator, maybePayloadWidenSlot, anonStructName, createRef, createStruct, createArray, primitiveMemberIndexInUnion, isDiscriminatedUnion, jsMemberKind, findSharedUnitDiscriminant, findSharedEnumDiscriminant, createStringLiteral, primitiveMemberHits, typeofResultType, isTypeofResultType, isPrimitiveKindName, holdsNoExactKind, variantIndexInUnion, typeofTagOf, primitiveKindName, classParentOf, unionMemberDisplay, isArrayShaped, holdsFalsyValue, unwrapMaybeType, matchUnionBehindInstance, literalUnionBase, isLiteralSet, holdsNumberLiteral, widenNumberLiteralType, numberLiteralSet, functionSlotOf, isSendableFunction, createSendable, instantiatedUnionBehind, isOwnedRef, withoutOwned, createOwned, withoutUnowned, createReadonlyView } from "./types";
+import { typeAsReadName, heldProperty, heldOfMember, isReadonlyArray, isVarargs, createOwned, ownedClosureIn, peelTransparentInstance, isNullableShape, errorType, createUnionInOrder, heldKindNames, createUnifyBindings, unifyType, closureStorageType, isTagCarriedUnion, inlineVariantStruct, BITSET_MAX_MEMBERS, bitSetElemType, createBitSet, isOrdinalEnum, booleanType, createMaybeType, createPrimitive, createUnion, findUnionVariant, float64Type, hasGenericParams, inferredType, int32Type, integerRank, isAtomicRef, isFloatType, isIntegerType, isMaybeType, isMaybeWrappable, isNarrowingIntConv, isNumeric, unknownRefusal, unknownRefusalText, UnknownRefusal, isWideningInt64Conv, isPrimitiveUnionMember, jsValueKind, isStringLike, withoutNullMember, isUnknownType, isUnresolvedType, nullType, numberType, peelToStructOrUnion, skipModifier, stringType, typeDisplayName, unwrapRef, unwrapRefNullUnion, voidType, withoutReadonlyView, isReadonlyView, typeNameOf, distinctWidenBody, brandBase, distinctBody, PEEL_MAX_DEPTH, PEEL_ALIAS, peelThrough, isAwaitable, awaitedType, isResult, runtimeClassSym, objectConversion, ObjConv, enumOrdinalBounds, literalBase, classAncestorInstance, createIterator, maybePayloadWidenSlot, anonStructName, createRef, createStruct, createArray, primitiveMemberIndexInUnion, isDiscriminatedUnion, jsMemberKind, findSharedUnitDiscriminant, findSharedEnumDiscriminant, createStringLiteral, primitiveMemberHits, typeofResultType, isTypeofResultType, isPrimitiveKindName, holdsNoExactKind, variantIndexInUnion, typeofTagOf, primitiveKindName, classParentOf, unionMemberDisplay, isArrayShaped, holdsFalsyValue, unwrapMaybeType, matchUnionBehindInstance, literalUnionBase, isLiteralSet, holdsNumberLiteral, widenNumberLiteralType, numberLiteralSet, functionSlotOf, isSendableFunction, createSendable, isNoThrowFunction, createNoThrow, instantiatedUnionBehind, isOwnedRef, withoutOwned, createOwned, withoutUnowned, createReadonlyView } from "./types";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { callCheckExpr, callInstantiateGeneric } from "./checkerCallbacks";
 import { ensureShaped } from "./resolvePass";
@@ -16,7 +16,7 @@ import { constBindingInitializer, constantLiteralOf, enumMemberLiteral, isUntype
 import { int64ToDecimal, uint64ToDecimal } from "../utils/string";
 import { int64Bits } from "../utils/stdBackport";
 import { viewRefusal } from "./assignable";
-import { checkSendableSource } from "./sendable";
+import { checkSendableSource, checkNoThrowSource } from "./sendable";
 import { forEachChild } from "../ast/visitor";
 import { isFunctionLike } from "./freestanding";
 import { hasFlag, isFrameValue } from "./symbol";
@@ -3758,6 +3758,14 @@ export function fitSendable(ctx: CheckerContext, expr: Node, formal: Type, exprT
 	return expr.nodeType;
 }
 
+export function fitNoThrow(ctx: CheckerContext, expr: Node, formal: Type, exprType: Type): Type | null {
+	const slot = functionSlotOf(formal);
+	if (!isNoThrowFunction(slot) || exprType.kind != TypeKind.Function || isNoThrowFunction(exprType)) return exprType;
+	if (!checkNoThrowSource(ctx, expr, slot!)) return null;
+	expr.nodeType = createNoThrow(exprType);
+	return expr.nodeType;
+}
+
 // A refused value is retyped to its slot, so the checks after the slot do not report the same mismatch again.
 export function fitNode(ctx: CheckerContext, expr: Node, slot: Type | null, exprType: Type | null): Node {
 	const formal = slot != null ? withoutUnowned(slot) : slot;
@@ -3848,6 +3856,9 @@ function fitSlot(ctx: CheckerContext, expr: Node, formal: Type | null, exprType:
 	const sendable = fitSendable(ctx, expr, formal, exprType);
 	if (sendable == null) return expr;
 	if (sendable != exprType) return fitSlot(ctx, expr, formal, sendable);
+	const noThrow = fitNoThrow(ctx, expr, formal, exprType);
+	if (noThrow == null) return expr;
+	if (noThrow != exprType) return fitSlot(ctx, expr, formal, noThrow);
 	const viewed = viewRefusal(expr, formal);
 	if (viewed != null) { addError(ctx, viewed, expr.location.line, expr.location.column); return expr; }
 	if (isUnresolvedType(formal)) return expr;
