@@ -4,7 +4,7 @@ import {
 	createStruct, createPrimitive, isAwaitable, typeDisplayName, typeKey, offsetOfUnionPayload, isPlainFunctionPointer, numberLiteralBase,
 } from "../../checker/types";
 import { MemKind, VmSlot, VmLayout, VmPlacement, CELL_HEADER_SIZE, NOT_MAYBE, noMaybeFields, noExtents } from "../../raiser/layout";
-import { RaiserRegClass } from "../../raiser/bytecode";
+import { RaiserRegClass, MAX_PLACE_OFFSET } from "../../raiser/bytecode";
 
 export interface VmLayouts {
 	target: TargetInfo;
@@ -205,7 +205,7 @@ function buildStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegC
 		end = offset + width;
 		if (align > maxAlign) maxAlign = align;
 		if (i < inline.length && inline[i]) {
-			if (kinds[i] != RaiserRegClass.Word || isScalarClass(maybeValues[i]) || width <= 0) return null;
+			if (kinds[i] != RaiserRegClass.Word || isScalarClass(maybeValues[i]) || width <= 0 || offset > MAX_PLACE_OFFSET) return null;
 			offsets.push(offset);
 			mems.push(MemKind.Block);
 			extents[i] = width;
