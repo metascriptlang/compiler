@@ -605,6 +605,48 @@ build time`: the bundle's tool has neither zlib nor zstd. Not verified: macOS an
 built), a system `objcopy` from `PATH`, an `only_section` that matches nothing (the tool writes an
 empty file without an error), a non-ELF input with `Elf`.
 
+### C and C++ sources on a compile node
+
+An `executable` or a `library` takes what the graph produces or decides for its C side:
+`addCSourceFiles({ root, files, flags })`, `addCSourceFile({ file, flags })`, `addIncludePath(dir)`
+and `addCMacro(name, value)` (`Compile`, `std/build/graph.ms`), Zig's `Module.addCSourceFiles`,
+`addCSourceFile`, `addIncludePath` and `addCMacro`. A source or an include directory is a
+`LazyPath`, so it may be another node's output: a file of `writeFiles`, the directory of a
+`configHeader`. C that a module names itself keeps using `@compile` and `@include`; the node form
+is for a path that exists only while the graph runs, or a flag that an option chooses.
+
+The node compiles nothing itself. It passes switches to the `msc build` it runs, and the compiler
+builds each source through the path `@compile` uses (`compileNamedSources`,
+`src/compiler/compile.ms`), so a source has the same object cache, the same C++ detection by
+extension and the same place in the build's depfile. The switches are the compiler's own and work
+by hand: `--compile=<file>` (Nim's `--compile:`), and `--cflags=<flags>`, which sets the flags of
+every `--compile=` after it until the next `--cflags=` (the rule of Zig's `-cflags … --`). An include
+path and a macro travel as `--passC=-I<dir>` and `--passC=-D<name>=<value>`, so they reach the
+emitted C of the modules too, which is what lets a module `@include` a generated header.
+
+Refused by name: an absolute path in `files` (`addCSourceFiles takes paths relative to root, and
+'/tmp/add.c' is absolute`), a flag or a macro value with whitespace (the switches are split at
+spaces), and `--compile=` under `--hcr` (a C source has no image to go to; name it with `@compile`
+in the module that calls it).
+
+Not ported, each until a build needs it: Zig's `language` override (C++ is told by the extension),
+a library of C sources with no `.ms` entry (give it a module, which may export nothing a caller
+uses), and `root` defaulting to the package directory (it is required, because `path()` resolves
+against the file that calls it and a function cannot see its caller's).
+
+Measured 2026-12-06 on a candidate of tree `6a0fc762ae46`, the eight `cSourceChecks` cases of
+`src/test/projectConfigCommands.ms` (`--c-sources`), on rtx (Linux x86_64), and on m1m (macOS arm64)
+with the same sources before they were committed; all eight fail on the installed `98e1d514443`
+(`Property 'addCSourceFiles' does not exist on type 'Executable'`, `unknown option
+'--cflags=-DONE=41'`). An executable with a C++ group under `-std=c++17 -DBF_CPP_ONLY`, a C group
+without flags, a C file from `writeFiles`, a `configHeader` directory on its include path and a
+macro prints `105 12 7`; a second build prints `reused: … app`; an edit of the C source gives
+`106 12 7`; `-Dbias=200`, which changes the generated header, gives `206 12 7`; `--dry-run` shows
+`--cflags=-std=c++17 -DBF_CPP_ONLY --compile=…/mul.cpp --cflags= --compile=…/add.c --cflags=
+--compile=…/gen.c`; an executable that links a `library` built from a C source prints `106`.
+Not verified: Windows, `--target=js` and the Raiser (by reading, neither reads the switches), a cross target, a
+source group of more than a few files, and `--compile=` with `msc test`.
+
 ### System integration options and search prefixes
 
 `systemIntegrationOption("zlib", { default })` returns whether this build uses the system's copy of a
