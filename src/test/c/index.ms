@@ -163,6 +163,7 @@ import "./testsIsolated";
 import "./raiserRunFailures";
 import "./macFsWatchInStd";
 import "./dispatchLoopIsStd";
+import "./asyncStepIsStd";
 import "./actorMessageIsStd";
 import "./futureReadsAreStd";
 import "./allocatorPagesAreStd";
