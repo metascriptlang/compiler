@@ -3,7 +3,7 @@ import {
 	TargetInfo, hostTargetInfo, sizeOfType, alignOfType, offsetOfField, storesNothing, enumStorageKind, unwrapRefNullUnion, literalUnionBase,
 	createStruct, createPrimitive, isAwaitable, typeDisplayName, typeKey, offsetOfUnionPayload, isPlainFunctionPointer, numberLiteralBase,
 } from "../../checker/types";
-import { MemKind, VmSlot, VmLayout, VmPlacement, CELL_HEADER_SIZE, NOT_MAYBE, noMaybeFields } from "../../raiser/layout";
+import { MemKind, VmSlot, VmLayout, VmPlacement, CELL_HEADER_SIZE, NOT_MAYBE, noMaybeFields, noExtents } from "../../raiser/layout";
 import { RaiserRegClass } from "../../raiser/bytecode";
 
 export interface VmLayouts {
@@ -152,7 +152,7 @@ export function vmStructPlacement(layouts: VmLayouts, shape: Type, kinds: Raiser
 	if (cached != null) return cached.size < 0 ? null : cached;
 	const placed = buildStructPlacement(layouts, shape, kinds, maybeValues);
 	const built = placed == null && base != null ? extendPacked(base, kinds.length) : placed;
-	layouts.placements.set(shape, built != null ? built : { offsets: [], mems: [], maybePresent: [], size: -1 });
+	layouts.placements.set(shape, built != null ? built : { offsets: [], mems: [], maybePresent: [], extents: [], size: -1 });
 	return built;
 }
 
@@ -160,14 +160,16 @@ function extendPacked(base: VmPlacement, count: number): VmPlacement {
 	const offsets = base.offsets.slice();
 	const mems = base.mems.slice();
 	const maybePresent = base.maybePresent.slice();
+	const extents = base.extents.slice();
 	let at = (base.size + 7) & ~7;
 	for (let i = offsets.length; i < count; i += 1) {
 		offsets.push(at);
 		mems.push(MemKind.I64);
 		maybePresent.push(NOT_MAYBE);
+		extents.push(0);
 		at += 8;
 	}
-	return { offsets, mems, maybePresent, size: at };
+	return { offsets, mems, maybePresent, extents, size: at };
 }
 
 export function isScalarClass(cls: RaiserRegClass): boolean {
@@ -211,5 +213,5 @@ function buildStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegC
 	}
 	const size = keepsOmitted ? (end == 0 ? 0 : (end + maxAlign - 1) & ~(maxAlign - 1)) : sizeOfType(tg, shape);
 	if (size < 0 || (keepsOmitted ? maxAlign : alignOfType(tg, shape)) > 8) return null;
-	return { offsets, mems, maybePresent, size };
+	return { offsets, mems, maybePresent, extents: noExtents(kinds.length), size };
 }

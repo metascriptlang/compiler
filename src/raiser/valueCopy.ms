@@ -5,9 +5,11 @@ import {
 	isObjectCell, objectCellClass, objectCellHandle, seqCellOf, handleValue, rcCountOf, OWNED_BY_RECEIVER_RC,
 	createArrayHeap, createStructHeap, heapObjectGetField, raiserInt, rcDecref, fieldNameAt, appendField, objectFieldCount, fieldValueAt,
 	RaiserClassType, RaiserObjectData, RAISER_NO_CLASS, createClassType, layOutObject, fieldStoreAt, heapAllocBox, heapBoxValue, raiserFloat, raiserBool,
-	holdsBox, copyMaybeField,
+	holdsBox, copyMaybeField, isInlineField, copyInlineField, setClassPlacement,
 } from "./value";
 import { RaiserRegClass } from "./bytecode";
+import { MemKind, noMaybeFields } from "./layout";
+import { memLoad, memStore, liveCellBlocks } from "./memory";
 import { objectCellNew, objectCellSlot, objectCellSetSlot } from "./objectCell";
 
 export enum RaiserCopyKind {
@@ -92,6 +94,8 @@ function copyCell(arrays: RaiserArrayHeap, objects: RaiserObjectHeap, source: in
 			if (children[f] >= 0 && !cls.uncounted[f]) copied = copyTypedValue(arrays, objects, original, plans, children[f]);
 			objectCellSetSlot(cell, f, heapAllocBox(arrays, copied));
 			if (!cls.uncounted[f]) holdCopied(arrays, objects, original, copied);
+		} else if (isInlineField(cls, f)) {
+			copyInlineField(from, cell, cls, f);
 		} else if (cls.kinds[f] == RaiserRegClass.Dyn) {
 			copyMaybeField(from, cell, cls, f);
 		} else {
@@ -272,4 +276,20 @@ test "a typed copy of an object cell copies its words and holds the references i
 	assert heapObjectGetField(arrays, objects, copied.intVal, "w").intVal == 5;
 	assert heapObjectGetField(arrays, objects, copied.intVal, "next").intVal == objectCellHandle(inner);
 	assert rcCountOf(arrays, objects, objectCellHandle(inner)) == 2;
+}
+
+test "a typed copy of an object cell copies the bytes of an inline field and keeps the source" {
+	const arrays = createArrayHeap();
+	const objects = createStructHeap();
+	const cls: RaiserClassType = createClassType("Holder", -1, [], ["a", "p"], [RaiserRegClass.Word, RaiserRegClass.Word]);
+	setClassPlacement(cls, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 12], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
+	const source = objectCellNew(arrays.mem, cls, 1);
+	objectCellSetSlot(source, 0, 5);
+	for (let k = 0; k < 3; k += 1) memStore(source + 8 + ((k * 4) as int64), MemKind.I32, (k + 1) as int64);
+	const plan: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: [], children: [], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
+	const copied = copyTypedValue(arrays, objects, raiserObject(objectCellHandle(source)), [plan], 0);
+	const to = seqCellOf(copied.intVal);
+	assert to != source && objectCellSlot(to, 0) == 5;
+	assert memLoad(to + 8, MemKind.I32) == 1 && memLoad(to + 12, MemKind.I32) == 2 && memLoad(to + 16, MemKind.I32) == 3;
+	assert memLoad(source + 16, MemKind.I32) == 3 && liveCellBlocks(arrays.mem).length == 2;
 }

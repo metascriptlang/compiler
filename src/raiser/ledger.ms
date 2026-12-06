@@ -8,8 +8,10 @@ import {
 	RaiserArrayHeap, RaiserObjectHeap, createArrayHeap, createStructHeap, heapAllocString, heapStringText, heapAllocArray, heapAllocArrayOf, heapAllocObject, heapAllocBox, heapBoxHandles, heapBoxValue, heapBoxRc,
 	heapArrayPush, rcIncref, rcDecref, objectFieldCount, fieldNameAt, fieldValueAt, arrayHoldsHandles, arrayHeldCount, arrayHeldAt, stringBytesHandles, heapStringHandles, heapSeqHandles, heapObjectCellHandles, raiserInt, objectCellClass, objectCellFieldValue, objectCellRawSlot, stringHandleRc,
 	heapArrayIsView, heapArrayRc, makeHandle, createClassType, objectCellHandle, holdsCount, isObjectCell, seqCellOf, heapObjectSetField, raiserNil,
-	holdsBox,
+	holdsBox, isInlineField, setClassPlacement, rcDecIsLast, rcFreeHandle,
 } from "./value";
+import { MemKind, noMaybeFields } from "./layout";
+import { liveCellBlocks } from "./memory";
 import { RaiserRegClass, regClassLetter } from "./bytecode";
 import { objectCellNew, objectCellSetSlot } from "./objectCell";
 import { seqBase, seqClass, seqLen, seqLoad, seqPush, seqDynKind, seqDynBits } from "./vmSeq";
@@ -80,6 +82,7 @@ function objectFieldBorrows(data: RaiserObjectData, f: int32): boolean {
 }
 
 function cellFieldRef(arr: RaiserArrayHeap, handle: int64, f: int32): RaiserValue {
+	if (isInlineField(objectCellClass(handle), f)) return raiserNil();
 	if (!holdsBox(objectCellClass(handle), f)) return objectCellFieldValue(arr, handle, f);
 	const box = objectCellRawSlot(handle, f);
 	return box != 0 ? { kind: RaiserValueKind.Box, intVal: box, floatVal: 0.0 } : raiserNil();
@@ -441,4 +444,17 @@ test "the audit compares no item a parked register holds with its holders, in ei
 	assert ledgerAudit(arr, obj, [s, s], "program").includes("counts 1 holders but 2 hold it at program end");
 	assert ledgerAudit(arr, obj, [s], "program", [], [s]) == "";
 	assert ledgerAudit(arr, obj, [], "program", [], [s]) == "";
+}
+
+test "the audit skips a field laid inline in a cell and accepts the cell, which then frees to nothing live" {
+	const arr = createArrayHeap();
+	const obj = createStructHeap();
+	const holder = createClassType("Holder", -1, [], ["a", "p"], [RaiserRegClass.Word, RaiserRegClass.Word]);
+	setClassPlacement(holder, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 12], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
+	const cell = objectCellNew(arr.mem, holder, 1);
+	const root = raiserObject(objectCellHandle(cell));
+	assert ledgerAudit(arr, obj, [root], "program") == "", ledgerAudit(arr, obj, [root], "program");
+	assert rcDecIsLast(arr, obj, objectCellHandle(cell));
+	rcFreeHandle(arr, obj, objectCellHandle(cell));
+	assert liveCellBlocks(arr.mem).length == 0;
 }

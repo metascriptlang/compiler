@@ -1,6 +1,6 @@
 import { elemWidthBytes, seqSwapContents, seqPointViewInto, seqCyclic, seqUncounted, seqUnowned, seqClass, seqLen, seqLoad, seqStore, seqPush, seqBase, seqViewOffset, seqCount, seqClassWidth, seqLoadWide, seqPushWideInPlace, seqDataAt, seqWidth } from "./vmSeq";
 import { ld64, st64, cellTypeIndex, cellAllocSize, isLiveCell, accessRefusal, staleCellAt, VmMemory, createVmMemory, reserveSlots, copyBytes, zeroRange, memLoad, memStore } from "./memory";
-import { MemKind, NOT_MAYBE, CELL_HEADER_SIZE } from "./layout";
+import { MemKind, NOT_MAYBE, CELL_HEADER_SIZE, noMaybeFields } from "./layout";
 // Raiser VM — Bytecode executor
 
 import {
@@ -13,7 +13,7 @@ import {
 	heapAllocViewAs, raiserNil, raiserInt, raiserFloat, raiserBool, raiserConstString, raiserArray, raiserToString,
 	RaiserArrayHeap, createArrayHeap, heapAllocArray, heapAllocArrayOf, arrayRefusal, arrayHoldsHandles, arrayHeldCount, arrayHeldAt, arrayHeldRemove, arrayHeldStore, arrayHeldInsert, arrayHeldReverse, arrayHeldSort, heapAllocView, heapArrayIsView, isSeqHandle, addressOfHandle, raiserAddress, seqCellOf, heapArrayClass, heapArrayCyclic, heapArrayUncounted, heapArrayUnowned, heapUnownedRc, heapUnownedElements, heapKeepsHusk, heapIsDeadToEdges, heapArraySetFlags, heapAllocArrayLike, heapArrayRc, heapArrayGet, heapArraySet, heapArrayPush, heapArraySetLen, heapArrayLen,
 	RaiserObjectHeap, RaiserObjectData, RaiserClassType, createClassType, fieldNameIs, appendField, fieldIndex, fieldValueAt, fieldStoreAt, fieldRefusal, objectFieldCount, fieldNameAt, layOutObject, slotKind, createStructHeap, heapAllocObject, raiserObject, heapObjectGetField, raiserIsInstance, RAISER_NO_CLASS, heapSeqHandles, heapObjectCellHandles,
-	heapNewObjectCell, objectCellHandle, objectCellFieldValue, objectCellStoreField, OWNED_BY_RECEIVER_RC, isObjectCell, objectCellClass, heapObjectClass, heapObjectFieldIndex, heapObjectFieldValueAt, heapObjectFieldNameAt, heapObjectFieldCount, heapObjectFieldRefusal, heapObjectStoreFieldAt, heapObjectAppendField, heapObjectSetRc, heapObjectLaidCount,
+	heapNewObjectCell, isInlineField, swapInlineField, setClassPlacement, objectCellHandle, objectCellFieldValue, objectCellStoreField, OWNED_BY_RECEIVER_RC, isObjectCell, objectCellClass, heapObjectClass, heapObjectFieldIndex, heapObjectFieldValueAt, heapObjectFieldNameAt, heapObjectFieldCount, heapObjectFieldRefusal, heapObjectStoreFieldAt, heapObjectAppendField, heapObjectSetRc, heapObjectLaidCount,
 	raiserFuture, raiserElemAddr, raiserFieldAddrAt, fieldAddrName, heapObjectSetField, heapAllocString, heapStringText, heapStringLive, stringHandleRc, heapBoxLive,
 	rcIncref, rcDecref, holdsCount, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcFreeHandle, rcCountOf, copyGraph, copiesAsValue, raiserToBool, constStringText, constStringCount, raiserEqual, heapStringEquals, heapStringLess, heapStringLessEq, heapStringLength, heapStringByteLength, heapStringDataAt, heapAllocStringUnfilled, heapAllocBytes, heapStringSlice, heapStringSliceEquals, heapHandleSliceEquals, heapConcat, heapAppend, heapStringHeldOnce, asciiCharString, heapConcatHandles, heapAppendHandle, heapHandleHeldOnce, heapHandleByteAt, heapHandleCharCodeAt, heapHandleLength, clearArrayHeap, clearObjectHeap, ORC_DEFAULT_THRESHOLD,
 	RaiserFutureCounts, RaiserFutureEdges, createFutureCounts, rcForgetRoot, futureHandle, futureSlot, futureHandleLive, futureCountUp, futureCountDown, CLOSURE_LAYOUT,
@@ -5543,6 +5543,7 @@ function vmReleaseByPlan(vm: RaiserVM, handle: int64, plans: RaiserCopyPlan[], p
 		const laid = heapObjectLaidCount(vm.objectHeap, handle);
 		const count = heapObjectFieldCount(vm.objectHeap, handle);
 		for (let f = count - 1; f >= 0; f -= 1) {
+			if (f < laid && isInlineField(classType, f)) continue;
 			const held = heapObjectFieldValueAt(vm.arrayHeap, vm.objectHeap, handle, f);
 			if (!holdsCount(held.kind)) continue;
 			if (f < laid && classType.uncounted[f]) continue;
@@ -5614,6 +5615,10 @@ function vmAssignInPlace(vm: RaiserVM, ia: int32, ib: int32, plans: RaiserCopyPl
 	} else if (isObjectCell(dest)) {
 		if (cellTypeIndex(seqCellOf(dest)) != cellTypeIndex(seqCellOf(source))) throw new Error(`internal: AssignInPlace between a ${objectCellClass(dest).name} cell and a ${objectCellClass(source).name} cell`);
 		for (let i = 0; i < objectCellClass(dest).fields.length; i += 1) {
+			if (isInlineField(objectCellClass(dest), i)) {
+				swapInlineField(seqCellOf(dest), seqCellOf(source), objectCellClass(dest), i);
+				continue;
+			}
 			const word = objectCellSlot(seqCellOf(dest), i);
 			objectCellSetSlot(seqCellOf(dest), i, objectCellSlot(seqCellOf(source), i));
 			objectCellSetSlot(seqCellOf(source), i, word);
@@ -11446,6 +11451,31 @@ test "AddrCell gives the memory of an object cell, which StoreAt writes where Lo
 	], [RaiserRegClass.Ref, word, word, word, word], [pt], ["x", "y"]);
 	const vm = execModule(createRaiserModule("addrCell", [main], 0));
 	assert vm.error == "" && vm.exitValue.intVal == 18, `${vm.error} ${vm.exitValue.intVal}`;
+	assert vmLiveCount(vm) == 0, `${vmLiveCount(vm)}`;
+}
+
+test "AssignInPlace swaps the bytes of an inline field with its source's and frees the source" {
+	const word = RaiserRegClass.Word;
+	const holder = createClassType("Holder", -1, [], ["a", "p"], [word, word]);
+	setClassPlacement(holder, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 12], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
+	const main = mainWithClasses([
+		raiserABC(RaiserOpcode.NewObject, 0, 1, 0),
+		raiserABC(RaiserOpcode.NewObject, 1, 1, 0),
+		raiserABC(RaiserOpcode.LoadInt, 2, immField(7), 0),
+		raiserABC(RaiserOpcode.AddrCell, 3, 0, 0),
+		frameField(RaiserOpcode.StoreAt, 3, 8, 2, MemKind.I32),
+		raiserABC(RaiserOpcode.LoadInt, 4, immField(9), 0),
+		raiserABC(RaiserOpcode.AddrCell, 5, 1, 0),
+		frameField(RaiserOpcode.StoreAt, 5, 16, 4, MemKind.I32),
+		raiserABC(RaiserOpcode.AssignInPlace, 0, 1, 0),
+		frameField(RaiserOpcode.LoadAt, 6, 3, 8, MemKind.I32),
+		frameField(RaiserOpcode.LoadAt, 7, 3, 16, MemKind.I32),
+		raiserABC(RaiserOpcode.RcDec, 0, 0, 0),
+		raiserABC(RaiserOpcode.Halt, 7, 0, 0),
+	], [RaiserRegClass.Ref, RaiserRegClass.Ref, word, word, word, word, word, word], [holder], ["a", "p"]);
+	main.copyPlans = [copyPlan(RaiserCopyKind.Object, [], [])];
+	const vm = execModule(createRaiserModule("assignsInline", [main], 0));
+	assert vm.error == "" && vm.exitValue.intVal == 9 && vm.regs.slots[6] == 0, `${vm.error} ${vm.exitValue.intVal} ${vm.regs.slots[6]}`;
 	assert vmLiveCount(vm) == 0, `${vmLiveCount(vm)}`;
 }
 

@@ -11,7 +11,7 @@ import { utf8String } from "std/core/string/bytes";
 import { Buffer } from "std/core/buffer";
 
 export const CHUNK_IMPORT_BASE: int32 = 32768;
-export const CHUNK_MAGIC = "RCK6";
+export const CHUNK_MAGIC = "RCK7";
 
 // The code a function was compiled to before layout, with what layout and the linker read beside it.
 export interface RaiserFunctionSource {
@@ -497,6 +497,7 @@ function putClassType(w: ChunkWriter, t: RaiserClassType): void {
 		putVar(w, t.placement.offsets[i] as int64);
 		putByte(w, t.placement.mems[i] as int32);
 		putVar(w, (t.placement.maybePresent[i] + 1) as int64);
+		putVar(w, t.placement.extents[i] as int64);
 		putByte(w, t.maybeValues[i] as int32);
 	}
 	putVar(w, t.placement.size as int64);
@@ -763,6 +764,7 @@ function getClassType(r: ChunkReader): RaiserClassType {
 	const offsets: int32[] = [];
 	const mems: MemKind[] = [];
 	const maybePresent: int32[] = [];
+	const extents: int32[] = [];
 	const maybeValues: RaiserRegClass[] = [];
 	for (let n = getCount(r, "a field count"); n > 0; n -= 1) {
 		fields.push(getText(r));
@@ -772,12 +774,13 @@ function getClassType(r: ChunkReader): RaiserClassType {
 		offsets.push(getInt(r, 0, INT32_MAX, "a field offset"));
 		mems.push(getTag(r, MemKind.Ptr as int32, "a field memory kind") as MemKind);
 		maybePresent.push(getInt(r, 0, INT32_MAX, "a field's present byte offset") - 1);
+		extents.push(getInt(r, 0, INT32_MAX, "a field's inline extent"));
 		maybeValues.push(getRegClass(r));
 	}
 	const size = getInt(r, 0, INT32_MAX, "a cell size");
 	const destroyFn = getInt(r, -1, INT32_MAX, "a destroy routine");
 	const ownedCycle = getBool(r);
-	return { name, depth, display, fields, fieldIds: [], kinds, maybeValues, zeroSlots: [], zeroWordSlots: 0, zeroRefSlots: 0, dynCount: 0, cyclic, uncounted, destroyFn, ownedCycle, tableIndex: -1, placement: { offsets, mems, maybePresent, size } };
+	return { name, depth, display, fields, fieldIds: [], kinds, maybeValues, zeroSlots: [], zeroWordSlots: 0, zeroRefSlots: 0, dynCount: 0, cyclic, uncounted, destroyFn, ownedCycle, tableIndex: -1, placement: { offsets, mems, maybePresent, extents, size } };
 }
 
 function getShape(r: ChunkReader): RaiserSlotShape {
@@ -885,4 +888,22 @@ export function readProgramPart(r: ChunkReader): RaiserProgramPart {
 		exports.push({ name, funcIdx, arity, sinks, global: getInt(r, -1, INT32_MAX, "an export global") });
 	}
 	return { entry, records, exports };
+}
+
+test "a chunk keeps the extent of an inline field and refuses a chunk of the previous format by name" {
+	const t = createClassType("Holder", -1, [], ["a", "p"], [RaiserRegClass.Word, RaiserRegClass.Word]);
+	setClassPlacement(t, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: [-1, -1], extents: [0, 12], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
+	const w = new ChunkWriter();
+	putClassType(w, t);
+	const back = getClassType(new ChunkReader(w.bytes, 0, w.bytes.length as int32));
+	assert back.placement.extents[0] == 0 && back.placement.extents[1] == 12 && back.placement.offsets[1] == 8 && back.placement.mems[1] == MemKind.Block;
+	const old = new ChunkWriter();
+	putText(old, "RCK6");
+	let message = "";
+	try {
+		readChunk(new ChunkReader(old.bytes, 0, old.bytes.length as int32));
+	} catch (e) {
+		message = (e as Error).message;
+	}
+	assert message.includes("no RCK7 chunk"), message;
 }

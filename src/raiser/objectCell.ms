@@ -1,6 +1,7 @@
-import { VmMemory, createVmMemory, newCell, disposeCell, cellRc, setCellRc, setCellRootIdx, cellTypeIndex, cellAllocSize, isLiveCell, liveCellBlocks, ld64, st64 } from "./memory";
+import { VmMemory, createVmMemory, memLoad, memStore, newCell, disposeCell, cellRc, setCellRc, setCellRootIdx, cellTypeIndex, cellAllocSize, isLiveCell, liveCellBlocks, ld64, st64 } from "./memory";
 import { RaiserRegClass } from "./bytecode";
-import { RaiserClassType, RaiserValueKind, RaiserHeapKind, createClassType, copyGraph, heapNewObjectCell, objectCellHandle, raiserObject, RAISER_NO_CLASS, createArrayHeap, createStructHeap, handleKind, handleAgrees, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcCountOf, rcFreeHandle, raiserInt, raiserFloat, heapObjectSetField, heapObjectGetField, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectFieldRefusal, heapObjectFieldIndex, heapObjectClass, cellSlotLoad, cellSlotStore, classTypeIndex, classTypeAt, raiserNil, heapAllocString, heapBoxLive, heapStringText } from "./value";
+import { MemKind, noMaybeFields, noExtents } from "./layout";
+import { RaiserClassType, RaiserValueKind, RaiserHeapKind, createClassType, copyGraph, heapNewObjectCell, setClassPlacement, seqCellOf, objectCellHandle, raiserObject, RAISER_NO_CLASS, createArrayHeap, createStructHeap, handleKind, handleAgrees, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcCountOf, rcFreeHandle, raiserInt, raiserFloat, heapObjectSetField, heapObjectGetField, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectFieldRefusal, heapObjectFieldIndex, heapObjectClass, cellSlotLoad, cellSlotStore, classTypeIndex, classTypeAt, raiserNil, heapAllocString, heapBoxLive, heapStringText } from "./value";
 
 // An object with a layout is a cell: the reference header, then the laid fields at the offsets and widths its class places them.
 // The header's type word indexes the class type table, so a cell knows its class and its destroy routine without a handle
@@ -150,4 +151,64 @@ test "a copied cell takes its own box for a Dyn slot and keeps the references th
 	assert heapStringText(dArr, heapObjectGetField(dArr, dObj, copied.intVal, "d")) == "shared";
 	heapObjectSetField(dArr, dObj, copied.intVal, "d", raiserInt(4));
 	assert heapStringText(sArr, heapObjectGetField(sArr, sObj, objectCellHandle(cell), "d")) == "shared";
+}
+
+function holderType(): RaiserClassType {
+	const t = createClassType("Holder", -1, [], ["a", "p", "b"], [RaiserRegClass.Word, RaiserRegClass.Word, RaiserRegClass.Word]);
+	setClassPlacement(t, { offsets: [0, 8, 24], mems: [MemKind.I64, MemKind.Block, MemKind.I64], maybePresent: noMaybeFields(3), extents: [0, 12, 0], size: 32 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
+	return t;
+}
+
+function fillInline(cell: int64, first: int64): void {
+	for (let k = 0; k < 3; k += 1) memStore(cell + 8 + ((k * 4) as int64), MemKind.I32, first + (k as int64));
+}
+
+function readInline(cell: int64): int64 {
+	return memLoad(cell + 8, MemKind.I32) * 10000 + memLoad(cell + 12, MemKind.I32) * 100 + memLoad(cell + 16, MemKind.I32);
+}
+
+test "copyGraph copies the bytes of an inline field and leaves the source and its neighbours alone" {
+	const sArr = createArrayHeap();
+	const sObj = createStructHeap();
+	const dArr = createArrayHeap();
+	const dObj = createStructHeap();
+	const a = objectCellNew(sArr.mem, holderType(), 1);
+	objectCellSetSlot(a, 0, 5);
+	objectCellSetSlot(a, 2, 6);
+	fillInline(a, 1);
+	const copied = copyGraph(sArr, sObj, dArr, dObj, raiserObject(objectCellHandle(a)));
+	const to = seqCellOf(copied.intVal);
+	assert to != a && readInline(to) == 10203 && objectCellSlot(to, 0) == 5 && objectCellSlot(to, 2) == 6;
+	assert readInline(a) == 10203 && liveCellBlocks(dArr.mem).length == 1 && liveCellBlocks(sArr.mem).length == 1;
+}
+
+test "a field laid inline is refused by name and by slot, and a placement that cannot hold one is refused" {
+	const arr = createArrayHeap();
+	const obj = createStructHeap();
+	const h = objectCellHandle(objectCellNew(arr.mem, holderType(), 1));
+	assert heapObjectFieldRefusal(obj, h, 1, raiserInt(1)).includes("field 'p' of Holder is laid inline");
+	assert heapObjectFieldRefusal(obj, h, 0, raiserInt(1)) == "";
+	let message = "";
+	try {
+		heapObjectGetField(arr, obj, h, "p");
+	} catch (e) {
+		message = (e as Error).message;
+	}
+	assert message.includes("field 'p' of Holder is laid inline"), message;
+	const bad = createClassType("Bad", -1, [], ["p"], [RaiserRegClass.Ref]);
+	let refused = "";
+	try {
+		setClassPlacement(bad, { offsets: [0], mems: [MemKind.Block], maybePresent: noMaybeFields(1), extents: [8], size: 8 }, [RaiserRegClass.Dyn]);
+	} catch (e) {
+		refused = (e as Error).message;
+	}
+	assert refused.includes("laid inline for 8 bytes"), refused;
+	const past = createClassType("Past", -1, [], ["p"], [RaiserRegClass.Word]);
+	let overran = "";
+	try {
+		setClassPlacement(past, { offsets: [8], mems: [MemKind.Block], maybePresent: noMaybeFields(1), extents: [12], size: 16 }, [RaiserRegClass.Dyn]);
+	} catch (e) {
+		overran = (e as Error).message;
+	}
+	assert overran.includes("laid inline for 12 bytes"), overran;
 }
