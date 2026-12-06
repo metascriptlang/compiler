@@ -547,8 +547,6 @@ function routineParts(sym: Symbol | null): Node | null {
 	return dn != null && (dn.kind == NodeKind.MethodDecl || dn.kind == NodeKind.FunctionDecl) ? dn : null;
 }
 
-// A module `const` bound to an arrow or function expression is a routine of the module-state
-// refusal, represented by its VariableDecl; a `let` closure stays module state.
 function closureConstDecl(sym: Symbol | null): Node | null {
 	if (sym == null || sym.symbolKind != SymbolKind.Variable || !hasFlag(sym, SymbolFlag.Global) || hasFlag(sym, SymbolFlag.Mutable)) return null;
 	const dn = sym.declNode;
