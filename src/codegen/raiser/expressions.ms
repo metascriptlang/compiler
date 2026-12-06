@@ -45,7 +45,7 @@ import { nullAccessHead } from "../../transform/maybeCarrier";
 import { projectedPlace } from "../../transform/place";
 import { readsMemberInPlace } from "../../analyzer/inject";
 import { isViewCall } from "../../checker/effects";
-import { packedSlotShapeOf } from "./valueCopy";
+import { packedSlotShapeOf, hookedUnionArm } from "./valueCopy";
 import { isCountedString, isCountedBlock, emitReleaseCounted, emitCountedCopy, emitCountedCellPack, emitCountedBlockToCell } from "./packedValues";
 import { lentFirstLocation } from "./lentFirst";
 import { allocShapedCall, shapedArgumentBase, emitShapedCall } from "./packedCalls";
@@ -3284,19 +3284,22 @@ function compileObjectLiteral(s: RaiserCompState, node: Node): int32 {
 		return none;
 	}
 	const dest = allocRef(s);
+	const valueTypes: Type[] = [];
+	for (const property of d.properties) if (property.nodeType != null) valueTypes.push(property.nodeType);
+	const literalType = valueTypes.length == d.properties.length ? hookedUnionArm(node.nodeType, d.keys, valueTypes) ?? node.nodeType : node.nodeType;
 
-	emitObjectShell(s, dest, node.nodeType);
+	emitObjectShell(s, dest, literalType);
 
 	// Set each field
 	for (let i = 0; i < d.keys.length; i = i + 1) {
-		const fieldType = node.nodeType != null
-			? fieldTypeView(node.nodeType, d.keys[i]) : d.properties[i].nodeType;
-		const nullField = d.properties[i].kind == NodeKind.NullLiteral && node.nodeType != null ? declaredFieldType(node.nodeType, d.keys[i]) : null;
+		const fieldType = literalType != null
+			? fieldTypeView(literalType, d.keys[i]) : d.properties[i].nodeType;
+		const nullField = d.properties[i].kind == NodeKind.NullLiteral && literalType != null ? declaredFieldType(literalType, d.keys[i]) : null;
 		const valReg = nullIsZeroValue(nullField) ? emitZeroValue(s, nullField) : compileExpr(s, d.properties[i]);
 		const nameIdx = addConst(s, raiserConstString(d.keys[i]));
-		emitInst(s, fieldInst(s, node.nodeType, d.keys[i], RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, dest, nameIdx, valReg));
+		emitInst(s, fieldInst(s, literalType, d.keys[i], RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, dest, nameIdx, valReg));
 	}
-	if (d.keys.length == d.properties.length) emitOmittedFieldZeros(s, dest, node.nodeType, d.keys);
+	if (d.keys.length == d.properties.length) emitOmittedFieldZeros(s, dest, literalType, d.keys);
 
 	return dest;
 }
