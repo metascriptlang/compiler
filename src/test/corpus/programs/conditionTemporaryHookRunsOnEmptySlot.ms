@@ -1,5 +1,4 @@
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): the Raiser runs a hook on an empty slot only for a local the author declared, so the three `skipped` lines end without `bare0` and `loop test` starts without it; card 2026-12-01-raiser-runs-no-hook-on-the-empty-slot-of-a-compiler-temporary
 // @stdout: elif skipped: if end bare0 |
 // @stdout: elif taken: elif end bare1 |
 // @stdout: or skipped: if end bare0 |
