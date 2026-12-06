@@ -2270,7 +2270,7 @@ function unrecordedVersionNames(stem: string): string[] {
 	return names;
 }
 
-const LIVE_VERSION_SECONDS = 3600;
+const LIVE_VERSION_SECONDS = 7 * 24 * 3600;
 const LIVE_REFRESH_SECONDS = 600;
 
 function lastUsedOf(name: string): float64 {
@@ -2321,12 +2321,16 @@ export function settleModuleVersion(modPath: string, baseFp: string, objects: st
 			lines.push([config, ...names].join("\t"));
 		}
 	}
-	lines.push([config, ...current].join("\t"));
-	if (!atomicWriteFile(record, `${lines.join("\n")}\n`)) return;
 	for (const name of doomed) {
 		if (keep.includes(name) || !(name.startsWith(`${stem}.`) || name.startsWith(`presence/${stem}.`))) continue;
+		if (lastUsedOf(name) >= cutoff) {
+			current.push(name);
+			continue;
+		}
 		tryRemoveFile(`${getCacheDir()}/${name}`);
 	}
+	lines.push([config, ...current].join("\t"));
+	atomicWriteFile(record, `${lines.join("\n")}\n`);
 }
 
 // Check if generated C code matches cached version. If match, .o is up to date.
