@@ -104,7 +104,7 @@ import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutWasmFunctio
 import { InitUnit, ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, keepLineOf, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
 import { buildWasmHalf, jsCallsModulePath, wasmHalfDefines } from "./wasmBoundary/placementBuild";
 import { installJsOnly, runsJs } from "../checker/effects";
-import { HeldUse, JsOnlyDecl, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, noteJsOnlyDecls, objectViews, planJsCalls, planNamedJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
+import { HeldUse, JsOnlyDecl, JsSideModule, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, jsOnlyDeclsNamedBy, noteJsOnlyDecls, objectViews, planJsCalls, planNamedJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
 import { manifestFor, memberFunctions, initFunctions, BoundaryFunction, BoundaryRefusal, InitCopy, JsObjectOf, MemberAccess, MemberUse } from "./wasmBoundary/manifest";
 import { BoundaryKind } from "./wasmBoundary/boundaryKinds";
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
@@ -2255,7 +2255,8 @@ function placeWasmModules(
 	const jsCalls = planJsCalls(reachedJsOnly, entryPath, wasmNamesOf, jsObjects.classOf, exportsOf, heldUses, jsObjects);
 	for (const e of jsCalls.errors) errors.push(e);
 	const loaded = importClosure(graph, placed.paths);
-	planNamedJsCalls(jsCalls, jsOnly.values().filter((d) => loaded.has(d.modulePath)), entryPath, wasmNamesOf, exportsOf, jsObjects);
+	const jsNamed = jsOnlyDeclsNamedBy(importers.map((m): JsSideModule => ({ path: m.path, program: m.program })));
+	planNamedJsCalls(jsCalls, jsOnly.values().filter((d) => loaded.has(d.modulePath)), entryPath, wasmNamesOf, exportsOf, jsObjects, (decl: Node): boolean => jsNamed.has(decl));
 	const heldClasses = jsObjects.found.map((o) => o.sym);
 	for (const r of reachedIn) {
 		for (const e of placedObjectUses(heldClasses, r.path, r.inWasm)) errors.push(e);

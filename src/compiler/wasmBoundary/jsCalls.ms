@@ -26,6 +26,7 @@ import { getParserDefines, setParserDefines } from "../../parser/context";
 import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
 import { exists, readFile } from "std/fs";
+import { forEachChild } from "../../ast/visitor";
 import { DefineTable } from "../defines";
 import { createDefaultConfig, Backend } from "../../module/resolver";
 import { BoundaryKind } from "./boundaryKinds";
@@ -441,22 +442,6 @@ function typeDeclName(decl: Node): string {
 	};
 }
 
-function typeWords(text: string): string[] {
-	const words: string[] = [];
-	let at = "";
-	for (let i = 0; i < text.length; i += 1) {
-		const ch = text.charAt(i);
-		if (isWordChar(ch)) {
-			at += ch;
-		} else {
-			if (at != "") words.push(at);
-			at = "";
-		}
-	}
-	if (at != "") words.push(at);
-	return words;
-}
-
 function stubSource(d: JsOnlyDecl): string | null {
 	const data = d.decl.data as FunctionDeclData;
 	if (!isPlainName(data.fnName, false)) return null;
@@ -483,6 +468,7 @@ export function planNamedJsCalls(
 	wasmNamesOf: (modulePath: string) => Result<string[], string>,
 	exportsOf: (modulePath: string) => ExportedSymInfo[],
 	finder: JsObjectFinder | null = null,
+	isNamed: (decl: Node) => boolean = (decl: Node): boolean => true,
 ): void {
 	const ordered = named.slice();
 	ordered.sort((a, b) => a.modulePath != b.modulePath ? (a.modulePath < b.modulePath ? -1 : 1)
@@ -512,27 +498,71 @@ export function planNamedJsCalls(
 		}
 		stubbed.push(d);
 	}
-	const heldNames = finder != null ? finder!.found.map((o) => o.name) : [];
-	const typeDecls = named.filter((o) => typeDeclName(o.decl) != "");
+	const byDecl = new HashMap<Node, JsOnlyDecl>();
+	for (const o of named) byDecl.set(o.decl, o);
 	const classStubbed = (o: JsOnlyDecl): boolean => plan.stubs.some((s) => s.modulePath == o.modulePath && s.name == typeDeclName(o.decl));
 	for (const d of stubbed) {
 		const data = d.decl.data as FunctionDeclData;
+		if (!stubbed.some((o) => o.modulePath == d.modulePath && declName(o.decl) == data.fnName && isNamed(o.decl))) continue;
 		const source = stubSource(d);
 		if (source == null) continue;
-		const words: string[] = [];
-		for (const t of [...data.fnParamTypes, data.fnReturnType]) for (const w of typeWords(t)) words.push(w);
-		const jsTypes = typeDecls.filter((o) => words.includes(typeDeclName(o.decl)) && !heldNames.includes(typeDeclName(o.decl)));
-		const unstubbable = (o: JsOnlyDecl): boolean => {
+		const syms: Symbol[] = [];
+		typeSyms(d.decl.resolvedSym!.symbolType, syms, [], 0);
+		const jsTypes: JsOnlyDecl[] = [];
+		let stubbable = true;
+		for (const t of syms) {
+			const decl = t.declNode;
+			if (decl == null || !byDecl.has(decl!)) continue;
+			if (finder != null && finder!.heldOf(t) != null) continue;
+			const o = byDecl.get(decl!)!;
 			const own = wasmNamesOf(o.modulePath);
-			return o.decl.kind != NodeKind.ClassDecl || !own.ok || own.value.includes(typeDeclName(o.decl));
-		};
-		if (jsTypes.some(unstubbable)) continue;
+			if (o.decl.kind != NodeKind.ClassDecl || !own.ok || own.value.includes(typeDeclName(o.decl))) stubbable = false;
+			else jsTypes.push(o);
+		}
+		if (!stubbable) continue;
 		for (const o of jsTypes) {
 			if (classStubbed(o)) continue;
 			plan.stubs.push({ modulePath: o.modulePath, exported: o.exported, name: typeDeclName(o.decl), source: `${o.exported ? "export " : ""}class ${typeDeclName(o.decl)} {}` });
 		}
 		plan.stubs.push({ modulePath: d.modulePath, exported: d.exported, name: data.fnName, source });
 	}
+}
+
+function typeSyms(t: Type | null, out: Symbol[], seen: Type[], depth: int32): void {
+	if (t == null || depth > 32 || seen.includes(t!)) return;
+	seen.push(t!);
+	if (t!.sym != null && !out.includes(t!.sym!)) out.push(t!.sym!);
+	for (const c of t!.typeChildren) typeSyms(c, out, seen, depth + 1);
+	typeSyms(t!.typeReturn, out, seen, depth + 1);
+	typeSyms(t!.typeExtra, out, seen, depth + 1);
+	typeSyms(t!.typeInst, out, seen, depth + 1);
+}
+
+export interface JsSideModule {
+	path: string;
+	program: Node;
+}
+
+export function jsOnlyDeclsNamedBy(modules: JsSideModule[]): HashSet<Node> {
+	const named = new HashSet<Node>();
+	const note = (sym: Symbol | null): void => {
+		if (sym == null) return;
+		if (sym!.declNode != null) named.add(sym!.declNode!);
+		for (const o of sym!.overloads) if (o.declNode != null) named.add(o.declNode!);
+	};
+	const visit = (node: Node): void => {
+		if (node.kind == NodeKind.Identifier || node.kind == NodeKind.CallExpr) note(node.resolvedSym);
+		forEachChild(node, visit);
+	};
+	for (const m of modules) {
+		if (isJsOnlyFile(m.path)) continue;
+		for (const stmt of (m.program.data as ProgramData).programStmts) {
+			if (stmt.flags.has(NodeFlag.WhenPicked)) continue;
+			const decl = bareDecl(stmt).decl;
+			if (decl.kind == NodeKind.FunctionDecl || decl.kind == NodeKind.ClassDecl || decl.kind == NodeKind.VariableDecl) visit(decl);
+		}
+	}
+	return named;
 }
 
 function nativeCallJs(native: string, args: string[]): string {
@@ -806,7 +836,7 @@ test "a getter, a constructor, a field initializer and a lifecycle hook that run
 	installJsOnly(null);
 }
 
-function jmsPlan(domSource: string, reachedNames: string[], wasmNames: string[], bindNamed: boolean = false, reversed: boolean = false): JsCallPlan {
+function jmsPlan(domSource: string, reachedNames: string[], wasmNames: string[], bindNamed: boolean = false, reversed: boolean = false, isNamed: (decl: Node) => boolean = (decl: Node): boolean => true): JsCallPlan {
 	resetBuildState();
 	const entryPath = canonicalModulePath("src/m.ms");
 	const domPath = canonicalModulePath("src/dom.jms");
@@ -827,7 +857,7 @@ function jmsPlan(domSource: string, reachedNames: string[], wasmNames: string[],
 	const plan = planJsCalls(reached, entryPath, wasmNamesOf);
 	const named = noted.values();
 	if (reversed) named.reverse();
-	if (bindNamed) planNamedJsCalls(plan, named, entryPath, wasmNamesOf, (modulePath: string): ExportedSymInfo[] => []);
+	if (bindNamed) planNamedJsCalls(plan, named, entryPath, wasmNamesOf, (modulePath: string): ExportedSymInfo[] => [], null, isNamed);
 	return plan;
 }
 
@@ -898,6 +928,22 @@ test "a stub whose signature names a JS-only type it cannot declare is not made"
 		'export extern function pick(m: Mode, f: () => void): void from "pick(#, #)";',
 	].join("\n"), [], [], true);
 	assert plan.errors.length == 0 && plan.calls.length == 0 && plan.stubs.length == 0;
+}
+
+test "an unbound JS-only extern no JS-side code names gets no stub, and naming one overload stubs the whole set" {
+	const source = [
+		'export extern function each(n: int32, f: (i: int32) => void): void from "each(#, #)";',
+		'export extern function f(x: int32): int32 from "a(#)";',
+		'export extern function f(x: string): int32 from "b(#)";',
+	].join("\n");
+	assert jmsPlan(source, [], [], true, false, (decl: Node): boolean => false).stubs.length == 0;
+	let first: Node | null = null;
+	const only = (decl: Node): boolean => {
+		if (first == null && (decl.data as FunctionDeclData).fnName == "f") first = decl;
+		return decl == first;
+	};
+	const plan = jmsPlan(source, [], [], true, false, only);
+	assert plan.stubs.map((s) => s.name).join(",") == "f,f";
 }
 
 test "the plan appends a stub to the module the wasm half builds from" {
