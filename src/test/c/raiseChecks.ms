@@ -494,3 +494,60 @@ test "raiseChecks: a module closure rebound after its declaration keeps the chec
 	assert checksIn(result.value, "useViaPicker") == 1, functionBody(result.value, "useViaPicker");
 	assert checksIn(result.value, "useViaOther") == 1, functionBody(result.value, "useViaOther");
 }
+
+const NO_THROW_SRC = `
+type Visit = CFunction<(p: Ptr<void>) => void>;
+type Quiet = NoThrow<Visit>;
+struct Q { f: Quiet; }
+struct P { f: Visit; }
+function calm(p: Ptr<void>): void { }
+function viaField(q: Q, p: Ptr<void>): int32 { q.f(p); return 1; }
+function viaParam(f: Quiet, p: Ptr<void>): int32 { f(p); return 1; }
+function viaLocal(q: Q, p: Ptr<void>): int32 { const f = q.f; f(p); return 1; }
+function viaCast(raw: Visit, p: Ptr<void>): int32 { (raw as Quiet)(p); return 1; }
+function viaBang(f: Quiet | null, p: Ptr<void>): int32 { f!(p); return 1; }
+function viaNarrowed(f: Quiet | null, p: Ptr<void>): int32 { if (f != null) { f(p); } return 1; }
+function viaResult(q: Q, p: Ptr<void>): int32 { const g = (): Quiet => q.f; g()(p); return 1; }
+function plainField(q: P, p: Ptr<void>): int32 { q.f(p); return 1; }
+function plainParam(f: Visit, p: Ptr<void>): int32 { f(p); return 1; }
+function outerQuiet(q: Q, p: Ptr<void>): int32 { const a = viaField(q, p); return a + 1; }
+function outerPlain(q: P, p: Ptr<void>): int32 { const a = plainField(q, p); return a + 1; }
+function quietClosure(f: NoThrow<(n: int32) => int32>, n: int32): int32 { const r = f(n); return r + 1; }
+function outerClosure(n: int32): int32 { const a = quietClosure((x: int32): int32 => x + 1, n); return a + 1; }
+function plainClosure(f: (n: int32) => int32, n: int32): int32 { const r = f(n); return r + 1; }
+const q: Q = { f: calm };
+const pl: P = { f: calm };
+const none = null as Ptr<void>;
+console.log(String(viaField(q, none) + viaParam(calm, none) + viaLocal(q, none) + viaCast(calm, none) + viaBang(calm, none) + viaNarrowed(calm, none) + viaResult(q, none)
+	+ plainField(pl, none) + plainParam(calm, none) + outerQuiet(q, none) + outerPlain(pl, none) + outerClosure(1) + plainClosure((x: int32): int32 => x, 2)));
+`;
+
+test "raiseChecks: a call through a NoThrow function value carries no error-flag check, by field, parameter, local, cast, narrowing and call result" {
+	const result = compileToC(NO_THROW_SRC);
+	assert result.ok, result.error;
+	for (const name of ["viaField", "viaParam", "viaLocal", "viaCast", "viaBang", "viaNarrowed", "viaResult"]) {
+		assert checksIn(result.value, name) == 0, name + ": " + functionBody(result.value, name);
+	}
+}
+
+test "raiseChecks: a call through the same function type without NoThrow keeps its check" {
+	const result = compileToC(NO_THROW_SRC);
+	assert result.ok, result.error;
+	assert checksIn(result.value, "plainField") == 1, functionBody(result.value, "plainField");
+	assert checksIn(result.value, "plainParam") == 1, functionBody(result.value, "plainParam");
+	assert checksIn(result.value, "plainClosure") == 1, functionBody(result.value, "plainClosure");
+}
+
+test "raiseChecks: a function whose only call is through a NoThrow value does not make its caller check" {
+	const result = compileToC(NO_THROW_SRC);
+	assert result.ok, result.error;
+	assert checksIn(result.value, "outerQuiet") == 0, functionBody(result.value, "outerQuiet");
+	assert checksIn(result.value, "outerPlain") == 1, functionBody(result.value, "outerPlain");
+}
+
+test "raiseChecks: a call through a NoThrow closure type carries no check and does not make its caller check" {
+	const result = compileToC(NO_THROW_SRC);
+	assert result.ok, result.error;
+	assert checksIn(result.value, "quietClosure") == 0, functionBody(result.value, "quietClosure");
+	assert checksIn(result.value, "outerClosure") == 0, functionBody(result.value, "outerClosure");
+}
