@@ -6,7 +6,7 @@ import { Node, Symbol, SymbolKind, SymbolFlag, SymbolState, Type, createNode, No
 import { forEachChild } from "../../ast/visitor";
 import { parseSource } from "../../parser/statements/validation";
 import { parseAsBuildOf } from "../../parser/context";
-import { checkProgram, checkProgramWithRegistry, checkProgramWithRegistryCancellable, buildPreludeContext, loadPreludeStdModule, registerSeedSymbols, clearSeedSymbols } from "../../checker/checkPass";
+import { checkProgram, checkProgramOnPrelude, sharedPreludeBuilding, standalonePreludeCtx, checkProgramWithRegistry, checkProgramWithRegistryCancellable, buildPreludeContext, loadPreludeStdModule, registerSeedSymbols, clearSeedSymbols } from "../../checker/checkPass";
 import { DispatchRegistry, createDispatchRegistry, ExportRegistry, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
 import { sameType } from "../../checker/compat";
 import { typeDisplayName, createUnifyBindings, unifyType } from "../../checker/types";
@@ -64,7 +64,8 @@ export function evalSourceFull(code: string): RaiserContext {
 // Spike 2: if the outer compile pipeline set the multi-module context
 // (registry + graph + module + prelude), reuse it via checkProgramWithRegistry
 // so cross-module imports inside the @comptime body resolve. Otherwise fall
-// back to the single-file checkProgram path (used by direct tests).
+// back to a single-file check (used by direct tests); while the shared prelude is being built,
+// a @comptime block in a std module it loads checks on the Raiser prelude instead of requesting the prelude it belongs to.
 
 // Macros always execute in the Raiser VM, so their std (string/array) methods must
 // resolve to the .rms prelude (extern → host functions) regardless of the build
@@ -110,7 +111,7 @@ function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegis
 	return keepingComptimeOuter((): Node => {
 		const checkerCtx = underLiftedOps(lifted, (): CheckerContext => hasFullOuterCtx
 			? checkProgramWithRegistry(program, outer.registry, outer.graph, outer.module, raiserPreludeCtx())
-			: checkProgram(program, dispatchRegistry));
+			: checkProgramOnPrelude(program, sharedPreludeBuilding() ? raiserPreludeCtx() : standalonePreludeCtx(), dispatchRegistry));
 		if (checkerCtx.dispatchRegistry != dispatchRegistry) throw new Error("internal: engine checker and emitter have different dispatch owners");
 		_lastEngineCheckErrors = checkerCtx.errors;
 		keepEngineInstances(checkerCtx);

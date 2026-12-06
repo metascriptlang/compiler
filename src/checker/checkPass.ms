@@ -5042,6 +5042,11 @@ export function checkProgram(program: Node, dispatchRegistry: DispatchRegistry |
 	return checkProgramCore(program, standalonePreludeCtx(), null, null, null, null, 0, null, false, dispatchRegistry);
 }
 
+export function checkProgramOnPrelude(program: Node, preludeCtx: CheckerContext, dispatchRegistry: DispatchRegistry | null = null): CheckerContext {
+	setOuterProgramForComptime(program);
+	return checkProgramCore(program, preludeCtx, null, null, null, null, 0, null, false, dispatchRegistry);
+}
+
 export function checkProgramJs(program: Node): CheckerContext {
 	setOuterProgramForComptime(program);
 	return checkProgramCore(program, standalonePreludeCtx(".jms"), null, null, null, null, 0, null);
