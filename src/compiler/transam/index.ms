@@ -31,7 +31,7 @@ import {
 	TaDependencyStack,
 	createDependencyStack, pushFrame, popFrame, recordDependency, recordDurability,
 } from "./query";
-import { TaCacheStore, createCacheStore, cacheGet, cachePeek, cachePut, cacheContains, cacheRemove } from "./cache";
+import { TaCacheStore, createCacheStore, cacheGet, cachePut, cacheContains, cacheRemove } from "./cache";
 import { TaOutputStore, createOutputStore, outputChangedAt } from "./outputs";
 import { TaDispatchStore, createDispatchStore, prepareDispatch, trackDispatchReads } from "./dispatch";
 import { DispatchRegistry, createDispatchRegistry, installDispatchReadSink } from "../../checker/context";
@@ -213,13 +213,13 @@ function dbContext(db: TransAmDb, key: int32): CheckerContext | null {
 	return db.contexts.get(key) ?? null;
 }
 
-export function createTransAmDb(cacheCapacity: int32, kept: boolean = true): TransAmDb {
+export function createTransAmDb(kept: boolean = true): TransAmDb {
 	const dispatchRegistry = createDispatchRegistry();
 	return {
 		revision: createRevision(),
 		fileInput: createFileInputStore(),
 		depStack: createDependencyStack(),
-		cache: createCacheStore(cacheCapacity),
+		cache: createCacheStore(),
 		outputs: createOutputStore(),
 		dispatch: createDispatchStore(dispatchRegistry),
 		moduleDeps: createModuleDepGraph(),
@@ -1417,7 +1417,7 @@ export class TaCheckRecord {
 export function dbCheckRecord(db: TransAmDb, filePath: string): TaCheckRecord | null {
 	const fileId = getFileId(db.fileInput, filePath);
 	if (fileId < 0) return null;
-	const entry = cachePeek(db.cache, createQueryKey(TaQueryKind.TypeCheck, fileId));
+	const entry = cacheGet(db.cache, createQueryKey(TaQueryKind.TypeCheck, fileId));
 	const now = db.revision.value;
 	if (entry == null || entry.state != TaQueryState.Green || entry.computedAt != now || entry.verifiedAt != now || entry.changedAt != now) return null;
 	if (dbContext(db, checkCtxKey(fileId)) == null || getRegisteredAt(db.moduleDeps, fileId) != now) return null;
@@ -1696,7 +1696,7 @@ export function dbStats(db: TransAmDb): string {
 		if (count > 0) recomputed += ` ${(kind as TaQueryKind).toString()}=${count}`;
 	}
 	return `entries=${cache.entries.length} hits=${cache.hits} misses=${cache.misses}`
-		+ ` evicted=${cache.evicted} bound=${cache.bound} collected=${cache.collected}`
+		+ ` bound=${cache.bound} collected=${cache.collected}`
 		+ ` macros=${macroCompileCount()}`
 		+ ` recomputed:${recomputed}`;
 }
@@ -1737,19 +1737,18 @@ function isValidProgram(program: Node): boolean {
 }
 
 test "create db" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	assert db.revision.value == 0;
-	assert db.cache.capacity == 100;
 }
 
 test "set file text increments revision" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "a.ms", "const x = 1;");
 	assert db.revision.value == 1;
 }
 
 test "same content does not increment" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "a.ms", "const x = 1;");
 	assert db.revision.value == 1;
 	dbSetFileText(db, "a.ms", "const x = 1;");
@@ -1757,7 +1756,7 @@ test "same content does not increment" {
 }
 
 test "parse produces AST" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "test.ms", "const x = 1;");
 	const result = dbParse(db, "test.ms");
 	assert result != null;
@@ -1765,7 +1764,7 @@ test "parse produces AST" {
 }
 
 test "parse caches result" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "test.ms", "const y = 2;");
 	const r1 = dbParse(db, "test.ms");
 	assert r1 != null;
@@ -1775,7 +1774,7 @@ test "parse caches result" {
 }
 
 test "file change invalidates parse" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "test.ms", "const a = 1;");
 	dbParse(db, "test.ms");
 	dbSetFileText(db, "test.ms", "const b = 2;");
@@ -1783,14 +1782,14 @@ test "file change invalidates parse" {
 }
 
 test "preprocess query passes through non-header files" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "plain.ms", "const x = 1;");
 	const out = dbPreprocess(db, "plain.ms");
 	assert out == "const x = 1;";
 }
 
 test "preprocess query caches result" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "plain.ms", "const x = 1;");
 	const out1 = dbPreprocess(db, "plain.ms");
 	const out2 = dbPreprocess(db, "plain.ms");
@@ -1804,7 +1803,7 @@ test "preprocess query caches result" {
 }
 
 test "preprocess query invalidates on file change" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "plain.ms", "const a = 1;");
 	dbPreprocess(db, "plain.ms");
 	dbSetFileText(db, "plain.ms", "const b = 2;");
@@ -1814,7 +1813,7 @@ test "preprocess query invalidates on file change" {
 }
 
 test "full pipeline produces analyzed AST" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "test.ms", "const x = 1; const y = 2;");
 	const result = dbAnalyze(db, "test.ms");
 	assert result != null;
@@ -1822,13 +1821,13 @@ test "full pipeline produces analyzed AST" {
 }
 
 test "unknown file returns null" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const result = dbParse(db, "nonexistent.ms");
 	assert result == null;
 }
 
 test "dbTransform produces transformed AST" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "t.ms", "const x = 1;");
 	const result = dbTransform(db, "t.ms");
 	assert result != null;
@@ -1836,21 +1835,21 @@ test "dbTransform produces transformed AST" {
 }
 
 test "dbCompileSource runs full pipeline" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const result = dbCompileSource(db, "const a = 1; const b = 2;");
 	assert result != null;
 	assert isValidProgram(result);
 }
 
 test "dbCompileToJS runs without analyzer" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const result = dbCompileToJS(db, "const x = 42;");
 	assert result != null;
 	assert result.kind == NodeKind.Program;
 }
 
 test "dbCompileSource caches on same input" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbCompileSource(db, "const z = 1;");
 	assert db.revision.value == 1;
 	// Same input should not increment revision
@@ -1859,7 +1858,7 @@ test "dbCompileSource caches on same input" {
 }
 
 test "db has cancel context" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	assert db.cancelCtx.version == 0;
 	assert !db.cancelCtx.cancelled;
 }
@@ -1868,7 +1867,7 @@ test "unused .h import identifier gets warning via Phase B" {
 	// Verifies the root-cause fix: .h imports now survive preprocessing as
 	// real ImportDecl nodes, so the existing reportUnusedImports pass walks
 	// them uniformly with .cms imports. No side-channel needed.
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "fake/os.h",
 		"typedef struct CpuInfo { int speed; } CpuInfo;\n" +
 		"const char* msOsHostname(void);\n");
@@ -1909,7 +1908,7 @@ function lowerMinting(db: TransAmDb, path: string, names: string[]): int32[] {
 }
 
 test "lowering a checked module twice mints the same disamb for a clone" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/t.ms", "function f(a: int32): int32 { return a; }");
 	const first = lowerMinting(db, "/t.ms", ["f$lent", "f$lent"]);
 	const second = lowerMinting(db, "/t.ms", ["f$lent", "f$lent"]);
@@ -1918,7 +1917,7 @@ test "lowering a checked module twice mints the same disamb for a clone" {
 }
 
 test "a relowering continues a name the check declared from the check's count, not the last lowering's" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/t.ms", "function f(a: int32): int32 { return a; } function f(a: string): string { return a; }");
 	const first = lowerMinting(db, "/t.ms", ["f", "g$lent"]);
 	const second = lowerMinting(db, "/t.ms", ["f", "g$lent"]);
@@ -1928,7 +1927,7 @@ test "a relowering continues a name the check declared from the check's count, n
 }
 
 test "a comment-only edit rechecks the module" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "test.ms", "const x = 1;");
 	dbTypeCheck(db, "test.ms");
 	const checkKey = createQueryKey(TaQueryKind.TypeCheck, 0);
@@ -1940,7 +1939,7 @@ test "a comment-only edit rechecks the module" {
 }
 
 test "an unchanged text keeps the module's check green" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "test.ms", "const x = 1;");
 	const first = dbTypeCheck(db, "test.ms");
 	dbSetFileText(db, "test.ms", "const x = 1;");
@@ -1949,7 +1948,7 @@ test "an unchanged text keeps the module's check green" {
 }
 
 test "a bound-context read answers with the checked context only until the module is edited" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "test.ms", "export const x = 1;");
 	const first = dbTypeCheck(db, "test.ms");
 	_checkingDb = db;
@@ -1961,7 +1960,7 @@ test "a bound-context read answers with the checked context only until the modul
 }
 
 test "real code edit invalidates typecheck" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "test.ms", "const x = 1;");
 	dbTypeCheck(db, "test.ms");
 
@@ -1979,7 +1978,7 @@ function changedAtOf(db: TransAmDb, kind: TaQueryKind, path: string): int32 {
 }
 
 test "a preprocess and its parse change at the revision their text last changed, through edit and undo" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const path = "/revisions/value.ms";
 	const texts = ["const x = 1;", "const x = 2;", "const x = 1;"];
 	for (let i = 0; i < texts.length; i += 1) {
@@ -1992,7 +1991,7 @@ test "a preprocess and its parse change at the revision their text last changed,
 }
 
 test "text restored before any query keeps the change revisions of its preprocess and parse, and its parse is not rerun" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const path = "/restore/value.ms";
 	const first = "export const value: int32 = 1;";
 	dbSetFileText(db, path, first);
@@ -2008,7 +2007,7 @@ test "text restored before any query keeps the change revisions of its preproces
 }
 
 test "dbTypeCheck records its parse dependency" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "test.ms", "const x = 1;");
 	dbTypeCheck(db, "test.ms");
 
@@ -2023,7 +2022,7 @@ test "dbTypeCheck records its parse dependency" {
 }
 
 test "position edits and undo refresh checked spans and lower once per revision" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const path = "/reuse/value.ms";
 	const source = "export const value: int32 = 1;";
 	dbSetFileText(db, path, source);
@@ -2089,7 +2088,7 @@ test "position edits and undo refresh checked spans and lower once per revision"
 }
 
 test "a syntax error parse is still stored" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "bad.ms", "const = ;");
 	dbParse(db, "bad.ms");
 
@@ -2100,7 +2099,7 @@ test "a syntax error parse is still stored" {
 }
 
 test "cross-module interface field resolution" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/test/c.ms", "export interface Bar { value: number; }");
 	dbSetFileText(db, "/test/b.ms", 'import { Bar } from "./c";\nexport interface Foo { x: Bar; count: number; }');
 	dbSetFileText(db, "/test/a.ms", 'import { Foo } from "./b";\nfunction test(f: Foo): number { return f.count; }');
@@ -2129,7 +2128,7 @@ test "cross-module interface field resolution" {
 }
 
 test "exported static extension carries its signature" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/test/box.ms", "export struct Box { v: int32; }\nexport function make(this typeof Box, v: int32, w: int32): Box { const b: Box = { v: v + w }; return b; }");
 	dbSetFileText(db, "/test/use.ms", 'import { Box } from "./box";\nexport function f(): int32 { return Box.make(3, 4).v; }');
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, "/test/use.ms"), getFileId(db.fileInput, "/test/box.ms"));
@@ -2143,7 +2142,7 @@ test "exported static extension carries its signature" {
 }
 
 test "module exports keep a decorated exported class" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "decmod.ms", "macro noop(value: int32): int32 {\n\treturn value;\n}\n\n@noop\nexport class Widget { v: int32 = 1; }\n");
 	dbEnsureModuleExports(db, "decmod.ms");
 	const info = findExportedSymbol(db.exportRegistry, "decmod.ms", "Widget");
@@ -2151,7 +2150,7 @@ test "module exports keep a decorated exported class" {
 }
 
 test "one module's exports resolve the types it imports from a module not yet registered" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/test/box.ms", "export struct Box { v: int32; }");
 	dbSetFileText(db, "/test/use.ms", 'import { Box } from "./box";\nexport function f(b: Box): int32 { return b.v; }');
 	dbEnsureModuleExports(db, "/test/use.ms");
@@ -2162,7 +2161,7 @@ test "one module's exports resolve the types it imports from a module not yet re
 }
 
 test "one module's exports resolve what it imports from std" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/test/kinds.ms", 'import { NodeKind } from "std/meta";\nexport function kindOf(k: NodeKind): int32 { return k as int32; }');
 	dbEnsureModuleExports(db, "/test/kinds.ms");
@@ -2173,7 +2172,7 @@ test "one module's exports resolve what it imports from std" {
 }
 
 test "a dependency's exported type keeps its declaring module" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/test/box.ms", "export class Box { v: int32 = 1; }\nexport struct Pair { a: int32; b: int32; }");
 	dbSetFileText(db, "/test/use.ms", 'import { Box, Pair } from "./box";\nexport function f(b: Box, p: Pair): int32 { return b.v + p.a; }');
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, "/test/use.ms"), getFileId(db.fileInput, "/test/box.ms"));
@@ -2191,7 +2190,7 @@ test "a dependency's exported type keeps its declaring module" {
 }
 
 test "an importer resolves members through a dependency's checked exports" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/test/holder.ms", "export interface Holder { items: Map<int32, string>; }\nexport function makeHolder(): Holder { return { items: new Map<int32, string>() }; }\nexport class Tags { names: Map<string, int32> = new Map<string, int32>(); }");
 	dbSetFileText(db, "/test/reader.ms", 'import { Holder, makeHolder, Tags } from "./holder";\nexport function count(): int32 { const h: Holder = makeHolder(); let n = 0; for (const v of h.items.values()) n += v.length; return n; }\nexport function tagged(t: Tags): boolean { return t.names.has("x"); }');
@@ -2203,7 +2202,7 @@ test "an importer resolves members through a dependency's checked exports" {
 }
 
 test "a module's type check registers the program it checked" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/test/registered.ms", "export function one(): int32 { return 1; }");
 	const ctx = dbTypeCheck(db, "/test/registered.ms");
 	assert ctx != null;
@@ -2227,7 +2226,7 @@ export function fb(n: int64): int64 { return n <= 0 ? 0 : fa(n - 1); }';
 	const types = ["int32", "int64", "int32", "int64"];
 	const names = ["fa", "fb", "observed", "stable"];
 	for (let order = 0; order < 2; order++) {
-		const db = createTransAmDb(100);
+		const db = createTransAmDb();
 		dbSetFileText(db, paths[0], a32);
 		dbSetFileText(db, paths[1], b32);
 		dbSetFileText(db, paths[2], 'import { fa } from "./a";
@@ -2281,7 +2280,7 @@ test "a db bound to a loaded graph checks each module against the graph's module
 	entries.push({ entryPath: "/g/b.ms", entrySource: "export function two(): int32 { return 2; }" });
 	entries.push({ entryPath: "/g/a.ms", entrySource: 'import { two } from "./b";\nexport const four = two() + two();' });
 	const graph = loadModuleGraph("/g/a.ms", createMapProvider(entries));
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbBindGraph(db, graph);
 	for (const path of graph.loadOrder) dbTypeCheck(db, path);
 	const ctx = dbTypeCheck(db, "/g/a.ms");
@@ -2302,7 +2301,7 @@ function headerGraph(): ModuleGraph {
 
 test "a db bound to a loaded graph parses the header text the loader inlined" {
 	const graph = headerGraph();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbBindGraph(db, graph);
 	const ctx = dbTypeCheck(db, "/g/main.ms");
 	assert ctx != null;
@@ -2312,7 +2311,7 @@ test "a db bound to a loaded graph parses the header text the loader inlined" {
 
 test "an unbound db inlines a C header the way the loader does" {
 	const graph = headerGraph();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/g/api.h", HEADER_API);
 	dbSetFileText(db, "/g/main.ms", HEADER_MAIN);
 	assert dbPreprocess(db, "/g/main.ms") == findModule(graph, "/g/main.ms")!.source;
@@ -2323,7 +2322,7 @@ test "a graph-bound check marks its module registered at the current revision" {
 	entries.push({ entryPath: "/g/b.ms", entrySource: "export function two(): int32 { return 2; }" });
 	entries.push({ entryPath: "/g/a.ms", entrySource: 'import { two } from "./b";\nexport const four = two() + two();' });
 	const graph = loadModuleGraph("/g/a.ms", createMapProvider(entries));
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbBindGraph(db, graph);
 	for (const path of graph.loadOrder) dbTypeCheck(db, path);
 	assert getRegisteredAt(db.moduleDeps, getFileId(db.fileInput, "/g/b.ms")) == db.revision.value;
@@ -2331,11 +2330,11 @@ test "a graph-bound check marks its module registered at the current revision" {
 }
 
 test "two dbs keep their own trees and contexts for the same file id" {
-	const first = createTransAmDb(100);
+	const first = createTransAmDb();
 	dbSetFileText(first, "/test/first.ms", "export const firstName = 1;");
 	const firstTree = dbParse(first, "/test/first.ms");
 	const firstCtx = dbTypeCheck(first, "/test/first.ms");
-	const second = createTransAmDb(100);
+	const second = createTransAmDb();
 	dbSetFileText(second, "/test/second.ms", "export const secondName = 2;");
 	dbParse(second, "/test/second.ms");
 	dbTypeCheck(second, "/test/second.ms");
@@ -2358,7 +2357,7 @@ function localTypeName(ctx: CheckerContext, name: string): string {
 }
 
 test "an inferred export type change reaches an importer of an importer" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/chain/logic.ms", "export function value(): int32 { return 1; }");
 	dbSetFileText(db, "/chain/mid.ms", 'import { value } from "./logic";
 export function midValue() { return value(); }');
@@ -2381,7 +2380,7 @@ const w = farValue();');
 }
 
 test "exported field edits reach transitive readers through undo and redo" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const paths = ["/fields/dep.ms", "/fields/view.ms", "/fields/far.ms", "/fields/stable.ms"];
 	const integerSource = 'export interface Reading { value: int32; }
 export const reading: Reading = { value: 1 };';
@@ -2422,7 +2421,7 @@ export const mirrored = observed;');
 }
 
 test "inferred export changes recompute each transitive importer once per edit through undo and redo" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const paths = ["/inferred/logic.ms", "/inferred/mid.ms", "/inferred/far.ms", "/inferred/stable.ms"];
 	const narrow = "export function value(): int32 { return 1; }";
 	const wide = "export function value(): int64 { return 1; }";
@@ -2467,7 +2466,7 @@ test "a line shift in a dependency moves the declaration its importer resolves w
 	const snapshots = [source, "\n\n" + source, source];
 	const lines: int32[] = [1, 3, 1];
 	for (const order of [[0, 1], [1, 0]]) {
-		const db = createTransAmDb(100);
+		const db = createTransAmDb();
 		dbSetFileText(db, paths[0], source);
 		dbSetFileText(db, paths[1], 'import { one } from "./dep";
 export const n = one();');
@@ -2493,7 +2492,7 @@ export const n = one();');
 }
 
 test "a line shift in a module rechecks it at the new positions" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/shift/a.ms", "export function one(): int32 { return 1; }");
 	checkChain(db, ["/shift/a.ms"]);
 	assert (dbGetCheckedProgram(db, "/shift/a.ms").data as ProgramData).programStmts[0].location.line == 1;
@@ -2514,7 +2513,7 @@ function countLowering(checked: Node, ctx: CheckerContext, count: LowerCount): N
 }
 
 test "a module's lowering is reused while its check stays green" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/lower/a.ms", "export function one(): int32 { return 1; }");
 	dbSetFileText(db, "/lower/b.ms", "export function two(): int32 { return 2; }");
 	const count: LowerCount = { n: 0 };
@@ -2527,7 +2526,7 @@ test "a module's lowering is reused while its check stays green" {
 }
 
 test "a module's lowering reruns after its check reruns" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/lower/c.ms", "export function one(): int32 { return 1; }");
 	const count: LowerCount = { n: 0 };
 	dbLower(db, "/lower/c.ms", countLowering, count);
@@ -2546,7 +2545,7 @@ function inlineLowering(checked: Node, ctx: CheckerContext, count: LowerCount): 
 }
 
 test "a module's lowering reruns after a generator body it expanded changes in another module" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const gen = "export function* g(): Iterator<int32> { yield 1; }";
 	dbSetFileText(db, "/inl/a.ms", gen);
 	dbSetFileText(db, "/inl/b.ms", 'import { g } from "./a";\nlet s: int32 = 0;\nfor (const x of g()) { s += x; }');
@@ -2565,7 +2564,7 @@ test "a module's lowering reruns after a generator body it expanded changes in a
 }
 
 test "a user module's check keeps its file's durability" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/durable/a.ms", "export function one(): int32 { return 1; }");
 	dbTypeCheck(db, "/durable/a.ms");
 	const entry = cacheGet(db.cache, createQueryKey(TaQueryKind.TypeCheck, getFileId(db.fileInput, "/durable/a.ms")));
@@ -2576,7 +2575,7 @@ const MAP_USE = "const m = new Map<string, int32>();\nm.set(\"k\", 1);\nconsole.
 
 function checkAfterOpening(stdFile: string): string[] {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const std = resolveRuntimeDir() + "/std";
 	dbSetStdPath(db, std);
 	dbSetFileText(db, "/p/a.ms", MAP_USE);
@@ -2604,7 +2603,7 @@ test "opening a directory module the shared prelude loaded leaves its generics o
 
 test "an edited module checks clean again and stays registered for its importers" {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	for (const tail of ["", "const n = 1;\n", "const n = 2;\n"]) {
 		dbSetFileText(db, "/p/b.ms", MAP_USE + tail);
@@ -2618,7 +2617,7 @@ const STD_BODY_READER = 'export const same: boolean = valueEquals<[int32, int32]
 
 test "a module reading a body the shared prelude parsed stays green across an edit of another module" {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const std = resolveRuntimeDir() + "/std";
 	dbSetStdPath(db, std);
 	const value = std + "/core/value/index.ms";
@@ -2640,7 +2639,7 @@ test "a module reading a body the shared prelude parsed stays green across an ed
 
 test "a module the shared prelude imports stays registered when checked, as a build registers it" {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const std = resolveRuntimeDir() + "/std";
 	dbSetStdPath(db, std);
 	dbSetFileText(db, "/p/c.ms", MAP_USE);
@@ -2657,7 +2656,7 @@ const MACRO_USER = 'import { twice } from "./mac";\nexport const x: int32 = twic
 
 function macroDb(macroText: string, userText: string): TransAmDb {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/m/mac.ms", macroText);
 	dbSetFileText(db, "/m/use.ms", userText);
@@ -2686,7 +2685,7 @@ const GENERIC_USE = 'import { twice, Box } from "./lib";\nconst a: int32 = twice
 
 function instanceBodiesKept(libPath: string, usePath: string, lib: string, use: string): string {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, libPath, lib);
 	dbSetFileText(db, usePath, use);
@@ -2723,7 +2722,7 @@ test "rechecking a module leaves no instance body on the module whose class cons
 
 function capturedFlowKept(libPath: string, usePath: string, lib: string, use: string): string {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, libPath, lib);
 	dbSetFileText(db, usePath, use);
@@ -2835,7 +2834,7 @@ const HANDLE_USE = 'import { wrapped, hasImpl, other } from "./hlib";\n'
 
 test "a macro first built inside another macro's run keeps the symbol its body baked" {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/h/hlib.ms", HANDLE_LIB);
 	dbSetFileText(db, "/h/use.ms", HANDLE_USE);
@@ -2856,7 +2855,7 @@ function typedNodeCount(node: Node): int32 {
 const DEP_LIB = "export function twice(n: int32): int32 { return n * 2; }\n";
 
 function oneShotDb(kept: boolean): TransAmDb {
-	const db = createTransAmDb(100, kept);
+	const db = createTransAmDb(kept);
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/o/dep.ms", DEP_LIB);
 	return db;
@@ -2893,7 +2892,7 @@ function graphMessages(kept: boolean): string {
 	entries.push({ entryPath: "/g/dep.ms", entrySource: DEP_LIB });
 	entries.push({ entryPath: "/g/use.ms", entrySource: 'import { twice } from "./dep";\nconst r: string = twice(2);\n' });
 	const graph = loadModuleGraph("/g/use.ms", createMapProvider(entries));
-	const db = createTransAmDb(100, kept);
+	const db = createTransAmDb(kept);
 	dbBindGraph(db, graph);
 	const messages: string[] = [];
 	for (const path of graph.loadOrder) messages.push(checkMessages(db, path));
@@ -2915,7 +2914,7 @@ function seededRebuildMessages(chain: string[]): string {
 	}
 	const main = `import { ${previous} } from "./${previous}";\nconst v: int32 = ${previous}();\n`;
 	entries.push({ entryPath: "/seed/main.ms", entrySource: main });
-	const db = createTransAmDb(100, true);
+	const db = createTransAmDb(true);
 	const first = loadModuleGraph("/seed/main.ms", createMapProvider(entries));
 	dbBindGraph(db, first);
 	const messages: string[] = [];
@@ -2947,7 +2946,7 @@ test "different source texts with the same hash refresh preprocessing" {
 	]) {
 		assert pair[0] != pair[1];
 		assert taHashString(pair[0]) == taHashString(pair[1]);
-		const db = createTransAmDb(100);
+		const db = createTransAmDb();
 		dbSetFileText(db, "/collision/source.ms", pair[0]);
 		assert dbPreprocess(db, "/collision/source.ms") == pair[0];
 		assert dbSetFileText(db, "/collision/source.ms", pair[1]);
@@ -2957,7 +2956,7 @@ test "different source texts with the same hash refresh preprocessing" {
 
 test "renaming an export to a same-hash name refreshes its checked symbols" {
 	for (const pair of [["Az", "BY"], ["Cx", "DW"]]) {
-		const db = createTransAmDb(100);
+		const db = createTransAmDb();
 		const path = "/collision/export.ms";
 		dbSetFileText(db, path, `export const ${pair[0]} = 1;`);
 		assert lookupLocal(dbTypeCheck(db, path).table, pair[0]) != null;
@@ -2970,7 +2969,7 @@ test "renaming an export to a same-hash name refreshes its checked symbols" {
 
 test "a same-hash rename and its undo return the right names at every step" {
 	for (const pair of [["Az", "BY"], ["Cx", "DW"]]) {
-		const db = createTransAmDb(100);
+		const db = createTransAmDb();
 		const path = "/collision/undo.ms";
 		const names = [pair[0], pair[1], pair[0]];
 		for (let i = 0; i < names.length; i += 1) {
@@ -2985,7 +2984,7 @@ test "a same-hash rename and its undo return the right names at every step" {
 
 test "a same-hash rename undone before any query returns the original names" {
 	for (const pair of [["Az", "BY"], ["Cx", "DW"]]) {
-		const db = createTransAmDb(100);
+		const db = createTransAmDb();
 		const path = "/collision/restore.ms";
 		dbSetFileText(db, path, `export const ${pair[0]} = 1;`);
 		dbTypeCheck(db, path);
@@ -3001,7 +3000,7 @@ test "a same-hash edit of an import this db only binds re-checks its reader" {
 	const root = "/boundHash";
 	const texts = ["export const Az: int32 = 1;", "export const BY: int32 = 1;"];
 	assert taHashString(texts[0]) == taHashString(texts[1]);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, `${root}/dep.ms`, texts[0]);
 	dbSetFileText(db, `${root}/user.ms`, 'import { Az } from "./dep";\nexport const seen = Az;');
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, `${root}/user.ms`), getFileId(db.fileInput, `${root}/dep.ms`));
@@ -3014,7 +3013,7 @@ test "a same-hash edit of an import this db only binds re-checks its reader" {
 
 test "an edited bind-only import is not reused before its parse reruns" {
 	const root = "/boundStale";
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, `${root}/dep.ms`, "export const Az: int32 = 1;");
 	dbSetFileText(db, `${root}/user.ms`, 'import { Az } from "./dep";\nexport const seen = Az;');
 	const depId = getFileId(db.fileInput, `${root}/dep.ms`);
@@ -3042,7 +3041,7 @@ test "a stage key past the int32 range is refused" {
 }
 
 test "at the revision maximum an edit is refused before anything changes" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/ceiling/a.ms", "export const a = 1;");
 	const fileId = getFileId(db.fileInput, "/ceiling/a.ms");
 	db.revision.value = TA_REVISION_MAX;
@@ -3059,7 +3058,7 @@ test "at the revision maximum an edit is refused before anything changes" {
 }
 
 test "a file under the std path is written at high durability" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, "/pin/std");
 	dbSetFileText(db, "/pin/std/dep.ms", "export const shared: int32 = 1;");
 	dbSetFileText(db, "/pin/user.ms", "export const user = 1;");
@@ -3071,7 +3070,7 @@ test "a file under the std path is written at high durability" {
 }
 
 test "an edit to a high-durability module reaches the check of its importer" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const dep = "/highDep/dep.ms";
 	const user = "/highDep/user.ms";
 	dbSetFileText(db, dep, "export const shared: int32 = 1;");
@@ -3113,7 +3112,7 @@ const RESIZE_HEAD = 'struct S { n: int32; }\nfunction grow(a: S[]): void { }\nfu
 
 test "an edit that makes a callee resize is seen by the borrow check of its adopted Symbol" {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/r/a.ms", RESIZE_HEAD);
 	assert checkMessages(db, "/r/a.ms") == "";
@@ -3126,7 +3125,7 @@ const HOOK_USE = 'import { Box } from "./box";\nexport const held: Box<int32> = 
 
 test "a generic class's instance hook is forgotten when its module is edited to drop the hook" {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/h/box.ms", HOOK_BOX);
 	dbSetFileText(db, "/h/use.ms", HOOK_USE);
@@ -3143,7 +3142,7 @@ test "a generic class's instance hook is forgotten when its module is edited to 
 
 test "a method removed from a class is not an overridden method of its subclass in another module" {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	const base = "export class C {\n\tm(): void { }\n}\n";
 	dbSetFileText(db, "/d/base.ms", base);
@@ -3157,7 +3156,7 @@ test "a method removed from a class is not an overridden method of its subclass 
 }
 
 function cancelledBoundProject(root: string): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, `${root}/shapes.ms`, "export class Box {\n\tv: int32;\n\tconstructor(v: int32) {\n\t\tthis.v = v;\n\t}\n}\nexport class Holder<T> {\n\titem: T;\n\tconstructor(item: T) {\n\t\tthis.item = item;\n\t}\n}\n");
 	dbSetFileText(db, `${root}/makers.ms`, 'import { Box, Holder } from "./shapes";\nexport function mkBox(): Box {\n\treturn new Box(4);\n}\nexport function mkHolder(): Holder<Box> {\n\treturn new Holder<Box>(new Box(5));\n}\n');
 	dbSetFileText(db, `${root}/use.ms`, 'import { Box, Holder } from "./shapes";\nimport { mkBox, mkHolder } from "./makers";\nconst b: Box = mkBox();\nconst h: Holder<Box> = mkHolder();\n');
@@ -3228,7 +3227,7 @@ function checkThatThrows(db: TransAmDb, path: string, probe: int32): string {
 }
 
 test "a check that throws leaves no frame and no check in progress, and the next check matches a fresh one" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const path = "/throwLeaf/leaf.ms";
 	dbSetFileText(db, path, "const a = 1;\nconst b = a;\nexport const value: int32 = \"wrong\";\n");
 	assert checkThatThrows(db, path, 1) == "probe: the checker threw";
@@ -3252,7 +3251,7 @@ test "an importer check that throws while it binds its import leaves both module
 }
 
 function headerChain(root: string): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, `${root}/api.h`, HEADER_API);
 	dbSetFileText(db, `${root}/main.ms`, HEADER_MAIN);
 	dbSetFileText(db, `${root}/top.ms`, 'import { twice } from "./main";\nexport const four = twice();\n');
@@ -3301,7 +3300,7 @@ test "an import resolves to its highest-priority candidate whether or not a lowe
 	mkdir(dir + "/a");
 	writeFile(dir + "/a.ms", "export const v = 1;");
 	writeFile(dir + "/b.cms", "export const w = 1;");
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, dir + "/a/index.ms", "export const v = 2;");
 	dbSetFileText(db, dir + "/b.ms", "export const w = 2;");
 	const fromDirIndex = dbResolveImport(db, dir + "/use.ms", "./a");
@@ -3312,7 +3311,7 @@ test "an import resolves to its highest-priority candidate whether or not a lowe
 }
 
 test "a module created after an import found none is seen by its importer's next check" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/miss/a.ms", 'import { x } from "./b";\nexport const y = x;\n');
 	assert dbTypeCheck(db, "/miss/a.ms").errors.length > 0;
 	dbSetFileText(db, "/miss/b.ms", "export const x = 1;");
@@ -3322,7 +3321,7 @@ test "a module created after an import found none is seen by its importer's next
 }
 
 test "a module created at a higher-priority path than the one an import resolved to is seen by its importer" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/prio/a/index.ms", "export const v: int32 = 1;");
 	dbSetFileText(db, "/prio/use.ms", 'import { v } from "./a";\nexport const w: int32 = v;\n');
 	dbRecordDepImports(db, "/prio/use.ms");
@@ -3333,7 +3332,7 @@ test "a module created at a higher-priority path than the one an import resolved
 }
 
 test "a companion source created after its header was translated changes the header's preprocessing" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/hc/api.h", HEADER_API);
 	assert dbPreprocess(db, "/hc/api.h").indexOf("@compile") < 0;
 	dbSetFileText(db, "/hc/api.c", "int apiValue(int x) { return x; }");
@@ -3342,7 +3341,7 @@ test "a companion source created after its header was translated changes the hea
 
 function globalsDb(): TransAmDb {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/gl/g.ms", "export const gv: int32 = 1;");
 	dbSetFileText(db, "/gl/use.ms", "export const u: int32 = 2;\n");
@@ -3389,7 +3388,7 @@ function requestWhileCancelled(db: TransAmDb, path: string, query: int32): Node 
 test "a transform, analysis or lowering requested while its check is cancelled returns and stores nothing" {
 	const kinds = [TaQueryKind.Transform, TaQueryKind.Analyze, TaQueryKind.Lower];
 	for (let query = 0; query < 3; query += 1) {
-		const db = createTransAmDb(100);
+		const db = createTransAmDb();
 		const path = "/cx/a.ms";
 		dbSetFileText(db, path, "export const a: int32 = 1;\nexport const b: int32 = a;\n");
 		assert requestWhileCancelled(db, path, query) == null;
@@ -3399,7 +3398,7 @@ test "a transform, analysis or lowering requested while its check is cancelled r
 }
 
 test "a transform requested after a cancelled one is made from a complete check" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const path = "/cx/b.ms";
 	dbSetFileText(db, path, "export const a: int32 = 1;\nexport const b: int32 = a;\n");
 	requestWhileCancelled(db, path, 0);
@@ -3409,7 +3408,7 @@ test "a transform requested after a cancelled one is made from a complete check"
 }
 
 test "a transform and an analysis parse the preprocessed text of a header the check read" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/hp/api.h", HEADER_API);
 	assert dbTransform(db, "/hp/api.h") != null;
 	assert dbAnalyze(db, "/hp/api.h") != null;
@@ -3417,7 +3416,7 @@ test "a transform and an analysis parse the preprocessed text of a header the ch
 
 test "a transform and an analysis of a graph-bound header parse the text the loader translated" {
 	const graph = headerGraph();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbBindGraph(db, graph);
 	assert dbTransform(db, "/g/api.h") != null;
 	assert dbAnalyze(db, "/g/api.h") != null;
@@ -3426,7 +3425,7 @@ test "a transform and an analysis of a graph-bound header parse the text the loa
 
 test "a check probes each absent candidate once and a resolution outside a check finds a file created since" {
 	const dir = resolveTmpDir("absent");
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, dir + "/a.ms", "import { m } from \"./missing\";\nimport { n } from \"./missing\";\nexport const a: int32 = 1;\n");
 	const candidates = resolveImportWithConfig("./missing", dir + "/a.ms", db.resolverConfig).length;
 	dbTypeCheck(db, dir + "/a.ms");
@@ -3444,14 +3443,14 @@ test "a check probes each absent candidate once and a resolution outside a check
 test "an empty file on disk is a module an import resolves to" {
 	const dir = resolveTmpDir("empty");
 	writeFile(dir + "/empty.ms", "");
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const resolved = dbResolveImport(db, dir + "/use.ms", "./empty");
 	removeAll(dir);
 	assert resolved == dir + "/empty.ms", resolved;
 }
 
 test "building the prelude registers no module exports" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbEnsurePrelude(db);
 	const prelude = db.preludeCtx;
@@ -3462,7 +3461,7 @@ test "building the prelude registers no module exports" {
 }
 
 function checkLoadedInOrder(files: string[][], order: string[]): string {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	for (const file of files) dbSetFileText(db, file[0], file[1]);
 	return checkInOrder(db, order, true);
 }
@@ -3504,7 +3503,7 @@ test "a loaded module that imports a class and re-exports it, checked before its
 }
 
 function checkStdInOrder(names: string[], withErrors: boolean = false): string {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const std = resolveRuntimeDir() + "/std";
 	dbSetStdPath(db, std);
 	dbEnsurePrelude(db);
@@ -3529,7 +3528,7 @@ test "a loaded std module binds the @compilerFunc exports it imports from a modu
 }
 
 test "a loaded module binds an intrinsically decorated export of a module only registered" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/intrinsicDep/dep.ms", '@throws\nexport function f(): int32 {\n\tthrow new Error("x");\n}\n');
 	dbSetFileText(db, "/intrinsicDep/use.ms", 'import { f } from "./dep";\nexport function g(): int32 {\n\ttry {\n\t\treturn f();\n\t} catch (e) {\n\t\treturn 0;\n\t}\n}\n');
 	const messages: string[] = [];
@@ -3540,7 +3539,7 @@ test "a loaded module binds an intrinsically decorated export of a module only r
 const KEEP_DECORATOR = 'import { Node } from "std/meta";\nexport function keep(value: Node, context: unknown): Node {\n\treturn value;\n}\n';
 
 function userDecoratedImportErrors(root: string, dep: string, use: string): string {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, `${root}/keep.ms`, KEEP_DECORATOR);
 	dbSetFileText(db, `${root}/dep.ms`, dep);
@@ -3569,7 +3568,7 @@ const EARLY_MID = 'import { Box, id, num, g } from "./leaf";\nexport function ma
 const EARLY_TOP = 'import { make, twice, numRef, gv } from "./mid";\nimport { Box, g } from "./leaf";\nconst b: Box = make();\nconst n: int32 = b.v;\nconst s: string = twice(1);\nconst m: int32 = numRef();\nconst k: int32 = g();\nconst kv: int32 = gv;\n';
 
 function earlyDb(root: string, leaf: string): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, `${root}/leaf.ms`, leaf);
 	dbSetFileText(db, `${root}/mid.ms`, EARLY_MID);
 	dbSetFileText(db, `${root}/top.ms`, EARLY_TOP);
@@ -3663,7 +3662,7 @@ test "a class keeps its identity across an edit of its module, so no Box is not 
 
 test "a registered entry whose import's implementation changed is collected again, a current one is served as held" {
 	const root = "/ensureStale";
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, `${root}/leaf.ms`, "export type T = int32;\n");
 	dbSetFileText(db, `${root}/mid.ms`, 'import { T } from "./leaf";\nexport const x: T = 1;\n');
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, `${root}/mid.ms`), getFileId(db.fileInput, `${root}/leaf.ms`));
@@ -3685,7 +3684,7 @@ test "a registered entry whose import's implementation changed is collected agai
 test "a registered entry stays held after an unrelated file is written, over an import chain of any depth" {
 	for (let depth = 1; depth <= 2; depth += 1) {
 		const root = `/ensureHeld${depth}`;
-		const db = createTransAmDb(100);
+		const db = createTransAmDb();
 		dbSetFileText(db, `${root}/m0.ms`, "export type T = int32;\n");
 		for (let i = 1; i <= depth; i += 1) {
 			dbSetFileText(db, `${root}/m${i}.ms`, `import { T } from "./m${i - 1}";\nexport const x${i}: T = 1;\n`);
@@ -3705,7 +3704,7 @@ const CYCLE_B = 'import { A } from "./a";\nexport class B {\n\tw: int32 = 2;\n}\
 const CYCLE_C = 'import { av, A, mk } from "./a";\nconst k: int32 = av;\nconst a: A = new A();\nconst b = mk();\nconst e: string = b.w;\n';
 
 function cycleDb(root: string, b: string): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, `${root}/a.ms`, CYCLE_A);
 	dbSetFileText(db, `${root}/b.ms`, b);
 	dbSetFileText(db, `${root}/c.ms`, CYCLE_C);
@@ -3758,7 +3757,7 @@ test "a graph module the db parses again is read as a build of the graph's backe
 	setParserDefines(onC);
 	try {
 		for (const backend of [Backend.Raiser, Backend.JS]) {
-			const db = createTransAmDb(100);
+			const db = createTransAmDb();
 			dbSetResolverConfig(db, createDefaultConfig(backend, ""));
 			const graph = createModuleGraph();
 			const seeded = createModule("/seeded/m.ms");

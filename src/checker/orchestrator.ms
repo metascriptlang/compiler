@@ -164,7 +164,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	const unitEngine = unitWanted ? engineMark() : "";
 	noteGraphCheck();
 	const kept: TransAmDb | null = session != null ? session.db : null;
-	const db = kept != null ? kept : createTransAmDb(graph.loadOrder.length * 8 + 64, session != null && session.keep);
+	const db = kept != null ? kept : createTransAmDb(session != null && session.keep);
 	graph.dispatchRegistry = db.dispatchRegistry;
 	const _tpre0 = performance.now();
 	const resolverConfig = config != null ? config : createDefaultConfig(backendOfExtension(backendExt), stdPath);

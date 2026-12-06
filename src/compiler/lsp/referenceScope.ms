@@ -10,7 +10,7 @@ import { handleReferences, handleRename } from "./handlers/queries";
 const FILES = ["lib", "a", "barrel", "viaBarrel", "unrelated", "lookalike"];
 
 function scopeDb(): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(
 		db,
 		"/scope/lib.ms",
@@ -100,7 +100,7 @@ test "rename of an exported symbol checks only the modules spelling its name, an
 }
 
 function aliasDb(barrel: string, user: string): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(
 		db,
 		"/alias/lib.ms",

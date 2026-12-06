@@ -148,14 +148,14 @@ function fileTextKey(fileId: int32): TaQueryKey {
 
 // ===== Tests =====
 test "empty cache returns false" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const key = createQueryKey(TaQueryKind.Parse, 0);
 	assert !tryMarkGreen(cache, fileInput, key, 1);
 }
 
 test "green entry at current revision returns true" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const key = createQueryKey(TaQueryKind.Parse, 0);
 	const entry = createCacheEntry(key);
@@ -166,7 +166,7 @@ test "green entry at current revision returns true" {
 }
 
 test "entry with no deps verifies green" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const key = createQueryKey(TaQueryKind.Parse, 0);
 	const entry = createCacheEntry(key);
@@ -178,7 +178,7 @@ test "entry with no deps verifies green" {
 }
 
 test "a file changed after the entry was verified -> false" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	setFileText(fileInput, "a.ms", "original", 3);
 	const parseKey = createQueryKey(TaQueryKind.Parse, 0);
@@ -193,7 +193,7 @@ test "a file changed after the entry was verified -> false" {
 
 test "a file changed no later than the entry was verified -> true" {
 	for (const changedAt of [1, 2]) {
-		const cache = createCacheStore(100);
+		const cache = createCacheStore();
 		const fileInput = createFileInputStore();
 		setFileText(fileInput, "a.ms", "source", changedAt);
 		const parseKey = createQueryKey(TaQueryKind.Parse, 0);
@@ -208,7 +208,7 @@ test "a file changed no later than the entry was verified -> true" {
 }
 
 test "a file the store does not know -> false" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const parseKey = createQueryKey(TaQueryKind.Parse, 0);
 	const entry = createCacheEntry(parseKey);
@@ -218,7 +218,7 @@ test "a file the store does not know -> false" {
 }
 
 test "stores entry as Green" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const depStack = createDependencyStack();
 	const key = createQueryKey(TaQueryKind.Parse, 0);
@@ -235,7 +235,7 @@ test "stores entry as Green" {
 }
 
 test "collects dependencies from frame" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const depStack = createDependencyStack();
 	const key = createQueryKey(TaQueryKind.TypeCheck, 0);
@@ -249,7 +249,7 @@ test "collects dependencies from frame" {
 }
 
 test "not computed is no-op" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const depStack = createDependencyStack();
 	const key = createQueryKey(TaQueryKind.Parse, 0);
@@ -279,7 +279,7 @@ function parseThenCheck(cache: TaCacheStore): TaQueryKey {
 }
 
 test "a dependency recomputed to the same output keeps its dependent green (early cutoff)" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const checkKey = parseThenCheck(cache);
 
@@ -292,7 +292,7 @@ test "a dependency recomputed to the same output keeps its dependent green (earl
 }
 
 test "a dependency recomputed to a different output marks its dependent red" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const checkKey = parseThenCheck(cache);
 
@@ -306,7 +306,7 @@ test "a dependency recomputed to a different output marks its dependent red" {
 }
 
 test "a missing dependency marks its dependent red" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const checkKey = parseThenCheck(cache);
 	cacheRemove(cache, createQueryKey(TaQueryKind.Parse, 0));
@@ -335,7 +335,7 @@ function refreshParseTo(cache: TaCacheStore, changedAt: int32, refreshes: int32[
 }
 
 test "a stale dependency refreshed to the same output keeps its dependent green" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const checkKey = staleParseThenCheck(cache, fileInput);
 	const refreshes: int32[] = [0];
@@ -344,7 +344,7 @@ test "a stale dependency refreshed to the same output keeps its dependent green"
 }
 
 test "a stale dependency refreshed to a different output marks its dependent red" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const checkKey = staleParseThenCheck(cache, fileInput);
 	const refreshes: int32[] = [0];
@@ -353,7 +353,7 @@ test "a stale dependency refreshed to a different output marks its dependent red
 }
 
 test "a stale dependency nothing refreshes marks its dependent red" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const checkKey = staleParseThenCheck(cache, fileInput);
 	assert !tryMarkGreen(cache, fileInput, checkKey, 2);
@@ -384,7 +384,7 @@ function highStdAndUser(cache: TaCacheStore, stdChangedAt: int32): TaQueryKey {
 }
 
 test "high durability dep skips recursive verification" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const userKey = highStdAndUser(cache, 1);
 	cacheGet(cache, createQueryKey(TaQueryKind.Parse, 99)).dependencies = [fileTextKey(99)];
@@ -392,14 +392,14 @@ test "high durability dep skips recursive verification" {
 }
 
 test "high durability dep recomputed with its output unchanged stays green" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const userKey = highStdAndUser(cache, 1);
 	assert tryMarkGreen(cache, fileInput, userKey, 4);
 }
 
 test "high durability dep recomputed with changed output marks red" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const userKey = highStdAndUser(cache, 3);
 	assert !tryMarkGreen(cache, fileInput, userKey, 4);
@@ -408,7 +408,7 @@ test "high durability dep recomputed with changed output marks red" {
 // ===== Cycle Detection (YELLOW) Tests =====
 
 test "yellow state prevents infinite recursion" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 
 	// A depends on B, B depends on A → cycle
@@ -435,7 +435,7 @@ test "yellow state prevents infinite recursion" {
 
 test "recomputing a query replaces dependencies when its selected input changes" {
 	for (const order of [[0, 1], [1, 0]]) {
-		const cache = createCacheStore(10);
+		const cache = createCacheStore();
 		const input = createFileInputStore();
 		const stack = createDependencyStack();
 		setFileText(input, "left.ms", "left", 0);
@@ -457,7 +457,7 @@ test "recomputing a query replaces dependencies when its selected input changes"
 }
 
 test "yellow entry returns false immediately" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 
 	const key = createQueryKey(TaQueryKind.Parse, 0);
@@ -493,7 +493,7 @@ function durableConsumer(input: TaFileInputStore, cache: TaCacheStore, durabilit
 
 test "a changed high-durability input invalidates its unchecked consumers" {
 	for (const durability of [TaDurability.Low, TaDurability.High]) {
-		const cache = createCacheStore(10);
+		const cache = createCacheStore();
 		const input = createFileInputStore();
 		const userKey = durableConsumer(input, cache, durability);
 		setFileText(input, "/durability/dep.ms", "export const value = 2;", 2);
@@ -502,7 +502,7 @@ test "a changed high-durability input invalidates its unchecked consumers" {
 }
 
 test "a high-durability input changed after a durability downgrade still invalidates" {
-	const cache = createCacheStore(10);
+	const cache = createCacheStore();
 	const input = createFileInputStore();
 	const userKey = durableConsumer(input, cache, TaDurability.High);
 	setFileDurability(input, 0, TaDurability.Low, 2);
@@ -511,7 +511,7 @@ test "a high-durability input changed after a durability downgrade still invalid
 }
 
 test "an unchanged high-durability input still skips its walk" {
-	const cache = createCacheStore(10);
+	const cache = createCacheStore();
 	const input = createFileInputStore();
 	const userKey = durableConsumer(input, cache, TaDurability.High);
 	setFileText(input, "/durability/other.ms", "export const other = 1;", 2);
@@ -521,7 +521,7 @@ test "an unchanged high-durability input still skips its walk" {
 }
 
 test "a consumer verified after a durability downgrade walks its input on the next write" {
-	const cache = createCacheStore(10);
+	const cache = createCacheStore();
 	const input = createFileInputStore();
 	const userKey = durableConsumer(input, cache, TaDurability.High);
 	setFileDurability(input, 0, TaDurability.Low, 2);
@@ -531,7 +531,7 @@ test "a consumer verified after a durability downgrade walks its input on the ne
 }
 
 test "storing a computed query with no frame active fails loud and leaves the cache alone" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const depStack = createDependencyStack();
 	const key = createQueryKey(TaQueryKind.Parse, 0);
@@ -542,7 +542,7 @@ test "storing a computed query with no frame active fails loud and leaves the ca
 }
 
 test "storing a query beside the frame of another fails loud" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	const fileInput = createFileInputStore();
 	const depStack = createDependencyStack();
 	pushFrame(depStack, createQueryKey(TaQueryKind.TypeCheck, 1));

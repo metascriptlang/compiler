@@ -24,7 +24,7 @@ interface OriginObservation {
 
 function originDb(origin: string, client: string): TransAmDb {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, ORIGIN, origin);
 	dbSetFileText(db, MIDDLE, EXPORTS);
 	dbSetFileText(db, CLIENT, client);

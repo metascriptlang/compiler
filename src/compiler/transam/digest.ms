@@ -230,7 +230,7 @@ function measure(db: TransAmDb): string[] {
 }
 
 function digests(depText: string, useText: string = USE_TEXT): string[] {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, DEP, depText);
 	dbSetFileText(db, USE, useText);
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, USE), getFileId(db.fileInput, DEP));
@@ -345,7 +345,7 @@ test "an unrelated private declaration leaves the interface digest unchanged" {
 }
 
 test "a dependency's interface change reaches the importers whose own output it moves, a body change none" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/ch/logic.ms", "export function v(): int32 { return 1; }");
 	dbSetFileText(db, "/ch/mid.ms", 'import { v } from "./logic";\nexport function m(): int32 { return v(); }');
 	dbSetFileText(db, "/ch/far.ms", 'import { m } from "./mid";\nexport function z(): int32 { return m(); }');
@@ -407,7 +407,7 @@ test "checking importers leaves the exporter digest unchanged" {
 		+ "const b = new Box<int32>(3);\n"
 		+ "const r = f(d.get()) + f(true) + twice(1);\n"
 		+ "export function f2(a: int32): int32 { return f(a); }";
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, DEP, dep);
 	dbSetFileText(db, USE, use);
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, USE), getFileId(db.fileInput, DEP));
@@ -424,7 +424,7 @@ test "a foreign type reference is keyed by its symbol" {
 	const sym = makeSymbol("Far", SymbolKind.Class, owner, false);
 	sym.modulePath = "/elsewhere.ms";
 	owner.sym = sym;
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, DEP, "export class Near { x: int32 = 1; }");
 	const ctx = dbTypeCheck(db, DEP)!;
 	const here = ifaceDigest(ctx);
@@ -443,7 +443,7 @@ test "an anonymous foreign symbol has no key" {
 	sym.modulePath = "/elsewhere.ms";
 	sym.symFlags = sym.symFlags.incl(SymbolFlag.Anon);
 	owner.sym = sym;
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, DEP, "export class Near { x: int32 = 1; }");
 	const ctx = dbTypeCheck(db, DEP)!;
 	ctx.interf[0].symbolType.typeChildren.push(owner);

@@ -611,7 +611,7 @@ const INCLUDE = ",\"context\":{\"includeDeclaration\":true}";
 const EXCLUDE = ",\"context\":{\"includeDeclaration\":false}";
 
 function declarationFlagDb(): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/incl/main.ms", "const value = 1;\nconst result = value;\nfunction shadow() { const value = 2; return value; }\nconst again = value;");
 	return db;
 }
@@ -657,7 +657,7 @@ test "references of a shadowing local drop only its own declaration" {
 }
 
 function declarationFlagImportDb(): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/incl/dep.ms", "export function f(): int32 { return 1; }");
 	dbSetFileText(db, "/incl/user.ms", "import { f as g } from \"./dep\";\nexport const t = g();");
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, "/incl/user.ms"), getFileId(db.fileInput, "/incl/dep.ms"));
@@ -675,7 +675,7 @@ test "an import alias and its uses stay references when the exporter's declarati
 }
 
 function candidateDb(): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/cand/lib.ms", "export function f(): int32 { return 1; }");
 	for (const name of ["kept", "dropped"]) {
 		dbSetFileText(db, `/cand/${name}.ms`, `import { f } from "./lib";\nexport const ${name} = f();`);
@@ -698,7 +698,7 @@ test "references and rename cover the candidates they are given instead of the d
 }
 
 test "hover on a value checked with satisfies shows the operand's own type" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/sat/main.ms", "type Kind = \"circle\" | \"square\";\nconst k = \"circle\" satisfies Kind;\nconsole.log(k);");
 	const r = handleHover("1", `{"textDocument":{"uri":"file:///sat/main.ms"},"position":{"line":1,"character":6}}`, db);
 	assert r.indexOf("const k: \\\"circle\\\"") >= 0 || r.indexOf("k: \\\"circle\\\"") >= 0, r;

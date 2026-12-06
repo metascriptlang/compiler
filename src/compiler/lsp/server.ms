@@ -71,7 +71,7 @@ export function createServerState(): LspServerState {
 		initialized: false,
 		shutdownRequested: false,
 		watchFilesThroughClient: false,
-		db: createTransAmDb(512),
+		db: createTransAmDb(),
 		root: "",
 		dbs: new Map<string, TransAmDb>(),
 		entries: new Map<string, Result<string, string>>(),
@@ -97,7 +97,7 @@ function selectProject(state: LspServerState, root: string): string {
 	state.registries.set(state.root, swapModuleCtxRegistry(next != null ? next : createModuleCtxRegistry()));
 	let db = state.dbs.get(root);
 	if (db == null) {
-		db = createTransAmDb(512);
+		db = createTransAmDb();
 		dbSetResolverConfig(db, buildResolverConfig(opts.target, opts));
 		if (state.initialized) dbEnsurePrelude(db);
 		db.cancelCtx.inputPending = state.inputPending;

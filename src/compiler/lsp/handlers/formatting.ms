@@ -262,7 +262,7 @@ export function handleOnTypeFormatting(id: string, params: string, db: TransAmDb
 }
 
 function formattingDb(source: string): TransAmDb {
-	const db = createTransAmDb(8);
+	const db = createTransAmDb();
 	dbSetFileText(db, lspUriToPath("file:///fmt/probe.ms"), source);
 	return db;
 }

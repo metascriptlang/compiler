@@ -24,7 +24,7 @@ interface LazyLowering {
 }
 
 function lowersAfterLazyCheck(related: boolean, evictFamily: boolean = false): LazyLowering {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const root = related ? "/lazyRelated" : "/lazyOther";
 	const basePath = `${root}/base.ms`;
 	const childPath = `${root}/child.ms`;
@@ -110,7 +110,7 @@ test "another standalone check cannot poison a module's dispatch facts" {
 		'export class Stray { name(): string { return "stray"; } }');
 	assert parsed.ok;
 	checkProgram(parsed.value);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const path = "/dispatchScope/own.ms";
 	dbSetFileText(db, path, "export function value(): int32 { return 1; }");
 	let problem = "";
@@ -124,8 +124,8 @@ test "another standalone check cannot poison a module's dispatch facts" {
 }
 
 function checkInterleavedOwners(reverse: boolean): boolean {
-	const left = createTransAmDb(100);
-	const right = createTransAmDb(100);
+	const left = createTransAmDb();
+	const right = createTransAmDb();
 	const first = reverse ? right : left;
 	const second = reverse ? left : right;
 	const basePath = "/interleavedDispatch/base.ms";

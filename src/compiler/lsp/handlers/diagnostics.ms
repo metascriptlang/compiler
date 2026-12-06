@@ -557,7 +557,7 @@ test "synthetic checker spans keep both UTF-16 endpoints" {
 	const path = "/diagnostic-span-adapter.ms";
 	const uri = "file:///diagnostic-span-adapter.ms";
 	for (let i = 0; i < sources.length; i++) {
-		const db = createTransAmDb(8);
+		const db = createTransAmDb();
 		dbSetFileText(db, path, sources[i]);
 		const ctx = dbTypeCheck(db, path)!;
 		assert ctx.errors.length == 0;
@@ -588,7 +588,7 @@ test "synthetic checker spans keep both UTF-16 endpoints" {
 function assertTrailingWhitespaceDiagnostic(eol: string): void {
 	const path = "/fmt/diagnostic.ms";
 	const uri = "file:///fmt/diagnostic.ms";
-	const db = createTransAmDb(8);
+	const db = createTransAmDb();
 	dbSetFileText(db, path, "export const value = \"é😀\";   " + eol);
 	const response = buildDiagnosticsJson(uri, db, path);
 	if (!parseJson(response).ok || lspGetField(response, "uri") != uri) {
@@ -629,7 +629,7 @@ test "CRLF trailing whitespace diagnostic excludes the line terminator" {
 
 function assertCommentContinuationTrailingWhitespace(eol: string): void {
 	const path = "/fmt/comment.ms";
-	const db = createTransAmDb(8);
+	const db = createTransAmDb();
 	dbSetFileText(
 		db,
 		path,

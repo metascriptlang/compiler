@@ -335,7 +335,7 @@ export function lspDispatch(method: string, id: string, params: string, db: Tran
 // ===== Tests =====
 
 function testDb(uri: string, source: string): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const path = lspUriToPath(uri);
 	dbSetFileText(db, path, source);
 	return db;
@@ -383,26 +383,26 @@ test "actor static without readonly is reported" {
 }
 
 test "initialize" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const r = lspDispatch("initialize", "1", "{}", db, testCache());
 	assert lspGetNumberField(r, "id") == 1;
 }
 
 test "shutdown" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const r = lspDispatch("shutdown", "2", "{}", db, testCache());
 	assert lspGetNumberField(r, "id") == 2;
 }
 
 test "unknown method with id answers MethodNotFound" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const r = lspDispatch("unknown/method", "3", "{}", db, testCache());
 	assert lspGetNumberField(r, "id") == 3;
 	assert lspGetNumberField(lspGetObjectField(r, "error"), "code") == -32601, r;
 }
 
 test "unknown notification" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const r = lspDispatch("$/unknownNotification", "", "{}", db, testCache());
 	assert r == "";
 }
@@ -462,7 +462,7 @@ test "returns completion items" {
 }
 
 test "unknown doc returns empty" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0}}";
 	const r = handleCompletion("6", params, db, testCache());
 	assert lspGetNumberField(r, "id") == 6;
@@ -519,7 +519,7 @@ test "returns location for known symbol" {
 }
 
 test "unknown doc returns null" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0}}";
 	const r = handleDefinition("8", params, db);
 	assert lspGetNumberField(r, "id") == 8;
@@ -614,7 +614,7 @@ function jsxMainUri(): string {
 
 // Opened as a client opens it, so the imports it names are recorded before the check.
 function jsxDb(main: string): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(`{"textDocument":{"uri":${lspJsonString(jsxMainUri())},"text":${lspJsonString(main)}}}`, db);
 	return db;
 }
@@ -844,7 +844,7 @@ test "outline carries struct, macro and test blocks" {
 }
 
 test "unknown doc returns empty array" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"}}";
 	const r = handleDocumentSymbol("21", params, db);
 	assert lspGetNumberField(r, "id") == 21;
@@ -867,7 +867,7 @@ test "returns signature for function" {
 }
 
 test "unknown doc returns null sig" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0}}";
 	const r = handleSignatureHelp("31", params, db);
 	assert lspGetNumberField(r, "id") == 31;
@@ -1149,7 +1149,7 @@ test "type hint for untyped var" {
 }
 
 test "empty for unknown doc" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":10,\"character\":0}}}";
 	const r = handleInlayHint("41", params, db);
 	assert lspGetNumberField(r, "id") == 41;
@@ -1256,7 +1256,7 @@ test "finds all references to a variable" {
 }
 
 test "unknown doc returns empty refs" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0},\"context\":{\"includeDeclaration\":true}}";
 	const r = handleReferences("51", params, db);
 	assert lspGetNumberField(r, "id") == 51;
@@ -1280,7 +1280,7 @@ test "renames variable occurrences" {
 }
 
 test "unknown doc returns null rename" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0},\"newName\":\"xyz\"}";
 	const r = handleRename("61", params, db);
 	assert lspGetNumberField(r, "id") == 61;
@@ -1301,7 +1301,7 @@ test "dispatch routes rename" {
 }
 
 test "Trans-Am cache hit on comment-only change" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const path = "/test.ms";
 	dbSetFileText(db, path, "const x = 1;");
 	const ctx1 = dbTypeCheck(db, path);
@@ -1329,7 +1329,7 @@ const MACRO_CONST_DIR = "src/test/fixtures/lsp/macroForeignConst";
 
 function macroConstDiagnostics(main: string): string {
 	const uri = `file://${cwd()}/${MACRO_CONST_DIR}/main.ms`;
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(didOpenParams(uri, main), db);
 	return buildDiagnosticsJson(uri, db, lspUriToPath(uri));
 }
@@ -1346,7 +1346,7 @@ test "a macro reads the inferred type of a module const the db only binds, calle
 
 test "didChange publishes diagnostics post-drain" {
 	const uri = "file:///test.ms";
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(didOpenParams(uri, "const x = 1;"), db);
 	handleDidChange(didChangeParams(uri, "const x = 1;\nconst y = 2;"), db);
 	const diag = publishPendingDiagnostics(db);
@@ -1393,7 +1393,7 @@ function testPublishedItems(wire: string, uri: string): JsonValue[] {
 
 test "didChange with error then fix clears diagnostics" {
 	const uri = "file:///lsp-clear.ms";
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const before = testDiagnosticItems(handleDidOpen(didOpenParams(uri, "export const value: int32 = \"wrong\";"), db), uri);
 	assert before.length == 1;
 	assert before[0].getDynamicField("message").asString() == "Type 'string' is not assignable to type 'int32'";
@@ -1406,7 +1406,7 @@ test "didChange with error then fix clears diagnostics" {
 
 test "didChange publishes a new error after clearing the previous one" {
 	const uri = "file:///lsp-clear-again.ms";
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	assert testDiagnosticItems(handleDidOpen(didOpenParams(uri, "export const value: int32 = true;"), db), uri).length == 1;
 	handleDidChange(didChangeParams(uri, "export const value: int32 = 42;"), db);
 	assert testPublishedItems(publishPendingDiagnostics(db), uri).length == 0;
@@ -1417,7 +1417,7 @@ test "didChange publishes a new error after clearing the previous one" {
 }
 
 test "multi-file: edit B updates A diagnostics" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const depUri = "file:///lsp-import/b.ms";
 	const uri = "file:///lsp-import/a.ms";
 	const good = "export function foo(): int32 { return 1; }";
@@ -1433,7 +1433,7 @@ test "multi-file: edit B updates A diagnostics" {
 }
 
 test "cancelled type check is not cached and retry checks the same text" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const path = "/lsp-cancel.ms";
 	const uri = "file:///lsp-cancel.ms";
 	dbSetFileText(db, path, "export const value: int32 = \"wrong\";");
@@ -1464,11 +1464,11 @@ const STOP_HOVER = "{\"textDocument\":{\"uri\":\"file:///lsp-stop.ms\"},\"positi
 test "a check stopped for input at a top-level statement is not cached and the re-run matches an uninterrupted check" {
 	const uri = "file:///lsp-stop.ms";
 	const path = "/lsp-stop.ms";
-	const fresh = createTransAmDb(100);
+	const fresh = createTransAmDb();
 	dbSetFileText(fresh, path, STOP_SOURCE);
 	const wanted = buildDiagnosticsJson(uri, fresh, path);
 	const wantedHover = handleHover("1", STOP_HOVER, fresh);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, path, STOP_SOURCE);
 	const probes = stopAtProbe(db, 3);
 	dbTypeCheck(db, path);
@@ -1486,7 +1486,7 @@ test "a check stopped for input at a top-level statement is not cached and the r
 
 test "a check stopped for input leaves the module context of the last finished check registered" {
 	const path = "/lsp-stop-ctx.ms";
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, path, STOP_SOURCE);
 	dbTypeCheck(db, path);
 	const finished = lookupModuleCtx(path);
@@ -1500,7 +1500,7 @@ test "a check stopped for input leaves the module context of the last finished c
 
 test "a check stopped for input registers no module context for a module never checked before" {
 	const path = "/lsp-stop-first.ms";
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, path, STOP_SOURCE);
 	stopAtProbe(db, 2);
 	dbTypeCheck(db, path);
@@ -1510,7 +1510,7 @@ test "a check stopped for input registers no module context for a module never c
 
 test "diagnostics stopped for input stay pending and publish the same once input is read" {
 	const uri = "file:///lsp-stop-pending.ms";
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(didOpenParams(uri, "export const value: int32 = 1;"), db);
 	handleDidChange(didChangeParams(uri, STOP_SOURCE), db);
 	stopAtProbe(db, 2);
@@ -1525,7 +1525,7 @@ test "diagnostics stopped for input stay pending and publish the same once input
 }
 
 test "position-only edits preserve UTF-16 diagnostic spans through undo" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const uri = "file:///lsp-position.ms";
 	const source = "export const value: int32 = \"wrong\";";
 	assert testDiagnosticItems(handleDidOpen(didOpenParams(uri, source), db), uri).length == 1;
@@ -1540,7 +1540,7 @@ test "position-only edits preserve UTF-16 diagnostic spans through undo" {
 		handleDidChange(didChangeParams(uri, text), db);
 		const warm = testPublishedItems(publishPendingDiagnostics(db), uri);
 		assert warm.length == 1;
-		const cold = testDiagnosticItems(handleDidOpen(didOpenParams(uri, text), createTransAmDb(100)), uri);
+		const cold = testDiagnosticItems(handleDidOpen(didOpenParams(uri, text), createTransAmDb()), uri);
 		assert cold.length == 1;
 		for (const diagnostic of [warm[0], cold[0]]) {
 			assert diagnostic.getDynamicField("message").asString()
@@ -1620,7 +1620,7 @@ test "semantic UTF-16 deltas survive prefix and gap edits and undo" {
 		assert modifiers.items[0].asString() == "declaration";
 		assert modifiers.items[2].asString() == "readonly";
 	}
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const path = "/semantic-token-utf16.ms";
 	const uri = "file:///semantic-token-utf16.ms";
 	const params = "{\"textDocument\":{\"uri\":" + lspJsonString(uri) + "}}";
@@ -1736,11 +1736,55 @@ test "re-checking a body edit recomputes only the edited file's parse, check and
 	assert db.cache.bound - bound == 1 && db.cache.collected - collected == 0, bindWork(db);
 }
 
+function wideSource(imports: int32, first: string): string {
+	let head = "";
+	let sum = first;
+	for (let i = 0; i < imports; i += 1) {
+		head += `import { bump${i} } from "./dep${i}";\n`;
+		sum += ` + bump${i}(1)`;
+	}
+	return `${head}const y = ${sum};`;
+}
+
+function wideDb(dir: string, imports: int32): TransAmDb {
+	const db = createTransAmDb();
+	const path = `${dir}/test.ms`;
+	dbSetFileText(db, path, wideSource(imports, "0"));
+	const user = getFileId(db.fileInput, path);
+	for (let i = 0; i < imports; i += 1) {
+		dbSetFileText(db, `${dir}/dep${i}.ms`, `export function bump${i}(x: number): number { return x + ${i}; }`);
+		recordModuleImport(db.moduleDeps, user, getFileId(db.fileInput, `${dir}/dep${i}.ms`));
+	}
+	return db;
+}
+
+test "a body edit of a file with 300 imports binds and recomputes that file alone" {
+	const path = "/wide/test.ms";
+	const db = wideDb("/wide", 300);
+	assert checkedType(db, path, "y") == "number";
+	const bound = db.cache.bound;
+	const before = recomputeCount(db);
+	assert dbSetFileText(db, path, wideSource(300, "1"));
+	assert checkedType(db, path, "y") == "number";
+	assert db.cache.bound - bound == 1, bindWork(db);
+	assert recomputeCount(db) - before == 4, `${recomputeCount(db) - before}`;
+}
+
+test "a comment edit of one of 300 imports binds that import and its importer" {
+	const path = "/wideLeaf/test.ms";
+	const db = wideDb("/wideLeaf", 300);
+	assert checkedType(db, path, "y") == "number";
+	const bound = db.cache.bound;
+	assert dbSetFileText(db, "/wideLeaf/dep7.ms", "// head\nexport function bump7(x: number): number { return x + 7; }");
+	assert checkedType(db, path, "y") == "number";
+	assert db.cache.bound - bound <= 2, bindWork(db);
+}
+
 // util.ms is checked by another db, as the prelude db checks a build.ms global import;
 // mid.ms imports it, and an edit elsewhere must leave mid.ms and its importer verified.
 function heldImportDb(): TransAmDb {
 	const util = "export function ut(x: number): number { return x; }";
-	const other = createTransAmDb(100);
+	const other = createTransAmDb();
 	dbSetFileText(other, "/held/util.ms", util);
 	dbTypeCheck(other, "/held/util.ms");
 	const db = testDb("file:///held/main.ms", "const z = 1;");
@@ -1814,7 +1858,7 @@ test "re-checking after an edit two imports down rebinds the unchanged import be
 test "re-checking an importer after a dependency body edit reuses the importer's parse" {
 	const dep = "/recheck/dep.ms";
 	const user = "/recheck/user.ms";
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, dep, "export function one(): int32 { return 1; }");
 	dbSetFileText(db, user, "import { one } from \"./dep\";\nexport const n = one();");
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, user), getFileId(db.fileInput, dep));
@@ -1883,7 +1927,7 @@ test "a dependency changed on disk re-checks an open importer" {
 	const usePath = dir + "/use.ms";
 	writeFile(depPath, DEP_WITH_PCT);
 	writeFile(usePath, USE_PERCENT);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
 	assert syncReportsMissingPercent(db, usePath);
 	const cache = createCompletionCache();
@@ -1908,7 +1952,7 @@ test "an importer published on open is not republished while its diagnostics sta
 	const usePath = dir + "/use.ms";
 	writeFile(depPath, DEP_WITH_PERCENT);
 	writeFile(usePath, USE_PERCENT);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(syncOpenParams(depPath, DEP_WITH_PERCENT), db);
 	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
 	assert !syncReportsMissingPercent(db, usePath);
@@ -1928,7 +1972,7 @@ test "editing a dependency publishes nothing for an importer that was closed" {
 	const usePath = dir + "/use.ms";
 	writeFile(depPath, DEP_WITH_PERCENT);
 	writeFile(usePath, USE_PERCENT);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(syncOpenParams(depPath, DEP_WITH_PERCENT), db);
 	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
 	handleDidClose(syncDocumentParams(usePath), db);
@@ -1943,7 +1987,7 @@ test "editing a dependency publishes nothing for an importer that was only check
 	const usePath = dir + "/use.ms";
 	writeFile(depPath, DEP_WITH_PERCENT);
 	writeFile(usePath, USE_PERCENT);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(syncOpenParams(depPath, DEP_WITH_PERCENT), db);
 	lspEnsureFileLoaded(db, usePath);
 	assert dbTypeCheck(db, usePath) != null;
@@ -1961,7 +2005,7 @@ test "a created module re-checks only the checks that probed its path, open or n
 	writeFile(other, "export const o: int32 = 1;\n");
 	writeFile(use, importsLater);
 	writeFile(closed, importsLater);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(syncOpenParams(other, "export const o: int32 = 1;\n"), db);
 	handleDidOpen(syncOpenParams(use, importsLater), db);
 	lspEnsureFileLoaded(db, closed);
@@ -1985,7 +2029,7 @@ test "an open document ignores disk events for itself" {
 	const dir = syncTmpDir("open");
 	const depPath = dir + "/dep.ms";
 	writeFile(depPath, DEP_WITH_PCT);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(syncOpenParams(depPath, DEP_WITH_PERCENT), db);
 	handleDidChangeWatchedFiles(syncWatchedParams(depPath, 2), db);
 	assert dbGetSource(db, depPath) == DEP_WITH_PERCENT;
@@ -1998,7 +2042,7 @@ test "closing a document falls back to disk and re-checks its importers" {
 	const usePath = dir + "/use.ms";
 	writeFile(depPath, DEP_WITH_PCT);
 	writeFile(usePath, USE_PERCENT);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(syncOpenParams(depPath, DEP_WITH_PERCENT), db);
 	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
 	assert !syncReportsMissingPercent(db, usePath);
@@ -2024,7 +2068,7 @@ test "a deleted dependency is emptied and its importer reports it" {
 	const usePath = dir + "/use.ms";
 	writeFile(depPath, DEP_WITH_PERCENT);
 	writeFile(usePath, USE_PERCENT);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
 	assert !syncReportsAnything(db, usePath);
 	remove(depPath);
@@ -2043,7 +2087,7 @@ test "a document opened through a linked directory is the module an import of it
 	assert symlink(real, linked).ok;
 	writeFile(real + "/dep.ms", DEP_WITH_PCT);
 	writeFile(real + "/use.ms", USE_PERCENT);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(syncOpenParams(linked + "/dep.ms", DEP_WITH_PERCENT), db);
 	const resolved = dbResolveImport(db, real + "/use.ms", "./dep");
 	const source = dbGetSource(db, resolved);
@@ -2063,7 +2107,7 @@ test "a document opened through a linked directory is republished under its own 
 	const usePath = linked + "/use.ms";
 	writeFile(depPath, DEP_WITH_PCT);
 	writeFile(usePath, USE_PERCENT);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
 	writeFile(depPath, DEP_WITH_PERCENT);
 	handleDidChangeWatchedFiles(syncWatchedParams(depPath, 2), db);
@@ -2084,7 +2128,7 @@ test "a created file resolves an open importer's missing import" {
 	const usePath = dir + "/use.ms";
 	remove(depPath);
 	writeFile(usePath, USE_PERCENT);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
 	assert syncReportsAnything(db, usePath);
 	writeFile(depPath, DEP_WITH_PERCENT);
@@ -2100,7 +2144,7 @@ test "a created file resolves a closed importer when it is reopened" {
 	const usePath = dir + "/use.ms";
 	remove(depPath);
 	writeFile(usePath, USE_PERCENT);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
 	assert syncReportsAnything(db, usePath);
 	handleDidClose(syncDocumentParams(usePath), db);

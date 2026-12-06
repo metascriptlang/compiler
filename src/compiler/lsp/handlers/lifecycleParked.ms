@@ -7,7 +7,7 @@ import { handleDefinition } from "./definition";
 import { handleReferences, handleRename } from "./queries";
 
 function testDb(uri: string, source: string): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, lspUriToPath(uri), source);
 	return db;
 }
@@ -40,7 +40,7 @@ test "definition returns the declaration name range" {
 }
 
 test "definition for an unknown document returns null" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0}}";
 	assert testQueryResult(handleDefinition("8", params, db), 8).kind == JsonKind.Null;
 }
@@ -74,7 +74,7 @@ test "references from declaration and use exclude a shadowed parameter" {
 }
 
 test "references for an unknown document return an empty array" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0}}";
 	const result = testQueryResult(handleReferences("51", params, db), 51);
 	assert result.kind == JsonKind.Array;
@@ -107,7 +107,7 @@ test "rename from declaration and use edits only the selected symbol" {
 }
 
 test "rename for an unknown document returns null" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0},\"newName\":\"xyz\"}";
 	assert testQueryResult(handleRename("61", params, db), 61).kind == JsonKind.Null;
 }
