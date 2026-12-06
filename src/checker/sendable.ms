@@ -547,12 +547,36 @@ function routineParts(sym: Symbol | null): Node | null {
 	return dn != null && (dn.kind == NodeKind.MethodDecl || dn.kind == NodeKind.FunctionDecl) ? dn : null;
 }
 
+// A module `const` bound to an arrow or function expression is a routine of the module-state
+// refusal, represented by its VariableDecl; a `let` closure stays module state.
+function closureConstDecl(sym: Symbol | null): Node | null {
+	if (sym == null || sym.symbolKind != SymbolKind.Variable || !hasFlag(sym, SymbolFlag.Global) || hasFlag(sym, SymbolFlag.Mutable)) return null;
+	const dn = sym.declNode;
+	if (dn == null || dn.kind != NodeKind.VariableDecl) return null;
+	const init = (dn.data as VariableDeclData).initializer;
+	if (init == null) return null;
+	const p = peelView(peelHidden(init));
+	return p.kind == NodeKind.ArrowFunction || p.kind == NodeKind.FunctionExpr ? dn : null;
+}
+
+function moduleRoutine(sym: Symbol | null): Node | null {
+	const fn = routineParts(sym);
+	if (fn != null) return fn;
+	return closureConstDecl(sym);
+}
+
 function firstArgParam(dn: Node, call: Node): int32 {
 	if (dn.paramSyms!.length > 0 && dn.paramSyms![0].name == "this") return 1;
 	return call.flags.has(NodeFlag.ExtCall) && !call.flags.has(NodeFlag.ExtStatic) ? 1 : 0;
 }
 
 function routineBody(dn: Node): Node | null {
+	if (dn.kind == NodeKind.VariableDecl) {
+		const closure = peelView(peelHidden((dn.data as VariableDeclData).initializer!));
+		if (closure.kind == NodeKind.ArrowFunction) return (closure.data as ArrowFunctionData).arrowBody;
+		if (closure.kind == NodeKind.FunctionExpr) return (closure.data as FunctionExprData).funcExprBody;
+		throw new Error(`internal: routineBody of a module const that holds no closure at ${dn.location.line}:${dn.location.column}`);
+	}
 	return dn.kind == NodeKind.MethodDecl ? (dn.data as MethodDeclData).methodBody : (dn.data as FunctionDeclData).fnBody;
 }
 
@@ -769,6 +793,7 @@ interface JsSideHit {
 }
 
 function routineName(r: Node): string {
+	if (r.kind == NodeKind.VariableDecl) return (r.data as VariableDeclData).declName;
 	return r.kind == NodeKind.MethodDecl
 		? (r.data as MethodDeclData).methodName
 		: (r.data as FunctionDeclData).fnName;
@@ -781,6 +806,7 @@ function isStaticField(sym: Symbol): boolean {
 function sharesModuleState(sym: Symbol): boolean {
 	const global = sym.symbolKind == SymbolKind.Variable && hasFlag(sym, SymbolFlag.Global);
 	if (!global && !isStaticField(sym)) return false;
+	if (closureConstDecl(sym) != null) return false;
 	if (hasFlag(sym, SymbolFlag.Mutable)) return true;
 	const t = sym.symbolType;
 	return (
@@ -809,7 +835,7 @@ function calleeRoutine(ctx: CheckerContext, node: Node): Node | null {
 	if (node.kind != NodeKind.Identifier && node.kind != NodeKind.CallExpr) {
 		return null;
 	}
-	const routine = routineParts(node.resolvedSym);
+	const routine = moduleRoutine(node.resolvedSym);
 	return routine != null &&
 		isOutsideResolvedStd(ctx, node.resolvedSym!.modulePath)
 		? routine
@@ -989,7 +1015,8 @@ function findJsSideHit(
 	const visit = (node: Node, enclosing: Node | null): void => {
 		if (found != null) return;
 		const isRoutine =
-			node.kind == NodeKind.FunctionDecl || node.kind == NodeKind.MethodDecl;
+			node.kind == NodeKind.FunctionDecl || node.kind == NodeKind.MethodDecl ||
+			(node.kind == NodeKind.VariableDecl && closureConstDecl(node.resolvedSym) == node);
 		const inside = enclosing == null && isRoutine ? node : enclosing;
 		if (inside == null || !touching.includes(inside)) {
 			const callee = calleeRoutine(ctx, node);
