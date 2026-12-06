@@ -84,6 +84,7 @@ export interface CliOptions {
 	passC: string;
 	passL: string;
 	link: string[];
+	compileEntries: string[];
 	emitC: boolean;
 	emitJobs: int32;
 	splitModules: boolean;     // --split: js target emits one ES module per source module instead of a bundle
@@ -218,6 +219,7 @@ export function newCliOptions(): CliOptions {
 		passC: "",
 		passL: "",
 		link: [],
+		compileEntries: [],
 		emitC: false,
 		emitJobs: 0,
 		splitModules: false,
@@ -508,6 +510,7 @@ function isPackageCommand(command: string): boolean {
 
 export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Result<void, string> {
 	let positionalIdx = 0;
+	let cflags = "";
 	let i = argStart;
 	while (i < args.length) {
 		const arg = args[i];
@@ -633,6 +636,12 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg.startsWith("--link=")) {
 			const file = arg.slice(7, arg.length);
 			opts.link.push(isAbsolute(file) ? normalize(file) : normalize(join(cwd(), file)));
+		} else if (arg.startsWith("--cflags=")) {
+			cflags = arg.slice(9, arg.length);
+		} else if (arg.startsWith("--compile=")) {
+			const file = arg.slice(10, arg.length);
+			const source = isAbsolute(file) ? normalize(file) : normalize(join(cwd(), file));
+			opts.compileEntries.push(cflags == "" ? source : `${source}\t${cflags}`);
 		} else if (arg == "--check") {
 			opts.fmtCheck = true;
 		} else if (arg == "--hcr") {

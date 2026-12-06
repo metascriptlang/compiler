@@ -2930,6 +2930,15 @@ function linkHcrImage(objects: string[], coreInput: string, externalInputs: stri
 	return true;
 }
 
+function namedSources(opts: CliOptions): string[] {
+	return opts.compileEntries.map((entry: string): string => entry.split("\t")[0]);
+}
+
+function compileNamedSources(opts: CliOptions, ownerDir: string, includePaths: HashSet<string>, flags: string): string[] {
+	if (opts.compileEntries.length == 0) return [];
+	return processCompileDirectives(opts.compileEntries.join("\n"), ownerDir, includePaths, foreignSourceFlags(flags), opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
+}
+
 function linkInputs(opts: CliOptions): string[] {
 	const inputs: string[] = [];
 	for (const obj of globalLinkObjects()) inputs.push(obj);
@@ -4522,7 +4531,7 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 	outBinary = normalize(outBinary);
 
 	const allFlags0 = cliCompileFlags(opts);
-	const buildIdentityFlags = cliLinkFlags(allFlags0, opts) + defineIdentity(opts.defines) + modulePassIdentity() + frontendIdentity(entryPath, opts, config);
+	const buildIdentityFlags = cliLinkFlags(allFlags0, opts) + defineIdentity(opts.defines) + modulePassIdentity() + frontendIdentity(entryPath, opts, config) + ` compile=${opts.compileEntries.join(",").replaceAll("\t", ":")}`;
 	const recordDecides = !session.keep && !opts.emitC && !opts.isHcr && !opts.hcrHost && !opts.genDeps;
 	if (recordDecides && projectRecordCurrent(outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags)) {
 		printDiag(success("Up to date") + " " + bold(outBinary));
@@ -4549,6 +4558,7 @@ resetLiftedOps();
 	const projectDeps: string[] = [];
 	for (const path of graph.loadOrder) projectDeps.push(path);
 	for (const path of linkInputs(opts)) projectDeps.push(path);
+	for (const path of namedSources(opts)) projectDeps.push(path);
 	const hcrCore = opts.isHcr ? hcrCoreModules(graph, config.stdPath, session, hcrCoreUserModules(graph, entryPath, opts, config.stdPath), opts) : [] as string[];
 	if (opts.verbose && opts.isHcr) {
 		for (const path of hcrCore) verboseLog(`hcr-core ${relative(config.stdPath, path)}`);
@@ -5250,6 +5260,11 @@ resetLiftedOps();
 		const preludeObjs = processCompileDirectives(graphPreludeCtx.compileDirectives, resolveRuntimeDir(), includePaths, coreFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
 		for (const oFile of preludeObjs) oFiles.push(oFile);
 	}
+	if (hcrImages && opts.compileEntries.length > 0) {
+		printError("--compile= cannot place a C source in an --hcr image; name it with @compile in the module that calls it");
+		throw new Error(BUILD_STOPPED);
+	}
+	for (const oFile of compileNamedSources(opts, dirname(entryPath), includePaths, allFlags)) oFiles.push(oFile);
 	if (!hcrImages) {
 		const rtObjs = compilePlatformRuntime(includePaths, coreFlags, opts);
 		for (const oFile of rtObjs) oFiles.push(oFile);
@@ -5907,6 +5922,7 @@ resetLiftedOps();
 		const preludeObjs = processCompileDirectives(graphPreludeCtx.compileDirectives, resolveRuntimeDir(), includePaths, allFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
 		for (const oFile of preludeObjs) oFiles.push(oFile);
 	}
+	for (const oFile of compileNamedSources(opts, dirname(filePath), includePaths, allFlags)) oFiles.push(oFile);
 
 	const rtObjs = compilePlatformRuntime(includePaths, allFlags, opts);
 	for (const oFile of rtObjs) oFiles.push(oFile);
