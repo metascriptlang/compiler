@@ -3470,6 +3470,12 @@ function initSysTypes(): void {
 const _sealedSysTypes: Type[] = [];
 initSysTypes();
 
+const _wellKnownReadonlyViews: Type[] = [];
+for (const t of [..._sysTypes, ..._sealedSysTypes, ..._resultParams, _iteratorResultParam]) {
+	const view = createReadonlyView(t);
+	if (view != t) _wellKnownReadonlyViews.push(view);
+}
+
 const STRING_TYPE_VIEW: Readonly<Type> = getSysType(TypeKind.String);
 const INT32_TYPE_VIEW: Readonly<Type> = getSysType(TypeKind.Int32);
 
@@ -3493,7 +3499,12 @@ export function isSharedType(t: Type): boolean {
 }
 
 export function wellKnownTypes(): Type[] {
-	return [..._sysTypes, ..._sealedSysTypes, ..._resultParams, _iteratorResultParam];
+	return [..._sysTypes, ..._sealedSysTypes, ..._resultParams, _iteratorResultParam, ..._wellKnownReadonlyViews];
+}
+
+test "the readonly view of a well-known type is well-known, so no unit claims it" {
+	const view = createReadonlyView(unknownType());
+	assert view != unknownType() && wellKnownTypes().includes(view);
 }
 
 // ===== Well-Known Type Accessors =====
