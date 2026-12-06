@@ -195,6 +195,90 @@ function commandOutcomes(dir: string, node: string, environments: string[][]): s
 	return outcomes.join("|");
 }
 
+function projectBindingChecks(): void {
+	ensureDir(`${root}/bindingLibrary`);
+	put(`${root}/bindingLibrary/build.ms`, "export default {};\n");
+	put(`${root}/bindingLibrary/index.ms`, 'export const greeting = "binding-ok";\n');
+	const graph = '\nimport { systemCommand } from "std/build";\n';
+	const usesDep = 'import { greeting } from "lib/index";\n' +
+		'export default systemCommand(["echo", greeting]);\n';
+	const command = ["add", "lib@file:../bindingLibrary", "-D"];
+	const devDeps = 'devDeps: {\n\t\t"lib": "file:../bindingLibrary",\n\t}';
+	const edited = `{\n\t${devDeps},\n\t}`;
+	const local = 'function project(x: { entry: string }): string { return x.entry; }\n' +
+		'const label = project({ entry: "not-settings" });';
+	const valueCases = [
+		{ name: "named alias", source: 'import { project as config } from "std/build";\nconfig({});' },
+		{ name: "namespace", source: 'import * as build from "std/build";\nbuild.project({});' },
+		{ name: "mixed", source: 'import { project, type project as Fn } from "std/build";\nproject({});' },
+		{ name: "mixed reverse", source: 'import { type project, project as config } from "std/build";\nconfig({});' },
+		{ name: "alias beside a local", source: 'import { project as config } from "std/build";\n' + local + '\nconfig({});' },
+	];
+	for (let i: int32 = 0; i < valueCases.length; i += 1) {
+		const cell = valueCases[i];
+		const dir = `${root}/valueBinding${i}`;
+		ensureDir(dir);
+		const file = `${dir}/build.ms`;
+		put(file, cell.source + graph + usesDep);
+		const add = run(dir, command);
+		const content = try readFile(file) catch "";
+		record(`add edits the value binding (${cell.name})`, "passed|exact|binding-ok", [
+			passes(add),
+			content == cell.source.replace("{}", edited) + graph + usesDep ? "exact" : "wrong edit",
+			run(dir, ["build", "--colors=off"]),
+		].join("|"));
+	}
+	const mixedScaffold = `${root}/mixedScaffold`;
+	ensureDir(mixedScaffold);
+	const mixed = 'import { project, type project as Fn } from "std/build";' + graph + usesDep;
+	const mixedFile = `${mixedScaffold}/build.ms`;
+	put(mixedFile, mixed);
+	const added = run(mixedScaffold, command);
+	const scaffold = try readFile(mixedFile) catch "";
+	const expected = `project({\n\t${devDeps},\n});\n${mixed}`;
+	record("add reuses the value specifier in a mixed import", "passed|reused|binding-ok", [
+		passes(added), scaffold == expected ? "reused" : "wrong edit",
+		run(mixedScaffold, ["build", "--colors=off"]),
+	].join("|"));
+
+	const refused = [
+		{ name: "local function", source: local },
+		{ name: "shadowed import", source: 'import { project } from "std/build";\n' + local },
+		{ name: "type clause", source: 'import type { project } from "std/build";' },
+		{ name: "type specifier", source: 'import { type project } from "std/build";' },
+		{ name: "type alias first", source: 'import { type project, project as config } from "std/build";\nproject({});' },
+		{ name: "two declarations", source: 'import { project } from "std/build";\nproject({});\nproject({});' },
+		{ name: "nonliteral settings", source: 'import { project } from "std/build";\nconst options = {};\nproject(options);' },
+		{ name: "unbound nested use", source: 'console.log(project({}));' },
+	];
+	for (let i: int32 = 0; i < refused.length; i += 1) {
+		const cell = refused[i];
+		const dir = `${root}/refusedBinding${i}`;
+		ensureDir(dir);
+		const file = `${dir}/build.ms`;
+		put(file, cell.source + graph + 'export default systemCommand(["echo", "untouched"]);\n');
+		const before = readFileBytes(file);
+		const add = run(dir, command);
+		const after = readFileBytes(file);
+		record(`add refuses byte-identically (${cell.name})`, "refused|unchanged", [
+			add.startsWith("exit 1:") && add.includes("using a value import") ? "refused" : add,
+			before.ok && after.ok && before.value.toHex() == after.value.toHex()
+				? "unchanged" : "changed",
+		].join("|"));
+	}
+	const dir = `${root}/projectProperty`;
+	ensureDir(dir);
+	put(`${dir}/build.ms`, 'const metadata = { project: "label" };\n' +
+		'const label = metadata.project;' + graph + usesDep);
+	record("a property named project does not block adding settings", "passed|binding-ok", [
+		passes(run(dir, command)), run(dir, ["build", "--colors=off"]),
+	].join("|"));
+}
+
+if (argv.includes("--project-binding")) {
+	projectBindingChecks();
+	report();
+}
 if (argv.includes("--generated-entry")) {
 	generatedEntryChecks();
 	report();
@@ -205,6 +289,7 @@ if (argv.includes("--command-env-cache")) {
 }
 buildCorrectness();
 if (argv.includes("--build-correctness")) report();
+projectBindingChecks();
 commandEnvironmentCache();
 
 ensureDir(`${root}/lib`);
