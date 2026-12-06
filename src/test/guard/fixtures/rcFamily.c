@@ -1,4 +1,6 @@
+#include <errno.h>
 #include <signal.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -16,24 +18,27 @@ static void arcAllocPlainTyped(void* unused) {
 }
 
 static int32_t childAbortsWithMismatch(childOp op, void* cell) {
-	int out[2];
-	if (pipe(out) != 0) return -1;
+	FILE* log = tmpfile();
+	if (!log) return -1;
 	pid_t pid = fork();
-	if (pid < 0) return -1;
+	if (pid < 0) { fclose(log); return -1; }
 	if (pid == 0) {
-		dup2(out[1], 2);
-		close(out[0]);
+		if (dup2(fileno(log), STDERR_FILENO) < 0) _exit(1);
 		op(cell);
 		_exit(0);
 	}
-	close(out[1]);
-	char msg[512] = {0};
-	ssize_t n = read(out[0], msg, sizeof(msg) - 1);
-	close(out[0]);
-	int status = 0;
-	waitpid(pid, &status, 0);
-	bool aborted = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
-	return aborted && n > 0 && strstr(msg, "RC-FAMILY MISMATCH") != NULL ? 1 : 0;
+	int status;
+	pid_t waited;
+	do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+	bool mismatch = false;
+	if (waited == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT && fseek(log, 0, SEEK_SET) == 0) {
+		char line[512];
+		while (fgets(line, sizeof(line), log)) {
+			if (strstr(line, "RC-FAMILY MISMATCH")) { mismatch = true; break; }
+		}
+	}
+	fclose(log);
+	return mismatch;
 }
 
 int32_t msTestPlainDecrefAborts(void* cell) { return childAbortsWithMismatch(plainDecref, cell); }
