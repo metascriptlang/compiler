@@ -611,6 +611,65 @@ or of a block above 4032 B; why a one-branch function ahead of `msHeapFree` cost
 that keeps the owner's free-list head in the region while four threads free (trace `T5`: 72.2 to 53.8 ns a
 message under gcc in the harness) is not built.
 
+## Side by side with Nim's allocator at the arc's close — rtx quiet and M3 Max, 2026-12-05 to 2026-12-06
+
+`runtime/allocator.c` of main `09c53ab8bdf` (tree `7410f6f2f0b3`, the file unchanged since `c55c8904bb4`) against
+Nim `15dd34468`'s, compiled as above. rtx in a quiet window (load 0.98 to 2.46), 15 interleaved repeats, gcc 15.2
+and the bundle clang; a cell is apart only when p10, p25 and the median order the same way and the median gap
+exceeds either arm's p25-p10 spread. Raw output, drivers and scripts: `~/metascript/.wt/runtime-allocator.probes/side1205/`
+(`x86/quiet.out`, `summary.out`, `report.md`; `mac/t1.txt`, `t2.txt`, `report.md`).
+
+Medians in ns, ours / Nim:
+
+| row | gcc | clang |
+|---|---|---|
+| take and free with 64 live, 16 B | 1.95 / 2.82 | 2.06 / 3.72 |
+| the same, 256 B | 2.72 / 3.21 | 2.60 / 3.57 |
+| the same, 2 KiB | 3.52 / 3.41 | 3.54 / 4.15 |
+| the same, 64 KiB | 13.20 / 10.57 | 10.36 / 13.34 |
+| classes interleaved, 8 | 2.92 / 3.31 | 3.51 / 5.12 |
+| 200,000 of 2 KiB taken then freed | 190.59 / 185.59 | 188.79 / 185.50 |
+| a free alone, 256 B | 7.57 / 5.83 | 7.60 / 5.75 |
+| a free by another thread, 32 B / 256 B / 2 KiB | 4.80 / 4.27, 9.81 / 7.23, 17.43 / 10.90 | 4.89 / 4.47, 9.82 / 7.13, 18.03 / 10.83 |
+| the owner's take after those frees, 32 B / 256 B / 2 KiB | 2.89 / 2.03, 8.71 / 15.91, 16.84 / 20.80 | 2.95 / 2.83, 8.53 / 16.06, 17.20 / 21.32 |
+| four freers, a ring each, 32 B / 2 KiB | 15.32 / 37.49, 25.20 / 31.35 | 15.93 / 37.12, 23.48 / 30.88 |
+| an owner feeding four freers, 32 B / 256 B | 38.09 / 39.02, 33.55 / 39.96 | 38.80 / 38.33, 33.45 / 39.99 |
+
+Under clang ours is lower in every single-thread take and free row. A burst of 200,000 blocks of 2 KiB freed at
+once is resident at 785 / 785 / 577 / 337 / 4 MB 0 / 10 / 12 / 16 / 30 s after the frees (gcc, one run); Nim
+keeps 785 MB. Where ours is higher the cause is a law already measured above: the claim on a free by another
+thread, the mark load on the owner's own free, pages going back on time on a big take and free, the header line
+when four threads free an owner's 32 to 64 B blocks.
+
+The 2 KiB bulk row is the cost of RT-52, the exact free count of a chunk. Page faults (200,476), `mmap` (71),
+`munmap` (1), `madvise` (0) and kernel instructions are equal in both arms; the gap is in user space
+(`count2048.out`, `small2048.out`, five runs each, rtx under load, so only counts and paired cycles hold):
+
+| user space a cell, ours / Nim | instructions gcc | instructions clang | cycles clang | L1 misses clang |
+|---|---|---|---|---|
+| 2,000 blocks, 2,000 rounds (cache-resident) | 129.2 / 82.2 | 119.2 / 94.2 | 51.0 / 46.0 | 4.52 / 4.43 |
+| 200,000 blocks, 20 rounds | 148.6 / 94.5 | 136.0 / 108.8 | 249.4 / 212.5 | 9.21 / 8.88 |
+
+At 2 KiB a chunk holds one cell, so every free turns a full chunk into an empty one. Nim lends the freed cell to
+its class's active chunk (`lib/system/alloc.nim:1150-1162`) and touches no list. Ours relists the chunk behind the
+class head and queues it for the timed return, and the next take unlinks it and reads its header, a cold line once
+the blocks outgrow the cache. An IBS op profile of the cache-resident run under clang puts 318 of the 359 samples
+ours has above Nim in `msHeapRelistSmall` and `msHeapNoteEmptied` (ours 2,089, Nim 1,730; the take side level at
+930 against 960). Lending makes the count a guess, which the timed return and the second-free refusal read, so it
+stays out. The first round adds the slow path that opens each chunk (gcc calls `msHeapReturnOld` and
+`msHeapReceive` there, 252 and 135 samples of the bulk run), which is why gcc's gap over the 4-round row is 86
+instructions a cell against 47 cache-resident.
+
+Not traced, by the person's decision (2026-12-06): the owner's take at 32 B after another thread's frees, +0.86
+gcc and +0.12 clang here, the 0.9 ns already found without another thread in the 2026-11-22 section.
+
+Apple silicon (M3 Max at load 11 to 21, two runs of 15; m1m never had six free cores in 95 minutes): every row
+rtx also has that separates there goes the way it goes on rtx under clang; the 2 KiB bulk row does not separate (take and free 171.96 against 172.52,
+Apple clang, run 1).
+
+Not measured: a quiet Apple silicon host, Windows, instructions for the threaded rows, the burst's page curve
+under clang or more than once.
+
 ## The actor send's pid lookup — rtx and m1m, 2026-11-19
 
 A send resolves its pid through `msActorFromPidSlot`, which publishes the shell in a hazard slot and reads the
