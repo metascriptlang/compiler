@@ -69,6 +69,12 @@ test "the standalone and gate targets keep their C tier shard contracts" {
 	assert split.value.includes(`${entry} --tests-shard=3/4`);
 }
 
+test "the release ladder runs both debug handoff halves under the normal test budget" {
+	const plan = dryRun(["-DtestMode=debug", "-Dlanes=tests.handoff0,tests.handoff1"]);
+	assert plan.ok, plan.ok ? "" : diagnostic(plan.error);
+	for (const half of ["0/2", "1/2"]) assert plan.value.includes(`test --time src/test/handoff/index.ms --tests-in-dir --tests-shard=${half}`);
+}
+
 test "TSan reads SAN's threaded-list artifact, not its stdout" {
 	const ran = dryRun(["-Dlanes=san,tsan"]);
 	assert ran.ok, ran.ok ? "" : diagnostic(ran.error);

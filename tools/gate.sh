@@ -526,12 +526,14 @@ unrun_claims() {
 }
 
 test_jobs() {
-  local f i
+  local f i count
   for f in $TIERS; do
-    case " $SHARDED_TIERS " in
-      *" $f "*) if [ "$TEST_SHARDS" -gt 1 ]; then for ((i = 0; i < TEST_SHARDS; i++)); do printf '%s %s\n' "$f" "$i/$TEST_SHARDS"; done; continue; fi ;;
-    esac
-    printf '%s -\n' "$f"
+    count=1
+    case " $SHARDED_TIERS " in *" $f "*) count=$TEST_SHARDS ;; esac
+    if [ "${release:-0}" -eq 1 ] && [ "$f" = src/test/handoff/index.ms ]; then count=2; fi
+    if [ "$count" -gt 1 ]; then
+      for ((i = 0; i < count; i++)); do printf '%s %s\n' "$f" "$i/$count"; done
+    else printf '%s -\n' "$f"; fi
   done
 }
 
