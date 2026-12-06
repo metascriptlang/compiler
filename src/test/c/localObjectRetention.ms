@@ -33,7 +33,7 @@ function libObjects(dir: string): string[] {
 	return found;
 }
 
-function ageCache(dir: string): boolean {
+function ageCache(dir: string): string {
 	const cache = cacheOf(dir);
 	const paths: string[] = [];
 	for (const name of readDir(cache)) {
@@ -41,8 +41,9 @@ function ageCache(dir: string): boolean {
 		paths.push(`${cache}/${name}`);
 	}
 	const stamp = execFileResult("date", ["-d", "2 days ago", "+%Y%m%d%H%M"]);
-	if (stamp.exitCode != 0) return false;
-	return execFileResult("touch", ["-t", stamp.output.trim(), ...paths]).exitCode == 0;
+	if (stamp.exitCode != 0) return `date failed (${stamp.exitCode}): ${stamp.errorOutput}`;
+	const touched = execFileResult("touch", ["-t", stamp.output.trim(), ...paths]);
+	return touched.exitCode == 0 ? "" : `touch -t ${stamp.output.trim()} failed (${touched.exitCode}): ${touched.errorOutput}; paths ${paths.join(" ")}`;
 }
 
 function project(dir: string): void {
@@ -65,7 +66,7 @@ function olderVersionsAfterAFreshOne(dropRecord: boolean): string {
 				if (name.endsWith(".versions")) remove(`${cacheOf(dir)}/${name}`);
 			}
 		}
-		if (!ageCache(dir)) error = "touch failed";
+		error = ageCache(dir);
 	}
 	if (error == "") error = build(dir, `${work}/s`, "vc");
 	const after = error == "" ? libObjects(dir) : [];
@@ -76,14 +77,24 @@ function olderVersionsAfterAFreshOne(dropRecord: boolean): string {
 	return lost.length == 0 ? "" : `removed ${lost.join(" ")}; before ${older.join(" ")}; after ${after.join(" ")}`;
 }
 
+function inProjectCache(dropRecord: boolean): string {
+	const prev = env.get("MSC_CACHE_DIR");
+	env.delete("MSC_CACHE_DIR");
+	try {
+		return olderVersionsAfterAFreshOne(dropRecord);
+	} finally {
+		if (prev != "") env.set("MSC_CACHE_DIR", prev);
+	}
+}
+
 test "a version two days unused is still there after another version of its module is published" {
 	if (!posix) return;
-	const failed = olderVersionsAfterAFreshOne(false);
+	const failed = inProjectCache(false);
 	assert failed == "", failed;
 }
 
 test "the versions an older compiler left without a record are kept just the same" {
 	if (!posix) return;
-	const failed = olderVersionsAfterAFreshOne(true);
+	const failed = inProjectCache(true);
 	assert failed == "", failed;
 }
