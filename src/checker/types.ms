@@ -3454,7 +3454,7 @@ export function isPlainObjectType(t: Type | null): boolean {
 	if (held.kind == TypeKind.GenericInstance && distinctBody(held) != null) {
 		return getBuiltinKind(held.typeExtra) != BuiltinKind.Proxy && isPlainObjectType(distinctBody(held));
 	}
-	if (held.kind == TypeKind.Ptr || runtimeClassSym(held) != null) return false;
+	if (held.kind == TypeKind.Ptr || declaresClass(held)) return false;
 	const body = peelToStructOrUnion(held);
 	return body != null && body.kind == TypeKind.Struct && !isMaybeType(body) && (body.sym == null || body.sym.symbolKind != SymbolKind.Class);
 }
@@ -5200,6 +5200,11 @@ export function runtimeClassSym(body: Readonly<Type | null>): Readonly<Symbol | 
 function runtimeClassSymOf(cls: Readonly<Type | null>, instance: boolean): Readonly<Symbol | null> {
 	if (cls == null || cls.kind != TypeKind.Struct || cls.sym == null || cls.sym.symbolKind != SymbolKind.Class) return null;
 	return instance && cls.sym.symFlags.has(SymbolFlag.ImportC) ? null : cls.sym;
+}
+
+function declaresClass(body: Readonly<Type>): boolean {
+	const cls = body.kind == TypeKind.GenericInstance ? genericInstanceClass(body) : body;
+	return cls != null && cls.kind == TypeKind.Struct && cls.sym != null && cls.sym.symbolKind == SymbolKind.Class;
 }
 
 function genericInstanceClass(gi: Type): Type | null;
