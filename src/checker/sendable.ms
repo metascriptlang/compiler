@@ -547,6 +547,8 @@ function routineParts(sym: Symbol | null): Node | null {
 	return dn != null && (dn.kind == NodeKind.MethodDecl || dn.kind == NodeKind.FunctionDecl) ? dn : null;
 }
 
+// A module `const` bound to an arrow or function expression is a routine of the module-state
+// refusal, represented by its VariableDecl; a `let` closure stays module state.
 function closureConstDecl(sym: Symbol | null): Node | null {
 	if (sym == null || sym.symbolKind != SymbolKind.Variable || !hasFlag(sym, SymbolFlag.Global) || hasFlag(sym, SymbolFlag.Mutable)) return null;
 	const dn = sym.declNode;
@@ -1008,7 +1010,6 @@ function findJsSideHit(
 	program: Node,
 	touching: Node[],
 	roots: Node[],
-	uses: StateUse[],
 ): JsSideHit | null {
 	let found: JsSideHit | null = null;
 	const visit = (node: Node, enclosing: Node | null): void => {
@@ -1021,8 +1022,7 @@ function findJsSideHit(
 			const callee = calleeRoutine(ctx, node);
 			const callsTouching =
 				callee != null && touching.includes(callee) && !roots.includes(callee);
-			const readsWasmState = sharedStateRead(node) && uses.some((u) => u.sym == node.resolvedSym);
-			if (readsWasmState || callsTouching) {
+			if (sharedStateRead(node) || callsTouching) {
 				found = { site: node, inside };
 				return;
 			}
@@ -1045,8 +1045,13 @@ function refuseJsSideHit(
 		hit.inside == null ? "top-level code" : `'${routineName(hit.inside!)}'`;
 	const at = `${site.location.line}:${site.location.column}`;
 	if (sharedStateRead(site)) {
-		const use = uses.find((u) => u.sym == site.resolvedSym);
-		if (use == null) throw new Error(`internal: the JS-side read at ${at} names state no wasm-placed code uses`);
+		let use = uses[0];
+		for (const u of uses) {
+			if (u.sym == site.resolvedSym) {
+				use = u;
+				break;
+			}
+		}
 		addError(
 			ctx,
 			`${stateLabel(site)} is used by wasm-placed function '${routineName(use.root)}'${throughOf(use)} and also by ${where} at ${at}, which runs on the JS side: JS and wasm each keep their own copy of module state, so neither sees the other's changes\n` +
@@ -1098,7 +1103,7 @@ function refuseSharedModuleState(
 	if (uses.length == 0) return;
 	closeOverCallers(ctx, w, touching);
 	if (refuseExportedStateRoutine(ctx, touching, roots)) return;
-	const hit = findJsSideHit(ctx, program, touching, roots, uses);
+	const hit = findJsSideHit(ctx, program, touching, roots);
 	if (hit != null) refuseJsSideHit(ctx, hit, uses);
 }
 
