@@ -3243,12 +3243,21 @@ function pendingBody(gi: Readonly<Type>, declaredParams: string): boolean {
 
 function fieldsResolved(base: Readonly<Type>): boolean {
 	const state = base.sym.state;
-	return state == SymbolState.Shaped || state == SymbolState.Checking || state == SymbolState.Checked;
+	if (state != SymbolState.Shaped && state != SymbolState.Checking && state != SymbolState.Checked) return false;
+	return !awaitsStructFields(base);
+}
+
+function awaitsStructFields(base: Readonly<Type>): boolean {
+	const decl = base.sym.declNode;
+	if (decl == null || (decl.kind != NodeKind.InterfaceDecl && decl.kind != NodeKind.StructDecl) || base.typeNames.length > 0) return false;
+	const d = decl.data as InterfaceDeclData;
+	return d.interfaceFields.length > 0 || d.interfaceExtends.length > 0;
 }
 
 function phantomShaped(base: Readonly<Type>): boolean {
 	if (base.kind != TypeKind.Struct || base.sym == null) return false;
-	if (base.sym.symbolKind != SymbolKind.Struct && base.sym.symbolKind != SymbolKind.Class) return false;
+	const declared = base.sym.symbolKind;
+	if (declared != SymbolKind.Struct && declared != SymbolKind.Class && declared != SymbolKind.Interface) return false;
 	if (!fieldsResolved(base)) return false;
 	for (const field of base.typeChildren) {
 		if (field.kind == TypeKind.TypeReference || isUnresolvedType(field) || hasGenericParams(field)) return false;
