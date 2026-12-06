@@ -366,7 +366,9 @@ function collectSpanSources(span: Node, definitionOf: ((local: Node) => Node | n
 	if (depth > SPAN_CHAIN_LIMIT) throw new Error("internal: the span at " + span.location.line + ":" + span.location.column + " is cut from spans nested more than " + SPAN_CHAIN_LIMIT + " deep");
 	let s = skipConvDfa(span);
 	while (s.kind == NodeKind.HiddenDeref) s = skipConvDfa((s.data as HiddenDerefData).expr);
-	if (s.kind == NodeKind.Identifier) {
+	if (isSpanTyped(span) && isCountedStorage(s.nodeType) && isStoragePath(s)) {
+		addStorage(out, s, definitionOf, depth);
+	} else if (s.kind == NodeKind.Identifier) {
 		const def = definitionOf != null && (isSpanTyped(s) || isBorrowTyped(s)) ? definitionOf(s) : null;
 		if (def != null) collectSpanSources(def, definitionOf, out, depth + 1);
 	} else if (s.kind == NodeKind.ArrayAccess) {
