@@ -1,22 +1,5 @@
-#define MSOS_BARE 1
-#undef MS_HEAP_USE_MALLOC
-#define MS_HEAP_USE_MALLOC 0
-#define MS_HEAP_FRESH_PAGES_ZERO 1
-#undef MS_ALLOCATOR_H
-#define msHeapAlloc msHeapZeroProbeAlloc
-#define msHeapCalloc msHeapZeroProbeCalloc
-#define msHeapAlloc0 msHeapZeroProbeAlloc0
-#define msHeapRealloc msHeapZeroProbeRealloc
-#define msHeapRealloc0 msHeapZeroProbeRealloc0
-#define msHeapFree msHeapZeroProbeFree
-#define msHeapReset msHeapZeroProbeReset
-#define msHeapThreadRelease msHeapZeroProbeThreadRelease
-#define msHeapThreadFlush msHeapZeroProbeThreadFlush
-#define msHeapTryAllocPages msHeapZeroProbeTryAllocPages
-#define msHeapDeallocPages msHeapZeroProbeDeallocPages
-#define msHeapResetPages msHeapZeroProbeResetPages
-#define msHeapOutOfMemory msHeapZeroProbeOutOfMemory
-#include "../../../../runtime/allocator.c"
+#include "runtime/allocator.h"
+#include "runtime/allocatorInternals.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,7 +12,7 @@ enum { UNTOUCHED = 0xa5 };
 _Alignas(4096) static unsigned char ram[256 * 1024];
 static size_t position;
 
-void* msHeapTryAllocPages(size_t bytes) {
+void* msProbeTryAllocPages(size_t bytes) {
 	if (bytes > sizeof(ram) - position) return NULL;
 	void* p = ram + position;
 	memset(p, UNTOUCHED, bytes);
@@ -37,10 +20,16 @@ void* msHeapTryAllocPages(size_t bytes) {
 	return p;
 }
 
-void msHeapDeallocPages(void* p, size_t bytes) { (void)p; (void)bytes; }
-void msHeapResetPages(void) { position = 0; }
+void msProbeDeallocPages(void* p, size_t bytes) { (void)p; (void)bytes; }
+void msProbeResetPages(void) { position = 0; }
 
-_Noreturn void msHeapOutOfMemory(void) {
+_Noreturn void msProbeFreedTwice(void* p) {
+	(void)p;
+	fprintf(stderr, "GUARD-FAIL allocator zero %s: a block was freed twice\n", phase);
+	abort();
+}
+
+_Noreturn void msProbeOutOfMemory(void) {
 	fprintf(stderr, "GUARD-FAIL allocator zero %s: unexpected OOM\n", phase);
 	abort();
 }
@@ -50,6 +39,7 @@ static void checkBytes(const unsigned char* p, size_t size, unsigned char value)
 }
 
 int32_t msAllocatorZeroChecks(void) {
+	msHeapReset();
 	phase = "a fresh small cell keeps the page source's bytes";
 	unsigned char* first = msHeapCalloc(1, 96);
 	checkBytes(first, 96, UNTOUCHED);

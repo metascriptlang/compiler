@@ -146,7 +146,7 @@ static void msHeapCopy(void* dest, const void* source, size_t size) {
 }
 #endif
 
-#include "allocatorLayout.h"
+#include "allocatorInternals.h"
 
 static msHeapHandle* msHeapOwnerOf(msHeapRegion* a) {
     return (msHeapHandle*)((unsigned char*)a - offsetof(msHeapHandle, region));
@@ -790,10 +790,6 @@ static void msHeapRemoveSmall(msHeapRegion* a, msHeapSmall* chunk) {
     if (chunk->prev) chunk->prev->next = chunk->next;
     else a->small[slot] = chunk->next;
     chunk->next = chunk->prev = NULL;
-}
-
-static msHeapChunk* msHeapPage(void* p) {
-    return (msHeapChunk*)((uintptr_t)p & ~((uintptr_t)MS_HEAP_PAGE_SIZE - 1));
 }
 
 static __attribute__((noinline)) void msHeapShelveSmall(msHeapRegion* a, msHeapSmall* chunk) {
