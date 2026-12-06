@@ -47,9 +47,11 @@ const WIDTHS: boolean[] = [];
 if (aesGcm512Available()) WIDTHS.push(true);
 if (aesGcm256Available()) WIDTHS.push(false);
 
-test "the wide kernels report the same availability twice" {
-	assert aesGcm512Available() == WIDTHS.includes(true);
-	assert aesGcm256Available() == WIDTHS.includes(false);
+test "the 512-bit kernel is offered only where the 256-bit one is, and neither off x86" {
+	assert !aesGcm512Available() || aesGcm256Available();
+	when (arm64) {
+		assert WIDTHS.length == 0;
+	}
 }
 
 const KEY_SIZES: int32[] = [16, 24, 32];

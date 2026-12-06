@@ -95,8 +95,10 @@ function xorCase(length: int32, counter: uint32, srcOff: int32, dstOff: int32): 
 
 const runs = chacha512Available();
 
-test "the 512-bit kernel reports the same availability twice" {
-	assert chacha512Available() == runs;
+test "the 512-bit kernel is never offered off x86" {
+	when (arm64) {
+		assert !runs;
+	}
 }
 
 test "the reference block gives the RFC 8439 section 2.3.2 vector" {
