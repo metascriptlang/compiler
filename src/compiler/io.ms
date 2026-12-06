@@ -1,9 +1,10 @@
 // MetaScript Compiler CLI — File I/O and shared error helpers
 
-import { exit, platform } from "std/process";
+import { env, exit, platform } from "std/process";
 import { readFile, writeFile, ensureDir as fsEnsureDir, rename, remove, isExecutable, chmod } from "std/fs";
 import { writeTmp, copyTmp } from "../utils/stampDirs";
 import { error, dim } from "../utils/color";
+import { tmpDir } from "../utils/path";
 import { msModuleExtensions, stripMsModuleExtension } from "../module/resolver";
 
 
@@ -32,6 +33,17 @@ export function ensureDir(dir: string): void {
 
 // -- Atomic file publish (concurrent-build safety) --
 
+const PUBLISH_PAUSE_VARIABLE = "MSC_TEST_PUBLISH_PAUSE_MS";
+
+export function testOnlyPublishPause(): void {
+	const text = env.get(PUBLISH_PAUSE_VARIABLE);
+	if (text == "") return;
+	const ms = text.parseInt() as number;
+	if (!(ms >= 0)) throw new Error(`internal: ${PUBLISH_PAUSE_VARIABLE} is '${text}', expected a whole number of milliseconds`);
+	const until = performance.now() + ms;
+	while (performance.now() < until) {}
+}
+
 // POSIX-semantics rename with a bounded retry. The swap itself is atomic
 // (msFsRename replaces an existing target on every OS); the retry only
 // covers the Windows window where a concurrent reader — e.g. a linker
@@ -40,6 +52,7 @@ export function ensureDir(dir: string): void {
 // so the backoff is a short bounded busy pause; the common case succeeds
 // on the first attempt and never pauses.
 export function renameReplace(src: string, dst: string): boolean {
+	testOnlyPublishPause();
 	const deadline = performance.now() + 250;
 	while (true) {
 		const r = rename(src, dst);
@@ -141,4 +154,19 @@ test "replaceExt strips every MetaScript source extension" {
 test "replaceExt appends to a non-MetaScript name" {
 	assert replaceExt("foo.ts", ".c") == "foo.ts.c";
 	assert replaceExt("foo.rs", "") == "foo.rs";
+}
+
+test "a publish pause holds atomicWriteFile before its rename and an unset variable holds nothing" {
+	const path = `${tmpDir()}/msc-io-pause-${performance.now()}`;
+	const unsetAt = performance.now();
+	assert atomicWriteFile(path, "one");
+	const unset = performance.now() - unsetAt;
+	env.set(PUBLISH_PAUSE_VARIABLE, "80");
+	const pausedAt = performance.now();
+	assert atomicWriteFile(path, "two");
+	const paused = performance.now() - pausedAt;
+	env.delete(PUBLISH_PAUSE_VARIABLE);
+	remove(path);
+	assert paused >= 80;
+	assert unset < 80;
 }
