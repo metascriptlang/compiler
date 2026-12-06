@@ -414,10 +414,15 @@ export function planNamedJsCalls(
 	wasmNamesOf: (modulePath: string) => Result<string[], string>,
 	exportsOf: (modulePath: string) => ExportedSymInfo[],
 ): void {
-	for (const d of named) {
+	const ordered = named.slice();
+	ordered.sort((a, b) => a.modulePath != b.modulePath ? (a.modulePath < b.modulePath ? -1 : 1)
+		: a.decl.location.line != b.decl.location.line ? a.decl.location.line - b.decl.location.line
+		: a.decl.location.column - b.decl.location.column);
+	for (const d of ordered) {
 		const sym = d.decl.resolvedSym;
 		if (!isExternFunction(d.decl) || sym == null) continue;
 		const name = declName(d.decl);
+		if (named.some((o) => o != d && o.modulePath == d.modulePath && declName(o.decl) == name)) continue;
 		if (plan.calls.some((c) => c.modulePath == d.modulePath && c.name == name)) continue;
 		const inWasm = wasmNamesOf(d.modulePath);
 		if (!inWasm.ok || inWasm.value.includes(name)) continue;
@@ -700,7 +705,7 @@ test "a getter, a constructor, a field initializer and a lifecycle hook that run
 	installJsOnly(null);
 }
 
-function jmsPlan(domSource: string, reachedNames: string[], wasmNames: string[], bindNamed: boolean = false): JsCallPlan {
+function jmsPlan(domSource: string, reachedNames: string[], wasmNames: string[], bindNamed: boolean = false, reversed: boolean = false): JsCallPlan {
 	resetBuildState();
 	const entryPath = canonicalModulePath("src/m.ms");
 	const domPath = canonicalModulePath("src/dom.jms");
@@ -719,7 +724,9 @@ function jmsPlan(domSource: string, reachedNames: string[], wasmNames: string[],
 	const reached = reachedNames.map((n: string): JsOnlyDecl => noted.get(declNamed(program, n))!);
 	const wasmNamesOf = (modulePath: string): Result<string[], string> => Result.ok(wasmNames);
 	const plan = planJsCalls(reached, entryPath, wasmNamesOf);
-	if (bindNamed) planNamedJsCalls(plan, noted.values(), entryPath, wasmNamesOf, (modulePath: string): ExportedSymInfo[] => []);
+	const named = noted.values();
+	if (reversed) named.reverse();
+	if (bindNamed) planNamedJsCalls(plan, named, entryPath, wasmNamesOf, (modulePath: string): ExportedSymInfo[] => []);
 	return plan;
 }
 
@@ -732,6 +739,22 @@ test "a JS-only extern no wasm-placed code calls is bound after the reached ones
 	const plan = jmsPlan(HYP_AND_NOW, ["hyp"], [], true);
 	assert plan.errors.length == 0;
 	assert plan.calls.length == 2 && plan.calls[0].name == "hyp" && plan.calls[1].name == "now" && plan.calls[1].exported;
+}
+
+test "unreached JS-only externs are bound in declaration order whatever order they are found in" {
+	const source = ["c", "a", "d", "b"].map((n) => `export extern function ${n}(): int32 from "(1)";`).join("\n");
+	for (const reversed of [false, true]) {
+		const plan = jmsPlan(source, [], [], true, reversed);
+		assert plan.calls.map((c) => c.name).join(",") == "c,a,d,b";
+	}
+}
+
+test "an unreached JS-only extern declared twice under one name is left unbound" {
+	const plan = jmsPlan([
+		'export extern function f(x: int32): int32 from "a(#)";',
+		'export extern function f(x: string): int32 from "b(#)";',
+	].join("\n"), [], [], true);
+	assert plan.errors.length == 0 && plan.calls.length == 0;
 }
 
 test "an unreached JS-only extern the wasm half declares itself is not bound" {
