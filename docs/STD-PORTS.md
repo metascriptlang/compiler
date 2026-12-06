@@ -350,7 +350,14 @@ Reduced, the rest kept below: `os.h` 31 lines (`444fbd2db0f`; only the Windows r
 `net/socket.h` 687 to 230 lines (`10201ecea3a..fcbad015f9d`); `bigint/bigint.c` 34 lines
 (`e2318c1a1be`, `281287342dd`, `c12a8ed478a`, then the kernel swap below); `fs` readFile (`a3a97a2492a`);
 `core/system.c` exception clearing, `msExit`, `msNumLitConv` (`3ff4e63eccc`); the string append
-path (`b5cfb104230`).
+path (`b5cfb104230`); `allocatorPages.c` 261 to 44 lines: the page source and discard calls for Windows, POSIX
+(Apple `MADV_FREE_REUSABLE` branch included) and bare wasm32 are `std/core/system/heap/pages.cms`; the static
+arena stays C because the earlier form with the arena in std put it into the bss of the
+`-DMS_HEAP_USE_MALLOC=1` bare debug build, which never uses it (344 to 266296 bytes, rtx); with the arena in C that
+build's bss is 344 again (`size`, rtx).
+The rounding guard observes the real `madvise`/`mprotect` through `--passC=-Dmadvise=...` interposition,
+built `--lto=off` because the Apple linker drops the interposed `mprotect` definition under LTO (symptom
+measured on m1m; cause not traced).
 
 ### Kept, with the reason
 
@@ -383,7 +390,7 @@ path (`b5cfb104230`).
 
 Ask the owner before porting.
 
-- `runtime-allocator`: `allocator.c` 1521 with `allocator.h` 90, `allocatorPages.c` 261, `drc.c` 1218, `drc.h` 816,
+- `runtime-allocator`: `allocator.c` 1521 with `allocator.h` 90, `drc.c` 1218, `drc.h` 816,
   `promise/pool.c` 1105 with `promise/pool.h` 125, `promise/dispatchFull.c` 1836, `promise/awaitGroup.c` and `.h`,
   `promise/future.h`, `actor/*` (3023 lines), and the engines' core: `io/engine.h`,
   `engineReadiness.c`, `engineIOCP.c`, `engineUring.c`, `net/eventLoopUring.h` (their fs-watch
