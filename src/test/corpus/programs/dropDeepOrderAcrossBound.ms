@@ -1,5 +1,4 @@
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): raiser runtime error: expected an object, got value kind Array (the Ptr<Meta> taken of a class field), on the base compiler as well
 // @stdout: chain 50 ok 250 hooks
 // @stdout: chain 200000 ok 1000000 hooks
 // @stdout: tree 20 ok 61 hooks
