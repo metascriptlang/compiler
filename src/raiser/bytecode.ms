@@ -194,7 +194,7 @@ export enum RaiserOpcode {
 	EqVal,            // ABC: if raiserEqual(R[A], R[B]) skip C: kind and payload, a string by text
 	NeVal,            // ABC: if !raiserEqual(R[A], R[B]) skip C
 	FutureCombine,    // ABC: R[A] = a future settled from the futures in array R[A+1] by RaiserCombine B; Any fails with R[A+2]; C arguments
-	Box,              // ABC: R[A] (a Dyn register) = a box holding R[B], or nil when R[B] is nil; a Ref R[A] holds an integer R[B] as an Address handle
+	Box,              // ABC: R[A] (a Dyn register) = a box holding R[B], or nil when R[B] is nil; a Ref R[A] holds the Word R[B] as an Address handle, which every other opcode copies as it copies a handle
 	Unbox,            // ABC: R[A] = the value in the box R[B]; a nil box reads as nil, fatal into a Word register
 	LoadSlot,         // ABC: LoadField; an object NewObject laid out holds the field at the instruction's slot
 	StoreSlot,        // ABC: StoreField; an object NewObject laid out holds the field at the instruction's slot

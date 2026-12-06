@@ -30,6 +30,7 @@ export enum RaiserValueKind {
 	FieldAddr,  // address of an object field: intVal = object handle, floatVal = field name constant handle
 	Box,        // handle into RaiserArrayHeap.boxes: a dynamic value held by a Dyn register
 	BigInt,     // a string cell holding src/raiser/bigint.ms text, BIGINT_TYPE_INDEX in its header
+	Address,    // a host address a ref register holds: intVal = the handle (address << 3) | 7, which names no cell and carries no count
 }
 
 // A heap reference is one word: (index << 3) | heapKind, and 0 is nil. The word names its own heap,
@@ -79,7 +80,7 @@ export function handleKind(handle: int64): RaiserValueKind {
 		RaiserHeapKind.Object => RaiserValueKind.Object,
 		RaiserHeapKind.Future => RaiserValueKind.Future,
 		RaiserHeapKind.Box => RaiserValueKind.Box,
-		RaiserHeapKind.Address => RaiserValueKind.Int,
+		RaiserHeapKind.Address => RaiserValueKind.Address,
 	};
 }
 
@@ -90,13 +91,21 @@ function checkHeapKind(handle: int64): void {
 // The value a ref register's handle stands for.
 export function handleValue(h: int64): RaiserValue {
 	if (h == 0) return raiserNil();
-	if (handleTag(h) == (RaiserHeapKind.Address as int64)) return { kind: RaiserValueKind.Int, intVal: h >> HEAP_KIND_BITS, floatVal: 0.0 };
 	return { kind: handleKind(h), intVal: h, floatVal: 0.0 };
 }
 
 // The handle a ref register holds for an address: no address is the empty handle.
 export function addressHandle(address: int64): int64 {
 	return address == 0 ? 0 : (address << HEAP_KIND_BITS) | (RaiserHeapKind.Address as int64);
+}
+
+// The address an Address value stands for.
+export function addressOfHandle(handle: int64): int64 {
+	return handle >> HEAP_KIND_BITS;
+}
+
+export function raiserAddress(address: int64): RaiserValue {
+	return address == 0 ? raiserNil() : { kind: RaiserValueKind.Address, intVal: addressHandle(address), floatVal: 0.0 };
 }
 
 // A reference-holding value's kind must be the one its handle names; location values name the heap they point into.
@@ -109,6 +118,7 @@ export function handleAgrees(kind: RaiserValueKind, handle: int64): boolean {
 		RaiserValueKind.BigInt => isBigIntCell(handle),
 		RaiserValueKind.Future => tag == (RaiserHeapKind.Future as int64),
 		RaiserValueKind.Box => tag == (RaiserHeapKind.Box as int64),
+		RaiserValueKind.Address => tag == (RaiserHeapKind.Address as int64),
 		RaiserValueKind.Nil => handle == 0,
 		_ => true,
 	};
@@ -190,11 +200,11 @@ export function fieldAddrName(v: RaiserValue): string {
 
 export function kindFitsClass(kind: RaiserValueKind, cls: RaiserRegClass): boolean {
 	return match (kind) {
-		RaiserValueKind.Int => cls == RaiserRegClass.Word || cls == RaiserRegClass.Ref,
+		RaiserValueKind.Int => cls == RaiserRegClass.Word,
 		RaiserValueKind.Float => cls == RaiserRegClass.Float,
 		RaiserValueKind.Bool => cls == RaiserRegClass.Bool,
 		RaiserValueKind.Nil => cls == RaiserRegClass.Ref || cls == RaiserRegClass.Dyn,
-		RaiserValueKind.String | RaiserValueKind.Array | RaiserValueKind.Object | RaiserValueKind.Future | RaiserValueKind.BigInt => cls == RaiserRegClass.Ref,
+		RaiserValueKind.String | RaiserValueKind.Array | RaiserValueKind.Object | RaiserValueKind.Future | RaiserValueKind.BigInt | RaiserValueKind.Address => cls == RaiserRegClass.Ref,
 		RaiserValueKind.Box => cls == RaiserRegClass.Dyn,
 		RaiserValueKind.RegAddr | RaiserValueKind.GlobalAddr | RaiserValueKind.ElemAddr | RaiserValueKind.FieldAddr => false,
 		_ => { throw new Error(`internal: value kind ${kind} has no register class`); },
@@ -202,7 +212,7 @@ export function kindFitsClass(kind: RaiserValueKind, cls: RaiserRegClass): boole
 }
 
 export function holdsCount(kind: RaiserValueKind): boolean {
-	return kind >= RaiserValueKind.String && kind != RaiserValueKind.ElemAddr && kind != RaiserValueKind.FieldAddr;
+	return kind >= RaiserValueKind.String && kind != RaiserValueKind.ElemAddr && kind != RaiserValueKind.FieldAddr && kind != RaiserValueKind.Address;
 }
 
 // --- String Heap ---
@@ -508,7 +518,7 @@ export function raiserToBool(arr: RaiserArrayHeap, v: RaiserValue): boolean {
 		RaiserValueKind.Float => v.floatVal != 0.0 && v.floatVal == v.floatVal,
 		RaiserValueKind.String => heapStringLength(arr, v) > 0,
 		RaiserValueKind.BigInt => !bigIsZero(heapBigIntText(arr, v)),
-		RaiserValueKind.Array | RaiserValueKind.Object | RaiserValueKind.Future => true,
+		RaiserValueKind.Array | RaiserValueKind.Object | RaiserValueKind.Future | RaiserValueKind.Address => true,
 		RaiserValueKind.RegAddr | RaiserValueKind.GlobalAddr | RaiserValueKind.ElemAddr | RaiserValueKind.FieldAddr => true,
 	};
 }
@@ -525,7 +535,7 @@ export function raiserEqual(arr: RaiserArrayHeap, left: RaiserValue, right: Rais
 	if (a.kind != b.kind) return false;
 	return match (a.kind) {
 		RaiserValueKind.Nil => true,
-		RaiserValueKind.Bool | RaiserValueKind.Int | RaiserValueKind.Array | RaiserValueKind.Object => a.intVal == b.intVal,
+		RaiserValueKind.Bool | RaiserValueKind.Int | RaiserValueKind.Array | RaiserValueKind.Object | RaiserValueKind.Address => a.intVal == b.intVal,
 		RaiserValueKind.Float => a.floatVal == b.floatVal,
 		RaiserValueKind.String => heapStringEquals(arr, a, b),
 		RaiserValueKind.BigInt => bigIntEquals(a, b),
@@ -546,6 +556,7 @@ export function raiserToString(arr: RaiserArrayHeap, v: RaiserValue): string {
 		RaiserValueKind.BigInt => bigToString(heapBigIntText(arr, v), 10),
 		RaiserValueKind.Array => "[array]",
 		RaiserValueKind.Object => "[object]",
+		RaiserValueKind.Address => `[address ${addressOfHandle(v.intVal)}]`,
 		_ => "?",
 	};
 }
@@ -1577,7 +1588,6 @@ export function slotFits(cls: RaiserRegClass, val: RaiserValue): boolean {
 // The word a slot of class `cls` holds for a value that fits it.
 export function slotWord(cls: RaiserRegClass, val: RaiserValue): int64 {
 	if (cls == RaiserRegClass.Float) return val.kind == RaiserValueKind.Int ? msFloat64Bits(val.intVal as number) : msFloat64Bits(val.floatVal);
-	if (cls == RaiserRegClass.Ref && val.kind == RaiserValueKind.Int) return addressHandle(val.intVal);
 	return val.kind == RaiserValueKind.Nil ? 0 : val.intVal;
 }
 
@@ -2742,4 +2752,24 @@ test "readDyn reads through a box and passes anything else through" {
 	assert readDyn(arr, raiserFloat(1.5)).floatVal == 1.5;
 	assert raiserToBool(arr, box) && raiserToString(arr, box) == "9";
 	assert raiserEqual(arr, box, raiserInt(9));
+}
+
+test "an address handle is a reference-domain value that copies as itself and fits no integer register" {
+	const handle = addressHandle(4096);
+	const held = handleValue(handle);
+	assert held.kind == RaiserValueKind.Address && held.intVal == handle && addressOfHandle(held.intVal) == 4096;
+	assert kindFitsClass(RaiserValueKind.Address, RaiserRegClass.Ref) && !kindFitsClass(RaiserValueKind.Address, RaiserRegClass.Word);
+	assert !kindFitsClass(RaiserValueKind.Int, RaiserRegClass.Ref);
+	assert !holdsCount(RaiserValueKind.Address) && handleAgrees(RaiserValueKind.Address, handle);
+	assert raiserEqual(createArrayHeap(), held, raiserAddress(4096)) && !raiserEqual(createArrayHeap(), held, raiserAddress(4104));
+	assert raiserAddress(0).kind == RaiserValueKind.Nil;
+	const sArr = createArrayHeap();
+	const sObj = createStructHeap();
+	const dArr = createArrayHeap();
+	const dObj = createStructHeap();
+	const owner = heapAllocArray(sArr);
+	heapArrayPush(sArr, owner, held);
+	const copied = copyGraph(sArr, sObj, dArr, dObj, raiserArray(owner));
+	const got = heapArrayGet(dArr, copied.intVal, 0);
+	assert got.kind == RaiserValueKind.Address && got.intVal == handle;
 }
