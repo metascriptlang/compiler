@@ -2,9 +2,9 @@
 // std/core/promise/pool.cms, not runtime/promise/pool.c: the std module's C defines their C-ABI names
 // and the kept C does not. Runtime behaviour: corpus `poolThreadDestructionRunsLastRegisteredFirst`,
 // `spawnArrayJoinsAtEveryExit`, `exitHookTakesNull`. The await group and the await-slot pool are
-// std/core/promise/awaitGroup.cms too, except the group's Windows implementation and the wasm
-// targets' code, which stay in runtime/promise/awaitGroup.c behind its two guards. Runtime
-// behaviour: corpus `asyncSpawnGroupLoopCompletes`, `spawnGroupDestroysSecondError`, `422-spawnTimeoutWait`.
+// std/core/promise/awaitGroup.cms too, on every target but Windows, whose group implementation stays
+// in runtime/promise/awaitGroup.c behind its guard. Runtime behaviour: corpus `asyncSpawnGroupLoopCompletes`,
+// `spawnGroupDestroysSecondError`, `422-spawnTimeoutWait`.
 // The combinators read a future's fields, their input array and their atomic counters in
 // std/core/promise/combinator.cms, through views of the C layouts, not through shims of
 // runtime/promise/combinatorMs.h. Runtime behaviour: corpus `promiseCombinatorsSettle`,
@@ -26,7 +26,7 @@ function definesIn(text: string, name: string): boolean {
 	return false;
 }
 
-function moduleC(suffix: string, files: string[][]): string {
+function moduleC(suffix: string, files: string[][], flags: string[] = []): string {
 	const root = cwd();
 	const mscEnv = env.get("MSC");
 	const msc = mscEnv != "" ? mscEnv : `${root}/msc`;
@@ -34,7 +34,7 @@ function moduleC(suffix: string, files: string[][]): string {
 	removeAll(at);
 	ensureDir(at);
 	for (const file of files) writeFile(`${at}/${file[0]}`, file[1]);
-	const r = execFileResult(msc, ["build", `${at}/prog.ms`, "--emit=c", "--output=prog"], at);
+	const r = execFileResult(msc, ["build", `${at}/prog.ms`, "--emit=c", ...flags, "--output=prog"], at);
 	if (r.exitCode != 0) return "error: " + r.errorOutput;
 	for (const mode of readDir(`${at}/out`)) {
 		for (const file of readDir(`${at}/out/${mode}`)) {
@@ -66,10 +66,9 @@ test "poolIsStd: the kept pool C defines none of them and holds none of their st
 const GROUP = ["msAwaitGroupInit", "msAwaitGroupFree", "msAwaitGroupCompleteSlot", "msAwaitGroupFailSlot", "msAwaitGroupCheckFailed",
 	"msAwaitGroupBlocking", "msAwaitGroupBlockingWithDeadline", "msAwaitGroupExpire", "msAwaitGroupArmDeadline", "msAwaitGroupDisarmDeadline"];
 const SLOT = ["msAwaitSlotCreate", "msAwaitSlotRelease"];
-const GROUP_GUARD_OPEN = "#if defined(_WIN32) || defined(MSOS_WASM) || defined(MSOS_EMCC)";
-const GROUP_GUARD_CLOSE = "#endif /* _WIN32 || MSOS_WASM || MSOS_EMCC */";
-const SLOT_GUARD_OPEN = "#if defined(MSOS_WASM) || defined(MSOS_EMCC)\n/* ===== msAwaitSlot";
-const SLOT_GUARD_CLOSE = "#endif /* MSOS_WASM || MSOS_EMCC */";
+const GROUP_GUARD_OPEN = "#ifdef _WIN32\nmsAwaitGroup* msAwaitGroupInit";
+const GROUP_GUARD_CLOSE = "#endif /* _WIN32 */";
+const TIMER_PAIR = ["msAwaitGroupArmDeadline", "msAwaitGroupDisarmDeadline"];
 
 function without(text: string, open: string, close: string): string {
 	const from = text.indexOf(open);
@@ -89,15 +88,28 @@ test "poolIsStd: the std module's C defines the await group and the slot pool" {
 	assert c.contains("slotPool__"), "the slot pool is not a thread-local of std/core/promise/awaitGroup.cms";
 }
 
-test "poolIsStd: the kept await-group C defines the group and the slot pool only for Windows and wasm" {
+test "poolIsStd: the kept await-group C defines the group only for Windows and the slot pool for no target" {
 	const kept = readFile(`${cwd()}/runtime/promise/awaitGroup.c`);
 	assert kept.ok;
 	const text = kept.ok ? kept.value : "";
-	const rest = without(without(text, GROUP_GUARD_OPEN, GROUP_GUARD_CLOSE), SLOT_GUARD_OPEN, SLOT_GUARD_CLOSE);
+	const rest = without(text, GROUP_GUARD_OPEN, GROUP_GUARD_CLOSE);
 	assert !rest.startsWith("error:"), rest;
-	for (const name of GROUP) assert !definesIn(rest, name), `${name} is defined by runtime/promise/awaitGroup.c outside the Windows and wasm guard`;
-	for (const name of SLOT) assert !definesIn(rest, name), `${name} is defined by runtime/promise/awaitGroup.c outside the wasm guard`;
-	assert !rest.contains("msSlotPool"), "the slot pool is left in runtime/promise/awaitGroup.c outside the wasm guard";
+	for (const name of GROUP) assert !definesIn(rest, name), `${name} is defined by runtime/promise/awaitGroup.c outside the Windows guard`;
+	for (const name of SLOT) assert !definesIn(text, name), `${name} is still defined by runtime/promise/awaitGroup.c`;
+	assert !text.contains("msSlotPool"), "the slot pool is left in runtime/promise/awaitGroup.c";
+	assert !text.contains("MSOS_WASM") && !text.contains("MSOS_EMCC"), "runtime/promise/awaitGroup.c still names a wasm target";
+}
+
+test "poolIsStd: on the wasm targets the std module defines the group and the slot pool, without the deadline timer pair" {
+	for (const os of ["wasm", "emcc"]) {
+		const c = moduleC("ZpromiseZawaitU47roupOcms.c", SPAWN_PROGRAM, [`--os=${os}`]);
+		assert !c.startsWith("error:"), c;
+		for (const name of SLOT) assert definesIn(c, name), `${os}: ${name} is not defined by std/core/promise/awaitGroup.cms`;
+		for (const name of GROUP) {
+			if (TIMER_PAIR.includes(name)) assert !definesIn(c, name), `${os}: ${name} is defined, the timer it arms does not exist there`;
+			else assert definesIn(c, name), `${os}: ${name} is not defined by std/core/promise/awaitGroup.cms`;
+		}
+	}
 }
 
 const COMBINATOR_SHIMS = ["msPromiseArrayCount", "msPromiseArrayAt", "msPromiseHold", "msPromiseRelease", "msPromiseSlots",
