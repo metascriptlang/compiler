@@ -166,6 +166,7 @@ import "./loweredRoundTrip";
 import "./loweredUnits";
 import "./analysisOrder";
 import "./stdCryptoNotEmitted";
+import "./preludeComptime";
 import "./heldMemberPlaces";
 import "./storeSeal";
 import "./debugRestoreEqualsCold";
