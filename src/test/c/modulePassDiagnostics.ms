@@ -9,6 +9,7 @@ import { setExtraGlobalImports, setModulePasses } from "../../checker/prelude";
 import { resetBuildState } from "../../compiler/buildSession";
 import { resolveRuntimeDir } from "../../utils/path";
 import { join } from "std/fs/path";
+import { sgQueryAtPosition } from "../../checker/suggest";
 import "../../codegen/raiser/eval";
 
 const PASS_HEAD = `import { Node, NodeKind, expansionFile } from "std/meta";
@@ -227,4 +228,76 @@ function App(): number {
 test "a module pass that moves a component's body into a generic function it builds keeps the tag and attribute records of that body" {
 	const rows = mainRecords("template", TEMPLATE_PASS, TEMPLATED);
 	for (const row of ["5:21-25 View", "6:10-14 Card", "6:15-20 title"]) assert rows.includes(row), rows.join("\n");
+}
+
+// The element macro answers a component tag with a generic call whose props hold an arrow, every node
+// stamped at the element's `<` (as a UI element macro does); a child element nests one invocation deeper.
+// The checker re-checks the arrow once the generic's props are inferred.
+const STAMPED_PASS = `import { Node, NodeKind } from "std/meta";
+
+export function stampedHelper(): number { return 1; }
+export function mount<P>(props: P): number { return 1; }
+
+export macro element(n: Node): Node {
+	const L = n.line;
+	const C = n.column;
+	let body: Node = { kind: NodeKind.CallExpr, line: L, column: C, callee: { kind: NodeKind.Identifier, line: L, column: C, name: "stampedHelper" }, arguments: [], isDirectCall: false, resolvedOverloadIdx: -1 };
+	for (const c of n.jsxChildren) {
+		if (c.kind === NodeKind.JSXElement) body = { kind: NodeKind.MacroInvocation, line: c.line, column: c.column, macroName: "element", macroArgs: [c] };
+	}
+	const child: Node = { kind: NodeKind.ArrowFunction, line: L, column: C, arrowParams: [], arrowParamTypes: [], arrowFlags: "", arrowReturnType: "number", arrowBody: body };
+	const props: Node = { kind: NodeKind.ObjectLiteral, line: L, column: C, properties: [child], keys: ["child"] };
+	return { kind: NodeKind.CallExpr, line: L, column: C, callee: { kind: NodeKind.Identifier, line: L, column: C, name: "mount" }, arguments: [props], isDirectCall: false, resolvedOverloadIdx: -1 };
+}
+
+export converter frameNode(n: Node): number {
+	return { kind: NodeKind.MacroInvocation, line: n.line, column: n.column, macroName: "element", macroArgs: [n] };
+}
+`;
+
+const STAMPED = `import { frameNode } from "./pass";
+function Frame(): number { return 0; }
+const a: number = <Frame />;
+const b: number = <Frame>
+	<Frame />
+</Frame>;
+`;
+
+const STAMPED_TEMPLATED = `import { frameNode } from "./pass";
+function Frame(): number { return 0; }
+function App(): number {
+	const a: number = <Frame />;
+	const b: number = <Frame>
+		<Frame />
+	</Frame>;
+	return a + b;
+}
+`;
+
+function answersAt(macro: string, passSource: string, mainSource: string, at: int32[][]): string[] {
+	const session = createCheckSession(false);
+	const graph = checkWithPass(passSource, macro, mainSource, session);
+	const out: string[] = [];
+	for (const mod of graph.modules) {
+		for (const e of mod.errors) {
+			if (e.severity == ErrorSeverity.Error) out.push(`error ${mod.path}: ${e.message}`);
+		}
+	}
+	const ctx = session.checks.get("/mp/src/main.ms");
+	if (ctx == null) return ["main.ms was not checked"];
+	for (const p of at) {
+		const found = sgQueryAtPosition(ctx, p[0], p[1]);
+		out.push(`${p[0]}:${p[1]} ${found == null ? "nothing" : found.name}`);
+	}
+	return out;
+}
+
+test "a tag a macro answers with a generic call holding an arrow still answers a position query with the tag" {
+	const got = answersAt("", STAMPED_PASS, STAMPED, [[3, 20], [4, 20], [5, 3]]);
+	assert got.join("\n") == "3:20 Frame\n4:20 Frame\n5:3 Frame", got.join("\n");
+}
+
+test "a tag in a component body a module pass moves into a generic function still answers a position query with the tag" {
+	const got = answersAt("template", STAMPED_PASS + TEMPLATE_PASS.slice(KEEP_PASS.length), STAMPED_TEMPLATED, [[4, 21], [5, 21], [6, 4]]);
+	assert got.join("\n") == "4:21 Frame\n5:21 Frame\n6:4 Frame", got.join("\n");
 }
