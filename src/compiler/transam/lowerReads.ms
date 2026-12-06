@@ -33,6 +33,7 @@ const _fromRows = env.get("MSC_SETTLE_FROM_ROWS") == "1";
 let _produce = env.get("MSC_LOWER_A") == "1" || env.get("MSC_LOWER_A_ROUNDTRIP") == "1";
 let _producedAt: HashSet<int64> | null = null;
 const _produced = new HashMap<string, HashSet<int64>>();
+const _published = new HashMap<string, HashSet<int64>>();
 const _kindKeys = new HashMap<string, HashMap<string, int32>>();
 const _rowKinds: string[] = [];
 const _rowKeys: string[] = [];
@@ -50,6 +51,7 @@ export function recordProducedReads(on: boolean): void {
 	_produce = on;
 	_producedAt = null;
 	_produced.clear();
+	_published.clear();
 	_kindKeys.clear();
 	_rowKinds.length = 0;
 	_rowKeys.length = 0;
@@ -119,6 +121,7 @@ export function recordLowerRead(producer: string, kind: string, key: string, dig
 	if (_produce) {
 		if (_turn != "" && !UNIT_READ_KINDS.includes(kind)) return;
 		addProduced(kind, key, digest);
+		if (producer != "") addPublished(producer, kind, key, digest);
 		if (_dir == "") return;
 	}
 	let rows = _reads.get(_current);
@@ -139,6 +142,20 @@ function addProduced(kind: string, key: string, digest: string): void {
 		}
 		_producedAt = set;
 	}
+	set.add(readId(kind, key, digest));
+}
+
+// What a reader saw of a fact the producer module owns, kept under the producer: the values a stored unit of the producer would have to publish again for its readers to stay valid.
+function addPublished(producer: string, kind: string, key: string, digest: string): void {
+	let set = _published.get(producer);
+	if (set == null) {
+		set = new HashSet<int64>();
+		_published.set(producer, set);
+	}
+	set.add(readId(kind, key, digest));
+}
+
+function readId(kind: string, key: string, digest: string): int64 {
 	let keys = _kindKeys.get(kind);
 	if (keys == null) {
 		keys = new HashMap<string, int32>();
@@ -157,7 +174,23 @@ function addProduced(kind: string, key: string, digest: string): void {
 		_valueIds.set(digest, value);
 		_values.push(digest);
 	}
-	set.add(((id as int64) << 32) | (value as int64));
+	return ((id as int64) << 32) | (value as int64);
+}
+
+// The sorted, distinct values readers took from a module's facts, as `kind key value` rows.
+export function publishedOf(modulePath: string): string[] {
+	const rows: string[] = [];
+	const held = _published.get(modulePath);
+	if (held != null) {
+		for (const pair of held) {
+			const id = (pair >> 32) as int32;
+			rows.push(`${_rowKinds[id]}\t${_rowKeys[id]}\t${_values[(pair & 4294967295) as int32]}`);
+		}
+	}
+	rows.sort();
+	const distinct: string[] = [];
+	for (const row of rows) if (distinct.length == 0 || distinct[distinct.length - 1] != row) distinct.push(row);
+	return distinct;
 }
 
 // C emission records the facts of other modules and of the whole program its text reads in the generator it runs in (emission runs on other threads), and the oracle writes them beside the module's text.

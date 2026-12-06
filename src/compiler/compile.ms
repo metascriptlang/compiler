@@ -25,14 +25,14 @@ import { snapshotJsViewArgs } from "../transform/lowering/jsViewArgSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
-import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordUnitFacts, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis } from "./transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordUnitFacts, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis, publishedOf } from "./transam/lowerReads";
 import { loweredAMode, loweredACeilingOn, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
 import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, emittedTreeRow, EmittedRecord } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams } from "../analyzer/sinkInference";
-import { LoweredHomes, LoweredToWrite, LoweredToLoad, ProbedUnits, probeLoweredUnits, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter } from "./transam/lowered";
+import { LoweredHomes, LoweredToWrite, LoweredToLoad, ProbedUnits, probeLoweredUnits, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter, AnalysisDelta, openAnalysisWindow, closeAnalysisWindow, TAIL_COUNT, TAIL_OPS, TAIL_MINTS, TAIL_DU, TAIL_HELD, TAIL_TEXTS, TAIL_TEMP } from "./transam/lowered";
 import { ContractClaim, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramDecls, noteProgramWrittenFields, noteUnitDecls, restoreContracts, reuseClones, settleUnitFacts } from "../analyzer/writeEffects";
 import { DrcContext } from "../analyzer/scope";
 import { generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
@@ -747,6 +747,7 @@ interface A2Job {
 	ctorBound: string;
 	headOps: KeyedOp[];
 	head: TransformHead | null;
+	delta: AnalysisDelta;
 }
 
 function hasErrorsFrom(ctx: CheckerContext, base: int32): boolean {
@@ -1050,6 +1051,48 @@ function stopOnAnalysisErrors(ctx: CheckerContext, job: A2Job, from: int32): voi
 	throw new Error(BUILD_STOPPED);
 }
 
+function tailMarksOf(pub: LoweredPub, temp: int32): int32[] {
+	const marks: int32[] = [];
+	for (let i = 0; i < TAIL_COUNT; i += 1) marks.push(0);
+	marks[TAIL_OPS] = pub.ops.length as int32;
+	marks[TAIL_MINTS] = pub.mints.length as int32;
+	marks[TAIL_DU] = pub.duVariants.length as int32;
+	marks[TAIL_HELD] = pub.heldNotes.length as int32;
+	marks[TAIL_TEXTS] = pub.flagTexts.length as int32;
+	marks[TAIL_TEMP] = temp;
+	return marks;
+}
+
+// What a module's unit holds once it is analysed: what its head and tail published, taken from the capture or the unit it loaded, then what its preparation, settling and analysis added.
+function analysedPub(base: LoweredPub, marks: int32[], job: A2Job, loaded: boolean, modPath: string, ctx: CheckerContext, ctxBefore: string[], asyncHits: FsAsyncHit[]): LoweredPub {
+	const pub = new LoweredPub();
+	pub.full = true;
+	pub.tails = marks;
+	pub.ops = job.claims.ops;
+	pub.headOps = base.headOps;
+	pub.diagnostics = loaded ? base.diagnostics.concat(job.diagnostics) : job.diagnostics;
+	for (const h of asyncHits) if (h.modPath == modPath) {
+		pub.asyncHits.push(h.line);
+		pub.asyncHits.push(h.column);
+	}
+	pub.offers = publishedOffers(modPath);
+	pub.ctxTexts = loweredCtxAdded(ctxBefore, ctx);
+	pub.seededNames = seededNamesOf(modPath);
+	pub.flagBindings = base.flagBindings;
+	pub.flagSyms = base.flagSyms;
+	pub.tempCounter = job.nativeCtx!.tempCounter as int32;
+	pub.mints = base.mints.concat(job.delta.mints);
+	pub.mintsHead = base.mintsHead;
+	pub.duVariants = base.duVariants.concat(job.delta.duVariants);
+	pub.duHead = base.duHead;
+	pub.heldNotes = base.heldNotes.concat(job.delta.heldNotes);
+	pub.heldHead = base.heldHead;
+	pub.flagTexts = base.flagTexts.concat(job.delta.flagTexts);
+	pub.textsHead = base.textsHead;
+	pub.contracts = job.claims.contracts;
+	return pub;
+}
+
 function prepareModuleA2(lowered: Node, ctx: CheckerContext, job: A2Job): void {
 	const readsBefore = enterLowerReads(job.modPath);
 	enterModuleOps(job.modPath, job.opView);
@@ -1060,7 +1103,9 @@ function prepareModuleA2(lowered: Node, ctx: CheckerContext, job: A2Job): void {
 	const _ta0 = performance.now();
 	const _fa0 = flowStart();
 	const preAnErrors = ctx.errors.length;
+	const window = openAnalysisWindow(job.delta, job.modPath, lowered);
 	job.prepared = prepareAnalysis(lowered, ctx, job.writeTables);
+	closeAnalysisWindow(job.delta, window);
 	stopOnAnalysisErrors(ctx, job, preAnErrors);
 	job.preparedContracts = [];
 	job.timers.analyze = job.timers.analyze + (performance.now() - _ta0);
@@ -1078,8 +1123,10 @@ function settleContractsA2(job: A2Job): void {
 	const keyedOpMark = opMark();
 	const _ta0 = performance.now();
 	const _fa0 = flowStart();
+	const window = openAnalysisWindow(job.delta, job.modPath, null);
 	settleCallbackReaders(prepared.writes);
 	job.preparedContracts = contractClaims(job.writeTables, prepared.writes.unit);
+	closeAnalysisWindow(job.delta, window);
 	job.timers.analyze = job.timers.analyze + (performance.now() - _ta0);
 	flowStop("a2.contracts", _fa0);
 	for (const op of opsFrom(keyedOpMark)) job.transformOps.push(op);
@@ -1096,7 +1143,9 @@ function settleModuleA2(ctx: CheckerContext, job: A2Job): void {
 	const _ta0 = performance.now();
 	const _fa0 = flowStart();
 	const preAnErrors = ctx.errors.length;
+	const window = openAnalysisWindow(job.delta, job.modPath, null);
 	settleUnitFacts(prepared.writes);
+	closeAnalysisWindow(job.delta, window);
 	stopOnAnalysisErrors(ctx, job, preAnErrors);
 	job.timers.analyze = job.timers.analyze + (performance.now() - _ta0);
 	flowStop("a2.settle", _fa0);
@@ -1127,6 +1176,7 @@ function analyzeModuleA2(hcrLifted: Node, ctx: CheckerContext, job: A2Job): Node
 	const preAnErrors = ctx.errors.length;
 	const prepared = job.prepared;
 	const phased = job.preparedContracts;
+	const window = openAnalysisWindow(job.delta, job.modPath, null);
 	const analyzed = phased == null ? analyzeProgram(hcrLifted, ctx, job.writeTables) : prepared == null ? hcrLifted : injectPrepared(hcrLifted, prepared);
 	job.prepared = null;
 	stopOnAnalysisErrors(ctx, job, preAnErrors);
@@ -1135,6 +1185,7 @@ function analyzeModuleA2(hcrLifted: Node, ctx: CheckerContext, job: A2Job): Node
 	const _tl0 = performance.now();
 	const _fl0 = flowStart();
 	const nativeLowered = lowerNativeAccess(analyzed, nativeCtx);
+	closeAnalysisWindow(job.delta, window);
 	job.timers.lower = job.timers.lower + (performance.now() - _tl0);
 	flowStop("a2.lower", _fl0);
 	truncateErrors(ctx, job.errBase);
@@ -4896,6 +4947,7 @@ resetLiftedOps();
 	const aMode = session.keep || opts.isHcr ? "" : loweredAMode();
 	recordProducedReads(aMode != "");
 	const censusBefore = unitsMode == "write" ? loweredCensus(graph.dispatchRegistry) : [];
+	const stageAWrites = aMode != "" && (unitsMode == "rw" || unitsMode == "write");
 	const loadJobs: { at: int32, job: A2Job }[] = [];
 	let rw: RwState | null = null;
 	const rwCaptures = new HashMap<string, RwCapture>();
@@ -4904,6 +4956,8 @@ resetLiftedOps();
 	const rwClassByKey = new HashMap<string, Symbol>();
 	const rwCtxOf = new HashMap<string, CheckerContext>();
 	const rwCtorBound = new HashMap<string, string>();
+	const capturing = unitsMode == "rw" || stageAWrites;
+	const tailMarks = new HashMap<string, int32[]>();
 	let rwRegistryAt: int32 = -1;
 	const rwOrder: string[] = [];
 	const ctxBeforeHead = new HashMap<string, string[]>();
@@ -4957,6 +5011,7 @@ resetLiftedOps();
 		for (const sym of checkerOps.syms) if (rwCtxOf.has(sym.modulePath)) homedOps.push(sym);
 		homeCheckerOps(rw.reg, homedOps);
 	}
+	const freshHomes = aMode == "check" && stageAWrites ? new LoweredHomes() : null;
 	const overridesNow = (key: string): string | null => {
 		const version = dispatchRegistryVersion(graph.dispatchRegistry);
 		if (version != rwRegistryAt) {
@@ -5015,6 +5070,7 @@ resetLiftedOps();
 			nativeCtx.tempCounter = pub.pub.tempCounter;
 			st.job.nativeCtx = nativeCtx;
 			st.job.transformOps = pub.pub.ops;
+			tailMarks.set(tailPath, tailMarksOf(pub.pub, nativeCtx.tempCounter as int32));
 			st.tree = pub.tree;
 			noteUnitDecls(liftTables, tailPath, st.tree);
 			return;
@@ -5025,27 +5081,30 @@ resetLiftedOps();
 			tailCap.duMark = duVariantMark();
 			tailCap.textMark = routineFlagTextMark();
 		}
-		if (rw != null && tailCap != null) mintJournalOpen();
+		if (tailCap != null) mintJournalOpen();
 		st.tree = transformTailA2(tailCm.ctx, st.job);
 		noteUnitDecls(liftTables, tailPath, st.tree);
-		if (rw != null && tailCap != null) {
+		if (tailCap != null) {
 			for (const row of mintJournalTake()) tailCap.pub.mints.push(row);
 			const moved = tailCap.moved;
 			for (const m of loweredCensusTables(tailCap.census, loweredCensus(graph.dispatchRegistry), true)) if (!moved.includes(m)) moved.push(m);
 			for (const t of duVariantsFrom(tailCap.duMark)) tailCap.pub.duVariants.push(t);
 			for (const n of heldNotesFrom(tailCap.census[0])) tailCap.pub.heldNotes.push(n);
 			for (const k of routineFlagTextKeysFrom(tailCap.textMark)) tailCap.pub.flagTexts.push(k);
-			let refusal = tailCap.sensitive != "" ? `the module ${tailCap.sensitive}` : "";
-			if (refusal == "" && moved.length > 0) refusal = `its transform moves ${moved.join(", ")}`;
-			if (refusal == "") for (const row of tailCap.pub.mints) if (!rwCtxOf.has(row.split("\t")[1])) refusal = `it counts items of ${row.split("\t")[1]}, which is no module of this build`;
-			const dirty = nativeCtxDirty(st.job.nativeCtx!);
-			if (refusal == "" && dirty != "") refusal = `its native context holds ${dirty}`;
 			tailCap.pub.ops = st.job.transformOps;
 			tailCap.pub.seededNames = seededNamesOf(tailPath);
-			for (const op of st.job.transformOps) noteMinter(rw.reg, op.sym, tailPath);
 			tailCap.pub.ctxTexts = loweredCtxAdded(ctxBeforeHead.get(tailPath)!, tailCm.ctx);
 			tailCap.pub.tempCounter = st.job.nativeCtx!.tempCounter as int32;
-			rwEncode(rw, tailPath, tailCm.source, st.tree, tailCm.ctx, tailCap.pub, refusal);
+			tailMarks.set(tailPath, tailMarksOf(tailCap.pub, tailCap.pub.tempCounter));
+			if (rw != null) {
+				let refusal = tailCap.sensitive != "" ? `the module ${tailCap.sensitive}` : "";
+				if (refusal == "" && moved.length > 0) refusal = `its transform moves ${moved.join(", ")}`;
+				if (refusal == "") for (const row of tailCap.pub.mints) if (!rwCtxOf.has(row.split("\t")[1])) refusal = `it counts items of ${row.split("\t")[1]}, which is no module of this build`;
+				const dirty = nativeCtxDirty(st.job.nativeCtx!);
+				if (refusal == "" && dirty != "") refusal = `its native context holds ${dirty}`;
+				for (const op of st.job.transformOps) noteMinter(rw.reg, op.sym, tailPath);
+				rwEncode(rw, tailPath, tailCm.source, st.tree, tailCm.ctx, tailCap.pub, refusal);
+			}
 		}
 	};
 	let tailCursor = 0;
@@ -5095,7 +5154,9 @@ resetLiftedOps();
 			ctorBound: rwCtorBound.get(modPath) ?? "",
 			headOps: [],
 			head: null,
+			delta: new AnalysisDelta(),
 		};
+		job.delta.on = capturing;
 		liftTables.unitClosures.set(modPath, job.opClosure);
 		if (unitsMode == "load") {
 			loadJobs.push({ at, job });
@@ -5130,6 +5191,7 @@ resetLiftedOps();
 				const verdict = rwLoad(rw, modPath, ctx, (kind: string, key: string): string => kind == "hookOp" ? sharedOpRead(key) : offerReadNow(kind, key, modPath, job.opClosure));
 				if (verdict.loaded) {
 					const pub = verdict.pub!;
+					if (stageAWrites) ctxBeforeHead.set(modPath, loweredCtxTexts(ctx));
 					enterModuleOps(modPath, job.opView);
 					replayOps(pub.pub.ops.slice(0, pub.pub.headOps));
 					leaveModuleOps();
@@ -5159,6 +5221,8 @@ resetLiftedOps();
 				rwCount(rw, verdict.reason);
 				rw.listing.push(`lowered unit: transformed ${modPath} (${verdict.reason}${verdict.detail != "" ? "; " + verdict.detail : ""})`);
 				rw.transformed += 1;
+			}
+			if (capturing) {
 				const cap = new RwCapture();
 				cap.sensitive = rwSensitive(program, ctx);
 				cap.census = loweredCensus(graph.dispatchRegistry);
@@ -5167,12 +5231,12 @@ resetLiftedOps();
 				cap.textMark = routineFlagTextMark();
 				cap.asyncAt = fsAsyncHits.length;
 				rwCaptures.set(modPath, cap);
+				mintJournalOpen();
 			}
-			if (rw != null) mintJournalOpen();
-			if (rw != null || unitsMode == "write") ctxBeforeHead.set(modPath, loweredCtxTexts(ctx));
+			if (capturing || unitsMode == "write") ctxBeforeHead.set(modPath, loweredCtxTexts(ctx));
 			transformHeadA2(program, ctx, job);
 			leaveModuleOps();
-			if (rw != null) {
+			if (capturing) {
 				const cap = rwCaptures.get(modPath)!;
 				cap.pub.mints = mintJournalTake();
 				cap.pub.mintsHead = cap.pub.mints.length as int32;
@@ -5193,9 +5257,9 @@ resetLiftedOps();
 				for (const pair of moduleFlagsSince(cap.flagMark)) {
 					cap.pub.flagBindings.push(pair[0]);
 					cap.pub.flagSyms.push(pair[1]);
-					rw.reg.mintedBy.set(pair[1], modPath);
+					if (rw != null) rw.reg.mintedBy.set(pair[1], modPath);
 				}
-				for (const op of job.headOps) noteMinter(rw.reg, op.sym, modPath);
+				if (rw != null) for (const op of job.headOps) noteMinter(rw.reg, op.sym, modPath);
 			}
 			staged.push({ at, job, tree: program });
 			headedMods.add(modPath);
@@ -5436,7 +5500,7 @@ resetLiftedOps();
 	}
 	if (aMode == "check") checkProducedReads(staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath));
 	const lateMods: LoweredALate[] = [];
-	if (aMode != "" && (unitsMode == "rw" || unitsMode == "write")) {
+	if (stageAWrites) {
 		const aMods: LoweredAToWrite[] = [];
 		const fAKeys = flowStart();
 		for (const st of staged) {
@@ -5449,6 +5513,11 @@ resetLiftedOps();
 			m.tree = loweredByPath.get(cm.modPath)!;
 			m.ctx = cm.ctx;
 			m.rawSource = findModule(graph, cm.modPath)!.rawSource;
+			const heldUnit = rwLoaded.get(cm.modPath);
+			const base = heldUnit != null ? heldUnit.pub!.pub : rwCaptures.get(cm.modPath)!.pub;
+			m.pub = analysedPub(base, tailMarks.get(cm.modPath)!, st.job, heldUnit != null, cm.modPath, cm.ctx, ctxBeforeHead.get(cm.modPath)!, fsAsyncHits);
+			m.published = publishedOf(cm.modPath);
+			m.moves = st.job.delta.moves;
 			m.reads = lowerReadsOf(cm.modPath);
 			m.readsB = lowerReadsBOf(cm.modPath);
 			m.facts = producedFactsOf(cm.modPath);
@@ -5461,7 +5530,7 @@ resetLiftedOps();
 		flowStop("b.aUnits.keys", fAKeys);
 		const fAWrite = flowStart();
 		const ceiling = loweredACeilingOn() ? new ACeiling() : null;
-		const aLine = writeLoweredAUnits(loweredUnitsDir(), aMods, loweredConfigText(opts), compilerStamp(), aMode == "check", ceiling);
+		const aLine = writeLoweredAUnits(loweredUnitsDir(), aMods, loweredConfigText(opts), compilerStamp(), freshHomes, ceiling);
 		flowStop("b.aUnits.write", fAWrite);
 		if (opts.showTime) console.log(`    ${aLine}`);
 		if (ceiling != null) {

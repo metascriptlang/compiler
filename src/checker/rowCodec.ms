@@ -1748,6 +1748,13 @@ function readLoweredExtras(this a: RowReader, n: Node, rd: PackReader): void {
 	n.inlineFrame = at >= 0 && at < a.frames.length ? a.frames[at] : null;
 }
 
+// A symbol that several units name takes the type the last unit read for it, so a node that read its symbol's type before then reads it again once every unit is linked.
+export function settleOwnTypes(this a: RowReader): void {
+	for (let i = 0; i < a.nodes.length; i += 1) {
+		if (a.nodeTypeRef[i] == OWN_TYPE_OF_SYM) a.nodes[i].nodeType = a.nodes[i].resolvedSym.symbolType;
+	}
+}
+
 export function linkNodes(this a: RowReader, rd: PackReader): boolean {
 	const types = a.types;
 	const syms = a.syms;

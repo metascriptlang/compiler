@@ -3,7 +3,7 @@ import { Node, NodeKind, Symbol, Type, TypeKind, InlineFrame } from "../../ast/n
 import { CheckerContext, moduleItemPaths, moduleItemId, mapMintRowPaths } from "../../checker/context";
 import { identName, getIdentId } from "../../checker/idents";
 import { wellKnownTypes, isNominalKind } from "../../checker/types";
-import { RowWriter, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome } from "../../checker/rowCodec";
+import { RowWriter, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, settleOwnTypes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome } from "../../checker/rowCodec";
 import {
 	UnitOut, UnitIn,
 	begin, end, putInt, putText, putIntList, putNode,
@@ -21,9 +21,11 @@ import { KeyedOp } from "../../codegen/c/types";
 import { buildModuleNameRoots, rootedModuleKey, rootModulePath, portableModulePath, resolvePortableModulePath } from "../../codegen/c/names";
 import { isAbsolute } from "std/fs/path";
 import { ModuleError, ErrorSeverity } from "../../module/graph";
-import { HeldNote, heldNoteMark, maybeMark, duVariantMark } from "../../checker/types";
+import { HeldNote, heldNoteMark, heldNotesFrom, maybeMark, duVariantMark, duVariantsFrom } from "../../checker/types";
+import { forEachChild } from "../../ast/visitor";
+import { ContractClaim } from "../../analyzer/writeEffects";
 import { hookScanMark, hookChangeMark, localGenericCount } from "../../checker/instantiate";
-import { DispatchRegistry, defaultsMark, routineFlagTextMark, dispatchRegistryVersion } from "../../checker/context";
+import { DispatchRegistry, defaultsMark, routineFlagTextMark, routineFlagTextKeysFrom, dispatchRegistryVersion, mintJournalOpen, mintJournalTake } from "../../checker/context";
 import { routineFlagMark, hasFlag, hasSymbolKey, symbolKey, SymbolFlag } from "../../checker/symbol";
 import { ctorVariantRoutines } from "../../checker/ctorRoutine";
 import { forwardTablesPending } from "../../checker/resolvePass";
@@ -31,6 +33,8 @@ import { linkFlags, linkObjects } from "../../utils/linkState";
 
 const LOWERED_MAGIC = "MSLW2";
 const LOWERED_T_MAGIC = "MSLT2";
+// A unit written after analysis for loading beside modules analysed again: the load unit with the head, tail and analysis rows of a stage-T unit and the contracts its prepare made.
+const LOWERED_FULL_MAGIC = "MSLW3";
 
 export function loweredRoundTripOn(): boolean {
 	return env.get("MSC_LOWER_ROUNDTRIP") == "1";
@@ -84,7 +88,19 @@ export class LoweredPub {
 	mints: string[] = [];
 	mintsHead: int32 = 0;
 	seededNames: string[] = [];
+	full: boolean = false;
+	contracts: ContractClaim[] = [];
+	tails: int32[] = [];
 }
+
+// The ends of the head-and-tail part of each list a full unit carries: what lies beyond them is what analysis added.
+export const TAIL_OPS = 0;
+export const TAIL_MINTS = 1;
+export const TAIL_DU = 2;
+export const TAIL_HELD = 3;
+export const TAIL_TEXTS = 4;
+export const TAIL_TEMP = 5;
+export const TAIL_COUNT = 6;
 
 export class LoweredGuard {
 	source: string = "";
@@ -93,10 +109,68 @@ export class LoweredGuard {
 	key: string = "";
 }
 
+// What the preparation, settling and analysis of one module registered in the tables every module shares, taken around each of those passes, and the flags they added to symbols of other modules that the module's tree names.
+export class AnalysisDelta {
+	on: boolean = false;
+	watched: Symbol[] = [];
+	seen: HashSet<Symbol> = new HashSet<Symbol>();
+	before: BitSet<SymbolFlag>[] = [];
+	duVariants: Type[] = [];
+	heldNotes: HeldNote[] = [];
+	flagTexts: string[] = [];
+	mints: string[] = [];
+	moves: string[] = [];
+}
+
+export class AnalysisWindow {
+	du: int32 = 0;
+	held: int32 = 0;
+	texts: int32 = 0;
+}
+
+function noteWatched(d: AnalysisDelta, modPath: string, n: Node): void {
+	const s = n.resolvedSym;
+	if (s != null && s.modulePath != modPath && s.modulePath != "" && !d.seen.has(s)) {
+		d.seen.add(s);
+		d.watched.push(s);
+		d.before.push(s.symFlags);
+	}
+	forEachChild(n, (c: Node): void => noteWatched(d, modPath, c));
+}
+
+export function openAnalysisWindow(d: AnalysisDelta, modPath: string, tree: Node | null): AnalysisWindow | null {
+	if (!d.on) return null;
+	if (tree != null) noteWatched(d, modPath, tree);
+	mintJournalOpen();
+	const w = new AnalysisWindow();
+	w.du = duVariantMark();
+	w.held = heldNoteMark();
+	w.texts = routineFlagTextMark();
+	return w;
+}
+
+export function closeAnalysisWindow(d: AnalysisDelta, w: AnalysisWindow | null): void {
+	if (w == null) return;
+	for (const t of duVariantsFrom(w.du)) d.duVariants.push(t);
+	for (const n of heldNotesFrom(w.held)) d.heldNotes.push(n);
+	for (const k of routineFlagTextKeysFrom(w.texts)) d.flagTexts.push(k);
+	for (const row of mintJournalTake()) d.mints.push(row);
+	for (let i = 0; i < d.watched.length; i += 1) {
+		const s = d.watched[i];
+		if (s.symFlags == d.before[i]) continue;
+		const added: int32[] = [];
+		for (const f of s.symFlags.toItems()) if (!d.before[i].has(f)) added.push(f as int32);
+		d.before[i] = s.symFlags;
+		d.moves.push(`${unitModuleKey(s.modulePath)}\t${hasSymbolKey(s) ? symbolKey(s) : lowerSymKey(s)}\t${added.join(",")}`);
+	}
+}
+
 // The modules a unit names: those whose claims it takes positions from, and those it names only by key.
 export class LoweredRefs {
 	claimed: string[] = [];
 	keyed: string[] = [];
+	claimedItems: string[][] = [];
+	keyedItems: string[][] = [];
 }
 
 export class LoweredSnap {
@@ -270,6 +344,11 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 		w.enqSym(pub.flagBindings[i], false);
 		w.enqSym(pub.flagSyms[i], false);
 	}
+	if (pub != null) for (const c of pub.contracts) {
+		w.enqSym(c.fn, false);
+		w.enqSym(c.clone, false);
+		for (const h of c.holders) w.enqType(h);
+	}
 	w.closeOver();
 	const frames: InlineFrame[] = [];
 	for (const n of w.nodes) collectFrames(frames, w.frameIdx, n.inlineFrame);
@@ -344,7 +423,8 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 		}
 	}
 	o.emitting = true;
-	o.lines = [stageT ? LOWERED_T_MAGIC : LOWERED_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`];
+	const full = pub != null && pub.full;
+	o.lines = [stageT ? LOWERED_T_MAGIC : full ? LOWERED_FULL_MAGIC : LOWERED_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`];
 	if (guard != null) {
 		o.lines.push(`G\tsource\t${guard.source}`);
 		o.lines.push(`G\tconfig\t${escapeP(guard.config)}`);
@@ -430,7 +510,7 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 	o.putNode(tree);
 	o.end();
 	if (pub != null) putPub(o, pub);
-	if (stageT) {
+	if (stageT || full) {
 		o.begin("u");
 		o.putInt(pub!.headOps);
 		o.end();
@@ -469,6 +549,25 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 		o.putTexts(pub!.mints.map((row: string): string => mapMintRowPaths(row, storedPath)));
 		o.putInt(pub!.mintsHead);
 		o.end();
+	}
+	if (full) {
+		if (pub!.tails.length != TAIL_COUNT) throw new Error(`internal: the full unit of ${modPath} carries ${pub!.tails.length} tail marks, expected ${TAIL_COUNT}`);
+		o.begin("b");
+		o.putIntList(pub!.tails);
+		o.end();
+		o.begin("e");
+		o.putInt(pub!.contracts.length);
+		o.end();
+		for (const c of pub!.contracts) {
+			o.begin("C");
+			o.putSym(c.fn);
+			o.putSym(c.clone);
+			o.putIntList(c.params);
+			o.putTexts(c.slots);
+			o.putInt(c.holders.length);
+			for (const h of c.holders) o.putType(h);
+			o.end();
+		}
 	}
 	o.begin("q");
 	o.putTexts(moduleItemPaths().map(storedPath));
@@ -697,10 +796,15 @@ function sameType(a: Type, b: Type): string {
 	return "";
 }
 
-function missingNames(modPath: string, u: UnitIn, reg: LoweredHomes, refusal: ((name: string) => string) | null = null): void {
+function unresolvedOf(u: UnitIn, reg: LoweredHomes): string[] {
 	const missing: string[] = [];
 	for (const name of u.objs.typeNames) if (!reg.homes.typesByName.has(name)) missing.push(name);
 	for (const name of u.objs.symNames) if (!reg.homes.symsByName.has(name)) missing.push(name);
+	return missing;
+}
+
+function missingNames(modPath: string, u: UnitIn, reg: LoweredHomes, refusal: ((name: string) => string) | null = null): void {
+	const missing = unresolvedOf(u, reg);
 	if (missing.length == 0) return;
 	if (refusal != null) throw new Error(refusal(missing[0]));
 	const more = missing.length > 1 ? ` (and ${missing.length - 1} more, first of them ${missing.length > 2 ? missing[1] : ""})` : "";
@@ -709,7 +813,8 @@ function missingNames(modPath: string, u: UnitIn, reg: LoweredHomes, refusal: ((
 
 export function decodeLowered(text: string, modPath: string, ctx: CheckerContext, reg: LoweredHomes, refusal: ((name: string) => string) | null = null): Node {
 	const u = new UnitIn(text);
-	const header = `${LOWERED_MAGIC}\nK\t${escapeP(unitModuleKey(modPath))}`;
+	const key = `\nK\t${escapeP(unitModuleKey(modPath))}`;
+	const header = `${text.startsWith(LOWERED_FULL_MAGIC) ? LOWERED_FULL_MAGIC : LOWERED_MAGIC}${key}`;
 	if (!text.startsWith(header)) throw new Error(`internal: the lowered tree text is not the one of ${modPath}`);
 	u.rd.pos = header.byteLength as int32;
 	u.objs.homes = reg.homes;
@@ -972,6 +1077,12 @@ export class OpenUnit {
 	textsHead: int32 = 0;
 	mints: string[] = [];
 	mintsHead: int32 = 0;
+	tails: int32[] = [];
+	contractFn: int32[] = [];
+	contractClone: int32[] = [];
+	contractParams: int32[][] = [];
+	contractSlots: string[][] = [];
+	contractHolders: int32[][] = [];
 	lateAt: int32[] = [];
 	lateFlags: int32[][] = [];
 }
@@ -1043,7 +1154,7 @@ export function probeLoweredUnits(dir: string, mods: LoweredToLoad[], config: st
 	return out;
 }
 
-function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: CheckerContext, reg: LoweredHomes, stageT: boolean): OpenUnit {
+function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: CheckerContext, reg: LoweredHomes, stageT: boolean, full: boolean = false): OpenUnit {
 	const p = new OpenUnit();
 	p.stageT = stageT;
 	p.modPath = modPath;
@@ -1141,7 +1252,7 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			p.offerDigests.push(digest);
 		}
 	}
-	if (stageT) {
+	if (stageT || full) {
 		if (u.problem == "" && u.row("u")) {
 			p.headOps = u.getCount();
 			u.close();
@@ -1179,6 +1290,28 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			p.mints = u.getTexts().map((row: string): string => mapMintRowPaths(row, loadedPath));
 			p.mintsHead = u.getCount();
 			u.close();
+		}
+	}
+	if (full) {
+		if (u.problem == "" && u.row("b")) {
+			p.tails = u.getIntList();
+			u.close();
+		}
+		if (u.problem == "" && u.row("e")) {
+			const n = u.getCount();
+			u.close();
+			for (let i = 0; i < n && u.problem == ""; i += 1) {
+				if (!u.row("C")) break;
+				p.contractFn.push(u.getI32());
+				p.contractClone.push(u.getI32());
+				p.contractParams.push(u.getIntList());
+				p.contractSlots.push(u.getTexts());
+				const holders: int32[] = [];
+				const held = u.getCount();
+				for (let h = 0; h < held; h += 1) holders.push(u.getI32());
+				p.contractHolders.push(holders);
+				u.close();
+			}
 		}
 	}
 	if (u.problem == "" && u.row("q")) {
@@ -1306,7 +1439,6 @@ function applyUnit(p: OpenUnit): void {
 		live.optionalFields = shell.optionalFields;
 		live.readonlyFields = shell.readonlyFields;
 	}
-	const cache = p.ctx.table.identCache;
 	const adopted = new HashSet<int32>();
 	for (const i of p.adoptSym) adopted.add(i);
 	const fresh = new HashSet<Symbol>();
@@ -1326,6 +1458,16 @@ function applyUnit(p: OpenUnit): void {
 		}
 	}
 	if (p.stageT) for (let k = 0; k + 1 < p.declPairs.length; k += 2) syms[p.declPairs[k]].declNode = u.objs.nodes[p.declPairs[k + 1]];
+	restoreNameIds(p);
+}
+
+// A symbol of the unit that this build did not hold gets the name id of its text; one it held must already have that id.
+function restoreNameIds(p: OpenUnit): void {
+	const modPath = p.modPath;
+	const syms = p.u.objs.syms;
+	const cache = p.ctx.table.identCache;
+	const adopted = new HashSet<int32>();
+	for (const i of p.adoptSym) adopted.add(i);
 	for (let i = 0; i < p.nameTexts.length; i += 1) {
 		if (adopted.has(i as int32) || syms[i].nameId > 0) {
 			const held = syms[i].nameId > 0 ? identName(cache, syms[i].nameId) : "";
@@ -1380,9 +1522,50 @@ function unitPub(p: OpenUnit): LoadedLowered {
 	out.pub.textsHead = p.textsHead;
 	out.pub.mints = p.mints;
 	out.pub.mintsHead = p.mintsHead;
+	out.pub.tails = p.tails;
+	out.pub.full = p.tails.length > 0;
+	for (let i = 0; i < p.contractFn.length; i += 1) {
+		const holders: (Type | null)[] = [];
+		for (const h of p.contractHolders[i]) {
+			if (h >= u.objs.types.length) throw new Error(`internal: lowered unit of ${modPath} holds a contract slot in a type outside it`);
+			holders.push(h < 0 ? null : u.objs.types[h]);
+		}
+		const fn = p.contractFn[i];
+		const clone = p.contractClone[i];
+		if (fn < 0 || fn >= syms.length || clone >= syms.length) throw new Error(`internal: lowered unit of ${modPath} states a contract on a symbol outside it`);
+		out.pub.contracts.push({ fn: syms[fn], clone: clone < 0 ? null : syms[clone], params: p.contractParams[i], slots: p.contractSlots[i], holders });
+	}
 	return out;
 }
 
+
+// Reading a full unit among the other units: its own names are homed, and linking waits until every unit is read.
+export function openFullUnit(body: string, modPath: string, ctx: CheckerContext, reg: LoweredHomes): OpenUnit {
+	const header = `${LOWERED_FULL_MAGIC}\nK\t${escapeP(unitModuleKey(modPath))}`;
+	if (!body.startsWith(header)) throw new Error(`internal: the full unit text is not the one of ${modPath}`);
+	return parseUnit(body, header.byteLength as int32, modPath, ctx, reg, false, true);
+}
+
+export function unresolvedNames(p: OpenUnit, reg: LoweredHomes): string[] {
+	return unresolvedOf(p.u, reg);
+}
+
+export function linkOpenUnit(p: OpenUnit, reg: LoweredHomes): void {
+	linkUnit(p, reg);
+	restoreNameIds(p);
+}
+
+export function openUnitTypes(p: OpenUnit): Type[] {
+	return p.u.objs.types;
+}
+
+export function settleOpenUnit(p: OpenUnit): void {
+	p.u.objs.settleOwnTypes();
+}
+
+export function openUnitPub(p: OpenUnit): LoadedLowered {
+	return unitPub(p);
+}
 
 function finishUnit(p: OpenUnit, reg: LoweredHomes): LoadedLowered {
 	linkUnit(p, reg);
