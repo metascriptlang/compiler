@@ -2048,6 +2048,7 @@ export class WriteRows {
 	viewSeen: HashSet<Symbol>;
 	viewStack: ViewPart[];
 	globals: GlobalPart[];
+	writtenGlobals: HashSet<string>;
 	contracts: ContractPart[];
 	walkUnit: string;
 	closed: boolean;
@@ -2077,7 +2078,7 @@ function rowUnitAt(rows: WriteRows, unit: string): int32 {
 export function openWriteRows(units: string[]): WriteRows {
 	const unitAt = new HashMap<string, int32>();
 	for (let i = 0; i < units.length; i += 1) if (!unitAt.has(units[i])) unitAt.set(units[i], i as int32);
-	return { units, unitAt, parts: [], retained: [], views: [], viewSeen: new HashSet<Symbol>(), viewStack: [], globals: [], contracts: [], walkUnit: "", closed: false, settledUnits: 0 };
+	return { units, unitAt, parts: [], retained: [], views: [], viewSeen: new HashSet<Symbol>(), viewStack: [], globals: [], writtenGlobals: new HashSet<string>(), contracts: [], walkUnit: "", closed: false, settledUnits: 0 };
 }
 
 function ownParams(w: WriteEffects, s: WriteSummary): Symbol[] | null {
@@ -2589,7 +2590,10 @@ function noteGlobal(w: WriteEffects, sym: Symbol, slot: string, frees: boolean):
 	const type = sym.symbolType == null ? "-" : lowerTypeKey(sym.symbolType);
 	recordLowerRead("", "globalSlotType", slot, `${type}|${frees ? 1 : 0}`);
 	const rows = w.tables.writeRows;
-	if (rows != null && !rows.closed) rows.globals.push({ unit: rows.walkUnit != "" ? rows.walkUnit : w.unit, slot, type, frees });
+	if (rows != null && !rows.closed) {
+		rows.writtenGlobals.add(slot);
+		rows.globals.push({ unit: rows.walkUnit != "" ? rows.walkUnit : w.unit, slot, type, frees });
+	}
 }
 
 function checkGlobalRows(w: WriteEffects, rows: WriteRows): void {
@@ -2617,6 +2621,9 @@ function checkGlobalRows(w: WriteEffects, rows: WriteRows): void {
 			if (known != null && known != value) throw new Error(`internal: globals rows give '${f[1]}' as ${known} and as ${value}`);
 			settled.set(f[1], value);
 		}
+	}
+	for (const slot of rows.writtenGlobals) {
+		if (w.tables.globalSlotTypes.has(slot) && !settled.has(slot)) throw new Error(`internal: globals rows lack '${slot}', which its trees write as ${globalDeclValue(w, slot)}`);
 	}
 	for (const [slot, fromRows] of settled) {
 		const trees = w.tables.globalSlotTypes.has(slot) ? globalDeclValue(w, slot) : "-|" + (w.tables.freesNothingGlobals.has(slot) ? "1" : "0");
