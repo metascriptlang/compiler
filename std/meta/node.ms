@@ -96,6 +96,7 @@ export enum TypeFlag {
 	IsUnowned,            // Unowned<T> on a class Ref: a stored edge counted on the target's second count; it never keeps the target alive and its target cannot die while it exists
 	ReadonlyArray,        // `readonly T[]` on an array Ref: the checker refuses writes into the array, its elements read as T; not a view, so every later phase sees a plain array
 	IsJsKept,             // JsFunction<F>: a function JS keeps; F on a build with no wasm half, and never converts to or from F
+	IsNoThrow,            // NoThrow<F>: a function value whose raises list is empty; only a source the checker sees raise nothing converts to it
 }
 
 // ===== Attached Lifecycle Ops =====

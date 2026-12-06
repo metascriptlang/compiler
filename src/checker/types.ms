@@ -2332,6 +2332,17 @@ export function createSendable(fn: Type): Type {
 	return c;
 }
 
+export function isNoThrowFunction(t: Readonly<Type | null>): boolean {
+	return t != null && t.kind == TypeKind.Function && t.typeFlags.has(TypeFlag.IsNoThrow);
+}
+
+export function createNoThrow(fn: Type): Type {
+	if (isNoThrowFunction(fn)) return fn;
+	const c = copyTypeShallow(fn);
+	c.typeFlags = c.typeFlags.incl(TypeFlag.IsNoThrow);
+	return c;
+}
+
 export function isJsKeptFunction(t: Readonly<Type | null>): boolean {
 	return t != null && t.kind == TypeKind.Function && t.typeFlags.has(TypeFlag.IsJsKept);
 }
@@ -5024,7 +5035,7 @@ function typeKeyInner(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, keyin
 				k = k + (t.typeChildren[i] != null ? typeKeyIn(roots, t.typeChildren[i], keying, considerOwned) : "any");
 				i += 1;
 			}
-			return k + ")_" + (t.typeReturn != null ? typeKeyIn(roots, t.typeReturn, keying, considerOwned) : "void") + (considerOwned && isJsKeptFunction(t) ? "~jskept" : "");
+			return k + ")_" + (t.typeReturn != null ? typeKeyIn(roots, t.typeReturn, keying, considerOwned) : "void") + (considerOwned && isJsKeptFunction(t) ? "~jskept" : "") + (considerOwned && isNoThrowFunction(t) ? "~nothrow" : "");
 		},
 		TypeKind.Union => {
 			let k = "union(";
@@ -7160,6 +7171,7 @@ function typeDisplayNameInner(t: Readonly<Type | null>, shown: BitSet<TypeFlag>,
 	if (!shown.has(TypeFlag.IsOwned) && isOwnedRef(t)) return "Owned<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsOwned), open, shapes) + ">";
 	if (!shown.has(TypeFlag.IsUnowned) && isUnownedRef(t)) return "Unowned<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsUnowned), open, shapes) + ">";
 	if (!shown.has(TypeFlag.IsReadonly) && isReadonlyView(t) && !isUnionOfViewsAndNull(t)) return "Readonly<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsReadonly), open, shapes) + ">";
+	if (!shown.has(TypeFlag.IsNoThrow) && isNoThrowFunction(t)) return "NoThrow<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsNoThrow), open, shapes) + ">";
 	if (!shown.has(TypeFlag.IsJsKept) && isJsKeptFunction(t)) return "JsFunction<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsJsKept), open, shapes) + ">";
 	if (!shown.has(TypeFlag.IsSendable) && isSendableFunction(t)) return "Sendable<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsSendable), open, shapes) + ">";
 	if (isIterator(t)) return "Iterator<" + typeDisplayNameInner(getIteratorYieldType(t), 0 as BitSet<TypeFlag>, open, shapes) + ">";
