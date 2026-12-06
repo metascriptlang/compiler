@@ -10,7 +10,7 @@ import { Effect, EffectCause, FreshScope, isImmortalModuleConst, moduleSourceOf,
 import { constBindingInitializer } from "./constFold";
 import { MOVED_PREFIX, markConsumedName, symbolConsumeKey } from "./spawnAffinity";
 import { ScopeKind, SymbolFlag, hasFlag, setFlag, lookupSymbol, scopeHolding, isPromiseBuiltin } from "./symbol";
-import { PEEL_ALIAS, createArray, createBitSet, createDistinct, createEnum, createSizedArray, createUnionInOrder, createGenericParam, createRef, createStruct, int32Type, isAwaitable, isPrimitiveKind, peelThrough, isSendableFunction, isStructType, unwrapRefNullUnion, isAtomicRef, isNumeric, isReadonlyView, isValueOnlyType, stringType, typeCarriesRef, typeDisplayName, signatureText, isUnownedRef, withoutUnowned, getBuiltinKind } from "./types";
+import { PEEL_ALIAS, createArray, createBitSet, createDistinct, createEnum, createSizedArray, createUnionInOrder, createGenericParam, createRef, createStruct, int32Type, isAwaitable, isPrimitiveKind, peelThrough, isSendableFunction, isStructType, unwrapRefNullUnion, isAtomicRef, isNumeric, isReadonlyView, isValueOnlyType, stringType, typeCarriesRef, typeDisplayName, signatureText, functionSlotOf, isNoThrowFunction, isUnownedRef, withoutUnowned, getBuiltinKind } from "./types";
 import { recordBodyRead } from "./bodyReads";
 
 export function hasNonisolatedField(actorSym: Symbol, fieldName: string): boolean {
@@ -2246,6 +2246,12 @@ export function checkSendableSource(ctx: CheckerContext, expr: Node): boolean {
 
 export function checkNoThrowSource(ctx: CheckerContext, expr: Node, target: Type): boolean {
 	const source = peelHidden(expr);
+	if (source.kind == NodeKind.BinaryExpr && (source.data as BinaryExprData).operator == "??") {
+		const d = source.data as BinaryExprData;
+		const left = isNoThrowFunction(functionSlotOf(d.left.nodeType)) || checkNoThrowSource(ctx, d.left, target);
+		const right = isNoThrowFunction(functionSlotOf(d.right.nodeType)) || checkNoThrowSource(ctx, d.right, target);
+		return left && right;
+	}
 	const sym = source.kind == NodeKind.Identifier ? source.resolvedSym : null;
 	const seen = source.kind == NodeKind.ArrowFunction || source.kind == NodeKind.FunctionExpr || (sym != null && sym.symbolKind == SymbolKind.Function);
 	const subject = source.kind == NodeKind.ArrowFunction || source.kind == NodeKind.FunctionExpr ? "this function" : "'" + describeExpr(source) + "'";

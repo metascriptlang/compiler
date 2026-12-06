@@ -4479,7 +4479,9 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 			const unsent = arg.nodeType;
 			const sendableArg = hasGenericParams(rawFormal) ? fitSendable(ctx, arg, peelSink(substituted), unsent) : unsent;
 			if (sendableArg == null) continue;
-			if (sendableArg != unsent && pi < argTypes.length) argTypes[pi] = sendableArg;
+			const noThrowArg = hasGenericParams(rawFormal) ? fitNoThrow(ctx, arg, peelSink(substituted), sendableArg) : sendableArg;
+			if (noThrowArg == null) continue;
+			if (noThrowArg != unsent && pi < argTypes.length) argTypes[pi] = noThrowArg;
 			const thunkArg = synthClosureThunk(arg, substituted, arg.nodeType, ctx);
 			if (thunkArg != null as unknown as Node) {
 				cd.arguments[pi] = thunkArg;
