@@ -3078,9 +3078,11 @@ function runsCode(n: Node): boolean {
 function compileClosureCall(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as CallExprData;
 	const calleeLiteral = closureLiteralOf(d.callee);
+	const calleeType = skipModifier(d.callee.nodeType);
+	const plain = calleeType != null && isPlainFunctionPointer(calleeType);
 	let argRunsCode = false;
 	for (const a of d.arguments) {
-		if (runsCode(a)) argRunsCode = true;
+		if (!plain && runsCode(a)) argRunsCode = true;
 	}
 	const calleeHeld = calleeLiteral != null || argRunsCode ? allocRef(s) : -1;
 	let closureReg = compileExpr(s, d.callee);
@@ -3099,7 +3101,6 @@ function compileClosureCall(s: RaiserCompState, node: Node): int32 {
 	for (const a of d.arguments) {
 		if (a.nodeType == null || a.nodeType.kind != TypeKind.Void) argCount = argCount + 1;
 	}
-	const calleeType = skipModifier(d.callee.nodeType);
 	const declaredParams = calleeType != null && calleeType.kind == TypeKind.Function ? calleeType.typeChildren : null;
 	const closureClasses: RaiserRegClass[] = [regClassOf(s, node.nodeType)];
 	for (let i = 0; i < d.arguments.length; i = i + 1) {
@@ -3107,7 +3108,6 @@ function compileClosureCall(s: RaiserCompState, node: Node): int32 {
 		const declared = declaredParams != null && i < declaredParams.length ? declaredParams[i] : null;
 		closureClasses.push(i == 0 && lentFirstLocation(s, calleeType) ? RaiserRegClass.Dyn : regClassOf(s, declared != null ? declared : d.arguments[i].nodeType));
 	}
-	const plain = calleeType != null && isPlainFunctionPointer(calleeType);
 	if (!plain) closureClasses.push(RaiserRegClass.Ref);
 	const closures = reserveClosureArgs(s, node, d.arguments, calleeHeld, declaredParams);
 	const dest = allocBlock(s, closureClasses);
