@@ -103,6 +103,16 @@ int msGetDispatcherSelectorFd(void);
 
 int msProcessTimers(msDispatcher* d, bool* didWork);
 int msNextTimerDelayMs(void);
+#if !defined(MSOS_EMCC) && !defined(MSOS_WASM) && !defined(MSOS_BARE)
+/* std/core/promise/dispatch.cms: the timer heaps and their locked operations */
+int msProcessTimersIn(msDispatcher* d, msTimerHeap* heap, bool* didWork);
+bool msMainTimersLive(void);
+void msTimersDestroyMain(void);
+/* dispatchFull.c: the heaps that live in a worker's loop channel */
+msTimerHeap* msWorkerTimers(void);
+msTimerHeap* msWorkerTimerHeapAfter(msTimerHeap* heap);
+void msReleaseEnvOnLoop(void* env);
+#endif
 void msProcessCallbacks(msDispatcher* d, bool* didWork);
 
 /* ===== Timers (the JS-shaped surface behind std setTimeout/setInterval) ===== */

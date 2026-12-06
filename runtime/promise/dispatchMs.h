@@ -33,6 +33,12 @@ static inline void msDispatchDrcDestroy(void* f) { msFutureDrcDestroy(f); }
 
 void msDispatchCallSoon(msClosure cb);
 
+#if MS_ACTOR_JOBS
+static inline msClosure msTimerStampActorClosure(msClosure cb, int64_t id, bool periodic) {
+	return (msClosure){ .fn = (msClosureFn)msActorJobFire, .env = msActorStampTimer(cb, id, periodic) };
+}
+#endif
+
 static inline void msDispatchInstallCallSoon(void) { msCallSoonProc = msDispatchCallSoon; }
 
 static inline bool msDispatchCallSoonIdle(void) { return msCallSoonProc == NULL; }

@@ -15,6 +15,7 @@ when (!wasm && !emcc) {
 		edge: AtomicPtr;
 		lent: Ptr<void> | null;
 		actorOwned: boolean;
+		crossThreadPublished: boolean;
 		completionQueue: Ptr<void> | null;
 	}
 
@@ -306,6 +307,378 @@ when (!wasm && !emcc) {
 	@checks(false)
 	function runForever(): void {
 		while (true) poll(500);
+	}
+
+	extern struct AwaitGroup from "msAwaitGroup" {}
+	extern struct FutureVoid from "msFuture_void" {}
+	extern struct TicketLock from "msTicketLock" { nextTicket: int32; nowServing: int32; holder: int64; }
+
+	extern struct Timer from "msTimer" {
+		finishAtMs: int64;
+		fut: Ptr<void> | null;
+		cb: Closure;
+		id: int64;
+		periodMs: int64;
+		cancelled: boolean;
+		actorJob: boolean;
+		group: Ptr<AwaitGroup> | null;
+	}
+
+	extern struct TimerHeap from "msTimerHeap" {
+		data: Ptr<Timer>;
+		len: int32;
+		cap: int32;
+		live: int32;
+	}
+
+	extern type AtomicInt64: int64 from "_Atomic int64_t";
+	extern function atomic_fetch_add_i64(ref location: AtomicInt64, value: int64, order: int32): int64 from "atomic_fetch_add_explicit";
+	extern function atomic_store_bool(ref location: AtomicBool, value: uint8, order: int32): void from "atomic_store_explicit";
+	extern const memory_order_relaxed: int32;
+
+	extern function msTicketLockAcquire(ref lock: TicketLock): void;
+	extern function msTicketLockRelease(ref lock: TicketLock): void;
+	extern function msRealloc(old: Ptr<void> | null, oldSize: uint64, newSize: uint64): Ptr<void>;
+	extern function msIncRef(p: Ptr<void>): void;
+	extern function msFutureCreate(): Ptr<void>;
+	extern function msFutureCompleteVoid(fut: Ptr<void>): void;
+	extern function msFutureCancel(fut: Ptr<void>): void;
+	extern function msFuturePublishCrossThread(fut: Ptr<void>): void;
+	extern function msDispatchDecref(p: Ptr<void>): void;
+	extern function msDispatchDrcDestroy(fut: Ptr<void>): void;
+	extern function msReleaseEnvOnLoop(env: Ptr<void> | null): void;
+	@emit("extern void msAwaitGroupExpire(struct msAwaitGroup* g);");
+	extern function msAwaitGroupExpire(group: Ptr<AwaitGroup>): void;
+	extern function msWorkerTimers(): Ptr<TimerHeap>;
+	extern function msWorkerTimerHeapAfter(heap: Ptr<TimerHeap> | null): Ptr<TimerHeap> | null;
+	extern function msActorCurrentForJobs(): Ptr<void> | null;
+	extern function msActorMaybeCurrent(): boolean;
+	extern function msActorJobFire(job: Ptr<void> | null): void;
+	extern function msActorJobTick(job: Ptr<void> | null): void;
+	extern function msActorJobAbandon(job: Ptr<void> | null): void;
+	extern function msActorJobEnvIdle(job: Ptr<void> | null): void;
+	extern function msActorJobCancelMark(job: Ptr<void> | null): void;
+	extern function msActorCompletionTimer(fut: Ptr<void>, id: int64): void;
+	extern function msActorClearTimerJob(id: int64): void;
+	extern function msTimerStampActorClosure(cb: Closure, id: int64, periodic: boolean): Closure;
+	@threadLocal extern let msCurrentActor: Ptr<void> | null;
+
+	let timerLock: TicketLock;
+	let mainTimers: TimerHeap;
+	let timerSeq: AtomicInt64;
+
+	@inline
+	@checks(false)
+	function lockTimers(): void { msTicketLockAcquire(timerLock); }
+
+	@inline
+	@checks(false)
+	function unlockTimers(): void { msTicketLockRelease(timerLock); }
+
+	@inline
+	@checks(false)
+	function mainHeap(): Ptr<TimerHeap> { return mainTimers as Ptr<TimerHeap>; }
+
+	@inline
+	@checks(false)
+	function threadTimers(): Ptr<TimerHeap> { return msIsPoolWorker ? msWorkerTimers() : mainHeap(); }
+
+	@inline
+	@checks(false)
+	function nextTimerId(): int64 { return atomic_fetch_add_i64(timerSeq, 1, memory_order_relaxed) + 1; }
+
+	@checks(false)
+	function heapGrow(h: Ptr<TimerHeap>): void {
+		const newCap = h.cap == 0 ? 8 : h.cap * 2;
+		h.data = msRealloc(h.data as Ptr<void>, (h.cap as uint64) * (sizeof Timer as uint64), (newCap as uint64) * (sizeof Timer as uint64)) as Ptr<Timer>;
+		h.cap = newCap;
+	}
+
+	@checks(false)
+	function heapSiftUp(h: Ptr<TimerHeap>, start: int32): void {
+		let i = start;
+		while (i > 0) {
+			const parent = (i - 1) / 2;
+			if (h.data[parent].finishAtMs <= h.data[i].finishAtMs) break;
+			const tmp = h.data[parent];
+			h.data[parent] = h.data[i];
+			h.data[i] = tmp;
+			i = parent;
+		}
+	}
+
+	@checks(false)
+	function heapSiftDown(h: Ptr<TimerHeap>, start: int32): void {
+		const n = h.len;
+		let i = start;
+		while (true) {
+			let smallest = i;
+			const left = 2 * i + 1;
+			const right = 2 * i + 2;
+			if (left < n && h.data[left].finishAtMs < h.data[smallest].finishAtMs) smallest = left;
+			if (right < n && h.data[right].finishAtMs < h.data[smallest].finishAtMs) smallest = right;
+			if (smallest == i) break;
+			const tmp = h.data[smallest];
+			h.data[smallest] = h.data[i];
+			h.data[i] = tmp;
+			i = smallest;
+		}
+	}
+
+	@checks(false)
+	function heapPush(h: Ptr<TimerHeap>, ref t: Timer): void {
+		if (h.len >= h.cap) heapGrow(h);
+		h.data[h.len] = t;
+		heapSiftUp(h, h.len);
+		h.len += 1;
+	}
+
+	@checks(false)
+	function heapPop(h: Ptr<TimerHeap>): Timer {
+		const min = h.data[0];
+		h.len -= 1;
+		if (h.len > 0) {
+			h.data[0] = h.data[h.len];
+			heapSiftDown(h, 0);
+		}
+		return min;
+	}
+
+	@checks(false)
+	function timerDelayFrom(heap: Ptr<TimerHeap>, now: int64): int32 {
+		lockTimers();
+		const nextAt: int64 = heap.live > 0 ? heap.data[0].finishAtMs : -1;
+		unlockTimers();
+		if (nextAt < 0) return -1;
+		const diff = nextAt - now;
+		return (diff > 0 ? diff : 0) as int32;
+	}
+
+	@exportName("msProcessTimersIn")
+	@checks(false)
+	function processTimersIn(d: Ptr<Dispatcher> | null, heap: Ptr<TimerHeap>, ref didWork: boolean): int32 {
+		const now = monoTimeMs();
+		const main = mainHeap();
+		while (true) {
+			lockTimers();
+			if (heap.len == 0 || (heap.data[0].finishAtMs > now && heap.live > 0)) {
+				unlockTimers();
+				break;
+			}
+			const t = heapPop(heap);
+			if (t.fut != null && t.actorJob && !t.cancelled) atomic_store_bool((t.fut as Ptr<FutureBase>).finished, 1, memory_order_release);
+			if (t.periodMs > 0 && !t.cancelled && t.cb.fn != null) {
+				let next = t;
+				next.finishAtMs = now + t.periodMs;
+				heapPush(heap, next);
+			} else if (!t.cancelled) {
+				heap.live -= 1;
+				if (heap != main) workerTakenWork += 1;
+				if (t.group != null) msAwaitGroupExpire(t.group as Ptr<AwaitGroup>);
+			}
+			unlockTimers();
+			didWork = true;
+			if (t.fut != null && t.actorJob) {
+				if (t.cancelled) {
+					msActorJobAbandon(t.cb.env);
+				} else {
+					notifyFutureComplete();
+					msActorJobEnvIdle(t.cb.env);
+					msActorJobFire(t.cb.env);
+				}
+			} else if (t.fut != null) {
+				msFutureCompleteVoid(t.fut as Ptr<void>);
+				msDispatchDrcDestroy(t.fut as Ptr<void>);
+			} else if (t.cancelled || t.cb.fn == null) {
+				if (t.actorJob) msActorJobAbandon(t.cb.env);
+				else msReleaseEnvOnLoop(t.cb.env);
+				continue;
+			} else if (t.actorJob) {
+				if (t.periodMs > 0) msActorJobTick(t.cb.env);
+				else msActorJobFire(t.cb.env);
+			} else {
+				msDispatchRun(t.cb);
+				if (t.periodMs == 0) msReleaseEnvOnLoop(t.cb.env);
+			}
+			if (d != null) processCallbacks(d as Ptr<Dispatcher>, didWork);
+		}
+		return timerDelayFrom(heap, now);
+	}
+
+	@exportName("msProcessTimers")
+	@checks(false)
+	function processTimers(d: Ptr<Dispatcher>, ref didWork: boolean): int32 {
+		return processTimersIn(d, threadTimers(), didWork);
+	}
+
+	@exportName("msNextTimerDelayMs")
+	@checks(false)
+	function nextTimerDelayMs(): int32 {
+		return timerDelayFrom(threadTimers(), monoTimeMs());
+	}
+
+	@exportName("msMainTimersLive")
+	@checks(false)
+	function mainTimersLive(): boolean {
+		lockTimers();
+		const live = mainTimers.live != 0;
+		unlockTimers();
+		return live;
+	}
+
+	@exportName("msTimersDestroyMain")
+	@checks(false)
+	function timersDestroyMain(): void {
+		const heap = mainHeap();
+		lockTimers();
+		while (heap.len > 0) {
+			const t = heapPop(heap);
+			if (t.actorJob) {
+				if (t.fut != null) msActorJobEnvIdle(t.cb.env);
+				msActorJobAbandon(t.cb.env);
+			} else if (t.fut != null) {
+				msFutureCancel(t.fut as Ptr<void>);
+				msDispatchDrcDestroy(t.fut as Ptr<void>);
+			} else if (t.cb.env != null) {
+				msDispatchDecref(t.cb.env as Ptr<void>);
+			}
+		}
+		msMemFree(heap.data as Ptr<void>);
+		heap.cap = 0;
+		heap.live = 0;
+		unlockTimers();
+	}
+
+	@checks(false)
+	function timerArm(ref t: Timer): void {
+		if (!msIsPoolWorker) msGetDispatcher();
+		const heap = threadTimers();
+		const worker = heap != mainHeap();
+		if (worker) msPoolPendingAdd(1);
+		lockTimers();
+		heapPush(heap, t);
+		heap.live += 1;
+		unlockTimers();
+	}
+
+	@exportName("msTimerFiresHere")
+	@checks(false)
+	function timerFiresHere(fut: Readonly<Ptr<void>>): boolean {
+		const heap = threadTimers();
+		let found = false;
+		lockTimers();
+		for (let i: int32 = 0; i < heap.len && !found; i++) found = heap.data[i].fut == fut;
+		unlockTimers();
+		return found;
+	}
+
+	@exportName("msSleepAsync")
+	@checks(false)
+	function sleepAsync(ms: int32): Ptr<FutureVoid> {
+		const fut = msFutureCreate();
+		msIncRef(fut);
+		when (windows) {
+			if (msIsPoolWorker) (fut as Ptr<FutureBase>).crossThreadPublished = true;
+		}
+		let t: Timer = {};
+		t.finishAtMs = monoTimeMs() + (ms as int64);
+		t.fut = fut;
+		if (msActorCurrentForJobs() != null) {
+			msFuturePublishCrossThread(fut);
+			t.id = nextTimerId();
+			t.actorJob = true;
+			t.cb.env = (fut as Ptr<FutureBase>).completionQueue;
+			msActorCompletionTimer(fut, t.id);
+		}
+		timerArm(t);
+		return fut as Ptr<FutureVoid>;
+	}
+
+	@checks(false)
+	function armTimer(cb: Closure, ms: number, periodMs: int64): int64 {
+		if (cb.env != null) msIncRef(cb.env as Ptr<void>);
+		const id = nextTimerId();
+		let delay = ms as int64;
+		if (delay < 0) delay = 0;
+		let t: Timer = {};
+		t.finishAtMs = monoTimeMs() + delay;
+		t.cb = cb;
+		t.id = id;
+		t.periodMs = periodMs;
+		if (msActorMaybeCurrent() && msCurrentActor != null) {
+			t.cb = msTimerStampActorClosure(t.cb, t.id, t.periodMs > 0);
+			t.actorJob = true;
+		}
+		timerArm(t);
+		return id;
+	}
+
+	@checks(false)
+	function cancelTimerIn(heap: Ptr<TimerHeap>, id: int64): boolean {
+		for (let i: int32 = 0; i < heap.len; i++) {
+			if (heap.data[i].id == id && (heap.data[i].fut == null || heap.data[i].actorJob)) {
+				if (heap.data[i].cancelled) return true;
+				heap.data[i].cancelled = true;
+				heap.data[i].periodMs = 0;
+				heap.live -= 1;
+				if (heap != mainHeap()) msPoolPendingAdd(-1);
+				if (heap.data[i].actorJob) msActorJobCancelMark(heap.data[i].cb.env);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	@exportName("msArmGroupTimer")
+	@checks(false)
+	function armGroupTimer(g: Ptr<AwaitGroup>, finishAtMs: int64): int64 {
+		const id = nextTimerId();
+		let t: Timer = {};
+		t.finishAtMs = finishAtMs;
+		t.id = id;
+		t.group = g;
+		timerArm(t);
+		return id;
+	}
+
+	@exportName("msTimerCancelId")
+	@checks(false)
+	function cancelTimer(id: int64): void {
+		lockTimers();
+		let found = cancelTimerIn(mainHeap(), id);
+		let heap = msWorkerTimerHeapAfter(null);
+		while (!found && heap != null) {
+			found = cancelTimerIn(heap as Ptr<TimerHeap>, id);
+			heap = msWorkerTimerHeapAfter(heap);
+		}
+		unlockTimers();
+	}
+
+	@exportName("msSetTimeout")
+	@checks(false)
+	function setTimeoutMs(cb: Closure, ms: number): number {
+		return armTimer(cb, ms, 0) as number;
+	}
+
+	@exportName("msSetInterval")
+	@checks(false)
+	function setIntervalMs(cb: Closure, ms: number): number {
+		let period = ms as int64;
+		if (period < 1) period = 1;
+		return armTimer(cb, ms, period) as number;
+	}
+
+	@exportName("msClearTimeout")
+	@checks(false)
+	function clearTimeoutMs(id: number): void {
+		if (msActorCurrentForJobs() != null) msActorClearTimerJob(id as int64);
+		cancelTimer(id as int64);
+	}
+
+	@exportName("msClearInterval")
+	@checks(false)
+	function clearIntervalMs(id: number): void {
+		clearTimeoutMs(id);
 	}
 
 	when (windows) {
