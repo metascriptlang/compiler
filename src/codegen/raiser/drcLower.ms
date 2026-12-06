@@ -8,7 +8,7 @@ import { RaiserCompState, emitInst, allocBlock, allocDyn, allocRef, allocWord, e
 import { getOpByKey } from "../c/types";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
 import { isUnionSlotLocation } from "../../analyzer/alias";
-import { userHookOf } from "../../transform/lowering/destructorLifting";
+import { userHookOf, maybePayloadRunsCopyHook } from "../../transform/lowering/destructorLifting";
 import { storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex } from "./expressions";
 import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted } from "./packedValues";
 import { fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements } from "./valueCopy";
@@ -271,6 +271,11 @@ function isCopiedAsValue(type: Type | null): boolean {
 	return isMaybeHeld(type) || (t != null && t.kind == TypeKind.Union && (t.typeFlags.has(TypeFlag.ValueUnion) || raiserFlatCellUnion(t)));
 }
 
+function copiesThroughArmHook(type: Type | null): boolean {
+	const held = skipModifier(type);
+	return held != null && maybePayloadRunsCopyHook(held);
+}
+
 function isArrayType(type: Type | null): boolean {
 	const t = valueCopyRepr(type);
 	return t != null && t.kind == TypeKind.Array;
@@ -511,7 +516,7 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 		emitClear(s, hookName, d.arguments[0], false);
 		return true;
 	}
-	if (isLiftedCellOp(d, AttachedOp.AttachedAsgn) && isCopiedAsValue(placeOf(d.arguments[0]).nodeType) && userHookAt(placeOf(d.arguments[0]).nodeType!, AttachedOp.AttachedAsgn) == null) {
+	if (isLiftedCellOp(d, AttachedOp.AttachedAsgn) && isCopiedAsValue(placeOf(d.arguments[0]).nodeType) && !copiesThroughArmHook(placeOf(d.arguments[0]).nodeType) && userHookAt(placeOf(d.arguments[0]).nodeType!, AttachedOp.AttachedAsgn) == null) {
 		emitCopyValue(s, d.callee.resolvedSym!.name, d.arguments[0], d.arguments[1]);
 		return true;
 	}
