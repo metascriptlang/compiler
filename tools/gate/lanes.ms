@@ -7,11 +7,13 @@ export interface TestJob {
 	shard: string;
 }
 
-export function testJobs(shards: number): TestJob[] {
+export function testJobs(shards: number, debugHandoff: boolean = false): TestJob[] {
 	const jobs: TestJob[] = [];
 	for (const file of TIERS) {
-		if (SHARDED_TIERS.includes(file) && shards > 1) {
-			for (let i = 0; i < shards; i++) jobs.push({ file, shard: `${i}/${shards}` });
+		const count = SHARDED_TIERS.includes(file) ? shards :
+			debugHandoff && file == "src/test/handoff/index.ms" ? 2 : 1;
+		if (count > 1) {
+			for (let i = 0; i < count; i++) jobs.push({ file, shard: `${i}/${count}` });
 		} else jobs.push({ file, shard: "-" });
 	}
 	return jobs;

@@ -429,12 +429,12 @@ record("the lanes a Windows gate runs through the build graph are those of tools
 	windowsLanesBySh.join("") == GRAPH_LANES_WINDOWS.join(" ") ? "the same" : `gate.sh: ${windowsLanesBySh.join("")} · gate.ms: ${GRAPH_LANES_WINDOWS.join(" ")}`);
 
 const jobsBySh = shFunctions(["TIERS", "SHARDED_TIERS", "test_jobs", "test_node", "part_of"],
-	`OUT=o; for TEST_SHARDS in 3 1; do test_jobs | while read -r f s; do if [ "$s" = - ]; then echo "$f $s $(test_node "$f" --tests-in-dir) $(part_of tests "$f")"; else echo "$f $s $(test_node "$f" --tests-in-dir "--tests-shard=$s") $(part_of tests "$f.$s")"; fi; done; done; echo "$(test_node src/index.ms) $(part_of suite src/index.ms)"`);
+	`OUT=o; for release in 0 1; do for TEST_SHARDS in 3 1; do test_jobs | while read -r f s; do if [ "$s" = - ]; then echo "$f $s $(test_node "$f" --tests-in-dir) $(part_of tests "$f")"; else echo "$f $s $(test_node "$f" --tests-in-dir "--tests-shard=$s") $(part_of tests "$f.$s")"; fi; done; done; done; echo "$(test_node src/index.ms) $(part_of suite src/index.ms)"`);
 const jobsByMs: string[] = [];
-for (const shards of [3, 1]) for (const job of testJobs(shards)) jobsByMs.push(`${job.file} ${job.shard} ${testNode(job.file, job.shard)} o/${partName("tests", job)}`);
+for (const debug of [false, true]) for (const shards of [3, 1]) for (const job of testJobs(shards, debug)) jobsByMs.push(`${job.file} ${job.shard} ${testNode(job.file, job.shard)} o/${partName("tests", job)}`);
 jobsByMs.push(`${testNode("src/index.ms", "-")} o/${partName("suite", { file: "src/index.ms", shard: "-" })}`);
 record("the tiers, their shards, their nodes and their part files are those of tools/gate.sh",
-	"19 rows|the same rows", `${jobsBySh.length - 1} rows|${firstDifference(jobsBySh, jobsByMs.concat([""]))}`);
+	"39 rows|the same rows", `${jobsBySh.length - 1} rows|${firstDifference(jobsBySh, jobsByMs.concat([""]))}`);
 
 const nodeLogs = `${root}/nodelogs`;
 put(`${nodeLogs}/guard.0.log`, "ok a\n\nSECS=3\nRC=0\nEND\n");
