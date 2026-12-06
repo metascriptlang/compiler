@@ -684,10 +684,29 @@ function keepHolderAlive(arg: Node, dctx: DrcContext): void {
 	}
 }
 
+function hoistedViewSources(arg: Node, dctx: DrcContext): Node[] {
+	if (arg.kind != NodeKind.Identifier || arg.resolvedSym == null) return [];
+	for (const stmt of currentScope(dctx).preStmts) {
+		if (stmt.kind != NodeKind.VariableDecl || stmt.resolvedSym !== arg.resolvedSym) continue;
+		const init = (stmt.data as VariableDeclData).initializer;
+		return init == null ? [] : viewSources(dctx.writes, init, dctx.callerDefs);
+	}
+	return [];
+}
+
 function keepArgumentAlive(arg: Node, dctx: DrcContext): Node {
 	const read = borrowedReferenceRead(arg);
 	if (read !== arg) {
 		(arg.data as HiddenDerefData).expr = keepArgumentAlive(read, dctx);
+		return arg;
+	}
+	const hoisted = hoistedViewSources(arg, dctx);
+	if (hoisted.length > 0) {
+		for (const storage of hoisted) {
+			const source = cloneTargetIfPure(storage);
+			if (source == null) throw new Error("internal: the source of the hoisted view argument at " + storage.location.line + ":" + storage.location.column + " is not a pure path");
+			keepArgumentAlive(source, dctx);
+		}
 		return arg;
 	}
 	if (viewSources(dctx.writes, arg, dctx.callerDefs).length > 0) return rebaseViewOnKeptSource(arg, dctx);
