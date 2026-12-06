@@ -3082,15 +3082,19 @@ function compileClosureCall(s: RaiserCompState, node: Node): int32 {
 	const plain = calleeType != null && isPlainFunctionPointer(calleeType);
 	let argRunsCode = false;
 	for (const a of d.arguments) {
-		if (!plain && runsCode(a)) argRunsCode = true;
+		if (runsCode(a)) argRunsCode = true;
 	}
-	const calleeHeld = calleeLiteral != null || argRunsCode ? allocRef(s) : -1;
+	const calleeHeld = calleeLiteral != null || argRunsCode && !plain ? allocRef(s) : -1;
+	const pointerHeld = argRunsCode && plain ? allocWord(s) : -1;
 	let closureReg = compileExpr(s, d.callee);
 	if (calleeLiteral != null) {
 		const env = allocRef(s);
 		emitInst(s, fieldInst(s, calleeLiteral.nodeType, "env", RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, env, closureReg, addConst(s, raiserConstString("env"))));
 		emitInst(s, raiserABC(RaiserOpcode.RcInc, env, 0, 0));
 		emitInst(s, raiserABC(RaiserOpcode.Move, calleeHeld, closureReg, 0));
+	} else if (pointerHeld >= 0) {
+		emitInst(s, raiserABC(RaiserOpcode.Move, pointerHeld, closureReg, 0));
+		closureReg = pointerHeld;
 	} else if (argRunsCode) {
 		emitInst(s, raiserABC(RaiserOpcode.Move, calleeHeld, closureReg, 0));
 		emitInst(s, raiserABC(RaiserOpcode.RcInc, calleeHeld, 0, 0));
