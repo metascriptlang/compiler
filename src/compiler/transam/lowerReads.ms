@@ -40,6 +40,9 @@ const _rowKeys: string[] = [];
 const _valueIds = new HashMap<string, int32>();
 const _values: string[] = [];
 const _unitFacts = new HashMap<string, string[][]>();
+let _seenOn = false;
+const _seen = new HashSet<int64>();
+const _seenKeys = new HashSet<int32>();
 
 // Under the lowered unit store the head and the tail of every module record what they read, with no oracle files.
 export function recordLowerTurns(on: boolean): void {
@@ -58,9 +61,29 @@ export function recordProducedReads(on: boolean): void {
 	_valueIds.clear();
 	_values.length = 0;
 	_unitFacts.clear();
+	_seen.clear();
+	_seenKeys.clear();
 	_bodyWindow = false;
 	_bodyDigests.clear();
 	_sealed.clear();
+}
+
+// Every value any module has read of a fact so far in this build, so that a unit stored with a read of it can be compared before the module that stored it is analysed.
+export function recordSeenReads(on: boolean): void {
+	_seenOn = on;
+	_seen.clear();
+	_seenKeys.clear();
+}
+
+// 0 when no read of this fact has been taken yet in this build, 1 when some read took this value of it, 2 when the reads so far took other values.
+export function settledRead(kind: string, key: string, value: string): int32 {
+	const keys = _kindKeys.get(kind);
+	if (keys == null) return 0;
+	const id: int32 = keys.get(key) ?? -1;
+	if (id < 0 || !_seenKeys.has(id)) return 0;
+	const held: int32 = _valueIds.get(value) ?? -1;
+	if (held >= 0 && _seen.has(((id as int64) << 32) | (held as int64))) return 1;
+	return 2;
 }
 
 export function lowerReadsOn(): boolean {
@@ -142,7 +165,12 @@ function addProduced(kind: string, key: string, digest: string): void {
 		}
 		_producedAt = set;
 	}
-	set.add(readId(kind, key, digest));
+	const id = readId(kind, key, digest);
+	set.add(id);
+	if (_seenOn) {
+		_seen.add(id);
+		_seenKeys.add((id >> 32) as int32);
+	}
 }
 
 // What a reader saw of a fact the producer module owns, kept under the producer: the values a stored unit of the producer would have to publish again for its readers to stay valid.

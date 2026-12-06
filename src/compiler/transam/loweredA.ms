@@ -7,7 +7,7 @@ import { checkedRowPayload } from "../../checker/stdUnit";
 import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
 import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub } from "./lowered";
 import { wellKnownTypes } from "../../checker/types";
-import { loweredTreeText, lowerDigest } from "./lowerReads";
+import { loweredTreeText, lowerDigest, lowerReadsOf, settledRead, producedFactsOf } from "./lowerReads";
 
 // Stage A: a module's tree after analysis and the raise pass after it, with every read of another module's fact that produced it and the value read, beside the stage-T unit of the same key.
 // What another module owns is named, never copied; a header row per owner pins the unit of that owner a claim's position was taken from, and a row per item names the identity it had.
@@ -21,8 +21,18 @@ const LIVE_OWNER = "-";
 // "" writes nothing, "write" writes the units, "check" also reads each back and compares it with the tree and reads that were written.
 export function loweredAMode(): string {
 	const check = env.get("MSC_LOWER_A_ROUNDTRIP") == "1";
-	if (env.get("MSC_LOWER_A") != "1" && !check) return "";
+	if (env.get("MSC_LOWER_A") != "1" && !check && !loweredAProbeOn()) return "";
 	return check ? "check" : "write";
+}
+
+// Whether the build decides, before it analyses, which modules a stored unit of the same key would stand in for, and prints the count.
+export function loweredAProbeOn(): boolean {
+	return env.get("MSC_LOWER_A_PROBE") == "1";
+}
+
+// Whether a module that decision called green is analysed anyway and its tree compared with the stored one.
+export function loweredAProbeVerifyOn(): boolean {
+	return env.get("MSC_LOWER_A_PROBE_VERIFY") == "1";
 }
 
 // Whether a build that takes the reads of a module again finds them as its previous unit of the same key stored them, and the tree and rows that follow from them the same.
@@ -68,6 +78,7 @@ export class AProbe {
 	readsB: string[] = [];
 	facts: string[][] = [];
 	treeDigest: string = "";
+	unitId: string = "";
 	body: string = "";
 }
 
@@ -242,6 +253,7 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 		}
 	}
 	probe.body = text.substring(at);
+	probe.unitId = sum;
 	if (sum == "" || loweredTextId(probe.body) != sum) {
 		probe.reason = "torn";
 		probe.body = "";
@@ -411,6 +423,238 @@ export function ceilingLine(c: ACeiling): string {
 	for (const k of c.reasons.keys()) if (k != "green") parts.push(`[${k}]x${c.reasons.get(k)}`);
 	parts.sort();
 	return `analysed ceiling: ${c.green + c.red} modules, green=${c.green} red=${c.red} (only bodies read: tree same ${c.bodiesOnlySame}, tree differs ${c.bodiesOnlyDiffer}) tree-differs=${c.treeDiffers.length} rows-differ=${c.rowsDiffer.length} ${parts.join(" ")}`;
+}
+
+export class AReuseIn {
+	modPath: string = "";
+	guard: LoweredGuard = new LoweredGuard();
+	tRed: string = "";
+}
+
+// Which modules a stored unit of the same key stands in for, decided before any module is analysed: `green` holds each such module's stored tree digest.
+export class AReuse {
+	green: HashMap<string, string> = new HashMap<string, string>();
+	reasons: HashMap<string, int32> = new HashMap<string, int32>();
+	unsettled: HashMap<string, int32> = new HashMap<string, int32>();
+	listing: string[] = [];
+	unions: string[] = [];
+	verified: int32 = 0;
+}
+
+function rowPart(row: string, at: int32): string {
+	const first = row.indexOf("\t");
+	const last = row.lastIndexOf("\t");
+	if (at == 0) return row.substring(0, first);
+	if (at == 1) return row.substring(first + 1, last);
+	return row.substring(last + 1);
+}
+
+// The passes whose rows every module gives and that are joined over the whole program, each with the kind of read that takes the join: the join is the same when the digest of all rows is.
+const UNION_FACTS = ["edgeReads", "writtenFields"];
+
+function unionFactOf(kind: string): string {
+	if (kind == "edgeReads") return "edgeReads";
+	if (kind == "writtenField") return "writtenFields";
+	return "";
+}
+
+function unionsFile(dir: string): string {
+	return `${dir}/unions.au`;
+}
+
+function unionDigests(mods: AReuseIn[]): string[] {
+	const out: string[] = [];
+	for (const fact of UNION_FACTS) {
+		const rows = new HashSet<string>();
+		for (const m of mods) for (const list of producedFactsOf(m.modPath)) if (list[0] == fact) for (let i = 1; i < list.length; i += 1) rows.add(list[i]);
+		const sorted: string[] = [];
+		for (const r of rows) sorted.push(r);
+		sorted.sort();
+		out.push(`U\t${fact}\t${lowerDigest(sorted.join("\n"))}`);
+	}
+	return out;
+}
+
+function storedUnions(dir: string): HashMap<string, string> {
+	const held = new HashMap<string, string>();
+	const file = unionsFile(dir);
+	if (!exists(file)) return held;
+	const read = readFile(file);
+	if (!read.ok) return held;
+	const text = checkedRowPayload(read.value);
+	if (text == null) return held;
+	for (const line of text.split("\n")) {
+		const cols = line.split("\t");
+		if (cols.length == 3 && cols[0] == "U") held.set(cols[1], cols[2]);
+	}
+	return held;
+}
+
+// The joins of this build's rows, kept beside the units for the build after; the digest of each is what a read of the join is compared by.
+export function writeAnalysedUnions(dir: string, r: AReuse): void {
+	publishUnitFile(unionsFile(dir), "the whole program", `${r.unions.join("\n")}\n`);
+}
+
+// What a stored read stands on once nothing in this build has read it: the value some other kind of evidence gives, or the modules that produced it, or neither. `deps` collects the producers; the verdict is a category and a detail, or none.
+function readsVerdict(modPath: string, stored: string[], now: string[], overridesNow: (key: string) => string | null, unionSame: HashMap<string, boolean>, producerOf: HashMap<string, string[]>, deps: string[], unsettled: string[]): string[] {
+	const held = new HashSet<string>();
+	for (const row of stored) held.add(row);
+	for (const row of now) {
+		if (!held.has(row)) return [`read ${rowPart(row, 0)} moved`, `${rowPart(row, 1)}: read now as ${rowPart(row, 2)}, not stored`];
+	}
+	const taken = new HashSet<string>();
+	for (const row of now) taken.add(row);
+	let first = "";
+	for (const row of stored) {
+		if (taken.has(row)) continue;
+		const kind = rowPart(row, 0);
+		const key = rowPart(row, 1);
+		const value = rowPart(row, 2);
+		const state = settledRead(kind, key, value);
+		if (state == 1) continue;
+		if (kind == "overrides") {
+			const current = overridesNow(key);
+			if (current != null) {
+				if (current == value) continue;
+				return [`read ${kind} moved`, `${key}: stored ${value}, now ${current}`];
+			}
+		}
+		const fact = unionFactOf(kind);
+		if (fact != "") {
+			const same = unionSame.get(fact);
+			if (same == true) continue;
+			if (same == false) return [`read ${kind} moved`, `${key}: the rows of every module together moved`];
+		}
+		const producers = producerOf.get(`${kind}\t${key}`);
+		if (producers != null) {
+			for (const p of producers) if (p != modPath && !deps.includes(p)) deps.push(p);
+			continue;
+		}
+		if (state == 2) return [`read ${kind} moved`, `${key}: stored ${value}, now another value`];
+		if (!unsettled.includes(kind)) unsettled.push(kind);
+		if (first == "") first = `${key}: stored ${value}`;
+	}
+	return unsettled.length > 0 ? [`read kind ${unsettled[0]} not settled yet`, first] : [];
+}
+
+// A module is green when its T unit loaded, its stored unit of the same key reads whole, every read that unit stored is a read this build took with that value, or stands on a join that did not move, or on a module that is green itself, and each module whose claims it names is green and wrote the unit it was pinned to.
+export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow: (key: string) => string | null): AReuse {
+	const out = new AReuse();
+	const pathOfKey = new HashMap<string, string>();
+	const inBuild = new HashSet<string>();
+	for (const m of mods) {
+		pathOfKey.set(unitModuleKey(m.modPath), m.modPath);
+		inBuild.add(m.modPath);
+	}
+	out.unions = unionDigests(mods);
+	const before = storedUnions(dir);
+	const unionSame = new HashMap<string, boolean>();
+	for (const row of out.unions) {
+		const cols = row.split("\t");
+		const was = before.get(cols[1]);
+		if (was != null) unionSame.set(cols[1], was == cols[2]);
+	}
+	const category = new HashMap<string, string>();
+	const detail = new HashMap<string, string>();
+	const probes = new HashMap<string, AProbe>();
+	const producerOf = new HashMap<string, string[]>();
+	const red = (modPath: string, why: string, more: string): void => {
+		category.set(modPath, why);
+		detail.set(modPath, more);
+	};
+	for (const m of mods) {
+		if (m.tRed != "") {
+			red(m.modPath, "T unit not loaded", m.tRed);
+			continue;
+		}
+		const probe = probeLoweredA(dir, m.modPath, m.guard);
+		if (probe.reason != "") {
+			red(m.modPath, probe.reason == "no unit" ? "no unit" : "unit unreadable", probe.reason);
+			continue;
+		}
+		probe.body = "";
+		probe.facts = [];
+		probe.readsB = [];
+		probe.moves = [];
+		probe.items = [];
+		probes.set(m.modPath, probe);
+		for (const row of probe.published) {
+			const id = `${rowPart(row, 0)}\t${rowPart(row, 1)}`;
+			const held = producerOf.get(id);
+			if (held == null) producerOf.set(id, [m.modPath]);
+			else if (!held.includes(m.modPath)) held.push(m.modPath);
+		}
+	}
+	const deps = new HashMap<string, string[]>();
+	for (const m of mods) {
+		const probe = probes.get(m.modPath);
+		if (probe == null) continue;
+		const unsettled: string[] = [];
+		const mine: string[] = [];
+		const verdict = readsVerdict(m.modPath, probe.reads, lowerReadsOf(m.modPath), overridesNow, unionSame, producerOf, mine, unsettled);
+		if (verdict.length > 0) {
+			red(m.modPath, verdict[0], verdict[1]);
+			for (const kind of unsettled) out.unsettled.set(kind, (out.unsettled.get(kind) ?? 0) + 1);
+			continue;
+		}
+		deps.set(m.modPath, mine);
+	}
+	let moved = true;
+	while (moved) {
+		moved = false;
+		for (const m of mods) {
+			if (category.has(m.modPath)) continue;
+			const probe = probes.get(m.modPath)!;
+			for (const p of deps.get(m.modPath)!) {
+				if (inBuild.has(p) && !category.has(p)) continue;
+				red(m.modPath, "read of a red module's fact", p);
+				moved = true;
+				break;
+			}
+			if (category.has(m.modPath)) continue;
+			for (const o of probe.owners) {
+				if (o[1] == LIVE_OWNER) continue;
+				const ownerPath = pathOfKey.get(o[0]);
+				if (ownerPath == m.modPath) continue;
+				if (ownerPath == null) red(m.modPath, "owner not in this build", o[0]);
+				else if (category.has(ownerPath)) red(m.modPath, "owner red", ownerPath);
+				else if (probes.get(ownerPath)!.unitId != o[1]) red(m.modPath, "owner wrote another unit", ownerPath);
+				else continue;
+				moved = true;
+				break;
+			}
+		}
+	}
+	for (const m of mods) {
+		const why = category.get(m.modPath);
+		if (why == null) {
+			out.green.set(m.modPath, probes.get(m.modPath)!.treeDigest);
+			out.listing.push(`analysed reuse: green ${m.modPath}`);
+			continue;
+		}
+		out.reasons.set(why, (out.reasons.get(why) ?? 0) + 1);
+		out.listing.push(`analysed reuse: red ${m.modPath} (${why}: ${detail.get(m.modPath)})`);
+	}
+	return out;
+}
+
+export function reuseLine(r: AReuse, total: int32): string {
+	const parts: string[] = [];
+	for (const k of r.reasons.keys()) parts.push(`[${k}]x${r.reasons.get(k)}`);
+	parts.sort();
+	const kinds: string[] = [];
+	for (const k of r.unsettled.keys()) kinds.push(`${k}x${r.unsettled.get(k)}`);
+	kinds.sort();
+	return `analysed-reused: ${r.green.size} of ${total} modules (red: ${parts.join(" ")}) unsettled kinds: ${kinds.join(" ")}`;
+}
+
+// A module the decision called green analyses to the tree its stored unit holds, or the build stops naming it.
+export function verifyAnalysedReuse(r: AReuse, modPath: string, tree: Node): void {
+	const stored = r.green.get(modPath);
+	if (stored == null) return;
+	const now = lowerDigest(loweredTreeText(tree));
+	if (stored != now) throw new Error(`internal: ${modPath} was called green from its stored unit and its analysed tree has digest ${now}, the unit's ${stored}`);
+	r.verified += 1;
 }
 
 // Every unit is read among the units alone (`fresh` starts empty, so no object this build goes on to emit from is adopted or relinked): its own names are homed as units are opened, no unit is applied, and only then are the names of all of them linked. A unit that names what no unit defines is counted by name, and a unit read again must write the bytes it was read from.
