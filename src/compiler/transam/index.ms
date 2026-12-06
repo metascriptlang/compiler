@@ -1015,7 +1015,7 @@ function checkMacroDeps(db: TransAmDb, filePath: string, imports: ImportEntry[])
 		if (ie.sourcePath == "" || ie.sourcePath == filePath) continue;
 		if (db.checkInProgress.has(ie.sourcePath)) continue;
 		if (exportsMacro(db, ie.sourcePath)) dbTypeCheck(db, ie.sourcePath);
-		else if (db.graph == null) bindUncheckedModule(db, ie.sourcePath);
+		else bindUncheckedModule(db, ie.sourcePath);
 	}
 }
 
