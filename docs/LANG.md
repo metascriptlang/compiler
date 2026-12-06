@@ -3756,6 +3756,7 @@ C, `--danger`, JS, ESM and the Raiser with identical output.
 | Memory mode | `drc`, `none`, `manual`, plus `mm=drc` |
 | Build mode | `debug`, `release`, `danger`, plus `mode=release` |
 | Hot code reload | `hcr` under `--hcr` |
+| Sanitizer | `asan`, `tsan`, `ubsan` for each of `address`, `thread`, `undefined` in `--sanitize=` on a C build; no name on JS or the Raiser, which link none |
 | JS runs under node | `nodejs` when `msc run` or `msc test` builds JS, which node runs; a JS build for node by other means (`msc build --target=js` then `node`) passes `-d:nodejs` |
 | Command line | `-d:myFlag`, `-d:tier=3`, `--define:name=value` |
 | Project `build.ms` | `defines: { programId: "Fg6P…", tier: 2, fast: true }` |
@@ -3766,6 +3767,8 @@ error** — the namespace is open, so a typo cannot be distinguished from a flag
 user has not set. `msc --help-defines` lists everything currently defined.
 
 `nodejs` follows Nim, which defines it when `-r` runs a JS build (`commands.nim` `run`, `backend`): std takes node's own APIs under it and stays portable (browser, WebCrypto) without it. Measured 2026-11-10 on an rtx candidate with `when (nodejs) { console.log("node build"); } else { console.log("portable build"); }`: `msc run --target=js` prints `node build`, `msc build --target=js` then `node` prints `portable build`, the same with `-d:nodejs` prints `node build`, and `msc run` on C prints `portable build`.
+
+Measured 2026-12-07 on an rtx candidate with `when (asan) { console.log("asan"); } when (tsan) { console.log("tsan"); } when (ubsan) { console.log("ubsan"); } console.log("end");`: `msc run --cc=clang` prints `end`, and `--sanitize=address`, `--sanitize=thread`, `--sanitize=undefined`, `--sanitize=address,undefined` print `asan end`, `tsan end`, `ubsan end`, `asan ubsan end`; the installed compiler printed `end` on all. The default debug build's own undefined-behaviour checks are not `--sanitize` and define no name. The heap variant, the DRC ledger and the DRC stat are not options of msc; a program reads them as `-d:` defines (`-d:drcLedger`, `-d:drcStat`, `-d:MS_HEAP_USE_MALLOC` print true on C; JS and the Raiser not run with them), and the C runtime still reads `--passC=-D…`, which a `when` does not see.
 
 `-d:my-flag` is normalized to `my_flag`, since `my-flag` lexes as a subtraction.
 
