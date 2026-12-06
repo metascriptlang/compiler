@@ -44,6 +44,7 @@ import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, pack
 import { nullAccessHead } from "../../transform/maybeCarrier";
 import { projectedPlace } from "../../transform/place";
 import { readsMemberInPlace, ctorTakesArg } from "../../analyzer/inject";
+import { ctorParamsKnown } from "../../checker/ctorSunkParams";
 import { isViewCall } from "../../checker/effects";
 import { packedSlotShapeOf, hookedUnionArm } from "./valueCopy";
 import { isCountedString, isCountedBlock, emitReleaseCounted, emitCountedCopy, emitCountedCellPack, emitCountedBlockToCell } from "./packedValues";
@@ -2383,10 +2384,12 @@ function constructorParamTypes(classSym: Symbol, position: int32): Type[] | null
 }
 
 // The arguments the analyzer sinks into a constructor: those its body keeps or declares `sink`; the others are lent.
-function constructorOwnedArgs(ctor: Symbol | null, count: int32): boolean[] {
+// A compile with no analyzer (the comptime engine) settles no constructor, so its arguments sink as a call's do: by the declared `sink`.
+function constructorOwnedArgs(ctor: Symbol | null, params: readonly Unowned<Type>[] | null, count: int32): boolean[] {
 	const isCtor = ctor != null && (hasFlag(ctor, SymbolFlag.ClassInit) || ctor.declNode != null && ctor.declNode.kind == NodeKind.ConstructorDecl);
+	const settled = isCtor && ctorParamsKnown(ctor!);
 	const owned: boolean[] = [];
-	for (let i = 0; i < count; i += 1) owned.push(isCtor && ctorTakesArg(ctor!, i, count));
+	for (let i = 0; i < count; i += 1) owned.push(settled ? ctorTakesArg(ctor!, i, count) : params != null && i < params.length && params[i].kind == TypeKind.Sink);
 	return owned;
 }
 
@@ -2491,8 +2494,8 @@ function reserveClosureArgs(s: RaiserCompState, call: Node, args: Node[], callee
 	const declared = sinkParams ?? params;
 	for (let i = 0; i < args.length; i += 1) {
 		const a = args[i];
-		const borrowed = params != null && i < params.length && params[i].kind != TypeKind.Sink;
 		const sunk = ownedArgs != null ? ownedArgs[i] : declared != null && i < declared.length && declared[i].kind == TypeKind.Sink;
+		const borrowed = params != null && i < params.length && (ownedArgs != null ? !sunk : params[i].kind != TypeKind.Sink);
 		const reg = !sunk && isClosureLiteral(a) ? allocRef(s) : borrowed && materializesFramePlace(s, a) ? allocReg(s, regClassOf(s, a.nodeType)) : -1;
 		held.push(reg);
 		if (reg >= 0) {
@@ -3362,7 +3365,7 @@ function compileNewExpr(s: RaiserCompState, node: Node): int32 {
 				callArgs = [];
 			}
 			const params = sym != null ? constructorParamTypes(sym, ctorBodyPosition(node.resolvedSym)) : null;
-			const closures = reserveClosureArgs(s, node, callArgs, -1, params, null, constructorOwnedArgs(node.resolvedSym, callArgs.length));
+			const closures = reserveClosureArgs(s, node, callArgs, -1, params, null, constructorOwnedArgs(node.resolvedSym, params, callArgs.length));
 			const dest = callBlock(s, node.nodeType, callArgs, params);
 			for (let i = 0; i < callArgs.length; i = i + 1) compileClosureArg(s, callArgs[i], dest + 1 + i, closures.held[i]);
 			emitInst(s, raiserABC(RaiserOpcode.Call, dest, funcIdx, callArgs.length));
