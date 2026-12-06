@@ -748,6 +748,12 @@ function cellSlotAgrees(handle: int64, idx: int32, place: int32, cls: int32, nam
 	const t = objectCellClass(handle);
 	if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) return false;
 	if (t.fields[idx] != name) throw new Error(`internal: a slot opcode reads field '${name}' at slot ${idx} of class '${t.name}', which holds '${t.fields[idx]}' there, so a build that trusts the opcode reads the wrong field`);
+	const extent = t.placement.extents[idx];
+	if (extent != 0) {
+		const at = place >> 4;
+		if (at < t.placement.offsets[idx] || at + (cellPartWidth((place & 15) as MemKind) as int32) > t.placement.offsets[idx] + extent) throw new Error(`internal: a slot opcode reads a part of field '${name}' of class '${t.name}' at offset ${at} kind ${place & 15}, outside the ${extent} bytes its cell holds it in from offset ${t.placement.offsets[idx]}`);
+		return true;
+	}
 	if (slotPlace(t.placement.offsets[idx], t.placement.mems[idx]) != place) throw new Error(`internal: a slot opcode reads field '${name}' of class '${t.name}' at offset ${place >> 4} kind ${place & 15}, while its cell holds it at offset ${t.placement.offsets[idx]} kind ${t.placement.mems[idx] as int32}, so a build that trusts the opcode reads it wrong`);
 	return true;
 }
@@ -6221,7 +6227,9 @@ function maybePartAt(vm: RaiserVM, func: RaiserFunction, pc: int32, handle: int6
 	const word = func.packed[pc];
 	const idx = packedSlotIndex(word) as int32;
 	const t = heapObjectClass(vm.objectHeap, handle);
-	if (idx >= t.fields.length || t.placement.maybePresent[idx] == NOT_MAYBE) return 0;
+	if (idx >= t.fields.length) return 0;
+	const extent = t.placement.extents[idx];
+	if (extent == 0 && t.placement.maybePresent[idx] == NOT_MAYBE) return 0;
 	const name = slotName(func, pc);
 	if (t.fields[idx] != name) {
 		vmError(vm, `internal: ${func.name} reads field '${name}' at slot ${idx} of class '${t.name}', which holds '${t.fields[idx]}' there`);
@@ -6234,7 +6242,7 @@ function maybePartAt(vm: RaiserVM, func: RaiserFunction, pc: int32, handle: int6
 	const kind = packedPlaceKind(word) as int32 as MemKind;
 	const at = packedPlaceOffset(word);
 	const present = t.placement.maybePresent[idx] as int64;
-	const named = at == present ? kind == MemKind.U8 : packedPlace(word) == slotPlace(t.placement.offsets[idx], t.placement.mems[idx]);
+	const named = extent != 0 ? at >= (t.placement.offsets[idx] as int64) && at + cellPartWidth(kind) <= (t.placement.offsets[idx] as int64) + (extent as int64) : at == present ? kind == MemKind.U8 : packedPlace(word) == slotPlace(t.placement.offsets[idx], t.placement.mems[idx]);
 	if (!named) {
 		vmError(vm, `internal: ${func.name} reads field '${name}' of class '${t.name}' at offset ${at} kind ${kind as int32}, while its cell holds the value at ${t.placement.offsets[idx]} and the present byte at ${present}`);
 		return -1;

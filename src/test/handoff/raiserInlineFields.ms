@@ -78,14 +78,14 @@ function slotStores(f: RaiserFunction): int32 {
 test "a whole write and a part read of a scalar struct field of a class allocate no cell and release nothing" {
 	const f = named(compiled(SOURCE), "whole");
 	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.RcDec) == 0, disasmFunc(f);
-	assert slotLoads(f) == 0 && slotStores(f) == 0, disasmFunc(f);
-	assert count(f, RaiserOpcode.StoreAt) == 2 && count(f, RaiserOpcode.LoadAt) == 2, disasmFunc(f);
+	assert slotLoads(f) == 2 && slotStores(f) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.StoreAt) == 2 && count(f, RaiserOpcode.LoadAt) == 0, disasmFunc(f);
 }
 
-test "a part write of a scalar struct field is one StoreAt and a compound part write one LoadAt and one StoreAt" {
+test "a part of a scalar struct field is one slot opcode with a place inside the field's extent, and no address is formed" {
 	const f = named(compiled(SOURCE), "part");
-	assert count(f, RaiserOpcode.StoreAt) == 2 && count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
-	assert count(f, RaiserOpcode.LoadAt) == 3 && slotLoads(f) == 0, disasmFunc(f);
+	assert slotStores(f) == 2 && slotLoads(f) == 3 && count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.StoreAt) == 0 && count(f, RaiserOpcode.LoadAt) == 0 && count(f, RaiserOpcode.AddrCell) == 0, disasmFunc(f);
 }
 
 test "a scalar struct field passed by value to a packed callee and copied into a local allocates no cell" {
@@ -98,5 +98,5 @@ test "a scalar struct field passed by value to a packed callee and copied into a
 
 test "a struct field of 8 bytes at an offset past the cell start is reached by the cell's memory plus the offset, in a class with a field after it" {
 	const f = named(compiled(SOURCE), "second");
-	assert count(f, RaiserOpcode.NewObject) == 0 && slotLoads(f) == 1 && slotStores(f) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.NewObject) == 0 && slotLoads(f) == 3 && slotStores(f) == 0, disasmFunc(f);
 }

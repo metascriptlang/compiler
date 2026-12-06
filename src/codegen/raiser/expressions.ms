@@ -48,6 +48,7 @@ import { isViewCall } from "../../checker/effects";
 import { lentFirstLocation, lentFirstClass } from "./lentFirst";
 import { allocShapedCall, shapedArgumentBase, emitShapedCall } from "./packedCalls";
 import { vmLayoutOf } from "./layout";
+import { slotPlace as partPlace, placeOffset } from "../../raiser/bytecode";
 import { MemKind } from "../../raiser/layout";
 import { raiserStructSlotUnion } from "../../analyzer/classify";
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
@@ -1096,6 +1097,35 @@ export function inlineFieldOffset(s: RaiserCompState, node: Node): number {
 	const placement = slotPlacementOf(s, owner, slotKindsOf(s, owner));
 	if (placement == null || placement.extents[slot] == 0 || placement.offsets[slot] > MAX_PLACE_OFFSET) throw new Error(`internal: field '${d.property}' of ${typeDisplayName(owner)} is marked inline without an extent in a placement that fits an address opcode`);
 	return placement.offsets[slot];
+}
+
+interface InlinePart { owner: Node; name: string; slot: number; place: number; }
+
+// A scalar part `p.x` of an inline struct field `o.p`: the slot opcodes of `o`'s cell name it by the field's slot and a place inside the field's extent.
+function inlinePartOf(s: RaiserCompState, member: Node): InlinePart | null {
+	if (member.kind != NodeKind.MemberExpr) return null;
+	const d = member.data as MemberExprData;
+	const at = inlineFieldOffset(s, d.object);
+	const body = at >= 0 ? addressedStructOf(s, d.object.nodeType) : null;
+	if (body == null) return null;
+	const k = body.typeNames.indexOf(d.property);
+	const own = d.object.data as MemberExprData;
+	const slot = own.object.nodeType != null ? layoutOf(own.object.nodeType).indexOf(own.property) : -1;
+	const inner = k >= 0 ? slotPlaceOf(s, body, k) : 0;
+	const total = at + (inner == 0 ? 0 : placeOffset(inner) as number);
+	if (inner == 0 || slot < 0 || slot > MAX_SLOT || total > MAX_PLACE_OFFSET) return null;
+	return { owner: own.object, name: own.property, slot, place: partPlace(total as int32, (inner & 15) as MemKind) };
+}
+
+// The register a field access of `member` reads its owner from: the cell holding the inline field for a part of one, else the owner's value or address.
+function memberOwner(s: RaiserCompState, member: Node, part: InlinePart | null): int32 {
+	return compileFieldOwner(s, part != null ? part.owner : (member.data as MemberExprData).object);
+}
+
+function memberInst(s: RaiserCompState, member: Node, part: InlinePart | null, load: boolean, a: number, b: number, c: number): RaiserInstruction {
+	if (part != null) return slotInst(load ? RaiserOpcode.LoadSlot : RaiserOpcode.StoreSlot, a, load ? b : addConst(s, raiserConstString(part.name)), load ? addConst(s, raiserConstString(part.name)) : c, part.slot, part.place);
+	const md = member.data as MemberExprData;
+	return fieldInst(s, md.object.nodeType, md.property, load ? RaiserOpcode.LoadField : RaiserOpcode.StoreField, load ? RaiserOpcode.LoadSlot : RaiserOpcode.StoreSlot, a, b, c);
 }
 
 function inlineAddressAt(s: RaiserCompState, owner: int32, offset: number): int32 {
@@ -2158,10 +2188,11 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 		}
 		if (d.left.kind == NodeKind.MemberExpr) {
 			const md = d.left.data as MemberExprData;
-			const objReg = keepAcross(s, compileFieldOwner(s, md.object), writesLocals(d.right));
+			const part = inlinePartOf(s, d.left);
+			const objReg = keepAcross(s, memberOwner(s, d.left, part), writesLocals(d.right));
 			const nameIdx = addConst(s, raiserConstString(md.property));
 			const srcReg = compileExpr(s, d.right);
-			emitInst(s, fieldInst(s, md.object.nodeType, md.property, RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, objReg, nameIdx, srcReg));
+			emitInst(s, memberInst(s, d.left, part, false, objReg, nameIdx, srcReg));
 			return srcReg;
 		}
 		const startPc = codeLen(s);
@@ -2491,10 +2522,11 @@ function compileCompoundAssign(s: RaiserCompState, node: Node): int32 {
 	// Compound assign on member: obj.field += val → LoadField + op + StoreField
 	if (d.left.kind == NodeKind.MemberExpr) {
 		const md = d.left.data as MemberExprData;
-		const objReg = compileFieldOwner(s, md.object);
+		const part = inlinePartOf(s, d.left);
+		const objReg = memberOwner(s, d.left, part);
 		const nameIdx = addConst(s, raiserConstString(md.property));
 		const tmpReg = allocFor(s, d.left.nodeType);
-		emitInst(s, fieldInst(s, md.object.nodeType, md.property, RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, tmpReg, objReg, nameIdx));
+		emitInst(s, memberInst(s, d.left, part, true, tmpReg, objReg, nameIdx));
 		const strConcat = op == "+=" && (exprIsString(s, d.left) || exprIsString(s, d.right));
 		const rhsReg = strConcat ? compileStringPart(s, d.right) : compileCompoundOperand(s, op, d.right);
 		if (strConcat) {
@@ -2503,7 +2535,7 @@ function compileCompoundAssign(s: RaiserCompState, node: Node): int32 {
 		} else {
 			emitCompoundArith(s, op, tmpReg, tmpReg, rhsReg, d.left);
 		}
-		emitInst(s, fieldInst(s, md.object.nodeType, md.property, RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, objReg, nameIdx, tmpReg));
+		emitInst(s, memberInst(s, d.left, part, false, objReg, nameIdx, tmpReg));
 		return tmpReg;
 	}
 
@@ -3464,12 +3496,13 @@ function compileUpdateExpr(s: RaiserCompState, node: Node, resultUnused: boolean
 
 	if (d.updateArg.kind == NodeKind.MemberExpr) {
 		const md = d.updateArg.data as MemberExprData;
-		const objReg = compileFieldOwner(s, md.object);
+		const part = inlinePartOf(s, d.updateArg);
+		const objReg = memberOwner(s, d.updateArg, part);
 		const nameIdx = addConst(s, raiserConstString(md.property));
 		const oldReg = allocFor(s, d.updateArg.nodeType);
-		emitInst(s, fieldInst(s, md.object.nodeType, md.property, RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, oldReg, objReg, nameIdx));
+		emitInst(s, memberInst(s, d.updateArg, part, true, oldReg, objReg, nameIdx));
 		const newReg = emitStepped(s, oldReg, d.updateOp, d.updateArg, inRange);
-		emitInst(s, fieldInst(s, md.object.nodeType, md.property, RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, objReg, nameIdx, newReg));
+		emitInst(s, memberInst(s, d.updateArg, part, false, objReg, nameIdx, newReg));
 		return d.isPrefix ? newReg : oldReg;
 	}
 
@@ -3834,11 +3867,12 @@ function compileMemberExpr(s: RaiserCompState, node: Node): int32 {
 	}
 
 	// General field access on objects
-	const objReg = compileFieldOwner(s, d.object);
-	emitVariantRead(s, objReg, d.object, d.property);
+	const part = inlinePartOf(s, node);
+	const objReg = memberOwner(s, node, part);
+	if (part == null) emitVariantRead(s, objReg, d.object, d.property);
 	const nameIdx = addConst(s, raiserConstString(d.property));
 	const dest = allocFor(s, node.nodeType);
-	emitInst(s, fieldInst(s, d.object.nodeType, d.property, RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, dest, objReg, nameIdx));
+	emitInst(s, memberInst(s, node, part, true, dest, objReg, nameIdx));
 	return dest;
 }
 

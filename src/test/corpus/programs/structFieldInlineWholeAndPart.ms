@@ -1,4 +1,4 @@
-// @stdout: 3 | 5 9 21 7 -1.5 false -2 9 | 4 4 -9 7000
+// @stdout: 3 | 5 9 21 7 -1.5 false -2 9 | 4 4 -9 7000 | -3 true -1
 // note: a scalar struct held in a class field keeps its own bytes in the cell, so a whole write, a part write, a compound part write and the fields around it (padding included) read back as written
 
 struct Pt { x: int32; y: int32; }
@@ -23,6 +23,9 @@ function main(): void {
 	const second = `${h.tag} ${h.p.x} ${h.p.y} ${h.w.a} ${h.w.b} ${h.w.c} ${h.w.d} ${h.after}`;
 	const third = `${h.o.u} ${h.o.v}`;
 	h.o = { u: -9, v: 7000 };
-	console.log(first, "|", second, "|", third, h.o.u, h.o.v);
+	h.w.b = h.w.b * 2.0;
+	h.w.c = true;
+	h.w.d += 1;
+	console.log(first, "|", second, "|", third, h.o.u, h.o.v, "|", `${h.w.b} ${h.w.c} ${h.w.d}`);
 }
 main();
