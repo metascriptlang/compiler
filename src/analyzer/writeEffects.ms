@@ -109,6 +109,8 @@ export interface WriteSummaries {
 	slotHolderIds: HashMap<Type, int32>;
 	freesNothingGlobals: HashSet<string>;
 	globalSlotTypes: HashMap<string, Type>;
+	calleeFormals: HashMap<Symbol, string>;
+	calleeFormalsDiffer: HashSet<Symbol>;
 	ownMemo: HashMap<Type, HashMap<Type, int32>>;
 	deathSeenMemo: HashMap<Type, int32>;
 	heldMemo: HashMap<Type, Type[]>;
@@ -144,7 +146,7 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 		routineSummaries: new HashMap<Symbol, WriteSummary>(), closureSummaries: new HashMap<Node, WriteSummary>(), retainedParams: new HashMap<Symbol, int32>(), retainedIndex: new HashMap<Symbol, int32>(), retainedLow: new HashMap<Symbol, int32>(), retainedOpen: new HashSet<Symbol>(), retainedStack: [], retainedPath: [], constructionSummaries: new HashMap<Symbol, WriteSummary>(),
 		hookSummaries: new HashMap<Type, WriteSummary>(), hookless: new HashSet<Type>(), ownerHookCache: new HashMap<Symbol, Symbol[]>(),
 		viewReturns: new HashMap<Symbol, string[]>(), viewReturnsUnknown: new HashSet<Symbol>(), viewReturnsOpen: [], viewReturnsReach: 0,
-		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
+		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), calleeFormals: new HashMap<Symbol, string>(), calleeFormalsDiffer: new HashSet<Symbol>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
 		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: new HashMap<string, CallbackContract[]>(), pendingClones: new HashMap<string, PendingClones>(),
 		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false, jsArrayResizes: false,
 		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null, writeRows: null, declRows: null,
@@ -161,6 +163,44 @@ export interface WriteEffects {
 
 export function noteRoutineDecls(w: WriteEffects, program: Node): void {
 	noteUnitDecls(w.tables, w.unit, program);
+	noteUnitFacts(w, program);
+}
+
+// What a unit's declarations and node types settle before any write is visited: a module-state slot's type and whether it frees nothing, the hook list of each node type, and the formals each call through a variable or field runs.
+function noteUnitFacts(w: WriteEffects, program: Node): void {
+	const visit = (n: Node): void => {
+		const sym = n.resolvedSym;
+		if (sym != null) {
+			if (isModuleState(sym)) declareGlobal(w, sym);
+			if (n.kind == NodeKind.CallExpr && sym.symbolKind != SymbolKind.Function) noteCalleeFormals(w.tables, n, sym);
+		}
+		if (n.nodeType != null) hookSummaryOf(w, n.nodeType);
+		forEachChild(n, visit);
+	};
+	visit(program);
+}
+
+// A call through a variable or field runs the function type its callee has at the call: the symbol's own, or the narrowing of a `Maybe` one. One variable called at two narrowed types has no one answer.
+function noteCalleeFormals(tables: WriteSummaries, call: Node, sym: Symbol): void {
+	const callee = (call.data as CallExprData).callee;
+	const type = sym.symbolType != null && sym.symbolType.kind == TypeKind.Function ? sym.symbolType : callee != null && callee.nodeType != null && callee.nodeType.kind == TypeKind.Function ? callee.nodeType : null;
+	if (type == null) return;
+	const text = sinkFormalsText(type.typeChildren);
+	const known = tables.calleeFormals.get(sym);
+	if (known == null) tables.calleeFormals.set(sym, text);
+	else if (known != text) tables.calleeFormalsDiffer.add(sym);
+}
+
+function declareGlobal(w: WriteEffects, sym: Symbol): string {
+	const slot = globalSlot(sym);
+	if (sym.symbolType == null || w.tables.globalSlotTypes.has(slot)) return slot;
+	w.tables.globalSlotTypes.set(slot, sym.symbolType!);
+	if (freesNothingSlot(w, sym)) w.tables.freesNothingGlobals.add(slot);
+	return slot;
+}
+
+function freesNothingSlot(w: WriteEffects, sym: Symbol): boolean {
+	return freesNothing(w, sym.symbolType) && !(w.tables.valueCells && isValueStruct(sym.symbolType));
 }
 
 function unitDecls(program: Node): Node[] {
@@ -701,11 +741,8 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			const sym = t.resolvedSym;
 			if (sym == null) return false;
 			if (isModuleState(sym)) {
-				const slot = globalSlot(sym);
-				if (sym.symbolType != null) w.tables.globalSlotTypes.set(slot, sym.symbolType!);
-				const frees = freesNothing(w, sym.symbolType) && !(w.tables.valueCells && isValueStruct(sym.symbolType));
-				if (frees) w.tables.freesNothingGlobals.add(slot);
-				noteGlobal(w, sym, slot, frees);
+				const slot = declareGlobal(w, sym);
+				noteGlobal(w, sym, slot, freesNothingSlot(w, sym));
 				return addSlot(s, slot);
 			}
 			const k = paramIndex(params, sym);
@@ -1903,7 +1940,7 @@ export function settleUnitFacts(w: WriteEffects): void {
 
 export const SETTLED_READ_KINDS = ["contract", "writeSummary", "hookList", "writeBody", "globalSlotType", "sinkFormals"];
 
-// What the tables the settle loop filled give for the reads of SETTLED_READ_KINDS, in the text the recorder writes. A fact the tables do not hold is not answered (null), except a contract: every contract is opened while its module is prepared and settled before the first analysis, so a routine without one reads none. A global slot enters its table when the first write to it is visited, so its value depends on visit order and a slot not yet held is not answered.
+// What the tables the settle loop filled give for the reads of SETTLED_READ_KINDS, in the text the recorder writes. A fact the tables do not hold is not answered (null), except a contract: every contract is opened while its module is prepared and settled before the first analysis, so a routine without one reads none. A global slot enters its table from the declarations its units name, before any write is visited, so a slot no unit names is not answered.
 export class SettledReads {
 	w: WriteEffects;
 	values: HashMap<string, string>;
@@ -1928,6 +1965,7 @@ export function settledReadsOf(tables: WriteSummaries): SettledReads {
 		bodies.set(lowerSymKey(sym), sym);
 		if (sym.symbolType != null && sym.symbolType.kind == TypeKind.Function) values.set(`sinkFormals\t${lowerSymKey(sym)}`, sinkFormalsText(sym.symbolType.typeChildren));
 	}
+	for (const [sym, text] of tables.calleeFormals) if (!tables.calleeFormalsDiffer.has(sym)) values.set(`sinkFormals\t${lowerSymKey(sym)}`, text);
 	for (const slot of tables.globalSlotTypes.keys()) values.set(`globalSlotType\t${slot}`, globalDeclValue(w, slot));
 	return { w, values, bodies };
 }
@@ -2580,13 +2618,9 @@ function checkGlobalRows(w: WriteEffects, rows: WriteRows): void {
 			settled.set(f[1], value);
 		}
 	}
-	for (const slot of w.tables.globalSlotTypes.keys()) {
-		const fromRows = settled.get(slot) ?? "absent";
-		const trees = globalDeclValue(w, slot);
+	for (const [slot, fromRows] of settled) {
+		const trees = w.tables.globalSlotTypes.has(slot) ? globalDeclValue(w, slot) : "-|" + (w.tables.freesNothingGlobals.has(slot) ? "1" : "0");
 		if (fromRows != trees) throw new Error(`internal: globals rows settle '${slot}' as ${fromRows}, its trees as ${trees}`);
-	}
-	for (const slot of settled.keys()) {
-		if (!w.tables.globalSlotTypes.has(slot) && settled.get(slot) != "-|" + (w.tables.freesNothingGlobals.has(slot) ? "1" : "0")) throw new Error(`internal: globals rows name '${slot}', which its trees do not`);
 	}
 	rows.closed = true;
 }
