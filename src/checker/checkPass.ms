@@ -4954,11 +4954,22 @@ interface SharedPrelude {
 }
 
 let _preludeCtxByKey: Map<string, SharedPrelude> = new Map<string, SharedPrelude>();
+let _sharedPreludeBuilds = 0;
+const _preludeKeysBuilding = new Set<string>();
+
+export function sharedPreludeBuilding(): boolean {
+	return _sharedPreludeBuilds > 0;
+}
 
 export function preludeContextFor(stdPath: string, backendExt: string, dispatchRegistry: DispatchRegistry = createDispatchRegistry()): CheckerContext {
 	const key = preludePackKey(stdPath, backendExt);
 	let shared = _preludeCtxByKey.get(key);
 	if (shared == null) {
+		if (_preludeKeysBuilding.has(key)) throw new Error(`internal: the ${backendExt} prelude of ${stdPath} was asked for while it was being built`);
+		_preludeKeysBuilding.add(key);
+		defer _preludeKeysBuilding.delete(key);
+		_sharedPreludeBuilds++;
+		defer _sharedPreludeBuilds--;
 		const built = asPreludeBuild(backendExt, () => buildPreludeUnderDefines(stdPath, backendExt, createDispatchRegistry()));
 		_preludeCtxByKey.set(key, built);
 		shared = built;
