@@ -160,15 +160,18 @@ test "poolIsStd: the then and catch callbacks call the handler in a try and move
 	assert catchCb.contains("msPromiseInvokeOk("), "a fulfilled input is not passed on by the kept C, which reads no error flag after the per-type routine";
 }
 
-test "poolIsStd: the finally callback forwards the input's result whatever its handler did and leaves the error flag as the handler left it" {
+test "poolIsStd: the finally callback rejects the output with what its handler threw, and otherwise forwards the input's result" {
 	const c = moduleC("ZpromiseZcombinatorOcms.c", ALL_PROGRAM);
 	assert !c.startsWith("error:"), c;
 	const finallyCb = routineC(c, "msFutureFinallyCb");
 	assert finallyCb.contains(".settledFn)("), "the finally handler is not called through its cast pointer in std: " + finallyCb;
-	assert finallyCb.contains("if (MS_UNLIKELY(msErr)) goto __finally_"), "a raise in the handler does not continue at the forwarding code: " + finallyCb;
-	assert !finallyCb.contains("__catch_") && !finallyCb.contains("msErr = ") && !finallyCb.contains("msClearException") && !finallyCb.contains("__oldErr_"),
-		"the finally callback clears or saves the error flag: " + finallyCb;
-	assert finallyCb.indexOf("msPromiseEnvFree(") > finallyCb.indexOf("__finally_"), "the env is not released on the path a raise takes: " + finallyCb;
+	assert finallyCb.contains("if (MS_UNLIKELY(msErr)) goto __catch_"), "the handler call is not followed by the try's raise test: " + finallyCb;
+	assert finallyCb.contains("msPtrWasMoved(thrown_") && finallyCb.contains("msFutureFail("), "what the handler threw is not moved into the output future: " + finallyCb;
+	assert !finallyCb.contains("msIncRef(thrown_"), "the caught value is counted again: " + finallyCb;
+	const failAt = finallyCb.indexOf("msFutureFail(");
+	assert !finallyCb.slice(failAt, finallyCb.indexOf("return;", failAt)).contains("msErr"), "the error flag is read between failing the output future and returning: " + finallyCb;
+	assert finallyCb.lastIndexOf("msFutureFailShared(") > failAt && finallyCb.lastIndexOf("msFutureComplete(") > failAt,
+		"the input's result is not forwarded on the path without a raise: " + finallyCb;
 }
 
 test "poolIsStd: the kept combinator header holds none of the handler-call and error-flag shims" {
