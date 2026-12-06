@@ -1,6 +1,7 @@
 // A build under MSC_LOWER_UNITS (write or rw) with MSC_LOWER_A_ROUNDTRIP writes a stage-A unit beside the units of
-// every module, reads each back and throws when its tree or its reads differ from the ones written. The unit changes
-// no emitted C, and a file that is missing, foreign, cut short or altered is a reason, never a crash.
+// every module, then reads every unit among the units alone: each name must resolve to a module's own
+// definition, the units must link, and each must write the bytes it was read from. The unit changes no emitted C, and a
+// file that is missing, foreign, cut short or altered is a reason, never a crash.
 import { execFileResult, cwd, env } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
 import { probeLoweredA, decodeLoweredA, AProbe } from "../../compiler/transam/loweredA";
@@ -43,7 +44,7 @@ function build(dir: string, mode: string): Built {
 		env.set("MSC_LOWER_READS", `${dir}/reads`);
 		env.set("MSC_LOWER_A_ROUNDTRIP", "1");
 	}
-	const r = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--output=prog"], dir);
+	const r = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--output=prog", "--time"], dir);
 	env.set("MSC_LOWER_UNITS", "");
 	env.set("MSC_LOWER_UNITS_MODE", "");
 	env.set("MSC_LOWER_READS", "");
@@ -93,6 +94,7 @@ function checked(dir: string): string {
 		const a = build(dir, mode);
 		const moved = firstDifference(plain, a);
 		if (moved != "") return `${mode}: ${moved}`;
+		if (!a.log.includes("units linked among themselves, 0 unresolved names")) return `${mode}: no unit was linked among the units: ${a.log}`.substring(0, 1500);
 		const wrote = unitFiles(dir, ".a").length;
 		const modules = oracleModules(dir);
 		if (wrote == 0 || wrote != modules) return `${mode}: ${wrote} stage-A units for ${modules} modules`;
@@ -160,6 +162,25 @@ test "a tree that holds a hook routine of a generic instance another module mint
 
 test "a tree that holds the clone of a callback reader another module declares reads back" {
 	const moved = checked(project("callback", CALLBACK_FILES));
+	assert moved == "", moved;
+}
+
+const CLONE_FILES = [
+	["lib.ms", `export class Tree { v: int32 = 0; kids: Tree[] = []; }
+export function forEachKid(t: Tree, cb: (k: Tree) => void): void {
+	for (let i = 0; i < t.kids.length; i++) cb(t.kids[i]);
+}
+`],
+	["main.ms", `import { Tree, forEachKid } from "./lib";
+const root = new Tree();
+for (let i = 0; i < 3; i++) root.kids.push(new Tree());
+let s: int32 = 0;
+forEachKid(root, (k: Tree): void => { s += k.v; });
+console.log(s);
+`]];
+
+test "a tree that calls the clone a callee's preparation made for a reader reads back among the units" {
+	const moved = checked(project("clone", CLONE_FILES));
 	assert moved == "", moved;
 }
 
