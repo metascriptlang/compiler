@@ -534,9 +534,17 @@ owned suffixes, mtime refreshed on use at most hourly, trim at most once per per
 ## Local versions
 
 The local cache keeps the current object of each module per configuration, and an older version
-for an hour after its last use (`settleModuleVersion`), because concurrent builds in one tree
-(corpus workers, a test run beside a build) read the same `out/<mode>/.cache`, and one of them
-may still be compiling the older version. The emitted `.c` is named by its content alone and is
+for a week after its last use (`settleModuleVersion`), because concurrent builds in one tree
+(corpus workers, a test run beside a build, the solana lane's parallel programs) read the same
+`out/<mode>/.cache`, and one of them may still be compiling or linking the older version. A hit
+refreshes the use stamp at most every ten minutes, and a version is checked again just before it
+is removed, so one used meanwhile stays. With an hour, a warm `out/` whose objects were over an
+hour old let one build remove an object another build had just hit and then linked: `no such file
+or directory: …seed_x_ms.….o` in the solana lane, gates q1204120004-rtx and q1202072656-rtx (never
+reproduced: two concurrent builds over an aged `out/`, 12 repetitions, 0 missing links on either
+compiler). Pin `c/localObjectRetention.ms`: a version two days unused survives another version's
+publish, recorded or not (red on the hour rule, `Tests 2 passed (2)` after, rtx 2026-12-06). Not
+measured: the disk the longer retention keeps. The emitted `.c` is named by its content alone and is
 shared by every configuration, so retention never removes it; only the per-configuration `.d`,
 `.d.q`, presence memo, `.o` and `.cfp` go. Removing the `.c` per configuration deleted it under a
 running compile on 2026-10-29 (suite reds `no such file …c` in gates q1029044026, q1029084125 and
