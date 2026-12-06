@@ -144,12 +144,6 @@ export function atomicRefDestroy(arr: Ptr<msRefArray>): void {
 }
 
 @checks(false)
-@exportName("msAcyclicRefArrayDestroy")
-export function acyclicRefDestroy(arr: Ptr<msRefArray>): void {
-	destroyAll(arr, acyclic);
-}
-
-@checks(false)
 @exportName("msUnownedRefArrayDestroy")
 export function unownedRefDestroy(arr: Ptr<msRefArray>): void {
 	destroyAll(arr, unowned);

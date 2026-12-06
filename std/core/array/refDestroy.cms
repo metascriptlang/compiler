@@ -1,6 +1,7 @@
-// msRefArrayDestroy: the destroy hook of an array of cyclic-capable references. Past the drop stack's room, an
-// element that can form a cycle is released as an edge of this array's payload, and the payload is freed after
-// the drop it deferred has run.
+// msRefArrayDestroy and msAcyclicRefArrayDestroy: the destroy hooks of an array of counted references. Past the
+// drop stack's room, an element is released as an edge of its owner, and the payload is freed after the drop it
+// deferred has run. The DropEdgesOf forms release the elements as edges of an owner the caller names and free
+// the payload at once, returning whether a drop was deferred.
 
 import { payloadFree, headerSize } from "./payload";
 
@@ -9,12 +10,47 @@ extern struct msRefHeader { type: Ptr<msTypeInfo> | null; }
 extern struct msRefArray { len: int64; p: Ptr<void> | null; }
 extern function msHeader(p: Ptr<void>): Ptr<msRefHeader>;
 extern function msDecrefCyclic(p: Ptr<void> | null): void;
+extern function msDecrefAny(p: Ptr<void> | null): void;
 extern function msDecrefCyclicEdge(owner: Ptr<void>, p: Ptr<void> | null): boolean;
+extern function msDecrefEdge(owner: Ptr<void>, p: Ptr<void> | null): boolean;
 extern function msDropHasRoom(): boolean;
 extern function msDropDefer(owner: Ptr<void>, resume: CFunction<(owner: Ptr<void>, resume: int32) => void>, step: int32): void;
 
 function freePayloadAfterDrop(payload: Ptr<void>, resume: int32): void {
 	payloadFree(payload);
+}
+
+@inline
+function slots(p: Ptr<void>): Ptr<Ptr<void> | null> {
+	return ((p as Ptr<uint8>) + headerSize()) as Ptr<Ptr<void> | null>;
+}
+
+@checks(false)
+function dropCyclicElems(owner: Ptr<void>, p: Ptr<void>, len: int64): boolean {
+	const data = slots(p);
+	let pending = false;
+	if (msDropHasRoom()) {
+		for (let i: int64 = 0; i < len; i++) msDecrefCyclic(data[i]);
+	} else {
+		for (let i: int64 = 0; i < len; i++) {
+			const e = data[i];
+			if (e != null && msHeader(e).type != null && !msHeader(e).type!.isCyclic) msDecrefCyclic(e);
+			else if (msDecrefCyclicEdge(owner, e)) pending = true;
+		}
+	}
+	return pending;
+}
+
+@checks(false)
+function dropAcyclicElems(owner: Ptr<void>, p: Ptr<void>, len: int64): boolean {
+	const data = slots(p);
+	let pending = false;
+	if (msDropHasRoom()) {
+		for (let i: int64 = 0; i < len; i++) msDecrefAny(data[i]);
+	} else {
+		for (let i: int64 = 0; i < len; i++) if (msDecrefEdge(owner, data[i])) pending = true;
+	}
+	return pending;
 }
 
 @checks(false)
@@ -25,20 +61,50 @@ export function refDestroy(arr: Ptr<msRefArray>): void {
 	arr.p = null;
 	arr.len = 0;
 	if (p == null) return;
-	const data = ((p as Ptr<uint8>) + headerSize()) as Ptr<Ptr<void> | null>;
-	let pending = false;
-	if (msDropHasRoom()) {
-		for (let i: int64 = 0; i < len; i++) msDecrefCyclic(data[i]);
-	} else {
-		for (let i: int64 = 0; i < len; i++) {
-			const e = data[i];
-			if (e != null && msHeader(e).type != null && !msHeader(e).type!.isCyclic) msDecrefCyclic(e);
-			else if (msDecrefCyclicEdge(arr as Ptr<void>, e)) pending = true;
-		}
-	}
-	if (pending) {
+	if (dropCyclicElems(arr as Ptr<void>, p, len)) {
 		msDropDefer(p, freePayloadAfterDrop, 0);
 		return;
 	}
 	payloadFree(p);
+}
+
+@checks(false)
+@exportName("msRefArrayDropEdgesOf")
+export function refDropEdgesOf(owner: Ptr<void>, arr: Ptr<msRefArray>): boolean {
+	const p = arr.p;
+	const len = arr.len;
+	arr.p = null;
+	arr.len = 0;
+	if (p == null) return false;
+	const pending = dropCyclicElems(owner, p, len);
+	payloadFree(p);
+	return pending;
+}
+
+@checks(false)
+@exportName("msAcyclicRefArrayDestroy")
+export function acyclicRefDestroy(arr: Ptr<msRefArray>): void {
+	const p = arr.p;
+	const len = arr.len;
+	arr.p = null;
+	arr.len = 0;
+	if (p == null) return;
+	if (dropAcyclicElems(arr as Ptr<void>, p, len)) {
+		msDropDefer(p, freePayloadAfterDrop, 0);
+		return;
+	}
+	payloadFree(p);
+}
+
+@checks(false)
+@exportName("msAcyclicRefArrayDropEdgesOf")
+export function acyclicRefDropEdgesOf(owner: Ptr<void>, arr: Ptr<msRefArray>): boolean {
+	const p = arr.p;
+	const len = arr.len;
+	arr.p = null;
+	arr.len = 0;
+	if (p == null) return false;
+	const pending = dropAcyclicElems(owner, p, len);
+	payloadFree(p);
+	return pending;
 }
