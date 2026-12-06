@@ -39,6 +39,16 @@ function viaLocal(): int32 {
 console.log(viaLocal());
 `;
 
+const NESTED = `struct Pt { x: int32; y: int32; }
+struct Pair { a: Pt; b: Pt; }
+function peek(p: Ptr<void>): boolean { return p == null; }
+function viaNested(): boolean {
+	let pr: Pair = { a: { x: 1, y: 2 }, b: { x: 3, y: 4 } };
+	return peek(pr as Ptr<void>);
+}
+console.log(viaNested());
+`;
+
 const VOIDS = `struct Pt { x: int32; y: int32; }
 function viaVoid(): int32 {
 	let a: Pt = { x: 1, y: 2 };
@@ -113,4 +123,10 @@ test "a Ptr of a scalar struct local cast to Ptr<void> and back keeps the frame 
 	const f = named(mod, "viaVoid");
 	assert count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
 	assert count(f, RaiserOpcode.AddrSlot) == 1 && count(f, RaiserOpcode.AddrCell) == 1, disasmFunc(f);
+}
+
+test "a struct that is not a struct of scalars cast to Ptr<void> is refused, as it has no address and a copy would not alias" {
+	const mod = compiled(NESTED);
+	const f = named(mod, "viaNested");
+	assert count(f, RaiserOpcode.Trap) == 1 && count(f, RaiserOpcode.Box) == 0, disasmFunc(f);
 }

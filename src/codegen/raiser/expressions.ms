@@ -1265,6 +1265,11 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			if (isVoidPointer(d.asExpr.nodeType) && addressedPtrTo(s, node.nodeType) != null) return compilePointerAddress(s, d.asExpr, node.nodeType);
 			if (isVoidPointer(node.nodeType) && addressedPtrTo(s, d.asExpr.nodeType) != null) return emitVoidPointer(s, compileExpr(s, d.asExpr), node.nodeType);
 			if (isVoidPointer(node.nodeType) && addressedStructOf(s, d.asExpr.nodeType) != null) return emitVoidPointer(s, compileStructAddress(s, d.asExpr), node.nodeType);
+			if (isVoidPointer(node.nodeType) && skipModifier(d.asExpr.nodeType) != null && skipModifier(d.asExpr.nodeType)!.kind == TypeKind.Struct) {
+				const msg = `cannot convert ${typeDisplayName(skipModifier(d.asExpr.nodeType)!)} to ${typeDisplayName(skipModifier(node.nodeType)!)} on the Raiser VM: only a struct of scalars has an address to give a Ptr<void>`;
+				queueRaiserCompileError(msg, node.location.line, node.location.column);
+				return emitTrapValue(s, msg, node.nodeType);
+			}
 			const reg = compileExpr(s, d.asExpr);
 			if (node.flags.has(NodeFlag.ObjCheck)) return emitObjConv(s, node, reg);
 			if (node.flags.has(NodeFlag.ConvCheck)) {
