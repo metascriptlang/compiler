@@ -339,6 +339,21 @@ export function seedOptionDefines(opts: CliOptions): void {
 	initDefines(opts.defines, backendName, opts.targetOs, buildCpu(opts.targetOs, opts.cpuTarget), opts.gcMode, opts.mode);
 	if (backendName == "js" && runsUnderNode(opts.command)) defineSymbol(opts.defines, "nodejs", "true");
 	if (opts.wasmHalf) defineSymbol(opts.defines, "wasmHalf", "true");
+	if (backendName == "c") {
+		for (const sanitizer of opts.sanitize.split(",")) {
+			const name = sanitizerDefine(sanitizer);
+			if (name != "") defineSymbol(opts.defines, name, "true");
+		}
+	}
+}
+
+function sanitizerDefine(sanitizer: string): string {
+	return match (sanitizer) {
+		"address" => "asan",
+		"thread" => "tsan",
+		"undefined" => "ubsan",
+		_ => "",
+	};
 }
 
 /** `msc run` and `msc test` run a JS build under node, so the build is a node build; any other JS build defines `nodejs` only by `-d:nodejs` or build.ms. */
@@ -960,6 +975,23 @@ test "a JS build run or tested under node defines nodejs, and no other build doe
 	const asked = parseForTest(["build", "--target=js", "-d:nodejs", "a.ms"]);
 	seedOptionDefines(asked);
 	assert isDefined(asked.defines, "nodejs");
+}
+
+test "a native build with --sanitize defines the name of each sanitizer it links, and no other build does" {
+	const both = parseForTest(["build", "--sanitize=address,undefined", "a.ms"]);
+	seedOptionDefines(both);
+	assert isDefined(both.defines, "asan") && isDefined(both.defines, "ubsan") && !isDefined(both.defines, "tsan");
+	const thread = parseForTest(["build", "--sanitize=thread", "a.ms"]);
+	seedOptionDefines(thread);
+	assert isDefined(thread.defines, "tsan") && !isDefined(thread.defines, "asan");
+	for (const args of [["build", "a.ms"], ["build", "--target=js", "--sanitize=address", "a.ms"], ["run", "--target=raiser", "--sanitize=address", "a.ms"]]) {
+		const opts = parseForTest(args);
+		seedOptionDefines(opts);
+		assert !isDefined(opts.defines, "asan") && !isDefined(opts.defines, "tsan") && !isDefined(opts.defines, "ubsan");
+	}
+	const named = parseForTest(["build", "-d:asan", "a.ms"]);
+	seedOptionDefines(named);
+	assert isDefined(named.defines, "asan");
 }
 
 test "only the wasm half child build of a mixed program defines wasmHalf" {
