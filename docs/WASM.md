@@ -332,13 +332,15 @@ three handle checks and drop the site.
   module scope; the person rejected marking a whole file (2026-10-30), so `@wasm` marks an
   exported function and its callees follow it through the child build's dead-code elimination.
   The old statement is refused with a pointer to the function marker. Module state reached from
-  both halves is refused (`refusedSharedState`), because each half would hold its own copy.
+  both halves is refused (`wasmmix/programs/refusedSharedState`), because each half would hold its own copy.
 - **A module's top-level code runs on the JS side only** (2026-11-13). The JS prelude calls the
   wasm half's `MsMain()`, which runs every alive module's `__Init000`, and the child build rooted
   every top-level statement, so a `console.log` at the top of a module with `@wasm` functions, or of
-  a helper module it imports, printed twice. The child now gets `--wasm-half`: before transform it
-  drops each user module's top-level code (`placement.ms` `withoutJsSideCode`) and the initializer
-  of each module variable that no code it keeps names (`withoutUnreadInitializers`); the alive set
+  a helper module it imports, printed twice. The child now gets `--wasm-half`: it drops each user
+  module's top-level code (where, the 2026-12-04 and 2026-12-05 entries below say; the first form,
+  `placement.ms` `withoutJsSideCode`, is gone) and the initializer of each module variable that no
+  code it keeps names (the first form, `withoutUnreadInitializers`, gave way to the plan of the next
+  entry, `initOnce.ms` `applyInitThunks`); the alive set
   then stops the build with an internal error if wasm-placed code reaches such a variable anyway,
   because a dropped initializer would read as zero. The checker already keeps top-level code from
   touching state that wasm-placed code uses (`refuseJsSideHit`), so dropping it changes no wasm
@@ -358,7 +360,8 @@ three handle checks and drop the site.
   thunk's wrapper, so it runs at its place in the JS init order, which is the all-C order; it
   returns the value when JS-side code reads it too, through the result forms every `@wasm` function
   has (a getter per name for a destructuring). The wasm half drops every other initializer that
-  runs code, and the alive-set check still stops the build if wasm-placed code reaches one. An
+  runs code, and, since 2026-12-05, every one that holds a closure the plan does not keep (the
+  entry "The wasm half takes its parent's project …"), and the alive-set check still stops the build if wasm-placed code reaches one. An
   initializer of literals stays in both halves. Pin `wasmmix/programs/initOnce` (interleaved
   prints, a static field, a destructuring, a block, `Math.random()`): red on the previous
   compiler (mixed printed `helper base` first), green on the candidate, and the full `check.sh`
@@ -374,19 +377,21 @@ three handle checks and drop the site.
   c, js, mixed and tree on the candidate (m1m, 2026-11-13). A lazily imported module stays refused.
 - **The wasm half does not check the top-level code it drops** (2026-12-04). The drop ran after the
   child build's check, so a top-level statement naming a declaration that exists for JS only (an
-  extern under `when (js)` that no wasm-placed code calls, which gets no glue import) stopped the
+  extern under `when (js)` that no wasm-placed code calls, which then got no glue import) stopped the
   build of a module holding `@wasm` functions: `error: the wasm half failed to build (exit 1, signal
   0):` `error: Undefined variable 'jsTick'`. The child now drops each user module's top-level code
-  where the checker keeps a module's statements, after it has expanded the module's statement
-  macros and before it checks them (`checkPass.ms` `keepModuleStmt`, `sendable.ms`
-  `dropsJsSideCode`), so those statements are checked once, by the JS build that runs them, and a
-  declaration a macro call writes stays. The first form of this fix dropped them on the parsed
-  program, where a call of a declaration macro (`styleInterfaceBody(0);` in Neon, which writes
-  `Style`) is still an ordinary call, so it dropped the declaration too: pin
-  `wasmmix/programs/declMacroPlaced` (a placed module and a helper it imports each declare a
-  constant through such a call) failed mixed on a candidate of main `d3a1809cb1a` (`Undefined
-  variable 'suffix'`) and passes with the move (rtx, 2026-12-05, `wasmmix: 7/7 pass` with the
-  top-level and initializer pins). Pins
+  in the checker's loop over a module's statements, just before it would check one, keeping a call
+  of a statement macro, which that check expands; after the loop it drops the top-level code the
+  expansions and hoists added (`checkPass.ms` `checkProgramBody`, `callsMacro`; `sendable.ms`
+  `dropsJsSideCode`, `isJsSideCode`). So those statements are checked once, by the JS build that
+  runs them, and a declaration a macro call writes stays. Two earlier forms lost such declarations:
+  dropping on the parsed program (79c3c970919), where a call of a declaration macro
+  (`styleInterfaceBody(0);` in Neon, which writes `Style`) is still an ordinary call, failed pin
+  `wasmmix/programs/declMacroPlaced` (`Undefined variable 'suffix'` on a candidate of main
+  `d3a1809cb1a`); dropping after the early expansion of imported macros only (64386e141ff) still
+  lost a macro of the same module, which the check expands later: pin `declMacroLocal` (a
+  same-module `pair();` declaring two constants and an `@announce();` that writes a top-level
+  print) failed mixed on the installed `c25d5163912` (`Undefined variable 'a'`). Pins
   `wasmmix/programs/topLevelJsOnly` (the entry and a helper module; a call, a block, a loop, a `try`
   and an `if` naming JS-only externs) and `topLevelJsOnlyKept` (the LANG.md kept function example
   with its driver in the same file): on a candidate of main `c7e6d1edc26` both fail in the mixed and
@@ -412,15 +417,21 @@ three handle checks and drop the site.
   declares an imported JS function on a target that cannot call it too, with a body that panics
   (`crates/macro-support/src/codegen.rs` `extern_fn`, 706a03dc), so code naming it compiles on both
   sides; the wasm half does the same through the glue a reached extern already gets: the parent
-  binds, after the reached ones, every JS-only extern function of the modules the placed modules
-  import (`compile.ms` `importClosure`, `jsCalls.ms` `planNamedJsCalls`), the child checks the
+  binds, after the reached ones, every JS-only extern function of the placed modules and of every
+  module they import, transitively (`compile.ms` `importClosure` in `placeWasmModules`,
+  `jsCalls.ms` `planNamedJsCalls`), ordered by module path and position, and leaves unbound a name declared twice
+  (overloads have no single boundary form), so the plan is the same on every build (three builds
+  of a file with four such externs gave three different `app.js` on the installed `98e1d514443`,
+  one on the candidate; before, one overload of a pair was bound and code calling the other
+  stopped the child with `Argument type mismatch in 'f'`, now code naming either stops it with
+  `Undefined variable 'f'`, as for the other unbound externs, rtx, 2026-12-06); the child checks the
   JS-side code that names it, and its dead-code elimination drops that code. Pin
   `wasmmix/programs/jsOnlyNamedJsSide` (a function, a typed and an inferred initializer, an import
   from a `when (js)` module and one from a `.jms` file): on a candidate of main `b4d1e47312a` its
   mixed and tree columns fail (`Cannot resolve module './jsOnlyNamedJsSideDom'`), with the fix it
   prints the all-JS output; the three repros of the inbox card print `42` `7`, `14`, `14` and `14`.
-  The wasm module does not grow (`jsFunctionKeptThrow`, whose `main.ms` imports three JS-only
-  externs wasm never calls: `app.wasm` 34843 bytes before and after); the JS side carries the glue
+  The wasm module does not grow (`jsFunctionKeptThrow`, whose `main.ms` calls `jsCatch`, a JS-only
+  extern wasm never calls: `app.wasm` 34843 bytes before and after); the JS side carries the glue
   of each extern bound this way (its `app.js` 16612 to 16861 bytes). The boundary units pass,
   `wasmmix: 166/166 pass`, `js-wasm check: GREEN` (rtx, 2026-12-04, Node 24, emcc 5.0.5). Bound
   only when its values cross as copies: an extern that takes a closure, returns a `Promise` or
@@ -438,7 +449,7 @@ three handle checks and drop the site.
     there (`utils/path.ms` `findProjectRoot`), so it took the project above the output, or none:
     the same program built one way inside a project and another outside it, and a `globalImports`
     prelude that wasm-placed code uses was missing from the child either way. The child now takes
-    the project its parent passes as `-d:projectDir` (`index.ms` `projectRootOf`), as a manifest,
+    the project its parent passes as `-d:projectDir` (`options.ms` `projectRootOf`), as a manifest,
     not an output directory, decides a crate's build. Pin `wasmmix/programs/projectGlobalImports`
     (a `@wasm` function calling a prelude function): `Undefined variable 'scaled'` before.
   - A module variable whose initializer the child drops (it runs code and no wasm-placed code
@@ -460,8 +471,34 @@ three handle checks and drop the site.
   fail mixed; on the candidate with these changes they pass, Neon's repro as of 2026-12-02 builds
   with its output inside and outside the project and prints `42`, the boundary units pass,
   `wasmmix: 170/170 pass`, `js-wasm check: GREEN`, and the compiler built by itself twice emits the
-  same C (632 files, 0 differing) (rtx, 2026-12-05, Node 24, emcc 5.0.5). Not measured: Chrome;
-  `--release` and `--danger`; UnderRealm's own build.
+  same C (632 files, 0 differing) (rtx, 2026-12-05, Node 24, emcc 5.0.5). UnderRealm's own build,
+  on the installed `98e1d514443`, measured by its session on 2026-12-06 in a scratch copy:
+  `msc build --target=js src/web.ms --output=out/web/game.raw.js` with the output inside the project
+  exits 0 with a fresh Rust `wasm32-unknown-emscripten` archive, and the browser tutorial runs
+  through its first combat in a local browser (intro pages, two units summoned to their lanes, the
+  next round revealed). Not measured: Chrome headless; `--release` and `--danger`; the rest of
+  UnderRealm's tutorial, its online mode and its visuals.
+  A review of these changes (2026-12-06) found three more, each fixed and pinned:
+  - With no `build.ms` above the source nor the working directory, the parent passes no
+    `-d:projectDir` and the child stopped: `internal: the wasm half was started without its
+    parent's projectDir`. The child now takes its own source's directory, where no `build.ms`
+    sits either, so both halves build without a project. Unit `options.ms` "the wasm half takes
+    its parent's projectDir …"; the two-file repro in a scratch directory exits 1 on the installed
+    `98e1d514443` and prints `42` on the candidate.
+  - A top-level `when (js)` declaration numbers the module's initializers one higher in the JS
+    build than in the child, which matched plan lines by number: `internal: the wasm half numbers
+    '…initOnceWhenWasm.ms' initializer 1 as '', the JS build as 'twice'`. The child now finds a
+    planned initializer by the names it initializes and names its thunk by the parent's number
+    (`initOnce.ms` `thunkOfLine`). Pin `wasmmix/programs/initOnceWhen`; unit "the wasm half finds
+    a planned initializer by its names …".
+  - The parent walked the body of every closure the child keeps as JS-side code, so what it reads
+    returned to JS as if JS-side code read it. It is now walked as JS only when JS-side code names
+    the closure (`planInitThunks`): with nothing JS-side naming `add`, `base`'s thunk no longer
+    returns its value (the `app.js` of that program loses the result, 11178 to 11155 bytes, and
+    prints `42` either way). Unit "what a closure wasm keeps reads returns to JS only when …".
+  On the candidate the units red without each change, `wasmmix` pins `declMacroLocal` and
+  `initOnceWhen` fail mixed on the installed `98e1d514443` and pass, with 13 neighbouring pins
+  passing on both (rtx, 2026-12-06).
 - **The JS side runs the wasm half's event loop** (2026-11-18). A timer or a promise callback
   wasm-placed code schedules sits in the Emscripten dispatcher (`runtime/promise/dispatchEmcc.c`),
   which an emcc program drains itself by sleeping through JSPI; the wasm half is a library whose
@@ -490,7 +527,8 @@ three handle checks and drop the site.
   them returns, never from inside an import. A callback parameter is kept until the promise
   settles; `Span`, `ref` and `out` on an `async` function are already refused by the language on
   every backend, and a non-async function returning a Promise finishes its body during the call,
-  so they need no boundary rule. On the way, `dispatchEmcc.c` `msAsyncCb` leaked every async frame
+  so they need no boundary rule. On the way, `dispatchEmcc.c` `msAsyncCb` (since moved to
+  `std/core/promise/dispatchWasm.cms`) leaked every async frame
   that suspended (no release of the frame at completion nor of each awaited future) and resumed at
   once on a finished future; it now follows the native dispatcher. Pins `asyncResults` (int,
   string, struct, nullable, Vec, rejection, void, a kept callback, `Promise.all`: C and all-JS
@@ -894,7 +932,8 @@ asks for; the second is outside the gate, because it is a timing on one quiet ma
   rows meet wasm-bindgen on the same runtime (exit 0 when all do); neon-bindings, a native Node-only
   addon, is a reference column, not the bar (the person, 2026-11-08). Recipe, arms and the recorded
   table: `src/bench/wasmBoundary/baseline.md`; its 2026-11-08 ship baseline reads 11 of 12 rows on Node,
-  the twelfth (`primes`, wasm code rather than the boundary) parked on a compiler card, and 12 of 12
+  the twelfth (`primes`, wasm code rather than the boundary) parked (its trace: "`primes 2M` against
+  Rust wasm" above), and 12 of 12
   in Chrome; its 2026-11-12 table, with the `x1000` rows warmed, reads 13 of 15 on Node (`add x1000`
   13% above, `primes` parked) and 15 of 15 in Chrome, and says which wasm-bindgen rows depend on
   the row's shape. `add x1000` on Node read 11 to 15% above wasm-bindgen's best from then until the

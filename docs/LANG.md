@@ -3999,13 +3999,20 @@ callback, because the JS code could read or write the original: `a JS function w
 'bump' holds a copy of its Span, so a JS write to the array would be lost: take a Vec in 'bump',
 or call it from a function without a Span`. An awaited `Promise` of an enum, nullable too, gives
 the same member on C and JS (`msc run` of `await` on `Promise<Color>` and `Promise<Color | null>`
-printed `1` and `true true` on both, installed compiler `d1989d484d0`, 2026-12-05).
+printed `1` and `true true` on both, installed compiler `d1989d484d0`, 2026-12-05); across the
+boundary, wasm-placed code awaiting a JS function's `Promise` of an exported enum is
+`wasmmix/programs/jsCallEnum`.
 
-JS-side code of a module that holds `@wasm` functions, or that one imports, may call such an
-extern too, at the top level, in a function or in a module variable's initializer, when its
-parameters and result are among the copies above. One that takes a closure, returns a `Promise` or
-passes a JS object, and a JS-only class, variable or function with a body, is named only from code
-under the same `when (js)`, or from a module without `@wasm` functions:
+JS-side code of a module that holds `@wasm` functions, or that one imports, directly or through
+other imports, may call such an extern too, at the top level, in a function or in a module variable's initializer, when its
+parameters and result are among the copies above. One that takes a closure, returns a `Promise`,
+passes a JS object or has overloads, and a JS-only class, variable or function with a body, is
+named from top-level code, from code under the same `when (js)`, or from a module that neither
+holds `@wasm` functions nor is imported, directly or not, by one that does; from a function or an
+initializer anywhere else the mixed build stops with the wasm half's `Undefined variable 'f'`
+(an overloaded `f`, rtx, 2026-12-06). Top-level code may name it because the wasm half drops it
+unchecked: `jsEach(2, (i: int32): void => { … })` at the top of a file beside `@wasm` functions
+prints `each 0` and `each 1` mixed, as all-JS (`wasmmix/programs/jsOnlyClosureTop`).
 
 ```ms
 when (js) {
@@ -4264,7 +4271,7 @@ and `refusedClosureField`; a function JS keeps is `jsFunctionKept`, `jsFunctionK
 its example, with a driver that calls `onTick` with 2, 3 and, after `uninstall()`, 4, printed
 `total 2`, `total 5` and the throw built mixed (also `--release` and `--danger`), and `total 2`,
 `total 5`, `total 9` with `--wasm-placement=off` (m1m, 2026-12-03, tree `dbd0221f9212`, the driver
-in a second module; with the driver's calls at the top of the same file it is `topLevelJsOnlyKept`); JS-side code naming a JS-only extern beside `@wasm` functions is `topLevelJsOnly` and `jsOnlyNamedJsSide`; a callback's `Span` view is `callbackSpanViews` and `callbackSpanGrowth`; the
+in a second module; with the driver's calls at the top of the same file it is `topLevelJsOnlyKept`, mixed column only, its driver also printing `called`); JS-side code naming a JS-only extern beside `@wasm` functions is `topLevelJsOnly` and `jsOnlyNamedJsSide`; a callback's `Span` view is `callbackSpanViews` and `callbackSpanGrowth`; the
 `ref`, `out` and `sink` rows and their refusals are `refOutScalars`, `refOutStructs`, `sinkCopies`,
 `refusedModes`, `refAliased`, `keptCallbackDuringRef` and `refForeign`. On m1m 2026-11-09, main
 `379c2cb440b`: all 93 programs and the units, 188/188, pass. Not run:
