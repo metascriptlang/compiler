@@ -3572,6 +3572,10 @@ export function checkProgramBody(ctx: CheckerContext, program: Node): void {
 	try {
 		while (i < units.length) {
 			if (isCancelled(ctx.cancelCtx, ctx.cancelVersion) || stopForInput(ctx.cancelCtx)) break;
+			if (dropsJsSideCode(ctx) && isJsSideCode(units[i]) && !callsMacro(ctx, units[i])) {
+				units.splice(i, 1);
+				continue;
+			}
 			checkNeedsFirst(ctx, declOfStatement(units[i]), 0);
 			checkStmt(ctx, units[i]);
 			i = i + drainHoisted(ctx, units, i, hoistMark) + 1;
@@ -3580,6 +3584,7 @@ export function checkProgramBody(ctx: CheckerContext, program: Node): void {
 		putUnits(program, units);
 	}
 	if (i < units.length) return;
+	if (dropsJsSideCode(ctx)) stmts.programStmts = stmts.programStmts.filter((stmt) => !isJsSideCode(stmt));
 	ctx.inferredNeeds.clear();
 	checkOverloadSets(ctx, stmts.programStmts);
 	if (ctx.pendingLocalTypeDecls.length > 0) {
@@ -3891,6 +3896,14 @@ function markMacroUsedSymbols(ctx: CheckerContext, node: Node): void {
 	markNamesUsed(ctx, d.macroDeclBody);
 }
 
+function callsMacro(ctx: CheckerContext, stmt: Node): boolean {
+	if (stmt.kind != NodeKind.ExprStmt) return false;
+	const call = (stmt.data as ExprStmtData).expr;
+	if (call.kind != NodeKind.CallExpr) return false;
+	const callee = (call.data as CallExprData).callee;
+	return callee != null && callee.kind == NodeKind.Identifier && macroDeclOf(resolveCalleeIdent(ctx, callee)) != null;
+}
+
 function importedStmtMacro(ctx: CheckerContext, call: Node): Symbol | null {
 	let name = "";
 	let sym: Symbol | null = null;
@@ -3912,7 +3925,6 @@ function importedStmtMacro(ctx: CheckerContext, call: Node): Symbol | null {
 }
 
 function keepModuleStmt(ctx: CheckerContext, stmt: Node, out: Node[], emitted: boolean): void {
-	if (dropsJsSideCode(ctx) && isJsSideCode(stmt)) return;
 	if (emitted && stmt.kind != NodeKind.ImportDecl) collectTopLevelStmt(ctx, stmt);
 	out.push(stmt);
 }
