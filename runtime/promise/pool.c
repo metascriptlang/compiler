@@ -52,16 +52,6 @@ _Thread_local const msTaskFrame* msPoolFrame = NULL;
 _Thread_local int32_t msPoolRunning = 0;
 _Thread_local int32_t msPoolSpares = 0;
 
-static void msPoolRunsGrow(void) {
-    int32_t oldRunsCap = msPoolRunsCap;
-    msPoolRunsCap = msPoolRunsCap == 0 ? 8 : msPoolRunsCap * 2;
-    msPoolRuns = (struct msSpawnCtx*)msRealloc(msPoolRuns, (size_t)oldRunsCap * sizeof(struct msSpawnCtx), (size_t)msPoolRunsCap * sizeof(struct msSpawnCtx));
-    if (msPoolRuns == NULL) {
-        msErrorf("msPoolRunQueued: out of memory for %d running tasks\n", msPoolRunsCap);
-        abort();
-    }
-}
-
 extern _Atomic(int32_t) msPoolPendingCount;  /* std/core/promise/pool.cms */
 
 /* The task's frame lives on this stack for the run and is published in a thread-local that the
@@ -102,14 +92,6 @@ void msPoolLedgerThreadStart(void) { MS_LEDGER_COUNT(MS_LEDGER_THREAD_START); }
 void msPoolLedgerCollect(void) {
 #ifdef MS_DRC_LEDGER
     msOrcCollect();
-#endif
-}
-
-int32_t msPoolConfiguredWorkers(void) {
-#ifdef MS_POOL_WORKERS
-    return MS_POOL_WORKERS;
-#else
-    return 0;
 #endif
 }
 

@@ -200,41 +200,6 @@ void (*msModuleGuard)(msModuleRecord* record, void (*fn)(void)) = NULL;
 
 void msFutureDecref(void* fut) { msFutureDeferredRelease(fut); }
 
-void msFutureRaiseFrom(msFutureBase* f) {
-	if (f != NULL) {
-		atomic_store_explicit(&f->errorObserved, true, memory_order_relaxed);
-#ifndef MSOS_BARE
-		msClearOrphanFailure(f);
-#endif
-	}
-	void* err = (f != NULL) ? f->error : NULL;
-	if (f != NULL && f->crossThreadPublished) f->error = NULL;
-	else msIncRef(err);
-	msRaiseAwaitedError(err);
-}
-
-void msFutureDropError(msFutureBase* f) {
-	void* err = f->error;
-	f->error = NULL;
-	msDecrefAny(err);
-}
-
-void msFutureReturnLent(msFutureBase* f) {
-	msFutureLent* l = f->lent;
-	f->lent = NULL;
-	while (l != NULL) {
-		msFutureLent* next = l->next;
-		switch (l->op) {
-			case 0: msDecref(l->ref); break;
-			case MS_LENT_CYCLIC: msDecrefCyclic(l->ref); break;
-			case MS_LENT_READONLY: msDecrefRo(l->ref); break;
-			default: msDecrefCyclicRo(l->ref); break;
-		}
-		msMemFree(l);
-		l = next;
-	}
-}
-
 void (*msFatalTrap)(void) = NULL;
 
 #endif /* !MSOS_BARE || !MSGC_MANUAL */

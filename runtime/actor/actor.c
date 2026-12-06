@@ -22,8 +22,6 @@ MS_TLS_PUBLISH(msCurrentActor)
 
 _Atomic(bool) msActorEntered = false;
 
-msActor* msActorCurrentNoHoist(void) { return msCurrentActor; }
-
 /* Per-thread scheduler ID — main thread = 0, pool worker N = N (1..workerCount).
  * Default -1 means "this thread is not a registered actor poller" so
  * msActorPollLocal early-returns instead of polling msSchedulers[-1]. */
@@ -78,9 +76,5 @@ msActor* msCycleDetectorActor = NULL;
 MS_THREAD_LOCAL msReadyEvent _msEvtBuf[64];
 MS_TLS_PUBLISH(_msEvtBuf)
 
-
-bool msActorVisitRunJobs(msActor* a, const void* awaited) {
-    return a->jobs != NULL && msActorRunJobs(a, a->jobs, MS_ACTOR_BATCH, awaited) > 0;
-}
 
 #endif /* !MSOS_BARE && !MSOS_WASM && !MSOS_EMCC */

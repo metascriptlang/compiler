@@ -1,10 +1,14 @@
 extern type AtomicBool: uint8 from "_Atomic bool";
 extern const memory_order_acquire: int32;
+extern const memory_order_relaxed: int32;
+extern function atomic_store_bool(ref location: AtomicBool, value: boolean, order: int32): void from "atomic_store_explicit";
 extern function isFinished(ref location: AtomicBool, order: int32): boolean from "atomic_load_explicit";
 extern function abortUnless(holds: boolean): void from "assert";
 
 type ValueDrop = CFunction<(fut: Ptr<void>) => void>;
 type ValueTrace = CFunction<(fut: Ptr<void>, visit: Ptr<void>) => void>;
+
+extern struct FutureLent from "msFutureLent" { next: Ptr<FutureLent> | null; ref: Ptr<void> | null; op: int32; }
 
 extern struct FutureBase from "msFutureBase" {
 	finished: AtomicBool;
@@ -12,6 +16,9 @@ extern struct FutureBase from "msFutureBase" {
 	cancelled: boolean;
 	crossThreadPublished: boolean;
 	actorReply: boolean;
+	errorObserved: AtomicBool;
+	error: Ptr<void> | null;
+	lent: Ptr<FutureLent> | null;
 	valueDrop: ValueDrop | null;
 	valueTrace: ValueTrace | null;
 }
@@ -156,4 +163,59 @@ function msFutureBoxAt(fp: Ptr<void>): Ptr<void> | null {
 		return null;
 	}
 	return f.value;
+}
+
+when (!manual || !bare) {
+	extern const lentCyclic: int32 from "MS_LENT_CYCLIC";
+	extern const lentReadonly: int32 from "MS_LENT_READONLY";
+	extern function msIncRef(p: Ptr<void>): void;
+	extern function msDecref(p: Ptr<void> | null): void;
+	extern function msDecrefAny(p: Ptr<void> | null): void;
+	extern function msDecrefCyclic(p: Ptr<void> | null): void;
+	extern function msDecrefRo(p: Ptr<void> | null): void;
+	extern function msDecrefCyclicRo(p: Ptr<void> | null): void;
+	extern function msMemFree(p: Ptr<void>): void;
+	extern function msRaiseAwaitedError(error: Ptr<void> | null): void;
+	extern function msClearOrphanFailure(fut: Ptr<void>): void;
+
+	@exportName("msFutureRaiseFrom")
+	@checks(false)
+	function raiseFrom(f: Ptr<FutureBase> | null): void {
+		let error: Ptr<void> | null = null;
+		if (f != null) {
+			atomic_store_bool(f.errorObserved, true, memory_order_relaxed);
+			when (!bare) {
+				msClearOrphanFailure(f as Ptr<void>);
+			}
+			error = f.error;
+			if (f.crossThreadPublished) f.error = null;
+			else if (error != null) msIncRef(error);
+		}
+		msRaiseAwaitedError(error);
+	}
+
+	@exportName("msFutureDropError")
+	@checks(false)
+	function dropError(f: Ptr<FutureBase>): void {
+		const error = f.error;
+		f.error = null;
+		msDecrefAny(error);
+	}
+
+	@exportName("msFutureReturnLent")
+	@checks(false)
+	function returnLent(f: Ptr<FutureBase>): void {
+		let lent = f.lent;
+		f.lent = null;
+		while (lent != null) {
+			const next = lent.next;
+			const held = lent.ref;
+			if (lent.op == 0) msDecref(held);
+			else if (lent.op == lentCyclic) msDecrefCyclic(held);
+			else if (lent.op == lentReadonly) msDecrefRo(held);
+			else msDecrefCyclicRo(held);
+			msMemFree(lent as Ptr<void>);
+			lent = next;
+		}
+	}
 }

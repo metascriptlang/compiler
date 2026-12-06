@@ -87,7 +87,7 @@ when (!wasm && !emcc) {
 	extern function msRootsThreadTeardown(): void;
 	extern function msHeapThreadRelease(): void;
 	extern function msPoolLedgerThreadStart(): void;
-	extern function msPoolConfiguredWorkers(): int32;
+	extern const configuredWorkers: int32 from "MS_POOL_WORKERS";
 	extern function msPoolEdgeRan(): void;
 
 	@threadLocal extern let msIsPoolWorker: boolean;
@@ -316,6 +316,20 @@ when (!wasm && !emcc) {
 	@exportName("msPoolSparesPeek")
 	@checks(false)
 	function sparesPeek(): int32 { return msPoolSpares; }
+
+	@exportName("msPoolRunsGrow")
+	@checks(false)
+	function runsGrow(): void {
+		const oldCap = msPoolRunsCap;
+		msPoolRunsCap = oldCap == 0 ? 8 : oldCap * 2;
+		const held = msPoolRuns;
+		const grown = msRealloc(held == null ? null : held as Ptr<void>, (oldCap as uint64) * ((sizeof SpawnCtx) as uint64), (msPoolRunsCap as uint64) * ((sizeof SpawnCtx) as uint64));
+		msPoolRuns = grown == null ? null : grown as Ptr<SpawnCtx>;
+		if (msPoolRuns == null) {
+			msErrorfCount("msPoolRunQueued: out of memory for %d running tasks\n", msPoolRunsCap);
+			abort();
+		}
+	}
 
 	@exportName("msPoolFrameSwap")
 	@checks(false)
@@ -646,7 +660,7 @@ when (!wasm && !emcc) {
 		msArmExitDrain();
 		const pool = msMemAlloc0((sizeof ThreadPool) as uint64) as Ptr<ThreadPool>;
 		poolPtr = pool;
-		const configured = msPoolConfiguredWorkers();
+		const configured = configuredWorkers;
 		let cpus = workersWanted > 0 ? workersWanted : configured > 0 ? configured : detectCpus();
 		pool.workerCount = cpus < maxWorkers ? cpus : maxWorkers;
 		pool.cap = maxQueue;
