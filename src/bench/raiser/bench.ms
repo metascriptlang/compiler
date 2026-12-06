@@ -19,6 +19,17 @@ function makeNamed(i: int64): NamedCount {
 	return t;
 }
 
+struct Pair { a: int64; b: int64 }
+
+function pick(i: int64): int64 | null {
+	return (i & 1) == 0 ? i : null;
+}
+
+function makePair(i: int64): Pair {
+	const p: Pair = { a: i, b: i + 1 };
+	return p;
+}
+
 class P {
 	x: int64;
 	y: int64;
@@ -255,6 +266,22 @@ bench("nullable field 1k", 0, () => {
 	for (let i: int64 = 0; i < 1000; i = i + 1) {
 		if (o.count !== null) s = s + o.count;
 		o.count = (i & 1) == 0 ? i : null;
+	}
+	sink += s as float64;
+});
+bench("nullable returned 1k", 0, () => {
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		const m = pick(i);
+		if (m !== null) s = s + m;
+	}
+	sink += s as float64;
+});
+bench("scalar struct returned 1k", 0, () => {
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		const p: Pair = makePair(i);
+		s = s + p.a + p.b;
 	}
 	sink += s as float64;
 });

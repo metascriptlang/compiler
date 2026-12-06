@@ -234,6 +234,26 @@ bench("nullable field 1k", 0, function()
 	sink = sink + s
 end)
 
+local function pick(i) if i % 2 == 0 then return i end return nil end
+bench("nullable returned 1k", 0, function()
+	local s = 0
+	for i = 0, 999 do
+		local m = pick(i)
+		if m ~= nil then s = s + m end
+	end
+	sink = sink + s
+end)
+
+local function makePair(i) return { a = i, b = i + 1 } end
+bench("scalar struct returned 1k", 0, function()
+	local s = 0
+	for i = 0, 999 do
+		local p = makePair(i)
+		s = s + p.a + p.b
+	end
+	sink = sink + s
+end)
+
 bench("nullable string local 1k", 0, function()
 	local s, m = 0, nil
 	for i = 0, 999 do
