@@ -1,4 +1,3 @@
-// @xfail(raiser): a view held in a struct reads a freed array on the Raiser once the call replaces its source: card .inbox/compiler/2026-12-04-raiser-a-view-held-in-a-struct-argument-reads-a-freed-array
 // @stdout: held 10 10 10 10 10
 function churn(): int32 {
 	const junk: string[] = [];
