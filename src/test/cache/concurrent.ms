@@ -227,19 +227,22 @@ function runNativeGroup(base: string, results: ConcurrentCase[]): void {
 	const colds: ChildProcess[] = [];
 	for (let round = 0; round < ROUNDS; round += 1) {
 		const work = `${base}/r${round}/work`;
+		const dir = `${base}/r${round}`;
 		writeFixture(work, round + 1);
-		colds.push(launch(["build", `${work}/main.ms`, "--output=prog0", ...flags], work, [["MSC_GLOBAL_CACHE_DIR", `${base}/r${round}/coldGlobal`]]));
+		colds.push(launch(["build", `${work}/main.ms`, "--output=prog0", ...flags], dir, [["MSC_GLOBAL_CACHE_DIR", `${base}/r${round}/coldGlobal`]]));
 	}
 	const coldOutcomes = drive(colds, [], []);
 	for (let round = 0; round < ROUNDS; round += 1) {
 		const work = `${base}/r${round}/work`;
+		const dir = `${base}/r${round}`;
 		const coldBinary = `${base}/r${round}/coldBinary`;
 		need(coldOutcomes[round].code == 0, `build the cold oracle: ${coldOutcomes[round].text.slice(0, 300)}`);
-		need(execFileResult("cp", [`${work}/prog0`, coldBinary]).exitCode == 0, "keep the cold program");
-		need(execFileResult("rm", ["-rf", `${work}/out`, `${work}/prog0`]).exitCode == 0, "clear the cold build");
+		need(execFileResult("cp", [`${dir}/prog0`, coldBinary]).exitCode == 0, "keep the cold program");
+		need(execFileResult("rm", ["-rf", `${dir}/out`, `${dir}/prog0`]).exitCode == 0, "clear the cold build");
 	}
 	for (let round = 0; round < ROUNDS; round += 1) {
 		const work = `${base}/r${round}/work`;
+		const dir = `${base}/r${round}`;
 		const entry = `${work}/main.ms`;
 		const coldBinary = `${base}/r${round}/coldBinary`;
 		const coldDiagnostics = diagnosticLines(coldOutcomes[round].text);
@@ -247,7 +250,7 @@ function runNativeGroup(base: string, results: ConcurrentCase[]): void {
 		const killed = NATIVE_KILLED[round];
 		const children: ChildProcess[] = [];
 		for (let i = 0; i < WRITERS; i += 1) {
-			children.push(launch(["build", entry, `--output=prog${i}`, ...flags], work, [...shared, ["MSC_TEST_PUBLISH_PAUSE_MS", PAUSE_MS]]));
+			children.push(launch(["build", entry, `--output=prog${i}`, ...flags], dir, [...shared, ["MSC_TEST_PUBLISH_PAUSE_MS", PAUSE_MS]]));
 		}
 		const outcomes = drive(children, killed, NATIVE_KILL_AT[round]);
 		let finished = 0;
@@ -255,23 +258,23 @@ function runNativeGroup(base: string, results: ConcurrentCase[]): void {
 			if (outcomes[i].killed) continue;
 			finished += 1;
 			judgeRun(`writer ${i}`, outcomes[i], coldDiagnostics, bad);
-			judgeProgram(`writer ${i}`, `${work}/prog${i}`, outputOf(round + 1), bad);
-			judgeBinary(`writer ${i}`, `${work}/prog${i}`, coldBinary, bad);
+			judgeProgram(`writer ${i}`, `${dir}/prog${i}`, outputOf(round + 1), bad);
+			judgeBinary(`writer ${i}`, `${dir}/prog${i}`, coldBinary, bad);
 		}
-		const again = build(["build", entry, "--output=prog0", ...flags], work, shared);
+		const again = build(["build", entry, "--output=prog0", ...flags], dir, shared);
 		judgeRun("reader in the shared tree", again, coldDiagnostics, bad);
-		judgeProgram("reader in the shared tree", `${work}/prog0`, outputOf(round + 1), bad);
-		judgeBinary("reader in the shared tree", `${work}/prog0`, coldBinary, bad);
+		judgeProgram("reader in the shared tree", `${dir}/prog0`, outputOf(round + 1), bad);
+		judgeBinary("reader in the shared tree", `${dir}/prog0`, coldBinary, bad);
 		expectFilled("global object store objects", `${global}/store`, "*.o", bad);
 		expectFilled("global object store manifests", `${global}/store`, "*.m", bad);
 		expectFilled("link image", `${global}/build`, "image", bad);
-		expectFilled("local objects", `${work}/out/debug/.cache`, "*.o", bad);
-		expectFilled("local fingerprints", `${work}/out/debug/.cache`, "*.fp", bad);
-		need(execFileResult("rm", ["-rf", `${work}/out`, `${work}/prog0`]).exitCode == 0, "clear the local cache before the store-only reader");
-		const fresh = build(["build", entry, "--output=prog0", "--verbose", ...flags], work, shared);
+		expectFilled("local objects", `${dir}/out/debug/.cache`, "*.o", bad);
+		expectFilled("local fingerprints", `${dir}/out/debug/.cache`, "*.fp", bad);
+		need(execFileResult("rm", ["-rf", `${dir}/out`, `${dir}/prog0`]).exitCode == 0, "clear the local cache before the store-only reader");
+		const fresh = build(["build", entry, "--output=prog0", "--verbose", ...flags], dir, shared);
 		judgeRun("reader with only the global store", fresh, coldDiagnostics, bad);
-		judgeProgram("reader with only the global store", `${work}/prog0`, outputOf(round + 1), bad);
-		judgeBinary("reader with only the global store", `${work}/prog0`, coldBinary, bad);
+		judgeProgram("reader with only the global store", `${dir}/prog0`, outputOf(round + 1), bad);
+		judgeBinary("reader with only the global store", `${dir}/prog0`, coldBinary, bad);
 		if (fresh.text.indexOf("restored the linked image from the store", 0) < 0) bad.push("reader with only the global store: did not restore the linked image");
 		report(results, "local objects+global object store+link image", round, killed, finished, bad);
 	}
