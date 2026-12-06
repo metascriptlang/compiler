@@ -410,6 +410,13 @@ function emitUnownedAssign(s: RaiserCompState, name: string, dest: Node, src: No
 	emitInst(s, raiserABC(RaiserOpcode.UnownedRc, old, 0, 0));
 }
 
+// A move temp bound to a local of a type with a user move hook: the hook runs on the source's own cell, so the temp takes a copy of it first.
+export function movesFromHookedLocal(node: Node, initializer: Node): boolean {
+	const sym = node.resolvedSym;
+	if (sym == null || !hasFlag(sym, SymbolFlag.SinkTemp) || initializer.kind != NodeKind.Identifier || node.nodeType == null) return false;
+	return userHookAt(node.nodeType, AttachedOp.AttachedWasMoved) != null;
+}
+
 function isHooklessCellWasMoved(call: CallExprData): boolean {
 	const type = call.arguments.length == 1 ? placeOf(call.arguments[0]).nodeType : null;
 	return isCellHook(call, SymbolFlag.WasMovedOp) && type != null && userHookAt(type, AttachedOp.AttachedWasMoved) == null;
@@ -477,12 +484,17 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 	}
 	if (isCellHook(d, SymbolFlag.WasMovedOp)) {
 		const movedByHook = s.hookMovedAt == codeLen(s) && s.hookMovedReg == localOfPlace(s, placeOf(d.arguments[0]));
+		const moveTemp = moveTempOf(s, placeOf(d.arguments[0]));
 		const held = refRegister(s, d.callee.resolvedSym!.name, d.arguments[0]);
 		const isNil = allocBool(s);
 		emitInst(s, raiserABC(RaiserOpcode.IsKind, isNil, held, RaiserValueKind.Nil as number));
 		const callHook = emitBranchIfFalsy(s, isNil);
 		const toEnd = emitJumpPlaceholder(s);
 		patchJumpTo(s, callHook, codeLen(s));
+		if (moveTemp >= 0) {
+			const copied = emitValueCopy(s, held, placeOf(d.arguments[0]).nodeType);
+			if (copied != held) emitInst(s, raiserABC(RaiserOpcode.Move, moveTemp, copied, 0));
+		}
 		compileExpr(s, call);
 		if (movedByHook) emitInst(s, raiserABC(RaiserOpcode.WasMoved, held, 1, 0));
 		patchJumpTo(s, toEnd, codeLen(s));

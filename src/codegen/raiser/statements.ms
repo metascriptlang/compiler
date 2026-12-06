@@ -25,7 +25,7 @@ import {
 import { compilePackedExpr, movedCountedBlock, notePackedMove, compileExpr, compileExprForEffect, condJumps, exprIsString, isAssignOp, isStrIndexReadCall } from "./expressions";
 import { forEachChild } from "../../ast/visitor";
 import { markBoundedCounterStep } from "../../transform/util";
-import { compileOwnershipStmt } from "./drcLower";
+import { compileOwnershipStmt, movesFromHookedLocal } from "./drcLower";
 import { allocPackedValue, isCountedBlock } from "./packedValues";
 import { packedSlotShapeOf, countedSlotShapeOf } from "./valueCopy";
 import { emitZeroValue, regClassOf, allocFor, zeroIsNil } from "./valueCopy";
@@ -238,7 +238,7 @@ function compileVariableDeclValue(s: RaiserCompState, node: Node, d: VariableDec
 			emitInst(s, raiserABC(RaiserOpcode.Move, local, reg, 0));
 		}
 		declareLocal(s, declaredSymbol(node, d.declName), local, isStr);
-		if (isMoveTempFromPlace(node, d.initializer)) {
+		if (isMoveTempFromPlace(node, d.initializer) || movesFromHookedLocal(node, d.initializer)) {
 			s.moveTempAt = codeLen(s);
 			s.moveTempReg = local;
 			s.moveTempSource = d.initializer;
