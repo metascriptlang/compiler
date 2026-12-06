@@ -616,7 +616,8 @@ function arrayOp(hook: string, elem: Type, xf: Node, yf: Node, lctx: LiftCtx, bu
 			if (needsElemLoop) {
 				const old = keepOld(xf, lctx, buf, loc);
 				if (!(lctx.raiserBackend && xf.kind == NodeKind.MemberExpr)) genCall("msArrayWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc);
-				genArrayLoop("destroy", elem, old, clonePath(old, loc), lctx, buf, loc);
+				if (lctx.raiserBackend) loopUnlessRaiserCollectorCleared(elem, old, lctx, buf, loc);
+				else genArrayLoop("destroy", elem, old, clonePath(old, loc), lctx, buf, loc);
 				genCall("msArrayDestroy", hook, clonePath(old, loc), old, buf, loc);
 			} else {
 				genCall(isU8Elem ? "msArrayUint8Destroy" : "msArrayDestroy", hook, xf, yf, buf, loc);
@@ -671,6 +672,12 @@ function arrayOp(hook: string, elem: Type, xf: Node, yf: Node, lctx: LiftCtx, bu
 		},
 		_ => {},
 	};
+}
+
+function loopUnlessRaiserCollectorCleared(elem: Type, old: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
+	const loop = newBuf();
+	genArrayLoop("destroy", elem, old, clonePath(old, loc), lctx, loop, loc);
+	if (loop.items.length > 0) buf.items.push(makeIf(makeBinary(clonePath(old, loc), "!==", makeNull(loc), loc), makeBlock(loop.items, loc), null as unknown as Node, loc));
 }
 
 // --- Standard atomic reference hook generator ---
