@@ -4197,7 +4197,12 @@ How it is built, what was not taken from the reference's owned closure and the m
 - a `view` kept past `f`;
 - a module variable or a static field (not `readonly`, or holding a reference) used by both halves: `the module variable 'total' is used by wasm-placed
   function 'bump' and also by 'peek' at 9:9, which runs on the JS side: JS and wasm each keep their
-  own copy of module state, so neither sees the other's changes`;
+  own copy of module state, so neither sees the other's changes`; a module `const` holding an
+  arrow or function expression counts as a function here, so wasm-placed code may call it or pass
+  it on, and a JS-side call or an export of one that reaches such state is refused with the
+  function's texts (`'add' uses module state that only wasm-placed code may use, and 'jsAdd' at
+  14:12 calls it on the JS side`; `wasmmix/programs/closureConstWasmOnly`, `closureConstJsCall`,
+  `closureConstExported`), while a `let` holding a closure stays module state (`closureConstLet`);
 - a type with no copy form, as a parameter or result; each message names what crosses instead:
   a class instance (`crosses as Handle<Counter>`, or return its values as a struct), an array
   reference `T[]` (a `Vec` of bool, integer or float elements), a `Map` or `Set` (its keys and
