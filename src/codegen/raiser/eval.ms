@@ -19,7 +19,7 @@ import { resolveRuntimeDir } from "../../utils/path";
 import { join } from "std/fs/path";
 import { exists } from "std/fs";
 import { platform } from "std/process";
-import { writeStderr } from "std/io";
+import { writeToolchainLine } from "../../compiler/diagnosticSink";
 import { createTransformContextWithChecker } from "../../transform/context";
 
 import { RaiserValueKind, RaiserValue, RaiserObjectHeap, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectGetField, heapObjectGetString, heapStringText, heapStringLive, heapBoxLive, stringHandleRc, heapSeqHandles, heapObjectCellHandles, heapArrayIsView, heapArrayClass, raiserToFloat, raiserToBool, heapArrayLen, heapArrayGet, raiserConstString, raiserInt, raiserFloat, raiserNil, handleIndex, handleValue, RaiserClassType, seqCellOf } from "../../raiser/value";
@@ -238,7 +238,7 @@ function freshEngine(dispatchRegistry: DispatchRegistry): ComptimeEngine {
 	const image = createRaiserModule("comptime-engine", functions, 0);
 	const funcMap = createFuncMap(dispatchRegistry);
 	const vm = createVM(image, true);
-	vm.printSink = (text: string): void => { writeStderr(text + "\n"); };
+	vm.printSink = (text: string): void => { writeToolchainLine(text); };
 	const bodyCtxs = new HashMap<CheckerContext, CheckerContext>();
 	const instanceCtxs = new HashMap<Symbol, CheckerContext>();
 	return { image, funcMap, vm, bodyCtxs, sources: new HashMap<string, Node>(), metaSeeds: null, instanceCtxs, lifted: freshLiftedOps(), owners: new HashMap<int32, EngineOwner>(), kept: [] };
