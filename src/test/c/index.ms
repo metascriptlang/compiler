@@ -168,6 +168,7 @@ import "./loweredUnits";
 import "./analysisOrder";
 import "./stdCryptoNotEmitted";
 import "./preludeComptime";
+import "./preludeComptimeTables";
 import "./heldMemberPlaces";
 import "./storeSeal";
 import "./debugRestoreEqualsCold";
