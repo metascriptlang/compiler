@@ -149,6 +149,7 @@ export class AnalysisDelta {
 	flagTexts: string[] = [];
 	mints: string[] = [];
 	moves: string[] = [];
+	movedSyms: Symbol[] = [];
 	anOps: int32 = 0;
 	anMints: int32 = 0;
 	anDu: int32 = 0;
@@ -208,7 +209,21 @@ export function closeAnalysisWindow(d: AnalysisDelta, w: AnalysisWindow | null):
 		for (const f of s.symFlags.toItems()) if (!d.before[i].has(f)) added.push(f as int32);
 		d.before[i] = s.symFlags;
 		d.moves.push(`${unitModuleKey(s.modulePath)}\t${hasSymbolKey(s) ? symbolKey(s) : lowerSymKey(s)}\t${added.join(",")}`);
+		d.movedSyms.push(s);
 	}
+}
+
+// The flag moves of a module as its unit stores them: a symbol local to another module is named as that module's unit names it, by its claim, because the text key of a local is not a name a unit can look up.
+export function movedRows(d: AnalysisDelta, reg: LoweredHomes): string[] {
+	const rows: string[] = [];
+	for (let i = 0; i < d.moves.length; i += 1) {
+		const row = d.moves[i];
+		const s = d.movedSyms[i];
+		const claim = hasSymbolKey(s) ? null : reg.symClaims.get(s);
+		if (claim == null) rows.push(row);
+		else rows.push(`${row.substring(0, row.indexOf("\t"))}\t${claim}\t${row.substring(row.lastIndexOf("\t") + 1)}`);
+	}
+	return rows;
 }
 
 // The modules a unit names: those whose claims it takes positions from, and those it names only by key. Each item is a name and the identity a reader depends on, sorted by name: `claimedItems` for what a claim name stands for, `keyedItems` for what a symbol key stands for.
