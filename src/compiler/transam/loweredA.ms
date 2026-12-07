@@ -8,6 +8,7 @@ import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
 import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub, itemIdentityNow, forgetHomed, homeTreeSymbols, LoadedLowered } from "./lowered";
 import { wellKnownTypes } from "../../checker/types";
 import { SymbolFlag } from "../../checker/symbol";
+import { flowStart, flowStop } from "../flows";
 import { loweredTreeText, lowerDigest, lowerReadsOf, settledRead, producedFactsOf } from "./lowerReads";
 
 // Stage A: a module's tree after analysis and the raise pass after it, with every read of another module's fact that produced it and the value read, beside the stage-T unit of the same key.
@@ -88,6 +89,7 @@ export class AProbe {
 	readsB: string[] = [];
 	facts: string[][] = [];
 	treeDigest: string = "";
+	headId: string = "";
 	body: string = "";
 }
 
@@ -99,6 +101,11 @@ export class LoweredALate {
 
 function loweredAFile(dir: string, modPath: string, key: string): string {
 	return `${stageTStem(dir, modPath, key)}.a`;
+}
+
+// The rows of a unit alone, beside the file that also holds the tree: the decision reads this one, and only a module that is applied reads the tree.
+function loweredAMetaFile(dir: string, modPath: string, key: string): string {
+	return `${stageTStem(dir, modPath, key)}.am`;
 }
 
 function readRow(row: string): string {
@@ -156,7 +163,7 @@ function itemRows(refs: LoweredRefs): string[][] {
 	return rows;
 }
 
-function encodeUnit(m: LoweredAToWrite, guard: LoweredGuard, owners: string[][], items: string[][], body: string, id: string, treeDigest: string): string {
+function encodeUnitRows(m: LoweredAToWrite, guard: LoweredGuard, owners: string[][], items: string[][], id: string, treeDigest: string): string {
 	const lines = headerLines(m.modPath, guard);
 	lines.push(`T\t${treeDigest}`);
 	for (const o of owners) lines.push(`S\t${escapeP(o[0])}\t${escapeP(o[1])}`);
@@ -167,13 +174,14 @@ function encodeUnit(m: LoweredAToWrite, guard: LoweredGuard, owners: string[][],
 	for (const row of m.moves) lines.push(`Y\t${readRow(row)}`);
 	for (const line of factLines(m.facts)) lines.push(line);
 	lines.push(`B\t${id}`);
-	return `${lines.join("\n")}\n${body}`;
+	return `${lines.join("\n")}\n`;
 }
 
 // A file that is missing, written for other inputs, cut short or altered is a reason to build the module again, never an error.
-export function probeLoweredA(dir: string, modPath: string, expected: LoweredGuard): AProbe {
+// With `meta` only the rows file beside the tree is read, and the tree is left unread.
+export function probeLoweredA(dir: string, modPath: string, expected: LoweredGuard, meta: boolean = false): AProbe {
 	const probe = new AProbe();
-	const file = loweredAFile(dir, modPath, expected.key);
+	const file = meta ? loweredAMetaFile(dir, modPath, expected.key) : loweredAFile(dir, modPath, expected.key);
 	if (!exists(file)) {
 		probe.reason = "no unit";
 		return probe;
@@ -260,6 +268,11 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 			probe.reason = "torn";
 			return probe;
 		}
+	}
+	probe.headId = loweredTextId(text.substring(0, at));
+	if (meta) {
+		if (sum == "" || at != text.length) probe.reason = "torn";
+		return probe;
 	}
 	probe.body = text.substring(at);
 	if (sum == "" || loweredTextId(probe.body) != sum) {
@@ -398,7 +411,7 @@ function sameOwners(written: string[][], read: string[][]): string {
 
 // Run before the unit is written again, because the file of the same key is the one this build replaces.
 function compareStored(c: ACeiling, dir: string, m: LoweredAToWrite, guard: LoweredGuard, treeDigest: string): void {
-	const old = probeLoweredA(dir, m.modPath, guard);
+	const old = probeLoweredA(dir, m.modPath, guard, true);
 	if (old.reason != "") {
 		noteCeiling(c, m.modPath, "no unit", old.reason);
 		return;
@@ -460,6 +473,9 @@ export class AReuse {
 	moves: HashMap<string, string[]> = new HashMap<string, string[]>();
 	owners: HashMap<string, string[][]> = new HashMap<string, string[][]>();
 	homed: HashMap<string, string[]> = new HashMap<string, string[]>();
+	headIds: HashMap<string, string> = new HashMap<string, string>();
+	rowFilesRead: int32 = 0;
+	treeFilesRead: int32 = 0;
 }
 
 function rowPart(row: string, at: int32): string {
@@ -590,12 +606,13 @@ export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow:
 			red(m.modPath, "T unit not loaded", m.tRed);
 			continue;
 		}
-		const probe = probeLoweredA(dir, m.modPath, m.guard);
+		const probe = probeLoweredA(dir, m.modPath, m.guard, true);
+		out.rowFilesRead += 1;
 		if (probe.reason != "") {
 			red(m.modPath, probe.reason == "no unit" ? "no unit" : "unit unreadable", probe.reason);
 			continue;
 		}
-		probe.body = "";
+		out.headIds.set(m.modPath, probe.headId);
 		probe.facts = [];
 		probe.readsB = [];
 		probe.moves = [];
@@ -670,9 +687,16 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 			return false;
 		}
 	}
+	const fFile = flowStart();
 	const probe = probeLoweredA(dir, modPath, guard);
+	flowStop("a.reuse.read.file", fFile);
+	r.treeFilesRead += 1;
 	if (probe.reason != "") {
 		r.late.set(modPath, `its unit no longer reads: ${probe.reason}`);
+		return false;
+	}
+	if (probe.headId != r.headIds.get(modPath)) {
+		r.late.set(modPath, "its unit is not the one the decision read");
 		return false;
 	}
 	try {
@@ -690,16 +714,20 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 		return false;
 	};
 	let open: OpenUnit;
+	const fOpen = flowStart();
 	try {
 		open = openFullUnit(probe.body, modPath, ctx, reg);
+		flowStop("a.reuse.read.open", fOpen);
 	} catch (e) {
 		return miss(`its unit does not open: ${(e as Error).message}`);
 	}
 	const missing = unresolvedNames(open, reg);
 	if (missing.length > 0) return miss(`names ${missing[0]}${missing.length > 1 ? ` and ${missing.length - 1} more` : ""}, which no unit before it in this build holds`);
+	const fLink = flowStart();
 	try {
 		linkOpenUnit(open, reg);
 		settleOpenUnit(open);
+		flowStop("a.reuse.read.link", fLink);
 	} catch (e) {
 		return miss(`its unit does not link: ${(e as Error).message}`);
 	}
@@ -921,9 +949,10 @@ export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config:
 		owned.push(enc.owners);
 		itemLists.push(enc.items);
 		if (ceiling != null) compareStored(ceiling, dir, m, guard, enc.treeDigest);
-		const text = encodeUnit(m, guard, enc.owners, enc.items, enc.body, enc.id, enc.treeDigest);
-		publishUnitFile(loweredAFile(dir, m.modPath, m.key), m.modPath, text);
-		bytes += text.length;
+		const rows = encodeUnitRows(m, guard, enc.owners, enc.items, enc.id, enc.treeDigest);
+		publishUnitFile(loweredAFile(dir, m.modPath, m.key), m.modPath, `${rows}${enc.body}`);
+		publishUnitFile(loweredAMetaFile(dir, m.modPath, m.key), m.modPath, rows);
+		bytes += rows.length * 2 + enc.body.length;
 		bodies.push(enc.body);
 	}
 	if (reuse != null) lateCheckAnalysedReuse(reuse, reg);

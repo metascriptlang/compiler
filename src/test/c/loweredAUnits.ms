@@ -232,6 +232,9 @@ test "a stage-A unit that is missing, foreign, cut short or altered is a reason"
 		assert guard.key != "" && guard.source != "", `${name}: guard not read`;
 		const good = probeLoweredA(`${dir}/units`, modPath, guard);
 		assert good.reason == "" && good.body != "", `${name}: ${good.reason}`;
+		const rows = probeLoweredA(`${dir}/units`, modPath, guard, true);
+		assert rows.reason == "" && rows.body == "", `${name}: the rows file alone reads, without the tree: ${rows.reason}`;
+		assert rows.headId == good.headId && rows.reads.join("\n") == good.reads.join("\n") && rows.owners.length == good.owners.length && rows.items.length == good.items.length, `${name}: the rows file holds the rows of the unit`;
 		const other = new LoweredGuard();
 		other.source = guard.source;
 		other.config = `${guard.config}x`;
@@ -252,6 +255,10 @@ test "a stage-A unit that is missing, foreign, cut short or altered is a reason"
 		assert probeLoweredA(`${dir}/units`, modPath, guard).reason == "payload checksum", "a file with no body fails its payload checksum";
 		writeFile(path, "");
 		assert probeLoweredA(`${dir}/units`, modPath, guard).reason == "payload checksum", "an empty file fails its payload checksum";
+		writeFile(`${path}m`, `${whole.substring(0, whole.length - 3)}zzz`);
+		assert probeLoweredA(`${dir}/units`, modPath, guard, true).reason == "payload checksum", "an altered rows file fails its payload checksum";
+		writeFile(`${path}m`, whole);
+		assert probeLoweredA(`${dir}/units`, modPath, guard, true).reason == "torn", "a rows file that holds the tree is torn";
 		found = true;
 	}
 	assert found, "a unit was probed";

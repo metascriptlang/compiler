@@ -5628,7 +5628,7 @@ resetLiftedOps();
 			const unstood = finishAnalysedReuse(reuse, loweredAProbeVerifyOn(), loweredAReuseOn() && !loweredAProbeVerifyOn());
 			if (unstood.length > 0) rebuildWithoutAnalysedReuse(unstood, session.keep);
 			if (opts.showTime) console.log(`    ${reuseLine(reuse, staged.length as int32)}`);
-			if (loweredAReuseOn() && opts.showTime) console.log(`    analysed-reuse units read: ${reuse.loaded.size} of ${reuse.candidates.length} candidates`);
+			if (loweredAReuseOn() && opts.showTime) console.log(`    analysed-reuse units read: ${reuse.loaded.size} of ${reuse.candidates.length} candidates, tree files read: ${reuse.treeFilesRead}, row files read: ${reuse.rowFilesRead}`);
 			if (loweredAProbeVerifyOn() && opts.showTime) console.log(`    analysed-reused verified: ${reuse.verified} of ${reuse.green.size} green modules analysed to the tree their stored unit holds, ${reuse.readVerified} of them read from the unit as that same tree`);
 			if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of reuse.finalListing) console.log(line);
 		}

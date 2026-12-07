@@ -1146,6 +1146,11 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			const readLine = lineWith(both(warm), "analysed-reuse units read: ");
 			if (readLine == "") reasons.push(`${where}: the build lists modules as reused and reads no stored analysed unit`);
 			else if (parseInt(readLine.slice(readLine.indexOf("units read: ") + "units read: ".length, readLine.indexOf(" of "))) < reuse.length) reasons.push(`${where}: ${reuse.length} modules of the project are listed as reused, the build says '${readLine.trim()}'`);
+			else {
+				const candidates = parseInt(readLine.slice(readLine.indexOf(" of ") + 4, readLine.indexOf(" candidates")));
+				const trees = parseInt(readLine.slice(readLine.indexOf("tree files read: ") + "tree files read: ".length, readLine.indexOf(", row files")));
+				if (!(trees <= candidates)) reasons.push(`${where}: ${trees} tree files read for ${candidates} candidates, a tree file is read once, at apply: '${readLine.trim()}'`);
+			}
 			const redWant = step.attrs.get("analysed-red");
 			if (redWant != null) {
 				const space = redWant.indexOf(" ");
