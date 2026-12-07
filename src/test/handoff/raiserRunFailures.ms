@@ -8,10 +8,8 @@ interface Ran {
 	stderr: string;
 }
 
-// The compiler under test is MSC: a test binary's own execPath is the runner, not msc.
 function raiserRun(source: string): Ran {
-	const compiler = env.get("MSC");
-	if (compiler == "") throw new Error("set MSC to the msc binary under test");
+	const compiler = env.get("MSC") != "" ? env.get("MSC") : `${cwd()}/msc`;
 	const dir = tmpDir() + "/ms-raiserRunFailures-" + String(Math.floor(Math.random() * 1000000000));
 	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
 	try {
