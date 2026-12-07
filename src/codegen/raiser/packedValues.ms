@@ -15,7 +15,7 @@ import {
 import { VmLayouts, vmLayoutOf } from "./layout";
 import {
 	packedSlotShapeOf, frameSlotShapeOf, regClassOf, zeroScalar, structShapeOperand,
-	slotClassesOf, fieldInst, newArrayInst, layoutOf, slotKindsOf, slotPlaceOf, slotPlacementOf,
+	slotClassesOf, fieldInst, newArrayInst, layoutOf, slotKindsOf, slotPlaceOf, slotPlacementOf, inlineSlotOffset, emitCellAddress,
 } from "./valueCopy";
 import {
 	RaiserCompState, allocPackedBlock, allocReg, allocWord, allocBool,
@@ -276,17 +276,37 @@ export function emitAddressToPacked(
 	s: RaiserCompState, layouts: VmLayouts, address: int32, valueType: Type,
 ): RaiserFramePlace {
 	const result = allocPackedValue(s, layouts, valueType);
-	const body = bodyOf(valueType);
-	for (const i of addressedParts(valueType)) {
-		const field = packedField(s, layouts, result, body.typeNames[i]);
+	emitAddressIntoPlace(s, layouts, address, result);
+	return result;
+}
+
+export function emitAddressIntoPlace(
+	s: RaiserCompState, layouts: VmLayouts, address: int32, place: RaiserFramePlace,
+): void {
+	loadPartsAt(s, layouts, address, place, place);
+}
+
+function isStructPart(layouts: VmLayouts, t: Type): boolean {
+	return vmLayoutOf(layouts, t).kind == MemKind.Block && !isCountedString(t);
+}
+
+function loadPartsAt(
+	s: RaiserCompState, layouts: VmLayouts, address: int32, whole: RaiserFramePlace, place: RaiserFramePlace,
+): void {
+	const body = bodyOf(place.valueType);
+	for (const i of addressedParts(place.valueType)) {
+		const field = packedField(s, layouts, place, body.typeNames[i]);
+		if (isStructPart(layouts, field.valueType)) {
+			loadPartsAt(s, layouts, address, whole, field);
+			continue;
+		}
 		const kind = vmLayoutOf(layouts, field.valueType).kind;
 		const value = allocReg(s, scalarClass(field.valueType, kind));
-		const load = raiserABC(RaiserOpcode.LoadAt, value, address, field.offset);
+		const load = raiserABC(RaiserOpcode.LoadAt, value, address, field.offset - whole.offset);
 		load.slot = kind as int32;
 		emitInst(s, load);
 		emitPackedStore(s, layouts, field, value);
 	}
-	return result;
 }
 
 // The frame block `place` copied part by part over the struct at `address`.
@@ -294,11 +314,21 @@ export function emitPackedToAddress(
 	s: RaiserCompState, layouts: VmLayouts, address: int32, place: RaiserFramePlace,
 ): void {
 	validatePlace(s, layouts, place);
+	storePartsAt(s, layouts, address, place, place);
+}
+
+function storePartsAt(
+	s: RaiserCompState, layouts: VmLayouts, address: int32, whole: RaiserFramePlace, place: RaiserFramePlace,
+): void {
 	const body = bodyOf(place.valueType);
 	for (const i of addressedParts(place.valueType)) {
 		const field = packedField(s, layouts, place, body.typeNames[i]);
+		if (isStructPart(layouts, field.valueType)) {
+			storePartsAt(s, layouts, address, whole, field);
+			continue;
+		}
 		const kind = vmLayoutOf(layouts, field.valueType).kind;
-		const store = raiserABC(RaiserOpcode.StoreAt, address, field.offset - place.offset, emitPackedLoad(s, layouts, field));
+		const store = raiserABC(RaiserOpcode.StoreAt, address, field.offset - whole.offset, emitPackedLoad(s, layouts, field));
 		store.slot = kind as int32;
 		emitInst(s, store);
 	}
@@ -559,6 +589,11 @@ function packInto(
 	if (body.kind == TypeKind.Struct) {
 		requireKind(s, legacy, RaiserValueKind.Object);
 		for (let i = 0; i < body.typeNames.length; i += 1) {
+			const inlineAt = inlineSlotOffset(s, place.valueType, body.typeNames[i]);
+			if (inlineAt >= 0) {
+				emitAddressIntoPlace(s, layouts, emitCellAddress(s, legacy, inlineAt), packedField(s, layouts, place, body.typeNames[i]));
+				continue;
+			}
 			const field = allocDyn(s);
 			emitInst(s, fieldInst(s, null, body.typeNames[i],
 				RaiserOpcode.LoadFieldRequired, RaiserOpcode.LoadSlot, field, legacy,
@@ -624,6 +659,11 @@ function packBySlot(
 		if (storesNothing(body, body.typeChildren[i])) continue;
 		const slot = names.indexOf(name);
 		const field = packedField(s, layouts, place, name);
+		const inlineAt = inlineSlotOffset(s, place.valueType, name);
+		if (inlineAt >= 0) {
+			emitAddressIntoPlace(s, layouts, emitCellAddress(s, cell, inlineAt), field);
+			continue;
+		}
 		const value = allocReg(s, classes[slot]);
 		emitInst(s, slotInst(RaiserOpcode.LoadSlot, value, cell, addConst(s, raiserConstString(name)), slot, slotPlaceOf(s, place.valueType, slot)));
 		if (vmLayoutOf(layouts, field.valueType).kind == MemKind.Block) packBySlot(s, layouts, field, value);
@@ -687,6 +727,11 @@ function unpack(
 		emitInst(s, raiserABC(RaiserOpcode.NewObject, result,
 			structShapeOperand(s, place.valueType, body, body.typeNames, slotClassesOf(s, body)), 0));
 		for (let i = 0; i < body.typeNames.length; i += 1) {
+			const inlineAt = inlineSlotOffset(s, place.valueType, body.typeNames[i]);
+			if (inlineAt >= 0) {
+				emitPackedToAddress(s, layouts, emitCellAddress(s, result, inlineAt), packedField(s, layouts, place, body.typeNames[i]));
+				continue;
+			}
 			const value = storesNothing(body, body.typeChildren[i])
 				? literalValue(s, body.typeChildren[i])
 				: unpack(s, layouts, packedField(s, layouts, place, body.typeNames[i]));

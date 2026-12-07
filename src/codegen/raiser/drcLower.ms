@@ -10,7 +10,7 @@ import { makeCall, makeTypedIdentResolved } from "../../transform/util";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
 import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf, maybePayloadRunsCopyHook } from "../../transform/lowering/destructorLifting";
-import { storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, storeInlineField, releaseSunkCell } from "./expressions";
+import { storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, storeInlineField, releaseSunkCell, addressedMemberOf } from "./expressions";
 import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted, emitPackedToAddress, emitAddressToPacked, emitPackedToLegacy } from "./packedValues";
 import { fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf } from "./valueCopy";
 import {
@@ -500,6 +500,7 @@ export function isFrameOwnershipCall(d: CallExprData): boolean {
 function addressOperand(s: RaiserCompState, arg: Node): Node | null {
 	const place = placeOf(arg);
 	if (addressedStructOf(s, place.nodeType) == null) return null;
+	if (addressedMemberOf(s, place) >= 0) return place;
 	const dereferenced = pointerDerefOf(s, place);
 	if (dereferenced != null) return dereferenced;
 	if (place.kind == NodeKind.HiddenDeref) {

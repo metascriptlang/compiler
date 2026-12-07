@@ -40,13 +40,27 @@ console.log(viaLocal());
 `;
 
 const NESTED = `struct Pt { x: int32; y: int32; }
-struct Pair { a: Pt; b: Pt; }
+struct Pair { a: Pt; label: string; }
 function peek(p: Ptr<void>): boolean { return p == null; }
 function viaNested(): boolean {
-	let pr: Pair = { a: { x: 1, y: 2 }, b: { x: 3, y: 4 } };
+	let pr: Pair = { a: { x: 1, y: 2 }, label: "p" };
 	return peek(pr as Ptr<void>);
 }
 console.log(viaNested());
+`;
+
+const NESTED_REF = `struct Pt { x: int32; y: int32; }
+struct Pair { a: Pt; b: Pt; n: int32; }
+function grow(ref p: Pair): void {
+	p.a.x += 1;
+	p.b.y = p.a.x * 2;
+}
+function viaLocal(): int32 {
+	let l: Pair = { a: { x: 1, y: 2 }, b: { x: 3, y: 4 }, n: 0 };
+	grow(l);
+	return l.a.x + l.b.y;
+}
+console.log(viaLocal());
 `;
 
 const VOIDS = `struct Pt { x: int32; y: int32; }
@@ -123,6 +137,19 @@ test "a Ptr of a scalar struct local cast to Ptr<void> and back keeps the frame 
 	const f = named(mod, "viaVoid");
 	assert count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
 	assert count(f, RaiserOpcode.AddrSlot) == 1 && count(f, RaiserOpcode.AddrCell) == 1, disasmFunc(f);
+}
+
+test "a nested scalar struct local passed by ref stays a frame block whose address the caller forms" {
+	const mod = compiled(NESTED_REF);
+	const f = named(mod, "viaLocal");
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.AddrSlot) == 1 && count(f, RaiserOpcode.AddrCell) == 0, disasmFunc(f);
+}
+
+test "a ref parameter of a nested scalar struct reaches a nested part at its summed offset with typed loads and stores" {
+	const mod = compiled(NESTED_REF);
+	const f = named(mod, "grow");
+	assert count(f, RaiserOpcode.LoadAt) >= 2 && count(f, RaiserOpcode.StoreAt) == 2, disasmFunc(f);
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.LoadSlot) == 0 && count(f, RaiserOpcode.StoreSlot) == 0 && count(f, RaiserOpcode.AddI64Imm) == 0, disasmFunc(f);
 }
 
 test "a struct that is not a struct of scalars cast to Ptr<void> is refused, as it has no address and a copy would not alias" {
