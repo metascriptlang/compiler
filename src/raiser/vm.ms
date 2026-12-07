@@ -2292,7 +2292,7 @@ function vmLedger(vm: RaiserVM, held: RaiserStrand[], extra: RaiserValue[], extr
 		if (s.globals != held[0].globals) for (const g of s.globals) { roots.push(g); names.push(`strand ${s.id} global`); }
 		if (s != running) { roots.push(s.currentException); names.push(`strand ${s.id} current exception`); }
 	}
-	for (const g of held[0].globals) { roots.push(g); names.push("global"); }
+	for (let i = 0; i < held[0].globals.length; i += 1) { roots.push(held[0].globals[i]); names.push(`global ${i}`); }
 	for (let i = 0; i < extra.length; i += 1) { roots.push(extra[i]); names.push(extraNames[i]); }
 	const verdict = ledgerAudit(vm.arrayHeap, vm.objectHeap, roots, where, names);
 	if (verdict != "") vmError(vm, verdict);

@@ -5,14 +5,14 @@
 
 import {
 	RaiserObjectData, RaiserValue, RaiserValueKind, RaiserHeapKind, handleIndex, handleHeapKind, raiserArray, raiserObject,
-	RaiserArrayHeap, RaiserObjectHeap, createArrayHeap, createStructHeap, heapAllocString, heapStringText, heapAllocArray, heapAllocObject, heapAllocBox, heapBoxHandles, heapBoxValue, heapBoxRc,
+	RaiserArrayHeap, RaiserObjectHeap, createArrayHeap, createStructHeap, heapAllocString, heapStringText, heapAllocArray, heapAllocArrayOf, heapAllocObject, heapAllocBox, heapBoxHandles, heapBoxValue, heapBoxRc,
 	heapArrayPush, rcIncref, rcDecref, objectFieldCount, fieldNameAt, fieldValueAt, arrayHoldsHandles, arrayHeldCount, arrayHeldAt, stringBytesHandles, heapStringHandles, heapSeqHandles, heapObjectCellHandles, objectCellClass, objectCellFieldValue, objectCellRawSlot, stringHandleRc,
 	heapArrayIsView, heapArrayRc, makeHandle, createClassType, objectCellHandle, holdsCount, isObjectCell, seqCellOf, heapObjectSetField, raiserNil,
 	holdsBox,
 } from "./value";
-import { RaiserRegClass } from "./bytecode";
+import { RaiserRegClass, regClassLetter } from "./bytecode";
 import { objectCellNew, objectCellSetSlot } from "./objectCell";
-import { seqBase } from "./vmSeq";
+import { seqBase, seqClass, seqLen, seqLoad, seqPush, seqDynKind, seqDynBits } from "./vmSeq";
 
 interface LedgerTally {
 	strings: HashMap<int64, int32>;
@@ -61,6 +61,28 @@ function cellFieldRef(arr: RaiserArrayHeap, handle: int64, f: int32): RaiserValu
 	return box != 0 ? { kind: RaiserValueKind.Box, intVal: box, floatVal: 0.0 } : raiserNil();
 }
 
+function namesNoLiveItem(known: HashMap<int64, boolean>, word: int64): boolean {
+	if (word == 0 || known.has(word)) return false;
+	const tag = handleHeapKind(word);
+	return tag != RaiserHeapKind.ConstString && tag != RaiserHeapKind.Future;
+}
+
+// "" when the word an array holds at `k` is nil or names a heap item the audit knows, otherwise what it holds: reading it as a handle would dereference it.
+function heldWordRefusal(known: HashMap<int64, boolean>, handle: int64, k: int32, where: string): string {
+	const c = seqCellOf(handle);
+	const cls = seqClass(c);
+	let word: int64 = 0;
+	if (cls == RaiserRegClass.Dyn) {
+		const kind = (seqDynKind(c, k) & 255) as RaiserValueKind;
+		if (!holdsCount(kind)) return "";
+		word = seqDynBits(c, k);
+	} else {
+		word = seqLoad(c, k);
+	}
+	if (!namesNoLiveItem(known, word)) return "";
+	return `internal: array ${handle} (${regClassLetter(cls)} elements, ${seqLen(c)} long) holds the word ${word} at element ${k}, which names no live heap item, at ${where} end`;
+}
+
 function itemRefs(arr: RaiserArrayHeap, obj: RaiserObjectHeap, handle: int64, out: RaiserValue[]): void {
 	match (handleHeapKind(handle)) {
 		RaiserHeapKind.Seq => {
@@ -82,12 +104,12 @@ function itemRefs(arr: RaiserArrayHeap, obj: RaiserObjectHeap, handle: int64, ou
 	}
 }
 
-// The live items that the roots, and the items no holder counts, do not reach: each is held only by
+// A root naming no live item is a raw pointer that outlived its target and is not followed. The live items that the roots, and the items no holder counts, do not reach: each is held only by
 // other such items, so a garbage cycle balances its counts and only this walk finds it.
-function unreachedItems(arr: RaiserArrayHeap, obj: RaiserObjectHeap, roots: RaiserValue[], stringBytes: int64[], live: int64[], counts: int64[]): int64[] {
+function unreachedItems(arr: RaiserArrayHeap, obj: RaiserObjectHeap, known: HashMap<int64, boolean>, roots: RaiserValue[], stringBytes: int64[], live: int64[], counts: int64[]): int64[] {
 	const reached = new HashMap<int64, boolean>();
 	const work: RaiserValue[] = [];
-	for (const root of roots) work.push(root);
+	for (const root of roots) if (!namesNoLiveItem(known, root.intVal) || !holdsCount(root.kind)) work.push(root);
 	for (const bytes of stringBytes) work.push(raiserArray(bytes));
 	for (let i = 0; i < live.length; i += 1) if (counts[i] == 0) work.push({ kind: RaiserValueKind.Array, intVal: live[i], floatVal: 0.0 });
 	while (work.length > 0) {
@@ -135,20 +157,30 @@ export function ledgerAudit(arr: RaiserArrayHeap, obj: RaiserObjectHeap, roots: 
 	const freeObjects = freeFlags(obj.objects.length, obj.freeList);
 	const boxHandles = heapBoxHandles(arr);
 	const stringBytes = stringBytesHandles(arr);
+	const seqHandles = heapSeqHandles(arr);
+	const cellHandles = heapObjectCellHandles(arr);
+	const known = new HashMap<int64, boolean>();
+	for (const handle of seqHandles) known.set(handle, true);
+	for (const handle of cellHandles) known.set(handle, true);
+	for (const handle of boxHandles) known.set(handle, true);
+	for (const handle of heapStringHandles(arr)) known.set(handle, true);
+	for (let i = 0; i < obj.objects.length; i += 1) if (!freeObjects[i]) known.set(makeHandle(i as int64, RaiserHeapKind.Object), true);
 	for (let r = 0; r < roots.length; r += 1) {
 		if (roots[r].kind == RaiserValueKind.Array && stringBytes.includes(roots[r].intVal)) continue;
 		tallyRef(tally, roots[r], (r < rootNames.length ? rootNames[r] : `root ${r}`));
 	}
 	for (const bytes of stringBytes) tallyRef(tally, raiserArray(bytes), "string bytes");
-	const seqHandles = heapSeqHandles(arr);
 	for (const handle of seqHandles) {
 		if (heapArrayIsView(arr, handle)) continue;
 		if (arrayHoldsHandles(arr, handle)) {
 			const held = arrayHeldCount(arr, handle);
-			for (let k = 0; k < held; k += 1) tallyRef(tally, arrayHeldAt(arr, handle, k), `array ${handle}`);
+			for (let k = 0; k < held; k += 1) {
+				const refused = heldWordRefusal(known, handle, k, where);
+				if (refused != "") return refused;
+				tallyRef(tally, arrayHeldAt(arr, handle, k), `array ${handle}`);
+			}
 		}
 	}
-	const cellHandles = heapObjectCellHandles(arr);
 	for (const handle of cellHandles) {
 		const kinds = objectCellClass(handle).kinds;
 		for (let f = 0; f < kinds.length; f += 1) tallyRef(tally, cellFieldRef(arr, handle, f), `cell ${objectCellClass(handle).name}#${handle} field ${f}`);
@@ -227,7 +259,7 @@ export function ledgerAudit(arr: RaiserArrayHeap, obj: RaiserObjectHeap, roots: 
 	}
 	for (const handle of boxHandles) { live.push(handle); counts.push(heapBoxRc(handle) as int64); }
 	for (const handle of heapStringHandles(arr)) { live.push(handle); counts.push(stringHandleRc(handle)); }
-	const unreached = unreachedItems(arr, obj, roots, stringBytes, live, counts);
+	const unreached = unreachedItems(arr, obj, known, roots, stringBytes, live, counts);
 	if (unreached.length > 0) {
 		const named: string[] = [];
 		for (let i = 0; i < unreached.length && i < 4; i += 1) named.push(itemName(arr, obj, unreached[i]));
@@ -323,4 +355,22 @@ test "the audit names a garbage ring of object cells and the string it alone hol
 	const verdict = ledgerAudit(arr, obj, [], "strand");
 	assert verdict.startsWith("internal: 3 items live after strand end held only by a cycle no root reaches (leaked: Ring#"), verdict;
 	assert verdict.includes("\"tail\""), verdict;
+}
+
+test "the audit names an array that holds a word no live item owns instead of reading it" {
+	const arr = createArrayHeap();
+	const obj = createStructHeap();
+	const a = heapAllocArrayOf(arr, RaiserRegClass.Ref);
+	seqPush(arr.mem, seqCellOf(a), -2);
+	const verdict = ledgerAudit(arr, obj, [raiserArray(a)], "program");
+	assert verdict.includes("(R elements, 1 long) holds the word -2 at element 0, which names no live heap item"), verdict;
+}
+
+test "the audit does not follow a root whose item was freed" {
+	const arr = createArrayHeap();
+	const obj = createStructHeap();
+	const a = heapAllocArray(arr);
+	const stale = raiserArray(a);
+	rcDecref(arr, obj, stale);
+	assert ledgerAudit(arr, obj, [stale], "program") == "";
 }
