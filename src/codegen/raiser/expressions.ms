@@ -3666,7 +3666,7 @@ function isArraySetLengthCall(call: Node): boolean {
 
 const ARRAY_POP_NATIVES = ["&msGenericArrayPop", "&msNumberArrayPop", "&msStringArrayPop"];
 const ARRAY_TAKE_NATIVE = "&msGenericArrayTake";
-const ARRAY_SHIFT_NATIVES = ["&msNumberArrayShift", "&msStringArrayShift"];
+const ARRAY_SHIFT_NATIVES = ["&msNumberArrayShift", "&msStringArrayShift", "&msGenericArrayShift"];
 const ARRAY_SPLICE_NATIVES = ["&msNumberArraySplice", "&msStringArraySplice", "&msGenericArraySplice"];
 const ARRAY_SPLICE3_NATIVES = ["&msNumberArraySplice3", "&msStringArraySplice3", "&msUint8ArraySplice3", "&msGenericArraySplice3"];
 const ARRAY_REVERSE_NATIVES = ["&msNumberArrayReverse", "&msStringArrayReverse", "&msGenericArrayReverse"];
