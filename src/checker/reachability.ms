@@ -740,6 +740,11 @@ let _rootFunctions = new HashSet<Symbol>();
 let _rowRank = new HashMap<Symbol, int32>();
 let _sharedOpKeys = new HashSet<string>();
 let _rowPath = "";
+let _rowModulesExtracted = 0;
+
+export function reachRowModulesExtracted(): int32 {
+	return _rowModulesExtracted;
+}
 
 function rowHome(sym: Symbol): string {
 	const di = _symDeclHead.get(sym) ?? -1;
@@ -1059,8 +1064,9 @@ function rowUnit(dispatchRegistry: DispatchRegistry, graph: ModuleGraph, program
 	return rows;
 }
 
-function rowUnits(graph: ModuleGraph, programs: Node[], paths: string[], entryPath: string, isTest: boolean): string[][] {
+function rowUnits(graph: ModuleGraph, programs: Node[], paths: string[], entryPath: string, isTest: boolean, wanted: HashSet<string> | null): string[][] {
 	_rowsOn = true;
+	_rowModulesExtracted = 0;
 	_rowSink = [];
 	_rowSeen = new HashSet<string>();
 	const units: string[][] = [];
@@ -1068,20 +1074,25 @@ function rowUnits(graph: ModuleGraph, programs: Node[], paths: string[], entryPa
 	for (let m = 0; m < programs.length; m += 1) {
 		const first = !indexed.has(paths[m]);
 		indexed.add(paths[m]);
-		units.push(programs[m] == null ? [] : rowUnit(graph.dispatchRegistry, graph, programs[m], paths[m], first, entryPath, isTest));
+		if (programs[m] == null || (wanted != null && !wanted.has(paths[m]))) {
+			units.push([]);
+			continue;
+		}
+		_rowModulesExtracted += 1;
+		units.push(rowUnit(graph.dispatchRegistry, graph, programs[m], paths[m], first, entryPath, isTest));
 	}
 	_rowsOn = false;
 	return units;
 }
 
-function checkReachRows(graph: ModuleGraph, programs: Node[], paths: string[], entryPath: string, isTest: boolean): void {
+function checkReachRows(graph: ModuleGraph, programs: Node[], paths: string[], entryPath: string, isTest: boolean, wanted: HashSet<string> | null): void {
 	_rowKeys = new HashMap<Symbol, string>();
 	_sharedOpKeys = opSharedKeys();
 	rowRanks();
 	const fExtract = flowStart();
-	const rows = rowUnits(graph, programs, paths, entryPath, isTest);
+	const rows = rowUnits(graph, programs, paths, entryPath, isTest, wanted);
 	flowStop("b.reachRows.extract", fExtract);
-	for (let m = 0; m < rows.length; m += 1) recordUnitFacts("reach", paths[m], rows[m]);
+	for (let m = 0; m < rows.length; m += 1) if (wanted == null || wanted.has(paths[m])) recordUnitFacts("reach", paths[m], rows[m]);
 	if (!lowerOracleOn()) {
 		_rowKeys = new HashMap<Symbol, string>();
 		return;
@@ -1144,6 +1155,7 @@ export function computeAliveSet(
 	rootModulesOnly: boolean = false,
 	sourceDependenciesOnly: boolean = false,
 	compileTimeModules: string[] = [],
+	rowModules: HashSet<string> | null = null,
 ): AliveSet {
 	_sourceDependenciesOnly = sourceDependenciesOnly;
 	_compileTimeModules = new HashSet<string>();
@@ -1254,7 +1266,7 @@ export function computeAliveSet(
 	while (markAliveGlobalDestroys(graph.dispatchRegistry, globalDestroys)) markImportedModulesAlive(graph);
 	if (_immortalizes || _imageModules.size > 0) markReachWalks(graph.dispatchRegistry);
 	if (lowerRowsOn() && !_sourceDependenciesOnly && !rootModulesOnly && exportRootModules.length == 0 && imageModules.length == 0) {
-		checkReachRows(graph, programs, paths, entryPath, isTest);
+		checkReachRows(graph, programs, paths, entryPath, isTest, lowerOracleOn() ? null : rowModules);
 	}
 	return takeReachability();
 }

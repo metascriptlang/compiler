@@ -18,4 +18,4 @@ console.log(twice() + base());
 import { twice } from "./b";
 import { base } from "./a";
 console.log(twice() + base() + 1);
-#!STEP expect: 13; analysed-reused: a.ms b.ms
+#!STEP expect: 13; analysed-reused: a.ms b.ms; analysed-unverified

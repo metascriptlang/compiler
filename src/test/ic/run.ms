@@ -95,7 +95,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "break-read", "emitted-reused"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -1073,7 +1073,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		if (predictsReuse) {
 			env.set("MSC_LOWER_A_PROBE", "1");
 			env.set("MSC_LOWER_A_REUSE", "1");
-			if (!step.attrs.has("analysed-restart")) env.set("MSC_LOWER_A_PROBE_VERIFY", "1");
+			if (!step.attrs.has("analysed-restart") && !step.attrs.has("analysed-unverified")) env.set("MSC_LOWER_A_PROBE_VERIFY", "1");
 		}
 		const broken = step.attrs.get("break-read");
 		if (broken != null) {
@@ -1150,6 +1150,15 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 				const candidates = parseInt(readLine.slice(readLine.indexOf(" of ") + 4, readLine.indexOf(" candidates")));
 				const trees = parseInt(readLine.slice(readLine.indexOf("tree files read: ") + "tree files read: ".length, readLine.indexOf(", row files")));
 				if (!(trees <= candidates)) reasons.push(`${where}: ${trees} tree files read for ${candidates} candidates, a tree file is read once, at apply: '${readLine.trim()}'`);
+			}
+			if (step.attrs.has("analysed-unverified")) {
+				const rowsLine = lineWith(both(warm), "analysed-reuse reach rows: extracted for ");
+				if (rowsLine == "") reasons.push(`${where}: no reach rows line`);
+				else {
+					const extracted = parseInt(rowsLine.slice(rowsLine.indexOf("extracted for ") + "extracted for ".length, rowsLine.indexOf(" of ")));
+					const modules = parseInt(rowsLine.slice(rowsLine.indexOf(" of ") + 4, rowsLine.indexOf(" modules")));
+					if (!(extracted <= modules - reuse.length)) reasons.push(`${where}: reach rows extracted for ${extracted} of ${modules} modules, ${reuse.length} of them read from their stored unit, which keeps its rows: '${rowsLine.trim()}'`);
+				}
 			}
 			const redWant = step.attrs.get("analysed-red");
 			if (redWant != null) {

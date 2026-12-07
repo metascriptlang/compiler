@@ -63,7 +63,7 @@ import { checkClaimRows } from "../codegen/c/claimRows";
 import { genTestDispatcher } from "../codegen/c/test";
 import { registerCoreParsers } from "../parser/statements/core";
 import { getParserDefines, setParserDefines } from "../parser/context";
-import { computeAliveSet } from "../checker/reachability";
+import { computeAliveSet, reachRowModulesExtracted } from "../checker/reachability";
 import { inferRaises } from "../checker/raises";
 import { collectFreestandingAsync, collectWritableModuleBindings, emptyTopLevelMessage, freestandingAsyncLoc, refusesAsync, topLevelCallsAnything, writableModuleBindingMessage, FREESTANDING_ASYNC_MSG } from "../checker/freestanding";
 import { refuseSyncAwaitOnJs } from "../checker/syncAwait";
@@ -5645,9 +5645,12 @@ resetLiftedOps();
 	if (opts.isHcr) {
 		for (const path of hcrCore) exportRootModules.push(path);
 	}
+	const rowModules = stageAWrites ? new HashSet<string>() : null;
+	if (rowModules != null) for (const late of lateMods) rowModules.add(late.modPath);
 	const aliveSet = computeAliveSet(transformedPrograms, transformedPaths, entryPath, false, graph, exportRootModules, hcrRootFunctions(hcrModulePaths), hcrModulePaths,
-		false, false, compileTimeModules(transformedPaths, config.stdPath));
+		false, false, compileTimeModules(transformedPaths, config.stdPath), rowModules);
 	flowStop("b.alive", fAlive);
+	if (reuse != null && loweredAReuseOn() && opts.showTime) console.log(`    analysed-reuse reach rows: extracted for ${reachRowModulesExtracted()} of ${checkedMods.length} modules`);
 	refuseRuntimeCompileTimeReach(aliveSet);
 	for (const sym of uninitialized) {
 		if (!aliveSetHasDecl(aliveSet, sym, sym.name)) continue;
