@@ -112,6 +112,8 @@ import "./drc/immortal";
 import "./drc/dispose";
 import "./drc/drop";
 import "./drc/lock";
+import "./drc/ledger";
+import "./drc/stat";
 import "./heap/pages";
 import "./numLitConv";
 when (hcr && c) {
