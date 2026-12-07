@@ -3061,16 +3061,14 @@ function runStrandSlice(vm: RaiserVM): void {
 	const func = getModuleFunc(vm.mod, vm.funcIdx);
 	assertPacked(func);
 	if (vm.callStack.depth == 0 && refuseShapeBoundary(vm, func, "entry/strand RaiserValue return")) return;
-	dispatch(vm, CODE_LOADED_BY_DISPATCH_NOT_PASSED, vm.regs.slots, vm.objectHeap.objects);
+	dispatch(vm, vm.regs.slots, vm.objectHeap.objects);
 }
 
-const CODE_LOADED_BY_DISPATCH_NOT_PASSED: Readonly<int64[]> = [];
-
-function dispatch(vm: RaiserVM, code: Readonly<Span<int64>>, slots: Ptr<int64>, objects: RaiserObjectData[]): void {
+function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]): void {
 	const mod = vm.mod;
 	let funcIdx = vm.funcIdx;
 	let func: Cursor<RaiserFunction> = mod.functions[funcIdx];
-	code = func.packed;
+	let code: int64[] = func.packed;
 	let ip = vm.ip;
 	let fb = vm.base;
 	let budget = vm.loopLimit - vm.loopCount;
