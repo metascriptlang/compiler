@@ -107,3 +107,10 @@ test "dispatchLoopIsStd: the kept dispatcher C defines no timer and holds no tim
 	for (const name of TIMER_KEPT_ABSENT) assert !definesIn(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
 	assert !text.contains("gTimers") && !text.contains("gTimerLock") && !text.contains("gTimerSeq"), "a timer global is left in runtime/promise/dispatchFull.c";
 }
+
+test "dispatchLoopIsStd: the timer id counter is an Atomic cell" {
+	const c = moduleC("ZpromiseZdispatchOcms.c", [["prog.ms", "function work(): int32 { return 1; }\nconst v = await spawn(() => work());\nconsole.log(`${v}`);\n"]]);
+	assert !c.startsWith("error:"), c;
+	assert c.contains("_Atomic int64_t value;"), "timerSeq is not an Atomic<int64> cell";
+	assert !c.contains("_Atomic int64_t timerSeq"), "timerSeq is a bare C atomic again";
+}

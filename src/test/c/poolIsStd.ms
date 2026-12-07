@@ -197,3 +197,13 @@ test "poolIsStd: the kept combinator header holds none of the handler-call and e
 	const text = kept.ok ? kept.value : "";
 	for (const name of HANDLER_SHIMS) assert !text.contains(`${name}(`), `${name} is still in runtime/promise/combinatorMs.h`;
 }
+
+test "poolIsStd: the pool's thread-shared counts and flags are Atomic cells, the exported pending count stays a C atomic" {
+	const c = moduleC("ZpromiseZpoolOcms.c", SPAWN_PROGRAM);
+	assert !c.startsWith("error:"), c;
+	assert c.contains("_Atomic int32_t value;") && c.contains("_Atomic bool value;"), "busyCount, threadCount, workerCount and the two flags are not Atomic cells";
+	for (const name of ["busyCount", "threadCount", "workerCount", "stealWanted", "starvedReported"]) {
+		assert !c.contains(`_Atomic int32_t ${name}`) && !c.contains(`_Atomic bool ${name}`), `${name} is a bare C atomic again`;
+	}
+	assert c.contains("msPoolPendingCount"), "the pending count that runtime/promise/pool.c reads is not defined by the std module";
+}
