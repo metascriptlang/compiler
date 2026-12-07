@@ -48,7 +48,7 @@ import { respanOver } from "../transform/lowering/spanLower";
 import { isLastReadCfgNodeCached, clearCfgCache, createCfgCache } from "./cfg";
 import { checkSource, checkProgram } from "../checker/checkPass";
 import { parseSource } from "../parser/statements/validation";
-import { liftDestructors } from "../transform/lowering/destructorLifting";
+import { liftDestructors, userHookOf } from "../transform/lowering/destructorLifting";
 import { checkedCtx, bindCStd } from "../transform/testUtil";
 
 // ===== DRC Modes (standard ProcessMode parity) =====
@@ -884,12 +884,20 @@ function unavailableCopyRoot(t: Type, depth: int32): Type {
 	return t;
 }
 
+function declaredCopyError(root: Type): string {
+	const hook = userHookOf(root, AttachedOp.AttachedAsgn);
+	return hook != null ? hook.errorReason : "";
+}
+
 function reportUnavailableCopy(srcExpr: Node, rcInfo: RcInfo, viaDup: boolean, dctx: DrcContext): void {
 	const op = viaDup && rcInfo.dupFn != null ? null : rcInfo.copyFn;
 	if (op == null || !hasFlag(op, SymbolFlag.UnavailableOp) || dctx.ctx.checkerCtx == null || srcExpr.nodeType == null) return;
 	const root = unavailableCopyRoot(srcExpr.nodeType, 0);
 	const held = root == srcExpr.nodeType ? "" : `'${typeDisplayName(srcExpr.nodeType)}' holds a value of '${typeDisplayName(root)}', and `;
-	const message = `cannot copy '${moveSourceText(srcExpr)}': ${held}'${typeDisplayName(root)}' declares onDestroy and no onCopy, so each copy would run onDestroy — make this its last use, pass it with 'move', or declare onCopy`;
+	const declared = declaredCopyError(root);
+	const message = declared != ""
+		? `cannot copy '${moveSourceText(srcExpr)}': ${held}'${typeDisplayName(root)}' cannot be copied — ${declared}`
+		: `cannot copy '${moveSourceText(srcExpr)}': ${held}'${typeDisplayName(root)}' declares onDestroy and no onCopy, so each copy would run onDestroy — make this its last use, pass it with 'move', or declare onCopy`;
 	dctx.ctx.checkerCtx.errors.push({
 		message, line: srcExpr.location.line, column: srcExpr.location.column, fatal: false,
 	});
@@ -1194,7 +1202,9 @@ function reportUnsharableMove(srcExpr: Node, dctx: DrcContext): boolean {
 	const op = sinkClassify(srcExpr.nodeType, dctx).copyFn;
 	if (op == null || !hasFlag(op, SymbolFlag.UnavailableOp) || dctx.ctx.checkerCtx == null || srcExpr.nodeType == null) return false;
 	const root = unavailableCopyRoot(srcExpr.nodeType, 0);
-	const message = `cannot move '${moveSourceText(srcExpr)}' out of its slot: '${typeDisplayName(srcExpr.nodeType)}' holds a non-null reference, so the slot cannot be left empty, and '${typeDisplayName(root)}' declares onDestroy and no onCopy, so the slot cannot keep a copy — make the slot nullable, or declare onCopy`;
+	const declared = declaredCopyError(root);
+	const cannotCopy = declared != "" ? `'${typeDisplayName(root)}' cannot be copied (${declared})` : `'${typeDisplayName(root)}' declares onDestroy and no onCopy`;
+	const message = `cannot move '${moveSourceText(srcExpr)}' out of its slot: '${typeDisplayName(srcExpr.nodeType)}' holds a non-null reference, so the slot cannot be left empty, and ${cannotCopy}, so the slot cannot keep a copy — make the slot nullable, or declare onCopy`;
 	dctx.ctx.checkerCtx.errors.push({
 		message, line: srcExpr.location.line, column: srcExpr.location.column, fatal: false,
 	});

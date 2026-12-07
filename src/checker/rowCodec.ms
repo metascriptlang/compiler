@@ -860,6 +860,7 @@ export const SYMBOL_FIELD_ROLES: { [K in keyof Symbol]-?: FieldRole } = {
 	nativeName: encoded("S nativeName"),
 	exportName: encoded("S exportName"),
 	codegenDecl: encoded("S codegenDecl"),
+	errorReason: encoded("S errorReason"),
 	builtinKind: encoded("S builtinKind, by name"),
 	symFlags: encoded("S flags"),
 	defaultParams: encoded("S dpCsv"),
@@ -947,7 +948,7 @@ export const NODE_FIELD_ROLES: { [K in keyof Node]-?: FieldRole } = {
 //     typeIdx overloadsCsv staticCsv declIdx dpCsv disamb exportName
 //     ownerIdx typeParamsCsv originIdx paramOwnerIdx instArgsCsv instParamsCsv
 //     fieldDecoratorNamesCsv fieldDecoratorRows metaKeysCsv metaValuesCsv nonisolatedCsv
-//     itemModule item ctorRoutineIdx ctorOwnerIdx borrowedFromIdx subclassesCsv codegenDecl
+//     itemModule item ctorRoutineIdx ctorOwnerIdx borrowedFromIdx subclassesCsv codegenDecl errorReason
 //
 // A *Csv column, and a payload list, is "-" for null, otherwise `<count>:`
 // and the items joined by ',' (an escaped string holds no raw ','), so null,
@@ -1400,7 +1401,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 		const nullList = symbolNullList(s);
 		if (nullList != "") throw nullListError(`symbol ${i} (${s.name})`, nullList);
 		const loc = s.location;
-		lines.push(`S\t${i}\t${s.symbolKind as int32}\t${s.state as int32}\t${s.symFlags as uint64}\t${s.overloadIdx}\t${s.mutatedParams}\t${s.sunkParams}\t${s.duVariantSlot}\t${loc !== null ? loc.line : 0}\t${loc !== null ? loc.column : 0}\t${loc !== null ? loc.endLine : 0}\t${loc !== null ? loc.endColumn : 0}\t${w.roots.has(s) ? 1 : 0}\t${escapeP(s.name)}\t${escapeP(s.modulePath)}\t${escapeP(s.nativeName)}\t${escapeP(builtinKindName(s.builtinKind))}\t${escapeP(s.headerPath)}\t${escapeP(s.jsModulePath)}\t${w.idxType(s.symbolType)}\t${w.symIdxs(s.overloads)}\t${w.symIdxs(s.staticFields)}\t${w.lowered ? -1 : w.idxNode(s.declNode)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.defaultParams))}\t${s.disamb}\t${escapeP(s.exportName)}\t${w.idxSym(s.staticOwner)}\t${w.typeIdxs(s.typeParams)}\t${w.idxSym(s.instantiatedFrom)}\t${w.idxSym(s.typeParamOwner)}\t${w.typeIdxs(s.instanceArgs)}\t${w.typeIdxs(s.instanceParams)}\t${strListText(s.fieldDecoratorNames)}\t${w.lowered ? nestedIdxsP([]) : nestedIdxsP(strongRows(s.fieldDecorators))}\t${strListText(s.metaKeys)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.metaValues))}\t${strListText(s.nonisolatedFields)}\t${s.itemModule}\t${s.item}\t${w.idxSym(s.ctorRoutine)}\t${w.idxSym(s.ctorOwner)}\t${w.idxSym(s.borrowedFrom)}\t${w.typeIdxs(s.subclasses)}\t${escapeP(s.codegenDecl)}`);
+		lines.push(`S\t${i}\t${s.symbolKind as int32}\t${s.state as int32}\t${s.symFlags as uint64}\t${s.overloadIdx}\t${s.mutatedParams}\t${s.sunkParams}\t${s.duVariantSlot}\t${loc !== null ? loc.line : 0}\t${loc !== null ? loc.column : 0}\t${loc !== null ? loc.endLine : 0}\t${loc !== null ? loc.endColumn : 0}\t${w.roots.has(s) ? 1 : 0}\t${escapeP(s.name)}\t${escapeP(s.modulePath)}\t${escapeP(s.nativeName)}\t${escapeP(builtinKindName(s.builtinKind))}\t${escapeP(s.headerPath)}\t${escapeP(s.jsModulePath)}\t${w.idxType(s.symbolType)}\t${w.symIdxs(s.overloads)}\t${w.symIdxs(s.staticFields)}\t${w.lowered ? -1 : w.idxNode(s.declNode)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.defaultParams))}\t${s.disamb}\t${escapeP(s.exportName)}\t${w.idxSym(s.staticOwner)}\t${w.typeIdxs(s.typeParams)}\t${w.idxSym(s.instantiatedFrom)}\t${w.idxSym(s.typeParamOwner)}\t${w.typeIdxs(s.instanceArgs)}\t${w.typeIdxs(s.instanceParams)}\t${strListText(s.fieldDecoratorNames)}\t${w.lowered ? nestedIdxsP([]) : nestedIdxsP(strongRows(s.fieldDecorators))}\t${strListText(s.metaKeys)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.metaValues))}\t${strListText(s.nonisolatedFields)}\t${s.itemModule}\t${s.item}\t${w.idxSym(s.ctorRoutine)}\t${w.idxSym(s.ctorOwner)}\t${w.idxSym(s.borrowedFrom)}\t${w.typeIdxs(s.subclasses)}\t${escapeP(s.codegenDecl)}\t${escapeP(s.errorReason)}`);
 	}
 }
 
@@ -1622,6 +1623,7 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 		a.symBorrowedFromIdx.push(rd.dec());
 		a.symSubclassesIdx.push(rd.nullableInts());
 		s.codegenDecl = unescapeP(rd.str());
+		s.errorReason = unescapeP(rd.str());
 		a.syms.push(s);
 		rd.endRow();
 		return true;
@@ -1976,6 +1978,16 @@ test "rowCodec: the home table refuses a name another object holds" {
 	const t = emptyType();
 	const u = emptyType();
 	assert homes.homeType("a.0./m.ms#0", t) && homes.homeType("a.0./m.ms#0", t) && !homes.homeType("a.0./m.ms#0", u);
+}
+
+test "rowCodec: a symbol keeps the reason its onCopy declares with @error, whatever characters it holds" {
+	const hook = makeSymbolState("onCopy", SymbolKind.Function, null, false, SymbolState.Checked);
+	hook.errorReason = "an Atomic<T> (one cell) | a copy\tis refused";
+	const w = new RowWriter();
+	w.enqSym(hook, true);
+	const r = roundtripRows(w);
+	assert r != null;
+	assert r.syms[w.idxSym(hook)].errorReason == "an Atomic<T> (one cell) | a copy\tis refused";
 }
 
 test "rowCodec: a symbol keeps its field decorators, meta entries and nonisolated fields" {

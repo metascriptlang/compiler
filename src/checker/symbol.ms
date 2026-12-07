@@ -550,6 +550,7 @@ export function makeSymbolState(name: string, kind: SymbolKind, symType: Type | 
 		nativeName: "",
 		exportName: "",
 		codegenDecl: "",
+		errorReason: "",
 		builtinKind: BuiltinKind.None,
 		symFlags: mutable ? (0 as BitSet<SymbolFlag>).incl(SymbolFlag.Mutable) : (0 as BitSet<SymbolFlag>),
 		defaultParams: [],
@@ -590,6 +591,7 @@ export function initSymbol(sym: Symbol, name: string, kind: SymbolKind, symType:
 	sym.nativeName = "";
 	sym.exportName = "";
 	sym.codegenDecl = "";
+	sym.errorReason = "";
 	sym.builtinKind = BuiltinKind.None;
 	sym.defaultParams = [];
 	sym.symFlags = mutable ? (0 as BitSet<SymbolFlag>).incl(SymbolFlag.Mutable) : (0 as BitSet<SymbolFlag>);

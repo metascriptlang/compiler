@@ -3325,14 +3325,14 @@ result as owned.
 ```typescript
 import { Atomic, MemoryOrder } from "std/atomic";
 
-let hits: Atomic<int32> = { value: 0 };
+let hits = Atomic.create<int32>(0);
 hits.fetchAdd(1 as int32);
 let seen = 1 as int32;
 const won = hits.compareExchange(seen, 9 as int32, MemoryOrder.AcquireRelease);
 console.log(hits.load(), won, seen); // 9 true 1
 ```
 
-`Atomic<T>` is a struct with one field, `value`, which is the C11 `_Atomic` type of `T`'s width on
+`Atomic<T>` is a struct with one private field, `value` (`hits.value` and the literal `{ value: 0 }` outside `std/atomic` are `'value' is a private field of 'Atomic'`), built with the static extension `Atomic.create<T>(value)`. The field is the C11 `_Atomic` type of `T`'s width on
 C and a plain `T` on JS and the Raiser (one thread). Operations are extension functions, each with a
 memory order that defaults to `MemoryOrder.SequentiallyConsistent`: `load`, `store`, `exchange`, `compareExchange`
 and `compareExchangeWeak` for every `T`, and `fetchAdd`, `fetchSub`, `fetchAnd`, `fetchOr`, `fetchXor`
@@ -3350,14 +3350,16 @@ with `MemoryOrder.Acquire` assembles to `ldapr w0, [x8]`, measured on m1m arm64)
 Raiser the order is ignored. `fetchAdd` and `fetchSub` wrap at the width of `T` on every backend, as
 C11 does: `int32` 2147483647 plus 1 is -2147483648, `uint8` 255 plus 1 is 0, `uint64` 2^64-1 plus 2
 is 1, and the subtractions return to the start. A local cell needs an
-initializer (`{ value: 0 }`, `{ value: false }`), because a `ref` receiver counts as a read.
+initializer (`Atomic.create<int32>(0)`, `Atomic.create<boolean>(false)`), because a `ref` receiver counts as a read.
+
+A cell is not copyable: its `onCopy` is declared `@error("…")`, a std-only decorator that marks the copy unavailable, so the analyzer refuses each copy that is not a last use and prints the declared reason (`cannot copy 'a': 'Atomic<int32>' cannot be copied — an Atomic<T> is one cell that threads share …`). A struct holding a cell is refused the same way (`'Holder' holds a value of 'Atomic<int32>', and …`). A `ref` parameter, `Atomic.create` in a literal and a last use stay accepted. The JS backend runs no analyzer, so it accepts the copy.
 
 Measured 2026-12-06 on m1m (macOS arm64) with a tree whose std holds the module: lang tests
 `atomicCell` (12 pass: every operation on `int32`, `uint64`, `boolean`, a failing and a succeeding
 compare-exchange, the derived failure order, the other widths), `src/test/c/atomicCellEmit.ms` (3
 pass: `--danger` emits `_Atomic int32_t value;`, `return atomic_load_explicit((&((*a_p0).value)),
 __call_6_1_);` and a `static inline memory_order lower__…`), and corpus `atomicCellOperations` (c, danger, js, esm,
-raiser identical, with the wrap lines `2147483647|-2147483648|-2147483648|2147483647`, `255|0|0|255` and `18446744073709551615|1|1|18446744073709551615`; the SAN lane, ASan with the DRC ledger, passes). Not covered, each measured to fail
+raiser identical, with the wrap lines `2147483647|-2147483648|-2147483648|2147483647`, `255|0|0|255` and `18446744073709551615|1|1|18446744073709551615`; the SAN lane, ASan with the DRC ledger, passes). The private cell, `create` and the unavailable copy were measured 2026-12-07 on a rtx Linux candidate: lang `atomicCell` 12 pass on C and `--target=js`, `atomicCellEmit` 3 pass, corpus `atomicCellOperations` 6 pass (c, danger, js, esm, raiser, parity), and `src/test/c/atomicCopyRefused.ms` 8 pass (a plain `let`, a holder literal, a holder copy and a module `let` refused on C and the Raiser; the old compiler passed 2 of 8). Not covered, each measured to fail
 or not tried:
 
 - **A cell reached from `spawn`.** An `Arc<Counter>` holding a cell is refused (`cannot pass an

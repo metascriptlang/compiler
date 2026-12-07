@@ -1327,6 +1327,7 @@ export function instantiateGenericFunction(sym: Symbol, params: Type[], concrete
 	instSym.nativeName = "";
 	instSym.builtinKind = sym.builtinKind;
 	instSym.codegenDecl = sym.codegenDecl;
+	instSym.errorReason = sym.errorReason;
 	instSym.modulePath = sym.modulePath != "" ? sym.modulePath : ctx.modulePath;
 	stampItem(host, instSym);
 	instSym.declNode = cloned;

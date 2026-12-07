@@ -73,7 +73,7 @@ function callbackReader(w: WriteEffects, stmt: Node): Node | null {
 function copySymbol(s: Symbol): Symbol {
 	return holdSymbol({
 		name: s.name, nameId: s.nameId, symbolKind: s.symbolKind, symbolType: s.symbolType, state: s.state, location: s.location,
-		declNode: s.declNode, overloads: s.overloads, nativeName: s.nativeName, exportName: s.exportName, codegenDecl: s.codegenDecl, builtinKind: s.builtinKind,
+		declNode: s.declNode, overloads: s.overloads, nativeName: s.nativeName, exportName: s.exportName, codegenDecl: s.codegenDecl, errorReason: s.errorReason, builtinKind: s.builtinKind,
 		symFlags: s.symFlags, defaultParams: s.defaultParams, modulePath: s.modulePath, headerPath: s.headerPath, jsModulePath: s.jsModulePath,
 		overloadIdx: s.overloadIdx, disamb: s.disamb, mutatedParams: s.mutatedParams, sunkParams: s.sunkParams, staticFields: s.staticFields,
 		fieldDecoratorNames: s.fieldDecoratorNames, fieldDecorators: s.fieldDecorators, metaKeys: s.metaKeys, metaValues: s.metaValues,

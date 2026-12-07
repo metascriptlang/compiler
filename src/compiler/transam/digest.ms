@@ -114,6 +114,7 @@ function putRoutine(st: DigestState, out: TaText, sym: Symbol): TaText {
 	out = putString(out, sym.nativeName);
 	out = putString(out, sym.exportName);
 	out = putString(out, sym.codegenDecl);
+	out = putString(out, sym.errorReason);
 	out = putString(out, builtinKindName(sym.builtinKind));
 	out = putString(out, sym.headerPath);
 	out = putString(out, sym.jsModulePath);
