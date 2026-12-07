@@ -4,9 +4,9 @@
 // the references the roots and the live items make and compares them with each count.
 
 import {
-	RaiserObjectData, RaiserValue, RaiserValueKind, RaiserHeapKind, handleIndex, handleHeapKind, raiserArray, raiserObject,
+	RaiserObjectData, RaiserValue, RaiserValueKind, RaiserHeapKind, handleIndex, handleHeapKind, handleTag, raiserArray, raiserObject,
 	RaiserArrayHeap, RaiserObjectHeap, createArrayHeap, createStructHeap, heapAllocString, heapStringText, heapAllocArray, heapAllocArrayOf, heapAllocObject, heapAllocBox, heapBoxHandles, heapBoxValue, heapBoxRc,
-	heapArrayPush, rcIncref, rcDecref, objectFieldCount, fieldNameAt, fieldValueAt, arrayHoldsHandles, arrayHeldCount, arrayHeldAt, stringBytesHandles, heapStringHandles, heapSeqHandles, heapObjectCellHandles, objectCellClass, objectCellFieldValue, objectCellRawSlot, stringHandleRc,
+	heapArrayPush, rcIncref, rcDecref, objectFieldCount, fieldNameAt, fieldValueAt, arrayHoldsHandles, arrayHeldCount, arrayHeldAt, stringBytesHandles, heapStringHandles, heapSeqHandles, heapObjectCellHandles, raiserInt, objectCellClass, objectCellFieldValue, objectCellRawSlot, stringHandleRc,
 	heapArrayIsView, heapArrayRc, makeHandle, createClassType, objectCellHandle, holdsCount, isObjectCell, seqCellOf, heapObjectSetField, raiserNil,
 	holdsBox,
 } from "./value";
@@ -63,8 +63,8 @@ function cellFieldRef(arr: RaiserArrayHeap, handle: int64, f: int32): RaiserValu
 
 function namesNoLiveItem(known: HashMap<int64, boolean>, word: int64): boolean {
 	if (word == 0 || known.has(word)) return false;
-	const tag = handleHeapKind(word);
-	return tag != RaiserHeapKind.ConstString && tag != RaiserHeapKind.Future;
+	const tag = handleTag(word);
+	return tag != (RaiserHeapKind.ConstString as int64) && tag != (RaiserHeapKind.Future as int64);
 }
 
 // "" when the word an array holds at `k` is nil or names a heap item the audit knows, otherwise what it holds: reading it as a handle would dereference it.
@@ -109,7 +109,7 @@ function itemRefs(arr: RaiserArrayHeap, obj: RaiserObjectHeap, handle: int64, ou
 function unreachedItems(arr: RaiserArrayHeap, obj: RaiserObjectHeap, known: HashMap<int64, boolean>, roots: RaiserValue[], stringBytes: int64[], live: int64[], counts: int64[]): int64[] {
 	const reached = new HashMap<int64, boolean>();
 	const work: RaiserValue[] = [];
-	for (const root of roots) if (!namesNoLiveItem(known, root.intVal) || !holdsCount(root.kind)) work.push(root);
+	for (const root of roots) if (!holdsCount(root.kind) || !namesNoLiveItem(known, root.intVal)) work.push(root);
 	for (const bytes of stringBytes) work.push(raiserArray(bytes));
 	for (let i = 0; i < live.length; i += 1) if (counts[i] == 0) work.push({ kind: RaiserValueKind.Array, intVal: live[i], floatVal: 0.0 });
 	while (work.length > 0) {
@@ -373,4 +373,10 @@ test "the audit does not follow a root whose item was freed" {
 	const stale = raiserArray(a);
 	rcDecref(arr, obj, stale);
 	assert ledgerAudit(arr, obj, [stale], "program") == "";
+}
+
+test "the audit reads a scalar root whose value has no heap tag" {
+	const arr = createArrayHeap();
+	const obj = createStructHeap();
+	assert ledgerAudit(arr, obj, [raiserInt(7)], "program") == "";
 }
