@@ -649,7 +649,7 @@ function slotName(func: RaiserFunction, pc: int32): string {
 }
 
 @noinline
-function loadWordSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
+function loadWordSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
 	const handle = slots[fb + (((word >> 24) & 65535) as int32)];
 	const idx = packedSlotIndex(word) as int32;
 	if (handleTag(handle) != (RaiserHeapKind.Object as int64)) return false;
@@ -663,7 +663,7 @@ function loadWordSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slo
 }
 
 @noinline
-function storeWordSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
+function storeWordSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
 	const handle = slots[fb + (((word >> 8) & 65535) as int32)];
 	const idx = packedSlotIndex(word) as int32;
 	if (handleTag(handle) != (RaiserHeapKind.Object as int64)) return false;
@@ -677,7 +677,7 @@ function storeWordSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, sl
 }
 
 @noinline
-function loadSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
+function loadSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
 	const ia = ((word >> 8) & 65535) as int32;
 	const handle = slots[fb + (((word >> 24) & 65535) as int32)];
 	const idx = packedSlotIndex(word) as int32;
@@ -694,7 +694,7 @@ function loadSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots: 
 }
 
 @noinline
-function storeSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
+function storeSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
 	const ic = ((word >> 24) & 65535) as int32;
 	const handle = slots[fb + (((word >> 8) & 65535) as int32)];
 	const idx = packedSlotIndex(word) as int32;
@@ -711,7 +711,7 @@ function storeSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots:
 }
 
 @noinline
-function loadRefSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
+function loadRefSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
 	const ia = ((word >> 8) & 65535) as int32;
 	const handle = slots[fb + (((word >> 24) & 65535) as int32)];
 	const idx = packedSlotIndex(word) as int32;
@@ -726,7 +726,7 @@ function loadRefSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slot
 }
 
 @noinline
-function storeRefSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
+function storeRefSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
 	const ic = ((word >> 24) & 65535) as int32;
 	const handle = slots[fb + (((word >> 8) & 65535) as int32)];
 	const idx = packedSlotIndex(word) as int32;
@@ -3061,13 +3061,16 @@ function runStrandSlice(vm: RaiserVM): void {
 	const func = getModuleFunc(vm.mod, vm.funcIdx);
 	assertPacked(func);
 	if (vm.callStack.depth == 0 && refuseShapeBoundary(vm, func, "entry/strand RaiserValue return")) return;
-	dispatch(vm, func.packed, vm.regs.slots, vm.objectHeap.objects);
+	dispatch(vm, CODE_LOADED_BY_DISPATCH_NOT_PASSED, vm.regs.slots, vm.objectHeap.objects);
 }
 
-function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: Span<RaiserObjectData>): void {
+const CODE_LOADED_BY_DISPATCH_NOT_PASSED: Readonly<int64[]> = [];
+
+function dispatch(vm: RaiserVM, code: Readonly<Span<int64>>, slots: Ptr<int64>, objects: RaiserObjectData[]): void {
 	const mod = vm.mod;
 	let funcIdx = vm.funcIdx;
 	let func: Cursor<RaiserFunction> = mod.functions[funcIdx];
+	code = func.packed;
 	let ip = vm.ip;
 	let fb = vm.base;
 	let budget = vm.loopLimit - vm.loopCount;
@@ -3253,7 +3256,6 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				_inPlaceHostFns[entry.inPlace](vm);
 				vm.inPlaceHost = outerInPlace;
 				slots = vm.regs.slots;
-				objects = vm.objectHeap.objects;
 				if (hostRaised()) slow = true;
 				break;
 			}
@@ -4206,7 +4208,6 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 					if (code.length != func.code.length) assertPacked(func);
 				}
 				slots = vm.regs.slots;
-				objects = vm.objectHeap.objects;
 				budget = vm.loopLimit - vm.loopCount;
 				break;
 			}
@@ -4229,7 +4230,6 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				const copied = copyTypedValue(vm.arrayHeap, vm.objectHeap, handleValue(source), func.copyPlans, ((word >> 40) & 65535) as int32);
 				if (holdsCount(copied.kind) && copied.intVal == source) rcIncrefHandle(vm.arrayHeap, vm.objectHeap, source);
 				writeRef(vm, fb + (ia >> 3), copied.kind == RaiserValueKind.Nil ? 0 : copied.intVal);
-				objects = vm.objectHeap.objects;
 				break;
 			}
 			case RaiserOpcode.NewObject: {
@@ -4355,7 +4355,6 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				if (code.length != func.code.length) assertPacked(func);
 			}
 			slots = vm.regs.slots;
-			objects = vm.objectHeap.objects;
 			budget = vm.loopLimit - vm.loopCount;
 		}
 	}
