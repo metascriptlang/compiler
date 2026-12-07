@@ -337,6 +337,11 @@ function isBorrowTyped(n: Node): boolean {
 	return t != null && t.kind == TypeKind.Borrow;
 }
 
+function isViewStruct(n: Node): boolean {
+	const t = skipModifier(n.nodeType);
+	return t != null && t.kind == TypeKind.Struct && isViewType(t);
+}
+
 function isSpanTyped(n: Node): boolean {
 	const t = skipModifier(n.nodeType);
 	return t != null && t.kind == TypeKind.Span;
@@ -369,7 +374,7 @@ function collectSpanSources(span: Node, definitionOf: ((local: Node) => Node | n
 	if (isSpanTyped(span) && isCountedStorage(s.nodeType) && isStoragePath(s)) {
 		addStorage(out, s, definitionOf, depth);
 	} else if (s.kind == NodeKind.Identifier) {
-		const def = definitionOf != null && (isSpanTyped(s) || isBorrowTyped(s)) ? definitionOf(s) : null;
+		const def = definitionOf != null && (isSpanTyped(s) || isBorrowTyped(s) || isViewStruct(s)) ? definitionOf(s) : null;
 		if (def != null) collectSpanSources(def, definitionOf, out, depth + 1);
 	} else if (s.kind == NodeKind.ArrayAccess) {
 		if (!isRangeSlice(s) || !isSpanTyped(s)) return;
@@ -422,7 +427,7 @@ export function respanOver(span: Node, definitionOf: (local: Node) => Node | nul
 function inlineSpanLocals(view: Node, definitionOf: (local: Node) => Node | null, depth: int32): Node {
 	if (depth > SPAN_CHAIN_LIMIT) throw new Error("internal: the span at " + view.location.line + ":" + view.location.column + " is cut from spans nested more than " + SPAN_CHAIN_LIMIT + " deep");
 	return replaceInExpr(view, (n: Node): Node => {
-		if (n.kind != NodeKind.Identifier || !(isSpanTyped(n) || isBorrowTyped(n))) return n;
+		if (n.kind != NodeKind.Identifier || !(isSpanTyped(n) || isBorrowTyped(n) || isViewStruct(n))) return n;
 		const def = definitionOf(n);
 		return def == null ? n : inlineSpanLocals(cloneNodeKeepSem(def), definitionOf, depth + 1);
 	});
