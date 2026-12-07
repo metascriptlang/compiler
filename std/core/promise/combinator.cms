@@ -167,8 +167,12 @@ function promiseAll(futures: Ptr<void>): Ptr<void> {
 }
 
 extern function msPromiseAllArrRelease(arr: Ptr<void>): void;
-extern function msPromiseVtMake(vt: Ptr<void>, count: int32): Ptr<void>;
-extern function msPromiseVtCollect(vt: Ptr<void>, arr: Ptr<void>, index: int32, fut: Ptr<void>, shareFn: Ptr<void>): void;
+
+extern struct AllVt from "msPromiseAllVt" {
+	make: NoThrow<CFunction<(count: int32) => Ptr<void>>>;
+	collect: NoThrow<CFunction<(arr: Ptr<void>, index: int32, fut: Ptr<void>, shareFn: Ptr<void>) => void>>;
+}
+
 extern function msPromiseAllTypedWatch(fut: Ptr<void>, env: Ptr<void>): void;
 
 struct AllTypedState {
@@ -198,7 +202,7 @@ function allTypedInputDone(env: Ptr<void>, abandoned: boolean): void {
 		if (inputRejected(input)) {
 			if (atomic_exchange_explicit(s.failed, 1, memory_order_acq_rel) == 0) msFutureFailShared(s.result, inputError(input));
 		} else {
-			msPromiseVtCollect(s.vt, s.arr, index, input, s.shareFn);
+			(s.vt as Ptr<AllVt>).collect(s.arr, index, input, s.shareFn);
 		}
 	}
 	msFutureEdgeSettle(s.result, index);
@@ -230,7 +234,7 @@ function promiseAllTyped(futures: Ptr<void>, shareFn: Ptr<void>, vt: Ptr<void>):
 	const count = inputCount(futures);
 	const result = msFutureCreate();
 	(result as Ptr<Future>).base.valueDestructor = msPromiseAllArrRelease;
-	const arr = msPromiseVtMake(vt, count);
+	const arr = (vt as Ptr<AllVt>).make(count);
 	if (count == 0) {
 		msFutureComplete(result, arr);
 		return result;
@@ -261,7 +265,10 @@ function promiseAllTyped(futures: Ptr<void>, shareFn: Ptr<void>, vt: Ptr<void>):
 
 extern function msPromiseFirstGeneric(): Ptr<void>;
 extern function msPromiseFirstCreate(vt: Ptr<void>): Ptr<void>;
-extern function msPromiseFirstDeliver(vt: Ptr<void>, result: Ptr<void>, input: Ptr<void>, shareFn: Ptr<void> | null, dropFn: Ptr<void> | null, dropEnv: Ptr<void> | null): void;
+
+extern struct FirstVt from "msPromiseFirstVt" {
+	deliver: NoThrow<CFunction<(result: Ptr<void>, input: Ptr<void>, shareFn: Ptr<void> | null, dropFn: Ptr<void> | null, dropEnv: Ptr<void> | null) => void>>;
+}
 extern function msPromiseAllRejectedError(): Ptr<void>;
 extern function msPromiseFirstWatch(fut: Ptr<void>, env: Ptr<void>): void;
 extern function msFutureFail(fut: Ptr<void>, error: Ptr<void>): void;
@@ -299,7 +306,7 @@ function firstInputDone(env: Ptr<void>, abandoned: boolean): void {
 	const rejected = inputRejected(input);
 	if (!abandoned && firstClaim(s, !rejected)) {
 		if (rejected) msFutureFailShared(s.result, inputError(input));
-		else msPromiseFirstDeliver(s.vt, s.result, input, s.shareFn, s.dropFn, s.dropEnv);
+		else (s.vt as Ptr<FirstVt>).deliver(s.result, input, s.shareFn, s.dropFn, s.dropEnv);
 	}
 	msDecrefAny(input);
 	if (atomic_fetch_sub_explicit(s.remaining, 1, memory_order_acq_rel) == 1) {
@@ -364,7 +371,6 @@ extern function msPromiseEnvFree(env: Ptr<void>): void;
 extern function msPromiseThenWatch(fut: Ptr<void>, env: Ptr<void>): void;
 extern function msPromiseCatchWatch(fut: Ptr<void>, env: Ptr<void>): void;
 extern function msPromiseFinallyWatch(fut: Ptr<void>, env: Ptr<void>): void;
-extern function msPromiseInvokeOk(ok: Ptr<void>, output: Ptr<void>, input: Ptr<void>): void;
 extern function failWithThrown(fut: Ptr<void>, sink thrown: Error): void from "msFutureFail";
 
 struct ThenEnv {
@@ -456,7 +462,7 @@ function catchCallback(raw: Ptr<void>): void {
 	const e = raw as Ptr<CatchEnv>;
 	msFutureEdgeSettle(e.output, 0);
 	if (!inputRejected(e.input)) {
-		msPromiseInvokeOk(e.ok, e.output, e.input);
+		(e.ok as NoThrow<CFunction<(output: Ptr<void>, input: Ptr<void>) => void>>)(e.output, e.input);
 		msPromiseEnvFree(raw);
 		return;
 	}

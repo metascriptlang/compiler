@@ -7,14 +7,6 @@
 
 #include "runtime/promise/combinator.h"
 
-static inline void* msPromiseVtMake(const void* vt, int32_t count) {
-	return ((const msPromiseAllVt*)vt)->make(count);
-}
-
-static inline void msPromiseVtCollect(const void* vt, void* arr, int32_t index, void* fut, void* shareFn) {
-	((const msPromiseAllVt*)vt)->collect(arr, index, fut, shareFn);
-}
-
 static void msPromiseFirstGenericDeliver(void* result, void* input, void* shareFn, void* dropFn, void* dropEnv) {
 	(void)shareFn; (void)dropFn; (void)dropEnv;
 	msFutureComplete(result, ((msFuture*)input)->value);
@@ -26,10 +18,6 @@ static inline void* msPromiseFirstGeneric(void) { return (void*)&msPromiseFirstG
 
 static inline void* msPromiseFirstCreate(const void* vt) {
 	return msAllocTyped(((const msPromiseFirstVt*)vt)->futSize, &msFutureTypeInfo);
-}
-
-static inline void msPromiseFirstDeliver(const void* vt, void* result, void* input, void* shareFn, void* dropFn, void* dropEnv) {
-	((const msPromiseFirstVt*)vt)->deliver(result, input, shareFn, dropFn, dropEnv);
 }
 
 static inline void* msPromiseAllRejectedError(void) {
@@ -105,8 +93,6 @@ static inline void msPromiseCatchWatch(void* fut, void* env) {
 static inline void msPromiseFinallyWatch(void* fut, void* env) {
 	msPromiseEnvWatch(fut, ((msFutureFinallyEnv*)env)->output, (msClosureFn)msFutureFinallyCb, env, &msFutureFinallyCbOps);
 }
-
-static inline void msPromiseInvokeOk(void* ok, void* output, void* input) { ((void (*)(void*, void*))ok)(output, input); }
 
 /* A closure parameter is a by-value pair a .cms body cannot split, and a raw C function pointer cannot be written in .cms. */
 static inline void* msPromiseClosureFn(msClosure c) { return (void*)c.fn; }
