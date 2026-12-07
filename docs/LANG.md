@@ -3354,6 +3354,8 @@ initializer (`Atomic.create<int32>(0)`, `Atomic.create<boolean>(false)`), becaus
 
 A cell is not copyable: its `onCopy` is declared `@error("…")`, a std-only decorator that marks the copy unavailable, so the analyzer refuses each copy that is not a last use and prints the declared reason (`cannot copy 'a': 'Atomic<int32>' cannot be copied — an Atomic<T> is one cell that threads share …`). A struct holding a cell is refused the same way (`'Holder' holds a value of 'Atomic<int32>', and …`). A `ref` parameter, `Atomic.create` in a literal and a last use stay accepted. The JS backend runs no analyzer, so it accepts the copy.
 
+A module `let` of `Atomic<T>` is shared across threads without a lock when it is used only as the receiver of its operations, from a `spawn` thunk, a routine a thunk calls, an actor handler or a `Sendable` function. The cell type is the struct marked `@builtin("AtomicCell")`; the exemption is the receiver of a routine declared in `std/atomic` whose first parameter is the cell, and nothing else. Every other use from code another thread runs is refused with `module state crosses threads only as a const value, a Locked<T> or an Arc<T>, or an Atomic<T> used through its operations`: a whole-cell write, a copy, a field read, a cell inside a struct (`w.c.fetchAdd(1)`), and a plain `let n: int32`, which stays refused like every other mutable module `let`. Measured 2026-12-07 on a rtx Linux candidate: `src/test/c/atomicCellGate.ms` 3 pass (the old compiler 0 of 3), corpus `atomicCellAcrossThreads` (4 threads of 100000 `fetchAdd` print `400000|true`) 6 pass on c, danger, js, esm, raiser and parity, the same program built `--sanitize=thread --cc=clang` printed `400000|true` three times with no ThreadSanitizer report, and `hcrAtomicCell` keeps the count across a reload (`401`, then `402` after reload, then `802` after 400 more from four threads). Not measured: macOS, a pointer or enum `T`.
+
 Measured 2026-12-06 on m1m (macOS arm64) with a tree whose std holds the module: lang tests
 `atomicCell` (12 pass: every operation on `int32`, `uint64`, `boolean`, a failing and a succeeding
 compare-exchange, the derived failure order, the other widths), `src/test/c/atomicCellEmit.ms` (3
@@ -3362,9 +3364,6 @@ __call_6_1_);` and a `static inline memory_order lower__…`), and corpus `atomi
 raiser identical, with the wrap lines `2147483647|-2147483648|-2147483648|2147483647`, `255|0|0|255` and `18446744073709551615|1|1|18446744073709551615`; the SAN lane, ASan with the DRC ledger, passes). The private cell, `create` and the unavailable copy were measured 2026-12-07 on a rtx Linux candidate: lang `atomicCell` 12 pass on C and `--target=js`, `atomicCellEmit` 3 pass, corpus `atomicCellOperations` 6 pass (c, danger, js, esm, raiser, parity), and `src/test/c/atomicCopyRefused.ms` 8 pass (a plain `let`, a holder literal, a holder copy and a module `let` refused on C and the Raiser; the old compiler passed 2 of 8). Not covered, each measured to fail
 or not tried:
 
-- **A cell reached from `spawn`.** An `Arc<Counter>` holding a cell is refused (`cannot pass an
-  argument to a 'ref' or 'out' parameter through 'Arc<T>' — SHARE is immutable`), and a module `let`
-  is refused by the thread-crossing gate, so no test runs two threads on one cell yet.
 - **A raw `_Atomic` field of an `extern struct`.** `atomic_load_explicit<int32>(view.n, order)` with
   `n: Cell<int32>` is `Argument type mismatch in 'atomic_load_explicit' arg 0: got AtomicInt32,
   expected ref <kind:Conditional>`; the operations take only `Atomic<T>`.
