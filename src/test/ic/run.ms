@@ -1073,6 +1073,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		if (predictsReuse) {
 			env.set("MSC_LOWER_A_PROBE", "1");
 			env.set("MSC_LOWER_A_REUSE", "1");
+			if (!step.attrs.has("analysed-restart")) env.set("MSC_LOWER_A_PROBE_VERIFY", "1");
 		}
 		const broken = step.attrs.get("break-read");
 		if (broken != null) {
@@ -1089,6 +1090,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.delete("MSC_LOWER_A_CEILING");
 		env.delete("MSC_LOWER_A_PROBE");
 		env.delete("MSC_LOWER_A_REUSE");
+		env.delete("MSC_LOWER_A_PROBE_VERIFY");
 		const warmFiles: string[] = [];
 		cFilesUnder(emitted, "", warmFiles);
 		for (const f of warmFiles) put(`${dir}/warm${k}/${f}`, read(`${emitted}/${f}`));
