@@ -3387,7 +3387,7 @@ function tearDownGlobals(dctx: DrcContext, baked: Symbol[], staticData: Symbol[]
 	for (let i = dctx.globalsToDestroy.length - 1; i >= 0; i -= 1) {
 		const vi = dctx.globalsToDestroy[i];
 		if (staticData.includes(vi.sym)) continue;
-		if (baked.includes(vi.sym)) {
+		if (baked.includes(vi.sym) && !dctx.ctx.raiserBackend) {
 			for (const s of destroyBakedCell(vi.sym, loc, dctx)) result.push(s);
 			continue;
 		}
