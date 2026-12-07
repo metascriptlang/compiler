@@ -515,16 +515,17 @@ function verdictLetter(verdict: CallRaise): string {
 // decides, C a call that raises whatever any body does, B a call that raises as a routine's body does, D a destroy call
 // with the two routines it may reach, W a write to a module variable with the closure it binds, V a call through one.
 // With `flagRows` every call, owned or not, also has an F row naming the verdict its flag follows (C, B, V or N), in call order.
-function raiseRows(units: int32, flagRows: boolean): string[][] {
+function raiseRows(units: int32, flagRows: boolean, wanted: boolean[] | null): string[][] {
 	const rows: string[][] = [];
 	for (let u: int32 = 0; u < units; u += 1) rows.push([]);
-	for (const info of _order) rows[info.unit].push(`R\t${rowKey(info.sym, info.unit)}\t${info.raises ? 1 : 0}\t${info.readsErrorFlag ? 1 : 0}`);
-	for (let i = 0; i < _repeatedBodies.length; i += 1) rows[_repeatedBodyUnits[i]].push(`R\t${rowKey(_repeatedBodies[i], _repeatedBodyUnits[i])}\t1\t0`);
-	for (let i = 0; i < _sharedWriteRows.length; i += 1) rows[_sharedWriteUnits[i]].push(_sharedWriteRows[i]);
+	for (const info of _order) if (wanted == null || wanted[info.unit]) rows[info.unit].push(`R\t${rowKey(info.sym, info.unit)}\t${info.raises ? 1 : 0}\t${info.readsErrorFlag ? 1 : 0}`);
+	for (let i = 0; i < _repeatedBodies.length; i += 1) if (wanted == null || wanted[_repeatedBodyUnits[i]]) rows[_repeatedBodyUnits[i]].push(`R\t${rowKey(_repeatedBodies[i], _repeatedBodyUnits[i])}\t1\t0`);
+	for (let i = 0; i < _sharedWriteRows.length; i += 1) if (wanted == null || wanted[_sharedWriteUnits[i]]) rows[_sharedWriteUnits[i]].push(_sharedWriteRows[i]);
 	for (let i = 0; i < _calls.length; i += 1) {
 		const owned = _callOwners[i] >= 0;
 		if (!owned && !flagRows) continue;
 		const unit = _callUnits[i];
+		if (wanted != null && !wanted[unit]) continue;
 		const out = rows[unit];
 		const owner = owned ? rowKey(_order[_callOwners[i]].sym, unit) : "-";
 		const call = _calls[i];
@@ -743,7 +744,14 @@ function recordRaiseReadsB(unitPaths: string[]): void {
 	for (let u = 0; u < unitPaths.length; u += 1) recordUnitReadsB(unitPaths[u], reads[u]);
 }
 
-export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = [], unitPaths: string[] = [], pass: string = "raises"): void {
+let _rowUnitsCollected = 0;
+
+export function raiseRowUnitsCollected(): int32 {
+	return _rowUnitsCollected;
+}
+
+// With `rowUnits` the rows are collected only for the units it names, the ones whose unit file is written; the reads oracle collects every unit.
+export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = [], unitPaths: string[] = [], pass: string = "raises", rowUnits: HashSet<string> | null = null): void {
 	resetRaises(dispatchRegistry);
 	resetWalk();
 	_classesHoldRoutines = classesHoldRoutines;
@@ -758,7 +766,10 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	const fCollect = flowStart();
 	const fromRows = settleFromRows() && pass == "raises" && !classesHoldRoutines && reloadable.length == 0;
 	const rowsAvailable = (lowerRowsOn() || fromRows) && !classesHoldRoutines && reloadable.length == 0;
-	const rows = rowsAvailable ? raiseRows(programs.length as int32, pass != "raises" || fromRows) : null;
+	let wanted: boolean[] | null = null;
+	if (rowUnits != null && !fromRows && !lowerOracleOn() && unitPaths.length == programs.length) wanted = unitPaths.map((path: string): boolean => rowUnits.has(path));
+	if (rowsAvailable && pass != "raises") _rowUnitsCollected = wanted == null ? programs.length as int32 : wanted.filter((w: boolean): boolean => w).length as int32;
+	const rows = rowsAvailable ? raiseRows(programs.length as int32, pass != "raises" || fromRows, wanted) : null;
 	flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.collect`, fCollect);
 	unseenOrRaisingBaseRaisesDerived();
 	classifyWalkedCalls(!fromRows);
@@ -799,7 +810,7 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 			flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.settle`, fSettle);
 		}
 	}
-	if (rows != null && unitPaths.length == programs.length) for (let unit = 0; unit < rows.length; unit += 1) recordUnitFacts(pass, unitPaths[unit], rows[unit]);
+	if (rows != null && unitPaths.length == programs.length) for (let unit = 0; unit < rows.length; unit += 1) if (wanted == null || wanted[unit]) recordUnitFacts(pass, unitPaths[unit], rows[unit]);
 	if (pass == "raises" && lowerReadsOn() && unitPaths.length == programs.length) recordRaiseReads(unitPaths);
 	if (pass != "raises" && lowerReadsOn() && unitPaths.length == programs.length) recordRaiseReadsB(unitPaths);
 	resetWalk();

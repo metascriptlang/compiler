@@ -64,7 +64,7 @@ import { genTestDispatcher } from "../codegen/c/test";
 import { registerCoreParsers } from "../parser/statements/core";
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { computeAliveSet, reachRowModulesExtracted } from "../checker/reachability";
-import { inferRaises } from "../checker/raises";
+import { inferRaises, raiseRowUnitsCollected } from "../checker/raises";
 import { collectFreestandingAsync, collectWritableModuleBindings, emptyTopLevelMessage, freestandingAsyncLoc, refusesAsync, topLevelCallsAnything, writableModuleBindingMessage, FREESTANDING_ASYNC_MSG } from "../checker/freestanding";
 import { refuseSyncAwaitOnJs } from "../checker/syncAwait";
 import { refusePointerOpsOnJs } from "../checker/byteViews";
@@ -5552,8 +5552,10 @@ resetLiftedOps();
 	// Phase B: Compute DCE alive set on post-transform ASTs (reference-aligned)
 	if (opts.verbose) verboseLog("computing alive set (post-transform DCE)");
 	const fRaises = flowStart();
+	const unitRows = stageAWrites ? new HashSet<string>() : null;
+	if (unitRows != null) for (const st of staged) if (!(reuse != null && loweredAReuseOn() && !loweredAProbeVerifyOn() && reuse.loaded.has(checkedMods[st.at].modPath))) unitRows.add(checkedMods[st.at].modPath);
 	if (opts.isHcr) inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => hcrModulePaths.includes(path)));
-	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, [], transformedPaths, "raisesB");
+	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, [], transformedPaths, "raisesB", unitRows);
 
 	flowStop("b.raises", fRaises);
 	const emittedKeys = new HashMap<string, string>();
@@ -5650,7 +5652,7 @@ resetLiftedOps();
 	const aliveSet = computeAliveSet(transformedPrograms, transformedPaths, entryPath, false, graph, exportRootModules, hcrRootFunctions(hcrModulePaths), hcrModulePaths,
 		false, false, compileTimeModules(transformedPaths, config.stdPath), rowModules);
 	flowStop("b.alive", fAlive);
-	if (reuse != null && loweredAReuseOn() && opts.showTime) console.log(`    analysed-reuse reach rows: extracted for ${reachRowModulesExtracted()} of ${checkedMods.length} modules`);
+	if (reuse != null && loweredAReuseOn() && opts.showTime) console.log(`    analysed-reuse reach rows: extracted for ${reachRowModulesExtracted()} of ${checkedMods.length} modules, raise rows collected for ${raiseRowUnitsCollected()}`);
 	refuseRuntimeCompileTimeReach(aliveSet);
 	for (const sym of uninitialized) {
 		if (!aliveSetHasDecl(aliveSet, sym, sym.name)) continue;

@@ -1158,6 +1158,12 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 					const extracted = parseInt(rowsLine.slice(rowsLine.indexOf("extracted for ") + "extracted for ".length, rowsLine.indexOf(" of ")));
 					const modules = parseInt(rowsLine.slice(rowsLine.indexOf(" of ") + 4, rowsLine.indexOf(" modules")));
 					if (!(extracted <= modules - reuse.length)) reasons.push(`${where}: reach rows extracted for ${extracted} of ${modules} modules, ${reuse.length} of them read from their stored unit, which keeps its rows: '${rowsLine.trim()}'`);
+					const raiseAt = rowsLine.indexOf("raise rows collected for ");
+					if (raiseAt < 0) reasons.push(`${where}: no raise rows count: '${rowsLine.trim()}'`);
+					else {
+						const collected = parseInt(rowsLine.slice(raiseAt + "raise rows collected for ".length, rowsLine.length));
+						if (!(collected <= modules - reuse.length)) reasons.push(`${where}: raise rows collected for ${collected} of ${modules} modules, ${reuse.length} of them read from their stored unit, which keeps its rows: '${rowsLine.trim()}'`);
+					}
 				}
 			}
 			const redWant = step.attrs.get("analysed-red");
