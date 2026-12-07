@@ -39,7 +39,7 @@ import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, SymSet, crea
 import { skipsModule } from "../moduleFacts";
 import { forEachChild, anyDescendant, Visit, mapChildren } from "../../ast/visitor";
 import { walkExpandBlocksHooked, containsExprKind, walkNode } from "../walker";
-import { cloneIdent, makeCall, makeVarDecl, makeExprStmt, makeNumber, makeIdentResolved, makeBlock, makeReturn, makeString, makeIf, makeBinary, makeAssign, makeDefaultValue, unboxVoidPtrToTyped, runtimeRef, makeNull, attachedOpSym, makeTypedIdentResolved, isRuntimeProcSym, ownedInFuture, isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck, typedFutureReadFn, makeBool, makeUnary, makeTryFinally } from "../util";
+import { cloneIdent, makeCall, makeVarDecl, makeExprStmt, makeNumber, makeIdentResolved, makeBlock, makeReturn, makeString, makeIf, makeBinary, makeAssign, makeDefaultValue, unboxVoidPtrToTyped, runtimeRef, makeNull, attachedOpSym, makeTypedIdentResolved, isRuntimeProcSym, ownedInFuture, isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck, makeFutureTakeRead, typedFutureReadFn, makeBool, makeUnary, makeTryFinally } from "../util";
 import { lowerDefer } from "./deferLower";
 import { createPtr, createPrimitive, awaitedType, isAwaitable, booleanType, closureStorageType } from "../../checker/types";
 import { isActorMessageCall } from "../../checker/sendable";
@@ -397,11 +397,10 @@ function expandDeferredAwait(handleExpr: Node, loc: SourceLocation, ctx: Transfo
 	// Typed path: msWaitForReady(handle) + msFutureReadT(handle) → typed value
 	// msWaitForReady blocks until the future finishes (without consuming the value),
 	// then msFutureReadT extracts the typed value from the future struct.
-	const readFn = typedFutureReadFn(innerType);
-	if (readFn != "") {
+	if (typedFutureReadFn(innerType) != "") {
 		stmts.push(makeExprStmt(
 			makeCall(runtimeRef("msWaitForReady", loc), [cloneIdent(futIdent, loc)], loc), loc));
-		const res = makeTempDecl(ctx, "aw", makeCall(runtimeRef(readFn, loc), [cloneIdent(futIdent, loc)], loc), innerType, loc);
+		const res = makeTempDecl(ctx, "aw", makeFutureTakeRead((): Node => cloneIdent(futIdent, loc), innerType!, true, ctx.raiserBackend, loc), innerType, loc);
 		stmts.push(res.decl);
 		return { stmts, resultIdent: res.ident, typed: true };
 	}
@@ -421,20 +420,11 @@ function expandSharedAwait(futIdent: Node, stmts: Node[], loc: SourceLocation, c
 	const res = makeTempDecl(ctx, "aw", makeDefaultValue(innerType, loc), innerType, loc);
 	(res.decl.data as VariableDeclData).declKind = DeclKind.Let;
 	stmts.push(res.decl);
-	const readFn = typedFutureReadFn(innerType);
-	let take: Node | null = null;
-	if (readFn != "") {
-		take = makeCall(runtimeRef(readFn, loc), [fut()], loc);
-		take.nodeType = innerType;
-	} else {
-		const raw = makeCall(runtimeRef("msWaitFor", loc), [fut()], loc);
-		raw.nodeType = VOID_PTR_TYPE;
-		take = makeUnboxCall(raw, innerType, ctx.raiserBackend, loc);
-	}
+	const take = makeFutureTakeRead(fut, innerType, true, ctx.raiserBackend, loc);
 	const copy = makeFutureCopyRead(fut(), innerType, ctx.raiserBackend, loc);
 	stmts.push(makeIf(makeOwnsValueCheck(fut(), loc),
 		makeBlock([makeExprStmt(makeAssign(makeIdentResolved(res.sym, loc), copy, loc), loc)], loc),
-		makeBlock([makeExprStmt(makeAssign(makeIdentResolved(res.sym, loc), take!, loc), loc)], loc), loc));
+		makeBlock([makeExprStmt(makeAssign(makeIdentResolved(res.sym, loc), take, loc), loc)], loc), loc));
 	return { stmts, resultIdent: makeIdentResolved(res.sym, loc), typed: true };
 }
 

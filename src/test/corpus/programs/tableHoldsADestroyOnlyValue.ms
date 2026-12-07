@@ -1,4 +1,3 @@
-// @xfail(raiser): Map.clear replaces its entry Vec, and the Raiser never runs the old elements' onDestroy: card .inbox/compiler/2026-12-02-raiser-overwriting-a-vec-of-hooked-structs-never-runs-the-old-elements-ondestroy
 // @skip-js: user lifecycle hooks run where the DRC runs; JS has no destructors
 // @stdout: map size 3 has true closed 0
 // @stdout: map delete closed 1 sum 2

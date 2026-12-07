@@ -21,6 +21,8 @@ import { aesGcm512Available, aesGcm512Seal } from "std/crypto/pure/kernels/aesGc
 import { aesGcm256Available, aesGcm256Seal } from "std/crypto/pure/kernels/aesGcm256";
 import { aesGcmArmAvailable, aesGcmArmSeal } from "std/crypto/pure/kernels/aesGcmArm";
 import { keyWords, xchachaSealInto } from "std/crypto/pure/chacha";
+import { chacha512Available, chacha512Xor } from "std/crypto/pure/kernels/chacha20x16";
+import { poly1305IfmaAvailable, poly1305IfmaBlocks } from "std/crypto/pure/kernels/poly1305Ifma";
 import { argon2Raw, Argon2Mode } from "std/crypto/pure/argon2";
 import { pemDecode } from "std/crypto/pure/pem";
 import { RsaPrivateData } from "std/crypto/pure/rsaKey";
@@ -55,9 +57,9 @@ const iv16: uint8[] = [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 const cases: string[] = [
 	"x25519", "ed25519Sign", "p256Sign", "p256Ecdh", "p384Sign", "p384Ecdh", "rsaSignPkcs1", "aesGcmSeal",
 	"aesGcmSealLong", "aesCbcEncrypt", "xchachaSeal", "xchachaSealLong", "xchachaSealTail", "sha256", "hmacSha256", "blake2bKeyed", "argon2i",
-	"aesGcm512SealLong", "aesGcm256SealLong", "aesGcmArmSealLong", "gcdModinv2048", "gcdModinvGeneric", "leakyBranch",
+	"aesGcm512SealLong", "aesGcm256SealLong", "aesGcmArmSealLong", "gcdModinv2048", "gcdModinvGeneric", "chacha512XorLong", "poly1305IfmaLong", "leakyBranch",
 ];
-const lengths: int32[] = [32, 32, 32, 32, 48, 48, 64, 32, 32, 16, 32, 32, 32, 64, 32, 32, 16, 32, 32, 32, 256, 264, 32];
+const lengths: int32[] = [32, 32, 32, 32, 48, 48, 64, 32, 32, 16, 32, 32, 32, 64, 32, 32, 16, 32, 32, 32, 256, 264, 32, 64, 32];
 if (lengths.length != cases.length) throw new Error(`dudectRun: ${cases.length} cases but ${lengths.length} secret lengths`);
 
 let current = "";
@@ -93,6 +95,48 @@ function gcdModinvOf(secret: Readonly<uint8[]>): uint8[] {
 	return [...gcdBytes, ...inverseBytes];
 }
 
+/** The wide kernels on a CPU without their tier return 0 and leave the fallback to the caller, which would time the wrong code. */
+function tierMissing(name: string): boolean {
+	return (name == "aesGcm512SealLong" && !aesGcm512Available()) || (name == "aesGcm256SealLong" && !aesGcm256Available())
+		|| (name == "aesGcmArmSealLong" && !aesGcmArmAvailable()) || (name == "chacha512XorLong" && !chacha512Available())
+		|| (name == "poly1305IfmaLong" && !poly1305IfmaAvailable());
+}
+
+function word64(bytes: Readonly<uint8[]>, at: int32): uint64 {
+	let v: uint64 = 0;
+	for (let i = 7; i >= 0; i--) v = (v << 8) | (bytes[at + i] as uint64);
+	return v;
+}
+
+/** The IFMA kernel over 64 blocks with limbs drawn from the secret: its timing does not depend on the limb values, so they need not be the powers of one r. */
+function poly1305IfmaOf(secret: Readonly<uint8[]>): uint8[] {
+	const pw = new Array<uint64>(40);
+	for (let k = 0; k < 8; k++) {
+		const r1 = word64(secret, 8 * ((k + 1) & 7)) & 0xfffffffffff;
+		const r2 = word64(secret, 8 * ((k + 2) & 7)) & 0x3ffffffffff;
+		pw[5 * k] = word64(secret, 8 * k) & 0xfffffffffff;
+		pw[5 * k + 1] = r1;
+		pw[5 * k + 2] = r2;
+		pw[5 * k + 3] = r1 * 20;
+		pw[5 * k + 4] = r2 * 20;
+	}
+	const h = new Array<uint64>(3);
+	h[0] = word64(secret, 0) & 0xfffffffffff;
+	h[1] = word64(secret, 8) & 0xfffffffffff;
+	h[2] = word64(secret, 16) & 0x3ffffffffff;
+	const plain = fixed(9, 1024);
+	const taken = poly1305IfmaBlocks(
+		((h as Span<uint64>) as Ptr<void>) as Ptr<uint64>,
+		((pw as Span<uint64>) as Ptr<void>) as Ptr<uint64>,
+		((plain as Span<uint8>) as Ptr<void>) as Ptr<uint8>,
+		64,
+	);
+	if (taken != 64) throw new Error(`poly1305IfmaBlocks took ${taken} of 64 blocks`);
+	const out = new Array<uint8>(24);
+	for (let i = 0; i < 24; i++) out[i] = ((h[i >> 3] >> (((i & 7) * 8) as uint64)) & 255) as uint8;
+	return out;
+}
+
 function compute(name: string, secret: uint8[]): uint8[] {
 	if (name == "x25519") return x25519(secret, fixed(2, 32));
 	if (name == "ed25519Sign") return ed25519Sign(secret, ed25519PublicFromSeed(secret), message);
@@ -121,6 +165,17 @@ function compute(name: string, secret: uint8[]): uint8[] {
 		aesGcmArmSeal(expandKey(secret), nonce12, message, plain, 0, 1024, sealed, 0, sealed, 1024);
 		return sealed;
 	}
+	if (name == "chacha512XorLong") {
+		const words = new Array<uint32>(8);
+		keyWords(secret, words);
+		const counterNonce = new Array<uint32>(3);
+		const plain = fixed(9, 2048);
+		const out = new Array<uint8>(2048);
+		const done = chacha512Xor(words, counterNonce, 1, plain, 0, out, 0, 2048);
+		if (done != 2048) throw new Error(`chacha512Xor did 2048 bytes as ${done}`);
+		return out;
+	}
+	if (name == "poly1305IfmaLong") return poly1305IfmaOf(secret);
 	if (name == "aesCbcEncrypt") return [...cbcEncrypt(expandKey(secret), iv16, fixed(11, 64))];
 	if (name == "xchachaSeal" || name == "xchachaSealLong" || name == "xchachaSealTail") {
 		const words = new Array<uint32>(8);
@@ -189,7 +244,7 @@ function main(): int32 {
 	const args = argv.slice(1);
 	if (args.length == 1 && args[0] == "--list") {
 		for (const c of cases) {
-			if ((c == "aesGcm512SealLong" && !aesGcm512Available()) || (c == "aesGcm256SealLong" && !aesGcm256Available()) || (c == "aesGcmArmSealLong" && !aesGcmArmAvailable())) continue;
+			if (tierMissing(c)) continue;
 			console.log(c);
 		}
 		return 0;
@@ -204,6 +259,11 @@ function main(): int32 {
 		return 10;
 	}
 	current = args[0];
+	if (tierMissing(current)) {
+		console.log(`SKIP ${current}: this CPU lacks the tier`);
+		console.log("RESULT skipped");
+		return 0;
+	}
 	const block = pemDecode(keyAPkcs8);
 	if (block != null) rsaKey = rsaPrivateFromPkcs8(block.der);
 	p256Peer = or(ecPublicPoint(p256, fixed(6, 32)), "p256 peer");

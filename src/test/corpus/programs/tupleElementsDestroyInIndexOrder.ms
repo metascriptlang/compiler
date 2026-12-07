@@ -1,4 +1,3 @@
-// @xfail(raiser): the Raiser VM drains destroy routines from a LIFO stack (`vm.dropped`, vmDrain in src/raiser/vm.ms), so a tuple, nested tuple or array of hooked values destroys last to first; a struct's fields already match
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
 // @stdout: local 4,5
 // @stdout: nested 20,21,22,23

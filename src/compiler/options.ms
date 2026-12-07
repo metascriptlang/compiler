@@ -2,7 +2,8 @@
 
 import { argv, cwd, exit, platform, arch, env } from "std/process";
 import { ensureDir, writeFile, removeAll } from "std/fs";
-import { isAbsolute, join, normalize } from "std/fs/path";
+import { dirname, isAbsolute, join, normalize } from "std/fs/path";
+import { findProjectRoot } from "../utils/path";
 import { error, bold, cyan, setColorEnabled } from "../utils/color";
 import { parseIntStr } from "../utils/string";
 import {
@@ -83,6 +84,7 @@ export interface CliOptions {
 	passC: string;
 	passL: string;
 	link: string[];
+	compileEntries: string[];
 	emitC: boolean;
 	emitJobs: int32;
 	splitModules: boolean;     // --split: js target emits one ES module per source module instead of a bundle
@@ -217,6 +219,7 @@ export function newCliOptions(): CliOptions {
 		passC: "",
 		passL: "",
 		link: [],
+		compileEntries: [],
 		emitC: false,
 		emitJobs: 0,
 		splitModules: false,
@@ -338,6 +341,21 @@ export function seedOptionDefines(opts: CliOptions): void {
 	initDefines(opts.defines, backendName, opts.targetOs, buildCpu(opts.targetOs, opts.cpuTarget), opts.gcMode, opts.mode);
 	if (backendName == "js" && runsUnderNode(opts.command)) defineSymbol(opts.defines, "nodejs", "true");
 	if (opts.wasmHalf) defineSymbol(opts.defines, "wasmHalf", "true");
+	if (backendName == "c") {
+		for (const sanitizer of opts.sanitize.split(",")) {
+			const name = sanitizerDefine(sanitizer);
+			if (name != "") defineSymbol(opts.defines, name, "true");
+		}
+	}
+}
+
+function sanitizerDefine(sanitizer: string): string {
+	return match (sanitizer) {
+		"address" => "asan",
+		"thread" => "tsan",
+		"undefined" => "ubsan",
+		_ => "",
+	};
 }
 
 /** `msc run` and `msc test` run a JS build under node, so the build is a node build; any other JS build defines `nodejs` only by `-d:nodejs` or build.ms. */
@@ -401,6 +419,12 @@ export interface ProjectOverlay {
 }
 
 const OVERLAY_ORIGIN = "the host's project overlay";
+
+export function projectRootOf(opts: CliOptions): string {
+	if (!opts.wasmHalf) return findProjectRoot(opts.inputFile);
+	const parent = definedValue(opts.defines, "projectDir");
+	return parent != "" ? parent : dirname(opts.inputFile);
+}
 
 // The project's build.ms goes in before any source is parsed: target, defines under the
 // command line's -d: switches, then globalImports and their module passes.
@@ -486,6 +510,7 @@ function isPackageCommand(command: string): boolean {
 
 export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Result<void, string> {
 	let positionalIdx = 0;
+	let cflags = "";
 	let i = argStart;
 	while (i < args.length) {
 		const arg = args[i];
@@ -611,6 +636,12 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg.startsWith("--link=")) {
 			const file = arg.slice(7, arg.length);
 			opts.link.push(isAbsolute(file) ? normalize(file) : normalize(join(cwd(), file)));
+		} else if (arg.startsWith("--cflags=")) {
+			cflags = arg.slice(9, arg.length);
+		} else if (arg.startsWith("--compile=")) {
+			const file = arg.slice(10, arg.length);
+			const source = isAbsolute(file) ? normalize(file) : normalize(join(cwd(), file));
+			opts.compileEntries.push(cflags == "" ? source : `${source}\t${cflags}`);
 		} else if (arg == "--check") {
 			opts.fmtCheck = true;
 		} else if (arg == "--hcr") {
@@ -955,6 +986,23 @@ test "a JS build run or tested under node defines nodejs, and no other build doe
 	assert isDefined(asked.defines, "nodejs");
 }
 
+test "a native build with --sanitize defines the name of each sanitizer it links, and no other build does" {
+	const both = parseForTest(["build", "--sanitize=address,undefined", "a.ms"]);
+	seedOptionDefines(both);
+	assert isDefined(both.defines, "asan") && isDefined(both.defines, "ubsan") && !isDefined(both.defines, "tsan");
+	const thread = parseForTest(["build", "--sanitize=thread", "a.ms"]);
+	seedOptionDefines(thread);
+	assert isDefined(thread.defines, "tsan") && !isDefined(thread.defines, "asan");
+	for (const args of [["build", "a.ms"], ["build", "--target=js", "--sanitize=address", "a.ms"], ["run", "--target=raiser", "--sanitize=address", "a.ms"]]) {
+		const opts = parseForTest(args);
+		seedOptionDefines(opts);
+		assert !isDefined(opts.defines, "asan") && !isDefined(opts.defines, "tsan") && !isDefined(opts.defines, "ubsan");
+	}
+	const named = parseForTest(["build", "-d:asan", "a.ms"]);
+	seedOptionDefines(named);
+	assert isDefined(named.defines, "asan");
+}
+
 test "only the wasm half child build of a mixed program defines wasmHalf" {
 	const child = parseForTest(["build", "--os=emcc", "--app=lib", "--wasm-half=a", "a.ms"]);
 	seedOptionDefines(child);
@@ -964,6 +1012,13 @@ test "only the wasm half child build of a mixed program defines wasmHalf" {
 		seedOptionDefines(opts);
 		assert !isDefined(opts.defines, "wasmHalf");
 	}
+}
+
+test "the wasm half takes its parent's projectDir, and its own source's directory when the parent has no project" {
+	const child = parseForTest(["build", "--os=emcc", "--app=lib", "--wasm-half=a", "-d:projectDir=/p/app", "/s/stage/main.ms"]);
+	assert projectRootOf(child) == "/p/app";
+	const alone = parseForTest(["build", "--os=emcc", "--app=lib", "--wasm-half=a", "/s/stage/main.ms"]);
+	assert projectRootOf(alone) == "/s/stage";
 }
 
 test "build and test refuse --target=raiser instead of building C, whichever order the flags come in" {

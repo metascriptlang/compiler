@@ -23,6 +23,7 @@ export enum CfgInstrKind {
 	CfgFork,   // conditional branch (if-else, while condition)
 	CfgDef,    // variable definition/assignment
 	CfgUse,    // variable read
+	CfgViewUse, // read of a view local whose storage includes the root
 }
 
 export interface CfgInstr {
@@ -50,6 +51,7 @@ interface TryInfo {
 interface BuildCtx {
 	cfg: CfgInstr[];
 	rootSym: Symbol;
+	viewSourcesOf: ((read: Node) => Node[]) | null;
 	loops: LoopInfo[];
 	tries: TryInfo[];
 }
@@ -61,6 +63,10 @@ const nullNode = null as unknown as Node;
 function emitUse(ctx: BuildCtx, node: Node): void {
 	const instr: CfgInstr = { kind: CfgInstrKind.CfgUse, dest: 0, n: node };
 	ctx.cfg.push(instr);
+}
+
+function emitViewUse(ctx: BuildCtx, source: Node): void {
+	ctx.cfg.push({ kind: CfgInstrKind.CfgViewUse, dest: 0, n: source });
 }
 
 function emitDef(ctx: BuildCtx, node: Node): void {
@@ -139,6 +145,10 @@ function walkExpr(node: Node | null, ctx: BuildCtx): void {
 		NodeKind.Identifier => {
 			if (isTrackedIdent(node, ctx)) {
 				emitUse(ctx, node);
+			} else if (ctx.viewSourcesOf != null) {
+				for (const source of ctx.viewSourcesOf(node)) {
+					if (matchesRoot(source, ctx)) emitViewUse(ctx, source);
+				}
 			}
 		},
 		// Don't enter inner functions
@@ -459,10 +469,11 @@ function finalizeCfg(ctx: BuildCtx): Cfg {
 	return { instrs: ctx.cfg };
 }
 
-function buildCfgForSym(body: Node, rootSym: Symbol): Cfg {
+function buildCfgForSym(body: Node, rootSym: Symbol, viewSourcesOf: ((read: Node) => Node[]) | null = null): Cfg {
 	const ctx: BuildCtx = {
 		cfg: [],
 		rootSym,
+		viewSourcesOf,
 		loops: [],
 		tries: [],
 	};
@@ -473,7 +484,7 @@ function buildCfgForSym(body: Node, rootSym: Symbol): Cfg {
 // ===== Alias-Aware Last-Read Query (Phase B) =====
 // Uses aliases() for field-level comparison.
 
-function isLastReadCfgNode(cfg: Cfg, queryNode: Node): boolean {
+function isLastReadCfgNode(cfg: Cfg, queryNode: Node, countViews: boolean = true): boolean {
 	if (queryNode == null) return false;
 	const instrs = cfg.instrs;
 	const len = instrs.length;
@@ -516,7 +527,7 @@ function isLastReadCfgNode(cfg: Cfg, queryNode: Node): boolean {
 					pcs.push(fallthrough);
 				}
 				pc = pc + instr.dest;
-			} else if (instr.kind == CfgInstrKind.CfgUse) {
+			} else if (instr.kind == CfgInstrKind.CfgUse || (countViews && instr.kind == CfgInstrKind.CfgViewUse)) {
 				// Bidirectional alias check: does this other use alias our query?
 				if (instr.n != null) {
 					if (aliases(instr.n, queryNode) != AliasKind.No || aliases(queryNode, instr.n) != AliasKind.No) {
@@ -580,18 +591,18 @@ function getCachedCfg(cache: CfgCache, rootSym: Symbol): Cfg {
 	return null as unknown as Cfg;
 }
 
-export function isLastReadCfgNodeCached(rootSym: Symbol, queryNode: Node, funcBody: Node, cache: CfgCache): boolean {
+export function isLastReadCfgNodeCached(rootSym: Symbol, queryNode: Node, funcBody: Node, cache: CfgCache, viewSourcesOf: ((read: Node) => Node[]) | null = null, countViews: boolean = false): boolean {
 	if (rootSym == null || queryNode == null || funcBody == null) return false;
 	let cfg = getCachedCfg(cache, rootSym);
 	flowTally("cfg.query", 1);
 	if (cfg == null) {
-		cfg = buildCfgForSym(funcBody, rootSym);
+		cfg = buildCfgForSym(funcBody, rootSym, viewSourcesOf);
 		flowTally("cfg.build", 1);
 		flowTally("cfg.buildInstrs", cfg.instrs.length);
 		const entry: CfgCacheEntry = { sym: rootSym, cfg };
 		cache.entries.push(entry);
 	}
-	return isLastReadCfgNode(cfg, queryNode);
+	return isLastReadCfgNode(cfg, queryNode, countViews);
 }
 
 // ===== Test Helpers =====
@@ -859,4 +870,43 @@ test "two variables spelled alike each get their own cached CFG" {
 	const cache = createCfgCache();
 	assert isLastReadCfgNodeCached(symA, argA, body, cache);
 	assert isLastReadCfgNodeCached(symB, argB, body, cache);
+}
+
+function firstMatching(n: Node, test: (n: Node) => boolean): Node | null {
+	if (test(n)) return n;
+	let found: Node | null = null;
+	forEachChild(n, (c: Node): void => { if (found == null) found = firstMatching(c, test); });
+	return found;
+}
+
+function movesLastWithView(code: string, countViews: boolean): boolean {
+	const body = getBody(code);
+	if (body == null) throw new Error("test input does not parse: " + code);
+	const symNames = makeTestSym("names");
+	const symView = makeTestSym("s");
+	attachSymAll(body, "names", symNames);
+	attachSymAll(body, "s", symView);
+	const source = firstMatching(body, (n: Node): boolean => n.kind == NodeKind.Identifier && n.resolvedSym === symNames)!;
+	const query = firstMatching(body, (n: Node): boolean => n.kind == NodeKind.ArrayAccess)!;
+	const viewSourcesOf = (read: Node): Node[] => read.resolvedSym === symView ? [source] : [];
+	const cfg = buildCfgForSym(body, symNames, viewSourcesOf);
+	return isLastReadCfgNode(cfg, query, countViews);
+}
+
+test "a view read after the move blocks it, a view read before does not" {
+	assert !movesLastWithView("const t = names; keep(names[0]); use(s);", true);
+	assert movesLastWithView("const t = names; keep(names[0]); use(s);", false);
+	assert movesLastWithView("const t = names; use(s); keep(names[0]);", true);
+}
+
+test "a view read in only one branch after the move blocks it" {
+	assert !movesLastWithView("const t = names; keep(names[0]); if (c) { use(s); }", true);
+}
+
+test "a view read in the other branch of the move does not block it" {
+	assert movesLastWithView("const t = names; if (c) { keep(names[0]); } else { use(s); }", true);
+}
+
+test "a view read before the move in a loop that redeclares the root does not block it" {
+	assert movesLastWithView("while (c) { const names = mk(); const t = names; use(s); keep(names[0]); }", true);
 }

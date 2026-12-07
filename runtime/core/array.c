@@ -581,25 +581,40 @@ static void msRefPayloadFreeAfterDrop(void* payload, int32_t resume) {
 	msArrayPayloadFree(payload);
 }
 
-void msRefArrayDestroy(msRefArray* arr) {
-	msRefPayload* p = arr->p;
-	int64_t len = arr->len;
-	arr->p = NULL;
-	arr->len = 0;
-	if (p == NULL) return;
+static bool msRefPayloadDropElems(void* owner, msRefPayload* p, int64_t len) {
 	bool pending = false;
 	if (msDropHasRoom()) {
 		for (int64_t i = 0; i < len; i++) msDecrefCyclic(p->data[i]);
 	} else for (int64_t i = 0; i < len; i++) {
 		void* e = p->data[i];
 		if (e != NULL && msHeader(e)->type != NULL && !msHeader(e)->type->isCyclic) msDecrefCyclic(e);
-		else pending |= msDecrefCyclicEdge(arr, e);
+		else pending |= msDecrefCyclicEdge(owner, e);
 	}
-	if (pending) {
+	return pending;
+}
+
+void msRefArrayDestroy(msRefArray* arr) {
+	msRefPayload* p = arr->p;
+	int64_t len = arr->len;
+	arr->p = NULL;
+	arr->len = 0;
+	if (p == NULL) return;
+	if (msRefPayloadDropElems(arr, p, len)) {
 		msDropDefer(p, msRefPayloadFreeAfterDrop, 0);
 		return;
 	}
 	msArrayPayloadFree(p);
+}
+
+bool msRefArrayDropEdgesOf(void* owner, msRefArray* arr) {
+	msRefPayload* p = arr->p;
+	int64_t len = arr->len;
+	arr->p = NULL;
+	arr->len = 0;
+	if (p == NULL) return false;
+	bool pending = msRefPayloadDropElems(owner, p, len);
+	msArrayPayloadFree(p);
+	return pending;
 }
 
 void msRefArrayShrink(msRefArray* arr, int64_t newLen) {
@@ -653,15 +668,36 @@ void msAtomicRefArraySetLen(msRefArray* arr, int64_t newLen) {
 	}
 }
 
+static bool msAcyclicRefPayloadDropElems(void* owner, msRefPayload* p, int64_t len) {
+	bool pending = false;
+	if (msDropHasRoom()) {
+		for (int64_t i = 0; i < len; i++) msDecrefAny(p->data[i]);
+	} else for (int64_t i = 0; i < len; i++) pending |= msDecrefEdge(owner, p->data[i]);
+	return pending;
+}
+
 void msAcyclicRefArrayDestroy(msRefArray* arr) {
 	msRefPayload* p = arr->p;
 	int64_t len = arr->len;
 	arr->p = NULL;
 	arr->len = 0;
-	if (p != NULL) {
-		for (int64_t i = 0; i < len; i++) msDecrefAny(p->data[i]);
-		msArrayPayloadFree(p);
+	if (p == NULL) return;
+	if (msAcyclicRefPayloadDropElems(arr, p, len)) {
+		msDropDefer(p, msRefPayloadFreeAfterDrop, 0);
+		return;
 	}
+	msArrayPayloadFree(p);
+}
+
+bool msAcyclicRefArrayDropEdgesOf(void* owner, msRefArray* arr) {
+	msRefPayload* p = arr->p;
+	int64_t len = arr->len;
+	arr->p = NULL;
+	arr->len = 0;
+	if (p == NULL) return false;
+	bool pending = msAcyclicRefPayloadDropElems(owner, p, len);
+	msArrayPayloadFree(p);
+	return pending;
 }
 
 void msUnownedRefArrayDestroy(msRefArray* arr) {

@@ -1,6 +1,5 @@
 // @stdout: in 3 1 | start Start offset 5 is outside the bounds of the buffer | length Invalid typed array length: 3 | fraction Start offset 0.5 is outside the bounds of the buffer | negative Invalid typed array length: -1 | nan Invalid typed array length: NaN | align start offset of TypedArray should be a multiple of 8 | wide Invalid typed array length: 4 | wide-in 3 8 | store Invalid typed array length: 50
 // @skip-js: TypedArray is the host's abstract class on JS and no global there, so a direct subclass cannot be declared
-// @skip-raiser: the raiser has no function-table entry for TypedArray's constructor called from a user subclass
 // note: TypedArray's constructor is exported, so a direct subclass reaches it with any offset and length; it refuses a view that leaves its payload or misaligns its elements with the RangeError the public constructors give, because a view's span trusts those fields.
 import { TypedArray } from "std/core/typed";
 

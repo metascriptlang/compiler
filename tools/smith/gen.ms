@@ -389,8 +389,6 @@ function isNumLit(s: string): boolean { return "-0123456789".includes(s.slice(0,
 
 function litText(s: string): string { return isNumLit(s) ? s : quoted(s); }
 
-const EXC_SKIP_DEFER: string = "// @skip-raiser: 2026-10-19-raiser-defer-in-a-loop-is-skipped-by-continue-and-late-after-break";
-
 const EXC_BASE: string = "class ExcErr extends Error {\n" +
 	"\tcode: int32;\n" +
 	"\tconstructor(msg: string, code: int32) {\n" +
@@ -7684,7 +7682,6 @@ class Gen {
 		const set = indent + "const " + kv + ": int32 = ixI(" + this.smallInt(0) + ", 997);\n";
 		const open = indent + "for (let " + iv + ": int32 = 0; " + iv + " < " + String(trips) + "; " + iv + "++) {\n";
 		if (form == 1) {
-			this.directive(EXC_SKIP_DEFER);
 			const jump = this.rng.chance(50) ? "continue" : "break";
 			return head + set + open +
 				i1 + "defer " + tr + ".push(\"d\" + String(" + iv + "));\n" +
@@ -7693,7 +7690,6 @@ class Gen {
 				indent + "}\n" + tail;
 		}
 		if (form == 3) {
-			this.directive(EXC_SKIP_DEFER);
 			const w = this.entName("n");
 			return head + set +
 				indent + "let " + w + ": int32 = 0;\n" +
@@ -10317,7 +10313,7 @@ test "a zero exc family weight removes its helpers and its printed log" {
 	}
 }
 
-test "a hazard shape carries its skip directive and every other shape carries none" {
+test "a break or continue past a defer in a loop is generated with no skip directive" {
 	const keys = excKeys();
 	for (let i = 0; i < keys.length; i++) {
 		const f = excOnly(keys[i]);
@@ -10325,17 +10321,8 @@ test "a hazard shape carries its skip directive and every other shape carries no
 		for (let seed = 1; seed <= 60; seed++) {
 			const text = generate(seed as uint64, f);
 			const lines = text.split("\n");
-			const def = excDeferHazard(lines);
-			assert text.contains(EXC_SKIP_DEFER + "\n") == def;
-			assert !text.contains("@skip-js");
-			if (def) {
-				hazardous++;
-				assert lines[1].startsWith("// @skip-raiser: ");
-				let at = 1;
-				while (lines[at].startsWith("// @")) { at++; }
-				assert at == 2;
-				assert !lines[at].startsWith("//");
-			}
+			assert !text.contains("// @skip");
+			if (excDeferHazard(lines)) { hazardous++; }
 		}
 		const only = keys[i] == "deferloop";
 		if (only) { assert hazardous > 0 && hazardous < 60; }
@@ -10345,9 +10332,9 @@ test "a hazard shape carries its skip directive and every other shape carries no
 
 test "a directive line is kept once" {
 	const g = new Gen();
-	g.directive(EXC_SKIP_DEFER);
+	g.directive(SKIP_RAISER_ALL);
 	g.directive(SKIP_RAISER_INLINE);
-	g.directive(EXC_SKIP_DEFER);
+	g.directive(SKIP_RAISER_ALL);
 	assert g.directives.length == 2;
 }
 

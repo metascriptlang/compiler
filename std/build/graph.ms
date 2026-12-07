@@ -1,5 +1,5 @@
 import { Node, NodeKind, bindSym, expansionFile } from "std/meta";
-import { resolve, join } from "std/fs/path";
+import { isAbsolute, resolve, join } from "std/fs/path";
 import { removeAll } from "std/fs";
 
 export enum Optimize { Debug, ReleaseSafe, ReleaseFast }
@@ -103,7 +103,15 @@ function generated(node: BuildNode, sub: string): LazyPath {
 	return { owner: "", sub, producer: node };
 }
 
-export class Library extends BuildNode {
+export class Compile extends BuildNode {
+	argv: CommandArg[];
+	constructor(kind: string) {
+		super(kind, "");
+		this.argv = [];
+	}
+}
+
+export class Library extends Compile {
 	linkage: Linkage;
 	entry: LazyPath | null;
 	from: LazyPath | null;
@@ -111,7 +119,7 @@ export class Library extends BuildNode {
 	optimize: Optimize;
 	defines: string[];
 	constructor(linkage: Linkage, entry: LazyPath | null, from: LazyPath | null, target: Target, optimize: Optimize) {
-		super("library", "");
+		super("library");
 		this.linkage = linkage;
 		this.entry = entry;
 		this.from = from;
@@ -123,7 +131,7 @@ export class Library extends BuildNode {
 	}
 }
 
-export class Executable extends BuildNode {
+export class Executable extends Compile {
 	entry: LazyPath;
 	target: Target;
 	optimize: Optimize;
@@ -132,7 +140,7 @@ export class Executable extends BuildNode {
 	compiler: Executable | null;
 	defines: string[];
 	constructor(entry: LazyPath, target: Target, optimize: Optimize, link: Library[], lto: LtoMode | null, compiler: Executable | null) {
-		super("executable", "");
+		super("executable");
 		this.entry = entry;
 		this.target = target;
 		this.optimize = optimize;
@@ -363,6 +371,56 @@ export function library(o: LibraryOptions): Library {
 	const made = new Library(o.linkage, entry, from, o.target ?? host(), o.optimize ?? Optimize.Debug);
 	made.defines = o.defines ?? [];
 	return made;
+}
+
+export interface CSourceFiles {
+	root: LazyPath;
+	files: string[];
+	flags?: string[];
+}
+
+export interface CSourceFile {
+	file: LazyPath;
+	flags?: string[];
+}
+
+function carried(by: string, text: string): string {
+	if (text.includes(" ") || text.includes("\t")) throw new Error(`${by}: '${text}' has whitespace, which a compiler flag cannot carry`);
+	return text;
+}
+
+function addCompileText(c: Compile, text: string): void {
+	c.argv.push({ kind: ArgKind.Text, text, path: null });
+}
+
+function addCompilePath(c: Compile, prefix: string, p: LazyPath): void {
+	c.argv.push({ kind: ArgKind.File, text: prefix, path: p });
+	dependOn(c, p);
+}
+
+function addCFlags(c: Compile, by: string, flags: string[]): void {
+	addCompileText(c, `--cflags=${flags.map((flag: string): string => carried(by, flag)).join(" ")}`);
+}
+
+export function addCSourceFiles(this c: Compile, o: CSourceFiles): void {
+	addCFlags(c, "addCSourceFiles", o.flags ?? []);
+	for (const sub of o.files) {
+		if (isAbsolute(sub)) throw new Error(`addCSourceFiles takes paths relative to root, and '${sub}' is absolute`);
+		addCompilePath(c, "--compile=", o.root.file(sub));
+	}
+}
+
+export function addCSourceFile(this c: Compile, o: CSourceFile): void {
+	addCFlags(c, "addCSourceFile", o.flags ?? []);
+	addCompilePath(c, "--compile=", o.file);
+}
+
+export function addIncludePath(this c: Compile, dir: LazyPath): void {
+	addCompilePath(c, "--passC=-I", dir);
+}
+
+export function addCMacro(this c: Compile, name: string, value: string): void {
+	addCompileText(c, `--passC=-D${carried("addCMacro", `${name}=${value}`)}`);
 }
 
 export type Arg = string | LazyPath | Executable;

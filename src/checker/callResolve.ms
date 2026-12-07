@@ -14,8 +14,8 @@ import { WriteSite, isLocation, placeBehindAssertions, lvalueText, viewRefusal, 
 import { callCheckStmt, callReadonlyFieldWrite, callDemandReturn, callDemandField, callSelfReadType, callEvalComptimeBlock, callExpandMacroInvocation, callInstantiateGeneric, callCheckExpr, checkInTypeSlot, boundModuleCtx } from "./checkerCallbacks";
 import { isCompileTimeValue, isUserOperatorConstant } from "./constFold";
 import { macroPreludeKind, markUsedIn, noteImported, shadowedImportOf, refusesTypeAsValue, CheckerContext, ExportedSymInfo, ExtensionMethod, addError, addErrorRange, addWarning, extractGenericNames, filterExtsByReceiverType, findAllExtensionsByName, findExportedSymbol, findFirstMatchingExt, getExtFnType, isEngineCheckMode, isGenericFn, sgRecordSym, stripReceiverParam, errorCount, extDeclaresReceiver, extReceiverDisplay, extReceiverSym, filterStaticExtsByOwner, nominalTypeSym, stampItem, defaultCheckedAtDeclaration, sourceOfDefault, hasAccessor, accessorNamesOf, dispatchMethodOf, dispatchEntryFor, findDeclaredExt, declaredKeyHash, stdSymbol, assignTemp, boundRead, hoistedTemp, getExtTypeName, isStaticExtensionFlag, ExtensionRegistry, resolveUserOperator, findVecRefusedExt, vecRefusalMessage } from "./context";
-import { duVariantIndexOfType, findVariantByEnumMember, CandidateScore, convertsImplicitly, numericConvRefuses, numericRefusalReason, checkGenericSpecialization, cmpCandidates, complexDisambiguation, emptyCandidateScore, explainStructuralPrefix, findFirstMismatch, isAssignable, foldTypeParamCandidates, TypeParamFold, isNoMatch, isNominalMismatch, needsStdConv, promotesToNullablePtr, sameNominal, expectsEnumMember, sameType, scoreCandidatePriority, scoreCandidateWithSkip, takesAddressAtCArg, TypeRelation, countRelation, unmetConstraint, typeRelation, unknownReturnRefusal, returnReprRefusal, unownedElementsRefusal, arityAdapts, dropsReadonlyView, nonNullMemberOfNullable, closureIntoCPointerReason, builtinMemberType, isValueStructDecl, functionRefusalReason } from "./compat";
-import { heldOfPlace, declaredTypeOfLocation, branchFitsSlot, nullConstantOfRead, comparesAtBase, convertsBetweenUnions, convertUnionToUnion, fitUnionIntoUnion, numericUnionRefusal, checkSwitchCase, recordOverloadArgContexts, convertIntoUnknown, fitIntegerConstant, storedTypeOfNullRead, fitJoinedBranch, fitNode, slotRefuses, instantiateGenericFnValue, isFittingNumericConstant, float32ConstantLiteral, widenNumberLiteral, numericConstantForCarrier, fitNumericIntoUnion, reportNumericConvConstAware, isNodeIntLit, intLiteralExactInFloat, joinBranchTypes, literalFitsInType, narrowUnionToVariant, synthCStringConv, synthClosureThunk, synthMaybeWrap, tryAdoptAnonStruct, tryApplyConverter, valueOfInPlace, widenMaybePayload, widenVariantToUnion, declaredTagUnionOf, propagatedErrorConverter, synthStringify, refDerefHint, cstringIntoStringHint, adoptLiteralArms, adoptLiteralTo, kindArmHandled, distinctText, refuseNamespaceText, distinctTextRefusal, textlessValue, wrappedFnText, wrapInConv, tryStructUpcast, boundCallOf, variantIntoObjectRefusal, offersProtocol, fitSendable, refuseDanglingCString, fitOwnership, checkedProjection, isSlotUnion, tagUnionMemberSlot, convertsUnionImplicitly, formsOwnedClosure, viewNullablePayload } from "./fit";
+import { duVariantIndexOfType, findVariantByEnumMember, CandidateScore, convertsImplicitly, numericConvRefuses, numericRefusalReason, checkGenericSpecialization, cmpCandidates, complexDisambiguation, emptyCandidateScore, explainStructuralPrefix, findFirstMismatch, isAssignable, foldTypeParamCandidates, TypeParamFold, isNoMatch, isNominalMismatch, needsStdConv, promotesToNullablePtr, sameNominal, expectsEnumMember, sameType, scoreCandidatePriority, scoreCandidateWithSkip, takesAddressAtCArg, TypeRelation, countRelation, unmetConstraint, typeRelation, unknownReturnRefusal, returnReprRefusal, unownedElementsRefusal, arityAdapts, dropsReadonlyView, nonNullMemberOfNullable, functionRefusalReason, closureIntoCPointerReason, builtinMemberType, isValueStructDecl } from "./compat";
+import { heldOfPlace, declaredTypeOfLocation, branchFitsSlot, nullConstantOfRead, comparesAtBase, convertsBetweenUnions, convertUnionToUnion, fitUnionIntoUnion, numericUnionRefusal, checkSwitchCase, recordOverloadArgContexts, convertIntoUnknown, fitIntegerConstant, storedTypeOfNullRead, fitJoinedBranch, fitNode, slotRefuses, instantiateGenericFnValue, isFittingNumericConstant, float32ConstantLiteral, widenNumberLiteral, numericConstantForCarrier, fitNumericIntoUnion, reportNumericConvConstAware, isNodeIntLit, intLiteralExactInFloat, joinBranchTypes, literalFitsInType, narrowUnionToVariant, synthCStringConv, synthClosureThunk, synthMaybeWrap, tryAdoptAnonStruct, tryApplyConverter, valueOfInPlace, widenMaybePayload, viewNullablePayload, widenVariantToUnion, declaredTagUnionOf, propagatedErrorConverter, synthStringify, refDerefHint, cstringIntoStringHint, adoptLiteralArms, adoptLiteralTo, kindArmHandled, distinctText, refuseNamespaceText, distinctTextRefusal, textlessValue, wrappedFnText, wrapInConv, tryStructUpcast, boundCallOf, variantIntoObjectRefusal, offersProtocol, fitSendable, fitNoThrow, refuseDanglingCString, fitOwnership, checkedProjection, isSlotUnion, tagUnionMemberSlot, convertsUnionImplicitly, formsOwnedClosure } from "./fit";
 import { checkImportCall } from "./importCall";
 import { isImportKeyword } from "../module/loader";
 import { getFlowTypeOfReference, isDefinitelyNonNullAt } from "./flow";
@@ -3724,6 +3724,8 @@ function relateArgs(ctx: CheckerContext, node: Node, calleeType: Type, args: Nod
 			if (instantiateGenericFnValue(ctx, args[pi], paramType)) argTypes[pi] = args[pi].nodeType!;
 			const sendableArg = fitSendable(ctx, args[pi], peelSink(paramType), argTypes[pi]);
 			if (sendableArg != null) argTypes[pi] = sendableArg;
+			const noThrowArg = fitNoThrow(ctx, args[pi], peelSink(paramType), argTypes[pi]);
+			if (noThrowArg != null) argTypes[pi] = noThrowArg;
 			if (!hasGenericParams(paramType)) {
 				const ownedArg = fitOwnership(ctx, args[pi], peelSink(paramType), argTypes[pi]);
 				if (ownedArg != null) argTypes[pi] = ownedArg;
@@ -3917,9 +3919,10 @@ function inferGenericReturnWithExplicit(fnType: Type, argTypes: Type[], expected
 	}
 	// Resolve the explicit type arg to an actual type
 	const resolvedSym = supplied != null ? null : lookupSymbol(ctx.table, explicitArg);
-	if (supplied == null && resolvedSym == null) return inferGenericReturn(ctx, fnType, argTypes, expectedType, node);
+	const spelled = supplied == null && resolvedSym == null ? resolveAnnotation(explicitArg.trim(), ctx, node.location.line, node.location.column) : null;
+	if (supplied == null && resolvedSym == null && (spelled == null || isUnresolvedType(spelled))) return inferGenericReturn(ctx, fnType, argTypes, expectedType, node);
 	if (resolvedSym != null) ensureShaped(resolvedSym, ctx);
-	const concreteType = supplied != null ? supplied[0] : resolvedSym!.symbolType;
+	const concreteType = supplied != null ? supplied[0] : resolvedSym != null ? resolvedSym.symbolType : spelled!;
 	// Record the type arg as a symbol reference for LSP hover/goto-def
 	if (resolvedSym != null) {
 		const typeArgCol = computeTypeArgCol(node);
@@ -3959,6 +3962,13 @@ function wrapsIntoMaybe(source: Type, formal: Type): boolean {
 	return isAssignable(source, maybe.typeReturn) || arityAdapts(source, maybe.typeReturn);
 }
 
+function selectedNeverNote(formal: Type | null, bindings: UnifyBindings): string {
+	if (formal == null || formal.kind != TypeKind.Never) return "";
+	const bound: string[] = [];
+	for (let bi = 0; bi < bindings.names.length; bi += 1) bound.push(bindings.names[bi] + " = " + typeDisplayName(bindings.types[bi]));
+	return " — the type argument " + bound.join(", ") + " leaves the parameter no value to take";
+}
+
 function fitArgsToBoundFormals(ctx: CheckerContext, node: Node, fnType: Type, bindings: UnifyBindings): void {
 	const cd = node.data as CallExprData;
 	const lim = cd.arguments.length < fnType.typeChildren.length ? cd.arguments.length : fnType.typeChildren.length;
@@ -3974,7 +3984,7 @@ function fitArgsToBoundFormals(ctx: CheckerContext, node: Node, fnType: Type, bi
 			continue;
 		}
 		if (!isAssignable(arg.nodeType, formal) && !needsStdConv(arg.nodeType, formal) && !wrapsIntoMaybe(arg.nodeType, formal)) {
-			addError(ctx, "Argument type mismatch in '" + getCalleeName(cd.callee) + "' arg " + String(ai) + ": got " + typeAsReadName(arg.nodeType) + ", expected " + typeDisplayName(formal) + returnReprRefusal(arg.nodeType, formal, wrappedFnText(arg)) + unownedElementsRefusal(arg.nodeType, formal) + refDerefHint(arg, arg.nodeType, formal) + cstringIntoStringHint(arg.nodeType, formal),
+			addError(ctx, "Argument type mismatch in '" + getCalleeName(cd.callee) + "' arg " + String(ai) + ": got " + typeAsReadName(arg.nodeType) + ", expected " + typeDisplayName(formal) + selectedNeverNote(skipModifier(formal), bindings) + returnReprRefusal(arg.nodeType, formal, wrappedFnText(arg)) + unownedElementsRefusal(arg.nodeType, formal) + refDerefHint(arg, arg.nodeType, formal) + cstringIntoStringHint(arg.nodeType, formal),
 				arg.location.line, arg.location.column);
 			continue;
 		}
@@ -4719,7 +4729,9 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 			const unsent = arg.nodeType;
 			const sendableArg = hasGenericParams(rawFormal) ? fitSendable(ctx, arg, peelSink(substituted), unsent) : unsent;
 			if (sendableArg == null) continue;
-			if (sendableArg != unsent && pi < argTypes.length) argTypes[pi] = sendableArg;
+			const noThrowArg = hasGenericParams(rawFormal) ? fitNoThrow(ctx, arg, peelSink(substituted), sendableArg) : sendableArg;
+			if (noThrowArg == null) continue;
+			if (noThrowArg != unsent && pi < argTypes.length) argTypes[pi] = noThrowArg;
 			const thunkArg = synthClosureThunk(arg, substituted, arg.nodeType, ctx);
 			if (thunkArg != null as unknown as Node) {
 				cd.arguments[pi] = thunkArg;
@@ -4837,7 +4849,7 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 		}
 		if (isAssignable(checkedT, formalT)) continue;
 		addError(ctx, "Argument type mismatch in '" + getCalleeName(cd.callee) + "' arg " + String(ai)
-			+ ": got " + typeAsReadName(checkedT) + ", expected " + typeDisplayName(formalT) + returnReprRefusal(checkedT, formalT, wrappedFnText(cd.arguments[ai])) + explainStructuralPrefix(checkedT, formalT) + refDerefHint(cd.arguments[ai], checkedT, formalT) + cstringIntoStringHint(checkedT, formalT),
+			+ ": got " + typeAsReadName(checkedT) + ", expected " + typeDisplayName(formalT) + selectedNeverNote(skipModifier(formalT), eb) + returnReprRefusal(checkedT, formalT, wrappedFnText(cd.arguments[ai])) + explainStructuralPrefix(checkedT, formalT) + refDerefHint(cd.arguments[ai], checkedT, formalT) + cstringIntoStringHint(checkedT, formalT),
 			cd.arguments[ai].location.line, cd.arguments[ai].location.column);
 	}
 

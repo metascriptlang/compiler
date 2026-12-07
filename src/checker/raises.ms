@@ -1,6 +1,7 @@
 import { AttachedOp, Node, NodeKind, NodeFlag, ProgramData, FunctionDeclData, MethodDeclData, CallExprData, IdentifierData, NewExprData, TryCatchStmtData, MacroInvocationData, ExprStmtData, VariableDeclData, ReturnStmtData, BinaryExprData, ObjectLiteralData, OutExprData, HiddenDerefData, Symbol, SymbolKind, Type, TypeKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { hasFlag, SymbolFlag, parentClassSymOf } from "./symbol";
+import { isMaybeType, isNoThrowFunction, peelTransparentInstance } from "./types";
 import { DispatchRegistry, createDispatchRegistry, dispatchEntryFor, dispatchOverridesFor } from "./context";
 import { getOpByKeyIn, hookOps } from "../codegen/c/types";
 import { buildModuleNameRoots, ModuleNameRoots } from "../codegen/c/names";
@@ -181,7 +182,20 @@ function ownOrPointee(own: Readonly<Symbol | null>, ops: Readonly<HashMap<string
 }
 
 function classifyCall(call: Readonly<Node>): CallRaise {
-	return classifyTarget(calleeTarget(_tables, call), (call.data as CallExprData).arguments);
+	return classifyCallTo(call, calleeTarget(_tables, call));
+}
+
+// A callee whose type is a NoThrow function type raises nothing, whatever value it names (NIM-REF CK-156).
+function classifyCallTo(call: Readonly<Node>, target: Readonly<Symbol | null>): CallRaise {
+	const d = call.data as CallExprData;
+	if (isNoThrowValue(d.callee.nodeType)) return CallRaise.Never;
+	return classifyTarget(target, d.arguments);
+}
+
+function isNoThrowValue(t: Readonly<Type | null>): boolean {
+	if (t == null) return false;
+	const fn = peelTransparentInstance(t);
+	return isNoThrowFunction(isMaybeType(fn) && fn.typeReturn != null ? peelTransparentInstance(fn.typeReturn) : fn);
 }
 
 // A `new` runs the constructor routine, so it raises as that routine does; one with no routine symbol keeps the check.
@@ -362,7 +376,7 @@ function classifyWalkedCalls(): void {
 		const call = _calls[i];
 		const isNew = call.kind == NodeKind.NewExpr;
 		const callee = isNew ? newTarget(call) : walkedClassBaseOfSuperCall(call, _callOwners[i]) ?? calleeTarget(_tables, call);
-		const classified = isNew ? classifyNew(call) : classifyTarget(callee, (call.data as CallExprData).arguments);
+		const classified = isNew ? classifyNew(call) : classifyCallTo(call, callee);
 		const reached = classified == CallRaise.AsBody ? _routines.get(callee!) : null;
 		const apart = reached != null && reloadsApart(reached, _callUnits[i]);
 		const verdict = apart ? CallRaise.Can : classified;
@@ -523,7 +537,7 @@ function markCall(call: Node): void {
 
 export function callCanRaise(call: Readonly<Node>): boolean {
 	const target = calleeTarget(_tables, call);
-	const verdict = classifyTarget(target, (call.data as CallExprData).arguments);
+	const verdict = classifyCallTo(call, target);
 	if (verdict == CallRaise.AsBody) return !_tables.raisesNothing.has(target!);
 	return verdict == CallRaise.Can;
 }

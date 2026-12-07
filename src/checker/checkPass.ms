@@ -439,6 +439,8 @@ function checkDecoratedStmt(ctx: CheckerContext, node: Node): void {
 	if (inlineDec != null) addError(ctx, "@inline applies to a module-level function", inlineDec.location.line, inlineDec.location.column);
 	const threadDec = local && node.kind == NodeKind.DecoratedDecl ? decoratorNamed((node.data as DecoratedDeclData).decorators, "threadLocal") : null;
 	if (threadDec != null) addError(ctx, "@threadLocal applies to a module-level let", threadDec.location.line, threadDec.location.column);
+	const intDefineDec = local && node.kind == NodeKind.DecoratedDecl ? decoratorNamed((node.data as DecoratedDeclData).decorators, "intDefine") : null;
+	if (intDefineDec != null) addError(ctx, "@intDefine applies to a module-level const", intDefineDec.location.line, intDefineDec.location.column);
 	const exportDec = local && node.kind == NodeKind.DecoratedDecl ? decoratorNamed((node.data as DecoratedDeclData).decorators, "exportName") : null;
 	if (exportDec != null) addError(ctx, "@exportName applies to a module-level function, let, const or struct", exportDec.location.line, exportDec.location.column);
 	const wasmDec = local && node.kind == NodeKind.DecoratedDecl ? decoratorNamed((node.data as DecoratedDeclData).decorators, "wasm") : null;
@@ -3648,6 +3650,10 @@ export function checkProgramBody(ctx: CheckerContext, program: Node): void {
 	try {
 		while (i < units.length) {
 			if (isCancelled(ctx.cancelCtx, ctx.cancelVersion) || stopForInput(ctx.cancelCtx)) break;
+			if (dropsJsSideCode(ctx) && isJsSideCode(units[i]) && !callsMacro(ctx, units[i])) {
+				units.splice(i, 1);
+				continue;
+			}
 			checkNeedsFirst(ctx, declOfStatement(units[i]), 0);
 			checkStmt(ctx, units[i]);
 			i = i + drainHoisted(ctx, units, i, hoistMark) + 1;
@@ -3656,6 +3662,7 @@ export function checkProgramBody(ctx: CheckerContext, program: Node): void {
 		putUnits(program, units);
 	}
 	if (i < units.length) return;
+	if (dropsJsSideCode(ctx)) stmts.programStmts = stmts.programStmts.filter((stmt) => !isJsSideCode(stmt));
 	ctx.inferredNeeds.clear();
 	checkOverloadSets(ctx, stmts.programStmts);
 	if (ctx.pendingLocalTypeDecls.length > 0) {
@@ -3967,6 +3974,14 @@ function markMacroUsedSymbols(ctx: CheckerContext, node: Node): void {
 	markNamesUsed(ctx, d.macroDeclBody);
 }
 
+function callsMacro(ctx: CheckerContext, stmt: Node): boolean {
+	if (stmt.kind != NodeKind.ExprStmt) return false;
+	const call = (stmt.data as ExprStmtData).expr;
+	if (call.kind != NodeKind.CallExpr) return false;
+	const callee = (call.data as CallExprData).callee;
+	return callee != null && callee.kind == NodeKind.Identifier && macroDeclOf(resolveCalleeIdent(ctx, callee)) != null;
+}
+
 function importedStmtMacro(ctx: CheckerContext, call: Node): Symbol | null {
 	let name = "";
 	let sym: Symbol | null = null;
@@ -3988,7 +4003,6 @@ function importedStmtMacro(ctx: CheckerContext, call: Node): Symbol | null {
 }
 
 function keepModuleStmt(ctx: CheckerContext, stmt: Node, out: Node[], emitted: boolean): void {
-	if (dropsJsSideCode(ctx) && isJsSideCode(stmt)) return;
 	if (emitted && stmt.kind != NodeKind.ImportDecl) collectTopLevelStmt(ctx, stmt);
 	out.push(stmt);
 }
@@ -4640,6 +4654,8 @@ export function checkPreludeFromSource(stdPath: string, backendExt: string): Che
 }
 
 function asPreludeBuild<T>(backendExt: string, check: () => T): T {
+	_preludeBuilds++;
+	defer _preludeBuilds--;
 	return parseAsBuildOf(backendName(backendOfExtension(backendExt)), check);
 }
 
@@ -5018,11 +5034,20 @@ interface SharedPrelude {
 }
 
 let _preludeCtxByKey: Map<string, SharedPrelude> = new Map<string, SharedPrelude>();
+let _preludeBuilds = 0;
+const _preludeKeysBuilding = new Set<string>();
+
+export function preludeBuilding(): boolean {
+	return _preludeBuilds > 0;
+}
 
 export function preludeContextFor(stdPath: string, backendExt: string, dispatchRegistry: DispatchRegistry = createDispatchRegistry()): CheckerContext {
 	const key = preludePackKey(stdPath, backendExt);
 	let shared = _preludeCtxByKey.get(key);
 	if (shared == null) {
+		if (_preludeKeysBuilding.has(key)) throw new Error(`internal: the ${backendExt} prelude of ${stdPath} was asked for while it was being built`);
+		_preludeKeysBuilding.add(key);
+		defer _preludeKeysBuilding.delete(key);
 		const built = asPreludeBuild(backendExt, () => buildPreludeUnderDefines(stdPath, backendExt, createDispatchRegistry()));
 		_preludeCtxByKey.set(key, built);
 		shared = built;
@@ -5104,6 +5129,11 @@ export function checkProgram(program: Node, dispatchRegistry: DispatchRegistry |
 	// see module-level FunctionDecls/ImportDecls beyond the @comptime body.
 	setOuterProgramForComptime(program);
 	return checkProgramCore(program, standalonePreludeCtx(), null, null, null, null, 0, null, false, dispatchRegistry);
+}
+
+export function checkProgramOnPrelude(program: Node, preludeCtx: CheckerContext, dispatchRegistry: DispatchRegistry | null = null): CheckerContext {
+	setOuterProgramForComptime(program);
+	return checkProgramCore(program, preludeCtx, null, null, null, null, 0, null, false, dispatchRegistry);
 }
 
 export function checkProgramJs(program: Node): CheckerContext {

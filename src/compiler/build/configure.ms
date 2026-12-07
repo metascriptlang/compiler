@@ -385,6 +385,14 @@ function optionalField(v: RaiserHostValue, name: string): RaiserHostValue | null
 	return isNil(got) ? null : got;
 }
 
+function readArgv(r: Reader, v: RaiserHostValue, node: GraphNode): void {
+	const argv = v.field("argv");
+	for (let i = 0; i < argv.length(); i += 1) {
+		const a = argv.at(i);
+		node.argv.push({ kind: intOf(a.field("kind")) as ArgKind, text: a.field("text").text(), path: readPath(r, a.field("path")) });
+	}
+}
+
 function readNode(r: Reader, v: RaiserHostValue): int32 {
 	const id = intOf(v.field("id"));
 	const same = r.sameAs.get(id);
@@ -417,6 +425,7 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 		node.optimize = intOf(v.field("optimize"));
 		const defines = v.field("defines");
 		for (let i = 0; i < defines.length(); i += 1) node.defines.push(defines.at(i).text());
+		readArgv(r, v, node);
 	}
 	if (node.kind == "executable") {
 		const link = v.field("link");
@@ -435,11 +444,7 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 		if (from != null) node.from = readPath(r, from);
 	}
 	if (node.kind == "command") {
-		const argv = v.field("argv");
-		for (let i = 0; i < argv.length(); i += 1) {
-			const a = argv.at(i);
-			node.argv.push({ kind: intOf(a.field("kind")) as ArgKind, text: a.field("text").text(), path: readPath(r, a.field("path")) });
-		}
+		readArgv(r, v, node);
 		node.cwd = readPath(r, v.field("cwd"));
 		node.inputs = readPaths(r, v.field("inputs"));
 		const env = v.field("env");
@@ -493,11 +498,7 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 		node.from = readPath(r, v.field("input"));
 		node.dest = v.field("basename").text();
 		node.separateDebug = v.field("separateDebug").root.intVal != 0;
-		const argv = v.field("argv");
-		for (let i = 0; i < argv.length(); i += 1) {
-			const a = argv.at(i);
-			node.argv.push({ kind: intOf(a.field("kind")) as ArgKind, text: a.field("text").text(), path: readPath(r, a.field("path")) });
-		}
+		readArgv(r, v, node);
 	}
 	if (node.kind == "writeFiles" || node.kind == "updateSourceFiles") {
 		const files = v.field("files");

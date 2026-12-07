@@ -16,7 +16,7 @@ import {
 	heapNewObjectCell, objectCellHandle, objectCellFieldValue, objectCellStoreField, OWNED_BY_RECEIVER_RC, isObjectCell, objectCellClass, heapObjectClass, heapObjectFieldIndex, heapObjectFieldValueAt, heapObjectFieldNameAt, heapObjectFieldCount, heapObjectFieldRefusal, heapObjectStoreFieldAt, heapObjectAppendField, heapObjectSetRc, heapObjectLaidCount,
 	raiserFuture, raiserElemAddr, raiserFieldAddrAt, fieldAddrName, heapObjectSetField, heapAllocString, heapStringText, heapStringLive, stringHandleRc, heapBoxLive,
 	rcIncref, rcDecref, holdsCount, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcFreeHandle, rcCountOf, copyGraph, copiesAsValue, raiserToBool, constStringText, constStringCount, raiserEqual, heapStringEquals, heapStringLess, heapStringLessEq, heapStringLength, heapStringByteLength, heapStringDataAt, heapAllocStringUnfilled, heapAllocBytes, heapStringSlice, heapStringSliceEquals, heapHandleSliceEquals, heapConcat, heapAppend, heapStringHeldOnce, asciiCharString, heapConcatHandles, heapAppendHandle, heapHandleHeldOnce, heapHandleByteAt, heapHandleCharCodeAt, heapHandleLength, clearArrayHeap, clearObjectHeap, ORC_DEFAULT_THRESHOLD,
-	RaiserFutureCounts, createFutureCounts, futureHandle, futureSlot, futureHandleLive, futureCountUp, futureCountDown, CLOSURE_LAYOUT,
+	RaiserFutureCounts, RaiserFutureEdges, createFutureCounts, rcForgetRoot, futureHandle, futureSlot, futureHandleLive, futureCountUp, futureCountDown, CLOSURE_LAYOUT,
 	holdsBox,
 } from "./value";
 import {
@@ -457,7 +457,9 @@ export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM 
 	const thenRuns: RaiserThen[] = [];
 	const sched: RaiserSched = { strands, futures, timers, hostHeld: [] as int64[], nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	const safePoints: number[] = [];
-	return { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
+	const vm: RaiserVM = { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
+	counts.edges = futureEdges(vm);
+	return vm;
 }
 
 // --- Register access ---
@@ -649,7 +651,7 @@ function slotName(func: RaiserFunction, pc: int32): string {
 }
 
 @noinline
-function loadWordSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
+function loadWordSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
 	const handle = slots[fb + (((word >> 24) & 65535) as int32)];
 	const idx = packedSlotIndex(word) as int32;
 	if (handleTag(handle) != (RaiserHeapKind.Object as int64)) return false;
@@ -663,7 +665,7 @@ function loadWordSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slo
 }
 
 @noinline
-function storeWordSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
+function storeWordSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
 	const handle = slots[fb + (((word >> 8) & 65535) as int32)];
 	const idx = packedSlotIndex(word) as int32;
 	if (handleTag(handle) != (RaiserHeapKind.Object as int64)) return false;
@@ -677,7 +679,7 @@ function storeWordSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, sl
 }
 
 @noinline
-function loadSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
+function loadSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
 	const ia = ((word >> 8) & 65535) as int32;
 	const handle = slots[fb + (((word >> 24) & 65535) as int32)];
 	const idx = packedSlotIndex(word) as int32;
@@ -694,7 +696,7 @@ function loadSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots: 
 }
 
 @noinline
-function storeSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
+function storeSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
 	const ic = ((word >> 24) & 65535) as int32;
 	const handle = slots[fb + (((word >> 8) & 65535) as int32)];
 	const idx = packedSlotIndex(word) as int32;
@@ -711,7 +713,7 @@ function storeSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots:
 }
 
 @noinline
-function loadRefSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
+function loadRefSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
 	const ia = ((word >> 8) & 65535) as int32;
 	const handle = slots[fb + (((word >> 24) & 65535) as int32)];
 	const idx = packedSlotIndex(word) as int32;
@@ -726,7 +728,7 @@ function loadRefSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slot
 }
 
 @noinline
-function storeRefSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
+function storeRefSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
 	const ic = ((word >> 24) & 65535) as int32;
 	const handle = slots[fb + (((word >> 8) & 65535) as int32)];
 	const idx = packedSlotIndex(word) as int32;
@@ -891,7 +893,7 @@ function vmError(vm: RaiserVM, msg: string): void {
 	vm.halted = true;
 }
 
-const MAX_CALL_DEPTH = 1024;
+const MAX_CALL_DEPTH = 32768;
 const INT64_LOW: int64 = -9223372036854775807 - 1;
 const INT64_HIGH: int64 = 9223372036854775807;
 
@@ -1123,11 +1125,13 @@ function newFuture(vm: RaiserVM): int64 {
 		const at = table.free.pop();
 		table.items[at] = f;
 		counts.rc[at] = 1;
+		counts.color[at] = 0;
 		return futureHandle(at, counts.gen[at]);
 	}
 	const at = table.items.length as int64;
 	table.items.push(f);
 	counts.rc.push(1);
+	counts.color.push(0);
 	if (at < counts.gen.length) counts.gen[at] += 1;
 	else counts.gen.push(0);
 	return futureHandle(at, counts.gen[at]);
@@ -1136,10 +1140,65 @@ function newFuture(vm: RaiserVM): int64 {
 function resetFutures(vm: RaiserVM): void {
 	if (vm.suspendedRuns.length > 0) return;
 	const table = vm.sched.futures;
+	const roots = vm.arrayHeap.orcRoots;
+	for (let i = roots.length - 1; i >= 0; i -= 1) {
+		if (handleHeapKind(roots[i]) == RaiserHeapKind.Future) rcForgetRoot(vm.arrayHeap, vm.objectHeap, roots[i]);
+	}
 	table.items.length = 0;
 	table.free.length = 0;
 	table.counts.rc.length = 0;
+	table.counts.color.length = 0;
 	table.counts.dead.length = 0;
+}
+
+// What the cycle collector reads of a future: each counted reference it holds, as the collector's trace of a
+// cell's slots. Edge 0 is the value, 1 the error, then four for each pending `.then`: the future it waits on, its output,
+// its fulfilled and its rejected callback. A reference in another heap than the collector's is not an edge.
+function futureHeldHandle(vm: RaiserVM, heap: RaiserArrayHeap, held: RaiserValue): int64 {
+	if (heap != vm.arrayHeap) return 0;
+	return held.kind == RaiserValueKind.Array || held.kind == RaiserValueKind.Object || held.kind == RaiserValueKind.Future ? held.intVal : 0;
+}
+
+function futureEdges(vm: RaiserVM): RaiserFutureEdges {
+	return {
+		count: (handle: int64): int32 => 2 + 4 * futureAt(vm, handle).thens.length,
+		at: (handle: int64, index: int32): int64 => {
+			const f = futureAt(vm, handle);
+			if (index == 0) return futureHeldHandle(vm, f.valueArrayHeap, f.value);
+			if (index == 1) return futureHeldHandle(vm, f.valueArrayHeap, f.error);
+			const t = f.thens[(index - 2) >> 2];
+			const part = (index - 2) & 3;
+			if (part == 0) return t.input;
+			if (part == 1) return t.output;
+			return futureHeldHandle(vm, t.arrayHeap, part == 2 ? t.fulfilled : t.rejected);
+		},
+		clear: (handle: int64, index: int32): void => {
+			const f = futureAt(vm, handle);
+			if (index == 0) { f.value = raiserNil(); return; }
+			if (index == 1) { f.error = raiserNil(); return; }
+			const t = f.thens[(index - 2) >> 2];
+			const part = (index - 2) & 3;
+			if (part == 0) t.input = 0;
+			else if (part == 1) t.output = 0;
+			else if (part == 2) t.fulfilled = raiserNil();
+			else t.rejected = raiserNil();
+		},
+	};
+}
+
+// A collected future: the references its edges held are gone with the cycle, and a callback of a heap the collector
+// does not trace is released as a settled one is. Its slot is destroyed by the drain once the count the collector
+// set is released.
+function vmCollectedFuture(vm: RaiserVM, handle: int64): void {
+	const f = futureAt(vm, handle);
+	if (f.waiters.length > 0) throw new Error(`internal: collected future ${handle} has a strand parked on it`);
+	for (const t of f.thens) {
+		if (t.input != 0 || t.output != 0) throw new Error(`internal: collected future ${handle} kept a callback's future edge`);
+		vmReleaseHeld(vm, t.arrayHeap, t.objectHeap, t.fulfilled);
+		vmReleaseHeld(vm, t.arrayHeap, t.objectHeap, t.rejected);
+	}
+	f.thens.length = 0;
+	futureRelease(vm, handle);
 }
 
 function futureHold(vm: RaiserVM, handle: int64): void {
@@ -1162,6 +1221,7 @@ function vmDrainFutures(vm: RaiserVM): void {
 		const f = table.items[at];
 		if (f.waiters.length > 0 || f.thens.length > 0) throw new Error(`internal: future ${handle} was released with a reader still parked on it`);
 		if (f.failed && !f.errorObserved) table.orphans.push(f.errorMsg);
+		rcForgetRoot(vm.arrayHeap, vm.objectHeap, handle);
 		table.counts.gen[at] += 1;
 		table.items[at] = table.tomb;
 		table.free.push(at);
@@ -2292,7 +2352,7 @@ function vmLedger(vm: RaiserVM, held: RaiserStrand[], extra: RaiserValue[], extr
 		if (s.globals != held[0].globals) for (const g of s.globals) { roots.push(g); names.push(`strand ${s.id} global`); }
 		if (s != running) { roots.push(s.currentException); names.push(`strand ${s.id} current exception`); }
 	}
-	for (const g of held[0].globals) { roots.push(g); names.push("global"); }
+	for (let i = 0; i < held[0].globals.length; i += 1) { roots.push(held[0].globals[i]); names.push(`global ${i}`); }
 	for (let i = 0; i < extra.length; i += 1) { roots.push(extra[i]); names.push(extraNames[i]); }
 	const verdict = ledgerAudit(vm.arrayHeap, vm.objectHeap, roots, where, names);
 	if (verdict != "") vmError(vm, verdict);
@@ -3061,13 +3121,14 @@ function runStrandSlice(vm: RaiserVM): void {
 	const func = getModuleFunc(vm.mod, vm.funcIdx);
 	assertPacked(func);
 	if (vm.callStack.depth == 0 && refuseShapeBoundary(vm, func, "entry/strand RaiserValue return")) return;
-	dispatch(vm, func.packed, vm.regs.slots, vm.objectHeap.objects);
+	dispatch(vm, vm.regs.slots, vm.objectHeap.objects);
 }
 
-function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: Span<RaiserObjectData>): void {
+function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]): void {
 	const mod = vm.mod;
 	let funcIdx = vm.funcIdx;
 	let func: Cursor<RaiserFunction> = mod.functions[funcIdx];
+	let code: int64[] = func.packed;
 	let ip = vm.ip;
 	let fb = vm.base;
 	let budget = vm.loopLimit - vm.loopCount;
@@ -3253,7 +3314,6 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				_inPlaceHostFns[entry.inPlace](vm);
 				vm.inPlaceHost = outerInPlace;
 				slots = vm.regs.slots;
-				objects = vm.objectHeap.objects;
 				if (hostRaised()) slow = true;
 				break;
 			}
@@ -4206,7 +4266,6 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 					if (code.length != func.code.length) assertPacked(func);
 				}
 				slots = vm.regs.slots;
-				objects = vm.objectHeap.objects;
 				budget = vm.loopLimit - vm.loopCount;
 				break;
 			}
@@ -4229,7 +4288,6 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				const copied = copyTypedValue(vm.arrayHeap, vm.objectHeap, handleValue(source), func.copyPlans, ((word >> 40) & 65535) as int32);
 				if (holdsCount(copied.kind) && copied.intVal == source) rcIncrefHandle(vm.arrayHeap, vm.objectHeap, source);
 				writeRef(vm, fb + (ia >> 3), copied.kind == RaiserValueKind.Nil ? 0 : copied.intVal);
-				objects = vm.objectHeap.objects;
 				break;
 			}
 			case RaiserOpcode.NewObject: {
@@ -4355,7 +4413,6 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				if (code.length != func.code.length) assertPacked(func);
 			}
 			slots = vm.regs.slots;
-			objects = vm.objectHeap.objects;
 			budget = vm.loopLimit - vm.loopCount;
 		}
 	}
@@ -5013,7 +5070,7 @@ function vmRcDec(vm: RaiserVM, ia: int32, cyclic: boolean): void {
 		else unshell(vm, abs);
 		vmDestroyTop(vm, handle);
 		vmDrain(vm);
-	} else if (cyclic) {
+	} else if (cyclic || handleHeapKind(handle) == RaiserHeapKind.Future) {
 		vmRegisterCyclic(vm, handle);
 		vmDrain(vm);
 	} else if (vm.sched.futures.counts.dead.length > 0) {
@@ -5096,6 +5153,10 @@ function vmOwnedCycle(vm: RaiserVM, names: string): void {
 
 function vmCondemnCycles(vm: RaiserVM): void {
 	orcCollect(vm.arrayHeap, vm.objectHeap, (h: int64): void => {
+		if (handleHeapKind(h) == RaiserHeapKind.Future) {
+			vmCollectedFuture(vm, h);
+			return;
+		}
 		vmBeginsDying(vm, h);
 		vm.dropped.push(h);
 	}, (names: string): void => { vmOwnedCycle(vm, names); });
@@ -5145,7 +5206,7 @@ function vmReleaseHeld(vm: RaiserVM, arr: RaiserArrayHeap, obj: RaiserObjectHeap
 function vmReleaseChild(vm: RaiserVM, handle: int64, cyclic: boolean): void {
 	if (handle == 0) return;
 	if (rcDecIsLast(vm.arrayHeap, vm.objectHeap, handle)) vmDestroyChild(vm, handle);
-	else if (cyclic) vmRegisterCyclic(vm, handle);
+	else if (cyclic || handleHeapKind(handle) == RaiserHeapKind.Future) vmRegisterCyclic(vm, handle);
 }
 
 function vmRegisterCyclic(vm: RaiserVM, handle: int64): void {
@@ -5217,14 +5278,14 @@ function vmReleaseContents(vm: RaiserVM, handle: int64): void {
 				heapArraySetLen(vm.arrayHeap, handle, 0);
 			} else if (base == 0 && !seqUncounted(c) && seqClass(c) == RaiserRegClass.Ref) {
 				const cyclic = seqCyclic(c);
-				for (let i = seqLen(c) - 1; i >= 0; i -= 1) {
+				for (let i = 0; i < seqLen(c); i += 1) {
 					const child = seqLoad(c, i);
 					seqStore(c, i, 0);
 					if (child != 0) vmReleaseChild(vm, child, cyclic);
 				}
 			} else if (base == 0 && !seqUncounted(c) && seqClass(c) == RaiserRegClass.Dyn) {
 				const cyclic = seqCyclic(c);
-				for (let i = seqLen(c) - 1; i >= 0; i -= 1) {
+				for (let i = 0; i < seqLen(c); i += 1) {
 					const held = arrayHeldAt(vm.arrayHeap, handle, i);
 					if (!holdsCount(held.kind)) continue;
 					arrayHeldStore(vm.arrayHeap, handle, i, raiserNil());
@@ -5329,7 +5390,7 @@ function vmDestroyAggregate(vm: RaiserVM, handle: int64, plans: RaiserCopyPlan[]
 
 function vmReleasePlanned(vm: RaiserVM, handle: int64, plans: RaiserCopyPlan[], child: int32, cyclic: boolean): void {
 	if (handle == 0) return;
-	if (child >= 0 && plans[child].kind != RaiserCopyKind.Preserve) vmDestroyAggregate(vm, handle, plans, child);
+	if (child >= 0 && plans[child].kind != RaiserCopyKind.Preserve && vmDestroyFn(vm, handle) < 0) vmDestroyAggregate(vm, handle, plans, child);
 	else vmReleaseChild(vm, handle, cyclic);
 }
 
@@ -5347,14 +5408,14 @@ function vmReleaseByPlan(vm: RaiserVM, handle: int64, plans: RaiserCopyPlan[], p
 			heapArraySetLen(vm.arrayHeap, handle, 0);
 		} else if (!seqUncounted(c) && seqClass(c) == RaiserRegClass.Ref) {
 			const cyclic = seqCyclic(c);
-			for (let i = seqLen(c) - 1; i >= 0; i -= 1) {
+			for (let i = 0; i < seqLen(c); i += 1) {
 				const held = seqLoad(c, i);
 				seqStore(c, i, 0);
 				vmReleasePlanned(vm, held, plans, plan.children[0], cyclic);
 			}
 		} else if (!seqUncounted(c) && seqClass(c) == RaiserRegClass.Dyn) {
 			const cyclic = seqCyclic(c);
-			for (let i = seqLen(c) - 1; i >= 0; i -= 1) {
+			for (let i = 0; i < seqLen(c); i += 1) {
 				const held = arrayHeldAt(vm.arrayHeap, handle, i);
 				if (!holdsCount(held.kind)) continue;
 				arrayHeldStore(vm.arrayHeap, handle, i, raiserNil());
@@ -11089,6 +11150,7 @@ test "span ABI legacy call cannot fast enter a one Word block signature" {
 	const vm = spanCallVM(1);
 	const entry = vm.mod.functions[0];
 	entry.blocks[entry.code[0].c + 2] = 0;
+	createRaiserModule("relinked", vm.mod.functions, 0);
 	execLoop(vm);
 	assert vm.error.includes("shape mismatch"), vm.error;
 }
@@ -11123,6 +11185,7 @@ test "span ABI one Word block result is not a shaped scalar result" {
 	const vm = spanCallVM(1);
 	const entry = vm.mod.functions[0];
 	entry.blocks[entry.code[0].c + 2] = SHAPED_SCALAR_SITE;
+	createRaiserModule("relinked", vm.mod.functions, 0);
 	execLoop(vm);
 	assert vm.error.includes("shape mismatch"), vm.error;
 }
@@ -11131,6 +11194,7 @@ test "span ABI mismatched physical argument count is refused before entering" {
 	const vm = spanCallVM(3);
 	const entry = vm.mod.functions[0];
 	entry.blocks[entry.code[0].c + 1] = 2;
+	createRaiserModule("relinked", vm.mod.functions, 0);
 	execLoop(vm);
 	assert vm.error.includes("shape mismatch"), vm.error;
 }

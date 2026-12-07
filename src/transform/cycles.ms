@@ -46,6 +46,17 @@ export function formsOnlyOwnedCycles(t: Type): boolean {
 	}
 }
 
+// The debug classification, where owned edges count as plain ones: a type it accepts can hold a chain of any depth.
+export function canFormAcycleCountingOwned(t: Type | null, cyclicCache: NameSet, acyclicCache: NameSet): boolean {
+	const was = _checkOwnedCycles;
+	_checkOwnedCycles = true;
+	try {
+		return canFormAcycle(t, cyclicCache, acyclicCache);
+	} finally {
+		_checkOwnedCycles = was;
+	}
+}
+
 // The release classification, which a build-independent rule (an owned closure's environment) must use.
 export function canFormAcycleInRelease(t: Type): boolean {
 	const was = _checkOwnedCycles;

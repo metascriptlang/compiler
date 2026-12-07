@@ -132,14 +132,30 @@ function sendNonBlockSpan(fd: int32, data: Readonly<Span<uint8>>, offset: int32)
 
 @include("runtime/io/engine.h");
 
-extern function msIoAccept_ms(listenFd: int32): Promise<int32>;
 export extern function msIoRunOnce(timeoutMs: int32): int32;
-extern function msIoRecv_ms(fd: int32, maxBytes: int32): Promise<string>;
-extern function msIoSend_ms(fd: int32, data: string): Promise<int32>;
-extern function msIoEngineCancelFd_ms(fd: int32): void;
+
+// Keep this condition equal to !MS_IO_HAS_ENGINE in runtime/io/engine.h: those targets link no io engine.
+when (wasm || emcc) {
+	function noIoEngine(call: string): Error {
+		when (emcc) {
+			return new Error(`std/net ${call}: awaited sockets have no io engine on --os=emcc`);
+		} else {
+			return new Error(`std/net ${call}: awaited sockets have no io engine on --os=wasm`);
+		}
+	}
+	async function ioAccept(listenFd: int32): Promise<int32> { throw noIoEngine("acceptAsync"); }
+	async function ioRecv(fd: int32, maxBytes: int32): Promise<string> { throw noIoEngine("recvAsync"); }
+	async function ioSend(fd: int32, data: string): Promise<int32> { throw noIoEngine("sendAsync"); }
+	function ioCancelFd(fd: int32): void {}
+} else {
+	extern function ioAccept(listenFd: int32): Promise<int32> from "msIoAccept_ms";
+	extern function ioRecv(fd: int32, maxBytes: int32): Promise<string> from "msIoRecv_ms";
+	extern function ioSend(fd: int32, data: string): Promise<int32> from "msIoSend_ms";
+	extern function ioCancelFd(fd: int32): void from "msIoEngineCancelFd_ms";
+}
 
 export async function recvAsync(fd: int32, maxBytes: int32): Promise<Buffer> {
-	const result = await msIoRecv_ms(fd, maxBytes);
+	const result = await ioRecv(fd, maxBytes);
 	return rawBuffer(result);
 }
 
@@ -150,7 +166,7 @@ export async function recvAsyncWithin(fd: int32, maxBytes: int32, timeoutMs: int
 	let expired = false;
 	const timer = setTimer((): void => {
 		expired = true;
-		msIoEngineCancelFd_ms(fd);
+		ioCancelFd(fd);
 	}, timeoutMs);
 	const chunk = await recvAsync(fd, maxBytes);
 	clearTimer(timer);
@@ -162,12 +178,12 @@ export function sendAsync<D extends ByteInput>(fd: int32, data: D): Promise<int3
 }
 
 async function sendAsyncOwned(fd: int32, data: string): Promise<int32> {
-	const result = await msIoSend_ms(fd, data);
+	const result = await ioSend(fd, data);
 	return result;
 }
 
 export async function acceptAsync(listenFd: int32): Promise<int32> {
-	const result = await msIoAccept_ms(listenFd);
+	const result = await ioAccept(listenFd);
 	return result;
 }
 

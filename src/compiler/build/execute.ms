@@ -281,6 +281,11 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	if (n.lto >= 0) args.push(`--lto=${["off", "full", "thin"][n.lto]}`);
 	if (staticLib) args.push("--app=staticlib");
 	for (const d of n.defines) args.push(`-d:${d}`);
+	for (const a of n.argv) {
+		const flag = a.path == null ? a.text : `${a.text}${pathOf(x, a.path)}`;
+		if (flag.startsWith("--pass") && (flag.includes(" ") || flag.includes("\t"))) throw new Error(`${label(n)}: '${flag}' has whitespace, which --passC cannot carry`);
+		args.push(flag);
+	}
 	const linked = n.link.map((libId: int32): string => `--passL=${x.outputs.get(libId)!}`);
 	for (const flag of linked) args.push(flag);
 	for (const flag of systemRootFlags(x, n)) args.push(flag);

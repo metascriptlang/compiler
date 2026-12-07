@@ -43,9 +43,10 @@ import {
 import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue, cellMaybeFieldOf, emitCellMaybeLoad, emitCellMaybeStore } from "./packedValues";
 import { nullAccessHead } from "../../transform/maybeCarrier";
 import { projectedPlace } from "../../transform/place";
-import { readsMemberInPlace } from "../../analyzer/inject";
+import { readsMemberInPlace, ctorTakesArg } from "../../analyzer/inject";
+import { ctorParamsKnown } from "../../checker/ctorSunkParams";
 import { isViewCall } from "../../checker/effects";
-import { packedSlotShapeOf } from "./valueCopy";
+import { packedSlotShapeOf, hookedUnionArm } from "./valueCopy";
 import { isCountedString, isCountedBlock, emitReleaseCounted, emitCountedCopy, emitCountedCellPack, emitCountedBlockToCell } from "./packedValues";
 import { lentFirstLocation } from "./lentFirst";
 import { allocShapedCall, shapedArgumentBase, emitShapedCall } from "./packedCalls";
@@ -2386,6 +2387,16 @@ function constructorParamTypes(classSym: Symbol, position: int32): Type[] | null
 	return null;
 }
 
+// The arguments the analyzer sinks into a constructor: those its body keeps or declares `sink`; the others are lent.
+// A compile with no analyzer (the comptime engine) settles no constructor, so its arguments sink as a call's do: by the declared `sink`.
+function constructorOwnedArgs(ctor: Symbol | null, params: readonly Unowned<Type>[] | null, count: int32): boolean[] {
+	const isCtor = ctor != null && (hasFlag(ctor, SymbolFlag.ClassInit) || ctor.declNode != null && ctor.declNode.kind == NodeKind.ConstructorDecl);
+	const settled = isCtor && ctorParamsKnown(ctor!);
+	const owned: boolean[] = [];
+	for (let i = 0; i < count; i += 1) owned.push(settled ? ctorTakesArg(ctor!, i, count) : params != null && i < params.length && params[i].kind == TypeKind.Sink);
+	return owned;
+}
+
 function emitCallArgs(s: RaiserCompState, dest: number, args: Node[]): void {
 	for (let i = 0; i < args.length; i = i + 1) {
 		compileExprInto(s, args[i], dest + 1 + i);
@@ -2481,14 +2492,14 @@ function makesFreshCell(s: RaiserCompState, node: Node): boolean {
 // as a scope's final destroys a temporary on every exit. The callee's registers overlap the
 // registers allocated after the call block, so the registers that keep the pairs across the
 // call are reserved before the block.
-function reserveClosureArgs(s: RaiserCompState, call: Node, args: Node[], callee: int32 = -1, params: readonly Unowned<Type>[] | null = null, sinkParams: readonly Unowned<Type>[] | null = null): ClosureArgs {
+function reserveClosureArgs(s: RaiserCompState, call: Node, args: Node[], callee: int32 = -1, params: readonly Unowned<Type>[] | null = null, sinkParams: readonly Unowned<Type>[] | null = null, ownedArgs: boolean[] | null = null): ClosureArgs {
 	const held: int32[] = [];
 	let any = callee >= 0;
 	const declared = sinkParams ?? params;
 	for (let i = 0; i < args.length; i += 1) {
 		const a = args[i];
-		const borrowed = params != null && i < params.length && params[i].kind != TypeKind.Sink;
-		const sunk = declared != null && i < declared.length && declared[i].kind == TypeKind.Sink;
+		const sunk = ownedArgs != null ? ownedArgs[i] : declared != null && i < declared.length && declared[i].kind == TypeKind.Sink;
+		const borrowed = params != null && i < params.length && (ownedArgs != null ? !sunk : params[i].kind != TypeKind.Sink);
 		const reg = !sunk && isClosureLiteral(a) ? allocRef(s) : borrowed && materializesFramePlace(s, a) ? allocReg(s, regClassOf(s, a.nodeType)) : -1;
 		held.push(reg);
 		if (reg >= 0) {
@@ -3082,17 +3093,23 @@ function runsCode(n: Node): boolean {
 function compileClosureCall(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as CallExprData;
 	const calleeLiteral = closureLiteralOf(d.callee);
+	const calleeType = skipModifier(d.callee.nodeType);
+	const plain = calleeType != null && isPlainFunctionPointer(calleeType);
 	let argRunsCode = false;
 	for (const a of d.arguments) {
 		if (runsCode(a)) argRunsCode = true;
 	}
-	const calleeHeld = calleeLiteral != null || argRunsCode ? allocRef(s) : -1;
+	const calleeHeld = calleeLiteral != null || argRunsCode && !plain ? allocRef(s) : -1;
+	const pointerHeld = argRunsCode && plain ? allocWord(s) : -1;
 	let closureReg = compileExpr(s, d.callee);
 	if (calleeLiteral != null) {
 		const env = allocRef(s);
 		emitInst(s, fieldInst(s, calleeLiteral.nodeType, "env", RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, env, closureReg, addConst(s, raiserConstString("env"))));
 		emitInst(s, raiserABC(RaiserOpcode.RcInc, env, 0, 0));
 		emitInst(s, raiserABC(RaiserOpcode.Move, calleeHeld, closureReg, 0));
+	} else if (pointerHeld >= 0) {
+		emitInst(s, raiserABC(RaiserOpcode.Move, pointerHeld, closureReg, 0));
+		closureReg = pointerHeld;
 	} else if (argRunsCode) {
 		emitInst(s, raiserABC(RaiserOpcode.Move, calleeHeld, closureReg, 0));
 		emitInst(s, raiserABC(RaiserOpcode.RcInc, calleeHeld, 0, 0));
@@ -3103,7 +3120,6 @@ function compileClosureCall(s: RaiserCompState, node: Node): int32 {
 	for (const a of d.arguments) {
 		if (a.nodeType == null || a.nodeType.kind != TypeKind.Void) argCount = argCount + 1;
 	}
-	const calleeType = skipModifier(d.callee.nodeType);
 	const declaredParams = calleeType != null && calleeType.kind == TypeKind.Function ? calleeType.typeChildren : null;
 	const closureClasses: RaiserRegClass[] = [regClassOf(s, node.nodeType)];
 	for (let i = 0; i < d.arguments.length; i = i + 1) {
@@ -3111,7 +3127,6 @@ function compileClosureCall(s: RaiserCompState, node: Node): int32 {
 		const declared = declaredParams != null && i < declaredParams.length ? declaredParams[i] : null;
 		closureClasses.push(i == 0 && lentFirstLocation(s, calleeType) ? RaiserRegClass.Dyn : regClassOf(s, declared != null ? declared : d.arguments[i].nodeType));
 	}
-	const plain = calleeType != null && isPlainFunctionPointer(calleeType);
 	if (!plain) closureClasses.push(RaiserRegClass.Ref);
 	const closures = reserveClosureArgs(s, node, d.arguments, calleeHeld, declaredParams);
 	const dest = allocBlock(s, closureClasses);
@@ -3288,19 +3303,22 @@ function compileObjectLiteral(s: RaiserCompState, node: Node): int32 {
 		return none;
 	}
 	const dest = allocRef(s);
+	const valueTypes: Type[] = [];
+	for (const property of d.properties) if (property.nodeType != null) valueTypes.push(property.nodeType);
+	const literalType = valueTypes.length == d.properties.length ? hookedUnionArm(node.nodeType, d.keys, valueTypes) ?? node.nodeType : node.nodeType;
 
-	emitObjectShell(s, dest, node.nodeType);
+	emitObjectShell(s, dest, literalType);
 
 	// Set each field
 	for (let i = 0; i < d.keys.length; i = i + 1) {
-		const fieldType = node.nodeType != null
-			? fieldTypeView(node.nodeType, d.keys[i]) : d.properties[i].nodeType;
-		const nullField = d.properties[i].kind == NodeKind.NullLiteral && node.nodeType != null ? declaredFieldType(node.nodeType, d.keys[i]) : null;
+		const fieldType = literalType != null
+			? fieldTypeView(literalType, d.keys[i]) : d.properties[i].nodeType;
+		const nullField = d.properties[i].kind == NodeKind.NullLiteral && literalType != null ? declaredFieldType(literalType, d.keys[i]) : null;
 		const valReg = nullIsZeroValue(nullField) ? emitZeroValue(s, nullField) : compileExpr(s, d.properties[i]);
 		const nameIdx = addConst(s, raiserConstString(d.keys[i]));
-		emitInst(s, fieldInst(s, node.nodeType, d.keys[i], RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, dest, nameIdx, valReg));
+		emitInst(s, fieldInst(s, literalType, d.keys[i], RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, dest, nameIdx, valReg));
 	}
-	if (d.keys.length == d.properties.length) emitOmittedFieldZeros(s, dest, node.nodeType, d.keys);
+	if (d.keys.length == d.properties.length) emitOmittedFieldZeros(s, dest, literalType, d.keys);
 
 	return dest;
 }
@@ -3350,9 +3368,12 @@ function compileNewExpr(s: RaiserCompState, node: Node): int32 {
 					node.location.line, node.location.column);
 				callArgs = [];
 			}
-			const dest = callBlock(s, node.nodeType, callArgs, sym != null ? constructorParamTypes(sym, ctorBodyPosition(node.resolvedSym)) : null);
-			emitCallArgs(s, dest, callArgs);
+			const params = sym != null ? constructorParamTypes(sym, ctorBodyPosition(node.resolvedSym)) : null;
+			const closures = reserveClosureArgs(s, node, callArgs, -1, params, null, constructorOwnedArgs(node.resolvedSym, params, callArgs.length));
+			const dest = callBlock(s, node.nodeType, callArgs, params);
+			for (let i = 0; i < callArgs.length; i = i + 1) compileClosureArg(s, callArgs[i], dest + 1 + i, closures.held[i]);
 			emitInst(s, raiserABC(RaiserOpcode.Call, dest, funcIdx, callArgs.length));
+			releaseClosureArgs(s, closures);
 			return dest;
 		}
 	}

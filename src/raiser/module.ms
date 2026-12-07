@@ -263,8 +263,7 @@ function bindDirectCalls(func: RaiserFunction, functions: RaiserFunction[]): voi
 		const site = inst.c as int32;
 		const argc = func.blocks[site + 1];
 		if (!callSiteMatches(func, inst.a as int32, site, callee)) continue;
-		if (isShapedSite(func.blocks[site + 2])) continue;
-		if (argc >= callee.sigs.length || callee.sigs[argc as int32] != func.blocks[site + 2]) continue;
+		if (!isShapedSite(func.blocks[site + 2]) && (argc >= callee.sigs.length || callee.sigs[argc as int32] != func.blocks[site + 2])) continue;
 		inst.op = RaiserOpcode.CallDirect;
 		func.packed[pc] = packInstruction(inst);
 	}

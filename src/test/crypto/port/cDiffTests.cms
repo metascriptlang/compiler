@@ -2,9 +2,11 @@
 // `msc test src/test/crypto/port/cDiffTests.cms --target=c --tests-in-dir` from the repository root.
 
 import "./aesGcmArmKernelDiffTest";
+import "./aesGcmVaesKernelDiffTest";
 import "./aesHwKernelDiffTest";
 import "./argon2DiffTest";
 import "./blake2bDiffTest";
+import "./chacha20x16KernelDiffTest";
 import "./legacyHashDiffTest";
 import "./poly1305x64KernelDiffTest";
 import "./ripemd160Native";

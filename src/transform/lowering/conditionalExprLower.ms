@@ -31,7 +31,7 @@
 // Runs AFTER optionalChain/nullishCoalesce (which produce ternaries) and
 // lowerOperators (so overloaded struct-returning operators are CallExprs here).
 
-import { Node, NodeKind, DeclKind, TypeKind, Symbol, FunctionDeclData, BlockStmtData, createNode, SourceLocation, ExprStmtData, ConditionalExprData, VariableDeclData, ReturnStmtData, BinaryExprData, WhileStmtData, DoWhileStmtData, ArrayAccessData, MemberExprData, HiddenDerefData, UpdateExprData, OutExprData, IfStmtData, SwitchStmtData, SpreadExprData, CallExprData, NodeFlag, Type, ArrayLiteralData, ObjectLiteralData, ExportDeclData, MoveExprData, TypeAssertionData } from "../../ast/node";
+import { Node, NodeKind, DeclKind, TypeKind, AttachedOp, Symbol, FunctionDeclData, BlockStmtData, createNode, SourceLocation, ExprStmtData, ConditionalExprData, VariableDeclData, ReturnStmtData, BinaryExprData, WhileStmtData, DoWhileStmtData, ArrayAccessData, MemberExprData, HiddenDerefData, UpdateExprData, OutExprData, IfStmtData, SwitchStmtData, SpreadExprData, CallExprData, NodeFlag, Type, ArrayLiteralData, ObjectLiteralData, ExportDeclData, MoveExprData, TypeAssertionData } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym, createTransformContextWithChecker, reportTransformError } from "../context";
 import { forEachChild, anyDescendant, Visit } from "../../ast/visitor";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
@@ -41,12 +41,13 @@ import { walkExpandBlocks, expandingInsideTry, mapExprChildren, mapChildren, has
 import { makeIf, makeBlock, makeExprStmt, makeVarDecl, makeAssign, makeIdentResolved, makeTypedIdentResolved, makeNull, makeReturn, makeBool, makeBreak, makeUnary, extractBodyStmts, syntheticToken, makeMember, makeArrayAccess, makeNumber, makeObjectLiteral, makeString, makeCallResolved, compilerFuncSym, makeBinary, makeHiddenStdConv, makeCall, runtimeRef, isValueLayoutType, resultPlaceholder, takeOverDecl } from "../util";
 import { firstStmtKindAfter, stmtCountAfter, firstExprKindAfter, parseInput, getStmts } from "../testUtil";
 import { checkProgram } from "../../checker/checkPass";
-import { peelTransparentInstance, PEEL_MAX_DEPTH, isMaybeType, unwrapMaybeType, isBoolType, isNumeric, isIntegerType, int32Type, createPrimitive, isStringLike, isStructType } from "../../checker/types";
+import { peelTransparentInstance, PEEL_MAX_DEPTH, isMaybeType, unwrapMaybeType, isBoolType, isNumeric, isIntegerType, int32Type, createPrimitive, isStringLike, isStructType, skipModifier, distinctBody, valueCopyRepr } from "../../checker/types";
 import { readonlyDataConstBinding } from "../../checker/constFold";
 import { nodeHasPositionalNew } from "./newExprLower";
 import { armReadsItsOwnValue, parkArmSources } from "./armTemps";
 import { moveDoWhileTestIntoBody, moveWhileTestIntoBody, wrapElseIfWhen } from "./jumpRetarget";
-import { isLowerableSpreadLiteral, beginSpreadLiteral, expandSpreadElement, endSpreadLiteral } from "../desugar/arraySpreadLower";
+import { isLowerableSpreadLiteral, beginSpreadLiteral, expandSpreadElement, endSpreadLiteral, accumulatorCall } from "../desugar/arraySpreadLower";
+import { userHookOf } from "./destructorLifting";
 import { spreadStructOf, expandObjectSpread } from "../desugar/objectSpreadLower";
 import { needsIntegerCompoundRewrite, needsIntegerUpdateRewrite, cloneIfPure } from "../coercion/intArithJS";
 import { cloneTargetIfPure } from "../place";
@@ -218,9 +219,41 @@ function bindToStatement(expr: Node, prefix: string, hoisted: Node[], ctx: Trans
 	return expr;
 }
 
+function holdsRaisingCall(n: Node): boolean {
+	return anyDescendant(n, raisingCallVerdict);
+}
+
+function runsUserDestroy(type: Type | null, open: Type[]): boolean {
+	let t = skipModifier(type);
+	if (t == null || open.includes(t)) return false;
+	open.push(t);
+	for (let layer: Type | null = t; layer != null; layer = distinctBody(layer) != null ? skipModifier(distinctBody(layer)) : null) {
+		if (userHookOf(layer, AttachedOp.AttachedDestructor) != null) return true;
+		t = layer;
+	}
+	const shape = valueCopyRepr(t);
+	if (shape != null && shape != t) return runsUserDestroy(shape, open);
+	if (t.kind == TypeKind.SizedArray) return runsUserDestroy(t.typeReturn, open);
+	if (!isStructType(t) && t.kind != TypeKind.Tuple && t.kind != TypeKind.Union) return false;
+	for (const child of t.typeChildren) {
+		if (runsUserDestroy(child, open)) return true;
+	}
+	return false;
+}
+
+function isDynamicArrayOfHookedValues(lit: Node): boolean {
+	if (lit.kind != NodeKind.ArrayLiteral || lit.nodeType == null) return false;
+	let t = lit.nodeType;
+	if (t.kind == TypeKind.Ref && t.typeReturn != null) t = t.typeReturn;
+	return t.kind == TypeKind.Array && runsUserDestroy(t.typeReturn, []);
+}
+
+// A dynamic array literal of values whose destroy runs a user hook, holding a raising call, is built one
+// element at a time: each call result is pushed as soon as it exists, so no call temporary is moved from
+// and destroyed on zeros. Numbers and counted refs destroy as a no-op there and keep the sized-once literal.
 function hoistLiteral(lit: Node, hoisted: Node[], ctx: TransformContext): Node {
 	callsToStatements += 1;
-	if (isLowerableSpreadLiteral(lit)) {
+	if (isLowerableSpreadLiteral(lit) || (isDynamicArrayOfHookedValues(lit) && holdsRaisingCall(lit))) {
 		hoistSpreadLiteralInOrder(lit, hoisted, ctx);
 		callsToStatements -= 1;
 		return lit;
@@ -235,6 +268,11 @@ function hoistLiteral(lit: Node, hoisted: Node[], ctx: TransformContext): Node {
 function hoistSpreadLiteralInOrder(lit: Node, hoisted: Node[], ctx: TransformContext): void {
 	const d = lit.data as ArrayLiteralData;
 	const accSym = beginSpreadLiteral(lit, ctx, hoisted);
+	if (!ctx.raiserBackend && !isLowerableSpreadLiteral(lit)) {
+		const room = makeNumber(d.elements.length, lit.location);
+		room.nodeType = int32Type();
+		hoisted.push(accumulatorCall("msGenericArrayReserveMore", accSym, lit.nodeType, room, lit.location));
+	}
 	for (let at = 0; at < d.elements.length; at += 1) {
 		const e = d.elements[at];
 		if (e != null) d.elements[at] = hoistTernaries(e, hoisted, ctx);

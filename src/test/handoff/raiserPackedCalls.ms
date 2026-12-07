@@ -394,3 +394,55 @@ test "raiserPackedCalls: ordinary closure calls the adapter not the shaped body"
 	assert vm.exitValue.kind == RaiserValueKind.Bool && vm.exitValue.intVal == 0;
 	rcDecref(vm.arrayHeap, vm.objectHeap, pair);
 }
+
+function pairMaker(): RaiserFunction {
+	const w = RaiserRegClass.Word;
+	return createRaiserFunction("pairMaker", [
+		raiserABC(RaiserOpcode.AddI64, 1, 0, 0),
+		raiserABC(RaiserOpcode.RetN, 0, 2, 0),
+	], [], 1, 0, 2, [w, w], [], { params: [scalar()], result: block(2) });
+}
+
+function shapedCaller(actual: RaiserCallShape, result: Type): RaiserFunction {
+	const s = createCompState();
+	const base = allocShapedCall(s, [wordType()], result, actual);
+	emitLoadConst(s, shapedArgumentBase(base, actual, 0), raiserInt(21));
+	emitShapedCall(s, base, 1, actual);
+	emitInst(s, raiserABC(RaiserOpcode.Halt, base + (actual.result.block ? 1 : 0), 0, 0));
+	return createRaiserFunction("shapedCaller", s.code, s.constants,
+		0, 0, s.regClasses.length, s.regClasses);
+}
+
+test "raiserPackedCalls: a call whose site matches the shaped callee binds as CallDirect and runs" {
+	const caller = shapedCaller({ params: [scalar()], result: block(2) }, pairType());
+	const vm = createVM(createRaiserModule("direct", [caller, pairMaker()], 0));
+	assert caller.code.filter((i) => i.op == RaiserOpcode.CallDirect).length == 1;
+	assert caller.code.filter((i) => i.op == RaiserOpcode.Call).length == 0;
+	execLoop(vm);
+	assert vm.error == "" && vm.exitValue.intVal == 42, vm.error;
+}
+
+test "raiserPackedCalls: a site whose shape differs from the callee stays Call and is refused" {
+	const caller = shapedCaller({ params: [scalar()], result: scalar() }, wordType());
+	const vm = createVM(createRaiserModule("mismatch", [caller, pairMaker()], 0));
+	assert caller.code.filter((i) => i.op == RaiserOpcode.CallDirect).length == 0;
+	assert caller.code.filter((i) => i.op == RaiserOpcode.Call).length == 1;
+	execLoop(vm);
+	assert vm.error.includes("span ABI call boundary shape mismatch"), vm.error;
+}
+
+test "raiserPackedCalls: a reloaded body of the same shape is followed from a CallDirect site" {
+	const w = RaiserRegClass.Word;
+	const caller = shapedCaller({ params: [scalar()], result: block(2) }, pairType());
+	const reloaded = createRaiserFunction("pairMaker", [
+		raiserABC(RaiserOpcode.AddI64, 1, 0, 0),
+		raiserABC(RaiserOpcode.AddI64, 1, 1, 0),
+		raiserABC(RaiserOpcode.RetN, 0, 2, 0),
+	], [], 1, 0, 2, [w, w], [], { params: [scalar()], result: block(2) });
+	const original = pairMaker();
+	const vm = createVM(createRaiserModule("reload", [caller, original, reloaded], 0));
+	assert caller.code.filter((i) => i.op == RaiserOpcode.CallDirect).length == 1;
+	original.forward = 2;
+	execLoop(vm);
+	assert vm.error == "" && vm.exitValue.intVal == 63, vm.error;
+}

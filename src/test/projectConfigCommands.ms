@@ -120,6 +120,68 @@ function buildCorrectness(): void {
 		"11|11|22|22|11", runs.map((out: string): string => lastLine(out)).join("|"));
 }
 
+function cSourceChecks(): void {
+	const dir = withDrive(`${root}/cSources`);
+	ensureDir(`${dir}/c`);
+	put(`${dir}/build.ms`, [
+		'import { configHeader, executable, library, Linkage, option, path, writeFiles } from "std/build";',
+		'const bias = option("bias", "what bfAdd adds", 100);',
+		'const config = configHeader({ includePath: "bias.h" });',
+		'config.addValue("BF_BIAS", bias);',
+		'const made = writeFiles();',
+		'const generated = made.add("gen.c", "int bfGen(void) { return 7; }\\n");',
+		'export const app = executable({ entry: path("app.ms") });',
+		'app.addCSourceFiles({ root: path("c"), files: ["mul.cpp"], flags: ["-std=c++17", "-DBF_CPP_ONLY"] });',
+		'app.addCSourceFiles({ root: path("c"), files: ["add.c"] });',
+		'app.addCSourceFile({ file: generated });',
+		'app.addIncludePath(config.getOutputDir());',
+		'app.addCMacro("BF_SCALE", "2");',
+		'export const clib = library({ linkage: Linkage.Static, entry: path("clib.ms") });',
+		'clib.addCSourceFiles({ root: path("c"), files: ["add.c"] });',
+		'clib.addIncludePath(config.getOutputDir());',
+		'clib.addCMacro("BF_SCALE", "2");',
+		'export const linked = executable({ entry: path("linked.ms"), link: [clib] });',
+		'export const absolute = executable({ entry: path("app.ms") });',
+		'if (option("absolute", "name a source by an absolute path", false)) absolute.addCSourceFiles({ root: path("c"), files: ["/tmp/add.c"] });',
+	].join("\n"));
+	put(`${dir}/c/add.h`, "int bfAdd(int a, int b);\nint bfMul(int a, int b);\nint bfGen(void);\n");
+	const addC = (extra: string): string => `#ifdef BF_CPP_ONLY\n#error another group's flags reached add.c\n#endif\n#include "add.h"\n#include "bias.h"\nint bfAdd(int a, int b) { return a + b + BF_BIAS + BF_SCALE${extra}; }\n`;
+	put(`${dir}/c/add.c`, addC(""));
+	put(`${dir}/c/mul.cpp`, "#ifndef BF_CPP_ONLY\n#error the group's flags did not reach mul.cpp\n#endif\n#include <vector>\nextern \"C\" int bfMul(int a, int b) { std::vector<int> v(1, a * b); return v[0]; }\n");
+	const externs = '@include("./c/add.h")\nextern function bfAdd(a: int32, b: int32): int32;\nextern function bfMul(a: int32, b: int32): int32;\nextern function bfGen(): int32;\n';
+	put(`${dir}/app.ms`, `${externs}console.log(\`\${bfAdd(1, 2)} \${bfMul(3, 4)} \${bfGen()}\`);\n`);
+	put(`${dir}/clib.ms`, "export function clibVersion(): int32 { return 1; }\n");
+	put(`${dir}/linked.ms`, `${externs}console.log(\`\${bfAdd(1, 2)}\`);\n`);
+	const built = (node: string, extra: string[]): string => run(dir, ["run", "--colors=off", "-j1",
+		`--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, ...extra, node]);
+	const first = built("app", []);
+	record("an executable node compiles the C and C++ sources it names, a generated one included, with its include path and macro",
+		"105 12 7", lastLine(first));
+	const again = built("app", []);
+	record("a no-change build reuses a node with C sources", "reused", reusedNodes(again).includes("app") ? "reused" : again);
+	put(`${dir}/c/add.c`, addC(" + 1"));
+	record("an edit of a C source a node names builds it again", "106 12 7", lastLine(built("app", [])));
+	record("a changed value of a generated header on a node's include path builds it again", "206 12 7", lastLine(built("app", ["-Dbias=200"])));
+	const plan = run(dir, ["build", "--colors=off", "--dry-run", "app"]).split("\n").filter((l: string): boolean => l.includes("app.ms")).join("|");
+	const switches = plan.replaceAll("\\", "/").split(" --")
+		.filter((w: string): boolean => w.startsWith("cflags=") || w.startsWith("compile="))
+		.map((w: string): string => w.startsWith("compile=") ? `compile=${w.split("/").pop()}` : w);
+	record("the flags of a source group go to that group's sources only",
+		"cflags=-std=c++17 -DBF_CPP_ONLY|compile=mul.cpp|cflags=|compile=add.c|cflags=|compile=gen.c", switches.join("|"));
+	record("an executable links a library node built from C sources", "106", lastLine(built("linked", [])));
+	const refused = run(dir, ["build", "--colors=off", "--list", "-Dabsolute"]);
+	record("an absolute path in addCSourceFiles stops configure naming it", "refused",
+		refused.includes("addCSourceFiles takes paths relative to root, and '/tmp/add.c' is absolute") ? "refused" : refused);
+
+	put(`${dir}/one.c`, "int bfOne(void) { return ONE; }\n");
+	put(`${dir}/one.h`, "int bfOne(void);\n");
+	put(`${dir}/direct.ms`, "@include(\"./one.h\")\nextern function bfOne(): int32;\nconsole.log(bfOne());\n");
+	const direct = (): string => lastLine(run(dir, ["run", "--colors=off", `--cache-dir=${dir}/directCache`, "--cflags=-DONE=41", "--compile=one.c", "direct.ms"]));
+	const before = direct();
+	put(`${dir}/one.c`, "int bfOne(void) { return ONE + 1; }\n");
+	record("--compile= builds a C source into the program with the --cflags= before it, and again after an edit", "41|42", `${before}|${direct()}`);
+}
+
 function commandEnvironmentCache(): void {
 	const dir = withDrive(`${root}/commandEnvironment`);
 	ensureDir(dir);
@@ -287,10 +349,15 @@ if (argv.includes("--command-env-cache")) {
 	commandEnvironmentCache();
 	report();
 }
+if (argv.includes("--c-sources")) {
+	cSourceChecks();
+	report();
+}
 buildCorrectness();
 if (argv.includes("--build-correctness")) report();
 projectBindingChecks();
 commandEnvironmentCache();
+cSourceChecks();
 
 ensureDir(`${root}/lib`);
 put(`${root}/lib/index.ms`, "export function hello(): string { return \"hi\"; }\n");

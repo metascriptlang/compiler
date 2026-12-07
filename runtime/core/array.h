@@ -176,6 +176,8 @@ int64_t msStringArrayCapacity(msStringArray* arr);
 /* ===== Ref Array ===== */
 
 void msRefArrayDestroy(msRefArray* arr);
+bool msRefArrayDropEdgesOf(void* owner, msRefArray* arr);
+bool msAcyclicRefArrayDropEdgesOf(void* owner, msRefArray* arr);
 void msRefArrayShrink(msRefArray* arr, int64_t newLen);
 void msRefArrayGrow(msRefArray* arr, int64_t newLen, void* value);
 void msRefArraySetLen(msRefArray* arr, int64_t newLen);

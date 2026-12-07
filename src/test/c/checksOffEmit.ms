@@ -1,4 +1,6 @@
-import { compileToC, compileToJSWithStd } from "../helpers";
+import { compileToC, compileToJSWithStd, builtModuleC } from "../helpers";
+import { cwd } from "std/process";
+import { writeFile, ensureDir, removeAll, readFile } from "std/fs";
 import { hostTargetInfo } from "../../checker/types";
 
 function emitted(source: string, danger: boolean): string {
@@ -102,5 +104,41 @@ test "@checks is refused at its declaration on every shape it cannot turn off" {
 	for (const m of misuses) {
 		const r = compileToC(m.source);
 		assert !r.ok && r.error.contains(m.refusal), `${m.source}\n${r.ok ? r.value : r.error}`;
+	}
+}
+
+const ucs2Program = `import { Buffer } from "std/core/buffer";
+const b = Buffer.fromString("héllo \u{1F600} ".repeat(50), "utf16le");
+console.log(b.toStringEncoded("utf16le", 0, b.length).length);`;
+
+const ucs2Names = ["ucs2Text", "unitAt", "pairsAt"];
+
+function carriesCheck(body: string): boolean {
+	return checksIn(body).length > 0 || body.contains("msAddI64(") || body.contains("msSubI32(");
+}
+
+test "the std UCS-2 decoder and its unit readers carry no check in --release" {
+	const c = builtModuleC("checksOffEmit", "ucs2", ucs2Program, ["--release"], "codec");
+	for (const name of ucs2Names) {
+		const bodies = bodiesOf(c, `${name}__`);
+		assert bodies.length == 1, `${name}\n${c}`;
+		assert !carriesCheck(bodies[0]), `${name}\n${bodies[0]}`;
+	}
+}
+
+test "the same decoder without @checks(false) carries its checks in --release" {
+	const source = readFile("std/core/buffer/codec.ms");
+	assert source.ok && source.value.contains("@checks(false)\n"), "std/core/buffer/codec.ms lost its @checks(false)";
+	const at = `${cwd()}/out/checksOffEmit/ucs2CheckedLib`;
+	removeAll(at);
+	ensureDir(at);
+	writeFile(`${at}/codec.ms`, source.value.replaceAll("@checks(false)\n", "").replaceAll("\"../", "\"std/core/"));
+	const c = builtModuleC("checksOffEmit", "ucs2Checked", `import { ucs2Text } from "../ucs2CheckedLib/codec";
+const bytes: uint8[] = [0x61, 0x00, 0x3D, 0xD8, 0x00, 0xDE];
+console.log(ucs2Text(bytes).length);`, ["--release"], "codec");
+	for (const name of ucs2Names) {
+		const bodies = bodiesOf(c, `${name}__`);
+		assert bodies.length == 1, `${name}\n${c}`;
+		assert carriesCheck(bodies[0]), `${name}\n${bodies[0]}`;
 	}
 }

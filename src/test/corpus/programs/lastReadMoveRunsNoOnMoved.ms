@@ -1,5 +1,4 @@
 // @skip-js: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): with a user onMoved on a struct the Raiser reads 0 from the moved value and ends with exit 139 (card 2026-11-03-raiser-onmoved-type-crashes-on-nil-address), on the installed build too
 // @stdout: lastRead: sunk=7 moved=0 dies=1
 // @stdout: forward: sunk=7 moved=0 dies=1
 // @stdout: inLoop: sunk=6 moved=0 dies=3

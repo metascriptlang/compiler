@@ -54,11 +54,14 @@ static int ms_random_fill(uint8_t *buf, size_t len) {
 #include <errno.h>
 #include <unistd.h>
 #include <sys/syscall.h>
+#include <sys/types.h>
+
+extern ssize_t getrandom(void *, size_t, unsigned int) __attribute__((weak));
 
 static int ms_random_fill(uint8_t *buf, size_t len) {
 	size_t done = 0;
 	while (done < len) {
-		long got = syscall(SYS_getrandom, buf + done, len - done, 0);
+		long got = getrandom ? (long)getrandom(buf + done, len - done, 0) : syscall(SYS_getrandom, buf + done, len - done, 0);
 		if (got > 0) {
 			done += (size_t)got;
 		} else if (got == 0 || (errno != EINTR && errno != EAGAIN)) {

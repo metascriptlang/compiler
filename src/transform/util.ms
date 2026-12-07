@@ -72,8 +72,17 @@ export function boxedInFuture(raw: Type | null, raiser: boolean): boolean {
 }
 
 export function refInFuture(raw: Type | null, raiser: boolean): boolean {
+	return !raiser && futureHeldRef(raw) != null;
+}
+
+// The reference a future's slot holds for a class or a class-or-null: both are one counted
+// reference in the slot, so both are owned and both read by copy.
+export function futureHeldRef(raw: Type | null): Type | null {
 	const t = futureRepr(raw);
-	return !raiser && t != null && t.kind == TypeKind.Ref;
+	if (t == null) return null;
+	if (t.kind == TypeKind.Ref) return t;
+	const held = t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : null;
+	return held != null && held.kind == TypeKind.Ref ? held : null;
 }
 
 // The future holds a value that has a destructor: the async writer makes it the
@@ -222,7 +231,7 @@ export function makeFutureDropClosure(t: Type | null, ctx: TransformContext, loc
 // future that took the drop, so the statement follows the one that sets the drop.
 export function makeValueTraceStmt(fut: Node, t: Type | null, ctx: TransformContext, loc: SourceLocation): Node | null {
 	if (t == null || !ownedInFuture(t, ctx.raiserBackend)) return null;
-	const repr = futureRepr(t)!;
+	const repr = futureHeldRef(t) ?? futureRepr(t)!;
 	let proc = "";
 	if (refInFuture(t, ctx.raiserBackend) && !isAtomicRef(repr) && !(repr.sym != null && repr.sym.symbolKind == SymbolKind.Actor) && canFormAcycle(repr, ctx.cyclicCache, ctx.acyclicCache)) {
 		proc = "msFutureValueTracedAsRef";
@@ -237,6 +246,55 @@ export function makeOwnsValueCheck(fut: Node, loc: SourceLocation): Node {
 	const call = makeCall(runtimeRef("msFutureOwnsValue", loc), [fut], loc);
 	call.nodeType = booleanType();
 	return call;
+}
+
+function isNarrowIntFuture(raw: Type | null): boolean {
+	const t = futureRepr(raw);
+	if (t == null) return false;
+	const k = literalBase(t).kind;
+	return k == TypeKind.Int8 || k == TypeKind.Int16 || k == TypeKind.Uint8 || k == TypeKind.Uint16;
+}
+
+// The value in the slot read at its own width, as an expression; a failed future raises and yields the zero.
+function makeFutureSlotCopy(fut: () => Node, t: Type, loc: SourceLocation): Node {
+	const at = makeCall(runtimeRef("msFutureValueAt", loc), [fut()], loc);
+	at.nodeType = createPtr(voidType());
+	const slot = makeHiddenDeref(makeHiddenStdConv(at, createVar(t), loc), loc);
+	slot.nodeType = t;
+	const failed = makeCall(runtimeRef("msFutureCheckErr", loc), [fut()], loc);
+	failed.nodeType = booleanType();
+	const read = makeConditional(failed, makeDefaultValue(t, loc), slot, loc);
+	read.nodeType = t;
+	return read;
+}
+
+// The read of a finished future for a reader that is not the copy of an owning future: the typed
+// routine for the value, or the slot's raw bits taken out of the future. `waits` reads through
+// msWaitFor, which also runs the callbacks queued behind the await; otherwise the raw read is
+// msFutureRead, and a value the future does not own is copied so a second read finds it.
+export function makeFutureTakeRead(fut: () => Node, t: Type, waits: boolean, raiser: boolean, loc: SourceLocation): Node {
+	const readFn = typedFutureReadFn(t);
+	if (readFn != "") {
+		if (!raiser && isNarrowIntFuture(t)) return makeFutureSlotCopy(fut, t, loc);
+		const typed = makeCall(runtimeRef(readFn, loc), [fut()], loc);
+		typed.nodeType = t;
+		return typed;
+	}
+	if (!waits && !ownedInFuture(t, raiser) && !raiser) return makeFutureSlotCopy(fut, t, loc);
+	const raw = makeCall(runtimeRef(waits ? "msWaitFor" : "msFutureRead", loc), [fut()], loc);
+	raw.nodeType = createPtr(voidType());
+	return unboxVoidPtrToTyped(raw, t, raiser, loc);
+}
+
+// msPromiseRead<T>: the value of a finished promise. An owning future keeps its value and is
+// copied from; any other read goes through makeFutureTakeRead.
+export function makeFutureRead(fut: () => Node, t: Type, raiser: boolean, loc: SourceLocation): Node {
+	const take = makeFutureTakeRead(fut, t, false, raiser, loc);
+	if (!ownedInFuture(t, raiser)) return take;
+	const copy = makeFutureCopyRead(fut(), t, raiser, loc);
+	const read = makeConditional(makeOwnsValueCheck(fut(), loc), copy, take, loc);
+	read.nodeType = t;
+	return read;
 }
 
 // Value-layout types — passed by-value or via NRVO out-param, NOT as void*.

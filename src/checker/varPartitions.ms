@@ -1733,9 +1733,31 @@ function handOff(u: BorrowUnit, src: Node | null, keep: int32[]): void {
 	while (n != null && (n.kind == NodeKind.HiddenStdConv || n.kind == NodeKind.HiddenSubConv)) {
 		n = (n.data as HiddenStdConvData).convExpr;
 	}
-	if (n == null || n.kind != NodeKind.Identifier || n.resolvedSym == null) return;
-	if (!ownsStorage(n.resolvedSym.symbolType)) return;
-	potentialMutation(u.p, n.resolvedSym, n, "", keep);
+	if (n == null) return;
+	if (n.kind == NodeKind.Identifier) {
+		if (n.resolvedSym == null || !ownsStorage(n.resolvedSym.symbolType)) return;
+		potentialMutation(u.p, n.resolvedSym, n, "", keep);
+		return;
+	}
+	const root = valuePathRoot(n);
+	if (root == null || !ownsStorage(n.nodeType)) return;
+	const own = unwrapped(n.nodeType);
+	if (own != null && own.kind == TypeKind.Ref) return;
+	potentialMutation(u.p, root, n, pathOf(n), keep);
+}
+
+function valuePathRoot(node: Node): Symbol | null {
+	let n = node;
+	while (true) {
+		let object: Node;
+		if (n.kind == NodeKind.MemberExpr) object = (n.data as MemberExprData).object;
+		else if (n.kind == NodeKind.ArrayAccess && !isSlice(n)) object = (n.data as ArrayAccessData).array;
+		else return null;
+		const held = unwrapped(object.nodeType);
+		if (held == null || held.kind == TypeKind.Ref) return null;
+		if (object.kind == NodeKind.Identifier) return object.resolvedSym;
+		n = object;
+	}
 }
 
 function scopeOf(u: BorrowUnit, sym: Symbol | null): int32[] {

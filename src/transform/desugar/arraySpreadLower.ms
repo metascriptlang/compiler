@@ -113,7 +113,7 @@ function plainRunAfter(elements: Node[], index: number): number {
 	return count;
 }
 
-function accumulatorCall(name: string, accSym: Symbol, accT: Type | null, arg: Node, loc: SourceLocation): Node {
+export function accumulatorCall(name: string, accSym: Symbol, accT: Type | null, arg: Node, loc: SourceLocation): Node {
 	const acc = typedRef(accSym, accT, loc);
 	const target = isRefArray(accT) ? acc : makeHiddenAddr(acc, loc);
 	return makeExprStmt(makeCall(runtimeRef(name, loc), [target, arg], loc), loc);

@@ -1,5 +1,4 @@
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): a union's onDestroy run for a class field reads no member on the Raiser; card 2026-11-11-raiser-union-hook-of-a-class-field-reads-no-member
 // @stdout: plain call 2 field 6 | gen call 8 field 24
 // note: a union's onDestroy also runs on the moved-from value, as a struct's does; reading that value through another
 // union (here a parameter typed with the union's members) finds no member and adds nothing, instead of stopping the

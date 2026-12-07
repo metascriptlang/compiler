@@ -1,14 +1,15 @@
-import { Node, NodeKind, CallExprData, NumberLiteralData, MemberExprData, ArrayAccessData, HiddenDerefData, HiddenStdConvData, SymbolFlag, SymbolKind, AttachedOp, Symbol, Type, TypeKind, TypeFlag } from "../../ast/node";
+import { Node, NodeKind, CallExprData, NumberLiteralData, MemberExprData, ArrayAccessData, HiddenDerefData, HiddenStdConvData, SymbolFlag, AttachedOp, Symbol, Type, TypeKind, TypeFlag } from "../../ast/node";
 import { hasFlag } from "../../checker/symbol";
 import { declaresUserHook } from "../../checker/instantiate";
 import { isMaybeType, isStructType, isIterator, isIteratorResult, needsValueCopy, isPlainDataType, valueCopyRepr, distinctBody, skipModifier, matchUnionBehindInstance } from "../../checker/types";
 import { RaiserOpcode, RaiserRegClass, inRefFile, raiserABC } from "../../raiser/bytecode";
 import { raiserConstString, raiserNil, RaiserValueKind } from "../../raiser/value";
 import { RaiserCompState, emitInst, allocBlock, allocDyn, allocRef, allocWord, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, allocBool, allocReg, classOfReg, resolveLocal, resolveGlobal, addConst, getRaiserModulePath } from "./context";
-import { getOpByKey } from "../c/types";
+import { getOpByKey, requireOpByKey } from "../c/types";
+import { makeCall, makeTypedIdentResolved } from "../../transform/util";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
 import { isUnionSlotLocation } from "../../analyzer/alias";
-import { userHookOf } from "../../transform/lowering/destructorLifting";
+import { userHookOf, maybePayloadRunsCopyHook } from "../../transform/lowering/destructorLifting";
 import { storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex } from "./expressions";
 import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted } from "./packedValues";
 import { fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements } from "./valueCopy";
@@ -93,7 +94,8 @@ function emitClear(s: RaiserCompState, name: string, arg: Node, leavesEmptyArray
 		if (needsValueCopy(place.nodeType) && !movedIntoPackedStorage(s, place)) emitKeptCopy(s, name, place);
 		return;
 	}
-	if (needsValueCopy(place.nodeType) && !(leavesEmptyArray && (isArrayType(place.nodeType) || nullIsZeroValue(place.nodeType)))) {
+	const nilIsZero = nullIsZeroValue(place.nodeType);
+	if (needsValueCopy(place.nodeType) ? !(leavesEmptyArray && (isArrayType(place.nodeType) || nilIsZero)) : !leavesEmptyArray && nilIsZero) {
 		const cleared = allocReg(s, RaiserRegClass.Ref);
 		emitLoadConst(s, cleared, raiserNil());
 		emitPlaceStore(s, name, place, cleared);
@@ -271,6 +273,11 @@ function isCopiedAsValue(type: Type | null): boolean {
 	return isMaybeHeld(type) || (t != null && t.kind == TypeKind.Union && (t.typeFlags.has(TypeFlag.ValueUnion) || raiserFlatCellUnion(t)));
 }
 
+function copiesThroughArmHook(type: Type | null): boolean {
+	const held = skipModifier(type);
+	return held != null && maybePayloadRunsCopyHook(held);
+}
+
 function isArrayType(type: Type | null): boolean {
 	const t = valueCopyRepr(type);
 	return t != null && t.kind == TypeKind.Array;
@@ -319,13 +326,9 @@ function runsUserDestroy(type: Type | null, open: Type[]): boolean {
 	return false;
 }
 
-function isAuthorLocal(sym: Symbol): boolean {
-	return sym.symbolKind != SymbolKind.Temp && !hasFlag(sym, SymbolFlag.HoistedCall);
-}
-
 function runsHookOnZeros(s: RaiserCompState, arg: Node): boolean {
 	const place = placeOf(arg);
-	return localOfPlace(s, place) >= 0 && isAuthorLocal(place.resolvedSym!) && nullIsZeroValue(place.nodeType) && runsUserDestroy(place.nodeType, []);
+	return localOfPlace(s, place) >= 0 && nullIsZeroValue(place.nodeType) && runsUserDestroy(place.nodeType, []);
 }
 
 function isOpOf(type: Type, op: AttachedOp, sym: Symbol): boolean {
@@ -377,6 +380,37 @@ function isArraySink(call: CallExprData): boolean {
 	return type != null && (isSizedArrayType(type) || isArrayType(type)) && !runsDistinctHook(call, type) && isOpOf(type, AttachedOp.AttachedSink, sym);
 }
 
+function isDistinctSink(call: CallExprData): boolean {
+	const sym = call.callee.resolvedSym;
+	if (sym == null || !hasFlag(sym, SymbolFlag.GeneratedOp) || call.arguments.length != 2) return false;
+	const type = skipModifier(placeOf(call.arguments[0]).nodeType);
+	return type != null && isCellType(type) && runsDistinctHook(call, type) && getOpByKey(type, AttachedOp.AttachedSink) == sym;
+}
+
+function isHookedDistinctSink(call: CallExprData): boolean {
+	return isDistinctSink(call) && userHookAt(placeOf(call.arguments[0]).nodeType!, AttachedOp.AttachedSink) == null;
+}
+
+function isUserSinkOfDistinct(call: CallExprData): boolean {
+	return isDistinctSink(call) && userHookAt(placeOf(call.arguments[0]).nodeType!, AttachedOp.AttachedSink) != null;
+}
+
+// The reference's sink of a type with its own destroy is `=destroy(dest)` then the store of the source's bits; the held cell is
+// destroyed whole before the source's cell takes its place, so the hook sees the value the slot held.
+function emitHookedDistinctSink(s: RaiserCompState, call: Node, d: CallExprData): void {
+	const name = d.callee.resolvedSym!.name;
+	const dest = d.arguments[0];
+	emitMaterialize(s, name, dest);
+	const held = refRegister(s, name, dest);
+	const incoming = refRegister(s, name, d.arguments[1]);
+	emitInst(s, raiserABC(RaiserOpcode.BneR, held, incoming, 1));
+	const toEnd = emitJumpPlaceholder(s);
+	const destroy = makeCall(makeTypedIdentResolved(requireOpByKey(skipModifier(placeOf(dest).nodeType)!, AttachedOp.AttachedDestructor), null, call.location), [dest], call.location);
+	compileExpr(s, destroy);
+	emitPlaceStore(s, name, placeOf(dest), incoming);
+	patchJumpTo(s, toEnd, codeLen(s));
+}
+
 function isCopyIntoAggregate(call: CallExprData): boolean {
 	const sym = call.callee.resolvedSym;
 	if (sym == null || !hasFlag(sym, SymbolFlag.GeneratedOp) || call.arguments.length != 2) return false;
@@ -408,6 +442,13 @@ function emitUnownedAssign(s: RaiserCompState, name: string, dest: Node, src: No
 	emitInst(s, raiserABC(RaiserOpcode.Move, old, held, 0));
 	emitPlaceStore(s, name, placeOf(dest), incoming);
 	emitInst(s, raiserABC(RaiserOpcode.UnownedRc, old, 0, 0));
+}
+
+// A move temp bound to a local of a type with a user move hook: the hook runs on the source's own cell, so the temp takes a copy of it first.
+export function movesFromHookedLocal(node: Node, initializer: Node): boolean {
+	const sym = node.resolvedSym;
+	if (sym == null || !hasFlag(sym, SymbolFlag.SinkTemp) || initializer.kind != NodeKind.Identifier || node.nodeType == null) return false;
+	return userHookAt(node.nodeType, AttachedOp.AttachedWasMoved) != null;
 }
 
 function isHooklessCellWasMoved(call: CallExprData): boolean {
@@ -477,15 +518,24 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 	}
 	if (isCellHook(d, SymbolFlag.WasMovedOp)) {
 		const movedByHook = s.hookMovedAt == codeLen(s) && s.hookMovedReg == localOfPlace(s, placeOf(d.arguments[0]));
+		const moveTemp = moveTempOf(s, placeOf(d.arguments[0]));
 		const held = refRegister(s, d.callee.resolvedSym!.name, d.arguments[0]);
 		const isNil = allocBool(s);
 		emitInst(s, raiserABC(RaiserOpcode.IsKind, isNil, held, RaiserValueKind.Nil as number));
 		const callHook = emitBranchIfFalsy(s, isNil);
 		const toEnd = emitJumpPlaceholder(s);
 		patchJumpTo(s, callHook, codeLen(s));
+		if (moveTemp >= 0) {
+			const copied = emitValueCopy(s, held, placeOf(d.arguments[0]).nodeType);
+			if (copied != held) emitInst(s, raiserABC(RaiserOpcode.Move, moveTemp, copied, 0));
+		}
 		compileExpr(s, call);
 		if (movedByHook) emitInst(s, raiserABC(RaiserOpcode.WasMoved, held, 1, 0));
 		patchJumpTo(s, toEnd, codeLen(s));
+		return true;
+	}
+	if (isHookedDistinctSink(d)) {
+		emitHookedDistinctSink(s, call, d);
 		return true;
 	}
 	if (isLiftedCellSink(d)) {
@@ -499,12 +549,13 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 		emitClear(s, hookName, d.arguments[0], false);
 		return true;
 	}
-	if (isLiftedCellOp(d, AttachedOp.AttachedAsgn) && isCopiedAsValue(placeOf(d.arguments[0]).nodeType) && userHookAt(placeOf(d.arguments[0]).nodeType!, AttachedOp.AttachedAsgn) == null) {
+	if (isLiftedCellOp(d, AttachedOp.AttachedAsgn) && isCopiedAsValue(placeOf(d.arguments[0]).nodeType) && !copiesThroughArmHook(placeOf(d.arguments[0]).nodeType) && userHookAt(placeOf(d.arguments[0]).nodeType!, AttachedOp.AttachedAsgn) == null) {
 		emitCopyValue(s, d.callee.resolvedSym!.name, d.arguments[0], d.arguments[1]);
 		return true;
 	}
-	if (isLiftedCellOp(d, AttachedOp.AttachedAsgn) || isLiftedCellOp(d, AttachedOp.AttachedSink) || isSizedArrayCopy(d) || isCopyIntoAggregate(d)) emitMaterialize(s, d.callee.resolvedSym!.name, d.arguments[0]);
-	if (isLiftedCellOp(d, AttachedOp.AttachedSink)) {
+	const userSinkOfDistinct = isUserSinkOfDistinct(d);
+	if (isLiftedCellOp(d, AttachedOp.AttachedAsgn) || isLiftedCellOp(d, AttachedOp.AttachedSink) || userSinkOfDistinct || isSizedArrayCopy(d) || isCopyIntoAggregate(d)) emitMaterialize(s, d.callee.resolvedSym!.name, d.arguments[0]);
+	if (isLiftedCellOp(d, AttachedOp.AttachedSink) || userSinkOfDistinct) {
 		compileExpr(s, call);
 		const source = localOfPlace(s, placeOf(d.arguments[1]));
 		if (source >= 0) {

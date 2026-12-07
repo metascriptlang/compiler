@@ -3793,6 +3793,7 @@ C, `--danger`, JS, ESM and the Raiser with identical output.
 | Memory mode | `drc`, `none`, `manual`, plus `mm=drc` |
 | Build mode | `debug`, `release`, `danger`, plus `mode=release` |
 | Hot code reload | `hcr` under `--hcr` |
+| Sanitizer | `asan`, `tsan`, `ubsan` for each of `address`, `thread`, `undefined` in `--sanitize=` on a C build; no name on JS or the Raiser, which link none |
 | JS runs under node | `nodejs` when `msc run` or `msc test` builds JS, which node runs; a JS build for node by other means (`msc build --target=js` then `node`) passes `-d:nodejs` |
 | Command line | `-d:myFlag`, `-d:tier=3`, `--define:name=value` |
 | Project `build.ms` | `defines: { programId: "Fg6P…", tier: 2, fast: true }` |
@@ -3804,11 +3805,26 @@ user has not set. `msc --help-defines` lists everything currently defined.
 
 `nodejs` follows Nim, which defines it when `-r` runs a JS build (`commands.nim` `run`, `backend`): std takes node's own APIs under it and stays portable (browser, WebCrypto) without it. Measured 2026-11-10 on an rtx candidate with `when (nodejs) { console.log("node build"); } else { console.log("portable build"); }`: `msc run --target=js` prints `node build`, `msc build --target=js` then `node` prints `portable build`, the same with `-d:nodejs` prints `node build`, and `msc run` on C prints `portable build`.
 
+Measured 2026-12-07 on an rtx candidate with `when (asan) { console.log("asan"); } when (tsan) { console.log("tsan"); } when (ubsan) { console.log("ubsan"); } console.log("end");`: `msc run --cc=clang` prints `end`, and `--sanitize=address`, `--sanitize=thread`, `--sanitize=undefined`, `--sanitize=address,undefined` print `asan end`, `tsan end`, `ubsan end`, `asan ubsan end`; the installed compiler printed `end` on all. The default debug build's own undefined-behaviour checks are not `--sanitize` and define no name. The heap variant, the DRC ledger and the DRC stat are not options of msc; a program reads them as `-d:` defines (`-d:drcLedger`, `-d:drcStat`, `-d:MS_HEAP_USE_MALLOC` print true on C; JS and the Raiser not run with them), and the C runtime still reads `--passC=-D…`, which a `when` does not see.
+
 `-d:my-flag` is normalized to `my_flag`, since `my-flag` lexes as a subtraction.
 
 > `@target(...)` and `@platform(...)` were retired 2026-08-09 in favour of `when`.
 > `@target` never gated anything (the name was accepted, the filter was never
 > written); `@platform` gated directives only. Both now raise an error pointing here.
+
+### `@intDefine` — a const that takes a define
+
+```typescript
+@intDefine const drcLedgerSetSize: uint64 = 1048576;
+let set: uint8[drcLedgerSetSize];
+```
+
+`-d:drcLedgerSetSize=65536`, or `drcLedgerSetSize: 65536` in the `defines` of `build.ms`, gives the const that value; with no define of that name it keeps its initializer. The define is the const's own name and the value is an ordinary compile-time integer constant, so it folds wherever a const with a literal initializer folds (a fixed array's dimension, arithmetic). It is a port of the reference's `{.intdefine.}` const; a `when` is cut at parse from the define table (§Flags), so `when (drcLedgerSetSize == 65536)` reads the define's text and is false when the initializer is in use.
+
+Only a module-level `const` with an integer type (`int8` to `uint64`) and an integer literal initializer takes it; any other place is an error naming the case (`@intDefine applies to a module-level const`, `takes an integer type`, `takes an integer literal initializer`, `takes no arguments`). A define that is not a decimal integer (`abc`, `0x10`, `1.5`, empty, or a valueless `-d:N`, which is `true`) is an error naming the const and the text, as in the reference. A value outside the declared type is an error too, where the reference keeps it (its `int8` const printed 200 for `-d:N=200`); a sign and `_` between digits are accepted as the reference's `parseInt` does.
+
+Measured 2026-12-07 on an rtx candidate (tree of this change), `@intDefine const N: uint64 = 4; const buf: uint8[N] = [0, 0, 0, 0]; console.log(`len ${buf.length}`);`: `msc run` prints `len 4`, and `len 6` with `-d:N=6`, on C, `--target=js` and `--target=raiser` alike; the installed compiler refuses it on all three with `Decorators are not valid here`. Corpus `intDefineSizesAnArray` (a `build.ms` define of 6) prints `6 9 12 defined` and `intDefineKeepsItsInitializer` prints `4 9 8 default` on the same three backends. `src/test/lang/intDefine.ms` asserts `msSizedArray_uint8_t_4` and `msSizedArray_uint8_t_6` in the emitted C, the refusals above (`was set to 256, outside uint8`, `was set to an invalid integer: 'abc'`), and was red on the old checker sources (7 of 7 failed) and green on the new (5952 of 5952 tests in the run). Not measured: `strdefine` and `booldefine` (not ported), a `--hcr` build, macOS and Windows.
 
 ## Hot Code Reload (`--hcr`)
 
@@ -4036,13 +4052,20 @@ callback, because the JS code could read or write the original: `a JS function w
 'bump' holds a copy of its Span, so a JS write to the array would be lost: take a Vec in 'bump',
 or call it from a function without a Span`. An awaited `Promise` of an enum, nullable too, gives
 the same member on C and JS (`msc run` of `await` on `Promise<Color>` and `Promise<Color | null>`
-printed `1` and `true true` on both, installed compiler `d1989d484d0`, 2026-12-05).
+printed `1` and `true true` on both, installed compiler `d1989d484d0`, 2026-12-05); across the
+boundary, wasm-placed code awaiting a JS function's `Promise` of an exported enum is
+`wasmmix/programs/jsCallEnum`.
 
-JS-side code of a module that holds `@wasm` functions, or that one imports, may call such an
-extern too, at the top level, in a function or in a module variable's initializer, when its
-parameters and result are among the copies above. One that takes a closure, returns a `Promise` or
-passes a JS object, and a JS-only class, variable or function with a body, is named only from code
-under the same `when (js)`, or from a module without `@wasm` functions:
+JS-side code of a module that holds `@wasm` functions, or that one imports, directly or through
+other imports, may call such an extern too, at the top level, in a function or in a module variable's initializer, when its
+parameters and result are among the copies above. One that takes a closure, returns a `Promise`,
+passes a JS object or has overloads, and a JS-only class, variable or function with a body, is
+named from top-level code, from code under the same `when (js)`, or from a module that neither
+holds `@wasm` functions nor is imported, directly or not, by one that does; from a function or an
+initializer anywhere else the mixed build stops with the wasm half's `Undefined variable 'f'`
+(an overloaded `f`, rtx, 2026-12-06). Top-level code may name it because the wasm half drops it
+unchecked: `jsEach(2, (i: int32): void => { … })` at the top of a file beside `@wasm` functions
+prints `each 0` and `each 1` mixed, as all-JS (`wasmmix/programs/jsOnlyClosureTop`).
 
 ```ms
 when (js) {
@@ -4301,7 +4324,7 @@ and `refusedClosureField`; a function JS keeps is `jsFunctionKept`, `jsFunctionK
 its example, with a driver that calls `onTick` with 2, 3 and, after `uninstall()`, 4, printed
 `total 2`, `total 5` and the throw built mixed (also `--release` and `--danger`), and `total 2`,
 `total 5`, `total 9` with `--wasm-placement=off` (m1m, 2026-12-03, tree `dbd0221f9212`, the driver
-in a second module; with the driver's calls at the top of the same file it is `topLevelJsOnlyKept`); JS-side code naming a JS-only extern beside `@wasm` functions is `topLevelJsOnly` and `jsOnlyNamedJsSide`; a callback's `Span` view is `callbackSpanViews` and `callbackSpanGrowth`; the
+in a second module; with the driver's calls at the top of the same file it is `topLevelJsOnlyKept`, mixed column only, its driver also printing `called`); JS-side code naming a JS-only extern beside `@wasm` functions is `topLevelJsOnly` and `jsOnlyNamedJsSide`; a callback's `Span` view is `callbackSpanViews` and `callbackSpanGrowth`; the
 `ref`, `out` and `sink` rows and their refusals are `refOutScalars`, `refOutStructs`, `sinkCopies`,
 `refusedModes`, `refAliased`, `keptCallbackDuringRef` and `refForeign`. On m1m 2026-11-09, main
 `379c2cb440b`: all 93 programs and the units, 188/188, pass. Not run:
@@ -5930,6 +5953,26 @@ The card's other shape, an `extern function` parameter written as a closure type
 that takes a plain pointer (`cmp: (a: Ptr<void>, b: Ptr<void>) => int32` bound to `qsort`), still
 fails in the C compiler: the declaration says the C function takes a closure, and a foreign
 declaration is trusted. Write `CFunction<…>` there.
+
+#### Functions that raise nothing: `NoThrow<F>`
+
+`NoThrow<F>` is the function type `F` that raises nothing, the counterpart of `raises: []` on a proc type: a call through a `NoThrow` value carries no error-flag test and does not make its caller a raiser. It wraps a closure type or `CFunction<F>`:
+
+```ms
+type Visit = NoThrow<CFunction<(p: Ptr<void>) => void>>;
+struct Table { visit: Visit; }
+function calm(p: Ptr<void>): void { }
+const t: Table = { visit: calm };   // converts: the checker sees calm raise nothing
+function run(t: Table, p: Ptr<void>): void { t.visit(p); }   // no test after the call; run is not a raiser
+```
+
+- A function value converts to `NoThrow<F>` only where the checker sees it raise nothing: a module function, an extern without `@throws`, or a lambda whose body raises nothing. One that throws, calls a raiser or is marked `@throws` is refused naming the cause; a function value of unknown raises (a `CFunction<F>` parameter) is refused. `x as NoThrow<F>` asserts it, unchecked.
+- The refusal runs at every slot site tested: argument (generic and not), `return`, array element and `push`, default parameter, nested literal field, both arms of a conditional, both sides of `??`, class field initializer, assignment to a variable or a field.
+- A `NoThrow<F>` value converts to `F`. `Box<NoThrow<F>>` and `Box<F>`, and `NoThrow<F>[]` and `F[]`, are distinct and refused in both directions. A generic struct field `NoThrow<CFunction<(x: T) => void>>` holds the quiet function through each instance.
+- `type Wrap<F> = NoThrow<F>` is refused (`NoThrow<F> takes a function type, got 'F'`), as `CFunction<F>` and `Sendable<F>` refuse a type parameter.
+- The verdict is read off the callee expression's type: field, parameter, local, cast, `!`, an `if` narrowing and a call result.
+
+Measured 2026-12-06 on m1m with a candidate of `wt/std-ms-string-lane-nothrow`: `src/test/c/raiseChecks.ms` 26/26 (3 of the 4 new tests red on the base `raises.ms`); `src/test/handoff/noThrowSites.ms` 6/6; corpus `noThrowFunctionValue` prints `55 110 55 54 33` on c, danger, js, esm and the Raiser. Not verified: a `NoThrow` value on the Raiser called with a call as its argument stops at module init with `Move … across register classes` (`noThrowFunctionValueNestedCall`, `@xfail(raiser)`; the same call through `CFunction<F>` runs); a conditional arm that is itself a `NoThrow` value.
 
 #### Extern structs
 

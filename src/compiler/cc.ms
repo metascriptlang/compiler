@@ -810,6 +810,7 @@ export function trimRootList(opts: CliOptions): string[] {
 }
 
 const MACOS_MAIN_THREAD_STACK_16MB = "-Wl,-stack_size,0x1000000";
+const WINDOWS_MAIN_THREAD_STACK_16MB = "-Wl,--stack,16777216";
 
 // Build link-phase flags (adds passL + strip on top of compile flags).
 //
@@ -861,6 +862,7 @@ export function cliLinkFlags(base: string, opts: CliOptions, forceExe: boolean =
 		if (!isZigCC(getCompilerName(opts.ccCompiler, opts.ccBinary))) {
 			flags = appendFlag(flags, "-Wl,-Bstatic -lpthread");
 		}
+		if (opts.ccCompiler == CC_PREPARED && !flags.split(" ").includes("-shared")) flags = appendFlag(flags, WINDOWS_MAIN_THREAD_STACK_16MB);
 	} else if (opts.targetOs == "darwin" || opts.targetOs == "macos") {
 		flags = appendFlag(flags, "-Wl,-dead_strip");
 		if (opts.ccCompiler == CC_PREPARED && !flags.split(" ").includes("-shared")) flags = appendFlag(flags, MACOS_MAIN_THREAD_STACK_16MB);
@@ -883,6 +885,20 @@ test "a prepared macOS executable asks for the 16 MB main-thread stack, a librar
 	opts.ccCompiler = CC_PREPARED;
 	opts.targetOs = "linux";
 	assert !cliLinkFlags("", opts).contains("-stack_size");
+}
+
+test "a prepared Windows executable asks for the 16 MB main-thread stack, a library and other compilers do not" {
+	const opts = newCliOptions();
+	opts.targetOs = "windows";
+	opts.ccCompiler = CC_PREPARED;
+	assert cliLinkFlags("", opts).contains("-Wl,--stack,16777216");
+	opts.appMode = "lib";
+	assert !cliLinkFlags("", opts).contains("--stack");
+	assert cliLinkFlags("", opts, true).contains("-Wl,--stack,16777216");
+	opts.appMode = "console";
+	opts.ccCompiler = 0;
+	opts.ccBinary = "zig cc";
+	assert !cliLinkFlags("", opts).contains("--stack");
 }
 
 // Build all flags for single-file compile+link (cmdRun).
@@ -1468,15 +1484,36 @@ export function objectCompileArgsKey(ccOption: number, ccBinary: string, isCpp: 
 }
 
 export function compileDirKey(lead: string[], trail: string[]): string {
+	const args = lead.concat(trail);
+	const maps: string[] = [];
 	let debugInfo = false;
-	for (const arg of lead.concat(trail)) {
-		if (arg.startsWith(PREFIX_MAP) || arg.startsWith("-fdebug-prefix-map=") || arg.startsWith("-fdebug-compilation-dir")) return "";
-		if (arg.startsWith("-g") && arg != "-g0" && !arg.startsWith("-gno-")) debugInfo = true;
+	let fixed = "";
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i];
+		if (arg.startsWith(PREFIX_MAP)) maps.push(arg.slice(PREFIX_MAP.length, arg.length));
+		else if (arg.startsWith(DEBUG_PREFIX_MAP)) maps.push(arg.slice(DEBUG_PREFIX_MAP.length, arg.length));
+		else if (arg.startsWith(DEBUG_DIR + "=")) fixed = arg.slice(DEBUG_DIR.length + 1, arg.length);
+		else if (arg == DEBUG_DIR && i + 1 < args.length) fixed = args[i + 1];
+		else if (arg.startsWith("-g") && arg != "-g0" && !arg.startsWith("-gno-")) debugInfo = true;
 	}
-	return debugInfo ? ` | compile-dir ${cwd()}` : "";
+	if (!debugInfo) return "";
+	return ` | compile-dir ${fixed != "" ? fixed : mappedDir(cwd(), maps)}`;
+}
+
+function mappedDir(dir: string, maps: string[]): string {
+	for (let i = maps.length - 1; i >= 0; i--) {
+		const eq = maps[i].indexOf("=");
+		if (eq <= 0) continue;
+		const from = maps[i].slice(0, eq);
+		const rest = dir.slice(from.length, dir.length);
+		if (dir.startsWith(from) && (rest == "" || rest.startsWith("/") || rest.startsWith("\\") || from.endsWith("/"))) return `${maps[i].slice(eq + 1, maps[i].length)}${rest}`;
+	}
+	return dir;
 }
 
 const PREFIX_MAP = "-ffile-prefix-map=";
+const DEBUG_PREFIX_MAP = "-fdebug-prefix-map=";
+const DEBUG_DIR = "-fdebug-compilation-dir";
 
 function keyedArgs(args: string[]): string[] {
 	return withoutIncludeDirs(prefixMapsByToken(args));
@@ -2488,12 +2525,25 @@ test "trim mode maps the project root before the support and package roots, whic
 	assert trimPrefixMapFlags("clang", "", "/opt/msc", "").length == 1;
 }
 
-test "a debug object key names the compile directory unless a prefix map or a fixed debug directory hides it" {
-	assert compileDirKey(["-O0", "-g"], []) == ` | compile-dir ${cwd()}`;
-	assert compileDirKey(["-gdwarf-4"], ["-O0"]) == ` | compile-dir ${cwd()}`;
+test "a debug object key names the compile directory as the build's prefix maps map it" {
+	const dir = cwd();
+	const parent = dir.slice(0, dir.lastIndexOf("/"));
+	const leaf = dir.slice(dir.lastIndexOf("/"), dir.length);
+	assert compileDirKey(["-O0", "-g"], []) == ` | compile-dir ${dir}`;
+	assert compileDirKey(["-gdwarf-4"], ["-O0"]) == ` | compile-dir ${dir}`;
 	assert compileDirKey(["-O2"], []) == "";
-	assert compileDirKey(["-O0", "-g", "-ffile-prefix-map=/work/a=."], []) == "";
-	assert compileDirKey(["-O0", "-g", "-fdebug-compilation-dir=."], []) == "";
+	assert compileDirKey(["-O0", "-g", `-ffile-prefix-map=${dir}=.`], []) == " | compile-dir .";
+	assert compileDirKey(["-O0", "-g", `-fdebug-prefix-map=${dir}=.`], []) == " | compile-dir .";
+	assert compileDirKey(["-g"], [`-ffile-prefix-map=${parent}=up`]) == ` | compile-dir up${leaf}`;
+	assert compileDirKey(["-g", "-ffile-prefix-map=/work/a=."], []) == ` | compile-dir ${dir}`;
+	assert compileDirKey(["-g", `-ffile-prefix-map=${dir.slice(0, dir.length - 1)}=.`], []) == ` | compile-dir ${dir}`;
+	assert compileDirKey(["-g", `-ffile-prefix-map=${dir}=.`, `-ffile-prefix-map=${dir}=pkg`], []) == " | compile-dir pkg";
+}
+
+test "a fixed debug compilation directory is the key's directory, whatever the cwd" {
+	assert compileDirKey(["-O0", "-g", "-fdebug-compilation-dir=/fixed"], []) == " | compile-dir /fixed";
+	assert compileDirKey(["-O0", "-g", "-fdebug-compilation-dir", "/fixed"], []) == " | compile-dir /fixed";
+	assert compileDirKey(["-O0"], ["-fdebug-compilation-dir=/fixed"]) == "";
 }
 
 test "a flag that only shapes debug info does not key an object by its compile directory" {

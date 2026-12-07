@@ -2,6 +2,7 @@
 // Each scenario runs once per cache layer; nativeBuildBoundary.ms keeps the per-feature cache contracts.
 import { argv, cwd, env, execFileCapture, exit, platform, spawn, ChildProcess } from "std/process";
 import { ensureDir, exists, readDir, readFile, remove, removeAll, rename, symlink, writeFile } from "std/fs";
+import { runConcurrentStores } from "./concurrent";
 
 const windows = platform == "windows";
 const macos = platform == "darwin";
@@ -517,6 +518,12 @@ function runLostObject(): void {
 }
 
 if (only.length == 0 || only.some((name) => LOST.includes(name))) runLostObject();
+
+const CONCURRENT = "concurrent publishes of every store";
+
+if (only.length == 0 || only.some((name) => CONCURRENT.includes(name))) {
+	for (const c of runConcurrentStores(compiler, root)) results.push(c);
+}
 
 let failures = 0;
 console.log(`root ${root}`);

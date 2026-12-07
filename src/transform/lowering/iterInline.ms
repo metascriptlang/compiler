@@ -14,7 +14,7 @@ import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { isLoopKind } from "./jumpRetarget";
 import { isRoutineOrTestNode } from "../../ast/shape";
 import { hasFlag, hasSymbolKey, symbolKey, overloadRoutine } from "../../checker/symbol";
-import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
+import { placedInstanceOf, placedInstances, declaresUserHook } from "../../checker/instantiate";
 import { isStaticExtensionFlag } from "../../checker/context";
 import { bodyIsErrorBlind } from "../../checker/raises";
 import { isIterator, isMaybeType, peelTransparentInstance, destrPositionalElemType, getIteratorYieldType, isFloatType, isIntegerType, peelToRepr, withoutUnowned, booleanType } from "../../checker/types";
@@ -2409,11 +2409,19 @@ function inlinedCall(call: Node, st: LeafState): Node | null {
 	const value = leafValue(decl);
 	if (value == null || params.length != target.args.length || !sameType(value.nodeType, call.nodeType)) return null;
 	for (let i = 0; i < params.length; i += 1) {
-		if (!passesAsIs(target.args[i], params[i])) return null;
+		if (!passesAsIs(target.args[i], params[i]) || takesHookedSink(params[i])) return null;
 	}
 	const copy = cloneNodeKeepSem(value);
 	frameCopy(copy, new InlineFrame(fd.fnName, null, call.location.line), new HashMap<InlineFrame, InlineFrame>());
 	return substituteParams(copy, params, target.args);
+}
+
+// A sink parameter takes ownership, so its call copies or moves the argument and the callee destroys it: with a user hook on that type, an inlined call would drop those hooks.
+function takesHookedSink(param: Symbol): boolean {
+	const t = param.symbolType;
+	if (t == null) return false;
+	if (t.kind == TypeKind.Sink) return t.typeReturn != null && declaresUserHook(t.typeReturn);
+	return hasFlag(param, SymbolFlag.Sink) && declaresUserHook(t);
 }
 
 function leafValue(decl: Node): Node | null {

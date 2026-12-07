@@ -25,7 +25,7 @@ import { Node, NodeKind, NodeFlag, SourceLocation, CallExprData, MemberExprData,
 import { isAwaitable, awaitedType, unwrapRef, createFunction, typeDisplayName, literalBase } from "../../checker/types";
 import { TransformContext, mintSym } from "../context";
 import { promisePendingAlloc, makeRetFutAlloc, ownedCompletion } from "./asyncBridge";
-import { makeCall, makeNumber, makeNull, inlineInFuture, boxedInFuture, runtimeRef, generatedProcSym, makeTypedIdentResolved, makeValueShareFn, makeLocalDecl, makeReturn, makeBlock, makeFnDecl, generatedFnCount, addGeneratedFn, ownedInFuture, makeFutureDropClosure, futureRepr } from "../util";
+import { makeCall, makeNumber, makeNull, inlineInFuture, boxedInFuture, runtimeRef, generatedProcSym, makeTypedIdentResolved, makeValueShareFn, makeLocalDecl, makeReturn, makeBlock, makeFnDecl, generatedFnCount, addGeneratedFn, ownedInFuture, makeFutureDropClosure, futureRepr, makeFutureRead, cloneIdent, makeIdentResolved } from "../util";
 
 // ===== Type-tag dispatch =====
 
@@ -275,6 +275,23 @@ function lowerPromiseFirst(node: Node, builtinKind: BuiltinKind, loc: SourceLoca
 	return typedCall;
 }
 
+// msPromiseRead<T>(p): the value of a finished promise, by the routine its T selects. The argument
+// is read more than once by the owning arm, so it is a plain identifier.
+function lowerPromiseRead(node: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	const cd = node.data as CallExprData;
+	const arg = cd.arguments[0];
+	const t = node.nodeType;
+	if (arg.kind != NodeKind.Identifier) throw new Error("internal: msPromiseRead takes a plain identifier, got " + arg.kind);
+	if (t == null) throw new Error("internal: msPromiseRead has no result type");
+	if (t.kind == TypeKind.Void) {
+		const check = makeCall(runtimeRef("msFutureCheckErr", loc), [arg], loc);
+		check.nodeType = t;
+		return check;
+	}
+	const fut = (): Node => arg.resolvedSym != null ? makeIdentResolved(arg.resolvedSym!, loc) : cloneIdent(arg, loc);
+	return makeFutureRead(fut, t, ctx.raiserBackend, loc);
+}
+
 // ===== Public dispatch =====
 
 // Dispatch a builtin Promise/WaitFor call. Returns the rewritten Node if
@@ -293,6 +310,7 @@ export function tryLowerPromiseBuiltin(node: Node, builtinKind: BuiltinKind, ctx
 	if (builtinKind == BuiltinKind.PromiseSpawn) return dropUnreadResult(lowerPromiseSpawn(node, loc, ctx.raiserBackend), ctx, loc);
 	if (builtinKind == BuiltinKind.PromiseAll) return lowerPromiseAll(node, loc, ctx);
 	if (builtinKind == BuiltinKind.PromiseRace || builtinKind == BuiltinKind.PromiseAny) return lowerPromiseFirst(node, builtinKind, loc, ctx);
+	if (builtinKind == BuiltinKind.PromiseRead) return lowerPromiseRead(node, loc, ctx);
 	if (builtinKind == BuiltinKind.PromisePending) return promisePendingAlloc(node, ctx.raiserBackend);
 	if (builtinKind == BuiltinKind.PromiseSettle || builtinKind == BuiltinKind.PromiseFail) return node;
 	return null as unknown as Node;

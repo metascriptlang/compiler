@@ -43,3 +43,16 @@ test "holderKey: instances of one declaration with other arguments hold apart" {
 	const n = holderKeyBeforeBody(map, [int32Type(), stringType()]);
 	assert m != n, `HashMap<string, int32> and HashMap<int32, string> share ${m}`;
 }
+
+const SEED = "interface Seed<PL> { key: string; }\ntype Probe = Seed<boolean>;\n";
+
+test "holderKey: an instance of an interface whose fields never name its parameter keys as its own body, apart per type arguments" {
+	const seed = declarationOf(SEED, "Probe");
+	const a = holderKeyBeforeBody(seed, [int32Type()]);
+	const b = holderKeyBeforeBody(seed, [float64Type()]);
+	assert a != b, `Seed<int32> and Seed<float64> share ${a}`;
+	const gi = createGenericInstance(seed, [int32Type()]);
+	instantiateGenericBody(gi, genericParamsOf(gi));
+	assert gi.typeReturn != null;
+	assert a == typeKey(unwrapRef(gi.typeReturn!)), `${a} is not the body key`;
+}

@@ -26,13 +26,13 @@ import { resetTakenOverDecls, attachedOpSym, isRuntimeProcSym, isRuntimeProcCall
 import { isForeignPointer, isUnownedSlot, isReadonlyUnownedSlot, createReadonlyView, copyTypeShallow, isPlainFunctionPointer, int32Type, peelTransparentInstance, distinctBody, distinctLayerBody, isPrimitiveKind, isNumeric, isPrimitiveUnionMember, getAttachedOp, unwrapRef, unwrapRefNullUnion, hasAsgnFlag, isAllStringLiteralUnion, createArray, createPtr, createVar, createPrimitive, createRef, stringType, isStringLike, createStruct, isStructType, isAwaitable, isAtomicRef, isUnownedRef, instantiateGenericBody, instantiatedBodyCount, resetHeldBeyond, inlineVariantStruct, tupleTypeName, typeNameOf, voidType, hasGenericParams, isTagCarriedUnion, isMaybeType, unwrapMaybeType, numberType, arrayElementNeedsCleanup, isUncountedElement, setRepr, hasTypeIdentity, spelled, genericParamsOf, classParentOf, isReadonlyView, isSendableFunction, typeCarriesRef, readonlyCountedElement, createUnionInOrder, storesNothing, isNullableBigInt, propagateToOwner, swapHeldBeyond, copyHeldBeyond, HeldBeyondState, literalTagDiscriminant, peelToStruct, enumMemberValue, runtimeClassSym, typeDisplayName, booleanType, jsMemberKind } from "../../checker/types";
 import { storesUnionTag } from "../../checker/fit";
 import { arrayHookSuffix, anonTypeName, isAnonTypeName, arrayCTypeName, isReadonlyStructView, viewedArrayElement, refArrayCellName, hookBaseCName, resetHookSyms, copyHookSyms, anonUnionCName, setOpByKey, aliasOpByKey, requireOpByKey, getOpByKey, bindOpByKey, arrayOpElement, isRuntimeArrayFamily, liftedOp, unrecordedOp, opKey, opTypeKey, hasLiftedOp, swapHookSyms, HookSymsState } from "../../codegen/c/types";
-import { VALUE_FIELD } from "./unionTagLower";
+import { TAG_FIELD, VALUE_FIELD } from "./unionTagLower";
 import { mayCarryForeignAlignment } from "../../codegen/c/types";
 import { parseNumberLiteral } from "../../utils/string";
 import { monoInstanceName } from "../../monomorphize/registry";
 import { instanceHomeOf, lookupInstanceHook } from "../../checker/instantiate";
 import { walkNode } from "../walker";
-import { canFormAcycle, isAcyclicRefElement, traceReachesCycle, cellTraceHasEdge, custodyReaches, custodyAddsEdge, formsOnlyOwnedCycles } from "../cycles";
+import { canFormAcycle, isAcyclicRefElement, traceReachesCycle, cellTraceHasEdge, custodyReaches, custodyAddsEdge, formsOnlyOwnedCycles, canFormAcycleCountingOwned } from "../cycles";
 import { lookupSymbol, makeSymbol, setFlag, hasFlag, SymbolFlag } from "../../checker/symbol";
 import { CheckerContext, newSym, addError } from "../../checker/context";
 import { checkProgram } from "../../checker/checkPass";
@@ -89,6 +89,8 @@ class LiftCtx {
 	collector: Node[];
 	cyclicCache: NameSet;     // types confirmed cyclic
 	nonCyclicCache: NameSet;  // types confirmed non-cyclic
+	chainCache: NameSet;
+	noChainCache: NameSet;
 	seqTypes: Type[];
 	refCellTraces: Type[];
 	refCellCustodies: Type[];
@@ -163,6 +165,10 @@ function fieldTypeHasHooks(t: Type, typeName: string, hook: string, lctx: LiftCt
 // standard Union path (boolean-discriminated tagged union).
 // ===== Cycle Detection (reference cyclicType) =====
 // Determines if a type can form reference cycles (needed for =trace hook).
+
+function holdsDeepChain(t: Type | null, lctx: LiftCtx): boolean {
+	return canFormAcycleCountingOwned(t, lctx.chainCache, lctx.noChainCache);
+}
 
 function isCyclicType(t: Type, lctx: LiftCtx, visited: NameSet): boolean {
 	return canFormAcycle(t, lctx.cyclicCache, lctx.nonCyclicCache);
@@ -616,6 +622,12 @@ function arrayOp(hook: string, elem: Type, xf: Node, yf: Node, lctx: LiftCtx, bu
 			if (needsElemLoop) {
 				const old = keepOld(xf, lctx, buf, loc);
 				if (!(lctx.raiserBackend && xf.kind == NodeKind.MemberExpr)) genCall("msArrayWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc);
+				const owner = lctx.dropOwner;
+				const cellDestroy = owner != null ? runtimeCellDestroy(elem, createArray(elem), lctx) : "";
+				if (cellDestroy == "msRefArrayDestroy" || (cellDestroy == "msAcyclicRefArrayDestroy" && holdsDeepChain(elem, lctx))) {
+					dropEdge(cellDestroy == "msRefArrayDestroy" ? "msRefArrayDropEdges" : "msAcyclicRefArrayDropEdges", owner as Symbol, old, buf, loc);
+					return;
+				}
 				if (lctx.raiserBackend) loopUnlessRaiserCollectorCleared(elem, old, lctx, buf, loc);
 				else genArrayLoop("destroy", elem, old, clonePath(old, loc), lctx, buf, loc);
 				genCall("msArrayDestroy", hook, clonePath(old, loc), old, buf, loc);
@@ -687,11 +699,11 @@ function refOp(hook: string, xf: Node, yf: Node, empties: boolean, heldType: Typ
 	const flavor = isReadonlyView(heldType) ? "Ro" : "";
 	const decrefFn = atomic ? "msAtomicDecref" : (isCyclic ? "msDecrefCyclic" + flavor : (isAwaitable(heldType) ? "msDecrefFuture" : "msDecref" + flavor));
 	const increfFn = atomic ? "msAtomicIncref" : (isCyclic ? "msIncrefCyclic" + flavor : "msIncref" + flavor);
-	const edgeFn = "msDecrefCyclicEdge" + flavor;
+	const edgeFn = (isCyclic ? "msDecrefCyclicEdge" : "msDecrefAcyclicEdge") + flavor;
 	match (hook) {
 		"destroy" => {
 			const owner = lctx.dropOwner;
-			const edge = owner != null && isCyclic && !atomic;
+			const edge = owner != null && !atomic && (isCyclic || (!isAwaitable(heldType) && holdsDeepChain(heldType, lctx)));
 			if (empties && !isArrayCell(heldType)) {
 				if (edge) takeOutThenDropEdge(edgeFn, owner as Symbol, xf, lctx, buf, loc);
 				else takeOutThenDestroy(decrefFn, "msPtrWasMoved", xf, lctx, buf, loc);
@@ -895,6 +907,11 @@ function releaseArrayCell(hook: string, xf: Node, yf: Node, lctx: LiftCtx, buf: 
 	else if (hook == "sink") genCall("msArrayDestroy", "destroy", clonePath(yf, loc), clonePath(yf, loc), buf, loc);
 }
 
+// A union of classes whose own onDestroy runs for each value it holds: its destroy goes through the union's lifted body, which calls the hook and then releases.
+function hookedBareUnion(t: Type, lctx: LiftCtx): boolean {
+	return t.kind == TypeKind.Union && raiserBareUnion(t) && hasUserDefinedHook(t, "destroy", lctx);
+}
+
 function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: Type, lctx: LiftCtx, buf: NodeBuf, visited: NameSet, loc: SourceLocation, tuplePosition: number = -1): void {
 	if (fieldType == null) return;
 	// Skip void-typed fields (e.g. `Result<void, E>` variant has `void value`)
@@ -1049,7 +1066,7 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 				}
 				return;
 			}
-			if (lctx.raiserBackend && raiserBareUnion(fieldType)) {
+			if (lctx.raiserBackend && raiserBareUnion(fieldType) && !hookedBareUnion(fieldType, lctx)) {
 				refOp(hook, xf, yf, empties, fieldType, isCyclicType(fieldType, lctx, visited), false, lctx, buf, loc);
 				return;
 			}
@@ -1576,6 +1593,139 @@ function structRefUnionCopy(objType: Type, x1: Node, x2: Node, lctx: LiftCtx, bu
 	buf.items.push(makeIf(makeBinary(clonePath(x1, loc), "!==", clonePath(x2, loc), loc), makeBlock(inner.items, loc), null, loc));
 }
 
+function maybePresent(maybe: Node, loc: SourceLocation): Node {
+	const present = makeMember(maybe, "present", loc);
+	present.nodeType = booleanType();
+	return present;
+}
+
+const USER_COPY_DESTROY: AttachedOp[] = [AttachedOp.AttachedDestructor, AttachedOp.AttachedAsgn];
+
+// A nullable struct, or a nullable union with a struct arm, whose struct has an onCopy or an onDestroy: a null value
+// holds no struct, so its hooks run only when the value is present.
+function maybePayloadHasUserHook(maybe: Type): boolean {
+	if (!isMaybeType(maybe)) return false;
+	const payload = unwrapMaybeType(maybe);
+	const arms = payload.kind == TypeKind.Union ? payload.typeChildren : [payload];
+	for (const arm of arms) {
+		if (arm.kind != TypeKind.Struct) continue;
+		for (const op of USER_COPY_DESTROY) if (userHookOf(arm, op) != null) return true;
+	}
+	return false;
+}
+
+function maybeNullSkippingCopy(maybe: Type, x1: Node, x2: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
+	const payload = unwrapMaybeType(maybe);
+	const held = newBuf();
+	fillBody("copy", clonePath(x1, loc), clonePath(x2, loc), "value", payload, lctx, held, createNameSet(), loc);
+	const dropped = newBuf();
+	fillBody("destroy", clonePath(x1, loc), clonePath(x1, loc), "value", payload, lctx, dropped, createNameSet(), loc);
+	const absent = makeIf(maybePresent(clonePath(x1, loc), loc), makeBlock(dropped.items, loc), null as unknown as Node, loc);
+	const guard = makeIf(maybePresent(clonePath(x2, loc), loc), makeBlock(held.items, loc), makeBlock([absent], loc), loc);
+	const flag = newBuf();
+	fillBody("copy", clonePath(x1, loc), clonePath(x2, loc), "present", booleanType(), lctx, flag, createNameSet(), loc);
+	buf.items.push(guard);
+	for (const item of flag.items) buf.items.push(item);
+}
+
+function maybeNullSkippingSink(maybe: Type, x1: Node, x2: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
+	const payload = unwrapMaybeType(maybe);
+	const held = newBuf();
+	fillBody("sink", clonePath(x1, loc), clonePath(x2, loc), "value", payload, lctx, held, createNameSet(), loc);
+	const into = makeMember(clonePath(x1, loc), "value", loc);
+	into.nodeType = payload;
+	const from = makeMember(clonePath(x2, loc), "value", loc);
+	from.nodeType = payload;
+	const emptyDest = makeExprStmt(makeAssign(into, from, loc), loc);
+	buf.items.push(makeIf(maybePresent(clonePath(x1, loc), loc), makeBlock(held.items, loc), makeBlock([emptyDest], loc), loc));
+	fillBody("sink", clonePath(x1, loc), clonePath(x2, loc), "present", booleanType(), lctx, buf, createNameSet(), loc);
+}
+
+export function maybePayloadRunsCopyHook(maybe: Type): boolean {
+	if (!isMaybeType(maybe)) return false;
+	const payload = unwrapMaybeType(maybe);
+	if (payload.kind == TypeKind.Struct) return userHookOf(payload, AttachedOp.AttachedAsgn) != null;
+	if (payload.kind != TypeKind.Union || !(raiserStructSlotUnion(payload) || storesUnionTag(payload))) return false;
+	for (const arm of payload.typeChildren) {
+		if (arm.kind == TypeKind.Struct && userHookOf(arm, AttachedOp.AttachedAsgn) != null) return true;
+	}
+	return false;
+}
+
+function armCopyInto(member: Type, fresh: Node, source: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
+	if (copiesThroughOwnOp(member, lctx, loc)) namedObjOp("copy", member, fresh, source, lctx, buf, loc);
+	else valueCellOp("copy", fresh, source, false, lctx, buf, loc);
+}
+
+function freshArmCell(member: Type, from: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): Node {
+	const counter = lctx.tempCounter;
+	lctx.tempCounter = counter + 1;
+	const fresh = "$arm_" + counter.toString();
+	const freshSym = liftTempSym(lctx, fresh, member);
+	const zero = makeObjectLiteral([], [], loc);
+	zero.nodeType = member;
+	const freshDecl = makeVarDecl(fresh, zero, DeclKind.Let, loc);
+	freshDecl.resolvedSym = freshSym;
+	buf.items.push(freshDecl);
+	const sourceName = "$armsrc_" + counter.toString();
+	const sourceSym = liftTempSym(lctx, sourceName, member);
+	const sourceDecl = makeVarDecl(sourceName, from, DeclKind.Let, loc);
+	sourceDecl.resolvedSym = sourceSym;
+	buf.items.push(sourceDecl);
+	armCopyInto(member, makeTypedIdentResolved(freshSym, member, loc), makeTypedIdentResolved(sourceSym, member, loc), lctx, buf, loc);
+	return makeTypedIdentResolved(freshSym, member, loc);
+}
+
+// The Raiser holds a nullable struct or union as a nil cell or the payload's own cell, so its copy is the payload's:
+// absent releases the old value, present copies each arm through that arm's own copy.
+function maybePayloadCopy(maybe: Type, x1: Node, x2: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
+	const payload = unwrapMaybeType(maybe);
+	const typed = (n: Node): Node => {
+		const c = clonePath(n, loc);
+		c.nodeType = payload;
+		return c;
+	};
+	const present = newBuf();
+	if (payload.kind == TypeKind.Struct) {
+		takeOutThenDestroy("msDecref", "msPtrWasMoved", clonePath(x1, loc), lctx, present, loc);
+		const fresh = freshArmCell(payload, clonePath(x2, loc), lctx, present, loc);
+		present.items.push(makeExprStmt(makeAssign(clonePath(x1, loc), fresh, loc), loc));
+	} else if (storesUnionTag(payload)) {
+		if (!raiserCellUnion(payload, lctx)) throw new Error("internal: the nullable union '" + typeDisplayName(payload) + "' holds a hooked arm that is not a struct, so its copy cannot dispatch on its tag");
+		takeOutThenDestroy("msDecref", "msPtrWasMoved", clonePath(x1, loc), lctx, present, loc);
+		const tag = makeMember(clonePath(x2, loc), TAG_FIELD, loc);
+		tag.nodeType = int32Type();
+		const cell = makeObjectLiteral([TAG_FIELD, VALUE_FIELD], [tag, makeNull(loc)], loc);
+		cell.nodeType = payload;
+		const cellName = "$cell_" + lctx.tempCounter.toString();
+		lctx.tempCounter = lctx.tempCounter + 1;
+		const cellSym = liftTempSym(lctx, cellName, payload);
+		const cellDecl = makeVarDecl(cellName, cell, DeclKind.Let, loc);
+		cellDecl.resolvedSym = cellSym;
+		present.items.push(cellDecl);
+		for (let vi = 0; vi < payload.typeChildren.length; vi += 1) {
+			const arm = payload.typeChildren[vi];
+			const armBuf = newBuf();
+			const held = makeMember(clonePath(x2, loc), VALUE_FIELD, loc);
+			held.nodeType = arm;
+			const fresh = freshArmCell(arm, held, lctx, armBuf, loc);
+			armBuf.items.push(makeExprStmt(makeAssign(makeMember(makeTypedIdentResolved(cellSym, payload, loc), VALUE_FIELD, loc), fresh, loc), loc));
+			const test = makeBinary(makeMember(clonePath(x2, loc), TAG_FIELD, loc), "===", makeNumber(vi, loc), loc);
+			present.items.push(makeIf(test, makeBlock(armBuf.items, loc), null, loc));
+		}
+		present.items.push(makeExprStmt(makeAssign(clonePath(x1, loc), makeTypedIdentResolved(cellSym, payload, loc), loc), loc));
+	} else {
+		ensureAnonUnionHooks(payload, lctx, loc);
+		namedObjOp("copy", payload, typed(x1), typed(x2), lctx, present, loc);
+	}
+	const absent = newBuf();
+	if (payload.kind == TypeKind.Union && !storesUnionTag(payload)) namedObjOp("destroy", payload, typed(x1), typed(x1), lctx, absent, loc);
+	else takeOutThenDestroy("msDecref", "msPtrWasMoved", clonePath(x1, loc), lctx, absent, loc);
+	absent.items.push(makeExprStmt(makeAssign(clonePath(x1, loc), makeNull(loc), loc), loc));
+	const choose = makeIf(makeBinary(clonePath(x2, loc), "!==", makeNull(loc), loc), makeBlock(present.items, loc), makeBlock(absent.items, loc), loc);
+	buf.items.push(makeIf(makeBinary(clonePath(x1, loc), "!==", clonePath(x2, loc), loc), makeBlock([choose], loc), null, loc));
+}
+
 function copiesThroughOwnOp(member: Type, lctx: LiftCtx, loc: SourceLocation): boolean {
 	if (member.typeName == "" || isAnonTypeName(member.typeName)) return false;
 	ensureHooks(member.typeName, member, null as unknown as Type, member, false, lctx, loc);
@@ -1791,7 +1941,8 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 			fillBody(hook, x1, x2, "", objType, lctx, buf, createNameSet(), loc);
 		} else if (objType.kind == TypeKind.Union) {
 			if (lctx.raiserBackend && raiserBareUnion(objType)) {
-				fillBody(hook, x1, x2, "", objType, lctx, buf, createNameSet(), loc);
+				const bodyArg = walksCells(hook) ? clonePath(x2, loc) : x2;
+				refOp(hook, x1, bodyArg, emptiesSlot(hook, x1, ""), objType, isCyclicType(objType, lctx, createNameSet()), false, lctx, buf, loc);
 			} else if (lctx.raiserBackend && raiserStructSlotUnion(objType)) {
 				if (hook == "copy") structRefUnionCopy(objType, x1, x2, lctx, buf, loc);
 				else {
@@ -1819,6 +1970,11 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 			} else {
 				fillBody(hook, x1, x2, "", body, lctx, buf, createNameSet(), loc);
 			}
+		} else if (hook == "copy" && isMaybeType(objType) && (lctx.raiserBackend ? maybePayloadRunsCopyHook(objType) : maybePayloadHasUserHook(objType))) {
+			if (lctx.raiserBackend) maybePayloadCopy(objType, x1, x2, lctx, buf, loc);
+			else maybeNullSkippingCopy(objType, x1, x2, lctx, buf, loc);
+		} else if (hook == "sink" && !lctx.raiserBackend && isMaybeType(objType) && maybePayloadHasUserHook(objType)) {
+			maybeNullSkippingSink(objType, x1, x2, lctx, buf, loc);
 		} else if (walk == "destroy") {
 			const releaseBase = (): void => {
 				if (owner != null) {
@@ -1848,6 +2004,9 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 				fillBody(hook, x1, x2, objType.typeNames[i], objType.typeChildren[i], lctx, buf, visited, loc);
 			}
 		}
+	}
+	if (hook == "destroy" && isMaybeType(objType) && maybePayloadHasUserHook(objType)) {
+		buf.items = [makeIf(maybePresent(hookParamDeref(s1, loc), loc), makeBlock(buf.items, loc), null as unknown as Node, loc)];
 	}
 	if ((hook == "destroy" || isTrace) && heldAsPointer(objType)) {
 		buf.items = [makeIf(makeBinary(hookParamDeref(s1, loc), "!==", makeNull(loc), loc), makeBlock(buf.items, loc), null as unknown as Node, loc)];
@@ -1911,7 +2070,7 @@ function generateFinalize(typeName: string, cName: string, objType: Type, subjec
 function dropEdgeCall(stmt: Node): Node | null {
 	if (stmt.kind != NodeKind.ExprStmt) return null;
 	const call = (stmt.data as ExprStmtData).expr;
-	return isRuntimeProcCall(call, "msDecrefCyclicEdge") || isRuntimeProcCall(call, "msDecrefCyclicEdgeRo") ? call : null;
+	return isRuntimeProcCall(call, "msDecrefCyclicEdge") || isRuntimeProcCall(call, "msDecrefCyclicEdgeRo") || isRuntimeProcCall(call, "msDecrefAcyclicEdge") || isRuntimeProcCall(call, "msDecrefAcyclicEdgeRo") || isRuntimeProcCall(call, "msRefArrayDropEdges") || isRuntimeProcCall(call, "msAcyclicRefArrayDropEdges") ? call : null;
 }
 
 function leftNoRef(self: Symbol, held: Node, loc: SourceLocation): Node {
@@ -2974,6 +3133,8 @@ function newLiftCtx(ctx: TransformContext, jsBackend: boolean): LiftCtx {
 		collector: [],
 		cyclicCache: createNameSet(),
 		nonCyclicCache: createNameSet(),
+		chainCache: createNameSet(),
+		noChainCache: createNameSet(),
 		seqTypes: [],
 		refCellTraces: [],
 		refCellCustodies: [],

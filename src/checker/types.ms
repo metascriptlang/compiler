@@ -1061,6 +1061,20 @@ export function resetDuVariantRegistry(): void {
 	_builtinBases.clear();
 }
 
+export function withDuVariantsApart<T>(build: () => T): T {
+	const registry = _duVariantRegistry;
+	const bases: [string, Type][] = [];
+	for (const [name, base] of _builtinBases) bases.push([name, base]);
+	resetDuVariantRegistry();
+	try {
+		return build();
+	} finally {
+		_duVariantRegistry = registry;
+		_builtinBases.clear();
+		for (const [name, base] of bases) _builtinBases.set(name, base);
+	}
+}
+
 export function duVariantMark(): int32 {
 	return _duVariantRegistry.marks.length;
 }
@@ -2332,6 +2346,17 @@ export function createSendable(fn: Type): Type {
 	return c;
 }
 
+export function isNoThrowFunction(t: Readonly<Type | null>): boolean {
+	return t != null && t.kind == TypeKind.Function && t.typeFlags.has(TypeFlag.IsNoThrow);
+}
+
+export function createNoThrow(fn: Type): Type {
+	if (isNoThrowFunction(fn)) return fn;
+	const c = copyTypeShallow(fn);
+	c.typeFlags = c.typeFlags.incl(TypeFlag.IsNoThrow);
+	return c;
+}
+
 export function isJsKeptFunction(t: Readonly<Type | null>): boolean {
 	return t != null && t.kind == TypeKind.Function && t.typeFlags.has(TypeFlag.IsJsKept);
 }
@@ -3268,12 +3293,21 @@ function pendingBody(gi: Readonly<Type>, declaredParams: string): boolean {
 
 function fieldsResolved(base: Readonly<Type>): boolean {
 	const state = base.sym.state;
-	return state == SymbolState.Shaped || state == SymbolState.Checking || state == SymbolState.Checked;
+	if (state != SymbolState.Shaped && state != SymbolState.Checking && state != SymbolState.Checked) return false;
+	return !awaitsStructFields(base);
+}
+
+function awaitsStructFields(base: Readonly<Type>): boolean {
+	const decl = base.sym.declNode;
+	if (decl == null || (decl.kind != NodeKind.InterfaceDecl && decl.kind != NodeKind.StructDecl) || base.typeNames.length > 0) return false;
+	const d = decl.data as InterfaceDeclData;
+	return d.interfaceFields.length > 0 || d.interfaceExtends.length > 0;
 }
 
 function phantomShaped(base: Readonly<Type>): boolean {
 	if (base.kind != TypeKind.Struct || base.sym == null) return false;
-	if (base.sym.symbolKind != SymbolKind.Struct && base.sym.symbolKind != SymbolKind.Class) return false;
+	const declared = base.sym.symbolKind;
+	if (declared != SymbolKind.Struct && declared != SymbolKind.Class && declared != SymbolKind.Interface) return false;
 	if (!fieldsResolved(base)) return false;
 	for (const field of base.typeChildren) {
 		if (field.kind == TypeKind.TypeReference || isUnresolvedType(field) || hasGenericParams(field)) return false;
@@ -5040,7 +5074,7 @@ function typeKeyInner(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, keyin
 				k = k + (t.typeChildren[i] != null ? typeKeyIn(roots, t.typeChildren[i], keying, considerOwned) : "any");
 				i += 1;
 			}
-			return k + ")_" + (t.typeReturn != null ? typeKeyIn(roots, t.typeReturn, keying, considerOwned) : "void") + (considerOwned && isJsKeptFunction(t) ? "~jskept" : "");
+			return k + ")_" + (t.typeReturn != null ? typeKeyIn(roots, t.typeReturn, keying, considerOwned) : "void") + (considerOwned && isJsKeptFunction(t) ? "~jskept" : "") + (considerOwned && isNoThrowFunction(t) ? "~nothrow" : "");
 		},
 		TypeKind.Union => {
 			let k = "union(";
@@ -7230,6 +7264,7 @@ function typeDisplayNameInner(t: Readonly<Type | null>, shown: BitSet<TypeFlag>,
 	if (!shown.has(TypeFlag.IsOwned) && isOwnedRef(t)) return "Owned<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsOwned), open, shapes) + ">";
 	if (!shown.has(TypeFlag.IsUnowned) && isUnownedRef(t)) return "Unowned<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsUnowned), open, shapes) + ">";
 	if (!shown.has(TypeFlag.IsReadonly) && isReadonlyView(t) && !isUnionOfViewsAndNull(t)) return "Readonly<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsReadonly), open, shapes) + ">";
+	if (!shown.has(TypeFlag.IsNoThrow) && isNoThrowFunction(t)) return "NoThrow<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsNoThrow), open, shapes) + ">";
 	if (!shown.has(TypeFlag.IsJsKept) && isJsKeptFunction(t)) return "JsFunction<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsJsKept), open, shapes) + ">";
 	if (!shown.has(TypeFlag.IsSendable) && isSendableFunction(t)) return "Sendable<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsSendable), open, shapes) + ">";
 	if (isIterator(t)) return "Iterator<" + typeDisplayNameInner(getIteratorYieldType(t), 0 as BitSet<TypeFlag>, open, shapes) + ">";

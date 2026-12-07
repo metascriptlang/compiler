@@ -1,5 +1,4 @@
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): a copy of a nullable struct-or-scalar union skips the struct's onCopy and the copy runs no onDestroy; card 2026-11-03-raiser-nullable-struct-union-copy-skips-oncopy
 // @stdout: 103k3 105k5 copies=2
 // @stdout: dropped: 105 5 103 3.
 

@@ -1,7 +1,7 @@
 // The Raiser tier of std/process keeps the processChild* guards' contracts: each one listed
 // prints GUARD-OK under `msc run --target=raiser`, through the host bridges over the same runtime the C
-// tier links. Not listed: processChildDroppedHandle, because Raiser runs no onDestroy, so a dropped
-// handle's child lives until the run ends (raiserChildVmEnd covers that end).
+// tier links. Not listed: processChildDroppedHandle, because on Windows it counts handles through
+// GetProcessHandleCount and a Ptr<void>, which the Raiser's native bridge does not carry.
 //
 // WHY A SUBPROCESS: the guard runner builds each guard for C; the Raiser half runs only under
 // `msc run --target=raiser`. The compiler under test is $MSC when the runner exports one, else `./msc`.

@@ -385,10 +385,22 @@ extern function msDecrefCyclicRo(p: Ptr<void>): void;
 extern function msDecrefCyclicEdgeRo(owner: Ptr<void>, p: Ptr<void>): boolean;
 
 @compilerFunc
+extern function msDecrefAcyclicEdge(owner: Ptr<void>, p: Ptr<void>): boolean;
+
+@compilerFunc
+extern function msDecrefAcyclicEdgeRo(owner: Ptr<void>, p: Ptr<void>): boolean;
+
+@compilerFunc
 extern function msDecrefEdge(owner: Ptr<void>, p: Ptr<void>): boolean;
 
 @compilerFunc
 extern function msDecrefCyclicEdge(owner: Ptr<void>, p: Ptr<void>): boolean;
+
+@compilerFunc
+extern function msRefArrayDropEdges(owner: Ptr<void>, arr: Ptr<void>): boolean;
+
+@compilerFunc
+extern function msAcyclicRefArrayDropEdges(owner: Ptr<void>, arr: Ptr<void>): boolean;
 
 @compilerFunc
 extern function msDropDefer(owner: Ptr<void>, fn: Ptr<void>, resume: int32): void;

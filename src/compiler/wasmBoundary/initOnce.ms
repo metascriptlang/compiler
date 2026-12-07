@@ -308,6 +308,10 @@ export function planInitThunks(
 			if (u != null && u!.inWasm && !u!.jsReads.includes(sym!)) {
 				u!.jsReads.push(sym!);
 			}
+			if (u != null && u!.inWasm && !unitRunsCode(u!) && !js.seen.has(u!.decl)) {
+				js.seen.add(u!.decl);
+				visitJs(u!.shape == InitShape.Destructuring ? u!.decl : initializerOf(u!)!);
+			}
 			if (!hasFlag(sym!, SymbolFlag.Wasm)) reachSym(sym!, js);
 		}
 		forEachChild(node, visitJs);
@@ -332,8 +336,7 @@ export function planInitThunks(
 					for (const m of (decl.data as ClassDeclData).classBody) {
 						const member = bareMember(m);
 						if (isStaticField(member)) {
-							const u = unitFor(member);
-							if (!inWasm(u) || !unitRunsCode(u!)) {
+							if (!inWasm(unitFor(member))) {
 								visitJs((member.data as PropertyDeclData).propInitializer);
 							}
 						} else if (!wasm.seen.has(member)) {
@@ -343,8 +346,7 @@ export function planInitThunks(
 					}
 				},
 				NodeKind.VariableDecl | NodeKind.DestructuringDecl => {
-					const u = unitFor(decl);
-					if (!inWasm(u) || !unitRunsCode(u!)) visitJs(stmt);
+					if (!inWasm(unitFor(decl))) visitJs(stmt);
 				},
 				_ => visitJs(stmt),
 			}
@@ -468,18 +470,17 @@ export function decodeThunks(text: string): Result<ThunkLine[], string> {
 }
 
 export function thunkOfLine(units: InitUnit[], line: ThunkLine): Result<InitThunk, string> {
-	const u = line.ordinal < units.length ? units[line.ordinal] : null;
-	const found = u == null ? "" : targetsOf(u!).join(",");
 	const planned = line.targets.join(",");
-	if (u == null || found != planned) {
+	const matches = units.filter((u) => targetsOf(u).join(",") == planned);
+	if (matches.length != 1) {
 		return Result.err(
-			`internal: the wasm half numbers '${line.modulePath}' initializer `
-				+ `${line.ordinal} as '${found}', the JS build as '${planned}'`,
+			`internal: the wasm half finds ${matches.length} initializers of '${planned}' in '${line.modulePath}', `
+				+ `which the JS build numbers ${line.ordinal}`,
 		);
 	}
 	return Result.ok({
-		unit: u!,
-		name: thunkName(u!),
+		unit: matches[0],
+		name: `msbInit${line.ordinal}`,
 		returns: line.returns,
 		getters: line.getters,
 	});
@@ -597,7 +598,7 @@ export function applyInitThunks(
 		if (line.modulePath != modulePath) continue;
 		const made = thunkOfLine(units, line);
 		if (!made.ok) return Result.err(made.error);
-		planned.add(line.ordinal);
+		planned.add(made.value.unit.ordinal);
 		if (line.keep) continue;
 		const thunk = exportedFunctionNamed(program, made.value.name);
 		if (thunk == null) {
@@ -799,5 +800,40 @@ test "a closure initializer wasm reads stays in both halves, and the wasm half d
 	const dropped = applyInitThunks(program, "m.ms", line.value);
 	assert dropped.ok;
 	assert dropped.value.map((s) => s.name).join(",") == "unused,table";
+}
+
+test "what a closure wasm keeps reads returns to JS only when JS-side code names the closure" {
+	for (const jsNames of [false, true]) {
+		const program = checked([
+			"function seed(): int32 { return 40; }",
+			"const base: int32 = seed();",
+			"const add = (n: int32): int32 => base + n;",
+			jsNames ? "export function show(): int32 { return add(1); }" : "",
+			"@wasm",
+			"export function f(n: int32): int32 { return add(n); }",
+		]);
+		const thunks = planInitThunks([program], ["m.ms"], wasmRoots(program));
+		assert thunks.map((t) => `${targetsOf(t.unit)[0]}:${t.returns}`).join(",") == `base:${jsNames}`;
+	}
+}
+
+test "the wasm half finds a planned initializer by its names when a when-branch numbers the module differently" {
+	const program = checked([
+		"function bump(v: int32): int32 { return v + 1; }",
+		"const seen: int32 = bump(1);",
+		"const twice = (n: int32): int32 => n * 2;",
+		"@wasm",
+		"export function msbInit2(): void {}",
+	]);
+	const lines: ThunkLine[] = [
+		{ modulePath: "m.ms", ordinal: 2, targets: ["seen"], returns: false, getters: [], keep: false },
+		{ modulePath: "m.ms", ordinal: 3, targets: ["twice"], returns: false, getters: [], keep: true },
+	];
+	const dropped = applyInitThunks(program, "m.ms", lines);
+	assert dropped.ok, dropped.ok ? "" : dropped.error;
+	assert dropped.value.length == 0;
+	const body = (exportedFunctionNamed(program, "msbInit2")!.data as FunctionDeclData).fnBody.data as BlockStmtData;
+	assert body.statements.length == 1;
+	assert !applyInitThunks(checked(["const other: int32 = 1;"]), "m.ms", [lines[0]]).ok;
 }
 

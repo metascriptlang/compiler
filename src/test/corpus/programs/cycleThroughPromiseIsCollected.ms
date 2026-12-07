@@ -8,7 +8,6 @@
 // @stdout: held await before settle: 0
 // @stdout: held await resumed: 42 destroyed 1
 // @skip-js: onDestroy does not run on JS
-// @xfail(raiser): the Raiser VM's futures are not cells its cycle collector traces (the NIM-REF AN-20 port covers the C runtime)
 // note: a cycle that runs through a Promise (its value, its error, or a callback's env) is collected by collectCycles, as through any object; a pending await whose promise is still held is not.
 
 import { collectCycles } from "std/runtime";

@@ -4,12 +4,12 @@ import { TAG_FIELD, VALUE_FIELD } from "../../transform/lowering/unionTagLower";
 import { getOpByKey } from "../c/types";
 import { isSlotUnion, storesUnionTag } from "../../checker/fit";
 import { RaiserCopyPlan, RaiserCopyKind } from "../../raiser/valueCopy";
-import { peelTransparentInstance, classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, setRepr, isAwaitable, numberLiteralBase, literalBase, literalUnionBase } from "../../checker/types";
+import { peelTransparentInstance, classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, findUnionVariant, setRepr, isAwaitable, numberLiteralBase, literalBase, literalUnionBase } from "../../checker/types";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET } from "../../raiser/bytecode";
 import { MemKind, VmPlacement, NOT_MAYBE } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, isScalarClass } from "./layout";
 import { RaiserSlotShape } from "../../raiser/bytecode";
-import { raiserPackedEligible, raiserCountedBlockEligible } from "../../analyzer/classify";
+import { raiserPackedEligible, raiserCountedBlockEligible, raiserStructSlotUnion } from "../../analyzer/classify";
 import { RaiserValue, RaiserValueKind, createClassType, setClassPlacement, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS, ARITY_ADAPTER_LAYOUT } from "../../raiser/value";
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
 import { peelToRepr, unwrapRef, isUncountedElement, getElementType, isAwaitable, unwrapRefNullUnion, isPlainFunctionPointer, isCountedRef, isUnownedSlot } from "../../checker/types";
@@ -322,8 +322,9 @@ function isArityAdapterEnv(t: Type | null): boolean {
 // `laid` is the type `fields` and `kinds` come from, so the cell's placement and slot flags are the ones a slot
 // opcode on that type carries; `t` names the value's own type, whose hooks the cell runs.
 export function structShapeOperand(s: RaiserCompState, t: Type | null, laid: Type | null, fields: string[], kinds: RaiserRegClass[]): int32 {
-	const body = t != null && t.kind == TypeKind.GenericInstance && t.typeReturn != null ? t.typeReturn : t;
-	const destroyOp = t != null && body != null && (body.kind != TypeKind.Union || userHookOf(t, AttachedOp.AttachedDestructor) != null) ? getOpByKey(t, AttachedOp.AttachedDestructor) : null;
+	const held = t != null && t.kind == TypeKind.Ref && t.typeReturn != null && t.typeReturn.kind == TypeKind.GenericInstance && !isAwaitable(t.typeReturn) ? t.typeReturn : t;
+	const body = held != null && held.kind == TypeKind.GenericInstance && held.typeReturn != null ? held.typeReturn : held;
+	const destroyOp = held != null && body != null && (body.kind != TypeKind.Union || userHookOf(held, AttachedOp.AttachedDestructor) != null) ? getOpByKey(held, AttachedOp.AttachedDestructor) : null;
 	if (fields.length == 0 && destroyOp == null) return 0;
 	const tagged = fields.length == 0 && body != null && body.kind == TypeKind.Union;
 	const classType = tagged ? createClassType("", -1, [], [TAG_FIELD, VALUE_FIELD], [RaiserRegClass.Word, RaiserRegClass.Dyn]) : createClassType(isClosureValue(t) ? CLOSURE_LAYOUT : isArityAdapterEnv(t) ? ARITY_ADAPTER_LAYOUT : "", -1, [], fields, kinds);
@@ -467,6 +468,14 @@ const MAX_TYPE_DEPTH = 32;
 export function borrowHoldsReference(t: Type | null): boolean {
 	const b = skipModifier(t);
 	return b != null && b.kind == TypeKind.Borrow && isCountedRef(b.typeReturn);
+}
+
+export function hookedUnionArm(t: Type | null, keys: string[], valueTypes: Type[]): Type | null {
+	const shape = peelToStructOrUnion(valueCopyRepr(skipModifier(t)));
+	if (shape == null || shape.kind != TypeKind.Union || !raiserStructSlotUnion(shape)) return null;
+	const at = findUnionVariant(shape, keys, valueTypes);
+	const arm = at >= 0 ? shape.typeChildren[at] : null;
+	return arm != null && arm.kind == TypeKind.Struct && userHookOf(arm, AttachedOp.AttachedDestructor) != null ? arm : null;
 }
 
 function isStructSlotUnion(t: Readonly<Type>): boolean {
