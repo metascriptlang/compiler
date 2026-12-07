@@ -1103,15 +1103,13 @@ function sgPrefixMatch(prefix: string, name: string): number {
 	return 0;
 }
 
-// Count how many times a symbol appears in the current file's sym records.
-function sgCountSymUsages(ctx: CheckerContext, targetSym: Symbol): number {
-	if (ctx.symRecords == null || targetSym == null) return 0;
-	let count = 0;
-	const records = sortedRecords(ctx);
-	for (let i = 0; i < records.length; i = i + 1) {
-		if (records[i].sym == targetSym) count = count + 1;
+function sgUsageCounts(ctx: CheckerContext): HashMap<Symbol, int32> {
+	const counts = new HashMap<Symbol, int32>();
+	if (ctx.symRecords == null) return counts;
+	for (const record of sortedRecords(ctx)) {
+		if (record.sym != null) counts.set(record.sym, (counts.get(record.sym) ?? 0) + 1);
 	}
-	return count;
+	return counts;
 }
 
 function sgCompareSuggestions(a: SgSuggest, b: SgSuggest): number {
@@ -2131,6 +2129,7 @@ export function sgGetCompletionCandidates(ctx: CheckerContext, kind: SgCompletio
 	// Walk scope chain for Identifier or TypeAnnotation
 	const result: SgSuggest[] = [];
 	const extNames = sgBuildExtensionNameSet(ctx);
+	const usages = sgUsageCounts(ctx);
 	let scope = ctx.table.current;
 	let depth = 0;
 	while (scope != null) {
@@ -2148,7 +2147,7 @@ export function sgGetCompletionCandidates(ctx: CheckerContext, kind: SgCompletio
 						location: sym.location, modulePath: sym.modulePath, containerName: "",
 						prefixScore: ps, scopeDepth: depth, sortText: scope.scopeKind == ScopeKind.Global ? "15" : "11", contextFit: cf,
 						isExported: hasFlag(sym, SymbolFlag.Exported), isMutable: hasFlag(sym, SymbolFlag.Mutable),
-						usageCount: sgCountSymUsages(ctx, sym),
+						usageCount: usages.get(sym) ?? 0,
 					};
 					result.push(item);
 				}
@@ -2170,6 +2169,7 @@ export function sgGetCompletionCandidates(ctx: CheckerContext, kind: SgCompletio
 export function sgCompleteLocals(ctx: CheckerContext, program: Node, line: int32, col: int32, prefix: string, typesOnly: boolean): SgSuggest[] {
 	const result: SgSuggest[] = [];
 	const seen: HashSet<string> = new HashSet<string>();
+	const usages = sgUsageCounts(ctx);
 	const add = (at: SourceLocation | null): void => {
 		if (at == null) return;
 		const sg = sgQueryAtPosition(ctx, at.line, at.column);
@@ -2181,7 +2181,7 @@ export function sgCompleteLocals(ctx: CheckerContext, program: Node, line: int32
 			sym: sg.sym, name: sg.name, kind: sg.kind, symType: sg.symType,
 			location: sg.sym.location, modulePath: sg.sym.modulePath, containerName: "",
 			prefixScore: ps, scopeDepth: 0, sortText: "11", contextFit: true,
-			isExported: false, isMutable: hasFlag(sg.sym, SymbolFlag.Mutable), usageCount: sgCountSymUsages(ctx, sg.sym),
+			isExported: false, isMutable: hasFlag(sg.sym, SymbolFlag.Mutable), usageCount: usages.get(sg.sym) ?? 0,
 		});
 	};
 	const declared = (written: Node | null): void => {
@@ -3684,6 +3684,29 @@ test "inner scope before outer" {
 	if (candidates.length >= 2) {
 		assert candidates[0].scopeDepth <= candidates[1].scopeDepth;
 	}
+}
+
+test "a name the file uses more often ranks before one it uses less" {
+	const pr = parseSource("const rare = 1;\nconst busy = 2;\nconst sum = busy + busy + busy + rare;");
+	if (!pr.ok) { assert false; return; }
+	const ctx = checkProgram(pr.value);
+	const names: string[] = [];
+	for (const candidate of sgGetCompletionCandidates(ctx, SgCompletionKind.Identifier, "", null)) names.push(candidate.name);
+	assert names.indexOf("busy") >= 0 && names.indexOf("busy") < names.indexOf("rare"), names.join(" ");
+}
+
+test "listing the names in scope stays linear in the file's symbol uses" {
+	const lines: string[] = ["const seed = 1;"];
+	const uses = " + seed".repeat(11);
+	for (let i = 1000; i < 7000; i += 1) lines.push(`const v${i} = seed${uses};`);
+	const pr = parseSource(lines.join("\n"));
+	if (!pr.ok) { assert false; return; }
+	const ctx = checkProgram(pr.value);
+	const started = performance.now();
+	const candidates = sgGetCompletionCandidates(ctx, SgCompletionKind.Identifier, "", null);
+	const elapsed = performance.now() - started;
+	assert candidates.length >= 6001 && candidates[0].name == "seed", `${candidates.length} candidates, first ${candidates[0].name}`;
+	assert elapsed < 2000, `${candidates.length} candidates over ${ctx.symRecords.length} symbol records took ${elapsed} ms`;
 }
 
 test "collects function and variable" {
