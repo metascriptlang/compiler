@@ -4,19 +4,19 @@ import { wasmMisuse, extractDecoratorInfo, intrinsicBuiltinOf, hasIntrinsicDecor
 import { expandAutoAccessors, isAutoAccessorField } from "./autoAccessor";
 import { expandParamProperties, hasParamProperties, isParamProperty } from "./paramProperty";
 import { isBuiltinStubHeader } from "../utils/path";
-import { inferredType, noneType, freshPrimitive, freshRef, createModuleNamespace, emptyType, createStruct, createEnum, createTypeRef, createFunction, createRef, assignType, int32Type, getSysType, stringType } from "./types";
+import { inferredType, noneType, freshPrimitive, freshRef, createModuleNamespace, emptyType, createStruct, createEnum, createTypeRef, createFunction, createRef, assignType, int32Type, getSysType, stringType, createPrimitive } from "./types";
 import { builtinKindName, builtinKindNamed, defineSymbol, defineSymbolAs, redefineSymbol, makeSymbol, makeSymbolState, initSymbol, lookupSymbol, lookupLocal, setFlag, hasFlag, SymbolFlag, openScope, closeScope, ScopeKind, RoutineFlag, routineFlagSet, isCTagSpelling } from "./symbol";
-import { constantLiteralOf } from "./constFold";
+import { constantLiteralOf, integerValueFits, typedIntegerLiteral } from "./constFold";
 import { makeIntNumber } from "./literalNodes";
 import { receiverBaseName, isEngineCheckMode, CheckerContext, ExportedSymInfo, exportSym, exportSymAs, noteImported, buildExportInfo, addError, addWarning, findExportedSymbol, findModuleExports, registerExtension, createExtMethod, isStaticExtensionFlag, isGenericFn, getExtTypeName, sgRecordSym, dispatchRecordMethod, nextDisamb, addRuntimeConverter, reportDuplicateConverter, stampOwner, stampItem, replicaOriginOf, isStaticExtensionSym, newSym, isExportedBy, isNativePattern, reexportExt, isLifecycleHookName, isOutsideResolvedStd, routineKindFlag } from "./context";
 import { isGlobalImport } from "./prelude";
 import { adoptCtorRoutines } from "./ctorRoutine";
 import { getParserDefines } from "../parser/context";
-import { definedValue } from "../compiler/defines";
+import { definedValue, hasSymbol } from "../compiler/defines";
 import { ModuleGraph } from "../module/graph";
 import { isCHeaderPath } from "../module/loader";
 import { tiersDeclaring, raiserRefusal } from "../module/tiers";
-import { getModuleDir, appendFlag, findChar } from "../utils/string";
+import { getModuleDir, appendFlag, findChar, parseIntegerLiteral, integerLiteralFits } from "../utils/string";
 import { isDigit } from "../lexer/chars";
 import { normalize } from "std/fs/path";
 import { quoteCcArg } from "../utils/commandLine";
@@ -315,6 +315,7 @@ export function applyDecoratedInfo(ctx: CheckerContext, node: Node): void {
 	if (info.compileTime && sym.symbolKind == SymbolKind.Function) setFlag(sym, SymbolFlag.CompileTime);
 	if (acceptsInline(ctx, dd)) setFlag(sym, SymbolFlag.Inline);
 	if (acceptsThreadLocal(ctx, dd)) setFlag(sym, SymbolFlag.ThreadLocal);
+	applyIntDefine(ctx, dd);
 	const noInitDec = decoratorNamed(dd.decorators, "noInit");
 	if (noInitDec != null) addError(ctx, "@noInit applies to a local let", noInitDec.location.line, noInitDec.location.column);
 	if (acceptsWasm(ctx, dd) && sym.symbolKind == SymbolKind.Function) setFlag(sym, SymbolFlag.Wasm);
@@ -412,6 +413,63 @@ function acceptsThreadLocal(ctx: CheckerContext, dd: DecoratedDeclData): boolean
 	if (problem == "") return true;
 	addError(ctx, problem, dec.location.line, dec.location.column);
 	return false;
+}
+
+const intDefineKinds: Map<string, TypeKind> = new Map<string, TypeKind>([
+	["int8", TypeKind.Int8], ["int16", TypeKind.Int16], ["int32", TypeKind.Int32], ["int64", TypeKind.Int64],
+	["uint8", TypeKind.Uint8], ["uint16", TypeKind.Uint16], ["uint32", TypeKind.Uint32], ["uint64", TypeKind.Uint64],
+]);
+
+function intDefineMisuse(md: MacroInvocationData, decorated: Node): string {
+	if (md.macroArgs.length > 0) return "@intDefine takes no arguments: the define is named as the const is";
+	const decl = declOfStatement(decorated);
+	if (decl.kind != NodeKind.VariableDecl || (decl.data as VariableDeclData).declKind != DeclKind.Const) return "@intDefine applies to a module-level const";
+	const d = decl.data as VariableDeclData;
+	if (!intDefineKinds.has(d.declType.trim())) return `@intDefine const '${d.declName}' takes an integer type (int8 to uint64), not '${d.declType}'`;
+	if (d.initializer == null || d.initializer.kind != NodeKind.NumberLiteral || (d.initializer.data as NumberLiteralData).isFloat) return `@intDefine const '${d.declName}' takes an integer literal initializer, the value used when no define is given`;
+	return "";
+}
+
+function integerDefineText(text: string): boolean {
+	let i = text.startsWith("-") || text.startsWith("+") ? 1 : 0;
+	if (i >= text.length || !isDigit(text.charCodeAt(i) as int32)) return false;
+	for (; i < text.length; i += 1) {
+		const c = text.charCodeAt(i) as int32;
+		if (!isDigit(c) && c != 95) return false;
+	}
+	return true;
+}
+
+function applyIntDefine(ctx: CheckerContext, dd: DecoratedDeclData): void {
+	const dec = decoratorNamed(dd.decorators, "intDefine");
+	if (dec == null) return;
+	const problem = intDefineMisuse(dec.data as MacroInvocationData, dd.decoratedNode);
+	if (problem != "") {
+		addError(ctx, problem, dec.location.line, dec.location.column);
+		return;
+	}
+	const d = declOfStatement(dd.decoratedNode).data as VariableDeclData;
+	const defines = getParserDefines();
+	if (!hasSymbol(defines, d.declName)) return;
+	const text = definedValue(defines, d.declName);
+	const at = d.initializer.location;
+	if (!integerDefineText(text)) {
+		addError(ctx, `@intDefine const '${d.declName}' was set to an invalid integer: '${text}' (-d:${d.declName}=<decimal integer>)`, at.line, at.column);
+		return;
+	}
+	const typeName = d.declType.trim();
+	const type = createPrimitive(intDefineKinds.get(typeName)!);
+	const negative = text.startsWith("-");
+	const digits = negative || text.startsWith("+") ? text.slice(1, text.length) : text;
+	const value = parseIntegerLiteral(negative ? "-" + digits : digits);
+	const inRange = integerLiteralFits(digits) && (typeName.startsWith("u")
+		? (!negative || value == 0) && (typeName == "uint64" || integerValueFits(value, type))
+		: (negative ? value <= 0 : value >= 0) && integerValueFits(value, type));
+	if (!inRange) {
+		addError(ctx, `@intDefine const '${d.declName}' was set to ${text}, outside ${typeName} (-d:${d.declName}=<value in range>)`, at.line, at.column);
+		return;
+	}
+	d.initializer = typedIntegerLiteral(value, type, at);
 }
 
 function turnChecksOff(ctx: CheckerContext, dd: DecoratedDeclData): void {
