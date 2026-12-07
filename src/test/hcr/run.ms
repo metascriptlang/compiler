@@ -1896,6 +1896,16 @@ function functionValues(): void {
 	]);
 }
 
+function staticConstFunction(): void {
+	const tag = "hcrStaticConstFunction";
+	const dir = buildLogicGenerations(tag, "staticConstFunction", ["logic.ms", "logicEdit.ms"]);
+	runPrebuilt(tag, dir, ["logic", "support"], "HCR-SCF", [
+		"HCR-SCF g1: 12 v1",
+		"HCR-SCF g2: reloaded logic []",
+		"HCR-SCF after g2: 13 v1",
+	]);
+}
+
 function dollarNames(): void {
 	const tag = "hcrDollarNames";
 	const dir = buildLogicGenerations(tag, "dollarNames", ["logic.ms", "logicEdit.ms", "logicDollarLayout.ms", "logicLayout.ms"]);
@@ -2893,6 +2903,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrRegistryGeneric", run: registryGeneric },
 	{ name: "hcrModuleTdz", run: moduleTdz },
 	{ name: "hcrFunctionValues", run: functionValues },
+	{ name: "hcrStaticConstFunction", run: staticConstFunction },
 	{ name: "hcrDollarNames", run: dollarNames },
 	{ name: "hcrInlineFunctions", run: inlineFunctions },
 	{ name: "hcrFileDependency", run: fileDependency },
