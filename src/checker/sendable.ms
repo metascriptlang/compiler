@@ -1043,12 +1043,17 @@ function refuseJsSideHit(
 		hit.inside == null ? "top-level code" : `'${routineName(hit.inside!)}'`;
 	const at = `${site.location.line}:${site.location.column}`;
 	if (sharedStateRead(site)) {
-		let use = uses[0];
-		for (const u of uses) {
-			if (u.sym == site.resolvedSym) {
-				use = u;
-				break;
-			}
+		const use = uses.find((u) => u.sym == site.resolvedSym);
+		if (use == null) {
+			const first = uses[0];
+			addError(
+				ctx,
+				`${stateLabel(site)} is used by ${where} at ${at}, which runs on the JS side, beside wasm-placed function '${routineName(first.root)}'${throughOf(first)} that uses ${stateLabel(first.site)}: the checker cannot tell whether wasm-placed code also reaches it through module state that holds a closure or an object, and JS and wasm each keep their own copy of module state\n` +
+					"keep module state only JS-side code uses in a module without @wasm functions, or reach it only through @wasm functions",
+				site.location.line,
+				site.location.column,
+			);
+			return;
 		}
 		addError(
 			ctx,
