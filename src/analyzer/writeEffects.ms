@@ -1431,7 +1431,9 @@ function addressWrites(w: WriteEffects, s: WriteSummary, call: Node, params: Sym
 
 function nativeNamed(call: Node, suffixes: string[]): boolean {
 	const sym = call.resolvedSym;
-	return sym != null && sym.nativeName.startsWith("&ms") && suffixes.some((suffix: string): boolean => sym.nativeName.endsWith(suffix));
+	if (sym == null) return false;
+	const name = sym.nativeName.startsWith("&") ? sym.nativeName.slice(1) : sym.nativeName;
+	return name.startsWith("ms") && suffixes.some((suffix: string): boolean => name.endsWith(suffix));
 }
 
 // The runtime's array push grows the storage in place and leaves every element it held alive.
