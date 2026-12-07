@@ -94,7 +94,8 @@ function emitClear(s: RaiserCompState, name: string, arg: Node, leavesEmptyArray
 		if (needsValueCopy(place.nodeType) && !movedIntoPackedStorage(s, place)) emitKeptCopy(s, name, place);
 		return;
 	}
-	if (needsValueCopy(place.nodeType) && !(leavesEmptyArray && (isArrayType(place.nodeType) || nullIsZeroValue(place.nodeType)))) {
+	const nilIsZero = nullIsZeroValue(place.nodeType);
+	if (needsValueCopy(place.nodeType) ? !(leavesEmptyArray && (isArrayType(place.nodeType) || nilIsZero)) : !leavesEmptyArray && nilIsZero) {
 		const cleared = allocReg(s, RaiserRegClass.Ref);
 		emitLoadConst(s, cleared, raiserNil());
 		emitPlaceStore(s, name, place, cleared);
