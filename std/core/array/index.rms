@@ -41,12 +41,8 @@ export function at<T>(this arr: Vec<T>, idx: number): T {
 	return arr[slot];
 }
 
-export function pop<T>(this arr: T[]): T {
-	const n = arr.length;
-	const v = arr[n - 1];
-	arr.setLength(n - 1);
-	return v;
-}
+/** Removes the last element and returns it, moving it out of its slot. An empty array raises the index error. */
+export extern function pop<T>(this arr: T[]): T from "&msGenericArrayPop";
 
 // The VM heap exposes no allocation size; the live length is the only
 // meaningful capacity at comptime.
@@ -310,10 +306,11 @@ export function shift(this arr: number[]): number {
 	return v;
 }
 
+extern function shiftHeld<T>(this arr: T[]): T from "&msGenericArrayShift";
+
 export function shift<T>(this arr: T[]): T {
-	const v = arr[0];
-	arr.splice(0, 1);
-	return v;
+	if (arr.length == 0) return arr.pop();
+	return arr.shiftHeld();
 }
 
 // string ← uint8[] kernel (host bridge; mirrors array/index.cms asString)
