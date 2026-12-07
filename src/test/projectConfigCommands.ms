@@ -263,6 +263,53 @@ function systemLibraryChecks(): void {
 		`${byName}|unasked`, `${unasked}|${calls() == before ? "unasked" : "asked"}`);
 }
 
+function linkedLibraryChecks(): void {
+	if (platform == "windows") return;
+	const dir = `${root}/linkedLibrary`;
+	for (const sub of ["lib", "first"]) ensureDir(`${dir}/${sub}`);
+	put(`${dir}/bfsys.h`, "int bfSys(void);\n");
+	put(`${dir}/app.ms`, '@include("./bfsys.h")\nextern function bfSys(): int32;\nconsole.log(bfSys());\n');
+	put(`${dir}/build.ms`, [
+		'import { executable, path, UsePkgConfig } from "std/build";',
+		'export const app = executable({ entry: path("app.ms") });',
+		'app.linkSystemLibrary("bfsys", { usePkgConfig: UsePkgConfig.No });',
+	].join("\n"));
+	const archive = (into: string, value: int32): void => {
+		put(`${dir}/bfsys.c`, `int bfSys(void) { return ${value}; }\n`);
+		run(dir, ["cc", "-c", "bfsys.c", "-o", "bfsys.o"]);
+		run(dir, ["ar", "rcs", `${dir}/${into}/libbfsys.a`, "bfsys.o"]);
+	};
+	const caches = ["--colors=off", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`];
+	const named = [...caches, `--passL=-L${dir}/first`, `--passL=-L${dir}/lib`, "--passL=-lbfsys", "app.ms"];
+	archive("lib", 7);
+	const seven = lastLine(run(dir, ["run", ...named]));
+	archive("lib", 9);
+	record("a program linked to a library by name is built again when the library's file changes",
+		"7|9", `${seven}|${lastLine(run(dir, ["run", ...named]))}`);
+	run(dir, ["build", ...named]);
+	const told = execFileCapture("sh", ["-c", '"$0" "$@" 2>&1', compiler, "build", ...named], dir);
+	const unchanged = told.ok ? told.value.trim() : told.error.output + told.error.errorOutput;
+	record("and is up to date while the library is the same", "Up to date", unchanged.includes("Up to date") ? "Up to date" : unchanged);
+	archive("first", 11);
+	record("and is built again when the library appears in a directory searched earlier", "11", lastLine(run(dir, ["run", ...named])));
+
+	const byPath = [...caches, `--passL=${dir}/lib/libbfsys.a`, "--output=out/byPath", "app.ms"];
+	const nine = lastLine(run(dir, ["run", ...byPath]));
+	archive("lib", 5);
+	record("a program linked to a library by path is built again when the file changes",
+		"9|5", `${nine}|${lastLine(run(dir, ["run", ...byPath]))}`);
+
+	const node = ["run", ...caches, "-j1", "--search-prefix", dir, "app"];
+	const five = lastLine(run(dir, node));
+	archive("lib", 6);
+	const six = run(dir, node);
+	record("a node that links a system library runs again when the library's file changes",
+		"5|6", `${five}|${lastLine(six)}`);
+	run(dir, node);
+	const again = run(dir, node);
+	record("and is reused while the library is the same", "reused", reusedNodes(again).includes("app") ? "reused" : again);
+}
+
 function commandEnvironmentCache(): void {
 	const dir = withDrive(`${root}/commandEnvironment`);
 	ensureDir(dir);
@@ -438,12 +485,17 @@ if (argv.includes("--system-library")) {
 	systemLibraryChecks();
 	report();
 }
+if (argv.includes("--linked-library")) {
+	linkedLibraryChecks();
+	report();
+}
 buildCorrectness();
 if (argv.includes("--build-correctness")) report();
 projectBindingChecks();
 commandEnvironmentCache();
 cSourceChecks();
 systemLibraryChecks();
+linkedLibraryChecks();
 
 ensureDir(`${root}/lib`);
 put(`${root}/lib/index.ms`, "export function hello(): string { return \"hi\"; }\n");
