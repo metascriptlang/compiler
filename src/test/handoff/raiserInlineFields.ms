@@ -40,6 +40,21 @@ function copyOut(h: H): int64 {
 console.log(whole(new H(), 3), part(new H(), 3), byValue(new H()), second(new K()), copyOut(new H()));
 `;
 
+const NESTED = `struct Pt { x: int32; y: int32; }
+struct Pair { a: Pt; b: Pt; n: int32; }
+class H { before: int32 = 3; pr: Pair = { a: { x: 0, y: 0 }, b: { x: 0, y: 0 }, n: 0 }; after: int32 = 5; }
+function wholeNested(h: H): int32 {
+	h.pr = { a: { x: 1, y: 2 }, b: { x: 3, y: 4 }, n: 5 };
+	return h.pr.b.y;
+}
+function partNested(h: H): int32 {
+	h.pr.a.x = 9;
+	h.pr.b.y += 1;
+	return h.pr.a.x + h.pr.n;
+}
+console.log(wholeNested(new H()), partNested(new H()));
+`;
+
 function compiled(source: string): RaiserModule {
 	const dir = tmpDir() + "/ms-inlineFields-" + String(Math.floor(Math.random() * 1000000000));
 	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
@@ -99,4 +114,16 @@ test "a scalar struct field passed by value to a packed callee and copied into a
 test "a struct field of 8 bytes at an offset past the cell start is reached by the cell's memory plus the offset, in a class with a field after it" {
 	const f = named(compiled(SOURCE), "second");
 	assert count(f, RaiserOpcode.NewObject) == 0 && slotLoads(f) == 3 && slotStores(f) == 0, disasmFunc(f);
+}
+
+test "a nested scalar struct field of a class is written whole into the cell without a cell of its own" {
+	const f = named(compiled(NESTED), "wholeNested");
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.RcDec) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.StoreAt) == 5 && slotStores(f) == 0, disasmFunc(f);
+}
+
+test "a part of a nested scalar struct field of a class is one slot opcode at the summed offset, and no address is formed" {
+	const f = named(compiled(NESTED), "partNested");
+	assert slotStores(f) == 2 && slotLoads(f) == 3 && count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.AddrCell) == 0 && count(f, RaiserOpcode.LoadAt) == 0 && count(f, RaiserOpcode.StoreAt) == 0, disasmFunc(f);
 }
