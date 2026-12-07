@@ -1,4 +1,4 @@
-// @stdout: global 1 65 | field 1 65 | captured 1 65 | beside 1 65 | closure 1 65 | strings a 65 | writable 65 65 65
+// @stdout: global 1 65 | field 1 65 | captured 1 65 | beside 1 65 | closure 1 65 | strings a 65 | below 1 1 1 | writable 65 65 65 65
 let g: int32[] = [1];
 let gs: string[] = ["a"];
 
@@ -24,6 +24,10 @@ function readAfterCallback(s: Readonly<Span<int32>>, grow: () => void): int32 {
 function readStringsAfterGrow(s: Readonly<Span<string>>): string {
 	for (let i = 0; i < 64; i++) gs.push("b");
 	return s[0];
+}
+
+function head(xs: int32[]): Borrow<int32[]> {
+	return xs;
 }
 
 class Box {
@@ -64,12 +68,22 @@ function main(): void {
 	const strings = `strings ${readStringsAfterGrow(gs)} ${gs.length}`;
 	g = [1];
 	box.a = [1];
+	const belowGlobal = readAfterGrow(head(g));
+	const belowField = readAfterGrowBox(head(box.a));
+	const held: int32[] = [1];
+	const belowLocal = readAfterCallback(head(held), (): void => { for (let i = 0; i < 64; i++) held.push(0); });
+	const below = `below ${belowGlobal} ${belowField} ${belowLocal}`;
+	g = [1];
+	box.a = [1];
 	const ys: int32[] = [1];
 	writeAfterGrow(g);
 	writeAfterGrowBox(box.a);
 	writeAfterGrowing(ys, ys);
-	const writable = `writable ${g.length} ${box.a.length} ${ys.length}`;
-	console.log([global, field, viaCaptured, beside, closure, strings, writable].join(" | "));
+	const gh: int32[] = [1];
+	g = gh;
+	writeAfterGrow(head(g));
+	const writable = `writable ${g.length} ${box.a.length} ${ys.length} ${gh.length}`;
+	console.log([global, field, viaCaptured, beside, closure, strings, below, writable].join(" | "));
 }
 
 main();
