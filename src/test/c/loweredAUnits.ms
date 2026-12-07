@@ -235,6 +235,7 @@ test "a stage-A unit that is missing, foreign, cut short or altered is a reason"
 		const rows = probeLoweredA(`${dir}/units`, modPath, guard, true);
 		assert rows.reason == "" && rows.body == "", `${name}: the rows file alone reads, without the tree: ${rows.reason}`;
 		assert rows.headId == good.headId && rows.reads.join("\n") == good.reads.join("\n") && rows.owners.length == good.owners.length && rows.items.length == good.items.length, `${name}: the rows file holds the rows of the unit`;
+		assert good.facts.length > 0 && rows.facts.length == 0, `${name}: the passes' fact lists are in the file that holds the tree and not in the rows file the decision reads: ${good.facts.length} in the whole file, ${rows.facts.length} in the rows file`;
 		const other = new LoweredGuard();
 		other.source = guard.source;
 		other.config = `${guard.config}x`;

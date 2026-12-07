@@ -163,7 +163,8 @@ function itemRows(refs: LoweredRefs): string[][] {
 	return rows;
 }
 
-function encodeUnitRows(m: LoweredAToWrite, guard: LoweredGuard, owners: string[][], items: string[][], id: string, treeDigest: string): string {
+// The rows the decision reads, then the same rows with the passes' fact lists before the closing line: only the file that holds the tree carries the lists, because no decision reads them.
+function encodeUnitRows(m: LoweredAToWrite, guard: LoweredGuard, owners: string[][], items: string[][], id: string, treeDigest: string): string[] {
 	const lines = headerLines(m.modPath, guard);
 	lines.push(`T\t${treeDigest}`);
 	for (const o of owners) lines.push(`S\t${escapeP(o[0])}\t${escapeP(o[1])}`);
@@ -172,9 +173,10 @@ function encodeUnitRows(m: LoweredAToWrite, guard: LoweredGuard, owners: string[
 	for (const row of m.readsB) lines.push(`Q\t${readRow(row)}`);
 	for (const row of m.published) lines.push(`P\t${readRow(row)}`);
 	for (const row of m.moves) lines.push(`Y\t${readRow(row)}`);
-	for (const line of factLines(m.facts)) lines.push(line);
-	lines.push(`B\t${id}`);
-	return `${lines.join("\n")}\n`;
+	const head = `${lines.join("\n")}\n`;
+	const facts = factLines(m.facts);
+	const close = `B\t${id}\n`;
+	return [`${head}${close}`, facts.length == 0 ? `${head}${close}` : `${head}${facts.join("\n")}\n${close}`];
 }
 
 // A file that is missing, written for other inputs, cut short or altered is a reason to build the module again, never an error.
@@ -213,11 +215,14 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 		at = stop + 1;
 	}
 	let sum = "";
+	let factAt = -1;
+	let sumAt = 0;
 	const owing: int32[] = [0];
 	while (at < text.length) {
 		const stop = text.indexOf("\n", at);
 		if (stop < 0) break;
 		const line = text.substring(at, stop);
+		const lineAt = at;
 		at = stop + 1;
 		if (line.startsWith("S\t")) {
 			const cols = line.substring(2).split("\t");
@@ -252,6 +257,7 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 			if (line.startsWith("R\t")) probe.reads.push(unreadRow(cols));
 			else probe.readsB.push(unreadRow(cols));
 		} else if (line.startsWith("F\t") || line.startsWith("f\t")) {
+			if (factAt < 0) factAt = lineAt;
 			const why = readFactLine(line, probe.facts, owing);
 			if (why != "") {
 				probe.reason = why;
@@ -263,13 +269,14 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 				return probe;
 			}
 			sum = line.substring(2);
+			sumAt = lineAt;
 			break;
 		} else {
 			probe.reason = "torn";
 			return probe;
 		}
 	}
-	probe.headId = loweredTextId(text.substring(0, at));
+	probe.headId = loweredTextId(factAt < 0 ? text.substring(0, at) : `${text.substring(0, factAt)}${text.substring(sumAt, at)}`);
 	if (meta) {
 		if (sum == "" || at != text.length) probe.reason = "torn";
 		return probe;
@@ -411,7 +418,7 @@ function sameOwners(written: string[][], read: string[][]): string {
 
 // Run before the unit is written again, because the file of the same key is the one this build replaces.
 function compareStored(c: ACeiling, dir: string, m: LoweredAToWrite, guard: LoweredGuard, treeDigest: string): void {
-	const old = probeLoweredA(dir, m.modPath, guard, true);
+	const old = probeLoweredA(dir, m.modPath, guard);
 	if (old.reason != "") {
 		noteCeiling(c, m.modPath, "no unit", old.reason);
 		return;
@@ -949,10 +956,10 @@ export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config:
 		owned.push(enc.owners);
 		itemLists.push(enc.items);
 		if (ceiling != null) compareStored(ceiling, dir, m, guard, enc.treeDigest);
-		const rows = encodeUnitRows(m, guard, enc.owners, enc.items, enc.id, enc.treeDigest);
+		const [decided, rows] = encodeUnitRows(m, guard, enc.owners, enc.items, enc.id, enc.treeDigest);
 		publishUnitFile(loweredAFile(dir, m.modPath, m.key), m.modPath, `${rows}${enc.body}`);
-		publishUnitFile(loweredAMetaFile(dir, m.modPath, m.key), m.modPath, rows);
-		bytes += rows.length * 2 + enc.body.length;
+		publishUnitFile(loweredAMetaFile(dir, m.modPath, m.key), m.modPath, decided);
+		bytes += rows.length + decided.length + enc.body.length;
 		bodies.push(enc.body);
 	}
 	if (reuse != null) lateCheckAnalysedReuse(reuse, reg);
