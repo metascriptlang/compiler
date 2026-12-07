@@ -11,7 +11,7 @@ import { Node, NodeKind, Symbol, SymbolKind, TypeKind, BuiltinKind } from "../..
 import { readFile as readStdFile } from "std/fs";
 import { TaExternalReads, createExternalReads, noteExternalRead } from "./externalReads";
 import { installCompileTimeReadSink, compileTimeValueNow } from "../meta/compileTimeReads";
-import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe } from "./absentProbes";
+import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe, recordModuleResolution, importsResolvedAt, recordImportsResolvedAt } from "./absentProbes";
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
 import { CheckerContext, CheckerError, CancelCtx, createContext, createContextWithCache, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
@@ -723,8 +723,11 @@ function resolveProbing(db: TransAmDb, basePath: string, importSpec: string, pro
 function dbRecordDepImports(db: TransAmDb, depPath: string): void {
 	const depFileId = getFileId(db.fileInput, depPath);
 	if (depFileId < 0) return;
+	const at = db.revision.value;
+	if (importsResolvedAt(db.absent, depFileId, at)) return;
 	const parsed = dbParsed(db, depPath);
 	if (parsed == null) return;
+	recordModuleResolution(db.absent);
 	for (const imp of parsed.imports) {
 		if (imp.dynamic) continue;
 		const targetPath = dbResolveImport(db, depPath, imp.sourceSpecifier);
@@ -735,6 +738,7 @@ function dbRecordDepImports(db: TransAmDb, depPath: string): void {
 			recordModuleImport(db.moduleDeps, depFileId, targetId);
 		}
 	}
+	if (db.revision.value == at) recordImportsResolvedAt(db.absent, depFileId, at);
 }
 
 // Lazily ensure all files imported by `filePath` have their exports in the registry, recording
@@ -3438,6 +3442,25 @@ test "a check probes each absent candidate once and a resolution outside a check
 	assert inCheck == candidates, `${inCheck} probes for ${candidates} candidates`;
 	assert outside == candidates, `${outside} probes for ${candidates} candidates`;
 	assert created == dir + "/missing.ms", created;
+}
+
+test "a check resolves each module's imports once, whatever the number of binds that walk to it" {
+	const root = "/resolveOnce";
+	const db = createTransAmDb();
+	const a = 'import { b } from "./b";\nimport { d } from "./d";\nexport function a(): int32 {\n\treturn 1;\n}\nconst x: int32 = b() + d();\n';
+	dbSetFileText(db, `${root}/d.ms`, "export function d(): int32 {\n\treturn 2;\n}\n");
+	dbSetFileText(db, `${root}/c.ms`, 'import { a } from "./a";\nexport function c(): int32 {\n\treturn a();\n}\n');
+	dbSetFileText(db, `${root}/b.ms`, 'import { c } from "./c";\nexport function b(): int32 {\n\treturn c();\n}\n');
+	dbSetFileText(db, `${root}/a.ms`, a);
+	assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+	const edits = [a + "const zz: int32 = 5;\n", a + "const zz: int32 = 5;\n/* note */\n"];
+	for (let i = 0; i < edits.length; i += 1) {
+		dbSetFileText(db, `${root}/a.ms`, edits[i]);
+		const before = db.absent.moduleResolutions;
+		assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+		const resolved = db.absent.moduleResolutions - before;
+		assert resolved == 4, `edit ${i}: the imports of ${resolved} modules were resolved in one check of a cycle of 3 and a leaf`;
+	}
 }
 
 test "an empty file on disk is a module an import resolves to" {
