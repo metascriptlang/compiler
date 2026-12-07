@@ -59,6 +59,7 @@ const LEDGER_HOOK = "./src/test/wasmmix/ledgerHook.mjs";
 const LEDGER_FLAGS = [
 	"--passC=-DMS_DRC_LEDGER -DMS_LEDGER_SET_SIZE=65536u",
 	"-d:drcLedger",
+	"-d:drcLedgerSet64k",
 ];
 const BROWSER =
 	env.get("WASMMIX_BROWSER") == "1" || env.get("WASMMIX_BROWSER") == "firefox" ||

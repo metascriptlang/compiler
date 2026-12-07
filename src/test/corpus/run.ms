@@ -313,10 +313,10 @@ const EXIT_SAN_HOST_BLOCKED = 77;
 // and clang refuses its minimal runtime beside ASan.
 function sanBuildCmd(entry: string, bin: string): string {
 	if (BUNDLE_COMPILES_SAN) {
-		return MSC_CMD + " build " + entry + " --sanitize=address -d:drcLedger --passC=\"" + SAN_PASSC.replace("-fsanitize=address ", "") + "\" --output=" + bin;
+		return MSC_CMD + " build " + entry + " --sanitize=address -d:drcLedger -d:drcLedgerSet8m --passC=\"" + SAN_PASSC.replace("-fsanitize=address ", "") + "\" --output=" + bin;
 	}
 	const extra = SAN_WIN != "" ? " " + SAN_WIN : "";
-	return MSC_CMD + " build " + entry + SAN_CC + " -d:drcLedger --passC=\"" + SAN_PASSC + extra + "\" --passL=\"" + SAN_PASSL + extra + "\" --output=" + bin;
+	return MSC_CMD + " build " + entry + SAN_CC + " -d:drcLedger -d:drcLedgerSet8m --passC=\"" + SAN_PASSC + extra + "\" --passL=\"" + SAN_PASSL + extra + "\" --output=" + bin;
 }
 
 function asanLinkGap(): string {

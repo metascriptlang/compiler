@@ -21,7 +21,6 @@ when (drcLedger) {
 	extern const __ATOMIC_RELAXED: int32;
 
 	extern function msHeader(p: Ptr<void>): Ptr<RefHeader>;
-	extern function msMemAllocN0(count: uint64, size: uint64): Ptr<void>;
 	extern function pthread_mutex_lock(ref lock: Lock): int32;
 	extern function pthread_mutex_unlock(ref lock: Lock): int32;
 	extern function atexit(handler: CFunction<() => void>): int32;
@@ -46,8 +45,20 @@ when (drcLedger) {
 
 	@codegenDecl("$# $# = PTHREAD_MUTEX_INITIALIZER")
 	let ledgerMutex: Lock;
-	let setKey: Ptr<Ptr<void> | null>;
-	let setState: Ptr<uint8>;
+
+	when (drcLedgerSet8m) {
+		const SET_CAPACITY: uint64 = 8388608;
+		let setKey: Ptr<void>[8388608];
+		let setState: uint8[8388608];
+	} else when (drcLedgerSet64k) {
+		const SET_CAPACITY: uint64 = 65536;
+		let setKey: Ptr<void>[65536];
+		let setState: uint8[65536];
+	} else {
+		const SET_CAPACITY: uint64 = 1048576;
+		let setKey: Ptr<void>[1048576];
+		let setState: uint8[1048576];
+	}
 	let rowType: TypeRef[4096];
 	let rowAllocated: int64[4096];
 	let rowDestroyed: int64[4096];
@@ -68,14 +79,6 @@ when (drcLedger) {
 	@inline @checks(false)
 	function setMask(): uint64 {
 		return MS_LEDGER_SET_SIZE - 1;
-	}
-
-	@checks(false)
-	function setReady(): void {
-		if (setKey == null || setState == null) {
-			setKey = msMemAllocN0(MS_LEDGER_SET_SIZE, 8) as Ptr<Ptr<void> | null>;
-			setState = msMemAllocN0(MS_LEDGER_SET_SIZE, 1) as Ptr<uint8>;
-		}
 	}
 
 	@inline @checks(false)
@@ -201,7 +204,6 @@ when (drcLedger) {
 		if (p == null) return;
 		pthread_mutex_lock(ledgerMutex);
 		registerDump();
-		setReady();
 		setRemove(p);
 		const idx = rowIdx(type);
 		if (idx >= 0) rowAllocated[idx] += 1;
@@ -213,7 +215,6 @@ when (drcLedger) {
 	function ledgerDestroy(p: Ptr<void> | null, type: TypeRef): void {
 		if (p == null) return;
 		pthread_mutex_lock(ledgerMutex);
-		setReady();
 		if (setContains(p)) failDoubleDestroy(type, p);
 		setInsert(p);
 		const idx = rowIdx(type);
@@ -246,6 +247,7 @@ when (drcLedger) {
 		abort();
 	}
 
+	if (MS_LEDGER_SET_SIZE != SET_CAPACITY) failLoud("\nNIM-GUARD LEDGER: MS_LEDGER_SET_SIZE differs from the std table — pass -d:drcLedgerSet8m (8388608u) or -d:drcLedgerSet64k (65536u) beside it\n");
 	if (MS_LEDGER_COUNTERS != COUNTERS) failLoud("\nNIM-GUARD LEDGER: the counter enum changed — raise COUNTERS in std/core/system/drc/ledger.cms\n");
 	registerDump();
 }

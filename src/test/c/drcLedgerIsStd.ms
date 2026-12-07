@@ -42,6 +42,8 @@ test "drcLedgerIsStd: the std module's C defines the ledger under -d:drcLedger" 
 	assert !c.startsWith("error:"), c;
 	for (const name of LEDGER) assert definesIn(c, name), `${name} is not defined by std/core/system/drc/ledger.cms`;
 	assert definesIn(c, "msImmortalsReleasing"), "msImmortalsReleasing is not defined by std/core/system/drc/ledger.cms";
+	assert !c.contains("msMemAllocN0"), "the ledger tables are heap allocated: the pre-port C kept them as static zeroed arrays (bss)";
+	assert c.contains("msSizedArray_voidstar__1048576 setKey__"), "the ledger key set is not a module-level fixed array";
 }
 
 test "drcLedgerIsStd: the std module's C defines the flow counters under -d:drcStat" {
