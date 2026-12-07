@@ -20,6 +20,7 @@ import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramMiddle, transformProgramFinish, TransformHead } from "../transform/index";
 import { snapshotJsValueParams } from "../transform/lowering/valueParamSnapshot";
 import { markJsProgramCursors } from "../transform/lowering/jsCursorMark";
+import { snapshotJsViewArgs } from "../transform/lowering/jsViewArgSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
@@ -2473,6 +2474,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		lowered.push(body);
 	}
 	snapshotJsValueParams(lowered, jsWrites);
+	snapshotJsViewArgs(lowered, jsWriteSummaries(graph));
 	for (const u of lowered) u.program = transformProgramMiddle(u.program, u.ctx);
 	markJsProgramCursors(lowered, jsWrites);
 	for (let li = 0; li < lowered.length; li += 1) {
@@ -6533,6 +6535,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		writtenUnresolvedOf.push(writtenUnresolved);
 	}
 	snapshotJsValueParams(lowered, jsWrites);
+	snapshotJsViewArgs(lowered, jsWriteSummaries(graph));
 	for (const u of lowered) u.program = transformProgramMiddle(u.program, u.ctx);
 	markJsProgramCursors(lowered, jsWrites);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) {
