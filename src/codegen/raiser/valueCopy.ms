@@ -311,8 +311,9 @@ function isValueStruct(t: Type | null): boolean {
 // `laid` is the type `fields` and `kinds` come from, so the cell's placement and slot flags are the ones a slot
 // opcode on that type carries; `t` names the value's own type, whose hooks the cell runs.
 export function structShapeOperand(s: RaiserCompState, t: Type | null, laid: Type | null, fields: string[], kinds: RaiserRegClass[]): int32 {
-	const body = t != null && t.kind == TypeKind.GenericInstance && t.typeReturn != null ? t.typeReturn : t;
-	const destroyOp = t != null && body != null && (body.kind != TypeKind.Union || userHookOf(t, AttachedOp.AttachedDestructor) != null) ? getOpByKey(t, AttachedOp.AttachedDestructor) : null;
+	const held = t != null && t.kind == TypeKind.Ref && t.typeReturn != null && t.typeReturn.kind == TypeKind.GenericInstance && !isAwaitable(t.typeReturn) ? t.typeReturn : t;
+	const body = held != null && held.kind == TypeKind.GenericInstance && held.typeReturn != null ? held.typeReturn : held;
+	const destroyOp = held != null && body != null && (body.kind != TypeKind.Union || userHookOf(held, AttachedOp.AttachedDestructor) != null) ? getOpByKey(held, AttachedOp.AttachedDestructor) : null;
 	if (fields.length == 0 && destroyOp == null) return 0;
 	const tagged = fields.length == 0 && body != null && body.kind == TypeKind.Union;
 	const classType = tagged ? createClassType("", -1, [], [TAG_FIELD, VALUE_FIELD], [RaiserRegClass.Word, RaiserRegClass.Dyn]) : createClassType(isClosureValue(t) ? CLOSURE_LAYOUT : "", -1, [], fields, kinds);

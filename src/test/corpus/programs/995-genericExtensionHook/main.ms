@@ -1,4 +1,3 @@
-// @xfail(raiser): runs but stdout misses its @stdout line (exit=0)
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
 // @stdout: destroyed g7 t b4 s5 | r3 r2 r1
 import { Res, res, resDestroyed } from "./res";
