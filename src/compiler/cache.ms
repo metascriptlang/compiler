@@ -33,8 +33,10 @@ import { CC_PREPARED } from "./options";
 // ===== Hash Functions =====
 
 // Hash a file's content. Returns "hash:byteLength" string.
+const ABSENT_FILE = "absent";
+
 function hashFileContent(path: string): string {
-	if (!exists(path)) return "absent";
+	if (!exists(path)) return ABSENT_FILE;
 	const bytes = readFileBytes(path);
 	if (!bytes.ok) return `${hashContent("")}:0`;
 	return `${hashBytesContent(bytes.value)}:${bytes.value.length}`;
@@ -246,6 +248,7 @@ let _queryRecordDepSet: HashSet<string> = new HashSet<string>();
 let _compileTimeEnvReads: HashSet<string> = new HashSet<string>();
 let _compileTimeAbsentReads: HashSet<string> = new HashSet<string>();
 let _compileTimePresentReads: HashSet<string> = new HashSet<string>();
+let _absentLinkInputs: HashSet<string> = new HashSet<string>();
 let _compileTimeProcessRan = false;
 
 // Initialize cache with build mode and force flag. Must be called before any cache operations.
@@ -265,6 +268,7 @@ export function initCache(mode: number, forceRebuild: boolean, trimRoots: string
 	_compileTimeEnvReads = new HashSet<string>();
 	_compileTimeAbsentReads = new HashSet<string>();
 	_compileTimePresentReads = new HashSet<string>();
+	_absentLinkInputs = new HashSet<string>();
 	_compileTimeProcessRan = false;
 	resetHeaderPresence();
 	_cacheListing = null;
@@ -1873,7 +1877,7 @@ export function writeProjectDepFile(depFile: string, outputFile: string, ccOptio
 			const base = path.slice(QUERY_ENTRY.length);
 			const absolute = isAbsolute(base) ? base : join(cwd(), base);
 			records.push(`${QUERY_ENTRY}${absolute}${entry.slice(path.length)}`);
-		} else if (path.startsWith(ENV_ENTRY)) records.push(entry);
+		} else if (path.startsWith(ENV_ENTRY) || entry == `${path}=${ABSENT_FILE}`) records.push(entry);
 		else if (path != "") inputs.push(path);
 	}
 	writeDepFile(depFile, outputFile, inputs, ccOption, ccBinary, records);
@@ -1975,7 +1979,7 @@ export function writeProjectCache(
 	}
 	for (const path of _nativeProjectDeps) {
 		if (seen.has(path)) continue;
-		const changed = readOnlyAbsent(path) ? exists(path) : changedSinceBuild(path, _buildStartMark);
+		const changed = readOnlyAbsent(path) || _absentLinkInputs.has(path) ? exists(path) : changedSinceBuild(path, _buildStartMark);
 		if (_buildStartMark > 0 && changed) return dropStaleRecord(record);
 		seen.add(path);
 		dependencies = dependencies + `${PRE_DEP}${path}=${hashFile(path)}\n`;
@@ -2009,6 +2013,7 @@ function withProjectRecordFixture(name: string, body: (dir: string) => void): vo
 	const savedEnvReads = _compileTimeEnvReads;
 	const savedAbsentReads = _compileTimeAbsentReads;
 	const savedPresentReads = _compileTimePresentReads;
+	const savedAbsentLinkInputs = _absentLinkInputs;
 	const savedProcessRan = _compileTimeProcessRan;
 	const dir = `${getCacheDir()}/project-record-${name}-${performance.now()}`;
 	ensureDir(dir);
@@ -2024,6 +2029,7 @@ function withProjectRecordFixture(name: string, body: (dir: string) => void): vo
 	_compileTimeEnvReads = new HashSet<string>();
 	_compileTimeAbsentReads = new HashSet<string>();
 	_compileTimePresentReads = new HashSet<string>();
+	_absentLinkInputs = new HashSet<string>();
 	_compileTimeProcessRan = false;
 	try {
 		body(dir);
@@ -2041,6 +2047,7 @@ function withProjectRecordFixture(name: string, body: (dir: string) => void): vo
 		_compileTimeEnvReads = savedEnvReads;
 		_compileTimeAbsentReads = savedAbsentReads;
 		_compileTimePresentReads = savedPresentReads;
+		_absentLinkInputs = savedAbsentLinkInputs;
 		_compileTimeProcessRan = savedProcessRan;
 	}
 }
@@ -2454,6 +2461,62 @@ function linkObjectsKey(oFiles: string[], image: string): string {
 	return image == "" ? objectListKey(oFiles) : imageObjectsKey(oFiles);
 }
 
+function libraryFileNames(name: string, targetOs: string): string[] {
+	if (name.startsWith(":")) return [name.slice(1, name.length)];
+	if (targetOs == "windows") return [`lib${name}.dll.a`, `${name}.dll.a`, `lib${name}.a`, `${name}.lib`, `lib${name}.dll`, `${name}.dll`];
+	if (targetOs == "macos" || targetOs == "darwin") return [`lib${name}.tbd`, `lib${name}.dylib`, `lib${name}.so`, `lib${name}.a`];
+	return [`lib${name}.so`, `lib${name}.a`];
+}
+
+export function linkedFilesOf(tokens: string[], targetOs: string): string[] {
+	const dirs: string[] = [];
+	const names: string[] = [];
+	const files: string[] = [];
+	for (let i = 0; i < tokens.length; i += 1) {
+		const token = tokens[i];
+		if (token.startsWith("-L") || token.startsWith("-l")) {
+			let value = token.slice(2, token.length);
+			if (value == "" && i + 1 < tokens.length) {
+				i += 1;
+				value = tokens[i];
+			}
+			if (value == "") continue;
+			if (token.startsWith("-l")) names.push(value);
+			else if (_ownedHeaderPrefix == "" || !foldedPath(`${value}/`).startsWith(_ownedHeaderPrefix)) dirs.push(value);
+		} else if (token != "" && !token.startsWith("-") && exists(token) && !isDir(token)) files.push(token);
+	}
+	for (const dir of dirs) {
+		for (const name of names) {
+			for (const file of libraryFileNames(name, targetOs)) files.push(join(dir, file));
+		}
+	}
+	return files;
+}
+
+test "a library name stands for each file its linker tries in each directory given, and a library path for itself" {
+	const dir = `${cwd()}/out/test/linked files ${performance.now()}`;
+	ensureDir(dir);
+	const archive = `${dir}/libnative.a`;
+	assert writeFile(archive, "seven").ok;
+	const linux = linkedFilesOf(["-O0", archive, `-L${dir}`, "-L", "/opt/x", "-lz", "-l", ":exact.so", "-Wl,--gc-sections"], "linux");
+	removeAll(dir);
+	assert linux.join("|") == [archive, `${dir}/libz.so`, `${dir}/libz.a`, `${dir}/exact.so`, "/opt/x/libz.so", "/opt/x/libz.a", "/opt/x/exact.so"].join("|"), linux.join("|");
+	assert linkedFilesOf(["-L/p", "-lz"], "macos").join("|") == "/p/libz.tbd|/p/libz.dylib|/p/libz.so|/p/libz.a";
+	assert linkedFilesOf(["-L/p", "-lz"], "windows").join("|") == "/p/libz.dll.a|/p/z.dll.a|/p/libz.a|/p/z.lib|/p/libz.dll|/p/z.dll";
+	assert linkedFilesOf(["-lz", "-lm"], "linux").length == 0;
+}
+
+export function registerLinkedFiles(linkFlags: string, targetOs: string): string[] {
+	const tokens = splitCcFlags(linkFlags);
+	if (!tokens.ok) return [];
+	const files = linkedFilesOf(tokens.value, targetOs);
+	for (const path of files) {
+		if (!exists(path)) _absentLinkInputs.add(path);
+		registerNativeProjectDep(path);
+	}
+	return files;
+}
+
 function externalInputKey(paths: string[]): string {
 	let identity = "";
 	for (const path of paths) identity = `${identity}${path.length}:${path}:${hashFile(path)}`;
@@ -2556,9 +2619,7 @@ export function linkStoreKey(oFiles: string[], linkFlags: string, ccOption: numb
 	if (!tokens.ok) return "";
 	let key = `link1\n${platform}\n${targetOs}\n${mode}\n${appMode}\n${linkToolchainKey(ccOption, ccBinary)}\n${linkFlagsKey(tokens.value)}\n`;
 	for (const path of oFiles) key = `${key}${hashFile(path)}\n`;
-	for (const token of tokens.value) {
-		if (token != "" && !token.startsWith("-") && exists(token) && !isDir(token)) key = `${key}${token}:${hashFile(token)}\n`;
-	}
+	for (const path of linkedFilesOf(tokens.value, targetOs)) key = `${key}${path}:${hashFile(path)}\n`;
 	return key;
 }
 

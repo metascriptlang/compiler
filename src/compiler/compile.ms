@@ -117,7 +117,7 @@ import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCo
 import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined, isOptionDefine } from "./defines";
 import { resolveCC, requirePreparedToolchain } from "./toolchain";
 import { linkFlags as globalLinkFlags, linkObjects as globalLinkObjects } from "../utils/linkState";
-import { initCache, writeCompileTimeInputs, compileTimeInputsRefusal, buildStartMark, stableOFileFp, fullCompileCmd, isCompileCached, objectStoreKey, nativeStoreSource, moduleStoreSource, restoreNativeObject, restoreModuleObject, publishToStore, computeFingerprint, publishNativeObject, nativeDepFile, registerNativeDependencies, projectCacheChanged, projectRecordCurrent, writeProjectCache, emccSidecars, writeProjectDepFile, writeBuildDepFile, stableCFileFp, isCCodeCached, objectMissSummary, writeCSource, writeCompileFingerprintFp, moduleCompileFp, moduleObjectFp, moduleDepFile, publishModuleObject, headerSearch, invalidateCompileCache, isLinkCached, writeLinkCache, linkStoreKey, restoreLinked, publishLinked, cacheDir, headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp, compilerStamp, objectStamp, stdTreeStamp, writePchManifest, pchManifestCurrent, setToolchainHeaderRoot } from "./cache";
+import { initCache, registerLinkedFiles, writeCompileTimeInputs, compileTimeInputsRefusal, buildStartMark, stableOFileFp, fullCompileCmd, isCompileCached, objectStoreKey, nativeStoreSource, moduleStoreSource, restoreNativeObject, restoreModuleObject, publishToStore, computeFingerprint, publishNativeObject, nativeDepFile, registerNativeDependencies, projectCacheChanged, projectRecordCurrent, writeProjectCache, emccSidecars, writeProjectDepFile, writeBuildDepFile, stableCFileFp, isCCodeCached, objectMissSummary, writeCSource, writeCompileFingerprintFp, moduleCompileFp, moduleObjectFp, moduleDepFile, publishModuleObject, headerSearch, invalidateCompileCache, isLinkCached, writeLinkCache, linkStoreKey, restoreLinked, publishLinked, cacheDir, headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp, compilerStamp, objectStamp, stdTreeStamp, writePchManifest, pchManifestCurrent, setToolchainHeaderRoot } from "./cache";
 import { stampMemoRoot } from "../utils/cachePaths";
 import { writeTmp } from "../utils/stampDirs";
 import { hashContent } from "../utils/contentHash";
@@ -5669,9 +5669,10 @@ resetLiftedOps();
 	for (const obj of externalLinkInputs) oFiles.push(obj);
 	for (const flag of globalLinkFlags()) { allLink = appendFlag(allLink, flag); }
 	let linkFlags = allLink;
+	const outsideLinkInputs = externalLinkInputs.concat(registerLinkedFiles(linkFlags, opts.targetOs));
 
 	// Link cache: skip re-link if all modules hit .c cache and link flags unchanged
-	if (modulesRecompiled == 0 && isLinkCached(oFiles, externalLinkInputs, linkFlags, outBinary, opts.ccCompiler, opts.ccBinary)) {
+	if (modulesRecompiled == 0 && isLinkCached(oFiles, outsideLinkInputs, linkFlags, outBinary, opts.ccCompiler, opts.ccBinary)) {
 		if (opts.genDeps) {
 			const depsDir = outDirForMode(opts.mode);
 			ensureDir(depsDir);
@@ -5751,7 +5752,7 @@ resetLiftedOps();
 	if (storeKey != "" && !restored) publishLinked(storeKey, outBinary);
 
 	// Persist link cache after successful link
-	writeLinkCache(oFiles, externalLinkInputs, linkFlags, outBinary, opts.ccCompiler, opts.ccBinary, "", outputSidecars(opts, outBinary));
+	writeLinkCache(oFiles, outsideLinkInputs, linkFlags, outBinary, opts.ccCompiler, opts.ccBinary, "", outputSidecars(opts, outBinary));
 
 	if (opts.genDeps) {
 		const depsDir = outDirForMode(opts.mode);
