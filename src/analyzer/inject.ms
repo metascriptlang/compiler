@@ -2186,7 +2186,7 @@ function isLastReadSafe(sym: Symbol, node: Node, idx: number, stmts: Node[], dct
 	if (sym == null || !ownsMovableValue(sym, dctx)) return false;
 	if (hasFlag(sym, SymbolFlag.SinkTemp)) return true;
 	if (dctx.currentFuncBody == null || node == null) return false;
-	return isLastReadCfgNodeCached(sym, node, dctx.currentFuncBody, dctx.cfgCache) && !outlivesItsLastRead(sym, node, dctx);
+	return isLastReadCfgNodeCached(sym, node, dctx.currentFuncBody, dctx.cfgCache, viewSourcesOfReads(dctx)) && !outlivesItsLastRead(sym, node, dctx);
 }
 
 function outlivesItsLastRead(sym: Symbol, node: Node, dctx: DrcContext): boolean {
@@ -2244,37 +2244,30 @@ function isLastReadFieldSafe(node: Node, idx: number, stmts: Node[], dctx: DrcCo
 	if (rootBorrowsItsFields) return false;
 	// Field-level CFG query with alias-aware BFS
 	if (dctx.currentFuncBody != null) {
-		return isLastReadCfgNodeCached(rootSym, node, dctx.currentFuncBody, dctx.cfgCache) && !aViewStillReads(rootSym, node, dctx);
+		return isLastReadCfgNodeCached(rootSym, node, dctx.currentFuncBody, dctx.cfgCache, viewSourcesOfReads(dctx), dctx.inEnsureMove == 0) && (dctx.inEnsureMove != 0 || !aViewArgumentReads(rootSym, node));
 	}
 	return false;  // no CFG available → conservative
 }
 
-interface ViewRead {
-	read: Node;
-	sources: Node[];
-}
-
-let viewReadsBody: Node | null = null;
-let viewReadsDefs: LocalDefs | null = null;
-let viewReads: ViewRead[] = [];
+let viewSourcesBody: Node | null = null;
+let viewSourcesDefs: LocalDefs | null = null;
+let viewSourcesMemo: HashMap<Node, Node[]> = new HashMap<Node, Node[]>();
 let viewsOfCall: Node[] = [];
 
-function viewReadsOf(dctx: DrcContext): ViewRead[] {
-	if (viewReadsBody === dctx.currentFuncBody && viewReadsDefs === dctx.callerDefs) return viewReads;
-	const found: ViewRead[] = [];
-	collectViewReads(dctx.currentFuncBody!, dctx, found);
-	viewReadsBody = dctx.currentFuncBody;
-	viewReadsDefs = dctx.callerDefs;
-	viewReads = found;
-	return found;
-}
-
-function collectViewReads(n: Node, dctx: DrcContext, out: ViewRead[]): void {
-	if (n.kind == NodeKind.Identifier && n.resolvedSym != null && isViewType(n.nodeType)) {
-		const sources = viewLocalSources(n, dctx);
-		if (sources.length > 0) out.push({ read: n, sources });
+function viewSourcesOfReads(dctx: DrcContext): (read: Node) => Node[] {
+	if (viewSourcesBody !== dctx.currentFuncBody || viewSourcesDefs !== dctx.callerDefs) {
+		viewSourcesBody = dctx.currentFuncBody;
+		viewSourcesDefs = dctx.callerDefs;
+		viewSourcesMemo = new HashMap<Node, Node[]>();
 	}
-	forEachChild(n, (c: Node): void => { collectViewReads(c, dctx, out); });
+	return (read: Node): Node[] => {
+		if (read.resolvedSym == null || !isViewType(read.nodeType)) return [];
+		const known = viewSourcesMemo.get(read);
+		if (known != null) return known;
+		const found = viewLocalSources(read, dctx);
+		viewSourcesMemo.set(read, found);
+		return found;
+	};
 }
 
 function viewLocalSources(local: Node, dctx: DrcContext): Node[] {
@@ -2286,28 +2279,8 @@ function viewLocalSources(local: Node, dctx: DrcContext): Node[] {
 	return isAnalysableFieldAccess(definition) || definition.kind == NodeKind.Identifier ? [definition] : [];
 }
 
-function startsBefore(a: SourceLocation, b: SourceLocation): boolean {
-	return a.line < b.line || (a.line == b.line && a.column < b.column);
-}
-
-function viewReadsPath(sources: Node[], rootSym: Symbol, node: Node): boolean {
-	return sources.some((source: Node): boolean => getRootSym(source) === rootSym && (aliases(source, node) != AliasKind.No || aliases(node, source) != AliasKind.No));
-}
-
-function isLocatedBefore(a: SourceLocation, b: SourceLocation): boolean {
-	return a.line == 0 || b.line == 0 || startsBefore(a, b);
-}
-
-function aViewStillReads(rootSym: Symbol, node: Node, dctx: DrcContext): boolean {
-	if (dctx.inEnsureMove != 0) return false;
-	if (viewReadsPath(viewsOfCall, rootSym, node)) return true;
-	for (const view of viewReadsOf(dctx)) {
-		const declared = view.read.resolvedSym!.declNode;
-		if (declared != null && !isLocatedBefore(declared.location, node.location)) continue;
-		if (!isLocatedBefore(node.location, view.read.location)) continue;
-		if (viewReadsPath(view.sources, rootSym, node)) return true;
-	}
-	return false;
+function aViewArgumentReads(rootSym: Symbol, node: Node): boolean {
+	return viewsOfCall.some((source: Node): boolean => getRootSym(source) === rootSym && (aliases(source, node) != AliasKind.No || aliases(node, source) != AliasKind.No));
 }
 
 // ===== Conditional Expression Init =====
