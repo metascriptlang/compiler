@@ -669,6 +669,48 @@ integration, both undeclared forms, the `--list` line, a prefix's `bin/cat` take
 verified: `--libc` and `--system <dir>` (not ported, see "Not ported from Zig's build system"; they
 stay unknown options) and a C compile that actually uses a prefix's header.
 
+`linkSystemLibrary(name, { usePkgConfig })` on an `executable` or a `library` (`std/build/graph.ms`)
+links a library the build does not make, Zig's `Module.linkSystemLibrary`. The node asks when it
+runs, never at configure (`systemLibraryFlags`, `src/compiler/build/execute.ms`): with
+`UsePkgConfig.Yes`, the default, it runs `$PKG_CONFIG` (else `pkg-config`) `--list-all` once per
+build, finds the package by Zig's rule (`pkgConfigName`: the exact name, then ignoring case, then a
+`lib` prefix or a `.0` suffix, then without `-1.0`), and passes what `<package> --cflags --libs`
+prints: `-I` and `-D` as `--passC=`, `-L`, `-l` and `-Wl,-rpath,` as `--passL=`. When pkg-config
+cannot run, does not list the package or exits with an error, the node links `-l<name>`, which the
+linker finds in a `--search-prefix`'s `lib` (above) or in the toolchain's own directories.
+`UsePkgConfig.No` links `-l<name>` without asking; `UsePkgConfig.Force` stops the node instead of
+falling back (its message holds `package not found: bfsys`). An executable also links the
+system libraries of each `library` in its `link`, each name once, after the libraries themselves.
+The answer is part of the node's switches, so a changed answer builds the node again.
+
+Any other flag pkg-config prints is dropped, and stops the node under `Force`; `-pthread` is dropped
+in both, as Zig's parser notes it and passes nothing. Not ported, each until a build needs it:
+`needed`, `weak`, `preferredLinkMode` and `searchStrategy`, which are switches of Zig's own linker
+driver. With `Force` and no pkg-config to run, the node is written to stop naming the program, where
+the reference asserts (`lib/compiler/Maker/Step/Compile.zig:349` at `16d31ceed5`).
+
+Measured 2026-12-07 on rtx (Linux x86_64) with a candidate of tree `43a7fc89ee99`, the nine
+`systemLibraryChecks` cases of `src/test/projectConfigCommands.ms` (`--system-library`), where
+pkg-config is a script that answers from two files and the library is an archive a `library` node
+built: an executable whose C source includes `<bfsys.h>` prints `21` with the answer
+`-I<prefix>/include -L<prefix>/lib -lbfsys -DBF_SYS_SCALE=3 -pthread`; a second build prints
+`reused: … app`; the answer with `=4` gives `28`, and `--dry-run` shows
+`--passC=-I<prefix>/include --passL=-L<prefix>/lib --passL=-lbfsys --passC=-DBF_SYS_SCALE=4`; an
+executable linking a static `library` that names the system library prints `8`; with the package
+unlisted and `--search-prefix <prefix>` the switches are `--passL=-lbfsys --passL=-L<prefix>/lib
+--passC=-I<prefix>/include` and it prints `7`, as it does with `PKG_CONFIG` naming no file;
+`-Dmode=force` stops with `package not found: bfsys`; `UsePkgConfig.No` leaves the script's call
+log unchanged. On the installed `7fd2d75948d` the fixture stops at `Module 'std/build' has no
+export 'UsePkgConfig'`.
+
+Known wrong, measured on the same candidate: a library found through `-l` is not an input of the
+node. With the archive in `<prefix>/lib` replaced by one whose function returns 9 instead of 7 and no
+switch changed, the next build prints `reused: app` and `7` (inbox card
+`2026-12-07-a-library-the-linker-found-by-name-is-not-an-input-of-the-build.md`). Not verified:
+macOS, Windows (the cases are skipped there), a cross target, a real `pkg-config`, an answer with
+`-Wl,-rpath,` or with a flag that is dropped, and `Force` with no pkg-config to run (the last three
+are read from the code).
+
 On Windows `findProgram` tries the name as written, then with each suffix of `PATHEXT` among `.bat`,
 `.cmd`, `.com` and `.exe` (`programIn` in `src/compiler/build/configure.ms`). Measured 2026-11-22 on
 d87 (native Windows) with a candidate of the change that landed as main `34894c78179`:
