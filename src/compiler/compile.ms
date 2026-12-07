@@ -7019,8 +7019,8 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	} finally {
 		units.restore();
 	}
-	// Only a call the Raiser cannot run stops the build: other queued errors stay
-	// warnings, because a demanded std body can hold a site the run never reaches.
+	// A site the Raiser cannot compile in the program's own code stops the build; one in a
+	// std body stays a warning, because a demanded body can hold a site the run never reaches.
 	const hook = _diagnosticHook;
 	let refused = 0;
 	for (const e of queued) {

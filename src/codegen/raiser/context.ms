@@ -40,7 +40,8 @@ export function getRaiserModulePath(): string {
 	return _raiserModulePath;
 }
 
-export function queueRaiserCompileError(message: string, line: int32, column: int32, fatal: boolean = false): void {
+export function queueRaiserCompileError(message: string, line: int32, column: int32, refusal: boolean = false): void {
+	const fatal = refusal || (_stdDemandDepth == 0 && stdModuleName(_raiserModulePath) == "");
 	const tagged = _raiserModulePath == "" ? message : `[${_raiserModulePath}] ${message}`;
 	if (fatal) {
 		_refusalsQueued += 1;
