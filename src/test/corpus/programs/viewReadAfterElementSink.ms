@@ -1,4 +1,4 @@
-// @stdout: view-read-after-element-sink string=alpha0 binding=alpha0 struct=alpha0:7 class=alpha0 field=alpha0 nested=alpha0 viewOfView=alpha0 param=alpha0 structParam=alpha0:7 classParam=alpha0 before=alpha0 kept=alpha0,alpha0,alpha0:7,alpha0,alpha0,alpha0,alpha0,alpha0,alpha0:7,alpha0,alpha0
+// @stdout: view-read-after-element-sink string=alpha0 binding=alpha0 struct=alpha0:7 class=alpha0 field=alpha0 nested=alpha0 viewOfView=alpha0 param=alpha0 structParam=alpha0:7 classParam=alpha0 before=alpha0 loop=alpha00 loop=alpha01 branchAfter=alpha0 branchElse=alpha0 kept=alpha0,alpha0,alpha0:7,alpha0,alpha0,alpha0,alpha0,alpha0,alpha0:7,alpha0,alpha0,alpha00,alpha01,alpha0,alpha0
 struct Rec { n: string; k: int32 }
 struct Holder { v: Vec<string>; tag: int32 }
 class Box { n: string; constructor(n: string) { this.n = n; } }
@@ -87,6 +87,29 @@ function readBefore(x: string): void {
 	keepString(names[0]);
 }
 
+function loopFresh(x: string): void {
+	for (let i = 0; i < 2; i++) {
+		let names: Vec<string> = ["alpha" + x + i, "beta" + x];
+		const s: Span<string> = names;
+		keepString(names[0]);
+		say("loop", s[0]);
+	}
+}
+
+function readInOneBranchAfter(x: string, c: boolean): void {
+	let names: Vec<string> = ["alpha" + x, "beta" + x];
+	const s: Span<string> = names;
+	keepString(names[0]);
+	if (c) say("branchAfter", s[0]);
+}
+
+function moveInOtherBranch(x: string, c: boolean): void {
+	let names: Vec<string> = ["alpha" + x, "beta" + x];
+	const s: Span<string> = names;
+	if (c) keepString(names[0]);
+	else say("branchElse", s[0]);
+}
+
 const x = `${Date.now() % 1}`;
 stringElement(x);
 bindingElement(x);
@@ -99,4 +122,8 @@ stringParam(x);
 structParam(x);
 classParam(x);
 readBefore(x);
+loopFresh(x);
+readInOneBranchAfter(x, x == "0");
+moveInOtherBranch(x, x != "0");
+moveInOtherBranch(x, x == "0");
 console.log(out + " kept=" + kept.join(","));
