@@ -1,6 +1,5 @@
 // @stdout: shift 2 2 | splicedel 2 2 | spliceins 2 4 | pop 3 2 | length 2 1 | other 2 3 | strings b b c b | vec 2 2 2 2 | roots 2 2 2
 // @stdout: store shrink 2 grow 2 pop 2 | strings b b b | vec 2 2 | globalvec 2
-// @skip-js: JS reads the viewed array live, so a shrink hands back undefined there; the snapshot-or-live choice is open
 function shiftI(s: Readonly<Span<int32>>, xs: int32[]): int32 { xs.shift(); return s[1]; }
 function spliceDelI(s: Readonly<Span<int32>>, xs: int32[]): int32 { xs.splice(0, 1); return s[1]; }
 function spliceInsI(s: Readonly<Span<int32>>, xs: int32[]): int32 { xs.splice(0, 0, 7); xs[0] = 9; return s[1]; }
