@@ -10,7 +10,6 @@ when (drcLedger) {
 	extern type Count: int64 from "long long";
 	type TypeRef = Readonly<Ptr<TypeInfo>> | null;
 
-	extern const MS_LEDGER_SET_SIZE: uint64;
 	extern const MS_LEDGER_RC_INC: int32;
 	extern const MS_LEDGER_RC_DEC: int32;
 	extern const MS_LEDGER_SHARE_INC: int32;
@@ -46,19 +45,9 @@ when (drcLedger) {
 	@codegenDecl("$# $# = PTHREAD_MUTEX_INITIALIZER")
 	let ledgerMutex: Lock;
 
-	when (drcLedgerSet8m) {
-		const SET_CAPACITY: uint64 = 8388608;
-		let setKey: Ptr<void>[8388608];
-		let setState: uint8[8388608];
-	} else when (drcLedgerSet64k) {
-		const SET_CAPACITY: uint64 = 65536;
-		let setKey: Ptr<void>[65536];
-		let setState: uint8[65536];
-	} else {
-		const SET_CAPACITY: uint64 = 1048576;
-		let setKey: Ptr<void>[1048576];
-		let setState: uint8[1048576];
-	}
+	@intDefine const drcLedgerSetSize: uint64 = 1048576;
+	let setKey: Ptr<void>[drcLedgerSetSize];
+	let setState: uint8[drcLedgerSetSize];
 	let rowType: TypeRef[4096];
 	let rowAllocated: int64[4096];
 	let rowDestroyed: int64[4096];
@@ -78,7 +67,7 @@ when (drcLedger) {
 
 	@inline @checks(false)
 	function setMask(): uint64 {
-		return MS_LEDGER_SET_SIZE - 1;
+		return drcLedgerSetSize - 1;
 	}
 
 	@inline @checks(false)
@@ -93,7 +82,7 @@ when (drcLedger) {
 	@checks(false)
 	function setContains(p: Ptr<void>): boolean {
 		let i = hashSlot(p);
-		for (let n: uint64 = 0; n < MS_LEDGER_SET_SIZE; n += 1) {
+		for (let n: uint64 = 0; n < drcLedgerSetSize; n += 1) {
 			if (setState[i] == SET_EMPTY) return false;
 			if (setState[i] == SET_USED && setKey[i] == p) return true;
 			i = (i + 1) & setMask();
@@ -104,7 +93,7 @@ when (drcLedger) {
 	@checks(false)
 	function setInsert(p: Ptr<void>): void {
 		let i = hashSlot(p);
-		for (let n: uint64 = 0; n < MS_LEDGER_SET_SIZE; n += 1) {
+		for (let n: uint64 = 0; n < drcLedgerSetSize; n += 1) {
 			if (setState[i] != SET_USED) {
 				setKey[i] = p;
 				setState[i] = SET_USED;
@@ -113,13 +102,13 @@ when (drcLedger) {
 			if (setKey[i] == p) return;
 			i = (i + 1) & setMask();
 		}
-		failLoud("\nNIM-GUARD LEDGER: pointer set full — raise MS_LEDGER_SET_SIZE\n");
+		failLoud("\nNIM-GUARD LEDGER: pointer set full — raise -d:drcLedgerSetSize\n");
 	}
 
 	@checks(false)
 	function setRemove(p: Ptr<void>): void {
 		let i = hashSlot(p);
-		for (let n: uint64 = 0; n < MS_LEDGER_SET_SIZE; n += 1) {
+		for (let n: uint64 = 0; n < drcLedgerSetSize; n += 1) {
 			if (setState[i] == SET_EMPTY) return;
 			if (setState[i] == SET_USED && setKey[i] == p) {
 				setState[i] = SET_TOMB;
@@ -247,7 +236,6 @@ when (drcLedger) {
 		abort();
 	}
 
-	if (MS_LEDGER_SET_SIZE != SET_CAPACITY) failLoud("\nNIM-GUARD LEDGER: MS_LEDGER_SET_SIZE differs from the std table — pass -d:drcLedgerSet8m (8388608u) or -d:drcLedgerSet64k (65536u) beside it\n");
 	if (MS_LEDGER_COUNTERS != COUNTERS) failLoud("\nNIM-GUARD LEDGER: the counter enum changed — raise COUNTERS in std/core/system/drc/ledger.cms\n");
 	registerDump();
 }

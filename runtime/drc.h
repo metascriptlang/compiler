@@ -161,9 +161,6 @@ static inline void msRcFamilyCheck(void* p, bool wantAtomic, const char* op) {
 #endif
 
 #ifdef MS_DRC_LEDGER
-#ifndef MS_LEDGER_SET_SIZE
-#define MS_LEDGER_SET_SIZE (1u << 20)
-#endif
 enum { MS_LEDGER_RC_INC, MS_LEDGER_RC_DEC, MS_LEDGER_SHARE_INC, MS_LEDGER_SHARE_DEC, MS_LEDGER_ROOT_REG, MS_LEDGER_THREAD_START, MS_LEDGER_COUNTERS };
 void msLedgerCount(int counter);
 void msLedgerReport(void);
