@@ -218,9 +218,22 @@ function bindToStatement(expr: Node, prefix: string, hoisted: Node[], ctx: Trans
 	return expr;
 }
 
+function holdsRaisingCall(n: Node): boolean {
+	return anyDescendant(n, raisingCallVerdict);
+}
+
+function isDynamicArrayLiteral(lit: Node): boolean {
+	if (lit.kind != NodeKind.ArrayLiteral || lit.nodeType == null) return false;
+	let t = lit.nodeType;
+	if (t.kind == TypeKind.Ref && t.typeReturn != null) t = t.typeReturn;
+	return t.kind == TypeKind.Array;
+}
+
+// A dynamic array literal holding a raising call is built one element at a time: each call result is
+// pushed as soon as it exists, so no call temporary is held across the next call.
 function hoistLiteral(lit: Node, hoisted: Node[], ctx: TransformContext): Node {
 	callsToStatements += 1;
-	if (isLowerableSpreadLiteral(lit)) {
+	if (isLowerableSpreadLiteral(lit) || (isDynamicArrayLiteral(lit) && holdsRaisingCall(lit))) {
 		hoistSpreadLiteralInOrder(lit, hoisted, ctx);
 		callsToStatements -= 1;
 		return lit;

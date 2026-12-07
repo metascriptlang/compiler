@@ -328,7 +328,7 @@ function runsUserDestroy(type: Type | null, open: Type[]): boolean {
 
 function runsHookOnZeros(s: RaiserCompState, arg: Node): boolean {
 	const place = placeOf(arg);
-	return localOfPlace(s, place) >= 0 && !hasFlag(place.resolvedSym!, SymbolFlag.HoistedCall) && nullIsZeroValue(place.nodeType) && runsUserDestroy(place.nodeType, []);
+	return localOfPlace(s, place) >= 0 && nullIsZeroValue(place.nodeType) && runsUserDestroy(place.nodeType, []);
 }
 
 function isOpOf(type: Type, op: AttachedOp, sym: Symbol): boolean {

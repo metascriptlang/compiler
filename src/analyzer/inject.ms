@@ -1000,9 +1000,20 @@ function destructiveMoveVar(srcExpr: Node, rcInfo: RcInfo, dctx: DrcContext): No
 	if (source.nodeType != null) tmpDecl.nodeType = source.nodeType;
 	tmpDecl.resolvedSym = tmpSym;
 	addPre(dctx, tmpDecl);
+	if (isVar) releaseConsumedHoistedTemp(srcExpr.resolvedSym, dctx);
 	const sourceRc = ownRcOrDest(isVar ? srcExpr.resolvedSym!.symbolType : source.nodeType, rcInfo, dctx);
 	addPre(dctx, isVar ? makeWasMovedCall(srcExpr.resolvedSym!, sourceRc, loc) : makeWasMovedOnExpr(cloneNodeKeepSem(source), sourceRc, loc));
 	return makeIdentResolved(tmpSym, loc);
+}
+
+// A raising call's result bound to `__call_N` and moved by the statement right after it is never held
+// across another raise point, so nothing is left to destroy: the reference builds it into the sink.
+function releaseConsumedHoistedTemp(sym: Symbol | null, dctx: DrcContext): void {
+	if (sym == null || !hasFlag(sym, SymbolFlag.HoistedCall) || dctx.currentStmtIdx < 1) return;
+	const before = dctx.currentStmtList[dctx.currentStmtIdx - 1];
+	if (before.kind != NodeKind.VariableDecl || before.resolvedSym != sym) return;
+	const vi = findVarInfoInContext(dctx, sym);
+	if (vi != null) vi.rcInfo = noRcInfo();
 }
 
 function isTempNoScopeDestroys(sym: Symbol, dctx: DrcContext): boolean {
@@ -1816,6 +1827,7 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 					addPending(dctx, makeWasMovedCall(rhsSym, sourceRc, loc));
 				}
 				recordMove(dctx, rhsSym);
+				releaseConsumedHoistedTemp(rhsSym, dctx);
 				return genSink(stmt, dest, destSym, rhs, rcInfo, flags, idx, stmts, dctx, loc);
 			}
 			// Copy: shared reference (Reference: genCopy)
@@ -1892,6 +1904,7 @@ function emitMoveSourceWasMoved(moveArg: Node, rcInfo: RcInfo, idx: number, stmt
 			addPending(dctx, makeWasMovedCall(moveArg.resolvedSym, sourceRc, loc));
 		}
 		recordMoveInContext(dctx, moveArg.resolvedSym);
+		releaseConsumedHoistedTemp(moveArg.resolvedSym, dctx);
 		return true;
 	}
 	if (moveArg.kind == NodeKind.MemberExpr || moveArg.kind == NodeKind.ArrayAccess) {
