@@ -475,8 +475,9 @@ three handle checks and drop the site.
   whose signature names a type the wasm half cannot see) fails when every extern is declared
   (`Unresolved type 'Options'`) and passes; `app.wasm` of `jsOnlyStubClosure` is 22554 bytes, the
   stubs dropped. Still undeclared: an extern whose signature names a JS-only alias, enum or
-  interface, and a JS-only variable or function with a body. Not measured: Chrome; `--release` and
-  `--danger`; enum, union and generic signatures in a stub.
+  interface, and a JS-only variable or function with a body. In Chrome (headless, m1m,
+  2026-12-08, a candidate of main `4d1ed2143381`) the four `jsOnlyStub*` pins print the all-JS
+  output too. Not measured: `--release` and `--danger`; enum, union and generic signatures in a stub.
 - **The wasm half takes its parent's project, and leaves alone the state it does not initialize**
   (2026-12-05). A mixed build stopped when its `--output` sat inside a project with `build.ms`
   `globalImports` (UnderRealm's browser build, Neon's converters as the prelude): `internal: the
@@ -535,7 +536,10 @@ three handle checks and drop the site.
     prints `42` either way). Unit "what a closure wasm keeps reads returns to JS only when …".
   On the candidate the units red without each change, `wasmmix` pins `declMacroLocal` and
   `initOnceWhen` fail mixed on the installed `98e1d514443` and pass, with 13 neighbouring pins
-  passing on both (rtx, 2026-12-06).
+  passing on both (rtx, 2026-12-06). In Chrome (headless, m1m, 2026-12-08, a candidate of main
+  `4d1ed2143381`) `declMacroLocal`, `initOnceWhen`, `jsOnlyClosureTop`, `closureConstWasmOnly`,
+  `initOnce` and `jsOnlyNamedJsSide` print what Node prints: `wasmmix: 10/10 pass` with the four
+  `jsOnlyStub*` pins, every column (c, js, mixed, tree, browser).
 - **The JS side runs the wasm half's event loop** (2026-11-18). A timer or a promise callback
   wasm-placed code schedules sits in the Emscripten dispatcher (`runtime/promise/dispatchEmcc.c`),
   which an emcc program drains itself by sleeping through JSPI; the wasm half is a library whose
