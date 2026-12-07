@@ -57,7 +57,7 @@ function atomicIn(body: string): string {
 removeAll(dir);
 ensureDir(dir);
 
-const ledger = execFileResult(msc, ["build", fixture, "--passC=-DMS_DRC_LEDGER", `--output=${dir}/ledger`], dir);
+const ledger = execFileResult(msc, ["build", fixture, "--passC=-DMS_DRC_LEDGER", "-d:drcLedger", `--output=${dir}/ledger`], dir);
 if (ledger.exitCode != 0) {
 	report(`ledger build failed: ${ledger.output}${ledger.errorOutput}`);
 } else {

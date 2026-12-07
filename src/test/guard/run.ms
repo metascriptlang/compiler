@@ -379,7 +379,7 @@ function runDrcLane(probe: Probe): void {
 	const tag = `${probe.name} [drc]`;
 	const bin = `${BIN_DIR}/${probe.name}.drc`;
 	const buildLog = `${LOG_DIR}/${probe.name}.drc.build`;
-	const b = buildProbe(probe, "drc", ["build", probe.path, "--passC=-DMS_DRC_LEDGER", `--output=${bin}`], buildLog);
+	const b = buildProbe(probe, "drc", ["build", probe.path, "--passC=-DMS_DRC_LEDGER", "-d:drcLedger", `--output=${bin}`], buildLog);
 
 	if (probe.checkfails.length > 0) {
 		// Compiling clean means a checker rule was silently dropped.
@@ -618,7 +618,7 @@ function runTsanLane(probe: Probe): void {
 // `msc build`.
 function runTestLane(probe: Probe): void {
 	const tag = `${probe.name} [test]`;
-	const r = execFileResult(MSC, ["test", probe.path, "--passC=-DMS_DRC_LEDGER"], WORK);
+	const r = execFileResult(MSC, ["test", probe.path, "--passC=-DMS_DRC_LEDGER", "-d:drcLedger"], WORK);
 	const log = both(r);
 	writeFile(`${LOG_DIR}/${probe.name}.test.log`, log);
 	let good = true;

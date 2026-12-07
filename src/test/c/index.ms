@@ -167,6 +167,7 @@ import "./asyncStepIsStd";
 import "./actorMessageIsStd";
 import "./futureReadsAreStd";
 import "./allocatorPagesAreStd";
+import "./drcLedgerIsStd";
 import "./futureFailureIsStd";
 import "./poolRunsGrowIsStd";
 import "./actorAnchorIsStd";
