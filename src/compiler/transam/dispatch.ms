@@ -208,7 +208,7 @@ test "a refused dispatch replay remains retryable" {
 
 test "a dispatch read records even an empty override set" {
 	const store = createDispatchStore();
-	const cache = createCacheStore(20);
+	const cache = createCacheStore();
 	const inputs = createFileInputStore();
 	const stack = createDependencyStack();
 	const body = createStruct("Base", [], [], true);
@@ -244,7 +244,7 @@ test "a dispatch read records even an empty override set" {
 
 test "another method family leaves a checked snapshot unchanged" {
 	const store = createDispatchStore();
-	const cache = createCacheStore(20);
+	const cache = createCacheStore();
 	const inputs = createFileInputStore();
 	const stack = createDependencyStack();
 	const body = createStruct("Base", [], [], true);
@@ -281,7 +281,7 @@ test "another method family leaves a checked snapshot unchanged" {
 test "dispatch mutation and untracked snapshots in a query fail loud" {
 	for (const snapshot of [false, true]) {
 		const store = createDispatchStore();
-		const cache = createCacheStore(20);
+		const cache = createCacheStore();
 		const inputs = createFileInputStore();
 		const stack = createDependencyStack();
 		prepareDispatch(store, cache, inputs, stack, 1);

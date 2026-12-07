@@ -20,7 +20,6 @@ import {
 export class TaCacheEntry {
 	key: TaQueryKey;
 	state: TaQueryState;
-	accessedAt: int32; // cache clock at last get or put, for LRU eviction
 	computedAt: int32; // revision when last computed
 	verifiedAt: int32; // revision when last verified green
 	durability: TaDurability;
@@ -32,7 +31,6 @@ export function createCacheEntry(key: TaQueryKey): TaCacheEntry {
 	return {
 		key,
 		state: TaQueryState.Red,
-		accessedAt: 0,
 		computedAt: 0,
 		verifiedAt: 0,
 		durability: TaDurability.Low,

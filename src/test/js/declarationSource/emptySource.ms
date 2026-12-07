@@ -63,7 +63,7 @@ test "binding a graph records parsed empty modules and their type-only edges, no
 	addModule(graph, stub);
 	graph.loadOrder.push(stub.path);
 	const unresolved = loadModuleGraph("/emptySource/missing.ms", createMapProvider([]));
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbBindGraph(db, unresolved);
 	assert getFileId(db.fileInput, "/emptySource/missing.ms") < 0;
 	dbBindGraph(db, graph);
@@ -101,7 +101,7 @@ test "graph checking registers parsed empty modules but leaves unresolved and pr
 }
 
 test "a warm negative source dependency becomes a present empty module" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const path = "/emptySourceWarm/use.ms";
 	const empty = "/emptySourceWarm/empty.ms";
 	dbSetFileText(db, path, 'import type {} from "./empty"; export const value: int32 = 1;');
@@ -123,7 +123,7 @@ test "tracked empty header reads preserve missing-to-empty companion invalidatio
 	initDefines(defines, "c", "linux", "amd64", "drc", 0);
 	setParserDefines(defines);
 	defer setParserDefines(saved);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const header = "/emptySourceHeader/empty.h";
 	const companion = "/emptySourceHeader/empty.c";
 	dbSetFileText(db, header, "");

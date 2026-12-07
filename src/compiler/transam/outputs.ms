@@ -59,7 +59,7 @@ test "an output equal to the previous one keeps its changedAt only while no inpu
 	const dep = createQueryKey(TaQueryKind.TypeCheck, 2);
 	for (const depChangedAt of [2, 4]) {
 		const store = createOutputStore();
-		const cache = createCacheStore(10);
+		const cache = createCacheStore();
 		assert outputChangedAt(store, cache, check, "iface", [dep], 3) == 3;
 		stored(cache, check, 3, 3);
 		stored(cache, dep, depChangedAt, 5);
@@ -72,7 +72,7 @@ test "a different output, or one that cannot be compared, is changed at the curr
 	const check = createQueryKey(TaQueryKind.TypeCheck, 1);
 	for (const next of ["other", null]) {
 		const store = createOutputStore();
-		const cache = createCacheStore(10);
+		const cache = createCacheStore();
 		outputChangedAt(store, cache, check, "iface", [], 3);
 		stored(cache, check, 3, 3);
 		assert outputChangedAt(store, cache, check, next, [], 5) == 5;

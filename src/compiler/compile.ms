@@ -37,7 +37,7 @@ import { BundleUnit, liveUnits, namedExternalImports } from "../codegen/js/reach
 import { stringify, jsonString } from "std/core/json";
 import { createJSHelpers, escapeJSString, JsTreeLayout, createJsTreeLayout, relSpecBetween } from "../codegen/js/emit";
 import { generateRaiserProject, analyzeForRaiser, RaiserModuleInput } from "../codegen/raiser/rgen";
-import { RaiserBuiltChunks, generateRaiserChunks, linkRaiserChunks } from "../codegen/raiser/chunks";
+import { RaiserBuiltChunks, generateRaiserChunks, linkRaiserChunks, chunkReloadsApart } from "../codegen/raiser/chunks";
 import { RaiserChunkSet, encodeRaiserChunk, encodeRaiserProgram } from "../raiser/chunk";
 import { encodeRaiserArtifact, loadRaiserArtifact } from "../raiser/artifact";
 import { RAISER_RUNTIME_FINGERPRINT } from "../raiser/fingerprint";
@@ -104,7 +104,7 @@ import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutWasmFunctio
 import { InitUnit, ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, keepLineOf, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
 import { buildWasmHalf, jsCallsModulePath, wasmHalfDefines } from "./wasmBoundary/placementBuild";
 import { installJsOnly, runsJs } from "../checker/effects";
-import { HeldUse, JsOnlyDecl, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, noteJsOnlyDecls, objectViews, planJsCalls, planNamedJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
+import { HeldUse, JsOnlyDecl, JsSideModule, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, jsOnlyDeclsNamedBy, noteJsOnlyDecls, objectViews, planJsCalls, planNamedJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
 import { manifestFor, memberFunctions, initFunctions, BoundaryFunction, BoundaryRefusal, InitCopy, JsObjectOf, MemberAccess, MemberUse } from "./wasmBoundary/manifest";
 import { BoundaryKind } from "./wasmBoundary/boundaryKinds";
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
@@ -2255,7 +2255,8 @@ function placeWasmModules(
 	const jsCalls = planJsCalls(reachedJsOnly, entryPath, wasmNamesOf, jsObjects.classOf, exportsOf, heldUses, jsObjects);
 	for (const e of jsCalls.errors) errors.push(e);
 	const loaded = importClosure(graph, placed.paths);
-	planNamedJsCalls(jsCalls, jsOnly.values().filter((d) => loaded.has(d.modulePath)), entryPath, wasmNamesOf, exportsOf);
+	const jsNamed = jsOnlyDeclsNamedBy(importers.map((m): JsSideModule => ({ path: m.path, program: m.program })));
+	planNamedJsCalls(jsCalls, jsOnly.values().filter((d) => loaded.has(d.modulePath)), entryPath, wasmNamesOf, exportsOf, jsObjects, (decl: Node): boolean => jsNamed.has(decl));
 	const heldClasses = jsObjects.found.map((o) => o.sym);
 	for (const r of reachedIn) {
 		for (const e of placedObjectUses(heldClasses, r.path, r.inWasm)) errors.push(e);
@@ -2266,7 +2267,7 @@ function placeWasmModules(
 	}
 	const callsModule = jsCallsModulePath(outStem);
 	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule, jsCalls.calls.map((c) => wasmPlaceOf(c.modulePath).path), objectViews(jsObjects));
-	const plan = encodeThunks(thunks) + encodeCreates(jsCallCreates(jsCalls.calls, jsObjects.found)) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule, jsObjects.found));
+	const plan = encodeThunks(thunks) + encodeCreates(jsCallCreates(jsCalls.calls, jsObjects.found, jsCalls.stubs)) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule, jsObjects.found, jsCalls.stubs));
 	const built = buildWasmHalf(entry.source, entry.exportedFunctions, entry.runtimeMethods, entry.jsLibrary, plan, entry.jsCalls, outStem, opts);
 	if (!built.ok) {
 		printError(built.error);
@@ -6925,7 +6926,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 			noteUnitDecls(liftTables, unitPaths[i], transformed);
 			lowered.push(transformed);
 		}
-		if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path)));
+		if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path) && chunkReloadsApart(path)));
 		else if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true);
 		if (kept == null && !opts.isHcr && !opts.viaChunks) noteProgramEdgeReads(writeTables, lowered);
 		for (let i = 0; i < unitPrograms.length; i += 1) {

@@ -55,7 +55,7 @@ const SOURCE = [
 ].join("\n");
 
 function openDb() {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, lspUriToPath(LIB_URI), LIB);
 	dbSetFileText(db, lspUriToPath(URI), SOURCE);
@@ -192,7 +192,7 @@ function onJsBuild(run: (db: TransAmDb, line: int32) => string, lineText: string
 	initDefines(onJs, "js", "linux", "x86_64", "drc", 0);
 	setParserDefines(onJs);
 	try {
-		const db = createTransAmDb(100);
+		const db = createTransAmDb();
 		dbSetResolverConfig(db, createDefaultConfig(Backend.JS, resolveRuntimeDir() + "/std"));
 		dbSetFileText(db, lspUriToPath(JS_API_URI), JS_API);
 		dbSetFileText(db, lspUriToPath(JS_USER_URI), JS_USER);

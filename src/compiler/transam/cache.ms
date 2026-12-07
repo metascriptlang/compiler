@@ -1,7 +1,4 @@
-// Trans-Am Cache — LRU with linear-scan eviction
-//
 // Lookup is O(1): fileIndex gives the entries of one file, at most one per query kind.
-// Eviction and removal stay O(n): entries keep insertion order, which callers iterate.
 //
 // Arrays passed by pointer — bare T[] types.
 
@@ -18,32 +15,21 @@ import { TaCacheEntry, createCacheEntry } from "./query";
 
 export class TaCacheStore {
 	entries: TaCacheEntry[];
-	accessClock: int32; // monotonic clock, incremented on each access
-	capacity: int32;
 	fileIndex: HashMap<int32, TaCacheEntry[]>; // fileId → entries, for lookup
 	hits: int32;
 	misses: int32;
 	recomputed: int32[];
-	evicted: int32;
 	bound: int32;
 	collected: int32;
 }
 
-export function createCacheStore(capacity: int32): TaCacheStore {
-	if (capacity < 1) {
-		throw new Error(
-			"internal: cache capacity must be at least 1, got " + capacity,
-		);
-	}
+export function createCacheStore(): TaCacheStore {
 	return {
 		entries: [],
-		accessClock: 0,
-		capacity,
 		fileIndex: new HashMap<int32, TaCacheEntry[]>(),
 		hits: 0,
 		misses: 0,
 		recomputed: [],
-		evicted: 0,
 		bound: 0,
 		collected: 0,
 	};
@@ -76,39 +62,14 @@ function positionOf(list: TaCacheEntry[], entry: TaCacheEntry): int32 {
 	throw new Error("internal: cache entry is not in its list");
 }
 
-function touch(cache: TaCacheStore, entry: TaCacheEntry): void {
-	cache.accessClock += 1;
-	entry.accessedAt = cache.accessClock;
-}
-
-export function cachePeek(cache: TaCacheStore, key: TaQueryKey): TaCacheEntry | null {
-	return findEntry(cache, key);
-}
-
 export function cacheGet(
 	cache: TaCacheStore,
 	key: TaQueryKey,
 ): TaCacheEntry | null {
-	const entry = findEntry(cache, key);
-	if (entry != null) {
-		touch(cache, entry);
-	}
-	return entry;
+	return findEntry(cache, key);
 }
 
 // ===== Insert / Update =====
-
-function findEvictIndex(cache: TaCacheStore): int32 {
-	let minAccess = cache.entries[0].accessedAt;
-	let minIdx = 0;
-	for (let i = 1; i < cache.entries.length; i++) {
-		if (cache.entries[i].accessedAt < minAccess) {
-			minAccess = cache.entries[i].accessedAt;
-			minIdx = i;
-		}
-	}
-	return minIdx;
-}
 
 function removeFromFileIndex(cache: TaCacheStore, entry: TaCacheEntry): void {
 	const fid = entry.key.fileId;
@@ -126,7 +87,7 @@ function removeFromFileIndex(cache: TaCacheStore, entry: TaCacheEntry): void {
 	}
 }
 
-function evictAt(cache: TaCacheStore, idx: int32): void {
+function removeAt(cache: TaCacheStore, idx: int32): void {
 	removeFromFileIndex(cache, cache.entries[idx]);
 	for (let i = idx; i < cache.entries.length - 1; i++) {
 		cache.entries[i] = cache.entries[i + 1];
@@ -142,14 +103,8 @@ export function cachePut(cache: TaCacheStore, entry: TaCacheEntry): void {
 		if (sameFile != null) {
 			sameFile[positionOf(sameFile, old)] = entry;
 		}
-		touch(cache, entry);
 		return;
 	}
-	if (cache.entries.length >= cache.capacity) {
-		evictAt(cache, findEvictIndex(cache));
-		cache.evicted += 1;
-	}
-	touch(cache, entry);
 	cache.entries.push(entry);
 	const indexed = cache.fileIndex.get(entry.key.fileId);
 	if (indexed != null) {
@@ -166,7 +121,7 @@ export function cacheRemove(cache: TaCacheStore, key: TaQueryKey): boolean {
 	if (entry == null) {
 		return false;
 	}
-	evictAt(cache, positionOf(cache.entries, entry));
+	removeAt(cache, positionOf(cache.entries, entry));
 	return true;
 }
 
@@ -191,24 +146,13 @@ export function cacheInvalidateReaders(cache: TaCacheStore, key: TaQueryKey): vo
 }
 
 // ===== Tests =====
-test "a cache store of capacity below 1 is refused where it is created" {
-	let message = "";
-	try {
-		createCacheStore(0);
-	} catch (e) {
-		message = (e as Error).message;
-	}
-	assert message == "internal: cache capacity must be at least 1, got 0";
-}
-
 test "create empty" {
-	const cache = createCacheStore(10);
+	const cache = createCacheStore();
 	assert cache.entries.length == 0;
-	assert cache.capacity == 10;
 }
 
 test "put and get" {
-	const cache = createCacheStore(10);
+	const cache = createCacheStore();
 	const key = createQueryKey(TaQueryKind.Parse, 0);
 	const entry = createCacheEntry(key);
 	entry.state = TaQueryState.Green;
@@ -219,14 +163,14 @@ test "put and get" {
 }
 
 test "get miss returns null" {
-	const cache = createCacheStore(10);
+	const cache = createCacheStore();
 	const key = createQueryKey(TaQueryKind.Parse, 99);
 	const got = cacheGet(cache, key);
 	assert got == null;
 }
 
 test "contains true/false" {
-	const cache = createCacheStore(10);
+	const cache = createCacheStore();
 	const key = createQueryKey(TaQueryKind.Parse, 0);
 	assert !cacheContains(cache, key);
 	const entry = createCacheEntry(key);
@@ -234,47 +178,18 @@ test "contains true/false" {
 	assert cacheContains(cache, key);
 }
 
-test "evicts at capacity" {
-	const cache = createCacheStore(2);
-	const k1 = createQueryKey(TaQueryKind.Parse, 1);
-	const k2 = createQueryKey(TaQueryKind.Parse, 2);
-	const k3 = createQueryKey(TaQueryKind.Parse, 3);
-	const e1 = createCacheEntry(k1);
-	const e2 = createCacheEntry(k2);
-	const e3 = createCacheEntry(k3);
-	cachePut(cache, e1);
-	cachePut(cache, e2);
-	assert cache.entries.length == 2;
-	assert cache.evicted == 0;
-	cachePut(cache, e3);
-	assert cache.entries.length == 2;
-	assert cache.evicted == 1;
-	// k1 was least recently used, should be evicted
-	assert !cacheContains(cache, k1);
-	assert cacheContains(cache, k2);
-	assert cacheContains(cache, k3);
-}
-
-test "accessed entry not evicted" {
-	const cache = createCacheStore(2);
-	const k1 = createQueryKey(TaQueryKind.Parse, 1);
-	const k2 = createQueryKey(TaQueryKind.Parse, 2);
-	const k3 = createQueryKey(TaQueryKind.Parse, 3);
-	const e1 = createCacheEntry(k1);
-	const e2 = createCacheEntry(k2);
-	const e3 = createCacheEntry(k3);
-	cachePut(cache, e1);
-	cachePut(cache, e2);
-	// Touch k1 so k2 becomes LRU
-	cacheGet(cache, k1);
-	cachePut(cache, e3);
-	assert cacheContains(cache, k1); // was touched
-	assert !cacheContains(cache, k2); // evicted (LRU)
-	assert cacheContains(cache, k3);
+test "a put keeps every record put before it" {
+	const cache = createCacheStore();
+	for (let fileId = 0; fileId < 2000; fileId++) {
+		cachePut(cache, createCacheEntry(createQueryKey(TaQueryKind.Parse, fileId)));
+	}
+	assert cache.entries.length == 2000;
+	assert cacheContains(cache, createQueryKey(TaQueryKind.Parse, 0));
+	assert cacheContains(cache, createQueryKey(TaQueryKind.Parse, 1999));
 }
 
 test "put existing key updates in place" {
-	const cache = createCacheStore(10);
+	const cache = createCacheStore();
 	const key = createQueryKey(TaQueryKind.Parse, 1);
 	const e1 = createCacheEntry(key);
 	e1.changedAt = 100;
@@ -288,7 +203,7 @@ test "put existing key updates in place" {
 }
 
 test "remove existing" {
-	const cache = createCacheStore(10);
+	const cache = createCacheStore();
 	const key = createQueryKey(TaQueryKind.Parse, 1);
 	const entry = createCacheEntry(key);
 	cachePut(cache, entry);
@@ -297,13 +212,13 @@ test "remove existing" {
 }
 
 test "remove nonexistent returns false" {
-	const cache = createCacheStore(10);
+	const cache = createCacheStore();
 	const key = createQueryKey(TaQueryKind.Parse, 99);
 	assert !cacheRemove(cache, key);
 }
 
 test "get put remove address one entry per kind and file id" {
-	const cache = createCacheStore(100);
+	const cache = createCacheStore();
 	for (let fileId = 0; fileId < 5; fileId++) {
 		cachePut(
 			cache,
@@ -331,23 +246,4 @@ test "get put remove address one entry per kind and file id" {
 	assert cacheGet(cache, createQueryKey(TaQueryKind.TypeCheck, 3)) ==
 		replacement;
 	assert cache.entries.length == 9;
-}
-
-test "eviction takes the least recently used entry across kinds and keeps insertion order" {
-	const cache = createCacheStore(3);
-	const parse1 = createQueryKey(TaQueryKind.Parse, 1);
-	const check1 = createQueryKey(TaQueryKind.TypeCheck, 1);
-	const parse2 = createQueryKey(TaQueryKind.Parse, 2);
-	const parse3 = createQueryKey(TaQueryKind.Parse, 3);
-	cachePut(cache, createCacheEntry(parse1));
-	cachePut(cache, createCacheEntry(check1));
-	cachePut(cache, createCacheEntry(parse2));
-	cacheGet(cache, parse1);
-	cachePut(cache, createCacheEntry(parse3));
-	assert cache.evicted == 1;
-	assert !cacheContains(cache, check1);
-	assert cacheContains(cache, parse1) && cacheContains(cache, parse2);
-	assert cache.entries[0].key.fileId == 1 && cache.entries[1].key.fileId == 2;
-	assert cache.entries[2].key.fileId == 3;
-	assert cache.fileIndex.get(1).length == 1;
 }

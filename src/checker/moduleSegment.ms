@@ -1289,7 +1289,7 @@ class CheckedPair {
 			{ entryPath: "/s/app.ms", entrySource: app },
 		];
 		this.graph = loadModuleGraph("/s/app.ms", createMapProvider(entries));
-		this.db = createTransAmDb(100);
+		this.db = createTransAmDb();
 		this.graph.dispatchRegistry = this.db.dispatchRegistry;
 		this.base = preludeContextFor(this.db.stdPath, ".cms", this.db.dispatchRegistry);
 		this.db.preludeCtx = this.base;

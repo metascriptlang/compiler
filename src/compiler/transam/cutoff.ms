@@ -58,7 +58,7 @@ function openDb(
 	stdPath: string = "",
 ): TransAmDb {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	if (stdPath != "") {
 		dbSetStdPath(db, stdPath);
 	}

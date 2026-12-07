@@ -4057,22 +4057,18 @@ boundary, wasm-placed code awaiting a JS function's `Promise` of an exported enu
 `wasmmix/programs/jsCallEnum`.
 
 JS-side code of a module that holds `@wasm` functions, or that one imports, directly or through
-other imports, may call such an extern too, at the top level, in a function or in a module variable's initializer, when its
-parameters and result are among the copies above. One that takes a closure, returns a `Promise`,
-passes a JS object or has overloads, and a JS-only class, variable or function with a body, is
-named from top-level code, from code under the same `when (js)`, or from a module that neither
-holds `@wasm` functions nor is imported, directly or not, by one that does; from a function or an
-initializer anywhere else the mixed build stops with the wasm half's `Undefined variable 'f'`
-(an overloaded `f`, rtx, 2026-12-06). Top-level code may name it because the wasm half drops it
-unchecked: `jsEach(2, (i: int32): void => { … })` at the top of a file beside `@wasm` functions
-prints `each 0` and `each 1` mixed, as all-JS (`wasmmix/programs/jsOnlyClosureTop`).
+other imports, may call a JS-only extern function too, at the top level, in a function or in a
+module variable's initializer. One whose parameters and result are among the copies above is bound
+through the glue; one that takes a closure, returns a `Promise`, passes a JS class or has overloads
+is declared in the wasm half by a function that throws by name, which only the JS-side code naming
+it can reach and which the wasm half's dead-code elimination drops, so the mixed build prints what
+all-JS prints (`wasmmix/programs/jsOnlyStubClosure`: a closure and a `Promise` extern from a
+function, an initializer and an imported helper print `each 0`, `each 1`, `loaded hi k`, `init 5`,
+`helper 0`, `helper 1`; `jsOnlyStubObject`, `jsOnlyStubOverload`; rtx, 2026-12-07). Wasm-placed
+code calling one stays refused by name. An extern whose signature names a JS-only alias, enum or
+interface gets no such declaration, so a JS-side function naming it still stops the mixed build
+with the wasm half's `Undefined variable`; call it from code under the same `when (js)`.
 
-```ms
-when (js) {
-	extern function jsEach(n: int32, f: (i: int32) => void): void from "…";
-	function show(): void { jsEach(2, (i: int32): void => { console.log(`each ${i}`); }); }
-}
-```
 
 **A JS function that returns a `Promise<T>` is awaited in wasm.** Declared `extern function
 jsLoad(key: string): Promise<string>` under `when (js)`, `await jsLoad(k)` in wasm-placed code
@@ -4234,7 +4230,12 @@ How it is built, what was not taken from the reference's owned closure and the m
 - a `view` kept past `f`;
 - a module variable or a static field (not `readonly`, or holding a reference) used by both halves: `the module variable 'total' is used by wasm-placed
   function 'bump' and also by 'peek' at 9:9, which runs on the JS side: JS and wasm each keep their
-  own copy of module state, so neither sees the other's changes`;
+  own copy of module state, so neither sees the other's changes`; a module `const` holding an
+  arrow or function expression counts as a function here, so wasm-placed code may call it or pass
+  it on, and a JS-side call or an export of one that reaches such state is refused with the
+  function's texts (`'add' uses module state that only wasm-placed code may use, and 'jsAdd' at
+  14:12 calls it on the JS side`; `wasmmix/programs/closureConstWasmOnly`, `closureConstJsCall`,
+  `closureConstExported`), while a `let` holding a closure stays module state (`closureConstLet`);
 - a type with no copy form, as a parameter or result; each message names what crosses instead:
   a class instance (`crosses as Handle<Counter>`, or return its values as a struct), an array
   reference `T[]` (a `Vec` of bool, integer or float elements), a `Map` or `Set` (its keys and

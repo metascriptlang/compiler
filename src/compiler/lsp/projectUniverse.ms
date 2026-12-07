@@ -95,7 +95,7 @@ const LIB = "export function target(): int32 { return 1; }";
 const APP = "import { target as t } from \"./use\";\nimport { target } from \"./direct\";\nimport { target as other } from \"./unrelated\";\nt(); target(); other();";
 
 function projectDb(): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const files = [
 		["lib.ms", LIB],
 		["barrel.ms", "export { target } from \"./lib\";"],
@@ -175,7 +175,7 @@ test "an empty entry drops the formerly reachable unopened files" {
 }
 
 test "an import cycle is walked once" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/proj/a.ms", "import { b } from \"./b\";\nexport const a = 1;");
 	dbSetFileText(db, "/proj/b.ms", "import { a } from \"./a\";\nexport const b = 2;");
 	assert universeOf(db, "./a") == "a.ms, b.ms";
@@ -203,7 +203,7 @@ test "a module created after its importer was checked makes that check stale" {
 	assert mkdir(spelled).ok, spelled;
 	const dir = physicalPath(spelled);
 	try {
-		const db = createTransAmDb(100);
+		const db = createTransAmDb();
 		dbSetFileText(db, dir + "/app.ms", "import { later } from \"./later\";\nlater;");
 		assert universeOf(db, "./app", dir) == "app.ms";
 		dbTypeCheck(db, dir + "/app.ms");

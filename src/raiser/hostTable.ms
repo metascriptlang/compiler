@@ -2574,6 +2574,7 @@ test "rms extern closure: declared externs are bridged, intercepted, or listed d
 		"msStringCharAt", "msStringSlice",                // StrCharAt / StrSlice
 		"&msGenericArrayPush",                            // ArrayPush
 		"&msGenericArraySetLen",                          // ArraySetLen
+		"&msGenericArrayPop", "&msGenericArrayShift",     // ArrayPop / ArrayShift
 		"&msGenericArrayTake",                            // LoadIndex + StoreIndex of the typed zero
 		"&msGenericArraySplice", "&msGenericArraySplice3", // ArraySplice / ArraySplice3
 		"&msGenericArrayReverse",                         // ArrayReverse

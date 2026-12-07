@@ -117,7 +117,7 @@ const TOKEN_MODIFIERS = [
 ];
 
 function tokenRows(source: string): string {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "tokens.ms", source);
 	const program = dbParse(db, "tokens.ms");
 	const ctx = dbTypeCheck(db, "tokens.ms");

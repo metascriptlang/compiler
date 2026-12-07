@@ -5778,6 +5778,18 @@ function vmEvictAll(vm: RaiserVM, evicted: RaiserValue[], cyclic: boolean): void
 	vmDrain(vm);
 }
 
+function vmUnownedHandOutRefused(vm: RaiserVM, handle: int64, val: RaiserValue): boolean {
+	if (!heapArrayUnowned(vm.arrayHeap, handle)) return false;
+	vmUnownedLive(vm, val.intVal);
+	return vm.halted;
+}
+
+function vmUnownedHandOut(vm: RaiserVM, handle: int64, val: RaiserValue): void {
+	if (!heapArrayUnowned(vm.arrayHeap, handle)) return;
+	vmShareHold(vm, val);
+	heapUnownedRc(vm.arrayHeap, vm.objectHeap, val.intVal, false);
+}
+
 function vmHandleArrayPop(vm: RaiserVM, ia: int32, ib: int32): void {
 	const handle = vmPlainArray(vm, ib, "pop from");
 	if (handle < 0) return;
@@ -5805,7 +5817,9 @@ function vmHandleArrayShift(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void
 		return;
 	}
 	const val = arrayHeldAt(vm.arrayHeap, handle, 0);
+	if (vmUnownedHandOutRefused(vm, handle, val)) return;
 	arrayHeldRemove(vm.arrayHeap, handle, 0, 1);
+	vmUnownedHandOut(vm, handle, val);
 	setRegConform(vm, ia, val);
 	vmDecref(vm, val);
 }

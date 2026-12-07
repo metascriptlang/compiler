@@ -51,7 +51,7 @@ function exported(db: TransAmDb, path: string, name: string): Symbol {
 
 function newDb(project: Project): TransAmDb {
 	resetInstantiationState();
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	for (const path of project.order) {
 		dbSetFileText(db, path, "");

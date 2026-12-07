@@ -15,7 +15,7 @@ test "a file read by @comptime during a check is a FileText input of that check"
 	const data = `${dir}/data.txt`;
 	writeFile(data, "abc\n");
 	const main = `${dir}/main.ms`;
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, main, `import { readFile } from "std/meta";\nconst n = @comptime { return readFile("${data}").length; };\nconsole.log(\`\${n}\`);\n`);
 	const ctx = dbTypeCheck(db, main);

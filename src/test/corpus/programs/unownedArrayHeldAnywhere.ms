@@ -8,6 +8,7 @@
 // @stdout: reverse 6 5 4 3 2 1
 // @stdout: splice 6 3 2 1
 // @stdout: shift 6, left 3 2 1
+// @stdout: pop 1, left 3 2
 // @stdout: nullable 1 2 3
 // @stdout: nested 1 4 | 2 3
 // @stdout: local 5 6
@@ -54,6 +55,8 @@ function run(): void {
 	console.log("splice " + ids(h.ups));
 	const first = h.ups.shift();
 	console.log("shift " + (first != null ? first.id : 0).toString() + ", left " + ids(h.ups));
+	const last = h.ups.pop();
+	console.log("pop " + (last != null ? last.id : 0).toString() + ", left " + ids(h.ups));
 	h.maybe = [ns[0], ns[1]];
 	const maybe = h.maybe;
 	if (maybe != null) {

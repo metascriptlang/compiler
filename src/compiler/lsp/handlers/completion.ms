@@ -778,7 +778,7 @@ interface Sheet { btn: Style; }
 `;
 
 function completionFixtureAt(tail: string, line: int32, col: int32): string {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, lspUriToPath("file:///objcomp.ms"), `${COMPLETION_FIXTURE}${tail}`);
 	const params = `{"textDocument":{"uri":"file:///objcomp.ms"},"position":{"line":${line},"character":${col}}}`;
 	return handleCompletion("1", params, db, createCompletionCache());
@@ -846,7 +846,7 @@ const s = sheetX({ box: {  } });
 `;
 
 function macroFixtureDb(): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, lspUriToPath("file:///macmod.ms"), MACRO_MOD_FIXTURE);
 	dbSetFileText(db, lspUriToPath("file:///macuse.ms"), MACRO_USE_FIXTURE);
@@ -901,7 +901,7 @@ const t = jelX(<div style={{  }}></div>);
 `;
 
 test "object completion: JSX style attribute literal (Neon element shape)" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, lspUriToPath("file:///jelmod.ms"), JSX_MACRO_FIXTURE);
 	dbSetFileText(db, lspUriToPath("file:///jeluse.ms"), JSX_USE_FIXTURE);
@@ -915,7 +915,7 @@ test "object completion: JSX style attribute literal (Neon element shape)" {
 // didChange's invalidation reaches dependents THROUGH those edges. Raw
 // dbSetFileText without a prior didOpen leaves the dependent green and stale.
 test "object completion: macro module edit refreshes the expansion" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	handleDidOpen(`{"textDocument":{"uri":"file:///macmod.ms","text":${lspJsonString(MACRO_MOD_FIXTURE)}}}`, db);
 	handleDidOpen(`{"textDocument":{"uri":"file:///macuse.ms","text":${lspJsonString(MACRO_USE_FIXTURE)}}}`, db);
@@ -930,7 +930,7 @@ test "object completion: macro module edit refreshes the expansion" {
 }
 
 test "mutually importing macro modules terminate" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	const cycA = `import { mB } from "./cycb";
 import { Node } from "std/meta";
@@ -1019,7 +1019,7 @@ test "keyword completion: parameter annotation offers type keywords" {
 }
 
 test "keyword completion: prebuilt empty-prefix includes const" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, lspUriToPath("file:///kwpre.ms"), "const a = 1;\n\n");
 	prebuildCompletionCache(db, lspUriToPath("file:///kwpre.ms"), "file:///kwpre.ms");
 	const params = `{"textDocument":{"uri":"file:///kwpre.ms"},"position":{"line":1,"character":0}}`;
@@ -1036,7 +1036,7 @@ function resolveListed(db: TransAmDb, response: string, label: string): string {
 }
 
 test "completion resolve: same-named exports of two modules keep their own import edit" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/twin/a.ms", "export function twinShared(): int32 { return 1; }\n");
 	dbSetFileText(db, "/twin/b.ms", "export function twinShared(): string { return \"b\"; }\n");
 	dbSetFileText(db, "/twin/main.ms", "import { } from \"./a\";\nimport { } from \"./b\";\ntwin");
@@ -1068,7 +1068,7 @@ test "completion resolve: a listed auto-import resolves its import edit against 
 }
 
 test "completion resolve: an item without data is returned as sent, and data this server never lists fails loud" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	assert handleCompletionResolve("1", `{"label":"alpLib"}`, db) == lspResponse("1", `{"label":"alpLib"}`);
 	let refused = "";
 	try {
@@ -1080,7 +1080,7 @@ test "completion resolve: an item without data is returned as sent, and data thi
 }
 
 test "completion resolve: a name in scope lists no documentation and resolves its doc comment" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, "/resolvedoc/main.ms", "/** Counts the docs. */\nconst docCount = 1;\ndocC");
 	const r = handleCompletion("1", cacheProbeParams("file:///resolvedoc/main.ms", 2, 4), db, createCompletionCache());
 	assert r.indexOf("\"label\":\"docCount\"", 0) >= 0 && r.indexOf("documentation", 0) < 0, r;
@@ -1094,7 +1094,7 @@ function cacheProbeParams(uri: string, line: int32, col: int32): string {
 test "completion cache: an input edit that keeps the line and prefix drops the cached list" {
 	const uri = "file:///cachedit.ms";
 	const path = lspUriToPath(uri);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const cache = createCompletionCache();
 	dbSetFileText(db, path, "const alpone = 1;\nconst alptwo = 2;\nalp");
 	const first = handleCompletion("1", cacheProbeParams(uri, 2, 3), db, cache);
@@ -1108,7 +1108,7 @@ test "completion cache: an input edit that keeps the line and prefix drops the c
 test "completion cache: an extended prefix reuses unprefixed scope candidates" {
 	const uri = "file:///cachereuse.ms";
 	const path = lspUriToPath(uri);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const cache = createCompletionCache();
 	dbSetFileText(db, path, "const alpone = 1;\nconst betone = 2;\nal");
 	handleCompletion("1", cacheProbeParams(uri, 2, 1), db, cache);
@@ -1127,7 +1127,7 @@ test "completion cache: stable prefixes keep case and substring matches" {
 	for (const prefix of ["fo", "oo"]) {
 		const uri = "file:///cachefuzzy.ms";
 		const path = lspUriToPath(uri);
-		const db = createTransAmDb(100);
+		const db = createTransAmDb();
 		const cache = createCompletionCache();
 		dbSetFileText(db, path, "const Foobar = 1;\n" + prefix + "\n");
 		handleCompletion("0", cacheProbeParams(uri, 1, 1), db, cache);
@@ -1141,7 +1141,7 @@ test "completion cache: stable prefixes keep case and substring matches" {
 }
 
 test "completion cache: filtering unprefixed candidates preserves checker ranking without mutating them" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const path = "/cacherank.ms";
 	dbSetFileText(db, path, "const xazz = 1;\nconst aaaz = 2;\nconst Foobar = 3;\n");
 	const ctx = dbTypeCheck(db, path);
@@ -1162,8 +1162,8 @@ test "completion cache: filtering unprefixed candidates preserves checker rankin
 test "completion cache: another db never reuses the list of the first" {
 	const uri = "file:///cachedbs.ms";
 	const path = lspUriToPath(uri);
-	const first = createTransAmDb(100);
-	const second = createTransAmDb(100);
+	const first = createTransAmDb();
+	const second = createTransAmDb();
 	const cache = createCompletionCache();
 	dbSetFileText(first, path, "const alpone = 1;\nal");
 	dbSetFileText(second, path, "const alpzzz = 1;\nal");
@@ -1176,7 +1176,7 @@ test "completion cache: another db never reuses the list of the first" {
 test "completion cache: a prebuilt list built before an edit is not served after it" {
 	const uri = "file:///prebuiltedit.ms";
 	const path = lspUriToPath(uri);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, path, "const oldname = 1;\n\n");
 	prebuildCompletionCache(db, path, uri);
 	dbSetFileText(db, path, "const newname = 1;\n\n");
@@ -1189,7 +1189,7 @@ test "completion cache: a prebuilt list built before a dependency edit is not cu
 	const uri = "file:///prebuiltdepuse.ms";
 	const path = lspUriToPath(uri);
 	const depPath = lspUriToPath("file:///prebuiltdep.ms");
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, depPath, "export const depold = 1;\n");
 	dbSetFileText(db, path, 'import { depold } from "./prebuiltdep";\nconst x = depold;\n\n');
 	prebuildCompletionCache(db, path, uri);
@@ -1202,7 +1202,7 @@ test "completion cache: a prebuilt list built before a dependency edit is not cu
 
 test "completion cache: closing a document drops its prebuilt list" {
 	const uri = "file:///prebuiltclose.ms";
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	handleDidOpen(`{"textDocument":{"uri":"${uri}","text":"const closename = 1;\\n"}}`, db);
 	assert _prebuiltCache.has(uri);
 	handleDidClose(`{"textDocument":{"uri":"${uri}"}}`, db);
@@ -1212,7 +1212,7 @@ test "completion cache: closing a document drops its prebuilt list" {
 test "completion cache: a prebuilt list of an unchanged snapshot is served" {
 	const uri = "file:///prebuiltkeep.ms";
 	const path = lspUriToPath(uri);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const cache = createCompletionCache();
 	dbSetFileText(db, path, "const keepname = 1;\n\n");
 	handleCompletion("0", cacheProbeParams(uri, 1, 0), db, cache);
@@ -1231,7 +1231,7 @@ test "completion cache: a prebuilt list answers the payload an uncached completi
 		globals.push(`const pinextra${i} = ${i};`);
 	}
 	const params = cacheProbeParams(uri, globals.length + 2, 1);
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, path, globals.join("\n") +
 		"\nfunction pinfn(pinparam: int32): void {\n\tconst pinlocal = pinparam;\n\t\n}\n");
 	handleCompletion("0", params, db, createCompletionCache());
@@ -1252,7 +1252,7 @@ test "completion cache: a prebuilt list answers the payload an uncached completi
 
 test "completion cache: a computation cancelled or overtaken by an input change is not stored" {
 	const path = lspUriToPath("file:///cachestop.ms");
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	const cache = createCompletionCache();
 	dbSetFileText(db, path, "const stopone = 1;\n");
 	const ctx = dbTypeCheck(db, path);
@@ -1280,7 +1280,7 @@ function recordFixtureImports(db: TransAmDb, path: string): void {
 }
 
 function sourcesDb(dir: string): TransAmDb {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, dir + "/lib.ms", SOURCES_LIB);
 	dbSetFileText(db, dir + "/outside.ms", SOURCES_OUTSIDE);
 	dbSetFileText(db, dir + "/main.ms", SOURCES_MAIN);
@@ -1358,7 +1358,7 @@ test "auto-import sources: a re-export under an alias and a reachable unopened m
 }
 
 test "auto-import sources: a std module a file imports explicitly stays offered" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/srcpin6/main.ms", "import { readFile } from \"std/fs\";\nconst readback = readFile;\nwriteFi");
 	recordFixtureImports(db, "/srcpin6/main.ms");
@@ -1381,7 +1381,7 @@ test "auto-import sources: the configured entry roots the sources of a file the 
 }
 
 test "auto-import sources: a module the prelude or a project global import brings is no source, a std module outside them is" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/srcpin8/implicit.ms", "export const implicitOne = 1;\n");
 	dbSetFileText(db, "/srcpin8/lib/explicit.ms", "export const explicitOne = 1;\n");
