@@ -653,10 +653,21 @@ export interface RaiserFutureCounts {
 	rc: int32[];
 	gen: int32[];
 	dead: int64[];
+	color: int32[];   // per slot, as an object's color: the collector's color and the root position, ORC_COLOR_MASK and ORC_ROOT_SHIFT
+	edges: RaiserFutureEdges | null;
+}
+
+// The counted references a future holds, which the VM that owns the table enumerates for the cycle collector:
+// its value and error, and what each pending `.then` holds. `at` is the handle of edge `index`, 0 when that edge
+// holds nothing the collector can reach; `clear` drops edge `index` without releasing it, as a collected object's slot is.
+export interface RaiserFutureEdges {
+	count: (handle: int64) => int32;
+	at: (handle: int64, index: int32) => int64;
+	clear: (handle: int64, index: int32) => void;
 }
 
 export function createFutureCounts(): RaiserFutureCounts {
-	return { rc: [] as int32[], gen: [] as int32[], dead: [] as int64[] };
+	return { rc: [] as int32[], gen: [] as int32[], dead: [] as int64[], color: [] as int32[], edges: null };
 }
 
 const FUTURE_SLOT_MASK: int64 = 0xFFFFFFFF;
@@ -1826,19 +1837,30 @@ function removeSeqView(arrHeap: RaiserArrayHeap, base: int64, view: int64): void
 export const ORC_COLOR_MASK = 3;
 export const ORC_ROOT_SHIFT = 2;
 
-function orcField(objHeap: RaiserObjectHeap, handle: int64): int32 {
-	return handleHeapKind(handle) == RaiserHeapKind.Seq ? cellRootIdx(seqCellOf(handle)) as int32 : objHeap.objects[handleIndex(handle)].color;
+function futureCountsOf(arrHeap: RaiserArrayHeap): RaiserFutureCounts {
+	const counts = arrHeap.futures;
+	if (counts == null) throw new Error("internal: a future handle reached the cycle collector on a heap with no future table");
+	return counts;
 }
 
-function setOrcField(objHeap: RaiserObjectHeap, handle: int64, field: int32): void {
-	if (handleHeapKind(handle) == RaiserHeapKind.Seq) setCellRootIdx(seqCellOf(handle), field as int64);
+export function orcField(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, handle: int64): int32 {
+	const kind = handleHeapKind(handle);
+	if (kind == RaiserHeapKind.Seq) return cellRootIdx(seqCellOf(handle)) as int32;
+	if (kind == RaiserHeapKind.Future) return futureCountsOf(arrHeap).color[futureSlot(handle)];
+	return objHeap.objects[handleIndex(handle)].color;
+}
+
+export function setOrcField(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, handle: int64, field: int32): void {
+	const kind = handleHeapKind(handle);
+	if (kind == RaiserHeapKind.Seq) setCellRootIdx(seqCellOf(handle), field as int64);
+	else if (kind == RaiserHeapKind.Future) futureCountsOf(arrHeap).color[futureSlot(handle)] = field;
 	else objHeap.objects[handleIndex(handle)].color = field;
 }
 
 // A cell whose last count is gone leaves the registered roots before it is freed, so a later collection never reaches it:
 // the last root takes its slot.
 export function rcForgetRoot(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, handle: int64): void {
-	const field = orcField(objHeap, handle);
+	const field = orcField(arrHeap, objHeap, handle);
 	if ((field >> ORC_ROOT_SHIFT) <= 0) return;
 	const roots = arrHeap.orcRoots;
 	const slot = (field >> ORC_ROOT_SHIFT) - 1;
@@ -1846,8 +1868,8 @@ export function rcForgetRoot(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap
 	const moved = roots[last];
 	roots[slot] = moved;
 	roots.length = last;
-	if (moved != handle) setOrcField(objHeap, moved, (orcField(objHeap, moved) & ORC_COLOR_MASK) | ((slot + 1) << ORC_ROOT_SHIFT));
-	setOrcField(objHeap, handle, field & ORC_COLOR_MASK);
+	if (moved != handle) setOrcField(arrHeap, objHeap, moved, (orcField(arrHeap, objHeap, moved) & ORC_COLOR_MASK) | ((slot + 1) << ORC_ROOT_SHIFT));
+	setOrcField(arrHeap, objHeap, handle, field & ORC_COLOR_MASK);
 }
 
 @noinline

@@ -11,7 +11,7 @@ import {
 	RaiserArrayHeap, RaiserObjectHeap, rcDecref,
 	createArrayHeap, createStructHeap, heapSeqHandles, heapAllocArray, heapAllocObject,
 	heapObjectSetField, heapArrayPush, rcIncref, objectFieldCount, fieldValueAt, arrayHoldsHandles, arrayHeldCount, arrayHeldAt,
-	handleHeapKind, raiserNil, rcDecrefHandle, rcDecIsLast, rcForgetRoot, ORC_COLOR_MASK, ORC_ROOT_SHIFT, heapAllocArrayOf, ORC_DEFAULT_THRESHOLD, RaiserClassType, createClassType, layOutObject,
+	handleHeapKind, raiserNil, RaiserFutureCounts, futureSlot, futureHandle, futureHandleLive, createFutureCounts, orcField, setOrcField, rcDecrefHandle, rcDecIsLast, rcForgetRoot, ORC_COLOR_MASK, ORC_ROOT_SHIFT, heapAllocArrayOf, ORC_DEFAULT_THRESHOLD, RaiserClassType, createClassType, layOutObject,
 	isSeqHandle, isObjectCell, objectCellHandle, objectCellClass, objectCellFieldValue, objectCellStoreField, seqCellOf, heapArrayRc, heapArraySetRc, heapArrayCyclic, arrayHeldStore, heapArraySetFlags, handleValue
 } from "./value";
 import { cellRootIdx, setCellRootIdx, liveCellBlocks } from "./memory";
@@ -30,16 +30,11 @@ const MIN_THRESHOLD = 16;
 const NEVER_COLLECT = 2147483647;
 
 function colorField(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, h: int64): int32 {
-	const kind = handleHeapKind(h);
-	if (kind == RaiserHeapKind.Seq) return cellRootIdx(seqCellOf(h)) as int32;
-	if (kind == RaiserHeapKind.Object) return objHeap.objects[handleIndex(h)].color;
-	throw new Error(`internal: handle ${h} is no collectable cell`);
+	return orcField(arrHeap, objHeap, h);
 }
 
 function setColorField(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, h: int64, field: int32): void {
-	const kind = handleHeapKind(h);
-	if (kind == RaiserHeapKind.Seq) { setCellRootIdx(seqCellOf(h), field as int64); }
-	else { objHeap.objects[handleIndex(h)].color = field; }
+	setOrcField(arrHeap, objHeap, h, field);
 }
 
 function colorAt(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, h: int64): int32 {
@@ -54,21 +49,30 @@ function registered(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, h: int6
 	return (colorField(arrHeap, objHeap, h) >> ROOT_SHIFT) != 0;
 }
 
+function futureCounts(arrHeap: RaiserArrayHeap): RaiserFutureCounts {
+	const counts = arrHeap.futures;
+	if (counts == null) throw new Error("internal: a future handle reached the cycle collector on a heap with no future table");
+	return counts;
+}
+
 function countAt(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, h: int64): int32 {
 	const kind = handleHeapKind(h);
 	if (kind == RaiserHeapKind.Seq) return heapArrayRc(arrHeap, h);
+	if (kind == RaiserHeapKind.Future) return futureCounts(arrHeap).rc[futureSlot(h)];
 	return objHeap.objects[handleIndex(h)].rc;
 }
 
 function addCount(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, h: int64, delta: int32): void {
 	const kind = handleHeapKind(h);
 	if (kind == RaiserHeapKind.Seq) { heapArraySetRc(arrHeap, h, heapArrayRc(arrHeap, h) + delta); }
+	else if (kind == RaiserHeapKind.Future) { futureCounts(arrHeap).rc[futureSlot(h)] += delta; }
 	else { objHeap.objects[handleIndex(h)].rc += delta; }
 }
 
 function setCount(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, h: int64, count: int32): void {
 	const kind = handleHeapKind(h);
 	if (kind == RaiserHeapKind.Seq) { heapArraySetRc(arrHeap, h, count); }
+	else if (kind == RaiserHeapKind.Future) { futureCounts(arrHeap).rc[futureSlot(h)] = count; }
 	else { objHeap.objects[handleIndex(h)].rc = count; }
 }
 
@@ -85,7 +89,7 @@ interface OrcEnv {
 }
 
 function collectableHandle(held: RaiserValue): int64 {
-	return held.kind == RaiserValueKind.Array || held.kind == RaiserValueKind.Object ? held.intVal : 0;
+	return held.kind == RaiserValueKind.Array || held.kind == RaiserValueKind.Object || held.kind == RaiserValueKind.Future ? held.intVal : 0;
 }
 
 function pushSlot(env: OrcEnv, owner: int64, index: int32, held: RaiserValue): void {
@@ -104,6 +108,17 @@ function traceCell(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, env: Orc
 			if (!t.cyclic[i]) continue;
 			pushSlot(env, h, i as int32, t.kinds[i] == RaiserRegClass.Dyn ? objectCellFieldValue(arrHeap, h, i) : handleValue(objectCellSlot(seqCellOf(h), i)));
 		}
+	} else if (kind == RaiserHeapKind.Future) {
+		const edges = futureCounts(arrHeap).edges;
+		if (edges == null) throw new Error("internal: a future is traced on a heap whose VM gave its table no edges");
+		const count = edges.count(h);
+		for (let i = 0; i < count; i += 1) {
+			const child = edges.at(h, i as int32);
+			if (child == 0) continue;
+			env.owners.push(h);
+			env.indices.push(i as int32);
+			env.children.push(child);
+		}
 	} else if (kind == RaiserHeapKind.Seq) {
 		if (!heapArrayCyclic(arrHeap, h) || !arrayHoldsHandles(arrHeap, h)) return;
 		const count = arrayHeldCount(arrHeap, h);
@@ -121,6 +136,12 @@ function clearSlot(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, owner: i
 	if (isObjectCell(owner)) {
 		if (objectCellClass(owner).kinds[index] == RaiserRegClass.Dyn) objectCellStoreField(arrHeap, owner, index, raiserNil());
 		else objectCellSetSlot(seqCellOf(owner), index, 0);
+		return;
+	}
+	if (handleHeapKind(owner) == RaiserHeapKind.Future) {
+		const edges = futureCounts(arrHeap).edges;
+		if (edges == null) throw new Error("internal: a future is cleared on a heap whose VM gave its table no edges");
+		edges.clear(owner, index);
 		return;
 	}
 	if (isSeqHandle(owner)) {
@@ -215,10 +236,17 @@ function collectColorCell(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, e
 	}
 }
 
+// A future whose last count went waits in `dead` for the VM to destroy it and is no root.
+function futureCandidate(arrHeap: RaiserArrayHeap, handle: int64): boolean {
+	const counts = arrHeap.futures;
+	return counts != null && futureHandleLive(counts, handle) && counts.rc[futureSlot(handle)] > 0;
+}
+
 export function orcRegisterCandidate(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, handle: int64): boolean {
 	if (handle == 0) return false;
 	const kind = handleHeapKind(handle);
-	if (kind != RaiserHeapKind.Seq && kind != RaiserHeapKind.Object) return false;
+	if (kind != RaiserHeapKind.Seq && kind != RaiserHeapKind.Object && kind != RaiserHeapKind.Future) return false;
+	if (kind == RaiserHeapKind.Future && !futureCandidate(arrHeap, handle)) return false;
 	if (registered(arrHeap, objHeap, handle)) return false;
 	const roots = arrHeap.orcRoots;
 	setColorField(arrHeap, objHeap, handle, COL_BLACK | ((roots.length + 1) << ROOT_SHIFT));
@@ -228,7 +256,7 @@ export function orcRegisterCandidate(arrHeap: RaiserArrayHeap, objHeap: RaiserOb
 
 export function orcUnregister(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, handle: int64): void {
 	const kind = handleHeapKind(handle);
-	if (kind != RaiserHeapKind.Seq && kind != RaiserHeapKind.Object) return;
+	if (kind != RaiserHeapKind.Seq && kind != RaiserHeapKind.Object && kind != RaiserHeapKind.Future) return;
 	if (!registered(arrHeap, objHeap, handle)) return;
 	rcForgetRoot(arrHeap, objHeap, handle);
 }
@@ -317,6 +345,9 @@ function clearEdges(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, env: Or
 
 export function orcCollect(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, destroy: OrcDestroy, refuseOwnedCycle: ((names: string) => void) | null = null): int32 {
 	const roots = arrHeap.orcRoots;
+	for (let i = roots.length - 1; i >= 0; i -= 1) {
+		if (handleHeapKind(roots[i]) == RaiserHeapKind.Future && !futureCandidate(arrHeap, roots[i])) rcForgetRoot(arrHeap, objHeap, roots[i]);
+	}
 	if (roots.length == 0) return 0;
 	const env: OrcEnv = { owners: [], indices: [], children: [], toFree: [], touched: 0, edges: 0, rcSum: 0, keepThreshold: false, ownedCycles: false };
 	const count = roots.length;
@@ -596,4 +627,71 @@ test "orcCollect keeps an object cell ring that an outside holder still counts" 
 	orcRegisterCandidate(arr, obj, objectCellHandle(a));
 	assert orcCollect(arr, obj, (h: int64): void => { assert false; }) == 0;
 	assert liveCellBlocks(arr.mem).length == 2 && objectCellSlot(a, 0) == objectCellHandle(b);
+}
+
+function futureRing(arr: RaiserArrayHeap, held: int64[], cleared: int64[], count: int32): int64[] {
+	const counts = createFutureCounts();
+	arr.futures = counts;
+	const handles: int64[] = [];
+	for (let i = 0; i < count; i += 1) {
+		handles.push(futureHandle(i, 0));
+		counts.rc.push(1);
+		counts.gen.push(0);
+		counts.color.push(0);
+	}
+	for (let i = 0; i < count; i += 1) held.push(handles[(i + 1) % count]);
+	counts.edges = {
+		count: (h: int64): int32 => 1,
+		at: (h: int64, index: int32): int64 => held[futureSlot(h)],
+		clear: (h: int64, index: int32): void => { held[futureSlot(h)] = 0; cleared.push(h); },
+	};
+	return handles;
+}
+
+test "orcCollect frees a cycle of futures, clearing each edge before the destroy and resetting the count it releases" {
+	const arr = createArrayHeap();
+	const obj = createStructHeap();
+	const held: int64[] = [];
+	const cleared: int64[] = [];
+	const f = futureRing(arr, held, cleared, 3);
+	assert !orcRegisterCandidate(arr, obj, f[1]);
+	assert arr.orcRoots.length == 1;
+	const destroyed: int64[] = [];
+	const counts = arr.futures as RaiserFutureCounts;
+	assert orcCollect(arr, obj, (h: int64): void => {
+		assert held[futureSlot(h)] == 0 && counts.rc[futureSlot(h)] == 1;
+		destroyed.push(h);
+	}) == 3;
+	assert destroyed.length == 3 && cleared.length == 3 && arr.orcRoots.length == 0;
+}
+
+test "orcCollect keeps a future ring that an outside holder still counts" {
+	const arr = createArrayHeap();
+	const obj = createStructHeap();
+	const held: int64[] = [];
+	const cleared: int64[] = [];
+	const f = futureRing(arr, held, cleared, 2);
+	const counts = arr.futures as RaiserFutureCounts;
+	counts.rc[0] = 2;
+	orcRegisterCandidate(arr, obj, f[0]);
+	assert orcCollect(arr, obj, (h: int64): void => { assert false; }) == 0;
+	assert cleared.length == 0 && held[0] == f[1] && counts.rc[0] == 2 && counts.rc[1] == 1;
+	assert orcField(arr, obj, f[0]) == 0 && arr.orcRoots.length == 0;
+}
+
+test "a future whose last count went is no candidate and leaves the roots before the collection reads it" {
+	const arr = createArrayHeap();
+	const obj = createStructHeap();
+	const held: int64[] = [];
+	const cleared: int64[] = [];
+	const f = futureRing(arr, held, cleared, 2);
+	const counts = arr.futures as RaiserFutureCounts;
+	orcRegisterCandidate(arr, obj, f[0]);
+	assert arr.orcRoots.length == 1;
+	counts.rc[0] = 0;
+	assert orcCollect(arr, obj, (h: int64): void => { assert false; }) == 0;
+	assert arr.orcRoots.length == 0 && cleared.length == 0;
+	assert !orcRegisterCandidate(arr, obj, f[0]);
+	counts.gen[1] = 1;
+	assert !orcRegisterCandidate(arr, obj, f[1]);
 }
