@@ -21,7 +21,7 @@ import {
 	Symbol, SymbolKind, Type, TypeKind,
 } from "../../ast/node";
 import { TransformContext, newLoweredSym, freshOwnedSym, mintSym } from "../context";
-import { makeCall, makeBlock, makeTryFinally, makeExprStmt, makeReturn, makeMember, makeIdentResolved, makeTypedIdentResolved, makeLocalDecl, makeIf, runtimeRef, syntheticToken } from "../util";
+import { makeString, makeCall, makeBlock, makeTryFinally, makeExprStmt, makeReturn, makeMember, makeIdentResolved, makeTypedIdentResolved, makeLocalDecl, makeIf, runtimeRef, syntheticToken } from "../util";
 import { createFunction, createClosureType, createPromise, voidType, booleanType, getSysType, isAwaitable, awaitedType } from "../../checker/types";
 import { routineFlagSet, RoutineFlag, setFlag, SymbolFlag } from "../../checker/symbol";
 import { bodyAwaits } from "../../ast/visitor";
@@ -211,7 +211,7 @@ function convert(node: Node, ctx: TransformContext): void {
 		propIsStatic: false,
 		propIsReadonly: true,
 		propVisibility: "",
-		propInitializer: typedCall("msActorOpen", [], getSysType(TypeKind.Int64), loc),
+		propInitializer: typedCall("msActorOpen", [makeString(d.actorName, loc)], getSysType(TypeKind.Int64), loc),
 	}, syntheticToken(loc));
 	pid.nodeType = getSysType(TypeKind.Int64);
 	const body: Node[] = [pid];

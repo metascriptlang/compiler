@@ -225,6 +225,10 @@ class ActorCell {
 	idleHook: (() => void) | null = null;
 	idleMs: int64 = 0;
 	pid: int64 = 0;
+	name: string = "";
+	suspended: boolean = false;
+	stopping: boolean = false;
+	stopReason: ExitReason = ExitReason.Normal;
 	idleTask: (() => void) | null = null;
 	trap: boolean = false;
 	links: int64[] = [];
@@ -247,11 +251,12 @@ function actorCells(): Map<int64, ActorCell> {
 let actorNext: int64 = 1;
 
 @compilerFunc
-export function msActorOpen(): int64 {
+export function msActorOpen(name: string): int64 {
 	const pid = actorNext;
 	actorNext = actorNext + 1;
 	const cell = new ActorCell();
 	cell.pid = pid;
+	cell.name = name;
 	actorCells().set(pid, cell);
 	return pid;
 }
@@ -561,7 +566,14 @@ async function actorPump(cell: ActorCell): Promise<void> {
 			} finally {
 				scopeNow = prev;
 			}
-			if (running != null) await running;
+			if (running != null) {
+				cell.suspended = true;
+				try {
+					await running;
+				} finally {
+					cell.suspended = false;
+				}
+			}
 		} catch (e) {
 			const reply = job.reply;
 			if (reply == null) {
@@ -570,6 +582,7 @@ async function actorPump(cell: ActorCell): Promise<void> {
 			}
 			msPromiseFail(reply, e);
 		}
+		if (cell.stopping) actorFinishStop(cell, cell.stopReason);
 	}
 	cell.jobs = [];
 	cell.head = 0;
@@ -578,7 +591,7 @@ async function actorPump(cell: ActorCell): Promise<void> {
 
 function actorEnqueue(pid: int64, job: ActorJob): void {
 	const cell = actorCells().get(pid);
-	if (cell == null || !cell.live) {
+	if (cell == null || !cell.live || cell.stopping) {
 		actorRefuse(job);
 		return;
 	}
@@ -612,8 +625,20 @@ export function msActorPostCallAsync(pid: int64, job: () => Promise<void>, reply
 @compilerFunc
 export function msActorStop(pid: int64, reason: ExitReason): void {
 	const cell = actorCells().get(pid);
-	if (cell == null || !cell.live) return;
+	if (cell == null || !cell.live || cell.stopping) return;
+	if (cell.suspended) {
+		cell.stopping = true;
+		cell.stopReason = reason;
+		return;
+	}
+	actorFinishStop(cell, reason);
+}
+
+function actorFinishStop(cell: ActorCell, reason: ExitReason): void {
+	if (!cell.live) return;
+	const pid = cell.pid;
 	cell.live = false;
+	cell.stopping = false;
 	actorCells().delete(pid);
 	actorDropNames(pid);
 	idleRestart(cell);
@@ -645,12 +670,24 @@ export function msActorStop(pid: int64, reason: ExitReason): void {
 	}
 }
 
+@builtin("Exit")
+extern function msActorExit(code: number): never;
+
 @compilerFunc
 export function msActorStopLive(): boolean {
 	const live: int64[] = [];
-	actorCells().forEach((cell: ActorCell, pid: int64): void => { if (cell.live) live.push(pid); });
+	actorCells().forEach((cell: ActorCell, pid: int64): void => { if (cell.live && !cell.stopping) live.push(pid); });
 	for (const pid of live) msActorStop(pid, ExitReason.Shutdown);
-	return live.length > 0;
+	if (live.length > 0) return true;
+	let unreached = 0;
+	actorCells().forEach((cell: ActorCell, pid: int64): void => {
+		if (cell.stopping && cell.terminate != null && cell.stopReason != ExitReason.Killed) {
+			unreached = unreached + 1;
+			console.error(`Warning: Detected unsettled await in actor ${cell.name} at exit: its onTerminate cannot run`);
+		}
+	});
+	if (unreached > 0) msActorExit(13);
+	return false;
 }
 
 let timersLiveTable: Map<int64, () => void> | null = null;
