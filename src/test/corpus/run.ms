@@ -198,8 +198,9 @@ const SOLO = SAN || TSAN;
 const SAN_PASSC = "-O0 -g -fsanitize=address -Wno-error=incompatible-pointer-types -DMS_SLAB_MAX=0 -DMS_DRC_LEDGER -DMS_LEDGER_SET_SIZE=8388608u";
 // -pthread on Windows: the DRC ledger's pthread_mutex (runtime/drc.c) needs
 // winpthreads linked explicitly under a mingw-targeting clang (zig cc bundles
-// it implicitly, llvm-mingw and scoop's MinGW gcc do not).
-const SAN_PASSL = "-fsanitize=address" + (IS_WIN ? " -pthread" : "");
+// it implicitly, llvm-mingw and scoop's MinGW gcc do not). --stack gives the
+// 16 MB main-thread stack a prepared Windows executable gets, which a named clang does not.
+const SAN_PASSL = "-fsanitize=address" + (IS_WIN ? " -pthread -Wl,--stack,16777216" : "");
 
 // The danger and san lanes ask for clang by name. That is not a preference on
 // macOS — `--danger` defaults to --lto=thin and native-macOS zig + any LTO is
