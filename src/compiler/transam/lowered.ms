@@ -12,7 +12,6 @@ import {
 } from "../../checker/stdUnit";
 import { flowStart, flowStop, flowTally } from "../flows";
 import { ensureDir, readFile, exists } from "std/fs";
-import { sha256 } from "std/crypto/sha256";
 import { hashContent } from "../../utils/contentHash";
 import { PublishedOffers } from "../../transform/lowering/iterInline";
 import { lowerNodeDigest, lowerReadsOf, lowerSymKey, lowerTypeKey, UNIT_READ_KINDS } from "./lowerReads";
@@ -30,6 +29,7 @@ import { routineFlagMark, hasFlag, hasSymbolKey, symbolKey, SymbolFlag } from ".
 import { ctorVariantRoutines } from "../../checker/ctorRoutine";
 import { forwardTablesPending } from "../../checker/resolvePass";
 import { linkFlags, linkObjects } from "../../utils/linkState";
+import { sha256Hex } from "../../utils/stampDirs";
 
 const LOWERED_MAGIC = "MSLW2";
 const LOWERED_T_MAGIC = "MSLT2";
@@ -1172,7 +1172,7 @@ export function unitModuleKey(modPath: string): string {
 }
 
 export function loweredSourceDigest(rawSource: string): string {
-	return sha256(rawSource.asBytes()).toHex();
+	return sha256Hex(rawSource.asBytes());
 }
 
 function unitFile(dir: string, modPath: string): string {
@@ -1905,7 +1905,7 @@ function stageTFile(dir: string, modPath: string, key: string): string {
 }
 
 export function loweredTextId(text: string): string {
-	return sha256(text.asBytes()).toHex();
+	return sha256Hex(text.asBytes());
 }
 
 export class UnitProbe {

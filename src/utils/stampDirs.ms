@@ -2,6 +2,8 @@ import { readDir, remove, rmdir, removeAll, writeFile, writeFileExclusive, copyF
 import { writeStderr } from "std/io";
 import { IoError, IoErrorKind } from "std/io/errors";
 import { sha256, toHex } from "std/crypto/sha256";
+import { hashOf } from "std/crypto/pure/hash";
+import { kindSha256 } from "std/crypto/pure/state";
 import { tmpDir } from "./path";
 
 const STALE_ENTRY_SECONDS = 7 * 24 * 3600;
@@ -123,6 +125,10 @@ export function copyTmp(from: string, path: string, stamp: float64 = performance
 	return claimTmp(path, stamp, (tmp: string): Result<void, IoError> => copyFileExclusive(from, tmp));
 }
 
+export function sha256Hex(bytes: Readonly<Span<uint8>>): string {
+	return hashOf(kindSha256, bytes).encodeHex();
+}
+
 const ROW_DIGEST_TAG = "\nH\t";
 const ROW_DIGEST_HEX_LENGTH = 64;
 export const ROW_SEAL_BYTES = ROW_DIGEST_TAG.length + ROW_DIGEST_HEX_LENGTH;
@@ -131,12 +137,12 @@ export function checkedRowPayload(content: string): string | null {
 	const at = content.length - ROW_DIGEST_TAG.length - ROW_DIGEST_HEX_LENGTH;
 	if (at < 0 || content.slice(at, at + ROW_DIGEST_TAG.length) != ROW_DIGEST_TAG) return null;
 	const body = content.slice(0, at);
-	if (content.slice(at + ROW_DIGEST_TAG.length) != sha256(body.asBytes()).toHex()) return null;
+	if (content.slice(at + ROW_DIGEST_TAG.length) != sha256Hex(body.asBytes())) return null;
 	return body;
 }
 
 export function publishRows(path: string, content: string): boolean {
-	const sealed = `${content}${ROW_DIGEST_TAG}${sha256(content.asBytes()).toHex()}`;
+	const sealed = `${content}${ROW_DIGEST_TAG}${sha256Hex(content.asBytes())}`;
 	const dir = path.slice(0, path.lastIndexOf("/"));
 	let tmp = writeTmp(path, sealed);
 	if (tmp == "") {
@@ -336,4 +342,12 @@ test "an output tree whose stamp is fresh survives collection" {
 	assert text(`${root}/o/old/sub/f`) == "old";
 	assert exists(`${root}/tmp/scratch`);
 	removeAll(root);
+}
+
+test "the digest of a row payload is the std SHA-256 at every block boundary" {
+	for (const n of [0, 1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 1000, 65536, 1000003]) {
+		let text = "";
+		for (let i = 0; i < n; i += 1) text += "abcdefghijklmnopqrstuvwxyz0123456789\n".charAt(i % 37);
+		assert sha256Hex(text.asBytes()) == sha256(text.asBytes()).toHex();
+	}
 }
