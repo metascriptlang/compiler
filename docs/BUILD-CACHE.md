@@ -610,6 +610,33 @@ of worktrees grows it without limit (this Mac, 2026-10-27: `store/` 17 GB, `prel
 `stamps/` 182 MB, `headers/` 179 MB). Gate hosts run their own disk-pressure cleanup between
 jobs, owned by `~/metascript/.gate-host/README.md`.
 
+**A library the link reads.** A library outside the build is an input of the project record, the
+link record and the linked-output store (`linkedFilesOf`, `registerLinkedFiles`,
+`src/compiler/cache.ms`): each link flag that is an existing file, and for each `-l<name>` every file
+name the bundle's linker tries, in every `-L` directory given, whether it exists or not. The absent
+ones are inputs because one appearing changes what the linker picks; listing every candidate
+instead of the one picked keeps the search order out of the compiler. The names are lld's, read at
+`llvm-project` main on 2026-12-07: ELF `lib<name>.so`, `lib<name>.a` (`searchLibraryBaseName`,
+`lld/ELF/DriverUtils.cpp`); Mach-O `lib<name>` with `.tbd`, `.dylib`, `.so`, `.a` (`findLibrary`,
+`lld/MachO/Driver.cpp`); MinGW `lib<name>.dll.a`, `<name>.dll.a`, `lib<name>.a`, `<name>.lib`,
+`lib<name>.dll`, `<name>.dll` (`searchLibrary`, `lld/MinGW/Driver.cpp`); `-l:<file>` is the file
+itself. A directory under the toolchain bundle is left out, as its headers are. In a build graph the
+present files travel in the node's depfile and the absent ones as its record lines
+(`writeProjectDepFile`), because a prerequisite that does not exist reads as changed and the node
+would never be stored.
+
+Measured 2026-12-07 on rtx (Linux x86_64), the six `linkedLibraryChecks` cases of
+`src/test/projectConfigCommands.ms` (`--linked-library`) on a candidate of tree `53025ed434d1`: a
+program built with `--passL=-L<dir>/first --passL=-L<dir>/lib --passL=-lbfsys` prints `7`, then `9`
+once `lib/libbfsys.a` is rebuilt to return 9; a build after that says `Up to date`; an archive that
+appears in `first/` gives `11`; one named by path (`--passL=<dir>/lib/libbfsys.a`) goes `9` then
+`5`; a graph node with `linkSystemLibrary` goes `5` then `6` and is `reused` after. On the installed
+`7fd2d75948d` the first, third and fourth print `7|7`, `7` and `9|9`. Not covered: a `--hcr` build
+and the binary of `msc test` (other link sites), a directory given as `-Wl,-L…` or in a response
+file, a library a linker script pulls in, and a directory the linker searches by itself outside the
+bundle (`--cc=gcc` with `/usr/lib`). Not verified: macOS and Windows (the name lists are read, not
+run), and a shared library.
+
 ## Rejected
 
 Two ways to make native reuse complete were measured and dropped, because each made warm
@@ -617,6 +644,13 @@ builds slower or still missed inputs: unconditional preprocessing of every nativ
 bare snapshots of native compiler inputs (they miss `.incbin`). Numbers:
 [BUILD-PERF.md](BUILD-PERF.md) "Measured 2026-10-03" and "Rejected 2026-10-05". A fix for the
 false hit must not bring either back.
+
+Asking the linker which files it read (`-Wl,--dependency-file=<file>`, which the bundle's ELF
+linker writes: run on rtx 2026-12-07, it listed `crt1.o`, the object and `libm.so.6`) was not built
+for the library inputs: the MinGW driver has no such option (`lld/MinGW/Options.td`, and
+`msc cc --os=windows -Wl,--help` lists none), Mach-O writes a different binary form
+(`-dependency_info`), and no linker reports a directory it searched and found empty, which is the
+case of a library appearing earlier in the search.
 
 The prelude pack key keeps the absolute std path: a pack holds the absolute paths of the modules
 it was checked from, so a pack shared across std paths would name another tree's files. The

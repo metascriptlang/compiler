@@ -703,10 +703,12 @@ unlisted and `--search-prefix <prefix>` the switches are `--passL=-lbfsys --pass
 log unchanged. On the installed `7fd2d75948d` the fixture stops at `Module 'std/build' has no
 export 'UsePkgConfig'`.
 
-Known wrong, measured on the same candidate: a library found through `-l` is not an input of the
-node. With the archive in `<prefix>/lib` replaced by one whose function returns 9 instead of 7 and no
-switch changed, the next build prints `reused: app` and `7` (inbox card
-`2026-12-07-a-library-the-linker-found-by-name-is-not-an-input-of-the-build.md`). Not verified:
+The library's file is an input of the node: with the archive in `<prefix>/lib` replaced by one whose
+function returns 6 instead of 5 and no switch changed, the next build runs `app` again and prints
+`6`, and a build after that prints `reused: … app` (the last two `linkedLibraryChecks` cases,
+`--linked-library`, same host, a candidate of tree `53025ed434d1`; before the fix the node printed
+`reused: app` and the old value). What the compiler counts as a file the link reads:
+[BUILD-CACHE.md](BUILD-CACHE.md) "A library the link reads". Not verified:
 macOS, Windows (the cases are skipped there), a cross target, a real `pkg-config`, an answer with
 `-Wl,-rpath,` or with a flag that is dropped, and `Force` with no pkg-config to run (the last three
 are read from the code).
