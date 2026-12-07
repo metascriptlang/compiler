@@ -1204,7 +1204,7 @@ function reportUnsharableMove(srcExpr: Node, dctx: DrcContext): boolean {
 	const root = unavailableCopyRoot(srcExpr.nodeType, 0);
 	const declared = declaredCopyError(root);
 	const cannotCopy = declared != "" ? `'${typeDisplayName(root)}' cannot be copied (${declared})` : `'${typeDisplayName(root)}' declares onDestroy and no onCopy`;
-	const message = `cannot move '${moveSourceText(srcExpr)}' out of its slot: '${typeDisplayName(srcExpr.nodeType)}' holds a non-null reference, so the slot cannot be left empty, and ${cannotCopy}, so the slot cannot keep a copy — make the slot nullable, or declare onCopy`;
+	const message = `cannot move '${moveSourceText(srcExpr)}' out of its slot: '${typeDisplayName(srcExpr.nodeType)}' holds a non-null reference, so the slot cannot be left empty, and ${cannotCopy}, so the slot cannot keep a copy — make the slot nullable${declared != "" ? "" : ", or declare onCopy"}`;
 	dctx.ctx.checkerCtx.errors.push({
 		message, line: srcExpr.location.line, column: srcExpr.location.column, fatal: false,
 	});
