@@ -717,6 +717,7 @@ function byteSearchWide(this buf: Buffer, value: number, byteOffset: number): in
 	return buf.byteSearchIndex(rest == rest ? rest : 0, byteOffset);
 }
 
+@checks(false)
 @inline
 function byteSearchIndex(this buf: Buffer, value: number, byteOffset: number): int64 {
 	if (!(value >= -9007199254740991 && value <= 9007199254740991)) return buf.byteSearchWide(value, byteOffset);
@@ -746,6 +747,7 @@ function lastIndexOfWide(this buf: Buffer, value: number, byteOffset: number): n
 	return buf.lastIndexOf(rest == rest ? rest : 0, byteOffset);
 }
 
+@checks(false)
 export function lastIndexOf(this buf: Buffer, value: number, byteOffset: number = NaN): number {
 	if (!(value >= -9007199254740991 && value <= 9007199254740991)) return buf.lastIndexOfWide(value, byteOffset);
 	const length = buf.byteCount();
