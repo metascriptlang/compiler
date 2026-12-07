@@ -1056,7 +1056,12 @@ export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegi
 	const initIndices: number[] = [];
 	const deinitIndices: number[] = [];
 	for (let mi = 0; mi < modules.length; mi += 1) {
-		setRaiserModulePath(modules[mi].modulePath);
+		const path = modules[mi].modulePath;
+		if (plan.lazy.has(path) && !plan.records.includes(path)) {
+			initIndices.push(-1);
+			continue;
+		}
+		setRaiserModulePath(path);
 		const body = compileModuleBody(modules[mi].program, globalFuncMap, globals, `_${mi}`, hostKeepsGlobals);
 		if (body.deinit != null) {
 			functions.push(body.deinit!);
