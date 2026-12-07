@@ -5404,7 +5404,7 @@ resetLiftedOps();
 		if (stored != null) {
 			const fApply = flowStart();
 			const sp = stored.pub;
-			enterModuleOps(modPath, job.opClosure);
+			enterModuleOps(modPath, job.opView);
 			replayOps(sp.ops.slice(sp.tails[TAIL_AN_OPS]));
 			leaveModuleOps();
 			const unminted = replayMints(sp.mints.slice(sp.tails[TAIL_AN_MINTS]), (path: string): CheckerContext | null => rwCtxOf.get(path) ?? null);
