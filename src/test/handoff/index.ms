@@ -179,6 +179,7 @@ import "./raiserPackedPlaces";
 import "./raiserPackedCalls";
 import "./raiserPackedLegacy";
 import "./raiserCountedBlockCalls";
+import "./raiserCallDepthIsFatal";
 import "./raiserVirtualDispatch";
 import "./raiserModuleTdzEntry";
 import "./raiserConstBindingLoadedBeforeLoop";

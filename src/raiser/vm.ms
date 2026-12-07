@@ -893,7 +893,7 @@ function vmError(vm: RaiserVM, msg: string): void {
 	vm.halted = true;
 }
 
-const MAX_CALL_DEPTH = 1024;
+const MAX_CALL_DEPTH = 32768;
 const INT64_LOW: int64 = -9223372036854775807 - 1;
 const INT64_HIGH: int64 = 9223372036854775807;
 
