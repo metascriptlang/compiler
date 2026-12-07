@@ -116,6 +116,7 @@ export interface WriteSummaries {
 	literalFrames: HashMap<Node, LocalDefs>;
 	unloweredWritesAnything: boolean;
 	valueCells: boolean;
+	jsArrayResizes: boolean;
 	programEdgeReads: Type[] | null;
 	programWrittenFields: HashMap<string, (Type | null)[]> | null;
 }
@@ -128,7 +129,7 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 		viewReturns: new HashMap<Symbol, string[]>(), viewReturnsUnknown: new HashSet<Symbol>(), viewReturnsOpen: [], viewReturnsReach: 0,
 		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
 		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: new HashMap<string, CallbackContract[]>(), pendingClones: new HashMap<string, PendingClones>(),
-		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false,
+		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false, jsArrayResizes: false,
 		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null,
 	};
 }
@@ -642,7 +643,8 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			const field = (!freesNothing(w, t.nodeType) || isValueStruct(holderType(md.object.nodeType))) && addSlot(s, heldSlot(w, fieldSlot(md.property), md.object.nodeType));
 			const elements = md.property == "length" && addSlot(s, heldSlot(w, ELEMENT_SLOT, md.object.nodeType));
 			const resized = md.property == "length" && resizeThroughRef(w, s, md.object, params);
-			return field || elements || resized;
+			const shrunkOrGrown = md.property == "length" && w.tables.jsArrayResizes && addSlot(s, appendSlot(w, md.object));
+			return field || elements || resized || shrunkOrGrown;
 		},
 		NodeKind.ArrayAccess => {
 			const cell = jsCellPlace(t);
@@ -861,6 +863,19 @@ function envStoresOf(w: WriteEffects, unit: string, env: Type): HashMap<string, 
 	return byEnv.get(env) ?? new HashMap<string, Node[]>();
 }
 
+const JS_ARRAY_RESIZERS = ["push", "pop", "shift", "unshift", "splice", "setLength", "shrink"];
+
+function jsArrayResize(w: WriteEffects, s: WriteSummary, call: Node, sym: Symbol, stores: Node[] | null, appends: Node[] | null): boolean {
+	const generic = sym.instantiatedFrom ?? sym;
+	if (!w.tables.jsArrayResizes || !JS_ARRAY_RESIZERS.includes(generic.name) || !generic.modulePath.includes("core/array")) return false;
+	const args = (call.data as CallExprData).arguments;
+	const array = receiverOf(call) ?? (args.length > 0 ? args[0] : null);
+	if (array == null || !isArrayStorage(array.nodeType)) return false;
+	appendWrite(w, s, array, appends);
+	if (generic.name != "push") elementWrite(w, s, array, stores);
+	return true;
+}
+
 function calleesOf(w: WriteEffects, call: Node, s: WriteSummary, stores: Node[] | null, appends: Node[] | null, own: OwnCalls | null, defs: LocalDefs | null): WriteSummary[] {
 	const sym = call.resolvedSym;
 	if (!isRoutineSym(sym)) {
@@ -889,6 +904,7 @@ function calleesOf(w: WriteEffects, call: Node, s: WriteSummary, stores: Node[] 
 		return [];
 	}
 	const out: WriteSummary[] = [];
+	if (jsArrayResize(w, s, call, sym!, stores, appends)) return out;
 	if (runsNativeOnC(w, sym!)) nativeEffect(w, s, call, sym!, stores, appends, own != null);
 	else out.push(routineSummary(w, sym!));
 	const entry = dispatchEntryFor(w.tables.dispatchRegistry, sym!);
@@ -2011,9 +2027,15 @@ export function pathSlots(w: WriteEffects, n: Node, out: string[]): Symbol | nul
 			return root;
 		},
 		NodeKind.ArrayAccess => {
+			const cell = jsCellPlace(t);
+			if (cell != null) return pathSlots(w, cell, out);
 			const root = pathSlots(w, (t.data as ArrayAccessData).array, out);
 			out.push(heldSlot(w, ELEMENT_SLOT, (t.data as ArrayAccessData).array.nodeType));
 			return root;
+		},
+		NodeKind.ArrayLiteral => {
+			const boxed = jsBoxedVariable(t);
+			return boxed != null ? pathSlots(w, boxed, out) : null;
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return pathSlots(w, (t.data as HiddenDerefData).expr, out); },
 		NodeKind.CallExpr => {
