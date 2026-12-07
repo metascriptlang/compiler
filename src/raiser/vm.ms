@@ -5329,7 +5329,7 @@ function vmDestroyAggregate(vm: RaiserVM, handle: int64, plans: RaiserCopyPlan[]
 
 function vmReleasePlanned(vm: RaiserVM, handle: int64, plans: RaiserCopyPlan[], child: int32, cyclic: boolean): void {
 	if (handle == 0) return;
-	if (child >= 0 && plans[child].kind != RaiserCopyKind.Preserve) vmDestroyAggregate(vm, handle, plans, child);
+	if (child >= 0 && plans[child].kind != RaiserCopyKind.Preserve && vmDestroyFn(vm, handle) < 0) vmDestroyAggregate(vm, handle, plans, child);
 	else vmReleaseChild(vm, handle, cyclic);
 }
 
