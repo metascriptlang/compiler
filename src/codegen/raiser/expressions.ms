@@ -3587,6 +3587,14 @@ function compileObjectLiteral(s: RaiserCompState, node: Node): int32 {
 	for (let i = 0; i < d.keys.length; i = i + 1) {
 		const fieldType = literalType != null
 			? fieldTypeView(literalType, d.keys[i]) : d.properties[i].nodeType;
+		const inlineAt = inlineSlotOffset(s, literalType, d.keys[i]);
+		if (inlineAt >= 0) {
+			const laid = declaredFieldType(literalType, d.keys[i]);
+			if (laid == null) throw new Error(`internal: inline field '${d.keys[i]}' of ${typeDisplayName(literalType!)} has no declared type`);
+			const source = compilePackedExpr(s, d.properties[i], laid);
+			emitPackedToAddress(s, s.layouts, emitCellAddress(s, dest, inlineAt), source);
+			continue;
+		}
 		const nullField = d.properties[i].kind == NodeKind.NullLiteral && literalType != null ? declaredFieldType(literalType, d.keys[i]) : null;
 		const valReg = nullIsZeroValue(nullField) ? emitZeroValue(s, nullField) : compileExpr(s, d.properties[i]);
 		const nameIdx = addConst(s, raiserConstString(d.keys[i]));
