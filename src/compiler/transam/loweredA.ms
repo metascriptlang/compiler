@@ -622,14 +622,25 @@ export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow:
 		deps.set(m.modPath, mine);
 		out.producers.set(m.modPath, mine);
 	}
+	const position = new HashMap<string, int32>();
+	for (let i = 0; i < mods.length; i += 1) position.set(unitModuleKey(mods[i].modPath), i as int32);
 	let moved = true;
 	while (moved) {
 		moved = false;
-		for (const m of mods) {
+		for (let i = 0; i < mods.length; i += 1) {
+			const m = mods[i];
 			if (category.has(m.modPath)) continue;
 			for (const p of deps.get(m.modPath)!) {
 				if (inBuild.has(p) && !category.has(p)) continue;
 				red(m.modPath, "read of a red module's fact", p);
+				moved = true;
+				break;
+			}
+			if (category.has(m.modPath)) continue;
+			for (const o of probes.get(m.modPath)!.owners) {
+				const at = position.get(o[0]);
+				if (at == null || at <= i || !category.has(mods[at].modPath)) continue;
+				red(m.modPath, "names an item of a later red module", mods[at].modPath);
 				moved = true;
 				break;
 			}
