@@ -671,8 +671,7 @@ function classInlineMask(s: RaiserCompState, t: Type | null, shape: Type, none: 
 	}
 	let any = false;
 	for (let i = 0; i < mask.length && i < shape.typeChildren.length; i += 1) {
-		const body = addressedStructOf(s, shape.typeChildren[i]);
-		mask[i] = body != null && !hasStructPart(body);
+		mask[i] = addressedStructOf(s, shape.typeChildren[i]) != null;
 		if (mask[i]) any = true;
 	}
 	if (!any) return none;
