@@ -148,7 +148,9 @@ test "a module const closure is a routine of the module-state refusal, like a fu
 	const letClosure = checkErrorText(
 		"let base = 40;\nlet add = (n: int32): int32 => base + n;\n@wasm\nexport function f(): int32 { return add(2); }\nexport function g(): int32 { return base; }\n",
 	);
-	assert letClosure.contains("the module variable 'base' is used by wasm-placed function 'f'"), letClosure;
+	assert letClosure.contains(
+		"the module variable 'base' is used by top-level code at 2:",
+	) && letClosure.contains("beside wasm-placed function 'f' that uses the module variable 'add'"), letClosure;
 }
 
 test "a mutable static field is module state: wasm-placed code and JS-side code cannot share it" {
