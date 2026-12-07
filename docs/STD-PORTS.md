@@ -409,7 +409,9 @@ verified: no android bundle on the Mac, no device or AVD).
 
 Ask the owner before porting.
 
-- `runtime-allocator`: `allocator.c` 1521 with `allocator.h` 90, `drc.c` 1218, `drc.h` 816,
+- `runtime-allocator`: `allocator.c` 1521 with `allocator.h` 90, `drc.c` 43 (`wc -l` 2026-12-07: only the slab and root thread-locals; the ledger and the flow counters are
+  `std/core/system/drc/ledger.cms` and `stat.cms`, defined only under `-d:drcLedger` and `-d:drcStat`, which the
+  harnesses pass beside `--passC=-DMS_DRC_LEDGER` and `-DMS_DRC_STAT` until `drc.h`'s macros move), `drc.h` 902,
   `promise/pool.c` 1105 with `promise/pool.h` 125, `promise/dispatchFull.c` 1836, `promise/awaitGroup.c` and `.h`,
   `promise/future.h`, `actor/*` (3023 lines), and the engines' core: `io/engine.h`,
   `engineReadiness.c`, `engineIOCP.c`, `engineUring.c`, `net/eventLoopUring.h` (their fs-watch
