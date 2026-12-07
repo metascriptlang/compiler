@@ -412,8 +412,55 @@ export function splice<T>(this arr: T[], start: number, deleteCount: number, sin
  * Stable bottom-up merge sort, O(n log n) comparisons. Generic over element type: works for any T[].
  * @param cmp Comparator returning negative if a < b, positive if a > b, zero if equal.
  */
+function mergeRuns<T>(a: T[], b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
+	if (cmp(a[m], a[m + 1]) <= 0) return;
+	let j = lo;
+	let bb: int64 = 0;
+	while (j <= m) {
+		b.swapWith(bb, a, j);
+		bb = bb + 1;
+		j = j + 1;
+	}
+	let i: int64 = 0;
+	let k = lo;
+	try {
+		while (k < j && j <= hi) {
+			if (cmp(b[i], a[j]) <= 0) {
+				a.swapWith(k, b, i);
+				i = i + 1;
+			} else {
+				a.swap(k, j);
+				j = j + 1;
+			}
+			k = k + 1;
+		}
+	} finally {
+		while (k < j) {
+			a.swapWith(k, b, i);
+			k = k + 1;
+			i = i + 1;
+		}
+	}
+}
+
+export function sortBy<T>(this arr: T[], cmp: (a: T, b: T) => number): void {
+	const n = arr.length as int64;
+	if (n < 2) return;
+	const buf: T[] = [];
+	buf.growEmpty((n + 1) / 2);
+	let s = 1;
+	while (s < n) {
+		let m = n - 1 - s;
+		while (m >= 0) {
+			mergeRuns(arr, buf, m - s + 1 > 0 ? m - s + 1 : 0, m, m + s, cmp);
+			m = m - s * 2;
+		}
+		s = s * 2;
+	}
+}
+
 when (msRefArrayPayload) {
-	function mergeRuns<T>(a: Span<T>, b: Span<T>, lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
+	function mergeSpanRuns<T>(a: Span<T>, b: Span<T>, lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
 		if (cmp(a[m], a[m + 1]) <= 0) return;
 		let j = lo;
 		let bb: int64 = 0;
@@ -443,40 +490,7 @@ when (msRefArrayPayload) {
 			}
 		}
 	}
-} else {
-	function mergeRuns<T>(a: T[], b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
-		if (cmp(a[m], a[m + 1]) <= 0) return;
-		let j = lo;
-		let bb: int64 = 0;
-		while (j <= m) {
-			b.swapWith(bb, a, j);
-			bb = bb + 1;
-			j = j + 1;
-		}
-		let i: int64 = 0;
-		let k = lo;
-		try {
-			while (k < j && j <= hi) {
-				if (cmp(b[i], a[j]) <= 0) {
-					a.swapWith(k, b, i);
-					i = i + 1;
-				} else {
-					a.swap(k, j);
-					j = j + 1;
-				}
-				k = k + 1;
-			}
-		} finally {
-			while (k < j) {
-				a.swapWith(k, b, i);
-				k = k + 1;
-				i = i + 1;
-			}
-		}
-	}
-}
 
-when (msRefArrayPayload) {
 	export function sortBy<T>(this arr: Span<T>, cmp: (a: T, b: T) => number): void {
 		const n = arr.length as int64;
 		if (n < 2) return;
@@ -486,23 +500,7 @@ when (msRefArrayPayload) {
 		while (s < n) {
 			let m = n - 1 - s;
 			while (m >= 0) {
-				mergeRuns(arr, buf, m - s + 1 > 0 ? m - s + 1 : 0, m, m + s, cmp);
-				m = m - s * 2;
-			}
-			s = s * 2;
-		}
-	}
-} else {
-	export function sortBy<T>(this arr: T[], cmp: (a: T, b: T) => number): void {
-		const n = arr.length as int64;
-		if (n < 2) return;
-		const buf: T[] = [];
-		buf.growEmpty((n + 1) / 2);
-		let s = 1;
-		while (s < n) {
-			let m = n - 1 - s;
-			while (m >= 0) {
-				mergeRuns(arr, buf, m - s + 1 > 0 ? m - s + 1 : 0, m, m + s, cmp);
+				mergeSpanRuns(arr, buf, m - s + 1 > 0 ? m - s + 1 : 0, m, m + s, cmp);
 				m = m - s * 2;
 			}
 			s = s * 2;
