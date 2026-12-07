@@ -4187,6 +4187,24 @@ function restoreEnv(name: string, prev: string): void {
 	else env.set(name, prev);
 }
 
+// A module read from its stored unit and then found not to stand cannot be analysed any more, because the process tables hold what its unit replayed. The build runs again in a new process of this compiler with analysed reuse off, as `verifyAgainstCold` runs a cold one, and ends with that run's output and exit code. A kept session has no process to give up and stops by name.
+function rebuildWithoutAnalysedReuse(unstood: string[], kept: boolean): void {
+	if (kept) throw new Error(`internal: ${unstood[0]} was read from its stored unit and then found not to stand; a kept session cannot rebuild without analysed reuse`);
+	console.log(`analysed reuse: ${unstood.length} late misses after their stored unit was applied (${unstood[0]}); rebuilding without analysed reuse`);
+	const prev = withEnv("MSC_LOWER_A_REUSE", "0");
+	const prevProbe = withEnv("MSC_LOWER_A_PROBE_VERIFY", null);
+	const again = execFileResult(execPath, argv.slice(1), cwd());
+	restoreEnv("MSC_LOWER_A_REUSE", prev);
+	restoreEnv("MSC_LOWER_A_PROBE_VERIFY", prevProbe);
+	if (!again.started || !again.pipeOk || again.signal != 0) {
+		printError(`the rebuild without analysed reuse did not run to an exit (${execPath} ${argv.slice(1).join(" ")}):\n${again.output}${again.errorOutput}`);
+		exit(1);
+	}
+	writeStdout(again.output);
+	writeStderr(again.errorOutput);
+	exit(again.exitCode as number);
+}
+
 function verifyAgainstCold(warmDir: string, warmDiagnostics: string[], warmFailed: boolean, coldDir: string, cacheDir: string, extraArgCount: int32): string[] {
 	emptyDir(coldDir);
 	const coldDiagnosticsFile = `${coldDir}.diagnostics`;
@@ -5379,9 +5397,12 @@ resetLiftedOps();
 		const preHash = lowerOracleOn() ? lowerDigest(loweredTreeText(st.tree)) : "";
 		noteBodiesBeforeAnalysis(modPath, st.tree);
 		const reuseMode = reuse != null && loweredAReuseOn();
+		const fRead = flowStart();
 		const readNow = reuseMode && loadAnalysedAt(reuse!, loweredUnitsDir(), modPath, st.tree, cm.ctx, rwGuard(rw!, modPath, cm.source), rw!.reg);
+		if (reuseMode) flowStop("a.reuse.read", fRead);
 		const stored = readNow && !loweredAProbeVerifyOn() ? reuse!.loaded.get(modPath) : null;
 		if (stored != null) {
+			const fApply = flowStart();
 			const sp = stored.pub;
 			enterModuleOps(modPath, job.opClosure);
 			replayOps(sp.ops.slice(sp.tails[TAIL_AN_OPS]));
@@ -5396,6 +5417,7 @@ resetLiftedOps();
 			applyAnalysedMoves(reuse!, modPath, rw!.reg);
 			job.prepared = null;
 			loweredByPath.set(modPath, stored.tree);
+			flowStop("a.reuse.apply", fApply);
 			continue;
 		}
 		if (readNow) dropLoadedAnalysed(reuse!, modPath, rw!.reg);
@@ -5409,7 +5431,9 @@ resetLiftedOps();
 			const heldUnit = rwLoaded.get(modPath);
 			const base = heldUnit != null ? heldUnit.pub!.pub : rwCaptures.get(modPath)!.pub;
 			made.pub = analysedPub(base, tailMarks.get(modPath)!, job, heldUnit != null, modPath, cm.ctx, ctxBeforeHead.get(modPath)!, fsAsyncHits);
+			const fEnc = flowStart();
 			encodeAnalysedAt(reuse!, made, rw!.reg);
+			flowStop("a.reuse.encode", fEnc);
 		}
 		if (loweredHomes != null) stageLowered(modPath, analyzedTree, cm.ctx, loweredHomes);
 		if (lowerOracleOn()) recordLowerOracle(modPath, cm.source, closureSourceText(graph, job.opClosure), loweredConfigText(opts), oracleInstances(session, instancesByOwner.get(modPath)), entryPath, nativeLowered, oracleUnitKey(cm, job.opClosure), preHash);
@@ -5601,7 +5625,8 @@ resetLiftedOps();
 		flowStop("b.aUnits.write", fAWrite);
 		if (opts.showTime) console.log(`    ${aLine}`);
 		if (reuse != null) {
-			finishAnalysedReuse(reuse, loweredAProbeVerifyOn(), loweredAReuseOn() && !loweredAProbeVerifyOn());
+			const unstood = finishAnalysedReuse(reuse, loweredAProbeVerifyOn(), loweredAReuseOn() && !loweredAProbeVerifyOn());
+			if (unstood.length > 0) rebuildWithoutAnalysedReuse(unstood, session.keep);
 			if (opts.showTime) console.log(`    ${reuseLine(reuse, staged.length as int32)}`);
 			if (loweredAReuseOn() && opts.showTime) console.log(`    analysed-reuse units read: ${reuse.loaded.size} of ${reuse.candidates.length} candidates`);
 			if (loweredAProbeVerifyOn() && opts.showTime) console.log(`    analysed-reused verified: ${reuse.verified} of ${reuse.green.size} green modules analysed to the tree their stored unit holds, ${reuse.readVerified} of them read from the unit as that same tree`);

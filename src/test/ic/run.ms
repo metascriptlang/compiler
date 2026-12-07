@@ -95,7 +95,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "break-read", "emitted-reused"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "break-read", "emitted-reused"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -1051,7 +1051,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 	let watchesAnalysis = false;
 	let predictsReuse = false;
 	for (const s of steps) if (s.attrs.has("analysed-green")) watchesAnalysis = true;
-	for (const s of steps) if (s.attrs.has("analysed-reused")) predictsReuse = true;
+	for (const s of steps) if (s.attrs.has("analysed-reused") || s.attrs.has("analysed-restart")) predictsReuse = true;
 	env.set("MSC_NO_GLOBAL_CACHE", "1");
 	for (let k = 0; k < steps.length; k += 1) {
 		const step = steps[k];
@@ -1132,6 +1132,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			green.sort();
 			if (green.join(" ") != expectedGreen) reasons.push(`${where}: modules whose reads equal those of the unit before: [${green.join(" ")}], declared [${expectedGreen}]; ${lineWith(both(warm), "analysed ceiling:")}\n${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`analysed unit: red ${work}/`) || l.startsWith("analysed unit: same reads")).join("\n")}`);
 		}
+		if (step.attrs.has("analysed-restart") && !both(warm).includes("rebuilding without analysed reuse")) reasons.push(`${where}: no late miss after apply and no rebuild without analysed reuse:\n${both(warm)}`);
 		const expectedReuse = step.attrs.get("analysed-reused");
 		if (expectedReuse != null) {
 			const reuse: string[] = [];

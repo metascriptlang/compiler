@@ -35,6 +35,11 @@ export function loweredAReuseOn(): boolean {
 	return env.get("MSC_LOWER_A_REUSE") == "1";
 }
 
+// Test only: the first module read from its stored unit is found, at the late check, to name an item with another identity than the one stored.
+export function loweredALateMissForced(): boolean {
+	return env.get("MSC_TEST_LATE_MISS_AFTER_APPLY") == "1";
+}
+
 // Whether a module that decision called green is analysed anyway and its tree compared with the stored one.
 export function loweredAProbeVerifyOn(): boolean {
 	return env.get("MSC_LOWER_A_PROBE_VERIFY") == "1";
@@ -740,7 +745,13 @@ export function noteAnalysedTree(r: AReuse, modPath: string, tree: Node): void {
 
 // Each item a candidate stored has, among what this build produced for the owners, the identity it was stored with; a candidate with an item that is absent or other is a late miss, named by its first such item.
 export function lateCheckAnalysedReuse(r: AReuse, reg: LoweredHomes): void {
+	let forced = loweredALateMissForced();
 	for (const modPath of r.candidates) {
+		if (forced && r.loaded.has(modPath)) {
+			forced = false;
+			r.late.set(modPath, "forced by MSC_TEST_LATE_MISS_AFTER_APPLY");
+			continue;
+		}
 		for (const it of r.items.get(modPath)!) {
 			const now = itemIdentityNow(reg, it[0], it[1]);
 			if (now == it[2]) continue;
@@ -763,12 +774,13 @@ export function lateCheckAnalysedReuse(r: AReuse, reg: LoweredHomes): void {
 	}
 }
 
-// Lists the modules that are green, those that failed the late check as red, and stops the build naming a green module whose analysed tree is not the one its stored unit holds.
-export function finishAnalysedReuse(r: AReuse, verify: boolean, applied: boolean): void {
+// Lists the modules that are green and those that failed the late check as red, and stops the build naming a green module whose analysed tree is not the one its stored unit holds. Returns the late misses among the modules already read from their stored unit (`applied`), which the build can no longer analyse: the caller rebuilds without analysed reuse.
+export function finishAnalysedReuse(r: AReuse, verify: boolean, applied: boolean): string[] {
+	const applyMisses: string[] = [];
 	for (const modPath of r.candidates) {
 		const miss = r.late.get(modPath);
 		if (miss != null) {
-			if (applied && r.loaded.has(modPath)) throw new Error(`internal: ${modPath} was read from its stored unit and then found not to stand (${miss}); the build cannot go back to analysing it`);
+			if (applied && r.loaded.has(modPath)) applyMisses.push(`${modPath} (${miss})`);
 			r.green.delete(modPath);
 			r.reasons.set("late miss", (r.reasons.get("late miss") ?? 0) + 1);
 			r.finalListing.push(`analysed reuse: late miss ${modPath} (${miss})`);
@@ -791,6 +803,7 @@ export function finishAnalysedReuse(r: AReuse, verify: boolean, applied: boolean
 		}
 		r.finalListing.push(`analysed reuse: green ${modPath}`);
 	}
+	return applyMisses;
 }
 
 // Every unit is read among the units alone (`fresh` starts empty, so no object this build goes on to emit from is adopted or relinked): its own names are homed as units are opened, no unit is applied, and only then are the names of all of them linked. A unit that names what no unit defines is counted by name, and a unit read again must write the bytes it was read from.

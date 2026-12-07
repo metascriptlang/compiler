@@ -1,0 +1,20 @@
+A module read from its stored unit and then found, at the late check, not to stand cannot be analysed any more: the build runs again without analysed reuse, passes, and emits the C a cold build emits.
+#!FILE a.ms
+export function base(): int32 {
+	return 4;
+}
+#!FILE b.ms
+import { base } from "./a";
+export function twice(): int32 {
+	return base() * 2;
+}
+#!FILE main.ms
+import { twice } from "./b";
+import { base } from "./a";
+console.log(twice() + base());
+#!STEP expect: 12; analysed-reused:
+#!FILE main.ms
+import { twice } from "./b";
+import { base } from "./a";
+console.log(twice() + base() + 1);
+#!STEP expect: 13; env: MSC_TEST_LATE_MISS_AFTER_APPLY=1; analysed-restart: 1
