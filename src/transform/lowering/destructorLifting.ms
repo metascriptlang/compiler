@@ -907,6 +907,11 @@ function releaseArrayCell(hook: string, xf: Node, yf: Node, lctx: LiftCtx, buf: 
 	else if (hook == "sink") genCall("msArrayDestroy", "destroy", clonePath(yf, loc), clonePath(yf, loc), buf, loc);
 }
 
+// A union of classes whose own onDestroy runs for each value it holds: its destroy goes through the union's lifted body, which calls the hook and then releases.
+function hookedBareUnion(t: Type, lctx: LiftCtx): boolean {
+	return t.kind == TypeKind.Union && raiserBareUnion(t) && hasUserDefinedHook(t, "destroy", lctx);
+}
+
 function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: Type, lctx: LiftCtx, buf: NodeBuf, visited: NameSet, loc: SourceLocation, tuplePosition: number = -1): void {
 	if (fieldType == null) return;
 	// Skip void-typed fields (e.g. `Result<void, E>` variant has `void value`)
@@ -1061,7 +1066,7 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 				}
 				return;
 			}
-			if (lctx.raiserBackend && raiserBareUnion(fieldType)) {
+			if (lctx.raiserBackend && raiserBareUnion(fieldType) && !hookedBareUnion(fieldType, lctx)) {
 				refOp(hook, xf, yf, empties, fieldType, isCyclicType(fieldType, lctx, visited), false, lctx, buf, loc);
 				return;
 			}
@@ -1936,7 +1941,8 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 			fillBody(hook, x1, x2, "", objType, lctx, buf, createNameSet(), loc);
 		} else if (objType.kind == TypeKind.Union) {
 			if (lctx.raiserBackend && raiserBareUnion(objType)) {
-				fillBody(hook, x1, x2, "", objType, lctx, buf, createNameSet(), loc);
+				const bodyArg = walksCells(hook) ? clonePath(x2, loc) : x2;
+				refOp(hook, x1, bodyArg, emptiesSlot(hook, x1, ""), objType, isCyclicType(objType, lctx, createNameSet()), false, lctx, buf, loc);
 			} else if (lctx.raiserBackend && raiserStructSlotUnion(objType)) {
 				if (hook == "copy") structRefUnionCopy(objType, x1, x2, lctx, buf, loc);
 				else {
