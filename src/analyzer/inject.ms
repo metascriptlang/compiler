@@ -665,6 +665,11 @@ function mayGrowCellOf(source: Node, call: Node, dctx: DrcContext): boolean {
 	return t != null && t.kind == TypeKind.Ref && t.typeReturn != null && skipModifier(t.typeReturn)!.kind == TypeKind.Array && mayWrite(dctx.writes, call, [APPEND_SLOT], dctx.callerDefs);
 }
 
+function isRawAddress(view: Node): boolean {
+	const t = view.nodeType != null ? skipModifier(view.nodeType) : null;
+	return t != null && t.kind == TypeKind.Ptr;
+}
+
 // A view reads the buffer of the array or string it was cut from, and a copy of a string or a value array
 // is a new buffer, so the call gets a view cut from the copy, which lives to the end of the scope.
 function rebaseViewOnKeptSource(view: Node, dctx: DrcContext, call: Node): Node {
@@ -676,7 +681,7 @@ function rebaseViewOnKeptSource(view: Node, dctx: DrcContext, call: Node): Node 
 	const rebuilt = respanOver(view, spanLocalDefinition(dctx.callerDefs), (held: Node): Node => {
 		const source = cloneTargetIfPure(held);
 		if (source == null) throw new Error("internal: the source of the view argument at " + held.location.line + ":" + held.location.column + " is not a pure path");
-		const kept = mayGrowCellOf(source, call, dctx) ? makeHiddenDeref(source, source.location) : source;
+		const kept = !isRawAddress(view) && mayGrowCellOf(source, call, dctx) ? makeHiddenDeref(source, source.location) : source;
 		const copy = keepArgumentAlive(kept, dctx, call);
 		if (copy === kept) throw new Error("internal: the source of the view argument at " + held.location.line + ":" + held.location.column + " was not copied");
 		return copy;
