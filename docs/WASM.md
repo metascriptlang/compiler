@@ -350,9 +350,15 @@ three handle checks and drop the site.
   installed `b0f951fdd31` and pass on the candidate; `closureConstLet` (a `let` closure stays state)
   passes on both; trace `~/metascript/.wt/traces/js-wasm-one-program/closure-module-state.md`.
   Still conservative: when wasm-placed code reaches any module state, a JS-side read of other state
-  is refused too, naming the first state wasm uses (`let a; let b; @wasm f` uses `a`, `export g`
-  uses `b`: `the module variable 'b' is used by wasm-placed function 'f'`), because state reached
-  through a `let` closure or an object holding one cannot be told apart from it statically.
+  in the same module is refused too, because state reached through a `let` closure or an object
+  holding one cannot be told apart from it statically (narrowing the check to the state wasm names
+  let `let add = (n) => base + n` over a `base` JS-side code also reads through). The message used
+  to say wasm used that other state; it now says what the checker knows and how to split: `the
+  module variable 'count' is used by 'bump' at 11:2, which runs on the JS side, beside wasm-placed
+  function 'hit' that uses the module variable 'hits': the checker cannot tell whether wasm-placed
+  code also reaches it …` / `keep module state only JS-side code uses in a module without @wasm
+  functions` (pin `refusedSharedStateBeside`, red on `b0f951fdd31`; the split builds and prints `2
+  3`, pin `moduleStateSplit`; rtx, 2026-12-07).
 - **A module's top-level code runs on the JS side only** (2026-11-13). The JS prelude calls the
   wasm half's `MsMain()`, which runs every alive module's `__Init000`, and the child build rooted
   every top-level statement, so a `console.log` at the top of a module with `@wasm` functions, or of
