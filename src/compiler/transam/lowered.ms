@@ -3,7 +3,7 @@ import { Node, NodeKind, Symbol, Type, TypeKind, InlineFrame } from "../../ast/n
 import { CheckerContext, moduleItemPaths, moduleItemId, mapMintRowPaths } from "../../checker/context";
 import { identName, getIdentId } from "../../checker/idents";
 import { wellKnownTypes, isNominalKind } from "../../checker/types";
-import { RowWriter, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, settleOwnTypes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome } from "../../checker/rowCodec";
+import { RowWriter, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, settleOwnTypes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome, copyLinkedSym, copyLinkedType } from "../../checker/rowCodec";
 import {
 	UnitOut, UnitIn,
 	begin, end, putInt, putText, putIntList, putNode,
@@ -1515,6 +1515,7 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			p.adoptSym.push(si);
 			p.adoptSymShell.push(shell);
 			syms[si] = live;
+			if (full) u.objs.shellOfSym.set(live, shell);
 		} else {
 			if (!reg.homes.homeSym(key, shell)) throw new Error(`internal: lowered unit of ${modPath} defines ${key} twice${holdersOf(reg, key, [shell])}`);
 			if (log != null) log.push(`s\t${key}`);
@@ -1533,7 +1534,10 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 				if (live != shellType) {
 					p.adoptType.push(ti);
 					p.adoptTypeShell.push(shellType);
-					if (u.objs.typeWellKnown[ti] < 0) types[ti] = live;
+					if (u.objs.typeWellKnown[ti] < 0) {
+						types[ti] = live;
+						if (full) u.objs.shellOfType.set(live, shellType);
+					}
 				}
 			} else {
 				if (!reg.homes.homeType(name, shellType)) throw new Error(`internal: lowered unit of ${modPath} defines ${name} twice`);
@@ -1553,6 +1557,7 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			if (moved != "") throw new Error(`internal: lowered unit of ${modPath} reads the claim ${name} back with another ${moved}`);
 			p.adoptSym.push(i);
 			p.adoptSymShell.push(syms[i]);
+			if (full) u.objs.shellOfSym.set(live, syms[i]);
 			syms[i] = live;
 			continue;
 		}
@@ -1634,6 +1639,7 @@ function applyUnit(p: OpenUnit): void {
 		live.fieldDecoratorNames = shell.fieldDecoratorNames;
 		live.metaKeys = shell.metaKeys;
 		live.nonisolatedFields = shell.nonisolatedFields;
+		if (u.objs.shellOfSym.has(live)) copyLinkedSym(live, shell);
 	}
 	for (let k = 0; k < p.lateAt.length; k += 1) {
 		if (p.lateAt[k] < 0 || p.lateAt[k] >= syms.length) throw new Error(`internal: lowered unit of ${modPath} adds flags to a symbol outside it`);
@@ -1648,6 +1654,7 @@ function applyUnit(p: OpenUnit): void {
 		live.typeNames = shell.typeNames;
 		live.optionalFields = shell.optionalFields;
 		live.readonlyFields = shell.readonlyFields;
+		if (u.objs.shellOfType.has(live)) copyLinkedType(live, shell);
 	}
 	const adopted = new HashSet<int32>();
 	for (const i of p.adoptSym) adopted.add(i);
@@ -1794,6 +1801,7 @@ export function forgetHomed(reg: LoweredHomes, from: int32, to: int32): void {
 
 export function applyOpenUnit(p: OpenUnit): void {
 	applyUnit(p);
+	p.u.objs.settleOwnTypes();
 }
 
 export function openUnitPub(p: OpenUnit): LoadedLowered {

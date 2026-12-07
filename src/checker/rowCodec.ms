@@ -1484,6 +1484,8 @@ export class RowReader {
 	nodePayloadPos: int32[] = [];
 	lowered: boolean = false;
 	keptSym: HashSet<int32> = new HashSet<int32>();
+	shellOfSym: HashMap<Symbol, Symbol> = new HashMap<Symbol, Symbol>();
+	shellOfType: HashMap<Type, Type> = new HashMap<Type, Type>();
 	frames: InlineFrame[] = [];
 	badNode: int32 = -1;
 	placeholder: NodeData = { nullPlaceholder: true } as NodeData;
@@ -1667,7 +1669,7 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 	const nodes = a.nodes;
 	for (let i = 0; i < a.typeWellKnown.length; i += 1) {
 		if (a.typeWellKnown[i] >= 0) continue;
-		const t = types[i];
+		const t = a.shellOfType.get(types[i]) ?? types[i];
 		if (!refsFit(a.typeChildrenIdx[i], types.length, false) || !refsFit(a.typeOpsIdx[i], syms.length, true)) return false;
 		t.typeChildren = typeEdgesAt(a.typeChildrenIdx[i], types);
 		const heldIdx = a.typeHeldIdx[i];
@@ -1690,7 +1692,7 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 
 	for (let i = 0; i < a.symTypeIdx.length; i += 1) {
 		if (a.keptSym.has(i as int32)) continue;
-		const s = syms[i];
+		const s = a.shellOfSym.get(syms[i]) ?? syms[i];
 		s.symbolType = a.symTypeIdx[i] >= 0 && a.symTypeIdx[i] < types.length ? types[a.symTypeIdx[i]] : null as unknown as Type;
 		const args = a.symInstanceArgsIdx[i];
 		const params = a.symInstanceParamsIdx[i];
@@ -1748,10 +1750,49 @@ function readLoweredExtras(this a: RowReader, n: Node, rd: PackReader): void {
 	n.inlineFrame = at >= 0 && at < a.frames.length ? a.frames[at] : null;
 }
 
+function symbolTypeOf(this a: RowReader, sym: Symbol | null): Type {
+	if (sym == null) return null as unknown as Type;
+	return (a.shellOfSym.get(sym) ?? sym).symbolType;
+}
+
+// What linking wrote into the stored shell of a live symbol or type, moved onto the live object once its unit stands.
+export function copyLinkedSym(live: Symbol, shell: Symbol): void {
+	live.symbolType = shell.symbolType;
+	live.overloads = shell.overloads;
+	live.staticFields = shell.staticFields;
+	live.typeParams = shell.typeParams;
+	live.instanceArgs = shell.instanceArgs;
+	live.instanceParams = shell.instanceParams;
+	live.subclasses = shell.subclasses;
+	live.staticOwner = shell.staticOwner;
+	live.instantiatedFrom = shell.instantiatedFrom;
+	live.typeParamOwner = shell.typeParamOwner;
+	live.ctorRoutine = shell.ctorRoutine;
+	live.ctorOwner = shell.ctorOwner;
+	live.borrowedFrom = shell.borrowedFrom;
+}
+
+export function copyLinkedType(live: Type, shell: Type): void {
+	live.typeChildren = shell.typeChildren;
+	live.heldFields = shell.heldFields;
+	live.typeReturn = shell.typeReturn;
+	live.typeExtra = shell.typeExtra;
+	live.sym = shell.sym;
+	live.readonlyView = shell.readonlyView;
+	live.mutableView = shell.mutableView;
+	live.typeParamDefault = shell.typeParamDefault;
+	live.typeInst = shell.typeInst;
+	live.ownedType = shell.ownedType;
+	live.plainType = shell.plainType;
+	live.defaultsFrom = shell.defaultsFrom;
+	while (live.attachedOps.length > 0) live.attachedOps.pop();
+	for (const op of shell.attachedOps) live.attachedOps.push(op);
+}
+
 // A symbol that several units name takes the type the last unit read for it, so a node that read its symbol's type before then reads it again once every unit is linked.
 export function settleOwnTypes(this a: RowReader): void {
 	for (let i = 0; i < a.nodes.length; i += 1) {
-		if (a.nodeTypeRef[i] == OWN_TYPE_OF_SYM) a.nodes[i].nodeType = a.nodes[i].resolvedSym.symbolType;
+		if (a.nodeTypeRef[i] == OWN_TYPE_OF_SYM) a.nodes[i].nodeType = a.symbolTypeOf(a.nodes[i].resolvedSym);
 	}
 }
 
@@ -1765,7 +1806,7 @@ export function linkNodes(this a: RowReader, rd: PackReader): boolean {
 		n.resolvedSym = a.nodeSymRef[i] >= 0 && a.nodeSymRef[i] < syms.length ? syms[a.nodeSymRef[i]] : null as unknown as Symbol;
 		if (a.nodeTypeRef[i] == OWN_TYPE_OF_SYM) {
 			if (!a.lowered || n.resolvedSym == null) return false;
-			n.nodeType = n.resolvedSym.symbolType;
+			n.nodeType = a.symbolTypeOf(n.resolvedSym);
 		}
 		n.typeExpr = nd(a.nodeTeRef[i], nodes) as Node;
 		const tes = a.nodeTesIdx[i];
