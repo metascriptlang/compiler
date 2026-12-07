@@ -4576,6 +4576,8 @@ export function checkPreludeFromSource(stdPath: string, backendExt: string): Che
 }
 
 function asPreludeBuild<T>(backendExt: string, check: () => T): T {
+	_preludeBuilds++;
+	defer _preludeBuilds--;
 	return parseAsBuildOf(backendName(backendOfExtension(backendExt)), check);
 }
 
@@ -4954,11 +4956,11 @@ interface SharedPrelude {
 }
 
 let _preludeCtxByKey: Map<string, SharedPrelude> = new Map<string, SharedPrelude>();
-let _sharedPreludeBuilds = 0;
+let _preludeBuilds = 0;
 const _preludeKeysBuilding = new Set<string>();
 
-export function sharedPreludeBuilding(): boolean {
-	return _sharedPreludeBuilds > 0;
+export function preludeBuilding(): boolean {
+	return _preludeBuilds > 0;
 }
 
 export function preludeContextFor(stdPath: string, backendExt: string, dispatchRegistry: DispatchRegistry = createDispatchRegistry()): CheckerContext {
@@ -4968,8 +4970,6 @@ export function preludeContextFor(stdPath: string, backendExt: string, dispatchR
 		if (_preludeKeysBuilding.has(key)) throw new Error(`internal: the ${backendExt} prelude of ${stdPath} was asked for while it was being built`);
 		_preludeKeysBuilding.add(key);
 		defer _preludeKeysBuilding.delete(key);
-		_sharedPreludeBuilds++;
-		defer _sharedPreludeBuilds--;
 		const built = asPreludeBuild(backendExt, () => buildPreludeUnderDefines(stdPath, backendExt, createDispatchRegistry()));
 		_preludeCtxByKey.set(key, built);
 		shared = built;

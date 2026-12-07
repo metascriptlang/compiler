@@ -1061,6 +1061,20 @@ export function resetDuVariantRegistry(): void {
 	_builtinBases.clear();
 }
 
+export function withDuVariantsApart<T>(build: () => T): T {
+	const registry = _duVariantRegistry;
+	const bases: [string, Type][] = [];
+	for (const [name, base] of _builtinBases) bases.push([name, base]);
+	resetDuVariantRegistry();
+	try {
+		return build();
+	} finally {
+		_duVariantRegistry = registry;
+		_builtinBases.clear();
+		for (const [name, base] of bases) _builtinBases.set(name, base);
+	}
+}
+
 export function duVariantMark(): int32 {
 	return _duVariantRegistry.marks.length;
 }

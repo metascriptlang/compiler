@@ -6,10 +6,10 @@ import { Node, Symbol, SymbolKind, SymbolFlag, SymbolState, Type, createNode, No
 import { forEachChild } from "../../ast/visitor";
 import { parseSource } from "../../parser/statements/validation";
 import { parseAsBuildOf } from "../../parser/context";
-import { checkProgram, checkProgramOnPrelude, sharedPreludeBuilding, standalonePreludeCtx, checkProgramWithRegistry, checkProgramWithRegistryCancellable, buildPreludeContext, loadPreludeStdModule, registerSeedSymbols, clearSeedSymbols } from "../../checker/checkPass";
+import { checkProgram, checkProgramOnPrelude, preludeBuilding, standalonePreludeCtx, checkProgramWithRegistry, checkProgramWithRegistryCancellable, buildPreludeContext, loadPreludeStdModule, registerSeedSymbols, clearSeedSymbols } from "../../checker/checkPass";
 import { DispatchRegistry, createDispatchRegistry, ExportRegistry, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
 import { sameType } from "../../checker/compat";
-import { typeDisplayName, createUnifyBindings, unifyType } from "../../checker/types";
+import { withDuVariantsApart, typeDisplayName, createUnifyBindings, unifyType } from "../../checker/types";
 import { lookupSymbol, isMetaBuiltin } from "../../checker/symbol";
 import { layoutOf, slotKindsOf } from "./valueCopy";
 import { metaNodeModulePath, isMetaNodeSym } from "../../compiler/meta/nodeSym";
@@ -75,10 +75,11 @@ let _raiserPreludeCtx: CheckerContext | null = null;
 let _raiserPreludeBuilding = false;
 function raiserPreludeCtx(): CheckerContext {
 	if (_raiserPreludeCtx == null) {
+		if (_raiserPreludeBuilding) throw new Error("internal: a @comptime block in a module the Raiser prelude loads asked for the Raiser prelude while it was being built");
 		const root = resolveRuntimeDir();
 		const stdPath = root != "" ? join(root, "std") : "";
 		_raiserPreludeBuilding = true;
-		_raiserPreludeCtx = keepingComptimeOuter((): CheckerContext => underLiftedOps(_engine != null ? _engine.lifted : freshLiftedOps(), (): CheckerContext => buildPreludeContext(stdPath, ".rms")));
+		_raiserPreludeCtx = keepingComptimeOuter((): CheckerContext => underLiftedOps(_engine != null ? _engine.lifted : freshLiftedOps(), (): CheckerContext => withDuVariantsApart((): CheckerContext => buildPreludeContext(stdPath, ".rms"))));
 		_raiserPreludeBuilding = false;
 	}
 	return _raiserPreludeCtx;
@@ -111,7 +112,7 @@ function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegis
 	return keepingComptimeOuter((): Node => {
 		const checkerCtx = underLiftedOps(lifted, (): CheckerContext => hasFullOuterCtx
 			? checkProgramWithRegistry(program, outer.registry, outer.graph, outer.module, raiserPreludeCtx())
-			: checkProgramOnPrelude(program, sharedPreludeBuilding() ? raiserPreludeCtx() : standalonePreludeCtx(), dispatchRegistry));
+			: checkProgramOnPrelude(program, preludeBuilding() ? raiserPreludeCtx() : standalonePreludeCtx(), dispatchRegistry));
 		if (checkerCtx.dispatchRegistry != dispatchRegistry) throw new Error("internal: engine checker and emitter have different dispatch owners");
 		_lastEngineCheckErrors = checkerCtx.errors;
 		keepEngineInstances(checkerCtx);
