@@ -176,4 +176,5 @@ import "./debugRestoreEqualsCold";
 import "./restoredObjectCompileDir";
 import "./stepSeal";
 import "./atomicCellEmit";
+import "./atomicCellGate";
 import "./atomicCopyRefused";

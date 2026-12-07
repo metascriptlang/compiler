@@ -1,5 +1,5 @@
 // Atomic<T> from std/atomic: every operation, on integer widths and boolean, as a local, a struct field and an array element.
-// One thread: the thread-crossing gate still refuses a cell reached from spawn, so the concurrent pin waits for that step.
+// One thread; atomicCellAcrossThreads is the concurrent one.
 // The JS and Raiser backends print the same, because their cell is a plain value.
 //
 // @stdout: 5|5|7

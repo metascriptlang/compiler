@@ -1568,6 +1568,18 @@ function sharedVariable(): void {
 	]);
 }
 
+function atomicCell(): void {
+	const tag = "hcrAtomicCell";
+	const dir = buildLogicGenerations(tag, "atomicCell", ["logic.ms", "logicEdit.ms"]);
+	runPrebuilt(tag, dir, ["logic", "support"], "HCR-ATOMIC", [
+		"HCR-ATOMIC tasks: 400",
+		"HCR-ATOMIC start: 401 401 v1",
+		"HCR-ATOMIC g2: reloaded logic",
+		"HCR-ATOMIC kept across the reload: 402 402 v2",
+		"HCR-ATOMIC tasks through the reloaded module: 802",
+	]);
+}
+
 function threadLocal(): void {
 	const tag = "hcrThreadLocal";
 	const dir = buildLogicGenerations(tag, "threadLocal", ["logic.ms", "logicEdit.ms", "logicHitsType.ms"]);
@@ -2846,6 +2858,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrIndirect", run: indirect },
 	{ name: "hcrSharedVariable", run: sharedVariable },
 	{ name: "hcrThreadLocal", run: threadLocal },
+	{ name: "hcrAtomicCell", run: atomicCell },
 	{ name: "hcrThreadLocalExported", run: threadLocalExported },
 	{ name: "hcrNamespaceVariable", run: namespaceVariable },
 	{ name: "hcrNamespaceShift", run: namespaceShift },
