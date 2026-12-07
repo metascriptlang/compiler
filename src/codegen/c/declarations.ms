@@ -600,7 +600,7 @@ function genGlobalVar(g: CGen, node: Readonly<Node>): void {
 			addCGenError(g, `@exportName on the const '${d.declName}' needs data a C definition can hold: a struct or sized array written as a literal of numbers, booleans and strings, so the symbol has a static initializer; use let for a value computed at start`, node.location.line, node.location.column);
 			return;
 		}
-		if (staticDataConstBinding(node, node.resolvedSym != null && node.resolvedSym.exportName != "")) {
+		if (staticDataConstBinding(node)) {
 			const plainArrayType = exportedConstArrayType(node.resolvedSym);
 			const braced = readonlyDataBracedInit(g, init, node.nodeType, plainArrayType != null);
 			if (braced == "") {

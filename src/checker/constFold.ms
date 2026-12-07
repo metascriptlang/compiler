@@ -889,7 +889,7 @@ export function readonlyDataInitializer(init: Readonly<Node> | null, depth: int3
 			const od = init.data as ObjectLiteralData;
 			if (od.properties.length == 0) return false;
 			for (const p of od.properties) {
-				if (!readonlyDataInitializer(p, depth + 1, false, cdata)) return false;
+				if (!readonlyDataInitializer(p, depth + 1, strings, cdata)) return false;
 			}
 			return true;
 		},
@@ -940,7 +940,7 @@ export function readonlyDataTypeShape(t: Readonly<Type | null>, depth: int32, st
 	if (t.kind == TypeKind.SizedArray) return readonlyDataTypeShape(t.typeReturn, depth + 1, strings, cdata);
 	if (t.kind == TypeKind.Struct) {
 		for (const f of t.typeChildren) {
-			if (!readonlyDataTypeShape(f, depth + 1, false, cdata)) return false;
+			if (!readonlyDataTypeShape(f, depth + 1, strings, cdata)) return false;
 		}
 		return true;
 	}
@@ -952,9 +952,9 @@ export function readonlyDataConstBinding(binding: Readonly<Node>): boolean {
 		&& readonlyDataInitializer((binding.data as VariableDeclData).initializer, 0);
 }
 
-export function staticDataConstBinding(binding: Readonly<Node>, cdata: boolean = false): boolean {
+export function staticDataConstBinding(binding: Readonly<Node>): boolean {
 	const d = binding.data as VariableDeclData;
 	return d.declKind == DeclKind.Const
-		&& readonlyDataTypeShape(binding.nodeType, 0, true, cdata)
-		&& readonlyDataInitializer(d.initializer, 0, true, cdata);
+		&& readonlyDataTypeShape(binding.nodeType, 0, true, true)
+		&& readonlyDataInitializer(d.initializer, 0, true, true);
 }

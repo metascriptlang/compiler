@@ -423,7 +423,7 @@ export function isExportedStaticConst(sym: Readonly<Symbol | null>): boolean {
 	const decl = sym.declNode;
 	if (decl == null || decl.kind != NodeKind.VariableDecl || decl.resolvedSym != sym) return false;
 	const d = decl.data as VariableDeclData;
-	return d.declKind == DeclKind.Const && staticDataConstBinding(decl, true);
+	return d.declKind == DeclKind.Const && staticDataConstBinding(decl);
 }
 
 // The sized-array type of an exported const array, which C holds as a plain `const T name[N]`: the symbol is
