@@ -1779,6 +1779,16 @@ function compileAddress(s: RaiserCompState, place: Node): int32 {
 			emitInst(s, raiserABC(RaiserOpcode.Box, dest, address, (part.place & 15) + 1));
 			return dest;
 		}
+		const body = d.object.nodeType != null && holdsAddress(s, d.object) ? addressedStructOf(s, d.object.nodeType) : null;
+		if (body != null) {
+			const k = body.typeNames.indexOf(d.property);
+			const offset = offsetOfField(s.layouts.target, body, d.property);
+			if (k < 0 || offset < 0) throw new Error(`internal: struct ${typeDisplayName(body)} has no field '${d.property}' to take the address of`);
+			const mem = memKindOf(body.typeChildren[k]);
+			if (mem == MemKind.Block) throw new Error(`internal: field '${d.property}' of ${typeDisplayName(body)} is a struct held in place, whose address is its owner's plus its offset, not a typed scalar address`);
+			emitInst(s, raiserABC(RaiserOpcode.Box, dest, emitAddressPlus(s, compileFieldOwner(s, d.object), offset), (mem as int32) + 1));
+			return dest;
+		}
 		const objReg = compileExpr(s, d.object);
 		emitInst(s, raiserABC(RaiserOpcode.AddrField, dest, objReg, addConst(s, raiserConstString(d.property))));
 		return dest;
