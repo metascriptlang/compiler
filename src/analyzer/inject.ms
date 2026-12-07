@@ -37,6 +37,7 @@ import {
 } from "./scope";
 import { AliasKind, aliases, deepAliases, isAnalysableFieldAccess, getRootSym, isUnionProjection, isUnionSlotLocation } from "./alias";
 import { inferCursors } from "./cursors";
+import { isViewType } from "../checker/types";
 import { calledRoutineType, isViewCall, returnsView } from "../checker/effects";
 import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
@@ -602,6 +603,8 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	const keepAlive = borrowedArgsToCopy(dctx.writes, node, dctx.callerDefs);
 	const keepHolder = addressedHoldersToKeep(dctx.writes, node, dctx.callerDefs);
 	const marks: Node[] = [];
+	const outerViews = viewsOfCall;
+	viewsOfCall = outerViews.concat(cd.arguments.flatMap((arg: Node): Node[] => viewSources(dctx.writes, arg, dctx.callerDefs)));
 	for (let i = 0; i < cd.arguments.length; i += 1) {
 		if (replies && i >= 1 && borrowsPlainRef(cd.arguments[i], dctx)) borrows = true;
 		let argMode = DrcMode.Normal;
@@ -620,6 +623,7 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 		if (keepHolder[i]) keepHolderAlive(cd.arguments[i], dctx);
 		marks.push(markOperandEnd(dctx, node.location));
 	}
+	viewsOfCall = outerViews;
 	keepOperandOrder(cd.arguments, marks, dctx, argsByAddress(node));
 	if (lent != null) {
 		if (cd.callee.resolvedSym === node.resolvedSym) cd.callee.resolvedSym = lent;
@@ -2240,9 +2244,70 @@ function isLastReadFieldSafe(node: Node, idx: number, stmts: Node[], dctx: DrcCo
 	if (rootBorrowsItsFields) return false;
 	// Field-level CFG query with alias-aware BFS
 	if (dctx.currentFuncBody != null) {
-		return isLastReadCfgNodeCached(rootSym, node, dctx.currentFuncBody, dctx.cfgCache);
+		return isLastReadCfgNodeCached(rootSym, node, dctx.currentFuncBody, dctx.cfgCache) && !aViewStillReads(rootSym, node, dctx);
 	}
 	return false;  // no CFG available → conservative
+}
+
+interface ViewRead {
+	read: Node;
+	sources: Node[];
+}
+
+let viewReadsBody: Node | null = null;
+let viewReadsDefs: LocalDefs | null = null;
+let viewReads: ViewRead[] = [];
+let viewsOfCall: Node[] = [];
+
+function viewReadsOf(dctx: DrcContext): ViewRead[] {
+	if (viewReadsBody === dctx.currentFuncBody && viewReadsDefs === dctx.callerDefs) return viewReads;
+	const found: ViewRead[] = [];
+	collectViewReads(dctx.currentFuncBody!, dctx, found);
+	viewReadsBody = dctx.currentFuncBody;
+	viewReadsDefs = dctx.callerDefs;
+	viewReads = found;
+	return found;
+}
+
+function collectViewReads(n: Node, dctx: DrcContext, out: ViewRead[]): void {
+	if (n.kind == NodeKind.Identifier && n.resolvedSym != null && isViewType(n.nodeType)) {
+		const sources = viewLocalSources(n, dctx);
+		if (sources.length > 0) out.push({ read: n, sources });
+	}
+	forEachChild(n, (c: Node): void => { collectViewReads(c, dctx, out); });
+}
+
+function viewLocalSources(local: Node, dctx: DrcContext): Node[] {
+	const sources = viewSources(dctx.writes, local, dctx.callerDefs);
+	if (sources.length > 0) return sources;
+	const definition = spanLocalDefinition(dctx.callerDefs)(local);
+	if (definition == null) return [];
+	if (isViewType(definition.nodeType)) return definition.kind == NodeKind.Identifier ? viewLocalSources(definition, dctx) : [];
+	return isAnalysableFieldAccess(definition) || definition.kind == NodeKind.Identifier ? [definition] : [];
+}
+
+function startsBefore(a: SourceLocation, b: SourceLocation): boolean {
+	return a.line < b.line || (a.line == b.line && a.column < b.column);
+}
+
+function viewReadsPath(sources: Node[], rootSym: Symbol, node: Node): boolean {
+	return sources.some((source: Node): boolean => getRootSym(source) === rootSym && (aliases(source, node) != AliasKind.No || aliases(node, source) != AliasKind.No));
+}
+
+function isLocatedBefore(a: SourceLocation, b: SourceLocation): boolean {
+	return a.line == 0 || b.line == 0 || startsBefore(a, b);
+}
+
+function aViewStillReads(rootSym: Symbol, node: Node, dctx: DrcContext): boolean {
+	if (dctx.inEnsureMove != 0) return false;
+	if (viewReadsPath(viewsOfCall, rootSym, node)) return true;
+	for (const view of viewReadsOf(dctx)) {
+		const declared = view.read.resolvedSym!.declNode;
+		if (declared != null && !isLocatedBefore(declared.location, node.location)) continue;
+		if (!isLocatedBefore(node.location, view.read.location)) continue;
+		if (viewReadsPath(view.sources, rootSym, node)) return true;
+	}
+	return false;
 }
 
 // ===== Conditional Expression Init =====
