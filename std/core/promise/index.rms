@@ -218,7 +218,7 @@ class ActorCell {
 	pumpHeld: boolean = false;
 	timerIds: int64[] = [];
 	head: int32 = 0;
-	jobs: ActorJob[] = [];
+	jobs: (ActorJob | null)[] = [];
 	terminate: ((reason: ExitReason) => void) | null = null;
 	exitHook: ((from: int64, reason: ExitReason) => void) | null = null;
 	downHook: ((ref: number, from: int64, reason: ExitReason) => void) | null = null;
@@ -545,8 +545,11 @@ async function actorPump(cell: ActorCell): Promise<void> {
 			return;
 		}
 		ran = ran + 1;
-		const job = cell.jobs[cell.head];
+		const taken = cell.jobs[cell.head];
+		cell.jobs[cell.head] = null;
 		cell.head = cell.head + 1;
+		if (taken == null) throw new Error("internal: an actor mailbox slot is empty before its message ran");
+		const job: ActorJob = taken;
 		if (!cell.live) {
 			actorRefuse(job);
 			continue;

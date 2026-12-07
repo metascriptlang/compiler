@@ -22,7 +22,7 @@ import {
 } from "../../ast/node";
 import { TransformContext, newLoweredSym, freshOwnedSym, mintSym } from "../context";
 import { makeString, makeCall, makeBlock, makeTryFinally, makeExprStmt, makeReturn, makeMember, makeIdentResolved, makeTypedIdentResolved, makeLocalDecl, makeIf, runtimeRef, syntheticToken } from "../util";
-import { createFunction, createClosureType, createPromise, voidType, booleanType, getSysType, isAwaitable, awaitedType } from "../../checker/types";
+import { createFunction, createClosureType, createPromise, createSink, isCountedRef, isAtomicRef, unwrapRefNullUnion, voidType, booleanType, getSysType, isAwaitable, awaitedType } from "../../checker/types";
 import { routineFlagSet, RoutineFlag, setFlag, SymbolFlag } from "../../checker/symbol";
 import { bodyAwaits } from "../../ast/visitor";
 
@@ -72,6 +72,17 @@ function pidOf(thisSym: Symbol, loc: SourceLocation): Node {
 }
 
 const implDecls: Node[] = [];
+
+// The proxy takes a counted argument as `sink`, as the message does on C (keptByReply, boxedIntoMsg): the call hands
+// its count to the message, whose closure releases it once the job has run, so a `move`d argument the actor keeps
+// is owned by the actor and not also by the caller's scope.
+function messageOwns(t: Type): boolean {
+	if (t.kind == TypeKind.Sink) return false;
+	const inner = t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : t;
+	if (inner == null) return false;
+	if (inner.kind == TypeKind.Array) return true;
+	return inner.kind == TypeKind.Ref && isCountedRef(inner) && !isAtomicRef(inner);
+}
 
 function implOf(method: Node, waits: boolean, bodyRet: Type, ctx: TransformContext): Symbol {
 	const md = method.data as MethodDeclData;
@@ -127,7 +138,14 @@ function proxify(method: Node, ctx: TransformContext): void {
 	const bodyRet = waits ? createPromise(held) : held;
 	const implSym = implOf(method, waits, bodyRet, ctx);
 	const ownParams: Symbol[] = [];
-	for (const p of method.paramSyms) ownParams.push(mintSym(ctx, SymbolKind.Parameter, p.name, p.symbolType!));
+	const sunk: Type[] = [];
+	for (let i = 0; i < method.paramSyms.length; i += 1) {
+		const p = method.paramSyms[i];
+		const t = p.symbolType!;
+		const own = i >= 1 && messageOwns(t) ? createSink(t) : t;
+		ownParams.push(mintSym(ctx, SymbolKind.Parameter, p.name, own));
+		sunk.push(own === t && i < declared.typeChildren.length ? declared.typeChildren[i] : own);
+	}
 	method.paramSyms = ownParams;
 	const thisSym = ownParams[0];
 	const original = runBody(implSym, thisSym, ownParams.slice(1), waits, held, bodyRet, isVoid, loc);
@@ -156,7 +174,7 @@ function proxify(method: Node, ctx: TransformContext): void {
 		stmts.push(makeLocalDecl(runSym, makeArrow([], [], original, waits ? promised : voidType(), waits, loc), runSym.symbolType!, loc));
 		stmts.push(makeIf(makeTypedIdentResolved(replyParam, booleanType(), loc), awaited, null, loc));
 		stmts.push(makeExprStmt(sendPost, loc));
-		const proxyType = createFunction(declared.typeChildren.concat([booleanType()]), declared.typeNames.concat(["$reply"]), promised);
+		const proxyType = createFunction(sunk.concat([booleanType()]), declared.typeNames.concat(["$reply"]), promised);
 		method.nodeType = proxyType;
 		method.paramSyms = method.paramSyms.concat([replyParam]);
 		md.methodParams = md.methodParams.concat(["$reply"]);
@@ -185,7 +203,7 @@ function proxify(method: Node, ctx: TransformContext): void {
 		stmts.push(makeLocalDecl(runSym, makeArrow([], [], original, bodyRet, waits, loc), runSym.symbolType!, loc));
 		stmts.push(makeExprStmt(post, loc));
 		stmts.push(makeReturn(makeIdentResolved(replySym, loc), loc));
-		const proxyType = createFunction(declared.typeChildren, declared.typeNames, promised);
+		const proxyType = createFunction(sunk, declared.typeNames, promised);
 		method.nodeType = proxyType;
 		if (method.resolvedSym != null) method.resolvedSym.symbolType = proxyType;
 		md.methodReturnType = "unknown";

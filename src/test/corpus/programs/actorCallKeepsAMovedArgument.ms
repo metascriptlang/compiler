@@ -6,7 +6,6 @@
 // @stdout: cleared destroyed=4
 // @exit: 0
 // @skip-js: onDestroy runs where the DRC runs; JS has no destructors
-// @xfail(raiser): prints 'cleared destroyed=0' where C prints 'cleared destroyed=4'
 // note: an actor method that keeps a `move`d argument of an awaited CALL (push into a field array, assign a field) owns the count it stores. The impl's parameter used to be inferred `sink` because the body consumes it, so the impl released the count the call lends and the reply returned it a second time: the kept cell was freed while the actor still held it (a segfault or a type-mismatch on the next read). Values that can form a cycle take the other path (the lend's return registers a cycle root on the sender's thread): not covered here.
 
 let destroyed: int32 = 0;
