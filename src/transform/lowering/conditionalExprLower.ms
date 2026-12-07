@@ -46,7 +46,7 @@ import { readonlyDataConstBinding } from "../../checker/constFold";
 import { nodeHasPositionalNew } from "./newExprLower";
 import { armReadsItsOwnValue, parkArmSources } from "./armTemps";
 import { moveDoWhileTestIntoBody, moveWhileTestIntoBody, wrapElseIfWhen } from "./jumpRetarget";
-import { isLowerableSpreadLiteral, beginSpreadLiteral, expandSpreadElement, endSpreadLiteral } from "../desugar/arraySpreadLower";
+import { isLowerableSpreadLiteral, beginSpreadLiteral, expandSpreadElement, endSpreadLiteral, accumulatorCall } from "../desugar/arraySpreadLower";
 import { spreadStructOf, expandObjectSpread } from "../desugar/objectSpreadLower";
 import { needsIntegerCompoundRewrite, needsIntegerUpdateRewrite, cloneIfPure } from "../coercion/intArithJS";
 import { cloneTargetIfPure } from "../place";
@@ -248,6 +248,11 @@ function hoistLiteral(lit: Node, hoisted: Node[], ctx: TransformContext): Node {
 function hoistSpreadLiteralInOrder(lit: Node, hoisted: Node[], ctx: TransformContext): void {
 	const d = lit.data as ArrayLiteralData;
 	const accSym = beginSpreadLiteral(lit, ctx, hoisted);
+	if (!ctx.raiserBackend && !isLowerableSpreadLiteral(lit)) {
+		const room = makeNumber(d.elements.length, lit.location);
+		room.nodeType = int32Type();
+		hoisted.push(accumulatorCall("msGenericArrayReserveMore", accSym, lit.nodeType, room, lit.location));
+	}
 	for (let at = 0; at < d.elements.length; at += 1) {
 		const e = d.elements[at];
 		if (e != null) d.elements[at] = hoistTernaries(e, hoisted, ctx);
