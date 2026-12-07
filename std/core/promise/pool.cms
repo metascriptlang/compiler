@@ -406,7 +406,7 @@ when (!wasm && !emcc) {
 	@checks(false)
 	function ioWakeEngine(engine: Ptr<void>): void {
 		const wake = atomic_load_ptr(ioWake, memory_order_relaxed);
-		if (wake != null) (wake as CFunction<(engine: Ptr<void>) => void>)(engine);
+		if (wake != null) (wake as NoThrow<CFunction<(engine: Ptr<void>) => void>>)(engine);
 	}
 
 	@checks(false)
@@ -467,7 +467,7 @@ when (!wasm && !emcc) {
 			let timerMs = msWorkerTimerDelayMs();
 			const currentFn = atomic_load_ptr(ioCurrent, memory_order_relaxed);
 			let engine: Ptr<void> | null = null;
-			if (currentFn != null && msWorkerIoPending()) engine = (currentFn as CFunction<() => Ptr<void> | null>)();
+			if (currentFn != null && msWorkerIoPending()) engine = (currentFn as NoThrow<CFunction<() => Ptr<void> | null>>)();
 			msHeapReturnUnused();
 			poolLock(pool);
 			if (spare && threadState[myIdx] == threadSpare && sparesActive > sparesWanted) {
@@ -538,7 +538,7 @@ when (!wasm && !emcc) {
 			const poll = spare ? null : atomic_load_ptr(actorPollFn, memory_order_acquire);
 			if (poll != null) {
 				atomic_fetch_add_explicit(pendingCount, 1, memory_order_relaxed);
-				const polled = (poll as CFunction<() => boolean>)();
+				const polled = (poll as NoThrow<CFunction<() => boolean>>)();
 				atomic_fetch_sub_explicit(pendingCount, 1, memory_order_release);
 				if (polled) continue;
 			}
@@ -912,7 +912,7 @@ when (!wasm && !emcc) {
 	function poolRunEdge(awaited: Readonly<Ptr<void>>, follow: boolean, descend: boolean): boolean {
 		if (pendingPeek() == 0) return false;
 		const runEdge = atomic_load_ptr(waitsRunEdge, memory_order_acquire);
-		return runEdge != null && (runEdge as CFunction<(awaited: Ptr<void>, follow: boolean, descend: boolean) => boolean>)((awaited as uint64) as Ptr<void>, follow, descend);
+		return runEdge != null && (runEdge as NoThrow<CFunction<(awaited: Ptr<void>, follow: boolean, descend: boolean) => boolean>>)((awaited as uint64) as Ptr<void>, follow, descend);
 	}
 
 	@checks(false)
@@ -971,7 +971,7 @@ when (!wasm && !emcc) {
 	function poolCompensate(awaited: Readonly<Ptr<void>>, wait: cstring): boolean {
 		if (atomic_load_ptr(waitsRunEdge, memory_order_acquire) == null) return false;
 		const compensate = atomic_load_ptr(waitsCompensate, memory_order_relaxed);
-		return compensate != null && (compensate as CFunction<(awaited: Ptr<void>, wait: cstring) => boolean>)((awaited as uint64) as Ptr<void>, wait);
+		return compensate != null && (compensate as NoThrow<CFunction<(awaited: Ptr<void>, wait: cstring) => boolean>>)((awaited as uint64) as Ptr<void>, wait);
 	}
 
 	@checks(false)
