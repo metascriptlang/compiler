@@ -115,7 +115,7 @@ test "poolIsStd: on the wasm targets the std module defines the group and the sl
 const COMBINATOR_SHIMS = ["msPromiseArrayCount", "msPromiseArrayAt", "msPromiseHold", "msPromiseRelease", "msPromiseSlots",
 	"msPromiseSlotsZeroed", "msPromiseFreeValueOnDestroy", "msPromiseInputRejected", "msPromiseInputError", "msPromiseInputValue",
 	"msPromiseCompleteEmpty", "msPromiseCellOnDestroy", "msPromiseLoadAcquire", "msPromiseExchangeAcqRel",
-	"msPromiseFetchSubAcqRel", "msPromiseFetchAddAcqRel"];
+	"msPromiseFetchSubAcqRel", "msPromiseFetchAddAcqRel", "msPromiseVtMake", "msPromiseVtCollect", "msPromiseFirstDeliver", "msPromiseInvokeOk"];
 const ALL_PROGRAM = [["prog.ms", "async function one(n: int32): Promise<int32> { return n; }\nconst all = await Promise.all([one(1), one(2)]);\nconsole.log(`${all[0] + all[1]}`);\n"]];
 
 test "poolIsStd: the combinators read the future, the input array and their atomic counters through std views" {
@@ -126,7 +126,12 @@ test "poolIsStd: the combinators read the future, the input array and their atom
 	assert c.contains(".base.valueDestructor = "), "the result's value destructor is not set through the future view";
 	assert c.contains("_Atomic int32_t remaining;") && c.contains("_Atomic int32_t settled;"), "the shared counters are not atomic fields of the state";
 	assert c.contains(".remaining)), 1, memory_order_acq_rel)"), "the last-input test is not an atomic subtract on the state's field";
-	assert c.contains("msPromiseVtMake(") && c.contains("msPromiseVtCollect("), "the element table's routines are not called through the kept C, which reads no error flag after them";
+	const typed = routineC(c, "msPromiseAllTyped");
+	assert typed.contains(")).make(") && !typed.contains("msErr"), "the element table's make is not called through its quiet pointer in std: " + typed;
+	const done = routineC(c, "allTypedInputDone__SstdZcoreZpromiseZcombinatorOcms_u0");
+	assert done.contains(")).collect(") && !done.contains("msErr"), "the element table's collect is not called through its quiet pointer in std: " + done;
+	const first = routineC(c, "firstInputDone__SstdZcoreZpromiseZcombinatorOcms_u0");
+	assert first.contains(")).deliver(") && !first.contains("msErr"), "the first-settled table's deliver is not called through its quiet pointer in std: " + first;
 }
 
 test "poolIsStd: the kept combinator header holds none of those shims" {
@@ -169,7 +174,7 @@ test "poolIsStd: the then and catch callbacks call the handler in a try and move
 		const failAt = body.indexOf("msFutureFail(");
 		assert !body.slice(failAt, body.indexOf("return;", failAt)).contains("msErr"), "the error flag is read between failing the output future and returning: " + body;
 	}
-	assert catchCb.contains("msPromiseInvokeOk("), "a fulfilled input is not passed on by the kept C, which reads no error flag after the per-type routine";
+	assert catchCb.contains(".ok)("), "a fulfilled input is not passed on through the quiet per-type pointer in std: " + catchCb;
 }
 
 test "poolIsStd: the finally callback rejects the output with what its handler threw, and otherwise forwards the input's result" {
