@@ -15,7 +15,7 @@ when (js || raiser) {
 	export type Cell<T> = T;
 
 	export struct Atomic<T extends AtomicPlain<T>> {
-		value: Cell<T>;
+		private value: Cell<T>;
 	}
 
 	function atomic_load_explicit<T>(ref location: Cell<T>, order: MemoryOrder): T {
@@ -118,7 +118,7 @@ when (js || raiser) {
 		: never;
 
 	export struct Atomic<T extends AtomicPlain<T>> {
-		value: Cell<T>;
+		private value: Cell<T>;
 	}
 
 	extern function atomic_load_explicit<T>(ref location: Cell<T>, order: memory_order): T;
@@ -148,6 +148,10 @@ export function compareExchangeFailureOrder(order: MemoryOrder): MemoryOrder {
 	if (order == MemoryOrder.Release) return MemoryOrder.Relaxed;
 	if (order == MemoryOrder.AcquireRelease) return MemoryOrder.Acquire;
 	return order;
+}
+
+export function create<T extends AtomicPlain<T>>(this typeof Atomic, value: T): Atomic<T> {
+	return { value: value };
 }
 
 @inline

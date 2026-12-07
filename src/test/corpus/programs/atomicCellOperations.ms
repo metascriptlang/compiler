@@ -22,7 +22,7 @@ struct Counters {
 }
 
 function lines(): void {
-	let a: Atomic<int32> = { value: 0 };
+	let a = Atomic.create<int32>(0);
 	a.store(5 as int32);
 	const l1 = a.load();
 	const l2 = a.fetchAdd(2 as int32, MemoryOrder.Relaxed);
@@ -38,12 +38,12 @@ function lines(): void {
 }
 
 function ops(): void {
-	let a: Atomic<int32> = { value: 3 };
+	let a = Atomic.create<int32>(3);
 	console.log(`${a.exchange(1 as int32)}|${a.fetchSub(1 as int32)}|${a.fetchOr(6 as int32)}|${a.fetchAnd(3 as int32)}|${a.fetchXor(1 as int32)}|${a.load()}`);
 }
 
 function flag(): void {
-	let b: Atomic<boolean> = { value: false };
+	let b = Atomic.create<boolean>(false);
 	b.store(true);
 	const first = b.load();
 	const old = b.exchange(false);
@@ -53,9 +53,9 @@ function flag(): void {
 }
 
 function widths(): void {
-	let u8: Atomic<uint8> = { value: 255 };
-	let i16: Atomic<int16> = { value: -300 };
-	let u64: Atomic<uint64> = { value: 1 };
+	let u8 = Atomic.create<uint8>(255);
+	let i16 = Atomic.create<int16>(-300);
+	let u64 = Atomic.create<uint64>(1);
 	const a = u8.load();
 	const b = u8.fetchSub(1 as uint8) - 1;
 	const c = i16.load();
@@ -67,17 +67,17 @@ function widths(): void {
 }
 
 function wraps(): void {
-	let a: Atomic<int32> = { value: 2147483647 };
+	let a = Atomic.create<int32>(2147483647);
 	const a1 = a.fetchAdd(1 as int32);
 	const a2 = a.load();
 	const a3 = a.fetchSub(1 as int32);
 	console.log(`${a1}|${a2}|${a3}|${a.load()}`);
-	let b: Atomic<uint8> = { value: 255 };
+	let b = Atomic.create<uint8>(255);
 	const b1 = b.fetchAdd(1 as uint8);
 	const b2 = b.load();
 	const b3 = b.fetchSub(1 as uint8);
 	console.log(`${b1}|${b2}|${b3}|${b.load()}`);
-	let u: Atomic<uint64> = { value: 0 };
+	let u = Atomic.create<uint64>(0);
 	u.store(18446744073709551615 as uint64);
 	const u1 = u.fetchAdd(2 as uint64);
 	const u2 = u.load();
@@ -86,7 +86,7 @@ function wraps(): void {
 }
 
 function containers(): void {
-	let c: Counters = { hits: { value: 0 }, flags: [{ value: 0 }, { value: 0 }] };
+	let c: Counters = { hits: Atomic.create<int32>(0), flags: [Atomic.create<uint8>(0), Atomic.create<uint8>(0)] };
 	c.hits.fetchAdd(1 as int32);
 	c.hits.fetchAdd(1 as int32);
 	c.flags[0].store(3 as uint8);
