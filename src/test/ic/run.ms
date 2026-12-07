@@ -1072,7 +1072,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		}
 		if (predictsReuse) {
 			env.set("MSC_LOWER_A_PROBE", "1");
-			env.set("MSC_LOWER_A_PROBE_VERIFY", "1");
+			env.set("MSC_LOWER_A_REUSE", "1");
 		}
 		const broken = step.attrs.get("break-read");
 		if (broken != null) {
@@ -1088,7 +1088,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.delete("MSC_LOWER_A");
 		env.delete("MSC_LOWER_A_CEILING");
 		env.delete("MSC_LOWER_A_PROBE");
-		env.delete("MSC_LOWER_A_PROBE_VERIFY");
+		env.delete("MSC_LOWER_A_REUSE");
 		const warmFiles: string[] = [];
 		cFilesUnder(emitted, "", warmFiles);
 		for (const f of warmFiles) put(`${dir}/warm${k}/${f}`, read(`${emitted}/${f}`));
@@ -1135,20 +1135,20 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		const expectedReuse = step.attrs.get("analysed-reused");
 		if (expectedReuse != null) {
 			const reuse: string[] = [];
-			const everGreen: string[] = [];
 			for (const line of both(warm).split("\n")) {
 				if (line.startsWith(`analysed reuse: green ${work}/`)) reuse.push(line.slice(`analysed reuse: green ${work}/`.length, line.length));
-				if (line.startsWith(`analysed unit: green ${work}/`)) everGreen.push(line.slice(`analysed unit: green ${work}/`.length, line.length));
 			}
 			reuse.sort();
-			if (reuse.join(" ") != expectedReuse) reasons.push(`${where}: modules the probe called green: [${reuse.join(" ")}], declared [${expectedReuse}]; ${lineWith(both(warm), "analysed-reused:")}\n${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`analysed reuse: red ${work}/`)).join("\n")}`);
+			if (reuse.join(" ") != expectedReuse) reasons.push(`${where}: modules read from their stored analysed unit: [${reuse.join(" ")}], declared [${expectedReuse}]; ${lineWith(both(warm), "analysed-reused:")}\n${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`analysed reuse: red ${work}/`)).join("\n")}`);
+			const readLine = lineWith(both(warm), "analysed-reuse units read: ");
+			if (readLine == "") reasons.push(`${where}: the build lists modules as reused and reads no stored analysed unit`);
+			else if (parseInt(readLine.slice(readLine.indexOf("units read: ") + "units read: ".length, readLine.indexOf(" of "))) < reuse.length) reasons.push(`${where}: ${reuse.length} modules of the project are listed as reused, the build says '${readLine.trim()}'`);
 			const redWant = step.attrs.get("analysed-red");
 			if (redWant != null) {
 				const space = redWant.indexOf(" ");
 				const redLine = `analysed reuse: red ${work}/${redWant.slice(0, space)} (${redWant.slice(space + 1, redWant.length)}`;
 				if (!both(warm).split("\n").some((l: string): boolean => l.startsWith(redLine))) reasons.push(`${where}: no line '${redLine}'; ${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`analysed reuse: red ${work}/${redWant.slice(0, space)} `)).join(" | ")}`);
 			}
-			for (const m of reuse) if (!everGreen.includes(m)) reasons.push(`${where}: the probe called ${m} green, and its reads in the build are not those of the unit before`);
 		}
 		if (watchesAnalysis || predictsReuse) {
 			const conflicts = both(warm).split("\n").filter((l: string): boolean => l.startsWith("analysed unit: same reads"));

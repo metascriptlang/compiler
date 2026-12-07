@@ -26,13 +26,13 @@ import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordUnitFacts, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, recordSeenReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis, publishedOf, armSettledReads } from "./transam/lowerReads";
-import { loweredAMode, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
+import { loweredAMode, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, loweredAReuseOn, loadAnalysedAt, dropLoadedAnalysed, encodeAnalysedAt, applyAnalysedMoves, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
 import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, emittedTreeRow, EmittedRecord } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwGuard, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams } from "../analyzer/sinkInference";
-import { LoweredHomes, LoweredToWrite, LoweredToLoad, ProbedUnits, probeLoweredUnits, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter, AnalysisDelta, openAnalysisWindow, closeAnalysisWindow, TAIL_COUNT, TAIL_OPS, TAIL_MINTS, TAIL_DU, TAIL_HELD, TAIL_TEXTS, TAIL_TEMP } from "./transam/lowered";
+import { LoweredHomes, LoweredGuard, LoweredToWrite, LoweredToLoad, ProbedUnits, probeLoweredUnits, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter, applyOpenUnit, AnalysisDelta, markAnalysisStart, openAnalysisWindow, closeAnalysisWindow, TAIL_COUNT, TAIL_OPS, TAIL_MINTS, TAIL_DU, TAIL_HELD, TAIL_TEXTS, TAIL_TEMP, TAIL_AN_OPS, TAIL_AN_MINTS, TAIL_AN_DU, TAIL_AN_HELD, TAIL_AN_TEXTS } from "./transam/lowered";
 import { ContractClaim, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramDecls, noteProgramWrittenFields, noteUnitDecls, restoreContracts, reuseClones, settleUnitFacts, settledReadsOf, settledReadNow, SETTLED_READ_KINDS } from "../analyzer/writeEffects";
 import { DrcContext } from "../analyzer/scope";
 import { generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
@@ -1067,7 +1067,13 @@ function tailMarksOf(pub: LoweredPub, temp: int32): int32[] {
 function analysedPub(base: LoweredPub, marks: int32[], job: A2Job, loaded: boolean, modPath: string, ctx: CheckerContext, ctxBefore: string[], asyncHits: FsAsyncHit[]): LoweredPub {
 	const pub = new LoweredPub();
 	pub.full = true;
-	pub.tails = marks;
+	pub.tails = marks.slice();
+	pub.tails[TAIL_AN_OPS] = job.delta.anOps;
+	pub.tails[TAIL_AN_MINTS] = (base.mints.length + job.delta.anMints) as int32;
+	pub.tails[TAIL_AN_DU] = (base.duVariants.length + job.delta.anDu) as int32;
+	pub.tails[TAIL_AN_HELD] = (base.heldNotes.length + job.delta.anHeld) as int32;
+	pub.tails[TAIL_AN_TEXTS] = (base.flagTexts.length + job.delta.anTexts) as int32;
+	pub.anCtxTexts = loweredCtxAdded(job.delta.anCtx, ctx);
 	pub.ops = job.claims.ops;
 	pub.headOps = base.headOps;
 	pub.diagnostics = loaded ? base.diagnostics.concat(job.diagnostics) : job.diagnostics;
@@ -1176,6 +1182,7 @@ function analyzeModuleA2(hcrLifted: Node, ctx: CheckerContext, job: A2Job): Node
 	const preAnErrors = ctx.errors.length;
 	const prepared = job.prepared;
 	const phased = job.preparedContracts;
+	markAnalysisStart(job.delta, job.transformOps.length as int32, ctx);
 	const window = openAnalysisWindow(job.delta, job.modPath, null);
 	const analyzed = phased == null ? analyzeProgram(hcrLifted, ctx, job.writeTables) : prepared == null ? hcrLifted : injectPrepared(hcrLifted, prepared);
 	job.prepared = null;
@@ -5371,8 +5378,39 @@ resetLiftedOps();
 		const modT0 = performance.now();
 		const preHash = lowerOracleOn() ? lowerDigest(loweredTreeText(st.tree)) : "";
 		noteBodiesBeforeAnalysis(modPath, st.tree);
+		const reuseMode = reuse != null && loweredAReuseOn();
+		const readNow = reuseMode && loadAnalysedAt(reuse!, loweredUnitsDir(), modPath, st.tree, cm.ctx, rwGuard(rw!, modPath, cm.source), rw!.reg);
+		const stored = readNow && !loweredAProbeVerifyOn() ? reuse!.loaded.get(modPath) : null;
+		if (stored != null) {
+			const sp = stored.pub;
+			enterModuleOps(modPath, job.opClosure);
+			replayOps(sp.ops.slice(sp.tails[TAIL_AN_OPS]));
+			leaveModuleOps();
+			const unminted = replayMints(sp.mints.slice(sp.tails[TAIL_AN_MINTS]), (path: string): CheckerContext | null => rwCtxOf.get(path) ?? null);
+			if (unminted != "") throw new Error(`internal: the analysed unit of ${modPath} counts items of ${unminted}, which this build has no context for`);
+			replayDuVariants(sp.duVariants.slice(sp.tails[TAIL_AN_DU]));
+			replayHeldNotes(sp.heldNotes.slice(sp.tails[TAIL_AN_HELD]));
+			prewarmRoutineFlagTexts(sp.flagTexts.slice(sp.tails[TAIL_AN_TEXTS]));
+			applyLoweredCtxTexts(cm.ctx, sp.anCtxTexts);
+			applyOpenUnit(reuse!.opened.get(modPath)!);
+			applyAnalysedMoves(reuse!, modPath, rw!.reg);
+			job.prepared = null;
+			loweredByPath.set(modPath, stored.tree);
+			continue;
+		}
+		if (readNow) dropLoadedAnalysed(reuse!, modPath, rw!.reg);
 		const analyzedTree = analyzeModuleA2(st.tree, cm.ctx, job);
 		const nativeLowered = analyzedTree;
+		if (reuseMode) {
+			const made = new LoweredAToWrite();
+			made.modPath = modPath;
+			made.tree = nativeLowered;
+			made.ctx = cm.ctx;
+			const heldUnit = rwLoaded.get(modPath);
+			const base = heldUnit != null ? heldUnit.pub!.pub : rwCaptures.get(modPath)!.pub;
+			made.pub = analysedPub(base, tailMarks.get(modPath)!, job, heldUnit != null, modPath, cm.ctx, ctxBeforeHead.get(modPath)!, fsAsyncHits);
+			encodeAnalysedAt(reuse!, made, rw!.reg);
+		}
 		if (loweredHomes != null) stageLowered(modPath, analyzedTree, cm.ctx, loweredHomes);
 		if (lowerOracleOn()) recordLowerOracle(modPath, cm.source, closureSourceText(graph, job.opClosure), loweredConfigText(opts), oracleInstances(session, instancesByOwner.get(modPath)), entryPath, nativeLowered, oracleUnitKey(cm, job.opClosure), preHash);
 		if (session.keep) {
@@ -5532,6 +5570,7 @@ resetLiftedOps();
 			const cm = checkedMods[st.at];
 			const key = writeKeyOf(cm, st.job.opClosure);
 			if (key == "") continue;
+			if (reuse != null && loweredAReuseOn() && !loweredAProbeVerifyOn() && reuse.loaded.has(cm.modPath)) continue;
 			const m = new LoweredAToWrite();
 			m.modPath = cm.modPath;
 			m.key = key;
@@ -5541,7 +5580,8 @@ resetLiftedOps();
 			m.rawSource = findModule(graph, cm.modPath)!.rawSource;
 			const heldUnit = rwLoaded.get(cm.modPath);
 			const base = heldUnit != null ? heldUnit.pub!.pub : rwCaptures.get(cm.modPath)!.pub;
-			m.pub = analysedPub(base, tailMarks.get(cm.modPath)!, st.job, heldUnit != null, cm.modPath, cm.ctx, ctxBeforeHead.get(cm.modPath)!, fsAsyncHits);
+			const madeNow = reuse != null && loweredAReuseOn() ? reuse.encoded.get(cm.modPath) : null;
+			m.pub = madeNow != null ? madeNow.pub : analysedPub(base, tailMarks.get(cm.modPath)!, st.job, heldUnit != null, cm.modPath, cm.ctx, ctxBeforeHead.get(cm.modPath)!, fsAsyncHits);
 			m.published = publishedOf(cm.modPath);
 			m.moves = st.job.delta.moves;
 			m.reads = lowerReadsOf(cm.modPath);
@@ -5557,13 +5597,14 @@ resetLiftedOps();
 		const fAWrite = flowStart();
 		const ceiling = loweredACeilingOn() ? new ACeiling() : null;
 		if (reuse != null) writeAnalysedUnions(loweredUnitsDir(), reuse);
-		const aLine = writeLoweredAUnits(loweredUnitsDir(), aMods, loweredConfigText(opts), compilerStamp(), freshHomes, ceiling, reuse);
+		const aLine = writeLoweredAUnits(loweredUnitsDir(), aMods, loweredConfigText(opts), compilerStamp(), freshHomes, ceiling, reuse, rw == null ? null : rw.reg, reuse != null && loweredAReuseOn());
 		flowStop("b.aUnits.write", fAWrite);
 		if (opts.showTime) console.log(`    ${aLine}`);
 		if (reuse != null) {
-			finishAnalysedReuse(reuse, loweredAProbeVerifyOn());
+			finishAnalysedReuse(reuse, loweredAProbeVerifyOn(), loweredAReuseOn() && !loweredAProbeVerifyOn());
 			if (opts.showTime) console.log(`    ${reuseLine(reuse, staged.length as int32)}`);
-			if (loweredAProbeVerifyOn() && opts.showTime) console.log(`    analysed-reused verified: ${reuse.verified} of ${reuse.green.size} green modules analysed to the tree their stored unit holds`);
+			if (loweredAReuseOn() && opts.showTime) console.log(`    analysed-reuse units read: ${reuse.loaded.size} of ${reuse.candidates.length} candidates`);
+			if (loweredAProbeVerifyOn() && opts.showTime) console.log(`    analysed-reused verified: ${reuse.verified} of ${reuse.green.size} green modules analysed to the tree their stored unit holds, ${reuse.readVerified} of them read from the unit as that same tree`);
 			if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of reuse.finalListing) console.log(line);
 		}
 		if (ceiling != null) {

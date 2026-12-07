@@ -1,0 +1,29 @@
+A callee edit that makes the callee write a field of the object it is given: the write summary the importer reads
+of the callee is another one, so the importer is analysed again, and what is read from a stored unit beside it
+is the module above it, whose C and diagnostics are those of a build with no unit present.
+#!FILE a.ms
+export class Box {
+	n: int32 = 0;
+}
+export function bump(b: Box): int32 {
+	return b.n;
+}
+#!FILE b.ms
+import { Box, bump } from "./a";
+export function run(): int32 {
+	const b = new Box();
+	return bump(b) + 1;
+}
+#!FILE main.ms
+import { run } from "./b";
+console.log(run());
+#!STEP expect: 1; analysed-reused:
+#!FILE a.ms
+export class Box {
+	n: int32 = 0;
+}
+export function bump(b: Box): int32 {
+	b.n = 5;
+	return b.n;
+}
+#!STEP expect: 6; analysed-reused:

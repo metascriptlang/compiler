@@ -5,14 +5,15 @@ import { CheckerContext } from "../../checker/context";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { checkedRowPayload } from "../../checker/stdUnit";
 import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
-import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub, itemIdentityNow } from "./lowered";
+import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub, itemIdentityNow, forgetHomed, homeTreeSymbols, LoadedLowered } from "./lowered";
 import { wellKnownTypes } from "../../checker/types";
+import { SymbolFlag } from "../../checker/symbol";
 import { loweredTreeText, lowerDigest, lowerReadsOf, settledRead, producedFactsOf } from "./lowerReads";
 
 // Stage A: a module's tree after analysis and the raise pass after it, with every read of another module's fact that produced it and the value read, beside the stage-T unit of the same key.
 // What another module owns is named, never copied; a header row per owner lists it, and a row per item names the identity the unit depended on, so a reader depends on an owner only through the items it names.
 // The body is a full unit: it carries what the head, the tail and the analysis of the module registered, so that it can be read beside modules analysed again.
-const LOWERED_A_MAGIC = "MSLA6";
+const LOWERED_A_MAGIC = "MSLA7";
 const LOWERED_R_MAGIC = "MSLR1";
 // The passes that run after the unit is written: the alive walk and the preparation of each module for emission.
 export const LATE_FACT_KINDS = ["reach", "claims"];
@@ -27,6 +28,11 @@ export function loweredAMode(): string {
 // Whether the build decides, before it analyses, which modules a stored unit of the same key would stand in for, and prints the count.
 export function loweredAProbeOn(): boolean {
 	return env.get("MSC_LOWER_A_PROBE") == "1";
+}
+
+// Whether a module that decision called green is read from its stored unit instead of being analysed, and the modules that are not left red.
+export function loweredAReuseOn(): boolean {
+	return env.get("MSC_LOWER_A_REUSE") == "1";
 }
 
 // Whether a module that decision called green is analysed anyway and its tree compared with the stored one.
@@ -101,7 +107,7 @@ function unreadRow(cols: string[]): string {
 }
 
 function headerLines(modPath: string, guard: LoweredGuard): string[] {
-	return [LOWERED_A_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tsource\t${guard.source}`, `G\tconfig\t${escapeP(guard.config)}`, `G\tcompiler\t${escapeP(guard.compiler)}`, `G\tkey\t${guard.key}`];
+	return [LOWERED_A_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tsource\t${guard.source}`, `G\tconfig\t${escapeP(guard.config)}`, `G\tcompiler\t${escapeP(guard.compiler)}`, `G\tkey\t${guard.key}`, `G\tmade\t${loweredAReuseOn() ? "after its analysis" : "after the build"}`];
 }
 
 function ownerRows(refs: LoweredRefs): string[][] {
@@ -178,7 +184,7 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 		return probe;
 	}
 	const want = headerLines(modPath, expected);
-	const which = ["format", "module path", "module source", "config", "compiler", "key"];
+	const which = ["format", "module path", "module source", "config", "compiler", "key", "moment it was made"];
 	let at = 0;
 	for (let k = 0; k < want.length; k += 1) {
 		const stop = text.indexOf("\n", at);
@@ -442,6 +448,13 @@ export class AReuse {
 	finalListing: string[] = [];
 	unions: string[] = [];
 	verified: int32 = 0;
+	readVerified: int32 = 0;
+	encoded: HashMap<string, AEncoded> = new HashMap<string, AEncoded>();
+	opened: HashMap<string, OpenUnit> = new HashMap<string, OpenUnit>();
+	loaded: HashMap<string, LoadedLowered> = new HashMap<string, LoadedLowered>();
+	moves: HashMap<string, string[]> = new HashMap<string, string[]>();
+	owners: HashMap<string, string[][]> = new HashMap<string, string[][]>();
+	homed: HashMap<string, string[]> = new HashMap<string, string[]>();
 }
 
 function rowPart(row: string, at: int32): string {
@@ -632,6 +645,84 @@ export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow:
 	return out;
 }
 
+// Reads the stored unit of a module that stands for its analysis, at the module's own place in the order, among the names this build holds by then: the units of the modules before it are read or analysed, so what it names of theirs is homed. The unit is applied by the caller when this answers true. A module that does not stand (its unit no longer reads, it names what this build does not hold, an item is not what it stored, or a module whose facts it read did not stand) is analysed, and nothing of it is left in the names: its own are taken back.
+export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: Node, ctx: CheckerContext, guard: LoweredGuard, reg: LoweredHomes): boolean {
+	if (!r.green.has(modPath) || r.late.has(modPath)) return false;
+	for (const p of r.producers.get(modPath)!) {
+		if (r.late.has(p)) {
+			r.late.set(modPath, `read of a module that was analysed again: ${p}`);
+			return false;
+		}
+	}
+	const probe = probeLoweredA(dir, modPath, guard);
+	if (probe.reason != "") {
+		r.late.set(modPath, `its unit no longer reads: ${probe.reason}`);
+		return false;
+	}
+	try {
+		homeTreeSymbols(reg, modPath, tree);
+	} catch (e) {
+		r.late.set(modPath, `its prepared tree does not home: ${(e as Error).message}`);
+		return false;
+	}
+	const log: string[] = [];
+	reg.homedLog = log;
+	const miss = (why: string): boolean => {
+		forgetHomed(reg, 0, log.length as int32);
+		reg.homedLog = null;
+		r.late.set(modPath, why);
+		return false;
+	};
+	let open: OpenUnit;
+	try {
+		open = openFullUnit(probe.body, modPath, ctx, reg);
+	} catch (e) {
+		return miss(`its unit does not open: ${(e as Error).message}`);
+	}
+	const missing = unresolvedNames(open, reg);
+	if (missing.length > 0) return miss(`names ${missing[0]}${missing.length > 1 ? ` and ${missing.length - 1} more` : ""}, which no unit before it in this build holds`);
+	try {
+		linkOpenUnit(open, reg);
+		settleOpenUnit(open);
+	} catch (e) {
+		return miss(`its unit does not link: ${(e as Error).message}`);
+	}
+	for (const it of probe.items) {
+		const now = itemIdentityNow(reg, it[0], it[1]);
+		if (now != it[2]) return miss(`${it[1]}: stored ${it[2]}, now ${now == "" ? "absent" : now}`);
+	}
+	for (const row of probe.moves) {
+		const key = rowPart(row, 1);
+		if (!reg.homes.symsByName.has(key)) return miss(`a flag move names ${key}, which no unit before it in this build holds`);
+	}
+	reg.homedLog = null;
+	r.opened.set(modPath, open);
+	r.loaded.set(modPath, openUnitPub(open));
+	r.moves.set(modPath, probe.moves);
+	r.homed.set(modPath, log);
+	return true;
+}
+
+// A unit that was read to be compared and not used leaves no name behind.
+export function dropLoadedAnalysed(r: AReuse, modPath: string, reg: LoweredHomes): void {
+	const log = r.homed.get(modPath);
+	if (log == null) return;
+	reg.homedLog = log;
+	forgetHomed(reg, 0, log.length as int32);
+	reg.homedLog = null;
+	r.homed.delete(modPath);
+}
+
+// The flags the analysis of a module added to symbols of other modules that its tree names, as its unit stored them.
+export function applyAnalysedMoves(r: AReuse, modPath: string, reg: LoweredHomes): void {
+	for (const row of r.moves.get(modPath)!) {
+		const key = rowPart(row, 1);
+		const sym = reg.homes.symsByName.get(key);
+		if (sym == null) throw new Error(`internal: ${modPath} adds flags to ${key}, which no unit of this build holds`);
+		for (const f of rowPart(row, 2).split(",")) if (f != "") sym.symFlags = sym.symFlags.incl(parseInt(f) as SymbolFlag);
+	}
+}
+
 export function reuseLine(r: AReuse, total: int32): string {
 	const parts: string[] = [];
 	for (const k of r.reasons.keys()) parts.push(`[${k}]x${r.reasons.get(k)}`);
@@ -673,10 +764,11 @@ export function lateCheckAnalysedReuse(r: AReuse, reg: LoweredHomes): void {
 }
 
 // Lists the modules that are green, those that failed the late check as red, and stops the build naming a green module whose analysed tree is not the one its stored unit holds.
-export function finishAnalysedReuse(r: AReuse, verify: boolean): void {
+export function finishAnalysedReuse(r: AReuse, verify: boolean, applied: boolean): void {
 	for (const modPath of r.candidates) {
 		const miss = r.late.get(modPath);
 		if (miss != null) {
+			if (applied && r.loaded.has(modPath)) throw new Error(`internal: ${modPath} was read from its stored unit and then found not to stand (${miss}); the build cannot go back to analysing it`);
 			r.green.delete(modPath);
 			r.reasons.set("late miss", (r.reasons.get("late miss") ?? 0) + 1);
 			r.finalListing.push(`analysed reuse: late miss ${modPath} (${miss})`);
@@ -685,9 +777,16 @@ export function finishAnalysedReuse(r: AReuse, verify: boolean): void {
 		}
 		if (verify) {
 			const stored = r.green.get(modPath)!;
-			const now = r.analysedDigest.get(modPath);
+			const made = r.encoded.get(modPath);
+			const now = made != null ? made.treeDigest : r.analysedDigest.get(modPath);
 			if (now == null) throw new Error(`internal: ${modPath} was called green from its stored unit and was not analysed`);
 			if (stored != now) throw new Error(`internal: ${modPath} was called green from its stored unit and its analysed tree has digest ${now}, the unit's ${stored}`);
+			const read = r.loaded.get(modPath);
+			if (read != null) {
+				const readDigest = lowerDigest(loweredTreeText(read.tree));
+				if (readDigest != now) throw new Error(`internal: ${modPath} was read from its stored unit as a tree with digest ${readDigest} and analyses to ${now}`);
+				r.readVerified += 1;
+			}
 			r.verified += 1;
 		}
 		r.finalListing.push(`analysed reuse: green ${modPath}`);
@@ -739,7 +838,7 @@ function checkFullUnits(dir: string, mods: LoweredAToWrite[], guards: LoweredGua
 	for (let i = 0; i < mods.length; i += 1) {
 		const m = mods[i];
 		const back = openUnitPub(opens[i]);
-		const body = encodeLowered(m.modPath, back.tree, m.ctx, again, back.pub, null, null, new LoweredRefs());
+		const body = encodeLowered(m.modPath, back.tree, m.ctx, again, back.pub, null, null, new LoweredRefs(), fresh);
 		if (body != probes[i].body) {
 			differ += 1;
 			if (named.length < 4) named.push(`${m.modPath}: ${firstDifference(probes[i].body, body)}`.substring(0, 400) + ` [${namedRowsMoved(probes[i].body, body)}] ${claimedNow(opens[i], again, probes[i].body, body)}`);
@@ -749,10 +848,37 @@ function checkFullUnits(dir: string, mods: LoweredAToWrite[], guards: LoweredGua
 	return `${mods.length} units linked among themselves, ${unresolved} unresolved names, ${texts.length} read and written again to the same bytes`;
 }
 
-export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config: string, compiler: string, check: LoweredHomes | null, ceiling: ACeiling | null = null, reuse: AReuse | null = null): string {
+export class AEncoded {
+	body: string = "";
+	owners: string[][] = [];
+	items: string[][] = [];
+	id: string = "";
+	treeDigest: string = "";
+	pub: LoweredPub = new LoweredPub();
+}
+
+function encodeAnalysedUnit(m: LoweredAToWrite, reg: LoweredHomes, named: LoweredHomes | null): AEncoded {
+	if (!m.pub.full) throw new Error(`internal: the stage-A unit of ${m.modPath} is written without the head, tail and analysis rows`);
+	const out = new AEncoded();
+	const refs = new LoweredRefs();
+	out.body = encodeLowered(m.modPath, m.tree, m.ctx, reg, m.pub, null, null, refs, named);
+	out.owners = ownerRows(refs);
+	out.items = itemRows(refs);
+	out.id = loweredTextId(out.body);
+	out.treeDigest = lowerDigest(loweredTreeText(m.tree));
+	out.pub = m.pub;
+	return out;
+}
+
+// The unit of a module analysed in this build, made right after its analysis, so the names it claims are held for the modules after it that name them.
+export function encodeAnalysedAt(r: AReuse, m: LoweredAToWrite, reg: LoweredHomes): void {
+	r.encoded.set(m.modPath, encodeAnalysedUnit(m, reg, reg));
+}
+
+export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config: string, compiler: string, check: LoweredHomes | null, ceiling: ACeiling | null = null, reuse: AReuse | null = null, named: LoweredHomes | null = null, shared: boolean = false): string {
 	const made = ensureDir(dir);
 	if (!made.ok) throw new Error(`internal: the lowered unit directory ${dir} cannot be made`);
-	const reg = new LoweredHomes();
+	const reg = shared && named != null ? named : new LoweredHomes();
 	let bytes = 0;
 	const t0 = performance.now();
 	const guards: LoweredGuard[] = [];
@@ -760,26 +886,21 @@ export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config:
 	const itemLists: string[][][] = [];
 	const bodies: string[] = [];
 	for (const m of mods) {
-		if (!m.pub.full) throw new Error(`internal: the stage-A unit of ${m.modPath} is written without the head, tail and analysis rows`);
 		const guard = new LoweredGuard();
 		guard.source = loweredSourceDigest(m.rawSource);
 		guard.config = config;
 		guard.compiler = compiler;
 		guard.key = m.key;
 		guards.push(guard);
-		const refs = new LoweredRefs();
-		const body = encodeLowered(m.modPath, m.tree, m.ctx, reg, m.pub, null, null, refs);
-		const owners = ownerRows(refs);
-		owned.push(owners);
-		const items = itemRows(refs);
-		itemLists.push(items);
-		const id = loweredTextId(body);
-		const treeDigest = lowerDigest(loweredTreeText(m.tree));
-		if (ceiling != null) compareStored(ceiling, dir, m, guard, treeDigest);
-		const text = encodeUnit(m, guard, owners, items, body, id, treeDigest);
+		const held = reuse == null ? null : reuse.encoded.get(m.modPath);
+		const enc = held != null ? held : encodeAnalysedUnit(m, reg, named);
+		owned.push(enc.owners);
+		itemLists.push(enc.items);
+		if (ceiling != null) compareStored(ceiling, dir, m, guard, enc.treeDigest);
+		const text = encodeUnit(m, guard, enc.owners, enc.items, enc.body, enc.id, enc.treeDigest);
 		publishUnitFile(loweredAFile(dir, m.modPath, m.key), m.modPath, text);
 		bytes += text.length;
-		bodies.push(body);
+		bodies.push(enc.body);
 	}
 	if (reuse != null) lateCheckAnalysedReuse(reuse, reg);
 	const t1 = performance.now();

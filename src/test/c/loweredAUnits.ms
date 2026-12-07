@@ -400,7 +400,7 @@ test "a candidate that names an item with another identity than it was stored wi
 	r.producers.set("above.ms", ["other.ms"]);
 	for (const n of names) r.green.set(n, "d");
 	lateCheckAnalysedReuse(r, reg);
-	finishAnalysedReuse(r, false);
+	finishAnalysedReuse(r, false, false);
 	assert r.finalListing.includes("analysed reuse: green same.ms"), r.finalListing.join("\n");
 	for (const n of ["other.ms", "absent.ms", "above.ms"]) {
 		assert !r.finalListing.includes(`analysed reuse: green ${n}`), `${n} is listed green`;
