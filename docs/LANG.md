@@ -3776,6 +3776,19 @@ Measured 2026-12-07 on an rtx candidate with `when (asan) { console.log("asan");
 > `@target` never gated anything (the name was accepted, the filter was never
 > written); `@platform` gated directives only. Both now raise an error pointing here.
 
+### `@intDefine` — a const that takes a define
+
+```typescript
+@intDefine const drcLedgerSetSize: uint64 = 1048576;
+let set: uint8[drcLedgerSetSize];
+```
+
+`-d:drcLedgerSetSize=65536`, or `drcLedgerSetSize: 65536` in the `defines` of `build.ms`, gives the const that value; with no define of that name it keeps its initializer. The define is the const's own name and the value is an ordinary compile-time integer constant, so it folds wherever a const with a literal initializer folds (a fixed array's dimension, arithmetic). It is a port of the reference's `{.intdefine.}` const; a `when` is cut at parse from the define table (§Flags), so `when (drcLedgerSetSize == 65536)` reads the define's text and is false when the initializer is in use.
+
+Only a module-level `const` with an integer type (`int8` to `uint64`) and an integer literal initializer takes it; any other place is an error naming the case (`@intDefine applies to a module-level const`, `takes an integer type`, `takes an integer literal initializer`, `takes no arguments`). A define that is not a decimal integer (`abc`, `0x10`, `1.5`, empty, or a valueless `-d:N`, which is `true`) is an error naming the const and the text, as in the reference. A value outside the declared type is an error too, where the reference keeps it (its `int8` const printed 200 for `-d:N=200`); a sign and `_` between digits are accepted as the reference's `parseInt` does.
+
+Measured 2026-12-07 on an rtx candidate (tree of this change), `@intDefine const N: uint64 = 4; const buf: uint8[N] = [0, 0, 0, 0]; console.log(`len ${buf.length}`);`: `msc run` prints `len 4`, and `len 6` with `-d:N=6`, on C, `--target=js` and `--target=raiser` alike; the installed compiler refuses it on all three with `Decorators are not valid here`. Corpus `intDefineSizesAnArray` (a `build.ms` define of 6) prints `6 9 12 defined` and `intDefineKeepsItsInitializer` prints `4 9 8 default` on the same three backends. `src/test/lang/intDefine.ms` asserts `msSizedArray_uint8_t_4` and `msSizedArray_uint8_t_6` in the emitted C, the refusals above (`was set to 256, outside uint8`, `was set to an invalid integer: 'abc'`), and was red on the old checker sources (7 of 7 failed) and green on the new (5952 of 5952 tests in the run). Not measured: `strdefine` and `booldefine` (not ported), a `--hcr` build, macOS and Windows.
+
 ## Hot Code Reload (`--hcr`)
 
 `msc run --hcr app.ms` builds the program as one native image per module, starts it under
