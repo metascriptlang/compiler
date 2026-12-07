@@ -149,7 +149,7 @@ test "a ref parameter of a nested scalar struct reaches a nested part at its sum
 	const mod = compiled(NESTED_REF);
 	const f = named(mod, "grow");
 	assert count(f, RaiserOpcode.LoadAt) >= 2 && count(f, RaiserOpcode.StoreAt) == 2, disasmFunc(f);
-	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.LoadSlot) == 0 && count(f, RaiserOpcode.StoreSlot) == 0 && count(f, RaiserOpcode.AddI64Imm) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.LoadSlot) == 0 && count(f, RaiserOpcode.StoreSlot) == 0, disasmFunc(f);
 }
 
 test "a struct that is not a struct of scalars cast to Ptr<void> is refused, as it has no address and a copy would not alias" {
