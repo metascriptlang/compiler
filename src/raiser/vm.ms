@@ -11,7 +11,7 @@ import {
 import {
 	RaiserValue, RaiserValueKind, RaiserHeapKind, kindFitsClass, readDyn, heapAllocBox, heapBoxValue, heapBoxRc, heapBoxSetRc, heapBoxSetValue, makeHandle, handleIndex, handleHeapKind, handleTag, handleKind, handleValue, bothInternedConstants, rcDecUnlessLast, rcFreeLastPlainCell,
 	heapAllocViewAs, raiserNil, raiserInt, raiserFloat, raiserBool, raiserConstString, raiserArray, raiserToString,
-	RaiserArrayHeap, createArrayHeap, heapAllocArray, heapAllocArrayOf, arrayRefusal, arrayHoldsHandles, arrayHeldCount, arrayHeldAt, arrayHeldRemove, arrayHeldStore, arrayHeldInsert, arrayHeldReverse, arrayHeldSort, heapAllocView, heapArrayIsView, isSeqHandle, addressOfHandle, raiserAddress, seqCellOf, heapArrayClass, heapArrayCyclic, heapArrayUncounted, heapArrayUnowned, heapUnownedRc, heapUnownedElements, heapKeepsHusk, heapIsDeadToEdges, heapArraySetFlags, heapAllocArrayLike, heapArrayRc, heapArrayGet, heapArraySet, heapArrayPush, heapArraySetLen, heapArrayLen,
+	RaiserArrayHeap, createArrayHeap, heapAllocArray, heapAllocArrayOf, arrayRefusal, arrayHoldsHandles, arrayHeldCount, arrayHeldAt, arrayHeldRemove, arrayHeldStore, arrayHeldInsert, arrayHeldReverse, arrayHeldSort, heapAllocView, heapArrayIsView, isSeqHandle, addressOfHandle, addressHandle, raiserAddress, seqCellOf, heapArrayClass, heapArrayCyclic, heapArrayUncounted, heapArrayUnowned, heapUnownedRc, heapUnownedElements, heapKeepsHusk, heapIsDeadToEdges, heapArraySetFlags, heapAllocArrayLike, heapArrayRc, heapArrayGet, heapArraySet, heapArrayPush, heapArraySetLen, heapArrayLen,
 	RaiserObjectHeap, RaiserObjectData, RaiserClassType, createClassType, fieldNameIs, appendField, fieldIndex, fieldValueAt, fieldStoreAt, fieldRefusal, objectFieldCount, fieldNameAt, layOutObject, slotKind, createStructHeap, heapAllocObject, raiserObject, heapObjectGetField, raiserIsInstance, RAISER_NO_CLASS, heapSeqHandles, heapObjectCellHandles,
 	heapNewObjectCell, isInlineField, swapInlineField, setClassPlacement, objectCellHandle, objectCellFieldValue, objectCellStoreField, OWNED_BY_RECEIVER_RC, isObjectCell, objectCellClass, heapObjectClass, heapObjectFieldIndex, heapObjectFieldValueAt, heapObjectFieldNameAt, heapObjectFieldCount, heapObjectFieldRefusal, heapObjectStoreFieldAt, heapObjectAppendField, heapObjectSetRc, heapObjectLaidCount,
 	raiserFuture, raiserElemAddr, raiserFieldAddrAt, fieldAddrName, heapObjectSetField, heapAllocString, heapStringText, heapStringLive, stringHandleRc, heapBoxLive,
@@ -4503,6 +4503,7 @@ function vmStepHeap(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: in
 				},
 		RaiserOpcode.Box => {
 			if ((ia & 7) == CLS_REF) vmBoxAddress(vm, ia, ib);
+			else if (ic != 0 && (ia & 7) == CLS_DYN) setRegConform(vm, ia, typedAddress(vm.regs.slots[absOf(vm, ib)], ic - 1));
 			else setRegConform(vm, ia, getReg(vm, ib));
 		},
 		RaiserOpcode.Unbox => {
@@ -5785,14 +5786,54 @@ function vmHandleLoadDeref(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void 
 		held = heapArrayGet(vm.arrayHeap, ptr.intVal, ptr.floatVal as int64);
 	} else if (ptr.kind == RaiserValueKind.FieldAddr) {
 		held = heapObjectGetField(vm.arrayHeap, vm.objectHeap, ptr.intVal, fieldAddrName(ptr));
+	} else if (ptr.kind == RaiserValueKind.Address) {
+		vmLoadTyped(vm, ia, ptr);
+		return;
 	} else if (ptr.kind == RaiserValueKind.Nil) {
 		vmError(vm, "attempt to read through a nil pointer"); return;
 	}
 	setRegConform(vm, ia, held);
 }
 
+// The location of a scalar that sits in memory: an Address value whose float part names the width and signedness of what is there, which
+// is how a ref of a scalar part of a struct held in a cell is passed on.
+function typedAddress(address: int64, kind: int32): RaiserValue {
+	return { kind: RaiserValueKind.Address, intVal: addressHandle(address), floatVal: kind as number };
+}
+
+function vmLoadTyped(vm: RaiserVM, ia: int32, ptr: RaiserValue): void {
+	const kind = ptr.floatVal as int64;
+	const at = addressOfHandle(ptr.intVal);
+	const cls = ia & 7;
+	if (cls != CLS_WORD && cls != CLS_FLOAT && cls != CLS_BOOL) { vmError(vm, `internal: a typed address is read into a Word, Float or Bool register, not ${cls as RaiserRegClass}`); return; }
+	when (mode != "danger") {
+		const why = vmAddressRefusal(vm, 0, at, kindWidth(kind), false, "LoadDeref");
+		if (why != "") { vmError(vm, why); return; }
+	}
+	const value = ((WORD_KINDS >> kind) & 1) != 0 ? ld64(at) : loadNarrow(at, kind);
+	vm.regs.slots[absOf(vm, ia)] = cls == CLS_BOOL ? (value == 0 ? 0 : 1) : value;
+}
+
+function vmStoreTyped(vm: RaiserVM, ptr: RaiserValue, ic: int32): void {
+	const kind = ptr.floatVal as int64;
+	const at = addressOfHandle(ptr.intVal);
+	const cls = ic & 7;
+	if (cls != CLS_WORD && cls != CLS_FLOAT && cls != CLS_BOOL) { vmError(vm, `internal: a typed address is written from a Word, Float or Bool register, not ${cls as RaiserRegClass}`); return; }
+	when (mode != "danger") {
+		const why = vmAddressRefusal(vm, 0, at, kindWidth(kind), true, "StoreDeref");
+		if (why != "") { vmError(vm, why); return; }
+	}
+	const value = vm.regs.slots[absOf(vm, ic)];
+	if (((WORD_KINDS >> kind) & 1) != 0) st64(at, value);
+	else storeNarrow(at, kind, value);
+}
+
 function vmHandleStoreDeref(vm: RaiserVM, func: RaiserFunction, pc: int32, ia: int32, ib: int32, ic: int32): void {
 	const ptr = getDyn(vm, ia);
+	if (ptr.kind == RaiserValueKind.Address) {
+		vmStoreTyped(vm, ptr, ic);
+		return;
+	}
 	const held = getReg(vm, ic);
 	const val = ptr.kind == RaiserValueKind.RegAddr || ptr.kind == RaiserValueKind.GlobalAddr ? held : readDyn(vm.arrayHeap, held);
 	if (ptr.kind == RaiserValueKind.RegAddr || ptr.kind == RaiserValueKind.GlobalAddr) {
@@ -11498,6 +11539,27 @@ test "an object cell and an address are one location when the address is the cel
 	assert sameLocationOfCellAndAddressAt(0, false) == "1", sameLocationOfCellAndAddressAt(0, false);
 	assert sameLocationOfCellAndAddressAt(8, true) == "0", sameLocationOfCellAndAddressAt(8, true);
 	assert sameLocationOfCellAndAddressAt(8, false) == "0", sameLocationOfCellAndAddressAt(8, false);
+}
+
+test "a typed address is a location LoadDeref reads and StoreDeref writes with the width it names" {
+	const word = RaiserRegClass.Word;
+	const pt = createClassType("Pt", -1, [], ["x", "y"], [word, word]);
+	const main = mainWithClasses([
+		raiserABC(RaiserOpcode.NewObject, 0, 1, 0),
+		raiserABC(RaiserOpcode.AddrCell, 2, 0, 0),
+		raiserABC(RaiserOpcode.AddI64Imm, 3, 2, immField(8)),
+		raiserABC(RaiserOpcode.Box, 4, 3, (MemKind.I32 as int32) + 1),
+		raiserABC(RaiserOpcode.LoadInt, 5, immField(-7), 0),
+		raiserABC(RaiserOpcode.StoreDeref, 4, 0, 5),
+		raiserABC(RaiserOpcode.LoadDeref, 6, 4, 0),
+		frameField(RaiserOpcode.LoadAt, 7, 2, 8, MemKind.I32),
+		raiserABC(RaiserOpcode.RcDec, 0, 0, 0),
+		raiserABC(RaiserOpcode.AddI64, 6, 6, 7),
+		raiserABC(RaiserOpcode.Halt, 6, 0, 0),
+	], [RaiserRegClass.Ref, word, word, word, RaiserRegClass.Dyn, word, word, word], [pt], ["x", "y"]);
+	const vm = execModule(createRaiserModule("typedAddress", [main], 0));
+	assert vm.error == "" && vm.exitValue.intVal == -14, `${vm.error} ${vm.exitValue.intVal}`;
+	assert vmLiveCount(vm) == 0, `${vmLiveCount(vm)}`;
 }
 
 test "AssignInPlace swaps the bytes of an inline field with its source's and frees the source" {

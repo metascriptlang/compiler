@@ -910,7 +910,7 @@ function heldFromWord(cls: RaiserRegClass, w: int64): RaiserValue {
 const DYN_KIND_MASK: int64 = 255;
 
 function isAddrKind(kind: RaiserValueKind): boolean {
-	return kind == RaiserValueKind.ElemAddr || kind == RaiserValueKind.FieldAddr;
+	return kind == RaiserValueKind.ElemAddr || kind == RaiserValueKind.FieldAddr || kind == RaiserValueKind.Address;
 }
 
 function dynKindWord(val: RaiserValue): int64 {

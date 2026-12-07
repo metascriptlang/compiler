@@ -1735,6 +1735,12 @@ function compileAddress(s: RaiserCompState, place: Node): int32 {
 		return dest;
 	} else if (place.kind == NodeKind.MemberExpr) {
 		const d = place.data as MemberExprData;
+		const part = inlinePartOf(s, place);
+		if (part != null) {
+			const address = inlineAddressAt(s, compileFieldOwner(s, part.owner), placeOffset(part.place) as number);
+			emitInst(s, raiserABC(RaiserOpcode.Box, dest, address, (part.place & 15) + 1));
+			return dest;
+		}
 		const objReg = compileExpr(s, d.object);
 		emitInst(s, raiserABC(RaiserOpcode.AddrField, dest, objReg, addConst(s, raiserConstString(d.property))));
 		return dest;
