@@ -287,6 +287,7 @@ export enum BuiltinKind {
 	None,
 	Array,
 	AsBytes,
+	AtomicCell,
 	BoxArc,
 	BoxLocked,
 	BoxRefArray,

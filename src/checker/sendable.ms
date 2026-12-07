@@ -6,7 +6,7 @@ import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf, decoratorNamed } from "./decoratorHelpers";
 import { CheckerContext, DispatchRegistry, addError, addWarning, dispatchEntryFor, dispatchOverridesFor, isGenericFn, isOutsideResolvedStd } from "./context";
 import { isAsyncFunctionNode } from "./freestanding";
-import { Effect, EffectCause, FreshScope, isImmortalModuleConst, moduleSourceOf, aliasTarget, boundRoutine, callEffect, deferEffectCheck, isFreshValue, newEffect, peelView, receiverOf, receiverLentUse, routineEffect, walkEffect, walkWithViews } from "./effects";
+import { Effect, EffectCause, FreshScope, cellOperationReceiver, isImmortalModuleConst, moduleSourceOf, aliasTarget, boundRoutine, callEffect, deferEffectCheck, isFreshValue, newEffect, peelView, receiverOf, receiverLentUse, routineEffect, walkEffect, walkWithViews } from "./effects";
 import { constBindingInitializer } from "./constFold";
 import { MOVED_PREFIX, markConsumedName, symbolConsumeKey } from "./spawnAffinity";
 import { ScopeKind, SymbolFlag, hasFlag, setFlag, lookupSymbol, scopeHolding, isPromiseBuiltin } from "./symbol";
@@ -1213,6 +1213,9 @@ function walkForMutableCaptures(node: Node | null, params: string[], reported: s
 			const nested = routineParamsAndBody(node);
 			walkForMutableCaptures(nested.body, params.concat(nested.params), reported, ctx, by, via);
 		},
+		NodeKind.CallExpr when (cellOperationReceiver(node!) != null) => {
+			for (const arg of (node.data as CallExprData).arguments) walkForMutableCaptures(arg, params, reported, ctx, by, via);
+		},
 		NodeKind.Identifier => {
 			reportMutableCapture(node, false, params, reported, ctx, by);
 			reportBoundCapture(node, ctx, by, via);
@@ -2062,7 +2065,7 @@ function requireSpawnSafe(ctx: CheckerContext, fn: Node, runs: string, at: Node)
 	});
 }
 
-const MODULE_STATE_RULE = "; module state crosses threads only as a const value, a Locked<T> or an Arc<T>";
+const MODULE_STATE_RULE = "; module state crosses threads only as a const value, a Locked<T> or an Arc<T>, or an Atomic<T> used through its operations";
 
 export function checkActorStoredClosures(actorName: string, body: Node[]): void {
 	for (const raw of body) {

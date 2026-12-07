@@ -14,6 +14,7 @@ export type AtomicPlain<T> = T extends int32 ? (int32 extends T ? T : "Atomic<T>
 when (js || raiser) {
 	export type Cell<T> = T;
 
+	@builtin("AtomicCell")
 	export struct Atomic<T extends AtomicPlain<T>> {
 		private value: Cell<T>;
 	}
@@ -117,6 +118,7 @@ when (js || raiser) {
 		: T extends boolean ? AtomicBool
 		: never;
 
+	@builtin("AtomicCell")
 	export struct Atomic<T extends AtomicPlain<T>> {
 		private value: Cell<T>;
 	}
