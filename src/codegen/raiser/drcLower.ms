@@ -5,7 +5,8 @@ import { isMaybeType, isStructType, isIterator, isIteratorResult, needsValueCopy
 import { RaiserOpcode, RaiserRegClass, inRefFile, raiserABC } from "../../raiser/bytecode";
 import { raiserConstString, raiserNil, RaiserValueKind } from "../../raiser/value";
 import { RaiserCompState, emitInst, allocBlock, allocDyn, allocRef, allocWord, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, allocBool, allocReg, classOfReg, resolveLocal, resolveGlobal, addConst, getRaiserModulePath } from "./context";
-import { getOpByKey } from "../c/types";
+import { getOpByKey, requireOpByKey } from "../c/types";
+import { makeCall, makeTypedIdentResolved } from "../../transform/util";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
 import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf, maybePayloadRunsCopyHook } from "../../transform/lowering/destructorLifting";
@@ -378,6 +379,37 @@ function isArraySink(call: CallExprData): boolean {
 	return type != null && (isSizedArrayType(type) || isArrayType(type)) && !runsDistinctHook(call, type) && isOpOf(type, AttachedOp.AttachedSink, sym);
 }
 
+function isDistinctSink(call: CallExprData): boolean {
+	const sym = call.callee.resolvedSym;
+	if (sym == null || !hasFlag(sym, SymbolFlag.GeneratedOp) || call.arguments.length != 2) return false;
+	const type = skipModifier(placeOf(call.arguments[0]).nodeType);
+	return type != null && isCellType(type) && runsDistinctHook(call, type) && getOpByKey(type, AttachedOp.AttachedSink) == sym;
+}
+
+function isHookedDistinctSink(call: CallExprData): boolean {
+	return isDistinctSink(call) && userHookAt(placeOf(call.arguments[0]).nodeType!, AttachedOp.AttachedSink) == null;
+}
+
+function isUserSinkOfDistinct(call: CallExprData): boolean {
+	return isDistinctSink(call) && userHookAt(placeOf(call.arguments[0]).nodeType!, AttachedOp.AttachedSink) != null;
+}
+
+// The reference's sink of a type with its own destroy is `=destroy(dest)` then the store of the source's bits; the held cell is
+// destroyed whole before the source's cell takes its place, so the hook sees the value the slot held.
+function emitHookedDistinctSink(s: RaiserCompState, call: Node, d: CallExprData): void {
+	const name = d.callee.resolvedSym!.name;
+	const dest = d.arguments[0];
+	emitMaterialize(s, name, dest);
+	const held = refRegister(s, name, dest);
+	const incoming = refRegister(s, name, d.arguments[1]);
+	emitInst(s, raiserABC(RaiserOpcode.BneR, held, incoming, 1));
+	const toEnd = emitJumpPlaceholder(s);
+	const destroy = makeCall(makeTypedIdentResolved(requireOpByKey(skipModifier(placeOf(dest).nodeType)!, AttachedOp.AttachedDestructor), null, call.location), [dest], call.location);
+	compileExpr(s, destroy);
+	emitPlaceStore(s, name, placeOf(dest), incoming);
+	patchJumpTo(s, toEnd, codeLen(s));
+}
+
 function isCopyIntoAggregate(call: CallExprData): boolean {
 	const sym = call.callee.resolvedSym;
 	if (sym == null || !hasFlag(sym, SymbolFlag.GeneratedOp) || call.arguments.length != 2) return false;
@@ -501,6 +533,10 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 		patchJumpTo(s, toEnd, codeLen(s));
 		return true;
 	}
+	if (isHookedDistinctSink(d)) {
+		emitHookedDistinctSink(s, call, d);
+		return true;
+	}
 	if (isLiftedCellSink(d)) {
 		emitSink(s, d.callee.resolvedSym!.name, d.arguments[0], d.arguments[1]);
 		return true;
@@ -516,8 +552,9 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 		emitCopyValue(s, d.callee.resolvedSym!.name, d.arguments[0], d.arguments[1]);
 		return true;
 	}
-	if (isLiftedCellOp(d, AttachedOp.AttachedAsgn) || isLiftedCellOp(d, AttachedOp.AttachedSink) || isSizedArrayCopy(d) || isCopyIntoAggregate(d)) emitMaterialize(s, d.callee.resolvedSym!.name, d.arguments[0]);
-	if (isLiftedCellOp(d, AttachedOp.AttachedSink)) {
+	const userSinkOfDistinct = isUserSinkOfDistinct(d);
+	if (isLiftedCellOp(d, AttachedOp.AttachedAsgn) || isLiftedCellOp(d, AttachedOp.AttachedSink) || userSinkOfDistinct || isSizedArrayCopy(d) || isCopyIntoAggregate(d)) emitMaterialize(s, d.callee.resolvedSym!.name, d.arguments[0]);
+	if (isLiftedCellOp(d, AttachedOp.AttachedSink) || userSinkOfDistinct) {
 		compileExpr(s, call);
 		const source = localOfPlace(s, placeOf(d.arguments[1]));
 		if (source >= 0) {
