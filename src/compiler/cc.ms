@@ -810,6 +810,7 @@ export function trimRootList(opts: CliOptions): string[] {
 }
 
 const MACOS_MAIN_THREAD_STACK_16MB = "-Wl,-stack_size,0x1000000";
+const WINDOWS_MAIN_THREAD_STACK_16MB = "-Wl,--stack,16777216";
 
 // Build link-phase flags (adds passL + strip on top of compile flags).
 //
@@ -861,6 +862,7 @@ export function cliLinkFlags(base: string, opts: CliOptions, forceExe: boolean =
 		if (!isZigCC(getCompilerName(opts.ccCompiler, opts.ccBinary))) {
 			flags = appendFlag(flags, "-Wl,-Bstatic -lpthread");
 		}
+		if (opts.ccCompiler == CC_PREPARED && !flags.split(" ").includes("-shared")) flags = appendFlag(flags, WINDOWS_MAIN_THREAD_STACK_16MB);
 	} else if (opts.targetOs == "darwin" || opts.targetOs == "macos") {
 		flags = appendFlag(flags, "-Wl,-dead_strip");
 		if (opts.ccCompiler == CC_PREPARED && !flags.split(" ").includes("-shared")) flags = appendFlag(flags, MACOS_MAIN_THREAD_STACK_16MB);
@@ -883,6 +885,20 @@ test "a prepared macOS executable asks for the 16 MB main-thread stack, a librar
 	opts.ccCompiler = CC_PREPARED;
 	opts.targetOs = "linux";
 	assert !cliLinkFlags("", opts).contains("-stack_size");
+}
+
+test "a prepared Windows executable asks for the 16 MB main-thread stack, a library and other compilers do not" {
+	const opts = newCliOptions();
+	opts.targetOs = "windows";
+	opts.ccCompiler = CC_PREPARED;
+	assert cliLinkFlags("", opts).contains("-Wl,--stack,16777216");
+	opts.appMode = "lib";
+	assert !cliLinkFlags("", opts).contains("--stack");
+	assert cliLinkFlags("", opts, true).contains("-Wl,--stack,16777216");
+	opts.appMode = "console";
+	opts.ccCompiler = 0;
+	opts.ccBinary = "zig cc";
+	assert !cliLinkFlags("", opts).contains("--stack");
 }
 
 // Build all flags for single-file compile+link (cmdRun).
