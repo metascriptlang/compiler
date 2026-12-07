@@ -451,6 +451,24 @@ export function movesFromHookedLocal(node: Node, initializer: Node): boolean {
 	return userHookAt(node.nodeType, AttachedOp.AttachedWasMoved) != null;
 }
 
+// A nullable union of classes with its own onDestroy has no cell class to carry the hook: a held value runs the union's lifted destroy, which calls the hook and releases, and a null value runs none.
+function hookedBareUnionOfMaybe(type: Type | null): Type | null {
+	const held = skipModifier(type);
+	const payload = held != null && isMaybeType(held) ? skipModifier(held.typeReturn) : null;
+	return payload != null && payload.kind == TypeKind.Union && raiserBareUnion(payload) && userHookAt(payload, AttachedOp.AttachedDestructor) != null ? payload : null;
+}
+
+function emitHookedUnionDestroy(s: RaiserCompState, call: Node, d: CallExprData, union: Type): void {
+	const held = refRegister(s, d.callee.resolvedSym!.name, d.arguments[0]);
+	const isNil = allocBool(s);
+	emitInst(s, raiserABC(RaiserOpcode.IsKind, isNil, held, RaiserValueKind.Nil as number));
+	const run = emitBranchIfFalsy(s, isNil);
+	const toEnd = emitJumpPlaceholder(s);
+	patchJumpTo(s, run, codeLen(s));
+	compileExpr(s, makeCall(makeTypedIdentResolved(requireOpByKey(union, AttachedOp.AttachedDestructor), null, call.location), [d.arguments[0]], call.location));
+	patchJumpTo(s, toEnd, codeLen(s));
+}
+
 function isHooklessCellWasMoved(call: CallExprData): boolean {
 	const type = call.arguments.length == 1 ? placeOf(call.arguments[0]).nodeType : null;
 	return isCellHook(call, SymbolFlag.WasMovedOp) && type != null && userHookAt(type, AttachedOp.AttachedWasMoved) == null;
@@ -544,6 +562,11 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 	}
 	if (isCellHook(d, SymbolFlag.DestroyOp)) {
 		const hookName = d.callee.resolvedSym!.name;
+		const hookedUnion = hookedBareUnionOfMaybe(placeOf(d.arguments[0]).nodeType);
+		if (hookedUnion != null) {
+			emitHookedUnionDestroy(s, call, d, hookedUnion);
+			return true;
+		}
 		if (runsHookOnZeros(s, d.arguments[0])) emitMaterialize(s, hookName, d.arguments[0]);
 		emitInst(s, raiserABC(RaiserOpcode.RcDec, refRegister(s, hookName, d.arguments[0]), 0, 0));
 		emitClear(s, hookName, d.arguments[0], false);
