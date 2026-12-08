@@ -358,6 +358,7 @@ Gone (`git log main --diff-filter=D -- <path>` names the commit):
 | `core/stringCase.c`, `stringCaseTables.h` | `c48b0d21497` |
 | `core/abort.h` | `b2f2b0196de` |
 | `promise/moduleEval.c` | `0e5f1a6a8ac` (an empty file) |
+| `promise/selectorPoll.c` | the commit that adds `std/core/promise/selectorPoll.cms` (the WSAPoll selector, built for Windows only; the C's POSIX fallback for a target msc does not list is dropped; pin `src/test/c/selectorPollIsStd.ms`) |
 
 Reduced, the rest kept below: `os.h` 31 lines (`444fbd2db0f`; only the Windows release call);
 `net/socket.h` 687 to 230 lines (`10201ecea3a..fcbad015f9d`); `bigint/bigint.c` 34 lines
@@ -458,5 +459,5 @@ and this table follows it; the verdict for each was not re-read file by file tod
 headers and counts above. Not audited by this arc and given no verdict: `hcr.c`, `hcr.h`,
 `hcrEngine.h`, `hcrHost.c`, `hcrTls.h` (`docs/HCR.md`), `manualMm.h` and `bareHeap.h` (the
 `--mm=manual` manager and the `--os=bare` heap redirect),
-`types.h`, `solana/*`, `arbitrum/*`, `promise/thread.h`, `locked.h`, the selectors and
+`types.h`, `solana/*`, `arbitrum/*`, `promise/thread.h`, `locked.h` and
 `actor/*` internals.
