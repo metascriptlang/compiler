@@ -238,6 +238,23 @@ function words32(a: Readonly<uint32[12]>): uint64[] {
 	return out;
 }
 
+/** -m^-1 mod 2^64, the native backend's mPrime, computed here so the text does not depend on the backend that runs the generator. */
+function mPrime64(m: Readonly<uint32[12]>): uint64 {
+	const m0 = (m[0] as uint64) | ((m[1] as uint64) << 32);
+	let inv = m0;
+	for (let i = 0; i < 6; i++) inv *= (2 as uint64) - m0 * inv;
+	return (0 as uint64) - inv;
+}
+
+/** Whether the native backend takes the P-256 field kernels for this modulus: `p256Limbs` of the native build. */
+function isP256Prime(words: int32, m: Readonly<uint32[12]>): boolean {
+	const p256: uint32[] = [0xffffffff, 0xffffffff, 0xffffffff, 0, 0, 0, 1, 0xffffffff, 0, 0, 0, 0];
+	for (let i = 0; i < 12; i++) {
+		if (m[i] != p256[i]) return false;
+	}
+	return words == 8;
+}
+
 /** -m^-1 mod 2^32, the JavaScript backend's mPrime. */
 function mPrime32(m0: uint32): uint32 {
 	let inv = m0;
@@ -249,8 +266,8 @@ function moduleText(native: boolean, words: int32, r: Readonly<RawModulus>): str
 	const md = modulusOf(words, r);
 	const limbText = (name: string, a: Readonly<uint32[12]>, b: Limbs): string =>
 		native ? `\t\t${name}: ${wordsText(nativeWords(b), 3, 16, 3)},\n` : `\t\t${name}: ${wordsText(words32(a), 6, 8, 3)},\n`;
-	const mPrime = native ? `0x${md.mPrime.toString(16).padStart(16, "0")}` : `0x${mPrime32(r.m[0]).toString(16).padStart(8, "0")}`;
-	return `\t{\n\t\twords: ${words},\n${limbText("m", r.m, md.m)}\t\tp256: ${native && md.p256},\n\t\tmPrime: ${mPrime},\n`
+	const mPrime = native ? `0x${mPrime64(r.m).toString(16).padStart(16, "0")}` : `0x${mPrime32(r.m[0]).toString(16).padStart(8, "0")}`;
+	return `\t{\n\t\twords: ${words},\n${limbText("m", r.m, md.m)}\t\tp256: ${native && isP256Prime(words, r.m)},\n\t\tmPrime: ${mPrime},\n`
 		+ `${limbText("r2", r.r2, md.r2)}${limbText("one", r.one, md.one)}${limbText("invExp", r.invExp, md.invExp)}\t}`;
 }
 
