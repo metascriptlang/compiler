@@ -127,7 +127,7 @@ console.log(shape.name, shape.tag[1], shape.lim.m[1], names[0]);
 	assert c.ok;
 	assert c.value.contains("Oms_tag_konst_.b,"), "the array field is not a static cell";
 	assert c.value.contains("MS_STRLIT_FLAG | 2, { 7, 8 }");
-	assert c.value.contains(".lim = { .words = 2, .m = { 5U, 6U } }"), "the named struct const is not inlined as data";
+	assert c.value.contains(".lim = { .words = 2, .m = { { 5U, 6U } } }"), "the named struct const is not inlined as data";
 	assert !c.value.contains("msArrayPayloadNew(");
 	assert !c.value.contains("msStringArrayFromArr(");
 }
