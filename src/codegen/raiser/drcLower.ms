@@ -467,6 +467,7 @@ function emitHookedUnionDestroy(s: RaiserCompState, call: Node, d: CallExprData,
 	patchJumpTo(s, run, codeLen(s));
 	compileExpr(s, makeCall(makeTypedIdentResolved(requireOpByKey(union, AttachedOp.AttachedDestructor), null, call.location), [d.arguments[0]], call.location));
 	patchJumpTo(s, toEnd, codeLen(s));
+	emitClear(s, d.callee.resolvedSym!.name, d.arguments[0], false);
 }
 
 function isHooklessCellWasMoved(call: CallExprData): boolean {
