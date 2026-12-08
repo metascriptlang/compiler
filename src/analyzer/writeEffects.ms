@@ -611,8 +611,9 @@ function jsFieldPairName(n: Node): string | null {
 }
 
 function jsPairObjectType(object: Node): Type | null {
-	const t = baseLocal(object);
-	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
+	const t = baseLocal(jsCellPlace(object) ?? object);
+	if (t.kind != NodeKind.Identifier) return t.nodeType;
+	const sym = t.resolvedSym;
 	return sym != null && !hasFlag(sym!, SymbolFlag.JsCell) ? sym!.symbolType : null;
 }
 
