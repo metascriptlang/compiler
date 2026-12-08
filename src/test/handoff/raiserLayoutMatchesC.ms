@@ -79,7 +79,7 @@ function compileC(source: string): string {
 }
 
 function prelude(): string {
-	return "#include <stddef.h>\n#include <stdint.h>\n#include \"manual.h\"\n";
+	return "#include <stddef.h>\n#include <stdint.h>\n#define MSOS_BARE\n#include \"manual.h\"\n";
 }
 
 function pin(types: Type[], cTypes: string[], layouts: VmLayout[]): string {

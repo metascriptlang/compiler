@@ -366,7 +366,6 @@ export function genProjectDispatcher(
 	noMain: boolean,
 	outputs: CModuleOutput[],
 	plan: DynamicModulePlan = new DynamicModulePlan(),
-	manualMemory: boolean = false,
 ): string {
 	const b = createBuilder();
 	const emptyDatInits = new HashSet<string>();
@@ -382,7 +381,7 @@ export function genProjectDispatcher(
 
 	// Include stdint.h for int32_t, the runtime header for msOrcCollect, msTestErrorFlag + async futures
 	addLine(b, "#include <stdint.h>");
-	addLine(b, manualMemory ? "#include \"runtime/manual.h\"" : "#include \"runtime/core/system.h\"");
+	addLine(b, "#include \"runtime/core/system.h\"");
 	if (targetOs == "solana") addLine(b, "#include \"runtime/solana/solana.h\"");
 	const loadsItself = noMain && loadsLibraryItself(targetOs);
 	if (noMain) {
@@ -444,7 +443,7 @@ export function genProjectDispatcher(
 
 	// MsMain — exposed for targets where user provides own entry point
 	const mainBody: string[] = [];
-	if (claimsLoopThread(targetOs) && !manualMemory) mainBody.push(CLAIM_LOOP_THREAD);
+	if (claimsLoopThread(targetOs)) mainBody.push(CLAIM_LOOP_THREAD);
 	for (const line of ["  MsPreMainInner();", "  MsMainInner();", "  msTestErrorFlag();", "#ifdef MS_DRC_LEDGER", "  msOrcCollect();", "#endif"]) mainBody.push(line);
 	if (targetOs == "solana") addLine(b, "#ifdef MS_SOL_MAIN_NOINLINE\n__attribute__((noinline))\n#endif");
 	addLine(b, "MS_LIB_EXPORT void MsMain(void) {");
@@ -498,10 +497,8 @@ export function genProjectDispatcher(
 			addLine(b, "  cmdLine = argv;");
 			addLine(b, "  cmdCount = argc;");
 			addLine(b, "  MsMain();");
-			if (!manualMemory) {
-				addLine(b, "  msDrainAtExit();");
-				addLine(b, "  if (msReportOrphanFailures()) msProgramResult = 1;");
-			}
+			addLine(b, "  msDrainAtExit();");
+			addLine(b, "  if (msReportOrphanFailures()) msProgramResult = 1;");
 			addLine(b, "  MsDestroyGlobals();");
 			addLine(b, "  return msProgramResult;");
 			addLine(b, "}");
@@ -516,10 +513,8 @@ export function genProjectDispatcher(
 			addLine(b, "  cmdCount = argc;");
 			addLine(b, "  gEnv = env;");
 			addLine(b, "  MsMain();");
-			if (!manualMemory) {
-				addLine(b, "  msDrainAtExit();");
-				addLine(b, "  if (msReportOrphanFailures()) msProgramResult = 1;");
-			}
+			addLine(b, "  msDrainAtExit();");
+			addLine(b, "  if (msReportOrphanFailures()) msProgramResult = 1;");
 			addLine(b, "  MsDestroyGlobals();");
 			addLine(b, "  return msProgramResult;");
 			addLine(b, "}");
@@ -696,14 +691,13 @@ test "dispatcher follows dependency order regardless of result order" {
 	assert bareEntry.indexOf(`${emptyName}__Init000();`) >= 0;
 }
 
-test "a manual-memory main includes the manual runtime and claims and drains no event loop, as it has no dispatcher" {
+test "a hosted main includes the one runtime header and never the manual one, whatever the memory mode" {
 	const entry = new CModuleOutput();
 	entry.modulePath = "test/entry";
 	entry.hasInit = true;
-	const out = genProjectDispatcher([entry.modulePath], entry.modulePath, "linux", false, [entry], new DynamicModulePlan(), true);
-	assert out.indexOf("#include \"runtime/manual.h\"") >= 0 && out.indexOf("runtime/core/system.h") < 0;
-	assert out.indexOf("msClaimLoopThread") < 0 && out.indexOf("msDrainAtExit") < 0 && out.indexOf("msReportOrphanFailures") < 0;
-	assert out.indexOf("  msTestErrorFlag();") >= 0;
+	const out = genProjectDispatcher([entry.modulePath], entry.modulePath, "linux", false, [entry]);
+	assert out.indexOf("#include \"runtime/core/system.h\"") >= 0 && out.indexOf("runtime/manual.h") < 0;
+	assert out.indexOf("  msDrainAtExit();") >= 0;
 }
 
 test "every main drains at exit through the hook a facility arms, so a program with no async work links no event loop" {

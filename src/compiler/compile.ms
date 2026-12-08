@@ -1258,7 +1258,7 @@ function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
 	job.timers.macro = job.timers.macro + (performance.now() - _tmc0);
 	flowStop("a2.macro", _fmc0);
-	if (refusesAsync(opts.targetOs, opts.gcMode) && !(job.stdPath != "" && modPath.startsWith(job.stdPath))) {
+	if (refusesAsync(opts.targetOs) && !(job.stdPath != "" && modPath.startsWith(job.stdPath))) {
 		for (const hitNode of collectFreestandingAsync(comptimeResolved)) {
 			const hitLoc = freestandingAsyncLoc(hitNode);
 			job.fsAsyncHits.push({ modPath, source: job.source, line: hitLoc.line, column: hitLoc.column });
@@ -3108,7 +3108,7 @@ function compilePlatformRuntime(includePaths: HashSet<string>, allFlags: string,
 			opts.targetOs, opts.projectRoot, resolveRuntimeDir(),
 		);
 	}
-	if (opts.targetOs == "bare" || opts.gcMode == "manual") return [];
+	if (opts.targetOs == "bare") return [];
 
 	let rtFiles = "";
 	if (opts.targetOs == "emcc") {
@@ -7084,7 +7084,6 @@ resetLiftedOps();
 			opts.appMode == "lib" || opts.appMode == "staticlib",
 			moduleOutputs,
 			dynamicPlan,
-			opts.gcMode == "manual" && opts.targetOs != "solana" && opts.targetOs != "bare",
 		);
 		const emitDir = emitDirOf(opts);
 		const dispPath = `${emitDir}/_dispatch.c`;
@@ -7135,7 +7134,6 @@ resetLiftedOps();
 			opts.appMode == "lib" || opts.appMode == "staticlib",
 			moduleOutputs,
 			dynamicPlan,
-			opts.gcMode == "manual" && opts.targetOs != "solana" && opts.targetOs != "bare",
 		);
 		dispatcherSlot = oSlots.length;
 		pushDispatcherJob(cJobs, oSlots, "_dispatch", dispatcherSource, allFlags, opts);

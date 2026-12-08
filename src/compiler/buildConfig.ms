@@ -2,6 +2,7 @@
 // Uses AST parsing to extract config from build.ms (no Raiser VM needed).
 
 import { platform } from "std/process";
+import { memoryModeOnTarget } from "./defines";
 import { ensureDir, writeFile, removeAll } from "std/fs";
 import { exists, readFile } from "../utils/system";
 import { registerCoreParsers } from "../parser/statements/core";
@@ -91,7 +92,7 @@ export function defaultLspSection(): LspSection {
 
 export function targetMemoryMode(os: string, requested: string): string {
 	if (os == "solana") return requested == "none" ? "none" : "manual";
-	if (requested != "") return requested;
+	if (requested != "") return memoryModeOnTarget(os, requested);
 	return "drc";
 }
 
@@ -1164,14 +1165,14 @@ test "validateBuildConfig accepts valid lsp values" {
 	assert warnings.length == 0;
 }
 
-test "targetMemoryMode: solana is manual, every other target drc unless asked" {
+test "targetMemoryMode: solana is manual, a target with an OS never manual, every other target drc unless asked" {
 	assert targetMemoryMode("solana", "") == "manual";
 	assert targetMemoryMode("solana", "drc") == "manual";
 	assert targetMemoryMode("solana", "none") == "none";
 	assert targetMemoryMode("bare", "") == "drc";
 	assert targetMemoryMode("bare", "manual") == "manual";
 	assert targetMemoryMode("linux", "") == "drc";
-	assert targetMemoryMode("macos", "manual") == "manual";
+	assert targetMemoryMode("macos", "manual") == "none";
 }
 
 test "extractDeps empty block" {
