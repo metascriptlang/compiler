@@ -1,7 +1,7 @@
 import { compileGlob, globMatch, Glob } from "std/fs/glob";
 
 export const ORDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "tsan", "guard", "solana", "toolchain"];
-export const LADDER = ["build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "fmt", "corpus", "san", "guard", "solana", "toolchain"];
+export const LADDER = ["build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "guard", "solana", "toolchain"];
 export const LAND_LANES = ["tools", "build", "suite", "tests", "lsp", "fmt", "solana", "guard", "hcr", "corpus", "san"];
 export const PHASES = [["build"], ["tools", "boundary", "cache", "suite", "tests", "crypto", "wasmmix", "fmt", "lsp", "guard"], ["hcr"], ["corpus"], ["san"], ["tsan"], ["solana"], ["toolchain"]];
 const FLOOR = ["build", "suite"];
@@ -50,6 +50,7 @@ function rule(lanes: string, patterns: string[]): Rule {
 	return { lanes: lanes.split(","), paths: globs(patterns) };
 }
 
+const wasmmixOwn = rule("wasmmix", ["/src/compiler/wasmBoundary/", "/src/test/wasmmix/", "/src/compiler/{placement,compile}.ms"]);
 const RULES: Rule[] = [
 	rule("tools", ["/tools/", "/build.ms"]),
 	rule("toolchain", ["/tools/managedToolchain/", "/src/compiler/{cc,toolchain}.ms"]),
@@ -58,7 +59,7 @@ const RULES: Rule[] = [
 	rule("hcr", ["/src/test/{hcr,ic}/", "/src/compiler/transam/", "/src/compiler/{cache,compile,hcrAbi}.ms", "/src/transform/native/hcr*", "/src/transform/native/hcr*/", "/{std,runtime}/", "/examples/hcrProbe/"]),
 	rule("tests", ["/src/test/{c,js,handoff,fmt,checker3pass,lang,crypto}/", "/src/test/helpers.ms", "/std/crypto/", "/runtime/crypto/", "/tools/crypto/"]),
 	rule("crypto", ["/std/crypto/pure/", "/std/crypto/tls/", "/runtime/crypto/", "/src/test/crypto/"]),
-	rule("wasmmix", ["/src/compiler/wasmBoundary/", "/src/test/wasmmix/", "/src/compiler/{placement,compile}.ms"]),
+	wasmmixOwn,
 	rule("lsp", ["/src/compiler/{lsp,transam}/", "/src/checker/", "/src/test/lsp/", "/std/process/", "/runtime/process.h"]),
 	rule("tests,corpus,wasmmix", emits),
 	rule("solana", solanaSdk.concat(solanaCompiler)),
@@ -149,6 +150,10 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 		land = true;
 		let fullOnly = chosen.filter((lane: string): boolean => !LAND_LANES.includes(lane));
 		chosen = chosen.filter((lane: string): boolean => LAND_LANES.includes(lane));
+		if (paths.some((path: string): boolean => !isInert(path) && matches(wasmmixOwn.paths, path))) {
+			chosen.push("wasmmix");
+			fullOnly = fullOnly.filter((lane: string): boolean => lane != "wasmmix");
+		}
 		if (touched.length == 0) chosen = chosen.filter((lane: string): boolean => lane != "corpus" && lane != "san");
 		for (const name of ask.programs) {
 			if (name != "" && !programs.includes(name)) return Result.err(`--programs names '${name}', which is not a corpus program`);
@@ -261,6 +266,15 @@ test "a land gate keeps the core lanes and names the ones left to the full gate"
 		"gate: fmt <- src/compiler/cache.ms",
 		"gate: build runs the emit rc scan <- src/compiler/cache.ms",
 	].join("|");
+}
+
+test "a land gate runs wasmmix for the boundary's own paths, and leaves it to the full gate for an emitting path" {
+	const own = choose(["src/compiler/wasmBoundary/jsSide.ms"], ask(), []);
+	const emitting = choose(["src/checker/flow.ms"], ask(), []);
+	const both = choose(["src/test/wasmmix/run.ms"], ask([], ["wasmmix"]), []);
+	assert own.ok && own.value.lanes.includes("wasmmix") && !own.value.lines.some((line: string): boolean => line.startsWith("gate: core only"));
+	assert emitting.ok && !emitting.value.lanes.includes("wasmmix");
+	assert both.ok && both.value.lanes.filter((lane: string): boolean => lane == "wasmmix").length == 1;
 }
 
 test "corpus and san run in a land gate only for a program the change touches or the owner names" {

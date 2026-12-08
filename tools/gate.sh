@@ -6,6 +6,7 @@ INERT='\.md$|^docs/|^\.claude/|^\.github/|^\.gitignore$|^LICENSE|^src/test/known
 FLOOR_EXEMPT='^tools/'
 SOLANA_SDK='^(std/(solana|crypto|meta|serialize/json)|runtime/(solana|freestanding)|tools/solana|examples/(escrow|anchorBench))/|^runtime/manual\.h$|^src/test/c/solana'
 SOLANA_COMPILER='^src/(checker|codegen/c|monomorphize)/|^src/module/cparse/target\.ms$|^src/compiler/(meta/|(buildConfig|cc|compile|defines|options|toolchain)\.ms$)|^src/raiser/(hostTable|wire|bigintHost)\.ms$'
+WASMMIX_OWN='^src/compiler/wasmBoundary/|^src/test/wasmmix/|^src/compiler/(placement|compile)\.ms$'
 EMITS='^src/(analyzer|ast|binder|checker|codegen|diagnostics|lexer|module|monomorphize|parser|raiser|transform|utils)/|^src/compiler/(meta/|[^/]+\.ms$)|^src/index\.ms$|^(std|runtime|vendor)/'
 RULES=(
   'tools|^tools/|^build\.ms$'
@@ -15,7 +16,7 @@ RULES=(
   'hcr|^src/test/(hcr|ic)/|^src/compiler/transam/|^src/compiler/(cache|compile|hcrAbi)\.ms$|^src/transform/native/hcr|^(std|runtime)/|^examples/hcrProbe/'
   'tests|^src/test/(c|js|handoff|fmt|checker3pass|lang|crypto)/|^src/test/helpers\.ms$|^std/crypto/|^runtime/crypto/|^tools/crypto/'
   'crypto|^std/crypto/(pure|tls)/|^runtime/crypto/|^src/test/crypto/'
-  'wasmmix|^src/compiler/wasmBoundary/|^src/test/wasmmix/|^src/compiler/(placement|compile)\.ms$'
+  "wasmmix|$WASMMIX_OWN"
   'lsp|^src/compiler/(lsp|transam)/|^src/checker/|^src/test/lsp/|^std/process/|^runtime/process\.h$'
   "tests,corpus,wasmmix|$EMITS"
   "solana|$SOLANA_SDK|$SOLANA_COMPILER"
@@ -29,7 +30,7 @@ RULES=(
 )
 DEFAULT_LANES="build suite"
 ORDER="tools build boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san tsan guard solana toolchain"
-LADDER="build boundary cache suite lsp hcr tests crypto fmt corpus san guard solana toolchain"
+LADDER="build boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san guard solana toolchain"
 PHASES=("build" "tools boundary cache suite tests crypto wasmmix fmt lsp guard" "hcr" "corpus" "san" "tsan" "solana" "toolchain")
 KNOWN_LANES="boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san tsan guard solana toolchain"
 # The land gate keeps the lanes that are very cheap, very important or often red (the person, 2026-10-30), from 3 days
@@ -38,6 +39,7 @@ KNOWN_LANES="boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san ts
 # (23%), which with san runs the programs the slice adds or edits and those the owner names. Left to the full gate
 # (--full, --release): cache 10.1m, never red; boundary 8.4m, red 5%; tsan. No gate emits every corpus program to skip
 # those with a recorded pass any more: over 105 gates that select took 22.5 h and saved at most 11 h of corpus and san.
+# wasmmix (28m median, 11m median past its phase over 55 gates to 2026-12-08) runs at land only for its own paths, WASMMIX_OWN.
 LAND_LANES="tools build suite tests lsp fmt solana guard hcr corpus san"
 RC_SCAN_PATHS='^(src|std|runtime)/'
 # The Raiser compiles through the same front end as C (lexer to analyzer, the driver, comptime) and the std .ms bodies, so a
@@ -2760,6 +2762,10 @@ if [ -z "$lanes_arg" ] && [ "$release" -eq 0 ] && [ "$record" -eq 0 ] && [ "$ful
   land=1
   full_only=$(printf '%s\n' $chosen | grep -vxF -f <(printf '%s\n' $LAND_LANES) | paste -sd' ' -)
   chosen=$(printf '%s\n' $chosen | grep -xF -f <(printf '%s\n' $LAND_LANES))
+  if printf '%s\n' "$paths" | grep -vE "$INERT" | grep -qE "$WASMMIX_OWN"; then
+    chosen=$(printf '%s\n' $chosen wasmmix)
+    full_only=$(printf '%s\n' $full_only | grep -vx wasmmix | paste -sd' ' -)
+  fi
   # corpus and san run only the programs the change adds or edits; the owner proves the programs it reaches (LANDING.md)
   [ -n "$(touched_programs)" ] || chosen=$(printf '%s\n' $chosen | grep -vx 'corpus\|san')
   for n in $(printf '%s\n' "$programs_arg" | tr ',' ' '); do
