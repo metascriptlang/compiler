@@ -21,6 +21,8 @@ import { isAssignable, sameType } from "../checker/compat";
 import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeHiddenStdConv, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
 import { cloneTargetIfPure } from "../transform/place";
 import { spanSources } from "../transform/lowering/spanLower";
+import { replaceInExpr } from "../transform/walker";
+import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { recordBodyRead } from "../checker/bodyReads";
 import { lowerDigest, lowerNodeDigest, lowerReadsOn, lowerSymKey, lowerTypeKey, recordLowerRead } from "../compiler/transam/lowerReads";
@@ -2181,10 +2183,8 @@ function pathOverArguments(read: Node, params: Symbol[] | null, call: Node): Nod
 
 export function spanLocalDefinition(defs: LocalDefs | null): (local: Node) => Node | null {
 	return (local: Node): Node | null => {
-		const sym = local.resolvedSym;
-		if (defs == null || sym == null) return null;
-		const k = defs.index.get(sym) ?? -1;
-		return k >= 0 && !defs.spoiled.has(sym) && defs.sources[k].length == 1 ? skipConvDfa(defs.sources[k][0]) : null;
+		const def = oneDefinitionOf(defs, local.resolvedSym);
+		return def == null ? null : spanLiteralWithHoistedDataPointerInlined(defs, def);
 	};
 }
 
@@ -2204,8 +2204,22 @@ export function borrowedReferenceRead(arg: Node): Node {
 	return arg != null && arg.kind == NodeKind.HiddenAddr && borrowsReferenceValue(arg.nodeType) ? (arg.data as HiddenDerefData).expr : arg;
 }
 
-// An array or string handed to a Span parameter with no conversion written (the Raiser, and a JS tree before
-// spanLower) is a view of the whole of it: this is the argument as the Span the callee reads, or the argument itself.
+function oneDefinitionOf(defs: LocalDefs | null, sym: Symbol | null): Node | null {
+	if (defs == null || sym == null) return null;
+	const k = defs.index.get(sym) ?? -1;
+	return k >= 0 && !defs.spoiled.has(sym) && defs.sources[k].length == 1 ? skipConvDfa(defs.sources[k][0]) : null;
+}
+
+function spanLiteralWithHoistedDataPointerInlined(defs: LocalDefs | null, def: Node): Node {
+	if (def.kind != NodeKind.ObjectLiteral) return def;
+	const data = (def.data as ObjectLiteralData).keys.indexOf("data");
+	if (data < 0) return def;
+	const held = skipConvDfa((def.data as ObjectLiteralData).properties[data]);
+	const slot = held.kind == NodeKind.Identifier ? oneDefinitionOf(defs, held.resolvedSym) : null;
+	if (slot == null || slot.kind != NodeKind.CallExpr) return def;
+	return replaceInExpr(cloneNodeKeepSem(def), (n: Node): Node => n.kind == NodeKind.Identifier && n.resolvedSym === held.resolvedSym ? cloneNodeKeepSem(slot) : n);
+}
+
 export function formalOfCall(call: Node, at: int32): Type | null {
 	const isNew = call.kind == NodeKind.NewExpr;
 	const sym = call.resolvedSym;
@@ -2215,6 +2229,8 @@ export function formalOfCall(call: Node, at: int32): Type | null {
 	return params == null || params.length != args.length ? null : params[at];
 }
 
+// An array or string handed to a Span parameter with no conversion written (the Raiser, and a JS tree before
+// spanLower) is a view of the whole of it: this is the argument as the Span the callee reads, or the argument itself.
 export function viewArgOf(call: Node, at: int32, arg: Node | null): Node | null {
 	if (arg == null || arg.nodeType == null) return arg;
 	const formal = formalOfCall(call, at);

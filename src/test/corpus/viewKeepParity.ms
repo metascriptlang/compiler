@@ -15,7 +15,6 @@ const C_DIR = `${ROOT}/out/debug/`;
 
 // program -> why the two backends still differ
 const DIFFERENCES = new Map<string, string>();
-DIFFERENCES.set("refElementStoreLeavesTheCallersStructUncopied", "C's analyzer sees the Vec view as raw pointer and length arguments and keeps nothing; JS keeps the source the callee resizes through its ref parameter");
 DIFFERENCES.set("wholeViewOfArrayTheCalleeGrows", "JS leaves a writable whole-array view live until the writable-view decision");
 DIFFERENCES.set("spanParamAbi", "JS leaves a writable whole-array view live until the writable-view decision");
 DIFFERENCES.set("viewArgumentKeepsItsSource", "a local captured and reassigned by a closure: C sees the env field write, JS has no slot for the captured local");
