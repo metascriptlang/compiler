@@ -435,8 +435,9 @@ function inlineSpanLocals(view: Node, definitionOf: (local: Node) => Node | null
 	return replaceInExpr(view, (n: Node): Node => {
 		if (n.kind != NodeKind.Identifier) return n;
 		if (!(isSpanTyped(n) || isBorrowTyped(n) || isViewStruct(n))) {
+			// the local's definition arrives without its conversion, which gives the slot read the local's pointer type
 			const read = slotReadThroughLocal(n, definitionOf);
-			return read === n ? n : cloneNodeKeepSem(read);
+			return read === n ? n : makeHiddenStdConv(cloneNodeKeepSem(read), n.nodeType!, n.location);
 		}
 		const def = definitionOf(n);
 		return def == null ? n : inlineSpanLocals(cloneNodeKeepSem(def), definitionOf, depth + 1);
@@ -819,6 +820,8 @@ test "a slice whose slot read a hoisted call left in a local names the array thr
 	const rebuilt = respanOver(view, definitionOf, (source: Node): Node => copy);
 	const over = spanSources(rebuilt, null);
 	assert over.length == 1 && over[0] === copy;
+	const data = (rebuilt.data as ObjectLiteralData).properties[0];
+	assert data.kind == NodeKind.HiddenStdConv && data.nodeType === slot.nodeType;
 }
 
 test "a slice of a span parameter names nothing" { assert sourcesOfLastView("use(sp[0..1]);") == ""; }
