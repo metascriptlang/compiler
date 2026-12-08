@@ -55,6 +55,7 @@ import "./nullStoreEmit";
 import "./nominalArrayLayout";
 import "./vecOfStructCopies";
 import "./matchGuardConstFold";
+import "./manualRuntimeHeader";
 import "./literalUnionBranchJoin";
 import "./narrowedReadStoredAsDeclared";
 import "./sizedArrayLiteral";
