@@ -2206,15 +2206,19 @@ export function borrowedReferenceRead(arg: Node): Node {
 
 // An array or string handed to a Span parameter with no conversion written (the Raiser, and a JS tree before
 // spanLower) is a view of the whole of it: this is the argument as the Span the callee reads, or the argument itself.
-export function viewArgOf(call: Node, at: int32, arg: Node | null): Node | null {
-	if (arg == null || arg.nodeType == null) return arg;
+export function formalOfCall(call: Node, at: int32): Type | null {
 	const isNew = call.kind == NodeKind.NewExpr;
 	const sym = call.resolvedSym;
 	const fnType = sym != null && sym.symbolType != null && sym.symbolType.kind == TypeKind.Function ? sym.symbolType : null;
 	const args = isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
 	const params = fnType == null ? null : (isNew ? fnType.typeChildren.slice(1) : fnType.typeChildren);
-	if (params == null || params.length != args.length || params[at] == null) return arg;
-	const formal = params[at];
+	return params == null || params.length != args.length ? null : params[at];
+}
+
+export function viewArgOf(call: Node, at: int32, arg: Node | null): Node | null {
+	if (arg == null || arg.nodeType == null) return arg;
+	const formal = formalOfCall(call, at);
+	if (formal == null) return arg;
 	if (skipModifier(formal)?.kind != TypeKind.Span || skipModifier(arg.nodeType)?.kind == TypeKind.Span) return arg;
 	const view = makeHiddenStdConv(arg, formal, arg.location);
 	return spanSources(view, null).length > 0 ? view : arg;
