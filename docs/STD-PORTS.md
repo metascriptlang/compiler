@@ -466,9 +466,11 @@ Ask the owner before porting.
   The allocator's types and constants are in `runtime/allocatorLayout.h` (object code of `allocator.c` unchanged at -O3,
   four configs, rtx). Its guards reach a std module's calls by `--passC=-D` on libc names and macro constants only: a name
   the module exports cannot be renamed that way (duplicate symbol), so the guards select the `-d:allocProbePages` page layer
-  and the `-d:allocProbeClock` clock through the runner's `// GUARD-FLAGS` directive. Core, Zero and Idle run on the real
-  heap; Thread still includes a renamed copy of `allocator.c` until the receive side moves (measured 2026-12-08 on rtx: the
-  ten allocator guards, 21 cells, green).
+  and the `-d:allocProbeClock` clock through the runner's `// GUARD-FLAGS` directive. Core, Zero, Idle and Thread run on the
+  real heap; the receive side, the batches and the remote send's slow path (`msHeapReceive`, `msHeapPostBatches`,
+  `msHeapDropBatches`, `msHeapSendFreeSlow`) are in `std/core/system/heap/regionIndex.cms` beside the region index and the
+  big-chunk path (measured 2026-12-08 on rtx: the ten allocator guards, 21 cells, green; the pair cells at 4080 and 65536 stay
+  1.19x (`--lto=off`) and 1.15x (thin) of the C, as before this step; `SendFree` stays C until the hot path moves).
 - `iter-fusion`: `core/array.c`, `array.h`, `checkedArith.h`.
 - `std-crypto-ms`: `runtime/crypto/*` (4 files, 308 lines: `cpuFeatures.h` 173, `pureHw.h` 18, `ctValidation.h` 18,
   `randomFill.h` 99, `wc -l` 2026-12-08): `std/crypto/pure/hw.cms` compiles `pureHw.h` with the `cpuFeatures.h` it
