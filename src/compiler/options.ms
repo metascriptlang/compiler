@@ -93,6 +93,7 @@ export interface CliOptions {
 	declarationSourceRoot: string;
 	sourcemap: boolean;        // --sourcemap: js target writes a .map beside each output and links it
 	fmtCheck: boolean;
+	fmtExcludes: string[];
 	isHcr: boolean;
 	hcrHost: boolean;          // msc run --hcr: the std host starts the program, so it must import std/hcr
 	watch: boolean;
@@ -228,6 +229,7 @@ export function newCliOptions(): CliOptions {
 		declarationSourceRoot: "",
 		sourcemap: false,
 		fmtCheck: false,
+		fmtExcludes: [],
 		isHcr: false,
 		hcrHost: false,
 		watch: false,
@@ -644,6 +646,17 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			opts.compileEntries.push(cflags == "" ? source : `${source}\t${cflags}`);
 		} else if (arg == "--check") {
 			opts.fmtCheck = true;
+		} else if (arg == "--exclude" || arg.startsWith("--exclude=")) {
+			let value = "";
+			if (arg == "--exclude") {
+				if (i + 1 >= args.length) return Result.err("--exclude: expected a path");
+				i += 1;
+				value = args[i];
+			} else {
+				value = arg.slice(10, arg.length);
+			}
+			if (value == "") return Result.err("--exclude: expected a path");
+			opts.fmtExcludes.push(value);
 		} else if (arg == "--hcr") {
 			opts.isHcr = true;
 			defineSymbol(opts.defines, "hcr", "true");
@@ -789,7 +802,7 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 				opts.command = arg;
 			} else if (positionalIdx == 1) {
 				opts.inputFile = arg;
-			} else if (isPackageCommand(opts.command)) {
+			} else if (isPackageCommand(opts.command) || opts.command == "fmt") {
 				opts.extraArgs.push(arg);
 			} else {
 				return Result.err(`unexpected argument '${arg}' after ${opts.inputFile}: msc ${opts.command} takes one file`);
@@ -1077,10 +1090,18 @@ test "an argument after the file is an error for a command that takes one file" 
 	assert !r.ok;
 	if (!r.ok) { assert r.error == "unexpected argument ' --danger' after a.ms: msc build takes one file"; }
 	assert opts.mode != MODE_DANGER;
-	for (const command of ["build", "test", "check", "fmt"]) {
+	for (const command of ["build", "test", "check"]) {
 		assert !applyArgs(newCliOptions(), [command, "a.ms", "b.ms"], 0).ok;
 		assert !applyArgs(newCliOptions(), ["--release", command, "a.ms", "--danger", "b.ms"], 0).ok;
 	}
+}
+
+test "fmt takes several paths and the paths it leaves out" {
+	const opts = newCliOptions();
+	assert applyArgs(opts, ["fmt", "--check", "src", "build.ms", "--exclude", "src/vendor", "--exclude=out"], 0).ok;
+	assert opts.inputFile == "src" && opts.extraArgs.join("|") == "build.ms";
+	assert opts.fmtCheck && opts.fmtExcludes.join("|") == "src/vendor|out";
+	for (const args of [["fmt", "src", "--exclude"], ["fmt", "src", "--exclude="]]) assert !applyArgs(newCliOptions(), args, 0).ok;
 }
 
 test "--danger is an error on --os=solana whichever order the flags come in" {
