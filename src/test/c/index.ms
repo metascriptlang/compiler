@@ -172,6 +172,7 @@ import "./allocatorPagesAreStd";
 import "./drcLedgerIsStd";
 import "./futureFailureIsStd";
 import "./poolRunsGrowIsStd";
+import "./selectorPollIsStd";
 import "./actorAnchorIsStd";
 import "./awaitGroupIsStd";
 import "./hcrGuardIsStd";

@@ -1,0 +1,144 @@
+when (windows) {
+	@include("runtime/actor/selector.h");
+	@include("winsock2.h");
+	@include("windows.h");
+
+	extern struct ReadyEvent from "msReadyEvent" {
+		fd: int32;
+		events: uint32;
+		userdata: Ptr<void> | null;
+	}
+	extern struct PollFd from "WSAPOLLFD" {
+		fd: uint64;
+		events: int16;
+		revents: int16;
+	}
+
+	extern const POLLIN: int32;
+	extern const POLLOUT: int32;
+	extern const POLLERR: int32;
+	extern const POLLHUP: int32;
+	extern const POLLNVAL: int32;
+	extern const MS_EVENT_READ: uint32;
+	extern const MS_EVENT_WRITE: uint32;
+	extern const MS_EVENT_ERROR: uint32;
+
+	extern function WSAPoll(fds: Ptr<PollFd>, count: uint32, timeoutMs: int32): int32;
+	extern function Sleep(ms: uint32): void;
+	extern function msMemAlloc0(size: uint64): Ptr<void>;
+	extern function msMemAllocN0(count: uint64, size: uint64): Ptr<void>;
+	extern function msRealloc(old: Ptr<void> | null, oldSize: uint64, newSize: uint64): Ptr<void>;
+	extern function msMemFree(p: Ptr<void> | null): void;
+
+	const POLL_INIT_CAP = 16;
+
+	@exportName("msSelector")
+	struct Selector {
+		fds: Ptr<PollFd>;
+		userdata: Ptr<Ptr<void> | null>;
+		len: int32;
+		cap: int32;
+	}
+
+	@exportName("msSelectorCreate")
+	function selectorCreate(): Ptr<Selector> {
+		const sel = msMemAlloc0(sizeof Selector as uint64) as Ptr<Selector>;
+		sel.cap = POLL_INIT_CAP;
+		sel.fds = msMemAllocN0(sel.cap as uint64, sizeof PollFd as uint64) as Ptr<PollFd>;
+		sel.userdata = msMemAllocN0(sel.cap as uint64, sizeof Ptr<void> as uint64) as Ptr<Ptr<void> | null>;
+		return sel;
+	}
+
+	@exportName("msSelectorDestroy")
+	function selectorDestroy(sel: Ptr<Selector> | null): void {
+		if (sel == null) return;
+		msMemFree(sel.fds as Ptr<void>);
+		msMemFree(sel.userdata as Ptr<void>);
+		msMemFree(sel as Ptr<void>);
+	}
+
+	function eventsToPoll(events: uint32): int16 {
+		let p: int32 = 0;
+		if ((events & MS_EVENT_READ) != 0) p |= POLLIN;
+		if ((events & MS_EVENT_WRITE) != 0) p |= POLLOUT;
+		return p as int16;
+	}
+
+	function pollFind(sel: Ptr<Selector>, fd: int32): int32 {
+		for (let i = 0; i < sel.len; i++) {
+			if (sel.fds[i].fd == fd as uint64) return i;
+		}
+		return -1;
+	}
+
+	@exportName("msSelectorRegister")
+	function selectorRegister(sel: Ptr<Selector>, fd: int32, events: uint32, userdata: Ptr<void> | null): int32 {
+		if (pollFind(sel, fd) >= 0) return -1;
+		if (sel.len >= sel.cap) {
+			const newCap = sel.cap * 2;
+			sel.fds = msRealloc(sel.fds as Ptr<void>, sel.cap as uint64 * (sizeof PollFd as uint64), newCap as uint64 * (sizeof PollFd as uint64)) as Ptr<PollFd>;
+			sel.userdata = msRealloc(sel.userdata as Ptr<void>, sel.cap as uint64 * (sizeof Ptr<void> as uint64), newCap as uint64 * (sizeof Ptr<void> as uint64)) as Ptr<Ptr<void> | null>;
+			sel.cap = newCap;
+		}
+		sel.fds[sel.len].fd = fd as uint64;
+		sel.fds[sel.len].events = eventsToPoll(events);
+		sel.fds[sel.len].revents = 0;
+		sel.userdata[sel.len] = userdata;
+		sel.len++;
+		return 0;
+	}
+
+	@exportName("msSelectorUpdate")
+	function selectorUpdate(sel: Ptr<Selector>, fd: int32, events: uint32, userdata: Ptr<void> | null): int32 {
+		const idx = pollFind(sel, fd);
+		if (idx < 0) return -1;
+		sel.fds[idx].events = eventsToPoll(events);
+		sel.userdata[idx] = userdata;
+		return 0;
+	}
+
+	@exportName("msSelectorUnregister")
+	function selectorUnregister(sel: Ptr<Selector>, fd: int32): int32 {
+		const idx = pollFind(sel, fd);
+		if (idx < 0) return -1;
+		sel.len--;
+		if (idx < sel.len) {
+			sel.fds[idx] = sel.fds[sel.len];
+			sel.userdata[idx] = sel.userdata[sel.len];
+		}
+		return 0;
+	}
+
+	@exportName("msSelectorGetFd")
+	function selectorGetFd(sel: Ptr<Selector> | null): int32 {
+		return -1;
+	}
+
+	@exportName("msSelectorWake")
+	function selectorWake(sel: Ptr<Selector> | null): void {}
+
+	@exportName("msSelectorPoll")
+	function selectorPoll(sel: Ptr<Selector>, timeoutMs: int32, out: Ptr<ReadyEvent>, maxEvents: int32): int32 {
+		if (sel.len == 0) {
+			if (timeoutMs > 0) Sleep(timeoutMs as uint32);
+			return 0;
+		}
+
+		const ret = WSAPoll(sel.fds, sel.len as uint32, timeoutMs);
+		if (ret <= 0) return ret;
+
+		let count = 0;
+		for (let i = 0; i < sel.len && count < maxEvents; i++) {
+			const revents = sel.fds[i].revents as int32;
+			if (revents == 0) continue;
+			out[count].fd = sel.fds[i].fd as int32;
+			out[count].userdata = sel.userdata[i];
+			out[count].events = 0;
+			if ((revents & POLLIN) != 0) out[count].events |= MS_EVENT_READ;
+			if ((revents & POLLOUT) != 0) out[count].events |= MS_EVENT_WRITE;
+			if ((revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) out[count].events |= MS_EVENT_ERROR;
+			count++;
+		}
+		return count;
+	}
+}

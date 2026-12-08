@@ -26,6 +26,7 @@ when (manual && !bare && !solana) {
 when (!manual && !bare && !solana && !wasm && !emcc) {
 	import "./selectorEpoll";
 	import "./selectorKqueue";
+	import "./selectorPoll";
 }
 when (drc && !bare && !solana) {
 	import "./combinator";
