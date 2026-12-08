@@ -324,6 +324,55 @@ test "the field agrees with the 32-bit reference on every operation and edge val
 	}
 }
 
+/** Values within a few units of 0, of m, of m / 2 and of each power of two limb boundary, and 120 random ones. */
+function carryEdgeSamples(p: Readonly<Pair>): uint8[][] {
+	const out: uint8[][] = [];
+	const size = 4 * p.ref.words;
+	const add = (w: Readonly<Words>) => { out.push(refBytes(p.ref, w)); };
+	for (let k = 0; k < 8; k++) {
+		const small: Words = [k as uint32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+		add(small);
+		add(refSub(p.ref, p.ref.m, [(k + 1) as uint32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+		let half = zero();
+		for (let i = 0; i < p.ref.words; i++) half[i] = (p.ref.m[i] >> 1) | (i + 1 < p.ref.words ? (p.ref.m[i + 1] << 31) : 0);
+		add(refAdd(p.ref, half, small));
+		add(refSub(p.ref, half, small));
+	}
+	for (let limb = 0; limb + 2 <= p.ref.words; limb += 2) {
+		let below = zero();
+		let at = zero();
+		for (let i = 0; i < limb; i++) below[i] = 0xffffffff;
+		for (let i = limb; i < p.ref.words; i++) at[i] = (0x80000000 | (i & 1)) as uint32;
+		add(refSubtractOnce(p.ref, below, 0));
+		add(refSubtractOnce(p.ref, at, 0));
+	}
+	for (let i = 0; i < 120; i++) {
+		const v = new Array<uint8>(size);
+		for (let j = 0; j < size; j++) v[j] = nextByte();
+		out.push(refBytes(p.ref, refSubtractOnce(p.ref, refLoad(p.ref, v), 0)));
+	}
+	return out;
+}
+
+test "mul, square, add and sub agree with the 32-bit reference on values at the carry edges and random pairs" {
+	for (const p of pairs) {
+		const values = carryEdgeSamples(p);
+		for (let i = 0; i < values.length; i++) {
+			const ra = refLoad(p.ref, values[i]);
+			const x = fromBytes(p.md, values[i], 0) as Limbs;
+			assert toBytes(p.md, square(p.md, x)).encodeHex() == refBytes(p.ref, refMul(p.ref, ra, ra)).encodeHex(), `${p.name}: square edge ${i}`;
+			assert toBytes(p.md, square(p.md, x)).encodeHex() == toBytes(p.md, mul(p.md, x, x)).encodeHex(), `${p.name}: square is mul by itself ${i}`;
+			for (let j = 0; j < values.length; j += 1 + ((i + j) % 4)) {
+				const rb = refLoad(p.ref, values[j]);
+				const y = fromBytes(p.md, values[j], 0) as Limbs;
+				assert toBytes(p.md, mul(p.md, x, y)).encodeHex() == refBytes(p.ref, refMul(p.ref, ra, rb)).encodeHex(), `${p.name}: mul edge ${i} ${j}`;
+				assert toBytes(p.md, add(p.md, x, y)).encodeHex() == refBytes(p.ref, refAdd(p.ref, ra, rb)).encodeHex(), `${p.name}: add edge ${i} ${j}`;
+				assert toBytes(p.md, sub(p.md, x, y)).encodeHex() == refBytes(p.ref, refSub(p.ref, ra, rb)).encodeHex(), `${p.name}: sub edge ${i} ${j}`;
+			}
+		}
+	}
+}
+
 test "the inverse agrees with the 32-bit reference, and the inverse of zero is zero" {
 	for (const p of pairs) {
 		const values = samples(p);
