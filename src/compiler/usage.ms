@@ -76,6 +76,8 @@ export function printUsage(): void {
 	console.log("  " + cyan("--search-prefix") + " <dir>   build graph: a prefix findProgram() searches in bin/ and compile nodes take include/ and lib/ from " + dim("(repeatable)"));
 	console.log("  " + cyan("--sysroot") + " <dir>        build graph: the system root compile nodes pass to the C compiler and linker");
 	console.log("  " + cyan("-fsys") + "=<name>, " + cyan("-fno-sys") + "=<name>  build graph: use or refuse the system's copy of a library build.ms declares with systemIntegrationOption()");
+	console.log("  " + cyan("-fqemu") + ", " + cyan("-fwine") + ", " + cyan("-fwasmtime") + ", " + cyan("-fdarling") + "  build graph: run a binary built for another target through that emulator " + dim("(-fno-<name> turns one off)"));
+	console.log("  " + cyan("--libc-runtimes") + " <dir>   build graph: the <arch>-linux-<abi> directories -fqemu hands qemu as -L for a dynamically linked linux binary");
 	console.log("  " + cyan("--hcr") + "                 Build hot-reloadable module images " + dim("(docs/HCR.md)"));
 	console.log("                        run --hcr: build, launch under a host, rebuild and reload on every save");
 	console.log("  " + cyan("--watch") + "               With --hcr: rebuild on every source save, keeping unchanged modules warm");

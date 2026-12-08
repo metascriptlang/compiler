@@ -121,6 +121,11 @@ export interface CliOptions {
 	graphOptions: string[];    // -Dname=value: an option build.ms declares with option()
 	graphSystemLibs: string[]; // -fsys=name / -fno-sys=name, each "on:name" or "off:name", in command-line order
 	graphSysroot: string;      // --sysroot <dir>: absolute; compile nodes pass it to the C compiler and linker
+	graphQemu: boolean;        // -fqemu: run a binary built for another linux cpu under qemu-<arch>
+	graphWine: boolean;        // -fwine: run a windows binary under wine
+	graphWasmtime: boolean;    // -fwasmtime: run a wasm binary under wasmtime
+	graphDarling: boolean;     // -fdarling: run a macOS binary under darling
+	graphLibcRuntimes: string; // --libc-runtimes <dir>: absolute; holds one <arch>-linux-<abi> directory per dynamically linked linux target qemu runs
 	graphSearchPrefixes: string[];   // --search-prefix <dir>: absolute; findProgram looks in each bin/, compile nodes add each include/ and lib/
 	graphJobs: int32;          // -j<n>: build graph processes at once; 0 = one per cpu
 	graphSeed: int32;          // --seed=<n>: start ready graph nodes in a shuffled order
@@ -255,6 +260,11 @@ export function newCliOptions(): CliOptions {
 		graphOptions: [],
 		graphSystemLibs: [],
 		graphSysroot: "",
+		graphQemu: false,
+		graphWine: false,
+		graphWasmtime: false,
+		graphDarling: false,
+		graphLibcRuntimes: "",
 		graphSearchPrefixes: [],
 		graphJobs: 0,
 		graphSeed: 0,
@@ -768,6 +778,25 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			const name = arg.slice(on ? 6 : 9, arg.length);
 			if (name == "" || name.includes("\n")) return Result.err(`${on ? "-fsys" : "-fno-sys"}: expected the name of a system integration build.ms declares`);
 			opts.graphSystemLibs.push(`${on ? "on" : "off"}:${name}`);
+		} else if (arg == "-fqemu" || arg == "-fno-qemu") {
+			opts.graphQemu = arg == "-fqemu";
+		} else if (arg == "-fwine" || arg == "-fno-wine") {
+			opts.graphWine = arg == "-fwine";
+		} else if (arg == "-fwasmtime" || arg == "-fno-wasmtime") {
+			opts.graphWasmtime = arg == "-fwasmtime";
+		} else if (arg == "-fdarling" || arg == "-fno-darling") {
+			opts.graphDarling = arg == "-fdarling";
+		} else if (arg == "--libc-runtimes" || arg.startsWith("--libc-runtimes=")) {
+			let value = "";
+			if (arg == "--libc-runtimes") {
+				if (i + 1 >= args.length || args[i + 1].startsWith("-")) return Result.err("--libc-runtimes: expected a non-empty directory");
+				i += 1;
+				value = args[i];
+			} else {
+				value = arg.slice(16, arg.length);
+			}
+			if (value == "") return Result.err("--libc-runtimes: expected a non-empty directory");
+			opts.graphLibcRuntimes = isAbsolute(value) ? value : join(cwd(), value);
 		} else if (arg == "--sysroot" || arg.startsWith("--sysroot=")) {
 			let value = "";
 			if (arg == "--sysroot") {
@@ -1194,6 +1223,15 @@ test "sysroot takes a directory in either form and refuses none" {
 	assert applyArgs(opts, ["--sysroot", "/opt/other"], 0).ok;
 	assert opts.graphSysroot == "/opt/other";
 	for (const args of [["--sysroot"], ["--sysroot="], ["--sysroot", "--release"]]) assert !applyArgs(newCliOptions(), args, 0).ok;
+}
+
+test "emulator switches turn on and off, and --libc-runtimes takes a directory in either form" {
+	const opts = newCliOptions();
+	assert applyArgs(opts, ["build", "-fqemu", "-fwine", "-fwasmtime", "-fdarling", "--libc-runtimes=/opt/libc"], 0).ok;
+	assert opts.graphQemu && opts.graphWine && opts.graphWasmtime && opts.graphDarling && opts.graphLibcRuntimes == "/opt/libc";
+	assert applyArgs(opts, ["-fno-qemu", "-fno-wine", "-fno-wasmtime", "-fno-darling", "--libc-runtimes", "/opt/other"], 0).ok;
+	assert !opts.graphQemu && !opts.graphWine && !opts.graphWasmtime && !opts.graphDarling && opts.graphLibcRuntimes == "/opt/other";
+	for (const args of [["--libc-runtimes"], ["--libc-runtimes="], ["--libc-runtimes", "--release"]]) assert !applyArgs(newCliOptions(), args, 0).ok;
 }
 
 test "the last explicit global cache toggle wins" {
