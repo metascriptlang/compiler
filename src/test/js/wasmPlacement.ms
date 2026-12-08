@@ -135,7 +135,7 @@ test "module state wasm-placed code reaches through a construction, an override 
 	const override = checkErrorText(
 		"let count = 0;\nclass A { m(): int32 { return 0; } }\nclass B extends A { m(): int32 { count += 1; return count; } }\n@wasm\nexport function run(): int32 { const a: A = new B(); return a.m(); }\n" + peek,
 	);
-	assert override.contains("wasm-placed function 'run' through 'B.m' and also by 'peek'") || override.contains("wasm-placed function 'run' through 'm' and also by 'peek'"), override;
+	assert override.contains("wasm-placed function 'run' through 'm' and also by 'peek'"), override;
 	const operator = checkErrorText(
 		"let count = 0;\nstruct V { x: int32; }\nfunction `+`(a: V, b: V): V { count += 1; return { x: a.x + b.x }; }\n@wasm\nexport function sum(): int32 { const a: V = { x: 1 }; const b: V = { x: 2 }; return (a + b).x; }\n" + peek,
 	);
