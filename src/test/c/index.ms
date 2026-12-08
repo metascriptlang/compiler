@@ -150,6 +150,7 @@ import "./unitBuildFacts";
 import "./preludeComptime";
 import "./heldMemberPlaces";
 import "./unitBuildIdentity";
+import "./unitBuildReverseFacts";
 import "./atomicCopyRefused";
 import "./heldClock";
 import "./reachHookRows";
