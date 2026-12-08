@@ -42,7 +42,7 @@ LAND_LANES="tools build suite tests lsp fmt solana guard hcr corpus san"
 RC_SCAN_PATHS='^(src|std|runtime)/'
 # The Raiser compiles through the same front end as C (lexer to analyzer, the driver, comptime) and the std .ms bodies, so a
 # change there reaches the Raiser cells too: genericDeclarationEmitsOnlyInstances [raiser] landed red through a checker change.
-RAISER_PATHS='^src/(raiser|codegen/raiser)/|^src/(lexer|parser|binder|checker|module|monomorphize|transform|analyzer|ast|utils|embed)/|^src/compiler/(compile\.ms$|meta/)|^std/.*\.(ms|rms)$|^src/test/corpus/run\.ms$|^src/test/corpus/programs/'
+RAISER_PATHS='^src/(raiser|codegen/raiser)/|^src/(lexer|parser|binder|checker|module|monomorphize|transform|analyzer|ast|utils|embed)/|^src/compiler/(compile\.ms$|meta/)|^std/.*\.ms$|\.rms$|^src/test/corpus/run\.ms$|^src/test/corpus/programs/'
 SELECT_BLIND='^(runtime|std|vendor)/|^src/test/corpus/[^/]*$|^src/(raiser|codegen/raiser)/|^src/transform/raiserLowering\.ms$|^src/compiler/meta/hostTable\.ms$|^src/compiler/(buildConfig|cache|cc|compile|defines|options|toolchain)\.ms$'
 SELECT_STD='^std/.*\.(ms|cms|jms)$'
 

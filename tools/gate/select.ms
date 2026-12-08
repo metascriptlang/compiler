@@ -71,7 +71,7 @@ const RULES: Rule[] = [
 	rule("boundary", ["/src/compiler/{buildConfig,cache,cc,commands,compile,defines,options,toolchain}.ms", "/src/compiler/meta/{hostTable,typeQuery}.ms", "/src/compiler/package/", "/src/raiser/hostTable.ms", "/src/index.ms", "/src/test/{nativeBuildBoundary,projectConfigCommands,preludePackKey,packageGitDeps}.ms", "/src/compiler/build/", "/std/build/", "/{runtime,vendor}/", "/std/{fs,process}/"]),
 ];
 const rcScanned = globs(["/{src,std,runtime}/"]);
-const reachesRaiser = globs(["/src/raiser/", "/src/codegen/raiser/", "/src/transform/raiserLowering.ms", "/src/compiler/meta/hostTable.ms", "*.rms", "/src/test/corpus/run.ms", `/${PROGRAMS}`]);
+const reachesRaiser = globs(["/src/{raiser,codegen/raiser}/", "/src/{lexer,parser,binder,checker,module,monomorphize,transform,analyzer,ast,utils,embed}/", "/src/compiler/compile.ms", "/src/compiler/meta/", "/std/**/*.ms", "*.rms", "/src/test/corpus/run.ms", `/${PROGRAMS}`]);
 
 export function isInert(path: string): boolean {
 	return path == "" || matches(inert, path);
