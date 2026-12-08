@@ -1,6 +1,6 @@
-import { Modulus, modulusFromBytes, uintFromBytes, uintToMinimalBytes, limbsFor, reduce, mul } from "std/crypto/pure/ff";
-import { bigFromBytes, bigToBytes } from "std/crypto/pure/bigint";
-import { rsaIfmaAvailable, rsaIfmaK0, rsaIfmaToDigits, rsaIfmaFromDigits, rsaIfmaAmm, rsaIfmaAmm2, rsaIfmaReduceOnce } from "std/crypto/pure/kernels/rsaIfma";
+import { Modulus, modulusFromBytes, uintFromBytes, uintToMinimalBytes, limbsFor, reduce, mul, pow } from "std/crypto/pure/ff";
+import { bigFromBytes, bigToBytes, modPow } from "std/crypto/pure/bigint";
+import { rsaIfmaAvailable, rsaIfmaK0, rsaIfmaToDigits, rsaIfmaFromDigits, rsaIfmaAmm, rsaIfmaAmm2, rsaIfmaReduceOnce, rsaIfmaModExp2 } from "std/crypto/pure/kernels/rsaIfma";
 
 // The AVX-512 IFMA multiply on 20 digits of 52 bits returns a * b * 2^-1040 mod m, below 2 * m. Every result is
 // compared with `std/crypto/pure/ff` and with `std/crypto/pure/bigint`, which share no code with the kernel. Hosts
@@ -229,4 +229,107 @@ test "reduce once subtracts m exactly when the value is at least m" {
 			assert fromDigits(d) == (v >= n ? v - n : v), "reduce once";
 		}
 	}
+}
+
+function exponents(): uint8[][] {
+	const leadingZeros = filled(128, 71);
+	for (let i = 0; i < 5; i++) leadingZeros[i] = 0;
+	const topBit = new Array<uint8>(128);
+	topBit[0] = 0x80;
+	const one = new Array<uint8>(128);
+	one[127] = 1;
+	const three = new Array<uint8>(128);
+	three[127] = 3;
+	const oneWord = new Array<uint8>(128);
+	oneWord[120] = 0x12;
+	oneWord[127] = 0x34;
+	return [filled(128, 73), leadingZeros, onesOf(128), one, three, topBit, oneWord, filled(128, 74)];
+}
+
+/** The 2 x 16 words of two values below 2^1024. */
+function pairWords(a: bigint, b: bigint): uint64[32] {
+	let wa = wordsOf(a);
+	let wb = wordsOf(b);
+	let w: uint64[32] = [];
+	for (let j = 0; j < 16; j++) {
+		w[j] = wa[j];
+		w[16 + j] = wb[j];
+	}
+	return w;
+}
+
+function expWords(a: Readonly<uint8[]>, b: Readonly<uint8[]>): uint64[32] {
+	return pairWords(bigFromBytes(a), bigFromBytes(b));
+}
+
+test "the x2 exponentiation equals ff pow and bigint modPow for any exponent, leading zero bytes and all ones included" {
+	if (!rsaIfmaAvailable()) return;
+	const list = moduli();
+	const exps = exponents();
+	let checked = 0;
+	for (let i = 0; i < list.length; i++) {
+		const ma = modulusOf(list[i]);
+		const mb = modulusOf(list[(i + 1) % list.length]);
+		const na = bigFromBytes(list[i]);
+		const nb = bigFromBytes(list[(i + 1) % list.length]);
+		const m = pairWords(na, nb);
+		let rr: uint64[32] = [];
+		for (let j = 0; j < 16; j++) {
+			rr[j] = ma.wrr[j];
+			rr[16 + j] = mb.wrr[j];
+		}
+		let k0: uint64[2] = [rsaIfmaK0(ma.w[0]), rsaIfmaK0(mb.w[0])];
+		const bases = [bigFromBytes(filled(128, 81)) % na, 0n, 1n, na - 1n, 2n];
+		for (let j = 0; j < exps.length; j++) {
+			const ea = exps[j];
+			const eb = exps[(j + 3) % exps.length];
+			for (const x of bases) {
+				const y = x % nb;
+				const base = pairWords(x, y);
+				const exp = expWords(ea, eb);
+				let res: uint64[32] = [];
+				rsaIfmaModExp2(res as Ptr<uint64>, base as Ptr<uint64>, exp as Ptr<uint64>, m as Ptr<uint64>, rr as Ptr<uint64>, k0 as Ptr<uint64>);
+				let ra: uint64[17] = [];
+				let rb: uint64[17] = [];
+				for (let k = 0; k < 16; k++) {
+					ra[k] = res[k];
+					rb[k] = res[16 + k];
+				}
+				const gotA = valueOf(ra);
+				const gotB = valueOf(rb);
+				const wantA = pow(ma, ffElement(ma, x), ea);
+				const wantB = pow(mb, ffElement(mb, y), eb);
+				if (wantA == null || wantB == null) throw new Error("ff pow refused a non-zero exponent");
+				assert gotA == ffValue(wantA), "first half against ff";
+				assert gotB == ffValue(wantB), "second half against ff";
+				if (i == 0 && j < 3) {
+					assert gotA == modPow(x, bigFromBytes(ea), na), "first half against bigint";
+					assert gotB == modPow(y, bigFromBytes(eb), nb), "second half against bigint";
+				}
+				assert gotA < na && gotB < nb, "reduced below the moduli";
+				checked += 1;
+			}
+		}
+	}
+	assert checked == list.length * exps.length * 5;
+}
+
+test "the x2 exponentiation of the zero exponent is one" {
+	if (!rsaIfmaAvailable()) return;
+	const mb = oddOf(9);
+	const n = bigFromBytes(mb);
+	const m = pairWords(n, n);
+	const mod = modulusOf(mb);
+	let rr: uint64[32] = [];
+	for (let j = 0; j < 16; j++) {
+		rr[j] = mod.wrr[j];
+		rr[16 + j] = mod.wrr[j];
+	}
+	let k0: uint64[2] = [rsaIfmaK0(mod.w[0]), rsaIfmaK0(mod.w[0])];
+	const base = pairWords(n - 2n, 5n);
+	const exp = pairWords(0n, 0n);
+	let res: uint64[32] = [];
+	rsaIfmaModExp2(res as Ptr<uint64>, base as Ptr<uint64>, exp as Ptr<uint64>, m as Ptr<uint64>, rr as Ptr<uint64>, k0 as Ptr<uint64>);
+	assert res[0] == 1 && res[16] == 1;
+	for (let j = 1; j < 16; j++) assert res[j] == 0 && res[16 + j] == 0;
 }
