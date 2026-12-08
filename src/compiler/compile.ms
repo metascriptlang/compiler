@@ -64,7 +64,7 @@ import { genTestDispatcher } from "../codegen/c/test";
 import { registerCoreParsers } from "../parser/statements/core";
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { computeAliveSet, reachRowModulesExtracted } from "../checker/reachability";
-import { inferRaises, raiseRowUnitsCollected } from "../checker/raises";
+import { inferRaises, markEveryBodyMayRaise, raiseRowUnitsCollected } from "../checker/raises";
 import { collectFreestandingAsync, collectWritableModuleBindings, emptyTopLevelMessage, freestandingAsyncLoc, refusesAsync, topLevelCallsAnything, writableModuleBindingMessage, FREESTANDING_ASYNC_MSG } from "../checker/freestanding";
 import { refuseSyncAwaitOnJs } from "../checker/syncAwait";
 import { refusePointerOpsOnJs } from "../checker/byteViews";
@@ -919,6 +919,10 @@ function closureSourceText(graph: ModuleGraph, closure: HashSet<string>): string
 		rows.push(`${path}:${digest}`);
 	}
 	return rows.join("\n");
+}
+
+function unitBuildMode(keep: boolean, isHcr: boolean): boolean {
+	return env.get("MSC_UNIT_BUILD") == "1" && !keep && !isHcr;
 }
 
 function oracleInstances(session: BuildSession, instances: Node[] | undefined | null): string {
@@ -4791,8 +4795,11 @@ resetLiftedOps();
 		hcrModules = indirect.value;
 		for (const path of abi.value.modulePaths) hcrModulePaths.push(path);
 	}
-	const writeTables = createWriteSummaries(session.check.db != null ? session.check.db!.routineDecls : createRoutineDecls(), hcrModulePaths, graph.dispatchRegistry);
-	const liftTables = createWriteSummaries(createRoutineDecls(), hcrModulePaths, graph.dispatchRegistry);
+	const unitBuild = unitBuildMode(session.keep, opts.isHcr);
+	const boundaryUnits: string[] = [];
+	if (unitBuild) for (const mod of graph.modules) boundaryUnits.push(mod.path);
+	const writeTables = createWriteSummaries(session.check.db != null ? session.check.db!.routineDecls : createRoutineDecls(), unitBuild ? boundaryUnits : hcrModulePaths, graph.dispatchRegistry);
+	const liftTables = createWriteSummaries(createRoutineDecls(), unitBuild ? boundaryUnits : hcrModulePaths, graph.dispatchRegistry);
 	liftTables.unloweredWritesAnything = true;
 	const projectChanged = session.keep || projectCacheChanged(projectDeps, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags);
 	const hcrBundleCurrent = hcrBuildAbi == null
@@ -5334,6 +5341,7 @@ resetLiftedOps();
 		}
 	}
 
+	if (unitBuild) for (const st of staged) noteUnitDecls(writeTables, st.job.modPath, st.tree);
 	if (lowerReadsOn() && unitsMode != "load" && !session.keep) beginBodyDigests(aMode == "check");
 	let hooksWalked = false;
 	if (unitsMode != "load" && !session.keep) {
@@ -5344,7 +5352,7 @@ resetLiftedOps();
 		if (unitsMode == "rw") dropNonOwnedHooks(hookTrees, hookPaths, hookOwners);
 	}
 	let passesWalked = false;
-	if (unitsMode != "load" && !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc) {
+	if (unitsMode != "load" && !session.keep && !opts.isHcr && !unitBuild && gcModeOf(opts.gcMode) == GcMode.Drc) {
 		passesWalked = true;
 		const trees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
 		const unitPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
@@ -5559,7 +5567,8 @@ resetLiftedOps();
 	const fRaises = flowStart();
 	const unitRows = stageAWrites ? new HashSet<string>() : null;
 	if (unitRows != null) for (const st of staged) if (!(reuse != null && loweredAReuseOn() && !loweredAProbeVerifyOn() && reuse.loaded.has(checkedMods[st.at].modPath))) unitRows.add(checkedMods[st.at].modPath);
-	if (opts.isHcr) inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => hcrModulePaths.includes(path)));
+	if (unitBuild) markEveryBodyMayRaise(transformedPrograms, graph.dispatchRegistry);
+	else if (opts.isHcr) inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => hcrModulePaths.includes(path)));
 	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, [], transformedPaths, "raisesB", unitRows);
 	if (greenCountOn()) {
 		const stagedPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
