@@ -597,6 +597,63 @@ function projectBindingChecks(): void {
 	].join("|"));
 }
 
+const WATCH_DRIVER = [
+	"cd \"$1\" || exit 2",
+	"\"$2\" build --colors=off -j1 \"$3\" --watch > log.txt 2>&1 &",
+	"pid=$!",
+	"trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null' EXIT",
+	"waiting() { i=0; while [ $i -lt 200 ]; do",
+	"\t[ \"$(grep -c '^watching' log.txt)\" -ge \"$1\" ] && return 0",
+	"\tkill -0 $pid 2>/dev/null || { echo \"msc exited before watching $1\"; return 1; }",
+	"\ti=$((i+1)); sleep 0.1; done; echo \"no watching line $1 in 20 s\"; return 1; }",
+	"waiting 1 || exit 0",
+	"eval \"$4\"",
+	"waiting 2 || exit 0",
+	"echo ok",
+	"",
+].join("\n");
+
+function watchedTree(name: string, files: string[]): string {
+	const dir = `${root}/watchedInputs/${name}`;
+	ensureDir(`${dir}/tree/sub`);
+	for (const f of files) put(`${dir}/${f}`, "one\n");
+	put(`${dir}/build.ms`, [
+		"import { systemCommand, path } from \"std/build\";",
+		`export const t = systemCommand(["sh", "-c", "echo x >> ${dir}/count.t"]);`,
+		"t.addFileArg(path(\"tree\"));",
+		"t.expectExitCode(0);",
+		"",
+	].join("\n"));
+	return dir;
+}
+
+function watchedEdit(dir: string, node: string, edit: string): string {
+	const driver = `${root}/watchedInputs/driver.sh`;
+	if (!exists(driver)) put(driver, WATCH_DRIVER);
+	const r = execFileCapture("sh", [driver, dir, compiler, node, edit], root);
+	return r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`;
+}
+
+function watchInputChecks(): void {
+	if (platform != "linux") return;
+	ensureDir(`${root}/watchedInputs`);
+	const added = watchedTree("added", ["tree/a.txt"]);
+	record("build --watch reruns a command with a directory argument when a file is added to the directory", "ok|2", `${watchedEdit(added, "t", "sleep 0.3; echo n > tree/new.txt")}|${lines(`${added}/count.t`)}`);
+	const deep = watchedTree("deep", ["tree/sub/a.txt"]);
+	record("build --watch reruns it when a file is added to a subdirectory of the directory", "ok|2", `${watchedEdit(deep, "t", "sleep 0.3; echo n > tree/sub/new.txt")}|${lines(`${deep}/count.t`)}`);
+	const removed = watchedTree("removed", ["tree/a.txt", "tree/b.txt"]);
+	record("build --watch reruns it when a file is removed from the directory", "ok|2", `${watchedEdit(removed, "t", "sleep 0.3; rm tree/b.txt")}|${lines(`${removed}/count.t`)}`);
+	const beside = watchedTree("beside", ["a.txt"]);
+	put(`${beside}/build.ms`, [
+		"import { systemCommand, path } from \"std/build\";",
+		`export const t = systemCommand(["sh", "-c", "echo x >> ${beside}/count.t"]);`,
+		"t.addFileInput(path(\"a.txt\"));",
+		"t.expectExitCode(0);",
+		"",
+	].join("\n"));
+	record("build --watch does not rebuild when a file is added beside the single-file input of a node", "no watching line 2 in 20 s|1", `${watchedEdit(beside, "t", "sleep 0.3; echo n > extra.txt")}|${lines(`${beside}/count.t`)}`);
+}
+
 if (argv.includes("--project-binding")) {
 	projectBindingChecks();
 	report();
@@ -619,6 +676,11 @@ if (argv.includes("--system-library")) {
 }
 if (argv.includes("--linked-library")) {
 	linkedLibraryChecks();
+	report();
+}
+if (argv.includes("--watch-inputs")) {
+	watchChecks();
+	watchInputChecks();
 	report();
 }
 if (argv.includes("--headers")) {
@@ -1422,24 +1484,11 @@ if (platform == "linux") {
 	record("msc build with one allowed cpu and -j2 runs two independent commands at once", "overlapped", onOneCpu(["build", "--colors=off", "-j2", "both"]));
 }
 
-if (platform == "linux") {
+function watchChecks(): void {
+	if (platform != "linux") return;
 	const watched = `${root}/watched`;
 	ensureDir(watched);
-	put(`${watched}/driver.sh`, [
-		"cd \"$1\" || exit 2",
-		"\"$2\" build --colors=off -j1 \"$3\" --watch > log.txt 2>&1 &",
-		"pid=$!",
-		"trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null' EXIT",
-		"waiting() { i=0; while [ $i -lt 200 ]; do",
-		"\t[ \"$(grep -c '^watching' log.txt)\" -ge \"$1\" ] && return 0",
-		"\tkill -0 $pid 2>/dev/null || { echo \"msc exited before watching $1\"; return 1; }",
-		"\ti=$((i+1)); sleep 0.1; done; echo \"no watching line $1 in 20 s\"; return 1; }",
-		"waiting 1 || exit 0",
-		"eval \"$4\"",
-		"waiting 2 || exit 0",
-		"echo ok",
-		"",
-	].join("\n"));
+	put(`${watched}/driver.sh`, WATCH_DRIVER);
 	const watching = (dir: string, node: string, edit: string): string => {
 		const r = execFileCapture("sh", [`${watched}/driver.sh`, dir, compiler, node, edit], watched);
 		return r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`;
@@ -1485,6 +1534,9 @@ if (platform == "linux") {
 	record("build --watch keeps watching after a failed node and rebuilds it when its input is fixed", "ok", watching(repaired, "check", "sleep 0.3; echo good > in.txt"));
 	record("the failed node's summary line is followed by the fixed one", "Build Summary: 0/1 steps succeeded (1 failed)|Build Summary: 1/1 steps succeeded", logLines(repaired, "Build Summary"));
 }
+
+watchChecks();
+watchInputChecks();
 
 const configured = `${root}/configured`;
 const nonceRun = execFileCapture("date", ["+%s%N"], root);
