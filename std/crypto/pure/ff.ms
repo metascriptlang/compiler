@@ -592,7 +592,7 @@ when (c) {
 	}
 
 	// 31-bit limbs into `size` 64-bit limbs; the value must fit.
-	function toWide(x: Readonly<uint32[]>, size: int32): uint64[] {
+	export function toWide(x: Readonly<uint32[]>, size: int32): uint64[] {
 		const out = new Array<uint64>(size);
 		let acc: uint64 = 0;
 		let accBits: uint64 = 0;
@@ -613,7 +613,7 @@ when (c) {
 	}
 
 	// 64-bit limbs into `size` 31-bit limbs; the value must fit.
-	function fromWide(x: Readonly<uint64[]>, size: int32): uint32[] {
+	export function fromWide(x: Readonly<uint64[]>, size: int32): uint32[] {
 		const out = new Array<uint32>(size);
 		let acc: uint64 = 0;
 		let accBits: uint64 = 0;

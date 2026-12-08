@@ -1,7 +1,8 @@
 /**
  * RSA arithmetic on `ff` limbs for the C backend (the JavaScript backend uses `rsaArith.jms` on BigInt).
- * Private operations, key generation and inversion follow mbedTLS (`mbedtls_rsa_private` with its base and
- * exponent blinding, `mbedtls_rsa_gen_key`, `mbedtls_mpi_gen_prime`, `mbedtls_mpi_inv_mod`).
+ * Key generation and inversion follow mbedTLS (`mbedtls_rsa_gen_key`, `mbedtls_mpi_gen_prime`,
+ * `mbedtls_mpi_inv_mod`); the private operation blinds its base as `mbedtls_rsa_private` does and, as the reference
+ * RSA does, leaves the exponents unblinded and runs them at the width of their primes.
  */
 
 import {
@@ -14,7 +15,6 @@ import {
 	uintToMinimalBytes,
 	uintWiden,
 	uintCompare,
-	uintAdd,
 	uintSub,
 	uintMul,
 	uintMulAdd,
@@ -36,6 +36,8 @@ import {
 	pow,
 	powPublic,
 	isMinusOne,
+	toWide,
+	fromWide,
 } from "./ff";
 import {
 	RsaBlinding,
@@ -43,8 +45,9 @@ import {
 	RsaPrivateData,
 	rsaModulusBytes,
 } from "./rsaKey";
+import { rsaIfmaAvailable, rsaIfmaK0, rsaIfmaModExp2 } from "./kernels/rsaIfma";
 import { randomOctets } from "./random";
-import { declassify, wipeBytes, wipeWords } from "./secret";
+import { declassify, wipeBytes, wipeWords, wipeWords64 } from "./secret";
 
 function uintOf(bytes: Readonly<uint8[]>): uint32[] {
 	const value = uintFromBytes(bytes, limbsFor(bytes.length * 8 + 1));
@@ -174,22 +177,82 @@ function blindingOf(key: RsaPrivateData, n: Modulus): RsaBlinding {
 	return held;
 }
 
-// (p - 1) * r + d for a random 28-byte r, as mbedTLS's exponent blinding.
-function blindedExponent(p: Readonly<uint32[]>, d: Readonly<uint8[]>): uint8[] {
-	const r = uintOf(randomOctets(28));
-	const blinded = uintMul(minusOne(p), r);
-	const exponent = uintOf(d);
-	if (declassify(uintAdd(blinded, exponent)) != 0) throw new Error(
-		"rsa: a blinded exponent overflowed its width",
-	);
-	const bytes = uintToBytes(blinded, (blinded.length * 31 + 7) >> 3) as uint8[];
-	wipeWords(r);
-	wipeWords(blinded);
-	wipeWords(exponent);
-	return bytes;
+/**
+ * `d` as big-endian bytes as wide as the 64-bit words of the prime `m`, so the exponentiation walks the same bits
+ * whatever `d` is; a `d` that is wider (an invalid key) keeps its own width.
+ */
+export function rsaPaddedExponent(d: Readonly<uint8[]>, m: Modulus): uint8[] {
+	const width = m.w.length * 8;
+	const out = new Array<uint8>(d.length > width ? d.length : width);
+	const lead = out.length - d.length;
+	for (let i = 0; i < d.length; i++) out[lead + i] = d[i];
+	return out;
 }
 
-// Blinded CRT checked against the public operation, as `mbedtls_rsa_private`; null when the input is not below n.
+const ifmaHalfWords = 16;
+
+function wordsOfBytes(bytes: Readonly<uint8[]>, out: Ptr<uint64>): void {
+	for (let j = 0; j < ifmaHalfWords; j++) {
+		let word: uint64 = 0;
+		for (let b = 0; b < 8; b++) word |= (bytes[bytes.length - 1 - 8 * j - b] as uint64) << ((8 * b) as uint64);
+		out[j] = word;
+	}
+}
+
+function copyWords(out: Ptr<uint64>, words: Readonly<uint64[]>): void {
+	for (let j = 0; j < ifmaHalfWords; j++) out[j] = words[j];
+}
+
+function halfOf(words: Readonly<Ptr<uint64>>): uint64[] {
+	const half = new Array<uint64>(ifmaHalfWords);
+	for (let j = 0; j < ifmaHalfWords; j++) half[j] = words[j];
+	return half;
+}
+
+// `tp^ep mod p` and `tq^eq mod q` for two 1024-bit primes, both in one IFMA loop.
+function powPairIfma(
+	mp: Modulus,
+	mq: Modulus,
+	tp: Readonly<uint32[]>,
+	tq: Readonly<uint32[]>,
+	ep: Readonly<uint8[]>,
+	eq: Readonly<uint8[]>,
+): uint32[][] {
+	let base: uint64[32] = [];
+	let exp: uint64[32] = [];
+	let m: uint64[32] = [];
+	let rr: uint64[32] = [];
+	let res: uint64[32] = [];
+	let k0: uint64[2] = [rsaIfmaK0(mp.w[0]), rsaIfmaK0(mq.w[0])];
+	const bp = toWide(tp, ifmaHalfWords);
+	const bq = toWide(tq, ifmaHalfWords);
+	const basePtr = base as Ptr<uint64>;
+	const expPtr = exp as Ptr<uint64>;
+	const mPtr = m as Ptr<uint64>;
+	const rrPtr = rr as Ptr<uint64>;
+	const resPtr = res as Ptr<uint64>;
+	copyWords(basePtr, bp);
+	copyWords(basePtr + ifmaHalfWords, bq);
+	wordsOfBytes(ep, expPtr);
+	wordsOfBytes(eq, expPtr + ifmaHalfWords);
+	copyWords(mPtr, mp.w);
+	copyWords(mPtr + ifmaHalfWords, mq.w);
+	copyWords(rrPtr, mp.wrr);
+	copyWords(rrPtr + ifmaHalfWords, mq.wrr);
+	rsaIfmaModExp2(resPtr, basePtr, expPtr, mPtr, rrPtr, k0 as Ptr<uint64>);
+	const rp = halfOf(resPtr);
+	const rq = halfOf(resPtr + ifmaHalfWords);
+	const out = [fromWide(rp, mp.v.length), fromWide(rq, mq.v.length)];
+	for (const scratch of [bp, bq, rp, rq]) wipeWords64(scratch);
+	wipeBytes((base as Ptr<uint8>)[0..256]);
+	wipeBytes((exp as Ptr<uint8>)[0..256]);
+	wipeBytes((m as Ptr<uint8>)[0..256]);
+	wipeBytes((rr as Ptr<uint8>)[0..256]);
+	wipeBytes((res as Ptr<uint8>)[0..256]);
+	return out;
+}
+
+// CRT on the blinded input, checked against the public operation, as `mbedtls_rsa_private` without its exponent blinding, as the reference; null when the input is not below n.
 export function rsaPrivateOperation(
 	key: RsaPrivateData,
 	input: Readonly<uint8[]>,
@@ -209,17 +272,31 @@ export function rsaPrivateOperation(
 		const blinding = blindingOf(key, n);
 		const t = n.mul(c, blinding.vi);
 		words.push(t);
-		const dpBlinded = blindedExponent(p, key.dp);
-		bytes.push(dpBlinded);
-		const dqBlinded = blindedExponent(q, key.dq);
-		bytes.push(dqBlinded);
+		const dpPadded = rsaPaddedExponent(key.dp, mp);
+		bytes.push(dpPadded);
+		const dqPadded = rsaPaddedExponent(key.dq, mq);
+		bytes.push(dqPadded);
 		const tp = mp.reduce(t);
 		words.push(tp);
 		const tq = mq.reduce(t);
 		words.push(tq);
-		const m1 = mp.pow(tp, dpBlinded);
+		let m1: uint32[] | null;
+		let m2: uint32[] | null;
+		if (
+			rsaIfmaAvailable() &&
+			mp.w.length == ifmaHalfWords &&
+			mq.w.length == ifmaHalfWords &&
+			dpPadded.length == ifmaHalfWords * 8 &&
+			dqPadded.length == ifmaHalfWords * 8
+		) {
+			const pair = powPairIfma(mp, mq, tp, tq, dpPadded, dqPadded);
+			m1 = pair[0];
+			m2 = pair[1];
+		} else {
+			m1 = mp.pow(tp, dpPadded);
+			m2 = mq.pow(tq, dqPadded);
+		}
 		if (m1 != null) words.push(m1);
-		const m2 = mq.pow(tq, dqBlinded);
 		if (m2 != null) words.push(m2);
 		if (m1 == null || m2 == null) return null;
 		const qiP = mp.reduce(qi);
