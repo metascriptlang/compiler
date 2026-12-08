@@ -1,4 +1,4 @@
-// The heap region's trunk set, free-chunk index, metadata slab, split, big-chunk path, clock, receive side, batches and remote send's slow path are std/core/system/heap/regionIndex.cms,
+// The heap region's trunk set, free-chunk index, metadata slab, split, big-chunk path, clock, receive side, batches, remote send's slow path, small-chunk relist and emptied note are std/core/system/heap/regionIndex.cms,
 // not runtime/allocator.c: the std module's C defines the names the kept allocator calls, and no function of it
 // calls an allocation, string or raise routine, because the allocator runs before any of those can be reached
 // and a check left on would raise, which allocates.
@@ -9,7 +9,7 @@ import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
 
 const EXPORTS = ["msHeapRound", "msHeapContains", "msHeapInclude", "msHeapExclude", "msHeapSearchMapping", "msHeapInsertBig",
 	"msHeapRemoveBigHead", "msHeapRemoveBig", "msHeapFindBig", "msHeapSetNextPrevSize", "msHeapUpdateNext", "msHeapSplit",
-	"msHeapGetBig", "msHeapGetBigShelving", "msHeapReleaseBigSince", "msHeapReleaseBig", "msHeapDeallocBig"];
+	"msHeapGetBig", "msHeapGetBigShelving", "msHeapReleaseBigSince", "msHeapReleaseBig", "msHeapDeallocBig", "msHeapRelistSmall", "msHeapNoteEmptied"];
 const BARE_FORBIDDEN = ["memset("];
 const THREADED_EXPORTS = ["msHeapReadClock", "msHeapUnusedNow", "msHeapReturnable", "msHeapFreeDiscarded", "msHeapInsertUnused", "msHeapRearmDiscarded"];
 const RECEIVE_EXPORTS = ["msHeapReceive", "msHeapPostBatches", "msHeapDropBatches", "msHeapSendFreeSlow"];
@@ -69,5 +69,5 @@ test "allocatorRegionIndexIsStd: the kept allocator calls the module and defines
 	const text = kept.ok ? kept.value : "";
 	for (const name of EXPORTS.concat(THREADED_EXPORTS).concat(RECEIVE_EXPORTS)) assert !definesIn(text, name), `${name} is still defined by runtime/allocator.c`;
 	for (const name of ["msHeapMetadata", "msHeapFindTrunk", "msHeapMapping", "msHeapRemoveBigFrom", "msHeapRequest", "msHeapNowMs", "msHeapClockOfBigOp", "msHeapJoinedSince", "msHeapGetBigShelvingBody", "msHeapReleaseBigSinceBody",
-		"msHeapPushBatch", "msHeapTakeBatches", "msHeapReuseBatch", "msHeapOpenBatch", "msHeapPostBatch", "msHeapNewBatch", "msHeapEndRun", "msHeapFreeOwnedBig"]) assert !text.contains(`${name}(`), `${name} is still in runtime/allocator.c`;
+		"msHeapInsertSmall", "msHeapPushBatch", "msHeapTakeBatches", "msHeapReuseBatch", "msHeapOpenBatch", "msHeapPostBatch", "msHeapNewBatch", "msHeapEndRun", "msHeapFreeOwnedBig"]) assert !text.contains(`${name}(`), `${name} is still in runtime/allocator.c`;
 }
