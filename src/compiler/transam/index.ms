@@ -3028,6 +3028,19 @@ test "a same-hash edit of an import this db only binds re-checks its reader" {
 	assert db.cache.bound - bound == 2, `${db.cache.bound - bound}`;
 }
 
+test "a same-hash edit of an import no check bound re-checks its reader" {
+	const root = "/collectedHash";
+	const texts = ["export const Az: int32 = 1;", "export const BY: int32 = 1;"];
+	const db = createTransAmDb();
+	dbSetFileText(db, `${root}/dep.ms`, texts[0]);
+	dbSetFileText(db, `${root}/user.ms`, 'import { Az } from "./dep";\nexport const seen = Az;');
+	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, `${root}/user.ms`), getFileId(db.fileInput, `${root}/dep.ms`));
+	assert dbTypeCheck(db, `${root}/user.ms`).errors.length == 0;
+	assert db.bound.get(`${root}/dep.ms`) == null;
+	dbSetFileText(db, `${root}/dep.ms`, texts[1]);
+	assert dbTypeCheck(db, `${root}/user.ms`).errors.length > 0;
+}
+
 test "an edited bind-only import is not reused before its parse reruns" {
 	const root = "/boundStale";
 	const generic = "\nexport function id<T>(x: T): T { return x; }";
