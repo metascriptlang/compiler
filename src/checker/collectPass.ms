@@ -34,6 +34,33 @@ export function collectTopLevel(ctx: CheckerContext, program: Node): void {
 	const stmts = program.data as ProgramData;
 	for (const stmt of stmts.programStmts) noteExplicitExportNames(ctx, stmt);
 	for (const stmt of stmts.programStmts) collectTopLevelStmt(ctx, stmt);
+	refuseDeclaredNamesInWhen(ctx, program);
+}
+
+function declaredNameLines(stmts: Node[]): Map<string, string> {
+	const lines = new Map<string, string>();
+	for (const stmt of stmts) {
+		const decl = declOfStatement(stmt);
+		if (decl.kind == NodeKind.ImportDecl) {
+			if (stmt.kind == NodeKind.ExportDecl) continue;
+			for (const alias of (decl.data as ImportDeclData).importAliases) lines.set(alias, `imports ${alias} at line ${decl.location.line}`);
+			continue;
+		}
+		const name = getDeclName(decl);
+		if (name != "") lines.set(name, `declares ${name} at line ${decl.location.line}`);
+	}
+	return lines;
+}
+
+function refuseDeclaredNamesInWhen(ctx: CheckerContext, program: Node): void {
+	if (program.typeArg == "") return;
+	const declared = declaredNameLines((program.data as ProgramData).programStmts);
+	for (const read of program.typeArg.split("\n")) {
+		const [name, line, column] = read.split("\t");
+		const where = declared.get(name);
+		if (where == null) continue;
+		addError(ctx, `a 'when' condition names '${name}', and this module ${where}; 'when' reads build flags, and a module name only when it is an @intDefine const declared above the 'when', so this would read the flag '${name}': write 'if (${name} == 4)', or declare it '@intDefine' above the 'when'`, parseInt(line) as int32, parseInt(column) as int32);
+	}
 }
 
 function noteExplicitExportNames(ctx: CheckerContext, stmt: Node): void {

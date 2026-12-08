@@ -2,13 +2,13 @@
 // Pattern: ~/projects/metascript/src/parser/parser.zig parseStatement()
 
 import { TokenKind, Token } from "../../lexer/token";
-import { Node, NodeKind, NodeFlag, ExportDeclData, FunctionDeclData, BlockStmtData, IfStmtData, BooleanLiteralData, ProgramData, createNode } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, ExportDeclData, FunctionDeclData, BlockStmtData, IfStmtData, BooleanLiteralData, ProgramData, DecoratedDeclData, MacroInvocationData, VariableDeclData, NumberLiteralData, DeclKind, createNode } from "../../ast/node";
 import { ParserState, current, advance, peek, isAtEnd, consumeSemicolon, addError, synchronize, finishNode, finishOnce, finishAfter, finishToken, parenGroupThen, takeTrailingDecls, peekIndex, tokenAt, matchingParenIndex } from "../cursor";
 import { captureGenericTypeArgs } from "../generics";
 import { isGenericCallAhead } from "../typeAnnotation";
 import { getParserDefines } from "../context";
 import { isDefined, definedValue, hasSymbol } from "../../compiler/defines";
-import { defineInteger } from "../../utils/string";
+import { defineInteger, integerDefineText } from "../../utils/string";
 import { parseExpressionFromState } from "../expressions/core";
 import { parseIfStmt, parseWhileStmt, parseForStmt, parseBreakStmt, parseContinueStmt, parseReturnStmt, parseDoWhileStmt, parseSwitchStmt, parseDeferStmt, parseUnreachableStmt, parseTestDecl, parseAssertStmt } from "./control";
 import { parseVariableDecl, parseStaticVariableDecl, parseFunctionDecl, parseImportDecl, parseExportDecl, parseTypeAliasDecl, parseEnumDecl, parseInterfaceDecl, parseStructDecl, parseClassDecl, parseActorDecl, parseMacroInvocation, parseExternDecl, parseMacroDecl, parseConverterDecl, distinctModifierRemoved } from "./declaration";
@@ -204,6 +204,31 @@ function defineOrder(name: string, rhs: string, rhsIsNumber: boolean, line: int3
 	return Result.err(`A 'when' condition compares the define '${name}' with ${rhs} as a number, but its value '${lhs}' is not a decimal integer in int64, at line ${line}`);
 }
 
+function intDefineOrder(lhs: string, rhs: string, rhsIsNumber: boolean, line: int32): Result<int32, string> {
+	const a = plainIntegerText(lhs);
+	const b = plainIntegerText(rhs);
+	if (a != "" && b != "") return Result.ok(cmpIntText(a, b));
+	if (rhsIsNumber && b == "") return Result.err(`A 'when' condition compares a define with a decimal integer, not '${rhs}', at line ${line}`);
+	return Result.ok(cmpStr(lhs, rhs));
+}
+
+function plainIntegerText(text: string): string {
+	if (!integerDefineText(text)) return "";
+	return (text.startsWith("+") ? text.slice(1) : text).replaceAll("_", "");
+}
+
+function cmpIntText(a: string, b: string): int32 {
+	const negA = a.startsWith("-");
+	const negB = b.startsWith("-");
+	if (negA != negB) return negA ? -1 : 1;
+	let digitsA = negA ? a.slice(1) : a;
+	let digitsB = negB ? b.slice(1) : b;
+	while (digitsA.length > 1 && digitsA.startsWith("0")) digitsA = digitsA.slice(1);
+	while (digitsB.length > 1 && digitsB.startsWith("0")) digitsB = digitsB.slice(1);
+	const magnitude = digitsA.length != digitsB.length ? (digitsA.length < digitsB.length ? -1 : 1) : cmpStr(digitsA, digitsB);
+	return negA ? -magnitude : magnitude;
+}
+
 function applyCmp(c: int32, op: TokenKind): boolean {
 	if (op == TokenKind.EqEq || op == TokenKind.EqEqEq) return c == 0;
 	if (op == TokenKind.BangEq || op == TokenKind.BangEqEq) return c != 0;
@@ -273,22 +298,36 @@ function parseWhenPrimary(state: ParserState): NodeResult {
 		const name = tok.value;
 		advance(state);
 		if (isGenericCallAhead(state)) return parseWhenTrait(state, tok);
+		const initializer = state.intDefineConsts.get(name);
+		if (initializer != null) {
+			if (!isCmpOp(current(state).kind)) return Result.ok(whenFlag(isDefined(getParserDefines(), name), tok));
+			const defines = getParserDefines();
+			const text = hasSymbol(defines, name) ? definedValue(defines, name) : initializer;
+			return parseWhenComparison(state, name, text, tok);
+		}
+		state.whenReads.push(`${name}\t${tok.line}\t${tok.column}`);
 		if (isCmpOp(current(state).kind)) {
-			const op = current(state).kind;
-			advance(state);
-			const negative = current(state).kind == TokenKind.Minus && peek(state, 1).kind == TokenKind.Number;
-			if (negative) advance(state);
-			const rhsTok = current(state);
-			if (rhsTok.kind != TokenKind.String && rhsTok.kind != TokenKind.Number && rhsTok.kind != TokenKind.Ident) {
-				return Result.err(`Expected a literal after the comparison in 'when' condition at line ${rhsTok.line}`);
-			}
-			advance(state);
-			const order = try defineOrder(name, negative ? "-" + rhsTok.value : rhsTok.value, rhsTok.kind == TokenKind.Number, rhsTok.line);
-			return Result.ok(whenFlag(applyCmp(order, op), tok));
+			return parseWhenComparison(state, name, null, tok);
 		}
 		return Result.ok(whenFlag(isDefined(getParserDefines(), name), tok));
 	}
 	return Result.err(`Unsupported expression in 'when' condition at line ${tok.line} — only flag names, literals, !, &&, ||, comparisons and type traits (name<T>()) are allowed`);
+}
+
+function parseWhenComparison(state: ParserState, name: string, intDefineText: string | null, at: Token): NodeResult {
+	const op = current(state).kind;
+	advance(state);
+	const negative = current(state).kind == TokenKind.Minus && peek(state, 1).kind == TokenKind.Number;
+	if (negative) advance(state);
+	const rhsTok = current(state);
+	if (rhsTok.kind != TokenKind.String && rhsTok.kind != TokenKind.Number && rhsTok.kind != TokenKind.Ident) {
+		return Result.err(`Expected a literal after the comparison in 'when' condition at line ${rhsTok.line}`);
+	}
+	advance(state);
+	const rhs = negative ? "-" + rhsTok.value : rhsTok.value;
+	const rhsIsNumber = rhsTok.kind == TokenKind.Number;
+	const order = try (intDefineText != null ? intDefineOrder(intDefineText, rhs, rhsIsNumber, rhsTok.line) : defineOrder(name, rhs, rhsIsNumber, rhsTok.line));
+	return Result.ok(whenFlag(applyCmp(order, op), at));
 }
 
 function whenJoin(left: Node, right: Node, op: string, at: Token): Node {
@@ -477,6 +516,31 @@ export function parseExprStmt(state: ParserState): NodeResult {
 // ===== Program Parser =====
 // Main entry point for parsing a full file.
 
+function noteIntDefineConst(state: ParserState, stmt: Node): void {
+	let node = stmt;
+	let intDefine = false;
+	while (true) {
+		if (node.kind == NodeKind.DecoratedDecl) {
+			const dd = node.data as DecoratedDeclData;
+			for (const dec of dd.decorators) {
+				if (dec.kind == NodeKind.MacroInvocation && (dec.data as MacroInvocationData).macroName == "intDefine") intDefine = true;
+			}
+			node = dd.decoratedNode;
+		} else if (node.kind == NodeKind.ExportDecl) {
+			node = (node.data as ExportDeclData).exportedDecl;
+		} else {
+			break;
+		}
+	}
+	if (!intDefine || node.kind != NodeKind.VariableDecl) return;
+	const d = node.data as VariableDeclData;
+	if (d.declKind != DeclKind.Const || d.initializer == null || d.initializer.kind != NodeKind.NumberLiteral) return;
+	const n = d.initializer.data as NumberLiteralData;
+	if (n.isFloat) return;
+	const text = n.outOfRangeText != "" ? n.outOfRangeText : n.intVal < 0 ? `${n.intVal as uint64}` : `${n.intVal}`;
+	state.intDefineConsts.set(d.declName, text);
+}
+
 export function parseProgram(state: ParserState): NodeResult {
 	const token = current(state);
 	const stmts: Node[] = [];
@@ -490,6 +554,7 @@ export function parseProgram(state: ParserState): NodeResult {
 						continue;
 					}
 					stmts.push(w);
+					noteIntDefineConst(state, w);
 				}
 			} else {
 				addError(state, chain.error);
@@ -502,6 +567,7 @@ export function parseProgram(state: ParserState): NodeResult {
 		const trailing = takeTrailingDecls(state, mark);
 		if (result.ok) {
 			stmts.push(result.value);
+			noteIntDefineConst(state, result.value);
 			for (const t of trailing) stmts.push(t);
 		} else {
 			addError(state, result.error);
@@ -509,6 +575,7 @@ export function parseProgram(state: ParserState): NodeResult {
 		}
 	}
 	const node = finishToken(createNode(NodeKind.Program, { programStmts: stmts }, token), current(state));
+	node.typeArg = state.whenReads.join("\n");
 	return Result.ok(node);
 }
 

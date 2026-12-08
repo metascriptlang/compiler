@@ -7,9 +7,11 @@
 // because collectTopLevel would otherwise register declarations from a dead branch.
 //
 // Flags come from the define table (src/compiler/defines.ms, a port of Nim's
-// condsyms.nim); the parser reads it through a side channel.
+// condsyms.nim); the parser reads it through a side channel. A name the module
+// declares is read only as an @intDefine const declared above the `when`
+// (test/lang/intDefine.ms); any other declared name is refused at collect.
 
-import { compileToC, compileToCWithStd } from "../helpers";
+import { compileToC, compileToCWithStd, compileToJSWithStd, refusedOnEveryBackend } from "../helpers";
 import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
 import { setParserDefines, resetParserDefines } from "../../parser/context";
@@ -263,4 +265,42 @@ function main(): void { console.log("ok"); }
 `);
 	assert !r.ok;
 	if (!r.ok) { assert r.error.contains("retired"); }
+}
+
+test "when: a plain const, a let, a function and an @intDefine const below the `when` are refused, naming the choice" {
+	const needle = "a 'when' condition names 'K'";
+	assert refusedOnEveryBackend("const K: int32 = 4;\nwhen (K == 4) { console.log(1); } else { console.log(2); }\n", needle) == "";
+	assert refusedOnEveryBackend("const K: int32 = 4;\nfunction f(): void {\n\twhen (K) { console.log(1); }\n}\nf();\n", needle) == "";
+	assert refusedOnEveryBackend("let K: int32 = 4;\nwhen (K == 4) { console.log(1); }\n", needle) == "";
+	assert refusedOnEveryBackend("function K(): void {}\nwhen (K) { console.log(1); }\n", needle) == "";
+	assert refusedOnEveryBackend("when (K == 4) { console.log(1); }\n@intDefine const K: int32 = 4;\n", needle) == "";
+	assert refusedOnEveryBackend("function f(): void {\n\twhen (K == 4) { console.log(1); }\n}\n@intDefine const K: int32 = 4;\nf();\n", needle) == "";
+	assert refusedOnEveryBackend("const K: int32 = 4;\nwhen (K == 4) { console.log(1); }\n", "write 'if (K == 4)', or declare it '@intDefine' above the 'when'") == "";
+	assert refusedOnEveryBackend("const K: int32 = 4;\nwhen (K == 4) { console.log(1); }\n", "this module declares K at line 1") == "";
+}
+
+test "when: an imported name is refused" {
+	const src = "import { isPlainData } from \"std/typetraits\";\nwhen (isPlainData) { console.log(1); }\n";
+	const c = compileToCWithStd(src);
+	assert !c.ok;
+	if (!c.ok) { assert c.error.contains("a 'when' condition names 'isPlainData'") && c.error.contains("this module imports isPlainData at line 1"), c.error; }
+	const js = compileToJSWithStd(src);
+	assert !js.ok;
+}
+
+test "when: an undeclared name is a false flag, a backend flag beside a same-named local stays the flag" {
+	assert compileToC("when (noSuchName == 4) { const a: string = 1; } else { console.log(2); }\n").ok;
+	assert compileToC("function f(): void {\n\tconst c = 3;\n\tconsole.log(c);\n\twhen (c) { const z: string = 1; } else { console.log(1); }\n}\nf();\n").ok;
+	assert compileToJSWithStd("function f(c: int32): void {\n\twhen (js) { console.log(c); } else { const z: string = 1; }\n}\nf(1);\n").ok;
+}
+
+test "when: a trait call beside an imported trait name is not a flag read" {
+	const r = compileToCWithStd(`
+import { isPlainData } from "std/typetraits";
+function f<T>(x: T): int32 {
+	when (isPlainData<T>()) { return 1; } else { return 2; }
+}
+function main(): void { console.log(f(1 as int32)); }
+`);
+	assert r.ok;
 }

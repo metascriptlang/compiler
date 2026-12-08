@@ -24,6 +24,8 @@ export class ParserState {
 	splits: TokenSplit[];
 	sawImportCall: boolean;
 	typeOnlySpecifiers: SourceLocation[] | null;
+	intDefineConsts: Map<string, string>; // name -> initializer text of each module-level @intDefine const parsed so far
+	whenReads: string[]; // "name\tline\tcolumn" of each name a `when` condition read as a build flag
 }
 
 export interface TokenSplit {
@@ -32,7 +34,7 @@ export interface TokenSplit {
 }
 
 export function createState(tokens: Token[]): ParserState {
-	return { tokens, position: 0, errors: [], panicMode: false, pendingTypeArg: "", noBareArrow: 0, noArrowReturnType: 0, trailingDecls: [], splits: [], sawImportCall: false, typeOnlySpecifiers: null };
+	return { tokens, position: 0, errors: [], panicMode: false, pendingTypeArg: "", noBareArrow: 0, noArrowReturnType: 0, trailingDecls: [], splits: [], sawImportCall: false, typeOnlySpecifiers: null, intDefineConsts: new Map<string, string>(), whenReads: [] };
 }
 
 export interface ParserMark {
@@ -44,6 +46,7 @@ export interface ParserMark {
 	noArrowReturnType: int32;
 	trailingDeclCount: int32;
 	splitCount: int32;
+	whenReadCount: int32;
 }
 
 export function markState(state: ParserState): ParserMark {
@@ -56,6 +59,7 @@ export function markState(state: ParserState): ParserMark {
 		noArrowReturnType: state.noArrowReturnType,
 		trailingDeclCount: state.trailingDecls.length,
 		splitCount: state.splits.length,
+		whenReadCount: state.whenReads.length,
 	};
 }
 
@@ -67,6 +71,7 @@ export function rewindState(state: ParserState, mark: ParserMark): void {
 	state.noBareArrow = mark.noBareArrow;
 	state.noArrowReturnType = mark.noArrowReturnType;
 	while (state.trailingDecls.length > mark.trailingDeclCount) state.trailingDecls.pop();
+	while (state.whenReads.length > mark.whenReadCount) state.whenReads.pop();
 }
 
 export function restoreTokenCursor(state: ParserState, mark: ParserMark): void {

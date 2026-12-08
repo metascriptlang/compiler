@@ -88,3 +88,61 @@ test "intDefine: anything but a module-level integer const with an integer liter
 	assert refusedWith([], "const M: int32 = 2;\n@intDefine const N: int32 = M + 2;\nconsole.log(`${N}`);\n", "takes an integer literal initializer") == "";
 	assert refusedWith([], "@intDefine(3) const N: int32 = 4;\nconsole.log(`${N}`);\n", "@intDefine takes no arguments") == "";
 }
+
+function picked(switches: string[], source: string): string {
+	let verdict = "never ran";
+	withDefines(switches, (): void => {
+		const c = compileToC(source);
+		const js = compileToJSWithStd(source);
+		if (!c.ok) { verdict = "C: " + c.error; return; }
+		if (!js.ok) { verdict = "JS: " + js.error; return; }
+		const inC = c.value.includes("pickedA") ? "A" : c.value.includes("pickedB") ? "B" : "none";
+		const inJs = js.value.includes("pickedA") ? "A" : js.value.includes("pickedB") ? "B" : "none";
+		verdict = inC == inJs ? inC : "C " + inC + " JS " + inJs;
+	});
+	return verdict;
+}
+
+function whenOn(declaration: string, cond: string): string {
+	return `${declaration}\nwhen (${cond}) { console.log("pickedA"); } else { console.log("pickedB"); }\n`;
+}
+
+test "intDefine: a `when` reads the initializer with no define, and the define when one is set" {
+	const decl = "@intDefine const N: int32 = 4;";
+	assert picked([], whenOn(decl, "N == 4")) == "A";
+	assert picked([], whenOn(decl, "N == 6")) == "B";
+	assert picked([], whenOn(decl, "N > 3 && N < 5")) == "A";
+	assert picked(["-d:N=6"], whenOn(decl, "N == 4")) == "B";
+	assert picked(["-d:N=6"], whenOn(decl, "N == 6")) == "A";
+	assert picked(["-d:N=-3"], whenOn("@intDefine const N: int8 = 4;", "N < 0")) == "A";
+	const big = "@intDefine const U: uint64 = 18446744073709551615;";
+	assert picked([], whenOn(big, "U == 18446744073709551615")) == "A";
+	assert picked([], whenOn(big, "U > 9223372036854775807")) == "A";
+	assert picked(["-d:U=7"], whenOn(big, "U == 18446744073709551615")) == "B";
+}
+
+test "intDefine: a `when` in a function body below the const, and an exported const, read it too" {
+	const body = "@intDefine const N: int32 = 4;\nfunction f(): void {\n\twhen (N == 4) { console.log(\"pickedA\"); } else { console.log(\"pickedB\"); }\n}\nf();\n";
+	assert picked([], body) == "A";
+	assert picked(["-d:N=6"], body) == "B";
+	assert picked([], whenOn("@intDefine export const N: int32 = 4;", "N == 4")) == "A";
+	assert picked([], whenOn("export @intDefine const N: int32 = 4;", "N == 4")) == "A";
+}
+
+test "intDefine: a bare `when (N)` still asks whether the define is set" {
+	const decl = "@intDefine const N: int32 = 4;";
+	assert picked([], whenOn(decl, "N")) == "B";
+	assert picked(["-d:N=6"], whenOn(decl, "N")) == "A";
+}
+
+test "intDefine: a bad define is reported once by the const and the `when` does not add a second error" {
+	for (const bad of ["abc", "999"]) {
+		let count = 0;
+		withDefines(["-d:N=" + bad], (): void => {
+			const c = compileToC(whenOn("@intDefine const N: int8 = 4;", "N == 4"));
+			assert !c.ok;
+			count = c.error.split("@intDefine const 'N'").length - 1;
+		});
+		assert count == 1;
+	}
+}
