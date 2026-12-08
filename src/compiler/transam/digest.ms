@@ -515,7 +515,7 @@ test "an anonymous foreign symbol has no key" {
 }
 
 test "a wrapper type written twice reads the same as one object used twice" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, DEP, "export let a: string[] = [];\nexport let b: string[] = [];");
 	const ctx = dbTypeCheck(db, DEP)!;
 	const shared = ifaceDigest(ctx);
@@ -525,7 +525,7 @@ test "a wrapper type written twice reads the same as one object used twice" {
 }
 
 test "a generic instance written twice reads the same as one object used twice" {
-	const db = createTransAmDb(100);
+	const db = createTransAmDb();
 	dbSetFileText(db, DEP, "export let a: Promise<string> = null as unknown as Promise<string>;\nexport let b: Promise<string> = null as unknown as Promise<string>;");
 	const ctx = dbTypeCheck(db, DEP)!;
 	ctx.interf[1].symbolType = ctx.interf[0].symbolType;
