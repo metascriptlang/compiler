@@ -4,7 +4,7 @@ import { Atomic } from "std/atomic";
 
 struct Pt { x: int32; y: uint8; }
 struct Pair { a: Pt; n: int64; }
-class Hits { before: int32 = 1; n: Atomic<int32> = { value: 0 }; }
+class Hits { before: int32 = 1; n: Atomic<int32> = Atomic.create<int32>(0); }
 
 function bump(ref v: int32): void { v += 5; }
 function bumpByte(ref v: uint8): void { v = (v + 8) as uint8; }
@@ -27,9 +27,9 @@ function main(): void {
 	const h = new Hits();
 	h.n.fetchAdd(3 as int32);
 	h.n.fetchAdd(4 as int32);
-	let a: Atomic<int32> = { value: 10 };
+	let a = Atomic.create<int32>(10);
 	const added = addTo(a, 2 as int32);
-	let b: Atomic<uint8> = { value: 1 };
+	let b = Atomic.create<uint8>(1);
 	console.log(`${p.x} ${p.y}`, "|", `${pair.a.x}`, "|", `${h.n.load()} ${h.before}`, "|", `${added} ${a.load()}`, "|", `${wrapByte(b)}`);
 }
 main();
