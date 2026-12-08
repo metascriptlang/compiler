@@ -60,7 +60,7 @@ test "dispatchLoopIsStd: the module-queue lock is a Locked gate of std/core/prom
 }
 
 const IO_ACCOUNTING = ["msWorkerIoPending", "msSettleWorkerWork"];
-const IO_ACCOUNTING_THREAD_LOCALS = ["msWorkerTakenWork", "msWorkerIoStarted", "msWorkerIoDone"];
+const IO_ACCOUNTING_THREAD_LOCALS = ["msWorkerTakenWork"];
 const DISPATCH_PROGRAM = [["prog.ms", "function work(): int32 { return 1; }\nconst v = await spawn(() => work());\nconsole.log(`${v}`);\n"]];
 
 function definesThreadLocal(text: string, name: string): boolean {
@@ -83,6 +83,7 @@ test "dispatchLoopIsStd: the kept dispatcher C defines none of the worker io acc
 	const text = kept.ok ? kept.value : "";
 	for (const name of IO_ACCOUNTING) assert !definesIn(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
 	for (const name of IO_ACCOUNTING_THREAD_LOCALS) assert !definesThreadLocal(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
+	for (const name of ["msWorkerIoStarted", "msWorkerIoDone"]) assert !definesThreadLocal(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
 	assert !text.contains("tlWorkerIoOps") && !text.contains("tlWorkerIoDone") && !text.contains("gWorkerTakenWork"), "a static copy of a counter is left in runtime/promise/dispatchFull.c";
 }
 
@@ -113,4 +114,42 @@ test "dispatchLoopIsStd: the timer id counter is an Atomic cell" {
 	assert !c.startsWith("error:"), c;
 	assert c.contains("_Atomic int64_t value;"), "timerSeq is not an Atomic<int64> cell";
 	assert !c.contains("_Atomic int64_t timerSeq"), "timerSeq is a bare C atomic again";
+}
+
+const LOOP_API = ["msSetActorPollHook", "msSetActorIdleHook", "msSetActorParkReadyHook", "msSetActorIdleCap", "msIsLoopThread",
+	"msTryClaimLoopThread", "msClaimLoopThread", "msSettleWorkerIo", "msIoOpsAdd", "msWorkerEnginePoll", "msGetDispatcher", "msHasDispatcher",
+	"msGetDispatcherSelectorFd", "msLoopHasReadyWork", "msAdjustTimeout", "msRunOnce", "msMainLoopIdle", "msDestroyDispatcher"];
+const LOOP_THREAD_LOCALS = ["msLoopDispatcher", "msLoopOwnWoken", "msLoopWorkerChannel", "msWorkerIoStarted", "msWorkerIoDone"];
+const POSIX_HALF = "/* POSIX: MPSC queue for cross-thread completion";
+
+test "dispatchLoopIsStd: the loop's hooks, loop claim, run-once, get and destroy are std, its thread-locals the module's" {
+	const c = moduleC("ZpromiseZloopOcms.c", DISPATCH_PROGRAM);
+	assert !c.startsWith("error:"), c;
+	for (const name of LOOP_API) assert definesIn(c, name), `${name} is not defined by std/core/promise/loop.cms`;
+	for (const name of LOOP_THREAD_LOCALS) assert definesThreadLocal(c, name), `${name} is not a thread-local defined by std/core/promise/loop.cms`;
+}
+
+test "dispatchLoopIsStd: the kept dispatcher C defines none of the loop and holds no loop state" {
+	const kept = readFile(`${cwd()}/runtime/promise/dispatchFull.c`);
+	assert kept.ok;
+	const text = kept.ok ? kept.value : "";
+	const split = text.indexOf(POSIX_HALF);
+	assert split >= 0, "the POSIX half marker moved";
+	const posix = text.slice(split, text.length);
+	for (const name of LOOP_API) {
+		if (name == "msGetDispatcher") assert !definesIn(posix, name), `${name} is still defined by the POSIX half of runtime/promise/dispatchFull.c`;
+		else assert !definesIn(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
+	}
+	for (const name of LOOP_THREAD_LOCALS) assert !definesThreadLocal(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
+	for (const left of ["msActorPollHook", "msActorIdleHook", "msActorParkReadyHook", "msActorIdleCapMs", "msLoopThread", "gWorkerIoOps", "msMainIoOps", "msIoEnginePollFn", "msIoEngineFd", "gDispatcher", "tlOwnLoopWoken", "tlWorkerChannel"]) {
+		assert !text.contains(left), `${left} is left in runtime/promise/dispatchFull.c`;
+	}
+}
+
+test "dispatchLoopIsStd: the idle cap, the loop claim and the worker io count are Atomic cells" {
+	const c = moduleC("ZpromiseZloopOcms.c", DISPATCH_PROGRAM);
+	assert !c.startsWith("error:"), c;
+	assert c.contains("_Atomic int32_t value;"), "no Atomic<int32> cell in std/core/promise/loop.cms";
+	assert c.contains("_Atomic int64_t value;"), "loopThread is not an Atomic<int64> cell";
+	assert !c.contains("_Atomic int32_t actorIdleCapMs") && !c.contains("_Atomic int32_t workerIoOps"), "a cell is a bare C atomic again";
 }
