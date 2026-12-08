@@ -185,7 +185,7 @@ export function rsaPaddedExponent(d: Readonly<uint8[]>, m: Modulus): uint8[] {
 	const extra = d.length > width ? d.length - width : 0;
 	let high: uint8 = 0;
 	for (let i = 0; i < extra; i++) high |= d[i];
-	if (high != 0) throw new Error("rsa: a CRT exponent is wider than its prime");
+	if (declassify(high as uint32) != 0) throw new Error("rsa: a CRT exponent is wider than its prime");
 	const out = new Array<uint8>(width);
 	const lead = width - d.length;
 	for (let i = extra; i < d.length; i++) out[lead + i] = d[i];
