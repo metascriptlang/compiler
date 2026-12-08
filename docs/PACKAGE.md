@@ -683,6 +683,55 @@ archive `staged` in the stage. On the installed `7fd2d75948d` the fixture stops 
 'installHeader' does not exist on type 'Library'`. Not verified: macOS and Windows, a header in a
 module's `@include`, and an install over a tree that already holds other headers.
 
+### A dynamic library node
+
+`library({ linkage: Linkage.Dynamic, entry })` builds a shared library, Zig's `addLibrary({ .linkage
+= .dynamic })`. `Linkage.Static` is unchanged (`--app=staticlib`, file `out/<name>`).
+
+| target | file | what the build records |
+|---|---|---|
+| Linux, FreeBSD, Android | `out/lib<name>.so` | `-Wl,-soname,lib<name>.so` |
+| macOS, iOS | `out/lib<name>.dylib` | `-Wl,-install_name,@rpath/lib<name>.dylib` |
+| Windows | `out/<name>.dll` and an import library `out/<name>.lib` | `-Wl,--out-implib,<name>.lib` |
+
+Any other target stops with an error naming it. An `executable({ link: [lib] })` links the one file
+by path, and off Windows adds `-Wl,-rpath,<the library's directory>`; on Windows it links the import
+library. The library's system libraries (`linkSystemLibrary`) apply to its own build and are not
+forwarded to the executable, as the static twin's are. `installArtifact` copies a dynamic library
+under its emitted name (`libfoo.so`), not the install node's name, flat under the prefix like every
+artifact. Nothing rewrites an rpath at install time, so an installed executable finds an installed
+library only through what the loader already searches. On Windows a `runArtifact` puts the
+directory of each dynamic library the executable links, transitively, in front of the child's
+`PATH`. A dynamic `library({ from })` names a prebuilt shared library: it is linked by path with the
+same rpath and installed under its basename, and no soname is set because msc did not build it.
+
+Module init is the author's, as in `docs/BARE.md`: an executable that links the library gets no
+init of the library's modules. Measured with a library whose exported function returns a module
+`let` set by a non-constant call: the executable printed `0` for both linkages. Calling the entry
+module's two init functions first, declared `extern` with the names `nm` shows (`libOms__DatInit000`
+and `libOms__Init000` for `lib.ms`), printed `42` for both; a C host that `dlopen`s the dynamic
+library and calls its `MsMain` read `42` too. The mangled name follows the module's path under the
+project root, so read it from `nm`; it was measured for a library with no `build.ms` above it.
+Calling `MsMain` from a MetaScript executable was not run: the executable has its own `MsMain`.
+
+Measured 2026-12-09 on rtx (Linux x86_64) and m1m (macOS arm64) with a candidate of this change,
+the cases of `dynamicLibraryChecks` in `src/test/projectConfigCommands.ms` (`--dynamic-library`).
+On the installed `e55a47351bb0` the group fails at its first case (the plan has no `--app=lib`) and
+at the next, which finds no `libdyn.so`; the node still builds the archive `out/dyn`. On the
+candidate 17 cases pass on Linux and 14 on macOS: `file` reports a shared object with SONAME
+`libdyn.so` (macOS: `otool -D` prints `@rpath/libdyn.dylib`); the executable records `NEEDED
+libdyn.so` and a RUNPATH of `out/`, runs from `env -i` and through `runArtifact`; the static twin
+records no NEEDED; with a dynamic library the executable's plan has no `--passL=-lm` and with the
+static twin it has; an edit of the library's source rebuilds the library and the executable, and
+`-Dshared=false` rebuilds the library as an archive. A prediction outside the pins held: with
+soname and rpath the executable runs, fails with `cannot open shared object file` once the
+library file is moved, and runs again under `LD_LIBRARY_PATH`.
+
+Not verified: Windows, which is written and not run (the import library, linking it, the `PATH`
+entry); ARM64 Linux; a library that links another. Not ported: versioned `.so.X` names and their
+symlinks, `addRPath`, an `install_name` override, `win32_module_definition`, and the `bin/` and
+`lib/` install split.
+
 ### Formatting as a node
 
 `msc fmt <path>…` takes files and directories, and `fmt({ paths, excludePaths, check })`
