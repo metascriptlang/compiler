@@ -647,6 +647,37 @@ macro prints `105 12 7`; a second build prints `reused: … app`; an edit of the
 Not verified: Windows, `--target=js` and the Raiser (by reading, neither reads the switches), a cross target, a
 source group of more than a few files, and `--compile=` with `msc test`.
 
+### The headers a library installs
+
+A `library` names the headers that belong to it: `installHeader(source, destRelPath)`,
+`installConfigHeader(configHeader)` and `installLibraryHeaders(otherLibrary)` (`Library`,
+`std/build/graph.ms`), Zig's `Compile.installHeader`, `installConfigHeader` and
+`installLibraryHeaders`. They form one tree, a `writeFiles` node the library holds
+(`getEmittedIncludeTree`), and two consumers read it. An `executable` that names the library in
+`link` gets the tree on its include path (`--passC=-I<tree>`) and depends on it. `installArtifact`
+of the library copies the tree under `<prefix>/include` beside the archive. Both are decided when
+configure reads the graph (`installedHeaders`, `src/compiler/build/configure.ms`), not when
+`executable()` is called, so a header installed after the executable was made still reaches it, as
+Zig resolves the tree when it serializes the graph (`lib/std/Build/Serialize.zig:1152` at
+`16d31ceed5`). A destination that leaves the include directory stops configure (`installHeader:
+'../add.h' is not a path under the include directory`).
+
+Not ported: `installHeadersDirectory` (a filtered copy of a directory, which `writeFiles` lacks;
+`glob()` with `installHeader` builds the same tree) and `getEmittedH` (msc writes no C header for a
+module). A `library` has no `link` of its own, so a library compiled against another's headers
+names them with `addIncludePath(other.getEmittedIncludeTree())`; that form was not run.
+
+Measured 2026-12-08 on rtx (Linux x86_64) with a candidate of tree `0b37134468d8`, the seven
+`headerChecks` cases of `src/test/projectConfigCommands.ms` (`--headers`): an executable whose C
+source includes `<bf/add.h>` and `<bf/config.h>`, with no include path of its own and both headers
+installed on the library after `executable({ link: [clib] })`, prints `103`; a second build prints
+`reused: … user`; an edit of `add.h` gives `1103`; `-Dbias=200`, which changes the config header,
+gives `1204`; an executable linking a library that forwards those headers prints `1008`;
+`msc build --prefix=<dir>/stage staged` leaves `include/bf/add.h`, `include/bf/config.h` and the
+archive `staged` in the stage. On the installed `7fd2d75948d` the fixture stops at `Property
+'installHeader' does not exist on type 'Library'`. Not verified: macOS and Windows, a header in a
+module's `@include`, and an install over a tree that already holds other headers.
+
 ### System integration options and search prefixes
 
 `systemIntegrationOption("zlib", { default })` returns whether this build uses the system's copy of a
