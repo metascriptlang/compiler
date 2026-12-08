@@ -164,6 +164,7 @@ import "./raiserRunFailures";
 import "./macFsWatchInStd";
 import "./dispatchLoopIsStd";
 import "./asyncStepIsStd";
+import "./asyncWatchIsStd";
 import "./actorMessageIsStd";
 import "./futureReadsAreStd";
 import "./allocatorPagesAreStd";

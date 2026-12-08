@@ -64,35 +64,8 @@ static inline void* msPromiseFinallyEnvNew(void) {
 
 static inline void msPromiseEnvFree(void* env) { msDecrefCyclic(env); }
 
-static const msFutureCbOps msFutureThenCbOps = { .drop = msFutureThenEnvDrop, .trace = msFutureTraceCell };
-static const msFutureCbOps msFutureCatchCbOps = { .drop = msFutureCatchEnvDrop, .trace = msFutureTraceCell };
-static const msFutureCbOps msFutureFinallyCbOps = { .drop = msFutureFinallyEnvDrop, .trace = msFutureTraceCell };
-
 /* The node holds the env's count unless an actor job took it (msActorStampIf): the job then drops it. */
-_Static_assert(offsetof(msFutureThenEnv, output) == 0 && offsetof(msFutureCatchEnv, output) == 0 && offsetof(msFutureFinallyEnv, output) == 0, "msPromiseEnvJobDrop reads the output first");
-
-static inline void msPromiseEnvJobDrop(void* env) {
-	msFutureEdgeAwait(((msFutureThenEnv*)env)->output, NULL);
-	msDecrefCyclic(env);
-}
-
-static inline void msPromiseEnvWatch(void* fut, void* output, msClosureFn fn, void* env, const msFutureCbOps* ops) {
-	msClosure cb = msActorStampIf((msClosure){ .fn = fn, .env = env }, msPromiseEnvJobDrop, output);
-	if (cb.env != env) msFutureEdgeAwait(output, fut);
-	msFutureAddCallbackOwned(fut, cb, cb.env == env ? ops : NULL);
-}
-
-static inline void msPromiseThenWatch(void* fut, void* env) {
-	msPromiseEnvWatch(fut, ((msFutureThenEnv*)env)->output, (msClosureFn)msFutureThenCb, env, &msFutureThenCbOps);
-}
-
-static inline void msPromiseCatchWatch(void* fut, void* env) {
-	msPromiseEnvWatch(fut, ((msFutureCatchEnv*)env)->output, (msClosureFn)msFutureCatchCb, env, &msFutureCatchCbOps);
-}
-
-static inline void msPromiseFinallyWatch(void* fut, void* env) {
-	msPromiseEnvWatch(fut, ((msFutureFinallyEnv*)env)->output, (msClosureFn)msFutureFinallyCb, env, &msFutureFinallyCbOps);
-}
+_Static_assert(offsetof(msFutureThenEnv, output) == 0 && offsetof(msFutureCatchEnv, output) == 0 && offsetof(msFutureFinallyEnv, output) == 0, "envJobDrop in combinator.cms reads the output first");
 
 /* A closure parameter is a by-value pair a .cms body cannot split, and a raw C function pointer cannot be written in .cms. */
 static inline void* msPromiseClosureFn(msClosure c) { return (void*)c.fn; }

@@ -16,6 +16,19 @@ extern struct RefArray from "msRefArray" {
 	p: Ptr<void> | null;
 }
 
+type CbDrop = NoThrow<CFunction<(env: Ptr<void>) => void>>;
+type CbTrace = CFunction<(slot: Ptr<Ptr<void>>, visit: Ptr<void>) => void>;
+
+extern struct Closure from "msClosure" {
+	fn: Ptr<void>;
+	env: Ptr<void> | null;
+}
+
+extern struct FutureCbOps from "msFutureCbOps" {
+	drop: CbDrop;
+	trace: CbTrace;
+}
+
 extern struct FutureBase from "msFutureBase" {
 	failed: boolean;
 	cancelled: boolean;
@@ -368,10 +381,29 @@ extern function msPromiseThenEnvNew(): Ptr<void>;
 extern function msPromiseCatchEnvNew(): Ptr<void>;
 extern function msPromiseFinallyEnvNew(): Ptr<void>;
 extern function msPromiseEnvFree(env: Ptr<void>): void;
-extern function msPromiseThenWatch(fut: Ptr<void>, env: Ptr<void>): void;
-extern function msPromiseCatchWatch(fut: Ptr<void>, env: Ptr<void>): void;
-extern function msPromiseFinallyWatch(fut: Ptr<void>, env: Ptr<void>): void;
+extern function msFutureAddCallbackOwned(fut: Ptr<void>, cb: Closure, ops: Readonly<Ptr<FutureCbOps>> | null): void;
+extern function msActorStampIf(cb: Closure, drop: CbDrop, source: Ptr<void>): Closure;
+extern function msFutureEdgeAwait(output: Ptr<void>, awaited: Ptr<void> | null): void;
+extern function thenEnvDrop(env: Ptr<void>): void from "msFutureThenEnvDrop";
+extern function catchEnvDrop(env: Ptr<void>): void from "msFutureCatchEnvDrop";
+extern function finallyEnvDrop(env: Ptr<void>): void from "msFutureFinallyEnvDrop";
+extern function traceCell(slot: Ptr<Ptr<void>>, visit: Ptr<void>): void from "msFutureTraceCell";
 extern function failWithThrown(fut: Ptr<void>, sink thrown: Error): void from "msFutureFail";
+
+const THEN_CB_OPS: FutureCbOps = { drop: thenEnvDrop, trace: traceCell };
+const CATCH_CB_OPS: FutureCbOps = { drop: catchEnvDrop, trace: traceCell };
+const FINALLY_CB_OPS: FutureCbOps = { drop: finallyEnvDrop, trace: traceCell };
+
+function envJobDrop(env: Ptr<void>): void {
+	msFutureEdgeAwait((env as Ptr<ThenEnv>).output, null);
+	msPromiseEnvFree(env);
+}
+
+function envWatch(fut: Ptr<void>, output: Ptr<void>, fn: Ptr<void>, env: Ptr<void>, ops: Readonly<Ptr<FutureCbOps>>): void {
+	const cb = msActorStampIf({ fn: fn, env: env }, envJobDrop, output);
+	if (cb.env != env) msFutureEdgeAwait(output, fut);
+	msFutureAddCallbackOwned(fut, cb, cb.env == env ? ops : null);
+}
 
 struct ThenEnv {
 	output: Ptr<void>;
@@ -403,7 +435,7 @@ function thenAttach(input: Ptr<void>, fulfilledFn: Ptr<void>, fulfilledEnv: Ptr<
 	env.rejectedEnv = rejectedEnv;
 	env.typeTag = typeTag;
 	env.run = run;
-	msPromiseThenWatch(input, env as Ptr<void>);
+	envWatch(input, output, thenCallback as Ptr<void>, env as Ptr<void>, THEN_CB_OPS as Ptr<FutureCbOps>);
 	return output;
 }
 
@@ -453,7 +485,7 @@ function catchAttach(input: Ptr<void>, output: Ptr<void>, rejectedFn: Ptr<void>,
 	env.rejectedEnv = rejectedEnv;
 	env.typeTag = 0;
 	env.ok = ok;
-	msPromiseCatchWatch(input, env as Ptr<void>);
+	envWatch(input, output, catchCallback as Ptr<void>, env as Ptr<void>, CATCH_CB_OPS as Ptr<FutureCbOps>);
 	return output;
 }
 
@@ -494,7 +526,7 @@ function finallyAttach(input: Ptr<void>, settledFn: Ptr<void>, settledEnv: Ptr<v
 	msIncRef(output);
 	env.settledFn = settledFn;
 	env.settledEnv = settledEnv;
-	msPromiseFinallyWatch(input, env as Ptr<void>);
+	envWatch(input, output, finallyCallback as Ptr<void>, env as Ptr<void>, FINALLY_CB_OPS as Ptr<FutureCbOps>);
 	return output;
 }
 

@@ -90,22 +90,6 @@ static inline void* msDispatchStep(msClosure stepper) {
 
 void msAsyncCb(void* raw);
 
-#if MS_ACTOR_JOBS
-void msAsyncCbEnvDrop(void* raw);
-void msAsyncCbEnvTrace(void** slot, void* visit);
-
-static inline void msAsyncWatch(msAsyncCbEnv* e, void* next, bool inActor) {
-	static const msFutureCbOps ops = { .drop = msAsyncCbEnvDrop, .trace = msAsyncCbEnvTrace };
-	msClosure resume = { .fn = (msClosureFn)msAsyncCb, .env = e };
-	const msFutureCbOps* held = &ops;
-	if (__builtin_expect(inActor, 0)) {
-		resume = msActorStamp(resume, msAsyncCbEnvDrop, e, NULL);
-		held = NULL;
-	}
-	msFutureAddCallbackOwned(next, resume, held);
-}
-#endif
-
 static inline void msDispatchWatchStep(void* next, void* raw) {
 	msFutureAddCallback((msFutureBase*)next, (msClosure){ .fn = (msClosureFn)msAsyncCb, .env = raw });
 }

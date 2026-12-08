@@ -19,6 +19,14 @@ when (!wasm && !emcc) {
 		scope: ActorScope;
 	}
 
+	type CbDrop = NoThrow<CFunction<(env: Ptr<void>) => void>>;
+	type CbTrace = CFunction<(slot: Ptr<Ptr<void>>, visit: Ptr<void>) => void>;
+
+	extern struct FutureCbOps from "msFutureCbOps" {
+		drop: CbDrop;
+		trace: CbTrace;
+	}
+
 	extern struct TaskFrame from "msTaskFrame" {}
 
 	@threadLocal extern let msIsPoolWorker: boolean;
@@ -33,7 +41,8 @@ when (!wasm && !emcc) {
 	extern function msDispatchDecref(p: Ptr<void>): void;
 	extern function msDispatchDrcDestroy(fut: Ptr<void>): void;
 	extern function msDispatchStep(stepper: Closure): Ptr<void> | null;
-	extern function msAsyncWatch(e: Ptr<AsyncCbEnv>, next: Ptr<void>, inActor: boolean): void;
+	extern function msFutureAddCallbackOwned(fut: Ptr<void>, cb: Closure, ops: Readonly<Ptr<FutureCbOps>> | null): void;
+	extern function msActorStamp(cb: Closure, drop: CbDrop, chain: Ptr<void>, source: Ptr<void> | null): Closure;
 	extern function msFutureDecref(fut: Ptr<void>): void;
 	extern function msFutureEdgeAwait(retFut: Ptr<void>, awaited: Ptr<void> | null): void;
 	extern function msFutureTraceCell(ref slot: Ptr<void> | null, visit: Ptr<void>): void;
@@ -83,6 +92,20 @@ when (!wasm && !emcc) {
 		msPoolFrameSwap(frame);
 	}
 
+	const ASYNC_CB_OPS: FutureCbOps = { drop: envDrop, trace: envTrace };
+
+	@checks(false)
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	function asyncWatch(e: Ptr<AsyncCbEnv>, next: Ptr<void>, inActor: boolean): void {
+		let resume: Closure = { fn: asyncCb as Ptr<void>, env: e as Ptr<void> };
+		let held: Readonly<Ptr<FutureCbOps>> | null = ASYNC_CB_OPS as Ptr<FutureCbOps>;
+		if (__builtin_expect(inActor, 0)) {
+			resume = msActorStamp(resume, envDrop, e as Ptr<void>, null);
+			held = null;
+		}
+		msFutureAddCallbackOwned(next, resume, held);
+	}
+
 	@checks(false)
 	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
 	function asyncStepAs(e: Ptr<AsyncCbEnv>, inActor: boolean): void {
@@ -114,7 +137,7 @@ when (!wasm && !emcc) {
 		}
 
 		msFutureEdgeAwait(e.retFut, next as Ptr<void>);
-		msAsyncWatch(e, next as Ptr<void>, inActor);
+		asyncWatch(e, next as Ptr<void>, inActor);
 		msDispatchDrcDestroy(next as Ptr<void>);
 	}
 
