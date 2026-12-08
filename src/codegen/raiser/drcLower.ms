@@ -41,8 +41,7 @@ function refRegister(s: RaiserCompState, name: string, arg: Node): int32 {
 	const place = placeOf(arg);
 	const reg = compileExpr(s, place);
 	if (inRefFile(classOfReg(s, reg))) return reg;
-	const held = skipModifier(place.nodeType);
-	if (held == null || held.kind != TypeKind.Union) throw new Error(`internal: ${name} reached a ${classOfReg(s, reg).toString()} register at ${getRaiserModulePath()}:${arg.location.line}:${arg.location.column}, and Raiser lowers it only on a register of the ref file or a union slot holding a scalar`);
+	if (!holdsUnion(place.nodeType)) throw new Error(`internal: ${name} reached a ${classOfReg(s, reg).toString()} register at ${getRaiserModulePath()}:${arg.location.line}:${arg.location.column}, and Raiser lowers it only on a register of the ref file or a union slot, nullable or not, holding a scalar`);
 	const boxed = allocDyn(s);
 	emitInst(s, raiserABC(RaiserOpcode.Move, boxed, reg, 0));
 	return boxed;
