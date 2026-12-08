@@ -6,14 +6,8 @@
 
 @include("runtime/crypto/pureHw.h");
 
-// The vector ChaCha20 is the vendor surface's, built for every C target.
-@compile("runtime/crypto/ciphers/chacha20Simd.c");
-
 /** The extensions the portable modules may use (cpuFeatures.h bits), 0 when MS_CRYPTO_PORTABLE forces the portable code. */
 export extern function pureCpuFeatures(): int32 from "msPureCpuFeatures";
 
 /** True when MS_CRYPTO_PORTABLE forces the portable code. */
 export extern function portableForced(): boolean from "msCryptoPortableForced";
-
-/** IETF ChaCha20 over the leading whole blocks the vector kernel batches; the bytes done, a multiple of 64 (0 when forced portable). */
-export extern function chachaHwXor(key: Readonly<Span<uint32>>, nonce: Readonly<Span<uint32>>, counter: uint32, src: Readonly<Span<uint8>>, srcOff: int64, dst: Span<uint8>, dstOff: int64, length: int64): int64 from "msPureChachaXor";

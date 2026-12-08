@@ -5,7 +5,7 @@
  * per 256-bit set, chosen at run time; the 128-bit four-block path covers the rest.
  */
 
-#include "runtime/crypto/ciphers/chacha20Simd.h"
+#include "src/test/crypto/oracle/ciphers/chacha20Simd.h"
 
 #ifdef MS_CHACHA20_SIMD
 

@@ -7,8 +7,9 @@
 // Keys are ChaChaKey objects: the raw bytes stay in native state the object owns and wipes.
 
 @include("src/test/crypto/oracle/ciphers/chacha20.h");
+@include("src/test/crypto/oracle/ciphers/chacha20Simd.h");
 @compile("src/test/crypto/oracle/ciphers/chacha20.c");
-@compile("runtime/crypto/ciphers/chacha20Simd.c");
+@compile("src/test/crypto/oracle/ciphers/chacha20Simd.c");
 @compile("src/test/crypto/oracle/kernels/poly1305x64.c");
 @compile("vendor/monocypher/src/monocypher.c");
 @passC("-Ivendor/monocypher/src");
@@ -18,6 +19,9 @@ import { ByteInput, rawBuffer } from "std/core/buffer/bytes";
 import { newUninitOutputBuffer, outputBytes } from "std/crypto/outputBuffer";
 import { CryptoError, CryptoErrorKind, cryptoError } from "std/crypto/errors";
 export { CryptoError, CryptoErrorKind } from "std/crypto/errors";
+
+/** The leading whole blocks the vector C kernel batches, in the IETF form of std/crypto/pure/kernels/chacha20Simd: the bytes done, 0 when the target has none. */
+export extern function chachaSimdOracleXor(key: Readonly<Span<uint32>>, nonce: Readonly<Span<uint32>>, counter: uint32, src: Readonly<Span<uint8>>, srcOff: int64, dst: Span<uint8>, dstOff: int64, length: int64): int64 from "msOracleChachaXor";
 
 // C bindings
 extern function msChacha20KeyNew(raw: Readonly<Span<uint8>>): int64;
