@@ -41,7 +41,7 @@ import { isViewType } from "../checker/types";
 import { calledRoutineType, isViewCall, returnsView } from "../checker/effects";
 import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
-import { APPEND_SLOT, mayWrite, LocalDefs, holderType, borrowedArgsToCopy, viewArgOf, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
+import { APPEND_SLOT, mayWrite, LocalDefs, holderType, borrowedArgsToCopy, refuseKeptWritableViews, viewArgOf, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { cloneIfPure, cloneTargetIfPure } from "../transform/place";
 import { respanOver } from "../transform/lowering/spanLower";
@@ -601,6 +601,7 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	let borrows = false;
 	const lent = cloneForCall(dctx.writes, node, dctx.callerDefs);
 	const keepAlive = borrowedArgsToCopy(dctx.writes, node, dctx.callerDefs);
+	refuseKeptWritableViews(dctx.writes, node, keepAlive, dctx.callerDefs);
 	const keepHolder = addressedHoldersToKeep(dctx.writes, node, dctx.callerDefs);
 	const marks: Node[] = [];
 	const outerViews = viewsOfCall;
@@ -1181,6 +1182,7 @@ function processNew(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	const marks: Node[] = [];
 	const ctor = isCtorRoutine(node.resolvedSym) ? node.resolvedSym : null;
 	const keepAlive = ctor != null ? borrowedArgsToCopy(dctx.writes, node, dctx.callerDefs) : null;
+	if (keepAlive != null) refuseKeptWritableViews(dctx.writes, node, keepAlive, dctx.callerDefs);
 	for (let i = 0; i < nd.newArguments.length; i += 1) {
 		const sunk = ctor != null ? ctorTakesArg(ctor, i, nd.newArguments.length) : (isAtomicRef(node.nodeType) && !isRestArg(node.resolvedSym, i, nd.newArguments.length));
 		nd.newArguments[i] = processNode(nd.newArguments[i], dctx, sunk ? DrcMode.SinkArg : DrcMode.Normal);

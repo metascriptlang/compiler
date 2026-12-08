@@ -3,7 +3,7 @@ import { forEachChild } from "../../ast/visitor";
 import { isRoutineNode } from "../../ast/shape";
 import { routineBody } from "../../checker/effects";
 import { isReadonlyView, skipModifier, withoutReadonlyView } from "../../checker/types";
-import { WriteEffects, WriteSummaries, LocalDefs, borrowedArgsToCopy, callerDefsOf, formalOfCall, noteUnitDecls, viewArgOf, viewSources } from "../../analyzer/writeEffects";
+import { WriteEffects, WriteSummaries, LocalDefs, borrowedArgsToCopy, refuseKeptWritableViews, writableViewUse, WritableViewUse, callerDefsOf, formalOfCall, noteUnitDecls, viewArgOf, viewSources } from "../../analyzer/writeEffects";
 import { RcInfo, classifyCleanupOnly } from "../../analyzer/classify";
 import { TransformHead } from "../index";
 import { makeCall, runtimeRef } from "../util";
@@ -28,11 +28,19 @@ function isReadonlySpanArg(call: Node, at: int32, a: Node | null): boolean {
 	return isReadonlyView(t) || (formal != null && isReadonlyView(skipModifier(formal)));
 }
 
-// A writable view keeps reading the live source on JS until the writable-view decision is made.
-// An array handed to a Readonly<Span> parameter, with no conversion yet written, is a view of the whole of it.
+// An array handed to a Span parameter, with no conversion yet written, is a view of the whole of it.
+function isWholeView(call: Node, at: int32, arg: Node | null): boolean {
+	return viewArgOf(call, at, arg) !== arg;
+}
+
 function isWholeReadonlyView(call: Node, at: int32, arg: Node | null): boolean {
 	const view = viewArgOf(call, at, arg);
 	return view !== arg && view != null && isReadonlyView(skipModifier(view.nodeType));
+}
+
+function isSpanArg(a: Node | null): boolean {
+	const t = a != null && a.nodeType != null ? skipModifier(a.nodeType) : null;
+	return t != null && withoutReadonlyView(t).kind == TypeKind.Span;
 }
 
 function snapshotScope(w: WriteEffects, root: Node): void {
@@ -46,12 +54,15 @@ function snapshotScope(w: WriteEffects, root: Node): void {
 		forEachChild(n, step);
 		if (n.kind != NodeKind.CallExpr && n.kind != NodeKind.NewExpr) return;
 		const args = n.kind == NodeKind.NewExpr ? (n.data as NewExprData).newArguments : (n.data as CallExprData).arguments;
-		if (!args.some((a: Node | null, at: number): boolean => isReadonlySpanArg(n, at as int32, a) || isWholeReadonlyView(n, at as int32, a))) return;
+		if (!args.some((a: Node | null, at: number): boolean => isSpanArg(a) || isWholeView(n, at as int32, a))) return;
 		if (defs == null) defs = callerDefsOf(w, root);
 		const flags = borrowedArgsToCopy(w, n, defs);
+		refuseKeptWritableViews(w, n, flags, defs);
 		for (let i = 0; i < args.length; i += 1) {
-			const whole = isWholeReadonlyView(n, i as int32, args[i]);
-			if (!flags[i] || !(whole || (isReadonlySpanArg(n, i as int32, args[i]) && viewSources(w, args[i], defs).length > 0))) continue;
+			if (!flags[i]) continue;
+			const readOnly = writableViewUse(w, n, i as int32, args[i], defs) == WritableViewUse.ReadOnly;
+			const whole = isWholeReadonlyView(n, i as int32, args[i]) || (readOnly && isWholeView(n, i as int32, args[i]));
+			if (!(whole || ((readOnly || isReadonlySpanArg(n, i as int32, args[i])) && viewSources(w, args[i], defs).length > 0))) continue;
 			const view = whole ? viewArgOf(n, i as int32, args[i])! : args[i];
 			const copy = makeCall(runtimeRef("msSpanSnapshot", args[i].location), [view], args[i].location);
 			copy.nodeType = view.nodeType;

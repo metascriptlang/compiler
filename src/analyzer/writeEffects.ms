@@ -7,11 +7,12 @@
 import { Node, NodeKind, NodeFlag, ObjectLiteralData, ArrayLiteralData, Symbol, SymbolKind, SourceLocation, Type, TypeFlag, TypeKind, makeLoc, BinaryExprData, BlockStmtData, CallExprData, ClassDeclData, ConditionalExprData, ConstructorDeclData, IfStmtData, DecoratedDeclData, HiddenDerefData, MemberExprData, MoveExprData, NewExprData, OutExprData, PropertyDeclData, ArrayAccessData, IdentifierData, ProgramData, StringLiteralData, ExportDeclData, FunctionDeclData, ReturnStmtData, UpdateExprData, VariableDeclData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { RoutineFlag, SymbolFlag, findOverloadImpl, hasFlag, makeSymbol, parentClassSymOf, routineFlagSet, setFlag } from "../checker/symbol";
-import { CheckerContext, DispatchRegistry, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym } from "../checker/context";
+import { CheckerContext, DispatchRegistry, addOnce, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym } from "../checker/context";
 import { calledRoutine, calledRoutineType, isViewCall, routineBody as declaredBody, receiverOf, viewCallSources } from "../checker/effects";
 import { lookupInstanceHook, pickBodyCtx } from "../checker/instantiate";
 import { isMutatingArrayMethod } from "../checker/paramMutationAnalysis";
 import { containsPointer } from "../checker/varPartitions";
+import { pathText } from "../checker/places";
 import { skipConvDfa } from "./alias";
 import { RcInfo, RcKind, noRcInfo } from "./classify";
 import { returnsBorrow } from "../codegen/c/types";
@@ -2456,6 +2457,40 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		flags[i] = keep || (holdsUnownedRead(args[i]) && unownedReadMayDie(w, call, args.slice(i + 1), args[i].nodeType, defs));
 	}
 	return flags;
+}
+
+export enum WritableViewUse {
+	NotWritable,
+	ReadOnly,
+	WrittenInPlace,
+	WrittenWhileResized,
+}
+
+// How the callee uses a writable view argument the caller keeps the source of: a view it only reads is a readonly
+// view, a store through it reaches the array unless the call may also resize that array.
+export function writableViewUse(w: WriteEffects, call: Node, at: int32, arg: Node | null, defs: LocalDefs | null): WritableViewUse {
+	const view = viewArgOf(call, at, arg);
+	const t = view != null && view.nodeType != null ? skipModifier(view.nodeType) : null;
+	const formal = formalOfCall(call, at);
+	if (t == null || t.kind != TypeKind.Span || isReadonlyView(t) || (formal != null && isReadonlyView(skipModifier(formal)))) return WritableViewUse.NotWritable;
+	const held = viewSources(w, view, defs);
+	if (held.length == 0) return WritableViewUse.NotWritable;
+	const parts = callWriteParts(w, call, defs, true);
+	if (!partsMayWrite(w, parts, [elementSlotAt(w, view!, view!.nodeType)])) return WritableViewUse.ReadOnly;
+	const resized = held.some((storage: Node): boolean => isArrayStorage(storage.nodeType) && partsMayWrite(w, parts, [appendSlot(w, storage)]));
+	return resized ? WritableViewUse.WrittenWhileResized : WritableViewUse.WrittenInPlace;
+}
+
+// NIM-REF CK-140, applied to the unnamed view: a kept source would take the callee's stores in place of the array.
+export function refuseKeptWritableViews(w: WriteEffects, call: Node, keep: boolean[], defs: LocalDefs | null): void {
+	if (w.checker == null) return;
+	const args = call.kind == NodeKind.NewExpr ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
+	const callee = call.resolvedSym != null ? `'${call.resolvedSym.name}'` : "the callee";
+	for (let i = 0; i < args.length && i < keep.length; i += 1) {
+		if (!keep[i] || writableViewUse(w, call, i as int32, args[i], defs) != WritableViewUse.WrittenWhileResized) continue;
+		const held = viewSources(w, viewArgOf(call, i as int32, args[i]), defs);
+		addOnce(w.checker, `cannot pass '${pathText(held[0])}' as a writable Span to ${callee}: ${callee} writes through it and may resize the array it views another way, which would lose those writes — take the array by 'ref' instead`, args[i]);
+	}
 }
 
 const UNOWNED_EDGE_STORES = ["msUnownedAssign", "msUnownedAssignRo", "msUnownedTake", "msUnownedTakeRo"];
