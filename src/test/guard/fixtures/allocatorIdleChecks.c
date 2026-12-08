@@ -356,6 +356,37 @@ static void splitRestKeepsItsAge(void) {
     for (int i = 0; i <= inside; ++i) msHeapFree(takes[i]);
 }
 
+/* A take that re-arms a discarded chunk stamps what it leaves of it with the clock rounded down to
+ * the return step, so one return turn reads every chunk of that second alike. */
+static void rearmStampsTheRoundedClock(void) {
+    phase = "the rest of a re-armed discarded chunk carries the clock rounded to the return step";
+    enum { WHOLE = 4 * MIB, REQUEST = 20 * 1024, TRIES = 32 };
+    const int64_t phaseMs = probeNowMs % MS_HEAP_RETURN_STEP_MS;
+    msHeapReturnIdle();
+    unsigned char* p = msHeapAlloc(WHOLE);
+    memset(p, 0x5a, WHOLE);
+    msHeapFree(p);
+    probeNowMs += AGE_MS + MS_HEAP_RETURN_STEP_MS + 300 - probeNowMs % MS_HEAP_RETURN_STEP_MS;
+    msHeapReturnUnused();
+    void* takes[TRIES];
+    int taken = 0, rearmed = 0;
+    while (taken < TRIES && !rearmed) {
+        size_t before = reusedBytes;
+        takes[taken++] = msHeapAlloc(REQUEST);
+        rearmed = reusedBytes > before;
+    }
+    CHECK(rearmed);
+    msHeapBig* chunk = (msHeapBig*)msHeapPage(takes[taken - 1]);
+    msHeapBig* rest = (msHeapBig*)((unsigned char*)chunk + chunk->base.size);
+    CHECK(msHeapContains(region(), (uintptr_t)rest) && (rest->base.prevSize & 1) == 0 && rest->zeroed == 0);
+    CHECK(*msHeapUnusedSince(rest) == stampOf(probeNowMs));
+    for (int i = 0; i < taken; ++i) msHeapFree(takes[i]);
+    msHeapReturnIdle();
+    probeNowMs += AGE_MS;
+    msHeapReturnUnused();
+    probeNowMs += MS_HEAP_RETURN_STEP_MS + phaseMs - probeNowMs % MS_HEAP_RETURN_STEP_MS;
+}
+
 static void joinedChunkKeepsTheOlderAge(void) {
     phase = "a chunk joined to an older free neighbour goes back when the older one's age is reached";
     unsigned char* left;
@@ -1307,6 +1338,7 @@ int32_t msAllocatorIdleChecks(void) {
     unusedChunkWaitsItsAge();
     freeChunksSound();
     splitRestKeepsItsAge();
+    rearmStampsTheRoundedClock();
     freeChunksSound();
     joinedChunkKeepsTheOlderAge();
     freeChunksSound();
