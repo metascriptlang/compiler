@@ -40,7 +40,7 @@ import { metaTypeSeeds, isMetaSeedName, seedsComplete } from "../../compiler/met
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
 import { lookupModuleCtx, moduleCtxInCheck, preludeModuleCtx, preludeBodyCtx, registerEngineBodyCtxFn, instanceArgsOf, instanceParamsOf, instantiateGenericFunction, instantiateClassConstructor, instanceCtorBody } from "../../checker/instantiate";
 import { synthToken } from "../../compiler/meta/bridge";
-import { generateRaiser, appendProgramToImage, lowerForRaiser, underLiftedOps, unwrapToFuncDecl } from "./rgen";
+import { generateRaiser, generateRaiserProject, RaiserModuleInput, appendProgramToImage, lowerForRaiser, underLiftedOps, unwrapToFuncDecl } from "./rgen";
 import { LiftedOpsState, freshLiftedOps } from "../../transform/lowering/destructorLifting";
 import { hasHostCallback, unservedCallReason } from "./expressions";
 import { getComptimeOuterCtx, keepingComptimeOuter, setOuterProgramForComptime, clearOuterCheckContext, registerMacroEngineCompiler, EngineMacroResult, callComptimeHelperPreparer, callHelperBindSymBaker, registerMacroEvaluator, registerMacroCompiler, registerEngineStdSymbol, enterEngineCompile, leaveEngineCompile, engineCompiling } from "../../compiler/meta/callbacks";
@@ -1165,7 +1165,15 @@ function compileLowered(code: string): RaiserModule {
 	const program = parseResult.value;
 	const checkerCtx = checkProgram(program);
 	const lifted = freshLiftedOps();
-	return underLiftedOps(lifted, (): RaiserModule => generateRaiser(lowerForRaiser(program, checkerCtx, lifted), checkerCtx.dispatchRegistry));
+	return underLiftedOps(lifted, (): RaiserModule => {
+		const modules: RaiserModuleInput[] = [];
+		const guardFail = checkerCtx.compilerFuncs.get("msModuleBindingUninitialized");
+		if (guardFail == null || guardFail.declNode == null) throw new Error("internal: the checked prelude declares no msModuleBindingUninitialized to link beside a guarded module binding read");
+		const failProgram = createNode(NodeKind.Program, { programStmts: [cloneNodeKeepSem(guardFail.declNode!)] }, synthToken(guardFail.declNode!.location));
+		modules.push({ modulePath: guardFail.modulePath, program: lowerForRaiser(failProgram, checkerCtx, lifted) });
+		modules.push({ modulePath: "main", program: lowerForRaiser(program, checkerCtx, lifted) });
+		return generateRaiserProject(modules, checkerCtx.dispatchRegistry);
+	});
 }
 
 // Full pipeline — returns the VM so heap state is inspectable.
