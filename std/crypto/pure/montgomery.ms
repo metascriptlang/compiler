@@ -13,8 +13,10 @@ import { declassify } from "./secret";
 when (c) {
 	import { valueBarrier64 } from "./secret";
 	@include("runtime/core/mulWide.h");
-	/** The high word of the 128-bit `hi:lo + a * b`; its low word is `lo + a * b`. */
-	extern function mulAddHi64(hi: uint64, lo: uint64, a: uint64, b: uint64): uint64 from "msMulAddHi64";
+	extern function mulHi64(a: uint64, b: uint64): uint64 from "msMulHi64";
+	/** Type-generic overflow builtins: `sum` is `x + y`; the result is 1 when the sum wrapped, else 0. */
+	extern function addOverflow(x: uint64, y: uint64, out sum: uint64): uint64 from "__builtin_add_overflow";
+	extern function subOverflow(x: uint64, y: uint64, out diff: uint64): uint64 from "__builtin_sub_overflow";
 
 	/** 6 limbs hold a 384-bit value; a 256-bit modulus uses the low 4 and keeps the rest zero. */
 	export type Limbs = uint64[6];
@@ -22,6 +24,8 @@ when (c) {
 	/** A limb count as a type: each kernel instantiates once per count, so its loops have a constant trip count. */
 	type SmallLimbs = uint64[4];
 	type LargeLimbs = uint64[6];
+	/** Scratch for a product: twice the limbs of the largest modulus, and a word of carry beyond. */
+	type Wide = uint64[14];
 	const smallLimbs: SmallLimbs = [0, 0, 0, 0];
 	const largeLimbs: LargeLimbs = [0, 0, 0, 0, 0, 0];
 	const limbBits = 64;
@@ -29,6 +33,10 @@ when (c) {
 
 	function emptyLimbs(): Limbs {
 		return [0, 0, 0, 0, 0, 0];
+	}
+
+	function emptyWide(): Wide {
+		return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 	}
 
 	function limbCount(md: Readonly<Modulus>): int32 {
@@ -55,14 +63,26 @@ when (c) {
 		return ((acc | ((0 as uint64) - acc)) >> 63) as uint32;
 	}
 
-	/** The borrow out of `x - y - borrow`, for a borrow of 0 or 1; `diff` is that difference. */
-	function borrowOut(x: uint64, y: uint64, diff: uint64): uint64 {
-		return ((~x & y) | (~(x ^ y) & diff)) >> 63;
+	/** `x + y + carry` for a carry of 0 or 1; `carryOut` is that sum's carry. Clang folds a chain of these into add-with-carry. */
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@inline
+	function addCarry64(x: uint64, y: uint64, carry: uint64, out carryOut: uint64): uint64 {
+		let sum: uint64 = 0;
+		const first = addOverflow(x, y, sum);
+		const second = addOverflow(sum, carry, sum);
+		carryOut = first | second;
+		return sum;
 	}
 
-	/** The carry out of `x + y + carry`, for a carry of 0 or 1; `sum` is that sum. */
-	function carryOut(x: uint64, y: uint64, sum: uint64): uint64 {
-		return ((x & y) | ((x | y) & ~sum)) >> 63;
+	/** `x - y - borrow` for a borrow of 0 or 1; `borrowOut` is that difference's borrow. */
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@inline
+	function subBorrow64(x: uint64, y: uint64, borrow: uint64, out borrowOut: uint64): uint64 {
+		let diff: uint64 = 0;
+		const first = subOverflow(x, y, diff);
+		const second = subOverflow(diff, borrow, diff);
+		borrowOut = first | second;
+		return diff;
 	}
 
 	/** 1 when `a` is below m, otherwise 0. */
@@ -70,93 +90,192 @@ when (c) {
 	function belowWords<W>(md: Readonly<Modulus>, a: Limbs, words: W): uint32 {
 		const n = words.length;
 		let borrow: uint64 = 0;
-		for (let i = 0; i < n; i++) {
-			const diff = a[i] - md.m[i] - borrow;
-			borrow = borrowOut(a[i], md.m[i], diff);
-		}
+		for (let i = 0; i < n; i++) subBorrow64(a[i], md.m[i], borrow, borrow);
 		return borrow as uint32;
 	}
 
 	/** `t` minus m when that does not borrow past `top`, the bit above the low limbs; `t` is below 2m. */
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
 	@inline
-	function subtractOnce<W>(md: Readonly<Modulus>, t: Limbs, top: uint64, words: W): Limbs {
+	function subtractOnceBy<W>(m: Readonly<Limbs>, t: Limbs, top: uint64, words: W): Limbs {
 		const n = words.length;
 		let d = zeroLimbs();
 		let borrow: uint64 = 0;
-		for (let i = 0; i < n; i++) {
-			const diff = t[i] - md.m[i] - borrow;
-			borrow = borrowOut(t[i], md.m[i], diff);
-			d[i] = diff;
-		}
+		for (let i = 0; i < n; i++) d[i] = subBorrow64(t[i], m[i], borrow, borrow);
 		return selectWords((((top - borrow) >> 63)) as uint32, d, t, words);
 	}
 
 	@inline
-	function mulWords<W>(md: Readonly<Modulus>, a: Limbs, b: Limbs, words: W): Limbs {
+	function subtractOnce<W>(md: Readonly<Modulus>, t: Limbs, top: uint64, words: W): Limbs {
+		return subtractOnceBy(md.m, t, top, words);
+	}
+
+	/**
+	 * `t[at ..]` plus `x[from ..] * y`, the product's limb j landing on `t[at + j]`; returns the word above
+	 * `t[at + n - 1]`. The products sum in one carry chain and then add into `t` in a second, each a run of
+	 * add-with-carry instructions.
+	 */
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@inline
+	function macWords<W>(ref t: Wide, at: int32, x: Readonly<Limbs>, from: int32, y: uint64, words: W): uint64 {
 		const n = words.length;
-		let t: uint64[8] = [0, 0, 0, 0, 0, 0, 0, 0];
-		for (let i = 0; i < n; i++) {
-			const bi = b[i];
-			let carry: uint64 = 0;
-			for (let j = 0; j < n; j++) {
-				const lo = t[j] + a[j] * bi;
-				const hi = mulAddHi64(mulAddHi64(0, t[j], a[j], bi), lo, 1, carry);
-				t[j] = lo + carry;
-				carry = hi;
-			}
-			const high = t[n] + carry;
-			t[n + 1] = carryOut(t[n], carry, high);
-			t[n] = high;
-			const q = t[0] * md.mPrime;
-			carry = mulAddHi64(0, t[0], q, md.m[0]);
-			for (let j = 1; j < n; j++) {
-				const lo = t[j] + q * md.m[j];
-				const hi = mulAddHi64(mulAddHi64(0, t[j], q, md.m[j]), lo, 1, carry);
-				t[j - 1] = lo + carry;
-				carry = hi;
-			}
-			const sum = t[n] + carry;
-			t[n - 1] = sum;
-			t[n] = t[n + 1] + carryOut(t[n], carry, sum);
+		let s = emptyLimbs();
+		let high: uint64 = 0;
+		let carry: uint64 = 0;
+		for (let j = from; j < n; j++) {
+			s[j] = addCarry64(x[j] * y, high, carry, carry);
+			high = mulHi64(x[j], y);
+		}
+		const top = high + carry;
+		carry = 0;
+		for (let j = from; j < n; j++) t[at + j] = addCarry64(t[at + j], s[j], carry, carry);
+		return top + carry;
+	}
+
+	/**
+	 * Round `i` of the Montgomery product: the row `a * bi` and then the row of `m` that clears `t[i]`, both added at
+	 * `t[i ..]`; the result so far is `t[i + 1 ..]`.
+	 */
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@inline
+	function mulRound<W>(ref t: Wide, m: Readonly<Limbs>, mPrime: uint64, a: Limbs, bi: uint64, i: int32, words: W): void {
+		const n = words.length;
+		let carry: uint64 = 0;
+		t[i + n] = addCarry64(t[i + n], macWords(t, i, a, 0, bi, words), 0, carry);
+		t[i + n + 1] = carry;
+		t[i + n] = addCarry64(t[i + n], macWords(t, i, m, 0, t[i] * mPrime, words), 0, carry);
+		t[i + n + 1] += carry;
+	}
+
+	/** Word-by-word Montgomery product. The rounds are written out because clang leaves a loop of rows rolled. */
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@inline
+	function mulBy<W>(m: Readonly<Limbs>, mPrime: uint64, a: Limbs, b: Limbs, words: W): Limbs {
+		const n = words.length;
+		let t = emptyWide();
+		mulRound(t, m, mPrime, a, b[0], 0, words);
+		mulRound(t, m, mPrime, a, b[1], 1, words);
+		mulRound(t, m, mPrime, a, b[2], 2, words);
+		mulRound(t, m, mPrime, a, b[3], 3, words);
+		if (n > 4) {
+			mulRound(t, m, mPrime, a, b[4], 4, words);
+			mulRound(t, m, mPrime, a, b[5], 5, words);
 		}
 		let low = zeroLimbs();
-		for (let i = 0; i < n; i++) low[i] = t[i];
-		return subtractOnce(md, low, t[n], words);
+		for (let i = 0; i < n; i++) low[i] = t[n + i];
+		return subtractOnceBy(m, low, t[2 * n], words);
+	}
+
+	/** The off-diagonal products of row `i` of a square, added at `t[2 * i + 1 ..]`; the word above lands on `t[i + n]`. */
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@inline
+	function crossRow<W>(ref t: Wide, a: Limbs, i: int32, words: W): void {
+		const n = words.length;
+		if (i + 1 < n) t[i + n] = macWords(t, i, a, i + 1, a[i], words);
+	}
+
+	/** Reduction round `i` of a double-width value: add the multiple of `m` that clears `t[i]`; `carry` carries between rounds. */
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@inline
+	function reduceRow<W>(ref t: Wide, m: Readonly<Limbs>, mPrime: uint64, i: int32, carry: uint64, words: W): uint64 {
+		const n = words.length;
+		let out: uint64 = 0;
+		const top = macWords(t, i, m, 0, t[i] * mPrime, words);
+		t[i + n] = addCarry64(t[i + n], top, carry, out);
+		return out;
+	}
+
+	/** Limbs `2 * i` and `2 * i + 1` of the square: the off-diagonal sum doubled, plus `a[i]` squared. */
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@inline
+	function doubleAndSquare<W>(ref t: Wide, a: Limbs, i: int32, ref doubling: uint64, ref diagonal: uint64, words: W): void {
+		const n = words.length;
+		if (i < n) {
+			const low = addCarry64(t[2 * i], t[2 * i], doubling, doubling);
+			const high = addCarry64(t[2 * i + 1], t[2 * i + 1], doubling, doubling);
+			t[2 * i] = addCarry64(low, a[i] * a[i], diagonal, diagonal);
+			t[2 * i + 1] = addCarry64(high, mulHi64(a[i], a[i]), diagonal, diagonal);
+		}
+	}
+
+	/**
+	 * Montgomery square: the off-diagonal products once, doubled, plus the diagonal squares, then the
+	 * reduction of the double-width result one limb at a time.
+	 */
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@inline
+	function squareBy<W>(m: Readonly<Limbs>, mPrime: uint64, a: Limbs, words: W): Limbs {
+		const n = words.length;
+		let t = emptyWide();
+		crossRow(t, a, 0, words);
+		crossRow(t, a, 1, words);
+		crossRow(t, a, 2, words);
+		crossRow(t, a, 3, words);
+		crossRow(t, a, 4, words);
+		let doubling: uint64 = 0;
+		let diagonal: uint64 = 0;
+		doubleAndSquare(t, a, 0, doubling, diagonal, words);
+		doubleAndSquare(t, a, 1, doubling, diagonal, words);
+		doubleAndSquare(t, a, 2, doubling, diagonal, words);
+		doubleAndSquare(t, a, 3, doubling, diagonal, words);
+		doubleAndSquare(t, a, 4, doubling, diagonal, words);
+		doubleAndSquare(t, a, 5, doubling, diagonal, words);
+		let carry: uint64 = 0;
+		carry = reduceRow(t, m, mPrime, 0, 0, words);
+		carry = reduceRow(t, m, mPrime, 1, carry, words);
+		carry = reduceRow(t, m, mPrime, 2, carry, words);
+		carry = reduceRow(t, m, mPrime, 3, carry, words);
+		if (n > 4) {
+			carry = reduceRow(t, m, mPrime, 4, carry, words);
+			carry = reduceRow(t, m, mPrime, 5, carry, words);
+		}
+		let low = zeroLimbs();
+		for (let i = 0; i < n; i++) low[i] = t[n + i];
+		return subtractOnceBy(m, low, carry, words);
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@inline
+	function addBy<W>(m: Readonly<Limbs>, a: Limbs, b: Limbs, words: W): Limbs {
+		const n = words.length;
+		let s = zeroLimbs();
+		let carry: uint64 = 0;
+		for (let i = 0; i < n; i++) s[i] = addCarry64(a[i], b[i], carry, carry);
+		return subtractOnceBy(m, s, carry, words);
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@inline
+	function subBy<W>(m: Readonly<Limbs>, a: Limbs, b: Limbs, words: W): Limbs {
+		const n = words.length;
+		let d = zeroLimbs();
+		let borrow: uint64 = 0;
+		for (let i = 0; i < n; i++) d[i] = subBorrow64(a[i], b[i], borrow, borrow);
+		const mask = (0 as uint64) - valueBarrier64(borrow);
+		let out = zeroLimbs();
+		let carry: uint64 = 0;
+		for (let i = 0; i < n; i++) out[i] = addCarry64(d[i], m[i] & mask, carry, carry);
+		return out;
+	}
+
+	@inline
+	function mulWords<W>(md: Readonly<Modulus>, a: Limbs, b: Limbs, words: W): Limbs {
+		return mulBy(md.m, md.mPrime, a, b, words);
+	}
+
+	@inline
+	function squareWords<W>(md: Readonly<Modulus>, a: Limbs, words: W): Limbs {
+		return squareBy(md.m, md.mPrime, a, words);
 	}
 
 	@inline
 	function addWords<W>(md: Readonly<Modulus>, a: Limbs, b: Limbs, words: W): Limbs {
-		const n = words.length;
-		let s = zeroLimbs();
-		let carry: uint64 = 0;
-		for (let i = 0; i < n; i++) {
-			const sum = a[i] + b[i] + carry;
-			carry = carryOut(a[i], b[i], sum);
-			s[i] = sum;
-		}
-		return subtractOnce(md, s, carry, words);
+		return addBy(md.m, a, b, words);
 	}
 
 	@inline
 	function subWords<W>(md: Readonly<Modulus>, a: Limbs, b: Limbs, words: W): Limbs {
-		const n = words.length;
-		let d = zeroLimbs();
-		let borrow: uint64 = 0;
-		for (let i = 0; i < n; i++) {
-			const diff = a[i] - b[i] - borrow;
-			borrow = borrowOut(a[i], b[i], diff);
-			d[i] = diff;
-		}
-		const mask = (0 as uint64) - valueBarrier64(borrow);
-		let out = zeroLimbs();
-		let carry: uint64 = 0;
-		for (let i = 0; i < n; i++) {
-			const addend = md.m[i] & mask;
-			const sum = d[i] + addend + carry;
-			carry = carryOut(d[i], addend, sum);
-			out[i] = sum;
-		}
-		return out;
+		return subBy(md.m, a, b, words);
 	}
 
 	/** Whether the modulus is the P-256 field prime, whose limbs are literals below. */
@@ -172,117 +291,26 @@ when (c) {
 	const p256M1: uint64 = 0xffffffff;
 	const p256M3: uint64 = 0xffffffff00000001;
 
-	/** The carry out of `x + y + carry`, one 128-bit sum at a time, for a carry of 0 or 1. */
+	/** The P-256 prime as literal limbs, so its zero limb and -p^-1 = 1 fold away in the kernels. */
 	@inline
-	function carry3(x: uint64, y: uint64, c: uint64): uint64 {
-		return mulAddHi64(mulAddHi64(0, x, 1, y), x + y, 1, c);
+	function p256Prime(): Limbs {
+		return [p256M0, p256M1, 0, p256M3, 0, 0];
 	}
 
-	@inline
-	function borrow3(x: uint64, y: uint64, borrow: uint64): uint64 {
-		return 1 - carry3(x, ~y, 1 - borrow);
+	function mulP256(a: Limbs, b: Limbs): Limbs {
+		return mulBy(p256Prime(), 1, a, b, smallLimbs);
 	}
 
-	/** Five limbs of a running Montgomery product, kept in registers. */
-	struct P256Row {
-		t0: uint64;
-		t1: uint64;
-		t2: uint64;
-		t3: uint64;
-		t4: uint64;
+	function squareP256(a: Limbs): Limbs {
+		return squareBy(p256Prime(), 1, a, smallLimbs);
 	}
 
-	/**
-	 * One word of the product: r + ai * b, then divided by 2^64 modulo p. The prime's limbs are literals and
-	 * -p^-1 is 1, so the quotient digit is the low limb itself and the zero limb of p costs nothing.
-	 */
-	@inline
-	function p256Row(ai: uint64, b: Readonly<Limbs>, r: P256Row): P256Row {
-		const l0 = r.t0 + ai * b[0];
-		let c = mulAddHi64(0, r.t0, ai, b[0]);
-		const l1 = r.t1 + ai * b[1];
-		const s1 = l1 + c;
-		c = mulAddHi64(mulAddHi64(0, r.t1, ai, b[1]), l1, 1, c);
-		const l2 = r.t2 + ai * b[2];
-		const s2 = l2 + c;
-		c = mulAddHi64(mulAddHi64(0, r.t2, ai, b[2]), l2, 1, c);
-		const l3 = r.t3 + ai * b[3];
-		const s3 = l3 + c;
-		c = mulAddHi64(mulAddHi64(0, r.t3, ai, b[3]), l3, 1, c);
-		const s4 = r.t4 + c;
-		const s5 = carryOut(r.t4, c, s4);
-		const q = l0;
-		let k = mulAddHi64(0, l0, q, p256M0);
-		const m1 = s1 + q * p256M1;
-		const u0 = m1 + k;
-		k = mulAddHi64(mulAddHi64(0, s1, q, p256M1), m1, 1, k);
-		const u1 = s2 + k;
-		k = carryOut(s2, k, u1);
-		const m3 = s3 + q * p256M3;
-		const u2 = m3 + k;
-		k = mulAddHi64(mulAddHi64(0, s3, q, p256M3), m3, 1, k);
-		const u3 = s4 + k;
-		k = carryOut(s4, k, u3);
-		return { t0: u0, t1: u1, t2: u2, t3: u3, t4: s5 + k };
+	function addP256(a: Limbs, b: Limbs): Limbs {
+		return addBy(p256Prime(), a, b, smallLimbs);
 	}
 
-	/** `r` minus p when that does not borrow past the fifth limb, copied out in one pass. */
-	@inline
-	function p256Finish(r: P256Row): Limbs {
-		const d0 = r.t0 - p256M0;
-		let borrow = borrowOut(r.t0, p256M0, d0);
-		const d1 = r.t1 - p256M1 - borrow;
-		borrow = borrowOut(r.t1, p256M1, d1);
-		const d2 = r.t2 - borrow;
-		borrow = borrowOut(r.t2, 0, d2);
-		const d3 = r.t3 - p256M3 - borrow;
-		borrow = borrowOut(r.t3, p256M3, d3);
-		const mask = (0 as uint64) - valueBarrier64((r.t4 - borrow) >> 63);
-		return [
-			(d0 & ~mask) | (r.t0 & mask), (d1 & ~mask) | (r.t1 & mask),
-			(d2 & ~mask) | (r.t2 & mask), (d3 & ~mask) | (r.t3 & mask), 0, 0,
-		];
-	}
-
-	function mulP256(a: Readonly<Limbs>, b: Readonly<Limbs>): Limbs {
-		let r: P256Row = { t0: 0, t1: 0, t2: 0, t3: 0, t4: 0 };
-		r = p256Row(a[0], b, r);
-		r = p256Row(a[1], b, r);
-		r = p256Row(a[2], b, r);
-		r = p256Row(a[3], b, r);
-		return p256Finish(r);
-	}
-
-	function addP256(a: Readonly<Limbs>, b: Readonly<Limbs>): Limbs {
-		const s0 = a[0] + b[0];
-		let c = carryOut(a[0], b[0], s0);
-		const s1 = a[1] + b[1] + c;
-		c = carryOut(a[1], b[1], s1);
-		const s2 = a[2] + b[2] + c;
-		c = carryOut(a[2], b[2], s2);
-		const s3 = a[3] + b[3] + c;
-		c = carryOut(a[3], b[3], s3);
-		return p256Finish({ t0: s0, t1: s1, t2: s2, t3: s3, t4: c });
-	}
-
-	function subP256(a: Readonly<Limbs>, b: Readonly<Limbs>): Limbs {
-		const d0 = a[0] - b[0];
-		let borrow = borrow3(a[0], b[0], 0);
-		const d1 = a[1] - b[1] - borrow;
-		borrow = borrow3(a[1], b[1], borrow);
-		const d2 = a[2] - b[2] - borrow;
-		borrow = borrow3(a[2], b[2], borrow);
-		const d3 = a[3] - b[3] - borrow;
-		borrow = borrow3(a[3], b[3], borrow);
-		const mask = (0 as uint64) - valueBarrier64(borrow);
-		const o0 = d0 + (p256M0 & mask);
-		let c = mulAddHi64(0, d0, 1, p256M0 & mask);
-		const o1 = d1 + (p256M1 & mask) + c;
-		c = carry3(d1, p256M1 & mask, c);
-		const o2 = d2 + c;
-		c = mulAddHi64(0, d2, 1, c);
-		const o3 = d3 + (p256M3 & mask) + c;
-		return [o0, o1, o2, o3, 0, 0];
+	function subP256(a: Limbs, b: Limbs): Limbs {
+		return subBy(p256Prime(), a, b, smallLimbs);
 	}
 } else {
 	import { valueBarrier } from "./secret";
@@ -318,6 +346,10 @@ when (c) {
 	}
 
 	function mulP256(a: Limbs, b: Limbs): Limbs {
+		throw new Error("montgomery: the P-256 kernels are native only");
+	}
+
+	function squareP256(a: Limbs): Limbs {
 		throw new Error("montgomery: the P-256 kernels are native only");
 	}
 
@@ -405,6 +437,11 @@ when (c) {
 		let low = zeroLimbs();
 		for (let i = 0; i < n; i++) low[i] = t[i];
 		return subtractOnce(md, low, t[n], words);
+	}
+
+	@inline
+	function squareWords<W>(md: Readonly<Modulus>, a: Limbs, words: W): Limbs {
+		return mulWords(md, a, a, words);
 	}
 
 	@inline
@@ -519,7 +556,8 @@ export function mul(md: Readonly<Modulus>, a: Limbs, b: Limbs): Limbs {
 }
 
 export function square(md: Readonly<Modulus>, a: Limbs): Limbs {
-	return mul(md, a, a);
+	if (isP256(md)) return squareP256(a);
+	return md.words == 8 ? squareWords(md, a, smallLimbs) : squareWords(md, a, largeLimbs);
 }
 
 export function add(md: Readonly<Modulus>, a: Limbs, b: Limbs): Limbs {
