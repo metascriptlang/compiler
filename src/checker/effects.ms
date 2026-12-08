@@ -5,7 +5,7 @@ import { stdModuleName } from "../module/tiers";
 import { stmtsOf, membersOf } from "./unitsInCheck";
 import { ActorDeclData, ArrayAccessData, ArrayLiteralData, ArrayPatternData, ArrowFunctionData, AwaitExprData, BinaryExprData, CallExprData, ConditionalExprData, HiddenDerefData, HiddenStdConvData, ConstructorDeclData, DecoratedDeclData, DestructuringDeclData, ExportDeclData, ForOfStmtData, FunctionDeclData, FunctionExprData, IdentifierData, MatchCaseData, MatchExprData, MemberExprData, MethodDeclData, MoveExprData, NewExprData, Node, NodeFlag, NodeKind, NumberLiteralData, ObjectLiteralData, ObjectPatternData, ObjectPatternPropData, PropertyDeclData, ReturnStmtData, SpreadExprData, Symbol, SymbolKind, Type, TryCatchStmtData, TryExprData, TypeAssertionData, TypeKind, UpdateExprData, VariableDeclData, BuiltinKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
-import { CheckerContext, DispatchRegistry, ExtensionRegistry, LIFECYCLE_HOOK_NAMES, addError, hasErrors, isGenericFn, dispatchEntryFor, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, nominalTypeSym } from "./context";
+import { CheckerContext, DispatchRegistry, DispMethodEntry, ExtensionRegistry, LIFECYCLE_HOOK_NAMES, addError, hasErrors, isGenericFn, dispatchEntryFor, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, nominalTypeSym } from "./context";
 import { isAsyncFunctionNode, isSpawnCall } from "./freestanding";
 import { RoutineFlag, ScopeKind, SymbolFlag, SymbolTable, findOverloadImpl, hasFlag, lookupSymbol, overloadWinner, parentClassSymOf, routineFlagSet, setFlag } from "./symbol";
 import { brandBase, declaredFieldType, functionSlotOf, hasGenericParams, isAtomicRef, isImmortalConstType, isNumeric, widenNumberLiteralType, isPrimitiveKind, isReadonlyArray, isReadonlyView, isSendableFunction, isValueOnlyType, typeCarriesRef, typeNameOf, unwrapRefNullUnion } from "./types";
@@ -1384,26 +1384,35 @@ export function routineEffect(dispatchRegistry: DispatchRegistry, sym: Symbol, e
 	return memo(sym, e, (): EffectCause | null => walkRoutine(dispatchRegistry, unpackDecl(sym.declNode), e));
 }
 
+export function constructionUnits(classSym: Symbol): Node[] {
+	const decl = unpackDecl(classSym.declNode);
+	if (decl == null || (decl.kind != NodeKind.ClassDecl && decl.kind != NodeKind.ActorDecl)) return [];
+	const members = decl.kind == NodeKind.ClassDecl ? membersOf(decl) : (decl.data as ActorDeclData).actorBody;
+	const units: Node[] = [];
+	for (const m of members) {
+		const member = unpackDecl(m);
+		if (member == null) continue;
+		if (member.kind == NodeKind.PropertyDecl && !(member.data as PropertyDeclData).propIsStatic) units.push(member);
+		else if (member.kind == NodeKind.ConstructorDecl) units.push(member);
+	}
+	return units;
+}
+
+export function constructionParent(classSym: Symbol): Symbol | null {
+	const decl = unpackDecl(classSym.declNode);
+	return decl != null && decl.kind == NodeKind.ClassDecl ? parentClassSymOf(classSym) : null;
+}
+
 export function constructionEffect(dispatchRegistry: DispatchRegistry, classSym: Symbol, e: Effect): EffectCause | null {
 	recordBodyRead(classSym.modulePath);
 	return memo(classSym, e, (): EffectCause | null => {
-		const decl = unpackDecl(classSym.declNode);
-		if (decl == null || (decl.kind != NodeKind.ClassDecl && decl.kind != NodeKind.ActorDecl)) return null;
-		const members = decl.kind == NodeKind.ClassDecl ? membersOf(decl) : (decl.data as ActorDeclData).actorBody;
-		for (const m of members) {
-			const member = unpackDecl(m);
-			if (member == null) continue;
-			let c: EffectCause | null = null;
-			if (member.kind == NodeKind.PropertyDecl && !(member.data as PropertyDeclData).propIsStatic) {
-				c = initializerEffect(dispatchRegistry, member, e);
-			} else if (member.kind == NodeKind.ConstructorDecl) {
-				c = walkRoutine(dispatchRegistry, member, e);
-			}
+		for (const unit of constructionUnits(classSym)) {
+			const c = unit.kind == NodeKind.PropertyDecl ? initializerEffect(dispatchRegistry, unit, e) : walkRoutine(dispatchRegistry, unit, e);
 			if (c != null) return c;
 		}
-		const parent = decl.kind == NodeKind.ClassDecl ? parentClassSymOf(classSym) : null;
+		const parent = constructionParent(classSym);
 		if (parent == null) return null;
-		return through(decl, "extends '" + parent.name + "'", constructionEffect(dispatchRegistry, parent, e));
+		return through(unpackDecl(classSym.declNode)!, "extends '" + parent.name + "'", constructionEffect(dispatchRegistry, parent, e));
 	});
 }
 
@@ -1424,11 +1433,15 @@ function initializerEffect(dispatchRegistry: DispatchRegistry, property: Node, e
 	return c;
 }
 
-function dispatchedEffect(dispatchRegistry: DispatchRegistry, call: Node, sym: Symbol, e: Effect): EffectCause | null {
+export function overridersOf(dispatchRegistry: DispatchRegistry, sym: Symbol): DispMethodEntry[] {
 	const entry = dispatchEntryFor(dispatchRegistry, sym);
-	if (entry == null || entry.overloaded) return null;
-	for (const o of dispatchOverridesFor(dispatchRegistry, entry.classSym, entry.methodName)) {
-		const what = "calls '" + entry.methodName + "' as overridden in '" + o.classSym.name + "'";
+	if (entry == null || entry.overloaded) return [];
+	return dispatchOverridesFor(dispatchRegistry, entry.classSym, entry.methodName);
+}
+
+function dispatchedEffect(dispatchRegistry: DispatchRegistry, call: Node, sym: Symbol, e: Effect): EffectCause | null {
+	for (const o of overridersOf(dispatchRegistry, sym)) {
+		const what = "calls '" + o.methodName + "' as overridden in '" + o.classSym.name + "'";
 		const c = through(call, what, routineEffect(dispatchRegistry, o.sym, e));
 		if (c != null) return c;
 	}

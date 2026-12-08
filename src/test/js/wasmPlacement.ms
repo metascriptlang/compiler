@@ -120,6 +120,51 @@ test "module state that JS-side code also uses is refused, at the JS-side use" {
 	assert exportedVar.contains("which is exported");
 }
 
+test "module state wasm-placed code reaches through a construction, an override or an operator is refused like a direct use" {
+	const peek = "export function peek(): int32 { return count; }\n";
+	const ctor = checkErrorText(
+		"let count = 0;\nclass C { constructor() { count += 1; } }\n@wasm\nexport function make(): int32 { const c = new C(); return 1; }\n" + peek,
+	);
+	assert ctor.contains(
+		"the module variable 'count' is used by wasm-placed function 'make' through 'C.constructor' and also by 'peek' at 5:",
+	), ctor;
+	const field = checkErrorText(
+		"let count = 0;\nfunction tick(): int32 { count += 1; return count; }\nclass B { n: int32 = 0; }\nclass C extends B { v: int32 = tick(); }\n@wasm\nexport function make(): int32 { return new C().n; }\n" + peek,
+	);
+	assert field.contains("wasm-placed function 'make' through 'tick' and also by 'peek'"), field;
+	const override = checkErrorText(
+		"let count = 0;\nclass A { m(): int32 { return 0; } }\nclass B extends A { m(): int32 { count += 1; return count; } }\n@wasm\nexport function run(): int32 { const a: A = new B(); return a.m(); }\n" + peek,
+	);
+	assert override.contains("wasm-placed function 'run' through 'B.m' and also by 'peek'") || override.contains("wasm-placed function 'run' through 'm' and also by 'peek'"), override;
+	const operator = checkErrorText(
+		"let count = 0;\nstruct V { x: int32; }\nfunction `+`(a: V, b: V): V { count += 1; return { x: a.x + b.x }; }\n@wasm\nexport function sum(): int32 { const a: V = { x: 1 }; const b: V = { x: 2 }; return (a + b).x; }\n" + peek,
+	);
+	assert operator.contains("wasm-placed function 'sum' through '+' and also by 'peek'"), operator;
+	const stateless = checkErrorText(
+		"let count = 0;\nclass C { n: int32 = 1; constructor() { this.n = 2; } }\n@wasm\nexport function make(): int32 { return new C().n; }\n" + peek,
+	);
+	assert stateless == "", stateless;
+	const unreached = checkErrorText(
+		"let count = 0;\nclass C { bump(): void { count += 1; } }\n@wasm\nexport function one(): int32 { return 1; }\n" + peek,
+	);
+	assert unreached == "", unreached;
+}
+
+test "a JS-side construction or call of a routine that touches wasm-reached module state is refused" {
+	const jsNew = checkErrorText(
+		"let count = 0;\nclass C { constructor() { count += 1; } }\n@wasm\nexport function make(): int32 { const c = new C(); return 1; }\nexport function jsMake(): C { return new C(); }\n",
+	);
+	assert jsNew.contains("'C.constructor' uses module state that only wasm-placed code may use, and 'jsMake' at 5:"), jsNew;
+	const exported = checkErrorText(
+		"let count = 0;\nexport class C { constructor() { count += 1; } }\n@wasm\nexport function make(): int32 { const c = new C(); return 1; }\n",
+	);
+	assert exported.contains("'C.constructor' uses module state that only wasm-placed code may use, and it is exported"), exported;
+	const alone = checkErrorText(
+		"let count = 0;\nclass C { constructor() { count += 1; } }\n@wasm\nexport function make(): int32 { const c = new C(); return count; }\n",
+	);
+	assert alone == "", alone;
+}
+
 test "a module const closure is a routine of the module-state refusal, like a function declaration" {
 	const head = "function seed(): int32 { return 40; }\nlet base = seed();\n";
 	assert checkErrorText(
