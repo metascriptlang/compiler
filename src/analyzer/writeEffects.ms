@@ -55,6 +55,7 @@ class WriteSummary {
 	sym: Symbol | null;
 	literal: Node | null;
 	hooks: Symbol[];
+	hooksUnit: string;
 	slots: string[];
 	slotSet: HashSet<string>;
 	refParamWrites: int32;
@@ -98,7 +99,7 @@ export interface WriteSummaries {
 	retainedStack: Symbol[];
 	retainedPath: Symbol[];
 	constructionSummaries: HashMap<Symbol, WriteSummary>;
-	hookSummaries: HashMap<Type, WriteSummary>;
+	hookSummaries: HashMap<string, HashMap<Type, WriteSummary>>;
 	hookless: HashSet<Type>;
 	ownerHookCache: HashMap<Symbol, Symbol[]>;
 	viewReturns: HashMap<Symbol, string[]>;
@@ -144,7 +145,7 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 	return {
 		routineDecls, reloadableUnits, dispatchRegistry,
 		routineSummaries: new HashMap<Symbol, WriteSummary>(), closureSummaries: new HashMap<Node, WriteSummary>(), retainedParams: new HashMap<Symbol, int32>(), retainedIndex: new HashMap<Symbol, int32>(), retainedLow: new HashMap<Symbol, int32>(), retainedOpen: new HashSet<Symbol>(), retainedStack: [], retainedPath: [], constructionSummaries: new HashMap<Symbol, WriteSummary>(),
-		hookSummaries: new HashMap<Type, WriteSummary>(), hookless: new HashSet<Type>(), ownerHookCache: new HashMap<Symbol, Symbol[]>(),
+		hookSummaries: new HashMap<string, HashMap<Type, WriteSummary>>(), hookless: new HashSet<Type>(), ownerHookCache: new HashMap<Symbol, Symbol[]>(),
 		viewReturns: new HashMap<Symbol, string[]>(), viewReturnsUnknown: new HashSet<Symbol>(), viewReturnsOpen: [], viewReturnsReach: 0,
 		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), calleeFormals: new HashMap<Symbol, string>(), calleeFormalsDiffer: new HashSet<Symbol>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
 		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: new HashMap<string, CallbackContract[]>(), pendingClones: new HashMap<string, PendingClones>(),
@@ -174,7 +175,7 @@ function noteUnitFacts(w: WriteEffects, program: Node): void {
 			if (isModuleState(sym)) declareGlobal(w, sym);
 			if (n.kind == NodeKind.CallExpr && sym.symbolKind != SymbolKind.Function) noteCalleeFormals(w.tables, n, sym);
 		}
-		if (n.nodeType != null) hookSummaryOf(w, n.nodeType);
+		if (n.nodeType != null) hookSummaryOf(w, n.nodeType, w.unit);
 		forEachChild(n, visit);
 	};
 	visit(program);
@@ -269,7 +270,7 @@ function checkDeclRow(w: WriteEffects, sym: Symbol, decl: Node | null): void {
 }
 
 function unitOf(w: WriteEffects, s: WriteSummary): string {
-	if (s.kind == SummaryKind.Hooks) return "";
+	if (s.kind == SummaryKind.Hooks) return s.hooksUnit;
 	return s.sym != null ? (w.tables.routineDecls.routineUnits.get(s.sym!) ?? w.unit) : w.unit;
 }
 
@@ -295,7 +296,7 @@ function notLoweredYet(w: WriteEffects, s: WriteSummary): boolean {
 
 function newSummary(kind: SummaryKind, sym: Symbol | null, hooks: Symbol[]): WriteSummary {
 	return {
-		kind, sym, literal: null, hooks, slots: [], slotSet: new HashSet<string>(), refParamWrites: 0, refParamElementWrites: 0, returnsFresh: false, unknown: false, paramCalls: [], paramsAssigned: new HashSet<Symbol>(), edgeReads: [], callsOpenValue: false,
+		kind, sym, literal: null, hooks, hooksUnit: "", slots: [], slotSet: new HashSet<string>(), refParamWrites: 0, refParamElementWrites: 0, returnsFresh: false, unknown: false, paramCalls: [], paramsAssigned: new HashSet<Symbol>(), edgeReads: [], callsOpenValue: false,
 		edges: [], forwards: [], linked: new HashSet<Cursor<WriteSummary>>(), reads: new HashSet<string>(), index: -1, low: -1, onStack: false, done: false,
 	};
 }
@@ -1075,10 +1076,10 @@ function addHook(out: Symbol[], hook: Symbol): void {
 	if (!out.includes(hook)) out.push(hook);
 }
 
-function hookRoutines(w: WriteEffects, t: Type, seen: HashSet<Type>, out: Symbol[]): void {
+function hookRoutines(w: WriteEffects, t: Type, seen: HashSet<Type>, out: Symbol[], byType: HashMap<Type, WriteSummary>): void {
 	if (seen.has(t) || w.tables.hookless.has(t)) return;
 	seen.add(t);
-	const finished = w.tables.hookSummaries.get(t);
+	const finished = byType.get(t);
 	if (finished != null) {
 		for (const h of finished.hooks) addHook(out, h);
 		return;
@@ -1097,9 +1098,9 @@ function hookRoutines(w: WriteEffects, t: Type, seen: HashSet<Type>, out: Symbol
 		for (const h of ownerHooks(w, owner)) addHook(out, h);
 		owner = owner.symbolKind == SymbolKind.Class ? parentClassSymOf(owner) : null;
 	}
-	for (const c of t.typeChildren) { if (c != null) hookRoutines(w, c, seen, out); }
-	if (t.typeReturn != null) hookRoutines(w, t.typeReturn, seen, out);
-	if (t.typeExtra != null) hookRoutines(w, t.typeExtra, seen, out);
+	for (const c of t.typeChildren) { if (c != null) hookRoutines(w, c, seen, out, byType); }
+	if (t.typeReturn != null) hookRoutines(w, t.typeReturn, seen, out, byType);
+	if (t.typeExtra != null) hookRoutines(w, t.typeExtra, seen, out, byType);
 }
 
 function isHookOfReceiver(w: WriteEffects, s: WriteSummary, params: Symbol[] | null): boolean {
@@ -1132,8 +1133,8 @@ function ownerHooksOf(w: WriteEffects, owner: Symbol): Symbol[] {
 	return out;
 }
 
-function hookSummary(w: WriteEffects, t: Type): WriteSummary | null {
-	const s = hookSummaryOf(w, t);
+function hookSummary(w: WriteEffects, t: Type, unit: string): WriteSummary | null {
+	const s = hookSummaryOf(w, t, unit);
 	if (lowerReadsOn()) recordLowerRead("", "hookList", lowerTypeKey(t), hookListText(s));
 	return s;
 }
@@ -1142,18 +1143,25 @@ function hookListText(s: WriteSummary | null): string {
 	return s == null ? "none" : s.hooks.map((h: Symbol): string => lowerSymKey(h)).join(",");
 }
 
-function hookSummaryOf(w: WriteEffects, t: Type): WriteSummary | null {
+function hookSummaryOf(w: WriteEffects, t: Type, unit: string): WriteSummary | null {
 	if (w.tables.hookless.has(t)) return null;
-	const known = w.tables.hookSummaries.get(t);
+	const key = w.tables.reloadableUnits.length > 0 ? unit : "";
+	let byType = w.tables.hookSummaries.get(key);
+	if (byType == null) {
+		byType = new HashMap<Type, WriteSummary>();
+		w.tables.hookSummaries.set(key, byType);
+	}
+	const known = byType.get(t);
 	if (known != null) return known;
 	const hooks: Symbol[] = [];
-	hookRoutines(w, t, new HashSet<Type>(), hooks);
+	hookRoutines(w, t, new HashSet<Type>(), hooks, byType);
 	if (hooks.length == 0) {
 		w.tables.hookless.add(t);
 		return null;
 	}
 	const s = newSummary(SummaryKind.Hooks, null, hooks);
-	w.tables.hookSummaries.set(t, s);
+	s.hooksUnit = key;
+	byType.set(t, s);
 	return s;
 }
 
@@ -1177,7 +1185,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 	const step = (n: Node): void => {
 		if (isRoutineNode(n)) return;
 		if (n.nodeType != null) {
-			const hooks = hookSummary(w, n.nodeType);
+			const hooks = hookSummary(w, n.nodeType, unitOf(w, s));
 			if (hooks != null && hooks !== s && !s.linked.has(hooks)) {
 				s.linked.add(hooks);
 				link(w, s, null, hooks);
@@ -1749,7 +1757,8 @@ function walkSummaryIn(w: WriteEffects, s: WriteSummary): void {
 		},
 		SummaryKind.Hooks => {
 			for (const h of s.hooks) {
-				if (w.tables.reloadableUnits.includes(bodyUnit(w, h))) markUnknown(s);
+				const unit = bodyUnit(w, h);
+				if (unit != s.hooksUnit && w.tables.reloadableUnits.includes(unit)) markUnknown(s);
 				else if (routineBody(routineDecl(w, h)) != null) link(w, s, null, routineSummary(w, h));
 			}
 		},
@@ -1967,8 +1976,9 @@ export function settledReadsOf(tables: WriteSummaries): SettledReads {
 	};
 	for (const s of tables.routineSummaries.values()) noteSummary(s);
 	for (const s of tables.constructionSummaries.values()) noteSummary(s);
-	for (const s of tables.hookSummaries.values()) noteSummary(s);
-	for (const [t, s] of tables.hookSummaries) values.set(`hookList\t${lowerTypeKey(t)}`, hookListText(s));
+	const programHooks = tables.hookSummaries.get("") ?? new HashMap<Type, WriteSummary>();
+	for (const s of programHooks.values()) noteSummary(s);
+	for (const [t, s] of programHooks) values.set(`hookList\t${lowerTypeKey(t)}`, hookListText(s));
 	for (const t of tables.hookless) values.set(`hookList\t${lowerTypeKey(t)}`, hookListText(null));
 	for (const sym of tables.routineDecls.decls.keys()) {
 		bodies.set(lowerSymKey(sym), sym);
@@ -3194,7 +3204,7 @@ export function mayWrite(w: WriteEffects, n: Node, slots: string[], defs: LocalD
 	const writes = newSummary(SummaryKind.Routine, null, []);
 	const target = (n.data as BinaryExprData).left;
 	writeTarget(w, writes, target, null, false, null);
-	const hooks = target.nodeType != null ? hookSummary(w, target.nodeType!) : null;
+	const hooks = target.nodeType != null ? hookSummary(w, target.nodeType!, w.unit) : null;
 	if (hooks != null) absorb(w, writes, { call: null, callee: settled(w, hooks) });
 	return mayWriteAny(w, writes, slots);
 }
@@ -3218,7 +3228,7 @@ export function reachesModuleState(w: WriteEffects, call: Node, defs: LocalDefs 
 }
 
 export function runsHooks(w: WriteEffects, target: Node): boolean {
-	return target.nodeType != null && hookSummary(w, target.nodeType!) != null;
+	return target.nodeType != null && hookSummary(w, target.nodeType!, w.unit) != null;
 }
 
 // A `ref` parameter may point at any location, so a borrow read through one is ended by any write that can
@@ -4117,7 +4127,7 @@ function partsReadEdgeInto(w: WriteEffects, parts: WriteSummary[], owner: Type):
 }
 
 function hooksReadEdgeInto(w: WriteEffects, t: Type | null, owner: Type): boolean {
-	const hooks = t != null ? hookSummary(w, t) : null;
+	const hooks = t != null ? hookSummary(w, t, w.unit) : null;
 	return hooks != null && partsReadEdgeInto(w, [settled(w, hooks)], owner);
 }
 
