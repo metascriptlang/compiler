@@ -4733,7 +4733,8 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 	outBinary = normalize(outBinary);
 
 	const allFlags0 = cliCompileFlags(opts);
-	const buildIdentityFlags = cliLinkFlags(allFlags0, opts) + defineIdentity(opts.defines) + modulePassIdentity() + frontendIdentity(entryPath, opts, config) + namedSourceIdentity(opts);
+	const unitBuild = unitBuildMode(session.keep, opts.isHcr);
+	const buildIdentityFlags = cliLinkFlags(allFlags0, opts) + defineIdentity(opts.defines) + modulePassIdentity() + frontendIdentity(entryPath, opts, config) + namedSourceIdentity(opts) + (unitBuild ? " unitBuild=1" : "");
 	const recordDecides = !session.keep && !opts.emitC && !opts.isHcr && !opts.hcrHost && !opts.genDeps;
 	if (recordDecides && projectRecordCurrent(outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags)) {
 		printDiag(success("Up to date") + " " + bold(outBinary));
@@ -4795,7 +4796,6 @@ resetLiftedOps();
 		hcrModules = indirect.value;
 		for (const path of abi.value.modulePaths) hcrModulePaths.push(path);
 	}
-	const unitBuild = unitBuildMode(session.keep, opts.isHcr);
 	const boundaryUnits: string[] = [];
 	if (unitBuild) for (const mod of graph.modules) boundaryUnits.push(mod.path);
 	const writeTables = createWriteSummaries(session.check.db != null ? session.check.db!.routineDecls : createRoutineDecls(), unitBuild ? boundaryUnits : hcrModulePaths, graph.dispatchRegistry);

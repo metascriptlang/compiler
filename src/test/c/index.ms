@@ -147,6 +147,7 @@ import "./exportedStructEmit";
 import "./rewrittenTypeKeys";
 import "./preludeComptime";
 import "./heldMemberPlaces";
+import "./unitBuildIdentity";
 import "./atomicCopyRefused";
 import "./heldClock";
 import "./reachHookRows";
