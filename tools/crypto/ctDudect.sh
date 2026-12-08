@@ -3,7 +3,8 @@
 # dudect timing over the native crypto port: builds src/test/crypto/ct/dudectRun.ms once (--danger, clang), then runs
 # every case (default: all of `dudectRun --list`) as fixed-vs-random secret. leakyBranch must report leakage and the
 # --null runs must not, or the run proves nothing. On x86-64 the cases with a hardware kernel run again with
-# MS_CRYPTO_PORTABLE=1, so the portable code is timed too. A pass is "no leakage evidence within this bound".
+# MS_CRYPTO_PORTABLE=1, so the portable code is timed too, and the ChaCha20 cases run again with the AVX-512 and then AVX2
+# tiers masked (MS_CRYPTO_CPUCAP, runtime/crypto/cpuFeatures.h), so each x86 path of the vector kernel is timed. A pass is "no leakage evidence within this bound".
 # Knobs: DUDECT_MEASUREMENTS (per batch, default 2000), DUDECT_BATCHES (default 20), DUDECT_SEED (0x hex), DUDECT_TIMEOUT
 # (seconds per case, default 600), DUDECT_CPU (taskset core).
 set -uo pipefail
@@ -75,6 +76,11 @@ for c in "${cases[@]}"; do
 	case $arch:$c in
 		x86_64:aesGcmSeal | x86_64:aesGcmSealLong | x86_64:aesCbcEncrypt | x86_64:xchachaSeal | x86_64:xchachaSealLong | x86_64:sha256 | x86_64:hmacSha256)
 			run "$c-portable" "$want" env MS_CRYPTO_PORTABLE=1 "$bin" "$c" "$measurements" "$batches" "$seed" ;;
+	esac
+	case $arch:$c in
+		x86_64:xchachaSealLong | x86_64:chachaSimdXorLong)
+			run "$c-noavx512" "$want" env 'MS_CRYPTO_CPUCAP=~0x60' "$bin" "$c" "$measurements" "$batches" "$seed"
+			run "$c-noavx2" "$want" env 'MS_CRYPTO_CPUCAP=~0xe0' "$bin" "$c" "$measurements" "$batches" "$seed" ;;
 	esac
 done
 for c in x25519 aesGcmSeal; do

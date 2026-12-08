@@ -22,6 +22,7 @@ import { aesGcm256Available, aesGcm256Seal } from "std/crypto/pure/kernels/aesGc
 import { aesGcmArmAvailable, aesGcmArmSeal } from "std/crypto/pure/kernels/aesGcmArm";
 import { keyWords, xchachaSealInto } from "std/crypto/pure/chacha";
 import { chacha512Available, chacha512Xor } from "std/crypto/pure/kernels/chacha20x16";
+import { chachaSimdXor } from "std/crypto/pure/kernels/chacha20Simd";
 import { poly1305IfmaAvailable, poly1305IfmaBlocks } from "std/crypto/pure/kernels/poly1305Ifma";
 import { argon2Raw, Argon2Mode } from "std/crypto/pure/argon2";
 import { pemDecode } from "std/crypto/pure/pem";
@@ -57,9 +58,9 @@ const iv16: uint8[] = [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 const cases: string[] = [
 	"x25519", "ed25519Sign", "p256Sign", "p256Ecdh", "p384Sign", "p384Ecdh", "rsaSignPkcs1", "aesGcmSeal",
 	"aesGcmSealLong", "aesCbcEncrypt", "xchachaSeal", "xchachaSealLong", "xchachaSealTail", "sha256", "hmacSha256", "blake2bKeyed", "argon2i",
-	"aesGcm512SealLong", "aesGcm256SealLong", "aesGcmArmSealLong", "gcdModinv2048", "gcdModinvGeneric", "chacha512XorLong", "poly1305IfmaLong", "leakyBranch",
+	"aesGcm512SealLong", "aesGcm256SealLong", "aesGcmArmSealLong", "gcdModinv2048", "gcdModinvGeneric", "chacha512XorLong", "chachaSimdXorLong", "poly1305IfmaLong", "leakyBranch",
 ];
-const lengths: int32[] = [32, 32, 32, 32, 48, 48, 64, 32, 32, 16, 32, 32, 32, 64, 32, 32, 16, 32, 32, 32, 256, 264, 32, 64, 32];
+const lengths: int32[] = [32, 32, 32, 32, 48, 48, 64, 32, 32, 16, 32, 32, 32, 64, 32, 32, 16, 32, 32, 32, 256, 264, 32, 32, 64, 32];
 if (lengths.length != cases.length) throw new Error(`dudectRun: ${cases.length} cases but ${lengths.length} secret lengths`);
 
 let current = "";
@@ -173,6 +174,15 @@ function compute(name: string, secret: uint8[]): uint8[] {
 		const out = new Array<uint8>(2048);
 		const done = chacha512Xor(words, counterNonce, 1, plain, 0, out, 0, 2048);
 		if (done != 2048) throw new Error(`chacha512Xor did 2048 bytes as ${done}`);
+		return out;
+	}
+	if (name == "chachaSimdXorLong") {
+		const words = new Array<uint32>(8);
+		keyWords(secret, words);
+		const counterNonce = new Array<uint32>(3);
+		const plain = fixed(9, 2048);
+		const out = new Array<uint8>(2048);
+		if (chachaSimdXor(words, counterNonce, 1, plain, 0, out, 0, 2048) == 0) throw new Error("chachaSimdXor did no bytes");
 		return out;
 	}
 	if (name == "poly1305IfmaLong") return poly1305IfmaOf(secret);
