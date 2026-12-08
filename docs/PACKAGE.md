@@ -712,6 +712,51 @@ files, and after that the check node passes and prints nothing; a file edited af
 again. On the installed `d87e5cdf672a` the command refuses a second path or `--exclude` and `std/build`
 has no `fmt`. Not verified: macOS and Windows (the pin skips Windows).
 
+### Running a binary built for another target
+
+`runArtifact` of an `executable` built for another target first starts the binary as it is, as Zig's Run
+step does. Only when that start fails as "not executable here" (ENOEXEC, or the not-found a missing
+dynamic linker gives) is an executor chosen from the producer's `{ os, cpu, abi }` and the host, so a
+host that already runs the binary needs no switch. Each emulator runs only under its switch of
+`msc build`, with a `-fno-` form: `-fqemu`, `-fwine`, `-fwasmtime`, `-fdarling`, and `--libc-runtimes <dir>`.
+
+| target on this host | executor | command |
+|---|---|---|
+| same os and cpu | none: the start error stands | |
+| macOS x86_64 on macOS aarch64 | none (Rosetta runs it): the start error stands | |
+| linux, another cpu, linux host (x86_64, aarch64) | `qemu-<cpu>` | `qemu-<cpu> [-L <dir>/<cpu>-linux-gnu] <binary>` |
+| wasm32 | `wasmtime` | `wasmtime --dir=. -Sinherit-env <binary>`, `WASMTIME_BACKTRACE_DETAILS=1` unless set |
+| windows, the host's cpu, other host os | `wine` | `wine <binary>`, `WINEDEBUG=-all` unless set |
+| macOS, the host's cpu, other host os | `darling` | `darling <binary>` |
+| anything else | refused | "the host system (<host>) is unable to execute binaries from the target (<target>)" |
+
+The `-L` is given only for a linux gnu target, which links glibc dynamically; a musl target links
+`-static` (the bundle's `.cfg` files). Without `--libc-runtimes` a gnu target under `-fqemu` is refused
+naming `--libc-runtimes`. Without the switch the run fails with "unable to spawn foreign binary
+'<path>' (<target>) on host system (<host>)", naming the switch. When the emulator itself cannot be started
+the run fails with "unable to spawn interpreter <name>" and the system's message.
+
+`runArtifact(app, args, { expectExitCode: 0, skipForeignChecks: true })`, a run that checks its result, is
+skipped instead of failing when no executor is available: the node is `skipped`, its dependants are
+`transitive skip`, the build exits 0, and `--summary=all|new|line` reads "(K skipped)". The default
+`--summary=failures` prints nothing with no failure, as Zig's does. A run that checks nothing is not skipped
+by the option and its refusal does not name it. A run with `env` or `clearEnv` whose target is foreign is
+started directly with the environment set on the child, because `/usr/bin/env` would hide the failed
+start behind `sh`'s status, so it is intercepted like any other.
+
+Not ported: `-frosetta` (in Zig it only changes arguments of the child; Rosetta adds no interpreter, so
+the switch would read nothing here); Zig's `bad_dl` answer and qemu for a same-cpu glibc binary whose
+dynamic linker is missing (the start error stands); targets outside the bundle's.
+
+Measured 2026-12-09 on rtx (Linux x86_64) with a candidate built from the slice, the sixteen
+`foreignRunChecks` cases of `src/test/projectConfigCommands.ms` (`--foreign-run`): 16 pass, 0 fail; on the
+installed `msc` the first case fails with `unknown option '-fqemu'`. Every emulator in those cases was a
+fake script on `PATH` that prints its name, arguments and one variable: no real qemu, wine, wasmtime or
+darling ran. The host's `env` is uutils coreutils 0.10.0, whose `env` of a file of another format exits 127
+through `sh` rather than 126, so no exit status of `env` is relied on. Not verified: macOS and Windows
+hosts; a macOS host reports a Mach-O of another cpu as EBADARCH, which `std/process` does not name (the
+executor adds nothing there).
+
 ### System integration options and search prefixes
 
 `systemIntegrationOption("zlib", { default })` returns whether this build uses the system's copy of a
