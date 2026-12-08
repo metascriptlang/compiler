@@ -7217,9 +7217,9 @@ function keepRaiserUnits(units: RaiserUnits, built: RaiserBuiltChunks): void {
 	for (const path of gone) units_.delete(path);
 }
 
-export function compileRaiserChunks(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false): RaiserBuiltChunks {
+export function compileRaiserChunks(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false, loaded: string[] | null = null): RaiserBuiltChunks {
 	opts.viaChunks = true;
-	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, null);
+	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, loaded);
 	try {
 		const built = generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.clonedFrom, units.plan, units.exported, exportRoutines, raiserChunkReuse(units));
 		keepRaiserUnits(units, built);

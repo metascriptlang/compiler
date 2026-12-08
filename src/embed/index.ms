@@ -27,12 +27,13 @@ import { System, machineSystem, activeSystem, setActiveSystem } from "../utils/s
 import { writeFile, ensureDir, removeAll, exists } from "std/fs";
 import { tmpDir } from "std/os";
 import { writeStderr } from "std/io";
-import { platform } from "std/process";
+import { cwd, platform } from "std/process";
 import { IoError, notFound } from "std/io/errors";
 import { Buffer } from "std/core/buffer";
-import { join } from "std/fs/path";
+import { isAbsolute, join } from "std/fs/path";
 import { processSymbolCount } from "../checker/symbol";
 import { processTypeCount } from "../checker/types";
+import { installCompileTimeReadSink } from "../compiler/meta/compileTimeReads";
 
 export interface Diagnostic {
 	file: string;
@@ -46,6 +47,7 @@ export interface Evaluation {
 	output: string;
 	exitCode: int32;
 	warnings: Diagnostic[];
+	inputs: string[];   // every file the build read: the entry, its imports, package and std files, and compile-time reads
 }
 
 // The stream a guest line went to: `console.log` writes Out, `console.error` and `console.warn` write Err.
@@ -67,6 +69,7 @@ export interface Interpreter {
 	registry: RaiserRegistry | null;   // its symbols, which an in-place reload keeps
 	printSink?: PrintSink;   // each line the guest prints, as it prints it, in every later call, timer and reload; while set, no output keeps the line and Err lines leave stderr alone
 	hearing: HostHearing;
+	inputs: string[];   // the files the last evalModule or saveProgram read
 }
 
 interface HostHearing {
@@ -195,7 +198,7 @@ function savingFor(interp: Interpreter, targetOs: string): Result<Interpreter, s
 	const projectDirDefine = definedValue(interp.opts.defines, "projectDir");
 	if (projectDirDefine != "") seedProjectDir(opts.defines, projectDirDefine);
 	opts.project = unboundProjectConfig(interp.opts.project);
-	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: interp.system, routines: interp.routines, artifact: null, registry: null, hearing: interp.hearing });
+	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: interp.system, routines: interp.routines, artifact: null, registry: null, hearing: interp.hearing, inputs: [] });
 }
 
 function underGuestConfig<T>(interp: Interpreter, compile: () => T): T {
@@ -239,7 +242,7 @@ export function createInterpreter(runtimeRoot: string, searchPaths: string[] = [
 	}
 	setHostRuntimeDir(runtimeRoot);
 	const sandbox = system != null ? readingRuntimeFromMachine(system, [runtimeRoot, resolveRuntimeDir()]) : null;
-	return Result.ok(hearingStderr({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null } }));
+	return Result.ok(hearingStderr({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null }, inputs: [] }));
 }
 
 function printingTo(hearing: HostHearing, lines: string[]): RaiserPrintSink {
@@ -291,8 +294,10 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	setRecoverableBuild(true);
 	if (!holdsBuildState(interp.session)) interp.session = createBuildSession(true);
 	let compiled: RaiserModule | null = null;
+	const loaded: string[] = [];
+	const reads: string[] = [];
 	try {
-		compiled = underGuestConfig(interp, (): RaiserModule => compileRaiser(path, interp.opts, interp.session, true));
+		compiled = readingInputs(reads, (): RaiserModule => underGuestConfig(interp, (): RaiserModule => compileRaiser(path, interp.opts, interp.session, true, false, loaded)));
 	} catch (e) {
 		if (e.message != BUILD_STOPPED) {
 			diagnostics.push(errorAt(path, `internal: ${e.message}`));
@@ -318,7 +323,8 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	interp.artifact = null;
 	interp.registry = null;
 	interp.output = lines;
-	return Result.ok({ output, exitCode, warnings: diagnostics });
+	interp.inputs = buildInputs(interp, loaded, reads);
+	return Result.ok({ output, exitCode, warnings: diagnostics, inputs: interp.inputs });
 }
 
 // The program `entryPath` starts, compiled from source for `targetOs` (an `--os=` name; "" for the interpreter's OS) and saved
@@ -327,7 +333,9 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 export function saveProgram(interp: Interpreter, entryPath: string, targetOs: string = ""): Result<Uint8Array, Diagnostic[]> {
 	const saver = savingFor(interp, targetOs);
 	if (!saver.ok) return Result.err([errorAt(entryPath, saver.error)]);
-	return asInterpreter(saver.value.system, saver.value.routines, () => saveFrom(saver.value, entryPath));
+	const saved = asInterpreter(saver.value.system, saver.value.routines, () => saveFrom(saver.value, entryPath));
+	interp.inputs = saver.value.inputs;
+	return saved;
 }
 
 function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Diagnostic[]> {
@@ -339,8 +347,10 @@ function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Di
 	if (!holdsBuildState(interp.session)) interp.session = createBuildSession(true);
 	let bytes: uint8[] | null = null;
 	const viaChunks = interp.opts.viaChunks;
+	const loaded: string[] = [];
+	const reads: string[] = [];
 	try {
-		const built = underGuestConfig(interp, () => compileRaiserChunks(entryPath, interp.opts, interp.session, true));
+		const built = readingInputs(reads, () => underGuestConfig(interp, () => compileRaiserChunks(entryPath, interp.opts, interp.session, true, loaded)));
 		const linked = linkRaiserChunks(built);
 		for (const e of linked.diagnostics) {
 			diagnostics.push({ file: entryPath, line: e.line, column: e.column, message: e.message, severity: e.fatal ? ErrorSeverity.Error : ErrorSeverity.Warning });
@@ -357,7 +367,37 @@ function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Di
 	setRecoverableBuild(false);
 	setDiagnosticHook(null);
 	if (bytes == null) return Result.err(diagnostics);
+	interp.inputs = buildInputs(interp, loaded, reads);
 	return Result.ok(new Uint8Array(bytes!));
+}
+
+function readingInputs<T>(into: string[], compile: () => T): T {
+	let outer: ((key: string, isValue: boolean) => void) | null = null;
+	outer = installCompileTimeReadSink((key: string, isValue: boolean): void => {
+		if (outer != null) outer(key, isValue);
+		if (!isValue) into.push(key);
+	});
+	try {
+		return compile();
+	} finally {
+		installCompileTimeReadSink(outer);
+	}
+}
+
+function buildInputs(interp: Interpreter, loaded: string[], reads: string[]): string[] {
+	const inputs: string[] = [];
+	const seen = new HashSet<string>();
+	const db = interp.session.check.db;
+	const recorded = db != null ? db.externalReads.paths : [];
+	for (const paths of [loaded, recorded, reads]) {
+		for (const read of paths) {
+			const path = isAbsolute(read) ? read : join(cwd(), read);
+			if (seen.has(path)) continue;
+			seen.add(path);
+			inputs.push(path);
+		}
+	}
+	return inputs;
 }
 
 function startedRun(loaded: LoadedRun): Result<RaiserContext, LoadError> {
@@ -371,7 +411,7 @@ function startedRun(loaded: LoadedRun): Result<RaiserContext, LoadError> {
 // `printSink` hears what its module bodies print, as `Interpreter.printSink` does later.
 export function loadProgram(bytes: Uint8Array, system: System | null = null, printSink: PrintSink | null = null): Result<Interpreter, LoadError> {
 	ensureHostTableLoaded();
-	const made = hearingStderr({ opts: raiserOptions(), session: createBuildSession(true), run: null, output: [], system, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null } });
+	const made = hearingStderr({ opts: raiserOptions(), session: createBuildSession(true), run: null, output: [], system, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null }, inputs: [] });
 	if (printSink != null) made.printSink = printSink;
 	return asHost(made, (): Result<Interpreter, LoadError> => {
 		const loaded = runSavedProgram(rawBytes(bytes), ["program"], printingTo(made.hearing, made.output));
