@@ -26,7 +26,7 @@ import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordUnitFacts, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, recordSeenReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis, publishedOf, armSettledReads } from "./transam/lowerReads";
-import { loweredAMode, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, loweredAReuseOn, loadAnalysedAt, dropLoadedAnalysed, encodeAnalysedAt, applyAnalysedMoves, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
+import { loweredAMode, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, loweredAReuseOn, loadAnalysedAt, dropLoadedAnalysed, encodeAnalysedAt, applyAnalysedMoves, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, greenCountBegin, greenCountOn, noteGreen, noteGreenTrees, greenCountsLine, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
 import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, emittedTreeRow, EmittedRecord } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwGuard, rwSensitive } from "./transam/loweredRw";
@@ -5335,13 +5335,17 @@ resetLiftedOps();
 	}
 
 	if (lowerReadsOn() && unitsMode != "load" && !session.keep) beginBodyDigests(aMode == "check");
+	let hooksWalked = false;
 	if (unitsMode != "load" && !session.keep) {
+		hooksWalked = true;
 		const hookTrees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
 		const hookPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
 		const hookOwners = noteHookDecls(hookTrees, hookPaths);
 		if (unitsMode == "rw") dropNonOwnedHooks(hookTrees, hookPaths, hookOwners);
 	}
+	let passesWalked = false;
 	if (unitsMode != "load" && !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc) {
+		passesWalked = true;
 		const trees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
 		const unitPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
 		const fRaisesA = flowStart();
@@ -5388,6 +5392,7 @@ resetLiftedOps();
 		if (opts.showTime) console.log(`    analysed-reuse candidates: ${reuse.candidates.length} of ${staged.length}`);
 		if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of reuse.listing) console.log(line);
 	}
+	greenCountBegin(reuse != null && loweredAReuseOn() && (flowsEnabled() || opts.showTime));
 	const loweredHomes = loweredRoundTripOn() ? new LoweredHomes() : null;
 	for (const st of staged) {
 		const cm = checkedMods[st.at];
@@ -5556,6 +5561,12 @@ resetLiftedOps();
 	if (unitRows != null) for (const st of staged) if (!(reuse != null && loweredAReuseOn() && !loweredAProbeVerifyOn() && reuse.loaded.has(checkedMods[st.at].modPath))) unitRows.add(checkedMods[st.at].modPath);
 	if (opts.isHcr) inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => hcrModulePaths.includes(path)));
 	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, [], transformedPaths, "raisesB", unitRows);
+	if (greenCountOn()) {
+		const stagedPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
+		if (passesWalked) noteGreenTrees("wholePrograms", reuse!, stagedPaths);
+		if (hooksWalked) noteGreenTrees("hookDecls", reuse!, stagedPaths);
+		if (!opts.isHcr) noteGreenTrees("raisesB", reuse!, transformedPaths.filter((path: string, at: number): boolean => transformedPrograms[at] != null));
+	}
 
 	flowStop("b.raises", fRaises);
 	const emittedKeys = new HashMap<string, string>();
@@ -5649,9 +5660,23 @@ resetLiftedOps();
 	}
 	const rowModules = stageAWrites ? new HashSet<string>() : null;
 	if (rowModules != null) for (const late of lateMods) rowModules.add(late.modPath);
+	if (greenCountOn()) {
+		noteGreenTrees("alive", reuse!, transformedPaths.filter((path: string, at: number): boolean => transformedPrograms[at] != null));
+		if (rowModules != null) noteGreenTrees("reachRows", reuse!, transformedPaths.filter((path: string, at: number): boolean => transformedPrograms[at] != null && rowModules.has(path)));
+	}
 	const aliveSet = computeAliveSet(transformedPrograms, transformedPaths, entryPath, false, graph, exportRootModules, hcrRootFunctions(hcrModulePaths), hcrModulePaths,
 		false, false, compileTimeModules(transformedPaths, config.stdPath), rowModules);
 	flowStop("b.alive", fAlive);
+	if (greenCountOn()) {
+		for (const sym of aliveSet._syms) {
+			if (!reuse!.loaded.has(sym.modulePath)) continue;
+			const k = sym.symbolKind;
+			noteGreen(k == SymbolKind.Function || k == SymbolKind.Method ? "green.alive.function"
+				: k == SymbolKind.Class || k == SymbolKind.Struct || k == SymbolKind.Interface || k == SymbolKind.Enum || k == SymbolKind.Actor || k == SymbolKind.TypeAlias ? "green.alive.type"
+				: k == SymbolKind.Variable ? "green.alive.variable" : "green.alive.other", 1);
+		}
+		for (const demand of aliveSet.typeInfos) if (reuse!.loaded.has(demand.owner)) noteGreen("green.alive.typeInfo", 1);
+	}
 	if (reuse != null && loweredAReuseOn() && opts.showTime) console.log(`    analysed-reuse reach rows: extracted for ${reachRowModulesExtracted()} of ${checkedMods.length} modules, raise rows collected for ${raiseRowUnitsCollected()}`);
 	refuseRuntimeCompileTimeReach(aliveSet);
 	for (const sym of uninitialized) {
@@ -5740,6 +5765,7 @@ resetLiftedOps();
 		}
 	}
 	for (const p of processed) factInlineDecls(emissionFacts, p.program);
+	if (greenCountOn()) noteGreenTrees("factInlineDecls", reuse!, processed.map((p: ProcessedModule): string => p.modPath));
 	if (opts.isHcr) {
 		for (const p of processed) {
 			if (aliveSetHasModule(aliveSet, p.modPath) && !hcrModulePaths.includes(p.modPath)) factCoreUnit(emissionFacts, p.modPath);
@@ -5758,6 +5784,7 @@ resetLiftedOps();
 				replayCModuleEmission(aliveSet, emissionFacts, writes, p.ctx);
 			} else {
 				emissionFacts.writes = [];
+				if (greenCountOn() && reuse!.loaded.has(p.modPath)) noteGreen("green.tree.prepare", 1);
 				prepareCModuleEmission(p.program, p.ctx, p.modPath, aliveSet, emissionFacts);
 				const recorded = emissionFacts.writes;
 				writes = recorded != null ? recorded : [];
@@ -5770,6 +5797,7 @@ resetLiftedOps();
 			}
 		}
 		if (session.keep) sealEmissionTrace(emissionFacts);
+		if (greenCountOn()) noteGreenTrees("claimRows", reuse!, claimPaths);
 		if (lowerRowsOn()) {
 			const fClaims = flowStart();
 			checkClaimRows(emissionFacts, claimPaths, claimWrites);
@@ -5812,6 +5840,7 @@ resetLiftedOps();
 			probeMods.push(m);
 		}
 		const fIndex = flowStart();
+		if (greenCountOn()) noteGreenTrees("emittedProbe", reuse!, probePaths);
 		const probe = buildEmitProbe(emissionFacts, aliveSet, probePrograms, probePaths, false, opts.isHcr);
 		flowStop("emitted.probe.index", fIndex);
 		const answers = probeEmittedRecords(loweredUnitsDir(), probeMods, probe, loweredConfigText(opts), compilerStamp(), reuseEmits);
@@ -5843,6 +5872,7 @@ resetLiftedOps();
 		freshSlots.push(freshJobs.length as int32);
 		freshJobs.push({ slot: freshJobs.length as int32, program: job.program, ctx: job.ctx, modPath: job.modPath, weight: job.weight });
 	}
+	if (greenCountOn()) noteGreenTrees("emit", reuse!, freshJobs.map((job: ModuleEmissionJob): string => job.modPath));
 	let freshResults: ModuleEmissionResult[] = [];
 	try {
 		freshResults = emitModulesBounded(freshJobs, aliveSet, emissionFacts, emitWidth, false, opts.isHcr ? entryPath : "");
@@ -5905,6 +5935,7 @@ resetLiftedOps();
 			}
 		}
 		console.log(`    emit work=${emitWork}ms longest=${emitLongest}ms ${emitLongestPath}`);
+		if (greenCountOn()) console.log(`    ${greenCountsLine()}`);
 	}
 	let emissionFailed = false;
 	for (let eri = 0; eri < emissionResults.length; eri += 1) {

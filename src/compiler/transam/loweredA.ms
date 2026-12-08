@@ -8,7 +8,7 @@ import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
 import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub, itemIdentityNow, forgetHomed, homeTreeSymbols, LoadedLowered } from "./lowered";
 import { wellKnownTypes } from "../../checker/types";
 import { SymbolFlag } from "../../checker/symbol";
-import { flowStart, flowStop } from "../flows";
+import { flowStart, flowStop, flowTally } from "../flows";
 import { loweredTreeText, lowerDigest, lowerReadsOf, settledRead, producedFactsOf } from "./lowerReads";
 
 // Stage A: a module's tree after analysis and the raise pass after it, with every read of another module's fact that produced it and the value read, beside the stage-T unit of the same key.
@@ -485,6 +485,44 @@ export class AReuse {
 	treeFilesRead: int32 = 0;
 }
 
+const GREEN_TREE_CONSUMERS = ["decode", "wholePrograms", "hookDecls", "raisesB", "alive", "reachRows", "factInlineDecls", "prepare", "claimRows", "emittedProbe", "emit"];
+const GREEN_ALIVE_KINDS = ["function", "type", "variable", "other", "typeInfo"];
+let greenCounting = false;
+const greenCounts = new HashMap<string, int32>();
+
+export function greenCountBegin(on: boolean): void {
+	greenCounting = on;
+	greenCounts.clear();
+	if (!on) return;
+	for (const c of GREEN_TREE_CONSUMERS) noteGreen(`green.tree.${c}`, 0);
+	for (const k of GREEN_ALIVE_KINDS) noteGreen(`green.alive.${k}`, 0);
+}
+
+export function greenCountOn(): boolean {
+	return greenCounting;
+}
+
+export function noteGreen(name: string, n: int32): void {
+	if (!greenCounting) return;
+	greenCounts.set(name, (greenCounts.get(name) ?? 0) + n);
+	flowTally(name, n);
+}
+
+export function noteGreenTrees(consumer: string, r: AReuse, paths: string[]): void {
+	if (!greenCounting) return;
+	let n: int32 = 0;
+	for (const path of paths) if (r.loaded.has(path)) n += 1;
+	noteGreen(`green.tree.${consumer}`, n);
+}
+
+export function greenCountsLine(): string {
+	const parts: string[] = [];
+	for (const c of GREEN_TREE_CONSUMERS) parts.push(`${c} ${greenCounts.get(`green.tree.${c}`) ?? 0}`);
+	const alive: string[] = [];
+	for (const k of GREEN_ALIVE_KINDS) alive.push(`${k} ${greenCounts.get(`green.alive.${k}`) ?? 0}`);
+	return `analysed-reuse trees of reused modules read by: ${parts.join(", ")}; alive entries declared in a reused module: ${alive.join(", ")}`;
+}
+
 function rowPart(row: string, at: int32): string {
 	const first = row.indexOf("\t");
 	const last = row.lastIndexOf("\t");
@@ -748,6 +786,7 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 	}
 	reg.homedLog = null;
 	r.opened.set(modPath, open);
+	noteGreen("green.tree.decode", 1);
 	r.loaded.set(modPath, openUnitPub(open));
 	r.moves.set(modPath, probe.moves);
 	r.homed.set(modPath, log);
