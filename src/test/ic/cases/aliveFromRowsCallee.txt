@@ -1,0 +1,26 @@
+A module read from its stored unit keeps a callee of another module alive through its stored reach rows alone: the edited
+entry calls `mid`, whose stored rows name `leaf`, so `leaf` is emitted and `unused` is not, with no walk of either library's tree.
+#!FILE c.ms
+export function leaf(): int32 {
+	return 40;
+}
+export function unused(): int32 {
+	return 1;
+}
+#!FILE b.ms
+import { leaf } from "./c";
+export function mid(): int32 {
+	return leaf() + 1;
+}
+#!FILE main.ms
+import { mid } from "./b";
+console.log(mid());
+#!STEP expect: 41; analysed-reused:
+#!FILE main.ms
+import { mid } from "./b";
+console.log(mid() + 1);
+#!STEP expect: 42; analysed-reused: b.ms c.ms; alive-from-rows: b.ms c.ms
+#!FILE main.ms
+import { mid } from "./b";
+console.log(mid() + 2);
+#!STEP expect: 43; analysed-reused: b.ms c.ms; analysed-unverified; alive-from-rows: b.ms c.ms

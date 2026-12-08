@@ -23,6 +23,9 @@ sources at every step. The format follows the reference compiler's metamorphic I
 - `lowered-mode: <mode>` runs this step of the `lowered` replay under that `MSC_LOWER_UNITS_MODE` (default `rw`); `lowered-missed: <text>` declares that the `lowered:` line of the build with units names that miss; the step is then compared with the cold build like any other.
 - `lowered-loaded: <a.ms b.ms>` pins which of the case's own modules the `lowered` replay loads from the units of the steps
   before instead of lowering them (sorted, space separated; empty for none). Std modules are not listed.
+- `alive-from-rows: <a.ms b.ms>`, on a step with `analysed-reused`, pins which of the case's own modules the alive set
+  takes from their stored reach rows, with every row key resolved; under `analysed-unverified` it also pins that none of
+  their trees was walked. A verified step compares the rows' alive set with the walk of every tree and fails on a difference.
 - `#!VERIFY` runs the warm session under `MSC_IC_VERIFY=1`: after each warm build the session builds the
   same sources cold in a child process and compares every C unit and the diagnostics, in order; a failed
   warm build is compared by its diagnostics alone. The runner checks that verdict against

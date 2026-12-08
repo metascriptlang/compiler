@@ -95,7 +95,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -1174,6 +1174,18 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 						if (!(collected <= modules - reuse.length)) reasons.push(`${where}: raise rows collected for ${collected} of ${modules} modules, ${reuse.length} of them read from their stored unit, which keeps its rows: '${rowsLine.trim()}'`);
 					}
 				}
+			}
+			const rowsWant = step.attrs.get("alive-from-rows");
+			if (rowsWant != null) {
+				const fromRows: string[] = [];
+				for (const line of both(warm).split("\n")) {
+					if (line.startsWith(`analysed reuse: alive from rows ${work}/`)) fromRows.push(line.slice(`analysed reuse: alive from rows ${work}/`.length, line.length));
+				}
+				fromRows.sort();
+				const aliveLine = lineWith(both(warm), "analysed-reuse alive: ");
+				if (fromRows.join(" ") != rowsWant) reasons.push(`${where}: modules whose stored reach rows the alive set settled from: [${fromRows.join(" ")}], declared [${rowsWant}]; ${aliveLine.trim()}`);
+				if (!aliveLine.includes(" 0 row keys with no symbol")) reasons.push(`${where}: the alive set from stored rows left row keys with no symbol, or did not settle from rows: '${aliveLine.trim()}'`);
+				if (step.attrs.has("analysed-unverified") && !aliveLine.includes(" walked 0 of their trees")) reasons.push(`${where}: the alive set walked trees of modules it settled from their stored rows: '${aliveLine.trim()}'`);
 			}
 			const redWant = step.attrs.get("analysed-red");
 			if (redWant != null) {
