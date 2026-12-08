@@ -106,7 +106,7 @@ import { InitUnit, ThunkLine, applyInitThunks, callInitThunks, decodeThunks, enc
 import { buildWasmHalf, jsCallsModulePath, wasmHalfDefines } from "./wasmBoundary/placementBuild";
 import { installJsOnly, runsJs } from "../checker/effects";
 import { HeldUse, JsOnlyDecl, JsSideModule, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, jsOnlyDeclsNamedBy, noteJsOnlyDecls, objectViews, planJsCalls, planNamedJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
-import { manifestFor, memberFunctions, initFunctions, BoundaryFunction, BoundaryRefusal, InitCopy, JsObjectOf, MemberAccess, MemberUse } from "./wasmBoundary/manifest";
+import { manifestFor, memberFunctions, initFunctions, BoundaryErrorClass, BoundaryFunction, BoundaryRefusal, InitCopy, JsObjectOf, MemberAccess, MemberUse } from "./wasmBoundary/manifest";
 import { BoundaryKind } from "./wasmBoundary/boundaryKinds";
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
 import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
@@ -2169,6 +2169,7 @@ function placeWasmModules(
 	importerPaths: string[],
 	outStem: string,
 	nameOf: (f: BoundaryFunction, sym: Symbol) => string,
+	classNameOf: (cls: BoundaryErrorClass) => string,
 	reachableFromForeignJs: (bundleName: string) => boolean,
 	opts: CliOptions,
 	wrapperCalledIn: (file: string, wrapper: string) => void = (file: string, wrapper: string): void => {},
@@ -2204,6 +2205,7 @@ function placeWasmModules(
 	const jsObjects = jsObjectFinder(wasmNamesOf, (sym: Symbol, decl: Node): JsOnlyDecl | null => jsOnly.has(decl) ? jsOnly.get(decl)! : null);
 	const functions: BoundaryFunction[] = [];
 	const handles: Symbol[] = [];
+	const errorClasses: BoundaryErrorClass[] = [];
 	const heldUses: HeldUse[] = [];
 	const reachedIn: PlacedRoutines[] = [];
 	for (const m of importers) {
@@ -2222,6 +2224,7 @@ function placeWasmModules(
 		for (const e of manifest.errors) errors.push(e);
 		for (const f of manifest.functions) functions.push(f);
 		for (const h of manifest.handles) handles.push(h);
+		for (const cls of manifest.errorClasses ?? []) errorClasses.push(cls);
 	}
 	const uses: MemberUse[] = [];
 	for (let i = 0; i < importers.length; i += 1) {
@@ -2267,7 +2270,7 @@ function placeWasmModules(
 		stopBuild();
 	}
 	const callsModule = jsCallsModulePath(outStem);
-	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule, jsCalls.calls.map((c) => wasmPlaceOf(c.modulePath).path), objectViews(jsObjects));
+	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule, jsCalls.calls.map((c) => wasmPlaceOf(c.modulePath).path), objectViews(jsObjects), errorClasses);
 	const plan = encodeThunks(thunks) + encodeCreates(jsCallCreates(jsCalls.calls, jsObjects.found, jsCalls.stubs)) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule, jsObjects.found, jsCalls.stubs));
 	const built = buildWasmHalf(entry.source, entry.exportedFunctions, entry.runtimeMethods, entry.jsLibrary, plan, entry.jsCalls, outStem, opts);
 	if (!built.ok) {
@@ -2286,7 +2289,8 @@ function placeWasmModules(
 		return ctx == null || runsJs(ctx!, symOf(f)) != null;
 	};
 	installJsOnly((decl: Node): boolean => jsOnly.has(decl));
-	const bindings = jsBindings({ functions, errors: [], handles: [] }, `./${basename(outStem)}.wasm.mjs`, (f: BoundaryFunction): string => f.member != null || f.initializes == true ? f.exportSymbol : nameOf(f, symOf(f)), { checked: (bundleName: string): boolean => opts.mode != MODE_DANGER && reachableFromForeignJs(bundleName), dev: opts.mode == MODE_DEBUG, jsCalls: jsCalls.calls, jsCallsChecked: opts.mode != MODE_DANGER, reachesJs });
+	for (const cls of errorClasses) cls.jsRef = classNameOf(cls);
+	const bindings = jsBindings({ functions, errors: [], handles: [], errorClasses }, `./${basename(outStem)}.wasm.mjs`, (f: BoundaryFunction): string => f.member != null || f.initializes == true ? f.exportSymbol : nameOf(f, symOf(f)), { checked: (bundleName: string): boolean => opts.mode != MODE_DANGER && reachableFromForeignJs(bundleName), dev: opts.mode == MODE_DEBUG, jsCalls: jsCalls.calls, jsCallsChecked: opts.mode != MODE_DANGER, reachesJs });
 	installJsOnly(null);
 	return bindings;
 }
@@ -2439,6 +2443,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 			outStem,
 			(f: BoundaryFunction, sym: Symbol): string =>
 				jsBundleReferenceName(sym, f.name),
+			(cls: BoundaryErrorClass): string => jsBundleReferenceName(cls.sym, cls.name),
 			(bundleName: string): boolean => reexportedLocals.has(bundleName),
 			opts,
 		);
@@ -6471,6 +6476,8 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		placedTreeNames.push([]);
 	}
 	const placedBoundRel = "_wasm/placed.bound.mjs";
+	let boundCode = "";
+	const boundClassImports: string[][] = [];
 	const wrapperImports = new HashMap<string, string[]>();
 	if (placed.paths.length > 0) {
 		const dynamicPlan = planDynamicModules(graph, filePath, unitPaths, stdRoot);
@@ -6483,6 +6490,11 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 			placedTreeNames[at].push(treeName);
 			boundNames.push(bundleName);
 			return bundleName;
+		}, (cls: BoundaryErrorClass): string => {
+			const bundleName = jsBundleReferenceName(cls.sym, cls.name);
+			const treeName = jsTreeFunctionName(cls.sym, cls.name, cls.modulePath, modExportKeys, modExportVals, modFunctionOwnerNames);
+			boundClassImports.push([cls.modulePath, treeName, bundleName]);
+			return bundleName;
 		}, (bundleName: string): boolean => true, opts, (file: string, wrapper: string): void => {
 			const names = wrapperImports.get(file) ?? [];
 			if (!names.includes(wrapper)) names.push(wrapper);
@@ -6492,6 +6504,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		let bound = bindings.prelude;
 		for (const m of bindings.modules) bound = bound + m.code;
 		bound = `${bound}export { ${boundNames.join(", ")} };\n`;
+		boundCode = bound;
 		ensureDir(dirname(`${outRoot}/${placedBoundRel}`));
 		writeOutput(`${outRoot}/${placedBoundRel}`, bound);
 	}
@@ -6678,6 +6691,13 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 			code = `${code}\n//# sourceMappingURL=${mapName}\n`;
 		}
 		writeOutput(outPath, code);
+	}
+	if (boundClassImports.length > 0) {
+		let head = "";
+		for (const c of boundClassImports) {
+			head = `${head}import { ${c[1]} as ${c[2]} } from "${relSpecBetween(placedBoundRel, layout.outRelOf.get(c[0])!)}";\n`;
+		}
+		writeOutput(`${outRoot}/${placedBoundRel}`, head + boundCode);
 	}
 
 	const outRels: string[] = [];
