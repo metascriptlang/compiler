@@ -119,8 +119,8 @@ test "dispatchLoopIsStd: the timer id counter is an Atomic cell" {
 const LOOP_API = ["msSetActorPollHook", "msSetActorIdleHook", "msSetActorParkReadyHook", "msSetActorIdleCap", "msIsLoopThread",
 	"msTryClaimLoopThread", "msClaimLoopThread", "msSettleWorkerIo", "msIoOpsAdd", "msWorkerEnginePoll", "msGetDispatcher", "msHasDispatcher",
 	"msGetDispatcherSelectorFd", "msLoopHasReadyWork", "msAdjustTimeout", "msRunOnce", "msMainLoopIdle", "msDestroyDispatcher"];
-const LOOP_THREAD_LOCALS = ["msLoopDispatcher", "msLoopOwnWoken", "msLoopWorkerChannel", "msWorkerIoStarted", "msWorkerIoDone"];
-const POSIX_HALF = "/* POSIX: MPSC queue for cross-thread completion";
+const LOOP_THREAD_LOCALS = ["msLoopDispatcher", "msLoopOwnWoken", "msWorkerIoStarted", "msWorkerIoDone"];
+const WINDOWS_HALF = "/* ===== Platform-Specific Cross-Thread Signaling ===== */";
 
 test "dispatchLoopIsStd: the loop's hooks, loop claim, run-once, get and destroy are std, its thread-locals the module's" {
 	const c = moduleC("ZpromiseZloopOcms.c", DISPATCH_PROGRAM);
@@ -133,13 +133,10 @@ test "dispatchLoopIsStd: the kept dispatcher C defines none of the loop and hold
 	const kept = readFile(`${cwd()}/runtime/promise/dispatchFull.c`);
 	assert kept.ok;
 	const text = kept.ok ? kept.value : "";
-	const split = text.indexOf(POSIX_HALF);
-	assert split >= 0, "the POSIX half marker moved";
-	const posix = text.slice(split, text.length);
-	for (const name of LOOP_API) {
-		if (name == "msGetDispatcher") assert !definesIn(posix, name), `${name} is still defined by the POSIX half of runtime/promise/dispatchFull.c`;
-		else assert !definesIn(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
-	}
+	const split = text.indexOf(WINDOWS_HALF);
+	assert split >= 0, "the Windows half marker moved";
+	const shared = text.slice(0, split);
+	for (const name of LOOP_API) assert !definesIn(shared, name), `${name} is still defined outside the Windows half of runtime/promise/dispatchFull.c`;
 	for (const name of LOOP_THREAD_LOCALS) assert !definesThreadLocal(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
 	for (const left of ["msActorPollHook", "msActorIdleHook", "msActorParkReadyHook", "msActorIdleCapMs", "msLoopThread", "gWorkerIoOps", "msMainIoOps", "msIoEnginePollFn", "msIoEngineFd", "gDispatcher", "tlOwnLoopWoken", "tlWorkerChannel"]) {
 		assert !text.contains(left), `${left} is left in runtime/promise/dispatchFull.c`;
@@ -152,4 +149,46 @@ test "dispatchLoopIsStd: the idle cap, the loop claim and the worker io count ar
 	assert c.contains("_Atomic int32_t value;"), "no Atomic<int32> cell in std/core/promise/loop.cms";
 	assert c.contains("_Atomic int64_t value;"), "loopThread is not an Atomic<int64> cell";
 	assert !c.contains("_Atomic int32_t actorIdleCapMs") && !c.contains("_Atomic int32_t workerIoOps"), "a cell is a bare C atomic again";
+}
+
+const CHANNEL_API = ["msEnsureWakePipe", "msLoopCompletionQueue", "msWorkerTimers", "msWorkerTimerHeapAfter", "msCompletionQueuePushOwned",
+	"msCompletionQueuePushReleaseBatch", "msCompletionQueuePushOrphanNote", "msCompletionQueuePushEnvRelease", "msPostEnvRelease", "msGetWakePipeFd",
+	"msActorWakeEventLoop", "msCompletionQueueDrain", "msCompletionQueueDrainAll", "msWorkerLoopPending", "msWorkerLoopPump", "msWorkerTimerDelayMs",
+	"msDispatcherWatchIoEngine", "msDispatcherCloseIo"];
+
+test "dispatchLoopIsStd: the loop channel, its pushes, wake pipe, drains and pump are std, the channel thread-local the module's" {
+	const c = moduleC("ZpromiseZloopU43hannelOcms.c", DISPATCH_PROGRAM);
+	assert !c.startsWith("error:"), c;
+	for (const name of CHANNEL_API) assert definesIn(c, name), `${name} is not defined by std/core/promise/loopChannel.cms`;
+	assert definesThreadLocal(c, "msLoopWorkerChannel"), "msLoopWorkerChannel is not a thread-local defined by std/core/promise/loopChannel.cms";
+	assert c.contains("struct msLoopChannel {"), "the channel is not the module's own struct";
+	assert c.contains("msLoopOnce("), "the channel is not opened once";
+}
+
+test "dispatchLoopIsStd: the channel's own-loop test is inline, with no call to msIsLoopThread" {
+	const c = moduleC("ZpromiseZloopU43hannelOcms.c", DISPATCH_PROGRAM);
+	assert !c.startsWith("error:"), c;
+	assert !c.contains("msIsLoopThread("), "the channel module calls msIsLoopThread out of line";
+	assert c.contains("msLockedSelf()"), "the channel module does not compare the loop thread inline";
+}
+
+test "dispatchLoopIsStd: no call of the channel module tests the error flag, as no call of the C did" {
+	const c = moduleC("ZpromiseZloopU43hannelOcms.c", DISPATCH_PROGRAM);
+	assert !c.startsWith("error:"), c;
+	assert !c.contains("MS_UNLIKELY(msErr)"), "a push, drain or wake in the channel module tests msErr: a message queued while a thrown error is in flight is dropped";
+}
+
+test "dispatchLoopIsStd: the kept dispatcher C holds no loop channel and defines the channel names only in its Windows half" {
+	const kept = readFile(`${cwd()}/runtime/promise/dispatchFull.c`);
+	assert kept.ok;
+	const text = kept.ok ? kept.value : "";
+	const split = text.indexOf(WINDOWS_HALF);
+	assert split >= 0, "the Windows half marker moved";
+	const shared = text.slice(0, split);
+	for (const name of CHANNEL_API) assert !definesIn(shared, name), `${name} is still defined outside the Windows half of runtime/promise/dispatchFull.c`;
+	assert text.slice(split + WINDOWS_HALF.length, text.length).trim().startsWith("#ifdef _WIN32"), "the half after the marker is not the Windows half";
+	assert !text.contains("/* POSIX:"), "a POSIX half is left in runtime/promise/dispatchFull.c";
+	for (const left of ["msLoopChannel", "gMainChannel", "gWorkerChannels", "gQueueOnce", "gCompletionQueueInited", "msMpsc"]) {
+		assert !text.contains(left), `${left} is left in runtime/promise/dispatchFull.c`;
+	}
 }
