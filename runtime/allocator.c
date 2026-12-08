@@ -248,14 +248,6 @@ static inline __attribute__((always_inline)) void msHeapLinkPrevIfChanged(msHeap
 }
 #endif
 
-static void msHeapInsertSmall(msHeapRegion* a, msHeapSmall* chunk) {
-    size_t slot = chunk->base.size / MS_HEAP_ALIGN;
-    chunk->prev = NULL;
-    chunk->next = a->small[slot];
-    if (chunk->next) chunk->next->prev = chunk;
-    a->small[slot] = chunk;
-}
-
 static void msHeapRemoveSmall(msHeapRegion* a, msHeapSmall* chunk) {
     size_t slot = chunk->base.size / MS_HEAP_ALIGN;
 #if MS_HEAP_THREADS
@@ -274,12 +266,6 @@ static __attribute__((noinline)) void msHeapShelveSmall(msHeapRegion* a, msHeapS
     a->empties = chunk;
 }
 
-__attribute__((noinline)) void msHeapNoteEmptied(msHeapRegion* a, msHeapSmall* chunk) {
-    if (chunk->emptiedNext) return;
-    chunk->emptiedNext = a->emptied ? a->emptied : MS_HEAP_EMPTIED_END;
-    a->emptied = chunk;
-}
-
 int msHeapShelveEmptied(msHeapRegion* a, int keepHeads, size_t most) {
     msHeapSmall* shelved = NULL;
     msHeapSmall** tail = &shelved;
@@ -295,19 +281,6 @@ int msHeapShelveEmptied(msHeapRegion* a, int keepHeads, size_t most) {
     *tail = a->empties;
     a->empties = shelved;
     return a->emptied != NULL;
-}
-
-__attribute__((noinline)) void msHeapRelistSmall(msHeapRegion* a, msHeapSmall* chunk) {
-    msHeapSmall* head = a->small[chunk->base.size / MS_HEAP_ALIGN];
-    if (!head) {
-        msHeapInsertSmall(a, chunk);
-        return;
-    }
-    chunk->prev = head;
-    chunk->next = head->next;
-    if (chunk->next) chunk->next->prev = chunk;
-    head->next = chunk;
-    if (chunk->free == MS_HEAP_SMALL_ROOM) msHeapNoteEmptied(a, chunk);
 }
 
 static size_t msHeapCellOffset(msHeapSmall* chunk, msHeapCell* cell) {

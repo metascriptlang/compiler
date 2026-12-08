@@ -132,14 +132,9 @@ static inline int msHeapEmptyRelease(msHeapRegion* a, size_t most) { (void)a; (v
 #else
 static inline int msHeapEmptyRelease(msHeapRegion* a, size_t most) { return msHeapReleaseEmpty(a, most); }
 #endif
-/* Kept in allocator.c, called by the receive side and the gained-room step. */
-#if MS_HEAP_USE_MALLOC
-static inline void msHeapRelistSmall(msHeapRegion* a, msHeapSmall* chunk) { (void)a; (void)chunk; __builtin_trap(); }
-static inline void msHeapNoteEmptied(msHeapRegion* a, msHeapSmall* chunk) { (void)a; (void)chunk; __builtin_trap(); }
-#else
+/* A small chunk's relist and its note in the emptied list, called by the receive side and the gained-room step: std/core/system/heap/regionIndex.cms. */
 MS_HEAP_API void msHeapRelistSmall(msHeapRegion* a, msHeapSmall* chunk);
 MS_HEAP_API void msHeapNoteEmptied(msHeapRegion* a, msHeapSmall* chunk);
-#endif
 
 static inline uintptr_t msHeapSentMark(msHeapSmall* chunk) { return ~msHeapHomeMark(chunk); }
 

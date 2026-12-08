@@ -17,6 +17,9 @@ when (!solana && !wasm && !emcc) {
 	extern const MS_HEAP_DISCARD_MIN_BYTES: uint64;
 	extern const MS_HEAP_RETURN_AFTER_MS: int64;
 	extern const MS_HEAP_RETURN_STEP_MS: int64;
+	extern const MS_HEAP_ALIGN: uint64;
+	extern const MS_HEAP_SMALL_ROOM: uint64;
+	extern const MS_HEAP_EMPTIED_END: Ptr<Small>;
 	extern const MS_HEAP_ZEROED: uint64;
 	extern const MS_HEAP_DISCARDED: uint64;
 	extern const MS_HEAP_BIG_IN_USE: uint64;
@@ -35,7 +38,7 @@ when (!solana && !wasm && !emcc) {
 	extern struct Batch from "msHeapBatch" { next: Ptr<Batch> | null; home: Ptr<Ptr<Batch> | null>; owner: Ptr<Handle> | null; count: CSize; bytes: CSize; }
 	extern struct Handle from "msHeapHandle" { inbox: Ptr<Batch> | null; returned: Ptr<Batch> | null; idle: Ptr<Batch> | null; open: (Ptr<Batch> | null)[8]; heldBytes: CSize; }
 	extern struct Cell from "msHeapCell" { next: Ptr<Cell> | null; mark: UIntPtr; }
-	extern struct Small from "msHeapSmall" { base: Chunk; freeList: Ptr<Cell> | null; free: uint32; acc: uint16; }
+	extern struct Small from "msHeapSmall" { base: Chunk; next: Ptr<Small> | null; prev: Ptr<Small> | null; freeList: Ptr<Cell> | null; emptiedNext: Ptr<Small> | null; free: uint32; acc: uint16; }
 	extern struct Chunk from "msHeapChunk" { prevSize: CSize; size: CSize; owner: Ptr<Handle> | null; }
 	extern struct Big from "msHeapBig" { base: Chunk; next: Ptr<Big> | null; prev: Ptr<Big> | null; zeroed: CSize; }
 	extern struct Trunk from "msHeapTrunk" { next: Ptr<Trunk> | null; key: UIntPtr; bits: UIntPtr[16]; }
@@ -48,8 +51,9 @@ when (!solana && !wasm && !emcc) {
 		matrix: Row[24];
 		metadata: Ptr<Slab> | null;
 		starts: (Ptr<Trunk> | null)[256];
-		empties: Ptr<void> | null;
-		emptied: Ptr<void> | null;
+		small: (Ptr<Small> | null)[256];
+		empties: Ptr<Small> | null;
+		emptied: Ptr<Small> | null;
 		occupied: CSize;
 		nextChunkSize: CSize;
 		lastSize: CSize;
@@ -610,9 +614,35 @@ when (!solana && !wasm && !emcc) {
 		releaseBig(a, chunk);
 	}
 
+	@exportName("msHeapNoteEmptied")
+	@noinline
+	@checks(false)
+	function noteEmptied(a: Ptr<Region>, chunk: Ptr<Small>): void {
+		if (chunk.emptiedNext != null) return;
+		chunk.emptiedNext = a.emptied != null ? a.emptied : MS_HEAP_EMPTIED_END;
+		a.emptied = chunk;
+	}
+
+	@exportName("msHeapRelistSmall")
+	@noinline
+	@checks(false)
+	function relistSmall(a: Ptr<Region>, chunk: Ptr<Small>): void {
+		const slot = chunk.base.size / (MS_HEAP_ALIGN as CSize);
+		const head = a.small[slot];
+		if (head == null) {
+			chunk.prev = head;
+			chunk.next = head;
+			a.small[slot] = chunk;
+			return;
+		}
+		chunk.prev = head;
+		chunk.next = head.next;
+		if (chunk.next != null) chunk.next.prev = chunk;
+		head.next = chunk;
+		if (chunk.free == (MS_HEAP_SMALL_ROOM as uint32)) noteEmptied(a, chunk);
+	}
+
 	when (!bare) {
-		extern const MS_HEAP_ALIGN: uint64;
-		extern const MS_HEAP_SMALL_ROOM: uint64;
 		extern const MS_HEAP_BIG_SENT: uint64;
 		extern const MS_HEAP_BATCH_BLOCKS: uint64;
 		extern const MS_HEAP_BATCH_CELL: uint64;
