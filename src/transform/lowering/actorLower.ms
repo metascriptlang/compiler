@@ -362,7 +362,7 @@ function messageArgs(m: Node, msgParamSym: Symbol, loc: SourceLocation): Node[] 
 			if (mk == "ptr") {
 				getCall.nodeType = VOID_PTR;
 			}
-			if (mk == "bigint") {
+			if (mk == "bigint" || mk == "string") {
 				getCall.nodeType = mParamTypes[ai];
 			}
 			args.push(getCall);
