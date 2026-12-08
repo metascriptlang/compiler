@@ -47,4 +47,81 @@ MS_HEAP_API void msHeapSetNextPrevSize(msHeapBig* chunk, uintptr_t address);
 MS_HEAP_API void msHeapUpdateNext(msHeapRegion* a, msHeapBig* chunk);
 MS_HEAP_API msHeapBig* msHeapSplit(msHeapRegion* a, msHeapBig* chunk, size_t size);
 
+
+/* The big-chunk path asks the page layer and the kept idle code through these, so a build with no page layer or idle code linked (MS_HEAP_USE_MALLOC) has no undefined call. */
+#if MS_HEAP_USE_MALLOC
+static inline void* msHeapTryPages(size_t bytes) { (void)bytes; return NULL; }
+static inline void* msHeapAllocPages(size_t bytes) { (void)bytes; msHeapOutOfMemory(); }
+static inline void msHeapReleasePages(void* p, size_t bytes) { (void)p; (void)bytes; }
+static inline int msHeapRearmPages(void* p, size_t bytes) { (void)p; (void)bytes; return 0; }
+#else
+static inline void* msHeapTryPages(size_t bytes) { return msHeapTryAllocPages(bytes); }
+static inline void* msHeapAllocPages(size_t bytes) {
+    void* p = msHeapTryAllocPages(bytes);
+    if (!p) msHeapOutOfMemory();
+    return p;
+}
+static inline void msHeapReleasePages(void* p, size_t bytes) { msHeapDeallocPages(p, bytes); }
+#if MS_HEAP_THREADS
+static inline int msHeapRearmPages(void* p, size_t bytes) { return msHeapReusePages(p, bytes); }
+#endif
+#endif
+
+static inline void* msHeapBigData(msHeapBig* chunk) { return chunk->data; }
+
+/* The big-chunk path and the clock, with the region index in one module so the C compiler inlines them as it did here: std/core/system/heap/regionIndex.cms. */
+MS_HEAP_API msHeapBig* msHeapGetBig(msHeapRegion* a, size_t size);
+MS_HEAP_API msHeapBig* msHeapGetBigShelving(msHeapRegion* a, size_t size, size_t turnMost, size_t releaseMost);
+MS_HEAP_API void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t since);
+MS_HEAP_API void msHeapReleaseBig(msHeapRegion* a, msHeapBig* chunk);
+MS_HEAP_API void msHeapDeallocBig(msHeapRegion* a, msHeapBig* chunk);
+
+#if MS_HEAP_THREADS
+#if !defined(_WIN32)
+#include <time.h>
+#if defined(CLOCK_MONOTONIC_COARSE)
+#define MS_HEAP_CLOCK CLOCK_MONOTONIC_COARSE
+#elif defined(CLOCK_MONOTONIC_RAW_APPROX)
+#define MS_HEAP_CLOCK CLOCK_MONOTONIC_RAW_APPROX
+#else
+#define MS_HEAP_CLOCK CLOCK_MONOTONIC
+#endif
+#endif
+#ifndef MS_HEAP_CLOCK_EVERY
+#define MS_HEAP_CLOCK_EVERY 64
+#endif
+
+static inline int64_t* msHeapUnusedSince(msHeapBig* chunk) { return (int64_t*)chunk->data; }
+MS_HEAP_API int64_t msHeapReadClock(msHeapRegion* a);
+MS_HEAP_API int64_t msHeapUnusedNow(void);
+MS_HEAP_API int msHeapReturnable(msHeapRegion* a, msHeapBig* chunk);
+MS_HEAP_API int msHeapFreeDiscarded(msHeapRegion* a, uintptr_t address);
+MS_HEAP_API void msHeapInsertUnused(msHeapRegion* a, msHeapBig* chunk, int64_t since);
+MS_HEAP_API void msHeapRearmDiscarded(msHeapRegion* a, msHeapBig* chunk, size_t bytes);
+static inline void msHeapRearm(msHeapRegion* a, msHeapBig* chunk, size_t bytes) {
+    if (__builtin_expect(chunk->zeroed & MS_HEAP_DISCARDED, 0)) msHeapRearmDiscarded(a, chunk, bytes);
+}
+
+/* Kept in allocator.c, called by the big-chunk path. */
+MS_HEAP_API int msHeapReleaseEmpty(msHeapRegion* a, size_t most);
+MS_HEAP_API void msHeapReturnOldAt(msHeapRegion* a, int64_t now, size_t most);
+MS_HEAP_API void msHeapReleaseHuge(void* p, size_t bytes);
+#if MS_HEAP_USE_MALLOC
+static inline void msHeapOldReturn(msHeapRegion* a, int64_t now, size_t most) { (void)a; (void)now; (void)most; }
+static inline void msHeapHugeRelease(void* p, size_t bytes) { (void)p; (void)bytes; }
+#else
+static inline void msHeapOldReturn(msHeapRegion* a, int64_t now, size_t most) { msHeapReturnOldAt(a, now, most); }
+static inline void msHeapHugeRelease(void* p, size_t bytes) { msHeapReleaseHuge(p, bytes); }
+#endif
+#else
+#define msHeapUnusedNow() 0
+#define msHeapInsertUnused(a, chunk, since) msHeapInsertBig(a, chunk)
+#define msHeapRearm(a, chunk, bytes) ((void)0)
+MS_HEAP_API int msHeapReleaseEmpty(msHeapRegion* a, size_t most);
+#endif
+#if MS_HEAP_USE_MALLOC
+static inline int msHeapEmptyRelease(msHeapRegion* a, size_t most) { (void)a; (void)most; return 0; }
+#else
+static inline int msHeapEmptyRelease(msHeapRegion* a, size_t most) { return msHeapReleaseEmpty(a, most); }
+#endif
 #endif

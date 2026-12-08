@@ -148,12 +148,6 @@ static void msHeapCopy(void* dest, const void* source, size_t size) {
 
 #include "allocatorInternals.h"
 
-static void* msHeapAllocPages(size_t bytes) {
-    void* p = msHeapTryAllocPages(bytes);
-    if (!p) msHeapOutOfMemory();
-    return p;
-}
-
 #if MS_HEAP_THREADS
 
 #include <stdio.h>
@@ -270,7 +264,7 @@ static size_t msHeapKeptNext;
 /* A freed huge chunk keeps its first page, reading as zeros, so a second free of it finds no chunk
  * header instead of whatever the OS maps there next; the oldest kept page goes once a later free
  * would keep one more, since every kept page costs the process one mapping. */
-static void msHeapReleaseHuge(void* p, size_t bytes) {
+void msHeapReleaseHuge(void* p, size_t bytes) {
     if (!msHeapKeepFirstPage(p, bytes)) return;
     msHeapLock();
     size_t at = msHeapKeptNext++ % MS_HEAP_KEPT_FIRST_PAGES;
@@ -338,272 +332,6 @@ void msHeapThreadRelease(void) {}
 void msHeapThreadFlush(void) {}
 
 #endif
-
-#if MS_HEAP_THREADS
-#if defined(_WIN32)
-static int64_t msHeapNowMs(void) { return (int64_t)GetTickCount64(); }
-#else
-#include <time.h>
-#if defined(CLOCK_MONOTONIC_COARSE)
-#define MS_HEAP_CLOCK CLOCK_MONOTONIC_COARSE
-#elif defined(CLOCK_MONOTONIC_RAW_APPROX)
-#define MS_HEAP_CLOCK CLOCK_MONOTONIC_RAW_APPROX
-#else
-#define MS_HEAP_CLOCK CLOCK_MONOTONIC
-#endif
-static int64_t msHeapNowMs(void) {
-    struct timespec t;
-    clock_gettime(MS_HEAP_CLOCK, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-#endif
-#ifndef MS_HEAP_CLOCK_EVERY
-#define MS_HEAP_CLOCK_EVERY 64
-#endif
-
-static int64_t msHeapReadClock(msHeapRegion* a) {
-    a->clockLeft = MS_HEAP_CLOCK_EVERY;
-    a->clockMs = msHeapNowMs();
-    a->stampMs = a->clockMs - a->clockMs % MS_HEAP_RETURN_STEP_MS;
-    return a->clockMs;
-}
-
-static inline int64_t msHeapClockOfBigOp(msHeapRegion* a) {
-    if (a->clockLeft > 1) {
-        --a->clockLeft;
-        return a->clockMs;
-    }
-    return msHeapReadClock(a);
-}
-
-static int64_t* msHeapUnusedSince(msHeapBig* chunk) { return (int64_t*)chunk->data; }
-
-static int64_t msHeapUnusedNow(void) {
-    int64_t now = msHeapNowMs();
-    return now - now % MS_HEAP_RETURN_STEP_MS;
-}
-
-static int64_t msHeapUnusedAtBigOp(msHeapRegion* a) {
-    msHeapClockOfBigOp(a);
-    return a->stampMs;
-}
-
-/* Two free chunks joined keep the age of the larger: a small one neither renews a large chunk
- * that stayed unused nor sends back a large one just freed. */
-static int64_t msHeapJoinedSince(msHeapBig* joined, size_t size, int64_t since) {
-    return !joined->zeroed && joined->base.size >= size ? *msHeapUnusedSince(joined) : since;
-}
-
-static int msHeapFreeDiscarded(msHeapRegion* a, uintptr_t address) {
-    if (!msHeapContains(a, address)) return 0;
-    msHeapBig* chunk = (msHeapBig*)address;
-    return !(chunk->base.prevSize & 1) && (chunk->zeroed & MS_HEAP_DISCARDED);
-}
-
-static int msHeapNearDiscarded(msHeapRegion* a, msHeapBig* chunk) {
-    size_t prevSize = chunk->base.prevSize & ~(size_t)1;
-    return (prevSize && msHeapFreeDiscarded(a, (uintptr_t)chunk - prevSize)) ||
-           msHeapFreeDiscarded(a, (uintptr_t)chunk + chunk->base.size);
-}
-
-static int msHeapReturnable(msHeapRegion* a, msHeapBig* chunk) {
-    return chunk->base.size - MS_HEAP_PAGE_SIZE >= MS_HEAP_DISCARD_MIN_BYTES || msHeapNearDiscarded(a, chunk);
-}
-
-static void msHeapInsertUnused(msHeapRegion* a, msHeapBig* chunk, int64_t since) {
-    *msHeapUnusedSince(chunk) = since;
-    msHeapInsertBig(a, chunk);
-    int64_t due = since + MS_HEAP_RETURN_AFTER_MS + MS_HEAP_RETURN_STEP_MS;
-    if ((!a->returnDue || due < a->returnDue) && msHeapReturnable(a, chunk)) a->returnDue = due;
-}
-
-static void msHeapReturnOld(msHeapRegion* a, size_t most);
-#else
-#define msHeapUnusedNow() 0
-#define msHeapUnusedAtBigOp(a) 0
-#define msHeapJoinedSince(joined, size, since) (since)
-#define msHeapInsertUnused(a, chunk, since) msHeapInsertBig(a, chunk)
-#define msHeapReturnOld(a, most) ((void)0)
-#endif
-
-static int msHeapReleaseEmpty(msHeapRegion* a, size_t most);
-
-static msHeapBig* msHeapRequest(msHeapRegion* a, size_t size) {
-    if (!a->blockChunkGrowth) {
-        if (a->occupied < 64 * 1024) a->nextChunkSize = MS_HEAP_PAGE_SIZE * 4;
-        else {
-            size_t next = msHeapRound(a->occupied >> 2, MS_HEAP_PAGE_SIZE);
-            if (next > a->nextChunkSize * 2) next = a->nextChunkSize * 2;
-            if (next > MS_HEAP_MAX_BIG) next = MS_HEAP_MAX_BIG;
-            a->nextChunkSize = next;
-        }
-    }
-    msHeapBig* chunk;
-    if (size > a->nextChunkSize) chunk = msHeapAllocPages(size);
-    else {
-        chunk = msHeapTryAllocPages(a->nextChunkSize);
-        if (chunk) size = a->nextChunkSize;
-        else {
-            chunk = msHeapAllocPages(size);
-            a->blockChunkGrowth = 1;
-        }
-    }
-    msHeapSetSize(&chunk->base, size);
-    msHeapSetOwner(&chunk->base, msHeapOwnerOf(a));
-    chunk->base.prevSize = 0;
-    chunk->next = chunk->prev = NULL;
-    chunk->zeroed = MS_HEAP_FRESH_PAGES_ZERO ? MS_HEAP_ZEROED : 0;
-    size_t lastSize = a->lastSize ? a->lastSize : MS_HEAP_PAGE_SIZE;
-    uintptr_t left = (uintptr_t)chunk - lastSize;
-    if (msHeapContains(a, left) && ((msHeapChunk*)left)->size == lastSize)
-        chunk->base.prevSize = lastSize;
-    a->lastSize = size;
-    msHeapUpdateNext(a, chunk);
-    return chunk;
-}
-
-#if MS_HEAP_THREADS
-/* Re-arms the front of a discarded chunk taken off the free lists, `bytes` or a discard's least
- * size, and leaves the rest discarded and free: one syscall then serves many page-sized takes. */
-static __attribute__((noinline)) void msHeapRearmDiscarded(msHeapRegion* a, msHeapBig* chunk, size_t bytes) {
-    size_t front = bytes < MS_HEAP_DISCARD_MIN_BYTES ? MS_HEAP_DISCARD_MIN_BYTES : bytes;
-    int keepsRest = chunk->base.size >= front + MS_HEAP_PAGE_SIZE + MS_HEAP_DISCARD_MIN_BYTES;
-    if (!keepsRest) front = chunk->base.size - MS_HEAP_PAGE_SIZE;
-    if (!msHeapReusePages((unsigned char*)chunk + MS_HEAP_PAGE_SIZE, front)) msHeapOutOfMemory();
-    if (keepsRest) msHeapInsertBig(a, msHeapSplit(a, chunk, front));
-    chunk->zeroed = 0;
-    *msHeapUnusedSince(chunk) = msHeapUnusedNow();
-}
-
-static inline void msHeapRearm(msHeapRegion* a, msHeapBig* chunk, size_t bytes) {
-    if (__builtin_expect(chunk->zeroed & MS_HEAP_DISCARDED, 0)) msHeapRearmDiscarded(a, chunk, bytes);
-}
-#else
-#define msHeapRearm(a, chunk, bytes) ((void)0)
-#endif
-
-#if MS_HEAP_THREADS
-static inline __attribute__((always_inline))
-#else
-static
-#endif
-msHeapBig* msHeapGetBigShelvingBody(msHeapRegion* a, size_t size, size_t turnMost, size_t releaseMost) {
-    unsigned fl, sl;
-    msHeapReturnOld(a, turnMost);
-    size = msHeapSearchMapping(size, &fl, &sl);
-    unsigned foundFl, foundSl;
-    msHeapBig* chunk = msHeapFindBig(a, fl, sl, &foundFl, &foundSl);
-    if (!chunk && msHeapReleaseEmpty(a, releaseMost)) chunk = msHeapFindBig(a, fl, sl, &foundFl, &foundSl);
-    if (chunk) {
-        msHeapRemoveBigHead(a, chunk, foundFl, foundSl);
-        msHeapRearm(a, chunk, size);
-    } else {
-        size_t request = MS_HEAP_MIN_PAGES * (size_t)MS_HEAP_PAGE_SIZE;
-        if (request < size) request = size;
-        chunk = msHeapRequest(a, request);
-    }
-    if (chunk->base.size >= size + MS_HEAP_PAGE_SIZE) {
-        msHeapBig* rest = msHeapSplit(a, chunk, size);
-        if (rest->zeroed) msHeapInsertBig(a, rest);
-        else msHeapInsertUnused(a, rest, *msHeapUnusedSince(chunk));
-    }
-    chunk->base.prevSize |= 1;
-    msHeapInclude(a, (uintptr_t)chunk);
-    return chunk;
-}
-
-#if MS_HEAP_THREADS
-static __attribute__((noinline)) msHeapBig* msHeapGetBigShelving(msHeapRegion* a, size_t size, size_t turnMost, size_t releaseMost) {
-    return msHeapGetBigShelvingBody(a, size, turnMost, releaseMost);
-}
-#else
-#define msHeapGetBigShelving msHeapGetBigShelvingBody
-#endif
-
-static msHeapBig* msHeapGetBig(msHeapRegion* a, size_t size) {
-    return msHeapGetBigShelvingBody(a, size, MS_HEAP_TURN_CELLS, SIZE_MAX);
-}
-
-#if MS_HEAP_THREADS
-static inline __attribute__((always_inline))
-#else
-static
-#endif
-void msHeapReleaseBigSinceBody(msHeapRegion* a, msHeapBig* chunk, int64_t since) {
-    (void)since;
-    chunk->base.prevSize &= ~(size_t)1;
-    msHeapSetBigState(chunk, 0);
-    if (chunk->base.size > MS_HEAP_MAX_BIG) {
-        msHeapExclude(a, (uintptr_t)chunk);
-#if MS_HEAP_THREADS
-        msHeapReleaseHuge(chunk, chunk->base.size);
-#else
-        msHeapDeallocPages(chunk, chunk->base.size);
-#endif
-        return;
-    }
-    int joined = 0;
-    size_t prevSize = chunk->base.prevSize;
-    if (prevSize) {
-        uintptr_t address = (uintptr_t)chunk - prevSize;
-        if (msHeapContains(a, address)) {
-            msHeapBig* left = (msHeapBig*)address;
-            if (!(left->base.prevSize & 1) && left->base.size == prevSize && !(left->zeroed & MS_HEAP_DISCARDED) &&
-                left->base.size < MS_HEAP_MAX_BIG) {
-                msHeapRemoveBig(a, left);
-                joined = 1;
-                since = msHeapJoinedSince(left, chunk->base.size, since);
-                msHeapSetSize(&left->base, left->base.size + chunk->base.size);
-                msHeapExclude(a, (uintptr_t)chunk);
-                chunk = left;
-                chunk->zeroed = 0;
-                if (chunk->base.size > MS_HEAP_MAX_BIG) {
-                    msHeapBig* rest = msHeapSplit(a, chunk, MS_HEAP_MAX_BIG);
-                    msHeapInsertUnused(a, chunk, since);
-                    chunk = rest;
-                }
-            }
-        }
-    }
-    uintptr_t address = (uintptr_t)chunk + chunk->base.size;
-    int rightHeld = msHeapContains(a, address);
-    int rightJoined = 0;
-    if (rightHeld) {
-        msHeapBig* right = (msHeapBig*)address;
-        if (!(right->base.prevSize & 1) && !(right->zeroed & MS_HEAP_DISCARDED) && chunk->base.size < MS_HEAP_MAX_BIG) {
-            msHeapRemoveBig(a, right);
-            joined = rightJoined = 1;
-            since = msHeapJoinedSince(right, chunk->base.size, since);
-            msHeapSetSize(&chunk->base, chunk->base.size + right->base.size);
-            msHeapExclude(a, address);
-            if (chunk->base.size > MS_HEAP_MAX_BIG)
-                msHeapInsertUnused(a, msHeapSplit(a, chunk, MS_HEAP_MAX_BIG), since);
-        }
-    }
-    if (joined) {
-        if (rightJoined) msHeapUpdateNext(a, chunk);
-        else if (rightHeld) msHeapSetNextPrevSize(chunk, address);
-    }
-    msHeapInsertUnused(a, chunk, since);
-}
-
-#if MS_HEAP_THREADS
-static __attribute__((noinline)) void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t since) {
-    msHeapReleaseBigSinceBody(a, chunk, since);
-}
-#else
-#define msHeapReleaseBigSince msHeapReleaseBigSinceBody
-#endif
-
-static void msHeapReleaseBig(msHeapRegion* a, msHeapBig* chunk) {
-    msHeapReleaseBigSinceBody(a, chunk, msHeapUnusedAtBigOp(a));
-}
-
-static __attribute__((noinline)) void msHeapDeallocBig(msHeapRegion* a, msHeapBig* chunk) {
-    if (!(chunk->base.prevSize & 1) || msHeapBigState(chunk) != MS_HEAP_BIG_IN_USE) msHeapFreedTwice(chunk->data);
-    a->occupied -= chunk->base.size;
-    msHeapReleaseBig(a, chunk);
-}
 
 #if MS_HEAP_THREADS
 static inline __attribute__((always_inline)) void msHeapLinkPrevIfChanged(msHeapSmall* chunk, msHeapSmall* prev) {
@@ -848,7 +576,7 @@ static int msHeapReleaseSmalls(msHeapRegion* a, msHeapSmall** list, int64_t sinc
     return released;
 }
 
-static int msHeapReleaseEmpty(msHeapRegion* a, size_t most) {
+int msHeapReleaseEmpty(msHeapRegion* a, size_t most) {
     msHeapReceive(a, SIZE_MAX);
     msHeapShelveEmptied(a, 0, most);
     for (size_t slot = 1; slot < MS_HEAP_SMALL_CLASSES; ++slot) {
@@ -1176,14 +904,9 @@ static void msHeapReturn(msHeapRegion* a, int64_t now) {
     msHeapReturnMost(a, now, MS_HEAP_TURN_CELLS);
 }
 
-static void msHeapReturnOldAt(msHeapRegion* a, int64_t now, size_t most) {
+void msHeapReturnOldAt(msHeapRegion* a, int64_t now, size_t most) {
     if (a->returnDue && now >= a->returnDue) msHeapReturnMost(a, now, most);
     else if (msHeapAgeEmpties(a, now, most)) a->returnDue = now;
-}
-
-static void msHeapReturnOld(msHeapRegion* a, size_t most) {
-    int64_t now = msHeapClockOfBigOp(a);
-    if ((a->returnDue && now >= a->returnDue) || a->empties || (a->emptied && most)) msHeapReturnOldAt(a, now, most);
 }
 
 void msHeapReturnIdle(void) {
