@@ -468,7 +468,8 @@ Ask the owner before porting.
   the module exports cannot be renamed that way (duplicate symbol), so the guards select the `-d:allocProbePages` page layer
   and the `-d:allocProbeClock` clock through the runner's `// GUARD-FLAGS` directive. Core, Zero, Idle and Thread run on the
   real heap; the receive side, the batches and the remote send's slow path (`msHeapReceive`, `msHeapPostBatches`,
-  `msHeapDropBatches`, `msHeapSendFreeSlow`) are in `std/core/system/heap/regionIndex.cms` beside the region index and the
+  `msHeapDropBatches`, `msHeapSendFreeSlow`) and a small chunk's relist and its note in the emptied list (`msHeapRelistSmall`,
+  `msHeapNoteEmptied`) are in `std/core/system/heap/regionIndex.cms` beside the region index and the
   big-chunk path (measured 2026-12-08 on rtx: the ten allocator guards, 21 cells, green; the pair cells at 4080 and 65536 stay
   1.19x (`--lto=off`) and 1.15x (thin) of the C, as before this step; `SendFree` stays C until the hot path moves).
 - `iter-fusion`: `core/array.c`, `array.h`, `checkedArith.h`.
