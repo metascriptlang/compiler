@@ -1,6 +1,6 @@
-import { BuildGraph, GraphNode, GraphConfigValue, GraphPath, GraphArg, GraphCheck, GraphEnv, ArgKind, nodeById, sourcePath } from "./configure";
+import { BuildGraph, GraphNode, GraphConfigValue, GraphPath, GraphArg, GraphCheck, GraphEnv, ArgKind, LINKAGE_DYNAMIC, nodeById, sourcePath } from "./configure";
 import { CliOptions, buildCpu } from "../options";
-import { windowsOutputPath } from "../compile";
+import { windowsOutputPath, targetBinarySuffix } from "../compile";
 import {
 	hashFile, loadFileHashes, saveFileHashes, buildStartMark, changedSinceBuild,
 	resetHeaderPresence, projectDependencyCurrent, PROJECT_DEP_COMMENT, PROJECT_DEP_HEADER,
@@ -264,8 +264,40 @@ function environmentOf(x: Execution, set: GraphEnv[]): Record<string, string> {
 
 function windowsCommandEnvironment(x: Execution, n: GraphNode): Record<string, string> | null {
 	if (platform != "windows") return null;
-	if (n.clearEnv) return environmentOf(x, n.env);
-	return n.env.length == 0 ? null : inheritedEnvironmentWith(x, n.env);
+	const dirs = dynamicLibraryDirs(x, emittedBy(x, n));
+	if (n.clearEnv && dirs.length == 0) return environmentOf(x, n.env);
+	if (n.env.length == 0 && dirs.length == 0) return null;
+	const variables = n.clearEnv ? environmentOf(x, n.env) : inheritedEnvironmentWith(x, n.env);
+	if (dirs.length == 0) return variables;
+	let pathName = "PATH";
+	for (const name of variables.keys()) {
+		if (name.toUpperCase() == "PATH") pathName = name;
+	}
+	const inherited = variables.get(pathName);
+	variables.set(pathName, inherited == null || inherited == "" ? dirs.join(";") : `${dirs.join(";")};${inherited}`);
+	return variables;
+}
+
+function isDynamicLibrary(n: GraphNode): boolean {
+	return n.kind == "library" && n.linkage == LINKAGE_DYNAMIC;
+}
+
+function dynamicLibraryDirs(x: Execution, producer: GraphNode | null): string[] {
+	const dirs: string[] = [];
+	if (producer == null) return dirs;
+	const pending = producer.link.slice(0, producer.link.length);
+	const seen: int32[] = [];
+	while (pending.length > 0) {
+		const id = pending.pop()!;
+		if (seen.includes(id)) continue;
+		seen.push(id);
+		const lib = nodeById(x.graph, id);
+		for (const next of lib.link) pending.push(next);
+		if (!isDynamicLibrary(lib)) continue;
+		const dir = dirname(x.outputs.get(id)!);
+		if (!dirs.includes(dir)) dirs.push(dir);
+	}
+	return dirs;
 }
 
 function commandEnvironmentKey(x: Execution, n: GraphNode, variables: Record<string, string> | null): string {
@@ -479,17 +511,49 @@ function systemLibraryFlags(x: Execution, n: GraphNode, a: GraphArg): string[] {
 	return flags;
 }
 
+function dynamicLibraryPath(x: Execution, n: GraphNode, targetOs: string): string {
+	if (!["linux", "freebsd", "android", "macos", "darwin", "ios", "windows"].includes(targetOs)) {
+		throw new Error(`${label(n)}: library({ linkage: Linkage.Dynamic }) is not supported for the target os '${targetOs}'`);
+	}
+	const prefix = targetOs == "windows" ? "" : "lib";
+	return join(x.projectRoot, `out/${prefix}${n.name}${targetBinarySuffix(targetOs, n.cpu, true)}`);
+}
+
+function dynamicLibraryLinkFlags(n: GraphNode, targetOs: string, out: string): string[] {
+	if (targetOs == "windows") return [`--passL=-Wl,--out-implib,${importLibraryPath(out)}`];
+	if (targetOs == "macos" || targetOs == "darwin" || targetOs == "ios") return [`--passL=-Wl,-install_name,@rpath/${basename(out)}`];
+	return [`--passL=-Wl,-soname,${basename(out)}`];
+}
+
+function importLibraryPath(dll: string): string {
+	return join(dirname(dll), `${basename(dll).slice(0, basename(dll).length - ".dll".length)}.lib`);
+}
+
+function linkPathOf(x: Execution, libId: int32, targetOs: string): string {
+	const out = x.outputs.get(libId)!;
+	const lib = nodeById(x.graph, libId);
+	return isDynamicLibrary(lib) && lib.from == null && targetOs == "windows" ? importLibraryPath(out) : out;
+}
+
 function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null {
 	const entry = pathOf(x, n.entry!);
+	const dynamicLib = staticLib && n.linkage == LINKAGE_DYNAMIC;
+	const archive = staticLib && !dynamicLib;
+	const targetOs = n.os == "" ? platform : n.os;
 	const unsuffixed = join(x.projectRoot, `out/${n.name}`);
-	const out = staticLib ? unsuffixed : windowsOutputPath(unsuffixed, n.os == "" ? platform : n.os, "", false);
+	const out = dynamicLib ? dynamicLibraryPath(x, n, targetOs) : archive ? unsuffixed : windowsOutputPath(unsuffixed, targetOs, "", false);
+	const importLib = dynamicLib && targetOs == "windows" ? importLibraryPath(out) : "";
 	ensureDir(dirname(out));
 	const args = ["build", entry, `--output=${out}`];
 	const mode = modeFlag(n.optimize);
 	if (mode != "") args.push(mode);
 	for (const flag of targetFlags(n)) args.push(flag);
 	if (n.lto >= 0) args.push(`--lto=${["off", "full", "thin"][n.lto]}`);
-	if (staticLib) args.push("--app=staticlib");
+	if (archive) args.push("--app=staticlib");
+	if (dynamicLib) {
+		args.push("--app=lib");
+		for (const flag of dynamicLibraryLinkFlags(n, targetOs, out)) args.push(flag);
+	}
 	for (const d of n.defines) args.push(`-d:${d}`);
 	for (const a of n.argv) {
 		if (isSystemLib(a)) continue;
@@ -497,10 +561,21 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 		if (flag.startsWith("--pass") && (flag.includes(" ") || flag.includes("\t"))) throw new Error(`${label(n)}: '${flag}' has whitespace, which --passC cannot carry`);
 		args.push(flag);
 	}
-	const linked = n.link.map((libId: int32): string => `--passL=${x.outputs.get(libId)!}`);
+	const linked = n.link.map((libId: int32): string => `--passL=${linkPathOf(x, libId, targetOs)}`);
 	for (const flag of linked) args.push(flag);
+	if (targetOs != "windows") {
+		const rpaths: string[] = [];
+		for (const libId of n.link) {
+			if (!isDynamicLibrary(nodeById(x.graph, libId))) continue;
+			const dir = dirname(x.outputs.get(libId)!);
+			if (dir.includes(" ") || dir.includes("\t")) throw new Error(`${label(n)}: the directory '${dir}' of a dynamic library has whitespace, which --passL cannot carry`);
+			if (!rpaths.includes(dir)) rpaths.push(dir);
+		}
+		for (const dir of rpaths) args.push(`--passL=-Wl,-rpath,${dir}`);
+	}
 	const systemLibs = n.argv.filter(isSystemLib);
 	for (const libId of n.link) {
+		if (isDynamicLibrary(nodeById(x.graph, libId))) continue;
 		for (const a of nodeById(x.graph, libId).argv) {
 			if (isSystemLib(a)) systemLibs.push(a);
 		}
@@ -534,6 +609,10 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	if (known != "") {
 		const stored = join(known, basename(out));
 		if ((!exists(out) || hashFile(out) != hashFile(stored)) && !atomicCopyFile(stored, out)) throw new Error(`${label(n)}: cannot restore ${out} from ${stored}`);
+		if (importLib != "") {
+			const storedLib = join(known, basename(importLib));
+			if ((!exists(importLib) || hashFile(importLib) != hashFile(storedLib)) && !atomicCopyFile(storedLib, importLib)) throw new Error(`${label(n)}: cannot restore ${importLib} from ${storedLib}`);
+		}
 		x.outputs.set(n.id, out);
 		x.digests.set(n.id, hashFile(out));
 		reuse(x, n);
@@ -547,6 +626,10 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 		if (!exists(out)) {
 			removeAll(tmp);
 			throw new Error(`${label(n)}: ${shown} did not write ${out}`);
+		}
+		if (importLib != "" && !exists(importLib)) {
+			removeAll(tmp);
+			throw new Error(`${label(n)}: ${shown} did not write ${importLib}`);
 		}
 		x.outputs.set(n.id, out);
 		x.digests.set(n.id, hashFile(out));
@@ -562,6 +645,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 			read.push(`${line}\tcurrent`);
 		}
 		if (!atomicCopyFile(out, join(tmp, basename(out)))) return removeAll(tmp);
+		if (importLib != "" && !atomicCopyFile(importLib, join(tmp, basename(importLib)))) return removeAll(tmp);
 		storePublish(store, key, tmp, treeHash(tmp, [], []).slice(2), read);
 	}, (): void => removeAll(tmp));
 }
@@ -1194,7 +1278,8 @@ function installNode(x: Execution, n: GraphNode): void {
 	let name = n.dest;
 	if (n.artifact >= 0) {
 		from = x.outputs.get(n.artifact)!;
-		name = n.name != "" ? n.name : label(nodeById(x.graph, n.artifact));
+		const artifact = nodeById(x.graph, n.artifact);
+		name = isDynamicLibrary(artifact) ? basename(from) : n.name != "" ? n.name : label(artifact);
 	} else from = pathOf(x, n.from!);
 	const dest = join(installPrefix(x), name);
 	x.outputs.set(n.id, dest);

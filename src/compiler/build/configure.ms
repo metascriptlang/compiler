@@ -60,6 +60,8 @@ export interface GraphEnv {
 	path: GraphPath | null;
 }
 
+export const LINKAGE_DYNAMIC = 1;
+
 export interface GraphNode {
 	id: int32;
 	kind: string;
