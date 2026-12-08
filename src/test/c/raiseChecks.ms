@@ -590,3 +590,49 @@ test "raiseChecks: an extern call whose function-typed parameter is a plain CFun
 		assert checksIn(result.value, name) == 1, name + ": " + functionBody(result.value, name);
 	}
 }
+
+const EMIT_SRC = `
+function barrier(v: uint32): uint32 {
+	@emit(\`/* ordering only */ __asm__("" : "+r"(\${v}));\`);
+	return v;
+}
+function boom(v: uint32): uint32 {
+	if (v == 0) throw new Error("zero");
+	return v;
+}
+function holdsRaising(v: uint32): uint32 {
+	@emit(\`__asm__("" : "+r"(\${boom(v)}));\`);
+	return v;
+}
+function besideRaising(v: uint32): uint32 {
+	const w = boom(v);
+	@emit(\`__asm__("" : "+r"(\${w}));\`);
+	return w;
+}
+function useBarrier(v: uint32): uint32 {
+	const a = barrier(v);
+	return a + 1;
+}
+function useHoldsRaising(v: uint32): uint32 {
+	const a = holdsRaising(v);
+	return a + 1;
+}
+function useBesideRaising(v: uint32): uint32 {
+	const a = besideRaising(v);
+	return a + 1;
+}
+console.log(String(useBarrier(3) + useHoldsRaising(5) + useBesideRaising(6)));
+`;
+
+test "raiseChecks: a routine whose only effect is an @emit cannot raise, so its caller carries no error-flag check" {
+	const result = compileToC(EMIT_SRC);
+	assert result.ok, result.error;
+	assert checksIn(result.value, "useBarrier") == 0, functionBody(result.value, "useBarrier");
+}
+
+test "raiseChecks: an @emit that holds a raising call, or sits beside one, keeps its callers' check" {
+	const result = compileToC(EMIT_SRC);
+	assert result.ok, result.error;
+	assert checksIn(result.value, "useHoldsRaising") == 1, functionBody(result.value, "useHoldsRaising");
+	assert checksIn(result.value, "useBesideRaising") == 1, functionBody(result.value, "useBesideRaising");
+}
