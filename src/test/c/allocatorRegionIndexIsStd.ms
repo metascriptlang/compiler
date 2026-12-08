@@ -1,4 +1,4 @@
-// The heap region's trunk set, free-chunk index, metadata slab and split are std/core/system/heap/regionIndex.cms,
+// The heap region's trunk set, free-chunk index, metadata slab, split, big-chunk path and clock are std/core/system/heap/regionIndex.cms,
 // not runtime/allocator.c: the std module's C defines the names the kept allocator calls, and no function of it
 // calls an allocation, string or raise routine, because the allocator runs before any of those can be reached
 // and a check left on would raise, which allocates.
@@ -8,8 +8,11 @@ import { execFileResult, cwd, env } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
 
 const EXPORTS = ["msHeapRound", "msHeapContains", "msHeapInclude", "msHeapExclude", "msHeapSearchMapping", "msHeapInsertBig",
-	"msHeapRemoveBigHead", "msHeapRemoveBig", "msHeapFindBig", "msHeapSetNextPrevSize", "msHeapUpdateNext", "msHeapSplit"];
-const FORBIDDEN = ["msMemAlloc", "msAlloc", "msString", "msRealloc", "malloc(", "calloc(", "memset(", "memcpy(", "msRaise", "msErrorf", "msThrow", "printf("];
+	"msHeapRemoveBigHead", "msHeapRemoveBig", "msHeapFindBig", "msHeapSetNextPrevSize", "msHeapUpdateNext", "msHeapSplit",
+	"msHeapGetBig", "msHeapGetBigShelving", "msHeapReleaseBigSince", "msHeapReleaseBig", "msHeapDeallocBig"];
+const BARE_FORBIDDEN = ["memset("];
+const THREADED_EXPORTS = ["msHeapReadClock", "msHeapUnusedNow", "msHeapReturnable", "msHeapFreeDiscarded", "msHeapInsertUnused", "msHeapRearmDiscarded"];
+const FORBIDDEN = ["msMemAlloc", "msAlloc", "msString", "msRealloc", "malloc(", "calloc(", "memcpy(", "msRaise", "msErrorf", "msThrow", "printf("];
 
 function definesIn(text: string, name: string): boolean {
 	for (const line of text.split("\n")) {
@@ -39,9 +42,11 @@ function moduleC(suffix: string, flags: string[]): string {
 	return "error: no C unit ending ZheapZregionU49ndexOcms.c";
 }
 
-function unitFault(c: string, label: string): string {
+function unitFault(c: string, label: string, threaded: boolean = true): string {
 	if (c.startsWith("error:")) return c;
+	if (threaded) for (const name of THREADED_EXPORTS) if (!definesIn(c, name)) return `${name} is not defined by std/core/system/heap/regionIndex.cms for ${label}`;
 	for (const name of EXPORTS) if (!definesIn(c, name)) return `${name} is not defined by std/core/system/heap/regionIndex.cms for ${label}`;
+	if (!threaded) for (const word of BARE_FORBIDDEN) if (c.contains(word)) return `the region index C for ${label} calls ${word}`;
 	for (const word of FORBIDDEN) if (c.contains(word)) return `the region index C for ${label} calls ${word}`;
 	return "";
 }
@@ -54,13 +59,13 @@ test "allocatorRegionIndexIsStd: the host's region index is defined by the std m
 test "allocatorRegionIndexIsStd: Windows, Linux and bare wasm32 have the module too" {
 	assert unitFault(moduleC("windows", ["--os=windows"]), "--os=windows") == "", "--os=windows";
 	assert unitFault(moduleC("linux", ["--os=linux"]), "--os=linux") == "", "--os=linux";
-	assert unitFault(moduleC("bareWasm", ["--os=bare", "--cpu=wasm32"]), "bare wasm32") == "", "bare wasm32";
+	assert unitFault(moduleC("bareWasm", ["--os=bare", "--cpu=wasm32"]), "bare wasm32", false) == "", "bare wasm32";
 }
 
 test "allocatorRegionIndexIsStd: the kept allocator calls the module and defines none of it" {
 	const kept = readFile(`${cwd()}/runtime/allocator.c`);
 	assert kept.ok;
 	const text = kept.ok ? kept.value : "";
-	for (const name of EXPORTS) assert !definesIn(text, name), `${name} is still defined by runtime/allocator.c`;
-	for (const name of ["msHeapMetadata", "msHeapFindTrunk", "msHeapMapping", "msHeapRemoveBigFrom"]) assert !text.contains(`${name}(`), `${name} is still in runtime/allocator.c`;
+	for (const name of EXPORTS.concat(THREADED_EXPORTS)) assert !definesIn(text, name), `${name} is still defined by runtime/allocator.c`;
+	for (const name of ["msHeapMetadata", "msHeapFindTrunk", "msHeapMapping", "msHeapRemoveBigFrom", "msHeapRequest", "msHeapNowMs", "msHeapClockOfBigOp", "msHeapJoinedSince", "msHeapGetBigShelvingBody", "msHeapReleaseBigSinceBody"]) assert !text.contains(`${name}(`), `${name} is still in runtime/allocator.c`;
 }
