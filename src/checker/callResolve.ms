@@ -6485,6 +6485,11 @@ function receiverRelation(formal: Type, objType: Type | null): TypeRelation {
 	if (objType == null) return TypeRelation.None;
 	const recvT = withoutArrayEnvelope(formal);
 	const objT = withoutArrayEnvelope(objType);
+	const rel = strippedReceiverRelation(recvT, objT);
+	return formal.kind == TypeKind.Var && objT !== objType && rel >= TypeRelation.Generic ? TypeRelation.Subtype : rel;
+}
+
+function strippedReceiverRelation(recvT: Type, objT: Type): TypeRelation {
 	const rel = typeRelation(recvT, objT);
 	if (rel == TypeRelation.None && hasGenericParams(recvT)) return recvT.kind != TypeKind.GenericParam && dropsReadonlyView(objT, recvT) ? TypeRelation.None : TypeRelation.Generic;
 	return rel == TypeRelation.Generic && recvT.kind != TypeKind.Unknown && !isUnresolvedType(recvT) && dropsReadonlyView(recvT, objT) ? TypeRelation.Subtype : rel;
