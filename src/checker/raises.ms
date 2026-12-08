@@ -26,7 +26,11 @@ interface RaiseTables {
 	leavesErrorFlagUnread: HashSet<Symbol>;
 	closureTargets: HashMap<Symbol, Cursor<Readonly<Symbol>>>;
 	tempWrites: HashMap<Symbol, int32>;
+	tempWriteUnits: HashMap<Symbol, int32>;
 	bodies: HashSet<Symbol>;
+	bodyUnits: HashMap<Symbol, int32>;
+	programUnits: HashMap<Node, int32>;
+	reloadable: boolean[];
 	ops: HashMap<string, Symbol>;
 	roots: ModuleNameRoots;
 }
@@ -38,7 +42,11 @@ function freshRaiseTables(ops: HashMap<string, Symbol>, roots: ModuleNameRoots, 
 		leavesErrorFlagUnread: new HashSet<Symbol>(),
 		closureTargets: new HashMap<Symbol, Cursor<Readonly<Symbol>>>(),
 		tempWrites: new HashMap<Symbol, int32>(),
+		tempWriteUnits: new HashMap<Symbol, int32>(),
 		bodies: new HashSet<Symbol>(),
+		bodyUnits: new HashMap<Symbol, int32>(),
+		programUnits: new HashMap<Node, int32>(),
+		reloadable: [],
 		ops: ops,
 		roots: roots,
 	};
@@ -58,7 +66,6 @@ let _callTargets: int32[] = [];
 let _callVerdicts: CallRaise[] = [];
 let _callUnits: int32[] = [];
 let _walkUnit: int32 = 0;
-let _reloadable: boolean[] = [];
 let _walkInfo: RoutineInfo | null = null;
 let _walkCaught = false;
 let _classesHoldRoutines = false;
@@ -70,6 +77,8 @@ let _sharedWriteRows: string[] = [];
 let _sharedWriteUnits: int32[] = [];
 let _repeatedBodies: Symbol[] = [];
 let _repeatedBodyUnits: int32[] = [];
+let _blindUnit: int32 = -1;
+let _finallyUnit: int32 = -1;
 
 export function resetRaises(dispatchRegistry: DispatchRegistry = createDispatchRegistry()): void {
 	_tables = freshRaiseTables(hookOps(), buildModuleNameRoots(), dispatchRegistry);
@@ -100,6 +109,7 @@ function tracksWrites(sym: Readonly<Symbol>): boolean {
 function noteTempWrite(sym: Symbol, value: Node | null): void {
 	const seen = _tables.tempWrites.get(sym);
 	_tables.tempWrites.set(sym, seen == null ? 1 : seen + 1);
+	if (seen == null) _tables.tempWriteUnits.set(sym, _walkUnit);
 	const target = closurePairTarget(value);
 	if (target != null) _tables.closureTargets.set(sym, target);
 	if (lowerRowsOn() && hasSymbolKey(sym)) {
@@ -139,14 +149,23 @@ function externHookDestination(call: Node): Node | null {
 	return d.arguments[0];
 }
 
-function calleeTarget(tables: Readonly<RaiseTables>, call: Readonly<Node>): Readonly<Symbol | null> {
+function calleeTarget(tables: Readonly<RaiseTables>, call: Readonly<Node>, unit: int32): Readonly<Symbol | null> {
 	if ((call.data as CallExprData).callee.kind == NodeKind.CallExpr) return null;
 	const sym = (call.data as CallExprData).callee.resolvedSym;
 	if (sym == null) return closurePairTarget((call.data as CallExprData).callee);
 	if (hasFlag(sym, SymbolFlag.DestroyOp)) return destroyRoutine(tables, (call.data as CallExprData).callee.resolvedSym!, (call.data as CallExprData).arguments) ?? (call.data as CallExprData).callee.resolvedSym;
 	if (isOverloadSignature(sym)) return implementationOf(call);
 	const bound = tables.closureTargets.readonlyGet(sym);
-	return bound != null && tables.tempWrites.readonlyGet(sym) == 1 ? tables.closureTargets.readonlyGet((call.data as CallExprData).callee.resolvedSym!) : (call.data as CallExprData).callee.resolvedSym;
+	return bound != null && tables.tempWrites.readonlyGet(sym) == 1 && !writtenApart(tables, sym, unit) ? tables.closureTargets.readonlyGet((call.data as CallExprData).callee.resolvedSym!) : (call.data as CallExprData).callee.resolvedSym;
+}
+
+function writtenApart(tables: Readonly<RaiseTables>, sym: Readonly<Symbol>, unit: int32): boolean {
+	const writer = tables.tempWriteUnits.readonlyGet(sym);
+	return unit >= 0 && writer != null && unitsApart(tables, writer, unit);
+}
+
+function unitsApart(tables: Readonly<RaiseTables>, owner: int32, asker: int32): boolean {
+	return owner != asker && owner < tables.reloadable.length && tables.reloadable[owner];
 }
 
 function isOverloadSignature(sym: Readonly<Symbol>): boolean {
@@ -195,8 +214,8 @@ function ownOrPointee(own: Readonly<Symbol | null>, ops: Readonly<HashMap<string
 	return getOpByKeyIn(ops, roots, t.typeReturn!, AttachedOp.AttachedDestructor);
 }
 
-function classifyCall(call: Readonly<Node>): CallRaise {
-	return classifyCallTo(call, calleeTarget(_tables, call));
+function classifyCall(call: Readonly<Node>, unit: int32): CallRaise {
+	return classifyCallTo(call, calleeTarget(_tables, call, unit));
 }
 
 // A callee whose type is a NoThrow function type raises nothing, whatever value it names (NIM-REF CK-156).
@@ -397,7 +416,7 @@ function classifyWalkedCalls(propagate: boolean): void {
 	for (let i = 0; i < _calls.length; i += 1) {
 		const call = _calls[i];
 		const isNew = call.kind == NodeKind.NewExpr;
-		const callee = isNew ? newTarget(call) : walkedClassBaseOfSuperCall(call, _callOwners[i]) ?? calleeTarget(_tables, call);
+		const callee = isNew ? newTarget(call) : walkedClassBaseOfSuperCall(call, _callOwners[i]) ?? calleeTarget(_tables, call, _callUnits[i]);
 		const classified = isNew ? classifyNew(call) : classifyCallTo(call, callee);
 		const reached = classified == CallRaise.AsBody ? _routines.get(callee!) : null;
 		const apart = reached != null && reloadsApart(reached, _callUnits[i]);
@@ -424,7 +443,7 @@ function noteDestroyCaller(reached: Readonly<Symbol | null>, owner: int32, unit:
 
 // A body in another reloadable unit can be replaced without recompiling this one, so a call into it is taken to raise (the unit rule of reloadsApart in writeEffects).
 function reloadsApart(target: RoutineInfo, unit: int32): boolean {
-	return target.unit != unit && target.unit < _reloadable.length && _reloadable[target.unit];
+	return unitsApart(_tables, target.unit, unit);
 }
 
 function spreadErrorFlagReads(): void {
@@ -496,8 +515,8 @@ function unseenOrRaisingBaseRaisesDerived(): void {
 		const parent = parentClassSymOf(derived.sym);
 		if (parent == null) continue;
 		const base = _routines.get(parent);
-		if (base != null) base.callers.push(derived.id);
-		else derived.raises = true;
+		if (base == null || reloadsApart(base, derived.unit)) derived.raises = true;
+		else base.callers.push(derived.id);
 	}
 }
 
@@ -773,14 +792,18 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	resetRaises(dispatchRegistry);
 	resetWalk();
 	_classesHoldRoutines = classesHoldRoutines;
-	_reloadable = reloadable;
+	_tables.reloadable = reloadable;
 	for (let unit: int32 = 0; unit < programs.length; unit += 1) {
 		const program = programs[unit];
 		if (program == null) continue;
+		_tables.programUnits.set(program, unit);
 		_walkUnit = unit;
 		for (const stmt of (program.data as ProgramData).programStmts) walkProgram(stmt);
 	}
-	for (const info of _order) _tables.bodies.add(info.sym);
+	for (const info of _order) {
+		_tables.bodies.add(info.sym);
+		_tables.bodyUnits.set(info.sym, info.unit);
+	}
 	const fCollect = flowStart();
 	const fromRows = settleFromRows() && pass == "raises" && !classesHoldRoutines && reloadable.length == 0;
 	const rowsAvailable = (lowerRowsOn() || fromRows) && !classesHoldRoutines && reloadable.length == 0;
@@ -856,7 +879,7 @@ function markCall(call: Node): void {
 }
 
 export function callCanRaise(call: Readonly<Node>): boolean {
-	const target = calleeTarget(_tables, call);
+	const target = calleeTarget(_tables, call, -1);
 	const verdict = classifyCallTo(call, target);
 	if (verdict == CallRaise.AsBody) return !_tables.raisesNothing.has(target!);
 	return verdict == CallRaise.Can;
@@ -876,7 +899,7 @@ export function inferredCallRaises(call: Readonly<Node>): boolean {
 }
 
 export function callMayRaise(call: Readonly<Node>): boolean {
-	return classifyCall(call) != CallRaise.Never;
+	return classifyCall(call, -1) != CallRaise.Never;
 }
 
 export function newMayRaise(node: Readonly<Node>): boolean {
@@ -897,8 +920,9 @@ export function statementCanRaise(value: Readonly<Node>): boolean {
 // True when running the body can neither set nor observe the error flag: every call is a
 // never-raising runtime or lifecycle routine and nothing throws, awaits, nests a try or jumps out
 // (a jump out of a finally drops the exception in flight, which the error scaffold clears).
-export function bodyIsErrorBlind(node: Node | null): boolean {
+export function bodyIsErrorBlind(node: Node | null, unit: int32 = -1): boolean {
 	_blindBroken = false;
+	_blindUnit = unit;
 	blindStep(node);
 	return !_blindBroken;
 }
@@ -909,7 +933,7 @@ function blindStep(node: Node | null): void {
 		NodeKind.ThrowStmt | NodeKind.NewExpr | NodeKind.AwaitExpr | NodeKind.YieldExpr
 			| NodeKind.TryCatchStmt | NodeKind.MacroInvocation
 			| NodeKind.ReturnStmt | NodeKind.BreakStmt | NodeKind.ContinueStmt => { _blindBroken = true; return; },
-		NodeKind.CallExpr => { if (classifyCall(node) != CallRaise.Never || destroyReadsErrorFlag(node)) { _blindBroken = true; return; } },
+		NodeKind.CallExpr => { if (classifyCall(node, _blindUnit) != CallRaise.Never || destroyReadsErrorFlag(node)) { _blindBroken = true; return; } },
 		_ => {},
 	};
 	forEachChild(node, blindStep);
@@ -919,18 +943,38 @@ function destroyReadsErrorFlag(call: Readonly<Node>): boolean {
 	if (!isDestroyCall(call)) return false;
 	const d = call.data as CallExprData;
 	const routine = destroyRoutine(_tables, d.callee.resolvedSym!, d.arguments);
-	return routine != null && !_tables.leavesErrorFlagUnread.has(routine);
+	return routine != null && (bodyApart(routine, _blindUnit) || !_tables.leavesErrorFlagUnread.has(routine));
+}
+
+function bodyApart(sym: Readonly<Symbol>, unit: int32): boolean {
+	if (unit < 0) return false;
+	const owner = _tables.bodyUnits.readonlyGet(sym);
+	if (owner == null) throw new Error(`internal: the walked body of '${sym.name}' has no unit`);
+	return unitsApart(_tables, owner, unit);
 }
 
 // Marks each finally block that runs without touching the error flag, so codegen reads the verdict
 // off a node it only holds read-only.
-export function markErrorBlindFinallies(node: Node | null): void {
+export function markErrorBlindFinallies(program: Node | null): void {
+	if (program == null) return;
+	_finallyUnit = programUnitOf(program);
+	markBlindFinallies(program);
+}
+
+function programUnitOf(program: Node): int32 {
+	const unit = _tables.programUnits.get(program);
+	if (unit != null) return unit;
+	if (_tables.reloadable.length > 0) throw new Error(`internal: a module the raises inference did not walk asks which of its finally blocks leave the error flag alone`);
+	return -1;
+}
+
+function markBlindFinallies(node: Node | null): void {
 	if (node == null) return;
 	if (node.kind == NodeKind.TryCatchStmt) {
 		const fin = (node.data as TryCatchStmtData).finallyBody;
-		if (fin != null && bodyIsErrorBlind(fin)) fin.flags = fin.flags.incl(NodeFlag.CannotRaise);
+		if (fin != null && bodyIsErrorBlind(fin, _finallyUnit)) fin.flags = fin.flags.incl(NodeFlag.CannotRaise);
 	}
-	forEachChild(node, markErrorBlindFinallies);
+	forEachChild(node, markBlindFinallies);
 }
 
 export function finallyIsErrorBlind(fin: Readonly<Node>): boolean {
