@@ -604,7 +604,7 @@ export function invertOrder(cm: Readonly<CurveMath>, a: Limbs): Limbs {
 	const x8 = mul(o, squareTimes(o, x6, 2), x11);
 	const x16 = mul(o, squareTimes(o, x8, 8), x8);
 	const x32 = mul(o, squareTimes(o, x16, 16), x16);
-	const table = [a, x10, x11, x101, x111, x1010, x1111, x10101, x101010, x101111, x6, x8, x16, x32];
+	const table: Limbs[14] = [a, x10, x11, x101, x111, x1010, x1111, x10101, x101010, x101111, x6, x8, x16, x32];
 	const squarings: Readonly<int32[]> = [32, 6, 5, 4, 5, 5, 4, 3, 3, 5, 9, 6, 2, 5, 6, 5, 4, 5, 5, 3, 10, 2, 5, 5, 3, 7, 6];
 	const powers: Readonly<int32[]> = [13, 9, 4, 2, 6, 7, 3, 3, 3, 4, 9, 6, 0, 0, 6, 4, 4, 4, 3, 2, 9, 2, 2, 2, 0, 7, 6];
 	let r = mul(o, squareTimes(o, x32, 64), x32);
