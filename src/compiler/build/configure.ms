@@ -393,6 +393,14 @@ function readArgv(r: Reader, v: RaiserHostValue, node: GraphNode): void {
 	}
 }
 
+function installedHeaders(r: Reader, node: GraphNode, library: RaiserHostValue): GraphPath | null {
+	const headers = optionalField(library, "headers");
+	if (headers == null) return null;
+	const tree = readNode(r, headers);
+	if (!node.deps.includes(tree)) node.deps.push(tree);
+	return { owner: "", sub: "", producer: tree };
+}
+
 function readNode(r: Reader, v: RaiserHostValue): int32 {
 	const id = intOf(v.field("id"));
 	const same = r.sameAs.get(id);
@@ -432,6 +440,8 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 		for (let i = 0; i < link.length(); i += 1) {
 			const lib = readNode(r, link.at(i));
 			if (!node.link.includes(lib)) node.link.push(lib);
+			const tree = installedHeaders(r, node, link.at(i));
+			if (tree != null) node.argv.push({ kind: ArgKind.File, text: "--passC=-I", path: tree });
 		}
 		const lto = optionalField(v, "lto");
 		if (lto != null) node.lto = intOf(lto);
@@ -470,7 +480,11 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 	}
 	if (node.kind == "install") {
 		const artifact = optionalField(v, "artifact");
-		if (artifact != null) node.artifact = readNode(r, artifact);
+		if (artifact != null) {
+			node.artifact = readNode(r, artifact);
+			const tree = artifact.field("kind").text() == "library" ? installedHeaders(r, node, artifact) : null;
+			if (tree != null) node.inputs.push(tree);
+		}
 		node.from = readPath(r, v.field("source"));
 		node.dest = v.field("dest").text();
 	}

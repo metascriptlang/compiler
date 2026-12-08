@@ -1066,13 +1066,19 @@ function installNode(x: Execution, n: GraphNode): void {
 	} else from = pathOf(x, n.from!);
 	const dest = join(installPrefix(x), name);
 	x.outputs.set(n.id, dest);
-	if (x.dryRun) {
-		console.log(`install ${from} -> ${dest}`);
-		return;
+	const sources = [from];
+	const dests = [dest];
+	for (const headers of n.inputs) {
+		sources.push(pathOf(x, headers));
+		dests.push(join(installPrefix(x), "include"));
 	}
-	if (from == dest) return;
-	if (!exists(from)) throw new Error(`${label(n)}: cannot install ${from}, which does not exist`);
-	if (!installTree(from, dest)) throw new Error(`${label(n)}: cannot install ${from} at ${dest}`);
+	for (let i = 0; i < sources.length; i += 1) {
+		if (x.dryRun) console.log(`install ${sources[i]} -> ${dests[i]}`);
+		else if (sources[i] != dests[i]) {
+			if (!exists(sources[i])) throw new Error(`${label(n)}: cannot install ${sources[i]}, which does not exist`);
+			if (!installTree(sources[i], dests[i])) throw new Error(`${label(n)}: cannot install ${sources[i]} at ${dests[i]}`);
+		}
+	}
 }
 
 function checkFileNode(x: Execution, n: GraphNode): void {

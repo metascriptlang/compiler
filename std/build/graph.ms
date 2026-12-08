@@ -118,8 +118,10 @@ export class Library extends Compile {
 	target: Target;
 	optimize: Optimize;
 	defines: string[];
+	headers: WriteFiles | null;
 	constructor(linkage: Linkage, entry: LazyPath | null, from: LazyPath | null, target: Target, optimize: Optimize) {
 		super("library");
+		this.headers = null;
 		this.linkage = linkage;
 		this.entry = entry;
 		this.from = from;
@@ -635,8 +637,12 @@ export function installArtifact(artifact: BuildNode): Install {
 	return new Install(artifact, null, "");
 }
 
+function underPrefix(dest: string): boolean {
+	return dest != "" && !dest.startsWith("/") && !dest.split("/").includes("..");
+}
+
 function installed(source: LazyPath, dest: string, what: string): Install {
-	if (dest == "" || dest.startsWith("/") || dest.split("/").includes("..")) throw new Error(`${what}: '${dest}' is not a path under the install prefix`);
+	if (!underPrefix(dest)) throw new Error(`${what}: '${dest}' is not a path under the install prefix`);
 	return new Install(null, source, dest);
 }
 
@@ -736,6 +742,25 @@ export function addCopyFile(this w: WriteFiles, source: LazyPath, sub: string): 
 
 export function getDirectory(this w: WriteFiles): LazyPath {
 	return generated(w, "");
+}
+
+export function getEmittedIncludeTree(this lib: Library): LazyPath {
+	if (lib.headers == null) lib.headers = writeFiles();
+	return lib.headers!.getDirectory();
+}
+
+export function installHeader(this lib: Library, source: LazyPath, destRelPath: string): void {
+	if (!underPrefix(destRelPath)) throw new Error(`installHeader: '${destRelPath}' is not a path under the include directory`);
+	lib.getEmittedIncludeTree();
+	lib.headers!.addCopyFile(source, destRelPath);
+}
+
+export function installConfigHeader(this lib: Library, header: ConfigHeader): void {
+	lib.installHeader(header.getOutputFile(), header.includePath);
+}
+
+export function installLibraryHeaders(this lib: Library, other: Library): void {
+	for (const f of other.headers?.files ?? []) lib.installHeader(f.from!, f.sub);
 }
 
 export class UpdateSourceFiles extends BuildNode {
