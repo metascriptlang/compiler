@@ -11,6 +11,11 @@
 
 #include <string.h>
 
+static int forceSse2;
+
+/* The test seam of the .ms kernel's chachaSimdForceSse2: the 4-block x86 path on a CPU that has the 8-block one. */
+void msOracleChachaForceSse2(int on) { forceSse2 = on; }
+
 static void wipe(void *p, size_t n) {
 	memset(p, 0, n);
 	__asm__ volatile("" : : "r"(p) : "memory");
@@ -195,6 +200,7 @@ static void storeSet(const __m128i *x, uint8_t *out, const uint8_t *in) {
 
 static int cpuHasAvx2(void) {
 	static int cached = -1;
+	if (forceSse2) return 0;
 	int v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
 	if (v < 0) {
 		unsigned a, b, c, d;

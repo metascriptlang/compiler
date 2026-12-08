@@ -16,6 +16,11 @@
  * the caller finishes the rest. in may equal out. */
 size_t msChacha20SimdXor(uint8_t *out, const uint8_t *in, size_t n, const uint8_t key[32],
                          const uint8_t nonce[8], uint64_t *ctr);
+
+/* On x86-64, 1 makes msChacha20SimdXor use only its 4-block path; 0 restores the CPU's choice. */
+void msOracleChachaForceSse2(int on);
+#else
+static inline void msOracleChachaForceSse2(int on) { (void)on; }
 #endif
 
 /* The IETF form the .ms kernel (std/crypto/pure/kernels/chacha20Simd.ms) is checked against: key and nonce as

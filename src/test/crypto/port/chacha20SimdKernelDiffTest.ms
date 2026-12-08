@@ -1,6 +1,10 @@
 import { portableForced } from "std/crypto/pure/hw";
-import { chachaSimdXor } from "std/crypto/pure/kernels/chacha20Simd";
+import { chachaSimdForceSse2, chachaSimdXor } from "std/crypto/pure/kernels/chacha20Simd";
 import { chachaSimdOracleXor } from "../oracle/chacha20";
+
+@include("src/test/crypto/oracle/ciphers/chacha20Simd.h");
+
+extern function msOracleChachaForceSse2(on: int32): void;
 
 let rngState: uint64 = 0x1234567890abcdef;
 
@@ -126,4 +130,20 @@ test "long messages match the C kernel" {
 		assert agrees(length, 0, 0, 0xffffffff - 100, key, nonce), `length ${length} wrap`;
 		assert agreesInPlace(length, 5, 7, key, nonce), `length ${length} in place`;
 	}
+}
+
+test "the 4-block path alone matches the C kernel's 4-block path on every length to 2048 and across the wrap" {
+	chachaSimdForceSse2(true);
+	msOracleChachaForceSse2(1);
+	for (let length: int32 = 0; length <= 2048; length += 1) {
+		const key = randomWords(8);
+		const nonce = randomWords(3);
+		assert agrees(length, 0, 0, (nextWord() >> 32) as uint32, key, nonce), `length ${length}`;
+		assert agrees(length, 3, 5, 0xfffffffd, key, nonce), `length ${length} wrap`;
+	}
+	assert agrees(1048576 + 255, 1, 3, 7, randomWords(8), randomWords(3));
+	assert agreesInPlace(65536 + 3, 5, 9, randomWords(8), randomWords(3));
+	chachaSimdForceSse2(false);
+	msOracleChachaForceSse2(0);
+	assert portableForced() || workDone > 0;
 }
