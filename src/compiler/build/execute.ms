@@ -1,5 +1,5 @@
 import { BuildGraph, GraphNode, GraphConfigValue, GraphPath, GraphArg, GraphCheck, GraphEnv, ArgKind, nodeById, sourcePath } from "./configure";
-import { CliOptions } from "../options";
+import { CliOptions, buildCpu } from "../options";
 import { windowsOutputPath } from "../compile";
 import {
 	hashFile, loadFileHashes, saveFileHashes, buildStartMark, changedSinceBuild,
@@ -10,7 +10,7 @@ import { stepStoreRoot, storedOutput, storeScratch, storePublish, storeKeepScrat
 import { atomicCopyFile, atomicWriteFile } from "../io";
 import { exists, isDir, readDir, readFile, writeFile, ensureDir, removeAll } from "std/fs";
 import { join, dirname, basename, isAbsolute } from "std/fs/path";
-import { execPath, platform, findOnPath, env, envPairs, execFileCapture } from "std/process";
+import { execPath, platform, arch, findOnPath, env, envPairs, execFileCapture } from "std/process";
 import { sha256, toHex } from "std/crypto/sha256";
 when (windows) {
 	import { childEnvironmentEntryKeys } from "std/process/windows";
@@ -19,6 +19,7 @@ when (windows) {
 }
 import { bundledNativeTool } from "../toolchain";
 import { spawn, ChildProcess, ChildStream } from "std/process/child";
+import { ProcessError, ProcessErrorKind } from "std/process/errors";
 import { totalMem } from "std/os";
 import { writeStdout, writeStderr } from "std/io";
 import { error } from "../../utils/color";
@@ -33,6 +34,8 @@ export enum NodeState {
 	Reused,
 	Failure,
 	DependencyFailure,
+	Skipped,
+	DependencySkipped,
 }
 
 export interface NodeResult {
@@ -54,6 +57,7 @@ export interface Execution {
 	results: HashMap<int32, NodeResult>;
 	succeeded: int32;
 	failures: int32;
+	skipped: int32;
 	passArgs: string[];
 	target: int32;
 	jobs: int32;
@@ -77,7 +81,7 @@ function bytes(n: number): string {
 }
 
 export function newExecution(graph: BuildGraph, opts: CliOptions, projectRoot: string, dryRun: boolean, passArgs: string[], target: int32, jobs: int32): Execution {
-	return { graph, opts, projectRoot, outputs: new HashMap<int32, string>(), digests: new HashMap<int32, string>(), dryRun, ran: [], reused: [], fromStore: new HashSet<int32>(), results: new HashMap<int32, NodeResult>(), succeeded: 0, failures: 0, passArgs, target, jobs, seed: opts.graphSeed, hashed: [], hashedDirs: [], maxRss: buildMaxRss(opts), claimedRss: 0, baseNames: new HashMap<int32, string>(), pkgConfigNames: null };
+	return { graph, opts, projectRoot, outputs: new HashMap<int32, string>(), digests: new HashMap<int32, string>(), dryRun, ran: [], reused: [], fromStore: new HashSet<int32>(), results: new HashMap<int32, NodeResult>(), succeeded: 0, failures: 0, skipped: 0, passArgs, target, jobs, seed: opts.graphSeed, hashed: [], hashedDirs: [], maxRss: buildMaxRss(opts), claimedRss: 0, baseNames: new HashMap<int32, string>(), pkgConfigNames: null };
 }
 
 function shuffle(plan: GraphNode[], seed: int32): void {
@@ -119,6 +123,125 @@ interface Job {
 
 function job(node: GraphNode, exe: string, args: string[], cwd: string, shown: string, scratch: string, finish: (j: Job) => void, abandon: () => void): Job {
 	return { node, exe, args, cwd, shown, env: null, stdin: "", child: null, out: "", err: "", outEnded: false, errEnded: false, live: false, expectExit: -1, startMark: 0, startedAt: 0, peakRss: 0, scratch, scratchCheckedAt: 0, finish, abandon };
+}
+
+interface ForeignTarget {
+	os: string;
+	cpu: string;
+	abi: string;
+}
+
+interface ForeignRun {
+	skip: boolean;
+	problem: string;
+	exe: string;
+	args: string[];
+	env: Record<string, string> | null;
+}
+
+function normalCpu(cpu: string): string {
+	return cpu == "amd64" || cpu == "x64" ? "x86_64" : cpu == "arm64" ? "aarch64" : cpu;
+}
+
+function normalOs(os: string): string {
+	return os == "darwin" ? "macos" : os;
+}
+
+function foreignTargetOf(producer: GraphNode): ForeignTarget {
+	const named = producer.os == "" ? platform : producer.os;
+	const os = normalOs(named);
+	return { os, cpu: normalCpu(buildCpu(named, producer.cpu)), abi: os == "linux" ? (producer.abi == "" ? "gnu" : producer.abi) : "" };
+}
+
+function foreignTriple(t: ForeignTarget): string {
+	return t.abi == "" ? `${t.cpu}-${t.os}` : `${t.cpu}-${t.os}-${t.abi}`;
+}
+
+function executorFor(t: ForeignTarget, host: ForeignTarget): string {
+	if (t.os == host.os && t.cpu == host.cpu) return "native";
+	if (t.os == "macos" && host.os == "macos" && host.cpu == "aarch64" && t.cpu == "x86_64") return "rosetta";
+	if (t.os == "linux" && host.os == "linux") return t.cpu == "x86_64" || t.cpu == "aarch64" ? "qemu" : "";
+	if (t.cpu == "wasm32") return "wasmtime";
+	if (t.os == "windows" && t.cpu == host.cpu && (t.cpu == "x86_64" || t.cpu == "aarch64")) return "wine";
+	if (t.os == "macos" && t.cpu == host.cpu) return "darling";
+	return "";
+}
+
+function emulatorOn(o: CliOptions, executor: string): boolean {
+	return match (executor) {
+		"qemu" => o.graphQemu,
+		"wine" => o.graphWine,
+		"wasmtime" => o.graphWasmtime,
+		"darling" => o.graphDarling,
+		_ => false,
+	};
+}
+
+function withDefault(variables: Record<string, string> | null, name: string, value: string): Record<string, string> {
+	const set = variables ?? envPairs();
+	if (!set.has(name)) set.set(name, value);
+	return set;
+}
+
+function hostTarget(): ForeignTarget {
+	return { os: normalOs(platform), cpu: normalCpu(arch), abi: "" };
+}
+
+function emittedBy(x: Execution, n: GraphNode): GraphNode | null {
+	if (n.kind != "command" || n.argv.length == 0) return null;
+	const program = n.argv[0];
+	if (program.kind != ArgKind.File || program.text != "" || program.path == null || program.path.producer < 0) return null;
+	const producer = nodeById(x.graph, program.path.producer);
+	return producer.kind == "executable" ? producer : null;
+}
+
+function builtForAnotherTarget(x: Execution, n: GraphNode): boolean {
+	const producer = emittedBy(x, n);
+	if (producer == null) return false;
+	const executor = executorFor(foreignTargetOf(producer), hostTarget());
+	return executor != "native" && executor != "rosetta";
+}
+
+function foreignRun(x: Execution, j: Job, failure: ProcessError): ForeignRun | null {
+	const n = j.node;
+	const producer = emittedBy(x, n);
+	if (producer == null || j.exe != pathOf(x, n.argv[0].path!)) return null;
+	if (failure.kind != ProcessErrorKind.NotFound && !failure.message.endsWith(" ENOEXEC")) return null;
+	const target = foreignTargetOf(producer);
+	const host = hostTarget();
+	const executor = executorFor(target, host);
+	const checked = n.expectExit >= 0 || n.checks.length > 0;
+	const allowSkip = checked && n.skipForeignChecks;
+	const skipped: ForeignRun = { skip: true, problem: "", exe: "", args: [], env: null };
+	const refused = (problem: string): ForeignRun => allowSkip ? skipped : { skip: false, problem, exe: "", args: [], env: null };
+	const unable = (flag: string): ForeignRun => refused(`${label(n)}: unable to spawn foreign binary '${j.exe}' (${foreignTriple(target)}) on host system (${foreignTriple(host)})\n  consider using ${flag}${checked ? " or setting skipForeignChecks on the run" : ""}`);
+	if (executor == "native" || executor == "rosetta") return allowSkip ? skipped : null;
+	if (executor == "") return refused(`${label(n)}: the host system (${foreignTriple(host)}) is unable to execute binaries from the target (${foreignTriple(target)})${checked ? "\n  consider setting skipForeignChecks on the run" : ""}`);
+	if (!emulatorOn(x.opts, executor)) return unable(`-f${executor}`);
+	const lead: string[] = [executor];
+	let variables = j.env;
+	if (executor == "qemu") {
+		lead[0] = `qemu-${target.cpu}`;
+		if (target.abi != "musl") {
+			if (x.opts.graphLibcRuntimes == "") return unable("--libc-runtimes");
+			lead.push("-L");
+			lead.push(join(x.opts.graphLibcRuntimes, `${target.cpu}-linux-${target.abi}`));
+		}
+	} else if (executor == "wine") {
+		variables = withDefault(variables, "WINEDEBUG", "-all");
+	} else if (executor == "wasmtime") {
+		lead.push("--dir=.");
+		lead.push("-Sinherit-env");
+		variables = withDefault(variables, "WASMTIME_BACKTRACE_DETAILS", "1");
+	}
+	return { skip: false, problem: "", exe: lead[0], args: lead.slice(1, lead.length).concat([j.exe]).concat(j.args), env: variables };
+}
+
+function spawnJob(j: Job, ownProcessGroup: boolean): Result<ChildProcess, ProcessError> {
+	const variables = j.env;
+	return variables == null
+		? spawn(j.exe, j.args, { cwd: j.cwd, ownProcessGroup })
+		: spawn(j.exe, j.args, { cwd: j.cwd, ownProcessGroup, env: variables });
 }
 
 function inheritedEnvironmentWith(x: Execution, set: GraphEnv[]): Record<string, string> {
@@ -536,7 +659,14 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 	let args = argv.slice(1, argv.length);
 	let exe = found;
 	const env = n.env.map((e: GraphEnv): string => `${e.name}=${e.path == null ? e.value : pathOf(x, e.path)}`);
-	if (useEnvLauncher) {
+	const ownEnvironment = useEnvLauncher && builtForAnotherTarget(x, n);
+	let spawnEnvironment = variables;
+	if (ownEnvironment) {
+		const own = n.clearEnv ? new Map<string, string>() : envPairs();
+		for (const e of n.env) own.set(e.name, e.path == null ? e.value : pathOf(x, e.path));
+		spawnEnvironment = own;
+	}
+	if (useEnvLauncher && !ownEnvironment) {
 		args = (n.clearEnv ? ["-i"] : []).concat(env).concat([found]).concat(args);
 		exe = "/usr/bin/env";
 	}
@@ -582,7 +712,7 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 	}, (): void => { if (tmp != "") removeAll(tmp); });
 	started.live = live;
 	started.expectExit = n.expectExit;
-	started.env = variables;
+	started.env = spawnEnvironment;
 	if (n.stdinBytes != null) started.stdin = n.stdinBytes;
 	else if (n.stdin != null) {
 		const given = readFile(pathOf(x, n.stdin));
@@ -1256,12 +1386,15 @@ function executePlan(x: Execution, id: int32): string {
 	const done = new HashSet<int32>();
 	const started = new HashSet<int32>();
 	const unusable = new HashSet<int32>();
+	const lapsed = new HashSet<int32>();
 	const running: Job[] = [];
 	const conclude = (n: GraphNode, state: NodeState, startedAt: number, peakRss: number): void => {
 		x.results.set(n.id, { state, ms: performance.now() - startedAt, peakRss });
 		done.add(n.id);
 		if (state == NodeState.Success || state == NodeState.Reused) x.succeeded += 1;
 		else unusable.add(n.id);
+		if (state == NodeState.Skipped || state == NodeState.DependencySkipped) lapsed.add(n.id);
+		if (state == NodeState.Skipped) x.skipped += 1;
 	};
 	const fail = (n: GraphNode, startedAt: number, problem: string): void => {
 		console.log(`${error("error")}: ${problem}`);
@@ -1274,7 +1407,8 @@ function executePlan(x: Execution, id: int32): string {
 			if (started.has(n.id)) continue;
 			if (n.deps.some((d: int32): boolean => unusable.has(d))) {
 				started.add(n.id);
-				conclude(n, NodeState.DependencyFailure, performance.now(), 0);
+				const broken = n.deps.some((d: int32): boolean => unusable.has(d) && !lapsed.has(d));
+				conclude(n, broken ? NodeState.DependencyFailure : NodeState.DependencySkipped, performance.now(), 0);
 				moved = true;
 				continue;
 			}
@@ -1292,15 +1426,31 @@ function executePlan(x: Execution, id: int32): string {
 				}
 				j.startedAt = startedAt;
 				j.startMark = buildStartMark();
-				const variables = j.env;
 				const killsItsTree = n.timeout > 0 && platform != "windows";
-				const child = variables == null
-					? spawn(j.exe, j.args, { cwd: j.cwd, ownProcessGroup: killsItsTree })
-					: spawn(j.exe, j.args, { cwd: j.cwd, ownProcessGroup: killsItsTree, env: variables });
+				let child = spawnJob(j, killsItsTree);
 				if (!child.ok) {
-					j.abandon();
-					fail(n, startedAt, `${label(n)}: cannot start ${j.shown}: ${child.error.message}`);
-					continue;
+					const foreign = foreignRun(x, j, child.error);
+					if (foreign == null) {
+						j.abandon();
+						fail(n, startedAt, `${label(n)}: cannot start ${j.shown}: ${child.error.message}`);
+						continue;
+					}
+					if (foreign.skip || foreign.problem != "") {
+						j.abandon();
+						if (foreign.skip) conclude(n, NodeState.Skipped, startedAt, 0);
+						else fail(n, startedAt, foreign.problem);
+						continue;
+					}
+					j.exe = foreign.exe;
+					j.args = foreign.args;
+					j.env = foreign.env;
+					j.shown = [foreign.exe].concat(foreign.args).join(" ");
+					child = spawnJob(j, killsItsTree);
+					if (!child.ok) {
+						j.abandon();
+						fail(n, startedAt, `${label(n)}: unable to spawn interpreter ${foreign.exe}: ${child.error.message}`);
+						continue;
+					}
 				}
 				j.child = child.value;
 				const unfed = j.stdin == "" ? "" : stdinProblem(j);

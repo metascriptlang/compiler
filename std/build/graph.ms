@@ -172,6 +172,7 @@ export class Command extends BuildNode {
 	expectedExit: int32 | null;
 	checks: OutputCheck[];
 	timeout: number;
+	skipForeignChecks: boolean;
 	constructor() {
 		super("command", "");
 		this.argv = [];
@@ -187,6 +188,7 @@ export class Command extends BuildNode {
 		this.expectedExit = null;
 		this.checks = [];
 		this.timeout = 0;
+		this.skipForeignChecks = false;
 	}
 }
 
@@ -448,6 +450,7 @@ export interface RunOptions {
 	description?: string;
 	maxRss?: number;
 	timeout?: number;
+	skipForeignChecks?: boolean;
 }
 
 function withOptions(c: Command, o: RunOptions): Command {
@@ -461,6 +464,7 @@ function withOptions(c: Command, o: RunOptions): Command {
 	if (o.description != null) c.describe(o.description);
 	c.maxRss = o.maxRss ?? 0;
 	c.timeout = o.timeout ?? 0;
+	c.skipForeignChecks = o.skipForeignChecks ?? false;
 	if (c.timeout < 0 || Number.isNaN(c.timeout)) throw new Error(`timeout: ${c.timeout} is not a number of milliseconds`);
 	return c;
 }

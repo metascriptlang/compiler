@@ -98,6 +98,7 @@ export interface GraphNode {
 	separateDebug: boolean;
 	maxRss: number;
 	timeout: number;
+	skipForeignChecks: boolean;
 	hasMake: boolean;
 }
 
@@ -340,7 +341,7 @@ function pathShape(p: GraphPath | null, self: int32): string {
 
 // Everything a node does, without its id: two nodes with one shape do the same work.
 function shapeOf(n: GraphNode): string {
-	let s = `${n.kind}|${n.description}|${n.deps.join(",")}|${pathShape(n.entry, n.id)}|${pathShape(n.from, n.id)}|${n.os}|${n.cpu}|${n.abi}|${n.optimize}|${n.linkage}|${n.link.join(",")}|${n.lto}|${n.compiler}|${n.maxRss}|${n.timeout}`;
+	let s = `${n.kind}|${n.description}|${n.deps.join(",")}|${pathShape(n.entry, n.id)}|${pathShape(n.from, n.id)}|${n.os}|${n.cpu}|${n.abi}|${n.optimize}|${n.linkage}|${n.link.join(",")}|${n.lto}|${n.compiler}|${n.maxRss}|${n.timeout}|${n.skipForeignChecks}`;
 	for (const a of n.argv) s = `${s}|${a.kind}:${a.text}:${pathShape(a.path, n.id)}`;
 	s = `${s}|${pathShape(n.cwd, n.id)}`;
 	for (const p of n.inputs) s = `${s}|in:${pathShape(p, n.id)}`;
@@ -411,7 +412,7 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 		id, kind: v.field("kind").text(), name: "", description: v.field("description").text(), deps: [],
 		entry: null, from: null, os: "", cpu: "", abi: "", optimize: 0, linkage: 0, link: [], lto: -1, compiler: -1, defines: [],
 		argv: [], cwd: null, inputs: [], env: [], stdout: false, stderr: false, stdinBytes: null, stdin: null, clearEnv: false, sideEffects: false, expectExit: -1, checks: [], artifact: -1, dest: "", files: [], style: 0, guard: null, values: [], separateDebug: false,
-		maxRss: unboxFloat(v.field("maxRss").root), timeout: 0, hasMake: false,
+		maxRss: unboxFloat(v.field("maxRss").root), timeout: 0, skipForeignChecks: false, hasMake: false,
 	};
 	r.nodes.push(node);
 	if (node.kind == "step" && !isNil(v.field("make"))) {
@@ -470,6 +471,7 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 		node.clearEnv = v.field("clearEnv").root.intVal != 0;
 		node.sideEffects = v.field("hasSideEffects").root.intVal != 0;
 		node.timeout = unboxFloat(v.field("timeout").root);
+		node.skipForeignChecks = v.field("skipForeignChecks").root.intVal != 0;
 		const expectedExit = optionalField(v, "expectedExit");
 		if (expectedExit != null) node.expectExit = intOf(expectedExit);
 		const checks = v.field("checks");
