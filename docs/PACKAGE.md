@@ -684,7 +684,7 @@ module's `@include`, and an install over a tree that already holds other headers
 (`std/build/graph.ms`) is the node that runs it, as Zig's `zig fmt` and `std.Build.addFmt` do. A
 directory is walked for names ending `.ms`, `.cms`, `.jms` or `.rms`; names starting with `.`,
 symlinks and other files are left out, and a file named on the command line is taken whatever its
-name. `--check` lists each unformatted file as `Unformatted <path>` and exits 1; without it the files
+name. On 2026-12-08 the installed `d87e5cdf672a` read 216 of the 217 `.cms`, `.jms` and `.rms` files under `std` and `src` with `msc fmt --check` and refused `std/process/index.jms` (`fmt refused`: it changes `extern` into `platform`; inbox card `2026-12-08-fmt-drops-extern-from-a-static-extern-class-field.md`); the lossless lane (`src/test/fmt/run.ms`) walks `.ms` only. `--check` lists each unformatted file as `Unformatted <path>` and exits 1; without it the files
 are rewritten and listed as `Formatted <path>`; a file already formatted prints nothing. A file reached
 by several paths is formatted once. `--exclude <path>` (or `--exclude=<path>`) leaves a file or a
 directory out, and one that does not exist is skipped. An unformatted file, a file that does not
