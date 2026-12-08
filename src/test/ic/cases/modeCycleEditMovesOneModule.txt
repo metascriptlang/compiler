@@ -1,0 +1,28 @@
+A body edit of one module of an import cycle in the unit mode: the partner of the cycle keeps its stored lowering.
+#!FILE ca.ms
+import { cbFn } from "./cbm";
+export function caFn(x: int32): int32 {
+	return x > 0 ? cbFn(x - 1) : 0;
+}
+#!FILE cbm.ms
+import { caFn } from "./ca";
+export function cbFn(x: int32): int32 {
+	return x > 0 ? caFn(x - 1) + 1 : 0;
+}
+#!FILE main.ms
+import { caFn } from "./ca";
+import { cbFn } from "./cbm";
+console.log(caFn(5), cbFn(4));
+#!STEP env: MSC_UNIT_BUILD=1; lowered-loaded:
+#!FILE ca.ms
+import { cbFn } from "./cbm";
+export function caFn(x: int32): int32 {
+	return x > 1 ? cbFn(x - 2) : 0;
+}
+#!STEP lowered-loaded: cbm.ms main.ms
+#!FILE cbm.ms
+import { caFn } from "./ca";
+export function cbFn(x: int32): int32 {
+	return x > 0 ? caFn(x - 1) + 2 : 0;
+}
+#!STEP lowered-loaded: ca.ms main.ms
