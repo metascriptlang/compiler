@@ -7,6 +7,7 @@ import { wipeBytes } from "../secret";
 import { portableForced } from "../hw";
 
 when (amd64 || x86_64) {
+	import { pureCpuFeatures } from "../hw";
 	import { poly1305IfmaAvailable, poly1305IfmaBlocks } from "./poly1305Ifma";
 }
 
@@ -201,7 +202,6 @@ function wipeWords(p: Ptr<uint64>, count: int32): void {
 
 when (amd64 || x86_64) {
 	@include("immintrin.h");
-	@include("cpuid.h");
 
 	extern struct M256 from "__m256i" {}
 	extern function mul32(a: M256, b: M256): M256 from "_mm256_mul_epu32";
@@ -217,8 +217,6 @@ when (amd64 || x86_64) {
 	extern function unpacklo64(a: M256, b: M256): M256 from "_mm256_unpacklo_epi64";
 	extern function unpackhi64(a: M256, b: M256): M256 from "_mm256_unpackhi_epi64";
 	extern function zeroall(): void from "_mm256_zeroall";
-	extern function cpuid(leaf: uint32, a: Ptr<uint32>, b: Ptr<uint32>, c: Ptr<uint32>, d: Ptr<uint32>): int32 from "__get_cpuid";
-	extern function cpuidCount(leaf: uint32, sub: uint32, a: Ptr<uint32>, b: Ptr<uint32>, c: Ptr<uint32>, d: Ptr<uint32>): int32 from "__get_cpuid_count";
 
 	struct V5 {
 		v0: M256;
@@ -230,18 +228,7 @@ when (amd64 || x86_64) {
 
 	const avx2MinBlocks = 32;
 
-	@checks(false)
-	function detectAvx2(): boolean {
-		let regs: uint32[4] = [0, 0, 0, 0];
-		const r = regs as Ptr<uint32>;
-		if (cpuid(1, r, r + 1, r + 2, r + 3) == 0 || (regs[2] & (1 << 27)) == 0 || (regs[2] & (1 << 28)) == 0) return false;
-		let lo: uint32 = 0;
-		let hi: uint32 = 0;
-		@emit(`__asm__ volatile("xgetbv" : "=a"(${lo}), "=d"(${hi}) : "c"(0));`);
-		return (lo & 6) == 6 && cpuidCount(7, 0, r, r + 1, r + 2, r + 3) != 0 && (regs[1] & (1 << 5)) != 0;
-	}
-
-	const avx2Usable: boolean = detectAvx2();
+	const avx2Feature = 128;
 
 	@checks(false)
 	@codegenDecl("static inline __attribute__((always_inline, target(\"avx2\"))) $# $#$#")
@@ -419,7 +406,7 @@ when (amd64 || x86_64) {
 
 	@checks(false)
 	function polyVecBlocks(ref st: PolyState, m: Readonly<Ptr<uint8>>, blocks: int64): int64 {
-		if (blocks < avx2MinBlocks || !avx2Usable) return 0;
+		if (blocks < avx2MinBlocks || (pureCpuFeatures() & avx2Feature) == 0) return 0;
 		avx2Blocks(st, m, blocks >> 3);
 		return blocks & ~(7 as int64);
 	}

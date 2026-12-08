@@ -9,8 +9,8 @@
 #include <string.h>
 
 #if defined(__x86_64__)
-#include <cpuid.h>
 #include <immintrin.h>
+#include "runtime/crypto/cpuFeatures.h"
 #define POLY_VEC 1
 #elif defined(__aarch64__)
 #include <arm_neon.h>
@@ -131,21 +131,7 @@ static void powers26(u64 pw[8][5], const polyState *st) {
 
 #if defined(__x86_64__)
 
-static int cpuHasAvx2(void) {
-	static int cached = -1;
-	int v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
-	if (v < 0) {
-		unsigned a, b, c, d;
-		v = 0;
-		if (__get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 27)) && (c & (1u << 28))) {
-			unsigned lo, hi;
-			__asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
-			if ((lo & 6) == 6 && __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & (1u << 5))) v = 1;
-		}
-		__atomic_store_n(&cached, v, __ATOMIC_RELAXED);
-	}
-	return v;
-}
+static int cpuHasAvx2(void) { return (msCpuFeatures() & MS_CPU_AVX2) != 0; }
 
 #define MUL(x, y) _mm256_mul_epu32(x, y)
 #define ADD(x, y) _mm256_add_epi64(x, y)

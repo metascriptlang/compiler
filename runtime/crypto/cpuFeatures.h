@@ -3,11 +3,16 @@
  * cpuid on x86-64, getauxval(AT_HWCAP) on Linux aarch64, sysctl on Apple (SHA-256, AES and PMULL are part of every
  * Apple arm64 core; SHA-512 is hw.optional.armv8_2_sha512) and IsProcessorFeaturePresent on Windows on Arm.
  * A target without a mechanism reports no extension, so its callers keep their portable code.
+ *
+ * MS_CRYPTO_CPUCAP=~0x<hex> clears the named MS_CPU_* bits from what was detected, once at start-up, so a test or a
+ * user can run a lower tier on a CPU that has a higher one (OpenSSL's OPENSSL_ia32cap, "~" form only: the mask never
+ * enables a bit the CPU lacks). MS_CRYPTO_PORTABLE clears every bit. The bits are independent: ~AVX2 leaves VAES_AVX2.
  */
 
 #ifndef MS_CRYPTO_CPU_FEATURES_H
 #define MS_CRYPTO_CPU_FEATURES_H
 
+#include <stdio.h>
 #include <stdlib.h>
 
 #define MS_CPU_SHA256 1
@@ -22,6 +27,8 @@
 #define MS_CPU_AVX512 32
 /* AVX-512 IFMA (52-bit multiply-add) on the same zmm conditions as MS_CPU_AVX512. */
 #define MS_CPU_AVX512_IFMA 64
+/* AVX2 on ymm the OS saves. */
+#define MS_CPU_AVX2 128
 
 #if defined(__x86_64__)
 #define MS_CPU_AES_TARGET __attribute__((target("aes,pclmul,ssse3,sse4.1")))
@@ -77,6 +84,7 @@ static inline int msCpuDetect(void) {
 	if (ssse3 && sse41 && ((ebx >> 29) & 1)) found |= MS_CPU_SHA256;
 	const int avx2 = (ebx >> 5) & 1, bmi2 = (ebx >> 8) & 1, avx512f = (ebx >> 16) & 1, avx512bw = (ebx >> 30) & 1,
 		avx512vl = (ebx >> 31) & 1, vaes = (ecx >> 9) & 1, vpclmulqdq = (ecx >> 10) & 1;
+	if (avx && avx2 && (xcr0 & 6) == 6) found |= MS_CPU_AVX2;
 	const int zmm = avx && avx2 && avx512f && msCpuOsSavesZmm(xcr0) && !msCpuAvoidsZmm(family, model);
 	if (zmm) found |= MS_CPU_AVX512;
 	if (zmm && ((ebx >> 21) & 1)) found |= MS_CPU_AVX512_IFMA;
@@ -119,12 +127,26 @@ static inline int msCpuDetect(void) {
 }
 #endif
 
-/* The extensions the CPU has, cached after the first call. */
+/* The bits MS_CRYPTO_CPUCAP clears: "~" and a hex number, nothing when unset. Any other value aborts, so a test that
+ * meant to mask a tier never runs unmasked without saying so. */
+static inline int msCpuCapMask(void) {
+	const char *cap = getenv("MS_CRYPTO_CPUCAP");
+	if (cap == NULL || cap[0] == '\0') return 0;
+	char *end = NULL;
+	const unsigned long mask = cap[0] == '~' ? strtoul(cap + 1, &end, 16) : 0;
+	if (cap[0] != '~' || end == cap + 1 || *end != '\0' || mask > 0x7fffffffUL) {
+		fprintf(stderr, "MS_CRYPTO_CPUCAP=%s: expected ~0x<hex> naming the MS_CPU_* bits to clear\n", cap);
+		abort();
+	}
+	return (int)mask;
+}
+
+/* The extensions the CPU has less those MS_CRYPTO_CPUCAP clears, cached after the first call. */
 static inline int msCpuFeatures(void) {
 	static int cached = -1;
 	int known = __atomic_load_n(&cached, __ATOMIC_RELAXED);
 	if (known < 0) {
-		known = msCpuDetect();
+		known = msCpuDetect() & ~msCpuCapMask();
 		__atomic_store_n(&cached, known, __ATOMIC_RELAXED);
 	}
 	return known;

@@ -1,13 +1,14 @@
 // ChaCha20 vector kernel, MetaScript against the C oracle in one process, interleaved, median ns per call.
 //   msc run --release src/bench/crypto/kernels/chachaSimd.ms
+// MS_CRYPTO_CPUCAP=~0x80 times the 4-block path on an AVX2 host.
 // Run one binary at a time: a parallel job moves every number.
 
-import { chachaSimdForceSse2, chachaSimdXor } from "std/crypto/pure/kernels/chacha20Simd";
+import { pureCpuFeatures } from "std/crypto/pure/hw";
+import { chachaSimdXor } from "std/crypto/pure/kernels/chacha20Simd";
 import { chachaSimdOracleXor } from "../../../test/crypto/oracle/chacha20";
 
 @include("src/test/crypto/oracle/ciphers/chacha20Simd.h");
 
-extern function msOracleChachaForceSse2(on: int32): void;
 
 const MIN_ROUND_MS = 150.0;
 const ROUNDS = 9;
@@ -75,14 +76,8 @@ function timed(label: string, size: int32, done: int64, src: Readonly<Span<uint8
 	console.log(`${size} B ${label} done ${done}  ms-ns ${fixed(m, 1)}  c-ns ${fixed(c, 1)}  ms-MBs ${fixed((done as float64) * 1000.0 / m, 0)}  c-MBs ${fixed((done as float64) * 1000.0 / c, 0)}  ratio ${fixed(m / c, 3)}`);
 }
 
-console.log("avx2 where the CPU has it");
+console.log(`features ${pureCpuFeatures()}`);
 row(256);
-row(1024);
-row(16384);
-row(1048576);
-console.log("4-block path forced on both");
-chachaSimdForceSse2(true);
-msOracleChachaForceSse2(1);
 row(1024);
 row(16384);
 row(1048576);

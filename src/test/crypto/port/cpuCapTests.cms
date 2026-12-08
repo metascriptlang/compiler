@@ -1,0 +1,7 @@
+// The checks that run with a CPU tier masked, `MS_CRYPTO_CPUCAP=~0x80 msc test src/test/crypto/port/cpuCapTests.cms --target=c
+// --tests-in-dir` from the repository root: on an AVX2 host the vector ChaCha20 and Poly1305 kernels take their 128-bit and
+// scalar paths. The unmasked run is cDiffTests.cms.
+
+import "../../../../std/crypto/pure/hwNativeTest";
+import "./chacha20SimdKernelDiffTest";
+import "./poly1305x64KernelDiffTest";

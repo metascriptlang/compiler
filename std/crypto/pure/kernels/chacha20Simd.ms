@@ -27,8 +27,6 @@ function loadBase(base: Ptr<uint32>, key: Readonly<Span<uint32>>, nonce: Readonl
 when (arm64) {
 	@include("arm_neon.h");
 
-	export function chachaSimdForceSse2(on: boolean): void {}
-
 	extern struct U32x4 from "uint32x4_t" {}
 	extern struct U32x4x2 from "uint32x4x2_t" { val: U32x4[2]; }
 	extern struct U16x8 from "uint16x8_t" {}
@@ -228,7 +226,8 @@ when (arm64) {
 	}
 } else when (amd64 || x86_64) {
 	@include("immintrin.h");
-	@include("cpuid.h");
+
+	import { pureCpuFeatures } from "../hw";
 
 	extern struct M128 from "__m128i" {}
 	extern struct M256 from "__m256i" {}
@@ -263,9 +262,6 @@ when (arm64) {
 	extern function _mm256_unpacklo_epi64(a: M256, b: M256): M256;
 	extern function _mm256_unpackhi_epi64(a: M256, b: M256): M256;
 	extern function _mm256_permute2x128_si256(a: M256, b: M256, imm: int32): M256;
-
-	extern function __get_cpuid(level: uint32, a: Ptr<uint32>, b: Ptr<uint32>, c: Ptr<uint32>, d: Ptr<uint32>): int32;
-	extern function __get_cpuid_count(level: uint32, sub: uint32, a: Ptr<uint32>, b: Ptr<uint32>, c: Ptr<uint32>, d: Ptr<uint32>): int32;
 
 	@checks(false)
 	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
@@ -305,24 +301,7 @@ when (arm64) {
 		}
 	}
 
-	@checks(false)
-	function detectAvx2(): boolean {
-		let regs: uint32[4] = [0, 0, 0, 0];
-		const r = regs as Ptr<uint32>;
-		if (__get_cpuid(1, r, r + 1, r + 2, r + 3) == 0 || (regs[2] & (1 << 27)) == 0 || (regs[2] & (1 << 28)) == 0) return false;
-		let lo: uint32 = 0;
-		let hi: uint32 = 0;
-		@emit(`__asm__ volatile("xgetbv" : "=a"(${lo}), "=d"(${hi}) : "c"(0));`);
-		return (lo & 6) == 6 && __get_cpuid_count(7, 0, r, r + 1, r + 2, r + 3) != 0 && (regs[1] & (1 << 5)) != 0;
-	}
-
-	const avx2Usable: boolean = detectAvx2();
-	let sse2Forced: boolean = false;
-
-	/** Runs the 4-block path on a CPU that has the 8-block one, so the tests and the bench reach it. */
-	export function chachaSimdForceSse2(on: boolean): void {
-		sse2Forced = on;
-	}
+	const avx2Feature = 128;
 
 	/** One quarter round on eight blocks at once; the shuffles take the 16 and 8 bit rotations. Needs the avx2 target feature. */
 	@checks(false)
@@ -415,7 +394,7 @@ when (arm64) {
 	@checks(false)
 	function simdXor(dst: Ptr<uint8>, src: Readonly<Ptr<uint8>>, n: int64, base: Ptr<uint32>, ref ctr: uint64): int64 {
 		const lane = _mm_set_epi32(3, 2, 1, 0);
-		let done: int64 = avx2Usable && !sse2Forced ? avx2Xor(dst, src, n, base, ctr) : 0;
+		let done: int64 = (pureCpuFeatures() & avx2Feature) != 0 ? avx2Xor(dst, src, n, base, ctr) : 0;
 		@noInit let s: M128[16];
 		@noInit let x: M128[16];
 		const sp = s as Ptr<M128>;
@@ -469,8 +448,6 @@ when (arm64 || amd64 || x86_64) {
 		return simdXor(to, from, length, bp, ctr);
 	}
 } else {
-	export function chachaSimdForceSse2(on: boolean): void {}
-
 	export function chachaSimdXor(key: Readonly<Span<uint32>>, nonce: Readonly<Span<uint32>>, counter: uint32, src: Readonly<Span<uint8>>, srcOff: int64, dst: Span<uint8>, dstOff: int64, length: int64): int64 {
 		return 0;
 	}

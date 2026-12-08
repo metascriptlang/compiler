@@ -10,11 +10,7 @@
 #ifdef MS_CHACHA20_SIMD
 
 #include <string.h>
-
-static int forceSse2;
-
-/* The test seam of the .ms kernel's chachaSimdForceSse2: the 4-block x86 path on a CPU that has the 8-block one. */
-void msOracleChachaForceSse2(int on) { forceSse2 = on; }
+#include "runtime/crypto/cpuFeatures.h"
 
 static void wipe(void *p, size_t n) {
 	memset(p, 0, n);
@@ -185,7 +181,6 @@ static void storeSet(const __m128i *x, uint8_t *out, const uint8_t *in) {
 }
 
 #include <immintrin.h>
-#include <cpuid.h>
 
 #define ROTL8(x, n) _mm256_or_si256(_mm256_slli_epi32(x, n), _mm256_srli_epi32(x, 32 - (n)))
 #define QR8(a, b, c, d)                                                                  \
@@ -198,22 +193,7 @@ static void storeSet(const __m128i *x, uint8_t *out, const uint8_t *in) {
 	c = _mm256_add_epi32(c, d);                                                          \
 	b = ROTL8(_mm256_xor_si256(b, c), 7)
 
-static int cpuHasAvx2(void) {
-	static int cached = -1;
-	if (forceSse2) return 0;
-	int v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
-	if (v < 0) {
-		unsigned a, b, c, d;
-		v = 0;
-		if (__get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 27)) && (c & (1u << 28))) {
-			unsigned lo, hi;
-			__asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
-			if ((lo & 6) == 6 && __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & (1u << 5))) v = 1;
-		}
-		__atomic_store_n(&cached, v, __ATOMIC_RELAXED);
-	}
-	return v;
-}
+static int cpuHasAvx2(void) { return (msCpuFeatures() & MS_CPU_AVX2) != 0; }
 
 /* Word i of eight consecutive blocks in one ymm register. */
 __attribute__((target("avx2"))) static size_t avx2Xor(uint8_t *out, const uint8_t *in, size_t n, uint32_t base[16], uint64_t *ctr) {
