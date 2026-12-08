@@ -589,11 +589,12 @@ three handle checks and drop the site.
   `wasmmix/programs/asyncOrderAwait`, `asyncOrderThen`, `asyncOrderBetween` (two wasm tasks with a
   JS task started between them: `a1 j1 b1 a2 j2 b2` in every column) and `asyncOrderThenMany`
   (three wasm and two JS `then` chains) are red on the installed e3c1f01c8c6e and pass on the
-  candidate (rtx, 2026-12-09). Cost, rtx, node, `--release`, one wasm task awaiting 100000
-  times: 24.8, 24.4, 28.0 ms per run before and 29.7, 21.9, 22.5 ms after; 1000 wasm tasks
-  awaiting 100 times: 24.6, 28.9, 36.5 ms after (300 tasks: 17.0, 16.6, 12.0 ms; 100 tasks: 7.1,
-  9.3, 6.7 ms), where the build before this change printed nothing and node reported an unsettled
-  top-level await for 100, 300 and 1000 tasks (not diagnosed). The one remaining difference from
+  candidate (rtx, 2026-12-09). Cost, rtx, node 24, `--release`, five interleaved runs on one host (ms per run;
+  100 awaits in each of N wasm tasks): N=100 all-JS 1.2-2.0, mixed before this change 2.0-7.2,
+  after 6.3-13.1; N=300 all-JS 2.2-6.0, before 3.7-8.8, after 11.5-28.7; N=1000 all-JS 5.1-7.9,
+  before 8.5-12.6, after 21.6-39.7. One microtask and one pump per job costs about 200 ns per
+  wasm `await` (2.5-3 times the batched pump on this scheduling work; computation inside wasm is
+  untouched); reusing one microtask callback instead of a closure per job measured no change. The one remaining difference from
   TS: a wasm `await` of a JS promise resumes one job after the JS reaction (mixed `j1 w7 j2
   w-after j3`, all-JS `w7 j1 w-after j2 j3`), pinned by `asyncOrderJsPromise` (mixed column);
   matching it needs a continuation run inline when JS settles a wasm future, which neither
