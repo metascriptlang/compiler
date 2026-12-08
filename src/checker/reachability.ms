@@ -741,6 +741,7 @@ let _rowRank = new HashMap<Symbol, int32>();
 let _sharedOpKeys = new HashSet<string>();
 let _rowPath = "";
 let _rowModulesExtracted = 0;
+let _rowTypes = new HashMap<string, Type>();
 
 export function reachRowModulesExtracted(): int32 {
 	return _rowModulesExtracted;
@@ -908,6 +909,7 @@ function rowObject(dispatchRegistry: DispatchRegistry, type: Type | null, module
 	if (subject == null) return;
 	if (subject.sym != null && hasFlag(subject.sym, SymbolFlag.ImportC)) return;
 	const key = objectTypeInfoKey(subject);
+	if (!_rowTypes.has(`I:${key}`)) _rowTypes.set(`I:${key}`, subject);
 	if (_rowSeen.has(`I:${key}`)) return;
 	_rowSeen.add(`I:${key}`);
 	const kinds = [AttachedOp.AttachedDestructor, AttachedOp.AttachedTrace, AttachedOp.AttachedCustody, AttachedOp.AttachedFinalize, AttachedOp.AttachedRelease];
@@ -946,11 +948,13 @@ function rowRefArrayCell(dispatchRegistry: DispatchRegistry, arrT: Type, moduleP
 	const kinds = [AttachedOp.AttachedDestructor, AttachedOp.AttachedTrace, AttachedOp.AttachedCustody, AttachedOp.AttachedReach];
 	const ops = kinds.map((op: AttachedOp): Symbol | null => refArrayCellOp(arrT, op));
 	if (ops[0] == null) throw new Error(`internal: ref-array cell ${key} is boxed in ${modulePath} before its destroy op was lifted`);
+	if (!_rowTypes.has(`K:${key}`)) _rowTypes.set(`K:${key}`, createRef(arrT));
 	rowCell(dispatchRegistry, key, 0, modulePath, ops, kinds.map((op: AttachedOp): string => opKeyOfTypeKey(key, op)));
 }
 
 function rowArcCell(dispatchRegistry: DispatchRegistry, pointee: Type, modulePath: string): void {
 	const destroy = arrayElementNeedsCleanup(pointee) ? getOpByKey(pointee, AttachedOp.AttachedDestructor) : null;
+	if (!_rowTypes.has(`K:${arcCellKey(pointee)}`)) _rowTypes.set(`K:${arcCellKey(pointee)}`, pointee);
 	rowCell(dispatchRegistry, arcCellKey(pointee), 2, modulePath, [destroy, null, null, null], [opKey(pointee, AttachedOp.AttachedDestructor), "", "", ""]);
 }
 
@@ -1064,7 +1068,7 @@ function rowUnit(dispatchRegistry: DispatchRegistry, graph: ModuleGraph, program
 	return rows;
 }
 
-function rowUnits(graph: ModuleGraph, programs: Node[], paths: string[], entryPath: string, isTest: boolean, wanted: HashSet<string> | null): string[][] {
+function rowUnits(graph: ModuleGraph, programs: Node[], paths: string[], entryPath: string, isTest: boolean, wanted: HashSet<string> | null, stored: HashMap<string, string[]> | null = null, keyedFromTree: HashSet<string> | null = null): string[][] {
 	_rowsOn = true;
 	_rowModulesExtracted = 0;
 	_rowSink = [];
@@ -1074,6 +1078,12 @@ function rowUnits(graph: ModuleGraph, programs: Node[], paths: string[], entryPa
 	for (let m = 0; m < programs.length; m += 1) {
 		const first = !indexed.has(paths[m]);
 		indexed.add(paths[m]);
+		const held = stored != null ? stored.get(paths[m]) : null;
+		if (held != null) {
+			if (keyedFromTree != null && keyedFromTree.has(paths[m]) && programs[m] != null) rowUnit(graph.dispatchRegistry, graph, programs[m], paths[m], first, entryPath, isTest);
+			units.push(first ? held : []);
+			continue;
+		}
 		if (programs[m] == null || (wanted != null && !wanted.has(paths[m]))) {
 			units.push([]);
 			continue;
@@ -1141,6 +1151,227 @@ function checkReachRows(graph: ModuleGraph, programs: Node[], paths: string[], e
 	_rowKeys = new HashMap<Symbol, string>();
 }
 
+export class StoredReach {
+	rows: HashMap<string, string[]> = new HashMap<string, string[]>();
+	syms: HashMap<string, Symbol[]> = new HashMap<string, Symbol[]>();
+	types: HashMap<string, Type[]> = new HashMap<string, Type[]>();
+	walkToo: boolean = false;
+	used: boolean = false;
+	unresolved: int32 = 0;
+	unresolvedKeys: string[] = [];
+	ambiguous: int32 = 0;
+	keyOf: HashMap<Symbol, string> = new HashMap<Symbol, string>();
+	declared: HashSet<Symbol> = new HashSet<Symbol>();
+}
+
+let _keySyms = new HashMap<string, Symbol[]>();
+let _keyTypes = new HashMap<string, Type>();
+let _typeHomesDone = new HashSet<string>();
+
+function noteKeySym(sym: Symbol, keys: HashMap<Symbol, string>): void {
+	if (keys.has(sym)) return;
+	const key = rowKeyOf(sym);
+	keys.set(sym, key);
+	const held = _keySyms.get(key);
+	if (held == null) _keySyms.set(key, [sym]);
+	else held.push(sym);
+}
+
+function treeSyms(node: Node, out: Symbol[]): void {
+	if (node == null) return;
+	if (node.resolvedSym != null) out.push(node.resolvedSym);
+	forEachChild(node, (child: Node): void => {
+		treeSyms(child, out);
+	});
+}
+
+function indexRowKeys(programs: Node[], paths: string[], stored: StoredReach): void {
+	for (const decl of _declNodes) {
+		if (decl.resolvedSym == null) continue;
+		stored.declared.add(decl.resolvedSym);
+		noteKeySym(decl.resolvedSym, stored.keyOf);
+	}
+	const extracted: Symbol[] = [];
+	for (const sym of _rowKeys.keys()) extracted.push(sym);
+	for (const sym of extracted) noteKeySym(sym, stored.keyOf);
+	for (let m = 0; m < programs.length; m += 1) {
+		const held = stored.syms.get(paths[m]);
+		if (held != null) {
+			for (const sym of held) noteKeySym(sym, stored.keyOf);
+			continue;
+		}
+		if (programs[m] == null) continue;
+		const found: Symbol[] = [];
+		treeSyms(programs[m], found);
+		for (const sym of found) noteKeySym(sym, stored.keyOf);
+	}
+}
+
+function resolveKey(key: string, stored: StoredReach, kind: string): Symbol[] {
+	const syms = _keySyms.get(key);
+	if (syms == null) {
+		stored.unresolved += 1;
+		if (stored.unresolvedKeys.length < 8) stored.unresolvedKeys.push(`${kind} ${key}`);
+		return [];
+	}
+	if (syms.length > 1) stored.ambiguous += 1;
+	return syms;
+}
+
+function resolveOp(key: string, stored: StoredReach): Symbol | null {
+	if (key == "") return null;
+	const syms = resolveKey(key, stored, "op");
+	if (syms.length > 1) throw new Error(`internal: the hook or op '${key}' of the stored reach rows names ${syms.length} symbols this build holds`);
+	return syms.length > 0 ? syms[0] : null;
+}
+
+function indexHomeTypes(home: string, stored: StoredReach): void {
+	if (_typeHomesDone.has(home)) return;
+	_typeHomesDone.add(home);
+	const held = stored.types.get(home);
+	if (held == null) return;
+	const note = (slot: string, t: Type): void => {
+		if (!_keyTypes.has(slot)) _keyTypes.set(slot, t);
+	};
+	for (const t of held) {
+		const subject = typeInfoSubject(t);
+		if (subject != null) note(`I:${objectTypeInfoKey(subject)}`, subject);
+		if (t.kind == TypeKind.Array) note(`K:${refArrayCellKey(t)}`, createRef(t));
+		note(`K:${arcCellKey(t)}`, t);
+	}
+}
+
+function resolveSubject(slot: string, homes: string[], stored: StoredReach): Type | null {
+	const fresh = _rowTypes.get(slot);
+	if (fresh != null) return fresh;
+	for (const home of homes) {
+		indexHomeTypes(home, stored);
+		const found = _keyTypes.get(slot);
+		if (found != null) return found;
+	}
+	for (const home of stored.types.keys()) indexHomeTypes(home, stored);
+	const any = _keyTypes.get(slot);
+	if (any != null) return any;
+	stored.unresolved += 1;
+	if (stored.unresolvedKeys.length < 8) stored.unresolvedKeys.push(`typeInfo ${slot}`);
+	return null;
+}
+
+function aliveFromRows(graph: ModuleGraph, programs: Node[], paths: string[], entryPath: string, isTest: boolean, rowModules: HashSet<string> | null, stored: StoredReach): AliveSet {
+	_aliveSet = createAliveSet();
+	_rowKeys = new HashMap<Symbol, string>();
+	_rowTypes = new HashMap<string, Type>();
+	_keySyms = new HashMap<string, Symbol[]>();
+	_keyTypes = new HashMap<string, Type>();
+	_typeHomesDone = new HashSet<string>();
+	_sharedOpKeys = opSharedKeys();
+	rowRanks();
+	const analysedAgain = new HashSet<string>();
+	for (const path of stored.rows.keys()) if (!stored.syms.has(path)) analysedAgain.add(path);
+	if (analysedAgain.size > 0 && !stored.walkToo) throw new Error(`internal: ${analysedAgain.size} modules give the alive set their stored reach rows with no decoded unit to resolve them, outside the oracle`);
+	const fExtract = flowStart();
+	const rows = rowUnits(graph, programs, paths, entryPath, isTest, null, stored.rows, analysedAgain);
+	flowStop("b.reachRows.extract", fExtract);
+	if (!stored.walkToo) {
+		for (let m = 0; m < rows.length; m += 1) if (!stored.rows.has(paths[m]) && (rowModules == null || rowModules.has(paths[m]))) recordUnitFacts("reach", paths[m], rows[m]);
+	}
+	const fSettle = flowStart();
+	const settled = settleReachRows(rows, paths, entryPath);
+	flowStop("b.reachRows.settle", fSettle);
+	const fResolve = flowStart();
+	indexRowKeys(programs, paths, stored);
+	const alive = createAliveSet();
+	alive.computed = true;
+	for (const path of settled.modules) aliveSetAddModule(alive, path);
+	for (const key of settled.syms) for (const sym of resolveKey(key, stored, "symbol")) aliveSetAddSym(alive, sym);
+	for (const d of settled.demands) {
+		const slot = d.cell < 0 ? `I:${d.key}` : `K:${d.key}`;
+		const subject = resolveSubject(slot, [d.user, d.owner], stored);
+		if (subject == null) continue;
+		const op = (i: int32): Symbol | null => resolveOp(d.ops[i], stored);
+		const kind = d.cell < 0 ? TypeInfoKind.Object : d.cell == 0 ? TypeInfoKind.RefArrayCell : d.cell == 2 ? TypeInfoKind.ArcCell : null;
+		if (kind == null) throw new Error(`internal: reach rows settle the cell TypeInfo ${d.key} of kind ${d.cell}, which no cell kind spells`);
+		const demand: CTypeInfoDemand = { kind, subject, key: d.key, owner: d.owner, cName: "", destroy: op(0), trace: op(1), baseKey: d.baseKey, custody: op(2), finalize: op(3), release: op(4), reach: op(5) };
+		alive.typeInfos.push(demand);
+		alive.typeInfoKeys.add(d.key);
+	}
+	for (const [key, users] of settled.foreignOps) {
+		const sym = resolveOp(key, stored);
+		if (sym != null) alive.foreignOps.set(sym, users);
+	}
+	for (const reach of settled.compileTimeReaches) alive.compileTimeReaches.push(reach);
+	flowStop("b.alive.resolve", fResolve);
+	stored.used = true;
+	if (!stored.walkToo) {
+		stored.keyOf = new HashMap<Symbol, string>();
+		stored.declared = new HashSet<Symbol>();
+	}
+	_rowKeys = new HashMap<Symbol, string>();
+	_rowTypes = new HashMap<string, Type>();
+	_keySyms = new HashMap<string, Symbol[]>();
+	_keyTypes = new HashMap<string, Type>();
+	_aliveSet = createAliveSet();
+	return alive;
+}
+
+function symNames(syms: Symbol[]): string {
+	return syms.slice(0, 5).map((sym: Symbol): string => `${sym.name}@${sym.modulePath}`).join(", ");
+}
+
+function opText(op: Symbol | null): string {
+	return op == null ? "-" : `${op.name}@${op.modulePath}`;
+}
+
+function demandText(d: CTypeInfoDemand): string {
+	return `${d.kind as number} ${d.key} ${d.owner} ${d.baseKey} ${opText(d.destroy)} ${opText(d.trace)} ${opText(d.custody)} ${opText(d.finalize)} ${opText(d.release)} ${opText(d.reach)}`;
+}
+
+function sameAlive(rows: AliveSet, walked: AliveSet, stored: StoredReach): void {
+	const problems: string[] = [];
+	const onlyWalk: Symbol[] = [];
+	const walkedKeys = new HashSet<string>();
+	for (const sym of walked._syms) {
+		if (!rows._syms.has(sym)) onlyWalk.push(sym);
+		else walkedKeys.add(stored.keyOf.get(sym)!);
+	}
+	const declaredExtra: Symbol[] = [];
+	const deadKey: Symbol[] = [];
+	for (const sym of rows._syms) {
+		if (walked._syms.has(sym)) continue;
+		if (stored.declared.has(sym)) declaredExtra.push(sym);
+		else if (!walkedKeys.has(stored.keyOf.get(sym)!)) deadKey.push(sym);
+	}
+	if (onlyWalk.length > 0) problems.push(`${onlyWalk.length} symbols alive by the walk only (${symNames(onlyWalk)})`);
+	if (declaredExtra.length > 0) problems.push(`${declaredExtra.length} declared symbols alive by the rows only (${symNames(declaredExtra)})`);
+	if (deadKey.length > 0) problems.push(`${deadKey.length} symbols alive by the rows only under a key no symbol the walk keeps has (${symNames(deadKey)})`);
+	const modulesRows: string[] = [];
+	const modulesWalk: string[] = [];
+	for (const path of rows._modules) if (!walked._modules.has(path)) modulesRows.push(path);
+	for (const path of walked._modules) if (!rows._modules.has(path)) modulesWalk.push(path);
+	if (modulesRows.length + modulesWalk.length > 0) problems.push(`modules alive by the rows only [${modulesRows.slice(0, 5).join(", ")}], by the walk only [${modulesWalk.slice(0, 5).join(", ")}]`);
+	if (rows.typeInfos.length != walked.typeInfos.length) problems.push(`${rows.typeInfos.length} TypeInfo demands by the rows, ${walked.typeInfos.length} by the walk`);
+	else {
+		for (let i = 0; i < rows.typeInfos.length; i += 1) {
+			const a = demandText(rows.typeInfos[i]);
+			const b = demandText(walked.typeInfos[i]);
+			if (a != b) {
+				problems.push(`TypeInfo demand ${i} is '${a}' by the rows, '${b}' by the walk`);
+				break;
+			}
+		}
+	}
+	const foreignRows: string[] = [];
+	const foreignWalk: string[] = [];
+	for (const [sym, users] of rows.foreignOps) foreignRows.push(`${opText(sym)} ${users.join(",")}`);
+	for (const [sym, users] of walked.foreignOps) foreignWalk.push(`${opText(sym)} ${users.join(",")}`);
+	foreignRows.sort();
+	foreignWalk.sort();
+	if (foreignRows.join("\n") != foreignWalk.join("\n")) problems.push(`${foreignRows.length} generated hooks used from another module by the rows, ${foreignWalk.length} by the walk`);
+	if (rows.compileTimeReaches.join("\n") != walked.compileTimeReaches.join("\n")) problems.push(`compile-time reaches '${rows.compileTimeReaches.join("|")}' by the rows, '${walked.compileTimeReaches.join("|")}' by the walk`);
+	if (stored.unresolved > 0) problems.push(`${stored.unresolved} row keys resolve to nothing this build holds (${stored.unresolvedKeys.join("; ")})`);
+	if (problems.length > 0) throw new Error(`internal: the alive set from the stored reach rows of ${stored.rows.size} modules differs from the walk of every tree: ${problems.join("; ")}`);
+}
+
 // ===== Public API =====
 
 export function computeAliveSet(
@@ -1156,6 +1387,7 @@ export function computeAliveSet(
 	sourceDependenciesOnly: boolean = false,
 	compileTimeModules: string[] = [],
 	rowModules: HashSet<string> | null = null,
+	stored: StoredReach | null = null,
 ): AliveSet {
 	_sourceDependenciesOnly = sourceDependenciesOnly;
 	_compileTimeModules = new HashSet<string>();
@@ -1168,6 +1400,16 @@ export function computeAliveSet(
 		for (const overload of sym.overloads) rootFunctions.add(overload);
 	}
 	_rootFunctions = rootFunctions;
+	let fromRows: AliveSet | null = null;
+	if (stored != null && stored.rows.size > 0 && lowerRowsOn() && !sourceDependenciesOnly && !rootModulesOnly && exportRootModules.length == 0 && imageModules.length == 0) {
+		declIndexBuild(programs, paths);
+		fromRows = aliveFromRows(graph, programs, paths, entryPath, isTest, rowModules, stored);
+		if (!stored.walkToo) {
+			if (stored.unresolved > 0) throw new Error(`internal: ${stored.unresolved} keys of the stored reach rows resolve to nothing this build holds (${stored.unresolvedKeys.join("; ")})`);
+			takeReachability();
+			return fromRows;
+		}
+	}
 	_aliveSet = createAliveSet();
 	_aliveSet.computed = true;
 	_imageModules = new HashSet<string>();
@@ -1268,7 +1510,10 @@ export function computeAliveSet(
 	if (lowerRowsOn() && !_sourceDependenciesOnly && !rootModulesOnly && exportRootModules.length == 0 && imageModules.length == 0) {
 		checkReachRows(graph, programs, paths, entryPath, isTest, lowerOracleOn() ? null : rowModules);
 	}
-	return takeReachability();
+	const walked = takeReachability();
+	if (fromRows == null) return walked;
+	sameAlive(fromRows, walked, stored!);
+	return fromRows;
 }
 
 interface GlobalDestroysBlock {

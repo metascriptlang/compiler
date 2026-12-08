@@ -26,7 +26,7 @@ import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordUnitFacts, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, recordSeenReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis, publishedOf, armSettledReads } from "./transam/lowerReads";
-import { loweredAMode, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, loweredAReuseOn, loadAnalysedAt, dropLoadedAnalysed, encodeAnalysedAt, applyAnalysedMoves, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, greenCountBegin, greenCountOn, noteGreen, noteGreenTrees, greenCountsLine, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
+import { loweredAMode, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, loweredAReuseOn, probeLoweredALate, loadAnalysedAt, dropLoadedAnalysed, encodeAnalysedAt, applyAnalysedMoves, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, greenCountBegin, greenCountOn, noteGreen, noteGreenTrees, greenCountsLine, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
 import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, emittedTreeRow, EmittedRecord } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwGuard, rwSensitive } from "./transam/loweredRw";
@@ -63,7 +63,7 @@ import { checkClaimRows } from "../codegen/c/claimRows";
 import { genTestDispatcher } from "../codegen/c/test";
 import { registerCoreParsers } from "../parser/statements/core";
 import { getParserDefines, setParserDefines } from "../parser/context";
-import { computeAliveSet, reachRowModulesExtracted } from "../checker/reachability";
+import { computeAliveSet, reachRowModulesExtracted, StoredReach } from "../checker/reachability";
 import { inferRaises, raiseRowUnitsCollected } from "../checker/raises";
 import { collectFreestandingAsync, collectWritableModuleBindings, emptyTopLevelMessage, freestandingAsyncLoc, refusesAsync, topLevelCallsAnything, writableModuleBindingMessage, FREESTANDING_ASYNC_MSG } from "../checker/freestanding";
 import { refuseSyncAwaitOnJs } from "../checker/syncAwait";
@@ -5684,13 +5684,44 @@ resetLiftedOps();
 	}
 	const rowModules = stageAWrites ? new HashSet<string>() : null;
 	if (rowModules != null) for (const late of lateMods) rowModules.add(late.modPath);
-	if (greenCountOn()) {
-		noteGreenTrees("alive", reuse!, transformedPaths.filter((path: string, at: number): boolean => transformedPrograms[at] != null));
-		if (rowModules != null) noteGreenTrees("reachRows", reuse!, transformedPaths.filter((path: string, at: number): boolean => transformedPrograms[at] != null && rowModules.has(path)));
+	let storedReach: StoredReach | null = null;
+	if (reuse != null && loweredAReuseOn() && stageAWrites && !opts.isHcr && reuse.loaded.size > 0) {
+		const fRows = flowStart();
+		storedReach = new StoredReach();
+		storedReach.walkToo = lowerOracleOn() || loweredAProbeVerifyOn();
+		for (const st of staged) {
+			const cm = checkedMods[st.at];
+			if (!reuse.loaded.has(cm.modPath)) continue;
+			const key = writeKeyOf(cm, st.job.opClosure);
+			if (key == "") continue;
+			const facts: string[][] = [];
+			if (probeLoweredALate(loweredUnitsDir(), cm.modPath, key, facts) != "") continue;
+			for (const list of facts) if (list[0] == "reach") storedReach.rows.set(cm.modPath, list.slice(1));
+			if (loweredAProbeVerifyOn()) continue;
+			const open = reuse.opened.get(cm.modPath);
+			if (open == null) throw new Error(`internal: ${cm.modPath} is read from its stored unit, yet no decoded unit of it is held`);
+			storedReach.syms.set(cm.modPath, open.u.objs.syms);
+			storedReach.types.set(cm.modPath, open.u.objs.types);
+		}
+		flowStop("b.alive.rowsRead", fRows);
 	}
 	const aliveSet = computeAliveSet(transformedPrograms, transformedPaths, entryPath, false, graph, exportRootModules, hcrRootFunctions(hcrModulePaths), hcrModulePaths,
-		false, false, compileTimeModules(transformedPaths, config.stdPath), rowModules);
+		false, false, compileTimeModules(transformedPaths, config.stdPath), rowModules, storedReach);
 	flowStop("b.alive", fAlive);
+	const fromRows = storedReach != null && storedReach.used;
+	const aliveWalked = transformedPaths.filter((path: string, at: number): boolean => transformedPrograms[at] != null && !(fromRows && !storedReach!.walkToo && storedReach!.rows.has(path)));
+	if (greenCountOn()) {
+		noteGreenTrees("alive", reuse!, aliveWalked);
+		if (fromRows) noteGreenTrees("aliveDecls", reuse!, transformedPaths.filter((path: string, at: number): boolean => transformedPrograms[at] != null));
+		if (fromRows) noteGreen("green.aliveRows.unresolved", storedReach!.unresolved);
+		if (rowModules != null) noteGreenTrees("reachRows", reuse!, transformedPaths.filter((path: string, at: number): boolean => transformedPrograms[at] != null && rowModules.has(path)));
+	}
+	if (fromRows && opts.showTime) {
+		let walkedReused = 0;
+		for (const path of aliveWalked) if (reuse!.loaded.has(path)) walkedReused += 1;
+		console.log(`    analysed-reuse alive: settled from the stored reach rows of ${storedReach!.rows.size} of ${reuse!.loaded.size} reused modules, walked ${walkedReused} of their trees, ${storedReach!.unresolved} row keys with no symbol, ${storedReach!.ambiguous} with more than one`);
+	}
+	if (fromRows && env.get("MSC_LOWER_UNITS_LIST") == "1") for (const path of storedReach!.rows.keys()) console.log(`analysed reuse: alive from rows ${path}`);
 	if (greenCountOn()) {
 		for (const sym of aliveSet._syms) {
 			if (!reuse!.loaded.has(sym.modulePath)) continue;

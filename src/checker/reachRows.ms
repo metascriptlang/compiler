@@ -10,10 +10,20 @@
 // `O:<key>` stands for the routine the tables' merge keeps for a hook key, `=O:<key>\u001f<fallback>` for its home.
 import { isCHeaderPath } from "../module/loader";
 
+export class SettledDemand {
+	cell: int32 = -1;
+	key: string = "";
+	owner: string = "";
+	user: string = "";
+	baseKey: string = "";
+	ops: string[] = [];
+}
+
 export class ReachSettled {
 	syms: HashSet<string> = new HashSet<string>();
 	modules: HashSet<string> = new HashSet<string>();
 	typeInfos: string[] = [];
+	demands: SettledDemand[] = [];
 	foreignOps: HashMap<string, string[]> = new HashMap<string, string[]>();
 	compileTimeReaches: string[] = [];
 }
@@ -45,6 +55,8 @@ class ReachBlock {
 }
 
 class Demand {
+	cell: int32 = -1;
+	user: string = "";
 	key: string = "";
 	owner: string = "";
 	baseKey: string = "";
@@ -78,6 +90,7 @@ class Import {
 const ANY_EXPORT = "*";
 
 let _rows: string[][] = [];
+let _paths: string[] = [];
 let _out: ReachSettled = new ReachSettled();
 let _nodes = new HashMap<string, NodeAt>();
 let _decls = new HashMap<string, DeclAt>();
@@ -231,6 +244,7 @@ function settleObject(unit: int32, at: int32, f: string[]): void {
 	execRange(unit, at + 1, at + 1 + baseLen);
 	const demand = new Demand();
 	demand.key = key;
+	demand.user = _paths[unit];
 	demand.owner = pathOf(f[3]);
 	demand.baseKey = keyOrEmpty(f[4]);
 	demand.destroy = opOf(f[5]);
@@ -259,6 +273,8 @@ function settleCell(unit: int32, at: int32, f: string[]): void {
 		if (_typeInfoKeys.has(key)) throw new Error(`internal: cell TypeInfo key ${key} is already demanded as another kind`);
 		_typeInfoKeys.add(key);
 		demand = new Demand();
+		demand.cell = parseInt(f[3]) as int32;
+		demand.user = user;
 		demand.key = key;
 		demand.destroy = opOf(f[5]);
 		demand.trace = opOf(f[6]);
@@ -387,6 +403,7 @@ function demandEntry(d: Demand): string {
 // Nothing here reads a tree, a symbol or a table of the compiler: the rows, the unit paths and the entry are its whole input.
 export function settleReachRows(rows: string[][], paths: string[], entryPath: string): ReachSettled {
 	_rows = rows;
+	_paths = paths;
 	_out = new ReachSettled();
 	_nodes = new HashMap<string, NodeAt>();
 	_decls = new HashMap<string, DeclAt>();
@@ -519,6 +536,16 @@ export function settleReachRows(rows: string[][], paths: string[], entryPath: st
 			for (const block of demand.blocks) execRange(block.unit, block.from, block.to);
 		}
 	}
-	for (const demand of _demands) _out.typeInfos.push(demandEntry(demand));
+	for (const demand of _demands) {
+		_out.typeInfos.push(demandEntry(demand));
+		const settled = new SettledDemand();
+		settled.cell = demand.cell;
+		settled.key = demand.key;
+		settled.owner = demand.owner;
+		settled.user = demand.user;
+		settled.baseKey = demand.baseKey;
+		settled.ops = [demand.destroy, demand.trace, demand.custody, demand.finalize, demand.release, demand.reach];
+		_out.demands.push(settled);
+	}
 	return _out;
 }

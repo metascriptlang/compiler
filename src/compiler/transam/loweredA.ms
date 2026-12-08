@@ -488,7 +488,7 @@ export class AReuse {
 	turnHolds: (kind: string, key: string, stored: string) => boolean = (kind: string, key: string, stored: string): boolean => false;
 }
 
-const GREEN_TREE_CONSUMERS = ["decode", "wholePrograms", "hookDecls", "raisesB", "alive", "reachRows", "factInlineDecls", "prepare", "claimRows", "emittedProbe", "emit"];
+const GREEN_TREE_CONSUMERS = ["decode", "wholePrograms", "hookDecls", "raisesB", "alive", "aliveDecls", "reachRows", "factInlineDecls", "prepare", "claimRows", "emittedProbe", "emit"];
 const GREEN_ALIVE_KINDS = ["function", "type", "variable", "other", "typeInfo"];
 let greenCounting = false;
 const greenCounts = new HashMap<string, int32>();
@@ -499,6 +499,7 @@ export function greenCountBegin(on: boolean): void {
 	if (!on) return;
 	for (const c of GREEN_TREE_CONSUMERS) noteGreen(`green.tree.${c}`, 0);
 	for (const k of GREEN_ALIVE_KINDS) noteGreen(`green.alive.${k}`, 0);
+	noteGreen("green.aliveRows.unresolved", 0);
 }
 
 export function greenCountOn(): boolean {
@@ -523,7 +524,7 @@ export function greenCountsLine(): string {
 	for (const c of GREEN_TREE_CONSUMERS) parts.push(`${c} ${greenCounts.get(`green.tree.${c}`) ?? 0}`);
 	const alive: string[] = [];
 	for (const k of GREEN_ALIVE_KINDS) alive.push(`${k} ${greenCounts.get(`green.alive.${k}`) ?? 0}`);
-	return `analysed-reuse trees of reused modules read by: ${parts.join(", ")}; alive entries declared in a reused module: ${alive.join(", ")}`;
+	return `analysed-reuse trees of reused modules read by: ${parts.join(", ")}; alive entries declared in a reused module: ${alive.join(", ")}; alive row keys with no symbol: ${greenCounts.get("green.aliveRows.unresolved") ?? 0}`;
 }
 
 function rowPart(row: string, at: int32): string {
