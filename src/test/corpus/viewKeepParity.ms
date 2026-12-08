@@ -17,7 +17,6 @@ const C_DIR = `${ROOT}/out/debug/`;
 const DIFFERENCES = new Map<string, string>();
 DIFFERENCES.set("wholeViewOfArrayTheCalleeGrows", "JS leaves a writable whole-array view live until the writable-view decision");
 DIFFERENCES.set("spanParamAbi", "JS leaves a writable whole-array view live until the writable-view decision");
-DIFFERENCES.set("viewArgumentKeepsItsSource", "a local captured and reassigned by a closure: C sees the env field write, JS has no slot for the captured local");
 
 function ok(r: ExecFileResult): boolean {
 	return r.started && r.pipeOk && r.exitCode == 0 && r.signal == 0;

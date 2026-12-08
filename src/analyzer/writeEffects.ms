@@ -1069,7 +1069,11 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 	for (const a of fnArgs) linkFunctionValue(w, s, a, params, assigned, d);
 	const fresh = freshLocals(w, s, d);
 	if (isHookOfReceiver(w, s, params)) fresh.add(params![0]);
-	for (const t of targets) writeTarget(w, s, t, params, inCtor, fresh);
+	for (const t of targets) {
+		writeTarget(w, s, t, params, inCtor, fresh);
+		const captured = capturedLocalWritten(t, d);
+		if (captured != null) addSlot(s, capturedSlot(captured));
+	}
 	for (const b of stores) {
 		const cell = jsCellPlace(b);
 		if (cell != null) {
@@ -1157,6 +1161,20 @@ function linkFunctionValue(w: WriteEffects, s: WriteSummary, value: Node, params
 
 function isLocal(sym: Symbol | null): boolean {
 	return sym != null && (sym.symbolKind == SymbolKind.Variable || sym.symbolKind == SymbolKind.Temp) && !isModuleState(sym);
+}
+
+function capturedSlot(sym: Symbol): string {
+	return `K:${sym.modulePath}|${sym.name}|${sym.disamb}`;
+}
+
+function capturedLocalWritten(target: Node, d: LocalDefs): Symbol | null {
+	const t = skipConvDfa(target);
+	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
+	if (!isLocal(sym)) return null;
+	for (let frame = d.outer; frame != null; frame = frame.outer) {
+		if ((frame.index.get(sym!) ?? -1) >= 0) return sym;
+	}
+	return null;
 }
 
 function baseLocal(n: Node): Node {
@@ -2188,22 +2206,6 @@ export function spanLocalDefinition(defs: LocalDefs | null): (local: Node) => No
 	};
 }
 
-// A Borrow of a class is the reference itself (LANG.md Borrowed References; C passes the pointer, `borrowIsPointer`),
-// so the callee reads the object the place held at the call, which a write to that place does not change.
-export function borrowsReferenceValue(t: Type | null): boolean {
-	const b = skipModifier(t);
-	if (b == null || b.kind != TypeKind.Borrow) return false;
-	const held = skipModifier(b.typeReturn);
-	const inner = held != null && held.kind == TypeKind.Union ? unwrapRefNullUnion(held) : held;
-	return inner != null && inner.kind == TypeKind.Ref && isClassOrArrayRef(inner);
-}
-
-// The expression a call reads for an argument: for a Borrow of a class, the place the borrow was taken from,
-// because the callee holds the object that place holds.
-export function borrowedReferenceRead(arg: Node): Node {
-	return arg != null && arg.kind == NodeKind.HiddenAddr && borrowsReferenceValue(arg.nodeType) ? (arg.data as HiddenDerefData).expr : arg;
-}
-
 function oneDefinitionOf(defs: LocalDefs | null, sym: Symbol | null): Node | null {
 	if (defs == null || sym == null) return null;
 	const k = defs.index.get(sym) ?? -1;
@@ -2218,6 +2220,22 @@ function spanLiteralWithHoistedDataPointerInlined(defs: LocalDefs | null, def: N
 	const slot = held.kind == NodeKind.Identifier ? oneDefinitionOf(defs, held.resolvedSym) : null;
 	if (slot == null || slot.kind != NodeKind.CallExpr) return def;
 	return replaceInExpr(cloneNodeKeepSem(def), (n: Node): Node => n.kind == NodeKind.Identifier && n.resolvedSym === held.resolvedSym ? cloneNodeKeepSem(slot) : n);
+}
+
+// A Borrow of a class is the reference itself (LANG.md Borrowed References; C passes the pointer, `borrowIsPointer`),
+// so the callee reads the object the place held at the call, which a write to that place does not change.
+export function borrowsReferenceValue(t: Type | null): boolean {
+	const b = skipModifier(t);
+	if (b == null || b.kind != TypeKind.Borrow) return false;
+	const held = skipModifier(b.typeReturn);
+	const inner = held != null && held.kind == TypeKind.Union ? unwrapRefNullUnion(held) : held;
+	return inner != null && inner.kind == TypeKind.Ref && isClassOrArrayRef(inner);
+}
+
+// The expression a call reads for an argument: for a Borrow of a class, the place the borrow was taken from,
+// because the callee holds the object that place holds.
+export function borrowedReferenceRead(arg: Node): Node {
+	return arg != null && arg.kind == NodeKind.HiddenAddr && borrowsReferenceValue(arg.nodeType) ? (arg.data as HiddenDerefData).expr : arg;
 }
 
 export function formalOfCall(call: Node, at: int32): Type | null {
@@ -2378,6 +2396,8 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		const held = source == null ? viewSources(w, a, defs) : [];
 		roots.push(a != null ? pathSlots(w, source ?? (held.length > 0 ? held[0] : a), s) : null);
 		for (let h = 1; h < held.length; h += 1) pathSlots(w, held[h], s);
+		const rootSym = roots[roots.length - 1];
+		if (rootSym != null && defs != null && defs.spoiled.has(rootSym) && isLocal(rootSym)) s.push(capturedSlot(rootSym));
 		slots.push(s);
 		const viewed: string[] = [];
 		fieldReads.push(viewed);
