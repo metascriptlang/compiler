@@ -6,7 +6,7 @@ import { isSuperReceiver, requiresInit, noDefaultReason, hiddenHolder, refusePri
 import { Node, NodeKind, NodeFlag, DeclKind, SourceLocation, createNodeAt, ExprStmtData, ThrowStmtData, DeferStmtData, DecoratedDeclData, IdentifierData, BinaryExprData, MemberExprData, UnaryExprData, ArrayAccessData, VariableDeclData, TypeAssertionData, SizeofExprData, TypeAnnotationData, FunctionDeclData, FunctionExprData, ArrowFunctionData, ClassDeclData, ActorDeclData, MethodDeclData, ConstructorDeclData, PropertyDeclData, ExportDeclData, ImportDeclData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, DoWhileStmtData, BlockStmtData, ReturnStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, MatchStmtData, MatchCaseData, DestructuringDeclData, ArrayPatternData, ObjectPatternData, ObjectPatternPropData, ObjectLiteralData, ProgramData, MacroInvocationData, MacroDeclData, SpliceManyData, StringLiteralData, CallExprData, AwaitExprData, TestDeclData, AssertStmtData, HiddenStdConvData, TypeAliasDeclData, Type, TypeKind, Symbol, SymbolKind, SymbolState, SpreadExprData, BooleanLiteralData, BuiltinKind, BreakStmtData, ContinueStmtData } from "../ast/node";
 import { linkFlags, linkObjects } from "../utils/linkState";
 
-import { iterableElemType, errorType, stringType, booleanType, inferredType, noneType, isUnresolvedType, charType, createReadonlyView, propagateReadonlyView, isReadonlyView, float64Type, voidType, nullType, createFunction, createClosureType, closureStorageType, withoutUnowned, withoutOwned, createPromise, typeDisplayName, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, detectUnionDiscriminant, collectStringDiscriminantValues, destrPositionalElemType, destrNamedFieldType, destrRestElemType, destrObjectRestType, destrDefaultedType, PEEL_MAX_DEPTH, isMaybeType, peelToStructOrUnion, hasGenericParams, createArray, substituteParams, unwrapRef, numberType, findViewType, viewShown, ownedAlternativeOf, getProperty, declGenericParams, duVariantMark, duVariantsFrom, peelTransparentInstance, withoutReadonlyView, symGenericParams, classParentOf, classDeclaredParentOf, isOutParam, typedArrayElement, createSpan, isPlainDataType, isIterator, getIteratorYieldType, getResultOkType, getResultErrType } from "./types";
+import { iterableElemType, errorType, stringType, booleanType, inferredType, noneType, isUnresolvedType, charType, createReadonlyView, propagateReadonlyView, isReadonlyView, float64Type, voidType, nullType, createFunction, createClosureType, closureStorageType, withoutUnowned, withoutOwned, createPromise, typeDisplayName, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, detectUnionDiscriminant, collectStringDiscriminantValues, destrPositionalElemType, destrIterates, destrNamedFieldType, destrRestElemType, destrObjectRestType, destrDefaultedType, PEEL_MAX_DEPTH, isMaybeType, peelToStructOrUnion, hasGenericParams, createArray, substituteParams, unwrapRef, numberType, findViewType, viewShown, ownedAlternativeOf, getProperty, declGenericParams, duVariantMark, duVariantsFrom, peelTransparentInstance, withoutReadonlyView, symGenericParams, classParentOf, classDeclaredParentOf, isOutParam, typedArrayElement, createSpan, isPlainDataType, isIterator, getIteratorYieldType, getResultOkType, getResultErrType } from "./types";
 import { AffineTracker, saveConsumeState, restoreConsumeState, collectNewConsumes, mergeConsumeBranches, isConsumedName, removeConsumedName, symbolConsumeKey, leaveConsumeScope, markConsumedName, isMovedKey, MOVED_PREFIX } from "./spawnAffinity";
 import { Scope, ScopeKind, SymbolTable, classDeclNodeOf, defineSymbol, lookupSymbol, lookupLocal, isFrameValue, makeSymbol, openScope, closeScope, addSymbolToScope, setFlag, hasFlag, noInitFlag, markConsumed, SymbolFlag, globalScope, moduleScopeSymbols, RoutineFlag, routineFlagSet, NamedSymbol, parentClassSymOf } from "./symbol";
 import { findAllExtensionsByName, getExtFnType, getExtTypeName, isStaticExtensionFlag, markUsedIn, CheckerContext, CheckerError, startDispatchCapture, endDispatchCapture, isExportedBy, isPreludeExport, CancelCtx, addRuntimeConverter, JsImportEntry, createContext, createContextWithCache, createModuleContextWithCache, addError, addFatalError, addWarning, addWarningRange, addHintRange, hasErrors, errorCount, createExtensionRegistry, registerExtension, createExtMethod, reexportExt, ExtensionMethod, ExportRegistry, ExportedSymInfo, registerModuleExports, findModuleExports, buildExportInfo, collectExports, isCancelled, stopForInput, isGenericFn, sgRecordSym, isEngineCheckMode, dispatchOverriddenEntry, dispatchDeclaredEntry, DispMethodEntry, isLifecycleHookName, getExtReceiverType, stampOwner, nextDisamb, stdSymbol, createExportRegistry, createLayeredExtensionRegistry, exportedExtensionLayer, extensionsOf, ExtensionRegistry, filterExtsByReceiverType, hasAccessor, extDeclaresReceiver, noteDefaultCheckedAtDeclaration, noteDefaultSource, dispatchMethodOf } from "./context";
@@ -2602,6 +2602,36 @@ function checkForStmt(ctx: CheckerContext, node: Node): void {
 	ctx.initTracker.currentBlock = ctx.initTracker.currentBlock - 1;
 }
 
+interface Iteration {
+	source: Node;
+	elem: Type;
+}
+
+// Implicit iterator: for non-array/string types, resolve .toItems() during checking.
+// The checker creates and type-checks the call — generic instantiation happens naturally.
+// (Reference: semFor → implicitIterator("items", collection) → semExpr)
+function resolveIteration(ctx: CheckerContext, source: Node, pairs: boolean): Iteration {
+	let elemType = iterableElemType(source.nodeType);
+	if (isUnresolvedType(elemType) && valueOfInPlace(ctx, source, ReadNeed.Items)) {
+		elemType = iterableElemType(source.nodeType);
+	}
+	if (isUnresolvedType(elemType) && source.nodeType != null
+			&& !isUnresolvedType(source.nodeType)
+			&& source.nodeType.kind != TypeKind.Error) {
+		const loc = source.location;
+		const memberNode = createNodeAt(NodeKind.MemberExpr,
+			{ object: source, property: pairs && offersProtocol(ctx, source.nodeType, "toPairs") ? "toPairs" : "toItems", isOptional: false }, loc);
+		const toItemsCall = createNodeAt(NodeKind.CallExpr,
+			{ callee: memberNode, arguments: [], isDirectCall: true, resolvedOverloadIdx: -1 }, loc);
+		checkExpr(ctx, toItemsCall, null);
+		if (toItemsCall.nodeType != null && toItemsCall.nodeType.kind != TypeKind.Error) {
+			const resolved = iterableElemType(toItemsCall.nodeType);
+			if (!isUnresolvedType(resolved)) return { source: toItemsCall, elem: resolved };
+		}
+	}
+	return { source, elem: elemType };
+}
+
 function checkForOfStmt(ctx: CheckerContext, node: Node): void {
 	const d = node.data as ForOfStmtData;
 	checkExpr(ctx, d.forOfIterable, null);
@@ -2609,32 +2639,10 @@ function checkForOfStmt(ctx: CheckerContext, node: Node): void {
 	const typedElement = typedArrayElement(d.forOfIterable.nodeType);
 	if (typedElement != null) d.forOfIterable = wrapInConv(d.forOfIterable, createSpan(typedElement));
 	if (iterateThroughProxy(ctx, node)) return;
-	let elemType = iterableElemType(d.forOfIterable.nodeType);
-	if (isUnresolvedType(elemType) && valueOfInPlace(ctx, d.forOfIterable, ReadNeed.Items)) {
-		elemType = iterableElemType(d.forOfIterable.nodeType);
-	}
-	// Implicit iterator: for non-array/string types, resolve .toItems() during checking.
-	// The checker creates and type-checks the call — generic instantiation happens naturally.
-	// (Reference: semFor → implicitIterator("items", collection) → semExpr)
-	if (isUnresolvedType(elemType) && d.forOfIterable.nodeType != null
-			&& !isUnresolvedType(d.forOfIterable.nodeType)
-			&& d.forOfIterable.nodeType.kind != TypeKind.Error) {
-		const loc = d.forOfIterable.location;
-		const pairs = d.forOfPattern != null && d.forOfPattern.kind == NodeKind.ArrayPattern
-			&& offersProtocol(ctx, d.forOfIterable.nodeType, "toPairs");
-		const memberNode = createNodeAt(NodeKind.MemberExpr,
-			{ object: d.forOfIterable, property: pairs ? "toPairs" : "toItems", isOptional: false }, loc);
-		const toItemsCall = createNodeAt(NodeKind.CallExpr,
-			{ callee: memberNode, arguments: [], isDirectCall: true, resolvedOverloadIdx: -1 }, loc);
-		checkExpr(ctx, toItemsCall, null);
-		if (toItemsCall.nodeType != null && toItemsCall.nodeType.kind != TypeKind.Error) {
-			const resolved = iterableElemType(toItemsCall.nodeType);
-			if (!isUnresolvedType(resolved)) {
-				elemType = resolved;
-				d.forOfIterable = toItemsCall;
-			}
-		}
-	}
+	const pairs = d.forOfPattern != null && d.forOfPattern.kind == NodeKind.ArrayPattern;
+	const iteration = resolveIteration(ctx, d.forOfIterable, pairs);
+	d.forOfIterable = iteration.source;
+	let elemType = iteration.elem;
 	// Ref parity: for loops — conservative, loop may not execute
 	const oldInitState = saveInitState(ctx.initTracker);
 	// PARALOCK Phase 1: snapshot before entering loop scope
@@ -2672,7 +2680,7 @@ function destructuresByPosition(t: Type): boolean {
 	if (isUnresolvedType(t) || t.kind == TypeKind.Error) return true;
 	const held = peelTransparentInstance(withoutReadonlyView(t));
 	const base = held.kind == TypeKind.Ref && held.typeReturn != null ? held.typeReturn : held;
-	return base.kind == TypeKind.Tuple || base.kind == TypeKind.Array || base.kind == TypeKind.SizedArray || base.kind == TypeKind.Span;
+	return base.kind == TypeKind.Tuple || base.kind == TypeKind.Array || base.kind == TypeKind.SizedArray || base.kind == TypeKind.Span || destrIterates(base);
 }
 
 function definePatternBinding(ctx: CheckerContext, sym: Symbol, named: Node, declaring: Node | null): void {
@@ -2710,7 +2718,10 @@ function defineForOfPatternBindings(ctx: CheckerContext, pattern: Node, iterType
 			const elem = apd.patternElements[i];
 			if (elem.kind == NodeKind.Identifier) {
 				const id = elem.data as IdentifierData;
-				if (id.name != "_") {
+				if (id.name == "_") {
+					const skipped = destrPositionalElemType(iterType, i);
+					if (skipped != null) elem.nodeType = skipped;
+				} else {
 					const derived = destrPositionalElemType(iterType, i);
 					const hasDefault = i < apd.patternDefaults.length && apd.patternDefaults[i] != null;
 					const bound = hasDefault ? destrDefaultedType(derived) : derived;
@@ -3636,7 +3647,16 @@ function checkDestructuringDecl(ctx: CheckerContext, node: Node): void {
 	}
 	checkExpr(ctx, d.destrInit, declType);
 	if (declType != null) d.destrInit = fitViewLocal(ctx, fitNode(ctx, d.destrInit, declType, d.destrInit.nodeType), declType);
-	const initType = declType != null ? declType : d.destrInit.nodeType != null ? d.destrInit.nodeType : inferredType();
+	let initType = declType != null ? declType : d.destrInit.nodeType != null ? d.destrInit.nodeType : inferredType();
+	if (d.destrPattern.kind == NodeKind.ArrayPattern && !destructuresByPosition(initType)) {
+		const iteration = resolveIteration(ctx, d.destrInit, false);
+		if (destrIterates(iteration.source.nodeType)) {
+			d.destrInit = iteration.source;
+			initType = iteration.source.nodeType!;
+		} else if (peelTransparentInstance(initType).kind == TypeKind.String) {
+			addError(ctx, "an array pattern cannot take a string apart by position; iterate it with for-of or spread it into an array", d.destrPattern.location.line, d.destrPattern.location.column);
+		}
+	}
 	defineForOfPatternBindings(ctx, d.destrPattern, initType, d.destrIsConst, node);
 }
 

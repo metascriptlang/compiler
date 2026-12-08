@@ -291,6 +291,7 @@ import "./deferBlockCheck";
 import "./jumpLabelCheck";
 import "./methodRebindCheck";
 import "./forOfPattern";
+import "./iteratorPattern";
 import "./viewBorrows";
 import "./viewBorrowPaths";
 import "./viewHandOffPath";

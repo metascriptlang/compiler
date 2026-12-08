@@ -17,7 +17,7 @@ import {
 	CandidateScore, sameType, isAnonStructAdoption, dropsReadonlyView, isValueStructDecl, sameNominal, expectsEnumMember, valueStructBaseDepth, numericConvRefuses, viewFieldNotHeld, numericRefusalReason, explainStructuralPrefix, fieldReprMismatch } from "./compat";
 import { checkArcPointeeSendable } from "./sendable";
 import { keyedProxyAccess, readIndexThroughProxy, refuseProxyOperator, updateThroughProxy, writeThroughProxy } from "./proxy";
-import { viewTypeArgumentFault, distinctNumericBase, PEEL_MAX_DEPTH, isArrayType, typedArrayElement, isKeyConstraint, indexedAccessOf, createStringLiteral, createBooleanLiteral, numberLiteralTypeOf, enumMemberLiteralOf, evictionNeedsElementHook } from "./types";
+import { destrIterates, destrIteratedElemType, destrRestElemType, viewTypeArgumentFault, distinctNumericBase, PEEL_MAX_DEPTH, isArrayType, typedArrayElement, isKeyConstraint, indexedAccessOf, createStringLiteral, createBooleanLiteral, numberLiteralTypeOf, enumMemberLiteralOf, evictionNeedsElementHook } from "./types";
 import { isLocation, placeBehindAssertions, lvalueText, writeRefusal, readonlyPrefixType, readonlyRootType, writeThroughArc, WriteSite } from "./assignable";
 import { annotatedType, resolveReturnAnnotation, predicateReturnOf, operandAt, builtinTypeNamed, resolveAnnotation, resolveTypeExpr, resolveTypeExprs, ensureShaped, refuseUsedSuspendingViewParams, wrapModifierTypes, refuseViewField } from "./resolvePass";
 import { mangleMonoName } from "../monomorphize/registry";
@@ -1817,6 +1817,12 @@ function checkBinaryExpr(ctx: CheckerContext, node: Node, expectedType: Type | n
 	else if (d.operator == "=") checkRefillValue(ctx, d.left, d.right, rightExpected);
 	else checkExpr(ctx, d.right, rightExpected);
 	if (rhsGuarded) ctx.condEvalDepth = ctx.condEvalDepth - 1;
+	if (isAsgn && d.operator == "=" && d.left.kind == NodeKind.ArrayLiteral && destrIterates(d.right.nodeType)) {
+		checkIteratedTargets(ctx, d.left, d.right.nodeType!);
+		markAssignedTargets(ctx, d.left);
+		node.nodeType = d.right.nodeType;
+		return;
+	}
 	if (d.operator != "=") d.right = widenNumberLiteral(d.right);
 	let rightType = d.right.nodeType;
 	if (!isAsgn && d.operator != "??") {
@@ -3115,6 +3121,33 @@ function destructuredElementType(value: Node, index: int32): Type | null {
 	if (shape == null) return null;
 	if (shape.kind == TypeKind.Tuple) return index < shape.typeChildren.length ? shape.typeChildren[index] : null;
 	return shape.kind == TypeKind.Array ? shape.typeReturn : null;
+}
+
+function checkIteratedTargets(ctx: CheckerContext, pattern: Node, source: Type): void {
+	const yielded = destrIteratedElemType(source);
+	if (yielded == null || isUnresolvedType(yielded)) {
+		addError(ctx, "a destructuring assignment from an iterator needs the iterator's element type", pattern.location.line, pattern.location.column);
+		return;
+	}
+	const targets = (pattern.data as ArrayLiteralData).elements;
+	for (let i = 0; i < targets.length; i += 1) {
+		const target = targets[i];
+		if (target.kind == NodeKind.SpreadExpr) {
+			const restTarget = (target.data as SpreadExprData).spreadArg;
+			const restType = destrRestElemType(source);
+			if (restTarget.nodeType == null || restType == null || !sameType(restTarget.nodeType, restType)) {
+				addError(ctx, "the rest target of a destructuring assignment from an iterator must be '" + typeDisplayName(restType) + "'", target.location.line, target.location.column);
+			}
+			continue;
+		}
+		if (target.kind == NodeKind.ArrayLiteral || target.kind == NodeKind.ObjectLiteral) {
+			addError(ctx, "a nested pattern in a destructuring assignment from an iterator is not supported; destructure into a declaration", target.location.line, target.location.column);
+			continue;
+		}
+		if (target.nodeType == null || !sameType(target.nodeType, yielded)) {
+			addError(ctx, "Type '" + typeDisplayName(yielded) + "' is not assignable to type '" + typeDisplayName(target.nodeType) + "'", target.location.line, target.location.column);
+		}
+	}
 }
 
 function refuseHeldDestructuring(ctx: CheckerContext, pattern: Node, value: Node): void {

@@ -3552,7 +3552,22 @@ export function destrPositionalElemType(srcType: Type | null, i: int32): Type | 
 	if ((bt.kind == TypeKind.Ref || bt.kind == TypeKind.Var) && bt.typeReturn != null) bt = bt.typeReturn;
 	if (bt.kind == TypeKind.Tuple && bt.typeChildren != null && i < bt.typeChildren.length) return bt.typeChildren[i];
 	if ((bt.kind == TypeKind.Array || bt.kind == TypeKind.SizedArray) && bt.typeReturn != null) return bt.typeReturn;
-	return null;
+	return destrIteratedElemType(bt);
+}
+
+export function destrIteratedElemType(srcType: Type | null): Type | null {
+	if (srcType == null) return null;
+	const bt = peelDestrSource(srcType);
+	return isIterator(bt) ? getIteratorYieldType(bt) : null;
+}
+
+export function destrIterates(srcType: Type | null): boolean {
+	return srcType != null && isIterator(peelDestrSource(srcType));
+}
+
+function peelDestrSource(srcType: Type): Type {
+	const bt = peelTransparentInstance(srcType);
+	return (bt.kind == TypeKind.Ref || bt.kind == TypeKind.Var) && bt.typeReturn != null ? bt.typeReturn : bt;
 }
 
 function destructuredFields(srcType: Type | null): Type | null {
@@ -3604,7 +3619,8 @@ export function destrRestElemType(srcType: Type | null): Type | null {
 	if ((bt.kind == TypeKind.Ref || bt.kind == TypeKind.Var) && bt.typeReturn != null) bt = bt.typeReturn;
 	if (bt.kind == TypeKind.Array && bt.typeReturn != null) return bt;
 	if (bt.kind == TypeKind.SizedArray && bt.typeReturn != null) return createArray(bt.typeReturn);
-	return null;
+	const yielded = destrIteratedElemType(bt);
+	return yielded != null ? createArray(yielded) : null;
 }
 
 export function destrObjectRestNames(srcType: Type | null, taken: string[]): string[] {
