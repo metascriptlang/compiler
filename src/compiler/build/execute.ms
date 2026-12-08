@@ -59,6 +59,7 @@ export interface Execution {
 	jobs: int32;
 	seed: int32;   // nonzero: start ready nodes in an order shuffled by this seed
 	hashed: string[];
+	hashedDirs: string[];
 	maxRss: number;
 	claimedRss: number;
 	baseNames: HashMap<int32, string>;
@@ -76,7 +77,7 @@ function bytes(n: number): string {
 }
 
 export function newExecution(graph: BuildGraph, opts: CliOptions, projectRoot: string, dryRun: boolean, passArgs: string[], target: int32, jobs: int32): Execution {
-	return { graph, opts, projectRoot, outputs: new HashMap<int32, string>(), digests: new HashMap<int32, string>(), dryRun, ran: [], reused: [], fromStore: new HashSet<int32>(), results: new HashMap<int32, NodeResult>(), succeeded: 0, failures: 0, passArgs, target, jobs, seed: opts.graphSeed, hashed: [], maxRss: buildMaxRss(opts), claimedRss: 0, baseNames: new HashMap<int32, string>(), pkgConfigNames: null };
+	return { graph, opts, projectRoot, outputs: new HashMap<int32, string>(), digests: new HashMap<int32, string>(), dryRun, ran: [], reused: [], fromStore: new HashSet<int32>(), results: new HashMap<int32, NodeResult>(), succeeded: 0, failures: 0, passArgs, target, jobs, seed: opts.graphSeed, hashed: [], hashedDirs: [], maxRss: buildMaxRss(opts), claimedRss: 0, baseNames: new HashMap<int32, string>(), pkgConfigNames: null };
 }
 
 function shuffle(plan: GraphNode[], seed: int32): void {
@@ -190,15 +191,16 @@ function pathOf(x: Execution, p: GraphPath): string {
 	return out;
 }
 
-function treeHash(path: string, hashed: string[]): string {
+function treeHash(path: string, hashed: string[], dirs: string[]): string {
 	if (!exists(path)) return "absent";
 	if (!isDir(path)) {
 		hashed.push(path);
 		return `f:${hashFile(path)}`;
 	}
+	dirs.push(path);
 	const names = readDir(path).map((e: string): string => e.endsWith("/") ? e.slice(0, e.length - 1) : e).sort();
 	let acc = "";
-	for (const name of names) acc = `${acc}${name}\n${treeHash(join(path, name), hashed)}\n`;
+	for (const name of names) acc = `${acc}${name}\n${treeHash(join(path, name), hashed, dirs)}\n`;
 	return `d:${hashContent(acc)}`;
 }
 
@@ -206,7 +208,7 @@ let damagedOutputs = 0;
 
 function storedStep(n: GraphNode, store: string, key: string, hashOf: ((path: string) => string) | null = null): string {
 	const known = storedOutput(store, key, hashOf);
-	if (known == "" || treeHash(known, []).slice(2) == basename(known)) return known;
+	if (known == "" || treeHash(known, [], []).slice(2) == basename(known)) return known;
 	damagedOutputs += 1;
 	removeAll(known);
 	removeAll(`${known}.u`);
@@ -228,7 +230,7 @@ function inputHash(x: Execution, p: GraphPath): string {
 		return `${p.producer}:${p.sub}:${d ?? ""}`;
 	}
 	const path = sourcePath(p);
-	return `${keyPath(x, path)}\n${treeHash(path, x.hashed)}`;
+	return `${keyPath(x, path)}\n${treeHash(path, x.hashed, x.hashedDirs)}`;
 }
 
 function toolIdentity(program: string): string {
@@ -437,7 +439,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 			read.push(`${line}\tcurrent`);
 		}
 		if (!atomicCopyFile(out, join(tmp, basename(out)))) return removeAll(tmp);
-		storePublish(store, key, tmp, treeHash(tmp, []).slice(2), read);
+		storePublish(store, key, tmp, treeHash(tmp, [], []).slice(2), read);
 	}, (): void => removeAll(tmp));
 }
 
@@ -569,10 +571,10 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 		const read = readSetUnchangedSinceStart(x, j, depFiles, dir, tmp);
 		if (read == null) {
 			x.outputs.set(n.id, tmp);
-			x.digests.set(n.id, `ran:${n.id}:${treeHash(tmp, []).slice(2)}`);
+			x.digests.set(n.id, `ran:${n.id}:${treeHash(tmp, [], []).slice(2)}`);
 			return;
 		}
-		const digest = treeHash(tmp, []).slice(2);
+		const digest = treeHash(tmp, [], []).slice(2);
 		const placed = storePublish(store, key, tmp, digest, read);
 		if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
 		x.outputs.set(n.id, placed);
@@ -620,7 +622,7 @@ function runWriteFiles(x: Execution, n: GraphNode): void {
 			throw new Error(`${label(n)}: cannot write ${f.sub}`);
 		}
 	}
-	const digest = treeHash(tmp, []).slice(2);
+	const digest = treeHash(tmp, [], []).slice(2);
 	const placed = storePublish(store, key, tmp, digest);
 	if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
 	x.outputs.set(n.id, placed);
@@ -944,7 +946,7 @@ function runConfigHeader(x: Execution, n: GraphNode): void {
 		removeAll(tmp);
 		throw new Error(`${label(n)}: cannot write ${n.dest}`);
 	}
-	const digest = treeHash(tmp, []).slice(2);
+	const digest = treeHash(tmp, [], []).slice(2);
 	const placed = storePublish(store, key, tmp, digest);
 	if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
 	x.outputs.set(n.id, placed);
@@ -999,7 +1001,7 @@ function runObjCopy(x: Execution, n: GraphNode): void {
 		args.push(`--add-gnu-debuglink=${debug}`);
 	}
 	run(args.concat([input, join(tmp, name)]));
-	const digest = treeHash(tmp, []).slice(2);
+	const digest = treeHash(tmp, [], []).slice(2);
 	const placed = storePublish(store, key, tmp, digest);
 	if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
 	x.outputs.set(n.id, placed);

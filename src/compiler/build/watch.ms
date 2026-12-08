@@ -6,6 +6,7 @@ export interface InputWatch {
 	dirs: string[];
 	armed: boolean[];
 	files: HashSet<string>;
+	whole: HashSet<string>;
 	dirty: boolean;
 	lastEvent: number;
 }
@@ -14,15 +15,20 @@ const POLL_MS = 50;
 const DEBOUNCE_SLICE_MS = 2;
 
 export function newInputWatch(): InputWatch {
-	return { watchers: [], dirs: [], armed: [], files: new HashSet<string>(), dirty: false, lastEvent: 0 };
+	return { watchers: [], dirs: [], armed: [], files: new HashSet<string>(), whole: new HashSet<string>(), dirty: false, lastEvent: 0 };
 }
 
-export function setInputs(w: InputWatch, files: string[]): int32 {
+export function setInputs(w: InputWatch, files: string[], treeDirs: string[]): int32 {
 	w.files = new HashSet<string>();
+	w.whole = new HashSet<string>();
 	const wanted: string[] = [];
 	for (const file of files) {
 		w.files.add(file);
 		const dir = dirname(file);
+		if (!wanted.includes(dir)) wanted.push(dir);
+	}
+	for (const dir of treeDirs) {
+		w.whole.add(dir);
 		if (!wanted.includes(dir)) wanted.push(dir);
 	}
 	for (const dir of wanted) {
@@ -54,6 +60,7 @@ function arm(w: InputWatch): void {
 				return;
 			}
 			if (changes.rescan) w.dirty = true;
+			if (changes.paths.length > 0 && w.whole.has(watcher.root)) w.dirty = true;
 			for (const path of changes.paths) {
 				if (w.files.has(join(watcher.root, path))) w.dirty = true;
 			}

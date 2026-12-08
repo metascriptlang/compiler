@@ -51,7 +51,7 @@ function reportProblems(problems: ConfigureProblem[]): int32 {
 	return 1;
 }
 
-function buildRound(g: BuildGraph, opts: CliOptions, projectRoot: string, id: int32, passArgs: string[], run: boolean, read: string[]): int32 {
+function buildRound(g: BuildGraph, opts: CliOptions, projectRoot: string, id: int32, passArgs: string[], run: boolean, read: string[], readDirs: string[]): int32 {
 	const target = nodeById(g, id);
 	const x = newExecution(g, opts, projectRoot, opts.dryRun, passArgs, id, opts.graphJobs > 0 ? opts.graphJobs : Math.max(1, availableParallelism()));
 	let code = 1;
@@ -61,6 +61,7 @@ function buildRound(g: BuildGraph, opts: CliOptions, projectRoot: string, id: in
 		console.log(`${error("error")}: ${e.message}`);
 	}
 	for (const path of x.hashed) read.push(path);
+	for (const path of x.hashedDirs) readDirs.push(path);
 	return code;
 }
 
@@ -80,8 +81,9 @@ function watchGraph(g: BuildGraph, opts: CliOptions, projectRoot: string, id: in
 	const w = newInputWatch();
 	while (true) {
 		const read: string[] = [];
-		buildRound(g, opts, projectRoot, id, passArgs, false, read);
-		const dirs = setInputs(w, read);
+		const readDirs: string[] = [];
+		buildRound(g, opts, projectRoot, id, passArgs, false, read, readDirs);
+		const dirs = setInputs(w, read, readDirs);
 		if (dirs == 0) throw new Error("--watch found no input file to watch: no node of this build reads a file");
 		settle(w);
 		writeStdout(`watching ${dirs} ${dirs == 1 ? "directory" : "directories"}\n`);
@@ -110,7 +112,7 @@ export function cmdBuildGraph(buildFile: string, projectRoot: string, opts: CliO
 		if (opts.watch && opts.dryRun) throw new Error("--watch rebuilds, and --dry-run builds nothing, so there is nothing to watch");
 		const passArgs = programArgs(opts.extraArgs);
 		if (opts.watch) return watchGraph(g, opts, projectRoot, id, passArgs);
-		return buildRound(g, opts, projectRoot, id, passArgs, run, []);
+		return buildRound(g, opts, projectRoot, id, passArgs, run, [], []);
 	} catch (e) {
 		console.log(`${error("error")}: ${e.message}`);
 		return 1;
