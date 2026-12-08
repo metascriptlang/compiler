@@ -1,12 +1,13 @@
 // Actor sendability + this-write isolation rules.
 
-import { stmtsOf } from "./unitsInCheck";
+import { membersOf, stmtsOf } from "./unitsInCheck";
+import { classMemberDecl, declOfStatement } from "./collectPass";
 import { ActorDeclData, BlockStmtData, ExprStmtData, ArrayAccessData, ArrayLiteralData, ArrayPatternData, ArrowFunctionData, AwaitExprData, BinaryExprData, CallExprData, ConditionalExprData, ConstructorDeclData, DecoratedDeclData, DestructuringDeclData, ForOfStmtData, FunctionDeclData, FunctionExprData, HiddenDerefData, HiddenStdConvData, IdentifierData, MacroInvocationData, MatchCaseData, MatchExprData, MemberExprData, MethodDeclData, MoveExprData, NewExprData, Node, NodeFlag, NodeKind, ObjectLiteralData, ObjectPatternData, ObjectPatternPropData, OutExprData, PropertyDeclData, ReturnStmtData, SourceLocation, SpreadExprData, Symbol, SymbolKind, TestDeclData, ThrowStmtData, Type, TypeKind, UpdateExprData, VariableDeclData, YieldExprData, BuiltinKind, ProgramData, TypeAssertionData, createNodeAt } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf, decoratorNamed } from "./decoratorHelpers";
 import { CheckerContext, DispatchRegistry, addError, addWarning, isGenericFn, isOutsideResolvedStd } from "./context";
 import { isAsyncFunctionNode } from "./freestanding";
-import { Effect, EffectCause, FreshScope, cellOperationReceiver, isImmortalModuleConst, moduleSourceOf, aliasTarget, boundRoutine, callEffect, constructionParent, constructionUnits, deferEffectCheck, isFreshValue, newEffect, overridersOf, peelView, receiverOf, receiverLentUse, routineEffect, walkEffect, walkWithViews } from "./effects";
+import { Effect, EffectCause, FreshScope, cellOperationReceiver, isImmortalModuleConst, moduleSourceOf, aliasTarget, boundRoutine, callEffect, constructionParent, constructionUnits, deferEffectCheck, unpackDecl, isFreshValue, newEffect, overridersOf, peelView, receiverOf, receiverLentUse, routineEffect, walkEffect, walkWithViews } from "./effects";
 import { constBindingInitializer } from "./constFold";
 import { MOVED_PREFIX, markConsumedName, symbolConsumeKey } from "./spawnAffinity";
 import { ScopeKind, SymbolFlag, hasFlag, setFlag, lookupSymbol, scopeHolding, isPromiseBuiltin } from "./symbol";
@@ -793,6 +794,12 @@ interface JsSideHit {
 	inside: Node | null;
 	callee: Node | null;
 	state: Symbol | null;
+	builds: Symbol | null;
+}
+
+interface ClassFacts {
+	memberOwner: HashMap<Node, Symbol>;
+	exported: Symbol[];
 }
 
 const unitOwners = new HashMap<Node, Symbol>();
@@ -872,11 +879,12 @@ function addRoutine(ctx: CheckerContext, sym: Symbol | null, out: Node[]): void 
 }
 
 function addConstruction(ctx: CheckerContext, newNode: Node, out: Node[]): void {
-	const classSym = (newNode.data as NewExprData).newCallee.resolvedSym;
-	if (classSym == null) {
+	const named = (newNode.data as NewExprData).newCallee.resolvedSym;
+	if (named == null) {
 		throw new Error(`internal: the wasm reach met a construction at ${newNode.location.line}:${newNode.location.column} whose class was not resolved`);
 	}
-	if (classSym.symbolKind != SymbolKind.Class || !isOutsideResolvedStd(ctx, classSym.modulePath)) return;
+	const classSym = classOfSym(named);
+	if (classSym == null || !isOutsideResolvedStd(ctx, classSym.modulePath)) return;
 	let cls: Symbol | null = classSym.instantiatedFrom ?? classSym;
 	while (cls != null) {
 		for (const unit of constructionUnits(cls)) {
@@ -1003,13 +1011,135 @@ function isBlockSideCode(stmt: Node): boolean {
 		|| isJsSideCode(stmt);
 }
 
-function refuseExposedStateUse(ctx: CheckerContext, uses: StateUse[]): boolean {
+// The class a name constructs: the class itself, or the class an alias such as `type T = A` names.
+function classOfSym(sym: Symbol | null): Symbol | null {
+	if (sym == null) return null;
+	if (sym.symbolKind == SymbolKind.Class) return sym;
+	if (sym.symbolKind != SymbolKind.TypeAlias || sym.symbolType == null) return null;
+	let t = peelThrough(sym.symbolType!, PEEL_ALIAS);
+	if (t != null && t.kind == TypeKind.Ref && t.typeReturn != null) t = t.typeReturn;
+	if (t != null && t.kind == TypeKind.GenericInstance && t.typeExtra != null) t = t.typeExtra;
+	if (t != null && t.kind == TypeKind.Ref && t.typeReturn != null) t = t.typeReturn;
+	return t != null && t.sym != null && t.sym!.symbolKind == SymbolKind.Class ? t.sym : null;
+}
+
+function classFactsOf(ctx: CheckerContext, program: Node): ClassFacts {
+	const facts: ClassFacts = { memberOwner: new HashMap<Node, Symbol>(), exported: [] };
+	for (const stmt of (program.data as ProgramData).programStmts) {
+		const decl = declOfStatement(stmt);
+		if (decl.kind == NodeKind.TypeAliasDecl && decl.resolvedSym != null && hasFlag(decl.resolvedSym!, SymbolFlag.Exported)) {
+			const named = classOfSym(decl.resolvedSym);
+			if (named != null && named.modulePath == ctx.modulePath) facts.exported.push(named);
+			continue;
+		}
+		if (decl.kind != NodeKind.ClassDecl) continue;
+		const sym = decl.resolvedSym;
+		if (sym == null) throw new Error(`internal: the class at ${decl.location.line}:${decl.location.column} has no symbol`);
+		for (const raw of membersOf(decl)) facts.memberOwner.set(classMemberDecl(raw), sym);
+		if (hasFlag(sym, SymbolFlag.Exported)) facts.exported.push(sym);
+	}
+	return facts;
+}
+
+function classChain(cls: Symbol): Symbol[] {
+	const out: Symbol[] = [];
+	let c: Symbol | null = cls.instantiatedFrom ?? cls;
+	while (c != null) {
+		out.push(c);
+		c = constructionParent(c);
+	}
+	return out;
+}
+
+function memberNameOf(m: Node): string {
+	if (m.kind == NodeKind.MethodDecl) return (m.data as MethodDeclData).methodName;
+	if (m.kind == NodeKind.PropertyDecl) return (m.data as PropertyDeclData).propName;
+	return "";
+}
+
+function memberIsStatic(m: Node): boolean {
+	if (m.kind == NodeKind.MethodDecl) return (m.data as MethodDeclData).methodIsStatic;
+	return m.kind == NodeKind.PropertyDecl && (m.data as PropertyDeclData).propIsStatic;
+}
+
+function declaresMember(cls: Symbol, member: Node): boolean {
+	const decl = unpackDecl(cls.declNode);
+	if (decl == null || decl.kind != NodeKind.ClassDecl) return false;
+	for (const raw of membersOf(decl)) {
+		const m = classMemberDecl(raw);
+		if (m != member && memberNameOf(m) == memberNameOf(member) && memberIsStatic(m) == memberIsStatic(member)) return true;
+	}
+	return false;
+}
+
+// An exported class of this module that JS-side code of another module can build and whose
+// instance (or class value, for a static) reaches `member` of `owner` without an override
+// below `owner`; a null member stands for the owner's construction units, which always run.
+function exposingClass(facts: ClassFacts, owner: Symbol, member: Node | null): Symbol | null {
+	for (const x of facts.exported) {
+		const chain = classChain(x);
+		let at = -1;
+		for (let i = 0; i < chain.length; i += 1) {
+			if (chain[i] == owner) at = i;
+		}
+		if (at < 0) continue;
+		let hidden = false;
+		for (let i = 0; i < at; i += 1) {
+			if (member != null && declaresMember(chain[i], member)) hidden = true;
+		}
+		if (!hidden) return x;
+	}
+	return null;
+}
+
+function routineOwnerOf(facts: ClassFacts, r: Node): Symbol | null {
+	if (isConstructionUnit(r)) return unitOwners.get(r) ?? null;
+	return r.kind == NodeKind.MethodDecl ? facts.memberOwner.get(r) ?? null : null;
+}
+
+// A touching instance method that an instance of `cls` runs: declared on its chain and not
+// overridden below the class that declares it.
+function touchingMethodOf(cls: Symbol, touching: Node[]): Node | null {
+	const chain = classChain(cls);
+	for (let i = 0; i < chain.length; i += 1) {
+		const decl = unpackDecl(chain[i].declNode);
+		if (decl == null || decl.kind != NodeKind.ClassDecl) continue;
+		for (const raw of membersOf(decl)) {
+			const m = classMemberDecl(raw);
+			if (m.kind != NodeKind.MethodDecl || memberIsStatic(m) || !touching.includes(m)) continue;
+			let hidden = false;
+			for (let j = 0; j < i; j += 1) {
+				if (declaresMember(chain[j], m)) hidden = true;
+			}
+			if (!hidden) return m;
+		}
+	}
+	return null;
+}
+
+function isPlaced(placed: Node[], r: Node | null): boolean {
+	return r != null && (placed.includes(r) || placed.some((p: Node): boolean => unitOf(p) == r));
+}
+
+function refuseExposedStateUse(ctx: CheckerContext, uses: StateUse[], facts: ClassFacts): boolean {
 	for (const use of uses) {
 		const holder = staticOwnerOf(use.site) ?? use.sym;
 		const exported = hasFlag(holder, SymbolFlag.Exported);
-		if (!exported && holder.modulePath == ctx.modulePath) continue;
+		const declared = isStaticField(use.sym) && use.sym.declNode != null ? facts.memberOwner.get(classMemberDecl(use.sym.declNode!)) ?? null : null;
+		const exposer = !exported && declared != null ? exposingClass(facts, declared, classMemberDecl(use.sym.declNode!)) : null;
+		if (!exported && exposer == null && holder.modulePath == ctx.modulePath) continue;
 		const line = use.site.location.line;
 		const column = use.site.location.column;
+		if (!exported && exposer != null) {
+			addError(
+				ctx,
+				`wasm-placed function '${routineName(use.root)}' uses ${stateLabel(use.site)}${throughOf(use)} at ${line}:${column}, which '${exposer.name}' ${exposer == declared! ? "declares" : `inherits from '${declared!.name}'`} and is exported, so JS-side code can reach it too, but JS and wasm each keep their own copy of module state\n` +
+					`keep '${exposer.name}' unexported, or pass it in as a parameter and return what changed`,
+				line,
+				column,
+			);
+			return true;
+		}
 		const owner = exported ? "is exported" : "belongs to another module";
 		addError(
 			ctx,
@@ -1040,21 +1170,41 @@ function closeOverCallers(
 	}
 }
 
+function exportedAdvice(r: Node): string {
+	if (isConstructionUnit(r)) return "keep the class unexported";
+	if (r.kind == NodeKind.FunctionDecl) return "mark it @wasm, or keep it unexported";
+	return `keep it unexported, or keep the module state out of '${routineName(r)}' and reach it only through @wasm functions`;
+}
+
 function refuseExportedStateRoutine(
 	ctx: CheckerContext,
 	touching: Node[],
 	roots: Node[],
+	facts: ClassFacts,
 ): boolean {
 	for (const r of touching) {
 		if (roots.includes(r) || instanceTemplates.has(r)) continue;
 		const holder = unitOwners.get(r) ?? r.resolvedSym;
-		if (holder == null || !hasFlag(holder, SymbolFlag.Exported)) {
-			continue;
+		if (holder != null && hasFlag(holder, SymbolFlag.Exported)) {
+			addError(
+				ctx,
+				`'${routineName(r)}' uses module state that only wasm-placed code may use, and it is exported, so JS-side code can call it and change the JS copy instead\n` +
+					exportedAdvice(r),
+				r.location.line,
+				r.location.column,
+			);
+			return true;
 		}
+		const owner = routineOwnerOf(facts, r);
+		const exposer = owner != null ? exposingClass(facts, owner, isConstructionUnit(r) ? null : r) : null;
+		if (exposer == null) continue;
+		const how = isConstructionUnit(r) ? "runs it when built" : exposer == owner ? "declares it" : `inherits it from '${owner!.name}'`;
+		const kept = hasFlag(exposer, SymbolFlag.Exported) ? `'${exposer.name}'` : `the exported type alias of '${exposer.name}'`;
+		const inherits = `'${exposer.name}', which ${how}, ${hasFlag(exposer, SymbolFlag.Exported) ? "is exported" : "is named by an exported type alias"}`;
 		addError(
 			ctx,
-			`'${routineName(r)}' uses module state that only wasm-placed code may use, and it is exported, so JS-side code can call it and change the JS copy instead\n` +
-				(isConstructionUnit(r) ? "keep the class unexported" : "mark it @wasm, or keep it unexported"),
+			`'${routineName(r)}' uses module state that only wasm-placed code may use, and ${inherits}, so JS-side code can build a '${exposer.name}' and ${isConstructionUnit(r) ? "change" : "call it on"} the JS copy instead\n` +
+				(isConstructionUnit(r) ? `keep ${kept} unexported` : `keep ${kept} unexported, or keep the module state out of '${routineName(r)}' and reach it only through @wasm functions`),
 			r.location.line,
 			r.location.column,
 		);
@@ -1068,6 +1218,7 @@ function findJsSideHit(
 	program: Node,
 	touching: Node[],
 	roots: Node[],
+	placed: Node[],
 ): JsSideHit | null {
 	let found: JsSideHit | null = null;
 	const visit = (node: Node, enclosing: Node | null): void => {
@@ -1080,12 +1231,20 @@ function findJsSideHit(
 		if (inside == null || !touching.includes(inside)) {
 			const callee = edgeUnits(ctx, node).find((u: Node): boolean => isTouching(touching, u) && !roots.includes(u)) ?? null;
 			if (sharedStateRead(node) || callee != null) {
-				found = { site: node, inside, callee: callee != null ? unitOf(callee) : null, state: null };
+				found = { site: node, inside, callee: callee != null ? unitOf(callee) : null, state: null, builds: null };
 				return;
+			}
+			if (node.kind == NodeKind.NewExpr && !isPlaced(placed, inside)) {
+				const built = classOfSym((node.data as NewExprData).newCallee.resolvedSym);
+				const method = built != null ? touchingMethodOf(built, touching) : null;
+				if (method != null) {
+					found = { site: node, inside, callee: method, state: null, builds: built!.instantiatedFrom ?? built };
+					return;
+				}
 			}
 			const generic = uncheckedGenericBody(node);
 			if (generic != null) {
-				found = genericBodyHit(ctx, node, generic, touching, roots);
+				found = genericBodyHit(ctx, node, generic, touching, roots, placed);
 				return;
 			}
 		}
@@ -1109,13 +1268,17 @@ function uncheckedGenericBody(node: Node): Node | null {
 	return null;
 }
 
-function genericBodyHit(ctx: CheckerContext, decl: Node, body: Node, touching: Node[], roots: Node[]): JsSideHit | null {
+function genericBodyHit(ctx: CheckerContext, decl: Node, body: Node, touching: Node[], roots: Node[], placed: Node[]): JsSideHit | null {
 	const params = decl.kind == NodeKind.FunctionDecl ? (decl.data as FunctionDeclData).params : (decl.data as MethodDeclData).methodParams;
 	for (const read of genericBodyOutsideReads(ctx, params, body)) {
 		if (read.node.kind != NodeKind.Identifier) continue;
-		if (sharesModuleState(read.sym)) return { site: read.node, inside: decl, callee: null, state: read.sym };
+		if (sharesModuleState(read.sym)) return { site: read.node, inside: decl, callee: null, state: read.sym, builds: null };
+		if (read.sym.symbolKind == SymbolKind.Class && !isPlaced(placed, decl)) {
+			const method = touchingMethodOf(read.sym, touching);
+			if (method != null) return { site: read.node, inside: decl, callee: method, state: null, builds: read.sym.instantiatedFrom ?? read.sym };
+		}
 		const routine = isOutsideResolvedStd(ctx, read.sym.modulePath) ? moduleRoutine(read.sym) : null;
-		if (routine != null && touching.includes(routine) && !roots.includes(routine)) return { site: read.node, inside: decl, callee: routine, state: null };
+		if (routine != null && touching.includes(routine) && !roots.includes(routine)) return { site: read.node, inside: decl, callee: routine, state: null, builds: null };
 	}
 	return null;
 }
@@ -1153,10 +1316,20 @@ function refuseJsSideHit(
 		return;
 	}
 	const callee = hit.callee!;
+	if (hit.builds != null) {
+		addError(
+			ctx,
+			`'${routineName(callee)}' uses module state that only wasm-placed code may use, and ${where} at ${at} builds a '${hit.builds!.name}' on the JS side, where a call of it would change the JS copy that wasm never sees\n` +
+				`build '${hit.builds!.name}' only in @wasm functions, or keep the module state out of '${routineName(callee)}'`,
+			site.location.line,
+			site.location.column,
+		);
+		return;
+	}
 	addError(
 		ctx,
 		`'${routineName(callee)}' uses module state that only wasm-placed code may use, and ${where} at ${at} calls it on the JS side, where it would change the JS copy that wasm never sees\n` +
-			"call it only from @wasm functions, or mark it @wasm",
+			(callee.kind == NodeKind.FunctionDecl ? "call it only from @wasm functions, or mark it @wasm" : `call it only from @wasm functions, or keep the module state out of '${routineName(callee)}'`),
 		site.location.line,
 		site.location.column,
 	);
@@ -1190,15 +1363,16 @@ function refuseSharedModuleState(
 		}
 		if (touches) touching.push(w.routines[i]);
 	}
-	if (refuseExposedStateUse(ctx, uses)) return;
+	const facts = classFactsOf(ctx, program);
+	if (refuseExposedStateUse(ctx, uses, facts)) return;
 	if (uses.length == 0) return;
 	closeOverCallers(ctx, w, touching);
 	for (const r of touching.slice()) {
 		const template = instanceTemplates.get(r);
 		if (template != null && !touching.includes(template)) touching.push(template);
 	}
-	if (refuseExportedStateRoutine(ctx, touching, roots)) return;
-	const hit = findJsSideHit(ctx, program, touching, roots);
+	if (refuseExportedStateRoutine(ctx, touching, roots, facts)) return;
+	const hit = findJsSideHit(ctx, program, touching, roots, w.routines);
 	if (hit != null) refuseJsSideHit(ctx, hit, uses);
 }
 
