@@ -275,8 +275,14 @@ function unitOf(w: WriteEffects, s: WriteSummary): string {
 
 function reloadsApart(w: WriteEffects, caller: WriteSummary, callee: WriteSummary): boolean {
 	if (w.tables.reloadableUnits.length == 0 || callee.sym == null) return false;
-	const unit = w.tables.routineDecls.routineUnits.get(callee.sym!);
-	return unit != null && w.tables.reloadableUnits.includes(unit) && unit != unitOf(w, caller);
+	const unit = bodyUnit(w, callee.sym!);
+	return w.tables.reloadableUnits.includes(unit) && unit != unitOf(w, caller);
+}
+
+function apartBody(w: WriteEffects, sym: Symbol): boolean {
+	if (w.tables.reloadableUnits.length == 0) return false;
+	const unit = bodyUnit(w, sym);
+	return unit != w.unit && w.tables.reloadableUnits.includes(unit);
 }
 
 function notLoweredYet(w: WriteEffects, s: WriteSummary): boolean {
@@ -324,6 +330,7 @@ function routineBody(decl: Node | null): Node | null {
 }
 
 function routineDecl(w: WriteEffects, sym: Symbol): Node | null {
+	if (apartBody(w, sym)) throw new Error(`internal: unit ${w.unit} read the body of ${sym.name} in unit ${bodyUnit(w, sym)}`);
 	readBodyOf(w, bodyUnit(w, sym));
 	const decl = w.tables.routineDecls.decls.get(sym) ?? unpackDecl(sym.declNode);
 	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "writeBody", lowerSymKey(sym), lowerNodeDigest(decl));
@@ -851,6 +858,7 @@ function isGeneratedProc(sym: Symbol | null): boolean {
 }
 
 function runsNativeOnC(w: WriteEffects, sym: Symbol): boolean {
+	if (apartBody(w, sym)) return hasFlag(sym, SymbolFlag.ImportC) || routineBody(unpackDecl(sym.declNode)) == null;
 	return hasFlag(sym, SymbolFlag.ImportC) || routineBody(routineDecl(w, sym)) == null;
 }
 
@@ -1741,7 +1749,8 @@ function walkSummaryIn(w: WriteEffects, s: WriteSummary): void {
 		},
 		SummaryKind.Hooks => {
 			for (const h of s.hooks) {
-				if (routineBody(routineDecl(w, h)) != null) link(w, s, null, routineSummary(w, h));
+				if (w.tables.reloadableUnits.includes(bodyUnit(w, h))) markUnknown(s);
+				else if (routineBody(routineDecl(w, h)) != null) link(w, s, null, routineSummary(w, h));
 			}
 		},
 		SummaryKind.Contract => {
@@ -2921,6 +2930,7 @@ function paramAlwaysRetained(w: WriteEffects, sym: Symbol, i: int32): boolean {
 // for every member is the same whichever member is asked first: a member finished while the component is
 // still open keeps the bits it computed, and the component's readers see them only once its root is done.
 export function retainsParam(w: WriteEffects, sym: Symbol, i: int32): boolean {
+	if (apartBody(w, sym)) return true;
 	if (paramAlwaysRetained(w, sym, i)) return true;
 	const tables = w.tables;
 	const known = tables.retainedParams.get(sym);
@@ -2969,6 +2979,7 @@ export function retainsParam(w: WriteEffects, sym: Symbol, i: int32): boolean {
 
 function suspendsAcrossLowering(w: WriteEffects, sym: Symbol): boolean {
 	if (routineSuspends(sym)) return true;
+	if (apartBody(w, sym)) return sym.declNode != null && sym.declNode.flags.has(NodeFlag.WasAsync);
 	const decl = routineDecl(w, sym);
 	return decl != null && decl.flags.has(NodeFlag.WasAsync);
 }
@@ -3027,7 +3038,7 @@ function retainedParams(w: WriteEffects, body: Node, params: Symbol[], part: Ret
 // is unknown, so the caller keeps treating the result as reachable from any heap slot.
 export function viewReturnSlots(w: WriteEffects, call: Node): string[] | null {
 	const sym = calledRoutine(call);
-	if (sym == null || runsNativeOnC(w, sym) || dispatchEntryFor(w.tables.dispatchRegistry, sym) != null) return null;
+	if (sym == null || apartBody(w, sym) || runsNativeOnC(w, sym) || dispatchEntryFor(w.tables.dispatchRegistry, sym) != null) return null;
 	const rows = w.tables.writeRows;
 	if (rows != null && rows.viewStack.length > 0) {
 		const frame = rows.viewStack[rows.viewStack.length - 1];
@@ -3039,6 +3050,7 @@ export function viewReturnSlots(w: WriteEffects, call: Node): string[] | null {
 }
 
 function routineReturnSlots(w: WriteEffects, sym: Symbol): string[] | null {
+	if (apartBody(w, sym)) return null;
 	const known = w.tables.viewReturns.get(sym);
 	readBodyOf(w, bodyUnit(w, sym));
 	if (known != null) return known;
@@ -3357,6 +3369,7 @@ function viewStorageBelow(w: WriteEffects, call: Node): Node[] | null {
 }
 
 function returnedStorageOver(w: WriteEffects, sym: Symbol, call: Node, out: Node[]): boolean {
+	if (apartBody(w, sym)) return false;
 	if (runsNativeOnC(w, sym)) return false;
 	const decl = routineDecl(w, sym);
 	const body = routineBody(decl);
@@ -3830,7 +3843,7 @@ function isArrayLengthSlot(w: WriteEffects, slot: string): boolean {
 export function routineMayWriteValue(w: WriteEffects, routine: Node, t: Type | null): boolean {
 	const s = routine.kind == NodeKind.ArrowFunction || routine.kind == NodeKind.FunctionExpr ? closureSummary(w, routine)
 		: isRoutineSym(routine.resolvedSym) ? routineSummary(w, routine.resolvedSym!) : null;
-	if (s == null || summaryDecl(w, s) !== routine || takesFunctionValue(routine)) return true;
+	if (s == null || (s.sym != null && apartBody(w, s.sym!)) || summaryDecl(w, s) !== routine || takesFunctionValue(routine)) return true;
 	settled(w, s);
 	if (s.unknown || s.paramCalls.length > 0 || s.refParamWrites != 0) return true;
 	const parts: Type[] = [];
@@ -4464,13 +4477,13 @@ function contractText(w: WriteEffects, contract: CallbackContract | null): strin
 export function cloneForCall(w: WriteEffects, call: Node, defs: LocalDefs | null): Symbol | null {
 	const sym = call.resolvedSym;
 	if (sym == null || call.kind != NodeKind.CallExpr) return null;
+	if (w.tables.reloadableUnits.length > 0) {
+		const unit = w.tables.routineDecls.routineUnits.get(sym);
+		if (unit == null || apartBody(w, sym)) return null;
+	}
 	const contract = w.tables.contracts.get(sym);
 	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "contract", lowerSymKey(sym), contractText(w, contract));
 	if (contract == null || contract.clone == null) return null;
-	if (w.tables.reloadableUnits.length > 0) {
-		const unit = w.tables.routineDecls.routineUnits.get(sym);
-		if (unit == null || (w.tables.reloadableUnits.includes(unit) && unit != w.unit)) return null;
-	}
 	const args = (call.data as CallExprData).arguments;
 	for (const i of contract.params) {
 		if (i >= args.length || !bindingKeepsContract(w, sym, args[i], defs)) return null;
