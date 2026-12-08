@@ -10,7 +10,7 @@
 #ifndef MS_ARRAY_H
 #define MS_ARRAY_H
 
-#include "runtime/drc.h"
+#include "runtime/mm.h"
 #include <stdio.h>
 #include <stdarg.h>
 

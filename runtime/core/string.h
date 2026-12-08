@@ -10,7 +10,7 @@
 #ifndef MS_STRING_H
 #define MS_STRING_H
 
-#include "runtime/drc.h"
+#include "runtime/mm.h"
 #include "runtime/core/stringRep.h"
 #include <stddef.h>
 #include <stdio.h>

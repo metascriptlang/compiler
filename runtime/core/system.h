@@ -7,13 +7,17 @@
 #define SYSTEM_H
 
 #include <stdint.h>
+#ifndef MSGC_MANUAL
 #include "runtime/core/errorf.h"
+#endif
 #include "runtime/core/export.h"
 #include <stdbool.h>
+#ifndef MSGC_MANUAL
 #include <string.h>
+#endif
 
-/* DRC foundation (refcount + ORC cycle collector) */
-#include "runtime/drc.h"
+/* Memory manager: DRC (refcount + ORC cycle collector), or the manual one that counts nothing */
+#include "runtime/mm.h"
 
 /* String runtime (msString, all string ops) */
 #include "runtime/core/string.h"
@@ -40,9 +44,29 @@ typedef bool MS_BOOL;
 
 /* ===== I/O ===== */
 
+#ifdef MSGC_MANUAL
+#ifdef MSOS_SOLANA
+/* Solana: log via sol_log_ syscall (provided by Solana runtime) */
+static inline void msPrintln(msString s) {
+    if (s.p != (void*)0 && s.len > 0) {
+        ((uint64_t (*)(const char*, uint64_t))MS_SOL_LOG_STATIC_SYSCALL_MURMUR3)(s.p->data, (uint64_t)s.len);
+    }
+}
+#elif defined(MS_FREESTANDING_LIBC)
+void msPrintln(msString s);
+#else
+static inline void msPrintln(msString s) {
+    if (msStrLen(s) > 0) {
+        fwrite(msStrData(&s), 1, (size_t)msStrLen(s), stdout);
+    }
+    fputc('\n', stdout);
+}
+#endif
+#else
 void msPrintln(msString s);
 void msEprintln(msString s);
 void msWarnln(msString s);
+#endif
 
 /* ===== DRC Lifecycle Stubs ===== */
 
@@ -106,13 +130,39 @@ void msRoClosureArrayDestroy(msClosureArray* arr);
 void msRoClosureArrayCopy(msClosureArray* dest, const msClosureArray* src);
 #endif
 
-/* Exception handling — declared before future.h so a failed-future read can
- * surface the caught exception object on msCurrException (await re-raise). */
-typedef struct {
-	const char* message;
-	int code;
-} msException;
+/* A raise check is the cold branch: the compiler lays the error path out of line. */
+#ifndef MS_UNLIKELY
+#if defined(__GNUC__) || defined(__clang__)
+#define MS_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define MS_UNLIKELY(x) (x)
+#endif
+#endif
 
+#ifdef MSGC_MANUAL
+/* One program-wide state, defined in core/system.c */
+#ifdef MSOS_SOLANA
+#define msErr (msSolanaCurrentContext()->err)
+#define msCurrException (msSolanaCurrentContext()->currException)
+#elif defined(MSOS_BARE)
+extern bool msErr;
+extern msException* msCurrException;
+#else
+#include "runtime/hcrTls.h"
+MS_TLS_EXTERN(bool, msErr);
+MS_TLS_EXTERN(msException*, msCurrException);
+#endif
+
+static inline void msClearException(void) {
+    msErr = false;
+    msCurrException = (msException*)0;
+}
+
+static inline __attribute__((cold, noinline)) void msSetCurrentException(msException* e) {
+    msCurrException = e;
+}
+
+#else
 /* Heap Error object — DRC-managed. Layout MUST match the std `Error` class
  * struct (message, then name) so a caught `Error*` reads it directly. */
 typedef struct {
@@ -132,24 +182,38 @@ void msReportUnhandledError(void);
 
 /* MS_THREAD_LOCAL becomes available via future.h above. */
 MS_TLS_EXTERN(bool, msErr);
-/* A raise check is the cold branch: the compiler lays the error path out of line. */
-#ifndef MS_UNLIKELY
-#if defined(__GNUC__) || defined(__clang__)
-#define MS_UNLIKELY(x) __builtin_expect(!!(x), 0)
-#else
-#define MS_UNLIKELY(x) (x)
-#endif
-#endif
 MS_TLS_EXTERN(msException*, msCurrException);
 void msClearException(void);
 void msDiscardCurrentException(void);
 __attribute__((cold, noinline)) void msSetCurrentException(msException* e);
+#endif
 /* Set the flag inline: set inside the routine, a loop that inlines a raising op reloads it
  * every iteration (m1m 2026-11-27, Buffer readUInt32LE 256 B 1.155 against 1.057). */
 static inline void msRaise(msException* e) {
 	msSetCurrentException(e);
 	msErr = true;
 }
+#ifdef MSGC_MANUAL
+static inline void msThrow(msString msg) {
+    (void)msg;
+    msRaise((msException*)0);
+}
+
+static inline void msTestErrorFlag(void) {
+    if (msErr) __builtin_trap();
+}
+
+static inline void msExit(int32_t code) {
+    msTestErrorFlag();
+#ifdef MSOS_BARE
+    (void)code;
+    __builtin_trap();
+#else
+    exit((int)code);
+#endif
+}
+
+#else
 static inline void msThrow(msString msg) { msRaise((msException*)msMakeError(msg)); }
 void msTestErrorFlag(void);
 void msRaiseAwaitedError(void* err);
@@ -164,6 +228,8 @@ static inline void msAssertFail(const char* msg, const char* file, int line) {
 }
 #endif
 
+#endif
+
 /* Check-and-clear the pending-exception flag. Emitted by the `try await X catch Y`
  * lowering immediately after the await read (which sets msErr on a rejected
  * future) to route to the catch value. */
@@ -172,6 +238,196 @@ static inline bool msErrTake(void) {
 	return false;
 }
 
+/* ===== Lifecycle ops every memory manager shares: a moved-from handle is reset the same way ===== */
+#define msStringWasMoved(s)   do { (s) = MS_EMPTY_STRING; } while(0)
+#define msPlainWasMoved(x)    memset(&(x), 0, sizeof(x))
+#define msSwap(a, b)          ({ __typeof__(a) msSwapA_ = (a); __typeof__(a) msSwapB_ = (b); \
+	__typeof__(*msSwapA_) msSwapHeld_ = *msSwapA_; *msSwapA_ = *msSwapB_; *msSwapB_ = msSwapHeld_; (void)0; })
+#define msArrayWasMoved(arr)           do { (arr).len = 0; (arr).p = NULL; } while(0)
+#define msArrayCopy_GET(_1, _2, NAME, ...) NAME
+#define msArrayCopy(...) msArrayCopy_GET(__VA_ARGS__, msArrayCopy2, msArrayCopy1)(__VA_ARGS__)
+#define msArrayNumberWasMoved(arr)     msArrayWasMoved(arr)
+#define msArrayStringWasMoved(arr)     msArrayWasMoved(arr)
+#define msArrayRefWasMoved(arr)        msArrayWasMoved(arr)
+#define msArrayUint8WasMoved(arr)      msArrayWasMoved(arr)
+#define msArrayClosureWasMoved(arr)    msArrayWasMoved(arr)
+#define msPtrWasMoved(p)      msWasMoved(p)
+#define msClosureWasMoved(c)  do { (c).fn = NULL; (c).env = NULL; } while(0)
+
+#ifdef MSGC_MANUAL
+/* ===== Lifecycle ops of the manual manager: a copy shares, nothing is released ===== */
+
+#define msStringDecref(s)     ((void)0)
+#define msStringIncref(s)     ((void)0)
+static inline void msStringCopy(msString* dest, msString src) { *dest = src; }
+#define msStringSink(d, ...)  do { (d) = (__VA_ARGS__); } while(0)
+
+#define msArrayDestroy(arr)            ((void)0)
+#define msArrayCopy1(arr)              /* no-op */
+#define msArrayCopy2(d, s)             do { (d) = (s); } while(0)
+#define msArraySetLen(d, s)            do { (d).len = (s).len; } while(0)
+#define msArrayCopyPayload(d, s)       do { (d) = (s); } while(0)
+#define msArrayNumberSink(d, ...)      do { (d) = (__VA_ARGS__); } while(0)
+#define msArrayStringDestroy(arr)      ((void)0)
+#define msArrayStringCopy(d, s)        do { (d) = (s); } while(0)
+#define msArrayStringSink(d, ...)      do { (d) = (__VA_ARGS__); } while(0)
+#define msArrayRefDestroy(arr)         ((void)0)
+#define msArrayRefCopy(d, s)           do { (d) = (s); } while(0)
+#define msArrayRefSink(d, ...)         do { (d) = (__VA_ARGS__); } while(0)
+#define msArrayRoRefDestroy(arr)       ((void)0)
+#define msArrayRoRefCopy(d, s)         do { (d) = (s); } while(0)
+#define msArrayRoRefSink(d, ...)       do { (d) = (__VA_ARGS__); } while(0)
+#define msArrayAcyclicRefDestroy(arr)  ((void)0)
+#define msArrayAcyclicRefCopy(d, s)    do { (d) = (s); } while(0)
+#define msArrayAcyclicRefSink(d, ...)  do { (d) = (__VA_ARGS__); } while(0)
+#define msArrayUnownedRefDestroy(arr)  ((void)0)
+#define msArrayUnownedRefCopy(d, s)    do { (d) = (s); } while(0)
+#define msArrayUnownedRefSink(d, ...)  do { (d) = (__VA_ARGS__); } while(0)
+#define msArrayUnownedRoRefDestroy(arr)  ((void)0)
+#define msArrayUnownedRoRefCopy(d, s)    do { (d) = (s); } while(0)
+#define msArrayUnownedRoRefSink(d, ...)  do { (d) = (__VA_ARGS__); } while(0)
+#define msArrayUint8Destroy(arr)       ((void)0)
+#define msArrayUint8Sink(d, ...)       do { (d) = (__VA_ARGS__); } while(0)
+#define msArrayClosureDestroy(arr)     ((void)0)
+#define msArrayClosureCopy(d, s)       do { (d) = (s); } while(0)
+#define msArrayClosureSink(d, ...)     do { (d) = (__VA_ARGS__); } while(0)
+#define msArrayClosureRoDestroy(arr)   ((void)0)
+#define msArrayClosureRoCopy(d, s)     do { (d) = (s); } while(0)
+#define msArrayClosureRoSink(d, ...)   do { (d) = (__VA_ARGS__); } while(0)
+
+#define msIncref(p)           ((void)0)
+#define msDecref(p)           ((void)0)
+#define msDecrefAny(p)        ((void)0)
+#define msDecrefFuture(p)     ((void)0)
+#define msIncrefCyclic(p)     ((void)0)
+#define msDecrefCyclic(p)     ((void)0)
+#define msIncrefRo(p)         ((void)0)
+#define msDecrefRo(p)         ((void)0)
+#define msIncrefCyclicRo(p)   ((void)0)
+#define msDecrefCyclicRo(p)   ((void)0)
+#define msDecrefCyclicEdgeRo(o, p) ((void)(o), false)
+#define msDecrefEdge(o, p)    ((void)(o), false)
+#define msDecrefCyclicEdge(o, p) ((void)(o), false)
+#define msRefArrayDropEdges(o, arr) ((void)(o), (void)(arr), false)
+#define msAcyclicRefArrayDropEdges(o, arr) ((void)(o), (void)(arr), false)
+#define msDecrefAcyclicEdge(o, p) ((void)(o), false)
+#define msDecrefAcyclicEdgeRo(o, p) ((void)(o), false)
+#define msAtomicIncref(p)     ((void)0)
+#define msAtomicDecref(p)     ((void)0)
+#define msUnownedIncrefRo(p)  ((void)0)
+#define msUnownedDecrefRo(p)  ((void)0)
+#define msUnownedAssignRoAt(slot, p) msUnownedAssignAt((slot), (p))
+#define msUnownedAssignRo(slot, p) msUnownedAssignAt((void**)(slot), (p))
+#define msUnownedTakeRo(p)    msUnownedTake(p)
+#define msUnownedGiveRo(p)    msUnownedGive(p)
+#define msUnownedPeekRo(p)    msUnownedPeek(p)
+
+#define msClosureDestroy(c)   do { (c).fn = (msClosureFn)0; (c).env = (void*)0; } while(0)
+#define msClosureCopy(c)      ((void)0)
+#define msClosureSink(d, ...) do { (d) = (__VA_ARGS__); } while(0)
+#define msClosureDestroyRo(c) msClosureDestroy(c)
+#define msClosureCopyRo(c)    ((void)0)
+#define msClosureSinkRo(d, ...) do { (d) = (__VA_ARGS__); } while(0)
+#define msClosureTrace(c, e)  ((void)0)
+#define msClosureDisown(c)  ((void)0)
+
+/* Cyclic ref =copy - system.h:347 without the refcount traffic. */
+#define msRefCopyCyclic(d, s) do { (d) = (s); } while(0)
+
+#define msImmortalizeClosure(c) ((void)(c))
+
+/* ===== Boxing ===== */
+static inline void* msBoxString(msString v) {
+#ifdef MSOS_BARE
+    msString* p = (msString*)msArenaAlloc(sizeof(msString));
+#else
+    msString* p = (msString*)msMemAlloc(sizeof(msString));
+#endif
+    *p = v;
+    return p;
+}
+static inline msString msUnboxString(void* p) {
+    msString v = *(msString*)p;
+#ifndef MSOS_BARE
+    free(p);
+#endif
+    return v;
+}
+
+/* ===== Locked<T> stubs (--mm=manual has no threading: the lock is a no-op) =====
+ * The cell itself is an ordinary allocation whose payload the backend reaches
+ * through the generated struct's field, so only the lock ops need stubbing. */
+static inline bool  msLockedHeldHere(void* cell)             { return ((int64_t*)cell)[1] != 0; }
+static inline void  msLockedAcquire(void* cell)              { ((int64_t*)cell)[1] = 1; }
+static inline void  msLockedRelease(void* cell)              { ((int64_t*)cell)[1] = 0; }
+
+/* ===== Async stubs ===== */
+#define MS_FUTURE_H
+#define MS_DISPATCH_H
+#define MS_THREAD_H
+#define MS_COMBINATOR_H
+#define MS_LOCKED_H
+#define MS_POOL_H
+
+#ifndef MS_THREAD_LOCAL
+#define MS_THREAD_LOCAL
+#endif
+
+/* Layout mirrors future.h:88-157 exactly. Two properties are load-bearing and
+ * neither is cosmetic:
+ *   - msFutureBase is TAGGED and MS_FUTURE_STRUCT nests it as the first field.
+ *     Codegen emits a forward `typedef struct X X;` and then MS_FUTURE_STRUCT(X,..)
+ *     for every instantiated Promise<T> (future.h:127). An untagged macro makes
+ *     the expansion a fresh anonymous type, which collides with that forward
+ *     declaration - the whole "typedef redefinition" family.
+ *   - only the same set of concrete instantiations as future.h. msFuture_msString
+ *     is NOT one of them: codegen emits it per module, so declaring it here is a
+ *     second definition of the same tag.
+ * Atomics are dropped (manual mode is single-threaded) and msFutureCb stays
+ * opaque - nothing in this mode fires callbacks. */
+typedef struct msFutureCb msFutureCb;
+
+typedef struct msFutureBase {
+    bool finished;
+    bool failed;
+    bool cancelled;
+    bool crossThreadPublished;
+    void* completionQueue;
+    void* error;
+    void (*valueDestructor)(void*);
+    void (*valueDrop)(void*);
+    msFutureCb* callbacks;
+    msFutureCb* cbTail;
+    bool errorObserved;
+} msFutureBase;
+
+#define MS_FUTURE_STRUCT(name, valtype) \
+    typedef struct name { msFutureBase base; valtype value; } name
+
+typedef msFutureBase msFuture_void;
+MS_FUTURE_STRUCT(msFuture_double, double);
+MS_FUTURE_STRUCT(msFuture_int32, int32_t);
+MS_FUTURE_STRUCT(msFuture_int64, int64_t);
+MS_FUTURE_STRUCT(msFuture_bool, bool);
+MS_FUTURE_STRUCT(msFuture_ptr, void*);
+typedef msFuture_ptr msFuture;
+
+/* future.h:530 without the refcount check - manual mode never frees. */
+#define msFutureDrcDestroy(f) ((void)(f))
+
+static inline void* msWaitFor(void* fut)    { (void)fut; return (void*)0; }
+static inline void msWaitForReady(void* fut) { (void)fut; }
+static inline void msCallSoon(msClosure cb) { (void)cb; }
+typedef void (*msCallSoonFn)(msClosure);
+#ifdef MSOS_BARE
+extern msCallSoonFn msCallSoonProc;
+extern void* msErrPayload;
+#else
+MS_TLS_EXTERN(msCallSoonFn, msCallSoonProc);
+MS_TLS_EXTERN(void*, msErrPayload);
+#endif
+
+#else
 /* ===== DRC Lifecycle Macros ===== */
 /* DRC passes args by value — macros access the variable directly for mutation. */
 
@@ -183,16 +439,11 @@ static inline bool msErrTake(void) {
    Buffer reuse: if dest has enough capacity, memcpy without malloc.
    Full copy only when dest buffer is too small or is a literal. */
 void msStringCopy(msString* dest, msString src);
-#define msStringWasMoved(s)   do { (s) = MS_EMPTY_STRING; } while(0)
-#define msPlainWasMoved(x)    memset(&(x), 0, sizeof(x))
-#define msSwap(a, b)          ({ __typeof__(a) msSwapA_ = (a); __typeof__(a) msSwapB_ = (b); \
-	__typeof__(*msSwapA_) msSwapHeld_ = *msSwapA_; *msSwapA_ = *msSwapB_; *msSwapB_ = msSwapHeld_; (void)0; })
 #define msStringSink(d, ...)  do { msStringDestroy(d); (d) = (__VA_ARGS__); } while(0)
 
 /* --- Array lifecycle (unified) — uniquely owned payloads --- */
 /* Reference parity: payloads are never shared. DRC emits deep copy or move. */
 #define msArrayDestroy(arr)            do { if ((arr).p) { msArrayPayloadFreeOf((arr).p); } (arr).p = NULL; (arr).len = 0; } while(0)
-#define msArrayWasMoved(arr)           do { (arr).len = 0; (arr).p = NULL; } while(0)
 /* msArrayCopy: 1-arg = in-place deep copy (detach from shared payload), 2-arg = deep copy into different dest.
  * Reference parity: =copy for seq always allocates a fresh payload (unique ownership). */
 #define msArrayCopy1(arr) do { \
@@ -226,15 +477,12 @@ void msStringCopy(msString* dest, msString src);
 	} \
 	(d).len = (s).len; \
 } while(0)
-#define msArrayCopy_GET(_1, _2, NAME, ...) NAME
-#define msArrayCopy(...) msArrayCopy_GET(__VA_ARGS__, msArrayCopy2, msArrayCopy1)(__VA_ARGS__)
 #define msArraySetLen(d, s)            msGenericArraySetLen(&(d), (s).len)
 #define msArrayCopyPayload(d, s)       do { \
 	if ((d).p != (s).p && (s).len > 0) memcpy((d).p->data, (s).p->data, (size_t)(s).len * sizeof((s).p->data[0])); \
 } while(0)
 
 /* --- Legacy aliases (used by classify.ms for DRC injection layer) --- */
-#define msArrayNumberWasMoved(arr)     msArrayWasMoved(arr)
 #define msArrayNumberSink(d, ...)      do { msArrayDestroy(d); (d) = (__VA_ARGS__); } while(0)
 #define msArrayStringDestroy(arr)      msStringArrayDestroy(&(arr))
 /* Deep copy: allocate new payload, copy each string element.
@@ -257,7 +505,6 @@ void msStringCopy(msString* dest, msString src);
 	(d).len = _asc_len; \
 	(d).p = _asc_newp; \
 } while(0)
-#define msArrayStringWasMoved(arr)     msArrayWasMoved(arr)
 #define msArrayStringSink(d, ...)      do { \
 	msStringArray _ass_src = (__VA_ARGS__); \
 	if ((d).p != _ass_src.p) msStringArrayDestroy(&(d)); \
@@ -310,7 +557,6 @@ void msStringCopy(msString* dest, msString src);
 	(d).p = (void*)_ars_src.p; \
 	if (_ars_old.p != _ars_src.p) destroyArr(&_ars_old); \
 } while(0)
-#define msArrayRefWasMoved(arr)        msArrayWasMoved(arr)
 #define msArrayAtomicRefDestroy(arr)   msAtomicRefArrayDestroy((msRefArray*)&(arr))
 /* Atomic twin of msArrayRefCopy — the cells are shared across threads, so the
  * per-element share taken here is an atomic incref. */
@@ -334,7 +580,6 @@ void msStringCopy(msString* dest, msString src);
 	msAtomicRefArrayDestroy(&_aarc_old); \
 } while(0)
 #define msArrayUint8Destroy(arr)       msUint8ArrayDestroy(&(arr))
-#define msArrayUint8WasMoved(arr)      msArrayWasMoved(arr)
 #define msArrayUint8Sink(d, ...)       do { msArrayDestroy(d); (d) = (__VA_ARGS__); } while(0)
 /* Alloc by len, never by raw cap: a string byte-view carries flag bits in cap
  * (see MS_CAP_MASK in msUint8ArrayPush) — reading cap raw mallocs garbage. */
@@ -367,7 +612,6 @@ void msStringCopy(msString* dest, msString src);
 #define msArrayClosureDestroy(arr)     msClosureArrayDestroy(&(arr))
 #define msArrayClosureCopy(d, s)       msClosureArrayCopy(&(d), &(s))
 #define msArrayClosureSink(d, ...)     do { msClosureArray __caold = (d); (d) = (__VA_ARGS__); if (__caold.p != (d).p) msClosureArrayDestroy(&__caold); } while(0)
-#define msArrayClosureWasMoved(arr)    msArrayWasMoved(arr)
 #define msArrayClosureRoDestroy(arr)   msRoClosureArrayDestroy(&(arr))
 #define msArrayClosureRoCopy(d, s)     msRoClosureArrayCopy(&(d), &(s))
 #define msArrayClosureRoSink(d, ...)   do { msClosureArray __caold = (d); (d) = (__VA_ARGS__); if (__caold.p != (d).p) msRoClosureArrayDestroy(&__caold); } while(0)
@@ -396,7 +640,6 @@ void msStringCopy(msString* dest, msString src);
 		msDestroyAndDisposeDyn(__msDecrefP); \
 	} \
 } while(0)
-#define msPtrWasMoved(p)      msWasMoved(p)
 
 /* --- Arc<T> atomic ref lifecycle (cross-thread shared; decref tail == msDecref) --- */
 #define msAtomicIncref(p)     msAtomicIncRef(p)
@@ -496,7 +739,6 @@ static inline void* msUnownedGiveRo(void* p) {
 /* --- Closure lifecycle --- */
 #define msClosureDestroy(c)   do { if ((c).env != NULL) { msDecrefCyclic((c).env); } (c).fn = NULL; (c).env = NULL; } while(0)
 #define msClosureCopy(c)      do { if ((c).env != NULL) msIncrefCyclic((c).env); } while(0)
-#define msClosureWasMoved(c)  do { (c).fn = NULL; (c).env = NULL; } while(0)
 #define msClosureSink(d, ...) do { msClosure __clold = (d); (d) = (__VA_ARGS__); msClosureDestroy(__clold); } while(0)
 #define msClosureDestroyRo(c) do { if ((c).env != NULL) { msDecrefCyclicRo((c).env); } (c).fn = NULL; (c).env = NULL; } while(0)
 #define msClosureCopyRo(c)    do { if ((c).env != NULL) msIncrefCyclicRo((c).env); } while(0)
@@ -567,8 +809,24 @@ static inline msString msFutureTakeStringRaw(void* fp) {
 	return v;
 }
 
+#endif
+
 /* ===== Error Reporting ===== */
 
+#ifdef MSGC_MANUAL
+_Noreturn static inline void msRaiseIndexError(int64_t idx, int64_t len) { __builtin_trap(); }
+_Noreturn static inline void msRaiseSliceError(int64_t start, int64_t end, int64_t len) { __builtin_trap(); }
+_Noreturn static inline void msMapFatal(msString msg) { __builtin_trap(); }
+_Noreturn static inline void msRaiseRangeError(int64_t val, int64_t lo, int64_t hi) { __builtin_trap(); }
+_Noreturn static inline void msRaiseRangeErrorF(double val, int64_t lo, int64_t hi) { __builtin_trap(); }
+_Noreturn static inline void msRaiseRangeErrorU64(uint64_t val, int64_t lo, int64_t hi) { __builtin_trap(); }
+_Noreturn static inline void msRaiseRangeErrorFToU64(double val) { __builtin_trap(); }
+_Noreturn static inline void msRaiseIndexNotInteger(double val) { __builtin_trap(); }
+#define msRaiseFieldError(head, labels, tag) __builtin_trap()
+_Noreturn static inline void msRaiseUnreachable(const char* text) { __builtin_trap(); }
+_Noreturn static inline void msRaiseDivByZero(void) { __builtin_trap(); }
+_Noreturn static inline void msRaiseOverflow(void) { __builtin_trap(); }
+#else
 /* Bounds check failure — prints error and exits */
 _Noreturn void msRaiseIndexError(int64_t idx, int64_t len);
 _Noreturn void msRaiseSliceError(int64_t start, int64_t end, int64_t len);
@@ -576,44 +834,6 @@ _Noreturn void msRaiseSliceError(int64_t start, int64_t end, int64_t len);
 /* Concurrent Map/Set access detected — unrecoverable (Go fatal model: a detected
    race means memory may already be corrupt, so unwinding past it is unsafe). */
 _Noreturn void msMapFatal(msString msg);
-
-#include "runtime/core/hashBits.h"
-
-/* ===== Bounds-Checked Array Access ===== */
-/* GCC statement expression returning lvalue via dereferenced-pointer trick.
-   Works with any MS_ARRAY(T) typedef. Supports both reads and writes. */
-
-#define msArrayAccess(a, i) (*({ \
-	int64_t __idx = (i); \
-	if ((uint64_t)__idx >= (uint64_t)(a).len) msRaiseIndexError(__idx, (a).len); \
-	&((a).p->data[__idx]); \
-}))
-
-/* Aliases for backward compatibility — all identical to msArrayAccess */
-#define msNumberArrayAccess msArrayAccess
-#define msStringArrayAccess msArrayAccess
-#define msRefArrayAccess    msArrayAccess
-#define msUint8ArrayAccess  msArrayAccess
-
-#define msSizedArrayAccess(a, i, n) (*({ \
-	int64_t __idx = (i); \
-	if ((uint64_t)__idx >= (uint64_t)(n)) msRaiseIndexError(__idx, (n)); \
-	&((a).data[__idx]); \
-}))
-
-#define msSpanAccess(a, i) (*({ \
-	int64_t __idx = (i); \
-	if ((uint64_t)__idx >= (uint64_t)(a).len) msRaiseIndexError(__idx, (a).len); \
-	&((a).data[__idx]); \
-}))
-
-#define msArrayAccessUnchecked(a, i) ((a).p->data[(int64_t)(i)])
-#define msRefArrayAccessUnchecked msArrayAccessUnchecked
-#define msSizedArrayAccessUnchecked(a, i, n) ((a).data[(int64_t)(i)])
-#define msSpanAccessUnchecked(a, i) ((a).data[(int64_t)(i)])
-
-/* String char access — TypeScript s[i] parity (character-indexed) */
-#define msStringCharAccess(s, i) msStringCharAt((s), (i))
 
 /* ===== Range-Checked Integer Casts ===== */
 /* Parity: standard reference range checks and code generation patterns.
@@ -652,6 +872,48 @@ static inline void msFfiRelease(void* p) { msDecrefCyclic(p); }
 #ifdef MSOS_HOST_PUMPED
 __attribute__((import_module("env"), import_name("msb_fn_free"))) void msb_fn_free(int32_t id);
 #endif
+
+_Noreturn void msRaiseDivByZero(void);
+_Noreturn void msRaiseOverflow(void);
+#endif
+
+#include "runtime/core/hashBits.h"
+
+/* ===== Bounds-Checked Array Access ===== */
+/* GCC statement expression returning lvalue via dereferenced-pointer trick.
+   Works with any MS_ARRAY(T) typedef. Supports both reads and writes. */
+
+#define msArrayAccess(a, i) (*({ \
+	int64_t __idx = (i); \
+	if ((uint64_t)__idx >= (uint64_t)(a).len) msRaiseIndexError(__idx, (a).len); \
+	&((a).p->data[__idx]); \
+}))
+
+/* Aliases for backward compatibility — all identical to msArrayAccess */
+#define msNumberArrayAccess msArrayAccess
+#define msStringArrayAccess msArrayAccess
+#define msRefArrayAccess    msArrayAccess
+#define msUint8ArrayAccess  msArrayAccess
+
+#define msSizedArrayAccess(a, i, n) (*({ \
+	int64_t __idx = (i); \
+	if ((uint64_t)__idx >= (uint64_t)(n)) msRaiseIndexError(__idx, (n)); \
+	&((a).data[__idx]); \
+}))
+
+#define msSpanAccess(a, i) (*({ \
+	int64_t __idx = (i); \
+	if ((uint64_t)__idx >= (uint64_t)(a).len) msRaiseIndexError(__idx, (a).len); \
+	&((a).data[__idx]); \
+}))
+
+#define msArrayAccessUnchecked(a, i) ((a).p->data[(int64_t)(i)])
+#define msRefArrayAccessUnchecked msArrayAccessUnchecked
+#define msSizedArrayAccessUnchecked(a, i, n) ((a).data[(int64_t)(i)])
+#define msSpanAccessUnchecked(a, i) ((a).data[(int64_t)(i)])
+
+/* String char access — TypeScript s[i] parity (character-indexed) */
+#define msStringCharAccess(s, i) msStringCharAt((s), (i))
 
 #define msVariantAccess(u, slot, head, labels) (*({ \
 	__typeof__(u)* __vu = &(u); \
@@ -697,8 +959,6 @@ __attribute__((import_module("env"), import_name("msb_fn_free"))) void msb_fn_fr
 	__vm; \
 })
 
-_Noreturn void msRaiseDivByZero(void);
-_Noreturn void msRaiseOverflow(void);
 #include "runtime/core/checkedArith.h"
 
 #endif /* SYSTEM_H */

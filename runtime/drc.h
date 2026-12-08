@@ -16,6 +16,10 @@
 #ifndef MSGC_DRC_H
 #define MSGC_DRC_H
 
+#ifdef MSGC_MANUAL
+#error "runtime/drc.h is the counting memory manager: a manual build includes runtime/core/system.h, which picks its manager through runtime/mm.h"
+#endif
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,7 +37,6 @@
  * ALL rc operations use MS_RC_INCREMENT to preserve the lower bits.
  * The unowned field counts the Unowned<T> edges that point at the object. The strong
  * count sits on top because trial deletion takes it below zero for a moment. */
-typedef int64_t msRc;
 #define MS_RC_MASK      15   /* lower 4 bits: color + flags */
 #define MS_RC_SHIFT          27
 #define MS_UNOWNED_INCREMENT ((msRc)16)
@@ -41,10 +44,6 @@ typedef int64_t msRc;
 #define MS_UNOWNED_EDGE_LIMIT (MS_UNOWNED_MASK - MS_UNOWNED_INCREMENT)  /* the last count is the destroy's own */
 #define MS_RC_INCREMENT      ((msRc)1 << MS_RC_SHIFT)
 #define MS_RC_STRONG_MASK    (~(msRc)MS_RC_MASK & ~MS_UNOWNED_MASK)
-/* An immortal count sits halfway between the floor and the sign bit ORC's trial deletion uses, so a
- * stray plain increment or decrement leaves it immortal (PEP 683 _Py_IMMORTAL_REFCNT). */
-#define MS_RC_IMMORTAL_FLOOR ((msRc)1 << 62)
-#define MS_RC_IMMORTAL       ((msRc)3 << 61)
 
 #define MS_COL_BLACK   0
 #define MS_COL_GRAY    1
@@ -54,14 +53,6 @@ typedef int64_t msRc;
 #define MS_COLOR_MASK  3
 
 /* ===== Reference Header ===== */
-
-typedef struct {
-	_Alignas(8) msRc rc;     /* Reference count (0 = unique, >0 = shared). Plain word: only the SHARE helpers use __atomic builtins on it. */
-	const msTypeInfo* type;  /* RTTI (NULL for untyped allocs) */
-	int32_t rootIdx;         /* ORC rootset index (-1 = not registered) */
-	uint32_t allocSize;      /* Total allocation size (header + payload) — for slab recycling */
-} msRefHeader;
-_Static_assert(sizeof(msRefHeader) == 24, "msRefHeader is 24 bytes on every target");
 
 /* A destroyed object stays a husk, dead to its Unowned<T> edges, until the last edge goes. Keep the mark
  * out of rc: workers read it during a lend while the owner and its collector count (ULTRALOCK V5). */
@@ -80,11 +71,6 @@ static inline uint32_t msCellSize(const msRefHeader* h) {
 
 static inline bool msIsDeadToEdges(const msRefHeader* h) {
 	return (h->allocSize & MS_HDR_DEAD) != 0;
-}
-
-/* Get header from user pointer: header lives right before the object */
-static inline msRefHeader* msHeader(void* p) {
-	return (msRefHeader*)((char*)p - sizeof(msRefHeader));
 }
 
 static inline bool msIsImmortal(void* p) {

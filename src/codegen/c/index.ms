@@ -380,14 +380,9 @@ export function genProjectDispatcher(
 		if (output.immortalizes) immortalizes = true;
 	}
 
-	// Include stdint.h for int32_t, drc.h for msOrcCollect, system.h for msTestErrorFlag + async futures
+	// Include stdint.h for int32_t, the runtime header for msOrcCollect, msTestErrorFlag + async futures
 	addLine(b, "#include <stdint.h>");
-	if (manualMemory) {
-		addLine(b, "#include \"runtime/manual.h\"");
-	} else {
-		addLine(b, "#include \"runtime/drc.h\"");
-		addLine(b, "#include \"runtime/core/system.h\"");
-	}
+	addLine(b, manualMemory ? "#include \"runtime/manual.h\"" : "#include \"runtime/core/system.h\"");
 	if (targetOs == "solana") addLine(b, "#include \"runtime/solana/solana.h\"");
 	const loadsItself = noMain && loadsLibraryItself(targetOs);
 	if (noMain) {

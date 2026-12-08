@@ -1,7 +1,7 @@
 // The string copy hook, written at its C contract: `msStringCopy(msString* dest, msString src)` of
 // runtime/core/system.h. The parameters are the header's own `msString`, so a store into `dest` is a plain C
 // struct store and runs no hook, and the helpers are the header's inline functions over that type. A build
-// with no GC (bare and manual) takes the one-line `msStringCopy` of manual.h instead.
+// with no GC (bare and manual) takes the one-line `msStringCopy` of system.h's manual branch instead.
 
 when (!manual && !solana) {
 	extern struct StrRep from "msString" { len: int64; p: Ptr<void> | null; }
