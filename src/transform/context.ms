@@ -232,6 +232,20 @@ export function pointDeclAt(sym: Symbol, decl: Node, symType: Type | null = null
 	if (symType != null) sym.symbolType = symType;
 }
 
+export function checkedDeclMark(): int32 {
+	return _checkedDecls != null ? _checkedDecls.length as int32 : 0;
+}
+
+export function pointedSince(mark: int32): CheckedDecl[] {
+	const out: CheckedDecl[] = [];
+	if (_checkedDecls == null) return out;
+	for (let i = mark; i < _checkedDecls.length; i += 1) {
+		const sym = _checkedDecls[i].sym;
+		out.push({ sym, decl: sym.declNode, symType: sym.symbolType });
+	}
+	return out;
+}
+
 export function swapCheckedDecls(next: CheckedDecl[] | null): CheckedDecl[] | null {
 	const outer = _checkedDecls;
 	_checkedDecls = next;

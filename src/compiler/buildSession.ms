@@ -25,6 +25,11 @@ import { KeyedOp } from "../codegen/c/types";
 import { ContractClaim } from "../analyzer/writeEffects";
 import { sameType } from "../checker/compat";
 import { hasSymbolKey, symbolKey, swapHeldSymbols } from "../checker/symbol";
+import { CheckerContext, CheckerError } from "../checker/context";
+import { RaiserChunk } from "../raiser/chunk";
+import { RaiserFunctionNote } from "../codegen/raiser/chunks";
+import { CheckedDecl } from "../transform/context";
+import { PublishedOffers } from "../transform/lowering/iterInline";
 
 export enum BuildStatus {
 	Built,
@@ -87,6 +92,41 @@ export interface EmitMemo {
 	baseFp: string;
 }
 
+export interface DispatchFamilyRead {
+	owner: Symbol;
+	method: string;
+	overrides: string;
+}
+
+export class RaiserUnitMemo {
+	ctx: CheckerContext;
+	shape: string;
+	instances: Node[] = [];
+	unanalyzed: Node;
+	analyzed: Node;
+	ops: KeyedOp[] = [];
+	offers: PublishedOffers;
+	leafKeys: string[] = [];
+	leafBodies: Node[] = [];
+	pointed: CheckedDecl[] = [];
+	errors: CheckerError[] = [];
+	contracts: ContractClaim[] = [];
+	clones: Symbol[] = [];
+	clonedFns: Symbol[] = [];
+	calls: Node[] = [];
+	raises: string = "";
+	dispatch: DispatchFamilyRead[] = [];
+	chunk: RaiserChunk | null = null;
+	notes: RaiserFunctionNote[] = [];
+	constructor(ctx: CheckerContext, shape: string, unanalyzed: Node, analyzed: Node) {
+		this.ctx = ctx;
+		this.shape = shape;
+		this.unanalyzed = unanalyzed;
+		this.analyzed = analyzed;
+		this.offers = new PublishedOffers();
+	}
+}
+
 export class CompileArena {
 	symbols: Symbol[] = [];
 	types: TypeHold = new TypeHold();
@@ -111,6 +151,7 @@ export class BuildSession {
 	prepareMemos: HashMap<string, PrepareMemo>;
 	emitMemos: HashMap<string, EmitMemo>;
 	directiveMemos: HashMap<string, DirectiveHit[]>;
+	raiserUnits: HashMap<string, RaiserUnitMemo>;
 }
 
 export function createBuildSession(keep: boolean): BuildSession {
@@ -133,6 +174,7 @@ export function createBuildSession(keep: boolean): BuildSession {
 		prepareMemos: new HashMap<string, PrepareMemo>(),
 		emitMemos: new HashMap<string, EmitMemo>(),
 		directiveMemos: new HashMap<string, DirectiveHit[]>(),
+		raiserUnits: new HashMap<string, RaiserUnitMemo>(),
 	};
 }
 

@@ -757,12 +757,29 @@ function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: Dyn
 	}
 }
 
-export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, clonedFrom: HashMap<Symbol, Symbol>, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserBuiltChunks {
+export interface HeldChunk {
+	chunk: RaiserChunk;
+	notes: RaiserFunctionNote[];
+}
+
+export interface ChunkReuse {
+	held: (mi: int32) => HeldChunk | null;
+	compiling: (mi: int32, compile: () => RaiserChunk) => RaiserChunk;
+}
+
+export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, clonedFrom: HashMap<Symbol, Symbol>, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false, reuse: ChunkReuse | null = null): RaiserBuiltChunks {
 	const linkDiagnostics = linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program));
 	const table = collectDecls(modules, dispatchRegistry, clonedFrom);
 	const hostKeepsGlobals = keepGlobals || exported.length > 0;
 	const chunks: RaiserChunk[] = [];
-	for (let mi: int32 = 0; mi < modules.length; mi += 1) chunks.push(compileModuleChunk(table, mi, hostKeepsGlobals));
+	for (let mi: int32 = 0; mi < modules.length; mi += 1) {
+		const held = reuse != null ? reuse.held(mi) : null;
+		if (held != null) {
+			chunks.push(held.chunk);
+			table.notes.push(held.notes);
+		} else if (reuse != null) chunks.push(reuse.compiling(mi, (): RaiserChunk => compileModuleChunk(table, mi, hostKeepsGlobals)));
+		else chunks.push(compileModuleChunk(table, mi, hostKeepsGlobals));
+	}
 	const set = compileProgramChunk(table, chunks, plan, exported);
 	return { set, notes: table.notes, linkDiagnostics };
 }
