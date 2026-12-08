@@ -1,41 +1,17 @@
-#undef MSOS_BARE
-#undef MS_HEAP_USE_MALLOC
-#define MS_HEAP_USE_MALLOC 0
-#undef MS_ALLOCATOR_H
-#define msHeapAlloc msHeapThreadProbeAlloc
-#define msHeapCalloc msHeapThreadProbeCalloc
-#define msHeapAlloc0 msHeapThreadProbeAlloc0
-#define msHeapRealloc msHeapThreadProbeRealloc
-#define msHeapRealloc0 msHeapThreadProbeRealloc0
-#define msHeapFree msHeapThreadProbeFree
-#define msHeapReset msHeapThreadProbeReset
-#define msHeapThreadRelease msHeapThreadProbeRelease
-#define msHeapThreadFlush msHeapThreadProbeFlush
-#define msHeapTryAllocPages msHeapThreadProbeTryAllocPages
-#define msHeapDeallocPages msHeapThreadProbeDeallocPages
-#define msHeapResetPages msHeapThreadProbeResetPages
-#define msHeapOutOfMemory msHeapThreadProbeOutOfMemory
-#define msThreadAttach msHeapThreadProbeAttach
-#define msHeapReturnIdle msHeapThreadProbeReturnIdle
-#define msHeapReturnUnused msHeapThreadProbeReturnUnused
-#define msHeapIdleWaitMs msHeapThreadProbeIdleWaitMs
-#define msHeapDiscardPages msHeapThreadProbeDiscardPages
-#define msHeapReusePages msHeapThreadProbeReusePages
-#define msHeapFreedTwice msHeapThreadProbeFreedTwice
-#define msHeapKeepFirstPage msHeapThreadProbeKeepFirstPage
-#define msHeapDropFirstPage msHeapThreadProbeDropFirstPage
-#define msHeapShelveEmptied msHeapThreadProbeShelveEmptied
-#define msHeapReleaseEmpty msHeapThreadProbeReleaseEmpty
-#define msHeapReturnOldAt msHeapThreadProbeReturnOldAt
-#define msHeapReleaseHuge msHeapThreadProbeReleaseHuge
-#define msHeapCurrentHandle msHeapThreadProbeCurrentHandle
-#define msHeapReturn msHeapThreadProbeReturn
-#define msHeapAgeEmpties msHeapThreadProbeAgeEmpties
-#include "../../../../runtime/allocator.c"
+#include "runtime/allocator.h"
+#include "runtime/allocatorInternals.h"
+#include <stdint.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <setjmp.h>
+
+#define msHeapCurrent (msHeapCurrentHandle())
 
 /* The clock the heap reads, which is std now: the same clock source, read here for the one turn this file runs itself. */
 static int64_t msHeapNowMs(void) {
@@ -57,11 +33,11 @@ static const char* phase;
 
 static size_t singlePagesGranted;
 #if defined(_WIN32)
-void* msHeapTryAllocPages(size_t bytes) {
+void* msProbeTryAllocPages(size_t bytes) {
     if (bytes == MS_HEAP_PAGE_SIZE) __atomic_add_fetch(&singlePagesGranted, 1, __ATOMIC_RELAXED);
     return VirtualAlloc(NULL, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 }
-void msHeapDeallocPages(void* p, size_t bytes) { (void)bytes; VirtualFree(p, 0, MEM_RELEASE); }
+void msProbeDeallocPages(void* p, size_t bytes) { (void)bytes; VirtualFree(p, 0, MEM_RELEASE); }
 typedef HANDLE probeThread;
 typedef struct { void (*fn)(void*); void* arg; } probeStart;
 static DWORD WINAPI probeTrampoline(LPVOID raw) { probeStart s = *(probeStart*)raw; free(raw); s.fn(s.arg); return 0; }
@@ -71,7 +47,7 @@ static probeThread probeSpawn(void (*fn)(void*), void* arg) {
 }
 static void probeJoin(probeThread t) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }
 static int keepFails;
-int msHeapKeepFirstPage(void* p, size_t bytes) {
+int msProbeKeepFirstPage(void* p, size_t bytes) {
     if (keepFails) return VirtualFree(p, 0, MEM_RELEASE), 0;
     CHECK(VirtualFree(p, bytes, MEM_DECOMMIT) && VirtualAlloc(p, MS_HEAP_PAGE_SIZE, MEM_COMMIT, PAGE_READONLY));
     return 1;
@@ -79,12 +55,12 @@ int msHeapKeepFirstPage(void* p, size_t bytes) {
 static void dropPage(void* p) { VirtualFree(p, 0, MEM_RELEASE); }
 #else
 #include <sys/mman.h>
-void* msHeapTryAllocPages(size_t bytes) {
+void* msProbeTryAllocPages(size_t bytes) {
     if (bytes == MS_HEAP_PAGE_SIZE) __atomic_add_fetch(&singlePagesGranted, 1, __ATOMIC_RELAXED);
     void* p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return p == MAP_FAILED ? NULL : p;
 }
-void msHeapDeallocPages(void* p, size_t bytes) { munmap(p, bytes); }
+void msProbeDeallocPages(void* p, size_t bytes) { munmap(p, bytes); }
 typedef pthread_t probeThread;
 typedef struct { void (*fn)(void*); void* arg; } probeStart;
 static void* probeTrampoline(void* raw) { probeStart s = *(probeStart*)raw; free(raw); s.fn(s.arg); return NULL; }
@@ -95,7 +71,7 @@ static probeThread probeSpawn(void (*fn)(void*), void* arg) {
 static void probeJoin(probeThread t) { pthread_join(t, NULL); }
 #include <unistd.h>
 static int keepFails;
-int msHeapKeepFirstPage(void* p, size_t bytes) {
+int msProbeKeepFirstPage(void* p, size_t bytes) {
     if (keepFails) return munmap(p, bytes), 0;
     size_t first = (size_t)sysconf(_SC_PAGESIZE);
     munmap((unsigned char*)p + first, bytes - first);
@@ -106,41 +82,28 @@ static void dropPage(void* p) { munmap(p, (size_t)sysconf(_SC_PAGESIZE)); }
 #endif
 static int droppedPages;
 static void* releasedWhole;
-void msHeapDropFirstPage(void* p, size_t bytes) {
+void msProbeDropFirstPage(void* p, size_t bytes) {
     (void)bytes;
     CHECK(p != releasedWhole);
     ++droppedPages;
     dropPage(p);
 }
-void msHeapResetPages(void) {}
-_Noreturn void msHeapOutOfMemory(void) { fprintf(stderr, "GUARD-FAIL allocator threads: out of memory\n"); abort(); }
-void msHeapDiscardPages(void* p, size_t bytes) { (void)p; (void)bytes; }
-int msHeapReusePages(void* p, size_t bytes) { (void)p; (void)bytes; return 1; }
-static int attachCalls;
-void msThreadAttach(void) { __atomic_add_fetch(&attachCalls, 1, __ATOMIC_RELAXED); }
+void msProbeResetPages(void) {}
+_Noreturn void msProbeOutOfMemory(void) { fprintf(stderr, "GUARD-FAIL allocator threads: out of memory\n"); abort(); }
+void msProbeDiscardPages(void* p, size_t bytes) { (void)p; (void)bytes; }
+int msProbeReusePages(void* p, size_t bytes) { (void)p; (void)bytes; return 1; }
 
 static unsigned refusals;
 static _Thread_local int expectingRefusal;
 static _Thread_local jmp_buf refusal;
 static _Thread_local int refusedHere;
-_Noreturn void msHeapFreedTwice(void* p) {
+_Noreturn void msProbeFreedTwice(void* p) {
     __atomic_add_fetch(&refusals, 1, __ATOMIC_RELAXED);
     refusedHere = 1;
     if (expectingRefusal) longjmp(refusal, 1);
     fprintf(stderr, "GUARD-FAIL allocator threads %s: the free of %p was refused\n", phase, p);
     abort();
 }
-
-/* The std page layer (-d:allocProbePages) reaches this file's page source and hooks through the msProbe names, so the std big-chunk path and the copy's own code share them. */
-void* msProbeTryAllocPages(size_t bytes) { return msHeapTryAllocPages(bytes); }
-void msProbeDeallocPages(void* p, size_t bytes) { msHeapDeallocPages(p, bytes); }
-void msProbeResetPages(void) { msHeapResetPages(); }
-_Noreturn void msProbeOutOfMemory(void) { msHeapOutOfMemory(); }
-_Noreturn void msProbeFreedTwice(void* p) { msHeapFreedTwice(p); }
-void msProbeDiscardPages(void* p, size_t bytes) { msHeapDiscardPages(p, bytes); }
-int msProbeReusePages(void* p, size_t bytes) { return msHeapReusePages(p, bytes); }
-int msProbeKeepFirstPage(void* p, size_t bytes) { return msHeapKeepFirstPage(p, bytes); }
-void msProbeDropFirstPage(void* p, size_t bytes) { msHeapDropFirstPage(p, bytes); }
 
 /* A return receives everything sent to the owner; `refused` says whether one of those blocks is
  * refused there, on the owner's thread. */
@@ -411,19 +374,20 @@ static void retireAndAdopt(void) {
     CHECK(adoptedReuse > CELLS / 2);
 }
 
-/* M11: a thread's first allocation asks the runtime for its exit release; until that
- * release runs, the thread keeps its region, and its cells freed elsewhere stay safe. */
+/* M11: a thread's first allocation asks the runtime for its exit release; the release runs when
+ * the thread ends and retires its region, and its cells freed elsewhere stay safe. */
+static msHeapHandle* leftOwner;
 static void allocateAndLeave(void* arg) {
     (void)arg;
     for (int i = 0; i < CELLS; ++i) cells[i] = msHeapAlloc(24 + (i % 5) * 16);
     bigs[0] = msHeapAlloc(BIG);
+    leftOwner = msHeapCurrent;
 }
 
 static void foreignThreadExit(void) {
     phase = "foreign thread exit";
-    int attachedBefore = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED);
     probeJoin(probeSpawn(allocateAndLeave, NULL));
-    CHECK(__atomic_load_n(&attachCalls, __ATOMIC_RELAXED) == attachedBefore + 1);
+    CHECK(leftOwner != &msHeapUnattached && msHeapRetired == leftOwner);
     for (int i = 0; i < CELLS; ++i) msHeapFree(cells[i]);
     msHeapFree(bigs[0]);
 }
@@ -582,11 +546,10 @@ static void freeAboveTheBump(void* arg) {
     int withRegion = (int)(intptr_t)arg;
     if (withRegion) msHeapFree(msHeapAlloc(16));
     resetNoRegionBefore = msHeapCurrent == &msHeapUnattached;
-    int attached = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED);
     freeExpectingRefusal(resetCells[5]);
     freeExpectingRefusal(resetCells[9]);
     resetHere = msHeapCurrent;
-    resetAttaches = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED) - attached;
+    resetAttaches = resetNoRegionBefore && msHeapCurrent != &msHeapUnattached;
     msHeapBatch* open = resetHere->open[msHeapOpenSlot(resetOwner)];
     resetBatched = open && open->count;
     msHeapFree(resetAgain);
@@ -834,10 +797,14 @@ static void hugeSecondFreesAreRefused(void) {
 enum { OWNERS = MS_HEAP_OPEN_BATCHES + 1, OWNED = 8 };
 static msHeapHandle* ownerOf[OWNERS];
 static void* owned[OWNERS][OWNED];
+static int ownersReady, ownersGo;
+/* The owners stay alive until the check ends: a thread that ends releases its region, and the next thread would adopt it as its own. */
 static void allocateOwned(void* arg) {
     int i = (int)(intptr_t)arg;
     for (int j = 0; j < OWNED; ++j) owned[i][j] = msHeapAlloc(48);
     ownerOf[i] = msHeapCurrent;
+    __atomic_add_fetch(&ownersReady, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&ownersGo, __ATOMIC_ACQUIRE)) {}
 }
 
 static int blocksPostedTo(msHeapHandle* owner, msHeapBatch* before) {
@@ -868,7 +835,11 @@ static void freeCollidingOwnersWithoutARegion(void* arg) {
 
 static void collidingOwnersKeepTheirBlocks(void) {
     phase = "owners whose batches share an open slot receive only their own blocks";
-    for (int i = 0; i < OWNERS; ++i) probeJoin(probeSpawn(allocateOwned, (void*)(intptr_t)i));
+    probeThread owners[OWNERS];
+    __atomic_store_n(&ownersReady, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&ownersGo, 0, __ATOMIC_RELAXED);
+    for (int i = 0; i < OWNERS; ++i) owners[i] = probeSpawn(allocateOwned, (void*)(intptr_t)i);
+    while (__atomic_load_n(&ownersReady, __ATOMIC_ACQUIRE) != OWNERS) {}
     firstOwner = secondOwner = -1;
     for (int i = 0; i < OWNERS && secondOwner < 0; ++i)
         for (int j = i + 1; j < OWNERS; ++j)
@@ -890,6 +861,8 @@ static void collidingOwnersKeepTheirBlocks(void) {
     collidedFrom = 4;
     probeJoin(probeSpawn(freeCollidingOwnersWithoutARegion, NULL));
     CHECK(blocksPostedTo(first, firstBefore) == 3 && blocksPostedTo(second, secondBefore) == 2);
+    __atomic_store_n(&ownersGo, 1, __ATOMIC_RELEASE);
+    for (int i = 0; i < OWNERS; ++i) probeJoin(owners[i]);
 }
 
 static void hugeReleasedWholeLeavesNoKeptPage(void) {
@@ -920,10 +893,9 @@ static msHeapHandle* firstFreeOwner;
 static void freeFirstWithoutRegion(void* arg) {
     (void)arg;
     firstFreeNoRegionBefore = msHeapCurrent == &msHeapUnattached;
-    int attached = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED);
     msHeapFree(firstFreeBlock);
     firstFreeHere = msHeapCurrent;
-    firstFreeAttaches = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED) - attached;
+    firstFreeAttaches = firstFreeNoRegionBefore && msHeapCurrent != &msHeapUnattached;
     if (firstFreeHere != &msHeapUnattached) {
         msHeapBatch* open = firstFreeHere->open[msHeapOpenSlot(firstFreeOwner)];
         msHeapBatch* posted = __atomic_load_n(&firstFreeOwner->inbox, __ATOMIC_ACQUIRE);
@@ -1011,7 +983,12 @@ static void freeRunOrder(void* arg) {
  * first chunk has room, is not the head and the last run empties it. */
 static void layOutRuns(int rest) {
     msHeapReturnIdle();
-    for (int i = 0; i < RUN_COUNT; ++i) { cells[i] = msHeapAlloc(RUN_SMALL); runUsed[i] = 0; }
+    /* The program this runs in has cells of this class live on this thread; the cells before the first of a fresh chunk are left allocated, so the layout starts on whole chunks. */
+    for (void* p = msHeapAlloc(RUN_SMALL); ; p = msHeapAlloc(RUN_SMALL)) {
+        cells[0] = p;
+        if (p == msHeapSmallData((msHeapSmall*)msHeapPage(p))) break;
+    }
+    for (int i = 0; i < RUN_COUNT; ++i) { if (i) cells[i] = msHeapAlloc(RUN_SMALL); runUsed[i] = 0; }
     runA = (msHeapSmall*)msHeapPage(cells[0]);
     runB = (msHeapSmall*)msHeapPage(cells[RUN_COUNT - 1]);
     CHECK(runA != runB);
@@ -1200,9 +1177,8 @@ static int firstTakeRegionAfter;
 static void takeFirstWithoutRegion(void* arg) {
     (void)arg;
     firstTakeNoRegionBefore = msHeapCurrent == &msHeapUnattached;
-    int attached = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED);
     firstTakeBlock = msHeapAlloc(48);
-    firstTakeAttaches = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED) - attached;
+    firstTakeAttaches = firstTakeNoRegionBefore && msHeapCurrent != &msHeapUnattached;
     firstTakeRegionAfter = msHeapCurrent != &msHeapUnattached;
     msHeapFree(firstTakeBlock);
     msHeapThreadRelease();
