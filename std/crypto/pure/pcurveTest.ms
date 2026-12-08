@@ -344,9 +344,13 @@ test "the x comparison of a double-base sum accepts r = x mod n, accepts r = x -
 		const n = toBytes(o, o.m);
 		const q = ladder(cm, g, edgeScalars(cm)[44]);
 		const scalars = edgeScalars(cm);
+		const aG: Map<int32, Point> = new Map();
+		const bQ: Map<int32, Point> = new Map();
+		for (let i = 1; i < scalars.length; i += 4) aG.set(i, ladder(cm, g, scalars[i]));
+		for (let j = 1; j < scalars.length; j += 5) bQ.set(j, ladder(cm, q, scalars[j]));
 		for (let i = 1; i < scalars.length; i += 4) {
 			for (let j = 1; j < scalars.length; j += 5) {
-				const sum = addPoints(cm, ladder(cm, g, scalars[i]), ladder(cm, q, scalars[j]));
+				const sum = addPoints(cm, aG.get(i) as Point, bQ.get(j) as Point);
 				const xy = isIdentity(cm, sum) ? null : affineBytes(cm, sum);
 				if (xy == null) continue;
 				const r = toBytes(o, reduceBytes(o, xy[0], 0));
