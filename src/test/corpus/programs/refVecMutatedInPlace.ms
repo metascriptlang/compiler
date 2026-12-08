@@ -6,7 +6,7 @@ class Box { items: Vec<Note> = [{ text: "a" }, { text: "b" }, { text: "c" }]; }
 let moduleNotes: Vec<Note> = [{ text: "a" }, { text: "b" }, { text: "c" }];
 function three(): Vec<Note> { return [{ text: "a" }, { text: "b" }, { text: "c" }]; }
 function show(v: Vec<Note>): string { return v.map((n: Note): string => n.text).join(""); }
-function takeLast<T>(this arr: T[]): T { return arr.pop(); }
+function takeLast<T>(this ref arr: Vec<T>): T { return arr.pop(); }
 function viaRef(ref v: Vec<Note>): string { const first = v.shift(); return first.text + v.length.toString(); }
 function viaThisRef(this ref v: Vec<Note>): string { const first = v.shift(); return first.text + v.length.toString(); }
 function viaUser(ref v: Vec<Note>): string { const last = v.takeLast(); return last.text + v.length.toString(); }
