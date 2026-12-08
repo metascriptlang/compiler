@@ -61,7 +61,7 @@ test "dispatchLoopIsStd: the module-queue lock is a Locked gate of std/core/prom
 
 const IO_ACCOUNTING = ["msWorkerIoPending", "msSettleWorkerWork"];
 const IO_ACCOUNTING_THREAD_LOCALS = ["msWorkerTakenWork"];
-const DISPATCH_PROGRAM = [["prog.ms", "function work(): int32 { return 1; }\nconst v = await spawn(() => work());\nconsole.log(`${v}`);\n"]];
+const DISPATCH_PROGRAM = [["prog.ms", "function work(): int32 { return 1; }\nconst v = await spawn(() => work());\nawait sleepAsync(1);\nconsole.log(`${v}`);\n"]];
 
 function definesThreadLocal(text: string, name: string): boolean {
 	for (const line of text.split("\n")) {
@@ -162,7 +162,7 @@ test "dispatchLoopIsStd: the loop channel, its pushes, wake pipe, drains and pum
 	for (const name of CHANNEL_API) assert definesIn(c, name), `${name} is not defined by std/core/promise/loopChannel.cms`;
 	assert definesThreadLocal(c, "msLoopWorkerChannel"), "msLoopWorkerChannel is not a thread-local defined by std/core/promise/loopChannel.cms";
 	assert c.contains("struct msLoopChannel {"), "the channel is not the module's own struct";
-	assert c.contains("msLoopOnce("), "the channel is not opened once";
+	assert c.contains("pthread_once("), "the channel is not opened once";
 }
 
 test "dispatchLoopIsStd: the channel's own-loop test is inline, with no call to msIsLoopThread" {
@@ -176,6 +176,38 @@ test "dispatchLoopIsStd: no call of the channel module tests the error flag, as 
 	const c = moduleC("ZpromiseZloopU43hannelOcms.c", DISPATCH_PROGRAM);
 	assert !c.startsWith("error:"), c;
 	assert !c.contains("MS_UNLIKELY(msErr)"), "a push, drain or wake in the channel module tests msErr: a message queued while a thrown error is in flight is dropped";
+}
+
+function callsWithoutFlagTest(c: string, name: string): boolean {
+	const lines = c.split("\n");
+	let seen = false;
+	for (let i = 0; i < lines.length; i++) {
+		if (!lines[i].contains(`${name}(`) || !lines[i].trim().startsWith(name)) continue;
+		seen = true;
+		if (i + 1 < lines.length && lines[i + 1].contains("MS_UNLIKELY(msErr)")) return false;
+	}
+	return seen;
+}
+
+test "dispatchLoopIsStd: a callback handed to C is a NoThrow parameter, with no Ptr<void> cast and no header shim, and its call tests no error flag" {
+	const loopC = moduleC("ZpromiseZloopOcms.c", DISPATCH_PROGRAM);
+	assert !loopC.startsWith("error:"), loopC;
+	assert callsWithoutFlagTest(loopC, "msOnThreadDestruction"), "msOnThreadDestruction is not called directly, or its call tests msErr";
+	const channelC = moduleC("ZpromiseZloopU43hannelOcms.c", DISPATCH_PROGRAM);
+	assert !channelC.startsWith("error:"), channelC;
+	assert !channelC.contains("msLoopOnce("), "the channel is opened through the msLoopOnce shim";
+	assert callsWithoutFlagTest(channelC, "pthread_once"), "pthread_once is not called directly, or its call tests msErr";
+	assert callsWithoutFlagTest(channelC, "msLoopNoteIoEngine"), "msLoopNoteIoEngine is not called directly, or its call tests msErr";
+	const header = readFile(`${cwd()}/runtime/promise/dispatchMs.h`);
+	assert header.ok;
+	const headerText = header.ok ? header.value : "";
+	assert !headerText.contains("msLoopOnce") && !headerText.contains("msLoopChannelInit"), "runtime/promise/dispatchMs.h still holds the msLoopOnce shim";
+	for (const file of ["loop", "loopChannel"]) {
+		const source = readFile(`${cwd()}/std/core/promise/${file}.cms`);
+		assert source.ok;
+		const text = source.ok ? source.value : "";
+		assert !text.contains("threadDestroy as Ptr<void>") && !text.contains("poll as Ptr<void>)") && !text.contains("poll: Ptr<void>"), `std/core/promise/${file}.cms hands a callback to C as Ptr<void>`;
+	}
 }
 
 test "dispatchLoopIsStd: the kept dispatcher C holds no loop channel and defines the channel names only in its Windows half" {
