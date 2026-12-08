@@ -2,6 +2,6 @@
 // --tests-in-dir` from the repository root: on an AVX2 host the vector ChaCha20 and Poly1305 kernels take their 128-bit and
 // scalar paths. The unmasked run is cDiffTests.cms.
 
-import "../../../../std/crypto/pure/hwNativeTest";
+import "./cpuCapMaskTest";
 import "./chacha20SimdKernelDiffTest";
 import "./poly1305x64KernelDiffTest";

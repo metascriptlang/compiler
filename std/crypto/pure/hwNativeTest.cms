@@ -1,7 +1,4 @@
 import { pureCpuFeatures, portableForced } from "./hw";
-import { env } from "std/process";
-
-const avx2Feature = 128;
 
 test "MS_CRYPTO_PORTABLE turns every hardware path off" {
 	const features = pureCpuFeatures();
@@ -9,6 +6,6 @@ test "MS_CRYPTO_PORTABLE turns every hardware path off" {
 	if (portableForced()) assert features == 0;
 }
 
-test "MS_CRYPTO_CPUCAP=~0x80 clears the AVX2 tier" {
-	if (env.get("MS_CRYPTO_CPUCAP") == "~0x80") assert (pureCpuFeatures() & avx2Feature) == 0;
+test "the features are tiers the header names, however MS_CRYPTO_CPUCAP is set" {
+	assert (pureCpuFeatures() & ~255) == 0;
 }
