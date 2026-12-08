@@ -1280,8 +1280,12 @@ when (!solana && !wasm && !emcc) {
 		when (!bare) {
 			const owner = msHeapOwnerRead(base);
 			const here = a.regionHandle;
-			if (owner != here || here == null) {
+			if (owner != here) {
 				freeRemote(here, owner, q, size);
+				return;
+			}
+			if (unlikely(here == null)) {
+				freeSlow(q);
 				return;
 			}
 		}
