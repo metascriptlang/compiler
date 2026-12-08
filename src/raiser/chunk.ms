@@ -11,7 +11,7 @@ import { utf8String } from "std/core/string/bytes";
 import { Buffer } from "std/core/buffer";
 
 export const CHUNK_IMPORT_BASE: int32 = 32768;
-export const CHUNK_MAGIC = "RCK7";
+export const CHUNK_MAGIC = "RCK8";
 
 // The code a function was compiled to before layout, with what layout and the linker read beside it.
 export interface RaiserFunctionSource {
@@ -898,12 +898,12 @@ test "a chunk keeps the extent of an inline field and refuses a chunk of the pre
 	const back = getClassType(new ChunkReader(w.bytes, 0, w.bytes.length as int32));
 	assert back.placement.extents[0] == 0 && back.placement.extents[1] == 12 && back.placement.offsets[1] == 8 && back.placement.mems[1] == MemKind.Block;
 	const old = new ChunkWriter();
-	putText(old, "RCK6");
+	putText(old, "RCK7");
 	let message = "";
 	try {
 		readChunk(new ChunkReader(old.bytes, 0, old.bytes.length as int32));
 	} catch (e) {
 		message = (e as Error).message;
 	}
-	assert message.includes("no RCK7 chunk"), message;
+	assert message.includes("no RCK8 chunk"), message;
 }
