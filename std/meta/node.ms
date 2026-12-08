@@ -287,6 +287,7 @@ export enum BuiltinKind {
 	None,
 	Array,
 	AsBytes,
+	AtomicCell,
 	BoxArc,
 	BoxLocked,
 	BoxRefArray,
@@ -411,6 +412,7 @@ export class Symbol {
 	nativeName: string;
 	exportName: string;
 	codegenDecl: string;  // @codegenDecl: the C declaration pattern, $1 the type, $2 the name, $3 a function's parameters
+	errorReason: string;  // @error on an onCopy: why a copy is refused, "" for a callable hook
 	builtinKind: BuiltinKind;
 	symFlags: BitSet<SymbolFlag>;
 	defaultParams: Unowned<Node>[];

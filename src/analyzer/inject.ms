@@ -48,7 +48,7 @@ import { respanOver } from "../transform/lowering/spanLower";
 import { isLastReadCfgNodeCached, clearCfgCache, createCfgCache } from "./cfg";
 import { checkSource, checkProgram } from "../checker/checkPass";
 import { parseSource } from "../parser/statements/validation";
-import { liftDestructors } from "../transform/lowering/destructorLifting";
+import { liftDestructors, userHookOf } from "../transform/lowering/destructorLifting";
 import { checkedCtx, bindCStd } from "../transform/testUtil";
 
 // ===== DRC Modes (standard ProcessMode parity) =====
@@ -665,6 +665,11 @@ function mayGrowCellOf(source: Node, call: Node, dctx: DrcContext): boolean {
 	return t != null && t.kind == TypeKind.Ref && t.typeReturn != null && skipModifier(t.typeReturn)!.kind == TypeKind.Array && mayWrite(dctx.writes, call, [APPEND_SLOT], dctx.callerDefs);
 }
 
+function isRawAddress(view: Node): boolean {
+	const t = view.nodeType != null ? skipModifier(view.nodeType) : null;
+	return t != null && t.kind == TypeKind.Ptr;
+}
+
 // A view reads the buffer of the array or string it was cut from, and a copy of a string or a value array
 // is a new buffer, so the call gets a view cut from the copy, which lives to the end of the scope.
 function rebaseViewOnKeptSource(view: Node, dctx: DrcContext, call: Node): Node {
@@ -676,7 +681,7 @@ function rebaseViewOnKeptSource(view: Node, dctx: DrcContext, call: Node): Node 
 	const rebuilt = respanOver(view, spanLocalDefinition(dctx.callerDefs), (held: Node): Node => {
 		const source = cloneTargetIfPure(held);
 		if (source == null) throw new Error("internal: the source of the view argument at " + held.location.line + ":" + held.location.column + " is not a pure path");
-		const kept = mayGrowCellOf(source, call, dctx) ? makeHiddenDeref(source, source.location) : source;
+		const kept = !isRawAddress(view) && mayGrowCellOf(source, call, dctx) ? makeHiddenDeref(source, source.location) : source;
 		const copy = keepArgumentAlive(kept, dctx, call);
 		if (copy === kept) throw new Error("internal: the source of the view argument at " + held.location.line + ":" + held.location.column + " was not copied");
 		return copy;
@@ -884,12 +889,20 @@ function unavailableCopyRoot(t: Type, depth: int32): Type {
 	return t;
 }
 
+function declaredCopyError(root: Type): string {
+	const hook = userHookOf(root, AttachedOp.AttachedAsgn);
+	return hook != null ? hook.errorReason : "";
+}
+
 function reportUnavailableCopy(srcExpr: Node, rcInfo: RcInfo, viaDup: boolean, dctx: DrcContext): void {
 	const op = viaDup && rcInfo.dupFn != null ? null : rcInfo.copyFn;
 	if (op == null || !hasFlag(op, SymbolFlag.UnavailableOp) || dctx.ctx.checkerCtx == null || srcExpr.nodeType == null) return;
 	const root = unavailableCopyRoot(srcExpr.nodeType, 0);
 	const held = root == srcExpr.nodeType ? "" : `'${typeDisplayName(srcExpr.nodeType)}' holds a value of '${typeDisplayName(root)}', and `;
-	const message = `cannot copy '${moveSourceText(srcExpr)}': ${held}'${typeDisplayName(root)}' declares onDestroy and no onCopy, so each copy would run onDestroy — make this its last use, pass it with 'move', or declare onCopy`;
+	const declared = declaredCopyError(root);
+	const message = declared != ""
+		? `cannot copy '${moveSourceText(srcExpr)}': ${held}'${typeDisplayName(root)}' cannot be copied — ${declared}`
+		: `cannot copy '${moveSourceText(srcExpr)}': ${held}'${typeDisplayName(root)}' declares onDestroy and no onCopy, so each copy would run onDestroy — make this its last use, pass it with 'move', or declare onCopy`;
 	dctx.ctx.checkerCtx.errors.push({
 		message, line: srcExpr.location.line, column: srcExpr.location.column, fatal: false,
 	});
@@ -1194,7 +1207,9 @@ function reportUnsharableMove(srcExpr: Node, dctx: DrcContext): boolean {
 	const op = sinkClassify(srcExpr.nodeType, dctx).copyFn;
 	if (op == null || !hasFlag(op, SymbolFlag.UnavailableOp) || dctx.ctx.checkerCtx == null || srcExpr.nodeType == null) return false;
 	const root = unavailableCopyRoot(srcExpr.nodeType, 0);
-	const message = `cannot move '${moveSourceText(srcExpr)}' out of its slot: '${typeDisplayName(srcExpr.nodeType)}' holds a non-null reference, so the slot cannot be left empty, and '${typeDisplayName(root)}' declares onDestroy and no onCopy, so the slot cannot keep a copy — make the slot nullable, or declare onCopy`;
+	const declared = declaredCopyError(root);
+	const cannotCopy = declared != "" ? `'${typeDisplayName(root)}' cannot be copied (${declared})` : `'${typeDisplayName(root)}' declares onDestroy and no onCopy`;
+	const message = `cannot move '${moveSourceText(srcExpr)}' out of its slot: '${typeDisplayName(srcExpr.nodeType)}' holds a non-null reference, so the slot cannot be left empty, and ${cannotCopy}, so the slot cannot keep a copy — make the slot nullable${declared != "" ? "" : ", or declare onCopy"}`;
 	dctx.ctx.checkerCtx.errors.push({
 		message, line: srcExpr.location.line, column: srcExpr.location.column, fatal: false,
 	});

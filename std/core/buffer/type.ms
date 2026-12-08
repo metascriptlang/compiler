@@ -1,31 +1,18 @@
 import { ArrayBuffer, Uint8Array } from "../typed/core";
 import { decodeUtf8 } from "../typed/utf8";
+import { fillsRange, kMaxLength, lowByte, receivedText } from "./codec";
+
+when (c) {
+	extern function cMemset(p: Ptr<uint8>, value: int32, size: uint64): Ptr<uint8> from "memset";
+}
 
 export interface BufferJson {
 	type: string;
 	data: number[];
 }
 
-export const kMaxLength: number = 2147483647;
-
-function separated(text: string): string {
-	let out = "";
-	let i = text.length;
-	const start = text.startsWith("-") ? 1 : 0;
-	while (i >= start + 4) {
-		out = `_${text.slice(i - 3, i)}${out}`;
-		i -= 3;
-	}
-	return `${text.slice(0, i)}${out}`;
-}
-
-function received(value: number): string {
-	const wholeAndLarge = value - value == 0 && value % 1 == 0 && (value > 4294967296 || value < -4294967296);
-	return wholeAndLarge ? separated(`${value}`) : `${value}`;
-}
-
 function sizeOutOfRange(size: number): RangeError {
-	return new RangeError(`The value of "size" is out of range. It must be >= 0 && <= ${kMaxLength}. Received ${received(size)}`);
+	return new RangeError(`The value of "size" is out of range. It must be >= 0 && <= ${kMaxLength}. Received ${receivedText(size)}`);
 }
 
 @inline
@@ -66,6 +53,28 @@ export class Buffer extends Uint8Array {
 		return this.subarray(begin, end);
 	}
 
+	@inline
+	fill(value: number, offset: number = 0, end: number = this.length): Buffer {
+		const length = this.length;
+		// The constant bounds let both `as int64` drop their range check in --release and the round trip test whole numbers without a libm call.
+		if (offset >= 0 && offset < end && end <= length && end <= 2147483647 && offset <= 2147483647) {
+			const from = offset as int64;
+			const to = end as int64;
+			if ((from as number) == offset && (to as number) == end) {
+				const byte = lowByte(value);
+				when (c) {
+					const into: Span<uint8> = this;
+					cMemset(((into as Ptr<void>) as Ptr<uint8>) + from, byte as int32, (to - from) as uint64);
+				} else {
+					super.fill(byte, offset, end);
+				}
+				return this;
+			}
+		}
+		fillsRange(offset, end, length);
+		return this;
+	}
+
 	toString(): string {
 		return decodeUtf8(this);
 	}
@@ -79,7 +88,8 @@ export class Buffer extends Uint8Array {
 }
 
 function clampIndex(index: number, length: number): number {
-	const whole = index < 0 ? Math.ceil(index) : Math.floor(index);
+	const whole = Math.trunc(index);
 	if (whole < 0) return whole + length < 0 ? 0 : whole + length;
-	return whole > length ? length : whole;
+	if (whole > length) return length;
+	return whole == whole ? whole + 0 : 0;
 }

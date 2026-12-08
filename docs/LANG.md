@@ -3362,14 +3362,14 @@ result as owned.
 ```typescript
 import { Atomic, MemoryOrder } from "std/atomic";
 
-let hits: Atomic<int32> = { value: 0 };
+let hits = Atomic.create<int32>(0);
 hits.fetchAdd(1 as int32);
 let seen = 1 as int32;
 const won = hits.compareExchange(seen, 9 as int32, MemoryOrder.AcquireRelease);
 console.log(hits.load(), won, seen); // 9 true 1
 ```
 
-`Atomic<T>` is a struct with one field, `value`, which is the C11 `_Atomic` type of `T`'s width on
+`Atomic<T>` is a struct with one private field, `value` (`hits.value` and the literal `{ value: 0 }` outside `std/atomic` are `'value' is a private field of 'Atomic'`), built with the static extension `Atomic.create<T>(value)`. The field is the C11 `_Atomic` type of `T`'s width on
 C and a plain `T` on JS and the Raiser (one thread). Operations are extension functions, each with a
 memory order that defaults to `MemoryOrder.SequentiallyConsistent`: `load`, `store`, `exchange`, `compareExchange`
 and `compareExchangeWeak` for every `T`, and `fetchAdd`, `fetchSub`, `fetchAnd`, `fetchOr`, `fetchXor`
@@ -3387,19 +3387,20 @@ with `MemoryOrder.Acquire` assembles to `ldapr w0, [x8]`, measured on m1m arm64)
 Raiser the order is ignored. `fetchAdd` and `fetchSub` wrap at the width of `T` on every backend, as
 C11 does: `int32` 2147483647 plus 1 is -2147483648, `uint8` 255 plus 1 is 0, `uint64` 2^64-1 plus 2
 is 1, and the subtractions return to the start. A local cell needs an
-initializer (`{ value: 0 }`, `{ value: false }`), because a `ref` receiver counts as a read.
+initializer (`Atomic.create<int32>(0)`, `Atomic.create<boolean>(false)`), because a `ref` receiver counts as a read.
+
+A cell is not copyable: its `onCopy` is declared `@error("…")`, a std-only decorator that marks the copy unavailable, so the analyzer refuses each copy that is not a last use and prints the declared reason (`cannot copy 'a': 'Atomic<int32>' cannot be copied — an Atomic<T> is one cell that threads share …`). A struct holding a cell is refused the same way (`'Holder' holds a value of 'Atomic<int32>', and …`). A `ref` parameter, `Atomic.create` in a literal and a last use stay accepted. The JS backend runs no analyzer, so it accepts the copy.
+
+A module `let` of `Atomic<T>` is shared across threads without a lock when it is used only as the receiver of its operations, from a `spawn` thunk, a routine a thunk calls, an actor handler or a `Sendable` function. The cell type is the struct marked `@builtin("AtomicCell")`; the exemption is the receiver of a routine declared in `std/atomic` whose first parameter is the cell, and nothing else. Every other use from code another thread runs is refused with `module state crosses threads only as a const value, a Locked<T> or an Arc<T>, or an Atomic<T> used through its operations`: a whole-cell write, a copy, a field read, a cell inside a struct (`w.c.fetchAdd(1)`), and a plain `let n: int32`, which stays refused like every other mutable module `let`. Measured 2026-12-07 on a rtx Linux candidate: `src/test/c/atomicCellGate.ms` 3 pass (the old compiler 0 of 3), corpus `atomicCellAcrossThreads` (4 threads of 100000 `fetchAdd` print `400000|true`) 6 pass on c, danger, js, esm, raiser and parity, the same program built `--sanitize=thread --cc=clang` printed `400000|true` three times with no ThreadSanitizer report, and `hcrAtomicCell` keeps the count across a reload (`401`, then `402` after reload, then `802` after 400 more from four threads). Not measured: macOS, a pointer or enum `T`.
 
 Measured 2026-12-06 on m1m (macOS arm64) with a tree whose std holds the module: lang tests
 `atomicCell` (12 pass: every operation on `int32`, `uint64`, `boolean`, a failing and a succeeding
 compare-exchange, the derived failure order, the other widths), `src/test/c/atomicCellEmit.ms` (3
 pass: `--danger` emits `_Atomic int32_t value;`, `return atomic_load_explicit((&((*a_p0).value)),
 __call_6_1_);` and a `static inline memory_order lower__…`), and corpus `atomicCellOperations` (c, danger, js, esm,
-raiser identical, with the wrap lines `2147483647|-2147483648|-2147483648|2147483647`, `255|0|0|255` and `18446744073709551615|1|1|18446744073709551615`; the SAN lane, ASan with the DRC ledger, passes). Not covered, each measured to fail
+raiser identical, with the wrap lines `2147483647|-2147483648|-2147483648|2147483647`, `255|0|0|255` and `18446744073709551615|1|1|18446744073709551615`; the SAN lane, ASan with the DRC ledger, passes). The private cell, `create` and the unavailable copy were measured 2026-12-07 on a rtx Linux candidate: lang `atomicCell` 12 pass on C and `--target=js`, `atomicCellEmit` 3 pass, corpus `atomicCellOperations` 6 pass (c, danger, js, esm, raiser, parity), and `src/test/c/atomicCopyRefused.ms` 8 pass (a plain `let`, a holder literal, a holder copy and a module `let` refused on C and the Raiser; the old compiler passed 2 of 8). Not covered, each measured to fail
 or not tried:
 
-- **A cell reached from `spawn`.** An `Arc<Counter>` holding a cell is refused (`cannot pass an
-  argument to a 'ref' or 'out' parameter through 'Arc<T>' — SHARE is immutable`), and a module `let`
-  is refused by the thread-crossing gate, so no test runs two threads on one cell yet.
 - **A raw `_Atomic` field of an `extern struct`.** `atomic_load_explicit<int32>(view.n, order)` with
   `n: Cell<int32>` is `Argument type mismatch in 'atomic_load_explicit' arg 0: got AtomicInt32,
   expected ref <kind:Conditional>`; the operations take only `Atomic<T>`.
@@ -5969,6 +5970,7 @@ function run(t: Table, p: Ptr<void>): void { t.visit(p); }   // no test after th
 
 - A function value converts to `NoThrow<F>` only where the checker sees it raise nothing: a module function, an extern without `@throws`, or a lambda whose body raises nothing. One that throws, calls a raiser or is marked `@throws` is refused naming the cause; a function value of unknown raises (a `CFunction<F>` parameter) is refused. `x as NoThrow<F>` asserts it, unchecked.
 - The refusal runs at every slot site tested: argument (generic and not), `return`, array element and `push`, default parameter, nested literal field, both arms of a conditional, both sides of `??`, class field initializer, assignment to a variable or a field.
+- An `extern` call that is handed a function value tests the error flag afterwards unless the extern's parameter at that position is `NoThrow<F>`; a parameter typed `CFunction<F>` keeps the test, because the extern may call a value that raises. Measured on rtx: `atexit(hook)` through a `NoThrow<CFunction<() => void>>` parameter, by plain conversion and by `as NoThrow<...>`, emits no `msErr` test; through a `CFunction` parameter it emits one.
 - A `NoThrow<F>` value converts to `F`. `Box<NoThrow<F>>` and `Box<F>`, and `NoThrow<F>[]` and `F[]`, are distinct and refused in both directions. A generic struct field `NoThrow<CFunction<(x: T) => void>>` holds the quiet function through each instance.
 - `type Wrap<F> = NoThrow<F>` is refused (`NoThrow<F> takes a function type, got 'F'`), as `CFunction<F>` and `Sendable<F>` refuse a type parameter.
 - The verdict is read off the callee expression's type: field, parameter, local, cast, `!`, an `if` narrowing and a call result.

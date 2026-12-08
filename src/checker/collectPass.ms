@@ -301,6 +301,7 @@ export function applyDecoratedInfo(ctx: CheckerContext, node: Node): void {
 	const named = staticMember == null ? lookupSymbol(ctx.table, declName) : null;
 	if (staticMember == null && named == null) return;
 	const sym = staticMember ?? declaredSymbolOf(dd.decoratedNode, named!);
+	declareHookError(ctx, dd, sym);
 	const info = extractDecoratorInfo(ctx, node);
 	const handlerName = reloadHandlerExportName(ctx, dd, sym, declName);
 	const exportName = handlerName != "" ? handlerName : exportNameRejected ? "" : info.exportName;
@@ -486,6 +487,30 @@ function turnChecksOff(ctx: CheckerContext, dd: DecoratedDeclData): void {
 	if (routineFlagSet(fd.fnFlags).has(RoutineFlag.ChecksOff)) return;
 	fd.fnFlags = fd.fnFlags == "" ? "checksOff" : fd.fnFlags + "|checksOff";
 	routineFlagSet(fd.fnFlags);
+}
+
+// `@error("reason")` on an onCopy marks the copy unavailable: the analyzer refuses each copy that needs it and prints the reason.
+function declareHookError(ctx: CheckerContext, dd: DecoratedDeclData, sym: Symbol): void {
+	const dec = decoratorNamed(dd.decorators, "error");
+	if (dec == null) return;
+	const problem = ctx.modulePath != "" && isOutsideResolvedStd(ctx, ctx.modulePath)
+		? `@error is reserved for the standard library, and '${ctx.modulePath}' is not one of its modules`
+		: errorHookMisuse(dec.data as MacroInvocationData, dd.decoratedNode);
+	if (problem != "") {
+		addError(ctx, problem, dec.location.line, dec.location.column);
+		return;
+	}
+	sym.errorReason = ((dec.data as MacroInvocationData).macroArgs[0].data as StringLiteralData).value;
+}
+
+function errorHookMisuse(md: MacroInvocationData, decorated: Node): string {
+	if (md.macroArgs.length != 1 || md.macroArgs[0].kind != NodeKind.StringLiteral) return "@error takes one string literal: the reason a copy is refused";
+	const fn = exportedFunctionOf(decorated);
+	if (fn == null) return "@error applies to an onCopy extension";
+	const fd = fn.data as FunctionDeclData;
+	if (fd.fnName != "onCopy" || getExtTypeName(fd.fnFlags) == "" || isStaticExtensionFlag(fd.fnFlags)) return "@error applies to an onCopy extension";
+	if (fd.fnBody == null) return "@error needs an onCopy with a body";
+	return "";
 }
 
 function checksOffMisuse(md: MacroInvocationData, decorated: Node): string {

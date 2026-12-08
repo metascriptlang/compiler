@@ -3,6 +3,8 @@ export class TaAbsentProbes {
 	revision: int32;
 	paths: HashSet<string>;
 	diskProbes: int32;
+	resolved: HashSet<int32>;
+	moduleResolutions: int32;
 }
 
 export function createAbsentProbes(): TaAbsentProbes {
@@ -11,6 +13,8 @@ export function createAbsentProbes(): TaAbsentProbes {
 		revision: -1,
 		paths: new HashSet<string>(),
 		diskProbes: 0,
+		resolved: new HashSet<int32>(),
+		moduleResolutions: 0,
 	};
 }
 
@@ -25,21 +29,20 @@ export function leaveCheckProbes(probes: TaAbsentProbes): void {
 	probes.depth -= 1;
 	if (probes.depth == 0) {
 		probes.paths = new HashSet<string>();
+		probes.resolved = new HashSet<int32>();
 	}
 }
 
-function inCheckAt(
-	probes: TaAbsentProbes,
-	revision: int32,
-): HashSet<string> | null {
+function inCheckAt(probes: TaAbsentProbes, revision: int32): boolean {
 	if (probes.depth == 0) {
-		return null;
+		return false;
 	}
 	if (probes.revision != revision) {
 		probes.revision = revision;
 		probes.paths = new HashSet<string>();
+		probes.resolved = new HashSet<int32>();
 	}
-	return probes.paths;
+	return true;
 }
 
 export function knownAbsentAt(
@@ -47,8 +50,7 @@ export function knownAbsentAt(
 	path: string,
 	revision: int32,
 ): boolean {
-	const paths = inCheckAt(probes, revision);
-	return paths != null && paths.has(path);
+	return inCheckAt(probes, revision) && probes.paths.has(path);
 }
 
 export function recordAbsentAt(
@@ -56,14 +58,35 @@ export function recordAbsentAt(
 	path: string,
 	revision: int32,
 ): void {
-	const paths = inCheckAt(probes, revision);
-	if (paths != null) {
-		paths.add(path);
+	if (inCheckAt(probes, revision)) {
+		probes.paths.add(path);
+	}
+}
+
+export function importsResolvedAt(
+	probes: TaAbsentProbes,
+	fileId: int32,
+	revision: int32,
+): boolean {
+	return inCheckAt(probes, revision) && probes.resolved.has(fileId);
+}
+
+export function recordImportsResolvedAt(
+	probes: TaAbsentProbes,
+	fileId: int32,
+	revision: int32,
+): void {
+	if (inCheckAt(probes, revision)) {
+		probes.resolved.add(fileId);
 	}
 }
 
 export function recordDiskProbe(probes: TaAbsentProbes): void {
 	probes.diskProbes += 1;
+}
+
+export function recordModuleResolution(probes: TaAbsentProbes): void {
+	probes.moduleResolutions += 1;
 }
 
 test "an absent path is known only inside the check and at the revision it was probed at" {
@@ -84,6 +107,23 @@ test "an absent path is known only inside the check and at the revision it was p
 	assert !knownAbsentAt(probes, "/a.ms", 4);
 	enterCheckProbes(probes);
 	assert !knownAbsentAt(probes, "/a.ms", 4);
+	leaveCheckProbes(probes);
+}
+
+test "a module's imports are known resolved only inside the check and at the revision they were resolved at" {
+	const probes = createAbsentProbes();
+	recordImportsResolvedAt(probes, 7, 3);
+	assert !importsResolvedAt(probes, 7, 3);
+	enterCheckProbes(probes);
+	recordImportsResolvedAt(probes, 7, 3);
+	assert importsResolvedAt(probes, 7, 3);
+	assert !importsResolvedAt(probes, 8, 3);
+	assert !importsResolvedAt(probes, 7, 4);
+	recordImportsResolvedAt(probes, 7, 4);
+	leaveCheckProbes(probes);
+	assert !importsResolvedAt(probes, 7, 4);
+	enterCheckProbes(probes);
+	assert !importsResolvedAt(probes, 7, 4);
 	leaveCheckProbes(probes);
 }
 

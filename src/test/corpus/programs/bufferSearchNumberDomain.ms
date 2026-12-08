@@ -1,5 +1,4 @@
 // @stdout: search numbers ok
-// @skip-js: the js Buffer is an Array, whose indexOf compares the value as is instead of searching for its byte
 // note: a byte search reads its value as Node does, the low byte of the value truncated (NaN, an infinity and a whole multiple of 256 search for 0, wide values wrap), and reads a NaN offset as the start of its direction and an offset past the end as the end, with no RangeError.
 
 function check(name: string, ok: boolean): boolean {

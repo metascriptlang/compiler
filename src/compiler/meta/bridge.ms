@@ -4484,6 +4484,7 @@ function makeSymbol(name: string, kind: SymbolKind): Symbol {
 		nativeName: "",
 		exportName: "",
 		codegenDecl: "",
+		errorReason: "",
 		builtinKind: BuiltinKind.None,
 		symFlags: 0 as BitSet<SymbolFlag>,
 		defaultParams: [],

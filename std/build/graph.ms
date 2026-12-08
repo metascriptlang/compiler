@@ -20,7 +20,7 @@ export interface LazyPath {
 	producer: BuildNode | null;
 }
 
-export enum ArgKind { Text, File, OutputFile, OutputDir, DepFile }
+export enum ArgKind { Text, File, OutputFile, OutputDir, DepFile, SystemLib, PkgConfigLib, PkgConfigLibForced }
 
 export interface CommandArg {
 	kind: ArgKind;
@@ -421,6 +421,19 @@ export function addIncludePath(this c: Compile, dir: LazyPath): void {
 
 export function addCMacro(this c: Compile, name: string, value: string): void {
 	addCompileText(c, `--passC=-D${carried("addCMacro", `${name}=${value}`)}`);
+}
+
+export enum UsePkgConfig { No, Yes, Force }
+
+export interface LinkSystemLibraryOptions {
+	usePkgConfig?: UsePkgConfig;
+}
+
+const SYSTEM_LIB_KINDS = [ArgKind.SystemLib, ArgKind.PkgConfigLib, ArgKind.PkgConfigLibForced];
+
+export function linkSystemLibrary(this c: Compile, name: string, o: LinkSystemLibraryOptions = {}): void {
+	const kind = SYSTEM_LIB_KINDS[(o.usePkgConfig ?? UsePkgConfig.Yes) as int32];
+	c.argv.push({ kind, text: carried("linkSystemLibrary", name), path: null });
 }
 
 export type Arg = string | LazyPath | Executable;

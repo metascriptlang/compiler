@@ -1026,6 +1026,49 @@ function isPidConst(dispatchRegistry: DispatchRegistry, sym: Symbol): boolean {
 	return ok;
 }
 
+function atomicCellStruct(t: Type | null): Symbol | null {
+	let cur = t;
+	for (let depth = 0; cur != null && depth < 8; depth += 1) {
+		if (cur.sym != null && cur.sym.builtinKind == BuiltinKind.AtomicCell) return cur.sym;
+		if (cur.kind == TypeKind.GenericInstance && cur.typeExtra != null) cur = cur.typeExtra;
+		else if ((cur.kind == TypeKind.Ref || cur.kind == TypeKind.Var) && cur.typeReturn != null) cur = cur.typeReturn;
+		else return null;
+	}
+	return null;
+}
+
+function peelAddr(n: Node): Node {
+	let cur = peelView(n);
+	while (cur.kind == NodeKind.HiddenAddr) cur = peelView((cur.data as HiddenDerefData).expr);
+	return cur;
+}
+
+// The one use of an atomic cell that threads may share: the receiver of a routine its own module declares
+// whose first parameter is the cell, the identifier being module state. Any other use of the cell (a write
+// of the whole cell, a copy, a field read, a hand-off) stays what isConstantValue says of a mutable module let.
+function firstParamType(sym: Symbol, decl: Node): Type | null {
+	if (decl.paramSyms != null && decl.paramSyms!.length > 0) return decl.paramSyms![0].symbolType;
+	const t = sym.symbolType;
+	return t != null && t.kind == TypeKind.Function && t.typeChildren.length > 0 ? t.typeChildren[0] : null;
+}
+
+export function cellOperationReceiver(call: Node): Node | null {
+	const recv = receiverOf(call);
+	const sym = call.resolvedSym;
+	if (recv == null || !isRoutine(sym)) return null;
+	const id = peelAddr(recv);
+	if (id.kind != NodeKind.Identifier || id.resolvedSym == null) return null;
+	const cell = id.resolvedSym!;
+	if (!isModuleState(cell) || atomicCellStruct(cell.symbolType) == null) return null;
+	const decl = unpackDecl(sym!.declNode);
+	if (decl == null) return null;
+	const cellType = atomicCellStruct(cell.symbolType);
+	const firstType = atomicCellStruct(firstParamType(sym!, decl));
+	if (cellType == null || firstType == null) return null;
+	const routine = sym!.instantiatedFrom != null ? sym!.instantiatedFrom! : sym!;
+	return routine.modulePath == firstType.modulePath && firstType.modulePath == cellType.modulePath ? id : null;
+}
+
 function builtFresh(dispatchRegistry: DispatchRegistry, sym: Symbol): boolean {
 	const known = freshConsts.get(sym);
 	if (known != null) return known;
@@ -1462,6 +1505,16 @@ function receiverEffect(dispatchRegistry: DispatchRegistry, recv: Node | null, e
 	return walkEffect(dispatchRegistry, recv, e);
 }
 
+function cellOperationEffect(dispatchRegistry: DispatchRegistry, call: Node, e: Effect): EffectCause | null {
+	const c = callEffect(dispatchRegistry, call, e);
+	if (c != null) return c;
+	for (const arg of (call.data as CallExprData).arguments) {
+		const a = walkEffect(dispatchRegistry, arg, e);
+		if (a != null) return a;
+	}
+	return null;
+}
+
 function messageOperandsEffect(dispatchRegistry: DispatchRegistry, call: Node, e: Effect): EffectCause | null {
 	const c = receiverEffect(dispatchRegistry, receiverOf(call), e);
 	if (c != null) return c;
@@ -1788,6 +1841,7 @@ export function walkEffect(dispatchRegistry: DispatchRegistry, node: Node | null
 	if (isRoutineNode(node)) return walkNestedRoutine(dispatchRegistry, node, e);
 	if (e == Effect.RunsElsewhere && node.kind == NodeKind.CallExpr && isMessageToAnotherActor(node)) return cause(node, "messages an actor");
 	if ((e == Effect.Suspends || e == Effect.Throws || reachesModuleState(e)) && node.kind == NodeKind.CallExpr && isMessageToAnotherActor(node)) return messageOperandsEffect(dispatchRegistry, node, e);
+	if (reachesModuleState(e) && node.kind == NodeKind.CallExpr && cellOperationReceiver(node) != null) return cellOperationEffect(dispatchRegistry, node, e);
 	if (e == Effect.Throws && node.kind == NodeKind.TryCatchStmt) return tryStmtThrows(dispatchRegistry, node.data as TryCatchStmtData);
 	if (e == Effect.Throws && node.kind == NodeKind.CallExpr && isNumberToString(node)) return numberToStringThrows(dispatchRegistry, node);
 	const here: EffectCause | null = match (node.kind) {

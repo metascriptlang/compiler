@@ -407,6 +407,8 @@ Measured 2026-11-06 with the host's copied compiler: m1m (Darwin arm64), default
 
 Measured per-file costs of edit-loop checks, and the checks that do not fit the 60 s budget (`src/test/CLAUDE.md` §Edit loop).
 
+- **The whole project-config file, 2026-12-07:** `msc run --target=raiser src/test/projectConfigCommands.ms <candidate>` on a candidate of tree `43a7fc89ee99` (main `94d36bb7838` plus `linkSystemLibrary`), rtx, 8 declared cores beside three gates: **233 pass, 0 FAIL, 520 s**. In the edit loop run one group by its flag instead (`--build-correctness`, `--project-binding`, `--generated-entry`, `--command-env-cache`, `--c-sources`, `--system-library`, `--linked-library`); the whole file belongs to the `boundary` lane. The groups' own times were not measured.
+
 - **Module-pass checker pins, 2026-12-05:** `./msc test src/test/c/modulePassDiagnostics.ms --tests-in-dir` on a candidate of `wt/fix-macro-wire-tag-segments` (main `7b3224727df` plus the slice), rtx, 8 declared cores: **7 tests, 75 s** runner. A slow check: each test checks a small project with std twice (with and without the pass); in the edit loop run it only when the macro wire or module passes change. Load uncontrolled.
 
 - **The whole handoff index, 2026-11-21:** `./msc test src/test/handoff/index.ms --tests-in-dir` on a candidate of main `bd77269e5c0` plus the `wt/ts-satisfies` slice, rtx, 8 declared cores beside three gates: **299 files, 2139 tests, 1706 s wall** (1659 s runner). A slow check: it answers a land-gate red of `src/test/handoff/index.ms`; in the edit loop run the one module. Load uncontrolled, not a speed measurement.

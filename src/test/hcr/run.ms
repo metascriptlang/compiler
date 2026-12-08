@@ -1568,6 +1568,18 @@ function sharedVariable(): void {
 	]);
 }
 
+function atomicCell(): void {
+	const tag = "hcrAtomicCell";
+	const dir = buildLogicGenerations(tag, "atomicCell", ["logic.ms", "logicEdit.ms"]);
+	runPrebuilt(tag, dir, ["logic", "support"], "HCR-ATOMIC", [
+		"HCR-ATOMIC tasks: 400",
+		"HCR-ATOMIC start: 401 401 v1",
+		"HCR-ATOMIC g2: reloaded logic",
+		"HCR-ATOMIC kept across the reload: 402 402 v2",
+		"HCR-ATOMIC tasks through the reloaded module: 802",
+	]);
+}
+
 function threadLocal(): void {
 	const tag = "hcrThreadLocal";
 	const dir = buildLogicGenerations(tag, "threadLocal", ["logic.ms", "logicEdit.ms", "logicHitsType.ms"]);
@@ -1881,6 +1893,16 @@ function functionValues(): void {
 		"HCR-FN state before reset: held-tick 10 direct-tick 20 snapshot 20",
 		"HCR-FN g3: reloaded logic [reset variables: logic.count]",
 		"HCR-FN after g3 reset: held-tick 0 direct-tick 0 held-tick 0 snapshot 300 held-version 3 rebound 3",
+	]);
+}
+
+function staticConstFunction(): void {
+	const tag = "hcrStaticConstFunction";
+	const dir = buildLogicGenerations(tag, "staticConstFunction", ["logic.ms", "logicEdit.ms"]);
+	runPrebuilt(tag, dir, ["logic", "support"], "HCR-SCF", [
+		"HCR-SCF g1: 12 v1",
+		"HCR-SCF g2: reloaded logic []",
+		"HCR-SCF after g2: 13 v1",
 	]);
 }
 
@@ -2846,6 +2868,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrIndirect", run: indirect },
 	{ name: "hcrSharedVariable", run: sharedVariable },
 	{ name: "hcrThreadLocal", run: threadLocal },
+	{ name: "hcrAtomicCell", run: atomicCell },
 	{ name: "hcrThreadLocalExported", run: threadLocalExported },
 	{ name: "hcrNamespaceVariable", run: namespaceVariable },
 	{ name: "hcrNamespaceShift", run: namespaceShift },
@@ -2880,6 +2903,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrRegistryGeneric", run: registryGeneric },
 	{ name: "hcrModuleTdz", run: moduleTdz },
 	{ name: "hcrFunctionValues", run: functionValues },
+	{ name: "hcrStaticConstFunction", run: staticConstFunction },
 	{ name: "hcrDollarNames", run: dollarNames },
 	{ name: "hcrInlineFunctions", run: inlineFunctions },
 	{ name: "hcrFileDependency", run: fileDependency },

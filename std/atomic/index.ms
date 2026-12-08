@@ -14,8 +14,9 @@ export type AtomicPlain<T> = T extends int32 ? (int32 extends T ? T : "Atomic<T>
 when (js || raiser) {
 	export type Cell<T> = T;
 
+	@builtin("AtomicCell")
 	export struct Atomic<T extends AtomicPlain<T>> {
-		value: Cell<T>;
+		private value: Cell<T>;
 	}
 
 	function atomic_load_explicit<T>(ref location: Cell<T>, order: MemoryOrder): T {
@@ -117,8 +118,9 @@ when (js || raiser) {
 		: T extends boolean ? AtomicBool
 		: never;
 
+	@builtin("AtomicCell")
 	export struct Atomic<T extends AtomicPlain<T>> {
-		value: Cell<T>;
+		private value: Cell<T>;
 	}
 
 	extern function atomic_load_explicit<T>(ref location: Cell<T>, order: memory_order): T;
@@ -148,6 +150,15 @@ export function compareExchangeFailureOrder(order: MemoryOrder): MemoryOrder {
 	if (order == MemoryOrder.Release) return MemoryOrder.Relaxed;
 	if (order == MemoryOrder.AcquireRelease) return MemoryOrder.Acquire;
 	return order;
+}
+
+@error("an Atomic<T> is one cell that threads share through its operations, so a copy would be a second cell the others never see; pass it through a 'ref' parameter or keep it where it is")
+function onCopy<T extends AtomicPlain<T>>(this ref dest: Atomic<T>, src: Atomic<T>): void {
+	throw new Error("internal: the copy of an Atomic is unavailable and the analyzer refuses each site that needs it");
+}
+
+export function create<T extends AtomicPlain<T>>(this typeof Atomic, value: T): Atomic<T> {
+	return { value: value };
 }
 
 @inline

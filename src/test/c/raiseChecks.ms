@@ -551,3 +551,42 @@ test "raiseChecks: a call through a NoThrow closure type carries no check and do
 	assert checksIn(result.value, "quietClosure") == 0, functionBody(result.value, "quietClosure");
 	assert checksIn(result.value, "outerClosure") == 0, functionBody(result.value, "outerClosure");
 }
+
+const NO_THROW_PARAM_SRC = `
+type Visit = CFunction<(p: Ptr<void>) => void>;
+type Quiet = NoThrow<Visit>;
+type Reduce = CFunction<(acc: int32, x: int32) => int32>;
+type QuietReduce = NoThrow<Reduce>;
+extern function runPlain(f: Visit, p: Ptr<void>): int32 from "cRun";
+extern function runQuiet(f: Quiet, p: Ptr<void>): int32 from "cRun";
+extern function foldPlain(f: Reduce, n: int32): int32 from "cFold";
+extern function foldQuiet(f: QuietReduce, n: int32): int32 from "cFold";
+function calm(p: Ptr<void>): void { }
+function add(acc: int32, x: int32): int32 { return acc + x; }
+function convPlain(p: Ptr<void>): int32 { runPlain(calm, p); return 1; }
+function convQuiet(p: Ptr<void>): int32 { runQuiet(calm, p); return 1; }
+function castQuiet(raw: Visit, p: Ptr<void>): int32 { runQuiet(raw as Quiet, p); return 1; }
+function passPlain(raw: Visit, p: Ptr<void>): int32 { runPlain(raw, p); return 1; }
+function exprQuiet(n: int32): int32 { return foldQuiet(add, n) + foldQuiet(add, n + 1) + 1; }
+function exprPlain(n: int32): int32 { return foldPlain(add, n) + 1; }
+function outerQuiet(p: Ptr<void>): int32 { const a = convQuiet(p); return a + 1; }
+function outerPlain(p: Ptr<void>): int32 { const a = convPlain(p); return a + 1; }
+const none = null as Ptr<void>;
+console.log(String(convPlain(none) + convQuiet(none) + castQuiet(calm, none) + passPlain(calm, none) + exprQuiet(1) + exprPlain(1) + outerQuiet(none) + outerPlain(none)));
+`;
+
+test "raiseChecks: an extern call whose function-typed parameter is NoThrow carries no error-flag check, by conversion, cast and result in an expression" {
+	const result = compileToC(NO_THROW_PARAM_SRC);
+	assert result.ok, result.error;
+	for (const name of ["convQuiet", "castQuiet", "exprQuiet", "outerQuiet"]) {
+		assert checksIn(result.value, name) == 0, name + ": " + functionBody(result.value, name);
+	}
+}
+
+test "raiseChecks: an extern call whose function-typed parameter is a plain CFunction keeps its check" {
+	const result = compileToC(NO_THROW_PARAM_SRC);
+	assert result.ok, result.error;
+	for (const name of ["convPlain", "passPlain", "exprPlain", "outerPlain"]) {
+		assert checksIn(result.value, name) == 1, name + ": " + functionBody(result.value, name);
+	}
+}

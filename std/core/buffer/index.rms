@@ -7,6 +7,8 @@ import {
 	utf8Encoding, hexEncoding, base64Encoding, base64UrlEncoding, latin1Encoding, asciiEncoding,
 	encodingOf, textEncoding, sliceEncoding, encodedLength, writeText, ucs2Text,
 	needBytes, checkedInt, storedInt, needWideValue, needBigValue, widthOrZero, badByteLength,
+	swapSizeError, fillsRange, invalidFillText, invalidFillBuffer, copyBound, copyBoundError,
+	textStart, textEnd, searchByte, searchStart,
 } from "./codec";
 export { Buffer } from "./type";
 export { inspect } from "./protocols";
@@ -16,7 +18,7 @@ export { BufferJson } from "./type";
 function putByte(this buf: Buffer, index: number, value: number): void {
 	const bufBytes: Span<uint8> = buf;
 	const at = index as int64;
-	if (at >= 0 && at < bufBytes.length) bufBytes[at] = (((value as int64) & 255) as uint8);
+	if (at >= 0 && at < bufBytes.length) bufBytes[at] = searchByte(value) as uint8;
 }
 
 export function alloc(this typeof Buffer, size: number): Buffer {
@@ -185,12 +187,9 @@ function mappedString(buf: Buffer, from: int64, to: int64, mask: uint8, wide: bo
 }
 
 export function toStringEncoded(this buf: Buffer, name: string, start: number, end: number): string {
-	const length = buf.length as int64;
-	const first = start as int64;
-	const last = end as int64;
-	const from = first < 0 ? 0 : first;
-	const to = last < 0 || last > length ? length : last;
-	if (from >= to) return "";
+	const from = textStart(start, buf.length) as int64;
+	const to = textEnd(end, buf.length) as int64;
+	if (to <= from) return "";
 	const encoding = sliceEncoding(name);
 	if (encoding == hexEncoding) return encodeHex(slicedBytes(buf, from, to));
 	if (encoding == base64Encoding) return encodeBase64(slicedBytes(buf, from, to));
@@ -202,22 +201,29 @@ export function toStringEncoded(this buf: Buffer, name: string, start: number, e
 }
 
 export function copyTo(this buf: Buffer, target: Buffer, targetStart: number, sourceStart: number, sourceEnd: number): number {
+	const to = copyBound(targetStart);
+	const from = copyBound(sourceStart);
+	const end = copyBound(sourceEnd);
+	if (to < 0) throw copyBoundError("targetStart", -1, to);
+	if (from < 0 || from > buf.length) throw copyBoundError("sourceStart", buf.length, from);
+	if (end < 0) throw copyBoundError("sourceEnd", -1, end);
+	if (to >= target.length || from >= end) return 0;
+	let count = end - from;
+	if (count > target.length - to) count = target.length - to;
+	if (count > buf.length - from) count = buf.length - from;
+	if (count <= 0) return 0;
+	moveBytes(buf, target, to as int64, from as int64, count as int64);
+	return count;
+}
+
+function moveBytes(buf: Buffer, target: Buffer, to: int64, from: int64, count: int64): void {
 	const bufBytes: Span<uint8> = buf;
 	const targetBytes: Span<uint8> = target;
-	const sourceLength = bufBytes.length as int64;
-	const from = sourceStart < 0 ? 0 : (sourceStart as int64);
-	const end = (sourceEnd as int64) > sourceLength ? sourceLength : (sourceEnd as int64);
-	const to = targetStart < 0 ? 0 : (targetStart as int64);
-	if (from >= end) return 0;
-	const room = (targetBytes.length as int64) - to;
-	const count = end - from > room ? room : end - from;
-	if (count <= 0) return 0;
 	if (from < to) {
 		for (let i = count - 1; i >= 0; i--) targetBytes[to + i] = bufBytes[from + i];
 	} else {
 		for (let i: int64 = 0; i < count; i++) targetBytes[to + i] = bufBytes[from + i];
 	}
-	return count as number;
 }
 
 function fillRepeated(buf: Buffer, from: int64, to: int64, pattern: Readonly<Span<uint8>>): void {
@@ -227,48 +233,31 @@ function fillRepeated(buf: Buffer, from: int64, to: int64, pattern: Readonly<Spa
 }
 
 export function fillByte(this buf: Buffer, value: number, start: number, end: number): void {
-	const bufBytes: Span<uint8> = buf;
-	const first = start as int64;
-	const last = end as int64;
-	const from = first < 0 ? 0 : first;
-	const to = last > (bufBytes.length as int64) ? (bufBytes.length as int64) : last;
-	const byte = (((value as int64) & 255) as uint8);
-	for (let i = from; i < to; i++) bufBytes[i] = byte;
+	buf.fill(value, start, end);
 }
 
-function searchByte(value: number): uint8 {
-	const rest = value % 256;
-	return rest == rest ? (((rest as int64) & 255) as uint8) : 0;
-}
-
-function byteSearchIndex(buf: Buffer, value: number, byteOffset: number): int64 {
+export function indexOf(this buf: Buffer, value: number, byteOffset: number = NaN): number {
 	const bufBytes: Span<uint8> = buf;
-	const length = bufBytes.length as int64;
-	let start: int64 = byteOffset > 0 ? length : 0;
-	if (byteOffset >= 0 && byteOffset <= 9007199254740991) start = byteOffset as int64;
-	const needle = searchByte(value);
-	for (let i = start; i < length; i++) {
-		if (bufBytes[i] == needle) return i;
+	const length = buf.length;
+	const start = searchStart(byteOffset, length, 1, true);
+	if (start < 0 || start >= length) return -1;
+	const needle = searchByte(value) as uint8;
+	for (let i = start as int64; i < bufBytes.length; i++) {
+		if (bufBytes[i] == needle) return i as number;
 	}
 	return -1;
 }
 
-export function indexOf(this buf: Buffer, value: number, byteOffset: number): number {
-	return byteSearchIndex(buf, value, byteOffset) as number;
-}
-
-export function lastIndexOf(this buf: Buffer, value: number, byteOffset: number): number {
+export function lastIndexOf(this buf: Buffer, value: number, byteOffset: number = NaN): number {
 	const bufBytes: Span<uint8> = buf;
-	const length = bufBytes.length as int64;
-	const needle = searchByte(value);
-	let at = length - 1;
-	if (byteOffset >= 0 && byteOffset <= 9007199254740991 && (byteOffset as int64) < length) at = byteOffset as int64;
+	const needle = searchByte(value) as uint8;
+	let at = searchStart(byteOffset, buf.length, 1, false) as int64;
 	while (at >= 0 && bufBytes[at] != needle) at -= 1;
 	return at as number;
 }
 
-export function includes(this buf: Buffer, value: number, byteOffset: number): boolean {
-	return byteSearchIndex(buf, value, byteOffset) != -1;
+export function includes(this buf: Buffer, value: number, byteOffset: number = NaN): boolean {
+	return indexOf(buf, value, byteOffset) != -1;
 }
 
 function matchesAt(buf: Buffer, needle: Buffer, at: int64): boolean {
@@ -280,39 +269,28 @@ function matchesAt(buf: Buffer, needle: Buffer, at: int64): boolean {
 	return true;
 }
 
-function bufferIndex(buf: Buffer, needle: Buffer, byteOffset: number): int64 {
-	const length = buf.length as int64;
-	if (length == 0) return -1;
-	const offset = byteOffset as int64;
-	const start = offset < 0 ? 0 : offset;
-	const needleLength = needle.length as int64;
-	if (needleLength == 0) return start;
-	if (start >= length || needleLength > length - start) return -1;
-	for (let at = start; at <= length - needleLength; at++) {
-		if (matchesAt(buf, needle, at)) return at;
+export function indexOfBuffer(this buf: Buffer, needle: Buffer, byteOffset: number): number {
+	const start = searchStart(byteOffset, buf.length, needle.length, true);
+	if (needle.length == 0) return start;
+	if (start < 0) return -1;
+	const last = (buf.length - needle.length) as int64;
+	for (let at = start as int64; at <= last; at++) {
+		if (matchesAt(buf, needle, at)) return at as number;
 	}
 	return -1;
 }
 
-export function indexOfBuffer(this buf: Buffer, needle: Buffer, byteOffset: number): number {
-	return bufferIndex(buf, needle, byteOffset) as number;
-}
-
 export function lastIndexOfBuffer(this buf: Buffer, needle: Buffer, byteOffset: number): number {
-	const length = buf.length as int64;
-	if (length == 0) return -1;
-	const offset = byteOffset as int64;
-	const needleLength = needle.length as int64;
-	if (needleLength == 0) return (offset < 0 || offset >= length ? length : offset) as number;
-	if (needleLength > length) return -1;
-	const maxStart = length - needleLength;
-	let at = offset < 0 || offset > maxStart ? maxStart : offset;
+	const start = searchStart(byteOffset, buf.length, needle.length, false);
+	if (needle.length == 0) return start;
+	if (start < 0 || needle.length > buf.length) return -1;
+	let at = (start > buf.length - needle.length ? buf.length - needle.length : start) as int64;
 	while (at >= 0 && !matchesAt(buf, needle, at)) at -= 1;
 	return at as number;
 }
 
 export function includesBuffer(this buf: Buffer, needle: Buffer, byteOffset: number): boolean {
-	return bufferIndex(buf, needle, byteOffset) != -1;
+	return indexOfBuffer(buf, needle, byteOffset) != -1;
 }
 
 export function write(this buf: Buffer, str: string, offset: number, length: number, name: string): number {
@@ -328,26 +306,20 @@ export function write(this buf: Buffer, str: string, offset: number, length: num
 
 export function fillString(this buf: Buffer, value: string, start: number, end: number, name: string): void {
 	const encoding = textEncoding(name);
-	const text = value.asBytes();
-	if (text.length == 0) return;
-	const length = buf.length as int64;
-	const first = start as int64;
-	const last = end as int64;
-	const from = first < 0 ? 0 : first;
-	const to = last > length ? length : last;
-	if (from >= to) return;
+	if (value.length == 0) {
+		buf.fill(0, start, end);
+		return;
+	}
+	if (!fillsRange(start, end, buf.length)) return;
 	const decoded = decodeString(value, encoding);
-	fillRepeated(buf, from, to, decoded.length > 0 ? decoded : text);
+	if (decoded.length == 0) throw invalidFillText(value);
+	fillRepeated(buf, start as int64, end as int64, decoded);
 }
 
 export function fillBuffer(this buf: Buffer, value: Buffer, start: number, end: number): void {
-	if (value.length == 0) return;
-	const length = buf.length as int64;
-	const first = start as int64;
-	const last = end as int64;
-	const from = first < 0 ? 0 : first;
-	const to = last > length ? length : last;
-	if (from < to) fillRepeated(buf, from, to, value);
+	if (!fillsRange(start, end, buf.length)) return;
+	if (value.length == 0) throw invalidFillBuffer();
+	fillRepeated(buf, start as int64, end as int64, value);
 }
 
 function loadField(buf: Buffer, at: int64, width: int64, bigEndian: boolean): int64 {
@@ -585,7 +557,7 @@ export function writeDoubleBE(this buf: Buffer, value: number, offset: number): 
 function swapWords(buf: Buffer, width: int64): void {
 	const bufBytes: Span<uint8> = buf;
 	const length = bufBytes.length as int64;
-	if (length % width != 0) return;
+	if (length % width != 0) throw swapSizeError((width * 8) as int32);
 	for (let at: int64 = 0; at < length; at += width) {
 		for (let k: int64 = 0; k < width / 2; k++) {
 			const byte = bufBytes[at + k];

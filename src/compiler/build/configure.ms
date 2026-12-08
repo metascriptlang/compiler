@@ -21,7 +21,7 @@ import { hashFile, compilerStamp } from "../cache";
 import { hashContent } from "../../utils/contentHash";
 import { atomicWriteFile, ensureDir } from "../io";
 
-export enum ArgKind { Text, File, OutputFile, OutputDir, DepFile }
+export enum ArgKind { Text, File, OutputFile, OutputDir, DepFile, SystemLib, PkgConfigLib, PkgConfigLibForced }
 
 export interface GraphPath {
 	owner: string;

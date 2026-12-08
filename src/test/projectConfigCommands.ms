@@ -2,7 +2,7 @@
 // entry file, so it must run the real `msc` over a project whose build.ms is not in the working directory.
 // Run: msc run --target=raiser src/test/projectConfigCommands.ms <msc>
 import { argv, cwd, env, execFileCapture, exit, platform } from "std/process";
-import { ensureDir, exists, readFile, readFileBytes, removeAll, writeFile } from "std/fs";
+import { copyFile, ensureDir, exists, readFile, readFileBytes, removeAll, writeFile } from "std/fs";
 
 interface CaseResult {
 	name: string;
@@ -182,6 +182,134 @@ function cSourceChecks(): void {
 	record("--compile= builds a C source into the program with the --cflags= before it, and again after an edit", "41|42", `${before}|${direct()}`);
 }
 
+function withPkgConfig(dir: string, pkgConfig: string, args: string[]): string {
+	const r = execFileCapture("env", [`PKG_CONFIG=${pkgConfig}`, compiler, args[0], "--colors=off", "-j1",
+		`--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, ...args.slice(1)], dir);
+	return r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`;
+}
+
+function passSwitches(dryRun: string, prefix: string): string {
+	return dryRun.split("\n").filter((l: string): boolean => l.includes("app.ms")).join("|").replaceAll(prefix, "<prefix>")
+		.split(" --").filter((w: string): boolean => w.startsWith("pass")).join("|");
+}
+
+function systemLibraryChecks(): void {
+	if (platform == "windows") return;
+	const dir = `${root}/systemLibrary`;
+	const prefix = `${dir}/prefix`;
+	for (const sub of ["c", "pc", "prefix/include", "prefix/lib"]) ensureDir(`${dir}/${sub}`);
+	put(`${dir}/build.ms`, [
+		'import { executable, library, Linkage, option, path, UsePkgConfig } from "std/build";',
+		'export const bfsys = library({ linkage: Linkage.Static, entry: path("bfsys.ms") });',
+		'bfsys.addCSourceFile({ file: path("c/bfsys.c") });',
+		'const mode = option("mode", "whether pkg-config is asked", "yes");',
+		'export const app = executable({ entry: path("app.ms") });',
+		'app.addCSourceFile({ file: path("c/scaled.c") });',
+		'app.linkSystemLibrary("bfsys", {',
+		'  usePkgConfig: mode == "no" ? UsePkgConfig.No : mode == "force" ? UsePkgConfig.Force : UsePkgConfig.Yes });',
+		'export const mid = library({ linkage: Linkage.Static, entry: path("mid.ms") });',
+		'mid.addCSourceFile({ file: path("c/mid.c") });',
+		'mid.linkSystemLibrary("bfsys");',
+		'export const viaMid = executable({ entry: path("viaMid.ms"), link: [mid] });',
+	].join("\n"));
+	put(`${dir}/c/bfsys.c`, "int bfSys(void) { return 7; }\n");
+	put(`${dir}/bfsys.ms`, "export function bfsysVersion(): int32 { return 1; }\n");
+	put(`${prefix}/include/bfsys.h`, "int bfSys(void);\n");
+	put(`${dir}/c/scaled.c`, "#include <bfsys.h>\n#ifndef BF_SYS_SCALE\n#define BF_SYS_SCALE 1\n#endif\nint bfScaled(void) { return bfSys() * BF_SYS_SCALE; }\n");
+	put(`${dir}/c/scaled.h`, "int bfScaled(void);\n");
+	put(`${dir}/app.ms`, '@include("./c/scaled.h")\nextern function bfScaled(): int32;\nconsole.log(bfScaled());\n');
+	put(`${dir}/c/mid.c`, "#include <bfsys.h>\nint bfMid(void) { return bfSys() + 1; }\n");
+	put(`${dir}/c/mid.h`, "int bfMid(void);\n");
+	put(`${dir}/mid.ms`, "export function midVersion(): int32 { return 1; }\n");
+	put(`${dir}/viaMid.ms`, '@include("./c/mid.h")\nextern function bfMid(): int32;\nconsole.log(bfMid());\n');
+	const fake = `${dir}/pc/pkg-config`;
+	put(fake, '#!/bin/sh\nhere=$(dirname "$0")\necho "$*" >> "$here/calls"\ncase "$1" in\n--list-all) cat "$here/list" ;;\nlibbfsys) cat "$here/answer" ;;\n*) exit 1 ;;\nesac\n');
+	execFileCapture("chmod", ["+x", fake]);
+	const listed = "libbfsys  a library this test built\n";
+	const answer = (scale: int32): string => `-I${prefix}/include -L${prefix}/lib -lbfsys -DBF_SYS_SCALE=${scale} -pthread\n`;
+	put(`${dir}/pc/list`, listed);
+	put(`${dir}/pc/answer`, answer(3));
+	const msc = (pkgConfig: string, command: string, extra: string[], node: string): string =>
+		withPkgConfig(dir, pkgConfig, [command, ...extra, node]);
+	const made = msc(fake, "build", [], "bfsys");
+	if (!copyFile(`${dir}/out/bfsys`, `${prefix}/lib/libbfsys.a`).ok) return record("a library node builds the archive the system library stands for", "built", made);
+
+	record("an executable links a system library with the include path, macro and library pkg-config answers",
+		"21", lastLine(msc(fake, "run", [], "app")));
+	const again = msc(fake, "run", [], "app");
+	record("a no-change build reuses a node with a system library", "reused", reusedNodes(again).includes("app") ? "reused" : again);
+	put(`${dir}/pc/answer`, answer(4));
+	record("a changed pkg-config answer builds the node again", "28", lastLine(msc(fake, "run", [], "app")));
+	record("the dry run shows pkg-config's answer as the compiler's switches",
+		"passC=-I<prefix>/include|passL=-L<prefix>/lib|passL=-lbfsys|passC=-DBF_SYS_SCALE=4", passSwitches(msc(fake, "build", ["--dry-run"], "app"), prefix));
+	record("an executable links the system library that a static library it links names",
+		"8", lastLine(msc(fake, "run", [], "viaMid")));
+
+	const viaPrefix = ["--search-prefix", prefix];
+	const byName = "passL=-lbfsys|passL=-L<prefix>/lib|passC=-I<prefix>/include";
+	put(`${dir}/pc/list`, "other  a library that is not asked for\n");
+	record("a library pkg-config does not list is linked by name and found in a --search-prefix",
+		`${byName}|7`, `${passSwitches(msc(fake, "build", ["--dry-run", ...viaPrefix], "app"), prefix)}|${lastLine(msc(fake, "run", viaPrefix, "app"))}`);
+	const forced = msc(fake, "build", ["-Dmode=force"], "app");
+	record("UsePkgConfig.Force stops the node when pkg-config lacks the package",
+		"refused", forced.includes("package not found: bfsys") ? "refused" : forced);
+	record("with no pkg-config to run, the library is linked by name",
+		"7", lastLine(msc(`${dir}/pc/absent`, "run", viaPrefix, "app")));
+	put(`${dir}/pc/list`, listed);
+	const calls = (): string => try readFile(`${dir}/pc/calls`) catch "";
+	const before = calls();
+	const unasked = passSwitches(msc(fake, "build", ["--dry-run", "-Dmode=no", ...viaPrefix], "app"), prefix);
+	record("UsePkgConfig.No links by name without asking pkg-config",
+		`${byName}|unasked`, `${unasked}|${calls() == before ? "unasked" : "asked"}`);
+}
+
+function linkedLibraryChecks(): void {
+	if (platform == "windows") return;
+	const dir = `${root}/linkedLibrary`;
+	for (const sub of ["lib", "first"]) ensureDir(`${dir}/${sub}`);
+	put(`${dir}/bfsys.h`, "int bfSys(void);\n");
+	put(`${dir}/app.ms`, '@include("./bfsys.h")\nextern function bfSys(): int32;\nconsole.log(bfSys());\n');
+	put(`${dir}/build.ms`, [
+		'import { executable, path, UsePkgConfig } from "std/build";',
+		'export const app = executable({ entry: path("app.ms") });',
+		'app.linkSystemLibrary("bfsys", { usePkgConfig: UsePkgConfig.No });',
+	].join("\n"));
+	const archive = (into: string, value: int32): void => {
+		put(`${dir}/bfsys.c`, `int bfSys(void) { return ${value}; }\n`);
+		run(dir, ["cc", "-c", "bfsys.c", "-o", "bfsys.o"]);
+		run(dir, ["ar", "rcs", `${dir}/${into}/libbfsys.a`, "bfsys.o"]);
+	};
+	const caches = ["--colors=off", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`];
+	const named = [...caches, `--passL=-L${dir}/first`, `--passL=-L${dir}/lib`, "--passL=-lbfsys", "app.ms"];
+	archive("lib", 7);
+	const seven = lastLine(run(dir, ["run", ...named]));
+	archive("lib", 9);
+	record("a program linked to a library by name is built again when the library's file changes",
+		"7|9", `${seven}|${lastLine(run(dir, ["run", ...named]))}`);
+	run(dir, ["build", ...named]);
+	const told = execFileCapture("sh", ["-c", '"$0" "$@" 2>&1', compiler, "build", ...named], dir);
+	const unchanged = told.ok ? told.value.trim() : told.error.output + told.error.errorOutput;
+	record("and is up to date while the library is the same", "Up to date", unchanged.includes("Up to date") ? "Up to date" : unchanged);
+	archive("first", 11);
+	record("and is built again when the library appears in a directory searched earlier", "11", lastLine(run(dir, ["run", ...named])));
+
+	const byPath = [...caches, `--passL=${dir}/lib/libbfsys.a`, "--output=out/byPath", "app.ms"];
+	const nine = lastLine(run(dir, ["run", ...byPath]));
+	archive("lib", 5);
+	record("a program linked to a library by path is built again when the file changes",
+		"9|5", `${nine}|${lastLine(run(dir, ["run", ...byPath]))}`);
+
+	const node = ["run", ...caches, "-j1", "--search-prefix", dir, "app"];
+	const five = lastLine(run(dir, node));
+	archive("lib", 6);
+	const six = run(dir, node);
+	record("a node that links a system library runs again when the library's file changes",
+		"5|6", `${five}|${lastLine(six)}`);
+	run(dir, node);
+	const again = run(dir, node);
+	record("and is reused while the library is the same", "reused", reusedNodes(again).includes("app") ? "reused" : again);
+}
+
 function commandEnvironmentCache(): void {
 	const dir = withDrive(`${root}/commandEnvironment`);
 	ensureDir(dir);
@@ -353,11 +481,21 @@ if (argv.includes("--c-sources")) {
 	cSourceChecks();
 	report();
 }
+if (argv.includes("--system-library")) {
+	systemLibraryChecks();
+	report();
+}
+if (argv.includes("--linked-library")) {
+	linkedLibraryChecks();
+	report();
+}
 buildCorrectness();
 if (argv.includes("--build-correctness")) report();
 projectBindingChecks();
 commandEnvironmentCache();
 cSourceChecks();
+systemLibraryChecks();
+linkedLibraryChecks();
 
 ensureDir(`${root}/lib`);
 put(`${root}/lib/index.ms`, "export function hello(): string { return \"hi\"; }\n");

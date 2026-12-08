@@ -6,7 +6,7 @@ import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf, decoratorNamed } from "./decoratorHelpers";
 import { CheckerContext, DispatchRegistry, addError, addWarning, dispatchEntryFor, dispatchOverridesFor, isGenericFn, isOutsideResolvedStd } from "./context";
 import { isAsyncFunctionNode } from "./freestanding";
-import { Effect, EffectCause, FreshScope, isImmortalModuleConst, moduleSourceOf, aliasTarget, boundRoutine, callEffect, deferEffectCheck, isFreshValue, newEffect, peelView, receiverOf, receiverLentUse, routineEffect, walkEffect, walkWithViews } from "./effects";
+import { Effect, EffectCause, FreshScope, cellOperationReceiver, isImmortalModuleConst, moduleSourceOf, aliasTarget, boundRoutine, callEffect, deferEffectCheck, isFreshValue, newEffect, peelView, receiverOf, receiverLentUse, routineEffect, walkEffect, walkWithViews } from "./effects";
 import { constBindingInitializer } from "./constFold";
 import { MOVED_PREFIX, markConsumedName, symbolConsumeKey } from "./spawnAffinity";
 import { ScopeKind, SymbolFlag, hasFlag, setFlag, lookupSymbol, scopeHolding, isPromiseBuiltin } from "./symbol";
@@ -1043,12 +1043,17 @@ function refuseJsSideHit(
 		hit.inside == null ? "top-level code" : `'${routineName(hit.inside!)}'`;
 	const at = `${site.location.line}:${site.location.column}`;
 	if (sharedStateRead(site)) {
-		let use = uses[0];
-		for (const u of uses) {
-			if (u.sym == site.resolvedSym) {
-				use = u;
-				break;
-			}
+		const use = uses.find((u) => u.sym == site.resolvedSym);
+		if (use == null) {
+			const first = uses[0];
+			addError(
+				ctx,
+				`${stateLabel(site)} is used by ${where} at ${at}, which runs on the JS side, beside wasm-placed function '${routineName(first.root)}'${throughOf(first)} that uses ${stateLabel(first.site)}: the checker cannot tell whether wasm-placed code also reaches it through module state that holds a closure or an object, and JS and wasm each keep their own copy of module state\n` +
+					"keep module state only JS-side code uses in a module without @wasm functions, or reach it only through @wasm functions",
+				site.location.line,
+				site.location.column,
+			);
+			return;
 		}
 		addError(
 			ctx,
@@ -1212,6 +1217,9 @@ function walkForMutableCaptures(node: Node | null, params: string[], reported: s
 		NodeKind.FunctionDecl | NodeKind.FunctionExpr | NodeKind.ArrowFunction => {
 			const nested = routineParamsAndBody(node);
 			walkForMutableCaptures(nested.body, params.concat(nested.params), reported, ctx, by, via);
+		},
+		NodeKind.CallExpr when (cellOperationReceiver(node!) != null) => {
+			for (const arg of (node.data as CallExprData).arguments) walkForMutableCaptures(arg, params, reported, ctx, by, via);
 		},
 		NodeKind.Identifier => {
 			reportMutableCapture(node, false, params, reported, ctx, by);
@@ -2062,7 +2070,7 @@ function requireSpawnSafe(ctx: CheckerContext, fn: Node, runs: string, at: Node)
 	});
 }
 
-const MODULE_STATE_RULE = "; module state crosses threads only as a const value, a Locked<T> or an Arc<T>";
+const MODULE_STATE_RULE = "; module state crosses threads only as a const value, a Locked<T> or an Arc<T>, or an Atomic<T> used through its operations";
 
 export function checkActorStoredClosures(actorName: string, body: Node[]): void {
 	for (const raw of body) {

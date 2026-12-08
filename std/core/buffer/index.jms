@@ -14,6 +14,8 @@ import {
 	utf8Encoding, hexEncoding, base64Encoding, base64UrlEncoding, latin1Encoding, asciiEncoding,
 	encodingOf, textEncoding, sliceEncoding, encodedLength, writeText, ucs2Text,
 	needBytes, needValue, storedInt, needWideValue, needBigValue, needWidth,
+	swapSizeError, fillsRange, invalidFillText, invalidFillBuffer, copyBound, copyBoundError,
+	textStart, textEnd, searchByte, searchStart,
 } from "./codec";
 
 import { Buffer, allocSize } from "./type";
@@ -202,21 +204,18 @@ export function toBase64(this b: Buffer): string {
 }
 
 export function toStringEncoded(this b: Buffer, name: string, start: number, end: number): string {
-	const length = b.length as int64;
-	const first = start as int64;
-	const last = end as int64;
-	const from = first < 0 ? 0 : first;
-	const to = last < 0 || last > length ? length : last;
-	if (from >= to) return "";
+	const from = textStart(start, b.length);
+	const to = textEnd(end, b.length);
+	if (to <= from) return "";
 	const encoding = sliceEncoding(name);
-	if (encoding == utf8Encoding) return decodeUtf8Range(b, from as number, to as number);
+	if (encoding == utf8Encoding) return decodeUtf8Range(b, from, to);
 	if (encoding == asciiEncoding || encoding == latin1Encoding) {
 		const mask: int32 = encoding == asciiEncoding ? 127 : 255;
 		let out = "";
-		for (let i = from; i < to; i++) out = out + String.fromCharCode(b.byteAt(i as number) & mask);
+		for (let i = from; i < to; i++) out = out + String.fromCharCode(b.byteAt(i) & mask);
 		return out;
 	}
-	return encodeRange(b, from, to, encoding);
+	return encodeRange(b, from as int64, to as int64, encoding);
 }
 
 function encodeRange(data: Readonly<Span<uint8>>, from: int64, to: int64, encoding: int32): string {
@@ -228,55 +227,93 @@ function encodeRange(data: Readonly<Span<uint8>>, from: int64, to: int64, encodi
 }
 
 export function copyTo(this b: Buffer, target: Buffer, targetStart: number, sourceStart: number, sourceEnd: number): number {
-	let s = sourceStart;
-	let e = sourceEnd;
-	let at = targetStart;
-	if (s < 0) s = 0;
-	if (e > b.length) e = b.length;
-	if (at < 0) at = 0;
-	if (s >= e) return 0;
-	let len = e - s;
-	if (at + len > target.length) len = target.length - at;
-	if (len <= 0) return 0;
-	for (let i = 0; i < len; i += 1) {
-		target.putByte(at + i, b.byteAt(s + i));
-	}
-	return len;
+	const to = copyBound(targetStart);
+	const from = copyBound(sourceStart);
+	const end = copyBound(sourceEnd);
+	if (to < 0) throw copyBoundError("targetStart", -1, to);
+	if (from < 0 || from > b.length) throw copyBoundError("sourceStart", b.length, from);
+	if (end < 0) throw copyBoundError("sourceEnd", -1, end);
+	if (to >= target.length || from >= end) return 0;
+	let count = end - from;
+	if (count > target.length - to) count = target.length - to;
+	if (count > b.length - from) count = b.length - from;
+	if (count <= 0) return 0;
+	target.copyWithinFrom(b.subarray(from, from + count), to);
+	return count;
 }
 
-export extern function fillByte(this b: Buffer, value: number, start: number, end: number): void from "#.fill((#) & 255, #, #)";
-export extern function indexOf(this b: Buffer, value: number, byteOffset: number): number from "#.indexOf(#, #)";
-export extern function lastIndexOf(this b: Buffer, value: number, byteOffset: number): number from "#.lastIndexOf(#, #)";
-export extern function includes(this b: Buffer, value: number, byteOffset: number): boolean from "#.includes(#, #)";
-function bufFind(hay: Buffer, needle: Buffer, from: number, reverse: boolean): number {
-	const n = needle.length;
-	if (n == 0) return from;
-	let i = from;
-	while (i >= 0 && i <= hay.length - n) {
-		let k = 0;
-		while (k < n && hay.byteAt(i + k) == needle.byteAt(k)) { k += 1; }
-		if (k == n) return i;
-		if (reverse) { i -= 1; } else { i += 1; }
+extern function copyWithinFrom(this target: Buffer, source: Buffer, at: number): void from "#.set(#, #)";
+
+export function fillByte(this b: Buffer, value: number, start: number, end: number): void {
+	b.fill(value, start, end);
+}
+
+extern function byteIndexFrom(this b: Buffer, byte: number, from: number): number from "#.indexOf(#, #)";
+extern function byteLastIndexFrom(this b: Buffer, byte: number, from: number): number from "#.lastIndexOf(#, #)";
+
+export function indexOf(this b: Buffer, value: number, byteOffset: number = NaN): number {
+	const start = searchStart(byteOffset, b.length, 1, true);
+	if (start < 0 || start >= b.length) return -1;
+	return b.byteIndexFrom(searchByte(value), start);
+}
+
+export function lastIndexOf(this b: Buffer, value: number, byteOffset: number = NaN): number {
+	const start = searchStart(byteOffset, b.length, 1, false);
+	if (start < 0) return -1;
+	return b.byteLastIndexFrom(searchByte(value), start);
+}
+
+export function includes(this b: Buffer, value: number, byteOffset: number = NaN): boolean {
+	return indexOf(b, value, byteOffset) != -1;
+}
+
+function matchesAt(hay: Buffer, needle: Buffer, at: number): boolean {
+	let k = 0;
+	while (k < needle.length && hay.byteAt(at + k) == needle.byteAt(k)) k += 1;
+	return k == needle.length;
+}
+
+export function indexOfBuffer(this b: Buffer, needle: Buffer, byteOffset: number): number {
+	const start = searchStart(byteOffset, b.length, needle.length, true);
+	if (needle.length == 0) return start;
+	if (start < 0) return -1;
+	for (let at = start; at <= b.length - needle.length; at++) {
+		if (matchesAt(b, needle, at)) return at;
 	}
 	return -1;
 }
-export function indexOfBuffer(this b: Buffer, needle: Buffer, byteOffset: number): number {
-	return bufFind(b, needle, byteOffset < 0 ? 0 : byteOffset, false);
-}
+
 export function lastIndexOfBuffer(this b: Buffer, needle: Buffer, byteOffset: number): number {
-	if (b.length == 0) return -1;
-	if (needle.length == 0) return byteOffset < 0 || byteOffset >= b.length ? b.length : byteOffset;
-	const last = b.length - needle.length;
-	return bufFind(b, needle, byteOffset < 0 || byteOffset > last ? last : byteOffset, true);
+	const start = searchStart(byteOffset, b.length, needle.length, false);
+	if (needle.length == 0) return start;
+	if (start < 0 || needle.length > b.length) return -1;
+	let at = start > b.length - needle.length ? b.length - needle.length : start;
+	while (at >= 0 && !matchesAt(b, needle, at)) at -= 1;
+	return at;
 }
+
 export function includesBuffer(this b: Buffer, needle: Buffer, byteOffset: number): boolean {
 	return indexOfBuffer(b, needle, byteOffset) != -1;
 }
+
 export extern function bufReverse(this b: Buffer): void from "#.reverse()";
 
-export extern function swap16(this b: Buffer): void from "(function (u) { for (var i = 0; i + 1 < u.length; i += 2) { var t = u[i]; u[i] = u[i + 1]; u[i + 1] = t; } })(#)";
-export extern function swap32(this b: Buffer): void from "(function (u) { for (var i = 0; i + 3 < u.length; i += 4) { var t = u[i]; u[i] = u[i + 3]; u[i + 3] = t; t = u[i + 1]; u[i + 1] = u[i + 2]; u[i + 2] = t; } })(#)";
-export extern function swap64(this b: Buffer): void from "(function (u) { for (var i = 0; i + 7 < u.length; i += 8) { for (var k = 0; k < 4; k++) { var t = u[i + k]; u[i + k] = u[i + 7 - k]; u[i + 7 - k] = t; } } })(#)";
+extern function swapWords(this b: Buffer, width: number): void from "(function (u, w) { for (var i = 0; i < u.length; i += w) { for (var k = 0; k < w / 2; k++) { var t = u[i + k]; u[i + k] = u[i + w - 1 - k]; u[i + w - 1 - k] = t; } } })(#, #)";
+
+export function swap16(this b: Buffer): void {
+	if (b.length % 2 != 0) throw swapSizeError(16);
+	b.swapWords(2);
+}
+
+export function swap32(this b: Buffer): void {
+	if (b.length % 4 != 0) throw swapSizeError(32);
+	b.swapWords(4);
+}
+
+export function swap64(this b: Buffer): void {
+	if (b.length % 8 != 0) throw swapSizeError(64);
+	b.swapWords(8);
+}
 
 export function write(this b: Buffer, str: string, offset: number, length: number, name: string): number {
 	const room = writeRoom(b.length as int64, offset, length);
@@ -289,26 +326,24 @@ export function write(this b: Buffer, str: string, offset: number, length: numbe
 }
 
 export function fillString(this b: Buffer, value: string, start: number, end: number, encoding: string): void {
-	const pat = Buffer.fromString(value, encoding);
-	if (pat.length == 0) return;
-	let i = start;
-	let k = 0;
-	while (i < end) {
-		b.putByte(i, pat.byteAt(k % pat.length));
-		i += 1;
-		k += 1;
+	const pattern = Buffer.fromString(value, encoding);
+	if (value.length == 0) {
+		b.fill(0, start, end);
+		return;
 	}
+	if (!fillsRange(start, end, b.length)) return;
+	if (pattern.length == 0) throw invalidFillText(value);
+	b.fillRepeated(start, end, pattern);
 }
 
 export function fillBuffer(this b: Buffer, value: Buffer, start: number, end: number): void {
-	if (value.length == 0) return;
-	let i = start;
-	let k = 0;
-	while (i < end) {
-		b.putByte(i, value.byteAt(k % value.length));
-		i += 1;
-		k += 1;
-	}
+	if (!fillsRange(start, end, b.length)) return;
+	if (value.length == 0) throw invalidFillBuffer();
+	b.fillRepeated(start, end, value);
+}
+
+function fillRepeated(this b: Buffer, start: number, end: number, pattern: Buffer): void {
+	for (let i = start; i < end; i++) b.putByte(i, pattern.byteAt((i - start) % pattern.length));
 }
 
 export function readUInt8(this b: Buffer, o: number): int32 {
@@ -556,37 +591,41 @@ export function readIntBE(this b: Buffer, o: number, byteLength: number): number
 	const half = Math.pow(2, byteLength * 8 - 1);
 	return u >= half ? u - half * 2 : u;
 }
+function putLE(b: Buffer, value: number, o: number, byteLength: number): number {
+	let x = value;
+	for (let k = 0; k < byteLength; k++) {
+		b.putByte(o + k, x % 256);
+		x = Math.floor(x / 256);
+	}
+	return o + byteLength;
+}
+function putBE(b: Buffer, value: number, o: number, byteLength: number): number {
+	let x = value;
+	for (let k = byteLength - 1; k >= 0; k--) {
+		b.putByte(o + k, x % 256);
+		x = Math.floor(x / 256);
+	}
+	return o + byteLength;
+}
 export function writeUIntLE(this b: Buffer, v: number, o: number, byteLength: number): number {
 	needWideValue(v, byteLength, false);
 	needBytes(b.length, o, byteLength);
-	let x = v;
-	let k = 0;
-	while (k < byteLength) {
-		b.putByte(o + k, x % 256);
-		x = Math.floor(x / 256);
-		k += 1;
-	}
-	return o + byteLength;
+	return putLE(b, Math.trunc(v), o, byteLength);
 }
 export function writeUIntBE(this b: Buffer, v: number, o: number, byteLength: number): number {
 	needWideValue(v, byteLength, false);
 	needBytes(b.length, o, byteLength);
-	let x = v;
-	let k = byteLength - 1;
-	while (k >= 0) {
-		b.putByte(o + k, x % 256);
-		x = Math.floor(x / 256);
-		k -= 1;
-	}
-	return o + byteLength;
+	return putBE(b, Math.trunc(v), o, byteLength);
 }
 export function writeIntLE(this b: Buffer, v: number, o: number, byteLength: number): number {
 	needWideValue(v, byteLength, true);
-	const bound = Math.pow(2, byteLength * 8);
-	return writeUIntLE(b, v >= 0 ? v : v + bound, o, byteLength);
+	needBytes(b.length, o, byteLength);
+	const whole = Math.trunc(v);
+	return putLE(b, whole >= 0 ? whole : whole + Math.pow(2, byteLength * 8), o, byteLength);
 }
 export function writeIntBE(this b: Buffer, v: number, o: number, byteLength: number): number {
 	needWideValue(v, byteLength, true);
-	const bound = Math.pow(2, byteLength * 8);
-	return writeUIntBE(b, v >= 0 ? v : v + bound, o, byteLength);
+	needBytes(b.length, o, byteLength);
+	const whole = Math.trunc(v);
+	return putBE(b, whole >= 0 ? whole : whole + Math.pow(2, byteLength * 8), o, byteLength);
 }

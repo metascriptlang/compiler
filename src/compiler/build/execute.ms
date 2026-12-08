@@ -10,7 +10,7 @@ import { stepStoreRoot, storedOutput, storeScratch, storePublish, storeKeepScrat
 import { atomicCopyFile, atomicWriteFile } from "../io";
 import { exists, isDir, readDir, readFile, writeFile, ensureDir, removeAll } from "std/fs";
 import { join, dirname, basename, isAbsolute } from "std/fs/path";
-import { execPath, platform, findOnPath, envPairs, execFileCapture } from "std/process";
+import { execPath, platform, findOnPath, env, envPairs, execFileCapture } from "std/process";
 import { sha256, toHex } from "std/crypto/sha256";
 when (windows) {
 	import { childEnvironmentEntryKeys } from "std/process/windows";
@@ -62,6 +62,7 @@ export interface Execution {
 	maxRss: number;
 	claimedRss: number;
 	baseNames: HashMap<int32, string>;
+	pkgConfigNames: string[] | null;
 }
 
 function buildMaxRss(opts: CliOptions): number {
@@ -75,7 +76,7 @@ function bytes(n: number): string {
 }
 
 export function newExecution(graph: BuildGraph, opts: CliOptions, projectRoot: string, dryRun: boolean, passArgs: string[], target: int32, jobs: int32): Execution {
-	return { graph, opts, projectRoot, outputs: new HashMap<int32, string>(), digests: new HashMap<int32, string>(), dryRun, ran: [], reused: [], fromStore: new HashSet<int32>(), results: new HashMap<int32, NodeResult>(), succeeded: 0, failures: 0, passArgs, target, jobs, seed: opts.graphSeed, hashed: [], maxRss: buildMaxRss(opts), claimedRss: 0, baseNames: new HashMap<int32, string>() };
+	return { graph, opts, projectRoot, outputs: new HashMap<int32, string>(), digests: new HashMap<int32, string>(), dryRun, ran: [], reused: [], fromStore: new HashSet<int32>(), results: new HashMap<int32, NodeResult>(), succeeded: 0, failures: 0, passArgs, target, jobs, seed: opts.graphSeed, hashed: [], maxRss: buildMaxRss(opts), claimedRss: 0, baseNames: new HashMap<int32, string>(), pkgConfigNames: null };
 }
 
 function shuffle(plan: GraphNode[], seed: int32): void {
@@ -269,6 +270,90 @@ function systemRootFlags(x: Execution, n: GraphNode): string[] {
 	return flags;
 }
 
+function isSystemLib(a: GraphArg): boolean {
+	return a.kind == ArgKind.SystemLib || a.kind == ArgKind.PkgConfigLib || a.kind == ArgKind.PkgConfigLibForced;
+}
+
+function words(text: string): string[] {
+	return text.replaceAll("\t", " ").replaceAll("\r", " ").replaceAll("\n", " ").split(" ").filter((w: string): boolean => w != "");
+}
+
+function pkgConfigName(all: string[], lib: string): string {
+	for (const name of all) {
+		if (name == lib) return name;
+	}
+	const lower = lib.toLowerCase();
+	for (const name of all) {
+		if (name.toLowerCase() == lower) return name;
+	}
+	for (const name of all) {
+		const at = name.toLowerCase().indexOf(lower);
+		if (at < 0) continue;
+		const prefix = name.slice(0, at);
+		const suffix = name.slice(at + lib.length, name.length);
+		if ((prefix == "" || prefix == "lib") && (suffix == "" || suffix == ".0")) return name;
+	}
+	if (lower.endsWith("-1.0")) {
+		const trimmed = lower.slice(0, lower.length - 4);
+		for (const name of all) {
+			if (name.toLowerCase() == trimmed) return name;
+		}
+	}
+	return "";
+}
+
+test "a library name finds its pkg-config package by exact name, then case, then a lib prefix or .0 suffix, then without -1.0" {
+	const all = ["sdl2", "gdk-3.0", "atk", "libpulse", "zlib"];
+	assert pkgConfigName(all, "zlib") == "zlib";
+	assert pkgConfigName(all, "SDL2") == "sdl2";
+	assert pkgConfigName(all, "gdk-3") == "gdk-3.0";
+	assert pkgConfigName(all, "pulse") == "libpulse";
+	assert pkgConfigName(all, "atk-1.0") == "atk";
+}
+
+test "a library name that is only part of a package name finds no package" {
+	assert pkgConfigName(["libpulse-simple", "gdk-3.0"], "pulse") == "";
+	assert pkgConfigName(["gdk-3.0"], "dk-3") == "";
+	assert pkgConfigName([], "zlib") == "";
+}
+
+function systemLibraryFlags(x: Execution, n: GraphNode, a: GraphArg): string[] {
+	const byName = [`--passL=-l${a.text}`];
+	if (a.kind == ArgKind.SystemLib) return byName;
+	const forced = a.kind == ArgKind.PkgConfigLibForced;
+	const exe = env.get("PKG_CONFIG") == "" ? "pkg-config" : env.get("PKG_CONFIG");
+	const unless = (why: string): string[] => {
+		if (forced) throw new Error(`${label(n)}: ${why}`);
+		return byName;
+	};
+	if (x.pkgConfigNames == null) {
+		const listed = execFileCapture(exe, ["--list-all"]);
+		if (!listed.ok) return unless(`${exe} --list-all failed: ${listed.error.message}`);
+		x.pkgConfigNames = listed.value.split("\n").map((line: string): string[] => words(line))
+			.filter((w: string[]): boolean => w.length > 0).map((w: string[]): string => w[0]);
+	}
+	const pkg = pkgConfigName(x.pkgConfigNames!, a.text);
+	if (pkg == "") return unless(`${exe}: package not found: ${a.text}`);
+	const answer = execFileCapture(exe, [pkg, "--cflags", "--libs"]);
+	if (!answer.ok) return unless(`${exe} ${pkg} --cflags --libs failed: ${answer.error.message}`);
+	const tokens = words(answer.value);
+	const flags: string[] = [];
+	for (let i = 0; i < tokens.length; i += 1) {
+		const head = tokens[i].slice(0, 2);
+		if (head == "-I" || head == "-D" || head == "-L" || head == "-l") {
+			let flag = tokens[i];
+			if (flag.length == 2) {
+				i += 1;
+				if (i == tokens.length) return unless(`${exe} package ${a.text} invalid output: ${answer.value.trim()}`);
+				flag = `${flag}${tokens[i]}`;
+			}
+			flags.push(`${head == "-I" || head == "-D" ? "--passC=" : "--passL="}${flag}`);
+		} else if (tokens[i].startsWith("-Wl,-rpath,")) flags.push(`--passL=${tokens[i]}`);
+		else if (forced && tokens[i] != "-pthread") throw new Error(`${label(n)}: ${exe} package ${a.text} unknown flag: ${tokens[i]}`);
+	}
+	return flags;
+}
+
 function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null {
 	const entry = pathOf(x, n.entry!);
 	const unsuffixed = join(x.projectRoot, `out/${n.name}`);
@@ -282,12 +367,25 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	if (staticLib) args.push("--app=staticlib");
 	for (const d of n.defines) args.push(`-d:${d}`);
 	for (const a of n.argv) {
+		if (isSystemLib(a)) continue;
 		const flag = a.path == null ? a.text : `${a.text}${pathOf(x, a.path)}`;
 		if (flag.startsWith("--pass") && (flag.includes(" ") || flag.includes("\t"))) throw new Error(`${label(n)}: '${flag}' has whitespace, which --passC cannot carry`);
 		args.push(flag);
 	}
 	const linked = n.link.map((libId: int32): string => `--passL=${x.outputs.get(libId)!}`);
 	for (const flag of linked) args.push(flag);
+	const systemLibs = n.argv.filter(isSystemLib);
+	for (const libId of n.link) {
+		for (const a of nodeById(x.graph, libId).argv) {
+			if (isSystemLib(a)) systemLibs.push(a);
+		}
+	}
+	const linkedByName: string[] = [];
+	for (const a of systemLibs) {
+		if (linkedByName.includes(a.text)) continue;
+		linkedByName.push(a.text);
+		for (const flag of systemLibraryFlags(x, n, a)) args.push(flag);
+	}
 	for (const flag of systemRootFlags(x, n)) args.push(flag);
 	const compiler = n.compiler >= 0 ? x.outputs.get(n.compiler)! : execPath;
 	if (x.dryRun) {

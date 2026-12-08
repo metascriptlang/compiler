@@ -2347,14 +2347,16 @@ function vmLedger(vm: RaiserVM, held: RaiserStrand[], extra: RaiserValue[], extr
 	roots.push(vm.currentException);
 	names.push("the running strand's current exception");
 	const running = vm.sched.strands.items[vm.current];
+	const parked: RaiserValue[] = [];
 	for (const s of held) {
-		if (s.status != RaiserStrandStatus.Done) frameRefRoots(vm, s, s == running, roots, names);
+		if (s.status == RaiserStrandStatus.Running) frameRefRoots(vm, s, s == running, roots, names);
+		else if (s.status != RaiserStrandStatus.Done) frameRefRoots(vm, s, s == running, parked, []);
 		if (s.globals != held[0].globals) for (const g of s.globals) { roots.push(g); names.push(`strand ${s.id} global`); }
 		if (s != running) { roots.push(s.currentException); names.push(`strand ${s.id} current exception`); }
 	}
 	for (let i = 0; i < held[0].globals.length; i += 1) { roots.push(held[0].globals[i]); names.push(`global ${i}`); }
 	for (let i = 0; i < extra.length; i += 1) { roots.push(extra[i]); names.push(extraNames[i]); }
-	const verdict = ledgerAudit(vm.arrayHeap, vm.objectHeap, roots, where, names);
+	const verdict = ledgerAudit(vm.arrayHeap, vm.objectHeap, roots, where, names, parked);
 	if (verdict != "") vmError(vm, verdict);
 }
 

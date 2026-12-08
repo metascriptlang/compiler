@@ -44,6 +44,19 @@ function tallyRef(tally: LedgerTally, v: RaiserValue, holder: string): void {
 	}
 }
 
+function exemptHeld(tally: LedgerTally, arr: RaiserArrayHeap, obj: RaiserObjectHeap, v: RaiserValue): void {
+	if (!holdsCount(v.kind)) return;
+	const index = handleIndex(v.intVal);
+	match (handleHeapKind(v.intVal)) {
+		RaiserHeapKind.String => { tally.strings.set(v.intVal, stringHandleRc(v.intVal) as int32); },
+		RaiserHeapKind.Seq => { if (isObjectCell(v.intVal) || !heapArrayIsView(arr, v.intVal)) tally.seqs.set(v.intVal, heapArrayRc(arr, v.intVal) as int32); },
+		RaiserHeapKind.Object => { tally.objects[index] = obj.objects[index].rc as int32; },
+		RaiserHeapKind.Box => { tally.boxes.set(v.intVal, heapBoxRc(v.intVal) as int32); },
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Future => {},
+		_ => { throw new Error(`internal: handle ${v.intVal} names no heap kind`); },
+	}
+}
+
 function holderNames(tally: LedgerTally, handle: int64): string {
 	const named = tally.holders.get(handle);
 	return named != null ? named.join(", ") : "";
@@ -53,6 +66,17 @@ function objectFieldNames(data: RaiserObjectData): string {
 	const names: string[] = [];
 	for (let f = 0; f < objectFieldCount(data); f += 1) names.push(fieldNameAt(data, f));
 	return names.join(",");
+}
+
+// A cursor field borrows its referent: the class marks it uncounted and the destroy never releases it, so it is no holder.
+function cellFieldBorrows(handle: int64, f: int32): boolean {
+	const t = objectCellClass(handle);
+	return t.kinds[f] == RaiserRegClass.Ref && t.uncounted[f];
+}
+
+function objectFieldBorrows(data: RaiserObjectData, f: int32): boolean {
+	const t = data.classType;
+	return f < t.kinds.length && t.kinds[f] == RaiserRegClass.Ref && t.uncounted[f];
 }
 
 function cellFieldRef(arr: RaiserArrayHeap, handle: int64, f: int32): RaiserValue {
@@ -87,7 +111,7 @@ function itemRefs(arr: RaiserArrayHeap, obj: RaiserObjectHeap, handle: int64, ou
 	match (handleHeapKind(handle)) {
 		RaiserHeapKind.Seq => {
 			if (isObjectCell(handle)) {
-				for (let f = 0; f < objectCellClass(handle).kinds.length; f += 1) out.push(cellFieldRef(arr, handle, f));
+				for (let f = 0; f < objectCellClass(handle).kinds.length; f += 1) if (!cellFieldBorrows(handle, f)) out.push(cellFieldRef(arr, handle, f));
 			} else if (heapArrayIsView(arr, handle)) {
 				out.push(raiserArray(seqBase(seqCellOf(handle))));
 			} else if (arrayHoldsHandles(arr, handle)) {
@@ -97,7 +121,7 @@ function itemRefs(arr: RaiserArrayHeap, obj: RaiserObjectHeap, handle: int64, ou
 		},
 		RaiserHeapKind.Object => {
 			const data = obj.objects[handleIndex(handle)];
-			for (let f = 0; f < objectFieldCount(data); f += 1) out.push(fieldValueAt(data, f));
+			for (let f = 0; f < objectFieldCount(data); f += 1) if (!objectFieldBorrows(data, f)) out.push(fieldValueAt(data, f));
 		},
 		RaiserHeapKind.Box => { out.push(heapBoxValue(arr, handle)); },
 		_ => {},
@@ -148,7 +172,10 @@ export function ledgerAudits(): int64 {
 
 // "" when every live item's count is the number of references the roots and the live items
 // make to it; otherwise the message that names the first disagreement.
-export function ledgerAudit(arr: RaiserArrayHeap, obj: RaiserObjectHeap, roots: RaiserValue[], where: string, rootNames: string[] = []): string {
+// `parked` are the handles the registers of a frame that never finished hold: such a frame has not run its scope
+// exits, so a register may own a count or alias the one another holder owns, and the audit cannot tell. An item
+// a parked register holds is reached but not compared with its holders.
+export function ledgerAudit(arr: RaiserArrayHeap, obj: RaiserObjectHeap, roots: RaiserValue[], where: string, rootNames: string[] = [], parked: RaiserValue[] = []): string {
 	audits += 1;
 	const tally: LedgerTally = {
 		strings: new HashMap<int64, int32>(), seqs: new HashMap<int64, int32>(),
@@ -183,14 +210,15 @@ export function ledgerAudit(arr: RaiserArrayHeap, obj: RaiserObjectHeap, roots: 
 	}
 	for (const handle of cellHandles) {
 		const kinds = objectCellClass(handle).kinds;
-		for (let f = 0; f < kinds.length; f += 1) tallyRef(tally, cellFieldRef(arr, handle, f), `cell ${objectCellClass(handle).name}#${handle} field ${f}`);
+		for (let f = 0; f < kinds.length; f += 1) if (!cellFieldBorrows(handle, f)) tallyRef(tally, cellFieldRef(arr, handle, f), `cell ${objectCellClass(handle).name}#${handle} field ${f}`);
 	}
 	for (let i = 0; i < obj.objects.length; i += 1) {
 		if (freeObjects[i]) continue;
 		const count = objectFieldCount(obj.objects[i]);
-		for (let f = 0; f < count; f += 1) tallyRef(tally, fieldValueAt(obj.objects[i], f), `object ${i} field ${f}`);
+		for (let f = 0; f < count; f += 1) if (!objectFieldBorrows(obj.objects[i], f)) tallyRef(tally, fieldValueAt(obj.objects[i], f), `object ${i} field ${f}`);
 	}
 	for (const handle of boxHandles) tallyRef(tally, heapBoxValue(arr, handle), `box ${handle}`);
+	for (const v of parked) if (holdsCount(v.kind) && !namesNoLiveItem(known, v.intVal)) exemptHeld(tally, arr, obj, v);
 	let leakedStrings = 0;
 	let leakedArrays = 0;
 	let leakedObjects = 0;
@@ -223,7 +251,7 @@ export function ledgerAudit(arr: RaiserArrayHeap, obj: RaiserObjectHeap, roots: 
 		if (counted < holders) return `internal: object ${handle} (${objectCellClass(handle).name}) counts ${counted} holders but ${holders} hold it at ${where} end: ${holderNames(tally, handle)}`;
 		if (counted > holders) {
 			leakedObjects += 1;
-			if (leakedObjects <= 4) firstLeak += `${firstLeak == "" ? "" : "; "}${objectCellClass(handle).name}[${objectCellClass(handle).fields.join(",")}]#${handle} counts ${counted} holders ${holders}`;
+			if (leakedObjects <= 4) firstLeak += `${firstLeak == "" ? "" : "; "}${objectCellClass(handle).name}[${objectCellClass(handle).fields.join(",")}]#${handle} counts ${counted} holders ${holders}: ${holderNames(tally, handle)}`;
 		}
 	}
 	for (let i = 0; i < tally.objects.length; i += 1) {
@@ -259,7 +287,7 @@ export function ledgerAudit(arr: RaiserArrayHeap, obj: RaiserObjectHeap, roots: 
 	}
 	for (const handle of boxHandles) { live.push(handle); counts.push(heapBoxRc(handle) as int64); }
 	for (const handle of heapStringHandles(arr)) { live.push(handle); counts.push(stringHandleRc(handle)); }
-	const unreached = unreachedItems(arr, obj, known, roots, stringBytes, live, counts);
+	const unreached = unreachedItems(arr, obj, known, roots.concat(parked), stringBytes, live, counts);
 	if (unreached.length > 0) {
 		const named: string[] = [];
 		for (let i = 0; i < unreached.length && i < 4; i += 1) named.push(itemName(arr, obj, unreached[i]));
@@ -379,4 +407,38 @@ test "the audit reads a scalar root whose value has no heap tag" {
 	const arr = createArrayHeap();
 	const obj = createStructHeap();
 	assert ledgerAudit(arr, obj, [raiserInt(7)], "program") == "";
+}
+
+test "the audit takes a cursor field of a cell for no holder" {
+	const arr = createArrayHeap();
+	const obj = createStructHeap();
+	const frame = createClassType("Frame", -1, [], ["owned", "borrowed"], [RaiserRegClass.Ref, RaiserRegClass.Ref]);
+	frame.uncounted[1] = true;
+	const target = createClassType("Target", -1, [], ["n"], [RaiserRegClass.Ref]);
+	const t = objectCellNew(arr.mem, target, 1);
+	const f = objectCellNew(arr.mem, frame, 1);
+	objectCellSetSlot(f, 0, objectCellHandle(t));
+	objectCellSetSlot(f, 1, objectCellHandle(t));
+	const roots = [raiserObject(objectCellHandle(f))];
+	assert ledgerAudit(arr, obj, roots, "program") == "", ledgerAudit(arr, obj, roots, "program");
+}
+
+test "the audit compares no object cell a parked register holds with its holders" {
+	const arr = createArrayHeap();
+	const obj = createStructHeap();
+	const holder = createClassType("Holder", -1, [], ["pid", "item"], [RaiserRegClass.Word, RaiserRegClass.Ref]);
+	const cell = objectCellNew(arr.mem, holder, 1);
+	objectCellSetSlot(cell, 0, 7);
+	const alias = raiserObject(objectCellHandle(cell));
+	assert ledgerAudit(arr, obj, [alias, alias], "program").includes("counts 1 holders but 2 hold it at program end");
+	assert ledgerAudit(arr, obj, [alias], "program", [], [alias]) == "", ledgerAudit(arr, obj, [alias], "program", [], [alias]);
+}
+
+test "the audit compares no item a parked register holds with its holders, in either direction" {
+	const arr = createArrayHeap();
+	const obj = createStructHeap();
+	const s = heapAllocString(arr, "aliased");
+	assert ledgerAudit(arr, obj, [s, s], "program").includes("counts 1 holders but 2 hold it at program end");
+	assert ledgerAudit(arr, obj, [s], "program", [], [s]) == "";
+	assert ledgerAudit(arr, obj, [], "program", [], [s]) == "";
 }

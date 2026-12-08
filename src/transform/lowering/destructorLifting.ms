@@ -2033,7 +2033,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 	}
 	// trace param[1] is the raw callback/env pointer — reference: getSysType(pointer)
 	if (isTrace) setHookParamType(fnNode, 1, createPtr(voidType()));
-	const copyUnavailable = classType == null && hookSym == null && hasUserDefinedHook(subject, "destroy", lctx);
+	const copyUnavailable = classType == null && (hookSym == null ? hasUserDefinedHook(subject, "destroy", lctx) : hookSym.errorReason != "");
 	return { fnNode, self: s1, second: s2, callsUnavailable: closeHookLift(lctx, outerLift, hook, copyUnavailable) };
 }
 

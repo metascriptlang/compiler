@@ -1,7 +1,5 @@
 // @stdout: slice ok
-// @xfail(js): the js Buffer searches backward from the wrong start, reports the whole string a write was given instead of the bytes that fit, drops a copy onto itself, and takes only the lowercase encoding names
-// @xfail(esm): the js Buffer searches backward from the wrong start, reports the whole string a write was given instead of the bytes that fit, drops a copy onto itself, and takes only the lowercase encoding names
-// note: a backward search from the end, a write clamped to the buffer, an overlapping copy and an upper-case encoding name give node's bytes on C and the raiser.
+// note: a backward search from an offset counted from the end, a write clamped to the buffer, an overlapping copy and an upper-case encoding name give node's bytes on every backend.
 
 function check(name: string, ok: boolean): boolean {
 	if (!ok) console.log("FAIL " + name);
@@ -19,7 +17,7 @@ function main(): void {
 
 	const hay = Buffer.fromArray([1, 2, 1, 2, 1]);
 	const two = Buffer.fromArray([1, 2]);
-	ok = check("lastIndexOfBuffer", hay.lastIndexOfBuffer(two, -1) == 2 && hay.lastIndexOfBuffer(two, 1) == 0 && hay.lastIndexOfBuffer(Buffer.alloc(0), -1) == 5) && ok;
+	ok = check("lastIndexOfBuffer", hay.lastIndexOfBuffer(two, -1) == 2 && hay.lastIndexOfBuffer(two, 1) == 0 && hay.lastIndexOfBuffer(Buffer.alloc(0), -1) == 4 && hay.lastIndexOfBuffer(Buffer.alloc(0), NaN) == 5) && ok;
 
 	const w = Buffer.alloc(4);
 	ok = check("writeHexClamp", w.write("0102030405", 1, 4, "hex") == 3 && bytesOf(w) == "0 1 2 3") && ok;

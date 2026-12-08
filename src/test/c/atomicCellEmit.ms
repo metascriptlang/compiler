@@ -11,9 +11,9 @@ const mscEnv = env.get("MSC");
 const msc = mscEnv != "" ? mscEnv : `${root}/msc`;
 
 const PROGRAM = `import { Atomic, MemoryOrder } from "std/atomic";
-let a: Atomic<int32> = { value: 0 };
-let u: Atomic<uint64> = { value: 0 };
-let b: Atomic<boolean> = { value: false };
+let a = Atomic.create<int32>(0);
+let u = Atomic.create<uint64>(0);
+let b = Atomic.create<boolean>(false);
 a.store(1 as int32);
 console.log(a.load(), a.load(MemoryOrder.Acquire), u.load(), b.load());
 console.log(a.exchange(2 as int32), a.fetchAdd(1 as int32), a.fetchSub(1 as int32), a.fetchAnd(1 as int32), a.fetchOr(1 as int32), a.fetchXor(1 as int32));
