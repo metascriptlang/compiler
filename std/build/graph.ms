@@ -482,6 +482,26 @@ export function systemCommand<A extends Arg>(argv: A[], o: RunOptions = {}): Com
 	return withOptions(c, o);
 }
 
+export interface FmtOptions {
+	paths: LazyPath[];
+	excludePaths?: LazyPath[];
+	check?: boolean;
+}
+
+function addUnhashedPath(c: Command, prefix: string, p: LazyPath): void {
+	if (p.producer == null) c.addArgs([`${prefix}${p.resolved()}`]);
+	else c.addPrefixedFileArg(prefix, p);
+}
+
+export function fmt(o: FmtOptions): Command {
+	const c = systemCommand([mscExe(), "fmt"], { expectExitCode: 0 });
+	if (o.check ?? false) c.addArgs(["--check"]);
+	for (const p of o.paths) addUnhashedPath(c, "", p);
+	for (const p of o.excludePaths ?? []) addUnhashedPath(c, "--exclude=", p);
+	c.hasSideEffects = true;
+	return c;
+}
+
 export function addArgs(this c: Command, args: string[]): void {
 	for (const text of args) c.argv.push({ kind: ArgKind.Text, text, path: null });
 }
