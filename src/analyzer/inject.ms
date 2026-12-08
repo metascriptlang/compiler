@@ -41,7 +41,7 @@ import { isViewType } from "../checker/types";
 import { calledRoutineType, isViewCall, returnsView } from "../checker/effects";
 import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
-import { APPEND_SLOT, mayWrite, LocalDefs, holderType, borrowedArgsToCopy, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
+import { APPEND_SLOT, mayWrite, LocalDefs, holderType, borrowedArgsToCopy, viewArgOf, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { cloneIfPure, cloneTargetIfPure } from "../transform/place";
 import { respanOver } from "../transform/lowering/spanLower";
@@ -618,8 +618,9 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 				argMode = DrcMode.SinkArg;
 			}
 		}
+		const wholeView = viewArgOf(node, i, cd.arguments[i]) !== cd.arguments[i];
 		cd.arguments[i] = processNode(cd.arguments[i], dctx, argMode);
-		if (argMode == DrcMode.Normal && keepAlive[i]) cd.arguments[i] = keepArgumentAlive(cd.arguments[i], dctx, node);
+		if (argMode == DrcMode.Normal && keepAlive[i]) cd.arguments[i] = wholeView ? keepWholeViewAlive(cd.arguments[i], dctx, node) : keepArgumentAlive(cd.arguments[i], dctx, node);
 		if (keepHolder[i]) keepHolderAlive(cd.arguments[i], dctx, node);
 		marks.push(markOperandEnd(dctx, node.location));
 	}
@@ -687,6 +688,16 @@ function rebaseViewOnKeptSource(view: Node, dctx: DrcContext, call: Node): Node 
 		return copy;
 	});
 	return copyValueView(rebuilt, dctx);
+}
+
+// A whole array handed to a Span parameter with no conversion is its own view: the call gets the kept copy.
+function keepWholeViewAlive(view: Node, dctx: DrcContext, call: Node): Node {
+	const source = cloneTargetIfPure(view);
+	if (source == null) throw new Error("internal: the source of the view argument at " + view.location.line + ":" + view.location.column + " is not a pure path");
+	const kept = mayGrowCellOf(source, call, dctx) ? makeHiddenDeref(source, source.location) : source;
+	const copy = keepArgumentAlive(kept, dctx, call);
+	if (copy === kept) throw new Error("internal: the source of the view argument at " + view.location.line + ":" + view.location.column + " was not copied");
+	return copy;
 }
 
 function keepHolderAlive(arg: Node, dctx: DrcContext, call: Node): void {

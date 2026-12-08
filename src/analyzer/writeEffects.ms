@@ -18,7 +18,7 @@ import { returnsBorrow } from "../codegen/c/types";
 import { makeNumber, makeString } from "../checker/literalNodes";
 import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable, typeDisplayName, boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
 import { isAssignable, sameType } from "../checker/compat";
-import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
+import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeHiddenStdConv, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
 import { cloneTargetIfPure } from "../transform/place";
 import { spanSources } from "../transform/lowering/spanLower";
 import { cstringSource } from "../transform/native/cstringConvLower";
@@ -2203,6 +2203,22 @@ export function borrowedReferenceRead(arg: Node): Node {
 	return arg != null && arg.kind == NodeKind.HiddenAddr && borrowsReferenceValue(arg.nodeType) ? (arg.data as HiddenDerefData).expr : arg;
 }
 
+// An array or string handed to a Span parameter with no conversion written (the Raiser, and a JS tree before
+// spanLower) is a view of the whole of it: this is the argument as the Span the callee reads, or the argument itself.
+export function viewArgOf(call: Node, at: int32, arg: Node | null): Node | null {
+	if (arg == null || arg.nodeType == null) return arg;
+	const isNew = call.kind == NodeKind.NewExpr;
+	const sym = call.resolvedSym;
+	const fnType = sym != null && sym.symbolType != null && sym.symbolType.kind == TypeKind.Function ? sym.symbolType : null;
+	const args = isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
+	const params = fnType == null ? null : (isNew ? fnType.typeChildren.slice(1) : fnType.typeChildren);
+	if (params == null || params.length != args.length || params[at] == null) return arg;
+	const formal = params[at];
+	if (skipModifier(formal)?.kind != TypeKind.Span || skipModifier(arg.nodeType)?.kind == TypeKind.Span) return arg;
+	const view = makeHiddenStdConv(arg, formal, arg.location);
+	return spanSources(view, null).length > 0 ? view : arg;
+}
+
 export function argsByAddress(call: Node): boolean[] {
 	const isNew = call.kind == NodeKind.NewExpr;
 	const args = isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
@@ -2321,7 +2337,7 @@ function passedByAddress(w: WriteEffects, storage: Node, addressedRoots: Symbol[
 
 export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs | null): boolean[] {
 	const isNew = call.kind == NodeKind.NewExpr;
-	const args = (isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments).map(borrowedReferenceRead);
+	const args = (isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments).map(borrowedReferenceRead).map((a: Node, at: number): Node => viewArgOf(call, at as int32, a)!);
 	const flags: boolean[] = [];
 	const roots: (Symbol | null)[] = [];
 	const slots: string[][] = [];
