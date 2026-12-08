@@ -2326,6 +2326,12 @@ field, a `Vec` element, a nested struct field, a `Result` payload, a local decla
 the refused ones are rejected through the C pipeline (handoff `bindingOwnership`); not run as programs on
 JS or the Raiser.
 
+A struct `onMoved` hook runs after the compiler has emptied the value's counted fields (strings, arrays,
+class references, closures); plain fields keep what the hook writes, so a sentinel such as `fd = -1` survives
+and the hook reads a counted field as empty. A hook that writes a counted field is safe too. Measured on C and
+`--danger` (corpus program `onMovedFieldsEmptyBeforeTheHook`): `Fd { fd, name: string }` prints
+` moved5 take5:aa close5`, a type of plain fields only prints ` moved5 take5 close5`.
+
 A struct `onDestroy` hook must tolerate a zeroed, moved-from value: a moved-from value is reset field by
 field (plain fields too), and its hook runs on the zeros wherever the scope keeps its destroys in a `finally`,
 which it does when a call in it can raise. Where no call can raise, the `wasMoved`/destroy pair sits in one

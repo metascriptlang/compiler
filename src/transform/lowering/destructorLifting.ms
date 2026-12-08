@@ -1239,6 +1239,20 @@ function typeNeedsHooks(objType: Type, lctx: LiftCtx, loc: SourceLocation): bool
 	return false;
 }
 
+// A user onMoved runs on a value whose counted fields are already empty (NIM-REF AN-46); plain
+// fields keep what the hook writes. A field is counted when its destroy emits something.
+function resetCountedFields(objType: Type, s1: Symbol, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
+	const selfSym = liftSym(lctx, SymbolKind.Variable, "self", null);
+	for (let i = 0; i < objType.typeNames.length; i += 1) {
+		if (!fieldStored(objType, i)) continue;
+		const probe = newBuf();
+		fillBody("destroy", makeTypedIdentResolved(selfSym, null, loc), makeTypedIdentResolved(selfSym, null, loc), objType.typeNames[i], objType.typeChildren[i], lctx, probe, createNameSet(), loc);
+		if (probe.items.length == 0) continue;
+		const x = hookParamDeref(s1, loc);
+		fillBody("wasMoved", x, x, objType.typeNames[i], objType.typeChildren[i], lctx, buf, createNameSet(), loc);
+	}
+}
+
 // ===== Inheritance Helper (Standard reference pattern) =====
 
 function classSymOf(t: Type | null): Symbol | null {
@@ -1908,6 +1922,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 	const releasesAfterHook = ownHook != null && walk == "destroy";
 	const held = hookSym != null && releasesAfterHook && classType != null ? heldCount(s1, lctx, buf, loc) : null;
 	lctx.dropOwner = walk == "destroy" && classType != null && !lctx.jsBackend && !lctx.raiserBackend ? s1 : null;
+	if (hookSym != null && hook == "wasMoved" && classType == null && objType.kind == TypeKind.Struct) resetCountedFields(objType, s1, lctx, buf, loc);
 	if (hookSym != null) {
 		const hookIdent = makeIdentResolved(hookSym, loc);
 		hookIdent.flags = hookIdent.flags.incl(NodeFlag.NoDispatch);
