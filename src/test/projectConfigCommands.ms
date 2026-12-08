@@ -1,7 +1,7 @@
 // Project-config boundary test: every command takes the project's build.ms from the project root of the
 // entry file, so it must run the real `msc` over a project whose build.ms is not in the working directory.
 // Run: msc run --target=raiser src/test/projectConfigCommands.ms <msc>
-import { argv, cwd, env, execFileCapture, exit, platform } from "std/process";
+import { argv, arch, cwd, env, execFileCapture, exit, platform } from "std/process";
 import { copyFile, ensureDir, exists, readFile, readFileBytes, removeAll, writeFile } from "std/fs";
 
 interface CaseResult {
@@ -385,6 +385,99 @@ function fmtChecks(): void {
 	record("fmt with no value after --exclude is refused", "refused", run(dir, ["fmt", "src", "--exclude"]).includes("--exclude: expected a path") ? "refused" : "accepted");
 }
 
+function foreignBuild(dir: string, fakes: string, args: string[]): string {
+	const r = execFileCapture("env", [`PATH=${fakes}`, compiler, "build", "--colors=off", "-j1",
+		`--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, ...args], dir);
+	return plain(r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`);
+}
+
+function foreignShape(dir: string, out: string): string {
+	return out.split(" ").map((w: string): string => w.startsWith(`${dir}/libc`) ? w.replaceAll(dir, "<dir>") : w.startsWith(`${dir}/`) ? "<exe>" : w).join(" ");
+}
+
+function programLine(out: string): string {
+	const kept = out.split("\n").filter((l: string): boolean => !l.startsWith("reused: ") && !l.includes("Built "));
+	return kept.length == 0 ? `(no program line) ${out}` : kept[kept.length - 1];
+}
+
+function foreignRunChecks(): void {
+	if (platform != "linux") return;
+	const dir = `${root}/foreign`;
+	const same = arch == "arm64" ? "aarch64" : "x86_64";
+	const other = arch == "arm64" ? "x86_64" : "aarch64";
+	ensureDir(`${dir}/fake`);
+	ensureDir(`${dir}/empty`);
+	for (const name of [`qemu-${other}`, "darling"]) put(`${dir}/fake/${name}`, `#!/bin/sh\necho "fake ${name} $* mark=\${FOREIGN_MARK-unset}"\n`);
+	put(`${dir}/fake/wine`, '#!/bin/sh\necho "fake wine $* WINEDEBUG=${WINEDEBUG-unset} mark=${FOREIGN_MARK-unset}"\n');
+	put(`${dir}/fake/wasmtime`, '#!/bin/sh\necho "fake wasmtime $* WASMTIME_BACKTRACE_DETAILS=${WASMTIME_BACKTRACE_DETAILS-unset}"\n');
+	execFileCapture("chmod", ["+x", ...[`qemu-${other}`, "darling", "wine", "wasmtime"].map((n: string): string => `${dir}/fake/${n}`)]);
+	put(`${dir}/main.ms`, 'console.log("ran");\n');
+	const target = (os: string, cpu: string, abi: string): string => `{ os: "${os}", cpu: "${cpu}", abi: "${abi}" }`;
+	const nodes: string[][] = [
+		["native", ""],
+		["musl", target("linux", other, "musl")],
+		["gnu", target("linux", other, "gnu")],
+		["win", target("windows", same, "")],
+		["winOther", target("windows", other, "")],
+		["wasm", target("wasm", "wasm32", "")],
+		["mac", target("macos", same, "")],
+	];
+	const lines: string[] = ['import { executable, runArtifact, path } from "std/build";'];
+	for (const node of nodes) {
+		lines.push(`export const ${node[0]} = executable({ entry: path("main.ms")${node[1] == "" ? "" : `, target: ${node[1]}`} });`);
+		lines.push(`export const ${node[0]}Run = runArtifact(${node[0]});`);
+	}
+	lines.push('export const muslEnv = runArtifact(musl, [], { env: { FOREIGN_MARK: "set" } });');
+	lines.push('export const winEnv = runArtifact(win, [], { env: { FOREIGN_MARK: "set" } });');
+	lines.push('export const muslChecked = runArtifact(musl, [], { expectExitCode: 0 });');
+	lines.push('export const muslSkipped = runArtifact(musl, [], { expectExitCode: 0, skipForeignChecks: true });');
+	lines.push('export const muslUncheckedSkip = runArtifact(musl, [], { skipForeignChecks: true });');
+	put(`${dir}/build.ms`, lines.join("\n"));
+	const here = `${dir}/fake:/usr/bin:/bin`;
+	const built: string[] = [];
+	for (const node of nodes) {
+		if (node[0] == "native" || !foreignBuild(dir, here, [node[0]]).startsWith("exit ")) built.push(node[0]);
+		else console.log(`foreign-run: skipped the ${node[0]} cases, the host bundle cannot build it`);
+	}
+	const has = (node: string): boolean => built.includes(node);
+	const via = (flags: string[], node: string): string => {
+		const out = foreignShape(dir, foreignBuild(dir, here, [...flags, `${node}Run`]));
+		return out.startsWith("exit ") ? out : programLine(out);
+	};
+	const nativeOut = foreignBuild(dir, here, ["-fqemu", "-fwine", "nativeRun"]);
+	record("a run of a binary the host runs starts it as it is", "ran", nativeOut.split("\n").includes("ran") ? "ran" : nativeOut.replaceAll("\n", "|"));
+	if (has("musl")) {
+		record("a linux binary of another cpu runs under qemu with -fqemu", `fake qemu-${other} <exe> mark=unset`, via(["-fqemu"], "musl"));
+		const refused = via([], "musl");
+		record("without -fqemu the run fails naming the switch, the target and the host", `true|true|true`,
+			`${refused.includes("consider using -fqemu")}|${refused.includes(`(${other}-linux-musl)`)}|${refused.includes(`host system (${same}-linux)`)}`);
+		const summary = foreignShape(dir, foreignBuild(dir, here, ["--summary=all", "muslSkipped"]));
+		record("a run that checks its result and sets skipForeignChecks is skipped and the build succeeds",
+			"true|true", `${!summary.startsWith("exit ") && summary.includes("(1 skipped)")}|${summary.includes("skipped")}`);
+		const unchecked = foreignBuild(dir, here, ["muslUncheckedSkip"]);
+		record("a run that checks nothing is not skipped by skipForeignChecks", "true|false",
+			`${unchecked.includes("consider using -fqemu")}|${unchecked.includes("skipForeignChecks")}`);
+		record("a checked run's refusal names skipForeignChecks too", "true", `${foreignBuild(dir, here, ["muslChecked"]).includes("-fqemu or setting skipForeignChecks")}`);
+		record("a run with an environment goes through its executor, which sees the variable", `fake qemu-${other} <exe> mark=set`, programLine(foreignShape(dir, foreignBuild(dir, here, ["-fqemu", "muslEnv"]))));
+		record("a run with an environment is refused naming the switch", "true", `${foreignBuild(dir, here, ["muslEnv"]).includes("consider using -fqemu")}`);
+		const absent = foreignBuild(dir, `${dir}/empty`, ["-fqemu", "muslRun"]);
+		record("an emulator that cannot be started fails naming it", "true", `${absent.includes(`unable to spawn interpreter qemu-${other}`)}`);
+	}
+	if (has("gnu")) {
+		record("a dynamically linked linux binary under -fqemu without --libc-runtimes is refused naming it", "true",
+			`${via(["-fqemu"], "gnu").includes("consider using --libc-runtimes")}`);
+		record("--libc-runtimes gives qemu the runtime directory of the target", `fake qemu-${other} -L <dir>/libc/${other}-linux-gnu <exe> mark=unset`,
+			via(["-fqemu", `--libc-runtimes=${dir}/libc`], "gnu"));
+	}
+	if (has("win")) record("a windows run with an environment still gets WINEDEBUG=-all", "fake wine <exe> WINEDEBUG=-all mark=set", programLine(foreignShape(dir, foreignBuild(dir, here, ["-fwine", "winEnv"]))));
+	if (has("win")) record("a windows binary of the host's cpu runs under wine with WINEDEBUG=-all", "fake wine <exe> WINEDEBUG=-all mark=unset", via(["-fwine"], "win"));
+	if (has("wasm")) record("a wasm binary runs under wasmtime with the directory and environment arguments",
+		"fake wasmtime --dir=. -Sinherit-env <exe> WASMTIME_BACKTRACE_DETAILS=1", via(["-fwasmtime"], "wasm"));
+	if (has("mac")) record("a macOS binary of the host's cpu runs under darling", "fake darling <exe> mark=unset", via(["-fdarling"], "mac"));
+	if (has("winOther")) record("a target no emulator runs on this host is refused as unable to execute", "true",
+		`${via(["-fwine", "-fqemu", "-fwasmtime", "-fdarling"], "winOther").includes(`unable to execute binaries from the target (${other}-windows)`)}`);
+}
+
 function headerChecks(): void {
 	const dir = withDrive(`${root}/headers`);
 	ensureDir(`${dir}/c`);
@@ -683,6 +776,10 @@ if (argv.includes("--watch-inputs")) {
 	watchInputChecks();
 	report();
 }
+if (argv.includes("--foreign-run")) {
+	foreignRunChecks();
+	report();
+}
 if (argv.includes("--headers")) {
 	headerChecks();
 	report();
@@ -700,6 +797,7 @@ systemLibraryChecks();
 linkedLibraryChecks();
 headerChecks();
 fmtChecks();
+foreignRunChecks();
 
 ensureDir(`${root}/lib`);
 put(`${root}/lib/index.ms`, "export function hello(): string { return \"hi\"; }\n");
