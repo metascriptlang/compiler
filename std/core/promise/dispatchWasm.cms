@@ -198,7 +198,7 @@ let dispatcher: Ptr<Dispatcher> | null = null;
 @exportName("msDispatchCallSoon")
 function callSoon(cb: Closure): void {
 	const d = dispatcher as Ptr<Dispatcher>;
-	if (hostPumped() && dequeLen(d.callbacks) == 0) hostWake(0);
+	if (hostPumped()) hostWake(0);
 	dequeAppend(d.callbacks, cb);
 }
 
@@ -302,9 +302,13 @@ function runOnce(timeoutMs: int32): boolean {
 function hostPump(): int32 {
 	const d = getDispatcher();
 	let didWork = false;
-	processCallbacks(d, didWork);
-	processTimers(d, didWork);
-	if (dequeLen(d.callbacks) > 0) return 0;
+	if (dequeLen(d.callbacks) > 0) {
+		const cb = d.callbacks.items[d.callbacks.head];
+		d.callbacks.head = (d.callbacks.head + 1) & (d.callbacks.cap - 1);
+		msDispatchRun(cb);
+	} else {
+		processTimers(d, didWork);
+	}
 	return d.timers.len == 0 ? -1 : hostTimerWait(d.timers);
 }
 
