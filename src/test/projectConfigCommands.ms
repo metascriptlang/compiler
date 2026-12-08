@@ -535,6 +535,189 @@ function headerChecks(): void {
 		refused.includes("installHeader: '../add.h' is not a path under the include directory") ? "refused" : refused);
 }
 
+function toolOutput(program: string, args: string[], dir: string): string {
+	const r = execFileCapture(program, args, dir);
+	return r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`;
+}
+
+function dynamicBuild(dir: string, command: string, extra: string[], node: string): string {
+	return plain(run(dir, [command, "--colors=off", "-j1", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, ...extra, node])).replaceAll("/private/tmp/", "/tmp/");
+}
+
+function planOf(plan: string, output: string): string[] {
+	const named = plan.split("\n").filter((l: string): boolean => l.split(" ").includes(`--output=${output}`));
+	return named.length == 0 ? [] : named[0].split(" ");
+}
+
+function elfEntries(file: string, tag: string, dir: string): string[] {
+	const found: string[] = [];
+	for (const line of toolOutput("readelf", ["-d", file], dir).split("\n")) {
+		if (!line.includes(`(${tag})`)) continue;
+		found.push(line.slice(line.indexOf("[") + 1, line.indexOf("]")));
+	}
+	return found;
+}
+
+function withoutEnvironment(file: string, dir: string): string {
+	return toolOutput("env", ["-i", file], dir);
+}
+
+function dynamicLibraryFixture(dir: string, suffix: string): void {
+	ensureDir(`${dir}/pre`);
+	put(`${dir}/build.ms`, [
+		'import { executable, installArtifact, library, Linkage, option, path, runArtifact, UsePkgConfig } from "std/build";',
+		'const shared = option("shared", "build the library dynamically", true);',
+		'export const dyn = library({ linkage: shared ? Linkage.Dynamic : Linkage.Static, entry: path("dyn.ms") });',
+		'export const sta = library({ linkage: Linkage.Static, entry: path("dyn.ms") });',
+		'export const app = executable({ entry: path("app.ms"), link: [dyn] });',
+		'export const appSta = executable({ entry: path("app.ms"), link: [sta] });',
+		'export const appRun = runArtifact(app);',
+		'export const inst = installArtifact(dyn);',
+		'export const sysDyn = library({ linkage: Linkage.Dynamic, entry: path("dyn.ms") });',
+		'sysDyn.linkSystemLibrary("m", { usePkgConfig: UsePkgConfig.No });',
+		'export const sysSta = library({ linkage: Linkage.Static, entry: path("dyn.ms") });',
+		'sysSta.linkSystemLibrary("m", { usePkgConfig: UsePkgConfig.No });',
+		'export const sysApp = executable({ entry: path("app.ms"), link: [sysDyn] });',
+		'export const sysAppSta = executable({ entry: path("app.ms"), link: [sysSta] });',
+		`export const pre = library({ linkage: Linkage.Dynamic, from: path("pre/libpre${suffix}") });`,
+		'export const appPre = executable({ entry: path("app.ms"), link: [pre] });',
+		'export const instPre = installArtifact(pre);',
+	].join("\n"));
+	put(`${dir}/dyn.h`, "int dynOne(void);\n");
+	put(`${dir}/dyn.ms`, '@exportName("dynOne")\nexport function dynOne(): int32 { return 1; }\n');
+	put(`${dir}/app.ms`, '@include("./dyn.h")\nextern function dynOne(): int32;\nconsole.log(dynOne());\n');
+}
+
+function moduleInitChecks(dir: string, suffix: string): void {
+	const init = `${root}/dynamicLibraryInit`;
+	ensureDir(init);
+	put(`${init}/lib.ms`, [
+		"function compute(): int32 {",
+		"\tlet total = 0;",
+		"\tfor (let i = 0; i < 42; i += 1) total += 1;",
+		"\treturn total;",
+		"}",
+		"let held = compute();",
+		'@exportName("libGet")',
+		"export function get(): int32 { return held; }",
+	].join("\n") + "\n");
+	put(`${init}/lib.h`, "void libOms__DatInit000(void);\nvoid libOms__Init000(void);\nint libGet(void);\n");
+	put(`${init}/before.ms`, '@include("./lib.h")\nextern function libGet(): int32;\nconsole.log(libGet());\n');
+	put(`${init}/after.ms`, [
+		'@include("./lib.h")',
+		"extern function libOms__DatInit000(): void;",
+		"extern function libOms__Init000(): void;",
+		"extern function libGet(): int32;",
+		"libOms__DatInit000();",
+		"libOms__Init000();",
+		"console.log(libGet());",
+	].join("\n") + "\n");
+	const identity = suffix == ".so" ? "--passL=-Wl,-soname,libinit.so" : "--passL=-Wl,-install_name,@rpath/libinit.dylib";
+	toolOutput(compiler, ["build", "lib.ms", "--colors=off", "--app=lib", `--output=${init}/libinit${suffix}`, identity], init);
+	toolOutput(compiler, ["build", "lib.ms", "--colors=off", "--app=staticlib", `--output=${init}/lib.a`], init);
+	const results: string[] = [];
+	for (const linked of [[`--passL=${init}/libinit${suffix}`, `--passL=-Wl,-rpath,${init}`], [`--passL=${init}/lib.a`]]) {
+		for (const program of ["before", "after"]) {
+			const exe = `${init}/${program}${linked.length}`;
+			const made = toolOutput(compiler, ["build", `${program}.ms`, "--colors=off", ...linked, `--output=${exe}`], init);
+			results.push(exists(exe) ? withoutEnvironment(exe, init) : plain(made).split("\n").slice(0, 3).join(" "));
+		}
+	}
+	record("a program that links a library reads its module state only after calling the entry module's two init functions",
+		"0|42|0|42", results.join("|"));
+}
+
+function dynamicLibraryChecks(): void {
+	if (platform != "linux" && platform != "darwin") return;
+	const dir = `${root}/dynamicLibrary`;
+	ensureDir(dir);
+	const mac = platform == "darwin";
+	const suffix = mac ? ".dylib" : ".so";
+	dynamicLibraryFixture(dir, suffix);
+	const file = `libdyn${suffix}`;
+	const identity = mac ? "--passL=-Wl,-install_name,@rpath/libdyn.dylib" : "--passL=-Wl,-soname,libdyn.so";
+	const out = `${dir}/out`;
+	const dynPlan = planOf(dynamicBuild(dir, "build", ["--dry-run"], "dyn"), `${out}/${file}`);
+	record("a dynamic library node plans a shared-library build named lib<name> with its identity flag",
+		"true|true|false", `${dynPlan.includes("--app=lib")}|${dynPlan.includes(identity)}|${dynPlan.includes("--app=staticlib")}`);
+	const staPlan = planOf(dynamicBuild(dir, "build", ["--dry-run"], "sta"), `${out}/sta`);
+	record("its static twin still plans the archive build, with no identity flag",
+		"true|false|false", `${staPlan.includes("--app=staticlib")}|${staPlan.includes("--app=lib")}|${staPlan.includes(identity)}`);
+	const built = dynamicBuild(dir, "build", [], "dyn");
+	if (!exists(`${out}/${file}`)) return record("a dynamic library node writes lib<name> in the output directory", "written", built);
+	if (mac) {
+		record("the library's install name is @rpath/lib<name>.dylib", "@rpath/libdyn.dylib",
+			toolOutput("otool", ["-D", `${out}/${file}`], dir).split("\n").pop());
+	} else {
+		record("the library is a shared object whose SONAME is lib<name>.so", "true|libdyn.so",
+			`${toolOutput("file", [`${out}/${file}`], dir).includes("shared object")}|${elfEntries(`${out}/${file}`, "SONAME", dir).join(",")}`);
+	}
+	dynamicBuild(dir, "build", [], "app");
+	const appPlan = planOf(dynamicBuild(dir, "build", ["--dry-run"], "app"), `${out}/app`);
+	record("an executable that links it names the library file and the rpath of its directory",
+		"true|true", `${appPlan.includes(`--passL=${out}/${file}`)}|${appPlan.includes(`--passL=-Wl,-rpath,${out}`)}`);
+	if (mac) {
+		const commands = toolOutput("otool", ["-l", `${out}/app`], dir).replaceAll("/private/tmp/", "/tmp/");
+		record("the executable records the install name and an rpath of the library's directory", "true|true",
+			`${commands.includes("@rpath/libdyn.dylib")}|${commands.includes(`path ${out} `)}`);
+	} else {
+		record("the executable records NEEDED lib<name>.so and a RUNPATH of the library's directory", "libdyn.so|true",
+			`${elfEntries(`${out}/app`, "NEEDED", dir).filter((n: string): boolean => n == "libdyn.so").join(",")}|${elfEntries(`${out}/app`, "RUNPATH", dir).includes(out)}`);
+		dynamicBuild(dir, "build", [], "appSta");
+		record("the executable of the static twin records no NEEDED for the library", "",
+			elfEntries(`${out}/appSta`, "NEEDED", dir).filter((n: string): boolean => n.includes("dyn")).join(","));
+	}
+	record("the executable runs from a shell with an empty environment", "1", withoutEnvironment(`${out}/app`, dir));
+	record("the executable runs through runArtifact", "1", programLine(dynamicBuild(dir, "build", [], "appRun")));
+
+	const sysPlan = dynamicBuild(dir, "build", ["--dry-run"], "sysApp");
+	const sysLib = planOf(sysPlan, `${out}/libsysDyn${suffix}`);
+	const sysApp = planOf(sysPlan, `${out}/sysApp`);
+	const sysAppSta = planOf(dynamicBuild(dir, "build", ["--dry-run"], "sysAppSta"), `${out}/sysAppSta`);
+	record("a static library's system library is forwarded to the executable and a dynamic library's is not",
+		"true|false|true", `${sysLib.includes("--passL=-lm")}|${sysApp.includes("--passL=-lm")}|${sysAppSta.includes("--passL=-lm")}`);
+
+	const stage = `${dir}/stage`;
+	const installed = dynamicBuild(dir, "build", [`--prefix=${stage}`], "inst");
+	record("installArtifact of a dynamic library installs it under its emitted name", file,
+		exists(`${stage}/${file}`) && !exists(`${stage}/inst`) && !exists(`${stage}/dyn`) ? file : installed);
+	if (!mac) {
+		const beside = toolOutput(compiler, ["build", "app.ms", "--colors=off", `--passL=${stage}/${file}`, "--passL=-Wl,-rpath,$ORIGIN", `--output=${stage}/user`], dir);
+		record("an executable with an $ORIGIN rpath beside the installed library runs", "1", exists(`${stage}/user`) ? withoutEnvironment(`${stage}/user`, dir) : beside);
+	}
+
+	const again = dynamicBuild(dir, "build", [], "app");
+	record("a no-change build reuses the library and the executable", "true|true", `${reusedNodes(again).includes("dyn")}|${reusedNodes(again).includes("app")}`);
+	put(`${dir}/dyn.ms`, '@exportName("dynOne")\nexport function dynOne(): int32 { return 2; }\n');
+	const edited = dynamicBuild(dir, "build", [], "app");
+	record("an edit of the library's source builds the library and the executable that links it again",
+		"false|false|2", `${reusedNodes(edited).includes("dyn")}|${reusedNodes(edited).includes("app")}|${withoutEnvironment(`${out}/app`, dir)}`);
+	const archived = dynamicBuild(dir, "build", ["-Dshared=false"], "dyn");
+	record("switching linkage builds the library node again, as an archive",
+		"false|true", `${reusedNodes(archived).includes("dyn")}|${toolOutput("file", [`${out}/dyn`], dir).includes("archive")}`);
+
+	const prebuilt = `${dir}/pre/libpre${suffix}`;
+	toolOutput(compiler, ["build", "dyn.ms", "--colors=off", "--app=lib", `--output=${prebuilt}`, `--passL=-Wl,-${mac ? "install_name,@rpath/libpre.dylib" : "soname,libpre.so"}`], dir);
+	const prePlan = planOf(dynamicBuild(dir, "build", ["--dry-run"], "appPre"), `${out}/appPre`);
+	dynamicBuild(dir, "build", [`--prefix=${stage}`], "instPre");
+	const preBuilt = dynamicBuild(dir, "build", [], "appPre");
+	record("a dynamic library made from a prebuilt file is linked by path with an rpath and installed under its basename",
+		"true|true|true|2", `${prePlan.includes(`--passL=${prebuilt}`)}|${prePlan.includes(`--passL=-Wl,-rpath,${dir}/pre`)}|${exists(`${stage}/libpre${suffix}`)}|${exists(`${out}/appPre`) ? withoutEnvironment(`${out}/appPre`, dir) : preBuilt}`);
+
+	moduleInitChecks(dir, suffix);
+	if (mac) return;
+	dynamicBuild(dir, "build", [], "app");
+	const moved = `${dir}/moved`;
+	ensureDir(moved);
+	copyFile(`${out}/${file}`, `${moved}/${file}`);
+	removeAll(`${out}/${file}`);
+	const lost = withoutEnvironment(`${out}/app`, dir);
+	const found = toolOutput("env", [`LD_LIBRARY_PATH=${moved}`, `${out}/app`], dir);
+	copyFile(`${moved}/${file}`, `${out}/${file}`);
+	record("with a soname and an rpath the executable fails once the library file is moved and runs again under LD_LIBRARY_PATH",
+		"true|2", `${lost.includes("cannot open shared object file")}|${found}`);
+}
+
 function commandEnvironmentCache(): void {
 	const dir = withDrive(`${root}/commandEnvironment`);
 	ensureDir(dir);
@@ -784,6 +967,10 @@ if (argv.includes("--headers")) {
 	headerChecks();
 	report();
 }
+if (argv.includes("--dynamic-library")) {
+	dynamicLibraryChecks();
+	report();
+}
 if (argv.includes("--fmt")) {
 	fmtChecks();
 	report();
@@ -796,6 +983,7 @@ cSourceChecks();
 systemLibraryChecks();
 linkedLibraryChecks();
 headerChecks();
+dynamicLibraryChecks();
 fmtChecks();
 foreignRunChecks();
 
