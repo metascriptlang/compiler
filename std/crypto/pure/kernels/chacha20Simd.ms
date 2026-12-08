@@ -18,12 +18,16 @@ const SIGMA: uint32[4] = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574];
 function loadBase(base: Ptr<uint32>, key: Readonly<Span<uint32>>, nonce: Readonly<Span<uint32>>, counter: uint32): void {
 	for (let i: int32 = 0; i < 4; i++) base[i] = SIGMA[i];
 	for (let i: int32 = 0; i < 8; i++) base[4 + i] = key[i];
+	base[12] = counter;
+	base[13] = nonce[0];
 	base[14] = nonce[1];
 	base[15] = nonce[2];
 }
 
 when (arm64) {
 	@include("arm_neon.h");
+
+	export function chachaSimdForceSse2(on: boolean): void {}
 
 	extern struct U32x4 from "uint32x4_t" {}
 	extern struct U32x4x2 from "uint32x4x2_t" { val: U32x4[2]; }
@@ -313,6 +317,12 @@ when (arm64) {
 	}
 
 	const avx2Usable: boolean = detectAvx2();
+	let sse2Forced: boolean = false;
+
+	/** Runs the 4-block path on a CPU that has the 8-block one, so the tests and the bench reach it. */
+	export function chachaSimdForceSse2(on: boolean): void {
+		sse2Forced = on;
+	}
 
 	/** One quarter round on eight blocks at once; the shuffles take the 16 and 8 bit rotations. Needs the avx2 target feature. */
 	@checks(false)
@@ -342,12 +352,19 @@ when (arm64) {
 		const sp = s as Ptr<M256>;
 		const xp = x as Ptr<M256>;
 		let done: int64 = 0;
-		while (n - done >= 512 && (ctr as uint32) <= 0xfffffff7) {
-			base[12] = ctr as uint32;
-			base[13] = (ctr >> 32) as uint32;
+		if (n >= 512) {
 			for (let i: int32 = 0; i < 16; i++) sp[i] = _mm256_set1_epi32(base[i]);
-			sp[12] = _mm256_add_epi32(sp[12], lane);
-			for (let i: int32 = 0; i < 16; i++) xp[i] = sp[i];
+		}
+		while (n - done >= 512 && (ctr as uint32) <= 0xfffffff7) {
+			const word12 = _mm256_add_epi32(_mm256_set1_epi32(ctr as uint32), lane);
+			const word13 = _mm256_set1_epi32((ctr >> 32) as uint32);
+			sp[12] = word12;
+			sp[13] = word13;
+			for (let i: int32 = 0; i < 12; i++) xp[i] = sp[i];
+			xp[12] = word12;
+			xp[13] = word13;
+			xp[14] = sp[14];
+			xp[15] = sp[15];
 			for (let r: int32 = 0; r < 10; r++) {
 				qr8(xp, 0, 4, 8, 12, rot16, rot8);
 				qr8(xp, 1, 5, 9, 13, rot16, rot8);
@@ -398,18 +415,24 @@ when (arm64) {
 	@checks(false)
 	function simdXor(dst: Ptr<uint8>, src: Readonly<Ptr<uint8>>, n: int64, base: Ptr<uint32>, ref ctr: uint64): int64 {
 		const lane = _mm_set_epi32(3, 2, 1, 0);
-		let done: int64 = avx2Usable ? avx2Xor(dst, src, n, base, ctr) : 0;
+		let done: int64 = avx2Usable && !sse2Forced ? avx2Xor(dst, src, n, base, ctr) : 0;
 		@noInit let s: M128[16];
 		@noInit let x: M128[16];
 		const sp = s as Ptr<M128>;
 		const xp = x as Ptr<M128>;
-
-		while (n - done >= 256 && (ctr as uint32) <= 0xfffffffb) {
-			base[12] = ctr as uint32;
-			base[13] = (ctr >> 32) as uint32;
+		if (n - done >= 256) {
 			for (let i: int32 = 0; i < 16; i++) sp[i] = _mm_set1_epi32(base[i]);
-			sp[12] = _mm_add_epi32(sp[12], lane);
-			for (let i: int32 = 0; i < 16; i++) xp[i] = sp[i];
+		}
+		while (n - done >= 256 && (ctr as uint32) <= 0xfffffffb) {
+			const word12 = _mm_add_epi32(_mm_set1_epi32(ctr as uint32), lane);
+			const word13 = _mm_set1_epi32((ctr >> 32) as uint32);
+			sp[12] = word12;
+			sp[13] = word13;
+			for (let i: int32 = 0; i < 12; i++) xp[i] = sp[i];
+			xp[12] = word12;
+			xp[13] = word13;
+			xp[14] = sp[14];
+			xp[15] = sp[15];
 			for (let r: int32 = 0; r < 10; r++) {
 				qr(xp, 0, 4, 8, 12);
 				qr(xp, 1, 5, 9, 13);
@@ -446,6 +469,8 @@ when (arm64 || amd64 || x86_64) {
 		return simdXor(to, from, length, bp, ctr);
 	}
 } else {
+	export function chachaSimdForceSse2(on: boolean): void {}
+
 	export function chachaSimdXor(key: Readonly<Span<uint32>>, nonce: Readonly<Span<uint32>>, counter: uint32, src: Readonly<Span<uint8>>, srcOff: int64, dst: Span<uint8>, dstOff: int64, length: int64): int64 {
 		return 0;
 	}
