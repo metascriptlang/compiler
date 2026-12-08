@@ -146,11 +146,14 @@ function implementationOf(call: Readonly<Node>): Readonly<Symbol | null> {
 	return call.resolvedSym != null && !isOverloadSignature(call.resolvedSym) ? call.resolvedSym : null;
 }
 
-// A routine value handed to an extern can be called from inside it.
-function passesRoutine(args: Readonly<Node[]>): boolean {
-	for (const arg of args) {
-		const t = arg.nodeType;
-		if (t != null && t.kind == TypeKind.Function) return true;
+// A routine value handed to an extern can be called from inside it, unless the extern's parameter
+// there is a NoThrow function type: the conversion already refused a value that raises.
+function passesRoutine(sym: Readonly<Symbol>, args: Readonly<Node[]>): boolean {
+	const formals = sym.symbolType != null && sym.symbolType.kind == TypeKind.Function ? sym.symbolType.typeChildren : null;
+	for (let i = 0; i < args.length; i++) {
+		const t = args[i].nodeType;
+		if (t == null || t.kind != TypeKind.Function) continue;
+		if (formals == null || i >= formals.length || !isNoThrowValue(formals[i])) return true;
 	}
 	return false;
 }
@@ -227,7 +230,7 @@ function classifyTarget(sym: Readonly<Symbol | null>, args: Readonly<Node[]>): C
 	if (sym == null) return CallRaise.Can;
 	if (hasFlag(sym, SymbolFlag.Throws)) return CallRaise.Can;
 	if (hasFlag(sym, SymbolFlag.DestroyOp) || hasFlag(sym, SymbolFlag.GeneratedOp) || hasFlag(sym, SymbolFlag.WasMovedOp)) return CallRaise.Never;
-	if (hasFlag(sym, SymbolFlag.ImportC)) return passesRoutine(args) ? CallRaise.Can : CallRaise.Never;
+	if (hasFlag(sym, SymbolFlag.ImportC)) return passesRoutine(sym, args) ? CallRaise.Can : CallRaise.Never;
 	if (hasFlag(sym, SymbolFlag.NeverRaises)) return CallRaise.Never;
 	if (sym.symbolKind != SymbolKind.Function && !_tables.bodies.has(sym)) return CallRaise.Can;
 	if (hasFlag(sym, SymbolFlag.Async) || hasFlag(sym, SymbolFlag.StateMachine)) return CallRaise.Can;
