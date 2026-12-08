@@ -25,12 +25,28 @@
 #define msHeapKeepFirstPage msHeapThreadProbeKeepFirstPage
 #define msHeapDropFirstPage msHeapThreadProbeDropFirstPage
 #define msHeapShelveEmptied msHeapThreadProbeShelveEmptied
-#define MS_HEAP_KEPT_FIRST_PAGES 2
+#define msHeapReleaseEmpty msHeapThreadProbeReleaseEmpty
+#define msHeapReturnOldAt msHeapThreadProbeReturnOldAt
+#define msHeapReleaseHuge msHeapThreadProbeReleaseHuge
+#define msHeapCurrentHandle msHeapThreadProbeCurrentHandle
+#define msHeapReturn msHeapThreadProbeReturn
+#define msHeapAgeEmpties msHeapThreadProbeAgeEmpties
 #include "../../../../runtime/allocator.c"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <setjmp.h>
+
+/* The clock the heap reads, which is std now: the same clock source, read here for the one turn this file runs itself. */
+static int64_t msHeapNowMs(void) {
+#if defined(_WIN32)
+    return (int64_t)GetTickCount64();
+#else
+    struct timespec at;
+    clock_gettime(MS_HEAP_CLOCK, &at);
+    return (int64_t)at.tv_sec * 1000 + at.tv_nsec / 1000000;
+#endif
+}
 
 #if !MS_HEAP_THREADS
 #error "allocatorThreadChecks needs the threaded allocator"
@@ -114,6 +130,17 @@ _Noreturn void msHeapFreedTwice(void* p) {
     fprintf(stderr, "GUARD-FAIL allocator threads %s: the free of %p was refused\n", phase, p);
     abort();
 }
+
+/* The std page layer (-d:allocProbePages) reaches this file's page source and hooks through the msProbe names, so the std big-chunk path and the copy's own code share them. */
+void* msProbeTryAllocPages(size_t bytes) { return msHeapTryAllocPages(bytes); }
+void msProbeDeallocPages(void* p, size_t bytes) { msHeapDeallocPages(p, bytes); }
+void msProbeResetPages(void) { msHeapResetPages(); }
+_Noreturn void msProbeOutOfMemory(void) { msHeapOutOfMemory(); }
+_Noreturn void msProbeFreedTwice(void* p) { msHeapFreedTwice(p); }
+void msProbeDiscardPages(void* p, size_t bytes) { msHeapDiscardPages(p, bytes); }
+int msProbeReusePages(void* p, size_t bytes) { return msHeapReusePages(p, bytes); }
+int msProbeKeepFirstPage(void* p, size_t bytes) { return msHeapKeepFirstPage(p, bytes); }
+void msProbeDropFirstPage(void* p, size_t bytes) { msHeapDropFirstPage(p, bytes); }
 
 /* A return receives everything sent to the owner; `refused` says whether one of those blocks is
  * refused there, on the owner's thread. */
