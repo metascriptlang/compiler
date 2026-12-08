@@ -1761,6 +1761,69 @@ test "a kept interpreter saves an edited entry as a fresh interpreter does, addi
 	assert perEdit * 20 < program, `${perEdit} symbols per entry edit against ${program} for the program`;
 }
 
+function projectInputs(dir: string, inputs: string[]): string {
+	const project = `${join(cwd(), dir)}/`;
+	const names: string[] = [];
+	for (const path of inputs) if (path.startsWith(project)) names.push(path.slice(project.length));
+	names.sort();
+	return names.join(",");
+}
+
+function stdInputCount(inputs: string[]): int32 {
+	const std = `${resolveRuntimeDir()}/std/`;
+	let n: int32 = 0;
+	for (const path of inputs) if (path.startsWith(std)) n += 1;
+	return n;
+}
+
+test "evalModule and saveProgram report the files their build read, and an added import adds its file" {
+	const dir = scratchDir();
+	writeFile(`${dir}/theme.ms`, `export const t: string = "dark";\n`);
+	writeFile(`${dir}/config.ms`, `import { t } from "./theme";\nexport const c: string = t;\n`);
+	writeFile(`${dir}/views.ms`, `export function view(): string { return "v"; }\n`);
+	writeFile(`${dir}/evaluate.ms`, `import { c } from "./config";\nconsole.log(c);\n`);
+	writeFile(`${dir}/save.ms`, `import { view } from "./views";\nconsole.log(view());\n`);
+	const interp = testInterpreter();
+	const ran = evalModule(interp, `${dir}/evaluate.ms`);
+	assert ran.ok, ran.ok ? "" : ran.error[0].message;
+	if (ran.ok) {
+		assert projectInputs(dir, ran.value.inputs) == "config.ms,evaluate.ms,theme.ms", projectInputs(dir, ran.value.inputs);
+		assert stdInputCount(ran.value.inputs) > 0;
+	}
+	assert saveProgram(interp, `${dir}/save.ms`).ok;
+	assert projectInputs(dir, interp.inputs) == "save.ms,views.ms", projectInputs(dir, interp.inputs);
+	writeFile(`${dir}/save.ms`, `import { view } from "./views";\nimport { t } from "./theme";\nconsole.log(view() + t);\n`);
+	assert saveProgram(interp, `${dir}/save.ms`).ok;
+	assert projectInputs(dir, interp.inputs) == "save.ms,theme.ms,views.ms", projectInputs(dir, interp.inputs);
+	removeAll(dir);
+}
+
+test "a kept interpreter's later builds still report and read again the files compile-time code read" {
+	const dir = scratchDir();
+	const text = `${dir}/theme.txt`;
+	writeFile(text, "dark");
+	writeFile(`${dir}/data.ms`, `import { readFile } from "std/fs";\nexport const T: string = @comptime {\n\tconst r = readFile(${JSON.stringify(text)});\n\tif (!r.ok) return "missing";\n\treturn r.value;\n};\n`);
+	const interp = testInterpreter();
+	const reported: string[] = [];
+	for (const edit of ["a", "b"]) {
+		writeFile(`${dir}/main.ms`, `import { T } from "./data";\nconsole.log(T + "${edit}");\n`);
+		const ran = evalModule(interp, `${dir}/main.ms`);
+		assert ran.ok, ran.ok ? "" : ran.error[0].message;
+		if (ran.ok) reported.push(projectInputs(dir, ran.value.inputs));
+		assert saveProgram(interp, `${dir}/main.ms`).ok;
+		reported.push(projectInputs(dir, interp.inputs));
+	}
+	writeFile(text, "light");
+	const saved = saveProgram(interp, `${dir}/main.ms`);
+	removeAll(dir);
+	assert reported.join(" | ") == "data.ms,main.ms,theme.txt | data.ms,main.ms,theme.txt | data.ms,main.ms,theme.txt | data.ms,main.ms,theme.txt", reported.join(" | ");
+	assert saved.ok;
+	if (saved.ok) {
+		const loaded = loadProgram(saved.value);
+		assert loaded.ok && loaded.value.output.join("|") == "lightb", loaded.ok ? loaded.value.output.join("|") : loaded.error.message;
+	}
+}
+
 test "saveProgram returns a type error as a diagnostic and writes nothing" {
 	const dir = scratchDir();
 	writeFile(`${dir}/main.ms`, `const n: int32 = "text";\n`);
