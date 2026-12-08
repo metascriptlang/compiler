@@ -3410,7 +3410,7 @@ function checkTypeAssertion(ctx: CheckerContext, node: Node, expectedType: Type 
 	}
 	if (srcType != null && !isUnresolvedType(srcType) && !isUnresolvedType(targetType)
 		&& !hasGenericParams(srcType) && !hasGenericParams(targetType) && !reportedErrorSince(ctx, operandMark)) {
-		const carried = assertIntoNullable(d.asExpr, srcType, targetType);
+		const carried = assertIntoNullable(ctx, d.asExpr, srcType, targetType);
 		if (carried != null as unknown as Node) {
 			node.data = { asExpr: carried, asType: d.asType };
 			node.nodeType = targetType;

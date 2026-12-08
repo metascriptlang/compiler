@@ -1454,6 +1454,10 @@ export function synthMaybeWrap(expr: Node, formal: Type, exprType: Type, ctx: Ch
 		if (payloadUnion.kind == TypeKind.Union && (exprType.kind != TypeKind.Union || isLiteralSet(exprType)) && isTagCarriedUnion(payloadUnion)) {
 			const injected = widenVariantToUnion(payload, formal.typeReturn, exprType, ctx);
 			if (injected != null as unknown as Node) payload = injected;
+			else if (ctx != null) {
+				const numeric = fitNumericIntoUnion(ctx, payload, exprType, formal.typeReturn);
+				if (numeric != null) payload = numeric;
+			}
 		}
 		const upcast = tryStructUpcast(payload, formal.typeReturn, exprType);
 		if (upcast != null as unknown as Node) payload = upcast;
@@ -3583,18 +3587,18 @@ export function checkedProjection(expr: Node, declared: Type, member: Type): Nod
 	return projected;
 }
 
-export function assertIntoNullable(expr: Node, srcType: Type, target: Type): Node {
+export function assertIntoNullable(ctx: CheckerContext, expr: Node, srcType: Type, target: Type): Node {
 	if (!isMaybeType(target) || target.typeReturn == null || srcType.kind == TypeKind.Null) return null as unknown as Node;
 	const payload = target.typeReturn;
 	if (isMaybeType(srcType) || (unwrapRefNullUnion(srcType) != null && isTagCarriedUnion(payload))) return widenMaybePayload(expr, target, srcType);
 	if (isSlotUnion(srcType) && tagUnionMemberSlot(srcType, payload) >= 0) {
-		return synthMaybeWrap(checkedAssertion(checkedProjection(expr, srcType, payload), payload), target, payload);
+		return synthMaybeWrap(checkedAssertion(checkedProjection(expr, srcType, payload), payload), target, payload, ctx);
 	}
 	if (srcType.kind == TypeKind.String && isLiteralSet(payload)) {
-		return synthMaybeWrap(checkedAssertion(expr, payload), target, payload);
+		return synthMaybeWrap(checkedAssertion(expr, payload), target, payload, ctx);
 	}
 	if (slotRefuses(srcType, payload)) return null as unknown as Node;
-	return synthMaybeWrap(expr, target, srcType);
+	return synthMaybeWrap(expr, target, srcType, ctx);
 }
 
 function hiddenSlotConv(expr: Node, target: Type, vi: int32): Node {
