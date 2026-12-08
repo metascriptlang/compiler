@@ -659,7 +659,9 @@ test "a kept session's later compiles run what a fresh compile runs" {
 
 test "an app edit that starts and stops using library generics builds in a kept session what a fresh compile builds" {
 	const names = rebuiltSteps(flowFiles(FLOW, PLAIN_VIEW), "app/main.ms", [[["app/view.ms", NAMES_VIEW]], [["app/view.ms", ITEMS_VIEW]], [["app/view.ms", PLAIN_VIEW]]]);
-	assert names == "flow.ms,view.ms,main.ms | flow.ms,view.ms,main.ms | flow.ms,view.ms,main.ms", names;
+	assert names == "view.ms,main.ms | view.ms,main.ms | view.ms,main.ms", names;
+	const literal = rebuiltSteps(flowFiles(FLOW, NAMES_VIEW), "app/main.ms", [[["app/view.ms", NAMES_VIEW.replace("\"yy\"", "\"zzz\"")]]]);
+	assert literal == "view.ms,main.ms", literal;
 	const boxes = rebuiltSteps(flowFiles(BOX_WITH_LATER_ASYNC, PLAIN_VIEW), "app/main.ms", [[["app/view.ms", BOX_VIEW]], [["app/view.ms", PLAIN_VIEW]]]);
 	assert !boxes.includes("differs"), boxes;
 	const slots = rebuiltSteps(viewFiles(), "app/main.ms", [[["app/view.ms", THROWING_VIEW]], [["app/view.ms", PRESSING_VIEW]]]);
