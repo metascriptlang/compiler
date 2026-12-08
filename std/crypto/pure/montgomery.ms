@@ -258,6 +258,21 @@ when (c) {
 		return out;
 	}
 
+	/** `a / 2` modulo m, for an odd m: an odd `a` first takes m, so the sum is even; the carry out becomes the top bit. */
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@inline
+	function halfBy<W>(m: Readonly<Limbs>, a: Limbs, words: W): Limbs {
+		const n = words.length;
+		const mask = (0 as uint64) - valueBarrier64(a[0] & 1);
+		let t = zeroLimbs();
+		let carry: uint64 = 0;
+		for (let i = 0; i < n; i++) t[i] = addCarry64(a[i], m[i] & mask, carry, carry);
+		let out = zeroLimbs();
+		for (let i = 0; i < n - 1; i++) out[i] = (t[i] >> 1) | (t[i + 1] << 63);
+		out[n - 1] = (t[n - 1] >> 1) | (carry << 63);
+		return out;
+	}
+
 	@inline
 	function mulWords<W>(md: Readonly<Modulus>, a: Limbs, b: Limbs, words: W): Limbs {
 		return mulBy(md.m, md.mPrime, a, b, words);
@@ -276,6 +291,11 @@ when (c) {
 	@inline
 	function subWords<W>(md: Readonly<Modulus>, a: Limbs, b: Limbs, words: W): Limbs {
 		return subBy(md.m, a, b, words);
+	}
+
+	@inline
+	function halfWords<W>(md: Readonly<Modulus>, a: Limbs, words: W): Limbs {
+		return halfBy(md.m, a, words);
 	}
 
 	/** Whether the modulus is the P-256 field prime, whose limbs are literals below. */
@@ -311,6 +331,10 @@ when (c) {
 
 	function subP256(a: Limbs, b: Limbs): Limbs {
 		return subBy(p256Prime(), a, b, smallLimbs);
+	}
+
+	function halfP256(a: Limbs): Limbs {
+		return halfBy(p256Prime(), a, smallLimbs);
 	}
 } else {
 	import { valueBarrier } from "./secret";
@@ -358,6 +382,10 @@ when (c) {
 	}
 
 	function subP256(a: Limbs, b: Limbs): Limbs {
+		throw new Error("montgomery: the P-256 kernels are native only");
+	}
+
+	function halfP256(a: Limbs): Limbs {
 		throw new Error("montgomery: the P-256 kernels are native only");
 	}
 
@@ -477,6 +505,23 @@ when (c) {
 		}
 		return out;
 	}
+
+	@inline
+	function halfWords<W>(md: Readonly<Modulus>, a: Limbs, words: W): Limbs {
+		const n = words.length;
+		const mask = (0 as uint32) - valueBarrier(a[0] & 1);
+		let t = zeroLimbs();
+		let carry: uint64 = 0;
+		for (let i = 0; i < n; i++) {
+			const x = (a[i] as uint64) + ((md.m[i] & mask) as uint64) + carry;
+			t[i] = x as uint32;
+			carry = x >> 32;
+		}
+		let out = zeroLimbs();
+		for (let i = 0; i < n - 1; i++) out[i] = ((((t[i] as uint64) >> 1) | ((t[i + 1] as uint64) << 31)) & 0xffffffff) as uint32;
+		out[n - 1] = ((((t[n - 1] as uint64) >> 1) | (carry << 31)) & 0xffffffff) as uint32;
+		return out;
+	}
 }
 
 export struct Modulus {
@@ -568,6 +613,12 @@ export function add(md: Readonly<Modulus>, a: Limbs, b: Limbs): Limbs {
 export function sub(md: Readonly<Modulus>, a: Limbs, b: Limbs): Limbs {
 	if (isP256(md)) return subP256(a, b);
 	return md.words == 8 ? subWords(md, a, b, smallLimbs) : subWords(md, a, b, largeLimbs);
+}
+
+/** `a / 2`: the number whose double is `a`. */
+export function half(md: Readonly<Modulus>, a: Limbs): Limbs {
+	if (isP256(md)) return halfP256(a);
+	return md.words == 8 ? halfWords(md, a, smallLimbs) : halfWords(md, a, largeLimbs);
 }
 
 export function opp(md: Readonly<Modulus>, a: Limbs): Limbs {

@@ -1,5 +1,5 @@
 import {
-	Limbs, Modulus, mul, square, add, sub, opp, invert, equal, nonzero, select, fromBytes, reduceBytes, toBytes,
+	Limbs, Modulus, mul, square, add, sub, opp, half, invert, equal, nonzero, select, fromBytes, reduceBytes, toBytes,
 	toMontgomery, fromMontgomery,
 } from "std/crypto/pure/montgomery";
 import { p256Math, p384Math } from "std/crypto/pure/pcurve";
@@ -295,6 +295,14 @@ function samples(p: Readonly<Pair>): uint8[][] {
 	return out;
 }
 
+/** Whether `half(x)` is below the modulus and, added to itself by the reference, gives back x. */
+function halvesBack(p: Readonly<Pair>, x: Limbs, bytes: Readonly<uint8[]>): boolean {
+	const hBytes = toBytes(p.md, half(p.md, x));
+	if (fromBytes(p.md, hBytes, 0) == null) return false;
+	const rh = refLoad(p.ref, hBytes);
+	return refBytes(p.ref, refAdd(p.ref, rh, rh)).encodeHex() == bytes.encodeHex();
+}
+
 test "the field agrees with the 32-bit reference on every operation and edge value" {
 	for (const p of pairs) {
 		const values = samples(p);
@@ -309,6 +317,7 @@ test "the field agrees with the 32-bit reference on every operation and edge val
 			assert toBytes(p.md, fromMontgomery(p.md, x)).encodeHex() == refBytes(p.ref, refMul(p.ref, ra, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])).encodeHex(), `${p.name}: fromMontgomery ${i}`;
 			assert toBytes(p.md, square(p.md, x)).encodeHex() == refBytes(p.ref, refMul(p.ref, ra, ra)).encodeHex(), `${p.name}: square ${i}`;
 			assert toBytes(p.md, opp(p.md, x)).encodeHex() == refBytes(p.ref, refSub(p.ref, zero(), ra)).encodeHex(), `${p.name}: opp ${i}`;
+			assert halvesBack(p, x, values[i]), `${p.name}: half ${i}`;
 			assert nonzero(p.md, x) == (values[i].some((v: uint8) => v != 0) ? 1 as uint32 : 0 as uint32), `${p.name}: nonzero ${i}`;
 			for (let j = 0; j < n; j += (i + j) % 3 == 0 ? 1 : 2) {
 				const rb = refLoad(p.ref, values[j]);
@@ -362,6 +371,7 @@ test "mul, square, add and sub agree with the 32-bit reference on values at the 
 			const x = fromBytes(p.md, values[i], 0) as Limbs;
 			assert toBytes(p.md, square(p.md, x)).encodeHex() == refBytes(p.ref, refMul(p.ref, ra, ra)).encodeHex(), `${p.name}: square edge ${i}`;
 			assert toBytes(p.md, square(p.md, x)).encodeHex() == toBytes(p.md, mul(p.md, x, x)).encodeHex(), `${p.name}: square is mul by itself ${i}`;
+			assert halvesBack(p, x, values[i]), `${p.name}: half edge ${i}`;
 			for (let j = 0; j < values.length; j += 1 + ((i + j) % 4)) {
 				const rb = refLoad(p.ref, values[j]);
 				const y = fromBytes(p.md, values[j], 0) as Limbs;
