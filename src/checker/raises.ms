@@ -586,7 +586,7 @@ function raiseRows(units: int32, flagRows: boolean, wanted: boolean[] | null): s
 				const released = d.arguments.length > 0 && d.arguments[0].nodeType != null ? releasedTypeDestroy(_tables.ops, _tables.roots, d.arguments[0].nodeType!) : null;
 				if (released != null && verdictApartFromBodies(released, d.arguments) != CallRaise.Never) throw new Error(`internal: raise rows: the destroy '${released.name}' of a released type is no destroy operation`);
 				spec = ["D", rowKey(sym, unit), hasFlag(sym, SymbolFlag.ImportC) ? "1" : "0", rowKey(released, unit)];
-				const target = calleeTarget(_tables, call);
+				const target = calleeTarget(_tables, call, unit);
 				flag = verdictSpec(target, classifyTarget(target, d.arguments), unit);
 			} else if (isOverloadSignature(sym)) {
 				const impl = implementationOf(call);
@@ -752,7 +752,7 @@ function recordRaiseReads(unitPaths: string[]): void {
 	let before = "";
 	for (let i = 0; i < _calls.length; i += 1) {
 		const call = _calls[i];
-		const callee = call.kind == NodeKind.NewExpr ? newTarget(call) : walkedClassBaseOfSuperCall(call, _callOwners[i]) ?? calleeTarget(_tables, call);
+		const callee = call.kind == NodeKind.NewExpr ? newTarget(call) : walkedClassBaseOfSuperCall(call, _callOwners[i]) ?? calleeTarget(_tables, call, _callUnits[i]);
 		if (callee == null) continue;
 		if (_callUnits[i] != entered) {
 			if (entered >= 0) leaveLowerReads(before);
@@ -771,7 +771,7 @@ function recordRaiseReadsB(unitPaths: string[]): void {
 	for (let u = 0; u < unitPaths.length; u += 1) reads.push([]);
 	for (let i = 0; i < _calls.length; i += 1) {
 		const call = _calls[i];
-		const callee = call.kind == NodeKind.NewExpr ? newTarget(call) : walkedClassBaseOfSuperCall(call, _callOwners[i]) ?? calleeTarget(_tables, call);
+		const callee = call.kind == NodeKind.NewExpr ? newTarget(call) : walkedClassBaseOfSuperCall(call, _callOwners[i]) ?? calleeTarget(_tables, call, _callUnits[i]);
 		if (callee == null) continue;
 		const reached = _routines.get(callee);
 		if (reached != null) {
