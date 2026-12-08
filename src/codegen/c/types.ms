@@ -1073,6 +1073,7 @@ export function ccgIntroducedPtr(tg: TargetInfo, t: Readonly<Type>): boolean {
 	return match (inner.kind) {
 		TypeKind.Tuple => sizeOfType(tg, inner) > ptrThreshold(tg),
 		TypeKind.Array => true,  // arrays always by pointer: mutable by default, realloc invalidates caller copy
+		TypeKind.SizedArray => true,
 		TypeKind.Union => true,
 		TypeKind.GenericInstance => {
 			const repr = genericInstanceAbiRepr(inner);
@@ -1134,7 +1135,7 @@ export function shouldConstParam(paramType: Readonly<Type>, isMutated: boolean):
 	if (isMutated) return false;
 	if (paramType == null || paramType.kind == TypeKind.Sink) return false;
 	const inner = paramAbiType(paramType);
-	return inner != null && isStructType(inner);
+	return inner != null && (isStructType(inner) || inner.kind == TypeKind.SizedArray);
 }
 
 // needsRC is now in checker/types.ms — imported above

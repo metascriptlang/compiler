@@ -332,6 +332,13 @@ function heldSlot(w: WriteEffects, slot: string, holder: Type | null): string {
 	return slot + HOLDER_MARK + id;
 }
 
+function isSizedArrayValue(t: Type | null): boolean {
+	let at = t;
+	while (at != null && (at.kind == TypeKind.Var || at.kind == TypeKind.Alias || at.kind == TypeKind.Distinct) && at.typeReturn != null) at = at.typeReturn;
+	if (at != null && isReadonlyView(at)) at = withoutReadonlyView(at);
+	return at != null && at.kind == TypeKind.SizedArray;
+}
+
 function isValueStruct(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Struct && !isClassType(t);
 }
@@ -341,7 +348,7 @@ function isValueStruct(t: Type | null): boolean {
 function isValueArray(t: Type | null): boolean {
 	let at = t;
 	while (at != null && (at.kind == TypeKind.Var || at.kind == TypeKind.Ptr || at.kind == TypeKind.Alias || at.kind == TypeKind.Distinct) && at.typeReturn != null) at = at.typeReturn;
-	return at != null && at.kind == TypeKind.Array;
+	return at != null && (at.kind == TypeKind.Array || at.kind == TypeKind.SizedArray);
 }
 
 // A view of a value struct reads every field it holds, so a write to any field of it, scalar or not,
@@ -2416,7 +2423,10 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		}
 		const root = roots[roots.length - 1];
 		const addressedBeside = root != null && addressedRoots.includes(root);
-		if ((s.length > 0 || addressedBeside) && !byAddress[byAddress.length - 1]) valueFieldSlotsAt(w, holderType(a.nodeType), viewed, 0);
+		if ((s.length > 0 || addressedBeside) && !byAddress[byAddress.length - 1]) {
+			valueFieldSlotsAt(w, holderType(a.nodeType), viewed, 0);
+			if (a != null && isSizedArrayValue(a.nodeType)) viewed.push(ELEMENT_SLOT);
+		}
 		const borrowed = a != null && !byAddress[byAddress.length - 1] && (w.rcOf(a.nodeType).needsCleanup || viewed.length > 0);
 		flags.push(borrowed);
 		if (borrowed) any = true;
