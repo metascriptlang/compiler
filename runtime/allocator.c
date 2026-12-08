@@ -169,6 +169,8 @@ static msHeapHandle* msHeapRetired;
 static msHeapHandle msHeapUnattached;
 static _Thread_local msHeapHandle* msHeapCurrent = &msHeapUnattached;
 
+msHeapHandle* msHeapCurrentHandle(void) { return msHeapCurrent; }
+
 extern void msThreadAttach(void);
 
 static msHeapHandle* msHeapAcquire(void) {
@@ -596,7 +598,7 @@ static void msHeapNoteAgedDue(msHeapRegion* a) {
     if (a->agedEmpties && (!a->returnDue || msHeapAgedDue(a) < a->returnDue)) a->returnDue = msHeapAgedDue(a);
 }
 
-static int msHeapAgeEmpties(msHeapRegion* a, int64_t now, size_t most) {
+int msHeapAgeEmpties(msHeapRegion* a, int64_t now, size_t most) {
     int more = msHeapShelveEmptied(a, 1, most) && most;
     int64_t stamp = now - now % MS_HEAP_RETURN_STEP_MS;
     if (!a->empties) return more;
@@ -900,7 +902,7 @@ static void msHeapReturnMost(msHeapRegion* a, int64_t now, size_t most) {
     if (moreLeft) a->returnDue = now;
 }
 
-static void msHeapReturn(msHeapRegion* a, int64_t now) {
+void msHeapReturn(msHeapRegion* a, int64_t now) {
     msHeapReturnMost(a, now, MS_HEAP_TURN_CELLS);
 }
 

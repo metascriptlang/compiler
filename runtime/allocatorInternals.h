@@ -119,6 +119,12 @@ static inline void msHeapHugeRelease(void* p, size_t bytes) { msHeapReleaseHuge(
 #define msHeapRearm(a, chunk, bytes) ((void)0)
 MS_HEAP_API int msHeapReleaseEmpty(msHeapRegion* a, size_t most);
 #endif
+#if MS_HEAP_THREADS && !MS_HEAP_USE_MALLOC
+/* Read by the allocator guards: the calling thread's handle, one turn of the return, one turn of the empty-chunk ageing. */
+MS_HEAP_API msHeapHandle* msHeapCurrentHandle(void);
+MS_HEAP_API void msHeapReturn(msHeapRegion* a, int64_t now);
+MS_HEAP_API int msHeapAgeEmpties(msHeapRegion* a, int64_t now, size_t most);
+#endif
 #if MS_HEAP_USE_MALLOC
 static inline int msHeapEmptyRelease(msHeapRegion* a, size_t most) { (void)a; (void)most; return 0; }
 #else
