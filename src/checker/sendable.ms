@@ -10,6 +10,7 @@ import { Effect, EffectCause, FreshScope, cellOperationReceiver, isImmortalModul
 import { constBindingInitializer } from "./constFold";
 import { MOVED_PREFIX, markConsumedName, symbolConsumeKey } from "./spawnAffinity";
 import { ScopeKind, SymbolFlag, hasFlag, setFlag, lookupSymbol, scopeHolding, isPromiseBuiltin } from "./symbol";
+import { genericBodyOutsideReads } from "./bindNames";
 import { PEEL_ALIAS, createArray, createBitSet, createDistinct, createEnum, createSizedArray, createUnionInOrder, createGenericParam, createRef, createStruct, int32Type, isAwaitable, isPrimitiveKind, peelThrough, isSendableFunction, isStructType, unwrapRefNullUnion, isAtomicRef, isNumeric, isReadonlyView, isValueOnlyType, stringType, typeCarriesRef, typeDisplayName, signatureText, functionSlotOf, isNoThrowFunction, isUnownedRef, withoutUnowned, getBuiltinKind } from "./types";
 import { recordBodyRead } from "./bodyReads";
 
@@ -791,15 +792,27 @@ interface JsSideHit {
 	site: Node;
 	inside: Node | null;
 	callee: Node | null;
+	state: Symbol | null;
 }
 
 const unitOwners = new HashMap<Node, Symbol>();
+const instanceTemplates = new HashMap<Node, Node>();
+
+function unitOf(r: Node): Node {
+	return instanceTemplates.get(r) ?? r;
+}
+
+function isTouching(touching: Node[], u: Node): boolean {
+	return touching.includes(u) || touching.includes(unitOf(u));
+}
 
 function isConstructionUnit(r: Node): boolean {
 	return r.kind == NodeKind.ConstructorDecl || r.kind == NodeKind.PropertyDecl;
 }
 
 function routineName(r: Node): string {
+	const template = instanceTemplates.get(r);
+	if (template != null) return routineName(template);
 	if (isConstructionUnit(r)) {
 		const field = r.kind == NodeKind.PropertyDecl ? (r.data as PropertyDeclData).propName : "constructor";
 		const owner = unitOwners.get(r);
@@ -839,13 +852,23 @@ function staticOwnerOf(site: Node): Symbol | null {
 }
 
 function stateLabel(site: Node): string {
-	const sym = site.resolvedSym!;
+	return stateLabelOf(site.resolvedSym!);
+}
+
+function stateLabelOf(sym: Symbol): string {
 	return isStaticField(sym) ? `the static field '${sym.name}'` : `the module variable '${sym.name}'`;
 }
 
 function addRoutine(ctx: CheckerContext, sym: Symbol | null, out: Node[]): void {
 	const routine = moduleRoutine(sym);
-	if (routine != null && isOutsideResolvedStd(ctx, sym!.modulePath) && !hasFlag(sym!, SymbolFlag.GeneratedOp)) out.push(routine);
+	if (routine == null || !isOutsideResolvedStd(ctx, sym!.modulePath) || hasFlag(sym!, SymbolFlag.GeneratedOp)) return;
+	const generic = sym!.instantiatedFrom;
+	if (generic != null) {
+		const template = moduleRoutine(generic);
+		if (template == null) throw new Error(`internal: the wasm reach met the instance '${sym!.name}' of '${generic.name}', which declares no routine`);
+		instanceTemplates.set(routine, template);
+	}
+	out.push(routine);
 }
 
 function addConstruction(ctx: CheckerContext, newNode: Node, out: Node[]): void {
@@ -854,7 +877,7 @@ function addConstruction(ctx: CheckerContext, newNode: Node, out: Node[]): void 
 		throw new Error(`internal: the wasm reach met a construction at ${newNode.location.line}:${newNode.location.column} whose class was not resolved`);
 	}
 	if (classSym.symbolKind != SymbolKind.Class || !isOutsideResolvedStd(ctx, classSym.modulePath)) return;
-	let cls: Symbol | null = classSym;
+	let cls: Symbol | null = classSym.instantiatedFrom ?? classSym;
 	while (cls != null) {
 		for (const unit of constructionUnits(cls)) {
 			unitOwners.set(unit, cls);
@@ -1023,7 +1046,7 @@ function refuseExportedStateRoutine(
 	roots: Node[],
 ): boolean {
 	for (const r of touching) {
-		if (roots.includes(r)) continue;
+		if (roots.includes(r) || instanceTemplates.has(r)) continue;
 		const holder = unitOwners.get(r) ?? r.resolvedSym;
 		if (holder == null || !hasFlag(holder, SymbolFlag.Exported)) {
 			continue;
@@ -1055,9 +1078,14 @@ function findJsSideHit(
 			(node.kind == NodeKind.VariableDecl && closureConstDecl(node.resolvedSym) == node);
 		const inside = enclosing == null && isRoutine ? node : enclosing;
 		if (inside == null || !touching.includes(inside)) {
-			const callee = edgeUnits(ctx, node).find((u: Node): boolean => touching.includes(u) && !roots.includes(u)) ?? null;
+			const callee = edgeUnits(ctx, node).find((u: Node): boolean => isTouching(touching, u) && !roots.includes(u)) ?? null;
 			if (sharedStateRead(node) || callee != null) {
-				found = { site: node, inside, callee };
+				found = { site: node, inside, callee: callee != null ? unitOf(callee) : null, state: null };
+				return;
+			}
+			const generic = uncheckedGenericBody(node);
+			if (generic != null) {
+				found = genericBodyHit(ctx, node, generic, touching, roots);
 				return;
 			}
 		}
@@ -1069,6 +1097,29 @@ function findJsSideHit(
 	return found;
 }
 
+function uncheckedGenericBody(node: Node): Node | null {
+	if (node.kind == NodeKind.FunctionDecl) {
+		const d = node.data as FunctionDeclData;
+		return isGenericFn(d.fnFlags) ? d.fnBody : null;
+	}
+	if (node.kind == NodeKind.MethodDecl) {
+		const d = node.data as MethodDeclData;
+		return isGenericFn(d.methodFlags) ? d.methodBody : null;
+	}
+	return null;
+}
+
+function genericBodyHit(ctx: CheckerContext, decl: Node, body: Node, touching: Node[], roots: Node[]): JsSideHit | null {
+	const params = decl.kind == NodeKind.FunctionDecl ? (decl.data as FunctionDeclData).params : (decl.data as MethodDeclData).methodParams;
+	for (const read of genericBodyOutsideReads(ctx, params, body)) {
+		if (read.node.kind != NodeKind.Identifier) continue;
+		if (sharesModuleState(read.sym)) return { site: read.node, inside: decl, callee: null, state: read.sym };
+		const routine = isOutsideResolvedStd(ctx, read.sym.modulePath) ? moduleRoutine(read.sym) : null;
+		if (routine != null && touching.includes(routine) && !roots.includes(routine)) return { site: read.node, inside: decl, callee: routine, state: null };
+	}
+	return null;
+}
+
 function refuseJsSideHit(
 	ctx: CheckerContext,
 	hit: JsSideHit,
@@ -1078,13 +1129,14 @@ function refuseJsSideHit(
 	const where =
 		hit.inside == null ? "top-level code" : `'${routineName(hit.inside!)}'`;
 	const at = `${site.location.line}:${site.location.column}`;
-	if (sharedStateRead(site)) {
-		const use = uses.find((u) => u.sym == site.resolvedSym);
+	const state = hit.state ?? (sharedStateRead(site) ? site.resolvedSym : null);
+	if (state != null) {
+		const use = uses.find((u) => u.sym == state);
 		if (use == null) {
 			const first = uses[0];
 			addError(
 				ctx,
-				`${stateLabel(site)} is used by ${where} at ${at}, which runs on the JS side, beside wasm-placed function '${routineName(first.root)}'${throughOf(first)} that uses ${stateLabel(first.site)}: the checker cannot tell whether wasm-placed code also reaches it through module state that holds a closure or an object, and JS and wasm each keep their own copy of module state\n` +
+				`${stateLabelOf(state)} is used by ${where} at ${at}, which runs on the JS side, beside wasm-placed function '${routineName(first.root)}'${throughOf(first)} that uses ${stateLabel(first.site)}: the checker cannot tell whether wasm-placed code also reaches it through module state that holds a closure or an object, and JS and wasm each keep their own copy of module state\n` +
 					"keep module state only JS-side code uses in a module without @wasm functions, or reach it only through @wasm functions",
 				site.location.line,
 				site.location.column,
@@ -1093,7 +1145,7 @@ function refuseJsSideHit(
 		}
 		addError(
 			ctx,
-			`${stateLabel(site)} is used by wasm-placed function '${routineName(use.root)}'${throughOf(use)} and also by ${where} at ${at}, which runs on the JS side: JS and wasm each keep their own copy of module state, so neither sees the other's changes\n` +
+			`${stateLabelOf(state)} is used by wasm-placed function '${routineName(use.root)}'${throughOf(use)} and also by ${where} at ${at}, which runs on the JS side: JS and wasm each keep their own copy of module state, so neither sees the other's changes\n` +
 				"reach it only through @wasm functions, or pass the value across as a parameter and return what changed",
 			site.location.line,
 			site.location.column,
@@ -1141,6 +1193,10 @@ function refuseSharedModuleState(
 	if (refuseExposedStateUse(ctx, uses)) return;
 	if (uses.length == 0) return;
 	closeOverCallers(ctx, w, touching);
+	for (const r of touching.slice()) {
+		const template = instanceTemplates.get(r);
+		if (template != null && !touching.includes(template)) touching.push(template);
+	}
 	if (refuseExportedStateRoutine(ctx, touching, roots)) return;
 	const hit = findJsSideHit(ctx, program, touching, roots);
 	if (hit != null) refuseJsSideHit(ctx, hit, uses);
