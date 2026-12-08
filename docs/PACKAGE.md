@@ -678,6 +678,35 @@ archive `staged` in the stage. On the installed `7fd2d75948d` the fixture stops 
 'installHeader' does not exist on type 'Library'`. Not verified: macOS and Windows, a header in a
 module's `@include`, and an install over a tree that already holds other headers.
 
+### Formatting as a node
+
+`msc fmt <path>…` takes files and directories, and `fmt({ paths, excludePaths, check })`
+(`std/build/graph.ms`) is the node that runs it, as Zig's `zig fmt` and `std.Build.addFmt` do. A
+directory is walked for names ending `.ms`, `.cms`, `.jms` or `.rms`; names starting with `.`,
+symlinks and other files are left out, and a file named on the command line is taken whatever its
+name. `--check` lists each unformatted file as `Unformatted <path>` and exits 1; without it the files
+are rewritten and listed as `Formatted <path>`; a file already formatted prints nothing. A file reached
+by several paths is formatted once. `--exclude <path>` (or `--exclude=<path>`) leaves a file or a
+directory out, and one that does not exist is skipped. An unformatted file, a file that does not
+parse and a path that does not exist are each reported and the run goes on, exiting 1 once at the end.
+
+In the node a source path is passed as its resolved text and a generated path (a `writeFiles`
+directory) as a file argument, so the node depends on its producer. The node is never reused: it runs
+on every build, because a formatter's input is a tree the graph does not hash.
+
+Not ported: `--stdin`, `--ast-check`, `--color`, `--zon` and `--stats`. Where Zig's walk stops at an
+I/O error on one file, ours goes on to the next entry.
+
+Measured 2026-12-08 on rtx (Linux x86_64) with a candidate built from the slice, the twelve `fmtChecks`
+cases of `src/test/projectConfigCommands.ms` (`--fmt`): a walk of a directory with a dot directory, a
+text file, a symlinked directory, an excluded directory and a `.cms` file lists the three unformatted
+sources; several paths with one file named twice and an excluded file list each file once; a missing
+path and a file that does not parse are named while the others are still listed; a node with `check`
+fails naming each file, one over a generated path names `gen.ms`, one without `check` rewrites three
+files, and after that the check node passes and prints nothing; a file edited after a pass is caught
+again. On the installed `d87e5cdf672a` the command refuses a second path or `--exclude` and `std/build`
+has no `fmt`. Not verified: macOS and Windows (the pin skips Windows).
+
 ### System integration options and search prefixes
 
 `systemIntegrationOption("zlib", { default })` returns whether this build uses the system's copy of a
@@ -784,8 +813,7 @@ node or a flag here; each line says why:
 - An uninstall step: the reference's own is unimplemented at that commit (above).
 - Two versions of one package in a graph are refused, because a name resolves to one directory for
   the whole build (see `msc.lock`).
-- `Fmt`, a step that checks formatting, has no node. It was not weighed in that reading, and a
-  `systemCommand` running `msc fmt` as its stand-in has not been measured.
+- `Fmt`'s `--stdin`, `--ast-check`, `--color`, `--zon` and `--stats` (see Formatting as a node).
 
 `objCopy`'s `compressDebug` is ported and fails with the bundle's `llvm-objcopy`, which has no zlib
 (above).
