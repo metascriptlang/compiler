@@ -574,10 +574,22 @@ three handle checks and drop the site.
   is not a constructor`) as soon as a `@wasm` function called `setTimeout`. The half is now built
   with `MSOS_HOST_PUMPED` and without JSPI: the dispatcher calls the import `msb_wake` when its
   callback queue stops being empty (a microtask) or a timer becomes the earliest (a `setTimeout`),
-  and the host calls the export `msb_pump`, which runs callbacks, due timers and callbacks again,
-  the order of the all-C drain, and returns when to come back. This is wasm-bindgen's executor
-  (one `queueMicrotask` per non-empty queue, `crates/js-sys/src/futures/queue.rs`, 706a03dc) with
-  timers added. A synchronous wait that the queue cannot finish in wasm-placed code aborts with
+  and the host calls the export `msb_pump`, which runs the callbacks queued at its entry once,
+  then the due timers, and returns when to come back; a job queued while it runs waits for the
+  next JS microtask. This is wasm-bindgen's executor (one `queueMicrotask` per non-empty queue, one
+  pass over the tasks present at the tick's start, `crates/js-sys/src/futures/queue.rs` `run_all`,
+  706a03dc) with timers added. Until 2026-12-09 the pump ran the callbacks a second time after
+  the timers, the order of the all-C drain, so a wasm `await` chain ran two steps per microtask
+  and interleaved `await` chains of the two halves printed `w1 w2 j1 j2` where C and all-JS print
+  `w1 j1 w2 j2`; pins `wasmmix/programs/asyncOrderAwait` and `asyncOrderThen` (`then` chains) are
+  red on the installed e55a47351bb0 and pass on the candidate (rtx, 2026-12-09). Still different
+  from TS: jobs ready at the same time share one microtask, so a JS reaction started between two
+  ready wasm tasks runs after both (mixed `a1 b1 j1 a2 b2 j2`, all-JS `a1 j1 b1 a2 j2 b2`), and a
+  wasm `await` of a JS promise resumes one job after the JS reaction (mixed `j1 w7 j2 w-after
+  j3`, all-JS `w7 j1 w-after j2 j3`), both measured on rtx on the candidate and not pinned:
+  matching the first needs one microtask per wasm job, the second a continuation run inline when
+  JS settles a wasm future, which neither reference does (trace
+  `~/metascript/.wt/traces/js-wasm-one-program/async-order.md`, questions to the person). A synchronous wait that the queue cannot finish in wasm-placed code aborts with
   `... cannot finish: the JS side runs the event loop only between boundary calls, so await the
   value instead` (not pinned). Pin `wasmmix/programs/timersInWasm` (a timeout, a zero timeout, an
   interval cleared after three ticks, a `then`): red on the previous compiler in mixed and tree
