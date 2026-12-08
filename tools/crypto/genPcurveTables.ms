@@ -198,13 +198,6 @@ function baseWindowWords(cm: Readonly<CurveMath>): uint64[] {
 	return affineWords(cm, points, cm.field.words >> 1);
 }
 
-function baseMultipleWords(cm: Readonly<CurveMath>): uint64[] {
-	const pc = precompute(cm, basePoint(cm), 15);
-	const points: Point[] = [];
-	for (let j = 1; j < 16; j++) points.push(pc[j]);
-	return affineWords(cm, points, 6);
-}
-
 function tableText(name: string, words: Readonly<uint64[]>): string {
 	const lines: string[] = [];
 	for (let i = 0; i < words.length; i += 4) {
@@ -292,15 +285,11 @@ export function pcurveBaseTableText(): string {
 		"/**\n",
 		" * Window i of a curve holds j·16^i·G for j = 1 to 8 as affine x then y, Montgomery form, little-endian\n",
 		" * 64-bit limbs, 2·size + 1 windows: entry j of window i starts at `(16 * i + 2 * (j - 1)) * limbs`, with 4 limbs\n",
-		" * per coordinate for P-256 and 6 for P-384. The multiples hold 1·G to 15·G, 6 limbs per coordinate: entry j starts at `(j - 1) * 12`.\n",
+		" * per coordinate for P-256 and 6 for P-384.\n",
 		" */\n",
 		tableText("p256Windows", baseWindowWords(p256Math)),
 		"\n",
 		tableText("p384Windows", baseWindowWords(p384Math)),
-		"\n",
-		tableText("p256Multiples", baseMultipleWords(p256Math)),
-		"\n",
-		tableText("p384Multiples", baseMultipleWords(p384Math)),
 	].join("");
 }
 
