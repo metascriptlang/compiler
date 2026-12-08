@@ -352,7 +352,7 @@ function fmtChecks(): void {
 	execFileCapture("ln", ["-s", `${dir}/outside`, `${dir}/src/linked`], dir);
 	const check = ["fmt", "--check", "--colors=off"];
 	const walked = run(dir, [...check, "src", "--exclude", "src/vendor"]);
-	record("fmt --check walks a directory for .ms files, lists each unformatted one and exits 1, leaving out dot names, other files, symlinks and an excluded directory",
+	record("fmt --check walks a directory for source files, lists each unformatted one and exits 1, leaving out dot names, other files, symlinks and an excluded directory",
 		"exit 1|src/bad.ms,src/sub/bind.cms,src/sub/deep.ms", `${walked.slice(0, 6)}|${unformatted(dir, walked)}`);
 	record("fmt takes several paths, a file reached twice once, an excluded file and an excluded path that does not exist",
 		"src/sub/deep.ms,src/sub/bind.cms,outside/far.ms",

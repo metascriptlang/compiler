@@ -17,7 +17,7 @@ export function printUsage(): void {
 	console.log("  " + cyan("run") + " <file>            Build and run");
 	console.log("  " + cyan("test") + " <file>           Run tests");
 	console.log("  " + cyan("check") + " <file>          Type check only (no codegen)");
-	console.log("  " + cyan("fmt") + " <path>…          Format files, and the .ms files under directories " + dim("(--check lists the unformatted and fails; --exclude <path>)"));
+	console.log("  " + cyan("fmt") + " <path>…          Format files, and the source files under directories " + dim("(--check lists the unformatted and fails; --exclude <path>)"));
 	console.log("  " + cyan("init") + " [name]            Create new project");
 	console.log("  " + cyan("clean") + "                 Remove build artifacts");
 	console.log("  " + cyan("lsp") + "                   Start language server");
