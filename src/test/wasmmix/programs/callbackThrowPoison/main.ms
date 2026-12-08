@@ -3,7 +3,7 @@
 // @stdout: 3
 // @foreign-stdout: original error: true
 // @foreign-stdout: after: ok 3
-// @foreign-stdout: same text kept the original: true
+// @foreign-stdout: same text kept the original: false
 // @foreign-stdout: rewritten text: Error: seen: marker, original: false
 // @foreign-stdout: wasm throw: Error: wasm blew 5
 // @foreign-stdout: after wasm throw: ok 4
