@@ -4,7 +4,7 @@ import {
 } from "./montgomery";
 import {
 	CurveMath, Point, Jacobian, Affine, basePoint, identity, isIdentity, dbl, addPoints, neg, mulSecret, mulBase, mulDoubleBasePublic,
-	toJacobian, fromJacobian, jdbl, jadd, jaddAffine, encodePoint, sqrt, isSquare, p256Math, p384Math,
+	toJacobian, fromJacobian, jdbl, jadd, jaddAffine, baseWindowBits, encodePoint, sqrt, isSquare, p256Math, p384Math,
 } from "./pcurve";
 import { encodeHex } from "../../core/encoding";
 when (js) {
@@ -134,22 +134,36 @@ function samePoint(cm: Readonly<CurveMath>, p: Point, q: Point): boolean {
 	return equal(f, mul(f, p.x, q.z), mul(f, q.x, p.z)) && equal(f, mul(f, p.y, q.z), mul(f, q.y, p.z));
 }
 
-test "every entry of the native base table is j·16^i·G: the scalar j·16^i reads entry j of window i, and 8·16^i reads -8 and then window i + 1" {
+/** `v · 2^shift` as `size` big-endian bytes; null when it does not fit. */
+function shifted(size: int32, v: int32, shift: int32): uint8[] | null {
+	const out = new Array<uint8>(size);
+	for (let bit = 0; bit < 31; bit++) {
+		if (((v >> bit) & 1) == 0) continue;
+		const at = shift + bit;
+		if (at >= 8 * size) return null;
+		out[size - 1 - (at >> 3)] = ((out[size - 1 - (at >> 3)] as int32) | (1 << (at & 7))) as uint8;
+	}
+	return out;
+}
+
+test "every entry of the native base table is j·2^(b·i)·G: the scalar j·2^(b·i) reads entry j of window i, and the largest j reads its negation and then window i + 1" {
 	when (c) {
 		for (const cm of [p256Math, p384Math]) {
 			const size = 4 * cm.field.words;
+			const bits = baseWindowBits(cm);
 			let base = basePoint(cm);
-			for (let i = 0; i < 2 * size; i++) {
+			for (let i = 0; bits * i < 8 * size; i++) {
 				let want = base;
-				for (let j = 1; j <= 8; j++) {
-					const k = new Array<uint8>(size);
-					k[size - 1 - (i >> 1)] = (j << (4 * (i & 1))) as uint8;
-					const got = mulBase(cm, k);
-					assert got != null;
-					assert samePoint(cm, got as Point, want);
+				for (let j = 1; j <= 1 << (bits - 1); j++) {
+					const k = shifted(size, j, bits * i);
+					if (k != null) {
+						const got = mulBase(cm, k as uint8[]);
+						assert got != null;
+						assert samePoint(cm, got as Point, want), `${size} window ${i} entry ${j}`;
+					}
 					want = addPoints(cm, want, base);
 				}
-				base = dbl(cm, dbl(cm, dbl(cm, dbl(cm, base))));
+				for (let j = 0; j < bits; j++) base = dbl(cm, base);
 			}
 		}
 	}
@@ -240,6 +254,36 @@ function edgeScalars(cm: Readonly<CurveMath>): uint8[][] {
 		out.push(k);
 	}
 	return out;
+}
+
+test "k·G of the base comb equals the ladder for every signed digit 0 to 2^(b-1) and its negation in four windows, and for edge and random scalars" {
+	for (const cm of [p256Math, p384Math]) {
+		const size = 4 * cm.field.words;
+		const bits = baseWindowBits(cm);
+		const g = basePoint(cm);
+		let scalars = edgeScalars(cm);
+		for (const window of [0, 1, 8 * size / bits / 2, 8 * size / bits - 1]) {
+			for (let d = 0; d <= 1 << (bits - 1); d++) {
+				const plus = shifted(size, d, bits * window);
+				if (plus != null) scalars.push(plus as uint8[]);
+				const minus = shifted(size, (1 << bits) - d, bits * window);
+				if (minus != null) scalars.push(minus as uint8[]);
+			}
+		}
+		const n = toBytes(cm.order, cm.order.m);
+		for (const k of scalars) {
+			if (!below(k, n)) continue;
+			assert agrees(cm, mulBase(cm, k), ladder(cm, g, k)), `${size} ${encodeHex(k)}`;
+		}
+	}
+}
+
+/** Whether the big-endian `a` is below `b`. */
+function below(a: Readonly<uint8[]>, b: Readonly<uint8[]>): boolean {
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] != b[i]) return a[i] < b[i];
+	}
+	return false;
 }
 
 test "k·p of a secret scalar equals the double-and-add ladder, for points of small and random order of multiple and edge scalars" {

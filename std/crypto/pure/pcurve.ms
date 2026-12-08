@@ -3,8 +3,9 @@
  * addition and doubling formulas for a = -3 (Renes, Costello and Batina 2015, algorithms 4 and 6),
  * a constant-time fixed-window multiplication for secret scalars and a variable-time double-base
  * multiplication for public ones, as Zig's std.crypto.pcurves does. Scalars are big-endian bytes.
- * On the native backend a secret multiple of the base point adds one entry of a per-window table
- * of affine multiples per signed 4-bit digit and doubles nothing, as BoringSSL's P-256 does.
+ * On the native backend a multiple of the base point adds one entry of a per-window table of affine
+ * multiples per signed digit and doubles nothing, as BoringSSL's P-256 does: 7-bit digits for P-256,
+ * 4-bit for P-384, which has no table in the reference.
  * A multiple of a variable point (ECDH, and the public term of a verification) runs in Jacobian
  * coordinates on the reference's cheaper formulas: a signed 5-bit window with a constant-time table
  * read for a secret scalar, a width-4 wNAF for a public one.
@@ -143,52 +144,10 @@ export function addPoints(cm: Readonly<CurveMath>, p: Point, q: Point): Point {
 	return { x: x3, y: y3, z: z3 };
 }
 
-/** An affine point, Montgomery form; x = 0 stands for the identity, as in Zig's addMixed. */
+/** An affine point, Montgomery form; the all-zero point stands for the identity. */
 export struct Affine {
 	x: Limbs;
 	y: Limbs;
-}
-
-/** p + q for an affine q: algorithm 5 of Renes, Costello and Batina; p itself when q.x is zero. */
-function addMixed(cm: Readonly<CurveMath>, p: Point, q: Affine): Point {
-	const f = cm.field;
-	let t0 = mul(f, p.x, q.x);
-	let t1 = mul(f, p.y, q.y);
-	let t3 = add(f, q.x, q.y);
-	let t4 = add(f, p.x, p.y);
-	t3 = mul(f, t3, t4);
-	t4 = add(f, t0, t1);
-	t3 = sub(f, t3, t4);
-	t4 = mul(f, q.y, p.z);
-	t4 = add(f, t4, p.y);
-	let y3 = mul(f, q.x, p.z);
-	y3 = add(f, y3, p.x);
-	let z3 = mul(f, cm.b, p.z);
-	let x3 = sub(f, y3, z3);
-	z3 = add(f, x3, x3);
-	x3 = add(f, x3, z3);
-	z3 = sub(f, t1, x3);
-	x3 = add(f, t1, x3);
-	y3 = mul(f, cm.b, y3);
-	t1 = add(f, p.z, p.z);
-	let t2 = add(f, t1, p.z);
-	y3 = sub(f, y3, t2);
-	y3 = sub(f, y3, t0);
-	t1 = add(f, y3, y3);
-	y3 = add(f, t1, y3);
-	t1 = add(f, t0, t0);
-	t0 = add(f, t1, t0);
-	t0 = sub(f, t0, t2);
-	t1 = mul(f, t4, y3);
-	t2 = mul(f, t0, y3);
-	y3 = mul(f, x3, z3);
-	y3 = add(f, y3, t2);
-	x3 = mul(f, t3, x3);
-	x3 = sub(f, x3, t1);
-	z3 = mul(f, t4, z3);
-	t1 = mul(f, t3, t0);
-	z3 = add(f, z3, t1);
-	return selectPoint(cm, nonzero(f, q.x) ^ 1, { x: x3, y: y3, z: z3 }, p);
 }
 
 function dbl4(cm: Readonly<CurveMath>, p: Point): Point {
@@ -234,16 +193,21 @@ when (js) {
 	}
 }
 
+/** The width of the signed digits of the base table: the reference's 7 for P-256, 4 for P-384. */
+export function baseWindowBits(cm: Readonly<CurveMath>): int32 {
+	return cm.field.words == 8 ? 7 : 4;
+}
+
 when (c) {
-	/** Entry `slot` (0 to 8) of window `window`, read by touching all eight entries; slot 0 reads as x = 0, the identity. */
+	/** Entry `slot` (0 to `entries`) of the window whose entries start at `first`, read by touching every entry; slot 0 reads as the all-zero identity. */
 	@inline
-	function windowSelect(table: Readonly<uint64[]>, window: int32, slot: uint32, n: int32): Affine {
+	function windowSelect(table: Readonly<uint64[]>, first: int32, slot: uint32, entries: int32, n: int32): Affine {
 		let x = zeroLimbs();
 		let y = zeroLimbs();
-		for (let j = 0; j < 8; j++) {
+		for (let j = 0; j < entries; j++) {
 			const hit = (((slot ^ ((j + 1) as uint32)) - 1) >> 31) as uint32;
 			const mask = (0 as uint64) - valueBarrier64(hit as uint64);
-			const at = (16 * window + 2 * j) * n;
+			const at = (first + j) * 2 * n;
 			for (let w = 0; w < n; w++) {
 				x[w] |= table[at + w] & mask;
 				y[w] |= table[at + n + w] & mask;
@@ -253,26 +217,26 @@ when (c) {
 	}
 
 	/**
-	 * k·G as the sum over windows of d_i·16^i·G, with the signed digits d_i in [-8, 8) recoded on the way
-	 * up: one constant-time table read, one conditional negation and one mixed addition per window.
+	 * k·G as the sum over windows of d_i·2^(bits·i)·G with signed digits recoded from bits + 1 bits of `k` per
+	 * window: one constant-time table read, one conditional negation and one mixed addition per window. For
+	 * a scalar below the group order the running sum never equals a window's entry, the one case that
+	 * addition does not handle.
 	 */
-	function mulWindows(cm: Readonly<CurveMath>, table: Readonly<uint64[]>, k: Readonly<uint8[]>): Point | null {
+	function mulWindows(cm: Readonly<CurveMath>, table: Readonly<uint64[]>, k: Readonly<uint8[]>): Jacobian {
 		const f = cm.field;
-		if (table.length != 16 * (2 * k.length + 1) * (f.words >> 1)) throw new Error("mulWindows: the scalar does not match the table");
-		let q = identity(cm);
-		let carry: int32 = 0;
-		for (let i = 0; i <= 2 * k.length; i++) {
-			const byte = i < 2 * k.length ? k[k.length - 1 - (i >> 1)] as int32 : 0;
-			let digit = ((byte >> (4 * (i & 1))) & 15) + carry;
-			carry = (digit + 8) >> 4;
-			digit -= carry * 16;
-			const negative = ((digit >> 31) & 1) as uint32;
-			const magnitude = ((digit ^ -(negative as int32)) + (negative as int32)) as uint32;
-			const entry = f.words == 8 ? windowSelect(table, i, magnitude, 4) : windowSelect(table, i, magnitude, 6);
-			const y = select(f, negative, entry.y, opp(f, entry.y));
-			q = addMixed(cm, q, { x: entry.x, y });
+		const bits = baseWindowBits(cm);
+		const entries = 1 << (bits - 1);
+		const windows = 8 * k.length / bits + 1;
+		if (table.length != windows * entries * f.words) throw new Error("mulWindows: the scalar does not match the table");
+		let r = jacobianIdentity(cm);
+		for (let i = 0; i < windows; i++) {
+			const w = boothWindow(k, i, bits);
+			const negative = (w >> (bits as uint32)) & 1;
+			const magnitude = boothMagnitude(w, bits);
+			const entry = f.words == 8 ? windowSelect(table, entries * i, magnitude, 64, 4) : windowSelect(table, entries * i, magnitude, 8, 6);
+			r = jaddAffine(cm, r, { x: entry.x, y: select(f, negative, entry.y, opp(f, entry.y)) });
 		}
-		return isIdentity(cm, q) ? null : q;
+		return r;
 	}
 }
 
@@ -281,7 +245,7 @@ export function mulBase(cm: Readonly<CurveMath>, k: Readonly<uint8[]>): Point | 
 	when (js) {
 		return mulTable(cm, baseMultiples(cm), k);
 	} else {
-		return mulWindows(cm, cm.field.words == 12 ? p384Windows : p256Windows, k);
+		return fromJacobian(cm, mulWindows(cm, cm.field.words == 12 ? p384Windows : p256Windows, k));
 	}
 }
 
@@ -406,11 +370,19 @@ export function jaddAffine(cm: Readonly<CurveMath>, p: Jacobian, q: Affine): Jac
 	return selectJacobian(cm, qInfinity, selectJacobian(cm, pInfinity, sum, { x: q.x, y: q.y, z: f.one }), p);
 }
 
-/** The 6 bits of `k` from bit 5·i - 1 up, the reference's window value; bits outside the scalar read 0. */
-function boothWindow(k: Readonly<uint8[]>, i: int32): uint32 {
+/** The `bits + 1` bits of `k` from bit bits·i - 1 up, the reference's window value; bits outside the scalar read 0. */
+function boothWindow(k: Readonly<uint8[]>, i: int32, bits: int32): uint32 {
 	let w: uint32 = 0;
-	for (let j = 0; j < 6; j++) w |= scalarBit(k, 5 * i - 1 + j) << (j as uint32);
+	for (let j = 0; j <= bits; j++) w |= scalarBit(k, bits * i - 1 + j) << (j as uint32);
 	return w;
+}
+
+/** The magnitude of the signed digit of window value `w`, the reference's booth recoding; the sign is bit `bits` of `w`. */
+function boothMagnitude(w: uint32, bits: int32): uint32 {
+	const negative = (w >> (bits as uint32)) & 1;
+	const mask = (((1 << (bits + 1)) - 1) as uint32) & ((0 as uint32) - negative);
+	const d = w ^ mask;
+	return (d >> 1) + (d & 1);
 }
 
 function scalarBit(k: Readonly<uint8[]>, j: int32): uint32 {
@@ -474,11 +446,9 @@ function mulWindowed(cm: Readonly<CurveMath>, p: Jacobian, k: Readonly<uint8[]>)
 	const windows = (8 * k.length + 4) / 5;
 	let r = jacobianIdentity(cm);
 	for (let i = windows - 1; i >= 0; i--) {
-		const w = boothWindow(k, i);
+		const w = boothWindow(k, i, 5);
 		const negative = (w >> 5) & 1;
-		let d = w ^ (63 & ((0 as uint32) - negative));
-		d = (d >> 1) + (d & 1);
-		const h = tableSelect(cm, t, d);
+		const h = tableSelect(cm, t, boothMagnitude(w, 5));
 		const picked: Jacobian = { x: h.x, y: select(f, negative, h.y, opp(f, h.y)), z: h.z };
 		if (i == windows - 1) {
 			r = picked;
@@ -540,31 +510,31 @@ function mulWnaf(cm: Readonly<CurveMath>, p: Jacobian, k: Readonly<uint8[]>): Ja
 	return r;
 }
 
-/** a·G for a public scalar, in variable time: a mixed addition of one table entry per non-zero signed 4-bit digit, no doubling. */
+/** a·G for a public scalar, in variable time: a mixed addition of one table entry per non-zero signed digit, no doubling. */
 function mulBasePublic(cm: Readonly<CurveMath>, a: Readonly<uint8[]>): Jacobian {
 	when (js) {
 		return mulWnaf(cm, toJacobian(cm, basePoint(cm)), a);
 	} else {
 		const f = cm.field;
 		const n = f.words >> 1;
+		const bits = baseWindowBits(cm);
+		const entries = 1 << (bits - 1);
+		const windows = 8 * a.length / bits + 1;
 		const table = f.words == 12 ? p384Windows : p256Windows;
-		if (table.length != 16 * (2 * a.length + 1) * n) throw new Error("mulBasePublic: the scalar does not match the table");
+		if (table.length != windows * entries * f.words) throw new Error("mulBasePublic: the scalar does not match the table");
 		let r = jacobianIdentity(cm);
-		let carry: int32 = 0;
-		for (let i = 0; i <= 2 * a.length; i++) {
-			const byte = i < 2 * a.length ? a[a.length - 1 - (i >> 1)] as int32 : 0;
-			let digit = ((byte >> (4 * (i & 1))) & 15) + carry;
-			carry = (digit + 8) >> 4;
-			digit -= carry * 16;
-			if (digit == 0) continue;
-			const at = (16 * i + 2 * ((digit < 0 ? -digit : digit) - 1)) * n;
+		for (let i = 0; i < windows; i++) {
+			const w = boothWindow(a, i, bits);
+			const magnitude = boothMagnitude(w, bits) as int32;
+			if (magnitude == 0) continue;
+			const at = (entries * i + magnitude - 1) * f.words;
 			let x = zeroLimbs();
 			let y = zeroLimbs();
-			for (let w = 0; w < n; w++) {
-				x[w] = table[at + w];
-				y[w] = table[at + n + w];
+			for (let j = 0; j < n; j++) {
+				x[j] = table[at + j];
+				y[j] = table[at + n + j];
 			}
-			r = jaddAffine(cm, r, { x, y: digit < 0 ? opp(f, y) : y });
+			r = jaddAffine(cm, r, { x, y: ((w >> (bits as uint32)) & 1) == 1 ? opp(f, y) : y });
 		}
 		return r;
 	}
