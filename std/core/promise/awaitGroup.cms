@@ -317,3 +317,230 @@ when (!windows) {
 		if (dec) msPoolBusyInc();
 	}
 }
+
+when (windows) {
+	@include("windows.h");
+	extern type CritSec: uint8 from "CRITICAL_SECTION";
+	extern type CondVar: uint8 from "CONDITION_VARIABLE";
+	extern function InitializeCriticalSection(cs: Ptr<CritSec>): void;
+	extern function InitializeConditionVariable(cv: Ptr<CondVar>): void;
+	extern function EnterCriticalSection(cs: Ptr<CritSec>): void;
+	extern function LeaveCriticalSection(cs: Ptr<CritSec>): void;
+	extern function DeleteCriticalSection(cs: Ptr<CritSec>): void;
+	extern function SleepConditionVariableCS(cv: Ptr<CondVar>, cs: Ptr<CritSec>, ms: uint32): int32;
+	extern function WakeAllConditionVariable(cv: Ptr<CondVar>): void;
+	@emit("_Static_assert(sizeof(CRITICAL_SECTION) == sizeof(((msAwaitGroup*)0)->csStorage), \"csStorage holds one CRITICAL_SECTION\");\n_Static_assert(sizeof(CONDITION_VARIABLE) == sizeof(((msAwaitGroup*)0)->cvStorage), \"cvStorage holds one CONDITION_VARIABLE\");");
+
+	extern struct StorageSlot from "void*" {}
+	extern struct AwaitGroup from "msAwaitGroup" {
+		size: int32;
+		pending: AtomicInt32;
+		failed: AtomicBool;
+		cancelled: AtomicBool;
+		finishDone: AtomicBool;
+		error: Ptr<void> | null;
+		results: Ptr<Ptr<void> | null> | null;
+		timedOut: boolean;
+		doneFut: AtomicPtr;
+		doneAtMs: int64;
+		deadlineMs: int64;
+		deadlineTimer: int64;
+		csStorage: StorageSlot;
+		cvStorage: StorageSlot;
+	}
+
+	extern function msMonoTimeMs(): int64;
+	extern function msNoteOrphanError(error: Ptr<void>): void;
+	extern function msDecrefAny(p: Ptr<void>): void;
+	extern function msRaiseAwaitedError(error: Ptr<void> | null): void;
+	extern function msRunOnce(timeoutMs: int32): boolean;
+	extern function msPoolRunEdge(awaited: Ptr<void>, follow: boolean, descend: boolean): boolean;
+	extern function msPoolBusyDec(): boolean;
+	extern function msPoolBusyInc(): void;
+	extern function msCompletionQueuePushOwned(fut: Ptr<void>, isFail: boolean, error: Ptr<void> | null): void;
+	extern function msNotifyFutureComplete(): void;
+	@emit("extern int64_t msArmGroupTimer(struct msAwaitGroup* g, int64_t finishAtMs);\nextern void msTimerCancelId(int64_t id);");
+	extern function msArmGroupTimer(group: Ptr<AwaitGroup>, finishAtMs: int64): int64;
+	extern function msTimerCancelId(id: int64): void;
+	@threadLocal extern let msIsPoolWorker: boolean;
+
+	const activeWaitMs: int32 = 5;
+
+	@exportName("msAwaitGroupInit")
+	@checks(false)
+	function awaitGroupInit(count: int32): Ptr<AwaitGroup> {
+		const n = count < 0 ? 0 : count;
+		const g = msMemAlloc0(sizeof(AwaitGroup) as uint64) as Ptr<AwaitGroup>;
+		g.size = n;
+		atomic_store_i32(g.pending, n, memory_order_relaxed);
+		atomic_store_bool(g.finishDone, n == 0 ? 1 : 0, memory_order_relaxed);
+		if (n > 0) g.results = msMemAllocN0(n as uint64, sizeof(Ptr<void>) as uint64) as Ptr<Ptr<void> | null>;
+		InitializeCriticalSection((g.csStorage as Ptr<CritSec>));
+		InitializeConditionVariable((g.cvStorage as Ptr<CondVar>));
+		return g;
+	}
+
+	@exportName("msAwaitGroupFree")
+	@checks(false)
+	function awaitGroupFree(g: Ptr<AwaitGroup>): void {
+		while (atomic_load_bool(g.finishDone, memory_order_acquire) == 0) {}
+		if (g.error != null) msNoteOrphanError(g.error as Ptr<void>);
+		DeleteCriticalSection((g.csStorage as Ptr<CritSec>));
+		if (g.results != null) msMemFree(g.results as Ptr<void>);
+		msMemFree(g as Ptr<void>);
+	}
+
+	@checks(false)
+	function finishSlot(g: Ptr<AwaitGroup>): void {
+		const prev = atomic_fetch_sub_explicit(g.pending, 1, memory_order_acq_rel);
+		if (prev > 1) return;
+		g.doneAtMs = msMonoTimeMs();
+		EnterCriticalSection((g.csStorage as Ptr<CritSec>));
+		WakeAllConditionVariable((g.cvStorage as Ptr<CondVar>));
+		LeaveCriticalSection((g.csStorage as Ptr<CritSec>));
+		const done = atomic_load_ptr(g.doneFut, memory_order_acquire);
+		if (done != null) {
+			atomic_store_bool((done as Ptr<FutureBase>).finished, 1, memory_order_release);
+			msNotifyFutureComplete();
+			msCompletionQueuePushOwned(done, false, null);
+		}
+		atomic_store_bool(g.finishDone, 1, memory_order_release);
+	}
+
+	@exportName("msAwaitGroupCompleteSlot")
+	@checks(false)
+	function awaitGroupCompleteSlot(g: Ptr<AwaitGroup>, slot: int32, value: Ptr<void> | null): void {
+		if (slot < 0 || slot >= g.size) return;
+		(g.results as Ptr<Ptr<void> | null>)[slot] = value;
+		finishSlot(g);
+	}
+
+	@exportName("msAwaitGroupCheckFailed")
+	@checks(false)
+	function awaitGroupCheckFailed(g: Ptr<AwaitGroup>): void {
+		if (atomic_load_bool(g.failed, memory_order_acquire) == 0) return;
+		const error = g.error;
+		g.error = null;
+		awaitGroupFree(g);
+		msRaiseAwaitedError(error);
+	}
+
+	@exportName("msAwaitGroupFailSlot")
+	@checks(false)
+	function awaitGroupFailSlot(g: Ptr<AwaitGroup>, slot: int32, error: Ptr<void>): void {
+		if (slot < 0 || slot >= g.size) return;
+		let expected: CBool = 0;
+		if (atomic_compare_exchange_bool(g.failed, expected, 1, memory_order_acq_rel, memory_order_relaxed)) {
+			EnterCriticalSection((g.csStorage as Ptr<CritSec>));
+			g.error = error;
+			LeaveCriticalSection((g.csStorage as Ptr<CritSec>));
+		} else {
+			msDecrefAny(error);
+		}
+		(g.results as Ptr<Ptr<void> | null>)[slot] = null;
+		finishSlot(g);
+	}
+
+	@checks(false)
+	function pendingNow(g: Ptr<AwaitGroup>): int32 {
+		return atomic_load_explicit(g.pending, memory_order_acquire);
+	}
+
+	@exportName("msAwaitGroupBlocking")
+	@checks(false)
+	function awaitGroupBlocking(g: Ptr<AwaitGroup>): void {
+		if (pendingNow(g) == 0) return;
+		const worker = msIsPoolWorker;
+		const dec = worker && msPoolBusyDec();
+		let queued = true;
+		if (!worker) {
+			while (pendingNow(g) > 0) {
+				if (queued && msPoolRunEdge(g as Ptr<void>, false, true)) continue;
+				queued = false;
+				msRunOnce(activeWaitMs);
+			}
+		} else {
+			EnterCriticalSection((g.csStorage as Ptr<CritSec>));
+			while (pendingNow(g) > 0) {
+				LeaveCriticalSection((g.csStorage as Ptr<CritSec>));
+				if (queued && msPoolRunEdge(g as Ptr<void>, false, true)) {
+					EnterCriticalSection((g.csStorage as Ptr<CritSec>));
+					continue;
+				}
+				queued = false;
+				EnterCriticalSection((g.csStorage as Ptr<CritSec>));
+				if (pendingNow(g) > 0) SleepConditionVariableCS((g.cvStorage as Ptr<CondVar>), (g.csStorage as Ptr<CritSec>), 0xFFFFFFFF);
+			}
+			LeaveCriticalSection((g.csStorage as Ptr<CritSec>));
+		}
+		if (dec) msPoolBusyInc();
+	}
+
+	@checks(false)
+	function expired(g: Ptr<AwaitGroup>, deadlineMs: int64): boolean {
+		if (msMonoTimeMs() < deadlineMs) return false;
+		g.timedOut = true;
+		atomic_store_bool(g.cancelled, 1, memory_order_release);
+		return true;
+	}
+
+	@exportName("msAwaitGroupExpire")
+	@checks(false)
+	function awaitGroupExpire(g: Ptr<AwaitGroup>): void {
+		if (pendingNow(g) == 0) return;
+		atomic_store_bool(g.cancelled, 1, memory_order_release);
+	}
+
+	@exportName("msAwaitGroupArmDeadline")
+	@checks(false)
+	function awaitGroupArmDeadline(g: Ptr<AwaitGroup>, timeoutMs: int64): void {
+		g.deadlineMs = msMonoTimeMs() + (timeoutMs > 0 ? timeoutMs : 0);
+		g.deadlineTimer = msArmGroupTimer(g, g.deadlineMs);
+	}
+
+	@exportName("msAwaitGroupDisarmDeadline")
+	@checks(false)
+	function awaitGroupDisarmDeadline(g: Ptr<AwaitGroup>): void {
+		msTimerCancelId(g.deadlineTimer);
+		g.timedOut = atomic_load_bool(g.cancelled, memory_order_acquire) != 0 || g.doneAtMs >= g.deadlineMs;
+	}
+
+	@exportName("msAwaitGroupBlockingWithDeadline")
+	@checks(false)
+	function awaitGroupBlockingWithDeadline(g: Ptr<AwaitGroup>, deadlineMs: int64): void {
+		if (pendingNow(g) == 0) return;
+		const worker = msIsPoolWorker;
+		const dec = worker && msPoolBusyDec();
+		let queued = true;
+		if (!worker) {
+			while (pendingNow(g) > 0) {
+				if (expired(g, deadlineMs)) break;
+				if (queued && msPoolRunEdge(g as Ptr<void>, false, false)) {
+					if (expired(g, deadlineMs)) break;
+					continue;
+				}
+				queued = false;
+				const remain = deadlineMs - msMonoTimeMs();
+				msRunOnce(remain > (activeWaitMs as int64) ? activeWaitMs : remain as int32);
+			}
+		} else {
+			EnterCriticalSection((g.csStorage as Ptr<CritSec>));
+			while (pendingNow(g) > 0) {
+				if (expired(g, deadlineMs)) break;
+				LeaveCriticalSection((g.csStorage as Ptr<CritSec>));
+				if (queued && msPoolRunEdge(g as Ptr<void>, false, false)) {
+					EnterCriticalSection((g.csStorage as Ptr<CritSec>));
+					if (expired(g, deadlineMs)) break;
+					continue;
+				}
+				queued = false;
+				EnterCriticalSection((g.csStorage as Ptr<CritSec>));
+				if (pendingNow(g) <= 0) break;
+				const remain = deadlineMs - msMonoTimeMs();
+				SleepConditionVariableCS((g.cvStorage as Ptr<CondVar>), (g.csStorage as Ptr<CritSec>), remain > 0 ? remain as uint32 : 0);
+			}
+			LeaveCriticalSection((g.csStorage as Ptr<CritSec>));
+		}
+		if (dec) msPoolBusyInc();
+	}
+}
