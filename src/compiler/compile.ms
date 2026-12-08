@@ -5342,6 +5342,7 @@ resetLiftedOps();
 	}
 
 	if (unitBuild) for (const st of staged) noteUnitDecls(writeTables, st.job.modPath, st.tree);
+	writeTables.needsProgramFacts = unitBuild && gcModeOf(opts.gcMode) == GcMode.Drc;
 	if (lowerReadsOn() && unitsMode != "load" && !session.keep) beginBodyDigests(aMode == "check");
 	let hooksWalked = false;
 	if (unitsMode != "load" && !session.keep) {
@@ -5351,13 +5352,12 @@ resetLiftedOps();
 		const hookOwners = noteHookDecls(hookTrees, hookPaths);
 		if (unitsMode == "rw") dropNonOwnedHooks(hookTrees, hookPaths, hookOwners);
 	}
-	let passesWalked = false;
-	if (unitsMode != "load" && !session.keep && !opts.isHcr && !unitBuild && gcModeOf(opts.gcMode) == GcMode.Drc) {
-		passesWalked = true;
-		const trees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
-		const unitPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
+	const passesWalked = unitsMode != "load" && !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc;
+	const trees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
+	const unitPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
+	if (passesWalked) {
 		const fRaisesA = flowStart();
-		inferRaises(trees, graph.dispatchRegistry, false, [], unitPaths);
+		inferRaises(trees, graph.dispatchRegistry, false, unitBuild ? unitPaths.map((path: string): boolean => boundaryUnits.includes(path)) : [], unitPaths);
 		flowStop("a.raises", fRaisesA);
 		const fSinks = flowStart();
 		inferSinkParams(trees, staged.map((st: { at: int32, job: A2Job, tree: Node }): TransformContext => st.job.nativeCtx!));
@@ -5368,6 +5368,8 @@ resetLiftedOps();
 		const fWritten = flowStart();
 		noteProgramWrittenFields(writeTables, trees, unitPaths);
 		flowStop("a.writtenFields", fWritten);
+	}
+	if (passesWalked && !unitBuild) {
 		const fDecls = flowStart();
 		for (const st of staged) noteUnitDecls(writeTables, st.job.modPath, st.tree);
 		flowStop("a.decls", fDecls);

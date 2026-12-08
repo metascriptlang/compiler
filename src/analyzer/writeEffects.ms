@@ -132,6 +132,7 @@ export interface WriteSummaries {
 	jsArrayResizes: boolean;
 	programEdgeReads: Type[] | null;
 	programWrittenFields: HashMap<string, (Type | null)[]> | null;
+	needsProgramFacts: boolean;
 	writeRows: WriteRows | null;
 	declRows: DeclRows | null;
 	factViews: HashMap<string, HashSet<string>>;
@@ -171,7 +172,7 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), calleeFormals: new HashMap<Symbol, string>(), calleeFormalsDiffer: new HashSet<Symbol>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
 		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: new HashMap<string, CallbackContract[]>(), pendingClones: new HashMap<string, PendingClones>(),
 		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false, jsArrayResizes: false,
-		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null, writeRows: null, declRows: null,
+		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null, needsProgramFacts: false, writeRows: null, declRows: null,
 		factViews: new HashMap<string, HashSet<string>>(), published: new HashMap<string, UnitFacts>(),
 	};
 }
@@ -4229,6 +4230,7 @@ export function noteProgramWrittenFields(tables: WriteSummaries, trees: Node[], 
 function neverWritten(w: WriteEffects, slot: string): boolean {
 	const written = w.tables.programWrittenFields;
 	const bare = bareSlot(slot);
+	if (written == null && w.tables.needsProgramFacts) throw new Error(`internal: the unit build asks whether '${bare}' is written before the program's written fields were noted`);
 	if (written == null || !bare.startsWith("F:")) return false;
 	const holders = written.get(bare);
 	let never = true;
@@ -4247,6 +4249,7 @@ function neverWritten(w: WriteEffects, slot: string): boolean {
 
 function deathCanBeSeen(w: WriteEffects, owner: Type): boolean {
 	const reads = w.tables.programEdgeReads;
+	if (reads == null && w.tables.needsProgramFacts) throw new Error(`internal: the unit build asks whether an edge read can see '${typeDisplayName(owner)}' die before the program's edge reads were noted`);
 	if (reads == null) return true;
 	const known = w.tables.deathSeenMemo.get(owner);
 	if (known != null) {
