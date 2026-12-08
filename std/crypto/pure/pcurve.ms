@@ -551,6 +551,32 @@ export function mulDoubleBasePublic(
 	return fromJacobian(cm, jadd(cm, mulBasePublic(cm, a), mulWnaf(cm, toJacobian(cm, q), b)));
 }
 
+/**
+ * Whether the x coordinate of a·G + b·q is congruent to `r` modulo the group order, for public scalars and `r`
+ * in [1, n) as big-endian bytes, without inverting z: x = r·z² is compared in the field, then x = (r + n)·z²
+ * when r + n is below p. False for the identity and for an identity `q`.
+ */
+export function doubleBaseXMatches(cm: Readonly<CurveMath>, a: Readonly<uint8[]>, q: Point, b: Readonly<uint8[]>, r: Readonly<uint8[]>): boolean {
+	if (isIdentity(cm, q)) return false;
+	const f = cm.field;
+	const p = jadd(cm, mulBasePublic(cm, a), mulWnaf(cm, toJacobian(cm, q), b));
+	if (declassify(nonzero(f, p.z)) == 0) return false;
+	const z2 = square(f, p.z);
+	const x = fromMontgomery(f, p.x);
+	if (equal(f, mul(f, fromBytes(f, r, 0) as Limbs, z2), x)) return true;
+	const n = toBytes(cm.order, cm.order.m);
+	const sum = new Array<uint8>(r.length);
+	let carry = 0;
+	for (let i = r.length - 1; i >= 0; i--) {
+		const t = (r[i] as int32) + (n[i] as int32) + carry;
+		sum[i] = (t & 255) as uint8;
+		carry = t >> 8;
+	}
+	if (carry != 0) return false;
+	const rn = fromBytes(f, sum, 0);
+	return rn != null && equal(f, mul(f, rn as Limbs, z2), x);
+}
+
 /** The affine coordinates as plain big-endian bytes, x then y; null for the identity. */
 export function affineBytes(cm: Readonly<CurveMath>, p: Point): uint8[][] | null {
 	if (isIdentity(cm, p)) return null;

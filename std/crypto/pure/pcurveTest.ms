@@ -1,10 +1,10 @@
 import {
 	Limbs, Modulus, zeroLimbs, mul, add, sub, opp, invert, equal, fromBytes, toBytes,
-	toMontgomery, fromMontgomery,
+	toMontgomery, fromMontgomery, reduceBytes,
 } from "./montgomery";
 import {
 	CurveMath, Point, Jacobian, Affine, basePoint, identity, isIdentity, dbl, addPoints, neg, mulSecret, mulBase, mulDoubleBasePublic,
-	toJacobian, fromJacobian, jdbl, jadd, jaddAffine, baseWindowBits, encodePoint, sqrt, isSquare, p256Math, p384Math,
+	doubleBaseXMatches, affineBytes, decodePoint, toJacobian, fromJacobian, jdbl, jadd, jaddAffine, baseWindowBits, encodePoint, sqrt, isSquare, p256Math, p384Math,
 } from "./pcurve";
 import { encodeHex } from "../../core/encoding";
 when (js) {
@@ -331,6 +331,52 @@ test "the final addition of a verification meets p = q (q = g with equal scalars
 			const seven = ladder(cm, g, smallScalar(size, 7));
 			assert agrees(cm, mulDoubleBasePublic(cm, mulOrder(o, b, 7), seven, b), ladder(cm, g, mulOrder(o, b, 14)));
 		}
+	}
+}
+
+test "the x comparison of a double-base sum accepts r = x mod n, accepts r = x - n for a point with x in [n, p), and refuses a wrong r, r = n - 1 and an identity sum" {
+	for (const cm of [p256Math, p384Math]) {
+		const size = 4 * cm.field.words;
+		const o = cm.order;
+		const g = basePoint(cm);
+		const one = smallScalar(size, 1);
+		const zero = smallScalar(size, 0);
+		const n = toBytes(o, o.m);
+		const q = ladder(cm, g, edgeScalars(cm)[44]);
+		const scalars = edgeScalars(cm);
+		for (let i = 1; i < scalars.length; i += 4) {
+			for (let j = 1; j < scalars.length; j += 5) {
+				const sum = addPoints(cm, ladder(cm, g, scalars[i]), ladder(cm, q, scalars[j]));
+				const xy = isIdentity(cm, sum) ? null : affineBytes(cm, sum);
+				if (xy == null) continue;
+				const r = toBytes(o, reduceBytes(o, xy[0], 0));
+				assert doubleBaseXMatches(cm, scalars[i], q, scalars[j], r), `${size} ${i} ${j}`;
+				const wrong = r.slice(0);
+				wrong[size - 1] = (wrong[size - 1] ^ 2) as uint8;
+				assert !doubleBaseXMatches(cm, scalars[i], q, scalars[j], wrong), `${size} ${i} ${j} wrong`;
+				assert !doubleBaseXMatches(cm, scalars[i], q, scalars[j], subtractSmall(n, 1)), `${size} ${i} ${j} n - 1`;
+			}
+		}
+		let found = 0;
+		for (let t = 1; t < 64 && found < 3; t++) {
+			const x = n.slice(0);
+			let carry = t;
+			for (let i = size - 1; i >= 0 && carry > 0; i--) {
+				const v = (x[i] as int32) + carry;
+				x[i] = (v & 255) as uint8;
+				carry = v >> 8;
+			}
+			const compressed: uint8[] = [2];
+			const point = decodePoint(cm, compressed.concat(x));
+			if (point == null) continue;
+			found++;
+			assert doubleBaseXMatches(cm, zero, point as Point, one, smallScalar(size, t)), `${size} x = n + ${t}`;
+			assert !doubleBaseXMatches(cm, zero, point as Point, one, smallScalar(size, t + 1)), `${size} x = n + ${t}, r + 1`;
+			assert !doubleBaseXMatches(cm, zero, point as Point, one, subtractSmall(n, 1)), `${size} x = n + ${t}, n - 1`;
+		}
+		assert found > 0;
+		assert !doubleBaseXMatches(cm, one, neg(cm, g), one, one);
+		assert !doubleBaseXMatches(cm, one, identity(cm), one, one);
 	}
 }
 
