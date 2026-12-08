@@ -25,7 +25,7 @@ import { definedValue } from "../compiler/defines";
 import { headerTarget } from "../module/loader";
 import { completeStructKey, isCompleteStruct, isCompleteUnion } from "../module/cimport/emit";
 import { ITERATOR_HELPER_NEEDS_SOURCE, ITERATOR_HELPER_RETURNS_ITERATOR } from "./iteratorHelperTexts";
-import { getDeclName, staticExtSymOf, fillClass, fillActor, markDeclMethodsExported } from "./collectPass";
+import { getDeclName, staticExtSymOf, fillClass, fillActor, markDeclMethodsExported, takeRetainedTypeParams } from "./collectPass";
 import { isAssignable as isAssignableCheck, isValueStructDecl, sameType } from "./compat";
 import { mintCtorRoutine, mintCtorBody, isLaterCtorBody, isRefusedActorBody, ctorBodiesOf, mintCtorSignature, isCtorSignature, linkCtorSignatures, ctorRoutineOf, ctorRoutineFor, ctorFormalTypes } from "./ctorRoutine";
 import { monoTypeKey } from "../monomorphize/registry";
@@ -2206,6 +2206,20 @@ export function defineGenericParam(ctx: CheckerContext, paramStr: string, owner:
 	return gp;
 }
 
+function sameParamNames(kept: Type[], names: string[]): boolean {
+	if (kept.length != names.length) return false;
+	for (let i = 0; i < names.length; i += 1) {
+		if (kept[i].typeName != names[i]) return false;
+	}
+	return true;
+}
+
+function redefineGenericParam(ctx: CheckerContext, gp: Type, owner: Symbol, index: int32): Type {
+	assignType(gp, createGenericParam(gp.typeName));
+	defineSymbol(ctx.table, typeParamSym(ctx, gp, owner, index));
+	return gp;
+}
+
 export function defineTypeParams(ctx: CheckerContext, sym: Symbol, params: string): void {
 	openScope(ctx.table, ScopeKind.Block);
 	if (sym.typeParams.length > 0) {
@@ -2213,13 +2227,20 @@ export function defineTypeParams(ctx: CheckerContext, sym: Symbol, params: strin
 		return;
 	}
 	const constraints: string[] = [];
-	const declared: Type[] = [];
+	const names: string[] = [];
 	for (const param of splitTopLevel(params, ",")) {
 		const trimmed = param.trim();
 		if (trimmed == "") continue;
 		const colonPos = findChar(trimmed, ":");
-		declared.push(defineGenericParam(ctx, colonPos > 0 ? trimmed.slice(0, colonPos) : trimmed, sym, declared.length as int32));
+		names.push(colonPos > 0 ? trimmed.slice(0, colonPos) : trimmed);
 		constraints.push(colonPos > 0 ? trimmed.slice(colonPos + 1, trimmed.length) : "");
+	}
+	const kept = takeRetainedTypeParams(sym);
+	const reuse = kept != null && sameParamNames(kept, names);
+	const declared: Type[] = [];
+	for (const name of names) {
+		const index = declared.length as int32;
+		declared.push(reuse ? redefineGenericParam(ctx, kept![index], sym, index) : defineGenericParam(ctx, name, sym, index));
 	}
 	sym.typeParams = declared;
 	for (let i = 0; i < declared.length; i += 1) {

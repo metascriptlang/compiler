@@ -717,6 +717,15 @@ export function declSymbol(ctx: CheckerContext, node: Node, name: string, kind: 
 	return sym;
 }
 
+const retainedTypeParams = new HashMap<Symbol, Type[]>();
+
+export function takeRetainedTypeParams(sym: Symbol): Type[] | null {
+	const kept = retainedTypeParams.get(sym);
+	if (kept == null) return null;
+	retainedTypeParams.delete(sym);
+	return kept;
+}
+
 function takeSymbol(ctx: CheckerContext, node: Node, name: string, kind: SymbolKind, symType: Type | null, mutable: boolean): Symbol {
 	const adopted = ctx.adoptedDecls.get(node);
 	if (adopted == null) return makeSymbol(name, kind, symType, mutable);
@@ -724,7 +733,9 @@ function takeSymbol(ctx: CheckerContext, node: Node, name: string, kind: SymbolK
 	if (adopted.declNode != null && adopted.symbolKind != kind) {
 		throw new Error(`internal: adoption: '${adopted.name}' is a symbol of kind ${adopted.symbolKind as int32} and its declaration is now kind ${kind as int32}; a kind change is a new symbol`);
 	}
+	const keptTypeParams = adopted.typeParams;
 	initSymbol(adopted, name, kind, symType, mutable, SymbolState.Hollow);
+	if (keptTypeParams.length > 0) retainedTypeParams.set(adopted, keptTypeParams);
 	adopted.instanceArgs = null;
 	adopted.instanceParams = null;
 	adoptCtorRoutines(adopted);
