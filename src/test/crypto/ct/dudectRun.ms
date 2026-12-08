@@ -24,6 +24,7 @@ import { keyWords, xchachaSealInto } from "std/crypto/pure/chacha";
 import { chacha512Available, chacha512Xor } from "std/crypto/pure/kernels/chacha20x16";
 import { chachaSimdXor } from "std/crypto/pure/kernels/chacha20Simd";
 import { poly1305IfmaAvailable, poly1305IfmaBlocks } from "std/crypto/pure/kernels/poly1305Ifma";
+import { rsaIfmaAvailable, rsaIfmaK0, rsaIfmaModExp2 } from "std/crypto/pure/kernels/rsaIfma";
 import { argon2Raw, Argon2Mode } from "std/crypto/pure/argon2";
 import { pemDecode } from "std/crypto/pure/pem";
 import { RsaPrivateData } from "std/crypto/pure/rsaKey";
@@ -58,9 +59,9 @@ const iv16: uint8[] = [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 const cases: string[] = [
 	"x25519", "ed25519Sign", "p256Sign", "p256Ecdh", "p384Sign", "p384Ecdh", "rsaSignPkcs1", "aesGcmSeal",
 	"aesGcmSealLong", "aesCbcEncrypt", "xchachaSeal", "xchachaSealLong", "xchachaSealTail", "sha256", "hmacSha256", "blake2bKeyed", "argon2i",
-	"aesGcm512SealLong", "aesGcm256SealLong", "aesGcmArmSealLong", "gcdModinv2048", "gcdModinvGeneric", "chacha512XorLong", "chachaSimdXorLong", "poly1305IfmaLong", "leakyBranch",
+	"aesGcm512SealLong", "aesGcm256SealLong", "aesGcmArmSealLong", "gcdModinv2048", "gcdModinvGeneric", "chacha512XorLong", "chachaSimdXorLong", "poly1305IfmaLong", "rsaIfmaModExp2", "leakyBranch",
 ];
-const lengths: int32[] = [32, 32, 32, 32, 48, 48, 64, 32, 32, 16, 32, 32, 32, 64, 32, 32, 16, 32, 32, 32, 256, 264, 32, 32, 64, 32];
+const lengths: int32[] = [32, 32, 32, 32, 48, 48, 64, 32, 32, 16, 32, 32, 32, 64, 32, 32, 16, 32, 32, 32, 256, 264, 32, 32, 64, 256, 32];
 if (lengths.length != cases.length) throw new Error(`dudectRun: ${cases.length} cases but ${lengths.length} secret lengths`);
 
 let current = "";
@@ -100,7 +101,7 @@ function gcdModinvOf(secret: Readonly<uint8[]>): uint8[] {
 function tierMissing(name: string): boolean {
 	return (name == "aesGcm512SealLong" && !aesGcm512Available()) || (name == "aesGcm256SealLong" && !aesGcm256Available())
 		|| (name == "aesGcmArmSealLong" && !aesGcmArmAvailable()) || (name == "chacha512XorLong" && !chacha512Available())
-		|| (name == "poly1305IfmaLong" && !poly1305IfmaAvailable());
+		|| (name == "poly1305IfmaLong" && !poly1305IfmaAvailable()) || (name == "rsaIfmaModExp2" && !rsaIfmaAvailable());
 }
 
 function word64(bytes: Readonly<uint8[]>, at: int32): uint64 {
@@ -135,6 +136,41 @@ function poly1305IfmaOf(secret: Readonly<uint8[]>): uint8[] {
 	if (taken != 64) throw new Error(`poly1305IfmaBlocks took ${taken} of 64 blocks`);
 	const out = new Array<uint8>(24);
 	for (let i = 0; i < 24; i++) out[i] = ((h[i >> 3] >> (((i & 7) * 8) as uint64)) & 255) as uint8;
+	return out;
+}
+
+/** The two 1024-bit exponents of the IFMA dual exponentiation drawn from 256 secret bytes, over the fixture key's two primes and a fixed base. */
+function rsaIfmaModExp2Of(secret: Readonly<uint8[]>): uint8[] {
+	const key = rsaKey;
+	if (key == null) throw new Error("rsa key not loaded");
+	const mp = key.pModulus;
+	const mq = key.qModulus;
+	if (mp == null || mq == null || mp.w.length != 16 || mq.w.length != 16) throw new Error("rsaIfmaModExp2: the fixture primes are not 1024 bits");
+	const base = new Array<uint64>(32);
+	const exp = new Array<uint64>(32);
+	const m = new Array<uint64>(32);
+	const rr = new Array<uint64>(32);
+	const res = new Array<uint64>(32);
+	const k0 = [rsaIfmaK0(mp.w[0]), rsaIfmaK0(mq.w[0])];
+	const plain = fixed(9, 256);
+	for (let j = 0; j < 32; j++) {
+		base[j] = word64(plain, 8 * j);
+		exp[j] = word64(secret, 8 * j);
+		m[j] = j < 16 ? mp.w[j] : mq.w[j - 16];
+		rr[j] = j < 16 ? mp.wrr[j] : mq.wrr[j - 16];
+	}
+	base[15] &= 0x7fffffffffffffff;
+	base[31] &= 0x7fffffffffffffff;
+	rsaIfmaModExp2(
+		(res as Span<uint64>) as Ptr<uint64>,
+		(base as Span<uint64>) as Ptr<uint64>,
+		(exp as Span<uint64>) as Ptr<uint64>,
+		(m as Span<uint64>) as Ptr<uint64>,
+		(rr as Span<uint64>) as Ptr<uint64>,
+		(k0 as Span<uint64>) as Ptr<uint64>,
+	);
+	const out = new Array<uint8>(256);
+	for (let i = 0; i < 256; i++) out[i] = ((res[i >> 3] >> (((i & 7) * 8) as uint64)) & 255) as uint8;
 	return out;
 }
 
@@ -186,6 +222,7 @@ function compute(name: string, secret: uint8[]): uint8[] {
 		return out;
 	}
 	if (name == "poly1305IfmaLong") return poly1305IfmaOf(secret);
+	if (name == "rsaIfmaModExp2") return rsaIfmaModExp2Of(secret);
 	if (name == "aesCbcEncrypt") return [...cbcEncrypt(expandKey(secret), iv16, fixed(11, 64))];
 	if (name == "xchachaSeal" || name == "xchachaSealLong" || name == "xchachaSealTail") {
 		const words = new Array<uint32>(8);
