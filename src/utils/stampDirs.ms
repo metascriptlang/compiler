@@ -2,8 +2,10 @@ import { readDir, remove, rmdir, removeAll, writeFile, writeFileExclusive, copyF
 import { writeStderr } from "std/io";
 import { IoError, IoErrorKind } from "std/io/errors";
 import { sha256, toHex } from "std/crypto/sha256";
-import { hashOf } from "std/crypto/pure/hash";
-import { kindSha256 } from "std/crypto/pure/state";
+when (!raiser) {
+	import { hashOf } from "std/crypto/pure/hash";
+	import { kindSha256 } from "std/crypto/pure/state";
+}
 import { tmpDir } from "./path";
 
 const STALE_ENTRY_SECONDS = 7 * 24 * 3600;
@@ -126,7 +128,11 @@ export function copyTmp(from: string, path: string, stamp: float64 = performance
 }
 
 export function sha256Hex(bytes: Readonly<Span<uint8>>): string {
-	return hashOf(kindSha256, bytes).encodeHex();
+	when (raiser) {
+		return sha256(bytes).toHex();
+	} else {
+		return hashOf(kindSha256, bytes).encodeHex();
+	}
 }
 
 const ROW_DIGEST_TAG = "\nH\t";
