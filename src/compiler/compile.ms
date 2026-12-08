@@ -7205,7 +7205,7 @@ export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string =
 	if (ctx.lastError != "") {
 		const vm = ctx.vm;
 		if (vm == null) throw new Error("internal: a Raiser run reported an error without a VM");
-		console.log(`Error: ${vm.error}`);
+		writeStderr(`Error: ${vm.error}\n`);
 		exit(1);
 	}
 
@@ -7213,12 +7213,12 @@ export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string =
 	// rejection — same contract and exit code as msReportOrphanFailures on C.
 	if (ctx.orphanFailures.length > 0) {
 		for (const msg of ctx.orphanFailures) {
-			console.log(`Error: unhandled rejection: ${msg}`);
+			writeStderr(`Error: unhandled rejection: ${msg}\n`);
 		}
 		exit(1);
 	}
 
-	if (ctx.vm != null && ctx.vm.unsettled) console.log("Warning: Detected unsettled await: no task, timer, message or I/O is left to settle it");
+	if (ctx.vm != null && ctx.vm.unsettled) writeStderr("Warning: Detected unsettled await: no task, timer, message or I/O is left to settle it\n");
 
 	// C-target parity: the program's exit code becomes msc's own.
 	if (ctx.lastResult.kind == RaiserValueKind.Int) {
