@@ -96,7 +96,7 @@ _Noreturn void msProbeOutOfMemory(void) { fprintf(stderr, "GUARD-FAIL allocator 
 
 void msProbeDiscardPages(void* p, size_t bytes) {
     CHECK(((uintptr_t)p & (MS_HEAP_PAGE_SIZE - 1)) == 0);
-    CHECK(msHeapContains(MS_HEAP_REGION(msHeapCurrent), (uintptr_t)p) == 0);
+    CHECK(msHeapContains((&msHeapThreadRegion), (uintptr_t)p) == 0);
     memset(p, UNCLEARED, bytes);
     protectNone(p, bytes);
     __atomic_add_fetch(&discardedBytes, bytes, __ATOMIC_RELAXED);
@@ -113,12 +113,12 @@ static void checkZeroWritable(unsigned char* p, size_t n) {
 }
 
 enum { MIB = 1 << 20, AGE_MS = MS_HEAP_RETURN_AFTER_MS + MS_HEAP_RETURN_STEP_MS };
-static msHeapRegion* region(void) { return MS_HEAP_REGION(msHeapCurrent); }
+static msHeapRegion* region(void) { return (&msHeapThreadRegion); }
 
 /* A free chunk without the discarded flag must be readable on every page: a flag lost while
  * its pages were still discarded faults here. */
 static void freeChunksSound(void) {
-    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapRegion* a = (&msHeapThreadRegion);
     for (unsigned fl = 0; fl < MS_HEAP_FL_COUNT; ++fl)
         for (unsigned sl = 0; sl < MS_HEAP_SL_COUNT; ++sl)
             for (msHeapBig* chunk = a->matrix[fl][sl]; chunk; chunk = chunk->next) {
@@ -294,7 +294,7 @@ static void remoteFreesRaceIdleReturns(void) {
     }
     probeJoin(t);
     msHeapReturnIdle();
-    CHECK(MS_HEAP_REGION(msHeapCurrent)->received == NULL && __atomic_load_n(&msHeapCurrent->inbox, __ATOMIC_ACQUIRE) == NULL);
+    CHECK((&msHeapThreadRegion)->received == NULL && __atomic_load_n(&msHeapCurrent->inbox, __ATOMIC_ACQUIRE) == NULL);
     checkZeroWritable(msHeapCalloc(1, 2 * MIB), 2 * MIB);
 }
 

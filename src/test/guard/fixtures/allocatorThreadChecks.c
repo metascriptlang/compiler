@@ -159,9 +159,9 @@ static int inPages(void* p, void** set, int n) {
 static void remoteSmallReuse(void) {
     phase = "remote small reuse";
     for (int i = 0; i < CELLS; ++i) { cells[i] = msHeapAlloc(48); memset(cells[i], 0x5a, 48); }
-    size_t before = MS_HEAP_REGION(msHeapCurrent)->occupied;
+    size_t before = (&msHeapThreadRegion)->occupied;
     probeJoin(probeSpawn(freeCells, NULL));
-    CHECK(MS_HEAP_REGION(msHeapCurrent)->occupied == before);
+    CHECK((&msHeapThreadRegion)->occupied == before);
     void* again[CELLS];
     int reused = 0;
     for (int i = 0; i < CELLS; ++i) {
@@ -217,7 +217,7 @@ static int batchesIn(msHeapBatch* batch) {
 static void remoteBatches(void) {
     phase = "remote batches";
     batchOwner = msHeapCurrent;
-    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapRegion* a = (&msHeapThreadRegion);
     msHeapReturnIdle();
     CHECK(__atomic_load_n(&batchOwner->inbox, __ATOMIC_ACQUIRE) == NULL);
     size_t before = a->occupied;
@@ -244,7 +244,7 @@ static void remoteBatches(void) {
  * reuses their pages, which calloc zeroes. */
 static void remoteBigReuse(void) {
     phase = "remote big reuse";
-    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapRegion* a = (&msHeapThreadRegion);
     msHeapReturnIdle();
     size_t before = a->occupied;
     for (int i = 0; i < 8; ++i) { bigs[i] = msHeapAlloc(BIG); memset(bigs[i], 0x5a, BIG); }
@@ -346,7 +346,7 @@ static void allocateThenRetire(void* arg) {
     for (int i = 0; i < CELLS; ++i) { cells[i] = msHeapAlloc(80); memset(cells[i], 0x33, 80); }
     retiredOwner = msHeapCurrent;
     msHeapThreadRelease();
-    CHECK(msHeapCurrent == &msHeapUnattached);
+    CHECK(msHeapCurrent == NULL);
 }
 
 static msHeapHandle* adoptedOwner;
@@ -387,14 +387,14 @@ static void allocateAndLeave(void* arg) {
 static void foreignThreadExit(void) {
     phase = "foreign thread exit";
     probeJoin(probeSpawn(allocateAndLeave, NULL));
-    CHECK(leftOwner != &msHeapUnattached && msHeapRetired == leftOwner);
+    CHECK(leftOwner != NULL && msHeapRetired == leftOwner);
     for (int i = 0; i < CELLS; ++i) msHeapFree(cells[i]);
     msHeapFree(bigs[0]);
 }
 
 static msHeapChunk* chunkHolding(void* p) {
     uintptr_t at = (uintptr_t)msHeapPage(p);
-    while (!msHeapContains(MS_HEAP_REGION(msHeapCurrent), at)) at -= MS_HEAP_PAGE_SIZE;
+    while (!msHeapContains((&msHeapThreadRegion), at)) at -= MS_HEAP_PAGE_SIZE;
     return (msHeapChunk*)at;
 }
 
@@ -402,7 +402,7 @@ static msHeapChunk* chunkHolding(void* p) {
  * pool on the owner's next return, when every cell is on the chunk's own free list again. */
 static void remotelyEmptiedChunksReturn(void) {
     phase = "small chunks emptied by another thread return to the big-chunk pool";
-    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapRegion* a = (&msHeapThreadRegion);
     msHeapReturnIdle();
     size_t before = a->occupied;
     for (int i = 0; i < CELLS; ++i) { cells[i] = msHeapAlloc(112); memset(cells[i], 0x5a, 112); }
@@ -444,7 +444,7 @@ static void freeTwiceBlock(void* arg) {
 /* `local` > 0: the owner frees after the other threads; < 0: before them. `retake`: after its own
  * free the owner takes the block again, before it receives, and the new holder's bytes stay. */
 static void freedOnceMore(size_t size, int local, int remote, int racers, int retake, int atReceive) {
-    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapRegion* a = (&msHeapThreadRegion);
     msHeapReturnIdle();
     void* neighbour = msHeapAlloc(size);
     twiceBlock = msHeapAlloc(size);
@@ -545,11 +545,11 @@ static int resetNoRegionBefore, resetAttaches, resetBatched;
 static void freeAboveTheBump(void* arg) {
     int withRegion = (int)(intptr_t)arg;
     if (withRegion) msHeapFree(msHeapAlloc(16));
-    resetNoRegionBefore = msHeapCurrent == &msHeapUnattached;
+    resetNoRegionBefore = msHeapCurrent == NULL;
     freeExpectingRefusal(resetCells[5]);
     freeExpectingRefusal(resetCells[9]);
     resetHere = msHeapCurrent;
-    resetAttaches = resetNoRegionBefore && msHeapCurrent != &msHeapUnattached;
+    resetAttaches = resetNoRegionBefore && msHeapCurrent != NULL;
     msHeapBatch* open = resetHere->open[msHeapOpenSlot(resetOwner)];
     resetBatched = open && open->count;
     msHeapFree(resetAgain);
@@ -561,7 +561,7 @@ static void freesAboveTheBumpAfterAResetAreRefused(void) {
         phase = withRegion ? "after a reset a free above the bump by a thread with a region is refused on that thread"
                            : "after a reset a free above the bump by a thread without a region is refused on that thread";
         msHeapFree(msHeapAlloc(16));
-        msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+        msHeapRegion* a = (&msHeapThreadRegion);
         msHeapReturnIdle();
         resetOwner = msHeapCurrent;
         for (int i = 0; i < RESET_CELLS; ++i) {
@@ -583,13 +583,13 @@ static void freesAboveTheBumpAfterAResetAreRefused(void) {
         CHECK(msHeapMarkOf((msHeapCell*)resetCells[5]) != msHeapHomeMark(chunk));
         unsigned before = refusals;
         refusedAtCall = 0;
-        resetHere = &msHeapUnattached;
+        resetHere = NULL;
         probeJoin(probeSpawn(freeAboveTheBump, (void*)(intptr_t)withRegion));
         CHECK(resetNoRegionBefore == !withRegion);
         CHECK(refusedAtCall == 2 && refusals == before + 2);
         CHECK(memcmp(homeBytes, resetCells[9], RESET_CELL) == 0);
         CHECK(memcmp(otherBytes, resetCells[5], RESET_CELL) == 0);
-        CHECK(resetHere != &msHeapUnattached && resetHere != msHeapCurrent && !resetBatched);
+        CHECK(resetHere != NULL && resetHere != msHeapCurrent && !resetBatched);
         CHECK(resetAttaches == !withRegion);
         CHECK(msHeapRetired == resetHere);
         CHECK(chunk->acc == RESET_CELL && chunk->free == MS_HEAP_SMALL_ROOM - RESET_CELL);
@@ -619,7 +619,7 @@ enum { CLAIMED_BIG = 2 * 4096 };
 _Static_assert(CLAIMED_BIG + sizeof(msHeapBig) + 4096 <= MS_HEAP_REMOTE_BATCH_BYTES, "the claimed chunk must stay in the open batch");
 static void claimAfterTheOwnersCheck(void) {
     phase = "a big chunk claimed by another thread after the owner's free passed its check, then handed out again";
-    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapRegion* a = (&msHeapThreadRegion);
     msHeapReturnIdle();
     void* neighbour = msHeapAlloc(CLAIMED_BIG);
     claimedBig = msHeapAlloc(CLAIMED_BIG);
@@ -664,7 +664,7 @@ static void racingFreesAreRefusedOnce(void) {
     for (int s = 0; s < 2; ++s) {
         phase = sizes[s] <= MS_HEAP_SMALL_ROOM ? "a small block freed by the owner and another thread at once, many times"
                                                : "a big chunk freed by the owner and another thread at once, many times";
-        msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+        msHeapRegion* a = (&msHeapThreadRegion);
         msHeapReturnIdle();
         size_t before = a->occupied;
         __atomic_store_n(&raceGo, 0, __ATOMIC_RELEASE);
@@ -725,7 +725,7 @@ static void sendSpareBatches(void* arg) {
     }
     __atomic_store_n(&spareStep, 1, __ATOMIC_RELEASE);
     while (__atomic_load_n(&spareStep, __ATOMIC_ACQUIRE) != 2) {}
-    msHeapReturn(MS_HEAP_REGION(here), msHeapNowMs());
+    msHeapReturn(&msHeapThreadRegion, msHeapNowMs());
     CHECK(countBatches(here->idle) + countBatches(__atomic_load_n(&here->returned, __ATOMIC_ACQUIRE)) == MS_HEAP_OPEN_BATCHES);
     int inUse = 0;
     for (int i = 0; i < SPARE_BATCHES; ++i) inUse += batchInUse(spare[i]);
@@ -827,7 +827,7 @@ static void freeCollidingOwners(void* arg) {
 }
 
 static void freeCollidingOwnersWithoutARegion(void* arg) {
-    CHECK(msHeapCurrent == &msHeapUnattached);
+    CHECK(msHeapCurrent == NULL);
     freeCollidingOwners(arg);
     msHeapThreadFlush();
     msHeapThreadRelease();
@@ -892,11 +892,11 @@ static msHeapHandle* firstFreeOwner;
 
 static void freeFirstWithoutRegion(void* arg) {
     (void)arg;
-    firstFreeNoRegionBefore = msHeapCurrent == &msHeapUnattached;
+    firstFreeNoRegionBefore = msHeapCurrent == NULL;
     msHeapFree(firstFreeBlock);
     firstFreeHere = msHeapCurrent;
-    firstFreeAttaches = firstFreeNoRegionBefore && msHeapCurrent != &msHeapUnattached;
-    if (firstFreeHere != &msHeapUnattached) {
+    firstFreeAttaches = firstFreeNoRegionBefore && msHeapCurrent != NULL;
+    if (firstFreeHere != NULL) {
         msHeapBatch* open = firstFreeHere->open[msHeapOpenSlot(firstFreeOwner)];
         msHeapBatch* posted = __atomic_load_n(&firstFreeOwner->inbox, __ATOMIC_ACQUIRE);
         firstFreeInOwnBatch = open ? open->owner == firstFreeOwner && open->count == 1 && !posted
@@ -913,17 +913,17 @@ static void firstFreeAcquiresARegion(void) {
     for (int s = 0; s < 2; ++s) {
         phase = s ? "the first free of a big chunk by a thread without a region acquires one"
                   : "the first free of a small cell by a thread without a region acquires one";
-        msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+        msHeapRegion* a = (&msHeapThreadRegion);
         msHeapReturnIdle();
         firstFreeOwner = msHeapCurrent;
         void* neighbour = msHeapAlloc(sizes[s]);
         firstFreeBlock = msHeapAlloc(sizes[s]);
         size_t before = a->occupied, charged = msHeapPage(firstFreeBlock)->size;
         refusedAtCall = 0;
-        firstFreeHere = &msHeapUnattached;
+        firstFreeHere = NULL;
         probeJoin(probeSpawn(freeFirstWithoutRegion, NULL));
         CHECK(firstFreeNoRegionBefore);
-        CHECK(firstFreeHere != &msHeapUnattached && firstFreeHere != msHeapCurrent);
+        CHECK(firstFreeHere != NULL && firstFreeHere != msHeapCurrent);
         CHECK(firstFreeAttaches == 1);
         CHECK(firstFreeInOwnBatch);
         CHECK(firstFreeRefusals == 1);
@@ -1022,7 +1022,7 @@ static void freeTheRestOfTheRuns(void) {
 }
 
 static void receivedRunsMatchFreeingOneByOne(int rest) {
-    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapRegion* a = (&msHeapThreadRegion);
     runShape gone[2];
     for (int mode = 0; mode < 2; ++mode) {
         layOutRuns(rest);
@@ -1048,7 +1048,7 @@ static void receivedRunsMatchFreeingOneByOne(int rest) {
 }
 
 static void receiveIsBoundedByBlocksNotRuns(void) {
-    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapRegion* a = (&msHeapThreadRegion);
     layOutRuns(2);
     runFlushAfter = runPauseAfter = 0;
     probeJoin(probeSpawn(freeRunOrder, NULL));
@@ -1072,7 +1072,7 @@ static void receiveIsBoundedByBlocksNotRuns(void) {
 }
 
 static void refusedCellEndsItsRun(void) {
-    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapRegion* a = (&msHeapThreadRegion);
     msHeapReturnIdle();
     enum { N = 6, OWN = 4 };
     void* c[N];
@@ -1133,7 +1133,7 @@ static void freeAgainFromAnotherThread(void* arg) {
 static void receivedLastCellsResetTheChunk(void) {
     phase = "a receive that brings the last cells of a chunk of 128 bytes or more home leaves it with no list and nothing handed out";
     msHeapFree(msHeapAlloc(16));
-    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapRegion* a = (&msHeapThreadRegion);
     msHeapReturnIdle();
     for (int i = 0; i < RESET_CELLS; ++i) resetCells[i] = msHeapAlloc(RESET_CELL);
     msHeapSmall* chunk = (msHeapSmall*)msHeapPage(resetCells[0]);
@@ -1176,10 +1176,10 @@ static int firstTakeRegionAfter;
 
 static void takeFirstWithoutRegion(void* arg) {
     (void)arg;
-    firstTakeNoRegionBefore = msHeapCurrent == &msHeapUnattached;
+    firstTakeNoRegionBefore = msHeapCurrent == NULL;
     firstTakeBlock = msHeapAlloc(48);
-    firstTakeAttaches = firstTakeNoRegionBefore && msHeapCurrent != &msHeapUnattached;
-    firstTakeRegionAfter = msHeapCurrent != &msHeapUnattached;
+    firstTakeAttaches = firstTakeNoRegionBefore && msHeapCurrent != NULL;
+    firstTakeRegionAfter = msHeapCurrent != NULL;
     msHeapFree(firstTakeBlock);
     msHeapThreadRelease();
 }
@@ -1214,11 +1214,11 @@ static void ownerlessFreeFaulted(int sig) {
 static void freeOwnerlessWithoutRegion(void* arg) {
     (void)arg;
     msHeapSmall* chunk = (msHeapSmall*)msHeapPage(ownerlessBlock);
-    ownerlessNoRegionBefore = msHeapCurrent == &msHeapUnattached;
+    ownerlessNoRegionBefore = msHeapCurrent == NULL;
     msHeapFree(ownerlessBlock);
-    ownerlessRegionAfter = msHeapCurrent != &msHeapUnattached;
+    ownerlessRegionAfter = msHeapCurrent != NULL;
     ownerlessClaimed = msHeapMarkOf(ownerlessBlock) == msHeapSentMark(chunk);
-    if (msHeapCurrent != &msHeapUnattached) {
+    if (msHeapCurrent != NULL) {
         msHeapCurrent->open[msHeapOpenSlot(NULL)] = NULL;
         msHeapCurrent->heldBytes = 0;
     }
@@ -1262,7 +1262,7 @@ static void sendForgedCell(void* arg) {
 static void receiveRefusesACellAboveTheBump(void) {
     phase = "a receive refuses a sent cell above the bump of a reset chunk and leaves the chunk as the reset made it";
     msHeapFree(msHeapAlloc(16));
-    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapRegion* a = (&msHeapThreadRegion);
     msHeapReturnIdle();
     for (int i = 0; i < RESET_CELLS; ++i) resetCells[i] = msHeapAlloc(RESET_CELL);
     msHeapSmall* chunk = (msHeapSmall*)msHeapPage(resetCells[0]);
@@ -1322,16 +1322,16 @@ static void callEveryEntryWithoutARegion(void* arg) {
     msHeapReturnUnused();
     CHECK(msHeapIdleWaitMs(5) == 5);
     msHeapThreadRelease();
-    CHECK(msHeapCurrent == &msHeapUnattached);
+    CHECK(msHeapCurrent == NULL);
+    const unsigned char* bytes = (const unsigned char*)&msHeapThreadRegion;
+    for (size_t i = 0; i < sizeof msHeapThreadRegion; ++i) CHECK(bytes[i] == 0);
 }
 
 static void theHandleOfThreadsWithoutARegionStaysEmpty(void) {
     phase = "the handle of threads without a region stays empty";
     msHeapHandle* retired = msHeapRetired;
     probeJoin(probeSpawn(callEveryEntryWithoutARegion, NULL));
-    CHECK(msHeapRetired == retired && msHeapRetired != &msHeapUnattached);
-    const unsigned char* bytes = (const unsigned char*)&msHeapUnattached;
-    for (size_t i = 0; i < sizeof msHeapUnattached; ++i) CHECK(bytes[i] == 0);
+    CHECK(msHeapRetired == retired);
 }
 
 int32_t msAllocatorThreadChecks(void) {
@@ -1360,7 +1360,7 @@ int32_t msAllocatorThreadChecks(void) {
     foreignThreadExit();
     collidingOwnersKeepTheirBlocks();
     msHeapThreadRelease();
-    CHECK(msHeapCurrent == &msHeapUnattached);
+    CHECK(msHeapCurrent == NULL);
     theHandleOfThreadsWithoutARegionStaysEmpty();
     return 0;
 }

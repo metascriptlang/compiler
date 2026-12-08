@@ -146,6 +146,7 @@ struct msHeapRegion {
     uint32_t clockLeft;
     msHeapBatch* received;
     size_t receivedAt;
+    msHeapHandle* regionHandle;
 #endif
 };
 
@@ -177,6 +178,7 @@ struct msHeapHandle {
 };
 
 #define MS_HEAP_REGION(handle) (&(handle)->region)
+#define MS_HEAP_BIG_DATA_OFFSET offsetof(msHeapBig, data)
 
 _Static_assert(offsetof(msHeapBig, data) + (MS_HEAP_SPREAD_SLOTS - 1) * MS_HEAP_SPREAD_STEP < MS_HEAP_PAGE_SIZE,
                "a spread big payload must start in its chunk's first page, where msHeapPage finds the header");

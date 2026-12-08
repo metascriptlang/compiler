@@ -57,6 +57,16 @@
 #define MS_HEAP_FRESH_PAGES_ZERO MS_HEAP_THREADS
 #endif
 
+/* The take and free paths are std/core/system/heap/regionIndex.cms under their own names, so that the build over malloc
+ * keeps its definitions in allocator.c under the public ones. */
+#if !MS_HEAP_USE_MALLOC
+#define msHeapAlloc msHeapRegionAlloc
+#define msHeapCalloc msHeapRegionCalloc
+#define msHeapFree msHeapRegionFree
+#if MS_HEAP_THREADS
+#define msHeapAlloc0 msHeapRegionAlloc0
+#endif
+#endif
 MS_HEAP_API void* msHeapAlloc(size_t size);
 MS_HEAP_API void* msHeapCalloc(size_t count, size_t size);
 #if MS_HEAP_THREADS

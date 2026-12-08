@@ -8,19 +8,76 @@ static inline msHeapChunk* msHeapPage(void* p) {
 }
 
 
+#if MS_HEAP_THREADS
+/* A thread's region is thread-local storage by value, std/core/system/heap/regionIndex.cms; its handle, which chunks name as their owner and which carries the inbox, is the region's regionHandle, null until the thread first takes or frees. */
+MS_HEAP_API extern _Thread_local msHeapRegion msHeapThreadRegion;
+static inline msHeapHandle* msHeapCurrentHandle(void) { return msHeapThreadRegion.regionHandle; }
+static inline msHeapHandle* msHeapOwnerOf(msHeapRegion* a) { return a->regionHandle; }
+#else
 static inline msHeapHandle* msHeapOwnerOf(msHeapRegion* a) {
     return (msHeapHandle*)((unsigned char*)a - offsetof(msHeapHandle, region));
 }
+#endif
 
 static inline uintptr_t msHeapHomeMark(msHeapSmall* chunk) {
     return (uintptr_t)chunk ^ (uintptr_t)0x9e3779b97f4a7c15u;
+}
+
+static inline size_t msHeapCellOffsetOf(msHeapSmall* chunk, void* cell) {
+    return (uintptr_t)cell - (uintptr_t)chunk->data;
+}
+static inline uint32_t msHeapHandedOut(msHeapSmall* chunk) { return __atomic_load_n(&chunk->acc, __ATOMIC_RELAXED); }
+static inline void msHeapSetAcc(msHeapSmall* chunk, uint16_t acc) { __atomic_store_n(&chunk->acc, acc, __ATOMIC_RELAXED); }
+static inline msHeapHandle* msHeapOwnerRead(msHeapChunk* base) { return __atomic_load_n(&base->owner, __ATOMIC_RELAXED); }
+
+static inline int msHeapNotCellSize(size_t size) {
+    _Static_assert(MS_HEAP_ALIGN == 16, "the rotate by 4 below divides by MS_HEAP_ALIGN");
+    size_t rest = size - MS_HEAP_ALIGN;
+    return (rest >> 4 | rest << (sizeof(size_t) * 8 - 4)) > MS_HEAP_SMALL_ROOM / MS_HEAP_ALIGN - 1;
+}
+
+/* A free of a block whose chunk another thread owns claims the block before it sends the address: a small cell's second
+ * word goes to its chunk's sent mark, a big chunk's state word from in use to sent. Each answers 0 for a block already
+ * freed or sent, which the freeing thread refuses. */
+static inline int msHeapClaimCell(msHeapSmall* chunk, msHeapCell* cell) {
+    uintptr_t home = msHeapHomeMark(chunk), seen = msHeapMarkOf(cell);
+    return !(seen == home || seen == ~home ||
+             !__atomic_compare_exchange_n(&cell->mark, &seen, ~home, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
+static inline int msHeapClaimBig(msHeapBig* chunk) {
+    size_t inUse = MS_HEAP_BIG_IN_USE;
+    return __atomic_compare_exchange_n(&chunk->zeroed, &inUse, MS_HEAP_BIG_SENT, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
 }
 
 #define MS_HEAP_EMPTIED_END ((msHeapSmall*)1)
 
 MS_HEAP_API int msHeapShelveEmptied(msHeapRegion* a, int keepHeads, size_t most);
 #if !MS_HEAP_THREADS
+#if MS_HEAP_USE_MALLOC
+static inline msHeapRegion* msHeapOnlyRegion(void) { __builtin_trap(); }
+#else
 MS_HEAP_API extern msHeapHandle msHeapOnly;
+static inline msHeapRegion* msHeapOnlyRegion(void) { return MS_HEAP_REGION(&msHeapOnly); }
+#endif
+#endif
+
+/* The small-chunk lists' unlink and the shelving of one chunk, called by the idle return kept in allocator.c: std/core/system/heap/regionIndex.cms. */
+MS_HEAP_API void msHeapRemoveSmall(msHeapRegion* a, msHeapSmall* chunk);
+MS_HEAP_API void msHeapShelveSmall(msHeapRegion* a, msHeapSmall* chunk);
+MS_HEAP_API void msHeapCheckFree(msHeapSmall* chunk, msHeapCell* cell);
+#define msHeapTakeTracked msHeapRegionTakeTracked
+MS_HEAP_API void* msHeapTakeTracked(size_t size, int* zeroed);
+#if MS_HEAP_THREADS
+/* A thread's region comes from, and goes back to, the pool of retired handles that allocator.c keeps under its lock. */
+MS_HEAP_API void msHeapReleaseRegion(void);
+extern void msThreadAttach(void);
+#if MS_HEAP_USE_MALLOC
+static inline msHeapHandle* msHeapPoolPop(void) { __builtin_trap(); }
+static inline void msHeapPoolPush(msHeapHandle* handle) { (void)handle; __builtin_trap(); }
+#else
+MS_HEAP_API msHeapHandle* msHeapPoolPop(void);
+MS_HEAP_API void msHeapPoolPush(msHeapHandle* handle);
+#endif
 #endif
 
 /* The region index asks for its slab pages here: under MS_HEAP_USE_MALLOC no page source is linked and the slab is never asked for. */
@@ -120,9 +177,7 @@ static inline void msHeapHugeRelease(void* p, size_t bytes) { msHeapReleaseHuge(
 MS_HEAP_API int msHeapReleaseEmpty(msHeapRegion* a, size_t most);
 #endif
 #if MS_HEAP_THREADS && !MS_HEAP_USE_MALLOC
-/* Read by the allocator guards: the calling thread's handle, one turn of the return, one turn of the empty-chunk ageing. */
-MS_HEAP_API msHeapHandle* msHeapCurrentHandle(void);
-MS_HEAP_API extern msHeapHandle msHeapUnattached;
+/* Read by the allocator guards: the pool of retired handles, one turn of the return, one turn of the empty-chunk ageing. */
 MS_HEAP_API extern msHeapHandle* msHeapRetired;
 MS_HEAP_API void msHeapReturn(msHeapRegion* a, int64_t now);
 MS_HEAP_API int msHeapAgeEmpties(msHeapRegion* a, int64_t now, size_t most);
@@ -158,11 +213,6 @@ MS_HEAP_API int msHeapReceive(msHeapRegion* a, size_t most);
 MS_HEAP_API void msHeapPostBatches(msHeapHandle* here);
 MS_HEAP_API void msHeapDropBatches(msHeapHandle* here, size_t keep);
 MS_HEAP_API void msHeapSendFreeSlow(msHeapHandle* here, msHeapHandle* owner, void* p, size_t bytes);
-#if MS_HEAP_USE_MALLOC
-static inline void* msHeapTakeTracked(size_t size, int* zeroed) { (void)size; (void)zeroed; __builtin_trap(); }
-#else
-MS_HEAP_API void* msHeapTakeTracked(size_t size, int* zeroed);
-#endif
 
 static inline size_t msHeapOpenSlot(msHeapHandle* owner) {
     return (size_t)(((uint64_t)(uintptr_t)owner / MS_HEAP_PAGE_SIZE * 0x9e3779b97f4a7c15u) >> 61);
