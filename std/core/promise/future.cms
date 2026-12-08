@@ -165,7 +165,7 @@ function msFutureBoxAt(fp: Ptr<void>): Ptr<void> | null {
 	return f.value;
 }
 
-when (!manual || !bare) {
+when (!manual && !solana) {
 	extern const lentCyclic: int32 from "MS_LENT_CYCLIC";
 	extern const lentReadonly: int32 from "MS_LENT_READONLY";
 	extern function msIncRef(p: Ptr<void>): void;
