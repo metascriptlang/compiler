@@ -61,6 +61,7 @@ import "./sizedArrayLiteral";
 import "./staticConstLiteralData";
 import "./arraySpreadBlock";
 import "./sizedArrayResultSlot";
+import "./sizedArrayParamPointer";
 import "./counterProvenIndex";
 import "./guardFactProofs";
 import "./objectLiteralDestination";
