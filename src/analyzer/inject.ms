@@ -38,7 +38,8 @@ import {
 import { AliasKind, aliases, deepAliases, isAnalysableFieldAccess, getRootSym, isUnionProjection, isUnionSlotLocation } from "./alias";
 import { inferCursors } from "./cursors";
 import { isViewType } from "../checker/types";
-import { calledRoutineType, isViewCall, returnsView } from "../checker/effects";
+import { calledRoutineType, isViewCall, returnsView, runsVisibleBody } from "../checker/effects";
+import { canFormAcycle, holderInGraphOf } from "../transform/cycles";
 import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { APPEND_SLOT, mayWrite, LocalDefs, holderType, borrowedArgsToCopy, refuseKeptWritableViews, viewArgOf, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
@@ -606,6 +607,8 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	const marks: Node[] = [];
 	const outerViews = viewsOfCall;
 	viewsOfCall = outerViews.concat(cd.arguments.flatMap((arg: Node): Node[] => viewSources(dctx.writes, arg, dctx.callerDefs)));
+	const intoReceiver = isActorSendHandoff || runsVisibleBody(node) ? null : receiverCall ? receiverHolder(cd.callee) : loweredReceiverHolder(cd.arguments);
+	const outerHandOver = dctx.handOverInto;
 	for (let i = 0; i < cd.arguments.length; i += 1) {
 		if (replies && i >= 1 && borrowsPlainRef(cd.arguments[i], dctx)) borrows = true;
 		let argMode = DrcMode.Normal;
@@ -620,7 +623,9 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 			}
 		}
 		const wholeView = viewArgOf(node, i, cd.arguments[i]) !== cd.arguments[i];
+		dctx.handOverInto = argMode == DrcMode.SinkArg ? intoReceiver : null;
 		cd.arguments[i] = processNode(cd.arguments[i], dctx, argMode);
+		dctx.handOverInto = outerHandOver;
 		if (argMode == DrcMode.Normal && keepAlive[i]) cd.arguments[i] = wholeView ? keepWholeViewAlive(cd.arguments[i], dctx, node) : keepArgumentAlive(cd.arguments[i], dctx, node);
 		if (keepHolder[i]) keepHolderAlive(cd.arguments[i], dctx, node);
 		marks.push(markOperandEnd(dctx, node.location));
@@ -1144,11 +1149,14 @@ function processObjectLiteral(node: Node, dctx: DrcContext, mode: DrcMode): Node
 	const fieldDefault = isRefConstr ? DrcMode.SinkArg
 		: (mode == DrcMode.Normal) ? DrcMode.Normal : DrcMode.SinkArg;
 	const marks: Node[] = [];
+	const outerHandOver = dctx.handOverInto;
+	dctx.handOverInto = node.flags.has(NodeFlag.Closure) ? null : t;
 	for (let i = 0; i < od.properties.length; i += 1) {
 		const fieldMode = i < od.keys.length && isPtrField(node.nodeType, od.keys[i]) ? DrcMode.Normal : fieldDefault;
 		od.properties[i] = processNode(od.properties[i], dctx, fieldMode);
 		marks.push(markOperandEnd(dctx, node.location));
 	}
+	dctx.handOverInto = outerHandOver;
 	keepOperandOrder(od.properties, marks, dctx);
 	// The fresh-owned capture (Normal mode → ensureDestruction) is consolidated in processNode.
 	return node;
@@ -1171,10 +1179,13 @@ function processArrayLiteral(node: Node, dctx: DrcContext, mode: DrcMode): Node 
 	const ad = node.data as ArrayLiteralData;
 	const marks: Node[] = [];
 	const elemMode = holdsUncountedElements(node.nodeType) ? DrcMode.Normal : DrcMode.SinkArg;
+	const outerHandOver = dctx.handOverInto;
+	dctx.handOverInto = node.nodeType;
 	for (let i = 0; i < ad.elements.length; i += 1) {
 		ad.elements[i] = processNode(ad.elements[i], dctx, elemMode);
 		marks.push(markOperandEnd(dctx, node.location));
 	}
+	dctx.handOverInto = outerHandOver;
 	keepOperandOrder(ad.elements, marks, dctx);
 	// Elements always sink (MS arrays own them); the fresh-owned shell capture (Normal mode →
 	// ensureDestruction) is consolidated in processNode.
@@ -1187,12 +1198,15 @@ function processNew(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	const ctor = isCtorRoutine(node.resolvedSym) ? node.resolvedSym : null;
 	const keepAlive = ctor != null ? borrowedArgsToCopy(dctx.writes, node, dctx.callerDefs) : null;
 	if (keepAlive != null) refuseKeptWritableViews(dctx.writes, node, keepAlive, dctx.callerDefs);
+	const outerHandOver = dctx.handOverInto;
+	dctx.handOverInto = null;
 	for (let i = 0; i < nd.newArguments.length; i += 1) {
 		const sunk = ctor != null ? ctorTakesArg(ctor, i, nd.newArguments.length) : (isAtomicRef(node.nodeType) && !isRestArg(node.resolvedSym, i, nd.newArguments.length));
 		nd.newArguments[i] = processNode(nd.newArguments[i], dctx, sunk ? DrcMode.SinkArg : DrcMode.Normal);
 		if (!sunk && keepAlive != null && keepAlive[i] && !isRestArg(ctor, i, nd.newArguments.length)) nd.newArguments[i] = keepArgumentAlive(nd.newArguments[i], dctx, node);
 		marks.push(markOperandEnd(dctx, node.location));
 	}
+	dctx.handOverInto = outerHandOver;
 	keepOperandOrder(nd.newArguments, marks, dctx);
 	if (isCtorRoutine(node.resolvedSym) && isRuntimeProcSym(classifyRc(node.nodeType, dctx).destroyFn, "msDecref")) node.flags = node.flags.incl(NodeFlag.PlainRelease);
 	// `new T(...)` produces a fresh owned heap object; the fresh-owned capture (Normal mode →
@@ -1264,6 +1278,7 @@ function processMove(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 		const rc = classifyRc(taken.symbolType, dctx);
 		if (rc.needsCleanup) {
 			if (md.moveArg.nodeType == null) md.moveArg.nodeType = taken.symbolType;
+			if (keptForItsOwnGraph(taken, dctx)) return passCopyToSink(md.moveArg, dctx, false);
 			if (rc.wasMovedFn != null) md.moveArg = destructiveMoveVar(md.moveArg, rc, dctx);
 			recordMoveInContext(dctx, taken);
 			return node;
@@ -1845,6 +1860,9 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 					makeAssign(makeIdentResolved(destSym, loc), makeIdentResolved(moveTmpSym, loc), loc), loc));
 				return makeBlock(moveResult, loc);
 			}
+			if (md.moveArg.kind == NodeKind.Identifier && md.moveArg.resolvedSym != null && keptForItsOwnGraph(md.moveArg.resolvedSym, dctx)) {
+				return genCopy(stmt, dest, destSym, md.moveArg, rcInfo, flags, dctx, loc);
+			}
 			// Non-aliased move: wasMoved on source + sink
 			emitMoveSourceWasMoved(md.moveArg, rcInfo, idx, stmts, dctx, loc, true);
 			return genSink(stmt, dest, destSym, rhs, rcInfo, flags, idx, stmts, dctx, loc);
@@ -2243,10 +2261,41 @@ function isLastReadSafe(sym: Symbol, node: Node, idx: number, stmts: Node[], dct
 }
 
 function outlivesItsLastRead(sym: Symbol, node: Node, dctx: DrcContext): boolean {
+	if (keptForItsOwnGraph(sym, dctx)) return true;
 	const declaredOrParameter = sym.declNode != null || sym.symbolKind == SymbolKind.Parameter || holdsCapturedLocals(sym.symbolType);
 	const kind = classifyRc(sym.symbolType, dctx).rcKind;
 	if (!declaredOrParameter || kind == RcKind.None || kind == RcKind.String) return false;
 	return deathSeenBeforeScopeEnd(dctx.writes, dctx.currentFuncBody!, node, sym, dctx.callerDefs);
+}
+
+// NIM-REF AN-47
+function keptForItsOwnGraph(sym: Symbol, dctx: DrcContext): boolean {
+	if (sym.declNode == null && sym.symbolKind != SymbolKind.Parameter) return false;
+	const kind = classifyRc(sym.symbolType, dctx).rcKind;
+	return (kind == RcKind.Ref || kind == RcKind.Array || kind == RcKind.Closure) && handedIntoItsOwnGraph(sym.symbolType, dctx);
+}
+
+function handedIntoItsOwnGraph(t: Type | null, dctx: DrcContext): boolean {
+	const into = dctx.handOverInto;
+	return into != null && t != null && canFormAcycle(t, dctx.ctx.cyclicCache, dctx.ctx.acyclicCache) && holderInGraphOf(into, t, dctx.ctx.cyclicCache);
+}
+
+function receiverHolder(callee: Node): Type | null {
+	if (callee.kind != NodeKind.MemberExpr) return null;
+	return (callee.data as MemberExprData).object.nodeType;
+}
+
+function loweredReceiverHolder(args: Node[]): Type | null {
+	if (args.length < 2) return null;
+	const t = args[0].nodeType;
+	const held = holderType(t);
+	return held != null && held.kind == TypeKind.Array ? t : null;
+}
+
+function storeHolder(dest: Node): Type | null {
+	if (dest.kind == NodeKind.MemberExpr) return (dest.data as MemberExprData).object.nodeType;
+	if (dest.kind == NodeKind.ArrayAccess) return (dest.data as ArrayAccessData).array.nodeType;
+	return null;
 }
 
 function holdsCapturedLocals(t: Type | null): boolean {
@@ -2721,6 +2770,15 @@ function copiesInPlace(rhs: Node, idx: number, stmts: Node[], dctx: DrcContext):
 // Reference parity: DRC lifecycle hooks (_copy, _sink, _destroy, _wasMoved) are generated by
 // destructorLifting with their own RC operations. The DRC analyzer must NOT wrap field
 // assignments inside hooks with save-assign-destroy — that would double-count references.
+function storeInto(stmt: Node, bd: BinaryExprData, rcInfo: RcInfo, flags: int32, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node {
+	const outerHandOver = dctx.handOverInto;
+	dctx.handOverInto = storeHolder(bd.left);
+	bd.right = processAssignedValue(bd.right, DrcMode.SinkArg, flags, idx, stmts, dctx);
+	const stored = moveOrCopy(stmt, bd.left, bd.right, rcInfo, flags, idx, stmts, dctx, loc);
+	dctx.handOverInto = outerHandOver;
+	return stored;
+}
+
 function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node {
 	const bd = (stmt.data as ExprStmtData).expr.data as BinaryExprData;
 	// reference parity (sameLocation): self-assignment removal — x = x is a no-op
@@ -2741,8 +2799,7 @@ function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcCont
 			return stmt;
 		}
 		bd.left = stabilizeLocation(bd.left, dctx);
-		bd.right = processAssignedValue(bd.right, DrcMode.SinkArg, fieldFlags, idx, stmts, dctx);
-		return moveOrCopy(stmt, bd.left, bd.right, rcInfo, fieldFlags, idx, stmts, dctx, loc);
+		return storeInto(stmt, bd, rcInfo, fieldFlags, idx, stmts, dctx, loc);
 	}
 
 	// Array index assignment: arr[i] = expr
@@ -2753,8 +2810,7 @@ function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcCont
 			return stmt;
 		}
 		bd.left = stabilizeLocation(bd.left, dctx);
-		bd.right = processAssignedValue(bd.right, DrcMode.SinkArg, fieldFlags, idx, stmts, dctx);
-		return moveOrCopy(stmt, bd.left, bd.right, rcInfo, fieldFlags, idx, stmts, dctx, loc);
+		return storeInto(stmt, bd, rcInfo, fieldFlags, idx, stmts, dctx, loc);
 	}
 
 	if (bd.left.kind == NodeKind.HiddenDeref) {
