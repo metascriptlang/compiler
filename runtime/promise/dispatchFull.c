@@ -29,21 +29,8 @@
 #include <windows.h>
 #endif
 
-/* ===== Actor poll hook (set by actor runtime, NULL if no actors) ===== */
-typedef bool (*msActorPollFn)(void);
-static _Atomic(msActorPollFn) msActorPollHook = NULL;
-void msSetActorPollHook(bool (*hook)(void)) { atomic_store_explicit(&msActorPollHook, hook, memory_order_release); }
-static _Atomic(msActorPollFn) msActorIdleHook = NULL;
-void msSetActorIdleHook(bool (*hook)(void)) { atomic_store_explicit(&msActorIdleHook, hook, memory_order_release); }
-static _Atomic(msActorPollFn) msActorParkReadyHook = NULL;
-void msSetActorParkReadyHook(bool (*hook)(void)) { atomic_store_explicit(&msActorParkReadyHook, hook, memory_order_release); }
 bool msLoopHasReadyWork(void);
-
-
-/* Actor idle timeout cap: shortest actor idle timeout in ms (0 = no cap).
- * When > 0, msRunOnce caps its sleep to this value so idle timeouts fire on time. */
-static int msActorIdleCapMs = 0;
-void msSetActorIdleCap(int ms) { msActorIdleCapMs = ms; }
+void msLoopNoteIoEngine(int32_t engineFd, msIoPollFn poll);  /* std/core/promise/loop.cms */
 
 /* A future an actor's visit made settles and releases on that actor (ULTRALOCK M1): its
  * completion is the actor job stamped at publish, never a loop channel message. */
@@ -68,76 +55,14 @@ static inline void msRefuseActorOwnedOnChannel(void* fut, const char* what) {
 	(void)fut; (void)what;
 }
 
-/* ===== Global dispatcher (Standard reference threadvar pattern) ===== */
-
-static MS_THREAD_LOCAL msDispatcher* gDispatcher = NULL;
-
-extern _Thread_local bool msIsPoolWorker;  /* pool.c — true only on pool worker threads */
-
-/* The thread the program entry runs on owns the main loop: it alone reads the main channel,
- * its I/O count and the unsettled-await check, and it alone owns scheduler 0. MsMain claims it
- * before any user code runs; a program that never reached MsMain gives it to the first
- * non-worker thread to open an event loop. */
-static _Atomic(int64_t) msLoopThread = 0;
-bool msIsLoopThread(void) {
-	return atomic_load_explicit(&msLoopThread, memory_order_relaxed) == msLockedSelf();
-}
-extern MS_THREAD_LOCAL int msMySchedulerID;  /* actor.c */
-bool msTryClaimLoopThread(void) {
-	int64_t self = msLockedSelf();
-	int64_t owner = 0;
-	if (!atomic_compare_exchange_strong_explicit(&msLoopThread, &owner, self, memory_order_relaxed, memory_order_relaxed) && owner != self) return false;
-	msMySchedulerID = 0;
-	return true;
-}
-void msClaimLoopThread(void) {
-	if (!msTryClaimLoopThread()) {
-		fputs("internal: an event loop or an await was started on a thread that is neither the main loop thread nor a pool worker\n", stderr);
-		abort();
-	}
-}
-
+extern MS_THREAD_LOCAL msDispatcher* msLoopDispatcher;  /* std/core/promise/loop.cms */
+extern MS_THREAD_LOCAL bool msLoopOwnWoken;  /* std/core/promise/loop.cms */
+extern MS_THREAD_LOCAL int32_t msWorkerTakenWork;  /* std/core/promise/dispatch.cms */
 extern _Thread_local int msPoolWorkerSchedId;
 extern void msPoolWakeWorker(int schedulerID);
 extern void msPoolPendingAdd(int32_t delta);
 extern void msAwaitGroupExpire(struct msAwaitGroup* g);  /* awaitGroup.c */
-
-/* Work a worker took out of its channel or timer heap stays pending until the
- * callbacks it queued have run, so the exit drain never sees an idle pool while
- * a worker is about to resume a routine. */
-extern MS_THREAD_LOCAL int32_t msWorkerTakenWork;  /* std/core/promise/dispatch.cms */
-
-static MS_THREAD_LOCAL bool tlOwnLoopWoken = false;
-
-/* Io requests pending on the pool threads' engines. A finished one leaves the count at the
- * thread's next settle, after its callbacks ran, as a taken timer leaves the pending work. */
-static _Atomic(int32_t) gWorkerIoOps = 0;
-extern MS_THREAD_LOCAL int32_t msWorkerIoStarted;  /* std/core/promise/dispatch.cms */
-extern MS_THREAD_LOCAL int32_t msWorkerIoDone;  /* std/core/promise/dispatch.cms */
-
-void msSettleWorkerIo(void) {
-	atomic_fetch_sub_explicit(&gWorkerIoOps, msWorkerIoDone, memory_order_release);
-	msWorkerIoDone = 0;
-}
-
 void msSettleWorkerWork(void);  /* std/core/promise/dispatch.cms */
-
-static int32_t msMainIoOps = 0;
-void msIoOpsAdd(int32_t delta) {
-	if (msIsPoolWorker) {
-		msWorkerIoStarted += delta;
-		if (delta > 0) atomic_fetch_add_explicit(&gWorkerIoOps, delta, memory_order_relaxed);
-		else msWorkerIoDone -= delta;
-		return;
-	}
-	if (atomic_load_explicit(&msLoopThread, memory_order_relaxed) != msLockedSelf()) msClaimLoopThread();
-	msMainIoOps += delta;
-}
-
-/* The calling thread's io engine poll, set when the engine is created (engineSelect.c). */
-static MS_THREAD_LOCAL msIoPollFn msIoEnginePollFn = NULL;
-
-int msWorkerEnginePoll(int timeoutMs) { return msIoEnginePollFn != NULL ? msIoEnginePollFn(timeoutMs) : 0; }
 
 void msReleaseEnvOnLoop(void* env) {
 	if (env == NULL) return;
@@ -199,13 +124,13 @@ static MS_THREAD_LOCAL msWorkerLoopPort* tlWorkerLoopPort = NULL;
 static _Atomic(msWorkerLoopPort*) gWorkerPorts = NULL;
 
 msDispatcher* msGetDispatcher(void) {
-	if (gDispatcher == NULL) {
+	if (msLoopDispatcher == NULL) {
 		if (!msIsPoolWorker) msClaimLoopThread();
-		gDispatcher = (msDispatcher*)msMemAlloc0(sizeof(msDispatcher));
-		gDispatcher->iocp = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
+		msLoopDispatcher = (msDispatcher*)msMemAlloc0(sizeof(msDispatcher));
+		msLoopDispatcher->iocp = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
 		if (msIsPoolWorker) {
 			msWorkerLoopPort* port = (msWorkerLoopPort*)msMemAlloc0(sizeof(msWorkerLoopPort));
-			port->iocp = gDispatcher->iocp;
+			port->iocp = msLoopDispatcher->iocp;
 			port->schedId = msPoolWorkerSchedId;
 			msWorkerLoopPort* head = atomic_load_explicit(&gWorkerPorts, memory_order_relaxed);
 			do {
@@ -214,17 +139,17 @@ msDispatcher* msGetDispatcher(void) {
 			tlWorkerLoopPort = port;
 		} else {
 			/* Register in the wake registry — the IOCP mirror of POSIX's
-			 * msSelectorRegister(gDispatcher->selector, <main channel wake fd>, …) in the
+			 * msSelectorRegister(msLoopDispatcher->selector, <main channel wake fd>, …) in the
 			 * #else branch below. */
 			LONG idx = InterlockedIncrement(&gWakeIocpCount) - 1;
 			if (idx >= 0 && idx < MS_WAKE_IOCP_MAX) {
-				gWakeIocps[idx] = gDispatcher->iocp;
+				gWakeIocps[idx] = msLoopDispatcher->iocp;
 			}
 		}
 		msCallSoonProc = msDispatcherCallSoon;
 		msArmExitDrain();
 	}
-	return gDispatcher;
+	return msLoopDispatcher;
 }
 
 static HANDLE msFirstLoopIocp(void) {
@@ -243,7 +168,7 @@ static void msPostToLoop(void* queue, HANDLE iocp, msCompletionMsg* msg) {
 	if (port != NULL) msPoolPendingAdd(1);
 	PostQueuedCompletionStatus(iocp, 0, 0, (LPOVERLAPPED)msg);
 	if (port == NULL) return;
-	if (port == tlWorkerLoopPort) tlOwnLoopWoken = true;
+	if (port == tlWorkerLoopPort) msLoopOwnWoken = true;
 	else msPoolWakeWorker(port->schedId);
 }
 
@@ -424,11 +349,11 @@ void msDispatcherCompleteEntry(const OVERLAPPED_ENTRY* entry) {
 }
 
 bool msCompletionQueueDrain(void) {
-	if (gDispatcher == NULL || gDispatcher->iocp == NULL) return false;
+	if (msLoopDispatcher == NULL || msLoopDispatcher->iocp == NULL) return false;
 	bool didWork = false;
 	OVERLAPPED_ENTRY entries[64];
 	ULONG count = 0;
-	while (GetQueuedCompletionStatusEx(gDispatcher->iocp, entries, 64, &count, 0, FALSE)) {
+	while (GetQueuedCompletionStatusEx(msLoopDispatcher->iocp, entries, 64, &count, 0, FALSE)) {
 		for (ULONG i = 0; i < count; i++) {
 			if (entries[i].lpOverlapped == NULL) continue;
 			didWork = true;
@@ -454,7 +379,7 @@ bool msCompletionQueueDrainAll(void) {
 				msIocpDispatchMsg((msCompletionMsg*)entries[i].lpOverlapped);
 			}
 		}
-		if (port->timers.live == 0 && port->timers.len > 0) (void)msProcessTimersIn(gDispatcher, &port->timers, &didWork);
+		if (port->timers.live == 0 && port->timers.len > 0) (void)msProcessTimersIn(msLoopDispatcher, &port->timers, &didWork);
 	}
 	return didWork;
 }
@@ -465,8 +390,8 @@ bool msWorkerLoopPump(void) {
 	const msTaskFrame* frame = msPoolFrameSwap(NULL);
 	msActor* actor = msActorStepOut();
 	bool didWork = msCompletionQueueDrain();
-	if (tlWorkerLoopPort->timers.len > 0) (void)msProcessTimers(gDispatcher, &didWork);
-	msProcessCallbacks(gDispatcher, &didWork);
+	if (tlWorkerLoopPort->timers.len > 0) (void)msProcessTimers(msLoopDispatcher, &didWork);
+	msProcessCallbacks(msLoopDispatcher, &didWork);
 	msFutureReleaseFlush();
 	msSettleWorkerWork();
 	msActorStepBack(actor);
@@ -480,7 +405,7 @@ int msWorkerTimerDelayMs(void) {
 }
 void msDispatcherWatchIoEngine(int engineFd, msIoPollFn poll) {
 	(void)engineFd;
-	if (msIsPoolWorker) msIoEnginePollFn = poll;
+	if (msIsPoolWorker) msLoopNoteIoEngine(-1, poll);
 }
 msTimerHeap* msWorkerTimers(void) {
 	if (tlWorkerLoopPort == NULL) (void)msGetDispatcher();
@@ -490,6 +415,41 @@ msTimerHeap* msWorkerTimerHeapAfter(msTimerHeap* heap) {
 	msWorkerLoopPort* port = heap == NULL ? atomic_load_explicit(&gWorkerPorts, memory_order_acquire)
 		: ((msWorkerLoopPort*)((char*)heap - offsetof(msWorkerLoopPort, timers)))->nextWorker;
 	return port == NULL ? NULL : &port->timers;
+}
+
+bool msIocpTurn(msDispatcher* d, bool didWork, int adj) {
+	if (d->iocp != NULL) {
+		OVERLAPPED_ENTRY entries[64];
+		ULONG count = 0;
+		/* POSIX parity: its selector poll uses `didWork ? 0 : adj` — zero wait
+		 * when this tick already ran work (Step 1b drained actor mailboxes and
+		 * completed futures an msWaitFor spinner is polling). Without this,
+		 * every poll-style wait pays the full GetQueued timeout AFTER its
+		 * future resolved — 15.6ms per iteration at default timer resolution
+		 * (probed: actor CALL loop measured 64 it/s vs ~20k it/s with the fix
+		 * path; a 100k-iteration CALL program went from ~26 min to ~1 s). */
+		DWORD waitMs = didWork ? 0 : (DWORD)(adj >= 0 ? adj : 500);
+		BOOL ok = GetQueuedCompletionStatusEx(d->iocp, entries, 64, &count, waitMs, FALSE);
+		if (ok) {
+			for (ULONG i = 0; i < count; i++) {
+				/* NULL = a cross-thread wake (msActorWakeEventLoop - the same
+				 * Amendment B IOCP-arm primitive msIoEngineWake uses). Nothing
+				 * to dispatch; engineIOCP.c's poll skips these identically.
+				 * Counted as work, as POSIX counts a ready wake pipe: wakes
+				 * share the port with completions and can fill a whole batch
+				 * ahead of them, so a wake-only batch is not an idle loop. */
+				didWork = true;
+				msDispatcherCompleteEntry(&entries[i]);
+			}
+		}
+	} else if (adj > 0 && msDequeLen(&d->callbacks) == 0) {
+		msSleepMs(adj);
+	}
+	return didWork;
+}
+
+void msDispatcherCloseIo(msDispatcher* d) {
+	if (d->iocp != NULL) { CloseHandle(d->iocp); d->iocp = NULL; }
 }
 
 #else
@@ -514,7 +474,7 @@ typedef struct msLoopChannel {
 static msLoopChannel gMainChannel = { .wake = {-1, -1} };
 static bool gCompletionQueueInited = false;
 static pthread_once_t gQueueOnce = PTHREAD_ONCE_INIT;
-static _Thread_local msLoopChannel* tlWorkerChannel = NULL;
+extern _Thread_local msLoopChannel* msLoopWorkerChannel;  /* std/core/promise/loop.cms */
 static _Atomic(msLoopChannel*) gWorkerChannels = NULL;
 
 static void msLoopChannelOpen(msLoopChannel* c) {
@@ -544,7 +504,7 @@ void msEnsureWakePipe(void);
 static msLoopChannel* msThreadChannel(void) {
 	msEnsureWakePipe();
 	if (!msIsPoolWorker) return &gMainChannel;
-	if (tlWorkerChannel == NULL) {
+	if (msLoopWorkerChannel == NULL) {
 		msLoopChannel* c = (msLoopChannel*)msMemAlloc0(sizeof(msLoopChannel));
 		c->wake[0] = c->wake[1] = -1;
 		c->workerSchedId = msPoolWorkerSchedId;
@@ -553,12 +513,12 @@ static msLoopChannel* msThreadChannel(void) {
 		do {
 			c->nextWorker = head;
 		} while (!atomic_compare_exchange_weak_explicit(&gWorkerChannels, &head, c, memory_order_release, memory_order_relaxed));
-		tlWorkerChannel = c;
-		if (gDispatcher != NULL && gDispatcher->selector != NULL) {
-			msSelectorRegister(gDispatcher->selector, c->wake[0], MS_EVENT_READ, NULL);
+		msLoopWorkerChannel = c;
+		if (msLoopDispatcher != NULL && msLoopDispatcher->selector != NULL) {
+			msSelectorRegister(msLoopDispatcher->selector, c->wake[0], MS_EVENT_READ, NULL);
 		}
 	}
-	return tlWorkerChannel;
+	return msLoopWorkerChannel;
 }
 
 void* msLoopCompletionQueue(void) {
@@ -584,21 +544,20 @@ static void msChannelCount(msLoopChannel* c, int32_t messages) {
 }
 
 static bool msChannelIsOwn(msLoopChannel* c) {
-	if (c == tlWorkerChannel) return true;
-	return c == &gMainChannel && !msIsPoolWorker
-		&& atomic_load_explicit(&msLoopThread, memory_order_relaxed) == msLockedSelf();
+	if (c == msLoopWorkerChannel) return true;
+	return c == &gMainChannel && !msIsPoolWorker && msIsLoopThread();
 }
 
 static void msChannelWake(msLoopChannel* c) {
 	if (msChannelIsOwn(c)) {
-		tlOwnLoopWoken = true;
+		msLoopOwnWoken = true;
 		return;
 	}
 	if (c->wake[1] >= 0) {
 		char b = 1;
 		(void)write(c->wake[1], &b, 1);
 	}
-	if (c != &gMainChannel && c != tlWorkerChannel) msPoolWakeWorker(c->workerSchedId);
+	if (c != &gMainChannel && c != msLoopWorkerChannel) msPoolWakeWorker(c->workerSchedId);
 }
 
 /* Push a future completion to the MPSC queue + wake the selector, from a
@@ -742,31 +701,31 @@ static bool msChannelDrain(msLoopChannel* c) {
  * channel beside the main thread. */
 bool msCompletionQueueDrain(void) {
     msEnsureWakePipe();
-    if (msIsPoolWorker) return tlWorkerChannel != NULL && msChannelDrain(tlWorkerChannel);
+    if (msIsPoolWorker) return msLoopWorkerChannel != NULL && msChannelDrain(msLoopWorkerChannel);
     return msChannelDrain(&gMainChannel);
 }
 
 /* A push into the thread's own channel sends no wake (msChannelWake), so a worker
  * reads its channel before it parks. */
 bool msWorkerLoopPending(void) {
-    if (tlWorkerChannel != NULL
-        && atomic_load_explicit(&tlWorkerChannel->queue.tail->next, memory_order_acquire) != NULL) return true;
+    if (msLoopWorkerChannel != NULL
+        && atomic_load_explicit(&msLoopWorkerChannel->queue.tail->next, memory_order_acquire) != NULL) return true;
     return msLoopHasReadyWork();
 }
 
 bool msWorkerLoopPump(void) {
     bool io = msWorkerIoPending();
-    if (tlWorkerChannel == NULL && !io) return false;
+    if (msLoopWorkerChannel == NULL && !io) return false;
     const msTaskFrame* frame = msPoolFrameSwap(NULL);
     msActor* actor = msActorStepOut();
     bool didWork = io && msWorkerEnginePoll(0) > 0;
-    if (tlWorkerChannel != NULL) {
+    if (msLoopWorkerChannel != NULL) {
         char buf[64];
-        while (read(tlWorkerChannel->wake[0], buf, sizeof(buf)) > 0) {}
-        if (msChannelDrain(tlWorkerChannel)) didWork = true;
-        if (tlWorkerChannel->timers.len > 0) (void)msProcessTimers(msGetDispatcher(), &didWork);
+        while (read(msLoopWorkerChannel->wake[0], buf, sizeof(buf)) > 0) {}
+        if (msChannelDrain(msLoopWorkerChannel)) didWork = true;
+        if (msLoopWorkerChannel->timers.len > 0) (void)msProcessTimers(msGetDispatcher(), &didWork);
     }
-    if (gDispatcher != NULL) msProcessCallbacks(gDispatcher, &didWork);
+    if (msLoopDispatcher != NULL) msProcessCallbacks(msLoopDispatcher, &didWork);
     msFutureReleaseFlush();
     msSettleWorkerWork();
     msActorStepBack(actor);
@@ -775,7 +734,7 @@ bool msWorkerLoopPump(void) {
 }
 
 int msWorkerTimerDelayMs(void) {
-    if (tlWorkerChannel == NULL || tlWorkerChannel->timers.len == 0) return -1;
+    if (msLoopWorkerChannel == NULL || msLoopWorkerChannel->timers.len == 0) return -1;
     return msNextTimerDelayMs();
 }
 
@@ -785,44 +744,14 @@ bool msCompletionQueueDrainAll(void) {
     bool didWork = msCompletionQueueDrain();
     for (msLoopChannel* c = atomic_load_explicit(&gWorkerChannels, memory_order_acquire); c != NULL; c = c->nextWorker) {
         if (msChannelDrain(c)) didWork = true;
-        if (c->timers.live == 0 && c->timers.len > 0) (void)msProcessTimersIn(gDispatcher, &c->timers, &didWork);
+        if (c->timers.live == 0 && c->timers.len > 0) (void)msProcessTimersIn(msLoopDispatcher, &c->timers, &didWork);
     }
     return didWork;
 }
 
-/* Thread destruction: this thread's dispatcher. Process-wide state (timers, wake pipe,
- * completion queue) stays for msDestroyDispatcher. Callbacks still queued keep it alive. */
-static void msDispatcherThreadDestroy(void) {
-	msDispatcher* d = gDispatcher;
-	if (d == NULL || msDequeLen(&d->callbacks) > 0) return;
-	msMemFree(d->callbacks.items);
-	if (d->selector != NULL) msSelectorDestroy(d->selector);
-	msMemFree(d);
-	gDispatcher = NULL;
-}
-
-msDispatcher* msGetDispatcher(void) {
-	if (gDispatcher == NULL) {
-		if (!msIsPoolWorker) msClaimLoopThread();
-		gDispatcher = (msDispatcher*)msMemAlloc0(sizeof(msDispatcher));
-		msOnThreadDestruction(msDispatcherThreadDestroy);
-		gDispatcher->selector = msSelectorCreate();
-		msEnsureWakePipe();
-		msLoopChannel* c = msIsPoolWorker ? tlWorkerChannel : &gMainChannel;
-		if (gDispatcher->selector && c != NULL) {
-			msSelectorRegister(gDispatcher->selector, c->wake[0], MS_EVENT_READ, NULL);
-		}
-		msCallSoonProc = msDispatcherCallSoon;
-		msArmExitDrain();
-	}
-	return gDispatcher;
-}
-
-static MS_THREAD_LOCAL int msIoEngineFd = -1;
-
 void msDispatcherWatchIoEngine(int engineFd, msIoPollFn poll) {
 	if (msIsPoolWorker) {
-		msIoEnginePollFn = poll;
+		msLoopNoteIoEngine(-1, poll);
 		return;
 	}
 	if (engineFd < 0) return;
@@ -832,193 +761,17 @@ void msDispatcherWatchIoEngine(int engineFd, msIoPollFn poll) {
 		msErrorf("internal: the dispatcher selector cannot watch the io engine fd %d: %s\n", engineFd, strerror(errno));
 		abort();
 	}
-	msIoEngineFd = engineFd;
-	msIoEnginePollFn = poll;
+	msLoopNoteIoEngine(engineFd, poll);
+}
+
+void msDispatcherCloseIo(msDispatcher* d) {
+	if (d->selector != NULL) msSelectorDestroy(d->selector);
+	if (gMainChannel.wake[0] >= 0) { close(gMainChannel.wake[0]); gMainChannel.wake[0] = -1; }
+	if (gMainChannel.wake[1] >= 0) { close(gMainChannel.wake[1]); gMainChannel.wake[1] = -1; }
+	if (gCompletionQueueInited) { msMpscDestroy(&gMainChannel.queue); gCompletionQueueInited = false; }
 }
 
 #endif /* _WIN32 */
-
-/* Check if dispatcher exists (without creating one) */
-bool msHasDispatcher(void) {
-	return gDispatcher != NULL;
-}
-
-/* Expose the dispatcher's selector fd (kqueue/epoll). Returns -1 when no
- * dispatcher is initialized or the backend has no fd (poll/Windows). Used
- * by I/O engine to chain-poll the dispatcher's selector with its own. */
-int msGetDispatcherSelectorFd(void) {
-#ifdef _WIN32
-	/* Windows dispatcher uses IOCP, not a selector with an fd. */
-	return -1;
-#else
-	if (gDispatcher == NULL || gDispatcher->selector == NULL) return -1;
-	return msSelectorGetFd(gDispatcher->selector);
-#endif
-}
-
-/* The one question every loop asks before it sleeps (a worker's condvar, an I/O engine poll, the
- * host's next delay): it drops the amortized actor wake, so a send after it wakes the sleeper. */
-bool msLoopHasReadyWork(void) {
-	if (tlOwnLoopWoken) {
-		tlOwnLoopWoken = false;
-		return true;
-	}
-	if (gDispatcher != NULL && msDequeLen(&gDispatcher->callbacks) > 0) return true;
-	msActorPollFn ready = atomic_load_explicit(&msActorParkReadyHook, memory_order_acquire);
-	return ready != NULL && ready();
-}
-
-int msAdjustTimeout(msDispatcher* d, int pollTimeout, int nextTimerMs) {
-	(void)d;
-	if (msLoopHasReadyWork()) return 0;
-	/* Cap to actor idle timeout if set (ensures idle scan fires on time) */
-	if (msActorIdleCapMs > 0 && (pollTimeout < 0 || msActorIdleCapMs < pollTimeout)) {
-		pollTimeout = msActorIdleCapMs;
-	}
-#if MS_HEAP_THREADS
-	pollTimeout = msHeapIdleWaitMs(pollTimeout);
-#endif
-	/* No timers → use poll timeout as-is */
-	if (nextTimerMs < 0) return pollTimeout;
-	/* Use the smaller of poll timeout and next timer */
-	if (pollTimeout < 0) return nextTimerMs;
-	return nextTimerMs < pollTimeout ? nextTimerMs : pollTimeout;
-}
-
-/* Standard reference runOnce pattern */
-static bool msRunOnceIn(int timeoutMs);
-
-bool msRunOnce(int timeoutMs) {
-	const msTaskFrame* frame = msPoolFrameSwap(NULL);
-	msActor* actor = msActorStepOut();
-	bool didWork = msRunOnceIn(timeoutMs);
-	msActorStepBack(actor);
-	msPoolFrameSwap(frame);
-	return didWork;
-}
-
-static bool msRunOnceIn(int timeoutMs) {
-	msDispatcher* d = msGetDispatcher();
-	bool didWork = false;
-
-	/* Step 1: Process expired timers unless callbacks are pending (Step 2's
-	 * timeout is then 0 and Step 3 runs them ahead of the timers) */
-	int nextTimer = msDequeLen(&d->callbacks) == 0 ? msProcessTimers(d, &didWork) : -1;
-
-	/* Step 1b: Drain actor mailboxes FIRST — actors may re-enqueue and write
-	 * to the wake pipe. Processing them before the selector ensures the
-	 * selector sees any pending wake bytes from re-enqueue, avoiding a
-	 * 500ms stall when actor batches overflow. */
-	msActorPollFn actorPoll = atomic_load_explicit(&msActorPollHook, memory_order_acquire);
-	if (actorPoll != NULL) {
-		bool actorWork = actorPoll();
-		didWork = actorWork || didWork;
-	}
-
-	/* Step 2: Poll for cross-thread completions + I/O events */
-	if (tlOwnLoopWoken) {
-		tlOwnLoopWoken = false;
-		didWork = true;
-	}
-	/* A turn that ran work polls without waiting, so only a turn about to sleep asks (and drops the wake token). */
-#if MS_HEAP_THREADS
-	msHeapReturnUnused();
-#endif
-	int adj = didWork ? 0 : msAdjustTimeout(d, timeoutMs, nextTimer);
-#ifdef _WIN32
-	/* Windows: IOCP — drain thread-pool completions (and future I/O engine completions).
-	 * Worker already set value + finished (Step 1, see thread.h:99-103); main thread
-	 * just fires callbacks (Step 2). Using msFutureComplete/msFutureFail here would
-	 * hit the finished-guard and skip callbacks — leaving async steppers stuck. */
-	if (d->iocp != NULL) {
-		OVERLAPPED_ENTRY entries[64];
-		ULONG count = 0;
-		/* POSIX parity: its selector poll uses `didWork ? 0 : adj` — zero wait
-		 * when this tick already ran work (Step 1b drained actor mailboxes and
-		 * completed futures an msWaitFor spinner is polling). Without this,
-		 * every poll-style wait pays the full GetQueued timeout AFTER its
-		 * future resolved — 15.6ms per iteration at default timer resolution
-		 * (probed: actor CALL loop measured 64 it/s vs ~20k it/s with the fix
-		 * path; a 100k-iteration CALL program went from ~26 min to ~1 s). */
-		DWORD waitMs = didWork ? 0 : (DWORD)(adj >= 0 ? adj : 500);
-		BOOL ok = GetQueuedCompletionStatusEx(d->iocp, entries, 64, &count, waitMs, FALSE);
-		if (ok) {
-			for (ULONG i = 0; i < count; i++) {
-				/* NULL = a cross-thread wake (msActorWakeEventLoop - the same
-				 * Amendment B IOCP-arm primitive msIoEngineWake uses). Nothing
-				 * to dispatch; engineIOCP.c's poll skips these identically.
-				 * Counted as work, as POSIX counts a ready wake pipe: wakes
-				 * share the port with completions and can fill a whole batch
-				 * ahead of them, so a wake-only batch is not an idle loop. */
-				didWork = true;
-				msDispatcherCompleteEntry(&entries[i]);
-			}
-		}
-	} else if (adj > 0 && msDequeLen(&d->callbacks) == 0) {
-		msSleepMs(adj);
-	}
-#else
-	/* POSIX: pre-poll MPSC drain + selector poll + post-poll drain.
-	 * Completions arrive via lock-free MPSC queue (not pipe). The wake pipe
-	 * only carries 1-byte signals to unblock the selector. */
-	int wakeFd = msThreadChannel()->wake[0];
-	if (msCompletionQueueDrain()) didWork = true;  /* pre-poll: process without blocking */
-	if (d->selector != NULL) {
-		msReadyEvent readyBuf[64];
-		int nready = msSelectorPoll(d->selector, didWork ? 0 : adj, readyBuf, 64);
-		bool ioEngineReady = false;
-		for (int i = 0; i < nready; i++) {
-			didWork = true;
-			/* Wake pipe: drain bytes, actual data is in MPSC queue */
-			if (readyBuf[i].fd == wakeFd) {
-				char buf[64];
-				(void)read(wakeFd, buf, sizeof(buf));
-				continue;
-			}
-			if (readyBuf[i].fd == msIoEngineFd) {
-				ioEngineReady = true;
-				continue;
-			}
-			/* I/O events (unchanged) */
-			void* ud = readyBuf[i].userdata;
-			if (ud != NULL && !msFutureFinished(ud)) {
-				msSelectorUnregister(d->selector, readyBuf[i].fd);
-				msFutureCompleteVoid(ud);
-			}
-		}
-		if (ioEngineReady) (void)msIoEnginePollFn(0);
-		/* Post-poll: drain completions that arrived during selector block */
-		if (msCompletionQueueDrain()) didWork = true;
-	} else if (adj > 0 && msDequeLen(&d->callbacks) == 0) {
-		msSleepMs(adj);  /* fallback: no selector */
-	}
-#endif
-
-	/* Step 3: Drain callbacks, then timers (may have expired during sleep),
-	 * then the callbacks those timers queued */
-	msProcessCallbacks(d, &didWork);
-	msProcessTimers(d, &didWork);
-	msProcessCallbacks(d, &didWork);
-
-	/* Step 6: Actor poll moved to step 1b (before selector). */
-
-	/* Amendment H: flush deferred future releases accumulated on this thread
-	 * during actor processing / async stepper execution. Pushes them as a
-	 * chain to the completion queue for the drain to process single-threaded. */
-	msFutureReleaseFlush();
-	msSettleWorkerWork();
-
-	return didWork;
-}
-
-/* Read under the pool lock with every worker parked (msPoolQuiescentWith). */
-bool msMainLoopIdle(void) {
-	msDispatcher* d = msGetDispatcher();
-	if (msDequeLen(&d->callbacks) != 0 || msMainIoOps != 0 || atomic_load_explicit(&gWorkerIoOps, memory_order_relaxed) != 0) return false;
-	if (msMainTimersLive()) return false;
-	msActorPollFn actorIdle = atomic_load_explicit(&msActorIdleHook, memory_order_acquire);
-	return actorIdle == NULL || actorIdle();
-}
 
 /* Amendment H (Windows mirror of msCompletionQueuePushEnvRelease): deferred
  * closure-env release. Spawn workers must not decref the closure env on their
@@ -1049,31 +802,6 @@ void msPostEnvRelease(void* env) {
 	msCompletionQueuePushEnvRelease(env, NULL);
 }
 #endif
-
-/* Destroy the global dispatcher — cancel timers, drain callbacks, free memory.
- * Matches standard reference closeDispatcher pattern. Resets msCallSoonProc to NULL. */
-void msDestroyDispatcher(void) {
-	msDispatcher* d = gDispatcher;
-	if (d == NULL) return;
-	msTimersDestroyMain();
-	/* Drain remaining callbacks (execute them) */
-	bool ran = false;
-	msProcessCallbacks(d, &ran);
-	msMemFree(d->callbacks.items);
-	/* Destroy platform-specific I/O notification */
-#ifdef _WIN32
-	if (d->iocp != NULL) { CloseHandle(d->iocp); d->iocp = NULL; }
-#else
-	if (d->selector != NULL) msSelectorDestroy(d->selector);
-	if (gMainChannel.wake[0] >= 0) { close(gMainChannel.wake[0]); gMainChannel.wake[0] = -1; }
-	if (gMainChannel.wake[1] >= 0) { close(gMainChannel.wake[1]); gMainChannel.wake[1] = -1; }
-	if (gCompletionQueueInited) { msMpscDestroy(&gMainChannel.queue); gCompletionQueueInited = false; }
-#endif
-	/* Reset globals */
-	msCallSoonProc = NULL;
-	msMemFree(d);
-	gDispatcher = NULL;
-}
 
 #endif /* !MSOS_BARE && !MSOS_WASM && !MSOS_EMCC */
 

@@ -122,7 +122,7 @@ void msClearTimeout(double id);
 void msClearInterval(double id);
 int msAdjustTimeout(msDispatcher* d, int pollTimeout, int nextTimerMs);
 
-/* The main loop thread (dispatchFull.c): MsMain claims it; the first claimer wins and a second
+/* The main loop thread (std/core/promise/loop.cms): MsMain claims it; the first claimer wins and a second
  * thread's claim aborts. msIsLoopThread is false for every other thread. */
 void msClaimLoopThread(void);
 bool msTryClaimLoopThread(void);

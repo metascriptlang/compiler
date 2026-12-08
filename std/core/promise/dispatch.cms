@@ -3,6 +3,7 @@ when (!wasm && !emcc) {
 	@include("stdatomic.h");
 	@include("runtime/promise/dispatchMs.h");
 	import { Atomic, MemoryOrder } from "../../atomic";
+	import { workerIoStarted, workerIoDone } from "./loop";
 
 	extern type AtomicBool: uint8 from "_Atomic bool";
 	extern type AtomicPtr: uint64 from "void* _Atomic";
@@ -284,8 +285,6 @@ when (!wasm && !emcc) {
 	}
 
 	@threadLocal @exportName("msWorkerTakenWork") export let workerTakenWork: int32;
-	@threadLocal @exportName("msWorkerIoStarted") export let workerIoStarted: int32;
-	@threadLocal @exportName("msWorkerIoDone") export let workerIoDone: int32;
 	extern function msPoolPendingAdd(delta: int32): void;
 	extern function msSettleWorkerIo(): void;
 

@@ -43,6 +43,31 @@ static inline void msDispatchInstallCallSoon(void) { msCallSoonProc = msDispatch
 
 static inline bool msDispatchCallSoonIdle(void) { return msCallSoonProc == NULL; }
 
+#if !defined(MSOS_EMCC) && !defined(MSOS_WASM) && !defined(MSOS_BARE)
+#include "runtime/allocator.h"
+
+static inline void msDispatcherInstallCallSoon(void) { msCallSoonProc = msDispatcherCallSoon; }
+
+static inline void msLoopReturnUnused(void) {
+#if MS_HEAP_THREADS
+	msHeapReturnUnused();
+#endif
+}
+
+static inline int msLoopIdleWaitMs(int waitMs) {
+#if MS_HEAP_THREADS
+	return msHeapIdleWaitMs(waitMs);
+#else
+	return waitMs;
+#endif
+}
+
+void msDispatcherCloseIo(msDispatcher* d);
+#ifdef _WIN32
+bool msIocpTurn(msDispatcher* d, bool didWork, int adj);
+#endif
+#endif
+
 static inline void* msDispatchStep(msClosure stepper) {
 	return stepper.env != NULL
 		? ((void* (*)(void*))stepper.fn)(stepper.env)
