@@ -49,3 +49,45 @@ function main(): void { }
 	assert !c.contains("memset(&((*k_p0).other)");
 	assert c.contains("(*k_p0).other = MS_NIL");
 }
+
+test "E2E C: null stored to a nullable array field is a pointer store" {
+	const r = compileToC(`
+class Cls { v: int32 = 0; }
+struct S { a: int32[] | null; ca: Cls[] | null; sa: string[] | null; }
+function clear(h: Ptr<S>): void { h.a = null; h.ca = null; h.sa = null; }
+function main(): void { }
+`);
+	assert r.ok;
+	const c = r.value;
+	assert !c.contains("memset(&((*h_p0)");
+	assert c.contains("(*h_p0).a = MS_NIL");
+	assert c.contains("(*h_p0).ca = MS_NIL");
+	assert c.contains("(*h_p0).sa = MS_NIL");
+}
+
+test "E2E C: null stored to a nullable Map, Set, Promise or unknown field is a pointer store" {
+	const r = compileToC(`
+struct S { m: Map<string, int32> | null; st: Set<int32> | null; p: Promise<int32> | null; u: unknown | null; }
+function clear(h: Ptr<S>): void { h.m = null; h.st = null; h.p = null; h.u = null; }
+function main(): void { }
+`);
+	assert r.ok;
+	const c = r.value;
+	assert !c.contains("memset(&((*h_p0)");
+	assert c.contains("(*h_p0).m = MS_NIL");
+	assert c.contains("(*h_p0).st = MS_NIL");
+	assert c.contains("(*h_p0).p = MS_NIL");
+	assert c.contains("(*h_p0).u = MS_NIL");
+}
+
+test "E2E C: null stored to a string or closure nullable field stays a zeroed Maybe value" {
+	const r = compileToC(`
+struct S { s: string | null; f: ((x: int32) => int32) | null; }
+function clear(h: Ptr<S>): void { h.s = null; h.f = null; }
+function main(): void { }
+`);
+	assert r.ok;
+	const c = r.value;
+	assert c.contains("(*h_p0).s = (Maybe_");
+	assert c.contains("(*h_p0).f = (Maybe_");
+}
