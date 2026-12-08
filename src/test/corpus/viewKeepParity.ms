@@ -13,15 +13,12 @@ const MSC = env.get("MSC") != "" ? env.get("MSC") : exists("./msc") ? `${ROOT}/m
 const OUT = `${ROOT}/out/viewKeepParity`;
 const C_DIR = `${ROOT}/out/debug/`;
 
-// program -> "group: the step that closes it"
+// program -> why the two backends still differ
 const DIFFERENCES = new Map<string, string>();
-DIFFERENCES.set("refElementStoreLeavesTheCallersStructUncopied", "store-only ref local: JS keeps a view whose source the callee only stores into, e-jssnapshot step 3");
-DIFFERENCES.set("refArgumentElementWritesLeaveAViewOfItsTypeUncopied", "whole-array views beside a ref callee, e-jssnapshot step 5");
-DIFFERENCES.set("wholeViewOfArrayTheCalleeGrows", "whole array passed as the view, e-jssnapshot step 5");
-DIFFERENCES.set("viewArgumentKeepsItsSource", "whole array passed as the view, e-jssnapshot step 5");
-DIFFERENCES.set("spanOfRefParamKeepsTheCalleesWrites", "forwarded Span parameter, C expands it before its analyzer, e-jssnapshot step 5");
-DIFFERENCES.set("spanParameterWriteReachesTheCaller", "forwarded Span parameter, C expands it before its analyzer, e-jssnapshot step 5");
-DIFFERENCES.set("spanParamAbi", "forwarded Span parameter, C expands it before its analyzer, e-jssnapshot step 5");
+DIFFERENCES.set("refElementStoreLeavesTheCallersStructUncopied", "C's analyzer sees the Vec view as raw pointer and length arguments and keeps nothing; JS keeps the source the callee resizes through its ref parameter");
+DIFFERENCES.set("wholeViewOfArrayTheCalleeGrows", "JS leaves a writable whole-array view live until the writable-view decision");
+DIFFERENCES.set("spanParamAbi", "JS leaves a writable whole-array view live until the writable-view decision");
+DIFFERENCES.set("viewArgumentKeepsItsSource", "a local captured and reassigned by a closure: C sees the env field write, JS has no slot for the captured local");
 
 function ok(r: ExecFileResult): boolean {
 	return r.started && r.pipeOk && r.exitCode == 0 && r.signal == 0;

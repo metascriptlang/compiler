@@ -1,4 +1,4 @@
-// @stdout: global 1 65 | field 1 65 | captured 1 65 | beside 1 65 | closure 1 65 | strings a 65 | below 1 1 1 | writable 65 65 65 65
+// @stdout: global 1 65 | field 1 65 | captured 1 65 | beside 1 65 | besideStore 1 9 | closure 1 65 | strings a 65 | below 1 1 1 | writable 65 65 65 65
 let g: int32[] = [1];
 let gs: string[] = ["a"];
 
@@ -56,6 +56,12 @@ function writeAfterGrowing(a: int32[], s: Span<int32>): void {
 	s[0] = 9;
 }
 
+function readAfterGrowingAndStoring(a: int32[], s: Readonly<Span<int32>>): int32 {
+	for (let i = 0; i < 64; i++) a.push(0);
+	a[0] = 9;
+	return s[0];
+}
+
 function main(): void {
 	const global = `global ${readAfterGrow(g)} ${g.length}`;
 	const field = `field ${readAfterGrowBox(box.a)} ${box.a.length}`;
@@ -63,6 +69,8 @@ function main(): void {
 	const viaCaptured = `captured ${readAfterCallback(captured, (): void => { for (let i = 0; i < 64; i++) captured.push(0); })} ${captured.length}`;
 	const xs: int32[] = [1];
 	const beside = `beside ${readAfterGrowing(xs, xs)} ${xs.length}`;
+	const zs: int32[] = [1, 2];
+	const besideStore = `besideStore ${readAfterGrowingAndStoring(zs, zs)} ${zs[0]}`;
 	g = [1];
 	const closure = `closure ${readAfterCallback(g, growG)} ${g.length}`;
 	const strings = `strings ${readStringsAfterGrow(gs)} ${gs.length}`;
@@ -83,7 +91,7 @@ function main(): void {
 	g = gh;
 	writeAfterGrow(head(g));
 	const writable = `writable ${g.length} ${box.a.length} ${ys.length} ${gh.length}`;
-	console.log([global, field, viaCaptured, beside, closure, strings, below, writable].join(" | "));
+	console.log([global, field, viaCaptured, beside, besideStore, closure, strings, below, writable].join(" | "));
 }
 
 main();
