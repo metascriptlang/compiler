@@ -5,10 +5,13 @@
  * multiplication for public ones, as Zig's std.crypto.pcurves does. Scalars are big-endian bytes.
  * On the native backend a secret multiple of the base point adds one entry of a per-window table
  * of affine multiples per signed 4-bit digit and doubles nothing, as BoringSSL's P-256 does.
+ * A multiple of a variable point (ECDH, and the public term of a verification) runs in Jacobian
+ * coordinates on the reference's cheaper formulas: a signed 5-bit window with a constant-time table
+ * read for a secret scalar, a width-4 wNAF for a public one.
  */
 
 import {
-	Limbs, CurveMath, zeroLimbs, select, nonzero, mul, square, add, sub, opp, equal,
+	Limbs, CurveMath, zeroLimbs, select, nonzero, mul, square, add, sub, opp, half, equal,
 	invert, pow, fromBytes, toBytes, toMontgomery, fromMontgomery,
 } from "./montgomery";
 import { declassify, wipeBytes } from "./secret";
@@ -19,7 +22,7 @@ export { p256Math, p384Math } from "./pcurveMath";
 
 when (c) {
 	import { valueBarrier64 } from "./secret";
-	import { p256Windows, p384Windows, p256Multiples, p384Multiples } from "./pcurveBaseTable";
+	import { p256Windows, p384Windows } from "./pcurveBaseTable";
 }
 
 export struct Point {
@@ -141,7 +144,7 @@ export function addPoints(cm: Readonly<CurveMath>, p: Point, q: Point): Point {
 }
 
 /** An affine point, Montgomery form; x = 0 stands for the identity, as in Zig's addMixed. */
-struct Affine {
+export struct Affine {
 	x: Limbs;
 	y: Limbs;
 }
@@ -224,31 +227,10 @@ function mulTable(cm: Readonly<CurveMath>, pc: Readonly<Point[16]>, k: Readonly<
 	return isIdentity(cm, q) ? null : q;
 }
 
-/** k·p for a secret scalar `k`, in constant time; null when the result is the identity. */
-export function mulSecret(cm: Readonly<CurveMath>, p: Point, k: Readonly<uint8[]>): Point | null {
-	if (isIdentity(cm, p)) return null;
-	return mulTable(cm, precompute(cm, p, 15), k);
-}
-
-/** The base-point multiples 0·G to 15·G: read from the native table, or computed where JavaScript carries none. */
-function baseMultiples(cm: Readonly<CurveMath>): Point[16] {
-	when (js) {
+when (js) {
+	/** The base-point multiples 0·G to 15·G, computed where JavaScript carries no table. */
+	function baseMultiples(cm: Readonly<CurveMath>): Point[16] {
 		return precompute(cm, basePoint(cm), 15);
-	} else {
-		const table = cm.field.words == 12 ? p384Multiples : p256Multiples;
-		const o = identity(cm);
-		let pc: Point[16] = [o, o, o, o, o, o, o, o, o, o, o, o, o, o, o, o];
-		for (let j = 1; j < 16; j++) {
-			let x = zeroLimbs();
-			let y = zeroLimbs();
-			const at = (j - 1) * 12;
-			for (let w = 0; w < 6; w++) {
-				x[w] = table[at + w];
-				y[w] = table[at + 6 + w];
-			}
-			pc[j] = { x, y, z: cm.field.one };
-		}
-		return pc;
 	}
 }
 
@@ -303,28 +285,289 @@ export function mulBase(cm: Readonly<CurveMath>, k: Readonly<uint8[]>): Point | 
 	}
 }
 
-/** Signed 4-bit digits of a big-endian scalar, least significant first, each in [-8, 8]. */
-function slide(k: Readonly<uint8[]>): int32[] {
-	const e = new Array<int32>(2 * k.length + 1);
-	for (let i = 0; i < k.length; i++) {
-		const x = k[k.length - 1 - i] as int32;
-		e[2 * i] = x & 15;
-		e[2 * i + 1] = x >> 4;
+/** A point in Jacobian coordinates, (x / z^2, y / z^3), Montgomery form; z = 0 is the identity whatever x and y hold. */
+export struct Jacobian {
+	x: Limbs;
+	y: Limbs;
+	z: Limbs;
+}
+
+function jacobianIdentity(cm: Readonly<CurveMath>): Jacobian {
+	return { x: zeroLimbs(), y: cm.field.one, z: zeroLimbs() };
+}
+
+/** The projective point (x : y : z) is the Jacobian (x·z : y·z^2 : z). */
+export function toJacobian(cm: Readonly<CurveMath>, p: Point): Jacobian {
+	const f = cm.field;
+	return { x: mul(f, p.x, p.z), y: mul(f, p.y, square(f, p.z)), z: p.z };
+}
+
+/** The Jacobian (x : y : z) is the projective point (x·z : y : z^3); null for the identity, which every caller reveals. */
+export function fromJacobian(cm: Readonly<CurveMath>, p: Jacobian): Point | null {
+	const f = cm.field;
+	if (declassify(nonzero(f, p.z) ^ 1) == 1) return null;
+	return { x: mul(f, p.x, p.z), y: p.y, z: mul(f, square(f, p.z), p.z) };
+}
+
+/** 2p for a = -3, in the reference's operation order; the identity doubles to a point with z = 0. */
+export function jdbl(cm: Readonly<CurveMath>, p: Jacobian): Jacobian {
+	const f = cm.field;
+	let s = add(f, p.y, p.y);
+	let zsqr = square(f, p.z);
+	s = square(f, s);
+	let z3 = mul(f, p.z, p.y);
+	z3 = add(f, z3, z3);
+	let m = add(f, p.x, zsqr);
+	zsqr = sub(f, p.x, zsqr);
+	let y3 = square(f, s);
+	y3 = half(f, y3);
+	m = mul(f, m, zsqr);
+	m = add(f, add(f, m, m), m);
+	s = mul(f, s, p.x);
+	const twiceS = add(f, s, s);
+	let x3 = square(f, m);
+	x3 = sub(f, x3, twiceS);
+	s = sub(f, s, x3);
+	s = mul(f, s, m);
+	y3 = sub(f, s, y3);
+	return { x: x3, y: y3, z: z3 };
+}
+
+/**
+ * p + q, in the reference's operation order and with its exceptional cases: an identity operand returns the
+ * other by a constant-time select, p = -q gives z = 0 without a case, and p = q takes the doubling by a branch
+ * on a declassified flag. That branch is reached only when two multiples of one point agree, which a scalar
+ * below the group order cannot make happen inside a windowed multiplication, so it does not depend on a secret.
+ */
+export function jadd(cm: Readonly<CurveMath>, p: Jacobian, q: Jacobian): Jacobian {
+	const f = cm.field;
+	const pInfinity = nonzero(f, p.z) ^ 1;
+	const qInfinity = nonzero(f, q.z) ^ 1;
+	const z2sqr = square(f, q.z);
+	const z1sqr = square(f, p.z);
+	let s1 = mul(f, z2sqr, q.z);
+	let s2 = mul(f, z1sqr, p.z);
+	s1 = mul(f, s1, p.y);
+	s2 = mul(f, s2, q.y);
+	const r = sub(f, s2, s1);
+	const u1 = mul(f, z2sqr, p.x);
+	const u2 = mul(f, z1sqr, q.x);
+	const h = sub(f, u2, u1);
+	const doubling = (nonzero(f, h) ^ 1) & (nonzero(f, r) ^ 1) & (pInfinity ^ 1) & (qInfinity ^ 1);
+	if (declassify(doubling) == 1) return jdbl(cm, p);
+	const rsqr = square(f, r);
+	let z3 = mul(f, h, p.z);
+	const hsqr = square(f, h);
+	z3 = mul(f, z3, q.z);
+	const hcub = mul(f, hsqr, h);
+	const v = mul(f, u1, hsqr);
+	let x3 = sub(f, rsqr, add(f, v, v));
+	x3 = sub(f, x3, hcub);
+	let y3 = sub(f, v, x3);
+	s1 = mul(f, s1, hcub);
+	y3 = mul(f, y3, r);
+	y3 = sub(f, y3, s1);
+	return selectJacobian(cm, qInfinity, selectJacobian(cm, pInfinity, { x: x3, y: y3, z: z3 }, q), p);
+}
+
+/** `a` when `flag` is 0, `b` when it is 1. */
+function selectJacobian(cm: Readonly<CurveMath>, flag: uint32, a: Jacobian, b: Jacobian): Jacobian {
+	const f = cm.field;
+	return { x: select(f, flag, a.x, b.x), y: select(f, flag, a.y, b.y), z: select(f, flag, a.z, b.z) };
+}
+
+/**
+ * p + q for an affine q, in the reference's operation order: an identity p gives q and the all-zero q is the
+ * identity, both by constant-time selects. p = q is not handled: the caller adds multiples of one point whose
+ * scalars cannot agree.
+ */
+export function jaddAffine(cm: Readonly<CurveMath>, p: Jacobian, q: Affine): Jacobian {
+	const f = cm.field;
+	const pInfinity = nonzero(f, p.z) ^ 1;
+	const qInfinity = (nonzero(f, q.x) | nonzero(f, q.y)) ^ 1;
+	const z1sqr = square(f, p.z);
+	const u2 = mul(f, z1sqr, q.x);
+	const h = sub(f, u2, p.x);
+	let s2 = mul(f, z1sqr, p.z);
+	let z3 = mul(f, h, p.z);
+	s2 = mul(f, s2, q.y);
+	const r = sub(f, s2, p.y);
+	const hsqr = square(f, h);
+	const rsqr = square(f, r);
+	const hcub = mul(f, hsqr, h);
+	const v = mul(f, p.x, hsqr);
+	let x3 = sub(f, rsqr, add(f, v, v));
+	x3 = sub(f, x3, hcub);
+	let y3 = sub(f, v, x3);
+	s2 = mul(f, hcub, p.y);
+	y3 = mul(f, y3, r);
+	y3 = sub(f, y3, s2);
+	const sum: Jacobian = { x: x3, y: y3, z: z3 };
+	return selectJacobian(cm, qInfinity, selectJacobian(cm, pInfinity, sum, { x: q.x, y: q.y, z: f.one }), p);
+}
+
+/** The 6 bits of `k` from bit 5·i - 1 up, the reference's window value; bits outside the scalar read 0. */
+function boothWindow(k: Readonly<uint8[]>, i: int32): uint32 {
+	let w: uint32 = 0;
+	for (let j = 0; j < 6; j++) w |= scalarBit(k, 5 * i - 1 + j) << (j as uint32);
+	return w;
+}
+
+function scalarBit(k: Readonly<uint8[]>, j: int32): uint32 {
+	if (j < 0 || j >= 8 * k.length) return 0;
+	return ((k[k.length - 1 - (j >> 3)] as uint32) >> ((j & 7) as uint32)) & 1;
+}
+
+/** 1·p to 16·p in a table whose entry j holds (j + 1)·p: eight doublings and seven additions. */
+function multiples(cm: Readonly<CurveMath>, p: Jacobian): Jacobian[16] {
+	let t: Jacobian[16] = [p, p, p, p, p, p, p, p, p, p, p, p, p, p, p, p];
+	for (let j = 2; j <= 16; j++) t[j - 1] = j % 2 == 0 ? jdbl(cm, t[j / 2 - 1]) : jadd(cm, t[j - 2], p);
+	return t;
+}
+
+when (c) {
+	/** Entry `digit` (1 to 16) of `t`, or the all-zero identity for 0: every entry is read and masked into the result, limb by limb. */
+	@inline
+	function selectEntries(t: Readonly<Jacobian[16]>, digit: uint32, n: int32): Jacobian {
+		let x = zeroLimbs();
+		let y = zeroLimbs();
+		let z = zeroLimbs();
+		for (let j = 0; j < 16; j++) {
+			const hit = (((digit ^ ((j + 1) as uint32)) - 1) >> 31) as uint32;
+			const mask = (0 as uint64) - valueBarrier64(hit as uint64);
+			for (let w = 0; w < n; w++) {
+				x[w] |= t[j].x[w] & mask;
+				y[w] |= t[j].y[w] & mask;
+				z[w] |= t[j].z[w] & mask;
+			}
+		}
+		return { x, y, z };
 	}
-	let carry = 0;
-	for (let i = 0; i < 2 * k.length; i++) {
-		e[i] += carry;
-		carry = (e[i] + 8) >> 4;
-		e[i] -= carry * 16;
+
+	function tableSelect(cm: Readonly<CurveMath>, t: Readonly<Jacobian[16]>, digit: uint32): Jacobian {
+		return cm.field.words == 8 ? selectEntries(t, digit, 4) : selectEntries(t, digit, 6);
 	}
-	e[2 * k.length] = carry;
+} else {
+	/** Entry `digit` (1 to 16) of `t`, or the all-zero identity for 0, read by touching every entry. */
+	function tableSelect(cm: Readonly<CurveMath>, t: Readonly<Jacobian[16]>, digit: uint32): Jacobian {
+		const f = cm.field;
+		let x = zeroLimbs();
+		let y = zeroLimbs();
+		let z = zeroLimbs();
+		for (let j = 0; j < 16; j++) {
+			const hit = (((digit ^ ((j + 1) as uint32)) - 1) >> 31) as uint32;
+			x = select(f, hit, x, t[j].x);
+			y = select(f, hit, y, t[j].y);
+			z = select(f, hit, z, t[j].z);
+		}
+		return { x, y, z };
+	}
+}
+
+/**
+ * k·p for a secret scalar: signed 5-bit windows, each recoded from six bits of `k`, a constant-time read of
+ * the table of 1·p to 16·p and a conditional negation per window, five doublings between windows.
+ */
+function mulWindowed(cm: Readonly<CurveMath>, p: Jacobian, k: Readonly<uint8[]>): Jacobian {
+	const f = cm.field;
+	const t = multiples(cm, p);
+	const windows = (8 * k.length + 4) / 5;
+	let r = jacobianIdentity(cm);
+	for (let i = windows - 1; i >= 0; i--) {
+		const w = boothWindow(k, i);
+		const negative = (w >> 5) & 1;
+		let d = w ^ (63 & ((0 as uint32) - negative));
+		d = (d >> 1) + (d & 1);
+		const h = tableSelect(cm, t, d);
+		const picked: Jacobian = { x: h.x, y: select(f, negative, h.y, opp(f, h.y)), z: h.z };
+		if (i == windows - 1) {
+			r = picked;
+		} else {
+			r = jdbl(cm, jdbl(cm, jdbl(cm, jdbl(cm, jdbl(cm, r)))));
+			r = jadd(cm, r, picked);
+		}
+	}
+	return r;
+}
+
+/** k·p for a secret scalar `k`, in constant time; null when the result is the identity. */
+export function mulSecret(cm: Readonly<CurveMath>, p: Point, k: Readonly<uint8[]>): Point | null {
+	if (isIdentity(cm, p)) return null;
+	return fromJacobian(cm, mulWindowed(cm, toJacobian(cm, p), k));
+}
+
+/** The width-4 wNAF of a big-endian scalar, least significant digit first: odd digits in (-16, 16), 8·length + 1 of them. */
+function wnaf(k: Readonly<uint8[]>): int32[] {
+	const bits = 8 * k.length;
+	const e = new Array<int32>(bits + 1);
+	let window = 0;
+	for (let j = 0; j < 5; j++) window |= (scalarBit(k, j) as int32) << j;
+	for (let j = 0; j <= bits; j++) {
+		let digit = 0;
+		if ((window & 1) == 1) {
+			if ((window & 16) != 0) {
+				digit = window - 32;
+				if (j + 5 >= bits) digit = window & 15;
+			} else {
+				digit = window;
+			}
+			window -= digit;
+		}
+		e[j] = digit;
+		window = (window >> 1) + 16 * (scalarBit(k, j + 5) as int32);
+	}
 	return e;
 }
 
-function addDigit(cm: Readonly<CurveMath>, q: Point, pc: Readonly<Point[16]>, digit: int32): Point {
-	if (digit > 0) return addPoints(cm, q, pc[digit]);
-	if (digit < 0) return addPoints(cm, q, neg(cm, pc[-digit]));
-	return q;
+/** k·p for a public scalar, in variable time: a width-4 wNAF over the odd multiples 1·p to 15·p. */
+function mulWnaf(cm: Readonly<CurveMath>, p: Jacobian, k: Readonly<uint8[]>): Jacobian {
+	const f = cm.field;
+	let t: Jacobian[8] = [p, p, p, p, p, p, p, p];
+	const twice = jdbl(cm, p);
+	for (let i = 1; i < 8; i++) t[i] = jadd(cm, t[i - 1], twice);
+	const e = wnaf(k);
+	let r = jacobianIdentity(cm);
+	let started = false;
+	for (let i = e.length - 1; i >= 0; i--) {
+		if (started) r = jdbl(cm, r);
+		const digit = e[i];
+		if (digit == 0) continue;
+		const entry = t[(digit < 0 ? -digit : digit) >> 1];
+		const next: Jacobian = { x: entry.x, y: digit < 0 ? opp(f, entry.y) : entry.y, z: entry.z };
+		r = started ? jadd(cm, r, next) : next;
+		started = true;
+	}
+	return r;
+}
+
+/** a·G for a public scalar, in variable time: a mixed addition of one table entry per non-zero signed 4-bit digit, no doubling. */
+function mulBasePublic(cm: Readonly<CurveMath>, a: Readonly<uint8[]>): Jacobian {
+	when (js) {
+		return mulWnaf(cm, toJacobian(cm, basePoint(cm)), a);
+	} else {
+		const f = cm.field;
+		const n = f.words >> 1;
+		const table = f.words == 12 ? p384Windows : p256Windows;
+		if (table.length != 16 * (2 * a.length + 1) * n) throw new Error("mulBasePublic: the scalar does not match the table");
+		let r = jacobianIdentity(cm);
+		let carry: int32 = 0;
+		for (let i = 0; i <= 2 * a.length; i++) {
+			const byte = i < 2 * a.length ? a[a.length - 1 - (i >> 1)] as int32 : 0;
+			let digit = ((byte >> (4 * (i & 1))) & 15) + carry;
+			carry = (digit + 8) >> 4;
+			digit -= carry * 16;
+			if (digit == 0) continue;
+			const at = (16 * i + 2 * ((digit < 0 ? -digit : digit) - 1)) * n;
+			let x = zeroLimbs();
+			let y = zeroLimbs();
+			for (let w = 0; w < n; w++) {
+				x[w] = table[at + w];
+				y[w] = table[at + n + w];
+			}
+			r = jaddAffine(cm, r, { x, y: digit < 0 ? opp(f, y) : y });
+		}
+		return r;
+	}
 }
 
 /** a·G + b·q for public scalars, in variable time; null when `q` or the result is the identity. */
@@ -335,17 +578,7 @@ export function mulDoubleBasePublic(
 	b: Readonly<uint8[]>,
 ): Point | null {
 	if (isIdentity(cm, q)) return null;
-	const pc1 = baseMultiples(cm);
-	const pc2 = precompute(cm, q, 8);
-	const e1 = slide(a);
-	const e2 = slide(b);
-	let r = identity(cm);
-	for (let pos = e1.length - 1; pos >= 0; pos--) {
-		r = addDigit(cm, r, pc1, e1[pos]);
-		r = addDigit(cm, r, pc2, e2[pos]);
-		if (pos > 0) r = dbl4(cm, r);
-	}
-	return isIdentity(cm, r) ? null : r;
+	return fromJacobian(cm, jadd(cm, mulBasePublic(cm, a), mulWnaf(cm, toJacobian(cm, q), b)));
 }
 
 /** The affine coordinates as plain big-endian bytes, x then y; null for the identity. */
