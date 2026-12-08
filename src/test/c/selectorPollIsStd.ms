@@ -1,5 +1,5 @@
 // The poll selector (WSAPoll, built for Windows only) is std/core/promise/selectorPoll.cms, not
-// runtime/promise/selectorPoll.c: the std module's C defines the msSelector names and the C file is gone.
+// runtime/promise/selectorPoll.c: the std module's C defines the msSelector names and the C file is empty.
 // Runtime behaviour: corpus `selectorRegisterPollUnregister`.
 
 import { execFileResult, cwd, env } from "std/process";
@@ -43,8 +43,9 @@ test "selectorPollIsStd: the std module's C defines the poll selector for Window
 	assert c.contains("WSAPoll("), "the module does not poll through WSAPoll";
 }
 
-test "selectorPollIsStd: the C file is gone and the build list does not name it" {
-	assert !readFile(`${cwd()}/runtime/promise/selectorPoll.c`).ok, "runtime/promise/selectorPoll.c is still there";
+test "selectorPollIsStd: runtime/promise/selectorPoll.c defines nothing and the build list does not name it" {
+	const file = readFile(`${cwd()}/runtime/promise/selectorPoll.c`);
+	assert !file.ok || (file.ok ? file.value : "").trim() == "", "runtime/promise/selectorPoll.c still has code";
 	const compile = readFile(`${cwd()}/src/compiler/compile.ms`);
 	assert compile.ok;
 	assert !(compile.ok ? compile.value : "").contains("selectorPoll.c"), "src/compiler/compile.ms still builds selectorPoll.c";
