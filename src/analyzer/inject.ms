@@ -1278,7 +1278,7 @@ function processMove(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 		const rc = classifyRc(taken.symbolType, dctx);
 		if (rc.needsCleanup) {
 			if (md.moveArg.nodeType == null) md.moveArg.nodeType = taken.symbolType;
-			if (keptForItsOwnGraph(taken, dctx)) return passCopyToSink(md.moveArg, dctx, false);
+			if (!dctx.bodySendsToAnotherThread && keptForItsOwnGraph(taken, dctx)) return passCopyToSink(md.moveArg, dctx, false);
 			if (rc.wasMovedFn != null) md.moveArg = destructiveMoveVar(md.moveArg, rc, dctx);
 			recordMoveInContext(dctx, taken);
 			return node;
@@ -1860,7 +1860,7 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 					makeAssign(makeIdentResolved(destSym, loc), makeIdentResolved(moveTmpSym, loc), loc), loc));
 				return makeBlock(moveResult, loc);
 			}
-			if (md.moveArg.kind == NodeKind.Identifier && md.moveArg.resolvedSym != null && keptForItsOwnGraph(md.moveArg.resolvedSym, dctx)) {
+			if (!dctx.bodySendsToAnotherThread && md.moveArg.kind == NodeKind.Identifier && md.moveArg.resolvedSym != null && keptForItsOwnGraph(md.moveArg.resolvedSym, dctx)) {
 				return genCopy(stmt, dest, destSym, md.moveArg, rcInfo, flags, dctx, loc);
 			}
 			// Non-aliased move: wasMoved on source + sink
@@ -2280,6 +2280,26 @@ function handedIntoItsOwnGraph(t: Type | null, dctx: DrcContext): boolean {
 	return into != null && t != null && canFormAcycle(t, dctx.ctx.cyclicCache, dctx.ctx.acyclicCache) && holderInGraphOf(into, t, dctx.ctx.cyclicCache);
 }
 
+// A written move counts as fresh at a later crossing (PARALOCK E148), so a copy kept past it would
+// count a cell another thread owns: M1 abort and a TSan race on `push(move kid)` then the tree sent.
+function sendsToAnotherThread(body: Node): boolean {
+	return anyDescendant(body, (n: Node): Visit => {
+		if (n !== body && (n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr || n.kind == NodeKind.MethodDecl)) return Visit.Skip;
+		if (n.kind == NodeKind.CallExpr && n.resolvedSym != null && (hasFlag(n.resolvedSym, SymbolFlag.ActorProxy) || startsAnotherThread(n.resolvedSym))) return Visit.Hit;
+		if (n.kind == NodeKind.NewExpr) {
+			const made = holderType(n.nodeType);
+			if (made != null && made.sym != null && made.sym.symbolKind == SymbolKind.Actor) return Visit.Hit;
+		}
+		return Visit.Descend;
+	});
+}
+
+function startsAnotherThread(sym: Symbol): boolean {
+	if (!hasFlag(sym, SymbolFlag.CompilerProc)) return false;
+	const name = sym.nativeName != "" ? sym.nativeName : sym.name;
+	return name.startsWith("msSpawn") || name.startsWith("msActorSend") || name == "msActorCreatePid";
+}
+
 function receiverHolder(callee: Node): Type | null {
 	if (callee.kind != NodeKind.MemberExpr) return null;
 	return (callee.data as MemberExprData).object.nodeType;
@@ -2505,6 +2525,8 @@ function processFuncBodyWithParams(body: Node, ownerSym: Symbol | null, fnName: 
 	// Phase C: set function body for CFG-based last-read analysis
 	dctx.currentFuncBody = body;
 	dctx.cfgCache = createCfgCache();
+	const outerSends = dctx.bodySendsToAnotherThread;
+	dctx.bodySendsToAnotherThread = sendsToAnotherThread(body);
 
 	// Register RC-typed params for cleanup.
 	// Reference parity: ALWAYS use the function's type (owner.typ), never scope lookupSymbol.
@@ -2535,6 +2557,7 @@ function processFuncBodyWithParams(body: Node, ownerSym: Symbol | null, fnName: 
 	dctx.callerDefs = outerDefs;
 	dctx.cfgCache = outerCache;
 	dctx.resultIsCursor = outerResultIsCursor;
+	dctx.bodySendsToAnotherThread = outerSends;
 
 	keepOutOfTree(dctx.ctx, body);
 	return makeBlock(assembleScope(processed, cleanup, scope, loc), loc);
@@ -3543,6 +3566,7 @@ export function injectProgram(program: Node, dctx: DrcContext): Node {
 	dctx.callerDefs = inferCursors(dctx.writes, program) ?? callerDefsOf(dctx.writes, program);
 	flowStop("inject.cursors", fCursors);
 	dctx.currentFuncBody = program;
+	dctx.bodySendsToAnotherThread = sendsToAnotherThread(program);
 	clearCfgCache(dctx.cfgCache);
 	const fWalk = flowStart();
 	const declaredAtTop: Symbol[] = [];
