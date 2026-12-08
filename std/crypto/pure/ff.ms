@@ -4,7 +4,7 @@ import { declassify, valueBarrier, wipeWords, wipeWords64 } from "./secret";
  * LICENSE.zig.MIT). A limb is a `uint32` carrying 31 value bits, little-endian in a `uint32[]`; a field
  * element is a `uint32[]` as long as its modulus and always in plain (not Montgomery) form. Operations are
  * constant-time for a given modulus except those named `Public`. Zig's module has no inversion and no
- * multi-limb division: `uintGcdModinvOdd` follows mbedTLS's constant-time binary GCD, and `uintDivRem`
+ * multi-limb division: `uintGcdModinvOdd` is a constant-time binary GCD, and `uintDivRem`
  * keeps the quotient bit of Zig's shift-and-subtract reduction.
  */
 
@@ -547,7 +547,7 @@ function narrowGcdModinvOdd(
 }
 
 /**
- * The greatest common divisor, with gcd(x, 0) = x; null when both are zero. As `mbedtls_mpi_gcd`: the common
+ * The greatest common divisor, with gcd(x, 0) = x; null when both are zero. The common
  * power of two is set aside (its count is not constant-time), then the constant-time odd GCD runs.
  */
 export function uintGcd(
@@ -979,7 +979,7 @@ when (c) {
 		wipeWords64(x);
 	}
 
-	// The window width mbedTLS's exponentiation takes for an exponent of this many bits.
+	// The window width for an exponent of this many bits.
 	function windowBits(exponentBits: int32): int32 {
 		if (exponentBits > 671) return 6;
 		if (exponentBits > 239) return 5;

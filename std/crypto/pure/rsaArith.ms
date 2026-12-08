@@ -1,8 +1,6 @@
 /**
  * RSA arithmetic on `ff` limbs for the C backend (the JavaScript backend uses `rsaArith.jms` on BigInt).
- * Key generation and inversion follow mbedTLS (`mbedtls_rsa_gen_key`, `mbedtls_mpi_gen_prime`,
- * `mbedtls_mpi_inv_mod`); the private operation blinds its base as `mbedtls_rsa_private` does and, as the reference
- * RSA does, leaves the exponents unblinded and runs them at the width of their primes.
+ * The private operation blinds its base, leaves the exponents unblinded and runs them at the width of their primes.
  */
 
 import {
@@ -131,7 +129,7 @@ export function rsaPublicOperation(
 	return uintToBytes(y, rsaModulusBytes(key.n));
 }
 
-// A uniform value in [1, n), as `mbedtls_mpi_random` with a minimum of 1.
+// A uniform value in [1, n).
 function randomBelow(n: Modulus): uint32[] {
 	const bits = uintBitLenPublic(n.v);
 	const size = (bits + 7) >> 3;
@@ -179,13 +177,18 @@ function blindingOf(key: RsaPrivateData, n: Modulus): RsaBlinding {
 
 /**
  * `d` as big-endian bytes as wide as the 64-bit words of the prime `m`, so the exponentiation walks the same bits
- * whatever `d` is; a `d` that is wider (an invalid key) keeps its own width.
+ * whatever `d` is. Leading zero bytes past that width are the same value and are dropped; a `d` whose value does not
+ * fit is refused.
  */
 export function rsaPaddedExponent(d: Readonly<uint8[]>, m: Modulus): uint8[] {
 	const width = m.w.length * 8;
-	const out = new Array<uint8>(d.length > width ? d.length : width);
-	const lead = out.length - d.length;
-	for (let i = 0; i < d.length; i++) out[lead + i] = d[i];
+	const extra = d.length > width ? d.length - width : 0;
+	let high: uint8 = 0;
+	for (let i = 0; i < extra; i++) high |= d[i];
+	if (high != 0) throw new Error("rsa: a CRT exponent is wider than its prime");
+	const out = new Array<uint8>(width);
+	const lead = width - d.length;
+	for (let i = extra; i < d.length; i++) out[lead + i] = d[i];
 	return out;
 }
 
@@ -252,7 +255,7 @@ function powPairIfma(
 	return out;
 }
 
-// CRT on the blinded input, checked against the public operation, as `mbedtls_rsa_private` without its exponent blinding, as the reference; null when the input is not below n.
+// CRT on the blinded input, checked against the public operation; null when the input is not below n.
 export function rsaPrivateOperation(
 	key: RsaPrivateData,
 	input: Readonly<uint8[]>,
@@ -327,7 +330,7 @@ export function rsaPrivateOperation(
 	}
 }
 
-// The odd primes to 997, the ones mbedTLS's small-factor check divides by.
+// The odd primes to 997, the small-factor check's divisors.
 const smallPrimes: Readonly<int32[]> = [
 	3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73,
 	79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179,
@@ -438,7 +441,7 @@ function primeRounds(bits: int32): int32 {
 	return 51;
 }
 
-// A prime of exactly `bits` bits at least sqrt(2) * 2^(bits - 1), as `mbedtls_mpi_gen_prime` with the low-error flag.
+// A prime of exactly `bits` bits at least sqrt(2) * 2^(bits - 1).
 function generatePrime(bits: int32): uint32[] {
 	const size = ((bits + 31) >> 5) * 4;
 	while (true) {
@@ -463,7 +466,7 @@ function generatePrime(bits: int32): uint32[] {
 	}
 }
 
-// `a^-1 mod n` for an even n with 1 < a < n and a odd, as `mbedtls_mpi_inv_mod_even_in_range`; null when there is none.
+// `a^-1 mod n` for an even n with 1 < a < n and a odd; null when there is none.
 function inverseModEven(
 	a: Readonly<uint32[]>,
 	n: Readonly<uint32[]>,
@@ -484,7 +487,7 @@ function inverseModEven(
 	return out;
 }
 
-// `a^-1 mod n` for an odd n, as `mbedtls_mpi_inv_mod_odd`; null when there is none.
+// `a^-1 mod n` for an odd n; null when there is none.
 function inverseModOdd(
 	a: Readonly<uint32[]>,
 	n: Readonly<uint32[]>,
@@ -498,7 +501,7 @@ function inverseModOdd(
 	return null;
 }
 
-// `e^-1 mod lcm(p - 1, q - 1)`, as `mbedtls_rsa_deduce_private_exponent`.
+// `e^-1 mod lcm(p - 1, q - 1)`.
 function privateExponent(
 	p: Readonly<uint32[]>,
 	q: Readonly<uint32[]>,
@@ -518,7 +521,7 @@ function privateExponent(
 	return d;
 }
 
-/** A key with e = 65537, as `mbedtls_rsa_gen_key`: |p - q| > 2^(bits/2 - 100), p > q, d > 2^(bits/2). */
+/** A key with e = 65537: |p - q| > 2^(bits/2 - 100), p > q, d > 2^(bits/2). */
 export function rsaGenerateKey(bits: int32): RsaPrivateData {
 	if (bits < 1024 || bits % 2 != 0) throw new Error(
 		`rsaGenerateKey: ${bits} bits is not an even size of at least 1024`,
