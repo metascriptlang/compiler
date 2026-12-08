@@ -59,7 +59,7 @@ when (!wasm && !emcc) {
 	extern function msGetWakePipeFd(): int32;
 	@emit("bool msCompletionQueueDrain(void);");
 	extern function msCompletionQueueDrain(): boolean;
-	extern function msOnThreadDestruction(handler: CFunction<() => void>): void;
+	extern function msOnThreadDestruction(handler: Ptr<void>): void;
 	extern function msSelectorCreate(): Ptr<void> | null;
 	extern function msSelectorDestroy(sel: Ptr<void>): void;
 	extern function msSelectorRegister(sel: Ptr<void>, fd: int32, events: uint32, userdata: Ptr<void> | null): int32;
@@ -96,7 +96,7 @@ when (!wasm && !emcc) {
 
 	@threadLocal @exportName("msLoopDispatcher") export let dispatcher: Ptr<Dispatcher> | null;
 	@threadLocal @exportName("msLoopOwnWoken") export let ownLoopWoken: boolean;
-	@threadLocal @exportName("msLoopWorkerChannel") export let workerChannel: Ptr<void> | null;
+	@threadLocal extern let msLoopWorkerChannel: Ptr<void> | null;
 	@threadLocal @exportName("msWorkerIoStarted") export let workerIoStarted: int32;
 	@threadLocal @exportName("msWorkerIoDone") export let workerIoDone: int32;
 	@threadLocal let ioEnginePoll: Ptr<void> | null;
@@ -106,7 +106,7 @@ when (!wasm && !emcc) {
 	let actorIdleHook: AtomicPtr;
 	let actorParkReadyHook: AtomicPtr;
 	let actorIdleCapMs = Atomic.create<int32>(0);
-	let loopThread = Atomic.create<int64>(0);
+	@exportName("msLoopThread") export let loopThread = Atomic.create<int64>(0);
 	let workerIoOps = Atomic.create<int32>(0);
 	let mainIoOps: int32 = 0;
 
@@ -134,10 +134,16 @@ when (!wasm && !emcc) {
 		actorIdleCapMs.store(ms, MemoryOrder.Relaxed);
 	}
 
+	@inline
+	@checks(false)
+	export function isLoopThreadHere(): boolean {
+		return loopThread.load(MemoryOrder.Relaxed) == msLockedSelf();
+	}
+
 	@exportName("msIsLoopThread")
 	@checks(false)
 	function isLoopThread(): boolean {
-		return loopThread.load(MemoryOrder.Relaxed) == msLockedSelf();
+		return isLoopThreadHere();
 	}
 
 	@exportName("msTryClaimLoopThread")
@@ -211,10 +217,10 @@ when (!wasm && !emcc) {
 				if (!msIsPoolWorker) claimLoopThread();
 				const d = msMemAlloc0(sizeof Dispatcher as uint64) as Ptr<Dispatcher>;
 				dispatcher = d;
-				msOnThreadDestruction(threadDestroy);
+				msOnThreadDestruction(threadDestroy as Ptr<void>);
 				d.selector = msSelectorCreate();
 				msEnsureWakePipe();
-				if (d.selector != null && (!msIsPoolWorker || workerChannel != null)) {
+				if (d.selector != null && (!msIsPoolWorker || msLoopWorkerChannel != null)) {
 					msSelectorRegister(d.selector as Ptr<void>, msGetWakePipeFd(), MS_EVENT_READ, null);
 				}
 				msDispatcherInstallCallSoon();

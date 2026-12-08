@@ -108,7 +108,7 @@ int msNextTimerDelayMs(void);
 int msProcessTimersIn(msDispatcher* d, msTimerHeap* heap, bool* didWork);
 bool msMainTimersLive(void);
 void msTimersDestroyMain(void);
-/* dispatchFull.c: the heaps that live in a worker's loop channel */
+/* std/core/promise/loopChannel.cms: the heaps that live in a worker's loop channel */
 msTimerHeap* msWorkerTimers(void);
 msTimerHeap* msWorkerTimerHeapAfter(msTimerHeap* heap);
 void msReleaseEnvOnLoop(void* env);

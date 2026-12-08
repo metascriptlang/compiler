@@ -1,0 +1,478 @@
+when (!wasm && !emcc && !windows) {
+	@include("stdatomic.h");
+	@include("stdlib.h");
+	@include("unistd.h");
+	@include("fcntl.h");
+	@include("string.h");
+	@include("errno.h");
+	@include("runtime/promise/dispatchMs.h");
+	@include("runtime/promise/pool.h");
+	@include("runtime/actor/mailbox.h");
+	import { isLoopThreadHere } from "./loop";
+
+	extern type AtomicPtr: uint64 from "void* _Atomic";
+	extern function atomic_load_ptr(ref location: AtomicPtr, order: int32): Ptr<void> | null from "atomic_load_explicit";
+	extern function atomic_store_ptr(ref location: AtomicPtr, value: Ptr<void> | null, order: int32): void from "atomic_store_explicit";
+	extern function atomic_compare_exchange_weak_ptr(ref location: AtomicPtr, ref expected: Ptr<void> | null, desired: Ptr<void> | null, success: int32, failure: int32): boolean from "atomic_compare_exchange_weak_explicit";
+	extern const memory_order_relaxed: int32;
+	extern const memory_order_acquire: int32;
+	extern const memory_order_release: int32;
+
+	extern struct Message from "msMessage" {
+		next: AtomicPtr;
+		kind: int32;
+		replyFuture: Ptr<void> | null;
+	}
+
+	extern struct MpscQueue from "msMpscQueue" {
+		head: AtomicPtr;
+		tail: Ptr<Message> | null;
+	}
+
+	extern struct File from "FILE" {}
+	extern struct TaskFrame from "msTaskFrame" {}
+	extern struct Timer from "msTimer" {}
+
+	extern struct TimerHeap from "msTimerHeap" {
+		data: Ptr<Timer>;
+		len: int32;
+		cap: int32;
+		live: int32;
+	}
+
+	extern struct Dispatcher from "msDispatcher" {
+		selector: Ptr<void> | null;
+	}
+
+	extern struct FutureBase from "msFutureBase" {
+		actorOwned: boolean;
+		completionQueue: Ptr<void> | null;
+	}
+
+	@threadLocal extern let msIsPoolWorker: boolean;
+	@threadLocal extern let msPoolWorkerSchedId: int32;
+	@threadLocal extern let msLoopDispatcher: Ptr<Dispatcher> | null;
+	@threadLocal extern let msLoopOwnWoken: boolean;
+	@threadLocal extern let msWorkerTakenWork: int32;
+	@threadLocal extern let errno: int32;
+	extern const stderr: Ptr<File>;
+	extern const MS_EVENT_READ: uint32;
+	extern const F_GETFL: int32;
+	extern const F_SETFL: int32;
+	extern const O_NONBLOCK: int32;
+
+	extern function abort(): void;
+	extern function pipe(fds: Ptr<int32>): int32;
+	extern function fcntl(fd: int32, command: int32, arg: int32): int32;
+	extern function close(fd: int32): int32;
+	extern function read(fd: int32, buf: Ptr<void>, count: uint64): int64;
+	extern function write(fd: int32, buf: Ptr<void>, count: uint64): int64;
+	extern function strerror(code: int32): cstring;
+	extern function fputs(text: cstring, file: Ptr<File>): int32;
+	extern function errorKind(format: cstring, kind: int32): void from "msErrorf";
+	extern function errorActorOwned(format: cstring, what: cstring): void from "msErrorf";
+	extern function errorWatch(format: cstring, fd: int32, reason: cstring): void from "msErrorf";
+	extern function msMemAlloc0(size: uint64): Ptr<void>;
+	extern function msArmExitDrain(): void;
+	extern function msLoopOnce(): void;
+	extern function msMsgAlloc(kind: int32, replyFuture: Ptr<void> | null): Ptr<Message>;
+	extern function msMsgSetPtr(m: Ptr<Message>, idx: int32, val: Ptr<void> | null): void;
+	extern function msMpscInit(ref q: MpscQueue): void;
+	extern function msMpscDestroy(ref q: MpscQueue): void;
+	extern function msMpscPush(ref q: MpscQueue, msg: Ptr<Message>): boolean;
+	extern function msMpscPushChain(ref q: MpscQueue, first: Ptr<Message>, last: Ptr<Message>): boolean;
+	extern function msMpscPop(ref q: MpscQueue): Ptr<Message> | null;
+	extern function msActorCompletionPost(fut: Ptr<void>): void;
+	extern function msReleaseEnvOnLoop(env: Ptr<void> | null): void;
+	extern function msAdoptOrphanFailure(fut: Ptr<void> | null): void;
+	extern function msFutureEndLend(fut: Ptr<void>): void;
+	extern function msDispatchFire(fut: Ptr<void>): void;
+	extern function msDispatchDrcDestroy(fut: Ptr<void>): void;
+	extern function msFutureReleaseFlush(): void;
+	extern function msPoolPendingAdd(delta: int32): void;
+	extern function msPoolWakeWorker(schedulerId: int32): void;
+	extern function msPoolFrameSwap(frame: Readonly<Ptr<TaskFrame>> | null): Readonly<Ptr<TaskFrame>> | null;
+	extern function msActorStepOut(): Ptr<void> | null;
+	extern function msActorStepBack(actor: Ptr<void> | null): void;
+	extern function msWorkerIoPending(): boolean;
+	extern function msWorkerEnginePoll(timeoutMs: int32): int32;
+	@emit("void msSettleWorkerWork(void);");
+	extern function msSettleWorkerWork(): void;
+	@emit("bool msLoopHasReadyWork(void);");
+	extern function msLoopHasReadyWork(): boolean;
+	@emit("void msLoopNoteIoEngine(int32_t engineFd, msIoPollFn poll);");
+	extern function msLoopNoteIoEngine(engineFd: int32, poll: Ptr<void>): void;
+	extern function msGetDispatcher(): Ptr<Dispatcher>;
+	extern function msProcessTimers(d: Ptr<Dispatcher>, ref didWork: boolean): int32;
+	extern function msProcessTimersIn(d: Ptr<Dispatcher> | null, heap: Ptr<TimerHeap>, ref didWork: boolean): int32;
+	extern function msProcessCallbacks(d: Ptr<Dispatcher>, ref didWork: boolean): void;
+	extern function msNextTimerDelayMs(): int32;
+	extern function msSelectorRegister(sel: Ptr<void>, fd: int32, events: uint32, userdata: Ptr<void> | null): int32;
+	extern function msSelectorDestroy(sel: Ptr<void>): void;
+
+	@exportName("msLoopChannel")
+	struct LoopChannel {
+		timers: TimerHeap;
+		queue: MpscQueue;
+		wakeReadPlusOne: int32;
+		wakeWritePlusOne: int32;
+		workerSchedId: int32;
+		nextWorker: Ptr<LoopChannel> | null;
+	}
+
+	let mainChannel: LoopChannel;
+	let queueInited: boolean = false;
+	let workerChannels: AtomicPtr;
+	@threadLocal @exportName("msLoopWorkerChannel") export let workerChannelRaw: Ptr<void> | null;
+
+	@inline
+	@checks(false)
+	function channelFrom(p: Ptr<void> | null): Ptr<LoopChannel> | null { return p == null ? null : p as Ptr<LoopChannel>; }
+
+	@inline
+	@checks(false)
+	function ownChannel(): Ptr<LoopChannel> | null { return channelFrom(workerChannelRaw); }
+
+	@inline
+	@checks(false)
+	function mainPtr(): Ptr<LoopChannel> { return mainChannel as Ptr<LoopChannel>; }
+
+	@checks(false)
+	function openChannel(c: Ptr<LoopChannel>): void {
+		if (c.wakeReadPlusOne == 0) {
+			let fds: int32[2] = [];
+			if (pipe(fds as Ptr<int32>) < 0) {
+				fputs("internal: the wake pipe of a loop channel cannot be created\n", stderr);
+				abort();
+			}
+			for (let i: int32 = 0; i < 2; i++) fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL, 0) | O_NONBLOCK);
+			c.wakeReadPlusOne = fds[0] + 1;
+			c.wakeWritePlusOne = fds[1] + 1;
+		}
+		msMpscInit(c.queue);
+	}
+
+	@exportName("msLoopChannelInit")
+	@checks(false)
+	function initQueueOnce(): void {
+		msArmExitDrain();
+		openChannel(mainPtr());
+		queueInited = true;
+	}
+
+	@exportName("msEnsureWakePipe")
+	@checks(false)
+	function ensureWakePipe(): void {
+		msLoopOnce();
+	}
+
+	@checks(false)
+	function threadChannel(): Ptr<LoopChannel> {
+		ensureWakePipe();
+		if (!msIsPoolWorker) return mainPtr();
+		if (ownChannel() == null) {
+			const c = msMemAlloc0(sizeof LoopChannel as uint64) as Ptr<LoopChannel>;
+			if ((c.timers as Ptr<TimerHeap> as uint64) != (c as uint64)) {
+				fputs("internal: the timer heap is not the first field of a loop channel\n", stderr);
+				abort();
+			}
+			c.workerSchedId = msPoolWorkerSchedId;
+			openChannel(c);
+			let head = atomic_load_ptr(workerChannels, memory_order_relaxed);
+			do {
+				c.nextWorker = channelFrom(head);
+			} while (!atomic_compare_exchange_weak_ptr(workerChannels, head, c as Ptr<void>, memory_order_release, memory_order_relaxed));
+			workerChannelRaw = c as Ptr<void>;
+			const d = msLoopDispatcher;
+			if (d != null && d.selector != null) {
+				msSelectorRegister(d.selector as Ptr<void>, c.wakeReadPlusOne - 1, MS_EVENT_READ, null);
+			}
+		}
+		return ownChannel() as Ptr<LoopChannel>;
+	}
+
+	@exportName("msLoopCompletionQueue")
+	@checks(false)
+	function loopCompletionQueue(): Ptr<void> | null {
+		return msIsPoolWorker ? threadChannel() as Ptr<void> : null;
+	}
+
+	@exportName("msWorkerTimers")
+	@checks(false)
+	function workerTimers(): Ptr<TimerHeap> {
+		return threadChannel().timers as Ptr<TimerHeap>;
+	}
+
+	@exportName("msWorkerTimerHeapAfter")
+	@checks(false)
+	function workerTimerHeapAfter(heap: Ptr<TimerHeap> | null): Ptr<TimerHeap> | null {
+		const c = heap == null ? channelFrom(atomic_load_ptr(workerChannels, memory_order_acquire))
+			: (heap as Ptr<LoopChannel>).nextWorker;
+		return c == null ? null : c.timers as Ptr<TimerHeap>;
+	}
+
+	@inline
+	@checks(false)
+	function channelOf(queue: Ptr<void> | null): Ptr<LoopChannel> {
+		ensureWakePipe();
+		return queue != null ? queue as Ptr<LoopChannel> : mainPtr();
+	}
+
+	@inline
+	@checks(false)
+	function channelCount(c: Ptr<LoopChannel>, messages: int32): void {
+		if (c != mainPtr()) msPoolPendingAdd(messages);
+	}
+
+	@inline
+	@checks(false)
+	function channelIsOwn(c: Ptr<LoopChannel>): boolean {
+		if (c == ownChannel()) return true;
+		return c == mainPtr() && !msIsPoolWorker && isLoopThreadHere();
+	}
+
+	@inline
+	@checks(false)
+	function channelWake(c: Ptr<LoopChannel>): void {
+		if (channelIsOwn(c)) {
+			msLoopOwnWoken = true;
+			return;
+		}
+		if (c.wakeWritePlusOne > 0) {
+			let b: uint8[1] = [1];
+			write(c.wakeWritePlusOne - 1, b as Ptr<void>, 1);
+		}
+		if (c != mainPtr() && c != ownChannel()) msPoolWakeWorker(c.workerSchedId);
+	}
+
+	@inline
+	@checks(false)
+	function completionOnActor(fut: Ptr<FutureBase>): boolean {
+		if (fut.actorOwned) {
+			msActorCompletionPost(fut as Ptr<void>);
+			return true;
+		}
+		return false;
+	}
+
+	@checks(false)
+	function refuseActorOwned(fut: Ptr<FutureBase> | null, what: cstring): void {
+		if (fut != null && fut.actorOwned) {
+			errorActorOwned("internal: %s of a future an actor's visit made reached a loop channel (ULTRALOCK M1)\n", what);
+			abort();
+		}
+	}
+
+	@exportName("msCompletionQueuePushOwned")
+	@checks(false)
+	function completionQueuePushOwned(raw: Ptr<void>, isFail: boolean, error: Ptr<void> | null): void {
+		const fut = raw as Ptr<FutureBase>;
+		if (completionOnActor(fut)) return;
+		const c = channelOf(fut.completionQueue);
+		const msg = msMsgAlloc(isFail ? -1 : 0, raw);
+		msMsgSetPtr(msg, 0, error);
+		channelCount(c, 1);
+		msMpscPush(c.queue, msg);
+		channelWake(c);
+	}
+
+	@exportName("msCompletionQueuePushReleaseBatch")
+	@checks(false)
+	function completionQueuePushReleaseBatch(futs: Ptr<Ptr<void> | null>, count: int32): void {
+		let i: int32 = 0;
+		while (i < count) {
+			if (futs[i] == null) {
+				i++;
+				continue;
+			}
+			const queue = (futs[i] as Ptr<FutureBase>).completionQueue;
+			let first: Ptr<Message> | null = null;
+			let last: Ptr<Message> | null = null;
+			let messages: int32 = 0;
+			for (; i < count && (futs[i] == null || (futs[i] as Ptr<FutureBase>).completionQueue == queue); i++) {
+				const fut = futs[i];
+				if (fut == null) continue;
+				refuseActorOwned(fut as Ptr<FutureBase>, "a deferred release");
+				const msg = msMsgAlloc(-2, fut);
+				messages++;
+				if (last != null) atomic_store_ptr(last.next, msg as Ptr<void>, memory_order_relaxed);
+				else first = msg;
+				last = msg;
+			}
+			const c = channelOf(queue);
+			channelCount(c, messages);
+			msMpscPushChain(c.queue, first as Ptr<Message>, last as Ptr<Message>);
+			channelWake(c);
+		}
+	}
+
+	@noinline
+	@checks(false)
+	function channelPostOne(queue: Ptr<void> | null, kind: int32, p: Ptr<void>): void {
+		const c = channelOf(queue);
+		const msg = msMsgAlloc(kind, p);
+		channelCount(c, 1);
+		msMpscPush(c.queue, msg);
+		channelWake(c);
+	}
+
+	@exportName("msCompletionQueuePushOrphanNote")
+	@checks(false)
+	function completionQueuePushOrphanNote(fut: Ptr<void>): void {
+		refuseActorOwned(fut as Ptr<FutureBase>, "an orphan note");
+		channelPostOne((fut as Ptr<FutureBase>).completionQueue, -4, fut);
+	}
+
+	@exportName("msCompletionQueuePushEnvRelease")
+	@checks(false)
+	function completionQueuePushEnvRelease(env: Ptr<void> | null, ownerQueue: Ptr<void> | null): void {
+		if (env == null) return;
+		channelPostOne(ownerQueue, -3, env);
+	}
+
+	@exportName("msPostEnvRelease")
+	@checks(false)
+	function postEnvRelease(env: Ptr<void> | null): void {
+		completionQueuePushEnvRelease(env, null);
+	}
+
+	@exportName("msGetWakePipeFd")
+	@checks(false)
+	function getWakePipeFd(): int32 {
+		return threadChannel().wakeReadPlusOne - 1;
+	}
+
+	@exportName("msActorWakeEventLoop")
+	@checks(false)
+	function actorWakeEventLoop(): void {
+		channelWake(mainPtr());
+	}
+
+	@checks(false)
+	function channelDrain(c: Ptr<LoopChannel>): boolean {
+		let didWork = false;
+		while (true) {
+			const msg = msMpscPop(c.queue);
+			if (msg == null) break;
+			if (c != mainPtr()) msWorkerTakenWork++;
+			const fut = msg.replyFuture;
+			const kind = msg.kind;
+			if (kind == -3) {
+				msReleaseEnvOnLoop(fut);
+			} else if (kind == -2) {
+				if (fut != null) msDispatchDrcDestroy(fut);
+			} else if (kind == -4) {
+				msAdoptOrphanFailure(fut);
+			} else if (kind != -1 && kind != 0) {
+				errorKind("internal: unknown completion kind %d\n", kind);
+				abort();
+			} else if (fut != null) {
+				msFutureEndLend(fut);
+				msDispatchFire(fut);
+				msDispatchDrcDestroy(fut);
+			}
+			didWork = true;
+		}
+		return didWork;
+	}
+
+	@exportName("msCompletionQueueDrain")
+	@checks(false)
+	function completionQueueDrain(): boolean {
+		ensureWakePipe();
+		if (msIsPoolWorker) {
+			const wc = ownChannel();
+			return wc != null && channelDrain(wc);
+		}
+		return channelDrain(mainPtr());
+	}
+
+	@exportName("msWorkerLoopPending")
+	@checks(false)
+	function workerLoopPending(): boolean {
+		const wc = ownChannel();
+		if (wc != null && atomic_load_ptr((wc.queue.tail as Ptr<Message>).next, memory_order_acquire) != null) return true;
+		return msLoopHasReadyWork();
+	}
+
+	@exportName("msWorkerLoopPump")
+	@checks(false)
+	function workerLoopPump(): boolean {
+		const io = msWorkerIoPending();
+		if (ownChannel() == null && !io) return false;
+		const frame = msPoolFrameSwap(null);
+		const actor = msActorStepOut();
+		let didWork = io && msWorkerEnginePoll(0) > 0;
+		const wc = ownChannel();
+		if (wc != null) {
+			@noInit let buf: uint8[64];
+			while (read(wc.wakeReadPlusOne - 1, buf as Ptr<void>, 64) > 0) {}
+			if (channelDrain(wc)) didWork = true;
+			if (wc.timers.len > 0) msProcessTimers(msGetDispatcher(), didWork);
+		}
+		const d = msLoopDispatcher;
+		if (d != null) msProcessCallbacks(d, didWork);
+		msFutureReleaseFlush();
+		msSettleWorkerWork();
+		msActorStepBack(actor);
+		msPoolFrameSwap(frame);
+		return didWork;
+	}
+
+	@exportName("msWorkerTimerDelayMs")
+	@checks(false)
+	function workerTimerDelayMs(): int32 {
+		const wc = ownChannel();
+		if (wc == null || wc.timers.len == 0) return -1;
+		return msNextTimerDelayMs();
+	}
+
+	@exportName("msCompletionQueueDrainAll")
+	@checks(false)
+	function completionQueueDrainAll(): boolean {
+		let didWork = completionQueueDrain();
+		let c = channelFrom(atomic_load_ptr(workerChannels, memory_order_acquire));
+		while (c != null) {
+			if (channelDrain(c)) didWork = true;
+			if (c.timers.live == 0 && c.timers.len > 0) msProcessTimersIn(msLoopDispatcher, c.timers as Ptr<TimerHeap>, didWork);
+			c = c.nextWorker;
+		}
+		return didWork;
+	}
+
+	@exportName("msDispatcherWatchIoEngine")
+	@checks(false)
+	function dispatcherWatchIoEngine(engineFd: int32, poll: CFunction<(timeoutMs: int32) => int32>): void {
+		if (msIsPoolWorker) {
+			msLoopNoteIoEngine(-1, poll as Ptr<void>);
+			return;
+		}
+		if (engineFd < 0) return;
+		const d = msGetDispatcher();
+		if (d.selector == null) return;
+		if (msSelectorRegister(d.selector as Ptr<void>, engineFd, MS_EVENT_READ, null) < 0) {
+			errorWatch("internal: the dispatcher selector cannot watch the io engine fd %d: %s\n", engineFd, strerror(errno));
+			abort();
+		}
+		msLoopNoteIoEngine(engineFd, poll as Ptr<void>);
+	}
+
+	@exportName("msDispatcherCloseIo")
+	@checks(false)
+	function dispatcherCloseIo(d: Ptr<Dispatcher>): void {
+		if (d.selector != null) msSelectorDestroy(d.selector as Ptr<void>);
+		const c = mainPtr();
+		if (c.wakeReadPlusOne > 0) {
+			close(c.wakeReadPlusOne - 1);
+			c.wakeReadPlusOne = 0;
+		}
+		if (c.wakeWritePlusOne > 0) {
+			close(c.wakeWritePlusOne - 1);
+			c.wakeWritePlusOne = 0;
+		}
+		if (queueInited) {
+			msMpscDestroy(c.queue);
+			queueInited = false;
+		}
+	}
+}

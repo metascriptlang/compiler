@@ -17,6 +17,7 @@ when (!manual && !bare && !solana) {
 	import "./awaitGroup";
 	import "./dispatch";
 	import "./loop";
+	import "./loopChannel";
 	import "./asyncStep";
 }
 when (manual && !bare && !solana) {

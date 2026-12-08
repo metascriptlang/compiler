@@ -6,7 +6,6 @@
  */
 #include "runtime/core/system.h"  /* msIncRef/msDecref for async stepper lifecycle */
 #include "runtime/core/errorf.h"
-#include <pthread.h>             /* pthread_once for lazy init */
 /* selector.h is included via dispatch.h → future.h chain, but MS_EVENT_READ may not be defined.
  * Define it here for the completion pipe registration. */
 #ifndef MS_EVENT_READ
@@ -21,10 +20,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <errno.h>
-#ifndef _WIN32
-#include <unistd.h>
-#include <fcntl.h>
-#else
+#ifdef _WIN32
 #include <winsock2.h>
 #include <windows.h>
 #endif
@@ -32,6 +28,7 @@
 bool msLoopHasReadyWork(void);
 void msLoopNoteIoEngine(int32_t engineFd, msIoPollFn poll);  /* std/core/promise/loop.cms */
 
+#ifdef _WIN32
 /* A future an actor's visit made settles and releases on that actor (ULTRALOCK M1): its
  * completion is the actor job stamped at publish, never a loop channel message. */
 static inline bool msCompletionOnActor(void* fut) {
@@ -54,6 +51,7 @@ static inline void msRefuseActorOwnedOnChannel(void* fut, const char* what) {
 #endif
 	(void)fut; (void)what;
 }
+#endif
 
 extern MS_THREAD_LOCAL msDispatcher* msLoopDispatcher;  /* std/core/promise/loop.cms */
 extern MS_THREAD_LOCAL bool msLoopOwnWoken;  /* std/core/promise/loop.cms */
@@ -61,7 +59,6 @@ extern MS_THREAD_LOCAL int32_t msWorkerTakenWork;  /* std/core/promise/dispatch.
 extern _Thread_local int msPoolWorkerSchedId;
 extern void msPoolWakeWorker(int schedulerID);
 extern void msPoolPendingAdd(int32_t delta);
-extern void msAwaitGroupExpire(struct msAwaitGroup* g);  /* awaitGroup.c */
 void msSettleWorkerWork(void);  /* std/core/promise/dispatch.cms */
 
 void msReleaseEnvOnLoop(void* env) {
@@ -452,327 +449,6 @@ void msDispatcherCloseIo(msDispatcher* d) {
 	if (d->iocp != NULL) { CloseHandle(d->iocp); d->iocp = NULL; }
 }
 
-#else
-/* POSIX: MPSC queue for cross-thread completion + wake-only self-pipe.
- * Pony parity: lock-free queue replaces pipe for data delivery (100x faster).
- * The pipe now carries only 1-byte wake signals (no framing issues). */
-
-#include "runtime/actor/mailbox.h"
-
-/* A loop's completion channel: the MPSC its drain pops and the wake-only
- * self-pipe its selector watches. The main thread owns gMainChannel and every
- * pool worker that publishes a future owns one of its own, so a future's
- * callbacks run on the thread whose code published it (ULTRALOCK A1). */
-typedef struct msLoopChannel {
-	msMpscQueue queue;
-	int wake[2];
-	msTimerHeap timers;
-	int workerSchedId;
-	struct msLoopChannel* nextWorker;
-} msLoopChannel;
-
-static msLoopChannel gMainChannel = { .wake = {-1, -1} };
-static bool gCompletionQueueInited = false;
-static pthread_once_t gQueueOnce = PTHREAD_ONCE_INIT;
-extern _Thread_local msLoopChannel* msLoopWorkerChannel;  /* std/core/promise/loop.cms */
-static _Atomic(msLoopChannel*) gWorkerChannels = NULL;
-
-static void msLoopChannelOpen(msLoopChannel* c) {
-	if (c->wake[0] < 0) {
-		pipe(c->wake);
-		for (int i = 0; i < 2; i++) {
-			fcntl(c->wake[i], F_SETFL, fcntl(c->wake[i], F_GETFL) | O_NONBLOCK);
-		}
-	}
-	msMpscInit(&c->queue);
-}
-
-static void msInitQueueOnce(void) {
-	msArmExitDrain();
-	msLoopChannelOpen(&gMainChannel);
-	gCompletionQueueInited = true;
-}
-void msEnsureWakePipe(void);
-
-/* The channel of the calling thread's loop. A pool worker opens its own the
- * first time it publishes a future or runs a loop, and pumps it in every wait
- * (msWorkerLoopPump).
- *
- * Worker channels are never freed: a future a serving thread published may be
- * released into its channel from any thread at any time, so the channel lives
- * as long as the process, reachable from gWorkerChannels for the shutdown drain. */
-static msLoopChannel* msThreadChannel(void) {
-	msEnsureWakePipe();
-	if (!msIsPoolWorker) return &gMainChannel;
-	if (msLoopWorkerChannel == NULL) {
-		msLoopChannel* c = (msLoopChannel*)msMemAlloc0(sizeof(msLoopChannel));
-		c->wake[0] = c->wake[1] = -1;
-		c->workerSchedId = msPoolWorkerSchedId;
-		msLoopChannelOpen(c);
-		msLoopChannel* head = atomic_load_explicit(&gWorkerChannels, memory_order_relaxed);
-		do {
-			c->nextWorker = head;
-		} while (!atomic_compare_exchange_weak_explicit(&gWorkerChannels, &head, c, memory_order_release, memory_order_relaxed));
-		msLoopWorkerChannel = c;
-		if (msLoopDispatcher != NULL && msLoopDispatcher->selector != NULL) {
-			msSelectorRegister(msLoopDispatcher->selector, c->wake[0], MS_EVENT_READ, NULL);
-		}
-	}
-	return msLoopWorkerChannel;
-}
-
-void* msLoopCompletionQueue(void) {
-	return msIsPoolWorker ? msThreadChannel() : NULL;
-}
-
-msTimerHeap* msWorkerTimers(void) {
-	return &msThreadChannel()->timers;
-}
-msTimerHeap* msWorkerTimerHeapAfter(msTimerHeap* heap) {
-	msLoopChannel* c = heap == NULL ? atomic_load_explicit(&gWorkerChannels, memory_order_acquire)
-		: ((msLoopChannel*)((char*)heap - offsetof(msLoopChannel, timers)))->nextWorker;
-	return c == NULL ? NULL : &c->timers;
-}
-
-static msLoopChannel* msChannelOf(void* queue) {
-	msEnsureWakePipe();
-	return queue != NULL ? (msLoopChannel*)queue : &gMainChannel;
-}
-
-static void msChannelCount(msLoopChannel* c, int32_t messages) {
-	if (c != &gMainChannel) msPoolPendingAdd(messages);
-}
-
-static bool msChannelIsOwn(msLoopChannel* c) {
-	if (c == msLoopWorkerChannel) return true;
-	return c == &gMainChannel && !msIsPoolWorker && msIsLoopThread();
-}
-
-static void msChannelWake(msLoopChannel* c) {
-	if (msChannelIsOwn(c)) {
-		msLoopOwnWoken = true;
-		return;
-	}
-	if (c->wake[1] >= 0) {
-		char b = 1;
-		(void)write(c->wake[1], &b, 1);
-	}
-	if (c != &gMainChannel && c != msLoopWorkerChannel) msPoolWakeWorker(c->workerSchedId);
-}
-
-/* Push a future completion to the MPSC queue + wake the selector, from a
- * worker thread; the dispatcher drains the queue and fires callbacks. No incref
- * here: the owner thread already took the queue's in-flight ref at submit time (msSpawn /
- * msSpawnInto / msAwaitGroupSetDoneFut), before the future could become
- * visible-as-finished. That ordering closes the publish->push UAF window —
- * the worker publishes `finished` then pushes, and between those an owner
- * observing `finished` could free the future before a push-time incref ran.
- * The submit-time ref makes the owner's msDecRefIsLast see rc>=1 (not last),
- * so it can't free until the dispatcher drain's msFutureDrcDestroy runs. */
-void msCompletionQueuePushOwned(void* fut, bool isFail, void* error) {
-    if (msCompletionOnActor(fut)) return;
-    msLoopChannel* c = msChannelOf(((msFutureBase*)fut)->completionQueue);
-    msMessage* msg = msMsgAlloc(/*kind=*/isFail ? -1 : 0, /*replyFut=*/fut);
-    msMsgSetPtr(msg, 0, error);
-    msChannelCount(c, 1);
-    msMpscPush(&c->queue, msg);
-    /* Always wake — no amortization. Two writers (actor send + spawn completion)
-     * sharing one flag caused missed wakes and 500ms selector stalls. The wake
-     * pipe absorbs duplicates (64KB buffer, 1 byte each, drained in bulk). */
-    msChannelWake(c);
-}
-
-/* Amendment H: batch release — push N deferred decrefs as a chain with one
- * atomic exchange (msMpscPushChain). Called by msFutureReleaseFlush at batch
- * boundaries. Each message has kind=-2 (release: decref only, no callback).
- * The dispatcher drain processes them single-threaded, serializing with the
- * drain decref — no race on the rc field, no atomic needed. */
-void msCompletionQueuePushReleaseBatch(void** futs, int count) {
-    int i = 0;
-    while (i < count) {
-        if (futs[i] == NULL) { i++; continue; }
-        void* queue = ((msFutureBase*)futs[i])->completionQueue;
-        msMessage* first = NULL;
-        msMessage* last = NULL;
-        int32_t messages = 0;
-        for (; i < count && (futs[i] == NULL || ((msFutureBase*)futs[i])->completionQueue == queue); i++) {
-            if (futs[i] == NULL) continue;
-            msRefuseActorOwnedOnChannel(futs[i], "a deferred release");
-            msMessage* msg = msMsgAlloc(/*kind=*/-2, /*replyFut=*/futs[i]);
-            messages++;
-            if (last != NULL) {
-                atomic_store_explicit(&last->next, msg, memory_order_relaxed);
-            } else {
-                first = msg;
-            }
-            last = msg;
-        }
-        msLoopChannel* c = msChannelOf(queue);
-        msChannelCount(c, messages);
-        msMpscPushChain(&c->queue, first, last);
-        msChannelWake(c);
-    }
-}
-
-/* A failed future noted off its owner thread: the owner adopts it (kind=-4) before the
- * release the poster queues behind it, so the in-flight ref still holds the future. */
-__attribute__((noinline)) static void msChannelPostOne(void* queue, int32_t kind, void* p) {
-    msLoopChannel* c = msChannelOf(queue);
-    msMessage* msg = msMsgAlloc(kind, /*replyFut=*/p);
-    msChannelCount(c, 1);
-    msMpscPush(&c->queue, msg);
-    msChannelWake(c);
-}
-
-void msCompletionQueuePushOrphanNote(void* fut) {
-    msRefuseActorOwnedOnChannel(fut, "an orphan note");
-    msChannelPostOne(((msFutureBase*)fut)->completionQueue, /*kind=*/-4, fut);
-}
-
-void msCompletionQueuePushEnvRelease(void* env, void* ownerQueue) {
-    if (env == NULL) return;
-    msChannelPostOne(ownerQueue, /*kind=*/-3, env);
-}
-
-/* Ensure wake pipe + MPSC queue are initialized (called by actor init).
- * Separate from msGetDispatcher because actors may send messages before
- * any await/event-loop code runs — the wake pipe must exist for those
- * early sends to signal correctly. */
-void msEnsureWakePipe(void) {
-    pthread_once(&gQueueOnce, msInitQueueOnce);
-}
-
-/* Get the read end of the wake pipe fd.
- * Used by HTTP async event loops to register with their own selector,
- * so spawn completions can wake the HTTP selector (not just the dispatcher's). */
-int32_t msGetWakePipeFd(void) {
-    return msThreadChannel()->wake[0];
-}
-
-/* Wake event loop from another thread (Pony-style: unpark scheduler).
- * Used by actor subsystem when scheduling work on the main thread.
- * Always writes (no amortization) — same rationale as msCompletionQueuePushOwned. */
-void msActorWakeEventLoop(void) {
-    msChannelWake(&gMainChannel);
-}
-
-/* Drain all pending completions from the MPSC queue.
- * Fires callbacks on the dispatcher thread (correct thread for async steppers). */
-static bool msChannelDrain(msLoopChannel* c) {
-    bool didWork = false;
-    msMessage* msg;
-    while ((msg = msMpscPop(&c->queue)) != NULL) {
-        if (c != &gMainChannel) msWorkerTakenWork++;
-        void* fut = msg->replyFuture;
-        /* Don't free msg — it's the queue's new tail/stub (Vyukov MPSC invariant).
-         * It gets freed on the NEXT pop when a newer message takes its place. */
-        if (msg->kind == -3) {
-            /* Deferred env release — decref only, no callback.
-             * Pushed by spawn workers to avoid cross-thread rc races on closure
-             * environments. Processed single-threaded on the dispatcher.
-             * TypeInfo.destroyFn handles $up (dollarup_) decref — generated by
-             * destructorLifting when $up is typed as Ref<parentEnvType>. */
-            msReleaseEnvOnLoop(fut);
-        } else if (msg->kind == -2) {
-            /* Amendment H: deferred release — decref only, no callback.
-             * Both this and the drain decref run on the dispatcher thread. */
-            if (fut != NULL) msFutureDrcDestroy(fut);
-        } else if (msg->kind == -4) {
-            msAdoptOrphanFailure(fut);
-        } else if (msg->kind != -1 && msg->kind != 0) {
-            msErrorf("internal: unknown completion kind %d\n", (int)msg->kind);
-            abort();
-        } else if (fut != NULL) {
-            /* Fire callbacks for BOTH success and failure — the worker pre-set
-             * value/error/failed/finished (Step 1), mirroring the Windows IOCP path.
-             * msFutureFail here would hit its finished-guard and strand async
-             * steppers awaiting a failed spawn (I15). Every isFail producer MUST
-             * pre-set failed/error/finished before pushing. */
-            msFutureEndLend((msFutureBase*)fut);
-            msFutureFireCallbacks((msFutureBase*)fut);
-            msFutureDrcDestroy(fut);  /* release the queue's in-flight ref (paired with push incref) */
-        }
-        didWork = true;
-    }
-    return didWork;
-}
-
-/* Each channel has one consumer, its owner: a pool worker never pops the main
- * channel beside the main thread. */
-bool msCompletionQueueDrain(void) {
-    msEnsureWakePipe();
-    if (msIsPoolWorker) return msLoopWorkerChannel != NULL && msChannelDrain(msLoopWorkerChannel);
-    return msChannelDrain(&gMainChannel);
-}
-
-/* A push into the thread's own channel sends no wake (msChannelWake), so a worker
- * reads its channel before it parks. */
-bool msWorkerLoopPending(void) {
-    if (msLoopWorkerChannel != NULL
-        && atomic_load_explicit(&msLoopWorkerChannel->queue.tail->next, memory_order_acquire) != NULL) return true;
-    return msLoopHasReadyWork();
-}
-
-bool msWorkerLoopPump(void) {
-    bool io = msWorkerIoPending();
-    if (msLoopWorkerChannel == NULL && !io) return false;
-    const msTaskFrame* frame = msPoolFrameSwap(NULL);
-    msActor* actor = msActorStepOut();
-    bool didWork = io && msWorkerEnginePoll(0) > 0;
-    if (msLoopWorkerChannel != NULL) {
-        char buf[64];
-        while (read(msLoopWorkerChannel->wake[0], buf, sizeof(buf)) > 0) {}
-        if (msChannelDrain(msLoopWorkerChannel)) didWork = true;
-        if (msLoopWorkerChannel->timers.len > 0) (void)msProcessTimers(msGetDispatcher(), &didWork);
-    }
-    if (msLoopDispatcher != NULL) msProcessCallbacks(msLoopDispatcher, &didWork);
-    msFutureReleaseFlush();
-    msSettleWorkerWork();
-    msActorStepBack(actor);
-    msPoolFrameSwap(frame);
-    return didWork;
-}
-
-int msWorkerTimerDelayMs(void) {
-    if (msLoopWorkerChannel == NULL || msLoopWorkerChannel->timers.len == 0) return -1;
-    return msNextTimerDelayMs();
-}
-
-/* Pool shutdown, after every worker has joined: the main thread is the only
- * thread left, so it drains what was still queued for a serving thread's loop. */
-bool msCompletionQueueDrainAll(void) {
-    bool didWork = msCompletionQueueDrain();
-    for (msLoopChannel* c = atomic_load_explicit(&gWorkerChannels, memory_order_acquire); c != NULL; c = c->nextWorker) {
-        if (msChannelDrain(c)) didWork = true;
-        if (c->timers.live == 0 && c->timers.len > 0) (void)msProcessTimersIn(msLoopDispatcher, &c->timers, &didWork);
-    }
-    return didWork;
-}
-
-void msDispatcherWatchIoEngine(int engineFd, msIoPollFn poll) {
-	if (msIsPoolWorker) {
-		msLoopNoteIoEngine(-1, poll);
-		return;
-	}
-	if (engineFd < 0) return;
-	msDispatcher* d = msGetDispatcher();
-	if (d->selector == NULL) return;
-	if (msSelectorRegister(d->selector, engineFd, MS_EVENT_READ, NULL) < 0) {
-		msErrorf("internal: the dispatcher selector cannot watch the io engine fd %d: %s\n", engineFd, strerror(errno));
-		abort();
-	}
-	msLoopNoteIoEngine(engineFd, poll);
-}
-
-void msDispatcherCloseIo(msDispatcher* d) {
-	if (d->selector != NULL) msSelectorDestroy(d->selector);
-	if (gMainChannel.wake[0] >= 0) { close(gMainChannel.wake[0]); gMainChannel.wake[0] = -1; }
-	if (gMainChannel.wake[1] >= 0) { close(gMainChannel.wake[1]); gMainChannel.wake[1] = -1; }
-	if (gCompletionQueueInited) { msMpscDestroy(&gMainChannel.queue); gCompletionQueueInited = false; }
-}
-
-#endif /* _WIN32 */
-
 /* Amendment H (Windows mirror of msCompletionQueuePushEnvRelease): deferred
  * closure-env release. Spawn workers must not decref the closure env on their
  * own thread — the env's rc field is non-atomic and races the owning thread's
@@ -780,7 +456,6 @@ void msDispatcherCloseIo(msDispatcher* d) {
  * struct spawns). POSIX routes the release through the completion queue so it
  * runs single-threaded on the dispatcher drain; post the same kind=-3 message
  * through the IOCP here. POSIX keeps its native queue path. */
-#ifdef _WIN32
 void msPostEnvRelease(void* env) {
 	HANDLE iocp = msFirstLoopIocp();
 	if (iocp == NULL) {
@@ -797,11 +472,7 @@ void msPostEnvRelease(void* env) {
 	msg->kind = -3;
 	PostQueuedCompletionStatus(iocp, 0, 0, (LPOVERLAPPED)msg);
 }
-#else
-void msPostEnvRelease(void* env) {
-	msCompletionQueuePushEnvRelease(env, NULL);
-}
-#endif
+#endif /* _WIN32 */
 
 #endif /* !MSOS_BARE && !MSOS_WASM && !MSOS_EMCC */
 
