@@ -359,6 +359,32 @@ three handle checks and drop the site.
   code also reaches it …` / `keep module state only JS-side code uses in a module without @wasm
   functions` (pin `refusedSharedStateBeside`, red on `b0f951fdd31`; the split builds and prints `2
   3`, pin `moduleStateSplit`; rtx, 2026-12-07).
+- **The module-state refusal follows every way wasm-placed code runs other code** (2026-12-08).
+  It followed only plain calls and identifiers, so a `@wasm` function that constructed a class whose
+  constructor or field initializer wrote a module variable, called a method an override writes it
+  through, or used a user operator that writes it built mixed and printed `1 0` beside a JS-side
+  reader, where C and all-JS printed `1 1` (122ca377090, rtx). The reach (`sendable.ms`
+  `edgeUnits`) now takes a `new` as its constructor, its instance field initializers and its parent
+  chain (`effects.ms` `constructionUnits`, `constructionParent`, the units the effect engine walks
+  for a construction), a method call as the method and its overriders (`overridersOf`), and a user
+  operator as its routine; texts name the path (`… through 'C.constructor' …`, `through '+'`,
+  `through 'm'`). Generic code is followed through its declaration: `new G<int32>()` reaches the
+  constructor and initializers of `G`, an instance of a generic function or method counts its
+  declaration as reached, so JS-side code calling another instance of it is refused, and a generic
+  body the checker has not checked yet (it checks one when it is instantiated) is read for module
+  state by the name binder generic bodies already use (`genericBodyOutsideReads`). Before, on
+  d87e5cdf672a, JS-side code calling `g<int32>()` that writes state a `@wasm` function also writes
+  built, and a wasm-only method of a generic class was refused as running on the JS side. Hooks stay
+  out, because they do not run on all-JS. Pins `wasmmix/programs/refusedSharedStateConstruct`,
+  `…ConstructField`, `…Operator`, `…Override`, `…Cross`, `refusedSharedStateGenericJs` and
+  `refusedSharedStateGenericNew` fail on the old compiler (0/5 on 122ca377090, 0/2 on
+  d87e5cdf672a) and pass on the candidate; `genericStateWasmOnly` (state only wasm uses, through two
+  instances of a generic function and a generic class's constructor and method) prints `127 575` on
+  every column, red on d87e5cdf672a. A matrix of 18 probes on the candidate (default parameters, a
+  parameter property, a getter, generic functions, methods and classes, each with and without a
+  JS-side reader) refuses every shared form and builds every wasm-only one; rtx, 2026-12-08. Still
+  refused as before: a static field whose initializer calls a function that writes module state,
+  even when only wasm reads the field, because the initializer runs at module init on the JS side.
 - **A module's top-level code runs on the JS side only** (2026-11-13). The JS prelude calls the
   wasm half's `MsMain()`, which runs every alive module's `__Init000`, and the child build rooted
   every top-level statement, so a `console.log` at the top of a module with `@wasm` functions, or of
@@ -449,8 +475,9 @@ three handle checks and drop the site.
   (overloads have no single boundary form), so the plan is the same on every build (three builds
   of a file with four such externs gave three different `app.js` on the installed `98e1d514443`,
   one on the candidate; before, one overload of a pair was bound and code calling the other
-  stopped the child with `Argument type mismatch in 'f'`, now code naming either stops it with
-  `Undefined variable 'f'`, as for the other unbound externs, rtx, 2026-12-06); the child checks the
+  stopped the child with `Argument type mismatch in 'f'`, then code naming either stopped it with
+  `Undefined variable 'f'`, rtx, 2026-12-06; since 2026-12-07 each overload JS-side code names gets
+  the throwing declaration described below, pin `jsOnlyStubOverload`); the child checks the
   JS-side code that names it, and its dead-code elimination drops that code. Pin
   `wasmmix/programs/jsOnlyNamedJsSide` (a function, a typed and an inferred initializer, an import
   from a `when (js)` module and one from a `.jms` file): on a candidate of main `b4d1e47312a` its
