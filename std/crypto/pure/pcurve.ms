@@ -12,7 +12,7 @@
  */
 
 import {
-	Limbs, CurveMath, zeroLimbs, select, nonzero, mul, square, add, sub, opp, half, equal,
+	Limbs, Modulus, CurveMath, zeroLimbs, select, nonzero, mul, square, add, sub, opp, half, equal,
 	invert, pow, fromBytes, toBytes, toMontgomery, fromMontgomery,
 } from "./montgomery";
 import { declassify, wipeBytes } from "./secret";
@@ -575,6 +575,41 @@ export function doubleBaseXMatches(cm: Readonly<CurveMath>, a: Readonly<uint8[]>
 	if (carry != 0) return false;
 	const rn = fromBytes(f, sum, 0);
 	return rn != null && equal(f, mul(f, rn as Limbs, z2), x);
+}
+
+function squareTimes(md: Readonly<Modulus>, a: Limbs, times: int32): Limbs {
+	let r = a;
+	for (let i = 0; i < times; i++) r = square(md, r);
+	return r;
+}
+
+/**
+ * The inverse modulo the group order of a Montgomery-form `a`, 0 for 0, in constant time. P-256 takes the
+ * reference's addition chain for n - 2 (a table of 14 small powers, 2^32 - 1, then 27 steps of squarings and
+ * one multiplication), 12 squarings and 13 multiplications fewer than `invert`; P-384 takes `invert`.
+ */
+export function invertOrder(cm: Readonly<CurveMath>, a: Limbs): Limbs {
+	const o = cm.order;
+	if (o.words != 8) return invert(o, a);
+	const x10 = square(o, a);
+	const x11 = mul(o, a, x10);
+	const x101 = mul(o, x11, x10);
+	const x111 = mul(o, x101, x10);
+	const x1010 = square(o, x101);
+	const x1111 = mul(o, x1010, x101);
+	const x10101 = mul(o, square(o, x1010), a);
+	const x101010 = square(o, x10101);
+	const x101111 = mul(o, x101010, x101);
+	const x6 = mul(o, x101010, x10101);
+	const x8 = mul(o, squareTimes(o, x6, 2), x11);
+	const x16 = mul(o, squareTimes(o, x8, 8), x8);
+	const x32 = mul(o, squareTimes(o, x16, 16), x16);
+	const table = [a, x10, x11, x101, x111, x1010, x1111, x10101, x101010, x101111, x6, x8, x16, x32];
+	const squarings: Readonly<int32[]> = [32, 6, 5, 4, 5, 5, 4, 3, 3, 5, 9, 6, 2, 5, 6, 5, 4, 5, 5, 3, 10, 2, 5, 5, 3, 7, 6];
+	const powers: Readonly<int32[]> = [13, 9, 4, 2, 6, 7, 3, 3, 3, 4, 9, 6, 0, 0, 6, 4, 4, 4, 3, 2, 9, 2, 2, 2, 0, 7, 6];
+	let r = mul(o, squareTimes(o, x32, 64), x32);
+	for (let i = 0; i < squarings.length; i++) r = mul(o, squareTimes(o, r, squarings[i]), table[powers[i]]);
+	return r;
 }
 
 /** The affine coordinates as plain big-endian bytes, x then y; null for the identity. */

@@ -4,7 +4,7 @@ import {
 } from "./montgomery";
 import {
 	CurveMath, Point, Jacobian, Affine, basePoint, identity, isIdentity, dbl, addPoints, neg, mulSecret, mulBase, mulDoubleBasePublic,
-	doubleBaseXMatches, affineBytes, decodePoint, toJacobian, fromJacobian, jdbl, jadd, jaddAffine, baseWindowBits, encodePoint, sqrt, isSquare, p256Math, p384Math,
+	doubleBaseXMatches, invertOrder, affineBytes, decodePoint, toJacobian, fromJacobian, jdbl, jadd, jaddAffine, baseWindowBits, encodePoint, sqrt, isSquare, p256Math, p384Math,
 } from "./pcurve";
 import { encodeHex } from "../../core/encoding";
 when (js) {
@@ -377,6 +377,28 @@ test "the x comparison of a double-base sum accepts r = x mod n, accepts r = x -
 		assert found > 0;
 		assert !doubleBaseXMatches(cm, one, neg(cm, g), one, one);
 		assert !doubleBaseXMatches(cm, one, identity(cm), one, one);
+	}
+}
+
+test "the order inversion equals the exponentiation by n - 2 for 0, 1, n - 1, edge and random scalars, and multiplies back to one" {
+	for (const cm of [p256Math, p384Math]) {
+		const size = 4 * cm.field.words;
+		const o = cm.order;
+		const scalars = edgeScalars(cm);
+		for (let i = 0; i < 24; i++) {
+			const k = new Array<uint8>(size);
+			for (let j = 1; j < size; j++) k[j] = nextByte();
+			scalars.push(k);
+		}
+		for (const k of scalars) {
+			const v = fromBytes(o, k, 0);
+			if (v == null) continue;
+			const a = toMontgomery(o, v as Limbs);
+			const got = invertOrder(cm, a);
+			assert equal(o, got, invert(o, a)), `${size} ${encodeHex(k)}`;
+			if (equal(o, a, zeroLimbs())) continue;
+			assert equal(o, mul(o, a, got), o.one), `${size} ${encodeHex(k)} times its inverse`;
+		}
 	}
 }
 
