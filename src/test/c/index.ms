@@ -145,6 +145,7 @@ import "./exportedModuleLetEmit";
 import "./noInitLocalEmit";
 import "./exportedStructEmit";
 import "./rewrittenTypeKeys";
+import "./unitBuildRaises";
 import "./preludeComptime";
 import "./heldMemberPlaces";
 import "./unitBuildIdentity";
