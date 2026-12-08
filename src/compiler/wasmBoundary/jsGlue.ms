@@ -1,5 +1,119 @@
+import { BoundaryKind } from "./boundaryKinds";
+import { BoundaryErrorClass, BoundaryLeaf, STD_ERROR_LEAVES, leafLiteral } from "./manifest";
+
 export function quoted(s: string): string {
 	return "\"" + s.replaceAll("\\", "\\\\").replaceAll("\"", "\\\"") + "\"";
+}
+
+function jsFromWire(kind: BoundaryKind, expr: string): string {
+	return match (kind) {
+		BoundaryKind.Bool => `${expr} !== 0`,
+		BoundaryKind.I8 => `(${expr} << 24) >> 24`,
+		BoundaryKind.I16 => `(${expr} << 16) >> 16`,
+		BoundaryKind.U8 => `${expr} & 255`,
+		BoundaryKind.U16 => `${expr} & 65535`,
+		BoundaryKind.U32 => `${expr} >>> 0`,
+		BoundaryKind.U64 => `BigInt.asUintN(64, ${expr})`,
+		BoundaryKind.String
+			| BoundaryKind.I32
+			| BoundaryKind.I64
+			| BoundaryKind.F32
+			| BoundaryKind.F64 => expr,
+		_ => {
+			throw new Error("internal: an error class carries a field of boundary kind " + BoundaryKind[kind]);
+		},
+	};
+}
+
+function errorReadValue(leaf: BoundaryLeaf): string {
+	if (leaf.error == true) return leaf.nullable ? "r.ne()" : "r.e()";
+	if (leaf.nullable) return `r.z((x) => ${jsFromWire(leaf.kind, "x")})`;
+	return jsFromWire(leaf.kind, "r.v()");
+}
+
+function errorWireOf(kind: BoundaryKind): string {
+	if (kind == BoundaryKind.String) return "s";
+	if (kind == BoundaryKind.I64 || kind == BoundaryKind.U64) return "j";
+	if (kind == BoundaryKind.F32 || kind == BoundaryKind.F64) return "d";
+	return "i";
+}
+
+function errorWriteLeaf(leaf: BoundaryLeaf, v: string): string {
+	if (leaf.error == true) return `w.e(${v});`;
+	const wire = errorWireOf(leaf.kind);
+	const zero = leaf.kind == BoundaryKind.String ? "\"\"" : wire == "j" ? "0n" : "0";
+	const wired = (x: string): string => leaf.kind == BoundaryKind.Bool ? `(${x} ? 1 : 0)` : x;
+	if (!leaf.nullable) return `w.${wire}(${wired(v)});`;
+	return `w.i(${v} == null ? 0 : 1); w.${wire}(${wired(`(${v} ?? ${zero})`)});`;
+}
+
+function errorEntryLines(ref: string, leaves: BoundaryLeaf[]): string[] {
+	const values = leaves.map((leaf) => errorReadValue(leaf));
+	const writes = leaves.map((leaf) => errorWriteLeaf(leaf, `e.${leaf.path.join(".")}`));
+	return [
+		`\t\t{ c: ${ref}, rd: (r, o) => Object.assign(o, ${leafLiteral(leaves, values, 0)}), wr: (w, e) => { ${writes.join(" ")} } },`,
+	];
+}
+
+function errorGlueLines(classes: BoundaryErrorClass[]): string[] {
+	const stdWrite = "(w, e) => { w.s(String(e?.message ?? e)); w.s(String(e?.name ?? \"Error\")); }";
+	const stdValues = STD_ERROR_LEAVES.map((leaf) => errorReadValue(leaf));
+	const lines = [
+		"const __msbEx = [];",
+		"function __msbExRead() {",
+		"\tconst a = __msbEx.splice(0, __msbEx.length);",
+		"\tlet k = 0;",
+		"\treturn {",
+		"\t\tv() { return a[k++]; },",
+		"\t\tz(f) { const g = a[k++]; const x = a[k++]; return g !== 0 ? f(x) : null; },",
+		"\t\te() { k++; return __msbErrNext(this); },",
+		"\t\tne() { return a[k++] !== 0 ? __msbErrNext(this) : null; },",
+		"\t};",
+		"}",
+		"function __msbErrNext(r) {",
+		"\tconst k = r.v();",
+		"\tconst t = __msbErrs()[k];",
+		"\tif (t === undefined) throw new Error(\"internal: wasm sent an error of class \" + k + \" that the glue has no entry for\");",
+		"\treturn t.rd(r, t.c === null ? new Error() : Object.create(t.c.prototype));",
+		"}",
+		"let __msbErrT = null;",
+		"function __msbErrs() {",
+		"\treturn __msbErrT ??= [",
+		`\t\t{ c: null, rd: (r, o) => Object.assign(o, ${leafLiteral(STD_ERROR_LEAVES, stdValues, 0)}), wr: ${stdWrite} },`,
+	];
+	for (const cls of classes) {
+		if (cls.jsRef == "") {
+			throw new Error(`internal: error class '${cls.name}' of '${cls.modulePath}' has no JS name`);
+		}
+		for (const l of errorEntryLines(cls.jsRef, cls.leaves)) lines.push(l);
+	}
+	for (const l of [
+		"\t];",
+		"}",
+		"const __msbW = {",
+		"\ti(v) { __msbMod._msb_exw_i(v); },",
+		"\tj(v) { __msbMod._msb_exw_j(v); },",
+		"\td(v) { __msbMod._msb_exw_d(v); },",
+		"\ts(v) { const p = __msbEncOwned(v); __msbMod._msb_exw_s(p, __msbLen); },",
+		"\te(v) { if (v == null) { this.i(0); return; } this.i(1); __msbErrPut(v); },",
+		"};",
+		"function __msbErrPut(e) {",
+		"\tconst t = __msbErrs();",
+		"\tlet k = 0;",
+		"\tif (e !== null && typeof e === \"object\") {",
+		"\t\tfor (let p = Object.getPrototypeOf(e); p !== null && k === 0; p = Object.getPrototypeOf(p)) {",
+		"\t\t\tfor (let i = 1; i < t.length; i++) if (t[i].c.prototype === p) { k = i; break; }",
+		"\t\t}",
+		"\t}",
+		"\t__msbW.i(k);",
+		"\tt[k].wr(__msbW, e);",
+		"}",
+		"function __msbErrSend(e) {",
+		"\t__msbMod._msb_exw_reset();",
+		"\t__msbErrPut(e);",
+		"}",
+	]) lines.push(l);
+	return lines;
 }
 
 const GLUE = [
@@ -526,12 +640,11 @@ const WAIT_METHODS = [
 	"\t\t\t}, (e) => this.lost(id, k, e));",
 	"\t\t},",
 	"\t\tlost(id, k, e) {",
-	"\t\t\tconst m = String(e?.message ?? e);",
 	"\t\t\tthis.back(() => {",
-	"\t\t\t\tpending = [e, m];",
+	"\t\t\t\tpending = e;",
 	"\t\t\t\tthis.dirty = true;",
-	"\t\t\t\tconst b = __msbEncOwned(m);",
-	"\t\t\t\t__msbMod[\"_msb_lost_\" + k](id, b, __msbLen);",
+	"\t\t\t\t__msbErrSend(e);",
+	"\t\t\t\t__msbMod[\"_msb_lost_\" + k](id);",
 	"\t\t\t});",
 	"\t\t},",
 	"\t\tback(f) {",
@@ -592,6 +705,7 @@ export function preludeFor(
 	waits: boolean = false,
 	objects: boolean = false,
 	wrappers: string[] = [],
+	errorClasses: BoundaryErrorClass[] = [],
 ): string {
 	const tagged = keeps && dev;
 	const tableFull = `boundary table full: ${SLOT_CAP} live entries`;
@@ -620,7 +734,7 @@ export function preludeFor(
 		? GLUE.concat(views).concat(CHECK_GLUE)
 		: GLUE.concat(views);
 	const aliased = aliasing ? base.concat(ALIAS_GLUE) : base;
-	const glue = handles ? aliased.concat(HANDLE_GLUE) : aliased;
+	const glue = (handles ? aliased.concat(HANDLE_GLUE) : aliased).concat(errorGlueLines(errorClasses));
 	const factory = `(await import(${quoted(wasmModuleUrl)})).default`;
 	return [
 		"const __msb = (() => {",
@@ -687,14 +801,24 @@ export function preludeFor(
 		"\t\tdie(e) { if (!dead) { dead = true; cause = e; this.lent = Infinity; } return e; },",
 		"\t\tfail(e, z) {",
 		"\t\t\tif (dead) throw e;",
-		"\t\t\tconst m = String(e?.message ?? e);",
-		"\t\t\tpending = [e, m];",
+		"\t\t\tpending = e;",
 		"\t\t\tthis.dirty = true;",
-		"\t\t\tconst b = __msbEncOwned(m);",
-		"\t\t\t__msbMod._msb_fail(b, __msbLen);",
+		"\t\t\t__msbErrSend(e);",
+		"\t\t\t__msbMod._msb_fail();",
 		"\t\t\treturn z;",
 		"\t\t},",
-		"\t\tescape(p, n) { escaped = __msbDec(p >>> 0, n); this.dirty = true; },",
+		"\t\tex(v) { __msbEx.push(v); },",
+		"\t\texs(p, n) { __msbEx.push(__msbDec(p >>> 0, n)); },",
+		"\t\texend(m) {",
+		"\t\t\tconst r = __msbExRead();",
+		"\t\t\tthis.dirty = true;",
+		"\t\t\tif (m === 0) { escaped = { e: __msbErrNext(r) }; return; }",
+		"\t\t\tconst o = pending;",
+		"\t\t\tpending = null;",
+		"\t\t\tif (o === null) throw new Error(\"internal: wasm rethrew a JS error the glue no longer holds\");",
+		"\t\t\t__msbErrs()[r.v()].rd(r, o);",
+		"\t\t\tescaped = { e: o };",
+		"\t\t},",
 		"\t\ttAt: Infinity,",
 		"\t\ttid: undefined,",
 		"\t\twake(d) {",
@@ -724,11 +848,11 @@ export function preludeFor(
 		"\t\t\t});",
 		"\t\t},",
 		"\t\tsettle(id, ok) {",
-		"\t\t\tconst p = pending;",
-		"\t\t\tconst m = escaped;",
+		"\t\t\tconst x = escaped;",
 		"\t\t\tpending = null;",
 		"\t\t\tescaped = null;",
-		"\t\t\tthis.done.push(id, ok !== 0 ? null : p !== null && p[1] === m ? p[0] : new Error(m));",
+		"\t\t\tif (ok === 0 && x === null) throw new Error(\"internal: a wasm future rejected with no error recorded\");",
+		"\t\t\tthis.done.push(id, ok !== 0 ? null : x.e);",
 		"\t\t},",
 		"\t\tflush() {",
 		"\t\t\tconst d = this.done;",
@@ -757,12 +881,11 @@ export function preludeFor(
 		...FN_METHODS,
 		"\t\tleave() {",
 		"\t\t\tthis.dirty = false;",
-		"\t\t\tconst p = pending;",
 		"\t\t\tpending = null;",
 		"\t\t\tif (escaped === null) return;",
-		"\t\t\tconst m = escaped;",
+		"\t\t\tconst x = escaped;",
 		"\t\t\tescaped = null;",
-		"\t\t\tthrow p !== null && p[1] === m ? p[0] : new Error(m);",
+		"\t\t\tthrow x.e;",
 		"\t\t},",
 		"\t};",
 		"})();",

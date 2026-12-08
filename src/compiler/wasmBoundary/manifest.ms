@@ -20,6 +20,7 @@ import {
 	lifecycleHookOp,
 } from "../../checker/context";
 import { lookupInstanceHook } from "../../checker/instantiate";
+import { firstPrivateField } from "../../checker/visibility";
 import { callbackOnlyCalled } from "../../checker/sendable";
 import { hasFlag } from "../../checker/symbol";
 import {
@@ -66,7 +67,23 @@ export interface BoundaryLeaf {
 	kind: BoundaryKind;
 	nullable: boolean;
 	enumOf: BoundaryEnum | null;
+	error?: boolean;
 }
+
+export interface BoundaryErrorClass {
+	name: string;
+	sym: Symbol;
+	modulePath: string;
+	leaves: BoundaryLeaf[];
+	depth: int32;
+	jsRef: string;
+}
+
+function stringLeaf(name: string): BoundaryLeaf {
+	return { path: [name], kind: BoundaryKind.String, nullable: false, enumOf: null };
+}
+
+export const STD_ERROR_LEAVES: BoundaryLeaf[] = [stringLeaf("message"), stringLeaf("name")];
 
 export enum BoundaryMode {
 	Copied,
@@ -232,6 +249,7 @@ export interface Manifest {
 	functions: BoundaryFunction[];
 	errors: BoundaryRefusal[];
 	handles: Symbol[];
+	errorClasses?: BoundaryErrorClass[];
 }
 
 interface Collector {
@@ -876,6 +894,7 @@ function structLeaves(
 	t: Type,
 	path: string[],
 	out: BoundaryLeaf[],
+	errors: boolean = false,
 ): boolean {
 	if (declaresHook(t)) {
 		refuse(
@@ -901,17 +920,34 @@ function structLeaves(
 			out.push({ path: fieldPath, kind: scalar, nullable, enumOf: null });
 		} else if (ft.kind == TypeKind.String) {
 			out.push({ path: fieldPath, kind: BoundaryKind.String, nullable, enumOf: null });
+		} else if (ft.kind == TypeKind.Enum && errors) {
+			refuse(
+				c,
+				"error-enum",
+				fieldWhat,
+				declared,
+				"and an error class carries no enum field across yet: store its "
+					+ "integer value in an int32 field",
+			);
+			ok = false;
 		} else if (ft.kind == TypeKind.Enum) {
 			const e = enumOf(c, fieldWhat, ft);
 			if (e == null) ok = false;
 			else out.push({ path: fieldPath, kind: enumStorage(ft), nullable, enumOf: e });
+		} else if (errors && isStdErrorSym(classSymOf(declared))) {
+			const absent = nullable || peeled(declared).kind == TypeKind.Union;
+			out.push({ path: fieldPath, kind: BoundaryKind.Void, nullable: absent, enumOf: null, error: true });
 		} else if (!nullable && isStructType(ft) && !isMaybeType(ft)) {
-			ok = structLeaves(c, fieldWhat, ft, fieldPath, out) && ok;
+			ok = structLeaves(c, fieldWhat, ft, fieldPath, out, errors) && ok;
 		} else if (isJsKeptFunction(ft)) {
 			refuse(c, "jsfunction-export", fieldWhat, declared, KEPT_EXPORT_WHY);
 			ok = false;
 		} else {
-			const why = heldObjectOf(c, declared) != null
+			const why = errors && isClassTarget(classTargetOf(ft))
+				? "and an error class carries a field of class type only as a std "
+					+ "Error: declare the field as Error, or copy the values it holds "
+					+ "into fields of the error class"
+				: heldObjectOf(c, declared) != null
 				? "and a struct crosses the boundary as a copy of its values, which a "
 					+ "JS object is not: pass it as a separate parameter"
 				: structFieldWhy(ft, nullable);
@@ -1895,6 +1931,56 @@ function setFunctions(
 	return out;
 }
 
+function isStdErrorSym(sym: Symbol | null): boolean {
+	return sym != null && sym!.name == "Error"
+		&& sym!.modulePath.replaceAll("\\", "/").includes("/std/core/system/index.");
+}
+
+function errorDepthOf(t: Type): int32 {
+	let depth: int32 = 0;
+	let at: Type | null = t;
+	while (at != null && depth < 64) {
+		const target = classTargetOf(at!);
+		if (isStdErrorSym(runtimeClassSym(target) ?? target.sym)) return depth;
+		at = classParentOf(target);
+		depth += 1;
+	}
+	return -1;
+}
+
+function errorClassOf(c: Collector, e: ExportedSymInfo): BoundaryErrorClass | null {
+	if (e.sym.symbolKind != SymbolKind.Class || e.sym.symbolType == null) return null;
+	const t = classTargetOf(peeled(e.sym.symbolType!));
+	const depth = errorDepthOf(t);
+	if (depth <= 0) return null;
+	c.fnName = e.name;
+	c.at = e.sym.location;
+	const what = `error class '${e.name}'`;
+	if (declaresHook(t)) {
+		cannotCross(
+			c,
+			"error-hook",
+			`${what} declares a lifecycle hook, and an error crosses as a copy `
+				+ "made field by field that would skip it: move the work out of the "
+				+ "hook",
+		);
+		return null;
+	}
+	const hidden = firstPrivateField(e.sym, t.typeNames);
+	if (hidden != "") {
+		cannotCross(
+			c,
+			"error-private-field",
+			`field '${hidden}' of ${what} is not public, and an error crosses as a `
+				+ "copy of its public fields: make it public",
+		);
+		return null;
+	}
+	const leaves: BoundaryLeaf[] = [];
+	if (!structLeaves(c, what, t, [], leaves, true)) return null;
+	return { name: e.name, sym: e.sym, modulePath: c.modulePath, leaves, depth, jsRef: "" };
+}
+
 export function manifestFor(
 	modulePath: string,
 	entryPath: string,
@@ -1948,7 +2034,14 @@ export function manifestFor(
 			);
 		}
 	}
-	return { functions, errors: c.errors, handles: c.handles };
+	const errorClasses: BoundaryErrorClass[] = [];
+	if (functions.length > 0) {
+		for (const e of exports) {
+			const cls = errorClassOf(c, e);
+			if (cls != null) errorClasses.push(cls!);
+		}
+	}
+	return { functions, errors: c.errors, handles: c.handles, errorClasses };
 }
 
 export interface MemberUse {

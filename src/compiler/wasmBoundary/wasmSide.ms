@@ -8,6 +8,7 @@ import {
 import {
 	BoundaryCallback,
 	BoundaryEnum,
+	BoundaryErrorClass,
 	BoundaryFunction,
 	BoundaryLeaf,
 	BoundaryMember,
@@ -208,7 +209,6 @@ function vecFromLines(kind: BoundaryKind): string[] {
 
 function typedResultLines(classes: string[]): string[] {
 	const lines = [
-		"extern function msHeldCount(p: Ptr<void>): int64;",
 		'@emit("#define msbSameClass(a, b) (msHeader(a)->type == msHeader(b)->type)");',
 		"extern function msbSameClass(a: Ptr<void>, b: Ptr<void>): boolean;",
 		"function msbBufferHeld(b: ArrayBuffer): int64 {",
@@ -537,10 +537,10 @@ function waitLines(calls: BoundaryCallback[]): string[] {
 			`\tresolve(${value});`,
 			"}",
 			`@exportName("msb_lost_${key}")`,
-			`export function msb_lost_${key}(id: int32, ptr: uint32, len: int32): void {`,
+			`export function msb_lost_${key}(id: int32): void {`,
 			`\tconst reject = msbLost_${key}.get(id)!;`,
 			...forget,
-			"\treject(msbStrAdopt(ptr, len));",
+			"\treject(msbRebuilt());",
 			"}",
 		];
 		for (const l of waiter) lines.push(l);
@@ -899,7 +899,7 @@ function guardedExport(
 		for (const l of backs) lines.push("\t\t\t" + l);
 		lines.push("\t\t}");
 	}
-	lines.push("\t\tmsbEscape(e.message);");
+	lines.push("\t\tmsbThrow(e, 0);");
 	if (zero != "") lines.push(`\t\treturn ${zero};`);
 	lines.push("\t}");
 	lines.push("}");
@@ -1139,7 +1139,7 @@ function settledTypeOf(f: BoundaryFunction, prefix: string, modules: string[]): 
 
 function awaitedLines(f: BoundaryFunction, modules: string[]): string[] {
 	const sym = f.exportSymbol;
-	const settles = ["\t\tmsb_settle(msbSlot, 1);", "\t} catch (e) {", "\t\tmsbEscape(e.message);", "\t\tmsb_settle(msbSlot, 0);", "\t}", "}"];
+	const settles = ["\t\tmsb_settle(msbSlot, 1);", "\t} catch (e) {", "\t\tmsbThrow(e, -1);", "\t\tmsb_settle(msbSlot, 0);", "\t}", "}"];
 	if (f.result == BoundaryKind.Void) {
 		return [
 			`async function msbRun_${sym}(msbSlot: int32, msbP: Promise<void>): Promise<void> {`,
@@ -1198,33 +1198,229 @@ function guardedImportJs(name: string, params: string[], call: string): string {
 	return `\t${name}: (${list}) => { try { return ${call}; } ${die} },`;
 }
 
-function escapeLines(): string[] {
-	return [
-		...importLines("msb_esc", "p", "v", false),
-		"function msbEscape(m: string): void {",
-		"\tmsb_esc(msbStrPtr(m), m.asBytes().length);",
-		"}",
-	];
+function errorImportLines(): string[] {
+	const lines: string[] = [];
+	for (const letter of ["i", "j", "f", "d"]) {
+		for (const l of importLines(`msb_ex_${letter}`, letter, "v", false)) lines.push(l);
+	}
+	for (const l of importLines("msb_ex_s", "p", "v", false)) lines.push(l);
+	for (const l of importLines("msb_ex_end", "i", "v", false)) lines.push(l);
+	return lines;
 }
 
-function failureLines(): string[] {
+function errorAliasOf(cls: BoundaryErrorClass, modules: string[]): string {
+	return `msbm${modules.indexOf(cls.modulePath)}_${cls.name}`;
+}
+
+function errorLeafOut(leaf: BoundaryLeaf, v: string, n: int32): string[] {
+	if (leaf.error == true) {
+		if (!leaf.nullable) return ["msb_ex_i(1);", `msbErrOut(${v});`];
+		const t = `msbE${n}`;
+		return [`const ${t} = ${v};`, `if (${t} != null) {`, "\tmsb_ex_i(1);", `\tmsbErrOut(${t});`, "} else {", "\tmsb_ex_i(0);", "}"];
+	}
+	const some = leaf.nullable ? [`msb_ex_i(${v} != null ? 1 : 0);`] : [];
+	if (leaf.kind == BoundaryKind.String) {
+		if (!leaf.nullable) return [`msb_ex_s(msbStrPtr(${v}), ${v}.asBytes().length);`];
+		return [...some, `msb_ex_s(msbStrPtrOrZero(${v}), msbStrBytesOrZero(${v}));`];
+	}
+	const letter = signatureLetter(leaf.kind);
+	const held = leaf.nullable ? `(${v} ?? ${zeroOf(leaf.kind)})` : v;
+	return [...some, `msb_ex_${letter}(${msValueToWire(leaf.kind, held)});`];
+}
+
+interface ErrorLeafIn {
+	stmts: string[];
+	value: string;
+}
+
+function errorLeafIn(leaf: BoundaryLeaf, n: int32): ErrorLeafIn {
+	const v = `msbV${n}`;
+	const f = `msbF${n}`;
+	if (leaf.error == true) {
+		if (!leaf.nullable) return { stmts: ["msbInI();", `const ${v} = msbErrIn();`], value: v };
+		return {
+			stmts: [`const ${f} = msbInI();`, `let ${v}: Error | null = null;`, `if (${f} != 0) { ${v} = msbErrIn(); }`],
+			value: v,
+		};
+	}
+	let read = "";
+	if (leaf.kind == BoundaryKind.String) read = "msbInS()";
+	else {
+		const letter = signatureLetter(leaf.kind);
+		const raw = letter == "i" ? "msbInI()"
+			: letter == "j" ? "msbInJ()"
+			: letter == "f" ? "(msbInD() as float32)"
+			: "msbInD()";
+		read = wireToMsValue(leaf.kind, raw);
+	}
+	if (!leaf.nullable) return { stmts: [`const ${v} = ${read};`], value: v };
+	return {
+		stmts: [`const ${f} = msbInI();`, `const ${v}x = ${read};`],
+		value: `(${f} != 0 ? ${v}x : null)`,
+	};
+}
+
+function errorLines(
+	classes: BoundaryErrorClass[],
+	modules: string[],
+	fromJs: boolean,
+): string[] {
+	const lines = [
+		"extern function msHeldCount(p: Ptr<void>): int64;",
+		...errorImportLines(),
+	];
+	const stdOut = [
+		"\tmsb_ex_i(0);",
+		"\tmsb_ex_s(msbStrPtr(e.message), e.message.asBytes().length);",
+		"\tmsb_ex_s(msbStrPtr(e.name), e.name.asBytes().length);",
+	];
+	const order: int32[] = [];
+	for (let i = 0; i < classes.length; i += 1) order.push(i as int32);
+	order.sort((a, b) => classes[b].depth - classes[a].depth);
+	lines.push("function msbErrOut(e: Error): void {");
+	for (const i of order) {
+		const alias = errorAliasOf(classes[i], modules);
+		lines.push(`\tif (e instanceof ${alias}) {`);
+		lines.push(`\t\tmsbErrOut_${i + 1}(e as ${alias});`);
+		lines.push("\t\treturn;");
+		lines.push("\t}");
+	}
+	for (const l of stdOut) lines.push(l);
+	lines.push("}");
+	for (let i = 0; i < classes.length; i += 1) {
+		const alias = errorAliasOf(classes[i], modules);
+		lines.push(`function msbErrOut_${i + 1}(e: ${alias}): void {`);
+		lines.push(`\tmsb_ex_i(${i + 1});`);
+		for (let k = 0; k < classes[i].leaves.length; k += 1) {
+			const leaf = classes[i].leaves[k];
+			for (const l of errorLeafOut(leaf, `e.${leaf.path.join(".")}`, k as int32)) lines.push("\t" + l);
+		}
+		lines.push("}");
+	}
+	const held = "the error it throws is still held on the wasm side, so the "
+		+ "copy JS receives would stop seeing its writes: throw a copy nothing "
+		+ "else holds, as in new Error(e.message)";
+	lines.push("function msbEscape(m: string): void {");
+	lines.push("\tmsb_ex_i(0);");
+	lines.push("\tmsb_ex_s(msbStrPtr(m), m.asBytes().length);");
+	lines.push('\tmsb_ex_s(msbStrPtr("Error"), 5);');
+	lines.push("\tmsb_ex_end(0);");
+	lines.push("}");
+	lines.push("function msbThrow(e: Error, base: int64): void {");
+	if (fromJs) {
+		lines.push("\tif (msbOrigin != null && e == msbOrigin) {");
+		lines.push("\t\tmsbOrigin = null;");
+		lines.push("\t\tmsbErrOut(e);");
+		lines.push("\t\tmsb_ex_end(1);");
+		lines.push("\t\treturn;");
+		lines.push("\t}");
+	}
+	lines.push("\tif (base >= 0 && msHeldCount(e as Ptr<void>) > base) {");
+	lines.push(`\t\tmsbEscape("${held}");`);
+	lines.push("\t\treturn;");
+	lines.push("\t}");
+	lines.push("\tmsbErrOut(e);");
+	lines.push("\tmsb_ex_end(0);");
+	lines.push("}");
+	if (!fromJs) return lines;
+	lines.push("let msbOrigin: Error | null = null;");
+	lines.push("let msbInV: Vec<int64> = [];");
+	lines.push("let msbInF: Vec<float64> = [];");
+	lines.push("let msbInStr: Vec<string> = [];");
+	lines.push("let msbInVAt: int32 = 0;");
+	lines.push("let msbInFAt: int32 = 0;");
+	lines.push("let msbInSAt: int32 = 0;");
+	lines.push('@exportName("msb_exw_reset")');
+	lines.push("export function msb_exw_reset(): void {");
+	lines.push("\tmsbInV = [];");
+	lines.push("\tmsbInF = [];");
+	lines.push("\tmsbInStr = [];");
+	lines.push("\tmsbInVAt = 0;");
+	lines.push("\tmsbInFAt = 0;");
+	lines.push("\tmsbInSAt = 0;");
+	lines.push("}");
+	lines.push('@exportName("msb_exw_i")');
+	lines.push("export function msb_exw_i(v: int32): void { msbInV.push(v as int64); }");
+	lines.push('@exportName("msb_exw_j")');
+	lines.push("export function msb_exw_j(v: int64): void { msbInV.push(v); }");
+	lines.push('@exportName("msb_exw_d")');
+	lines.push("export function msb_exw_d(v: float64): void { msbInF.push(v); }");
+	lines.push('@exportName("msb_exw_s")');
+	lines.push("export function msb_exw_s(p: uint32, n: int32): void { msbInStr.push(msbStrAdopt(p, n)); }");
+	lines.push("function msbInI(): int32 {");
+	lines.push("\tconst v = msbInV[msbInVAt];");
+	lines.push("\tmsbInVAt += 1;");
+	lines.push("\treturn v as int32;");
+	lines.push("}");
+	lines.push("function msbInJ(): int64 {");
+	lines.push("\tconst v = msbInV[msbInVAt];");
+	lines.push("\tmsbInVAt += 1;");
+	lines.push("\treturn v;");
+	lines.push("}");
+	lines.push("function msbInD(): float64 {");
+	lines.push("\tconst v = msbInF[msbInFAt];");
+	lines.push("\tmsbInFAt += 1;");
+	lines.push("\treturn v;");
+	lines.push("}");
+	lines.push("function msbInS(): string {");
+	lines.push("\tconst v = msbInStr[msbInSAt];");
+	lines.push("\tmsbInSAt += 1;");
+	lines.push("\treturn v;");
+	lines.push("}");
+	for (let i = 0; i < classes.length; i += 1) {
+		const alias = errorAliasOf(classes[i], modules);
+		lines.push(`function msbErrIn_${i + 1}(): ${alias} {`);
+		const values: string[] = [];
+		for (let k = 0; k < classes[i].leaves.length; k += 1) {
+			const read = errorLeafIn(classes[i].leaves[k], k as int32);
+			for (const l of read.stmts) lines.push("\t" + l);
+			values.push(read.value);
+		}
+		lines.push(`\tconst o: ${alias} = ${leafLiteral(classes[i].leaves, values, 0)};`);
+		lines.push("\treturn o;");
+		lines.push("}");
+	}
+	lines.push("function msbErrIn(): Error {");
+	lines.push("\tconst k = msbInI();");
+	for (let i = 0; i < classes.length; i += 1) {
+		lines.push(`\tif (k == ${i + 1}) return msbErrIn_${i + 1}();`);
+	}
+	lines.push("\tconst m = msbInS();");
+	lines.push("\tconst n = msbInS();");
+	lines.push("\tconst o: Error = { message: m, name: n };");
+	lines.push("\treturn o;");
+	lines.push("}");
+	lines.push("function msbRebuild(): Error {");
+	lines.push("\tconst e = msbErrIn();");
+	lines.push("\tmsb_exw_reset();");
+	lines.push("\tmsbOrigin = e;");
+	lines.push("\treturn e;");
+	lines.push("}");
+	return lines;
+}
+
+function failureLines(direct: boolean): string[] {
+	const rebuilt = direct
+		? ["function msbRebuilt(): Error { return msbRebuild(); }"]
+		: [
+			"let msbRebuildFn: (() => Error) | null = null;",
+			"export function msbSetRebuild(f: () => Error): void { msbRebuildFn = f; }",
+			"function msbRebuilt(): Error {",
+			'\tif (msbRebuildFn == null) throw new Error("internal: the JS error rebuild is not registered");',
+			"\treturn msbRebuildFn!();",
+			"}",
+		];
 	return [
+		...rebuilt,
 		"let msbFailed: int32 = 0;",
-		"let msbFailPtr: uint32 = 0;",
-		"let msbFailLen: int32 = 0;",
 		'@exportName("msb_fail")',
-		"export function msb_fail(ptr: uint32, len: int32): void {",
-		"\tif (msbFailed != 0) {",
-		"\t\tconst unread = msbStrAdopt(msbFailPtr, msbFailLen);",
-		"\t}",
+		"export function msb_fail(): void {",
 		"\tmsbFailed = 1;",
-		"\tmsbFailPtr = ptr;",
-		"\tmsbFailLen = len;",
 		"}",
 		"export function msbCheck(): void {",
 		"\tif (msbFailed != 0) {",
 		"\t\tmsbFailed = 0;",
-		"\t\tthrow new Error(msbStrAdopt(msbFailPtr, msbFailLen));",
+		"\t\tthrow msbRebuilt();",
 		"\t}",
 		"}",
 	];
@@ -1267,6 +1463,11 @@ interface EntryUsage {
 	objects: boolean;
 	entryObjects: boolean;
 	views: ObjectView[];
+	errorClasses: BoundaryErrorClass[];
+}
+
+function errorsFromJs(usage: EntryUsage): boolean {
+	return usage.callbacks.length > 0 || hasGlueModule(usage);
 }
 
 function addHandle(
@@ -1291,7 +1492,7 @@ function addEnum(usage: EntryUsage, f: BoundaryFunction, e: BoundaryEnum | null)
 	if (e != null) addType(usage, f, e.name);
 }
 
-function usageOf(fns: BoundaryFunction[], calls: BoundaryCallback[], views: ObjectView[]): EntryUsage {
+function usageOf(fns: BoundaryFunction[], calls: BoundaryCallback[], views: ObjectView[], errorClasses: BoundaryErrorClass[]): EntryUsage {
 	const usage: EntryUsage = {
 		modules: [],
 		hasString: true,
@@ -1316,7 +1517,13 @@ function usageOf(fns: BoundaryFunction[], calls: BoundaryCallback[], views: Obje
 		objects: views.length > 0 || calls.some(holdsJsObject) || fns.some(crossesJsObject),
 		entryObjects: fns.some(crossesJsObject),
 		views,
+		errorClasses,
 	};
+	for (const cls of errorClasses) {
+		if (!usage.modules.includes(cls.modulePath)) usage.modules.push(cls.modulePath);
+		const key = `${cls.modulePath}\n${cls.name}`;
+		if (!usage.types.includes(key)) usage.types.push(key);
+	}
 	let hasVecResult = false;
 	const addResultImport = (name: string): void => {
 		if (!usage.resultImports.includes(name)) usage.resultImports.push(name);
@@ -1579,7 +1786,7 @@ function jsCallsLines(
 	importPathOf: (modulePath: string) => string,
 	awaitedCallbacks: BoundaryCallback[],
 ): string[] {
-	const lines = [...unsignedWireLines(), ...stringHelperLines(), ...failureLines()];
+	const lines = [...unsignedWireLines(), ...stringHelperLines(), ...failureLines(false)];
 	if (returnsNullable(calls)) for (const l of RESULT_SOME_LINES) lines.push(l);
 	for (const l of waitLines(calls.concat(awaitedCallbacks))) lines.push(l);
 	const declared: string[] = [];
@@ -1659,14 +1866,17 @@ function jsLibraryOf(usage: EntryUsage): string {
 		const free = wireNames(0, "i");
 		entries.push(guardedImportJs("msb_obj_free", free, `${REGISTRY}.drop(${free[0]})`));
 	}
-	const escape = `${REGISTRY}.escape(a0p, a0l)`;
-	entries.push(guardedImportJs("msb_esc", ["a0p", "a0l"], escape));
+	for (const letter of ["i", "j", "f", "d"]) {
+		entries.push(guardedImportJs(`msb_ex_${letter}`, ["a0"], `${REGISTRY}.ex(a0)`));
+	}
+	entries.push(guardedImportJs("msb_ex_s", ["a0p", "a0l"], `${REGISTRY}.exs(a0p, a0l)`));
+	entries.push(guardedImportJs("msb_ex_end", ["a0"], `${REGISTRY}.exend(a0)`));
 	entries.push(guardedImportJs("msb_wake", ["d"], `${REGISTRY}.wake(d)`));
 	entries.push(guardedImportJs("msb_fn_free", ["a0"], `${REGISTRY}.unfn(a0)`));
 	if (usage.awaits) entries.push(guardedImportJs("msb_settle", ["id", "ok"], `${REGISTRY}.settle(id, ok)`));
 	const first = signatures.length > 0
 		? "msb_cb_" + signatures[0]
-		: usage.resultImports.length > 0 ? usage.resultImports[0] : "msb_esc";
+		: usage.resultImports.length > 0 ? usage.resultImports[0] : "msb_ex_end";
 	const missing = `if (!${REGISTRY}) throw new Error('msb registry missing: `
 		+ "pass { msb } to the wasm module factory');";
 	entries.push(`\t${first}__postset: "${missing}",`);
@@ -1697,12 +1907,14 @@ function entryLines(
 		lines.push('@exportName("msb_ret_some")');
 		lines.push("export function msb_ret_some(): int32 { return msbRetSome; }");
 	}
-	for (const l of escapeLines()) lines.push(l);
+	const fromJs = errorsFromJs(usage);
+	for (const l of errorLines(usage.errorClasses, modules, fromJs)) lines.push(l);
 	const glued: string[] = [];
 	if (usage.callbacks.length > 0) {
 		if (hasGlueModule(usage)) glued.push("msbCheck");
-		else for (const l of failureLines()) lines.push(l);
+		else for (const l of failureLines(true)) lines.push(l);
 	}
+	if (fromJs && hasGlueModule(usage)) glued.push("msbSetRebuild");
 	if (usage.entryObjects) {
 		for (const v of usage.views) {
 			glued.push(viewClassOf(v.name));
@@ -1717,6 +1929,7 @@ function entryLines(
 	if (glued.length > 0) {
 		lines.push(`import { ${glued.join(", ")} } from "${callsModule}";`);
 	}
+	if (fromJs && hasGlueModule(usage)) lines.push("msbSetRebuild(msbRebuild);");
 	if (usage.vecElements.length > 0) lines.push(ADOPT_VEC_MACRO);
 	for (const k of usage.vecElements) {
 		for (const l of vecFromLines(k)) lines.push(l);
@@ -1779,11 +1992,14 @@ function exportedSymbolsOf(
 	}
 	const crosses = usage.callbacks.length > 0 || usage.calls.length > 0;
 	if (crosses) exported.push("_msb_fail");
+	if (errorsFromJs(usage)) {
+		for (const n of ["reset", "i", "j", "d", "s"]) exported.push("_msb_exw_" + n);
+	}
 	for (const key of waitKeysOf(usage.calls.concat(usage.awaitedCallbacks))) {
 		exported.push(`_msb_got_${key}`);
 		exported.push(`_msb_lost_${key}`);
 	}
-	if (usage.copiesIn || crosses) {
+	if (usage.copiesIn || crosses || errorsFromJs(usage)) {
 		exported.push("_malloc");
 		exported.push("_free");
 	}
@@ -1837,10 +2053,11 @@ export function wasmEntrySource(
 	callsModule: string = `./${JS_CALLS_MODULE}`,
 	callPaths: string[] = [],
 	hierarchy: ObjectView[] = [],
+	errorClasses: BoundaryErrorClass[] = [],
 ): WasmEntry {
 	const views = viewsOf(fns, calls, hierarchy);
 	const exported = fns.concat(trampolinesOf(calls));
-	const usage = usageOf(exported, calls, views);
+	const usage = usageOf(exported, calls, views, errorClasses);
 	return {
 		source: entryLines(exported, usage, importPathOf, callsModule).join("\n") + "\n",
 		jsCalls: hasGlueModule(usage)
