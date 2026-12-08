@@ -32,6 +32,7 @@ when (amd64 || x86_64) {
 	extern function _mm512_srli_epi64(a: Z, n: uint32): Z;
 	extern function _mm512_alignr_epi64(a: Z, b: Z, n: int32): Z;
 	extern function _mm512_mask_set1_epi64(src: Z, k: uint8, x: uint64): Z;
+	extern function _mm512_mask_blend_epi64(k: uint8, a: Z, b: Z): Z;
 	extern function _mm512_mask_add_epi64(src: Z, k: uint8, a: Z, b: Z): Z;
 	extern function _mm512_cmpgt_epu64_mask(a: Z, b: Z): uint8;
 	extern function _mm512_cmpeq_epu64_mask(a: Z, b: Z): uint8;
@@ -155,6 +156,50 @@ when (amd64 || x86_64) {
 		finish(s, res);
 		finish(t, res + 20);
 	}
+
+	/**
+	 * Entry `i0` of the first half and entry `i1` of the second half of a table of 32 entries of 40 words, read with
+	 * every entry scanned under an equality mask, so no address depends on a secret index.
+	 */
+	@codegenDecl("MS_LIB_PRIVATE MS_CPU_AVX512_IFMA_TARGET $# $#$#")
+	@checks(false)
+	function gather(dst: Ptr<uint64>, table: Readonly<Ptr<uint64>>, i0: uint64, i1: uint64): void {
+		const v0 = _mm512_set1_epi64(i0);
+		const v1 = _mm512_set1_epi64(i1);
+		const x2 = _mm512_mask_set1_epi64(v1, 0x0f, i0);
+		let a0 = _mm512_setzero_si512();
+		let a1 = a0;
+		let a2 = a0;
+		let a3 = a0;
+		let a4 = a0;
+		for (let k: uint64 = 0; k < 32; k++) {
+			const kv = _mm512_set1_epi64(k);
+			const e = table + ((k * 40) as int32);
+			const t0 = _mm512_maskz_loadu_epi64(0xff, e as Readonly<Ptr<Z>>);
+			const t1 = _mm512_maskz_loadu_epi64(0xff, (e + 8) as Readonly<Ptr<Z>>);
+			const t2 = _mm512_maskz_loadu_epi64(0xff, (e + 16) as Readonly<Ptr<Z>>);
+			const t3 = _mm512_maskz_loadu_epi64(0xff, (e + 24) as Readonly<Ptr<Z>>);
+			const t4 = _mm512_maskz_loadu_epi64(0xff, (e + 32) as Readonly<Ptr<Z>>);
+			const k0 = _mm512_cmpeq_epu64_mask(v0, kv);
+			const k2 = _mm512_cmpeq_epu64_mask(x2, kv);
+			const k1 = _mm512_cmpeq_epu64_mask(v1, kv);
+			a0 = _mm512_mask_blend_epi64(k0, a0, t0);
+			a1 = _mm512_mask_blend_epi64(k0, a1, t1);
+			a2 = _mm512_mask_blend_epi64(k2, a2, t2);
+			a3 = _mm512_mask_blend_epi64(k1, a3, t3);
+			a4 = _mm512_mask_blend_epi64(k1, a4, t4);
+		}
+		const o0 = dst as Ptr<Z>;
+		const o1 = (dst + 8) as Ptr<Z>;
+		const o2 = (dst + 16) as Ptr<Z>;
+		const o3 = (dst + 24) as Ptr<Z>;
+		const o4 = (dst + 32) as Ptr<Z>;
+		_mm512_mask_storeu_epi64(o0, 0xff, a0);
+		_mm512_mask_storeu_epi64(o1, 0xff, a1);
+		_mm512_mask_storeu_epi64(o2, 0xff, a2);
+		_mm512_mask_storeu_epi64(o3, 0xff, a3);
+		_mm512_mask_storeu_epi64(o4, 0xff, a4);
+	}
 }
 
 const ifmaFeature = 64;
@@ -242,5 +287,85 @@ export function rsaIfmaAmm2(res: Ptr<uint64>, a: Readonly<Ptr<uint64>>, b: Reado
 		amm2(res, a, b, m, k0);
 	} else {
 		throw new Error("rsaIfmaAmm2: AVX-512 IFMA is not available");
+	}
+}
+
+const windowBits = 5;
+const modulusBits = 1024;
+
+// The `windowBits` bits of the 17 words `e` (the last one zero) from bit `bit`.
+@checks(false)
+function windowAt(e: Readonly<Ptr<uint64>>, bit: int32): uint64 {
+	const chunk = bit >> 6;
+	const shift = (bit & 63) as uint64;
+	let v = e[chunk] >> shift;
+	if (shift > 64 - windowBits) v ^= e[chunk + 1] << (64 - shift);
+	return v & 31;
+}
+
+/**
+ * Two 1024-bit modular exponentiations in one loop, after the reference's dual exponentiation: res = base^exp mod m
+ * for each half, all values 2 x 16 little-endian 64-bit words, rr = 2^2048 mod m, k0 the `rsaIfmaK0` of each modulus.
+ * The exponent is walked over all 1024 bits whatever its value, in windows of 5 read from a table of 32 powers by a
+ * scan of every entry. The first window holds the top 4 bits. Call with `rsaIfmaAvailable()` true.
+ */
+@checks(false)
+export function rsaIfmaModExp2(res: Ptr<uint64>, base: Readonly<Ptr<uint64>>, exp: Readonly<Ptr<uint64>>, m: Readonly<Ptr<uint64>>, rr: Readonly<Ptr<uint64>>, k0: Readonly<Ptr<uint64>>): void {
+	when (amd64 || x86_64) {
+		if (!rsaIfmaAvailable()) throw new Error("rsaIfmaModExp2: AVX-512 IFMA is not available");
+		let md: uint64[40] = [];
+		let y: uint64[40] = [];
+		let x: uint64[40] = [];
+		let rd: uint64[40] = [];
+		let table: uint64[1280] = [];
+		let expz: uint64[34] = [];
+		let coeff: uint64[40] = [];
+		const mp = md as Ptr<uint64>;
+		const yp = y as Ptr<uint64>;
+		const xp = x as Ptr<uint64>;
+		const rp = rd as Ptr<uint64>;
+		const tp = table as Ptr<uint64>;
+		for (let h = 0; h < 2; h++) {
+			rsaIfmaToDigits(mp + 20 * h, m + 16 * h, 16);
+			rsaIfmaToDigits(rp + 20 * h, rr + 16 * h, 16);
+			rsaIfmaToDigits(yp + 20 * h, base + 16 * h, 16);
+			for (let j = 0; j < 16; j++) expz[17 * h + j] = exp[16 * h + j];
+			coeff[20 * h + 1] = (1 as uint64) << 12;
+		}
+		// rr becomes 2^2080 = (2^1040)^2 mod m: amm(amm(rr, rr), 2^64) with the 52-bit R.
+		amm2(rp, rp, rp, mp, k0);
+		amm2(rp, rp, coeff as Ptr<uint64>, mp, k0);
+		x[0] = 1;
+		x[20] = 1;
+		amm2(tp, xp, rp, mp, k0);
+		amm2(tp + 40, yp, rp, mp, k0);
+		for (let i = 1; i < 16; i++) {
+			amm2(tp + 80 * i, tp + 40 * i, tp + 40 * i, mp, k0);
+			amm2(tp + 80 * i + 40, tp + 80 * i, tp + 40, mp, k0);
+		}
+		let bit = modulusBits - modulusBits % windowBits;
+		gather(yp, tp, windowAt(expz as Ptr<uint64>, bit), windowAt((expz as Ptr<uint64>) + 17, bit));
+		for (bit -= windowBits; bit >= 0; bit -= windowBits) {
+			gather(xp, tp, windowAt(expz as Ptr<uint64>, bit), windowAt((expz as Ptr<uint64>) + 17, bit));
+			for (let s = 0; s < windowBits; s++) amm2(yp, yp, yp, mp, k0);
+			amm2(yp, yp, xp, mp, k0);
+		}
+		for (let k = 0; k < 40; k++) x[k] = 0;
+		x[0] = 1;
+		x[20] = 1;
+		amm2(yp, yp, xp, mp, k0);
+		for (let h = 0; h < 2; h++) {
+			rsaIfmaReduceOnce(yp + 20 * h, mp + 20 * h);
+			rsaIfmaFromDigits(res + 16 * h, yp + 20 * h, 16);
+		}
+		wipeBytes((md as Ptr<uint8>)[0..320]);
+		wipeBytes((y as Ptr<uint8>)[0..320]);
+		wipeBytes((x as Ptr<uint8>)[0..320]);
+		wipeBytes((rd as Ptr<uint8>)[0..320]);
+		wipeBytes((coeff as Ptr<uint8>)[0..320]);
+		wipeBytes((table as Ptr<uint8>)[0..10240]);
+		wipeBytes((expz as Ptr<uint8>)[0..272]);
+	} else {
+		throw new Error("rsaIfmaModExp2: AVX-512 IFMA is not available");
 	}
 }
