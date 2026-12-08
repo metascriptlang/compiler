@@ -12,7 +12,7 @@ import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf, maybePayloadRunsCopyHook } from "../../transform/lowering/destructorLifting";
 import { storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, storeInlineField, releaseSunkCell, addressedMemberOf } from "./expressions";
 import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted, emitPackedToAddress, emitAddressToPacked, emitPackedToLegacy } from "./packedValues";
-import { fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf } from "./valueCopy";
+import { allocFor, fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf } from "./valueCopy";
 import {
 	ROW_INCREF, ROW_DECREF, ROW_DECREF_CYCLIC, ROW_CLEAR, ROW_SINK, ROW_SHARE, ROW_KEPT, ROW_COPY_VALUE, ROW_STR_APPEND, ROW_STR_APPEND_CHAR, ROW_STR_APPEND_CODEPOINT, ROW_TRACE, ROW_SET_LEN, ROW_UNOWNED_INC, ROW_UNOWNED_DEC, ROW_UNOWNED_ASSIGN,
 	ownershipName, ownershipRow,
@@ -322,16 +322,20 @@ function userHookAt(type: Type, op: AttachedOp): Symbol | null {
 }
 
 function runsUserDestroy(type: Type | null, open: Type[]): boolean {
+	return runsUserHook(type, AttachedOp.AttachedDestructor, open);
+}
+
+function runsUserHook(type: Type | null, op: AttachedOp, open: Type[]): boolean {
 	const t = skipModifier(type);
 	if (t == null || open.includes(t)) return false;
-	if (userHookAt(t, AttachedOp.AttachedDestructor) != null) return true;
+	if (userHookAt(t, op) != null) return true;
 	open.push(t);
 	const shape = valueCopyRepr(hookOwnerOf(t));
-	if (shape != null && shape != t) return runsUserDestroy(shape, open);
-	if (t.kind == TypeKind.SizedArray) return runsUserDestroy(t.typeReturn, open);
+	if (shape != null && shape != t) return runsUserHook(shape, op, open);
+	if (t.kind == TypeKind.SizedArray) return runsUserHook(t.typeReturn, op, open);
 	if (!isStructType(t) && t.kind != TypeKind.Tuple && !(t.kind == TypeKind.Union && isUnionCell(t))) return false;
 	for (const child of t.typeChildren) {
-		if (runsUserDestroy(child, open)) return true;
+		if (runsUserHook(child, op, open)) return true;
 	}
 	return false;
 }
@@ -458,7 +462,28 @@ function emitUnownedAssign(s: RaiserCompState, name: string, dest: Node, src: No
 export function movesFromHookedLocal(node: Node, initializer: Node): boolean {
 	const sym = node.resolvedSym;
 	if (sym == null || !hasFlag(sym, SymbolFlag.SinkTemp) || initializer.kind != NodeKind.Identifier || node.nodeType == null) return false;
-	return userHookAt(node.nodeType, AttachedOp.AttachedWasMoved) != null;
+	return runsUserHook(node.nodeType, AttachedOp.AttachedWasMoved, []);
+}
+
+// The copy a move temp took counted what the source's cell still holds, and the lifted wasMoved empties that cell without releasing it.
+function emitReleaseCountedFields(s: RaiserCompState, cell: int32, type: Type | null): void {
+	const t = skipModifier(type);
+	if (t == null || !isStructType(t)) return;
+	for (let i = 0; i < t.typeNames.length; i += 1) {
+		const fieldType = skipModifier(t.typeChildren[i]);
+		if (fieldType == null) continue;
+		if (fieldType.kind == TypeKind.String || fieldType.kind == TypeKind.Array) {
+			const held = allocFor(s, fieldType);
+			emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, held, cell, addConst(s, raiserConstString(t.typeNames[i]))));
+			emitInst(s, raiserABC(RaiserOpcode.RcDec, held, 0, 0));
+		} else if (isStructType(fieldType)) {
+			const inner = allocFor(s, fieldType);
+			emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, inner, cell, addConst(s, raiserConstString(t.typeNames[i]))));
+			emitReleaseCountedFields(s, inner, fieldType);
+		} else if (needsValueCopy(fieldType) || fieldType.kind == TypeKind.Ref || fieldType.kind == TypeKind.Function) {
+			throw new Error(`internal: a move of a struct with a user onMoved cannot release its field '${t.typeNames[i]}' of kind ${fieldType.kind} on the Raiser`);
+		}
+	}
 }
 
 // A nullable union of classes with its own onDestroy has no cell class to carry the hook: a held value runs the union's lifted destroy, which calls the hook and releases, and a null value runs none.
@@ -482,7 +507,7 @@ function emitHookedUnionDestroy(s: RaiserCompState, call: Node, d: CallExprData,
 
 function isHooklessCellWasMoved(call: CallExprData): boolean {
 	const type = call.arguments.length == 1 ? placeOf(call.arguments[0]).nodeType : null;
-	return isCellHook(call, SymbolFlag.WasMovedOp) && type != null && userHookAt(type, AttachedOp.AttachedWasMoved) == null;
+	return isCellHook(call, SymbolFlag.WasMovedOp) && type != null && !runsUserHook(type, AttachedOp.AttachedWasMoved, []);
 }
 
 // The lifted hooks a counted frame block admits: destroy and wasMoved of one local (1), a sink of one local (2), a copy of
@@ -632,7 +657,10 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 		patchJumpTo(s, callHook, codeLen(s));
 		if (moveTemp >= 0) {
 			const copied = emitValueCopy(s, held, placeOf(d.arguments[0]).nodeType);
-			if (copied != held) emitInst(s, raiserABC(RaiserOpcode.Move, moveTemp, copied, 0));
+			if (copied != held) {
+				emitInst(s, raiserABC(RaiserOpcode.Move, moveTemp, copied, 0));
+				emitReleaseCountedFields(s, held, placeOf(d.arguments[0]).nodeType);
+			}
 		}
 		compileExpr(s, call);
 		if (movedByHook) emitInst(s, raiserABC(RaiserOpcode.WasMoved, held, 1, 0));

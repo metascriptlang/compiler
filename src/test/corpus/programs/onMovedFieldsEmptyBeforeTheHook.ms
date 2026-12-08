@@ -1,4 +1,3 @@
-// @xfail(raiser): the Raiser empties a counted field of a moved-from frame value without releasing its string, so the run ends with "1 string items live after program end", and never runs the hook on a hooked struct held as a field (`nested` reads moved=0)
 // @skip-js: user lifecycle hooks run where the DRC runs; JS has no destructors
 // @stdout: counted: sunk=3 moved=1 dies=2
 // @stdout: fd: moved5 take5:aa close5
