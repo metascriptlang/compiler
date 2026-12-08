@@ -465,8 +465,10 @@ Ask the owner before porting.
   halves are free). Each needs module-level thread-locals, now available, and moves with its C callers.
   The allocator's types and constants are in `runtime/allocatorLayout.h` (object code of `allocator.c` unchanged at -O3,
   four configs, rtx). Its guards reach a std module's calls by `--passC=-D` on libc names and macro constants only: a name
-  the module exports cannot be renamed that way (duplicate symbol), so the page-source swap for the Core, Zero, Idle and
-  Thread fixtures waits for a `-d:`-selected page layer.
+  the module exports cannot be renamed that way (duplicate symbol), so the guards select the `-d:allocProbePages` page layer
+  and the `-d:allocProbeClock` clock through the runner's `// GUARD-FLAGS` directive. Core, Zero and Idle run on the real
+  heap; Thread still includes a renamed copy of `allocator.c` until the receive side moves (measured 2026-12-08 on rtx: the
+  ten allocator guards, 21 cells, green).
 - `iter-fusion`: `core/array.c`, `array.h`, `checkedArith.h`.
 - `std-crypto-ms`: `runtime/crypto/*` (4 files, 308 lines: `cpuFeatures.h` 173, `pureHw.h` 18, `ctValidation.h` 18,
   `randomFill.h` 99, `wc -l` 2026-12-08): `std/crypto/pure/hw.cms` compiles `pureHw.h` with the `cpuFeatures.h` it
