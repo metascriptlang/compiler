@@ -7039,14 +7039,19 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	let byOwner: HashMap<string, Node[]> | null = null;
 	if (kept != null) {
 		const routeOrder: Node[] = [];
+		const homes = new HashMap<Node, string>();
 		for (const modPath of unitPaths) {
 			const created = kept.check.instances.get(modPath);
-			if (created != null) for (const instNode of created) routeOrder.push(instNode);
+			if (created == null) continue;
+			for (const instNode of created) {
+				routeOrder.push(instNode);
+				homes.set(instNode, modPath);
+			}
 		}
 		retainCheckedInstances(unitCtxs);
-		byOwner = routeInstances(routeOrder, (path: string): Node | null => unitProgramAt(unitPaths, checkedPrograms, path), false, null);
+		byOwner = routeInstances(routeOrder, (path: string): Node | null => unitProgramAt(unitPaths, checkedPrograms, path), false, homes);
 	} else {
-		placePendingInstances((path: string): Node | null => unitProgramAt(unitPaths, checkedPrograms, path), unitCtxs);
+		placePendingInstances((path: string): Node | null => unitProgramAt(unitPaths, checkedPrograms, path), unitCtxs, false, true);
 	}
 	let reuse: RaiserReuse | null = null;
 	if (kept != null && opts.viaChunks) {
