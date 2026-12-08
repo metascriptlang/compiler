@@ -69,13 +69,6 @@ extern MS_THREAD_LOCAL void* msLoopWorkerChannel;  /* std/core/promise/loopChann
 extern MS_THREAD_LOCAL int32_t msWorkerTakenWork;  /* std/core/promise/dispatch.cms */
 #ifndef _WIN32
 #include <pthread.h>
-
-void msLoopChannelInit(void);  /* std/core/promise/loopChannel.cms */
-
-static inline void msLoopOnce(void) {
-	static pthread_once_t once = PTHREAD_ONCE_INIT;
-	pthread_once(&once, msLoopChannelInit);
-}
 #endif
 #ifdef _WIN32
 bool msIocpTurn(msDispatcher* d, bool didWork, int adj);

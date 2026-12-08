@@ -3,6 +3,7 @@ when (!wasm && !emcc && !windows) {
 	@include("stdlib.h");
 	@include("unistd.h");
 	@include("fcntl.h");
+	@include("pthread.h");
 	@include("string.h");
 	@include("errno.h");
 	@include("runtime/promise/dispatchMs.h");
@@ -74,7 +75,10 @@ when (!wasm && !emcc && !windows) {
 	extern function errorWatch(format: cstring, fd: int32, reason: cstring): void from "msErrorf";
 	extern function msMemAlloc0(size: uint64): Ptr<void>;
 	extern function msArmExitDrain(): void;
-	extern function msLoopOnce(): void;
+	extern type POnce: uint8 from "pthread_once_t";
+	extern function pthread_once(ref once: POnce, init: NoThrow<CFunction<() => void>>): int32;
+	@codegenDecl("$# $# = PTHREAD_ONCE_INIT")
+	let queueOnce: POnce;
 	extern function msMsgAlloc(kind: int32, replyFuture: Ptr<void> | null): Ptr<Message>;
 	extern function msMsgSetPtr(m: Ptr<Message>, idx: int32, val: Ptr<void> | null): void;
 	extern function msMpscInit(ref q: MpscQueue): void;
@@ -101,7 +105,7 @@ when (!wasm && !emcc && !windows) {
 	@emit("bool msLoopHasReadyWork(void);");
 	extern function msLoopHasReadyWork(): boolean;
 	@emit("void msLoopNoteIoEngine(int32_t engineFd, msIoPollFn poll);");
-	extern function msLoopNoteIoEngine(engineFd: int32, poll: Ptr<void>): void;
+	extern function msLoopNoteIoEngine(engineFd: int32, poll: NoThrow<CFunction<(timeoutMs: int32) => int32>>): void;
 	extern function msGetDispatcher(): Ptr<Dispatcher>;
 	extern function msProcessTimers(d: Ptr<Dispatcher>, ref didWork: boolean): int32;
 	extern function msProcessTimersIn(d: Ptr<Dispatcher> | null, heap: Ptr<TimerHeap>, ref didWork: boolean): int32;
@@ -152,7 +156,6 @@ when (!wasm && !emcc && !windows) {
 		msMpscInit(c.queue);
 	}
 
-	@exportName("msLoopChannelInit")
 	@checks(false)
 	function initQueueOnce(): void {
 		msArmExitDrain();
@@ -163,7 +166,7 @@ when (!wasm && !emcc && !windows) {
 	@exportName("msEnsureWakePipe")
 	@checks(false)
 	function ensureWakePipe(): void {
-		msLoopOnce();
+		pthread_once(queueOnce, initQueueOnce);
 	}
 
 	@checks(false)
@@ -442,9 +445,9 @@ when (!wasm && !emcc && !windows) {
 
 	@exportName("msDispatcherWatchIoEngine")
 	@checks(false)
-	function dispatcherWatchIoEngine(engineFd: int32, poll: CFunction<(timeoutMs: int32) => int32>): void {
+	function dispatcherWatchIoEngine(engineFd: int32, poll: NoThrow<CFunction<(timeoutMs: int32) => int32>>): void {
 		if (msIsPoolWorker) {
-			msLoopNoteIoEngine(-1, poll as Ptr<void>);
+			msLoopNoteIoEngine(-1, poll);
 			return;
 		}
 		if (engineFd < 0) return;
@@ -454,7 +457,7 @@ when (!wasm && !emcc && !windows) {
 			errorWatch("internal: the dispatcher selector cannot watch the io engine fd %d: %s\n", engineFd, strerror(errno));
 			abort();
 		}
-		msLoopNoteIoEngine(engineFd, poll as Ptr<void>);
+		msLoopNoteIoEngine(engineFd, poll);
 	}
 
 	@exportName("msDispatcherCloseIo")

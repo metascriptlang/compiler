@@ -133,7 +133,7 @@ when (!wasm && !emcc) {
 	extern function msPoolCompensateEnd(): void;
 	extern function msPoolBusyDec(): boolean;
 	extern function msPoolBusyInc(): void;
-	extern function msPoolQuiescentWith(mainIdle: CFunction<() => boolean>): boolean;
+	extern function msPoolQuiescentWith(mainIdle: NoThrow<CFunction<() => boolean>>): boolean;
 	extern function msFutureAddCallback(fut: Ptr<void>, cb: Closure): void;
 	extern function msFutureReturnLent(fut: Ptr<FutureBase>): void;
 	extern function msActorWaitRunsJobs(awaited: Ptr<void>): boolean;
