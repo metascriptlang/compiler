@@ -255,6 +255,10 @@ so the rerun runs the nodes whose inputs changed and their dependants and reuses
 what `zig build --watch` reaches by marking steps dirty. The summary defaults to `line` under
 `--watch` (`--summary=<mode>` overrides it), a failed build keeps watching, and Ctrl-C ends it.
 `build.ms` is read once, as `build.zig` is for `zig build --watch`: an edit of it takes a restart.
+A directory a node reads as a tree (measured: a directory given to `addFileArg`; a copied or installed source
+directory takes the same walk, not run) is watched whole, each subdirectory the hash walks included: any event in one reruns the
+node, whatever the name, so an added, removed or renamed file counts. A generated directory registers
+nothing, because its producer is a dependency.
 Measured 2026-11-22 on a candidate of this branch (Linux), where `check` is
 `grep -q good in.txt` with `in.txt` as its file input, `in.txt` held `bad` and was changed to
 `good` while it ran:
@@ -271,9 +275,10 @@ watching 1 directory
 
 (`reused: check` there is the store holding that content from an earlier run.) Pinned in
 `src/test/projectConfigCommands.ms`: an edited input reruns its node and reuses the other, and a
-failed node is rebuilt once its input is fixed. Not verified: macOS and Windows, a file added to a
-directory that is a node's input (only files a run read are watched, so a new file in it does not
-trigger a rebuild), an edit made while the first build is still running, `msc run --watch` (refused).
+failed node is rebuilt once its input is fixed, and a command with a directory argument reruns when a file is
+added to the directory or to a subdirectory of it (Linux, 2 runs of the command; red on the earlier compiler,
+where both stayed at 1) and not when a file is added beside another node's single-file input. Not verified: macOS and Windows, a file that `glob()` would newly match (`build.ms` is configured once per
+`--watch`), a directory that was absent when hashed, an own-output directory inside a walked one, an edit made while the first build is still running, `msc run --watch` (refused).
 
 **Paths.** `path("x")` resolves like Node's `path.resolve` against the directory of the file that
 calls it, so a library's build function in another package names its own files. `glob("src/*.ms")`
