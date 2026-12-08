@@ -21,6 +21,7 @@ import "./hashOutputBoundary";
 import "./hmacBorrowedInputs";
 import "./kdfApiVectors";
 import "./rsaApiVectors";
+import "./rsaIfma";
 import "./rsaPrivateImportBounds";
 import "./x25519ApiVectors";
 import "./x25519Wycheproof";
