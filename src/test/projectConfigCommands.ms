@@ -310,6 +310,63 @@ function linkedLibraryChecks(): void {
 	record("and is reused while the library is the same", "reused", reusedNodes(again).includes("app") ? "reused" : again);
 }
 
+function headerChecks(): void {
+	const dir = withDrive(`${root}/headers`);
+	ensureDir(`${dir}/c`);
+	put(`${dir}/build.ms`, [
+		'import { configHeader, executable, installArtifact, library, Linkage, option, path } from "std/build";',
+		'const config = configHeader({ includePath: "bf/config.h" });',
+		'config.addValue("BF_BIAS", option("bias", "what bfAdd adds", 100));',
+		'export const clib = library({ linkage: Linkage.Static, entry: path("clib.ms") });',
+		'clib.addCSourceFile({ file: path("c/add.c") });',
+		'clib.addIncludePath(config.getOutputDir());',
+		'export const user = executable({ entry: path("user.ms"), link: [clib] });',
+		'user.addCSourceFile({ file: path("c/user.c") });',
+		'clib.installHeader(path("c/add.h"), "bf/add.h");',
+		'clib.installConfigHeader(config);',
+		'export const wrap = library({ linkage: Linkage.Static, entry: path("wrap.ms") });',
+		'wrap.addCSourceFile({ file: path("c/twice.c") });',
+		'wrap.installLibraryHeaders(clib);',
+		'wrap.installHeader(path("c/twice.h"), "bf/twice.h");',
+		'export const viaWrap = executable({ entry: path("viaWrap.ms"), link: [wrap] });',
+		'viaWrap.addCSourceFile({ file: path("c/via.c") });',
+		'export const staged = installArtifact(clib);',
+		'export const escaping = library({ linkage: Linkage.Static, entry: path("clib.ms") });',
+		'if (option("escape", "install a header outside the include directory", false)) escaping.installHeader(path("c/add.h"), "../add.h");',
+	].join("\n"));
+	const addH = (shift: int32): string => `int bfAdd(int a, int b);\n#define BF_SHIFT ${shift}\n`;
+	put(`${dir}/c/add.h`, addH(0));
+	put(`${dir}/c/add.c`, '#include "add.h"\n#include "bf/config.h"\nint bfAdd(int a, int b) { return a + b + BF_BIAS; }\n');
+	put(`${dir}/clib.ms`, "export function clibVersion(): int32 { return 1; }\n");
+	put(`${dir}/c/user.c`, "#include <bf/add.h>\n#include <bf/config.h>\nint bfUser(void) { return bfAdd(1, 2) + BF_SHIFT + (BF_BIAS > 150); }\n");
+	put(`${dir}/c/user.h`, "int bfUser(void);\n");
+	put(`${dir}/user.ms`, '@include("./c/user.h")\nextern function bfUser(): int32;\nconsole.log(bfUser());\n');
+	put(`${dir}/c/twice.h`, "int bfTwice(int a);\n");
+	put(`${dir}/c/twice.c`, '#include "twice.h"\nint bfTwice(int a) { return 2 * a; }\n');
+	put(`${dir}/wrap.ms`, "export function wrapVersion(): int32 { return 1; }\n");
+	put(`${dir}/c/via.c`, "#include <bf/add.h>\n#include <bf/twice.h>\nint bfVia(void) { return bfTwice(4) + BF_SHIFT; }\n");
+	put(`${dir}/c/via.h`, "int bfVia(void);\n");
+	put(`${dir}/viaWrap.ms`, '@include("./c/via.h")\nextern function bfVia(): int32;\nconsole.log(bfVia());\n');
+	const built = (node: string, extra: string[]): string => run(dir, ["run", "--colors=off", "-j1",
+		`--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, ...extra, node]);
+	record("an executable compiles against the headers a library it links installs, named after the link",
+		"103", lastLine(built("user", [])));
+	const again = built("user", []);
+	record("a no-change build reuses the executable and the library's header tree", "reused", reusedNodes(again).includes("user") ? "reused" : again);
+	put(`${dir}/c/add.h`, addH(1000));
+	record("an edit of an installed header builds the executable that links the library again", "1103", lastLine(built("user", [])));
+	record("a config header a library installs reaches the executable with its new value", "1204", lastLine(built("user", ["-Dbias=200"])));
+	record("a library forwards the headers of another to the executable that links it", "1008", lastLine(built("viaWrap", [])));
+	const stage = `${dir}/stage`;
+	const installed = run(dir, ["build", "--colors=off", "-j1", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, `--prefix=${stage}`, "staged"]);
+	const found = ["include/bf/add.h", "include/bf/config.h", "staged"].filter((sub: string): boolean => exists(`${stage}/${sub}`));
+	record("installing a library puts its headers under the prefix's include directory, beside the archive",
+		"include/bf/add.h|include/bf/config.h|staged", found.length == 3 ? found.join("|") : `${found.join("|")} ${installed}`);
+	const refused = run(dir, ["build", "--colors=off", "--list", "-Descape"]);
+	record("a header destination that leaves the include directory stops configure naming it", "refused",
+		refused.includes("installHeader: '../add.h' is not a path under the include directory") ? "refused" : refused);
+}
+
 function commandEnvironmentCache(): void {
 	const dir = withDrive(`${root}/commandEnvironment`);
 	ensureDir(dir);
@@ -489,6 +546,10 @@ if (argv.includes("--linked-library")) {
 	linkedLibraryChecks();
 	report();
 }
+if (argv.includes("--headers")) {
+	headerChecks();
+	report();
+}
 buildCorrectness();
 if (argv.includes("--build-correctness")) report();
 projectBindingChecks();
@@ -496,6 +557,7 @@ commandEnvironmentCache();
 cSourceChecks();
 systemLibraryChecks();
 linkedLibraryChecks();
+headerChecks();
 
 ensureDir(`${root}/lib`);
 put(`${root}/lib/index.ms`, "export function hello(): string { return \"hi\"; }\n");
