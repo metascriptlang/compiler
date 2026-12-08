@@ -11,7 +11,7 @@ import { Node, NodeKind, Symbol, SymbolKind, TypeKind, BuiltinKind } from "../..
 import { readFile as readStdFile } from "std/fs";
 import { TaExternalReads, createExternalReads, noteExternalRead } from "./externalReads";
 import { installCompileTimeReadSink, compileTimeValueNow } from "../meta/compileTimeReads";
-import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe, recordModuleResolution, importsResolvedAt, recordImportsResolvedAt } from "./absentProbes";
+import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe, recordModuleResolution, importsResolvedAt, recordImportsResolvedAt, boundOnReadAt, recordBoundOnReadAt } from "./absentProbes";
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
 import { CheckerContext, CheckerError, CancelCtx, createContext, createContextWithCache, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
@@ -55,7 +55,7 @@ import {
 import { parseSource, parseSourceLenient } from "../../parser/statements/validation";
 import { preludeContextFor, bindModuleForCheck, finishModuleCheck, BoundModule, sharedPreludeOwns, buildGlobalImportsLayer, bindModulePassesFrom, openModuleScope } from "../../checker/checkPass";
 import { resetCapturedAssignments, capturedAssignmentCount } from "../../checker/flow";
-import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, resetInstantiationState, withoutInstanceHooks } from "../../checker/instantiate";
+import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, registeredModuleCtx, registerMakeModuleCurrentFn, resetInstantiationState, withoutInstanceHooks } from "../../checker/instantiate";
 import { registerBoundModuleFn, callDecoratorDefers } from "../../checker/checkerCallbacks";
 import { transformProgram } from "../../transform/index";
 import { lowerIterInline, offerIterBodies } from "../../transform/lowering/iterInline";
@@ -1019,9 +1019,19 @@ function checkMacroDeps(db: TransAmDb, filePath: string, imports: ImportEntry[])
 		if (ie.sourcePath == "" || ie.sourcePath == filePath) continue;
 		if (db.checkInProgress.has(ie.sourcePath)) continue;
 		if (exportsMacro(db, ie.sourcePath)) dbTypeCheck(db, ie.sourcePath);
-		else bindUncheckedModule(db, ie.sourcePath);
 	}
 }
+
+function makeModuleCurrent(modulePath: string): void {
+	const db = _checkingDb;
+	if (db == null || db.checkInProgress.has(modulePath)) return;
+	const fileId = getFileId(db.fileInput, modulePath);
+	if (fileId < 0 || boundOnReadAt(db.absent, fileId, db.revision.value)) return;
+	recordBoundOnReadAt(db.absent, fileId, db.revision.value);
+	bindUncheckedModule(db, modulePath);
+}
+
+registerMakeModuleCurrentFn(makeModuleCurrent);
 
 function bindUncheckedModule(db: TransAmDb, modulePath: string): void {
 	if (boundInputsUnchanged(db, modulePath) || dbCheckIsCurrent(db, modulePath)) return;
@@ -1033,7 +1043,7 @@ function bindUncheckedModule(db: TransAmDb, modulePath: string): void {
 }
 
 function checkedElsewhere(db: TransAmDb, modulePath: string): boolean {
-	const held = lookupModuleCtx(modulePath);
+	const held = registeredModuleCtx(modulePath);
 	return held != null && held.exportRegistry != db.exportRegistry || sharedPreludeOwns(db.preludeCtx, modulePath)
 		|| db.preludeCtx != null && db.preludeCtx.preludeModuleScopes.has(modulePath);
 }
@@ -1336,6 +1346,7 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 		const checkChangedAt = outputChangedAt(db.outputs, db.cache, key, iface, [], db.revision.value);
 		executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, checkChangedAt, true);
 		if (kept) storeImpl(db, fileId, implText);
+		implStamp(db, fileId);
 		db.checkInProgress.delete(filePath);
 		return checkerCtx;
 	} catch (e) {
@@ -3004,27 +3015,30 @@ test "a same-hash edit of an import this db only binds re-checks its reader" {
 	const root = "/boundHash";
 	const texts = ["export const Az: int32 = 1;", "export const BY: int32 = 1;"];
 	assert taHashString(texts[0]) == taHashString(texts[1]);
+	const generic = "\nexport function id<T>(x: T): T { return x; }";
 	const db = createTransAmDb();
-	dbSetFileText(db, `${root}/dep.ms`, texts[0]);
-	dbSetFileText(db, `${root}/user.ms`, 'import { Az } from "./dep";\nexport const seen = Az;');
+	dbSetFileText(db, `${root}/dep.ms`, texts[0] + generic);
+	dbSetFileText(db, `${root}/user.ms`, 'import { Az, id } from "./dep";\nexport const seen = Az;\nexport const k = id(1);');
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, `${root}/user.ms`), getFileId(db.fileInput, `${root}/dep.ms`));
 	assert dbTypeCheck(db, `${root}/user.ms`).errors.length == 0;
+	assert db.bound.get(`${root}/dep.ms`) != null;
 	const bound = db.cache.bound;
-	dbSetFileText(db, `${root}/dep.ms`, texts[1]);
+	dbSetFileText(db, `${root}/dep.ms`, texts[1] + generic);
 	assert dbTypeCheck(db, `${root}/user.ms`).errors.length > 0;
 	assert db.cache.bound - bound == 2, `${db.cache.bound - bound}`;
 }
 
 test "an edited bind-only import is not reused before its parse reruns" {
 	const root = "/boundStale";
+	const generic = "\nexport function id<T>(x: T): T { return x; }";
 	const db = createTransAmDb();
-	dbSetFileText(db, `${root}/dep.ms`, "export const Az: int32 = 1;");
-	dbSetFileText(db, `${root}/user.ms`, 'import { Az } from "./dep";\nexport const seen = Az;');
+	dbSetFileText(db, `${root}/dep.ms`, "export const Az: int32 = 1;" + generic);
+	dbSetFileText(db, `${root}/user.ms`, 'import { Az, id } from "./dep";\nexport const seen = Az;\nexport const k = id(1);');
 	const depId = getFileId(db.fileInput, `${root}/dep.ms`);
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, `${root}/user.ms`), depId);
 	assert dbTypeCheck(db, `${root}/user.ms`).errors.length == 0;
 	assert boundInputsUnchanged(db, `${root}/dep.ms`);
-	dbSetFileText(db, `${root}/dep.ms`, "export const BY: int32 = 1;");
+	dbSetFileText(db, `${root}/dep.ms`, "export const BY: int32 = 1;" + generic);
 	assert !boundInputsUnchanged(db, `${root}/dep.ms`);
 }
 
@@ -3461,6 +3475,95 @@ test "a check resolves each module's imports once, whatever the number of binds 
 		const resolved = db.absent.moduleResolutions - before;
 		assert resolved == 4, `edit ${i}: the imports of ${resolved} modules were resolved in one check of a cycle of 3 and a leaf`;
 	}
+}
+
+function cycleRoot(root: string, back: boolean): TransAmDb {
+	const db = createTransAmDb();
+	dbSetFileText(db, `${root}/d.ms`, "export function d(): int32 {\n\treturn 2;\n}\n");
+	dbSetFileText(db, `${root}/c.ms`, back ? 'import { a } from "./a";\nexport function c(): int32 {\n\treturn a();\n}\n' : "export function c(): int32 {\n\treturn 3;\n}\n");
+	dbSetFileText(db, `${root}/b.ms`, 'import { c } from "./c";\nexport function b(): int32 {\n\treturn c();\n}\n');
+	dbSetFileText(db, `${root}/a.ms`, CYCLE_ENTRY);
+	return db;
+}
+
+const CYCLE_ENTRY = 'import { b } from "./b";\nimport { d } from "./d";\nexport function a(): int32 {\n\treturn 1;\n}\nconst x: int32 = b() + d();\n';
+
+test "a check binds an import only when it reads that module's context" {
+	const root = "/readsOnly";
+	const db = cycleRoot(root, true);
+	assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+	assert db.cache.bound == 1, `${db.cache.bound} binds for a check of a cycle of 3 and a leaf that reads no other module's context`;
+}
+
+test "a chain of imports without a back edge binds nothing but the checked module" {
+	const root = "/readsChain";
+	const db = cycleRoot(root, false);
+	assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+	assert db.cache.bound == 1, `${db.cache.bound} binds for a check of a chain that reads no other module's context`;
+}
+
+test "an import whose generic the checked module instantiates is bound and its sibling import is not" {
+	const root = "/readsGeneric";
+	const db = createTransAmDb();
+	dbSetFileText(db, `${root}/g.ms`, "export function id<T>(x: T): T {\n\treturn x;\n}\n");
+	dbSetFileText(db, `${root}/h.ms`, "export function h(): int32 {\n\treturn 2;\n}\n");
+	dbSetFileText(db, `${root}/a.ms`, 'import { id } from "./g";\nimport { h } from "./h";\nexport const x = id(1);\nexport const y: int32 = h();\n');
+	assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+	assert db.bound.get(`${root}/g.ms`) != null, "the module whose generic was instantiated has no bound unit";
+	assert db.bound.get(`${root}/h.ms`) == null, "an import nothing read was bound";
+	assert db.cache.bound == 2, `${db.cache.bound}`;
+}
+
+test "the first comment edit after a check of a module in an import cycle binds and collects it once" {
+	const root = "/cycFirst";
+	const db = cycleRoot(root, true);
+	assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+	const lines: string[] = [];
+	for (const note of ["one", "two"]) {
+		const bound = db.cache.bound;
+		const collected = db.cache.collected;
+		dbSetFileText(db, `${root}/a.ms`, CYCLE_ENTRY + "/" + `/ ${note}\n`);
+		assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+		lines.push(`bound +${db.cache.bound - bound} collected +${db.cache.collected - collected}`);
+	}
+	assert lines.join(", ") == "bound +1 collected +1, bound +1 collected +1", lines.join(", ");
+}
+
+const CYCLE_HELPER = "import { thrice } from \"./deep\";\n\nexport function twice(n: int32): int32 { return n * 2; }\n\nexport function sixfold(n: int32): int32 { return thrice(twice(n)); }\n\nexport class Tag {\n\tlabel: string = \"tag\";\n}\n";
+const CYCLE_GENERICS = "import { twice, sixfold, Tag } from \"./helper\";\nimport { useIt } from \"./b\";\n\nexport function apply<T>(v: int32, body: () => T): T {\n\tconst n = twice(v);\n\treturn body();\n}\n\nexport function applyTyped<T>(v: int32, body: () => T): string {\n\tconst tag = new Tag();\n\treturn `${twice(v) / 2}${tag.label}:${body()}`;\n}\n\nexport function applyDeep<T>(v: int32, body: () => T): string {\n\treturn `${body()} ${sixfold(v)}`;\n}\n\nexport function guarded<T>(body: () => T): T {\n\tconst before = twice(1);\n\ttry {\n\t\treturn body();\n\t} finally {\n\t\tsixfold(before);\n\t}\n}\n\nexport function run(): string { return useIt(); }\n";
+const CYCLE_USER = "export function useIt(): string {\n\treturn `${apply<string>(3, (): string => \"ok\")} ${applyTyped<int32>(2, (): int32 => 7)} ${applyDeep<string>(1, (): string => \"deep\")} ${guarded((): string => \"inferred\")}`;\n}\n";
+
+test "generics of a module in an import cycle instantiate in the module checked first, direct import" {
+	const root = "/shapeDirect";
+	const files = [
+		[`${root}/deep.ms`, "export function thrice(n: int32): int32 { return n * 3; }\n"],
+		[`${root}/helper.ms`, CYCLE_HELPER],
+		[`${root}/a.ms`, CYCLE_GENERICS],
+		[`${root}/b.ms`, 'import { apply, applyTyped, applyDeep, guarded } from "./a";\n\n' + CYCLE_USER],
+	];
+	assert checkLoadedInOrder(files, [`${root}/b.ms`]) == "";
+}
+
+test "generics of a module in an import cycle instantiate in the module checked first, re-exported by a third module" {
+	const root = "/shapeReexport";
+	const files = [
+		[`${root}/deep.ms`, "export function thrice(n: int32): int32 { return n * 3; }\n"],
+		[`${root}/helper.ms`, CYCLE_HELPER],
+		[`${root}/a.ms`, CYCLE_GENERICS],
+		[`${root}/mid.ms`, 'export { apply, applyTyped, applyDeep, guarded } from "./a";\n'],
+		[`${root}/b.ms`, 'import { apply, applyTyped, applyDeep, guarded } from "./mid";\n\n' + CYCLE_USER],
+	];
+	assert checkLoadedInOrder(files, [`${root}/b.ms`]) == "";
+}
+
+test "a generic class method of an indirect import instantiates in the module checked first" {
+	const root = "/shapeMethod";
+	const files = [
+		[`${root}/c.ms`, "export class Box<T> {\n\tv: T;\n\tconstructor(v: T) { this.v = v; }\n\tmap<U>(f: (x: T) => U): U { return f(this.v); }\n}\n"],
+		[`${root}/mid.ms`, 'import { Box } from "./c";\n\nexport function make(): Box<int32> { return new Box<int32>(4); }\n'],
+		[`${root}/b.ms`, 'import { make } from "./mid";\n\nexport function useIt(): string {\n\treturn make().map<string>((x: int32): string => `${x}`);\n}\n'],
+	];
+	assert checkLoadedInOrder(files, [`${root}/b.ms`]) == "";
 }
 
 test "an empty file on disk is a module an import resolves to" {

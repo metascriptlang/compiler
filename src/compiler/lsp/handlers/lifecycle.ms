@@ -1708,7 +1708,7 @@ test "a fresh check computes each query of the file and its import once" {
 		+ ",TypeCheck /fresh/test.ms,Impl /fresh/test.ms";
 	assert recomputed == expected, recomputed;
 	assert recomputeCount(db) == 6;
-	assert bindWork(db) == "bound=2 collected=1", bindWork(db);
+	assert bindWork(db) == "bound=1 collected=1", bindWork(db);
 }
 
 test "re-checking a body edit recomputes only the edited file's parse, check and implementation digest" {
@@ -1864,7 +1864,7 @@ test "re-checking an importer after a dependency body edit reuses the importer's
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, user), getFileId(db.fileInput, dep));
 	dbParse(db, dep);
 	assert checkedType(db, user, "n") == "int32";
-	assert bindWork(db) == "bound=2 collected=1", bindWork(db);
+	assert bindWork(db) == "bound=1 collected=1", bindWork(db);
 	assert dbSetFileText(db, dep, "export function one(): int32 { return 2; }");
 	const revision = db.revision.value;
 	const before = recomputeCount(db);
@@ -1877,7 +1877,7 @@ test "re-checking an importer after a dependency body edit reuses the importer's
 	const parseKey = createQueryKey(TaQueryKind.Parse, getFileId(db.fileInput, user));
 	const userParse = cacheGet(db.cache, parseKey);
 	assert userParse.computedAt < revision && userParse.verifiedAt == db.revision.value;
-	assert bindWork(db) == "bound=4 collected=2", bindWork(db);
+	assert bindWork(db) == "bound=2 collected=2", bindWork(db);
 }
 
 const DEP_WITH_PCT = "export struct Dice { seed: int32; }\nexport function pct(this dice: Dice, k: int32): int32 { return dice.seed + k; }\n";

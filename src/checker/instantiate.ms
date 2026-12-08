@@ -69,10 +69,22 @@ export function moduleCtxInCheck(modulePath: string): CheckerContext | null {
 	return _modulesInCheck.get(modulePath) ?? null;
 }
 
-export function lookupModuleCtx(modulePath: string): CheckerContext | null {
+let _makeModuleCurrentFn: (modulePath: string) => void = (modulePath: string): void => {};
+
+export function registerMakeModuleCurrentFn(fn: (modulePath: string) => void): void {
+	_makeModuleCurrentFn = fn;
+}
+
+export function registeredModuleCtx(modulePath: string): CheckerContext | null {
 	if (modulePath == "") return null;
 	if (!_moduleCtxMap.has(modulePath)) return null;
 	return _moduleCtxMap.get(modulePath);
+}
+
+export function lookupModuleCtx(modulePath: string): CheckerContext | null {
+	if (modulePath == "") return null;
+	_makeModuleCurrentFn(modulePath);
+	return registeredModuleCtx(modulePath);
 }
 
 let _moduleProgramMap: HashMap<string, Node> = new HashMap<string, Node>();
@@ -84,6 +96,7 @@ export function registerModuleProgram(modulePath: string, program: Node): void {
 
 export function lookupModuleProgram(modulePath: string): Node | null {
 	if (modulePath == "") return null;
+	_makeModuleCurrentFn(modulePath);
 	if (!_moduleProgramMap.has(modulePath)) return null;
 	return _moduleProgramMap.get(modulePath);
 }
