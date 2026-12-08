@@ -310,6 +310,81 @@ function linkedLibraryChecks(): void {
 	record("and is reused while the library is the same", "reused", reusedNodes(again).includes("app") ? "reused" : again);
 }
 
+function plain(text: string): string {
+	const parts = text.split("\x1b");
+	let out = parts[0];
+	for (let i = 1; i < parts.length; i += 1) out += parts[i].slice(parts[i].indexOf("m") + 1, parts[i].length);
+	return out;
+}
+
+function unformatted(dir: string, output: string): string {
+	const found: string[] = [];
+	for (const line of plain(output).split("\n")) {
+		const at = line.indexOf("Unformatted ");
+		if (at >= 0) found.push(line.slice(at + 12, line.length).replace(`${dir}/`, ""));
+	}
+	return found.join(",");
+}
+
+function fmtChecks(): void {
+	if (platform == "windows") return;
+	const dir = `${root}/fmt`;
+	const messy = (name: string): string => `const   ${name} =   1;\nconsole.log( ${name} );\n`;
+	const tidy = (name: string): string => `const ${name} = 1;\nconsole.log(${name});\n`;
+	for (const sub of ["src/sub", "src/.hid", "src/vendor", "outside"]) ensureDir(`${dir}/${sub}`);
+	put(`${dir}/build.ms`, [
+		'import { fmt, path, writeFiles } from "std/build";',
+		'export const lint = fmt({ paths: [path("src")], excludePaths: [path("src/vendor")], check: true });',
+		'export const tidy = fmt({ paths: [path("src")], excludePaths: [path("src/vendor")] });',
+		'const made = writeFiles();',
+		'made.add("gen.ms", "const   g =   1;\\nconsole.log( g );\\n");',
+		'export const generated = fmt({ paths: [made.getDirectory()], check: true });',
+		"",
+	].join("\n"));
+	put(`${dir}/src/good.ms`, tidy("good"));
+	put(`${dir}/src/bad.ms`, messy("bad"));
+	put(`${dir}/src/sub/deep.ms`, messy("deep"));
+	put(`${dir}/src/sub/bind.cms`, messy("bind"));
+	put(`${dir}/src/.hid/hidden.ms`, messy("hidden"));
+	put(`${dir}/src/notes.txt`, messy("notes"));
+	put(`${dir}/src/vendor/theirs.ms`, messy("theirs"));
+	put(`${dir}/outside/far.ms`, messy("far"));
+	execFileCapture("ln", ["-s", `${dir}/outside`, `${dir}/src/linked`], dir);
+	const check = ["fmt", "--check", "--colors=off"];
+	const walked = run(dir, [...check, "src", "--exclude", "src/vendor"]);
+	record("fmt --check walks a directory for .ms files, lists each unformatted one and exits 1, leaving out dot names, other files, symlinks and an excluded directory",
+		"exit 1|src/bad.ms,src/sub/bind.cms,src/sub/deep.ms", `${walked.slice(0, 6)}|${unformatted(dir, walked)}`);
+	record("fmt takes several paths, a file reached twice once, an excluded file and an excluded path that does not exist",
+		"src/sub/deep.ms,src/sub/bind.cms,outside/far.ms",
+		unformatted(dir, run(dir, [...check, "src/sub/deep.ms", "src", "outside", "--exclude=src/bad.ms", "--exclude", "src/vendor", "--exclude", "nowhere"])));
+	record("a file named on the command line is formatted whatever its name", "src/.hid/hidden.ms,src/notes.txt",
+		unformatted(dir, run(dir, [...check, "src/.hid/hidden.ms", "src/notes.txt"])));
+	const missing = run(dir, [...check, "gone.ms", "src/sub"]);
+	record("a path that does not exist is named and the other paths are still checked", "named|src/sub/bind.cms,src/sub/deep.ms",
+		`${missing.includes("gone.ms") ? "named" : missing}|${unformatted(dir, missing)}`);
+	put(`${dir}/src/broken.ms`, "const (;\n");
+	const broken = run(dir, [...check, "src", "--exclude", "src/vendor"]);
+	record("a file that does not parse is named and the walk goes on", "named|src/bad.ms,src/sub/bind.cms,src/sub/deep.ms",
+		`${broken.includes("parse error") && broken.includes("src/broken.ms") ? "named" : broken}|${unformatted(dir, broken)}`);
+	removeAll(`${dir}/src/broken.ms`);
+
+	const caches = ["--colors=off", "-j1", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`];
+	const linted = run(dir, ["build", ...caches, "lint"]);
+	record("a fmt node with check fails naming each unformatted file under its paths, the excluded directory left out",
+		"exit 1|src/bad.ms,src/sub/bind.cms,src/sub/deep.ms", `${linted.slice(0, 6)}|${unformatted(dir, linted)}`);
+	const generated = run(dir, ["build", ...caches, "generated"]);
+	record("a fmt node takes a path another node writes", "gen.ms", plain(generated).includes("Unformatted ") && generated.includes("/gen.ms") ? "gen.ms" : generated);
+	const tidied = run(dir, ["build", ...caches, "tidy"]);
+	record("a fmt node without check rewrites the files and passes", "3|tidy",
+		`${plain(tidied).split("\n").filter((line: string): boolean => line.startsWith("Formatted ")).length}|${(try readFile(`${dir}/src/bad.ms`) catch "") == tidy("bad") ? "tidy" : "messy"}`);
+	const clean = run(dir, ["build", ...caches, "lint"]);
+	record("and the check node then passes and prints no file", "passed", clean.startsWith("exit ") || clean.includes("src/") ? clean : "passed");
+	record("an unchanged file prints nothing", "", run(dir, [...check, "src/good.ms"]));
+	put(`${dir}/src/bad.ms`, messy("bad"));
+	record("a fmt node runs on every build, so a file edited after a pass is caught", "src/bad.ms", unformatted(dir, run(dir, ["build", ...caches, "lint"])));
+	record("fmt with no value after --exclude is refused", "refused", run(dir, ["fmt", "src", "--exclude"]).includes("--exclude: expected a path") ? "refused" : "accepted");
+}
+
 function headerChecks(): void {
 	const dir = withDrive(`${root}/headers`);
 	ensureDir(`${dir}/c`);
@@ -550,6 +625,10 @@ if (argv.includes("--headers")) {
 	headerChecks();
 	report();
 }
+if (argv.includes("--fmt")) {
+	fmtChecks();
+	report();
+}
 buildCorrectness();
 if (argv.includes("--build-correctness")) report();
 projectBindingChecks();
@@ -558,6 +637,7 @@ cSourceChecks();
 systemLibraryChecks();
 linkedLibraryChecks();
 headerChecks();
+fmtChecks();
 
 ensureDir(`${root}/lib`);
 put(`${root}/lib/index.ms`, "export function hello(): string { return \"hi\"; }\n");
