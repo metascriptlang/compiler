@@ -1,7 +1,7 @@
 // Raiser VM — Disassembler
 // Human-readable bytecode formatting for debugging and test output.
 
-import { RaiserOpcode, RaiserInstruction, RaiserRegClass, regClassLetter, operandTagged, operandKind, operandRank, operandClass, OPERAND_TAGGED, raiserABC, raiserABx, raiserAx, getBx, getSignedAx, immField, immValue, isBranchI64, branchField, branchOffset, isShapedSite, SHAPED_BLOCK_SITE, opHasSite, UNOWNED_LIVE, isSlotLoad, isSlotStore, placeOffset, placeKind } from "./bytecode";
+import { RaiserOpcode, RaiserInstruction, RaiserRegClass, regClassLetter, operandTagged, operandKind, operandRank, operandClass, OPERAND_TAGGED, raiserABC, raiserABx, raiserAx, getBx, getSignedAx, immField, immValue, isBranchI64, branchField, branchOffset, isShapedSite, SHAPED_BLOCK_SITE, opHasSite, UNOWNED_LIVE, isSlotLoad, isSlotStore, placeOffset, placeKind, placeIsPresent } from "./bytecode";
 import { raiserInt, raiserToString, createArrayHeap } from "./value";
 import { MemKind } from "./layout";
 import {
@@ -233,7 +233,7 @@ function regText(op: RaiserOpcode, slot: int32, v: number): string {
 }
 
 function placeText(place: number): string {
-	return `+${placeOffset(place)} ${memKindName(placeKind(place))}`;
+	return `+${placeOffset(place)} ${memKindName(placeKind(place))}${placeIsPresent(place) ? " present" : ""}`;
 }
 
 function memKindName(kind: MemKind): string {

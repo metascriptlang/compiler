@@ -7,7 +7,7 @@ import { raiserPackedEligible, raiserCountedBlockEligible } from "../../analyzer
 import { MemKind, NOT_MAYBE } from "../../raiser/layout";
 import {
 	RaiserSlotShape, RaiserRegClass, RaiserOpcode, RaiserConvClass,
-	raiserABC, convOperand, MAX_SLOT, MAX_PLACE_OFFSET, slotPlace,
+	raiserABC, convOperand, MAX_SLOT, MAX_PLACE_OFFSET, slotPlace, presentPlace,
 } from "../../raiser/bytecode";
 import {
 	RaiserValueKind, raiserInt, raiserFloat, raiserBool, raiserConstString,
@@ -777,6 +777,7 @@ export interface RaiserCellMaybe {
 	slot: number;
 	valueAt: int32;
 	valueKind: MemKind;
+	valueClass: RaiserRegClass;
 	presentAt: int32;
 }
 
@@ -798,7 +799,8 @@ export function cellMaybeFieldOf(
 	const valueAt = placement.offsets[slot];
 	const presentAt = placement.maybePresent[slot];
 	if (valueAt > MAX_PLACE_OFFSET || presentAt > MAX_PLACE_OFFSET) return null;
-	return { name: property, slot, valueAt, valueKind: placement.mems[slot], presentAt };
+	const held = peelTransparentInstance(valueType).typeReturn;
+	return { name: property, slot, valueAt, valueKind: placement.mems[slot], valueClass: held != null ? regClassOf(s, held) : RaiserRegClass.Word, presentAt };
 }
 
 function wordKind(kind: MemKind): MemKind {
@@ -837,19 +839,21 @@ export function emitCellMaybeLoad(
 		const cellKind = part == "value" ? cell.valueKind : MemKind.U8;
 		const frame = packedField(s, layouts, result, part);
 		const kind = cellPartKind(layouts, cell, frame, cellKind, part);
-		const place = slotPlace(at, cellKind);
-		if (frame.offset % 8 == 0 && (wholeWord(kind) || kind == MemKind.U8)) {
+		const place = part == "value" ? slotPlace(at, cellKind) : presentPlace(at);
+		const typed = part == "value" && cell.valueClass == RaiserRegClass.Float;
+		if (frame.offset % 8 == 0 && (wholeWord(kind) || kind == MemKind.U8) && !typed) {
 			emitInst(s, slotInst(RaiserOpcode.LoadSlot, frame.base + frame.offset / 8, objReg, name, cell.slot, place));
 			continue;
 		}
-		const value = allocReg(s, floating(kind) ? RaiserRegClass.Float : RaiserRegClass.Word);
+		const value = allocReg(s, typed || floating(kind) ? RaiserRegClass.Float : RaiserRegClass.Word);
 		emitInst(s, slotInst(RaiserOpcode.LoadSlot, value, objReg, name, cell.slot, place));
 		frameStore(s, frame.base, frame.offset, kind, value);
 	}
 	return result;
 }
 
-// Writes the two parts of the Maybe block `source` into a Maybe field, value first.
+// Writes the two parts of the Maybe block `source` into a Maybe field, value first. A boolean or float value goes through
+// a register of its class, so an object that keeps the field by name stores a boolean or a float and not the frame word.
 export function emitCellMaybeStore(
 	s: RaiserCompState, layouts: VmLayouts, objReg: int32,
 	cell: RaiserCellMaybe, source: RaiserFramePlace,
@@ -860,12 +864,13 @@ export function emitCellMaybeStore(
 		const cellKind = part == "value" ? cell.valueKind : MemKind.U8;
 		const frame = packedField(s, layouts, source, part);
 		const kind = cellPartKind(layouts, cell, frame, cellKind, part);
-		const place = slotPlace(at, cellKind);
-		if (frame.offset % 8 == 0 && kind != MemKind.F32) {
+		const place = part == "value" ? slotPlace(at, cellKind) : presentPlace(at);
+		const typed = part == "value" && (cell.valueClass == RaiserRegClass.Bool || cell.valueClass == RaiserRegClass.Float);
+		if (frame.offset % 8 == 0 && kind != MemKind.F32 && !typed) {
 			emitInst(s, slotInst(RaiserOpcode.StoreSlot, objReg, name, frame.base + frame.offset / 8, cell.slot, place));
 			continue;
 		}
-		const value = frameLoad(s, frame.base, frame.offset, kind, floating(kind) ? RaiserRegClass.Float : RaiserRegClass.Word);
+		const value = frameLoad(s, frame.base, frame.offset, kind, typed ? cell.valueClass : floating(kind) ? RaiserRegClass.Float : RaiserRegClass.Word);
 		emitInst(s, slotInst(RaiserOpcode.StoreSlot, objReg, name, value, cell.slot, place));
 	}
 }

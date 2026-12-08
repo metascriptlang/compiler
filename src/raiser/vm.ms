@@ -6,7 +6,7 @@ import { MemKind, NOT_MAYBE, CELL_HEADER_SIZE, noMaybeFields } from "./layout";
 import {
 	RaiserOpcode, RaiserInstruction, RaiserConvClass, RaiserRegClass, convClassBits, convClassSigned, convTarget, convSource, convOperand,
 	raiserABC, raiserABx, raiserAx, RaiserCombine, inRefFile, regClassLetter, operandKind, OPERAND_TAGGED, OPERAND_RAW, OPERAND_BARE, operandTagged,
-	packedOp, packedA, packedB, packedBx, packedBranch, immValue, immField, branchField, LAST_RAISER_OPCODE, FINALLY_LEAVE, slotArrayClass, slotArrayCyclic, slotArrayUncounted, slotArrayUnowned, slotArrayWidth, UNOWNED_LIVE, arrayClassSlot, ElemWidth, isShapedSite, RaiserCallShape, SHAPED_SCALAR_SITE, SHAPED_BLOCK_SITE, opHasSite, slotPlace, isSlotLoad, isSlotStore, packedSlotIndex, packedPlace, packedPlaceOffset, packedPlaceKind
+	packedOp, packedA, packedB, packedBx, packedBranch, immValue, immField, branchField, LAST_RAISER_OPCODE, FINALLY_LEAVE, slotArrayClass, slotArrayCyclic, slotArrayUncounted, slotArrayUnowned, slotArrayWidth, UNOWNED_LIVE, arrayClassSlot, ElemWidth, isShapedSite, RaiserCallShape, SHAPED_SCALAR_SITE, SHAPED_BLOCK_SITE, opHasSite, slotPlace, isSlotLoad, isSlotStore, packedSlotIndex, packedPlace, packedPlaceOffset, packedPlaceKind, packedPlaceIsPresent
 } from "./bytecode";
 import {
 	RaiserValue, RaiserValueKind, RaiserHeapKind, kindFitsClass, readDyn, heapAllocBox, heapBoxValue, heapBoxRc, heapBoxSetRc, heapBoxSetValue, makeHandle, handleIndex, handleHeapKind, handleTag, handleKind, handleValue, bothInternedConstants, rcDecUnlessLast, rcFreeLastPlainCell,
@@ -657,8 +657,7 @@ function loadWordSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: 
 	if (handleTag(handle) != (RaiserHeapKind.Object as int64)) return false;
 	when (mode != "danger") { if (handleIndex(handle) >= vm.objectHeap.objects.length) return false; }
 	const obj: Cursor<RaiserObjectData> = objects[handleIndex(handle)];
-	when (mode != "danger") { if (((obj.wordSlots >> (idx as int64)) & 1) == 0) return false; }
-	when (mode == "danger") { if (idx >= obj.slots.length) return false; }
+	if (idx >= obj.slots.length || ((obj.wordSlots >> (idx as int64)) & 1) == 0 || packedPlaceIsPresent(word)) return false;
 	when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) return false; }
 	slots[fb + (((word >> 8) & 65535) as int32)] = obj.slots[idx];
 	return true;
@@ -671,8 +670,7 @@ function storeWordSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots:
 	if (handleTag(handle) != (RaiserHeapKind.Object as int64)) return false;
 	when (mode != "danger") { if (handleIndex(handle) >= vm.objectHeap.objects.length) return false; }
 	const obj: Cursor<RaiserObjectData> = objects[handleIndex(handle)];
-	when (mode != "danger") { if (((obj.wordSlots >> (idx as int64)) & 1) == 0) return false; }
-	when (mode == "danger") { if (idx >= obj.slots.length) return false; }
+	if (idx >= obj.slots.length || ((obj.wordSlots >> (idx as int64)) & 1) == 0 || packedPlaceIsPresent(word)) return false;
 	when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) return false; }
 	obj.slots[idx] = slots[fb + (((word >> 24) & 65535) as int32)];
 	return true;
@@ -686,7 +684,7 @@ function loadSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<
 	if (handleTag(handle) != (RaiserHeapKind.Object as int64)) return false;
 	when (mode != "danger") { if (handleIndex(handle) >= vm.objectHeap.objects.length) return false; }
 	const obj: Cursor<RaiserObjectData> = objects[handleIndex(handle)];
-	if (idx >= obj.slots.length) return false;
+	if (idx >= obj.slots.length || packedPlaceIsPresent(word)) return false;
 	when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) return false; }
 	const cls = ia & 7;
 	if ((slotKind(obj, idx) as int32) != cls || cls == CLS_DYN) return false;
@@ -703,7 +701,7 @@ function storeSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr
 	if (handleTag(handle) != (RaiserHeapKind.Object as int64)) return false;
 	when (mode != "danger") { if (handleIndex(handle) >= vm.objectHeap.objects.length) return false; }
 	const obj: Cursor<RaiserObjectData> = objects[handleIndex(handle)];
-	if (idx >= obj.slots.length) return false;
+	if (idx >= obj.slots.length || packedPlaceIsPresent(word)) return false;
 	when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) return false; }
 	const cls = ic & 7;
 	if ((slotKind(obj, idx) as int32) != cls || cls == CLS_DYN) return false;
@@ -4620,6 +4618,7 @@ function vmStepHeap(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: in
 				return true;
 			}
 			when (mode != "danger") { vmCheckSlot(vm, func, pc, ib, ic); }
+			if (loadPartByName(vm, func, pc, ia, ib, ic)) return true;
 			vmHandleLoadField(vm, func, pc, ia, ib, ic);
 		},
 		RaiserOpcode.StoreSlot | RaiserOpcode.StoreSlotW | RaiserOpcode.StoreSlotR | RaiserOpcode.StoreSlotWN => {
@@ -4629,6 +4628,7 @@ function vmStepHeap(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: in
 				return true;
 			}
 			when (mode != "danger") { vmCheckSlot(vm, func, pc, ia, ib); }
+			if (storePartByName(vm, func, pc, ia, ib, ic)) return true;
 			vmHandleStoreField(vm, func, pc, ia, ib, ic);
 		},
 		RaiserOpcode.ConcatStr => {
@@ -6272,33 +6272,34 @@ function cellPartWidth(kind: MemKind): int64 {
 }
 
 // A scalar `T | null` field is read and written by part: the value at its offset, the present byte at its own,
-// each as a typed access of a scalar register. Answers the address of the part the slot opcode names, 0 when the
-// opcode is no part access (a whole-field access, a register of a handle class, a receiver that is no object, a field
-// that is no Maybe), -1 when it stopped the VM. The access is checked against the extent of the cell, as the
-// reference checks every load and store against the region it falls in.
+// each as a typed access of a scalar register. Answers the address of the part the slot opcode names in a cell that lays
+// the field as a Maybe, 0 when the opcode is no part access of such a cell (a whole-field access, a register of a handle
+// class, a Maybe field of a receiver that is no cell, a field its cell lays as no Maybe), -1 when it stopped the VM. The access is checked
+// against the extent of the cell, as the reference checks every load and store against the region it falls in.
 function maybePartAt(vm: RaiserVM, func: RaiserFunction, pc: int32, handle: int64, regClass: int32): int64 {
 	if (regClass == CLS_DYN || regClass == CLS_REF || handle == 0) return 0;
 	const tag = handleTag(handle);
-	if (tag == (RaiserHeapKind.Seq as int64) ? !isObjectCell(handle) : tag != (RaiserHeapKind.Object as int64) || handleIndex(handle) >= vm.objectHeap.objects.length) return 0;
+	const laid = tag == (RaiserHeapKind.Seq as int64) && isObjectCell(handle);
+	if (!laid && (tag != (RaiserHeapKind.Object as int64) || handleIndex(handle) >= vm.objectHeap.objects.length)) return 0;
 	const word = func.packed[pc];
 	const idx = packedSlotIndex(word) as int32;
 	const t = heapObjectClass(vm.objectHeap, handle);
 	if (idx >= t.fields.length) return 0;
 	const extent = t.placement.extents[idx];
-	if (extent == 0 && t.placement.maybePresent[idx] == NOT_MAYBE) return 0;
+	if (extent == 0 && (!laid || t.placement.maybePresent[idx] == NOT_MAYBE)) return 0;
 	const name = slotName(func, pc);
 	if (t.fields[idx] != name) {
 		vmError(vm, `internal: ${func.name} reads field '${name}' at slot ${idx} of class '${t.name}', which holds '${t.fields[idx]}' there`);
 		return -1;
 	}
-	if (tag != (RaiserHeapKind.Seq as int64)) {
+	if (!laid) {
 		vmError(vm, `internal: ${func.name} reads a part of field '${name}' of a ${t.name} the host built, which keeps no cell layout`);
 		return -1;
 	}
 	const kind = packedPlaceKind(word) as int32 as MemKind;
 	const at = packedPlaceOffset(word);
 	const present = t.placement.maybePresent[idx] as int64;
-	const named = extent != 0 ? at >= (t.placement.offsets[idx] as int64) && at + cellPartWidth(kind) <= (t.placement.offsets[idx] as int64) + (extent as int64) : at == present ? kind == MemKind.U8 : packedPlace(word) == slotPlace(t.placement.offsets[idx], t.placement.mems[idx]);
+	const named = extent != 0 ? at >= (t.placement.offsets[idx] as int64) && at + cellPartWidth(kind) <= (t.placement.offsets[idx] as int64) + (extent as int64) : at == present ? kind == MemKind.U8 && packedPlaceIsPresent(word) : packedPlace(word) == slotPlace(t.placement.offsets[idx], t.placement.mems[idx]);
 	if (!named) {
 		vmError(vm, `internal: ${func.name} reads field '${name}' of class '${t.name}' at offset ${at} kind ${kind as int32}, while its cell holds the value at ${t.placement.offsets[idx]} and the present byte at ${present}`);
 		return -1;
@@ -6310,6 +6311,49 @@ function maybePartAt(vm: RaiserVM, func: RaiserFunction, pc: int32, handle: int6
 		return -1;
 	}
 	return cell + at;
+}
+
+// A part opcode on an object that does not lay the field as a Maybe (one built by name, one the host built, or a cell
+// whose field is boxed) is answered from the field by name, with the part's meaning: the present byte is whether the
+// field holds a value, and the value of a field that holds null is the word default. Answers whether it was answered.
+function loadPartByName(vm: RaiserVM, func: RaiserFunction, pc: int32, ia: int32, ib: int32, ic: int32): boolean {
+	const cls = ia & 7;
+	if (cls == CLS_DYN || cls == CLS_REF) return false;
+	const handle = byNameReceiver(vm, ib);
+	if (handle == 0) return false;
+	const idx = cachedFieldIndexOf(vm, func, pc, handle, ic);
+	if (idx < 0) return false;
+	const absent = heapObjectFieldValueAt(vm.arrayHeap, vm.objectHeap, handle, idx).kind == RaiserValueKind.Nil;
+	if (packedPlaceIsPresent(func.packed[pc])) {
+		vm.regs.slots[vm.base + (ia >> 3)] = absent ? 0 : 1;
+		return true;
+	}
+	if (!absent) return false;
+	vm.regs.slots[vm.base + (ia >> 3)] = 0;
+	return true;
+}
+
+// The present byte written to an object that does not lay the field as a Maybe: 0 leaves the field null, 1 keeps the
+// value the value part stored before it.
+function storePartByName(vm: RaiserVM, func: RaiserFunction, pc: int32, ia: int32, ib: int32, ic: int32): boolean {
+	if (!packedPlaceIsPresent(func.packed[pc])) return false;
+	const handle = byNameReceiver(vm, ia);
+	if (handle == 0) return false;
+	const idx = cachedFieldIndexOf(vm, func, pc, handle, ib);
+	if (idx < 0) {
+		vmError(vm, `internal: ${func.name} writes whether field '${func.names[ib]}' holds a value, and its object has no such field`);
+		return true;
+	}
+	if (vm.regs.slots[vm.base + (ic >> 3)] == 0) vmStoreFieldAt(vm, handle, idx, raiserNil());
+	return true;
+}
+
+function byNameReceiver(vm: RaiserVM, reg: int32): int64 {
+	const held = getDyn(vm, reg);
+	if (held.kind != RaiserValueKind.Object) return 0;
+	const handle = held.intVal;
+	if (!isObjectCell(handle) && handleIndex(handle) >= vm.objectHeap.objects.length) return 0;
+	return handle;
 }
 
 // A slot opcode reads an object NewObject laid out at the slot its receiver's type
