@@ -40,7 +40,9 @@ KNOWN_LANES="boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san ts
 # those with a recorded pass any more: over 105 gates that select took 22.5 h and saved at most 11 h of corpus and san.
 LAND_LANES="tools build suite tests lsp fmt solana guard hcr corpus san"
 RC_SCAN_PATHS='^(src|std|runtime)/'
-RAISER_PATHS='^src/(raiser|codegen/raiser)/|^src/transform/raiserLowering\.ms$|^src/compiler/meta/hostTable\.ms$|\.rms$|^src/test/corpus/run\.ms$|^src/test/corpus/programs/'
+# The Raiser compiles through the same front end as C (lexer to analyzer, the driver, comptime) and the std .ms bodies, so a
+# change there reaches the Raiser cells too: genericDeclarationEmitsOnlyInstances [raiser] landed red through a checker change.
+RAISER_PATHS='^src/(raiser|codegen/raiser)/|^src/(lexer|parser|binder|checker|module|monomorphize|transform|analyzer|ast|utils|embed)/|^src/compiler/(compile\.ms$|meta/)|^std/.*\.(ms|rms)$|^src/test/corpus/run\.ms$|^src/test/corpus/programs/'
 SELECT_BLIND='^(runtime|std|vendor)/|^src/test/corpus/[^/]*$|^src/(raiser|codegen/raiser)/|^src/transform/raiserLowering\.ms$|^src/compiler/meta/hostTable\.ms$|^src/compiler/(buildConfig|cache|cc|compile|defines|options|toolchain)\.ms$'
 SELECT_STD='^std/.*\.(ms|cms|jms)$'
 
@@ -2504,9 +2506,17 @@ std/core/date/index.rms|raiser
 src/test/corpus/run.ms|raiser
 src/compiler/meta/hostTable.ms|raiser
 src/test/corpus/programs/1054-comptimeCallFolds.ms|raiser
-src/checker/checkPass.ms|
+src/checker/checkPass.ms|raiser
+src/analyzer/inject.ms|raiser
+src/transform/lowering/destructorLifting.ms|raiser
+src/compiler/compile.ms|raiser
+std/core/string/index.ms|raiser
 src/codegen/c/expressions.ms|
+src/codegen/js/emit.ms|
+src/compiler/cc.ms|
+runtime/drc.h|
 std/core/date/index.cms|
+std/core/date/index.jms|
 CASES
   log=$(mktemp) || return 1
   printf '%s\n' " FAIL  $TOP/src/test/c/json.ms" "  × parses numbers" \
