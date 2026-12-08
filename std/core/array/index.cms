@@ -393,18 +393,34 @@ when (msRefArrayPayload) {
 }
 
 /** Removes deleteCount elements at start, then inserts item at start; a negative start counts from the end. */
-export function splice<T>(this arr: T[], start: number, deleteCount: number, sink item: T): void {
-	const n = arr.length as int64;
-	const s = spliceStart(start, n);
-	const k = spliceCount(deleteCount, n - s);
-	arr.push(item);
-	arr.rotate(s, n, n + 1);
-	if (k == 0) return;
-	arr.rotate(s + 1, s + 1 + k, n + 1);
-	const evicted: T[] = [];
-	evicted.growEmpty(k);
-	for (let j: int64 = 0; j < k; j = j + 1) evicted.swapWith(j, arr, n + 1 - k + j);
-	arr.shrink(n + 1 - k);
+when (msRefArrayPayload) {
+	export function splice<T>(this ref arr: Vec<T>, start: number, deleteCount: number, sink item: T): void {
+		const n = arr.length as int64;
+		const s = spliceStart(start, n);
+		const k = spliceCount(deleteCount, n - s);
+		arr.push(item);
+		arr.rotate(s, n, n + 1);
+		if (k == 0) return;
+		arr.rotate(s + 1, s + 1 + k, n + 1);
+		const evicted: T[] = [];
+		evicted.growEmpty(k);
+		for (let j: int64 = 0; j < k; j = j + 1) arr.swapWith(n + 1 - k + j, evicted, j);
+		arr.shrink(n + 1 - k);
+	}
+} else {
+	export function splice<T>(this arr: T[], start: number, deleteCount: number, sink item: T): void {
+		const n = arr.length as int64;
+		const s = spliceStart(start, n);
+		const k = spliceCount(deleteCount, n - s);
+		arr.push(item);
+		arr.rotate(s, n, n + 1);
+		if (k == 0) return;
+		arr.rotate(s + 1, s + 1 + k, n + 1);
+		const evicted: T[] = [];
+		evicted.growEmpty(k);
+		for (let j: int64 = 0; j < k; j = j + 1) arr.swapWith(n + 1 - k + j, evicted, j);
+		arr.shrink(n + 1 - k);
+	}
 }
 
 /**
@@ -514,6 +530,11 @@ export function sort<T>(this arr: T[], cmp: (a: T, b: T) => number): Borrow<T[]>
 }
 
 when (msRefArrayPayload) {
+	export function sort<T>(this ref arr: Vec<T>, cmp: (a: T, b: T) => number): Borrow<Vec<T>> {
+		arr.sortBy(cmp);
+		return arr;
+	}
+
 	export function sort<T>(this arr: Span<T>, cmp: (a: T, b: T) => number): void {
 		arr.sortBy(cmp);
 	}
@@ -667,6 +688,16 @@ export function fill<T>(this arr: T[], value: T): Borrow<T[]> {
 }
 
 when (msRefArrayPayload) {
+	export function fill<T>(this ref arr: Vec<T>, value: T): Borrow<Vec<T>> {
+		const n = arr.length;
+		let i = 0;
+		while (i < n) {
+			arr[i] = value;
+			i = i + 1;
+		}
+		return arr;
+	}
+
 	export function fill<T>(this arr: Span<T>, value: T): void {
 		const n = arr.length;
 		let i = 0;
@@ -694,6 +725,17 @@ function reverseInPlace<T>(this arr: T[]): void {
 }
 
 when (msRefArrayPayload) {
+	export function reverse<T>(this ref arr: Vec<T>): Borrow<Vec<T>> {
+		let lo: int64 = 0;
+		let hi = (arr.length as int64) - 1;
+		while (lo < hi) {
+			arr.swap(lo, hi);
+			lo = lo + 1;
+			hi = hi - 1;
+		}
+		return arr;
+	}
+
 	export function reverse<T>(this arr: Span<T>): void {
 		let lo: int64 = 0;
 		let hi = (arr.length as int64) - 1;
