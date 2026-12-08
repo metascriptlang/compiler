@@ -21,6 +21,8 @@
 //                                        GUARD-OK printed + no ThreadSanitizer report (unscored without the toolchain)
 //   // GUARD-OS <os>                     one [<os>] lane instead: build --os=<os>; with GUARD-CHECK-FAIL the
 //                                        build must fail with every tag, else it must link (nothing is run)
+//   // GUARD-FLAGS <args>                extra compiler args, split on spaces, appended to every build of this probe in every lane it
+//                                        runs ([drc], [tsan], [js], [test], [<os>], [<os> asan]); `-d:<name>` selects a std layer, `--passC=-D<m>` a C define
 //   // GUARD-ASAN                        with GUARD-OS bare: also build --sanitize=address --cc=clang and run on the
 //                                        host; pass = exit 0 + GUARD-OK printed + no AddressSanitizer report
 // Any other `// GUARD-<word>` in a probe is red, so a misspelt or unimplemented directive cannot pass silently.
@@ -199,11 +201,12 @@ interface Probe {
 	wantAsan: boolean;
 	os: string;
 	osArgs: string[];
+	flags: string[];
 	selftestRed: string;
 	unknownDirectives: string[];
 }
 
-const KNOWN_DIRECTIVES = ["GUARD-BALANCE", "GUARD-TEST-BALANCE", "GUARD-CHECK-FAIL", "GUARD-REFUSED", "GUARD-WARNED", "GUARD-JS", "GUARD-TSAN", "GUARD-OS", "GUARD-ASAN"];
+const KNOWN_DIRECTIVES = ["GUARD-BALANCE", "GUARD-TEST-BALANCE", "GUARD-CHECK-FAIL", "GUARD-REFUSED", "GUARD-WARNED", "GUARD-JS", "GUARD-TSAN", "GUARD-OS", "GUARD-FLAGS", "GUARD-ASAN"];
 
 function firstWord(s: string): string {
 	const w = s.trim();
@@ -216,6 +219,7 @@ function parseDirectives(probe: Probe, src: string): void {
 	const BAL = "// GUARD-BALANCE";
 	const CHECK = "// GUARD-CHECK-FAIL ";
 	const OS = "// GUARD-OS ";
+	const FLAGS = "// GUARD-FLAGS ";
 	const all = lines(src);
 	for (let i = 0; i < all.length; i++) {
 		const line = all[i];
@@ -242,6 +246,11 @@ function parseDirectives(probe: Probe, src: string): void {
 		if (line.startsWith("// GUARD-JS")) probe.wantJs = true;
 		if (line.startsWith("// GUARD-TSAN")) probe.wantTsan = true;
 		if (line.startsWith("// GUARD-ASAN")) probe.wantAsan = true;
+		if (line.startsWith(FLAGS)) {
+			for (const word of line.slice(FLAGS.length, line.length).trim().split(" ")) {
+				if (word != "") probe.flags.push(word);
+			}
+		}
 		if (line.startsWith(OS)) {
 			for (const word of line.slice(OS.length, line.length).trim().split(" ")) {
 				if (word == "") continue;
@@ -271,7 +280,7 @@ function discoverProbes(dir: string): Probe[] {
 	for (const name of names) {
 		const probe: Probe = {
 			name, path: `${dir}/${name}.ms`,
-			balance: [], testBalance: [], checkfails: [], refusedLines: [], warnedLines: [], wantJs: false, wantTsan: false, wantAsan: false, os: "", osArgs: [], selftestRed: "", unknownDirectives: [],
+			balance: [], testBalance: [], checkfails: [], refusedLines: [], warnedLines: [], wantJs: false, wantTsan: false, wantAsan: false, os: "", osArgs: [], flags: [], selftestRed: "", unknownDirectives: [],
 		};
 		parseDirectives(probe, readFileOr(probe.path, ""));
 		probes.push(probe);
@@ -291,7 +300,8 @@ function isToolchainRace(log: string): boolean {
 
 // Retries once on a toolchain-race signature so infra noise cannot be mistaken
 // for drift, and says so out loud when it does.
-function buildProbe(probe: Probe, lane: string, args: string[], logPath: string): ExecFileResult {
+function buildProbe(probe: Probe, lane: string, buildArgs: string[], logPath: string): ExecFileResult {
+	const args = buildArgs.concat(probe.flags);
 	let r = execFileResult(MSC, args, WORK);
 	writeFile(logPath, both(r));
 	if (!succeeded(r) && isToolchainRace(both(r))) {
@@ -618,7 +628,7 @@ function runTsanLane(probe: Probe): void {
 // `msc build`.
 function runTestLane(probe: Probe): void {
 	const tag = `${probe.name} [test]`;
-	const r = execFileResult(MSC, ["test", probe.path, "--passC=-DMS_DRC_LEDGER", "-d:drcLedger"], WORK);
+	const r = execFileResult(MSC, ["test", probe.path, "--passC=-DMS_DRC_LEDGER", "-d:drcLedger"].concat(probe.flags), WORK);
 	const log = both(r);
 	writeFile(`${LOG_DIR}/${probe.name}.test.log`, log);
 	let good = true;
