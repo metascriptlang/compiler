@@ -1,4 +1,4 @@
-// The heap region's trunk set, free-chunk index, metadata slab, split, big-chunk path and clock are std/core/system/heap/regionIndex.cms,
+// The heap region's trunk set, free-chunk index, metadata slab, split, big-chunk path, clock, receive side, batches and remote send's slow path are std/core/system/heap/regionIndex.cms,
 // not runtime/allocator.c: the std module's C defines the names the kept allocator calls, and no function of it
 // calls an allocation, string or raise routine, because the allocator runs before any of those can be reached
 // and a check left on would raise, which allocates.
@@ -12,6 +12,7 @@ const EXPORTS = ["msHeapRound", "msHeapContains", "msHeapInclude", "msHeapExclud
 	"msHeapGetBig", "msHeapGetBigShelving", "msHeapReleaseBigSince", "msHeapReleaseBig", "msHeapDeallocBig"];
 const BARE_FORBIDDEN = ["memset("];
 const THREADED_EXPORTS = ["msHeapReadClock", "msHeapUnusedNow", "msHeapReturnable", "msHeapFreeDiscarded", "msHeapInsertUnused", "msHeapRearmDiscarded"];
+const RECEIVE_EXPORTS = ["msHeapReceive", "msHeapPostBatches", "msHeapDropBatches", "msHeapSendFreeSlow"];
 const FORBIDDEN = ["msMemAlloc", "msAlloc", "msString", "msRealloc", "malloc(", "calloc(", "memcpy(", "msRaise", "msErrorf", "msThrow", "printf("];
 
 function definesIn(text: string, name: string): boolean {
@@ -44,7 +45,7 @@ function moduleC(suffix: string, flags: string[]): string {
 
 function unitFault(c: string, label: string, threaded: boolean = true): string {
 	if (c.startsWith("error:")) return c;
-	if (threaded) for (const name of THREADED_EXPORTS) if (!definesIn(c, name)) return `${name} is not defined by std/core/system/heap/regionIndex.cms for ${label}`;
+	if (threaded) for (const name of THREADED_EXPORTS.concat(RECEIVE_EXPORTS)) if (!definesIn(c, name)) return `${name} is not defined by std/core/system/heap/regionIndex.cms for ${label}`;
 	for (const name of EXPORTS) if (!definesIn(c, name)) return `${name} is not defined by std/core/system/heap/regionIndex.cms for ${label}`;
 	if (!threaded) for (const word of BARE_FORBIDDEN) if (c.contains(word)) return `the region index C for ${label} calls ${word}`;
 	for (const word of FORBIDDEN) if (c.contains(word)) return `the region index C for ${label} calls ${word}`;
@@ -66,6 +67,7 @@ test "allocatorRegionIndexIsStd: the kept allocator calls the module and defines
 	const kept = readFile(`${cwd()}/runtime/allocator.c`);
 	assert kept.ok;
 	const text = kept.ok ? kept.value : "";
-	for (const name of EXPORTS.concat(THREADED_EXPORTS)) assert !definesIn(text, name), `${name} is still defined by runtime/allocator.c`;
-	for (const name of ["msHeapMetadata", "msHeapFindTrunk", "msHeapMapping", "msHeapRemoveBigFrom", "msHeapRequest", "msHeapNowMs", "msHeapClockOfBigOp", "msHeapJoinedSince", "msHeapGetBigShelvingBody", "msHeapReleaseBigSinceBody"]) assert !text.contains(`${name}(`), `${name} is still in runtime/allocator.c`;
+	for (const name of EXPORTS.concat(THREADED_EXPORTS).concat(RECEIVE_EXPORTS)) assert !definesIn(text, name), `${name} is still defined by runtime/allocator.c`;
+	for (const name of ["msHeapMetadata", "msHeapFindTrunk", "msHeapMapping", "msHeapRemoveBigFrom", "msHeapRequest", "msHeapNowMs", "msHeapClockOfBigOp", "msHeapJoinedSince", "msHeapGetBigShelvingBody", "msHeapReleaseBigSinceBody",
+		"msHeapPushBatch", "msHeapTakeBatches", "msHeapReuseBatch", "msHeapOpenBatch", "msHeapPostBatch", "msHeapNewBatch", "msHeapEndRun", "msHeapFreeOwnedBig"]) assert !text.contains(`${name}(`), `${name} is still in runtime/allocator.c`;
 }

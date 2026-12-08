@@ -122,6 +122,8 @@ MS_HEAP_API int msHeapReleaseEmpty(msHeapRegion* a, size_t most);
 #if MS_HEAP_THREADS && !MS_HEAP_USE_MALLOC
 /* Read by the allocator guards: the calling thread's handle, one turn of the return, one turn of the empty-chunk ageing. */
 MS_HEAP_API msHeapHandle* msHeapCurrentHandle(void);
+MS_HEAP_API extern msHeapHandle msHeapUnattached;
+MS_HEAP_API extern msHeapHandle* msHeapRetired;
 MS_HEAP_API void msHeapReturn(msHeapRegion* a, int64_t now);
 MS_HEAP_API int msHeapAgeEmpties(msHeapRegion* a, int64_t now, size_t most);
 #endif
@@ -130,4 +132,62 @@ static inline int msHeapEmptyRelease(msHeapRegion* a, size_t most) { (void)a; (v
 #else
 static inline int msHeapEmptyRelease(msHeapRegion* a, size_t most) { return msHeapReleaseEmpty(a, most); }
 #endif
+/* Kept in allocator.c, called by the receive side and the gained-room step. */
+#if MS_HEAP_USE_MALLOC
+static inline void msHeapRelistSmall(msHeapRegion* a, msHeapSmall* chunk) { (void)a; (void)chunk; __builtin_trap(); }
+static inline void msHeapNoteEmptied(msHeapRegion* a, msHeapSmall* chunk) { (void)a; (void)chunk; __builtin_trap(); }
+#else
+MS_HEAP_API void msHeapRelistSmall(msHeapRegion* a, msHeapSmall* chunk);
+MS_HEAP_API void msHeapNoteEmptied(msHeapRegion* a, msHeapSmall* chunk);
+#endif
+
+static inline uintptr_t msHeapSentMark(msHeapSmall* chunk) { return ~msHeapHomeMark(chunk); }
+
+static inline void* msHeapSmallData(msHeapSmall* chunk) { return chunk->data; }
+
+static inline __attribute__((always_inline)) void msHeapGainedRoom(msHeapRegion* a, msHeapSmall* chunk, size_t size, uint32_t before) {
+    /* rtx 2026-11-22: from 128 B a bump take costs 6.4 ns against 11.1 off the list, below it the list wins (32 B 2.06 against 2.84). */
+    if (__builtin_expect(chunk->free == MS_HEAP_SMALL_ROOM, 0) && size >= MS_HEAP_BUMP_AGAIN_CELL) {
+        chunk->freeList = NULL;
+        __atomic_store_n(&chunk->acc, 0, __ATOMIC_RELAXED);
+        chunk->bumpZeroed = 0;
+    }
+    if (before < size) msHeapRelistSmall(a, chunk);
+    else if (chunk->free == MS_HEAP_SMALL_ROOM && chunk != a->small[size / MS_HEAP_ALIGN]) msHeapNoteEmptied(a, chunk);
+}
+
+
+#if MS_HEAP_THREADS
+/* The receive side, the batches and the remote send's slow path, with the region index in one module: std/core/system/heap/regionIndex.cms. */
+MS_HEAP_API int msHeapReceive(msHeapRegion* a, size_t most);
+MS_HEAP_API void msHeapPostBatches(msHeapHandle* here);
+MS_HEAP_API void msHeapDropBatches(msHeapHandle* here, size_t keep);
+MS_HEAP_API void msHeapSendFreeSlow(msHeapHandle* here, msHeapHandle* owner, void* p, size_t bytes);
+#if MS_HEAP_USE_MALLOC
+static inline void* msHeapTakeTracked(size_t size, int* zeroed) { (void)size; (void)zeroed; __builtin_trap(); }
+#else
+MS_HEAP_API void* msHeapTakeTracked(size_t size, int* zeroed);
+#endif
+
+static inline size_t msHeapOpenSlot(msHeapHandle* owner) {
+    return (size_t)(((uint64_t)(uintptr_t)owner / MS_HEAP_PAGE_SIZE * 0x9e3779b97f4a7c15u) >> 61);
+}
+
+static inline void** msHeapBatchBlocks(msHeapBatch* batch) { return batch->blocks; }
+
+static inline msHeapBatch** msHeapReturnedOf(msHeapHandle* here) { return &here->returned; }
+
+static inline __attribute__((always_inline)) void msHeapSendFree(msHeapHandle* here, msHeapHandle* owner, void* p, size_t bytes) {
+    msHeapBatch* batch = here->open[msHeapOpenSlot(owner)];
+    if (__builtin_expect(batch && batch->owner == owner && batch->count + 1 < MS_HEAP_BATCH_BLOCKS &&
+                         here->heldBytes + bytes < MS_HEAP_REMOTE_BATCH_BYTES, 1)) {
+        batch->blocks[batch->count++] = p;
+        batch->bytes += bytes;
+        here->heldBytes += bytes;
+        return;
+    }
+    msHeapSendFreeSlow(here, owner, p, bytes);
+}
+#endif
+
 #endif
