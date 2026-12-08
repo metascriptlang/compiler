@@ -1,8 +1,5 @@
 /*
- * The hardware kernels the portable std/crypto modules dispatch to on C (std/crypto/pure/hw.cms). Each entry
- * checks msPureCpuFeatures first and returns 0, having touched nothing, when the CPU lacks the extension or
- * MS_CRYPTO_PORTABLE forces the portable code; the caller then runs its own .ms code for everything. Offsets
- * and lengths come from the caller's checked spans.
+ * What std/crypto/pure/hw.cms includes: cpuFeatures.h, and the wipe the C oracle kernels use.
  */
 
 #ifndef MS_CRYPTO_PURE_HW_H

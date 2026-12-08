@@ -1,7 +1,5 @@
 /**
- * The C bindings of the hardware kernels the portable modules dispatch to (runtime/crypto/pureHw.h). Every call
- * returns 0 without touching its outputs when the CPU lacks the extension or MS_CRYPTO_PORTABLE is set, and the
- * caller then runs its portable code.
+ * The CPU tiers the portable modules dispatch on, from runtime/crypto/cpuFeatures.h.
  */
 
 @include("runtime/crypto/pureHw.h");

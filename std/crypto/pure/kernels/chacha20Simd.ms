@@ -1,15 +1,6 @@
 when (arm64 || amd64 || x86_64) {
 	import { portableForced } from "../hw";
-}
-
-@include("string.h");
-
-extern function memset(p: Ptr<uint8>, c: int32, n: int64): Ptr<uint8>;
-
-@checks(false)
-function wipe(p: Ptr<uint8>, n: int64): void {
-	memset(p, 0, n);
-	@emit(`__asm__ volatile("" : : "r"(${p}) : "memory");`);
+	import { wipeBytes } from "../secret";
 }
 
 const SIGMA: uint32[4] = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574];
@@ -216,12 +207,12 @@ when (arm64) {
 			ctr += 4;
 		}
 
-		wipe(base as Ptr<uint8>, 64);
-		wipe(sp as Ptr<uint8>, 256);
-		wipe(xp as Ptr<uint8>, 256);
-		wipe(yp as Ptr<uint8>, 256);
-		wipe(zp as Ptr<uint8>, 64);
-		wipe(kp as Ptr<uint8>, 64);
+		wipeBytes((base as Ptr<uint8>)[0..64]);
+		wipeBytes((sp as Ptr<uint8>)[0..256]);
+		wipeBytes((xp as Ptr<uint8>)[0..256]);
+		wipeBytes((yp as Ptr<uint8>)[0..256]);
+		wipeBytes((zp as Ptr<uint8>)[0..64]);
+		wipeBytes((kp as Ptr<uint8>)[0..64]);
 		return done;
 	}
 } else when (amd64 || x86_64) {
@@ -386,8 +377,8 @@ when (arm64) {
 			done += 512;
 			ctr += 8;
 		}
-		wipe(sp as Ptr<uint8>, 512);
-		wipe(xp as Ptr<uint8>, 512);
+		wipeBytes((sp as Ptr<uint8>)[0..512]);
+		wipeBytes((xp as Ptr<uint8>)[0..512]);
 		return done;
 	}
 
@@ -428,9 +419,9 @@ when (arm64) {
 			ctr += 4;
 		}
 
-		wipe(base as Ptr<uint8>, 64);
-		wipe(sp as Ptr<uint8>, 256);
-		wipe(xp as Ptr<uint8>, 256);
+		wipeBytes((base as Ptr<uint8>)[0..64]);
+		wipeBytes((sp as Ptr<uint8>)[0..256]);
+		wipeBytes((xp as Ptr<uint8>)[0..256]);
 		return done;
 	}
 }
