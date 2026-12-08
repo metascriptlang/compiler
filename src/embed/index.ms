@@ -1691,6 +1691,36 @@ test "a host that evaluates a module in a fresh interpreter and drops it, again 
 	removeAll(dir);
 }
 
+function sameSaved(a: Uint8Array, b: Uint8Array): boolean {
+	if (a.length != b.length) return false;
+	for (let i = 0; i < a.length; i += 1) if (a[i] != b[i]) return false;
+	return true;
+}
+
+function editedEntry(edit: int32): string {
+	return `import { readFile } from "std/fs";\nimport { dirname } from "std/fs/path";\n// leaf edit ${edit}\nexport function shown(): string { return "edit ${edit}" + dirname("/a/b"); }\n`;
+}
+
+test "a kept interpreter saves an edited entry as a fresh interpreter does, adding only the symbols the entry's own build makes" {
+	const dir = scratchDir();
+	const entry = `${dir}/main.ms`;
+	writeFile(entry, editedEntry(0));
+	const interp = testInterpreter();
+	assert saveProgram(interp, entry).ok;
+	const program = interp.session.arena.symbols.length;
+	writeFile(entry, editedEntry(1));
+	assert saveProgram(interp, entry).ok;
+	const afterOne = interp.session.arena.symbols.length;
+	writeFile(entry, editedEntry(2));
+	const kept = saveProgram(interp, entry);
+	const perEdit = interp.session.arena.symbols.length - afterOne;
+	const fresh = saveProgram(testInterpreter(), entry);
+	removeAll(dir);
+	assert kept.ok && fresh.ok;
+	if (kept.ok && fresh.ok) assert sameSaved(kept.value, fresh.value), "the kept interpreter saved other bytes than a fresh one";
+	assert perEdit * 20 < program, `${perEdit} symbols per entry edit against ${program} for the program`;
+}
+
 test "saveProgram returns a type error as a diagnostic and writes nothing" {
 	const dir = scratchDir();
 	writeFile(`${dir}/main.ms`, `const n: int32 = "text";\n`);
