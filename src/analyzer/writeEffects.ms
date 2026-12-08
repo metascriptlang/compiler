@@ -1170,6 +1170,19 @@ function ownsItsBuffer(n: Node, params: Symbol[] | null): boolean {
 	return sym != null && isLocal(sym) && !hasFlag(sym!, SymbolFlag.Cursor) && paramIndex(params, sym!) < 0 && sym!.symbolType != null && sym!.symbolType!.kind == TypeKind.Array;
 }
 
+// A `ref Vec<T>` parameter also takes a `T[]`'s payload, so a write through it resizes and rewrites that shared
+// array, not the variable holding it.
+function refParamWriteAt(w: WriteEffects, s: WriteSummary, arg: Node | null, params: Symbol[] | null): boolean {
+	if (arg == null) return false;
+	let t = skipConvDfa(arg);
+	while (t.kind == NodeKind.HiddenAddr || t.kind == NodeKind.HiddenDeref) t = skipConvDfa((t.data as HiddenDerefData).expr);
+	if (!isSharedArray(withoutAddress(t.nodeType))) return writeTarget(w, s, arg, params, false, null);
+	const before = s.slots.length;
+	appendWrite(w, s, t, null);
+	elementWrite(w, s, t, null);
+	return s.slots.length != before;
+}
+
 // The index of the `ref` parameter whose array an element store writes, read through the parameter on C or
 // through its cell on JS, or -1.
 function refParamAt(array: Node, params: Symbol[] | null): int32 {
@@ -1584,7 +1597,7 @@ function absorb(w: WriteEffects, s: WriteSummary, e: Edge): boolean {
 		const params = decl != null ? decl.paramSyms : null;
 		const args = (e.call.data as CallExprData).arguments;
 		for (let i = 0; i < args.length && i < 31; i += 1) {
-			if ((c.refParamWrites & (1 << i)) != 0 && writeTarget(w, s, args[i], params, false, null)) changed = true;
+			if ((c.refParamWrites & (1 << i)) != 0 && refParamWriteAt(w, s, args[i], params)) changed = true;
 			if ((c.refParamElementWrites & (1 << i)) != 0 && args[i] != null && elementWritesAt(w, s, args[i], params, refParamTarget(w, c, i))) changed = true;
 		}
 	} else if (e.call == null && c.refParamElementWrites != 0 && elementWritesOfType(w, s, c)) {
@@ -1715,7 +1728,7 @@ function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null, byS
 		}
 		parts.push(settled(w, c));
 		for (let i = 0; i < args.length && i < 31; i += 1) {
-			if ((c.refParamWrites & (1 << i)) != 0 && args[i] != null) writeTarget(w, s, args[i], null, false, null);
+			if ((c.refParamWrites & (1 << i)) != 0 && args[i] != null) refParamWriteAt(w, s, args[i], null);
 			if ((c.refParamElementWrites & (1 << i)) != 0 && args[i] != null) elementWritesAt(w, s, args[i], null, refParamTarget(w, c, i));
 		}
 		if (call.kind == NodeKind.CallExpr) vecResizedByAddress(w, s, call, settled(w, c), null);
