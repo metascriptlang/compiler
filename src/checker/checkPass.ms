@@ -46,6 +46,7 @@ import { REST_NOT_LAST, checkExpr, checkDefaultInParamScope, carryDefaults, chec
 import { engineNodeVirtualKeyType, resolveBorrow, checkEnumExhaustiveness, checkDuplicatePatterns, engineIsCompileErrorSentinel, engineReturnMarshalsToNode, estimateExprEndCol, foldComptimeNodeAliasArgs, macroDepthExceeded, resolveCalleeIdent, rewriteCallAsMacroInvocation, stampCallSite, spliceEndsInValue, unwrapSpliceManyAtExpr, hoistedPrefixSyms, bindRefsTo, coversEveryLiteral, mustCoverEveryValue, reportUncoveredMatch, checkPropagatedErrorAgainst, invokedMacroSym, isDirectiveInvocation, macroDeclOf, markNamesUsed, adoptExpansionResult, foldUserOperatorConstant, typeTraitOf, takeDefaultArgTemps, refusesTypeArm, refuseUnwrittenOut, awaitReturnedThenable, raisedOperand, carriesLength, checkOverloadSets } from "./callResolve";
 import { cloneNodeForCheck } from "../monomorphize/clone";
 import { gensymSplicePrefix, rewindTemplateGensym, beginGensymUnit, templateGensymMark } from "./template";
+import { attachAsyncGeneratorDriver } from "./fit";
 import { widenArrayBrand, releaseOwnedRead, convertStoredUnionRead, storedTypeOfNullRead, fitNode, fitViewLocal, wrapInConv, joinBranchTypes, fitJoinedBranch, settleYields, isGeneratorRoutine, valueOfInPlace, ReadNeed, refuseFunctionTruthiness, checkSwitchCase, kindArmHandled, offersProtocol, widenNumberLiteral, projectNarrowedRead, comparedUnion, widenToSlotUnion, readInStoredLayout, refuseUninstantiatedGenericValue } from "./fit";
 import { checkActorMethodModuleState, checkActorNonisolatedField, checkActorStoredClosures, checkActorReplies, checkActorStaticField, checkWasmFunctions, dropsJsSideCode, isJsSideCode } from "./sendable";
 import { DispatchRegistry, createDispatchRegistry, copyDispatchRegistry } from "./dispatchRegistry";
@@ -1253,6 +1254,7 @@ function checkFunctionDeclBody(ctx: CheckerContext, node: Node, sym: Symbol): vo
 	node.paramSyms = checkFunctionBody(ctx, sym, d.params, d.fnBody, node.paramLocations!, d.fnDefaults);
 	_routinesInFlight.pop();
 	settleReturnInference(ctx, sym, d.fnName, d.fnFlags, d.nameLocation, outer);
+	attachAsyncGeneratorDriver(ctx, d.fnBody, sym.symbolType.typeReturn, d.fnFlags, d.nameLocation);
 	settleDiscardedCalls(sym);
 	settleSelfReads(ctx, sym);
 
@@ -2392,6 +2394,7 @@ function checkMethodBody(ctx: CheckerContext, node: Node, sym: Symbol, classType
 	node.paramSyms = checkFunctionBody(ctx, sym, d.methodParams, d.methodBody, node.paramLocations!, d.methodDefaults);
 	_routinesInFlight.pop();
 	settleReturnInference(ctx, sym, d.methodName, d.methodFlags, d.nameLocation, outer);
+	attachAsyncGeneratorDriver(ctx, d.methodBody, sym.symbolType.typeReturn, d.methodFlags, d.nameLocation);
 	settleDiscardedCalls(sym);
 	settleSelfReads(ctx, sym);
 	if (node.nodeType != null && node.nodeType != sym.symbolType && node.nodeType.kind == TypeKind.Function) node.nodeType.typeReturn = sym.symbolType.typeReturn;

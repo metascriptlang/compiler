@@ -11,6 +11,9 @@ import { unionOfTypes, canonicalizeBranchJoin, isPointerKindJoinPair, joinedPoin
 import { symGenericParams, typeAsReadName, heldProperty, heldOfMember, isReadonlyArray, isVarargs, createOwned, ownedClosureIn, peelTransparentInstance, isNullableShape, errorType, createUnionInOrder, heldKindNames, createUnifyBindings, unifyType, closureStorageType, isTagCarriedUnion, inlineVariantStruct, BITSET_MAX_MEMBERS, bitSetElemType, createBitSet, isOrdinalEnum, booleanType, createMaybeType, createPrimitive, createUnion, findUnionVariant, float64Type, hasGenericParams, inferredType, int32Type, integerRank, isAtomicRef, isFloatType, isIntegerType, isMaybeType, isMaybeWrappable, isNarrowingIntConv, isNumeric, unknownRefusal, unknownRefusalText, UnknownRefusal, isWideningInt64Conv, isPrimitiveUnionMember, jsValueKind, isStringLike, withoutNullMember, isUnknownType, isUnresolvedType, nullType, numberType, peelToStructOrUnion, skipModifier, stringType, typeDisplayName, unwrapRef, unwrapRefNullUnion, voidType, withoutReadonlyView, isReadonlyView, typeNameOf, distinctWidenBody, brandBase, distinctBody, PEEL_MAX_DEPTH, PEEL_ALIAS, peelThrough, isAwaitable, awaitedType, isResult, runtimeClassSym, objectConversion, ObjConv, enumOrdinalBounds, literalBase, classAncestorInstance, createIterator, maybePayloadWidenSlot, anonStructName, createRef, createStruct, createArray, primitiveMemberIndexInUnion, isDiscriminatedUnion, jsMemberKind, findSharedUnitDiscriminant, findSharedEnumDiscriminant, createStringLiteral, primitiveMemberHits, typeofResultType, isTypeofResultType, isPrimitiveKindName, holdsNoExactKind, variantIndexInUnion, typeofTagOf, primitiveKindName, classParentOf, unionMemberDisplay, isArrayShaped, holdsFalsyValue, unwrapMaybeType, matchUnionBehindInstance, literalUnionBase, isLiteralSet, holdsNumberLiteral, widenNumberLiteralType, numberLiteralSet, functionSlotOf, isSendableFunction, createSendable, isNoThrowFunction, createNoThrow, instantiatedUnionBehind, isOwnedRef, withoutOwned, createOwned, withoutUnowned, createReadonlyView, UnifyBindings, bindParam, declaredAncestorStruct, declaredAncestorInstance } from "./types";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { callCheckExpr, callInstantiateGeneric } from "./checkerCallbacks";
+import { BlockStmtData } from "../ast/node";
+import { routineKindFlag } from "./context";
+import { asyncIteratorYield, typeDisplayName } from "./types";
 import { ensureShaped, genericInstanceOf } from "./resolvePass";
 import { constBindingInitializer, constantLiteralOf, enumMemberLiteral, isUntypedConstant, isUntypedIntegerConstant, exactUntypedInteger, integerValueOf, integerValueFits, typedIntegerLiteral, constHoldsFloat, constFloatValue, floatTruncatesInto } from "./constFold";
 import { int64ToDecimal, uint64ToDecimal } from "../utils/string";
@@ -399,6 +402,25 @@ export function boundCallOf(sym: Symbol, args: Node[], loc: SourceLocation): Nod
 	callee.resolvedSym = sym;
 	callee.flags = callee.flags.incl(NodeFlag.BoundSym);
 	return createNodeAt(NodeKind.CallExpr, { callee: callee, arguments: args, isDirectCall: true, resolvedOverloadIdx: -1 }, loc);
+}
+
+export function attachAsyncGeneratorDriver(ctx: CheckerContext, body: Node, returned: Type | null, flags: string, at: SourceLocation): void {
+	if (routineKindFlag(flags) != "async_generator") return;
+	const driver = ctx.compilerFuncs.get("asyncGeneratorDriver");
+	if (driver == null) return;
+	const yielded = returned == null ? null : asyncIteratorYield(returned);
+	if (yielded == null || body.kind != NodeKind.BlockStmt) throw new Error("internal: an async generator settled to '" + (returned == null ? "no type" : typeDisplayName(returned)) + "', which is not an async iterator over a block body");
+	const operand = createNodeAt(NodeKind.Identifier, { name: typeDisplayName(yielded) }, at);
+	operand.nodeType = yielded;
+	const call = boundCallOf(driver, [], at);
+	call.typeExprs = [operand];
+	callCheckExpr(ctx, call, null);
+	const block = body.data as BlockStmtData;
+	block.statements = [createNodeAt(NodeKind.ExprStmt, { expr: call }, at), ...block.statements];
+}
+
+export function attachAsyncGeneratorDriverTo(ctx: CheckerContext, body: Node, fnType: Type, flags: string, at: SourceLocation): void {
+	attachAsyncGeneratorDriver(ctx, body, fnType.typeReturn, flags, at);
 }
 
 function boundCall(ctx: CheckerContext, entry: string, args: Node[], loc: SourceLocation): Node {
