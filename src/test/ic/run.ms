@@ -1162,7 +1162,12 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			}
 			if (step.attrs.has("analysed-unverified")) {
 				const treesLine = lineWith(both(warm), "trees of reused modules read by: ");
-				for (const consumer of env.get("MSC_UNIT_BUILD") == "1" ? ["homeTree", "bodyDigests"] : ["bodyDigests"]) if (!treesLine.includes(` ${consumer} 0,`)) reasons.push(`${where}: a reused module's stage-T tree was walked by ${consumer}: '${treesLine.trim()}'`);
+				for (const consumer of env.get("MSC_UNIT_BUILD") == "1" ? ["homeTree", "bodyDigests", "wholePrograms", "hookDecls"] : ["bodyDigests"]) if (!treesLine.includes(` ${consumer} 0,`)) reasons.push(`${where}: a reused module's stage-T tree was walked by ${consumer}: '${treesLine.trim()}'`);
+				if (env.get("MSC_UNIT_BUILD") == "1") {
+					const decoded = both(warm).split("\n").filter((line: string): boolean => line.startsWith("analysed reuse: stage-T tree decoded "));
+					for (const line of decoded) if (!line.endsWith(" (offers)")) reasons.push(`${where}: a reused module's stage-T tree was decoded by other than its offered bodies: '${line}'`);
+					if (!treesLine.includes(` tDecode ${decoded.length},`)) reasons.push(`${where}: the stage-T trees decoded of reused modules are not the ${decoded.length} named by need: '${treesLine.trim()}'`);
+				}
 				const rowsLine = lineWith(both(warm), "analysed-reuse reach rows: extracted for ");
 				if (rowsLine == "") reasons.push(`${where}: no reach rows line`);
 				else {
