@@ -146,6 +146,7 @@ import "./noInitLocalEmit";
 import "./exportedStructEmit";
 import "./rewrittenTypeKeys";
 import "./unitBuildRaises";
+import "./unitBuildFacts";
 import "./preludeComptime";
 import "./heldMemberPlaces";
 import "./unitBuildIdentity";

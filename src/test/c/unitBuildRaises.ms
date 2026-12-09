@@ -10,13 +10,17 @@ const LIB = `export function libSum(n: int32): int32 {
 	for (let i: int32 = 0; i < n; i++) s += 2;
 	return s;
 }
+export function libThrows(n: int32): int32 {
+	if (n > 1000) throw new Error("big");
+	return libSum(n);
+}
 export class Base {
 	m(n: int32): int32 { return libSum(n); }
 	m2(n: int32): int32 { return libSum(n) + 1; }
 }
 `;
 
-const MAIN = `import { libSum, Base } from "./lib";
+const MAIN = `import { libSum, libThrows, Base } from "./lib";
 function ownSum(n: int32): int32 {
 	let s: int32 = 0;
 	for (let i: int32 = 0; i < n; i++) s += i;
@@ -40,8 +44,9 @@ function run(n: int32, b: Base): int32 {
 	const x = ownSum(n);
 	const y = ownThrows(x);
 	const z = libSum(y);
+	const t = libThrows(z);
 	const l = new Local();
-	const v = l.k(z);
+	const v = l.k(t);
 	const w = viaBase(b, v);
 	return w;
 }
@@ -110,17 +115,19 @@ test "in the unit build a call to a routine of the same module that throws keeps
 	assert onlyChecks(main, "ownThrows"), `ownThrows: ${checksAfter(main, "ownThrows")}`;
 }
 
-test "in the unit build a call into the other module keeps the error check while no fact of its routines is published" {
+test "in the unit build a call into an imported module reads the raises its analysis published: no check after a callee that cannot raise, the check after one that throws" {
 	const unit = moduleC(build("apart", true, [["lib", LIB], ["main", MAIN]]), "main");
 	const plain = moduleC(build("apartPlain", false, [["lib", LIB], ["main", MAIN]]), "main");
-	assert onlyChecks(unit, "libSum"), `unit build libSum: ${checksAfter(unit, "libSum")}`;
+	assert noCheck(unit, "libSum"), `unit build libSum: ${checksAfter(unit, "libSum")}`;
 	assert noCheck(plain, "libSum"), `whole-program build libSum: ${checksAfter(plain, "libSum")}`;
+	assert onlyChecks(unit, "libThrows"), `unit build libThrows: ${checksAfter(unit, "libThrows")}`;
+	assert onlyChecks(plain, "libThrows"), `whole-program build libThrows: ${checksAfter(plain, "libThrows")}`;
 }
 
-test "in the unit build a method called through a base class declared in the other module is taken to raise" {
+test "in the unit build a method called through a base class declared in an imported module reads the raises its analysis published" {
 	const unit = moduleC(build("base", true, [["lib", LIB], ["main", MAIN]]), "main");
 	const plain = moduleC(build("basePlain", false, [["lib", LIB], ["main", MAIN]]), "main");
-	assert onlyChecks(unit, "Base_m2"), `unit build Base.m2: ${checksAfter(unit, "Base_m2")}`;
+	assert noCheck(unit, "Base_m2"), `unit build Base.m2: ${checksAfter(unit, "Base_m2")}`;
 	assert noCheck(plain, "Base_m2"), `whole-program build Base.m2: ${checksAfter(plain, "Base_m2")}`;
 }
 
