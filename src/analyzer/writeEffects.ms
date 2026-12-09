@@ -2523,7 +2523,6 @@ export function writableViewUse(w: WriteEffects, call: Node, at: int32, arg: Nod
 	return intoCopy ? WritableViewUse.WrittenIntoCopy : WritableViewUse.WrittenInPlace;
 }
 
-// A hot-reload build cannot see the body of a routine in another reloadable unit, so its keep is no evidence of a resize.
 function reloadHidesCallee(w: WriteEffects, call: Node, defs: LocalDefs | null): boolean {
 	return w.tables.reloadableUnits.length > 0 && callWriteParts(w, call, defs, true).some((p: WriteSummary): boolean => p.unknown);
 }
