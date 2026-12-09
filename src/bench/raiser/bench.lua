@@ -82,6 +82,7 @@ local scale = makeScale(3)
 local point = { x = 0, y = 0 }
 local origin = { x = 1, y = 2 }
 local holder = { p = point }
+local pairHolder = { p = { x = 0, y = 0 } }
 local counter = 1
 local sqrt = math.sqrt
 
@@ -320,6 +321,58 @@ bench("virtual call 1k", 0, function()
 	local a = 0.0
 	for i = 1, #vShapes do a = a + vShapes[i]:area() end
 	sink = sink + a
+end)
+
+bench("struct with string field 1k", 0, function()
+	local s = 0
+	local h = { t = { name = "ab", n = 0 } }
+	for i = 0, 999 do
+		h.t = { name = taggedNames[i % 2 + 1], n = i }
+		s = s + #h.t.name + h.t.n
+	end
+	sink = sink + s
+end)
+
+bench("struct with string element 1k", 0, function()
+	local s = 0
+	local a = { { name = "ab", n = 0 }, { name = "cd", n = 1 } }
+	for i = 0, 999 do
+		a[i % 2 + 1] = { name = taggedNames[i % 2 + 1], n = i }
+		s = s + #a[i % 2 + 1].name + a[(i + 1) % 2 + 1].n
+	end
+	sink = sink + s
+end)
+
+bench("struct mutated through ref 1k", 0, function()
+	local function tally(r, i)
+		r.hits = r.hits + 1
+		r.total = r.total + i
+	end
+	local s = 0
+	for i = 0, 999 do
+		local t = { hits = i, total = 0 }
+		tally(t, i)
+		s = s + t.hits + t.total
+	end
+	sink = sink + s
+end)
+
+bench("scalar struct field 1k", 0, function()
+	local h, s = pairHolder, 0
+	for i = 0, 999 do
+		h.p = { x = i, y = i + 1 }
+		s = s + h.p.x + h.p.y
+	end
+	sink = sink + s
+end)
+
+bench("scalar struct field part 1k", 0, function()
+	local h, s = pairHolder, 0
+	for i = 0, 999 do
+		h.p.x = i
+		s = s + h.p.x
+	end
+	sink = sink + s
 end)
 
 if sink < 0 then print("unreachable", sink) end

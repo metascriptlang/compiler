@@ -10,9 +10,9 @@ import { makeCall, makeTypedIdentResolved } from "../../transform/util";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
 import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf, maybePayloadRunsCopyHook } from "../../transform/lowering/destructorLifting";
-import { storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex } from "./expressions";
-import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted } from "./packedValues";
-import { fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements } from "./valueCopy";
+import { storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, storeInlineField, releaseSunkCell, addressedMemberOf } from "./expressions";
+import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted, emitPackedToAddress, emitAddressToPacked, emitPackedToLegacy } from "./packedValues";
+import { fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf } from "./valueCopy";
 import {
 	ROW_INCREF, ROW_DECREF, ROW_DECREF_CYCLIC, ROW_CLEAR, ROW_SINK, ROW_SHARE, ROW_KEPT, ROW_COPY_VALUE, ROW_STR_APPEND, ROW_STR_APPEND_CHAR, ROW_STR_APPEND_CODEPOINT, ROW_TRACE, ROW_SET_LEN, ROW_UNOWNED_INC, ROW_UNOWNED_DEC, ROW_UNOWNED_ASSIGN,
 	ownershipName, ownershipRow,
@@ -41,8 +41,7 @@ function refRegister(s: RaiserCompState, name: string, arg: Node): int32 {
 	const place = placeOf(arg);
 	const reg = compileExpr(s, place);
 	if (inRefFile(classOfReg(s, reg))) return reg;
-	const held = skipModifier(place.nodeType);
-	if (held == null || held.kind != TypeKind.Union) throw new Error(`internal: ${name} reached a ${classOfReg(s, reg).toString()} register at ${getRaiserModulePath()}:${arg.location.line}:${arg.location.column}, and Raiser lowers it only on a register of the ref file or a union slot holding a scalar`);
+	if (!holdsUnion(place.nodeType)) throw new Error(`internal: ${name} reached a ${classOfReg(s, reg).toString()} register at ${getRaiserModulePath()}:${arg.location.line}:${arg.location.column}, and Raiser lowers it only on a register of the ref file or a union slot, nullable or not, holding a scalar`);
 	const boxed = allocDyn(s);
 	emitInst(s, raiserABC(RaiserOpcode.Move, boxed, reg, 0));
 	return boxed;
@@ -73,7 +72,11 @@ function emitPlaceStore(s: RaiserCompState, name: string, place: Node, value: in
 		return;
 	}
 	else if (place.kind == NodeKind.HiddenDeref) {
-		emitInst(s, raiserABC(RaiserOpcode.StoreDeref, compileExpr(s, (place.data as HiddenDerefData).expr), 0, value));
+		const pointer = compileExpr(s, (place.data as HiddenDerefData).expr);
+		if (classOfReg(s, pointer) == RaiserRegClass.Word && addressedStructOf(s, place.nodeType) != null) {
+			throw new Error(`internal: ${name} stores a whole struct through its address, which no ownership row of a struct of scalars does`);
+		}
+		emitInst(s, raiserABC(RaiserOpcode.StoreDeref, pointer, 0, value));
 		return;
 	}
 	throw new Error(`internal: ${name} stores into a ${place.kind.toString()}, which Raiser has no store for`);
@@ -451,6 +454,25 @@ export function movesFromHookedLocal(node: Node, initializer: Node): boolean {
 	return userHookAt(node.nodeType, AttachedOp.AttachedWasMoved) != null;
 }
 
+// A nullable union of classes with its own onDestroy has no cell class to carry the hook: a held value runs the union's lifted destroy, which calls the hook and releases, and a null value runs none.
+function hookedBareUnionOfMaybe(type: Type | null): Type | null {
+	const held = skipModifier(type);
+	const payload = held != null && isMaybeType(held) ? skipModifier(held.typeReturn) : null;
+	return payload != null && payload.kind == TypeKind.Union && raiserBareUnion(payload) && userHookAt(payload, AttachedOp.AttachedDestructor) != null ? payload : null;
+}
+
+function emitHookedUnionDestroy(s: RaiserCompState, call: Node, d: CallExprData, union: Type): void {
+	const held = refRegister(s, d.callee.resolvedSym!.name, d.arguments[0]);
+	const isNil = allocBool(s);
+	emitInst(s, raiserABC(RaiserOpcode.IsKind, isNil, held, RaiserValueKind.Nil as number));
+	const run = emitBranchIfFalsy(s, isNil);
+	const toEnd = emitJumpPlaceholder(s);
+	patchJumpTo(s, run, codeLen(s));
+	compileExpr(s, makeCall(makeTypedIdentResolved(requireOpByKey(union, AttachedOp.AttachedDestructor), null, call.location), [d.arguments[0]], call.location));
+	patchJumpTo(s, toEnd, codeLen(s));
+	emitClear(s, d.callee.resolvedSym!.name, d.arguments[0], false);
+}
+
 function isHooklessCellWasMoved(call: CallExprData): boolean {
 	const type = call.arguments.length == 1 ? placeOf(call.arguments[0]).nodeType : null;
 	return isCellHook(call, SymbolFlag.WasMovedOp) && type != null && userHookAt(type, AttachedOp.AttachedWasMoved) == null;
@@ -474,11 +496,87 @@ export function isFrameOwnershipCall(d: CallExprData): boolean {
 		isPackedValueOp(d, AttachedOp.AttachedAsgn) || isPackedValueOp(d, AttachedOp.AttachedSink) || isPackedValueOp(d, AttachedOp.AttachedWasMoved) || isPackedValueOp(d, AttachedOp.AttachedDestructor);
 }
 
+// The node whose value is the address of the struct of scalars `arg` names, when it is a by-address parameter, Borrow or lent-first parameter.
+function addressOperand(s: RaiserCompState, arg: Node): Node | null {
+	const place = placeOf(arg);
+	if (addressedStructOf(s, place.nodeType) == null) return null;
+	if (addressedMemberOf(s, place) >= 0) return place;
+	const dereferenced = pointerDerefOf(s, place);
+	if (dereferenced != null) return dereferenced;
+	if (place.kind == NodeKind.HiddenDeref) {
+		const inner = (place.data as HiddenDerefData).expr;
+		return isAddressIdentifier(s, inner) ? inner : null;
+	}
+	return isAddressIdentifier(s, place) ? place : null;
+}
+
+function isPairRow(s: RaiserCompState, d: CallExprData, row: number): boolean {
+	return d.arguments.length == 2 && (row == ROW_SINK || row == ROW_COPY_VALUE || isLiftedCellOp(d, AttachedOp.AttachedAsgn) || isLiftedCellSink(d)
+		|| isPackedValueOp(d, AttachedOp.AttachedAsgn) || isPackedValueOp(d, AttachedOp.AttachedSink));
+}
+
+function isClearRow(d: CallExprData, row: number): boolean {
+	return d.arguments.length == 1 && (row == ROW_CLEAR || isCellHook(d, SymbolFlag.WasMovedOp) || isCellHook(d, SymbolFlag.DestroyOp)
+		|| isPackedValueOp(d, AttachedOp.AttachedWasMoved) || isPackedValueOp(d, AttachedOp.AttachedDestructor));
+}
+
+// An ownership call on a struct of scalars that a by-address parameter holds: its parts are copied over or zeroed at the
+// address, and a source held by address is copied into a new cell for a destination that is a cell.
+function compileAddressOwnership(s: RaiserCompState, d: CallExprData, row: number): boolean {
+	const target = addressOperand(s, d.arguments[0]);
+	const source = d.arguments.length == 2 ? addressOperand(s, d.arguments[1]) : null;
+	const name = d.callee.resolvedSym != null ? d.callee.resolvedSym.name : "";
+	if (target != null) {
+		const type = skipModifier(placeOf(d.arguments[0]).nodeType)!;
+		if (isPairRow(s, d, row)) {
+			storeStructAt(s, compileAddressOperand(s, target), placeOf(d.arguments[1]), type);
+			return true;
+		}
+		if (isClearRow(d, row)) {
+			emitPackedToAddress(s, s.layouts, compileAddressOperand(s, target), allocPackedValue(s, s.layouts, type));
+			return true;
+		}
+		return row == ROW_INCREF || row == ROW_DECREF || row == ROW_DECREF_CYCLIC || row == ROW_TRACE || row == ROW_COPY_VALUE && d.arguments.length == 1;
+	}
+	if (source != null && isPairRow(s, d, row) && storedFramePlace(s, placeOf(d.arguments[0])) == null) {
+		const type = skipModifier(placeOf(d.arguments[1]).nodeType)!;
+		const fresh = emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileAddressOperand(s, source), type)).reg;
+		emitStoreInto(s, name, d.arguments[0], fresh);
+		return true;
+	}
+	return false;
+}
+
+// An ownership call on a struct of scalars that sits in a class cell: its parts are stored at the field's address, a move or destroy
+// leaves the value as a plain-data struct stays, and a source held there is copied into a new cell for a destination that is a cell.
+function compileInlineFieldOwnership(s: RaiserCompState, d: CallExprData, row: number): boolean {
+	const target = placeOf(d.arguments[0]);
+	if (inlineFieldOffset(s, target) >= 0) {
+		if (isPairRow(s, d, row)) {
+			const value = placeOf(d.arguments[1]);
+			storeInlineField(s, target, value);
+			if (row == ROW_SINK || isLiftedCellSink(d) || isPackedValueOp(d, AttachedOp.AttachedSink)) releaseSunkCell(s, value);
+			return true;
+		}
+		if (isClearRow(d, row)) return true;
+		return row == ROW_INCREF || row == ROW_DECREF || row == ROW_DECREF_CYCLIC || row == ROW_TRACE || row == ROW_COPY_VALUE && d.arguments.length == 1;
+	}
+	if (d.arguments.length != 2 || !isPairRow(s, d, row) || storedFramePlace(s, target) != null) return false;
+	const source = placeOf(d.arguments[1]);
+	const at = inlineFieldOffset(s, source);
+	if (at < 0) return false;
+	const fresh = emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileInlineAddress(s, source, at), skipModifier(source.nodeType)!)).reg;
+	emitStoreInto(s, d.callee.resolvedSym != null ? d.callee.resolvedSym.name : "", d.arguments[0], fresh);
+	return true;
+}
+
 export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 	if (call.kind != NodeKind.CallExpr) return false;
 	const d = call.data as CallExprData;
 	const row = ownershipRow(d.callee.resolvedSym);
 	const sym = d.callee.resolvedSym;
+	if (d.arguments.length > 0 && compileAddressOwnership(s, d, row)) return true;
+	if (d.arguments.length > 0 && compileInlineFieldOwnership(s, d, row)) return true;
 	if (d.arguments.length > 0) {
 		const frame = storedFramePlace(s, placeOf(d.arguments[0]));
 		if (frame != null) {
@@ -544,6 +642,11 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 	}
 	if (isCellHook(d, SymbolFlag.DestroyOp)) {
 		const hookName = d.callee.resolvedSym!.name;
+		const hookedUnion = hookedBareUnionOfMaybe(placeOf(d.arguments[0]).nodeType);
+		if (hookedUnion != null) {
+			emitHookedUnionDestroy(s, call, d, hookedUnion);
+			return true;
+		}
 		if (runsHookOnZeros(s, d.arguments[0])) emitMaterialize(s, hookName, d.arguments[0]);
 		emitInst(s, raiserABC(RaiserOpcode.RcDec, refRegister(s, hookName, d.arguments[0]), 0, 0));
 		emitClear(s, hookName, d.arguments[0], false);

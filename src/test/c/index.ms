@@ -57,6 +57,7 @@ import "./referenceTransfer";
 import "./sliceBounds";
 import "./sameNameGenericInstances";
 import "./asCoercionNullable";
+import "./nullStoreEmit";
 import "./nominalArrayLayout";
 import "./vecOfStructCopies";
 import "./matchGuardConstFold";

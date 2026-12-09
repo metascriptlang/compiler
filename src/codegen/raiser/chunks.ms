@@ -384,7 +384,7 @@ function addOwnGlobals(st: ChunkState, node: Node, copyKey: string): void {
 		const key = variableKey(entry.symbol);
 		const keyed = copyKey != "" ? `${copyKey}/${symbol}/${key}` : "";
 		const t = entry.symbol.symbolType;
-		const index = pushGlobal(st, isScalarClass(regClassOf(zero, t)) ? zeroScalar(t) : raiserNil(), keyed, symbol, key);
+		const index = pushGlobal(st, isScalarClass(regClassOf(zero, t)) ? zeroScalar(zero, t) : raiserNil(), keyed, symbol, key);
 		const guarded = entry.initGuard >= 0 || (copyKey == "" && keptAcrossReloads(entry.symbol));
 		const initGuard = guarded ? pushGlobal(st, raiserNil(), keyed != "" ? keyed + "/guard" : "", symbol + "/guard", key) : -1;
 		st.globalSlots.set(entry.symbol, { index, initGuard });

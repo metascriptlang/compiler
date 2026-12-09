@@ -24,7 +24,7 @@ import { mangleModuleName, buildModuleNameRoots } from "../c/names";
 import { RaiserContext, createContext, load, execute } from "../../raiser/context";
 import {
 	RaiserFuncMap, RaiserGlobalMap, createFuncMap,
-	createCompState, allocPackedBlock, emitInst, emitLoadConst, emitRet, emitImplicitReturn, allocRef, allocDyn, raiserClassKey,
+	createCompState, allocPackedBlock, allocReg, emitInst, emitLoadConst, emitRet, emitImplicitReturn, allocRef, allocDyn, raiserClassKey,
 	addConst, declareLocal, declaredSymbol, constructorKey, resetTemps, emitClosurePair,
 	registerRaiserFuncDemand, clearRaiserFuncDemand,
 	setRaiserModulePath, getRaiserModulePath,
@@ -35,7 +35,7 @@ import {
 import { linkExternsToExports } from "./exportLink";
 import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads } from "./statements";
 import { bodyIsErrorBlind } from "../../checker/raises";
-import { compilePackedExpr, compileExpr, staticCalleeIndex, classTargetKey, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature } from "./expressions";
+import { compilePackedExpr, compileExpr, staticCalleeIndex, classTargetKey, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature, wordAddressNode } from "./expressions";
 import { createLegacyEntry, locationResult } from "./packedCalls";
 import { packedSlotShapeOf, countedSlotShapeOf } from "./valueCopy";
 import { createVmLayouts } from "./layout";
@@ -44,11 +44,11 @@ import { HiddenDerefData, HiddenStdConvData, ArrayAccessData, ReturnStmtData, Ca
 import { skipModifier, TypeVisitSet, typeKey, isSinkTypeForParam } from "../../checker/types";
 import { isFrameOwnershipCall, countedBlockHook } from "./drcLower";
 import { raiserCountedBlockEligible } from "../../analyzer/classify";
-import { emitZeroValue, allocFor, regClassOf, zeroScalar, fieldInst, layoutOf, slotKindsOf } from "./valueCopy";
+import { emitZeroValue, allocFor, regClassOf, zeroScalar, fieldInst, layoutOf, slotKindsOf, addressedStructOf, isInlineSlot } from "./valueCopy";
 import { registerCoreParsers } from "../../parser/statements/core";
 import { checkProgram } from "../../checker/checkPass";
 import { lowerStaticFieldReads } from "../../transform/lowering/staticLower";
-import { lowerLentFirst, lentFirstLocation } from "./lentFirst";
+import { lowerLentFirst, lentFirstLocation, lentFirstClass } from "./lentFirst";
 import { ctorBodiesOnDemand, isCtorSignature } from "../../checker/ctorRoutine";
 import { transformForRaiser } from "../../transform/raiserLowering";
 import { CallInlining } from "../../transform/lowering/iterInline";
@@ -169,6 +169,12 @@ export function runtimeParamSyms(decl: Node, name: string): Symbol[] {
 	return kept;
 }
 
+// An address taken of a struct of scalars is the address of its frame block or of its cell, so the local stays a frame block; every other address needs the local to be a cell.
+function markAddressTaken(s: RaiserCompState, taken: Node): void {
+	if (wordAddressNode(s, taken)) return;
+	markLegacyRoot(s, taken);
+}
+
 function markLegacyRoot(s: RaiserCompState, node: Node): void {
 	if (node.kind == NodeKind.Identifier && node.resolvedSym != null) s.legacyRoots.add(node.resolvedSym);
 	forEachChild(node, (child: Node): void => markLegacyRoot(s, child));
@@ -200,13 +206,13 @@ function collectLegacyRootsOf(s: RaiserCompState, nodes: Node[], legacyParams: S
 function collectRootsIn(s: RaiserCompState, node: Node, aliases: Symbol[]): void {
 	if (node.kind == NodeKind.CallExpr) {
 		const d = node.data as CallExprData;
-		if (d.arguments.length > 0 && locationResult(s, node.nodeType, new TypeVisitSet())) markLegacyRoot(s, d.arguments[0]);
+		if (d.arguments.length > 0 && locationResult(s, node.nodeType, new TypeVisitSet())) markAddressTaken(s, d.arguments[0]);
 		if (isFrameOwnershipCall(d)) {
 			for (const arg of d.arguments) collectRootsIn(s, arg.kind == NodeKind.HiddenAddr ? (arg.data as HiddenDerefData).expr : arg, aliases);
 			return;
 		}
 	}
-	if (node.kind == NodeKind.HiddenAddr) markLegacyRoot(s, (node.data as HiddenDerefData).expr);
+	if (node.kind == NodeKind.HiddenAddr) markAddressTaken(s, node);
 	if ((node.kind == NodeKind.HiddenStdConv || node.kind == NodeKind.HiddenSubConv) && skipModifier(node.nodeType)?.kind == TypeKind.Span) markLegacyRoot(s, (node.data as HiddenStdConvData).convExpr);
 	if (node.kind == NodeKind.UnaryExpr && (node.data as UnaryExprData).unaryOp == "&") markLegacyRoot(s, (node.data as UnaryExprData).operand);
 	if (node.kind == NodeKind.ArrayAccess && (node.data as ArrayAccessData).index.kind != NodeKind.NumberLiteral) markLegacyRoot(s, (node.data as ArrayAccessData).array);
@@ -419,7 +425,8 @@ export function planPackedRoutine(funcMap: RaiserFuncMap, idx: int32, params: Sy
 	let block = false;
 	for (const param of params) {
 		paramTypes.push(param.symbolType!);
-		const packed = !s.legacyRoots.has(param) ? packedSlotShapeOf(layouts, param.symbolType) ?? (s.countedLocals.has(param) ? countedSlotShapeOf(layouts, param.symbolType) : null) : null;
+		const address = params.indexOf(param) == 0 && lentFirstLocation(s, routine.symbolType) && addressedStructOf(s, param.symbolType) != null;
+		const packed = !address && !s.legacyRoots.has(param) ? packedSlotShapeOf(layouts, param.symbolType) ?? (s.countedLocals.has(param) ? countedSlotShapeOf(layouts, param.symbolType) : null) : null;
 		const shape: RaiserSlotShape = packed ?? { words: 1, block: false };
 		shapes.push(shape);
 		if (shape.block) block = true;
@@ -453,7 +460,7 @@ export function compileFuncBody(funcMap: RaiserFuncMap, fnName: string, paramSym
 		const param = paramSyms[i];
 		const shape = packed != null ? packed.shape.params[i] : null;
 		if (i == 0 && routine != null && lentFirstLocation(s, routine.symbolType)) s.lentParam = param;
-		const reg = shape != null && shape.block ? allocPackedBlock(s, shape) : param == s.lentParam ? allocDyn(s) : allocFor(s, param.symbolType);
+		const reg = shape != null && shape.block ? allocPackedBlock(s, shape) : param == s.lentParam ? allocReg(s, lentFirstClass(s, routine!.symbolType)) : allocFor(s, param.symbolType);
 		declareLocal(s, param, reg, false, shape);
 	}
 
@@ -485,7 +492,7 @@ function storeZeroFields(s: RaiserCompState, thisReg: int32, thisType: Type | nu
 	for (let ci = 0; ci < classBody.length; ci += 1) {
 		if (classBody[ci].kind == NodeKind.PropertyDecl) {
 			const pd = classBody[ci].data as PropertyDeclData;
-			if (pd.propIsStatic || fresh && zeroedByNewObject(s, thisType, pd.propName, classBody[ci].nodeType)) continue;
+			if (pd.propIsStatic || isInlineSlot(s, thisType, layoutOf(thisType).indexOf(pd.propName)) || fresh && zeroedByNewObject(s, thisType, pd.propName, classBody[ci].nodeType)) continue;
 			const fieldReg = emitZeroValue(s, classBody[ci].nodeType);
 			const nameIdx = addConst(s, raiserConstString(pd.propName));
 			emitInst(s, fieldInst(s, thisType, pd.propName, RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, thisReg, nameIdx, fieldReg));
@@ -499,7 +506,7 @@ function zeroedByNewObject(s: RaiserCompState, thisType: Type | null, name: stri
 	if (slot < 0) return false;
 	const cls = slotKindsOf(s, thisType)[slot];
 	if (cls != RaiserRegClass.Word && cls != RaiserRegClass.Float && cls != RaiserRegClass.Bool || regClassOf(s, fieldType) != cls) return false;
-	const zero = zeroScalar(fieldType);
+	const zero = zeroScalar(s, fieldType);
 	return (zero.kind == RaiserValueKind.Int || zero.kind == RaiserValueKind.Bool) && zero.intVal == 0 || zero.kind == RaiserValueKind.Float && zero.floatVal == 0.0;
 }
 
@@ -1101,7 +1108,7 @@ export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegi
 	const zeroState = createCompState();
 	for (let gi = 0; gi < globalCount; gi += 1) compiled.globalInit.push(raiserNil());
 	for (const entry of globals.items) {
-		if (isScalarClass(regClassOf(zeroState, entry.symbol.symbolType))) compiled.globalInit[entry.index] = zeroScalar(entry.symbol.symbolType);
+		if (isScalarClass(regClassOf(zeroState, entry.symbol.symbolType))) compiled.globalInit[entry.index] = zeroScalar(zeroState, entry.symbol.symbolType);
 	}
 	for (let ri = 0; ri < plan.records.length; ri += 1) {
 		const path = plan.records[ri];

@@ -154,6 +154,12 @@ export function canWrite(mem: VmMemory, a: int64, size: int64): boolean {
 	return i >= 0 && mem.regions[i].kind != RegionKind.Const && a - mem.regions[i].start + size <= mem.regions[i].size;
 }
 
+// Whether `a` is the address of a cell that was freed since it was taken. An address inside a cell, such as a struct held
+// inline at an offset, is no cell address and is not answered for.
+export function staleCellAt(mem: VmMemory, a: int64): boolean {
+	return isFreedBlock(mem, a - REF_HEADER_SIZE);
+}
+
 export function accessRefusal(mem: VmMemory, a: int64, size: int64, write: boolean): string {
 	if (write ? canWrite(mem, a, size) : canRead(mem, a, size)) return "";
 	const i = findRegion(mem, a);
@@ -660,4 +666,12 @@ test "a ref cell carries the 24 byte header: count, type index, root index and a
 	st64(cell, 11);
 	assert disposeCell(mem, cell, 8) && !disposeCell(mem, cell, 8) && disposeCell(mem, untyped, 8) && disposeCell(mem, 0, 8);
 	assert auditHeap(mem).allocated == 0;
+}
+
+test "only the address of a cell freed since it was taken is stale, and an address inside a cell is not" {
+	const mem = createVmMemory();
+	const cell = newCell(mem, 20, 4, 0, true);
+	assert !staleCellAt(mem, cell) && !staleCellAt(mem, cell + 4) && !staleCellAt(mem, cell + 8) && !staleCellAt(mem, cell + 16);
+	assert disposeCell(mem, cell, 4);
+	assert staleCellAt(mem, cell);
 }

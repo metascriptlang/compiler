@@ -5,7 +5,7 @@ import { SEQ_TYPE_INDEX, seqNew, seqNewView, seqNewViewAs, seqFree, seqDynKind, 
 
 import { RaiserRegClass, ElemWidth, regClassLetter, TYPED_SLOTS } from "./bytecode";
 import { VmMemory, createVmMemory, reserveSlots, st64, liveCellBlocks, refBlockOffset, ld64, ldByte, isHeapBlock, isConstMemory, cellRc, setCellRc, cellTypeIndex, disposeCell, newCell, setCellRootIdx, cellRootIdx, copyBytes, memLoad, memStore } from "./memory";
-import { MemKind, VmPlacement, NOT_MAYBE, noMaybeFields } from "./layout";
+import { MemKind, VmPlacement, NOT_MAYBE, noMaybeFields, noExtents } from "./layout";
 import { bigToString, bigIsZero } from "./bigint";
 import { EMPTY_TEXT, constMemory, allocConstText, allocHeapText, freeHeapText, textRc, setTextRc, textLoad, textByteLength, textLength, textEquals, textLess, textLessEq, textSlice, textSliceEquals, textCharCodeAt, textByteAt, textConcat, textAppend, allocHeapTextToFill, textDataAt } from "./vmString";
 
@@ -30,6 +30,7 @@ export enum RaiserValueKind {
 	FieldAddr,  // address of an object field: intVal = object handle, floatVal = field name constant handle
 	Box,        // handle into RaiserArrayHeap.boxes: a dynamic value held by a Dyn register
 	BigInt,     // a string cell holding src/raiser/bigint.ms text, BIGINT_TYPE_INDEX in its header
+	Address,    // a host address a ref register holds: intVal = the handle (address << 3) | 7, which names no cell and carries no count
 }
 
 // A heap reference is one word: (index << 3) | heapKind, and 0 is nil. The word names its own heap,
@@ -42,6 +43,7 @@ export enum RaiserHeapKind {
 	Future,       // the VM-wide future table
 	Box,
 	Seq,          // a typed array: the address of its cell in the running strand's VM memory
+	Address,      // a host address a ref register holds, (address << 3) | 7: it names no cell and carries no count
 }
 
 const HEAP_KIND_BITS = 3;
@@ -78,17 +80,32 @@ export function handleKind(handle: int64): RaiserValueKind {
 		RaiserHeapKind.Object => RaiserValueKind.Object,
 		RaiserHeapKind.Future => RaiserValueKind.Future,
 		RaiserHeapKind.Box => RaiserValueKind.Box,
+		RaiserHeapKind.Address => RaiserValueKind.Address,
 	};
 }
 
 function checkHeapKind(handle: int64): void {
-	if (handleTag(handle) > (RaiserHeapKind.Seq as int64)) throw new Error(`internal: handle ${handle} names no heap kind`);
+	if (handleTag(handle) > (RaiserHeapKind.Address as int64)) throw new Error(`internal: handle ${handle} names no heap kind`);
 }
 
 // The value a ref register's handle stands for.
 export function handleValue(h: int64): RaiserValue {
 	if (h == 0) return raiserNil();
 	return { kind: handleKind(h), intVal: h, floatVal: 0.0 };
+}
+
+// The handle a ref register holds for an address: no address is the empty handle.
+export function addressHandle(address: int64): int64 {
+	return address == 0 ? 0 : (address << HEAP_KIND_BITS) | (RaiserHeapKind.Address as int64);
+}
+
+// The address an Address value stands for.
+export function addressOfHandle(handle: int64): int64 {
+	return handle >> HEAP_KIND_BITS;
+}
+
+export function raiserAddress(address: int64): RaiserValue {
+	return address == 0 ? raiserNil() : { kind: RaiserValueKind.Address, intVal: addressHandle(address), floatVal: 0.0 };
 }
 
 // A reference-holding value's kind must be the one its handle names; location values name the heap they point into.
@@ -101,6 +118,7 @@ export function handleAgrees(kind: RaiserValueKind, handle: int64): boolean {
 		RaiserValueKind.BigInt => isBigIntCell(handle),
 		RaiserValueKind.Future => tag == (RaiserHeapKind.Future as int64),
 		RaiserValueKind.Box => tag == (RaiserHeapKind.Box as int64),
+		RaiserValueKind.Address => tag == (RaiserHeapKind.Address as int64),
 		RaiserValueKind.Nil => handle == 0,
 		_ => true,
 	};
@@ -186,7 +204,7 @@ export function kindFitsClass(kind: RaiserValueKind, cls: RaiserRegClass): boole
 		RaiserValueKind.Float => cls == RaiserRegClass.Float,
 		RaiserValueKind.Bool => cls == RaiserRegClass.Bool,
 		RaiserValueKind.Nil => cls == RaiserRegClass.Ref || cls == RaiserRegClass.Dyn,
-		RaiserValueKind.String | RaiserValueKind.Array | RaiserValueKind.Object | RaiserValueKind.Future | RaiserValueKind.BigInt => cls == RaiserRegClass.Ref,
+		RaiserValueKind.String | RaiserValueKind.Array | RaiserValueKind.Object | RaiserValueKind.Future | RaiserValueKind.BigInt | RaiserValueKind.Address => cls == RaiserRegClass.Ref,
 		RaiserValueKind.Box => cls == RaiserRegClass.Dyn,
 		RaiserValueKind.RegAddr | RaiserValueKind.GlobalAddr | RaiserValueKind.ElemAddr | RaiserValueKind.FieldAddr => false,
 		_ => { throw new Error(`internal: value kind ${kind} has no register class`); },
@@ -194,7 +212,7 @@ export function kindFitsClass(kind: RaiserValueKind, cls: RaiserRegClass): boole
 }
 
 export function holdsCount(kind: RaiserValueKind): boolean {
-	return kind >= RaiserValueKind.String && kind != RaiserValueKind.ElemAddr && kind != RaiserValueKind.FieldAddr;
+	return kind >= RaiserValueKind.String && kind != RaiserValueKind.ElemAddr && kind != RaiserValueKind.FieldAddr && kind != RaiserValueKind.Address;
 }
 
 // --- String Heap ---
@@ -500,7 +518,7 @@ export function raiserToBool(arr: RaiserArrayHeap, v: RaiserValue): boolean {
 		RaiserValueKind.Float => v.floatVal != 0.0 && v.floatVal == v.floatVal,
 		RaiserValueKind.String => heapStringLength(arr, v) > 0,
 		RaiserValueKind.BigInt => !bigIsZero(heapBigIntText(arr, v)),
-		RaiserValueKind.Array | RaiserValueKind.Object | RaiserValueKind.Future => true,
+		RaiserValueKind.Array | RaiserValueKind.Object | RaiserValueKind.Future | RaiserValueKind.Address => true,
 		RaiserValueKind.RegAddr | RaiserValueKind.GlobalAddr | RaiserValueKind.ElemAddr | RaiserValueKind.FieldAddr => true,
 	};
 }
@@ -517,7 +535,7 @@ export function raiserEqual(arr: RaiserArrayHeap, left: RaiserValue, right: Rais
 	if (a.kind != b.kind) return false;
 	return match (a.kind) {
 		RaiserValueKind.Nil => true,
-		RaiserValueKind.Bool | RaiserValueKind.Int | RaiserValueKind.Array | RaiserValueKind.Object => a.intVal == b.intVal,
+		RaiserValueKind.Bool | RaiserValueKind.Int | RaiserValueKind.Array | RaiserValueKind.Object | RaiserValueKind.Address => a.intVal == b.intVal,
 		RaiserValueKind.Float => a.floatVal == b.floatVal,
 		RaiserValueKind.String => heapStringEquals(arr, a, b),
 		RaiserValueKind.BigInt => bigIntEquals(a, b),
@@ -538,6 +556,7 @@ export function raiserToString(arr: RaiserArrayHeap, v: RaiserValue): string {
 		RaiserValueKind.BigInt => bigToString(heapBigIntText(arr, v), 10),
 		RaiserValueKind.Array => "[array]",
 		RaiserValueKind.Object => "[object]",
+		RaiserValueKind.Address => `[address ${addressOfHandle(v.intVal)}]`,
 		_ => "?",
 	};
 }
@@ -891,7 +910,7 @@ function heldFromWord(cls: RaiserRegClass, w: int64): RaiserValue {
 const DYN_KIND_MASK: int64 = 255;
 
 function isAddrKind(kind: RaiserValueKind): boolean {
-	return kind == RaiserValueKind.ElemAddr || kind == RaiserValueKind.FieldAddr;
+	return kind == RaiserValueKind.ElemAddr || kind == RaiserValueKind.FieldAddr || kind == RaiserValueKind.Address;
 }
 
 function dynKindWord(val: RaiserValue): int64 {
@@ -1249,7 +1268,7 @@ function packedPlacement(kinds: RaiserRegClass[]): VmPlacement {
 		offsets.push((i * 8) as int32);
 		mems.push(MemKind.I64);
 	}
-	return { offsets, mems, maybePresent: noMaybeFields(kinds.length), size: (kinds.length * 8) as int32 };
+	return { offsets, mems, maybePresent: noMaybeFields(kinds.length), extents: noExtents(kinds.length), size: (kinds.length * 8) as int32 };
 }
 
 function dynClasses(count: number): RaiserRegClass[] {
@@ -1260,11 +1279,13 @@ function dynClasses(count: number): RaiserRegClass[] {
 
 // Lays the cells of `t` out as `placement` says; no cell of `t` exists yet.
 export function setClassPlacement(t: RaiserClassType, placement: VmPlacement, maybeValues: RaiserRegClass[]): void {
-	if (placement.offsets.length != t.fields.length || placement.mems.length != t.fields.length || placement.maybePresent.length != t.fields.length || maybeValues.length != t.fields.length) throw new Error(`internal: class ${t.name} has ${t.fields.length} fields and a placement of ${placement.offsets.length}`);
+	if (placement.offsets.length != t.fields.length || placement.mems.length != t.fields.length || placement.maybePresent.length != t.fields.length || placement.extents.length != t.fields.length || maybeValues.length != t.fields.length) throw new Error(`internal: class ${t.name} has ${t.fields.length} fields and a placement of ${placement.offsets.length}`);
 	for (let i = 0; i < t.fields.length; i += 1) {
 		const inline = placement.maybePresent[i] != NOT_MAYBE;
 		const scalar = maybeValues[i] == RaiserRegClass.Word || maybeValues[i] == RaiserRegClass.Float || maybeValues[i] == RaiserRegClass.Bool;
 		if (inline != scalar || inline && t.kinds[i] != RaiserRegClass.Dyn) throw new Error(`internal: field '${t.fields[i]}' of class ${t.name} is laid as a Maybe without a scalar value in a Dyn slot`);
+		const extent = placement.extents[i];
+		if (extent < 0 || extent > 0 && (inline || t.kinds[i] != RaiserRegClass.Word || placement.mems[i] != MemKind.Block || placement.offsets[i] + extent > placement.size)) throw new Error(`internal: field '${t.fields[i]}' of class ${t.name} is laid inline for ${extent} bytes at ${placement.offsets[i]}, which is not a Block field of a Word slot inside a ${placement.size} byte cell`);
 	}
 	t.placement = placement;
 	t.maybeValues = maybeValues;
@@ -1277,6 +1298,27 @@ export function copyMaybeField(from: int64, to: int64, t: RaiserClassType, i: nu
 	const present = t.placement.maybePresent[i] as int64;
 	cellSlotStore(to, i, cellSlotLoad(from, i));
 	memStore(to + present, MemKind.U8, memLoad(from + present, MemKind.U8));
+}
+
+export function isInlineField(t: RaiserClassType, i: number): boolean {
+	return t.placement.extents[i] != 0;
+}
+
+export function copyInlineField(from: int64, to: int64, t: RaiserClassType, i: number): void {
+	copyBytes(to + (t.placement.offsets[i] as int64), from + (t.placement.offsets[i] as int64), t.placement.extents[i] as int64);
+}
+
+export function swapInlineField(a: int64, b: int64, t: RaiserClassType, i: number): void {
+	const at = t.placement.offsets[i] as int64;
+	for (let k = 0; k < t.placement.extents[i]; k += 1) {
+		const byte = memLoad(a + at + (k as int64), MemKind.U8);
+		memStore(a + at + (k as int64), MemKind.U8, memLoad(b + at + (k as int64), MemKind.U8));
+		memStore(b + at + (k as int64), MemKind.U8, byte);
+	}
+}
+
+function inlineFieldRefusal(t: RaiserClassType, i: number): string {
+	return `internal: field '${t.fields[i]}' of ${t.name} is laid inline in its cell and is reached by its address, not by name or by slot`;
 }
 
 export function holdsBox(t: RaiserClassType, i: number): boolean {
@@ -1445,6 +1487,7 @@ export function heapObjectClass(heap: RaiserObjectHeap, handle: int64): RaiserCl
 // The value of laid slot `index` of an object cell, read in its slot's class.
 export function objectCellFieldValue(arr: RaiserArrayHeap, handle: int64, index: number): RaiserValue {
 	const t = objectCellClass(handle);
+	if (isInlineField(t, index)) throw new Error(inlineFieldRefusal(t, index));
 	const cell = seqCellOf(handle);
 	const present = t.placement.maybePresent[index];
 	if (present != NOT_MAYBE) return memLoad(cell + (present as int64), MemKind.U8) == 0 ? raiserNil() : scalarSlotValue(t.maybeValues[index], cellSlotLoad(cell, index));
@@ -1481,6 +1524,7 @@ export function objectCellRawSlot(handle: int64, index: number): int64 {
 // writes into it, so the caller releases the old value it read before the store.
 export function objectCellStoreField(arr: RaiserArrayHeap, handle: int64, index: number, val: RaiserValue): void {
 	const t = objectCellClass(handle);
+	if (isInlineField(t, index)) throw new Error(inlineFieldRefusal(t, index));
 	const cls = t.kinds[index];
 	if (!slotFits(cls, val)) throw new Error(`internal: field '${t.fields[index]}' of ${t.name} is a ${regClassLetter(cls)} slot, got a value of kind ${val.kind}`);
 	const cell = seqCellOf(handle);
@@ -1506,6 +1550,7 @@ export function objectCellStoreField(arr: RaiserArrayHeap, handle: int64, index:
 export function heapObjectFieldRefusal(heap: RaiserObjectHeap, handle: int64, index: number, val: RaiserValue): string {
 	if (!isObjectCell(handle)) return fieldRefusal(heap.objects[handleIndex(handle)], index, val);
 	const t = objectCellClass(handle);
+	if (isInlineField(t, index)) return inlineFieldRefusal(t, index);
 	if (t.placement.maybePresent[index] != NOT_MAYBE) return maybeValueFits(t.maybeValues[index], val) ? "" : `internal: field '${t.fields[index]}' of ${t.name} holds a ${regClassLetter(t.maybeValues[index])} or null, got a value of kind ${val.kind}`;
 	const cls = t.kinds[index];
 	if (slotFits(cls, val)) return "";
@@ -1686,7 +1731,7 @@ export function rcIncrefHandle(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHe
 		RaiserHeapKind.Box => { const cell = boxCellOf(handle); setCellRc(cell, cellRc(cell) + 1); },
 		RaiserHeapKind.Seq => { const cell = seqCellOf(handle); setCellRc(cell, cellRc(cell) + 1); },
 		RaiserHeapKind.Future => futureIncref(arrHeap, handle),
-		RaiserHeapKind.None | RaiserHeapKind.ConstString => {},
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Address => {},
 	}
 }
 
@@ -1718,7 +1763,7 @@ export function rcDecrefHandle(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHe
 			if (left <= 0) { rcDestroySeq(arrHeap, objHeap, handle); }
 		},
 		RaiserHeapKind.Future => futureDecref(arrHeap, handle),
-		RaiserHeapKind.None | RaiserHeapKind.ConstString => {},
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Address => {},
 	}
 }
 
@@ -1736,7 +1781,7 @@ export function rcDecIsLast(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap,
 		RaiserHeapKind.Box => { const cell = boxCellOf(handle); setCellRc(cell, cellRc(cell) - 1); last = cellRc(cell) <= 0; },
 		RaiserHeapKind.Seq => { const cell = seqCellOf(handle); setCellRc(cell, cellRc(cell) - 1); last = cellRc(cell) <= 0; if (last) rcForgetRoot(arrHeap, objHeap, handle); },
 		RaiserHeapKind.Future => futureDecref(arrHeap, handle),
-		RaiserHeapKind.None | RaiserHeapKind.ConstString => {},
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Address => {},
 	}
 	return last;
 }
@@ -1776,7 +1821,7 @@ export function rcDecUnlessLast(objHeap: RaiserObjectHeap, handle: int64): boole
 			if (data.rc <= 1) return false;
 			data.rc = data.rc - 1;
 		},
-		RaiserHeapKind.None | RaiserHeapKind.ConstString => {},
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Address => {},
 		_ => { return false; },
 	}
 	return true;
@@ -1793,7 +1838,7 @@ export function rcCountOf(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, h
 		RaiserHeapKind.Box => { count = heapBoxRc(handle); },
 		RaiserHeapKind.Seq => { count = cellRc(seqCellOf(handle)) as int32; },
 		RaiserHeapKind.Future => { const counts = arrHeap.futures; if (counts != null && futureHandleLive(counts, handle)) count = counts.rc[futureSlot(handle)]; },
-		RaiserHeapKind.None | RaiserHeapKind.ConstString => {},
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Address => {},
 	}
 	return count;
 }
@@ -1814,7 +1859,7 @@ export function rcFreeHandle(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap
 		},
 		RaiserHeapKind.String => rcDestroyString(arrHeap, handle),
 		RaiserHeapKind.Box => heapFreeBox(arrHeap, handle),
-		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Future => { throw new Error(`internal: handle ${handle} names no cell to free`); },
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Future | RaiserHeapKind.Address => { throw new Error(`internal: handle ${handle} names no cell to free`); },
 	}
 }
 
@@ -2017,7 +2062,7 @@ function disownFresh(dstArr: RaiserArrayHeap, dstObj: RaiserObjectHeap, handle: 
 		RaiserHeapKind.String => { setTextRc(textAddress(handle), 0); },
 		RaiserHeapKind.Box => { heapBoxSetRc(handle, 0); },
 		RaiserHeapKind.Seq => { setCellRc(seqCellOf(handle), 0); },
-		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Future => {},
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Future | RaiserHeapKind.Address => {},
 	}
 }
 
@@ -2121,6 +2166,10 @@ function fillObject(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: R
 		const from = seqCellOf(job.source.intVal);
 		const to = seqCellOf(job.dst);
 		for (let i = 0; i < kinds.length; i += 1) {
+			if (isInlineField(cls, i)) {
+				copyInlineField(from, to, cls, i);
+				continue;
+			}
 			if (cls.placement.maybePresent[i] != NOT_MAYBE) {
 				copyMaybeField(from, to, cls, i);
 				continue;
@@ -2735,4 +2784,24 @@ test "readDyn reads through a box and passes anything else through" {
 	assert readDyn(arr, raiserFloat(1.5)).floatVal == 1.5;
 	assert raiserToBool(arr, box) && raiserToString(arr, box) == "9";
 	assert raiserEqual(arr, box, raiserInt(9));
+}
+
+test "an address handle is a reference-domain value that copies as itself and fits no integer register" {
+	const handle = addressHandle(4096);
+	const held = handleValue(handle);
+	assert held.kind == RaiserValueKind.Address && held.intVal == handle && addressOfHandle(held.intVal) == 4096;
+	assert kindFitsClass(RaiserValueKind.Address, RaiserRegClass.Ref) && !kindFitsClass(RaiserValueKind.Address, RaiserRegClass.Word);
+	assert !kindFitsClass(RaiserValueKind.Int, RaiserRegClass.Ref);
+	assert !holdsCount(RaiserValueKind.Address) && handleAgrees(RaiserValueKind.Address, handle);
+	assert raiserEqual(createArrayHeap(), held, raiserAddress(4096)) && !raiserEqual(createArrayHeap(), held, raiserAddress(4104));
+	assert raiserAddress(0).kind == RaiserValueKind.Nil;
+	const sArr = createArrayHeap();
+	const sObj = createStructHeap();
+	const dArr = createArrayHeap();
+	const dObj = createStructHeap();
+	const owner = heapAllocArray(sArr);
+	heapArrayPush(sArr, owner, held);
+	const copied = copyGraph(sArr, sObj, dArr, dObj, raiserArray(owner));
+	const got = heapArrayGet(dArr, copied.intVal, 0);
+	assert got.kind == RaiserValueKind.Address && got.intVal == handle;
 }

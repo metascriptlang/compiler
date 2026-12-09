@@ -1,0 +1,159 @@
+import { compileRaiser } from "../../compiler/compile";
+import { newCliOptions } from "../../compiler/options";
+import { RaiserModule, RaiserFunction } from "../../raiser/module";
+import { RaiserOpcode } from "../../raiser/bytecode";
+import { disasmFunc } from "../../raiser/disasm";
+import { mkdirExclusive, removeAll, writeFile } from "std/fs";
+import { tmpDir } from "std/os";
+
+const CALLS = `struct Pt { x: int32; y: int32; }
+class Holder { p: Pt = { x: 0, y: 0 }; }
+function bump(ref p: Pt): void {
+	p.x += 1;
+	p.y = p.x + 2;
+}
+function viaLocal(): int32 {
+	let a: Pt = { x: 1, y: 2 };
+	bump(a);
+	bump(a);
+	return a.x + a.y;
+}
+function viaCell(): int32 {
+	const h = new Holder();
+	bump(h.p);
+	return h.p.x + h.p.y;
+}
+console.log(viaLocal() + viaCell());
+`;
+
+const POINTERS = `struct Pt { x: int32; y: int32; }
+function setX(p: Ptr<Pt>, v: int32): int32 {
+	p[].x = v;
+	return p[].y;
+}
+function viaLocal(): int32 {
+	let a: Pt = { x: 1, y: 2 };
+	const p = a as Ptr<Pt>;
+	return setX(p, 5) + a.x;
+}
+console.log(viaLocal());
+`;
+
+const NESTED = `struct Pt { x: int32; y: int32; }
+struct Pair { a: Pt; label: string; }
+function peek(p: Ptr<void>): boolean { return p == null; }
+function viaNested(): boolean {
+	let pr: Pair = { a: { x: 1, y: 2 }, label: "p" };
+	return peek(pr as Ptr<void>);
+}
+console.log(viaNested());
+`;
+
+const NESTED_REF = `struct Pt { x: int32; y: int32; }
+struct Pair { a: Pt; b: Pt; n: int32; }
+function grow(ref p: Pair): void {
+	p.a.x += 1;
+	p.b.y = p.a.x * 2;
+}
+function viaLocal(): int32 {
+	let l: Pair = { a: { x: 1, y: 2 }, b: { x: 3, y: 4 }, n: 0 };
+	grow(l);
+	return l.a.x + l.b.y;
+}
+console.log(viaLocal());
+`;
+
+const VOIDS = `struct Pt { x: int32; y: int32; }
+function viaVoid(): int32 {
+	let a: Pt = { x: 1, y: 2 };
+	const raw = a as Ptr<void>;
+	const p = raw as Ptr<Pt>;
+	p[].x = 5;
+	return a.x;
+}
+console.log(viaVoid());
+`;
+
+function compiled(source: string): RaiserModule {
+	const dir = tmpDir() + "/ms-structAddress-" + String(Math.floor(Math.random() * 1000000000));
+	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
+	try {
+		const file = dir + "/main.ms";
+		if (!writeFile(file, source).ok) throw new Error(`cannot write ${file}`);
+		return compileRaiser(file, newCliOptions());
+	} finally {
+		removeAll(dir);
+	}
+}
+
+function named(mod: RaiserModule, name: string): RaiserFunction {
+	for (const f of mod.functions) if (f.name == name) return f;
+	throw new Error(`no function ${name}`);
+}
+
+function count(f: RaiserFunction, op: RaiserOpcode): int32 {
+	let n: int32 = 0;
+	for (const inst of f.code) if (inst.op == op) n += 1;
+	return n;
+}
+
+test "a scalar struct local passed by ref stays a frame block whose address the caller forms" {
+	const mod = compiled(CALLS);
+	const f = named(mod, "viaLocal");
+	assert count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.AddrSlot) == 2, disasmFunc(f);
+	assert count(f, RaiserOpcode.AddrCell) == 0, disasmFunc(f);
+}
+
+test "a ref parameter of a scalar struct is read and written at its address with typed loads and stores" {
+	const mod = compiled(CALLS);
+	const f = named(mod, "bump");
+	assert count(f, RaiserOpcode.LoadAt) >= 1 && count(f, RaiserOpcode.StoreAt) == 2, disasmFunc(f);
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.LoadSlot) == 0 && count(f, RaiserOpcode.StoreSlot) == 0, disasmFunc(f);
+}
+
+test "a scalar struct held in a cell passes the address of the cell's memory" {
+	const mod = compiled(CALLS);
+	const f = named(mod, "viaCell");
+	assert count(f, RaiserOpcode.AddrCell) == 1 && count(f, RaiserOpcode.AddrSlot) == 0 && count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+}
+
+test "a Ptr of a scalar struct local is the address of its frame block, with no cell" {
+	const mod = compiled(POINTERS);
+	const f = named(mod, "viaLocal");
+	assert count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.AddrSlot) == 1 && count(f, RaiserOpcode.AddrCell) == 0, disasmFunc(f);
+}
+
+test "a callee taking a Ptr of a scalar struct reads and writes it with typed loads and stores" {
+	const mod = compiled(POINTERS);
+	const f = named(mod, "setX");
+	assert count(f, RaiserOpcode.StoreAt) == 1 && count(f, RaiserOpcode.LoadAt) == 1, disasmFunc(f);
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.LoadSlot) == 0 && count(f, RaiserOpcode.StoreSlot) == 0 && count(f, RaiserOpcode.LoadDeref) == 0, disasmFunc(f);
+}
+
+test "a Ptr of a scalar struct local cast to Ptr<void> and back keeps the frame block's address and makes no copy" {
+	const mod = compiled(VOIDS);
+	const f = named(mod, "viaVoid");
+	assert count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.AddrSlot) == 1 && count(f, RaiserOpcode.AddrCell) == 1, disasmFunc(f);
+}
+
+test "a nested scalar struct local passed by ref stays a frame block whose address the caller forms" {
+	const mod = compiled(NESTED_REF);
+	const f = named(mod, "viaLocal");
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.AddrSlot) == 1 && count(f, RaiserOpcode.AddrCell) == 0, disasmFunc(f);
+}
+
+test "a ref parameter of a nested scalar struct reaches a nested part at its summed offset with typed loads and stores" {
+	const mod = compiled(NESTED_REF);
+	const f = named(mod, "grow");
+	assert count(f, RaiserOpcode.LoadAt) >= 2 && count(f, RaiserOpcode.StoreAt) == 2, disasmFunc(f);
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.LoadSlot) == 0 && count(f, RaiserOpcode.StoreSlot) == 0, disasmFunc(f);
+}
+
+test "a struct that is not a struct of scalars cast to Ptr<void> is refused, as it has no address and a copy would not alias" {
+	const mod = compiled(NESTED);
+	const f = named(mod, "viaNested");
+	assert count(f, RaiserOpcode.Trap) == 1 && count(f, RaiserOpcode.Box) == 0, disasmFunc(f);
+}

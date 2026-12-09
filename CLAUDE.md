@@ -93,7 +93,7 @@ When publishing support or proposing a rename/removal, classify the exact shape 
 ## Commits
 
 - **The agent commits, the person pushes**: a session commits in its own worktree through `/split-commit`; `main` moves only through `wt.sh land`, and nothing is pushed without a yes.
-- **Checked before every commit**: `./msc check src/index.ms` is clean when a `.ms` under `src/` changed (~5 s), and the step's own pin has gone red on the old compiler and green on one candidate build, in the backend variants `src/test/CLAUDE.md` §Edit loop requires. Lanes belong to the land gate.
+- **Checked before every commit**: `./msc check src/index.ms` is clean when a `.ms` under `src/` changed (~5 s), and the pin of the behaviour the commit changes has gone red on the old compiler and green on one candidate build, in the backend variants `src/test/CLAUDE.md` §Edit loop requires. A commit that changes no behaviour (more tests, docs) has no pin of its own; its tests have passed once on a candidate of the compiler source it is committed on. One candidate job therefore covers every commit split from the tree it built, because none of them changes the compiler that job tested. Lanes belong to the land gate.
 
 IMPORTANT: never name a reference project or cite its `file:line` in source code or its comments, because the line-by-line mapping to a reference compiler lives outside the repo (`paper/NIM-REF.md`); a comment cites the entry by ID instead (`NIM-REF CK-46`), and naming a design inspiration in `docs/` is fine.
 

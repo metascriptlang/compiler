@@ -407,6 +407,8 @@ Measured 2026-11-06 with the host's copied compiler: m1m (Darwin arm64), default
 
 Measured per-file costs of edit-loop checks, and the checks that do not fit the 60 s budget (`src/test/CLAUDE.md` §Edit loop).
 
+- **The embed module, 2026-12-09:** `./msc test src/embed/index.ms --tests-in-dir` on a candidate of `wt/fix-json-tagged-struct` (main `588ec9de975f` plus the slice), rtx, 8 declared cores beside other jobs: **73 passed, 1427 s** (with the fix reverted, 71 passed and 2 failed in 1206 s). A slow check: each test compiles its guest through the in-process compiler with std; in the edit loop run it only when the embed API, the host bridge or a guest-visible Raiser behaviour changes. Load uncontrolled.
+
 - **The whole project-config file, 2026-12-07:** `msc run --target=raiser src/test/projectConfigCommands.ms <candidate>` on a candidate of tree `43a7fc89ee99` (main `94d36bb7838` plus `linkSystemLibrary`), rtx, 8 declared cores beside three gates: **233 pass, 0 FAIL, 520 s**. In the edit loop run one group by its flag instead (`--build-correctness`, `--project-binding`, `--generated-entry`, `--command-env-cache`, `--c-sources`, `--system-library`, `--linked-library`); the whole file belongs to the `boundary` lane. The groups' own times were not measured.
 
 - **Module-pass checker pins, 2026-12-05:** `./msc test src/test/c/modulePassDiagnostics.ms --tests-in-dir` on a candidate of `wt/fix-macro-wire-tag-segments` (main `7b3224727df` plus the slice), rtx, 8 declared cores: **7 tests, 75 s** runner. A slow check: each test checks a small project with std twice (with and without the pass); in the edit loop run it only when the macro wire or module passes change. Load uncontrolled.

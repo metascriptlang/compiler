@@ -891,6 +891,20 @@ test "callRoutine returns the JSON of a typed config that spreads an imported th
 	removeAll(dir);
 }
 
+test "a guest stringifies a tagged struct it built whose arm holds a nullable scalar, through a closure of an interface" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, `type HostId = distinct int32;\nenum Kind { Move, Open }\n`
+		+ `struct Command = match (kind: Kind) { Kind.Move => { host: HostId, by: int32 }, Kind.Open => { host: HostId | null } };\n`
+		+ `interface Surface { run: (command: Command) => string; }\n`
+		+ `const surface: Surface = { run: (command: Command): string => JSON.stringify(command) };\n`
+		+ `export function opened(): string { return \`\${surface.run({ kind: Kind.Open, host: null })} \${surface.run({ kind: Kind.Open, host: 0 as HostId })}\`; }\n`);
+	const interp = evaluatedInterpreter(`${dir}/main.ms`);
+	const got = callRoutine(interp, routineOf(interp, "opened"), []);
+	assert got.ok, got.ok ? "" : got.error;
+	if (got.ok) assert got.value.text() == `{"kind":"Open","host":null} {"kind":"Open","host":0}`, got.value.text();
+	removeAll(dir);
+}
+
 test "selectRoutine finds only an exported function of the evaluated module" {
 	const dir = scratchDir();
 	writeFile(`${dir}/lib.ms`, `export function fromLib(): int32 { return 1; }\n`);
@@ -1372,6 +1386,23 @@ test "a host routine receives a nested struct with a nullable field and returns 
 	assert teal.text() == "true 3 true teal";
 	const plain = routineValue(interp, "paint", [hostValue(boxInt(1)), hostValue(boxVoid())]);
 	assert plain.text() == "true 1 false none";
+	removeAll(dir);
+}
+
+test "a guest reads and writes a nullable scalar field of a struct the host built" {
+	implementRoutine("embedTest.counted", (args: RaiserValue[]): RaiserValue => {
+		return boxValue(hostObject(["count", "none"], [hostValue(boxInt(0)), hostValue(boxVoid())]));
+	});
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, `extern function counted(): { count: int32 | null; none: int32 | null } from "embedTest.counted";\n`
+		+ `function text(n: int32 | null): string { return n == null ? "null" : \`\${n}\`; }\n`
+		+ `export function read(): string { const r = counted(); return \`\${text(r.count)} \${text(r.none)}\`; }\n`
+		+ `export function written(): string { const r = counted(); r.none = 7; r.count = null; return \`\${text(r.count)} \${text(r.none)}\`; }\n`);
+	const interp = evaluatedInterpreter(`${dir}/main.ms`);
+	const read = callRoutine(interp, routineOf(interp, "read"), []);
+	assert read.ok && read.value.text() == "0 null", read.ok ? read.value.text() : read.error;
+	const written = callRoutine(interp, routineOf(interp, "written"), []);
+	assert written.ok && written.value.text() == "null 7", written.ok ? written.value.text() : written.error;
 	removeAll(dir);
 }
 

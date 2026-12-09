@@ -7,7 +7,7 @@ import { raiserPackedEligible, raiserCountedBlockEligible } from "../../analyzer
 import { MemKind, NOT_MAYBE } from "../../raiser/layout";
 import {
 	RaiserSlotShape, RaiserRegClass, RaiserOpcode, RaiserConvClass,
-	raiserABC, convOperand, MAX_SLOT, MAX_PLACE_OFFSET, slotPlace,
+	raiserABC, convOperand, MAX_SLOT, MAX_PLACE_OFFSET, slotPlace, presentPlace,
 } from "../../raiser/bytecode";
 import {
 	RaiserValueKind, raiserInt, raiserFloat, raiserBool, raiserConstString,
@@ -15,7 +15,7 @@ import {
 import { VmLayouts, vmLayoutOf } from "./layout";
 import {
 	packedSlotShapeOf, frameSlotShapeOf, regClassOf, zeroScalar, structShapeOperand,
-	slotClassesOf, fieldInst, newArrayInst, layoutOf, slotKindsOf, slotPlaceOf, slotPlacementOf,
+	slotClassesOf, fieldInst, newArrayInst, layoutOf, slotKindsOf, slotPlaceOf, slotPlacementOf, inlineSlotOffset, emitCellAddress,
 } from "./valueCopy";
 import {
 	RaiserCompState, allocPackedBlock, allocReg, allocWord, allocBool,
@@ -250,6 +250,90 @@ function rawKind(width: int32): MemKind {
 	};
 }
 
+export function emitAddressOfBlock(
+	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
+): int32 {
+	validatePlace(s, layouts, place);
+	if (place.offset > 65535) {
+		throw new Error("internal: the address of a part lies past the byte offset an AddrSlot carries");
+	}
+	const dest = allocWord(s);
+	emitInst(s, raiserABC(RaiserOpcode.AddrSlot, dest, place.base, place.offset));
+	return dest;
+}
+
+function addressedParts(valueType: Type): number[] {
+	const body = bodyOf(valueType);
+	const parts: number[] = [];
+	for (let i = 0; i < body.typeNames.length; i += 1) {
+		if (!storesNothing(body, body.typeChildren[i])) parts.push(i);
+	}
+	return parts;
+}
+
+// The struct at `address` copied part by part into a new frame block.
+export function emitAddressToPacked(
+	s: RaiserCompState, layouts: VmLayouts, address: int32, valueType: Type,
+): RaiserFramePlace {
+	const result = allocPackedValue(s, layouts, valueType);
+	emitAddressIntoPlace(s, layouts, address, result);
+	return result;
+}
+
+export function emitAddressIntoPlace(
+	s: RaiserCompState, layouts: VmLayouts, address: int32, place: RaiserFramePlace,
+): void {
+	loadPartsAt(s, layouts, address, place, place);
+}
+
+function isStructPart(layouts: VmLayouts, t: Type): boolean {
+	return vmLayoutOf(layouts, t).kind == MemKind.Block && !isCountedString(t);
+}
+
+function loadPartsAt(
+	s: RaiserCompState, layouts: VmLayouts, address: int32, whole: RaiserFramePlace, place: RaiserFramePlace,
+): void {
+	const body = bodyOf(place.valueType);
+	for (const i of addressedParts(place.valueType)) {
+		const field = packedField(s, layouts, place, body.typeNames[i]);
+		if (isStructPart(layouts, field.valueType)) {
+			loadPartsAt(s, layouts, address, whole, field);
+			continue;
+		}
+		const kind = vmLayoutOf(layouts, field.valueType).kind;
+		const value = allocReg(s, scalarClass(field.valueType, kind));
+		const load = raiserABC(RaiserOpcode.LoadAt, value, address, field.offset - whole.offset);
+		load.slot = kind as int32;
+		emitInst(s, load);
+		emitPackedStore(s, layouts, field, value);
+	}
+}
+
+// The frame block `place` copied part by part over the struct at `address`.
+export function emitPackedToAddress(
+	s: RaiserCompState, layouts: VmLayouts, address: int32, place: RaiserFramePlace,
+): void {
+	validatePlace(s, layouts, place);
+	storePartsAt(s, layouts, address, place, place);
+}
+
+function storePartsAt(
+	s: RaiserCompState, layouts: VmLayouts, address: int32, whole: RaiserFramePlace, place: RaiserFramePlace,
+): void {
+	const body = bodyOf(place.valueType);
+	for (const i of addressedParts(place.valueType)) {
+		const field = packedField(s, layouts, place, body.typeNames[i]);
+		if (isStructPart(layouts, field.valueType)) {
+			storePartsAt(s, layouts, address, whole, field);
+			continue;
+		}
+		const kind = vmLayoutOf(layouts, field.valueType).kind;
+		const store = raiserABC(RaiserOpcode.StoreAt, address, field.offset - whole.offset, emitPackedLoad(s, layouts, field));
+		store.slot = kind as int32;
+		emitInst(s, store);
+	}
+}
+
 export function emitReleaseCounted(
 	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
 ): void {
@@ -408,7 +492,7 @@ export function literalValue(s: RaiserCompState, t: Type): int32 {
 		: body.kind == TypeKind.EnumLiteral
 			? raiserInt(enumMemberValue(body.typeReturn!,
 				body.typeReturn!.typeNames.indexOf(body.typeNames[0]) as int32) as int64)
-			: zeroScalar(body);
+			: zeroScalar(s, body);
 	const reg = allocReg(s, body.kind == TypeKind.BooleanLiteral
 		? RaiserRegClass.Bool : body.kind == TypeKind.Void
 			? RaiserRegClass.Ref : regClassOf(s, body));
@@ -505,6 +589,11 @@ function packInto(
 	if (body.kind == TypeKind.Struct) {
 		requireKind(s, legacy, RaiserValueKind.Object);
 		for (let i = 0; i < body.typeNames.length; i += 1) {
+			const inlineAt = inlineSlotOffset(s, place.valueType, body.typeNames[i]);
+			if (inlineAt >= 0) {
+				emitAddressIntoPlace(s, layouts, emitCellAddress(s, legacy, inlineAt), packedField(s, layouts, place, body.typeNames[i]));
+				continue;
+			}
 			const field = allocDyn(s);
 			emitInst(s, fieldInst(s, null, body.typeNames[i],
 				RaiserOpcode.LoadFieldRequired, RaiserOpcode.LoadSlot, field, legacy,
@@ -570,6 +659,11 @@ function packBySlot(
 		if (storesNothing(body, body.typeChildren[i])) continue;
 		const slot = names.indexOf(name);
 		const field = packedField(s, layouts, place, name);
+		const inlineAt = inlineSlotOffset(s, place.valueType, name);
+		if (inlineAt >= 0) {
+			emitAddressIntoPlace(s, layouts, emitCellAddress(s, cell, inlineAt), field);
+			continue;
+		}
 		const value = allocReg(s, classes[slot]);
 		emitInst(s, slotInst(RaiserOpcode.LoadSlot, value, cell, addConst(s, raiserConstString(name)), slot, slotPlaceOf(s, place.valueType, slot)));
 		if (vmLayoutOf(layouts, field.valueType).kind == MemKind.Block) packBySlot(s, layouts, field, value);
@@ -611,7 +705,7 @@ function unpack(
 	}
 	if (isMaybeType(body)) {
 		const result = allocReg(s, regClassOf(s, place.valueType));
-		emitLoadConst(s, result, zeroScalar(place.valueType));
+		emitLoadConst(s, result, zeroScalar(s, place.valueType));
 		const absent = emitBranchIfFalsy(s, emitPackedLoad(s, layouts,
 			packedField(s, layouts, place, "present")));
 		const value = unpack(s, layouts, packedField(s, layouts, place, "value"));
@@ -633,6 +727,11 @@ function unpack(
 		emitInst(s, raiserABC(RaiserOpcode.NewObject, result,
 			structShapeOperand(s, place.valueType, body, body.typeNames, slotClassesOf(s, body)), 0));
 		for (let i = 0; i < body.typeNames.length; i += 1) {
+			const inlineAt = inlineSlotOffset(s, place.valueType, body.typeNames[i]);
+			if (inlineAt >= 0) {
+				emitPackedToAddress(s, layouts, emitCellAddress(s, result, inlineAt), packedField(s, layouts, place, body.typeNames[i]));
+				continue;
+			}
 			const value = storesNothing(body, body.typeChildren[i])
 				? literalValue(s, body.typeChildren[i])
 				: unpack(s, layouts, packedField(s, layouts, place, body.typeNames[i]));
@@ -678,6 +777,7 @@ export interface RaiserCellMaybe {
 	slot: number;
 	valueAt: int32;
 	valueKind: MemKind;
+	valueClass: RaiserRegClass;
 	presentAt: int32;
 }
 
@@ -699,7 +799,8 @@ export function cellMaybeFieldOf(
 	const valueAt = placement.offsets[slot];
 	const presentAt = placement.maybePresent[slot];
 	if (valueAt > MAX_PLACE_OFFSET || presentAt > MAX_PLACE_OFFSET) return null;
-	return { name: property, slot, valueAt, valueKind: placement.mems[slot], presentAt };
+	const held = peelTransparentInstance(valueType).typeReturn;
+	return { name: property, slot, valueAt, valueKind: placement.mems[slot], valueClass: held != null ? regClassOf(s, held) : RaiserRegClass.Word, presentAt };
 }
 
 function wordKind(kind: MemKind): MemKind {
@@ -738,19 +839,21 @@ export function emitCellMaybeLoad(
 		const cellKind = part == "value" ? cell.valueKind : MemKind.U8;
 		const frame = packedField(s, layouts, result, part);
 		const kind = cellPartKind(layouts, cell, frame, cellKind, part);
-		const place = slotPlace(at, cellKind);
-		if (frame.offset % 8 == 0 && (wholeWord(kind) || kind == MemKind.U8)) {
+		const place = part == "value" ? slotPlace(at, cellKind) : presentPlace(at);
+		const typed = part == "value" && cell.valueClass == RaiserRegClass.Float;
+		if (frame.offset % 8 == 0 && (wholeWord(kind) || kind == MemKind.U8) && !typed) {
 			emitInst(s, slotInst(RaiserOpcode.LoadSlot, frame.base + frame.offset / 8, objReg, name, cell.slot, place));
 			continue;
 		}
-		const value = allocReg(s, floating(kind) ? RaiserRegClass.Float : RaiserRegClass.Word);
+		const value = allocReg(s, typed || floating(kind) ? RaiserRegClass.Float : RaiserRegClass.Word);
 		emitInst(s, slotInst(RaiserOpcode.LoadSlot, value, objReg, name, cell.slot, place));
 		frameStore(s, frame.base, frame.offset, kind, value);
 	}
 	return result;
 }
 
-// Writes the two parts of the Maybe block `source` into a Maybe field, value first.
+// Writes the two parts of the Maybe block `source` into a Maybe field, value first. A boolean or float value goes through
+// a register of its class, so an object that keeps the field by name stores a boolean or a float and not the frame word.
 export function emitCellMaybeStore(
 	s: RaiserCompState, layouts: VmLayouts, objReg: int32,
 	cell: RaiserCellMaybe, source: RaiserFramePlace,
@@ -761,12 +864,13 @@ export function emitCellMaybeStore(
 		const cellKind = part == "value" ? cell.valueKind : MemKind.U8;
 		const frame = packedField(s, layouts, source, part);
 		const kind = cellPartKind(layouts, cell, frame, cellKind, part);
-		const place = slotPlace(at, cellKind);
-		if (frame.offset % 8 == 0 && kind != MemKind.F32) {
+		const place = part == "value" ? slotPlace(at, cellKind) : presentPlace(at);
+		const typed = part == "value" && (cell.valueClass == RaiserRegClass.Bool || cell.valueClass == RaiserRegClass.Float);
+		if (frame.offset % 8 == 0 && kind != MemKind.F32 && !typed) {
 			emitInst(s, slotInst(RaiserOpcode.StoreSlot, objReg, name, frame.base + frame.offset / 8, cell.slot, place));
 			continue;
 		}
-		const value = frameLoad(s, frame.base, frame.offset, kind, floating(kind) ? RaiserRegClass.Float : RaiserRegClass.Word);
+		const value = frameLoad(s, frame.base, frame.offset, kind, typed ? cell.valueClass : floating(kind) ? RaiserRegClass.Float : RaiserRegClass.Word);
 		emitInst(s, slotInst(RaiserOpcode.StoreSlot, objReg, name, value, cell.slot, place));
 	}
 }

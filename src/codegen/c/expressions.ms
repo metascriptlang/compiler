@@ -1116,12 +1116,6 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 				ctx.results.push(`(${cType})${zeroInit(node.nodeType)}`);
 				return;
 			}
-			// Union(Ref<T>, Null) / Union(Ptr<T>, Null) is a pointer at C level — emit NULL,
-			// not (T){0}. Must check before isNilableValueType (which returns true for Union).
-			if (unwrapRefNullUnion(node.nodeType) != null) {
-				ctx.results.push(cNullLiteral());
-				return;
-			}
 			if (isNilableValueType(node.nodeType)) {
 				const cType = getTypeDesc(g, node.nodeType);
 				ctx.results.push(`(${cType})${zeroInit(node.nodeType)}`);

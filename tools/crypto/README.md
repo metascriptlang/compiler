@@ -27,7 +27,7 @@ From the repo root, off the Mac. Use a bounded cell in the edit loop; the aggreg
 For example, the following cell took 11 s in that run:
 
 ```
-~/metascript/.gate-host/run-remote.sh --linux --cores 2 --job "<session>: x25519 taint index" -- tools/crypto/x25519Taint.sh out/crypto pilot danger leakyIndex
+~/metascript/.gate-host/run-remote.sh --linux-kernel valgrind --cores 2 --job "<session>: x25519 taint index" -- tools/crypto/x25519Taint.sh out/crypto pilot danger leakyIndex
 ```
 
 It copies the `msc` on `PATH` to `x25519TaintBuilder` at the tree root, so `std/` and `runtime/` come from the tree

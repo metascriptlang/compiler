@@ -972,9 +972,12 @@ function walkLiftFrame(node: Node, body: Node, state: LiftState): void {
 	if (allCaptures.items.length > 0) preRegisterVarTypes(body, state);
 	const chain = frameChain(state);
 	const loopSyms = frameLoopSyms(body, state);
+	const ownLocals = createSymSet();
+	for (const p of state.currentParams.items) symSetAdd(ownLocals, p);
+	collectOwnDeclSyms(body, ownLocals);
 	walkLiftBody(body, state, () => {
 		if (allCaptures.items.length > 0) {
-			setupSharedEnv(state, body, allCaptures, allCapturedIdents, node.location, chain.names, chain.types, null, loopSyms, suspends(node), lendsUntilReply(node, state));
+			setupSharedEnv(state, body, allCaptures, allCapturedIdents, node.location, chain.names, chain.types, ownLocals, loopSyms, suspends(node), lendsUntilReply(node, state));
 		}
 	});
 	restoreSharedEnv(state, savedShared);
@@ -1085,6 +1088,7 @@ function restoreSharedEnv(state: LiftState, snap: SharedEnvSnapshot): void {
 //
 function collectOwnDeclSyms(node: Node, acc: SymSet): void {
 	if (node == null) return;
+	if (node.kind == NodeKind.FunctionDecl && node.resolvedSym != null) symSetAdd(acc, node.resolvedSym);
 	if (node.kind == NodeKind.FunctionDecl || node.kind == NodeKind.FunctionExpr || node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.MethodDecl || node.kind == NodeKind.ConstructorDecl) return;
 	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null) symSetAdd(acc, node.resolvedSym);
 	forEachChild(node, (child: Node): void => collectOwnDeclSyms(child, acc));

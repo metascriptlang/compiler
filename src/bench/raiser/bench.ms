@@ -10,8 +10,27 @@ let sink: number = 0;
 struct NamedCount { name: string; n: int64 }
 const taggedNames: string[] = ["ab", "cd"];
 
+class NamedHolder {
+	t: NamedCount = { name: "ab", n: 0 };
+}
+
 function weighNamed(t: NamedCount): int64 {
 	return t.name.length + t.n;
+}
+
+struct Tally { hits: int64; total: int64 }
+
+struct Pair { x: int64; y: int64 }
+
+class PairHolder {
+	p: Pair = { x: 0, y: 0 };
+}
+
+const pairHolder = new PairHolder();
+
+function tally(ref t: Tally, i: int64): void {
+	t.hits = t.hits + 1;
+	t.total = t.total + i;
 }
 
 function makeNamed(i: int64): NamedCount {
@@ -319,6 +338,24 @@ bench("struct with string returned 1k", 0, () => {
 	}
 	sink += s as float64;
 });
+bench("struct with string field 1k", 0, () => {
+	let s: int64 = 0;
+	const h = new NamedHolder();
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		h.t = { name: taggedNames[i & 1], n: i };
+		s = s + h.t.name.length + h.t.n;
+	}
+	sink += s as float64;
+});
+bench("struct with string element 1k", 0, () => {
+	let s: int64 = 0;
+	const a: NamedCount[] = [{ name: "ab", n: 0 }, { name: "cd", n: 1 }];
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		a[i & 1] = { name: taggedNames[i & 1], n: i };
+		s = s + a[i & 1].name.length + a[(i + 1) & 1].n;
+	}
+	sink += s as float64;
+});
 
 class VShape {
 	area(): float64 { return 0.0; }
@@ -349,6 +386,36 @@ bench("virtual call 1k", 0, () => {
 	let a = 0.0;
 	for (const s of vShapes) a = a + s.area();
 	sink += a;
+});
+
+bench("struct mutated through ref 1k", 0, () => {
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		let t: Tally = { hits: i, total: 0 };
+		tally(t, i);
+		s = s + t.hits + t.total;
+	}
+	sink += s as float64;
+});
+
+bench("scalar struct field 1k", 0, () => {
+	const h = pairHolder;
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		h.p = { x: i, y: i + 1 };
+		s = s + h.p.x + h.p.y;
+	}
+	sink += s as float64;
+});
+
+bench("scalar struct field part 1k", 0, () => {
+	const h = pairHolder;
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		h.p.x = i;
+		s = s + h.p.x;
+	}
+	sink += s as float64;
 });
 
 if (sink < 0) console.log("unreachable", sink);

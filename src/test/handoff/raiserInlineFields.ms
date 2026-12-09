@@ -1,0 +1,155 @@
+import { compileRaiser } from "../../compiler/compile";
+import { newCliOptions } from "../../compiler/options";
+import { RaiserModule, RaiserFunction } from "../../raiser/module";
+import { RaiserOpcode, isSlotLoad, isSlotStore } from "../../raiser/bytecode";
+import { disasmFunc } from "../../raiser/disasm";
+import { execModule } from "../../raiser/vm";
+import { mkdirExclusive, removeAll, writeFile } from "std/fs";
+import { tmpDir } from "std/os";
+
+const SOURCE = `struct Pt { x: int64; y: int64; }
+struct Pair { x: int32; y: int32; }
+class H { tag: int64 = 0; p: Pt = { x: 0, y: 0 }; }
+class K { q: Pair = { x: 0, y: 0 }; tail: int64 = 0; }
+function whole(h: H, n: int64): int64 {
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < n; i += 1) {
+		h.p = { x: i, y: i + 1 };
+		s += h.p.x + h.p.y;
+	}
+	return s;
+}
+function part(h: H, n: int64): int64 {
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < n; i += 1) {
+		h.p.x = i;
+		h.p.y += 1;
+	}
+	return h.p.x + h.p.y + s;
+}
+function sum(p: Pt): int64 { return p.x + p.y; }
+function byValue(h: H): int64 { return sum(h.p); }
+function second(k: K): int32 {
+	k.q = { x: 1, y: 2 };
+	return k.q.x + k.q.y + (k.tail as int32);
+}
+function copyOut(h: H): int64 {
+	const q = h.p;
+	h.p.x = 9;
+	return q.x;
+}
+console.log(whole(new H(), 3), part(new H(), 3), byValue(new H()), second(new K()), copyOut(new H()));
+`;
+
+const NESTED = `struct Pt { x: int32; y: int32; }
+struct Pair { a: Pt; b: Pt; n: int32; }
+class H { before: int32 = 3; pr: Pair = { a: { x: 0, y: 0 }, b: { x: 0, y: 0 }, n: 0 }; after: int32 = 5; }
+function wholeNested(h: H): int32 {
+	h.pr = { a: { x: 1, y: 2 }, b: { x: 3, y: 4 }, n: 5 };
+	return h.pr.b.y;
+}
+function partNested(h: H): int32 {
+	h.pr.a.x = 9;
+	h.pr.b.y += 1;
+	return h.pr.a.x + h.pr.n;
+}
+console.log(wholeNested(new H()), partNested(new H()));
+`;
+
+const GENERIC = `struct Lesson { step: int32; score: float64; }
+struct Wrapped<T> { value: T; }
+class Gen<T> {
+	value: T;
+	constructor(v: T) { this.value = v; }
+	set(v: T): void { this.value = v; }
+}
+const l: Lesson = { step: 1, score: 2.5 };
+const g = new Gen<Lesson>(l);
+const first = g.value.step;
+g.set({ step: 4, score: 0.5 });
+const later = g.value.step;
+const read = JSON.parse<Wrapped<Lesson>>(\`{"value":{"step":7,"score":1.5}}\`);
+if (!read.ok) throw new Error("did not decode");
+g.value = read.value.value;
+g.value.score += 1;
+const d = new Gen<Lesson>(read.value.value);
+console.log(\`\${first} \${later} \${g.value.step} \${g.value.score} \${d.value.step} \${d.value.score}\`);
+`;
+
+function compiled(source: string): RaiserModule {
+	const dir = tmpDir() + "/ms-inlineFields-" + String(Math.floor(Math.random() * 1000000000));
+	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
+	try {
+		const file = dir + "/main.ms";
+		if (!writeFile(file, source).ok) throw new Error(`cannot write ${file}`);
+		return compileRaiser(file, newCliOptions());
+	} finally {
+		removeAll(dir);
+	}
+}
+
+function named(mod: RaiserModule, name: string): RaiserFunction {
+	for (const f of mod.functions) if (f.name == name) return f;
+	throw new Error(`no function ${name}`);
+}
+
+function count(f: RaiserFunction, op: RaiserOpcode): int32 {
+	let n: int32 = 0;
+	for (const inst of f.code) if (inst.op == op) n += 1;
+	return n;
+}
+
+function slotLoads(f: RaiserFunction): int32 {
+	let n: int32 = 0;
+	for (const inst of f.code) if (isSlotLoad(inst.op)) n += 1;
+	return n;
+}
+
+function slotStores(f: RaiserFunction): int32 {
+	let n: int32 = 0;
+	for (const inst of f.code) if (isSlotStore(inst.op)) n += 1;
+	return n;
+}
+
+test "a whole write and a part read of a scalar struct field of a class allocate no cell and release nothing" {
+	const f = named(compiled(SOURCE), "whole");
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.RcDec) == 0, disasmFunc(f);
+	assert slotLoads(f) == 2 && slotStores(f) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.StoreAt) == 2 && count(f, RaiserOpcode.LoadAt) == 0, disasmFunc(f);
+}
+
+test "a part of a scalar struct field is one slot opcode with a place inside the field's extent, and no address is formed" {
+	const f = named(compiled(SOURCE), "part");
+	assert slotStores(f) == 2 && slotLoads(f) == 3 && count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.StoreAt) == 0 && count(f, RaiserOpcode.LoadAt) == 0 && count(f, RaiserOpcode.AddrCell) == 0, disasmFunc(f);
+}
+
+test "a scalar struct field passed by value to a packed callee and copied into a local allocates no cell" {
+	const mod = compiled(SOURCE);
+	for (const name of ["byValue", "copyOut"]) {
+		const f = named(mod, name);
+		assert count(f, RaiserOpcode.NewObject) == 0 && slotLoads(f) == 0 && count(f, RaiserOpcode.AddrCell) >= 1, disasmFunc(f);
+	}
+}
+
+test "a struct field of 8 bytes at an offset past the cell start is reached by the cell's memory plus the offset, in a class with a field after it" {
+	const f = named(compiled(SOURCE), "second");
+	assert count(f, RaiserOpcode.NewObject) == 0 && slotLoads(f) == 3 && slotStores(f) == 0, disasmFunc(f);
+}
+
+test "a nested scalar struct field of a class is written whole into the cell without a cell of its own" {
+	const f = named(compiled(NESTED), "wholeNested");
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.RcDec) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.StoreAt) == 5 && slotStores(f) == 0, disasmFunc(f);
+}
+
+test "a part of a nested scalar struct field of a class is one slot opcode at the summed offset, and no address is formed" {
+	const f = named(compiled(NESTED), "partNested");
+	assert slotStores(f) == 2 && slotLoads(f) == 3 && count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.AddrCell) == 0 && count(f, RaiserOpcode.LoadAt) == 0 && count(f, RaiserOpcode.StoreAt) == 0, disasmFunc(f);
+}
+
+test "a scalar struct field of a generic class instance is stored by its constructor, a method, an assignment and a decoded value, and read back" {
+	const vm = execModule(compiled(GENERIC), false);
+	assert vm.error == "" && vm.output.trim() == "1 4 7 2.5 7 1.5", `${vm.error}\n${vm.output}`;
+}

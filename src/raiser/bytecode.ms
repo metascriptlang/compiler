@@ -194,7 +194,7 @@ export enum RaiserOpcode {
 	EqVal,            // ABC: if raiserEqual(R[A], R[B]) skip C: kind and payload, a string by text
 	NeVal,            // ABC: if !raiserEqual(R[A], R[B]) skip C
 	FutureCombine,    // ABC: R[A] = a future settled from the futures in array R[A+1] by RaiserCombine B; Any fails with R[A+2]; C arguments
-	Box,              // ABC: R[A] (a Dyn register) = a box holding R[B], or nil when R[B] is nil
+	Box,              // ABC: R[A] (a Dyn register) = a box holding R[B], or nil when R[B] is nil; a Ref R[A] holds the Word R[B] as an Address handle, which every other opcode copies as it copies a handle
 	Unbox,            // ABC: R[A] = the value in the box R[B]; a nil box reads as nil, fatal into a Word register
 	LoadSlot,         // ABC: LoadField; an object NewObject laid out holds the field at the instruction's slot
 	StoreSlot,        // ABC: StoreField; an object NewObject laid out holds the field at the instruction's slot
@@ -256,9 +256,13 @@ export enum RaiserOpcode {
 	LoadSlotWN,       // ABC: LoadSlotW of a field narrower than a word, read at the width and signedness its placement names
 	StoreSlotWN,      // ABC: StoreSlotW of a field narrower than a word
 	BrNotInstance,    // ABC: if refs[A] is nil, no object, or an object whose class is not the packed class id K[B] nor derives from it pc += branchOffset(C)
+	AddrSlot,         // ABC: words[A] = the host address of frame word R[B] plus the byte offset C
+	AddrCell,         // ABC: R[A] = the address the pointer R[B] names: the memory of the object cell it holds, or the address it already carries; null stays null in a Dyn R[A] and is 0 in a Word one; fatal for any other handle
+	LoadAt,           // ABC: R[A] = the scalar of MemKind `slot` at the address in words[B] plus the byte offset C; fatal outside VM memory or through a freed cell
+	StoreAt,          // ABC: the scalar R[C] of MemKind `slot` goes to the address in words[A] plus the byte offset B; fatal outside writable VM memory or through a freed cell
 }
 
-export const LAST_RAISER_OPCODE: RaiserOpcode = RaiserOpcode.BrNotInstance;
+export const LAST_RAISER_OPCODE: RaiserOpcode = RaiserOpcode.StoreAt;
 
 export const FINALLY_LEAVE: int32 = 1;
 
@@ -355,6 +359,10 @@ export function opRoleLetters(op: RaiserOpcode): string {
 		RaiserOpcode.ZeroN => "i--",
 		RaiserOpcode.LoadFrame => "xi-",
 		RaiserOpcode.StoreFrame => "i-x",
+		RaiserOpcode.AddrSlot => "ii-",
+		RaiserOpcode.AddrCell => "xx-",
+		RaiserOpcode.LoadAt => "xi-",
+		RaiserOpcode.StoreAt => "i-x",
 		RaiserOpcode.RetN => "i--",
 		RaiserOpcode.MoveR => "yy-",
 		RaiserOpcode.AddI64 | RaiserOpcode.SubI64 | RaiserOpcode.MulI64 | RaiserOpcode.DivI64 | RaiserOpcode.ModI64
@@ -383,7 +391,7 @@ export function opRoleLetters(op: RaiserOpcode): string {
 		RaiserOpcode.IntToF64 | RaiserOpcode.UIntToF64 => "fi-",
 		RaiserOpcode.LoadConstW => "w--",
 		RaiserOpcode.CopyValue => "xx-",
-		RaiserOpcode.Box => "dx-",
+		RaiserOpcode.Box => "xx-",
 		RaiserOpcode.Unbox => "xd-",
 		RaiserOpcode.NewArray | RaiserOpcode.NewObject => "r--",
 		RaiserOpcode.LoadIndex => "xri",
@@ -690,7 +698,7 @@ export function slotArrayWidth(slot: number): ElemWidth {
 
 export function carriesSlot(op: RaiserOpcode): boolean {
 	return match (op) {
-		RaiserOpcode.NewArray | RaiserOpcode.ArraySlice | RaiserOpcode.LoadFrame | RaiserOpcode.StoreFrame => true,
+		RaiserOpcode.NewArray | RaiserOpcode.ArraySlice | RaiserOpcode.LoadFrame | RaiserOpcode.StoreFrame | RaiserOpcode.LoadAt | RaiserOpcode.StoreAt => true,
 		RaiserOpcode.LoadSlot | RaiserOpcode.StoreSlot | RaiserOpcode.LoadSlotW | RaiserOpcode.LoadSlotR | RaiserOpcode.StoreSlotW | RaiserOpcode.StoreSlotR | RaiserOpcode.LoadSlotWN | RaiserOpcode.StoreSlotWN => true,
 		_ => false,
 	};
@@ -715,12 +723,28 @@ export function slotPlace(offset: int32, kind: MemKind): number {
 	return (offset as number) * 16 + (k as number);
 }
 
+// The place of a Maybe field's present byte carries this bit beside its offset and U8 kind, so an object read by name,
+// which lays no present byte, answers the part the opcode means: whether the field holds a value.
+export const PLACE_PRESENT = 32768;
+
+export function presentPlace(offset: int32): number {
+	return slotPlace(offset, MemKind.U8) + PLACE_PRESENT;
+}
+
+export function placeIsPresent(place: number): boolean {
+	return ((place as int32) & (PLACE_PRESENT as int32)) != 0;
+}
+
+export function packedPlaceIsPresent(word: int64): boolean {
+	return ((word >> 63) & 1) != 0;
+}
+
 export function packedSlotIndex(word: int64): int64 {
 	return (word >> 44) & 255;
 }
 
 export function packedPlaceOffset(word: int64): int64 {
-	return word >> 52;
+	return (word >> 52) & 2047;
 }
 
 export function packedPlaceKind(word: int64): int64 {
@@ -728,11 +752,11 @@ export function packedPlaceKind(word: int64): int64 {
 }
 
 export function packedPlace(word: int64): int32 {
-	return (((word >> 52) << 4) | ((word >> 40) & 15)) as int32;
+	return ((((word >> 52) & 4095) << 4) | ((word >> 40) & 15)) as int32;
 }
 
 export function placeOffset(place: number): int64 {
-	return ((place as int32) >> 4) as int64;
+	return (((place as int32) >> 4) & 2047) as int64;
 }
 
 export function placeKind(place: number): MemKind {
@@ -740,7 +764,7 @@ export function placeKind(place: number): MemKind {
 }
 
 // Packed word: opcode in bits 0-7, then a, b and c in 16 bits each; a branch's offset and a jump's take the 24 bits
-// from bit 40 up as a signed field, and a slot opcode keeps a and its one other register in bits 8-39, its kind in 40-43, its slot in 44-51 and its byte offset in 52-62.
+// from bit 40 up as a signed field, and a slot opcode keeps a and its one other register in bits 8-39, its kind in 40-43, its slot in 44-51, its byte offset in 52-62 and the present-byte bit in 63.
 const PACKED_FIELD_LIMIT = 65536;
 export const MAX_SLOT = 255;
 export const TYPED_SLOTS = 64;   // a typed slot opcode names a slot below this, one bit of an object's slot masks
@@ -785,7 +809,7 @@ export function packInstruction(inst: RaiserInstruction): int64 {
 	if (isSlotLoad(inst.op) || isSlotStore(inst.op)) {
 		if (inst.place == 0) throw new Error(`internal: slot opcode ${inst.op} was built without a placement`);
 		const slot = packedField(inst, inst.slot, "slot", MAX_SLOT + 1, 8) << 44;
-		const place = packedField(inst, inst.place, "place", (MAX_PLACE_OFFSET + 1) * 16, 16);
+		const place = packedField(inst, inst.place, "place", PLACE_PRESENT * 2, 16);
 		const tail = ((place >> 4) << 52) | slot | ((place & 15) << 40);
 		const other = packedField(inst, isSlotLoad(inst.op) ? inst.b : inst.c, "operand", PACKED_FIELD_LIMIT, 16) << 24;
 		return op | (packedField(inst, inst.a, "a", PACKED_FIELD_LIMIT, 16) << 8) | other | tail;
@@ -967,7 +991,10 @@ test "the last opcodes have their roles in the table" {
 	assert opRole(RaiserOpcode.LoadFieldRequired, 1) == RaiserRole.Ref;
 	assert opRole(RaiserOpcode.LoadFieldRequired, 2) == RaiserRole.None;
 	assert opRole(RaiserOpcode.HiXorLo, 0) == RaiserRole.Int && opRole(RaiserOpcode.HiXorLo, 1) == RaiserRole.Int && opRole(RaiserOpcode.HiXorLo, 2) == RaiserRole.Int;
-	assert LAST_RAISER_OPCODE == RaiserOpcode.BrNotInstance;
+	assert LAST_RAISER_OPCODE == RaiserOpcode.StoreAt;
+	assert (RaiserOpcode.AddrSlot as int32) == (RaiserOpcode.BrNotInstance as int32) + 1;
+	assert opRoleLetters(RaiserOpcode.AddrSlot) == "ii-" && opRoleLetters(RaiserOpcode.AddrCell) == "xx-";
+	assert opRoleLetters(RaiserOpcode.LoadAt) == "xi-" && opRoleLetters(RaiserOpcode.StoreAt) == "i-x";
 	assert opRole(RaiserOpcode.StrSliceEq, 0) == RaiserRole.Bool && opRole(RaiserOpcode.StrSliceEq, 1) == RaiserRole.RefPair && opRole(RaiserOpcode.StrSliceEq, 2) == RaiserRole.IntPair;
 	assert opRole(RaiserOpcode.BrNilR, 0) == RaiserRole.Ref && opRole(RaiserOpcode.BrNilR, 1) == RaiserRole.None && isBranchI64(RaiserOpcode.BrLiveR);
 	assert opRole(RaiserOpcode.StrCharCodeAtImm, 0) == RaiserRole.Int && opRole(RaiserOpcode.StrCharCodeAtImm, 1) == RaiserRole.Ref && opRole(RaiserOpcode.StrCharCodeAtImm, 2) == RaiserRole.None;
@@ -981,7 +1008,7 @@ test "frame data opcodes append to the numeric ABI and pack scalar MemKind in sl
 	assert opRoleLetters(RaiserOpcode.ZeroN) == "i--";
 	assert opRoleLetters(RaiserOpcode.LoadFrame) == "xi-";
 	assert opRoleLetters(RaiserOpcode.StoreFrame) == "i-x";
-	for (const op of [RaiserOpcode.LoadFrame, RaiserOpcode.StoreFrame]) {
+	for (const op of [RaiserOpcode.LoadFrame, RaiserOpcode.StoreFrame, RaiserOpcode.LoadAt, RaiserOpcode.StoreAt]) {
 		const inst = raiserABC(op, 17, 8, 23);
 		inst.slot = 9;
 		const packed = packInstruction(inst);

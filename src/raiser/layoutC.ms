@@ -8,7 +8,7 @@ import { mangleFieldName } from "../codegen/c/names";
 import { cwd, execFileCapture } from "std/process";
 import { writeFile, exists, mkdirExclusive, removeAll } from "std/fs";
 import { tmpDir } from "std/os";
-import { MemKind, VmLayout, CELL_HEADER_SIZE, NOT_MAYBE, noMaybeFields } from "./layout";
+import { MemKind, VmLayout, CELL_HEADER_SIZE, NOT_MAYBE, noMaybeFields, noExtents } from "./layout";
 import { createVmLayouts, vmLayoutOf, vmCellOf, vmStructPlacement } from "../codegen/raiser/layout";
 @include("runtime/core/hashBits.h");
 extern function msBitsFloat64(u: int64): float64;
@@ -175,7 +175,7 @@ test "a VM cell's field offsets and size equal the C compiler's offsetof and siz
 	const cls = wideClass();
 	const layouts = createVmLayouts();
 	const cell = vmCellOf(layouts, cls);
-	const placement = vmStructPlacement(layouts, cls.typeReturn!, WIDE_KINDS, WIDE_NO_MAYBE, null);
+	const placement = vmStructPlacement(layouts, cls.typeReturn!, WIDE_KINDS, WIDE_NO_MAYBE, null, []);
 	assert placement != null && placement.size == cell.size && placement.offsets.length == cell.slots.length;
 	for (let i = 0; i < cell.slots.length; i += 1) assert placement.offsets[i] == cell.slots[i].offset && placement.mems[i] == (i == 7 ? MemKind.I64 : cell.slots[i].kind), `${i}`;
 	const verdict = pin([cls], ["struct Wide"], [cell]);
@@ -204,7 +204,7 @@ test "a scalar `T | null` field sits in its cell as C lays Maybe<T>: value and p
 	const cls = createRef(declared(createStruct("Opt", names, [createPrimitive(TypeKind.Int8), createMaybeType(createPrimitive(TypeKind.Number)), createMaybeType(createPrimitive(TypeKind.Int32)), createMaybeType(createPrimitive(TypeKind.Boolean))], false)));
 	const kinds = [RaiserRegClass.Word, RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Dyn];
 	const values = [RaiserRegClass.Dyn, RaiserRegClass.Float, RaiserRegClass.Word, RaiserRegClass.Bool];
-	const placement = vmStructPlacement(createVmLayouts(), cls.typeReturn!, kinds, values, null)!;
+	const placement = vmStructPlacement(createVmLayouts(), cls.typeReturn!, kinds, values, null, [])!;
 	assert placement.maybePresent[0] == NOT_MAYBE && placement.mems[1] == MemKind.F64 && placement.mems[2] == MemKind.I32 && placement.mems[3] == MemKind.U8;
 	let asserts = `_Static_assert(sizeof(struct Opt) == ${placement.size}, "size");\n`;
 	for (let i = 1; i < names.length; i += 1) {
@@ -236,10 +236,10 @@ test "a class whose Maybe field is not laid in place refuses a placement that sa
 	const t = createClassType("Bad", -1, [], ["a"], [RaiserRegClass.Float]);
 	let refused = "";
 	try {
-		setClassPlacement(t, { offsets: [0], mems: [MemKind.F64], maybePresent: [8], size: 16 }, [RaiserRegClass.Float]);
+		setClassPlacement(t, { offsets: [0], mems: [MemKind.F64], maybePresent: [8], extents: noExtents(1), size: 16 }, [RaiserRegClass.Float]);
 	} catch (e) {
 		refused = e.message;
 	}
 	assert refused.contains("laid as a Maybe"), refused;
-	setClassPlacement(t, { offsets: [0], mems: [MemKind.F64], maybePresent: noMaybeFields(1), size: 8 }, [RaiserRegClass.Dyn]);
+	setClassPlacement(t, { offsets: [0], mems: [MemKind.F64], maybePresent: noMaybeFields(1), extents: noExtents(1), size: 8 }, [RaiserRegClass.Dyn]);
 }

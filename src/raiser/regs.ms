@@ -68,6 +68,14 @@ function frameScalarMask(kind: number): int32 {
 		? CLASS_FLOAT : CLASS_WORD;
 }
 
+function validateAddressedScalar(name: string, pc: int32, inst: RaiserInstruction): void {
+	const width = inst.slot == inst.slot && inst.slot >= (MemKind.I8 as number) && inst.slot <= (MemKind.Ptr as number) ? frameScalarWidth(inst.slot) : 0;
+	const offset = (inst.op == RaiserOpcode.LoadAt ? inst.c : inst.b) as int32;
+	if (width == 0 || offset % width != 0) {
+		throw new Error(`internal: ${inst.op == RaiserOpcode.LoadAt ? "LoadAt" : "StoreAt"} at instruction ${pc} of ${name} has MemKind ${inst.slot} at byte offset ${offset}, which is no aligned scalar`);
+	}
+}
+
 function frameWordCount(inst: RaiserInstruction): int32 {
 	if (inst.op == RaiserOpcode.MoveN) return inst.c as int32;
 	if (inst.op == RaiserOpcode.ZeroN || inst.op == RaiserOpcode.RetN) return inst.b as int32;
@@ -225,6 +233,11 @@ export function inferClasses(name: string, code: RaiserInstruction[], constants:
 					if (narrowMask(mask, scalar, frameScalarMask(inst.slot))) changed = true;
 				}
 			}
+			if (op == RaiserOpcode.LoadAt || op == RaiserOpcode.StoreAt) {
+				validateAddressedScalar(name, 0, inst);
+				const scalar = (op == RaiserOpcode.LoadAt ? inst.a : inst.c) as int32;
+				if (narrowMask(mask, scalar, frameScalarMask(inst.slot))) changed = true;
+			}
 			if (op == RaiserOpcode.LoadConst && inst.a < regCount) {
 				const index = (inst.b * 256 + inst.c) as int32;
 				if (index < constants.length && narrowMask(mask, inst.a as int32, constantMask(constants[index]))) changed = true;
@@ -319,6 +332,13 @@ export function layoutRegisters(name: string, code: RaiserInstruction[], constan
 				if (scalar >= regCount || (classBit(classes[scalar]) & frameScalarMask(inst.slot)) == 0) {
 					throw new Error(`internal: frame data instruction ${pc} of ${name}: R${scalar} has incompatible scalar class for MemKind ${inst.slot}`);
 				}
+			}
+		}
+		if (op == RaiserOpcode.LoadAt || op == RaiserOpcode.StoreAt) {
+			validateAddressedScalar(name, pc, inst);
+			const scalar = (op == RaiserOpcode.LoadAt ? inst.a : inst.c) as int32;
+			if (scalar >= regCount || (classBit(classes[scalar]) & frameScalarMask(inst.slot)) == 0) {
+				throw new Error(`internal: ${op == RaiserOpcode.LoadAt ? "LoadAt" : "StoreAt"} at instruction ${pc} of ${name}: R${scalar} has incompatible scalar class for MemKind ${inst.slot}`);
 			}
 		}
 		if (op == RaiserOpcode.Move) {
@@ -596,4 +616,15 @@ test "a CallHost of slot 3 lays a two-word shaped block and any other host slot 
 	assert refusal([scalar], [word]).includes("boundary");
 	const layout = layoutRegisters("probe", [host], [], 3, [word, word, word]);
 	assert layout.blocks[0] == 2 && layout.blocks[1] == 1 && layout.blocks[2] == SHAPED_BLOCK_SITE;
+}
+
+test "an address opcode names an aligned scalar kind and a scalar register of a class that kind fits" {
+	const words = [RaiserRegClass.Word, RaiserRegClass.Word, RaiserRegClass.Bool, RaiserRegClass.Float];
+	assert refusal([frameField(RaiserOpcode.LoadAt, 1, 0, 8, MemKind.I64)], words) == "";
+	assert refusal([frameField(RaiserOpcode.LoadAt, 2, 0, 1, MemKind.U8)], words) == "";
+	assert refusal([frameField(RaiserOpcode.StoreAt, 0, 8, 3, MemKind.F64)], words) == "";
+	assert refusal([frameField(RaiserOpcode.LoadAt, 1, 0, 4, MemKind.I64)], words).includes("no aligned scalar");
+	assert refusal([frameField(RaiserOpcode.StoreAt, 0, 0, 1, MemKind.Block)], words).includes("no aligned scalar");
+	assert refusal([frameField(RaiserOpcode.LoadAt, 3, 0, 0, MemKind.I64)], words).includes("incompatible scalar class");
+	assert refusal([frameField(RaiserOpcode.LoadAt, 1, 3, 0, MemKind.I64)], words).includes("operand B");
 }
