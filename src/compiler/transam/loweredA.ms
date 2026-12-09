@@ -5,7 +5,7 @@ import { CheckerContext } from "../../checker/context";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { checkedRowPayload } from "../../checker/stdUnit";
 import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
-import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, homeOwnSymbols, ownSymbolsDiffer, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub, itemIdentityNow, forgetHomed, homeTreeSymbols, LoadedLowered } from "./lowered";
+import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, homeOwnSymbols, ownSymbolsDiffer, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub, itemIdentityNow, forgetHomed, homeTreeSymbols, LoadedLowered, factsNameNodes, materializeAnalysed } from "./lowered";
 import { wellKnownTypes } from "../../checker/types";
 import { SymbolFlag } from "../../checker/symbol";
 import { flowStart, flowStop, flowTally } from "../flows";
@@ -17,7 +17,7 @@ import { lowerTreeDigest, lowerDigest, lowerReadsOf, settledRead, producedFactsO
 const LOWERED_A_MAGIC = "MSLA8";
 const LOWERED_R_MAGIC = "MSLR1";
 // The passes that run after the unit is written: the alive walk and the preparation of each module for emission.
-export const LATE_FACT_KINDS = ["reach", "claims"];
+export const LATE_FACT_KINDS = ["reach", "claims", "topDecls", "inline", "raisesB"];
 
 // "" writes nothing, "write" writes the units, "check" also reads each back and compares it with the tree and reads that were written.
 export function loweredAMode(): string {
@@ -763,7 +763,7 @@ export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow:
 }
 
 // Reads the stored unit of a module that stands for its analysis, at the module's own place in the order, among the names this build holds by then: the units of the modules before it are read or analysed, so what it names of theirs is homed. The unit is applied by the caller when this answers true. A module that does not stand (its unit no longer reads, it names what this build does not hold, an item is not what it stored, or a module whose facts it read did not stand) is analysed, and nothing of it is left in the names: its own are taken back.
-export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: Node, ctx: CheckerContext, guard: LoweredGuard, reg: LoweredHomes, unitOwn: Symbol[] | null = null): boolean {
+export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: Node, ctx: CheckerContext, guard: LoweredGuard, reg: LoweredHomes, unitOwn: Symbol[] | null = null, defer: boolean = false): boolean {
 	if (!r.green.has(modPath) || r.late.has(modPath)) return false;
 	for (const p of r.producers.get(modPath)!) {
 		if (r.late.has(p)) {
@@ -812,7 +812,7 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 	let open: OpenUnit;
 	const fOpen = flowStart();
 	try {
-		open = openFullUnit(probe.body, modPath, ctx, reg);
+		open = openFullUnit(probe.body, modPath, ctx, reg, defer);
 		flowStop("a.reuse.read.open", fOpen);
 	} catch (e) {
 		return miss(`its unit does not open: ${(e as Error).message}`);
@@ -825,6 +825,7 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 	try {
 		linkOpenUnit(open, reg);
 		settleOpenUnit(open);
+		if (open.deferred && factsNameNodes(open)) materializeAnalysed(open, "a write fact names a node");
 		flowStop("a.reuse.read.link", fLink);
 	} catch (e) {
 		return miss(`its unit does not link: ${(e as Error).message}`);
@@ -841,7 +842,7 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 	reg.homedLog = null;
 	flowStop("a.reuse.read.items", fItems);
 	r.opened.set(modPath, open);
-	noteGreen("green.tree.decode", 1);
+	if (!open.deferred) noteGreen("green.tree.decode", 1);
 	if (unitOwn == null) noteGreen("green.tree.homeTree", 1);
 	const fPub = flowStart();
 	r.loaded.set(modPath, openUnitPub(open));
@@ -1123,7 +1124,9 @@ export function probeLoweredALate(dir: string, modPath: string, key: string, int
 	return "";
 }
 
-function lateListOf(sealed: string, modPath: string, key: string, kind: string, into: string[][]): string {
+// `kinds` names one fact kind or several, comma-separated; a kind the file does not hold is left out of `into`.
+function lateListOf(sealed: string, modPath: string, key: string, kinds: string, into: string[][]): string {
+	const wanted = kinds.split(",");
 	const lines = sealed.split("\n");
 	const want = lateHeader(modPath, key);
 	for (let k = 0; k < want.length; k += 1) if (k >= lines.length || lines[k] != want[k]) return "header";
@@ -1137,8 +1140,8 @@ function lateListOf(sealed: string, modPath: string, key: string, kind: string, 
 		if (cols.length != 2) return "torn";
 		const count = parseInt(cols[1]) as int32;
 		if (k + count > lines.length) return "torn";
-		if (cols[0] == kind) {
-			const list: string[] = [kind];
+		if (wanted.includes(cols[0])) {
+			const list: string[] = [cols[0]];
 			for (let i = k; i < k + count; i += 1) {
 				if (!lines[i].startsWith("f\t")) return "torn";
 				const raw = lines[i].substring(2);
@@ -1146,7 +1149,7 @@ function lateListOf(sealed: string, modPath: string, key: string, kind: string, 
 				list.push(tabsOnly.indexOf("\\") < 0 ? tabsOnly : unescapeP(raw));
 			}
 			into.push(list);
-			return "";
+			if (wanted.length == 1) return "";
 		}
 		k += count;
 	}

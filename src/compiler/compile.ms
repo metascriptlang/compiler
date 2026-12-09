@@ -25,14 +25,14 @@ import { snapshotJsViewArgs } from "../transform/lowering/jsViewArgSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
-import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordUnitFacts, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, recordSeenReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis, publishedOf, armSettledReads, muteUnitFacts, captureSinkFormalsRows, lowerTypeKey } from "./transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordUnitFacts, recordLowerOracle, recordLowerRead, lowerSymKeyOf, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, recordSeenReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis, publishedOf, armSettledReads, muteUnitFacts, captureSinkFormalsRows, lowerTypeKey } from "./transam/lowerReads";
 import { loweredAMode, AProbe, probeLoweredA, standingFacts, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, loweredAReuseOn, probeLoweredALate, loadAnalysedAt, dropLoadedAnalysed, encodeAnalysedAt, applyAnalysedMoves, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, greenCountBegin, greenCountOn, noteGreen, noteGreenTrees, greenCountsLine, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
 import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, emittedTreeRow, emittedUnitTreeRow, standOnUnit, EmittedRecord, takeEmittedText, hitSourcesLine } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwGuard, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams, StoodSinks, SinkUndo, undoSinks } from "../analyzer/sinkInference";
-import { LoweredHomes, LoweredGuard, LoweredToWrite, LoweredToLoad, ProbedUnits, probeLoweredUnits, loweredSourceDigest, unitOwnSymbols, deferredTopSymbols, materializeStageT, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter, applyOpenUnit, AnalysisDelta, markAnalysisStart, openAnalysisWindow, closeAnalysisWindow, movedRows, TAIL_COUNT, TAIL_OPS, TAIL_MINTS, TAIL_DU, TAIL_HELD, TAIL_TEXTS, TAIL_TEMP, TAIL_AN_OPS, TAIL_AN_MINTS, TAIL_AN_DU, TAIL_AN_HELD, TAIL_AN_TEXTS } from "./transam/lowered";
+import { LoweredHomes, LoweredGuard, LoweredToWrite, LoweredToLoad, ProbedUnits, probeLoweredUnits, loweredSourceDigest, unitOwnSymbols, deferredTopSymbols, materializeStageT, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter, applyOpenUnit, materializeAnalysed, OpenUnit, AnalysisDelta, markAnalysisStart, openAnalysisWindow, closeAnalysisWindow, movedRows, TAIL_COUNT, TAIL_OPS, TAIL_MINTS, TAIL_DU, TAIL_HELD, TAIL_TEXTS, TAIL_TEMP, TAIL_AN_OPS, TAIL_AN_MINTS, TAIL_AN_DU, TAIL_AN_HELD, TAIL_AN_TEXTS } from "./transam/lowered";
 import { ContractClaim, routineOfKey, noteUnitDeclSymbols, noteUnitDeclNodes, StoodTypes, programFactKeys, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramDecls, noteProgramWrittenFields, noteUnitDecls, restoreContracts, restoreFacts, storedFactsDiffer, factClaims, unitGlobalsOf, unitGlobalFreesOf, reuseClones, settleUnitFacts, settledReadsOf, settledReadNow, SETTLED_READ_KINDS, TURN_READ_KINDS, turnReadHolds } from "../analyzer/writeEffects";
 import { DrcContext } from "../analyzer/scope";
 import { generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
@@ -55,16 +55,16 @@ import { createContext as createRaiserContext, load as raiserLoad, execute as ra
 import { RaiserModule } from "../raiser/module";
 import { RaiserPrintSink } from "../raiser/marshal";
 import { RaiserValueKind } from "../raiser/value";
-import { factInlineDecls, hcrBoundKey } from "../codegen/c/forward";
-import { CModuleOutput, generatePreparedCModuleOutput, genHcrCoreDispatcher, genHcrImageDispatcher, genProjectDispatcher, prepareCModuleEmission, replayCModuleEmission } from "../codegen/c/index";
+import { factInlineDecls, factHeldInline, inlineFactRows, hcrBoundKey } from "../codegen/c/forward";
+import { CModuleOutput, generatePreparedCModuleOutput, genHcrCoreDispatcher, genHcrImageDispatcher, genProjectDispatcher, prepareCModuleEmission, replayCModuleEmission, prepareTreeForEmission } from "../codegen/c/index";
 import { isModuleGlobalVar, mangledFunctionName, mangledGlobalName, mangleModuleName, mangleProcName, safeName, setModuleNameRoots, moduleDisplayPath, buildModuleNameRoots, rootedModuleKey, registerModuleNames, registerItemPaths, overloadAt } from "../codegen/c/names";
 import { aliveSetHasDecl, aliveSetHasModule, aliveSetImportsC, createAliveSet, AliveSet, CEmissionFacts, aliveSetFingerprint, factCoreUnit, sealEmissionTrace, TypeInfoKind } from "../codegen/c/context";
 import { checkClaimRows } from "../codegen/c/claimRows";
 import { genTestDispatcher } from "../codegen/c/test";
 import { registerCoreParsers } from "../parser/statements/core";
 import { getParserDefines, setParserDefines } from "../parser/context";
-import { computeAliveSet, reachRowModulesExtracted, StoredReach } from "../checker/reachability";
-import { inferRaises, raiseRowUnitsCollected, StoodRaises, UnitKeys, captureStoodRaiseReads, raiseProducts, markStoodUnit, captureRaiseMarks, raiseMarks } from "../checker/raises";
+import { computeAliveSet, reachRowModulesExtracted, StoredReach, HeldDecls, topDeclRows } from "../checker/reachability";
+import { inferRaises, raiseRowUnitsCollected, StoodRaises, UnitKeys, captureStoodRaiseReads, raiseProducts, markStoodUnit, captureRaiseMarks, raiseMarks, keepRaiseRowsB } from "../checker/raises";
 import { collectFreestandingAsync, collectWritableModuleBindings, emptyTopLevelMessage, freestandingAsyncLoc, refusesAsync, topLevelCallsAnything, writableModuleBindingMessage, FREESTANDING_ASYNC_MSG } from "../checker/freestanding";
 import { refuseSyncAwaitOnJs } from "../checker/syncAwait";
 import { refusePointerOpsOnJs } from "../checker/byteViews";
@@ -82,7 +82,7 @@ import { lowerNativeAccess } from "../transform/native/nativeLower";
 import { liftHcrState } from "../transform/native/hcrLift";
 import { HcrIndirectModule, HcrTypeLayout, HcrStorageTable, declaredTypeLayouts, hcrFunctions, lowerHcrIndirection, createHcrStorageTable, buildHcrStorage, coreUsesOfImages } from "../transform/native/hcrIndirect";
 import { hcrTypeCounts } from "./hcrCount";
-import { lookupModuleCtx, lookupModuleProgram, registerModuleProgram, drainPendingInstances, distinctInstances, placeInstance, retainCheckedInstances, setInstanceHome } from "../checker/instantiate";
+import { lookupModuleCtx, lookupModuleProgram, registerModuleProgram, drainPendingInstances, distinctInstances, placeInstance, retainCheckedInstances, setInstanceHome, placedInstanceOf } from "../checker/instantiate";
 import { setOuterProgramForComptime, setOuterCheckContext } from "./meta/callbacks";
 import { markTypeOnlyImports } from "../checker/importElision";
 import { markVmOnlyRoutines } from "../checker/vmOnly";
@@ -5733,7 +5733,68 @@ resetLiftedOps();
 		if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of reuse.listing) console.log(line);
 	}
 	greenCountBegin(reuse != null && loweredAReuseOn() && (flowsEnabled() || opts.showTime));
+	const analysedDeferred = new HashMap<string, OpenUnit>();
+	const lateRows = new HashMap<string, HashMap<string, string[]>>();
+	const analysedDecodedFor = new HashMap<string, int32>();
+	const processedAt = new HashMap<string, int32[]>();
+	const stoodInB = new HashSet<string>();
+	// A reused module's analysed tree, decoded the first time a reader wants it; each reader that wants one is counted by its reason.
+	const analysedTreeOf = (path: string, why: string): Node => {
+		const open = analysedDeferred.get(path);
+		if (open == null) return loweredByPath.get(path)!;
+		const fDecode = flowStart();
+		materializeAnalysed(open, why);
+		flowStop("a.reuse.decode", fDecode);
+		analysedDeferred.delete(path);
+		analysedDecodedFor.set(why, (analysedDecodedFor.get(why) ?? 0) + 1);
+		if (env.get("MSC_LOWER_UNITS_LIST") == "1") console.log(`analysed reuse: tree decoded ${path} (${why})`);
+		noteGreen("green.tree.decode", 1);
+		if (reuse != null) reuse.loaded.get(path)!.tree = open.root;
+		loweredByPath.set(path, open.root);
+		const slots = processedAt.get(path) ?? [];
+		if (stoodInB.has(path)) markStoodUnit(open.root, slots[0]);
+		for (const at of slots) {
+			processed[at].program = open.root;
+			if (at < transformedPrograms.length && transformedPaths[at] == path) transformedPrograms[at] = open.root;
+		}
+		return open.root;
+	};
+	const unitSymsByName = new HashMap<string, HashMap<string, Symbol[]>>();
+	// A symbol a stored row of a reused module names by its key, among the symbols its analysed unit holds; null when none of that name spells the key.
+	const unitSymOf = (path: string, name: string, key: string): Symbol | null => {
+		let byName = unitSymsByName.get(path);
+		if (byName == null) {
+			const made = new HashMap<string, Symbol[]>();
+			for (const sym of reuse!.opened.get(path)!.u.objs.syms) {
+				const held = made.get(sym.name);
+				if (held == null) made.set(sym.name, [sym]);
+				else held.push(sym);
+			}
+			unitSymsByName.set(path, made);
+			byName = made;
+		}
+		for (const sym of byName!.get(name) ?? []) if (lowerSymKeyOf(sym) == key) return sym;
+		return null;
+	};
+	// Under the oracle a reused module is walked, and the rows it stored for a reader that does not decode its tree must be what the walk gives.
+	const sameStoredRows = (path: string, kind: string, now: string[]): void => {
+		const held = lateRows.get(path);
+		const stored = held != null ? held.get(kind) : null;
+		if (stored == null) return;
+		const a = [...stored!].sort();
+		const b = [...now].sort();
+		for (let i = 0; i < a.length || i < b.length; i += 1) {
+			if (i < a.length && i < b.length && a[i] == b[i]) continue;
+			throw new Error(`internal: ${path} stored the ${kind} row '${i < a.length ? a[i] : "nothing more"}', the walk of its tree gives '${i < b.length ? b[i] : "nothing more"}'`);
+		}
+	};
+	const decodeEveryAnalysed = (why: string): void => {
+		const paths: string[] = [];
+		for (const path of analysedDeferred.keys()) paths.push(path);
+		for (const path of paths) analysedTreeOf(path, why);
+	};
 	const loweredHomes = loweredRoundTripOn() ? new LoweredHomes() : null;
+	const deferAnalysed = reuse != null && loweredAReuseOn() && unitBuild && emittedMode() != "" && !loweredAProbeVerifyOn() && !session.keep;
 	for (const st of staged) {
 		const cm = checkedMods[st.at];
 		const modPath = cm.modPath;
@@ -5744,7 +5805,7 @@ resetLiftedOps();
 		const fRead = flowStart();
 		if (reuseMode) reuse!.turnHolds = (kind: string, key: string, stored: string): boolean => turnReadHolds(writeTables, cm.ctx, kind, key, stored);
 		const tUnit = reuseMode ? rwLoaded.get(modPath) : null;
-		const readNow = reuseMode && loadAnalysedAt(reuse!, loweredUnitsDir(), modPath, st.tree, cm.ctx, rwGuard(rw!, modPath, cm.source), rw!.reg, tUnit != null && unitBuild ? unitOwnSymbols(tUnit.open!, modPath) : null);
+		const readNow = reuseMode && loadAnalysedAt(reuse!, loweredUnitsDir(), modPath, st.tree, cm.ctx, rwGuard(rw!, modPath, cm.source), rw!.reg, tUnit != null && unitBuild ? unitOwnSymbols(tUnit.open!, modPath) : null, deferAnalysed);
 		if (reuseMode) flowStop("a.reuse.read", fRead);
 		const stored = readNow && !loweredAProbeVerifyOn() ? reuse!.loaded.get(modPath) : null;
 		if (stored != null) {
@@ -5763,7 +5824,9 @@ resetLiftedOps();
 			applyAnalysedMoves(reuse!, modPath, rw!.reg);
 			if (unitBuild) restoreFacts(writeTables, modPath, sp.facts, sp.contracts, sp.factGlobals, sp.factGlobalFrees);
 			job.prepared = null;
-			loweredByPath.set(modPath, stored.tree);
+			const opened = reuse!.opened.get(modPath)!;
+			if (opened.deferred) analysedDeferred.set(modPath, opened);
+			loweredByPath.set(modPath, opened.deferred ? null as unknown as Node : stored.tree);
 			flowStop("a.reuse.apply", fApply);
 			continue;
 		}
@@ -5861,7 +5924,7 @@ resetLiftedOps();
 	for (const cm of checkedMods) {
 		const ctx = cm.ctx;
 		const modPath = cm.modPath;
-		const nativeLowered = loweredByPath.get(modPath)!;
+		const nativeLowered = opts.targetOs == "solana" ? analysedTreeOf(modPath, "solana writable bindings") : loweredByPath.get(modPath)!;
 		if (opts.targetOs == "solana") {
 			for (const hitNode of collectWritableModuleBindings(nativeLowered)) {
 				const d = hitNode.data as VariableDeclData;
@@ -5876,6 +5939,9 @@ resetLiftedOps();
 				});
 			}
 		}
+		const slots = processedAt.get(modPath);
+		if (slots != null) slots.push(processed.length as int32);
+		else processedAt.set(modPath, [processed.length as int32]);
 		processed.push({ program: nativeLowered, ctx, modPath });
 		transformedPrograms.push(nativeLowered);
 		transformedPaths.push(modPath);
@@ -5926,8 +5992,75 @@ resetLiftedOps();
 	if (unitRows != null) for (const st of staged) if (!(reuse != null && loweredAReuseOn() && !loweredAProbeVerifyOn() && reuse.loaded.has(checkedMods[st.at].modPath))) unitRows.add(checkedMods[st.at].modPath);
 	const unitTreesWanted = emittedMode() != "" && !session.keep && !opts.isHcr && unitsMode == "rw" && reuse != null;
 	captureRaiseMarks(unitTreesWanted);
-	if (opts.isHcr) inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => (unitBuild ? boundaryUnits : hcrModulePaths).includes(path)));
-	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, unitBuild ? transformedPaths.map((path: string): boolean => boundaryUnits.includes(path)) : [], transformedPaths, "raisesB", unitRows, unitBuild ? transformedPaths.map((path: string): HashSet<string> => opViewOf(path, opClosureOf(path), opClosureOf)) : []);
+	const rowsOracle = loweredAProbeVerifyOn() && reuse != null && loweredAReuseOn() && unitBuild && emittedMode() != "" && !session.keep;
+	if (deferAnalysed || rowsOracle) {
+		const fLate = flowStart();
+		for (const path of reuse!.loaded.keys()) {
+			const key = rw!.keys.get(path) ?? "";
+			if (key == "") continue;
+			const facts: string[][] = [];
+			if (probeLoweredALate(loweredUnitsDir(), path, key, facts, LATE_FACT_KINDS.join(",")) != "") continue;
+			const byKind = new HashMap<string, string[]>();
+			for (const list of facts) byKind.set(list[0], list.slice(1));
+			lateRows.set(path, byKind);
+		}
+		flowStop("b.lateRows", fLate);
+	}
+	// A reused module stands in the pass after analysis by the raise rows its last walk stored; its own top-level routines are the routines its declaration rows name.
+	const standB = (path: string): StoodRaises | null => {
+		const held = lateRows.get(path);
+		const rows = held != null ? held.get("raisesB") : null;
+		const decls = held != null ? held.get("topDecls") : null;
+		if (rows == null || decls == null || !reuse!.opened.has(path)) return null;
+		const own: Symbol[] = [];
+		for (const row of decls!) {
+			const cols = row.split("\t");
+			if (cols[2] == "-") continue;
+			const sym = unitSymOf(path, cols[1], cols[2]);
+			if (sym == null) return null;
+			if (sym.symbolKind == SymbolKind.Function || sym.symbolKind == SymbolKind.Method) own.push(sym!);
+		}
+		const keys = new UnitKeys();
+		keys.own = own;
+		keys.syms = reuse!.opened.get(path)!.u.objs.syms;
+		keys.others = (key: string): Symbol | null => routineOfKey(writeTables, key);
+		const stood = new StoodRaises();
+		stood.rows = rows!;
+		stood.keys = keys;
+		return stood;
+	};
+	keepRaiseRowsB(unitTreesWanted);
+	let stoodB: (StoodRaises | null)[] = [];
+	if (!opts.isHcr && analysedDeferred.size > 0) {
+		stoodB = transformedPaths.map((path: string): StoodRaises | null => analysedDeferred.has(path) ? standB(path) : null);
+		for (let i = 0; i < transformedPaths.length; i += 1) if (analysedDeferred.has(transformedPaths[i]) && stoodB[i] == null) analysedTreeOf(transformedPaths[i], "raisesB: no stored rows");
+		if (!stoodB.some((u: StoodRaises | null): boolean => u != null)) stoodB = [];
+	}
+	const reloadableB = unitBuild ? transformedPaths.map((path: string): boolean => boundaryUnits.includes(path)) : [];
+	const viewsB = unitBuild ? transformedPaths.map((path: string): HashSet<string> => opViewOf(path, opClosureOf(path), opClosureOf)) : [];
+	let oracleB: (StoodRaises | null)[] = [];
+	if (rowsOracle && !opts.isHcr) oracleB = transformedPaths.map((path: string): StoodRaises | null => reuse!.loaded.has(path) ? standB(path) : null);
+	if (oracleB.some((u: StoodRaises | null): boolean => u != null)) {
+		// The oracle stands each reused module by its stored rows first, as a build that does not decode its tree, then walks every tree and holds the two against each other.
+		muteUnitFacts(true);
+		inferRaises(transformedPrograms, graph.dispatchRegistry, false, reloadableB, transformedPaths, "raisesB", unitRows, viewsB, oracleB);
+		muteUnitFacts(false);
+		const productsFromRows = raiseProducts();
+		const marksFromRows = raiseMarks();
+		captureRaiseMarks(unitTreesWanted);
+		inferRaises(transformedPrograms, graph.dispatchRegistry, false, reloadableB, transformedPaths, "raisesB", unitRows, viewsB);
+		sameStoodProducts("raise (after analysis)", productsFromRows, raiseProducts());
+		const marksWalked = raiseMarks();
+		for (let i = 0; i < oracleB.length; i += 1) {
+			if (oracleB[i] == null || i >= marksFromRows.length || i >= marksWalked.length) continue;
+			const rows = marksFromRows[i].substring(0, marksFromRows[i].indexOf("|"));
+			const walked = marksWalked[i].substring(0, marksWalked[i].indexOf("|"));
+			if (rows != walked) throw new Error(`internal: the pass after analysis flags the calls of ${transformedPaths[i]} from its stored rows as '${rows.substring(0, 60)}', the walk of its tree as '${walked.substring(0, 60)}'`);
+		}
+	} else if (opts.isHcr) inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => (unitBuild ? boundaryUnits : hcrModulePaths).includes(path)));
+	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, reloadableB, transformedPaths, "raisesB", unitRows, viewsB, stoodB);
+	keepRaiseRowsB(false);
+	for (let i = 0; i < stoodB.length; i += 1) if (stoodB[i] != null) stoodInB.add(transformedPaths[i]);
 	const unitTrees = new HashMap<string, string>();
 	if (unitTreesWanted) {
 		const marks = raiseMarks();
@@ -5936,7 +6069,7 @@ resetLiftedOps();
 			const path = transformedPaths[i];
 			const made = reuse!.encoded.get(path);
 			const unit = made != null ? made.treeDigest : reuse!.loaded.has(path) ? reuse!.green.get(path) : null;
-			if (unit != null) unitTrees.set(path, `${unit}|${lowerDigest(marks[i])}`);
+			if (unit != null) unitTrees.set(path, `${unit}|${lowerDigest(marks[i].substring(0, marks[i].indexOf("|")))}`);
 		}
 	}
 	captureRaiseMarks(false);
@@ -6003,7 +6136,7 @@ resetLiftedOps();
 			m.moves = rw == null ? st.job.delta.moves : movedRows(st.job.delta, rw.reg);
 			m.reads = lowerReadsOf(cm.modPath);
 			m.readsB = lowerReadsBOf(cm.modPath);
-			m.facts = producedFactsOf(cm.modPath);
+			m.facts = producedFactsOf(cm.modPath).filter((list: string[]): boolean => !LATE_FACT_KINDS.includes(list[0]));
 			aMods.push(m);
 			const late = new LoweredALate();
 			late.modPath = cm.modPath;
@@ -6050,9 +6183,16 @@ resetLiftedOps();
 			if (!reuse.loaded.has(cm.modPath)) continue;
 			const key = writeKeyOf(cm, st.job.opClosure);
 			if (key == "") continue;
-			const facts: string[][] = [];
-			if (probeLoweredALate(loweredUnitsDir(), cm.modPath, key, facts, "reach") != "") continue;
-			for (const list of facts) if (list[0] == "reach") storedReach.rows.set(cm.modPath, list.slice(1));
+			const held = lateRows.get(cm.modPath);
+			if (held != null) {
+				const reach = held.get("reach");
+				if (reach == null) continue;
+				storedReach.rows.set(cm.modPath, reach);
+			} else {
+				const facts: string[][] = [];
+				if (probeLoweredALate(loweredUnitsDir(), cm.modPath, key, facts, "reach") != "") continue;
+				for (const list of facts) if (list[0] == "reach") storedReach.rows.set(cm.modPath, list.slice(1));
+			}
 			if (loweredAProbeVerifyOn()) continue;
 			const open = reuse.opened.get(cm.modPath);
 			if (open == null) throw new Error(`internal: ${cm.modPath} is read from its stored unit, yet no decoded unit of it is held`);
@@ -6060,6 +6200,38 @@ resetLiftedOps();
 			storedReach.types.set(cm.modPath, open.u.objs.types);
 		}
 		flowStop("b.alive.rowsRead", fRows);
+	}
+	if (rowsOracle) for (const path of reuse!.loaded.keys()) if (loweredByPath.has(path)) sameStoredRows(path, "topDecls", topDeclRows(loweredByPath.get(path)!));
+	if (analysedDeferred.size > 0) {
+		if (storedReach == null || storedReach.rows.size == 0 || !lowerRowsOn()) decodeEveryAnalysed("alive walk");
+		else {
+			const fDecls = flowStart();
+			const deferredPaths: string[] = [];
+			for (const path of analysedDeferred.keys()) deferredPaths.push(path);
+			for (const path of deferredPaths) {
+				const rows = lateRows.has(path) ? lateRows.get(path)!.get("topDecls") : null;
+				if (!storedReach.rows.has(path) || rows == null) {
+					analysedTreeOf(path, !storedReach.rows.has(path) ? "alive: no stored reach rows" : "alive: no stored declaration rows");
+					continue;
+				}
+				const held = new HeldDecls();
+				let unresolved = "";
+				for (const row of rows!) {
+					const cols = row.split("\t");
+					const sym = cols[2] == "-" ? null : unitSymOf(path, cols[1], cols[2]);
+					if (cols[2] != "-" && sym == null) {
+						unresolved = cols[2];
+						break;
+					}
+					held.stmts.push(parseInt(cols[0]) as int32);
+					held.names.push(cols[1]);
+					held.syms.push(sym);
+				}
+				if (unresolved != "") analysedTreeOf(path, "alive: a declaration row names no symbol of its unit");
+				else storedReach.decls.set(path, held);
+			}
+			flowStop("b.alive.declRows", fDecls);
+		}
 	}
 	const aliveSet = computeAliveSet(transformedPrograms, transformedPaths, entryPath, false, graph, exportRootModules, hcrRootFunctions(hcrModulePaths), hcrModulePaths,
 		false, false, compileTimeModules(transformedPaths, config.stdPath), rowModules, storedReach);
@@ -6175,8 +6347,35 @@ resetLiftedOps();
 			}
 		}
 	}
-	for (const p of processed) factInlineDecls(emissionFacts, p.program);
-	if (greenCountOn()) noteGreenTrees("factInlineDecls", reuse!, processed.map((p: ProcessedModule): string => p.modPath));
+	const inlineHeldAt = new HashMap<Symbol, string>();
+	const inlineRowsOf = new HashMap<string, string[]>();
+	const preparedFromRows = new HashMap<string, string[]>();
+	// A reused module's tree decoded in this phase gives its C facts as factInlineDecls would have taken them from it.
+	const treeForC = (path: string, why: string): Node => {
+		const wasDeferred = analysedDeferred.has(path);
+		const tree = analysedTreeOf(path, why);
+		if (wasDeferred) {
+			factInlineDecls(emissionFacts, tree);
+			prepareTreeForEmission(tree, processed[processedAt.get(path)![0]].ctx);
+		}
+		return tree;
+	};
+	for (const p of processed) {
+		if (analysedDeferred.has(p.modPath)) {
+			const rows = lateRows.has(p.modPath) ? lateRows.get(p.modPath)!.get("inline") : null;
+			const held = rows == null ? null : factHeldInline(emissionFacts, rows!, (name: string, key: string): Symbol | null => unitSymOf(p.modPath, name, key));
+			if (held != null) {
+				for (const sym of held!) inlineHeldAt.set(sym, p.modPath);
+				continue;
+			}
+			analysedTreeOf(p.modPath, rows == null ? "C facts: no stored rows" : "C facts: a row names no symbol of its unit");
+		}
+		const tree = loweredByPath.get(p.modPath)!;
+		factInlineDecls(emissionFacts, tree);
+		if (lateMods.length > 0 || rowsOracle) inlineRowsOf.set(p.modPath, inlineFactRows(tree));
+		if (rowsOracle && reuse!.loaded.has(p.modPath)) sameStoredRows(p.modPath, "inline", inlineRowsOf.get(p.modPath)!);
+	}
+	if (greenCountOn()) noteGreenTrees("factInlineDecls", reuse!, processed.filter((p: ProcessedModule): boolean => p.program != null).map((p: ProcessedModule): string => p.modPath));
 	if (opts.isHcr) {
 		for (const p of processed) {
 			if (aliveSetHasModule(aliveSet, p.modPath) && !hcrModulePaths.includes(p.modPath)) factCoreUnit(emissionFacts, p.modPath);
@@ -6190,16 +6389,30 @@ resetLiftedOps();
 			if (!aliveSetHasModule(aliveSet, p.modPath)) continue;
 			const prepared = session.keep ? session.prepareMemos.get(p.modPath) : null;
 			let writes: string[];
+			const heldClaims = analysedDeferred.has(p.modPath) && lateRows.has(p.modPath) ? lateRows.get(p.modPath)!.get("claims") : null;
 			if (prepared != null && prepared.program == p.program && prepared.alive == aliveKey) {
 				writes = prepared.writes;
 				replayCModuleEmission(aliveSet, emissionFacts, writes, p.ctx);
+			} else if (heldClaims != null) {
+				writes = heldClaims!.filter((row: string): boolean => row.startsWith("q\t"));
+				replayCModuleEmission(aliveSet, emissionFacts, writes, p.ctx);
+				preparedFromRows.set(p.modPath, writes);
 			} else {
+				const program = treeForC(p.modPath, "prepare: no stored claim rows");
 				emissionFacts.writes = [];
 				if (greenCountOn() && reuse!.loaded.has(p.modPath)) noteGreen("green.tree.prepare", 1);
-				prepareCModuleEmission(p.program, p.ctx, p.modPath, aliveSet, emissionFacts);
+				prepareCModuleEmission(program, p.ctx, p.modPath, aliveSet, emissionFacts);
 				const recorded = emissionFacts.writes;
 				writes = recorded != null ? recorded : [];
 				emissionFacts.writes = null;
+				if (rowsOracle && reuse!.loaded.has(p.modPath)) {
+					const held = lateRows.has(p.modPath) ? lateRows.get(p.modPath)!.get("claims") : null;
+					if (held != null) {
+						const stored = held!.filter((row: string): boolean => row.startsWith("q\t")).sort();
+						const now = writes.filter((row: string): boolean => row.startsWith("q\t")).sort();
+						if (stored.join("\n") != now.join("\n")) throw new Error(`internal: ${p.modPath} stored ${stored.length} claim rows, the walk of its tree prepares ${now.length}: first stored '${stored.length > 0 ? stored[0] : ""}', first walked '${now.length > 0 ? now[0] : ""}'`);
+					}
+				}
 				if (session.keep) session.prepareMemos.set(p.modPath, { program: p.program, alive: aliveKey, writes });
 			}
 			if (lowerRowsOn()) {
@@ -6208,7 +6421,7 @@ resetLiftedOps();
 			}
 		}
 		if (session.keep) sealEmissionTrace(emissionFacts);
-		if (greenCountOn()) noteGreenTrees("claimRows", reuse!, claimPaths);
+		if (greenCountOn()) noteGreenTrees("claimRows", reuse!, claimPaths.filter((path: string): boolean => !preparedFromRows.has(path)));
 		if (lowerRowsOn()) {
 			const fClaims = flowStart();
 			checkClaimRows(emissionFacts, claimPaths, claimWrites);
@@ -6216,7 +6429,15 @@ resetLiftedOps();
 		}
 		if (lateMods.length > 0) {
 			const fLate = flowStart();
-			for (const late of lateMods) late.facts = producedFactsOf(late.modPath).filter((list: string[]): boolean => LATE_FACT_KINDS.includes(list[0]));
+			const rowsRecorded = new HashSet<string>();
+			for (const late of lateMods) {
+				if (!rowsRecorded.has(late.modPath)) {
+					rowsRecorded.add(late.modPath);
+					recordUnitFacts("topDecls", late.modPath, topDeclRows(loweredByPath.get(late.modPath)!));
+					recordUnitFacts("inline", late.modPath, inlineRowsOf.get(late.modPath) ?? []);
+				}
+				late.facts = producedFactsOf(late.modPath).filter((list: string[]): boolean => LATE_FACT_KINDS.includes(list[0]));
+			}
 			const lateLine = writeLoweredALate(loweredUnitsDir(), lateMods, aMode == "check");
 			flowStop("c.aUnits.late", fLate);
 			if (opts.showTime) console.log(`    ${lateLine}`);
@@ -6229,7 +6450,7 @@ resetLiftedOps();
 	const emissionJobs: ModuleEmissionJob[] = [];
 	for (const p of processed) {
 		if (!aliveSetHasModule(aliveSet, p.modPath)) continue;
-		emissionJobs.push({ slot: emissionJobs.length, program: p.program, ctx: p.ctx, modPath: p.modPath, weight: p.program.location.endLine });
+		emissionJobs.push({ slot: emissionJobs.length, program: p.program, ctx: p.ctx, modPath: p.modPath, weight: p.program != null ? p.program.location.endLine : 0 });
 	}
 	const stored = new HashMap<string, EmittedRecord>();
 	const cd = cacheDir();
@@ -6327,6 +6548,52 @@ resetLiftedOps();
 	for (const module of hcrModules) imagePaths.push(module.modulePath);
 	imagePaths.sort();
 	const emitKey = `${aliveKey}|${emissionFacts.trace}|${imagePaths.join(",")}`;
+	if (analysedDeferred.size > 0 || inlineHeldAt.size > 0) {
+		const fWanted = flowStart();
+		const scan: Node[] = [];
+		for (let ji = 0; ji < emissionJobs.length; ji += 1) {
+			const job = emissionJobs[ji];
+			if (stored.has(job.modPath) && !verifyTaken) continue;
+			if (analysedDeferred.has(job.modPath)) {
+				const tree = treeForC(job.modPath, "emit: its stored C record is not taken");
+				const replayed = preparedFromRows.get(job.modPath);
+				if (replayed != null) {
+					emissionFacts.writes = [];
+					prepareCModuleEmission(tree, job.ctx, job.modPath, aliveSet, emissionFacts);
+					const now = emissionFacts.writes!.filter((row: string): boolean => row.startsWith("q\t")).sort();
+					emissionFacts.writes = null;
+					const held = [...replayed!].sort();
+					if (now.join("\n") != held.join("\n")) throw new Error(`internal: ${job.modPath} prepares to other claims than its stored claim rows: tree ${now.length} rows, stored ${held.length}`);
+				}
+				emissionJobs[ji] = { slot: job.slot, program: tree, ctx: job.ctx, modPath: job.modPath, weight: tree.location.endLine };
+			}
+			scan.push(emissionJobs[ji].program);
+		}
+		const placed = emissionFacts.placedInstances;
+		const wantBody = (sym: Symbol | null): void => {
+			if (sym == null) return;
+			const bodies = [sym!, ...(placed != null ? [placedInstanceOf(placed!, sym!)] : [])];
+			for (const s of bodies) {
+				const home = inlineHeldAt.get(s);
+				if (home == null) continue;
+				inlineHeldAt.delete(s);
+				treeForC(home!, "emit: an @inline body is copied");
+				const decl = emissionFacts.inlineDecls.get(s);
+				if (decl == null) throw new Error(`internal: ${home} stores the @inline routine '${s.name}', and its decoded tree declares no body of it`);
+				scan.push(decl!);
+			}
+		};
+		const visit = (node: Node): void => {
+			const sym = node.resolvedSym;
+			if (sym != null) {
+				wantBody(sym);
+				wantBody(sym.ctorRoutine);
+			}
+			forEachChild(node, visit);
+		};
+		while (scan.length > 0 && inlineHeldAt.size > 0) visit(scan.pop()!);
+		flowStop("emitted.decode.wanted", fWanted);
+	}
 	const freshJobs: ModuleEmissionJob[] = [];
 	const freshSlots: int32[] = [];
 	const reusedEmits = new HashSet<string>();
@@ -6408,6 +6675,16 @@ resetLiftedOps();
 		}
 		console.log(`    emit work=${emitWork}ms longest=${emitLongest}ms ${emitLongestPath}`);
 		if (greenCountOn()) console.log(`    ${greenCountsLine()}`);
+	}
+	if (deferAnalysed && (opts.showTime || env.get("MSC_LOWER_UNITS_LIST") == "1")) {
+		const why: string[] = [];
+		let n = 0;
+		for (const [reason, count] of analysedDecodedFor) {
+			why.push(`${reason} ${count}`);
+			n += count;
+		}
+		why.sort();
+		console.log(`    analysed trees of reused modules decoded: ${n} of ${reuse!.loaded.size}${n > 0 ? ` (${why.join(", ")})` : ""}`);
 	}
 	let emissionFailed = false;
 	for (let eri = 0; eri < emissionResults.length; eri += 1) {

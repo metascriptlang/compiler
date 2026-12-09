@@ -1468,6 +1468,8 @@ export class OpenUnit {
 	anCtxTexts: string[] = [];
 	lateAt: int32[] = [];
 	lateFlags: int32[][] = [];
+	pendingFresh: HashSet<Symbol> | null = null;
+	pendingRewritten: HashSet<Symbol> | null = null;
 }
 
 function headerMiss(text: string, modPath: string, expected: LoweredGuard, into: ProbedUnits): boolean {
@@ -2017,7 +2019,17 @@ function applyUnit(p: OpenUnit): void {
 	for (let i = 0; i < p.nameTexts.length; i += 1) if (!adopted.has(i as int32)) fresh.add(syms[i]);
 	const rewritten = new HashSet<Symbol>();
 	for (const i of p.adoptSym) rewritten.add(syms[i]);
-	if (!p.stageT) for (const n of u.objs.nodes) {
+	if (!p.stageT && p.deferred) {
+		p.pendingFresh = fresh;
+		p.pendingRewritten = rewritten;
+	} else if (!p.stageT) treeDeclNodes(u.objs.nodes, fresh, rewritten);
+	if (p.stageT && !p.deferred) for (let k = 0; k + 1 < p.declPairs.length; k += 2) syms[p.declPairs[k]].declNode = u.objs.nodes[p.declPairs[k + 1]];
+	restoreNameIds(p);
+	p.applied = true;
+}
+
+function treeDeclNodes(nodes: Node[], fresh: HashSet<Symbol>, rewritten: HashSet<Symbol>): void {
+	for (const n of nodes) {
 		if (!declaresRoutineOrType(n.kind)) continue;
 		const s = n.resolvedSym;
 		if (s == null) continue;
@@ -2029,9 +2041,6 @@ function applyUnit(p: OpenUnit): void {
 			if (s.declNode != null && s.declNode.kind != n.kind) s.declNode = n;
 		}
 	}
-	if (p.stageT && !p.deferred) for (let k = 0; k + 1 < p.declPairs.length; k += 2) syms[p.declPairs[k]].declNode = u.objs.nodes[p.declPairs[k + 1]];
-	restoreNameIds(p);
-	p.applied = true;
 }
 
 // A symbol of the unit that this build did not hold gets the name id of its text; one it held must already have that id.
@@ -2144,10 +2153,42 @@ function unitPub(p: OpenUnit): LoadedLowered {
 
 
 // Reading a full unit among the other units: its own names are homed, and linking waits until every unit is read.
-export function openFullUnit(body: string, modPath: string, ctx: CheckerContext, reg: LoweredHomes): OpenUnit {
+// A deferred unit holds its node rows unread until its tree is wanted.
+export function openFullUnit(body: string, modPath: string, ctx: CheckerContext, reg: LoweredHomes, defer: boolean = false): OpenUnit {
 	const header = `${LOWERED_FULL_MAGIC}\nK\t${escapeP(unitModuleKey(modPath))}`;
 	if (!body.startsWith(header)) throw new Error(`internal: the full unit text is not the one of ${modPath}`);
-	return parseUnit(body, header.byteLength as int32, modPath, ctx, reg, false, true);
+	const p = parseUnit(body, header.byteLength as int32, modPath, ctx, reg, false, true, defer);
+	if (p.deferred && p.offerAt.length > 0) p.offers.decode = (): void => {
+		materializeAnalysed(p, "offers");
+	};
+	return p;
+}
+
+export function factsNameNodes(p: OpenUnit): boolean {
+	return p.factRows.some((c: StoredClaim): boolean => c.storage.some((path: StoredPath): boolean => path.indexes.some((at: int32): boolean => at >= 0)));
+}
+
+// The analysed tree of a unit read without its node rows, decoded when first wanted: its nodes are read and linked and the declarations its symbols name are set as at apply. True when this call decoded it.
+export function materializeAnalysed(p: OpenUnit, why: string): boolean {
+	if (!p.deferred) return false;
+	const u = p.u;
+	if (!u.objs.materializeNodes(u.rd)) throw new Error(`internal: analysed unit of ${p.modPath}: a node row does not link when its tree is wanted (first bad: node ${u.objs.badNode})`);
+	const nodes = u.objs.nodes;
+	if (p.rootAt < 0 || p.rootAt >= nodes.length) throw new Error(`internal: analysed unit of ${p.modPath} roots its tree outside it`);
+	p.root = nodes[p.rootAt];
+	for (let i = 0; i < p.offerAt.length; i += 1) {
+		if (p.offerAt[i] < 0 || p.offerAt[i] >= nodes.length) throw new Error(`internal: analysed unit of ${p.modPath} offers a body outside it`);
+		const body = nodes[p.offerAt[i]];
+		if (lowerNodeDigest(body) != p.offerDigests[i]) throw new Error(`internal: analysed unit of ${p.modPath} reads the offered body at node ${p.offerAt[i]} back as another tree`);
+		p.offers.bodies[p.offerKinds[i]].push(body);
+	}
+	p.offers.decode = null;
+	p.deferred = false;
+	p.decodedFor = why;
+	if (p.applied) treeDeclNodes(nodes, p.pendingFresh!, p.pendingRewritten!);
+	p.pendingFresh = null;
+	p.pendingRewritten = null;
+	return true;
 }
 
 export function unresolvedNames(p: OpenUnit, reg: LoweredHomes): string[] {
