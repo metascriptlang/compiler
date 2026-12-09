@@ -30,7 +30,6 @@ function setEndWrite<T>(s: Set<T>): void { if (!s.writing) { msMapFatal("concurr
 
 import { Iterator, IteratorResult } from "./array/iteratorBase";
 export { Iterator, IteratorResult, ZipMode, ZipOptions, peekable, toItems, Peekable, min, max, RangeOptions } from "./array/iteratorBase";
-@builtin("SendingIterator")
 export struct SendingIterator<T, TNext> {
 	next: (value: TNext) => IteratorResult<T>;
 	return: (() => IteratorResult<T>) | null;

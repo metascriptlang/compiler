@@ -372,7 +372,6 @@ export function msSetCard32(v: uint32): int32 {
 
 import { Iterator, IteratorResult } from "./array/iteratorBase";
 export { Iterator, IteratorResult, ZipMode, ZipOptions, peekable, toItems, Peekable, min, max, RangeOptions } from "./array/iteratorBase";
-@builtin("SendingIterator")
 export struct SendingIterator<T, TNext> {
 	next: (value: TNext) => IteratorResult<T>;
 	return: (() => IteratorResult<T>) | null;

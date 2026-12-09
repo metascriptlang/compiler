@@ -550,9 +550,10 @@ export function getIteratorReturnFnType(t: Type | null): Type | null {
 export function sendingIteratorSent(t: Type | null): Type | null {
 	if (t == null) return null;
 	const held = peelTransparentInstance(t);
-	if (held.kind != TypeKind.GenericInstance || getBuiltinKind(held) != BuiltinKind.SendingIterator) return null;
-	if (held.typeChildren.length != 2) throw new Error("internal: a SendingIterator instance lacks its sent type argument");
-	return held.typeChildren[1];
+	if (held.kind != TypeKind.Struct && held.kind != TypeKind.GenericInstance && held.kind != TypeKind.Ref) return null;
+	const step = getProperty(held, "next");
+	if (step == null || step.kind != TypeKind.Function || step.typeChildren.length != 1 || step.typeReturn == null || !isIteratorResult(step.typeReturn)) return null;
+	return step.typeChildren[0];
 }
 
 export function isGeneratorResult(t: Type | null): boolean {
