@@ -313,7 +313,7 @@ LANG.md example with a driver in a second module, on m1m with the same candidate
 `called`, `total 5`, `called`, then the throw naming `jsListen`, in the dev, `--release` and
 `--danger` mixed builds, and `total 9`, `called` in place of the throw with
 `--wasm-placement=off`. Not measured:
-Chrome; the wasmmix programs in `--release` and `--danger` as pinned columns; the cost of a call
+Chrome; the cost of a call
 through a kept function and of `JsFunction.from`; Windows; an `int64`, another integer width and a
 `float32`; a nullable bool parameter, a nullable float result, a nullable JS object and a JS
 object result; a real build of the refusals `manifestTest.ms` alone pins (a `Promise` of one, a
@@ -325,6 +325,28 @@ the site in handle messages (`use of Handle<Counter> created at core.ms:8 after 
 they print `msb leak: … never released` for every handle and kept callback still held, and `MSB_LEAKS=error` turns
 that into exit code 1 (an exit code the program set is kept). Release and danger builds keep the
 three handle checks and drop the site.
+
+The wasmmix tier runs as dev, `--release` and `--danger` columns (`WASMMIX_MODE=release|danger`
+adds the flag to every build and run of the candidate). Outside dev the runner leaves out what only
+dev builds have: the handle site text (stripped from both sides), the `msb leak:` lines,
+`MSB_LEAKS=` lines and the DRC ledger directives; ten programs run only in dev and release
+(`// @modes: dev, release`) because `--danger` turns off the argument checks of foreign callers and
+JS calls (devChecks, enumCrossing, refForeign, closureLentWrong, jsFunctionKeptWrong,
+jsFunctionKeptEnumWrong, jsCallGuards, handleForeign) or the `Vec` bounds check their trap depends
+on (handleTrap, callbackThrowPoison). Measured on rtx, 2026-12-09: 182/183 in each mode, the one red
+`spanLendResize` (red on main, owned by `udrc-wview-refuse`); a copy of devChecks without `@modes`
+goes red in danger. Before the columns, a classification of every release (10) and danger (28) red
+found no program whose own output, exit status or error identity changed. The gate's lane runs the
+dev pass only (`check.sh`), so a release or danger regression shows only when someone runs a mode.
+Ceiling: dropping `MSB_LEAKS=` lines also drops one line that would hold in release (`exit 3`, a
+program's own exit code kept).
+
+The browser column runs the mixed bundle in headless Chrome (`WASMMIX_BROWSER=1`, `CHROME`) or
+headless Firefox (`WASMMIX_BROWSER=firefox`, `FIREFOX`; Firefox no longer speaks CDP, so the page
+POSTs each line back to the runner's server). Measured 2026-12-09 on m1m over the whole tier: Firefox
+182/183, Chrome 182/183 (a first Chrome pass lost one program to a page-target wait, now a 30 s
+bound that names the wait), no browser-only difference; Safari is not measured (it needs Safari's
+remote automation enabled on the Mac and opens a visible window).
 
 ## Decisions and rejected paths
 
