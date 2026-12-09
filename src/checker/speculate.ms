@@ -11,7 +11,6 @@
 // the written arg for the first time.
 
 import { ArrayLiteralData, ArrowFunctionData, Node, NodeKind, UnaryExprData } from "../ast/node";
-import { forEachChild } from "../ast/visitor";
 import { cloneNodeForCheck } from "../monomorphize/clone";
 
 // "Context-sensitive" arguments: their inferred type depends on the parameter
@@ -65,12 +64,5 @@ export function isLiteralTree(arg: Node): boolean {
 }
 
 export function cloneForTrial(arg: Node): Node {
-	const probe = cloneNodeForCheck(arg);
-	ownParamLocations(probe);
-	return probe;
-}
-
-function ownParamLocations(node: Node): void {
-	if (node.paramLocations != null) node.paramLocations = node.paramLocations.slice(0);
-	forEachChild(node, (child: Node): void => { if (child != null) ownParamLocations(child); });
+	return cloneNodeForCheck(arg);
 }

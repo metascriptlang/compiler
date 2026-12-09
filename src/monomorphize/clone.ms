@@ -151,7 +151,7 @@ function copyNodeMeta(src: Node, dst: Node): void {
 		// populates them fresh during check.
 		dst.typeExpr = src.typeExpr;
 		dst.typeExprs = src.typeExprs;
-		dst.paramLocations = src.paramLocations;
+		if (src.paramLocations != null) dst.paramLocations = src.paramLocations.slice(0);
 		dst.typeArg = src.typeArg;
 		if (src.genericDefaults != null) {
 			const defaults: (Node | null)[] = [];
@@ -417,4 +417,24 @@ test "clone: exhaustive per-kind payload roundtrip" {
 			assert false;
 		}
 	}
+}
+
+test "clone for check: a function's parameter locations are the copy's own" {
+	const nt = emptyType();
+	nt.kind = TypeKind.Int32;
+	nt.typeName = "int32";
+	const ct = emptyType();
+	ct.kind = TypeKind.Boolean;
+	ct.typeName = "bool";
+	let sawLocations = false;
+	for (const sample of pkSamples(null as unknown as Symbol, nt, ct)) {
+		if (sample.paramLocations == null) continue;
+		sawLocations = true;
+		const copy = cloneNodeForCheck(sample);
+		assert copy.paramLocations != null && copy.paramLocations.length == sample.paramLocations.length;
+		const before = sample.paramLocations.length;
+		copy.paramLocations!.push(sample.paramLocations[0]);
+		assert sample.paramLocations.length == before;
+	}
+	assert sawLocations;
 }
