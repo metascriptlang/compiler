@@ -33,6 +33,13 @@ export { Iterator, IteratorResult, ZipMode, ZipOptions, peekable, toItems, Peeka
 export type Generator<T, TReturn = unknown, TNext = unknown> = Iterator<T>;
 export type IterableIterator<T, TReturn = unknown, TNext = unknown> = Iterator<T>;
 export type IteratorObject<T, TReturn = unknown, TNext = unknown> = Iterator<T>;
+export struct AsyncIterator<T> {
+	next: () => Promise<IteratorResult<T>>;
+	return: (() => Promise<IteratorResult<T>>) | null;
+}
+export type AsyncGenerator<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;
+export type AsyncIterableIterator<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;
+export type AsyncIteratorObject<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;
 
 // Array items iterator — standard library parity (items for openArray).
 // Arrays normally hit the fast path in iterableElemType and never need this.
