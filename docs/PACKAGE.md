@@ -722,8 +722,9 @@ graph has no field for an `msc` option, and Zig's `Compile` has none either, so 
 hand with `msc build --app=staticlib --main-prefix=<p>`. A library's `cmdCount`, `cmdLine`,
 `gEnv` and `msProgramResult` are weak definitions, because the prefixed entry pulls the library's
 dispatcher into the executable's link, which defines them too. Targets with no loader (`wasm`,
-`emcc`, `bare`, `solana`) and the mobile hosts that own the entry (`ios`, `android`) get no load-time
-init: their host calls `MsMain`. The `DllMain` branch is written and not run.
+`emcc`, `bare`, `solana`) get no load-time init: their host calls `MsMain`. An `ios` or `android`
+library initialises at load like any other, and a host's later `MsMain` finds every module already
+initialised; neither was built or run. The `DllMain` branch is written and not run.
 
 Measured 2026-12-09 on rtx (Linux x86_64) and m1m (macOS arm64) with a candidate of this change,
 the cases of `dynamicLibraryChecks` in `src/test/projectConfigCommands.ms` (`--dynamic-library`).
