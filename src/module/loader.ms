@@ -18,6 +18,8 @@ import {
 	resolveImport,
 	resolveImportWithConfig,
 	isStdImport,
+	isMscImport,
+	mscSourceRoot,
 	ResolverConfig,
 	Backend,
 	backendName,
@@ -717,6 +719,7 @@ function processImport(graph: ModuleGraph, mod: Module, specifier: string, impor
 			if (isStdImport(specifier) && config.stdPath.length == 0) return;
 			const tierless = config.backend == Backend.Raiser ? raiserTierlessRefusal(specifier, importNames, mod.path, provider, config) : "";
 			if (tierless != "") mod.errors.push(createModuleError(tierless, line, 0, ErrorSeverity.Error));
+			else if (isMscImport(specifier) && config.stdPath.length > 0) mod.errors.push(createModuleError(`Cannot resolve module '${specifier}': msc/ names the sources under ${mscSourceRoot(config)}, beside the std of the msc that compiles, and an installed msc carries only the import closure of src/embed`, line, 0, ErrorSeverity.Error));
 			else mod.errors.push(createModuleError(`Cannot resolve module '${specifier}'`, 0, 0, ErrorSeverity.Error));
 			return;
 		}
