@@ -3,6 +3,7 @@ import { newCliOptions } from "../../compiler/options";
 import { RaiserModule, RaiserFunction } from "../../raiser/module";
 import { RaiserOpcode, isSlotLoad, isSlotStore } from "../../raiser/bytecode";
 import { disasmFunc } from "../../raiser/disasm";
+import { execModule } from "../../raiser/vm";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
 
@@ -53,6 +54,26 @@ function partNested(h: H): int32 {
 	return h.pr.a.x + h.pr.n;
 }
 console.log(wholeNested(new H()), partNested(new H()));
+`;
+
+const GENERIC = `struct Lesson { step: int32; score: float64; }
+struct Wrapped<T> { value: T; }
+class Gen<T> {
+	value: T;
+	constructor(v: T) { this.value = v; }
+	set(v: T): void { this.value = v; }
+}
+const l: Lesson = { step: 1, score: 2.5 };
+const g = new Gen<Lesson>(l);
+const first = g.value.step;
+g.set({ step: 4, score: 0.5 });
+const later = g.value.step;
+const read = JSON.parse<Wrapped<Lesson>>(\`{"value":{"step":7,"score":1.5}}\`);
+if (!read.ok) throw new Error("did not decode");
+g.value = read.value.value;
+g.value.score += 1;
+const d = new Gen<Lesson>(read.value.value);
+console.log(\`\${first} \${later} \${g.value.step} \${g.value.score} \${d.value.step} \${d.value.score}\`);
 `;
 
 function compiled(source: string): RaiserModule {
@@ -126,4 +147,9 @@ test "a part of a nested scalar struct field of a class is one slot opcode at th
 	const f = named(compiled(NESTED), "partNested");
 	assert slotStores(f) == 2 && slotLoads(f) == 3 && count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
 	assert count(f, RaiserOpcode.AddrCell) == 0 && count(f, RaiserOpcode.LoadAt) == 0 && count(f, RaiserOpcode.StoreAt) == 0, disasmFunc(f);
+}
+
+test "a scalar struct field of a generic class instance is stored by its constructor, a method, an assignment and a decoded value, and read back" {
+	const vm = execModule(compiled(GENERIC), false);
+	assert vm.error == "" && vm.output.trim() == "1 4 7 2.5 7 1.5", `${vm.error}\n${vm.output}`;
 }
