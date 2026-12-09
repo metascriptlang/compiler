@@ -26,6 +26,7 @@ export enum ModuleFact {
 	WhenRaiser,
 	TupleLength,
 	MethodDestructuring,
+	ForAwait,
 }
 
 export class TransformContext {

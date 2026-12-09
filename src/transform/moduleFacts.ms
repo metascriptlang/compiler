@@ -67,6 +67,7 @@ export function factsOf(node: Node): BitSet<ModuleFact> {
 		NodeKind.SpreadExpr => NO_FACTS.incl(ModuleFact.Spread),
 		NodeKind.SwitchStmt => factIf(!(node.data as SwitchStmtData).switchLowered, ModuleFact.Switch),
 		NodeKind.IfStmt => factIf(node.flags.has(NodeFlag.WhenRaiser), ModuleFact.WhenRaiser),
+		NodeKind.ForOfStmt => factIf(node.flags.has(NodeFlag.WasAsync), ModuleFact.ForAwait),
 		_ => NO_FACTS,
 	};
 	return node.flags.has(NodeFlag.WasAsync) ? own.incl(ModuleFact.Async) : own;

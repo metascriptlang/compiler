@@ -67,6 +67,7 @@ import { lowerStringIndexReads } from "./lowering/stringIndexLower";
 import { lowerBigIntOps } from "./native/bigIntOpLower";
 import { enterCompilerFuncs, leaveCompilerFuncs, callBuiltinKind } from "./util";
 import { lowerAsync } from "./lowering/asyncDesugar";
+import { lowerForAwait } from "./desugar/forAwaitLower";
 import { lowerAsyncBridge } from "./lowering/asyncBridge";
 import { lowerAwaitSpill } from "./lowering/awaitSpill";
 import { lowerMethodDispatch } from "./lowering/methodDispatchLower";
@@ -114,6 +115,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = materializeMaybeReads(result, ctx);
 	result = lowerTypeCoercion(result, ctx);
 	result = lowerRestParams(result, ctx);
+	if (facts.has(ModuleFact.ForAwait)) result = lowerForAwait(result, ctx);
 	result = lowerDestructuring(result, ctx);
 	result = lowerPendingDefer(result, ctx);
 	result = lowerForLoop(result, ctx);

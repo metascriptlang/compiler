@@ -59,6 +59,7 @@ import { lowerStringTruthiness, instanceFieldInitializers, lowerMovedFieldInitTr
 import { eraseBrandTypes } from "./coercion/brandErase";
 import { lowerImplicitConv } from "./coercion/implicitConvLower";
 import { lowerDestructuring, lowerMethodDestructuring } from "./desugar/destructuringLower";
+import { lowerForAwait } from "./desugar/forAwaitLower";
 import { lowerObjectSpread } from "./desugar/objectSpreadLower";
 import { lowerArraySpread } from "./desugar/arraySpreadLower";
 import { lowerForLoop } from "./lowering/forLoopLower";
@@ -274,6 +275,8 @@ export function transformProgramHead(program: Node, checkerCtx: CheckerContext, 
 	flowLap("pass.lowerStringTruthiness");
 	result = lowerRestParams(result, ctx);
 	flowLap("pass.lowerRestParams");
+	if (runs(result, ctx, fact(ModuleFact.ForAwait), "pass.lowerForAwait")) result = lowerForAwait(result, ctx);
+	flowLap("pass.lowerForAwait");
 	result = lowerDestructuring(result, ctx);
 	flowLap("pass.lowerDestructuring");
 	result = lowerPendingDefer(result, ctx);
