@@ -1310,8 +1310,21 @@ function storedPath(modPath: string): string {
 	return modPath == "" ? "" : portableModulePath(buildModuleNameRoots(), modPath);
 }
 
+const loadedPaths = new HashMap<string, string>();
+let loadedPathsRoots: string[] = ["", "", ""];
+
+// A stored module path under this build's roots, resolved once per path text while the roots stay the same.
 function loadedPath(text: string): string {
-	return resolvePortableModulePath(buildModuleNameRoots(), text);
+	const roots = buildModuleNameRoots();
+	if (roots.compiler != loadedPathsRoots[0] || roots.packages != loadedPathsRoots[1] || roots.project != loadedPathsRoots[2]) {
+		loadedPaths.clear();
+		loadedPathsRoots = [roots.compiler, roots.packages, roots.project];
+	}
+	const held = loadedPaths.get(text);
+	if (held != null) return held;
+	const path = resolvePortableModulePath(roots, text);
+	loadedPaths.set(text, path);
+	return path;
 }
 
 export function unitModuleKey(modPath: string): string {

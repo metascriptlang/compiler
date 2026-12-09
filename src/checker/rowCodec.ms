@@ -1502,6 +1502,7 @@ export class RowReader {
 	nodePayloadPos: int32[] = [];
 	lowered: boolean = false;
 	keptSym: HashSet<int32> = new HashSet<int32>();
+	modulePathOf: HashMap<string, string> = new HashMap<string, string>();
 	shellOfSym: HashMap<Symbol, Symbol> = new HashMap<Symbol, Symbol>();
 	shellOfType: HashMap<Type, Type> = new HashMap<Type, Type>();
 	frames: InlineFrame[] = [];
@@ -1640,7 +1641,11 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 		s.sunkParams = sunkParams;
 		s.duVariantSlot = duVariantSlot;
 		s.location = makeLocRange(l, c, el, ec);
-		s.modulePath = resolvePortableModulePath(buildModuleNameRoots(), unescapeP(rd.str()));
+		const storedPath = rd.str();
+		const heldPath = a.modulePathOf.get(storedPath);
+		const modulePath = heldPath != null ? heldPath : resolvePortableModulePath(buildModuleNameRoots(), unescapeP(storedPath));
+		if (heldPath == null) a.modulePathOf.set(storedPath, modulePath);
+		s.modulePath = modulePath;
 		s.nativeName = unescapeP(rd.str());
 		s.builtinKind = packedBuiltinKind(unescapeP(rd.str()));
 		s.headerPath = unescapeP(rd.str());
