@@ -662,7 +662,7 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			if (cell != null) return writeTarget(w, s, cell, params, inCtor, fresh);
 			const array = (t.data as ArrayAccessData).array;
 			const through = refParamAt(array, params);
-			if (through >= 0) return elementWriteThroughRef(s, through);
+			if (through >= 0) return elementWriteThrough(w, s, params, through, t.nodeType);
 			return !freshBase(array, fresh) && (!freesNothing(w, t.nodeType) || isValueArray(array.nodeType)) && addSlot(s, elementSlotAt(w, array, array.nodeType));
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return writeTarget(w, s, (t.data as HiddenDerefData).expr, params, inCtor, fresh); },
@@ -697,7 +697,7 @@ function loweredElementWrite(w: WriteEffects, s: WriteSummary, access: Node, par
 	const args = access.kind == NodeKind.CallExpr ? (access.data as CallExprData).arguments : [];
 	if (args.length == 0) return addSlot(s, ELEMENT_SLOT);
 	const through = refParamAt(args[0], params);
-	if (through >= 0) return elementWriteThroughRef(s, through);
+	if (through >= 0) return elementWriteThrough(w, s, params, through, access.nodeType);
 	const cell = isCellProc(access.resolvedSym);
 	const container = cell ? cellContainerType(args[0]) : args[0].nodeType;
 	const element = cell ? (container != null ? container.typeReturn : null) : access.nodeType;
@@ -1111,13 +1111,14 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 		}
 		resizeThroughRef(w, s, b, params);
 		const through = refParamAt(b, params);
-		if (through >= 0) elementWriteThroughRef(s, through);
+		if (through >= 0) elementWriteThrough(w, s, params, through, null);
 		else if (!freshBase(b, fresh) && (!freesNothing(w, arrayElementType(b.nodeType)) || isValueArray(b.nodeType))) addSlot(s, elementSlotAt(w, b, b.nodeType));
 	}
 	for (const b of appends) {
 		const cell = jsCellPlace(b);
 		if (cell != null) {
 			writeTarget(w, s, cell, params, inCtor, fresh);
+			appendThroughCell(w, s, cell, params, fresh);
 			continue;
 		}
 		if (resizeThroughRef(w, s, b, params) || refParamAt(b, params) >= 0) continue;
@@ -1245,8 +1246,16 @@ function refParamAt(array: Node, params: Symbol[] | null): int32 {
 	if (cell != null) t = cell;
 	while (t.kind == NodeKind.HiddenDeref || t.kind == NodeKind.HiddenAddr) t = skipConvDfa((t.data as HiddenDerefData).expr);
 	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
-	if (sym == null || sym.symbolType == null || sym.symbolType!.kind != TypeKind.Var) return -1;
+	if (sym == null || sym.symbolType == null || (sym.symbolType!.kind != TypeKind.Var && sym.symbolType!.kind != TypeKind.Span)) return -1;
 	return paramIndex(params, sym!);
+}
+
+// A store through a `Span` parameter writes the elements of the caller's view, as one through a `ref` parameter
+// writes the caller's array: it is charged to the parameter, and a call maps it onto its argument. A span of
+// elements that free nothing records no store, as a store into any array of them records none.
+function elementWriteThrough(w: WriteEffects, s: WriteSummary, params: Symbol[] | null, k: int32, element: Type | null): boolean {
+	if (params![k].symbolType!.kind == TypeKind.Span && freesNothing(w, element)) return false;
+	return elementWriteThroughRef(s, k);
 }
 
 // An element store through a `ref` parameter writes the elements of the caller's argument, so it is charged to
@@ -1290,7 +1299,7 @@ function refParamTarget(w: WriteEffects, c: WriteSummary, k: int32): Type | null
 	const decl = summaryDecl(w, c);
 	const params = decl != null ? decl.paramSyms : null;
 	if (params == null || k >= params.length || params[k].symbolType == null) return null;
-	return params[k].symbolType!.typeReturn;
+	return params[k].symbolType!.kind == TypeKind.Span ? params[k].symbolType : params[k].symbolType!.typeReturn;
 }
 
 // Seen with no call to map them onto, the element stores a routine makes through its `ref` parameters write
@@ -1320,6 +1329,16 @@ function jsCellPlace(n: Node): Node | null {
 	const index = skipConvDfa(outer.index);
 	if (index.kind != NodeKind.ArrayAccess || skipConvDfa((index.data as ArrayAccessData).array).resolvedSym !== sym) return null;
 	return pair;
+}
+
+// An append through a variable's JS cell grows the array the variable holds, as on C: its append slot is the
+// array's besides the variable's own write.
+function appendThroughCell(w: WriteEffects, s: WriteSummary, pair: Node, params: Symbol[] | null, fresh: HashSet<Symbol> | null): boolean {
+	const sym = pair.resolvedSym!;
+	if (paramIndex(params, sym) >= 0) return false;
+	const named = makeIdentResolved(sym, pair.location);
+	named.nodeType = sym.symbolType;
+	return !freshBase(named, fresh) && !ownsItsBuffer(named, params) && isArrayStorage(named.nodeType) && addSlot(s, appendSlot(w, named));
 }
 
 function freshBase(n: Node, fresh: HashSet<Symbol> | null): boolean {
@@ -1766,7 +1785,7 @@ function rebindsByAddress(w: WriteEffects, call: Node, parts: WriteSummary[], at
 	return parts.some((p: WriteSummary): boolean => p.unknown || p.paramCalls.length > 0 || (p.refParamWrites & (1 << at)) != 0);
 }
 
-function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null, bySummary: boolean = false): WriteSummary[] {
+function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null, bySummary: boolean = false, ownView: int32 = -1): WriteSummary[] {
 	const s = newSummary(SummaryKind.Routine, null, []);
 	const parts = [s];
 	if (call.kind == NodeKind.CallExpr && isLifecycleOp(w, call)) return parts;
@@ -1784,7 +1803,7 @@ function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null, byS
 		parts.push(settled(w, c));
 		for (let i = 0; i < args.length && i < 31; i += 1) {
 			if ((c.refParamWrites & (1 << i)) != 0 && args[i] != null) writeTarget(w, s, args[i], null, false, null);
-			if ((c.refParamElementWrites & (1 << i)) != 0 && args[i] != null) elementWritesAt(w, s, args[i], null, refParamTarget(w, c, i));
+			if (i != ownView && (c.refParamElementWrites & (1 << i)) != 0 && args[i] != null) elementWritesAt(w, s, args[i], null, refParamTarget(w, c, i));
 		}
 		if (call.kind == NodeKind.CallExpr) vecResizedByAddress(w, s, call, settled(w, c), null);
 	}
@@ -2455,25 +2474,23 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 	}
 	if (!any) return flags;
 	const callWrites = callWriteParts(w, call, defs);
-	let viewWrites: WriteSummary[] | null = null;
 	const lends = runsCallbacks(w, call);
 	for (let i = 0; i < args.length; i += 1) {
 		if (!flags[i] || cstringSource(args[i]) != null) continue;
 		let keep = false;
 		const held = viewSources(w, args[i], defs);
-		if (held.length > 0 && viewWrites == null) viewWrites = callWriteParts(w, call, defs, true);
-		const writes = held.length > 0 ? viewWrites! : callWrites;
+		const viewStores = held.length > 0 && isWritableSpanView(call, i as int32, args[i]);
+		const writes = held.length > 0 ? callWriteParts(w, call, defs, true, viewStores ? i as int32 : -1) : callWrites;
 		for (let j = 0; j < args.length && !keep; j += 1) {
 			if (j != i && byAddress[j] && roots[i] != null && roots[j] === roots[i] && pathsMayOverlap(held.length > 0 ? held[0] : args[i], args[j])
 				&& (held.length == 0 || rebindsByAddress(w, call, writes, j))) keep = true;
 		}
 		const reads = reachesCalleeByValue(w, call, held.length > 0 ? held[0] : args[i], i) ? slots[i] : addressSlots(slots[i]);
-		const bufferReads = held.length > 0 && isWritableSpanView(call, i as int32, args[i]) ? reads.filter((slot: string): boolean => bareSlot(slot) != REF_PARAM_ROOT_SLOT) : reads;
 		const immutable = slots[i].length > 0 && slots[i].every((slot: string): boolean => isImmutableEnvSlot(w, slot));
-		if (!keep && slots[i].length > 0 && !immutable) keep = partsMayWrite(w, writes, fieldReads[i].length > 0 ? bufferReads.concat(fieldReads[i]) : bufferReads);
+		if (!keep && slots[i].length > 0 && !immutable) keep = partsMayWrite(w, writes, fieldReads[i].length > 0 ? reads.concat(fieldReads[i]) : reads);
 		if (!keep && held.length > 0 && fieldReads[i].length > 0) keep = partsMayWrite(w, writes, fieldReads[i]);
 		for (let j = i + 1; j < args.length && !keep && slots[i].length > 0 && !immutable; j += 1) {
-			if (args[j] != null) keep = evaluationMayWrite(w, args[j], bufferReads, defs);
+			if (args[j] != null) keep = evaluationMayWrite(w, args[j], reads, defs);
 		}
 		if (!keep && lends) noteHeldAcrossCallbacks(w, fieldReads[i].length > 0 ? reads.concat(fieldReads[i]) : reads);
 		flags[i] = keep || (holdsUnownedRead(args[i]) && unownedReadMayDie(w, call, args.slice(i + 1), args[i].nodeType, defs));
