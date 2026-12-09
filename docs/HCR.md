@@ -637,7 +637,7 @@ in `app` over `shapes` returned `PROBE 17` (4 + 9 + 4); other generic shapes are
 ### Host runtime (S4)
 
 The reload engine is `std/hcr/engine.cms`, linked into the core image; the registry and the
-Win32 loader edge stay C (`runtime/hcr.c`, `runtime/hcrEngine.h`). A thin host copies
+Win32 loader edge and the Windows crash guard stay C (`runtime/hcr.c`, `runtime/hcrEngine.h`); the POSIX crash guard is `std/hcr/guard.cms`. A thin host copies
 `<stem>.core.dll` into `<dir>/.hcr/<pid>/core/`, loads it, calls `msHcrLaunch(dir, stem)` and then
 `msHcrEngineStart`; the host is `std/hcr/host.cms`, driven by the `engine` case of `src/test/hcr/run.ms`. The program
 imports `reload` from `std/hcr` where it wants reloads to happen and calls it at its safe point
@@ -697,8 +697,8 @@ The shape follows nimhcr (`lib/nimhcr.nim`: `hcrInit`, `recursiveDiscovery`, `in
   so restoring its bytes would corrupt reference counts, and lifted state is left as the new
   code wrote it.
 - **A crash returns to the guard, never through the OS dispatcher.** `msHcrGuardRun` arms a guard
-  on the calling thread. POSIX catches SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGABRT on an
-  alternate stack and `siglongjmp`s back; Windows captures the guard's registers with
+  on the calling thread. POSIX (`std/hcr/guard.cms`) catches SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGABRT on an
+  alternate stack and `siglongjmp`s back from a heap-allocated guard record; Windows (`runtime/hcr.c`, whole) captures the guard's registers with
   `RtlCaptureContext`, and its vectored handler copies them into the faulting context and
   returns `EXCEPTION_CONTINUE_EXECUTION` (a stack overflow then re-arms the guard page with
   `_resetstkoflw`). A fatal runtime error (`msRaiseIndexError` and the rest) reaches the
