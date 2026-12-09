@@ -1,6 +1,6 @@
 import { Symbol, SymbolFlag, NodeFlag, SymbolKind, SymbolState, Type, TypeKind, TypeFlag, Node, NodeData, NodeKind, SourceLocation, CallingConvention, makeLoc, makeLocRange, createNodeAt, DeclKind, ExternKind, BuiltinKind, FlowNode, InlineFrame, backEdges, strongNodes, IfStmtData, ForStmtData, ForOfStmtData, ForInStmtData, DoWhileStmtData, SwitchStmtData, InterfaceDeclData, EnumDeclData } from "../ast/node";
 import { FieldSink, nodeFields } from "../ast/fieldspec";
-import { emptyType, wellKnownTypes, getSysType, createResult, isNominalKind } from "./types";
+import { emptyType, wellKnownTypes, getSysType, createResult, isNominalKind, isPlainWrapper } from "./types";
 import { makeSymbolState, builtinKindName, builtinKindNamed, symbolKey, symbolKeyIn, hasSymbolKey } from "./symbol";
 import { buildModuleNameRoots, portableModulePath, resolvePortableModulePath } from "../codegen/c/names";
 import { ctorVariantIndex } from "./ctorRoutine";
@@ -1021,8 +1021,13 @@ function namesSym(this w: RowWriter, s: Symbol): boolean {
 	return w.ownPath != "" && s.modulePath != w.ownPath && !isMintedAtItsUse(s) && hasSymbolKey(s);
 }
 
+function claimOfType(this w: RowWriter, t: Type): string | null {
+	if (w.typeClaims == null || (w.lowered && isPlainWrapper(t))) return null;
+	return w.typeClaims.get(t) ?? null;
+}
+
 function namesType(this w: RowWriter, t: Type): boolean {
-	if (w.typeClaims != null && w.typeClaims.has(t)) return true;
+	if (w.claimOfType(t) != null) return true;
 	const sym = t.sym;
 	return sym != null && w.namesSym(sym) && ownTypeHop(sym, t) >= 0;
 }
@@ -1362,7 +1367,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 	for (let i = 0; i < w.types.length; i += 1) {
 		const t = w.types[i];
 		const named = t.sym;
-		const claimedType = w.typeClaims == null ? null : w.typeClaims.get(t);
+		const claimedType = w.claimOfType(t);
 		if (claimedType != null) {
 			lines.push(`L\t${i}\t${escapeP(claimedType)}`);
 			continue;

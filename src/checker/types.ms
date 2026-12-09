@@ -354,7 +354,7 @@ function sharedWrapper(slot: Wrapper, inner: Type | null, flags: BitSet<TypeFlag
 	return t;
 }
 
-function isPlainWrapper(t: Readonly<Type>): boolean {
+export function isPlainWrapper(t: Readonly<Type>): boolean {
 	if (t.sym != null) return false;
 	return match (t.kind) {
 		TypeKind.Array | TypeKind.Span | TypeKind.Ref | TypeKind.Ptr | TypeKind.Cursor | TypeKind.Borrow | TypeKind.Var | TypeKind.Sink => true,

@@ -2,7 +2,7 @@ import { env } from "std/process";
 import { Node, NodeKind, Symbol, Type, TypeFlag, TypeKind, InlineFrame } from "../../ast/node";
 import { CheckerContext, moduleItemPaths, moduleItemId, mapMintRowPaths } from "../../checker/context";
 import { identName, getIdentId } from "../../checker/idents";
-import { wellKnownTypes, isNominalKind, isReadonlyView } from "../../checker/types";
+import { wellKnownTypes, isNominalKind, isReadonlyView, isPlainWrapper } from "../../checker/types";
 import { RowWriter, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, settleOwnTypes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome, copyLinkedSym, copyLinkedType } from "../../checker/rowCodec";
 import {
 	UnitOut, UnitIn,
@@ -523,6 +523,7 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 			}
 		}
 		for (let i = 0; i < w.types.length; i += 1) {
+			if (isPlainWrapper(w.types[i])) continue;
 			const claim = reg.typeClaims.get(w.types[i]);
 			if (claim != null && !claim.startsWith("@")) needs.add(claim);
 			else if (claim != null) {
@@ -618,7 +619,8 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 	for (let k = 0; k < out.claimedTypes.length; k += 1) {
 		const t = w.types[out.claimedTypes[k]];
 		const byContent = `${lowerTypeKey(t)}~${claimedTypeIdentity(t)}`;
-		if (heldTypeNames[k] != "") out.claimedTypeNames.push(heldTypeNames[k]);
+		if (isPlainWrapper(t)) out.claimedTypeNames.push(`${PLAIN_WRAPPER_NAME}${byContent}`);
+		else if (heldTypeNames[k] != "") out.claimedTypeNames.push(heldTypeNames[k]);
 		else out.claimedTypeNames.push(stageT ? (reg.fnTypeName.get(t) ?? claimNameOf(modPath, byContent, seenTypeNames, "t")) : claimNameOf(modPath, byContent, seenTypeNames, "t", named == reg ? reg.homes.typesByName : null));
 	}
 	o.begin("i");
@@ -760,6 +762,10 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 	for (let k = 0; k < out.claimedTypes.length; k += 1) {
 		const i = out.claimedTypes[k];
 		const name = out.claimedTypeNames[k];
+		if (name.startsWith(PLAIN_WRAPPER_NAME)) {
+			if (!reg.homes.typesByName.has(name)) reg.homes.typesByName.set(name, w.types[i]);
+			continue;
+		}
 		if (!name.startsWith("@")) {
 			reg.homes.typesByName.set(name, w.types[i]);
 			continue;
@@ -929,6 +935,8 @@ export function itemIdentityNow(reg: LoweredHomes, kind: string, name: string): 
 	const s = reg.homes.symsByName.get(name);
 	return s == null ? "" : itemSymbolIdentity(reg, s);
 }
+
+const PLAIN_WRAPPER_NAME = "~";
 
 // A claimed type is told apart by everything a unit restores of it, flags included, as the reference interns a type by its content: `typeKey` does not tell a read-only view from the type it views, and an owner holds many unions of one key.
 export function claimedTypeIdentity(t: Type): string {
@@ -1735,9 +1743,9 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 		if (i < 0 || i >= types.length) throw new Error(`internal: lowered unit of ${modPath} claims a type outside it`);
 		if (!name.startsWith("@")) {
 			const live = reg.homes.typesByName.get(name);
-			if (live != null && live != types[i] && reg.fnTypeName.get(live) == name) {
+			if (live != null && live != types[i] && (reg.fnTypeName.get(live) == name || name.startsWith(PLAIN_WRAPPER_NAME))) {
 				const moved = sameTypeIdentity(types[i], live);
-				if (moved != "") throw new Error(`internal: lowered unit of ${modPath} reads the routine type ${name} back with another ${moved}`);
+				if (moved != "") throw new Error(`internal: lowered unit of ${modPath} reads the type ${name} back with another ${moved}`);
 				p.adoptType.push(i);
 				p.adoptTypeShell.push(types[i]);
 				types[i] = live;
