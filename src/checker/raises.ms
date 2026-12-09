@@ -75,6 +75,7 @@ let _marksOn = false;
 let _marking = false;
 let _markUnitCount: int32 = 0;
 let _marks: string[] = [];
+let _rowsB = false;
 let _walkInfo: RoutineInfo | null = null;
 let _walkCaught = false;
 let _classesHoldRoutines = false;
@@ -549,6 +550,56 @@ export function raiseMarks(): string[] {
 	return _marks;
 }
 
+// The pass after analysis in the unit build keeps each walked unit's raise rows, so a later build can stand the unit by them.
+export function keepRaiseRowsB(on: boolean): void {
+	_rowsB = on;
+}
+
+// The flag each call of a standing unit gets, in its call order, from the flag rows it stored and the routines every unit settled: what markWalkedCalls writes on the calls of its tree.
+function stoodCallMarks(stood: (StoodRaises | null)[]): string[] {
+	const out: string[] = [];
+	const byKey = new HashMap<string, RoutineInfo>();
+	const inUnit = new HashMap<string, RoutineInfo>();
+	for (const info of _order) {
+		const key = _stoodRowKeys.get(info) ?? rowKey(info.sym, info.unit);
+		const scoped = scopedKey(key, info.unit);
+		if (!byKey.has(scoped)) byKey.set(scoped, info);
+		const own = `${info.unit}#${key}`;
+		if (!inUnit.has(own)) inUnit.set(own, info);
+	}
+	const routineOfKey = (unit: int32, key: string): RoutineInfo | null => key == "-" ? null : inUnit.get(`${unit}#${key}`) ?? byKey.get(scopedKey(key, unit)) ?? null;
+	for (let unit: int32 = 0; unit < stood.length; unit += 1) {
+		const s = stood[unit];
+		if (s == null) {
+			out.push("");
+			continue;
+		}
+		const flags: string[] = [];
+		for (const row of s.rows) {
+			if (!row.startsWith("F\t")) continue;
+			if (row == "F\tC" || row == "F\tN") {
+				flags.push(row == "F\tC" ? "r" : "n");
+				continue;
+			}
+			const f = row.split("\t");
+			let verdict = f[1];
+			let reached: RoutineInfo | null = verdict == "B" ? routineOfKey(unit, f[2]) : null;
+			if (verdict == "V") {
+				const v = stoodKeyed(unit, f[2])!;
+				const bound = _tables.closureTargets.readonlyGet(v);
+				if (bound != null && _tables.tempWrites.readonlyGet(v) == 1 && !writtenApart(_tables, v, unit)) {
+					reached = _routines.get(bound as Symbol) ?? null;
+					verdict = verdictLetter(verdictApartFromBodies(bound as Symbol, []));
+				} else verdict = f[3];
+			}
+			const raises = verdict == "C" || (verdict == "B" && (reached == null || reloadsApart(reached!, unit) || reached!.raises));
+			flags.push(raises ? "r" : "n");
+		}
+		out.push(flags.join(""));
+	}
+	return out;
+}
+
 export function markEveryBodyMayRaise(programs: Node[], dispatchRegistry: DispatchRegistry): void {
 	resetRaises(dispatchRegistry);
 	resetWalk();
@@ -729,6 +780,7 @@ function standUnit(unit: int32, stood: StoodRaises): void {
 	freshUnitKeys(stood.keys, _opKeysNow!);
 	_stoodUnits[unit] = stood.keys;
 	for (const row of stood.rows) {
+		if (row.startsWith("F\t")) continue;
 		const f = row.split("\t");
 		if (f[0] == "R") {
 			const sym = stoodKeyed(unit, f[1])!;
@@ -1150,7 +1202,7 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	_tables.views = views;
 	_tables.unitPaths = unitPaths;
 	if (stood.length > 0) _keptRoutines = null;
-	if (stood.length > 0 && (stood.length != programs.length || pass != "raises" || classesHoldRoutines)) throw new Error(`internal: raises inference given ${stood.length} standing units for ${programs.length} units in its ${pass} pass`);
+	if (stood.length > 0 && (stood.length != programs.length || (pass != "raises" && pass != "raisesB") || classesHoldRoutines)) throw new Error(`internal: raises inference given ${stood.length} standing units for ${programs.length} units in its ${pass} pass`);
 	for (let unit: int32 = 0; unit < programs.length; unit += 1) {
 		const standing = stood.length > 0 ? stood[unit] : null;
 		if (standing != null) {
@@ -1169,7 +1221,7 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	}
 	const fCollect = flowStart();
 	const fromRows = settleFromRows() && pass == "raises" && !classesHoldRoutines && reloadable.length == 0;
-	const rowsAvailable = (lowerRowsOn() || fromRows) && !classesHoldRoutines && (reloadable.length == 0 || pass == "raises");
+	const rowsAvailable = (lowerRowsOn() || fromRows) && !classesHoldRoutines && (reloadable.length == 0 || pass == "raises" || (pass == "raisesB" && _rowsB));
 	let wanted: boolean[] | null = null;
 	if (rowUnits != null && !fromRows && !lowerOracleOn() && unitPaths.length == programs.length) wanted = unitPaths.map((path: string): boolean => rowUnits.has(path));
 	if (stood.length > 0) wanted = stood.map((s: StoodRaises | null, unit: number): boolean => s == null && (wanted == null || wanted[unit]));
@@ -1213,10 +1265,14 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 		_marking = _marksOn && pass != "raises";
 		_markUnitCount = programs.length as int32;
 		markWalkedCalls(null);
+		if (_marking && stood.length > 0) {
+			const fromRows = stoodCallMarks(stood);
+			for (let unit = 0; unit < stood.length; unit += 1) if (stood[unit] != null) _marks[unit] = `${fromRows[unit]}|`;
+		}
 		_marking = false;
 		if (rows != null) {
 			const fSettle = flowStart();
-			if (lowerOracleOn()) checkRaiseRows(rows, pass != "raises");
+			if (lowerOracleOn() && reloadable.length == 0) checkRaiseRows(rows, pass != "raises");
 			flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.settle`, fSettle);
 		}
 	}
