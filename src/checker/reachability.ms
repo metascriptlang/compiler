@@ -34,7 +34,8 @@ export function functionDeclIsAlive(aliveSet: Readonly<AliveSet>, modulePath: st
 // "modulePath:name" → its first top-level declaration; _declNext chains the
 // overloads of one key in statement order. The first program of a path owns it.
 let _declHead: HashMap<string, int32> = new HashMap<string, int32>();
-let _declNodes: Node[] = [];
+let _declNodes: (Node | null)[] = [];
+let _declSyms: (Symbol | null)[] = [];
 let _declNext: int32[] = [];
 let _declPaths: string[] = [];
 let _declWalked: boolean[] = [];
@@ -44,9 +45,11 @@ let _symDeclNext: int32[] = [];
 let _instDeclHead: HashMap<Symbol, int32> = new HashMap<Symbol, int32>();
 let _instDeclNext: int32[] = [];
 
-function declIndexBuild(programs: Node[], paths: string[]): void {
+// A module whose analysed tree is not decoded enters by the declaration rows it stored: statement, name and symbol, in statement order.
+function declIndexBuild(programs: Node[], paths: string[], held: HashMap<string, HeldDecls> | null = null): void {
 	_declHead = new HashMap<string, int32>();
 	_declNodes = [];
+	_declSyms = [];
 	_declNext = [];
 	_declPaths = [];
 	_declWalked = [];
@@ -61,26 +64,29 @@ function declIndexBuild(programs: Node[], paths: string[]): void {
 		if (indexed.has(modPath)) continue;
 		indexed.add(modPath);
 		const prog = programs[m];
-		if (prog == null) continue;
-		const stmts = (prog.data as ProgramData).programStmts;
-		for (let s = stmts.length - 1; s >= 0; s -= 1) {
-			const decl = topDecl(stmts[s]);
-			if (decl == null) continue;
-			const key = modPath + ":" + topDeclName(decl);
+		const rows = prog == null && held != null ? held.get(modPath) : null;
+		if (prog == null && rows == null) continue;
+		const count = prog != null ? (prog.data as ProgramData).programStmts.length : rows!.stmts.length;
+		for (let at = count - 1; at >= 0; at -= 1) {
+			const decl = prog != null ? topDecl((prog.data as ProgramData).programStmts[at]) : null;
+			if (prog != null && decl == null) continue;
+			const s = prog != null ? at : rows!.stmts[at];
+			const key = modPath + ":" + (decl != null ? topDeclName(decl) : rows!.names[at]);
 			const next = _declHead.get(key) ?? -1;
+			const sym = decl != null ? decl.resolvedSym : rows!.syms[at];
 			_declNodes.push(decl);
+			_declSyms.push(sym);
 			_declNext.push(next);
 			_declPaths.push(modPath);
 			_declWalked.push(false);
 			_declStmt.push(s);
-			const at = _declNodes.length - 1;
-			_declHead.set(key, at);
-			const sym = decl.resolvedSym;
+			const slot = _declNodes.length - 1;
+			_declHead.set(key, slot);
 			_symDeclNext.push(sym != null ? (_symDeclHead.get(sym) ?? -1) : -1);
-			if (sym != null) _symDeclHead.set(sym, at);
+			if (sym != null) _symDeclHead.set(sym, slot);
 			const generic = sym != null ? sym.instantiatedFrom : null;
 			_instDeclNext.push(generic != null ? (_instDeclHead.get(generic) ?? -1) : -1);
-			if (generic != null) _instDeclHead.set(generic, at);
+			if (generic != null) _instDeclHead.set(generic, slot);
 		}
 	}
 }
@@ -504,7 +510,7 @@ function markInstanceCopy(dispatchRegistry: DispatchRegistry, sym: Symbol): void
 	const checked = instanceArgsOf(sym);
 	let di = _instDeclHead.get(sym.instantiatedFrom!) ?? -1;
 	while (di >= 0) {
-		const copy = _declNodes[di].resolvedSym!;
+		const copy = _declSyms[di]!;
 		if (sameInstanceArgs(instanceArgsOf(copy), checked)) {
 			aliveSetAddSym(_aliveSet, copy);
 			walkDecl(dispatchRegistry, di);
@@ -560,7 +566,9 @@ function markCompleteStatics(dispatchRegistry: DispatchRegistry, program: Node, 
 function walkDecl(dispatchRegistry: DispatchRegistry, di: int32): void {
 	if (_declWalked[di]) return;
 	_declWalked[di] = true;
-	const found = _declNodes[di];
+	const held = _declNodes[di];
+	if (held == null) throw new Error(`internal: the alive walk reaches the declaration at statement ${_declStmt[di]} of ${_declPaths[di]}, whose analysed tree was not decoded`);
+	const found = held!;
 	const modulePath = _declPaths[di];
 	const name = topDeclName(found);
 	if (found.resolvedSym != null) {
@@ -632,7 +640,7 @@ const ANY_EXPORT = "*";
 function declaredNameAlive(modulePath: string, name: string): boolean {
 	let di = _declHead.get(modulePath + ":" + name) ?? -1;
 	while (di >= 0) {
-		const sym = _declNodes[di].resolvedSym;
+		const sym = _declSyms[di];
 		if (sym != null && aliveSetHasSym(_aliveSet, sym)) return true;
 		di = _declNext[di];
 	}
@@ -766,7 +774,7 @@ function rowRanks(): void {
 	_rowRank = new HashMap<Symbol, int32>();
 	const counts = new HashMap<string, int32>();
 	for (let di = _declNodes.length - 1; di >= 0; di -= 1) {
-		const sym = _declNodes[di].resolvedSym;
+		const sym = _declSyms[di];
 		if (sym == null || _rowRank.has(sym)) continue;
 		const slot = `${_declPaths[di]}\u0000${lowerSymKeyOf(sym)}`;
 		const n = counts.get(slot) ?? 0;
@@ -817,7 +825,7 @@ function rowNode(dispatchRegistry: DispatchRegistry, sym: Symbol): void {
 		const ids: string[] = [];
 		let di = _instDeclHead.get(sym.instantiatedFrom!) ?? -1;
 		while (di >= 0) {
-			if (sameInstanceArgs(instanceArgsOf(_declNodes[di].resolvedSym!), checked)) ids.push(rowDeclId(di));
+			if (sameInstanceArgs(instanceArgsOf(_declSyms[di]!), checked)) ids.push(rowDeclId(di));
 			di = _instDeclNext[di];
 		}
 		if (ids.length > 0) copies = ids.join("\u001f");
@@ -1177,6 +1185,25 @@ export class StoredReach {
 	ambiguous: int32 = 0;
 	keyOf: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 	declared: HashSet<Symbol> = new HashSet<Symbol>();
+	decls: HashMap<string, HeldDecls> = new HashMap<string, HeldDecls>();
+}
+
+export class HeldDecls {
+	stmts: int32[] = [];
+	names: string[] = [];
+	syms: (Symbol | null)[] = [];
+}
+
+// The declaration rows a module stores for the alive set to read when its analysed tree is not decoded: statement, name and symbol key, in statement order.
+export function topDeclRows(program: Node): string[] {
+	const rows: string[] = [];
+	const stmts = (program.data as ProgramData).programStmts;
+	for (let s = 0; s < stmts.length; s += 1) {
+		const decl = topDecl(stmts[s]);
+		if (decl == null) continue;
+		rows.push(`${s}\t${topDeclName(decl)}\t${decl.resolvedSym != null ? lowerSymKeyOf(decl.resolvedSym!) : "-"}`);
+	}
+	return rows;
 }
 
 let _keySyms = new HashMap<string, Symbol[]>();
@@ -1201,10 +1228,10 @@ function treeSyms(node: Node, out: Symbol[]): void {
 }
 
 function indexRowKeys(dispatchRegistry: DispatchRegistry, programs: Node[], paths: string[], stored: StoredReach): void {
-	for (const decl of _declNodes) {
-		if (decl.resolvedSym == null) continue;
-		stored.declared.add(decl.resolvedSym);
-		noteKeySym(decl.resolvedSym, stored.keyOf);
+	for (const sym of _declSyms) {
+		if (sym == null) continue;
+		stored.declared.add(sym);
+		noteKeySym(sym, stored.keyOf);
 	}
 	const extracted: Symbol[] = [];
 	for (const sym of _rowKeys.keys()) extracted.push(sym);
@@ -1421,7 +1448,7 @@ export function computeAliveSet(
 	_rootFunctions = rootFunctions;
 	let fromRows: AliveSet | null = null;
 	if (stored != null && stored.rows.size > 0 && lowerRowsOn() && !sourceDependenciesOnly && !rootModulesOnly && exportRootModules.length == 0 && imageModules.length == 0) {
-		declIndexBuild(programs, paths);
+		declIndexBuild(programs, paths, stored.decls);
 		fromRows = aliveFromRows(graph, programs, paths, entryPath, isTest, rowModules, stored);
 		if (!stored.walkToo) {
 			if (stored.unresolved > 0) throw new Error(`internal: ${stored.unresolved} keys of the stored reach rows resolve to nothing this build holds (${stored.unresolvedKeys.join("; ")})`);
@@ -1583,6 +1610,7 @@ function takeReachability(): AliveSet {
 	_cellDemanders = new HashMap<string, string[]>();
 	_declHead = new HashMap<string, int32>();
 	_declNodes = [];
+	_declSyms = [];
 	_declNext = [];
 	_declPaths = [];
 	_declWalked = [];
