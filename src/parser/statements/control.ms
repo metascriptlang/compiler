@@ -1,7 +1,7 @@
 // Control Flow Statements - if, while, for, break, continue, return
 
 import { TokenKind, Token } from "../../lexer/token";
-import { Node, NodeKind, DeclKind, StringLiteralData, SwitchCaseData, SwitchStmtData, ForStmtData, createNode, makeLoc } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, DeclKind, StringLiteralData, SwitchCaseData, SwitchStmtData, ForStmtData, createNode, makeLoc } from "../../ast/node";
 import { ParserState, current, advance, peek, isAtEnd, consumeSemicolon, hasPrecedingLineBreak, finishNode, finishAfter, takeTrailingDecls } from "../cursor";
 import { captureOptionalType, getLastTypeExpr, isIdentLike } from "../util";
 import { parseBlockStmt, parseStatement } from "./core";
@@ -110,8 +110,19 @@ function parseForClause(state: ParserState, terminator: TokenKind): NodeResult {
 }
 
 export function parseForStmt(state: ParserState): NodeResult {
+	const awaits = peek(state, 1).kind == TokenKind.Await;
+	const loop = try parseFor(state, awaits);
+	if (awaits) {
+		if (loop.kind != NodeKind.ForOfStmt) return Result.err(`'for await' takes a for-of loop at line ${loop.location.line}`);
+		loop.flags = loop.flags.incl(NodeFlag.WasAsync);
+	}
+	return Result.ok(loop);
+}
+
+function parseFor(state: ParserState, awaits: boolean): NodeResult {
 	const forToken = current(state);
 	advance(state);
+	if (awaits) advance(state);
 	if (current(state).kind != TokenKind.LParen) {
 		return Result.err(`Expected '(' after 'for' at line ${current(state).line}`);
 	}

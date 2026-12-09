@@ -1370,7 +1370,7 @@ function parseClassMember(state: ParserState, isExtern: boolean = false): NodeRe
 	// Regular member: name followed by ( for method, or : / = / ; for property
 	let nameToken = current(state);
 	if (namesIteratorSymbol(state)) {
-		nameToken = iteratorProtocolName(nameToken);
+		nameToken = iteratorProtocolName(state);
 		for (let skip = 0; skip < 4; skip++) advance(state);
 	}
 	if (!isDeclaredMemberName(nameToken)) {
@@ -1592,12 +1592,13 @@ function namesIteratorSymbol(state: ParserState): boolean {
 	return current(state).kind == TokenKind.LBracket
 		&& peek(state, 1).kind == TokenKind.Ident && peek(state, 1).value == "Symbol"
 		&& peek(state, 2).kind == TokenKind.Dot
-		&& peek(state, 3).kind == TokenKind.Ident && peek(state, 3).value == "iterator"
+		&& peek(state, 3).kind == TokenKind.Ident && (peek(state, 3).value == "iterator" || peek(state, 3).value == "asyncIterator")
 		&& peek(state, 4).kind == TokenKind.RBracket;
 }
 
-function iteratorProtocolName(open: Token): Token {
-	const name = createToken(TokenKind.Ident, "toItems", open.line);
+function iteratorProtocolName(state: ParserState): Token {
+	const open = current(state);
+	const name = createToken(TokenKind.Ident, peek(state, 3).value == "asyncIterator" ? "toItemsAsync" : "toItems", open.line);
 	name.column = open.column;
 	name.endLine = open.endLine;
 	name.endColumn = open.endColumn;

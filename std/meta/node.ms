@@ -455,7 +455,7 @@ export enum NodeFlag {
 	ExtCall,      // checker: this CallExpr is an extension method call (UFCS)
 	ExtStatic,   // checker: this extension call or member read is static (no receiver)
 	ExportDefault, // parser: export default declaration
-	WasAsync,      // transform: function was async before asyncDesugar rewrote to generator
+	WasAsync,      // transform: function was async before asyncDesugar rewrote to generator; parser: on a ForOfStmt, written `for await` (the flag set is full at 64 members, so the loop shares this one)
 	ExternC,       // parser: extern interface — type defined in C header, skip codegen emission
 	BoundSym,     // macro bindSym: resolvedSym pre-bound in the macro's module — checker must not re-lookup
 	Converter,    // parser: MacroDecl is a converter — compiler-invoked at settled type boundaries
