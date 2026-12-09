@@ -84,9 +84,13 @@ function viewRef(sym: Symbol, t: Type | null, loc: SourceLocation): Node {
 
 // The push a written `acc.push(value)` binds, in the shape extension lowering gives it, so the element
 // type decides whether the push counts it and a caller after that pass (ternary hoisting) emits it too.
+// It is read from the prelude's extensions, which every module's call resolves against once checking
+// is done, so the answer does not follow the order the prelude's own modules were checked in.
 export function boundPushStmt(acc: Node, value: Node, ctx: TransformContext, loc: SourceLocation): Node {
 	const accT = acc.nodeType != null ? peelTransparentInstance(acc.nodeType) : null;
-	const ext = accT != null ? findFirstMatchingExt(findAllExtensionsByName(ctx.checkerCtx!.extensionRegistry, "push"), accT) : null;
+	const checked = ctx.checkerCtx!;
+	const system = checked.preludeCtx != null ? checked.preludeCtx : checked;
+	const ext = accT != null ? findFirstMatchingExt(findAllExtensionsByName(system.extensionRegistry, "push"), accT) : null;
 	if (ext == null || ext.sym == null) throw new Error(`internal: no push extension takes the '${typeDisplayName(acc.nodeType)}' a spread or rest element fills`);
 	const method = makeMember(acc, "push", loc);
 	method.resolvedSym = ext.sym;
