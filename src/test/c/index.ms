@@ -160,6 +160,7 @@ import "./zipLockstepEmit";
 import "./iterArrowEmit";
 import "./iterRustStyleEmit";
 import "./iterArrowPlacedEmit";
+import "./iterMethodSourceEmit";
 import "./concatSourcesEmit";
 import "./literalTagDispatch";
 import "./templateIntPartEmit";
