@@ -3272,6 +3272,7 @@ function resolveDiscriminatedUnion(ctx: CheckerContext, d: TypeAliasDeclData, al
 
 function variantSymbol(aliasSym: Symbol, body: Type): Symbol {
 	const v = makeSymbol(body.typeName, SymbolKind.TypeAlias, body, false);
+	v.state = SymbolState.Shaped;
 	v.modulePath = aliasSym.modulePath;
 	v.disamb = aliasSym.disamb;
 	v.location = aliasSym.location;
