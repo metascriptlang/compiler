@@ -6,15 +6,13 @@
 // Pass 1 skips context-sensitive args entirely (object literals, arrow
 // functions). Scoring treats them as unconditional Subtype matches.
 //
-// Pass 2 checks context-sensitive args for the first time against the
-// winning candidate's parameter types — they have no prior Sem flag or
-// cached nodeType, so no reset is needed.
-//
-// Per-candidate snapshot/rewind is intentionally NOT done — the alternative
-// approach was tried in the reference and abandoned. Known leakage edge
-// cases are accepted as part of the design.
+// Pass 2 checks each context-sensitive arg against every candidate on a copy (cloneForTrial), so
+// a candidate's rewrite of the arg never reaches the next candidate; the winner's formal then checks
+// the written arg for the first time.
 
 import { ArrayLiteralData, ArrowFunctionData, Node, NodeKind, UnaryExprData } from "../ast/node";
+import { forEachChild } from "../ast/visitor";
+import { cloneNodeForCheck } from "../monomorphize/clone";
 
 // "Context-sensitive" arguments: their inferred type depends on the parameter
 // type they're being checked against. Pass 1
@@ -64,4 +62,15 @@ export function isLiteralTree(arg: Node): boolean {
 		},
 		_ => false,
 	};
+}
+
+export function cloneForTrial(arg: Node): Node {
+	const probe = cloneNodeForCheck(arg);
+	ownParamLocations(probe);
+	return probe;
+}
+
+function ownParamLocations(node: Node): void {
+	if (node.paramLocations != null) node.paramLocations = node.paramLocations.slice(0);
+	forEachChild(node, (child: Node): void => { if (child != null) ownParamLocations(child); });
 }

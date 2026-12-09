@@ -26,7 +26,7 @@ import { bindFromExplicitTypeArgs, explicitTypeArgs, hasExplicitTypeArgs, suppli
 import { markConsumedName, symbolConsumeKey } from "./spawnAffinity";
 import { isNodeWireMetaField } from "../raiser/wire";
 import { isMetaNodeSym } from "../compiler/meta/nodeSym";
-import { isContextSensitive, isLiteralTree } from "./speculate";
+import { isContextSensitive, isLiteralTree, cloneForTrial } from "./speculate";
 import { forEachChild, bodyAwaits } from "../ast/visitor";
 import { ScopeKind, moduleScopeOf, openScope, closeScope, SymbolFlag, findOverloadImpl, hasFlag, hasOverloads, isTypeSymbol, lookupSymbol, makeSymbol, makeSymbolState, markConsumed, setFlag, symbolCarried, parentClassSymOf, enumMemberName, RoutineFlag, routineFlagSet, classDeclNodeOf, builtinKindName } from "./symbol";
 import { isBuiltinDirective } from "./decoratorHelpers";
@@ -5399,9 +5399,10 @@ function rankContextFits(ctx: CheckerContext, callNode: Node, candSyms: Symbol[]
 		if (isNoMatch(scores[ci])) continue;
 		const c = candidates[ci];
 		const formals = winnerFormals(ctx, callNode, candSyms[ci], c, args, argTypes, skipMask, expectedType);
-		if (!contextArgsFit(ctx, args, skipMask, formals.checked, true)) continue;
-		const typed = typedContextArgs(args, argTypes, skipMask);
-		const score = trialScore(c, args, typed, scored);
+		const trial = trialContextArgs(ctx, args, skipMask, formals.checked, argTypes);
+		if (trial == null) continue;
+		const typed = trial.types;
+		const score = trialScore(c, trial.args, typed, scored);
 		while (fitScores.length < ci) fitScores.push(noMatchScore());
 		fitScores.push(score);
 		if (isNoMatch(score)) continue;
@@ -5518,25 +5519,42 @@ function winnerFormals(ctx: CheckerContext, callNode: Node, winnerSym: Symbol, w
 	return { checked, explicit };
 }
 
-// A trial leaves an object literal as written: checking it against a Map formal rewrites the node in
-// place into the call that builds the Map, and the next candidate's formal reads the literal, not the call.
-function contextArgsFit(ctx: CheckerContext, args: Node[], skipMask: boolean[], winnerType: Type, trial: boolean): boolean {
+// A trial checks a copy of each context-sensitive argument, so the argument the winner is checked on
+// has never been rewritten by a candidate it lost to.
+interface ContextTrial {
+	args: Node[];
+	types: Type[];
+}
+
+function trialContextArgs(ctx: CheckerContext, args: Node[], skipMask: boolean[], formal: Type, argTypes: Type[]): ContextTrial | null {
+	const trial: ContextTrial = { args: args.slice(0), types: argTypes.slice(0) };
+	if (formal.kind != TypeKind.Function || formal.typeChildren == null) return trial;
+	for (let ai = 0; ai < args.length && ai < formal.typeChildren.length; ai += 1) {
+		if (!skipMask[ai]) continue;
+		const slot = formal.typeChildren[ai];
+		const mark = ctx.errors.length;
+		const probe = cloneForTrial(args[ai]);
+		callCheckExpr(ctx, probe, slot);
+		const argType = probe.nodeType;
+		const fits = ctx.errors.length == mark && (argType == null || fitsFormal(argType, slot));
+		ctx.errors = ctx.errors.slice(0, mark);
+		if (!fits) return null;
+		trial.args[ai] = probe;
+		trial.types[ai] = withBodyReturn(probe, argType!);
+	}
+	return trial;
+}
+
+function contextArgsFit(ctx: CheckerContext, args: Node[], skipMask: boolean[], winnerType: Type): boolean {
 	if (winnerType.kind != TypeKind.Function || winnerType.typeChildren == null) return true;
 	for (let ai = 0; ai < args.length && ai < winnerType.typeChildren.length; ai += 1) {
 		if (!skipMask[ai]) continue;
 		const formal = winnerType.typeChildren[ai];
 		const mark = ctx.errors.length;
-		const written = args[ai].kind;
-		const writtenData = args[ai].data;
 		clearCheckerState(args[ai]);
 		callCheckExpr(ctx, args[ai], formal);
 		const argType = args[ai].nodeType;
-		const fits = ctx.errors.length == mark && (argType == null || fitsFormal(argType, formal));
-		if (trial && written == NodeKind.ObjectLiteral && args[ai].kind != written) {
-			args[ai].kind = written;
-			args[ai].data = writtenData;
-		}
-		if (!fits) {
+		if (ctx.errors.length > mark || (argType != null && !fitsFormal(argType, formal))) {
 			ctx.errors = ctx.errors.slice(0, mark);
 			return false;
 		}
@@ -5734,7 +5752,7 @@ function resolveOverloadCall(ctx: CheckerContext, primary: Symbol, callNode: Nod
 		if (pick.index >= 0) {
 			bestIdx = pick.index;
 			formals = winnerFormals(ctx, callNode, candSyms[bestIdx], candidates[bestIdx], args, argTypes, skipMask, expectedType);
-			contextArgsFit(ctx, args, skipMask, formals.checked, false);
+			contextArgsFit(ctx, args, skipMask, formals.checked);
 			settled = true;
 		}
 	}
@@ -6124,8 +6142,8 @@ function mostSpecificGenericExt(exts: ExtensionMethod[]): int32 {
 }
 
 function rankExtensionOverloads(ctx: CheckerContext, exts: ExtensionMethod[], candidates: Type[], args: Node[], argTypes: Type[],
-	scopeDepths: number[], recvRelations: TypeRelation[], objType: Type | null, skipMask: boolean[], rejected: boolean[], typedPer: Type[][] | null = null): number {
-	let idx = resolveExtensionOverloadIdx(ctx, candidates, args, argTypes, scopeDepths, recvRelations, exts, skipMask, rejected, typedPer);
+	scopeDepths: number[], recvRelations: TypeRelation[], objType: Type | null, skipMask: boolean[], rejected: boolean[], trials: ContextTrial[] | null = null): number {
+	let idx = resolveExtensionOverloadIdx(ctx, candidates, args, argTypes, scopeDepths, recvRelations, exts, skipMask, rejected, trials);
 	if (idx == -2) {
 		// Tiebreaker: an exact receiver beats a widening one — `this uint8[]`
 		// wins over `this number[]` on a uint8[] object instead of tying.
@@ -6270,20 +6288,21 @@ function resolveExtensionOverloadCall(ctx: CheckerContext, exts: ExtensionMethod
 	}
 	let settled = false;
 	if (idx != -1 && skipMask.includes(true)) {
-		const typedPer: Type[][] = [];
+		const trials: ContextTrial[] = [];
 		const unfit = rejected.slice(0);
 		for (let ci = 0; ci < candidates.length; ci += 1) {
-			if (!unfit[ci] && contextArgsFit(ctx, args, skipMask, contextFormals[ci], true)) typedPer.push(typedContextArgs(args, argTypes, skipMask));
-			else { unfit[ci] = true; typedPer.push(argTypes); }
+			const trial = unfit[ci] ? null : trialContextArgs(ctx, args, skipMask, contextFormals[ci], argTypes);
+			if (trial != null) trials.push(trial);
+			else { unfit[ci] = true; trials.push({ args, types: argTypes }); }
 		}
-		const fitIdx = rankExtensionOverloads(ctx, exts, candidates, args, argTypes, scopeDepths, recvRelations, objType, allScored(skipMask), unfit, typedPer);
+		const fitIdx = rankExtensionOverloads(ctx, exts, candidates, args, argTypes, scopeDepths, recvRelations, objType, allScored(skipMask), unfit, trials);
 		if (fitIdx == -2) {
 			addError(ctx, "Ambiguous call to overloaded extension method '" + methodName + "' — " + ANNOTATE_CONTEXT_ARG, callNode.location.line, callNode.location.column);
 			return getReturnType(candidates[0]);
 		}
 		if (fitIdx >= 0) {
 			idx = fitIdx;
-			contextArgsFit(ctx, args, skipMask, contextFormals[idx], false);
+			contextArgsFit(ctx, args, skipMask, contextFormals[idx]);
 			settled = true;
 		}
 	}
@@ -6415,14 +6434,6 @@ function upcastReceiver(callNode: Node, instType: Type | null): void {
 	if (upcast != null as unknown as Node) me.object = upcast;
 }
 
-function typedContextArgs(args: Node[], argTypes: Type[], skipMask: boolean[]): Type[] {
-	const typed = argTypes.slice(0);
-	for (let ai = 0; ai < skipMask.length; ai += 1) {
-		if (skipMask[ai]) typed[ai] = withBodyReturn(args[ai], args[ai].nodeType!);
-	}
-	return typed;
-}
-
 // An expression-bodied arrow checked against a `void` callback drops its value; it ranks
 // with the type its body gives, so `(v) => v + 1` relates to `(v) => U` and not to `(v) => void`.
 function withBodyReturn(arg: Node, typed: Type): Type {
@@ -6505,7 +6516,7 @@ function strippedReceiverRelation(recvT: Type, objT: Type): TypeRelation {
 }
 
 function resolveExtensionOverloadIdx(ctx: CheckerContext, candidates: Type[], args: Node[],
-	argTypes: Type[], scopeDepths: number[], recvRelations: TypeRelation[], exts: ExtensionMethod[], skipMask: boolean[], rejected: boolean[], typedPer: Type[][] | null = null): number {
+	argTypes: Type[], scopeDepths: number[], recvRelations: TypeRelation[], exts: ExtensionMethod[], skipMask: boolean[], rejected: boolean[], trials: ContextTrial[] | null = null): number {
 	let bestIdx = -1;
 	let bestScore = emptyCandidateScore();
 	let ambiguous = false;
@@ -6514,8 +6525,8 @@ function resolveExtensionOverloadIdx(ctx: CheckerContext, candidates: Type[], ar
 	let i = 0;
 	while (i < candidates.length) {
 		if (candidates[i].kind != TypeKind.Function || rejected[i]) { i = i + 1; continue; }
-		const at = typedPer != null ? typedPer[i] : argTypes;
-		const score = trialScore(candidates[i], args, at, skipMask);
+		const at = trials != null ? trials[i].types : argTypes;
+		const score = trialScore(candidates[i], trials != null ? trials[i].args : args, at, skipMask);
 		if (isNoMatch(score)) { i = i + 1; continue; }
 		if (i < recvRelations.length) countRelation(score, recvRelations[i]);
 		if (i < scopeDepths.length) {
