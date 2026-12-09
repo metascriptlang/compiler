@@ -314,6 +314,31 @@ function claimsLoopThread(targetOs: string): boolean {
 	return targetOs != "solana" && targetOs != "bare" && targetOs != "wasm" && targetOs != "emcc";
 }
 
+// A shared library runs its own init when the loader maps it (`MS_LIB_SELF_INIT`, set for `--app=lib`).
+// The load-time function holds a static copy of MsMain's body, because a call through the exported
+// `MsMain` binds to an executable's own `MsMain`.
+function emitLibrarySelfInit(b: Builder, targetOs: string, mainBody: string[]): void {
+	addLine(b, "#ifdef MS_LIB_SELF_INIT");
+	if (targetOs == "windows") {
+		addLine(b, "BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fwdreason, LPVOID lpvReserved) {");
+		addLine(b, "  if (fwdreason == DLL_PROCESS_ATTACH) {");
+		for (const line of mainBody) addLine(b, `  ${line}`);
+		addLine(b, "  }");
+		addLine(b, "  return 1;");
+	} else {
+		addLine(b, "__attribute__((constructor)) static void MsMainInit(void) {");
+		for (const line of mainBody) addLine(b, line);
+	}
+	addLine(b, "}");
+	addLine(b, "#endif");
+	addNewline(b);
+}
+
+// Targets with no program loader, and mobile hosts that own the entry, never self-initialise.
+function loadsLibraryItself(targetOs: string): boolean {
+	return targetOs != "solana" && targetOs != "bare" && targetOs != "wasm" && targetOs != "emcc" && targetOs != "ios" && targetOs != "android";
+}
+
 export function genProjectDispatcher(
 	modulePaths: string[],
 	entryPath: string,
@@ -344,6 +369,8 @@ export function genProjectDispatcher(
 		addLine(b, "#include \"runtime/core/system.h\"");
 	}
 	if (targetOs == "solana") addLine(b, "#include \"runtime/solana/solana.h\"");
+	const loadsItself = noMain && loadsLibraryItself(targetOs);
+	if (loadsItself && targetOs == "windows") addLine(b, "#ifdef MS_LIB_SELF_INIT\n#include <windows.h>\n#endif");
 	addNewline(b);
 
 	// Forward declarations for all module init functions
@@ -392,17 +419,16 @@ export function genProjectDispatcher(
 	addNewline(b);
 
 	// MsMain — exposed for targets where user provides own entry point
+	const mainBody: string[] = [];
+	if (claimsLoopThread(targetOs) && !manualMemory) mainBody.push("  msClaimLoopThread();");
+	for (const line of ["  MsPreMainInner();", "  MsMainInner();", "  msTestErrorFlag();", "#ifdef MS_DRC_LEDGER", "  msOrcCollect();", "#endif"]) mainBody.push(line);
 	if (targetOs == "solana") addLine(b, "#ifdef MS_SOL_MAIN_NOINLINE\n__attribute__((noinline))\n#endif");
 	addLine(b, "MS_LIB_EXPORT void MsMain(void) {");
-	if (claimsLoopThread(targetOs) && !manualMemory) addLine(b, "  msClaimLoopThread();");
-	addLine(b, "  MsPreMainInner();");
-	addLine(b, "  MsMainInner();");
-	addLine(b, "  msTestErrorFlag();");
-	addLine(b, "#ifdef MS_DRC_LEDGER");
-	addLine(b, "  msOrcCollect();");
-	addLine(b, "#endif");
+	for (const line of mainBody) addLine(b, line);
 	addLine(b, "}");
 	addNewline(b);
+
+	if (loadsItself) emitLibrarySelfInit(b, targetOs, mainBody);
 
 	addLine(b, "MS_LIB_EXPORT void MsDestroyGlobals(void) {");
 	b.indent += 1;
@@ -690,6 +716,23 @@ test "dispatcher destroys globals after the drain, entry module first then depen
 	assert out.indexOf("msReportOrphanFailures()") < out.indexOf("  MsDestroyGlobals();");
 	const lib = genProjectDispatcher(paths, entry.modulePath, "", true, [dep, mid, quiet, entry]);
 	assert lib.indexOf("void MsDestroyGlobals(void) {") >= 0 && lib.indexOf("int main") < 0;
+}
+
+test "a library output holds a load-time init that calls the static init, only on a target with a loader" {
+	const entry = new CModuleOutput();
+	entry.modulePath = "test/entry";
+	entry.hasInit = true;
+	const ctor = genProjectDispatcher([entry.modulePath], entry.modulePath, "linux", true, [entry]);
+	const at = ctor.indexOf("__attribute__((constructor)) static void MsMainInit(void) {");
+	assert at > ctor.indexOf("#ifdef MS_LIB_SELF_INIT"), ctor;
+	assert ctor.indexOf("  MsMainInner();", at) > at && ctor.indexOf("DllMain") < 0, ctor;
+	const dll = genProjectDispatcher([entry.modulePath], entry.modulePath, "windows", true, [entry]);
+	assert dll.indexOf("DWORD fwdreason") > 0 && dll.indexOf("fwdreason == DLL_PROCESS_ATTACH") > 0 && dll.indexOf("constructor") < 0, dll;
+	for (const os of ["wasm", "emcc", "bare", "solana", "ios", "android"]) {
+		const out = genProjectDispatcher([entry.modulePath], entry.modulePath, os, true, [entry]);
+		assert out.indexOf("MS_LIB_SELF_INIT") < 0, os;
+	}
+	assert genProjectDispatcher([entry.modulePath], entry.modulePath, "linux", false, [entry]).indexOf("MS_LIB_SELF_INIT") < 0;
 }
 
 test "headers include stdint" {

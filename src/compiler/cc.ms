@@ -787,6 +787,7 @@ export function cliCompileFlags(opts: CliOptions): string {
 	flags = appendFlag(flags, "-fdata-sections");
 	flags = appendFlag(flags, "-ffunction-sections");
 	if (!opts.isHcr && (opts.appMode == "lib" || opts.appMode == "staticlib")) flags = appendFlag(flags, LIBRARY_HIDES_INTERNALS);
+	if (!opts.isHcr && opts.appMode == "lib") flags = appendFlag(flags, "-DMS_LIB_SELF_INIT");
 	flags = appendFlag(flags, stripUnwindFlags(opts));
 	// LTO strategy — emitted into the compile flags, which also flow to the link
 	// command (allLink = cliLinkFlags(allFlags)); thin bitcode + -flto=thin at
