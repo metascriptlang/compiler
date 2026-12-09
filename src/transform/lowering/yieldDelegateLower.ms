@@ -1,7 +1,8 @@
 // Yield-delegate lowering — `yield* e;` becomes `for (const t of e) { yield t; }`, the reference's idiom for
 // delegating from a closure iterator. It runs before for-of lowering and the generator split, so the split
 // sees only a for-of and a plain yield. A string delegate yields each character as a one-character string.
-// JS keeps its native `yield*`.
+// JS keeps its native `yield*` except for a delegate that is a SendingIterator, which the host's `yield*` cannot
+// step: a hand-written one is no host iterable, and the host starts any delegate with `undefined`.
 // A delegate's return value is not carried: the checker refuses reading `yield*` as a value. A delegate
 // that is a SendingIterator is stepped by hand instead, so each value the outer next() sends reaches the
 // delegate's next(), and the delegate is closed when the outer generator is closed at that yield.
@@ -24,6 +25,7 @@ export function lowerYieldDelegate(program: Node, ctx: TransformContext): Node {
 		if (node.kind != NodeKind.ExprStmt) return node;
 		const expr = (node.data as ExprStmtData).expr;
 		if (expr.kind != NodeKind.YieldExpr || !(expr.data as YieldExprData).isDelegate) return node;
+		if (ctx.jsBackend && sendingIteratorSent((expr.data as YieldExprData).yieldArg.nodeType) == null) return node;
 		return delegateLoop(node, expr, ctx);
 	};
 	return visit(program);

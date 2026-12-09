@@ -297,10 +297,8 @@ function transformProgramBody(head: TransformHead, asyncModuleBody: boolean): No
 	bindCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
 	flowMark();
 	let result = head.program;
-	if (!jsBackend) {
-		if (runs(result, ctx, fact(ModuleFact.Generator), "pass.lowerYieldDelegate")) result = lowerYieldDelegate(result, ctx);
-		flowLap("pass.lowerYieldDelegate");
-	}
+	if (runs(result, ctx, fact(ModuleFact.Generator), "pass.lowerYieldDelegate")) result = lowerYieldDelegate(result, ctx);
+	flowLap("pass.lowerYieldDelegate");
 	result = lowerIterInline(result, ctx);
 	flowLap("pass.lowerIterInline");
 	if (!jsBackend) { result = lowerLambdaLeafCalls(result); flowLap("pass.lowerLambdaLeafCalls"); }
