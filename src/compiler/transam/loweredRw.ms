@@ -8,6 +8,8 @@ import {
 	snapMoved, noteMinter, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, unitModuleKey, loweredSourceDigest, loweredReadRows,
 } from "./lowered";
 
+import { flowStart, flowStop } from "../flows";
+
 // Partial hits before analysis (MSC_LOWER_UNITS_MODE=rw): a module whose unit is valid is loaded in place of its transform head and tail.
 
 export class RwState {
@@ -242,7 +244,9 @@ export function rwFlush(rw: RwState, byPath: HashMap<string, string>): void {
 	const stubbed = new HashSet<string>();
 	for (const modPath of rw.stubs.keys()) stubbed.add(unitModuleKey(modPath));
 	for (const modPath of written) {
+		const fMoved = flowStart();
 		const moved = snapMoved(rw.snaps.get(modPath)!);
+		flowStop("flush.moved", fMoved);
 		let why = moved.refusal == "" ? "" : `a symbol or type moved after its tail (${moved.refusal})`;
 		if (why == "") {
 			for (const owner of unitOwners(rw.units.get(modPath)!)) {
@@ -258,7 +262,9 @@ export function rwFlush(rw: RwState, byPath: HashMap<string, string>): void {
 			continue;
 		}
 		const text = rw.units.get(modPath)!;
+		const fWrite = flowStart();
 		writeStageT(rw.dir, modPath, rw.keys.get(modPath)!, moved.rows.length == 0 ? text : `${text}\n${moved.rows.join("\n")}`);
+		flowStop("flush.write", fWrite);
 		rw.written += 1;
 	}
 	for (const modPath of rw.stubs.keys()) writeStageT(rw.dir, modPath, rw.keys.get(modPath)!, rw.stubs.get(modPath)!);

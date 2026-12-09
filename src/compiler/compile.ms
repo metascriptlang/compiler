@@ -4850,6 +4850,7 @@ resetLiftedOps();
 	// before the module's transform/lower runs, and no module's output depends on its importers.
 	const checkedMods: { program: Node, ctx: CheckerContext, modPath: string, source: string }[] = [];
 	const programByPath: HashMap<string, Node> = new HashMap<string, Node>();
+	const fA1 = flowStart();
 	for (const modPath of graph.loadOrder) {
 		const mod = findModule(graph, modPath);
 		if (mod == null) {
@@ -4900,6 +4901,7 @@ resetLiftedOps();
 	}
 	retainCheckedInstances(checkedModCtxs(checkedMods));
 	const instancesByOwner = routeInstances(routeOrder, (path: string): Node | null => programByPath.has(path) ? programByPath.get(path) : null, !session.keep, homes);
+	flowStop("a1.route", fA1);
 
 	// Phase A2 — validate → transform every module, then analyze → lower every module, so a callee is lowered before any caller is analyzed (instances now placed).
 	for (let i = 0; i < hcrModulePaths.length; i += 1) {
@@ -5026,6 +5028,7 @@ resetLiftedOps();
 	};
 	const oracleUnitKey = (cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }, closure: HashSet<string>): string => lowerDigest(unitKeyTextOf(cm, closure));
 	if (unitsMode == "rw") {
+		const fPlan = flowStart();
 		rw = rwOpen(loweredUnitsDir(), loweredConfigText(opts), compilerStamp());
 		recordLowerTurns(true);
 		const fps = new HashMap<string, string>();
@@ -5049,6 +5052,7 @@ resetLiftedOps();
 		const homedOps: Symbol[] = [];
 		for (const sym of checkerOps.syms) if (rwCtxOf.has(sym.modulePath)) homedOps.push(sym);
 		homeCheckerOps(rw.reg, homedOps);
+		flowStop("a.rw.plan", fPlan);
 	}
 	const freshHomes = aMode == "check" && stageAWrites ? new LoweredHomes() : null;
 	const overridesNow = (key: string): string | null => {
@@ -5068,10 +5072,12 @@ resetLiftedOps();
 	};
 	let rwRegistryStart: int32 = -1;
 	if (rw != null) {
+		const fProbe = flowStart();
 		const raws = new HashMap<string, string>();
 		for (const cm of checkedMods) raws.set(cm.modPath, cm.source);
 		rwProbeAll(rw, rwOrder, raws, asyncBodies, rwClosures, overridesNow, rwCtorBound);
 		rwRegistryStart = dispatchRegistryVersion(graph.dispatchRegistry);
+		flowStop("a.rw.probe", fProbe);
 	}
 	const closures = new HashMap<string, HashSet<string>>();
 	const opClosureOf = (path: string): HashSet<string> => {
@@ -5115,15 +5121,20 @@ resetLiftedOps();
 			return;
 		}
 		const tailCap = rwCaptures.get(tailPath);
+		const fTailCap = flowStart();
 		if (tailCap != null) {
 			tailCap.census = loweredCensus(graph.dispatchRegistry);
 			tailCap.duMark = duVariantMark();
 			tailCap.textMark = routineFlagTextMark();
 		}
 		if (tailCap != null) mintJournalOpen();
+		flowStop("a.rw.capture", fTailCap);
 		st.tree = transformTailA2(tailCm.ctx, st.job);
+		const fTailDecls = flowStart();
 		noteUnitDecls(liftTables, tailPath, st.tree);
+		flowStop("a.unitDecls", fTailDecls);
 		if (tailCap != null) {
+			const fTailPub = flowStart();
 			for (const row of mintJournalTake()) tailCap.pub.mints.push(row);
 			const moved = tailCap.moved;
 			for (const m of loweredCensusTables(tailCap.census, loweredCensus(graph.dispatchRegistry), true)) if (!moved.includes(m)) moved.push(m);
@@ -5142,8 +5153,11 @@ resetLiftedOps();
 				const dirty = nativeCtxDirty(st.job.nativeCtx!);
 				if (refusal == "" && dirty != "") refusal = `its native context holds ${dirty}`;
 				for (const op of st.job.transformOps) noteMinter(rw.reg, op.sym, tailPath);
+				flowStop("a.rw.capture", fTailPub);
+				const fTEnc = flowStart();
 				rwEncode(rw, tailPath, tailCm.source, st.tree, tailCm.ctx, tailCap.pub, refusal);
-			}
+				flowStop("a.t.encode", fTEnc);
+			} else flowStop("a.rw.capture", fTailPub);
 		}
 	};
 	let tailCursor = 0;
@@ -5227,6 +5241,7 @@ resetLiftedOps();
 			leaveModuleOps();
 		} else {
 			if (rw != null) {
+				const fLoad = flowStart();
 				const verdict = rwLoad(rw, modPath, ctx, (kind: string, key: string): string => kind == "hookOp" ? sharedOpRead(key) : offerReadNow(kind, key, modPath, job.opClosure));
 				if (verdict.loaded) {
 					const pub = verdict.pub!;
@@ -5254,6 +5269,7 @@ resetLiftedOps();
 					rwLoaded.set(modPath, verdict);
 					staged.push({ at, job, tree: program });
 					headedMods.add(modPath);
+					flowStop("a.rw.load", fLoad);
 					advanceTails();
 					continue;
 				}
@@ -5261,7 +5277,9 @@ resetLiftedOps();
 				rwNotLoaded.set(modPath, verdict.reason);
 				rw.listing.push(`lowered unit: transformed ${modPath} (${verdict.reason}${verdict.detail != "" ? "; " + verdict.detail : ""})`);
 				rw.transformed += 1;
+				flowStop("a.rw.load", fLoad);
 			}
+			const fCap = flowStart();
 			if (capturing) {
 				const cap = new RwCapture();
 				cap.sensitive = rwSensitive(program, ctx);
@@ -5274,8 +5292,10 @@ resetLiftedOps();
 				mintJournalOpen();
 			}
 			if (capturing || unitsMode == "write") ctxBeforeHead.set(modPath, loweredCtxTexts(ctx));
+			flowStop("a.rw.capture", fCap);
 			transformHeadA2(program, ctx, job);
 			leaveModuleOps();
+			const fCapHead = flowStart();
 			if (capturing) {
 				const cap = rwCaptures.get(modPath)!;
 				cap.pub.mints = mintJournalTake();
@@ -5301,6 +5321,7 @@ resetLiftedOps();
 				}
 				if (rw != null) for (const op of job.headOps) noteMinter(rw.reg, op.sym, modPath);
 			}
+			flowStop("a.rw.capture", fCapHead);
 			staged.push({ at, job, tree: program });
 			headedMods.add(modPath);
 			advanceTails();
@@ -5311,7 +5332,9 @@ resetLiftedOps();
 		if (rw != null) {
 			const byPath = new HashMap<string, string>();
 			for (const cm of checkedMods) byPath.set(cm.modPath, cm.source);
+			const fFlush = flowStart();
 			rwFlush(rw, byPath);
+			flowStop("a.rw.flush", fFlush);
 			if (rw.loaded > 0 && dispatchRegistryVersion(graph.dispatchRegistry) != rwRegistryStart) throw new Error("internal: a module lowered in this build changed the dispatch registry after the loaded modules read it");
 			if (opts.showTime) console.log(`    ${rwLine(rw)}`);
 			if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of rw.listing) console.log(line);
@@ -5346,10 +5369,13 @@ resetLiftedOps();
 		}
 	}
 
+	const fUnitDecls = flowStart();
 	if (unitBuild) for (const st of staged) noteUnitDecls(writeTables, st.job.modPath, st.tree);
+	flowStop("a.unitDecls", fUnitDecls);
 	writeTables.needsProgramFacts = unitBuild && gcModeOf(opts.gcMode) == GcMode.Drc;
 	if (lowerReadsOn() && unitsMode != "load" && !session.keep) beginBodyDigests(aMode == "check");
 	let hooksWalked = false;
+	const fHooks = flowStart();
 	if (unitsMode != "load" && !session.keep) {
 		hooksWalked = true;
 		const hookTrees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
@@ -5357,6 +5383,7 @@ resetLiftedOps();
 		const hookOwners = noteHookDecls(hookTrees, hookPaths);
 		if (unitsMode == "rw") dropNonOwnedHooks(hookTrees, hookPaths, hookOwners);
 	}
+	flowStop("a.hooks", fHooks);
 	const passesWalked = unitsMode != "load" && !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc;
 	const trees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
 	const unitPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
@@ -5458,7 +5485,9 @@ resetLiftedOps();
 			made.ctx = cm.ctx;
 			const heldUnit = rwLoaded.get(modPath);
 			const base = heldUnit != null ? heldUnit.pub!.pub : rwCaptures.get(modPath)!.pub;
+			const fPub = flowStart();
 			made.pub = analysedPub(base, tailMarks.get(modPath)!, job, heldUnit != null, modPath, cm.ctx, ctxBeforeHead.get(modPath)!, fsAsyncHits);
+			flowStop("a.reuse.pub", fPub);
 			const fEnc = flowStart();
 			encodeAnalysedAt(reuse!, made, rw!.reg);
 			flowStop("a.reuse.encode", fEnc);

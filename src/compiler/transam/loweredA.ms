@@ -983,10 +983,16 @@ function encodeAnalysedUnit(m: LoweredAToWrite, reg: LoweredHomes, named: Lowere
 	const out = new AEncoded();
 	const refs = new LoweredRefs();
 	out.body = encodeLowered(m.modPath, m.tree, m.ctx, reg, m.pub, null, null, refs, named);
+	let f = flowStart();
 	out.owners = ownerRows(refs);
 	out.items = itemRows(refs);
+	flowStop("enc.a.refs", f);
+	f = flowStart();
 	out.id = loweredTextId(out.body);
+	flowStop("enc.a.id", f);
+	f = flowStart();
 	out.treeDigest = lowerDigest(loweredTreeText(m.tree));
+	flowStop("enc.a.treeDigest", f);
 	out.pub = m.pub;
 	return out;
 }

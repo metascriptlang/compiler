@@ -424,6 +424,7 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 	w.lowered = true;
 	w.symClaims = reg.symClaims;
 	w.typeClaims = reg.typeClaims;
+	let fEnc = flowStart();
 	w.enqNode(tree);
 	if (pub != null) for (const op of pub.ops) w.enqSym(op.sym, false);
 	if (pub != null) for (const bodies of pub.offers.bodies) for (const body of bodies) w.enqNode(body);
@@ -455,6 +456,8 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 	}
 	if (pub != null) for (const g of pub.factGlobals) w.enqSym(g, false);
 	w.closeOver();
+	flowStop(stageT ? "enc.t.closeOver" : "enc.a.closeOver", fEnc);
+	fEnc = flowStart();
 	const frames: InlineFrame[] = [];
 	for (const n of w.nodes) collectFrames(frames, w.frameIdx, n.inlineFrame);
 	const cache = ctx.table.identCache;
@@ -535,6 +538,8 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 			}
 		}
 	}
+	flowStop(stageT ? "enc.t.claims" : "enc.a.claims", fEnc);
+	fEnc = flowStart();
 	o.emitting = true;
 	const full = pub != null && pub.full;
 	o.lines = [stageT ? LOWERED_T_MAGIC : full ? LOWERED_FULL_MAGIC : LOWERED_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`];
@@ -560,6 +565,8 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 		o.lines.push(`F\t${i}\t${escapeP(f.name)}\t${f.parent == null ? -1 : w.frameIdx.get(f.parent!)!}\t${f.callLine}`);
 	}
 	w.emitObjectRows(o.lines);
+	flowStop(stageT ? "enc.t.objects" : "enc.a.objects", fEnc);
+	fEnc = flowStart();
 	let namedTypes = 0;
 	for (const line of o.lines) if (line.startsWith("L\t")) namedTypes += 1;
 	const wellKnown = new HashSet<Type>();
@@ -648,9 +655,13 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 		o.putTexts(out.claimedSymNames);
 		o.end();
 	}
+	flowStop(stageT ? "enc.t.names" : "enc.a.names", fEnc);
+	fEnc = flowStart();
 	o.begin("p");
 	o.putNode(tree);
 	o.end();
+	flowStop(stageT ? "enc.t.tree" : "enc.a.tree", fEnc);
+	fEnc = flowStart();
 	if (pub != null) putPub(o, pub);
 	if (stageT || full) {
 		o.begin("u");
@@ -753,6 +764,8 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 	o.begin(".");
 	o.end();
 	if (o.problem != "") throw new Error(`internal: lowered tree of ${modPath} cannot be written: ${o.problem}`);
+	flowStop(stageT ? "enc.t.pub" : "enc.a.pub", fEnc);
+	fEnc = flowStart();
 	for (let k = 0; k < out.claimedSyms.length; k += 1) {
 		const i = out.claimedSyms[k];
 		const name = out.claimedSymNames[k];
@@ -805,7 +818,11 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 			snap.shapeOps.push(t.attachedOps.slice());
 		}
 	}
-	return o.lines.join("\n");
+	flowStop(stageT ? "enc.t.home" : "enc.a.home", fEnc);
+	fEnc = flowStart();
+	const text = o.lines.join("\n");
+	flowStop(stageT ? "enc.t.join" : "enc.a.join", fEnc);
+	return text;
 }
 
 function claimSymAt(o: UnitOut, s: Symbol): int32 {
