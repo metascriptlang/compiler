@@ -12,7 +12,7 @@
 // The then, catch and finally callbacks call the user's handler there too, inside a try. Runtime
 // behaviour: corpus `promiseHandlerThrowShapes`, `rejectionReasonIsAnError`, `promiseErrorSharedByFinally`.
 
-import { execFileResult, cwd, env, platform } from "std/process";
+import { execFileResult, cwd, env } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
 
 const PORTED = ["msSchedWakeRegister", "msSchedWakeUnregisterEngine", "msOnThreadDestruction", "msArmDeferredRelease",
@@ -66,35 +66,21 @@ test "poolIsStd: the kept pool C defines none of them and holds none of their st
 const GROUP = ["msAwaitGroupInit", "msAwaitGroupFree", "msAwaitGroupCompleteSlot", "msAwaitGroupFailSlot", "msAwaitGroupCheckFailed",
 	"msAwaitGroupBlocking", "msAwaitGroupBlockingWithDeadline", "msAwaitGroupExpire", "msAwaitGroupArmDeadline", "msAwaitGroupDisarmDeadline"];
 const SLOT = ["msAwaitSlotCreate", "msAwaitSlotRelease"];
-const GROUP_GUARD_OPEN = "#ifdef _WIN32\nmsAwaitGroup* msAwaitGroupInit";
-const GROUP_GUARD_CLOSE = "#endif /* _WIN32 */";
 const TIMER_PAIR = ["msAwaitGroupArmDeadline", "msAwaitGroupDisarmDeadline"];
-
-function without(text: string, open: string, close: string): string {
-	const from = text.indexOf(open);
-	if (from < 0) return "error: no `" + open + "` in runtime/promise/awaitGroup.c";
-	const to = text.indexOf(close, from);
-	if (to < 0) return "error: no `" + close + "` in runtime/promise/awaitGroup.c";
-	return text.slice(0, from) + text.slice(to + close.length);
-}
 
 test "poolIsStd: the std module's C defines the await group and the slot pool" {
 	const c = moduleC("ZpromiseZawaitU47roupOcms.c", SPAWN_PROGRAM);
 	assert !c.startsWith("error:"), c;
 	for (const name of SLOT) assert definesIn(c, name), `${name} is not defined by std/core/promise/awaitGroup.cms`;
-	if (platform != "windows") {
-		for (const name of GROUP) assert definesIn(c, name), `${name} is not defined by std/core/promise/awaitGroup.cms`;
-	}
+	for (const name of GROUP) assert definesIn(c, name), `${name} is not defined by std/core/promise/awaitGroup.cms`;
 	assert c.contains("slotPool__"), "the slot pool is not a thread-local of std/core/promise/awaitGroup.cms";
 }
 
-test "poolIsStd: the kept await-group C defines the group only for Windows and the slot pool for no target" {
+test "poolIsStd: the kept await-group C defines neither the group nor the slot pool for any target" {
 	const kept = readFile(`${cwd()}/runtime/promise/awaitGroup.c`);
 	assert kept.ok;
 	const text = kept.ok ? kept.value : "";
-	const rest = without(text, GROUP_GUARD_OPEN, GROUP_GUARD_CLOSE);
-	assert !rest.startsWith("error:"), rest;
-	for (const name of GROUP) assert !definesIn(rest, name), `${name} is defined by runtime/promise/awaitGroup.c outside the Windows guard`;
+	for (const name of GROUP) assert !definesIn(text, name), `${name} is still defined by runtime/promise/awaitGroup.c`;
 	for (const name of SLOT) assert !definesIn(text, name), `${name} is still defined by runtime/promise/awaitGroup.c`;
 	assert !text.contains("msSlotPool"), "the slot pool is left in runtime/promise/awaitGroup.c";
 	assert !text.contains("MSOS_WASM") && !text.contains("MSOS_EMCC"), "runtime/promise/awaitGroup.c still names a wasm target";
