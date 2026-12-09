@@ -4009,7 +4009,7 @@ function checkArrayAccess(ctx: CheckerContext, node: Node, expectedType: Type | 
 			node.nodeType = errorType(); return;
 		}
 		if (!declaresSubscript(ctx, arrType, "[]")) {
-			addError(ctx, "type '" + typeDisplayName(subscriptRecv) + "' has no '[]' operator", node.location.line, node.location.column);
+			addError(ctx, "type '" + typeDisplayName(subscriptRecv) + "' has no '[]' operator" + collectHint(ctx, subscriptRecv, "[]"), node.location.line, node.location.column);
 			node.nodeType = errorType(); return;
 		}
 		const sargs: Node[] = [];
@@ -4020,7 +4020,7 @@ function checkArrayAccess(ctx: CheckerContext, node: Node, expectedType: Type | 
 	if (isArrayType(arrType) && accessByKey(ctx, node, d, arrType, expectedType)) return;
 	if (subscriptRecv != null && !hasGenericParams(subscriptRecv)
 			&& (subscriptRecv.kind == TypeKind.Struct || subscriptRecv.kind == TypeKind.Boolean || isNumeric(subscriptRecv))) {
-		addError(ctx, "type '" + typeDisplayName(subscriptRecv) + "' has no '[]' operator", node.location.line, node.location.column);
+		addError(ctx, "type '" + typeDisplayName(subscriptRecv) + "' has no '[]' operator" + collectHint(ctx, subscriptRecv, "[]"), node.location.line, node.location.column);
 		node.nodeType = errorType(); return;
 	}
 	// reference array: deref Ref<Array> so element-type + nativeLower/codegen see the value array
@@ -4082,7 +4082,7 @@ function checkArrayAccess(ctx: CheckerContext, node: Node, expectedType: Type | 
 		accessType = getElementType(arrType);
 	}
 	if (isUnresolvedType(accessType) && !isSliceSource(arrType) && arrType.kind != TypeKind.Ptr && !mapSubscript) {
-		addError(ctx, "type '" + typeDisplayName(arrType) + "' has no '[]' operator", node.location.line, node.location.column);
+		addError(ctx, "type '" + typeDisplayName(arrType) + "' has no '[]' operator" + collectHint(ctx, arrType, "[]"), node.location.line, node.location.column);
 		node.nodeType = errorType(); return;
 	}
 	node.nodeType = accessType;
@@ -5475,7 +5475,7 @@ function processEmitInterpolation(ctx: CheckerContext, node: Node): void {
 // ===== JSON Typed Specialization (reference-aligned: generate + check during sem) =====
 
 import { clearCheckerState, instantiateClassConstructor, pickBodyCtx, literalFieldInitializer, instantiateParentClass, declaresUserHook, lookupInstanceHook } from "./instantiate";
-import { readSignatureReturn, iterateSpreadSource, adoptExpansionResult, anyArgIsParametric, invokedMacroSym, isDirectiveInvocation, macroDeclOf, checkCallExpr, checkDiscriminatedConstruction, rearmLiteralForRecheck, checkJsxConsumed, checkMacroArgs, checkMatchExpr, checkMemberExpr, checkNewExpr, checkTryExpr, engineNodeHasVirtualKey, engineNodeVirtualKeyType, foldComptimeNodeAliasArgs, macroDepthExceeded, resolveCalleeIdent, inheritContainerInfo, retypeEmptyArrayBranch, unwrapSpliceManyAtExpr, isHoistingSplice, bindRefsToHoistedPrefix, checkPropagatedErrorAgainst, markNamesUsed, keepFoldedType, keepComptimeNominalType, isNominalLiteralType, takeDefaultArgTemps, adoptAwaitedThenable, adoptAwaitedValue, awaitReturnedThenable, refuseUnhashableKey, declaresField } from "./callResolve";
+import { collectHint, readSignatureReturn, iterateSpreadSource, adoptExpansionResult, anyArgIsParametric, invokedMacroSym, isDirectiveInvocation, macroDeclOf, checkCallExpr, checkDiscriminatedConstruction, rearmLiteralForRecheck, checkJsxConsumed, checkMacroArgs, checkMatchExpr, checkMemberExpr, checkNewExpr, checkTryExpr, engineNodeHasVirtualKey, engineNodeVirtualKeyType, foldComptimeNodeAliasArgs, macroDepthExceeded, resolveCalleeIdent, inheritContainerInfo, retypeEmptyArrayBranch, unwrapSpliceManyAtExpr, isHoistingSplice, bindRefsToHoistedPrefix, checkPropagatedErrorAgainst, markNamesUsed, keepFoldedType, keepComptimeNominalType, isNominalLiteralType, takeDefaultArgTemps, adoptAwaitedThenable, adoptAwaitedValue, awaitReturnedThenable, refuseUnhashableKey, declaresField } from "./callResolve";
 
 function bodyIntoBlock(body: Node, temps: Node[]): void {
 	const value = createNodeAt(NodeKind.Identifier, { name: "" }, body.location);
