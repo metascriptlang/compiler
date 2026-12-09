@@ -341,12 +341,18 @@ dev pass only (`check.sh`), so a release or danger regression shows only when so
 Ceiling: dropping `MSB_LEAKS=` lines also drops one line that would hold in release (`exit 3`, a
 program's own exit code kept).
 
-The browser column runs the mixed bundle in headless Chrome (`WASMMIX_BROWSER=1`, `CHROME`) or
+The browser column runs the mixed bundle in headless Chrome (`WASMMIX_BROWSER=1`, `CHROME`),
 headless Firefox (`WASMMIX_BROWSER=firefox`, `FIREFOX`; Firefox no longer speaks CDP, so the page
-POSTs each line back to the runner's server). Measured 2026-12-09 on m1m over the whole tier: Firefox
-182/183, Chrome 182/183 (a first Chrome pass lost one program to a page-target wait, now a 30 s
-bound that names the wait), no browser-only difference; Safari is not measured (it needs Safari's
-remote automation enabled on the Mac and opens a visible window).
+POSTs each line back to the runner's server) or Safari (`WASMMIX_BROWSER=safari`: a safaridriver
+session opens the page, which POSTs as Firefox's does; it needs `sudo safaridriver --enable` once and
+opens a visible window, so it runs on a Mac with a screen and is not a gate column). Measured
+2026-12-09 on m1m over the whole tier: Firefox 182/183, Chrome 182/183 (a first Chrome pass lost one
+program to a page-target wait, now a 30 s bound that names the wait). Safari 26.6.2, the person's
+Mac, installed msc e3c1f01c8c6e, dev: the whole tier 179/183, of which two programs lost their page
+to session creation (`fetch failed`, then `already paired with another WebDriver session`; now
+retried within 30 s) and `timersInWasm` differed in the node columns under a load average of 60;
+those three and 13 others rerun 15/16. The only red in every browser is main's `spanLendResize`, so no
+browser-only difference. Not run in Safari: `--release`, `--danger`.
 
 ## Decisions and rejected paths
 
