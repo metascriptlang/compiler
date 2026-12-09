@@ -435,6 +435,14 @@ function isCopyIntoAggregate(call: CallExprData): boolean {
 	return isCellType(type) || isArrayType(type);
 }
 
+// A user onMove copies out of its source and the sink then releases the source's counted fields (NIM-REF AN-46), so a move
+// temp's cell holds nothing once the sink returns; the temp has no destroy, and its cell is freed where C's temp leaves the stack.
+function isHookedSinkFromMoveTemp(call: CallExprData): boolean {
+	if (!isLiftedCellOp(call, AttachedOp.AttachedSink) || userHookAt(placeOf(call.arguments[0]).nodeType!, AttachedOp.AttachedSink) == null) return false;
+	const source = placeOf(call.arguments[1]);
+	return source.kind == NodeKind.Identifier && source.resolvedSym != null && hasFlag(source.resolvedSym, SymbolFlag.SinkTemp);
+}
+
 function isLiftedCellSink(call: CallExprData): boolean {
 	if (isArraySink(call)) return true;
 	return isLiftedCellOp(call, AttachedOp.AttachedSink) && userHookAt(placeOf(call.arguments[0]).nodeType!, AttachedOp.AttachedSink) == null;
@@ -678,6 +686,11 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 	}
 	if (isLiftedCellSink(d)) {
 		emitSink(s, d.callee.resolvedSym!.name, d.arguments[0], d.arguments[1]);
+		return true;
+	}
+	if (isHookedSinkFromMoveTemp(d)) {
+		compileExpr(s, call);
+		releaseSunkCell(s, placeOf(d.arguments[1]));
 		return true;
 	}
 	if (isCellHook(d, SymbolFlag.DestroyOp)) {
