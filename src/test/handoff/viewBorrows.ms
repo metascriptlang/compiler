@@ -295,3 +295,27 @@ test "a writable view of a ref parameter whose array another path replaces still
 		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
 	}
 }
+
+test "a readonly view argument is refused where a later argument resizes the array it reads" {
+	const grow = "function grow(xs: int32[]): int32 { for (let i = 0; i < 64; i++) xs.push(0); return 9; }\n";
+	const read = "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\n";
+	const shared = grow + read + "let g: int32[] = [1];\nlook(g, grow(g));";
+	const viaRef = grow + read + "let g: int32[] = [1];\nfunction f(ref a: int32[]): int32 { return look(a, grow(a)); }\nf(g);";
+	let failures = "";
+	for (const source of [shared, viaRef]) {
+		const why = bothRefuse(source, "as a Readonly<Span> to 'look'");
+		if (why != "") failures = failures + source + "\n" + why + "\n";
+	}
+	assert failures == "", failures;
+}
+
+test "a view argument stays legal where a later argument resizes another array" {
+	const growWords = "function growWords(xs: string[]): int32 { for (let i = 0; i < 64; i++) xs.push(\"w\"); return 9; }\n";
+	const readonly = growWords + "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\nlet g: int32[] = [1];\nlet words: string[] = [\"a\"];\nlook(g, growWords(words));";
+	const writable = growWords + "function put(s: Span<int32>, n: int32): void { s[0] = n; }\nlet g: int32[] = [1];\nlet words: string[] = [\"a\"];\nput(g, growWords(words));";
+	for (const source of [readonly, writable]) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+}

@@ -28,16 +28,16 @@ function isValueArray(t: Type | null): boolean {
 	return repr != null && repr.kind == TypeKind.Array;
 }
 
-function isWritableViewFormal(t: Type | null): boolean {
+function isViewFormal(t: Type | null): boolean {
 	const f = skipModifier(t);
-	return f != null && f.kind == TypeKind.Span && !isReadonlyView(f);
+	return f != null && f.kind == TypeKind.Span;
 }
 
 export function needsExclusivityCheck(call: Node): boolean {
 	const fnType = calledRoutineType(call);
 	if (fnType == null) return false;
 	for (const formal of fnType.typeChildren) {
-		if (isRefFormal(formal) || isWritableViewFormal(formal)) return true;
+		if (isRefFormal(formal) || isViewFormal(formal)) return true;
 	}
 	return false;
 }
@@ -189,14 +189,15 @@ function elementOfView(scope: PlaceScope, r: Passed): Place | null {
 	return { root: p.root, rootKind: p.rootKind, steps, aliasSteps: p.aliasSteps, written: p.written };
 }
 
-function checkWritableView(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Passed[], ri: int32): void {
+function checkView(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Passed[], ri: int32): void {
 	const rp = elementOfView(scope, passed[ri]);
 	const b = rp != null ? bufferOf(rp) : null;
 	if (b == null) return;
 	for (let ai = ri + 1; ai < passed.length; ai += 1) {
 		const change = laterResize(ctx, scope, rp!, b, passed[ai].node);
 		if (change == "") continue;
-		addOnce(ctx, `cannot pass '${pathText(passed[ri].node)}' as a writable Span to ${calleeName(call)}: a later argument ${change}, which moves the array the view reads — do that before the call, into a local`, passed[ri].node);
+		const kind = isReadonlyView(skipModifier(passed[ri].formal)) ? "Readonly<Span>" : "writable Span";
+		addOnce(ctx, `cannot pass '${pathText(passed[ri].node)}' as a ${kind} to ${calleeName(call)}: a later argument ${change}, which moves the array the view reads — do that before the call, into a local`, passed[ri].node);
 		return;
 	}
 }
@@ -205,6 +206,6 @@ export function checkCallExclusivity(ctx: CheckerContext, scope: PlaceScope, cal
 	const passed = passedOf(call);
 	for (let i = 0; i < passed.length; i += 1) {
 		if (isRefFormal(passed[i].formal)) checkRef(ctx, scope, call, passed, i);
-		else if (isWritableViewFormal(passed[i].formal)) checkWritableView(ctx, scope, call, passed, i);
+		else if (isViewFormal(passed[i].formal)) checkView(ctx, scope, call, passed, i);
 	}
 }
