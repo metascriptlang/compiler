@@ -81,6 +81,15 @@ test "refExclusive: a ref to an element of an array the callee replaces by name 
 	}
 }
 
+test "refExclusive: a view over a value array is refused when a call in its live range sets the array's length, and kept beside a replaced module array" {
+	const refused = "export function run(): int32 { let v: Vec<int32> = [1, 2, 3]; const grow = (): void => { v.length = 100; }; const sp: Span<int32> = v; grow(); return sp[0]; }";
+	const why = refusedTwice(refused, "potentially changed");
+	assert why == "", "a closure that sets the length: " + why;
+	const kept = "let G: Vec<int32> = [4];\nfunction reset(): void { G = [5, 6]; }\nexport function run(): int32 { let mine: Vec<int32> = [1, 2, 3]; const sp: Span<int32> = mine; reset(); return sp[0] + G[0]; }";
+	const errors = errorsOnBothBackends(kept);
+	assert errors == "", "a view of a local array while a call replaces a module array: " + errors;
+}
+
 test "refExclusive: a later argument that resizes the array of a ref element is refused on every backend" {
 	const refused = [
 		{ name: "a nested call that grows the array by ref", body: "function grow(ref v: Vec<int32>): int32 { v.push(1); return 0; }\nexport function run(): void { let xs: Vec<int32> = [1]; setFirst(xs[0], grow(xs)); }" },
