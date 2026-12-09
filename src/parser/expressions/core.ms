@@ -148,6 +148,14 @@ function parseExprWithPrec(state: ParserState, minPrec: int32): ExprResult {
 				left.flags = left.flags.incl(NodeFlag.OptionalChainEnd);
 				chainOpen = false;
 			}
+			if (!optionalIndex && peek(state, 1).kind == TokenKind.Ident && peek(state, 1).value == "Symbol"
+					&& peek(state, 2).kind == TokenKind.Dot
+					&& peek(state, 3).kind == TokenKind.Ident && peek(state, 3).value == "iterator"
+					&& peek(state, 4).kind == TokenKind.RBracket) {
+				for (let skip = 0; skip < 5; skip++) advance(state);
+				left = finishNode(state, createNode(NodeKind.MemberExpr, { object: left, property: "toItems", isOptional: false }, token));
+				continue;
+			}
 			advance(state);
 			if (current(state).kind == TokenKind.RBracket) {
 				advance(state);

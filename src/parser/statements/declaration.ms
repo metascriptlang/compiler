@@ -1,7 +1,7 @@
 // Declaration Parsers - variable, function, import, export, type alias, enum, interface
 // Uses callback injection via util.ms to avoid circular imports
 
-import { Token, TokenKind, isIdentOrKeyword } from "../../lexer/token";
+import { Token, TokenKind, isIdentOrKeyword, createToken } from "../../lexer/token";
 import { Node, NodeKind, ProgramData, TypeFunctionData, TypeGenericData, IdentifierData, DeclKind, ExternKind, NodeFlag, SourceLocation, createNode, makeLoc, VariableDeclData, ExternDeclData, TypeAliasDeclData, MacroDeclData, MacroInvocationData, InterfaceDeclData, FunctionDeclData, MethodDeclData, ConstructorDeclData, BlockStmtData, ClassDeclData, ImportDeclData, ExportDeclData, EnumDeclData, DestructuringDeclData, ObjectPatternData, ObjectPatternPropData, ArrayPatternData, PropertyDeclData, DecoratedDeclData, NumberLiteralData, UnaryExprData } from "../../ast/node";
 import { ParserState, current, advance, isAtEnd, peek, consumeSemicolon, skipBalanced, collectTokenText, finishNode, finishOnce, finishAfter, finishToken } from "../cursor";
 import { skipGenericParams, captureGenericParams, captureDeclarationTypeParams } from "../generics";
@@ -1368,7 +1368,11 @@ function parseClassMember(state: ParserState, isExtern: boolean = false): NodeRe
 	}
 
 	// Regular member: name followed by ( for method, or : / = / ; for property
-	const nameToken = current(state);
+	let nameToken = current(state);
+	if (namesIteratorSymbol(state)) {
+		nameToken = iteratorProtocolName(nameToken);
+		for (let skip = 0; skip < 4; skip++) advance(state);
+	}
 	if (!isDeclaredMemberName(nameToken)) {
 		return Result.err(`Expected member name in class at line ${nameToken.line}`);
 	}
@@ -1582,6 +1586,22 @@ function parseStructAccessor(state: ParserState, structName: string, genericName
 
 function writtenDefaults(defaults: (Node | null)[]): (Node | null)[] | null {
 	return defaults.some((d: Node | null): boolean => d != null) ? defaults : null;
+}
+
+function namesIteratorSymbol(state: ParserState): boolean {
+	return current(state).kind == TokenKind.LBracket
+		&& peek(state, 1).kind == TokenKind.Ident && peek(state, 1).value == "Symbol"
+		&& peek(state, 2).kind == TokenKind.Dot
+		&& peek(state, 3).kind == TokenKind.Ident && peek(state, 3).value == "iterator"
+		&& peek(state, 4).kind == TokenKind.RBracket;
+}
+
+function iteratorProtocolName(open: Token): Token {
+	const name = createToken(TokenKind.Ident, "toItems", open.line);
+	name.column = open.column;
+	name.endLine = open.endLine;
+	name.endColumn = open.endColumn;
+	return name;
 }
 
 function parseClassMethodBody(state: ParserState, nameToken: Token, isStatic: boolean, flags: string, visibility: string, isAbstractOrExtern: boolean): NodeResult {
