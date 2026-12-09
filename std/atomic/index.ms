@@ -9,7 +9,7 @@ export enum MemoryOrder {
 	SequentiallyConsistent,
 }
 
-export type AtomicPlain<T> = T extends int32 ? (int32 extends T ? T : "Atomic<T> takes an integer or a boolean, not an enum") : T extends AtomicValue ? T : "Atomic<T> takes an integer or a boolean";
+export type AtomicPlain<T> = T extends int32 ? (int32 extends T ? T : "Atomic<T> takes an integer, a boolean or a raw address, not an enum") : T extends AtomicValue ? T : T extends Ptr<void> ? (Ptr<void> extends T ? T : "Atomic<T> takes a raw address as Ptr<void> or as Ptr<void> with null, not a typed Ptr<U>") : T extends null ? T : "Atomic<T> takes an integer, a boolean or a raw address as Ptr<void>";
 
 when (js || raiser) {
 	export type Cell<T> = T;
@@ -106,6 +106,7 @@ when (js || raiser) {
 	extern type AtomicUint32: uint32 from "_Atomic uint32_t";
 	extern type AtomicUint64: uint64 from "_Atomic uint64_t";
 	extern type AtomicBool: boolean from "_Atomic bool";
+	extern type AtomicPtr: Ptr<void> | null from "void* _Atomic";
 
 	export type Cell<T> = T extends int8 ? AtomicInt8
 		: T extends int16 ? AtomicInt16
@@ -116,6 +117,8 @@ when (js || raiser) {
 		: T extends uint32 ? AtomicUint32
 		: T extends uint64 ? AtomicUint64
 		: T extends boolean ? AtomicBool
+		: T extends Ptr<void> ? AtomicPtr
+		: T extends null ? AtomicPtr
 		: never;
 
 	@builtin("AtomicCell")

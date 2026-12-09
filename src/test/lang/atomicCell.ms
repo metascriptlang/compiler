@@ -153,3 +153,53 @@ test "atomic: fetchAdd and fetchSub wrap at both ends of int32 and uint8 and of 
 	assert u.fetchSub(2 as uint64) == 1;
 	assert u.load() == 18446744073709551615;
 }
+
+struct PtrNode { v: int32; }
+
+test "atomic: a pointer cell starts at null, and store, load and exchange move the address" {
+	let nodes: PtrNode[2] = [{ v: 1 }, { v: 2 }];
+	const first = nodes[0] as Ptr<void>;
+	const second = nodes[1] as Ptr<void>;
+	let head = Atomic.create<Ptr<void> | null>(null);
+	assert head.load() == null;
+	head.store(first);
+	assert head.load(acquire) == first;
+	assert head.exchange(second) == first;
+	assert head.exchange(null, acqRel) == second;
+	assert head.load() == null;
+}
+
+test "atomic: a pointer compare-exchange stores desired on a match and writes the observed address into expected on a mismatch" {
+	let nodes: PtrNode[2] = [{ v: 1 }, { v: 2 }];
+	const first = nodes[0] as Ptr<void>;
+	const second = nodes[1] as Ptr<void>;
+	let head = Atomic.create<Ptr<void> | null>(first);
+	let expected: Ptr<void> | null = second;
+	assert !head.compareExchange(expected, null);
+	assert expected == first;
+	assert head.load() == first;
+	assert head.compareExchange(expected, second, acqRel);
+	assert head.load() == second;
+	expected = second;
+	assert head.compareExchange(expected, null, seqCst, relaxed);
+	assert head.load() == null;
+	expected = null;
+	while (!head.compareExchangeWeak(expected, first)) {
+		expected = null;
+	}
+	assert head.load() == first;
+	expected = second;
+	assert !head.compareExchangeWeak(expected, null, release, relaxed);
+	assert expected == first;
+}
+
+test "atomic: a cell of a non-null Ptr<void> takes the same operations" {
+	let nodes: PtrNode[1] = [{ v: 7 }];
+	const at = nodes[0] as Ptr<void>;
+	let raw = Atomic.create<Ptr<void>>(at);
+	assert raw.load() == at;
+	assert raw.exchange(at) == at;
+	let expected = at;
+	assert raw.compareExchange(expected, at);
+	assert raw.load() == at;
+}
