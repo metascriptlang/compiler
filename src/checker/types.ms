@@ -556,6 +556,15 @@ export function sendingIteratorSent(t: Type | null): Type | null {
 	return step.typeChildren[0];
 }
 
+export function sendingAsyncIteratorSent(t: Type | null): Type | null {
+	if (t == null) return null;
+	const held = peelTransparentInstance(t);
+	if (held.kind != TypeKind.Struct && held.kind != TypeKind.GenericInstance && held.kind != TypeKind.Ref) return null;
+	const step = getProperty(held, "next");
+	if (step == null || step.kind != TypeKind.Function || step.typeChildren.length != 1 || asyncIteratorYield(held) == null) return null;
+	return step.typeChildren[0];
+}
+
 export function isGeneratorResult(t: Type | null): boolean {
 	return isIterator(t) || sendingIteratorSent(t) != null;
 }

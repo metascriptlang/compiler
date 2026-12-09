@@ -13,7 +13,7 @@ import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { callCheckExpr, callInstantiateGeneric } from "./checkerCallbacks";
 import { BlockStmtData } from "../ast/node";
 import { routineKindFlag } from "./context";
-import { asyncIteratorYield, typeDisplayName } from "./types";
+import { asyncIteratorYield, sendingAsyncIteratorSent, typeDisplayName } from "./types";
 import { ensureShaped, genericInstanceOf } from "./resolvePass";
 import { constBindingInitializer, constantLiteralOf, enumMemberLiteral, isUntypedConstant, isUntypedIntegerConstant, exactUntypedInteger, integerValueOf, integerValueFits, typedIntegerLiteral, constHoldsFloat, constFloatValue, floatTruncatesInto } from "./constFold";
 import { int64ToDecimal, uint64ToDecimal } from "../utils/string";
@@ -406,7 +406,9 @@ export function boundCallOf(sym: Symbol, args: Node[], loc: SourceLocation): Nod
 
 export function attachAsyncGeneratorDriver(ctx: CheckerContext, body: Node, returned: Type | null, flags: string, at: SourceLocation): void {
 	if (routineKindFlag(flags) != "async_generator") return;
-	const driver = ctx.compilerFuncs.get("asyncGeneratorDriver");
+	const sent = returned == null ? null : sendingAsyncIteratorSent(returned);
+	const entry = sent == null ? "asyncGeneratorDriver" : "asyncSendingGeneratorDriver";
+	const driver = ctx.compilerFuncs.get(entry);
 	if (driver == null) return;
 	const yielded = returned == null ? null : asyncIteratorYield(returned);
 	if (yielded == null || body.kind != NodeKind.BlockStmt) throw new Error("internal: an async generator settled to '" + (returned == null ? "no type" : typeDisplayName(returned)) + "', which is not an async iterator over a block body");
@@ -414,6 +416,11 @@ export function attachAsyncGeneratorDriver(ctx: CheckerContext, body: Node, retu
 	operand.nodeType = yielded;
 	const call = boundCallOf(driver, [], at);
 	call.typeExprs = [operand];
+	if (sent != null) {
+		const sentOperand = createNodeAt(NodeKind.Identifier, { name: typeDisplayName(sent) }, at);
+		sentOperand.nodeType = sent;
+		call.typeExprs.push(sentOperand);
+	}
 	callCheckExpr(ctx, call, null);
 	const block = body.data as BlockStmtData;
 	block.statements = [createNodeAt(NodeKind.ExprStmt, { expr: call }, at), ...block.statements];

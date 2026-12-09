@@ -8,7 +8,7 @@ import { Node, NodeKind, NodeData, backEdges, DeclKind, createNode, createNodeAt
 import { getIdentId } from "./idents";
 import { isAssignOp, isLogicalAssignOp } from "../ast/operators";
 import { TokenKind, Token, createToken } from "../lexer/token";
-import { isJsKeptFunction, iterableElemType, signatureText, isLiteralKind, heldAt, heldProperty, neverType, isReadonlyArray, READONLY_ARRAY_WRITE, genericParamsOf, unownedSlotOf, ownedSlotOf, withoutOwned, isOwnedRef, peelTransparentInstance, isStdCollection, isTagCarriedUnion, symGenericParams, genericParamNamesOf, runtimeClassSym, soleUnionMember, isFunctionKind, isArrayShaped, inferredType, noneType, numberType, int32Type, float64Type, isFloatType, createReadonlyView, propagateReadonlyView, isReadonlyView, isNodeGraphType, createRef, createStruct, stringType, booleanType, charType, voidType, nullType, errorType, createArray, createTuple, isAtomicRef, createSpan, createFunction, createClosureType, closureStorageType, createPrimitive, anonStructName, isNumeric, isIntegerType, getElementType, getProperty, sizeOfType, typeNameOf, isIndexableMapType, unwrapRef, unwrapRefNullUnion, isDiscriminatedUnion, getDiscriminantName, findVariantByStringDiscriminant, findSharedStringDiscriminant, findSharedNumberDiscriminant, findVariantByNumberDiscriminant, findFieldInVariant, findUnionVariant, isAmbiguousVariant, unifyType, hasGenericParams, getMinArity, setMinArity, skipModifier, createPromise, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, getResultOkType, getAttachedOp, instantiateGenericBody, isStringLike, isPrimitiveKind, isStructType, isMaybeType, unwrapMaybeType, typeDisplayName, booleanLiteralValue, peelToStructOrUnion, unknownRefusal, unknownRefusalText, UnknownRefusal, smuggledIntoUnknown, objectConversion, ObjConv, isUnknownType, isUnresolvedType, distinctCallTarget, literalTagDiscriminant, withoutReadonlyView, isViewType, unwrapRefBase, spelled, peelThrough, PEEL_ALL, PEEL_ALIAS, literalBase, getResultErrType, isValuePointee, classParentOf, isNullableShape, isOutParam, distinctBody, genericInstanceMembers, functionSlotOf, holdsInferred, createNumberLiteral, numberLiteralBase, integerLiteralName, fractionLiteralName, widenNumberLiteralType, isIterator, isLockedRef, getIteratorYieldType, asyncIteratorYield, sendingIteratorSent, isGeneratorResult, generatorYieldType, getBuiltinKind, withoutNullMember, nullableUnionOf, createUnion, createArc, createTypeRef, createMaybeType, isMaybeWrappable, isPrimitiveUnionMember, createGenericInstance, getReturnType, unwrapVarargs, detectUnionDiscriminant, collectStringDiscriminantValues, unionVariantHasProperty, findVariantByFieldName, duSharedFieldOffsetDiffers, createUnifyBindings, mergeUnifyBindings, UnifyBindings, isNarrowingIntConv, integerRank, createSpawnHandle, createEnumLiteral, isBrandDistinct, isSendableFunction, copyTypeShallow, isLiteralSet, isEnumLiteral, substituteBound, withoutUnowned, classBodyOf, instantiatedUnionBehind } from "./types";
+import { isJsKeptFunction, iterableElemType, signatureText, isLiteralKind, heldAt, heldProperty, neverType, isReadonlyArray, READONLY_ARRAY_WRITE, genericParamsOf, unownedSlotOf, ownedSlotOf, withoutOwned, isOwnedRef, peelTransparentInstance, isStdCollection, isTagCarriedUnion, symGenericParams, genericParamNamesOf, runtimeClassSym, soleUnionMember, isFunctionKind, isArrayShaped, inferredType, noneType, numberType, int32Type, float64Type, isFloatType, createReadonlyView, propagateReadonlyView, isReadonlyView, isNodeGraphType, createRef, createStruct, stringType, booleanType, charType, voidType, nullType, errorType, createArray, createTuple, isAtomicRef, createSpan, createFunction, createClosureType, closureStorageType, createPrimitive, anonStructName, isNumeric, isIntegerType, getElementType, getProperty, sizeOfType, typeNameOf, isIndexableMapType, unwrapRef, unwrapRefNullUnion, isDiscriminatedUnion, getDiscriminantName, findVariantByStringDiscriminant, findSharedStringDiscriminant, findSharedNumberDiscriminant, findVariantByNumberDiscriminant, findFieldInVariant, findUnionVariant, isAmbiguousVariant, unifyType, hasGenericParams, getMinArity, setMinArity, skipModifier, createPromise, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, getResultOkType, getAttachedOp, instantiateGenericBody, isStringLike, isPrimitiveKind, isStructType, isMaybeType, unwrapMaybeType, typeDisplayName, booleanLiteralValue, peelToStructOrUnion, unknownRefusal, unknownRefusalText, UnknownRefusal, smuggledIntoUnknown, objectConversion, ObjConv, isUnknownType, isUnresolvedType, distinctCallTarget, literalTagDiscriminant, withoutReadonlyView, isViewType, unwrapRefBase, spelled, peelThrough, PEEL_ALL, PEEL_ALIAS, literalBase, getResultErrType, isValuePointee, classParentOf, isNullableShape, isOutParam, distinctBody, genericInstanceMembers, functionSlotOf, holdsInferred, createNumberLiteral, numberLiteralBase, integerLiteralName, fractionLiteralName, widenNumberLiteralType, isIterator, isLockedRef, getIteratorYieldType, asyncIteratorYield, sendingIteratorSent, sendingAsyncIteratorSent, isGeneratorResult, generatorYieldType, getBuiltinKind, withoutNullMember, nullableUnionOf, createUnion, createArc, createTypeRef, createMaybeType, isMaybeWrappable, isPrimitiveUnionMember, createGenericInstance, getReturnType, unwrapVarargs, detectUnionDiscriminant, collectStringDiscriminantValues, unionVariantHasProperty, findVariantByFieldName, duSharedFieldOffsetDiffers, createUnifyBindings, mergeUnifyBindings, UnifyBindings, isNarrowingIntConv, integerRank, createSpawnHandle, createEnumLiteral, isBrandDistinct, isSendableFunction, copyTypeShallow, isLiteralSet, isEnumLiteral, substituteBound, withoutUnowned, classBodyOf, instantiatedUnionBehind } from "./types";
 import { ScopeKind, SymbolFlag, defineSymbol, isCapturableValue, isCapturedAcross, isFrameValue, lookupSymbol, makeSymbol, makeSymbolState, openScope, closeScope, hasOverloads, hasFlag, setFlag, markConsumed, classDeclNodeOf, parentClassSymOf, isVisibleSymbol, scopeHolding, Scope, RoutineFlag, routineFlagSet } from "./symbol";
 import { stdSymbol, markUsedIn, noteDefaultSource, noteDefaultCheckedAtDeclaration, CheckerContext, ExportedSymInfo, Severity, addError, addErrorRange, addWarning, findAllExtensionsByName, resolveOperatorCall, resolveUserOperator, ExtensionMethod, isCancelled, filterExtsByReceiverType, findFirstMatchingExt, getExtFnType, stripReceiverParam, sgRecordSym, findExportedSymbol, extractGenericNames, isGenericFn, isEngineCheckMode, macroConverterFor, isGeneratorFlags, routineFlags, routineSuspends, refusesTypeAsValue, extDeclaresReceiver, addFatalError, hasAccessor, dispatchMethodOf } from "./context";
 import {
@@ -4832,7 +4832,7 @@ function yieldedValueType(ctx: CheckerContext, node: Node): Type {
 	if (!yieldsInferred(fn)) return errorType();
 	const declared = declaredReturnOf(fn!);
 	if (declared == null || isUnresolvedType(declared) || isIterator(declared)) return nullType();
-	const sent = sendingIteratorSent(declared);
+	const sent = sendingIteratorSent(declared) ?? sendingAsyncIteratorSent(declared);
 	if (sent != null) return sent;
 	addError(ctx, "the value of 'yield' cannot be read in a function that returns '" + typeDisplayName(declared) + "': its next() sends no value in", node.location.line, node.location.column);
 	return errorType();
@@ -4856,10 +4856,12 @@ function checkYield(ctx: CheckerContext, node: Node): void {
 		const elem = generatorYieldType(declared);
 		const slot = elem != null && !isUnresolvedType(elem) ? elem : null;
 		checkExpr(ctx, d.yieldArg, slot);
+		if (hasFlag(fn!, SymbolFlag.Async)) d.yieldArg = awaitOperand(d.yieldArg, slot);
 		if (slot != null && d.yieldArg.nodeType != null) d.yieldArg = fitNode(ctx, d.yieldArg, slot, d.yieldArg.nodeType);
 		return;
 	}
 	checkExpr(ctx, d.yieldArg, null);
+	if (hasFlag(fn!, SymbolFlag.Async)) d.yieldArg = awaitOperand(d.yieldArg, null);
 	const t = d.yieldArg.nodeType;
 	if (t == null) return;
 	if (ctx.inferredReturn.kind == TypeKind.Inferred) ctx.inferredReturn = t;
@@ -4923,20 +4925,34 @@ export function giveBareReturnsNull(ctx: CheckerContext): void {
 	if (!isUnresolvedType(joined)) ctx.inferredReturn = joined;
 }
 
-export function awaitReturnedPromise(ctx: CheckerContext, arg: Node, expected: Type | null): Node {
+export function awaitOperand(arg: Node, expected: Type | null): Node {
 	const t = arg.nodeType;
 	if (t == null) return arg;
 	if (!isAwaitable(t) || isAffineAwaitable(t)) return arg;
 	const inner = awaitedType(t);
 	if (inner == null) return arg;
 	if (expected != null && !isUnresolvedType(expected) && !isAssignable(inner, expected)) return arg;
-	if (ctx.tryGuardedFunction != null && ctx.tryGuardedFunction == ctx.currentFunction) {
-		addError(ctx, "a returned promise is not awaited inside try — write `return await …` so catch and finally see its result", arg.location.line, arg.location.column);
-	}
 	const awaited = createNodeAt(NodeKind.AwaitExpr, { awaitArg: arg }, arg.location);
 	awaited.nodeType = inner;
 	awaited.flags = awaited.flags.incl(NodeFlag.Sem);
 	return awaited;
+}
+
+export function awaitReturnedPromise(ctx: CheckerContext, arg: Node, expected: Type | null): Node {
+	const awaited = awaitOperand(arg, expected);
+	if (awaited != arg && ctx.tryGuardedFunction != null && ctx.tryGuardedFunction == ctx.currentFunction) {
+		addError(ctx, "a returned promise is not awaited inside try — write `return await …` so catch and finally see its result", arg.location.line, arg.location.column);
+	}
+	return awaited;
+}
+
+export function asyncGeneratorElement(ctx: CheckerContext): Type | null {
+	const fn = ctx.currentFunction;
+	if (fn == null || !yieldsInferred(fn) || !hasFlag(fn, SymbolFlag.Async)) return null;
+	const declared = declaredReturnOf(fn);
+	if (declared == null || isUnresolvedType(declared)) return null;
+	const elem = asyncIteratorYield(declared);
+	return elem != null && !isUnresolvedType(elem) ? elem : null;
 }
 
 // ===== Anonymous Functions =====
