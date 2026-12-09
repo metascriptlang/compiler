@@ -1,7 +1,7 @@
 import { Node, NodeKind, CallExprData, NumberLiteralData, MemberExprData, ArrayAccessData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, SymbolFlag, AttachedOp, Symbol, Type, TypeKind, TypeFlag } from "../../ast/node";
 import { hasFlag } from "../../checker/symbol";
 import { declaresUserHook } from "../../checker/instantiate";
-import { isMaybeType, isStructType, isIterator, isIteratorResult, needsValueCopy, isPlainDataType, valueCopyRepr, distinctBody, skipModifier, matchUnionBehindInstance } from "../../checker/types";
+import { isMaybeType, isStructType, isIterator, isIteratorResult, needsValueCopy, isPlainDataType, valueCopyRepr, distinctBody, skipModifier, matchUnionBehindInstance, unwrapRefNullUnion } from "../../checker/types";
 import { RaiserOpcode, RaiserRegClass, inRefFile, raiserABC } from "../../raiser/bytecode";
 import { raiserConstString, raiserNil, RaiserValueKind } from "../../raiser/value";
 import { RaiserCompState, emitInst, allocBlock, allocDyn, allocRef, allocWord, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, allocBool, allocReg, classOfReg, resolveLocal, resolveGlobal, addConst, getRaiserModulePath } from "./context";
@@ -12,7 +12,7 @@ import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf, maybePayloadRunsCopyHook } from "../../transform/lowering/destructorLifting";
 import { storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, storeInlineField, releaseSunkCell, addressedMemberOf } from "./expressions";
 import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted, emitPackedToAddress, emitAddressToPacked, emitPackedToLegacy } from "./packedValues";
-import { allocFor, fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf } from "./valueCopy";
+import { allocFor, fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf, slotUncountedOf, slotCyclicOf, isInlineSlot, regClassOf } from "./valueCopy";
 import {
 	ROW_INCREF, ROW_DECREF, ROW_DECREF_CYCLIC, ROW_CLEAR, ROW_SINK, ROW_SHARE, ROW_KEPT, ROW_COPY_VALUE, ROW_STR_APPEND, ROW_STR_APPEND_CHAR, ROW_STR_APPEND_CODEPOINT, ROW_TRACE, ROW_SET_LEN, ROW_UNOWNED_INC, ROW_UNOWNED_DEC, ROW_UNOWNED_ASSIGN,
 	ownershipName, ownershipRow,
@@ -465,24 +465,29 @@ export function movesFromHookedLocal(node: Node, initializer: Node): boolean {
 	return runsUserHook(node.nodeType, AttachedOp.AttachedWasMoved, []);
 }
 
-// The copy a move temp took counted what the source's cell still holds, and the lifted wasMoved empties that cell without releasing it.
+// The copy a move temp took counted what the source's cell still holds, and the lifted wasMoved empties that cell without
+// releasing it. Every counted slot the copy reached is released here; a nested struct cell is walked, because the copy made
+// its own and the source's cell stays where the source's destroy frees it.
 function emitReleaseCountedFields(s: RaiserCompState, cell: int32, type: Type | null): void {
 	const t = skipModifier(type);
 	if (t == null || !isStructType(t)) return;
+	const uncounted = slotUncountedOf(t);
+	const cyclic = slotCyclicOf(t);
 	for (let i = 0; i < t.typeNames.length; i += 1) {
 		const fieldType = skipModifier(t.typeChildren[i]);
-		if (fieldType == null) continue;
-		if (fieldType.kind == TypeKind.String || fieldType.kind == TypeKind.Array) {
-			const held = allocFor(s, fieldType);
-			emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, held, cell, addConst(s, raiserConstString(t.typeNames[i]))));
-			emitInst(s, raiserABC(RaiserOpcode.RcDec, held, 0, 0));
-		} else if (isStructType(fieldType)) {
-			const inner = allocFor(s, fieldType);
-			emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, inner, cell, addConst(s, raiserConstString(t.typeNames[i]))));
-			emitReleaseCountedFields(s, inner, fieldType);
-		} else if (needsValueCopy(fieldType) || fieldType.kind == TypeKind.Ref || fieldType.kind == TypeKind.Function) {
+		if (fieldType == null || uncounted[i] || isInlineSlot(s, t, i) || !inRefFile(regClassOf(s, fieldType))) continue;
+		const name = addConst(s, raiserConstString(t.typeNames[i]));
+		const held = allocFor(s, fieldType);
+		emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, held, cell, name));
+		if (isInPlaceCell(s, fieldType)) {
+			emitReleaseCountedFields(s, held, fieldType);
+			continue;
+		}
+		const nullableClass = fieldType.kind == TypeKind.Union ? unwrapRefNullUnion(fieldType) : null;
+		if (fieldType.kind != TypeKind.String && fieldType.kind != TypeKind.Array && fieldType.kind != TypeKind.Ref && nullableClass == null) {
 			throw new Error(`internal: a move of a struct with a user onMoved cannot release its field '${t.typeNames[i]}' of kind ${fieldType.kind} on the Raiser`);
 		}
+		emitInst(s, raiserABC(RaiserOpcode.RcDec, held, cyclic[i] ? 1 : 0, 0));
 	}
 }
 
