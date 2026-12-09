@@ -1,11 +1,12 @@
 // A fused iterator loop with an exit besides its condition is emitted behind MS_LOOP_UNROLL, because
 // clang's runtime unroller skips a loop with a second exit and the loop then runs one element per
-// iteration where the same loop with a constant limit in Rust runs eight. A loop with one exit and a
-// hand-written while loop carry no hint, and the hint compiles.
+// iteration where the same loop with a constant limit in Rust runs eight. A loop with one exit, a
+// hand-written while loop and a fused loop whose body outgrows UNROLL_NODE_LIMIT carry no hint, and the
+// hint compiles.
 //
 // RED MEANS the for-of lowering stopped marking a loop that leaves through a jump (hasSecondExit in
 // src/transform/lowering/forOfLower.ms), the C codegen stopped writing the macro before the loop it
-// marks, or the marker moved onto a loop with a single exit, where it only grows the code.
+// marks, or the marker moved onto a loop with a single exit or a large body, where it only grows the code.
 
 import { execFileResult, cwd, exit, env } from "std/process";
 import { removeAll, ensureDir, readDir, readFile } from "std/fs";
@@ -15,8 +16,8 @@ const mscEnv = env.get("MSC");
 const msc = mscEnv != "" ? mscEnv : `${root}/msc`;
 const dir = `${root}/out/guardLoopUnroll`;
 const fixture = `${root}/src/test/guard/fixtures/fusedLoopExits.ms`;
-const hinted = ["guardTakeChain", "guardBreakChain"];
-const plain = ["guardFilterChain", "guardWhileLoop", "guardPlainForOf"];
+const hinted = ["guardTakeChain", "guardBreakChain", "guardSmallBodyTakeChain"];
+const plain = ["guardLargeBodyTakeChain", "guardFilterChain", "guardWhileLoop", "guardPlainForOf"];
 
 let failed = 0;
 
