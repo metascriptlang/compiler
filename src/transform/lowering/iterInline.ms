@@ -1,7 +1,7 @@
 import {
 	Node, NodeKind, NodeFlag, DeclKind, Symbol, SymbolKind, SymbolFlag, SourceLocation, Type, TypeKind,
 	ProgramData, IfStmtData, ForOfStmtData, ForInStmtData, ForStmtData, WhileStmtData, DoWhileStmtData, CallExprData,
-	MemberExprData, UnaryExprData, NewExprData, ArrayLiteralData, ArrayAccessData, HiddenStdConvData, FunctionDeclData, ExprStmtData, YieldExprData, ReturnStmtData,
+	MemberExprData, MethodDeclData, ClassDeclData, UnaryExprData, NewExprData, ArrayLiteralData, ArrayAccessData, HiddenStdConvData, FunctionDeclData, ExprStmtData, YieldExprData, ReturnStmtData,
 	TryCatchStmtData, BinaryExprData, UpdateExprData, ConditionalExprData, InlineFrame,
 	HiddenDerefData, OutExprData, BreakStmtData, ContinueStmtData, IdentifierData,
 	ArrayPatternData, BlockStmtData, VariableDeclData, TypeAssertionData, ArrowFunctionData, FunctionExprData,
@@ -15,9 +15,12 @@ import { isLoopKind } from "./jumpRetarget";
 import { isRoutineOrTestNode } from "../../ast/shape";
 import { hasFlag, hasSymbolKey, symbolKey, overloadRoutine } from "../../checker/symbol";
 import { placedInstanceOf, placedInstances, declaresUserHook } from "../../checker/instantiate";
+import { GcMode, dispatchEntryFor, dispatchOverridesFor } from "../../checker/context";
+import { methodToFunctionDecl } from "./methodToFunction";
+import { isSuperReceiver } from "../../checker/visibility";
 import { isStaticExtensionFlag } from "../../checker/context";
 import { bodyIsErrorBlind } from "../../checker/raises";
-import { isIterator, isMaybeType, peelTransparentInstance, destrPositionalElemType, getIteratorYieldType, isFloatType, isIntegerType, peelToRepr, withoutUnowned, booleanType } from "../../checker/types";
+import { isIterator, isMaybeType, peelTransparentInstance, destrPositionalElemType, getIteratorYieldType, isFloatType, isIntegerType, peelToRepr, withoutUnowned, booleanType, declGenericParams } from "../../checker/types";
 import { expandArrayRet, expandObjectRet } from "../desugar/destructuringLower";
 import { Spiller, lowerAssign, lowerOperandList } from "./operandOrder";
 import { sameType } from "../../checker/compat";
@@ -311,18 +314,35 @@ function collectInlinable(
 	forwarders: HashMap<Symbol, Node>,
 	inlines: HashMap<Symbol, Node> | null = null,
 ): void {
-	if (node.kind == NodeKind.FunctionDecl && node.resolvedSym != null) {
-		const sym = node.resolvedSym;
-		const fd = node.data as FunctionDeclData;
-		const generator = fd.fnFlags.indexOf("generator") >= 0;
-		const plain = fd.fnFlags.indexOf("async") < 0 && fd.fnFlags.indexOf("gen:") < 0;
-		if (plain && generator) generators.set(sym, node);
-		const fn = plain && !generator && fd.fnBody != null;
-		if (fn && returnsIterator(node)) forwarders.set(sym, node);
-		else if (fn && takesIterator(node)) consumers.set(sym, node);
-		else if (fn && inlines != null && (hasFlag(sym, SymbolFlag.Inline) || (sym.instantiatedFrom != null && hasFlag(sym.instantiatedFrom, SymbolFlag.Inline)))) inlines.set(sym, node);
+	if (node.kind == NodeKind.FunctionDecl) classifyRoutine(node, generators, consumers, forwarders, inlines);
+	if (node.kind == NodeKind.ClassDecl) {
+		const generics = declGenericParams(node);
+		for (const member of (node.data as ClassDeclData).classBody) {
+			if (member.kind == NodeKind.MethodDecl && !(member.data as MethodDeclData).methodIsStatic) {
+				classifyRoutine(methodToFunctionDecl(member, generics), generators, consumers, forwarders, inlines);
+			}
+		}
 	}
 	forEachChild(node, (child: Node): void => { collectInlinable(child, generators, consumers, forwarders, inlines); });
+}
+
+function classifyRoutine(
+	node: Node,
+	generators: HashMap<Symbol, Node>,
+	consumers: HashMap<Symbol, Node>,
+	forwarders: HashMap<Symbol, Node>,
+	inlines: HashMap<Symbol, Node> | null,
+): void {
+	if (node.resolvedSym == null) return;
+	const sym = node.resolvedSym;
+	const fd = node.data as FunctionDeclData;
+	const generator = fd.fnFlags.indexOf("generator") >= 0;
+	const plain = fd.fnFlags.indexOf("async") < 0 && fd.fnFlags.indexOf("gen:") < 0;
+	if (plain && generator) generators.set(sym, node);
+	const fn = plain && !generator && fd.fnBody != null;
+	if (fn && returnsIterator(node)) forwarders.set(sym, node);
+	else if (fn && takesIterator(node)) consumers.set(sym, node);
+	else if (fn && inlines != null && (hasFlag(sym, SymbolFlag.Inline) || (sym.instantiatedFrom != null && hasFlag(sym.instantiatedFrom, SymbolFlag.Inline)))) inlines.set(sym, node);
 }
 
 function isIteratorType(t: Type | null): boolean {
@@ -799,7 +819,7 @@ function callTarget(call: Node): CallTarget | null {
 	const args: Node[] = [];
 	const isStatic = call.flags.has(NodeFlag.ExtStatic);
 	if (call.flags.has(NodeFlag.ExtCall)) {
-		if (c.callee.kind != NodeKind.MemberExpr) return null;
+		if (c.callee.kind != NodeKind.MemberExpr || c.callee.flags.has(NodeFlag.NoDispatch)) return null;
 		sym = call.resolvedSym;
 		if (passesReceiver(call)) args.push((c.callee.data as MemberExprData).object);
 	} else {
@@ -818,6 +838,7 @@ function passesReceiver(call: Node): boolean {
 
 function inlinable(decl: Node, target: CallTarget, fromCaller: boolean, st: InlineState): boolean {
 	if (!fromCaller && st.expanding.has(target.sym)) return false;
+	if (isOverridden(target.sym, st.ctx)) return false;
 	const fd = decl.data as FunctionDeclData;
 	if (decl.paramSyms == null) throw new Error(`internal: '${fd.fnName}' reached inlining without its parameter symbols`);
 	if (target.isStatic && !isStaticExtensionFlag(fd.fnFlags)) {
@@ -827,6 +848,13 @@ function inlinable(decl: Node, target: CallTarget, fromCaller: boolean, st: Inli
 	if (decl.paramSyms.length != n || fd.params.length != n) return false;
 	if (bodyRefusal(fd.fnBody, false, false) != "") return false;
 	return st.localNames.size == 0 || !capturesLocalName(decl, st.localNames);
+}
+
+function isOverridden(sym: Symbol, ctx: TransformContext): boolean {
+	if (sym.declNode == null || sym.declNode.kind != NodeKind.MethodDecl || ctx.checkerCtx == null) return false;
+	if (!ctx.jsBackend && ctx.checkerCtx.gcMode == GcMode.Manual) return false;
+	const entry = dispatchEntryFor(ctx.checkerCtx.dispatchRegistry, sym);
+	return entry != null && !entry.overloaded && dispatchOverridesFor(ctx.checkerCtx.dispatchRegistry, entry.classSym, entry.methodName).length > 0;
 }
 
 function foreignBody(sym: Symbol, kind: OfferKind, st: InlineState): Node | null {
@@ -881,6 +909,7 @@ function bodyRefusal(node: Node, noYield: boolean, inFn: boolean): string {
 		},
 		NodeKind.Identifier => {
 			if ((node.data as IdentifierData).name == "arguments" && node.resolvedSym == null) return "arguments";
+			if (isSuperReceiver(node)) return "super";
 			return "";
 		},
 		NodeKind.FunctionDecl | NodeKind.ClassDecl | NodeKind.ActorDecl | NodeKind.StructDecl
