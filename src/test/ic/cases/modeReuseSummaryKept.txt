@@ -1,0 +1,27 @@
+In the unit mode, a callee body edit that leaves its write summary, raises and other published facts as they were: the importer reads the facts the callee's analysis published, by value, so it and the module above it are read from their stored analysis, and only the callee's facts are settled again.
+#!FILE a.ms
+export function base(): int32 {
+	return 4;
+}
+#!FILE b.ms
+import { base } from "./a";
+export function twice(): int32 {
+	return base() * 2;
+}
+#!FILE main.ms
+import { twice } from "./b";
+console.log(twice());
+#!STEP env: MSC_UNIT_BUILD=1; expect: 8; analysed-reused:
+#!FILE a.ms
+export function base(): int32 {
+	const k = 4;
+	return k;
+}
+#!STEP expect: 8; analysed-reused: b.ms main.ms
+#!FILE a.ms
+export function base(): int32 {
+	const k = 4;
+	const j = 0;
+	return k + j;
+}
+#!STEP expect: 8; analysed-reused: b.ms main.ms; analysed-unverified; analysed-settled: a.ms

@@ -95,7 +95,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -1124,6 +1124,15 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			}
 			reused.sort();
 			if (reused.join(" ") != expectedReused) reasons.push(`${where}: modules that took their stored C [${reused.join(" ")}], declared [${expectedReused}]; ${lineWith(both(warm), "emitted reuse:")}`);
+		}
+		const expectedSettled = step.attrs.get("analysed-settled");
+		if (expectedSettled != null) {
+			const settled: string[] = [];
+			for (const line of both(warm).split("\n")) {
+				if (line.startsWith(`analysed reuse: settled ${work}/`)) settled.push(line.slice(`analysed reuse: settled ${work}/`.length, line.length));
+			}
+			settled.sort();
+			if (settled.join(" ") != expectedSettled) reasons.push(`${where}: modules whose facts were settled [${settled.join(" ")}], declared [${expectedSettled}]`);
 		}
 		const expectedGreen = step.attrs.get("analysed-green");
 		if (expectedGreen != null) {

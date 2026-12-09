@@ -1,0 +1,41 @@
+In the unit mode, an edit of a private helper that makes the callee store an object into a field of the object it is given: the importer keeps its stored lowering, and the write summary the callee's analysis publishes is another one, so the importer is analysed again at its turn, and the C equals a build with no unit present.
+#!FILE a.ms
+export class Inner {
+	v: int32 = 0;
+}
+export class Box {
+	inner: Inner = new Inner();
+}
+function touch(b: Box): void {
+}
+export function bump(b: Box): int32 {
+	touch(b);
+	return b.inner.v;
+}
+#!FILE b.ms
+import { Box, bump } from "./a";
+export function run(b: Box): int32 {
+	return bump(b) + 1;
+}
+#!FILE main.ms
+import { Box } from "./a";
+import { run } from "./b";
+console.log(run(new Box()));
+#!STEP env: MSC_UNIT_BUILD=1; expect: 1; analysed-reused:
+#!FILE a.ms
+export class Inner {
+	v: int32 = 0;
+}
+export class Box {
+	inner: Inner = new Inner();
+}
+function touch(b: Box): void {
+	const fresh = new Inner();
+	fresh.v = 5;
+	b.inner = fresh;
+}
+export function bump(b: Box): int32 {
+	touch(b);
+	return b.inner.v;
+}
+#!STEP expect: 6; analysed-reused: ; analysed-red: b.ms late miss: read writeSummary moved by its turn
