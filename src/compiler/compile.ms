@@ -27,7 +27,7 @@ import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lower
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordUnitFacts, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, recordSeenReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis, publishedOf, armSettledReads, muteUnitFacts, captureSinkFormalsRows, lowerTypeKey } from "./transam/lowerReads";
 import { loweredAMode, AProbe, probeLoweredA, standingFacts, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, loweredAReuseOn, probeLoweredALate, loadAnalysedAt, dropLoadedAnalysed, encodeAnalysedAt, applyAnalysedMoves, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, greenCountBegin, greenCountOn, noteGreen, noteGreenTrees, greenCountsLine, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
-import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, emittedTreeRow, EmittedRecord } from "./transam/emitted";
+import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, emittedTreeRow, EmittedRecord, takeEmittedText, hitSourcesLine } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwGuard, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
@@ -120,13 +120,13 @@ import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
 import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
 import { placedModuleErrors, placedImportErrors, placedHeldUses, placedMemberUses, placedObjectUses, publicMemberUses } from "./wasmBoundary/refusals";
 import { isWasmGlueModule, noteWasmHalfUninitialized, setWasmGlueModule, setWasmHalfEntry, wasmReachedRoutines } from "../checker/sendable";
-import { flowStart, flowStop, flowAddMs, flowsEnabled, flowsWrite } from "./flows";
+import { flowStart, flowStop, flowAddMs, flowTally, flowsEnabled, flowsWrite } from "./flows";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
 import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
 import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined, isOptionDefine } from "./defines";
 import { resolveCC, requirePreparedToolchain } from "./toolchain";
 import { linkFlags as globalLinkFlags, linkObjects as globalLinkObjects } from "../utils/linkState";
-import { initCache, registerLinkedFiles, writeCompileTimeInputs, compileTimeInputsRefusal, buildStartMark, stableOFileFp, fullCompileCmd, isCompileCached, objectStoreKey, nativeStoreSource, moduleStoreSource, restoreNativeObject, restoreModuleObject, publishToStore, computeFingerprint, publishNativeObject, nativeDepFile, registerNativeDependencies, projectCacheChanged, projectRecordCurrent, writeProjectCache, emccSidecars, writeProjectDepFile, writeBuildDepFile, stableCFileFp, isCCodeCached, objectMissSummary, writeCSource, writeCompileFingerprintFp, moduleCompileFp, moduleObjectFp, moduleDepFile, publishModuleObject, headerSearch, invalidateCompileCache, isLinkCached, writeLinkCache, linkStoreKey, restoreLinked, publishLinked, cacheDir, headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp, compilerStamp, objectStamp, stdTreeStamp, writePchManifest, pchManifestCurrent, setToolchainHeaderRoot } from "./cache";
+import { initCache, registerLinkedFiles, writeCompileTimeInputs, compileTimeInputsRefusal, buildStartMark, stableOFileFp, fullCompileCmd, isCompileCached, objectStoreKey, nativeStoreSource, moduleStoreSource, restoreNativeObject, restoreModuleObject, publishToStore, computeFingerprint, publishNativeObject, nativeDepFile, registerNativeDependencies, projectCacheChanged, projectRecordCurrent, writeProjectCache, emccSidecars, writeProjectDepFile, writeBuildDepFile, stableCFileFp, isCCodeCached, objectMissSummary, writeCSource, writeCompileFingerprintFp, moduleCompileFp, moduleCompileFpOf, moduleStoreSourceOf, moduleObjectFp, moduleDepFile, publishModuleObject, headerSearch, invalidateCompileCache, isLinkCached, writeLinkCache, linkStoreKey, restoreLinked, publishLinked, cacheDir, headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp, compilerStamp, objectStamp, stdTreeStamp, writePchManifest, pchManifestCurrent, setToolchainHeaderRoot } from "./cache";
 import { stampMemoRoot } from "../utils/cachePaths";
 import { writeTmp } from "../utils/stampDirs";
 import { hashContent } from "../utils/contentHash";
@@ -6218,6 +6218,19 @@ resetLiftedOps();
 		emissionJobs.push({ slot: emissionJobs.length, program: p.program, ctx: p.ctx, modPath: p.modPath, weight: p.program.location.endLine });
 	}
 	const stored = new HashMap<string, EmittedRecord>();
+	const cd = cacheDir();
+	const sideFlagsOf = (modPath: string): string => !hcrImages ? allFlags : hcrModulePaths.includes(modPath) ? imageFlags : coreFlags;
+	const moduleFlagsOf = (modPath: string, sideFlags: string): string => {
+		let modFlags = appendFlag(sideFlags, quoteCcArg(`-iquote${dirname(modPath)}`));
+		modFlags = appendFlag(modFlags, quoteCcArg(`-iquote${cd}`));
+		// Per-module MS→.c: add -I<projectRoot> only for user modules (paths
+		// under projectRoot, not under compilerRoot). Stdlib modules get
+		// stable command text so ccache can dedupe across projects.
+		const upFlag = userProjectFlag(modPath, opts.projectRoot, resolveRuntimeDir());
+		if (upFlag != "") modFlags = appendFlag(modFlags, upFlag);
+		return modFlags;
+	};
+	const recordObjects = new HashMap<string, string>();
 	const reuseEmits = unitsMode == "rw" && emittedReuseOn();
 	if (emittedKeys.size > 0 && (emittedProbeOn() || reuseEmits)) {
 		const fProbe = flowStart();
@@ -6242,12 +6255,44 @@ resetLiftedOps();
 		flowStop("emitted.probe.index", fIndex);
 		const answers = probeEmittedRecords(loweredUnitsDir(), probeMods, probe, loweredConfigText(opts), compilerStamp(), reuseEmits);
 		if (emittedProbeOn()) for (const line of answers.lines) console.log(line);
-		for (const modPath of answers.records.keys()) stored.set(modPath, answers.records.get(modPath)!);
+		const fTake = flowStart();
+		let textBytes = 0;
+		for (const m of probeMods) {
+			const record = answers.records.get(m.modPath);
+			if (record == null) continue;
+			if (!opts.emitC && icVerifyDump == "") {
+				const modFlags = moduleFlagsOf(m.modPath, sideFlagsOf(m.modPath));
+				const baseFp = moduleCompileFpOf(record.textHash, fullCompileCmd(opts.ccCompiler, opts.mode, modFlags, opts.ccBinary));
+				const modFp = moduleObjectFp(m.modPath, baseFp);
+				let object = isCCodeCached(m.modPath, modFp) ? stableOFileFp(m.modPath, modFp) : "";
+				if (object == "") {
+					const storeKey = objectStoreKey(moduleStoreSourceOf(record.textHash, record.textBytes), opts.ccCompiler, opts.ccBinary, false, opts.mode, modFlags);
+					if (storeKey != "") object = restoreModuleObject(m.modPath, baseFp, storeKey, headerSearch(opts.ccCompiler, opts.ccBinary, false, opts.mode, modFlags));
+				}
+				if (object != "") {
+					recordObjects.set(m.modPath, object);
+					stored.set(m.modPath, record);
+					continue;
+				}
+			}
+			const why = takeEmittedText(loweredUnitsDir(), m, loweredConfigText(opts), compilerStamp(), record);
+			if (why != "") {
+				answers.misses.set(why, (answers.misses.get(why) ?? 0) + 1);
+				continue;
+			}
+			textBytes += record.code.byteLength;
+			stored.set(m.modPath, record);
+		}
+		flowStop("emitted.take", fTake);
+		flowTally("emitted.objects.byRecord", recordObjects.size);
+		flowTally("emitted.text.bytes", textBytes);
 		if (opts.showTime) {
 			const why: string[] = [];
 			for (const reason of answers.misses.keys()) why.push(`${reason} ${answers.misses.get(reason)}`);
 			for (const modPath of stored.keys()) console.log(`emitted unit: reused ${modPath}`);
-			console.log(`    emitted reuse: ${stored.size} of ${probeMods.length} modules take their stored text${why.length > 0 ? `; refused: ${why.join(", ")}` : ""}`);
+			for (const modPath of recordObjects.keys()) console.log(`emitted unit: object by record ${modPath}`);
+			console.log(`    emitted reuse: ${stored.size} of ${probeMods.length} modules take their stored record, ${recordObjects.size} of them with their object and no read of their C text, ${stored.size - recordObjects.size} with ${textBytes} bytes of C text read${why.length > 0 ? `; refused: ${why.join(", ")}` : ""}`);
+			console.log(`    ${hitSourcesLine(probe)}`);
 		}
 		flowStop("emitted.probe", fProbe);
 	}
@@ -6270,6 +6315,7 @@ resetLiftedOps();
 		freshJobs.push({ slot: freshJobs.length as int32, program: job.program, ctx: job.ctx, modPath: job.modPath, weight: job.weight });
 	}
 	if (greenCountOn()) noteGreenTrees("emit", reuse!, freshJobs.map((job: ModuleEmissionJob): string => job.modPath));
+	flowTally("emit.modules", freshJobs.length);
 	let freshResults: ModuleEmissionResult[] = [];
 	try {
 		freshResults = emitModulesBounded(freshJobs, aliveSet, emissionFacts, emitWidth, false, opts.isHcr ? entryPath : "");
@@ -6381,7 +6427,6 @@ resetLiftedOps();
 	let modulesRecompiled = 0;
 	const recompiledModulePaths: string[] = [];
 	const moduleOutputs: CModuleOutput[] = [];
-	const cd = cacheDir();
 	const oSlots: string[][] = [];
 	oSlots.push(oFiles);
 	const cJobs: ModuleCompileJob[] = [];
@@ -6396,7 +6441,7 @@ resetLiftedOps();
 		moduleOutputs.push(output);
 		dumpForVerify(mangleModuleName(buildModuleNameRoots(), p.modPath), cCode);
 
-		const sideFlags = !hcrImages ? allFlags : hcrModulePaths.includes(p.modPath) ? imageFlags : coreFlags;
+		const sideFlags = sideFlagsOf(p.modPath);
 		// Process @compile("foo.c") directives
 		const nativeStd = hcrImages && isUnder(p.modPath, config.stdPath);
 		const sourceModule = findModule(graph, p.modPath);
@@ -6414,6 +6459,7 @@ resetLiftedOps();
 			oSlots.push(compileObjs);
 		}
 
+		const recordObject = recordObjects.get(p.modPath);
 		if (opts.emitC) {
 			// Flat, mangled filename keeps every module's C inside out/ — a
 			// path-relative name climbs `..` out of out/ for stdlib/runtime
@@ -6425,14 +6471,11 @@ resetLiftedOps();
 			const emitPath = `${emitDir}/${mangleModuleName(buildModuleNameRoots(), p.modPath)}.c`;
 			writeOutput(emitPath, cCode);
 			printDiag(`${green("  Wrote")} ${bold(emitPath)}`);
+		} else if (recordObject != null) {
+			oSlots.push([recordObject]);
+			if (opts.verbose) verboseLog(`  record ${p.modPath}`);
 		} else {
-			let modFlags = appendFlag(sideFlags, quoteCcArg(`-iquote${dirname(p.modPath)}`));
-			modFlags = appendFlag(modFlags, quoteCcArg(`-iquote${cd}`));
-			// Per-module MS→.c: add -I<projectRoot> only for user modules (paths
-			// under projectRoot, not under compilerRoot). Stdlib modules get
-			// stable command text so ccache can dedupe across projects.
-			const upFlag = userProjectFlag(p.modPath, opts.projectRoot, resolveRuntimeDir());
-			if (upFlag != "") modFlags = appendFlag(modFlags, upFlag);
+			const modFlags = moduleFlagsOf(p.modPath, sideFlags);
 			const compileCmd = fullCompileCmd(opts.ccCompiler, opts.mode, modFlags, opts.ccBinary);
 			const emitMemo = session.keep ? session.emitMemos.get(p.modPath) : null;
 			const reuseFp = emitMemo != null && reusedEmits.has(p.modPath) && emitMemo.compileCmd == compileCmd;
@@ -6476,6 +6519,7 @@ resetLiftedOps();
 		p.program = null as unknown as Node;
 		p.ctx = null as unknown as CheckerContext;
 	}
+	flowTally("cc.modules", modulesRecompiled);
 
 	// Filter load order to alive modules only (module-level DCE).
 	// Dead modules have no codegen output — dispatcher must not call their init functions.

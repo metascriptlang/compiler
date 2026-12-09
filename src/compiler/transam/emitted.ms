@@ -15,9 +15,9 @@ import { placedInstanceOf } from "../../checker/instantiate";
 import { TypeInfoKind } from "../../codegen/c/context";
 import { flowStart, flowStop, flowTally, flowAddMs } from "../flows";
 
-// A module's emitted C beside its lowered unit: the text, its digest, the four init flags the dispatcher reads, the unit key it was emitted from and the emission reads that text took.
-// Stored and read back only; nothing loads it as a hit yet. The inline bodies other modules copy stay in the unit of the same key, which a later reader decodes on demand.
-const EMITTED_MAGIC = "MSE1";
+// A module's emitted C beside its lowered unit: the text, its digest, its content hash and byte length (which name its object), the four init flags the dispatcher reads, the unit key it was emitted from and the emission reads that text took.
+// The inline bodies other modules copy stay in the unit of the same key, which a later reader decodes on demand.
+const EMITTED_MAGIC = "MSE2";
 
 // "" writes nothing; any other value writes a record per module after C emission, beside the units of MSC_LOWER_UNITS in rw or write mode.
 export function emittedMode(): string {
@@ -42,6 +42,8 @@ export class EmittedRecord {
 	reason: string = "";
 	code: string = "";
 	textId: string = "";
+	textHash: string = "";
+	textBytes: string = "";
 	hasDatInit: boolean = false;
 	hasInit: boolean = false;
 	hasDeinit: boolean = false;
@@ -84,6 +86,7 @@ function encodeRecord(m: EmittedToWrite, guard: LoweredGuard): string {
 		if (cols.length != 3) throw new Error(`internal: an emission read of ${m.modPath} has ${cols.length} columns, not 3`);
 		lines.push(`R\t${escapeP(cols[0])}\t${escapeP(cols[1])}\t${escapeP(cols[2])}`);
 	}
+	lines.push(`C\t${hashContent(m.code)}\t${m.code.byteLength}`);
 	lines.push(`T\t${loweredTextId(m.code)}`);
 	return `${lines.join("\n")}\n`;
 }
@@ -161,6 +164,7 @@ export function probeEmitted(dir: string, modPath: string, expected: LoweredGuar
 	let flagsSeen = false;
 	let inlineSeen = false;
 	let readsSeen = false;
+	let hashSeen = false;
 	while (at < text.length) {
 		const stop = text.indexOf("\n", at);
 		if (stop < 0) break;
@@ -181,6 +185,10 @@ export function probeEmitted(dir: string, modPath: string, expected: LoweredGuar
 			rec.readsId = cols[2];
 			rows = parseInt(cols[3]) as int32;
 			readsSeen = true;
+		} else if (cols[0] == "C" && cols.length == 3 && !hashSeen) {
+			rec.textHash = cols[1];
+			rec.textBytes = cols[2];
+			hashSeen = true;
 		} else if (cols[0] == "R" && cols.length == 4) {
 			rec.reads.push(`${unescapeP(cols[1])}\t${unescapeP(cols[2])}\t${unescapeP(cols[3])}`);
 		} else if (cols[0] == "T" && cols.length == 2) {
@@ -191,14 +199,14 @@ export function probeEmitted(dir: string, modPath: string, expected: LoweredGuar
 			return rec;
 		}
 	}
-	if (!flagsSeen || !inlineSeen || !readsSeen || sum == "" || rec.reads.length != rows || loweredTextId(readsText(rec.reads)) != rec.readsId) {
+	if (!flagsSeen || !inlineSeen || !readsSeen || !hashSeen || sum == "" || rec.reads.length != rows || loweredTextId(readsText(rec.reads)) != rec.readsId) {
 		rec.reason = "torn";
 		return rec;
 	}
 	rec.textId = sum;
 	if (meta) return rec;
 	rec.code = text.substring(at);
-	if (loweredTextId(rec.code) != sum) {
+	if (loweredTextId(rec.code) != sum || hashContent(rec.code) != rec.textHash || `${rec.code.byteLength}` != rec.textBytes) {
 		rec.reason = "torn";
 		rec.code = "";
 	}
@@ -257,6 +265,12 @@ export class EmitProbe {
 	unkeyable: string[] = [];
 	symDigests: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 	shapeDigests: HashMap<Type, string> = new HashMap<Type, string>();
+	symFrom: HashMap<string, string> = new HashMap<string, string>();
+	typeFrom: HashMap<string, string> = new HashMap<string, string>();
+	indexing: string = "decl";
+	hitSources: HashMap<string, int32> = new HashMap<string, int32>();
+	hitsReadingTrees: int32 = 0;
+	hits: int32 = 0;
 	constructor(facts: CEmissionFacts, aliveSet: AliveSet) {
 		this.facts = facts;
 		this.aliveSet = aliveSet;
@@ -300,8 +314,10 @@ function indexSym(p: EmitProbe, ix: EmitIndex, sym: Symbol | null): void {
 	const key = symKeyOf(p, sym);
 	if (key == "") return;
 	const held = ix.syms.get(key);
-	if (held == null) ix.syms.set(key, [sym]);
-	else held.push(sym);
+	if (held == null) {
+		ix.syms.set(key, [sym]);
+		if (ix == p.all) p.symFrom.set(key, p.indexing);
+	} else held.push(sym);
 }
 
 // The types a record reads the shape of are the ones whose C definition a module's text writes out.
@@ -315,8 +331,10 @@ function indexType(p: EmitProbe, ix: EmitIndex, t: Type | null): void {
 	const key = keysShape(t) ? typeKeyOf(p, t) : "";
 	if (key != "") {
 		const held = ix.types.get(key);
-		if (held == null) ix.types.set(key, [t]);
-		else held.push(t);
+		if (held == null) {
+			ix.types.set(key, [t]);
+			if (ix == p.all) p.typeFrom.set(key, p.indexing);
+		} else held.push(t);
 	}
 	indexSym(p, ix, t.sym);
 	indexType(p, ix, t.typeInst);
@@ -359,6 +377,7 @@ export function buildEmitProbe(facts: CEmissionFacts, aliveSet: AliveSet, progra
 	for (const path of paths) p.rooted.push(rootedModuleKey(roots, path));
 	for (let i = 0; i < p.rooted.length; i += 1) p.rootedAt.set(p.rooted[i], i as int32);
 	for (const program of programs) indexDeclarations(p, p.all, program);
+	p.indexing = "facts";
 	for (const s of facts.inlineDecls.keys()) {
 		indexSym(p, p.all, s);
 		indexNode(p, p.all, facts.inlineDecls.get(s)!);
@@ -373,6 +392,7 @@ export function buildEmitProbe(facts: CEmissionFacts, aliveSet: AliveSet, progra
 	}
 	if (facts.hookOps != null) for (const k of facts.hookOps.keys()) indexSym(p, p.all, facts.hookOps.get(k));
 	if (env.get("MSC_LOWER_EMITTED_PROBE") == "census") {
+		p.indexing = "body";
 		walkAll(p);
 		censusKeys(roots, p.all, p.unkeyable);
 	}
@@ -416,6 +436,7 @@ function walkMembers(p: EmitProbe, key: string): boolean {
 	const i = declaringModule(p, key);
 	if (i < 0 || p.declWalked.has(i)) return false;
 	p.declWalked.add(i);
+	p.indexing = "members";
 	indexMembers(p, p.all, p.programs[i]);
 	return true;
 }
@@ -425,6 +446,7 @@ function walkDeclaring(p: EmitProbe, key: string): boolean {
 	const i = declaringModule(p, key);
 	if (i < 0 || p.walkedModules.has(i)) return false;
 	p.walkedModules.add(i);
+	p.indexing = "body";
 	indexNode(p, p.all, p.programs[i]);
 	return true;
 }
@@ -554,8 +576,14 @@ function buildLocal(p: EmitProbe, local: LocalIndex, names: HashSet<string>, sha
 		forEachChild(n, visit);
 	};
 	visit(local.program);
-	for (const key of ix.syms.keys()) if (!p.all.syms.has(key)) p.all.syms.set(key, ix.syms.get(key)!);
-	for (const key of ix.types.keys()) if (!p.all.types.has(key)) p.all.types.set(key, ix.types.get(key)!);
+	for (const key of ix.syms.keys()) if (!p.all.syms.has(key)) {
+		p.all.syms.set(key, ix.syms.get(key)!);
+		p.symFrom.set(key, "body");
+	}
+	for (const key of ix.types.keys()) if (!p.all.types.has(key)) {
+		p.all.types.set(key, ix.types.get(key)!);
+		p.typeFrom.set(key, "body");
+	}
 	_probeLocalMs += performance.now() - t0;
 }
 
@@ -670,14 +698,23 @@ function currentReads(p: EmitProbe, local: LocalIndex, own: EmitIndex, modulePat
 	throw new Error(`internal: an emitted record's read of kind ${kind} has no evaluator in the probe`);
 }
 
+const SYM_READ_KINDS = ["sym", "alive", "overrides", "inlineCopy", "placed", "inlineBody"];
+
+// Where the value a read is compared with came from: `own` the module's own tree, `decl`, `members` and `body` another module's top-level declarations, members or whole tree, `facts` a symbol the build's emission facts hold, `noTree` a table with no symbol in it.
+function readSource(p: EmitProbe, local: LocalIndex, own: EmitIndex, kind: string, key: string): string {
+	if (kind == "tree") return "own";
+	if (kind == "shape") return local.ix.types.has(key) ? "own" : p.typeFrom.get(key) ?? "noTree";
+	if (!SYM_READ_KINDS.includes(kind)) return "noTree";
+	if ((kind == "alive" && own.decls.has(key)) || local.ix.syms.has(key)) return "own";
+	return p.symFrom.get(key) ?? "noTree";
+}
+
 // "" when the record is current, else the first read of it that is not, with what the build gives now.
 export function emittedHit(p: EmitProbe, rec: EmittedRecord, modulePath: string, program: Node): string {
 	if (rec.reason != "") return `record: ${rec.reason}`;
 	if (!rec.readsRecorded) return "record: reads were not recorded";
-	const roots = p.facts.moduleNameRoots!;
 	const local = new LocalIndex(program);
 	const own = new EmitIndex();
-	indexTopLevel(p, own, program);
 	const tEval = performance.now();
 	let treeRead = false;
 	for (const row of rec.reads) if (row.startsWith("tree\t")) treeRead = true;
@@ -701,16 +738,22 @@ export function emittedHit(p: EmitProbe, rec: EmittedRecord, modulePath: string,
 	}
 	const names = new HashSet<string>();
 	const shapes: string[] = [];
+	let ownIndexed = false;
 	for (const g of groups) {
 		const kind = g[0];
+		if (kind == "alive" && !ownIndexed) {
+			indexTopLevel(p, own, program);
+			ownIndexed = true;
+		}
 		if (kind == "shape") {
 			if (p.all.types.get(g[1]) == null) shapes.push(g[1]);
-		} else if (kind == "sym" || kind == "alive" || kind == "overrides" || kind == "inlineCopy" || kind == "placed" || kind == "inlineBody") {
+		} else if (SYM_READ_KINDS.includes(kind)) {
 			const ss = findGlobalSyms(p, g[1]);
 			if (ss == null || (kind == "inlineBody" && bodiesDiffer(p, ss))) names.add(keyName(g[1]));
 		}
 	}
 	if (names.size > 0 || shapes.length > 0) buildLocal(p, local, names, shapes);
+	const sources: string[] = [];
 	for (let gi = 0; gi < groups.length; gi += 1) {
 		const first = groups[gi];
 		const recorded = recordedOf[gi];
@@ -730,9 +773,25 @@ export function emittedHit(p: EmitProbe, rec: EmittedRecord, modulePath: string,
 			_probeEvalMs += performance.now() - tEval;
 			return `${first[0]} ${first[1]}: recorded ${recorded.join(" / ")}, now ${lists.length == 0 ? "unresolved" : lists.map((l: string[]): string => l.join(" / ")).join(" or ")}`;
 		}
+		sources.push(`${first[0]} ${readSource(p, local, own, first[0], first[1])}`);
 	}
 	_probeEvalMs += performance.now() - tEval;
+	p.hits += 1;
+	let readsTree = false;
+	for (const s of sources) {
+		p.hitSources.set(s, (p.hitSources.get(s) ?? 0) + 1);
+		if (!s.endsWith(" noTree")) readsTree = true;
+	}
+	if (readsTree) p.hitsReadingTrees += 1;
 	return "";
+}
+
+// The reads of the green records by read kind and source of the value each was compared with.
+export function hitSourcesLine(p: EmitProbe): string {
+	const parts: string[] = [];
+	for (const s of p.hitSources.keys()) parts.push(`${s} ${p.hitSources.get(s)}`);
+	parts.sort();
+	return `emitted reuse reads: ${p.hitsReadingTrees} of ${p.hits} green records compared a read with a value found in a tree; by read kind and source: ${parts.join(", ")}`;
 }
 
 // With MSC_LOWER_EMITTED_PROBE=1 a build that writes records first asks, for each module, whether the record the last build wrote still holds and prints the answer.
@@ -753,7 +812,7 @@ export class EmittedReuse {
 
 // One line per module: `emitted probe <path>: green`, or `red` and the first read that differs or the reason the record is no record.
 // A module whose unit key moved has no record under the new key; the record the last build left for it is still asked about its reads, and the line says the key moved.
-// With `take` the record of a module that is green is read whole, text included, and kept for the build to use in place of emitting the module; a build that met a key it could not write takes none.
+// With `take` the record of a module that is green is kept for the build to use in place of emitting the module, without its text (`takeEmittedText` reads it); a build that met a key it could not write takes none.
 export function probeEmittedRecords(dir: string, mods: EmittedToWrite[], p: EmitProbe, config: string, compiler: string, take: boolean): EmittedReuse {
 	const out = new EmittedReuse();
 	const tally = new EmittedTally();
@@ -791,14 +850,7 @@ export function probeEmittedRecords(dir: string, mods: EmittedToWrite[], p: Emit
 			continue;
 		}
 		if (!take) continue;
-		guard.key = m.key;
-		const whole = probeEmitted(dir, m.modPath, guard, false);
-		if (whole.reason != "") {
-			const reason = `record: ${whole.reason}`;
-			out.misses.set(reason, (out.misses.get(reason) ?? 0) + 1);
-			continue;
-		}
-		out.records.set(m.modPath, whole);
+		out.records.set(m.modPath, rec);
 	}
 	if (p.unkeyable.length > 0) out.records = new HashMap<string, EmittedRecord>();
 	flowAddMs("emitted.probe.read", _probeReadMs);
@@ -806,4 +858,18 @@ export function probeEmittedRecords(dir: string, mods: EmittedToWrite[], p: Emit
 	flowAddMs("emitted.probe.eval", _probeEvalMs);
 	flowAddMs("emitted.probe.tree", _probeTreeMs);
 	return out;
+}
+
+// Reads the C text of a green record taken by its meta into `rec.code`: "" when it is there and is the text the meta names, else why not.
+export function takeEmittedText(dir: string, m: EmittedToWrite, config: string, compiler: string, rec: EmittedRecord): string {
+	const guard = new LoweredGuard();
+	guard.source = loweredSourceDigest(m.rawSource);
+	guard.config = config;
+	guard.compiler = compiler;
+	guard.key = m.key;
+	const whole = probeEmitted(dir, m.modPath, guard, false);
+	if (whole.reason != "") return `record: ${whole.reason}`;
+	if (whole.textId != rec.textId || whole.readsId != rec.readsId) return "record: text and meta differ";
+	rec.code = whole.code;
+	return "";
 }
