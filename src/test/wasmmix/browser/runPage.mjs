@@ -131,7 +131,14 @@ export async function runPage(dir, entry, timeoutMs = 30000) {
 					if (browser.exitCode !== null) throw new Error(`safaridriver exited with code ${browser.exitCode} before answering /status`);
 					await sleep(100);
 				}
-				session = (await webDriver(driver, 'POST', '/session', { capabilities: { alwaysMatch: { browserName: 'safari' } } })).sessionId;
+				for (let waited = 0; session === null; waited += 250) {
+					try {
+						session = (await webDriver(driver, 'POST', '/session', { capabilities: { alwaysMatch: { browserName: 'safari' } } })).sessionId;
+					} catch (e) {
+						if (waited >= PAGE_TARGET_WAIT_MS) throw new Error(`no Safari session within ${PAGE_TARGET_WAIT_MS} ms: ${e.message}`);
+						await sleep(250);
+					}
+				}
 				webDriver(driver, 'POST', `/session/${session}/url`, { url: pageUrl }).catch((e) => { error ??= e.message; });
 			}
 			for (let waited = 0; !pageRequested; waited += 100) {
