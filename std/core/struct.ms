@@ -41,6 +41,13 @@ export struct AsyncIterator<T> {
 	next: () => Promise<IteratorResult<T>>;
 	return: (() => Promise<IteratorResult<T>>) | null;
 }
+export struct AsyncGenDriver<T> {
+	put: (value: T) => void;
+	wait: () => Promise<boolean>;
+	fail: (reason: Error) => void;
+	finish: (rest: T) => void;
+	iter: AsyncIterator<T>;
+}
 export type AsyncGenerator<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;
 export type AsyncIterableIterator<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;
 export type AsyncIteratorObject<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;

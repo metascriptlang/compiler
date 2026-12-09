@@ -36,6 +36,8 @@ when (drc && !bare && !solana) {
 }
 // Engine compiled via std/net/index.cms (only when network I/O is used)
 
+import { AsyncGenDriver, IteratorResult } from "../struct";
+
 @builtin("Promise")
 export class Promise<T> {
 
@@ -129,6 +131,54 @@ export function promiseFromExecutor<T>(executor: (resolve: (value: T) => void, r
 function raisedError(reason: string | Error): Error {
 	if (typeof reason === "string") return new Error(reason);
 	return reason;
+}
+
+class AsyncGenRequest<T> {
+	closes: boolean = false;
+	answer: Promise<IteratorResult<T>> | null = null;
+}
+
+@compilerFunc
+export function asyncGeneratorDriver<T>(): AsyncGenDriver<T> {
+	const queue: AsyncGenRequest<T>[] = [];
+	const rest: T[] = [];
+	const parked: Promise<boolean>[] = [];
+	const enqueue = (closes: boolean): Promise<IteratorResult<T>> => {
+		const answer = msPromisePending<IteratorResult<T>>();
+		if (rest.length > 0) {
+			msPromiseSettle(answer, { value: rest[0], done: true });
+			return answer;
+		}
+		const request = new AsyncGenRequest<T>();
+		request.closes = closes;
+		request.answer = answer;
+		queue.push(request);
+		if (queue.length == 1 && parked.length > 0) msPromiseSettle(parked.pop()!, closes);
+		return answer;
+	};
+	return {
+		put: (value: T): void => {
+			const head = queue.shift()!;
+			msPromiseSettle(head.answer!, { value: value, done: false });
+		},
+		wait: (): Promise<boolean> => {
+			const turn = msPromisePending<boolean>();
+			if (queue.length > 0) msPromiseSettle(turn, queue[0].closes);
+			else parked.push(turn);
+			return turn;
+		},
+		fail: (reason: Error): void => {
+			if (queue.length > 0) msPromiseFail(queue.shift()!.answer!, reason);
+		},
+		finish: (zero: T): void => {
+			rest.push(zero);
+			while (queue.length > 0) msPromiseSettle(queue.shift()!.answer!, { value: zero, done: true });
+		},
+		iter: {
+			next: (): Promise<IteratorResult<T>> => enqueue(false),
+			return: (): Promise<IteratorResult<T>> => enqueue(true),
+		},
+	};
 }
 
 @compilerFunc
