@@ -95,7 +95,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -1035,6 +1035,41 @@ function cFilesUnder(dir: string, prefix: string, out: string[]): void {
 	out.sort();
 }
 
+// After the step's warm build, the same units build the program to objects with a new cache directory and the object store the steps share, so a module whose record holds can only get its object from the store; its stored record must give it without reading its C text, and the program must print what the step expects.
+function objectBuildReasons(work: string, dir: string, k: int32, step: IcStep, where: string, danger: boolean, defines: string[]): string[] {
+	const reasons: string[] = [];
+	env.set("MSC_CACHE_DIR", `${dir}/objectCache${k}`);
+	env.set("MSC_GLOBAL_CACHE_DIR", `${dir}/objectStore`);
+	env.set("MSC_NO_GLOBAL_CACHE", "");
+	env.set("MSC_NO_STD_UNIT", "1");
+	const args = ["build", "main.ms", "--time", "--output=objects"];
+	if (danger) args.push("--danger");
+	const built = execFileResult(MSC, [...args, ...defines], work);
+	env.set("MSC_NO_GLOBAL_CACHE", "1");
+	env.delete("MSC_GLOBAL_CACHE_DIR");
+	env.delete("MSC_NO_STD_UNIT");
+	if (!succeeded(built)) {
+		reasons.push(`${where}: the object build with units failed:\n${both(built)}`);
+		return reasons;
+	}
+	const expected = step.attrs.get("emitted-objects");
+	if (expected != null) {
+		const byRecord: string[] = [];
+		for (const line of both(built).split("\n")) {
+			if (line.startsWith(`emitted unit: object by record ${work}/`)) byRecord.push(line.slice(`emitted unit: object by record ${work}/`.length, line.length));
+		}
+		byRecord.sort();
+		if (byRecord.join(" ") != expected) reasons.push(`${where}: modules whose object came from their stored record without its C text [${byRecord.join(" ")}], declared [${expected}]; ${lineWith(both(built), "emitted reuse:")}`);
+	}
+	if (step.attrs.has("expect")) {
+		const want = step.attrs.get("expect")!.replaceAll("\\n", "\n").trim();
+		const ran = execFileResult(`${work}/objects`, [], work);
+		if (!succeeded(ran) || ran.output.trim() != want) reasons.push(`${where}: the object build printed, expected '${want}':\n${both(ran)}`);
+	}
+	if (exists(`${work}/objects`)) remove(`${work}/objects`);
+	return reasons;
+}
+
 // Every step builds in a new process against one units directory that the steps share, and must emit what a units-mode build with no unit present emits.
 function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: LoweredTotals): string[] {
 	const reasons: string[] = [];
@@ -1052,6 +1087,8 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 	let predictsReuse = false;
 	for (const s of steps) if (s.attrs.has("analysed-green")) watchesAnalysis = true;
 	for (const s of steps) if (s.attrs.has("analysed-reused") || s.attrs.has("analysed-restart")) predictsReuse = true;
+	let buildsObjects = false;
+	for (const s of steps) if (s.attrs.has("emitted-objects")) buildsObjects = true;
 	env.set("MSC_NO_GLOBAL_CACHE", "1");
 	for (let k = 0; k < steps.length; k += 1) {
 		const step = steps[k];
@@ -1081,6 +1118,10 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			if (why != "") reasons.push(`${where}: break-read ${broken}: ${why}`);
 		}
 		const warm = execFileResult(MSC, [...build, "--time", ...defineArgs(steps, k)], work);
+		const warmFiles: string[] = [];
+		cFilesUnder(emitted, "", warmFiles);
+		for (const f of warmFiles) put(`${dir}/warm${k}/${f}`, read(`${emitted}/${f}`));
+		if (buildsObjects) for (const r of objectBuildReasons(work, dir, k, step, where, danger, defineArgs(steps, k))) reasons.push(r);
 		env.delete("MSC_LOWER_UNITS");
 		env.delete("MSC_LOWER_UNITS_MODE");
 		env.delete("MSC_LOWER_UNITS_LIST");
@@ -1091,9 +1132,6 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.delete("MSC_LOWER_A_PROBE");
 		env.delete("MSC_LOWER_A_REUSE");
 		env.delete("MSC_LOWER_A_PROBE_VERIFY");
-		const warmFiles: string[] = [];
-		cFilesUnder(emitted, "", warmFiles);
-		for (const f of warmFiles) put(`${dir}/warm${k}/${f}`, read(`${emitted}/${f}`));
 		removeAll(`${work}/out`);
 		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
 		env.set("MSC_LOWER_UNITS", `${dir}/coldUnits${k}`);
