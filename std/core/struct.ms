@@ -727,17 +727,17 @@ export function* toItems<T>(this s: HashSet<T>): Iterator<T> {
 // ===== Map<K, V> — insertion-ordered (IndexMap pattern) =====
 //
 // Layout:
-//   entries[]  — insertion-ordered log. Tombstones kept in place (hcode === 0) until compaction.
-//   indices[]  — hash slot table of int32 indices into entries. Sentinels:
+//   log[]      — insertion-ordered log. Tombstones kept in place (hcode === 0) until compaction.
+//   indices[]  — hash slot table of int32 indices into log. Sentinels:
 //                  -1 = empty slot  (probe terminates lookup)
 //                  -2 = tombstone   (probe continues past it for both insert and lookup)
 //   counter    — live entries (excludes tombstones).
-//   tombstones — count of dead entries still in entries[].
+//   tombstones — count of dead entries still in log[].
 //
 // Divergence from reference compiler stdlib: Nim's OrderedTable stores order
 // via a `next: int` field per entry + `first`/`last` on the object (intrusive
 // linked list through the slot array). We chose the IndexMap layout (separate
-// entries[] + indices[]) used by Python 3.7+ dict and Rust's indexmap crate.
+// log[] + indices[]) used by Python 3.7+ dict and Rust's indexmap crate.
 // Trade-off: two arrays vs one, but iteration walks a dense array (cache-friendly)
 // instead of pointer-chasing through slots. Both are valid; we favor modern
 // IndexMap ergonomics over reference parity here.
@@ -750,7 +750,7 @@ export struct OrderedMapEntry<K, V> {
 
 @builtin("IndexableMap")
 export class Map<K, V> {
-	entries: Vec<OrderedMapEntry<K, V>>;
+	log: Vec<OrderedMapEntry<K, V>>;
 	indices: Vec<int32>;
 	size: int32;
 	tombstones: int32;
@@ -764,9 +764,9 @@ export class Map<K, V> {
 function orderedMapFill<K, V>(m: Map<K, V>, pairs: Array<[K, V]> | Map<K, V>): void {
 	if (pairs instanceof Map) {
 		let i: int32 = 0;
-		while (i < pairs.entries.length) {
+		while (i < pairs.log.length) {
 			if (pairs.writing) { msMapFatal("concurrent map iteration and map write"); }
-			if (pairs.entries[i].hcode != 0) m.set(pairs.entries[i].key, pairs.entries[i].value);
+			if (pairs.log[i].hcode != 0) m.set(pairs.log[i].key, pairs.log[i].value);
 			i = i + 1;
 		}
 	} else {
@@ -795,7 +795,7 @@ function orderedMapRawGet<K, V>(m: Readonly<Map<K, V>>, key: Readonly<K>, hc: in
 		}
 		if (slot == -2) {
 			if (firstOpen < 0) firstOpen = h;
-		} else if (m.entries[slot].hcode == hc && sameKey(m.entries[slot].key, key)) {
+		} else if (m.log[slot].hcode == hc && sameKey(m.log[slot].key, key)) {
 			return h;
 		}
 		h = (h + 1) & mask;
@@ -808,9 +808,9 @@ function orderedMapEnlarge<K, V>(m: Map<K, V>): void {
 	orderedMapInitIndices(m, newCap);
 	const mask: int32 = newCap - 1;
 	let i: int32 = 0;
-	while (i < m.entries.length) {
-		if (m.entries[i].hcode != 0) {
-			let h: int32 = (m.entries[i].hcode & (mask as int64)) as int32;
+	while (i < m.log.length) {
+		if (m.log[i].hcode != 0) {
+			let h: int32 = (m.log[i].hcode & (mask as int64)) as int32;
 			while (m.indices[h] != -1) { h = (h + 1) & mask; }
 			m.indices[h] = i;
 		}
@@ -821,14 +821,14 @@ function orderedMapEnlarge<K, V>(m: Map<K, V>): void {
 function orderedMapCompact<K, V>(m: Map<K, V>): void {
 	let live: int32 = 0;
 	let i: int32 = 0;
-	while (i < m.entries.length) {
-		if (m.entries[i].hcode != 0) {
-			if (i != live) m.entries[live] = m.entries.takeAt(i);
+	while (i < m.log.length) {
+		if (m.log[i].hcode != 0) {
+			if (i != live) m.log[live] = m.log.takeAt(i);
 			live = live + 1;
 		}
 		i = i + 1;
 	}
-	m.entries.shrink(live);
+	m.log.shrink(live);
 	m.tombstones = 0;
 	let cap = INITIAL_CAPACITY;
 	const needed = m.size + (m.size >> 1) + MIN_EMPTY_SLOTS;
@@ -836,8 +836,8 @@ function orderedMapCompact<K, V>(m: Map<K, V>): void {
 	orderedMapInitIndices(m, cap);
 	const mask: int32 = cap - 1;
 	let j: int32 = 0;
-	while (j < m.entries.length) {
-		let h: int32 = (m.entries[j].hcode & (mask as int64)) as int32;
+	while (j < m.log.length) {
+		let h: int32 = (m.log[j].hcode & (mask as int64)) as int32;
 		while (m.indices[h] != -1) { h = (h + 1) & mask; }
 		m.indices[h] = j;
 		j = j + 1;
@@ -874,7 +874,7 @@ export function set<K, V>(this m: Map<K, V>, sink key: K, sink value: V): void {
 	const slot = orderedMapRawGet(m, key, hc);
 	if (slot >= 0) {
 		const entryIdx = m.indices[slot];
-		m.entries[entryIdx].value = value;
+		m.log[entryIdx].value = value;
 		return;
 	}
 	if (m.indices.length < (m.size + m.size / 2) || (m.indices.length - m.size - m.tombstones) < MIN_EMPTY_SLOTS) {
@@ -893,8 +893,8 @@ export function set<K, V>(this m: Map<K, V>, sink key: K, sink value: V): void {
 		h = (h + 1) & mask;
 	}
 	const newEntry: OrderedMapEntry<K, V> = { hcode: hc, key: key, value: value };
-	m.entries.push(newEntry);
-	m.indices[h] = m.entries.length - 1;
+	m.log.push(newEntry);
+	m.indices[h] = m.log.length - 1;
 	m.size = m.size + 1;
 }
 
@@ -903,12 +903,12 @@ export function get<K, V>(this m: Map<K, V>, key: Readonly<K>): V | null {
 	when (builtinKeyOps<K>() && builtinKeyOps<V>()) {
 		const entry = mapEntryScalar(m, key);
 		if (entry < 0) return null;
-		return m.entries[entry].value;
+		return m.log[entry].value;
 	} else {
 		if (m.indices.length == 0) return null;
 		const hc = keyHash<K>(key);
 		const slot = orderedMapRawGet(m, key, hc);
-		if (slot >= 0) return m.entries[m.indices[slot]].value;
+		if (slot >= 0) return m.log[m.indices[slot]].value;
 		return null;
 	}
 }
@@ -918,7 +918,7 @@ export function get<K, V>(this m: Readonly<Map<K, V>>, key: Readonly<K>): Readon
 	if (m.indices.length == 0) return null;
 	const slot = orderedMapRawGet(m, key, keyHash<K>(key));
 	if (slot < 0) return null;
-	return m.entries[m.indices[slot]].value;
+	return m.log[m.indices[slot]].value;
 }
 
 export function readonlyGet<K, V>(this m: Readonly<Map<K, V>>, key: Readonly<K>): Readonly<V | null> {
@@ -926,7 +926,7 @@ export function readonlyGet<K, V>(this m: Readonly<Map<K, V>>, key: Readonly<K>)
 	if (m.indices.length == 0) return null;
 	const slot = orderedMapRawGet(m, key, keyHash<K>(key));
 	if (slot < 0) return null;
-	return m.entries[m.indices[slot]].value;
+	return m.log[m.indices[slot]].value;
 }
 
 export function has<K, V>(this m: Readonly<Map<K, V>>, key: Readonly<K>): boolean {
@@ -949,7 +949,7 @@ export function delete<K, V>(this m: Map<K, V>, key: Readonly<K>): boolean {
 	const slot = orderedMapRawGet(m, key, hc);
 	if (slot < 0) return false;
 	const entryIdx = m.indices[slot];
-	m.entries.takeAt(entryIdx);
+	m.log.takeAt(entryIdx);
 	m.indices[slot] = -2;
 	m.size = m.size - 1;
 	m.tombstones = m.tombstones + 1;
@@ -964,39 +964,17 @@ export function clear<K, V>(this m: Map<K, V>): void {
 	m.writing = true;
 	defer mapEndWrite(m);
 	const empty: Vec<OrderedMapEntry<K, V>> = [];
-	m.entries = empty;
+	m.log = empty;
 	let i: int32 = 0;
 	while (i < m.indices.length) { m.indices[i] = -1; i = i + 1; }
 	m.size = 0;
 	m.tombstones = 0;
 }
 
-export function keys<K, V>(this m: Map<K, V>): K[] {
-	if (m.writing) { msMapFatal("concurrent map read and map write"); }
-	const result: K[] = [];
-	let i: int32 = 0;
-	while (i < m.entries.length) {
-		if (m.entries[i].hcode != 0) result.push(m.entries[i].key);
-		i = i + 1;
-	}
-	return result;
-}
-
-export function values<K, V>(this m: Map<K, V>): V[] {
-	if (m.writing) { msMapFatal("concurrent map read and map write"); }
-	const result: V[] = [];
-	let i: int32 = 0;
-	while (i < m.entries.length) {
-		if (m.entries[i].hcode != 0) result.push(m.entries[i].value);
-		i = i + 1;
-	}
-	return result;
-}
-
 export function forEach<K, V>(this m: Map<K, V>, fn: (value: V, key: K) => void): void {
 	if (m.writing) { msMapFatal("concurrent map read and map write"); }
 	const expectedSize = m.size;
-	for (const entry of m.entries) {
+	for (const entry of m.log) {
 		if (entry.hcode != 0) {
 			fn(entry.value, entry.key);
 			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
@@ -1004,16 +982,61 @@ export function forEach<K, V>(this m: Map<K, V>, fn: (value: V, key: K) => void)
 	}
 }
 
-export function* toItems<K, V>(this m: Map<K, V>): Iterator<K> {
+export function* keys<K, V>(this m: Map<K, V>): Iterator<K> {
 	const expectedSize = m.size;
-	const logged = m.entries.length;
+	const logged = m.log.length;
 	let i: int32 = 0;
 	while (i < logged) {
 		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
-		if (m.entries[i].hcode != 0) {
-			yield m.entries[i].key;
+		if (m.log[i].hcode != 0) {
+			yield m.log[i].key;
 			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
-			if (m.entries.length != logged) unreachable("the length of the array changed while iterating over it");
+			if (m.log.length != logged) unreachable("the length of the array changed while iterating over it");
+		}
+		i = i + 1;
+	}
+}
+
+export function* values<K, V>(this m: Map<K, V>): Iterator<V> {
+	const expectedSize = m.size;
+	const logged = m.log.length;
+	let i: int32 = 0;
+	while (i < logged) {
+		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
+		if (m.log[i].hcode != 0) {
+			yield m.log[i].value;
+			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+			if (m.log.length != logged) unreachable("the length of the array changed while iterating over it");
+		}
+		i = i + 1;
+	}
+}
+
+export function* entries<K, V>(this m: Map<K, V>): Iterator<[K, V]> {
+	const expectedSize = m.size;
+	const logged = m.log.length;
+	let i: int32 = 0;
+	while (i < logged) {
+		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
+		if (m.log[i].hcode != 0) {
+			yield [m.log[i].key, m.log[i].value];
+			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+			if (m.log.length != logged) unreachable("the length of the array changed while iterating over it");
+		}
+		i = i + 1;
+	}
+}
+
+export function* toItems<K, V>(this m: Map<K, V>): Iterator<K> {
+	const expectedSize = m.size;
+	const logged = m.log.length;
+	let i: int32 = 0;
+	while (i < logged) {
+		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
+		if (m.log[i].hcode != 0) {
+			yield m.log[i].key;
+			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+			if (m.log.length != logged) unreachable("the length of the array changed while iterating over it");
 		}
 		i = i + 1;
 	}
@@ -1021,41 +1044,23 @@ export function* toItems<K, V>(this m: Map<K, V>): Iterator<K> {
 
 export function* toPairs<K, V>(this m: Map<K, V>): Iterator<[K, V]> {
 	const expectedSize = m.size;
-	const logged = m.entries.length;
+	const logged = m.log.length;
 	let i: int32 = 0;
 	while (i < logged) {
 		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
-		if (m.entries[i].hcode != 0) {
-			yield [m.entries[i].key, m.entries[i].value];
+		if (m.log[i].hcode != 0) {
+			yield [m.log[i].key, m.log[i].value];
 			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
-			if (m.entries.length != logged) unreachable("the length of the array changed while iterating over it");
+			if (m.log.length != logged) unreachable("the length of the array changed while iterating over it");
 		}
 		i = i + 1;
 	}
 }
 
-export function keys<K, V>(this m: Readonly<Map<K, V>>): Readonly<K>[] {
-	if (m.writing) { msMapFatal("concurrent map read and map write"); }
-	const result: Readonly<K>[] = [];
-	for (const entry of m.entries) {
-		if (entry.hcode != 0) result.push(entry.key);
-	}
-	return result;
-}
-
-export function values<K, V>(this m: Readonly<Map<K, V>>): Readonly<V>[] {
-	if (m.writing) { msMapFatal("concurrent map read and map write"); }
-	const result: Readonly<V>[] = [];
-	for (const entry of m.entries) {
-		if (entry.hcode != 0) result.push(entry.value);
-	}
-	return result;
-}
-
 export function forEach<K, V>(this m: Readonly<Map<K, V>>, fn: (value: Readonly<V>, key: Readonly<K>) => void): void {
 	if (m.writing) { msMapFatal("concurrent map read and map write"); }
 	const expectedSize = m.size;
-	for (const entry of m.entries) {
+	for (const entry of m.log) {
 		if (entry.hcode != 0) {
 			fn(entry.value, entry.key);
 			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
@@ -1063,16 +1068,61 @@ export function forEach<K, V>(this m: Readonly<Map<K, V>>, fn: (value: Readonly<
 	}
 }
 
-export function* toItems<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<K>> {
+export function* keys<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<K>> {
 	const expectedSize = m.size;
-	const logged = m.entries.length;
+	const logged = m.log.length;
 	let i: int32 = 0;
 	while (i < logged) {
 		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
-		if (m.entries[i].hcode != 0) {
-			yield m.entries[i].key;
+		if (m.log[i].hcode != 0) {
+			yield m.log[i].key;
 			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
-			if (m.entries.length != logged) unreachable("the length of the array changed while iterating over it");
+			if (m.log.length != logged) unreachable("the length of the array changed while iterating over it");
+		}
+		i = i + 1;
+	}
+}
+
+export function* values<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<V>> {
+	const expectedSize = m.size;
+	const logged = m.log.length;
+	let i: int32 = 0;
+	while (i < logged) {
+		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
+		if (m.log[i].hcode != 0) {
+			yield m.log[i].value;
+			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+			if (m.log.length != logged) unreachable("the length of the array changed while iterating over it");
+		}
+		i = i + 1;
+	}
+}
+
+export function* entries<K, V>(this m: Readonly<Map<K, V>>): Iterator<[Readonly<K>, Readonly<V>]> {
+	const expectedSize = m.size;
+	const logged = m.log.length;
+	let i: int32 = 0;
+	while (i < logged) {
+		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
+		if (m.log[i].hcode != 0) {
+			yield [m.log[i].key, m.log[i].value];
+			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+			if (m.log.length != logged) unreachable("the length of the array changed while iterating over it");
+		}
+		i = i + 1;
+	}
+}
+
+export function* toItems<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<K>> {
+	const expectedSize = m.size;
+	const logged = m.log.length;
+	let i: int32 = 0;
+	while (i < logged) {
+		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
+		if (m.log[i].hcode != 0) {
+			yield m.log[i].key;
+			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+			if (m.log.length != logged) unreachable("the length of the array changed while iterating over it");
 		}
 		i = i + 1;
 	}
@@ -1080,14 +1130,14 @@ export function* toItems<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<K
 
 export function* toPairs<K, V>(this m: Readonly<Map<K, V>>): Iterator<[Readonly<K>, Readonly<V>]> {
 	const expectedSize = m.size;
-	const logged = m.entries.length;
+	const logged = m.log.length;
 	let i: int32 = 0;
 	while (i < logged) {
 		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
-		if (m.entries[i].hcode != 0) {
-			yield [m.entries[i].key, m.entries[i].value];
+		if (m.log[i].hcode != 0) {
+			yield [m.log[i].key, m.log[i].value];
 			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
-			if (m.entries.length != logged) unreachable("the length of the array changed while iterating over it");
+			if (m.log.length != logged) unreachable("the length of the array changed while iterating over it");
 		}
 		i = i + 1;
 	}
@@ -1122,7 +1172,7 @@ export struct OrderedSetEntry<T> {
 
 @builtin("StdSet")
 export class Set<T> {
-	entries: Vec<OrderedSetEntry<T>>;
+	log: Vec<OrderedSetEntry<T>>;
 	indices: Vec<int32>;
 	size: int32;
 	tombstones: int32;
@@ -1170,7 +1220,7 @@ function orderedSetRawGet<T>(s: Readonly<Set<T>>, key: Readonly<T>, hc: int64): 
 		}
 		if (slot == -2) {
 			if (firstOpen < 0) firstOpen = h;
-		} else if (s.entries[slot].hcode == hc && sameKey(s.entries[slot].key, key)) {
+		} else if (s.log[slot].hcode == hc && sameKey(s.log[slot].key, key)) {
 			return h;
 		}
 		h = (h + 1) & mask;
@@ -1183,9 +1233,9 @@ function orderedSetEnlarge<T>(s: Set<T>): void {
 	orderedSetInitIndices(s, newCap);
 	const mask: int32 = newCap - 1;
 	let i: int32 = 0;
-	while (i < s.entries.length) {
-		if (s.entries[i].hcode != 0) {
-			let h: int32 = (s.entries[i].hcode & (mask as int64)) as int32;
+	while (i < s.log.length) {
+		if (s.log[i].hcode != 0) {
+			let h: int32 = (s.log[i].hcode & (mask as int64)) as int32;
 			while (s.indices[h] != -1) { h = (h + 1) & mask; }
 			s.indices[h] = i;
 		}
@@ -1196,14 +1246,14 @@ function orderedSetEnlarge<T>(s: Set<T>): void {
 function orderedSetCompact<T>(s: Set<T>): void {
 	let live: int32 = 0;
 	let i: int32 = 0;
-	while (i < s.entries.length) {
-		if (s.entries[i].hcode != 0) {
-			if (i != live) s.entries[live] = s.entries.takeAt(i);
+	while (i < s.log.length) {
+		if (s.log[i].hcode != 0) {
+			if (i != live) s.log[live] = s.log.takeAt(i);
 			live = live + 1;
 		}
 		i = i + 1;
 	}
-	s.entries.shrink(live);
+	s.log.shrink(live);
 	s.tombstones = 0;
 	let cap = INITIAL_CAPACITY;
 	const needed = s.size + (s.size >> 1) + MIN_EMPTY_SLOTS;
@@ -1211,8 +1261,8 @@ function orderedSetCompact<T>(s: Set<T>): void {
 	orderedSetInitIndices(s, cap);
 	const mask: int32 = cap - 1;
 	let j: int32 = 0;
-	while (j < s.entries.length) {
-		let h: int32 = (s.entries[j].hcode & (mask as int64)) as int32;
+	while (j < s.log.length) {
+		let h: int32 = (s.log[j].hcode & (mask as int64)) as int32;
 		while (s.indices[h] != -1) { h = (h + 1) & mask; }
 		s.indices[h] = j;
 		j = j + 1;
@@ -1243,8 +1293,8 @@ export function add<T>(this s: Set<T>, value: T): void {
 		h = (h + 1) & mask;
 	}
 	const newEntry: OrderedSetEntry<T> = { hcode: hc, key: value };
-	s.entries.push(newEntry);
-	s.indices[h] = s.entries.length - 1;
+	s.log.push(newEntry);
+	s.indices[h] = s.log.length - 1;
 	s.size = s.size + 1;
 }
 
@@ -1268,7 +1318,7 @@ export function delete<T>(this s: Set<T>, value: Readonly<T>): boolean {
 	const slot = orderedSetRawGet(s, value, hc);
 	if (slot < 0) return false;
 	const entryIdx = s.indices[slot];
-	s.entries.takeAt(entryIdx);
+	s.log.takeAt(entryIdx);
 	s.indices[slot] = -2;
 	s.size = s.size - 1;
 	s.tombstones = s.tombstones + 1;
@@ -1283,7 +1333,7 @@ export function clear<T>(this s: Set<T>): void {
 	s.writing = true;
 	defer setEndWrite(s);
 	const empty: Vec<OrderedSetEntry<T>> = [];
-	s.entries = empty;
+	s.log = empty;
 	let i: int32 = 0;
 	while (i < s.indices.length) { s.indices[i] = -1; i = i + 1; }
 	s.size = 0;
@@ -1293,7 +1343,7 @@ export function clear<T>(this s: Set<T>): void {
 export function forEach<T>(this s: Set<T>, fn: (value: T) => void): void {
 	if (s.writing) { msMapFatal("concurrent map read and map write"); }
 	const expectedSize = s.size;
-	for (const entry of s.entries) {
+	for (const entry of s.log) {
 		if (entry.hcode != 0) {
 			fn(entry.key);
 			if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
@@ -1301,9 +1351,42 @@ export function forEach<T>(this s: Set<T>, fn: (value: T) => void): void {
 	}
 }
 
+export function* values<T>(this s: Set<T>): Iterator<T> {
+	const expectedSize = s.size;
+	for (const entry of s.log) {
+		if (s.writing) { msMapFatal("concurrent map iteration and map write"); }
+		if (entry.hcode != 0) {
+			yield entry.key;
+			if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
+		}
+	}
+}
+
+export function* keys<T>(this s: Set<T>): Iterator<T> {
+	const expectedSize = s.size;
+	for (const entry of s.log) {
+		if (s.writing) { msMapFatal("concurrent map iteration and map write"); }
+		if (entry.hcode != 0) {
+			yield entry.key;
+			if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
+		}
+	}
+}
+
+export function* entries<T>(this s: Set<T>): Iterator<[T, T]> {
+	const expectedSize = s.size;
+	for (const entry of s.log) {
+		if (s.writing) { msMapFatal("concurrent map iteration and map write"); }
+		if (entry.hcode != 0) {
+			yield [entry.key, entry.key];
+			if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
+		}
+	}
+}
+
 export function* toItems<T>(this s: Set<T>): Iterator<T> {
 	const expectedSize = s.size;
-	for (const entry of s.entries) {
+	for (const entry of s.log) {
 		if (s.writing) { msMapFatal("concurrent map iteration and map write"); }
 		if (entry.hcode != 0) {
 			yield entry.key;

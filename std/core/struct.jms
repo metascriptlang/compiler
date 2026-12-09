@@ -35,10 +35,6 @@ export extern function readonlyGet<K, V>(this m: Readonly<Map<K, V>>, key: Reado
 export extern function has<K, V>(this m: Readonly<Map<K, V>>, key: Readonly<K>): boolean from "#.has(#)";
 export extern function delete<K, V>(this m: Map<K, V>, key: Readonly<K>): boolean from "#.delete(#)";
 export extern function clear<K, V>(this m: Map<K, V>): void from "#.clear()";
-export extern function keys<K, V>(this m: Map<K, V>): K[] from "Array.from(#.keys())";
-export extern function keys<K, V>(this m: Readonly<Map<K, V>>): Readonly<K>[] from "Array.from(#.keys())";
-export extern function values<K, V>(this m: Map<K, V>): V[] from "Array.from(#.values())";
-export extern function values<K, V>(this m: Readonly<Map<K, V>>): Readonly<V>[] from "Array.from(#.values())";
 
 // HashMap/HashSet promise NO iteration order; native insertion order is a
 // permitted strengthening (STRING-CONTRACT §5). C keeps open addressing.
@@ -84,8 +80,34 @@ extern function nativeKeys<K, V>(this m: HashMap<K, V>): Iterator<K> from "Objec
 extern function nativeEntries<K, V>(this m: Map<K, V>): Iterator<[K, V]> from "Object.assign(#.entries(), { return: () => ({ done: true, value: undefined }) })";
 extern function nativeEntries<K, V>(this m: Readonly<Map<K, V>>): Iterator<[Readonly<K>, Readonly<V>]> from "Object.assign(#.entries(), { return: () => ({ done: true, value: undefined }) })";
 extern function nativeEntries<K, V>(this m: HashMap<K, V>): Iterator<[K, V]> from "Object.assign(#.entries(), { return: () => ({ done: true, value: undefined }) })";
+extern function nativeValues<K, V>(this m: Map<K, V>): Iterator<V> from "Object.assign(#.values(), { return: () => ({ done: true, value: undefined }) })";
+extern function nativeValues<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<V>> from "Object.assign(#.values(), { return: () => ({ done: true, value: undefined }) })";
 extern function nativeValues<T>(this s: Set<T>): Iterator<T> from "Object.assign(#.values(), { return: () => ({ done: true, value: undefined }) })";
 extern function nativeValues<T>(this s: HashSet<T>): Iterator<T> from "Object.assign(#.values(), { return: () => ({ done: true, value: undefined }) })";
+
+export function* keys<K, V>(this m: Map<K, V>): Iterator<K> {
+	const expectedSize = m.size;
+	for (const item of m.nativeKeys()) {
+		yield item;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* values<K, V>(this m: Map<K, V>): Iterator<V> {
+	const expectedSize = m.size;
+	for (const item of m.nativeValues()) {
+		yield item;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* entries<K, V>(this m: Map<K, V>): Iterator<[K, V]> {
+	const expectedSize = m.size;
+	for (const item of m.nativeEntries()) {
+		yield item;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
 
 export function* toItems<K, V>(this m: Map<K, V>): Iterator<K> {
 	const expectedSize = m.size;
@@ -107,6 +129,30 @@ export function forEach<K, V>(this m: Map<K, V>, fn: (value: V, key: K) => void)
 	const expectedSize = m.size;
 	for (const pair of m.nativeEntries()) {
 		fn(pair[1], pair[0]);
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* keys<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<K>> {
+	const expectedSize = m.size;
+	for (const item of m.nativeKeys()) {
+		yield item;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* values<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<V>> {
+	const expectedSize = m.size;
+	for (const item of m.nativeValues()) {
+		yield item;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* entries<K, V>(this m: Readonly<Map<K, V>>): Iterator<[Readonly<K>, Readonly<V>]> {
+	const expectedSize = m.size;
+	for (const item of m.nativeEntries()) {
+		yield item;
 		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
 	}
 }
@@ -156,6 +202,30 @@ export function forEach<K, V>(this m: HashMap<K, V>, fn: (value: V, key: K) => v
 	for (const pair of m.nativeEntries()) {
 		fn(pair[1], pair[0]);
 		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* values<T>(this s: Set<T>): Iterator<T> {
+	const expectedSize = s.size;
+	for (const value of s.nativeValues()) {
+		yield value;
+		if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
+	}
+}
+
+export function* keys<T>(this s: Set<T>): Iterator<T> {
+	const expectedSize = s.size;
+	for (const value of s.nativeValues()) {
+		yield value;
+		if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
+	}
+}
+
+export function* entries<T>(this s: Set<T>): Iterator<[T, T]> {
+	const expectedSize = s.size;
+	for (const value of s.nativeValues()) {
+		yield [value, value];
+		if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
 	}
 }
 

@@ -4461,12 +4461,11 @@ function loadPreludeOne(ctx: CheckerContext, stdSpecifier: string, stdPath: stri
 
 function publishPreludeModuleExports(ctx: CheckerContext, moduleScope: Scope): void {
 	const global = ctx.table.current;
-	for (const entry of moduleScope.symbols.entries) {
-		const sym = entry.value;
+	for (const [key, sym] of moduleScope.symbols.entries()) {
 		if (!isExportedBy(ctx, sym)) continue;
-		const existing = global.symbols.get(entry.key);
+		const existing = global.symbols.get(key);
 		if (existing == null) {
-			global.symbols.set(entry.key, sym);
+			global.symbols.set(key, sym);
 		} else if (existing != sym && existing.symbolKind == SymbolKind.Function && sym.symbolKind == SymbolKind.Function) {
 			for (const ov of [sym, ...sym.overloads]) {
 				if (ov != existing && !existing.overloads.includes(ov)) existing.overloads.push(ov);
