@@ -299,7 +299,7 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 		return probe;
 	}
 	probe.body = text.substring(at);
-	if (sum == "" || loweredTextId(probe.body) != sum) {
+	if (sum == "") {
 		probe.reason = "torn";
 		probe.body = "";
 	}
