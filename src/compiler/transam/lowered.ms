@@ -404,7 +404,7 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 		reg.typeClaims.delete(t);
 	}
 	try {
-		return encodeLoweredOf(modPath, tree, ctx, reg, pub, guard, snap, refs, named, named == reg ? heldSyms : null, named == reg ? heldTypes : null);
+		return withUnitTypeMemo((): string => encodeLoweredOf(modPath, tree, ctx, reg, pub, guard, snap, refs, named, named == reg ? heldSyms : null, named == reg ? heldTypes : null));
 	} finally {
 		for (let i = 0; i < mineNow.length; i += 1) reg.symClaims.set(mineNow[i], mineNames[i]);
 		for (let i = 0; i < mineTypesNow.length; i += 1) reg.typeClaims.set(mineTypesNow[i], mineTypeNames[i]);
@@ -481,14 +481,18 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 	const needs = new HashSet<string>();
 	const ownerLabels = new HashMap<string, string[]>();
 	const ownerItems = new HashMap<string, string[]>();
+	const itemsSeen = new HashSet<string>();
 	const itemClaim = (owner: string, name: string, identity: string): void => {
-		const held = ownerItems.get(owner);
 		const item = `${name}\u0001${identity}`;
+		if (itemsSeen.has(`${owner}\u0001${item}`)) return;
+		itemsSeen.add(`${owner}\u0001${item}`);
+		const held = ownerItems.get(owner);
 		if (held == null) ownerItems.set(owner, [item]);
-		else if (!held.includes(item)) held.push(item);
+		else held.push(item);
 	};
 	const claimedRef = new HashMap<string, string>();
 	const keyedRef = new HashMap<string, string>();
+	const labelRoom = (owner: string): boolean => (ownerLabels.get(owner)?.length ?? 0) < 8;
 	const labelClaim = (owner: string, label: string): void => {
 		const held = ownerLabels.get(owner);
 		if (held == null) ownerLabels.set(owner, [label]);
@@ -532,7 +536,7 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 			else if (claim != null) {
 				const owner = claim.substring(1, claim.lastIndexOf("#t"));
 				owners.add(owner);
-				labelClaim(owner, `type k${w.types[i].kind as number} ${lowerTypeKey(w.types[i]).substring(0, 90)}`);
+				if (labelRoom(owner)) labelClaim(owner, `type k${w.types[i].kind as number} ${lowerTypeKey(w.types[i]).substring(0, 90)}`);
 				if (stageT) itemClaim(owner, claim, claimedTypeIdentity(w.types[i]));
 				if (refs != null) claimedRef.set(claim, claimedTypeIdentity(w.types[i]));
 			}
@@ -625,10 +629,10 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 	}
 	for (let k = 0; k < out.claimedTypes.length; k += 1) {
 		const t = w.types[out.claimedTypes[k]];
-		const byContent = `${lowerTypeKey(t)}~${claimedTypeIdentity(t)}`;
-		if (isPlainWrapper(t)) out.claimedTypeNames.push(`${PLAIN_WRAPPER_NAME}${byContent}`);
+		const byContent = (): string => `${lowerTypeKey(t)}~${claimedTypeIdentity(t)}`;
+		if (isPlainWrapper(t)) out.claimedTypeNames.push(`${PLAIN_WRAPPER_NAME}${byContent()}`);
 		else if (heldTypeNames[k] != "") out.claimedTypeNames.push(heldTypeNames[k]);
-		else out.claimedTypeNames.push(stageT ? (reg.fnTypeName.get(t) ?? claimNameOf(modPath, byContent, seenTypeNames, "t")) : claimNameOf(modPath, byContent, seenTypeNames, "t", named == reg ? reg.homes.typesByName : null));
+		else out.claimedTypeNames.push(stageT ? (reg.fnTypeName.get(t) ?? claimNameOf(modPath, byContent(), seenTypeNames, "t")) : claimNameOf(modPath, byContent(), seenTypeNames, "t", named == reg ? reg.homes.typesByName : null));
 	}
 	o.begin("i");
 	o.putTexts(nameTexts);
@@ -957,18 +961,49 @@ const PLAIN_WRAPPER_NAME = "~";
 
 // A claimed type is told apart by everything a unit restores of it, flags included, as the reference interns a type by its content: `typeKey` does not tell a read-only view from the type it views, and an owner holds many unions of one key.
 export function claimedTypeIdentity(t: Type): string {
-	return hashContent(typeContent(t, []));
+	const memo = _unitIdentities;
+	if (memo == null) return hashContent(typeContent(t, []));
+	const held = memo.get(t);
+	if (held != null) return held;
+	const id = hashContent(typeContent(t, []));
+	memo.set(t, id);
+	return id;
+}
+
+let _unitContents: HashMap<Type, string> | null = null;
+let _unitIdentities: HashMap<Type, string> | null = null;
+let _backRefs: int32 = 0;
+
+function withUnitTypeMemo<T>(body: () => T): T {
+	if (_unitContents != null) throw new Error("internal: a unit's type identities are memoised while another unit is being written");
+	_unitContents = new HashMap<Type, string>();
+	_unitIdentities = new HashMap<Type, string>();
+	try {
+		return body();
+	} finally {
+		_unitContents = null;
+		_unitIdentities = null;
+	}
 }
 
 function typeContent(t: Type | null, open: Type[]): string {
 	if (t == null) return "-";
-	for (let i = 0; i < open.length; i += 1) if (open[i] == t) return `^${open.length - i}`;
+	for (let i = 0; i < open.length; i += 1) if (open[i] == t) {
+		_backRefs += 1;
+		return `^${open.length - i}`;
+	}
+	const memo = _unitContents;
+	if (memo != null) {
+		const held = memo.get(t);
+		if (held != null) return held;
+	}
 	const sym = t.sym;
 	if (sym != null) {
 		const own = sym.symbolType;
 		if (own == t) return `=${lowerSymKey(sym)}#0`;
 		if (own != null && own.kind == TypeKind.Ref && own.typeReturn == t && isNominalKind(t.kind)) return `=${lowerSymKey(sym)}#1`;
 	}
+	const refsBefore = _backRefs;
 	open.push(t);
 	const parts: string[] = [`${t.kind as number}|${t.typeFlags as uint32}|${t.typeValue}|${t.callConv as number}|${t.typeName}|${t.typeNames.join(",")}`];
 	parts.push(`c${t.typeChildren.length}`);
@@ -991,7 +1026,9 @@ function typeContent(t: Type | null, open: Type[]): string {
 	parts.push(typeContent(t.plainType, open));
 	parts.push(lowerSymKey(t.defaultsFrom));
 	open.pop();
-	return `(${parts.join(";")})`;
+	const text = `(${parts.join(";")})`;
+	if (memo != null && _backRefs == refsBefore) memo.set(t, text);
+	return text;
 }
 
 // The mutable form a read-only view makes of itself on first ask holds nothing the view does not, so whether a module has asked for it yet is no part of the view.
