@@ -51,6 +51,7 @@ function literalElemType(el: Node): Type | null {
 	const src = arg != null ? withoutRef(peelTransparentInstance(withoutRef(arg))) : null;
 	if (src != null && (src.kind == TypeKind.Array || src.kind == TypeKind.SizedArray || src.kind == TypeKind.Span)
 			&& src.typeReturn != null) return isReadonlyView(arg) || isReadonlyView(src) ? propagateReadonlyView(src.typeReturn) : src.typeReturn;
+	if (src != null && src.kind == TypeKind.String) return src;
 	return el.nodeType;
 }
 

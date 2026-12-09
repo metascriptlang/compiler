@@ -256,6 +256,10 @@ export function from<K, V>(this typeof Iterator, m: Map<K, V>): Iterator<[K, V]>
 	return m.entries();
 }
 
+export function from(this typeof Iterator, text: string): Iterator<string> {
+	return Array.from(text).values();
+}
+
 export function from<T>(this typeof Array, s: Set<T>): T[] {
 	return s.values().toArray();
 }

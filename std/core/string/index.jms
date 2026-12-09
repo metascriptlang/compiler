@@ -114,6 +114,16 @@ export function slice(this s: string, start: int32, end: int32 = 2147483647): st
 	unreachable;
 }
 
+export function from(this typeof Array, text: string): string[] {
+	const parts: string[] = [...text];
+	return parts;
+}
+
+export function from<U>(this typeof Array, text: string, fn: (c: string, i: number) => U): U[] {
+	const parts: string[] = [...text];
+	return parts.values().map(fn).toArray();
+}
+
 export function equals(this s: string, other: string): boolean {
 	return msStringEquals(s, other);
 }

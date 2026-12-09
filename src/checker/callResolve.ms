@@ -1823,7 +1823,7 @@ function bareSpreadSource(t: Type | null): Type | null {
 
 function isIndexedSpreadSource(t: Type): boolean {
 	const k = bareSpreadSource(t)!.kind;
-	return k == TypeKind.Array || k == TypeKind.SizedArray || k == TypeKind.Span || k == TypeKind.String || k == TypeKind.Tuple;
+	return k == TypeKind.Array || k == TypeKind.SizedArray || k == TypeKind.Span || k == TypeKind.Tuple;
 }
 
 function protocolCall(ctx: CheckerContext, object: Node, name: string): Node | null {
