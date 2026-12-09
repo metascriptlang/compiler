@@ -1738,9 +1738,16 @@ is not a release-mode validation guarantee. A string wire field filled with `n.t
 wire-contract choice requiring consumer agreement, not an automatic codec repair.
 
 The checked enum/nullable interface round trip emits `{"mode":"Write","nul":null}` on C/JS,
-omits a null optional field, and decodes the enum back to its matching member. A direct
-`JSON.parse<int32[]>("[1,2]")` is refused because this typed entry expects a struct/interface;
-use an appropriate tree/schema consumer instead of assuming every top-level shape is supported.
+omits a null optional field, and decodes the enum back to its matching member. `JSON.parse<T>`
+reads a top-level array, struct array, nested array, string, number, boolean, sized integer or
+enum as JavaScript's `JSON.parse` returns it, and requires an object only when `T` is a struct,
+tagged struct or `Map`; a top level of the wrong kind is a Result error that names it. Measured
+2026-12-09 on C, JS and the Raiser (corpus `jsonParseTopLevelValue`): `JSON.parse<int32[]>("[1,2]")`
+gives 2 elements, `JSON.parse<int32[]>('{"a":1}')` gives `expected array at top level, got object`,
+and `JSON.parse<Point>("[1,2]")` gives `expected object at top level, got array`. `JSON.parse<int32[]>("null")`
+is an error (`expected array at top level, got null`), and a function type is refused at compile
+time (`... has no JSON decode; declare a struct, ...`). Not measured: a top-level `T | null` given
+`null`.
 
 | Surface | Contract |
 |---|---|
