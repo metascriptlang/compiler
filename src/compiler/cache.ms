@@ -2500,7 +2500,7 @@ test "a library name stands for each file its linker tries in each directory giv
 	assert writeFile(archive, "seven").ok;
 	const linux = linkedFilesOf(["-O0", archive, `-L${dir}`, "-L", "/opt/x", "-lz", "-l", ":exact.so", "-Wl,--gc-sections"], "linux");
 	removeAll(dir);
-	assert linux.join("|") == [archive, `${dir}/libz.so`, `${dir}/libz.a`, `${dir}/exact.so`, "/opt/x/libz.so", "/opt/x/libz.a", "/opt/x/exact.so"].join("|"), linux.join("|");
+	assert linux.join("|") == [archive, join(dir, "libz.so"), join(dir, "libz.a"), join(dir, "exact.so"), "/opt/x/libz.so", "/opt/x/libz.a", "/opt/x/exact.so"].join("|"), linux.join("|");
 	assert linkedFilesOf(["-L/p", "-lz"], "macos").join("|") == "/p/libz.tbd|/p/libz.dylib|/p/libz.so|/p/libz.a";
 	assert linkedFilesOf(["-L/p", "-lz"], "windows").join("|") == "/p/libz.dll.a|/p/z.dll.a|/p/libz.a|/p/z.lib|/p/libz.dll|/p/z.dll";
 	assert linkedFilesOf(["-lz", "-lm"], "linux").length == 0;
