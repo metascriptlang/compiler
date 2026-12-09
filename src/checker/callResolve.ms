@@ -5399,7 +5399,7 @@ function rankContextFits(ctx: CheckerContext, callNode: Node, candSyms: Symbol[]
 		if (isNoMatch(scores[ci])) continue;
 		const c = candidates[ci];
 		const formals = winnerFormals(ctx, callNode, candSyms[ci], c, args, argTypes, skipMask, expectedType);
-		if (!contextArgsFit(ctx, args, skipMask, formals.checked)) continue;
+		if (!contextArgsFit(ctx, args, skipMask, formals.checked, true)) continue;
 		const typed = typedContextArgs(args, argTypes, skipMask);
 		const score = trialScore(c, args, typed, scored);
 		while (fitScores.length < ci) fitScores.push(noMatchScore());
@@ -5518,16 +5518,25 @@ function winnerFormals(ctx: CheckerContext, callNode: Node, winnerSym: Symbol, w
 	return { checked, explicit };
 }
 
-function contextArgsFit(ctx: CheckerContext, args: Node[], skipMask: boolean[], winnerType: Type): boolean {
+// A trial leaves an object literal as written: checking it against a Map formal rewrites the node in
+// place into the call that builds the Map, and the next candidate's formal reads the literal, not the call.
+function contextArgsFit(ctx: CheckerContext, args: Node[], skipMask: boolean[], winnerType: Type, trial: boolean): boolean {
 	if (winnerType.kind != TypeKind.Function || winnerType.typeChildren == null) return true;
 	for (let ai = 0; ai < args.length && ai < winnerType.typeChildren.length; ai += 1) {
 		if (!skipMask[ai]) continue;
 		const formal = winnerType.typeChildren[ai];
 		const mark = ctx.errors.length;
+		const written = args[ai].kind;
+		const writtenData = args[ai].data;
 		clearCheckerState(args[ai]);
 		callCheckExpr(ctx, args[ai], formal);
 		const argType = args[ai].nodeType;
-		if (ctx.errors.length > mark || (argType != null && !fitsFormal(argType, formal))) {
+		const fits = ctx.errors.length == mark && (argType == null || fitsFormal(argType, formal));
+		if (trial && written == NodeKind.ObjectLiteral && args[ai].kind != written) {
+			args[ai].kind = written;
+			args[ai].data = writtenData;
+		}
+		if (!fits) {
 			ctx.errors = ctx.errors.slice(0, mark);
 			return false;
 		}
@@ -5725,7 +5734,7 @@ function resolveOverloadCall(ctx: CheckerContext, primary: Symbol, callNode: Nod
 		if (pick.index >= 0) {
 			bestIdx = pick.index;
 			formals = winnerFormals(ctx, callNode, candSyms[bestIdx], candidates[bestIdx], args, argTypes, skipMask, expectedType);
-			contextArgsFit(ctx, args, skipMask, formals.checked);
+			contextArgsFit(ctx, args, skipMask, formals.checked, false);
 			settled = true;
 		}
 	}
@@ -6264,7 +6273,7 @@ function resolveExtensionOverloadCall(ctx: CheckerContext, exts: ExtensionMethod
 		const typedPer: Type[][] = [];
 		const unfit = rejected.slice(0);
 		for (let ci = 0; ci < candidates.length; ci += 1) {
-			if (!unfit[ci] && contextArgsFit(ctx, args, skipMask, contextFormals[ci])) typedPer.push(typedContextArgs(args, argTypes, skipMask));
+			if (!unfit[ci] && contextArgsFit(ctx, args, skipMask, contextFormals[ci], true)) typedPer.push(typedContextArgs(args, argTypes, skipMask));
 			else { unfit[ci] = true; typedPer.push(argTypes); }
 		}
 		const fitIdx = rankExtensionOverloads(ctx, exts, candidates, args, argTypes, scopeDepths, recvRelations, objType, allScored(skipMask), unfit, typedPer);
@@ -6274,7 +6283,7 @@ function resolveExtensionOverloadCall(ctx: CheckerContext, exts: ExtensionMethod
 		}
 		if (fitIdx >= 0) {
 			idx = fitIdx;
-			contextArgsFit(ctx, args, skipMask, contextFormals[idx]);
+			contextArgsFit(ctx, args, skipMask, contextFormals[idx], false);
 			settled = true;
 		}
 	}
