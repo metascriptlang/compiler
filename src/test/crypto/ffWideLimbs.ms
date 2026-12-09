@@ -2,7 +2,7 @@ import {
 	Modulus, modulusFromBytes, feFromBytes, uintFromBytes, uintToMinimalBytes, limbsFor,
 	pow, powPublic, mul, sq, reduce, uintGcdModinvOdd,
 } from "std/crypto/pure/ff";
-import { bigFromBytes, gcd, modInverse, modPow } from "std/crypto/pure/bigint";
+import { bigFromBytes, bigToBytes, gcd, modInverse, modPow } from "std/crypto/pure/bigint";
 
 // Moduli of 1024, 1536, 2048, 3072 and 4096 bits take the fixed-width kernels; 192, 256, 1088 and 2112 bits take
 // the generic ones. Every result is compared with `std/crypto/pure/bigint`, which shares no code with `ff`.
@@ -138,6 +138,27 @@ test "an all-ones modulus and operands next to it match the big-integer oracle a
 			const found = uintGcdModinvOdd(x, m.v);
 			assert value(found.gcd) == gcd(bx, n), "gcd at " + bits.toString();
 			if (gcd(bx, n) == 1n) assert value(found.inverse) == modInverse(bx, n), "inverse at " + bits.toString();
+		}
+	}
+}
+
+test "products of the values at the edges of the carry chains match the big-integer oracle at every width" {
+	for (const bits of widths) {
+		const top = 1n << BigInt(bits);
+		const moduli: bigint[] = [top - 1n, top - (1n << 64n) + 1n, top - (1n << BigInt(bits - 1)) + 1n, (top - 1n) ^ (1n << 64n)];
+		for (const n of moduli) {
+			const m = modulusFromBytes(bigToBytes(n, bits / 8));
+			if (m == null) throw new Error("ffWideLimbs: edge modulus rejected");
+			const alternating = ((top - 1n) / 0xffffn) * 0x00ffn;
+			const edges: bigint[] = [0n, 1n, 2n, n - 1n, n - 2n, n >> 1n, 1n << 64n, (1n << 64n) - 1n, alternating % n];
+			for (const bx of edges) {
+				const x = element(m, bigToBytes(bx, bits / 8));
+				assert value(sq(m, x)) == (bx * bx) % n, "sq at " + bits.toString();
+				for (const by of edges) {
+					const y = element(m, bigToBytes(by, bits / 8));
+					assert value(mul(m, x, y)) == (bx * by) % n, "mul at " + bits.toString();
+				}
+			}
 		}
 	}
 }

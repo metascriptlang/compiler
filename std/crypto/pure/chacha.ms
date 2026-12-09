@@ -9,7 +9,7 @@ import { declassify, wipeBytes, wipeWords } from "./secret";
 import { load32LE, store32LE } from "./endian";
 
 when (c) {
-	import { chachaHwXor } from "./hw";
+	import { chachaSimdXor } from "./kernels/chacha20Simd";
 	import { chacha512Xor } from "./kernels/chacha20x16";
 	import { poly1305HwAead } from "./kernels/poly1305x64";
 }
@@ -241,7 +241,7 @@ function chachaXor(
 	let cnt = counter;
 	when (c) {
 		done = chacha512Xor(w.key, w.nonce, counter, src, srcOff, dst, dstOff, length) as int32;
-		if (length - done >= 256) done += chachaHwXor(w.key, w.nonce, counter + ((done >> 6) as uint32), src, srcOff + done, dst, dstOff + done, length - done) as int32;
+		if (length - done >= 256) done += chachaSimdXor(w.key, w.nonce, counter + ((done >> 6) as uint32), src, srcOff + done, dst, dstOff + done, length - done) as int32;
 		cnt = counter + ((done >> 6) as uint32);
 	}
 	when (js) {
@@ -302,7 +302,7 @@ function chachaXor(
 /** Blocks `counter` to `counter + 3` of the key stream into `w.stream` through the vector kernel, which `chachaXor` then takes for any bytes those blocks cover; false, with `w.stream` unwritten, when the kernel does not run (portable build, counter near its wrap). */
 function streamBlocks(ref w: ChaChaWork, counter: uint32): boolean {
 	when (c) {
-		if (chachaHwXor(w.key, w.nonce, counter, w.zeros, 0, w.stream, 0, 256) != 256) return false;
+		if (chachaSimdXor(w.key, w.nonce, counter, w.zeros, 0, w.stream, 0, 256) != 256) return false;
 		w.streamAt = counter;
 		w.streamLive = true;
 		return true;

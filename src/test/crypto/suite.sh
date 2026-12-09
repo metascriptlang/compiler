@@ -49,6 +49,7 @@ cells=(
 	"c src/test/crypto/port/diffTests.ms"
 	"js src/test/crypto/port/diffTests.ms"
 	"c src/test/crypto/port/cDiffTests.cms"
+	"c src/test/crypto/port/cpuCapTests.cms MS_CRYPTO_CPUCAP=~0x80"
 	"c std/crypto/tls/portTests.ms"
 )
 if [ "$slow" -eq 1 ]; then
@@ -64,9 +65,9 @@ fi
 echo "suite: compiler $msc ($(shasum -a 256 "$msc" | cut -c1-16)), $(uname -sm), ${#cells[@]} cells"
 red=0 passed=0 total=0 log=$(mktemp)
 for cell in "${cells[@]}"; do
-	read -r target file <<<"$cell"
+	read -r target file cellEnv <<<"$cell"
 	start=$SECONDS
-	"$msc" test --target="$target" --tests-in-dir "$file" >"$log" 2>&1
+	env ${cellEnv:+"$cellEnv"} "$msc" test --target="$target" --tests-in-dir "$file" >"$log" 2>&1
 	rc=$?
 	counts=$(sed $'s/\x1b\\[[0-9;]*m//g' "$log" | awk '
 		/^ *Tests +[0-9]/ { for (i = 2; i <= NF; i++) if ($i == "passed") p += $(i - 1)

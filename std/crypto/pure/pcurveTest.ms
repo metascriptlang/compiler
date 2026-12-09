@@ -1,10 +1,10 @@
 import {
-	Limbs, Modulus, mul, add, sub, opp, invert, equal, fromBytes, toBytes,
-	toMontgomery, fromMontgomery,
+	Limbs, Modulus, zeroLimbs, mul, add, sub, opp, invert, equal, fromBytes, toBytes,
+	toMontgomery, fromMontgomery, reduceBytes,
 } from "./montgomery";
 import {
-	CurveMath, Point, basePoint, dbl, addPoints, neg, mulSecret, mulBase, mulDoubleBasePublic,
-	encodePoint, sqrt, isSquare, p256Math, p384Math,
+	CurveMath, Point, Jacobian, Affine, basePoint, identity, isIdentity, dbl, addPoints, neg, mulSecret, mulBase, mulDoubleBasePublic,
+	doubleBaseXMatches, invertOrder, affineBytes, decodePoint, toJacobian, fromJacobian, jdbl, jadd, jaddAffine, baseWindowBits, encodePoint, sqrt, isSquare, p256Math, p384Math,
 } from "./pcurve";
 import { encodeHex } from "../../core/encoding";
 when (js) {
@@ -134,22 +134,36 @@ function samePoint(cm: Readonly<CurveMath>, p: Point, q: Point): boolean {
 	return equal(f, mul(f, p.x, q.z), mul(f, q.x, p.z)) && equal(f, mul(f, p.y, q.z), mul(f, q.y, p.z));
 }
 
-test "every entry of the native base table is j·16^i·G: the scalar j·16^i reads entry j of window i, and 8·16^i reads -8 and then window i + 1" {
+/** `v · 2^shift` as `size` big-endian bytes; null when it does not fit. */
+function shifted(size: int32, v: int32, shift: int32): uint8[] | null {
+	const out = new Array<uint8>(size);
+	for (let bit = 0; bit < 31; bit++) {
+		if (((v >> bit) & 1) == 0) continue;
+		const at = shift + bit;
+		if (at >= 8 * size) return null;
+		out[size - 1 - (at >> 3)] = ((out[size - 1 - (at >> 3)] as int32) | (1 << (at & 7))) as uint8;
+	}
+	return out;
+}
+
+test "every entry of the native base table is j·2^(b·i)·G: the scalar j·2^(b·i) reads entry j of window i, and the largest j reads its negation and then window i + 1" {
 	when (c) {
 		for (const cm of [p256Math, p384Math]) {
 			const size = 4 * cm.field.words;
+			const bits = baseWindowBits(cm);
 			let base = basePoint(cm);
-			for (let i = 0; i < 2 * size; i++) {
+			for (let i = 0; bits * i < 8 * size; i++) {
 				let want = base;
-				for (let j = 1; j <= 8; j++) {
-					const k = new Array<uint8>(size);
-					k[size - 1 - (i >> 1)] = (j << (4 * (i & 1))) as uint8;
-					const got = mulBase(cm, k);
-					assert got != null;
-					assert samePoint(cm, got as Point, want);
+				for (let j = 1; j <= 1 << (bits - 1); j++) {
+					const k = shifted(size, j, bits * i);
+					if (k != null) {
+						const got = mulBase(cm, k as uint8[]);
+						assert got != null;
+						assert samePoint(cm, got as Point, want), `${size} window ${i} entry ${j}`;
+					}
 					want = addPoints(cm, want, base);
 				}
-				base = dbl(cm, dbl(cm, dbl(cm, dbl(cm, base))));
+				for (let j = 0; j < bits; j++) base = dbl(cm, base);
 			}
 		}
 	}
@@ -173,5 +187,254 @@ test "the JS base table reads d·64^w·G for digits 1, 2, 31, 32 and 33, the las
 			const last = bigToBytes(n - 1n, size);
 			assert encodeHex(bigPublicPoint(size, last) as uint8[]) == pointHex(cm, neg(cm, basePoint(cm)));
 		}
+	}
+}
+
+/** k·p by binary double-and-add on the complete formulas, the oracle of the Jacobian multiplications below. */
+function ladder(cm: Readonly<CurveMath>, p: Point, k: Readonly<uint8[]>): Point {
+	let r = identity(cm);
+	for (let i = 0; i < k.length; i++) {
+		for (let bit = 7; bit >= 0; bit--) {
+			r = dbl(cm, r);
+			if ((((k[i] as int32) >> bit) & 1) == 1) r = addPoints(cm, r, p);
+		}
+	}
+	return r;
+}
+
+/** Whether `got` is the point `want`, the identity being null. */
+function agrees(cm: Readonly<CurveMath>, got: Point | null, want: Point): boolean {
+	if (isIdentity(cm, want)) return got == null;
+	return got != null && samePoint(cm, got as Point, want);
+}
+
+function subtractSmall(n: Readonly<uint8[]>, v: int32): uint8[] {
+	const out = n.slice(0);
+	let borrow = v;
+	for (let i = out.length - 1; i >= 0 && borrow > 0; i--) {
+		const d = out[i] - borrow;
+		out[i] = (d & 255) as uint8;
+		borrow = d < 0 ? 1 : 0;
+	}
+	return out;
+}
+
+function smallScalar(size: int32, v: int32): uint8[] {
+	const out = new Array<uint8>(size);
+	out[size - 1] = (v & 255) as uint8;
+	out[size - 2] = ((v >> 8) & 255) as uint8;
+	return out;
+}
+
+let seed: uint32 = 0x2545f491;
+
+function nextByte(): uint8 {
+	seed ^= seed << 13;
+	seed ^= seed >> 17;
+	seed ^= seed << 5;
+	return (seed >> 11) as uint8;
+}
+
+/** Scalars below the group order whose signed windows hit 0, 1, 15, 16, the largest digit and a carry out of the top window, and 12 random ones. */
+function edgeScalars(cm: Readonly<CurveMath>): uint8[][] {
+	const size = 4 * cm.field.words;
+	const n = toBytes(cm.order, cm.order.m);
+	const out: uint8[][] = [];
+	for (const v of [0, 1, 2, 3, 15, 16, 17, 31, 32, 33, 63, 64, 65, 1023, 1024, 1025]) out.push(smallScalar(size, v));
+	for (const v of [1, 2, 15, 16, 17, 31, 32, 33, 63]) out.push(subtractSmall(n, v));
+	for (const pattern of [[0x84, 0x21, 0x08, 0x42, 0x10], [0x10], [0xf0], [0x0f], [0x88], [0x55], [0xaa], [0x7f], [0x80, 0, 0, 0, 0]]) {
+		const k = new Array<uint8>(size);
+		for (let i = 0; i < size; i++) k[i] = pattern[i % pattern.length] as uint8;
+		out.push(k);
+	}
+	for (let i = 0; i < 12; i++) {
+		const k = new Array<uint8>(size);
+		for (let j = 0; j < size; j++) k[j] = nextByte();
+		k[0] = (k[0] & 0x7f) as uint8;
+		out.push(k);
+	}
+	return out;
+}
+
+test "k·G of the base comb equals the ladder for every signed digit 0 to 2^(b-1) and its negation in four windows, and for edge and random scalars" {
+	for (const cm of [p256Math, p384Math]) {
+		const size = 4 * cm.field.words;
+		const bits = baseWindowBits(cm);
+		const g = basePoint(cm);
+		let scalars = edgeScalars(cm);
+		for (const window of [0, 1, 8 * size / bits / 2, 8 * size / bits - 1]) {
+			for (let d = 0; d <= 1 << (bits - 1); d++) {
+				const plus = shifted(size, d, bits * window);
+				if (plus != null) scalars.push(plus as uint8[]);
+				const minus = shifted(size, (1 << bits) - d, bits * window);
+				if (minus != null) scalars.push(minus as uint8[]);
+			}
+		}
+		const n = toBytes(cm.order, cm.order.m);
+		for (const k of scalars) {
+			if (!below(k, n)) continue;
+			assert agrees(cm, mulBase(cm, k), ladder(cm, g, k)), `${size} ${encodeHex(k)}`;
+		}
+	}
+}
+
+/** Whether the big-endian `a` is below `b`. */
+function below(a: Readonly<uint8[]>, b: Readonly<uint8[]>): boolean {
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] != b[i]) return a[i] < b[i];
+	}
+	return false;
+}
+
+test "k·p of a secret scalar equals the double-and-add ladder, for points of small and random order of multiple and edge scalars" {
+	for (const cm of [p256Math, p384Math]) {
+		const size = 4 * cm.field.words;
+		const g = basePoint(cm);
+		let points: Point[] = [g, neg(cm, g), dbl(cm, g), addPoints(cm, dbl(cm, g), g)];
+		for (let j = 4; j <= 20; j++) points.push(ladder(cm, g, smallScalar(size, j)));
+		points.push(ladder(cm, g, edgeScalars(cm)[40]));
+		const scalars = edgeScalars(cm);
+		for (let pi = 0; pi < points.length; pi++) {
+			for (let si = 0; si < scalars.length; si += pi < 4 ? 1 : 5) {
+				assert agrees(cm, mulSecret(cm, points[pi], scalars[si]), ladder(cm, points[pi], scalars[si])), `${cm.field.words} point ${pi} scalar ${si}`;
+			}
+		}
+	}
+}
+
+test "a·G + b·q of public scalars equals the sum of two ladders, including a = 0, b = 0, q = G and q = -G" {
+	for (const cm of [p256Math, p384Math]) {
+		const size = 4 * cm.field.words;
+		const g = basePoint(cm);
+		const q = ladder(cm, g, edgeScalars(cm)[44]);
+		const scalars = edgeScalars(cm);
+		for (const point of [q, g, neg(cm, g)]) {
+			for (let i = 0; i < scalars.length; i += 3) {
+				for (let j = 0; j < scalars.length; j += 7) {
+					const want = addPoints(cm, ladder(cm, g, scalars[i]), ladder(cm, point, scalars[j]));
+					assert agrees(cm, mulDoubleBasePublic(cm, scalars[i], point, scalars[j]), want), `${size} ${i} ${j}`;
+				}
+			}
+		}
+		assert mulDoubleBasePublic(cm, smallScalar(size, 0), g, smallScalar(size, 0)) == null;
+	}
+}
+
+test "the final addition of a verification meets p = q (q = g with equal scalars, q = c·g with a = c·b) and p = -q (q = -g with equal scalars)" {
+	for (const cm of [p256Math, p384Math]) {
+		const size = 4 * cm.field.words;
+		const g = basePoint(cm);
+		const o = cm.order;
+		for (const b of edgeScalars(cm)) {
+			assert agrees(cm, mulDoubleBasePublic(cm, b, g, b), ladder(cm, g, mulOrder(o, b, 2)));
+			assert mulDoubleBasePublic(cm, b, neg(cm, g), b) == null;
+			const seven = ladder(cm, g, smallScalar(size, 7));
+			assert agrees(cm, mulDoubleBasePublic(cm, mulOrder(o, b, 7), seven, b), ladder(cm, g, mulOrder(o, b, 14)));
+		}
+	}
+}
+
+test "the x comparison of a double-base sum accepts r = x mod n, accepts r = x - n for a point with x in [n, p), and refuses a wrong r, r = n - 1 and an identity sum" {
+	for (const cm of [p256Math, p384Math]) {
+		const size = 4 * cm.field.words;
+		const o = cm.order;
+		const g = basePoint(cm);
+		const one = smallScalar(size, 1);
+		const zero = smallScalar(size, 0);
+		const n = toBytes(o, o.m);
+		const q = ladder(cm, g, edgeScalars(cm)[44]);
+		const scalars = edgeScalars(cm);
+		const aG: Map<int32, Point> = new Map();
+		const bQ: Map<int32, Point> = new Map();
+		for (let i = 1; i < scalars.length; i += 4) aG.set(i, ladder(cm, g, scalars[i]));
+		for (let j = 1; j < scalars.length; j += 5) bQ.set(j, ladder(cm, q, scalars[j]));
+		for (let i = 1; i < scalars.length; i += 4) {
+			for (let j = 1; j < scalars.length; j += 5) {
+				const sum = addPoints(cm, aG.get(i) as Point, bQ.get(j) as Point);
+				const xy = isIdentity(cm, sum) ? null : affineBytes(cm, sum);
+				if (xy == null) continue;
+				const r = toBytes(o, reduceBytes(o, xy[0], 0));
+				assert doubleBaseXMatches(cm, scalars[i], q, scalars[j], r), `${size} ${i} ${j}`;
+				const wrong = r.slice(0);
+				wrong[size - 1] = (wrong[size - 1] ^ 2) as uint8;
+				assert !doubleBaseXMatches(cm, scalars[i], q, scalars[j], wrong), `${size} ${i} ${j} wrong`;
+				assert !doubleBaseXMatches(cm, scalars[i], q, scalars[j], subtractSmall(n, 1)), `${size} ${i} ${j} n - 1`;
+			}
+		}
+		let found = 0;
+		for (let t = 1; t < 64 && found < 3; t++) {
+			const x = n.slice(0);
+			let carry = t;
+			for (let i = size - 1; i >= 0 && carry > 0; i--) {
+				const v = (x[i] as int32) + carry;
+				x[i] = (v & 255) as uint8;
+				carry = v >> 8;
+			}
+			const compressed: uint8[] = [2];
+			const point = decodePoint(cm, compressed.concat(x));
+			if (point == null) continue;
+			found++;
+			assert doubleBaseXMatches(cm, zero, point as Point, one, smallScalar(size, t)), `${size} x = n + ${t}`;
+			assert !doubleBaseXMatches(cm, zero, point as Point, one, smallScalar(size, t + 1)), `${size} x = n + ${t}, r + 1`;
+			assert !doubleBaseXMatches(cm, zero, point as Point, one, subtractSmall(n, 1)), `${size} x = n + ${t}, n - 1`;
+		}
+		assert found > 0;
+		assert !doubleBaseXMatches(cm, one, neg(cm, g), one, one);
+		assert !doubleBaseXMatches(cm, one, identity(cm), one, one);
+	}
+}
+
+test "the order inversion equals the exponentiation by n - 2 for 0, 1, n - 1, edge and random scalars, and multiplies back to one" {
+	for (const cm of [p256Math, p384Math]) {
+		const size = 4 * cm.field.words;
+		const o = cm.order;
+		const scalars = edgeScalars(cm);
+		for (let i = 0; i < 24; i++) {
+			const k = new Array<uint8>(size);
+			for (let j = 1; j < size; j++) k[j] = nextByte();
+			scalars.push(k);
+		}
+		for (const k of scalars) {
+			const v = fromBytes(o, k, 0);
+			if (v == null) continue;
+			const a = toMontgomery(o, v as Limbs);
+			const got = invertOrder(cm, a);
+			assert equal(o, got, invert(o, a)), `${size} ${encodeHex(k)}`;
+			if (equal(o, a, zeroLimbs())) continue;
+			assert equal(o, mul(o, a, got), o.one), `${size} ${encodeHex(k)} times its inverse`;
+		}
+	}
+}
+
+/** b·c modulo the group order, as big-endian bytes. */
+function mulOrder(o: Readonly<Modulus>, b: Readonly<uint8[]>, c: int32): uint8[] {
+	const x = toMontgomery(o, fromBytes(o, b, 0) as Limbs);
+	const y = toMontgomery(o, fromBytes(o, smallScalar(b.length, c), 0) as Limbs);
+	return toBytes(o, fromMontgomery(o, mul(o, x, y)));
+}
+
+test "the Jacobian formulas meet every exceptional case: p + p, p + -p, the identity on either side, and the mixed forms" {
+	for (const cm of [p256Math, p384Math]) {
+		const f = cm.field;
+		const g = basePoint(cm);
+		const p = toJacobian(cm, ladder(cm, g, edgeScalars(cm)[44]));
+		const proj = fromJacobian(cm, p) as Point;
+		const minus: Jacobian = { x: p.x, y: opp(f, p.y), z: p.z };
+		assert agrees(cm, fromJacobian(cm, jdbl(cm, p)), dbl(cm, proj));
+		assert agrees(cm, fromJacobian(cm, jadd(cm, p, p)), dbl(cm, proj));
+		assert fromJacobian(cm, jadd(cm, p, minus)) == null;
+		assert agrees(cm, fromJacobian(cm, jadd(cm, p, jdbl(cm, p))), addPoints(cm, proj, dbl(cm, proj)));
+		assert fromJacobian(cm, jdbl(cm, toJacobian(cm, identity(cm)))) == null;
+		const inf = toJacobian(cm, identity(cm));
+		assert agrees(cm, fromJacobian(cm, jadd(cm, inf, p)), proj);
+		assert agrees(cm, fromJacobian(cm, jadd(cm, p, inf)), proj);
+		assert fromJacobian(cm, jadd(cm, inf, inf)) == null;
+		const two = toJacobian(cm, dbl(cm, g));
+		const a: Affine = { x: cm.gx, y: cm.gy };
+		assert agrees(cm, fromJacobian(cm, jaddAffine(cm, two, a)), addPoints(cm, dbl(cm, g), g));
+		assert agrees(cm, fromJacobian(cm, jaddAffine(cm, p, a)), addPoints(cm, proj, g));
+		assert agrees(cm, fromJacobian(cm, jaddAffine(cm, inf, a)), g);
+		assert agrees(cm, fromJacobian(cm, jaddAffine(cm, p, { x: zeroLimbs(), y: zeroLimbs() })), proj);
+		assert fromJacobian(cm, jaddAffine(cm, toJacobian(cm, g), { x: cm.gx, y: opp(f, cm.gy) })) == null;
 	}
 }

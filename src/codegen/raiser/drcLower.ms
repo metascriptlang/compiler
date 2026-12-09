@@ -129,6 +129,8 @@ function moveTempOf(s: RaiserCompState, place: Node): int32 {
 }
 
 function samePlace(a: Node, b: Node): boolean {
+	if (isHiddenConversion(a)) return samePlace((a.data as HiddenStdConvData).convExpr, b);
+	if (isHiddenConversion(b)) return samePlace(a, (b.data as HiddenStdConvData).convExpr);
 	if (a.kind != b.kind) return false;
 	return match (a.kind) {
 		NodeKind.Identifier => a.resolvedSym != null && a.resolvedSym === b.resolvedSym,
@@ -137,6 +139,10 @@ function samePlace(a: Node, b: Node): boolean {
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => samePlace((a.data as HiddenDerefData).expr, (b.data as HiddenDerefData).expr),
 		_ => false,
 	};
+}
+
+function isHiddenConversion(n: Node): boolean {
+	return n.kind == NodeKind.HiddenSubConv || n.kind == NodeKind.HiddenStdConv;
 }
 
 function sameIndex(a: Node, b: Node): boolean {

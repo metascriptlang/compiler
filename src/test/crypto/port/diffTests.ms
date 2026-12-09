@@ -12,4 +12,5 @@ import "./montgomeryDiffTest";
 import "./pcurveDiffTest";
 import "./rsaBlindingTest";
 import "./rsaDifferentialTest";
+import "./rsaExponentWidthTest";
 import "./sha2DiffTest";

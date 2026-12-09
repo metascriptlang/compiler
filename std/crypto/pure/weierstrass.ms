@@ -10,8 +10,8 @@ import {
 	derOctets, derBits, derOidOf, derTlv, derJoin, tagSequence, tagOctetString, tagBitString, tagOid,
 	oidEcPublicKey, keyRoot, keyChildren,
 } from "./asn1";
-import { Limbs, mul, add, equal, invert, nonzero, toMontgomery, fromMontgomery, fromBytes, reduceBytes, toBytes } from "./montgomery";
-import { CurveMath, mulBase, mulSecret, mulDoubleBasePublic, affineBytes, decodePoint, encodePoint } from "./pcurve";
+import { Limbs, mul, add, nonzero, toMontgomery, fromMontgomery, fromBytes, reduceBytes, toBytes } from "./montgomery";
+import { CurveMath, mulBase, mulSecret, doubleBaseXMatches, invertOrder, affineBytes, decodePoint, encodePoint } from "./pcurve";
 import { hashOf } from "./hash";
 import { hmacOf } from "./hmac";
 import { declassify, declassifyBytes, wipeBytes } from "./secret";
@@ -319,7 +319,7 @@ function signRaw(c: Readonly<Curve>, kind: int32, d: Readonly<uint8[]>, digest: 
 	const r = reduceBytes(order, xy[0], 0);
 	const rd = mul(order, toMontgomery(order, r), toMontgomery(order, scalar));
 	const sum = add(order, toMontgomery(order, digestScalar(c, digest)), rd);
-	const s = fromMontgomery(order, mul(order, invert(order, toMontgomery(order, k)), sum));
+	const s = fromMontgomery(order, mul(order, invertOrder(c.math, toMontgomery(order, k)), sum));
 	if (declassify(nonzero(order, r) & nonzero(order, s)) == 0) return null;
 	const sBytes = toBytes(order, s);
 	const signature = derJoin([toBytes(order, r), sBytes]);
@@ -336,12 +336,10 @@ function verifyRaw(c: Readonly<Curve>, point: Readonly<uint8[]>, digest: Readonl
 	if (r == null || s == null || nonzero(order, r) == 0 || nonzero(order, s) == 0) return false;
 	const e = digestScalar(c, digest);
 	if (nonzero(order, e) == 0) return false;
-	const w = invert(order, toMontgomery(order, s));
+	const w = invertOrder(c.math, toMontgomery(order, s));
 	const u1 = fromMontgomery(order, mul(order, toMontgomery(order, e), w));
 	const u2 = fromMontgomery(order, mul(order, toMontgomery(order, r), w));
-	const sum = mulDoubleBasePublic(c.math, toBytes(order, u1), q, toBytes(order, u2));
-	const xy = sum == null ? null : affineBytes(c.math, sum);
-	return xy != null && equal(order, reduceBytes(order, xy[0], 0), r);
+	return doubleBaseXMatches(c.math, toBytes(order, u1), q, toBytes(order, u2), toBytes(order, r));
 }
 
 export function ecPointValid(c: Readonly<Curve>, point: Readonly<uint8[]>): boolean {

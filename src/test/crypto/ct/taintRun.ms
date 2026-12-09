@@ -20,6 +20,7 @@ import { blake2bOf } from "std/crypto/pure/blake2b";
 import { Buffer } from "std/core/buffer";
 import { expandKey, expandKeyDecrypt, gcmSealWithNonce, gcmOpen, cbcEncrypt, cbcDecrypt, KeySchedule, wipeKeySchedule } from "std/crypto/pure/aes";
 import { keyWords, xchachaSealInto, xchachaOpenInto } from "std/crypto/pure/chacha";
+import { chachaSimdXor } from "std/crypto/pure/kernels/chacha20Simd";
 import { argon2Raw, Argon2Mode } from "std/crypto/pure/argon2";
 import { pemDecode } from "std/crypto/pure/pem";
 import { RsaPrivateData, rsaWipePrivate } from "std/crypto/pure/rsaKey";
@@ -123,7 +124,7 @@ const cases: string[] = [
 	"x25519", "ed25519Public", "ed25519Sign", "p256Public", "p256Sign", "p256Ecdh", "p384Public", "p384Sign", "p384Ecdh",
 	"rsaSignPkcs1", "rsaOaepDecrypt", "rsaSignPkcs1Reuse", "rsaOaepDecryptReuse", "gcdModinv2048", "gcdModinvGeneric", "aesGcmSeal", "aesGcmSealLong", "aesGcmOpen", "aesGcmOpenLong", "aesCbcEncrypt", "aesCbcDecrypt",
 	"aesCbcDecryptLong", "xchachaSeal",
-	"xchachaSealLong", "xchachaSealTail", "xchachaOpen", "sha256", "sha512", "hmacSha256", "hkdfSha256", "pbkdf2Sha256", "blake2bKeyed", "argon2i", "argon2id",
+	"xchachaSealLong", "xchachaSealTail", "xchachaOpen", "chachaSimdXorLong", "sha256", "sha512", "hmacSha256", "hkdfSha256", "pbkdf2Sha256", "blake2bKeyed", "argon2i", "argon2id",
 	"leakyBranch", "leakyIndex", "noop",
 ];
 
@@ -225,6 +226,14 @@ function run(name: string, taint: boolean): uint8[] {
 		const opened = new Array<uint8>(plain.length);
 		if (!xchachaOpenInto(words, message, sealed, opened)) throw new Error("xchacha open refused");
 		return opened;
+	}
+	if (name == "chachaSimdXorLong") {
+		const words = new Array<uint32>(8);
+		if (taint) heldWords.push(words);
+		keyWords(secretOf(12, 32, taint), words);
+		const out = new Array<uint8>(2048);
+		if (chachaSimdXor(words, new Array<uint32>(3), 1, fixed(9, 2048), 0, out, 0, 2048) == 0) throw new Error("chachaSimdXor did no bytes");
+		return out;
 	}
 	if (name == "sha256") return hashOf(kindSha256, secretOf(14, 200, taint));
 	if (name == "sha512") return hashOf(kindSha512, secretOf(14, 200, taint));

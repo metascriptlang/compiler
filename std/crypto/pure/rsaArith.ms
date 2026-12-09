@@ -1,7 +1,6 @@
 /**
  * RSA arithmetic on `ff` limbs for the C backend (the JavaScript backend uses `rsaArith.jms` on BigInt).
- * Private operations, key generation and inversion follow mbedTLS (`mbedtls_rsa_private` with its base and
- * exponent blinding, `mbedtls_rsa_gen_key`, `mbedtls_mpi_gen_prime`, `mbedtls_mpi_inv_mod`).
+ * The private operation blinds its base, leaves the exponents unblinded and runs them at the width of their primes.
  */
 
 import {
@@ -14,7 +13,6 @@ import {
 	uintToMinimalBytes,
 	uintWiden,
 	uintCompare,
-	uintAdd,
 	uintSub,
 	uintMul,
 	uintMulAdd,
@@ -36,6 +34,8 @@ import {
 	pow,
 	powPublic,
 	isMinusOne,
+	toWide,
+	fromWide,
 } from "./ff";
 import {
 	RsaBlinding,
@@ -43,8 +43,9 @@ import {
 	RsaPrivateData,
 	rsaModulusBytes,
 } from "./rsaKey";
+import { rsaIfmaAvailable, rsaIfmaK0, rsaIfmaModExp2 } from "./kernels/rsaIfma";
 import { randomOctets } from "./random";
-import { declassify, wipeBytes, wipeWords } from "./secret";
+import { declassify, wipeBytes, wipeWords, wipeWords64 } from "./secret";
 
 function uintOf(bytes: Readonly<uint8[]>): uint32[] {
 	const value = uintFromBytes(bytes, limbsFor(bytes.length * 8 + 1));
@@ -128,7 +129,7 @@ export function rsaPublicOperation(
 	return uintToBytes(y, rsaModulusBytes(key.n));
 }
 
-// A uniform value in [1, n), as `mbedtls_mpi_random` with a minimum of 1.
+// A uniform value in [1, n).
 function randomBelow(n: Modulus): uint32[] {
 	const bits = uintBitLenPublic(n.v);
 	const size = (bits + 7) >> 3;
@@ -174,22 +175,87 @@ function blindingOf(key: RsaPrivateData, n: Modulus): RsaBlinding {
 	return held;
 }
 
-// (p - 1) * r + d for a random 28-byte r, as mbedTLS's exponent blinding.
-function blindedExponent(p: Readonly<uint32[]>, d: Readonly<uint8[]>): uint8[] {
-	const r = uintOf(randomOctets(28));
-	const blinded = uintMul(minusOne(p), r);
-	const exponent = uintOf(d);
-	if (declassify(uintAdd(blinded, exponent)) != 0) throw new Error(
-		"rsa: a blinded exponent overflowed its width",
-	);
-	const bytes = uintToBytes(blinded, (blinded.length * 31 + 7) >> 3) as uint8[];
-	wipeWords(r);
-	wipeWords(blinded);
-	wipeWords(exponent);
-	return bytes;
+/**
+ * `d` as big-endian bytes as wide as the 64-bit words of the prime `m`, so the exponentiation walks the same bits
+ * whatever `d` is. Leading zero bytes past that width are the same value and are dropped; a `d` whose value does not
+ * fit is refused.
+ */
+export function rsaPaddedExponent(d: Readonly<uint8[]>, m: Modulus): uint8[] {
+	const width = m.w.length * 8;
+	const extra = d.length > width ? d.length - width : 0;
+	let high: uint8 = 0;
+	for (let i = 0; i < extra; i++) high |= d[i];
+	if (declassify(high as uint32) != 0) throw new Error("rsa: a CRT exponent is wider than its prime");
+	const out = new Array<uint8>(width);
+	const lead = width - d.length;
+	for (let i = extra; i < d.length; i++) out[lead + i] = d[i];
+	return out;
 }
 
-// Blinded CRT checked against the public operation, as `mbedtls_rsa_private`; null when the input is not below n.
+const ifmaHalfWords = 16;
+
+function wordsOfBytes(bytes: Readonly<uint8[]>, out: Ptr<uint64>): void {
+	for (let j = 0; j < ifmaHalfWords; j++) {
+		let word: uint64 = 0;
+		for (let b = 0; b < 8; b++) word |= (bytes[bytes.length - 1 - 8 * j - b] as uint64) << ((8 * b) as uint64);
+		out[j] = word;
+	}
+}
+
+function copyWords(out: Ptr<uint64>, words: Readonly<uint64[]>): void {
+	for (let j = 0; j < ifmaHalfWords; j++) out[j] = words[j];
+}
+
+function halfOf(words: Readonly<Ptr<uint64>>): uint64[] {
+	const half = new Array<uint64>(ifmaHalfWords);
+	for (let j = 0; j < ifmaHalfWords; j++) half[j] = words[j];
+	return half;
+}
+
+// `tp^ep mod p` and `tq^eq mod q` for two 1024-bit primes, both in one IFMA loop.
+function powPairIfma(
+	mp: Modulus,
+	mq: Modulus,
+	tp: Readonly<uint32[]>,
+	tq: Readonly<uint32[]>,
+	ep: Readonly<uint8[]>,
+	eq: Readonly<uint8[]>,
+): uint32[][] {
+	let base: uint64[32] = [];
+	let exp: uint64[32] = [];
+	let m: uint64[32] = [];
+	let rr: uint64[32] = [];
+	let res: uint64[32] = [];
+	let k0: uint64[2] = [rsaIfmaK0(mp.w[0]), rsaIfmaK0(mq.w[0])];
+	const bp = toWide(tp, ifmaHalfWords);
+	const bq = toWide(tq, ifmaHalfWords);
+	const basePtr = base as Ptr<uint64>;
+	const expPtr = exp as Ptr<uint64>;
+	const mPtr = m as Ptr<uint64>;
+	const rrPtr = rr as Ptr<uint64>;
+	const resPtr = res as Ptr<uint64>;
+	copyWords(basePtr, bp);
+	copyWords(basePtr + ifmaHalfWords, bq);
+	wordsOfBytes(ep, expPtr);
+	wordsOfBytes(eq, expPtr + ifmaHalfWords);
+	copyWords(mPtr, mp.w);
+	copyWords(mPtr + ifmaHalfWords, mq.w);
+	copyWords(rrPtr, mp.wrr);
+	copyWords(rrPtr + ifmaHalfWords, mq.wrr);
+	rsaIfmaModExp2(resPtr, basePtr, expPtr, mPtr, rrPtr, k0 as Ptr<uint64>);
+	const rp = halfOf(resPtr);
+	const rq = halfOf(resPtr + ifmaHalfWords);
+	const out = [fromWide(rp, mp.v.length), fromWide(rq, mq.v.length)];
+	for (const scratch of [bp, bq, rp, rq]) wipeWords64(scratch);
+	wipeBytes((base as Ptr<uint8>)[0..256]);
+	wipeBytes((exp as Ptr<uint8>)[0..256]);
+	wipeBytes((m as Ptr<uint8>)[0..256]);
+	wipeBytes((rr as Ptr<uint8>)[0..256]);
+	wipeBytes((res as Ptr<uint8>)[0..256]);
+	return out;
+}
+
+// CRT on the blinded input, checked against the public operation; null when the input is not below n.
 export function rsaPrivateOperation(
 	key: RsaPrivateData,
 	input: Readonly<uint8[]>,
@@ -209,17 +275,31 @@ export function rsaPrivateOperation(
 		const blinding = blindingOf(key, n);
 		const t = n.mul(c, blinding.vi);
 		words.push(t);
-		const dpBlinded = blindedExponent(p, key.dp);
-		bytes.push(dpBlinded);
-		const dqBlinded = blindedExponent(q, key.dq);
-		bytes.push(dqBlinded);
+		const dpPadded = rsaPaddedExponent(key.dp, mp);
+		bytes.push(dpPadded);
+		const dqPadded = rsaPaddedExponent(key.dq, mq);
+		bytes.push(dqPadded);
 		const tp = mp.reduce(t);
 		words.push(tp);
 		const tq = mq.reduce(t);
 		words.push(tq);
-		const m1 = mp.pow(tp, dpBlinded);
+		let m1: uint32[] | null;
+		let m2: uint32[] | null;
+		if (
+			rsaIfmaAvailable() &&
+			mp.w.length == ifmaHalfWords &&
+			mq.w.length == ifmaHalfWords &&
+			dpPadded.length == ifmaHalfWords * 8 &&
+			dqPadded.length == ifmaHalfWords * 8
+		) {
+			const pair = powPairIfma(mp, mq, tp, tq, dpPadded, dqPadded);
+			m1 = pair[0];
+			m2 = pair[1];
+		} else {
+			m1 = mp.pow(tp, dpPadded);
+			m2 = mq.pow(tq, dqPadded);
+		}
 		if (m1 != null) words.push(m1);
-		const m2 = mq.pow(tq, dqBlinded);
 		if (m2 != null) words.push(m2);
 		if (m1 == null || m2 == null) return null;
 		const qiP = mp.reduce(qi);
@@ -250,7 +330,7 @@ export function rsaPrivateOperation(
 	}
 }
 
-// The odd primes to 997, the ones mbedTLS's small-factor check divides by.
+// The odd primes to 997, the small-factor check's divisors.
 const smallPrimes: Readonly<int32[]> = [
 	3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73,
 	79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179,
@@ -361,7 +441,7 @@ function primeRounds(bits: int32): int32 {
 	return 51;
 }
 
-// A prime of exactly `bits` bits at least sqrt(2) * 2^(bits - 1), as `mbedtls_mpi_gen_prime` with the low-error flag.
+// A prime of exactly `bits` bits at least sqrt(2) * 2^(bits - 1).
 function generatePrime(bits: int32): uint32[] {
 	const size = ((bits + 31) >> 5) * 4;
 	while (true) {
@@ -386,7 +466,7 @@ function generatePrime(bits: int32): uint32[] {
 	}
 }
 
-// `a^-1 mod n` for an even n with 1 < a < n and a odd, as `mbedtls_mpi_inv_mod_even_in_range`; null when there is none.
+// `a^-1 mod n` for an even n with 1 < a < n and a odd; null when there is none.
 function inverseModEven(
 	a: Readonly<uint32[]>,
 	n: Readonly<uint32[]>,
@@ -407,7 +487,7 @@ function inverseModEven(
 	return out;
 }
 
-// `a^-1 mod n` for an odd n, as `mbedtls_mpi_inv_mod_odd`; null when there is none.
+// `a^-1 mod n` for an odd n; null when there is none.
 function inverseModOdd(
 	a: Readonly<uint32[]>,
 	n: Readonly<uint32[]>,
@@ -421,7 +501,7 @@ function inverseModOdd(
 	return null;
 }
 
-// `e^-1 mod lcm(p - 1, q - 1)`, as `mbedtls_rsa_deduce_private_exponent`.
+// `e^-1 mod lcm(p - 1, q - 1)`.
 function privateExponent(
 	p: Readonly<uint32[]>,
 	q: Readonly<uint32[]>,
@@ -441,7 +521,7 @@ function privateExponent(
 	return d;
 }
 
-/** A key with e = 65537, as `mbedtls_rsa_gen_key`: |p - q| > 2^(bits/2 - 100), p > q, d > 2^(bits/2). */
+/** A key with e = 65537: |p - q| > 2^(bits/2 - 100), p > q, d > 2^(bits/2). */
 export function rsaGenerateKey(bits: int32): RsaPrivateData {
 	if (bits < 1024 || bits % 2 != 0) throw new Error(
 		`rsaGenerateKey: ${bits} bits is not an even size of at least 1024`,

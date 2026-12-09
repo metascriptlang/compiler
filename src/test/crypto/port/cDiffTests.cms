@@ -6,6 +6,7 @@ import "./aesGcmVaesKernelDiffTest";
 import "./aesHwKernelDiffTest";
 import "./argon2DiffTest";
 import "./blake2bDiffTest";
+import "./chacha20SimdKernelDiffTest";
 import "./chacha20x16KernelDiffTest";
 import "./legacyHashDiffTest";
 import "./poly1305x64KernelDiffTest";

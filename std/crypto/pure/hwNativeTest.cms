@@ -5,3 +5,7 @@ test "MS_CRYPTO_PORTABLE turns every hardware path off" {
 	console.log(`pure crypto CPU features ${features}, portable forced ${portableForced()}`);
 	if (portableForced()) assert features == 0;
 }
+
+test "the features are tiers the header names, however MS_CRYPTO_CPUCAP is set" {
+	assert (pureCpuFeatures() & ~255) == 0;
+}

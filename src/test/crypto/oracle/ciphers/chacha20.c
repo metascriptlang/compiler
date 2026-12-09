@@ -3,7 +3,7 @@
  */
 
 #include "src/test/crypto/oracle/ciphers/chacha20.h"
-#include "runtime/crypto/ciphers/chacha20Simd.h"
+#include "src/test/crypto/oracle/ciphers/chacha20Simd.h"
 #include "src/test/crypto/oracle/kernels/poly1305x64.h"
 #include "vendor/monocypher/src/monocypher.h"
 

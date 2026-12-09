@@ -388,9 +388,11 @@ Ask the owner before porting.
   `engineReadiness.c`, `engineIOCP.c`, `engineUring.c`, `net/eventLoopUring.h` (their fs-watch
   halves are free). Each needs module-level thread-locals, now available, and moves with its C callers.
 - `iter-fusion`: `core/array.c`, `array.h`, `checkedArith.h`.
-- `std-crypto-ms`: `runtime/crypto/*` (6 files, 588 lines): the vector ChaCha20 kernel `std/crypto/pure/hw.cms`
-  compiles (`ciphers/chacha20Simd.c`) with the headers `pureHw.h` pulls, `ctValidation.h` and `randomFill.h`. The
-  C kernels the `.ms` kernels replaced and the glue only the test oracle compiles live in `src/test/crypto/oracle/`.
+- `std-crypto-ms`: `runtime/crypto/*` (4 files, 308 lines: `cpuFeatures.h` 173, `pureHw.h` 18, `ctValidation.h` 18,
+  `randomFill.h` 99, `wc -l` 2026-12-08): `std/crypto/pure/hw.cms` compiles `pureHw.h` with the `cpuFeatures.h` it
+  pulls, and `ctValidation.h` and `randomFill.h` stay. The vector ChaCha20 kernel is MetaScript
+  (`std/crypto/pure/kernels/chacha20Simd.ms`); the C kernels the `.ms` kernels replaced and the glue only the test
+  oracle compiles live in `src/test/crypto/oracle/`.
 
 ### Not verified here
 

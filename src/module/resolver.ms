@@ -135,6 +135,8 @@ export function resolveImportWithConfig(specifier: string, fromFile: string, con
 			result = addExtensionCandidates(result, base, config.extensions);
 		}
 		// If no stdPath configured, return empty (handled externally)
+	} else if (isMscImport(spec)) {
+		if (config.stdPath.length > 0) result = addExtensionCandidates(result, join(mscSourceRoot(config), spec.slice(4, spec.length)), config.extensions);
 	} else {
 		// Bare import: try each search path
 		for (const sp of config.searchPaths) {
@@ -212,6 +214,8 @@ function addDirectCandidates(result: ResolveCandidates, spec: string, fromFile: 
 			const subpath = spec.slice(4, spec.length);
 			result.push(join(config.stdPath, subpath));
 		}
+	} else if (isMscImport(spec)) {
+		if (config.stdPath.length > 0) result.push(join(mscSourceRoot(config), spec.slice(4, spec.length)));
 	} else {
 		// Bare with extension — a C header beside the importer first, then the search paths
 		if (spec.endsWith(".h")) result.push(normalize(join(dirname(fromFile), spec)));
@@ -281,6 +285,14 @@ export function isStdImport(specifier: string): boolean {
 	return specifier.slice(0, 4) == "std/";
 }
 
+export function isMscImport(specifier: string): boolean {
+	return specifier.startsWith("msc/");
+}
+
+export function mscSourceRoot(config: ResolverConfig): string {
+	return join(dirname(config.stdPath), "src");
+}
+
 function isRelative(specifier: string): boolean {
 	if (specifier.length < 2) return false;
 	const prefix = specifier.slice(0, 2);
@@ -327,6 +339,15 @@ test "isStdImport" {
 	assert isStdImport("std/testing");
 	assert !isStdImport("./foo");
 	assert !isStdImport("ab");
+}
+
+test "an msc/ import resolves under the src beside the compiling msc's std" {
+	const config = createDefaultConfig(Backend.C, "/opt/ms/std");
+	const r = resolveImportWithConfig("msc/embed/index", "/proj/main.ms", config);
+	assert r.includes("/opt/ms/src/embed/index.ms"), r.join(" ");
+	assert r.includes("/opt/ms/src/embed/index/index.ms"), r.join(" ");
+	assert resolveImportWithConfig("msc/embed/index.ms", "/proj/main.ms", config)[0] == "/opt/ms/src/embed/index.ms";
+	assert !isMscImport("mscx/a") && !isMscImport("./msc/a") && isMscImport("msc/a");
 }
 
 // -- Backend extension mapping --

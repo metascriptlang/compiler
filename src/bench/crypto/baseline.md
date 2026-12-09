@@ -94,6 +94,21 @@ On 1 MB inputs it runs at a tenth of node (aes-gcm 263 vs 3463 MB/s) or half (sh
 `msAesBytes` in `std/crypto/aes/index.jms`). The Sync rows run the portable code and are 4x (ed25519 signSync) to
 160x (sha512) behind node; argon2id takes 118 ms per hash against 1.7 ms on C.
 
+### rtx and m1m, 2026-12-08, the RSA rows after the IFMA dual exponentiation and the unblinded padded exponents
+
+Only the three RSA rows were re-run, as `bench.ms`'s own rows and `bench.node.mjs`'s (copies with the other rows cut, harness unchanged), `--release`, a fresh 2048-bit key per process. Each round ran this tree (`90e04b14f59e11627181fb039408ed5bb5283a2c`), main `d87e5cdf672a` and node one after another, eight rounds, uptime printed each round; cells are the median of the eight rounds, each round the harness's median of three. rtx (Ryzen 9 9950X, AVX-512 IFMA, node v24.1.0) load 31.99-41.84 in the rounds, so only the ratios within a round compare; m1m (Apple M1 Pro class, Darwin 25.5.0, node v24.1.0, no IFMA, so `ff.ms`) load 3.9-5.9.
+
+| row | host | unit | this tree | main | node | tree / node | main / node |
+|---|---|---|---|---|---|---|---|
+| rsa-2048 sign pkcs1 64 B | rtx | us/op | 219.3 | 885.2 | 188.6 | 1.16 | 4.69 |
+| rsa-2048 verify pkcs1 64 B | rtx | us/op | 17.2 | 17.5 | 15.2 | 1.13 | 1.15 |
+| rsa-2048 oaep decrypt 32 B | rtx | us/op | 218.7 | 885.5 | 192.4 | 1.14 | 4.60 |
+| rsa-2048 sign pkcs1 64 B | m1m | us/op | 1079.5 | 1353.8 | 533.2 | 2.02 | 2.54 |
+| rsa-2048 verify pkcs1 64 B | m1m | us/op | 25.9 | 25.9 | 17.3 | 1.50 | 1.50 |
+| rsa-2048 oaep decrypt 32 B | m1m | us/op | 1081.4 | 1356.5 | 535.2 | 2.02 | 2.53 |
+
+Ranges over the eight rounds: rtx sign 211.8-229.7 (tree), 852.1-1216.2 (main), 183.4-224.3 (node); m1m sign 1078.4-1079.8, 1353.1-1355.1, 532.1-534.1. Not measured: Windows, an x86 host without AVX-512 (it runs `ff.ms`), the other rows of this file.
+
 ### rtx, 2026-12-06, C and JS against node, after the RSA blinding pair, the `ff.ms` kernels and the 64-bit P-256/P-384 field
 
 Re-measured because arc crypto-node-remeasure landed three changes after the 2026-12-04 rows: the RSA private key keeps its blinding pair and squares it per use, `ff.ms` runs fixed-width Montgomery and gcd kernels, and the P-256/P-384 field runs on 64-bit limbs with a straight-line P-256 multiply. Tree: main `1766391228b` plus the bench commit just before the one that carries this section (rows `ecdsa-p384 sign/verify` and `ecdh-p384 shared` in `bench.ms` and `bench.node.mjs`); the candidate and the js build were made by `./msc` built from that tree in the same call (`msc build src/index.ms --danger --lto=off --output=msc`), the C row by `--release`. rtx (Ryzen 9 9950X, 32 threads), node v24.1.0, arms `candidate js node`, median of three rounds. One `--quiet 20` window of 7 min (ledger `QUIET BEGIN` 2026-12-05T20:09:32Z, `QUIET END` 20:16:30Z), load average 2.45, 4.40, 9.15 before and 1.30, 2.25, 6.43 after (the 1-minute value before is the tail of the one-round smoke run that ended 20 s earlier). `--cores 8` declared for the compiler build; the bench is single-threaded.

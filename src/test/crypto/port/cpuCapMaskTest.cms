@@ -1,0 +1,8 @@
+import { pureCpuFeatures } from "std/crypto/pure/hw";
+import { env } from "std/process";
+
+const avx2Feature = 128;
+
+test "MS_CRYPTO_CPUCAP=~0x80 clears the AVX2 tier" {
+	if (env.get("MS_CRYPTO_CPUCAP") == "~0x80") assert (pureCpuFeatures() & avx2Feature) == 0;
+}

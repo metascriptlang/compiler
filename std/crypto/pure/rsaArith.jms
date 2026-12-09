@@ -65,8 +65,13 @@ function privateOperation(key: RsaPrivateData, value: bigint): bigint | null {
 	const n = bigFromBytes(key.n);
 	const p = bigFromBytes(key.p);
 	const q = bigFromBytes(key.q);
-	const m1 = modPow(value % p, bigFromBytes(key.dp), p);
-	const m2 = modPow(value % q, bigFromBytes(key.dq), q);
+	const dp = bigFromBytes(key.dp);
+	const dq = bigFromBytes(key.dq);
+	if (dp >= 1n << BigInt(64 * ((bitLength(p) + 63) >> 6)) || dq >= 1n << BigInt(64 * ((bitLength(q) + 63) >> 6))) {
+		throw new Error("rsa: a CRT exponent is wider than its prime");
+	}
+	const m1 = modPow(value % p, dp, p);
+	const m2 = modPow(value % q, dq, q);
 	const h = mod(bigFromBytes(key.qi) * (m1 - m2), p);
 	const result = m2 + h * q;
 	if (modPow(result, bigFromBytes(key.e), n) != value) return null;

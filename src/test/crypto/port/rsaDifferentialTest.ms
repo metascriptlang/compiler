@@ -1,5 +1,5 @@
 /**
- * Differential test of the pure RSA against std/crypto/rsa (mbedTLS on the C backend) in both directions: seeded
+ * Differential test of the pure RSA against std/crypto/rsa (the vendored C library on the C backend) in both directions: seeded
  * messages over many lengths, PKCS#1 v1.5 and PSS with sha256, sha384 and sha512, OAEP-SHA-256, tampered
  * signatures and ciphertexts, on the fixture key and on a key each side generated. Run it on C; on JS the
  * `*Sync` forms of std/crypto/rsa are this same pure code.
