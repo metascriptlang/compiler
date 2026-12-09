@@ -69,7 +69,12 @@ let _callValues: int32[] = [];
 let _callTargets: int32[] = [];
 let _callVerdicts: CallRaise[] = [];
 let _callUnits: int32[] = [];
+let _valueUnits: int32[] = [];
 let _walkUnit: int32 = 0;
+let _marksOn = false;
+let _marking = false;
+let _markUnitCount: int32 = 0;
+let _marks: string[] = [];
 let _walkInfo: RoutineInfo | null = null;
 let _walkCaught = false;
 let _classesHoldRoutines = false;
@@ -326,6 +331,7 @@ function resetWalk(): void {
 	_callTargets = [];
 	_callVerdicts = [];
 	_callUnits = [];
+	_valueUnits = [];
 	_walkUnit = 0;
 	_walkInfo = null;
 	_walkCaught = false;
@@ -384,6 +390,7 @@ function openStatementValue(node: Node): void {
 	_valueParents.push(_openValue);
 	_valueRaises.push(false);
 	_statementValues.push(value);
+	_valueUnits.push(_walkUnit);
 	_openValue = _statementValues.length - 1;
 }
 
@@ -512,18 +519,34 @@ function raiseValue(index: int32): void {
 }
 
 function markWalkedCalls(fromRows: boolean[] | null): void {
+	const marks: string[][] | null = _marking ? [] : null;
+	if (marks != null) for (let u = 0; u < _markUnitCount; u += 1) marks.push([]);
 	for (let i = 0; i < _calls.length; i += 1) {
 		const verdict = _callVerdicts[i];
 		const target = _callTargets[i];
 		const raises = fromRows != null ? fromRows[i] : verdict == CallRaise.Can || (verdict == CallRaise.AsBody && (target < 0 || _order[target].raises));
 		_calls[i].flags = _calls[i].flags.incl(raises ? NodeFlag.RaisingCall : NodeFlag.NonRaisingCall);
 		if (raises) raiseValue(_callValues[i]);
+		if (marks != null) marks[_callUnits[i]].push(raises ? "r" : "n");
 	}
+	if (marks != null) for (const m of marks) m.push("|");
 	for (let i = 0; i < _statementValues.length; i += 1) {
 		const value = _statementValues[i];
 		const raises = _valueRaises[i];
 		value.flags = value.flags.excl(raises ? NodeFlag.CannotRaise : NodeFlag.CanRaise).incl(raises ? NodeFlag.CanRaise : NodeFlag.CannotRaise);
+		if (marks != null) marks[_valueUnits[i]].push(raises ? "R" : "N");
 	}
+	if (marks != null) _marks = marks.map((m: string[]): string => m.join(""));
+}
+
+// With the marks captured, the pass after analysis keeps, per unit in its order, the raise verdict it wrote on each call and each statement value of that unit's tree: what the pass wrote into a tree, beside what the tree held when its unit was made.
+export function captureRaiseMarks(on: boolean): void {
+	_marksOn = on;
+	_marks = [];
+}
+
+export function raiseMarks(): string[] {
+	return _marks;
 }
 
 export function markEveryBodyMayRaise(programs: Node[], dispatchRegistry: DispatchRegistry): void {
@@ -538,7 +561,10 @@ export function markEveryBodyMayRaise(programs: Node[], dispatchRegistry: Dispat
 function collectMarkSites(node: Node): void {
 	if (node == null) return;
 	const value = statementValueOf(node);
-	if (value != null) _statementValues.push(value);
+	if (value != null) {
+		_statementValues.push(value);
+		_valueUnits.push(0);
+	}
 	if (node.kind == NodeKind.CallExpr || node.kind == NodeKind.NewExpr) _calls.push(node);
 	forEachChild(node, collectMarkSites);
 }
@@ -1184,7 +1210,10 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 			if (!info.raises) _tables.raisesNothing.add(info.sym);
 		}
 		spreadErrorFlagReads();
+		_marking = _marksOn && pass != "raises";
+		_markUnitCount = programs.length as int32;
 		markWalkedCalls(null);
+		_marking = false;
 		if (rows != null) {
 			const fSettle = flowStart();
 			if (lowerOracleOn()) checkRaiseRows(rows, pass != "raises");
