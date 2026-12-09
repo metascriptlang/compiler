@@ -5224,7 +5224,7 @@ export function isMaybeWrappable(t: Type | null): boolean {
 	if (t.kind == TypeKind.StringLiteral) return true;
 	if (literalUnionBase(t) != null) return true;
 	if (t.kind == TypeKind.SizedArray || t.kind == TypeKind.Tuple || t.kind == TypeKind.Array || t.kind == TypeKind.Span) return true;
-	if (t.kind == TypeKind.GenericInstance) return t.typeExtra != null && (isStructType(t.typeExtra) || peelToStructOrUnion(t.typeExtra)?.kind == TypeKind.Union);
+	if (t.kind == TypeKind.GenericInstance) return t.typeExtra != null && (isStructType(t.typeExtra) || t.typeExtra.kind == TypeKind.Struct || peelToStructOrUnion(t.typeExtra)?.kind == TypeKind.Union);
 	return false;
 }
 
@@ -8980,4 +8980,10 @@ export function iterableElemType(t: Type | null): Type {
 		TypeKind.String => charType(),
 		_ => iteratorYield != null ? iteratorYield : inferredType(),
 	};
+}
+
+test "an Iterator result and an Iterator are value structs: a union with null of either carries presence" {
+	assert isMaybeType(nullableUnionOf([createIteratorResult(int32Type()), nullType()]));
+	assert isMaybeType(nullableUnionOf([nullType(), createIteratorResult(stringType())]));
+	assert isMaybeType(nullableUnionOf([createIterator(int32Type()), nullType()]));
 }

@@ -5,7 +5,7 @@ import { CBlock, useHeader } from "./context";
 // Uses emitStmts/emitStmtsLine for direct write (avoids value-type Builder copy).
 
 import { Node, NodeKind, NodeFlag, DeclKind, VariableDeclData, ArrayLiteralData, IfStmtData, WhileStmtData, DoWhileStmtData, BreakStmtData, ContinueStmtData, BlockStmtData, ExprStmtData, ReturnStmtData, TryCatchStmtData, ThrowStmtData, SwitchStmtData, SwitchCaseData, CallExprData, IdentifierData, UnreachableStmtData, MacroInvocationData, StringLiteralData, BooleanLiteralData, TypeAssertionData, NumberLiteralData, BinaryExprData, isEmptyBlock, Type, TypeKind, Symbol, SymbolKind, NewExprData, MemberExprData, ArrayAccessData, HiddenStdConvData, UnaryExprData, ConditionalExprData, ObjectLiteralData, SpreadExprData, MoveExprData, HiddenDerefData } from "../../ast/node";
-import { isStructType, isUnresolvedType, mayHoldAddress, peelThrough, PEEL_ALL, PEEL_ALIAS, hasAsgnFlag, isIntegerType, isFloatType, peelTransparentInstance } from "../../checker/types";
+import { isStructType, isUnresolvedType, mayHoldAddress, peelThrough, PEEL_ALL, PEEL_ALIAS, hasAsgnFlag, isIntegerType, isFloatType, peelTransparentInstance, isMaybeType, unwrapRefNullUnion, declaredFieldType } from "../../checker/types";
 import { hasFlag, noInitFlag, SymbolFlag } from "../../checker/symbol";
 import { statementCanRaise, inferredCallRaises, finallyIsErrorBlind } from "../../checker/raises";
 import {
@@ -485,7 +485,10 @@ export function readonlyDataBracedInit(g: CGen, init: Readonly<Node>, t: Readonl
 			return msStringPoolRef(internString(g.stringPool, value), cStringByteLen(value));
 		},
 		NodeKind.NullLiteral => {
-			return "NULL";
+			const slot = t ?? init.nodeType;
+			if (slot == null) return "";
+			if (isMaybeType(slot)) return zeroInit(slot);
+			return unwrapRefNullUnion(slot) != null ? "NULL" : "";
 		},
 		NodeKind.CallExpr => {
 			const text = cstringLiteralOf(init);
@@ -530,7 +533,7 @@ export function readonlyDataBracedInit(g: CGen, init: Readonly<Node>, t: Readonl
 			const od = init.data as ObjectLiteralData;
 			let parts = "";
 			for (let i = 0; i < od.properties.length; i += 1) {
-				const part = readonlyDataBracedInit(g, od.properties[i], null);
+				const part = readonlyDataBracedInit(g, od.properties[i], declaredFieldType(t, od.keys[i]));
 				if (part == "") return "";
 				const kv = `.${mangleFieldName(od.keys[i])} = ${part}`;
 				parts = parts.length == 0 ? kv : parts + ", " + kv;
