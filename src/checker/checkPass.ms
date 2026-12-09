@@ -2627,6 +2627,9 @@ function resolveIteration(ctx: CheckerContext, source: Node, pairs: boolean): It
 		if (toItemsCall.nodeType != null && toItemsCall.nodeType.kind != TypeKind.Error) {
 			const resolved = iterableElemType(toItemsCall.nodeType);
 			if (!isUnresolvedType(resolved)) return { source: toItemsCall, elem: resolved };
+			addError(ctx, `'${(memberNode.data as MemberExprData).property}' of '${typeDisplayName(source.nodeType)}' returns '${typeDisplayName(toItemsCall.nodeType)}', which is not an iterator: a for-of, spread or destructuring source must offer an Iterator<T>`,
+				loc.line, loc.column);
+			return { source, elem: errorType() };
 		}
 	}
 	return { source, elem: elemType };
