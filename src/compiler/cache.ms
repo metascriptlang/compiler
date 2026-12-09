@@ -761,7 +761,12 @@ export function nativeStoreSource(srcPath: string): string {
 }
 
 export function moduleStoreSource(cCode: string): string {
-	return `${hashContent(cCode)}:${cCode.byteLength}`;
+	return moduleStoreSourceOf(hashContent(cCode), `${cCode.byteLength}`);
+}
+
+// The same source from the text's content hash and byte length alone, as a stored record keeps them.
+export function moduleStoreSourceOf(textHash: string, textBytes: string): string {
+	return `${textHash}:${textBytes}`;
 }
 
 function absoluteSlashed(path: string): string {
@@ -2171,7 +2176,11 @@ export function stableCFile(modPath: string): string {
 // precompute it at gather time instead of holding every module's C text
 // alive until the post-join fingerprint write.
 export function moduleCompileFp(cCode: string, compileCmd: string): string {
-	return `${hashContent(cCode)}:${compileCmd}:${objectStamp()}`;
+	return moduleCompileFpOf(hashContent(cCode), compileCmd);
+}
+
+export function moduleCompileFpOf(textHash: string, compileCmd: string): string {
+	return `${textHash}:${compileCmd}:${objectStamp()}`;
 }
 
 export function moduleDepFile(modPath: string, baseFp: string): string {
