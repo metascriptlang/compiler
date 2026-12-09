@@ -1,5 +1,4 @@
 // @stdout: rebound 90 7,8,9 | X r,s,t | 90 7,8,9 | X r,s,t | 90 7,7,7,7 4,5,6 | 90 7,7,7,7 4,5,6
-// @skip-raiser: the Raiser keeps a view source as a copy of a value array, so it refuses a writable view whose array another path replaces; C and JS keep the replaced array alive under the view and print this result
 struct Item { tags: int32[]; }
 
 let nums: int32[] = [1, 2, 3];
