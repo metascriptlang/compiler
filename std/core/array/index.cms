@@ -47,6 +47,20 @@ export function from<T, U>(this typeof Array, items: T[], fn: (x: T, i: number) 
 	return items.values().map(fn).toArray();
 }
 
+extern function reserve<T>(this arr: T[], n: int64): void from "&msGenericArrayReserve";
+
+struct ArrayLikeLength {
+	length: number;
+}
+
+export function from<U>(this typeof Array, source: ArrayLikeLength, fn: (value: unknown, k: number) => U): U[] {
+	const out: U[] = [];
+	const count = source.length;
+	if (count > 0) out.reserve(count as int64);
+	for (let k = 0; k < count; k++) out.push(fn(null, k));
+	return out;
+}
+
 // ===== Number Array =====
 
 /**

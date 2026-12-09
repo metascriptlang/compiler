@@ -34,6 +34,16 @@ export function from<T, U>(this typeof Array, items: T[], fn: (x: T, i: number) 
 	return items.values().map(fn).toArray();
 }
 
+struct ArrayLikeLength {
+	length: number;
+}
+
+export function from<U>(this typeof Array, source: ArrayLikeLength, fn: (value: unknown, k: number) => U): U[] {
+	const out: U[] = [];
+	for (let k = 0; k < source.length; k++) out.push(fn(null, k));
+	return out;
+}
+
 export extern function push<T>(this arr: T[], sink value: T): void from "#.push(#)";
 when (msRefArrayPayload) {
 	export function pop<T>(this ref arr: Vec<T>): T {
