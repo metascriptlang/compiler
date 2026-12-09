@@ -3,7 +3,7 @@
 // any other extern here reaches CallHost and needs a bridge in
 // src/compiler/meta/hostTable.ms.
 
-import { Map, AsyncGenDriver, IteratorResult } from "../struct";
+import { Map, AsyncGenDriver, AsyncSendingGenDriver, IteratorResult } from "../struct";
 
 @builtin("Promise")
 export class Promise<T> {
@@ -122,30 +122,40 @@ function raisedError(reason: string | Error): Error {
 	return reason;
 }
 
-class AsyncGenRequest<T> {
+class AsyncGenRequest<T, N> {
 	closes: boolean = false;
+	sent: N[] = [];
 	answer: Promise<IteratorResult<T>> | null = null;
 }
 
-@compilerFunc
-export function asyncGeneratorDriver<T>(): AsyncGenDriver<T> {
-	const queue: AsyncGenRequest<T>[] = [];
+struct AsyncGenQueue<T, N> {
+	enqueue: (closes: boolean, sent: N[]) => Promise<IteratorResult<T>>;
+	put: (value: T) => void;
+	wait: () => Promise<boolean>;
+	fail: (reason: Error) => void;
+	finish: (value: T, zero: T) => void;
+	sent: () => N;
+}
+
+function asyncGeneratorQueue<T, N>(): AsyncGenQueue<T, N> {
+	const queue: AsyncGenRequest<T, N>[] = [];
 	const rest: T[] = [];
 	const parked: Promise<boolean>[] = [];
-	const enqueue = (closes: boolean): Promise<IteratorResult<T>> => {
-		const answer = msPromisePending<IteratorResult<T>>();
-		if (rest.length > 0) {
-			msPromiseSettle(answer, { value: rest[0], done: true });
-			return answer;
-		}
-		const request = new AsyncGenRequest<T>();
-		request.closes = closes;
-		request.answer = answer;
-		queue.push(request);
-		if (queue.length == 1 && parked.length > 0) msPromiseSettle(parked.pop()!, closes);
-		return answer;
-	};
 	return {
+		enqueue: (closes: boolean, sent: N[]): Promise<IteratorResult<T>> => {
+			const answer = msPromisePending<IteratorResult<T>>();
+			if (rest.length > 0) {
+				msPromiseSettle(answer, { value: rest[0], done: true });
+				return answer;
+			}
+			const request = new AsyncGenRequest<T, N>();
+			request.closes = closes;
+			request.sent = sent;
+			request.answer = answer;
+			queue.push(request);
+			if (queue.length == 1 && parked.length > 0) msPromiseSettle(parked.pop()!, closes);
+			return answer;
+		},
 		put: (value: T): void => {
 			const head = queue.shift()!;
 			msPromiseSettle(head.answer!, { value: value, done: false });
@@ -159,13 +169,42 @@ export function asyncGeneratorDriver<T>(): AsyncGenDriver<T> {
 		fail: (reason: Error): void => {
 			if (queue.length > 0) msPromiseFail(queue.shift()!.answer!, reason);
 		},
-		finish: (zero: T): void => {
+		finish: (value: T, zero: T): void => {
 			rest.push(zero);
+			if (queue.length > 0) msPromiseSettle(queue.shift()!.answer!, { value: value, done: true });
 			while (queue.length > 0) msPromiseSettle(queue.shift()!.answer!, { value: zero, done: true });
 		},
+		sent: (): N => queue[0].sent[0],
+	};
+}
+
+@compilerFunc
+export function asyncGeneratorDriver<T>(): AsyncGenDriver<T> {
+	const q = asyncGeneratorQueue<T, boolean>();
+	return {
+		put: q.put,
+		wait: q.wait,
+		fail: q.fail,
+		finish: q.finish,
 		iter: {
-			next: (): Promise<IteratorResult<T>> => enqueue(false),
-			return: (): Promise<IteratorResult<T>> => enqueue(true),
+			next: (): Promise<IteratorResult<T>> => q.enqueue(false, []),
+			return: (): Promise<IteratorResult<T>> => q.enqueue(true, []),
+		},
+	};
+}
+
+@compilerFunc
+export function asyncSendingGeneratorDriver<T, N>(): AsyncSendingGenDriver<T, N> {
+	const q = asyncGeneratorQueue<T, N>();
+	return {
+		put: q.put,
+		wait: q.wait,
+		fail: q.fail,
+		finish: q.finish,
+		sent: q.sent,
+		iter: {
+			next: (value: N): Promise<IteratorResult<T>> => q.enqueue(false, [value]),
+			return: (): Promise<IteratorResult<T>> => q.enqueue(true, []),
 		},
 	};
 }

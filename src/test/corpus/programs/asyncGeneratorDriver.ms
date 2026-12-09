@@ -17,7 +17,7 @@ function agen(limit: int32, log: string[]): AsyncIterator<int32> {
 					if (await d.wait()) return;
 				}
 			}
-		} catch (e) { d.fail(e); } finally { log.push("finally"); d.finish(0); }
+		} catch (e) { d.fail(e); } finally { log.push("finally"); d.finish(0, 0); }
 	};
 	body();
 	return d.iter;
@@ -31,7 +31,7 @@ function boom(log: string[]): AsyncIterator<string> {
 				if (await d.wait()) return;
 				throw new Error("gen");
 			}
-		} catch (e) { d.fail(e); } finally { log.push("finally"); d.finish(""); }
+		} catch (e) { d.fail(e); } finally { log.push("finally"); d.finish("", ""); }
 	};
 	body();
 	return d.iter;

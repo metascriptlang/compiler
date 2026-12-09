@@ -383,6 +383,10 @@ export struct AsyncIterator<T> {
 	next: () => Promise<IteratorResult<T>>;
 	return: (() => Promise<IteratorResult<T>>) | null;
 }
-export type AsyncGenerator<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;
+export struct SendingAsyncIterator<T, TNext> {
+	next: (value: TNext) => Promise<IteratorResult<T>>;
+	return: (() => Promise<IteratorResult<T>>) | null;
+}
+export type AsyncGenerator<T, TReturn = unknown, TNext = unknown> = unknown extends TNext ? AsyncIterator<T> : [TNext] extends [void] ? AsyncIterator<T> : [TNext] extends [null] ? AsyncIterator<T> : SendingAsyncIterator<T, TNext>;
 export type AsyncIterableIterator<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;
 export type AsyncIteratorObject<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;

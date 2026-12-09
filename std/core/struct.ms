@@ -45,10 +45,22 @@ export struct AsyncGenDriver<T> {
 	put: (value: T) => void;
 	wait: () => Promise<boolean>;
 	fail: (reason: Error) => void;
-	finish: (rest: T) => void;
+	finish: (value: T, zero: T) => void;
 	iter: AsyncIterator<T>;
 }
-export type AsyncGenerator<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;
+export struct AsyncSendingGenDriver<T, N> {
+	put: (value: T) => void;
+	wait: () => Promise<boolean>;
+	fail: (reason: Error) => void;
+	finish: (value: T, zero: T) => void;
+	sent: () => N;
+	iter: SendingAsyncIterator<T, N>;
+}
+export struct SendingAsyncIterator<T, TNext> {
+	next: (value: TNext) => Promise<IteratorResult<T>>;
+	return: (() => Promise<IteratorResult<T>>) | null;
+}
+export type AsyncGenerator<T, TReturn = unknown, TNext = unknown> = unknown extends TNext ? AsyncIterator<T> : [TNext] extends [void] ? AsyncIterator<T> : [TNext] extends [null] ? AsyncIterator<T> : SendingAsyncIterator<T, TNext>;
 export type AsyncIterableIterator<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;
 export type AsyncIteratorObject<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;
 
