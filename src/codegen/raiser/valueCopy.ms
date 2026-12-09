@@ -5,7 +5,7 @@ import { TAG_FIELD, VALUE_FIELD } from "../../transform/lowering/unionTagLower";
 import { getOpByKey } from "../c/types";
 import { isSlotUnion, storesUnionTag } from "../../checker/fit";
 import { RaiserCopyPlan, RaiserCopyKind } from "../../raiser/valueCopy";
-import { peelTransparentInstance, classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, findUnionVariant, setRepr, isAwaitable, numberLiteralBase, literalBase, literalUnionBase, typeDisplayName, offsetOfField, peelToRepr, unwrapRef, isUncountedElement, getElementType, unwrapRefNullUnion, isPlainFunctionPointer, isCountedRef, isUnownedSlot } from "../../checker/types";
+import { peelTransparentInstance, classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, findUnionVariant, setRepr, isAwaitable, numberLiteralBase, literalBase, literalUnionBase, typeDisplayName, offsetOfField, peelToRepr, unwrapRef, isUncountedElement, getElementType, unwrapRefNullUnion, isPlainFunctionPointer, isCountedRef, isUnownedSlot, runtimeClassSym } from "../../checker/types";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET, placeOffset, immField, RaiserSlotShape } from "../../raiser/bytecode";
 import { MemKind, VmPlacement, NOT_MAYBE } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, structPlacementFits, isScalarClass } from "./layout";
@@ -644,6 +644,17 @@ function isClassShape(shape: Type): boolean {
 	return shape.sym != null && shape.sym.symbolKind == SymbolKind.Class && !hasFlag(shape.sym, SymbolFlag.ClosureEnv);
 }
 
+function cellClassOf(shape: Type): Type | null {
+	if (isClassShape(shape)) return shape;
+	const instance = shape.sym == null ? shape.typeInst : null;
+	return instance != null && runtimeClassSym(instance) != null ? instance : null;
+}
+
+function cellParentOf(t: Type | null, shape: Type): Type | null {
+	const cls = cellClassOf(shape);
+	return cls != null ? classParentOf(cls) : classParentOf(t) ?? classParentOf(shape);
+}
+
 // Per field of the class `t`: whether its struct of scalars sits in the class cell itself. A subclass keeps its base's
 // choice for the fields it inherits and lays its own as handles. The fields are laid inline together or not at all: when the
 // class cannot be placed at the C offsets with them inline, every field keeps a handle word.
@@ -655,14 +666,15 @@ export function slotInlineOf(s: RaiserCompState, t: Type | null): boolean[] {
 	const none: boolean[] = [];
 	for (let i = 0; i < shape.typeNames.length; i += 1) none.push(false);
 	s.layouts.inlineMasks.set(shape, none);
-	const mask = classInlineMask(s, t, shape, none);
+	const mask = classInlineMask(s, shape, none);
 	s.layouts.inlineMasks.set(shape, mask);
 	return mask;
 }
 
-function classInlineMask(s: RaiserCompState, t: Type | null, shape: Type, none: boolean[]): boolean[] {
-	if (!isClassShape(shape)) return structCellInlineMask(s, shape, none);
-	const parent = classParentOf(t) ?? classParentOf(shape);
+function classInlineMask(s: RaiserCompState, shape: Type, none: boolean[]): boolean[] {
+	const cls = cellClassOf(shape);
+	if (cls == null) return structCellInlineMask(s, shape, none);
+	const parent = classParentOf(cls);
 	const mask = none.slice();
 	if (parent != null) {
 		const inherited = slotInlineOf(s, parent);
@@ -761,7 +773,7 @@ export function slotKindsOf(s: RaiserCompState, t: Type | null): RaiserRegClass[
 export function slotPlacementOf(s: RaiserCompState, t: Type | null, kinds: RaiserRegClass[]): VmPlacement | null {
 	const shape = peelToStructOrUnion(t);
 	if (isClosureValue(t) || shape == null || shape.kind != TypeKind.Struct || isMaybeType(shape)) return null;
-	const parent = classParentOf(t) ?? classParentOf(shape);
+	const parent = cellParentOf(t, shape);
 	const maybeValues = maybeValueClassesOf(s, shape);
 	const inline = slotInlineOf(s, t);
 	if (parent == null) return vmStructPlacement(s.layouts, shape, kinds, maybeValues, null, inline);
