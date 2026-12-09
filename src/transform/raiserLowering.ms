@@ -15,7 +15,7 @@ import { createTransformContextWithChecker, TransformContext, ModuleFact } from 
 import { lowerStaticInit } from "./lowering/staticLower";
 import { lowerEnumNames, lowerArrayLengthAssign } from "./native/builtinLower";
 import { lowerEnumToString } from "./native/enumToStringLower";
-import { lowerDefer } from "./lowering/deferLower";
+import { lowerDefer, lowerPendingDefer } from "./lowering/deferLower";
 import { lowerConstFold } from "./coercion/constantFolding";
 import { lowerTupleLength } from "./coercion/tupleLength";
 import { lowerImplicitConv } from "./coercion/implicitConvLower";
@@ -115,12 +115,14 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = lowerTypeCoercion(result, ctx);
 	result = lowerRestParams(result, ctx);
 	result = lowerDestructuring(result, ctx);
+	result = lowerPendingDefer(result, ctx);
 	result = lowerForLoop(result, ctx);
 	const inlineStart = performance.now();
 	result = lowerCallInline(result, inlining);
 	flowAddMs("pass.lowerCallInline", performance.now() - inlineStart);
 	result = lowerYieldDelegate(result, ctx);
 	result = lowerForOf(result, ctx);
+	result = lowerPendingDefer(result, ctx);
 	result = lowerTryExpr(result, ctx);
 	// Result.ok/err are `static extern` (no body, no nativeName) — Raiser
 	// cannot dispatch via either funcMap or CallHost. Desugar to ObjectLiteral

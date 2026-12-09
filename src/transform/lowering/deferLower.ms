@@ -25,6 +25,12 @@ export function lowerDefer(program: Node, ctx: TransformContext): Node {
 	return program;
 }
 
+export function lowerPendingDefer(program: Node, ctx: TransformContext): Node {
+	if (!ctx.deferPending) return program;
+	ctx.deferPending = false;
+	return lowerDefer(program, ctx);
+}
+
 // ===== Check if a statement list contains any DeferStmt =====
 
 function hasDefer(stmts: Node[]): boolean {

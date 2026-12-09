@@ -2,18 +2,19 @@
 // One next() per element, a hole consumes one, a rest drains, and the iterator is
 // closed when the pattern ends before it does.
 
-import { Node, NodeKind, DeclKind, SourceLocation, Type, Symbol, createNodeAt } from "../../ast/node";
+import { Node, NodeKind, DeclKind, SourceLocation, Type, Symbol, TryCatchStmtData, createNodeAt } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym } from "../context";
 import { setFlag, SymbolFlag } from "../../checker/symbol";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { nullishLowered } from "../coercion/nullishCoalesce";
 import { boundPushStmt } from "./arraySpreadLower";
+import { cloneIfPure } from "../place";
 import {
 	booleanType, getIteratorNextFnType, getIteratorReturnFnType, isMaybeType, peelTransparentInstance, destrRestElemType, isUnresolvedType, typeDisplayName,
 } from "../../checker/types";
 import {
 	makeIdentResolved, makeVarDecl, makeBlock, makeIf, makeWhile, makeUnary, makeBinary, makeAssign, makeExprStmt, makeMember, makeCall,
-	makeBool, makeNull, makeConditional,
+	makeBool, makeNull, makeConditional, makeTryFinally,
 } from "../util";
 
 export interface IteratorElement {
@@ -21,6 +22,7 @@ export interface IteratorElement {
 	name: string;
 	fallback: Node | null;
 	fallbackType: Type | null;
+	bindingMayThrow: boolean;
 	bind: (value: Node, items: Node[]) => void;
 }
 
@@ -46,6 +48,16 @@ function closeIterator(iterSym: Symbol, loc: SourceLocation): Node {
 	const call = makeCall(callee, [], loc);
 	call.nodeType = callee.nodeType != null ? callee.nodeType.typeReturn : null;
 	return makeIf(makeBinary(present, "!==", makeNull(loc), loc), makeBlock([makeExprStmt(call, loc)], loc), null as unknown as Node, loc);
+}
+
+function swallowingCatch(tryBody: Node, loc: SourceLocation): Node {
+	const n = makeTryFinally(tryBody, null as unknown as Node, loc);
+	(n.data as TryCatchStmtData).hasCatchClause = true;
+	return n;
+}
+
+export function defaultMayThrow(fallback: Node | null): boolean {
+	return fallback != null && fallback.kind != NodeKind.NullLiteral && cloneIfPure(fallback) == null;
 }
 
 function reassignable(sym: Symbol): Symbol {
@@ -74,6 +86,11 @@ export function lowerIteratorPattern(
 	items.push(openDecl);
 
 	const open = (on: boolean): Node => makeExprStmt(makeAssign(makeIdentResolved(openSym, loc), makeBool(on, loc), loc), loc);
+	if (elements.some((element: IteratorElement): boolean => element.bindingMayThrow)) {
+		const closeOnThrow = makeIf(makeIdentResolved(openSym, loc), makeBlock([open(false), swallowingCatch(makeBlock([closeIterator(iterSym, loc)], loc), loc)], loc), null as unknown as Node, loc);
+		items.push(createNodeAt(NodeKind.DeferStmt, { deferExpr: makeBlock([closeOnThrow], loc) }, loc));
+		ctx.deferPending = true;
+	}
 	const doneOf = (sym: Symbol): Node => makeMember(makeIdentResolved(sym, loc), "done", loc);
 	const valueOf = (sym: Symbol): Node => {
 		const read = makeMember(makeIdentResolved(sym, loc), "value", loc);

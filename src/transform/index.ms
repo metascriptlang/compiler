@@ -37,7 +37,7 @@ import { WriteSummaries, noteUnitDecls } from "../analyzer/writeEffects";
 import { bindCompilerFuncs, takeValueShareFns, addGeneratedFn, generatedFnCount, markCounterProofs } from "./util";
 import { skipsModule } from "./moduleFacts";
 import { flowLap, flowMark, flowTally } from "../compiler/flows";
-import { lowerDefer } from "./lowering/deferLower";
+import { lowerDefer, lowerPendingDefer } from "./lowering/deferLower";
 import { lowerBitSet } from "./lowering/bitSetLower";
 import { lowerConstFold } from "./coercion/constantFolding";
 import { lowerTupleLength } from "./coercion/tupleLength";
@@ -276,6 +276,7 @@ export function transformProgramHead(program: Node, checkerCtx: CheckerContext, 
 	flowLap("pass.lowerRestParams");
 	result = lowerDestructuring(result, ctx);
 	flowLap("pass.lowerDestructuring");
+	result = lowerPendingDefer(result, ctx);
 	result = markCounterProofs(result, !jsBackend);
 	flowLap("pass.markCounterProofs");
 	if (!jsBackend) { result = lowerForLoop(result, ctx); flowLap("pass.lowerForLoop"); }
@@ -302,6 +303,7 @@ function transformProgramBody(head: TransformHead, asyncModuleBody: boolean): No
 	if (!jsBackend) { result = lowerLambdaLeafCalls(result); flowLap("pass.lowerLambdaLeafCalls"); }
 	result = lowerForOf(result, ctx);
 	flowLap("pass.lowerForOf");
+	result = lowerPendingDefer(result, ctx);
 	if (jsBackend) { result = lowerIteratorHelpersJs(result, ctx); flowLap("pass.lowerIteratorHelpersJs"); }
 	result = lowerTryExpr(result, ctx);
 	flowLap("pass.lowerTryExpr");

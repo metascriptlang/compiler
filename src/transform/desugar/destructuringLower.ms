@@ -15,7 +15,7 @@ import { declaredNames } from "../../checker/bindNames";
 import { forEachChild } from "../../ast/visitor";
 import { nullishLowered } from "../coercion/nullishCoalesce";
 import { boundPushStmt } from "./arraySpreadLower";
-import { lowerIteratorPattern, IteratorElement, IteratorRest } from "./iteratorPattern";
+import { lowerIteratorPattern, defaultMayThrow, IteratorElement, IteratorRest } from "./iteratorPattern";
 import { makeIdentResolved, makeVarDecl, makeNumber, makeArrayAccess, makeMember, makeCall, boolToDeclKind, makeWhile, makeBinary, makeAssign, makeExprStmt, makeBlock, makeTypedObjectLiteral, makeConditional, syntheticToken, counterType, makeCounterStep, takeOverDecl } from "../util";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, makeCtx, getStmts } from "../testUtil";
 
@@ -197,7 +197,7 @@ function expandIteratorPattern(
 			continue;
 		}
 		if (isNestedPattern(elem)) {
-			elements.push({ bound: true, name: "a nested pattern", fallback: null, fallbackType: null, bind: (value: Node, out: Node[]): void => {
+			elements.push({ bound: true, name: "a nested pattern", fallback: null, fallbackType: null, bindingMayThrow: true, bind: (value: Node, out: Node[]): void => {
 				for (const inner of expandNested(elem, value, declKind, loc, ctx)) out.push(inner);
 			} });
 			continue;
@@ -205,12 +205,12 @@ function expandIteratorPattern(
 		if (elem.kind != NodeKind.Identifier) throw new Error("internal: an array pattern over an iterator has an element that is neither a name nor a pattern");
 		const name = (elem.data as IdentifierData).name;
 		if (name == "_") {
-			elements.push({ bound: false, name, fallback: null, fallbackType: null, bind: (value: Node, out: Node[]): void => {} });
+			elements.push({ bound: false, name, fallback: null, fallbackType: null, bindingMayThrow: false, bind: (value: Node, out: Node[]): void => {} });
 			continue;
 		}
 		const fallback = i < apd.patternDefaults.length ? apd.patternDefaults[i] : null;
 		elements.push({
-			bound: true, name, fallback,
+			bound: true, name, fallback, bindingMayThrow: defaultMayThrow(fallback),
 			fallbackType: fallback != null && elem.resolvedSym != null ? elem.resolvedSym.symbolType : null,
 			bind: (value: Node, out: Node[]): void => declareBinding(elem, value, declKind, loc, out),
 		});
@@ -321,7 +321,7 @@ function assignIteratorPattern(elements: Node[], base: Node, loc: SourceLocation
 			continue;
 		}
 		const name = target.kind == NodeKind.Identifier ? (target.data as IdentifierData).name : "an assignment target";
-		bound.push({ bound: true, name, fallback: null, fallbackType: null, bind: (value: Node, out: Node[]): void => assignTarget(target, value, loc, ctx, out) });
+		bound.push({ bound: true, name, fallback: null, fallbackType: null, bindingMayThrow: target.kind != NodeKind.Identifier, bind: (value: Node, out: Node[]): void => assignTarget(target, value, loc, ctx, out) });
 	}
 	lowerIteratorPattern(base, bound, rest, loc, ctx, items);
 }
