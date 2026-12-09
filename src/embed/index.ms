@@ -17,7 +17,7 @@ import { ModuleError, ErrorSeverity } from "../module/graph";
 import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
 import { RaiserValue, RaiserValueKind } from "../raiser/value";
-import { RaiserHostFn, RaiserHostValue, boxVoid, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
+import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
 import { HostCapability, HostRoutines, registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps, createHostRoutines, addHostRoutine, activeHostRoutines, setActiveHostRoutines } from "../raiser/hostRegistry";
 import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmNextTimerDelayMs, vmDropPendingWork } from "../raiser/vm";
 import { liveCellBlocks } from "../raiser/memory";
@@ -54,6 +54,7 @@ export interface Interpreter {
 	routines: HostRoutines;
 	artifact: LoadedArtifact | null;   // the saved program loadProgram or reloadProgram ran last
 	registry: RaiserRegistry | null;   // its symbols, which an in-place reload keeps
+	printSink?: RaiserPrintSink;   // each line the guest prints, as it prints it, in every later call, timer and reload
 }
 
 export interface Reload {
@@ -95,6 +96,7 @@ export {
 export {
 	RaiserHostFn,
 	RaiserHostValue,
+	RaiserPrintSink,
 	boxInt,
 	boxFloat,
 	boxString,
@@ -224,6 +226,18 @@ export function createInterpreter(runtimeRoot: string, searchPaths: string[] = [
 	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, routines: createHostRoutines(), artifact: null, registry: null });
 }
 
+function hostPrint(interp: Interpreter, text: string): void {
+	const sink = interp.printSink;
+	if (sink != null) sink(text);
+}
+
+function printingTo(interp: Interpreter, lines: string[]): RaiserPrintSink {
+	return (text: string): void => {
+		lines.push(text);
+		hostPrint(interp, text);
+	};
+}
+
 function errorAt(file: string, message: string): Diagnostic {
 	return { file, line: 0, column: 0, message, severity: ErrorSeverity.Error };
 }
@@ -253,7 +267,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	if (compiled == null) return Result.err(diagnostics);
 
 	const lines: string[] = [];
-	const ctx = runRaiser(compiled, [path], (text: string): void => { lines.push(text); }, true, "", true);
+	const ctx = runRaiser(compiled, [path], printingTo(interp, lines), true, "", true);
 	if (ctx.lastError != "") return Result.err([errorAt(path, `raiser runtime error: ${ctx.lastError}`)]);
 	if (ctx.orphanFailures.length > 0) {
 		const failures: Diagnostic[] = [];
@@ -325,7 +339,9 @@ export function loadProgram(bytes: Uint8Array, system: System | null = null): Re
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) return Result.err(run.error);
-		return Result.ok({ opts: raiserOptions(), session: createBuildSession(true), run: run.value, output: loaded.value.output, system, routines, artifact: loaded.value.artifact, registry: loaded.value.registry });
+		const made: Interpreter = { opts: raiserOptions(), session: createBuildSession(true), run: run.value, output: loaded.value.output, system, routines, artifact: loaded.value.artifact, registry: loaded.value.registry };
+		run.value.vm!.printSink = printingTo(made, made.output);
+		return Result.ok(made);
 	});
 }
 
@@ -334,7 +350,7 @@ export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Re
 	if (interp.artifact == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
 	ensureHostTableLoaded();
 	return asInterpreter(interp.system, interp.routines, (): Result<Reload, LoadError> => {
-		const loaded = rerunSavedProgram(rawBytes(bytes), ["program"], interp.artifact!);
+		const loaded = rerunSavedProgram(rawBytes(bytes), ["program"], interp.artifact!, (text: string): void => hostPrint(interp, text));
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) return Result.err(run.error);
@@ -790,6 +806,32 @@ test "a host turn fires a due timer once, with the closure it captured, across l
 	const again = runDueTimers(interp);
 	if (!again.ok) throw new Error(again.error);
 	assert intCall(interp, routineOf(interp, "firedCount"), []) == 2;
+	removeAll(dir);
+}
+
+const PRINTING_GUEST = `console.log("ready");\n`
+	+ `export function poke(): void { console.log("a"); setTimeout((): void => { console.log("b"); }, 10); }\n`;
+
+test "a host reads each line its guest prints, in a later call and a timer, and another interpreter reads none of them" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, PRINTING_GUEST);
+	const heard: string[] = [];
+	const interp = testInterpreter();
+	interp.printSink = (text: string): void => { heard.push(text); };
+	const evaluated = evalModule(interp, `${dir}/main.ms`);
+	assert evaluated.ok && evaluated.value.output == "ready\n";
+	const overheard: string[] = [];
+	const bystander = testInterpreter();
+	bystander.printSink = (text: string): void => { overheard.push(text); };
+	assert evalModule(bystander, `${dir}/main.ms`).ok;
+	const poked = callRoutine(interp, routineOf(interp, "poke"), []);
+	if (!poked.ok) throw new Error(poked.error);
+	assert heard.join("|") == "ready|a", heard.join("|");
+	waitMs(20);
+	const turn = runDueTimers(interp);
+	if (!turn.ok) throw new Error(turn.error);
+	assert heard.join("|") == "ready|a|b", heard.join("|");
+	assert overheard.join("|") == "ready", overheard.join("|");
 	removeAll(dir);
 }
 
@@ -1953,6 +1995,33 @@ test "an in-place reload quiesces the old generation and resumes the new one, an
 	if (!refused.ok) assert refused.error.message.includes("after-reload handler") && refused.error.message.includes("rolled back lifecycle.ms"), refused.error.message;
 	if (!refused.ok) assert refused.error.message.includes("cannot resume"), refused.error.message;
 	assert textOf(app, "step") == "v2 3", textOf(app, "step");
+	removeAll(dir);
+}
+
+test "a host reads what a loaded program prints in later calls, through a reload and an in-place reload" {
+	const dir = projectDir();
+	writeFile(`${dir}/lifecycle.ms`, LIFECYCLE);
+	writeFile(`${dir}/main.ms`, `import { label } from "./lifecycle";\nconsole.log("loaded");\nexport function step(): void { console.log(label()); }\n`);
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	const heard: string[] = [];
+	app.printSink = (text: string): void => { heard.push(text.trim()); };
+	const step = (): void => {
+		const r = callRoutine(app, routineOf(app, "step"), []);
+		if (!r.ok) throw new Error(r.error);
+	};
+	step();
+	writeFile(`${dir}/lifecycle.ms`, LIFECYCLE.replaceAll("v1", "v2"));
+	const reloaded = reloadProgram(app, savedBytes(editor, `${dir}/main.ms`));
+	assert reloaded.ok, refusal(reloaded);
+	step();
+	writeFile(`${dir}/lifecycle.ms`, LIFECYCLE.replaceAll("v1", "v3"));
+	const swapped = reloadProgramInPlace(app, savedBytes(editor, `${dir}/main.ms`));
+	assert swapped.ok, refusal(swapped);
+	step();
+	assert heard.join("|") == "v1|loaded|v2|before v2|after v3|v3", heard.join("|");
 	removeAll(dir);
 }
 
