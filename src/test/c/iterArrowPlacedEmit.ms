@@ -60,3 +60,18 @@ test "a for-of over a filter with a block arrow is one loop with no closure" {
 	const r = placed(builtF("forof", "function f(n: int32, k: int32): number { let t: number = 0; for (const x of gen(n).filter((x) => { if (x % k == 0) return false; return x > 4; })) t += x; return t; }"), 1);
 	assert r == "", r;
 }
+
+test "a maxBy comparator block returning int32 into a number result is placed in the loop" {
+	const r = placed(builtF("widenblock", "function f(n: int32, k: int32): number { const m = gen(n).map((x) => x * 7 % 11).maxBy((a, b) => { return a - b; }); return m == null ? -1 : m; }"), 1);
+	assert r == "", r;
+}
+
+test "a maxBy comparator expression returning int32 into a number result is placed in the loop" {
+	const r = placed(builtF("widenexpr", "function f(n: int32, k: int32): number { const m = gen(n).maxBy((a, b) => a - b); return m == null ? -1 : m; }"), 1);
+	assert r == "", r;
+}
+
+test "a map arrow returning int32 into a float64 stage is placed in the loop" {
+	const r = placed(builtF("widenmap", "function f(n: int32, k: int32): number { return gen(n).map<int32, float64>((x) => x * k).filter((x) => { return x > 3; }).count(); }"), 1);
+	assert r == "", r;
+}

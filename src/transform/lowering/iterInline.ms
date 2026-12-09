@@ -20,10 +20,10 @@ import { methodToFunctionDecl } from "./methodToFunction";
 import { isSuperReceiver } from "../../checker/visibility";
 import { isStaticExtensionFlag } from "../../checker/context";
 import { bodyIsErrorBlind } from "../../checker/raises";
-import { isIterator, isMaybeType, peelTransparentInstance, destrPositionalElemType, getIteratorYieldType, isFloatType, isIntegerType, peelToRepr, withoutUnowned, booleanType, declGenericParams } from "../../checker/types";
+import { isIterator, isMaybeType, peelTransparentInstance, destrPositionalElemType, getIteratorYieldType, isFloatType, isIntegerType, isNumeric, isNarrowingIntConv, isWideningInt64Conv, peelToRepr, withoutUnowned, booleanType, declGenericParams } from "../../checker/types";
 import { expandArrayRet, expandObjectRet } from "../desugar/destructuringLower";
 import { Spiller, lowerAssign, lowerOperandList } from "./operandOrder";
-import { sameType } from "../../checker/compat";
+import { sameType, numericConvRefuses } from "../../checker/compat";
 import {
 	makeBlock, makeVarDecl, makeIdentResolved, makeBreak, makeSwitchWrapper, makeExprStmt, makeHiddenDeref,
 	extractBodyStmts, boolToDeclKind, makeNull, makeAssign, makeBinary, makeWhile, syntheticToken,
@@ -1734,14 +1734,22 @@ function arrowFitsSite(arrow: Node, site: Node): boolean {
 	}
 	const body = (arrow.data as ArrowFunctionData).arrowBody;
 	if (site.nodeType == null || site.nodeType.kind == TypeKind.Void) return true;
-	if (body.kind != NodeKind.BlockStmt) return sameType(body.nodeType, site.nodeType);
+	if (body.kind != NodeKind.BlockStmt) return resultFits(body.nodeType, site.nodeType);
 	return returnsOfType(body, site.nodeType);
+}
+
+// The checker leaves a numeric result in a wider slot unconverted when the widening is exact and not across the
+// 64-bit boundary; every other numeric pair gets a conversion node or an error there, so those keep the call.
+function resultFits(result: Type | null, slot: Type | null): boolean {
+	if (sameType(result, slot)) return true;
+	if (result == null || slot == null || !isNumeric(result) || !isNumeric(slot)) return false;
+	return !numericConvRefuses(result, slot) && !isNarrowingIntConv(result, slot) && !isWideningInt64Conv(result, slot);
 }
 
 function returnsOfType(node: Node, t: Type | null): boolean {
 	if (node.kind == NodeKind.ReturnStmt) {
 		const arg = (node.data as ReturnStmtData).argument;
-		return arg != null && sameType(arg.nodeType, t);
+		return arg != null && resultFits(arg.nodeType, t);
 	}
 	let ok = true;
 	forEachChild(node, (child: Node): void => {
