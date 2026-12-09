@@ -1741,9 +1741,7 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 				// (also needed because multi-statement-expanding intrinsics like
 				// msUnboxStruct corrupt the iterative codegen's shared result stack
 				// via truncResults when inlined into a call argument position).
-				// Then: sinkFn(dest, $callRes) transfers heap; emit explicit
-				// wasMoved($callRes) so accidental future scope-cleanup registration
-				// won't double-free.
+				// Then: sinkFn(dest, $callRes) transfers heap.
 				const callTmpSym = freshTempSym(dctx.ctx, "callRes", rhs.nodeType);
 				const callTmpDecl = makeVarDecl(callTmpSym.name, rhs, DeclKind.Const, loc);
 				callTmpDecl.nodeType = rhs.nodeType;
@@ -1779,9 +1777,6 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 				const hoisted: Node[] = [];
 				hoisted.push(callTmpDecl);
 				hoisted.push(opCall);
-			if (useSink && rcInfo.wasMovedFn != null) {
-					hoisted.push(makeWasMovedCall(callTmpSym, ownRcOrDest(callTmpSym.symbolType, rcInfo, dctx), loc));
-				}
 				return makeBlock(hoisted, loc);
 			}
 			// Ref/Closure: delegate to genSink. The callee-side
