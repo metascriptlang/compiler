@@ -395,6 +395,7 @@ export enum BuiltinKind {
 	UnionDebug,
 	UnionEq,
 	UnionText,
+	SendingIterator,
 	WaitForStruct,
 }
 
