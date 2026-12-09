@@ -328,6 +328,13 @@ export function endRow(this r: PackReader): void {
 	while (r.last == 9) r.finish(r.fieldEnd());
 }
 
+// Passes the rest of the current row unread; a row holds no newline, which every field escapes.
+export function skipRow(this r: PackReader): void {
+	if (r.last != 9) return;
+	const end = r.s.byteIndexOf("\n", r.pos);
+	r.finish(end < 0 ? r.s.byteLength() : end);
+}
+
 export function skip(this r: PackReader): void {
 	if (r.last != 9) {
 		r.bad = true;
@@ -1614,7 +1621,7 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 	}
 	if (tag == 78 && a.deferNodes) {
 		a.nodeRowAt.push(rd.pos);
-		rd.endRow();
+		rd.skipRow();
 		return true;
 	}
 	if (tag == 78) return a.readNodeRow(rd);
