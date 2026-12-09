@@ -30,7 +30,12 @@ function setEndWrite<T>(s: Set<T>): void { if (!s.writing) { msMapFatal("concurr
 
 import { Iterator, IteratorResult } from "./array/iteratorBase";
 export { Iterator, IteratorResult, ZipMode, ZipOptions, peekable, toItems, Peekable, min, max, RangeOptions } from "./array/iteratorBase";
-export type Generator<T, TReturn = unknown, TNext = unknown> = Iterator<T>;
+@builtin("SendingIterator")
+export struct SendingIterator<T, TNext> {
+	next: (value: TNext) => IteratorResult<T>;
+	return: (() => IteratorResult<T>) | null;
+}
+export type Generator<T, TReturn = unknown, TNext = unknown> = unknown extends TNext ? Iterator<T> : [TNext] extends [void] ? Iterator<T> : [TNext] extends [null] ? Iterator<T> : SendingIterator<T, TNext>;
 export type IterableIterator<T, TReturn = unknown, TNext = unknown> = Iterator<T>;
 export type IteratorObject<T, TReturn = unknown, TNext = unknown> = Iterator<T>;
 export struct AsyncIterator<T> {
