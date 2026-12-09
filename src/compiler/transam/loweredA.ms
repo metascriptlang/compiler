@@ -488,7 +488,7 @@ export class AReuse {
 	turnHolds: (kind: string, key: string, stored: string) => boolean = (kind: string, key: string, stored: string): boolean => false;
 }
 
-const GREEN_TREE_CONSUMERS = ["decode", "wholePrograms", "hookDecls", "raisesB", "alive", "aliveDecls", "reachRows", "factInlineDecls", "prepare", "claimRows", "emittedProbe", "emit"];
+const GREEN_TREE_CONSUMERS = ["tDecode", "bodyDigests", "decode", "wholePrograms", "hookDecls", "raisesB", "alive", "aliveDecls", "reachRows", "factInlineDecls", "prepare", "claimRows", "emittedProbe", "emit"];
 const GREEN_ALIVE_KINDS = ["function", "type", "variable", "other", "typeInfo"];
 let greenCounting = false;
 const greenCounts = new HashMap<string, int32>();

@@ -5442,7 +5442,6 @@ resetLiftedOps();
 		const job = st.job;
 		const modT0 = performance.now();
 		const preHash = lowerOracleOn() ? lowerDigest(loweredTreeText(st.tree)) : "";
-		noteBodiesBeforeAnalysis(modPath, st.tree);
 		const reuseMode = reuse != null && loweredAReuseOn();
 		const fRead = flowStart();
 		if (reuseMode) reuse!.turnHolds = (kind: string, key: string, stored: string): boolean => turnReadHolds(writeTables, cm.ctx, kind, key, stored);
@@ -5470,6 +5469,8 @@ resetLiftedOps();
 			continue;
 		}
 		if (readNow) dropLoadedAnalysed(reuse!, modPath, rw!.reg);
+		noteBodiesBeforeAnalysis(modPath, st.tree);
+		if (readNow) noteGreen("green.tree.bodyDigests", 1);
 		if (unitBuild) writeTables.factViews.set(modPath, job.opView);
 		const analyzedTree = analyzeModuleA2(st.tree, cm.ctx, job);
 		if (readNow && unitBuild && loweredAProbeVerifyOn()) {
@@ -5513,6 +5514,7 @@ resetLiftedOps();
 		loweredByPath.set(modPath, nativeLowered);
 	}
 	endBodyDigests();
+	if (greenCountOn()) noteGreenTrees("tDecode", reuse!, staged.filter((st: { at: int32, job: A2Job, tree: Node }): boolean => rwLoaded.has(st.job.modPath)).map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath));
 	if (reuse != null && env.get("MSC_LOWER_UNITS_LIST") == "1") for (const path of writeTables.settledUnits) console.log(`analysed reuse: settled ${path}`);
 
 	if (loweredHomes != null) readStagedLowered(loweredHomes, loweredByPath);
