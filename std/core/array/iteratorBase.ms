@@ -218,7 +218,7 @@ export function peekable<T>(this it: Iterator<T>): Peekable<T> {
 	};
 }
 
-function lessThan<T>(a: T, b: T): boolean {
+export function lessThan<T>(a: T, b: T): boolean {
 	return a < b;
 }
 

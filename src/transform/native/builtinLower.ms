@@ -15,13 +15,12 @@
 import { Node, NodeKind, NodeFlag, ProgramData, SourceLocation, CallExprData, MemberExprData, IdentifierData, BinaryExprData, ArrayAccessData, NumberLiteralData, Type, TypeKind, Symbol, SymbolKind, BuiltinKind } from "../../ast/node";
 import { peelTransparentInstance, isNumeric, isIntegerType, createResult, createPrimitive, stringType, booleanType, int32Type, createFunction, inferredType, isResult, getResultOkType, getResultErrType, isMaybeType, unwrapMaybeType, literalBase, isStringLike, isNullableBigInt } from "../../checker/types";
 import { TransformContext, mintSym } from "../context";
-import { findAllExtensionsByName, findFirstMatchingExt } from "../../checker/context";
 import { isRadixLiteral } from "../../checker/effects";
 import { walkNode } from "../walker";
 import {
 	makeTypedIdentResolved, makeCall, makeString, makeNumber, makeMember,
 	makeObjectLiteral, makeBool, makeHiddenStdConv, enumToStringSym,
-	makeHiddenAddr, runtimeRef, takeValueShareFns, makeBinary, makeReturn, makeIf, makeBlock, makeFnDecl,
+	makeHiddenAddr, runtimeRef, runtimeProcSym, takeValueShareFns, makeBinary, makeReturn, makeIf, makeBlock, makeFnDecl,
 } from "../util";
 import { rewriteEcho, evaluatedPlaceholder, takePlaceholderFns, nullableText } from "./debugLower";
 import { charToString, stringifyCharOperand } from "./stringOpLower";
@@ -79,7 +78,7 @@ function enumTextCall(obj: Node, t: Type, ctx: TransformContext): Node {
 	return call;
 }
 
-// The call binds the receiver's `setLength` extension, as a written `arr.setLength(n)` resolves to.
+// The call binds the system module's array resize, so the module being lowered need not see it.
 export function lowerArrayLengthAssign(program: Node, ctx: TransformContext): Node {
 	return walkNode(program, (node: Node): Node => {
 		if (node.kind != NodeKind.BinaryExpr) return node;
@@ -89,13 +88,12 @@ export function lowerArrayLengthAssign(program: Node, ctx: TransformContext): No
 		if (md.property != "length" || md.object.nodeType == null) return node;
 		const arrType = peelTransparentInstance(md.object.nodeType);
 		if (arrType.kind != TypeKind.Array) return node;
-		const ext = findFirstMatchingExt(findAllExtensionsByName(ctx.checkerCtx!.extensionRegistry, "setLength"), arrType);
-		if (ext == null || ext.sym == null) throw new Error(`internal: no setLength extension takes the array an assignment to its length resizes`);
+		const resize = runtimeProcSym("&msGenericArraySetLen");
 		const method = makeMember(md.object, "setLength", node.location);
-		method.resolvedSym = ext.sym;
+		method.resolvedSym = resize;
 		method.flags = method.flags.incl(NodeFlag.BoundSym);
 		const call = makeCall(method, [d.right], node.location);
-		call.resolvedSym = ext.sym;
+		call.resolvedSym = resize;
 		call.flags = call.flags.incl(NodeFlag.ExtCall);
 		call.nodeType = node.nodeType;
 		return call;

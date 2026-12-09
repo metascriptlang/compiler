@@ -1,6 +1,4 @@
-function lessThan<T>(a: T, b: T): boolean {
-	return a < b;
-}
+import { lessThan } from "./iteratorBase";
 
 function closeSource<T>(it: Iterator<T>): void {
 	if (it.return != null) it.return();
