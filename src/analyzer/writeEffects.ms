@@ -1342,8 +1342,9 @@ function appendThroughCell(w: WriteEffects, s: WriteSummary, pair: Node, params:
 }
 
 function freshBase(n: Node, fresh: HashSet<Symbol> | null): boolean {
-	if (fresh == null) return false;
 	const t = baseLocal(n);
+	if (t.kind == NodeKind.ArrayLiteral && jsBoxedVariable(t) == null) return true;
+	if (fresh == null) return false;
 	return t.kind == NodeKind.Identifier && t.resolvedSym != null && fresh.has(t.resolvedSym!);
 }
 
