@@ -17,7 +17,7 @@ import {
 	CandidateScore, sameType, isAnonStructAdoption, dropsReadonlyView, isValueStructDecl, sameNominal, expectsEnumMember, valueStructBaseDepth, numericConvRefuses, viewFieldNotHeld, numericRefusalReason, explainStructuralPrefix, fieldReprMismatch } from "./compat";
 import { checkArcPointeeSendable } from "./sendable";
 import { keyedProxyAccess, readIndexThroughProxy, refuseProxyOperator, updateThroughProxy, writeThroughProxy } from "./proxy";
-import { destrIterates, destrIteratedElemType, destrRestElemType, viewTypeArgumentFault, distinctNumericBase, PEEL_MAX_DEPTH, isArrayType, typedArrayElement, isKeyConstraint, indexedAccessOf, createStringLiteral, createBooleanLiteral, numberLiteralTypeOf, enumMemberLiteralOf, evictionNeedsElementHook } from "./types";
+import { destrIterates, destrPositionalElemType, destrIteratedElemType, destrRestElemType, viewTypeArgumentFault, distinctNumericBase, PEEL_MAX_DEPTH, isArrayType, typedArrayElement, isKeyConstraint, indexedAccessOf, createStringLiteral, createBooleanLiteral, numberLiteralTypeOf, enumMemberLiteralOf, evictionNeedsElementHook } from "./types";
 import { isLocation, placeBehindAssertions, lvalueText, writeRefusal, readonlyPrefixType, readonlyRootType, writeThroughArc, WriteSite } from "./assignable";
 import { annotatedType, resolveReturnAnnotation, predicateReturnOf, operandAt, builtinTypeNamed, resolveAnnotation, resolveTypeExpr, resolveTypeExprs, ensureShaped, refuseUsedSuspendingViewParams, wrapModifierTypes, refuseViewField } from "./resolvePass";
 import { mangleMonoName } from "../monomorphize/registry";
@@ -3140,12 +3140,41 @@ function checkIteratedTargets(ctx: CheckerContext, pattern: Node, source: Type):
 			}
 			continue;
 		}
-		if (target.kind == NodeKind.ArrayLiteral || target.kind == NodeKind.ObjectLiteral) {
-			addError(ctx, "a nested pattern in a destructuring assignment from an iterator is not supported; destructure into a declaration", target.location.line, target.location.column);
+		if (target.kind == NodeKind.ObjectLiteral) {
+			addError(ctx, "an object pattern nested in a destructuring assignment from an iterator is not supported; destructure into a declaration", target.location.line, target.location.column);
+			continue;
+		}
+		if (target.kind == NodeKind.ArrayLiteral) {
+			checkNestedTargets(ctx, target, yielded);
 			continue;
 		}
 		if (target.nodeType == null || !sameType(target.nodeType, yielded)) {
 			addError(ctx, "Type '" + typeDisplayName(yielded) + "' is not assignable to type '" + typeDisplayName(target.nodeType) + "'", target.location.line, target.location.column);
+		}
+	}
+}
+
+function checkNestedTargets(ctx: CheckerContext, pattern: Node, source: Type): void {
+	if (destrIterates(source)) {
+		checkIteratedTargets(ctx, pattern, source);
+		return;
+	}
+	const targets = (pattern.data as ArrayLiteralData).elements;
+	for (let i = 0; i < targets.length; i += 1) {
+		const target = targets[i];
+		const rest = target.kind == NodeKind.SpreadExpr;
+		const slot = rest ? (target.data as SpreadExprData).spreadArg : target;
+		const given = rest ? destrRestElemType(source) : destrPositionalElemType(source, i as int32);
+		if (given == null) {
+			addError(ctx, "'" + typeDisplayName(source) + "' has no element " + i.toString() + " to assign from", target.location.line, target.location.column);
+			continue;
+		}
+		if (slot.kind == NodeKind.ArrayLiteral && !rest) {
+			checkNestedTargets(ctx, slot, given);
+			continue;
+		}
+		if (slot.kind == NodeKind.ObjectLiteral || slot.nodeType == null || !sameType(slot.nodeType, given)) {
+			addError(ctx, "Type '" + typeDisplayName(given) + "' is not assignable to type '" + typeDisplayName(slot.nodeType) + "'", target.location.line, target.location.column);
 		}
 	}
 }

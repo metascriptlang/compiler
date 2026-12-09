@@ -21,7 +21,13 @@ test "a pattern over a Set reaches the same iterator a for-of gets" {
 test "an assignment pattern from an iterator checks each target against the yield type" {
 	assert strictErrorCount(GEN + "let a = 0;\nlet b = 0;\n[a, b] = gen();") == 0;
 	assert hasError(GEN + "let a = \"\";\nlet b = 0;\n[a, b] = gen();", "Type 'int32' is not assignable to type 'string'");
-	assert hasError(GEN + "let a = 0;\nlet b = 0;\n[a, [b]] = gen();", "a nested pattern in a destructuring assignment from an iterator is not supported");
+}
+
+test "an assignment pattern from an iterator takes a nested array pattern and checks its targets against the element" {
+	const ROWS = "function* rows(): Iterator<int32[]> { yield [1]; yield [2, 3]; }\n";
+	assert strictErrorCount(ROWS + "let a: int32[] = [];\nlet b = 0;\nlet c = 0;\n[a, [b, c]] = rows();") == 0;
+	assert hasError(ROWS + "let a: int32[] = [];\nlet b = \"\";\n[a, [b]] = rows();", "Type 'int32' is not assignable to type 'string'");
+	assert hasError(ROWS + "let a: int32[] = [];\nlet b = 0;\n[a, { b }] = rows();", "an object pattern nested in a destructuring assignment from an iterator is not supported");
 }
 
 test "a string is not taken apart by position" {
