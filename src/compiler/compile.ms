@@ -2302,6 +2302,14 @@ function jsWriteSummaries(graph: ModuleGraph): WriteSummaries {
 	return tables;
 }
 
+export function lowerJsUnitsTogether(lowered: TransformHead[], graph: ModuleGraph): void {
+	const writes = jsWriteSummaries(graph);
+	snapshotJsValueParams(lowered, writes);
+	snapshotJsViewArgs(lowered, jsWriteSummaries(graph));
+	for (const u of lowered) u.program = transformProgramMiddle(u.program, u.ctx);
+	markJsProgramCursors(lowered, writes);
+}
+
 export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOptions): void {
 	setGraphCheckTiming(opts.showTime);
 	setGraphLoadTiming(opts.showTime);
@@ -2450,7 +2458,6 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	const helpers = createJSHelpers();
 	setJsProgramScope(true);
 	declareProgramActorsJs(unitPrograms);
-	const jsWrites = jsWriteSummaries(graph);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) scanJsCells(unitPrograms[ui], unitCtxs[ui]);
 	const loweredAt: int32[] = [];
 	const lowered: TransformHead[] = [];
@@ -2471,10 +2478,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		loweredAt.push(ui);
 		lowered.push(body);
 	}
-	snapshotJsValueParams(lowered, jsWrites);
-	snapshotJsViewArgs(lowered, jsWriteSummaries(graph));
-	for (const u of lowered) u.program = transformProgramMiddle(u.program, u.ctx);
-	markJsProgramCursors(lowered, jsWrites);
+	lowerJsUnitsTogether(lowered, graph);
 	for (let li = 0; li < lowered.length; li += 1) {
 		const modPath = unitPaths[loweredAt[li]];
 		const transformed = transformProgramFinish(lowered[li].program, lowered[li].ctx);
@@ -6515,7 +6519,6 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 	const instanceOutRels: string[] = [];
 	declareProgramActorsJs(unitPrograms);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) scanJsCells(unitPrograms[ui], unitCtxs[ui]);
-	const jsWrites = jsWriteSummaries(graph);
 	const moduleTestNames: string[][] = [];
 	const moduleTestFuncs: string[][] = [];
 	const lowered: TransformHead[] = [];
@@ -6545,10 +6548,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		writtenOf.push(written);
 		writtenUnresolvedOf.push(writtenUnresolved);
 	}
-	snapshotJsValueParams(lowered, jsWrites);
-	snapshotJsViewArgs(lowered, jsWriteSummaries(graph));
-	for (const u of lowered) u.program = transformProgramMiddle(u.program, u.ctx);
-	markJsProgramCursors(lowered, jsWrites);
+	lowerJsUnitsTogether(lowered, graph);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) {
 		const modPath = unitPaths[ui];
 		const ctx = unitCtxs[ui];
