@@ -7700,6 +7700,7 @@ function sizeOfUnion(tg: TargetInfo, t: Readonly<Type>, depth: int32): int32 {
 	let payloadAlign = 1;
 	if (t.typeChildren != null) {
 		for (const variant of t.typeChildren) {
+			if (variant.kind == TypeKind.Null) continue;
 			const vs = sizeOfTypeAt(tg, variant, depth);
 			if (vs < 0) return vs;
 			if (vs > payload) payload = vs;
@@ -7723,6 +7724,7 @@ export function offsetOfUnionPayload(tg: TargetInfo, t: Readonly<Type>): int32 {
 	let payloadAlign = 1;
 	if (t.typeChildren != null) {
 		for (const variant of t.typeChildren) {
+			if (variant.kind == TypeKind.Null) continue;
 			const va = alignOfTypeAt(tg, variant, 1);
 			if (va > payloadAlign) payloadAlign = va;
 		}
@@ -7735,6 +7737,7 @@ function alignOfUnion(tg: TargetInfo, t: Readonly<Type>, depth: int32): int32 {
 	let maxAlign = tag != null ? alignOfTypeAt(tg, tag, depth) : 4;
 	if (t.typeChildren != null) {
 		for (const variant of t.typeChildren) {
+			if (variant.kind == TypeKind.Null) continue;
 			const va = alignOfTypeAt(tg, variant, depth);
 			if (va > maxAlign) maxAlign = va;
 		}
