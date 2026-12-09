@@ -15,6 +15,7 @@ export extern function int64Bits(u: uint64): int64 from "BigInt.asIntN(64, #)";
 export extern class Set<T> {
 	size: number;
 	constructor(items: T[] | Set<T> = []) {}
+	constructor(items: Iterator<T>) {}
 }
 
 export extern function add<T>(this s: Set<T>, value: T): void from "#.add(#)";
@@ -25,7 +26,9 @@ export extern function clear<T>(this s: Set<T>): void from "#.clear()";
 @builtin("IndexableMap")
 export extern class Map<K, V> {
 	size: number;
-	constructor(pairs: Array<[K, V]> | Map<K, V> = []) {}
+	constructor(pairs: Array<[K, V]> = []) {}
+	constructor(pairs: Map<K, V>) {}
+	constructor(pairs: Iterator<[K, V]>) {}
 }
 
 export extern function set<K, V>(this m: Map<K, V>, key: K, sink value: V): void from "#.set(#, #)";
@@ -235,6 +238,38 @@ export function* toItems<T>(this s: Set<T>): Iterator<T> {
 		yield value;
 		if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
 	}
+}
+
+export function from<T>(this typeof Iterator, it: Iterator<T>): Iterator<T> {
+	return it;
+}
+
+export function from<T>(this typeof Iterator, items: T[]): Iterator<T> {
+	return items.values();
+}
+
+export function from<T>(this typeof Iterator, s: Set<T>): Iterator<T> {
+	return s.values();
+}
+
+export function from<K, V>(this typeof Iterator, m: Map<K, V>): Iterator<[K, V]> {
+	return m.entries();
+}
+
+export function from<T>(this typeof Array, s: Set<T>): T[] {
+	return s.values().toArray();
+}
+
+export function from<T, U>(this typeof Array, s: Set<T>, fn: (x: T, i: number) => U): U[] {
+	return s.values().map(fn).toArray();
+}
+
+export function from<K, V>(this typeof Array, m: Map<K, V>): [K, V][] {
+	return m.entries().toArray();
+}
+
+export function from<K, V, U>(this typeof Array, m: Map<K, V>, fn: (x: [K, V], i: number) => U): U[] {
+	return m.entries().map(fn).toArray();
 }
 
 export function forEach<T>(this s: Set<T>, fn: (value: T) => void): void {

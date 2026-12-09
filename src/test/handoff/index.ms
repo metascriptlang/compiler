@@ -293,6 +293,7 @@ import "./methodRebindCheck";
 import "./forOfPattern";
 import "./iteratorPattern";
 import "./iteratorMemberHint";
+import "./iterableSources";
 import "./listLiteralOverloads";
 import "./viewBorrows";
 import "./viewBorrowPaths";

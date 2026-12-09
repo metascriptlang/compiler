@@ -31,6 +31,22 @@ export function isArray<T>(this typeof Array, x: T): x is unknown[] {
 	return holdsArray<T>(x);
 }
 
+export function from<T>(this typeof Array, it: Iterator<T>): T[] {
+	return it.toArray();
+}
+
+export function from<T, U>(this typeof Array, it: Iterator<T>, fn: (x: T, i: number) => U): U[] {
+	return it.map(fn).toArray();
+}
+
+export function from<T>(this typeof Array, items: T[]): T[] {
+	return items.slice();
+}
+
+export function from<T, U>(this typeof Array, items: T[], fn: (x: T, i: number) => U): U[] {
+	return items.values().map(fn).toArray();
+}
+
 // ===== Number Array =====
 
 /**

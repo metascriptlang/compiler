@@ -756,8 +756,14 @@ export class Map<K, V> {
 	tombstones: int32;
 	writing: boolean;
 	constructor() {}
-	constructor(pairs: Array<[K, V]> | Map<K, V>) {
+	constructor(pairs: Array<[K, V]>) {
 		orderedMapFill(this, pairs);
+	}
+	constructor(pairs: Map<K, V>) {
+		orderedMapFill(this, pairs);
+	}
+	constructor(pairs: Iterator<[K, V]>) {
+		for (const [key, value] of pairs) this.set(key, value);
 	}
 }
 
@@ -1181,6 +1187,9 @@ export class Set<T> {
 	constructor(items: T[] | Set<T> = []) {
 		orderedSetFill(this, items);
 	}
+	constructor(items: Iterator<T>) {
+		for (const item of items) this.add(item);
+	}
 }
 
 function orderedSetFill<T>(s: Set<T>, items: T[] | Set<T>): void {
@@ -1393,6 +1402,38 @@ export function* toItems<T>(this s: Set<T>): Iterator<T> {
 			if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
 		}
 	}
+}
+
+export function from<T>(this typeof Iterator, it: Iterator<T>): Iterator<T> {
+	return it;
+}
+
+export function from<T>(this typeof Iterator, items: T[]): Iterator<T> {
+	return items.values();
+}
+
+export function from<T>(this typeof Iterator, s: Set<T>): Iterator<T> {
+	return s.values();
+}
+
+export function from<K, V>(this typeof Iterator, m: Map<K, V>): Iterator<[K, V]> {
+	return m.entries();
+}
+
+export function from<T>(this typeof Array, s: Set<T>): T[] {
+	return s.values().toArray();
+}
+
+export function from<T, U>(this typeof Array, s: Set<T>, fn: (x: T, i: number) => U): U[] {
+	return s.values().map(fn).toArray();
+}
+
+export function from<K, V>(this typeof Array, m: Map<K, V>): [K, V][] {
+	return m.entries().toArray();
+}
+
+export function from<K, V, U>(this typeof Array, m: Map<K, V>, fn: (x: [K, V], i: number) => U): U[] {
+	return m.entries().map(fn).toArray();
 }
 
 // Tests for Set/Map/HashSet/HashMap are in external test files (monomorphized

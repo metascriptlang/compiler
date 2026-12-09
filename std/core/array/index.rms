@@ -601,3 +601,19 @@ export extern function asString(this arr: Readonly<uint8[]>): string from "msAsS
 export function asString(this view: Readonly<Span<uint8>>): string {
 	return view.slice(0).asString();
 }
+
+export function from<T>(this typeof Array, it: Iterator<T>): T[] {
+	return it.toArray();
+}
+
+export function from<T, U>(this typeof Array, it: Iterator<T>, fn: (x: T, i: number) => U): U[] {
+	return it.map(fn).toArray();
+}
+
+export function from<T>(this typeof Array, items: T[]): T[] {
+	return items.slice();
+}
+
+export function from<T, U>(this typeof Array, items: T[], fn: (x: T, i: number) => U): U[] {
+	return items.values().map(fn).toArray();
+}
