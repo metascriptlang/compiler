@@ -58,7 +58,7 @@ function forOfVisitor(ctx: TransformContext, program: Node): (node: Node) => Nod
 		}
 
 		// Array/String: index-based pattern
-		return lowerArrayForOf(d, ctx, loc, bindingSym, rebound);
+		return lowerArrayForOf(d, ctx, loc, bindingSym, rebound, (node.data as ForOfStmtData).unrollHint);
 	};
 }
 
@@ -168,7 +168,7 @@ function makeBareCatch(tryBody: Node, loc: SourceLocation): Node {
 
 // ===== Array/String For-Of =====
 
-function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLocation, bindingSym: Symbol | null, rebound: Rebound): Node {
+function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLocation, bindingSym: Symbol | null, rebound: Rebound, unrollHint: boolean): Node {
 	const indexType = counterType(ctx);
 	const idxSym = freshTempSym(ctx, "idx", indexType);
 	const lenSym = freshTempSym(ctx, "len", indexType);
@@ -285,6 +285,7 @@ function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLoc
 	const inRange = makeBinary(makeIdentResolved(idxSym, loc), "<", makeIdentResolved(lenSym, loc), loc);
 	const loop = makeWhile(inRange, makeBlock(whileStmts, loc), loc);
 	(loop.data as WhileStmtData).whileLabel = whileLabel;
+	(loop.data as WhileStmtData).unrollHint = unrollHint;
 	preamble.push(loop);
 	return makeBlock(preamble, loc);
 }

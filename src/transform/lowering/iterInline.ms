@@ -923,7 +923,7 @@ function expand(node: Node, d: ForOfStmtData, call: InlineCall, st: InlineState)
 	const inlined = expandedBody(call, inlinedBody(call, out, st, loc), st);
 	const endLabel = freshLabel(st.ctx, "inl");
 	const plan: JumpPlan = { endLabel, contLabel: "", loopLabel: d.forOfLabel, contUsed: false };
-	const stmts = extractBodyStmts(replaceYields(inlined, d, bindingSym, plan, st.ctx));
+	const stmts = extractBodyStmts(fuseYields(inlined, d, bindingSym, plan, st.ctx));
 	out.push(makeSwitchWrapper(stmts, endLabel, loc));
 	return makeBlock(out, loc);
 }
@@ -1018,7 +1018,7 @@ function zipFor(node: Node, d: ForOfStmtData, st: InlineState): Node | null {
 	const loop = makeWhile(zl.guard, makeBlock(body, loc), loc);
 	const endLabel = freshLabel(ctx, "inl");
 	const plan: JumpPlan = { endLabel, contLabel: "", loopLabel: d.forOfLabel, contUsed: false };
-	const stmts = extractBodyStmts(replaceYields(makeBlock(zl.setup.concat([loop]), loc), d, bindingSym, plan, ctx));
+	const stmts = extractBodyStmts(fuseYields(makeBlock(zl.setup.concat([loop]), loc), d, bindingSym, plan, ctx));
 	out.push(makeSwitchWrapper(stmts, endLabel, loc));
 	return makeBlock(out, loc);
 }
@@ -2022,8 +2022,15 @@ function copyLabels(src: Node, dst: Node): void {
 			t.dwLabel = s.dwLabel;
 			t.dwSwitchWrapper = s.dwSwitchWrapper;
 		},
-		NodeKind.ForStmt => { (dst.data as ForStmtData).forLabel = (src.data as ForStmtData).forLabel; },
-		NodeKind.ForOfStmt => { (dst.data as ForOfStmtData).forOfLabel = (src.data as ForOfStmtData).forOfLabel; },
+		NodeKind.WhileStmt => { (dst.data as WhileStmtData).unrollHint = (src.data as WhileStmtData).unrollHint; },
+		NodeKind.ForStmt => {
+			(dst.data as ForStmtData).forLabel = (src.data as ForStmtData).forLabel;
+			(dst.data as ForStmtData).unrollHint = (src.data as ForStmtData).unrollHint;
+		},
+		NodeKind.ForOfStmt => {
+			(dst.data as ForOfStmtData).forOfLabel = (src.data as ForOfStmtData).forOfLabel;
+			(dst.data as ForOfStmtData).unrollHint = (src.data as ForOfStmtData).unrollHint;
+		},
 		NodeKind.ForInStmt => { (dst.data as ForInStmtData).forInLabel = (src.data as ForInStmtData).forInLabel; },
 		_ => {},
 	};
@@ -2128,6 +2135,79 @@ function renameParam(node: Node, at: int32, name: string): void {
 	};
 }
 
+
+function fuseYields(root: Node, d: ForOfStmtData, bindingSym: Symbol | null, plan: JumpPlan, ctx: TransformContext): Node {
+	const loops: Node[] = [];
+	collectYieldLoops(root, loops);
+	const fused = replaceYields(root, d, bindingSym, plan, ctx);
+	for (const loop of loops) {
+		if (loopExits(loop) > 1) setUnrollHint(loop);
+	}
+	return fused;
+}
+
+function setUnrollHint(loop: Node): void {
+	match (loop.kind) {
+		NodeKind.WhileStmt => { (loop.data as WhileStmtData).unrollHint = true; },
+		NodeKind.ForStmt => { (loop.data as ForStmtData).unrollHint = true; },
+		NodeKind.ForOfStmt => { (loop.data as ForOfStmtData).unrollHint = true; },
+		_ => {},
+	};
+}
+
+function collectYieldLoops(node: Node, out: Node[]): void {
+	if (isRoutineOrTestNode(node)) return;
+	if (isLoopKind(node.kind) && !isWrapper(node) && holdsYield(node)) out.push(node);
+	forEachChild(node, (child: Node): void => { collectYieldLoops(child, out); });
+}
+
+function loopExits(loop: Node): int32 {
+	const own = loopLabelOf(loop);
+	const inner = new HashSet<string>();
+	let body: Node = loop;
+	let conditional = true;
+	match (loop.kind) {
+		NodeKind.WhileStmt => {
+			const w = loop.data as WhileStmtData;
+			body = w.whileBody;
+			conditional = !(w.whileCondition.kind == NodeKind.BooleanLiteral && (w.whileCondition.data as BooleanLiteralData).boolValue);
+		},
+		NodeKind.ForStmt => {
+			const f = loop.data as ForStmtData;
+			body = f.forBody;
+			conditional = f.forCondition != null && !(f.forCondition.kind == NodeKind.BooleanLiteral && (f.forCondition.data as BooleanLiteralData).boolValue);
+		},
+		NodeKind.ForOfStmt => { body = (loop.data as ForOfStmtData).forOfBody; },
+		NodeKind.DoWhileStmt => { body = (loop.data as DoWhileStmtData).doBody; },
+		_ => {},
+	};
+	collectLoopLabels(body, inner);
+	return (conditional ? 1 : 0) + jumpsOut(body, inner, own, false);
+}
+
+function collectLoopLabels(node: Node, out: HashSet<string>): void {
+	if (isRoutineOrTestNode(node)) return;
+	const label = loopLabelOf(node);
+	if (label != "") out.add(label);
+	forEachChild(node, (child: Node): void => { collectLoopLabels(child, out); });
+}
+
+function jumpsOut(node: Node, inner: HashSet<string>, own: string, nested: boolean): int32 {
+	if (node.kind == NodeKind.ReturnStmt) return 1;
+	if (node.kind == NodeKind.BreakStmt) {
+		const label = (node.data as BreakStmtData).breakLabel;
+		return (label == "" ? !nested : !inner.has(label)) ? 1 : 0;
+	}
+	if (node.kind == NodeKind.ContinueStmt) {
+		const label = (node.data as ContinueStmtData).continueLabel;
+		return label != "" && label != own && !inner.has(label) ? 1 : 0;
+	}
+	if (isRoutineOrTestNode(node)) return 0;
+	const innerNested = nested || node.kind == NodeKind.SwitchStmt || (isLoopKind(node.kind) && !isWrapper(node));
+	let count = 0;
+	forEachChild(node, (child: Node): void => { count += jumpsOut(child, inner, own, innerNested); });
+	return count;
+}
 
 function replaceYields(node: Node, d: ForOfStmtData, bindingSym: Symbol | null, plan: JumpPlan, ctx: TransformContext): Node {
 	if (node == null) return node;
