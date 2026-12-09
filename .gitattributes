@@ -12,3 +12,4 @@ src/test/compat/jsonTestSuite/suite/** -text linguist-vendored
 src/test/crypto/vectors/x25519_test.json -text
 src/test/crypto/vectors/LICENSE-wycheproof -text
 std/crypto/pure/pcurveBaseTable.ms text eol=lf
+std/crypto/pure/pcurveMath.ms text eol=lf

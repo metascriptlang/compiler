@@ -127,12 +127,14 @@ test "the std UCS-2 decoder and its unit readers carry no check in --release" {
 }
 
 test "the same decoder without @checks(false) carries its checks in --release" {
-	const source = readFile("std/core/buffer/codec.ms");
-	assert source.ok && source.value.contains("@checks(false)\n"), "std/core/buffer/codec.ms lost its @checks(false)";
+	const read = readFile("std/core/buffer/codec.ms");
+	assert read.ok;
+	const source = read.value.replaceAll("\r\n", "\n");
+	assert source.contains("@checks(false)\n"), "std/core/buffer/codec.ms lost its @checks(false)";
 	const at = `${cwd()}/out/checksOffEmit/ucs2CheckedLib`;
 	removeAll(at);
 	ensureDir(at);
-	writeFile(`${at}/codec.ms`, source.value.replaceAll("@checks(false)\n", "").replaceAll("\"../", "\"std/core/"));
+	writeFile(`${at}/codec.ms`, source.replaceAll("@checks(false)\n", "").replaceAll("\"../", "\"std/core/"));
 	const c = builtModuleC("checksOffEmit", "ucs2Checked", `import { ucs2Text } from "../ucs2CheckedLib/codec";
 const bytes: uint8[] = [0x61, 0x00, 0x3D, 0xD8, 0x00, 0xDE];
 console.log(ucs2Text(bytes).length);`, ["--release"], "codec");
