@@ -8,7 +8,7 @@ import { Type, TypeKind, Symbol, Node, NodeKind, FunctionDeclData, CallingConven
 import { hasFlag, SymbolFlag } from "../../checker/symbol";
 import { CEmissionFacts, CGen, CSection, addLine, sec, nameSetHas, nameSetAdd, addCGenError, noteEmitRead, emitReadsOn } from "./context";
 import { ensureDrcProto, procHeader, noteEmitSym, emitSymKey } from "./types";
-import { lowerTreeDigest } from "../../compiler/transam/lowerReads";
+import { lowerTreeDigest, lowerSymKeyOf } from "../../compiler/transam/lowerReads";
 import { mangledFunctionName } from "./names";
 import { placedInstanceOf } from "../../checker/instantiate";
 
@@ -78,7 +78,7 @@ function refuseUnboundImageName(g: CGen, cName: string, routine: Readonly<Symbol
 export function copiesInline(g: CGen, sym: Readonly<Symbol>, cName: string): boolean {
 	if (sym.symbolType == null || sym.symbolType.callConv != CallingConvention.CcInline) return false;
 	if (hasFlag(sym, SymbolFlag.ImportC)) return false;
-	const held = g.emissionFacts.preludeUnlowered && sym.modulePath != g.modulePath ? inlineDeclOf(g.emissionFacts, sym) != null : true;
+	const held = g.emissionFacts.preludeUnlowered && sym.modulePath != g.modulePath ? inlineDeclOf(g.emissionFacts, sym) != null || g.emissionFacts.inlineHeld.has(sym) : true;
 	const image = g.emissionFacts.hcrModules.has(definingModule(g.emissionFacts, cName, sym));
 	if (g.readsOn) noteEmitRead(g, "", "inlineCopy", emitSymKey(g, sym), `${held ? "1" : "0"}${image ? "1" : "0"}`);
 	if (!held) return false;
@@ -110,9 +110,49 @@ export function factInlineDecls(facts: CEmissionFacts, program: Node): void {
 		const sym = decl.resolvedSym;
 		if (sym != null && sym.symbolType != null && sym.symbolType.callConv == CallingConvention.CcInline) {
 			facts.inlineDecls.set(sym!, decl);
+			facts.inlineHeld.delete(sym!);
 			if (emitReadsOn()) facts.inlineDigests.set(sym!, lowerTreeDigest(decl));
 		}
 	}
+}
+
+// The rows a module stores for the facts factInlineDecls takes from its tree, in statement order: an exported C name (`x`, then 1 for a type) and an @inline routine with a body (`i`, then its body digest). A module whose analysed tree is not decoded gives the same facts from them.
+export function inlineFactRows(program: Node): string[] {
+	const rows: string[] = [];
+	for (const stmt of (program.data as ProgramData).programStmts) {
+		let decl = stmt;
+		if (decl.kind == NodeKind.ExportDecl) decl = (decl.data as ExportDeclData).exportedDecl;
+		if (decl != null && decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
+		if (decl == null) continue;
+		const named = decl.resolvedSym;
+		const kind = decl.kind;
+		if (named != null && named.exportName != "" && (kind == NodeKind.StructDecl || kind == NodeKind.VariableDecl || kind == NodeKind.FunctionDecl)) rows.push(`x\t${kind == NodeKind.StructDecl ? 1 : 0}\t${named.name}\t${lowerSymKeyOf(named)}`);
+		if (kind != NodeKind.FunctionDecl || decl.nodeType == null || (decl.data as FunctionDeclData).fnBody == null) continue;
+		if (named != null && named.symbolType != null && named.symbolType.callConv == CallingConvention.CcInline) rows.push(`i\t0\t${named.name}\t${lowerSymKeyOf(named)}\t${lowerTreeDigest(decl)}`);
+	}
+	return rows;
+}
+
+// The facts of inlineFactRows for a module whose tree is not decoded; its @inline routines are returned, whose bodies are wanted only by a module that copies one. Null, with nothing noted, when a row names no symbol `symOf` finds.
+export function factHeldInline(facts: CEmissionFacts, rows: string[], symOf: (name: string, key: string) => Symbol | null): Symbol[] | null {
+	const syms: Symbol[] = [];
+	for (const row of rows) {
+		const cols = row.split("\t");
+		const sym = symOf(cols[2], cols[3]);
+		if (sym == null) return null;
+		syms.push(sym!);
+	}
+	const inline: Symbol[] = [];
+	for (let i = 0; i < rows.length; i += 1) {
+		const cols = rows[i].split("\t");
+		if (cols[0] == "x") factExportedName(facts, syms[i], cols[1] == "1");
+		else {
+			if (emitReadsOn()) facts.inlineDigests.set(syms[i], cols[4]);
+			facts.inlineHeld.add(syms[i]);
+			inline.push(syms[i]);
+		}
+	}
+	return inline;
 }
 
 export function inlineDeclOf(facts: Readonly<CEmissionFacts>, sym: Readonly<Symbol>): Readonly<Node | null> {

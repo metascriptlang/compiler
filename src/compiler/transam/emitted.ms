@@ -658,12 +658,12 @@ function readsNow(p: EmitProbe, modulePath: string, program: Node, kind: string,
 		}
 		if (kind == "inlineBody") {
 			const placed = f.placedInstances;
-			const bodies = ss.filter((s: Symbol): boolean => f.inlineDecls.get(s) != null && (placed == null ? true : placedInstanceOf(placed, s) == s));
+			const bodies = ss.filter((s: Symbol): boolean => (f.inlineDecls.get(s) != null || f.inlineHeld.has(s)) && (placed == null ? true : placedInstanceOf(placed, s) == s));
 			return bodies.length == 0 ? [] : [bodies.map((s: Symbol): string => f.inlineDigests.get(s) ?? "none")];
 		}
 		if (kind == "inlineCopy") {
 			return [ss.map((s: Symbol): string => {
-				const held = f.preludeUnlowered && s.modulePath != modulePath ? f.inlineDecls.get(s) != null : true;
+				const held = f.preludeUnlowered && s.modulePath != modulePath ? f.inlineDecls.get(s) != null || f.inlineHeld.has(s) : true;
 				return `${held ? "1" : "0"}${f.hcrModules.has(s.modulePath) ? "1" : "0"}`;
 			})];
 		}

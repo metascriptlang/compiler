@@ -637,6 +637,7 @@ export class CEmissionFacts {
 	opRanks: HashMap<string, int32> | null = null;
 	placedInstances: HashMap<Symbol, Symbol> | null = null;
 	inlineDecls: HashMap<Symbol, Node> = new HashMap<Symbol, Node>();
+	inlineHeld: HashSet<Symbol> = new HashSet<Symbol>();
 	exportedCNames: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 	exportedCNameClashes: HashSet<string> = new HashSet<string>();
 	inlineDigests: HashMap<Symbol, string> = new HashMap<Symbol, string>();

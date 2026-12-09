@@ -86,6 +86,13 @@ export function prepareCModuleEmission(program: Node, ctx: CheckerContext, modul
 	registerTypeInfoDemands(aliveSet, facts);
 }
 
+// What preparing a module does to its own tree, for a tree decoded after its module's facts were replayed from its stored claim rows.
+export function prepareTreeForEmission(program: Node, ctx: CheckerContext): void {
+	if (program == null || program.kind != NodeKind.Program) return;
+	prepareEmissionTypes(program, ctx);
+	markErrorBlindFinallies(program);
+}
+
 export function replayCModuleEmission(aliveSet: AliveSet, facts: CEmissionFacts, writes: string[], ctx: CheckerContext): void {
 	replayFactWrites(facts, writes);
 	bindRegistryFacts(facts, ctx.dispatchRegistry);
