@@ -1,5 +1,5 @@
 import { ExtensionRegistry, buildExportInfo, ExportedSymInfo } from "../../checker/context";
-import { CheckerContext } from "../../checker/context";
+import { CheckerContext, stdSymbol } from "../../checker/context";
 import { lookupSymbol } from "../../checker/symbol";
 import { checkSource } from "../../test/handoff/helpers";
 import { BoundaryKind } from "./boundaryKinds";
@@ -1067,12 +1067,18 @@ export class Plain { n: int32 = 0; }
 export function fail(): int32 { return 1; }
 `;
 
+function errorManifest(names: string[], placed: string[]): Manifest {
+	const ctx = checkSource(ERRORS);
+	if (ctx == null) throw new Error("internal: test source did not check");
+	return manifestFor(MODULE, ENTRY, exportsIn(ctx, names), placed, null, stdSymbol(ctx, "Error"));
+}
+
 function errorNames(m: Manifest): string {
 	return (m.errorClasses ?? []).map((c) => c.name).join(",");
 }
 
 test "manifest: an exported Error subclass is collected with its inherited and own fields, deepest classes last" {
-	const m = manifestFor(MODULE, ENTRY, exportsOf(ERRORS, ["ParseError", "WrapError", "fail"]), ["fail"]);
+	const m = errorManifest(["ParseError", "WrapError", "fail"], ["fail"]);
 	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	assert errorNames(m) == "ParseError,WrapError", errorNames(m);
 	const parse = m.errorClasses![0];
@@ -1087,17 +1093,17 @@ test "manifest: an exported Error subclass is collected with its inherited and o
 }
 
 test "manifest: a class that does not extend Error and a module without a placed function collect nothing" {
-	const m = manifestFor(MODULE, ENTRY, exportsOf(ERRORS, ["Plain", "fail"]), ["fail"]);
+	const m = errorManifest(["Plain", "fail"], ["fail"]);
 	assert errorNames(m) == "" && m.errors.length == 0;
-	const none = manifestFor(MODULE, ENTRY, exportsOf(ERRORS, ["ParseError", "fail"]), []);
+	const none = errorManifest(["ParseError", "fail"], []);
 	assert errorNames(none) == "";
 }
 
 test "manifest: an Error subclass with a class-typed field, a private field or a hook is refused where it is declared" {
-	const tagged = manifestFor(MODULE, ENTRY, exportsOf(ERRORS, ["TaggedError", "Tag", "fail"]), ["fail"]);
+	const tagged = errorManifest(["TaggedError", "Tag", "fail"], ["fail"]);
 	assert tagged.errors.length == 1;
 	assert tagged.errors[0].message.includes("field 'tag' of error class 'TaggedError' has type 'Tag', and an error class carries a field of class type only as a std Error"), tagged.errors[0].message;
-	const hidden = manifestFor(MODULE, ENTRY, exportsOf(ERRORS, ["HiddenError", "fail"]), ["fail"]);
+	const hidden = errorManifest(["HiddenError", "fail"], ["fail"]);
 	assert hidden.errors.length == 1;
 	assert hidden.errors[0].message.includes("field 'secret' of error class 'HiddenError' is not public, and an error crosses as a copy of its public fields"), hidden.errors[0].message;
 }

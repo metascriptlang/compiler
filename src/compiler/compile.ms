@@ -14,7 +14,7 @@ import { BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDecl
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
-import { CheckerContext, CheckerError, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
+import { CheckerContext, CheckerError, stdSymbol, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
 import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, CheckSession } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramMiddle, transformProgramFinish, TransformHead } from "../transform/index";
@@ -2213,6 +2213,8 @@ function placeWasmModules(
 		reachedIn.push({ path: m.path, inWasm });
 		for (const e of placedHeldUses(jsObjects, m.path, inWasm, heldUses)) errors.push(e);
 	}
+	if (placed.paths.length > 0 && importers.length == 0) throw new Error("internal: placed modules with no checked importer to resolve std Error from");
+	const stdError = importers.length > 0 ? stdSymbol(importers[0].ctx, "Error") : null;
 	for (let i = 0; i < placed.paths.length; i += 1) {
 		const manifest = manifestFor(
 			placed.paths[i],
@@ -2220,6 +2222,7 @@ function placeWasmModules(
 			exportsOf(placed.paths[i]),
 			placed.names[i],
 			jsObjects.classOf,
+			stdError,
 		);
 		for (const e of manifest.errors) errors.push(e);
 		for (const f of manifest.functions) functions.push(f);

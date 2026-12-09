@@ -261,6 +261,7 @@ interface Collector {
 	exports: ExportedSymInfo[];
 	handles: Symbol[];
 	jsObjectOf: JsObjectOf | null;
+	stdError: Symbol | null;
 }
 
 export type JsObjectOf = (t: Type) => string | null;
@@ -934,7 +935,7 @@ function structLeaves(
 			const e = enumOf(c, fieldWhat, ft);
 			if (e == null) ok = false;
 			else out.push({ path: fieldPath, kind: enumStorage(ft), nullable, enumOf: e });
-		} else if (errors && isStdErrorSym(classSymOf(declared))) {
+		} else if (errors && isStdErrorSym(c, classSymOf(declared))) {
 			const absent = nullable || peeled(declared).kind == TypeKind.Union;
 			out.push({ path: fieldPath, kind: BoundaryKind.Void, nullable: absent, enumOf: null, error: true });
 		} else if (!nullable && isStructType(ft) && !isMaybeType(ft)) {
@@ -1931,17 +1932,16 @@ function setFunctions(
 	return out;
 }
 
-function isStdErrorSym(sym: Symbol | null): boolean {
-	return sym != null && sym!.name == "Error"
-		&& sym!.modulePath.replaceAll("\\", "/").includes("/std/core/system/index.");
+function isStdErrorSym(c: Collector, sym: Symbol | null): boolean {
+	return sym != null && sym == c.stdError;
 }
 
-function errorDepthOf(t: Type): int32 {
+function errorDepthOf(c: Collector, t: Type): int32 {
 	let depth: int32 = 0;
 	let at: Type | null = t;
 	while (at != null && depth < 64) {
 		const target = classTargetOf(at!);
-		if (isStdErrorSym(runtimeClassSym(target) ?? target.sym)) return depth;
+		if (isStdErrorSym(c, runtimeClassSym(target) ?? target.sym)) return depth;
 		at = classParentOf(target);
 		depth += 1;
 	}
@@ -1951,7 +1951,7 @@ function errorDepthOf(t: Type): int32 {
 function errorClassOf(c: Collector, e: ExportedSymInfo): BoundaryErrorClass | null {
 	if (e.sym.symbolKind != SymbolKind.Class || e.sym.symbolType == null) return null;
 	const t = classTargetOf(peeled(e.sym.symbolType!));
-	const depth = errorDepthOf(t);
+	const depth = errorDepthOf(c, t);
 	if (depth <= 0) return null;
 	c.fnName = e.name;
 	c.at = e.sym.location;
@@ -1987,6 +1987,7 @@ export function manifestFor(
 	exports: ExportedSymInfo[],
 	placed: string[],
 	jsObjectOf: JsObjectOf | null = null,
+	stdError: Symbol | null = null,
 ): Manifest {
 	const key = moduleKeyOf(modulePath, entryPath);
 	const at = makeLoc(0, 0);
@@ -1999,6 +2000,7 @@ export function manifestFor(
 		exports,
 		handles: [],
 		jsObjectOf,
+		stdError,
 	};
 	const functions: BoundaryFunction[] = [];
 	const locs: SourceLocation[] = [];
@@ -2159,6 +2161,7 @@ export function memberFunctions(
 		exports,
 		handles: [],
 		jsObjectOf,
+		stdError: null,
 	};
 	const functions: BoundaryFunction[] = [];
 	for (const use of uses) {
@@ -2211,6 +2214,7 @@ export function initFunctions(
 		exports: [],
 		handles: [],
 		jsObjectOf,
+		stdError: null,
 	};
 	const what = "its value, which JS-side code reads while wasm-placed code "
 		+ "reads it too, so its initializer runs once in wasm and JS gets a copy,";
@@ -2275,6 +2279,7 @@ export function jsCallShapeOf(
 		exports,
 		handles: [],
 		jsObjectOf,
+		stdError: null,
 	};
 	if (t == null || t!.kind != TypeKind.Function || hasGenericParams(t!) || overloaded) {
 		cannotCross(
