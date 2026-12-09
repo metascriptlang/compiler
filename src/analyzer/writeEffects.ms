@@ -8,7 +8,7 @@ import { Node, NodeKind, NodeFlag, ObjectLiteralData, ArrayLiteralData, Symbol, 
 import { forEachChild } from "../ast/visitor";
 import { RoutineFlag, SymbolFlag, findOverloadImpl, hasFlag, hasSymbolKey, makeSymbol, parentClassSymOf, routineFlagSet, setFlag } from "../checker/symbol";
 import { CheckerContext, DispatchRegistry, addOnce, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym } from "../checker/context";
-import { calledRoutine, calledRoutineType, isViewCall, routineBody as declaredBody, receiverOf, viewCallSources } from "../checker/effects";
+import { calledRoutine, calledRoutineType, isViewCall, returnsView, routineBody as declaredBody, receiverOf, viewCallSources } from "../checker/effects";
 import { lookupInstanceHook, pickBodyCtx } from "../checker/instantiate";
 import { isMutatingArrayMethod } from "../checker/paramMutationAnalysis";
 import { containsPointer } from "../checker/varPartitions";
@@ -66,6 +66,7 @@ class WriteSummary {
 	paramsAssigned: HashSet<Symbol>;
 	edgeReads: Type[];
 	callsOpenValue: boolean;
+	refTargets: (Type | null)[] | null;
 	edges: Edge[];
 	forwards: Symbol[];
 	linked: HashSet<Cursor<WriteSummary>>;
@@ -133,6 +134,26 @@ export interface WriteSummaries {
 	programWrittenFields: HashMap<string, (Type | null)[]> | null;
 	writeRows: WriteRows | null;
 	declRows: DeclRows | null;
+	factViews: HashMap<string, HashSet<string>>;
+	published: HashMap<string, UnitFacts>;
+}
+
+class UnitFacts {
+	summaries: HashMap<Symbol, WriteSummary>;
+	constructions: HashMap<Symbol, WriteSummary>;
+	retained: HashMap<Symbol, int32>;
+	viewSlots: HashMap<Symbol, string[]>;
+	viewsUnknown: HashSet<Symbol>;
+	storage: HashMap<Symbol, StoragePath[]>;
+	contracts: HashMap<Symbol, CallbackContract>;
+}
+
+class StoragePath {
+	param: int32;
+	thisFirst: boolean;
+	steps: string[];
+	indexes: (Node | null)[];
+	types: (Type | null)[];
 }
 
 // What every unit's decl rows say together: a declaration's digest by its unit, kind and key (a hook's copies share a key across units, a class and its constructor within one), and the units that gave rows.
@@ -151,6 +172,7 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: new HashMap<string, CallbackContract[]>(), pendingClones: new HashMap<string, PendingClones>(),
 		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false, jsArrayResizes: false,
 		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null, writeRows: null, declRows: null,
+		factViews: new HashMap<string, HashSet<string>>(), published: new HashMap<string, UnitFacts>(),
 	};
 }
 
@@ -275,9 +297,52 @@ function unitOf(w: WriteEffects, s: WriteSummary): string {
 }
 
 function reloadsApart(w: WriteEffects, caller: WriteSummary, callee: WriteSummary): boolean {
-	if (w.tables.reloadableUnits.length == 0 || callee.sym == null) return false;
-	const unit = bodyUnit(w, callee.sym!);
+	return callee.sym != null && symReloadsApart(w, caller, callee.sym!);
+}
+
+function symReloadsApart(w: WriteEffects, caller: WriteSummary, sym: Symbol): boolean {
+	if (w.tables.reloadableUnits.length == 0) return false;
+	const unit = bodyUnit(w, sym);
 	return w.tables.reloadableUnits.includes(unit) && unit != unitOf(w, caller);
+}
+
+function publishedFacts(w: WriteEffects, asker: string, sym: Symbol): UnitFacts | null {
+	const owner = w.tables.routineDecls.routineUnits.get(sym);
+	const view = w.tables.factViews.get(asker);
+	if (owner == null || view == null || !view.has(owner)) return null;
+	const facts = w.tables.published.get(owner);
+	if (facts == null) throw new Error(`internal: unit ${asker} reads the facts of '${sym.name}' in ${owner}, whose analysis has not run in this build`);
+	return facts;
+}
+
+function unpublished(sym: Symbol, fact: string): Error {
+	return new Error(`internal: the facts ${sym.modulePath} published hold no ${fact} of '${sym.name}'`);
+}
+
+function publishedSummary(w: WriteEffects, caller: WriteSummary, kind: SummaryKind, sym: Symbol): WriteSummary | null {
+	const facts = publishedFacts(w, unitOf(w, caller), sym);
+	if (facts == null) return null;
+	const found = kind == SummaryKind.Construction ? facts.constructions.get(sym) : facts.summaries.get(sym);
+	if (found == null) throw unpublished(sym, "write summary");
+	return found;
+}
+
+function finishedCopy(w: WriteEffects, s: WriteSummary, params: Symbol[] | null): WriteSummary {
+	const c = newSummary(s.kind, s.sym, []);
+	c.unknown = s.unknown;
+	c.callsOpenValue = s.callsOpenValue;
+	c.refParamWrites = s.refParamWrites;
+	c.refParamElementWrites = s.refParamElementWrites;
+	c.returnsFresh = s.returnsFresh;
+	for (const slot of s.slots) addSlot(c, slot);
+	for (const p of s.paramCalls) c.paramCalls.push(p);
+	for (const t of s.edgeReads) c.edgeReads.push(t);
+	c.refTargets = (params ?? []).map((p: Symbol): Type | null => p.symbolType != null ? p.symbolType!.typeReturn : null);
+	c.index = 0;
+	c.low = 0;
+	c.done = true;
+	if (lowerReadsOn()) _summaryDigests.set(c, summaryDigest(w, s));
+	return c;
 }
 
 function apartBody(w: WriteEffects, sym: Symbol): boolean {
@@ -296,7 +361,7 @@ function notLoweredYet(w: WriteEffects, s: WriteSummary): boolean {
 
 function newSummary(kind: SummaryKind, sym: Symbol | null, hooks: Symbol[]): WriteSummary {
 	return {
-		kind, sym, literal: null, hooks, hooksUnit: "", slots: [], slotSet: new HashSet<string>(), refParamWrites: 0, refParamElementWrites: 0, returnsFresh: false, unknown: false, paramCalls: [], paramsAssigned: new HashSet<Symbol>(), edgeReads: [], callsOpenValue: false,
+		kind, sym, literal: null, hooks, hooksUnit: "", slots: [], slotSet: new HashSet<string>(), refParamWrites: 0, refParamElementWrites: 0, returnsFresh: false, unknown: false, paramCalls: [], paramsAssigned: new HashSet<Symbol>(), edgeReads: [], callsOpenValue: false, refTargets: null,
 		edges: [], forwards: [], linked: new HashSet<Cursor<WriteSummary>>(), reads: new HashSet<string>(), index: -1, low: -1, onStack: false, done: false,
 	};
 }
@@ -1433,6 +1498,7 @@ function jsBoxedVariable(arg: Node): Node | null {
 
 // The type a routine's `ref` parameter k points at, the array its element stores write.
 function refParamTarget(w: WriteEffects, c: WriteSummary, k: int32): Type | null {
+	if (c.refTargets != null) return k < c.refTargets!.length ? c.refTargets![k] : null;
 	const decl = summaryDecl(w, c);
 	const params = decl != null ? decl.paramSyms : null;
 	if (params == null || k >= params.length || params[k].symbolType == null) return null;
@@ -1557,9 +1623,13 @@ function collectDefs(w: WriteEffects, d: LocalDefs, n: Node, nested: boolean): v
 function returnsNewObject(w: WriteEffects, s: WriteSummary, call: Node): boolean {
 	const sym = call.resolvedSym;
 	if (!isRoutineSym(sym) || runsNativeOnC(w, sym!) || dispatchEntryFor(w.tables.dispatchRegistry, sym!) != null) return false;
+	if (symReloadsApart(w, s, sym!)) {
+		const facts = publishedSummary(w, s, SummaryKind.Routine, sym!);
+		return facts != null && settled(w, facts).returnsFresh;
+	}
 	const callee = w.tables.routineSummaries.get(sym!);
 	if (callee != null) readBodies(w, callee);
-	return callee != null && callee.done && callee.returnsFresh && !reloadsApart(w, s, callee);
+	return callee != null && callee.done && callee.returnsFresh;
 }
 
 function isFreshExpr(w: WriteEffects, s: WriteSummary, e: Node | null, fresh: HashSet<Symbol>): boolean {
@@ -1694,8 +1764,9 @@ export function isAssign(op: string): boolean {
 	return op.endsWith("=");
 }
 
-function link(w: WriteEffects, s: WriteSummary, call: Node | null, callee: WriteSummary): void {
-	if (reloadsApart(w, s, callee)) {
+function link(w: WriteEffects, s: WriteSummary, call: Node | null, target: WriteSummary): void {
+	const callee = reloadsApart(w, s, target) ? publishedSummary(w, s, target.kind, target.sym!) : target;
+	if (callee == null) {
 		markUnknown(s);
 		return;
 	}
@@ -1758,8 +1829,7 @@ function walkSummaryIn(w: WriteEffects, s: WriteSummary): void {
 		SummaryKind.Hooks => {
 			for (const h of s.hooks) {
 				const unit = bodyUnit(w, h);
-				if (unit != s.hooksUnit && w.tables.reloadableUnits.includes(unit)) markUnknown(s);
-				else if (routineBody(routineDecl(w, h)) != null) link(w, s, null, routineSummary(w, h));
+				if ((unit != s.hooksUnit && w.tables.reloadableUnits.includes(unit)) || routineBody(routineDecl(w, h)) != null) link(w, s, null, routineSummary(w, h));
 			}
 		},
 		SummaryKind.Contract => {
@@ -1938,22 +2008,45 @@ function settled(w: WriteEffects, s: WriteSummary): WriteSummary {
 export function settleUnitFacts(w: WriteEffects): void {
 	if (w.tables.pendingClones.has(w.unit)) throw new Error(`internal: the callback readers of ${w.unit} were prepared and never settled before its facts`);
 	const decls = w.tables.routineDecls;
+	const facts: UnitFacts | null = w.tables.factViews.has(w.unit) ? {
+		summaries: new HashMap<Symbol, WriteSummary>(), constructions: new HashMap<Symbol, WriteSummary>(), retained: new HashMap<Symbol, int32>(),
+		viewSlots: new HashMap<Symbol, string[]>(), viewsUnknown: new HashSet<Symbol>(), storage: new HashMap<Symbol, StoragePath[]>(), contracts: new HashMap<Symbol, CallbackContract>(),
+	} : null;
 	for (const sym of decls.unitRoutines.get(w.unit) ?? []) {
 		const decl = decls.decls.get(sym);
 		if (decl == null) continue;
 		if (decl.kind != NodeKind.FunctionDecl) {
-			settled(w, constructionSummary(w, sym));
-			continue;
+			const made = settled(w, constructionSummary(w, sym));
+			if (facts != null) facts.constructions.set(sym, finishedCopy(w, made, null));
+			if (facts == null || !isRoutineSym(sym)) continue;
 		}
-		settled(w, routineSummary(w, sym));
+		const summary = settled(w, routineSummary(w, sym));
 		retainsParam(w, sym, 0);
-		if (!runsNativeOnC(w, sym) && dispatchEntryFor(w.tables.dispatchRegistry, sym) == null) routineReturnSlots(w, sym);
+		const native = runsNativeOnC(w, sym);
+		if (!native && dispatchEntryFor(w.tables.dispatchRegistry, sym) == null) routineReturnSlots(w, sym);
+		if (facts != null) publishRoutine(w, facts, sym, summary, decl, native);
+	}
+	if (facts != null) {
+		for (const c of w.tables.unitContracts.get(w.unit) ?? []) facts.contracts.set(c.fn, c);
+		w.tables.published.set(w.unit, facts);
 	}
 	const rows = w.tables.writeRows;
 	if (rows != null) {
 		rows.settledUnits += 1;
 		if (rows.settledUnits == rows.units.length) checkWriteRows(w, rows);
 	}
+}
+
+function publishRoutine(w: WriteEffects, facts: UnitFacts, sym: Symbol, summary: WriteSummary, decl: Node, native: boolean): void {
+	facts.summaries.set(sym, finishedCopy(w, summary, decl.paramSyms));
+	const bits = w.tables.retainedParams.get(sym);
+	if (bits != null) facts.retained.set(sym, bits);
+	const slots = w.tables.viewReturns.get(sym);
+	if (slots != null) facts.viewSlots.set(sym, slots);
+	else facts.viewsUnknown.add(sym);
+	if (native || !mayReturnView(sym)) return;
+	const paths = storagePaths(w, sym);
+	if (paths != null) facts.storage.set(sym, paths);
 }
 
 export const SETTLED_READ_KINDS = ["contract", "writeSummary", "hookList", "writeBody", "globalSlotType", "sinkFormals"];
@@ -2880,17 +2973,19 @@ function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null, byS
 		if (a != null && mayBeFunctionValue(a.nodeType) && !isCellCall(a) && !isLentCallback(w, a) && !routinesOf(w, a, null, null, defs, 0, callees)) markUnknown(s);
 	}
 	const args = call.kind == NodeKind.CallExpr ? (call.data as CallExprData).arguments : [];
-	for (const c of callees) {
-		if (reloadsApart(w, s, c)) {
+	for (const each of callees) {
+		const known = reloadsApart(w, s, each) ? publishedSummary(w, s, each.kind, each.sym!) : each;
+		if (known == null) {
 			markUnknown(s);
 			continue;
 		}
-		parts.push(settled(w, c));
+		const c = settled(w, known);
+		parts.push(c);
 		for (let i = 0; i < args.length && i < 31; i += 1) {
 			if ((c.refParamWrites & (1 << i)) != 0 && args[i] != null) writeTarget(w, s, args[i], null, false, null);
 			if (i != ownView && (c.refParamElementWrites & (1 << i)) != 0 && args[i] != null) elementWritesAt(w, s, args[i], null, refParamTarget(w, c, i));
 		}
-		if (call.kind == NodeKind.CallExpr) vecResizedByAddress(w, s, call, settled(w, c), null);
+		if (call.kind == NodeKind.CallExpr) vecResizedByAddress(w, s, call, c, null);
 	}
 	return parts;
 }
@@ -2940,8 +3035,15 @@ function paramAlwaysRetained(w: WriteEffects, sym: Symbol, i: int32): boolean {
 // for every member is the same whichever member is asked first: a member finished while the component is
 // still open keeps the bits it computed, and the component's readers see them only once its root is done.
 export function retainsParam(w: WriteEffects, sym: Symbol, i: int32): boolean {
-	if (apartBody(w, sym)) return true;
 	if (paramAlwaysRetained(w, sym, i)) return true;
+	if (apartBody(w, sym)) {
+		const facts = publishedFacts(w, w.unit, sym);
+		if (facts == null) return true;
+		const bits = facts.retained.get(sym);
+		if (bits == null) throw unpublished(sym, "retained parameters");
+		if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "retainedParams", lowerSymKey(sym), `${bits}`);
+		return (bits & (1 << i)) != 0;
+	}
 	const tables = w.tables;
 	const known = tables.retainedParams.get(sym);
 	readBodyOf(w, bodyUnit(w, sym));
@@ -3048,7 +3150,7 @@ function retainedParams(w: WriteEffects, body: Node, params: Symbol[], part: Ret
 // is unknown, so the caller keeps treating the result as reachable from any heap slot.
 export function viewReturnSlots(w: WriteEffects, call: Node): string[] | null {
 	const sym = calledRoutine(call);
-	if (sym == null || apartBody(w, sym) || runsNativeOnC(w, sym) || dispatchEntryFor(w.tables.dispatchRegistry, sym) != null) return null;
+	if (sym == null || runsNativeOnC(w, sym) || dispatchEntryFor(w.tables.dispatchRegistry, sym) != null) return null;
 	const rows = w.tables.writeRows;
 	if (rows != null && rows.viewStack.length > 0) {
 		const frame = rows.viewStack[rows.viewStack.length - 1];
@@ -3060,7 +3162,13 @@ export function viewReturnSlots(w: WriteEffects, call: Node): string[] | null {
 }
 
 function routineReturnSlots(w: WriteEffects, sym: Symbol): string[] | null {
-	if (apartBody(w, sym)) return null;
+	if (apartBody(w, sym)) {
+		const facts = publishedFacts(w, w.unit, sym);
+		if (facts == null || facts.viewsUnknown.has(sym)) return null;
+		const slots = facts.viewSlots.get(sym);
+		if (slots == null) throw unpublished(sym, "view-return slots");
+		return slots;
+	}
 	const known = w.tables.viewReturns.get(sym);
 	readBodyOf(w, bodyUnit(w, sym));
 	if (known != null) return known;
@@ -3379,23 +3487,96 @@ function viewStorageBelow(w: WriteEffects, call: Node): Node[] | null {
 }
 
 function returnedStorageOver(w: WriteEffects, sym: Symbol, call: Node, out: Node[]): boolean {
-	if (apartBody(w, sym)) return false;
 	if (runsNativeOnC(w, sym)) return false;
+	const paths = apartBody(w, sym) ? publishedStorage(w, sym) : storagePaths(w, sym);
+	if (paths == null) return false;
+	for (const path of paths) {
+		const read = storageOverCall(path, call);
+		if (read == null || !keptByHandle(read.nodeType)) return false;
+		out.push(read);
+	}
+	return true;
+}
+
+function publishedStorage(w: WriteEffects, sym: Symbol): StoragePath[] | null {
+	const facts = publishedFacts(w, w.unit, sym);
+	return facts != null ? facts.storage.get(sym) ?? null : null;
+}
+
+function mayReturnView(sym: Symbol): boolean {
+	const ret = sym.symbolType != null && sym.symbolType!.kind == TypeKind.Function ? sym.symbolType!.typeReturn : null;
+	return returnsView(ret) || isViewType(ret);
+}
+
+function storagePaths(w: WriteEffects, sym: Symbol): StoragePath[] | null {
 	const decl = routineDecl(w, sym);
 	const body = routineBody(decl);
-	if (decl == null || body == null) return false;
+	if (decl == null || body == null) return null;
 	const definitionOf = spanLocalDefinition(localDefs(w, body));
 	const returned: Node[] = [];
-	if (!returnedValues(body, returned)) return false;
+	if (!returnedValues(body, returned)) return null;
+	const params = decl.paramSyms;
+	const thisFirst = params != null && params!.length > 0 && params![0].name == "this";
+	const paths: StoragePath[] = [];
 	for (const value of returned) {
 		const storage = spanSources(value, definitionOf);
 		for (const read of storage.length > 0 ? storage : [value]) {
-			const path = pathOverArguments(read, decl.paramSyms, call);
-			if (path == null || !keptByHandle(path.nodeType)) return false;
-			out.push(path);
+			const path: StoragePath = { param: -1, thisFirst, steps: [], indexes: [], types: [] };
+			if (!pathFromParam(read, params, path)) return null;
+			paths.push(path);
 		}
 	}
-	return true;
+	return paths;
+}
+
+function pathFromParam(read: Node, params: Symbol[] | null, path: StoragePath): boolean {
+	const t = skipConvDfa(read);
+	if (t.kind == NodeKind.HiddenDeref || t.kind == NodeKind.HiddenAddr) return pathFromParam((t.data as HiddenDerefData).expr, params, path);
+	if (t.kind == NodeKind.ArrayAccess) {
+		const ad = t.data as ArrayAccessData;
+		const at = skipConvDfa(ad.index);
+		if (!pathFromParam(ad.array, params, path) || at.kind != NodeKind.NumberLiteral) return false;
+		path.steps.push("");
+		path.indexes.push(at);
+		path.types.push(t.nodeType);
+		return true;
+	}
+	if (t.kind == NodeKind.MemberExpr) {
+		const md = t.data as MemberExprData;
+		if (!pathFromParam(md.object, params, path)) return false;
+		path.steps.push(md.property);
+		path.indexes.push(null);
+		path.types.push(null);
+		return true;
+	}
+	if (t.kind != NodeKind.Identifier) return false;
+	path.param = t.resolvedSym != null ? paramIndex(params, t.resolvedSym!) : -1;
+	return path.param >= 0 || (t.data as IdentifierData).name == "this";
+}
+
+function storageOverCall(path: StoragePath, call: Node): Node | null {
+	const args = (call.data as CallExprData).arguments;
+	const receiver = receiverOf(call);
+	const first = receiver == null ? 0 : (path.thisFirst ? 1 : (call.flags.has(NodeFlag.ExtCall) && !call.flags.has(NodeFlag.ExtStatic) ? 1 : 0));
+	const k = path.param;
+	let at: Node | null = null;
+	if (k < 0) at = receiver ?? (args.length > 0 ? args[0] : null);
+	else if (k < first) at = receiver;
+	else if (k - first < args.length) at = args[k - first];
+	let read = at != null ? cloneTargetIfPure(at) : null;
+	for (let i = 0; i < path.steps.length && read != null; i += 1) {
+		const index = path.indexes[i];
+		if (index != null) {
+			const element = makeArrayAccess(read!, cloneTargetIfPure(index)!, call.location);
+			element.nodeType = path.types[i];
+			read = element;
+			continue;
+		}
+		const step = makeMember(read!, path.steps[i], call.location);
+		step.nodeType = declaredFieldType(read!.nodeType, path.steps[i]);
+		read = step.nodeType != null ? step : null;
+	}
+	return read;
 }
 
 function returnedValues(n: Node, out: Node[]): boolean {
@@ -3408,38 +3589,6 @@ function returnedValues(n: Node, out: Node[]): boolean {
 	let ok = true;
 	forEachChild(n, (c: Node): void => { if (ok && !returnedValues(c, out)) ok = false; });
 	return ok;
-}
-
-function pathOverArguments(read: Node, params: Symbol[] | null, call: Node): Node | null {
-	const t = skipConvDfa(read);
-	if (t.kind == NodeKind.HiddenDeref || t.kind == NodeKind.HiddenAddr) return pathOverArguments((t.data as HiddenDerefData).expr, params, call);
-	if (t.kind == NodeKind.ArrayAccess) {
-		const ad = t.data as ArrayAccessData;
-		const holder = pathOverArguments(ad.array, params, call);
-		const at = skipConvDfa(ad.index);
-		if (holder == null || at.kind != NodeKind.NumberLiteral) return null;
-		const element = makeArrayAccess(holder, cloneTargetIfPure(at)!, call.location);
-		element.nodeType = t.nodeType;
-		return element;
-	}
-	if (t.kind == NodeKind.MemberExpr) {
-		const md = t.data as MemberExprData;
-		const holder = pathOverArguments(md.object, params, call);
-		if (holder == null) return null;
-		const step = makeMember(holder, md.property, call.location);
-		step.nodeType = declaredFieldType(holder.nodeType, md.property);
-		return step.nodeType != null ? step : null;
-	}
-	if (t.kind != NodeKind.Identifier) return null;
-	const args = (call.data as CallExprData).arguments;
-	const k = t.resolvedSym != null ? paramIndex(params, t.resolvedSym!) : -1;
-	const receiver = receiverOf(call);
-	const first = receiver == null ? 0 : (params != null && params.length > 0 && params[0].name == "this" ? 1 : (call.flags.has(NodeFlag.ExtCall) && !call.flags.has(NodeFlag.ExtStatic) ? 1 : 0));
-	let at: Node | null = null;
-	if (k < 0 && (t.data as IdentifierData).name == "this") at = receiver ?? (args.length > 0 ? args[0] : null);
-	else if (k >= 0 && k < first) at = receiver;
-	else if (k >= 0 && k - first < args.length) at = args[k - first];
-	return at != null ? cloneTargetIfPure(at) : null;
 }
 
 export function spanLocalDefinition(defs: LocalDefs | null): (local: Node) => Node | null {
@@ -4473,8 +4622,9 @@ export function bindingKeepsContract(w: WriteEffects, fn: Symbol, binding: Node 
 	const callees: WriteSummary[] = [];
 	if (!routinesOf(w, binding, null, null, defs, 0, callees)) return false;
 	const writes = newSummary(SummaryKind.Routine, null, []);
-	for (const c of callees) {
-		if (reloadsApart(w, writes, c)) return false;
+	for (const each of callees) {
+		const c = reloadsApart(w, writes, each) ? publishedSummary(w, writes, each.kind, each.sym!) : each;
+		if (c == null) return false;
 		absorb(w, writes, { call: null, callee: settled(w, c) });
 	}
 	return !mayWriteAny(w, writes, contract.reads.slots);
@@ -4487,11 +4637,15 @@ function contractText(w: WriteEffects, contract: CallbackContract | null): strin
 export function cloneForCall(w: WriteEffects, call: Node, defs: LocalDefs | null): Symbol | null {
 	const sym = call.resolvedSym;
 	if (sym == null || call.kind != NodeKind.CallExpr) return null;
+	let contract = w.tables.contracts.get(sym);
 	if (w.tables.reloadableUnits.length > 0) {
-		const unit = w.tables.routineDecls.routineUnits.get(sym);
-		if (unit == null || apartBody(w, sym)) return null;
+		if (!w.tables.routineDecls.routineUnits.has(sym)) return null;
+		if (apartBody(w, sym)) {
+			const facts = publishedFacts(w, w.unit, sym);
+			if (facts == null) return null;
+			contract = facts.contracts.get(sym);
+		}
 	}
-	const contract = w.tables.contracts.get(sym);
 	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "contract", lowerSymKey(sym), contractText(w, contract));
 	if (contract == null || contract.clone == null) return null;
 	const args = (call.data as CallExprData).arguments;

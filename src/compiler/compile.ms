@@ -5434,6 +5434,7 @@ resetLiftedOps();
 			continue;
 		}
 		if (readNow) dropLoadedAnalysed(reuse!, modPath, rw!.reg);
+		if (unitBuild) writeTables.factViews.set(modPath, job.opView);
 		const analyzedTree = analyzeModuleA2(st.tree, cm.ctx, job);
 		const nativeLowered = analyzedTree;
 		if (reuseMode) {
