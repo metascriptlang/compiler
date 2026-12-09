@@ -23,6 +23,6 @@ const keys = @comptime {
 	const m = new Map<string, boolean>();
 	m.set("a", true);
 	m.set("bb", false);
-	return m.keys().join(",");
+	return m.keys().toArray().join(",");
 };
 console.log("total=" + total.toString() + " weighted=" + weighted.toString() + " hashed=" + hashed.toString() + " keys=" + keys);

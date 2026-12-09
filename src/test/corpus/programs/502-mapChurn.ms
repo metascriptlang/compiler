@@ -18,7 +18,7 @@ function main(): void {
 
 	m.delete("k1");
 	m.set("k1", "back");
-	const ks = m.keys();
+	const ks = m.keys().toArray();
 	console.log("first=" + ks[0]);
 	console.log("last=" + ks[ks.length - 1]);
 	const v = m.get("k1");

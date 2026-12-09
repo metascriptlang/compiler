@@ -204,12 +204,12 @@ test "array values: struct elements and an empty array" {
 	assert n == 0;
 }
 
-test "map and hash map keys and values still return arrays" {
+test "map keys and values are iterators and hash map keys and values return arrays" {
 	const m = new Map<string, int32>();
 	m.set("a", 1);
 	m.set("b", 2);
-	assert m.keys().length == 2;
-	assert m.values().length == 2;
+	assert m.keys().toArray().length == 2;
+	assert m.values().toArray().length == 2;
 	const h = new HashMap<string, int32>();
 	h.set("a", 1);
 	assert h.keys().length == 1;

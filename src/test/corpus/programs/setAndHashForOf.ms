@@ -47,5 +47,5 @@ let closed = "open";
 const evenSeen: string[] = [];
 for (const e of evens(5)) evenSeen.push(e.toString());
 console.log("set=" + setSeen.join(",") + " hashset=" + hsSum.toString() + " hashmap=" + hmSeen
-	+ " mapkeys=" + m.keys().join(",") + " mapvalues=" + m.values().map((v: int32): string => v.toString()).join(",")
+	+ " mapkeys=" + m.keys().toArray().join(",") + " mapvalues=" + m.values().map((v: int32): string => v.toString()).toArray().join(",")
 	+ " struct=" + area.toString() + " captured=" + captured + " generator=" + evenSeen.join(",") + "|" + closed);

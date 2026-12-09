@@ -14,7 +14,7 @@ function check(
 	name: string, rows: Pair[], windows: boolean, expected: string[],
 ): void {
 	const input = variables(rows);
-	const order = input.keys().join("|");
+	const order = input.keys().toArray().join("|");
 	const result = childEnvironmentPairs(input, windows);
 	if (!result.ok) { throw new Error(name + ": " + result.error); }
 	if (result.value.length != expected.length) {
@@ -25,7 +25,7 @@ function check(
 			throw new Error(name + ": pair differs at " + String(i));
 		}
 	}
-	if (input.keys().join("|") != order || input.size != rows.length) {
+	if (input.keys().toArray().join("|") != order || input.size != rows.length) {
 		throw new Error(name + ": caller map changed");
 	}
 	for (const row of rows) {

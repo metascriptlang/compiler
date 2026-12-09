@@ -45,7 +45,7 @@ function main(): void {
 	m.set(nan, 2);
 	m.set(nan, 3);
 	m.set(-0.0, 4);
-	const found = `${m.has(nan)},${m.get(nan) ?? -1},${m.size},${m.delete(nan)},${m.get(0.0) ?? -1},${sum(m.values())}`;
+	const found = `${m.has(nan)},${m.get(nan) ?? -1},${m.size},${m.delete(nan)},${m.get(0.0) ?? -1},${sum(m.values().toArray())}`;
 	let nanVisits: int32 = 0;
 	m.forEach((v: int32, k: number) => {
 		if (k != k) nanVisits = nanVisits + 1;
@@ -84,7 +84,7 @@ function main(): void {
 	readings.set({ at: nan }, 1);
 	readings.set({ at: nan }, 2);
 
-	console.log(`map=${found} keys=${render(m.keys())} each=${nanVisits} hashmap=${hm.has(nan)},${hm.size} set=${s.has(nan)},${s.size},${s.delete(nan)},${s.has(0.0)},${setNaNs} hashset=${hs.has(nan)},${hs.size} float32=${f32.has(nan as float32)},${f32.size} alias=${meters.has(nan)},${meters.size} literal=${literal.has(nan)},${literal.size} generic=${sizeAfterTwice(nan)},${sizeAfterTwice(1.5)} struct=${readings.has({ at: nan })},${readings.size} cleared=${clearedSize(m)}`);
+	console.log(`map=${found} keys=${render(m.keys().toArray())} each=${nanVisits} hashmap=${hm.has(nan)},${hm.size} set=${s.has(nan)},${s.size},${s.delete(nan)},${s.has(0.0)},${setNaNs} hashset=${hs.has(nan)},${hs.size} float32=${f32.has(nan as float32)},${f32.size} alias=${meters.has(nan)},${meters.size} literal=${literal.has(nan)},${literal.size} generic=${sizeAfterTwice(nan)},${sizeAfterTwice(1.5)} struct=${readings.has({ at: nan })},${readings.size} cleared=${clearedSize(m)}`);
 }
 
 function clearedSize(m: Map<number, int32>): string {
