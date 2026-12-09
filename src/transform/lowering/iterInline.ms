@@ -1904,7 +1904,7 @@ function boundSource(arg: Node, source: InlineCall, out: Node[], st: InlineState
 		const a = source.args[i];
 		const p = params[i];
 		const inner = writesTo(fd.fnBody, p) ? null : chainSource(fd.fnBody, p, a, st);
-		if (isStableRead(a) && storedRead(a, st) == null) {
+		if ((isStableRead(a) && storedRead(a, st) == null) || placedArrow(a, p, fd.fnBody, st) != null) {
 			bound.push(a);
 		} else if (inner != null) {
 			bound.push(boundSource(a, inner, out, st, loc));
@@ -2358,7 +2358,7 @@ export class CallInlining {
 }
 
 const LEAF_NODE_LIMIT: int32 = 30;
-const UNROLL_NODE_LIMIT: int32 = 100;
+const UNROLL_NODE_LIMIT: int32 = 120;
 
 interface LeafState {
 	inlining: CallInlining;
