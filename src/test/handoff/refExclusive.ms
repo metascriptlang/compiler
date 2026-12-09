@@ -49,6 +49,38 @@ test "refExclusive: a ref to an element of an array the callee can reach and may
 	}
 }
 
+test "refExclusive: a ref to an element of an array the callee replaces by name or grows by length is refused on every backend" {
+	const refused = [
+		{ name: "a module-level value array the callee replaces by name", body: "let G: Vec<int32> = [1, 2];\nfunction rep(ref e: int32): void { G = [7, 8]; e = 9; }\nexport function run(): void { rep(G[0]); }" },
+		{ name: "the same with an out formal", body: "let G: Vec<int32> = [1, 2];\nfunction rep(out e: int32): void { G = [7, 8]; e = 9; }\nexport function run(): void { rep(G[0]); }" },
+		{ name: "a module-level value array the callee clears by name", body: "let G: Vec<int32> = [1, 2];\nfunction clr(ref e: int32): void { G = []; e = 9; }\nexport function run(): void { clr(G[0]); }" },
+		{ name: "a string element of a module-level value array", body: "let G: Vec<string> = [\"a\", \"b\"];\nfunction rep(ref e: string): void { G = [\"x\", \"y\"]; e = \"z\"; }\nexport function run(): void { rep(G[0]); }" },
+		{ name: "a class element of a module-level value array", body: "class O { n: int32 = 0; }\nlet G: Vec<O> = [new O()];\nfunction rep(ref e: O): void { G = [new O()]; e = new O(); }\nexport function run(): void { rep(G[0]); }" },
+		{ name: "a module-level struct holding a value array, replaced by name", body: "struct Bag { xs: Vec<int32>; n: int32; }\nlet B: Bag = { xs: [1, 2], n: 0 };\nfunction rep(ref e: int32): void { B = { xs: [7, 8], n: 1 }; e = 9; }\nexport function run(): void { rep(B.xs[0]); }" },
+		{ name: "a replacement made by the callee's callee", body: "let G: Vec<int32> = [1, 2];\nfunction wipe(): void { G = []; }\nfunction rep(ref e: int32): void { wipe(); e = 9; }\nexport function run(): void { rep(G[0]); }" },
+		{ name: "a value array a closure of the function replaces by name", body: "function poke(ref e: int32, hook: () => void): void { hook(); e = 1; }\nexport function run(later: () => void): void { let xs: Vec<int32> = [1]; const swap = (): void => { xs = [5]; }; swap(); poke(xs[0], later); }" },
+		{ name: "a length set on a module-level value array", body: "let G: Vec<int32> = [1, 2];\nfunction grow(ref e: int32): void { G.length = 100; e = 9; }\nexport function run(): void { grow(G[0]); }" },
+		{ name: "a length set on a shared array field", body: "class A { a: int32[] = [1, 2]; }\nlet C0: A = new A();\nfunction grow(ref e: int32): void { C0.a.length = 100; e = 9; }\nexport function run(): void { grow(C0.a[0]); }" },
+		{ name: "a length set on an array parameter", body: "function g(xs: int32[], ref e: int32): void { xs.length = 0; e = 5; }\nexport function run(): void { const xs: int32[] = [1]; g(xs, xs[0]); }" },
+	];
+	for (const item of refused) {
+		const why = refusedTwice(SHAPES + item.body, "can reach another way and may resize or replace");
+		assert why == "", item.name + ": " + why;
+	}
+	const kept = [
+		{ name: "a module-level shared array replaced by name", body: "let G: int32[] = [1, 2];\nfunction rep(ref e: int32): void { G = [7, 8]; e = 9; }\nexport function run(): void { rep(G[0]); }" },
+		{ name: "a callee-local array of the module array's name and type", body: "let G: Vec<int32> = [1, 2];\nfunction rep(ref e: int32): void { let G: Vec<int32> = [3]; G = [7, 8]; e = G[0]; }\nexport function run(): void { rep(G[0]); }" },
+		{ name: "a by-value array parameter the callee replaces", body: "function rep(ref e: int32, xs: Vec<int32>): void { xs = [7, 8]; e = xs[0]; }\nexport function run(): void { let mine: Vec<int32> = [1]; rep(mine[0], [3]); }" },
+		{ name: "an element of a local array while the callee replaces a module array", body: "let G: Vec<int32> = [1, 2];\nfunction rep(ref e: int32): void { G = [7, 8]; e = 9; }\nexport function run(): void { let mine: Vec<int32> = [1]; rep(mine[0]); }" },
+		{ name: "a length set on an unrelated array of another element type", body: "let G: Vec<int32> = [1, 2];\nlet H: Vec<string> = [\"a\"];\nfunction grow(ref e: int32): void { H.length = 100; e = 9; }\nexport function run(): void { grow(G[0]); }" },
+		{ name: "a length read", body: "let G: Vec<int32> = [1, 2];\nfunction look(ref e: int32): void { e = G.length as int32; }\nexport function run(): void { look(G[0]); }" },
+	];
+	for (const item of kept) {
+		const errors = errorsOnBothBackends(SHAPES + item.body);
+		assert errors == "", item.name + ": " + errors;
+	}
+}
+
 test "refExclusive: a later argument that resizes the array of a ref element is refused on every backend" {
 	const refused = [
 		{ name: "a nested call that grows the array by ref", body: "function grow(ref v: Vec<int32>): int32 { v.push(1); return 0; }\nexport function run(): void { let xs: Vec<int32> = [1]; setFirst(xs[0], grow(xs)); }" },
