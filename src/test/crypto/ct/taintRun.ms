@@ -28,6 +28,7 @@ import { wipeBytes, wipeWords } from "std/crypto/pure/secret";
 import { rsaPrivateFromPkcs8, rsaSignPkcs1, rsaOaepDecrypt } from "std/crypto/pure/rsa";
 import { Modulus, uintFromBytes, uintToBytes, uintGcdModinvOdd, limbsFor } from "std/crypto/pure/ff";
 import { keyAPkcs8, oaepSha256 } from "std/crypto/pure/rsaFixtures";
+import { rsaAvx2Available, rsaAvx2K0, rsaAvx2ModExp } from "std/crypto/pure/kernels/rsaAvx2";
 
 /** A deterministic, non-trivial secret of `length` bytes for case `seed`. */
 function fixed(seed: int32, length: int32): uint8[] {
@@ -122,7 +123,7 @@ const iv16: uint8[] = [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 
 const cases: string[] = [
 	"x25519", "ed25519Public", "ed25519Sign", "p256Public", "p256Sign", "p256Ecdh", "p384Public", "p384Sign", "p384Ecdh",
-	"rsaSignPkcs1", "rsaOaepDecrypt", "rsaSignPkcs1Reuse", "rsaOaepDecryptReuse", "gcdModinv2048", "gcdModinvGeneric", "aesGcmSeal", "aesGcmSealLong", "aesGcmOpen", "aesGcmOpenLong", "aesCbcEncrypt", "aesCbcDecrypt",
+	"rsaSignPkcs1", "rsaOaepDecrypt", "rsaSignPkcs1Reuse", "rsaOaepDecryptReuse", "rsaAvx2ModExp", "gcdModinv2048", "gcdModinvGeneric", "aesGcmSeal", "aesGcmSealLong", "aesGcmOpen", "aesGcmOpenLong", "aesCbcEncrypt", "aesCbcDecrypt",
 	"aesCbcDecryptLong", "xchachaSeal",
 	"xchachaSealLong", "xchachaSealTail", "xchachaOpen", "chachaSimdXorLong", "sha256", "sha512", "hmacSha256", "hkdfSha256", "pbkdf2Sha256", "blake2bKeyed", "argon2i", "argon2id",
 	"leakyBranch", "leakyIndex", "noop",
@@ -168,6 +169,43 @@ function gcdModinvOf(bits: int32, taint: boolean): uint8[] {
 	return out;
 }
 
+function word64(bytes: Readonly<uint8[]>, at: int32): uint64 {
+	let v: uint64 = 0;
+	for (let i = 7; i >= 0; i--) v = (v << 8) | (bytes[at + i] as uint64);
+	return v;
+}
+
+/** The AVX2 exponentiation alone with a secret base and exponent over the fixture key's prime p, its modulus marked. */
+function rsaAvx2ModExpOf(taint: boolean): uint8[] {
+	if (!rsaAvx2Available()) throw new Error("rsaAvx2ModExp: AVX2 is not available");
+	const key = rsaKeyTainted(taint);
+	const mp = key.pModulus;
+	if (mp == null || mp.w.length != 16) throw new Error("rsaAvx2ModExp: the fixture prime is not 1024 bits");
+	const x = secretOf(32, 128, taint);
+	const e = secretOf(33, 128, taint);
+	let base: uint64[16] = [];
+	let exp: uint64[16] = [];
+	let m: uint64[16] = [];
+	let rr: uint64[16] = [];
+	let res: uint64[16] = [];
+	for (let j = 0; j < 16; j++) {
+		base[j] = word64(x, 8 * j);
+		exp[j] = word64(e, 8 * j);
+		m[j] = mp.w[j];
+		rr[j] = mp.wrr[j];
+	}
+	base[15] &= 0x7fffffffffffffff;
+	rsaAvx2ModExp(res as Ptr<uint64>, base as Ptr<uint64>, exp as Ptr<uint64>, m as Ptr<uint64>, rr as Ptr<uint64>, rsaAvx2K0(m[0]));
+	const out = new Array<uint8>(128);
+	for (let i = 0; i < 128; i++) out[i] = ((res[i >> 3] >> (((i & 7) * 8) as uint64)) & 255) as uint8;
+	wipeBytes((base as Ptr<uint8>)[0..128]);
+	wipeBytes((exp as Ptr<uint8>)[0..128]);
+	wipeBytes((m as Ptr<uint8>)[0..128]);
+	wipeBytes((rr as Ptr<uint8>)[0..128]);
+	wipeBytes((res as Ptr<uint8>)[0..128]);
+	return out;
+}
+
 function run(name: string, taint: boolean): uint8[] {
 	if (name == "x25519") return x25519(secretOf(1, 32, taint), fixed(2, 32));
 	if (name == "ed25519Public") return ed25519PublicFromSeed(secretOf(3, 32, taint));
@@ -183,6 +221,7 @@ function run(name: string, taint: boolean): uint8[] {
 	if (name == "p384Ecdh") return or(ecdhShared(p384, secretOf(5, 48, taint), or(ecPublicPoint(p384, fixed(7, 48)), "peer")), name);
 	if (name == "rsaSignPkcs1") return or(rsaSignPkcs1(rsaKeyTainted(taint), "sha256", message), name);
 	if (name == "rsaOaepDecrypt") return or(rsaOaepDecrypt(rsaKeyTainted(taint), oaepSha256.decodeHex()), name);
+	if (name == "rsaAvx2ModExp") return rsaAvx2ModExpOf(taint);
 	if (name == "rsaSignPkcs1Reuse") {
 		const key = rsaKeyTainted(taint);
 		wipeBytes(or(rsaSignPkcs1(key, "sha256", message), name));
