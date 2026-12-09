@@ -57,9 +57,8 @@ test "an async generator is typed as an AsyncIterator and runs on JavaScript" {
 	assert compileToJS(gen).ok;
 }
 
-test "an async generator is refused on the C backend by name" {
+test "an async generator compiles on the C backend" {
 	const gen = "async function* g(): AsyncGenerator<int32> { yield 2; }\nasync function main(): Promise<void> {\nfor await (const n of g()) console.log(n);\n}\nmain();";
 	const c = compileToC(gen);
-	assert !c.ok;
-	assert c.error.indexOf("an async generator is not supported") >= 0, c.error;
+	assert c.ok, c.error;
 }

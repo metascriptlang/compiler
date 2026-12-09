@@ -1,6 +1,3 @@
-// @xfail(c): an async generator is refused off the JavaScript backend, which cannot split its awaits from its yields
-// @xfail(danger): an async generator is refused off the JavaScript backend, which cannot split its awaits from its yields
-// @xfail(raiser): an async generator is refused off the JavaScript backend, which cannot split its awaits from its yields
 // @stdout: sum 6 log=finally
 // @stdout: inferred 7,8
 // @stdout: break 1,2 log=finally,finally
