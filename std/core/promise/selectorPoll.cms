@@ -57,6 +57,7 @@ when (windows) {
 		msMemFree(sel as Ptr<void>);
 	}
 
+	@inline
 	function eventsToPoll(events: uint32): int16 {
 		let p: int32 = 0;
 		if ((events & MS_EVENT_READ) != 0) p |= POLLIN;
@@ -64,6 +65,7 @@ when (windows) {
 		return p as int16;
 	}
 
+	@inline
 	function pollFind(sel: Ptr<Selector>, fd: int32): int32 {
 		for (let i = 0; i < sel.len; i++) {
 			if (sel.fds[i].fd == fd as uint64) return i;
