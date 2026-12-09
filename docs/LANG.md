@@ -4862,7 +4862,7 @@ h.up = p;                            // an Unowned edge to p's object
 console.log(h.up!.name);             // a
 ```
 
-A written `move p` ends the life at the move. Before 2026-11-13 the last use always moved, the object died with the
+A written `move p` ends the life at the move, except into a holder of the value's own graph (the paragraph after this block). Before 2026-11-13 the last use always moved, the object died with the
 box, and the read stopped on C and the Raiser with `Error: an Unowned<P> edge was read after its P was destroyed`
 while JS printed `a`. Measured 2026-11-13 on a candidate of `wt/unified-drc` against a control of main
 `d695beb5ee02` (rtx): corpus `localKeepsItsObjectWhileAnEdgeToItCanStillBeRead` (a holder in an inner scope, a
@@ -4901,6 +4901,33 @@ it that cut allocations 0.79% and 1.39% on their own with identical output. Not 
 reader, so with no edge read left in the scope the object still dies at its last receiver. A watch or HCR session
 and the Raiser do not see the whole program and keep the local wherever a call they cannot read follows. Not
 measured: wall time and instructions (the host was loaded and has no counters), threads.
+
+A value that can form a cycle and is handed into a holder of its own graph (a push into an array whose element
+reaches it, a field or element store into an object that reaches it, a `sink` parameter or constructor that stores it,
+a struct or array literal) is kept to the end of its scope as a copy, whether the hand-over is its last use or a
+written `move p`, so that the scope-end decrement registers the cycle for the collector. Without the copy a cycle
+whose last outside reference is the one handed over has no counted reference from outside and no decrement ever
+registers it: C kept it for good and the Raiser stopped at exit with `items live after program end held only by a
+cycle no root reaches`, as the reference's collector does, while JS reclaimed it. A push into an array its element
+cannot reach, a value struct and a temporary keep the move. A written `move p` keeps no copy in a routine that sends
+to another thread (a call through an actor proxy, a spawn, `new` of an actor), because a moved graph crosses only
+when it is fresh and a kept copy would count a cell the receiver owns: such a cycle still leaks, as before. NIM-REF
+AN-47. Measured 2026-12-09 on rtx, a candidate of `wt/udrc-cyclekeep` (src of `3e0b352c45c7`) against the installed
+compiler `e3c1f01c8c6e`, `zprobe/q4/shapes.ms` (each shape run 100 times, then `collectCycles()`, the line is
+`freed N of M`), C: `b.items.push(b)`, `b.items.push(move b)`, `adopt(b)` with a `sink` parameter that pushes itself,
+`link(b, b)`, a three-node chain, `Vec<Bag>.push(b)` and two nodes built from returned values print `freed 0 of 100`,
+`0 of 100`, `0 of 100`, `0 of 100`, `0 of 300`, `0 of 100` and `0 of 200` on the installed compiler and `100 of 100`,
+`100 of 100`, `100 of 100`, `100 of 100`, `300 of 300`, `100 of 100` and `200 of 200` on the candidate; the same file
+on the Raiser ends with the installed compiler's `Error: internal: 10500 items live after program end held only by a
+cycle no root reaches` and with no error on the candidate; corpus `cycleClosedByALastUseHandOverIsCollected` runs in
+110 MB on the installed compiler's C and in 3.5 MB on the candidate's, and prints on C, danger, JS, ESM, the Raiser and
+SAN. The crossing exception: corpus `writtenMoveIntoAGraphSentToAnotherThreadKeepsNoCopy` (a spawn, an actor method
+and an actor constructor each receive a graph that holds a written-moved child) stops on C and danger with `M1 owner
+violation at free` on a candidate without the exception and prints on the candidate with it, and a TSan run of the same
+shapes reports a data race in `msOrcDecRefIsLastKeepRoot` without it and none with it. Not verified: a program that
+sends to another thread through a function value of unknown origin (the exception looks only at the routine's own
+body), the cost of the exception beyond the program above, thread-crossing under the Raiser, the guard's `new` arm
+told apart from its `msActorCreatePid` arm, and any wall-time effect beyond the AN-47 measurements.
 
 Measured on candidates of `wt/unified-drc` (rtx, 2026-11-09, C, danger and Raiser; JS where the program has no
 `onDestroy`): corpus `unownedEdgeReadsItsTarget`, `unownedEdgeElements` and `unownedEdgeOutlivesItsTarget` (the stop),
