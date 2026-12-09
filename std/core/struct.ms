@@ -30,6 +30,9 @@ function setEndWrite<T>(s: Set<T>): void { if (!s.writing) { msMapFatal("concurr
 
 import { Iterator, IteratorResult } from "./array/iteratorBase";
 export { Iterator, IteratorResult, ZipMode, ZipOptions, peekable, toItems, Peekable, min, max, RangeOptions } from "./array/iteratorBase";
+export type Generator<T, TReturn = unknown, TNext = unknown> = Iterator<T>;
+export type IterableIterator<T, TReturn = unknown, TNext = unknown> = Iterator<T>;
+export type IteratorObject<T, TReturn = unknown, TNext = unknown> = Iterator<T>;
 
 // Array items iterator — standard library parity (items for openArray).
 // Arrays normally hit the fast path in iterableElemType and never need this.
