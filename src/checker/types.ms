@@ -543,8 +543,29 @@ export function getIteratorNextFnType(t: Type | null): Type | null {
 }
 
 export function getIteratorReturnFnType(t: Type | null): Type | null {
-	if (t == null || !isIterator(t)) return null;
+	if (t == null || !isGeneratorResult(t)) return null;
 	return getProperty(t, "return");
+}
+
+export function sendingIteratorSent(t: Type | null): Type | null {
+	if (t == null) return null;
+	const held = peelTransparentInstance(t);
+	if (held.kind != TypeKind.GenericInstance || getBuiltinKind(held) != BuiltinKind.SendingIterator) return null;
+	if (held.typeChildren.length != 2) throw new Error("internal: a SendingIterator instance lacks its sent type argument");
+	return held.typeChildren[1];
+}
+
+export function isGeneratorResult(t: Type | null): boolean {
+	return isIterator(t) || sendingIteratorSent(t) != null;
+}
+
+export function generatorYieldType(t: Type): Type | null {
+	return isIterator(t) ? getIteratorYieldType(t) : asyncIteratorYield(t);
+}
+
+export function generatorNextFnType(t: Type | null): Type | null {
+	if (t == null || !isGeneratorResult(t)) return null;
+	return getProperty(peelTransparentInstance(t), "next");
 }
 
 export function asyncIteratorYield(t: Type | null): Type | null {
