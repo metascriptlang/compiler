@@ -2494,7 +2494,7 @@ export function linkedFilesOf(tokens: string[], targetOs: string): string[] {
 }
 
 test "a library name stands for each file its linker tries in each directory given, and a library path for itself" {
-	const dir = `${cwd()}/out/test/linked files ${performance.now()}`;
+	const dir = join(cwd(), `out/test/linked files ${performance.now()}`);
 	ensureDir(dir);
 	const archive = `${dir}/libnative.a`;
 	assert writeFile(archive, "seven").ok;
