@@ -399,6 +399,7 @@ function envJobDrop(env: Ptr<void>): void {
 	msPromiseEnvFree(env);
 }
 
+@inline
 function envWatch(fut: Ptr<void>, output: Ptr<void>, fn: Ptr<void>, env: Ptr<void>, ops: Readonly<Ptr<FutureCbOps>>): void {
 	const cb = msActorStampIf({ fn: fn, env: env }, envJobDrop, output);
 	if (cb.env != env) msFutureEdgeAwait(output, fut);

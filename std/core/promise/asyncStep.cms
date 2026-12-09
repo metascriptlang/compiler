@@ -94,8 +94,7 @@ when (!wasm && !emcc) {
 
 	const ASYNC_CB_OPS: FutureCbOps = { drop: envDrop, trace: envTrace };
 
-	@checks(false)
-	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@inline @checks(false)
 	function asyncWatch(e: Ptr<AsyncCbEnv>, next: Ptr<void>, inActor: boolean): void {
 		let resume: Closure = { fn: asyncCb as Ptr<void>, env: e as Ptr<void> };
 		let held: Readonly<Ptr<FutureCbOps>> | null = ASYNC_CB_OPS as Ptr<FutureCbOps>;
