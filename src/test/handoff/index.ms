@@ -296,6 +296,7 @@ import "./iteratorMemberHint";
 import "./iterableSources";
 import "./iteratorTypeNames";
 import "./forAwait";
+import "./asyncGeneratorTypes";
 import "./listLiteralOverloads";
 import "./viewBorrows";
 import "./viewBorrowPaths";
