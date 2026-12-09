@@ -848,6 +848,7 @@ function rewriteReturns(node: Node, promiseType: Type | null, fnReturnInner: Typ
 		return;
 	}
 	mapChildren(node, (child: Node): Node => {
+		if (child == null) return child;
 		if (child.kind == NodeKind.ReturnStmt) return makeBlock(completeAndReturn(child, promiseType, fnReturnInner, retFutSym, ctx), child.location);
 		rewriteReturns(child, promiseType, fnReturnInner, retFutSym, ctx);
 		return child;
