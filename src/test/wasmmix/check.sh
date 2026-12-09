@@ -25,7 +25,9 @@ for unit in "${UNITS[@]}"; do
 	[ $rc -eq 0 ] || { red=1; grep -E '×|FAIL|^error' <<< "$out" | head -10; }
 done
 
-MSC="$MSC" "$HARNESS" run src/test/wasmmix/run.ms || red=1
+for mode in dev release danger; do
+	WASMMIX_MODE=$mode MSC="$MSC" "$HARNESS" run src/test/wasmmix/run.ms || red=1
+done
 
 [ $red -eq 0 ] && echo "js-wasm check: GREEN" || echo "js-wasm check: RED"
 exit $red

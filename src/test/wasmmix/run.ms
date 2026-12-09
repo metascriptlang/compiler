@@ -12,6 +12,7 @@
 //                                tree runs with mixed
 //   // @mixed-stderr: <substr> -> the mixed run's stderr has a line with it; a
 //                                program without it fails on a `msb leak:` line
+//   // @modes: <list>         -> only these of dev, release, danger run (default all)
 //   // @loads: <n>            -> n loads of the module (not available yet)
 //   // @ledger-balanced: <T>  -> the wasm half's DRC ledger row of T (of an
 //                                instance of generic T: its last row) has
@@ -21,6 +22,11 @@
 //
 //   MSC=./msc msc run src/test/wasmmix/run.ms
 //   WASMMIX_ONLY=scalars,callback  # select programs
+//   WASMMIX_MODE=release|danger    # build and run every msc call with that flag (default dev).
+//                                    Outside dev: no ledger hook, no @mixed-stderr or leak
+//                                    check, no MSB_LEAKS= foreign lines (dev-only diagnostics),
+//                                    and the " created at <file>:<line>" site is stripped from
+//                                    every output before comparing
 //
 // Columns: c = `msc run`; js = `build --target=js --wasm-placement=off` then
 // node; mixed = `build --target=js` then node, and the build must write
@@ -38,6 +44,8 @@ import {
 	hasLineWith,
 	hasLineStartingWith,
 	normalizeOutput,
+	stripSites,
+	MODES,
 	WasmmixSpec,
 } from "./spec";
 
@@ -51,6 +59,8 @@ const LEDGER_FLAGS = [
 ];
 const BROWSER =
 	env.get("WASMMIX_BROWSER") == "1" || env.get("WASMMIX_BROWSER") == "firefox";
+const MODE = (env.get("WASMMIX_MODE") ?? "") == "" ? "dev" : env.get("WASMMIX_MODE")!;
+const DEV = MODE == "dev";
 const TAIL_LINES: int32 = 12;
 
 function resolveMsc(): string {
@@ -62,6 +72,20 @@ function resolveMsc(): string {
 }
 
 const MSC = resolveMsc();
+
+if (!MODES.includes(MODE)) {
+	writeStderr(`wasmmix: unknown WASMMIX_MODE ${JSON.stringify(MODE)}, expected one of ${MODES.join(", ")}\n`);
+	exit(2);
+}
+
+function withMode(path: string, args: string[]): string[] {
+	if (DEV || path != MSC || (args[0] != "build" && args[0] != "run")) return args;
+	return [args[0], "--" + MODE, ...args.slice(1, args.length)];
+}
+
+function siteless(text: string): string {
+	return DEV ? text : stripSites(text);
+}
 
 function say(line: string): void {
 	writeStderr(line + "\n");
@@ -86,7 +110,7 @@ function tail(text: string): string {
 }
 
 function runProcess(label: string, path: string, args: string[]): Column {
-	const r = execFileResult(path, args);
+	const r = execFileResult(path, withMode(path, args));
 	if (!r.started) return failedColumn(label, `could not start ${path}`);
 	if (r.exitCode != 0 || r.signal != 0) {
 		const detail = `exit ${r.exitCode} signal ${r.signal}`;
@@ -147,7 +171,7 @@ function ledgerCount(row: string, key: string): string {
 }
 
 function ledgerProblems(spec: WasmmixSpec, mixed: Column): string[] {
-	if (!mixed.ok) return [];
+	if (!mixed.ok || !DEV) return [];
 	const problems: string[] = [];
 	const wants: string[][] = [
 		...spec.ledgerBalanced.map((t) => [t, "balanced"]),
@@ -171,20 +195,20 @@ function ledgerProblems(spec: WasmmixSpec, mixed: Column): string[] {
 function judge(spec: WasmmixSpec, cols: Column[]): string[] {
 	const problems: string[] = [];
 	if (cols.length == 0) return problems;
-	const expected = spec.hasStdout ? spec.stdout.join("\n") + "\n" : "";
+	const expected = spec.hasStdout ? siteless(spec.stdout.join("\n") + "\n") : "";
 	for (const c of cols) {
 		if (!c.ok) {
 			problems.push(`[${c.name}] ${c.detail}`);
 			continue;
 		}
 		if (!spec.hasStdout) continue;
-		const diff = describeDiff(expected, c.out);
+		const diff = describeDiff(expected, siteless(c.out));
 		if (diff != "") problems.push(`[${c.name}] differs from @stdout: ${diff}`);
 	}
 	const base = cols[0];
 	for (let i = 1; i < cols.length; i += 1) {
 		if (!base.ok || !cols[i].ok) continue;
-		const diff = describeDiff(base.out, cols[i].out);
+		const diff = describeDiff(siteless(base.out), siteless(cols[i].out));
 		if (diff == "") continue;
 		problems.push(`[${cols[i].name}] differs from [${base.name}]: ${diff}`);
 	}
@@ -192,7 +216,7 @@ function judge(spec: WasmmixSpec, cols: Column[]): string[] {
 }
 
 function stderrProblems(spec: WasmmixSpec, mixed: Column): string[] {
-	if (!mixed.ok) return [];
+	if (!mixed.ok || !DEV) return [];
 	const problems: string[] = [];
 	for (const want of spec.mixedStderr) {
 		if (hasLineWith(mixed.err, want)) continue;
@@ -216,7 +240,7 @@ function refusalProblems(
 	args: string[],
 ): string[] {
 	const problems: string[] = [];
-	const r = execFileResult(MSC, args);
+	const r = execFileResult(MSC, withMode(MSC, args));
 	const text = r.output + r.errorOutput;
 	if (r.exitCode == 0) {
 		const want = JSON.stringify(wants[0]);
@@ -261,6 +285,11 @@ function everyColumnErrorProblems(
 		.concat(refusalProblems(spec.errors, "tree", ["run", "--target=js", entry]));
 }
 
+function devOnlyFree(text: string): string {
+	if (DEV) return text;
+	return text.split("\n").filter((l) => !l.startsWith("MSB_LEAKS=")).join("\n");
+}
+
 function foreignProblems(
 	spec: WasmmixSpec,
 	driver: string,
@@ -268,11 +297,13 @@ function foreignProblems(
 ): string[] {
 	const foreign = runProcess("foreign", "node", [driver, bundle]);
 	if (!foreign.ok) return [`[foreign] ${foreign.detail}`];
-	const expected = spec.stdout.concat(spec.foreignStdout).join("\n") + "\n";
-	const diff = describeDiff(expected, foreign.out);
+	const expected = devOnlyFree(spec.stdout.concat(spec.foreignStdout).join("\n") + "\n");
+	const diff = describeDiff(siteless(expected), siteless(devOnlyFree(foreign.out)));
 	if (diff == "") return [];
 	return [`[foreign] differs from @stdout then @foreign-stdout: ${diff}`];
 }
+
+let skipped: int32 = 0;
 
 function runProgram(name: string): boolean {
 	const entry = PROG_DIR + name + "/main.ms";
@@ -280,6 +311,11 @@ function runProgram(name: string): boolean {
 	if (spec.unknown.length > 0) {
 		say(`  FAIL ${name} — unknown directive ${spec.unknown[0]}`);
 		return false;
+	}
+	if (!spec.modes.includes(MODE)) {
+		say(`  SKIP ${name} — not run in ${MODE} (@modes: ${spec.modes.join(", ")})`);
+		skipped += 1;
+		return true;
 	}
 	const problems: string[] = [];
 	if (spec.loads != 1) {
@@ -324,7 +360,7 @@ function runProgram(name: string): boolean {
 		}
 		for (const p of expectedErrorProblems(spec, dir, entry)) problems.push(p);
 	} else {
-		const ledger = spec.ledgerBalanced.length + spec.ledgerLeaks.length > 0;
+		const ledger = DEV && spec.ledgerBalanced.length + spec.ledgerLeaks.length > 0;
 		const mixed = buildAndRun(
 			"mixed",
 			entry,
@@ -382,7 +418,7 @@ function selectedPrograms(): string[] {
 	return names;
 }
 
-say(`wasmmix: compiler ${MSC}`);
+say(`wasmmix: compiler ${MSC}, mode ${MODE}`);
 const programs = selectedPrograms();
 let failed: int32 = 0;
 for (const name of programs) {
@@ -392,5 +428,6 @@ if (programs.length == 0) {
 	say("wasmmix: no program selected");
 	exit(2);
 }
-say(`wasmmix: ${programs.length - failed}/${programs.length} pass`);
+const skips = skipped > 0 ? ` (${skipped} skipped by @modes)` : "";
+say(`wasmmix: ${programs.length - failed}/${programs.length} pass${skips}`);
 if (failed > 0) exit(1);
