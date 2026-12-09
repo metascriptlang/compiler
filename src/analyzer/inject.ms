@@ -1013,7 +1013,7 @@ function destructiveMoveVar(srcExpr: Node, rcInfo: RcInfo, dctx: DrcContext): No
 	if (source.nodeType != null) tmpDecl.nodeType = source.nodeType;
 	tmpDecl.resolvedSym = tmpSym;
 	addPre(dctx, tmpDecl);
-	if (isVar) releaseConsumedHoistedTemp(srcExpr.resolvedSym, dctx);
+	if (isVar && releaseConsumedHoistedTemp(srcExpr.resolvedSym, dctx)) return makeIdentResolved(tmpSym, loc);
 	const sourceRc = ownRcOrDest(isVar ? srcExpr.resolvedSym!.symbolType : source.nodeType, rcInfo, dctx);
 	addPre(dctx, isVar ? makeWasMovedCall(srcExpr.resolvedSym!, sourceRc, loc) : makeWasMovedOnExpr(cloneNodeKeepSem(source), sourceRc, loc));
 	return makeIdentResolved(tmpSym, loc);
@@ -1021,12 +1021,13 @@ function destructiveMoveVar(srcExpr: Node, rcInfo: RcInfo, dctx: DrcContext): No
 
 // A raising call's result bound to `__call_N` and moved by the statement right after it is never held
 // across another raise point, so nothing is left to destroy: the reference builds it into the sink.
-function releaseConsumedHoistedTemp(sym: Symbol | null, dctx: DrcContext): void {
-	if (sym == null || !hasFlag(sym, SymbolFlag.HoistedCall) || dctx.currentStmtIdx < 1) return;
+function releaseConsumedHoistedTemp(sym: Symbol | null, dctx: DrcContext): boolean {
+	if (sym == null || !hasFlag(sym, SymbolFlag.HoistedCall) || dctx.currentStmtIdx < 1) return false;
 	const before = dctx.currentStmtList[dctx.currentStmtIdx - 1];
-	if (before.kind != NodeKind.VariableDecl || before.resolvedSym != sym) return;
+	if (before.kind != NodeKind.VariableDecl || before.resolvedSym != sym) return false;
 	const vi = findVarInfoInContext(dctx, sym);
 	if (vi != null) vi.rcInfo = noRcInfo();
+	return true;
 }
 
 function isTempNoScopeDestroys(sym: Symbol, dctx: DrcContext): boolean {
