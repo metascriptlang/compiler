@@ -705,14 +705,25 @@ directory of each dynamic library the executable links, transitively, in front o
 `PATH`. A dynamic `library({ from })` names a prebuilt shared library: it is linked by path with the
 same rpath and installed under its basename, and no soname is set because msc did not build it.
 
-Module init is the author's, as in `docs/BARE.md`: an executable that links the library gets no
-init of the library's modules. Measured with a library whose exported function returns a module
-`let` set by a non-constant call: the executable printed `0` for both linkages. Calling the entry
-module's two init functions first, declared `extern` with the names `nm` shows (`libOms__DatInit000`
-and `libOms__Init000` for `lib.ms`), printed `42` for both; a C host that `dlopen`s the dynamic
-library and calls its `MsMain` read `42` too. The mangled name follows the module's path under the
-project root, so read it from `nm`; it was measured for a library with no `build.ms` above it.
-Calling `MsMain` from a MetaScript executable was not run: the executable has its own `MsMain`.
+Module init belongs to the library. A dynamic library initialises itself when the loader maps it
+(a constructor off Windows, `DllMain` on `DLL_PROCESS_ATTACH` on Windows), so an executable that
+links it reads the library's module state already set: a library whose `lib.ms` imports a module
+that prints `second ran`, prints `lib ran` and returns `42` from `libGet` gave, before the change,
+`exe` / `1` (the executable's `MsMain` and the library's own were the same name, and no init ran),
+and gives `second ran` / `lib ran` / `exe` / `42` after it (Linux rtx, with a candidate of this
+change; the macOS run of the same pin matches). A C host that `dlopen`s it prints
+`second ran` / `lib ran` / `loaded` / `42`, and one that also calls `MsMain` prints the same: the
+module inits are guarded, so a second `MsMain` runs nothing again. A static library has no loader,
+so its host calls one function; `--main-prefix=<p>` (the reference's `--nimMainPrefix`) names it
+`<p>MsMain` (and `<p>MsDestroyGlobals`), so it cannot be the executable's own `MsMain`. An
+executable linking `lib.a` built `--main-prefix=lib` printed `exe,0` with no call and
+`exe,second ran,lib ran,42` after `libMsMain()` (called twice). A library node passes no prefix: the
+graph has no field for an `msc` option, and Zig's `Compile` has none either, so a prefixed archive is built by
+hand with `msc build --app=staticlib --main-prefix=<p>`. A library's `cmdCount`, `cmdLine`,
+`gEnv` and `msProgramResult` are weak definitions, because the prefixed entry pulls the library's
+dispatcher into the executable's link, which defines them too. Targets with no loader (`wasm`,
+`emcc`, `bare`, `solana`) and the mobile hosts that own the entry (`ios`, `android`) get no load-time
+init: their host calls `MsMain`. The `DllMain` branch is written and not run.
 
 Measured 2026-12-09 on rtx (Linux x86_64) and m1m (macOS arm64) with a candidate of this change,
 the cases of `dynamicLibraryChecks` in `src/test/projectConfigCommands.ms` (`--dynamic-library`).

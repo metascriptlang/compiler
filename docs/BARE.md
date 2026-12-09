@@ -86,6 +86,14 @@ Why each part is needed, and why no compiler patch is:
 
 #### Init chain — and why you should not call `MsMain()`
 
+A native shared library (`--app=lib` on linux, macos, freebsd or windows) needs none of this: it
+runs `MsMain`'s body itself when the loader maps it, through a constructor (`DllMain` on Windows),
+and a host that also calls `MsMain` runs nothing a second time, because each module init is
+guarded. A static library (`--app=staticlib`) has no loader: the host calls `MsMain()`, or
+`<p>MsMain()` when it was built with `--main-prefix=<p>`. The rest of this section is the targets
+whose host owns the entry (`emcc`, `wasm`, `bare`, `solana`, `ios`, `android`), which get no
+load-time init. Measured output is in `docs/PACKAGE.md` §A dynamic library node.
+
 With `--no-entry` nothing calls `main`, so the init chain never runs on its own. Bind it to whatever entry the host does call — for SpacetimeDB, an export matching its `__preinit__*` scan.
 
 **What `MsMain()` actually is** (`src/codegen/c/index.ms`): `MsPreMainInner()` → every **alive module's** `__DatInit000()`; `MsMainInner()` → every alive module's `__Init000()`; then `msTestErrorFlag()`, and `msOrcCollect()` only in a build with the DRC ledger (`-DMS_DRC_LEDGER`), since exit leaves garbage cycles uncollected. It is not "initialize me", it is "initialize the entire program".
