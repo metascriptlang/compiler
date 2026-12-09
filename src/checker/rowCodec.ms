@@ -1438,6 +1438,8 @@ function wellKnownIndex(known: HashMap<Type, int32>, t: Type): int32 {
 // ===== Object rows: reader =====
 
 export class RowReader {
+	deferNodes: boolean = false;
+	nodeRowAt: int32[] = [];
 	homes: HomeTable | null = null;
 	missing: string = "";
 	typeNames: string[] = [];
@@ -1494,6 +1496,48 @@ export class RowReader {
 	frames: InlineFrame[] = [];
 	badNode: int32 = -1;
 	placeholder: NodeData = { nullPlaceholder: true } as NodeData;
+}
+
+// A node row, read where the pack is at its first field; a reader that defers its nodes reads each row here when the tree is wanted.
+export function readNodeRow(this a: RowReader, rd: PackReader): boolean {
+	rd.skip();
+	const kind = rd.dec() as NodeKind;
+	const flags = rd.uint() as BitSet<NodeFlag>;
+	const line = rd.dec();
+	const column = rd.dec();
+	const endLine = rd.dec();
+	const endColumn = rd.dec();
+	const n = createNodeAt(kind, a.placeholder, makeLocRange(line, column, endLine, endColumn));
+	n.flags = flags;
+	a.nodeTypeRef.push(rd.dec());
+	a.nodeSymRef.push(rd.dec());
+	a.nodeTeRef.push(rd.dec());
+	a.nodeTesIdx.push(rd.nullableInts());
+	n.paramLocations = rd.nullableLocs();
+	n.typeArg = unescapeP(rd.str());
+	n.variantSlot = rd.dec();
+	a.nodePssIdx.push(rd.nullableInts());
+	a.nodeBesIdx.push(rd.nullableInts());
+	a.nodeDefaultsIdx.push(rd.nullableInts());
+	a.nodeTypeAstRef.push(rd.dec());
+	a.nodePayloadPos.push(rd.last == 9 ? rd.pos : -1);
+	rd.endRow();
+	a.nodes.push(n);
+	return true;
+}
+
+// The nodes a reader deferred, read from the rows it passed over and linked; false when a row does not read or link.
+export function materializeNodes(this a: RowReader, rd: PackReader): boolean {
+	if (!a.deferNodes) return true;
+	a.deferNodes = false;
+	for (const at of a.nodeRowAt) {
+		rd.pos = at;
+		rd.last = 9;
+		a.readNodeRow(rd);
+		if (rd.bad) return false;
+	}
+	a.nodeRowAt = [];
+	return a.linkNodes(rd);
 }
 
 export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): boolean {
@@ -1556,32 +1600,12 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 		rd.endRow();
 		return true;
 	}
-	if (tag == 78) {
-		rd.skip();
-		const kind = rd.dec() as NodeKind;
-		const flags = rd.uint() as BitSet<NodeFlag>;
-		const line = rd.dec();
-		const column = rd.dec();
-		const endLine = rd.dec();
-		const endColumn = rd.dec();
-		const n = createNodeAt(kind, a.placeholder, makeLocRange(line, column, endLine, endColumn));
-		n.flags = flags;
-		a.nodeTypeRef.push(rd.dec());
-		a.nodeSymRef.push(rd.dec());
-		a.nodeTeRef.push(rd.dec());
-		a.nodeTesIdx.push(rd.nullableInts());
-		n.paramLocations = rd.nullableLocs();
-		n.typeArg = unescapeP(rd.str());
-		n.variantSlot = rd.dec();
-		a.nodePssIdx.push(rd.nullableInts());
-		a.nodeBesIdx.push(rd.nullableInts());
-		a.nodeDefaultsIdx.push(rd.nullableInts());
-		a.nodeTypeAstRef.push(rd.dec());
-		a.nodePayloadPos.push(rd.last == 9 ? rd.pos : -1);
+	if (tag == 78 && a.deferNodes) {
+		a.nodeRowAt.push(rd.pos);
 		rd.endRow();
-		a.nodes.push(n);
 		return true;
 	}
+	if (tag == 78) return a.readNodeRow(rd);
 	if (tag == 83) {
 		if (a.symNames.length != 0) rd.bad = true;
 		rd.skip();
@@ -1672,6 +1696,7 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 	const types = a.types;
 	const syms = a.syms;
 	const nodes = a.nodes;
+	const nodeCount = a.deferNodes ? a.nodeRowAt.length : nodes.length;
 	for (let i = 0; i < a.typeWellKnown.length; i += 1) {
 		if (a.typeWellKnown[i] >= 0) continue;
 		const t = a.shellOfType.get(types[i]) ?? types[i];
@@ -1704,10 +1729,10 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 		const subs = a.symSubclassesIdx[i];
 		if (!refsFit(a.symOverloadIdx[i], syms.length, false) || !refsFit(a.symStaticIdx[i], syms.length, false)
 			|| !refsFit(a.symTypeParamsIdx[i], types.length, false) || !refsFit(args, types.length, false)
-			|| !refsFit(params, types.length, false) || !refsFit(subs, types.length, false) || !refsFit(a.symDpIdx[i], nodes.length, true)
-			|| !refsFit(a.symMetaValuesIdx[i], nodes.length, true)) return false;
+			|| !refsFit(params, types.length, false) || !refsFit(subs, types.length, false) || !refsFit(a.symDpIdx[i], nodeCount, true)
+			|| !refsFit(a.symMetaValuesIdx[i], nodeCount, true)) return false;
 		for (const row of a.symFieldDecoratorsIdx[i]) {
-			if (!refsFit(row, nodes.length, true)) return false;
+			if (!refsFit(row, nodeCount, true)) return false;
 		}
 		s.overloads = symsAt(a.symOverloadIdx[i], syms);
 		s.staticFields = symsAt(a.symStaticIdx[i], syms);

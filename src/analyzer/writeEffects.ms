@@ -255,6 +255,40 @@ function unitDecls(program: Node): Node[] {
 }
 
 export function noteUnitDecls(tables: WriteSummaries, unit: string, program: Node): void {
+	const decls = unitDecls(program);
+	noteUnitDeclSymbols(tables, unit, decls.map((decl: Node): Symbol => decl.resolvedSym!), unitOwnerSymbols(program));
+	for (const decl of decls) tables.routineDecls.decls.set(decl.resolvedSym!, decl);
+}
+
+// A unit noted by the symbols its stored unit lists gains its declaration nodes when its tree is decoded; the unit each routine belongs to, and so the symbol each key names, stay as noted.
+export function noteUnitDeclNodes(tables: WriteSummaries, unit: string, program: Node): void {
+	const noted = tables.routineDecls.unitRoutines.get(unit);
+	const listed = new HashSet<Symbol>();
+	if (noted != null) for (const sym of noted) listed.add(sym);
+	for (const decl of unitDecls(program)) {
+		if (!listed.has(decl.resolvedSym!)) throw new Error(`internal: the tree of ${unit} declares '${decl.resolvedSym!.name}', which the routines noted for it from its stored unit do not hold`);
+		tables.routineDecls.decls.set(decl.resolvedSym!, decl);
+	}
+}
+
+// The routines and owner types a unit's tree declares at its top, in the order its statements give them: what `noteUnitDecls` notes of a tree other than its declaration nodes.
+export function unitDeclSymbols(program: Node): Symbol[][] {
+	return [unitDecls(program).map((decl: Node): Symbol => decl.resolvedSym!), unitOwnerSymbols(program)];
+}
+
+function unitOwnerSymbols(program: Node): Symbol[] {
+	const owners: Symbol[] = [];
+	for (const stmt of (program.data as ProgramData).programStmts) {
+		let decl = unpackDecl(stmt);
+		if (decl != null && decl.kind == NodeKind.ExportDecl) decl = unpackDecl((decl.data as ExportDeclData).exportedDecl);
+		const sym = decl != null ? decl.resolvedSym : null;
+		if (sym != null && OWNER_KINDS.includes(sym.symbolKind)) owners.push(sym);
+	}
+	return owners;
+}
+
+// A unit whose tree is not decoded is noted by the symbols its stored unit lists: which unit owns each routine, without its declaration node, which no other unit reads in the unit build.
+export function noteUnitDeclSymbols(tables: WriteSummaries, unit: string, routines: Symbol[], owners: Symbol[]): void {
 	const decls = tables.routineDecls;
 	tables.envStores.delete(unit);
 	const previous = decls.unitRoutines.get(unit);
@@ -264,21 +298,11 @@ export function noteUnitDecls(tables: WriteSummaries, unit: string, program: Nod
 			decls.routineUnits.delete(sym);
 		}
 	}
-	const syms: Symbol[] = [];
-	for (const decl of unitDecls(program)) {
-		decls.decls.set(decl.resolvedSym!, decl);
-		decls.routineUnits.set(decl.resolvedSym!, unit);
-		syms.push(decl.resolvedSym!);
-	}
-	decls.unitRoutines.set(unit, syms);
+	for (const sym of routines) decls.routineUnits.set(sym, unit);
+	decls.unitRoutines.set(unit, routines);
 	if (tables.reloadableUnits.length == 0) return;
-	for (const sym of syms) tables.unkeyedSyms.push(sym);
-	for (const stmt of (program.data as ProgramData).programStmts) {
-		let decl = unpackDecl(stmt);
-		if (decl != null && decl.kind == NodeKind.ExportDecl) decl = unpackDecl((decl.data as ExportDeclData).exportedDecl);
-		const sym = decl != null ? decl.resolvedSym : null;
-		if (sym != null && OWNER_KINDS.includes(sym.symbolKind)) tables.unkeyedTypes.push(sym);
-	}
+	for (const sym of routines) tables.unkeyedSyms.push(sym);
+	for (const sym of owners) tables.unkeyedTypes.push(sym);
 }
 
 const OWNER_KINDS = [SymbolKind.Class, SymbolKind.Actor, SymbolKind.Interface, SymbolKind.Struct, SymbolKind.Enum];
@@ -2272,6 +2296,11 @@ function publishedValuesOf(w: WriteEffects, facts: UnitFacts): HashMap<string, s
 		values.set(`returnedStorage\t${key}`, storageText(w, facts.storage.get(sym) ?? null));
 	}
 	return values;
+}
+
+// The routine of a key among the top-level declarations of every unit noted so far, for rows a unit stores naming another unit's routine.
+export function routineOfKey(tables: WriteSummaries, key: string): Symbol | null {
+	return declOfKey(tables, key, false);
 }
 
 function declOfKey(tables: WriteSummaries, key: string, owner: boolean): Symbol | null {
@@ -4397,14 +4426,62 @@ function settleEdgeReads(unitRows: string[][], typeOf: HashMap<string, Type>): T
 	return reads;
 }
 
-export function noteProgramEdgeReads(tables: WriteSummaries, trees: Node[], unitPaths: string[] = []): void {
+// A unit whose tree this build holds unchanged, standing in the walk by the edge-read and written-field rows its stored unit holds; `types` are the types its rows can name.
+export class StoodTypes {
+	edgeReads: string[] = [];
+	writtenFields: string[] = [];
+	types: Type[] = [];
+	keyed: HashMap<string, Type> | null = null;
+	others: (key: string) => Type | null = (key: string): Type | null => null;
+}
+
+// A row names a type its unit holds, or one another unit holds, which the walked units of this pass or the build's other units give.
+function stoodType(s: StoodTypes, unit: int32, key: string, walked: HashMap<string, Type | null>): Type | null {
+	if (key == "-") return null;
+	if (s.keyed == null) {
+		const keyed = new HashMap<string, Type>();
+		for (const t of s.types) {
+			const k = lowerTypeKey(t);
+			if (!keyed.has(k)) keyed.set(k, t);
+		}
+		s.keyed = keyed;
+	}
+	const t = s.keyed!.get(key) ?? walked.get(key) ?? s.others(key);
+	if (t == null) throw new Error(`internal: the stored rows of unit ${unit} name the type '${key}', which its stage-T unit does not hold`);
+	return t;
+}
+
+// The program's edge reads and written fields by key, for the oracle that compares a build whose units stand by their rows with the walk of every tree.
+export function programFactKeys(tables: WriteSummaries): string[] {
+	const lines: string[] = [];
+	for (const t of tables.programEdgeReads ?? []) lines.push(`E\t${lowerTypeKey(t)}`);
+	if (tables.programWrittenFields != null) tables.programWrittenFields!.forEach((holders: (Type | null)[], field: string): void => { for (const h of holders) lines.push(`W\t${field}\t${lowerTypeKey(h)}`); });
+	lines.sort();
+	const distinct: string[] = [];
+	for (const line of lines) if (distinct.length == 0 || distinct[distinct.length - 1] != line) distinct.push(line);
+	return distinct;
+}
+
+export function noteProgramEdgeReads(tables: WriteSummaries, trees: Node[], unitPaths: string[] = [], stood: (StoodTypes | null)[] = []): void {
 	const fromRows = settleFromRows();
 	const found = new HashSet<Type>();
 	const reads: Type[] = [];
 	const unitRows: string[][] = [];
 	const typeOf = new HashMap<string, Type>();
+	const walkedTypes = new HashMap<string, Type | null>();
+	const walkedReads: (Type[] | null)[] = [];
 	for (let unit = 0; unit < trees.length; unit += 1) {
+		if (stood.length > 0 && stood[unit] != null) {
+			walkedReads.push(null);
+			continue;
+		}
 		const own = unitEdgeReads(trees[unit]);
+		if (stood.length > 0) for (const t of own) walkedTypes.set(lowerTypeKey(t), t);
+		walkedReads.push(own);
+	}
+	for (let unit = 0; unit < trees.length; unit += 1) {
+		const standing = stood.length > 0 ? stood[unit] : null;
+		const own = standing != null ? standing.edgeReads.map((key: string): Type => stoodType(standing, unit as int32, key, walkedTypes)!) : walkedReads[unit]!;
 		if (fromRows || (lowerRowsOn() && unitPaths.length == trees.length)) {
 			const keys = own.map((t: Type): string => lowerTypeKey(t));
 			for (let i = 0; i < own.length; i += 1) if (!typeOf.has(keys[i])) typeOf.set(keys[i], own[i]);
@@ -4473,13 +4550,28 @@ function settleWrittenFields(unitRows: string[][], typeOf: HashMap<string, Type 
 	return written;
 }
 
-export function noteProgramWrittenFields(tables: WriteSummaries, trees: Node[], unitPaths: string[] = []): void {
+export function noteProgramWrittenFields(tables: WriteSummaries, trees: Node[], unitPaths: string[] = [], stood: (StoodTypes | null)[] = []): void {
 	const fromRows = settleFromRows();
 	const written = new HashMap<string, (Type | null)[]>();
 	const unitRows: string[][] = [];
 	const typeOf = new HashMap<string, Type | null>();
+	const walkedTypes = new HashMap<string, Type | null>();
+	const walkedWrites: (FieldWrite[] | null)[] = [];
 	for (let unit = 0; unit < trees.length; unit += 1) {
+		if (stood.length > 0 && stood[unit] != null) {
+			walkedWrites.push(null);
+			continue;
+		}
 		const own = unitWrittenFields(trees[unit]);
+		if (stood.length > 0) for (const write of own) walkedTypes.set(lowerTypeKey(write.holder), write.holder);
+		walkedWrites.push(own);
+	}
+	for (let unit = 0; unit < trees.length; unit += 1) {
+		const standing = stood.length > 0 ? stood[unit] : null;
+		const own = standing != null ? standing.writtenFields.map((row: string): FieldWrite => {
+			const at = row.indexOf("\t");
+			return { field: row.substring(0, at), holder: stoodType(standing, unit as int32, row.substring(at + 1), walkedTypes) };
+		}) : walkedWrites[unit]!;
 		if (fromRows || (lowerRowsOn() && unitPaths.length == trees.length)) {
 			const rows = own.map((write: FieldWrite): string => `${write.field}\t${lowerTypeKey(write.holder)}`).sort();
 			for (const write of own) {

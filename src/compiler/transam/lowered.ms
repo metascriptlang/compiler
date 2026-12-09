@@ -3,7 +3,7 @@ import { Node, NodeKind, Symbol, Type, TypeFlag, TypeKind, InlineFrame } from ".
 import { CheckerContext, moduleItemPaths, moduleItemId, mapMintRowPaths } from "../../checker/context";
 import { identName, getIdentId } from "../../checker/idents";
 import { wellKnownTypes, isNominalKind, isReadonlyView, isPlainWrapper } from "../../checker/types";
-import { RowWriter, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, settleOwnTypes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome, copyLinkedSym, copyLinkedType } from "../../checker/rowCodec";
+import { RowWriter, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, materializeNodes, settleOwnTypes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome, copyLinkedSym, copyLinkedType } from "../../checker/rowCodec";
 import {
 	UnitOut, UnitIn,
 	begin, end, putInt, putText, putIntList, putNode,
@@ -22,7 +22,7 @@ import { isAbsolute } from "std/fs/path";
 import { ModuleError, ErrorSeverity } from "../../module/graph";
 import { HeldNote, heldNoteMark, heldNotesFrom, maybeMark, duVariantMark, duVariantsFrom } from "../../checker/types";
 import { forEachChild } from "../../ast/visitor";
-import { ContractClaim, FactClaim, StoragePath } from "../../analyzer/writeEffects";
+import { ContractClaim, FactClaim, StoragePath, unitDeclSymbols } from "../../analyzer/writeEffects";
 import { hookScanMark, hookChangeMark, localGenericCount } from "../../checker/instantiate";
 import { DispatchRegistry, defaultsMark, routineFlagTextMark, routineFlagTextKeysFrom, dispatchRegistryVersion, mintJournalOpen, mintJournalTake } from "../../checker/context";
 import { routineFlagMark, hasFlag, hasSymbolKey, symbolKey, SymbolFlag } from "../../checker/symbol";
@@ -664,6 +664,13 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 	o.begin("p");
 	o.putNode(tree);
 	o.end();
+	if (stageT) {
+		const top = unitDeclSymbols(tree);
+		o.begin("j");
+		o.putIntList(top[0].map((sym: Symbol): int32 => o.w.idxSym(sym)));
+		o.putIntList(top[1].map((sym: Symbol): int32 => o.w.idxSym(sym)));
+		o.end();
+	}
 	flowStop(stageT ? "enc.t.tree" : "enc.a.tree", fEnc);
 	fEnc = flowStart();
 	if (pub != null) putPub(o, pub);
@@ -1401,6 +1408,14 @@ export class OpenUnit {
 	claimedTypeNames: string[] = [];
 	declPairs: int32[] = [];
 	root: Node = null as unknown as Node;
+	deferred: boolean = false;
+	applied: boolean = false;
+	rootAt: int32 = -1;
+	offerAt: int32[] = [];
+	offerKinds: int32[] = [];
+	topRoutines: int32[] | null = null;
+	topOwners: int32[] | null = null;
+	decodedFor: string = "";
 	adoptSym: int32[] = [];
 	adoptSymShell: Symbol[] = [];
 	adoptType: int32[] = [];
@@ -1542,7 +1557,7 @@ export function probeLoweredUnits(dir: string, mods: LoweredToLoad[], config: st
 	return out;
 }
 
-function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: CheckerContext, reg: LoweredHomes, stageT: boolean, full: boolean = false): OpenUnit {
+function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: CheckerContext, reg: LoweredHomes, stageT: boolean, full: boolean = false, defer: boolean = false): OpenUnit {
 	const p = new OpenUnit();
 	p.stageT = stageT;
 	p.modPath = modPath;
@@ -1554,6 +1569,8 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 	u.rd.pos = headerEnd;
 	u.objs.homes = reg.homes;
 	u.objs.lowered = true;
+	u.objs.deferNodes = defer;
+	p.deferred = defer;
 	let tag = u.rd.startRow();
 	while (tag >= 0 && u.objs.readObjectRow(tag, u.rd)) {
 		if (u.rd.bad) throw new Error(`internal: lowered unit of ${modPath} has a malformed object row`);
@@ -1588,9 +1605,17 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 		u.close();
 	}
 	if (u.problem == "" && u.row("p")) {
-		const root = u.getNode();
+		if (defer) p.rootAt = u.getI32();
+		else {
+			const root = u.getNode();
+			if (root != null) p.root = root;
+		}
 		u.close();
-		if (root != null) p.root = root;
+	}
+	if (stageT && u.problem == "" && u.row("j")) {
+		p.topRoutines = u.getIntList();
+		p.topOwners = u.getIntList();
+		u.close();
 	}
 	if (u.problem == "" && u.row("o")) {
 		const n = u.getCount();
@@ -1636,12 +1661,18 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			if (!u.row("H")) break;
 			const kind = u.getI32();
 			const key = u.getText();
-			const body = u.getNode();
+			const at = defer ? u.getI32() : -1;
+			const body = defer ? null : u.getNode();
 			const digest = u.getText();
 			u.close();
-			if (kind < 0 || kind > 2 || body == null) throw new Error(`internal: lowered unit of ${modPath} offers '${key}' as kind ${kind}`);
+			if (kind < 0 || kind > 2 || (body == null && at < 0)) throw new Error(`internal: lowered unit of ${modPath} offers '${key}' as kind ${kind}`);
 			p.offers.keys[kind].push(key);
-			p.offers.bodies[kind].push(body);
+			p.offers.digests[kind].push(digest);
+			if (body != null) p.offers.bodies[kind].push(body);
+			else {
+				p.offerAt.push(at);
+				p.offerKinds.push(kind);
+			}
 			p.offerDigests.push(digest);
 		}
 	}
@@ -1753,7 +1784,7 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 		itemPaths = u.getTexts().map(loadedPath);
 		u.close();
 	}
-	if (u.problem != "" || p.root == null) throw new Error(`internal: lowered unit of ${modPath} cannot be read: ${u.problem != "" ? u.problem : "no root"}`);
+	if (u.problem != "" || (p.root == null && p.rootAt < 0)) throw new Error(`internal: lowered unit of ${modPath} cannot be read: ${u.problem != "" ? u.problem : "no root"}`);
 	const syms = u.objs.syms;
 	const types = u.objs.types;
 	for (const s of syms) if (s.itemModule >= 0 && s.itemModule < itemPaths.length) s.itemModule = moduleItemId(itemPaths[s.itemModule]);
@@ -1867,6 +1898,7 @@ function linkUnit(p: OpenUnit, reg: LoweredHomes): void {
 	const u = p.u;
 	missingNames(modPath, u, reg);
 	if (!u.objs.linkTypesAndSymbols()) throw new Error(`internal: lowered unit of ${modPath}: a type or symbol row does not link${u.objs.missing != "" ? ` (${u.objs.missing})` : ""}`);
+	if (u.objs.deferNodes) return;
 	if (!u.objs.linkNodes(u.rd)) throw new Error(`internal: lowered unit of ${modPath}: a node row does not link (first bad: node ${u.objs.badNode} of kind ${u.objs.badNode >= 0 ? u.objs.nodes[u.objs.badNode].kind.toString() : "?"})`);
 }
 
@@ -1929,8 +1961,9 @@ function applyUnit(p: OpenUnit): void {
 			if (s.declNode != null && s.declNode.kind != n.kind) s.declNode = n;
 		}
 	}
-	if (p.stageT) for (let k = 0; k + 1 < p.declPairs.length; k += 2) syms[p.declPairs[k]].declNode = u.objs.nodes[p.declPairs[k + 1]];
+	if (p.stageT && !p.deferred) for (let k = 0; k + 1 < p.declPairs.length; k += 2) syms[p.declPairs[k]].declNode = u.objs.nodes[p.declPairs[k + 1]];
 	restoreNameIds(p);
+	p.applied = true;
 }
 
 // A symbol of the unit that this build did not hold gets the name id of its text; one it held must already have that id.
@@ -1968,6 +2001,7 @@ function unitPub(p: OpenUnit): LoadedLowered {
 	let at = 0;
 	for (let kind = 0; kind < 3; kind += 1) {
 		for (let i = 0; i < p.offers.keys[kind].length; i += 1) {
+			if (p.offers.decode != null) break;
 			if (lowerNodeDigest(p.offers.bodies[kind][i]) != p.offerDigests[at]) throw new Error(`internal: lowered unit of ${modPath} reads the offered body '${p.offers.keys[kind][i]}' back as another tree`);
 			at += 1;
 		}
@@ -2249,8 +2283,38 @@ export function probeStageT(dir: string, modPath: string, expected: LoweredGuard
 	return probe;
 }
 
-export function openStageT(probe: UnitProbe, modPath: string, ctx: CheckerContext, reg: LoweredHomes): OpenUnit {
-	const p = parseUnit(probe.text, probe.headerEnd, modPath, ctx, reg, true);
+// The symbols a unit whose tree is not decoded lists as its top-level routines and owner types, or null when its stored unit does not list them.
+export function deferredTopSymbols(p: OpenUnit): Symbol[][] | null {
+	if (p.topRoutines == null || p.topOwners == null) return null;
+	const syms = p.u.objs.syms;
+	const at = (k: int32): Symbol => {
+		if (k < 0 || k >= syms.length) throw new Error(`internal: lowered unit of ${p.modPath} lists a top-level declaration outside it`);
+		return syms[k];
+	};
+	return [p.topRoutines!.map(at), p.topOwners!.map(at)];
+}
+
+// The unit's tree, decoded when first wanted: its node rows are read and linked, the declarations its symbols name are set, and its offered bodies are taken. True when this call decoded it.
+export function materializeStageT(p: OpenUnit): boolean {
+	if (!p.deferred) return false;
+	const u = p.u;
+	if (!u.objs.materializeNodes(u.rd)) throw new Error(`internal: lowered unit of ${p.modPath}: a node row does not link when its tree is wanted (first bad: node ${u.objs.badNode})`);
+	const nodes = u.objs.nodes;
+	if (p.rootAt < 0 || p.rootAt >= nodes.length) throw new Error(`internal: lowered unit of ${p.modPath} roots its tree outside it`);
+	p.root = nodes[p.rootAt];
+	for (let i = 0; i < p.offerAt.length; i += 1) {
+		if (p.offerAt[i] < 0 || p.offerAt[i] >= nodes.length) throw new Error(`internal: lowered unit of ${p.modPath} offers a body outside it`);
+		const body = nodes[p.offerAt[i]];
+		if (lowerNodeDigest(body) != p.offerDigests[i]) throw new Error(`internal: lowered unit of ${p.modPath} reads the offered body at node ${p.offerAt[i]} back as another tree`);
+		p.offers.bodies[p.offerKinds[i]].push(body);
+	}
+	p.deferred = false;
+	if (p.applied) for (let k = 0; k + 1 < p.declPairs.length; k += 2) u.objs.syms[p.declPairs[k]].declNode = nodes[p.declPairs[k + 1]];
+	return true;
+}
+
+export function openStageT(probe: UnitProbe, modPath: string, ctx: CheckerContext, reg: LoweredHomes, defer: boolean = false): OpenUnit {
+	const p = parseUnit(probe.text, probe.headerEnd, modPath, ctx, reg, true, false, defer);
 	for (const row of probe.late) {
 		p.lateAt.push(parseInt(row[0]) as int32);
 		const flags: int32[] = [];
@@ -2258,6 +2322,13 @@ export function openStageT(probe: UnitProbe, modPath: string, ctx: CheckerContex
 		p.lateFlags.push(flags);
 	}
 	linkUnit(p, reg);
+	if (p.deferred && p.topRoutines == null) {
+		materializeStageT(p);
+		p.decodedFor = "no top-level list";
+	}
+	if (p.deferred && p.offerAt.length > 0) p.offers.decode = (): void => {
+		if (materializeStageT(p)) p.decodedFor = "offers";
+	};
 	return p;
 }
 

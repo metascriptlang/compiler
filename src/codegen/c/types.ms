@@ -489,6 +489,15 @@ export function opMergeWinner(sym: Symbol): Symbol {
 	return mergedOps().get(key) ?? sym;
 }
 
+// The key `opKeyOfSym` gives each lifted symbol, for a pass that asks it of many symbols while no operation is lifted.
+export function opKeysOfSyms(): HashMap<Symbol, string> {
+	const keys = new HashMap<Symbol, string>();
+	for (const table of _opTables.values()) for (const [sym, key] of table.keyOfSym) if (!keys.has(sym)) keys.set(sym, key);
+	for (const [sym, key] of _opShared.keyOfSym) keys.set(sym, key);
+	for (const [sym, key] of _opKeyOfAny) keys.set(sym, key);
+	return keys;
+}
+
 export function opKeyOfSym(sym: Readonly<Symbol>): string | null {
 	const any = _opKeyOfAny.get(sym);
 	if (any != null) return any;

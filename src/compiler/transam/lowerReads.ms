@@ -374,7 +374,7 @@ export function lowerSymKey(sym: Symbol | null): string {
 	return key;
 }
 
-function keyIsFixed(sym: Readonly<Symbol>): boolean {
+export function keyIsFixed(sym: Readonly<Symbol>): boolean {
 	if (sym.typeParamOwner != null) return keyIsFixed(sym.typeParamOwner);
 	return hasSymbolKey(sym) && sym.instantiatedFrom == null;
 }
@@ -459,7 +459,34 @@ export function noteCalleeSinkFormals(call: Node, formals: readonly Unowned<Type
 		if (impl != null && impl.symbolType != null) callee = impl;
 	}
 	if (_current == "" || callee.modulePath == _current) return;
-	recordLowerRead(callee.modulePath, "sinkFormals", lowerSymKey(callee), sinkFormalsText(formals));
+	noteCalleeFormals(callee, formals);
+}
+
+let _calleeKeys: string[] | null = null;
+let _formalsRows: string[] | null = null;
+
+// The callees whose formals a routine's walk reads, by key, so a unit that stands by its rows takes the same reads at the same point; a local's or a field's is answered without a fact.
+export function captureCalleeKeys(into: string[] | null): void {
+	_calleeKeys = into;
+}
+
+// Every sink-formals read taken while set, as `module key formals`, for the oracle that compares a pass standing on rows with the walk.
+export function captureSinkFormalsRows(into: string[] | null): void {
+	_formalsRows = into;
+}
+
+function noteCalleeFormals(callee: Symbol, formals: readonly Unowned<Type>[]): void {
+	const key = lowerSymKey(callee);
+	const text = sinkFormalsText(formals);
+	if (_calleeKeys != null && !key.startsWith("L:") && !key.startsWith("field:")) _calleeKeys.push(key);
+	if (_formalsRows != null) _formalsRows.push(`${_current}\t${key}\t${text}`);
+	recordLowerRead(callee.modulePath, "sinkFormals", key, text);
+}
+
+// The read the walk's call of `callee` takes, taken for a routine that stands by its stored rows, with the formals the callee has now.
+export function replayCalleeSinkFormals(callee: Symbol): void {
+	if (!lowerReadsOn() || _current == "" || callee.modulePath == _current || callee.symbolType == null) return;
+	noteCalleeFormals(callee, callee.symbolType.typeChildren);
 }
 
 export function sinkFormalsText(formals: readonly Unowned<Type>[]): string {
@@ -508,7 +535,15 @@ export function producedFactsOf(unitPath: string): string[][] {
 	return _unitFacts.get(unitPath) ?? [];
 }
 
+let _factsMuted = false;
+
+// While the oracle walks the trees a second time, the rows the first run recorded stay the ones recorded.
+export function muteUnitFacts(on: boolean): void {
+	_factsMuted = on;
+}
+
 export function recordUnitFacts(kind: string, unitPath: string, rows: string[]): void {
+	if (_factsMuted) return;
 	if (_produce) {
 		let held = _unitFacts.get(unitPath);
 		if (held == null) {

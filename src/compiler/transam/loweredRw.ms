@@ -149,7 +149,7 @@ export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, s
 }
 
 // At the module's head turn: load its unit in place of its head and tail, or say why not.
-export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNow: (kind: string, key: string) => string): RwVerdict {
+export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNow: (kind: string, key: string) => string, defer: boolean = false): RwVerdict {
 	const v = new RwVerdict();
 	if (rw.valid.get(modPath) != true) {
 		v.reason = rw.why.get(modPath) ?? "not valid";
@@ -191,7 +191,7 @@ export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNo
 			}
 		}
 	}
-	const open = openStageT(probe, modPath, ctx, rw.reg);
+	const open = openStageT(probe, modPath, ctx, rw.reg, defer);
 	const pub = stageTPub(open);
 	for (const binding of pub.pub.flagBindings) {
 		if (hasModuleFlag(binding)) {

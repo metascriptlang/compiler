@@ -93,6 +93,16 @@ export class AProbe {
 	body: string = "";
 }
 
+// The passes a stored unit's rows stand in for, before analysis: a module whose stored unit holds every one of them is not walked by them.
+const STANDING_KINDS = ["hooks", "raises", "sinks", "edgeReads", "writtenFields"];
+
+export function standingFacts(facts: string[][]): HashMap<string, string[]> | null {
+	const byKind = new HashMap<string, string[]>();
+	for (const list of facts) if (STANDING_KINDS.includes(list[0])) byKind.set(list[0], list.slice(1));
+	for (const kind of STANDING_KINDS) if (!byKind.has(kind)) return null;
+	return byKind;
+}
+
 export class LoweredALate {
 	modPath: string = "";
 	key: string = "";
@@ -176,7 +186,8 @@ function encodeUnitRows(m: LoweredAToWrite, guard: LoweredGuard, owners: string[
 	const head = `${lines.join("\n")}\n`;
 	const facts = factLines(m.facts);
 	const close = `B\t${id}\n`;
-	return [`${head}${close}`, facts.length == 0 ? `${head}${close}` : `${head}${facts.join("\n")}\n${close}`];
+	const standing = factLines(m.facts.filter((list: string[]): boolean => STANDING_KINDS.includes(list[0])));
+	return [standing.length == 0 ? `${head}${close}` : `${head}${standing.join("\n")}\n${close}`, facts.length == 0 ? `${head}${close}` : `${head}${facts.join("\n")}\n${close}`];
 }
 
 // A file that is missing, written for other inputs, cut short or altered is a reason to build the module again, never an error.
@@ -634,7 +645,7 @@ function readsVerdict(modPath: string, stored: string[], now: string[], override
 }
 
 // A module is a candidate when its T unit loaded, its stored unit of the same key reads whole, and every read that unit stored is a read this build took with that value, or stands on a join that did not move, or on a module that is a candidate itself.
-export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow: (key: string) => string | null, settledNow: (kind: string, key: string) => string | null, settledKinds: string[], turnKinds: string[] = []): AReuse {
+export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow: (key: string) => string | null, settledNow: (kind: string, key: string) => string | null, settledKinds: string[], turnKinds: string[] = [], early: HashMap<string, AProbe> | null = null): AReuse {
 	const out = new AReuse();
 	const inBuild = new HashSet<string>();
 	for (const m of mods) inBuild.add(m.modPath);
@@ -659,7 +670,8 @@ export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow:
 			red(m.modPath, "T unit not loaded", m.tRed);
 			continue;
 		}
-		const probe = probeLoweredA(dir, m.modPath, m.guard, true);
+		const held = early != null ? early.get(m.modPath) : null;
+		const probe = held ?? probeLoweredA(dir, m.modPath, m.guard, true);
 		out.rowFilesRead += 1;
 		if (probe.reason != "") {
 			red(m.modPath, probe.reason == "no unit" ? "no unit" : "unit unreadable", probe.reason);

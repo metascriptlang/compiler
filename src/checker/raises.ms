@@ -3,9 +3,9 @@ import { forEachChild } from "../ast/visitor";
 import { hasFlag, SymbolFlag, parentClassSymOf, hasSymbolKey } from "./symbol";
 import { isMaybeType, isNoThrowFunction, peelTransparentInstance } from "./types";
 import { DispatchRegistry, createDispatchRegistry, dispatchEntryFor, dispatchOverridesFor } from "./context";
-import { getOpByKeyIn, hookOps, opKeyOfSym } from "../codegen/c/types";
+import { getOpByKeyIn, hookOps, opKeyOfSym, opKeysOfSyms } from "../codegen/c/types";
 import { buildModuleNameRoots, ModuleNameRoots } from "../codegen/c/names";
-import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerReadsOn, lowerRowsOn, settleFromRows, lowerSymKey, lowerSymKeyOf, recordLowerRead, recordUnitFacts, recordUnitReadsB } from "../compiler/transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerReadsOn, lowerRowsOn, settleFromRows, lowerSymKey, lowerSymKeyOf, keyIsFixed, recordLowerRead, recordUnitFacts, recordUnitReadsB } from "../compiler/transam/lowerReads";
 import { flowStart, flowStop } from "../compiler/flows";
 
 enum CallRaise { Never, Can, AsBody }
@@ -82,6 +82,24 @@ let _sharedWriteUnits: int32[] = [];
 let _repeatedBodies: Symbol[] = [];
 let _repeatedBodyUnits: int32[] = [];
 let _blindUnit: int32 = -1;
+let _stoodEdges: string[] = [];
+let _stoodEdgeUnits: int32[] = [];
+let _stoodReadsCapture: string[] | null = null;
+let _keptRoutines: HashMap<Symbol, RoutineInfo> | null = null;
+let _keptOrder: RoutineInfo[] = [];
+let _lateWalk = false;
+
+// The oracle takes the raise reads of the standing units into a list instead of the build's reads, to hold them against the walk's.
+export function captureStoodRaiseReads(into: string[] | null): void {
+	_stoodReadsCapture = into;
+}
+
+// A unit whose tree this build holds unchanged, standing in the walk by the raise rows and raise reads its stored unit holds; `syms` are the symbols its rows can name.
+export class StoodRaises {
+	rows: string[] = [];
+	reads: string[] = [];
+	keys: UnitKeys = new UnitKeys();
+}
 let _finallyUnit: int32 = -1;
 
 export function resetRaises(dispatchRegistry: DispatchRegistry = createDispatchRegistry()): void {
@@ -317,6 +335,12 @@ function resetWalk(): void {
 	_sharedWriteUnits = [];
 	_repeatedBodies = [];
 	_repeatedBodyUnits = [];
+	_stoodEdges = [];
+	_stoodEdgeUnits = [];
+	_opKeys = null;
+	_stoodRowKeys = new HashMap<RoutineInfo, string>();
+	_stoodUnits = [];
+	_opKeysNow = null;
 }
 
 function ownsRoutine(node: Node): boolean {
@@ -331,6 +355,7 @@ function routineOf(node: Node): RoutineInfo | null {
 	const sym = node.resolvedSym!;
 	if (isOverloadSignature(sym)) return null;
 	const seen = _routines.get(sym);
+	if (_lateWalk) return seen != null && seen.unit == _walkUnit ? seen : null;
 	if (seen != null) {
 		seen.raises = true;
 		_repeatedBodies.push(sym);
@@ -396,7 +421,7 @@ function walkProgram(node: Node): void {
 	if (node == null) return;
 	const info = _walkInfo;
 	const outerValue = _openValue;
-	noteTempWrites(node);
+	if (!_lateWalk) noteTempWrites(node);
 	openStatementValue(node);
 	noteCall(node, info);
 	if (isNestedRoutine(node)) {
@@ -414,7 +439,7 @@ function walkProgram(node: Node): void {
 	} else if (info != null && node.kind == NodeKind.TryCatchStmt) {
 		walkTry(node, info);
 	} else {
-		if (info != null && !_walkCaught) noteRaiseSite(node, info);
+		if (info != null && !_walkCaught && !_lateWalk) noteRaiseSite(node, info);
 		forEachChild(node, walkProgram);
 	}
 	_openValue = outerValue;
@@ -516,6 +541,294 @@ function collectMarkSites(node: Node): void {
 	if (value != null) _statementValues.push(value);
 	if (node.kind == NodeKind.CallExpr || node.kind == NodeKind.NewExpr) _calls.push(node);
 	forEachChild(node, collectMarkSites);
+}
+
+let _opKeys: HashMap<string, Symbol> | null = null;
+let _stoodRowKeys = new HashMap<RoutineInfo, string>();
+// A row names one of its unit's own top-level routines, else one of its locals, instances, lifted hooks or written variables, else a routine another unit declares, else any symbol of the unit.
+// Every key spells its symbol's name between separators, so only the symbols carrying a name the key holds are spelled; one whose name a key need not spell is always a candidate.
+export class UnitKeys {
+	syms: Symbol[] = [];
+	own: Symbol[] = [];
+	others: (key: string) => Symbol | null = (key: string): Symbol | null => null;
+	byName: HashMap<string, int32[]> | null = null;
+	always: int32[] = [];
+	ops: int32[] = [];
+	ownKeyed: HashMap<string, Symbol> | null = null;
+	ownLoose = new HashSet<Symbol>();
+	ownOps: HashMap<string, Symbol> | null = null;
+	spelled = new HashMap<int32, string>();
+	found = new HashMap<string, Symbol>();
+	opKeys: HashMap<Symbol, string> | null = null;
+}
+
+// A local's key spells its flags and type, which the passes rewrite, so each pass spells it afresh; a fixed key is spelled once per build.
+export function freshUnitKeys(u: UnitKeys, opKeys: HashMap<Symbol, string>): void {
+	u.opKeys = opKeys;
+	u.spelled = new HashMap<int32, string>();
+	u.found = new HashMap<string, Symbol>();
+}
+
+const KEY_SEPARATORS = [":", ".", "@", "#"];
+
+function indexUnitNames(u: UnitKeys): HashMap<string, int32[]> {
+	const byName = new HashMap<string, int32[]>();
+	for (let i = 0; i < u.syms.length; i += 1) {
+		const sym = u.syms[i];
+		if (hasFlag(sym, SymbolFlag.GeneratedOp) || hasFlag(sym, SymbolFlag.DestroyOp)) u.ops.push(i as int32);
+		if (sym.typeParamOwner != null || sym.name == "" || KEY_SEPARATORS.some((c: string): boolean => sym.name.includes(c))) {
+			u.always.push(i as int32);
+			continue;
+		}
+		const at = byName.get(sym.name);
+		if (at != null) at.push(i as int32);
+		else byName.set(sym.name, [i as int32]);
+	}
+	return byName;
+}
+
+function keyNames(key: string): string[] {
+	const names: string[] = [];
+	let from = 0;
+	for (let i = 0; i <= key.length; i += 1) {
+		if (i < key.length && !KEY_SEPARATORS.includes(key.charAt(i))) continue;
+		if (i > from) names.push(key.substring(from, i));
+		from = i + 1;
+	}
+	return names;
+}
+
+function spellAt(u: UnitKeys, i: int32): string {
+	const held = u.spelled.get(i);
+	if (held != null) return held;
+	const key = lowerSymKey(u.syms[i]);
+	u.spelled.set(i, key);
+	return key;
+}
+
+function keyedLocally(sym: Symbol): boolean {
+	const op = hasFlag(sym, SymbolFlag.GeneratedOp) || hasFlag(sym, SymbolFlag.DestroyOp);
+	return op || !hasSymbolKey(sym) || sym.instantiatedFrom != null || tracksWrites(sym);
+}
+
+function opKeyMatches(u: UnitKeys, sym: Symbol, key: string): boolean {
+	if (!key.startsWith("O:") || !(hasFlag(sym, SymbolFlag.GeneratedOp) || hasFlag(sym, SymbolFlag.DestroyOp))) return false;
+	const k = u.opKeys!.get(sym) ?? null;
+	return k != null && `O:${k}` == key;
+}
+
+export function unitKeyed(u: UnitKeys, key: string): Symbol | null {
+	const held = u.found.get(key) ?? null;
+	if (held != null) return held;
+	const sym = keyedInUnit(u, key);
+	if (sym != null) u.found.set(key, sym);
+	return sym;
+}
+
+function keyedInUnit(u: UnitKeys, key: string): Symbol | null {
+	if (u.ownKeyed == null) {
+		const keyed = new HashMap<string, Symbol>();
+		for (const sym of u.own) {
+			if (keyIsFixed(sym)) keyed.set(lowerSymKey(sym), sym);
+			else u.ownLoose.add(sym);
+		}
+		u.ownKeyed = keyed;
+	}
+	if (key.startsWith("O:") && u.ownOps == null) {
+		const ops = new HashMap<string, Symbol>();
+		for (const sym of u.own) {
+			if (!hasFlag(sym, SymbolFlag.GeneratedOp)) continue;
+			const k = u.opKeys!.get(sym) ?? null;
+			if (k != null) ops.set(`O:${k}`, sym);
+		}
+		u.ownOps = ops;
+	}
+	const own = (key.startsWith("O:") ? u.ownOps!.get(key) ?? null : null) ?? u.ownKeyed!.get(key) ?? null;
+	if (own != null) return own;
+	if (u.byName == null) u.byName = indexUnitNames(u);
+	const at: int32[] = u.always.slice();
+	for (const name of keyNames(key)) {
+		const named = u.byName!.get(name);
+		if (named != null) for (const i of named) at.push(i);
+	}
+	if (key.startsWith("O:")) for (const i of u.ops) at.push(i);
+	at.sort((x: int32, y: int32): number => x - y);
+	let local: Symbol | null = null;
+	let ownLoose: Symbol | null = null;
+	for (let k = 0; k < at.length; k += 1) {
+		if (k > 0 && at[k] == at[k - 1]) continue;
+		const sym = u.syms[at[k]];
+		const loose = u.ownLoose.has(sym);
+		if (!loose && !keyedLocally(sym)) continue;
+		if (spellAt(u, at[k]) != key && !opKeyMatches(u, sym, key)) continue;
+		if (loose) ownLoose = sym;
+		else local = sym;
+	}
+	if (ownLoose != null) local = ownLoose;
+	if (local != null) return local;
+	const other = u.others(key);
+	if (other != null) return other;
+	for (const i of at) if (spellAt(u, i) == key) return u.syms[i];
+	return null;
+}
+
+let _stoodUnits: (UnitKeys | null)[] = [];
+let _opKeysNow: HashMap<Symbol, string> | null = null;
+
+// A row names a symbol its unit holds, or a lifecycle routine the destroy of a released type reaches, which only the hook table holds.
+function stoodKeyed(unit: int32, key: string): Symbol | null {
+	if (key == "-") return null;
+	let sym = unit < _stoodUnits.length && _stoodUnits[unit] != null ? unitKeyed(_stoodUnits[unit]!, key) : null;
+	if (sym == null) {
+		if (_opKeys == null) {
+			const keyed = new HashMap<string, Symbol>();
+			_tables.ops.forEach((op: Symbol, name: string): void => {
+				keyed.set(lowerSymKeyOf(op), op);
+				const k = opKeyOfSym(op);
+				if (k != null) keyed.set(`O:${k}`, op);
+			});
+			_opKeys = keyed;
+		}
+		sym = _opKeys!.get(key) ?? null;
+	}
+	if (sym == null) throw new Error(`internal: the stored raise rows of unit ${unit} name '${key}', which its stage-T unit does not hold`);
+	return sym;
+}
+
+// The unit's routines enter in its place in the walk order, as its walk would make them: a body an earlier unit walked is repeated here.
+// Its calls wait for every unit, since whether a call's routine is in another unit is known only then.
+function standUnit(unit: int32, stood: StoodRaises): void {
+	while (_stoodUnits.length <= unit) _stoodUnits.push(null);
+	if (_opKeysNow == null) _opKeysNow = opKeysOfSyms();
+	freshUnitKeys(stood.keys, _opKeysNow!);
+	_stoodUnits[unit] = stood.keys;
+	for (const row of stood.rows) {
+		const f = row.split("\t");
+		if (f[0] == "R") {
+			const sym = stoodKeyed(unit, f[1])!;
+			const seen = _routines.get(sym);
+			if (seen != null) {
+				seen.raises = true;
+				_repeatedBodies.push(sym);
+				_repeatedBodyUnits.push(unit);
+				continue;
+			}
+			const info: RoutineInfo = { id: _order.length, sym: sym, unit: unit, raises: f[2] == "1", readsErrorFlag: f[3] == "1", callers: [], destroyCallers: [] };
+			_routines.set(sym, info);
+			_order.push(info);
+			_stoodRowKeys.set(info, f[1]);
+		} else if (f[0] == "W") {
+			const sym = stoodKeyed(unit, f[1])!;
+			const seen = _tables.tempWrites.get(sym);
+			_tables.tempWrites.set(sym, seen == null ? 1 : seen + 1);
+			if (seen == null) _tables.tempWriteUnits.set(sym, unit);
+			const target = stoodKeyed(unit, f[2]);
+			if (target != null) _tables.closureTargets.set(sym, target);
+		} else if (f[0] != "F") {
+			if (f[0] == "V") stoodKeyed(unit, f[2]);
+			_stoodEdges.push(row);
+			_stoodEdgeUnits.push(unit);
+		}
+	}
+}
+
+// The calls of the units that stand by their rows, with the verdicts their walk gives once every unit is in. A row names a routine by its
+// key, as the rows of every unit settle it: the first routine of the key in the walk order, a key of a symbol no other unit names in that unit's scope.
+function standEdges(): void {
+	if (_stoodEdges.length == 0) return;
+	const byKey = new HashMap<string, RoutineInfo>();
+	const inUnit = new HashMap<string, RoutineInfo>();
+	for (const info of _order) {
+		const key = _stoodRowKeys.get(info) ?? rowKey(info.sym, info.unit);
+		const scoped = scopedKey(key, info.unit);
+		if (!byKey.has(scoped)) byKey.set(scoped, info);
+		const own = `${info.unit}#${key}`;
+		if (!inUnit.has(own)) inUnit.set(own, info);
+	}
+	const routineOfKey = (unit: int32, key: string): RoutineInfo | null => key == "-" ? null : inUnit.get(`${unit}#${key}`) ?? byKey.get(scopedKey(key, unit)) ?? null;
+	for (let i = 0; i < _stoodEdges.length; i += 1) {
+		const unit = _stoodEdgeUnits[i];
+		const f = _stoodEdges[i].split("\t");
+		const owner = inUnit.get(`${unit}#${f[1]}`) ?? null;
+		if (owner == null || owner.unit != unit) throw new Error(`internal: the stored raise rows of unit ${unit} give a call to the routine '${f[1]}', which the unit does not own`);
+		let verdict = f[0];
+		let reached: RoutineInfo | null = f.length > 2 && f[0] != "V" && f[0] != "D" ? routineOfKey(unit, f[2]) : null;
+		if (verdict == "V") {
+			const v = stoodKeyed(unit, f[2])!;
+			const bound = _tables.closureTargets.readonlyGet(v);
+			if (bound != null && _tables.tempWrites.readonlyGet(v) == 1 && !writtenApart(_tables, v, unit)) {
+				reached = _routines.get(bound as Symbol) ?? null;
+				verdict = verdictLetter(verdictApartFromBodies(bound as Symbol, []));
+			} else verdict = f[3];
+		}
+		if (verdict == "C") owner.raises = true;
+		else if (verdict == "B") {
+			if (reached == null || readsApart(_tables, reached.unit, unit)) owner.raises = true;
+			else reached.callers.push(owner.id);
+		} else if (verdict == "D") {
+			const destroy = routineOfKey(unit, f[2]);
+			const released = routineOfKey(unit, f[4]);
+			reached = destroy != null && f[3] == "0" ? destroy : released != null ? released : destroy;
+			if (reached == null) continue;
+			if (readsApart(_tables, reached.unit, unit)) owner.readsErrorFlag = true;
+			else reached.destroyCallers.push(owner.id);
+		} else if (verdict != "N") throw new Error(`internal: a stored raise row of unit ${unit} has the verdict '${verdict}'`);
+	}
+}
+
+// The raise reads a standing unit's walk would take: each read it stored, its callee's verdict now; a read of a routine no unit holds a body of is left to its producer.
+function recordStoodRaiseReads(unitPaths: string[], stood: (StoodRaises | null)[]): void {
+	let keyed: HashMap<string, RoutineInfo> | null = null;
+	let named: HashSet<string> | null = null;
+	for (let unit = 0; unit < stood.length; unit += 1) {
+		const s = stood[unit];
+		if (s == null) continue;
+		if (keyed == null) {
+			keyed = new HashMap<string, RoutineInfo>();
+			named = new HashSet<string>();
+			for (const info of _order) {
+				const key = lowerSymKeyOf(info.sym);
+				if (!keyed.has(key)) keyed.set(key, info);
+				named.add(`${info.sym.modulePath}:${info.sym.name}`);
+			}
+		}
+		const before = enterLowerReads(unitPaths[unit]);
+		for (const row of s.reads) {
+			const at = row.indexOf("\t");
+			const last = row.lastIndexOf("\t");
+			if (row.substring(0, at) != "raises") continue;
+			const key = row.substring(at + 1, last);
+			const value = row.substring(last + 1);
+			let producer = "";
+			let now = "";
+			if (value.endsWith("-")) {
+				if (named!.has(key)) continue;
+				producer = key.substring(0, key.lastIndexOf(":"));
+				now = value;
+			} else {
+				const info = keyed!.get(key);
+				if (info == null) continue;
+				producer = unitPaths[info.unit];
+				now = `${value.substring(0, value.length - 1)}${info.raises ? "1" : "0"}`;
+			}
+			if (_stoodReadsCapture == null) recordLowerRead(producer, "raises", key, now);
+			else if (producer != unitPaths[unit]) _stoodReadsCapture!.push(`${unitPaths[unit]}\traises\t${key}\t${now}`);
+		}
+		leaveLowerReads(before);
+	}
+}
+
+// What the raise inference settled, one line per walked or standing routine and written module variable, for the oracle that compares a build whose units stand by their rows with the walk of every tree.
+export function raiseProducts(): string[] {
+	const lines: string[] = [];
+	for (const sym of _tables.bodies) lines.push(`R\t${lowerSymKeyOf(sym)}\t${_tables.raisesNothing.has(sym) ? 0 : 1}\t${_tables.leavesErrorFlagUnread.has(sym) ? 0 : 1}\t${_tables.bodyUnits.get(sym) ?? -1}`);
+	_tables.tempWrites.forEach((n: int32, sym: Symbol): void => {
+		if (!hasSymbolKey(sym)) return;
+		const bound = _tables.closureTargets.readonlyGet(sym);
+		lines.push(`W\t${lowerSymKeyOf(sym)}\t${n}\t${_tables.tempWriteUnits.get(sym) ?? -1}\t${bound != null ? lowerSymKeyOf(bound as Symbol) : "-"}`);
+	});
+	lines.sort();
+	return lines;
 }
 
 function unseenOrRaisingBaseRaisesDerived(): void {
@@ -633,6 +946,8 @@ function settleRaiseRows(rows: string[][]): RaiseSettled {
 	const destroyCallers: int32[][] = [];
 	const writes = new HashMap<string, int32>();
 	const bound = new HashMap<string, string[]>();
+	const homes: int32[] = [];
+	const writers = new HashMap<string, int32>();
 	for (let unit: int32 = 0; unit < rows.length; unit += 1) {
 		for (const row of rows[unit]) {
 			const f = row.split("\t");
@@ -645,6 +960,7 @@ function settleRaiseRows(rows: string[][]): RaiseSettled {
 					continue;
 				}
 				ids.set(key, raises.length as int32);
+				homes.push(unit);
 				raises.push(f[2] == "1");
 				reads.push(f[3] == "1");
 				callers.push([]);
@@ -652,6 +968,7 @@ function settleRaiseRows(rows: string[][]): RaiseSettled {
 			} else if (f[0] == "W") {
 				const seen = writes.get(f[1]);
 				writes.set(f[1], seen == null ? 1 : seen + 1);
+				if (seen == null) writers.set(f[1], unit);
 				if (f[2] != "-") bound.set(f[1], [scopedKey(f[2], unit), f[3]]);
 			}
 		}
@@ -665,17 +982,19 @@ function settleRaiseRows(rows: string[][]): RaiseSettled {
 			let target = f.length > 2 ? scopedKey(f[2], unit) : "";
 			if (verdict == "V") {
 				const closure = bound.get(f[2]);
-				verdict = closure != null && writes.get(f[2]) == 1 ? closure[1] : f[3];
-				if (closure != null) target = closure[0];
+				const apart = unitsApart(_tables, writers.get(f[2]) ?? unit, unit);
+				verdict = closure != null && writes.get(f[2]) == 1 && !apart ? closure[1] : f[3];
+				if (closure != null && !apart) target = closure[0];
 			}
 			if (verdict == "D") {
 				const released = scopedKey(f[4], unit);
 				const reached = ids.has(target) && f[3] == "0" ? target : ids.has(released) ? released : target;
 				const at = ids.get(reached);
-				if (at != null) destroyCallers[at].push(owner);
+				if (at != null && readsApart(_tables, homes[at], unit)) reads[owner] = true;
+				else if (at != null) destroyCallers[at].push(owner);
 			} else if (verdict == "B") {
 				const at = ids.get(target);
-				if (at != null) callers[at].push(owner);
+				if (at != null && !readsApart(_tables, homes[at], unit)) callers[at].push(owner);
 				else raises[owner] = true;
 			} else if (verdict == "C") raises[owner] = true;
 		}
@@ -796,7 +1115,7 @@ export function raiseRowUnitsCollected(): int32 {
 }
 
 // With `rowUnits` the rows are collected only for the units it names, the ones whose unit file is written; the reads oracle collects every unit.
-export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = [], unitPaths: string[] = [], pass: string = "raises", rowUnits: HashSet<string> | null = null, views: HashSet<string>[] = []): void {
+export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = [], unitPaths: string[] = [], pass: string = "raises", rowUnits: HashSet<string> | null = null, views: HashSet<string>[] = [], stood: (StoodRaises | null)[] = []): void {
 	resetRaises(dispatchRegistry);
 	resetWalk();
 	_classesHoldRoutines = classesHoldRoutines;
@@ -804,7 +1123,14 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	if (views.length > 0 && (views.length != programs.length || unitPaths.length != programs.length)) throw new Error(`internal: raises inference given ${views.length} unit views and ${unitPaths.length} paths for ${programs.length} units`);
 	_tables.views = views;
 	_tables.unitPaths = unitPaths;
+	if (stood.length > 0) _keptRoutines = null;
+	if (stood.length > 0 && (stood.length != programs.length || pass != "raises" || classesHoldRoutines)) throw new Error(`internal: raises inference given ${stood.length} standing units for ${programs.length} units in its ${pass} pass`);
 	for (let unit: int32 = 0; unit < programs.length; unit += 1) {
+		const standing = stood.length > 0 ? stood[unit] : null;
+		if (standing != null) {
+			standUnit(unit, standing);
+			continue;
+		}
 		const program = programs[unit];
 		if (program == null) continue;
 		_tables.programUnits.set(program, unit);
@@ -817,14 +1143,17 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	}
 	const fCollect = flowStart();
 	const fromRows = settleFromRows() && pass == "raises" && !classesHoldRoutines && reloadable.length == 0;
-	const rowsAvailable = (lowerRowsOn() || fromRows) && !classesHoldRoutines && reloadable.length == 0;
+	const rowsAvailable = (lowerRowsOn() || fromRows) && !classesHoldRoutines && (reloadable.length == 0 || pass == "raises");
 	let wanted: boolean[] | null = null;
 	if (rowUnits != null && !fromRows && !lowerOracleOn() && unitPaths.length == programs.length) wanted = unitPaths.map((path: string): boolean => rowUnits.has(path));
+	if (stood.length > 0) wanted = stood.map((s: StoodRaises | null, unit: number): boolean => s == null && (wanted == null || wanted[unit]));
 	if (rowsAvailable && pass != "raises") _rowUnitsCollected = wanted == null ? programs.length as int32 : wanted.filter((w: boolean): boolean => w).length as int32;
 	const rows = rowsAvailable ? raiseRows(programs.length as int32, pass != "raises" || fromRows, wanted) : null;
+	if (rows != null) for (let unit = 0; unit < stood.length; unit += 1) if (stood[unit] != null) rows[unit] = stood[unit]!.rows;
 	flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.collect`, fCollect);
 	unseenOrRaisingBaseRaisesDerived();
 	classifyWalkedCalls(!fromRows);
+	standEdges();
 	if (fromRows) {
 		const fSettle = flowStart();
 		const settled = settleRaiseRows(rows!);
@@ -863,9 +1192,47 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 		}
 	}
 	if (rows != null && unitPaths.length == programs.length) for (let unit = 0; unit < rows.length; unit += 1) if (wanted == null || wanted[unit]) recordUnitFacts(pass, unitPaths[unit], rows[unit]);
+	if (rows != null && unitPaths.length == programs.length) for (let unit = 0; unit < stood.length; unit += 1) if (stood[unit] != null) recordUnitFacts(pass, unitPaths[unit], stood[unit]!.rows);
 	if (pass == "raises" && lowerReadsOn() && unitPaths.length == programs.length) recordRaiseReads(unitPaths);
+	if (pass == "raises" && lowerReadsOn() && unitPaths.length == programs.length) recordStoodRaiseReads(unitPaths, stood);
 	if (pass != "raises" && lowerReadsOn() && unitPaths.length == programs.length) recordRaiseReadsB(unitPaths);
+	if (stood.length > 0) {
+		_keptRoutines = _routines;
+		_keptOrder = _order;
+	}
 	resetWalk();
+}
+
+// A unit that stood by its raise rows and is analysed after all: its tree, walked alone, takes the flags its calls get from the routines the whole program settled.
+// With `check` the flags are only held against the ones the walk of every tree left, for the oracle.
+export function markStoodUnit(program: Node, unit: int32, check: boolean = false): void {
+	if (_keptRoutines == null) throw new Error(`internal: unit ${unit} stood by its raise rows and is analysed, and no settled routines are kept`);
+	resetWalk();
+	_routines = _keptRoutines!;
+	_order = _keptOrder;
+	_lateWalk = true;
+	_walkUnit = unit;
+	_tables.programUnits.set(program, unit);
+	for (const stmt of (program.data as ProgramData).programStmts) walkProgram(stmt);
+	classifyWalkedCalls(false);
+	if (check) checkWalkedCalls(unit);
+	else markWalkedCalls(null);
+	_lateWalk = false;
+	resetWalk();
+}
+
+function checkWalkedCalls(unit: int32): void {
+	for (let i = 0; i < _calls.length; i += 1) {
+		const verdict = _callVerdicts[i];
+		const target = _callTargets[i];
+		const raises = verdict == CallRaise.Can || (verdict == CallRaise.AsBody && (target < 0 || _order[target].raises));
+		if (_calls[i].flags.has(raises ? NodeFlag.NonRaisingCall : NodeFlag.RaisingCall) || !_calls[i].flags.has(raises ? NodeFlag.RaisingCall : NodeFlag.NonRaisingCall)) throw new Error(`internal: unit ${unit} marked alone gives the call at ${_calls[i].location.line}:${_calls[i].location.column} raising=${raises}, the walk of every tree the other verdict`);
+		if (raises) raiseValue(_callValues[i]);
+	}
+	for (let i = 0; i < _statementValues.length; i += 1) {
+		const raises = _valueRaises[i];
+		if (!_statementValues[i].flags.has(raises ? NodeFlag.CanRaise : NodeFlag.CannotRaise)) throw new Error(`internal: unit ${unit} marked alone gives a statement at ${_statementValues[i].location.line}:${_statementValues[i].location.column} raising=${raises}, the walk of every tree the other verdict`);
+	}
 }
 
 function holdStep(expr: Node): void {

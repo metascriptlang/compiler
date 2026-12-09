@@ -11,7 +11,7 @@ import { writeStderr, writeStdout, readLine, stdinHasData, stdinDisableBuffering
 import { spawn as spawnChild, ChildProcess, ChildStream, ExitStatus } from "std/process/child";
 import { ProcessErrorKind } from "std/process/errors";
 import { isAlphanumeric, isDigit } from "../lexer/chars";
-import { NodeFlag, BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDeclData, EnumDeclData, ExportDeclData, IdentifierData, ImportDeclData, MacroInvocationData, FunctionDeclData, UpdateExprData, Node, NodeKind, ProgramData, Symbol, SymbolKind, VariableDeclData, createNodeAt } from "../ast/node";
+import { NodeData, makeLoc, NodeFlag, BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDeclData, EnumDeclData, ExportDeclData, IdentifierData, ImportDeclData, MacroInvocationData, FunctionDeclData, UpdateExprData, Node, NodeKind, ProgramData, Symbol, SymbolKind, VariableDeclData, createNodeAt } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
@@ -25,15 +25,15 @@ import { snapshotJsViewArgs } from "../transform/lowering/jsViewArgSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
-import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordUnitFacts, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, recordSeenReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis, publishedOf, armSettledReads } from "./transam/lowerReads";
-import { loweredAMode, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, loweredAReuseOn, probeLoweredALate, loadAnalysedAt, dropLoadedAnalysed, encodeAnalysedAt, applyAnalysedMoves, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, greenCountBegin, greenCountOn, noteGreen, noteGreenTrees, greenCountsLine, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
+import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordUnitFacts, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, recordSeenReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis, publishedOf, armSettledReads, muteUnitFacts, captureSinkFormalsRows, lowerTypeKey } from "./transam/lowerReads";
+import { loweredAMode, AProbe, probeLoweredA, standingFacts, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, loweredAReuseOn, probeLoweredALate, loadAnalysedAt, dropLoadedAnalysed, encodeAnalysedAt, applyAnalysedMoves, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, greenCountBegin, greenCountOn, noteGreen, noteGreenTrees, greenCountsLine, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
 import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, emittedTreeRow, EmittedRecord } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwGuard, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
-import { inferSinkParams } from "../analyzer/sinkInference";
-import { LoweredHomes, LoweredGuard, LoweredToWrite, LoweredToLoad, ProbedUnits, probeLoweredUnits, loweredSourceDigest, unitOwnSymbols, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter, applyOpenUnit, AnalysisDelta, markAnalysisStart, openAnalysisWindow, closeAnalysisWindow, movedRows, TAIL_COUNT, TAIL_OPS, TAIL_MINTS, TAIL_DU, TAIL_HELD, TAIL_TEXTS, TAIL_TEMP, TAIL_AN_OPS, TAIL_AN_MINTS, TAIL_AN_DU, TAIL_AN_HELD, TAIL_AN_TEXTS } from "./transam/lowered";
-import { ContractClaim, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramDecls, noteProgramWrittenFields, noteUnitDecls, restoreContracts, restoreFacts, storedFactsDiffer, factClaims, unitGlobalsOf, unitGlobalFreesOf, reuseClones, settleUnitFacts, settledReadsOf, settledReadNow, SETTLED_READ_KINDS, TURN_READ_KINDS, turnReadHolds } from "../analyzer/writeEffects";
+import { inferSinkParams, StoodSinks, SinkUndo, undoSinks } from "../analyzer/sinkInference";
+import { LoweredHomes, LoweredGuard, LoweredToWrite, LoweredToLoad, ProbedUnits, probeLoweredUnits, loweredSourceDigest, unitOwnSymbols, deferredTopSymbols, materializeStageT, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter, applyOpenUnit, AnalysisDelta, markAnalysisStart, openAnalysisWindow, closeAnalysisWindow, movedRows, TAIL_COUNT, TAIL_OPS, TAIL_MINTS, TAIL_DU, TAIL_HELD, TAIL_TEXTS, TAIL_TEMP, TAIL_AN_OPS, TAIL_AN_MINTS, TAIL_AN_DU, TAIL_AN_HELD, TAIL_AN_TEXTS } from "./transam/lowered";
+import { ContractClaim, routineOfKey, noteUnitDeclSymbols, noteUnitDeclNodes, StoodTypes, programFactKeys, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramDecls, noteProgramWrittenFields, noteUnitDecls, restoreContracts, restoreFacts, storedFactsDiffer, factClaims, unitGlobalsOf, unitGlobalFreesOf, reuseClones, settleUnitFacts, settledReadsOf, settledReadNow, SETTLED_READ_KINDS, TURN_READ_KINDS, turnReadHolds } from "../analyzer/writeEffects";
 import { DrcContext } from "../analyzer/scope";
 import { generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
 import { SourceInfo, createSourceInfo, appendInfo, keepLines, toSourceMapJson, ignoredFileIndexes } from "../codegen/js/sourcemap";
@@ -64,7 +64,7 @@ import { genTestDispatcher } from "../codegen/c/test";
 import { registerCoreParsers } from "../parser/statements/core";
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { computeAliveSet, reachRowModulesExtracted, StoredReach } from "../checker/reachability";
-import { inferRaises, raiseRowUnitsCollected } from "../checker/raises";
+import { inferRaises, raiseRowUnitsCollected, StoodRaises, UnitKeys, captureStoodRaiseReads, raiseProducts, markStoodUnit } from "../checker/raises";
 import { collectFreestandingAsync, collectWritableModuleBindings, emptyTopLevelMessage, freestandingAsyncLoc, refusesAsync, topLevelCallsAnything, writableModuleBindingMessage, FREESTANDING_ASYNC_MSG } from "../checker/freestanding";
 import { refuseSyncAwaitOnJs } from "../checker/syncAwait";
 import { refusePointerOpsOnJs } from "../checker/byteViews";
@@ -790,14 +790,142 @@ function generatedOpDecls(tree: Node): Symbol[] {
 	return found;
 }
 
+// The tree a module whose stage-T unit is read without its node rows holds until it is wanted: no pass, homing or reader of a module that stands by its stored rows walks it.
+const treeNotDecoded: Node = createNodeAt(NodeKind.Program, { programStmts: [] } as NodeData, makeLoc(1, 1));
+
+// Whether a module's stored analysed unit holds the rows every pass before analysis takes in place of its tree; its rows file is read once and kept for the decision.
+function standsByRows(rw: RwState, path: string, rawSource: string, probes: HashMap<string, AProbe>): boolean {
+	const guard = rwGuard(rw, path, rawSource);
+	if (guard.key == "") return false;
+	const probe = probeLoweredA(loweredUnitsDir(), path, guard, true);
+	probes.set(path, probe);
+	return probe.reason == "" && standingFacts(probe.facts) != null;
+}
+
+// A module whose stage-T unit loaded and whose stored analysed unit holds the rows of every pass that runs before analysis: the passes take those rows for it instead of walking its tree.
+class StoodUnit {
+	hooks: StoodHooks = new StoodHooks();
+	raises: StoodRaises = new StoodRaises();
+	sinks: StoodSinks = new StoodSinks();
+	types: StoodTypes = new StoodTypes();
+}
+
+function standingUnits(on: boolean, paths: string[], loadedOf: (path: string) => RwVerdict | null, guardOf: (path: string) => LoweredGuard, probes: HashMap<string, AProbe>, others: (key: string) => Symbol | null): (StoodUnit | null)[] {
+	let byKey: HashMap<string, Type> | null = null;
+	const typesOf = (key: string): Type | null => {
+		if (byKey == null) {
+			const made = new HashMap<string, Type>();
+			for (const path of paths) {
+				const loaded = loadedOf(path);
+				if (loaded == null) continue;
+				for (const t of loaded.open!.u.objs.types) {
+					const k = lowerTypeKey(t);
+					if (!made.has(k)) made.set(k, t);
+				}
+			}
+			byKey = made;
+		}
+		return byKey!.get(key) ?? null;
+	};
+	const out: (StoodUnit | null)[] = [];
+	for (const path of paths) {
+		const loaded = on ? loadedOf(path) : null;
+		if (loaded == null) {
+			out.push(null);
+			continue;
+		}
+		const guard = guardOf(path);
+		const held = probes.get(path);
+		const probe = held != null ? held : guard.key == "" ? null : probeLoweredA(loweredUnitsDir(), path, guard, true);
+		if (probe != null) probes.set(path, probe);
+		const facts = probe != null && probe.reason == "" ? standingFacts(probe.facts) : null;
+		if (facts == null) {
+			out.push(null);
+			continue;
+		}
+		const open = loaded.open!;
+		const top = deferredTopSymbols(open);
+		if (top == null) {
+			out.push(null);
+			continue;
+		}
+		const u = new StoodUnit();
+		const keys = new UnitKeys();
+		keys.own = top[0];
+		keys.syms = open.u.objs.syms;
+		keys.others = others;
+		u.raises.keys = keys;
+		u.sinks.keys = keys;
+		u.hooks.rows = facts.get("hooks")!;
+		u.hooks.declared = open.u.objs.syms.filter((sym: Symbol): boolean => hasFlag(sym, SymbolFlag.GeneratedOp));
+		u.raises.rows = facts.get("raises")!;
+		u.raises.reads = probe!.reads;
+		u.sinks.rows = facts.get("sinks")!;
+		u.sinks.reads = probe!.reads;
+		u.types.edgeReads = facts.get("edgeReads")!;
+		u.types.writtenFields = facts.get("writtenFields")!;
+		u.types.types = open.u.objs.types;
+		u.types.others = typesOf;
+		out.push(u);
+	}
+	return out;
+}
+
+function sameStoodProducts(pass: string, fromRows: string[], walked: string[]): void {
+	for (let i = 0; i < fromRows.length || i < walked.length; i += 1) {
+		if (i < fromRows.length && i < walked.length && fromRows[i] == walked[i]) continue;
+		throw new Error(`internal: the ${pass} pass settles from the stored rows '${i < fromRows.length ? fromRows[i] : "nothing more"}', from the walk of every tree '${i < walked.length ? walked[i] : "nothing more"}'`);
+	}
+}
+
+// The reads of the given kinds each standing unit took from its rows are the reads the walk of its tree takes.
+// The sink pass standing on rows takes every read of a callee's formals the walk of the trees takes, in the same module and with the same formals; a local's or a field's is answered without a fact.
+function sameSinkFormalsReads(fromRows: string[], walked: string[]): void {
+	const factual = (row: string): boolean => {
+		const key = row.split("\t")[1];
+		return !key.startsWith("L:") && !key.startsWith("field:");
+	};
+	const left = new HashSet<string>();
+	for (const row of fromRows) if (factual(row)) left.add(row);
+	const seen = new HashSet<string>();
+	for (const row of walked) {
+		if (!factual(row) || seen.has(row)) continue;
+		seen.add(row);
+		if (!left.has(row)) throw new Error(`internal: the sink pass: the walk reads the formals '${row.replace("\t", " ").replace("\t", " ")}', the pass standing on stored rows does not`);
+		left.delete(row);
+	}
+	for (const row of left) throw new Error(`internal: the sink pass standing on stored rows reads the formals '${row.replace("\t", " ").replace("\t", " ")}', the walk does not`);
+}
+
+function sameStoodReads(pass: string, kinds: string[], fromRows: string[], stood: (StoodUnit | null)[], paths: string[]): void {
+	const left = new HashSet<string>();
+	for (const row of fromRows) left.add(row);
+	for (let i = 0; i < paths.length; i += 1) {
+		if (stood[i] == null) continue;
+		for (const row of lowerReadsOf(paths[i])) {
+			const kind = row.substring(0, row.indexOf("\t"));
+			if (!kinds.includes(kind)) continue;
+			const line = `${paths[i]}\t${row}`;
+			if (!left.has(line)) throw new Error(`internal: the ${pass} pass: the walk of ${paths[i]} reads '${row}', its stored rows do not give that read`);
+			left.delete(line);
+		}
+	}
+	for (const line of left) throw new Error(`internal: the ${pass} pass: the stored rows give the read '${line}', the walk of its tree does not take it`);
+}
+
 // A unit's hook rows, `G name h|n` for each generated hook routine its tree declares, `h` when the unit is the hook's home.
 // The owner of a name is the home when it declares the name, else the first declaring unit in lowering order; under the reads
 // oracle the election `dropNonOwnedHooks` makes is checked against the owners these rows settle. Returns those owners, null off the oracle.
-function noteHookDecls(trees: Node[], paths: string[]): HashMap<string, string> | null {
+function noteHookDecls(trees: Node[], paths: string[], stood: (StoodHooks | null)[] = []): HashMap<string, string> | null {
 	if (!lowerRowsOn()) return null;
 	const homes = hookHomes();
 	const lists: string[][] = [];
 	for (let i = 0; i < trees.length; i += 1) {
+		if (stood.length > 0 && stood[i] != null) {
+			recordUnitFacts("hooks", paths[i], stood[i]!.rows);
+			lists.push(stood[i]!.rows);
+			continue;
+		}
 		const list: string[] = [];
 		for (const sym of generatedOpDecls(trees[i])) list.push(`G\t${sym.name}\t${homes.get(sym.name) == paths[i] ? "h" : "n"}`);
 		list.sort();
@@ -823,17 +951,70 @@ function noteHookDecls(trees: Node[], paths: string[]): HashMap<string, string> 
 	return owners;
 }
 
-function dropNonOwnedHooks(trees: Node[], paths: string[], settled: HashMap<string, string> | null): void {
+// A unit whose tree this build holds unchanged, standing in the hook election by the hook rows its stored unit holds; `declared` are the generated routines its unit holds, the hooks its tree declares among them.
+class StoodHooks {
+	rows: string[] = [];
+	declared: Symbol[] = [];
+}
+
+function stoodHookSym(s: StoodHooks, name: string, path: string): Symbol {
+	for (const sym of s.declared) if (sym.name == name && hasFlag(sym, SymbolFlag.GeneratedOp)) return sym;
+	throw new Error(`internal: the stored hook rows of ${path} declare '${name}', which its stage-T unit does not declare`);
+}
+
+function electHookOwners(trees: Node[], paths: string[], stood: (StoodHooks | null)[]): HashMap<string, int32> {
 	const homes = hookHomes();
 	const owner = new HashMap<string, int32>();
+	const note = (name: string, i: int32): void => {
+		const held = owner.get(name);
+		if (held == null || (homes.get(name) == paths[i] && homes.get(name) != paths[held])) owner.set(name, i);
+	};
 	for (let i = 0; i < trees.length; i += 1) {
-		for (const stmt of (trees[i].data as ProgramData).programStmts) {
-			const sym = stmt.kind == NodeKind.FunctionDecl ? stmt.resolvedSym : null;
-			if (sym == null || !hasFlag(sym, SymbolFlag.GeneratedOp)) continue;
-			const held = owner.get(sym.name);
-			if (held == null || (homes.get(sym.name) == paths[i] && homes.get(sym.name) != paths[held])) owner.set(sym.name, i as int32);
+		if (stood.length > 0 && stood[i] != null) {
+			for (const row of stood[i]!.rows) note(row.split("\t")[1], i as int32);
+			continue;
 		}
+		for (const sym of generatedOpDecls(trees[i])) note(sym.name, i as int32);
 	}
+	return owner;
+}
+
+// The hooks a standing unit loses and the routines they are rebound to, applied to its tree if it is analysed after all.
+let _stoodHookRebind: HashMap<Symbol, Symbol> | null = null;
+let _stoodHookOwners: HashMap<string, int32> | null = null;
+
+function dropStoodHooks(tree: Node, unit: int32): void {
+	if (_stoodHookOwners == null || _stoodHookRebind == null) throw new Error(`internal: unit ${unit} stood in the hook election and is analysed, and no election is kept`);
+	const data = tree.data as ProgramData;
+	data.programStmts = data.programStmts.filter((stmt: Node): boolean => {
+		const sym = stmt.kind == NodeKind.FunctionDecl ? stmt.resolvedSym : null;
+		return sym == null || !hasFlag(sym, SymbolFlag.GeneratedOp) || _stoodHookOwners!.get(sym.name) == unit;
+	});
+	const rebind = _stoodHookRebind!;
+	if (rebind.size == 0) return;
+	const rebound = (n: Node): void => {
+		const sym = n.resolvedSym;
+		if (sym != null) {
+			const to = rebind.get(sym);
+			if (to != null) n.resolvedSym = to;
+		}
+		forEachChild(n, rebound);
+	};
+	rebound(tree);
+}
+
+// The election the stored hook rows made is the one the walk of every tree makes; the trees hold their declarations as lowered, the non-owned hooks of the stood ones dropped.
+function sameHookElection(trees: Node[], paths: string[]): void {
+	const owner = _stoodHookOwners!;
+	const walked = new HashMap<string, int32>();
+	for (let i = 0; i < trees.length; i += 1) for (const sym of generatedOpDecls(trees[i])) if (!walked.has(sym.name)) walked.set(sym.name, i as int32);
+	for (const name of walked.keys()) if (owner.get(name) != walked.get(name)) throw new Error(`internal: the stored hook rows elect '${paths[owner.get(name) ?? 0]}' to own '${name}', the walk of every tree finds it in '${paths[walked.get(name)!]}'`);
+}
+
+function dropNonOwnedHooks(trees: Node[], paths: string[], settled: HashMap<string, string> | null, stood: (StoodHooks | null)[] = []): void {
+	const owner = electHookOwners(trees, paths, stood);
+	const standing = (i: number): boolean => stood.length > 0 && stood[i] != null;
+
 	if (settled != null) {
 		if (settled.size != owner.size) throw new Error(`internal: hook rows settle ${settled.size} owners, its trees ${owner.size}`);
 		for (const name of owner.keys()) {
@@ -843,6 +1024,13 @@ function dropNonOwnedHooks(trees: Node[], paths: string[], settled: HashMap<stri
 	}
 	const ownerSym = new HashMap<string, Symbol>();
 	for (let i = 0; i < trees.length; i += 1) {
+		if (standing(i)) {
+			for (const row of stood[i]!.rows) {
+				const name = row.split("\t")[1];
+				if (owner.get(name) == (i as int32) && !ownerSym.has(name)) ownerSym.set(name, stoodHookSym(stood[i]!, name, paths[i]));
+			}
+			continue;
+		}
 		for (const stmt of (trees[i].data as ProgramData).programStmts) {
 			const sym = stmt.kind == NodeKind.FunctionDecl ? stmt.resolvedSym : null;
 			if (sym != null && hasFlag(sym, SymbolFlag.GeneratedOp) && owner.get(sym.name) == (i as int32)) ownerSym.set(sym.name, sym);
@@ -850,6 +1038,13 @@ function dropNonOwnedHooks(trees: Node[], paths: string[], settled: HashMap<stri
 	}
 	const rebind = new HashMap<Symbol, Symbol>();
 	for (let i = 0; i < trees.length; i += 1) {
+		if (standing(i)) {
+			for (const row of stood[i]!.rows) {
+				const name = row.split("\t")[1];
+				if (owner.get(name) != (i as int32)) rebind.set(stoodHookSym(stood[i]!, name, paths[i]), ownerSym.get(name)!);
+			}
+			continue;
+		}
 		const data = trees[i].data as ProgramData;
 		const kept: Node[] = [];
 		for (const stmt of data.programStmts) {
@@ -862,6 +1057,8 @@ function dropNonOwnedHooks(trees: Node[], paths: string[], settled: HashMap<stri
 		}
 		data.programStmts = kept;
 	}
+	_stoodHookOwners = stood.length > 0 ? owner : null;
+	_stoodHookRebind = stood.length > 0 ? rebind : null;
 	if (rebind.size == 0) return;
 	rebindOps(rebind);
 	const rebound = (n: Node): void => {
@@ -872,7 +1069,7 @@ function dropNonOwnedHooks(trees: Node[], paths: string[], settled: HashMap<stri
 		}
 		forEachChild(n, rebound);
 	};
-	for (const tree of trees) rebound(tree);
+	for (let i = 0; i < trees.length; i += 1) if (!standing(i)) rebound(trees[i]);
 }
 
 function importClosure(graph: ModuleGraph, modulePath: string): HashSet<string> {
@@ -4992,6 +5189,8 @@ resetLiftedOps();
 	let rw: RwState | null = null;
 	const rwCaptures = new HashMap<string, RwCapture>();
 	const rwLoaded = new HashMap<string, RwVerdict>();
+	const earlyProbes = new HashMap<string, AProbe>();
+	const deferOn = unitBuild && unitsMode == "rw" && loweredAProbeOn() && loweredAReuseOn() && !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc;
 	const rwClosures = new HashMap<string, HashSet<string>>();
 	const rwClassByKey = new HashMap<string, Symbol>();
 	const rwCtxOf = new HashMap<string, CheckerContext>();
@@ -5096,7 +5295,9 @@ resetLiftedOps();
 		if (loadedUnit != null) {
 			const pub = loadedUnit.pub!;
 			stageTApply(loadedUnit.open!);
-			registerModuleProgram(tailPath, pub.tree);
+			const top = loadedUnit.open!.deferred ? deferredTopSymbols(loadedUnit.open!) : null;
+			if (top == null && pub.tree == null) pub.tree = loadedUnit.open!.root!;
+			if (top == null) registerModuleProgram(tailPath, pub.tree);
 			enterModuleOps(tailPath, st.job.opView);
 			replayOps(pub.pub.ops.slice(pub.pub.headOps, pub.pub.ops.length));
 			replaySeededNames(tailPath, pub.pub.seededNames);
@@ -5116,6 +5317,11 @@ resetLiftedOps();
 			st.job.nativeCtx = nativeCtx;
 			st.job.transformOps = pub.pub.ops;
 			tailMarks.set(tailPath, tailMarksOf(pub.pub, nativeCtx.tempCounter as int32));
+			if (top != null) {
+				st.tree = treeNotDecoded;
+				noteUnitDeclSymbols(liftTables, tailPath, top[0], top[1]);
+				return;
+			}
 			st.tree = pub.tree;
 			noteUnitDecls(liftTables, tailPath, st.tree);
 			return;
@@ -5242,7 +5448,7 @@ resetLiftedOps();
 		} else {
 			if (rw != null) {
 				const fLoad = flowStart();
-				const verdict = rwLoad(rw, modPath, ctx, (kind: string, key: string): string => kind == "hookOp" ? sharedOpRead(key) : offerReadNow(kind, key, modPath, job.opClosure));
+				const verdict = rwLoad(rw, modPath, ctx, (kind: string, key: string): string => kind == "hookOp" ? sharedOpRead(key) : offerReadNow(kind, key, modPath, job.opClosure), deferOn && standsByRows(rw, modPath, findModule(graph, modPath)!.rawSource, earlyProbes));
 				if (verdict.loaded) {
 					const pub = verdict.pub!;
 					if (stageAWrites) ctxBeforeHead.set(modPath, loweredCtxTexts(ctx));
@@ -5370,36 +5576,103 @@ resetLiftedOps();
 	}
 
 	const fUnitDecls = flowStart();
-	if (unitBuild) for (const st of staged) noteUnitDecls(writeTables, st.job.modPath, st.tree);
+	const decodeLoaded = (st: { at: int32, job: A2Job, tree: Node }, why: string, pastBarrier: boolean): void => {
+		const loaded = rwLoaded.get(st.job.modPath);
+		if (loaded == null || st.tree != treeNotDecoded) return;
+		if (materializeStageT(loaded.open!)) loaded.open!.decodedFor = why;
+		loaded.pub!.tree = loaded.open!.root;
+		st.tree = loaded.open!.root;
+		registerModuleProgram(st.job.modPath, st.tree);
+		noteUnitDeclNodes(liftTables, st.job.modPath, st.tree);
+		if (pastBarrier && unitBuild) noteUnitDeclNodes(writeTables, st.job.modPath, st.tree);
+	};
+	if (unitBuild) for (const st of staged) {
+		const loaded = rwLoaded.get(st.job.modPath);
+		const top = loaded != null && st.tree == treeNotDecoded ? deferredTopSymbols(loaded.open!) : null;
+		if (top != null) noteUnitDeclSymbols(writeTables, st.job.modPath, top[0], top[1]);
+		else noteUnitDecls(writeTables, st.job.modPath, st.tree);
+	}
 	flowStop("a.unitDecls", fUnitDecls);
 	writeTables.needsProgramFacts = unitBuild && gcModeOf(opts.gcMode) == GcMode.Drc;
 	if (lowerReadsOn() && unitsMode != "load" && !session.keep) beginBodyDigests(aMode == "check");
+	const passesWalked = unitsMode != "load" && !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc;
+	const trees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
+	const unitPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
+	const fStood = flowStart();
+	const stood = standingUnits(unitBuild && unitsMode == "rw" && passesWalked && rw != null && loweredAProbeOn() && loweredAReuseOn(), unitPaths, (path: string): RwVerdict | null => rwLoaded.get(path) ?? null, (path: string): LoweredGuard => rwGuard(rw!, path, findModule(graph, path)!.rawSource), earlyProbes, (key: string): Symbol | null => routineOfKey(writeTables, key));
+	for (let i = 0; i < staged.length; i += 1) {
+		if (stood[i] != null) continue;
+		decodeLoaded(staged[i], "not standing", true);
+		trees[i] = staged[i].tree;
+	}
+	const anyStood = stood.some((u: StoodUnit | null): boolean => u != null);
+	const verifyStood = anyStood && loweredAProbeVerifyOn();
+	flowStop("a.stood", fStood);
 	let hooksWalked = false;
 	const fHooks = flowStart();
 	if (unitsMode != "load" && !session.keep) {
 		hooksWalked = true;
-		const hookTrees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
-		const hookPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
-		const hookOwners = noteHookDecls(hookTrees, hookPaths);
-		if (unitsMode == "rw") dropNonOwnedHooks(hookTrees, hookPaths, hookOwners);
+		const stoodHooks: (StoodHooks | null)[] = anyStood ? stood.map((u: StoodUnit | null): StoodHooks | null => u == null ? null : u.hooks) : [];
+		const hookOwners = noteHookDecls(trees, unitPaths, stoodHooks);
+		if (unitsMode == "rw") dropNonOwnedHooks(trees, unitPaths, hookOwners, stoodHooks);
 	}
 	flowStop("a.hooks", fHooks);
-	const passesWalked = unitsMode != "load" && !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc;
-	const trees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
-	const unitPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
 	if (passesWalked) {
+		const reloadable = unitBuild ? unitPaths.map((path: string): boolean => boundaryUnits.includes(path)) : [];
+		const ctxs = staged.map((st: { at: int32, job: A2Job, tree: Node }): TransformContext => st.job.nativeCtx!);
 		const fRaisesA = flowStart();
-		inferRaises(trees, graph.dispatchRegistry, false, unitBuild ? unitPaths.map((path: string): boolean => boundaryUnits.includes(path)) : [], unitPaths);
+		const raisedReads: string[] = [];
+		if (verifyStood) captureStoodRaiseReads(raisedReads);
+		inferRaises(trees, graph.dispatchRegistry, false, reloadable, unitPaths, "raises", null, [], anyStood ? stood.map((u: StoodUnit | null): StoodRaises | null => u == null ? null : u.raises) : []);
+		captureStoodRaiseReads(null);
 		flowStop("a.raises", fRaisesA);
+		const raisedFromRows = verifyStood ? raiseProducts() : [];
 		const fSinks = flowStart();
-		inferSinkParams(trees, staged.map((st: { at: int32, job: A2Job, tree: Node }): TransformContext => st.job.nativeCtx!));
+		const sinkUndo = verifyStood ? new SinkUndo() : null;
+		const formalsFromRows: string[] = [];
+		if (verifyStood) captureSinkFormalsRows(formalsFromRows);
+		inferSinkParams(trees, ctxs, anyStood ? stood.map((u: StoodUnit | null): StoodSinks | null => u == null ? null : u.sinks) : [], sinkUndo);
+		captureSinkFormalsRows(null);
 		flowStop("a.sinks", fSinks);
+		const stoodTypes: (StoodTypes | null)[] = anyStood ? stood.map((u: StoodUnit | null): StoodTypes | null => u == null ? null : u.types) : [];
 		const fEdges = flowStart();
-		noteProgramEdgeReads(writeTables, trees, unitPaths);
+		noteProgramEdgeReads(writeTables, trees, unitPaths, stoodTypes);
 		flowStop("a.edgeReads", fEdges);
 		const fWritten = flowStart();
-		noteProgramWrittenFields(writeTables, trees, unitPaths);
+		noteProgramWrittenFields(writeTables, trees, unitPaths, stoodTypes);
 		flowStop("a.writtenFields", fWritten);
+		if (verifyStood) {
+			// The oracle reads the stood trees only after every stood pass ran on what a build without it holds.
+			const factsFromRows = programFactKeys(writeTables);
+			for (let i = 0; i < staged.length; i += 1) {
+				if (stood[i] == null) continue;
+				decodeLoaded(staged[i], "verify", true);
+				trees[i] = staged[i].tree;
+				dropStoodHooks(trees[i], i as int32);
+			}
+			sameHookElection(trees, unitPaths);
+			muteUnitFacts(true);
+			undoSinks(sinkUndo!);
+			inferRaises(trees, graph.dispatchRegistry, false, reloadable, unitPaths);
+			sameStoodProducts("raise", raisedFromRows, raiseProducts());
+			sameStoodReads("raise", ["raises"], raisedReads, stood, unitPaths);
+			const walked = new SinkUndo();
+			const formalsWalked: string[] = [];
+			captureSinkFormalsRows(formalsWalked);
+			inferSinkParams(trees, ctxs, [], walked);
+			captureSinkFormalsRows(null);
+			sameSinkFormalsReads(formalsFromRows, formalsWalked);
+			sameStoodProducts("sink", sinkUndo!.products.sort(), walked.products.sort());
+			sinkUndo!.routines.forEach((sym: Symbol, key: string): void => {
+				const tree = walked.routines.get(key);
+				if (tree != null && tree != sym) throw new Error(`internal: the sink pass takes the routine ${key.replace("\t", " ")} from the stored rows as another symbol than the walk of its tree names${tree.symbolType != sym.symbolType ? ", of another type" : ""}`);
+			});
+			sameStoodReads("sink", ["sinkObserved", "sinkOverriding"], sinkUndo!.stoodReads, stood, unitPaths);
+			noteProgramEdgeReads(writeTables, trees, unitPaths);
+			noteProgramWrittenFields(writeTables, trees, unitPaths);
+			muteUnitFacts(false);
+			sameStoodProducts("edge-read and written-field", factsFromRows, programFactKeys(writeTables));
+		}
 	}
 	if (passesWalked && !unitBuild) {
 		const fDecls = flowStart();
@@ -5429,7 +5702,7 @@ resetLiftedOps();
 		const settledReads = settledReadsOf(writeTables);
 		const settledNow = (kind: string, key: string): string | null => settledReadNow(settledReads, kind, key);
 		if (loweredAProbeVerifyOn()) armSettledReads(unitBuild ? (kind: string, key: string): string | null => TURN_READ_KINDS.includes(kind) ? null : settledNow(kind, key) : settledNow);
-		reuse = decideAnalysedReuse(loweredUnitsDir(), reuseIn, overridesNow, settledNow, SETTLED_READ_KINDS, unitBuild ? TURN_READ_KINDS : []);
+		reuse = decideAnalysedReuse(loweredUnitsDir(), reuseIn, overridesNow, settledNow, SETTLED_READ_KINDS, unitBuild ? TURN_READ_KINDS : [], earlyProbes);
 		flowStop("a.reuse", fReuse);
 		if (opts.showTime) console.log(`    analysed-reuse candidates: ${reuse.candidates.length} of ${staged.length}`);
 		if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of reuse.listing) console.log(line);
@@ -5470,6 +5743,15 @@ resetLiftedOps();
 			continue;
 		}
 		if (readNow) dropLoadedAnalysed(reuse!, modPath, rw!.reg);
+		const stoodAt = anyStood ? unitPaths.indexOf(modPath) : -1;
+		decodeLoaded(st, "analysed", true);
+		if (stoodAt >= 0) trees[stoodAt] = st.tree;
+		if (stoodAt >= 0 && stood[stoodAt] != null) {
+			if (!verifyStood) dropStoodHooks(st.tree, stoodAt as int32);
+			else if (rwLoaded.get(modPath)!.open!.decodedFor == "analysed") throw new Error(`internal: ${modPath} stood in the passes and was decoded after the oracle`);
+			markStoodUnit(st.tree, stoodAt as int32, verifyStood);
+			noteGreen("green.stood.analysed", 1);
+		}
 		noteBodiesBeforeAnalysis(modPath, st.tree);
 		if (readNow) noteGreen("green.tree.bodyDigests", 1);
 		if (unitBuild) writeTables.factViews.set(modPath, job.opView);
@@ -5515,7 +5797,9 @@ resetLiftedOps();
 		loweredByPath.set(modPath, nativeLowered);
 	}
 	endBodyDigests();
-	if (greenCountOn()) noteGreenTrees("tDecode", reuse!, staged.filter((st: { at: int32, job: A2Job, tree: Node }): boolean => rwLoaded.has(st.job.modPath)).map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath));
+	const decodedT = staged.filter((st: { at: int32, job: A2Job, tree: Node }): boolean => rwLoaded.has(st.job.modPath) && !rwLoaded.get(st.job.modPath)!.open!.deferred);
+	if (greenCountOn()) noteGreenTrees("tDecode", reuse!, decodedT.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath));
+	if (reuse != null && env.get("MSC_LOWER_UNITS_LIST") == "1") for (const st of decodedT) if (reuse!.loaded.has(st.job.modPath)) console.log(`analysed reuse: stage-T tree decoded ${st.job.modPath} (${rwLoaded.get(st.job.modPath)!.open!.decodedFor != "" ? rwLoaded.get(st.job.modPath)!.open!.decodedFor : "at load"})`);
 	if (reuse != null && env.get("MSC_LOWER_UNITS_LIST") == "1") for (const path of writeTables.settledUnits) console.log(`analysed reuse: settled ${path}`);
 
 	if (loweredHomes != null) readStagedLowered(loweredHomes, loweredByPath);
@@ -5619,8 +5903,9 @@ resetLiftedOps();
 	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, unitBuild ? transformedPaths.map((path: string): boolean => boundaryUnits.includes(path)) : [], transformedPaths, "raisesB", unitRows, unitBuild ? transformedPaths.map((path: string): HashSet<string> => opViewOf(path, opClosureOf(path), opClosureOf)) : []);
 	if (greenCountOn()) {
 		const stagedPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
-		if (passesWalked) noteGreenTrees("wholePrograms", reuse!, stagedPaths);
-		if (hooksWalked) noteGreenTrees("hookDecls", reuse!, stagedPaths);
+		const walkedPaths = stagedPaths.filter((path: string): boolean => !anyStood || stood[unitPaths.indexOf(path)] == null);
+		if (passesWalked) noteGreenTrees("wholePrograms", reuse!, walkedPaths);
+		if (hooksWalked) noteGreenTrees("hookDecls", reuse!, walkedPaths);
 		if (!opts.isHcr) noteGreenTrees("raisesB", reuse!, transformedPaths.filter((path: string, at: number): boolean => transformedPrograms[at] != null));
 	}
 
