@@ -1,3 +1,4 @@
+import "./guard";
 import { exit } from "../process";
 import { writeStderr } from "../io";
 import { ReloadKind, ReloadResult } from "./types";

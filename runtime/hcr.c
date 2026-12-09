@@ -86,24 +86,15 @@ void msHcrLogToLogcat(void) {
 }
 #endif
 
+#if defined(_WIN32)
 /* Windows resumes a guard from its captured register context: the fatal trap restores it
  * directly, the vectored handler hands it back to the OS, so nothing jumps out of the dispatcher. */
-#if defined(_WIN32)
 int __cdecl _resetstkoflw(void);
-#else
-#include <setjmp.h>
-#include <signal.h>
-#include <pthread.h>
-#endif
 
 enum { MS_HCR_GUARD_OK = 0, MS_HCR_GUARD_FAULT = 1, MS_HCR_GUARD_FATAL = 2, MS_HCR_GUARD_THREW = 3 };
 
 typedef struct MsHcrGuard {
-#if defined(_WIN32)
 	CONTEXT context;
-#else
-	sigjmp_buf env;
-#endif
 	volatile int kind;
 	volatile unsigned long code;
 	volatile uintptr_t address;
@@ -114,11 +105,7 @@ static volatile unsigned long msHcrGuardOwner = 0;
 static char msHcrGuardReason[512];
 static int msHcrGuardInstalled = 0;
 
-#if defined(_WIN32)
 static unsigned long msHcrGuardThread(void) { return (unsigned long)GetCurrentThreadId(); }
-#else
-static unsigned long msHcrGuardThread(void) { return (unsigned long)pthread_self(); }
-#endif
 
 static MsHcrGuard* msHcrGuardHere(void) {
 	MsHcrGuard* guard = msHcrGuardActive;
@@ -129,14 +116,9 @@ static void msHcrGuardFatal(void) {
 	MsHcrGuard* guard = msHcrGuardHere();
 	if (guard == NULL) return;
 	guard->kind = MS_HCR_GUARD_FATAL;
-#if defined(_WIN32)
 	RtlRestoreContext(&guard->context, NULL);
-#else
-	siglongjmp(guard->env, 1);
-#endif
 }
 
-#if defined(_WIN32)
 static LONG CALLBACK msHcrGuardException(EXCEPTION_POINTERS* info) {
 	DWORD code = info->ExceptionRecord->ExceptionCode;
 	switch (code) {
@@ -203,65 +185,6 @@ static const char* msHcrGuardFaultName(unsigned long code) {
 	default: return "fault";
 	}
 }
-#else
-static const int msHcrGuardSignals[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
-static struct sigaction msHcrGuardPrevious[sizeof(msHcrGuardSignals) / sizeof(msHcrGuardSignals[0])];
-static _Thread_local void* msHcrGuardAltStack = NULL;
-
-static void msHcrGuardSignal(int sig, siginfo_t* info, void* context) {
-	(void)context;
-	MsHcrGuard* guard = msHcrGuardHere();
-	if (guard == NULL) {
-		for (size_t i = 0; i < sizeof(msHcrGuardSignals) / sizeof(msHcrGuardSignals[0]); i++) {
-			if (msHcrGuardSignals[i] == sig) sigaction(sig, &msHcrGuardPrevious[i], NULL);
-		}
-		if (sig == SIGABRT) raise(sig);
-		return;
-	}
-	guard->kind = MS_HCR_GUARD_FAULT;
-	guard->code = (unsigned long)sig;
-	guard->address = (uintptr_t)info->si_addr;
-	siglongjmp(guard->env, 1);
-}
-
-static void msHcrGuardInstall(void) {
-	if (msHcrGuardAltStack == NULL) {
-		size_t size = 65536;
-		msHcrGuardAltStack = calloc(1, size);
-		if (msHcrGuardAltStack == NULL) {
-			fprintf(stderr, "HCR: cannot allocate the guard's signal stack\n");
-			abort();
-		}
-		stack_t stack;
-		stack.ss_sp = msHcrGuardAltStack;
-		stack.ss_size = size;
-		stack.ss_flags = 0;
-		sigaltstack(&stack, NULL);
-	}
-	if (msHcrGuardInstalled) return;
-	msHcrGuardInstalled = 1;
-	struct sigaction action;
-	memset(&action, 0, sizeof(action));
-	action.sa_sigaction = msHcrGuardSignal;
-	action.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
-	sigemptyset(&action.sa_mask);
-	for (size_t i = 0; i < sizeof(msHcrGuardSignals) / sizeof(msHcrGuardSignals[0]); i++) {
-		sigaction(msHcrGuardSignals[i], &action, &msHcrGuardPrevious[i]);
-	}
-	msFatalTrap = msHcrGuardFatal;
-}
-
-static const char* msHcrGuardFaultName(unsigned long code) {
-	switch ((int)code) {
-	case SIGSEGV: return "segmentation fault";
-	case SIGBUS: return "bus error";
-	case SIGILL: return "illegal instruction";
-	case SIGFPE: return "arithmetic fault";
-	case SIGABRT: return "abort";
-	default: return "fault";
-	}
-}
-#endif
 
 typedef struct MsHcrGuardCall {
 	void* fn;
@@ -297,12 +220,8 @@ static int32_t msHcrGuarded(MsHcrGuardCall* call) {
 	const msDropState drop = msSlabTLS.drop;
 	msHcrGuardReason[0] = 0;
 	msHcrGuardInstall();
-#if defined(_WIN32)
 	RtlCaptureContext(&guard.context);
 	if (guard.kind == MS_HCR_GUARD_OK) {
-#else
-	if (sigsetjmp(guard.env, 1) == 0) {
-#endif
 		msHcrGuardOwner = msHcrGuardThread();
 		msHcrGuardActive = &guard;
 		msHcrGuardInvoke(call);
@@ -319,9 +238,7 @@ static int32_t msHcrGuarded(MsHcrGuardCall* call) {
 	const int kind = guard.kind;
 	const unsigned long code = guard.code;
 	const uintptr_t address = guard.address;
-#if defined(_WIN32)
 	if (kind == MS_HCR_GUARD_FAULT && code == EXCEPTION_STACK_OVERFLOW) _resetstkoflw();
-#endif
 	if (kind == MS_HCR_GUARD_FAULT || kind == MS_HCR_GUARD_FATAL) msDropRestore(&drop);
 	if (kind == MS_HCR_GUARD_FAULT) {
 		snprintf(msHcrGuardReason, sizeof(msHcrGuardReason), "%s at %p", msHcrGuardFaultName(code), (void*)address);
@@ -377,3 +294,4 @@ void msHcrDefer(const char* moduleId, const char* name, void* init, void* deinit
 	msHcrSetDeferred(moduleId, msModuleBind(name, (void (*)(void))init, (void (*)(void))deinit));
 	msModuleGuard = msHcrGuardModule;
 }
+#endif
