@@ -2,7 +2,7 @@
 // Pattern: ~/projects/metascript/src/parser/parser.zig parseStatement()
 
 import { TokenKind, Token } from "../../lexer/token";
-import { Node, NodeKind, NodeFlag, ExportDeclData, FunctionDeclData, BlockStmtData, IfStmtData, BooleanLiteralData, ProgramData, DecoratedDeclData, MacroInvocationData, VariableDeclData, NumberLiteralData, DeclKind, createNode } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, ExportDeclData, FunctionDeclData, BlockStmtData, IfStmtData, BooleanLiteralData, ProgramData, DecoratedDeclData, MacroInvocationData, VariableDeclData, NumberLiteralData, UnaryExprData, DeclKind, makeLoc, createNode } from "../../ast/node";
 import { ParserState, current, advance, peek, isAtEnd, consumeSemicolon, addError, synchronize, finishNode, finishOnce, finishAfter, finishToken, parenGroupThen, takeTrailingDecls, peekIndex, tokenAt, matchingParenIndex } from "../cursor";
 import { captureGenericTypeArgs } from "../generics";
 import { isGenericCallAhead } from "../typeAnnotation";
@@ -218,13 +218,13 @@ function plainIntegerText(text: string): string {
 }
 
 function cmpIntText(a: string, b: string): int32 {
-	const negA = a.startsWith("-");
-	const negB = b.startsWith("-");
-	if (negA != negB) return negA ? -1 : 1;
-	let digitsA = negA ? a.slice(1) : a;
-	let digitsB = negB ? b.slice(1) : b;
+	let digitsA = a.startsWith("-") ? a.slice(1) : a;
+	let digitsB = b.startsWith("-") ? b.slice(1) : b;
 	while (digitsA.length > 1 && digitsA.startsWith("0")) digitsA = digitsA.slice(1);
 	while (digitsB.length > 1 && digitsB.startsWith("0")) digitsB = digitsB.slice(1);
+	const negA = a.startsWith("-") && digitsA != "0";
+	const negB = b.startsWith("-") && digitsB != "0";
+	if (negA != negB) return negA ? -1 : 1;
 	const magnitude = digitsA.length != digitsB.length ? (digitsA.length < digitsB.length ? -1 : 1) : cmpStr(digitsA, digitsB);
 	return negA ? -magnitude : magnitude;
 }
@@ -298,14 +298,15 @@ function parseWhenPrimary(state: ParserState): NodeResult {
 		const name = tok.value;
 		advance(state);
 		if (isGenericCallAhead(state)) return parseWhenTrait(state, tok);
-		const initializer = state.intDefineConsts.get(name);
+		const initializer = state.intDefineConstTexts.get(name);
 		if (initializer != null) {
 			if (!isCmpOp(current(state).kind)) return Result.ok(whenFlag(isDefined(getParserDefines(), name), tok));
 			const defines = getParserDefines();
 			const text = hasSymbol(defines, name) ? definedValue(defines, name) : initializer;
 			return parseWhenComparison(state, name, text, tok);
 		}
-		state.whenReads.push(`${name}\t${tok.line}\t${tok.column}`);
+		state.whenReadNames.push(name);
+		state.whenReadLocations.push(makeLoc(tok.line, tok.column));
 		if (isCmpOp(current(state).kind)) {
 			return parseWhenComparison(state, name, null, tok);
 		}
@@ -534,11 +535,15 @@ function noteIntDefineConst(state: ParserState, stmt: Node): void {
 	}
 	if (!intDefine || node.kind != NodeKind.VariableDecl) return;
 	const d = node.data as VariableDeclData;
-	if (d.declKind != DeclKind.Const || d.initializer == null || d.initializer.kind != NodeKind.NumberLiteral) return;
-	const n = d.initializer.data as NumberLiteralData;
+	if (d.declKind != DeclKind.Const || d.initializer == null) return;
+	const negated = d.initializer.kind == NodeKind.UnaryExpr && (d.initializer.data as UnaryExprData).unaryOp == "-";
+	const literal = negated ? (d.initializer.data as UnaryExprData).operand : d.initializer;
+	if (literal.kind != NodeKind.NumberLiteral) return;
+	const n = literal.data as NumberLiteralData;
 	if (n.isFloat) return;
-	const text = n.outOfRangeText != "" ? n.outOfRangeText : n.intVal < 0 ? `${n.intVal as uint64}` : `${n.intVal}`;
-	state.intDefineConsts.set(d.declName, text);
+	const magnitude = n.outOfRangeText != "" ? n.outOfRangeText : n.intVal < 0 ? `${n.intVal as uint64}` : `${n.intVal}`;
+	const text = negated ? `-${magnitude}` : magnitude;
+	state.intDefineConstTexts.set(d.declName, text);
 }
 
 export function parseProgram(state: ParserState): NodeResult {
@@ -574,9 +579,8 @@ export function parseProgram(state: ParserState): NodeResult {
 			synchronize(state);
 		}
 	}
-	const node = finishToken(createNode(NodeKind.Program, { programStmts: stmts }, token), current(state));
-	node.typeArg = state.whenReads.join("\n");
-	return Result.ok(node);
+	const node = finishToken(createNode(NodeKind.Program, { programStmts: stmts, whenReadNames: state.whenReadNames, whenReadLocations: state.whenReadLocations }, token), current(state));
+		return Result.ok(node);
 }
 
 // Register real implementations for callbacks

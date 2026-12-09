@@ -37,29 +37,57 @@ export function collectTopLevel(ctx: CheckerContext, program: Node): void {
 	refuseDeclaredNamesInWhen(ctx, program);
 }
 
-function declaredNameLines(stmts: Node[]): Map<string, string> {
-	const lines = new Map<string, string>();
+interface DeclaredName {
+	where: string;
+	line: int32;
+	intDefine: boolean;
+}
+
+function isIntDefineStatement(stmt: Node): boolean {
+	let node = stmt;
+	while (node.kind == NodeKind.ExportDecl || node.kind == NodeKind.DecoratedDecl) {
+		if (node.kind == NodeKind.ExportDecl) {
+			node = (node.data as ExportDeclData).exportedDecl;
+			continue;
+		}
+		const dd = node.data as DecoratedDeclData;
+		if (decoratorNamed(dd.decorators, "intDefine") != null) return true;
+		node = dd.decoratedNode;
+	}
+	return false;
+}
+
+function declaredNames(stmts: Node[]): Map<string, DeclaredName> {
+	const names = new Map<string, DeclaredName>();
 	for (const stmt of stmts) {
 		const decl = declOfStatement(stmt);
+		const line = decl.location.line;
 		if (decl.kind == NodeKind.ImportDecl) {
 			if (stmt.kind == NodeKind.ExportDecl) continue;
-			for (const alias of (decl.data as ImportDeclData).importAliases) lines.set(alias, `imports ${alias} at line ${decl.location.line}`);
+			for (const alias of (decl.data as ImportDeclData).importAliases) names.set(alias, { where: `imports ${alias} at line ${line}`, line, intDefine: false });
 			continue;
 		}
 		const name = getDeclName(decl);
-		if (name != "") lines.set(name, `declares ${name} at line ${decl.location.line}`);
+		if (name != "") names.set(name, { where: `declares ${name} at line ${line}`, line, intDefine: isIntDefineStatement(stmt) });
 	}
-	return lines;
+	return names;
 }
 
 function refuseDeclaredNamesInWhen(ctx: CheckerContext, program: Node): void {
-	if (program.typeArg == "") return;
-	const declared = declaredNameLines((program.data as ProgramData).programStmts);
-	for (const read of program.typeArg.split("\n")) {
-		const [name, line, column] = read.split("\t");
-		const where = declared.get(name);
-		if (where == null) continue;
-		addError(ctx, `a 'when' condition names '${name}', and this module ${where}; 'when' reads build flags, and a module name only when it is an @intDefine const declared above the 'when', so this would read the flag '${name}': write 'if (${name} == 4)', or declare it '@intDefine' above the 'when'`, parseInt(line) as int32, parseInt(column) as int32);
+	const data = program.data as ProgramData;
+	const reads = data.whenReadNames ?? [];
+	if (reads.length == 0) return;
+	const at = data.whenReadLocations ?? [];
+	const declared = declaredNames(data.programStmts);
+	for (let i = 0; i < reads.length; i += 1) {
+		const name = reads[i];
+		const found = declared.get(name);
+		if (found == null) continue;
+		if (found.intDefine && found.line < at[i].line) {
+			addError(ctx, `a 'when' condition names '${name}', an @intDefine const whose initializer is not an integer literal (4 or -4), so the 'when' has no value to read: write an integer literal initializer`, at[i].line, at[i].column);
+			continue;
+		}
+		addError(ctx, `a 'when' condition names '${name}', and this module ${found.where}; 'when' reads build flags, and a module name only when it is an @intDefine const declared above the 'when', so this would read the flag '${name}': write 'if (${name} == 4)', or declare it '@intDefine' above the 'when'`, at[i].line, at[i].column);
 	}
 }
 
@@ -454,7 +482,8 @@ function intDefineMisuse(md: MacroInvocationData, decorated: Node): string {
 	if (decl.kind != NodeKind.VariableDecl || (decl.data as VariableDeclData).declKind != DeclKind.Const) return "@intDefine applies to a module-level const";
 	const d = decl.data as VariableDeclData;
 	if (!intDefineKinds.has(d.declType.trim())) return `@intDefine const '${d.declName}' takes an integer type (int8 to uint64), not '${d.declType}'`;
-	if (d.initializer == null || d.initializer.kind != NodeKind.NumberLiteral || (d.initializer.data as NumberLiteralData).isFloat) return `@intDefine const '${d.declName}' takes an integer literal initializer, the value used when no define is given`;
+	const literal = d.initializer != null && d.initializer.kind == NodeKind.UnaryExpr && (d.initializer.data as UnaryExprData).unaryOp == "-" ? (d.initializer.data as UnaryExprData).operand : d.initializer;
+	if (literal == null || literal.kind != NodeKind.NumberLiteral || (literal.data as NumberLiteralData).isFloat) return `@intDefine const '${d.declName}' takes an integer literal initializer (4 or -4), the value used when no define is given`;
 	return "";
 }
 

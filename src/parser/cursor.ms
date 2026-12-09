@@ -2,7 +2,7 @@
 
 import { Token, TokenKind, tokenKindToString } from "../lexer/token";
 import { lex } from "../lexer/lexer";
-import { Node, SourceLocation } from "../ast/node";
+import { Node, SourceLocation, makeLoc } from "../ast/node";
 
 // ===== Parser State =====
 
@@ -24,8 +24,9 @@ export class ParserState {
 	splits: TokenSplit[];
 	sawImportCall: boolean;
 	typeOnlySpecifiers: SourceLocation[] | null;
-	intDefineConsts: Map<string, string>; // name -> initializer text of each module-level @intDefine const parsed so far
-	whenReads: string[]; // "name\tline\tcolumn" of each name a `when` condition read as a build flag
+	intDefineConstTexts: Map<string, string>;
+	whenReadNames: string[];
+	whenReadLocations: SourceLocation[];
 }
 
 export interface TokenSplit {
@@ -34,7 +35,7 @@ export interface TokenSplit {
 }
 
 export function createState(tokens: Token[]): ParserState {
-	return { tokens, position: 0, errors: [], panicMode: false, pendingTypeArg: "", noBareArrow: 0, noArrowReturnType: 0, trailingDecls: [], splits: [], sawImportCall: false, typeOnlySpecifiers: null, intDefineConsts: new Map<string, string>(), whenReads: [] };
+	return { tokens, position: 0, errors: [], panicMode: false, pendingTypeArg: "", noBareArrow: 0, noArrowReturnType: 0, trailingDecls: [], splits: [], sawImportCall: false, typeOnlySpecifiers: null, intDefineConstTexts: new Map<string, string>(), whenReadNames: [], whenReadLocations: [] };
 }
 
 export interface ParserMark {
@@ -59,7 +60,7 @@ export function markState(state: ParserState): ParserMark {
 		noArrowReturnType: state.noArrowReturnType,
 		trailingDeclCount: state.trailingDecls.length,
 		splitCount: state.splits.length,
-		whenReadCount: state.whenReads.length,
+		whenReadCount: state.whenReadNames.length,
 	};
 }
 
@@ -71,7 +72,10 @@ export function rewindState(state: ParserState, mark: ParserMark): void {
 	state.noBareArrow = mark.noBareArrow;
 	state.noArrowReturnType = mark.noArrowReturnType;
 	while (state.trailingDecls.length > mark.trailingDeclCount) state.trailingDecls.pop();
-	while (state.whenReads.length > mark.whenReadCount) state.whenReads.pop();
+	while (state.whenReadNames.length > mark.whenReadCount) {
+		state.whenReadNames.pop();
+		state.whenReadLocations.pop();
+	}
 }
 
 export function restoreTokenCursor(state: ParserState, mark: ParserMark): void {
