@@ -36,7 +36,7 @@ function bindElement(d: ForOfStmtData, sym: Symbol | null, value: Node, loc: Sou
 	return decl;
 }
 
-function expandForAwait(stmt: Node, ctx: TransformContext): Node[] {
+export function expandForAwait(stmt: Node, ctx: TransformContext): Node[] {
 	if (stmt.kind != NodeKind.ForOfStmt) return [stmt];
 	const d = stmt.data as ForOfStmtData;
 	if (!d.forOfAwait) return [stmt];

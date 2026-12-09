@@ -5,7 +5,7 @@ import {
 	FunctionDeclData, BinaryExprData, UnaryExprData, UpdateExprData, MemberExprData,
 	ConditionalExprData, TypeAssertionData,
 	SpreadExprData, MoveExprData, OutExprData, HiddenStdConvData, HiddenDerefData,
-	AwaitExprData, CallExprData, Symbol,
+	AwaitExprData, CallExprData, YieldExprData, Symbol,
 } from "../../ast/node";
 import { booleanType } from "../../checker/types";
 import { TransformContext, reportTransformError } from "../context";
@@ -233,6 +233,9 @@ function lowerAwaitExpr(e: Node, pre: Node[]): Node {
 	} else if (k == NodeKind.TypeAssertion) {
 		const d = e.data as TypeAssertionData;
 		d.asExpr = lowerAwaitExpr(d.asExpr, pre);
+	} else if (k == NodeKind.YieldExpr) {
+		const d = e.data as YieldExprData;
+		d.yieldArg = lowerAwaitExpr(d.yieldArg, pre);
 	} else if (k == NodeKind.SpreadExpr) {
 		const d = e.data as SpreadExprData;
 		d.spreadArg = lowerAwaitExpr(d.spreadArg, pre);

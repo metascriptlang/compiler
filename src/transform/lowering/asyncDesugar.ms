@@ -1,14 +1,19 @@
 // Async/Await Desugaring — await becomes yield and async becomes generator, which generatorLower then lowers
 
 import {
-	Node, NodeKind, NodeFlag, createNode,
-	FunctionDeclData, FunctionExprData, ArrowFunctionData, MethodDeclData, AwaitExprData,
+	Node, NodeKind, NodeFlag, DeclKind, Symbol, Type, SourceLocation, createNode, createNodeAt,
+	FunctionDeclData, FunctionExprData, ArrowFunctionData, MethodDeclData, AwaitExprData, BlockStmtData, ExprStmtData, YieldExprData,
 } from "../../ast/node";
 import { forEachChild } from "../../ast/visitor";
 import { isGenericFn, routineKindFlag } from "../../checker/context";
-import { TransformContext, ModuleFact, noteFact, reportTransformError } from "../context";
-import { syntheticToken, makeReturn } from "../util";
-import { mapChildren, isFuncBoundary } from "../walker";
+import { asyncIteratorYield, awaitedType, booleanType, getProperty, peelTransparentInstance } from "../../checker/types";
+import { TransformContext, ModuleFact, noteFact, reportTransformError, freshOwnedSym } from "../context";
+import {
+	syntheticToken, makeReturn, makeBlock, makeVarDecl, makeIdentResolved, makeMember, makeCall, makeExprStmt, makeIf, makeUnary, makeTryCatch, makeCatchSym, makeDefaultValue,
+} from "../util";
+import { mapChildren, isFuncBoundary, walkExpandBlocksHooked } from "../walker";
+import { stdErrorType } from "./generatorLower";
+import { expandForAwait } from "../desugar/forAwaitLower";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, makeCtx } from "../testUtil";
 
 function rewriteAwaits(node: Node): Node {
@@ -30,10 +35,117 @@ function isAsyncFlags(flags: string): boolean {
 	};
 }
 
-function desugarAsyncBody(fn: Node, body: Node, flags: string, ctx: TransformContext): void {
-	if (routineKindFlag(flags) == "async_generator") {
-		reportTransformError(ctx, "an async generator is not supported off the JavaScript backend yet: its awaits and its yields share one suspension, so the state machine cannot tell them apart", fn.location);
+function driverMember(driver: Symbol, name: string, loc: SourceLocation): Node {
+	const held = peelTransparentInstance(driver.symbolType);
+	const field = getProperty(held, name);
+	if (field == null) throw new Error("internal: an async generator's driver '" + driver.name + "' has no '" + name + "' member");
+	const member = makeMember(makeIdentResolved(driver, loc), name, loc);
+	member.nodeType = field;
+	return member;
+}
+
+function driverCall(driver: Symbol, name: string, args: Node[], loc: SourceLocation): Node {
+	const callee = driverMember(driver, name, loc);
+	const call = makeCall(callee, args, loc);
+	call.nodeType = callee.nodeType!.typeReturn;
+	return call;
+}
+
+function awaitedCall(call: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	noteFact(ctx, ModuleFact.Await);
+	const wait = createNodeAt(NodeKind.AwaitExpr, { awaitArg: call }, loc);
+	wait.nodeType = awaitedType(call.nodeType);
+	return wait;
+}
+
+function takeDriver(body: Node, ctx: TransformContext): Symbol {
+	const statements = (body.data as BlockStmtData).statements;
+	const lead = statements.length > 0 ? statements[0] : null;
+	if (lead == null || lead.kind != NodeKind.ExprStmt) throw new Error("internal: an async generator reached asyncDesugar without the driver the checker puts first in its body");
+	const call = (lead.data as ExprStmtData).expr;
+	const driverType = call.nodeType;
+	if (call.kind != NodeKind.CallExpr || driverType == null || getProperty(peelTransparentInstance(driverType), "iter") == null || getProperty(peelTransparentInstance(driverType), "wait") == null) {
+		throw new Error("internal: the first statement of an async generator is not its driver call");
 	}
+	const sym = freshOwnedSym(ctx, "asyncGen", driverType);
+	const decl = makeVarDecl(sym.name, call, DeclKind.Const, lead.location);
+	decl.resolvedSym = sym;
+	statements[0] = decl;
+	return sym;
+}
+
+function turnToWait(driver: Symbol, loc: SourceLocation, ctx: TransformContext): Node {
+	const closing = freshOwnedSym(ctx, "agenClosing", booleanType());
+	const decl = makeVarDecl(closing.name, awaitedCall(driverCall(driver, "wait", [], loc), loc, ctx), DeclKind.Const, loc);
+	decl.resolvedSym = closing;
+	return decl;
+}
+
+function yieldedOf(driver: Symbol): Type {
+	return asyncIteratorYield(getProperty(peelTransparentInstance(driver.symbolType), "iter"))!;
+}
+
+function handOver(driver: Symbol, value: Node, loc: SourceLocation, ctx: TransformContext): Node[] {
+	const wait = turnToWait(driver, loc, ctx);
+	const stop = makeIf(makeIdentResolved(wait.resolvedSym!, loc), makeBlock([makeReturn(null, loc)], loc), null as unknown as Node, loc);
+	return [makeExprStmt(driverCall(driver, "put", [value], loc), loc), wait, stop];
+}
+
+function delegateLoop(driver: Symbol, source: Node, loc: SourceLocation, ctx: TransformContext): Node[] {
+	const element = freshOwnedSym(ctx, "agenDelegated", yieldedOf(driver));
+	const body = makeBlock(handOver(driver, makeIdentResolved(element, loc), loc, ctx), loc);
+	const loop = createNodeAt(NodeKind.ForOfStmt, {
+		forOfBinding: element.name, forOfIsConst: true, forOfIterable: source, forOfBody: body,
+		forOfPattern: null as unknown as Node, bindingLocation: loc, forOfLabel: "", forOfAwait: true,
+	}, loc);
+	loop.resolvedSym = element;
+	return expandForAwait(loop, ctx);
+}
+
+function expandYield(driver: Symbol, depth: number[]): (stmt: Node, ctx: TransformContext) => Node[] {
+	return (stmt: Node, ctx: TransformContext): Node[] => {
+		if (depth[0] > 0 || stmt.kind != NodeKind.ExprStmt) return [stmt];
+		const expr = (stmt.data as ExprStmtData).expr;
+		if (expr.kind != NodeKind.YieldExpr) return [stmt];
+		const y = expr.data as YieldExprData;
+		if (y.isDelegate) return delegateLoop(driver, y.yieldArg, stmt.location, ctx);
+		return handOver(driver, y.yieldArg, stmt.location, ctx);
+	};
+}
+
+function refuseValueYields(node: Node, ctx: TransformContext): void {
+	if (node == null || isFuncBoundary(node)) return;
+	if (node.kind == NodeKind.YieldExpr) {
+		reportTransformError(ctx, "a yield in an async generator must be a statement: its value is not the argument of the next call here", node.location);
+		return;
+	}
+	forEachChild(node, (child: Node): void => { refuseValueYields(child, ctx); });
+}
+
+function desugarAsyncGeneratorBody(fn: Node, body: Node, ctx: TransformContext): void {
+	const driver = takeDriver(body, ctx);
+	const block = body.data as BlockStmtData;
+	const loc = body.location;
+	const inner = makeBlock(block.statements.slice(1, block.statements.length), loc);
+	const depth: number[] = [0];
+	walkExpandBlocksHooked(inner, expandYield(driver, depth), ctx, (_f: Node): void => { depth[0] += 1; }, (_f: Node): void => { depth[0] -= 1; });
+	refuseValueYields(inner, ctx);
+
+	const wait = turnToWait(driver, loc, ctx);
+	const run = makeIf(makeUnary("!", makeIdentResolved(wait.resolvedSym!, loc), loc), inner, null as unknown as Node, loc);
+	const errorType = stdErrorType(ctx);
+	if (errorType == null) throw new Error("internal: an async generator found no std Error type for the failure it reports");
+	const caught = makeCatchSym(ctx, "$e");
+	caught.symbolType = errorType;
+	const report = makeBlock([makeExprStmt(driverCall(driver, "fail", [makeIdentResolved(caught, loc)], loc), loc)], loc);
+	const finish = makeBlock([makeExprStmt(driverCall(driver, "finish", [makeDefaultValue(yieldedOf(driver), loc)], loc), loc)], loc);
+	const guarded = makeTryCatch(makeBlock([wait, run], loc), caught, report, finish, loc);
+	block.statements = [block.statements[0], guarded];
+	ctx.asyncGeneratorIters.set(fn, driverMember(driver, "iter", loc));
+}
+
+function desugarAsyncBody(fn: Node, body: Node, flags: string, ctx: TransformContext): void {
+	if (routineKindFlag(flags) == "async_generator") desugarAsyncGeneratorBody(fn, body, ctx);
 	noteFact(ctx, ModuleFact.Generator);
 	fn.flags = fn.flags.incl(NodeFlag.WasAsync);
 	rewriteAwaits(body);

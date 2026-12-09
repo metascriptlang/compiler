@@ -32,7 +32,7 @@ import {
 	isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck,
 } from "../util";
 import { SymSet, createSymSet, symSetAdd, symSetContains } from "../context";
-import { createPromise, createClosureType, createPtr, createPrimitive, voidType, booleanType, numberType, isAwaitable, awaitedType } from "../../checker/types";
+import { asyncIteratorYield, createPromise, createClosureType, createPtr, createPrimitive, voidType, booleanType, numberType, isAwaitable, awaitedType } from "../../checker/types";
 import { StateCollector, allocState, splitStmts, convertDeclsToAssigns, localsSpanningStates, localsOutlivingSuspension, collectStateLocals, makeStateAssign, hasExcLanding, wrapExcRouting, makeCurExcDecl, containsYield, stdErrorType, spillAssignedYields, holdClosureEnv, refuseUnliftedClosure, outlivesSuspension } from "./generatorLower";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { statementCanRaise } from "../../checker/raises";
@@ -625,7 +625,7 @@ function buildAsyncStateDispatch(sc: StateCollector, yfs: YieldFuture[], lifted:
 	return current;
 }
 
-function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, keptParams: Symbol[], ctx: TransformContext): Node {
+function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, keptParams: Symbol[], ctx: TransformContext, handedBack: Node | null = null): Node {
 	if (body == null) return body;
 	if (body.kind != NodeKind.BlockStmt) return body;
 
@@ -821,8 +821,8 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, keptParam
 	);
 	outerStmts.push(makeExprStmt(kickoffCall, loc));
 
-	// return $retFut;
-	const returnFut = makeReturn(makeTypedIdentResolved(retFutSym, retFutType, loc), loc);
+	// return $retFut; an async generator hands back its driver's iterator instead
+	const returnFut = makeReturn(handedBack != null ? handedBack : makeTypedIdentResolved(retFutSym, retFutType, loc), loc);
 	outerStmts.push(returnFut);
 
 	return makeBlock(outerStmts, loc);
@@ -950,9 +950,23 @@ function keptParamsOf(fn: Node): Symbol[] {
 	return kept;
 }
 
-function rewriteAsyncFnBody(body: Node, fnReturnInner: Type | null, keptParams: Symbol[], ctx: TransformContext): Node {
+function rewriteAsyncGeneratorBody(body: Node, iter: Node, keptParams: Symbol[], ctx: TransformContext): Node {
+	const statements = (body.data as BlockStmtData).statements;
+	const rest = makeBlock(statements.slice(1, statements.length), body.location);
+	keepOutOfTree(ctx, rest);
+	if (!containsYield(rest)) throw new Error("internal: an async generator body reached asyncBridge with no suspension, though its first wait is one");
+	const stepped = rewriteAwaitAsyncBody(rest, voidType(), keptParams, ctx, iter);
+	return makeBlock([statements[0], ...(stepped.data as BlockStmtData).statements], body.location);
+}
+
+function rewriteAsyncFnBody(fn: Node, body: Node, fnReturnInner: Type | null, keptParams: Symbol[], ctx: TransformContext): Node {
 	if (body != null && body.kind != NodeKind.BlockStmt) {
 		throw "internal: async fn body reached asyncBridge un-normalized (expected BlockStmt)";
+	}
+	const iter = ctx.asyncGeneratorIters.get(fn);
+	if (iter != null) return rewriteAsyncGeneratorBody(body, iter, keptParams, ctx);
+	if (fn.nodeType != null && fn.nodeType.kind == TypeKind.Function && asyncIteratorYield(fn.nodeType.typeReturn) != null) {
+		throw new Error("internal: an async generator reached asyncBridge without the iterator its driver hands back");
 	}
 	if (body != null) keepOutOfTree(ctx, body);
 	if (!containsYield(body)) {
@@ -967,22 +981,22 @@ function walkBridge(node: Node | null, ctx: TransformContext): void {
 		NodeKind.FunctionDecl => {
 			const d = node.data as FunctionDeclData;
 			walkBridge(d.fnBody, ctx);
-			if (isWasAsync(node)) { d.fnBody = rewriteAsyncFnBody(d.fnBody, getFnReturnInner(node), keptParamsOf(node), ctx); d.fnFlags = ""; }
+			if (isWasAsync(node)) { d.fnBody = rewriteAsyncFnBody(node, d.fnBody, getFnReturnInner(node), keptParamsOf(node), ctx); d.fnFlags = ""; }
 		},
 		NodeKind.MethodDecl => {
 			const d = node.data as MethodDeclData;
 			walkBridge(d.methodBody, ctx);
-			if (isWasAsync(node)) { d.methodBody = rewriteAsyncFnBody(d.methodBody, getFnReturnInner(node), [], ctx); d.methodFlags = ""; }
+			if (isWasAsync(node)) { d.methodBody = rewriteAsyncFnBody(node, d.methodBody, getFnReturnInner(node), [], ctx); d.methodFlags = ""; }
 		},
 		NodeKind.FunctionExpr => {
 			const d = node.data as FunctionExprData;
 			walkBridge(d.funcExprBody, ctx);
-			if (isWasAsync(node)) { d.funcExprBody = rewriteAsyncFnBody(d.funcExprBody, getFnReturnInner(node), [], ctx); d.funcExprFlags = ""; }
+			if (isWasAsync(node)) { d.funcExprBody = rewriteAsyncFnBody(node, d.funcExprBody, getFnReturnInner(node), [], ctx); d.funcExprFlags = ""; }
 		},
 		NodeKind.ArrowFunction => {
 			const d = node.data as ArrowFunctionData;
 			walkBridge(d.arrowBody, ctx);
-			if (isWasAsync(node)) { d.arrowBody = rewriteAsyncFnBody(d.arrowBody, getFnReturnInner(node), [], ctx); d.arrowFlags = ""; }
+			if (isWasAsync(node)) { d.arrowBody = rewriteAsyncFnBody(node, d.arrowBody, getFnReturnInner(node), [], ctx); d.arrowFlags = ""; }
 		},
 		_ => { forEachChild(node, (child: Node): void => { walkBridge(child, ctx); }); },
 	};
