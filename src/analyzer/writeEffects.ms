@@ -2010,13 +2010,11 @@ function slotKey(w: WriteEffects, slot: string): string {
 function summaryDigest(w: WriteEffects, s: WriteSummary): string {
 	const memo = _summaryDigests.get(s);
 	if (memo != null) return memo;
-	const slots = s.slots.map((x: string): string => slotKey(w, x)).sort();
-	const edges = s.edgeReads.map((t: Type): string => lowerTypeKey(t)).sort();
-	const calls = s.paramCalls.map((p: Symbol): string => lowerSymKey(p)).sort();
-	const units: string[] = [];
-	for (const unit of s.reads) units.push(unit);
-	units.sort();
-	const digest = lowerDigest(`${s.unknown}|${s.callsOpenValue}|${s.refParamWrites}|${s.refParamElementWrites}|${s.returnsFresh}|${slots.join(",")}|${edges.join(",")}|${calls.join(",")}|${units.join(",")}`);
+	const edges = new HashSet<string>();
+	for (const t of s.edgeReads) edges.add(lowerTypeKey(t));
+	const calls = new HashSet<string>();
+	for (const p of s.paramCalls) calls.add(lowerSymKey(p));
+	const digest = lowerDigest(`${s.unknown}|${s.callsOpenValue}|${s.refParamWrites}|${s.refParamElementWrites}|${s.returnsFresh}|${slotsText(w, s.slots)}|${sortedText(edges)}|${sortedText(calls)}|${sortedText(s.reads)}`);
 	if (s.done) _summaryDigests.set(s, digest);
 	return digest;
 }
@@ -2269,7 +2267,7 @@ function publishedValuesOf(w: WriteEffects, facts: UnitFacts): HashMap<string, s
 		const bits = facts.retained.get(sym);
 		if (bits != null) values.set(`retainedParams\t${key}`, `${bits}`);
 		const views = facts.viewSlots.get(sym);
-		values.set(`viewReturns\t${key}`, views == null ? "null" : views.map((x: string): string => slotKey(w, x)).sort().join(","));
+		values.set(`viewReturns\t${key}`, views == null ? "null" : slotsText(w, views));
 		values.set(`contract\t${key}`, contractText(w, facts.contracts.get(sym) ?? null));
 		values.set(`returnedStorage\t${key}`, storageText(w, facts.storage.get(sym) ?? null));
 	}
@@ -2820,6 +2818,12 @@ function absorbRow(r: RowSummary, key: string, c: RowSummary, calleeKey: string)
 		}
 	}
 	return changed;
+}
+
+function slotsText(w: WriteEffects, slots: string[]): string {
+	const keys = new HashSet<string>();
+	for (const x of slots) keys.add(slotKey(w, x));
+	return sortedText(keys);
 }
 
 function sortedText(set: HashSet<string>): string {
@@ -3424,7 +3428,7 @@ export function viewReturnSlots(w: WriteEffects, call: Node): string[] | null {
 		if (!frame.callees.includes(sym)) frame.callees.push(sym);
 	}
 	const slots = routineReturnSlots(w, sym);
-	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "viewReturns", lowerSymKey(sym), slots == null ? "null" : slots.map((x: string): string => slotKey(w, x)).sort().join(","));
+	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "viewReturns", lowerSymKey(sym), slots == null ? "null" : slotsText(w, slots));
 	return slots;
 }
 
@@ -4903,7 +4907,7 @@ export function bindingKeepsContract(w: WriteEffects, fn: Symbol, binding: Node 
 }
 
 function contractText(w: WriteEffects, contract: CallbackContract | null): string {
-	return contract == null ? "none" : `${contract.clone != null ? contract.clone!.name : "-"}|${contract.params.join(",")}|${contract.reads.slots.map((x: string): string => slotKey(w, x)).sort().join(",")}`;
+	return contract == null ? "none" : `${contract.clone != null ? contract.clone!.name : "-"}|${contract.params.join(",")}|${slotsText(w, contract.reads.slots)}`;
 }
 
 export function cloneForCall(w: WriteEffects, call: Node, defs: LocalDefs | null): Symbol | null {
