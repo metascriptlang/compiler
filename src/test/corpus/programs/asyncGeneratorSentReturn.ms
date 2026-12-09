@@ -1,4 +1,3 @@
-// @skip-js: a native JS async generator's return member is not readable through the nullable member read
 // @stdout: sent then return true true
 // @stdout: return first true true
 async function* echo(): AsyncGenerator<int32, void, int32> {
