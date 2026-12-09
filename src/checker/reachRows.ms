@@ -3,6 +3,7 @@
 // A row is `kind \t n \t fields`, and the n rows after it are its block, descendants included.
 //   P import of the unit        N a symbol's own facts and the rows a visit of it runs first
 //   D a top-level declaration   S a symbol marked    X a compile-time routine reached    G a generated hook used here
+//   M a module made alive by a mark whose symbol no reader of the alive set asks for (a local, a parameter, a member)
 //   I a type's TypeInfo demand  K a cell TypeInfo demand
 //   Rt Ri Rg Ry roots of the unit in statement order: test, init statement, global destroys, name walk
 //   H a key of the unit's own op table: seeded, rank text, the routine it holds (`#` when another module's routine replaced
@@ -205,6 +206,7 @@ function execRange(unit: int32, from: int32, to: int32): void {
 		const n = parseInt(f[1]) as int32;
 		const kind = f[0];
 		if (kind == "S") markSym(symOf(f[2]), pathOf(f[3]));
+		else if (kind == "M") _out.modules.add(f[2]);
 		else if (kind == "X") {
 			if (!_reached.has(f[2])) {
 				_reached.add(f[2]);
@@ -503,6 +505,7 @@ export function settleReachRows(rows: string[][], paths: string[], entryPath: st
 				pendingPaths.push(paths[unit]);
 				pendingDone.push(false);
 			} else if (kind == "S") markSym(symOf(f[2]), pathOf(f[3]));
+			else if (kind == "M") _out.modules.add(f[2]);
 			else if (kind == "Ry") walkNamed(paths[unit], f[2]);
 			i += 1 + n;
 		}
