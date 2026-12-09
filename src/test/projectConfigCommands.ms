@@ -611,15 +611,15 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		'@exportName("libGet")',
 		"export function get(): int32 { return held + offset(); }",
 	].join("\n") + "\n");
-	put(`${init}/lib.h`, "void libOms__DatInit000(void);\nvoid libOms__Init000(void);\nint libGet(void);\n");
+	put(`${init}/lib.h`, "void libMsMain(void);\nint libGet(void);\n");
 	put(`${init}/before.ms`, '@include("./lib.h")\nextern function libGet(): int32;\nconsole.log("exe");\nconsole.log(libGet());\n');
 	put(`${init}/after.ms`, [
 		'@include("./lib.h")',
-		"extern function libOms__DatInit000(): void;",
-		"extern function libOms__Init000(): void;",
+		"extern function libMsMain(): void;",
 		"extern function libGet(): int32;",
-		"libOms__DatInit000();",
-		"libOms__Init000();",
+		"console.log(\"exe\");",
+		"libMsMain();",
+		"libMsMain();",
 		"console.log(libGet());",
 	].join("\n") + "\n");
 	put(`${init}/host.c`, [
@@ -630,14 +630,15 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		'\tif (lib == 0) { printf("dlopen failed\\n"); return 1; }',
 		'\tprintf("loaded\\n");',
 		"\tfflush(stdout);",
-		'\tif (argc > 2) ((void (*)(void))dlsym(lib, "MsMain"))();',
+		"\tif (argc > 2) ((void (*)(void))dlsym(lib, argv[2]))();",
 		'\tprintf("%d\\n", ((int (*)(void))dlsym(lib, "libGet"))());',
 		"\treturn 0;",
 		"}",
 	].join("\n") + "\n");
 	const identity = suffix == ".so" ? "--passL=-Wl,-soname,libinit.so" : "--passL=-Wl,-install_name,@rpath/libinit.dylib";
 	toolOutput(compiler, ["build", "lib.ms", "--colors=off", "--app=lib", `--output=${init}/libinit${suffix}`, identity], init);
-	toolOutput(compiler, ["build", "lib.ms", "--colors=off", "--app=staticlib", `--output=${init}/lib.a`], init);
+	toolOutput(compiler, ["build", "lib.ms", "--colors=off", "--app=lib", "--main-prefix=lib", `--output=${init}/libprefixed${suffix}`], init);
+	toolOutput(compiler, ["build", "lib.ms", "--colors=off", "--app=staticlib", "--main-prefix=lib", `--output=${init}/lib.a`], init);
 	const linkedDynamic = [`--passL=${init}/libinit${suffix}`, `--passL=-Wl,-rpath,${init}`];
 	const made = toolOutput(compiler, ["build", "before.ms", "--colors=off", ...linkedDynamic, `--output=${init}/beforeDynamic`], init);
 	record("a program that links a shared library finds the library's top level run before its own",
@@ -646,15 +647,19 @@ function moduleInitChecks(dir: string, suffix: string): void {
 	const host = (library: string, extra: string[]): string => exists(`${init}/host`) ? toolOutput(`${init}/host`, [`${init}/${library}${suffix}`, ...extra], init).split("\n").join("|") : cc;
 	record("a C host that loads a shared library sees its top level run once, at load", "second ran|lib ran|loaded|42", host("libinit", []));
 	record("a C host that calls MsMain itself on a shared library that ran its init at load sees it run once",
-		"second ran|lib ran|loaded|42", host("libinit", ["main"]));
+		"second ran|lib ran|loaded|42", host("libinit", ["MsMain"]));
+	record("a library built with --main-prefix exports its init under that prefix, and a host that calls it sees one init",
+		"second ran|lib ran|loaded|42", host("libprefixed", ["libMsMain"]));
 	const results: string[] = [];
 	for (const program of ["before", "after"]) {
 		const exe = `${init}/${program}Static`;
 		const built = toolOutput(compiler, ["build", `${program}.ms`, "--colors=off", `--passL=${init}/lib.a`, `--output=${exe}`], init);
-		results.push(exists(exe) ? withoutEnvironment(exe, init).split("\n").pop()! : plain(built).split("\n").slice(0, 3).join(" "));
+		results.push(exists(exe) ? withoutEnvironment(exe, init).split("\n").join(",") : plain(built).split("\n").slice(0, 3).join(" "));
 	}
-	record("a program that links a static library reads its module state only after calling the entry module's two init functions",
-		"0|42", results.join("|"));
+	record("a program that links a static library reads its module state only after one call of the library's prefixed init",
+		"exe,0|exe,second ran,lib ran,42", results.join("|"));
+	const refused = toolOutput(compiler, ["build", "before.ms", "--colors=off", "--main-prefix=lib", `--output=${init}/refused`], init);
+	record("--main-prefix on an executable is refused naming the app modes", "true", `${plain(refused).includes("--app=lib or --app=staticlib")}`);
 }
 
 function dynamicLibraryChecks(): void {
