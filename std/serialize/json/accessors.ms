@@ -50,9 +50,15 @@ export function kindName(k: JsonKind): string {
 	};
 }
 
+// An empty path is the top level of a typed parse: the value itself, not a field.
+function pushExpected(errs: string[], path: string, expected: string, got: string): void {
+	errs.push(path == ""
+		? "expected " + expected + " at top level, got " + got
+		: "field '" + path + "': expected " + expected + ", got " + got);
+}
+
 function pushKindErr(errs: string[], pfx: string, field: string, expected: string, v: JsonValue): void {
-	const got = v == null ? "null" : kindName(v.kind);
-	errs.push("field '" + pfx + field + "': expected " + expected + ", got " + got);
+	pushExpected(errs, pfx + field, expected, v == null ? "null" : kindName(v.kind));
 }
 
 export function reqString(this v: JsonValue, pfx: string, field: string, errs: string[]): string {
@@ -94,7 +100,7 @@ export function reqInt64(this v: JsonValue, pfx: string, field: string, errs: st
 function reqIntIn(v: JsonValue, pfx: string, field: string, errs: string[], lo: int64, hi: int64, typeName: string): int64 {
 	const n = reqInt64(v, pfx, field, errs);
 	if (n < lo || n > hi) {
-		errs.push("field '" + pfx + field + "': expected " + typeName + ", got " + n.toString());
+		pushExpected(errs, pfx + field, typeName, n.toString());
 		return 0 as int64;
 	}
 	return n;
@@ -190,7 +196,8 @@ export function _jsonEnumOrdE(v: JsonValue, ords: int32[], names: string[], enum
 	for (let i = 0; i < names.length; i++) {
 		if (names[i] == v.strVal) return ords[i];
 	}
-	errs.push("field '" + pfx + field + "': '" + v.strVal + "' is not a member of " + enumName);
+	const path = pfx + field;
+	errs.push((path == "" ? "top level: '" : "field '" + path + "': '") + v.strVal + "' is not a member of " + enumName);
 	return ords[0];
 }
 
@@ -441,6 +448,19 @@ test "reqArray/reqObject: mismatch pushes, sentinel returned" {
 	assert errs.length == 2;
 	assert errs[0] == "field 'tags': expected array, got int";
 	assert errs[1] == "field 'addr': expected object, got int";
+}
+
+test "req*: an empty path names the top level instead of a field" {
+	const errs: string[] = [];
+	const o: JsonValue = { kind: JsonKind.Object };
+	const wide: JsonValue = { kind: JsonKind.Int, intVal: 300 as int64 };
+	reqArray(o, "", "", errs);
+	reqInt8(wide, "", "", errs);
+	_jsonEnumOrdE(jsonString("red"), [0, 1], ["Red", "Blue"], "Color", errs, "", "");
+	assert errs.length == 3;
+	assert errs[0] == "expected array at top level, got object";
+	assert errs[1] == "expected int8 at top level, got 300";
+	assert errs[2] == "top level: 'red' is not a member of Color";
 }
 
 // ===== Strict array-extraction helpers =====

@@ -13,7 +13,7 @@
 // Day 5 scope: all atomic field types (string/boolean/number/float*/int*/uint*).
 // Nested struct fields deferred until typeName is surfaced on TypeObjectData
 // (needed to construct the inner-type witness for recursive macro call).
-import { Node, NodeKind, TypeKind, typeKind, getTypeImpl, TypeGenericData, IdentifierData, TypeObjectData } from "std/meta";
+import { Node, NodeKind, TypeKind, typeKind, getTypeImpl, TypeGenericData, TypeUnionData, IdentifierData, TypeObjectData } from "std/meta";
 import {
 	detectUnionDisc,
 	namesStruct,
@@ -25,6 +25,40 @@ import {
 	distinctBase,
 	literalMembers,
 } from "../discDetect";
+
+// An array, enum or atomic target is one read of the value itself, which checks its own
+// kind; anything else reads its fields out of an object.
+function readsWhole(tt: Node): boolean {
+	return tt.kind == NodeKind.TypeArray || tt.kind == NodeKind.EnumDecl || (tt.kind == NodeKind.Identifier && !namesStruct(tt));
+}
+
+// Whether `jsonValueToStructE` reads the witness type out of an object (a struct, a
+// tagged struct or a Map) rather than reading the value whole: the typed parse entry
+// asks this to require an object at the top level only for a type read out of one.
+// Peels the same nullable and distinct wrappers as the strict macro.
+function readsObject(t: Node): boolean {
+	let tt = implementationOf(t);
+	if (tt.kind == NodeKind.TypeUnion) {
+		const nonNull: Node[] = [];
+		for (const m of (tt as TypeUnionData).typExprMembers) {
+			if (m.kind == NodeKind.Identifier && (m as IdentifierData).name == "null") continue;
+			nonNull.push(m);
+		}
+		if (nonNull.length == 1) {
+			if (mapFieldDecode(nonNull[0], "(top level)").helper != "") return true;
+			tt = implementationOf(nonNull[0]);
+		}
+	}
+	const base = distinctBase(tt);
+	if (base != null) return readsObject(base);
+	tt = unwrapType(tt);
+	if (tt.kind == NodeKind.TypeGeneric) tt = unwrapType(tt);
+	return !readsWhole(tt);
+}
+
+export macro jsonReadsObject(witness: Node): Node {
+	return { kind: NodeKind.BooleanLiteral, line: witness.line, column: witness.column, boolValue: readsObject(witness) };
+}
 
 // Macro: jv must be a JsonValue. Witness expression must be typed `T | null`
 // (e.g., user passes `null as Person | null`). Honest nullable typing — null
@@ -172,9 +206,9 @@ export macro jsonValueToStruct(jv: Node, witness: Node): Node {
 
 	// An array or atomic target is one read of `jv` itself: the array helpers
 	// (`_jsonToArrayOfValues<T>`, `_jsonToVecOfValues<T>`) re-enter here per element.
-	const rootValue: boolean = tt.kind == NodeKind.TypeArray || (tt.kind == NodeKind.Identifier && !namesStruct(tt));
+	const rootValue: boolean = readsWhole(tt);
 	if (!rootValue && tt.kind != NodeKind.TypeObject) {
-		error("jsonValueToStruct: target type must be a struct/interface; atomic types not supported", witness);
+		error("jsonValueToStruct: a type of kind=" + tt.kind + " has no JSON decode; declare a struct, a tagged struct, a Map<string, V>, an array, an enum, a string, a boolean, a number or a sized integer", witness);
 	}
 
 	const fields: string[] = rootValue ? [""] : tt.typExprFieldNames;
@@ -587,7 +621,7 @@ export macro jsonValueToStruct(jv: Node, witness: Node): Node {
 					kind: NodeKind.CallExpr, line: jv.line, column: jv.column,
 					callee: { kind: NodeKind.Identifier, line: jv.line, column: jv.column, name: "_jsonEnumOrd" },
 					arguments: [
-						{ kind: NodeKind.CallExpr, line: jv.line, column: jv.column, callee: { kind: NodeKind.Identifier, line: jv.line, column: jv.column, name: "getDynamicField" }, arguments: [jv, { kind: NodeKind.StringLiteral, line: jv.line, column: jv.column, value: fname }] },
+						rootValue ? jv : { kind: NodeKind.CallExpr, line: jv.line, column: jv.column, callee: { kind: NodeKind.Identifier, line: jv.line, column: jv.column, name: "getDynamicField" }, arguments: [jv, { kind: NodeKind.StringLiteral, line: jv.line, column: jv.column, value: fname }] },
 						{ kind: NodeKind.ArrayLiteral, line: jv.line, column: jv.column, elements: ords },
 						{ kind: NodeKind.ArrayLiteral, line: jv.line, column: jv.column, elements: names },
 					],
@@ -812,9 +846,9 @@ export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node):
 	// An array or atomic target is one read of `jv` itself, reported under `pfx`
 	// as a whole path: the array helpers (`_jsonToValueArrayE<T>`, `_jsonToValueVecE<T>`)
 	// re-enter here per element.
-	const rootValue: boolean = tt.kind == NodeKind.TypeArray || (tt.kind == NodeKind.Identifier && !namesStruct(tt));
+	const rootValue: boolean = readsWhole(tt);
 	if (!rootValue && tt.kind != NodeKind.TypeObject) {
-		error("jsonValueToStructE: target type must be a struct/interface; atomic types not supported", witness);
+		error("jsonValueToStructE: a type of kind=" + tt.kind + " has no JSON decode; declare a struct, a tagged struct, a Map<string, V>, an array, an enum, a string, a boolean, a number or a sized integer", witness);
 	}
 
 	const literalRead = (members: Node[], fnameLit: Node): Node => ({
@@ -1369,7 +1403,7 @@ export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node):
 					kind: NodeKind.CallExpr, line: jv.line, column: jv.column,
 					callee: { kind: NodeKind.Identifier, line: jv.line, column: jv.column, name: "_jsonEnumOrdE" },
 					arguments: [
-						{ kind: NodeKind.CallExpr, line: jv.line, column: jv.column, callee: { kind: NodeKind.Identifier, line: jv.line, column: jv.column, name: "getDynamicField" }, arguments: [jv, fnameLit] },
+						rootValue ? jv : { kind: NodeKind.CallExpr, line: jv.line, column: jv.column, callee: { kind: NodeKind.Identifier, line: jv.line, column: jv.column, name: "getDynamicField" }, arguments: [jv, fnameLit] },
 						{ kind: NodeKind.ArrayLiteral, line: jv.line, column: jv.column, elements: ords },
 						{ kind: NodeKind.ArrayLiteral, line: jv.line, column: jv.column, elements: names },
 						{ kind: NodeKind.StringLiteral, line: jv.line, column: jv.column, value: fcore.enumName },
