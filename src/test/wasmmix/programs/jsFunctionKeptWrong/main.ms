@@ -1,3 +1,5 @@
+// @modes: dev, release
+// danger drops the argument checks of foreign callers and JS calls by contract, so this prints something else there
 // @columns: mixed
 // @stdout: TypeError: jsKeepMisuse: argument 1 of closure 'f' expected string, found number
 // @stdout: RangeError: jsKeepMisuse: argument 2 of closure 'f' expected int32, got 1.5

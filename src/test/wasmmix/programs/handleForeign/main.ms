@@ -1,3 +1,5 @@
+// @modes: dev, release
+// danger drops the argument checks of foreign callers and JS calls by contract, so this prints something else there
 // @stdout: 7
 // @stdout: 3 pc=3 1 2 3
 // @foreign-stdout: method: ok 5

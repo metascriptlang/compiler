@@ -1,3 +1,5 @@
+// @modes: dev, release
+// danger drops the argument checks of foreign callers and JS calls by contract, so this prints something else there
 // @columns: mixed
 // @stdout: threw a JS function was called while 'bump' holds a copy of its Span, so a JS write to the array would be lost: take a Vec in 'bump', or call it from a function without a Span
 // @stdout: 2,2

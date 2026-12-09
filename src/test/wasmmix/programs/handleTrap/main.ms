@@ -1,3 +1,5 @@
+// @modes: dev, release
+// the trap oracle is a Vec bounds check, which danger removes
 // @stdout: 5
 // @foreign-stdout: dispose releases: true
 // @foreign-stdout: trap reaches the caller: ExitStatus: Program terminated with exit(1)
