@@ -95,7 +95,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free", "analysed-decoded"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -1171,6 +1171,18 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			}
 			treeFree.sort();
 			if (treeFree.join(" ") != expectedTreeFree) reasons.push(`${where}: modules whose stored C was taken with no read of their tree [${treeFree.join(" ")}], declared [${expectedTreeFree}]; ${lineWith(both(warm), "emitted reuse reads:")}`);
+		}
+		const expectedDecoded = step.attrs.get("analysed-decoded");
+		if (expectedDecoded != null) {
+			const decoded: string[] = [];
+			for (const line of both(warm).split("\n")) {
+				if (!line.startsWith(`analysed reuse: tree decoded ${work}/`)) continue;
+				const rest = line.slice(`analysed reuse: tree decoded ${work}/`.length, line.length);
+				decoded.push(rest.substring(0, rest.indexOf(" ")));
+			}
+			decoded.sort();
+			if (lineWith(both(warm), "analysed trees of reused modules decoded:") == "") reasons.push(`${where}: the build reads no reused module's analysed unit with its tree deferred`);
+			else if (decoded.join(" ") != expectedDecoded) reasons.push(`${where}: reused modules whose analysed tree was decoded [${decoded.join(" ")}], declared [${expectedDecoded}]; ${lineWith(both(warm), "analysed trees of reused modules decoded:")}`);
 		}
 		const expectedSettled = step.attrs.get("analysed-settled");
 		if (expectedSettled != null) {

@@ -39,6 +39,10 @@ sources at every step. The format follows the reference compiler's metamorphic I
   and every symbol read answered from the declaring module's symbols as its stored unit or this build's analysis holds them.
   A verified step still emits each taken module and fails on C that differs from its record, and on a tree that differs from
   the one the unit stands for.
+- `analysed-decoded: <a.ms b.ms>`, on an unverified step with `analysed-reused`, pins which of the case's own reused modules
+  had their analysed tree decoded (sorted; empty for none). The others stand by their stored rows in the pass after analysis,
+  the alive set, the C facts and the claims, and take their C from their record; a module that emits and copies an @inline
+  body of a reused module has that module's tree decoded. The step must print the line counting those decodes.
 - `#!VERIFY` runs the warm session under `MSC_IC_VERIFY=1`: after each warm build the session builds the
   same sources cold in a child process and compares every C unit and the diagnostics, in order; a failed
   warm build is compared by its diagnostics alone. The runner checks that verdict against
