@@ -192,7 +192,7 @@ function encodeUnitRows(m: LoweredAToWrite, guard: LoweredGuard, owners: string[
 
 // A file that is missing, written for other inputs, cut short or altered is a reason to build the module again, never an error.
 // With `meta` only the rows file beside the tree is read, and the tree is left unread.
-export function probeLoweredA(dir: string, modPath: string, expected: LoweredGuard, meta: boolean = false): AProbe {
+export function probeLoweredA(dir: string, modPath: string, expected: LoweredGuard, meta: boolean = false, withFacts: boolean = true): AProbe {
 	const probe = new AProbe();
 	const file = meta ? loweredAMetaFile(dir, modPath, expected.key) : loweredAFile(dir, modPath, expected.key);
 	if (!exists(file)) {
@@ -275,6 +275,15 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 			else probe.readsB.push(unreadRow(cols));
 		} else if (line.startsWith("F\t") || line.startsWith("f\t")) {
 			if (factAt < 0) factAt = lineAt;
+			if (!withFacts) {
+				const close = text.indexOf("\nB\t", lineAt);
+				if (close < 0) {
+					probe.reason = "torn";
+					return probe;
+				}
+				at = close + 1;
+				continue;
+			}
 			const why = readFactLine(line, probe.facts, owing);
 			if (why != "") {
 				probe.reason = why;
@@ -768,7 +777,7 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 		return false;
 	}
 	const fFile = flowStart();
-	const probe = probeLoweredA(dir, modPath, guard);
+	const probe = probeLoweredA(dir, modPath, guard, false, false);
 	flowStop("a.reuse.read.file", fFile);
 	r.treeFilesRead += 1;
 	if (probe.reason != "") {
