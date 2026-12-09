@@ -2141,16 +2141,16 @@ function fuseYields(root: Node, d: ForOfStmtData, bindingSym: Symbol | null, pla
 	collectYieldLoops(root, loops);
 	const fused = replaceYields(root, d, bindingSym, plan, ctx);
 	for (const loop of loops) {
-		if (loopExits(loop) > 1) setUnrollHint(loop);
+		setUnrollHint(loop, loopExits(loop) > 1 && nodeCount(loop) <= UNROLL_NODE_LIMIT);
 	}
 	return fused;
 }
 
-function setUnrollHint(loop: Node): void {
+function setUnrollHint(loop: Node, on: boolean): void {
 	match (loop.kind) {
-		NodeKind.WhileStmt => { (loop.data as WhileStmtData).unrollHint = true; },
-		NodeKind.ForStmt => { (loop.data as ForStmtData).unrollHint = true; },
-		NodeKind.ForOfStmt => { (loop.data as ForOfStmtData).unrollHint = true; },
+		NodeKind.WhileStmt => { (loop.data as WhileStmtData).unrollHint = on; },
+		NodeKind.ForStmt => { (loop.data as ForStmtData).unrollHint = on; },
+		NodeKind.ForOfStmt => { (loop.data as ForOfStmtData).unrollHint = on; },
 		_ => {},
 	};
 }
@@ -2358,6 +2358,7 @@ export class CallInlining {
 }
 
 const LEAF_NODE_LIMIT: int32 = 30;
+const UNROLL_NODE_LIMIT: int32 = 100;
 
 interface LeafState {
 	inlining: CallInlining;
