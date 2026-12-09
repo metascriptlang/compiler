@@ -1,10 +1,10 @@
 @wasm
-export function peekThen(xs: Span<int32>, cb: (first: int32) => void): void {
+export function peekThen(xs: Readonly<Span<int32>>, cb: (first: int32) => void): void {
 	cb(xs[0]);
 }
 
 @wasm
-export function peekFlagThen(bs: Span<boolean>, cb: (first: boolean) => void): void {
+export function peekFlagThen(bs: Readonly<Span<boolean>>, cb: (first: boolean) => void): void {
 	cb(bs[0]);
 }
 
