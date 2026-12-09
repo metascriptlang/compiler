@@ -2791,6 +2791,7 @@ test "hasUserMacroInvocation detects macro in WhileStmt condition" {
 		whileCondition: inv,
 		whileBody: createNode(NodeKind.BlockStmt, { statements: [] }, synthToken(loc)),
 		whileLabel: "",
+		unrollHint: false,
 	}, synthToken(loc));
 	assert hasUserMacroInvocation(whileNode, ctx);
 }
@@ -2808,6 +2809,7 @@ test "hasUserMacroInvocation detects macro in ForStmt body" {
 		forUpdate: null as unknown as Node,
 		forBody: body,
 		forLabel: "",
+		unrollHint: false,
 	}, synthToken(loc));
 	assert hasUserMacroInvocation(forNode, ctx);
 }

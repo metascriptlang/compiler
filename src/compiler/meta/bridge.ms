@@ -2327,7 +2327,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 		NodeKind.WhileStmt => {
 			const whileCondition = readNode(objHeap, arrHeap, h, "whileCondition", loc);
 			const whileBody = readNode(objHeap, arrHeap, h, "whileBody", loc);
-			return createNodeAt(NodeKind.WhileStmt, { whileCondition, whileBody, whileLabel: readStr(objHeap, arrHeap, h, "whileLabel") }, loc);
+			return createNodeAt(NodeKind.WhileStmt, { whileCondition, whileBody, whileLabel: readStr(objHeap, arrHeap, h, "whileLabel"), unrollHint: false }, loc);
 		},
 		NodeKind.DoWhileStmt => {
 			const doBody = readNode(objHeap, arrHeap, h, "doBody", loc);
@@ -2339,7 +2339,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const forCondition = readNode(objHeap, arrHeap, h, "forCondition", loc);
 			const forUpdate = readNode(objHeap, arrHeap, h, "forUpdate", loc);
 			const forBody = readNode(objHeap, arrHeap, h, "forBody", loc);
-			return createNodeAt(NodeKind.ForStmt, { forInit, forCondition, forUpdate, forBody, forLabel: readStr(objHeap, arrHeap, h, "forLabel") }, loc);
+			return createNodeAt(NodeKind.ForStmt, { forInit, forCondition, forUpdate, forBody, forLabel: readStr(objHeap, arrHeap, h, "forLabel"), unrollHint: false }, loc);
 		},
 		NodeKind.ForOfStmt => {
 			const forOfBinding = gensymName(arrHeap, objHeap, h, readStr(objHeap, arrHeap, h, "forOfBinding"));
@@ -2349,7 +2349,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const forOfPattern = readNode(objHeap, arrHeap, h, "forOfPattern", loc);
 			return createNodeAt(NodeKind.ForOfStmt, {
 				forOfBinding, forOfIsConst, forOfIterable, forOfBody,
-				forOfPattern, bindingLocation: readLocOr(objHeap, arrHeap, h, "bindingLocation", loc), forOfLabel: readStr(objHeap, arrHeap, h, "forOfLabel"),
+				forOfPattern, bindingLocation: readLocOr(objHeap, arrHeap, h, "bindingLocation", loc), forOfLabel: readStr(objHeap, arrHeap, h, "forOfLabel"), unrollHint: false,
 			}, loc);
 		},
 		NodeKind.ForInStmt => {
@@ -3489,7 +3489,7 @@ test "round-trip ForOfStmt keeps a nested pattern and its defaults" {
 	const orig = createNode(NodeKind.ForOfStmt, {
 		forOfBinding: "_destructure", forOfIsConst: true, forOfIterable: ident("rows"),
 		forOfBody: createNode(NodeKind.BlockStmt, { statements: [] }, synthToken(loc)),
-		forOfPattern: pattern, bindingLocation: loc, forOfLabel: "",
+		forOfPattern: pattern, bindingLocation: loc, forOfLabel: "", unrollHint: false,
 	}, synthToken(loc));
 	const back = valueToNode(nodeToValue(orig, objH, arrH), objH, arrH, loc);
 	const p = (back.data as ForOfStmtData).forOfPattern;
@@ -3511,7 +3511,7 @@ test "round-trip ForOfStmt over a single name keeps no pattern" {
 		forOfBinding: "x", forOfIsConst: true,
 		forOfIterable: createNode(NodeKind.Identifier, { name: "rows" }, synthToken(loc)),
 		forOfBody: createNode(NodeKind.BlockStmt, { statements: [] }, synthToken(loc)),
-		forOfPattern: null as unknown as Node, bindingLocation: loc, forOfLabel: "",
+		forOfPattern: null as unknown as Node, bindingLocation: loc, forOfLabel: "", unrollHint: false,
 	}, synthToken(loc));
 	const back = valueToNode(nodeToValue(orig, objH, arrH), objH, arrH, loc);
 	const d = back.data as ForOfStmtData;
@@ -4824,7 +4824,7 @@ test "round-trip WhileStmt keeps whileLabel" {
 	const loc = makeLoc(1, 0);
 	const body = createNode(NodeKind.BlockStmt, { statements: [] }, synthToken(loc));
 	const orig = createNode(NodeKind.WhileStmt, {
-		whileCondition: mkNumber(1, loc), whileBody: body, whileLabel: "outer",
+		whileCondition: mkNumber(1, loc), whileBody: body, whileLabel: "outer", unrollHint: false,
 	}, synthToken(loc));
 	const back = valueToNode(nodeToValue(orig, objH, arrH), objH, arrH, loc);
 	const d = back.data as WhileStmtData;
@@ -4892,7 +4892,7 @@ test "round-trip WhileStmt keeps whileLabel" {
 	const loc = makeLoc(1, 0);
 	const body = createNode(NodeKind.BlockStmt, { statements: [] }, synthToken(loc));
 	const orig = createNode(NodeKind.WhileStmt, {
-		whileCondition: mkNumber(1, loc), whileBody: body, whileLabel: "outer",
+		whileCondition: mkNumber(1, loc), whileBody: body, whileLabel: "outer", unrollHint: false,
 	}, synthToken(loc));
 	const back = valueToNode(nodeToValue(orig, objH, arrH), objH, arrH, loc);
 	const d = back.data as WhileStmtData;

@@ -1,4 +1,4 @@
-import { Symbol, SymbolFlag, NodeFlag, SymbolKind, SymbolState, Type, TypeKind, TypeFlag, Node, NodeData, NodeKind, SourceLocation, CallingConvention, makeLoc, makeLocRange, createNodeAt, DeclKind, ExternKind, BuiltinKind, FlowNode, InlineFrame, backEdges, strongNodes, IfStmtData, ForStmtData, ForOfStmtData, ForInStmtData, DoWhileStmtData, SwitchStmtData, InterfaceDeclData, EnumDeclData } from "../ast/node";
+import { Symbol, SymbolFlag, NodeFlag, SymbolKind, SymbolState, Type, TypeKind, TypeFlag, Node, NodeData, NodeKind, SourceLocation, CallingConvention, makeLoc, makeLocRange, createNodeAt, DeclKind, ExternKind, BuiltinKind, FlowNode, InlineFrame, backEdges, strongNodes, IfStmtData, ForStmtData, ForOfStmtData, ForInStmtData, WhileStmtData, DoWhileStmtData, SwitchStmtData, InterfaceDeclData, EnumDeclData } from "../ast/node";
 import { FieldSink, nodeFields } from "../ast/fieldspec";
 import { emptyType, wellKnownTypes, getSysType, createResult, isNominalKind } from "./types";
 import { makeSymbolState, builtinKindName, builtinKindNamed, symbolKey, symbolKeyIn, hasSymbolKey } from "./symbol";
@@ -771,9 +771,9 @@ function buildNodeData(kind: NodeKind, rd: PackReader, nodes: Node[], types: Typ
 	if (kind == NodeKind.DestructuringDecl) return { destrPattern: rd.nodeRef(nodes) as Node, destrInit: rd.nodeRef(nodes) as Node, destrIsConst: rd.flag(), destrType: rd.text() } as NodeData;
 	if (kind == NodeKind.VariableDecl) return { declName: rd.text(), declType: rd.text(), initializer: rd.nodeRef(nodes) as Node, declKind: rd.dec() as DeclKind, nameLocation: rd.location() as SourceLocation } as NodeData;
 	if (kind == NodeKind.IfStmt) return { condition: rd.nodeRef(nodes) as Node, consequent: rd.nodeRef(nodes) as Node, alternate: rd.nodeRef(nodes) as Node, thenSharesScope: false, elseSharesScope: false, endsLoopTest: false } as NodeData;
-	if (kind == NodeKind.WhileStmt) return { whileCondition: rd.nodeRef(nodes) as Node, whileBody: rd.nodeRef(nodes) as Node, whileLabel: rd.text() } as NodeData;
-	if (kind == NodeKind.ForStmt) return { forInit: rd.nodeRef(nodes) as Node, forCondition: rd.nodeRef(nodes) as Node, forUpdate: rd.nodeRef(nodes) as Node, forBody: rd.nodeRef(nodes) as Node, forLabel: rd.text() } as NodeData;
-	if (kind == NodeKind.ForOfStmt) return { forOfBinding: rd.text(), forOfIsConst: rd.flag(), forOfIterable: rd.nodeRef(nodes) as Node, forOfBody: rd.nodeRef(nodes) as Node, forOfPattern: rd.nodeRef(nodes) as Node, bindingLocation: rd.location() as SourceLocation, forOfLabel: rd.text() } as NodeData;
+	if (kind == NodeKind.WhileStmt) return { whileCondition: rd.nodeRef(nodes) as Node, whileBody: rd.nodeRef(nodes) as Node, whileLabel: rd.text(), unrollHint: false } as NodeData;
+	if (kind == NodeKind.ForStmt) return { forInit: rd.nodeRef(nodes) as Node, forCondition: rd.nodeRef(nodes) as Node, forUpdate: rd.nodeRef(nodes) as Node, forBody: rd.nodeRef(nodes) as Node, forLabel: rd.text(), unrollHint: false } as NodeData;
+	if (kind == NodeKind.ForOfStmt) return { forOfBinding: rd.text(), forOfIsConst: rd.flag(), forOfIterable: rd.nodeRef(nodes) as Node, forOfBody: rd.nodeRef(nodes) as Node, forOfPattern: rd.nodeRef(nodes) as Node, bindingLocation: rd.location() as SourceLocation, forOfLabel: rd.text(), unrollHint: false } as NodeData;
 	if (kind == NodeKind.ForInStmt) return { forInBinding: rd.text(), forInIsConst: rd.flag(), forInObject: rd.nodeRef(nodes) as Node, forInBody: rd.nodeRef(nodes) as Node, forInLabel: rd.text() } as NodeData;
 	if (kind == NodeKind.BlockStmt) return { statements: rd.nodeList(nodes) } as NodeData;
 	if (kind == NodeKind.ExprStmt) return { expr: rd.nodeRef(nodes) as Node } as NodeData;
@@ -1136,8 +1136,9 @@ function withExtras(this w: RowWriter, payload: string, n: Node): string {
 function loweredExtras(this w: RowWriter, n: Node): string {
 	const kind = n.kind;
 	let cols = "";
-	if (kind == NodeKind.ForStmt) cols = `${escapeP((n.data as ForStmtData).forLabel)}\t`;
-	else if (kind == NodeKind.ForOfStmt) cols = `${escapeP((n.data as ForOfStmtData).forOfLabel)}\t`;
+	if (kind == NodeKind.WhileStmt) cols = `${(n.data as WhileStmtData).unrollHint ? 1 : 0}\t`;
+	else if (kind == NodeKind.ForStmt) cols = `${escapeP((n.data as ForStmtData).forLabel)}\t${(n.data as ForStmtData).unrollHint ? 1 : 0}\t`;
+	else if (kind == NodeKind.ForOfStmt) cols = `${escapeP((n.data as ForOfStmtData).forOfLabel)}\t${(n.data as ForOfStmtData).unrollHint ? 1 : 0}\t`;
 	else if (kind == NodeKind.ForInStmt) cols = `${escapeP((n.data as ForInStmtData).forInLabel)}\t`;
 	else if (kind == NodeKind.DoWhileStmt) {
 		const d = n.data as DoWhileStmtData;
@@ -1222,6 +1223,9 @@ function symIdxs(this w: RowWriter, ss: Symbol[] | null): string {
 function transformOnlyField(n: Node): string {
 	const kind = n.kind;
 	if (kind == NodeKind.DoWhileStmt && (n.data as DoWhileStmtData).dwSwitchWrapper) return "dwSwitchWrapper";
+	if (kind == NodeKind.WhileStmt && (n.data as WhileStmtData).unrollHint) return "unrollHint";
+	if (kind == NodeKind.ForStmt && (n.data as ForStmtData).unrollHint) return "unrollHint";
+	if (kind == NodeKind.ForOfStmt && (n.data as ForOfStmtData).unrollHint) return "unrollHint";
 	if (kind == NodeKind.SwitchStmt && (n.data as SwitchStmtData).switchLowered) return "switchLowered";
 	if (kind == NodeKind.IfStmt) {
 		const d = n.data as IfStmtData;
@@ -1717,8 +1721,16 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 
 function readLoweredExtras(this a: RowReader, n: Node, rd: PackReader): void {
 	const kind = n.kind;
-	if (kind == NodeKind.ForStmt) (n.data as ForStmtData).forLabel = rd.text();
-	else if (kind == NodeKind.ForOfStmt) (n.data as ForOfStmtData).forOfLabel = rd.text();
+	if (kind == NodeKind.WhileStmt) (n.data as WhileStmtData).unrollHint = rd.flag();
+	else if (kind == NodeKind.ForStmt) {
+		const d = n.data as ForStmtData;
+		d.forLabel = rd.text();
+		d.unrollHint = rd.flag();
+	} else if (kind == NodeKind.ForOfStmt) {
+		const d = n.data as ForOfStmtData;
+		d.forOfLabel = rd.text();
+		d.unrollHint = rd.flag();
+	}
 	else if (kind == NodeKind.ForInStmt) (n.data as ForInStmtData).forInLabel = rd.text();
 	else if (kind == NodeKind.DoWhileStmt) {
 		const d = n.data as DoWhileStmtData;
@@ -2400,11 +2412,14 @@ test "rowCodec: a field only a transform writes is refused at write when it left
 	const cases: Node[] = [
 		createNodeAt(NodeKind.DoWhileStmt, { doBody: a, doCondition: a, dwLabel: "", dwSwitchWrapper: true } as NodeData, loc),
 		createNodeAt(NodeKind.SwitchStmt, { switchDisc: a, switchCases: [], switchLowered: true } as NodeData, loc),
+		createNodeAt(NodeKind.WhileStmt, { whileCondition: a, whileBody: a, whileLabel: "", unrollHint: true } as NodeData, loc),
+		createNodeAt(NodeKind.ForStmt, { forInit: a, forCondition: a, forUpdate: a, forBody: a, forLabel: "", unrollHint: true } as NodeData, loc),
+		createNodeAt(NodeKind.ForOfStmt, { forOfBinding: "x", forOfIsConst: true, forOfIterable: a, forOfBody: a, forOfPattern: a, bindingLocation: loc, forOfLabel: "", unrollHint: true } as NodeData, loc),
 		createNodeAt(NodeKind.IfStmt, { condition: a, consequent: a, alternate: a, thenSharesScope: true, elseSharesScope: false, endsLoopTest: false } as NodeData, loc),
 		createNodeAt(NodeKind.IfStmt, { condition: a, consequent: a, alternate: a, thenSharesScope: false, elseSharesScope: true, endsLoopTest: false } as NodeData, loc),
 		createNodeAt(NodeKind.IfStmt, { condition: a, consequent: a, alternate: a, thenSharesScope: false, elseSharesScope: false, endsLoopTest: true } as NodeData, loc),
 	];
-	const fields = ["dwSwitchWrapper", "switchLowered", "thenSharesScope", "elseSharesScope", "endsLoopTest"];
+	const fields = ["dwSwitchWrapper", "switchLowered", "unrollHint", "unrollHint", "unrollHint", "thenSharesScope", "elseSharesScope", "endsLoopTest"];
 	for (let k = 0; k < cases.length; k += 1) {
 		const message = refusalAtWrite(cases[k]);
 		assert message.startsWith("internal:") && message.includes(fields[k]), fields[k];
@@ -2428,4 +2443,26 @@ test "rowCodec: a lowered if statement keeps which arm shares its scope and whet
 	const gotSecond = r.nodes[w.idxNode(second)].data as IfStmtData;
 	assert gotFirst.thenSharesScope && !gotFirst.elseSharesScope && gotFirst.endsLoopTest;
 	assert !gotSecond.thenSharesScope && gotSecond.elseSharesScope && !gotSecond.endsLoopTest;
+}
+
+test "rowCodec: a lowered loop keeps whether it carries the unroll hint" {
+	const a = createNodeAt(NodeKind.Identifier, { name: "a" } as NodeData, makeLoc(1, 1));
+	const loc = makeLoc(2, 1);
+	const loops: Node[] = [
+		createNodeAt(NodeKind.WhileStmt, { whileCondition: a, whileBody: a, whileLabel: "w", unrollHint: true } as NodeData, loc),
+		createNodeAt(NodeKind.ForStmt, { forInit: a, forCondition: a, forUpdate: a, forBody: a, forLabel: "f", unrollHint: true } as NodeData, loc),
+		createNodeAt(NodeKind.ForOfStmt, { forOfBinding: "x", forOfIsConst: true, forOfIterable: a, forOfBody: a, forOfPattern: a, bindingLocation: loc, forOfLabel: "o", unrollHint: true } as NodeData, loc),
+		createNodeAt(NodeKind.WhileStmt, { whileCondition: a, whileBody: a, whileLabel: "w", unrollHint: false } as NodeData, loc),
+	];
+	const w = new RowWriter();
+	w.lowered = true;
+	for (const l of loops) w.enqNode(l);
+	const r = new RowReader();
+	r.lowered = true;
+	assert readLines(writtenLines(w), r);
+	assert (r.nodes[w.idxNode(loops[0])].data as WhileStmtData).unrollHint;
+	assert (r.nodes[w.idxNode(loops[1])].data as ForStmtData).unrollHint;
+	assert (r.nodes[w.idxNode(loops[2])].data as ForOfStmtData).unrollHint;
+	assert !(r.nodes[w.idxNode(loops[3])].data as WhileStmtData).unrollHint;
+	assert (r.nodes[w.idxNode(loops[1])].data as ForStmtData).forLabel == "f";
 }

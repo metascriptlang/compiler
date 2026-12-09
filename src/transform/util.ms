@@ -1354,7 +1354,7 @@ export function makeIf(cond: Node, thenBranch: Node, elseBranch: Node | null, lo
 }
 
 export function makeWhile(cond: Node, body: Node, loc: SourceLocation): Node {
-	return createNode(NodeKind.WhileStmt, { whileCondition: cond, whileBody: body, whileLabel: "" }, syntheticToken(loc));
+	return createNode(NodeKind.WhileStmt, { whileCondition: cond, whileBody: body, whileLabel: "", unrollHint: false }, syntheticToken(loc));
 }
 
 export function makeTryCatch(tryBody: Node, catchSym: Symbol, catchBody: Node, finallyBody: Node, loc: SourceLocation): Node {

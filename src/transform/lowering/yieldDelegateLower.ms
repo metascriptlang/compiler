@@ -63,6 +63,7 @@ function delegateLoop(stmt: Node, expr: Node, ctx: TransformContext): Node {
 		forOfPattern: null as unknown as Node,
 		bindingLocation: loc,
 		forOfLabel: "",
+		unrollHint: false,
 	} as ForOfStmtData, syntheticToken(loc));
 	loop.resolvedSym = elemSym;
 	return loop;
