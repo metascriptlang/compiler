@@ -358,7 +358,7 @@ Gone (`git log main --diff-filter=D -- <path>` names the commit):
 | `core/stringCase.c`, `stringCaseTables.h` | `c48b0d21497` |
 | `core/abort.h` | `b2f2b0196de` |
 | `promise/moduleEval.c` | `0e5f1a6a8ac` (an empty file) |
-| `promise/selectorPoll.c` | `3bd55bd1c00c` adds `std/core/promise/selectorPoll.cms` (the WSAPoll selector, built for Windows only; the C's POSIX fallback for a target msc does not list is dropped; the C file stays empty because the synced compiler still lists it; pin `src/test/c/selectorPollIsStd.ms`, green on d87 and red on the old files; corpus `selectorRegisterPollUnregister` green on c and danger; the unit is 538 emitted lines and 27 `msSelector` mentions against the C's 155 lines) |
+| `promise/selectorPoll.c` | `3bd55bd1c00c` adds `std/core/promise/selectorPoll.cms` (the WSAPoll selector, built for Windows only; the C's POSIX fallback for a target msc does not list is dropped; the C file stays empty because the synced compiler still lists it; pin `src/test/c/selectorPollIsStd.ms`, green on d87 and red on the old files; corpus `selectorRegisterPollUnregister` green on c and danger; the unit is 538 emitted lines against the C's 155; on d87 `.text` is 975 bytes new against 872 old at the -O3 object and 1042 against 872 at the -O2 object, the extra being the out-of-line `pollFind`, `eventsToPoll` and struct hooks; the eight `msSelector*` routines are equal or shorter in instructions, except Poll +1 and Register +4 at -O2) |
 
 Reduced, the rest kept below: `os.h` 31 lines (`444fbd2db0f`; only the Windows release call);
 `net/socket.h` 687 to 230 lines (`10201ecea3a..fcbad015f9d`); `bigint/bigint.c` 34 lines
