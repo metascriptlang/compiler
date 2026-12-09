@@ -952,8 +952,13 @@ below were measured 2026-11-30 on rtx on a candidate of main `11ec9fe2007`):
 
 - an element of an array the call can reach another way and may resize: `g(xs, xs[0])` with
   `g(xs: int32[], ref e: int32)` pushing to `xs` is `cannot pass 'xs[…]' by 'ref' to 'g': it is an element of
-  an array 'g' can reach another way and may resize, which moves the element — copy it into a local, call,
-  then write it back`. A later argument that resizes the array is refused the same way;
+  an array 'g' can reach another way and may resize or replace, which moves or frees the element — copy it into
+  a local, call, then write it back`. A later argument that resizes the array is refused the same way. The
+  callee counts as resizing when it sets `length` of the array, and as replacing when it assigns, by name, a
+  module-level or captured value array (`Vec`, or a struct holding one): `v = [7, 8]` freed the payload under
+  the `ref` on C (ASan heap-use-after-free, installed e3c1f01c8c6e) while JS wrote the live array. A shared
+  `int32[]` replaced by name stays accepted and prints `7 8` on C, JS and ASan (corpus
+  `refElementOfASharedArrayTheCalleeReplaces`);
 - a `Vec` passed by value beside a `ref` into it: `vv(v, v)` with `vv(v: Vec<int32>, ref w: Vec<int32>)` is
   `cannot pass 'v' by value beside 'v', which 'vv' takes by 'ref': the array is read in place, … — copy it
   into a local before the call`. Before the rule C and the Raiser printed `301` and JS `409`.
