@@ -174,3 +174,4 @@ import "./futureFailureIsStd";
 import "./poolRunsGrowIsStd";
 import "./actorAnchorIsStd";
 import "./awaitGroupIsStd";
+import "./hcrGuardIsStd";
