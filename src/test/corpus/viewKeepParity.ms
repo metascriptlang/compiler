@@ -15,8 +15,6 @@ const C_DIR = `${ROOT}/out/debug/`;
 
 // program -> why the two backends still differ
 const DIFFERENCES = new Map<string, string>();
-DIFFERENCES.set("wholeViewOfArrayTheCalleeGrows", "JS leaves a writable whole-array view live until the writable-view decision");
-DIFFERENCES.set("spanParamAbi", "JS leaves a writable whole-array view live until the writable-view decision");
 
 function ok(r: ExecFileResult): boolean {
 	return r.started && r.pipeOk && r.exitCode == 0 && r.signal == 0;
