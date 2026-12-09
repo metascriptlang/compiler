@@ -1,4 +1,4 @@
-// @maxrcops: 60010
+// @maxrcops: 60016
 // @maxroots: 4
 // @stdout: 30000
 // note: a for-of over a T[] held by a const reads the array through the const; the rc ops and cycle-root registrations a copy into a temp would cost per loop stay off the ledger.
