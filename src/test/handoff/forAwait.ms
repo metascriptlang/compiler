@@ -2,6 +2,7 @@
 
 import { hasError, strictErrorCount } from "./helpers";
 import { parseSource } from "../../parser/statements/validation";
+import { NodeKind, ProgramData, FunctionDeclData, BlockStmtData, ForOfStmtData } from "../../ast/node";
 import { compileToC, compileToJS } from "../helpers";
 
 const PREAMBLE = "async function value(n: int32): Promise<int32> { return n; }\n";
@@ -23,6 +24,25 @@ test "a for await over a value that is neither async nor iterable is refused whe
 	assert hasError("async function main(): Promise<void> {\nfor await (const n of 5) console.log(n);\n}", "Property 'toItems' does not exist on type 'int32'");
 	const bad = "class B { [Symbol.asyncIterator](): int32 { return 1; } }\n";
 	assert hasError(bad + "async function main(): Promise<void> {\nfor await (const n of new B()) console.log(n);\n}", "'toItemsAsync' of 'B' returns 'int32', which is not an async iterator");
+}
+
+function loopsOf(source: string): ForOfStmtData[] {
+	const parsed = parseSource(source);
+	if (!parsed.ok) throw new Error("internal: the probe source does not parse: " + parsed.error);
+	const fn = (parsed.value.data as ProgramData).programStmts[0];
+	const body = (fn.data as FunctionDeclData).fnBody;
+	const loops: ForOfStmtData[] = [];
+	for (const stmt of (body.data as BlockStmtData).statements) {
+		if (stmt.kind == NodeKind.ForOfStmt) loops.push(stmt.data as ForOfStmtData);
+	}
+	return loops;
+}
+
+test "a for await loop says so in its own data, a plain for-of does not, a pattern and a label keep it" {
+	const loops = loopsOf("async function main(xs: Promise<int32>[], ys: Promise<int32[]>[]): Promise<void> {\nfor await (const x of xs) console.log(x);\nfor (const x of xs) console.log(x);\nfor await (const [a, b] of ys) console.log(a + b);\nout: for await (const x of xs) break out;\n}");
+	assert loops.length == 4;
+	assert loops[0].forOfAwait && !loops[1].forOfAwait && loops[2].forOfAwait && loops[3].forOfAwait;
+	assert loops[3].forOfLabel == "out";
 }
 
 test "for await takes a for-of loop" {

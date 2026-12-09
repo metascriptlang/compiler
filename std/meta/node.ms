@@ -455,7 +455,7 @@ export enum NodeFlag {
 	ExtCall,      // checker: this CallExpr is an extension method call (UFCS)
 	ExtStatic,   // checker: this extension call or member read is static (no receiver)
 	ExportDefault, // parser: export default declaration
-	WasAsync,      // transform: function was async before asyncDesugar rewrote to generator; parser: on a ForOfStmt, written `for await` (the flag set is full at 64 members, so the loop shares this one)
+	WasAsync,      // transform: function was async before asyncDesugar rewrote to generator
 	ExternC,       // parser: extern interface — type defined in C header, skip codegen emission
 	BoundSym,     // macro bindSym: resolvedSym pre-bound in the macro's module — checker must not re-lookup
 	Converter,    // parser: MacroDecl is a converter — compiler-invoked at settled type boundaries
@@ -666,7 +666,7 @@ export type NodeData =
 	| { condition: Owned<Node>, consequent: Owned<Node>, alternate: Owned<Node>, thenSharesScope: boolean, elseSharesScope: boolean, endsLoopTest: boolean } // IfStmt
 	| { whileCondition: Owned<Node>, whileBody: Owned<Node>, whileLabel: string } // WhileStmt
 	| { forInit: Owned<Node>, forCondition: Owned<Node>, forUpdate: Owned<Node>, forBody: Owned<Node>, forLabel: string } // ForStmt
-	| { forOfBinding: string, forOfIsConst: boolean, forOfIterable: Owned<Node>, forOfBody: Owned<Node>, forOfPattern: Owned<Node>, bindingLocation: SourceLocation, forOfLabel: string } // ForOfStmt
+	| { forOfBinding: string, forOfIsConst: boolean, forOfIterable: Owned<Node>, forOfBody: Owned<Node>, forOfPattern: Owned<Node>, bindingLocation: SourceLocation, forOfLabel: string, forOfAwait: boolean } // ForOfStmt
 	| { forInBinding: string, forInIsConst: boolean, forInObject: Owned<Node>, forInBody: Owned<Node>, forInLabel: string } // ForInStmt
 	| { statements: Owned<Node>[] }                                       // BlockStmt
 	| { expr: Owned<Node> }                                               // ExprStmt
@@ -908,7 +908,7 @@ export type VariableDeclData = { declName: string, declType: string, initializer
 export type IfStmtData = { condition: Owned<Node>, consequent: Owned<Node>, alternate: Owned<Node>, thenSharesScope: boolean, elseSharesScope: boolean, endsLoopTest: boolean };
 export type WhileStmtData = { whileCondition: Owned<Node>, whileBody: Owned<Node>, whileLabel: string };
 export type ForStmtData = { forInit: Owned<Node>, forCondition: Owned<Node>, forUpdate: Owned<Node>, forBody: Owned<Node>, forLabel: string };
-export type ForOfStmtData = { forOfBinding: string, forOfIsConst: boolean, forOfIterable: Owned<Node>, forOfBody: Owned<Node>, forOfPattern: Owned<Node>, bindingLocation: SourceLocation, forOfLabel: string };
+export type ForOfStmtData = { forOfBinding: string, forOfIsConst: boolean, forOfIterable: Owned<Node>, forOfBody: Owned<Node>, forOfPattern: Owned<Node>, bindingLocation: SourceLocation, forOfLabel: string, forOfAwait: boolean };
 export type ForInStmtData = { forInBinding: string, forInIsConst: boolean, forInObject: Owned<Node>, forInBody: Owned<Node>, forInLabel: string };
 export type BlockStmtData = { statements: Owned<Node>[] };
 export type ExprStmtData = { expr: Owned<Node> };

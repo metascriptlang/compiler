@@ -2,7 +2,7 @@
 // `await it.return()` when the body leaves early; any other iterable keeps its for-of and awaits
 // each element before the body binds it.
 
-import { Node, NodeKind, NodeFlag, DeclKind, SourceLocation, Type, Symbol, ForOfStmtData, WhileStmtData, createNodeAt } from "../../ast/node";
+import { Node, NodeKind, DeclKind, SourceLocation, Type, Symbol, ForOfStmtData, WhileStmtData, createNodeAt } from "../../ast/node";
 import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, noteFact } from "../context";
 import { setFlag, SymbolFlag } from "../../checker/symbol";
 import { walkExpandBlocks } from "../walker";
@@ -37,8 +37,9 @@ function bindElement(d: ForOfStmtData, sym: Symbol | null, value: Node, loc: Sou
 }
 
 function expandForAwait(stmt: Node, ctx: TransformContext): Node[] {
-	if (stmt.kind != NodeKind.ForOfStmt || !stmt.flags.has(NodeFlag.WasAsync)) return [stmt];
+	if (stmt.kind != NodeKind.ForOfStmt) return [stmt];
 	const d = stmt.data as ForOfStmtData;
+	if (!d.forOfAwait) return [stmt];
 	const loc = stmt.location;
 	const iterType = d.forOfIterable.nodeType!;
 	if (asyncIteratorYield(iterType) == null) return [awaitEachElement(stmt, d, loc, ctx)];
@@ -48,7 +49,7 @@ function expandForAwait(stmt: Node, ctx: TransformContext): Node[] {
 function awaitEachElement(stmt: Node, d: ForOfStmtData, loc: SourceLocation, ctx: TransformContext): Node {
 	const rawType = iterableElemType(d.forOfIterable.nodeType);
 	if (!isAwaitable(rawType)) {
-		stmt.flags = stmt.flags.excl(NodeFlag.WasAsync);
+		d.forOfAwait = false;
 		return stmt;
 	}
 	const rawSym = freshOwnedSym(ctx, "awaitEach", rawType);
@@ -56,7 +57,7 @@ function awaitEachElement(stmt: Node, d: ForOfStmtData, loc: SourceLocation, ctx
 	const body = makeBlock([bindElement(d, stmt.resolvedSym, value, loc), d.forOfBody], loc);
 	const loop = createNodeAt(NodeKind.ForOfStmt, {
 		forOfBinding: rawSym.name, forOfIsConst: true, forOfIterable: d.forOfIterable, forOfBody: body,
-		forOfPattern: null as unknown as Node, bindingLocation: d.bindingLocation, forOfLabel: d.forOfLabel,
+		forOfPattern: null as unknown as Node, bindingLocation: d.bindingLocation, forOfLabel: d.forOfLabel, forOfAwait: false,
 	}, loc);
 	loop.resolvedSym = rawSym;
 	return loop;

@@ -2668,7 +2668,7 @@ function checkForOfStmt(ctx: CheckerContext, node: Node): void {
 	if (typedElement != null) d.forOfIterable = wrapInConv(d.forOfIterable, createSpan(typedElement));
 	if (iterateThroughProxy(ctx, node)) return;
 	const pairs = d.forOfPattern != null && d.forOfPattern.kind == NodeKind.ArrayPattern;
-	const iteration = node.flags.has(NodeFlag.WasAsync) ? resolveAwaitIteration(ctx, d.forOfIterable) : resolveIteration(ctx, d.forOfIterable, pairs);
+	const iteration = d.forOfAwait ? resolveAwaitIteration(ctx, d.forOfIterable) : resolveIteration(ctx, d.forOfIterable, pairs);
 	d.forOfIterable = iteration.source;
 	let elemType = iteration.elem;
 	// Ref parity: for loops — conservative, loop may not execute

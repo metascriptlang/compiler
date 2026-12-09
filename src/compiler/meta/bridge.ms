@@ -1219,6 +1219,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setNode(objHeap, arrHeap, handle, "forOfBody", d.forOfBody);
 			setNode(objHeap, arrHeap, handle, "forOfPattern", d.forOfPattern);
 			setStr(objHeap, arrHeap, handle, "forOfLabel", d.forOfLabel);
+			setBool(arrHeap, objHeap, handle, "forOfAwait", d.forOfAwait);
 			setLoc(objHeap, arrHeap, handle, "bindingLocation", d.bindingLocation);
 		},
 		NodeKind.ForInStmt => {
@@ -2349,7 +2350,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const forOfPattern = readNode(objHeap, arrHeap, h, "forOfPattern", loc);
 			return createNodeAt(NodeKind.ForOfStmt, {
 				forOfBinding, forOfIsConst, forOfIterable, forOfBody,
-				forOfPattern, bindingLocation: readLocOr(objHeap, arrHeap, h, "bindingLocation", loc), forOfLabel: readStr(objHeap, arrHeap, h, "forOfLabel"),
+				forOfPattern, bindingLocation: readLocOr(objHeap, arrHeap, h, "bindingLocation", loc), forOfLabel: readStr(objHeap, arrHeap, h, "forOfLabel"), forOfAwait: readBool(arrHeap, objHeap, h, "forOfAwait"),
 			}, loc);
 		},
 		NodeKind.ForInStmt => {
@@ -3489,7 +3490,7 @@ test "round-trip ForOfStmt keeps a nested pattern and its defaults" {
 	const orig = createNode(NodeKind.ForOfStmt, {
 		forOfBinding: "_destructure", forOfIsConst: true, forOfIterable: ident("rows"),
 		forOfBody: createNode(NodeKind.BlockStmt, { statements: [] }, synthToken(loc)),
-		forOfPattern: pattern, bindingLocation: loc, forOfLabel: "",
+		forOfPattern: pattern, bindingLocation: loc, forOfLabel: "", forOfAwait: false,
 	}, synthToken(loc));
 	const back = valueToNode(nodeToValue(orig, objH, arrH), objH, arrH, loc);
 	const p = (back.data as ForOfStmtData).forOfPattern;
@@ -3511,7 +3512,7 @@ test "round-trip ForOfStmt over a single name keeps no pattern" {
 		forOfBinding: "x", forOfIsConst: true,
 		forOfIterable: createNode(NodeKind.Identifier, { name: "rows" }, synthToken(loc)),
 		forOfBody: createNode(NodeKind.BlockStmt, { statements: [] }, synthToken(loc)),
-		forOfPattern: null as unknown as Node, bindingLocation: loc, forOfLabel: "",
+		forOfPattern: null as unknown as Node, bindingLocation: loc, forOfLabel: "", forOfAwait: false,
 	}, synthToken(loc));
 	const back = valueToNode(nodeToValue(orig, objH, arrH), objH, arrH, loc);
 	const d = back.data as ForOfStmtData;

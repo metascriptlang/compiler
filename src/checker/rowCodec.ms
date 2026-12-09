@@ -773,7 +773,7 @@ function buildNodeData(kind: NodeKind, rd: PackReader, nodes: Node[], types: Typ
 	if (kind == NodeKind.IfStmt) return { condition: rd.nodeRef(nodes) as Node, consequent: rd.nodeRef(nodes) as Node, alternate: rd.nodeRef(nodes) as Node, thenSharesScope: false, elseSharesScope: false, endsLoopTest: false } as NodeData;
 	if (kind == NodeKind.WhileStmt) return { whileCondition: rd.nodeRef(nodes) as Node, whileBody: rd.nodeRef(nodes) as Node, whileLabel: rd.text() } as NodeData;
 	if (kind == NodeKind.ForStmt) return { forInit: rd.nodeRef(nodes) as Node, forCondition: rd.nodeRef(nodes) as Node, forUpdate: rd.nodeRef(nodes) as Node, forBody: rd.nodeRef(nodes) as Node, forLabel: rd.text() } as NodeData;
-	if (kind == NodeKind.ForOfStmt) return { forOfBinding: rd.text(), forOfIsConst: rd.flag(), forOfIterable: rd.nodeRef(nodes) as Node, forOfBody: rd.nodeRef(nodes) as Node, forOfPattern: rd.nodeRef(nodes) as Node, bindingLocation: rd.location() as SourceLocation, forOfLabel: rd.text() } as NodeData;
+	if (kind == NodeKind.ForOfStmt) return { forOfBinding: rd.text(), forOfIsConst: rd.flag(), forOfIterable: rd.nodeRef(nodes) as Node, forOfBody: rd.nodeRef(nodes) as Node, forOfPattern: rd.nodeRef(nodes) as Node, bindingLocation: rd.location() as SourceLocation, forOfLabel: rd.text(), forOfAwait: rd.flag() } as NodeData;
 	if (kind == NodeKind.ForInStmt) return { forInBinding: rd.text(), forInIsConst: rd.flag(), forInObject: rd.nodeRef(nodes) as Node, forInBody: rd.nodeRef(nodes) as Node, forInLabel: rd.text() } as NodeData;
 	if (kind == NodeKind.BlockStmt) return { statements: rd.nodeList(nodes) } as NodeData;
 	if (kind == NodeKind.ExprStmt) return { expr: rd.nodeRef(nodes) as Node } as NodeData;
@@ -2428,4 +2428,24 @@ test "rowCodec: a lowered if statement keeps which arm shares its scope and whet
 	const gotSecond = r.nodes[w.idxNode(second)].data as IfStmtData;
 	assert gotFirst.thenSharesScope && !gotFirst.elseSharesScope && gotFirst.endsLoopTest;
 	assert !gotSecond.thenSharesScope && gotSecond.elseSharesScope && !gotSecond.endsLoopTest;
+}
+
+test "rowCodec: a for-of loop keeps whether it is written for await, parsed or lowered" {
+	const a = createNodeAt(NodeKind.Identifier, { name: "a" } as NodeData, makeLoc(1, 1));
+	const loc = makeLoc(2, 1);
+	for (const lowered of [false, true]) {
+		const awaited = createNodeAt(NodeKind.ForOfStmt, { forOfBinding: "x", forOfIsConst: true, forOfIterable: a, forOfBody: a, forOfPattern: a, bindingLocation: loc, forOfLabel: "o", forOfAwait: true } as NodeData, loc);
+		const plain = createNodeAt(NodeKind.ForOfStmt, { forOfBinding: "y", forOfIsConst: false, forOfIterable: a, forOfBody: a, forOfPattern: a, bindingLocation: loc, forOfLabel: "p", forOfAwait: false } as NodeData, loc);
+		const w = new RowWriter();
+		w.lowered = lowered;
+		w.enqNode(awaited);
+		w.enqNode(plain);
+		const r = new RowReader();
+		r.lowered = lowered;
+		assert readLines(writtenLines(w), r);
+		const gotAwaited = r.nodes[w.idxNode(awaited)].data as ForOfStmtData;
+		const gotPlain = r.nodes[w.idxNode(plain)].data as ForOfStmtData;
+		assert gotAwaited.forOfAwait && gotAwaited.forOfLabel == "o" && gotAwaited.forOfIsConst;
+		assert !gotPlain.forOfAwait && gotPlain.forOfLabel == "p" && !gotPlain.forOfIsConst;
+	}
 }

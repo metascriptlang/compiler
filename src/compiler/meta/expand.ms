@@ -1095,6 +1095,7 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 		const d = node.data as ForOfStmtData;
 		addStrField(keys, values, "forOfBinding", d.forOfBinding, loc);
 		addBoolField(keys, values, "forOfIsConst", d.forOfIsConst, loc);
+		addBoolField(keys, values, "forOfAwait", d.forOfAwait, loc);
 		addNodeField(keys, values, "forOfIterable", d.forOfIterable, loc);
 		addNodeField(keys, values, "forOfBody", d.forOfBody, loc);
 		return;
