@@ -115,6 +115,12 @@ test "intDefine: a `when` reads the initializer with no define, and the define w
 	assert picked(["-d:N=6"], whenOn(decl, "N == 4")) == "B";
 	assert picked(["-d:N=6"], whenOn(decl, "N == 6")) == "A";
 	assert picked(["-d:N=-3"], whenOn("@intDefine const N: int8 = 4;", "N < 0")) == "A";
+	assert picked(["-d:N=-0"], whenOn(decl, "N == 0")) == "A";
+	assert picked(["-d:N=-0"], whenOn(decl, "N < 0")) == "B";
+	const negative = "@intDefine const N: int32 = -3;";
+	assert picked([], whenOn(negative, "N < 0")) == "A";
+	assert picked([], whenOn(negative, "N <= 0")) == "A";
+	assert picked(["-d:N=4"], whenOn(negative, "N < 0")) == "B";
 	const big = "@intDefine const U: uint64 = 18446744073709551615;";
 	assert picked([], whenOn(big, "U == 18446744073709551615")) == "A";
 	assert picked([], whenOn(big, "U > 9223372036854775807")) == "A";

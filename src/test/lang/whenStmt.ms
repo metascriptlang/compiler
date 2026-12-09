@@ -279,6 +279,12 @@ test "when: a plain const, a let, a function and an @intDefine const below the `
 	assert refusedOnEveryBackend("const K: int32 = 4;\nwhen (K == 4) { console.log(1); }\n", "this module declares K at line 1") == "";
 }
 
+test "when: an @intDefine const without an integer literal initializer is refused where a `when` reads it" {
+	const needle = "an @intDefine const whose initializer is not an integer literal";
+	assert refusedOnEveryBackend("@intDefine const K: int32 = 2 + 2;\nwhen (K == 4) { console.log(1); } else { console.log(2); }\n", needle) == "";
+	assert refusedOnEveryBackend("@intDefine const K: int32 = 4.5;\nfunction f(): void {\n\twhen (K == 4) { console.log(1); }\n}\nf();\n", needle) == "";
+}
+
 test "when: an imported name is refused" {
 	const src = "import { isPlainData } from \"std/typetraits\";\nwhen (isPlainData) { console.log(1); }\n";
 	const c = compileToCWithStd(src);
