@@ -9,7 +9,7 @@ export enum MemoryOrder {
 	SequentiallyConsistent,
 }
 
-export type AtomicPlain<T> = T extends int32 ? (int32 extends T ? T : "Atomic<T> takes an integer, a boolean or a raw address, not an enum") : T extends AtomicValue ? T : T extends Ptr<void> ? (Ptr<void> extends T ? T : "Atomic<T> takes a raw address as Ptr<void> or as Ptr<void> with null, not a typed Ptr<U>") : T extends null ? T : "Atomic<T> takes an integer, a boolean or a raw address as Ptr<void>";
+export type AtomicPlain<T> = T extends int32 ? (int32 extends T ? T : "Atomic<T> takes an integer, a boolean or a raw address, not an enum") : T extends AtomicValue ? T : T extends Ptr<void> ? T : T extends null ? T : "Atomic<T> takes an integer, a boolean or a raw address (a Ptr<U>, with or without null)";
 
 when (js || raiser) {
 	export type Cell<T> = T;
@@ -44,6 +44,16 @@ when (js || raiser) {
 
 	function atomic_compare_exchange_weak_explicit<T>(ref location: Cell<T>, ref expected: T, desired: T, success: MemoryOrder, failure: MemoryOrder): boolean {
 		return atomic_compare_exchange_strong_explicit<T>(location, expected, desired, success, failure);
+	}
+
+	@inline
+	function compareExchangeCell<T>(ref location: Cell<T>, ref expected: T, desired: T, success: MemoryOrder, failure: MemoryOrder): boolean {
+		return atomic_compare_exchange_strong_explicit<T>(location, expected, desired, success, failure);
+	}
+
+	@inline
+	function compareExchangeWeakCell<T>(ref location: Cell<T>, ref expected: T, desired: T, success: MemoryOrder, failure: MemoryOrder): boolean {
+		return atomic_compare_exchange_weak_explicit<T>(location, expected, desired, success, failure);
 	}
 
 	function wrapToWidth<T extends AtomicInteger>(sum: uint64): T {
@@ -137,6 +147,24 @@ when (js || raiser) {
 	extern function atomic_fetch_or_explicit<T>(ref location: Cell<T>, value: T, order: memory_order): T;
 	extern function atomic_fetch_xor_explicit<T>(ref location: Cell<T>, value: T, order: memory_order): T;
 
+	type CasSlot<T> = T extends Ptr<void> ? Ptr<void> : T extends null ? Ptr<void> | null : T;
+
+	@inline
+	function compareExchangeCell<T>(ref location: Cell<T>, ref expected: T, desired: T, success: memory_order, failure: memory_order): boolean {
+		let slot: CasSlot<T> = expected;
+		const done = atomic_compare_exchange_strong_explicit<CasSlot<T>>(location, slot, desired, success, failure);
+		expected = slot as NonNullable<T>;
+		return done;
+	}
+
+	@inline
+	function compareExchangeWeakCell<T>(ref location: Cell<T>, ref expected: T, desired: T, success: memory_order, failure: memory_order): boolean {
+		let slot: CasSlot<T> = expected;
+		const done = atomic_compare_exchange_weak_explicit<CasSlot<T>>(location, slot, desired, success, failure);
+		expected = slot as NonNullable<T>;
+		return done;
+	}
+
 	@inline
 	function lower(order: MemoryOrder): memory_order {
 		if (order == MemoryOrder.Relaxed) return memory_order.memory_order_relaxed;
@@ -181,22 +209,22 @@ export function exchange<T extends AtomicPlain<T>>(this ref a: Atomic<T>, value:
 
 @inline
 export function compareExchange<T extends AtomicPlain<T>>(this ref a: Atomic<T>, ref expected: T, desired: T, success: MemoryOrder, failure: MemoryOrder): boolean {
-	return atomic_compare_exchange_strong_explicit<T>(a.value, expected, desired, lower(success), lower(failure));
+	return compareExchangeCell<T>(a.value, expected, desired, lower(success), lower(failure));
 }
 
 @inline
 export function compareExchange<T extends AtomicPlain<T>>(this ref a: Atomic<T>, ref expected: T, desired: T, order: MemoryOrder = MemoryOrder.SequentiallyConsistent): boolean {
-	return atomic_compare_exchange_strong_explicit<T>(a.value, expected, desired, lower(order), lower(compareExchangeFailureOrder(order)));
+	return compareExchangeCell<T>(a.value, expected, desired, lower(order), lower(compareExchangeFailureOrder(order)));
 }
 
 @inline
 export function compareExchangeWeak<T extends AtomicPlain<T>>(this ref a: Atomic<T>, ref expected: T, desired: T, success: MemoryOrder, failure: MemoryOrder): boolean {
-	return atomic_compare_exchange_weak_explicit<T>(a.value, expected, desired, lower(success), lower(failure));
+	return compareExchangeWeakCell<T>(a.value, expected, desired, lower(success), lower(failure));
 }
 
 @inline
 export function compareExchangeWeak<T extends AtomicPlain<T>>(this ref a: Atomic<T>, ref expected: T, desired: T, order: MemoryOrder = MemoryOrder.SequentiallyConsistent): boolean {
-	return atomic_compare_exchange_weak_explicit<T>(a.value, expected, desired, lower(order), lower(compareExchangeFailureOrder(order)));
+	return compareExchangeWeakCell<T>(a.value, expected, desired, lower(order), lower(compareExchangeFailureOrder(order)));
 }
 
 @inline

@@ -28,6 +28,15 @@ head.store(seen);
 console.log(head.exchange(seen) == null, head.load() == null, head.compareExchange(seen, null), head.compareExchangeWeak(seen, null));
 `;
 
+const TYPED_POINTER_PROGRAM = `import { Atomic } from "std/atomic";
+struct Node { v: int32; }
+let nodes: Node[1] = [{ v: 1 }];
+let head = Atomic.create<Ptr<Node> | null>(null);
+let seen: Ptr<Node> | null = null;
+head.store(nodes[0] as Ptr<Node>);
+console.log(head.exchange(seen) == null, head.load() == null, head.compareExchange(seen, null), head.compareExchangeWeak(seen, null));
+`;
+
 function emittedC(): string {
 	return emittedCOf(PROGRAM);
 }
@@ -73,7 +82,7 @@ test "atomic emit: store, exchange, compare-exchange and fetch operations are th
 	const c = emittedC();
 	assert c != "";
 	for (const name of ["store", "exchange", "fetch_add", "fetch_sub", "fetch_and", "fetch_or", "fetch_xor", "compare_exchange_strong", "compare_exchange_weak"]) {
-		assert c.contains("atomic_" + name + "_explicit((&((*a_p0).value))"), name;
+		assert c.contains("atomic_" + name + (name.startsWith("compare") ? "_explicit(" : "_explicit((&((*a_p0).value))")), name;
 	}
 }
 
@@ -83,6 +92,15 @@ test "atomic emit: a pointer cell is a void* _Atomic field and each operation is
 	assert c.contains("void* _Atomic value;"), c;
 	assert !c.contains("_Atomic uint64_t value;"), c;
 	for (const name of ["store", "exchange", "load", "compare_exchange_strong", "compare_exchange_weak"]) {
-		assert c.contains("atomic_" + name + "_explicit((&((*a_p0).value))"), name;
+		assert c.contains("atomic_" + name + (name.startsWith("compare") ? "_explicit(" : "_explicit((&((*a_p0).value))")), name;
+	}
+}
+
+test "atomic emit: a typed pointer cell is the same void* _Atomic field and the same explicit calls as a Ptr<void> cell" {
+	const c = emittedCOf(TYPED_POINTER_PROGRAM);
+	assert c != "";
+	assert c.contains("void* _Atomic value;"), c;
+	for (const name of ["store", "exchange", "load", "compare_exchange_strong", "compare_exchange_weak"]) {
+		assert c.contains("atomic_" + name + (name.startsWith("compare") ? "_explicit(" : "_explicit((&((*a_p0).value))")), name;
 	}
 }

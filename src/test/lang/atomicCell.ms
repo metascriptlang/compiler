@@ -203,3 +203,26 @@ test "atomic: a cell of a non-null Ptr<void> takes the same operations" {
 	assert raw.compareExchange(expected, at);
 	assert raw.load() == at;
 }
+
+test "atomic: a typed pointer cell loads Ptr<U>, and a compare-exchange writes the observed typed address into expected" {
+	let nodes: PtrNode[2] = [{ v: 1 }, { v: 2 }];
+	const first = nodes[0] as Ptr<PtrNode>;
+	const second = nodes[1] as Ptr<PtrNode>;
+	let head = Atomic.create<Ptr<PtrNode> | null>(null);
+	assert head.load() == null;
+	head.store(first);
+	assert head.exchange(second) == first;
+	const seen = head.load();
+	assert seen == second;
+	let expected: Ptr<PtrNode> | null = first;
+	assert !head.compareExchange(expected, null);
+	assert expected == second;
+	assert head.compareExchange(expected, first);
+	assert head.load() == first;
+	expected = second;
+	assert !head.compareExchangeWeak(expected, null);
+	assert expected == first;
+	let solid = Atomic.create<Ptr<PtrNode>>(first);
+	assert solid.exchange(second) == first;
+	assert solid.load() == second;
+}

@@ -99,13 +99,11 @@ test "atomic gate: a whole write, a copy, a field read, a plain int32 and a stru
 test "atomic gate: a whole write, a copy, a field read, a plain int32 and a struct-wrapped cell are refused from an actor" { const why = refused(true); assert why == "", why; }
 
 const REFUSED_CELL_TYPES: [string, string, string][] = [
-	["a typed pointer", "Ptr<int32>", "a typed Ptr<U>"],
-	["a nullable typed pointer", "Ptr<int32> | null", "a typed Ptr<U>"],
-	["a string", "string", "an integer, a boolean or a raw address"],
-	["a number", "number", "an integer, a boolean or a raw address"],
+	["a string", "string", "a raw address (a Ptr<U>, with or without null)"],
+	["a number", "number", "a raw address (a Ptr<U>, with or without null)"],
 ];
 
-test "atomic gate: a cell of a typed pointer, a string or a number is refused where Atomic<T> is written, naming the case" {
+test "atomic gate: a cell of a string or a number is refused where Atomic<T> is written, naming the case" {
 	for (const [name, t, said] of REFUSED_CELL_TYPES) {
 		const r = build("type-" + name.replace(" ", "-").replace(" ", "-"), `import { Atomic } from "std/atomic";\nlet c: Atomic<${t}> | null = null;\n`);
 		assert r.code != 0, name + " accepted";
