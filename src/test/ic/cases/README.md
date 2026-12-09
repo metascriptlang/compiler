@@ -26,6 +26,10 @@ sources at every step. The format follows the reference compiler's metamorphic I
 - `alive-from-rows: <a.ms b.ms>`, on a step with `analysed-reused`, pins which of the case's own modules the alive set
   takes from their stored reach rows, with every row key resolved; under `analysed-unverified` it also pins that none of
   their trees was walked. A verified step compares the rows' alive set with the walk of every tree and fails on a difference.
+- A step with `analysed-unverified` also pins that no reused module's stage-T tree was walked to digest its bodies
+  (`bodyDigests 0` on the `trees of reused modules read by:` line) and, under `MSC_UNIT_BUILD=1`, to home its names
+  (`homeTree 0`); a verified step in the unit mode compares the names its stage-T unit homes with those the walk of its tree
+  homes and fails on a difference.
 - `#!VERIFY` runs the warm session under `MSC_IC_VERIFY=1`: after each warm build the session builds the
   same sources cold in a child process and compares every C unit and the diagnostics, in order; a failed
   warm build is compared by its diagnostics alone. The runner checks that verdict against

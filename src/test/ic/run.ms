@@ -1161,6 +1161,8 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 				if (!(trees <= candidates)) reasons.push(`${where}: ${trees} tree files read for ${candidates} candidates, a tree file is read once, at apply: '${readLine.trim()}'`);
 			}
 			if (step.attrs.has("analysed-unverified")) {
+				const treesLine = lineWith(both(warm), "trees of reused modules read by: ");
+				for (const consumer of env.get("MSC_UNIT_BUILD") == "1" ? ["homeTree", "bodyDigests"] : ["bodyDigests"]) if (!treesLine.includes(` ${consumer} 0,`)) reasons.push(`${where}: a reused module's stage-T tree was walked by ${consumer}: '${treesLine.trim()}'`);
 				const rowsLine = lineWith(both(warm), "analysed-reuse reach rows: extracted for ");
 				if (rowsLine == "") reasons.push(`${where}: no reach rows line`);
 				else {
