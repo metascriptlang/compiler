@@ -5567,8 +5567,8 @@ resetLiftedOps();
 	const fRaises = flowStart();
 	const unitRows = stageAWrites ? new HashSet<string>() : null;
 	if (unitRows != null) for (const st of staged) if (!(reuse != null && loweredAReuseOn() && !loweredAProbeVerifyOn() && reuse.loaded.has(checkedMods[st.at].modPath))) unitRows.add(checkedMods[st.at].modPath);
-	if (opts.isHcr) inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => hcrModulePaths.includes(path) || (unitBuild && boundaryUnits.includes(path))));
-	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, unitBuild ? transformedPaths.map((path: string): boolean => boundaryUnits.includes(path)) : [], transformedPaths, "raisesB", unitRows);
+	if (opts.isHcr) inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => (unitBuild ? boundaryUnits : hcrModulePaths).includes(path)));
+	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, unitBuild ? transformedPaths.map((path: string): boolean => boundaryUnits.includes(path)) : [], transformedPaths, "raisesB", unitRows, unitBuild ? transformedPaths.map((path: string): HashSet<string> => opViewOf(path, opClosureOf(path), opClosureOf)) : []);
 	if (greenCountOn()) {
 		const stagedPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
 		if (passesWalked) noteGreenTrees("wholePrograms", reuse!, stagedPaths);

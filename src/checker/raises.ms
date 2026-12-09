@@ -31,6 +31,8 @@ interface RaiseTables {
 	bodyUnits: HashMap<Symbol, int32>;
 	programUnits: HashMap<Node, int32>;
 	reloadable: boolean[];
+	views: HashSet<string>[];
+	unitPaths: string[];
 	ops: HashMap<string, Symbol>;
 	roots: ModuleNameRoots;
 }
@@ -47,6 +49,8 @@ function freshRaiseTables(ops: HashMap<string, Symbol>, roots: ModuleNameRoots, 
 		bodyUnits: new HashMap<Symbol, int32>(),
 		programUnits: new HashMap<Node, int32>(),
 		reloadable: [],
+		views: [],
+		unitPaths: [],
 		ops: ops,
 		roots: roots,
 	};
@@ -166,6 +170,10 @@ function writtenApart(tables: Readonly<RaiseTables>, sym: Readonly<Symbol>, unit
 
 function unitsApart(tables: Readonly<RaiseTables>, owner: int32, asker: int32): boolean {
 	return owner != asker && owner < tables.reloadable.length && tables.reloadable[owner];
+}
+
+function readsApart(tables: Readonly<RaiseTables>, owner: int32, asker: int32): boolean {
+	return unitsApart(tables, owner, asker) && !(asker < tables.views.length && tables.views[asker].has(tables.unitPaths[owner]));
 }
 
 function isOverloadSignature(sym: Readonly<Symbol>): boolean {
@@ -441,9 +449,9 @@ function noteDestroyCaller(reached: Readonly<Symbol | null>, owner: int32, unit:
 	else info.destroyCallers.push(owner);
 }
 
-// A body in another reloadable unit can be replaced without recompiling this one, so a call into it is taken to raise (the unit rule of reloadsApart in writeEffects).
+// A body in another reloadable unit can be replaced without recompiling this one, so a call into it is taken to raise, unless the unit is in the asker's view, whose settled facts the unit build reads (the unit rule of reloadsApart in writeEffects).
 function reloadsApart(target: RoutineInfo, unit: int32): boolean {
-	return unitsApart(_tables, target.unit, unit);
+	return readsApart(_tables, target.unit, unit);
 }
 
 function spreadErrorFlagReads(): void {
@@ -788,11 +796,14 @@ export function raiseRowUnitsCollected(): int32 {
 }
 
 // With `rowUnits` the rows are collected only for the units it names, the ones whose unit file is written; the reads oracle collects every unit.
-export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = [], unitPaths: string[] = [], pass: string = "raises", rowUnits: HashSet<string> | null = null): void {
+export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = [], unitPaths: string[] = [], pass: string = "raises", rowUnits: HashSet<string> | null = null, views: HashSet<string>[] = []): void {
 	resetRaises(dispatchRegistry);
 	resetWalk();
 	_classesHoldRoutines = classesHoldRoutines;
 	_tables.reloadable = reloadable;
+	if (views.length > 0 && (views.length != programs.length || unitPaths.length != programs.length)) throw new Error(`internal: raises inference given ${views.length} unit views and ${unitPaths.length} paths for ${programs.length} units`);
+	_tables.views = views;
+	_tables.unitPaths = unitPaths;
 	for (let unit: int32 = 0; unit < programs.length; unit += 1) {
 		const program = programs[unit];
 		if (program == null) continue;
@@ -950,7 +961,7 @@ function bodyApart(sym: Readonly<Symbol>, unit: int32): boolean {
 	if (unit < 0) return false;
 	const owner = _tables.bodyUnits.readonlyGet(sym);
 	if (owner == null) throw new Error(`internal: the walked body of '${sym.name}' has no unit`);
-	return unitsApart(_tables, owner, unit);
+	return readsApart(_tables, owner, unit);
 }
 
 // Marks each finally block that runs without touching the error flag, so codegen reads the verdict
