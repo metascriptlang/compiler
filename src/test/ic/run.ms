@@ -95,7 +95,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -1162,6 +1162,15 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			}
 			reused.sort();
 			if (reused.join(" ") != expectedReused) reasons.push(`${where}: modules that took their stored C [${reused.join(" ")}], declared [${expectedReused}]; ${lineWith(both(warm), "emitted reuse:")}`);
+		}
+		const expectedTreeFree = step.attrs.get("emitted-tree-free");
+		if (expectedTreeFree != null) {
+			const treeFree: string[] = [];
+			for (const line of both(warm).split("\n")) {
+				if (line.startsWith(`emitted unit: decided without its tree ${work}/`)) treeFree.push(line.slice(`emitted unit: decided without its tree ${work}/`.length, line.length));
+			}
+			treeFree.sort();
+			if (treeFree.join(" ") != expectedTreeFree) reasons.push(`${where}: modules whose stored C was taken with no read of their tree [${treeFree.join(" ")}], declared [${expectedTreeFree}]; ${lineWith(both(warm), "emitted reuse reads:")}`);
 		}
 		const expectedSettled = step.attrs.get("analysed-settled");
 		if (expectedSettled != null) {

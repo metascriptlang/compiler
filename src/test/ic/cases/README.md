@@ -34,6 +34,11 @@ sources at every step. The format follows the reference compiler's metamorphic I
 - `emitted-objects: <a.ms b.ms>` makes every step of the `lowered` replay also build the program to objects with the same units,
   a new cache directory and an object store the steps share, and pins which of the case's own modules took their object from
   their stored record without reading its C text (sorted; empty for none); the program must print `expect`.
+- `emitted-tree-free: <a.ms b.ms>`, on a step with `analysed-reused`, pins which of the case's own modules took their stored C
+  record with its own-tree read answered by the unit the tree came from and the raise verdicts written into it after analysis,
+  and every symbol read answered from the declaring module's symbols as its stored unit or this build's analysis holds them.
+  A verified step still emits each taken module and fails on C that differs from its record, and on a tree that differs from
+  the one the unit stands for.
 - `#!VERIFY` runs the warm session under `MSC_IC_VERIFY=1`: after each warm build the session builds the
   same sources cold in a child process and compares every C unit and the diagnostics, in order; a failed
   warm build is compared by its diagnostics alone. The runner checks that verdict against
