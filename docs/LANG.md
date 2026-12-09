@@ -2332,6 +2332,18 @@ and the hook reads a counted field as empty. A hook that writes a counted field 
 `--danger` (corpus program `onMovedFieldsEmptyBeforeTheHook`): `Fd { fd, name: string }` prints
 ` moved5 take5:aa close5`, a type of plain fields only prints ` moved5 take5 close5`.
 
+A user `onMove` can only copy from its source, because `src` is a read-only view (`dest.name = move src.name`
+is refused: `cannot mutate value-type parameter 'src'`), so after it the source still holds its own counted
+fields. The sink therefore releases them right after the hook, and `onMoved` then runs on them empty, as after
+any other move. Measured on tree `ff0c02f3e035` (rtx, C, `--danger`, the Raiser and SAN), corpus
+`onMoveThatCopiesLeavesNothingBehind`: a struct holding a string and a `Tag | null` frees every `Tag` once when
+it is reassigned from a local, from a call result, or bound by a declaration (`drops 2`, `drops 4`, `drops 5`);
+on main `780d3cd79a73` C freed one `Tag` too few on the reassignment and the Raiser reported the moved string
+or cell as leaked. Not covered yet: on the Raiser such a struct's cell leaks when it moves inside another
+struct or into a class field (corpus `onMoveNestedOrIntoAFieldLeavesNothingBehind`, `@xfail(raiser)`, inbox
+card `2026-12-09-raiser-leaks-the-cell-of-a-hooked-struct-moved-inside-another-or-into-a-field`), and a
+`distinct string` with a copying `onMove` still leaks its string on the Raiser (C not measured).
+
 A struct `onDestroy` hook must tolerate a zeroed, moved-from value: a moved-from value is reset field by
 field (plain fields too), and its hook runs on the zeros wherever the scope keeps its destroys in a `finally`,
 which it does when a call in it can raise. Where no call can raise, the `wasMoved`/destroy pair sits in one
