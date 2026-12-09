@@ -269,3 +269,29 @@ test "a writable view argument is refused where the callee grows or lends the so
 		+ bothRefuse(keptCallback, "as a writable Span to 'bump'");
 	assert failures == "", failures;
 }
+
+test "a writable view of a ref parameter is refused where another path resizes the array it reads" {
+	const head = "let gi: int32[] = [1, 2, 3];\n";
+	const tail = "function f(ref a: int32[]): void { g(a); }\nf(gi);";
+	const push = head + "function g(s: Span<int32>): void { for (let i = 0; i < 64; i++) gi.push(0); s[0] = 9; }\n" + tail;
+	const grow = head + "function g(s: Span<int32>): void { gi.length = 64; s[0] = 9; }\n" + tail;
+	const shrink = head + "function g(s: Span<int32>): void { gi.length = 1; s[0] = 9; }\n" + tail;
+	const slice = head + "function g(s: Span<int32>): void { gi = [7, 8, 9]; s[0] = 9; }\nfunction f(ref a: int32[]): void { g(a[1..3]); }\nf(gi);";
+	const beside = head + "function g(s: Span<int32>, ref b: int32[]): void { b.push(0); s[0] = 9; }\nfunction f(ref a: int32[]): void { g(a, a); }\nf(gi);";
+	let failures = "";
+	for (const source of [push, grow, shrink, slice, beside]) {
+		const why = bothRefuse(source, "as a writable Span to 'g'");
+		if (why != "") failures = failures + source + "\n" + why + "\n";
+	}
+	assert failures == "", failures;
+}
+
+test "a writable view of a ref parameter whose array another path replaces still compiles" {
+	const replace = "let gi: int32[] = [1, 2, 3];\nfunction g(s: Span<int32>): void { gi = [7, 8, 9]; s[0] = 9; }\nfunction f(ref a: int32[]): void { g(a); }\nf(gi);";
+	const owner = "struct Item { tags: int32[]; }\nlet items: Item[] = [{ tags: [1] }];\nfunction g(s: Span<int32>, o: Span<Item>): void { o[0] = { tags: [7] }; s[0] = 9; }\nfunction f(ref t: int32[]): void { g(t, items); }\nf(items[0].tags);";
+	for (const source of [replace, owner]) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+}
