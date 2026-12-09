@@ -159,6 +159,7 @@ import "./presizedPushEmit";
 import "./zipLockstepEmit";
 import "./iterArrowEmit";
 import "./iterRustStyleEmit";
+import "./iterArrowPlacedEmit";
 import "./concatSourcesEmit";
 import "./literalTagDispatch";
 import "./templateIntPartEmit";

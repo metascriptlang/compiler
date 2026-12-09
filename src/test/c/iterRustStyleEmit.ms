@@ -1,6 +1,6 @@
 // E2E C: the Rust-style adapters and consumers are ordinary std generators and functions, so a chain of them
-// expands into one loop in the caller with no iterator call and no allocation but the arrays the chain returns
-// (a non-leaf arrow handed to a stage of a consumer chain keeps its null-env closure call, as it does for filter); results on C, JS and Raiser: corpus iteratorRustStyleAdapters.
+// expands into one loop in the caller with no iterator call and no allocation but the arrays the chain returns;
+// results on C, JS and Raiser: corpus iteratorRustStyleAdapters.
 
 import { builtModuleC } from "../helpers";
 
