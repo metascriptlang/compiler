@@ -9,7 +9,7 @@ import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLo
 import { wellKnownTypes } from "../../checker/types";
 import { SymbolFlag } from "../../checker/symbol";
 import { flowStart, flowStop, flowTally } from "../flows";
-import { loweredTreeText, lowerDigest, lowerReadsOf, settledRead, producedFactsOf } from "./lowerReads";
+import { lowerTreeDigest, lowerDigest, lowerReadsOf, settledRead, producedFactsOf } from "./lowerReads";
 
 // Stage A: a module's tree after analysis and the raise pass after it, with every read of another module's fact that produced it and the value read, beside the stage-T unit of the same key.
 // What another module owns is named, never copied; a header row per owner lists it, and a row per item names the identity the unit depended on, so a reader depends on an owner only through the items it names.
@@ -842,7 +842,7 @@ export function reuseLine(r: AReuse, total: int32): string {
 
 // The tree a candidate analyses to, kept to be compared with its stored unit once the late check has said whether it stands.
 export function noteAnalysedTree(r: AReuse, modPath: string, tree: Node): void {
-	if (r.green.has(modPath)) r.analysedDigest.set(modPath, lowerDigest(loweredTreeText(tree)));
+	if (r.green.has(modPath)) r.analysedDigest.set(modPath, lowerTreeDigest(tree));
 }
 
 // Each item a candidate stored has, among what this build produced for the owners, the identity it was stored with; a candidate with an item that is absent or other is a late miss, named by its first such item.
@@ -903,7 +903,7 @@ export function finishAnalysedReuse(r: AReuse, verify: boolean, applied: boolean
 			if (stored != now) throw new Error(`internal: ${modPath} was called green from its stored unit and its analysed tree has digest ${now}, the unit's ${stored}`);
 			const read = r.loaded.get(modPath);
 			if (read != null) {
-				const readDigest = lowerDigest(loweredTreeText(read.tree));
+				const readDigest = lowerTreeDigest(read.tree);
 				if (readDigest != now) throw new Error(`internal: ${modPath} was read from its stored unit as a tree with digest ${readDigest} and analyses to ${now}`);
 				r.readVerified += 1;
 			}
@@ -991,7 +991,7 @@ function encodeAnalysedUnit(m: LoweredAToWrite, reg: LoweredHomes, named: Lowere
 	out.id = loweredTextId(out.body);
 	flowStop("enc.a.id", f);
 	f = flowStart();
-	out.treeDigest = lowerDigest(loweredTreeText(m.tree));
+	out.treeDigest = lowerTreeDigest(m.tree);
 	flowStop("enc.a.treeDigest", f);
 	out.pub = m.pub;
 	return out;

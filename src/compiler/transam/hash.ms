@@ -166,9 +166,22 @@ export function nodeText(node: Node | null): string {
 }
 
 export function nodeDigest(node: Node | null): string {
+	return streamedDigestOf(streamNodeText(node));
+}
+
+export function streamNodeText(node: Node | null): TaText {
 	const h = createText();
 	h.stream = true;
 	hashInto(h, node, true);
+	return h;
+}
+
+export function streamMoreText(h: TaText, s: string): void {
+	if (!h.stream) throw new Error("internal: text is added to a digest stream that does not stream");
+	mixText(h, s);
+}
+
+export function streamedDigestOf(h: TaText): string {
 	return `${h.hash}.${h.length}`;
 }
 

@@ -5,7 +5,7 @@ import { Node, NodeKind, CallExprData, DecoratedDeclData, ExportDeclData, MacroD
 import { forEachChild } from "../../ast/visitor";
 import { SymbolFlag, findOverloadImpl, hasFlag, hasSymbolKey, overloadWinner, symbolKey } from "../../checker/symbol";
 import { typeKey } from "../../checker/types";
-import { nodeText, nodeDigest } from "./hash";
+import { nodeText, nodeDigest, streamNodeText, streamMoreText, streamedDigestOf } from "./hash";
 import { flowStart, flowStop, flowTally } from "../flows";
 
 const _dir = env.get("MSC_LOWER_READS");
@@ -423,6 +423,13 @@ export function noteMacroBodies(tree: Node, phase: string): void {
 // Structure by content (nodeText) plus, per node in preorder, its flags, symbol key and type key; field layouts behind a nominal type key and side tables keyed by Node stay outside.
 export function loweredTreeText(tree: Node): string {
 	const parts: string[] = [nodeText(tree)];
+	treeLines(tree, (line: string): void => {
+		parts.push(line);
+	});
+	return parts.join("\n");
+}
+
+function treeLines(tree: Node, emit: (line: string) => void): void {
 	const typeKeys = new HashMap<Type, string>();
 	const typeKeyOf = (t: Type | null): string => {
 		if (t == null) return "-";
@@ -434,12 +441,11 @@ export function loweredTreeText(tree: Node): string {
 	};
 	const symKeyOf = (sym: Symbol | null): string => sym != null && !hasSymbolKey(sym) ? localKeyText(sym, typeKeyOf(sym.symbolType)) : lowerSymKey(sym);
 	const step = (n: Node): void => {
-		parts.push(`${n.kind as number}|${n.flags.toItems().join(",")}|${symKeyOf(n.resolvedSym)}|${typeKeyOf(n.nodeType)}`);
-		if (n.paramSyms != null) for (const p of n.paramSyms) parts.push(symKeyOf(p));
+		emit(`${n.kind as number}|${n.flags.toItems().join(",")}|${symKeyOf(n.resolvedSym)}|${typeKeyOf(n.nodeType)}`);
+		if (n.paramSyms != null) for (const p of n.paramSyms) emit(symKeyOf(p));
 		forEachChild(n, step);
 	};
 	step(tree);
-	return parts.join("\n");
 }
 
 // Sink formals are rewritten program-wide between a module's transform and its analysis, and every read of a callee's formals goes through calledRoutineType, so that one read records the sink formals of the routine it took, under the symbol of the overload the call runs, in the module the analysis runs for.
@@ -461,7 +467,12 @@ export function sinkFormalsText(formals: readonly Unowned<Type>[]): string {
 }
 
 export function lowerTreeDigest(node: Node): string {
-	return lowerDigest(loweredTreeText(node));
+	const h = streamNodeText(node);
+	treeLines(node, (line: string): void => {
+		streamMoreText(h, "\n");
+		streamMoreText(h, line);
+	});
+	return streamedDigestOf(h);
 }
 
 // The reads of a module's head and tail that a stored unit records and checks again before it is loaded.
