@@ -277,7 +277,6 @@ function emitNodePayloadViaSink(at: int32, n: Node): string {
 // allocates nothing and a string is sliced only where the loaded object stores it. A field that
 // is not what its column holds sets `bad`, and the loader answers with a miss.
 export class PackReader {
-	b: uint8[];
 	s: string;
 	pos: int32 = 0;
 	last: int32 = 10;
@@ -285,15 +284,15 @@ export class PackReader {
 
 	constructor(s: string) {
 		this.s = s;
-		this.b = [...s.asBytes()];
 	}
 }
 
 export function fieldEnd(this r: PackReader): int32 {
+	const b = r.s.asBytes();
 	let i = r.pos;
-	const n = r.b.length;
+	const n = b.length;
 	while (i < n) {
-		const c = r.b[i] as int32;
+		const c = b[i] as int32;
 		if (c == 9 || c == 10) break;
 		i += 1;
 	}
@@ -301,24 +300,26 @@ export function fieldEnd(this r: PackReader): int32 {
 }
 
 export function finish(this r: PackReader, end: int32): void {
-	if (end >= r.b.length) {
+	const b = r.s.asBytes();
+	if (end >= b.length) {
 		r.last = 10;
 		r.pos = end;
 		return;
 	}
-	r.last = r.b[end] as int32;
+	r.last = b[end] as int32;
 	r.pos = end + 1;
 }
 
 // Returns the tag byte of the next row, or -1 at the end of the pack. Empty lines are skipped.
 export function startRow(this r: PackReader): int32 {
-	const n = r.b.length;
-	while (r.pos < n && r.b[r.pos] == 10) r.pos += 1;
+	const b = r.s.asBytes();
+	const n = b.length;
+	while (r.pos < n && b[r.pos] == 10) r.pos += 1;
 	if (r.pos >= n) return -1;
-	const tag = r.b[r.pos] as int32;
+	const tag = b[r.pos] as int32;
 	r.pos += 1;
 	r.last = 9;
-	if (r.pos < n && r.b[r.pos] != 9 && r.b[r.pos] != 10) r.bad = true;
+	if (r.pos < n && b[r.pos] != 9 && b[r.pos] != 10) r.bad = true;
 	r.finish(r.pos);
 	return tag;
 }
@@ -336,11 +337,12 @@ export function skip(this r: PackReader): void {
 }
 
 export function int(this r: PackReader): int64 {
+	const b = r.s.asBytes();
 	if (r.last != 9) {
 		r.bad = true;
 		return 0;
 	}
-	const negative = r.pos < r.b.length && r.b[r.pos] == 45;
+	const negative = r.pos < b.length && b[r.pos] == 45;
 	const value = r.digitsUpTo(negative ? r.pos + 1 : r.pos, negative ? 9223372036854775808 : 9223372036854775807);
 	if (!negative) return value as int64;
 	return value == 0 ? 0 : -((value - 1) as int64) - 1;
@@ -355,17 +357,18 @@ export function uint(this r: PackReader): uint64 {
 }
 
 function digitsUpTo(this r: PackReader, from: int32, limit: uint64): uint64 {
-	const n = r.b.length;
+	const b = r.s.asBytes();
+	const n = b.length;
 	let i = from;
 	let value: uint64 = 0;
 	while (i < n) {
-		const d = (r.b[i] as int32) - 48;
+		const d = (b[i] as int32) - 48;
 		if (d < 0 || d > 9) break;
 		if (value > (limit - (d as uint64)) / 10) r.bad = true;
 		else value = value * 10 + (d as uint64);
 		i += 1;
 	}
-	if (i == from || (i < n && r.b[i] != 9 && r.b[i] != 10)) r.bad = true;
+	if (i == from || (i < n && b[i] != 9 && b[i] != 10)) r.bad = true;
 	r.finish(i);
 	return value;
 }
@@ -386,11 +389,12 @@ export function text(this r: PackReader): string {
 }
 
 export function flag(this r: PackReader): boolean {
-	const n = r.b.length;
+	const b = r.s.asBytes();
+	const n = b.length;
 	const valid = r.last == 9 && r.pos < n &&
-		(r.b[r.pos] == 48 || r.b[r.pos] == 49) &&
-		(r.pos + 1 == n || r.b[r.pos + 1] == 9 || r.b[r.pos + 1] == 10);
-	const yes = valid && r.b[r.pos] == 49;
+		(b[r.pos] == 48 || b[r.pos] == 49) &&
+		(r.pos + 1 == n || b[r.pos + 1] == 9 || b[r.pos + 1] == 10);
+	const yes = valid && b[r.pos] == 49;
 	if (!valid) r.bad = true;
 	r.skip();
 	return yes;
@@ -416,17 +420,19 @@ export function typeRef(this r: PackReader, types: Type[]): Type | null {
 }
 
 function expect(this r: PackReader, c: int32, end: int32): void {
-	if (r.pos < end && (r.b[r.pos] as int32) == c) r.pos += 1;
+	const b = r.s.asBytes();
+	if (r.pos < end && (b[r.pos] as int32) == c) r.pos += 1;
 	else r.bad = true;
 }
 
 function intAt(this r: PackReader, end: int32): int32 {
-	const negative = r.pos < end && r.b[r.pos] == 45;
+	const b = r.s.asBytes();
+	const negative = r.pos < end && b[r.pos] == 45;
 	if (negative) r.pos += 1;
 	const digits = r.pos;
 	let value: int64 = 0;
 	while (r.pos < end) {
-		const d = (r.b[r.pos] as int32) - 48;
+		const d = (b[r.pos] as int32) - 48;
 		if (d < 0 || d > 9) break;
 		value = value * 10 + (d as int64);
 		if (value > 2147483648) {
@@ -444,14 +450,15 @@ function intAt(this r: PackReader, end: int32): int32 {
 
 // -1 for the null mark "-"; otherwise the count before ':', with pos after it.
 function listHead(this r: PackReader, end: int32): int32 {
-	if (end == r.pos + 1 && r.b[r.pos] == 45) {
+	const b = r.s.asBytes();
+	if (end == r.pos + 1 && b[r.pos] == 45) {
 		r.pos = end;
 		return -1;
 	}
 	const digits = r.pos;
 	let count: int32 = 0;
 	while (r.pos < end && count <= end - digits) {
-		const d = (r.b[r.pos] as int32) - 48;
+		const d = (b[r.pos] as int32) - 48;
 		if (d < 0 || d > 9) break;
 		count = count * 10 + d;
 		r.pos += 1;
@@ -475,12 +482,13 @@ function intsUntil(this r: PackReader, end: int32): int32[] | null {
 }
 
 function rawItems(this r: PackReader, end: int32): string[] | null {
+	const b = r.s.asBytes();
 	const count = r.listHead(end);
 	if (count < 0) return null;
 	const out: string[] = [];
 	let start = r.pos;
 	for (let i = r.pos; i < end; i += 1) {
-		if (r.b[i] != 44) continue;
+		if (b[i] != 44) continue;
 		out.push(i > start ? r.s.byteSlice(start, i) : "");
 		start = i + 1;
 	}
@@ -491,7 +499,8 @@ function rawItems(this r: PackReader, end: int32): string[] | null {
 }
 
 function locAt(this r: PackReader, end: int32): SourceLocation | null {
-	if (r.pos < end && r.b[r.pos] == 45 && (r.pos + 1 == end || r.b[r.pos + 1] == 44)) {
+	const b = r.s.asBytes();
+	if (r.pos < end && b[r.pos] == 45 && (r.pos + 1 == end || b[r.pos + 1] == 44)) {
 		r.pos += 1;
 		return null;
 	}
@@ -604,6 +613,7 @@ export function locList(this r: PackReader): SourceLocation[] {
 }
 
 export function idRows(this r: PackReader): int32[][] {
+	const b = r.s.asBytes();
 	const rows: int32[][] = [];
 	if (r.last != 9) {
 		r.bad = true;
@@ -615,7 +625,7 @@ export function idRows(this r: PackReader): int32[][] {
 	for (let k = 0; k < count && !r.bad; k += 1) {
 		if (k > 0) r.expect(59, end);
 		let rowEnd = r.pos;
-		while (rowEnd < end && r.b[rowEnd] != 59) rowEnd += 1;
+		while (rowEnd < end && b[rowEnd] != 59) rowEnd += 1;
 		const row = r.intsUntil(rowEnd);
 		if (row == null) r.bad = true;
 		else rows.push(row);
@@ -691,6 +701,7 @@ export function nodeRows(this r: PackReader, nodes: Node[]): Node[][] {
 
 // The table rows' index lists: "-" and "" are the empty list, anything after a number is skipped.
 export function ints(this r: PackReader): int32[] {
+	const b = r.s.asBytes();
 	const out: int32[] = [];
 	if (r.last != 9) {
 		r.bad = true;
@@ -698,19 +709,19 @@ export function ints(this r: PackReader): int32[] {
 	}
 	const end = r.fieldEnd();
 	let i = r.pos;
-	if (end == i || (end == i + 1 && r.b[i] == 45)) {
+	if (end == i || (end == i + 1 && b[i] == 45)) {
 		r.finish(end);
 		return out;
 	}
 	while (i < end) {
 		let neg = false;
-		if (r.b[i] == 45) {
+		if (b[i] == 45) {
 			neg = true;
 			i += 1;
 		}
 		let v: int32 = 0;
 		while (i < end) {
-			const d = (r.b[i] as int32) - 48;
+			const d = (b[i] as int32) - 48;
 			if (d < 0 || d > 9) break;
 			v = v * 10 + d;
 			i += 1;
@@ -1850,7 +1861,7 @@ export function linkNodes(this a: RowReader, rd: PackReader): boolean {
 		n.baseExprs = bes == null ? null : nodesAt(bes, nodes);
 		n.nodeTypeAst = nd(a.nodeTypeAstRef[i], nodes);
 		n.paramSyms = pss == null ? null : symsAt(pss, syms);
-		rd.pos = a.nodePayloadPos[i] < 0 ? rd.b.length : a.nodePayloadPos[i];
+		rd.pos = a.nodePayloadPos[i] < 0 ? rd.s.byteLength() : a.nodePayloadPos[i];
 		rd.last = a.nodePayloadPos[i] < 0 ? 10 : 9;
 		n.data = buildNodeData(n.kind, rd, nodes, types);
 		if (a.lowered) a.readLoweredExtras(n, rd);
