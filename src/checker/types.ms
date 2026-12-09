@@ -547,6 +547,17 @@ export function getIteratorReturnFnType(t: Type | null): Type | null {
 	return getProperty(t, "return");
 }
 
+export function asyncIteratorYield(t: Type | null): Type | null {
+	if (t == null) return null;
+	const held = peelTransparentInstance(t);
+	if (held.kind != TypeKind.Struct && held.kind != TypeKind.GenericInstance && held.kind != TypeKind.Ref) return null;
+	const step = getProperty(held, "next");
+	if (step == null || step.typeReturn == null) return null;
+	const result = awaitedType(step.typeReturn);
+	if (!isIteratorResult(result) || result!.typeChildren == null || result!.typeChildren.length == 0) return null;
+	return result!.typeChildren[0];
+}
+
 export function getIteratorYieldType(t: Type): Type | null;
 export function getIteratorYieldType(t: Readonly<Type>): Readonly<Type | null>;
 export function getIteratorYieldType(t: Readonly<Type>): Readonly<Type | null> {

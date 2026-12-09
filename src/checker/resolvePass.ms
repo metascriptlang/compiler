@@ -744,7 +744,7 @@ function completeTypeArgs(ctx: CheckerContext, sym: Symbol | null, baseName: str
 	return withDefaultTypeArgs(sym.typeParams, given);
 }
 
-function genericInstanceOf(ctx: CheckerContext, sym: Symbol, genericParams: string, args: Unowned<Type>[], line: int32, col: int32): Type {
+export function genericInstanceOf(ctx: CheckerContext, sym: Symbol, genericParams: string, args: Unowned<Type>[], line: int32, col: int32): Type {
 	if (sym.symbolKind == SymbolKind.Actor) {
 		const instance = callActorInstanceType(ctx, sym, args);
 		if (instance != null) return instance;

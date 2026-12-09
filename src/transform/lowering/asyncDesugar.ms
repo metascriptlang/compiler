@@ -6,7 +6,7 @@ import {
 } from "../../ast/node";
 import { forEachChild } from "../../ast/visitor";
 import { isGenericFn, routineKindFlag } from "../../checker/context";
-import { TransformContext, ModuleFact, noteFact } from "../context";
+import { TransformContext, ModuleFact, noteFact, reportTransformError } from "../context";
 import { syntheticToken, makeReturn } from "../util";
 import { mapChildren, isFuncBoundary } from "../walker";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, makeCtx } from "../testUtil";
@@ -30,7 +30,10 @@ function isAsyncFlags(flags: string): boolean {
 	};
 }
 
-function desugarAsyncBody(fn: Node, body: Node, ctx: TransformContext): void {
+function desugarAsyncBody(fn: Node, body: Node, flags: string, ctx: TransformContext): void {
+	if (routineKindFlag(flags) == "async_generator") {
+		reportTransformError(ctx, "an async generator is not supported off the JavaScript backend yet: its awaits and its yields share one suspension, so the state machine cannot tell them apart", fn.location);
+	}
 	noteFact(ctx, ModuleFact.Generator);
 	fn.flags = fn.flags.incl(NodeFlag.WasAsync);
 	rewriteAwaits(body);
@@ -44,7 +47,7 @@ function walkAsync(node: Node | null, ctx: TransformContext): void {
 			if (isGenericFn(d.fnFlags)) return;
 			walkAsync(d.fnBody, ctx);
 			if (isAsyncFlags(d.fnFlags)) {
-				desugarAsyncBody(node, d.fnBody, ctx);
+				desugarAsyncBody(node, d.fnBody, d.fnFlags, ctx);
 				d.fnFlags = "generator";
 			}
 		},
@@ -53,7 +56,7 @@ function walkAsync(node: Node | null, ctx: TransformContext): void {
 			if (isGenericFn(d.methodFlags)) return;
 			walkAsync(d.methodBody, ctx);
 			if (isAsyncFlags(d.methodFlags)) {
-				desugarAsyncBody(node, d.methodBody, ctx);
+				desugarAsyncBody(node, d.methodBody, d.methodFlags, ctx);
 				d.methodFlags = "generator";
 			}
 		},
@@ -61,7 +64,7 @@ function walkAsync(node: Node | null, ctx: TransformContext): void {
 			const d = node.data as FunctionExprData;
 			walkAsync(d.funcExprBody, ctx);
 			if (isAsyncFlags(d.funcExprFlags)) {
-				desugarAsyncBody(node, d.funcExprBody, ctx);
+				desugarAsyncBody(node, d.funcExprBody, d.funcExprFlags, ctx);
 				d.funcExprFlags = "generator";
 			}
 		},
@@ -73,7 +76,7 @@ function walkAsync(node: Node | null, ctx: TransformContext): void {
 			}
 			walkAsync(d.arrowBody, ctx);
 			if (isAsyncFlags(d.arrowFlags)) {
-				desugarAsyncBody(node, d.arrowBody, ctx);
+				desugarAsyncBody(node, d.arrowBody, d.arrowFlags, ctx);
 				d.arrowFlags = "generator";
 			}
 		},
