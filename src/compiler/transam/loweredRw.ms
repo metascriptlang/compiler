@@ -162,6 +162,7 @@ export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNo
 		return v;
 	}
 	const t0 = performance.now();
+	const fCheck = flowStart();
 	for (const r of probe.reads) {
 		if (r[0] != "iterOffer" && r[0] != "iterOffersAny" && r[0] != "hookOp") continue;
 		if (readNow(r[0], r[1]) != r[2]) {
@@ -191,8 +192,11 @@ export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNo
 			}
 		}
 	}
+	flowStop("a.rw.load.check", fCheck);
 	const open = openStageT(probe, modPath, ctx, rw.reg, defer);
+	const fPub = flowStart();
 	const pub = stageTPub(open);
+	flowStop("a.rw.load.pub", fPub);
 	for (const binding of pub.pub.flagBindings) {
 		if (hasModuleFlag(binding)) {
 			v.reason = "a module flag was made earlier";

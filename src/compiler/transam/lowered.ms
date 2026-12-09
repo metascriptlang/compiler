@@ -1563,7 +1563,10 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 	p.modPath = modPath;
 	p.ctx = ctx;
 	const log = reg.homedLog;
+	const flowOf = stageT ? "t.open" : "a.open";
+	const fPack = flowStart();
 	const u = new UnitIn(text);
+	flowStop(`${flowOf}.pack`, fPack);
 	let itemPaths: string[] = [];
 	p.u = u;
 	u.rd.pos = headerEnd;
@@ -1571,11 +1574,22 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 	u.objs.lowered = true;
 	u.objs.deferNodes = defer;
 	p.deferred = defer;
+	let group = "";
+	let fGroup = flowStart();
 	let tag = u.rd.startRow();
-	while (tag >= 0 && u.objs.readObjectRow(tag, u.rd)) {
+	while (tag >= 0) {
+		const now = tag == 78 ? "nodes" : tag == 83 || tag == 81 ? "syms" : tag == 84 || tag == 76 ? "types" : "other";
+		if (now != group) {
+			if (group != "") flowStop(`${flowOf}.rows.${group}`, fGroup);
+			group = now;
+			fGroup = flowStart();
+		}
+		if (!u.objs.readObjectRow(tag, u.rd)) break;
 		if (u.rd.bad) throw new Error(`internal: lowered unit of ${modPath} has a malformed object row`);
 		tag = u.rd.startRow();
 	}
+	if (group != "") flowStop(`${flowOf}.rows.${group}`, fGroup);
+	const fRest = flowStart();
 	u.peeked = tag;
 	if (u.row("i")) {
 		p.nameTexts = u.getTexts();
@@ -1785,6 +1799,8 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 		u.close();
 	}
 	if (u.problem != "" || (p.root == null && p.rootAt < 0)) throw new Error(`internal: lowered unit of ${modPath} cannot be read: ${u.problem != "" ? u.problem : "no root"}`);
+	flowStop(`${flowOf}.rows.rest`, fRest);
+	const fNames = flowStart();
 	const syms = u.objs.syms;
 	const types = u.objs.types;
 	for (const s of syms) if (s.itemModule >= 0 && s.itemModule < itemPaths.length) s.itemModule = moduleItemId(itemPaths[s.itemModule]);
@@ -1831,6 +1847,8 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			}
 		}
 	}
+	flowStop(`${flowOf}.names.keys`, fNames);
+	const fClaimSyms = flowStart();
 	const seenSymNames = new HashMap<string, int32>();
 	for (let k = 0; k < p.claimedSyms.length; k += 1) {
 		const i = p.claimedSyms[k];
@@ -1851,6 +1869,8 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 		if (log != null) log.push(`s\t${name}`);
 		if (stageT || full) noteSymClaim(reg, syms[i], name);
 	}
+	flowStop(`${flowOf}.names.claimedSyms`, fClaimSyms);
+	const fClaimTypes = flowStart();
 	for (let k = 0; k < p.claimedTypes.length; k += 1) {
 		const i = p.claimedTypes[k];
 		const name = p.claimedTypeNames[k];
@@ -1885,6 +1905,7 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 		if (log != null) log.push(`t\t${name}`);
 		if (stageT || full) noteTypeClaim(reg, types[i], name);
 	}
+	flowStop(`${flowOf}.names.claimedTypes`, fClaimTypes);
 	return p;
 }
 
@@ -1896,10 +1917,18 @@ function declaresRoutineOrType(kind: NodeKind): boolean {
 function linkUnit(p: OpenUnit, reg: LoweredHomes): void {
 	const modPath = p.modPath;
 	const u = p.u;
+	const flowOf = p.stageT ? "t.link" : "a.link";
+	const fMissing = flowStart();
 	missingNames(modPath, u, reg);
+	flowStop(`${flowOf}.missing`, fMissing);
+	const fTs = flowStart();
 	if (!u.objs.linkTypesAndSymbols()) throw new Error(`internal: lowered unit of ${modPath}: a type or symbol row does not link${u.objs.missing != "" ? ` (${u.objs.missing})` : ""}`);
+	flowStop(`${flowOf}.typesAndSymbols`, fTs);
 	if (u.objs.deferNodes) return;
-	if (!u.objs.linkNodes(u.rd)) throw new Error(`internal: lowered unit of ${modPath}: a node row does not link (first bad: node ${u.objs.badNode} of kind ${u.objs.badNode >= 0 ? u.objs.nodes[u.objs.badNode].kind.toString() : "?"})`);
+	const fNodes = flowStart();
+	const linked = u.objs.linkNodes(u.rd);
+	flowStop(`${flowOf}.nodes`, fNodes);
+	if (!linked) throw new Error(`internal: lowered unit of ${modPath}: a node row does not link (first bad: node ${u.objs.badNode} of kind ${u.objs.badNode >= 0 ? u.objs.nodes[u.objs.badNode].kind.toString() : "?"})`);
 }
 
 function applyUnit(p: OpenUnit): void {
@@ -2229,16 +2258,22 @@ export function probeStageT(dir: string, modPath: string, expected: LoweredGuard
 		probe.reason = "no unit";
 		return probe;
 	}
+	const fRead = flowStart();
 	const read = readFile(file);
+	flowStop("t.file.read", fRead);
 	if (!read.ok) {
 		probe.reason = "unreadable";
 		return probe;
 	}
+	const fSeal = flowStart();
 	const sealed = checkedRowPayload(read.value);
+	flowStop("t.file.seal", fSeal);
 	if (sealed == null) {
 		probe.reason = "payload checksum";
 		return probe;
 	}
+	flowTally("t.file.bytes", sealed.byteLength);
+	const fHeader = flowStart();
 	const text = sealed;
 	const want = [LOWERED_T_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tsource\t${expected.source}`, `G\tconfig\t${escapeP(expected.config)}`, `G\tcompiler\t${escapeP(expected.compiler)}`, `G\tkey\t${expected.key}`];
 	const which = ["format", "module path", "module source", "config", "compiler", "key"];
@@ -2280,6 +2315,7 @@ export function probeStageT(dir: string, modPath: string, expected: LoweredGuard
 	}
 	probe.text = text;
 	probe.headerEnd = (at > 0 ? at - 1 : 0) as int32;
+	flowStop("t.file.header", fHeader);
 	return probe;
 }
 

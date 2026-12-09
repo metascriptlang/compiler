@@ -199,16 +199,22 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 		probe.reason = "no unit";
 		return probe;
 	}
+	const flowOf = meta ? "am.file" : "a.file";
+	const fRead = flowStart();
 	const read = readFile(file);
+	flowStop(`${flowOf}.read`, fRead);
 	if (!read.ok) {
 		probe.reason = "unreadable";
 		return probe;
 	}
+	const fSeal = flowStart();
 	const text = checkedRowPayload(read.value);
+	flowStop(`${flowOf}.seal`, fSeal);
 	if (text == null) {
 		probe.reason = "payload checksum";
 		return probe;
 	}
+	flowTally(`${flowOf}.bytes`, text.byteLength);
 	const want = headerLines(modPath, expected);
 	const which = ["format", "module path", "module source", "config", "compiler", "key", "moment it was made"];
 	let at = 0;
@@ -777,9 +783,11 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 		const differ = ownSymbolsDiffer(modPath, tree, unitOwn);
 		if (differ != "") throw new Error(`internal: ${modPath} homes other names from its stage-T unit than from its tree: ${differ}`);
 	}
+	const fHome = flowStart();
 	try {
 		if (unitOwn != null) homeOwnSymbols(reg, modPath, unitOwn);
 		else homeTreeSymbols(reg, modPath, tree);
+		flowStop("a.reuse.read.home", fHome);
 	} catch (e) {
 		r.late.set(modPath, `its prepared tree does not home: ${(e as Error).message}`);
 		return false;
@@ -800,7 +808,9 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 	} catch (e) {
 		return miss(`its unit does not open: ${(e as Error).message}`);
 	}
+	const fMissing = flowStart();
 	const missing = unresolvedNames(open, reg);
+	flowStop("a.reuse.read.unresolved", fMissing);
 	if (missing.length > 0) return miss(`names ${missing[0]}${missing.length > 1 ? ` and ${missing.length - 1} more` : ""}, which no unit before it in this build holds`);
 	const fLink = flowStart();
 	try {
@@ -810,6 +820,7 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 	} catch (e) {
 		return miss(`its unit does not link: ${(e as Error).message}`);
 	}
+	const fItems = flowStart();
 	for (const it of probe.items) {
 		const now = itemIdentityNow(reg, it[0], it[1]);
 		if (now != it[2]) return miss(`${it[1]}: stored ${it[2]}, now ${now == "" ? "absent" : now}`);
@@ -819,10 +830,13 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 		if (!reg.homes.symsByName.has(key)) return miss(`a flag move names ${key}, which no unit before it in this build holds`);
 	}
 	reg.homedLog = null;
+	flowStop("a.reuse.read.items", fItems);
 	r.opened.set(modPath, open);
 	noteGreen("green.tree.decode", 1);
 	if (unitOwn == null) noteGreen("green.tree.homeTree", 1);
+	const fPub = flowStart();
 	r.loaded.set(modPath, openUnitPub(open));
+	flowStop("a.reuse.read.pub", fPub);
 	r.moves.set(modPath, probe.moves);
 	r.homed.set(modPath, log);
 	return true;

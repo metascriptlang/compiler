@@ -5202,9 +5202,17 @@ resetLiftedOps();
 	const rwOrder: string[] = [];
 	const ctxBeforeHead = new HashMap<string, string[]>();
 	const ownUnitFp = (cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }): string => {
+		const fInst = flowStart();
 		const routed = instancesByOwner.get(cm.modPath);
 		const inst = routed == null || routed.every(instanceIsKeyable) ? loweredSourceDigest(instancesFingerprint(session, routed)) : "unkeyed";
-		return `${loweredSourceDigest(cm.source)}|${loweredSourceDigest(loweredTreeText(cm.program))}|${inst}|${asyncBodies.has(cm.modPath) ? "a" : "s"}`;
+		flowStop("a.rw.plan.fp.instances", fInst);
+		const fSource = flowStart();
+		const source = loweredSourceDigest(cm.source);
+		flowStop("a.rw.plan.fp.source", fSource);
+		const fTree = flowStart();
+		const tree = loweredSourceDigest(loweredTreeText(cm.program));
+		flowStop("a.rw.plan.fp.tree", fTree);
+		return `${source}|${tree}|${inst}|${asyncBodies.has(cm.modPath) ? "a" : "s"}`;
 	};
 	const unitKeyTextOf = (cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }, closure: HashSet<string>, ifMemo: HashMap<string, string> | null = null, ownFp: string = ""): string => {
 		const fps = new HashMap<string, string>();
@@ -5236,21 +5244,33 @@ resetLiftedOps();
 		for (const at of lowerOrder) {
 			const cm = checkedMods[at];
 			fps.set(cm.modPath, ownUnitFp(cm));
+			const fIface = flowStart();
 			ifs.set(cm.modPath, loweredSourceDigest(ifaceDigest(cm.ctx)));
+			flowStop("a.rw.plan.iface", fIface);
+			const fClosure = flowStart();
 			rwClosures.set(cm.modPath, importClosure(graph, cm.modPath));
+			flowStop("a.rw.plan.closure", fClosure);
 			order.push(cm.modPath);
 		}
+		const fKeys = flowStart();
 		rwPlan(rw, order, fps, ifs, rwClosures);
+		flowStop("a.rw.plan.keys", fKeys);
 		for (const path of order) rwOrder.push(path);
 		for (const cm of checkedMods) {
+			const fHome = flowStart();
 			homeCheckedModule(rw.reg, cm.modPath, cm.program);
+			flowStop("a.rw.plan.home", fHome);
 			rwCtxOf.set(cm.modPath, cm.ctx);
+			const fCtor = flowStart();
 			rwCtorBound.set(cm.modPath, ctorBoundText(cm.program));
+			flowStop("a.rw.plan.ctorBound", fCtor);
 		}
+		const fOps = flowStart();
 		const checkerOps = opCanonRows();
 		const homedOps: Symbol[] = [];
 		for (const sym of checkerOps.syms) if (rwCtxOf.has(sym.modulePath)) homedOps.push(sym);
 		homeCheckerOps(rw.reg, homedOps);
+		flowStop("a.rw.plan.ops", fOps);
 		flowStop("a.rw.plan", fPlan);
 	}
 	const freshHomes = aMode == "check" && stageAWrites ? new LoweredHomes() : null;
@@ -5448,8 +5468,12 @@ resetLiftedOps();
 		} else {
 			if (rw != null) {
 				const fLoad = flowStart();
-				const verdict = rwLoad(rw, modPath, ctx, (kind: string, key: string): string => kind == "hookOp" ? sharedOpRead(key) : offerReadNow(kind, key, modPath, job.opClosure), deferOn && standsByRows(rw, modPath, findModule(graph, modPath)!.rawSource, earlyProbes));
+				const fStands = flowStart();
+				const stands = deferOn && standsByRows(rw, modPath, findModule(graph, modPath)!.rawSource, earlyProbes);
+				flowStop("a.rw.load.stands", fStands);
+				const verdict = rwLoad(rw, modPath, ctx, (kind: string, key: string): string => kind == "hookOp" ? sharedOpRead(key) : offerReadNow(kind, key, modPath, job.opClosure), stands);
 				if (verdict.loaded) {
+					const fReplay = flowStart();
 					const pub = verdict.pub!;
 					if (stageAWrites) ctxBeforeHead.set(modPath, loweredCtxTexts(ctx));
 					enterModuleOps(modPath, job.opView);
@@ -5475,6 +5499,7 @@ resetLiftedOps();
 					rwLoaded.set(modPath, verdict);
 					staged.push({ at, job, tree: program });
 					headedMods.add(modPath);
+					flowStop("a.rw.load.replay", fReplay);
 					flowStop("a.rw.load", fLoad);
 					advanceTails();
 					continue;
