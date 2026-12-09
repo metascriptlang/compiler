@@ -2,7 +2,9 @@
 // for JS, and compares how many view arguments each backend keeps a copy of its source for (NIM-REF AN-36).
 // Siblings: src/test/drcStat/run.ms (same child-build shape). Run from the repo root: msc run src/test/corpus/viewKeepParity.ms
 // (MSC=<path> names the subject; default ./msc). C counts the view temps its analyzer made, JS the snapshots
-// its pass wrapped. DIFFERENCES lists each program where they still differ, the group and the step that closes it;
+// its pass wrapped. A program with no Readonly view has nothing for JS to snapshot (a writable view reads the live array
+// there, and C's keep of its source is a count that leaves the stores in the array), so JS must snapshot none and its
+// result is compared by the corpus parity cells. DIFFERENCES lists each program where they still differ, the group and the step that closes it;
 // a program in neither the list nor the match fails, and a listed program that now matches fails too.
 import { execFileResult, ExecFileResult, exit, env, cwd } from "std/process";
 import { readFile, readDir, exists, isDir, remove, ensureDir } from "std/fs";
@@ -104,6 +106,15 @@ for (const e of readDir(PROGRAMS)) {
 	const js = keepsOnJs(name, entry);
 	if (c < 0 || js < 0) {
 		fails++;
+		continue;
+	}
+	if (!source.contains("Readonly<")) {
+		if (js != 0) {
+			console.log(`FAIL ${name} passes only writable views but js snapshots ${js}`);
+			fails++;
+		} else {
+			same++;
+		}
 		continue;
 	}
 	const listed = DIFFERENCES.get(name);
