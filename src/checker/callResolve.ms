@@ -117,7 +117,7 @@ function inferClassArgsFromFormals(ctx: CheckerContext, args: Node[], classSym: 
 	const candMapped: boolean[] = [];
 	for (let i = 0; i < args.length && i < formals.length; i += 1) {
 		const formal = formals[i];
-		if (formal.kind == TypeKind.Varargs || !hasGenericParams(formal) || isContextSensitive(args[i])) continue;
+		if (formal.kind == TypeKind.Varargs || !hasGenericParams(formal) || (isContextSensitive(args[i]) && args[i].kind != NodeKind.ArrayLiteral)) continue;
 		const mark = ctx.errors.length;
 		clearCheckerState(args[i]);
 		callCheckExpr(ctx, args[i], args[i].kind == NodeKind.ArrayLiteral ? tupleContextOf(formal) : null);

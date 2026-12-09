@@ -22,11 +22,22 @@ import { ArrayLiteralData, ArrowFunctionData, Node, NodeKind, UnaryExprData } fr
 //
 // ObjectLiteral: contextually typed into a specific struct variant.
 // ArrowFunction: parameter types inferred from the expected function type.
-// Not yet handled (Phase 6+): ArrayLiteral, FunctionExpr, tagged templates.
+// ArrayLiteral: a bracket list that holds a bracket list reads as a tuple under a tuple formal
+// and as an array under another, so each candidate types it.
+// Not yet handled (Phase 6+): FunctionExpr, tagged templates.
 export function isContextSensitive(arg: Node): boolean {
 	if (arg == null) return false;
 	return arg.kind == NodeKind.ObjectLiteral
-		|| (arg.kind == NodeKind.ArrowFunction && !isFullyAnnotated(arg.data as ArrowFunctionData));
+		|| (arg.kind == NodeKind.ArrowFunction && !isFullyAnnotated(arg.data as ArrowFunctionData))
+		|| holdsNestedList(arg);
+}
+
+function holdsNestedList(arg: Node): boolean {
+	if (arg.kind != NodeKind.ArrayLiteral) return false;
+	for (const e of (arg.data as ArrayLiteralData).elements) {
+		if (e != null && e.kind == NodeKind.ArrayLiteral) return true;
+	}
+	return false;
 }
 
 function isFullyAnnotated(arrow: ArrowFunctionData): boolean {

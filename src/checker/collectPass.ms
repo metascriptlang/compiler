@@ -419,7 +419,7 @@ function acceptsThreadLocal(ctx: CheckerContext, dd: DecoratedDeclData): boolean
 const intDefineKinds: Map<string, TypeKind> = new Map<string, TypeKind>([
 	["int8", TypeKind.Int8], ["int16", TypeKind.Int16], ["int32", TypeKind.Int32], ["int64", TypeKind.Int64],
 	["uint8", TypeKind.Uint8], ["uint16", TypeKind.Uint16], ["uint32", TypeKind.Uint32], ["uint64", TypeKind.Uint64],
-]);
+] as [string, TypeKind][]);
 
 function intDefineMisuse(md: MacroInvocationData, decorated: Node): string {
 	if (md.macroArgs.length > 0) return "@intDefine takes no arguments: the define is named as the const is";
