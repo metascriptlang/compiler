@@ -217,3 +217,55 @@ test "a borrow trigger after a nested routine is found" {
 	const c = compileToCWithStd(spawn);
 	assert !c.ok && c.error.includes("a send without a reply runs this closure on the actor after this code moves on"), c.ok ? "compiled" : c.error;
 }
+
+function bothRefuse(source: string, needle: string): string {
+	const c = compileToCWithStd(source);
+	const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+	if (c.ok) return "C compiled";
+	if (!js.startsWith("ERROR:")) return "JS compiled";
+	if (!c.error.includes(needle)) return "C: " + c.error;
+	return js.includes(needle) ? "" : "JS: " + js;
+}
+
+test "a writable view argument is refused where the stores through it would land in a kept copy" {
+	const grow = "let g: int32[] = [1];\nfunction f(s: Span<int32>): void { for (let i = 0; i < 64; i++) g.push(0); s[0] = 9; }\nf(g);";
+	const replaceVec = "let v: Vec<int32> = [1, 2];\nfunction f(s: Span<int32>): void { v = [7, 8]; s[0] = 9; }\nf(v);";
+	const lend = "function f(xs: Span<float64>, cb: (k: int32) => void): void { xs[0] = xs[0] * 2; cb(9); }\nlet reals: Vec<float64> = [1.5, 2, 3, 4];\nf(reals[0..2], (k: int32): void => { if (k == 0) reals.pop(); });";
+	const aliased = "let other: int32[] = [1];\nfunction f(s: Span<int32>): void { other.push(0); s[0] = 9; }\nfunction main(): void { const xs: int32[] = other; const s: Span<int32> = xs; f(s); }\nmain();";
+	let failures = "";
+	for (const source of [grow, replaceVec, lend, aliased]) {
+		const why = bothRefuse(source, "as a writable Span to 'f'");
+		if (why != "") failures = failures + source + "\n" + why + "\n";
+	}
+	assert failures == "", failures;
+	const later = "function put(s: Span<int32>, n: int32): void { s[0] = n; }\nfunction grow(xs: int32[]): int32 { xs.push(0); return 9; }\nlet g: int32[] = [1];\nput(g, grow(g));";
+	assert bothRefuse(later, "a later argument calls 'grow'") == "", later;
+}
+
+test "a writable view argument whose stores reach the array still compiles" {
+	const readonly = "let g: int32[] = [1];\nfunction f(s: Readonly<Span<int32>>): int32 { for (let i = 0; i < 64; i++) g.push(0); return s[0]; }\nf(g);";
+	const replaceShared = "let g: int32[] = [1, 2];\nfunction f(s: Span<int32>): void { g = [7, 8]; s[0] = 9; }\nf(g);";
+	const refVec = "let v: Vec<int32> = [1];\nfunction f(ref s: Vec<int32>): void { for (let i = 0; i < 64; i++) v.push(0); s[0] = 9; }\nf(v);";
+	const refElement = "function put(ref v: uint8): void { v = 99; }\nfunction write(view: Span<uint8>): void { put(view[1]); }\nlet d: uint8[] = [11, 22, 33, 44];\nwrite(d);";
+	const refStruct = "struct Item { value: uint32; }\nfunction putItem(ref item: Item): void { item = { value: 77 }; }\nfunction writeItems(view: Span<Item>): void { putItem(view[1]); }\nlet items: Item[] = [{ value: 1 }, { value: 2 }, { value: 3 }];\nwriteItems(items);";
+	for (const source of [readonly, replaceShared, refVec, refElement, refStruct]) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+}
+
+test "a writable view argument is refused where the callee grows or lends the source it views before it stores" {
+	const loop = "for (let i = 0; i < 64; i++)";
+	const global = `let g: int32[] = [1];\nfunction growG(): void { ${loop} g.push(0); }\nfunction writeAfterGrow(s: Span<int32>): void { growG(); s[0] = 9; }\nwriteAfterGrow(g);`;
+	const field = `class Box { a: int32[] = [1]; }\nconst box = new Box();\nfunction writeAfterGrowBox(s: Span<int32>): void { ${loop} box.a.push(0); s[0] = 9; }\nwriteAfterGrowBox(box.a);`;
+	const beside = `function writeAfterGrowing(a: int32[], s: Span<int32>): void { ${loop} a.push(0); s[0] = 9; }\nconst ys: int32[] = [1];\nwriteAfterGrowing(ys, ys);`;
+	const refBeside = "function poke(ref n: int32, xs: Span<int32>): int32 { n = 5; return xs[0]; }\nlet arr: Vec<int32> = [1, 2, 9];\npoke(arr[0], arr);";
+	const keptCallback = "let kept: (n: int32) => void = (n: int32): void => {};\nfunction bump(xs: Span<int32>): void { xs[0] = xs[0] + 1; kept(xs[0]); }\nlet ns: Vec<int32> = [1, 2];\nbump(ns);";
+	const failures = bothRefuse(global, "as a writable Span to 'writeAfterGrow'")
+		+ bothRefuse(field, "as a writable Span to 'writeAfterGrowBox'")
+		+ bothRefuse(beside, "as a writable Span to 'writeAfterGrowing'")
+		+ bothRefuse(refBeside, "as a writable Span to 'poke'")
+		+ bothRefuse(keptCallback, "as a writable Span to 'bump'");
+	assert failures == "", failures;
+}
