@@ -381,7 +381,9 @@ function collectSpanSources(span: Node, definitionOf: ((local: Node) => Node | n
 		addStorage(out, s, definitionOf, depth);
 	} else if (s.kind == NodeKind.Identifier) {
 		const def = definitionOf != null && (isSpanTyped(s) || isBorrowTyped(s) || isViewStruct(s)) ? definitionOf(s) : null;
-		if (def != null) collectSpanSources(def, definitionOf, out, depth + 1);
+		const whole = def != null && isSpanTyped(s) && !isSpanTyped(def) ? skipConvDfa(def) : null;
+		if (whole != null && isCountedStorage(whole.nodeType) && isStoragePath(whole)) addStorage(out, whole, definitionOf, depth + 1);
+		else if (def != null) collectSpanSources(def, definitionOf, out, depth + 1);
 	} else if (s.kind == NodeKind.ArrayAccess) {
 		if (!isRangeSlice(s) || !isSpanTyped(s)) return;
 		const base = (s.data as ArrayAccessData).array;

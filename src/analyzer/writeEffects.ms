@@ -698,7 +698,27 @@ function loweredElementWrite(w: WriteEffects, s: WriteSummary, access: Node, par
 	if (args.length == 0) return addSlot(s, ELEMENT_SLOT);
 	const through = refParamAt(args[0], params);
 	if (through >= 0) return elementWriteThroughRef(s, through);
-	return (!freesNothing(w, access.nodeType) || isValueArray(args[0].nodeType)) && addSlot(s, elementSlotAt(w, args[0], args[0].nodeType));
+	const cell = isCellProc(access.resolvedSym);
+	const container = cell ? cellContainerType(args[0]) : args[0].nodeType;
+	const element = cell ? (container != null ? container.typeReturn : null) : access.nodeType;
+	return (!freesNothing(w, element) || isValueArray(container)) && addSlot(s, elementSlotAt(w, args[0], container));
+}
+
+// jsVarParamLower passes a `ref` to an element of an array or span as a call that returns the element's cell: the
+// call itself writes nothing, and its own type is not the element's, so the container's is read instead.
+function isCellProc(sym: Symbol | null): boolean {
+	return isRuntimeProcSym(sym, "msSpanCell") || isRuntimeProcSym(sym, "msArrayCell");
+}
+
+// The cell call is typed `unknown`, which reads as a function value passed along, though it is only a pair.
+function isCellCall(n: Node): boolean {
+	const t = skipConvDfa(n);
+	return t.kind == NodeKind.CallExpr && isCellProc(t.resolvedSym);
+}
+
+function cellContainerType(arg: Node): Type | null {
+	const t = arg.nodeType ?? (arg.kind == NodeKind.Identifier && arg.resolvedSym != null ? arg.resolvedSym!.symbolType : null);
+	return t == null ? null : skipModifier(t);
 }
 
 function isRoutineSym(sym: Symbol | null): boolean {
@@ -711,7 +731,7 @@ function mayBeFunctionValue(t: Type | null): boolean {
 
 function passesFunctionValue(call: Node): boolean {
 	for (const a of (call.data as CallExprData).arguments) {
-		if (a != null && mayBeFunctionValue(a.nodeType)) return true;
+		if (a != null && mayBeFunctionValue(a.nodeType) && !isCellCall(a)) return true;
 	}
 	return false;
 }
@@ -916,6 +936,7 @@ function calleesOf(w: WriteEffects, call: Node, s: WriteSummary, stores: Node[] 
 	}
 	const out: WriteSummary[] = [];
 	if (jsArrayResize(w, s, call, sym!, stores, appends)) return out;
+	if (isCellProc(sym)) return out;
 	if (runsNativeOnC(w, sym!)) nativeEffect(w, s, call, sym!, stores, appends, own != null);
 	else out.push(routineSummary(w, sym!));
 	const entry = dispatchEntryFor(w.tables.dispatchRegistry, sym!);
@@ -1021,7 +1042,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 	if (s.literal != null) d.outer = w.tables.literalFrames.get(s.literal!) ?? null;
 	const passFunctions = (args: Node[]): void => {
 		for (const a of args) {
-			if (a != null && mayBeFunctionValue(a.nodeType)) fnArgs.push(a);
+			if (a != null && mayBeFunctionValue(a.nodeType) && !isCellCall(a)) fnArgs.push(a);
 		}
 	};
 	const step = (n: Node): void => {
@@ -1752,7 +1773,7 @@ function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null, byS
 	if (call.kind == NodeKind.CallExpr && !(bySummary && writesArgumentsBySummary(w, call))) addressWrites(w, s, call, null, false);
 	const callees = call.kind == NodeKind.NewExpr ? constructionsOf(w, call) : calleesOf(w, call, s, null, null, null, defs);
 	for (const a of call.kind == NodeKind.NewExpr ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments) {
-		if (a != null && mayBeFunctionValue(a.nodeType) && !isLentCallback(w, a) && !routinesOf(w, a, null, null, defs, 0, callees)) markUnknown(s);
+		if (a != null && mayBeFunctionValue(a.nodeType) && !isCellCall(a) && !isLentCallback(w, a) && !routinesOf(w, a, null, null, defs, 0, callees)) markUnknown(s);
 	}
 	const args = call.kind == NodeKind.CallExpr ? (call.data as CallExprData).arguments : [];
 	for (const c of callees) {
@@ -2447,11 +2468,12 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 				&& (held.length == 0 || rebindsByAddress(w, call, writes, j))) keep = true;
 		}
 		const reads = reachesCalleeByValue(w, call, held.length > 0 ? held[0] : args[i], i) ? slots[i] : addressSlots(slots[i]);
+		const bufferReads = held.length > 0 && isWritableSpanView(call, i as int32, args[i]) ? reads.filter((slot: string): boolean => bareSlot(slot) != REF_PARAM_ROOT_SLOT) : reads;
 		const immutable = slots[i].length > 0 && slots[i].every((slot: string): boolean => isImmutableEnvSlot(w, slot));
-		if (!keep && slots[i].length > 0 && !immutable) keep = partsMayWrite(w, writes, fieldReads[i].length > 0 ? reads.concat(fieldReads[i]) : reads);
+		if (!keep && slots[i].length > 0 && !immutable) keep = partsMayWrite(w, writes, fieldReads[i].length > 0 ? bufferReads.concat(fieldReads[i]) : bufferReads);
 		if (!keep && held.length > 0 && fieldReads[i].length > 0) keep = partsMayWrite(w, writes, fieldReads[i]);
 		for (let j = i + 1; j < args.length && !keep && slots[i].length > 0 && !immutable; j += 1) {
-			if (args[j] != null) keep = evaluationMayWrite(w, args[j], reads, defs);
+			if (args[j] != null) keep = evaluationMayWrite(w, args[j], bufferReads, defs);
 		}
 		if (!keep && lends) noteHeldAcrossCallbacks(w, fieldReads[i].length > 0 ? reads.concat(fieldReads[i]) : reads);
 		flags[i] = keep || (holdsUnownedRead(args[i]) && unownedReadMayDie(w, call, args.slice(i + 1), args[i].nodeType, defs));
@@ -2461,24 +2483,27 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 
 export enum WritableViewUse {
 	NotWritable,
-	ReadOnly,
 	WrittenInPlace,
-	WrittenWhileResized,
+	WrittenIntoCopy,
 }
 
-// How the callee uses a writable view argument the caller keeps the source of: a view it only reads is a readonly
-// view, a store through it reaches the array unless the call may also resize that array.
-export function writableViewUse(w: WriteEffects, call: Node, at: int32, arg: Node | null, defs: LocalDefs | null): WritableViewUse {
-	const view = viewArgOf(call, at, arg);
+function isWritableSpanView(call: Node, at: int32, view: Node | null): boolean {
 	const t = view != null && view.nodeType != null ? skipModifier(view.nodeType) : null;
 	const formal = formalOfCall(call, at);
-	if (t == null || t.kind != TypeKind.Span || isReadonlyView(t) || (formal != null && isReadonlyView(skipModifier(formal)))) return WritableViewUse.NotWritable;
+	return t != null && t.kind == TypeKind.Span && !isReadonlyView(t) && !(formal != null && isReadonlyView(skipModifier(formal)));
+}
+
+// A writable view argument the caller keeps the source of: its formal says the callee may store through it (a view
+// it only reads is declared Readonly), and the store reaches the array unless the kept source is a copy of its
+// buffer: always for a value array, for a shared array only when the call may resize it.
+export function writableViewUse(w: WriteEffects, call: Node, at: int32, arg: Node | null, defs: LocalDefs | null): WritableViewUse {
+	const view = viewArgOf(call, at, arg);
+	if (!isWritableSpanView(call, at, view)) return WritableViewUse.NotWritable;
 	const held = viewSources(w, view, defs);
 	if (held.length == 0) return WritableViewUse.NotWritable;
 	const parts = callWriteParts(w, call, defs, true);
-	if (!partsMayWrite(w, parts, [elementSlotAt(w, view!, view!.nodeType)])) return WritableViewUse.ReadOnly;
-	const resized = held.some((storage: Node): boolean => isArrayStorage(storage.nodeType) && partsMayWrite(w, parts, [appendSlot(w, storage)]));
-	return resized ? WritableViewUse.WrittenWhileResized : WritableViewUse.WrittenInPlace;
+	const intoCopy = held.some((storage: Node): boolean => isArrayStorage(storage.nodeType) && (isValueArray(storage.nodeType) || partsMayWrite(w, parts, [appendSlot(w, storage)])));
+	return intoCopy ? WritableViewUse.WrittenIntoCopy : WritableViewUse.WrittenInPlace;
 }
 
 // NIM-REF CK-140, applied to the unnamed view: a kept source would take the callee's stores in place of the array.
@@ -2487,9 +2512,9 @@ export function refuseKeptWritableViews(w: WriteEffects, call: Node, keep: boole
 	const args = call.kind == NodeKind.NewExpr ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
 	const callee = call.resolvedSym != null ? `'${call.resolvedSym.name}'` : "the callee";
 	for (let i = 0; i < args.length && i < keep.length; i += 1) {
-		if (!keep[i] || writableViewUse(w, call, i as int32, args[i], defs) != WritableViewUse.WrittenWhileResized) continue;
+		if (!keep[i] || writableViewUse(w, call, i as int32, args[i], defs) != WritableViewUse.WrittenIntoCopy) continue;
 		const held = viewSources(w, viewArgOf(call, i as int32, args[i]), defs);
-		addOnce(w.checker, `cannot pass '${pathText(held[0])}' as a writable Span to ${callee}: ${callee} writes through it and may resize the array it views another way, which would lose those writes — take the array by 'ref' instead`, args[i]);
+		addOnce(w.checker, `cannot pass '${pathText(held[0])}' as a writable Span to ${callee}: ${callee} may resize or replace the array it views another way, which would lose the writes made through it — take the array by 'ref', or declare the parameter Readonly<Span> if ${callee} only reads it`, args[i]);
 	}
 }
 
