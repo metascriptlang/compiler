@@ -101,7 +101,7 @@ export interface WriteSummaries {
 	retainedPath: Symbol[];
 	constructionSummaries: HashMap<Symbol, WriteSummary>;
 	hookSummaries: HashMap<string, HashMap<Type, WriteSummary>>;
-	hookless: HashSet<Type>;
+	hookless: HashMap<string, HashSet<Type>>;
 	ownerHookCache: HashMap<Symbol, Symbol[]>;
 	viewReturns: HashMap<Symbol, string[]>;
 	viewReturnsUnknown: HashSet<Symbol>;
@@ -137,6 +137,13 @@ export interface WriteSummaries {
 	declRows: DeclRows | null;
 	factViews: HashMap<string, HashSet<string>>;
 	published: HashMap<string, UnitFacts>;
+	unitGlobals: HashMap<string, Symbol[]>;
+	publishedValues: HashMap<string, string>;
+	settledUnits: string[];
+	declKeys: HashMap<string, Symbol>;
+	typeKeys: HashMap<string, Symbol>;
+	unkeyedSyms: Symbol[];
+	unkeyedTypes: Symbol[];
 }
 
 class UnitFacts {
@@ -149,7 +156,7 @@ class UnitFacts {
 	contracts: HashMap<Symbol, CallbackContract>;
 }
 
-class StoragePath {
+export class StoragePath {
 	param: int32;
 	thisFirst: boolean;
 	steps: string[];
@@ -167,13 +174,13 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 	return {
 		routineDecls, reloadableUnits, dispatchRegistry,
 		routineSummaries: new HashMap<Symbol, WriteSummary>(), closureSummaries: new HashMap<Node, WriteSummary>(), retainedParams: new HashMap<Symbol, int32>(), retainedIndex: new HashMap<Symbol, int32>(), retainedLow: new HashMap<Symbol, int32>(), retainedOpen: new HashSet<Symbol>(), retainedStack: [], retainedPath: [], constructionSummaries: new HashMap<Symbol, WriteSummary>(),
-		hookSummaries: new HashMap<string, HashMap<Type, WriteSummary>>(), hookless: new HashSet<Type>(), ownerHookCache: new HashMap<Symbol, Symbol[]>(),
+		hookSummaries: new HashMap<string, HashMap<Type, WriteSummary>>(), hookless: new HashMap<string, HashSet<Type>>(), ownerHookCache: new HashMap<Symbol, Symbol[]>(),
 		viewReturns: new HashMap<Symbol, string[]>(), viewReturnsUnknown: new HashSet<Symbol>(), viewReturnsOpen: [], viewReturnsReach: 0,
 		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), calleeFormals: new HashMap<Symbol, string>(), calleeFormalsDiffer: new HashSet<Symbol>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
 		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: new HashMap<string, CallbackContract[]>(), pendingClones: new HashMap<string, PendingClones>(),
 		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false, jsArrayResizes: false,
 		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null, needsProgramFacts: false, writeRows: null, declRows: null,
-		factViews: new HashMap<string, HashSet<string>>(), published: new HashMap<string, UnitFacts>(),
+		factViews: new HashMap<string, HashSet<string>>(), published: new HashMap<string, UnitFacts>(), unitGlobals: new HashMap<string, Symbol[]>(), publishedValues: new HashMap<string, string>(), settledUnits: [], declKeys: new HashMap<string, Symbol>(), typeKeys: new HashMap<string, Symbol>(), unkeyedSyms: [], unkeyedTypes: [],
 	};
 }
 
@@ -192,10 +199,19 @@ export function noteRoutineDecls(w: WriteEffects, program: Node): void {
 
 // What a unit's declarations and node types settle before any write is visited: a module-state slot's type and whether it frees nothing, the hook list of each node type, and the formals each call through a variable or field runs.
 function noteUnitFacts(w: WriteEffects, program: Node): void {
+	const globals: Symbol[] = [];
+	const seen = new HashSet<Symbol>();
+	w.tables.unitGlobals.set(w.unit, globals);
 	const visit = (n: Node): void => {
 		const sym = n.resolvedSym;
 		if (sym != null) {
-			if (isModuleState(sym)) declareGlobal(w, sym);
+			if (isModuleState(sym)) {
+				declareGlobal(w, sym);
+				if (!seen.has(sym)) {
+					seen.add(sym);
+					globals.push(sym);
+				}
+			}
 			if (n.kind == NodeKind.CallExpr && sym.symbolKind != SymbolKind.Function) noteCalleeFormals(w.tables, n, sym);
 		}
 		if (n.nodeType != null) hookSummaryOf(w, n.nodeType, w.unit);
@@ -255,7 +271,17 @@ export function noteUnitDecls(tables: WriteSummaries, unit: string, program: Nod
 		syms.push(decl.resolvedSym!);
 	}
 	decls.unitRoutines.set(unit, syms);
+	if (tables.reloadableUnits.length == 0) return;
+	for (const sym of syms) tables.unkeyedSyms.push(sym);
+	for (const stmt of (program.data as ProgramData).programStmts) {
+		let decl = unpackDecl(stmt);
+		if (decl != null && decl.kind == NodeKind.ExportDecl) decl = unpackDecl((decl.data as ExportDeclData).exportedDecl);
+		const sym = decl != null ? decl.resolvedSym : null;
+		if (sym != null && OWNER_KINDS.includes(sym.symbolKind)) tables.unkeyedTypes.push(sym);
+	}
 }
+
+const OWNER_KINDS = [SymbolKind.Class, SymbolKind.Actor, SymbolKind.Interface, SymbolKind.Struct, SymbolKind.Enum];
 
 // A unit's decl rows, `D kind key digest` for each routine or class its tree declares once the contract clones are in it: the digest a reader of the routine's body records.
 // Under the reads oracle each body read is checked against the digest the rows settle for its key.
@@ -1142,8 +1168,8 @@ function addHook(out: Symbol[], hook: Symbol): void {
 	if (!out.includes(hook)) out.push(hook);
 }
 
-function hookRoutines(w: WriteEffects, t: Type, seen: HashSet<Type>, out: Symbol[], byType: HashMap<Type, WriteSummary>): void {
-	if (seen.has(t) || w.tables.hookless.has(t)) return;
+function hookRoutines(w: WriteEffects, t: Type, seen: HashSet<Type>, out: Symbol[], byType: HashMap<Type, WriteSummary>, none: HashSet<Type>): void {
+	if (seen.has(t) || none.has(t)) return;
 	seen.add(t);
 	const finished = byType.get(t);
 	if (finished != null) {
@@ -1164,9 +1190,9 @@ function hookRoutines(w: WriteEffects, t: Type, seen: HashSet<Type>, out: Symbol
 		for (const h of ownerHooks(w, owner)) addHook(out, h);
 		owner = owner.symbolKind == SymbolKind.Class ? parentClassSymOf(owner) : null;
 	}
-	for (const c of t.typeChildren) { if (c != null) hookRoutines(w, c, seen, out, byType); }
-	if (t.typeReturn != null) hookRoutines(w, t.typeReturn, seen, out, byType);
-	if (t.typeExtra != null) hookRoutines(w, t.typeExtra, seen, out, byType);
+	for (const c of t.typeChildren) { if (c != null) hookRoutines(w, c, seen, out, byType, none); }
+	if (t.typeReturn != null) hookRoutines(w, t.typeReturn, seen, out, byType, none);
+	if (t.typeExtra != null) hookRoutines(w, t.typeExtra, seen, out, byType, none);
 }
 
 function isHookOfReceiver(w: WriteEffects, s: WriteSummary, params: Symbol[] | null): boolean {
@@ -1209,9 +1235,15 @@ function hookListText(s: WriteSummary | null): string {
 	return s == null ? "none" : s.hooks.map((h: Symbol): string => lowerSymKey(h)).join(",");
 }
 
+// Per unit in the unit build, so every unit records the ownerHooks reads its hook lists stand on.
 function hookSummaryOf(w: WriteEffects, t: Type, unit: string): WriteSummary | null {
-	if (w.tables.hookless.has(t)) return null;
 	const key = w.tables.reloadableUnits.length > 0 ? unit : "";
+	let none = w.tables.hookless.get(key);
+	if (none == null) {
+		none = new HashSet<Type>();
+		w.tables.hookless.set(key, none);
+	}
+	if (none.has(t)) return null;
 	let byType = w.tables.hookSummaries.get(key);
 	if (byType == null) {
 		byType = new HashMap<Type, WriteSummary>();
@@ -1220,9 +1252,9 @@ function hookSummaryOf(w: WriteEffects, t: Type, unit: string): WriteSummary | n
 	const known = byType.get(t);
 	if (known != null) return known;
 	const hooks: Symbol[] = [];
-	hookRoutines(w, t, new HashSet<Type>(), hooks, byType);
+	hookRoutines(w, t, new HashSet<Type>(), hooks, byType, none);
 	if (hooks.length == 0) {
-		w.tables.hookless.add(t);
+		none.add(t);
 		return null;
 	}
 	const s = newSummary(SummaryKind.Hooks, null, hooks);
@@ -1771,6 +1803,7 @@ function link(w: WriteEffects, s: WriteSummary, call: Node | null, target: Write
 		markUnknown(s);
 		return;
 	}
+	if (callee !== target && lowerReadsOn()) noteSummaryRead(w, callee);
 	s.edges.push({ call, callee });
 	if (callee.index < 0) {
 		visit(w, callee);
@@ -2008,11 +2041,9 @@ function settled(w: WriteEffects, s: WriteSummary): WriteSummary {
 
 export function settleUnitFacts(w: WriteEffects): void {
 	if (w.tables.pendingClones.has(w.unit)) throw new Error(`internal: the callback readers of ${w.unit} were prepared and never settled before its facts`);
+	w.tables.settledUnits.push(w.unit);
 	const decls = w.tables.routineDecls;
-	const facts: UnitFacts | null = w.tables.factViews.has(w.unit) ? {
-		summaries: new HashMap<Symbol, WriteSummary>(), constructions: new HashMap<Symbol, WriteSummary>(), retained: new HashMap<Symbol, int32>(),
-		viewSlots: new HashMap<Symbol, string[]>(), viewsUnknown: new HashSet<Symbol>(), storage: new HashMap<Symbol, StoragePath[]>(), contracts: new HashMap<Symbol, CallbackContract>(),
-	} : null;
+	const facts: UnitFacts | null = w.tables.factViews.has(w.unit) ? newUnitFacts() : null;
 	for (const sym of decls.unitRoutines.get(w.unit) ?? []) {
 		const decl = decls.decls.get(sym);
 		if (decl == null) continue;
@@ -2030,6 +2061,7 @@ export function settleUnitFacts(w: WriteEffects): void {
 	if (facts != null) {
 		for (const c of w.tables.unitContracts.get(w.unit) ?? []) facts.contracts.set(c.fn, c);
 		w.tables.published.set(w.unit, facts);
+		for (const [key, value] of publishedValuesOf(w, facts)) w.tables.publishedValues.set(key, value);
 	}
 	const rows = w.tables.writeRows;
 	if (rows != null) {
@@ -2049,6 +2081,240 @@ function publishRoutine(w: WriteEffects, facts: UnitFacts, sym: Symbol, summary:
 	const paths = storagePaths(w, sym);
 	if (paths != null) facts.storage.set(sym, paths);
 }
+
+function newUnitFacts(): UnitFacts {
+	return {
+		summaries: new HashMap<Symbol, WriteSummary>(), constructions: new HashMap<Symbol, WriteSummary>(), retained: new HashMap<Symbol, int32>(),
+		viewSlots: new HashMap<Symbol, string[]>(), viewsUnknown: new HashSet<Symbol>(), storage: new HashMap<Symbol, StoragePath[]>(), contracts: new HashMap<Symbol, CallbackContract>(),
+	};
+}
+
+export interface FactClaim {
+	sym: Symbol;
+	construction: boolean;
+	digest: string;
+	flags: int32;
+	refParamWrites: int32;
+	refParamElementWrites: int32;
+	slots: string[];
+	holders: (Type | null)[];
+	paramCalls: Symbol[];
+	edgeReads: Type[];
+	refTargets: (Type | null)[];
+	retained: int32;
+	views: string[];
+	viewHolders: (Type | null)[];
+	storage: StoragePath[];
+}
+
+const CLAIM_UNKNOWN: int32 = 1;
+const CLAIM_OPEN: int32 = 2;
+const CLAIM_FRESH: int32 = 4;
+const CLAIM_RETAINED: int32 = 8;
+const CLAIM_VIEWS: int32 = 16;
+const CLAIM_STORAGE: int32 = 32;
+
+function claimOf(w: WriteEffects, facts: UnitFacts, sym: Symbol, s: WriteSummary, construction: boolean): FactClaim {
+	let flags: int32 = (s.unknown ? CLAIM_UNKNOWN : 0) | (s.callsOpenValue ? CLAIM_OPEN : 0) | (s.returnsFresh ? CLAIM_FRESH : 0);
+	const claim: FactClaim = {
+		sym, construction, digest: summaryDigest(w, s), flags: 0, refParamWrites: s.refParamWrites, refParamElementWrites: s.refParamElementWrites,
+		slots: s.slots.map((x: string): string => bareSlot(x)), holders: s.slots.map((x: string): Type | null => slotHolder(w, x)), paramCalls: s.paramCalls.slice(), edgeReads: s.edgeReads.slice(),
+		refTargets: s.refTargets ?? [], retained: 0, views: [], viewHolders: [], storage: [],
+	};
+	if (!construction) {
+		const bits = facts.retained.get(sym);
+		if (bits != null) {
+			flags = flags | CLAIM_RETAINED;
+			claim.retained = bits;
+		}
+		const views = facts.viewSlots.get(sym);
+		if (views != null) {
+			flags = flags | CLAIM_VIEWS;
+			claim.views = views.map((x: string): string => bareSlot(x));
+			claim.viewHolders = views.map((x: string): Type | null => slotHolder(w, x));
+		}
+		const paths = facts.storage.get(sym);
+		if (paths != null) {
+			flags = flags | CLAIM_STORAGE;
+			claim.storage = paths;
+		}
+	}
+	claim.flags = flags;
+	return claim;
+}
+
+export function factClaims(tables: WriteSummaries, unit: string): FactClaim[] {
+	const facts = tables.published.get(unit);
+	if (facts == null) throw new Error(`internal: the facts of ${unit} are stored before its analysis published them`);
+	const w = onTables(tables);
+	const out: FactClaim[] = [];
+	for (const sym of tables.routineDecls.unitRoutines.get(unit) ?? []) {
+		const made = facts.constructions.get(sym);
+		if (made != null) out.push(claimOf(w, facts, sym, made, true));
+		const summary = facts.summaries.get(sym);
+		if (summary != null) out.push(claimOf(w, facts, sym, summary, false));
+	}
+	return out;
+}
+
+export function unitGlobalsOf(tables: WriteSummaries, unit: string): Symbol[] {
+	return tables.unitGlobals.get(unit) ?? [];
+}
+
+export function unitGlobalFreesOf(tables: WriteSummaries, unit: string): int32[] {
+	return unitGlobalsOf(tables, unit).map((g: Symbol): int32 => tables.freesNothingGlobals.has(globalSlot(g)) ? 1 : 0);
+}
+
+export function restoreFacts(tables: WriteSummaries, unit: string, claims: FactClaim[], contracts: ContractClaim[], globals: Symbol[], frees: int32[]): void {
+	if (tables.published.has(unit)) throw new Error(`internal: ${unit} is read from its stored analysis after its facts were published`);
+	const w = onTables(tables);
+	const decls = tables.routineDecls;
+	let homed = decls.unitRoutines.get(unit);
+	if (homed == null) {
+		homed = [];
+		decls.unitRoutines.set(unit, homed);
+	}
+	for (const c of claims) {
+		const owner = decls.routineUnits.get(c.sym);
+		if (owner == null) {
+			decls.routineUnits.set(c.sym, unit);
+			homed.push(c.sym);
+		} else if (owner != unit) throw new Error(`internal: the stored facts of ${unit} claim '${c.sym.name}' of ${owner}`);
+		tables.unkeyedSyms.push(c.sym);
+	}
+	const facts = factsOfClaims(w, claims, contracts);
+	for (const c of facts.contracts.values()) {
+		tables.contracts.set(c.fn, c);
+		if (c.clone != null) tables.cloneContracts.set(c.clone!, c);
+	}
+	if (frees.length != globals.length) throw new Error(`internal: the stored facts of ${unit} give ${frees.length} frees flags for ${globals.length} module-state slots`);
+	for (let i = 0; i < globals.length; i += 1) {
+		const slot = globalSlot(globals[i]);
+		if (globals[i].symbolType == null || tables.globalSlotTypes.has(slot)) continue;
+		tables.globalSlotTypes.set(slot, globals[i].symbolType!);
+		if (frees[i] == 1) tables.freesNothingGlobals.add(slot);
+	}
+	tables.unitGlobals.set(unit, globals);
+	tables.published.set(unit, facts);
+	for (const [key, value] of publishedValuesOf(w, facts)) tables.publishedValues.set(key, value);
+}
+
+function factsOfClaims(w: WriteEffects, claims: FactClaim[], contracts: ContractClaim[]): UnitFacts {
+	const facts = newUnitFacts();
+	for (const c of claims) {
+		const s = newSummary(c.construction ? SummaryKind.Construction : SummaryKind.Routine, c.sym, []);
+		s.unknown = (c.flags & CLAIM_UNKNOWN) != 0;
+		s.callsOpenValue = (c.flags & CLAIM_OPEN) != 0;
+		s.returnsFresh = (c.flags & CLAIM_FRESH) != 0;
+		s.refParamWrites = c.refParamWrites;
+		s.refParamElementWrites = c.refParamElementWrites;
+		for (let i = 0; i < c.slots.length; i += 1) addSlot(s, heldSlot(w, c.slots[i], c.holders[i]));
+		for (const p of c.paramCalls) s.paramCalls.push(p);
+		for (const t of c.edgeReads) s.edgeReads.push(t);
+		s.refTargets = c.refTargets;
+		s.index = 0;
+		s.low = 0;
+		s.done = true;
+		_summaryDigests.set(s, c.digest);
+		if (c.construction) {
+			facts.constructions.set(c.sym, s);
+			continue;
+		}
+		facts.summaries.set(c.sym, s);
+		if ((c.flags & CLAIM_RETAINED) != 0) facts.retained.set(c.sym, c.retained);
+		if ((c.flags & CLAIM_VIEWS) != 0) {
+			const views: string[] = [];
+			for (let i = 0; i < c.views.length; i += 1) views.push(heldSlot(w, c.views[i], c.viewHolders[i]));
+			facts.viewSlots.set(c.sym, views);
+		} else facts.viewsUnknown.add(c.sym);
+		if ((c.flags & CLAIM_STORAGE) != 0) facts.storage.set(c.sym, c.storage);
+	}
+	for (const claim of contracts) {
+		const reads = newSummary(SummaryKind.Contract, null, []);
+		for (let i = 0; i < claim.slots.length; i += 1) addSlot(reads, heldSlot(w, claim.slots[i], claim.holders[i]));
+		reads.index = 0;
+		reads.low = 0;
+		reads.done = true;
+		facts.contracts.set(claim.fn, { fn: claim.fn, params: claim.params, reads, clone: claim.clone });
+	}
+	return facts;
+}
+
+export function storedFactsDiffer(tables: WriteSummaries, unit: string, claims: FactClaim[], contracts: ContractClaim[]): string {
+	const fresh = tables.published.get(unit);
+	if (fresh == null) throw new Error(`internal: ${unit} was analysed and published no facts to compare with its stored ones`);
+	const w = onTables(tables);
+	const now = publishedValuesOf(w, fresh);
+	const stored = publishedValuesOf(w, factsOfClaims(w, claims, contracts));
+	const differ: string[] = [];
+	for (const [key, value] of now) {
+		const held = stored.get(key);
+		if (held != value) differ.push(`${key.replace("\t", " ")}: stored ${held ?? "nothing"}, analysed ${value}`);
+	}
+	for (const key of stored.keys()) if (!now.has(key)) differ.push(`${key.replace("\t", " ")}: stored, not analysed`);
+	differ.sort();
+	return differ.slice(0, 6).join("; ");
+}
+
+function publishedValuesOf(w: WriteEffects, facts: UnitFacts): HashMap<string, string> {
+	const values = new HashMap<string, string>();
+	const note = (s: WriteSummary): void => {
+		const key = summaryReadKey(s);
+		if (key != null) values.set(`writeSummary\t${key}`, summaryDigest(w, s));
+	};
+	for (const s of facts.constructions.values()) note(s);
+	for (const [sym, s] of facts.summaries) {
+		note(s);
+		const key = lowerSymKey(sym);
+		const bits = facts.retained.get(sym);
+		if (bits != null) values.set(`retainedParams\t${key}`, `${bits}`);
+		const views = facts.viewSlots.get(sym);
+		values.set(`viewReturns\t${key}`, views == null ? "null" : views.map((x: string): string => slotKey(w, x)).sort().join(","));
+		values.set(`contract\t${key}`, contractText(w, facts.contracts.get(sym) ?? null));
+		values.set(`returnedStorage\t${key}`, storageText(w, facts.storage.get(sym) ?? null));
+	}
+	return values;
+}
+
+function declOfKey(tables: WriteSummaries, key: string, owner: boolean): Symbol | null {
+	for (const sym of tables.unkeyedSyms) {
+		const key = lowerSymKey(sym);
+		if (!tables.declKeys.has(key) || (sym.symbolType != null && sym.symbolType.kind == TypeKind.Function)) tables.declKeys.set(key, sym);
+	}
+	tables.unkeyedSyms.length = 0;
+	for (const sym of tables.unkeyedTypes) tables.typeKeys.set(lowerSymKey(sym), sym);
+	tables.unkeyedTypes.length = 0;
+	return (owner ? tables.typeKeys.get(key) : tables.declKeys.get(key)) ?? null;
+}
+
+function storageText(w: WriteEffects, paths: StoragePath[] | null): string {
+	if (paths == null) return "null";
+	return paths.map((p: StoragePath): string => `${p.param}|${p.thisFirst ? 1 : 0}|${p.steps.join(".")}|${p.indexes.map((n: Node | null): string => n == null ? "-" : lowerNodeDigest(n)).join(".")}|${p.types.map((t: Type | null): string => lowerTypeKey(t)).join(".")}`).join(",");
+}
+
+export const TURN_READ_KINDS = ["writeSummary", "retainedParams", "viewReturns", "contract", "returnedStorage", "globalSlotType", "hookList", "ownerHooks", "sinkFormals"];
+
+// A hook list and a summary of hooks follow from the type, held by the unit's key, and from reads compared apart (ownerHooks, the hooks' summaries).
+// A module-state slot the tables do not hold yet is declared by the asking unit itself, from its own tree.
+// The sink formals of a local callee follow from the type its key names, and those of a field from the class the unit's tree names, whose identity the turn compares.
+// A routine no published record holds (an overload signature, a body not analysed yet in this order) gives the value a reader takes without facts, as it did when the read was stored.
+export function turnReadHolds(tables: WriteSummaries, checker: CheckerContext, kind: string, key: string, stored: string): boolean {
+	if (kind == "hookList" || (kind == "writeSummary" && key.startsWith("hooks:"))) return true;
+	if (kind == "globalSlotType") return !tables.globalSlotTypes.has(key) || globalDeclValue(onTables(tables), key) == stored;
+	if (kind == "sinkFormals" && (key.startsWith("L:") || key.startsWith("field:"))) return true;
+	if (kind == "ownerHooks" || kind == "sinkFormals") {
+		const sym = declOfKey(tables, key, kind == "ownerHooks");
+		if (sym == null) return false;
+		if (kind == "sinkFormals") return sym.symbolType != null && sym.symbolType.kind == TypeKind.Function && sinkFormalsText(sym.symbolType.typeChildren) == stored;
+		const w: WriteEffects = { tables, checker, unit: "", rcOf: (t: Type | null): RcInfo => noRcInfo(), aliasMemo: new HashMap<Type, HashMap<Type, int32>>() };
+		return ownerHooksOf(w, sym).map((h: Symbol): string => lowerSymKey(h)).join(",") == stored;
+	}
+	const now = tables.publishedValues.get(`${kind}\t${key}`);
+	if (now == null) return stored == FACTLESS_VALUES.get(kind);
+	return now == stored;
+}
+
+const FACTLESS_VALUES = new HashMap<string, string>([["viewReturns", "null"], ["returnedStorage", "null"], ["contract", "none"]]);
 
 export const SETTLED_READ_KINDS = ["contract", "writeSummary", "hookList", "writeBody", "globalSlotType", "sinkFormals"];
 
@@ -2073,7 +2339,7 @@ export function settledReadsOf(tables: WriteSummaries): SettledReads {
 	const programHooks = tables.hookSummaries.get("") ?? new HashMap<Type, WriteSummary>();
 	for (const s of programHooks.values()) noteSummary(s);
 	for (const [t, s] of programHooks) values.set(`hookList\t${lowerTypeKey(t)}`, hookListText(s));
-	for (const t of tables.hookless) values.set(`hookList\t${lowerTypeKey(t)}`, hookListText(null));
+	for (const t of tables.hookless.get("") ?? new HashSet<Type>()) values.set(`hookList\t${lowerTypeKey(t)}`, hookListText(null));
 	for (const sym of tables.routineDecls.decls.keys()) {
 		bodies.set(lowerSymKey(sym), sym);
 		if (sym.symbolType != null && sym.symbolType.kind == TypeKind.Function) values.set(`sinkFormals\t${lowerSymKey(sym)}`, sinkFormalsText(sym.symbolType.typeChildren));
@@ -3501,7 +3767,10 @@ function returnedStorageOver(w: WriteEffects, sym: Symbol, call: Node, out: Node
 
 function publishedStorage(w: WriteEffects, sym: Symbol): StoragePath[] | null {
 	const facts = publishedFacts(w, w.unit, sym);
-	return facts != null ? facts.storage.get(sym) ?? null : null;
+	if (facts == null) return null;
+	const paths = facts.storage.get(sym) ?? null;
+	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "returnedStorage", lowerSymKey(sym), storageText(w, paths));
+	return paths;
 }
 
 function mayReturnView(sym: Symbol): boolean {
@@ -4224,7 +4493,7 @@ export function noteProgramWrittenFields(tables: WriteSummaries, trees: Node[], 
 		}
 	}
 	tables.programWrittenFields = fromRows ? settleWrittenFields(unitRows, typeOf) : written;
-	if (lowerRowsOn() && unitPaths.length == trees.length) tables.writeRows = openWriteRows(unitPaths);
+	if (lowerRowsOn() && unitPaths.length == trees.length && tables.reloadableUnits.length == 0) tables.writeRows = openWriteRows(unitPaths);
 }
 
 function neverWritten(w: WriteEffects, slot: string): boolean {

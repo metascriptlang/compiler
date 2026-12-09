@@ -22,7 +22,7 @@ import { isAbsolute } from "std/fs/path";
 import { ModuleError, ErrorSeverity } from "../../module/graph";
 import { HeldNote, heldNoteMark, heldNotesFrom, maybeMark, duVariantMark, duVariantsFrom } from "../../checker/types";
 import { forEachChild } from "../../ast/visitor";
-import { ContractClaim } from "../../analyzer/writeEffects";
+import { ContractClaim, FactClaim, StoragePath } from "../../analyzer/writeEffects";
 import { hookScanMark, hookChangeMark, localGenericCount } from "../../checker/instantiate";
 import { DispatchRegistry, defaultsMark, routineFlagTextMark, routineFlagTextKeysFrom, dispatchRegistryVersion, mintJournalOpen, mintJournalTake } from "../../checker/context";
 import { routineFlagMark, hasFlag, hasSymbolKey, symbolKey, SymbolFlag } from "../../checker/symbol";
@@ -34,7 +34,7 @@ import { sha256Hex } from "../../utils/stampDirs";
 const LOWERED_MAGIC = "MSLW2";
 const LOWERED_T_MAGIC = "MSLT2";
 // A unit written after analysis for loading beside modules analysed again: the load unit with the head, tail and analysis rows of a stage-T unit and the contracts its prepare made.
-const LOWERED_FULL_MAGIC = "MSLW4";
+const LOWERED_FULL_MAGIC = "MSLW5";
 
 export function loweredRoundTripOn(): boolean {
 	return env.get("MSC_LOWER_ROUNDTRIP") == "1";
@@ -113,6 +113,9 @@ export class LoweredPub {
 	seededNames: string[] = [];
 	full: boolean = false;
 	contracts: ContractClaim[] = [];
+	facts: FactClaim[] = [];
+	factGlobals: Symbol[] = [];
+	factGlobalFrees: int32[] = [];
 	tails: int32[] = [];
 	anCtxTexts: string[] = [];
 }
@@ -438,6 +441,19 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 		w.enqSym(c.clone, false);
 		for (const h of c.holders) w.enqType(h);
 	}
+	if (pub != null) for (const c of pub.facts) {
+		w.enqSym(c.sym, false);
+		for (const h of c.holders) w.enqType(h);
+		for (const s of c.paramCalls) w.enqSym(s, false);
+		for (const t of c.edgeReads) w.enqType(t);
+		for (const t of c.refTargets) w.enqType(t);
+		for (const h of c.viewHolders) w.enqType(h);
+		for (const path of c.storage) {
+			for (const n of path.indexes) w.enqNode(n);
+			for (const t of path.types) w.enqType(t);
+		}
+	}
+	if (pub != null) for (const g of pub.factGlobals) w.enqSym(g, false);
 	w.closeOver();
 	const frames: InlineFrame[] = [];
 	for (const n of w.nodes) collectFrames(frames, w.frameIdx, n.inlineFrame);
@@ -692,6 +708,39 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 			for (const h of c.holders) o.putType(h);
 			o.end();
 		}
+		o.begin("x");
+		o.putInt(pub!.facts.length);
+		o.putIntList(pub!.factGlobals.map((g: Symbol): int32 => claimSymAt(o, g)));
+		o.putIntList(pub!.factGlobalFrees);
+		o.end();
+		for (const c of pub!.facts) {
+			o.begin("X");
+			o.putInt(claimSymAt(o, c.sym));
+			o.putBool(c.construction);
+			o.putText(c.digest);
+			o.putInt(c.flags);
+			o.putInt(c.refParamWrites);
+			o.putInt(c.refParamElementWrites);
+			o.putTexts(c.slots);
+			o.putIntList(claimTypesAt(o, c.holders));
+			o.putIntList(c.paramCalls.map((p: Symbol): int32 => claimSymAt(o, p)));
+			o.putIntList(claimTypesAt(o, c.edgeReads.map((t: Type): Type | null => t)));
+			o.putIntList(claimTypesAt(o, c.refTargets));
+			o.putInt(c.retained);
+			o.putTexts(c.views);
+			o.putIntList(claimTypesAt(o, c.viewHolders));
+			o.putInt(c.storage.length);
+			o.end();
+			for (const path of c.storage) {
+				o.begin("Z");
+				o.putInt(path.param);
+				o.putBool(path.thisFirst);
+				o.putTexts(path.steps);
+				o.putIntList(path.indexes.map((n: Node | null): int32 => claimNodeAt(o, n)));
+				o.putIntList(claimTypesAt(o, path.types));
+				o.end();
+			}
+		}
 		o.begin("y");
 		o.putTexts(pub!.anCtxTexts);
 		o.end();
@@ -751,6 +800,28 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 		}
 	}
 	return o.lines.join("\n");
+}
+
+function claimSymAt(o: UnitOut, s: Symbol): int32 {
+	const at = o.w.idxSym(s);
+	if (at < 0) o.fail(`a fact names symbol '${s.name}' of ${s.modulePath}, which is outside the unit`);
+	return at;
+}
+
+function claimTypesAt(o: UnitOut, types: (Type | null)[]): int32[] {
+	return types.map((t: Type | null): int32 => {
+		if (t == null) return -1;
+		const at = o.w.idxType(t);
+		if (at < 0) o.fail(`a fact names a type '${t.typeName}' outside the unit`);
+		return at;
+	});
+}
+
+function claimNodeAt(o: UnitOut, n: Node | null): int32 {
+	if (n == null) return -1;
+	const at = o.w.idxNode(n);
+	if (at < 0) o.fail(`a fact names a node of kind ${n.kind as int32} outside the unit`);
+	return at;
 }
 
 function putPub(o: UnitOut, pub: LoweredPub): void {
@@ -1229,6 +1300,32 @@ export class LoadedLowered {
 	pub: LoweredPub = new LoweredPub();
 }
 
+class StoredPath {
+	param: int32 = 0;
+	thisFirst: boolean = false;
+	steps: string[] = [];
+	indexes: int32[] = [];
+	types: int32[] = [];
+}
+
+class StoredClaim {
+	sym: int32 = 0;
+	construction: boolean = false;
+	digest: string = "";
+	flags: int32 = 0;
+	refParamWrites: int32 = 0;
+	refParamElementWrites: int32 = 0;
+	slots: string[] = [];
+	holders: int32[] = [];
+	paramCalls: int32[] = [];
+	edgeReads: int32[] = [];
+	refTargets: int32[] = [];
+	retained: int32 = 0;
+	views: string[] = [];
+	viewHolders: int32[] = [];
+	storage: StoredPath[] = [];
+}
+
 export class OpenUnit {
 	stageT: boolean = false;
 	modPath: string = "";
@@ -1274,6 +1371,9 @@ export class OpenUnit {
 	contractParams: int32[][] = [];
 	contractSlots: string[][] = [];
 	contractHolders: int32[][] = [];
+	factRows: StoredClaim[] = [];
+	factGlobals: int32[] = [];
+	factGlobalFrees: int32[] = [];
 	anCtxTexts: string[] = [];
 	lateAt: int32[] = [];
 	lateFlags: int32[][] = [];
@@ -1513,6 +1613,44 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 				for (let h = 0; h < held; h += 1) holders.push(u.getI32());
 				p.contractHolders.push(holders);
 				u.close();
+			}
+		}
+		if (u.problem == "" && u.row("x")) {
+			const n = u.getCount();
+			p.factGlobals = u.getIntList();
+			p.factGlobalFrees = u.getIntList();
+			u.close();
+			for (let i = 0; i < n && u.problem == ""; i += 1) {
+				if (!u.row("X")) break;
+				const c = new StoredClaim();
+				c.sym = u.getI32();
+				c.construction = u.getBool();
+				c.digest = u.getText();
+				c.flags = u.getI32();
+				c.refParamWrites = u.getI32();
+				c.refParamElementWrites = u.getI32();
+				c.slots = u.getTexts();
+				c.holders = u.getIntList();
+				c.paramCalls = u.getIntList();
+				c.edgeReads = u.getIntList();
+				c.refTargets = u.getIntList();
+				c.retained = u.getI32();
+				c.views = u.getTexts();
+				c.viewHolders = u.getIntList();
+				const paths = u.getCount();
+				u.close();
+				for (let k = 0; k < paths && u.problem == ""; k += 1) {
+					if (!u.row("Z")) break;
+					const path = new StoredPath();
+					path.param = u.getI32();
+					path.thisFirst = u.getBool();
+					path.steps = u.getTexts();
+					path.indexes = u.getIntList();
+					path.types = u.getIntList();
+					u.close();
+					c.storage.push(path);
+				}
+				p.factRows.push(c);
 			}
 		}
 		if (u.problem == "" && u.row("y")) {
@@ -1778,6 +1916,35 @@ function unitPub(p: OpenUnit): LoadedLowered {
 		const clone = p.contractClone[i];
 		if (fn < 0 || fn >= syms.length || clone >= syms.length) throw new Error(`internal: lowered unit of ${modPath} states a contract on a symbol outside it`);
 		out.pub.contracts.push({ fn: syms[fn], clone: clone < 0 ? null : syms[clone], params: p.contractParams[i], slots: p.contractSlots[i], holders });
+	}
+	const symOf = (at: int32): Symbol => {
+		if (at < 0 || at >= syms.length) throw new Error(`internal: lowered unit of ${modPath} states a fact on a symbol outside it`);
+		return syms[at];
+	};
+	const typesOf = (ats: int32[]): (Type | null)[] => ats.map((at: int32): Type | null => {
+		if (at >= u.objs.types.length) throw new Error(`internal: lowered unit of ${modPath} states a fact on a type outside it`);
+		return at < 0 ? null : u.objs.types[at];
+	});
+	for (const g of p.factGlobals) out.pub.factGlobals.push(symOf(g));
+	out.pub.factGlobalFrees = p.factGlobalFrees;
+	for (const c of p.factRows) {
+		const edgeReads: Type[] = [];
+		for (const t of typesOf(c.edgeReads)) {
+			if (t == null) throw new Error(`internal: lowered unit of ${modPath} states an edge read of no type`);
+			edgeReads.push(t!);
+		}
+		const storage = c.storage.map((path: StoredPath): StoragePath => ({
+			param: path.param, thisFirst: path.thisFirst, steps: path.steps, types: typesOf(path.types),
+			indexes: path.indexes.map((at: int32): Node | null => {
+				if (at >= u.objs.nodes.length) throw new Error(`internal: lowered unit of ${modPath} states a storage index outside it`);
+				return at < 0 ? null : u.objs.nodes[at];
+			}),
+		}));
+		out.pub.facts.push({
+			sym: symOf(c.sym), construction: c.construction, digest: c.digest, flags: c.flags, refParamWrites: c.refParamWrites, refParamElementWrites: c.refParamElementWrites,
+			slots: c.slots, holders: typesOf(c.holders), paramCalls: c.paramCalls.map((at: int32): Symbol => symOf(at)), edgeReads, refTargets: typesOf(c.refTargets),
+			retained: c.retained, views: c.views, viewHolders: typesOf(c.viewHolders), storage,
+		});
 	}
 	return out;
 }

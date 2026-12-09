@@ -209,6 +209,7 @@ export function settleCallbackReaders(w: WriteEffects): void {
 				decls.decls.set(clone.resolvedSym!, clone);
 				decls.routineUnits.set(clone.resolvedSym!, w.unit);
 				if (unitSyms != null) unitSyms.push(clone.resolvedSym!);
+				if (w.tables.reloadableUnits.length > 0) w.tables.unkeyedSyms.push(clone.resolvedSym!);
 			}
 			k += 1;
 		}

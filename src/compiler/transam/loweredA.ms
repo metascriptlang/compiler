@@ -14,7 +14,7 @@ import { loweredTreeText, lowerDigest, lowerReadsOf, settledRead, producedFactsO
 // Stage A: a module's tree after analysis and the raise pass after it, with every read of another module's fact that produced it and the value read, beside the stage-T unit of the same key.
 // What another module owns is named, never copied; a header row per owner lists it, and a row per item names the identity the unit depended on, so a reader depends on an owner only through the items it names.
 // The body is a full unit: it carries what the head, the tail and the analysis of the module registered, so that it can be read beside modules analysed again.
-const LOWERED_A_MAGIC = "MSLA7";
+const LOWERED_A_MAGIC = "MSLA8";
 const LOWERED_R_MAGIC = "MSLR1";
 // The passes that run after the unit is written: the alive walk and the preparation of each module for emission.
 export const LATE_FACT_KINDS = ["reach", "claims"];
@@ -483,6 +483,9 @@ export class AReuse {
 	headIds: HashMap<string, string> = new HashMap<string, string>();
 	rowFilesRead: int32 = 0;
 	treeFilesRead: int32 = 0;
+	turnReads: HashMap<string, string[]> = new HashMap<string, string[]>();
+	turnOrder: HashMap<string, int32> | null = null;
+	turnHolds: (kind: string, key: string, stored: string) => boolean = (kind: string, key: string, stored: string): boolean => false;
 }
 
 const GREEN_TREE_CONSUMERS = ["decode", "wholePrograms", "hookDecls", "raisesB", "alive", "reachRows", "factInlineDecls", "prepare", "claimRows", "emittedProbe", "emit"];
@@ -578,7 +581,7 @@ export function writeAnalysedUnions(dir: string, r: AReuse): void {
 }
 
 // What a stored read stands on once nothing in this build has read it: the value some other kind of evidence gives, or the modules that produced it, or neither. `deps` collects the producers; the verdict is a category and a detail, or none.
-function readsVerdict(modPath: string, stored: string[], now: string[], overridesNow: (key: string) => string | null, settledNow: (kind: string, key: string) => string | null, settledKinds: string[], unionSame: HashMap<string, boolean>, producerOf: HashMap<string, string[]>, deps: string[], unsettled: string[]): string[] {
+function readsVerdict(modPath: string, stored: string[], now: string[], overridesNow: (key: string) => string | null, settledNow: (kind: string, key: string) => string | null, settledKinds: string[], turnKinds: string[], turn: string[], unionSame: HashMap<string, boolean>, producerOf: HashMap<string, string[]>, deps: string[], unsettled: string[]): string[] {
 	const held = new HashSet<string>();
 	for (const row of stored) held.add(row);
 	for (const row of now) {
@@ -592,6 +595,10 @@ function readsVerdict(modPath: string, stored: string[], now: string[], override
 		const kind = rowPart(row, 0);
 		const key = rowPart(row, 1);
 		const value = rowPart(row, 2);
+		if (turnKinds.includes(kind)) {
+			turn.push(row);
+			continue;
+		}
 		if (settledKinds.includes(kind)) {
 			const current = settledNow(kind, key);
 			if (current == null) return [`${kind} depends on analysis`, `${key}: stored ${value}`];
@@ -626,7 +633,7 @@ function readsVerdict(modPath: string, stored: string[], now: string[], override
 }
 
 // A module is a candidate when its T unit loaded, its stored unit of the same key reads whole, and every read that unit stored is a read this build took with that value, or stands on a join that did not move, or on a module that is a candidate itself.
-export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow: (key: string) => string | null, settledNow: (kind: string, key: string) => string | null, settledKinds: string[]): AReuse {
+export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow: (key: string) => string | null, settledNow: (kind: string, key: string) => string | null, settledKinds: string[], turnKinds: string[] = []): AReuse {
 	const out = new AReuse();
 	const inBuild = new HashSet<string>();
 	for (const m of mods) inBuild.add(m.modPath);
@@ -675,7 +682,8 @@ export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow:
 		if (probe == null) continue;
 		const unsettled: string[] = [];
 		const mine: string[] = [];
-		const verdict = readsVerdict(m.modPath, probe.reads, lowerReadsOf(m.modPath), overridesNow, settledNow, settledKinds, unionSame, producerOf, mine, unsettled);
+		const turn: string[] = [];
+		const verdict = readsVerdict(m.modPath, probe.reads, lowerReadsOf(m.modPath), overridesNow, settledNow, settledKinds, turnKinds, turn, unionSame, producerOf, mine, unsettled);
 		if (verdict.length > 0) {
 			red(m.modPath, verdict[0], verdict[1]);
 			for (const kind of unsettled) out.unsettled.set(kind, (out.unsettled.get(kind) ?? 0) + 1);
@@ -683,9 +691,11 @@ export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow:
 		}
 		deps.set(m.modPath, mine);
 		out.producers.set(m.modPath, mine);
+		if (turn.length > 0) out.turnReads.set(m.modPath, turn);
 	}
 	const position = new HashMap<string, int32>();
 	for (let i = 0; i < mods.length; i += 1) position.set(unitModuleKey(mods[i].modPath), i as int32);
+	if (turnKinds.length > 0) out.turnOrder = position;
 	let moved = true;
 	while (moved) {
 		moved = false;
@@ -715,6 +725,7 @@ export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow:
 			out.green.set(m.modPath, probe.treeDigest);
 			out.candidates.push(m.modPath);
 			out.items.set(m.modPath, probe.items);
+			out.owners.set(m.modPath, probe.owners);
 			continue;
 		}
 		out.reasons.set(why, (out.reasons.get(why) ?? 0) + 1);
@@ -731,6 +742,11 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 			r.late.set(modPath, `read of a module that was analysed again: ${p}`);
 			return false;
 		}
+	}
+	for (const row of r.turnReads.get(modPath) ?? []) {
+		if (r.turnHolds(rowPart(row, 0), rowPart(row, 1), rowPart(row, 2))) continue;
+		r.late.set(modPath, `read ${rowPart(row, 0)} moved by its turn: ${rowPart(row, 1)}: stored ${rowPart(row, 2)}`);
+		return false;
 	}
 	const fFile = flowStart();
 	const probe = probeLoweredA(dir, modPath, guard);
@@ -837,7 +853,13 @@ export function lateCheckAnalysedReuse(r: AReuse, reg: LoweredHomes): void {
 			r.late.set(modPath, "forced by MSC_TEST_LATE_MISS_AFTER_APPLY");
 			continue;
 		}
+		const order = r.turnOrder;
+		const at = order != null ? order.get(unitModuleKey(modPath)) : null;
 		for (const it of r.items.get(modPath)!) {
+			if (order != null && at != null) {
+				const owner = order.get(ownerOfName(it[1], r.owners.get(modPath)!));
+				if (owner != null && owner <= at) continue;
+			}
 			const now = itemIdentityNow(reg, it[0], it[1]);
 			if (now == it[2]) continue;
 			r.late.set(modPath, `${it[1]}: stored ${it[2]}, now ${now == "" ? "absent" : now}`);

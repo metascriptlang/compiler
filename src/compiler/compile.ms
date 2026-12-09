@@ -33,7 +33,7 @@ import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll,
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams } from "../analyzer/sinkInference";
 import { LoweredHomes, LoweredGuard, LoweredToWrite, LoweredToLoad, ProbedUnits, probeLoweredUnits, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter, applyOpenUnit, AnalysisDelta, markAnalysisStart, openAnalysisWindow, closeAnalysisWindow, movedRows, TAIL_COUNT, TAIL_OPS, TAIL_MINTS, TAIL_DU, TAIL_HELD, TAIL_TEXTS, TAIL_TEMP, TAIL_AN_OPS, TAIL_AN_MINTS, TAIL_AN_DU, TAIL_AN_HELD, TAIL_AN_TEXTS } from "./transam/lowered";
-import { ContractClaim, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramDecls, noteProgramWrittenFields, noteUnitDecls, restoreContracts, reuseClones, settleUnitFacts, settledReadsOf, settledReadNow, SETTLED_READ_KINDS } from "../analyzer/writeEffects";
+import { ContractClaim, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramDecls, noteProgramWrittenFields, noteUnitDecls, restoreContracts, restoreFacts, storedFactsDiffer, factClaims, unitGlobalsOf, unitGlobalFreesOf, reuseClones, settleUnitFacts, settledReadsOf, settledReadNow, SETTLED_READ_KINDS, TURN_READ_KINDS, turnReadHolds } from "../analyzer/writeEffects";
 import { DrcContext } from "../analyzer/scope";
 import { generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
 import { SourceInfo, createSourceInfo, appendInfo, keepLines, toSourceMapJson, ignoredFileIndexes } from "../codegen/js/sourcemap";
@@ -1100,6 +1100,11 @@ function analysedPub(base: LoweredPub, marks: int32[], job: A2Job, loaded: boole
 	pub.flagTexts = base.flagTexts.concat(job.delta.flagTexts);
 	pub.textsHead = base.textsHead;
 	pub.contracts = job.claims.contracts;
+	if (job.writeTables.published.has(modPath)) {
+		pub.facts = factClaims(job.writeTables, modPath);
+		pub.factGlobals = unitGlobalsOf(job.writeTables, modPath);
+		pub.factGlobalFrees = unitGlobalFreesOf(job.writeTables, modPath);
+	}
 	return pub;
 }
 
@@ -5396,8 +5401,8 @@ resetLiftedOps();
 		}
 		const settledReads = settledReadsOf(writeTables);
 		const settledNow = (kind: string, key: string): string | null => settledReadNow(settledReads, kind, key);
-		if (loweredAProbeVerifyOn()) armSettledReads(settledNow);
-		reuse = decideAnalysedReuse(loweredUnitsDir(), reuseIn, overridesNow, settledNow, SETTLED_READ_KINDS);
+		if (loweredAProbeVerifyOn()) armSettledReads(unitBuild ? (kind: string, key: string): string | null => TURN_READ_KINDS.includes(kind) ? null : settledNow(kind, key) : settledNow);
+		reuse = decideAnalysedReuse(loweredUnitsDir(), reuseIn, overridesNow, settledNow, SETTLED_READ_KINDS, unitBuild ? TURN_READ_KINDS : []);
 		flowStop("a.reuse", fReuse);
 		if (opts.showTime) console.log(`    analysed-reuse candidates: ${reuse.candidates.length} of ${staged.length}`);
 		if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of reuse.listing) console.log(line);
@@ -5413,6 +5418,7 @@ resetLiftedOps();
 		noteBodiesBeforeAnalysis(modPath, st.tree);
 		const reuseMode = reuse != null && loweredAReuseOn();
 		const fRead = flowStart();
+		if (reuseMode) reuse!.turnHolds = (kind: string, key: string, stored: string): boolean => turnReadHolds(writeTables, cm.ctx, kind, key, stored);
 		const readNow = reuseMode && loadAnalysedAt(reuse!, loweredUnitsDir(), modPath, st.tree, cm.ctx, rwGuard(rw!, modPath, cm.source), rw!.reg);
 		if (reuseMode) flowStop("a.reuse.read", fRead);
 		const stored = readNow && !loweredAProbeVerifyOn() ? reuse!.loaded.get(modPath) : null;
@@ -5430,6 +5436,7 @@ resetLiftedOps();
 			applyLoweredCtxTexts(cm.ctx, sp.anCtxTexts);
 			applyOpenUnit(reuse!.opened.get(modPath)!);
 			applyAnalysedMoves(reuse!, modPath, rw!.reg);
+			if (unitBuild) restoreFacts(writeTables, modPath, sp.facts, sp.contracts, sp.factGlobals, sp.factGlobalFrees);
 			job.prepared = null;
 			loweredByPath.set(modPath, stored.tree);
 			flowStop("a.reuse.apply", fApply);
@@ -5438,6 +5445,11 @@ resetLiftedOps();
 		if (readNow) dropLoadedAnalysed(reuse!, modPath, rw!.reg);
 		if (unitBuild) writeTables.factViews.set(modPath, job.opView);
 		const analyzedTree = analyzeModuleA2(st.tree, cm.ctx, job);
+		if (readNow && unitBuild && loweredAProbeVerifyOn()) {
+			const held = reuse!.loaded.get(modPath)!.pub;
+			const why = storedFactsDiffer(writeTables, modPath, held.facts, held.contracts);
+			if (why != "") throw new Error(`internal: ${modPath} analyses to other facts than its stored unit holds: ${why}`);
+		}
 		const nativeLowered = analyzedTree;
 		if (reuseMode) {
 			const made = new LoweredAToWrite();
@@ -5472,6 +5484,7 @@ resetLiftedOps();
 		loweredByPath.set(modPath, nativeLowered);
 	}
 	endBodyDigests();
+	if (reuse != null && env.get("MSC_LOWER_UNITS_LIST") == "1") for (const path of writeTables.settledUnits) console.log(`analysed reuse: settled ${path}`);
 
 	if (loweredHomes != null) readStagedLowered(loweredHomes, loweredByPath);
 	if (unitsMode == "write") {
