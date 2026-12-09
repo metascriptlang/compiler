@@ -5695,7 +5695,7 @@ resetLiftedOps();
 			const key = writeKeyOf(cm, st.job.opClosure);
 			if (key == "") continue;
 			const facts: string[][] = [];
-			if (probeLoweredALate(loweredUnitsDir(), cm.modPath, key, facts) != "") continue;
+			if (probeLoweredALate(loweredUnitsDir(), cm.modPath, key, facts, "reach") != "") continue;
 			for (const list of facts) if (list[0] == "reach") storedReach.rows.set(cm.modPath, list.slice(1));
 			if (loweredAProbeVerifyOn()) continue;
 			const open = reuse.opened.get(cm.modPath);

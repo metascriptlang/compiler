@@ -1040,13 +1040,23 @@ function lateHeader(modPath: string, key: string): string[] {
 }
 
 // The rows of the passes that run after the stage-A unit is written, beside it under the same key; "" when whole, else why not.
-export function probeLoweredALate(dir: string, modPath: string, key: string, into: string[][]): string {
+export function probeLoweredALate(dir: string, modPath: string, key: string, into: string[][], only: string = ""): string {
 	const file = loweredLateFile(dir, modPath, key);
 	if (!exists(file)) return "no late rows";
+	const fFile = flowStart();
 	const read = readFile(file);
+	flowStop("late.read.file", fFile);
 	if (!read.ok) return "unreadable";
+	const fSeal = flowStart();
 	const sealed = checkedRowPayload(read.value);
+	flowStop("late.read.seal", fSeal);
 	if (sealed == null) return "payload checksum";
+	if (only != "") {
+		const fList = flowStart();
+		const why = lateListOf(sealed, modPath, key, only, into);
+		flowStop("late.read.list", fList);
+		return why;
+	}
 	const lines = sealed.split("\n");
 	const want = lateHeader(modPath, key);
 	for (let k = 0; k < want.length; k += 1) if (lines[k] != want[k]) return "header";
@@ -1064,6 +1074,36 @@ export function probeLoweredALate(dir: string, modPath: string, key: string, int
 	}
 	if (owing[0] != 0 || sum != loweredTextId(factLines(into).join("\n"))) return "torn";
 	return "";
+}
+
+function lateListOf(sealed: string, modPath: string, key: string, kind: string, into: string[][]): string {
+	const lines = sealed.split("\n");
+	const want = lateHeader(modPath, key);
+	for (let k = 0; k < want.length; k += 1) if (k >= lines.length || lines[k] != want[k]) return "header";
+	let k = want.length;
+	while (k < lines.length) {
+		const line = lines[k];
+		k += 1;
+		if (line.startsWith("E\t")) return "";
+		if (!line.startsWith("F\t")) return "torn";
+		const cols = line.substring(2).split("\t");
+		if (cols.length != 2) return "torn";
+		const count = parseInt(cols[1]) as int32;
+		if (k + count > lines.length) return "torn";
+		if (cols[0] == kind) {
+			const list: string[] = [kind];
+			for (let i = k; i < k + count; i += 1) {
+				if (!lines[i].startsWith("f\t")) return "torn";
+				const raw = lines[i].substring(2);
+				const tabsOnly = raw.replaceAll("\\t", "\t");
+				list.push(tabsOnly.indexOf("\\") < 0 ? tabsOnly : unescapeP(raw));
+			}
+			into.push(list);
+			return "";
+		}
+		k += count;
+	}
+	return "torn";
 }
 
 export function writeLoweredALate(dir: string, mods: LoweredALate[], check: boolean): string {
