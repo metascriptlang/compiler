@@ -1,8 +1,8 @@
 import { env } from "std/process";
-import { Node, NodeKind, Symbol, Type, TypeKind, InlineFrame } from "../../ast/node";
+import { Node, NodeKind, Symbol, Type, TypeFlag, TypeKind, InlineFrame } from "../../ast/node";
 import { CheckerContext, moduleItemPaths, moduleItemId, mapMintRowPaths } from "../../checker/context";
 import { identName, getIdentId } from "../../checker/idents";
-import { wellKnownTypes, isNominalKind } from "../../checker/types";
+import { wellKnownTypes, isNominalKind, isReadonlyView } from "../../checker/types";
 import { RowWriter, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, settleOwnTypes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome, copyLinkedSym, copyLinkedType } from "../../checker/rowCodec";
 import {
 	UnitOut, UnitIn,
@@ -888,7 +888,7 @@ function typeContent(t: Type | null, open: Type[]): string {
 	}
 	parts.push(`o${t.attachedOps.length}`);
 	for (const op of t.attachedOps) parts.push(lowerSymKey(op));
-	parts.push(typeContent(t.mutableView, open));
+	parts.push(mutableMemo(t, open) ? "-" : typeContent(t.mutableView, open));
 	parts.push(typeContent(t.typeInst, open));
 	parts.push(typeContent(t.typeParamDefault, open));
 	parts.push(typeContent(t.ownedType, open));
@@ -896,6 +896,17 @@ function typeContent(t: Type | null, open: Type[]): string {
 	parts.push(lowerSymKey(t.defaultsFrom));
 	open.pop();
 	return `(${parts.join(";")})`;
+}
+
+// The mutable form a read-only view makes of itself on first ask holds nothing the view does not, so whether a module has asked for it yet is no part of the view.
+function mutableMemo(t: Type, open: Type[]): boolean {
+	const m = t.mutableView;
+	if (m == null || !isReadonlyView(t)) return false;
+	if (m.kind != t.kind || m.typeName != t.typeName || m.typeNames.join(",") != t.typeNames.join(",") || (m.typeFlags as uint32) != (t.typeFlags.excl(TypeFlag.IsReadonly) as uint32) || m.callConv != t.callConv) return false;
+	if (lowerSymKey(m.sym) != lowerSymKey(t.sym) || m.typeChildren.length != t.typeChildren.length) return false;
+	const same = (a: Type | null, b: Type | null): boolean => a == b || typeContent(a, open) == typeContent(b, open);
+	for (let i = 0; i < m.typeChildren.length; i += 1) if (!same(m.typeChildren[i], t.typeChildren[i])) return false;
+	return same(m.typeReturn, t.typeReturn) && same(m.typeExtra, t.typeExtra) && same(m.typeInst, t.typeInst);
 }
 
 // The identity of what a claim name stands for in this build now, "" when no module of it holds the name.
