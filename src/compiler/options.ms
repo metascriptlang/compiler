@@ -101,6 +101,7 @@ export interface CliOptions {
 	eventsPath: string;        // msc run --hcr --events=<path>|-: JSON Lines of the watch session
 	emitSubdir: string;
 	appMode: string;           // --app=console|lib|staticlib: executable vs shared/static library
+	mainPrefix: string;        // --main-prefix=<p>: a library's exported MsMain and MsDestroyGlobals become <p>MsMain and <p>MsDestroyGlobals
 	wasmPlacement: boolean;    // --wasm-placement=on|off: a js build sends `@wasm` functions to wasm; off builds them as js
 	wasmHalf: boolean;         // --wasm-half: the child build of a placed program's wasm half, whose user modules' top-level code runs on the JS side
 	wasmInits: string;         // --wasm-half=<file>: the initializers the JS build moved into wasm thunks, one line each
@@ -242,6 +243,7 @@ export function newCliOptions(): CliOptions {
 		eventsPath: "",
 		emitSubdir: "",
 		appMode: "console",
+		mainPrefix: "",
 		wasmPlacement: true,
 		wasmHalf: false,
 		wasmInits: "",
@@ -278,6 +280,16 @@ export function newCliOptions(): CliOptions {
 		project: newProjectConfig(),
 		extraArgs: [],
 	};
+}
+
+function isCIdentifier(name: string): boolean {
+	if (name == "") return false;
+	for (let i = 0; i < name.length; i += 1) {
+		const c = name.charCodeAt(i);
+		const letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+		if (!letter && !(i > 0 && c >= 48 && c <= 57)) return false;
+	}
+	return true;
 }
 
 export function parseArgs(): CliOptions {
@@ -685,6 +697,9 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 				console.log(error("error") + ": unknown --app mode '" + bold(appVal) + "'. Valid: " + cyan("console") + ", " + cyan("lib") + ", " + cyan("staticlib"));
 				exit(1);
 			}
+		} else if (arg.startsWith("--main-prefix=")) {
+			opts.mainPrefix = arg.slice(14, arg.length);
+			if (!isCIdentifier(opts.mainPrefix)) return Result.err(`--main-prefix=${opts.mainPrefix} is not a C identifier prefix`);
 		} else if (arg.startsWith("--wasm-placement=")) {
 			const placement = arg.slice(17, arg.length);
 			if (placement != "on" && placement != "off") {
@@ -850,6 +865,9 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 	}
 	if (opts.targetOs == "solana" && opts.mode == MODE_DANGER) {
 		return Result.err("--danger is refused on --os=solana: it drops the bound, range, object and division checks that guard a program fed adversarial input\n  → use --release, which links with LTO on this target");
+	}
+	if (opts.mainPrefix != "" && opts.appMode == "console") {
+		return Result.err(`--main-prefix=${opts.mainPrefix} names a library's init, and this build is an executable\n  → add --app=lib or --app=staticlib, or drop --main-prefix`);
 	}
 	if (opts.target == Target.Raiser && (opts.command == "build" || opts.command == "test")) {
 		return Result.err(`msc ${opts.command} has no Raiser output; --target=raiser runs a program: msc run --target=raiser ${opts.inputFile}`);

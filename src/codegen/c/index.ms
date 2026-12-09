@@ -370,6 +370,14 @@ export function genProjectDispatcher(
 	}
 	if (targetOs == "solana") addLine(b, "#include \"runtime/solana/solana.h\"");
 	const loadsItself = noMain && loadsLibraryItself(targetOs);
+	if (noMain) {
+		addLine(b, "#ifdef MS_MAIN_PREFIX");
+		addLine(b, "#define MS_MAIN_NAME_(p, n) p##n");
+		addLine(b, "#define MS_MAIN_NAME(p, n) MS_MAIN_NAME_(p, n)");
+		addLine(b, "#define MsMain MS_MAIN_NAME(MS_MAIN_PREFIX, MsMain)");
+		addLine(b, "#define MsDestroyGlobals MS_MAIN_NAME(MS_MAIN_PREFIX, MsDestroyGlobals)");
+		addLine(b, "#endif");
+	}
 	if (loadsItself && targetOs == "windows") addLine(b, "#ifdef MS_LIB_SELF_INIT\n#include <windows.h>\n#endif");
 	addNewline(b);
 
@@ -385,10 +393,11 @@ export function genProjectDispatcher(
 	// Global variables (must precede function bodies that reference them)
 	const contractMode = targetOs == "solana";
 	if (!contractMode) {
-		addLine(b, "int cmdCount;");
-		addLine(b, "char** cmdLine;");
-		addLine(b, "char** gEnv;");
-		addLine(b, "int msProgramResult;");
+		const weak = noMain ? "__attribute__((weak)) " : "";
+		addLine(b, `${weak}int cmdCount;`);
+		addLine(b, `${weak}char** cmdLine;`);
+		addLine(b, `${weak}char** gEnv;`);
+		addLine(b, `${weak}int msProgramResult;`);
 		addNewline(b);
 	}
 
@@ -732,7 +741,9 @@ test "a library output holds a load-time init that calls the static init, only o
 		const out = genProjectDispatcher([entry.modulePath], entry.modulePath, os, true, [entry]);
 		assert out.indexOf("MS_LIB_SELF_INIT") < 0, os;
 	}
-	assert genProjectDispatcher([entry.modulePath], entry.modulePath, "linux", false, [entry]).indexOf("MS_LIB_SELF_INIT") < 0;
+	const exe = genProjectDispatcher([entry.modulePath], entry.modulePath, "linux", false, [entry]);
+	assert exe.indexOf("MS_LIB_SELF_INIT") < 0 && exe.indexOf("MS_MAIN_PREFIX") < 0 && exe.indexOf("weak") < 0, exe;
+	assert ctor.indexOf("#define MsMain MS_MAIN_NAME(MS_MAIN_PREFIX, MsMain)") > 0 && ctor.indexOf("__attribute__((weak)) int msProgramResult;") > 0, ctor;
 }
 
 test "headers include stdint" {
