@@ -2047,6 +2047,27 @@ function coreUsesProject(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function coreUnemitted(): void {
+	const tag = "hcrCoreUnemitted";
+	const dir = freshDir(`${TMP}/coreUnemitted`);
+	for (const sub of ["project/app", "project/lib", "fetch/app", "fetch/lib"]) ensureDir(`${dir}/${sub}`);
+	for (const f of ["project/app/app.ms", "project/app/look.ms", "project/lib/pick.ms", "fetch/app/app.ms", "fetch/lib/client.ms"]) {
+		copy(`${FIXTURES}/coreUnemitted/${f}`, `${dir}/${f}`);
+	}
+	const cases = [
+		{ at: "project/app", want: "HCR-UNEMITTED 8 core", what: "a module outside the project that names a project function only in an import, a re-export, a macro or a test block" },
+		{ at: "fetch/app", want: "HCR-UNEMITTED fetch 5", what: "a program whose module outside the project reaches std/core/fetch" },
+	];
+	for (const c of cases) {
+		const ran = msc(`${dir}/${c.at}`, ["run", "--hcr", "app.ms"]);
+		if (!succeeded(ran) || !lines(both(ran)).includes(c.want)) {
+			console.log(both(ran));
+			failWith(tag, `${c.what} did not run under --hcr`);
+		}
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function coreStd(): void {
 	const tag = "hcrCoreStd";
 	const dir = freshDir(`${TMP}/coreStd`);
@@ -2917,6 +2938,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrCoreStd", run: coreStd },
 	{ name: "hcrCoreExportedConst", run: coreExportedConst },
 	{ name: "hcrCoreUsesProject", run: coreUsesProject },
+	{ name: "hcrCoreUnemitted", run: coreUnemitted },
 	{ name: "hcrCoreGenericInit", run: coreGenericInit },
 	{ name: "hcrMacroHelper", run: macroHelper },
 	{ name: "hcrOverloadCall", run: overloadCall },
