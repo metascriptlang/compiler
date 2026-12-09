@@ -1477,6 +1477,35 @@ export function homeTreeSymbols(reg: LoweredHomes, modPath: string, tree: Node):
 	homeChecked(reg, modPath, tree);
 }
 
+// The module's own symbols as its loaded stage-T unit holds them: the unit was written from the closure of the same tree, so a module that runs no preparation of its own is homed from them without a walk of its tree.
+export function unitOwnSymbols(p: OpenUnit, modPath: string): Symbol[] {
+	return p.u.objs.syms.filter((s: Symbol): boolean => s.modulePath == modPath);
+}
+
+export function homeOwnSymbols(reg: LoweredHomes, modPath: string, own: Symbol[]): void {
+	const twice = reg.homes.homeSymbols(own);
+	if (twice != "") throw new Error(`internal: the stage-T unit of ${modPath} defines ${twice} twice${holdersOf(reg, twice, own)}`);
+}
+
+export function ownSymbolsDiffer(modPath: string, tree: Node, own: Symbol[]): string {
+	const w = new RowWriter();
+	w.ownPath = modPath;
+	w.enqNode(tree);
+	w.closeOver();
+	const walked: Symbol[] = [];
+	for (const s of w.syms) if (s.modulePath == modPath) walked.push(s);
+	const a = new HomeTable();
+	const b = new HomeTable();
+	const twiceA = a.homeSymbols(walked);
+	const twiceB = b.homeSymbols(own);
+	if (twiceA != "" || twiceB != "") return `${twiceA != "" ? `the walk defines ${twiceA} twice` : `the unit defines ${twiceB} twice`}`;
+	for (const key of a.symsByName.keys()) if (b.symsByName.get(key) != a.symsByName.get(key)) return `symbol ${key}: ${b.symsByName.has(key) ? "the unit holds another symbol" : "the walk reaches it, the unit does not"}`;
+	for (const key of b.symsByName.keys()) if (!a.symsByName.has(key)) return `symbol ${key}: the unit holds it, the walk does not reach it`;
+	for (const key of a.typesByName.keys()) if (b.typesByName.get(key) != a.typesByName.get(key)) return `type ${key}: ${b.typesByName.has(key) ? "the unit holds another type" : "the walk reaches it, the unit does not"}`;
+	for (const key of b.typesByName.keys()) if (!a.typesByName.has(key)) return `type ${key}: the unit holds it, the walk does not reach it`;
+	return "";
+}
+
 export class ProbedUnits {
 	reason: string = "";
 	culprit: string = "";

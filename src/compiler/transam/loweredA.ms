@@ -1,11 +1,11 @@
 import { env } from "std/process";
 import { ensureDir, readFile, exists } from "std/fs";
-import { Node } from "../../ast/node";
+import { Node, Symbol } from "../../ast/node";
 import { CheckerContext } from "../../checker/context";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { checkedRowPayload } from "../../checker/stdUnit";
 import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
-import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub, itemIdentityNow, forgetHomed, homeTreeSymbols, LoadedLowered } from "./lowered";
+import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, homeOwnSymbols, ownSymbolsDiffer, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub, itemIdentityNow, forgetHomed, homeTreeSymbols, LoadedLowered } from "./lowered";
 import { wellKnownTypes } from "../../checker/types";
 import { SymbolFlag } from "../../checker/symbol";
 import { flowStart, flowStop, flowTally } from "../flows";
@@ -488,7 +488,7 @@ export class AReuse {
 	turnHolds: (kind: string, key: string, stored: string) => boolean = (kind: string, key: string, stored: string): boolean => false;
 }
 
-const GREEN_TREE_CONSUMERS = ["tDecode", "bodyDigests", "decode", "wholePrograms", "hookDecls", "raisesB", "alive", "aliveDecls", "reachRows", "factInlineDecls", "prepare", "claimRows", "emittedProbe", "emit"];
+const GREEN_TREE_CONSUMERS = ["tDecode", "homeTree", "bodyDigests", "decode", "wholePrograms", "hookDecls", "raisesB", "alive", "aliveDecls", "reachRows", "factInlineDecls", "prepare", "claimRows", "emittedProbe", "emit"];
 const GREEN_ALIVE_KINDS = ["function", "type", "variable", "other", "typeInfo"];
 let greenCounting = false;
 const greenCounts = new HashMap<string, int32>();
@@ -736,7 +736,7 @@ export function decideAnalysedReuse(dir: string, mods: AReuseIn[], overridesNow:
 }
 
 // Reads the stored unit of a module that stands for its analysis, at the module's own place in the order, among the names this build holds by then: the units of the modules before it are read or analysed, so what it names of theirs is homed. The unit is applied by the caller when this answers true. A module that does not stand (its unit no longer reads, it names what this build does not hold, an item is not what it stored, or a module whose facts it read did not stand) is analysed, and nothing of it is left in the names: its own are taken back.
-export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: Node, ctx: CheckerContext, guard: LoweredGuard, reg: LoweredHomes): boolean {
+export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: Node, ctx: CheckerContext, guard: LoweredGuard, reg: LoweredHomes, unitOwn: Symbol[] | null = null): boolean {
 	if (!r.green.has(modPath) || r.late.has(modPath)) return false;
 	for (const p of r.producers.get(modPath)!) {
 		if (r.late.has(p)) {
@@ -761,8 +761,13 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 		r.late.set(modPath, "its unit is not the one the decision read");
 		return false;
 	}
+	if (unitOwn != null && loweredAProbeVerifyOn()) {
+		const differ = ownSymbolsDiffer(modPath, tree, unitOwn);
+		if (differ != "") throw new Error(`internal: ${modPath} homes other names from its stage-T unit than from its tree: ${differ}`);
+	}
 	try {
-		homeTreeSymbols(reg, modPath, tree);
+		if (unitOwn != null) homeOwnSymbols(reg, modPath, unitOwn);
+		else homeTreeSymbols(reg, modPath, tree);
 	} catch (e) {
 		r.late.set(modPath, `its prepared tree does not home: ${(e as Error).message}`);
 		return false;
@@ -804,6 +809,7 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 	reg.homedLog = null;
 	r.opened.set(modPath, open);
 	noteGreen("green.tree.decode", 1);
+	if (unitOwn == null) noteGreen("green.tree.homeTree", 1);
 	r.loaded.set(modPath, openUnitPub(open));
 	r.moves.set(modPath, probe.moves);
 	r.homed.set(modPath, log);
