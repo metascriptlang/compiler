@@ -226,8 +226,10 @@ export function unrecordedHostCallCount(): int32 {
 	return _unrecordedHostCalls;
 }
 
+const DECLARATION_READER = "msMetaGetImpl";
+
 export function noteComptimeHostCall(entry: HostEntry): void {
-	if (entry.capability != HostCapability.Pure) _unrecordedHostCalls += 1;
+	if (entry.capability != HostCapability.Pure || entry.name == DECLARATION_READER) _unrecordedHostCalls += 1;
 }
 
 export function hostEntryAllowedInRestrictedMode(entry: HostEntry): boolean {
