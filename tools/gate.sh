@@ -7,6 +7,7 @@ FLOOR_EXEMPT='^tools/'
 SOLANA_SDK='^(std/(solana|crypto|meta|serialize/json)|runtime/(solana|freestanding)|tools/solana|examples/(escrow|anchorBench))/|^runtime/manual\.h$|^src/test/c/solana'
 SOLANA_COMPILER='^src/(checker|codegen/c|monomorphize)/|^src/module/cparse/target\.ms$|^src/compiler/(meta/|(buildConfig|cc|compile|defines|options|toolchain)\.ms$)|^src/raiser/(hostTable|wire|bigintHost)\.ms$'
 WASMMIX_OWN='^src/compiler/wasmBoundary/|^src/test/wasmmix/|^src/compiler/(placement|compile)\.ms$'
+HCR_OWN='^src/test/(hcr|ic)/|^src/compiler/transam/|^src/compiler/(cache|compile|hcrAbi)\.ms$|^src/transform/native/hcr|^(std|runtime)/hcr|^examples/hcrProbe/'
 EMITS='^src/(analyzer|ast|binder|checker|codegen|diagnostics|lexer|module|monomorphize|parser|raiser|transform|utils)/|^src/compiler/(meta/|[^/]+\.ms$)|^src/index\.ms$|^(std|runtime|vendor)/'
 RULES=(
   'tools|^tools/|^build\.ms$'
@@ -40,7 +41,9 @@ KNOWN_LANES="boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san ts
 # (--full, --release): cache 10.1m, never red; boundary 8.4m, red 5%; tsan. No gate emits every corpus program to skip
 # those with a recorded pass any more: over 105 gates that select took 22.5 h and saved at most 11 h of corpus and san.
 # wasmmix (28m median, 11m median past its phase over 55 gates to 2026-12-08) runs at land only for its own paths, WASMMIX_OWN.
-LAND_LANES="tools build suite tests lsp fmt solana guard hcr corpus san"
+# hcr (58m median on rtx, its own phase, 2026-12-03..10) runs at land only for its own paths, HCR_OWN: a std or runtime change
+# that breaks hot reload shows in the full gate or at release (the person, 2026-12-10: "đồng ý cả 2").
+LAND_LANES="tools build suite tests lsp fmt solana guard corpus san"
 RC_SCAN_PATHS='^(src|std|runtime)/'
 # The Raiser compiles through the same front end as C (lexer to analyzer, the driver, comptime) and the std .ms bodies, so a
 # change there reaches the Raiser cells too: genericDeclarationEmitsOnlyInstances [raiser] landed red through a checker change.
@@ -2766,6 +2769,10 @@ if [ -z "$lanes_arg" ] && [ "$release" -eq 0 ] && [ "$record" -eq 0 ] && [ "$ful
   if printf '%s\n' "$paths" | grep -vE "$INERT" | grep -qE "$WASMMIX_OWN"; then
     chosen=$(printf '%s\n' $chosen wasmmix)
     full_only=$(printf '%s\n' $full_only | grep -vx wasmmix | paste -sd' ' -)
+  fi
+  if printf '%s\n' "$paths" | grep -vE "$INERT" | grep -qE "$HCR_OWN"; then
+    chosen=$(printf '%s\n' $chosen hcr)
+    full_only=$(printf '%s\n' $full_only | grep -vx hcr | paste -sd' ' -)
   fi
   # corpus and san run only the programs the change adds or edits; the owner proves the programs it reaches (LANDING.md)
   [ -n "$(touched_programs)" ] || chosen=$(printf '%s\n' $chosen | grep -vx 'corpus\|san')

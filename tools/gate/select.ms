@@ -2,7 +2,7 @@ import { compileGlob, globMatch, Glob } from "std/fs/glob";
 
 export const ORDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "tsan", "guard", "solana", "toolchain"];
 export const LADDER = ["build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "guard", "solana", "toolchain"];
-export const LAND_LANES = ["tools", "build", "suite", "tests", "lsp", "fmt", "solana", "guard", "hcr", "corpus", "san"];
+export const LAND_LANES = ["tools", "build", "suite", "tests", "lsp", "fmt", "solana", "guard", "corpus", "san"];
 export const PHASES = [["build"], ["tools", "boundary", "cache", "suite", "tests", "crypto", "wasmmix", "fmt", "lsp", "guard"], ["hcr"], ["corpus"], ["san"], ["tsan"], ["solana"], ["toolchain"]];
 const FLOOR = ["build", "suite"];
 const PROGRAMS = "src/test/corpus/programs/";
@@ -51,6 +51,7 @@ function rule(lanes: string, patterns: string[]): Rule {
 }
 
 const wasmmixOwn = rule("wasmmix", ["/src/compiler/wasmBoundary/", "/src/test/wasmmix/", "/src/compiler/{placement,compile}.ms"]);
+const hcrOwn = rule("hcr", ["/src/test/{hcr,ic}/", "/src/compiler/transam/", "/src/compiler/{cache,compile,hcrAbi}.ms", "/src/transform/native/hcr*", "/src/transform/native/hcr*/", "/{std,runtime}/hcr*", "/{std,runtime}/hcr*/", "/examples/hcrProbe/"]);
 const RULES: Rule[] = [
 	rule("tools", ["/tools/", "/build.ms"]),
 	rule("toolchain", ["/tools/managedToolchain/", "/src/compiler/{cc,toolchain}.ms"]),
@@ -153,6 +154,10 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 		if (paths.some((path: string): boolean => !isInert(path) && matches(wasmmixOwn.paths, path))) {
 			chosen.push("wasmmix");
 			fullOnly = fullOnly.filter((lane: string): boolean => lane != "wasmmix");
+		}
+		if (paths.some((path: string): boolean => !isInert(path) && matches(hcrOwn.paths, path))) {
+			chosen.push("hcr");
+			fullOnly = fullOnly.filter((lane: string): boolean => lane != "hcr");
 		}
 		if (touched.length == 0) chosen = chosen.filter((lane: string): boolean => lane != "corpus" && lane != "san");
 		for (const name of ask.programs) {
@@ -275,6 +280,15 @@ test "a land gate runs wasmmix for the boundary's own paths, and leaves it to th
 	assert own.ok && own.value.lanes.includes("wasmmix") && !own.value.lines.some((line: string): boolean => line.startsWith("gate: core only"));
 	assert emitting.ok && !emitting.value.lanes.includes("wasmmix");
 	assert both.ok && both.value.lanes.filter((lane: string): boolean => lane == "wasmmix").length == 1;
+}
+
+test "a land gate runs hcr for its own paths, and leaves it to the full gate for a std or runtime path" {
+	const std = choose(["std/fs/index.ms", "runtime/drc.h"], ask(), []);
+	const own = choose(["runtime/hcr.c"], ask(), []);
+	const full = choose(["std/fs/index.ms"], { ...ask(), full: true }, []);
+	assert std.ok && !std.value.lanes.includes("hcr") && std.value.lines.some((line: string): boolean => line.startsWith("gate: core only") && line.includes("hcr"));
+	assert own.ok && own.value.lanes.includes("hcr");
+	assert full.ok && full.value.lanes.includes("hcr");
 }
 
 test "corpus and san run in a land gate only for a program the change touches or the owner names" {
