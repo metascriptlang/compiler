@@ -4246,6 +4246,12 @@ How it is built, what was not taken from the reference's owned closure and the m
   function, method or class, so `the module variable 'count' is used by wasm-placed function 'make'
   through 'C.constructor' and also by 'peek'` (`refusedSharedStateConstruct` and its siblings,
   [`WASM.md`](WASM.md) "The module-state refusal follows every way wasm-placed code runs other code");
+  a member travels with its instance, so a touching member of an unexported class is exposed when
+  an exported class inherits it without overriding it (`'bump' uses module state that only
+  wasm-placed code may use, and 'B', which inherits it from 'A', is exported`) or JS-side code of
+  the module builds its class (`… and 'mk' at <line>:<column> builds a 'A' on the JS side`;
+  `refusedSharedStateInherited`, `refusedSharedStateEscape` and their siblings, [`WASM.md`](WASM.md)
+  "The module-state refusal follows a member to every instance JS-side code can hold");
 - a type with no copy form, as a parameter or result; each message names what crosses instead:
   a class instance (`crosses as Handle<Counter>`, or return its values as a struct), an array
   reference `T[]` (a `Vec` of bool, integer or float elements), a `Map` or `Set` (its keys and

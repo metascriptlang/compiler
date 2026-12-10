@@ -413,6 +413,31 @@ browser-only difference. Not run in Safari: `--release`, `--danger`.
   JS-side reader) refuses every shared form and builds every wasm-only one; rtx, 2026-12-08. Still
   refused as before: a static field whose initializer calls a function that writes module state,
   even when only wasm reads the field, because the initializer runs at module init on the JS side.
+- **The module-state refusal follows a member to every instance JS-side code can hold** (2026-12-10).
+  A member travels with its instance in TS, but the refusal read exposure from the member's own
+  export flag, so a touching method, accessor, constructor, field initializer, static method or
+  static field of an unexported class `A` built and printed `1 1 2` beside an exported `class B
+  extends A {}` used by another module, where C and all-JS print `1 2 3` (rtx, a candidate of b25a1e49d00b); an instance of `A` built
+  by JS-side code of the declaring module and handed out by an exported function, const or callback
+  built too (the pins below, with this fix reverted). Wasm hands JS no instance except a
+  `Handle` of an exported class, so a JS-side instance is built either by another module through an
+  exported class or by this module's JS-side code; `sendable.ms` now checks both. A touching member
+  is exposed when an exported class of the module (or an exported type alias naming one) has its
+  class on the parent chain and does not override it (`exposingClass`): `'bump' uses module state
+  that only wasm-placed code may use, and 'B', which inherits it from 'A', is exported, so JS-side
+  code can build a 'B' and call it on the JS copy instead`. A JS-side `new` of a class whose chain
+  holds a touching member not overridden below it is refused at the `new` (`findJsSideHit`,
+  `genericBodyHit` for a generic body): `… and 'mk' at <line>:<column> builds a 'A' on the JS side, where a
+  call of it would change the JS copy that wasm never sees`. Pins `wasmmix/programs/refusedSharedStateInherited`,
+  `…InheritedConstruct`, `…InheritedStatic`, `…InheritedStaticField`, `…InheritedGeneric`,
+  `refusedSharedStateEscape`, `…EscapeConst`, `…EscapeCallback`, `…EscapeGeneric` and `…EscapeAlias`
+  fail 10/10 on main c72953ae0bbe with this fix reverted and pass 10/10 on the candidate; the control
+  `inheritedStateWasmOnly` (an exported subclass overriding the touching method without state, an
+  exported stateless class built JS-side, wasm using the state alone) prints `1 0 7 2` on both;
+  `src/test/js/wasmPlacement.ms` 16/16 (rtx, 2026-12-10). Ceiling, read from the code and not pinned:
+  a JS-side `new A()` that never escapes and never calls the touching member is refused too, because
+  the check is at the `new`, not at a value flow; the person chose this conservative refusal on
+  2026-12-09, a precise mode waits for an app that reports the friction.
 - **A module's top-level code runs on the JS side only** (2026-11-13). The JS prelude calls the
   wasm half's `MsMain()`, which runs every alive module's `__Init000`, and the child build rooted
   every top-level statement, so a `console.log` at the top of a module with `@wasm` functions, or of
