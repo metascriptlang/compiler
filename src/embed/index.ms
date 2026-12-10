@@ -16,7 +16,7 @@ import { BuildSession, createBuildSession, holdsBuildState } from "../compiler/b
 import { ModuleError, ErrorSeverity } from "../module/graph";
 import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
-import { RaiserValue, RaiserValueKind } from "../raiser/value";
+import { RaiserValue, RaiserValueKind, classTypesInUse } from "../raiser/value";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, unboxString, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
 import { HostCapability, HostRoutines, registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps, createHostRoutines, addHostRoutine, activeHostRoutines, setActiveHostRoutines } from "../raiser/hostRegistry";
 import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmNextTimerDueMs, vmDropPendingWork } from "../raiser/vm";
@@ -1626,6 +1626,50 @@ test "a saved program loads without its sources, runs its module bodies and serv
 	const refused = loadProgram(saved.value);
 	assert !refused.ok && refused.error.kind == LoadErrorKind.UnknownHost, refused.ok ? "loaded" : refused.error.message;
 	implementRoutine("embedTest.savedTwice", twice, "(int32) => int32");
+}
+
+const LAYOUTS_GUEST = `class Shape {\n\tconstructor(public sides: int32) {}\n\tarea(): int32 { return this.sides; }\n}\n`
+	+ `class Square extends Shape {\n\tconstructor() { super(4); }\n}\n`
+	+ `interface Point { x: int32; label: string; }\n`
+	+ `type Answer = { kind: "num"; n: int32 } | { kind: "text"; s: string };\n`
+	+ `const kept: Shape[] = [new Square()];\n`
+	+ `export function run(n: int32): int32 {\n`
+	+ `\tconst p: Point = { x: n, label: "p" };\n`
+	+ `\tconst a: Answer = n > 1 ? { kind: "num", n } : { kind: "text", s: "t" };\n`
+	+ `\tconst add = (k: int32): int32 => k + p.x + kept.length;\n`
+	+ `\treturn add(new Shape(3).area()) + (a.kind == "num" ? a.n : 0);\n`
+	+ `}\n`;
+
+test "a host that loads a saved program and drops it, again and again, keeps none of the dropped programs' class types" {
+	const dir = projectDir();
+	writeFile(`${dir}/main.ms`, LAYOUTS_GUEST);
+	const bytes = savedBytes(testInterpreter(), `${dir}/main.ms`);
+	removeAll(dir);
+	const loadAndDrop = (): void => {
+		const loaded = loadProgram(bytes);
+		assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+		assert intCall(loaded.value, routineOf(loaded.value, "run"), [hostValue(boxInt(2))]) == 8;
+	};
+	loadAndDrop();
+	const settled = classTypesInUse();
+	for (let i = 0; i < 3; i += 1) loadAndDrop();
+	assert classTypesInUse() == settled, `three dropped programs kept ${classTypesInUse() - settled} class types`;
+}
+
+test "a host that evaluates a module in a fresh interpreter and drops it, again and again, keeps none of the dropped evaluations' class types" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, LAYOUTS_GUEST);
+	const evalAndDrop = (): void => {
+		const interp = testInterpreter();
+		assert evalModule(interp, `${dir}/main.ms`).ok;
+		assert intCall(interp, routineOf(interp, "run"), [hostValue(boxInt(2))]) == 8;
+	};
+	evalAndDrop();
+	evalAndDrop();
+	const settled = classTypesInUse();
+	for (let i = 0; i < 3; i += 1) evalAndDrop();
+	assert classTypesInUse() == settled, `three dropped evaluations kept ${classTypesInUse() - settled} class types`;
+	removeAll(dir);
 }
 
 test "saveProgram returns a type error as a diagnostic and writes nothing" {

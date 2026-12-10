@@ -1352,6 +1352,10 @@ export function classTypeAt(index: int64): RaiserClassType {
 	return classTypes[index as number];
 }
 
+export function classTypesInUse(): int32 {
+	return classTypes.length as int32;
+}
+
 export const RAISER_NO_CLASS: RaiserClassType = createClassType("", -1, [], [], []);
 
 export interface RaiserObjectData {
