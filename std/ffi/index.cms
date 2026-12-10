@@ -67,6 +67,10 @@ export class VecBox<T> {
 	items: Vec<T> = [];
 }
 
-export function view<T>(this h: Handle<VecBox<T>>, f: (v: Span<T>) => void): void {
+export function view<T>(this h: Handle<VecBox<T>>, f: (v: Readonly<Span<T>>) => void): void {
 	f(h.value().items);
+}
+
+export function set<T>(this h: Handle<VecBox<T>>, i: int32, x: T): void {
+	h.value().items[i] = x;
 }

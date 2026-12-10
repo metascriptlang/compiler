@@ -6,8 +6,8 @@ import { makeBuf, sumBuf } from "./handleViewOpenWasm";
 
 const h = makeBuf(4);
 try {
-	h.view((v: Span<float32>): void => {
-		v[0] = sumBuf(h) as float32;
+	h.view((v: Readonly<Span<float32>>): void => {
+		console.log(`${v.length + sumBuf(h)}`);
 	});
 } catch (e) {
 	console.log(e.message);

@@ -44,7 +44,12 @@ export class VecBox<T> {
 	items: Vec<T> = [];
 }
 
-export function view<T>(this h: Handle<VecBox<T>>, f: (v: Span<T>) => void): void {
+export function view<T>(this h: Handle<VecBox<T>>, f: (v: Readonly<Span<T>>) => void): void {
 	@emit(`if (typeof ${h}.ptr === "object" && ${h}.ptr !== null && ${h}.ptr[Symbol.for("msb.ref")] === true) { ${h}.ptr.view(${f}); return; }`);
 	f((h.ptr as VecBox<T>).items);
+}
+
+export function set<T>(this h: Handle<VecBox<T>>, i: int32, x: T): void {
+	@emit(`if (typeof ${h}.ptr === "object" && ${h}.ptr !== null && ${h}.ptr[Symbol.for("msb.ref")] === true) { ${h}.ptr.set(${i}, ${x}); return; }`);
+	(h.ptr as VecBox<T>).items[i] = x;
 }
