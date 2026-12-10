@@ -2268,8 +2268,21 @@ tools_nodes() {
   [ "$native" -eq 0 ] || { tool_node "tools/bundler-plugin/test.test.mjs: self-test"; tool_node "tools/bundler-plugin/test.mjs: check"; }
 }
 
+# a lane node that fails prints its whole log, then `error: lane <name>: ...`, and makes no `lanes` directory: failed_lane_logs
+# OUTPUT DIR writes each such log to DIR/<name>.log, the file graph_lane_log reads
+failed_lane_logs() {
+  awk -v dir="$2" '
+    index($0, "error: lane ") == 1 {
+      rest = substr($0, 13); c = index(rest, ": ")
+      if (c > 1) { f = dir "/" substr(rest, 1, c - 1) ".log"; printf "%s", held > f; close(f) }
+      held = ""; next
+    }
+    { held = held $0 "\n" }
+  ' <<<"$1"
+}
+
 run_lane_through_graph() {
-  local lane=$1 run=${2:-$GRAPH_RUN} out dir nodes=$1
+  local lane=$1 out dir nodes=$1 red f seen rc
   local -a more=()
   case "$lane" in
     build) more=("-DcandidateLto=1") ;;
@@ -2287,8 +2300,18 @@ run_lane_through_graph() {
     crypto) [ "$release" -eq 0 ] || more=("-DcryptoSlow=1") ;;
   esac
   case "$lane" in suite|tests.*) more+=("--summary=all") ;; esac
-  out=$(env -u NO_COLOR -u FORCE_COLOR "$BUILDER" build --colors=off "-Dlanes=$nodes" "-Dsubject=$CAND" "-DlaneLimit=$LANE_LIMIT" "-DlaneRun=$run" "-DtestMode=$(test_mode)" ${more[@]+"${more[@]}"} lanes 2>&1) \
-    || { printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s failed\n' "$lane"; return 1; }
+  out=$(env -u NO_COLOR -u FORCE_COLOR "$BUILDER" build --colors=off "-Dlanes=$nodes" "-Dsubject=$CAND" "-DlaneLimit=$LANE_LIMIT" "-DtestMode=$(test_mode)" ${more[@]+"${more[@]}"} lanes 2>&1) || {
+    red=$(mktemp -d) || return 1
+    failed_lane_logs "$out" "$red"
+    seen=0
+    for f in "$red/$lane.log" "$red/$lane".*.log; do [ ! -f "$f" ] || seen=1; done
+    if [ "$seen" -eq 1 ]; then
+      graph_lane_log "$red" "$lane"; rc=$?
+      rm -rf "$red"
+      [ "$rc" -eq 0 ] || return "$rc"
+    else rm -rf "$red"; fi
+    printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s failed\n' "$lane"; return 1
+  }
   dir=$(printf '%s\n' "$out" | sed -n 's/^.*Built lanes → //p' | tail -1)
   [ -n "$dir" ] && [ -d "$dir" ] || { printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s named no log directory\n' "$lane"; return 1; }
   graph_dir=$dir
@@ -2305,11 +2328,10 @@ test_node() {
 }
 
 test_one_through_graph() {
-  local f=$2 part=$3 node run=$GRAPH_RUN rc; shift 3
+  local f=$2 part=$3 node rc; shift 3
   node=$(test_node "$f" "$@")
-  [ ! -e "$part.rc" ] || run=$GRAPH_RUN.again
   printf 'gate: test job=%s %s node=%s\n' "${part##*/}" "$*" "$node" >"$part"
-  run_lane_through_graph "$node" "$run" >>"$part" 2>&1
+  run_lane_through_graph "$node" >>"$part" 2>&1
   rc=$?
   case $rc in 137|143) echo "(exit $rc)" >>"$part" ;; esac
   echo $rc >"$part.rc"
@@ -2330,13 +2352,13 @@ graph_lane_self_test() (
   printf 'tools\tbuild.ms\ntools\ttools/build/removed.ms\n' >"$d/why"
   got=$(tools_nodes)
   [ "$got" = tools.buildGraph ] || { printf 'FAIL graph lanes: graph edits select its contract tests once: %s\n' "$got"; bad=1; }
-  run_lane_through_graph() { printf 'ran %s as %s\n' "$1" "$2"; return 143; }
-  GRAPH_RUN=7 test_one_through_graph cand src/test/c/index.ms "$d/c.part" --tests-in-dir --tests-shard=0/3
+  run_lane_through_graph() { printf 'ran %s with %s argument(s)\n' "$1" "$#"; return 143; }
+  test_one_through_graph cand src/test/c/index.ms "$d/c.part" --tests-in-dir --tests-shard=0/3
   got=$(cat "$d/c.part" "$d/c.part.rc" | tr '\n' '|')
-  [ "$got" = "gate: test job=c.part --tests-in-dir --tests-shard=0/3 node=tests.c0|ran tests.c0 as 7|(exit 143)|143|" ] \
+  [ "$got" = "gate: test job=c.part --tests-in-dir --tests-shard=0/3 node=tests.c0|ran tests.c0 with 1 argument(s)|(exit 143)|143|" ] \
     || { printf 'FAIL graph lanes: a test job killed through the graph: %s\n' "$got"; bad=1; }
-  GRAPH_RUN=7 test_one_through_graph cand src/test/c/index.ms "$d/c.part" --tests-in-dir --tests-shard=0/3
-  grep -qx 'ran tests.c0 as 7.again' "$d/c.part" || { printf 'FAIL graph lanes: the second run of a killed test job reads the log of the first: %s\n' "$(sed -n 2p "$d/c.part")"; bad=1; }
+  test_one_through_graph cand src/test/c/index.ms "$d/c.part" --tests-in-dir --tests-shard=0/3
+  grep -qx 'ran tests.c0 with 1 argument(s)' "$d/c.part" || { printf 'FAIL graph lanes: the second run of a killed test job is a plain run of its node: %s\n' "$(sed -n 2p "$d/c.part")"; bad=1; }
   rm -f "$d"/c.part*
   through_graph lsp && through_graph boundary && ! through_graph ls && ! through_graph suite \
     || { printf 'FAIL graph lanes: lsp and boundary are named, ls and suite are not\n'; bad=1; }
@@ -2361,6 +2383,12 @@ graph_lane_self_test() (
   got=$(graph_lane_log "$d" cache); rc=$?
   [ "$rc" -eq 1 ] && [ "$got" = "graph: the build wrote no log of lane cache in $d" ] \
     || { printf 'FAIL graph lanes: no log at all: rc=%s out "%s"\n' "$rc" "$got"; bad=1; }
+  mkdir "$d/red"
+  failed_lane_logs "$(printf 'noise\nFAIL one: broke\n\nSECS=2\nRC=2\nEND\nerror: lane guard.1: bash -c x exited with 2, expected 0\nboom\n\nSECS=4\nRC=139\nEND\nerror: lane guard.2: bash -c y exited with 139, expected 0\nBuild Summary: 1/3')" "$d/red"
+  got=$(graph_lane_log "$d/red" guard); rc=$?
+  [ "$rc" -eq 139 ] && [ "$got" = "$(printf 'noise\nFAIL one: broke\n\nboom\n\nFAIL guard shard 2/2: exit 139 with no named failure')" ] \
+    || { printf 'FAIL graph lanes: the logs of two failed nodes in a build output: rc=%s out "%s"\n' "$rc" "$got"; bad=1; }
+  [ ! -e "$d/red/guard.3.log" ] && [ "$(ls "$d/red" | wc -l)" -eq 2 ] || { printf 'FAIL graph lanes: a failed node log is written per node name and the build summary after the last is no log\n'; bad=1; }
   rm -rf "$d"
   return $bad
 )

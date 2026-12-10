@@ -10,6 +10,7 @@ import {
 } from "std/fs";
 import { resolve } from "std/fs/path";
 import { cwd, env, execFileCapture, pid, ProcessError } from "std/process";
+import { failedBuildLog, failedLaneLogs } from "../gate/drive";
 import { builtDirectory, laneLog } from "../gate/lanes";
 
 const COMPILER = resolve(env.get("MSC") ?? "msc", cwd());
@@ -405,4 +406,74 @@ test "a tier named slow is in slowTests and not in tests" {
 		const reran = tierRuns(dir).filter((run: string): boolean => !before.includes(run)).map(tierName).sort().join(",");
 		assert reran == expected, `${target} ran ${reran}, not ${expected}`;
 	}
+}
+
+const LANE_FIXTURE = `
+import { writeFiles } from "std/build";
+import { lane, lanes as laneLogs } from "../../tools/build/laneGraph";
+
+export const lanes = laneLogs;
+export const unused = writeFiles();
+lane("green", ["bash", "-c", 'echo ran >> ran.green; echo fine'], {}, []);
+lane("red", ["bash", "-c", 'echo ran >> ran.red; echo "FAIL x: broke"; exit 3'], {}, []);
+lane("slow", ["bash", "-c", 'echo ran >> ran.slow; sleep 30'], {}, []);
+`;
+
+function prepareLanes(name: string): string {
+	const dir = `${cwd()}/out/graph test ${pid} ${name}`;
+	if (!ensureDir(dir).ok || !writeFile(`${dir}/build.ms`, LANE_FIXTURE).ok) {
+		throw new Error(`cannot create lane fixture in ${dir}`);
+	}
+	return dir;
+}
+
+function ranTimes(dir: string, lane: string): number {
+	const marks = readFile(`${dir}/ran.${lane}`);
+	return marks.ok ? marks.value.split("\n").filter((line: string): boolean => line != "").length : 0;
+}
+
+test "a red lane node fails its build and reruns, the green one beside it is reused" {
+	const dir = prepareLanes("red lane");
+	defer removeAll(dir);
+	const options = ["-Dlanes=green,red", "lanes"];
+	const first = build(options, dir);
+	assert !first.ok, "a lane that exits 3 was stored as a success";
+	const text = diagnostic(first.error);
+	assert builtDirectory(text) == null, text;
+	assert failedLaneLogs(text).map((log: { name: string; text: string }): string => log.name).join(",") == "red", text;
+	const red = failedBuildLog("red", text);
+	assert red != null && red.rc == 3 && red.text.includes("FAIL x: broke"), text;
+	assert failedBuildLog("green", text) == null, text;
+	assert !build(options, dir).ok;
+	assert ranTimes(dir, "red") == 2, `the red lane ran ${ranTimes(dir, "red")} time(s) in two builds`;
+	assert ranTimes(dir, "green") == 1, `the green lane ran ${ranTimes(dir, "green")} time(s) in two builds`;
+	const alone = build(["-Dlanes=green", "lanes"], dir);
+	assert alone.ok, alone.ok ? "" : diagnostic(alone.error);
+	const built = builtDirectory(alone.value);
+	assert built != null && ranTimes(dir, "green") == 1, `green alone ran again: ${alone.value}`;
+	const kept = laneLog("green", ["green.log"], (file: string): string | null => {
+		const body = readFile(`${built}/${file}`);
+		return body.ok ? body.value : null;
+	});
+	assert kept.rc == 0 && kept.text.trim() == "fine", kept.text;
+}
+
+test "a lane killed at its limit fails its node, with its trailer in the build output, and runs again" {
+	const dir = prepareLanes("slow lane");
+	defer removeAll(dir);
+	const options = ["-Dlanes=slow", "-DlaneLimit=1", "lanes"];
+	const first = build(options, dir);
+	assert !first.ok;
+	const killed = failedBuildLog("slow", diagnostic(first.error));
+	assert killed != null && killed.rc == 137 && killed.text.includes("TIMEOUT after 1s"), diagnostic(first.error);
+	assert !build(options, dir).ok && ranTimes(dir, "slow") == 2;
+}
+
+test "a gate lane node carries no run name and a rerun keeps its own" {
+	const lane = dryRun(["-Dlanes=lsp", "-DlaneRun=7"]);
+	assert lane.ok, lane.ok ? "" : diagnostic(lane.error);
+	assert !lane.value.includes("LANE_RUN="), lane.value;
+	const rerun = build(["--dry-run", "-Drerun=tsan=prog2", "-DrerunCount=1", "-DlaneRun=7", "reruns"], cwd());
+	assert rerun.ok, rerun.ok ? "" : diagnostic(rerun.error);
+	assert rerun.value.includes("LANE_RUN=7"), rerun.value;
 }
