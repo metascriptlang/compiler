@@ -332,9 +332,8 @@ export function unboxFnNameForType(raw: Type | null): string {
 	};
 }
 
-// Typed future readers — msFutureReadT reads the typed inline value from
-// the future struct (msFuture_T.value). All futures use typed inline
-// storage; no boxed path exists.
+// The typed future reader (msFutureRead<T>, a std routine) reads the inline value
+// of msFuture_T; all futures use typed inline storage, no boxed path exists.
 export function typedFutureReadFn(raw: Type | null): string {
 	const t = futureRepr(raw);
 	if (t == null) return "";
