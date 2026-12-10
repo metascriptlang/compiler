@@ -1923,4 +1923,49 @@ when (!c) {
 
 	@compilerFunc
 	extern function msFutureTakeRaw(fp: Ptr<void>): Ptr<void>;
+
+	@compilerFunc @throws
+	extern function msAwaitSlotResult(slot: Ptr<void>): Ptr<void> from "msAwaitSlotResult";
+
+	@compilerFunc @throws
+	extern function msFutureCheckErr(fut: Ptr<void>): boolean from "msFutureCheckErr";
+
+	@compilerFunc
+	extern function msBoxDouble(v: float64): Ptr<void>;
+
+	@compilerFunc
+	extern function msBoxInt32(v: int32): Ptr<void>;
+
+	@compilerFunc
+	extern function msBoxInt64(v: int64): Ptr<void>;
+
+	@compilerFunc
+	extern function msBoxBool(v: boolean): Ptr<void>;
+
+	@compilerFunc
+	extern function msUnboxDouble(p: Ptr<void>): float64;
+
+	@compilerFunc
+	extern function msUnboxInt32(p: Ptr<void>): int32;
+
+	@compilerFunc
+	extern function msUnboxInt64(p: Ptr<void>): int64;
+
+	@compilerFunc
+	extern function msUnboxBool(p: Ptr<void>): boolean;
+
+	@compilerFunc
+	extern function msFutureFinished(fp: Ptr<void>): boolean;
+
+	@compilerFunc
+	extern function msSpawnCheckCancel(g: Ptr<void>): boolean;
+
+	@compilerFunc
+	extern function msAwaitGroupResult(g: Ptr<void>, slot: int32): Ptr<void>;
+
+	@compilerFunc
+	extern function msAwaitGroupSetDoneFut(g: Ptr<void>, fut: Ptr<void>): void;
+
+	@compilerFunc
+	extern function msAwaitGroupTimedOut(g: Ptr<void>): boolean;
 }
