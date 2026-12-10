@@ -470,8 +470,15 @@ Ask the owner before porting.
   real heap; the receive side, the batches and the remote send's slow path (`msHeapReceive`, `msHeapPostBatches`,
   `msHeapDropBatches`, `msHeapSendFreeSlow`) and a small chunk's relist and its note in the emptied list (`msHeapRelistSmall`,
   `msHeapNoteEmptied`) are in `std/core/system/heap/regionIndex.cms` beside the region index and the
-  big-chunk path (measured 2026-12-08 on rtx: the ten allocator guards, 21 cells, green; the pair cells at 4080 and 65536 stay
-  1.19x (`--lto=off`) and 1.15x (thin) of the C, as before this step; `SendFree` stays C until the hot path moves).
+  big-chunk path, and so are the thread's region (thread-local storage by value, its handle in `regionHandle`, moved to and
+  from a pooled handle at acquire and release), the take paths (`msHeapRegionAlloc`, `msHeapRegionCalloc`,
+  `msHeapRegionAlloc0`, `msHeapRegionTakeTracked`), the free path (`msHeapRegionFree`, spelled `msHeapAlloc` and so on by
+  the macros in `allocator.h` unless the build is over malloc) and the remote send. Kept in C: the pool of retired handles
+  with its lock (`msHeapPoolPop`, `msHeapPoolPush`), the thread-exit entries (`msHeapThreadRelease`, `msHeapThreadFlush`), the
+  idle return and its clock turns, resize and the kept huge pages. Measured 2026-12-08 on rtx (gdb stepi, alloc then free of
+  one block, new against the C): 16 bytes 87 against 87 instructions (`--lto=off`) and 76 against 72 (thin); 4080 and 65536
+  bytes 493 against 502 and 481 against 485, two calls both (`msHeapAlloc`, `msHeapSplit`); the ten allocator guards, 21 cells,
+  are identical to the C's. The timed A/B of 31 rounds is not run for this tree.
 - `iter-fusion`: `core/array.c`, `array.h`, `checkedArith.h`.
 - `std-crypto-ms`: `runtime/crypto/*` (4 files, 308 lines: `cpuFeatures.h` 173, `pureHw.h` 18, `ctValidation.h` 18,
   `randomFill.h` 99, `wc -l` 2026-12-08): `std/crypto/pure/hw.cms` compiles `pureHw.h` with the `cpuFeatures.h` it
