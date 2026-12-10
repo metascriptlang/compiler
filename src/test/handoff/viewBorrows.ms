@@ -319,3 +319,16 @@ test "a view argument stays legal where a later argument resizes another array" 
 		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
 	}
 }
+
+test "a view argument stays legal where a later argument replaces the array it reads" {
+	const replace = "let g: int32[] = [1, 2, 3];\nfunction reset(): int32 { g = [7, 8, 9]; return 0; }\n";
+	const put = replace + "function put(s: Span<int32>, n: int32): void { s[0] = n; }\nput(g, reset());";
+	const look = replace + "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\nlook(g, reset());";
+	const grows = "let g: int32[] = [1];\nfunction grow(): int32 { g.push(0); return 0; }\nfunction put(s: Span<int32>, n: int32): void { s[0] = n; }\nput(g, grow());";
+	for (const source of [put, look]) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+	assert bothRefuse(grows, "a later argument calls 'grow'") == "", grows;
+}
