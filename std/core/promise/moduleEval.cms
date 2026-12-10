@@ -93,6 +93,7 @@ function indexOf(m: Ptr<ModuleRecord>): int32 {
 
 @exportName("msModuleTableRegister")
 function tableRegister(records: Ptr<void>, count: int32): void {
+	if (gRecords as Ptr<void> == records) return;
 	gRecords = records as Ptr<ModuleRecord>;
 	gRecordCount = count;
 	gRanOrder = msMemAllocN0(count as uint64, 4) as Ptr<int32>;
