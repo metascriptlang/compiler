@@ -461,7 +461,6 @@ export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM 
 	const sched: RaiserSched = { strands, futures, timers, hostHeld: [] as int64[], nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	const safePoints: number[] = [];
 	const vm: RaiserVM = { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, sinkOnly: false, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), nowHost: null, nowHostBy: 0, restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
-	counts.edges = futureEdges(vm);
 	return vm;
 }
 
@@ -5352,14 +5351,21 @@ function vmOwnedCycle(vm: RaiserVM, names: string): void {
 }
 
 function vmCondemnCycles(vm: RaiserVM): void {
-	orcCollect(vm.arrayHeap, vm.objectHeap, (h: int64): void => {
-		if (handleHeapKind(h) == RaiserHeapKind.Future) {
-			vmCollectedFuture(vm, h);
-			return;
-		}
-		vmBeginsDying(vm, h);
-		vm.dropped.push(h);
-	}, (names: string): void => { vmOwnedCycle(vm, names); });
+	const counts = vm.arrayHeap.futures;
+	const outer = counts != null ? counts.edges : null;
+	if (counts != null) counts.edges = futureEdges(vm);
+	try {
+		orcCollect(vm.arrayHeap, vm.objectHeap, (h: int64): void => {
+			if (handleHeapKind(h) == RaiserHeapKind.Future) {
+				vmCollectedFuture(vm, h);
+				return;
+			}
+			vmBeginsDying(vm, h);
+			vm.dropped.push(h);
+		}, (names: string): void => { vmOwnedCycle(vm, names); });
+	} finally {
+		if (counts != null) counts.edges = outer;
+	}
 }
 
 function vmDestroyFn(vm: RaiserVM, handle: int64): int32 {
