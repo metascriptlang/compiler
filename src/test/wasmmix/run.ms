@@ -22,13 +22,14 @@
 //
 //   MSC=./msc msc run src/test/wasmmix/run.ms
 //   WASMMIX_ONLY=scalars,callback  # select programs
+//   WASMMIX_SHARD=<index>/<count>  # run every count-th program from index, so shards run at once
 //   WASMMIX_MODE=release|danger    # build and run every msc call with that flag (default dev).
 //                                    Outside dev: no ledger hook, no @mixed-stderr or leak
 //                                    check, no MSB_LEAKS= foreign lines (dev-only diagnostics),
 //                                    and the " created at <file>:<line>" site is stripped from
 //                                    every output before comparing
 //
-// Columns: c = `msc run`; js = `build --target=js --wasm-placement=off` then
+// Columns: c = `build` into out/wasmmix/<name>/c/ then the binary; js = `build --target=js --wasm-placement=off` then
 // node; mixed = `build --target=js` then node, and the build must write
 // <stem>.wasm.mjs and <stem>.wasm beside the bundle, so a compiler that
 // ignores `@wasm` is red; tree = `run --target=js` (the ES module tree), which
@@ -122,6 +123,14 @@ function runProcess(label: string, path: string, args: string[]): Column {
 		);
 	}
 	return { name: label, ok: true, out: r.output, err: r.errorOutput, detail: "" };
+}
+
+function buildAndRunC(entry: string, dir: string): Column {
+	ensureDir(dir);
+	const bin = dir + "app";
+	const built = runProcess("c", MSC, ["build", entry, "--output=" + bin]);
+	if (!built.ok) return built;
+	return runProcess("c", platform == "windows" ? bin + ".exe" : bin, []);
 }
 
 function buildAndRun(
@@ -338,7 +347,7 @@ function runProgram(name: string): boolean {
 	}
 	const cols: Column[] = [];
 	if (spec.columns.includes("c")) {
-		cols.push(runProcess("c", MSC, ["run", entry]));
+		cols.push(buildAndRunC(entry, dir + "c/"));
 	}
 	if (spec.columns.includes("js")) {
 		cols.push(
@@ -416,7 +425,18 @@ function selectedPrograms(): string[] {
 		if (wanted.length > 0 && !wanted.includes(name)) continue;
 		names.push(name);
 	}
-	return names;
+	names.sort();
+	const mine: string[] = [];
+	for (let i: int32 = SHARD_INDEX; i < names.length; i += SHARD_COUNT) mine.push(names[i]);
+	return mine;
+}
+
+const SHARD = (env.get("WASMMIX_SHARD") == "" ? "0/1" : env.get("WASMMIX_SHARD")).split("/");
+const SHARD_INDEX = SHARD[0].parseInt() as int32;
+const SHARD_COUNT = SHARD.length == 2 ? SHARD[1].parseInt() as int32 : 0;
+if (SHARD_COUNT < 1 || SHARD_INDEX < 0 || SHARD_INDEX >= SHARD_COUNT) {
+	say(`wasmmix: WASMMIX_SHARD must be <index>/<count> with 0 <= index < count, got '${env.get("WASMMIX_SHARD")}'`);
+	exit(2);
 }
 
 say(`wasmmix: compiler ${MSC}, mode ${MODE}`);
