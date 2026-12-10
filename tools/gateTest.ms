@@ -424,14 +424,19 @@ const fromGit = inPicked(tool, ["lanes", "--base=HEAD"]);
 record("gate lanes picks the same from a file of changed paths as from git",
 	"the same lines, with a build lane",
 	fromGit == inPicked(tool, ["lanes", "--base=HEAD", `--paths=${root}/picked.paths`]) ? `the same lines, ${fromGit.includes("gate: build <- ") ? "with" : "without"} a build lane` : fromGit);
-inPicked("bash", ["-c", "git add -A && " + commit + " -m lexer && mkdir -p tools/gate && printf '# slow\\n\\nsrc/checker/flow.ms > one\\nsrc/checker/flow.ms > two\\nsrc/compiler/cache.ms > three\\n' >tools/gate/suiteSlow.txt && git add -A && "
-	+ commit + " -m list && echo s >src/checker/flow.ms && echo s >src/lexer/b.ms"]);
+inPicked("bash", ["-c", "git add -A && " + commit + " -m lexer && mkdir -p tools/gate && printf '# slow\\n\\nsrc/checker/flow.ms > one\\nsrc/checker/flow.ms > two\\nsrc/compiler/cache.ms > three\\n' >tools/gate/suiteSlow.txt && echo msc >>.gitignore && git add -A && "
+	+ commit + " -m list && echo s >src/checker/flow.ms && echo s >src/lexer/b.ms && printf '#!/bin/sh\\necho \"  --tests-skip-from=<file>  test: without\"\\n' >msc && chmod +x msc"]);
 const suiteSaid = inPicked("bash", [gateSh, "--dry-run", "--base", "HEAD"]).split("|").filter((line: string): boolean => line.startsWith("gate: suite ")).join("|");
 record("a land's suite leaves out its listed slow tests in both, a module's run when the change edits it, and a flag runs it whole",
 	["the same lines", "the same lines", "the same lines", "the same lines", "the same lines",
 		"gate: suite <- src/checker/flow.ms, src/lexer/b.ms|gate: suite skips its 1 slow tests (tools/gate/suiteSlow.txt); a module's run when the change edits it, with --with suite or in the full gate|gate: suite runs the slow tests of src/checker/flow.ms <- src/checker/flow.ms"].join("|"),
-	[picks(["--base", "HEAD"], ["--base=HEAD"]), picks(["--base", "slice"], ["--base=slice"]), picks(["--with", "suite", "--base", "HEAD"], ["--with=suite", "--base=HEAD"]),
-		picks(["--full", "--base", "HEAD"], ["--full", "--base=HEAD"]), picks(["--release", "--base", "HEAD"], ["--release", "--base=HEAD"]), suiteSaid].join("|"));
+	[picks(["--base", "HEAD"], ["--base=HEAD", "--builder-skips=1"]), picks(["--base", "slice"], ["--base=slice", "--builder-skips=1"]), picks(["--with", "suite", "--base", "HEAD"], ["--with=suite", "--base=HEAD", "--builder-skips=1"]),
+		picks(["--full", "--base", "HEAD"], ["--full", "--base=HEAD", "--builder-skips=1"]), picks(["--release", "--base", "HEAD"], ["--release", "--base=HEAD", "--builder-skips=1"]), suiteSaid].join("|"));
+inPicked("bash", ["-c", "printf '#!/bin/sh\\necho \"  --tests-in-dir  test: only\"\\n' >msc"]);
+const suiteSaidOld = inPicked("bash", [gateSh, "--dry-run", "--base", "HEAD"]).split("|").filter((line: string): boolean => line.startsWith("gate: suite runs") || line.startsWith("gate: suite skips")).join("|");
+record("a builder whose --help does not name --tests-skip-from runs the suite whole in both, and a flag is named before it",
+	"the same lines|the same lines|gate: suite runs whole <- the builder predates --tests-skip-from",
+	[picks(["--base", "HEAD"], ["--base=HEAD", "--builder-skips=0"]), picks(["--full", "--base", "HEAD"], ["--full", "--base=HEAD", "--builder-skips=0"]), suiteSaidOld].join("|"));
 inPicked("bash", ["-c", "echo 'src/checker/flow.ms nothing' >tools/gate/suiteSlow.txt"]);
 record("a list entry that is not '<module> > <test name>' stops both before any lane",
 	"the same lines, and no build lane: gate: tools/gate/suiteSlow.txt: 'src/checker/flow.ms nothing' is not '<module> > <test name>'|exit 2",
@@ -481,20 +486,22 @@ record("the tiers a land gate keeps, with a tier whole or only its core, are tho
 	"9 rows|the same rows", `${scopeBySh.length - 1} rows|${firstDifference(scopeBySh, scopeByMs.concat([""]))}`);
 const suiteList = ["src/a.ms > one", "src/a.ms > two > three", "src/b.ms > slow"];
 const suitePaths: string[][] = [["src/x.ms", "src/a.md"], ["src/a.ms"], ["src/b.ms", "src/a.ms", "docs/a.md"]];
-const suiteBySh = shFunctions(["INERT", "SUITE_SLOW", "whole_flag", "suite_slow_entries", "suite_edited", "suite_skips"],
+const suiteBySh = shFunctions(["INERT", "SUITE_SLOW", "whole_flag", "suite_whole", "suite_slow_entries", "suite_edited", "suite_skips"],
 	`TOP=${root}/suite; mkdir -p $TOP/tools/gate; printf '# h\\n\\n%s\\n' ${suiteList.map((entry: string): string => `'${entry}'`).join(" ")} >$TOP/$SUITE_SLOW; lanes_arg=""; release=0; record=0; `
-	+ `for with_arg in "" suite; do for full in 0 1; do for paths in ${suitePaths.map((paths: string[]): string => `$'${paths.join("\\n")}'`).join(" ")}; do echo "$(suite_skips | paste -sd, -)#$(suite_edited | paste -sd, -)#$(whole_flag suite)"; done; done; done`);
+	+ `for suite_option in 1 0; do for with_arg in "" suite; do for full in 0 1; do for paths in ${suitePaths.map((paths: string[]): string => `$'${paths.join("\\n")}'`).join(" ")}; do echo "$(suite_skips | paste -sd, -)#$(suite_edited | paste -sd, -)#$(suite_whole)"; done; done; done; done`);
 const suiteByMs: string[] = [];
-for (const added of [[], ["suite"]]) {
-	for (const full of [false, true]) {
-		for (const paths of suitePaths) {
-			const scope = suiteScope(suiteList, paths, { release: false, record: false, full, lanes: [], added, programs: [] });
-			suiteByMs.push(`${scope.skips.join(",")}#${scope.edited.join(",")}#${scope.whole}`);
+for (const builderSkips of [true, false]) {
+	for (const added of [[], ["suite"]]) {
+		for (const full of [false, true]) {
+			for (const paths of suitePaths) {
+				const scope = suiteScope(suiteList, paths, { release: false, record: false, full, lanes: [], added, programs: [] }, builderSkips);
+				suiteByMs.push(`${scope.skips.join(",")}#${scope.edited.join(",")}#${scope.whole}`);
+			}
 		}
 	}
 }
 record("the tests a land's suite leaves out, and the modules whose slow tests it runs, are those of tools/gate.sh",
-	"12 rows|the same rows", `${suiteBySh.length - 1} rows|${firstDifference(suiteBySh, suiteByMs.concat([""]))}`);
+	"24 rows|the same rows", `${suiteBySh.length - 1} rows|${firstDifference(suiteBySh, suiteByMs.concat([""]))}`);
 const tierListsBySh = shFunctions(["SLOW_TIERS", "CORE_TIERS", "full_tier", "TIERS", "optional_tiers"], "echo $SLOW_TIERS; echo $CORE_TIERS; optional_tiers | paste -sd' ' -");
 record("the slow, core and optional tiers are those tools/gate.sh lists",
 	[SLOW_TIERS.join(" "), CORE_TIERS.join(" "), optionalTiers().join(" ")].join("|"), tierListsBySh.slice(0, 3).join("|"));
