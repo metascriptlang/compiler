@@ -184,7 +184,7 @@ test('packed ESM root and subpath retain the complete JS/type graph and shared n
   const archive = join(staging, archiveName);
   assert.equal(receipt.integrity, 'sha512-' +
     createHash('sha512').update(readFileSync(archive)).digest('base64'));
-  const listing = command('tar', ['-tzf', archive], { cwd: work }).stdout;
+  const listing = command('tar', ['-tzf', archiveName], { cwd: staging }).stdout;
   writeFileSync(join(work, 'tar-list.txt'), listing);
   const tarFiles = listing.trim().split(/\r?\n/).filter(name => !name.endsWith('/')).sort();
   assert.deepEqual(tarFiles, expectedFiles.map(name => 'package/' + name).sort());
