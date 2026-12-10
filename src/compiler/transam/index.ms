@@ -3530,9 +3530,9 @@ test "a read inside a check binds a module the check imports and not one outside
 	enterCheckProbes(db.absent);
 	db.checkInProgress.add(lib);
 	_checkingDb = db;
-	lookupModuleCtx(main);
+	makeModuleCurrent(main);
 	const outside = db.bound.get(main) == null;
-	lookupModuleCtx(dep);
+	makeModuleCurrent(dep);
 	const imported = db.bound.get(dep) != null;
 	_checkingDb = null;
 	db.checkInProgress.delete(lib);
