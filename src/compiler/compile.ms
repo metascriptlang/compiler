@@ -7182,8 +7182,9 @@ function linkStorable(opts: CliOptions, outBinary: string, hcr: boolean): boolea
 	return pdbLinkArg(opts.mode, opts.targetOs, opts.ccCompiler, outBinary) == "" && dsymutilArgv(opts.mode, opts.targetOs, opts.ccCompiler, "", outBinary).length == 0;
 }
 
-export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: RaiserPrintSink, auditLedger: boolean = true, restrictedSource: string = "", hostTurns: boolean = false, selfCommand: string[] | null = null): RaiserContext {
+export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: RaiserPrintSink, auditLedger: boolean = true, restrictedSource: string = "", hostTurns: boolean = false, selfCommand: string[] | null = null, sinkOnly: boolean = false): RaiserContext {
 	const ctx = createRaiserContext(false);
+	ctx.sinkOnly = sinkOnly;
 	ctx.auditLedger = auditLedger;
 	ctx.hostTurns = hostTurns;
 	ctx.restrictedSource = restrictedSource;

@@ -26,6 +26,7 @@ export interface RaiserContext {
 	programArgv: string[] | null;   // the program's `argv`; null leaves the host's own argv visible
 	selfCommand: string[] | null;   // the command that starts the program again; null when the run has none
 	printSink: RaiserPrintSink | null;
+	sinkOnly: boolean;   // the VM's `sinkOnly`
 	vm: RaiserVM | null;   // the VM of the last execute, kept so a host can call into it
 	restrictedSource: string;   // non-empty: the whole run may call only pure and file-read hosts, and errors name this source
 	hostTurns: boolean;   // the embedding host drives the event loop (vm.ms `hostTurns`)
@@ -39,7 +40,7 @@ export function createContext(comptime: boolean = true): RaiserContext {
 	const arrayHeap = createArrayHeap();
 	const objectHeap = createStructHeap();
 	const orphanFailures: string[] = [];
-	return { mod: emptyMod, hasModule: false, lastResult: nilResult, lastOutput: "", arrayHeap, objectHeap, lastError: "", comptime, auditLedger: true, orphanFailures, programArgv: null, selfCommand: null, printSink: null, vm: null, restrictedSource: "", hostTurns: false };
+	return { mod: emptyMod, hasModule: false, lastResult: nilResult, lastOutput: "", arrayHeap, objectHeap, lastError: "", comptime, auditLedger: true, orphanFailures, programArgv: null, selfCommand: null, printSink: null, sinkOnly: false, vm: null, restrictedSource: "", hostTurns: false };
 }
 
 export function load(ctx: RaiserContext, mod: RaiserModule): void {
@@ -54,6 +55,7 @@ export function execute(ctx: RaiserContext): boolean {
 	vm.programArgv = ctx.programArgv;
 	vm.selfCommand = ctx.selfCommand;
 	vm.printSink = ctx.printSink;
+	vm.sinkOnly = ctx.sinkOnly;
 	vm.hostCallsRestricted = ctx.restrictedSource != "";
 	vm.hostPolicySource = ctx.restrictedSource;
 	vm.hostTurns = ctx.hostTurns;

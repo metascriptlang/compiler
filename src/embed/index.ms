@@ -17,7 +17,7 @@ import { ModuleError, ErrorSeverity } from "../module/graph";
 import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
 import { RaiserValue, RaiserValueKind } from "../raiser/value";
-import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
+import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, unboxString, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
 import { HostCapability, HostRoutines, registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps, createHostRoutines, addHostRoutine, activeHostRoutines, setActiveHostRoutines } from "../raiser/hostRegistry";
 import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmNextTimerDueMs, vmDropPendingWork } from "../raiser/vm";
 import { liveCellBlocks } from "../raiser/memory";
@@ -26,6 +26,7 @@ import { setHostRuntimeDir, resolveRuntimeDir } from "../utils/path";
 import { System, machineSystem, activeSystem, setActiveSystem } from "../utils/system";
 import { writeFile, ensureDir, removeAll, exists } from "std/fs";
 import { tmpDir } from "std/os";
+import { writeStderr } from "std/io";
 import { platform } from "std/process";
 import { IoError, notFound } from "std/io/errors";
 import { Buffer } from "std/core/buffer";
@@ -47,6 +48,14 @@ export interface Evaluation {
 	warnings: Diagnostic[];
 }
 
+// The stream a guest line went to: `console.log` writes Out, `console.error` and `console.warn` write Err.
+export enum PrintStream {
+	Out,
+	Err,
+}
+
+export type PrintSink = (text: string, stream: PrintStream) => void;
+
 export interface Interpreter {
 	opts: CliOptions;
 	session: BuildSession;
@@ -56,7 +65,7 @@ export interface Interpreter {
 	routines: HostRoutines;
 	artifact: LoadedArtifact | null;   // the saved program loadProgram or reloadProgram ran last
 	registry: RaiserRegistry | null;   // its symbols, which an in-place reload keeps
-	printSink?: RaiserPrintSink;   // each line the guest prints, as it prints it, in every later call, timer and reload
+	printSink?: PrintSink;   // each line the guest prints, as it prints it, in every later call, timer and reload; while set, no output keeps the line and Err lines leave stderr alone
 }
 
 export interface Reload {
@@ -225,19 +234,27 @@ export function createInterpreter(runtimeRoot: string, searchPaths: string[] = [
 	}
 	setHostRuntimeDir(runtimeRoot);
 	const sandbox = system != null ? readingRuntimeFromMachine(system, [runtimeRoot, resolveRuntimeDir()]) : null;
-	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, routines: createHostRoutines(), artifact: null, registry: null });
-}
-
-function hostPrint(interp: Interpreter, text: string): void {
-	const sink = interp.printSink;
-	if (sink != null) sink(text);
+	return Result.ok(hearingStderr({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, routines: createHostRoutines(), artifact: null, registry: null }));
 }
 
 function printingTo(interp: Interpreter, lines: string[]): RaiserPrintSink {
 	return (text: string): void => {
-		lines.push(text);
-		hostPrint(interp, text);
+		const sink = interp.printSink;
+		if (sink != null) sink(text, PrintStream.Out);
+		else lines.push(text);
 	};
+}
+
+// `console.error` and `console.warn` both reach the host as `msEprintln`.
+function hearingStderr(interp: Interpreter): Interpreter {
+	addHostRoutine(interp.routines, "msEprintln", (args: RaiserValue[]): RaiserValue => {
+		const text = unboxString(args[0]);
+		const sink = interp.printSink;
+		if (sink != null) sink(text, PrintStream.Err);
+		else writeStderr(`${text}\n`);
+		return boxVoid();
+	}, "");
+	return interp;
 }
 
 function errorAt(file: string, message: string): Diagnostic {
@@ -269,7 +286,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	if (compiled == null) return Result.err(diagnostics);
 
 	const lines: string[] = [];
-	const ctx = runRaiser(compiled, [path], printingTo(interp, lines), true, "", true);
+	const ctx = runRaiser(compiled, [path], printingTo(interp, lines), true, "", true, null, true);
 	if (ctx.lastError != "") return Result.err([errorAt(path, `raiser runtime error: ${ctx.lastError}`)]);
 	if (ctx.orphanFailures.length > 0) {
 		const failures: Diagnostic[] = [];
@@ -333,16 +350,19 @@ function startedRun(loaded: LoadedRun): Result<RaiserContext, LoadError> {
 }
 
 // A program `saveProgram` wrote, checked and run as `evalModule` runs one; the host routines it calls must be registered first.
-export function loadProgram(bytes: Uint8Array, system: System | null = null): Result<Interpreter, LoadError> {
+// `printSink` hears what its module bodies print, as `Interpreter.printSink` does later.
+export function loadProgram(bytes: Uint8Array, system: System | null = null, printSink: PrintSink | null = null): Result<Interpreter, LoadError> {
 	ensureHostTableLoaded();
-	const routines = createHostRoutines();
-	return asInterpreter(system, routines, (): Result<Interpreter, LoadError> => {
-		const loaded = runSavedProgram(rawBytes(bytes), ["program"]);
+	const made = hearingStderr({ opts: raiserOptions(), session: createBuildSession(true), run: null, output: [], system, routines: createHostRoutines(), artifact: null, registry: null });
+	if (printSink != null) made.printSink = printSink;
+	return asInterpreter(system, made.routines, (): Result<Interpreter, LoadError> => {
+		const loaded = runSavedProgram(rawBytes(bytes), ["program"], printingTo(made, made.output));
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) return Result.err(run.error);
-		const made: Interpreter = { opts: raiserOptions(), session: createBuildSession(true), run: run.value, output: loaded.value.output, system, routines, artifact: loaded.value.artifact, registry: loaded.value.registry };
-		run.value.vm!.printSink = printingTo(made, made.output);
+		made.run = run.value;
+		made.artifact = loaded.value.artifact;
+		made.registry = loaded.value.registry;
 		return Result.ok(made);
 	});
 }
@@ -352,7 +372,8 @@ export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Re
 	if (interp.artifact == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
 	ensureHostTableLoaded();
 	return asInterpreter(interp.system, interp.routines, (): Result<Reload, LoadError> => {
-		const loaded = rerunSavedProgram(rawBytes(bytes), ["program"], interp.artifact!, (text: string): void => hostPrint(interp, text));
+		const lines: string[] = [];
+		const loaded = rerunSavedProgram(rawBytes(bytes), ["program"], interp.artifact!, printingTo(interp, lines));
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) return Result.err(run.error);
@@ -360,10 +381,10 @@ export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Re
 		const reloaded: string[] = [];
 		for (let i = 0; i < read.ids.length; i += 1) if (read.fresh[i]) reloaded.push(read.ids[i]);
 		interp.run = run.value;
-		interp.output = loaded.value.output;
+		interp.output = lines;
 		interp.artifact = read;
 		interp.registry = loaded.value.registry;
-		return Result.ok({ output: loaded.value.output, reloaded, reset: [] });
+		return Result.ok({ output: lines, reloaded, reset: [] });
 	});
 }
 
@@ -375,11 +396,16 @@ export function reloadProgramInPlace(interp: Interpreter, bytes: Uint8Array): Re
 	if (interp.artifact == null || interp.registry == null || interp.run == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
 	ensureHostTableLoaded();
 	return asInterpreter(interp.system, interp.routines, (): Result<Reload, LoadError> => {
-		const running: LoadedRun = { run: interp.run!, output: interp.output, artifact: interp.artifact!, registry: interp.registry! };
-		const swapped = swapSavedProgram(rawBytes(bytes), running);
+		const running: LoadedRun = { run: interp.run!, artifact: interp.artifact!, registry: interp.registry! };
+		const lines: string[] = [];
+		const toInterp = printingTo(interp, interp.output);
+		const swapped = swapSavedProgram(rawBytes(bytes), running, (text: string): void => {
+			if (interp.printSink == null) lines.push(text);
+			toInterp(text);
+		});
 		if (!swapped.ok) return Result.err(swapped.error);
 		interp.artifact = running.artifact;
-		return Result.ok({ output: swapped.value.output, reloaded: swapped.value.reloaded, reset: swapped.value.reset });
+		return Result.ok({ output: lines, reloaded: swapped.value.reloaded, reset: swapped.value.reset });
 	});
 }
 
@@ -839,7 +865,7 @@ test "a host reads each line its guest prints, in a later call and a timer, and 
 	const interp = testInterpreter();
 	interp.printSink = (text: string): void => { heard.push(text); };
 	const evaluated = evalModule(interp, `${dir}/main.ms`);
-	assert evaluated.ok && evaluated.value.output == "ready\n";
+	assert evaluated.ok && evaluated.value.output == "";
 	const overheard: string[] = [];
 	const bystander = testInterpreter();
 	bystander.printSink = (text: string): void => { overheard.push(text); };
