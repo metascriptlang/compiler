@@ -1,3 +1,5 @@
+import { lessThan } from "./iteratorBase";
+
 function closeSource<T>(it: Iterator<T>): void {
 	if (it.return != null) it.return();
 }
@@ -283,4 +285,268 @@ export function sum(this it: Iterator<int32>): int32 {
 	let total: int32 = 0;
 	for (const x of it) total += x;
 	return total;
+}
+
+export function product(this it: Iterator<number>): number {
+	let total: number = 1;
+	for (const x of it) total *= x;
+	return total;
+}
+
+export function product(this it: Iterator<int32>): int32 {
+	let total: int32 = 1;
+	for (const x of it) total *= x;
+	return total;
+}
+
+export function count<T>(this it: Iterator<T>): number {
+	let n: number = 0;
+	for (const x of it) n += 1;
+	return n;
+}
+
+export function last<T>(this it: Iterator<T>): T | null {
+	let out: T | null = null;
+	for (const x of it) out = x;
+	return out;
+}
+
+export function nth<T>(this it: Iterator<T>, index: number): T | null {
+	const bad = limitError(index);
+	if (bad != null) {
+		closeSource(it);
+		throw bad;
+	}
+	let left = index;
+	for (const x of it) {
+		if (left < 1) return x;
+		left -= 1;
+	}
+	return null;
+}
+
+export function findIndex<T>(this it: Iterator<T>, fn: (x: T, i: number) => boolean): number {
+	let i: number = 0;
+	for (const x of it) {
+		if (fn(x, i)) return i;
+		i += 1;
+	}
+	return -1;
+}
+
+export function findMap<T, U>(this it: Iterator<T>, fn: (x: T, i: number) => U | null): U | null {
+	let i: number = 0;
+	for (const x of it) {
+		const found = fn(x, i);
+		i += 1;
+		if (found != null) return found;
+	}
+	return null;
+}
+
+export function partition<T>(this it: Iterator<T>, fn: (x: T, i: number) => boolean): [T[], T[]] {
+	const yes: T[] = [];
+	const no: T[] = [];
+	let i: number = 0;
+	for (const x of it) {
+		if (fn(x, i)) yes.push(x);
+		else no.push(x);
+		i += 1;
+	}
+	return [yes, no];
+}
+
+export function unzip<A, B>(this it: Iterator<[A, B]>): [A[], B[]] {
+	const left: A[] = [];
+	const right: B[] = [];
+	for (const [a, b] of it) {
+		left.push(a);
+		right.push(b);
+	}
+	return [left, right];
+}
+
+export function maxBy<T>(this it: Iterator<T>, compare: (a: T, b: T) => number): T | null {
+	let best: T | null = null;
+	let first = true;
+	for (const x of it) {
+		if (first) {
+			best = x;
+			first = false;
+		} else {
+			const order = compare(best as T, x);
+			if (order <= 0) best = x;
+		}
+	}
+	return best;
+}
+
+export function minBy<T>(this it: Iterator<T>, compare: (a: T, b: T) => number): T | null {
+	let best: T | null = null;
+	let first = true;
+	for (const x of it) {
+		if (first) {
+			best = x;
+			first = false;
+		} else {
+			const order = compare(best as T, x);
+			if (order > 0) best = x;
+		}
+	}
+	return best;
+}
+
+export function maxByKey<T, K>(this it: Iterator<T>, key: (x: T) => K): T | null {
+	let best: T | null = null;
+	let bestKey: K | null = null;
+	let first = true;
+	for (const x of it) {
+		const k = key(x);
+		if (first || !lessThan(k, bestKey as K)) {
+			best = x;
+			bestKey = k;
+			first = false;
+		}
+	}
+	return best;
+}
+
+export function minByKey<T, K>(this it: Iterator<T>, key: (x: T) => K): T | null {
+	let best: T | null = null;
+	let bestKey: K | null = null;
+	let first = true;
+	for (const x of it) {
+		const k = key(x);
+		if (first || lessThan(k, bestKey as K)) {
+			best = x;
+			bestKey = k;
+			first = false;
+		}
+	}
+	return best;
+}
+
+export function isSorted<T>(this it: Iterator<T>): boolean {
+	let prev: T | null = null;
+	let first = true;
+	for (const x of it) {
+		if (!first && lessThan(x, prev as T)) return false;
+		prev = x;
+		first = false;
+	}
+	return true;
+}
+
+export function eq<T>(this it: Iterator<T>, other: Iterator<T>): boolean {
+	for (const x of it) {
+		const r = other.next();
+		if (r.done) return false;
+		if (x != r.value) {
+			closeSource(other);
+			return false;
+		}
+	}
+	const rest = other.next();
+	if (rest.done) return true;
+	closeSource(other);
+	return false;
+}
+
+export function cmp<T>(this it: Iterator<T>, other: Iterator<T>): number {
+	for (const x of it) {
+		const r = other.next();
+		if (r.done) return 1;
+		if (lessThan(x, r.value)) {
+			closeSource(other);
+			return -1;
+		}
+		if (lessThan(r.value, x)) {
+			closeSource(other);
+			return 1;
+		}
+	}
+	const rest = other.next();
+	if (rest.done) return 0;
+	closeSource(other);
+	return -1;
+}
+
+@iteratorHelper
+export function* takeWhile<T>(this it: Iterator<T>, fn: (x: T, i: number) => boolean): Iterator<T> {
+	let i: number = 0;
+	for (const x of it) {
+		const keep = fn(x, i);
+		i += 1;
+		if (!keep) return;
+		yield x;
+	}
+}
+
+@iteratorHelper
+export function* dropWhile<T>(this it: Iterator<T>, fn: (x: T, i: number) => boolean): Iterator<T> {
+	let i: number = 0;
+	let dropping = true;
+	for (const x of it) {
+		if (dropping) {
+			const skip = fn(x, i);
+			i += 1;
+			if (skip) continue;
+			dropping = false;
+		}
+		yield x;
+	}
+}
+
+@iteratorHelper
+export function* filterMap<T, U>(this it: Iterator<T>, fn: (x: T, i: number) => U | null): Iterator<U> {
+	let i: number = 0;
+	for (const x of it) {
+		const mapped = fn(x, i);
+		i += 1;
+		if (mapped != null) yield mapped;
+	}
+}
+
+@iteratorHelper
+export function* mapWhile<T, U>(this it: Iterator<T>, fn: (x: T, i: number) => U | null): Iterator<U> {
+	let i: number = 0;
+	for (const x of it) {
+		const mapped = fn(x, i);
+		i += 1;
+		if (mapped == null) return;
+		yield mapped;
+	}
+}
+
+@iteratorHelper
+export function* inspect<T>(this it: Iterator<T>, fn: (x: T, i: number) => void): Iterator<T> {
+	let i: number = 0;
+	for (const x of it) {
+		fn(x, i);
+		i += 1;
+		yield x;
+	}
+}
+
+@iteratorHelper
+export function* entries<T>(this it: Iterator<T>): Iterator<[number, T]> {
+	let i: number = 0;
+	for (const x of it) {
+		yield [i, x];
+		i += 1;
+	}
+}
+
+@iteratorHelper
+export function* flat<T>(this it: Iterator<Iterator<T>>): Iterator<T> {
+	for (const inner of it) {
+		for (const y of inner) yield y;
+	}
+}
+
+@iteratorHelper
+export function* flat<T>(this it: Iterator<T[]>): Iterator<T> {
+	for (const inner of it) {
+		for (const y of inner) yield y;
+	}
 }

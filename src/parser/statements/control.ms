@@ -95,6 +95,7 @@ export function parseWhileStmt(state: ParserState): NodeResult {
 		whileCondition: condition,
 		whileBody: try parseBodyOrStmt(state),
 		whileLabel: "",
+		unrollHint: false,
 	}, whileToken));
 }
 
@@ -147,6 +148,7 @@ export function parseForStmt(state: ParserState): NodeResult {
 					forOfPattern: pattern,
 					bindingLocation: makeLoc(forToken.line, forToken.column),
 					forOfLabel: "",
+					unrollHint: false,
 				}, forToken));
 			}
 			if (!isAtEnd(state) && current(state).kind == TokenKind.In) {
@@ -189,6 +191,7 @@ export function parseForStmt(state: ParserState): NodeResult {
 					forOfPattern: null as unknown as Node,
 					bindingLocation: makeLoc(nameToken.line, nameToken.column),
 					forOfLabel: "",
+					unrollHint: false,
 				}, forToken));
 			}
 			if (afterName == TokenKind.In) {
@@ -258,6 +261,7 @@ export function parseForStmt(state: ParserState): NodeResult {
 			forUpdate: update,
 			forBody: try parseBodyOrStmt(state),
 			forLabel: "",
+			unrollHint: false,
 		}, forToken));
 	}
 
@@ -292,6 +296,7 @@ export function parseForStmt(state: ParserState): NodeResult {
 		forUpdate: exprUpdate,
 		forBody: try parseBodyOrStmt(state),
 		forLabel: "",
+		unrollHint: false,
 	}, forToken));
 }
 

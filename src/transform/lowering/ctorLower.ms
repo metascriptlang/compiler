@@ -109,11 +109,18 @@ function isSuperCallStmt(stmt: Node): boolean {
 	return (call.callee.data as IdentifierData).name == "super";
 }
 
+// What a constructor runs before its written body, after an explicit `super(...)`: parameter properties, then field initializers.
+// A copy leaves the class's initializer nodes in place, for a reader that inlines the constructor.
+export function ctorInitStatements(classNode: Node, ctorNode: Node, copy: boolean): Node[] {
+	const cd = classNode.data as ClassDeclData;
+	const thisSym = ctorNode.paramSyms != null && ctorNode.paramSyms.length > 0 ? ctorNode.paramSyms[0] : null;
+	return paramPropertyStatements(classNode, cd, ctorNode, thisSym).concat(fieldInitStatements(classNode, cd, thisSym, copy));
+}
+
 function lowerCtorBody(classNode: Node, cd: ClassDeclData, ctorNode: Node, copy: boolean): void {
 	const ctorData = ctorNode.data as ConstructorDeclData;
 	if (ctorData.ctorBody == null || ctorData.ctorBody.kind != NodeKind.BlockStmt) return;
-	const thisSym = ctorNode.paramSyms != null && ctorNode.paramSyms.length > 0 ? ctorNode.paramSyms[0] : null;
-	const inits = paramPropertyStatements(classNode, cd, ctorNode, thisSym).concat(fieldInitStatements(classNode, cd, thisSym, copy));
+	const inits = ctorInitStatements(classNode, ctorNode, copy);
 	if (inits.length == 0) return;
 	const body = ctorData.ctorBody.data as BlockStmtData;
 	let at = 0;

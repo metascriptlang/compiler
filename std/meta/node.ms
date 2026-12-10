@@ -643,7 +643,7 @@ export type NodeData =
 	| { asExpr: Owned<Node>, asType: string }                              // TypeAssertion
 	| { ternaryCondition: Owned<Node>, ternaryConsequent: Owned<Node>, ternaryAlternate: Owned<Node> } // ConditionalExpr
 	| { spreadArg: Owned<Node> }                                          // SpreadExpr
-	| { newCallee: Owned<Node>, newArguments: Owned<Node>[] }                    // NewExpr
+	| { newCallee: Owned<Node>, newArguments: Owned<Node>[], allocOnly: boolean }                    // NewExpr
 	| { tryArg: Owned<Node>, hasCatch: boolean, catchVal: Owned<Node> }          // TryExpr
 	| { matchDisc: Owned<Node>, matchCases: Owned<Node>[] }                      // MatchExpr
 	| { casePatterns: Owned<Node>[], caseGuard: Owned<Node> | null, caseBody: Owned<Node> }    // MatchCase
@@ -663,9 +663,9 @@ export type NodeData =
 	// Statement variants
 	| { declName: string, declType: string, initializer: Owned<Node>, declKind: DeclKind, nameLocation: SourceLocation }  // VariableDecl
 	| { condition: Owned<Node>, consequent: Owned<Node>, alternate: Owned<Node>, thenSharesScope: boolean, elseSharesScope: boolean, endsLoopTest: boolean } // IfStmt
-	| { whileCondition: Owned<Node>, whileBody: Owned<Node>, whileLabel: string } // WhileStmt
-	| { forInit: Owned<Node>, forCondition: Owned<Node>, forUpdate: Owned<Node>, forBody: Owned<Node>, forLabel: string } // ForStmt
-	| { forOfBinding: string, forOfIsConst: boolean, forOfIterable: Owned<Node>, forOfBody: Owned<Node>, forOfPattern: Owned<Node>, bindingLocation: SourceLocation, forOfLabel: string } // ForOfStmt
+	| { whileCondition: Owned<Node>, whileBody: Owned<Node>, whileLabel: string, unrollHint: boolean } // WhileStmt
+	| { forInit: Owned<Node>, forCondition: Owned<Node>, forUpdate: Owned<Node>, forBody: Owned<Node>, forLabel: string, unrollHint: boolean } // ForStmt
+	| { forOfBinding: string, forOfIsConst: boolean, forOfIterable: Owned<Node>, forOfBody: Owned<Node>, forOfPattern: Owned<Node>, bindingLocation: SourceLocation, forOfLabel: string, unrollHint: boolean } // ForOfStmt
 	| { forInBinding: string, forInIsConst: boolean, forInObject: Owned<Node>, forInBody: Owned<Node>, forInLabel: string } // ForInStmt
 	| { statements: Owned<Node>[] }                                       // BlockStmt
 	| { expr: Owned<Node> }                                               // ExprStmt
@@ -884,7 +884,7 @@ export type FunctionExprData = { funcExprParams: string[], funcExprParamTypes: s
 export type TypeAssertionData = { asExpr: Owned<Node>, asType: string };
 export type ConditionalExprData = { ternaryCondition: Owned<Node>, ternaryConsequent: Owned<Node>, ternaryAlternate: Owned<Node> };
 export type SpreadExprData = { spreadArg: Owned<Node> };
-export type NewExprData = { newCallee: Owned<Node>, newArguments: Owned<Node>[] };
+export type NewExprData = { newCallee: Owned<Node>, newArguments: Owned<Node>[], allocOnly: boolean };
 export type TryExprData = { tryArg: Owned<Node>, hasCatch: boolean, catchVal: Owned<Node> };
 export type MatchExprData = { matchDisc: Owned<Node>, matchCases: Owned<Node>[] };
 export type MatchCaseData = { casePatterns: Owned<Node>[], caseGuard: Owned<Node> | null, caseBody: Owned<Node> };
@@ -905,9 +905,9 @@ export type DestructuringDeclData = { destrPattern: Owned<Node>, destrInit: Owne
 // Statements
 export type VariableDeclData = { declName: string, declType: string, initializer: Owned<Node>, declKind: DeclKind, nameLocation: SourceLocation };
 export type IfStmtData = { condition: Owned<Node>, consequent: Owned<Node>, alternate: Owned<Node>, thenSharesScope: boolean, elseSharesScope: boolean, endsLoopTest: boolean };
-export type WhileStmtData = { whileCondition: Owned<Node>, whileBody: Owned<Node>, whileLabel: string };
-export type ForStmtData = { forInit: Owned<Node>, forCondition: Owned<Node>, forUpdate: Owned<Node>, forBody: Owned<Node>, forLabel: string };
-export type ForOfStmtData = { forOfBinding: string, forOfIsConst: boolean, forOfIterable: Owned<Node>, forOfBody: Owned<Node>, forOfPattern: Owned<Node>, bindingLocation: SourceLocation, forOfLabel: string };
+export type WhileStmtData = { whileCondition: Owned<Node>, whileBody: Owned<Node>, whileLabel: string, unrollHint: boolean };
+export type ForStmtData = { forInit: Owned<Node>, forCondition: Owned<Node>, forUpdate: Owned<Node>, forBody: Owned<Node>, forLabel: string, unrollHint: boolean };
+export type ForOfStmtData = { forOfBinding: string, forOfIsConst: boolean, forOfIterable: Owned<Node>, forOfBody: Owned<Node>, forOfPattern: Owned<Node>, bindingLocation: SourceLocation, forOfLabel: string, unrollHint: boolean };
 export type ForInStmtData = { forInBinding: string, forInIsConst: boolean, forInObject: Owned<Node>, forInBody: Owned<Node>, forInLabel: string };
 export type BlockStmtData = { statements: Owned<Node>[] };
 export type ExprStmtData = { expr: Owned<Node> };

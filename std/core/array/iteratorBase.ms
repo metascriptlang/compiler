@@ -218,26 +218,30 @@ export function peekable<T>(this it: Iterator<T>): Peekable<T> {
 	};
 }
 
-function lessThan<T>(a: T, b: T): boolean {
+export function lessThan<T>(a: T, b: T): boolean {
 	return a < b;
 }
 
 export function min<T>(this it: Iterator<T>): T | null {
-	const first = it.next();
-	if (first.done) return null;
-	let best = first.value;
+	let best: T | null = null;
+	let first = true;
 	for (const x of it) {
-		if (lessThan(x, best)) best = x;
+		if (first || lessThan(x, best as T)) {
+			best = x;
+			first = false;
+		}
 	}
 	return best;
 }
 
 export function max<T>(this it: Iterator<T>): T | null {
-	const first = it.next();
-	if (first.done) return null;
-	let best = first.value;
+	let best: T | null = null;
+	let first = true;
 	for (const x of it) {
-		if (!lessThan(x, best)) best = x;
+		if (first || !lessThan(x, best as T)) {
+			best = x;
+			first = false;
+		}
 	}
 	return best;
 }

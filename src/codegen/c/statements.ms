@@ -1034,6 +1034,7 @@ function genWhileStmt(g: CGen, p: CProc, node: Readonly<Node>): void {
 
 	// Reference parity: while(1) { cond-eval; if (!cond) break; body; }
 	// Ensures NRVO calls in conditions are re-evaluated each iteration.
+	if (d.unrollHint) emitStmtsLine(p, "MS_LOOP_UNROLL");
 	emitStmts(p, "while (1) {\n");
 	const oldIndent = getStmtsIndent(p);
 

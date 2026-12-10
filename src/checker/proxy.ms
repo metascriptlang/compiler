@@ -468,6 +468,7 @@ export function iterateThroughProxy(ctx: CheckerContext, node: Node): boolean {
 		forUpdate: createNodeAt(NodeKind.BinaryExpr, { left: boundRead(index, loc), operator: "+=", right: numberLiteral(1, loc) }, loc),
 		forBody: block([binding, d.forOfBody], loc),
 		forLabel: d.forOfLabel,
+		unrollHint: false,
 	}, loc);
 	node.kind = NodeKind.BlockStmt;
 	node.data = { statements: [statement(assignTemp(items, d.forOfIterable)), loop] };

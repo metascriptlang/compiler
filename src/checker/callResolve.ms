@@ -1151,7 +1151,7 @@ export function raisedOperand(ctx: CheckerContext, operand: Node): Node | null {
 	callee.resolvedSym = errSym;
 	callee.nodeType = errSym.symbolType;
 	callee.flags = callee.flags.incl(NodeFlag.BoundSym).incl(NodeFlag.Sem);
-	const boxed = createNodeAt(NodeKind.NewExpr, { newCallee: callee, newArguments: [operand] }, loc);
+	const boxed = createNodeAt(NodeKind.NewExpr, { newCallee: callee, newArguments: [operand], allocOnly: false }, loc);
 	callCheckExpr(ctx, boxed, null);
 	return boxed;
 }

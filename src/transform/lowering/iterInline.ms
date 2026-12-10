@@ -1,11 +1,12 @@
 import {
 	Node, NodeKind, NodeFlag, DeclKind, Symbol, SymbolKind, SymbolFlag, SourceLocation, Type, TypeKind,
 	ProgramData, IfStmtData, ForOfStmtData, ForInStmtData, ForStmtData, WhileStmtData, DoWhileStmtData, CallExprData,
-	MemberExprData, UnaryExprData, NewExprData, ArrayLiteralData, ArrayAccessData, HiddenStdConvData, FunctionDeclData, ExprStmtData, YieldExprData, ReturnStmtData,
+	MemberExprData, MethodDeclData, ClassDeclData, UnaryExprData, NewExprData, ArrayLiteralData, ArrayAccessData, HiddenStdConvData, FunctionDeclData, ExprStmtData, YieldExprData, ReturnStmtData,
 	TryCatchStmtData, BinaryExprData, UpdateExprData, ConditionalExprData, InlineFrame,
 	HiddenDerefData, OutExprData, BreakStmtData, ContinueStmtData, IdentifierData,
 	ArrayPatternData, BlockStmtData, VariableDeclData, TypeAssertionData, ArrowFunctionData, FunctionExprData,
 	NumberLiteralData, ObjectLiteralData, StringLiteralData, BooleanLiteralData, createNode,
+	DecoratedDeclData, ConstructorDeclData,
 } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym, newLoweredSym } from "../context";
 import { walkNode, mapChildren, hasEffect } from "../walker";
@@ -15,12 +16,17 @@ import { isLoopKind } from "./jumpRetarget";
 import { isRoutineOrTestNode } from "../../ast/shape";
 import { hasFlag, hasSymbolKey, symbolKey, overloadRoutine } from "../../checker/symbol";
 import { placedInstanceOf, placedInstances, declaresUserHook } from "../../checker/instantiate";
+import { GcMode, dispatchEntryFor, dispatchOverridesFor } from "../../checker/context";
+import { methodToFunctionDecl } from "./methodToFunction";
+import { ctorInitStatements } from "./ctorLower";
+import { lowerMovedFieldInitTruthiness } from "../coercion/stringTruthiness";
+import { isSuperReceiver } from "../../checker/visibility";
 import { isStaticExtensionFlag } from "../../checker/context";
 import { bodyIsErrorBlind } from "../../checker/raises";
-import { isIterator, isMaybeType, peelTransparentInstance, destrPositionalElemType, getIteratorYieldType, isFloatType, isIntegerType, peelToRepr, withoutUnowned, booleanType } from "../../checker/types";
+import { isIterator, isMaybeType, peelTransparentInstance, destrPositionalElemType, getIteratorYieldType, isFloatType, isIntegerType, isNumeric, isNarrowingIntConv, isWideningInt64Conv, peelToRepr, withoutUnowned, booleanType, declGenericParams } from "../../checker/types";
 import { expandArrayRet, expandObjectRet } from "../desugar/destructuringLower";
 import { Spiller, lowerAssign, lowerOperandList } from "./operandOrder";
-import { sameType } from "../../checker/compat";
+import { sameType, numericConvRefuses } from "../../checker/compat";
 import {
 	makeBlock, makeVarDecl, makeIdentResolved, makeBreak, makeSwitchWrapper, makeExprStmt, makeHiddenDeref,
 	extractBodyStmts, boolToDeclKind, makeNull, makeAssign, makeBinary, makeWhile, syntheticToken,
@@ -63,6 +69,7 @@ interface InlineCall {
 	args: Node[];
 	foreign: boolean;
 	pure?: boolean;
+	construct?: Node;
 }
 
 interface CallTarget {
@@ -101,7 +108,7 @@ export function offerIterBodies(program: Node, ctx: TransformContext): void {
 	const generators = new HashMap<Symbol, Node>();
 	const consumers = new HashMap<Symbol, Node>();
 	const forwarders = new HashMap<Symbol, Node>();
-	collectInlinable(program, generators, consumers, forwarders);
+	collectInlinable(program, ctx, generators, consumers, forwarders);
 	const previous = _offers.get(modulePath);
 	if (previous != null) {
 		for (const kept of [previous.generators, previous.consumers, previous.forwarders]) {
@@ -247,7 +254,7 @@ export function lowerIterInline(program: Node, ctx: TransformContext): Node {
 	const consumers = new HashMap<Symbol, Node>();
 	const forwarders = new HashMap<Symbol, Node>();
 	const inlines = new HashMap<Symbol, Node>();
-	collectInlinable(program, generators, consumers, forwarders, ctx.jsBackend ? null : inlines);
+	collectInlinable(program, ctx, generators, consumers, forwarders, ctx.jsBackend ? null : inlines);
 	if (generators.size == 0 && inlines.size == 0 && !offersGenerators(ctx)) return program;
 	const localNames = new HashSet<string>();
 	if (ctx.jsBackend) collectLocalNames(program, true, localNames);
@@ -306,23 +313,102 @@ function storedRead(arg: Node, st: InlineState): StoredChain | null {
 
 function collectInlinable(
 	node: Node,
+	ctx: TransformContext,
 	generators: HashMap<Symbol, Node>,
 	consumers: HashMap<Symbol, Node>,
 	forwarders: HashMap<Symbol, Node>,
 	inlines: HashMap<Symbol, Node> | null = null,
 ): void {
-	if (node.kind == NodeKind.FunctionDecl && node.resolvedSym != null) {
-		const sym = node.resolvedSym;
-		const fd = node.data as FunctionDeclData;
-		const generator = fd.fnFlags.indexOf("generator") >= 0;
-		const plain = fd.fnFlags.indexOf("async") < 0 && fd.fnFlags.indexOf("gen:") < 0;
-		if (plain && generator) generators.set(sym, node);
-		const fn = plain && !generator && fd.fnBody != null;
-		if (fn && returnsIterator(node)) forwarders.set(sym, node);
-		else if (fn && takesIterator(node)) consumers.set(sym, node);
-		else if (fn && inlines != null && (hasFlag(sym, SymbolFlag.Inline) || (sym.instantiatedFrom != null && hasFlag(sym.instantiatedFrom, SymbolFlag.Inline)))) inlines.set(sym, node);
+	if (node.kind == NodeKind.FunctionDecl) classifyRoutine(node, generators, consumers, forwarders, inlines);
+	if (node.kind == NodeKind.ClassDecl) {
+		const generics = declGenericParams(node);
+		for (const member of (node.data as ClassDeclData).classBody) {
+			if (member.kind == NodeKind.MethodDecl && !(member.data as MethodDeclData).methodIsStatic) {
+				classifyRoutine(methodToFunctionDecl(member, generics), generators, consumers, forwarders, inlines);
+			}
+		}
+		const ctor = constructorRoutine(node, ctx);
+		if (ctor != null) classifyRoutine(ctor, generators, consumers, forwarders, inlines);
 	}
-	forEachChild(node, (child: Node): void => { collectInlinable(child, generators, consumers, forwarders, inlines); });
+	forEachChild(node, (child: Node): void => { collectInlinable(child, ctx, generators, consumers, forwarders, inlines); });
+}
+
+// A class's one written constructor as a routine with its receiver first, after the field initializers
+// it runs, when it takes an iterator and the expansion can allocate the instance and run its body in
+// place. A class that extends another, a generic class, an overloaded or decorated constructor, and a
+// constructor that lets `this` out of a field access stay a call, so the half-built instance is only
+// ever read through its own fields.
+function constructorRoutine(classNode: Node, ctx: TransformContext): Node | null {
+	const cd = classNode.data as ClassDeclData;
+	if (ctx.jsBackend || cd.classExtends != "" || declGenericParams(classNode) != "") return null;
+	let ctor: Node | null = null;
+	for (const member of cd.classBody) {
+		const inner = member.kind == NodeKind.DecoratedDecl ? (member.data as DecoratedDeclData).decoratedNode : member;
+		if (inner == null || inner.kind != NodeKind.ConstructorDecl) continue;
+		if (ctor != null || inner != member) return null;
+		ctor = inner;
+	}
+	if (ctor == null || ctor.resolvedSym == null || ctor.paramSyms == null) return null;
+	const cdata = ctor.data as ConstructorDeclData;
+	if (cdata.ctorBody == null || cdata.ctorBody.kind != NodeKind.BlockStmt || ctor.paramSyms.length != cdata.ctorParams.length + 1) return null;
+	const names: string[] = ["this"];
+	const types: string[] = [""];
+	for (const name of cdata.ctorParams) {
+		names.push(name);
+		types.push("");
+	}
+	const data = {
+		fnName: ctor.resolvedSym.name, params: names, fnParamTypes: types, fnBody: cdata.ctorBody, fnFlags: "", fnReturnType: "void",
+		fnDefaults: [], nativeName: "", nameLocation: ctor.location,
+	} as FunctionDeclData;
+	const view = createNode(NodeKind.FunctionDecl, data, syntheticToken(ctor.location));
+	view.paramSyms = ctor.paramSyms;
+	view.resolvedSym = ctor.resolvedSym;
+	if (!takesIterator(view)) return null;
+	const inits = ctorInitStatements(classNode, ctor, true);
+	const lowered = makeBlock(inits, ctor.location);
+	lowerMovedFieldInitTruthiness(lowered, ctx, initializerValues(inits));
+	const statements = (lowered.data as BlockStmtData).statements.concat((cdata.ctorBody.data as BlockStmtData).statements);
+	data.fnBody = makeBlock(statements, ctor.location);
+	return leaksThis(data.fnBody, ctor.paramSyms[0]) ? null : view;
+}
+
+function initializerValues(inits: Node[]): Node[] {
+	const values: Node[] = [];
+	for (const s of inits) { values.push(((s.data as ExprStmtData).expr.data as BinaryExprData).right); }
+	return values;
+}
+
+function leaksThis(node: Node, self: Symbol): boolean {
+	if (node.kind == NodeKind.MemberExpr) {
+		const object = derefed((node.data as MemberExprData).object);
+		if (object.kind == NodeKind.Identifier && object.resolvedSym == self) return false;
+	}
+	if (node.kind == NodeKind.Identifier && node.resolvedSym == self) return true;
+	let leaks = false;
+	forEachChild(node, (child: Node): void => {
+		if (!leaks && leaksThis(child, self)) leaks = true;
+	});
+	return leaks;
+}
+
+function classifyRoutine(
+	node: Node,
+	generators: HashMap<Symbol, Node>,
+	consumers: HashMap<Symbol, Node>,
+	forwarders: HashMap<Symbol, Node>,
+	inlines: HashMap<Symbol, Node> | null,
+): void {
+	if (node.resolvedSym == null) return;
+	const sym = node.resolvedSym;
+	const fd = node.data as FunctionDeclData;
+	const generator = fd.fnFlags.indexOf("generator") >= 0;
+	const plain = fd.fnFlags.indexOf("async") < 0 && fd.fnFlags.indexOf("gen:") < 0;
+	if (plain && generator) generators.set(sym, node);
+	const fn = plain && !generator && fd.fnBody != null;
+	if (fn && returnsIterator(node)) forwarders.set(sym, node);
+	else if (fn && takesIterator(node)) consumers.set(sym, node);
+	else if (fn && inlines != null && (hasFlag(sym, SymbolFlag.Inline) || (sym.instantiatedFrom != null && hasFlag(sym.instantiatedFrom, SymbolFlag.Inline)))) inlines.set(sym, node);
 }
 
 function isIteratorType(t: Type | null): boolean {
@@ -520,6 +606,7 @@ function replaceUnderProjections(e: Node, result: Node): Node {
 // first. A statement whose earlier operand has an effect no temp can hold keeps its closure path.
 function consumerOperand(e: Node, st: InlineState): InlineCall | null {
 	const call = underProjections(e);
+	if (call.kind == NodeKind.NewExpr) return matchConstructor(call, st);
 	if (call.kind != NodeKind.CallExpr || call.nodeType == null || call.nodeType.kind == TypeKind.Void) return null;
 	const target = callTarget(call);
 	if (target == null || (!st.ownConsumers.has(target.sym) && !st.leafTakers.has(target.sym) && !_offerNames.has(target.sym.name))) return null;
@@ -752,6 +839,7 @@ function holdsReturn(node: Node): boolean {
 }
 
 function matchConsumer(call: Node, st: InlineState): InlineCall | null {
+	if (call.kind == NodeKind.NewExpr) return matchConstructor(call, st);
 	if (call.kind != NodeKind.CallExpr) return null;
 	const target = callTarget(call);
 	if (target == null) return null;
@@ -770,6 +858,47 @@ function matchConsumer(call: Node, st: InlineState): InlineCall | null {
 		}
 	}
 	return null;
+}
+
+// A `new` whose constructor consumes an iterator: the instance is allocated bare and the constructor's
+// body, with its receiver bound to that instance, runs where the `new` stood.
+function matchConstructor(node: Node, st: InlineState): InlineCall | null {
+	const sym = node.resolvedSym;
+	if (st.ctx.jsBackend || sym == null || node.nodeType == null) return null;
+	const own = st.ownConsumers.has(sym);
+	if (!own && !_offerNames.has(sym.name)) return null;
+	const decl = own ? st.ownConsumers.get(sym)! : foreignBody(sym, OfferKind.Consumer, st);
+	if (decl == null) return null;
+	const args: Node[] = [node];
+	for (const a of (node.data as NewExprData).newArguments) { args.push(a); }
+	if (!inlinable(decl, { sym, args, isStatic: false }, false, st)) return null;
+	const body = (decl.data as FunctionDeclData).fnBody;
+	const params = decl.paramSyms!;
+	for (let i = 1; i < params.length; i += 1) {
+		if (!writesTo(body, params[i]) && chainSource(body, params[i], args[i], st) != null) {
+			return { decl, args, foreign: !own, construct: node };
+		}
+	}
+	return null;
+}
+
+function expandConstruction(call: InlineCall, st: InlineState, loc: SourceLocation): ConsumerExpansion {
+	const node = call.construct!;
+	const instance = freshOwnedSym(st.ctx, "new", withoutUnowned(node.nodeType!));
+	const args = call.args.slice();
+	args[0] = makeIdentResolved(instance, loc);
+	const created = node.data as NewExprData;
+	created.newArguments = [];
+	created.allocOnly = true;
+	const decl = makeVarDecl(instance.name, node, DeclKind.Const, loc);
+	decl.resolvedSym = instance;
+	decl.nodeType = instance.symbolType;
+	const out: Node[] = [];
+	const endLabel = freshLabel(st.ctx, "cinl");
+	const placed: InlineCall = { decl: call.decl, args, foreign: call.foreign };
+	const body = returnsAsBreaks(inlinedBody(placed, out, st, loc), null, endLabel);
+	out.push(makeSwitchWrapper(extractBodyStmts(expandedBody(placed, body, st)), endLabel, loc));
+	return { stmts: [decl, makeBlock(out, loc)], result: instance };
 }
 
 function readsArraysAsIs(decl: Node, args: Node[]): boolean {
@@ -799,7 +928,7 @@ function callTarget(call: Node): CallTarget | null {
 	const args: Node[] = [];
 	const isStatic = call.flags.has(NodeFlag.ExtStatic);
 	if (call.flags.has(NodeFlag.ExtCall)) {
-		if (c.callee.kind != NodeKind.MemberExpr) return null;
+		if (c.callee.kind != NodeKind.MemberExpr || c.callee.flags.has(NodeFlag.NoDispatch)) return null;
 		sym = call.resolvedSym;
 		if (passesReceiver(call)) args.push((c.callee.data as MemberExprData).object);
 	} else {
@@ -818,6 +947,7 @@ function passesReceiver(call: Node): boolean {
 
 function inlinable(decl: Node, target: CallTarget, fromCaller: boolean, st: InlineState): boolean {
 	if (!fromCaller && st.expanding.has(target.sym)) return false;
+	if (isOverridden(target.sym, st.ctx)) return false;
 	const fd = decl.data as FunctionDeclData;
 	if (decl.paramSyms == null) throw new Error(`internal: '${fd.fnName}' reached inlining without its parameter symbols`);
 	if (target.isStatic && !isStaticExtensionFlag(fd.fnFlags)) {
@@ -827,6 +957,13 @@ function inlinable(decl: Node, target: CallTarget, fromCaller: boolean, st: Inli
 	if (decl.paramSyms.length != n || fd.params.length != n) return false;
 	if (bodyRefusal(fd.fnBody, false, false) != "") return false;
 	return st.localNames.size == 0 || !capturesLocalName(decl, st.localNames);
+}
+
+function isOverridden(sym: Symbol, ctx: TransformContext): boolean {
+	if (sym.declNode == null || sym.declNode.kind != NodeKind.MethodDecl || ctx.checkerCtx == null) return false;
+	if (!ctx.jsBackend && ctx.checkerCtx.gcMode == GcMode.Manual) return false;
+	const entry = dispatchEntryFor(ctx.checkerCtx.dispatchRegistry, sym);
+	return entry != null && !entry.overloaded && dispatchOverridesFor(ctx.checkerCtx.dispatchRegistry, entry.classSym, entry.methodName).length > 0;
 }
 
 function foreignBody(sym: Symbol, kind: OfferKind, st: InlineState): Node | null {
@@ -881,6 +1018,7 @@ function bodyRefusal(node: Node, noYield: boolean, inFn: boolean): string {
 		},
 		NodeKind.Identifier => {
 			if ((node.data as IdentifierData).name == "arguments" && node.resolvedSym == null) return "arguments";
+			if (isSuperReceiver(node)) return "super";
 			return "";
 		},
 		NodeKind.FunctionDecl | NodeKind.ClassDecl | NodeKind.ActorDecl | NodeKind.StructDecl
@@ -923,7 +1061,7 @@ function expand(node: Node, d: ForOfStmtData, call: InlineCall, st: InlineState)
 	const inlined = expandedBody(call, inlinedBody(call, out, st, loc), st);
 	const endLabel = freshLabel(st.ctx, "inl");
 	const plan: JumpPlan = { endLabel, contLabel: "", loopLabel: d.forOfLabel, contUsed: false };
-	const stmts = extractBodyStmts(replaceYields(inlined, d, bindingSym, plan, st.ctx));
+	const stmts = extractBodyStmts(fuseYields(inlined, d, bindingSym, plan, st.ctx));
 	out.push(makeSwitchWrapper(stmts, endLabel, loc));
 	return makeBlock(out, loc);
 }
@@ -1018,7 +1156,7 @@ function zipFor(node: Node, d: ForOfStmtData, st: InlineState): Node | null {
 	const loop = makeWhile(zl.guard, makeBlock(body, loc), loc);
 	const endLabel = freshLabel(ctx, "inl");
 	const plan: JumpPlan = { endLabel, contLabel: "", loopLabel: d.forOfLabel, contUsed: false };
-	const stmts = extractBodyStmts(replaceYields(makeBlock(zl.setup.concat([loop]), loc), d, bindingSym, plan, ctx));
+	const stmts = extractBodyStmts(fuseYields(makeBlock(zl.setup.concat([loop]), loc), d, bindingSym, plan, ctx));
 	out.push(makeSwitchWrapper(stmts, endLabel, loc));
 	return makeBlock(out, loc);
 }
@@ -1436,6 +1574,7 @@ function derefed(e: Node): Node {
 }
 
 function expandConsumer(call: InlineCall, returned: Type | null, st: InlineState, loc: SourceLocation): ConsumerExpansion {
+	if (call.construct != null) return expandConstruction(call, st, loc);
 	const ctx = st.ctx;
 	const stmts: Node[] = [];
 	let result: Symbol | null = null;
@@ -1705,14 +1844,22 @@ function arrowFitsSite(arrow: Node, site: Node): boolean {
 	}
 	const body = (arrow.data as ArrowFunctionData).arrowBody;
 	if (site.nodeType == null || site.nodeType.kind == TypeKind.Void) return true;
-	if (body.kind != NodeKind.BlockStmt) return sameType(body.nodeType, site.nodeType);
+	if (body.kind != NodeKind.BlockStmt) return resultFits(body.nodeType, site.nodeType);
 	return returnsOfType(body, site.nodeType);
+}
+
+// The checker leaves a numeric result in a wider slot unconverted when the widening is exact and not across the
+// 64-bit boundary; every other numeric pair gets a conversion node or an error there, so those keep the call.
+function resultFits(result: Type | null, slot: Type | null): boolean {
+	if (sameType(result, slot)) return true;
+	if (result == null || slot == null || !isNumeric(result) || !isNumeric(slot)) return false;
+	return !numericConvRefuses(result, slot) && !isNarrowingIntConv(result, slot) && !isWideningInt64Conv(result, slot);
 }
 
 function returnsOfType(node: Node, t: Type | null): boolean {
 	if (node.kind == NodeKind.ReturnStmt) {
 		const arg = (node.data as ReturnStmtData).argument;
-		return arg != null && sameType(arg.nodeType, t);
+		return arg != null && resultFits(arg.nodeType, t);
 	}
 	let ok = true;
 	forEachChild(node, (child: Node): void => {
@@ -1904,7 +2051,7 @@ function boundSource(arg: Node, source: InlineCall, out: Node[], st: InlineState
 		const a = source.args[i];
 		const p = params[i];
 		const inner = writesTo(fd.fnBody, p) ? null : chainSource(fd.fnBody, p, a, st);
-		if (isStableRead(a) && storedRead(a, st) == null) {
+		if ((isStableRead(a) && storedRead(a, st) == null) || placedArrow(a, p, fd.fnBody, st) != null) {
 			bound.push(a);
 		} else if (inner != null) {
 			bound.push(boundSource(a, inner, out, st, loc));
@@ -2022,8 +2169,15 @@ function copyLabels(src: Node, dst: Node): void {
 			t.dwLabel = s.dwLabel;
 			t.dwSwitchWrapper = s.dwSwitchWrapper;
 		},
-		NodeKind.ForStmt => { (dst.data as ForStmtData).forLabel = (src.data as ForStmtData).forLabel; },
-		NodeKind.ForOfStmt => { (dst.data as ForOfStmtData).forOfLabel = (src.data as ForOfStmtData).forOfLabel; },
+		NodeKind.WhileStmt => { (dst.data as WhileStmtData).unrollHint = (src.data as WhileStmtData).unrollHint; },
+		NodeKind.ForStmt => {
+			(dst.data as ForStmtData).forLabel = (src.data as ForStmtData).forLabel;
+			(dst.data as ForStmtData).unrollHint = (src.data as ForStmtData).unrollHint;
+		},
+		NodeKind.ForOfStmt => {
+			(dst.data as ForOfStmtData).forOfLabel = (src.data as ForOfStmtData).forOfLabel;
+			(dst.data as ForOfStmtData).unrollHint = (src.data as ForOfStmtData).unrollHint;
+		},
 		NodeKind.ForInStmt => { (dst.data as ForInStmtData).forInLabel = (src.data as ForInStmtData).forInLabel; },
 		_ => {},
 	};
@@ -2128,6 +2282,79 @@ function renameParam(node: Node, at: int32, name: string): void {
 	};
 }
 
+
+function fuseYields(root: Node, d: ForOfStmtData, bindingSym: Symbol | null, plan: JumpPlan, ctx: TransformContext): Node {
+	const loops: Node[] = [];
+	collectYieldLoops(root, loops);
+	const fused = replaceYields(root, d, bindingSym, plan, ctx);
+	for (const loop of loops) {
+		setUnrollHint(loop, loopExits(loop) > 1 && nodeCount(loop) <= UNROLL_NODE_LIMIT);
+	}
+	return fused;
+}
+
+function setUnrollHint(loop: Node, on: boolean): void {
+	match (loop.kind) {
+		NodeKind.WhileStmt => { (loop.data as WhileStmtData).unrollHint = on; },
+		NodeKind.ForStmt => { (loop.data as ForStmtData).unrollHint = on; },
+		NodeKind.ForOfStmt => { (loop.data as ForOfStmtData).unrollHint = on; },
+		_ => {},
+	};
+}
+
+function collectYieldLoops(node: Node, out: Node[]): void {
+	if (isRoutineOrTestNode(node)) return;
+	if (isLoopKind(node.kind) && !isWrapper(node) && holdsYield(node)) out.push(node);
+	forEachChild(node, (child: Node): void => { collectYieldLoops(child, out); });
+}
+
+function loopExits(loop: Node): int32 {
+	const own = loopLabelOf(loop);
+	const inner = new HashSet<string>();
+	let body: Node = loop;
+	let conditional = true;
+	match (loop.kind) {
+		NodeKind.WhileStmt => {
+			const w = loop.data as WhileStmtData;
+			body = w.whileBody;
+			conditional = !(w.whileCondition.kind == NodeKind.BooleanLiteral && (w.whileCondition.data as BooleanLiteralData).boolValue);
+		},
+		NodeKind.ForStmt => {
+			const f = loop.data as ForStmtData;
+			body = f.forBody;
+			conditional = f.forCondition != null && !(f.forCondition.kind == NodeKind.BooleanLiteral && (f.forCondition.data as BooleanLiteralData).boolValue);
+		},
+		NodeKind.ForOfStmt => { body = (loop.data as ForOfStmtData).forOfBody; },
+		NodeKind.DoWhileStmt => { body = (loop.data as DoWhileStmtData).doBody; },
+		_ => {},
+	};
+	collectLoopLabels(body, inner);
+	return (conditional ? 1 : 0) + jumpsOut(body, inner, own, false);
+}
+
+function collectLoopLabels(node: Node, out: HashSet<string>): void {
+	if (isRoutineOrTestNode(node)) return;
+	const label = loopLabelOf(node);
+	if (label != "") out.add(label);
+	forEachChild(node, (child: Node): void => { collectLoopLabels(child, out); });
+}
+
+function jumpsOut(node: Node, inner: HashSet<string>, own: string, nested: boolean): int32 {
+	if (node.kind == NodeKind.ReturnStmt) return 1;
+	if (node.kind == NodeKind.BreakStmt) {
+		const label = (node.data as BreakStmtData).breakLabel;
+		return (label == "" ? !nested : !inner.has(label)) ? 1 : 0;
+	}
+	if (node.kind == NodeKind.ContinueStmt) {
+		const label = (node.data as ContinueStmtData).continueLabel;
+		return label != "" && label != own && !inner.has(label) ? 1 : 0;
+	}
+	if (isRoutineOrTestNode(node)) return 0;
+	const innerNested = nested || node.kind == NodeKind.SwitchStmt || (isLoopKind(node.kind) && !isWrapper(node));
+	let count = 0;
+	forEachChild(node, (child: Node): void => { count += jumpsOut(child, inner, own, innerNested); });
+	return count;
+}
 
 function replaceYields(node: Node, d: ForOfStmtData, bindingSym: Symbol | null, plan: JumpPlan, ctx: TransformContext): Node {
 	if (node == null) return node;
@@ -2278,6 +2505,7 @@ export class CallInlining {
 }
 
 const LEAF_NODE_LIMIT: int32 = 30;
+const UNROLL_NODE_LIMIT: int32 = 120;
 
 interface LeafState {
 	inlining: CallInlining;

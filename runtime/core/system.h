@@ -147,6 +147,14 @@ MS_TLS_EXTERN(bool, msErr);
 #define MS_UNLIKELY(x) (x)
 #endif
 #endif
+/* clang's unroll(enable) leaves a loop with a second exit alone, so the count is named. */
+#if defined(__clang__)
+#define MS_LOOP_UNROLL _Pragma("clang loop unroll_count(8)")
+#elif defined(__GNUC__) && __GNUC__ >= 8
+#define MS_LOOP_UNROLL _Pragma("GCC unroll 8")
+#else
+#define MS_LOOP_UNROLL
+#endif
 MS_TLS_EXTERN(msException*, msCurrException);
 #ifdef _WIN32
 void msLineLockTake(void);

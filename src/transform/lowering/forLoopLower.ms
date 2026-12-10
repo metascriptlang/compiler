@@ -56,6 +56,7 @@ export function lowerForStmt(node: Node, ctx: TransformContext): Node {
 	const whileBody = makeBlock(bodyStmts, loc);
 	const whileNode = makeWhile(cond, whileBody, loc);
 	(whileNode.data as WhileStmtData).whileLabel = whileLabel;
+	(whileNode.data as WhileStmtData).unrollHint = d.unrollHint;
 	outerStmts.push(whileNode);
 
 	return makeBlock(outerStmts, loc);
