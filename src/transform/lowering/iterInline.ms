@@ -6,6 +6,7 @@ import {
 	HiddenDerefData, OutExprData, BreakStmtData, ContinueStmtData, IdentifierData,
 	ArrayPatternData, BlockStmtData, VariableDeclData, TypeAssertionData, ArrowFunctionData, FunctionExprData,
 	NumberLiteralData, ObjectLiteralData, StringLiteralData, BooleanLiteralData, createNode,
+	DecoratedDeclData, ConstructorDeclData,
 } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym, newLoweredSym } from "../context";
 import { walkNode, mapChildren, hasEffect } from "../walker";
@@ -17,6 +18,8 @@ import { hasFlag, hasSymbolKey, symbolKey, overloadRoutine } from "../../checker
 import { placedInstanceOf, placedInstances, declaresUserHook } from "../../checker/instantiate";
 import { GcMode, dispatchEntryFor, dispatchOverridesFor } from "../../checker/context";
 import { methodToFunctionDecl } from "./methodToFunction";
+import { ctorInitStatements } from "./ctorLower";
+import { lowerMovedFieldInitTruthiness } from "../coercion/stringTruthiness";
 import { isSuperReceiver } from "../../checker/visibility";
 import { isStaticExtensionFlag } from "../../checker/context";
 import { bodyIsErrorBlind } from "../../checker/raises";
@@ -66,6 +69,7 @@ interface InlineCall {
 	args: Node[];
 	foreign: boolean;
 	pure?: boolean;
+	construct?: Node;
 }
 
 interface CallTarget {
@@ -104,7 +108,7 @@ export function offerIterBodies(program: Node, ctx: TransformContext): void {
 	const generators = new HashMap<Symbol, Node>();
 	const consumers = new HashMap<Symbol, Node>();
 	const forwarders = new HashMap<Symbol, Node>();
-	collectInlinable(program, generators, consumers, forwarders);
+	collectInlinable(program, ctx, generators, consumers, forwarders);
 	const previous = _offers.get(modulePath);
 	if (previous != null) {
 		for (const kept of [previous.generators, previous.consumers, previous.forwarders]) {
@@ -250,7 +254,7 @@ export function lowerIterInline(program: Node, ctx: TransformContext): Node {
 	const consumers = new HashMap<Symbol, Node>();
 	const forwarders = new HashMap<Symbol, Node>();
 	const inlines = new HashMap<Symbol, Node>();
-	collectInlinable(program, generators, consumers, forwarders, ctx.jsBackend ? null : inlines);
+	collectInlinable(program, ctx, generators, consumers, forwarders, ctx.jsBackend ? null : inlines);
 	if (generators.size == 0 && inlines.size == 0 && !offersGenerators(ctx)) return program;
 	const localNames = new HashSet<string>();
 	if (ctx.jsBackend) collectLocalNames(program, true, localNames);
@@ -309,6 +313,7 @@ function storedRead(arg: Node, st: InlineState): StoredChain | null {
 
 function collectInlinable(
 	node: Node,
+	ctx: TransformContext,
 	generators: HashMap<Symbol, Node>,
 	consumers: HashMap<Symbol, Node>,
 	forwarders: HashMap<Symbol, Node>,
@@ -322,8 +327,69 @@ function collectInlinable(
 				classifyRoutine(methodToFunctionDecl(member, generics), generators, consumers, forwarders, inlines);
 			}
 		}
+		const ctor = constructorRoutine(node, ctx);
+		if (ctor != null) classifyRoutine(ctor, generators, consumers, forwarders, inlines);
 	}
-	forEachChild(node, (child: Node): void => { collectInlinable(child, generators, consumers, forwarders, inlines); });
+	forEachChild(node, (child: Node): void => { collectInlinable(child, ctx, generators, consumers, forwarders, inlines); });
+}
+
+// A class's one written constructor as a routine with its receiver first, after the field initializers
+// it runs, when it takes an iterator and the expansion can allocate the instance and run its body in
+// place. A class that extends another, a generic class, an overloaded or decorated constructor, and a
+// constructor that lets `this` out of a field access stay a call, so the half-built instance is only
+// ever read through its own fields.
+function constructorRoutine(classNode: Node, ctx: TransformContext): Node | null {
+	const cd = classNode.data as ClassDeclData;
+	if (ctx.jsBackend || cd.classExtends != "" || declGenericParams(classNode) != "") return null;
+	let ctor: Node | null = null;
+	for (const member of cd.classBody) {
+		const inner = member.kind == NodeKind.DecoratedDecl ? (member.data as DecoratedDeclData).decoratedNode : member;
+		if (inner == null || inner.kind != NodeKind.ConstructorDecl) continue;
+		if (ctor != null || inner != member) return null;
+		ctor = inner;
+	}
+	if (ctor == null || ctor.resolvedSym == null || ctor.paramSyms == null) return null;
+	const cdata = ctor.data as ConstructorDeclData;
+	if (cdata.ctorBody == null || cdata.ctorBody.kind != NodeKind.BlockStmt || ctor.paramSyms.length != cdata.ctorParams.length + 1) return null;
+	const names: string[] = ["this"];
+	const types: string[] = [""];
+	for (const name of cdata.ctorParams) {
+		names.push(name);
+		types.push("");
+	}
+	const data = {
+		fnName: ctor.resolvedSym.name, params: names, fnParamTypes: types, fnBody: cdata.ctorBody, fnFlags: "", fnReturnType: "void",
+		fnDefaults: [], nativeName: "", nameLocation: ctor.location,
+	} as FunctionDeclData;
+	const view = createNode(NodeKind.FunctionDecl, data, syntheticToken(ctor.location));
+	view.paramSyms = ctor.paramSyms;
+	view.resolvedSym = ctor.resolvedSym;
+	if (!takesIterator(view)) return null;
+	const inits = ctorInitStatements(classNode, ctor, true);
+	const lowered = makeBlock(inits, ctor.location);
+	lowerMovedFieldInitTruthiness(lowered, ctx, initializerValues(inits));
+	const statements = (lowered.data as BlockStmtData).statements.concat((cdata.ctorBody.data as BlockStmtData).statements);
+	data.fnBody = makeBlock(statements, ctor.location);
+	return leaksThis(data.fnBody, ctor.paramSyms[0]) ? null : view;
+}
+
+function initializerValues(inits: Node[]): Node[] {
+	const values: Node[] = [];
+	for (const s of inits) { values.push(((s.data as ExprStmtData).expr.data as BinaryExprData).right); }
+	return values;
+}
+
+function leaksThis(node: Node, self: Symbol): boolean {
+	if (node.kind == NodeKind.MemberExpr) {
+		const object = derefed((node.data as MemberExprData).object);
+		if (object.kind == NodeKind.Identifier && object.resolvedSym == self) return false;
+	}
+	if (node.kind == NodeKind.Identifier && node.resolvedSym == self) return true;
+	let leaks = false;
+	forEachChild(node, (child: Node): void => {
+		if (!leaks && leaksThis(child, self)) leaks = true;
+	});
+	return leaks;
 }
 
 function classifyRoutine(
@@ -540,6 +606,7 @@ function replaceUnderProjections(e: Node, result: Node): Node {
 // first. A statement whose earlier operand has an effect no temp can hold keeps its closure path.
 function consumerOperand(e: Node, st: InlineState): InlineCall | null {
 	const call = underProjections(e);
+	if (call.kind == NodeKind.NewExpr) return matchConstructor(call, st);
 	if (call.kind != NodeKind.CallExpr || call.nodeType == null || call.nodeType.kind == TypeKind.Void) return null;
 	const target = callTarget(call);
 	if (target == null || (!st.ownConsumers.has(target.sym) && !st.leafTakers.has(target.sym) && !_offerNames.has(target.sym.name))) return null;
@@ -772,6 +839,7 @@ function holdsReturn(node: Node): boolean {
 }
 
 function matchConsumer(call: Node, st: InlineState): InlineCall | null {
+	if (call.kind == NodeKind.NewExpr) return matchConstructor(call, st);
 	if (call.kind != NodeKind.CallExpr) return null;
 	const target = callTarget(call);
 	if (target == null) return null;
@@ -790,6 +858,47 @@ function matchConsumer(call: Node, st: InlineState): InlineCall | null {
 		}
 	}
 	return null;
+}
+
+// A `new` whose constructor consumes an iterator: the instance is allocated bare and the constructor's
+// body, with its receiver bound to that instance, runs where the `new` stood.
+function matchConstructor(node: Node, st: InlineState): InlineCall | null {
+	const sym = node.resolvedSym;
+	if (st.ctx.jsBackend || sym == null || node.nodeType == null) return null;
+	const own = st.ownConsumers.has(sym);
+	if (!own && !_offerNames.has(sym.name)) return null;
+	const decl = own ? st.ownConsumers.get(sym)! : foreignBody(sym, OfferKind.Consumer, st);
+	if (decl == null) return null;
+	const args: Node[] = [node];
+	for (const a of (node.data as NewExprData).newArguments) { args.push(a); }
+	if (!inlinable(decl, { sym, args, isStatic: false }, false, st)) return null;
+	const body = (decl.data as FunctionDeclData).fnBody;
+	const params = decl.paramSyms!;
+	for (let i = 1; i < params.length; i += 1) {
+		if (!writesTo(body, params[i]) && chainSource(body, params[i], args[i], st) != null) {
+			return { decl, args, foreign: !own, construct: node };
+		}
+	}
+	return null;
+}
+
+function expandConstruction(call: InlineCall, st: InlineState, loc: SourceLocation): ConsumerExpansion {
+	const node = call.construct!;
+	const instance = freshOwnedSym(st.ctx, "new", withoutUnowned(node.nodeType!));
+	const args = call.args.slice();
+	args[0] = makeIdentResolved(instance, loc);
+	const created = node.data as NewExprData;
+	created.newArguments = [];
+	created.allocOnly = true;
+	const decl = makeVarDecl(instance.name, node, DeclKind.Const, loc);
+	decl.resolvedSym = instance;
+	decl.nodeType = instance.symbolType;
+	const out: Node[] = [];
+	const endLabel = freshLabel(st.ctx, "cinl");
+	const placed: InlineCall = { decl: call.decl, args, foreign: call.foreign };
+	const body = returnsAsBreaks(inlinedBody(placed, out, st, loc), null, endLabel);
+	out.push(makeSwitchWrapper(extractBodyStmts(expandedBody(placed, body, st)), endLabel, loc));
+	return { stmts: [decl, makeBlock(out, loc)], result: instance };
 }
 
 function readsArraysAsIs(decl: Node, args: Node[]): boolean {
@@ -1465,6 +1574,7 @@ function derefed(e: Node): Node {
 }
 
 function expandConsumer(call: InlineCall, returned: Type | null, st: InlineState, loc: SourceLocation): ConsumerExpansion {
+	if (call.construct != null) return expandConstruction(call, st, loc);
 	const ctx = st.ctx;
 	const stmts: Node[] = [];
 	let result: Symbol | null = null;

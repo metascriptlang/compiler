@@ -1430,7 +1430,8 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 			const initName = classInitCName(cName, ctorNameIndex(node.resolvedSym));
 			const routineType: Readonly<Type | null> = node.resolvedSym != null ? node.resolvedSym.symbolType : null;
 			const initType = routineType != null && routineType.kind == TypeKind.Function ? routineType : null;
-			if (initType != null && node.nodeType != null) declareClassInit(g, initName, ctorImplementation(node.resolvedSym, d.newCallee.resolvedSym), initType, 0);
+			const allocOnly = d.allocOnly;
+			if (initType != null && node.nodeType != null && !allocOnly) declareClassInit(g, initName, ctorImplementation(node.resolvedSym, d.newCallee.resolvedSym), initType, 0);
 			if (initType == null && d.newArguments.length > 0) {
 				addCGenError(g, `internal: the constructor of '${d.newCallee.resolvedSym.name}' has no parameter types for its arguments at ${node.location.line}:${node.location.column}`, node.location.line, node.location.column);
 			}
@@ -1452,6 +1453,10 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 			const newTmp = `_new${g.labels}_`;
 			emitProcLocalsLine(p, `${cName}* ${newTmp};`);
 			emitStmtsLine(p, `${newTmp} = ${genAllocTyped(g, cName, infoType)};`);
+			if (allocOnly) {
+				ctx.results.push(newTmp);
+				return;
+			}
 			initArgs = newTmp + initArgs;
 			emitStmtsLine(p, `${initName}(${initArgs});`);
 			if (!p.suppressRaiseCheck && inferredCallRaises(node)) {
