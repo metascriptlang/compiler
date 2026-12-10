@@ -200,6 +200,7 @@ void msLedgerDestroy(void* p, const msTypeInfo* type);
  * stack the thread did not report) has no known headroom and must drain, never recurse. */
 typedef void (*msDropCont)(void* owner, int32_t resume);
 typedef union { void* p; msDropCont fn; intptr_t n; } msDropSlot;
+_Static_assert(sizeof(msDropSlot) == sizeof(void*), "std/core/system/drc/drop.cms reads each slot as one pointer word");
 typedef struct {
 	uintptr_t floor;
 	uintptr_t span;
@@ -806,12 +807,6 @@ static inline void msCellSeqResize(msCellSeq* s, int32_t newCap) {
 	s->data = (msCell*)msRealloc(s->data, (size_t)s->cap * sizeof(msCell), (size_t)newCap * sizeof(msCell));
 	s->cap = newCap;
 }
-static inline void msTypeTraceVisit(const msTypeInfo* t, void* p, void* j) { if (t != NULL && t->traceFn != NULL) t->traceFn(p, j); }
-static inline void msTypeCustodyVisit(const msTypeInfo* t, void* p, void* j) { if (t != NULL && t->custodyFn != NULL) t->custodyFn(p, j); }
-static inline void msTypeReachVisit(const msTypeInfo* t, void* p, void* j) { if (t != NULL && t->reachFn != NULL) t->reachFn(p, j); }
-static inline bool msTypeHasFinalize(const msTypeInfo* t) { return t != NULL && t->finalizeFn != NULL; }
-static inline void msTypeFinalize(const msTypeInfo* t, void* p) { t->finalizeFn(p); }
-static inline void msProcVisit(msTraceProc fn, void* p, void* env) { fn(p, env); }
 static inline void msDestroyDispatch(const msTypeInfo* t, void* p) { MS_DESTROY_DISPATCH(t, p); }
 static inline void msReleaseDispatch(const msTypeInfo* t, void* p) { MS_RELEASE_DISPATCH(t, p); }
 static inline void msStatCellSeqGrow(void) { MS_DRC_STAT_ADD(MS_DS_CELLSEQ_GROW, 1); }
@@ -845,23 +840,8 @@ static inline void msImmortalsReleasingBegin(void) {
 	msImmortalsReleasing = true;
 #endif
 }
-static inline int32_t msThresholdShrunk(int32_t t) { t = t / 3 * 2; return t < 16 ? 16 : t; }
-static inline int32_t msThresholdGrown(int32_t t) { if (t <= 0) t = 128; return t / 2 + t; }
 
-/* The ported dispose and drop routines read the union slots and the stack through these. */
 void msDropBounds(msDropState* d);
-static inline msDropSlot* msDropSlotAt(msDropState* d, int32_t i) { return d->data + i; }
-static inline void msDropSlotSwap(msDropState* d, int32_t i, int32_t j) { msDropSlot t = d->data[i]; d->data[i] = d->data[j]; d->data[j] = t; }
-static inline void* msDropSlotPtr(const msDropSlot* s) { return s->p; }
-static inline void msDropSlotSetPtr(msDropSlot* s, void* p) { s->p = p; }
-static inline void msDropSlotSetFn(msDropSlot* s, msDropCont fn) { s->fn = fn; }
-static inline intptr_t msDropSlotN(const msDropSlot* s) { return s->n; }
-static inline void msDropSlotSetN(msDropSlot* s, intptr_t n) { s->n = n; }
-static inline void msDropResize(msDropState* d, int32_t cap) {
-	d->data = (msDropSlot*)msRealloc(d->data, (size_t)d->cap * sizeof(msDropSlot), (size_t)cap * sizeof(msDropSlot));
-	d->cap = cap;
-}
-static inline void msDropCallSlot(const msDropSlot* s, void* owner, int32_t resume) { s->fn(owner, resume); }
 static inline void msStatFree(void) { MS_DRC_STAT_ADD(MS_DS_FREE, 1); }
 static inline void msHcrCountDown(const msTypeInfo* t) { MS_HCR_COUNT(t, -1); (void)t; }
 
