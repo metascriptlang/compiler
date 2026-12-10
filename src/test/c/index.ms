@@ -180,3 +180,4 @@ import "./selectorBridgeIsStd";
 import "./actorAnchorIsStd";
 import "./awaitGroupIsStd";
 import "./hcrGuardIsStd";
+import "./poolSingleIsStd";
