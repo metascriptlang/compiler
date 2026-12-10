@@ -3,7 +3,7 @@ import { isDir, isFile, readDirNames, readFile, removeAll, writeFile } from "std
 import { Ask, choose, routeOf } from "./gate/select";
 import { formatKnown, heldRows, unapprovedRows } from "./gate/known";
 import { JsonKind, JsonValue } from "std/serialize/json/types";
-import { drive } from "./gate/drive";
+import { builderSkipsTests, drive, rootBuilder } from "./gate/drive";
 import { caughtBy, listText, RECENT_GATES, regenerated, slowEntries, SLOW_RUNS, SuiteRun, suiteRunOf, SUITE_SLOW } from "./gate/suiteSlow";
 import { freshOf, judge, linesOf, readKnown, readLanes, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, summary, mainRerunFailure } from "./gate/verdict";
 
@@ -175,7 +175,9 @@ if (params.length > 0 && (params[0] == "lanes" || driving)) {
 	const listed = flag("paths");
 	const paths = listed == null ? changedSince(flag("base") ?? "main") : linesOf(listed) ?? [];
 	const slow = readFile(`${top}/${SUITE_SLOW}`);
-	const made = choose(paths, asked, corpusPrograms(`${top}/src/test/corpus/programs`), slow.ok ? slowEntries(slow.value) : []);
+	const told = flag("builder-skips");
+	const builderSkips = told != null ? told == "1" : builderSkipsTests(rootBuilder(top));
+	const made = choose(paths, asked, corpusPrograms(`${top}/src/test/corpus/programs`), slow.ok ? slowEntries(slow.value) : [], builderSkips);
 	if (!made.ok) {
 		console.error(`gate: ${made.error}`);
 		exit(2);

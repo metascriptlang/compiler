@@ -146,8 +146,11 @@ export interface SuiteScope {
 	skips: string[];
 }
 
-export function suiteScope(entries: string[], paths: string[], asked: Ask): SuiteScope {
-	const whole = wholeFlag(asked, "suite");
+export const BUILDER_PREDATES = "the builder predates --tests-skip-from";
+
+export function suiteScope(entries: string[], paths: string[], asked: Ask, builderSkips: boolean = true): SuiteScope {
+	const flag = wholeFlag(asked, "suite");
+	const whole = flag != "" || builderSkips ? flag : BUILDER_PREDATES;
 	const edited: string[] = [];
 	for (const entry of entries) {
 		const module = entryModule(entry);
@@ -197,7 +200,7 @@ function wholeTierLines(rows: string[][]): string[] {
 	return rows.map((row: string[]): string => `gate: tests runs ${bareDirectory(row[0])} whole <- ${row[1]}`);
 }
 
-export function choose(paths: string[], ask: Ask, programs: string[], suiteSlow: string[] = []): Result<Choice, string> {
+export function choose(paths: string[], ask: Ask, programs: string[], suiteSlow: string[] = [], builderSkips: boolean = true): Result<Choice, string> {
 	const refused = malformedEntry(suiteSlow);
 	if (refused != null) return Result.err(refused);
 	const why: string[][] = [];
@@ -268,7 +271,7 @@ export function choose(paths: string[], ask: Ask, programs: string[], suiteSlow:
 		else narrowed = true;
 	}
 	const wholeTiers = wholeTiersWhy(paths, ask);
-	const suite = suiteScope(suiteSlow, paths, ask);
+	const suite = suiteScope(suiteSlow, paths, ask, builderSkips);
 	const live = paths.filter((path: string): boolean => !isInert(path));
 	const scanned = live.filter((path: string): boolean => matches(rcScanned, path));
 	const rcScan = wholeLadder || scanned.length > 0;
@@ -496,5 +499,11 @@ test "a land's suite leaves out its listed slow tests, a module's run when the c
 	assert !linesOf(one, ask(), []).includes("gate: suite skips") && !linesOf(one, ask(), []).includes("gate: suite runs");
 	assert linesOf(["docs/a.md"], ask(), [], list) == "gate: GREEN (no lane: 1 changed path(s), none reach the compiler or a tool)";
 	assert linesOf(["tools/wt.sh"], ask(), [], list) == "gate: tools <- tools/wt.sh";
+	const old = choose(one, ask(), [], list, false);
+	assert old.ok && old.value.suiteSkips.length == 0 && old.value.lines.includes("gate: suite runs whole <- the builder predates --tests-skip-from");
+	const oldFull = choose(one, { ...ask(), full: true }, [], list, false);
+	assert oldFull.ok && oldFull.value.lines.includes("gate: suite runs whole <- the full gate") && !oldFull.value.lines.some((line: string): boolean => line.includes("predates"));
+	const oldBare = choose(one, ask(), [], [], false);
+	assert oldBare.ok && !oldBare.value.lines.some((line: string): boolean => line.includes("predates"));
 	assert linesOf(one, ask(), [], ["src/checker/checkPass.ms two"]) == "error: tools/gate/suiteSlow.txt: 'src/checker/checkPass.ms two' is not '<module> > <test name>'";
 }

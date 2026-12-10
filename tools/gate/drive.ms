@@ -1,7 +1,7 @@
 import { env, envPairs, execFileCapture, pid, platform } from "std/process";
 import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, isFile, readDirNames, readFile, remove, removeAll, rename, writeFile } from "std/fs";
 import { availableParallelism } from "std/os";
-import { Choice, PHASES } from "./select";
+import { BUILDER_PREDATES, Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
 import { blindToTiers, builtDirectory, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, shareOfCores, TEST_JOB_KB } from "./host";
@@ -216,7 +216,11 @@ function pathBuilder(): string {
 	return windows && found != "" && !isFile(found) && isFile(`${found}.exe`) ? `${found}.exe` : found;
 }
 
-function rootBuilder(top: string): string {
+export function builderSkipsTests(builder: string): boolean {
+	return builder != "" && call(builder, ["--help"], "").text.includes("--tests-skip-from");
+}
+
+export function rootBuilder(top: string): string {
 	const own = windows ? `${top}/msc.exe` : `${top}/msc`;
 	const synced = pathBuilder();
 	if (!isFile(own) || (!windows && !isExecutable(own))) return synced;
@@ -612,7 +616,8 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				if (nodes.length > 0) jobs.push(graphJob(lane, lane, nodes.join(","), ""));
 			} else if (lane == "suite") {
 				remove(`${out}/suite.skip`);
-				if (choice.suiteSkips.length > 0) {
+				if (choice.suiteSkips.length > 0 && !builderSkipsTests(builder)) say(`gate: suite runs whole <- ${BUILDER_PREDATES}`);
+				else if (choice.suiteSkips.length > 0) {
 					suiteSkip = `${out}/suite.skip`;
 					put(suiteSkip, choice.suiteSkips.map((entry: string): string => `${entry}\n`).join(""));
 				}
