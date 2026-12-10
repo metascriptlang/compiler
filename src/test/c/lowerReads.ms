@@ -219,7 +219,8 @@ test "a library routine that starts to keep its parameter moves the library's si
 	assert lend.built && keep.built && lend.found && keep.found, "main.ms has a row in both builds";
 	assert rowOf(lendLib, "R\tkeep.").endsWith("\t1\t0"), `a routine that only reads its parameter could take it and does not: ${lendLib.join("|")}`;
 	assert rowOf(keepLib, "R\tkeep.").endsWith("\t1\t1"), `a routine that stores its parameter takes it: ${keepLib.join("|")}`;
-	assert keepMain.length == 3 && keepMain.join("|") == lendMain.join("|"), `the importer's rows name the callee's parameter and not what it settles to: ${lendMain.join("|")} ## ${keepMain.join("|")}`;
+	assert keepMain.length == 4 && keepMain.join("|") == lendMain.join("|"), `the importer's rows name the callee's parameter and not what it settles to: ${lendMain.join("|")} ## ${keepMain.join("|")}`;
+	assert rowOf(keepMain, "K\t") == `K\t${rowOf(keepMain, "P\t0\t").split("\t")[2]}`, `the callee whose formals its walk reads is named by its key alone, not by what it settles to: ${keepMain.join("|")}`;
 	assert rowOf(keepMain, "O\tBox_init.") != "", `the routine a new names is held as a value: ${keepMain.join("|")}`;
 	assert rowOf(keepMain, "R\tpass.").endsWith("\t1\t0"), `the importer's routine does not keep its parameter by itself: ${keepMain.join("|")}`;
 	assert rowOf(keepMain, "P\t0\tkeep.").endsWith("\t0"), `it hands parameter 0 to parameter 0 of keep: ${keepMain.join("|")}`;
