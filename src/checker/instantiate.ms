@@ -13,7 +13,7 @@ import { decideInstanceTypeTests, decideParameterTypeTests, decideSignatureTypeT
 import { instanceIdentityFlags, boxedCountedReference, boxedReferenceRefusal, boundParamName, getAttachedOp, setAttachedOp, isMaybeType, createGenericParam, inferredType, isUnresolvedType, createFunction, createRef, createStruct, isStructType, typeDisplayName, voidType, createEnum, createEnumLiteral, int32Type, createUnifyBindings, unifyType, hasGenericParams, createGenericInstance, isAwaitable, unwrapRef, genericParamsOf, instantiateGenericBody, symGenericParams, isReadonlyView, peelTransparentInstance, classParentOf, runtimeClassSym, genericParamNamesOf, substituteParams, substituteBound, declaredTypeParams, TypeVisitSet, typeVisitAdd, isDeclaredStruct, UnifyBindings, bindParam, bindAt, boundSlot, isBrandDistinct } from "./types";
 import { ensureShaped, refuseHookInferredReturn } from "./resolvePass";
 import { lookupSymbol, makeSymbol, initFnName, addSymbolToScope, globalScope, SymbolFlag, hasFlag, setFlag, openScope, Scope, ScopeKind } from "./symbol";
-import { mintCtorRoutine, mintCtorBody, joinCtorBody, ctorBodiesOf, ctorBodyPosition, isCtorSignature, mintCtorVariant, resetCtorRoutines, ctorRoutineOf, ctorFormalTypes, signatureRoutine, linkSignatureRoutine } from "./ctorRoutine";
+import { mintCtorRoutine, mintCtorBody, joinCtorBody, ctorBodiesOf, ctorBodyPosition, isCtorSignature, mintCtorVariant, resetCtorRoutines, ctorRoutineOf, ctorSignaturesOf, ctorFormalTypes, signatureRoutine, linkSignatureRoutine } from "./ctorRoutine";
 import { splitTopLevel } from "../utils/string";
 import { monoRoutineBaseName } from "../monomorphize/registry";
 import { callCheckExpr } from "./checkerCallbacks";
@@ -1900,13 +1900,35 @@ function instanceCtorDecl(ctorNode: Node, classSym: Symbol, instSym: Symbol, nam
 // A call that picks a constructor signature runs the implementation checked with the signature's
 // parameter types, as an overloaded routine runs its own body: a `typeof` or `instanceof` test the
 // signature decides keeps one branch, and an argument the signature types narrower than the
-// implementation's union is passed as itself. Every program keeps its result; only the emitted
-// code changes. A body the narrower types do not check falls back to the implementation.
-export function signatureCtorRoutine(ctx: CheckerContext, owner: Symbol, impl: Symbol, sig: Symbol): Symbol {
-	const known = signatureRoutine(sig);
-	if (known != null) return known;
-	linkSignatureRoutine(sig, impl);
-	return ctorVariant(ctx, owner, impl, sig) ?? impl;
+// implementation's union is passed as itself. A body the narrower types do not check falls back to
+// the implementation. The class's module mints every variant, in signature order, when it finishes
+// checking the class; a call reads the slot, and one that arrives earlier (a use before the class
+// in its module, a module of an import cycle) asks the home to mint them all first.
+export function signatureCtorRoutine(ctx: CheckerContext, owner: Symbol, sig: Symbol): Symbol {
+	if (signatureRoutine(sig) == null) mintCtorVariants(ctx, owner);
+	const routine = signatureRoutine(sig);
+	if (routine == null) throw new Error(`internal: constructor signature ${sig.overloadIdx} of '${owner.name}' has no routine after its module minted the variants`);
+	return routine;
+}
+
+export function mintCtorVariants(ctx: CheckerContext, owner: Symbol): void {
+	const impl = ctorRoutineOf(owner);
+	if (impl == null) return;
+	const home = homeCtxOf(ctx, owner);
+	const savedHost = home.instantiatingCtx;
+	home.instantiatingCtx = null as unknown as CheckerContext;
+	for (const sig of ctorSignaturesOf(impl)) {
+		if (signatureRoutine(sig) != null) continue;
+		linkSignatureRoutine(sig, impl);
+		ctorVariant(home, owner, impl, sig);
+	}
+	home.instantiatingCtx = savedHost;
+}
+
+function homeCtxOf(ctx: CheckerContext, owner: Symbol): CheckerContext {
+	const home = pickBodyCtx(owner.modulePath, ctx, owner);
+	if (home.modulePath != owner.modulePath) throw new Error(`internal: the module '${owner.modulePath}' of class '${owner.name}' has no checker context to mint its constructor variants in`);
+	return home;
 }
 
 function ctorVariant(ctx: CheckerContext, owner: Symbol, impl: Symbol, sig: Symbol): Symbol | null {
@@ -1933,41 +1955,29 @@ function ctorVariant(ctx: CheckerContext, owner: Symbol, impl: Symbol, sig: Symb
 	declNode.paramLocations = implNode.paramLocations;
 	declNode.nodeType = createFunction(formals, params, voidType());
 	const thisType = impl.symbolType.typeChildren[0];
-	const host = ctx.instantiatingCtx != null ? ctx.instantiatingCtx : ctx;
-	host.outOfTree.push(declNode);
-	const bodyCtx = pickBodyCtx(owner.modulePath, ctx, owner);
-	const routine = mintCtorVariant(host, owner, thisType, formals, params, declNode);
+	ctx.outOfTree.push(declNode);
+	const routine = mintCtorVariant(ctx, owner, thisType, formals, params, declNode);
 	routine.state = SymbolState.Checked;
 	routine.symFlags = impl.symFlags;
 	routine.symbolType.callConv = impl.symbolType.callConv;
 	declNode.nodeType.callConv = impl.symbolType.callConv;
-	const savedHost = bodyCtx.instantiatingCtx;
-	bodyCtx.instantiatingCtx = host;
-	const savedModulePath = bodyCtx.modulePath;
-	bodyCtx.modulePath = owner.modulePath != "" ? owner.modulePath : ctx.modulePath;
 	clearCheckerState(body);
-	bindFunctionFlow(body, body, host.outOfTree, host.flowNodes);
-	const mark = markInstanceBody(bodyCtx);
-	const callerScope = openInstanceScope(bodyCtx, [], []);
-	bodyCtx.table.current.privateAccess = owner;
-	const extPreCount = injectCallerExtensions(bodyCtx, ctx);
-	const errBefore = bodyCtx.errors.length;
+	bindFunctionFlow(body, body, ctx.outOfTree, ctx.flowNodes);
+	const callerScope = openInstanceScope(ctx, [], []);
+	ctx.table.current.privateAccess = owner;
+	const errBefore = ctx.errors.length;
 	const outerGensym = beginGensymUnit();
-	declNode.paramSyms = callCheckFunctionBody(bodyCtx, routine, ["this"].concat(params), body, null);
+	declNode.paramSyms = callCheckFunctionBody(ctx, routine, ["this"].concat(params), body, null);
 	rewindTemplateGensym(outerGensym);
-	const checked = bodyCtx.errors.length == errBefore;
+	const checked = ctx.errors.length == errBefore;
 	if (checked) {
-		checkRoutineBorrows(bodyCtx, declNode);
-		checkMovesIn(bodyCtx, declNode);
-		listMovePaths(bodyCtx, declNode, owner.modulePath);
+		checkRoutineBorrows(ctx, declNode);
+		checkMovesIn(ctx, declNode);
+		listMovePaths(ctx, declNode, owner.modulePath);
 	}
-	const clean = bodyCtx.errors.length == errBefore;
-	while (bodyCtx.errors.length > errBefore) bodyCtx.errors.pop();
-	bodyCtx.modulePath = savedModulePath;
-	bodyCtx.instantiatingCtx = savedHost;
-	bodyCtx.table.current = callerScope;
-	truncateCallerExtensions(bodyCtx, extPreCount);
-	releaseInstanceBody(bodyCtx, ctx, mark);
+	const clean = ctx.errors.length == errBefore;
+	while (ctx.errors.length > errBefore) ctx.errors.pop();
+	ctx.table.current = callerScope;
 	if (!clean) return null;
 	linkSignatureRoutine(sig, routine);
 	return routine;

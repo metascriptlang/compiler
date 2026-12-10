@@ -27,7 +27,7 @@ import { isAssignable, nonNullMemberOfNullable, sameType, sinkModeDiffers, field
 import { fillForwardSymbol, resolveDeclarations, resolveAnnotation, resolveTypeAlias, resolveInterface, resolveClass, resolveActor, resolveExtern, resolveFunction, refuseHookInferredReturn, resolveTypeExpr, ensureShaped, defineTypeParams, refuseNestedView, returnedSpan, refuseUnownedPosition, refuseUsedSuspendingViewParams, annotatedType, operandAt, predicateReturnOf } from "./resolvePass";
 import { monoBaseName } from "../monomorphize/registry";
 import { takeUnits, putUnits, membersOf } from "./unitsInCheck";
-import { lookupModuleCtx, registerModuleCtx, enterModuleCheck, leaveModuleCheck, forgetInstances, swapModuleCtxRegistry, createModuleCtxRegistry, preludeBodyCtx, instantiateParentClass, pickBodyCtx, lookupModuleProgram, declareLocalGeneric, takeLocalInstances, declaresUserHook } from "./instantiate";
+import { lookupModuleCtx, registerModuleCtx, enterModuleCheck, leaveModuleCheck, forgetInstances, swapModuleCtxRegistry, createModuleCtxRegistry, preludeBodyCtx, instantiateParentClass, pickBodyCtx, lookupModuleProgram, declareLocalGeneric, takeLocalInstances, declaresUserHook, mintCtorVariants } from "./instantiate";
 import { startCtorCapture, endCtorCapture, isCtorSignature, isRefusedActorBody } from "./ctorRoutine";
 import { noteCtorSunkParams, settleCtorSunkParams } from "./ctorSunkParams";
 import { isBuiltinDirective, decoratorNamed, isWasmPlacementStmt } from "./decoratorHelpers";
@@ -1798,6 +1798,7 @@ function checkClassDecl(ctx: CheckerContext, node: Node): void {
 	closeScope(ctx.table);
 
 	sym.state = SymbolState.Checked;
+	mintCtorVariants(ctx, sym);
 }
 
 // An abstract method lives only in an abstract class and has no body, and a concrete class
