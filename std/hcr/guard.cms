@@ -1,13 +1,113 @@
 import { exit } from "../process";
 import { writeStderr } from "../io";
 
+@include("runtime/hcrEngine.h");
+@include("runtime/promise/pool.h");
+@include("stdlib.h");
+
+extern struct TaskFrame from "msTaskFrame" {}
+extern struct DropState from "msDropState" {}
+extern struct Slab from "msSlab" { drop: DropState; }
+extern struct MsModuleRecord from "msModuleRecord" { name: cstring; init: Ptr<void> | null; }
+extern struct msError { message: string; }
+extern struct msException;
+
+extern function calloc(count: uint64, size: uint64): Ptr<void> | null;
+extern function free(p: Ptr<void>): void;
+
+@threadLocal extern let msErr: boolean;
+@threadLocal extern let msCurrException: Ptr<msException> | null;
+@threadLocal extern let msSlabTLS: Slab;
+extern let msFatalTrap: NoThrow<CFunction<() => void>> | null;
+type ModuleGuard = NoThrow<CFunction<(record: Ptr<MsModuleRecord>, fn: CFunction<() => void>) => void>>;
+extern let msModuleGuard: ModuleGuard | null;
+extern function msPoolFrameSwap(frame: Readonly<Ptr<TaskFrame>> | null): Readonly<Ptr<TaskFrame>> | null;
+extern function msPoolRunningPeek(): int32;
+extern function msPoolSparesPeek(): int32;
+extern function msPoolUnwound(running: int32, spares: int32, error: Ptr<void> | null): void;
+extern function msDropRestore(ref saved: DropState): void;
+extern function msDecrefAny(p: Ptr<void> | null): void;
+extern function msMakeError(sink message: string): Ptr<void>;
+extern function msModuleBind(name: Ptr<void>, init: Ptr<void>, deinit: Ptr<void>): Ptr<void>;
+extern function msHcrSetDeferred(moduleId: cstring, record: Ptr<void>): void;
+extern function msHcrDeferredId(record: Ptr<void>): cstring | null;
+
+const OK: int32 = 0;
+const FAULT: int32 = 1;
+const FATAL: int32 = 2;
+const THREW: int32 = 3;
+
+struct Call {
+	fn: Ptr<void> | null;
+	status: int32;
+	kind: int32;
+	keepThrow: boolean;
+}
+
+let reason: string = "";
+const nothing: NoThrow<() => void> = (() => {}) as NoThrow<() => void>;
+
+function settle(kind: int32, code: uint64, address: uint64, current: Ptr<msException> | null, running: int32, spares: int32): int32 {
+	if (kind == FAULT) {
+		reason = `${faultName(code)} at 0x${address.toString(16)}`;
+	} else if (kind == FATAL) {
+		reason = "a fatal runtime error (reported above)";
+	} else {
+		const failure = current == null ? null : current as Ptr<msError>;
+		const message = failure != null ? failure.message : "";
+		reason = `an uncaught exception: ${message.length < 400 ? message : message.slice(0, 400)}`;
+	}
+	if (current != null) msDecrefAny(current as Ptr<void>);
+	const error = msPoolRunningPeek() > running ? msMakeError(reason) : null;
+	msPoolUnwound(running, spares, error);
+	if (error != null) msDecrefAny(error);
+	return kind;
+}
+
+@exportName("msHcrGuardRun")
+function guardRun(body: () => void): int32 {
+	let call: Call = { fn: null, status: 0, kind: 0, keepThrow: false };
+	return guarded(call as Ptr<Call>, body as NoThrow<() => void>);
+}
+
+@exportName("msHcrGuardInit")
+function guardInit(raw: Ptr<void>): int32 {
+	let call: Call = { fn: raw, status: 0, kind: 1, keepThrow: false };
+	return guarded(call as Ptr<Call>, nothing) != OK ? 1 : 0;
+}
+
+@exportName("msHcrGuardProbe")
+function guardProbe(raw: Ptr<void>): int32 {
+	let call: Call = { fn: raw, status: 0, kind: 2, keepThrow: false };
+	return guarded(call as Ptr<Call>, nothing) != OK ? 1 : call.status;
+}
+
+@exportName("msHcrGuardText")
+function guardText(): string {
+	return reason;
+}
+
+function guardModule(record: Ptr<MsModuleRecord>, fn: CFunction<() => void>): void {
+	const initializing = (fn as Ptr<void>) == record.init;
+	let call: Call = { fn: fn as Ptr<void>, status: 0, kind: 1, keepThrow: initializing };
+	const kind = guarded(call as Ptr<Call>, nothing);
+	if (kind == OK || (kind == THREW && initializing)) return;
+	const id = msHcrDeferredId(record as Ptr<void>);
+	const name = (id != null ? id : record.name) as string;
+	writeStderr(`HCR: module '${name}' failed while ${initializing ? "initializing on its first import" : "destroying its globals"} with ${reason}\n`);
+	exit(1);
+}
+
+@exportName("msHcrDefer")
+function hcrDefer(moduleId: cstring, name: cstring, init: Ptr<void>, deinit: Ptr<void>): void {
+	msHcrSetDeferred(moduleId, msModuleBind(name as Ptr<void>, init, deinit));
+	msModuleGuard = guardModule as ModuleGuard;
+}
+
 when (!windows) {
-	@include("runtime/hcrEngine.h");
-	@include("runtime/promise/pool.h");
 	@include("setjmp.h");
 	@include("signal.h");
 	@include("pthread.h");
-	@include("stdlib.h");
 
 	extern type PThread: uint64 from "pthread_t";
 	extern struct SigSet from "sigset_t" {}
@@ -15,12 +115,6 @@ when (!windows) {
 	type SigHandler = NoThrow<CFunction<(sig: int32, info: Ptr<SigInfo>, context: Ptr<void> | null) => void>>;
 	extern struct SigAction from "struct sigaction" { sa_sigaction: SigHandler; sa_flags: int32; sa_mask: SigSet; }
 	extern struct StackT from "stack_t" { ss_sp: Ptr<void>; ss_size: uint64; ss_flags: int32; }
-	extern struct TaskFrame from "msTaskFrame" {}
-	extern struct DropState from "msDropState" {}
-	extern struct Slab from "msSlab" { drop: DropState; }
-	extern struct MsModuleRecord from "msModuleRecord" { name: cstring; init: Ptr<void> | null; }
-	extern struct msError { message: string; }
-	extern struct msException;
 
 	extern const SIGSEGV: int32;
 	extern const SIGBUS: int32;
@@ -37,33 +131,10 @@ when (!windows) {
 	extern function sigemptyset(ref set: SigSet): int32;
 	extern function sigaltstack(ref stack: StackT, old: Ptr<StackT> | null): int32;
 	extern function raise(sig: int32): int32;
-	extern function calloc(count: uint64, size: uint64): Ptr<void> | null;
 	extern function abort(): never;
-	extern function free(p: Ptr<void>): void;
 	extern function pthread_self(): PThread;
 	extern function pthread_equal(a: PThread, b: PThread): int32;
 
-	@threadLocal extern let msErr: boolean;
-	@threadLocal extern let msCurrException: Ptr<msException> | null;
-	@threadLocal extern let msSlabTLS: Slab;
-	extern let msFatalTrap: NoThrow<CFunction<() => void>> | null;
-	type ModuleGuard = NoThrow<CFunction<(record: Ptr<MsModuleRecord>, fn: CFunction<() => void>) => void>>;
-	extern let msModuleGuard: ModuleGuard | null;
-	extern function msPoolFrameSwap(frame: Readonly<Ptr<TaskFrame>> | null): Readonly<Ptr<TaskFrame>> | null;
-	extern function msPoolRunningPeek(): int32;
-	extern function msPoolSparesPeek(): int32;
-	extern function msPoolUnwound(running: int32, spares: int32, error: Ptr<void> | null): void;
-	extern function msDropRestore(ref saved: DropState): void;
-	extern function msDecrefAny(p: Ptr<void> | null): void;
-	extern function msMakeError(sink message: string): Ptr<void>;
-	extern function msModuleBind(name: Ptr<void>, init: Ptr<void>, deinit: Ptr<void>): Ptr<void>;
-	extern function msHcrSetDeferred(moduleId: cstring, record: Ptr<void>): void;
-	extern function msHcrDeferredId(record: Ptr<void>): cstring | null;
-
-	const OK: int32 = 0;
-	const FAULT: int32 = 1;
-	const FATAL: int32 = 2;
-	const THREW: int32 = 3;
 	const SIGNALS: int32 = 5;
 	const JMP_BUF_BYTES: int32 = 512;
 	@emit("_Static_assert(sizeof(sigjmp_buf) <= 512, \"sigjmp_buf outgrew the guard's 512-byte env\");");
@@ -75,21 +146,11 @@ when (!windows) {
 		address: uint64;
 	}
 
-	struct Call {
-		fn: Ptr<void> | null;
-		status: int32;
-		kind: int32;
-		keepThrow: boolean;
-	}
-
 	let active: Ptr<Guard> | null;
 	let owner: PThread;
-	let reason: string = "";
 	let installed: boolean = false;
 	let previous: SigAction[5];
 	@threadLocal let altStack: Ptr<void> | null;
-
-	const nothing: NoThrow<() => void> = (() => {}) as NoThrow<() => void>;
 
 	function signalAt(i: int32): int32 {
 		return i == 0 ? SIGSEGV : i == 1 ? SIGBUS : i == 2 ? SIGILL : i == 3 ? SIGFPE : SIGABRT;
@@ -204,59 +265,173 @@ when (!windows) {
 		msCurrException = null;
 		msErr = false;
 		if (kind == FAULT || kind == FATAL) msDropRestore(drop);
-		if (kind == FAULT) {
-			reason = `${faultName(code)} at 0x${address.toString(16)}`;
-		} else if (kind == FATAL) {
-			reason = "a fatal runtime error (reported above)";
-		} else {
-			const failure = current == null ? null : current as Ptr<msError>;
-			const message = failure != null ? failure.message : "";
-			reason = `an uncaught exception: ${message.length < 400 ? message : message.slice(0, 400)}`;
+		return settle(kind, code, address, current, running, spares);
+	}
+}
+
+when (windows) {
+	@include("windows.h");
+
+	extern struct Context from "CONTEXT" {
+		Rip: uint64; Rsp: uint64; Rbp: uint64; Rbx: uint64; Rsi: uint64; Rdi: uint64;
+		R12: uint64; R13: uint64; R14: uint64; R15: uint64;
+		Rax: uint64; Rcx: uint64; Rdx: uint64; R8: uint64; R9: uint64; R10: uint64; R11: uint64;
+		EFlags: uint32; MxCsr: uint32;
+	}
+	extern struct ExceptionRecord from "EXCEPTION_RECORD" { ExceptionCode: uint32; ExceptionAddress: Ptr<void> | null; }
+	extern struct ExceptionPointers from "EXCEPTION_POINTERS" { ExceptionRecord: Ptr<ExceptionRecord>; ContextRecord: Ptr<Context>; }
+	extern type Long: int32 from "LONG";
+	extern type ULong: uint32 from "ULONG";
+	type Handler = NoThrow<CFunction<(info: Ptr<ExceptionPointers>) => Long>>;
+
+	extern const EXCEPTION_ACCESS_VIOLATION: uint32;
+	extern const EXCEPTION_ILLEGAL_INSTRUCTION: uint32;
+	extern const EXCEPTION_PRIV_INSTRUCTION: uint32;
+	extern const EXCEPTION_INT_DIVIDE_BY_ZERO: uint32;
+	extern const EXCEPTION_INT_OVERFLOW: uint32;
+	extern const EXCEPTION_DATATYPE_MISALIGNMENT: uint32;
+	extern const EXCEPTION_ARRAY_BOUNDS_EXCEEDED: uint32;
+	extern const EXCEPTION_STACK_OVERFLOW: uint32;
+	extern const EXCEPTION_CONTINUE_EXECUTION: Long;
+	extern const EXCEPTION_CONTINUE_SEARCH: Long;
+
+	extern function RtlCaptureContext(context: Ptr<Context>): void;
+	extern function RtlRestoreContext(context: Ptr<Context>, record: Ptr<void> | null): void;
+	extern function AddVectoredExceptionHandler(first: ULong, handler: Handler): Ptr<void> | null;
+	extern function SetThreadStackGuarantee(ref reserve: ULong): int32;
+	extern function GetCurrentThreadId(): uint32;
+	extern function _resetstkoflw(): int32;
+
+	struct Guard {
+		context: Context;
+		kind: int32;
+		code: uint64;
+		address: uint64;
+	}
+
+	let active: Ptr<Guard> | null;
+	let owner: uint32;
+	let installed: boolean = false;
+
+	function faultName(code: uint64): string {
+		return code == EXCEPTION_ACCESS_VIOLATION ? "access violation"
+			: code == EXCEPTION_ILLEGAL_INSTRUCTION ? "illegal instruction"
+			: code == EXCEPTION_PRIV_INSTRUCTION ? "privileged instruction"
+			: code == EXCEPTION_INT_DIVIDE_BY_ZERO ? "integer division by zero"
+			: code == EXCEPTION_INT_OVERFLOW ? "integer overflow"
+			: code == EXCEPTION_DATATYPE_MISALIGNMENT ? "misaligned access"
+			: code == EXCEPTION_ARRAY_BOUNDS_EXCEEDED ? "array bounds exceeded"
+			: code == EXCEPTION_STACK_OVERFLOW ? "stack overflow"
+			: "fault";
+	}
+
+	@checks(false)
+	function guardHere(): Ptr<Guard> | null {
+		const guard = active;
+		return guard != null && owner == GetCurrentThreadId() ? guard : null;
+	}
+
+	@checks(false)
+	function fatalTrap(): void {
+		const guard = guardHere();
+		if (guard == null) return;
+		guard.kind = FATAL;
+		RtlRestoreContext(guard as Ptr<Context>, null);
+	}
+
+	@checks(false)
+	function resumeAt(to: Ptr<Context>, from: Ptr<Context>): void {
+		to.Rip = from.Rip;
+		to.Rsp = from.Rsp;
+		to.Rbp = from.Rbp;
+		to.Rbx = from.Rbx;
+		to.Rsi = from.Rsi;
+		to.Rdi = from.Rdi;
+		to.R12 = from.R12;
+		to.R13 = from.R13;
+		to.R14 = from.R14;
+		to.R15 = from.R15;
+		to.Rax = from.Rax;
+		to.Rcx = from.Rcx;
+		to.Rdx = from.Rdx;
+		to.R8 = from.R8;
+		to.R9 = from.R9;
+		to.R10 = from.R10;
+		to.R11 = from.R11;
+		to.EFlags = from.EFlags;
+		to.MxCsr = from.MxCsr;
+	}
+
+	@checks(false)
+	function onException(info: Ptr<ExceptionPointers>): Long {
+		const code = info.ExceptionRecord.ExceptionCode;
+		if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION && code != EXCEPTION_PRIV_INSTRUCTION
+			&& code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != EXCEPTION_INT_OVERFLOW && code != EXCEPTION_DATATYPE_MISALIGNMENT
+			&& code != EXCEPTION_ARRAY_BOUNDS_EXCEEDED && code != EXCEPTION_STACK_OVERFLOW) return EXCEPTION_CONTINUE_SEARCH;
+		const guard = guardHere();
+		if (guard == null) return EXCEPTION_CONTINUE_SEARCH;
+		guard.kind = FAULT;
+		guard.code = code as uint64;
+		guard.address = info.ExceptionRecord.ExceptionAddress as uint64;
+		resumeAt(info.ContextRecord, guard as Ptr<Context>);
+		return EXCEPTION_CONTINUE_EXECUTION;
+	}
+
+	function install(): void {
+		if (installed) return;
+		installed = true;
+		let reserve: ULong = 65536;
+		SetThreadStackGuarantee(reserve);
+		AddVectoredExceptionHandler(1, onException);
+		msFatalTrap = fatalTrap;
+	}
+
+	@noinline
+	function guarded(call: Ptr<Call>, body: NoThrow<() => void>): int32 {
+		install();
+		const frame = msPoolFrameSwap(null);
+		const running = msPoolRunningPeek();
+		const spares = msPoolSparesPeek();
+		const guard = calloc(1, sizeof(Guard) as uint64) as Ptr<Guard>;
+		guard.kind = OK;
+		guard.code = 0;
+		guard.address = 0;
+		const outer = active;
+		const outerOwner = owner;
+		let drop = msSlabTLS.drop;
+		reason = "";
+		RtlCaptureContext(guard as Ptr<Context>);
+		if (guard.kind == OK) {
+			owner = GetCurrentThreadId();
+			active = guard;
+			if (call.kind == 0) body();
+			else if (call.kind == 1) (call.fn as NoThrow<CFunction<() => void>>)();
+			else call.status = (call.fn as NoThrow<CFunction<() => int32>>)();
+			active = outer;
+			owner = outerOwner;
+			msPoolFrameSwap(frame);
+			if (!msErr) {
+				free(guard as Ptr<void>);
+				return OK;
+			}
+			if (call.keepThrow) {
+				free(guard as Ptr<void>);
+				return THREW;
+			}
+			guard.kind = THREW;
 		}
-		if (current != null) msDecrefAny(current as Ptr<void>);
-		const error = msPoolRunningPeek() > running ? msMakeError(reason) : null;
-		msPoolUnwound(running, spares, error);
-		if (error != null) msDecrefAny(error);
-		return kind;
-	}
-
-	@exportName("msHcrGuardRun")
-	function guardRun(body: () => void): int32 {
-		let call: Call = { fn: null, status: 0, kind: 0, keepThrow: false };
-		return guarded(call as Ptr<Call>, body as NoThrow<() => void>);
-	}
-
-	@exportName("msHcrGuardInit")
-	function guardInit(raw: Ptr<void>): int32 {
-		let call: Call = { fn: raw, status: 0, kind: 1, keepThrow: false };
-		return guarded(call as Ptr<Call>, nothing) != OK ? 1 : 0;
-	}
-
-	@exportName("msHcrGuardProbe")
-	function guardProbe(raw: Ptr<void>): int32 {
-		let call: Call = { fn: raw, status: 0, kind: 2, keepThrow: false };
-		return guarded(call as Ptr<Call>, nothing) != OK ? 1 : call.status;
-	}
-
-	@exportName("msHcrGuardText")
-	function guardText(): string {
-		return reason;
-	}
-
-	function guardModule(record: Ptr<MsModuleRecord>, fn: CFunction<() => void>): void {
-		const initializing = (fn as Ptr<void>) == record.init;
-		let call: Call = { fn: fn as Ptr<void>, status: 0, kind: 1, keepThrow: initializing };
-		const kind = guarded(call as Ptr<Call>, nothing);
-		if (kind == OK || (kind == THREW && initializing)) return;
-		const id = msHcrDeferredId(record as Ptr<void>);
-		const name = (id != null ? id : record.name) as string;
-		writeStderr(`HCR: module '${name}' failed while ${initializing ? "initializing on its first import" : "destroying its globals"} with ${reason}\n`);
-		exit(1);
-	}
-
-	@exportName("msHcrDefer")
-	function hcrDefer(moduleId: cstring, name: cstring, init: Ptr<void>, deinit: Ptr<void>): void {
-		msHcrSetDeferred(moduleId, msModuleBind(name as Ptr<void>, init, deinit));
-		msModuleGuard = guardModule as ModuleGuard;
+		active = outer;
+		owner = outerOwner;
+		msPoolFrameSwap(frame);
+		const kind = guard.kind;
+		const code = guard.code;
+		const address = guard.address;
+		free(guard as Ptr<void>);
+		if (kind == FAULT && code == EXCEPTION_STACK_OVERFLOW) _resetstkoflw();
+		const current = msCurrException;
+		msCurrException = null;
+		msErr = false;
+		if (kind == FAULT || kind == FATAL) msDropRestore(drop);
+		return settle(kind, code, address, current, running, spares);
 	}
 }

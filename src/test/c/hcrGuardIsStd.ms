@@ -1,12 +1,12 @@
-// The POSIX half of the --hcr crash guard, with msHcrDefer and the module guard, is std/hcr/guard.cms,
-// not runtime/hcr.c: only the Windows half (RtlCaptureContext, the vectored handler) stays C.
+// The --hcr crash guard, on POSIX (sigsetjmp) and on Windows (RtlCaptureContext and a vectored handler), with
+// msHcrDefer and the module guard, is std/hcr/guard.cms, not runtime/hcr.c.
 // Runtime behaviour: hcr cases `hcrStepCrash`, `hcrStepJoinCrash`, `hcrStepSpareCrash`, `hcrEngine`.
 
 import { execFileResult, cwd, env, platform } from "std/process";
 import { writeFile, ensureDir, removeAll, readDir, readFile } from "std/fs";
 
 const GUARD = ["msHcrGuardRun", "msHcrGuardInit", "msHcrGuardProbe", "msHcrGuardText", "msHcrDefer"];
-const POSIX_ONLY = ["sigsetjmp", "siglongjmp", "sigaction", "sigaltstack"];
+const PLATFORM_ONLY = ["sigsetjmp", "siglongjmp", "sigaction", "sigaltstack", "RtlCaptureContext", "RtlRestoreContext", "AddVectoredExceptionHandler"];
 
 function definesIn(text: string, name: string): boolean {
 	for (const line of text.split("\n")) {
@@ -37,19 +37,17 @@ function guardC(): string {
 }
 
 test "hcrGuardIsStd: std/hcr/guard.cms defines the guard entry points and takes the jump" {
-	if (platform == "windows") return;
 	const c = guardC();
 	assert !c.startsWith("error:"), c;
 	for (const name of GUARD) assert definesIn(c, name), `${name} is not defined by std/hcr/guard.cms`;
-	assert c.contains("sigsetjmp("), "std/hcr/guard.cms does not call sigsetjmp";
+	const capture = platform == "windows" ? "RtlCaptureContext(" : "sigsetjmp(";
+	assert c.contains(capture), `std/hcr/guard.cms does not call ${capture}`;
 }
 
-test "hcrGuardIsStd: runtime/hcr.c holds no signal guard and keeps the module guard only behind _WIN32" {
+test "hcrGuardIsStd: runtime/hcr.c holds no guard" {
 	const kept = readFile(`${cwd()}/runtime/hcr.c`);
 	assert kept.ok;
 	const text = kept.ok ? kept.value : "";
-	for (const name of POSIX_ONLY) assert !text.contains(name), `runtime/hcr.c still uses ${name}`;
-	const windows = text.indexOf("#if defined(_WIN32)\n/* Windows resumes");
-	assert windows >= 0, "the Windows guard block moved";
-	for (const name of GUARD) assert !definesIn(text.slice(0, windows), name), `${name} is defined by runtime/hcr.c outside the Windows block`;
+	for (const name of PLATFORM_ONLY) assert !text.contains(name), `runtime/hcr.c still uses ${name}`;
+	for (const name of GUARD) assert !text.contains(name), `runtime/hcr.c still names ${name}`;
 }
