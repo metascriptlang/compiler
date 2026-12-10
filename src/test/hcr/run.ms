@@ -2951,6 +2951,7 @@ const SHARD_INDEX = SHARD[0].parseInt() as int32;
 const SHARD_COUNT = SHARD.length == 2 ? SHARD[1].parseInt() as int32 : 0;
 const ONLY = env.get("HCR_ONLY") == "" ? [] as string[] : env.get("HCR_ONLY").split(",");
 const GREEN_ELSEWHERE = env.get("GATE_PATCH_GREEN_ON");
+const IC_ORACLE = env.get("HCR_IC_ORACLE") != "0";
 if (SHARD_COUNT < 1 || SHARD_INDEX < 0 || SHARD_INDEX >= SHARD_COUNT) {
 	console.log(`hcr: HCR_SHARD must be <index>/<count> with 0 <= index < count, got '${env.get("HCR_SHARD")}'`);
 	exit(2);
@@ -2973,6 +2974,10 @@ for (let i = 0; i < CASES.length; i++) {
 	}
 	if (parkedCard != "") {
 		console.log(`skip ${CASES[i].name}: parked on a compiler bug (${parkedCard})`);
+		continue;
+	}
+	if (!IC_ORACLE && CASES[i].name.startsWith("hcrIcOracle")) {
+		console.log(`skip ${CASES[i].name}: HCR_IC_ORACLE=0, a land that changes no incremental-compilation path`);
 		continue;
 	}
 	if (GREEN_ELSEWHERE != "" && CASES[i].name.startsWith("hcrIcOracle")) {
