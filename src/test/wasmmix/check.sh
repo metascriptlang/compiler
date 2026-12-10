@@ -3,7 +3,7 @@ set -uo pipefail
 
 MSC=${MSC:-$([ -x ./msc ] && echo ./msc || echo msc)}
 HARNESS=${HARNESS:-msc}
-command -v emcc >/dev/null || { echo "check.sh: emcc not on PATH; source emsdk_env.sh first" >&2; exit 2; }
+command -v emcc >/dev/null || command -v emcc.bat >/dev/null || { echo "check.sh: neither emcc nor emcc.bat is on PATH; put emsdk's upstream/emscripten on PATH first" >&2; exit 2; }
 
 UNITS=(
 	src/compiler/wasmBoundary/jsSideTest.ms
