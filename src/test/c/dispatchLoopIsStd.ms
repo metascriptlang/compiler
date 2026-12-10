@@ -1,5 +1,5 @@
 // The threaded dispatcher's callback ring and blocking waits are std/core/promise/dispatch.cms, not
-// runtime/promise/dispatchFull.c: the std module's C defines their C-ABI names and the kept C does not.
+// runtime/promise/dispatchFull.c, which no longer exists: the std module's C defines their C-ABI names.
 // Runtime behaviour: corpus `callbackRingKeepsOrderAcrossWrapAndGrowth`, `syncAwaitResumesBehindQueuedCallbacks`.
 
 import { execFileResult, cwd, env } from "std/process";
@@ -49,13 +49,6 @@ test "dispatchLoopIsStd: the std module's C defines the ring and the waits" {
 	for (const name of PORTED) assert definesIn(c, name), `${name} is not defined by std/core/promise/dispatch.cms`;
 }
 
-test "dispatchLoopIsStd: the kept dispatcher C defines none of them" {
-	const kept = readFile(`${cwd()}/runtime/promise/dispatchFull.c`);
-	assert kept.ok;
-	const text = kept.ok ? kept.value : "";
-	for (const name of PORTED) assert !definesIn(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
-}
-
 test "dispatchLoopIsStd: the module-queue lock is a Locked gate of std/core/promise/moduleEval.cms" {
 	const c = moduleC("ZpromiseZmoduleU45valOcms.c", [["prog.ms", "const m = await import(\"./lazy\");\nconsole.log(`${m.hi()}`);\n"], ["lazy.ms", "export function hi(): string { return \"hi\"; }\n"]]);
 	assert !c.startsWith("error:"), c;
@@ -84,20 +77,9 @@ test "dispatchLoopIsStd: the worker io accounting is std, its counters are the m
 	for (const name of IO_ACCOUNTING_THREAD_LOCALS) assert definesThreadLocal(c, name), `${name} is not a thread-local defined by std/core/promise/dispatch.cms`;
 }
 
-test "dispatchLoopIsStd: the kept dispatcher C defines none of the worker io accounting" {
-	const kept = readFile(`${cwd()}/runtime/promise/dispatchFull.c`);
-	assert kept.ok;
-	const text = kept.ok ? kept.value : "";
-	for (const name of IO_ACCOUNTING) assert !definesIn(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
-	for (const name of IO_ACCOUNTING_THREAD_LOCALS) assert !definesThreadLocal(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
-	for (const name of ["msWorkerIoStarted", "msWorkerIoDone"]) assert !definesThreadLocal(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
-	assert !text.contains("tlWorkerIoOps") && !text.contains("tlWorkerIoDone") && !text.contains("gWorkerTakenWork"), "a static copy of a counter is left in runtime/promise/dispatchFull.c";
-}
-
 const TIMER_API = ["msProcessTimersIn", "msProcessTimers", "msNextTimerDelayMs", "msTimerFiresHere", "msSleepAsync", "msArmGroupTimer",
 	"msSetTimeout", "msSetInterval", "msTimerCancelId", "msClearTimeout", "msClearInterval", "msMainTimersLive", "msTimersDestroyMain"];
-const TIMER_KEPT_ABSENT = ["msTimerHeapGrow", "msTimerSiftUp", "msTimerSiftDown", "msTimerPush", "msTimerPop", "msTimerDelayFrom", "msTimerArm",
-	"msTimerStampActor", "msArmTimer", "msCancelTimerIn", "msCancelTimer"];
+
 
 test "dispatchLoopIsStd: the timer heap and the arm, cancel and sleep API are std, behind the ticket lock of the module" {
 	const c = moduleC("ZpromiseZdispatchOcms.c", DISPATCH_PROGRAM);
@@ -105,15 +87,6 @@ test "dispatchLoopIsStd: the timer heap and the arm, cancel and sleep API are st
 	for (const name of TIMER_API) assert definesIn(c, name), `${name} is not defined by std/core/promise/dispatch.cms`;
 	assert c.contains("ticketAcquire__SstdZcoreZpromiseZlockedOcms_u0((&(timerLock__"), "dispatch.cms does not take its timer lock";
 	assert c.contains("ticketRelease__SstdZcoreZpromiseZlockedOcms_u0((&(timerLock__"), "dispatch.cms does not release its timer lock";
-}
-
-test "dispatchLoopIsStd: the kept dispatcher C defines no timer and holds no timer state" {
-	const kept = readFile(`${cwd()}/runtime/promise/dispatchFull.c`);
-	assert kept.ok;
-	const text = kept.ok ? kept.value : "";
-	for (const name of TIMER_API) assert !definesIn(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
-	for (const name of TIMER_KEPT_ABSENT) assert !definesIn(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
-	assert !text.contains("gTimers") && !text.contains("gTimerLock") && !text.contains("gTimerSeq"), "a timer global is left in runtime/promise/dispatchFull.c";
 }
 
 test "dispatchLoopIsStd: the timer id counter is an Atomic cell" {
@@ -127,27 +100,12 @@ const LOOP_API = ["msSetActorPollHook", "msSetActorIdleHook", "msSetActorParkRea
 	"msTryClaimLoopThread", "msClaimLoopThread", "msSettleWorkerIo", "msIoOpsAdd", "msWorkerEnginePoll", "msGetDispatcher", "msHasDispatcher",
 	"msGetDispatcherSelectorFd", "msLoopHasReadyWork", "msAdjustTimeout", "msRunOnce", "msMainLoopIdle", "msDestroyDispatcher"];
 const LOOP_THREAD_LOCALS = ["msLoopDispatcher", "msLoopOwnWoken", "msWorkerIoStarted", "msWorkerIoDone"];
-const WINDOWS_HALF = "/* ===== Platform-Specific Cross-Thread Signaling ===== */";
 
 test "dispatchLoopIsStd: the loop's hooks, loop claim, run-once, get and destroy are std, its thread-locals the module's" {
 	const c = moduleC("ZpromiseZloopOcms.c", DISPATCH_PROGRAM);
 	assert !c.startsWith("error:"), c;
 	for (const name of LOOP_API) assert definesIn(c, name), `${name} is not defined by std/core/promise/loop.cms`;
 	for (const name of LOOP_THREAD_LOCALS) assert definesThreadLocal(c, name), `${name} is not a thread-local defined by std/core/promise/loop.cms`;
-}
-
-test "dispatchLoopIsStd: the kept dispatcher C defines none of the loop and holds no loop state" {
-	const kept = readFile(`${cwd()}/runtime/promise/dispatchFull.c`);
-	assert kept.ok;
-	const text = kept.ok ? kept.value : "";
-	const split = text.indexOf(WINDOWS_HALF);
-	assert split >= 0, "the Windows half marker moved";
-	const shared = text.slice(0, split);
-	for (const name of LOOP_API) assert !definesIn(shared, name), `${name} is still defined outside the Windows half of runtime/promise/dispatchFull.c`;
-	for (const name of LOOP_THREAD_LOCALS) assert !definesThreadLocal(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
-	for (const left of ["msActorPollHook", "msActorIdleHook", "msActorParkReadyHook", "msActorIdleCapMs", "msLoopThread", "gWorkerIoOps", "msMainIoOps", "msIoEnginePollFn", "msIoEngineFd", "gDispatcher", "tlOwnLoopWoken", "tlWorkerChannel"]) {
-		assert !text.contains(left), `${left} is left in runtime/promise/dispatchFull.c`;
-	}
 }
 
 test "dispatchLoopIsStd: the idle cap, the loop claim and the worker io count are Atomic cells" {
@@ -217,17 +175,11 @@ test "dispatchLoopIsStd: a callback handed to C is a NoThrow parameter, with no 
 	}
 }
 
-test "dispatchLoopIsStd: the kept dispatcher C holds no loop channel and defines the channel names only in its Windows half" {
+test "dispatchLoopIsStd: the dispatcher C file defines none of the ring, the io accounting, the timers, the loop or the channel" {
 	const kept = readFile(`${cwd()}/runtime/promise/dispatchFull.c`);
 	assert kept.ok;
 	const text = kept.ok ? kept.value : "";
-	const split = text.indexOf(WINDOWS_HALF);
-	assert split >= 0, "the Windows half marker moved";
-	const shared = text.slice(0, split);
-	for (const name of CHANNEL_API) assert !definesIn(shared, name), `${name} is still defined outside the Windows half of runtime/promise/dispatchFull.c`;
-	assert text.slice(split + WINDOWS_HALF.length, text.length).trim().startsWith("#ifdef _WIN32"), "the half after the marker is not the Windows half";
-	assert !text.contains("/* POSIX:"), "a POSIX half is left in runtime/promise/dispatchFull.c";
-	for (const left of ["msLoopChannel", "gMainChannel", "gWorkerChannels", "gQueueOnce", "gCompletionQueueInited", "msMpsc"]) {
-		assert !text.contains(left), `${left} is left in runtime/promise/dispatchFull.c`;
+	for (const names of [PORTED, IO_ACCOUNTING, TIMER_API, LOOP_API, CHANNEL_API]) {
+		for (const name of names) assert !definesIn(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
 	}
 }
