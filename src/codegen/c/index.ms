@@ -337,6 +337,11 @@ function emitLibrarySelfInit(b: Builder, targetOs: string, mainBody: string[]): 
 	addNewline(b);
 }
 
+// Targets with no program loader, and mobile hosts that own the entry, never self-initialise.
+function loadsLibraryItself(targetOs: string): boolean {
+	return targetOs != "solana" && targetOs != "bare" && targetOs != "wasm" && targetOs != "emcc" && targetOs != "ios" && targetOs != "android";
+}
+
 export function genProjectDispatcher(
 	modulePaths: string[],
 	entryPath: string,
@@ -367,7 +372,7 @@ export function genProjectDispatcher(
 		addLine(b, "#include \"runtime/core/system.h\"");
 	}
 	if (targetOs == "solana") addLine(b, "#include \"runtime/solana/solana.h\"");
-	const loadsItself = noMain && claimsLoopThread(targetOs);
+	const loadsItself = noMain && loadsLibraryItself(targetOs);
 	if (noMain) {
 		addLine(b, "#ifdef MS_MAIN_PREFIX");
 		addLine(b, "#define MS_MAIN_NAME_(p, n) p##n");
@@ -736,13 +741,9 @@ test "a library output holds a load-time init that calls the static init, only o
 	assert ctor.indexOf("msClaimLoopThread") > 0 && ctor.indexOf("msClaimLoopThread", at) < 0, ctor;
 	const dll = genProjectDispatcher([entry.modulePath], entry.modulePath, "windows", true, [entry]);
 	assert dll.indexOf("DWORD fwdreason") > 0 && dll.indexOf("fwdreason == DLL_PROCESS_ATTACH") > 0 && dll.indexOf("constructor") < 0, dll;
-	for (const os of ["wasm", "emcc", "bare", "solana"]) {
+	for (const os of ["wasm", "emcc", "bare", "solana", "ios", "android"]) {
 		const out = genProjectDispatcher([entry.modulePath], entry.modulePath, os, true, [entry]);
 		assert out.indexOf("MS_LIB_SELF_INIT") < 0, os;
-	}
-	for (const os of ["ios", "android"]) {
-		const out = genProjectDispatcher([entry.modulePath], entry.modulePath, os, true, [entry]);
-		assert out.indexOf("__attribute__((constructor)) static void MsMainInit(void) {") > out.indexOf("#ifdef MS_LIB_SELF_INIT"), os;
 	}
 	const exe = genProjectDispatcher([entry.modulePath], entry.modulePath, "linux", false, [entry]);
 	assert exe.indexOf("MS_LIB_SELF_INIT") < 0 && exe.indexOf("MS_MAIN_PREFIX") < 0 && exe.indexOf("weak") < 0, exe;
