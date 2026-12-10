@@ -1102,7 +1102,7 @@ test_ram_room() {
   [ -r "$MEMINFO" ] || return 0
   local owed
   owed=$(live_test_tickets | awk -v held="$(test_rss_kb)" '{ s += $2 } END { o = s - held; print (o > 0 ? o : 0) }')
-  awk -v j="$(test_peak_kb "$1")" -v o="$owed" '/^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 } END { exit !(a - j - o >= t / 10) }' "$MEMINFO"
+  awk -v j="$(test_peak_kb "$1")" -v o="$owed" '/^MemTotal/ { t = $2 } /^MemFree/ { f = $2 } /^MemAvailable/ { a = $2 } END { if (a == "") a = f; exit !(a - j - o >= t / 10) }' "$MEMINFO"
 }
 # A solana test node's process tree: the gate's largest anon under the solana lane over its 19 native nodes at once
 # (47.7 GB, rtx, 135 gates to 2026-12-10); a node's MaxRSS is its largest process alone, 1 GB.

@@ -59,8 +59,8 @@ export function freeCores(idle: number, cores: number): string {
 	return (idle * cores / 100).toFixed(1);
 }
 
-function kilobytes(meminfo: string, key: string): number {
-	let found: number = 0;
+function kilobytes(meminfo: string, key: string): number | null {
+	let found: number | null = null;
 	for (const line of meminfo.split("\n")) {
 		if (!line.startsWith(key)) continue;
 		const f = fields(line);
@@ -70,7 +70,8 @@ function kilobytes(meminfo: string, key: string): number {
 }
 
 export function ramRoom(meminfo: string, peakKb: number, owedKb: number): boolean {
-	return kilobytes(meminfo, "MemAvailable") - peakKb - owedKb >= kilobytes(meminfo, "MemTotal") / 10;
+	const available = kilobytes(meminfo, "MemAvailable") ?? kilobytes(meminfo, "MemFree") ?? 0;
+	return available - peakKb - owedKb >= (kilobytes(meminfo, "MemTotal") ?? 0) / 10;
 }
 
 export function owedKb(ticketKbs: number[], heldKb: number): number {
