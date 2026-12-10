@@ -93,6 +93,7 @@ let _stoodEdgeUnits: int32[] = [];
 let _stoodReadsCapture: string[] | null = null;
 let _keptRoutines: HashMap<Symbol, RoutineInfo> | null = null;
 let _keptOrder: RoutineInfo[] = [];
+let _keptCallFlags: string[] | null = null;
 let _lateWalk = false;
 
 // The oracle takes the raise reads of the standing units into a list instead of the build's reads, to hold them against the walk's.
@@ -1202,6 +1203,7 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	_tables.views = views;
 	_tables.unitPaths = unitPaths;
 	if (stood.length > 0) _keptRoutines = null;
+	_keptCallFlags = null;
 	if (stood.length > 0 && (stood.length != programs.length || (pass != "raises" && pass != "raisesB") || classesHoldRoutines)) throw new Error(`internal: raises inference given ${stood.length} standing units for ${programs.length} units in its ${pass} pass`);
 	for (let unit: int32 = 0; unit < programs.length; unit += 1) {
 		const standing = stood.length > 0 ? stood[unit] : null;
@@ -1265,9 +1267,10 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 		_marking = _marksOn && pass != "raises";
 		_markUnitCount = programs.length as int32;
 		markWalkedCalls(null);
-		if (_marking && stood.length > 0) {
-			const fromRows = stoodCallMarks(stood);
-			for (let unit = 0; unit < stood.length; unit += 1) if (stood[unit] != null) _marks[unit] = `${fromRows[unit]}|`;
+		const callFlags = pass == "raisesB" && stood.length > 0 ? stoodCallMarks(stood) : null;
+		_keptCallFlags = callFlags;
+		if (_marking && callFlags != null) {
+			for (let unit = 0; unit < stood.length; unit += 1) if (stood[unit] != null) _marks[unit] = `${callFlags[unit]}|`;
 		}
 		_marking = false;
 		if (rows != null) {
@@ -1300,10 +1303,38 @@ export function markStoodUnit(program: Node, unit: int32, check: boolean = false
 	_tables.programUnits.set(program, unit);
 	for (const stmt of (program.data as ProgramData).programStmts) walkProgram(stmt);
 	classifyWalkedCalls(false);
-	if (check) checkWalkedCalls(unit);
+	const stored = _keptCallFlags != null && unit < _keptCallFlags.length ? _keptCallFlags[unit] : null;
+	if (check && stored != null) checkStoredCallFlags(storedCallFlags(stored, unit), unit);
+	else if (check) checkWalkedCalls(unit);
+	else if (stored != null) markWalkedCalls(storedCallFlags(stored, unit));
 	else markWalkedCalls(null);
 	_lateWalk = false;
 	resetWalk();
+}
+
+// A call through a function value is settled from the values the whole program passes, which one tree walked alone does not see, so the pass after analysis gives each call of a standing unit the flag its stored row names, in call order.
+function storedCallFlags(stored: string, unit: int32): boolean[] {
+	if (stored.length != _calls.length) throw new Error(`internal: unit ${unit} stood by its raise rows holds ${stored.length} call flags, and its decoded tree has ${_calls.length} calls`);
+	const flags: boolean[] = [];
+	for (let i = 0; i < stored.length; i += 1) flags.push(stored.charAt(i) == "r");
+	return flags;
+}
+
+function checkStoredCallFlags(flags: boolean[], unit: int32): void {
+	for (let i = 0; i < _calls.length; i += 1) {
+		if (!_calls[i].flags.has(flags[i] ? NodeFlag.RaisingCall : NodeFlag.NonRaisingCall)) throw new Error(`internal: unit ${unit} decoded after the pass after analysis flags the call at ${_calls[i].location.line}:${_calls[i].location.column} raising=${flags[i]}, the walk of every tree the other verdict`);
+	}
+}
+
+// The call flags the pass after analysis took from each standing unit's rows, for the oracle that marks the walked tree of that unit as a decode after the pass would.
+export function standingCallFlags(): string[] | null {
+	return _keptCallFlags;
+}
+
+export function checkStoodTree(program: Node, unit: int32, flags: string[]): void {
+	_keptCallFlags = flags;
+	markStoodUnit(program, unit, true);
+	_keptCallFlags = null;
 }
 
 function checkWalkedCalls(unit: int32): void {
