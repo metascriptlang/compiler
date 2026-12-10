@@ -248,7 +248,8 @@ test "a writable view argument whose stores reach the array still compiles" {
 	const refVec = "let v: Vec<int32> = [1];\nfunction f(ref s: Vec<int32>): void { for (let i = 0; i < 64; i++) v.push(0); s[0] = 9; }\nf(v);";
 	const refElement = "function put(ref v: uint8): void { v = 99; }\nfunction write(view: Span<uint8>): void { put(view[1]); }\nlet d: uint8[] = [11, 22, 33, 44];\nwrite(d);";
 	const refStruct = "struct Item { value: uint32; }\nfunction putItem(ref item: Item): void { item = { value: 77 }; }\nfunction writeItems(view: Span<Item>): void { putItem(view[1]); }\nlet items: Item[] = [{ value: 1 }, { value: 2 }, { value: 3 }];\nwriteItems(items);";
-	for (const source of [readonly, replaceShared, refVec, refElement, refStruct]) {
+	const replaceSharedSlice = "let g: int32[] = [1, 2];\nfunction f(s: Span<int32>): void { g = [7, 8]; s[0] = 9; }\nf(g[0..1]);";
+	for (const source of [readonly, replaceShared, replaceSharedSlice, refVec, refElement, refStruct]) {
 		const c = compileToCWithStd(source);
 		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
 		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
@@ -276,10 +277,10 @@ test "a writable view of a ref parameter is refused where another path resizes t
 	const push = head + "function g(s: Span<int32>): void { for (let i = 0; i < 64; i++) gi.push(0); s[0] = 9; }\n" + tail;
 	const grow = head + "function g(s: Span<int32>): void { gi.length = 64; s[0] = 9; }\n" + tail;
 	const shrink = head + "function g(s: Span<int32>): void { gi.length = 1; s[0] = 9; }\n" + tail;
-	const slice = head + "function g(s: Span<int32>): void { gi = [7, 8, 9]; s[0] = 9; }\nfunction f(ref a: int32[]): void { g(a[1..3]); }\nf(gi);";
+	const growSlice = head + "function g(s: Span<int32>): void { for (let i = 0; i < 64; i++) gi.push(0); s[0] = 9; }\nfunction f(ref a: int32[]): void { g(a[1..3]); }\nf(gi);";
 	const beside = head + "function g(s: Span<int32>, ref b: int32[]): void { b.push(0); s[0] = 9; }\nfunction f(ref a: int32[]): void { g(a, a); }\nf(gi);";
 	let failures = "";
-	for (const source of [push, grow, shrink, slice, beside]) {
+	for (const source of [push, grow, shrink, growSlice, beside]) {
 		const why = bothRefuse(source, "as a writable Span to 'g'");
 		if (why != "") failures = failures + source + "\n" + why + "\n";
 	}
@@ -289,7 +290,8 @@ test "a writable view of a ref parameter is refused where another path resizes t
 test "a writable view of a ref parameter whose array another path replaces still compiles" {
 	const replace = "let gi: int32[] = [1, 2, 3];\nfunction g(s: Span<int32>): void { gi = [7, 8, 9]; s[0] = 9; }\nfunction f(ref a: int32[]): void { g(a); }\nf(gi);";
 	const owner = "struct Item { tags: int32[]; }\nlet items: Item[] = [{ tags: [1] }];\nfunction g(s: Span<int32>, o: Span<Item>): void { o[0] = { tags: [7] }; s[0] = 9; }\nfunction f(ref t: int32[]): void { g(t, items); }\nf(items[0].tags);";
-	for (const source of [replace, owner]) {
+	const replaceSlice = "let gi: int32[] = [1, 2, 3];\nfunction g(s: Span<int32>): void { gi = [7, 8, 9]; s[0] = 9; }\nfunction f(ref a: int32[]): void { g(a[1..3]); }\nf(gi);";
+	for (const source of [replace, replaceSlice, owner]) {
 		const c = compileToCWithStd(source);
 		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
 		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
@@ -325,7 +327,9 @@ test "a view argument stays legal where a later argument replaces the array it r
 	const put = replace + "function put(s: Span<int32>, n: int32): void { s[0] = n; }\nput(g, reset());";
 	const look = replace + "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\nlook(g, reset());";
 	const grows = "let g: int32[] = [1];\nfunction grow(): int32 { g.push(0); return 0; }\nfunction put(s: Span<int32>, n: int32): void { s[0] = n; }\nput(g, grow());";
-	for (const source of [put, look]) {
+	const putSlice = replace + "function put(s: Span<int32>, n: int32): void { s[0] = n; }\nput(g[1..3], reset());";
+	const putVarSlice = replace + "function put(s: Span<int32>, n: int32): void { s[0] = n; }\nlet lo = 1;\nput(g[lo..3], reset());";
+	for (const source of [put, look, putSlice, putVarSlice]) {
 		const c = compileToCWithStd(source);
 		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
 		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
