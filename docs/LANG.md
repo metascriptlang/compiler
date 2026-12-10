@@ -4397,7 +4397,7 @@ Strings are **UTF-8 byte buffers on both backends** (C: `msString`; JS: byte arr
 ### 1. The `char` Primitive
 MetaScript introduces `char` as a first-class primitive for **byte-tier** work: an unsigned 8-bit value (0–255).
 
-- **Access**: `byteAt(i)` reads raw bytes; `s[i]` is TS-tier and returns a `string` (see §0). A for-of over a string yields its UTF-8 bytes as `char`, so `for (const c of "héllo")` runs six times, on C, JS and Raiser (corpus `869-forOfStringBytes`, measured 2026-10-05).
+- **Access**: `byteAt(i)` reads raw bytes; `s[i]` is TS-tier and returns a `string` (see §0). A for-of over a string yields each code point as a `string`, as TypeScript does, so `for (const c of "héllo\u{1F600}!")` runs seven times on C, JS and the Raiser; its UTF-8 bytes are `for (const b of s.asBytes())`, each a `uint8` (corpus `forOfStringCodePoints`, measured 2026-12-11).
 - **Literals**: there is no char literal: `'A'` is a one-character `string`, as in TypeScript, and `const c: char = 'A'` is `Type 'string' is not assignable to type 'char'`. Write the code and convert it: `const c: char = "A".code as char` prints `A` in a template on C, JS and the Raiser (measured 2026-10-16).
 - **Numeric**: `char` compares with a char or a number (`c == 65`, `c < d`) and converts with `as`, but takes no part in arithmetic: `c + 1`, `i + c` (any int, float or `number` width), `c + d`, `total += c` and `-c` are `operator '+' cannot be applied to 'char' and 'int32': a char is not a number — convert it with an explicit 'as int32'`; write `(c as int32) + 1`, and `((c as int32) + 1) as char` to get a char back (measured 2026-10-16, candidate of `wt/type-refusals`, the same refusal on C, JS and the Raiser; pinned by `checker3pass/scenarios/charArithmetic.ms`). No implicit conversion crosses between `char` and another number either: `const c: char = 65` and `const n: int32 = c` are `implicit int32 → char conversion crosses between char and a number — write an explicit 'as char'` (and its mirror) on C, JS and the Raiser. Pinned by `checker3pass/scenarios/charAcceptsOnlyChar.ms`.
 - **No `as` between text and numbers**: `s[i] as int32`, `s as char`, `s as boolean` and `n as string` are checker errors (`cannot convert string to int32 — …`) on C, JS and the Raiser, as in TypeScript and Nim; read `s.charCodeAt(i)` or `s.byteAt(i)`, or format with `String(n)`. `"0xff" as bigint` still parses. Measured 2026-10-06, pinned by `checker3pass/scenarios/textConversions.ms`.
@@ -5318,10 +5318,10 @@ for (const key of ages) {
 
 The compiler rewrites `for (const x of set)` → `for (const x of set.toItems())` during checking. Generic instantiation happens naturally — no special runtime support.
 
-**Built-in `toItems()`**: `Set<T>` returns `T[]`, `Map<K, V>` returns `K[]` (keys by default, use `.values()` for values).
+**Built-in `toItems()`**: `Set<T>` yields each `T`; `Map<K, V>` and `HashMap<K, V>` yield each entry `[K, V]`, as TypeScript's Map iterator does. `keys()` and `values()` iterate one side lazily.
 
-**Entries of a Map**: an array pattern takes the entries, `toPairs()` (`Map` and `HashMap` yield `[K, V]`); one name
-keeps the keys. Measured 2026-10-05, C and JS print the same:
+**Entries of a Map**: a for-of over a Map takes its entries, with an array pattern or with one name; the keys alone are
+`map.keys()`. Measured 2026-12-11, C, JS and the Raiser print the same (corpus `mapForOfEntries`):
 
 ```ms
 const ages = new Map<string, int32>();
@@ -5330,7 +5330,10 @@ ages.set("bob", 27);
 for (const [name, age] of ages) {
     console.log(`${name} ${age}`);   // alice 30 / bob 27
 }
-for (const name of ages) {
+for (const entry of ages) {
+    console.log(entry[0]);            // alice / bob
+}
+for (const name of ages.keys()) {
     console.log(name);                // alice / bob
 }
 ```
