@@ -1,4 +1,4 @@
-import { Node, NodeKind, CallExprData, NumberLiteralData, MemberExprData, ArrayAccessData, HiddenDerefData, HiddenStdConvData, SymbolFlag, AttachedOp, Symbol, Type, TypeKind, TypeFlag } from "../../ast/node";
+import { Node, NodeKind, CallExprData, NumberLiteralData, MemberExprData, ArrayAccessData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, SymbolFlag, AttachedOp, Symbol, Type, TypeKind, TypeFlag } from "../../ast/node";
 import { hasFlag } from "../../checker/symbol";
 import { declaresUserHook } from "../../checker/instantiate";
 import { isMaybeType, isStructType, isIterator, isIteratorResult, needsValueCopy, isPlainDataType, valueCopyRepr, distinctBody, skipModifier, matchUnionBehindInstance } from "../../checker/types";
@@ -137,6 +137,7 @@ function samePlace(a: Node, b: Node): boolean {
 		NodeKind.MemberExpr => (a.data as MemberExprData).property == (b.data as MemberExprData).property && samePlace((a.data as MemberExprData).object, (b.data as MemberExprData).object),
 		NodeKind.ArrayAccess => samePlace((a.data as ArrayAccessData).array, (b.data as ArrayAccessData).array) && sameIndex((a.data as ArrayAccessData).index, (b.data as ArrayAccessData).index),
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => samePlace((a.data as HiddenDerefData).expr, (b.data as HiddenDerefData).expr),
+		NodeKind.TypeAssertion => (a.data as TypeAssertionData).asType == (b.data as TypeAssertionData).asType && samePlace((a.data as TypeAssertionData).asExpr, (b.data as TypeAssertionData).asExpr),
 		_ => false,
 	};
 }
