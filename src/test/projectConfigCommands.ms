@@ -2317,6 +2317,38 @@ function forcedIncludeDepFile(): void {
 }
 
 forcedIncludeDepFile();
+function executableRootChecks(): void {
+	if (platform != "linux") return;
+	const store = `${root}/rootStore`;
+	const build = (dir: string, node: string): string => run(dir, ["build", "--colors=off", "-j1", `--global-cache-dir=${store}`, `--cache-dir=${dir}/cache`, node]);
+	const same = (a: string, b: string): boolean => {
+		const left = readFileBytes(a);
+		const right = readFileBytes(b);
+		return left.ok && right.ok && Buffer.compare(left.value, right.value) == 0;
+	};
+	const dirs = [`${root}/rootOne`, `${root}/rootTwo/deeper`];
+	for (const dir of dirs) {
+		ensureDir(dir);
+		put(`${dir}/main.ms`, "console.log(\"root\");\n");
+		put(`${dir}/build.ms`, [
+			'import { executable, path, Optimize } from "std/build";',
+			'export const trimmed = executable({ entry: path("main.ms"), trimpath: true });',
+			'export const trimmedRelease = executable({ entry: path("main.ms"), optimize: Optimize.ReleaseFast, trimpath: true });',
+			'export const plain = executable({ entry: path("main.ms") });',
+			"",
+		].join("\n"));
+	}
+	const second = (node: string): string => {
+		build(dirs[0], node);
+		return reusedNodes(build(dirs[1], node)).includes(node) ? "reused" : "ran";
+	};
+	record("a --trimpath executable of a copy of the project at another path is reused from the store", "reused", second("trimmed"));
+	record("and a release one", "reused", second("trimmedRelease"));
+	record("the restored executable is the one the first path built", "true|true", `${same(`${dirs[0]}/out/trimmed`, `${dirs[1]}/out/trimmed`)}|${same(`${dirs[0]}/out/trimmedRelease`, `${dirs[1]}/out/trimmedRelease`)}`);
+	record("an executable without --trimpath is built again at another path", "ran", second("plain"));
+}
+
+executableRootChecks();
 function report(): void {
 	let failures = 0;
 	console.log(`root ${root}`);
