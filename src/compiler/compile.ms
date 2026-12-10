@@ -11,7 +11,7 @@ import { writeStderr, writeStdout, readLine, stdinHasData, stdinDisableBuffering
 import { spawn as spawnChild, ChildProcess, ChildStream, ExitStatus } from "std/process/child";
 import { ProcessErrorKind } from "std/process/errors";
 import { isAlphanumeric, isDigit } from "../lexer/chars";
-import { NodeData, makeLoc, NodeFlag, BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDeclData, EnumDeclData, ExportDeclData, IdentifierData, ImportDeclData, MacroInvocationData, FunctionDeclData, UpdateExprData, Node, NodeKind, ProgramData, Symbol, Type, SymbolKind, VariableDeclData, createNodeAt } from "../ast/node";
+import { TestDeclData, NodeData, makeLoc, NodeFlag, BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDeclData, EnumDeclData, ExportDeclData, IdentifierData, ImportDeclData, MacroInvocationData, FunctionDeclData, UpdateExprData, Node, NodeKind, ProgramData, Symbol, Type, SymbolKind, VariableDeclData, createNodeAt } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
@@ -122,6 +122,7 @@ import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
 import { placedModuleErrors, placedImportErrors, placedHeldUses, placedMemberUses, placedObjectUses, publicMemberUses } from "./wasmBoundary/refusals";
 import { isWasmGlueModule, noteWasmHalfUninitialized, setWasmGlueModule, setWasmHalfEntry, wasmReachedRoutines } from "../checker/sendable";
 import { flowStart, flowStop, flowAddMs, flowTally, flowsEnabled, flowsWrite } from "./flows";
+import { ListedTest, listedTestsReport, parseListedTests, skipsListedTest } from "./testSkip";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
 import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, localiseStaticObjects, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
 import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined, isOptionDefine } from "./defines";
@@ -659,6 +660,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	if (graph.errors.length > 0) stopBuild();
 	exitOnModuleErrors(graph, "error");
 	if (testBuild && (opts.testsInDir || opts.testsShards > 1)) dropUntestedTestDecls(graph, testedModules(graph.loadOrder, entryPath, opts));
+	if (testBuild && opts.testsSkipFrom != "") dropListedTestDecls(graph, opts.testsSkipFrom);
 
 	if (opts.verbose) verboseLog("cross-module type check");
 	// Pass targetOs through so @platform("...") directives are filtered against
@@ -7729,6 +7731,37 @@ function dropUntestedTestDecls(graph: ModuleGraph, tested: string[]): void {
 	}
 }
 
+function listedTests(file: string): ListedTest[] {
+	const text = readFile(file);
+	if (!text.ok) {
+		printError(`--tests-skip-from: cannot read ${file}: ${text.error.message}`);
+		stopBuild();
+		return [];
+	}
+	const listed = parseListedTests(text.value);
+	if (!listed.ok) {
+		printError(`${file}: ${listed.error}`);
+		stopBuild();
+		return [];
+	}
+	return listed.value;
+}
+
+function dropListedTestDecls(graph: ModuleGraph, file: string): void {
+	const listed = listedTests(file);
+	for (const mod of graph.modules) {
+		if (mod.program == null || mod.stdPrelude || mod.extraPrelude) continue;
+		const d = mod.program.data as ProgramData;
+		const stmts: Node[] = [];
+		for (const stmt of d.programStmts) {
+			if (stmt != null && stmt.kind == NodeKind.TestDecl && skipsListedTest(listed, mod.path, (stmt.data as TestDeclData).testName)) continue;
+			stmts.push(stmt);
+		}
+		d.programStmts = stmts;
+	}
+	for (const line of listedTestsReport(listed, file)) console.log(line);
+}
+
 function entryRootName(kind: string, entryPath: string): string {
 	const key = hashContent(entryPath);
 	return `_${kind}_${replaceExt(basename(entryPath), "")}_${key.slice(0, key.indexOf("_"))}`;
@@ -8212,6 +8245,7 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 	ensureDir(`${tree.outRoot}/_test`);
 	writeOutput(`${tree.outRoot}/${harnessRel}`, jsTestHarnessSource());
 
+	const listed = opts.testsSkipFrom != "" ? listedTests(opts.testsSkipFrom) : [];
 	let entries = "";
 	for (let i = 0; i < tree.modulePaths.length; i += 1) {
 		if (tree.testFuncs[i].length == 0) continue;
@@ -8220,11 +8254,16 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 		let funcs = "";
 		let names = "";
 		for (let ti = 0; ti < tree.testFuncs[i].length; ti += 1) {
-			if (ti > 0) { funcs = `${funcs}, `; names = `${names}, `; }
+			if (skipsListedTest(listed, tree.modulePaths[i], tree.testNames[i][ti])) continue;
+			if (funcs != "") { funcs = `${funcs}, `; names = `${names}, `; }
 			funcs = `${funcs}"${tree.testFuncs[i][ti]}"`;
 			names = `${names}"${escapeJSString(tree.testNames[i][ti])}"`;
 		}
+		if (funcs == "") continue;
 		entries = `${entries}  { path: "${escapeJSString(tree.modulePaths[i])}", spec: "${spec}", funcs: [${funcs}], names: [${names}] },\n`;
+	}
+	if (opts.testsSkipFrom != "") {
+		for (const line of listedTestsReport(listed, opts.testsSkipFrom)) console.log(line);
 	}
 	const mainSrc = `import { run } from "./harness.js";\nawait run([\n${entries}]);\n`;
 	writeOutput(`${tree.outRoot}/_test/main.js`, mainSrc);

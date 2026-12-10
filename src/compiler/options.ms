@@ -109,6 +109,7 @@ export interface CliOptions {
 	testsInDir: boolean;       // --tests-in-dir: test runs only modules under the entry's directory
 	testsShard: int32;         // --tests-shard=<i>/<n>: test runs the tested modules whose position mod n is i
 	testsShards: int32;
+	testsSkipFrom: string;     // --tests-skip-from=<file>: test leaves out the tests the file lists, one "<path> > <name>" a line
 	gcMode: string;            // --mm=drc|manual|none: memory management mode
 	gcExplicit: boolean;       // true when --mm= was passed. Distinguishes an explicit
 	                           // --mm=drc from the default, so target-implied modes
@@ -251,6 +252,7 @@ export function newCliOptions(): CliOptions {
 		testsInDir: false,
 		testsShard: 0,
 		testsShards: 1,
+		testsSkipFrom: "",
 		gcMode: "drc",
 		gcExplicit: false,
 		lto: "",
@@ -737,6 +739,9 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			if (shard.length == 0) return Result.err(`--tests-shard wants <index>/<count> with 0 <= index < count, got '${spec}'`);
 			opts.testsShard = shard[0];
 			opts.testsShards = shard[1];
+		} else if (arg.startsWith("--tests-skip-from=")) {
+			opts.testsSkipFrom = arg.slice(18, arg.length);
+			if (opts.testsSkipFrom == "") return Result.err("--tests-skip-from wants a file: --tests-skip-from=<file>");
 		} else if (arg.startsWith("--mm=")) {
 			const mm = arg.slice(5, arg.length);
 			if (mm != "drc" && mm != "manual" && mm != "none") return Result.err(`unknown memory management '${mm}'. Valid: --mm=drc|manual|none`);
@@ -906,6 +911,12 @@ test "a tests shard is <index>/<count> with the index below the count" {
 	for (const bad of ["3/3", "x/2", "1", "-1/2", "01/2", "0/0", "1/2/3", "/2", "1/"]) {
 		assert testsShardOf(bad).length == 0;
 	}
+}
+
+test "--tests-skip-from names the list file, and an empty name is refused" {
+	const opts = parseForTest(["test", "a.ms", "--tests-skip-from=slow.txt"]);
+	assert opts.testsSkipFrom == "slow.txt";
+	assert !applyArgs(newCliOptions(), ["test", "a.ms", "--tests-skip-from="], 0).ok;
 }
 
 test "pointer width follows the target cpu, not the host" {
