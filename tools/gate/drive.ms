@@ -612,7 +612,6 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			} else if (lane == "suite") {
 				parts.push(testPart(lane, { file: "src/index.ms", shard: "-" }));
 			} else if (lane == "tests") {
-				let tiers = testJobs(setting("GATE_TEST_SHARDS", 3));
 				if (asked.lanesAsked == "" && !asked.release && !asked.record) {
 					if (routed.some(blindToTiers)) {
 						testsHead = "tier-select: blind paths in the diff, whole\n";
@@ -644,18 +643,13 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 						ledger(["tier-select", `${seconds(since)}`, "0", "0", "0", "0", "0"]);
 						selectRow(["tier-select", `${seconds(since)}`, `${keep.length}`, `${TIERS.length}`, "", "", ""]);
 						tiersKept = keep;
-						const held = keep;
-						tiers = tiers.filter((job: TestJob): boolean => held.includes(job.file));
 					}
 				}
-				const scoped = scopeTiers(tiersKept, choice.slowTiers != "");
-				if (scoped == null) remove(`${out}/tier/keep`);
-				else {
-					ensureDir(`${out}/tier`);
-					put(`${out}/tier/keep`, scoped.map((tier: string): string => `${tier}\n`).join(""));
-					tiersKept = scoped;
-					tiers = testJobs(setting("GATE_TEST_SHARDS", 3)).filter((job: TestJob): boolean => scoped.includes(job.file));
-				}
+				const scoped = scopeTiers(tiersKept, choice.wholeTiers.map((row: string[]): string => row[0]));
+				ensureDir(`${out}/tier`);
+				put(`${out}/tier/keep`, scoped.map((tier: string): string => `${tier}\n`).join(""));
+				tiersKept = scoped;
+				const tiers = testJobs(setting("GATE_TEST_SHARDS", 3)).filter((job: TestJob): boolean => scoped.includes(job.file));
 				for (const job of tiers) parts.push(testPart(lane, job));
 			} else {
 				jobs.push(graphJob(lane, lane, lane, only));

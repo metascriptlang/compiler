@@ -6,12 +6,16 @@ export interface TierSubject {
 // true: the tier spawns a compiler (MSC, execPath or builtModuleC) or is itself the subject (lang); false: compiled by the compiler running the build
 export const TIER_SUBJECTS: TierSubject[] = [
 	{ file: "src/test/c/index.ms", candidate: true },
+	{ file: "src/test/c/core.ms", candidate: true },
 	{ file: "src/test/cSlow/index.ms", candidate: true },
 	{ file: "src/test/js/index.ms", candidate: true },
+	{ file: "src/test/js/core.ms", candidate: true },
 	{ file: "src/test/handoff/index.ms", candidate: false },
+	{ file: "src/test/handoff/core.ms", candidate: false },
 	{ file: "src/test/handoffSlow/index.ms", candidate: false },
 	{ file: "src/test/checker3pass/index.ms", candidate: false },
 	{ file: "src/test/lang/index.ms", candidate: true },
+	{ file: "src/test/lang/core.ms", candidate: true },
 	{ file: "src/test/fmt/index.ms", candidate: false },
 	{ file: "src/test/helpers.ms", candidate: false },
 	{ file: "src/test/crypto/index.ms", candidate: false },

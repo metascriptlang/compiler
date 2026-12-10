@@ -11,8 +11,8 @@ import {
 import { resolve } from "std/fs/path";
 import { cwd, env, execFileCapture, pid, ProcessError } from "std/process";
 import { failedBuildLog, failedLaneLogs, laneNodesIn, NodeLog } from "../gate/drive";
-import { builtDirectory, laneLog, TIERS } from "../gate/lanes";
-import { needsCandidate, TIER_SUBJECTS } from "./tierSubjects";
+import { builtDirectory, CORE_TIERS, fullTier, laneLog, SLOW_TIERS, TIERS } from "../gate/lanes";
+import { needsCandidate, TIER_SUBJECTS, TierSubject } from "./tierSubjects";
 
 const COMPILER = resolve(env.get("MSC") ?? "msc", cwd());
 
@@ -565,9 +565,31 @@ test "every tier is classified, and a tier compiled by the running compiler hold
 	for (const tier of TIERS) needsCandidate(TIERS, TIER_SUBJECTS, tier);
 	for (const subject of TIER_SUBJECTS) {
 		if (subject.candidate) continue;
+		if (CORE_TIERS.includes(subject.file)) {
+			assert !TIER_SUBJECTS.find((full: TierSubject): boolean => full.file == fullTier(subject.file))!.candidate, `${subject.file} is built without the candidate, its tier ${fullTier(subject.file)} is not`;
+			continue;
+		}
 		const target = subject.file.endsWith("/index.ms") ? subject.file.substring(0, subject.file.length - 8) : subject.file;
 		const found = execFileCapture("grep", ["-rlE", "builtModuleC\\(|env\\.get\\(\"MSC\"\\)|execPath", target], cwd());
 		const hits = found.ok ? found.value.split("\n").filter((line: string): boolean => line != "" && line != "src/test/helpers.ms") : [];
 		assert hits.length == 0, `${subject.file} is built without the candidate but ${hits.join(", ")} spawns a compiler`;
 	}
+}
+
+test "coreTests runs the core indexes, tests none of them, and a core is a lane node of its own" {
+	const core = build(["--dry-run", "coreTests"], cwd());
+	assert core.ok, core.ok ? "" : diagnostic(core.error);
+	for (const tier of CORE_TIERS) assert core.value.includes(`${tier} --tests-in-dir`), `coreTests does not run ${tier}`;
+	assert !core.value.includes("index.ms --tests-in-dir"), "coreTests runs a full tier index";
+	const fast = build(["--dry-run", "tests"], cwd());
+	assert fast.ok, fast.ok ? "" : diagnostic(fast.error);
+	for (const tier of CORE_TIERS) assert !fast.value.includes(`${tier} --tests-in-dir`) && fast.value.includes(`${fullTier(tier)} --tests-in-dir`), `tests and ${tier}`;
+	for (const tier of SLOW_TIERS) assert !fast.value.includes(`${tier} --tests-in-dir`), `tests runs ${tier}`;
+	assert fast.value.includes("src/test/handoff/index.ms --tests-in-dir --tests-shard=2/3");
+	const slow = build(["--dry-run", "slowTests"], cwd());
+	assert slow.ok, slow.ok ? "" : diagnostic(slow.error);
+	assert !slow.value.includes("core.ms --tests-in-dir") && slow.value.includes("src/test/handoffSlow/index.ms --tests-in-dir");
+	const node = dryRun(["-Dlanes=tests.handoffCore"]);
+	assert node.ok, node.ok ? "" : diagnostic(node.error);
+	assert node.value.includes("src/test/handoff/core.ms --tests-in-dir") && !node.value.includes("src/test/handoff/index.ms");
 }
