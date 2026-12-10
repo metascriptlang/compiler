@@ -86,6 +86,7 @@ function raiserPreludeCtx(): CheckerContext {
 }
 
 let _lastEngineCheckErrors: CheckerError[] = [];
+let _lastEngineGuardFail: RaiserModuleInput | null = null;
 
 
 // On-demand helper compiles (ensureCompiledIntoEngine) run their own check pass
@@ -118,6 +119,7 @@ function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegis
 		keepEngineInstances(checkerCtx);
 		const transformed = lowerForRaiser(program, checkerCtx, lifted);
 		keepEngineNodes(checkerCtx, transformed);
+		_lastEngineGuardFail = guardFailModule(checkerCtx, lifted);
 		return transformed;
 	});
 }
@@ -188,7 +190,8 @@ export function evalASTFull(program: Node): RaiserContext {
 		ctx.lastError = e.message;
 		return ctx;
 	}
-	load(ctx, underLiftedOps(lifted, (): RaiserModule => generateRaiser(transformed, dispatchRegistry)));
+	const guardFail = _lastEngineGuardFail!;
+	load(ctx, underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([guardFail, { modulePath: "main", program: transformed }], dispatchRegistry)));
 	execute(ctx);
 	return ctx;
 }
@@ -1165,15 +1168,16 @@ function compileLowered(code: string): RaiserModule {
 	const program = parseResult.value;
 	const checkerCtx = checkProgram(program);
 	const lifted = freshLiftedOps();
-	return underLiftedOps(lifted, (): RaiserModule => {
-		const modules: RaiserModuleInput[] = [];
-		const guardFail = checkerCtx.compilerFuncs.get("msModuleBindingUninitialized");
-		if (guardFail == null || guardFail.declNode == null) throw new Error("internal: the checked prelude declares no msModuleBindingUninitialized to link beside a guarded module binding read");
-		const failProgram = createNode(NodeKind.Program, { programStmts: [cloneNodeKeepSem(guardFail.declNode!)] }, synthToken(guardFail.declNode!.location));
-		modules.push({ modulePath: guardFail.modulePath, program: lowerForRaiser(failProgram, checkerCtx, lifted) });
-		modules.push({ modulePath: "main", program: lowerForRaiser(program, checkerCtx, lifted) });
-		return generateRaiserProject(modules, checkerCtx.dispatchRegistry);
-	});
+	return underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([guardFailModule(checkerCtx, lifted), { modulePath: "main", program: lowerForRaiser(program, checkerCtx, lifted) }], checkerCtx.dispatchRegistry));
+}
+
+// A guarded module binding read calls the prelude's msModuleBindingUninitialized; a program compiled on its own links that
+// routine beside it, as a project links the module that declares it.
+function guardFailModule(checkerCtx: CheckerContext, lifted: LiftedOpsState): RaiserModuleInput {
+	const guardFail = checkerCtx.compilerFuncs.get("msModuleBindingUninitialized");
+	if (guardFail == null || guardFail.declNode == null) throw new Error("internal: the checked prelude declares no msModuleBindingUninitialized to link beside a guarded module binding read");
+	const failProgram = createNode(NodeKind.Program, { programStmts: [cloneNodeKeepSem(guardFail.declNode!)] }, synthToken(guardFail.declNode!.location));
+	return { modulePath: guardFail.modulePath, program: lowerForRaiser(failProgram, checkerCtx, lifted) };
 }
 
 // Full pipeline — returns the VM so heap state is inspectable.
