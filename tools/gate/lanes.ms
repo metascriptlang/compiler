@@ -1,6 +1,6 @@
 export const TIERS = ["src/test/c/index.ms", "src/test/c/core.ms", "src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/js/core.ms", "src/test/handoff/index.ms", "src/test/handoff/core.ms", "src/test/handoffSlow/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/lang/core.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
 export const GRAPH_LANES_WINDOWS = ["boundary", "build", "cache", "crypto", "guard", "suite", "tests", "toolchain"];
-const SHARDED_TIERS = ["src/test/cSlow/index.ms", "src/test/handoff/index.ms"];
+const SHARDED_TIERS = ["src/test/cSlow/index.ms", "src/test/handoff/index.ms", "src/test/handoff/core.ms"];
 export const SLOW_TIERS = ["src/test/cSlow/index.ms", "src/test/handoffSlow/index.ms"];
 export const CORE_TIERS = ["src/test/c/core.ms", "src/test/js/core.ms", "src/test/handoff/core.ms", "src/test/lang/core.ms"];
 
@@ -14,7 +14,7 @@ export function optionalTiers(): string[] {
 }
 
 export function tierDirectory(tier: string): string {
-	return tier.substring(0, tier.length - "index.ms".length);
+	return tier.substring(0, tier.lastIndexOf("/") + 1);
 }
 
 export function scopeTiers(kept: string[] | null, whole: string[]): string[] {
@@ -229,10 +229,10 @@ export function tierCompiles(deps: string, top: string, changed: string[]): bool
 	return changed.some((path: string): boolean => modules.includes(`${top}/${path}`));
 }
 
-test "only the cSlow and handoff tiers are sharded and the others run whole" {
+test "only the cSlow, handoff and handoff core tiers are sharded and the others run whole" {
 	assert testJobs(3).map((j: TestJob): string => `${j.file} ${j.shard}`).slice(0, 6).join("|") == "src/test/c/index.ms -|src/test/c/core.ms -|src/test/cSlow/index.ms 0/3|src/test/cSlow/index.ms 1/3|src/test/cSlow/index.ms 2/3|src/test/js/index.ms -";
-	assert testJobs(3).length == 18 && testJobs(1).length == 14 && testJobs(1)[2].shard == "-";
-	assert testJobs(3).filter((j: TestJob): boolean => j.shard != "-").every((j: TestJob): boolean => j.file == "src/test/cSlow/index.ms" || j.file == "src/test/handoff/index.ms");
+	assert testJobs(3).length == 20 && testJobs(1).length == 14 && testJobs(1)[2].shard == "-";
+	assert testJobs(3).filter((j: TestJob): boolean => j.shard != "-").every((j: TestJob): boolean => j.file == "src/test/cSlow/index.ms" || j.file == "src/test/handoff/index.ms" || j.file == "src/test/handoff/core.ms");
 }
 
 test "a tier names its node by its directory or file, and a shard by its index" {

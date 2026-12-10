@@ -580,6 +580,7 @@ test "coreTests runs the core indexes, tests none of them, and a core is a lane 
 	const core = build(["--dry-run", "coreTests"], cwd());
 	assert core.ok, core.ok ? "" : diagnostic(core.error);
 	for (const tier of CORE_TIERS) assert core.value.includes(`${tier} --tests-in-dir`), `coreTests does not run ${tier}`;
+	assert core.value.includes("src/test/handoff/core.ms --tests-in-dir --tests-shard=2/3");
 	assert !core.value.includes("index.ms --tests-in-dir"), "coreTests runs a full tier index";
 	const fast = build(["--dry-run", "tests"], cwd());
 	assert fast.ok, fast.ok ? "" : diagnostic(fast.error);
@@ -589,7 +590,7 @@ test "coreTests runs the core indexes, tests none of them, and a core is a lane 
 	const slow = build(["--dry-run", "slowTests"], cwd());
 	assert slow.ok, slow.ok ? "" : diagnostic(slow.error);
 	assert !slow.value.includes("core.ms --tests-in-dir") && slow.value.includes("src/test/handoffSlow/index.ms --tests-in-dir");
-	const node = dryRun(["-Dlanes=tests.handoffCore"]);
+	const node = dryRun(["-Dlanes=tests.handoffCore0", "-DtestShards=3"]);
 	assert node.ok, node.ok ? "" : diagnostic(node.error);
-	assert node.value.includes("src/test/handoff/core.ms --tests-in-dir") && !node.value.includes("src/test/handoff/index.ms");
+	assert node.value.includes("src/test/handoff/core.ms --tests-in-dir --tests-shard=0/3") && !node.value.includes("src/test/handoff/index.ms");
 }
