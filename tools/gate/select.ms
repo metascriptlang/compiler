@@ -3,7 +3,7 @@ import { SLOW_TIERS } from "./lanes";
 
 export const ORDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "tsan", "guard", "solana", "toolchain"];
 export const LADDER = ["build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "guard", "solana", "toolchain"];
-export const LAND_LANES = ["tools", "build", "suite", "tests", "lsp", "fmt", "solana", "guard", "corpus", "san"];
+export const LAND_LANES = ["tools", "build", "suite", "tests", "fmt", "corpus", "san"];
 export const PHASES = [["build"], ["tools", "boundary", "cache", "suite", "tests", "crypto", "wasmmix", "fmt", "lsp", "guard"], ["hcr"], ["corpus"], ["san"], ["tsan"], ["solana"], ["toolchain"]];
 const FLOOR = ["build", "suite"];
 const PROGRAMS = "src/test/corpus/programs/";
@@ -53,6 +53,9 @@ function rule(lanes: string, patterns: string[]): Rule {
 
 const wasmmixOwn = rule("wasmmix", ["/src/compiler/wasmBoundary/", "/src/test/wasmmix/", "/src/compiler/{placement,compile}.ms"]);
 const hcrOwn = rule("hcr", ["/src/test/{hcr,ic}/", "/src/compiler/transam/", "/src/compiler/hcrAbi.ms", "/src/transform/native/hcr*", "/src/transform/native/hcr*/", "/{std,runtime}/hcr*", "/{std,runtime}/hcr*/", "/examples/hcrProbe/"]);
+const lspOwn = rule("lsp", ["/src/compiler/lsp/", "/src/test/lsp/"]);
+const solanaOwn = rule("solana", ["/{std,runtime}/solana/", "/runtime/freestanding/", "/tools/solana/", "/examples/{escrow,anchorBench}/", "/src/test/c/solana*", "/src/test/c/solana*/"]);
+const guardOwn = rule("guard", ["/src/test/guard/", "/src/analyzer/", "/runtime/drc.*", "/runtime/drc.*/", "/runtime/{arena,manual}.h*", "/runtime/{arena,manual}.h*/", "/runtime/{promise,actor}/", "/src/transform/lowering/{destructorLifting,deferLower,ctorLower}.ms"]);
 const RULES: Rule[] = [
 	rule("tools", ["/tools/", "/build.ms"]),
 	rule("toolchain", ["/tools/managedToolchain/", "/src/compiler/{cc,toolchain}.ms"]),
@@ -165,13 +168,10 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 		land = true;
 		let fullOnly = chosen.filter((lane: string): boolean => !LAND_LANES.includes(lane));
 		chosen = chosen.filter((lane: string): boolean => LAND_LANES.includes(lane));
-		if (paths.some((path: string): boolean => !isInert(path) && matches(wasmmixOwn.paths, path))) {
-			chosen.push("wasmmix");
-			fullOnly = fullOnly.filter((lane: string): boolean => lane != "wasmmix");
-		}
-		if (paths.some((path: string): boolean => !isInert(path) && matches(hcrOwn.paths, path))) {
-			chosen.push("hcr");
-			fullOnly = fullOnly.filter((lane: string): boolean => lane != "hcr");
+		for (const own of [wasmmixOwn, hcrOwn, lspOwn, solanaOwn, guardOwn]) {
+			if (!paths.some((path: string): boolean => !isInert(path) && matches(own.paths, path))) continue;
+			chosen.push(own.lanes[0]);
+			fullOnly = fullOnly.filter((lane: string): boolean => lane != own.lanes[0]);
 		}
 		if (touched.length == 0) chosen = chosen.filter((lane: string): boolean => lane != "corpus" && lane != "san");
 		for (const name of ask.programs) {
@@ -298,6 +298,18 @@ test "a land gate runs wasmmix for the boundary's own paths, and leaves it to th
 	assert own.ok && own.value.lanes.includes("wasmmix") && !own.value.lines.some((line: string): boolean => line.startsWith("gate: core only"));
 	assert emitting.ok && !emitting.value.lanes.includes("wasmmix");
 	assert both.ok && both.value.lanes.filter((lane: string): boolean => lane == "wasmmix").length == 1;
+}
+
+test "a land gate runs lsp, solana and guard for their own paths or by name, and leaves them to the full gate otherwise" {
+	const general = choose(["src/checker/flow.ms", "src/compiler/meta/comptime.ms", "std/meta/node.ms"], ask(), []);
+	assert general.ok && !general.value.lanes.includes("lsp") && !general.value.lanes.includes("solana") && !general.value.lanes.includes("guard");
+	assert general.ok && general.value.lines.some((line: string): boolean => line.startsWith("gate: core only") && line.includes("lsp") && line.includes("guard") && line.includes("solana"));
+	const lsp = choose(["src/compiler/lsp/server.ms"], ask(), []);
+	const solana = choose(["std/solana/core.ms"], ask(), []);
+	const guard = choose(["src/analyzer/inject.ms"], ask(), []);
+	assert lsp.ok && lsp.value.lanes.includes("lsp") && solana.ok && solana.value.lanes.includes("solana") && guard.ok && guard.value.lanes.includes("guard");
+	const named = choose(["src/checker/flow.ms"], ask([], ["lsp", "solana", "guard"]), []);
+	assert named.ok && named.value.lanes.includes("lsp") && named.value.lanes.includes("solana") && named.value.lanes.includes("guard");
 }
 
 test "a land gate runs hcr for its own paths, and leaves it to the full gate for a std or runtime path" {

@@ -7,6 +7,9 @@ FLOOR_EXEMPT='^tools/'
 SOLANA_SDK='^(std/(solana|crypto|meta|serialize/json)|runtime/(solana|freestanding)|tools/solana|examples/(escrow|anchorBench))/|^runtime/manual\.h$|^src/test/c/solana'
 SOLANA_COMPILER='^src/(checker|codegen/c|monomorphize)/|^src/module/cparse/target\.ms$|^src/compiler/(meta/|(buildConfig|cc|compile|defines|options|toolchain)\.ms$)|^src/raiser/(hostTable|wire|bigintHost)\.ms$'
 WASMMIX_OWN='^src/compiler/wasmBoundary/|^src/test/wasmmix/|^src/compiler/(placement|compile)\.ms$'
+LSP_OWN='^src/compiler/lsp/|^src/test/lsp/'
+SOLANA_OWN='^(std|runtime)/solana/|^runtime/freestanding/|^tools/solana/|^examples/(escrow|anchorBench)/|^src/test/c/solana'
+GUARD_OWN='^src/test/guard/|^src/analyzer/|^runtime/(drc\.|arena\.h|manual\.h|promise/|actor/)|^src/transform/lowering/(destructorLifting|deferLower|ctorLower)\.ms$'
 HCR_OWN='^src/test/(hcr|ic)/|^src/compiler/transam/|^src/compiler/hcrAbi\.ms$|^src/transform/native/hcr|^(std|runtime)/hcr|^examples/hcrProbe/'
 EMITS='^src/(analyzer|ast|binder|checker|codegen|diagnostics|lexer|module|monomorphize|parser|raiser|transform|utils)/|^src/compiler/(meta/|[^/]+\.ms$)|^src/index\.ms$|^(std|runtime|vendor)/'
 RULES=(
@@ -34,10 +37,10 @@ ORDER="tools build boundary cache suite lsp hcr tests crypto wasmmix fmt corpus 
 LADDER="build boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san guard solana toolchain"
 PHASES=("build" "tools boundary cache suite tests crypto wasmmix fmt lsp guard" "hcr" "corpus" "san" "tsan" "solana" "toolchain")
 KNOWN_LANES="boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san tsan guard solana toolchain"
-# The land gate keeps the lanes that are very cheap, very important or often red (the person, 2026-10-30), from 3 days
-# of gate logs to 2026-10-30 (median wall, runs with a new red): cheap lsp 0.5m, tools 1.1m, solana 1.5m, fmt 2.6m;
-# important build 5.9m, suite 3.5m, tests 5.4m (15%); often red guard 5.0m (11%), hcr 5.7m (11%), and corpus 17m
-# (23%), which with san runs the programs the slice adds or edits and those the owner names. Left to the full gate
+# The land gate keeps the core (the person, 2026-12-11: "lsp và solana là hoàn toàn optional - chỉ khi nào mình cần tới thì mới
+# chỉ định và chạy riêng nó", "tương tự cho guard"): build, suite, tests, the slice's own formatting, and corpus with san for
+# the programs the slice adds or edits and those the owner names. lsp, solana, guard, hcr and wasmmix run at land only for
+# their own paths (the *_OWN rules) or by --with. Left to the full gate
 # (--full, --release): cache 10.1m, never red; boundary 8.4m, red 5%; tsan. No gate emits every corpus program to skip
 # those with a recorded pass any more: over 105 gates that select took 22.5 h and saved at most 11 h of corpus and san.
 # wasmmix (28m median, 11m median past its phase over 55 gates to 2026-12-08) runs at land only for its own paths, WASMMIX_OWN.
@@ -47,7 +50,7 @@ KNOWN_LANES="boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san ts
 # them, or the owner names them with --with tests; the full gate and the release run them always (the person, 2026-12-10: "the
 # land gate runs only the tests under 2 s, the slow ones when the diff reaches them or in the full gate"). Every test runs the whole
 # pipeline, so an import closure would reach them from any compiler edit and select nothing.
-LAND_LANES="tools build suite tests lsp fmt solana guard corpus san"
+LAND_LANES="tools build suite tests fmt corpus san"
 RC_SCAN_PATHS='^(src|std|runtime)/'
 # The Raiser compiles through the same front end as C (lexer to analyzer, the driver, comptime) and the std .ms bodies, so a
 # change there reaches the Raiser cells too: genericDeclarationEmitsOnlyInstances [raiser] landed red through a checker change.
@@ -2962,14 +2965,11 @@ if [ -z "$lanes_arg" ] && [ "$release" -eq 0 ] && [ "$record" -eq 0 ] && [ "$ful
   land=1
   full_only=$(printf '%s\n' $chosen | grep -vxF -f <(printf '%s\n' $LAND_LANES) | paste -sd' ' -)
   chosen=$(printf '%s\n' $chosen | grep -xF -f <(printf '%s\n' $LAND_LANES))
-  if printf '%s\n' "$paths" | grep -vE "$INERT" | grep -qE "$WASMMIX_OWN"; then
-    chosen=$(printf '%s\n' $chosen wasmmix)
-    full_only=$(printf '%s\n' $full_only | grep -vx wasmmix | paste -sd' ' -)
-  fi
-  if printf '%s\n' "$paths" | grep -vE "$INERT" | grep -qE "$HCR_OWN"; then
-    chosen=$(printf '%s\n' $chosen hcr)
-    full_only=$(printf '%s\n' $full_only | grep -vx hcr | paste -sd' ' -)
-  fi
+  for own in "wasmmix|$WASMMIX_OWN" "hcr|$HCR_OWN" "lsp|$LSP_OWN" "solana|$SOLANA_OWN" "guard|$GUARD_OWN"; do
+    printf '%s\n' "$paths" | grep -vE "$INERT" | grep -qE "${own#*|}" || continue
+    chosen=$(printf '%s\n' $chosen "${own%%|*}")
+    full_only=$(printf '%s\n' $full_only | grep -vx "${own%%|*}" | paste -sd' ' -)
+  done
   # corpus and san run only the programs the change adds or edits; the owner proves the programs it reaches (LANDING.md)
   [ -n "$(touched_programs)" ] || chosen=$(printf '%s\n' $chosen | grep -vx 'corpus\|san')
   for n in $(printf '%s\n' "$programs_arg" | tr ',' ' '); do
