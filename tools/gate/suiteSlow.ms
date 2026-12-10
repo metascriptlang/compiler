@@ -11,10 +11,15 @@ export function slowEntries(text: string): string[] {
 	return text.split("\n").map((line: string): string => line.trim()).filter((line: string): boolean => line != "" && !line.startsWith("#"));
 }
 
+export function malformedEntry(entries: string[]): string | null {
+	const bad = entries.find((entry: string): boolean => entry.indexOf(" > ") <= 0);
+	return bad == null ? null : `${SUITE_SLOW}: '${bad}' is not '<module> > <test name>'`;
+}
+
 export function entryModule(entry: string): string {
-	const at = entry.indexOf(" > ");
-	if (at <= 0) throw new Error(`${SUITE_SLOW}: '${entry}' is not '<module> > <test name>'`);
-	return entry.substring(0, at);
+	const refused = malformedEntry([entry]);
+	if (refused != null) throw new Error(refused);
+	return entry.substring(0, entry.indexOf(" > "));
 }
 
 export interface SuiteRun {
@@ -130,6 +135,9 @@ function runOf(rows: string[], more: string[] = []): SuiteRun {
 test "an entry is a line that is neither blank nor a comment, and its module is what precedes the test name" {
 	assert slowEntries("# h\n\nsrc/a.ms > one > two\r\n  src/b.ms > x  \n").join("|") == "src/a.ms > one > two|src/b.ms > x";
 	assert entryModule("src/a.ms > one > two") == "src/a.ms";
+	assert malformedEntry(["src/a.ms > one"]) == null;
+	assert malformedEntry(["src/a.ms > one", "src/a.ms two"]) == "tools/gate/suiteSlow.txt: 'src/a.ms two' is not '<module> > <test name>'";
+	assert malformedEntry(["> one"]) != null;
 }
 
 test "a suite log names its tests by repository path, is whole unless the compiler skipped a list, and a short one is no run" {

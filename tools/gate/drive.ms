@@ -530,10 +530,11 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		const nodeOf = new Map<string, string>();
 		let tiersKept: string[] | null = null;
 		let testsHead = "";
+		let suiteSkip = "";
 		const laneRun = (only: string): LaneRun => ({
 			subject: cand, limitSecs: laneLimit, par: slots, guardShards: setting("GATE_GUARD_SHARDS", slots), hcrShards: setting("GATE_HCR_SHARDS", slots),
 			testShards: setting("GATE_TEST_SHARDS", 3), raiser: choice.raiser, only, release: asked.release, solanaReplays: solanaWantsReplays(asked.release, solanaPaths),
-			hcrIcOracle: hcrWantsIcOracle(asked.release, hcrPaths),
+			hcrIcOracle: hcrWantsIcOracle(asked.release, hcrPaths), suiteSkip,
 		});
 		const buildArgs = (node: string, nodes: string, only: string): string[] => {
 			const args = graphArgs(node, nodes, laneRun(only));
@@ -610,6 +611,11 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				const nodes = toolsNodes(toolPaths, (path: string): boolean => isFile(`${top}/${path}`));
 				if (nodes.length > 0) jobs.push(graphJob(lane, lane, nodes.join(","), ""));
 			} else if (lane == "suite") {
+				remove(`${out}/suite.skip`);
+				if (choice.suiteSkips.length > 0) {
+					suiteSkip = `${out}/suite.skip`;
+					put(suiteSkip, choice.suiteSkips.map((entry: string): string => `${entry}\n`).join(""));
+				}
 				parts.push(testPart(lane, { file: "src/index.ms", shard: "-" }));
 			} else if (lane == "tests") {
 				if (asked.lanesAsked == "" && !asked.release && !asked.record) {
@@ -665,7 +671,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			if (part != null) {
 				const made = outcome(part.node, e);
 				const shardWord = part.job.shard == "-" ? "" : ` --tests-shard=${part.job.shard}`;
-				partText.set(part.file, `gate: test job=${part.file}${part.lane == "tests" ? ` --tests-in-dir${shardWord}` : " "} node=${part.node}\n${made.text}${made.rc == 137 || made.rc == 143 ? `(exit ${made.rc})\n` : ""}`);
+				partText.set(part.file, `gate: test job=${part.file}${part.lane == "tests" ? ` --tests-in-dir${shardWord}` : suiteSkip != "" ? ` --tests-skip-from=${suiteSkip}` : " "} node=${part.node}\n${made.text}${made.rc == 137 || made.rc == 143 ? `(exit ${made.rc})\n` : ""}`);
 				partCode.set(part.file, made.rc);
 				const held = state.get(part.lane);
 				if (held != null) held.secs = seconds(phaseStart);

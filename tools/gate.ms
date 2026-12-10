@@ -174,7 +174,8 @@ if (params.length > 0 && (params[0] == "lanes" || driving)) {
 	const top = git(["rev-parse", "--show-toplevel"])[0];
 	const listed = flag("paths");
 	const paths = listed == null ? changedSince(flag("base") ?? "main") : linesOf(listed) ?? [];
-	const made = choose(paths, asked, corpusPrograms(`${top}/src/test/corpus/programs`));
+	const slow = readFile(`${top}/${SUITE_SLOW}`);
+	const made = choose(paths, asked, corpusPrograms(`${top}/src/test/corpus/programs`), slow.ok ? slowEntries(slow.value) : []);
 	if (!made.ok) {
 		console.error(`gate: ${made.error}`);
 		exit(2);
