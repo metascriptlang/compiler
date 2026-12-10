@@ -842,6 +842,16 @@ export function movedCountedBlock(s: RaiserCompState, node: Node, valueType: Typ
 	return result;
 }
 
+export function movedCellBlock(s: RaiserCompState, node: Node, valueType: Type): RaiserFramePlace {
+	const reg = node.kind == NodeKind.Identifier ? resolveLocal(s, node.resolvedSym) : -1;
+	const result = compilePackedExpr(s, node, valueType);
+	if (reg >= 0 && storedFramePlace(s, node) == null && !isAddressIdentifier(s, node) && inRefFile(classOfReg(s, reg))) {
+		emitInst(s, raiserABC(RaiserOpcode.RcDec, reg, 0, 0));
+		emitInst(s, raiserABC(RaiserOpcode.WasMoved, reg, 0, 0));
+	}
+	return result;
+}
+
 function compileBlockArgument(s: RaiserCompState, arg: Node, valueType: Type, sink: boolean): RaiserFramePlace {
 	if (!isCountedBlock(valueType)) return compilePackedExpr(s, arg, valueType);
 	const held = arg.kind == NodeKind.Identifier ? storedFramePlace(s, arg) : null;

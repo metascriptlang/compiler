@@ -22,7 +22,7 @@ import {
 	emitClosurePair,
 	registerRaiserStmtCompiler, resolveGlobal, resolveStaticInitGuard, resolveRoutine, addConst, isScalarClass,
 } from "./context";
-import { compilePackedExpr, movedCountedBlock, notePackedMove, compileExpr, compileExprForEffect, condJumps, exprIsString, isAssignOp, isStrIndexReadCall } from "./expressions";
+import { compilePackedExpr, movedCountedBlock, movedCellBlock, notePackedMove, compileExpr, compileExprForEffect, condJumps, exprIsString, isAssignOp, isStrIndexReadCall } from "./expressions";
 import { forEachChild } from "../../ast/visitor";
 import { markBoundedCounterStep } from "../../transform/util";
 import { compileOwnershipStmt, movesFromHookedLocal } from "./drcLower";
@@ -54,7 +54,7 @@ export function compileStmt(s: RaiserCompState, node: Node): void {
 				emitReturnNothing(s);
 			} else if (d.argument != null) {
 				if (s.resultShape != null && s.resultShape.block) {
-					const base = (d.argument.kind == NodeKind.Identifier && isCountedBlock(s.resultType!) ? movedCountedBlock(s, d.argument, s.resultType!) : compilePackedExpr(s, d.argument, s.resultType!)).base;
+					const base = (d.argument.kind == NodeKind.Identifier && isCountedBlock(s.resultType!) ? movedCountedBlock(s, d.argument, s.resultType!) : d.argument.kind == NodeKind.Identifier ? movedCellBlock(s, d.argument, s.resultType!) : compilePackedExpr(s, d.argument, s.resultType!)).base;
 					leaveTries(s, 0);
 					emitRet(s, base, s.resultShape);
 				} else {
