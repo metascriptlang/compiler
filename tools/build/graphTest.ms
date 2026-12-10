@@ -56,19 +56,20 @@ test "standalone CI targets use the supplied compiler without rebuilding it" {
 	}
 }
 
-test "the standalone and gate targets keep their C tier shard contracts" {
-	const entry = "src/test/c/index.ms --tests-in-dir";
+test "the standalone and gate targets run the c tier whole and shard the cSlow tier" {
 	const standalone = build(["--dry-run", "tests"], cwd());
 	assert standalone.ok, standalone.ok ? "" : diagnostic(standalone.error);
-	for (const shard of ["0/3", "1/3", "2/3"]) {
-		assert standalone.value.includes(`${entry} --tests-shard=${shard}`);
-	}
-	const whole = dryRun(["-Dlanes=tests.c", "-DtestShards=1"]);
+	assert standalone.value.includes("src/test/c/index.ms --tests-in-dir") && !standalone.value.includes("--tests-shard=");
+	const whole = dryRun(["-Dlanes=tests.c", "-DtestShards=3"]);
 	assert whole.ok, whole.ok ? "" : diagnostic(whole.error);
-	assert whole.value.includes(entry) && !whole.value.includes("--tests-shard=");
-	const split = dryRun(["-Dlanes=tests.c3", "-DtestShards=4"]);
+	assert whole.value.includes("src/test/c/index.ms --tests-in-dir") && !whole.value.includes("--tests-shard=");
+	const slow = "src/test/cSlow/index.ms --tests-in-dir";
+	const unsharded = dryRun(["-Dlanes=tests.cSlow", "-DtestShards=1"]);
+	assert unsharded.ok, unsharded.ok ? "" : diagnostic(unsharded.error);
+	assert unsharded.value.includes(slow) && !unsharded.value.includes("--tests-shard=");
+	const split = dryRun(["-Dlanes=tests.cSlow3", "-DtestShards=4"]);
 	assert split.ok, split.ok ? "" : diagnostic(split.error);
-	assert split.value.includes(`${entry} --tests-shard=3/4`);
+	assert split.value.includes(`${slow} --tests-shard=3/4`);
 }
 
 test "TSan reads SAN's threaded-list artifact, not its stdout" {
@@ -286,7 +287,7 @@ test "a SAN prereq that exits 0 enables all trial runs" {
 const TIER_FIXTURE_GRAPH = `
 import { executable, path, step } from "std/build";
 import { readAtRunTime } from "../../tools/build/paths";
-import { tierNode, tierStep } from "../../tools/build/tests";
+import { tierNode, tierStep, TierNode } from "../../tools/build/tests";
 
 const tiers = ["src/test/a/index.ms", "src/test/b/index.ms"];
 const compiler = executable({ entry: path("fake.ms") });
@@ -297,7 +298,7 @@ export const a = tierNode(compiler, path("src/test/a/index.ms"), [], readByA);
 export const b0 = tierNode(compiler, path("src/test/b/index.ms"), ["--tests-shard=0/2"], readByB);
 export const b1 = tierNode(compiler, path("src/test/b/index.ms"), ["--tests-shard=1/2"], readByB);
 export const all = step({ description: "every tier", inputs: [a, b0, b1] });
-const nodes = [{ file: tiers[0], node: a }, { file: tiers[1], node: b0 }, { file: tiers[1], node: b1 }];
+const nodes: TierNode[] = [{ file: tiers[0], node: a }, { file: tiers[1], node: b0 }, { file: tiers[1], node: b1 }];
 export const tests = tierStep(nodes, [tiers[1]], false);
 export const slowTests = tierStep(nodes, [tiers[1]], true);
 `;

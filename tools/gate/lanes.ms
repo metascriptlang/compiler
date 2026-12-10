@@ -1,6 +1,6 @@
 export const TIERS = ["src/test/c/index.ms", "src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/handoff/index.ms", "src/test/handoffSlow/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
 export const GRAPH_LANES_WINDOWS = ["boundary", "build", "cache", "crypto", "guard", "suite", "tests", "toolchain"];
-const SHARDED_TIERS = ["src/test/c/index.ms", "src/test/cSlow/index.ms"];
+const SHARDED_TIERS = ["src/test/cSlow/index.ms"];
 
 export interface TestJob {
 	file: string;
@@ -206,17 +206,18 @@ export function tierCompiles(deps: string, top: string, changed: string[]): bool
 	return changed.some((path: string): boolean => modules.includes(`${top}/${path}`));
 }
 
-test "the c tiers are sharded and the others run whole" {
-	assert testJobs(3).map((j: TestJob): string => `${j.file} ${j.shard}`).slice(2, 5).join("|") == "src/test/c/index.ms 2/3|src/test/cSlow/index.ms 0/3|src/test/cSlow/index.ms 1/3";
-	assert testJobs(3).length == 14 && testJobs(1).length == 10 && testJobs(1)[0].shard == "-";
+test "only the cSlow tier is sharded and the others run whole" {
+	assert testJobs(3).map((j: TestJob): string => `${j.file} ${j.shard}`).slice(0, 4).join("|") == "src/test/c/index.ms -|src/test/cSlow/index.ms 0/3|src/test/cSlow/index.ms 1/3|src/test/cSlow/index.ms 2/3";
+	assert testJobs(3).length == 12 && testJobs(1).length == 10 && testJobs(1)[1].shard == "-";
+	assert testJobs(3).filter((j: TestJob): boolean => j.shard != "-").every((j: TestJob): boolean => j.file == "src/test/cSlow/index.ms");
 }
 
 test "a tier names its node by its directory or file, and a shard by its index" {
 	assert testNode("src/index.ms", "-") == "suite";
-	assert testNode("src/test/c/index.ms", "1/3") == "tests.c1";
+	assert testNode("src/test/c/index.ms", "-") == "tests.c" && testNode("src/test/cSlow/index.ms", "1/3") == "tests.cSlow1";
 	assert testNode("src/test/handoff/index.ms", "-") == "tests.handoff";
 	assert testNode("src/test/helpers.ms", "-") == "tests.helpers";
-	assert partName("tests", { file: "src/test/c/index.ms", shard: "1/3" }) == "tests.src_test_c_index_ms_1_3.part";
+	assert partName("tests", { file: "src/test/cSlow/index.ms", shard: "1/3" }) == "tests.src_test_cSlow_index_ms_1_3.part";
 	assert partName("suite", { file: "src/index.ms", shard: "-" }) == "suite.src_index_ms.part";
 }
 
@@ -239,7 +240,7 @@ test "a lane's build names its nodes, the candidate, its limit and what the lane
 	assert hcrWantsIcOracle(true, []) && hcrWantsIcOracle(false, ["src/compiler/transam/query.ms"]) && hcrWantsIcOracle(false, ["src/compiler/cache.ms"])
 		&& !hcrWantsIcOracle(false, ["std/fs/index.ms", "src/compiler/cacheKey.ms", "src/test/hcr/run.ms"]);
 	assert laneOptions("solana", r).join(" ") == "-DsolanaReplays=0" && laneOptions("crypto", r).length == 0 && laneOptions("build", r).join(" ") == "-DcandidateLto=1";
-	assert laneOptions("tests.c1", r).join(" ") == "-DtestShards=3 --summary=all" && laneOptions("suite", r).join(" ") == "--summary=all" && laneOptions("lsp", r).length == 0;
+	assert laneOptions("tests.cSlow1", r).join(" ") == "-DtestShards=3 --summary=all" && laneOptions("suite", r).join(" ") == "--summary=all" && laneOptions("lsp", r).length == 0;
 	assert graphArgs("suite", "suite", { ...r, release: true }).join(" ") == "build --colors=off -Dlanes=suite -Dsubject=/c/msc -DlaneLimit=5400 -DlaneRun=7.1 -DtestMode=debug --summary=all lanes";
 }
 
