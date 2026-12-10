@@ -211,6 +211,7 @@ import "./raiserTypedStructRead";
 import "./raiserNullableScalarPacked";
 import "./raiserFetch";
 import "./embedRoutines";
+import "./embedPrintSink";
 import "./raiserWebSocket";
 import "./sendableFunction";
 import "./noThrowFunction";
