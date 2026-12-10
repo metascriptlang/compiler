@@ -165,6 +165,7 @@ import "./raiserRunFailures";
 import "./macFsWatchInStd";
 import "./dispatchLoopIsStd";
 import "./lockIsStd";
+import "./solanaFramesAreStd";
 import "./dispatchIocpIsStd";
 import "./ioEngineIocpIsStd";
 import "./asyncStepIsStd";
