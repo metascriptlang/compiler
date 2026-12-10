@@ -231,53 +231,6 @@ void msAwaitGroupBlockingWithDeadline(msAwaitGroup* g, int64_t deadlineMs);
 void msAwaitGroupArmDeadline(msAwaitGroup* g, int64_t timeoutMs);
 void msAwaitGroupDisarmDeadline(msAwaitGroup* g);
 
-/* ===== Queries (non-blocking, for advanced use) ===== */
-
-/* Read the result for slot `i`. Only valid after the group has finished.
- * Returns NULL for failed slots. */
-static inline void* msAwaitGroupResult(msAwaitGroup* g, int32_t slot) {
-	if (slot < 0 || slot >= g->size) return NULL;
-	return g->results[slot];
-}
-
-/* Phase 3: Did the timed wait expire before all slots completed? */
-static inline bool msAwaitGroupTimedOut(msAwaitGroup* g) {
-	return g->timedOut;
-}
-
-/* Phase 4b: set the done future for async cooperative group await.
- * Called by transform-generated code before submitting tasks. */
-static inline void msAwaitGroupSetDoneFut(msAwaitGroup* g, void* fut) {
-#if MS_FUTURE_SUBMIT_REF
-	/* Amendment G: take the queue's completion ref on the owner thread now,
-	 * before any worker can publish doneFut as finished. Paired with the
-	 * dispatcher drain's msFutureDrcDestroy; finishSlot pushes via PushOwned. */
-	if (fut != NULL) {
-		msIncRef(fut);
-		msFuturePublishCrossThread(fut);
-	}
-#endif
-#if defined(_WIN32) && !defined(MSOS_BARE)
-	/* Channel-exists-before-visible, same as the msSpawn/msSpawnInto submit
-	 * sites (thread.h): finishSlot's last worker completes doneFut via
-	 * msCompletionQueuePushOwned, which needs the
-	 * scheduler-0 loop's IOCP to exist or it falls back to the
-	 * I15-violating inline path. See msEnsureLoopChannel (dispatchFull.c). */
-	{
-		extern void msEnsureLoopChannel(void);
-		msEnsureLoopChannel();
-	}
-#endif
-	atomic_store_explicit(&g->doneFut, fut, memory_order_release);
-}
-
-/* Phase 3: Fast-path cancellation check for spawn safe points.
- * Called at loop backedges inside spawn closures. Single branch on
- * relaxed atomic load — ~1ns overhead per check. */
-static inline bool msSpawnCheckCancel(msAwaitGroup* g) {
-	return atomic_load_explicit(&g->cancelled, memory_order_relaxed);
-}
-
 /* ===== msAwaitSlot — Stack-Allocated Fast Path (Malebolgia parity) ===== */
 
 /* Minimal completion target for fused await-spawn. Stack-allocated (24 bytes),
@@ -378,19 +331,6 @@ static inline void msAwaitSlotWait(void* sp) {
         if (parkUs < MS_SLOT_PARK_MAX_US) parkUs *= 2;
     }
     if (dec) msPoolBusyInc();  /* back to own work */
-}
-
-void msRaiseAwaitedError(void* err);
-
-static inline void* msAwaitSlotResult(void* sp) {
-    msAwaitSlot* s = (msAwaitSlot*)sp;
-    if (atomic_load_explicit(&s->failed, memory_order_acquire)) {
-        void* err = s->error;
-        msAwaitSlotRelease(sp);
-        msRaiseAwaitedError(err);
-        return NULL;
-    }
-    return s->result;
 }
 
 #endif /* MS_AWAITGROUP_H */

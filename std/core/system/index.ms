@@ -126,9 +126,6 @@ import "./raise";
 extern function msAssertFail(msg: cstring, file: cstring, line: int32): void from "msAssertFail";
 
 @compilerFunc @throws
-extern function msAwaitSlotResult(slot: Ptr<void>): Ptr<void> from "msAwaitSlotResult";
-
-@compilerFunc @throws
 extern function msAwaitGroupCheckFailed(group: Ptr<void>): void from "msAwaitGroupCheckFailed";
 
 @compilerFunc @throws
@@ -1653,9 +1650,6 @@ extern function msSpawnSlotSubmit(s: Ptr<void>, slot: int32, fn: () => void): vo
 extern function msSpawnTaskSubmit(group: Ptr<void>, slot: int32, fn: () => void): void;
 
 @compilerFunc
-extern function msSpawnCheckCancel(g: Ptr<void>): boolean;
-
-@compilerFunc
 extern function msAwaitGroupInit(n: int32): Ptr<void>;
 
 @compilerFunc
@@ -1672,15 +1666,6 @@ extern function msAwaitGroupArmDeadline(g: Ptr<void>, timeoutMs: int64): void;
 
 @compilerFunc
 extern function msAwaitGroupDisarmDeadline(g: Ptr<void>): void;
-
-@compilerFunc
-extern function msAwaitGroupResult(g: Ptr<void>, slot: int32): Ptr<void>;
-
-@compilerFunc
-extern function msAwaitGroupSetDoneFut(g: Ptr<void>, fut: Ptr<void>): void;
-
-@compilerFunc
-extern function msAwaitGroupTimedOut(g: Ptr<void>): boolean;
 
 @compilerFunc
 extern function msAwaitSlotCreate(n: int32): Ptr<void>;

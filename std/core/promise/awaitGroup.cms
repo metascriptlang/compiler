@@ -72,6 +72,71 @@ function awaitSlotRelease(slot: Ptr<void>): void {
 	}
 }
 
+extern struct GroupHead from "msAwaitGroup" {
+	size: int32;
+	pending: AtomicInt32;
+	failed: AtomicBool;
+	cancelled: AtomicBool;
+	finishDone: AtomicBool;
+	error: Ptr<void> | null;
+	results: Ptr<Ptr<void> | null> | null;
+	timedOut: boolean;
+	doneFut: AtomicPtr;
+}
+
+extern const MS_FUTURE_SUBMIT_REF: int32;
+extern function msIncRef(p: Ptr<void>): void;
+extern function msFuturePublishCrossThread(fut: Ptr<void>): void;
+@throws
+extern function raiseAwaited(error: Ptr<void> | null): void from "msRaiseAwaitedError";
+when (windows) {
+	extern function msEnsureLoopChannel(): void;
+}
+
+@compilerFunc @inline @checks(false)
+function msAwaitGroupResult(gp: Ptr<void>, slot: int32): Ptr<void> | null {
+	const g = gp as Ptr<GroupHead>;
+	if (slot < 0 || slot >= g.size) return null;
+	return (g.results as Ptr<Ptr<void> | null>)[slot];
+}
+
+@compilerFunc @inline @checks(false)
+function msAwaitGroupTimedOut(gp: Ptr<void>): boolean {
+	return (gp as Ptr<GroupHead>).timedOut;
+}
+
+@compilerFunc @inline @checks(false)
+function msAwaitGroupSetDoneFut(gp: Ptr<void>, fut: Ptr<void> | null): void {
+	const g = gp as Ptr<GroupHead>;
+	if (MS_FUTURE_SUBMIT_REF != 0) {
+		if (fut != null) {
+			msIncRef(fut);
+			msFuturePublishCrossThread(fut);
+		}
+	}
+	when (windows) {
+		msEnsureLoopChannel();
+	}
+	atomic_store_ptr(g.doneFut, fut, memory_order_release);
+}
+
+@compilerFunc @inline @checks(false)
+function msSpawnCheckCancel(gp: Ptr<void>): boolean {
+	return atomic_load_bool((gp as Ptr<GroupHead>).cancelled, memory_order_relaxed) != 0;
+}
+
+@compilerFunc @inline @checks(false)
+function msAwaitSlotResult(sp: Ptr<void>): Ptr<void> | null {
+	const s = sp as Ptr<AwaitSlot>;
+	if (atomic_load_bool(s.failed, memory_order_acquire) != 0) {
+		const err = s.error;
+		awaitSlotRelease(sp);
+		raiseAwaited(err);
+		return null;
+	}
+	return s.result;
+}
+
 when (!windows) {
 	@include("pthread.h");
 	@include("time.h");
