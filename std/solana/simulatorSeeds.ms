@@ -1,10 +1,7 @@
 import { msSolLoadU64, msSolSeedRowAddress, msSolSeedRowLength, msSolSeedRowSet, msSolSpanAddress, msSolStoreU8, msSolStringAddress, msSolStringLength, msSolWordsAddress } from "./memory";
 
 when (solana) {
-	@include("runtime/solana/solana.h");
-
-	extern function msSolSha256(slices: uint64, count: uint64, out: uint64): uint64;
-	extern function msSolCurveValidatePoint(curve: uint64, point: uint64, result: uint64): uint64;
+	import { msSolCurveValidatePoint, msSolSha256 } from "./syscalls";
 }
 
 when (!solana) {

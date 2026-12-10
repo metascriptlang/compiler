@@ -166,6 +166,7 @@ import "./macFsWatchInStd";
 import "./dispatchLoopIsStd";
 import "./lockIsStd";
 import "./solanaFramesAreStd";
+import "./solanaSyscallsAreStd";
 import "./dispatchIocpIsStd";
 import "./ioEngineIocpIsStd";
 import "./asyncStepIsStd";

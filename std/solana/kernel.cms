@@ -15,7 +15,7 @@ export {
 } from "./simulatorSeeds";
 
 when (solana) {
-	extern function msSolInvokeSigned(instruction: uint64, infos: uint64, count: uint64, signers: uint64, signerCount: uint64): uint64;
+	import { msSolInvokeSigned } from "./syscalls";
 } else {
 	extern function msSolInvokeSigned(instruction: uint64, infos: uint64, count: uint64, signers: uint64, signerCount: uint64): uint64 from "msSolHostInvokeSigned";
 }
@@ -129,19 +129,21 @@ when (solana) {
 		return msArenaAlloc(size) as uint64;
 	}
 
-	export extern function msSolLog(address: uint64, length: uint64): void;
-	export extern function msSolLog64(a: uint64, b: uint64, c: uint64, d: uint64, e: uint64): void;
-	export extern function msSolLogPubkey(address: uint64): void;
-	export extern function msSolLogData(address: uint64, length: uint64): void;
-	export extern function msSolLogComputeUnits(): void;
-	export extern function msSolRemainingComputeUnits(): uint64;
-	export extern function msSolGetClock(out: uint64): uint64;
-	extern function msSolGetRent(out: uint64): uint64;
-	export extern function msSolCurveValidatePoint(curve: uint64, point: uint64, result: uint64): uint64;
-	export extern function msSolSetReturnData(data: Readonly<Span<uint8>>): void;
-	export extern function msSolGetReturnData(data: uint64, length: uint64, programId: uint64): uint64;
-	export extern function msSolCreateProgramAddress(seeds: uint64, count: uint64, program: uint64, out: uint64): uint64;
-	export extern function msSolTryFindProgramAddress(seeds: uint64, count: uint64, program: uint64, out: uint64, bump: uint64): uint64;
+	import { msSolGetRent } from "./syscalls";
+	export {
+		msSolCreateProgramAddress,
+		msSolCurveValidatePoint,
+		msSolGetClock,
+		msSolGetReturnData,
+		msSolLog,
+		msSolLog64,
+		msSolLogComputeUnits,
+		msSolLogData,
+		msSolLogPubkey,
+		msSolRemainingComputeUnits,
+		msSolSetReturnData,
+		msSolTryFindProgramAddress,
+	} from "./syscalls";
 }
 
 when (!solana) {
