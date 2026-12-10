@@ -369,7 +369,8 @@ test "corpus and san run in a land gate only for a program the change touches or
 
 test "--with adds a lane the owner names, and corpus named there runs whole" {
 	const added = ask([], ["cache", "corpus"]);
-	assert linesOf(["src/compiler/cache.ms"], added) == [
+	const got = linesOf(["src/compiler/cache.ms"], added);
+	assert got == [
 		"gate: core only; boundary hcr wasmmix run in the full gate (--full or --release; gate-queue submit --full)",
 		"gate: build <- src/compiler/cache.ms",
 		"gate: cache <- src/compiler/cache.ms, --with (the owner pays for it)",
@@ -381,7 +382,7 @@ test "--with adds a lane the owner names, and corpus named there runs whole" {
 		"gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate",
 		"gate: build runs the emit rc scan <- src/compiler/cache.ms",
 		"gate: corpus without the raiser lane (no change reaches the Raiser VM)",
-	].join("|");
+	].join("|"), got;
 	const unknown = ask([], ["nope"]);
 	assert linesOf(["src/compiler/cache.ms"], unknown) == "error: unknown lane 'nope' in --with";
 }
@@ -391,7 +392,7 @@ test "a land gate runs a tier whole when the change edits it, when the owner nam
 		const made = choose(paths, asked, []);
 		if (!made.ok) return `error: ${made.error}`;
 		const lines = made.value.lines.filter((l: string): boolean => l.startsWith("gate: tests runs"));
-		if (lines.length == 0) return "no tests lane";
+		if (lines.length == 0) return "no tests lane|";
 		const named = made.value.wholeTiers.map((row: string[]): string => `${row[0]}<-${row[1]}`).join(",");
 		return `${lines[0].includes("the core tests") ? "core" : lines.map((l: string): string => l.substring("gate: tests runs ".length)).join("; ")}|${named}`;
 	};

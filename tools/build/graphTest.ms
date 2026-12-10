@@ -58,10 +58,10 @@ test "standalone CI targets use the supplied compiler without rebuilding it" {
 	}
 }
 
-test "the standalone and gate targets run the c tier whole and shard the cSlow tier" {
+test "the standalone and gate targets run the c tier whole and shard the cSlow and handoff tiers" {
 	const standalone = build(["--dry-run", "tests"], cwd());
 	assert standalone.ok, standalone.ok ? "" : diagnostic(standalone.error);
-	assert standalone.value.includes("src/test/c/index.ms --tests-in-dir") && !standalone.value.includes("--tests-shard=");
+	assert standalone.value.includes("src/test/c/index.ms --tests-in-dir") && !standalone.value.includes("src/test/c/index.ms --tests-in-dir --tests-shard=");
 	const whole = dryRun(["-Dlanes=tests.c", "-DtestShards=3"]);
 	assert whole.ok, whole.ok ? "" : diagnostic(whole.error);
 	assert whole.value.includes("src/test/c/index.ms --tests-in-dir") && !whole.value.includes("--tests-shard=");
