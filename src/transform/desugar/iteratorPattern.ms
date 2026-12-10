@@ -14,8 +14,8 @@ import {
 	booleanType, getIteratorNextFnType, peelTransparentInstance, destrRestElemType, isUnresolvedType, typeDisplayName,
 } from "../../checker/types";
 import {
-	makeIdentResolved, makeVarDecl, makeBlock, makeIf, makeWhile, makeUnary, makeBinary, makeAssign, makeExprStmt, makeMember, makeCall,
-	makeBool, makeNull, makeConditional, makeTryFinally,
+	makeIdentResolved, makeVarDecl, makeBlock, makeIf, makeWhile, makeUnary, makeAssign, makeExprStmt, makeMember, makeCall,
+	makeBool, makeConditional, makeTryFinally,
 } from "../util";
 
 export interface IteratorElement {
