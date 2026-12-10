@@ -286,7 +286,7 @@ test "a SAN prereq that exits 0 enables all trial runs" {
 const TIER_FIXTURE_GRAPH = `
 import { executable, path, step } from "std/build";
 import { readAtRunTime } from "../../tools/build/paths";
-import { tierNode } from "../../tools/build/tests";
+import { tierNode, tierSteps } from "../../tools/build/tests";
 
 const tiers = ["src/test/a/index.ms", "src/test/b/index.ms"];
 const compiler = executable({ entry: path("fake.ms") });
@@ -297,6 +297,9 @@ export const a = tierNode(compiler, path("src/test/a/index.ms"), [], readByA);
 export const b0 = tierNode(compiler, path("src/test/b/index.ms"), ["--tests-shard=0/2"], readByB);
 export const b1 = tierNode(compiler, path("src/test/b/index.ms"), ["--tests-shard=1/2"], readByB);
 export const all = step({ description: "every tier", inputs: [a, b0, b1] });
+const split = tierSteps([{ file: tiers[0], node: a }, { file: tiers[1], node: b0 }, { file: tiers[1], node: b1 }], [tiers[1]]);
+export const tests = split.tests;
+export const slowTests = split.slowTests;
 `;
 
 const FAKE_TIER_COMPILER = `
@@ -388,5 +391,17 @@ test "an edit under a path the compile cannot see reruns every tier" {
 	for (const name of ["std/z.ms", "src/other/o.ms", "src/test/loose.ms", "src/test/a/fixture.json"]) {
 		const reran = editAndBuild(dir, name, `${name}\n`);
 		assert reran.join(",") == "a,b0/2,b1/2", `${name} ran ${reran.join(",")}`;
+	}
+}
+
+test "a tier named slow is in slowTests and not in tests" {
+	const dir = prepareTiers("tier slow");
+	defer removeAll(dir);
+	for (const [target, expected] of [["slowTests", "b0/2,b1/2"], ["tests", "a"]]) {
+		const before = tierRuns(dir);
+		const ran = build([target], dir);
+		assert ran.ok, ran.ok ? "" : diagnostic(ran.error);
+		const reran = tierRuns(dir).filter((run: string): boolean => !before.includes(run)).map(tierName).sort().join(",");
+		assert reran == expected, `${target} ran ${reran}, not ${expected}`;
 	}
 }
