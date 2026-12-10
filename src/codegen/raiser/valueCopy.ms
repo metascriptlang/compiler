@@ -228,18 +228,25 @@ function emitInlineBytes(s: RaiserCompState, destination: int32, source: int32, 
 	const names = layoutOf(t);
 	const at = inlineSlotOffset(s, t, names[slot]);
 	const size = inlineExtentOf(s, t, slot);
-	const to = emitCellAddress(s, destination, at);
-	const from = emitCellAddress(s, source, at);
+	const to = emitCellAddress(s, destination, 0);
+	const from = emitCellAddress(s, source, 0);
 	let done: number = 0;
+	while (done < size) {
+		const offset = at + done;
+		const kind = alignedChunkAt(offset, size - done);
+		const taken = emitChunkLoad(s, from, offset, kind);
+		if (exchange) emitChunkStore(s, from, offset, kind, emitChunkLoad(s, to, offset, kind));
+		emitChunkStore(s, to, offset, kind, taken);
+		done += inlineChunkWidth(kind);
+	}
+}
+
+function alignedChunkAt(offset: number, left: number): MemKind {
 	for (const kind of INLINE_CHUNKS) {
 		const width = inlineChunkWidth(kind);
-		while (size - done >= width) {
-			const taken = emitChunkLoad(s, from, done, kind);
-			if (exchange) emitChunkStore(s, from, done, kind, emitChunkLoad(s, to, done, kind));
-			emitChunkStore(s, to, done, kind, taken);
-			done += width;
-		}
+		if (left >= width && offset % width == 0) return kind;
 	}
+	throw new Error(`internal: no chunk of ${left} bytes fits offset ${offset} of an inline field`);
 }
 
 // Assignment of a value into a location that already holds one writes into that
