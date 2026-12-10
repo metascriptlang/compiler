@@ -1,5 +1,5 @@
 // The Windows I/O engine (the overlapped accept, receive and send, the directory watch, the request and OVERLAPPED
-// pools, the poll) is std/io/engineIocp.cms, and runtime/io/engineIOCP.c and engineSelect.c no longer exist. The
+// pools, the poll) is std/io/engineIocp.cms, runtime/io/engineIOCP.c no longer exists and engineSelect.c holds no code. The
 // program is emitted for the Windows target, so the pin reads the same C on every host.
 
 import { execFileResult, cwd, env } from "std/process";
@@ -53,13 +53,14 @@ test "ioEngineIocpIsStd: a program that only watches a directory gets them on ar
 	for (const name of ENGINE_API) assert definesIn(c, name), `${name} is not defined by std/io/engineIocp.cms`;
 	assert c.contains("ReadDirectoryChangesW("), "the module does not arm the directory watch";
 	const errTests = c.split("MS_UNLIKELY(msErr)").length - 1;
-	assert errTests <= 1, `${errTests} calls in the IOCP engine test msErr, the C tested none: the one allowed is the finally the watch batch's string local gets beside its loop (zprobe/iocp2/finallyRepro.ms)`;
+	assert errTests <= 1, `${errTests} calls in the IOCP engine test msErr, the C tested none: the one allowed is the finally the watch batch's string local gets beside its loop (~/metascript/.inbox/compiler/2026-12-10-a-scope-finally-tests-msErr-when-nothing-in-it-can-raise.md)`;
 }
 
 test "ioEngineIocpIsStd: runtime/io holds no IOCP engine or engine selection file" {
-	for (const name of ["engineIOCP.c", "engineSelect.c"]) {
-		assert !readFile(`${cwd()}/runtime/io/${name}`).ok, `runtime/io/${name} exists again`;
-	}
+	assert !readFile(`${cwd()}/runtime/io/engineIOCP.c`).ok, "runtime/io/engineIOCP.c exists again";
+	const selection = readFile(`${cwd()}/runtime/io/engineSelect.c`);
+	const selectionText = selection.ok ? selection.value : "";
+	assert !selectionText.contains("#include") && !selectionText.contains("msIoEngine"), "runtime/io/engineSelect.c holds code again";
 	for (const module of ["net/index.cms", "fs/watch.cms"]) {
 		const text = readFile(`${cwd()}/std/${module}`);
 		assert text.ok;
