@@ -2387,6 +2387,25 @@ reread_share_self_test() (
   return $bad
 )
 
+# the IC oracle's twelve slices set the hcr lane's wall at 15-22 min each (rtx, 2026-12-10), so a land runs them only for a slice
+# that changes the incremental-compilation machinery they compare, and the release ladder always does (tools/gate/lanes.ms)
+hcr_wants_ic_oracle() {
+  [ "$release" -eq 1 ] || awk -F'\t' '$1=="hcr" && ($2 ~ /^src\/(test\/ic|compiler\/transam)\// || $2 ~ /^src\/compiler\/(cache|compile)\.ms$/){f=1} END{exit !f}' "$OUT/why"
+}
+
+hcr_oracle_self_test() {
+  local d bad=0 got="" paths OUT release
+  d=$(mktemp -d) && OUT=$d || return 1
+  for paths in "src/compiler/transam/query.ms" "src/compiler/cache.ms" "src/test/ic/cases/a.txt" "std/fs/index.ms" "src/compiler/cacheKey.ms" "src/test/hcr/run.ms"; do
+    printf 'hcr\t%s\n' "$paths" >"$d/why"
+    release=0; hcr_wants_ic_oracle && got="$got 1" || got="$got 0"
+  done
+  release=1; : >"$d/why"; hcr_wants_ic_oracle && got="$got 1" || got="$got 0"
+  rm -rf "$d"
+  [ "$got" = " 1 1 1 0 0 0 1" ] || { printf 'FAIL hcr oracle: which slices run the IC oracle in a land, got%s\n' "$got"; bad=1; }
+  return $bad
+}
+
 self_test() {
   local bad=0 cases got want log
   cases=$(cat <<'CASES'
@@ -3016,25 +3035,6 @@ solana_replays() {
     && solana_check accountLimit-default-build "$CAND" build tools/solana/accountLimitProbe.ms --os=solana --release --output="$dir/accountLimit.so" \
     && { solana_check accountLimit-replay node tools/solana/accountLimit.mjs "$dir/accountLimit2.so" "$dir/accountLimit.so" || rc=1; } || rc=1
   return $rc
-}
-
-# the IC oracle's twelve slices set the hcr lane's wall at 15-22 min each (rtx, 2026-12-10), so a land runs them only for a slice
-# that changes the incremental-compilation machinery they compare, and the release ladder always does (tools/gate/lanes.ms)
-hcr_wants_ic_oracle() {
-  [ "$release" -eq 1 ] || awk -F'\t' '$1=="hcr" && ($2 ~ /^src\/(test\/ic|compiler\/transam)\// || $2 ~ /^src\/compiler\/(cache|compile)\.ms$/){f=1} END{exit !f}' "$OUT/why"
-}
-
-hcr_oracle_self_test() {
-  local d bad=0 got="" paths OUT release
-  d=$(mktemp -d) && OUT=$d || return 1
-  for paths in "src/compiler/transam/query.ms" "src/compiler/cache.ms" "src/test/ic/cases/a.txt" "std/fs/index.ms" "src/compiler/cacheKey.ms" "src/test/hcr/run.ms"; do
-    printf 'hcr\t%s\n' "$paths" >"$d/why"
-    release=0; hcr_wants_ic_oracle && got="$got 1" || got="$got 0"
-  done
-  release=1; : >"$d/why"; hcr_wants_ic_oracle && got="$got 1" || got="$got 0"
-  rm -rf "$d"
-  [ "$got" = " 1 1 1 0 0 0 1" ] || { printf 'FAIL hcr oracle: which slices run the IC oracle in a land, got%s\n' "$got"; bad=1; }
-  return $bad
 }
 
 solana_wants_replays() {
