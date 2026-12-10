@@ -43,6 +43,10 @@ KNOWN_LANES="boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san ts
 # wasmmix (28m median, 11m median past its phase over 55 gates to 2026-12-08) runs at land only for its own paths, WASMMIX_OWN.
 # hcr (58m median on rtx, its own phase, 2026-12-03..10) runs at land only for its own paths, HCR_OWN: a std or runtime change
 # that breaks hot reload shows in the full gate or at release (the person, 2026-12-10: "đồng ý cả 2").
+# The tests lane's slow tiers (SLOW_TIERS: 1536 s of its 2187 s, 2026-12-10) run at land only when the change edits a file under
+# them, or the owner names them with --with tests; the full gate and the release run them always (the person, 2026-12-10: "the
+# land gate runs only the tests under 2 s, the slow ones when the diff reaches them or in the full gate"). Every test runs the whole
+# pipeline, so an import closure would reach them from any compiler edit and select nothing.
 LAND_LANES="tools build suite tests lsp fmt solana guard corpus san"
 RC_SCAN_PATHS='^(src|std|runtime)/'
 # The Raiser compiles through the same front end as C (lexer to analyzer, the driver, comptime) and the std .ms bodies, so a
@@ -66,6 +70,7 @@ after another, and compare every red against src/test/known-red.json.
   --full        the lanes the diff selects, all of them, corpus and san on every program: the full gate a release
                  or a suspect change asks for
   --with a,b     add these lanes to the core the land gate runs (the owner pays for what its change can reach);
+                 tests brings the slow tiers (src/test/cSlow, src/test/handoffSlow), which a land runs only for its own paths;
                  corpus or san named here run every program, not only the touched ones
                  (tsan brings san, whose run writes the program list tsan reads)
   --dry-run      print the chosen lanes and the paths that pulled each one in
@@ -120,9 +125,10 @@ change lands, so a changed tools/*.ms also gets build. Native plugin and declara
 bundler consumer changes also get build and tools, with strict native acceptance
 using MSC set to the gate candidate. The tests lane compiles its tiers with the
 candidate, so a pin there tests the change rather than the previous compiler.
-It runs every tier when the compiler changed (a path under src/ outside
-src/test/, or one select cannot see), else only the tiers whose module graph
-holds a changed path.
+It runs every fast tier when the compiler changed (a path under src/ outside
+src/test/, or one select cannot see), else only the fast tiers whose module graph
+holds a changed path; the slow tiers join when the change edits a file under
+them, --with tests names them, or the gate is --full or --release.
 
 corpus and san run the programs that have no recorded pass. A program's key is the digest of
 its candidate emit (C, --danger C and JS, from one per-gate source/std workspace), its own files, the
@@ -513,6 +519,7 @@ select_leaves_nothing() {
 
 TIERS="src/test/c/index.ms src/test/cSlow/index.ms src/test/js/index.ms src/test/handoff/index.ms src/test/handoffSlow/index.ms src/test/checker3pass/index.ms src/test/lang/index.ms src/test/fmt/index.ms src/test/helpers.ms src/test/crypto/index.ms"
 SHARDED_TIERS="src/test/cSlow/index.ms"
+SLOW_TIERS="src/test/cSlow/index.ms src/test/handoffSlow/index.ms"
 TEST_SHARDS=${GATE_TEST_SHARDS:-3}
 
 guard_probe_names() {
@@ -540,6 +547,33 @@ test_jobs() {
     esac
     printf '%s -\n' "$f"
   done
+}
+
+slow_tier_reason() {
+  local f d p
+  if [ -n "$lanes_arg" ]; then printf '%s' "--lanes"; return; fi
+  if [ "$release" -eq 1 ] || [ "$record" -eq 1 ]; then printf '%s' "the full ladder"; return; fi
+  if [ "$full" -eq 1 ]; then printf '%s' "the full gate"; return; fi
+  case ",$with_arg," in *,tests,*) printf '%s' "--with tests"; return ;; esac
+  for f in $SLOW_TIERS; do
+    d=${f%index.ms}
+    p=$(printf '%s\n' "$paths" | grep -vE "$INERT" | awk -v d="$d" 'index($0, d) == 1 { print; exit }')
+    [ -z "$p" ] || { printf '%s' "$p"; return; }
+  done
+}
+
+slow_scope() {
+  local keep="$OUT/tier/keep" f
+  mkdir -p "$OUT/tier"
+  if [ -n "$1" ]; then [ -f "$keep" ] || return 0; else [ -f "$keep" ] || printf '%s\n' $TIERS >"$keep"; fi
+  for f in $TIERS; do
+    case " $SLOW_TIERS " in
+      *" $f "*) [ -n "$1" ] || continue ;;
+      *) grep -qxF "$f" "$keep" || continue ;;
+    esac
+    printf '%s\n' "$f"
+  done >"$keep.slow"
+  mv "$keep.slow" "$keep"
 }
 
 LANE_LIMIT=${GATE_LANE_LIMIT:-5400}
@@ -2756,6 +2790,29 @@ rc=1" ] || { printf 'FAIL guard claims: an unclaimed probe must be named, got "%
   if printf 'src/test/lang/x.ms\n' | tier_touched "$depsf" C:/w; then printf 'FAIL tier touched: another tier\n'; bad=1; fi
   if printf 'test/helpers.ms\n' | tier_touched "$depsf" C:/w; then printf 'FAIL tier touched: partial segment\n'; bad=1; fi
   rm -f "$depsf"
+  local saved_out=$OUT keptf got_slow
+  OUT=$(mktemp -d); mkdir -p "$OUT/tier"; keptf="$OUT/tier/keep"
+  slow_scope ""
+  got_slow=$(paste -sd' ' "$keptf")
+  [ "$got_slow" = "src/test/c/index.ms src/test/js/index.ms src/test/handoff/index.ms src/test/checker3pass/index.ms src/test/lang/index.ms src/test/fmt/index.ms src/test/helpers.ms src/test/crypto/index.ms" ] || { printf 'FAIL slow scope: a whole run without a reason keeps the fast tiers only, got "%s"\n' "$got_slow"; bad=1; }
+  printf 'src/test/c/index.ms\nsrc/test/cSlow/index.ms\n' >"$keptf"; slow_scope ""
+  [ "$(paste -sd' ' "$keptf")" = "src/test/c/index.ms" ] || { printf 'FAIL slow scope: a selected slow tier is dropped without a reason\n'; bad=1; }
+  printf 'src/test/c/index.ms\n' >"$keptf"; slow_scope why
+  [ "$(paste -sd' ' "$keptf")" = "src/test/c/index.ms src/test/cSlow/index.ms src/test/handoffSlow/index.ms" ] || { printf 'FAIL slow scope: a reason adds both slow tiers\n'; bad=1; }
+  rm -f "$keptf"; slow_scope why
+  [ ! -f "$keptf" ] || { printf 'FAIL slow scope: a reason on a whole run writes no keep list\n'; bad=1; }
+  rm -rf "$OUT"; OUT=$saved_out
+  local lanes_arg="" release=0 record=0 full=0 with_arg="" paths=$'src/checker/flow.ms\nsrc/test/c/a.ms\nsrc/test/cSlow/notes.md'
+  [ -z "$(slow_tier_reason)" ] || { printf 'FAIL slow reason: a compiler edit, a fast test edit and a note beside the slow tier name none\n'; bad=1; }
+  paths=$'src/test/handoffSlow/a.ms'
+  [ "$(slow_tier_reason)" = "src/test/handoffSlow/a.ms" ] || { printf 'FAIL slow reason: an edit under handoffSlow names it\n'; bad=1; }
+  paths="src/test/cSlowX/a.ms"
+  [ -z "$(slow_tier_reason)" ] || { printf 'FAIL slow reason: a sibling directory with the same prefix is not the tier\n'; bad=1; }
+  with_arg="cache,tests"; [ "$(slow_tier_reason)" = "--with tests" ] || { printf 'FAIL slow reason: --with tests\n'; bad=1; }
+  with_arg="testsx"; [ -z "$(slow_tier_reason)" ] || { printf 'FAIL slow reason: --with testsx is not tests\n'; bad=1; }
+  with_arg=""; full=1; [ "$(slow_tier_reason)" = "the full gate" ] || { printf 'FAIL slow reason: --full\n'; bad=1; }
+  full=0; release=1; [ "$(slow_tier_reason)" = "the full ladder" ] || { printf 'FAIL slow reason: --release\n'; bad=1; }
+  release=0; lanes_arg=tests; [ "$(slow_tier_reason)" = "--lanes" ] || { printf 'FAIL slow reason: --lanes\n'; bad=1; }
   local keep_select=${select:-0} keep_emit=${EMIT:-} raiser_on=0 only_csv="" narrow=""
   select=1 EMIT=$(mktemp -d)
   narrow_for tests
@@ -2968,6 +3025,11 @@ explain() {
   elif [ -n "$select_why" ]; then
     say "gate: no narrowing for $select_label ($select_why)"
   fi
+  case " $lanes " in *" tests "*)
+    slow_why=$(slow_tier_reason)
+    if [ -n "$slow_why" ]; then say "gate: tests runs the slow tiers too <- $slow_why"
+    else say "gate: tests runs the fast tiers only; the slow tiers ($(printf '%s\n' $SLOW_TIERS | sed 's|/index\.ms$||' | paste -sd' ' -)) run when the change edits them, with --with tests or in the full gate"; fi ;;
+  esac
   case " $lanes " in *" build "*)
     if [ "$rcscan_on" -eq 1 ]; then say "gate: build runs the emit rc scan <- $rcscan_why"; else say "gate: build without the emit rc scan (no change under src/, std/ or runtime/)"; fi ;;
   esac
@@ -3194,11 +3256,12 @@ run_test_lane() {
       esac ;;
     tests)
       jobs=$(test_jobs)
-      if [ -z "$lanes_arg" ] && [ "$release" -eq 0 ] && [ "$record" -eq 0 ] && tier_select; then
-        jobs=$(awk -v k="$OUT/tier/keep" 'BEGIN { while ((getline l < k) > 0) w[l] = 1 } w[$1] { print }' <<<"$jobs")
+      if [ -z "$lanes_arg" ] && [ "$release" -eq 0 ] && [ "$record" -eq 0 ] && tier_select; then :
       else
         rm -f "$OUT/tier/keep"
       fi
+      slow_scope "$(slow_tier_reason)"
+      [ ! -f "$OUT/tier/keep" ] || jobs=$(awk -v k="$OUT/tier/keep" 'BEGIN { while ((getline l < k) > 0) w[l] = 1 } w[$1] { print }' <<<"$jobs")
       local ticket
       while read -r f shard; do
         [ -n "$f" ] || continue

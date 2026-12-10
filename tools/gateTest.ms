@@ -2,7 +2,7 @@ import { argv, cwd, envPairs, execFileCapture, exit, findOnPath, pid, platform }
 import { tmpDir } from "std/os";
 import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
 import { resolve } from "std/fs/path";
-import { blindToTiers, compilerPath, GRAPH_LANES_WINDOWS, laneLog, partName, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
+import { blindToTiers, compilerPath, GRAPH_LANES_WINDOWS, laneLog, partName, scopeTiers, SLOW_TIERS, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
 import { failedBuildLog, laneNodesIn, liveTickets, testPeakKb, Ticket } from "./gate/drive";
 import { scopeKnown } from "./gate/verdict";
@@ -351,7 +351,12 @@ record("a land gate picks the lanes tools/gate.sh --dry-run picks, for the same 
 	["the same lines", "the same lines", "the same lines", "the same lines", "the same lines", "the same lines"].join("|"),
 	[picks([], []), picks(["--full"], ["--full"]), picks(["--with", "cache,tsan"], ["--with=cache,tsan"]), picks(["--programs", "beta"], ["--programs=beta"]),
 		picks(["--release"], ["--release"]), picks(["--base", "slice"], ["--base=slice"])].join("|"));
-inPicked("bash", ["-c", "git add -A && " + commit + " -m rest && echo w >src/lexer/a.ms"]);
+inPicked("bash", ["-c", "git add -A && " + commit + " -m rest && mkdir -p src/test/cSlow && echo v >src/test/cSlow/a.ms"]);
+record("a change under a slow tier, or --with tests, runs the slow tiers in both, and a change beside them does not",
+	"the same lines|the same lines|the same lines|the same lines",
+	[picks(["--base", "HEAD"], ["--base=HEAD"]), picks(["--with", "tests", "--base", "HEAD"], ["--with=tests", "--base=HEAD"]),
+		picks(["--base", "slice"], ["--base=slice"]), picks(["--full", "--base", "HEAD"], ["--full", "--base=HEAD"])].join("|"));
+inPicked("bash", ["-c", "rm -rf src/test/cSlow && echo w >src/lexer/a.ms"]);
 record("a change that touches no corpus program leaves corpus and san out in both, until tsan or --programs brings them",
 	"the same lines|the same lines|the same lines",
 	[picks(["--base", "HEAD"], ["--base=HEAD"]), picks(["--with", "tsan", "--base", "HEAD"], ["--with=tsan", "--base=HEAD"]),
@@ -452,6 +457,19 @@ for (const shards of [3, 1]) for (const job of testJobs(shards)) jobsByMs.push(`
 jobsByMs.push(`${testNode("src/index.ms", "-")} o/${partName("suite", { file: "src/index.ms", shard: "-" })}`);
 record("the tiers, their shards, their nodes and their part files are those of tools/gate.sh",
 	"23 rows|the same rows", `${jobsBySh.length - 1} rows|${firstDifference(jobsBySh, jobsByMs.concat([""]))}`);
+
+const slowScopes: (string[] | null)[] = [null, ["src/test/c/index.ms", "src/test/helpers.ms"], ["src/test/cSlow/index.ms", "src/test/js/index.ms"]];
+const slowBySh = shFunctions(["TIERS", "SLOW_TIERS", "slow_scope"],
+	`for kept in "-" "src/test/c/index.ms src/test/helpers.ms" "src/test/cSlow/index.ms src/test/js/index.ms"; do for reason in "" why; do OUT=${root}/slow; rm -rf $OUT; mkdir -p $OUT/tier; [ "$kept" = - ] || printf '%s\\n' $kept >$OUT/tier/keep; slow_scope "$reason"; if [ -f $OUT/tier/keep ]; then echo "kept $(paste -sd, $OUT/tier/keep)"; else echo unscoped; fi; done; done`);
+const slowByMs: string[] = [];
+for (const kept of slowScopes) for (const slow of [false, true]) {
+	const scoped = scopeTiers(kept, slow);
+	slowByMs.push(scoped == null ? "unscoped" : `kept ${scoped.join(",")}`);
+}
+record("the tiers a land gate keeps, with the slow ones in or out, are those of tools/gate.sh",
+	"6 rows|the same rows", `${slowBySh.length - 1} rows|${firstDifference(slowBySh, slowByMs.concat([""]))}`);
+const slowTierList = shFunctions(["SLOW_TIERS"], "echo $SLOW_TIERS").join("");
+record("the slow tiers are those tools/gate.sh lists", SLOW_TIERS.join(" "), slowTierList);
 
 const nodeLogs = `${root}/nodelogs`;
 put(`${nodeLogs}/guard.0.log`, "ok a\n\nSECS=3\nRC=0\nEND\n");

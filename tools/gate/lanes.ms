@@ -1,6 +1,12 @@
 export const TIERS = ["src/test/c/index.ms", "src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/handoff/index.ms", "src/test/handoffSlow/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
 export const GRAPH_LANES_WINDOWS = ["boundary", "build", "cache", "crypto", "guard", "suite", "tests", "toolchain"];
 const SHARDED_TIERS = ["src/test/cSlow/index.ms"];
+export const SLOW_TIERS = ["src/test/cSlow/index.ms", "src/test/handoffSlow/index.ms"];
+
+export function scopeTiers(kept: string[] | null, slow: boolean): string[] | null {
+	if (kept == null && slow) return null;
+	return TIERS.filter((tier: string): boolean => SLOW_TIERS.includes(tier) ? slow : kept == null || kept.includes(tier));
+}
 
 export interface TestJob {
 	file: string;
@@ -261,4 +267,11 @@ test "node logs join without their trailers, and the worst exit code is the lane
 	const lsp = laneLog("lsp", ["lsp.log", "guard.0.log"], read);
 	assert lsp.rc == 1 && lsp.text == "FAIL x: y\n";
 	assert laneLog("fmt", ["lsp.log"], read).rc == -1;
+}
+
+test "a land gate without a reason drops the slow tiers from its list, and a reason keeps them" {
+	assert scopeTiers(null, false)!.length == TIERS.length - 2 && !scopeTiers(null, false)!.includes("src/test/cSlow/index.ms");
+	assert scopeTiers(null, true) == null;
+	assert scopeTiers(["src/test/c/index.ms"], true)!.join(",") == "src/test/c/index.ms,src/test/cSlow/index.ms,src/test/handoffSlow/index.ms";
+	assert scopeTiers(["src/test/cSlow/index.ms", "src/test/js/index.ms"], false)!.join(",") == "src/test/js/index.ms";
 }

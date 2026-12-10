@@ -1,4 +1,5 @@
 import { compileGlob, globMatch, Glob } from "std/fs/glob";
+import { SLOW_TIERS } from "./lanes";
 
 export const ORDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "tsan", "guard", "solana", "toolchain"];
 export const LADDER = ["build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "guard", "solana", "toolchain"];
@@ -106,6 +107,7 @@ export interface Choice {
 	touched: string[];
 	rcScan: boolean;
 	raiser: boolean;
+	slowTiers: string;
 	lines: string[];
 	saidWhileChoosing: number;
 }
@@ -124,6 +126,18 @@ function touchedPrograms(paths: string[], named: string[], programs: string[]): 
 		names.push(first.endsWith(".ms") ? first.substring(0, first.length - 3) : first);
 	}
 	return programs.filter((p: string): boolean => names.includes(p));
+}
+
+function slowTiersWhy(paths: string[], asked: Ask): string {
+	if (asked.lanes.length > 0) return "--lanes";
+	if (asked.release || asked.record) return "the full ladder";
+	if (asked.full) return "the full gate";
+	if (asked.added.includes("tests")) return "--with tests";
+	for (const path of paths) {
+		if (isInert(path)) continue;
+		for (const tier of SLOW_TIERS) if (path.startsWith(tier.substring(0, tier.length - "index.ms".length))) return path;
+	}
+	return "";
 }
 
 export function choose(paths: string[], ask: Ask, programs: string[]): Result<Choice, string> {
@@ -197,6 +211,7 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 		else if (!land) notNarrowed = "the full gate runs them whole";
 		else narrowed = true;
 	}
+	const slowTiers = slowTiersWhy(paths, ask);
 	const live = paths.filter((path: string): boolean => !isInert(path));
 	const scanned = live.filter((path: string): boolean => matches(rcScanned, path));
 	const rcScan = wholeLadder || scanned.length > 0;
@@ -206,7 +221,7 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 	const raiserWhy = wholeLadder ? "the full ladder" : reaching.length > 0 ? reaching[0] : "";
 	if (lanes.length == 0) {
 		lines.push(`gate: GREEN (no lane: ${paths.filter((path: string): boolean => path != "").length} changed path(s), none reach the compiler or a tool)`);
-		return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, lines, saidWhileChoosing });
+		return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, slowTiers, lines, saidWhileChoosing });
 	}
 	for (const lane of lanes) {
 		const reasons = why.filter((row: string[]): boolean => row[0] == lane).map((row: string[]): string => row[1]);
@@ -216,6 +231,9 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 	if (narrowed && land) lines.push(`gate: ${label} narrowed to the corpus programs the change adds or edits and those --programs names: ${touched.join(" ")}`);
 	else if (narrowed) lines.push(`gate: ${label} narrowed to the programs with no recorded pass for their emits`);
 	else if (notNarrowed != "") lines.push(`gate: no narrowing for ${label} (${notNarrowed})`);
+	if (lanes.includes("tests")) {
+		lines.push(slowTiers != "" ? `gate: tests runs the slow tiers too <- ${slowTiers}` : `gate: tests runs the fast tiers only; the slow tiers (${SLOW_TIERS.map((tier: string): string => tier.substring(0, tier.length - "/index.ms".length)).join(" ")}) run when the change edits them, with --with tests or in the full gate`);
+	}
 	if (lanes.includes("build")) {
 		lines.push(rcScan ? `gate: build runs the emit rc scan <- ${wholeLadder ? "the full ladder" : scanned[0]}` : "gate: build without the emit rc scan (no change under src/, std/ or runtime/)");
 	}
@@ -224,7 +242,7 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 		else if (raiser) lines.push(`gate: corpus runs the raiser lane <- ${raiserWhy}`);
 		else lines.push("gate: corpus without the raiser lane (no change reaches the Raiser VM)");
 	}
-	return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, lines, saidWhileChoosing });
+	return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, slowTiers, lines, saidWhileChoosing });
 }
 
 function ask(lanes: string[] = [], added: string[] = [], programs: string[] = [], release: boolean = false): Ask {
@@ -269,6 +287,7 @@ test "a land gate keeps the core lanes and names the ones left to the full gate"
 		"gate: hcr <- src/compiler/cache.ms",
 		"gate: tests <- src/compiler/cache.ms",
 		"gate: fmt <- src/compiler/cache.ms",
+		"gate: tests runs the fast tiers only; the slow tiers (src/test/cSlow src/test/handoffSlow) run when the change edits them, with --with tests or in the full gate",
 		"gate: build runs the emit rc scan <- src/compiler/cache.ms",
 	].join("|");
 }
@@ -322,11 +341,30 @@ test "--with adds a lane the owner names, and corpus named there runs whole" {
 		"gate: fmt <- src/compiler/cache.ms",
 		"gate: corpus <- src/compiler/cache.ms, --with (the owner pays for it)",
 		"gate: no narrowing for corpus (the full gate runs them whole)",
+		"gate: tests runs the fast tiers only; the slow tiers (src/test/cSlow src/test/handoffSlow) run when the change edits them, with --with tests or in the full gate",
 		"gate: build runs the emit rc scan <- src/compiler/cache.ms",
 		"gate: corpus without the raiser lane (no change reaches the Raiser VM)",
 	].join("|");
 	const unknown = ask([], ["nope"]);
 	assert linesOf(["src/compiler/cache.ms"], unknown) == "error: unknown lane 'nope' in --with";
+}
+
+test "a land gate runs the slow test tiers when the change edits them, when the owner names tests, and in the full gate" {
+	const slow = (paths: string[], asked: Ask): string => {
+		const made = choose(paths, asked, []);
+		if (!made.ok) return `error: ${made.error}`;
+		const line = made.value.lines.find((l: string): boolean => l.startsWith("gate: tests runs")) ?? "no tests lane";
+		return `${line.includes("the fast tiers only") ? "fast" : line.includes("the slow tiers too") ? "slow" : line}|${made.value.slowTiers}`;
+	};
+	assert slow(["src/checker/flow.ms"], ask()) == "fast|";
+	assert slow(["src/test/c/actor.ms"], ask()) == "fast|";
+	assert slow(["src/test/cSlow/a.ms"], ask()) == "slow|src/test/cSlow/a.ms";
+	assert slow(["src/test/handoffSlow/a.ms"], ask()) == "slow|src/test/handoffSlow/a.ms";
+	assert slow(["src/test/cSlowX/a.ms"], ask()) == "no tests lane|";
+	assert slow(["src/test/cSlow/notes.md", "src/test/c/actor.ms"], ask()) == "fast|";
+	assert slow(["src/checker/flow.ms"], ask([], ["tests"])) == "slow|--with tests";
+	assert slow(["src/checker/flow.ms"], { ...ask(), full: true }) == "slow|the full gate";
+	assert slow(["src/checker/flow.ms"], ask([], [], [], true)) == "slow|the full ladder";
 }
 
 test "--lanes runs exactly the lanes it names, tsan bringing san" {

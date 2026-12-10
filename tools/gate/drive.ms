@@ -3,7 +3,7 @@ import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, 
 import { availableParallelism } from "std/os";
 import { Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
-import { blindToTiers, builtDirectory, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
+import { blindToTiers, builtDirectory, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, shareOfCores, TEST_JOB_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, freshOf, judge, Judged, Lane, plain, readKnown, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, summary, mainRerunFailure } from "./verdict";
@@ -648,7 +648,14 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 						tiers = tiers.filter((job: TestJob): boolean => held.includes(job.file));
 					}
 				}
-				if (tiersKept == null) remove(`${out}/tier/keep`);
+				const scoped = scopeTiers(tiersKept, choice.slowTiers != "");
+				if (scoped == null) remove(`${out}/tier/keep`);
+				else {
+					ensureDir(`${out}/tier`);
+					put(`${out}/tier/keep`, scoped.map((tier: string): string => `${tier}\n`).join(""));
+					tiersKept = scoped;
+					tiers = testJobs(setting("GATE_TEST_SHARDS", 3)).filter((job: TestJob): boolean => scoped.includes(job.file));
+				}
 				for (const job of tiers) parts.push(testPart(lane, job));
 			} else {
 				jobs.push(graphJob(lane, lane, lane, only));
