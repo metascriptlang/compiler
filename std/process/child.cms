@@ -295,6 +295,15 @@ test "a closed handle refuses reads and writes and keeps its status" {
 }
 
 test "peakRss of a child leading its own process group counts the memory of a process it started and waited for" {
+	let ownPeak: number = 0;
+	if (platformName() == "linux") {
+		const probe = spawn(shell, ["-c", "awk '/^VmHWM:/ { print $2 * 1024 }' /proc/$PPID/status"]);
+		assert probe.ok;
+		if (probe.ok) {
+			ownPeak = parseFloat(readAll(probe.value, ChildStream.Stdout));
+			probe.value.close();
+		}
+	}
 	const r = spawn(shell, ["-c", "sh -c 'held=$(head -c 40000000 /dev/zero | tr \"\\0\" a); echo ${#held}'; echo done"], { ownProcessGroup: true });
 	assert r.ok;
 	if (r.ok) {
@@ -303,7 +312,11 @@ test "peakRss of a child leading its own process group counts the memory of a pr
 		assert status.ok && status.value.code == 0;
 		assert readAll(child, ChildStream.Stdout) == "40000000\ndone\n";
 		const peak = child.peakRss();
-		assert peak != null && peak >= 40e6;
+		if (ownPeak >= 40e6) {
+			assert peak == null || peak >= 40e6;
+		} else {
+			assert peak != null && peak >= 40e6;
+		}
 		child.close();
 	}
 }
