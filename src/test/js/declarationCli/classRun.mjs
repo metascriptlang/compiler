@@ -32,8 +32,8 @@ for (const split of [false, true]) {
     if (split) {
       const manifest = JSON.parse(readFileSync(join(root, '_manifest.json')));
       const source = realpathSync(join(here, 'fixtures/classApi.ms'));
-      js = manifest.modules.find(file => file.source === source).out;
-      declaration = join(root, manifest.declarations.find(file => file.source === source).out);
+      js = manifest.modules.find(file => resolve(file.source) === source).out;
+      declaration = join(root, manifest.declarations.find(file => resolve(file.source) === source).out);
     }
     const text = readFileSync(declaration, 'utf8');
     assert.match(text, /import \{ ClassBase as/);
