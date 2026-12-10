@@ -7,7 +7,7 @@ FLOOR_EXEMPT='^tools/'
 SOLANA_SDK='^(std/(solana|crypto|meta|serialize/json)|runtime/(solana|freestanding)|tools/solana|examples/(escrow|anchorBench))/|^runtime/manual\.h$|^src/test/c/solana'
 SOLANA_COMPILER='^src/(checker|codegen/c|monomorphize)/|^src/module/cparse/target\.ms$|^src/compiler/(meta/|(buildConfig|cc|compile|defines|options|toolchain)\.ms$)|^src/raiser/(hostTable|wire|bigintHost)\.ms$'
 WASMMIX_OWN='^src/compiler/wasmBoundary/|^src/test/wasmmix/|^src/compiler/(placement|compile)\.ms$'
-HCR_OWN='^src/test/(hcr|ic)/|^src/compiler/transam/|^src/compiler/(cache|compile|hcrAbi)\.ms$|^src/transform/native/hcr|^(std|runtime)/hcr|^examples/hcrProbe/'
+HCR_OWN='^src/test/(hcr|ic)/|^src/compiler/transam/|^src/compiler/hcrAbi\.ms$|^src/transform/native/hcr|^(std|runtime)/hcr|^examples/hcrProbe/'
 EMITS='^src/(analyzer|ast|binder|checker|codegen|diagnostics|lexer|module|monomorphize|parser|raiser|transform|utils)/|^src/compiler/(meta/|[^/]+\.ms$)|^src/index\.ms$|^(std|runtime|vendor)/'
 RULES=(
   'tools|^tools/|^build\.ms$'
@@ -2507,7 +2507,7 @@ reread_share_self_test() (
 # the IC oracle's twelve slices set the hcr lane's wall at 15-22 min each (rtx, 2026-12-10), so a land runs them only for a slice
 # that changes the incremental-compilation machinery they compare, and the release ladder always does (tools/gate/lanes.ms)
 hcr_wants_ic_oracle() {
-  [ "$release" -eq 1 ] || awk -F'\t' '$1=="hcr" && ($2 ~ /^src\/(test\/ic|compiler\/transam)\// || $2 ~ /^src\/compiler\/(cache|compile)\.ms$/){f=1} END{exit !f}' "$OUT/why"
+  [ "$release" -eq 1 ] || awk -F'\t' '$1=="hcr" && $2 ~ /^src\/(test\/ic|compiler\/transam)\//{f=1} END{exit !f}' "$OUT/why"
 }
 
 hcr_oracle_self_test() {
@@ -2519,7 +2519,7 @@ hcr_oracle_self_test() {
   done
   release=1; : >"$d/why"; hcr_wants_ic_oracle && got="$got 1" || got="$got 0"
   rm -rf "$d"
-  [ "$got" = " 1 1 1 0 0 0 1" ] || { printf 'FAIL hcr oracle: which slices run the IC oracle in a land, got%s\n' "$got"; bad=1; }
+  [ "$got" = " 1 0 1 0 0 0 1" ] || { printf 'FAIL hcr oracle: which slices run the IC oracle in a land, got%s\n' "$got"; bad=1; }
   return $bad
 }
 

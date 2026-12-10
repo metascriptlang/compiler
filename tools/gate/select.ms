@@ -52,7 +52,7 @@ function rule(lanes: string, patterns: string[]): Rule {
 }
 
 const wasmmixOwn = rule("wasmmix", ["/src/compiler/wasmBoundary/", "/src/test/wasmmix/", "/src/compiler/{placement,compile}.ms"]);
-const hcrOwn = rule("hcr", ["/src/test/{hcr,ic}/", "/src/compiler/transam/", "/src/compiler/{cache,compile,hcrAbi}.ms", "/src/transform/native/hcr*", "/src/transform/native/hcr*/", "/{std,runtime}/hcr*", "/{std,runtime}/hcr*/", "/examples/hcrProbe/"]);
+const hcrOwn = rule("hcr", ["/src/test/{hcr,ic}/", "/src/compiler/transam/", "/src/compiler/hcrAbi.ms", "/src/transform/native/hcr*", "/src/transform/native/hcr*/", "/{std,runtime}/hcr*", "/{std,runtime}/hcr*/", "/examples/hcrProbe/"]);
 const RULES: Rule[] = [
 	rule("tools", ["/tools/", "/build.ms"]),
 	rule("toolchain", ["/tools/managedToolchain/", "/src/compiler/{cc,toolchain}.ms"]),
@@ -281,10 +281,9 @@ test "the toolchain scoreboard runs on release or opt-in, not an ordinary land" 
 
 test "a land gate keeps the core lanes and names the ones left to the full gate" {
 	assert linesOf(["src/compiler/cache.ms"], ask()) == [
-		"gate: core only; boundary cache wasmmix run in the full gate (--full or --release; gate-queue submit --full)",
+		"gate: core only; boundary cache hcr wasmmix run in the full gate (--full or --release; gate-queue submit --full)",
 		"gate: build <- src/compiler/cache.ms",
 		"gate: suite <- src/compiler/cache.ms",
-		"gate: hcr <- src/compiler/cache.ms",
 		"gate: tests <- src/compiler/cache.ms",
 		"gate: fmt <- src/compiler/cache.ms",
 		"gate: tests runs the fast tiers only; the slow tiers (src/test/cSlow src/test/handoffSlow) run when the change edits them, with --with tests or in the full gate",
@@ -304,9 +303,12 @@ test "a land gate runs wasmmix for the boundary's own paths, and leaves it to th
 test "a land gate runs hcr for its own paths, and leaves it to the full gate for a std or runtime path" {
 	const std = choose(["std/fs/index.ms", "runtime/drc.h"], ask(), []);
 	const own = choose(["runtime/hcr.c"], ask(), []);
+	const general = choose(["src/compiler/compile.ms", "src/compiler/cache.ms"], ask(), []);
+	const incremental = choose(["src/compiler/transam/query.ms"], ask(), []);
 	const full = choose(["std/fs/index.ms"], { ...ask(), full: true }, []);
 	assert std.ok && !std.value.lanes.includes("hcr") && std.value.lines.some((line: string): boolean => line.startsWith("gate: core only") && line.includes("hcr"));
 	assert own.ok && own.value.lanes.includes("hcr");
+	assert general.ok && !general.value.lanes.includes("hcr") && incremental.ok && incremental.value.lanes.includes("hcr");
 	assert full.ok && full.value.lanes.includes("hcr");
 }
 
@@ -332,11 +334,10 @@ test "corpus and san run in a land gate only for a program the change touches or
 test "--with adds a lane the owner names, and corpus named there runs whole" {
 	const added = ask([], ["cache", "corpus"]);
 	assert linesOf(["src/compiler/cache.ms"], added) == [
-		"gate: core only; boundary wasmmix run in the full gate (--full or --release; gate-queue submit --full)",
+		"gate: core only; boundary hcr wasmmix run in the full gate (--full or --release; gate-queue submit --full)",
 		"gate: build <- src/compiler/cache.ms",
 		"gate: cache <- src/compiler/cache.ms, --with (the owner pays for it)",
 		"gate: suite <- src/compiler/cache.ms",
-		"gate: hcr <- src/compiler/cache.ms",
 		"gate: tests <- src/compiler/cache.ms",
 		"gate: fmt <- src/compiler/cache.ms",
 		"gate: corpus <- src/compiler/cache.ms, --with (the owner pays for it)",
