@@ -115,6 +115,9 @@ function mergeArmPlans(s: RaiserCompState, union: Readonly<Type>, field: string,
 	if (s.copyPlans[held].kind == RaiserCopyKind.Preserve) return other;
 	const left = s.copyPlans[held];
 	const right = s.copyPlans[other];
+	if (left.kind == right.kind && (left.kind == RaiserCopyKind.Tuple || left.kind == RaiserCopyKind.Array)) return mergeElementPlans(s, union, field, held, other);
+	if (left.kind == RaiserCopyKind.Tuple) return other;
+	if (right.kind == RaiserCopyKind.Tuple) return held;
 	if (left.kind != RaiserCopyKind.Object || right.kind != RaiserCopyKind.Object) {
 		throw new Error(`internal: the arms of union '${union.typeName}' give field '${field}' copy plans of different kinds`);
 	}
@@ -130,6 +133,20 @@ function mergeArmPlans(s: RaiserCompState, union: Readonly<Type>, field: string,
 		} else {
 			merged.children[at] = mergeArmPlans(s, union, right.names[i], merged.children[at], right.children[i]);
 		}
+	}
+	return index;
+}
+
+function mergeElementPlans(s: RaiserCompState, union: Readonly<Type>, field: string, held: int32, other: int32): int32 {
+	const left = s.copyPlans[held];
+	const right = s.copyPlans[other];
+	const merged: RaiserCopyPlan = { kind: left.kind, names: [], children: left.children.slice(), discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
+	const index = s.copyPlans.length;
+	s.copyTypes.push(union);
+	s.copyPlans.push(merged);
+	for (let i = 0; i < right.children.length; i += 1) {
+		if (i < merged.children.length) merged.children[i] = mergeArmPlans(s, union, field, merged.children[i], right.children[i]);
+		else merged.children.push(right.children[i]);
 	}
 	return index;
 }
