@@ -270,6 +270,7 @@ export interface RaiserVM {
 	loopCount: int64;    // backward jumps (loop iterations) since the last entry reset
 	loopLimit: int64;    // max loop iterations before the VM refuses (reference: maxLoopIterationsVM)
 	error: string;    // Non-empty when VM stopped due to error
+	errorTrace: string;   // set once a host-kept guest's error has unwound: the stack where it was raised, which vmDumpStack reports
 	unsettled: boolean;   // stopped with a strand parked on a future nothing can complete (exit 13)
 	comptime: boolean;
 	auditLedger: boolean;
@@ -466,7 +467,7 @@ export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM 
 	const thenRuns: RaiserThen[] = [];
 	const sched: RaiserSched = { strands, futures, timers, hostHeld: [] as int64[], hostAnswered: [] as RaiserHostAnswer[], nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	const safePoints: number[] = [];
-	const vm: RaiserVM = { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, sinkOnly: false, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), nowHost: null, nowHostBy: 0, restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
+	const vm: RaiserVM = { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, sinkOnly: false, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", errorTrace: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), nowHost: null, nowHostBy: 0, restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
 	return vm;
 }
 
@@ -902,6 +903,7 @@ function storeRegGlobal(vm: RaiserVM, t: int32, index: number): void {
 
 function vmError(vm: RaiserVM, msg: string): void {
 	vm.error = msg;
+	vm.errorTrace = "";
 	vm.halted = true;
 }
 
@@ -942,6 +944,7 @@ export function vmCallFunction(vm: RaiserVM, funcIdx: number, args: RaiserValue[
 	vm.ip = 0;
 	vm.halted = false;
 	vm.error = "";
+	vm.errorTrace = "";
 	vm.exitValue = raiserNil();
 	vm.diagMessage = "";
 	vm.loopCount = 0;
@@ -1059,6 +1062,7 @@ function resumeRun(vm: RaiserVM, run: RaiserRun): void {
 	vm.yielded = run.yielded;
 	vm.exitValue = run.exitValue;
 	vm.error = run.error;
+	vm.errorTrace = "";
 	vm.diagMessage = run.diagMessage;
 	vm.diagLine = run.diagLine;
 	vm.diagColumn = run.diagColumn;
@@ -1774,6 +1778,7 @@ function vmHostTurn(vm: RaiserVM, fireDueTimers: boolean): number {
 		return vmNextTimerDelayMs(vm);
 	}
 	vm.error = "";
+	vm.errorTrace = "";
 	vm.halted = false;
 	landHostAnswers(vm);
 	runReadyStrands(vm);
@@ -2064,6 +2069,13 @@ function unwindFrame(vm: RaiserVM): void {
 }
 
 function unhandledException(vm: RaiserVM): void {
+	if (isFailedCheck(vm, vm.currentException)) {
+		const failure = vm.currentException.intVal;
+		const trace = vmText(vm, heapObjectGetField(vm.arrayHeap, vm.objectHeap, failure, FAILED_CHECK_TRACE));
+		vmError(vm, vmText(vm, heapObjectGetField(vm.arrayHeap, vm.objectHeap, failure, "message")));
+		vm.errorTrace = trace;
+		return;
+	}
 	const body = moduleBodyOf(vm, vm.current);
 	if (body >= 0) {
 		releaseEntryRefs(vm);
@@ -2098,6 +2110,7 @@ function unhandledException(vm: RaiserVM): void {
 		return;
 	}
 	vmError(vm, `unhandled exception: ${msg}`);
+	if (vm.hostTurns) vm.errorTrace = vmDumpStack(vm);
 }
 
 const FINALLY_NORMAL: int64 = 0;
@@ -2150,6 +2163,30 @@ function discardPendingBox(vm: RaiserVM, abs: int64): void {
 	vmDrain(vm);
 }
 
+// A guest its host keeps alive outlives a failed check, so the check unwinds the frames it abandons
+// through their `finally` blocks and past every `catch`, then stops the run (NIM-REF RT-59).
+const FAILED_CHECK_TRACE = "failed check trace";
+
+function unwindsFailedCheck(vm: RaiserVM): boolean {
+	return vm.halted && vm.hostTurns && vm.error != "" && vm.errorTrace == "";
+}
+
+function raiseFailedCheck(vm: RaiserVM): void {
+	const failure = heapAllocObject(vm.objectHeap);
+	vm.objectHeap.objects[handleIndex(failure)].rc = 0;
+	heapObjectSetField(vm.arrayHeap, vm.objectHeap, failure, "message", heapAllocString(vm.arrayHeap, vm.error));
+	heapObjectSetField(vm.arrayHeap, vm.objectHeap, failure, FAILED_CHECK_TRACE, heapAllocString(vm.arrayHeap, vmDumpStack(vm)));
+	vm.error = "";
+	vm.halted = false;
+	setException(vm, raiserObject(failure));
+	unwindStep(vm);
+}
+
+function isFailedCheck(vm: RaiserVM, thrown: RaiserValue): boolean {
+	if (!vm.hostTurns || thrown.kind != RaiserValueKind.Object || isObjectCell(thrown.intVal) || handleIndex(thrown.intVal) >= vm.objectHeap.objects.length) return false;
+	return heapObjectGetField(vm.arrayHeap, vm.objectHeap, thrown.intVal, FAILED_CHECK_TRACE).kind != RaiserValueKind.Nil;
+}
+
 // Landing on a Catch ends the unwind; landing on a Finally runs it and comes
 // back through FinallyEnd. Out of frames means nobody handled it.
 function unwindStep(vm: RaiserVM): void {
@@ -2165,7 +2202,16 @@ function unwindStep(vm: RaiserVM): void {
 				vmError(vm, `safepoint out of bounds: ${sp}`);
 				return;
 			}
-			const meta = func.packed[sp];
+			let at = sp;
+			let meta = func.packed[sp];
+			if (packedOp(meta) == RaiserOpcode.Catch && isFailedCheck(vm, vm.currentException)) {
+				at = sp + packedBx(meta);
+				if (at >= func.packed.length) {
+					vmError(vm, `safepoint ${sp} names a finally out of bounds: ${at}`);
+					return;
+				}
+				meta = func.packed[at];
+			}
 			if (packedOp(meta) == RaiserOpcode.Catch) {
 				// Bind the caught value into the register the handler names,
 				// now rather than later: a throw inside the handler body
@@ -2178,10 +2224,10 @@ function unwindStep(vm: RaiserVM): void {
 			if (packedOp(meta) == RaiserOpcode.Finally) {
 				enterFinally(vm, packedA(meta), packedB(meta), FINALLY_RAISE, vm.currentException);
 				clearException(vm);
-				vm.ip = (sp + 1) as int32;
+				vm.ip = (at + 1) as int32;
 				return;
 			}
-			vmError(vm, `safepoint ${sp} does not point at a handler`);
+			vmError(vm, `safepoint ${at} does not point at a handler`);
 			return;
 		}
 		if (vm.callStack.depth == 0) {
@@ -3096,6 +3142,10 @@ function runToHalt(vm: RaiserVM): void {
 function execStrandLoop(vm: RaiserVM): void {
 	while (true) {
 		runStrandSlice(vm);
+		while (unwindsFailedCheck(vm)) {
+			raiseFailedCheck(vm);
+			if (!vm.halted && !vm.yielded) runStrandSlice(vm);
+		}
 		if (vm.halted) return;
 		if (!vm.yielded) return;
 		vm.yielded = false;
@@ -6960,6 +7010,7 @@ export function hostArgBool(vm: RaiserVM, i: int32): boolean {
 // --- Stack trace ---
 
 export function vmDumpStack(vm: RaiserVM): string {
+	if (vm.errorTrace != "") return vm.errorTrace;
 	let trace = "Trace:";
 	// Walk call stack from bottom (oldest) to top (newest)
 	let i = 0;
