@@ -66,6 +66,11 @@ export interface Interpreter {
 	artifact: LoadedArtifact | null;   // the saved program loadProgram or reloadProgram ran last
 	registry: RaiserRegistry | null;   // its symbols, which an in-place reload keeps
 	printSink?: PrintSink;   // each line the guest prints, as it prints it, in every later call, timer and reload; while set, no output keeps the line and Err lines leave stderr alone
+	hearing: HostHearing;
+}
+
+interface HostHearing {
+	sink: PrintSink | null;
 }
 
 export interface Reload {
@@ -190,7 +195,7 @@ function savingFor(interp: Interpreter, targetOs: string): Result<Interpreter, s
 	const projectDirDefine = definedValue(interp.opts.defines, "projectDir");
 	if (projectDirDefine != "") seedProjectDir(opts.defines, projectDirDefine);
 	opts.project = unboundProjectConfig(interp.opts.project);
-	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: interp.system, routines: interp.routines, artifact: null, registry: null });
+	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: interp.system, routines: interp.routines, artifact: null, registry: null, hearing: interp.hearing });
 }
 
 function underGuestConfig<T>(interp: Interpreter, compile: () => T): T {
@@ -234,12 +239,12 @@ export function createInterpreter(runtimeRoot: string, searchPaths: string[] = [
 	}
 	setHostRuntimeDir(runtimeRoot);
 	const sandbox = system != null ? readingRuntimeFromMachine(system, [runtimeRoot, resolveRuntimeDir()]) : null;
-	return Result.ok(hearingStderr({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, routines: createHostRoutines(), artifact: null, registry: null }));
+	return Result.ok(hearingStderr({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null } }));
 }
 
-function printingTo(interp: Interpreter, lines: string[]): RaiserPrintSink {
+function printingTo(hearing: HostHearing, lines: string[]): RaiserPrintSink {
 	return (text: string): void => {
-		const sink = interp.printSink;
+		const sink = hearing.sink;
 		if (sink != null) sink(text, PrintStream.Out);
 		else lines.push(text);
 	};
@@ -247,9 +252,10 @@ function printingTo(interp: Interpreter, lines: string[]): RaiserPrintSink {
 
 // `console.error` and `console.warn` both reach the host as `msEprintln`.
 function hearingStderr(interp: Interpreter): Interpreter {
+	const hearing = interp.hearing;
 	addHostRoutine(interp.routines, "msEprintln", (args: RaiserValue[]): RaiserValue => {
 		const text = unboxString(args[0]);
-		const sink = interp.printSink;
+		const sink = hearing.sink;
 		if (sink != null) sink(text, PrintStream.Err);
 		else writeStderr(`${text}\n`);
 		return boxVoid();
@@ -257,12 +263,24 @@ function hearingStderr(interp: Interpreter): Interpreter {
 	return interp;
 }
 
+function asHost<T>(interp: Interpreter, work: () => T): T {
+	const hearing = interp.hearing;
+	const outer = hearing.sink;
+	const sink = interp.printSink;
+	hearing.sink = sink != null ? sink : null;
+	try {
+		return asInterpreter(interp.system, interp.routines, work);
+	} finally {
+		hearing.sink = outer;
+	}
+}
+
 function errorAt(file: string, message: string): Diagnostic {
 	return { file, line: 0, column: 0, message, severity: ErrorSeverity.Error };
 }
 
 export function evalModule(interp: Interpreter, path: string): Result<Evaluation, Diagnostic[]> {
-	return asInterpreter(interp.system, interp.routines, () => evaluate(interp, path));
+	return asHost(interp, () => evaluate(interp, path));
 }
 
 function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnostic[]> {
@@ -286,7 +304,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	if (compiled == null) return Result.err(diagnostics);
 
 	const lines: string[] = [];
-	const ctx = runRaiser(compiled, [path], printingTo(interp, lines), true, "", true, null, true);
+	const ctx = runRaiser(compiled, [path], printingTo(interp.hearing, lines), true, "", true, null, true);
 	if (ctx.lastError != "") return Result.err([errorAt(path, `raiser runtime error: ${ctx.lastError}`)]);
 	if (ctx.orphanFailures.length > 0) {
 		const failures: Diagnostic[] = [];
@@ -353,10 +371,10 @@ function startedRun(loaded: LoadedRun): Result<RaiserContext, LoadError> {
 // `printSink` hears what its module bodies print, as `Interpreter.printSink` does later.
 export function loadProgram(bytes: Uint8Array, system: System | null = null, printSink: PrintSink | null = null): Result<Interpreter, LoadError> {
 	ensureHostTableLoaded();
-	const made = hearingStderr({ opts: raiserOptions(), session: createBuildSession(true), run: null, output: [], system, routines: createHostRoutines(), artifact: null, registry: null });
+	const made = hearingStderr({ opts: raiserOptions(), session: createBuildSession(true), run: null, output: [], system, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null } });
 	if (printSink != null) made.printSink = printSink;
-	return asInterpreter(system, made.routines, (): Result<Interpreter, LoadError> => {
-		const loaded = runSavedProgram(rawBytes(bytes), ["program"], printingTo(made, made.output));
+	return asHost(made, (): Result<Interpreter, LoadError> => {
+		const loaded = runSavedProgram(rawBytes(bytes), ["program"], printingTo(made.hearing, made.output));
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) return Result.err(run.error);
@@ -371,9 +389,9 @@ export function loadProgram(bytes: Uint8Array, system: System | null = null, pri
 export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Reload, LoadError> {
 	if (interp.artifact == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
 	ensureHostTableLoaded();
-	return asInterpreter(interp.system, interp.routines, (): Result<Reload, LoadError> => {
+	return asHost(interp, (): Result<Reload, LoadError> => {
 		const lines: string[] = [];
-		const loaded = rerunSavedProgram(rawBytes(bytes), ["program"], interp.artifact!, printingTo(interp, lines));
+		const loaded = rerunSavedProgram(rawBytes(bytes), ["program"], interp.artifact!, printingTo(interp.hearing, lines));
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) return Result.err(run.error);
@@ -395,12 +413,13 @@ export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Re
 export function reloadProgramInPlace(interp: Interpreter, bytes: Uint8Array): Result<Reload, LoadError> {
 	if (interp.artifact == null || interp.registry == null || interp.run == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
 	ensureHostTableLoaded();
-	return asInterpreter(interp.system, interp.routines, (): Result<Reload, LoadError> => {
+	return asHost(interp, (): Result<Reload, LoadError> => {
 		const running: LoadedRun = { run: interp.run!, artifact: interp.artifact!, registry: interp.registry! };
 		const lines: string[] = [];
-		const toInterp = printingTo(interp, interp.output);
+		const hearing = interp.hearing;
+		const toInterp = printingTo(hearing, interp.output);
 		const swapped = swapSavedProgram(rawBytes(bytes), running, (text: string): void => {
-			if (interp.printSink == null) lines.push(text);
+			if (hearing.sink == null) lines.push(text);
 			toInterp(text);
 		});
 		if (!swapped.ok) return Result.err(swapped.error);
@@ -436,7 +455,7 @@ function sinkParams(routine: Routine): boolean[] {
 }
 
 export function callRoutine(interp: Interpreter, routine: Routine, args: RaiserHostValue[]): Result<RaiserHostValue, string> {
-	return asInterpreter(interp.system, interp.routines, () => invoke(interp, routine, args));
+	return asHost(interp, () => invoke(interp, routine, args));
 }
 
 function invoke(interp: Interpreter, routine: Routine, args: RaiserHostValue[]): Result<RaiserHostValue, string> {
@@ -473,7 +492,7 @@ function hostTurn(interp: Interpreter, turn: (vm: RaiserVM) => number, where: st
 	const run = interp.run;
 	if (run == null || run.vm == null) return Result.err("no evaluated module to run a host turn in: no evalModule has succeeded");
 	const vm = run.vm!;
-	return asInterpreter(interp.system, interp.routines, (): Result<number, string> => {
+	return asHost(interp, (): Result<number, string> => {
 		const next = turn(vm);
 		if (vm.error != "") {
 			const failure = `raiser runtime error in ${where}: ${vm.error}\n${vmDumpStack(vm)}`;
