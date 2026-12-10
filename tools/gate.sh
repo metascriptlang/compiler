@@ -1167,6 +1167,22 @@ copy_vendor() {
   mkdir -p "$2" && (cd "$1" && tar cf - --exclude=.git .) | (cd "$2" && tar xf -)
 }
 
+# triage_cached <names> <cache>: the names an earlier gate of this main saw red on main's candidate are not the slice's; prints
+# them as triage_judge does and leaves the others in <names>, because rerunning a red that stands on main in every gate cost
+# 273 of 542 gates a main build and reruns, about 23 h a week (2026-11-26..12-10)
+triage_cached() {
+  [ -s "$2" ] || return 0
+  grep -xF -f "$2" "$1" | sed 's/$/\tred on main (an earlier gate of this main)/'
+  grep -vxF -f "$2" "$1" >"$1.next"; mv "$1.next" "$1"
+}
+
+# the file of names red on main's candidate at the merge base's tree, beside that tree's candidate
+triage_cache() {
+  local mb
+  mb=$(git merge-base "$base" HEAD 2>/dev/null) || return 1
+  printf '%s/%s.red.%s\n' "${GATE_MAIN_DIR:-${HOME:-$USERPROFILE}/.metascript/gate-main}" "$(git rev-parse "$mb^{tree}")" "$1"
+}
+
 # root of a candidate built from the merge base, shared by the gates on this host by tree; the caller removes <root>.lock
 triage_main() {
   local mb tree d lock old
@@ -1182,7 +1198,7 @@ triage_main() {
     rm -rf "$d"; git worktree prune
     { git worktree add -q -f --detach "$d" "$mb" && copy_vendor "$TOP/vendor" "$d/vendor" && cp -p "$BUILDER" "$d/msc" \
       && (cd "$d" && ./msc build src/index.ms --danger $CC_FLAG --output=out/gate/msc); } >&2 || { rm -rf "$lock"; return 1; }
-    ls -dt "${d%/*}"/*/ | grep -v '\.lock/$' | tail -n +4 | while read -r old; do [ -d "${old%/}.lock" ] || rm -rf "${old%/}"; done
+    ls -dt "${d%/*}"/*/ | grep -v '\.lock/$' | tail -n +4 | while read -r old; do [ -d "${old%/}.lock" ] || rm -rf "${old%/}" "${old%/}".red.*; done
   fi
   printf '%s\n' "$d"
 }
@@ -1272,13 +1288,24 @@ triage_unran() {
 
 # lane: moves the new reds that are not the slice's from $OUT/<lane>.new to $OUT/<lane>.notyours
 triage_lane() {
-  local lane=$1 n d slice main limit=$TRIAGE_LIMIT
+  local lane=$1 n d slice main limit=$TRIAGE_LIMIT cache
   : >"$OUT/$lane.notyours"; rm -f "$OUT/$lane.judged"
   [ "$record" -eq 0 ] && [ "$release" -eq 0 ] && [ "${GATE_TRIAGE:-1}" != 0 ] || return 0
   case "$TRIAGE_LANES" in *" $lane "*) ;; *) return 0 ;; esac
   triage_eligible "$lane" <"$OUT/$lane.new" >"$OUT/$lane.triage"
   n=$(grep -c . "$OUT/$lane.triage" | tr -d ' ')
   [ "$n" -gt 0 ] || return 0
+  cache=$(triage_cache "$lane") && triage_cached "$OUT/$lane.triage" "$cache" >"$OUT/$lane.notyours.cached"
+  if [ -s "$OUT/$lane.notyours.cached" ]; then
+    say "  triage: $(grep -c . "$OUT/$lane.notyours.cached" | tr -d ' ') red(s) an earlier gate saw on this main stay off this slice without a rerun"
+    cat "$OUT/$lane.notyours.cached" >"$OUT/$lane.notyours"
+    if ! grep -q . "$OUT/$lane.triage"; then
+      : >"$OUT/$lane.judged"
+      cut -f1 "$OUT/$lane.notyours" | grep -vxF -f - "$OUT/$lane.new" >"$OUT/$lane.new.next"
+      mv "$OUT/$lane.new.next" "$OUT/$lane.new"
+      return 0
+    fi
+  fi
   ! through_graph "$lane" || limit=$((TRIAGE_LIMIT + 300))
   d=$(triage_main 2>>"$OUT/$lane.triage.log") || { say "  triage: no candidate of main could be built here ($OUT/$lane.triage.log), so the new reds stay the slice's"; return 0; }
   LANE_LIMIT=$limit bounded triage_side "$lane" "$TOP" "$CAND" "$BUILDER" "$OUT/$lane.triage" "$TRIAGE_RUNS" "$OUT/$lane.tri.slice" >>"$OUT/$lane.triage.log" 2>&1 &
@@ -1294,7 +1321,8 @@ triage_lane() {
     say "  triage: a rerun never ran $(paste -sd' ' "$OUT/$lane.unran"), so $(grep -c . "$OUT/$lane.unjudged" | tr -d ' ') red(s) of it stay the slice's"
     grep -vxF -f "$OUT/$lane.unjudged" "$OUT/$lane.triage" >"$OUT/$lane.triage.next"; mv "$OUT/$lane.triage.next" "$OUT/$lane.triage"
   fi
-  triage_judge "$OUT/$lane.triage" "$OUT/$lane.tri.main" "$OUT/$lane.tri.slice" "$TRIAGE_RUNS" >"$OUT/$lane.notyours"
+  [ -z "$cache" ] || [ ! -f "$OUT/$lane.tri.main" ] || sort -u "$OUT/$lane.tri.main" >>"$cache"
+  triage_judge "$OUT/$lane.triage" "$OUT/$lane.tri.main" "$OUT/$lane.tri.slice" "$TRIAGE_RUNS" >>"$OUT/$lane.notyours"
   : >"$OUT/$lane.judged"
   cut -f1 "$OUT/$lane.notyours" | grep -vxF -f - "$OUT/$lane.new" >"$OUT/$lane.new.next"
   mv "$OUT/$lane.new.next" "$OUT/$lane.new"
@@ -1305,6 +1333,9 @@ triage_self_test() (
   d=$(mktemp -d) || return 1
   trap 'rm -rf "$d"' EXIT
   [ "$(triage_subject corpus 'httpServeBinaryBody [danger]')" = httpServeBinaryBody ] || { echo "FAIL triage: corpus subject"; bad=1; }
+  printf '%s\n' 'standing [c]' 'fresh [c]' >"$d/cachedNames"; printf '%s\n' 'standing [c]' 'other [js]' >"$d/cache"
+  got="$(triage_cached "$d/cachedNames" "$d/cache" | cut -f1)|$(paste -sd, "$d/cachedNames")|$(triage_cached "$d/cachedNames" "$d/none"; paste -sd, "$d/cachedNames")"
+  [ "$got" = 'standing [c]|fresh [c]|fresh [c]' ] || { echo "FAIL triage: a red cached for this main is judged without a rerun and the others are rerun: $got"; bad=1; }
   [ "$(triage_subject tests 'src/test/c/json.ms > parses numbers')" = src/test/c/json.ms ] || { echo "FAIL triage: tests subject"; bad=1; }
   paths=$'src/test/corpus/programs/editedProgram.ms\nsrc/checker/checkPass.ms'
   got=$(printf '%s\n' 'editedProgram [c]' 'httpServeBinaryBody [c]' 'src/test/c/index.ms > no result' 'guard shard 1/4: exit 1 with no named failure' 'timed out' \
