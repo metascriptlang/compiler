@@ -545,12 +545,18 @@ function isSharedArray(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Ref && t.typeReturn != null && t.typeReturn!.kind == TypeKind.Array;
 }
 
+function derefsSharedArray(base: Node): boolean {
+	let e = skipConvDfa(base);
+	while (e.kind == NodeKind.HiddenAddr) e = skipConvDfa((e.data as HiddenDerefData).expr);
+	return e.kind == NodeKind.HiddenDeref && isSharedArray(withoutAddress((e.data as HiddenDerefData).expr.nodeType));
+}
+
 function appendSlot(w: WriteEffects, base: Node): string {
 	let e = skipConvDfa(base);
 	while (e.kind == NodeKind.HiddenAddr) e = skipConvDfa((e.data as HiddenDerefData).expr);
 	const t = withoutAddress(e.nodeType);
 	if (t == null || t.typeFlags.has(TypeFlag.HasGenericParam)) return heldSlot(w, APPEND_SLOT, base.nodeType);
-	const derefsShared = e.kind == NodeKind.HiddenDeref && isSharedArray(withoutAddress((e.data as HiddenDerefData).expr.nodeType));
+	const derefsShared = derefsSharedArray(e);
 	if (isSharedArray(t) || (t.kind == TypeKind.Array && derefsShared)) return heldSlot(w, APPEND_SLOT + "<S>", base.nodeType);
 	if (t.kind != TypeKind.Array || e.kind == NodeKind.HiddenDeref) return heldSlot(w, APPEND_SLOT, base.nodeType);
 	return heldSlot(w, APPEND_SLOT + "<V" + valueArrayPlace(base) + ">", base.nodeType);
@@ -2520,7 +2526,7 @@ export function writableViewUse(w: WriteEffects, call: Node, at: int32, arg: Nod
 	const held = viewSources(w, view, defs);
 	if (held.length == 0) return WritableViewUse.NotWritable;
 	const parts = callWriteParts(w, call, defs, true);
-	const intoCopy = held.some((storage: Node): boolean => isArrayStorage(storage.nodeType) && (isValueArray(storage.nodeType) || partsMayWrite(w, parts, [appendSlot(w, storage)])));
+	const intoCopy = held.some((storage: Node): boolean => isArrayStorage(storage.nodeType) && ((isValueArray(storage.nodeType) && !derefsSharedArray(storage)) || partsMayWrite(w, parts, [appendSlot(w, storage)])));
 	return intoCopy ? WritableViewUse.WrittenIntoCopy : WritableViewUse.WrittenInPlace;
 }
 
