@@ -726,7 +726,15 @@ executable linking `lib.a` built `--main-prefix=lib` printed `exe,0` with no cal
 graph has no field for an `msc` option, and Zig's `Compile` has none either, so a prefixed archive is built by
 hand with `msc build --app=staticlib --main-prefix=<p>`. A library's `cmdCount`, `cmdLine`,
 `gEnv` and `msProgramResult` are weak definitions, because the prefixed entry pulls the library's
-dispatcher into the executable's link, which defines them too. Targets with no loader (`wasm`,
+dispatcher into the executable's link, which defines them too. A library does not export its module inits: inside a MetaScript executable on Linux the library's
+own calls to a std module's init bound to the executable's same-named one, which was already
+guarded, so the library's copy of that module stayed zero. A library whose export returns
+`platform.length` (`std/process`) and an executable that links it printed `0|5` with the inits
+exported and `5|5` without (Linux rtx, `dynamicLibraryChecks`). A C host
+that loaded the library on one thread and called `MsMain` on another exited with `internal: an
+event loop or an await was started on a thread that is neither the main loop thread nor a pool
+worker` while the load-time init claimed the loop thread, and prints `second ran` / `lib ran` /
+`loaded` / `42` now that it claims none. Targets with no loader (`wasm`,
 `emcc`, `bare`, `solana`) get no load-time init: their host calls `MsMain`. An `ios` or `android`
 library initialises at load like any other, and a host's later `MsMain` finds every module already
 initialised; neither was built or run. The `DllMain` branch is written and not run.
