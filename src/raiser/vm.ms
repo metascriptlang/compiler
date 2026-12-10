@@ -288,6 +288,8 @@ export interface RaiserVM {
 	hostPolicySource: string;
 	sandboxed: boolean;
 	routines: HostRoutines | null;
+	nowHost: HostEntry | null;
+	nowHostBy: int32;
 	restrictedReads: int32;   // file-read host calls made under the restricted policy
 	programArgv: string[] | null;   // what the program's `argv` reads; null leaves the host's own argv visible
 	selfCommand: string[] | null;   // what the program's `selfCommand()` reads; null when the run has none
@@ -457,7 +459,7 @@ export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM 
 	const thenRuns: RaiserThen[] = [];
 	const sched: RaiserSched = { strands, futures, timers, hostHeld: [] as int64[], nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	const safePoints: number[] = [];
-	const vm: RaiserVM = { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
+	const vm: RaiserVM = { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), nowHost: null, nowHostBy: 0, restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
 	counts.edges = futureEdges(vm);
 	return vm;
 }
@@ -1634,15 +1636,62 @@ function vmHandleFutureCombine(vm: RaiserVM, ia: int32, ib: int32, ic: int32): v
 
 // --- Timers ---
 
-function timerDueMs(delay: RaiserValue): number {
+function vmNowMs(vm: RaiserVM): number {
+	let entry = vm.nowHost;
+	if (entry == null || !entry.live || vm.nowHostBy != hostRoutinesStamp(vm.routines)) {
+		entry = lookupHostIn(vm.routines, "msPerformanceNow");
+		vm.nowHost = entry;
+		vm.nowHostBy = hostRoutinesStamp(vm.routines);
+	}
+	if (entry == null || entry.runtime) return performance.now();
+	return suppliedNowMs(vm, entry!);
+}
+
+function suppliedNowMs(vm: RaiserVM, entry: HostEntry): number {
+	let now = raiserNil();
+	if (entry.inPlace >= 0) {
+		const at = vm.regs.lo;
+		const kept = vm.regs.slots[at];
+		const outerBase = vm.base;
+		const outerResult = vm.hostResult;
+		const outerWords = vm.hostResultWords;
+		const outerInPlace = vm.inPlaceHost;
+		vm.base = at as int32;
+		vm.hostResult = CLS_FLOAT;
+		vm.hostResultWords = 1;
+		vm.inPlaceHost = entry.inPlace;
+		_inPlaceHostFns[entry.inPlace](vm);
+		now = readAbs(vm, CLS_FLOAT, at);
+		vm.regs.slots[at] = kept;
+		vm.base = outerBase;
+		vm.hostResult = outerResult;
+		vm.hostResultWords = outerWords;
+		vm.inPlaceHost = outerInPlace;
+	} else {
+		const outerCaller = _hostCaller;
+		_hostCaller = vm;
+		now = entry.fn([]);
+		_hostCaller = outerCaller;
+	}
+	if (hostRaised()) {
+		vmError(vm, `the embedder's msPerformanceNow failed while the VM read the time of its timers: ${takeHostRaise() ?? ""}`);
+		return 0;
+	}
+	if (now.kind == RaiserValueKind.Float) return now.floatVal;
+	if (now.kind == RaiserValueKind.Int) return now.intVal as number;
+	vmError(vm, `the embedder's msPerformanceNow returned a value of kind ${now.kind}, not a number of milliseconds`);
+	return 0;
+}
+
+function timerDueMs(vm: RaiserVM, delay: RaiserValue): number {
 	let ms: int64 = 0;
 	if (delay.kind == RaiserValueKind.Float && delay.floatVal > 0) ms = delay.floatVal as int64;
 	if (delay.kind == RaiserValueKind.Int && delay.intVal > 0) ms = delay.intVal;
-	return performance.now() + (ms as number);
+	return vmNowMs(vm) + (ms as number);
 }
 
 function vmArmTimer(vm: RaiserVM, delay: RaiserValue): int64 {
-	const timer: RaiserTimer = { dueMs: timerDueMs(delay), future: newFuture(vm), task: -1 };
+	const timer: RaiserTimer = { dueMs: timerDueMs(vm, delay), future: newFuture(vm), task: -1 };
 	futureHold(vm, timer.future);
 	insertTimer(vm, timer);
 	return timer.future;
@@ -1650,7 +1699,7 @@ function vmArmTimer(vm: RaiserVM, delay: RaiserValue): int64 {
 
 function vmArmTask(vm: RaiserVM, closure: RaiserValue, delay: RaiserValue): void {
 	const task = closureStrand(vm, closure, "a timer task", TASK_STRAND, RaiserStrandStatus.Blocked);
-	if (task >= 0) insertTimer(vm, { dueMs: timerDueMs(delay), future: -1, task });
+	if (task >= 0) insertTimer(vm, { dueMs: timerDueMs(vm, delay), future: -1, task });
 }
 
 function vmCancelTask(vm: RaiserVM, closure: RaiserValue): void {
@@ -1686,7 +1735,7 @@ function insertTimer(vm: RaiserVM, timer: RaiserTimer): void {
 
 function vmFireDueTimer(vm: RaiserVM): void {
 	const items = vm.sched.timers.items;
-	if (items.length == 0 || items[0].dueMs > performance.now()) return;
+	if (items.length == 0 || items[0].dueMs > vmNowMs(vm)) return;
 	const timer = items[0];
 	for (let i = 1; i < items.length; i += 1) items[i - 1] = items[i];
 	items.shrink(items.length - 1);
@@ -1712,7 +1761,7 @@ export function vmRunDueTimers(vm: RaiserVM): number {
 	vm.error = "";
 	vm.halted = false;
 	runReadyStrands(vm);
-	const now = performance.now();
+	const now = vmNowMs(vm);
 	while (vm.error == "" && vm.sched.timers.items.length > 0 && vm.sched.timers.items[0].dueMs <= now) {
 		vmFireDueTimer(vm);
 		runReadyStrands(vm);
@@ -1776,13 +1825,13 @@ export const HOST_PROMISE_POLL_MS = 16;
 export function vmNextTimerDelayMs(vm: RaiserVM): number {
 	const held = vm.sched.hostHeld.length > 0;
 	if (vm.sched.timers.items.length == 0) return held ? HOST_PROMISE_POLL_MS : -1;
-	const wait = vm.sched.timers.items[0].dueMs - performance.now();
+	const wait = vm.sched.timers.items[0].dueMs - vmNowMs(vm);
 	const due = wait <= 0 ? 0 : Math.ceil(wait);
 	return held ? Math.min(due, HOST_PROMISE_POLL_MS) : due;
 }
 
 function vmWaitForTimer(vm: RaiserVM): void {
-	const wait = vm.sched.timers.items[0].dueMs - performance.now();
+	const wait = vm.sched.timers.items[0].dueMs - vmNowMs(vm);
 	if (wait <= 0) return;
 	const wholeMs = (wait as int64) + 1;
 	const capped: int64 = wholeMs > 2147483647 ? 2147483647 : wholeMs;
@@ -1798,7 +1847,7 @@ function vmWaitForTurn(vm: RaiserVM): boolean {
 		return true;
 	}
 	const timers = vm.sched.timers.items;
-	const untilTimer = timers.length > 0 ? Math.max(0, Math.ceil(timers[0].dueMs - performance.now())) : HOST_LOOP_POLL_MS;
+	const untilTimer = timers.length > 0 ? Math.max(0, Math.ceil(timers[0].dueMs - vmNowMs(vm))) : HOST_LOOP_POLL_MS;
 	if (msRunOnce(Math.min(untilTimer, HOST_LOOP_POLL_MS) as int32)) return true;
 	return timers.length > 0 || !msNothingCanSettle();
 }
