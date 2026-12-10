@@ -64,10 +64,15 @@ export function snapshotsLikeJs(t: Type | null): boolean {
 	return !isStructType(t) && !isValueLayoutType(t);
 }
 
+// A `ref` parameter is the caller's slot: a call can write it though the callee never assigns the name.
+function namesCallerSlot(s: Symbol): boolean {
+	return s.symbolKind == SymbolKind.Parameter && s.symbolType != null && s.symbolType.kind == TypeKind.Var;
+}
+
 export function isStorageRead(e: Node): boolean {
 	if (e.kind == NodeKind.Identifier) {
 		const s = e.resolvedSym;
-		if (s == null || !s.symFlags.has(SymbolFlag.Mutable)) return false;
+		if (s == null || !(s.symFlags.has(SymbolFlag.Mutable) || namesCallerSlot(s))) return false;
 		return s.symbolKind == SymbolKind.Variable || s.symbolKind == SymbolKind.Parameter;
 	}
 	if (e.kind == NodeKind.MemberExpr) {
