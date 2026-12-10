@@ -2219,7 +2219,7 @@ function spanLiteralWithHoistedDataPointerInlined(defs: LocalDefs | null, def: N
 	const held = skipConvDfa((def.data as ObjectLiteralData).properties[data]);
 	const slot = held.kind == NodeKind.Identifier ? oneDefinitionOf(defs, held.resolvedSym) : null;
 	if (slot == null || slot.kind != NodeKind.CallExpr) return def;
-	return replaceInExpr(cloneNodeKeepSem(def), (n: Node): Node => n.kind == NodeKind.Identifier && n.resolvedSym === held.resolvedSym ? cloneNodeKeepSem(slot) : n);
+	return replaceInExpr(cloneNodeKeepSem(def), (n: Node): Node => n.kind == NodeKind.Identifier && n.resolvedSym === held.resolvedSym ? makeHiddenStdConv(cloneNodeKeepSem(slot), n.nodeType!, n.location) : n);
 }
 
 // A Borrow of a class is the reference itself (LANG.md Borrowed References; C passes the pointer, `borrowIsPointer`),
