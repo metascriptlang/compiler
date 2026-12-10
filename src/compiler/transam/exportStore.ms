@@ -6,6 +6,7 @@ export class TaExportStore {
 	implSeen: HashMap<int32, int32>;
 	implChangedAt: HashMap<int32, int32>;
 	collectedAt: HashMap<int32, int32>;
+	placeholders: HashSet<int32>;
 	closure: HashMap<int32, int32>;
 	closureRevision: int32;
 }
@@ -17,6 +18,7 @@ export function createExportStore(): TaExportStore {
 		implSeen: new HashMap<int32, int32>(),
 		implChangedAt: new HashMap<int32, int32>(),
 		collectedAt: new HashMap<int32, int32>(),
+		placeholders: new HashSet<int32>(),
 		closure: new HashMap<int32, int32>(),
 		closureRevision: -1,
 	};
@@ -46,19 +48,44 @@ export function forgetPreviousExports(
 
 export function forgetCollected(store: TaExportStore, fileId: int32): void {
 	store.collectedAt.delete(fileId);
+	store.placeholders.delete(fileId);
 }
 
 export function forgetAllCollected(store: TaExportStore): void {
 	store.previous = new HashMap<string, ExportedSymInfo[]>();
 	store.collectedAt = new HashMap<int32, int32>();
+	store.placeholders = new HashSet<int32>();
 }
 
 export function markCollected(
 	store: TaExportStore,
 	fileId: int32,
 	revision: int32,
+	withPlaceholders: boolean,
 ): void {
 	store.collectedAt.set(fileId, revision);
+	if (withPlaceholders) store.placeholders.add(fileId);
+	else store.placeholders.delete(fileId);
+}
+
+export function holdsPlaceholders(
+	store: TaExportStore,
+	fileId: int32,
+): boolean {
+	return store.placeholders.has(fileId);
+}
+
+export function forgetPlaceholders(
+	store: TaExportStore,
+	fileId: int32,
+): void {
+	store.placeholders.delete(fileId);
+}
+
+export function placeholderHolders(store: TaExportStore): int32[] {
+	const ids: int32[] = [];
+	for (const id of store.placeholders) ids.push(id);
+	return ids;
 }
 
 export function collectedAtOf(
@@ -146,6 +173,20 @@ test "a closure stamp is valid for the revision it was set at only" {
 	assert closureChangedAt(store, 1, 5) == null;
 	setClosureChangedAt(store, 2, 5, 3);
 	assert closureChangedAt(store, 1, 5) == null;
+}
+
+test "a collection that held placeholders is known until the module is collected without them or forgotten" {
+	const store = createExportStore();
+	markCollected(store, 1, 3, true);
+	markCollected(store, 2, 3, true);
+	assert holdsPlaceholders(store, 1) && placeholderHolders(store).length == 2;
+	markCollected(store, 1, 3, false);
+	assert !holdsPlaceholders(store, 1) && collectedAtOf(store, 1) == 3;
+	forgetCollected(store, 2);
+	assert placeholderHolders(store).length == 0;
+	markCollected(store, 3, 4, true);
+	forgetAllCollected(store);
+	assert !holdsPlaceholders(store, 3);
 }
 
 test "previous exports are kept by path until forgotten" {
