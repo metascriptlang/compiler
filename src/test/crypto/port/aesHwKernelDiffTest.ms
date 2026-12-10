@@ -1,4 +1,5 @@
 import { expandKey } from "std/crypto/pure/aes";
+import { portableForced } from "std/crypto/pure/hw";
 import { aesCbcHwDecrypt, aesCbcHwEncrypt, aesGcmHwOpen, aesGcmHwOpenFresh, aesGcmHwSeal, aesHwAvailable } from "std/crypto/pure/kernels/aesHw";
 import { aesCbcOracleDecrypt, aesCbcOracleEncrypt, aesGcmOracleOpen, aesGcmOracleOpenFresh, aesGcmOracleSeal } from "../oracle/kernels";
 
@@ -98,8 +99,8 @@ function cbcCase(keySize: int32, length: int32): void {
 	expect(sameBytes(cPlain, msPlain), `cbc decrypt ${where}`);
 }
 
-test "the kernel runs on this CPU" {
-	assert aesHwAvailable();
+test "the kernel runs on this CPU, and MS_CRYPTO_PORTABLE turns it off" {
+	assert aesHwAvailable() != portableForced();
 }
 
 test "gcm matches the C kernel at every length up to 512" {
