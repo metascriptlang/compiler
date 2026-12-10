@@ -61,10 +61,12 @@ export function addGateLanes(): void {
 		"how many runners split the hot-reload tests between them",
 		4,
 	);
+	const hcrIcOracle = option("hcrIcOracle", "0 leaves the IC oracle cases out of the hcr lane, as a land does when no incremental-compilation path asks for them", 1);
 	for (let shard: int32 = 0; shard < hcrShards; shard++) {
 		lane(`hcr.${shard}`, raiser.concat(["src/test/hcr/run.ms"]), {
 			MSC: candidate,
 			HCR_SHARD: `${shard}/${hcrShards}`,
+			HCR_IC_ORACLE: `${hcrIcOracle}`,
 		});
 	}
 	if (wanted("fmt")) {

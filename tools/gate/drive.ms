@@ -3,7 +3,7 @@ import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, 
 import { availableParallelism } from "std/os";
 import { Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
-import { blindToTiers, builtDirectory, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
+import { blindToTiers, builtDirectory, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, shareOfCores, TEST_JOB_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, freshOf, judge, Judged, Lane, plain, readKnown, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, summary, mainRerunFailure } from "./verdict";
@@ -420,6 +420,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 	const recorded: string[][] = [];
 	const toolPaths = choice.why.filter((row: string[]): boolean => row[0] == "tools").map((row: string[]): string => row[1]);
 	const solanaPaths = choice.why.filter((row: string[]): boolean => row[0] == "solana").map((row: string[]): string => row[1]);
+	const hcrPaths = choice.why.filter((row: string[]): boolean => row[0] == "hcr").map((row: string[]): string => row[1]);
 	const routed = choice.why.map((row: string[]): string => row[1]);
 
 	for (const phase of PHASES) {
@@ -485,6 +486,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		const laneRun = (only: string, run: string): LaneRun => ({
 			subject: cand, limitSecs: laneLimit, run, par: slots, guardShards: setting("GATE_GUARD_SHARDS", slots), hcrShards: setting("GATE_HCR_SHARDS", slots),
 			testShards: setting("GATE_TEST_SHARDS", 3), raiser: choice.raiser, only, release: asked.release, solanaReplays: solanaWantsReplays(asked.release, solanaPaths),
+			hcrIcOracle: hcrWantsIcOracle(asked.release, hcrPaths),
 		});
 		const graphJob = (name: string, node: string, nodes: string, only: string, run: string): Job =>
 			({ name, program: builder, args: graphArgs(node, nodes, laneRun(only, run)), cwd: top, environment: variables, limitSecs: laneLimit });

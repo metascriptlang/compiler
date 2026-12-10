@@ -2247,7 +2247,7 @@ run_lane_through_graph() {
       [ "$lane" != corpus ] || more=("-DcorpusRaiser=$raiser_on")
       [ -z "$only_csv" ] || more+=("-DcorpusOnly=$only_csv") ;;
     guard) more=("-DguardShards=${GATE_GUARD_SHARDS:-$PAR}") ;;
-    hcr) more=("-DhcrShards=${GATE_HCR_SHARDS:-$PAR}") ;;
+    hcr) more=("-DhcrShards=${GATE_HCR_SHARDS:-$PAR}"); hcr_wants_ic_oracle || more+=("-DhcrIcOracle=0") ;;
     solana) solana_wants_replays || more=("-DsolanaReplays=0") ;;
     crypto) [ "$release" -eq 0 ] || more=("-DcryptoSlow=1") ;;
   esac
@@ -2693,6 +2693,7 @@ CASES
   slow_starts_self_test || bad=1
   runner_self_test || bad=1
   graph_lane_self_test || bad=1
+  hcr_oracle_self_test || bad=1
   copy_vendor_self_test || bad=1
   resume_self_test || bad=1
   stable_emit_self_test || bad=1
@@ -3010,6 +3011,25 @@ solana_replays() {
   return $rc
 }
 
+# the IC oracle's twelve slices set the hcr lane's wall at 15-22 min each (rtx, 2026-12-10), so a land runs them only for a slice
+# that changes the incremental-compilation machinery they compare, and the release ladder always does (tools/gate/lanes.ms)
+hcr_wants_ic_oracle() {
+  [ "$release" -eq 1 ] || awk -F'\t' '$1=="hcr" && ($2 ~ /^src\/(test\/ic|compiler\/transam)\// || $2 ~ /^src\/compiler\/(cache|compile)\.ms$/){f=1} END{exit !f}' "$OUT/why"
+}
+
+hcr_oracle_self_test() {
+  local d bad=0 got="" paths OUT release
+  d=$(mktemp -d) && OUT=$d || return 1
+  for paths in "src/compiler/transam/query.ms" "src/compiler/cache.ms" "src/test/ic/cases/a.txt" "std/fs/index.ms" "src/compiler/cacheKey.ms" "src/test/hcr/run.ms"; do
+    printf 'hcr\t%s\n' "$paths" >"$d/why"
+    release=0; hcr_wants_ic_oracle && got="$got 1" || got="$got 0"
+  done
+  release=1; : >"$d/why"; hcr_wants_ic_oracle && got="$got 1" || got="$got 0"
+  rm -rf "$d"
+  [ "$got" = " 1 1 1 0 0 0 1" ] || { printf 'FAIL hcr oracle: which slices run the IC oracle in a land, got%s\n' "$got"; bad=1; }
+  return $bad
+}
+
 solana_wants_replays() {
   [ "$release" -eq 1 ] || awk -F'\t' '$1=="solana" && $2 ~ /^(tools\/solana|runtime\/freestanding)\//{f=1} END{exit !f}' "$OUT/why"
 }
@@ -3296,7 +3316,7 @@ lane_body() {
     tools) bounded run_tools_lane >"$log" 2>&1; rc=$? ;;
     tests|suite) bounded run_test_lane "$lane" >"$log" 2>&1; rc=$? ;;
     guard) bounded run_sharded_lane guard GUARD_SHARD src/test/guard/run.ms "${GATE_GUARD_SHARDS:-$PAR}" >"$log" 2>&1; rc=$? ;;
-    hcr) bounded run_sharded_lane hcr HCR_SHARD src/test/hcr/run.ms "${GATE_HCR_SHARDS:-$PAR}" >"$log" 2>&1; rc=$? ;;
+    hcr) HCR_IC_ORACLE=$(hcr_wants_ic_oracle && echo 1 || echo 0) bounded run_sharded_lane hcr HCR_SHARD src/test/hcr/run.ms "${GATE_HCR_SHARDS:-$PAR}" >"$log" 2>&1; rc=$? ;;
     solana) with_slot bounded run_solana_lane >"$log" 2>&1; rc=$? ;;
     crypto) with_slot bounded run_crypto_lane >"$log" 2>&1; rc=$? ;;
     toolchain) MSC="$CAND" with_slot bounded "$CAND" run tools/managedToolchain/platformMatrix.ms gate >"$log" 2>&1; rc=$? ;;

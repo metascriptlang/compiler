@@ -97,6 +97,7 @@ export interface LaneRun {
 	only: string;
 	release: boolean;
 	solanaReplays: boolean;
+	hcrIcOracle: boolean;
 }
 
 export function laneOptions(lane: string, r: LaneRun): string[] {
@@ -109,7 +110,7 @@ export function laneOptions(lane: string, r: LaneRun): string[] {
 		return more;
 	}
 	if (lane == "guard") return [`-DguardShards=${r.guardShards}`];
-	if (lane == "hcr") return [`-DhcrShards=${r.hcrShards}`];
+	if (lane == "hcr") return r.hcrIcOracle ? [`-DhcrShards=${r.hcrShards}`] : [`-DhcrShards=${r.hcrShards}`, "-DhcrIcOracle=0"];
 	if (lane == "solana") return r.solanaReplays ? [] : ["-DsolanaReplays=0"];
 	if (lane == "crypto") return r.release ? ["-DcryptoSlow=1"] : [];
 	return [];
@@ -134,6 +135,13 @@ export function builtDirectory(output: string): string | null {
 
 export function solanaWantsReplays(release: boolean, solanaPaths: string[]): boolean {
 	return release || solanaPaths.some((path: string): boolean => under(path, "tools/solana/") || under(path, "runtime/freestanding/"));
+}
+
+// The IC oracle's twelve slices set the hcr lane's wall at 15-22 min each (rtx, 2026-12-10), so a land runs them only for a
+// slice that changes the incremental-compilation machinery they compare, and the release ladder always does.
+export function hcrWantsIcOracle(release: boolean, hcrPaths: string[]): boolean {
+	return release || hcrPaths.some((path: string): boolean => under(path, "src/test/ic/") || under(path, "src/compiler/transam/")
+		|| path == "src/compiler/cache.ms" || path == "src/compiler/compile.ms");
 }
 
 function digitsAfter(line: string, head: string): number | null {
@@ -224,9 +232,12 @@ test "a changed tool selects its checks, and the gate's own modules run the gate
 }
 
 test "a lane's build names its nodes, the candidate, its limit and what the lane asks for" {
-	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, run: "7.1", par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "a,b", release: false, solanaReplays: false };
+	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, run: "7.1", par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "a,b", release: false, solanaReplays: false, hcrIcOracle: true };
 	assert graphArgs("corpus", "corpus", r).join(" ") == "build --colors=off -Dlanes=corpus -Dsubject=/c/msc -DlaneLimit=5400 -DlaneRun=7.1 -DtestMode=release -DcorpusRaiser=1 -DcorpusOnly=a,b lanes";
 	assert laneOptions("san", r).join(" ") == "-DcorpusOnly=a,b" && laneOptions("guard", r).join(" ") == "-DguardShards=4" && laneOptions("hcr", r).join(" ") == "-DhcrShards=2";
+	assert laneOptions("hcr", { ...r, hcrIcOracle: false }).join(" ") == "-DhcrShards=2 -DhcrIcOracle=0";
+	assert hcrWantsIcOracle(true, []) && hcrWantsIcOracle(false, ["src/compiler/transam/query.ms"]) && hcrWantsIcOracle(false, ["src/compiler/cache.ms"])
+		&& !hcrWantsIcOracle(false, ["std/fs/index.ms", "src/compiler/cacheKey.ms", "src/test/hcr/run.ms"]);
 	assert laneOptions("solana", r).join(" ") == "-DsolanaReplays=0" && laneOptions("crypto", r).length == 0 && laneOptions("build", r).join(" ") == "-DcandidateLto=1";
 	assert laneOptions("tests.c1", r).join(" ") == "-DtestShards=3 --summary=all" && laneOptions("suite", r).join(" ") == "--summary=all" && laneOptions("lsp", r).length == 0;
 	assert graphArgs("suite", "suite", { ...r, release: true }).join(" ") == "build --colors=off -Dlanes=suite -Dsubject=/c/msc -DlaneLimit=5400 -DlaneRun=7.1 -DtestMode=debug --summary=all lanes";
