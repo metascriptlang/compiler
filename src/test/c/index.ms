@@ -168,6 +168,7 @@ import "./asyncStepIsStd";
 import "./asyncWatchIsStd";
 import "./actorMessageIsStd";
 import "./futureReadsAreStd";
+import "./awaitGroupReadsAreStd";
 import "./allocatorPagesAreStd";
 import "./drcLedgerIsStd";
 import "./futureFailureIsStd";
