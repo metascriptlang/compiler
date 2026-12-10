@@ -1,4 +1,4 @@
-import { readDir, remove, rmdir, removeAll, writeFile, writeFileExclusive, copyFileExclusive, readFile, modifiedTime, ensureDir, exists, realpath, symlink, rename } from "std/fs";
+import { readDir, remove, rmdir, removeAll, writeFile, writeFileExclusive, copyFileExclusive, readFile, readFileBytes, fileSize, modifiedTime, changeStamp, ensureDir, exists, realpath, symlink, rename } from "std/fs";
 import { writeStderr } from "std/io";
 import { IoError, IoErrorKind } from "std/io/errors";
 import { sha256, toHex } from "std/crypto/sha256";
@@ -147,8 +147,20 @@ export function checkedRowPayload(content: string): string | null {
 	return body;
 }
 
-export function publishRows(path: string, content: string): boolean {
+function holdsFresh(path: string, want: Readonly<Span<uint8>>, freshSeconds: float64): boolean {
+	const modified = modifiedTime(path);
+	if (modified < 0 || nowSeconds() - modified >= freshSeconds || fileSize(path) != want.length) return false;
+	const have = readFileBytes(path);
+	if (!have.ok || have.value.length != want.length) return false;
+	for (let i = 0; i < want.length; i += 1) {
+		if (have.value[i] != want[i]) return false;
+	}
+	return true;
+}
+
+function publishRowsFresh(path: string, content: string, freshSeconds: float64): boolean {
 	const sealed = `${content}${ROW_DIGEST_TAG}${sha256Hex(content.asBytes())}`;
+	if (holdsFresh(path, sealed.asBytes(), freshSeconds)) return true;
 	const dir = path.slice(0, path.lastIndexOf("/"));
 	let tmp = writeTmp(path, sealed);
 	if (tmp == "") {
@@ -159,6 +171,10 @@ export function publishRows(path: string, content: string): boolean {
 	if (rename(tmp, path).ok) return true;
 	remove(tmp);
 	return false;
+}
+
+export function publishRows(path: string, content: string): boolean {
+	return publishRowsFresh(path, content, COLLECT_EVERY_SECONDS);
 }
 
 export function keepFresh(dir: string, now: float64): void {
@@ -347,6 +363,56 @@ test "an output tree whose stamp is fresh survives collection" {
 	collectStaleTrees(`${root}/o`, `${root}/tmp`, nowSeconds());
 	assert text(`${root}/o/old/sub/f`) == "old";
 	assert exists(`${root}/tmp/scratch`);
+	removeAll(root);
+}
+
+test "a second publish of the same rows leaves the file in place, other rows or a damaged file replace it" {
+	const root = scratchRoot("publish-same");
+	const path = `${root}/unit.row`;
+	assert publishRows(path, "rows\nof one unit\n");
+	const first = changeStamp(path);
+	assert publishRows(path, "rows\nof one unit\n");
+	assert changeStamp(path) == first;
+	assert checkedRowPayload(text(path)) == "rows\nof one unit\n";
+	assert publishRows(path, "rows\nof an edited unit\n");
+	assert changeStamp(path) != first;
+	assert checkedRowPayload(text(path)) == "rows\nof an edited unit\n";
+	const sealed = text(path);
+	const edited = changeStamp(path);
+	writeFile(path, sealed.slice(0, sealed.length - 9));
+	assert publishRows(path, "rows\nof an edited unit\n");
+	assert text(path) == sealed;
+	writeFile(path, "foreign");
+	assert publishRows(path, "rows\nof an edited unit\n");
+	assert text(path) == sealed;
+	assert changeStamp(path) != edited;
+	removeAll(root);
+}
+
+test "a file of the same size and other bytes is replaced" {
+	const root = scratchRoot("publish-bytes");
+	const path = `${root}/unit.row`;
+	assert publishRows(path, "aaaa");
+	const sealed = text(path);
+	writeFile(path, `bbbb${sealed.slice(4)}`);
+	assert text(path).length == sealed.length;
+	assert publishRows(path, "aaaa");
+	assert text(path) == sealed;
+	removeAll(root);
+}
+
+test "a published file older than the freshness window is rewritten so a sweep keeps it" {
+	const root = scratchRoot("publish-lifetime");
+	const path = `${root}/stampA/aged.pk`;
+	assert publishRowsFresh(path, "aged", 1);
+	const until = performance.now() + 2100;
+	while (performance.now() < until) {}
+	const aged = changeStamp(path);
+	assert publishRowsFresh(path, "aged", 1);
+	assert changeStamp(path) != aged;
+	collectStaleEntries(root, nowSeconds(), PK, 1.5);
+	assert checkedRowPayload(text(path)) == "aged";
+	assert !exists(`${root}/stampB/entry.pk`);
 	removeAll(root);
 }
 
