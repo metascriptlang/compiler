@@ -1155,6 +1155,8 @@ test_ram_self_test() (
   printf '%s %s\n' $((7 * 1048576)) $$ >"$TEST_RAM/run.live"
   [ "$(solana_jobs)" = $(((20 - 9 - 7) * 1048576 / SOLANA_NODE_KB)) ] || { printf 'FAIL solana jobs: a test that has not reached its peak is not counted, got %s\n' "$(solana_jobs)"; bad=1; }
   rm -f "$TEST_RAM"/run.*
+  printf 'MemTotal: %d kB\nMemFree: %d kB\nSwapTotal: 0 kB\n' $((90 * 1048576)) $((20 * 1048576)) >"$MEMINFO"
+  test_ram_room tests.handoff || { printf 'FAIL test ram: a Windows meminfo, whose MemFree is what MemAvailable says elsewhere, holds no 7 GB test in 20 GB free\n'; bad=1; }
   printf 'MemTotal: %d kB\nMemAvailable: %d kB\n' $((90 * 1048576)) $((1 * 1048576)) >"$MEMINFO"
   [ "$(solana_jobs)" = 1 ] || { printf 'FAIL solana jobs: a host short of RAM runs %s nodes at once, not one\n' "$(solana_jobs)"; bad=1; }
   [ -z "$(MEMINFO=$d/none solana_jobs)" ] || { printf 'FAIL solana jobs: a host with no meminfo got a job count\n'; bad=1; }

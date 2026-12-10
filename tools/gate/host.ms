@@ -128,6 +128,12 @@ test "a test starts only while a tenth of the RAM stays free past its peak and w
 	assert owedKb([1000], 5000) == 0;
 }
 
+test "on Windows, whose meminfo has no MemAvailable, MemFree is the RAM a test may take" {
+	const windows = "MemTotal:       100000000 kB\nMemFree:        21000000 kB\nSwapTotal:      11611128 kB\n";
+	assert ramRoom(windows, TEST_JOB_KB, 0);
+	assert !ramRoom(windows, TEST_JOB_KB, owedKb([7000000, 1000000], 0));
+}
+
 test "a peak is the largest MaxRSS a build summary prints, rounded up past its whole unit" {
 	assert peakKbOf("+- lane tests.handoff success 9m MaxRSS:6G\n+- msc reused 1s MaxRSS:150M") == Math.floor(7000000000 / 1024);
 	assert peakKbOf("MaxRSS:900K MaxRSS:3B") == Math.floor(901000 / 1024);

@@ -562,32 +562,37 @@ interface RamRow {
 	peaks: string[];
 	tickets: string[];
 	held: number;
+	windows: boolean;
 }
-const memory = (available: number): string => `MemTotal:       100000000 kB\nMemFree:         1000 kB\nMemAvailable:   ${available} kB\nSwapTotal: 0 kB\n`;
+const memory = (available: number, windows: boolean): string => windows
+	? `MemTotal:       100000000 kB\nMemFree:        ${available} kB\nSwapTotal: 0 kB\n`
+	: `MemTotal:       100000000 kB\nMemFree:         1000 kB\nMemAvailable:   ${available} kB\nSwapTotal: 0 kB\n`;
 const rams: RamRow[] = [
-	{ available: 21000000, node: "tests.a", peaks: [], tickets: [], held: 0 },
-	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: [`7000000 ${pid}`], held: 0 },
-	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: [`7000000 ${pid}`], held: 6000000 },
-	{ available: 21000000, node: "tests.b", peaks: ["tests.a 7000000", "tests.c 12000000"], tickets: [], held: 0 },
-	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: ["7000000 999999999"], held: 0 },
-	{ available: 13584000, node: "suite", peaks: [], tickets: [], held: 0 },
-	{ available: 13583999, node: "suite", peaks: [], tickets: [], held: 0 },
+	{ available: 21000000, node: "tests.a", peaks: [], tickets: [], held: 0, windows: false },
+	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: [`7000000 ${pid}`], held: 0, windows: false },
+	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: [`7000000 ${pid}`], held: 6000000, windows: false },
+	{ available: 21000000, node: "tests.b", peaks: ["tests.a 7000000", "tests.c 12000000"], tickets: [], held: 0, windows: false },
+	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: ["7000000 999999999"], held: 0, windows: false },
+	{ available: 13584000, node: "suite", peaks: [], tickets: [], held: 0, windows: false },
+	{ available: 13583999, node: "suite", peaks: [], tickets: [], held: 0, windows: false },
+	{ available: 21000000, node: "tests.a", peaks: [], tickets: [], held: 0, windows: true },
+	{ available: 13583999, node: "suite", peaks: [], tickets: [], held: 0, windows: true },
 ];
 for (const side of ["sh", "ms"]) for (let i = 0; i < rams.length; i++) {
 	ensureDir(`${root}/ram/${side}/${i}`);
 	for (const peak of rams[i].peaks) put(`${root}/ram/${side}/${i}/peak.${peak.split(" ")[0]}`, `${peak.split(" ")[1]}\n`);
 	for (let t = 0; t < rams[i].tickets.length; t++) put(`${root}/ram/${side}/${i}/run.${t}`, `${rams[i].tickets[t]}\n`);
-	put(`${root}/mem/${i}`, memory(rams[i].available));
+	put(`${root}/mem/${i}`, memory(rams[i].available, rams[i].windows));
 }
 const roomBySh = shFunctions(["TEST_JOB_KB", "test_peak_kb", "live_test_tickets", "test_ram_room"], rams.map((r: RamRow, i: number): string =>
 	`TEST_RAM=${root}/ram/sh/${i} MEMINFO=${root}/mem/${i}; test_rss_kb() { echo ${r.held}; }; test_ram_room ${r.node}; echo "rc $?"`).join("; "));
 const roomByMs = rams.map((r: RamRow, i: number): string => {
 	const ram = `${root}/ram/ms/${i}`;
 	const owed = owedKb(liveTickets(ram).map((t: Ticket): number => t.kb), r.held);
-	return `rc ${ramRoom(memory(r.available), testPeakKb(ram, r.node), owed) ? 0 : 1}`;
+	return `rc ${ramRoom(memory(r.available, r.windows), testPeakKb(ram, r.node), owed) ? 0 : 1}`;
 });
 record("a test starts while the RAM holds its peak beside what running tests owe, by the reckoning of tools/gate.sh",
-	"7 rows|the same rows", `${roomBySh.length - 1} rows|${firstDifference(roomBySh, roomByMs.concat([""]))}`);
+	"9 rows|the same rows", `${roomBySh.length - 1} rows|${firstDifference(roomBySh, roomByMs.concat([""]))}`);
 record("a ticket of a gone gate goes, as tools/gate.sh drops it",
 	"gone|gone", `${exists(`${root}/ram/sh/4/run.0`) ? "kept" : "gone"}|${exists(`${root}/ram/ms/4/run.0`) ? "kept" : "gone"}`);
 
