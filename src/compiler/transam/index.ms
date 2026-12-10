@@ -24,7 +24,7 @@ import {
 } from "./revision";
 import { taHashString } from "./hash";
 import { ifaceDigest, implDigest, surfaceDigest } from "./digest";
-import { TaExportStore, TaClosureSurface, createExportStore, keepPreviousExports, previousExports, forgetPreviousExports, forgetCollected, forgetAllCollected, markCollected, holdsPlaceholders, placeholderHolders, forgetPlaceholders, collectedAtOf, collectedSeqOf, knownImplChangedAt, recordImpl, closureSurfaceOf, setClosureSurface, noteWritten, recordSurfaceMoved, surfaceStampOf, writtenSinceCollected, addConsumed, consumedOf, consumedFloorOf, clearConsumed } from "./exportStore";
+import { TaExportStore, TaClosureSurface, createExportStore, keepPreviousExports, previousExports, forgetPreviousExports, forgetCollected, forgetAllCollected, markCollected, holdsPlaceholders, placeholderHolders, forgetPlaceholders, collectedAtOf, collectedSeqOf, knownImplChangedAt, recordImpl, closureSurfaceOf, setClosureSurface, noteWritten, noteEntryChanged, recordSurfaceMoved, surfaceStampOf, writtenSinceCollected, addConsumed, consumedOf, consumedFloorOf, clearConsumed } from "./exportStore";
 import { installBodyReadSink, installConsumedSink, enterOwner, leaveOwner } from "../../checker/bodyReads";
 import {
 	TaCacheEntry, createCacheEntry,
@@ -454,6 +454,7 @@ function retireExportEntry(db: TransAmDb, path: string): void {
 	if (entry == null) return;
 	keepPreviousExports(db.exportStore, path, entry.symbols);
 	removeExportEntry(db.exportRegistry, path);
+	noteEntryChanged(db.exportStore, getFileId(db.fileInput, path));
 }
 
 // Remove ExportRegistry entries for a file and its transitive dependents, and what would adopt their Symbols
@@ -976,26 +977,80 @@ function exportsStale(db: TransAmDb, depId: int32, final: boolean): boolean {
 }
 
 function importClosureSurface(db: TransAmDb, fileId: int32): TaClosureSurface {
-	const store = db.exportStore;
-	const held = closureSurfaceOf(store, fileId, db.revision.value);
+	if (fileId < 0) return { known: -1, waitingForCollection: -1 };
+	const held = closureSurfaceOf(db.exportStore, fileId, db.revision.value);
 	if (held != null) return held;
-	const at: TaClosureSurface = { known: -1, waitingForCollection: -1 };
-	const seen = new HashSet<int32>();
-	const pending: int32[] = [fileId];
-	while (pending.length > 0) {
-		const id = pending.pop()!;
-		if (id < 0 || seen.has(id)) continue;
-		seen.add(id);
-		const stamp = surfaceStampOf(store, id);
-		if (writtenSinceCollected(store, id) && findModuleExports(db.exportRegistry, getFilePath(db.fileInput, id)) == null) {
-			if (stamp > at.waitingForCollection) at.waitingForCollection = stamp;
-		} else if (stamp > at.known) {
-			at.known = stamp;
+	fillClosureSurfacesByCycleGroup(db, fileId);
+	const filled = closureSurfaceOf(db.exportStore, fileId, db.revision.value);
+	if (filled == null) throw new Error(`internal: the import closure surface of ${getFilePath(db.fileInput, fileId)} was not filled`);
+	return filled;
+}
+
+interface TaClosureFrame {
+	id: int32;
+	next: int32;
+}
+
+function fillClosureSurfacesByCycleGroup(db: TransAmDb, rootId: int32): void {
+	const store = db.exportStore;
+	const revision = db.revision.value;
+	const order = new HashMap<int32, int32>();
+	const low = new HashMap<int32, int32>();
+	const open: int32[] = [];
+	const onOpen = new HashSet<int32>();
+	const work: TaClosureFrame[] = [];
+	const visit = (id: int32): void => {
+		order.set(id, order.size);
+		low.set(id, order.size - 1);
+		open.push(id);
+		onOpen.add(id);
+		work.push({ id: id, next: 0 });
+	};
+	visit(rootId);
+	while (work.length > 0) {
+		const frame = work[work.length - 1];
+		const imports = getDirectImports(db.moduleDeps, frame.id);
+		if (frame.next < imports.length) {
+			const next = imports[frame.next];
+			frame.next += 1;
+			if (next < 0 || closureSurfaceOf(store, next, revision) != null) continue;
+			const at = order.get(next);
+			if (at == null) visit(next);
+			else if (onOpen.has(next) && at < low.get(frame.id)!) low.set(frame.id, at);
+			continue;
 		}
-		for (const next of getDirectImports(db.moduleDeps, id)) pending.push(next);
+		work.pop();
+		const frameLow = low.get(frame.id)!;
+		if (work.length > 0) {
+			const parent = work[work.length - 1].id;
+			if (frameLow < low.get(parent)!) low.set(parent, frameLow);
+		}
+		if (frameLow != order.get(frame.id)!) continue;
+		const group: int32[] = [];
+		while (true) {
+			const id = open.pop()!;
+			onOpen.delete(id);
+			group.push(id);
+			if (id == frame.id) break;
+		}
+		const surface: TaClosureSurface = { known: -1, waitingForCollection: -1 };
+		for (const id of group) {
+			store.closureReads += 1;
+			const stamp = surfaceStampOf(store, id);
+			if (writtenSinceCollected(store, id) && findModuleExports(db.exportRegistry, getFilePath(db.fileInput, id)) == null) {
+				if (stamp > surface.waitingForCollection) surface.waitingForCollection = stamp;
+			} else if (stamp > surface.known) {
+				surface.known = stamp;
+			}
+			for (const imported of getDirectImports(db.moduleDeps, id)) {
+				const outside = imported >= 0 ? closureSurfaceOf(store, imported, revision) : null;
+				if (outside == null) continue;
+				if (outside.known > surface.known) surface.known = outside.known;
+				if (outside.waitingForCollection > surface.waitingForCollection) surface.waitingForCollection = outside.waitingForCollection;
+			}
+		}
+		for (const id of group) setClosureSurface(store, id, revision, surface);
 	}
-	setClosureSurface(store, fileId, db.revision.value, at);
-	return at;
 }
 
 function consumedChangedAt(db: TransAmDb, fileId: int32): int32 {
@@ -3807,6 +3862,32 @@ test "the first comment edit after a check of a module in an import cycle binds 
 		lines.push(`bound +${db.cache.bound - bound} collected +${db.cache.collected - collected}`);
 	}
 	assert lines.join(", ") == "bound +1 collected +1, bound +1 collected +1", lines.join(", ");
+}
+
+const WAITING_A = 'import { b } from "./b";\nexport function a(): int32 {\n\treturn 1;\n}\nconst x: int32 = b();\n';
+
+function waitingCycle(root: string): TransAmDb {
+	const db = createTransAmDb();
+	dbSetFileText(db, `${root}/z.ms`, 'import { a } from "./a";\nexport function z(): int32 {\n\treturn a();\n}\n');
+	dbSetFileText(db, `${root}/c.ms`, 'import { b } from "./b";\nexport function c(): int32 {\n\treturn 3;\n}\nexport function cb(): int32 {\n\treturn b();\n}\n');
+	dbSetFileText(db, `${root}/b.ms`, 'import { c } from "./c";\nimport { z } from "./z";\nexport function b(): int32 {\n\treturn c() + z();\n}\n');
+	dbSetFileText(db, `${root}/a.ms`, WAITING_A);
+	return db;
+}
+
+test "a comment edit of a module in an import cycle reads each module's surface once per surface stamp change to decide the cycle" {
+	const root = "/waitingCycle";
+	const db = waitingCycle(root);
+	assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+	const lines: string[] = [];
+	for (const note of ["one", "two"]) {
+		const reads = db.exportStore.closureReads;
+		const collected = db.cache.collected;
+		dbSetFileText(db, `${root}/a.ms`, WAITING_A + "/" + `/ ${note}\n`);
+		assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+		lines.push(`reads +${db.exportStore.closureReads - reads} collected +${db.cache.collected - collected}`);
+	}
+	assert lines.join(", ") == "reads +8 collected +1, reads +8 collected +1", `${lines.join(", ")}: the write and the collection of a move a stamp, so 8 reads for 4 modules`;
 }
 
 const CYCLE_HELPER = "import { thrice } from \"./deep\";\n\nexport function twice(n: int32): int32 { return n * 2; }\n\nexport function sixfold(n: int32): int32 { return thrice(twice(n)); }\n\nexport class Tag {\n\tlabel: string = \"tag\";\n}\n";

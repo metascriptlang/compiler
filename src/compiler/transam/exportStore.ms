@@ -14,6 +14,7 @@ export class TaExportStore {
 	writtenAt: HashMap<int32, int32>;
 	closure: HashMap<int32, TaClosureSurface>;
 	closureRevision: int32;
+	closureReads: int32;
 	consumed: HashMap<int32, HashSet<int32>>;
 	consumedFloor: HashMap<int32, int32>;
 	walked: int32[];
@@ -41,6 +42,7 @@ export function createExportStore(): TaExportStore {
 		writtenAt: new HashMap<int32, int32>(),
 		closure: new HashMap<int32, TaClosureSurface>(),
 		closureRevision: -1,
+		closureReads: 0,
 		consumed: new HashMap<int32, HashSet<int32>>(),
 		consumedFloor: new HashMap<int32, int32>(),
 		walked: [],
@@ -72,6 +74,7 @@ export function forgetPreviousExports(
 }
 
 export function forgetCollected(store: TaExportStore, fileId: int32): void {
+	noteEntryChanged(store, fileId);
 	store.collectedAt.delete(fileId);
 	store.collectedSeq.delete(fileId);
 	store.placeholders.delete(fileId);
@@ -90,6 +93,7 @@ export function markCollected(
 	revision: int32,
 	withPlaceholders: boolean,
 ): void {
+	noteEntryChanged(store, fileId);
 	store.collectedAt.set(fileId, revision);
 	store.clock += 1;
 	store.collectedSeq.set(fileId, store.clock);
@@ -137,8 +141,12 @@ export function recordSurfaceMoved(store: TaExportStore, fileId: int32, text: st
 		store.surfaceTexts.set(fileId, text);
 		store.surfaceAt.set(fileId, before == null && written != null ? written : store.clock);
 	}
-	if (surfaceStampOf(store, fileId) != was) store.closureRevision = -1;
+	if (written != null || surfaceStampOf(store, fileId) != was) store.closureRevision = -1;
 	return before != null && before != text;
+}
+
+export function noteEntryChanged(store: TaExportStore, fileId: int32): void {
+	if (store.writtenAt.has(fileId)) store.closureRevision = -1;
 }
 
 export function surfaceStampOf(store: TaExportStore, fileId: int32): int32 {
@@ -249,7 +257,7 @@ test "an equal implementation text keeps its revision while the file is unchange
 	assert recordImpl(store, 2, 3, "a", 9) == 3;
 }
 
-test "a closure surface is valid for the revision it was set at, until a surface stamp moves" {
+test "a closure surface is valid for the revision it was set at, until a surface stamp moves or a written module gains an entry or a surface" {
 	const store = createExportStore();
 	assert closureSurfaceOf(store, 1, 4) == null;
 	setClosureSurface(store, 1, 4, { known: 2, waitingForCollection: -1 });
@@ -259,6 +267,16 @@ test "a closure surface is valid for the revision it was set at, until a surface
 	assert closureSurfaceOf(store, 1, 5) == null;
 	recordSurfaceMoved(store, 7, "a");
 	assert closureSurfaceOf(store, 2, 5) == null;
+	noteWritten(store, 8);
+	setClosureSurface(store, 2, 5, { known: 3, waitingForCollection: -1 });
+	markCollected(store, 8, 5, true);
+	assert closureSurfaceOf(store, 2, 5) == null, "a written module's entry appeared and the memo still classed it as waiting";
+	setClosureSurface(store, 2, 5, { known: 3, waitingForCollection: -1 });
+	recordSurfaceMoved(store, 8, "b");
+	assert closureSurfaceOf(store, 2, 5) == null, "a written module's first surface kept its stamp and the memo still classed it as written";
+	setClosureSurface(store, 2, 5, { known: 3, waitingForCollection: -1 });
+	markCollected(store, 8, 5, false);
+	assert closureSurfaceOf(store, 2, 5)!.known == 3;
 }
 
 test "a first surface takes the revision of its write, a later one moves only when the text differs, and a written module stands at its write until collected" {
