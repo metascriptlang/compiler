@@ -2442,7 +2442,7 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		for (let j = i + 1; j < args.length && !keep && slots[i].length > 0 && !immutable; j += 1) {
 			if (args[j] != null) keep = evaluationMayWrite(w, args[j], reads, defs);
 		}
-		if (!keep && lends) noteHeldAcrossCallbacks(w, reads);
+		if (!keep && lends) noteHeldAcrossCallbacks(w, fieldReads[i].length > 0 ? reads.concat(fieldReads[i]) : reads);
 		flags[i] = keep || (holdsUnownedRead(args[i]) && unownedReadMayDie(w, call, args.slice(i + 1), args[i].nodeType, defs));
 	}
 	return flags;
