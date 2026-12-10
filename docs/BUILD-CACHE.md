@@ -399,7 +399,7 @@ both members, then restores its importer; C and JS bytes equal cold. Why keep el
 transitive: `checkedInputs` changes an external fold input through an otherwise serializable
 intermediate module. It restores no importer; an unsafe-homing mutant restores one and produces
 C different from cold. Artifact presence alone is not evidence of equal dependency results.
-The compile-time engine refusal is unchanged; this is not persisted fold/engine support.
+A check that ran a macro or a fold is stored like any other when it read no file, variable or process at compile time and called no host function outside the pure set: the expansion is in the stored tree and the bodies the run entered are recorded inputs (`segmentMacroExpansion`; the compiler's own check restored 496 modules, up from 490, and `MSC_IC_VERIFY=1` found 672 C units and 674 diagnostics equal a cold build, rtx 2026-12-10). One that reads a file, a variable, a define or a process, asks the clock, or mints constructor variants is still refused by name; no engine state is persisted.
 
 A capture window is not necessarily the owner of every routine it creates: collecting another
 member's exports within an import cycle can mint that member's enum stringifier. `enumInCycle`

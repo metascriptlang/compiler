@@ -10,6 +10,11 @@ let _processRuns = 0;
 const _boundRuns = new HashMap<string, string>();
 // A capture a compile-time call just ran, read back by a sink that meets its key for the first time.
 const _justRan = new HashMap<string, string>();
+let _recorded = 0;
+
+export function compileTimeReadCount(): int32 {
+	return _recorded;
+}
 
 export function installCompileTimeReadSink(sink: ((key: string, isValue: boolean) => void) | null): ((key: string, isValue: boolean) => void) | null {
 	const outer = _installed ? _sink : null;
@@ -19,18 +24,22 @@ export function installCompileTimeReadSink(sink: ((key: string, isValue: boolean
 }
 
 export function recordCompileTimeRead(path: string): void {
+	_recorded += 1;
 	if (_installed) _sink(path, false);
 }
 
 export function recordCompileTimeEnv(name: string): void {
+	_recorded += 1;
 	if (_installed) _sink(`env:${name}`, true);
 }
 
 export function recordCompileTimeDefine(name: string): void {
+	_recorded += 1;
 	if (_installed) _sink(`define:${name}`, true);
 }
 
 export function recordCompileTimeProcess(): void {
+	_recorded += 1;
 	if (_installed) _sink("process", true);
 }
 
@@ -39,6 +48,7 @@ export function recordCompileTimeProcess(): void {
 export function runCompileTimeCapture(key: string, run: () => string): string {
 	const bound = _boundRuns.get(key);
 	_boundRuns.delete(key);
+	_recorded += 1;
 	const value = bound != null ? bound : run();
 	_justRan.set(key, value);
 	if (_installed) _sink(key, true);

@@ -220,6 +220,16 @@ export function lookupHost(name: string): HostEntry | null {
 	return lookupHostIn(_activeRoutines, name);
 }
 
+let _unrecordedHostCalls: int32 = 0;
+
+export function unrecordedHostCallCount(): int32 {
+	return _unrecordedHostCalls;
+}
+
+export function noteComptimeHostCall(entry: HostEntry): void {
+	if (entry.capability != HostCapability.Pure) _unrecordedHostCalls += 1;
+}
+
 export function hostEntryAllowedInRestrictedMode(entry: HostEntry): boolean {
 	return entry.capability == HostCapability.Pure || entry.capability == HostCapability.FileRead;
 }

@@ -12,7 +12,7 @@ import {
 	putExtensionMethods, putModuleExports, putModuleRecord, putContext,
 	miss, row, close, getI32, getCount, getBool, getText, getTexts, getIntList, getSym, getType, getTypes, getNode, extAt, identAt,
 	readExtensionMethods, readModuleExports, readModuleRecord, readContext,
-	engineMark, publishRows, checkedRowPayload,
+	publishRows, checkedRowPayload,
 } from "./stdUnit";
 import { CheckerContext, ModuleExports, ExtensionRegistry, createContextWithCache, registerExtension, updateModuleExports, dispatchRecordMethod, startDispatchCapture, endDispatchCapture, moduleItemId, moduleItemPaths, errorCount, defaultCheckedAtDeclaration, DefaultsRows, DefaultsMark, defaultsMark, defaultsFrom, replayDefaults, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts } from "./context";
 import { routineFlagMark, routineFlagKeysFrom, prewarmRoutineFlags, forgetImmutableModuleConst } from "./symbol";
@@ -32,6 +32,8 @@ import { globalCacheRoot } from "../utils/cachePaths";
 import { markUsed, nowSeconds } from "../utils/stampDirs";
 import { readFile } from "std/fs";
 import { env } from "std/process";
+import { compileTimeReadCount } from "../compiler/meta/compileTimeReads";
+import { unrecordedHostCallCount } from "../raiser/hostRegistry";
 
 export class SegmentGroups {
 	members: string[][] = [];
@@ -180,7 +182,7 @@ export function segmentCheckOrder(graph: ModuleGraph, groups: SegmentGroups): st
 const TABLES_NO_SEGMENT_CARRIES: readonly string[] = [
 	"an instance hook or its mark",
 	"link flags", "a well-known type",
-	"C tags", "the compile-time engine", "files read at compile time", "local generics", "forward type tables",
+	"C tags", "a compile-time read or a host call with no recorded input", "files read at compile time", "local generics", "forward type tables",
 	"constructor variants",
 ];
 
@@ -199,7 +201,7 @@ export function tableMarks(db: TransAmDb): string[] {
 	return [
 		`${hookChangeMark()}`,
 		`${linkFlags().size + linkObjects().size}`, `${wellKnownShape()}`,
-		`${db.exportRegistry.cTags.size}`, engineMark(), `${db.externalReads.paths.length}`, `${localGenericCount()}`, `${forwardTablesPending()}`,
+		`${db.exportRegistry.cTags.size}`, `${compileTimeReadCount()}/${unrecordedHostCallCount()}`, `${db.externalReads.paths.length}`, `${localGenericCount()}`, `${forwardTablesPending()}`,
 		`${ctorVariantRoutines().length}`,
 	];
 }
