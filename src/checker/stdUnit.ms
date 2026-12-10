@@ -55,7 +55,7 @@ import { Scope, SymbolTable, ScopeKind, decodedRoutineFlagKeys, prewarmRoutineFl
 import { IdentCache, getIdentId, identName } from "./idents";
 import { InitTracker } from "./initTracker";
 import { AffineTracker } from "./spawnAffinity";
-import { TargetInfo, wellKnownTypes, maybeCacheSize, maybeCacheKeys, maybeCacheTypes, replayMaybeCache, duVariantsSinceReset, duVariantsFrom, replayDuVariants, HeldBeyondRows, heldBeyondRows, replayHeldBeyond } from "./types";
+import { TargetInfo, internSharedWrappers, sharedWrapperSlot, internedWrapper, wellKnownTypes, maybeCacheSize, maybeCacheKeys, maybeCacheTypes, replayMaybeCache, duVariantsSinceReset, duVariantsFrom, replayDuVariants, HeldBeyondRows, heldBeyondRows, replayHeldBeyond } from "./types";
 import { ctorVariantRoutines, ctorVariantDecl, replayCtorVariant } from "./ctorRoutine";
 import { InstanceHookRows, instanceHookRows, replayInstanceHooks, registeredModuleCount, localGenericCount } from "./instantiate";
 import { effectsCheckedModules, effectsAtRestAfter, restoreEffectsAfterPrelude } from "./effects";
@@ -814,6 +814,18 @@ function putUnit(o: UnitOut, u: StdUnitInput): void {
 }
 
 function putGlobals(o: UnitOut, u: StdUnitInput): void {
+	const shared: Unowned<Type>[] = [];
+	const slots: int32[] = [];
+	if (o.emitting) for (const t of o.w.types) {
+		const slot = sharedWrapperSlot(t);
+		if (slot < 0) continue;
+		shared.push(t);
+		slots.push(slot);
+	}
+	o.begin("=");
+	o.putIntList(slots);
+	o.putTypes(shared);
+	o.end();
 	o.begin("w");
 	o.putTexts(u.base.table.identCache.names);
 	o.end();
@@ -1797,6 +1809,9 @@ export class StdUnitLoaded {
 	maybeKeys: string[] = [];
 	maybeTypes: Type[] = [];
 	duVariants: Type[] = [];
+	sharedWrappers: Type[] = [];
+	sharedWrapperSlots: int32[] = [];
+	sharedWrapperRows: int32[] = [];
 	ctorVariants: Symbol[] = [];
 	ctorVariantDecls: Node[] = [];
 	defaults: DefaultsRows = new DefaultsRows();
@@ -2674,6 +2689,40 @@ function readInstCache(u: UnitIn, headTag: string, rowTag: string, cache: HashMa
 	}
 }
 
+// A wrapper the checker interned before the unit was read is the one the unit's shared wrapper of the same inner type stands for, as a cold check of the std modules would have used it; the row is read into a shell no one names.
+function adoptInternedWrappers(u: UnitIn, out: StdUnitLoaded): void {
+	const types = u.objs.types;
+	const slots = out.sharedWrapperSlots;
+	const rows = out.sharedWrapperRows;
+	if (slots.length != rows.length) {
+		u.miss("the shared wrappers do not pair with their slots");
+		return;
+	}
+	let moved = true;
+	while (moved) {
+		moved = false;
+		for (let k = 0; k < rows.length; k += 1) {
+			const i = rows[k];
+			if (i < 0 || i >= u.objs.typeReturnIdx.length) {
+				u.miss(`shared wrapper ${i} is outside the unit`);
+				return;
+			}
+			if (u.objs.shellOfType.has(types[i])) continue;
+			const r = u.objs.typeReturnIdx[i];
+			if (r < 0 || r >= types.length) {
+				u.miss(`shared wrapper ${i} wraps no type of the unit`);
+				return;
+			}
+			const held = internedWrapper(slots[k], types[r]);
+			if (held == null || held == types[i]) continue;
+			u.objs.shellOfType.set(held, types[i]);
+			types[i] = held;
+			moved = true;
+		}
+	}
+	for (const i of rows) out.sharedWrappers.push(types[i]);
+}
+
 function decodeUnit(u: UnitIn, db: TransAmDb, graph: ModuleGraph): StdUnitLoaded {
 	const out = new StdUnitLoaded();
 	const phases = env.get("MSC_STD_UNIT_PHASES") != "";
@@ -2686,6 +2735,15 @@ function decodeUnit(u: UnitIn, db: TransAmDb, graph: ModuleGraph): StdUnitLoaded
 		}
 		tag = u.rd.startRow();
 	}
+	u.peeked = tag;
+	if (u.row("=")) {
+		out.sharedWrapperSlots = u.getIntList();
+		out.sharedWrapperRows = u.getIntList();
+		u.close();
+	}
+	tag = u.rd.startRow();
+	if (u.problem != "") return out;
+	adoptInternedWrappers(u, out);
 	const pos = u.rd.pos;
 	const last = u.rd.last;
 	const t1 = performance.now();
@@ -2693,6 +2751,7 @@ function decodeUnit(u: UnitIn, db: TransAmDb, graph: ModuleGraph): StdUnitLoaded
 		u.miss("the object rows do not link");
 		return out;
 	}
+	internSharedWrappers(out.sharedWrapperSlots, out.sharedWrappers);
 	if (phases) console.log(`    stdUnit phases: rows=${t1 - t0}ms link=${performance.now() - t1}ms T=${u.objs.types.length} N=${u.objs.nodes.length} S=${u.objs.syms.length}`);
 	u.rd.pos = pos;
 	u.rd.last = last;
