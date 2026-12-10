@@ -439,9 +439,17 @@ function treeLines(tree: Node, emit: (line: string) => void): void {
 		typeKeys.set(t, key);
 		return key;
 	};
-	const symKeyOf = (sym: Symbol | null): string => sym != null && !hasSymbolKey(sym) ? localKeyText(sym, typeKeyOf(sym.symbolType)) : lowerSymKey(sym);
+	const localKeys = new HashMap<Symbol, string>();
+	const symKeyOf = (sym: Symbol | null): string => {
+		if (sym == null || hasSymbolKey(sym)) return lowerSymKey(sym);
+		const known = localKeys.get(sym);
+		if (known != null) return known;
+		const key = localKeyText(sym, typeKeyOf(sym.symbolType));
+		localKeys.set(sym, key);
+		return key;
+	};
 	const step = (n: Node): void => {
-		emit(`${n.kind as number}|${n.flags.toItems().join(",")}|${symKeyOf(n.resolvedSym)}|${typeKeyOf(n.nodeType)}`);
+		emit(`${n.kind as number}|${n.flags as uint64}|${symKeyOf(n.resolvedSym)}|${typeKeyOf(n.nodeType)}`);
 		if (n.paramSyms != null) for (const p of n.paramSyms) emit(symKeyOf(p));
 		forEachChild(n, step);
 	};
