@@ -3,7 +3,7 @@
 // @stdout: field:k:3:z
 // @stdout: length:value: expected 2 elements, got 1; field '[0]': expected string, got null; field '[1]': expected int, got null
 // @stdout: kind:field '[0]': expected string, got int; field '[1]': expected int, got string
-// @stdout: root:expected array at top level, got object
+// @stdout: root:expected array at top level, got object; field '[0]': expected string, got null; field '[1]': expected int, got null
 // @stdout: nested-length:field '[1]': expected 2 elements, got 3; field '[1][0]': expected int, got null; field '[1][1]': expected boolean, got null
 // @stdout: object-root:expected object at top level, got array
 // note: a tuple decodes from a JSON array element by element through the strict macro, a nested tuple and a tuple struct

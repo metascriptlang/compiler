@@ -153,7 +153,7 @@ export function reqTuple(this v: JsonValue, path: string, minSize: int32, size: 
 		errs.push(label + ": expected " + expected + " elements, got " + v.items.length.toString());
 		return jsonNull();
 	}
-	errs.push(label + ": expected array, got " + (v == null ? "null" : kindName(v.kind)));
+	pushKindErr(errs, path, "", "array", v);
 	return jsonNull();
 }
 
