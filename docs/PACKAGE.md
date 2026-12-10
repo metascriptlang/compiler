@@ -1131,10 +1131,14 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   graph    crypto 0m54s · 0 red · 680/680, 6/6 cells   GREEN 2m45s
   ```
 
-  The build lane through the graph is `msc`, `stage2` and `stage3` linked as the gate's candidate
-  is (`-DcandidateLto=1`: the mode's default LTO, where the edit loop's `msc` links without) and a
-  `build` node that compares them byte for byte, prints the fixed point and hands `stage2` out,
-  which `gate.sh` copies to `out/gate/msc`; the emit rc scan stays `gate.sh`'s. The direct lane
+  The build lane through the graph is `msc` and `stage2` linked as the gate's candidate is
+  (`-DcandidateLto=1`: the mode's default LTO, where the edit loop's `msc` links without) and a
+  `build` node that compares them byte for byte. Equal, it prints the fixed point and hands
+  `stage2` out; different, it builds the third generation itself into `out/stage3`, with the argv
+  the graph gives `stage2`'s own build (`nextGeneration`, `tools/build/compiler.ms`), and compares
+  that with `stage2`. `gate.sh` copies the candidate to `out/gate/msc`; the emit rc scan stays
+  `gate.sh`'s. Until 2026-12-10 the node listed `stage3` as an input and the graph built it in
+  every gate, which the measurements below were taken with. The direct lane
   accepts generations whose link inputs are equal when their bytes differ; the 54 build logs of
   the queue's gates of 2026-11-14 to 17 all ended byte-identical (35 at gen2, 18 at gen3, one
   killed build). Two fresh checkouts of `95f43323b5` on rtx at once, 2026-11-18, `--lanes
@@ -1148,6 +1152,22 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   The two candidates are 24166440 and 24166216 bytes and were not compared further. Not run: a
   fixed point that fails, a generation that does not build, and the emit rc scan after a graph
   build (no path asked for it); `tools/gateBuildReuseTest.sh` covers the direct lane only.
+
+  What the third generation cost a gate that did not need it: 362 of the 483 build logs of the
+  queue's gates of 2026-11-26 to 12-10 ended `gen2 = gen1`. Tree `bb5853fa09dd`, rtx at load 3 to
+  6, 2026-12-10, `msc build --summary=all -Dlanes=build -DcandidateLto=1 lanes` with `stage3`
+  still an input: `msc success 1m`, `stage2 success 1m`, `stage3 success 52s`; the published
+  candidate then rebuilt the same source in 52 s with every object cached (`link restored`) and
+  gave the same bytes. The same command with the check building it, m1m at load 20: `msc success
+  2m`, `stage2 success 2m`, no `stage3` node, `lane build success 1m` (`SECS=74`, the nested
+  build), `gate: self-host gen3 = gen2 (byte-identical fixed point)`, `out/stage3` equal to
+  `out/stage2`. Rejected: keying an executable without its node name, so that `stage3` would hit
+  `stage2`'s stored output (a hit restores a file named after the node that stored it, and the
+  name is in the key of the build system the graph follows); and a second request from the gate's
+  driver when the log says gen2 differs (there are two drivers, `tools/gate.sh` and
+  `tools/gate/drive.ms`, which `tools/gateTest.ms` holds to each other). Not run: the nested
+  build on Windows, and a real lane that ends `gen2 = gen1` after the change (a fixture pins that
+  no third build runs, `tools/build/graphTest.ms`).
 
   Under `--release` the crypto node takes `-DcryptoSlow=1`, the suite's `--slow`: with it and
   `-DlaneLimit=20` the log opens `suite: … 11 cells` (6 without). Run to their end on rtx,
