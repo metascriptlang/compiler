@@ -462,6 +462,11 @@ export function nextTimerDelayMs(interp: Interpreter): number {
 	return run == null || run.vm == null ? -1 : vmNextTimerDelayMs(run.vm!);
 }
 
+export function pendingHostPromises(interp: Interpreter): number {
+	const run = interp.run;
+	return run == null || run.vm == null ? 0 : run.vm!.sched.hostHeld.length;
+}
+
 // `signature` is the extern's type as a loaded program records it, `(int32, string) => int32`; a loaded program refuses a routine whose signature differs or was not declared.
 export function implementRoutine(nativeName: string, impl: RaiserHostFn, signature: string = ""): void {
 	registerHostFn(nativeName, raisingFromHost(impl), HostCapability.Unsafe, signature);
