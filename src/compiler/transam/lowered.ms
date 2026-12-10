@@ -1959,7 +1959,7 @@ function keepWrappersOfOtherObjects(types: Type[], objs: RowReader, at: int32[],
 	}
 }
 
-// A routine type read under its symbol's key is the one object the checker made for that symbol: a unit whose row names other objects for its parts links that row into the row's own shell, and the object keeps the parts it holds.
+// A routine type read under its symbol's key is the one object the checker made for that symbol: a unit whose row names other objects for its parts links that row into the row's own shell, and the object takes from it only the parts whose content differs (`takeChangedParts`), since a pass lowering the symbol's module rewrites them in a cold build.
 function keepKeyedRoutineTypes(types: Type[], objs: RowReader, at: int32[], shells: Type[], kept: HashSet<Type>, flowOf: string): void {
 	for (let k = 0; k < at.length; k += 1) {
 		const live = types[at[k]];
@@ -1968,6 +1968,32 @@ function keepKeyedRoutineTypes(types: Type[], objs: RowReader, at: int32[], shel
 		kept.add(live);
 		flowTally(`${flowOf}.keyedRoutine.kept`, 1);
 	}
+}
+
+// The object keeps each part of the same content as the unit's, so one build holds one object per content, and takes the unit's part where a pass rewrote it, as the cold build holds it.
+function takeChangedParts(live: Type, shell: Type): void {
+	const pick = (own: Type | null, read: Type | null): Type | null => own != null && read != null && own != read && claimedTypeIdentity(own) == claimedTypeIdentity(read) ? own : read;
+	const children = live.typeChildren;
+	const held = live.heldFields;
+	const typeReturn = live.typeReturn;
+	const typeExtra = live.typeExtra;
+	const readonlyView = live.readonlyView;
+	const mutableView = live.mutableView;
+	const typeParamDefault = live.typeParamDefault;
+	const typeInst = live.typeInst;
+	const ownedType = live.ownedType;
+	const plainType = live.plainType;
+	copyLinkedType(live, shell);
+	if (children.length == live.typeChildren.length) for (let j = 0; j < children.length; j += 1) live.typeChildren[j] = pick(children[j], live.typeChildren[j])!;
+	if (held != null && live.heldFields != null && held.length == live.heldFields.length) for (let j = 0; j < held.length; j += 1) live.heldFields[j] = pick(held[j], live.heldFields[j])!;
+	live.typeReturn = pick(typeReturn, live.typeReturn);
+	live.typeExtra = pick(typeExtra, live.typeExtra);
+	live.readonlyView = pick(readonlyView, live.readonlyView);
+	live.mutableView = pick(mutableView, live.mutableView);
+	live.typeParamDefault = pick(typeParamDefault, live.typeParamDefault);
+	live.typeInst = pick(typeInst, live.typeInst);
+	live.ownedType = pick(ownedType, live.ownedType);
+	live.plainType = pick(plainType, live.plainType);
 }
 
 function declaresRoutineOrType(kind: NodeKind): boolean {
@@ -2031,7 +2057,8 @@ function applyUnit(p: OpenUnit): void {
 		live.typeNames = shell.typeNames;
 		live.optionalFields = shell.optionalFields;
 		live.readonlyFields = shell.readonlyFields;
-		if (u.objs.shellOfType.has(live) && !p.keptTypes.has(live)) copyLinkedType(live, shell);
+		if (p.keptTypes.has(live)) takeChangedParts(live, u.objs.shellOfType.get(live)!);
+		else if (u.objs.shellOfType.has(live)) copyLinkedType(live, shell);
 	}
 	const adopted = new HashSet<int32>();
 	for (const i of p.adoptSym) adopted.add(i);
