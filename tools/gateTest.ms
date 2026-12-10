@@ -451,7 +451,7 @@ const jobsByMs: string[] = [];
 for (const shards of [3, 1]) for (const job of testJobs(shards)) jobsByMs.push(`${job.file} ${job.shard} ${testNode(job.file, job.shard)} o/${partName("tests", job)}`);
 jobsByMs.push(`${testNode("src/index.ms", "-")} o/${partName("suite", { file: "src/index.ms", shard: "-" })}`);
 record("the tiers, their shards, their nodes and their part files are those of tools/gate.sh",
-	"19 rows|the same rows", `${jobsBySh.length - 1} rows|${firstDifference(jobsBySh, jobsByMs.concat([""]))}`);
+	"23 rows|the same rows", `${jobsBySh.length - 1} rows|${firstDifference(jobsBySh, jobsByMs.concat([""]))}`);
 
 const nodeLogs = `${root}/nodelogs`;
 put(`${nodeLogs}/guard.0.log`, "ok a\n\nSECS=3\nRC=0\nEND\n");
