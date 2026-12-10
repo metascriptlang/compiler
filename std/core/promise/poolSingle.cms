@@ -1,0 +1,32 @@
+// The pool names of the single-threaded targets, --os=wasm and --os=emcc: no worker thread exists, so a
+// spawn runs on the spawning thread and its future is complete before anything awaits it. The names are
+// the ones runtime/promise/pool.h declares and the kept C and emitted code call.
+when (wasm || emcc) {
+	@include("runtime/promise/thread.h");
+	@include("runtime/promise/poolLayout.h");
+	extern struct SpawnCtx from "msSpawnCtx" {}
+	extern struct TaskFrame from "msTaskFrame" {}
+	extern function msSpawnWorkerRun(ctx: Ptr<SpawnCtx>): void;
+
+	@exportName("msIsPoolWorker") @threadLocal let isPoolWorker: boolean;
+	@exportName("msPoolWorkerSchedId") @threadLocal let poolWorkerSchedId: int32;
+
+	@exportName("msPoolSubmit") function poolSubmit(ctx: Ptr<SpawnCtx>): void { msSpawnWorkerRun(ctx); }
+	@exportName("msPoolRunEdge") function poolRunEdge(awaited: Readonly<Ptr<void>>, follow: boolean, descend: boolean): boolean { return false; }
+	@exportName("msPoolCompensate") function poolCompensate(awaited: Readonly<Ptr<void>>, wait: cstring): boolean { return false; }
+	@exportName("msPoolCompensateEnd") function poolCompensateEnd(): void {}
+	@exportName("msPoolFrameSwap") function frameSwap(frame: Readonly<Ptr<TaskFrame>> | null): Readonly<Ptr<TaskFrame>> | null { return null; }
+	@exportName("msPoolRunningPeek") function runningPeek(): int32 { return 0; }
+	@exportName("msPoolSparesPeek") function sparesPeek(): int32 { return 0; }
+	@exportName("msPoolUnwound") function poolUnwound(running: int32, spares: int32, error: Ptr<void>): void {}
+	@exportName("msFutureEdgeAll") function futureEdgeAll(result: Ptr<void>, inputs: Ptr<Ptr<void>>, count: int32): void {}
+	@exportName("msFutureEdgeSettle") function futureEdgeSettle(result: Ptr<void>, index: int32): void {}
+	@exportName("msFutureEdgeAwait") function futureEdgeAwait(retFut: Ptr<void>, awaited: Ptr<void>): void {}
+	@exportName("msFutureWaitsOn") function futureWaitsOn(awaited: Readonly<Ptr<void>>, target: Readonly<Ptr<void>> | null): boolean { return target == awaited; }
+	@exportName("msPoolBusyDec") function busyDec(): boolean { return false; }
+	@exportName("msPoolBusyInc") function busyInc(): void {}
+	@exportName("msPoolPendingPeek") function pendingPeek(): int32 { return 0; }
+	@exportName("msPoolThreadPeek") function threadPeek(): int32 { return 0; }
+	@exportName("msPoolSetWorkerCount") function setWorkerCount(count: int32): boolean { return false; }
+	@exportName("msPoolPendingAdd") function pendingAdd(delta: int32): void {}
+}

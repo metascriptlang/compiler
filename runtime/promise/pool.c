@@ -1,34 +1,4 @@
-#if defined(MSOS_WASM) || defined(MSOS_EMCC)
-#include "runtime/core/system.h"
-#include "runtime/core/errorf.h"
-#include "runtime/promise/pool.h"
-
-/* No worker thread exists on this target: every spawn runs on the spawning thread, so its
- * future is complete before anything awaits it and nothing ever helps or waits on a pool. */
-_Thread_local bool msIsPoolWorker = false;
-_Thread_local int msPoolWorkerSchedId = 0;
-MS_TLS_PUBLISH(msIsPoolWorker)
-
-void msPoolSubmit(struct msSpawnCtx* ctx) { msSpawnWorkerRun(ctx); }
-bool msPoolRunEdge(const void* awaited, bool follow, bool descend) { (void)awaited; (void)follow; (void)descend; return false; }
-bool msPoolCompensate(const void* awaited, const char* wait) { (void)awaited; (void)wait; return false; }
-void msPoolCompensateEnd(void) {}
-const msTaskFrame* msPoolFrameSwap(const msTaskFrame* frame) { (void)frame; return NULL; }
-int32_t msPoolRunningPeek(void) { return 0; }
-int32_t msPoolSparesPeek(void) { return 0; }
-void msPoolUnwound(int32_t running, int32_t spares, void* error) { (void)running; (void)spares; (void)error; }
-void msFutureEdgeAll(void* result, void** inputs, int32_t count) { (void)result; (void)inputs; (void)count; }
-void msFutureEdgeSettle(void* result, int32_t index) { (void)result; (void)index; }
-void msFutureEdgeAwait(void* retFut, void* awaited) { (void)retFut; (void)awaited; }
-bool msFutureWaitsOn(const void* awaited, const void* target) { return target == awaited; }
-bool msPoolBusyDec(void) { return false; }
-void msPoolBusyInc(void) {}
-int32_t msPoolPendingPeek(void) { return 0; }
-int32_t msPoolThreadPeek(void) { return 0; }
-bool msPoolSetWorkerCount(int32_t count) { (void)count; return false; }
-void msPoolPendingAdd(int32_t delta) { (void)delta; }
-
-#elif !defined(MSOS_BARE)
+#if !defined(MSOS_BARE) && !defined(MSOS_WASM) && !defined(MSOS_EMCC)
 /*
  * What the thread pool keeps in C (the pool itself is std/core/promise/pool.cms): the thread-local
  * slots the emitted C and kept C name, msPoolRunQueued (it publishes the address of a stack frame in
@@ -122,4 +92,4 @@ void msThreadExitArm(void* armed) {
 }
 #endif
 
-#endif /* MSOS_WASM || MSOS_EMCC, else !MSOS_BARE */
+#endif

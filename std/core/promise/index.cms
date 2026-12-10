@@ -4,6 +4,7 @@ import "./future";
 import { lockedHeldHere, lockedAcquire, lockedRelease } from "./locked";
 when (wasm || emcc) {
 	import "./dispatchWasm";
+	import "./poolSingle";
 }
 when (!manual && !bare && !solana && !wasm && !emcc) {
 	import "../actor/place";
