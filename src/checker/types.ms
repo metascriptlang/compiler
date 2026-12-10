@@ -2458,10 +2458,10 @@ export function boxedReferenceRefusal(instance: string, binding: string, pointee
 // allocation: atomic-rc header + inline ticket lock + typed payload, so the
 // handle IS an atomic Ref and every mechanism Arc already drives (atomic
 // incref/decref in classify, the boundary incref at the msgSetter, the
-// write-block) applies unchanged. The pointee is a generated struct whose two
-// leading int32 fields ARE the ticket lock: they sit at offset 0, so the
-// runtime's acquire/release cast the handle straight to msTicketLock* and need
-// no knowledge of T. The payload is reached only through the load/store
+// write-block) applies unchanged. The pointee is a generated struct whose three
+// leading fields (two int32 tickets and an int64 holder) ARE the ticket lock: they
+// sit at offset 0, so std/core/promise/locked.cms casts the handle straight to its
+// TicketLock and needs no knowledge of T. The payload is reached only through the load/store
 // intercepts, which read the field offset off this same struct.
 export function lockedCellName(payload: Type | null): string {
 	return "msLockedCell_" + _stdHashToBase36(payload != null ? typeKey(payload) : "void");

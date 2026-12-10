@@ -164,6 +164,7 @@ import "./testsIsolated";
 import "./raiserRunFailures";
 import "./macFsWatchInStd";
 import "./dispatchLoopIsStd";
+import "./lockIsStd";
 import "./asyncStepIsStd";
 import "./asyncWatchIsStd";
 import "./actorMessageIsStd";

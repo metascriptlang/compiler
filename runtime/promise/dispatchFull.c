@@ -13,7 +13,6 @@
 #endif
 #include "dispatch.h"
 #include "pool.h"
-#include "locked.h"  /* msTicketLock — the runtime's one lock primitive (Amendment E) */
 #include <stdlib.h>
 #include <string.h>
 #include <stddef.h>

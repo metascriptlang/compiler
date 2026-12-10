@@ -10,7 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include "runtime/core/system.h"
-#include "runtime/promise/locked.h"
 
 #define MS_PTR sizeof(void*)
 #define MS_UP(x) (((x) + MS_PTR - 1) / MS_PTR * MS_PTR)

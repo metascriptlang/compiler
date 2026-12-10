@@ -170,7 +170,7 @@ static void msFutexResolve(void) {
 		while (msFutexFnState == 1) msCpuRelax();
 	}
 }
-void msFutexWait(int* addr, int expected) {
+void msFutexWait(void* addr, int expected) {
 	msFutexResolve();
 	if (msWaitOnAddressP != NULL) {
 		int cmp = expected;
@@ -178,21 +178,19 @@ void msFutexWait(int* addr, int expected) {
 	} else {
 		/* No WaitOnAddress on this OS: keep polling like the pre-Tier-1 spin
 	   * path. The acquire load pairs with the release store in
-	   * msTicketLockRelease, so we never sleep past our turn. */
-		while (msAtomicLoad(addr) == expected) msCpuRelax();
+	   * ticketRelease (std/core/promise/locked.cms), so we never sleep past our turn. */
+		while (msAtomicLoad((int*)addr) == expected) msCpuRelax();
 	}
 }
-void msFutexWakeAll(int* addr) {
+void msFutexWakeAll(void* addr) {
 	if (msWakeByAddressAllP != NULL) msWakeByAddressAllP((void*)addr);
 }
-void msFutexWaitUs(int* addr, int expected, uint32_t us) {
+void msFutexWaitUs(void* addr, int expected, uint32_t us) {
 	msFutexResolve();
 	int cmp = expected;
 	if (msWaitOnAddressP != NULL) msWaitOnAddressP((volatile void*)addr, &cmp, sizeof(int), (DWORD)((us + 999u) / 1000u));
 	else msCpuRelax();
 }
-
-int64_t msLockedSelf(void) { return (int64_t)GetCurrentThreadId(); }
 #endif
 
 int32_t msModuleEvalDepth = 0;

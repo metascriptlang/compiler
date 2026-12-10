@@ -25,8 +25,8 @@ for (const wanted of [
 	"_setmode(_fileno(stdin), _O_BINARY);",
 	"_setmode(_fileno(stdout), _O_BINARY);",
 	"_setmode(_fileno(stderr), _O_BINARY);",
-	"msLockedAcquire(",
-	"msLockedRelease(",
+	"lockedAcquire_",
+	"lockedRelease_",
 ]) {
 	if (!c.includes(wanted)) throw new Error(`console module C lacks ${wanted}`);
 }

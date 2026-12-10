@@ -11,19 +11,17 @@ when (!manual && !solana) {
 
 	when (windows) {
 		@include("windows.h");
+		import { lockedAcquire, lockedRelease } from "../promise/locked";
 		@include("io.h");
 		@include("fcntl.h");
-		@include("runtime/promise/locked.h");
 		extern const stdin: Ptr<FILE>;
 		extern const _O_BINARY: int32;
-		extern function msLockedAcquire<T>(cell: Locked<T>): void;
-		extern function msLockedRelease<T>(cell: Locked<T>): void;
 		extern function _setmode(descriptor: int32, mode: int32): int32;
 		extern function _fileno(file: Ptr<FILE>): int32;
 
 		const lineGate: Locked<int32> = new Locked<int32>(0);
-		@inline function lockLine(file: Ptr<FILE>): void { msLockedAcquire(lineGate); }
-		@inline function unlockLine(file: Ptr<FILE>): void { msLockedRelease(lineGate); }
+		@inline function lockLine(file: Ptr<FILE>): void { lockedAcquire(lineGate); }
+		@inline function unlockLine(file: Ptr<FILE>): void { lockedRelease(lineGate); }
 
 		_setmode(_fileno(stdin), _O_BINARY);
 		_setmode(_fileno(stdout), _O_BINARY);

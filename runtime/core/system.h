@@ -354,13 +354,6 @@ static inline msString msUnboxString(void* p) {
     return v;
 }
 
-/* ===== Locked<T> stubs (--mm=manual has no threading: the lock is a no-op) =====
- * The cell itself is an ordinary allocation whose payload the backend reaches
- * through the generated struct's field, so only the lock ops need stubbing. */
-static inline bool  msLockedHeldHere(void* cell)             { return ((int64_t*)cell)[1] != 0; }
-static inline void  msLockedAcquire(void* cell)              { ((int64_t*)cell)[1] = 1; }
-static inline void  msLockedRelease(void* cell)              { ((int64_t*)cell)[1] = 0; }
-
 /* ===== Async stubs ===== */
 #define MS_FUTURE_H
 #define MS_DISPATCH_H

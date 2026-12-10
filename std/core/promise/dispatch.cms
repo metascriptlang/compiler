@@ -4,6 +4,7 @@ when (!wasm && !emcc) {
 	@include("runtime/promise/dispatchMs.h");
 	import { Atomic, MemoryOrder } from "../../atomic";
 	import { workerIoStarted, workerIoDone } from "./loop";
+	import { TicketLock, newTicketLock, ticketAcquire, ticketRelease } from "./locked";
 
 	extern type AtomicBool: uint8 from "_Atomic bool";
 	extern type AtomicPtr: uint64 from "void* _Atomic";
@@ -311,7 +312,6 @@ when (!wasm && !emcc) {
 
 	extern struct AwaitGroup from "msAwaitGroup" {}
 	extern struct FutureVoid from "msFuture_void" {}
-	extern struct TicketLock from "msTicketLock" { nextTicket: int32; nowServing: int32; holder: int64; }
 
 	extern struct Timer from "msTimer" {
 		finishAtMs: int64;
@@ -333,8 +333,6 @@ when (!wasm && !emcc) {
 
 	extern function atomic_store_bool(ref location: AtomicBool, value: uint8, order: int32): void from "atomic_store_explicit";
 
-	extern function msTicketLockAcquire(ref lock: TicketLock): void;
-	extern function msTicketLockRelease(ref lock: TicketLock): void;
 	extern function msRealloc(old: Ptr<void> | null, oldSize: uint64, newSize: uint64): Ptr<void>;
 	extern function msIncRef(p: Ptr<void>): void;
 	extern function msFutureCreate(): Ptr<void>;
@@ -360,17 +358,17 @@ when (!wasm && !emcc) {
 	extern function msTimerStampActorClosure(cb: Closure, id: int64, periodic: boolean): Closure;
 	@threadLocal extern let msCurrentActor: Ptr<void> | null;
 
-	let timerLock: TicketLock;
+	let timerLock: TicketLock = newTicketLock();
 	let mainTimers: TimerHeap;
 	let timerSeq = Atomic.create<int64>(0);
 
 	@inline
 	@checks(false)
-	function lockTimers(): void { msTicketLockAcquire(timerLock); }
+	function lockTimers(): void { ticketAcquire(timerLock); }
 
 	@inline
 	@checks(false)
-	function unlockTimers(): void { msTicketLockRelease(timerLock); }
+	function unlockTimers(): void { ticketRelease(timerLock); }
 
 	@inline
 	@checks(false)

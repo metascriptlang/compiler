@@ -1,7 +1,7 @@
 @include("runtime/promise/moduleEvalMs.h");
 
-extern function msLockedAcquire<T>(cell: Locked<T>): void;
-extern function msLockedRelease<T>(cell: Locked<T>): void;
+import { lockedAcquire, lockedRelease } from "./locked";
+
 extern function msModuleIndexOf(base: Ptr<void>, record: Ptr<void>): int32;
 extern function msModuleStringText(name: string): Readonly<Ptr<void>>;
 extern function msModuleStringLen(name: string): int64;
@@ -407,12 +407,12 @@ function runPending(env: Ptr<void>): void {
 		msModuleArmTask();
 		return;
 	}
-	msLockedAcquire(queueGate);
+	lockedAcquire(queueGate);
 	let w = gPendingHead;
 	gPendingHead = nil as Ptr<Waiter>;
 	gPendingTail = nil as Ptr<Waiter>;
 	gTaskArmed = false;
-	msLockedRelease(queueGate);
+	lockedRelease(queueGate);
 	while (w != null) {
 		const next = w.next;
 		w.next = nil as Ptr<Waiter>;
@@ -429,13 +429,13 @@ function moduleImport(name: string): Ptr<void> {
 	w.record = r;
 	w.fut = fut;
 	w.next = nil as Ptr<Waiter>;
-	msLockedAcquire(queueGate);
+	lockedAcquire(queueGate);
 	if (gPendingTail == null) gPendingHead = w;
 	else gPendingTail.next = w;
 	gPendingTail = w;
 	const arm = !gTaskArmed;
 	gTaskArmed = true;
-	msLockedRelease(queueGate);
+	lockedRelease(queueGate);
 	if (arm) msModuleArmTask();
 	return fut;
 }

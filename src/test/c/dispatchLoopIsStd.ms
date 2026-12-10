@@ -15,6 +15,13 @@ function definesIn(text: string, name: string): boolean {
 	return false;
 }
 
+function callsWith(text: string, fn: string, arg: string): boolean {
+	for (const line of text.split("\n")) {
+		if (line.contains(fn) && line.contains(arg)) return true;
+	}
+	return false;
+}
+
 function moduleC(suffix: string, files: string[][]): string {
 	const root = cwd();
 	const mscEnv = env.get("MSC");
@@ -52,8 +59,8 @@ test "dispatchLoopIsStd: the kept dispatcher C defines none of them" {
 test "dispatchLoopIsStd: the module-queue lock is a Locked gate of std/core/promise/moduleEval.cms" {
 	const c = moduleC("ZpromiseZmoduleU45valOcms.c", [["prog.ms", "const m = await import(\"./lazy\");\nconsole.log(`${m.hi()}`);\n"], ["lazy.ms", "export function hi(): string { return \"hi\"; }\n"]]);
 	assert !c.startsWith("error:"), c;
-	assert c.contains("msLockedAcquire(queueGate__"), "moduleEval.cms does not take its queue gate";
-	assert c.contains("msLockedRelease(queueGate__"), "moduleEval.cms does not release its queue gate";
+	assert callsWith(c, "lockedAcquire_", "(queueGate__"), "moduleEval.cms does not take its queue gate";
+	assert callsWith(c, "lockedRelease_", "(queueGate__"), "moduleEval.cms does not release its queue gate";
 	const kept = readFile(`${cwd()}/runtime/promise/moduleEvalMs.h`);
 	assert kept.ok;
 	assert !(kept.ok ? kept.value : "").contains("msTicketLock"), "runtime/promise/moduleEvalMs.h still holds a ticket lock";
@@ -96,8 +103,8 @@ test "dispatchLoopIsStd: the timer heap and the arm, cancel and sleep API are st
 	const c = moduleC("ZpromiseZdispatchOcms.c", DISPATCH_PROGRAM);
 	assert !c.startsWith("error:"), c;
 	for (const name of TIMER_API) assert definesIn(c, name), `${name} is not defined by std/core/promise/dispatch.cms`;
-	assert c.contains("msTicketLockAcquire((&(timerLock__"), "dispatch.cms does not take its timer lock";
-	assert c.contains("msTicketLockRelease((&(timerLock__"), "dispatch.cms does not release its timer lock";
+	assert c.contains("ticketAcquire__SstdZcoreZpromiseZlockedOcms_u0((&(timerLock__"), "dispatch.cms does not take its timer lock";
+	assert c.contains("ticketRelease__SstdZcoreZpromiseZlockedOcms_u0((&(timerLock__"), "dispatch.cms does not release its timer lock";
 }
 
 test "dispatchLoopIsStd: the kept dispatcher C defines no timer and holds no timer state" {
@@ -169,7 +176,7 @@ test "dispatchLoopIsStd: the channel's own-loop test is inline, with no call to 
 	const c = moduleC("ZpromiseZloopU43hannelOcms.c", DISPATCH_PROGRAM);
 	assert !c.startsWith("error:"), c;
 	assert !c.contains("msIsLoopThread("), "the channel module calls msIsLoopThread out of line";
-	assert c.contains("msLockedSelf()"), "the channel module does not compare the loop thread inline";
+	assert c.contains("lockedSelf__SstdZcoreZpromiseZlockedOcms_u0()"), "the channel module does not compare the loop thread inline";
 }
 
 test "dispatchLoopIsStd: no call of the channel module tests the error flag, as no call of the C did" {
