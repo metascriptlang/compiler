@@ -7,8 +7,23 @@ export class TaExportStore {
 	implChangedAt: HashMap<int32, int32>;
 	collectedAt: HashMap<int32, int32>;
 	placeholders: HashSet<int32>;
-	closure: HashMap<int32, int32>;
+	clock: int32;
+	collectedSeq: HashMap<int32, int32>;
+	surfaceTexts: HashMap<int32, string>;
+	surfaceAt: HashMap<int32, int32>;
+	writtenAt: HashMap<int32, int32>;
+	closure: HashMap<int32, TaClosureSurface>;
 	closureRevision: int32;
+	consumed: HashMap<int32, HashSet<int32>>;
+	consumedFloor: HashMap<int32, int32>;
+	walked: int32[];
+	unsettled: boolean;
+	settling: boolean;
+}
+
+export interface TaClosureSurface {
+	known: int32;
+	waitingForCollection: int32;
 }
 
 export function createExportStore(): TaExportStore {
@@ -19,8 +34,18 @@ export function createExportStore(): TaExportStore {
 		implChangedAt: new HashMap<int32, int32>(),
 		collectedAt: new HashMap<int32, int32>(),
 		placeholders: new HashSet<int32>(),
-		closure: new HashMap<int32, int32>(),
+		clock: 0,
+		collectedSeq: new HashMap<int32, int32>(),
+		surfaceTexts: new HashMap<int32, string>(),
+		surfaceAt: new HashMap<int32, int32>(),
+		writtenAt: new HashMap<int32, int32>(),
+		closure: new HashMap<int32, TaClosureSurface>(),
 		closureRevision: -1,
+		consumed: new HashMap<int32, HashSet<int32>>(),
+		consumedFloor: new HashMap<int32, int32>(),
+		walked: [],
+		unsettled: false,
+		settling: false,
 	};
 }
 
@@ -48,12 +73,14 @@ export function forgetPreviousExports(
 
 export function forgetCollected(store: TaExportStore, fileId: int32): void {
 	store.collectedAt.delete(fileId);
+	store.collectedSeq.delete(fileId);
 	store.placeholders.delete(fileId);
 }
 
 export function forgetAllCollected(store: TaExportStore): void {
 	store.previous = new HashMap<string, ExportedSymInfo[]>();
 	store.collectedAt = new HashMap<int32, int32>();
+	store.collectedSeq = new HashMap<int32, int32>();
 	store.placeholders = new HashSet<int32>();
 }
 
@@ -64,6 +91,8 @@ export function markCollected(
 	withPlaceholders: boolean,
 ): void {
 	store.collectedAt.set(fileId, revision);
+	store.clock += 1;
+	store.collectedSeq.set(fileId, store.clock);
 	if (withPlaceholders) store.placeholders.add(fileId);
 	else store.placeholders.delete(fileId);
 }
@@ -86,6 +115,62 @@ export function placeholderHolders(store: TaExportStore): int32[] {
 	const ids: int32[] = [];
 	for (const id of store.placeholders) ids.push(id);
 	return ids;
+}
+
+export function collectedSeqOf(store: TaExportStore, fileId: int32): int32 | null {
+	return store.collectedSeq.get(fileId);
+}
+
+export function noteWritten(store: TaExportStore, fileId: int32): void {
+	store.clock += 1;
+	store.writtenAt.set(fileId, store.clock);
+	store.closureRevision = -1;
+}
+
+export function recordSurfaceMoved(store: TaExportStore, fileId: int32, text: string): boolean {
+	store.clock += 1;
+	const before = store.surfaceTexts.get(fileId);
+	const was = surfaceStampOf(store, fileId);
+	const written = store.writtenAt.get(fileId);
+	store.writtenAt.delete(fileId);
+	if (before == null || before != text) {
+		store.surfaceTexts.set(fileId, text);
+		store.surfaceAt.set(fileId, before == null && written != null ? written : store.clock);
+	}
+	if (surfaceStampOf(store, fileId) != was) store.closureRevision = -1;
+	return before != null && before != text;
+}
+
+export function surfaceStampOf(store: TaExportStore, fileId: int32): int32 {
+	return store.writtenAt.get(fileId) ?? store.surfaceAt.get(fileId) ?? -1;
+}
+
+export function writtenSinceCollected(store: TaExportStore, fileId: int32): boolean {
+	return store.writtenAt.has(fileId);
+}
+
+export function addConsumed(store: TaExportStore, owner: int32, read: int32): void {
+	const held = store.consumed.get(owner);
+	if (held != null) {
+		held.add(read);
+		return;
+	}
+	const reads = new HashSet<int32>();
+	reads.add(read);
+	store.consumed.set(owner, reads);
+}
+
+export function consumedOf(store: TaExportStore, fileId: int32): HashSet<int32> | null {
+	return store.consumed.get(fileId);
+}
+
+export function consumedFloorOf(store: TaExportStore, fileId: int32): int32 {
+	return store.consumedFloor.get(fileId) ?? -1;
+}
+
+export function clearConsumed(store: TaExportStore, fileId: int32, readsChangedAt: int32): void {
+	if (readsChangedAt > consumedFloorOf(store, fileId)) store.consumedFloor.set(fileId, readsChangedAt);
+	store.consumed.delete(fileId);
 }
 
 export function collectedAtOf(
@@ -130,23 +215,22 @@ export function recordImpl(
 	return at;
 }
 
-// The latest implementation change in a module's import closure, valid for one revision.
-export function closureChangedAt(
+export function closureSurfaceOf(
 	store: TaExportStore,
 	fileId: int32,
 	revision: int32,
-): int32 | null {
+): TaClosureSurface | null {
 	return store.closureRevision == revision ? store.closure.get(fileId) : null;
 }
 
-export function setClosureChangedAt(
+export function setClosureSurface(
 	store: TaExportStore,
 	fileId: int32,
 	revision: int32,
-	at: int32,
+	at: TaClosureSurface,
 ): void {
 	if (store.closureRevision != revision) {
-		store.closure = new HashMap<int32, int32>();
+		store.closure = new HashMap<int32, TaClosureSurface>();
 		store.closureRevision = revision;
 	}
 	store.closure.set(fileId, at);
@@ -165,14 +249,46 @@ test "an equal implementation text keeps its revision while the file is unchange
 	assert recordImpl(store, 2, 3, "a", 9) == 3;
 }
 
-test "a closure stamp is valid for the revision it was set at only" {
+test "a closure surface is valid for the revision it was set at, until a surface stamp moves" {
 	const store = createExportStore();
-	assert closureChangedAt(store, 1, 4) == null;
-	setClosureChangedAt(store, 1, 4, 2);
-	assert closureChangedAt(store, 1, 4) == 2;
-	assert closureChangedAt(store, 1, 5) == null;
-	setClosureChangedAt(store, 2, 5, 3);
-	assert closureChangedAt(store, 1, 5) == null;
+	assert closureSurfaceOf(store, 1, 4) == null;
+	setClosureSurface(store, 1, 4, { known: 2, waitingForCollection: -1 });
+	assert closureSurfaceOf(store, 1, 4)!.known == 2;
+	assert closureSurfaceOf(store, 1, 5) == null;
+	setClosureSurface(store, 2, 5, { known: 3, waitingForCollection: -1 });
+	assert closureSurfaceOf(store, 1, 5) == null;
+	recordSurfaceMoved(store, 7, "a");
+	assert closureSurfaceOf(store, 2, 5) == null;
+}
+
+test "a first surface takes the revision of its write, a later one moves only when the text differs, and a written module stands at its write until collected" {
+	const store = createExportStore();
+	assert surfaceStampOf(store, 1) == -1;
+	noteWritten(store, 1);
+	const written = surfaceStampOf(store, 1);
+	assert written > 0 && writtenSinceCollected(store, 1);
+	assert !recordSurfaceMoved(store, 1, "a");
+	const first = surfaceStampOf(store, 1);
+	assert first == written && !writtenSinceCollected(store, 1);
+	noteWritten(store, 1);
+	assert surfaceStampOf(store, 1) > first;
+	assert !recordSurfaceMoved(store, 1, "a") && surfaceStampOf(store, 1) == first;
+	assert recordSurfaceMoved(store, 1, "b") && surfaceStampOf(store, 1) > first;
+	markCollected(store, 2, 3, false);
+	assert collectedSeqOf(store, 2)! > surfaceStampOf(store, 1);
+}
+
+test "a module's consumed reads are kept until cleared, and the clear keeps the latest change they reached" {
+	const store = createExportStore();
+	assert consumedOf(store, 1) == null && consumedFloorOf(store, 1) == -1;
+	addConsumed(store, 1, 2);
+	addConsumed(store, 1, 3);
+	addConsumed(store, 1, 2);
+	assert consumedOf(store, 1)!.size == 2;
+	clearConsumed(store, 1, 5);
+	assert consumedOf(store, 1) == null && consumedFloorOf(store, 1) == 5;
+	clearConsumed(store, 1, 4);
+	assert consumedFloorOf(store, 1) == 5;
 }
 
 test "a collection that held placeholders is known until the module is collected without them or forgotten" {
