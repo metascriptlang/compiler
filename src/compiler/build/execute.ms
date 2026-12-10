@@ -427,6 +427,10 @@ function systemRootFlags(x: Execution, n: GraphNode): string[] {
 	return flags;
 }
 
+function isTrimpath(a: GraphArg): boolean {
+	return a.path == null && a.text == "--trimpath";
+}
+
 function isSystemLib(a: GraphArg): boolean {
 	return a.kind == ArgKind.SystemLib || a.kind == ArgKind.PkgConfigLib || a.kind == ArgKind.PkgConfigLibForced;
 }
@@ -594,7 +598,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 		x.digests.set(n.id, `dry:${n.id}`);
 		return null;
 	}
-	let key = `${STORE_FORMAT}\ncompile2\n${platform}\n${x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(execPath)}\n${keyPath(x, entry)}\n${n.name}\n`;
+	let key = `${STORE_FORMAT}\ncompile2\n${platform}\n${n.argv.some(isTrimpath) ? "" : x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(execPath)}\n${keyPath(x, entry)}\n${n.name}\n`;
 	for (const flag of args.slice(3, args.length)) key = `${key}${linked.includes(flag) ? "" : flag}\n`;
 	for (const libId of n.link) key = `${key}link:${x.digests.get(libId)!}\n`;
 	const store = storeDir(x);

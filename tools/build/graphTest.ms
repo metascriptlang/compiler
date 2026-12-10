@@ -11,7 +11,8 @@ import {
 import { resolve } from "std/fs/path";
 import { cwd, env, execFileCapture, pid, ProcessError } from "std/process";
 import { failedBuildLog, failedLaneLogs, laneNodesIn, NodeLog } from "../gate/drive";
-import { builtDirectory, laneLog } from "../gate/lanes";
+import { builtDirectory, laneLog, TIERS } from "../gate/lanes";
+import { needsCandidate, TIER_SUBJECTS } from "./tierSubjects";
 
 const COMPILER = resolve(env.get("MSC") ?? "msc", cwd());
 
@@ -511,4 +512,68 @@ test "a lane with one red node in three is read whole from the failed build and 
 	assert whole != null && whole.rc == 4, text;
 	assert whole!.text.includes("out a") && whole!.text.includes("out b") && whole!.text.includes("out c"), whole!.text;
 	assert failedBuildLog("mix", text, []) != null && !failedBuildLog("mix", text, [])!.text.includes("out a");
+}
+
+const SUBJECT_FIXTURE_GRAPH = (root: string): string => `
+import { executable, path } from "std/build";
+import { mscExe } from "std/build";
+import { readAtRunTime, runsAtRoot } from "../../tools/build/paths";
+import { tierNode } from "../../tools/build/tests";
+
+const tiers = ["src/test/a/index.ms", "src/test/b/index.ms"];
+const compiler = executable({ entry: path("fake.ms") });
+const here = path(".").resolved();
+export const spawning = tierNode(compiler, path("src/test/a/index.ms"), [], readAtRunTime(tiers, tiers[0], here));
+export const inProcess = tierNode(runsAtRoot(mscExe(), "${root}") ? null : compiler, path("src/test/b/index.ms"), [], readAtRunTime(tiers, tiers[1], here));
+`;
+
+function planOf(target: string, root: string): string {
+	const dir = prepareTiers(`subject ${target}`);
+	defer removeAll(dir);
+	if (!writeFile(`${dir}/build.ms`, SUBJECT_FIXTURE_GRAPH(root)).ok) throw new Error(`cannot write ${dir}/build.ms`);
+	const plan = build(["--dry-run", target], dir);
+	if (!plan.ok) throw new Error(diagnostic(plan.error));
+	return plan.value;
+}
+
+test "a tier node that spawns no compiler is planned without building the compiler when the running compiler is at the tree root" {
+	const plan = planOf("inProcess", COMPILER.substring(0, COMPILER.lastIndexOf("/")));
+	assert !plan.includes("fake.ms"), plan;
+	assert !plan.includes("MSC="), plan;
+	assert plan.includes("src/test/b/index.ms"), plan;
+}
+
+test "a tier node that spawns no compiler is planned with the built compiler when the running one is outside the tree root" {
+	const plan = planOf("inProcess", "/nonexistent/root");
+	assert plan.includes("fake.ms"), plan;
+	assert plan.includes("MSC="), plan;
+}
+
+test "a tier node given a compiler is planned after building it, with MSC set to it" {
+	const plan = planOf("spawning", "/nonexistent/root");
+	assert plan.includes("fake.ms"), plan;
+	assert plan.includes("MSC="), plan;
+}
+
+const TIERS_FOR_CLASSES = ["src/test/a/index.ms", "src/test/b/index.ms"];
+
+test "a tier the subject list does not name, or a name that is no tier, is refused" {
+	assert needsCandidate(TIERS_FOR_CLASSES, [{ file: TIERS_FOR_CLASSES[0], candidate: true }, { file: TIERS_FOR_CLASSES[1], candidate: false }], TIERS_FOR_CLASSES[0]);
+	let missing = "";
+	try { needsCandidate(TIERS_FOR_CLASSES, [{ file: TIERS_FOR_CLASSES[0], candidate: true }], TIERS_FOR_CLASSES[0]); } catch (e) { missing = e.message; }
+	assert missing.includes("'src/test/b/index.ms' is not classified"), missing;
+	let extra = "";
+	try { needsCandidate(TIERS_FOR_CLASSES, [{ file: TIERS_FOR_CLASSES[0], candidate: true }, { file: TIERS_FOR_CLASSES[1], candidate: false }, { file: "src/test/z/index.ms", candidate: false }], TIERS_FOR_CLASSES[0]); } catch (e) { extra = e.message; }
+	assert extra.includes("'src/test/z/index.ms', which is not a tier"), extra;
+}
+
+test "every tier is classified, and a tier compiled by the running compiler holds no spawner of a compiler" {
+	for (const tier of TIERS) needsCandidate(TIERS, TIER_SUBJECTS, tier);
+	for (const subject of TIER_SUBJECTS) {
+		if (subject.candidate) continue;
+		const target = subject.file.endsWith("/index.ms") ? subject.file.substring(0, subject.file.length - 8) : subject.file;
+		const found = execFileCapture("grep", ["-rlE", "builtModuleC\\(|env\\.get\\(\"MSC\"\\)|execPath", target], cwd());
+		const hits = found.ok ? found.value.split("\n").filter((line: string): boolean => line != "" && line != "src/test/helpers.ms") : [];
+		assert hits.length == 0, `${subject.file} is built without the candidate but ${hits.join(", ")} spawns a compiler`;
+	}
 }

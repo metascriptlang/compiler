@@ -76,7 +76,7 @@ function fileTree(root, prefix = '') {
   }).sort();
 }
 function entryRow(rows, source) {
-  const matches = rows.filter(row => row.source === realpathSync(join(src, source)));
+  const matches = rows.filter(row => resolve(row.source) === realpathSync(join(src, source)));
   assert.equal(matches.length, 1, `one manifest output for ${source}`);
   return matches[0];
 }
@@ -138,7 +138,7 @@ test('packed ESM root and subpath retain the complete JS/type graph and shared n
     cwd: work, env: { ...process.env, MSC_CACHE_DIR: join(work, 'compiler-cache'), MSC_NO_GLOBAL_CACHE: '1' },
   });
   const tree = JSON.parse(readFileSync(join(generated, '_manifest.json'), 'utf8'));
-  assert.deepEqual(tree.entries, ['api.ms', 'feature.jms'].map(name => realpathSync(join(src, name))));
+  assert.deepEqual(tree.entries.map(entry => resolve(entry)), ['api.ms', 'feature.jms'].map(name => realpathSync(join(src, name))));
   assert.equal(tree.sourceDeclarations, undefined);
   const outputs = new Set();
   for (const group of [tree.modules, tree.instances, tree.declarations]) {
@@ -184,7 +184,7 @@ test('packed ESM root and subpath retain the complete JS/type graph and shared n
   const archive = join(staging, archiveName);
   assert.equal(receipt.integrity, 'sha512-' +
     createHash('sha512').update(readFileSync(archive)).digest('base64'));
-  const listing = command('tar', ['-tzf', archive], { cwd: work }).stdout;
+  const listing = command('tar', ['-tzf', archiveName], { cwd: staging }).stdout;
   writeFileSync(join(work, 'tar-list.txt'), listing);
   const tarFiles = listing.trim().split(/\r?\n/).filter(name => !name.endsWith('/')).sort();
   assert.deepEqual(tarFiles, expectedFiles.map(name => 'package/' + name).sort());

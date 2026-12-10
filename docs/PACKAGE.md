@@ -345,7 +345,8 @@ merging by shape gives that result without intercepting calls (`keepOne`,
   files of 256 KB took 0.96 s to find its output before and 0.006 s after (tree `7d6a63e19c01`,
   host load 16–18, three runs each).
 - An executable node is looked up in the store before `msc build` runs (`runCompile`,
-  `src/compiler/build/execute.ms`): its key is the compiler, the flags and the project root, and
+  `src/compiler/build/execute.ms`): its key is the compiler, the flags and the project root (no root for one built with
+  `--trimpath`, [BUILD-CACHE.md](BUILD-CACHE.md) "What a worktree reuses from another"), and
   its manifest lists every file the build read, which `msc build --depfile=<path>` writes from
   the project record (`writeProjectDepFile`, `src/compiler/cache.ms`). A manifest keeps up to
   16 input states (`MANIFEST_ENTRIES`, `store.ms`), so a tree back at an earlier state (a

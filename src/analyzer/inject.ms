@@ -1030,11 +1030,15 @@ function destructiveMoveVar(srcExpr: Node, rcInfo: RcInfo, dctx: DrcContext): No
 	return makeIdentResolved(tmpSym, loc);
 }
 
-// A raising call's result bound to `__call_N` and moved by the statement right after it is never held
-// across another raise point, so nothing is left to destroy: the reference builds it into the sink.
+// A hoisted temp moved by a later statement of its block, with only statements that cannot raise
+// between, is never held across a raise point, so nothing is left to destroy: the reference builds
+// the value into the sink.
 function releaseConsumedHoistedTemp(sym: Symbol | null, dctx: DrcContext): boolean {
-	if (sym == null || !hasFlag(sym, SymbolFlag.HoistedCall) || dctx.currentStmtIdx < 1) return false;
-	const before = dctx.currentStmtList[dctx.currentStmtIdx - 1];
+	if (sym == null || !hasFlag(sym, SymbolFlag.HoistedCall)) return false;
+	let at = dctx.currentStmtIdx - 1;
+	while (at >= 0 && dctx.currentStmtList[at].flags.has(NodeFlag.CannotRaise)) at -= 1;
+	if (at < 0) return false;
+	const before = dctx.currentStmtList[at];
 	if (before.kind != NodeKind.VariableDecl || before.resolvedSym != sym) return false;
 	const vi = findVarInfoInContext(dctx, sym);
 	if (vi != null) vi.rcInfo = noRcInfo();

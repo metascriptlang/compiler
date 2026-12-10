@@ -93,8 +93,18 @@ written by older compilers only, and `gate-ctl` by gates before the records.
   reuses its output from `build/o/`. The inputs a depfile names are recorded relative to the root
   too and checked in the reusing tree, not in the tree that ran the command
   (`src/test/projectConfigCommands.ms`, "a copy of the project reuses …").
-- **A build graph executable** is keyed with its project root, so another worktree never hits
-  it, for the reason the compiler checkouts above differ; measurements in
+- **A build graph executable** is keyed with its project root unless it is built with `--trimpath`
+  (`executable({ trimpath: true })`; `isTrimpath`, `runCompile` in `src/compiler/build/execute.ms`),
+  because without it the objects and the image name the directory they were built in. A
+  `--trimpath` executable is keyed by its sources (each path relative to the root), flags and
+  compiler, so a copy of the project at another path restores it. `tools/build/compiler.ms` does not
+  build its compilers that way yet: a host `msc` older than this option cannot read it. Measured on rtx
+  (2026-12-11, candidate `--danger --lto=off`, `src/test/projectConfigCommands.ms`
+  `executableRootChecks`): a small executable, debug and ReleaseFast, built at `rootOne` is
+  `reused` at `rootTwo/deeper` through one global store and the two files are equal byte for byte;
+  the same executable without `trimpath` is built again; the cases fail on the host `msc` without
+  the option. Not measured: the whole compiler restored at a second path (its second `msc` node
+  time), independent builds of it equal at two roots, macOS and Windows. Other measurements in
   [PACKAGE.md](PACKAGE.md) "Reuse".
 - **A linked image** is stored under `build/` keyed by its objects and link flags
   (`linkStoreKey`, `src/compiler/cache.ms`) and restored when the same tree lost `out/`

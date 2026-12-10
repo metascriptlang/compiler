@@ -214,6 +214,11 @@ function settleObject(sp: Spiller, obj: Node, later: Node[], pre: Node[]): Node 
 	return bound == obj ? settleTarget(sp, obj, later, pre) : bound;
 }
 
+export function settleAssignTarget(sp: Spiller, e: Node, pre: Node[]): void {
+	const d = e.data as BinaryExprData;
+	d.left = settleTarget(sp, d.left, [d.right], pre);
+}
+
 // An assignment target evaluates before its value: what the target reads is settled first.
 export function lowerAssign(sp: Spiller, e: Node, pre: Node[]): Node {
 	const d = e.data as BinaryExprData;

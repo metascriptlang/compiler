@@ -12,7 +12,9 @@ function requireCondition(ok: boolean, detail: string): void {
 function checkAbortIsReported(msc: string, root: string): void {
 	const r = execFileCapture(msc, ["test", root + "/src/test/guard/fixtures/abortingTest.test.ms"]);
 	requireCondition(!r.ok, "a killed test binary must not read as a pass");
-	if (!r.ok) {
+	if (!r.ok && platform == "windows") {
+		requireCondition(r.error.errorOutput.contains("terminated with status 0xC0000409"), "no fail-fast report\n" + r.error.output + r.error.errorOutput);
+	} else if (!r.ok) {
 		requireCondition(r.error.exitCode == 134, "msc test exited " + r.error.exitCode.toString() + "\n" + r.error.output + r.error.errorOutput);
 		requireCondition(r.error.errorOutput.contains("terminated by signal 6"), "no signal report\n" + r.error.output + r.error.errorOutput);
 	}

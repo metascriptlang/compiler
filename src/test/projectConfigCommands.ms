@@ -965,6 +965,41 @@ function watchInputChecks(): void {
 	record("build --watch does not rebuild when a file is added beside the single-file input of a node", "no watching line 2 in 20 s|1", `${watchedEdit(beside, "t", "sleep 0.3; echo n > extra.txt")}|${lines(`${beside}/count.t`)}`);
 }
 
+function configureCacheChecks(): void {
+	const configured = (out: string): string => out.includes("configured") ? "evaluated" : "cached";
+	const exeProject = `${root}/exeProject`;
+	ensureDir(exeProject);
+	put(`${exeProject}/build.ms`, [
+		"import { systemCommand, option, mscExe } from \"std/build\";",
+		"console.log(\"configured\");",
+		"const tag = option(\"tag\", \"a label\") ?? \"none\";",
+		"export default systemCommand([\"echo\", `exe=${mscExe()} tag=${tag}`]);",
+		"",
+	].join("\n"));
+	const compilerDir = compiler.slice(0, compiler.lastIndexOf("/"));
+	const copies = [`${compilerDir}/mscPinA`, `${compilerDir}/mscPinB`];
+	for (const c of copies) {
+		copyFile(compiler, c);
+		execFileCapture("chmod", ["+x", c], compilerDir);
+	}
+	function runExe(path: string, extra: string[] = []): string {
+		const out = execFileCapture(path, ["build", "--colors=off", ...extra], exeProject);
+		return out.ok ? out.value : `failed: ${out.error.output}${out.error.errorOutput}`;
+	}
+	const exeRuns = [runExe(copies[0]), runExe(copies[1]), runExe(copies[1]), runExe(copies[1], ["-Dtag=x"])];
+	for (const c of copies) removeAll(c);
+	record("a graph that read the compiler's path is configured again by a compiler at another path", `${copies[0]}|${copies[1]}`,
+		exeRuns.slice(0, 2).map((o: string): string => { const at = o.indexOf("exe=", 0); return at < 0 ? o : o.slice(at + 4, o.indexOf(" ", at)); }).join("|"));
+	record("a build with nothing changed reuses the configure that read the compiler's path", "cached", configured(exeRuns[2]));
+	record("a -D option still configures again", "evaluated", configured(exeRuns[3]));
+
+	const hostSource = (path: string): string => { const r = readFile(path); return r.ok ? r.value : ""; };
+	const externs = hostSource("std/build/graph.ms").split("\n").filter((l: string): boolean => l.startsWith("extern function msBuild")).map((l: string): string => l.slice("extern function ".length, l.indexOf("(")));
+	const configureText = hostSource("src/compiler/build/configure.ms");
+	record("every host function build.ms can call says what keeps the cached graph true to it", "",
+		externs.filter((n: string): boolean => !configureText.includes(`{ name: "${n}", fn: `) || configureText.includes(`{ name: "${n}", fn: `) && configureText.includes(`covered: ""`)).join(","));
+}
+
 if (argv.includes("--project-binding")) {
 	projectBindingChecks();
 	report();
@@ -1006,11 +1041,16 @@ if (argv.includes("--dynamic-library")) {
 	dynamicLibraryChecks();
 	report();
 }
+if (argv.includes("--configure-cache")) {
+	configureCacheChecks();
+	report();
+}
 if (argv.includes("--fmt")) {
 	fmtChecks();
 	report();
 }
 buildCorrectness();
+configureCacheChecks();
 if (argv.includes("--build-correctness")) report();
 projectBindingChecks();
 commandEnvironmentCache();
@@ -2277,6 +2317,38 @@ function forcedIncludeDepFile(): void {
 }
 
 forcedIncludeDepFile();
+function executableRootChecks(): void {
+	if (platform != "linux") return;
+	const store = `${root}/rootStore`;
+	const build = (dir: string, node: string): string => run(dir, ["build", "--colors=off", "-j1", `--global-cache-dir=${store}`, `--cache-dir=${dir}/cache`, node]);
+	const same = (a: string, b: string): boolean => {
+		const left = readFileBytes(a);
+		const right = readFileBytes(b);
+		return left.ok && right.ok && Buffer.compare(left.value, right.value) == 0;
+	};
+	const dirs = [`${root}/rootOne`, `${root}/rootTwo/deeper`];
+	for (const dir of dirs) {
+		ensureDir(dir);
+		put(`${dir}/main.ms`, "console.log(\"root\");\n");
+		put(`${dir}/build.ms`, [
+			'import { executable, path, Optimize } from "std/build";',
+			'export const trimmed = executable({ entry: path("main.ms"), trimpath: true });',
+			'export const trimmedRelease = executable({ entry: path("main.ms"), optimize: Optimize.ReleaseFast, trimpath: true });',
+			'export const plain = executable({ entry: path("main.ms") });',
+			"",
+		].join("\n"));
+	}
+	const second = (node: string): string => {
+		build(dirs[0], node);
+		return reusedNodes(build(dirs[1], node)).includes(node) ? "reused" : "ran";
+	};
+	record("a --trimpath executable of a copy of the project at another path is reused from the store", "reused", second("trimmed"));
+	record("and a release one", "reused", second("trimmedRelease"));
+	record("the restored executable is the one the first path built", "true|true", `${same(`${dirs[0]}/out/trimmed`, `${dirs[1]}/out/trimmed`)}|${same(`${dirs[0]}/out/trimmedRelease`, `${dirs[1]}/out/trimmedRelease`)}`);
+	record("an executable without --trimpath is built again at another path", "ran", second("plain"));
+}
+
+executableRootChecks();
 function report(): void {
 	let failures = 0;
 	console.log(`root ${root}`);

@@ -3990,7 +3990,11 @@ run();
 | `Handle<VecBox<T>>` with `h.view(f)` and `h.set(i, x)` | `f` takes a `Readonly<Span<T>>` over wasm memory inside `f` only, with no copy; a store is `h.set(i, x)`, which, in a program with wasm-placed code, throws inside `f` like any boundary call |
 
 **Errors cross as themselves.** A JS throw inside a callback reaches the JS caller as the same
-object; a wasm throw reaches it as an `Error` with its message. A trap cannot be unwound: it ends
+object; an exported `Error` subclass thrown in wasm reaches the JS catcher as that class with
+`message`, `name` and its public fields, so `instanceof` agrees with all-JS, and any other wasm
+throw reaches it as an `Error` with its `name` and message; an exported `Error` subclass with a
+field of another class type, an enum field, a private field or a hook is refused where it is
+declared ([`WASM.md`](WASM.md), "An error crosses the boundary as itself"). A trap cannot be unwound: it ends
 the wasm instance, and every later call to it throws saying so. A kept callback called while a
 `Span` parameter's copy is live throws `a kept callback was called while 'bump' holds a copy of its
 Span, so a JS write to the array would be lost`, because the copy back would overwrite the write;

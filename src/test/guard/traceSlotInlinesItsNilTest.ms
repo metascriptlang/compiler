@@ -15,7 +15,7 @@
 // runtime/drc.h helper went out of line. Compiler under test: $MSC, else `./msc`.
 
 import { execFileResult, cwd, exit, env } from "std/process";
-import { removeAll, ensureDir } from "std/fs";
+import { removeAll, ensureDir, exists } from "std/fs";
 
 const root = cwd();
 const mscEnv = env.get("MSC");
@@ -55,7 +55,8 @@ function checkBinary(mode: string): void {
 		report(`${mode}: build failed: ${built.output}${built.errorOutput}`);
 		return;
 	}
-	const listing = execFileResult("objdump", ["-d", "--no-show-raw-insn", bin], dir);
+	const image = exists(`${bin}.exe`) ? `${bin}.exe` : bin;
+	const listing = execFileResult("objdump", ["-d", "--no-show-raw-insn", image], dir);
 	if (listing.exitCode != 0) {
 		report(`${mode}: objdump failed: ${listing.errorOutput}`);
 		return;

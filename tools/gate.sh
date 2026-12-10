@@ -6,8 +6,11 @@ INERT='\.md$|^docs/|^\.claude/|^\.github/|^\.gitignore$|^LICENSE|^src/test/known
 FLOOR_EXEMPT='^tools/'
 SOLANA_SDK='^(std/(solana|crypto|meta|serialize/json)|runtime/(solana|freestanding)|tools/solana|examples/(escrow|anchorBench))/|^runtime/manual\.h$|^src/test/c/solana'
 SOLANA_COMPILER='^src/(checker|codegen/c|monomorphize)/|^src/module/cparse/target\.ms$|^src/compiler/(meta/|(buildConfig|cc|compile|defines|options|toolchain)\.ms$)|^src/raiser/(hostTable|wire|bigintHost)\.ms$'
-WASMMIX_OWN='^src/compiler/wasmBoundary/|^src/test/wasmmix/|^src/compiler/(placement|compile)\.ms$'
-HCR_OWN='^src/test/(hcr|ic)/|^src/compiler/transam/|^src/compiler/(cache|compile|hcrAbi)\.ms$|^src/transform/native/hcr|^(std|runtime)/hcr|^examples/hcrProbe/'
+WASMMIX_OWN='^src/compiler/wasmBoundary/|^src/test/wasmmix/'
+LSP_OWN='^src/compiler/lsp/|^src/test/lsp/'
+SOLANA_OWN='^(std|runtime)/solana/|^runtime/freestanding/|^tools/solana/|^examples/(escrow|anchorBench)/|^src/test/c/solana'
+GUARD_OWN='^src/test/guard/|^src/analyzer/|^runtime/(drc\.|arena\.h|manual\.h|promise/|actor/)|^src/transform/lowering/(destructorLifting|deferLower|ctorLower)\.ms$'
+HCR_OWN='^src/test/(hcr|ic)/|^src/compiler/transam/|^src/compiler/hcrAbi\.ms$|^src/transform/native/hcr|^(std|runtime)/hcr|^examples/hcrProbe/'
 EMITS='^src/(analyzer|ast|binder|checker|codegen|diagnostics|lexer|module|monomorphize|parser|raiser|transform|utils)/|^src/compiler/(meta/|[^/]+\.ms$)|^src/index\.ms$|^(std|runtime|vendor)/'
 RULES=(
   'tools|^tools/|^build\.ms$'
@@ -34,10 +37,10 @@ ORDER="tools build boundary cache suite lsp hcr tests crypto wasmmix fmt corpus 
 LADDER="build boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san guard solana toolchain"
 PHASES=("build" "tools boundary cache suite tests crypto wasmmix fmt lsp guard" "hcr" "corpus" "san" "tsan" "solana" "toolchain")
 KNOWN_LANES="boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san tsan guard solana toolchain"
-# The land gate keeps the lanes that are very cheap, very important or often red (the person, 2026-10-30), from 3 days
-# of gate logs to 2026-10-30 (median wall, runs with a new red): cheap lsp 0.5m, tools 1.1m, solana 1.5m, fmt 2.6m;
-# important build 5.9m, suite 3.5m, tests 5.4m (15%); often red guard 5.0m (11%), hcr 5.7m (11%), and corpus 17m
-# (23%), which with san runs the programs the slice adds or edits and those the owner names. Left to the full gate
+# The land gate keeps the core (the person, 2026-12-11: "lsp và solana là hoàn toàn optional - chỉ khi nào mình cần tới thì mới
+# chỉ định và chạy riêng nó", "tương tự cho guard"): build, suite, tests, the slice's own formatting, and corpus with san for
+# the programs the slice adds or edits and those the owner names. lsp, solana, guard, hcr and wasmmix run at land only for
+# their own paths (the *_OWN rules) or by --with. Left to the full gate
 # (--full, --release): cache 10.1m, never red; boundary 8.4m, red 5%; tsan. No gate emits every corpus program to skip
 # those with a recorded pass any more: over 105 gates that select took 22.5 h and saved at most 11 h of corpus and san.
 # wasmmix (28m median, 11m median past its phase over 55 gates to 2026-12-08) runs at land only for its own paths, WASMMIX_OWN.
@@ -47,7 +50,7 @@ KNOWN_LANES="boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san ts
 # them, or the owner names them with --with tests; the full gate and the release run them always (the person, 2026-12-10: "the
 # land gate runs only the tests under 2 s, the slow ones when the diff reaches them or in the full gate"). Every test runs the whole
 # pipeline, so an import closure would reach them from any compiler edit and select nothing.
-LAND_LANES="tools build suite tests lsp fmt solana guard corpus san"
+LAND_LANES="tools build suite tests fmt corpus san"
 RC_SCAN_PATHS='^(src|std|runtime)/'
 # The Raiser compiles through the same front end as C (lexer to analyzer, the driver, comptime) and the std .ms bodies, so a
 # change there reaches the Raiser cells too: genericDeclarationEmitsOnlyInstances [raiser] landed red through a checker change.
@@ -1075,6 +1078,16 @@ test_ram_room() {
   owed=$(live_test_tickets | awk -v held="$(test_rss_kb)" '{ s += $2 } END { o = s - held; print (o > 0 ? o : 0) }')
   awk -v j="$(test_peak_kb "$1")" -v o="$owed" '/^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 } END { exit !(a - j - o >= t / 10) }' "$MEMINFO"
 }
+# A solana test node's process tree: the gate's largest anon under the solana lane over its 19 native nodes at once
+# (47.7 GB, rtx, 135 gates to 2026-12-10); a node's MaxRSS is its largest process alone, 1 GB.
+SOLANA_NODE_KB=2633000
+# solana nodes at once that the RAM holds by test_ram_room's rule, at least one; nothing where no meminfo is read
+solana_jobs() {
+  [ -r "$MEMINFO" ] || return 0
+  local owed
+  owed=$(live_test_tickets | awk -v held="$(test_rss_kb)" '{ s += $2 } END { o = s - held; print (o > 0 ? o : 0) }')
+  awk -v j="$SOLANA_NODE_KB" -v o="$owed" '/^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 } END { n = int((a - o - t / 10) / j); print (n > 1 ? n : 1) }' "$MEMINFO"
+}
 # test_ticket <node>: waits for the RAM to hold the node, then prints the ticket that counts it until the caller removes it
 test_ticket() {
   local p
@@ -1111,7 +1124,14 @@ test_ram_self_test() (
   printf '%s %s\n' $((7 * 1048576)) 999999999 >"$TEST_RAM/run.dead"
   test_ram_room tests.handoff && [ ! -e "$TEST_RAM/run.dead" ] || { printf 'FAIL test ram: a ticket of a gone gate is counted or kept\n'; bad=1; }
   rm -f "$TEST_RAM"/run.*
+  held=0
+  [ "$(solana_jobs)" = $(((20 - 9) * 1048576 / SOLANA_NODE_KB)) ] || { printf 'FAIL solana jobs: 20 GB available over a 9 GB line gave %s nodes at once\n' "$(solana_jobs)"; bad=1; }
+  printf '%s %s\n' $((7 * 1048576)) $$ >"$TEST_RAM/run.live"
+  [ "$(solana_jobs)" = $(((20 - 9 - 7) * 1048576 / SOLANA_NODE_KB)) ] || { printf 'FAIL solana jobs: a test that has not reached its peak is not counted, got %s\n' "$(solana_jobs)"; bad=1; }
+  rm -f "$TEST_RAM"/run.*
   printf 'MemTotal: %d kB\nMemAvailable: %d kB\n' $((90 * 1048576)) $((1 * 1048576)) >"$MEMINFO"
+  [ "$(solana_jobs)" = 1 ] || { printf 'FAIL solana jobs: a host short of RAM runs %s nodes at once, not one\n' "$(solana_jobs)"; bad=1; }
+  [ -z "$(MEMINFO=$d/none solana_jobs)" ] || { printf 'FAIL solana jobs: a host with no meminfo got a job count\n'; bad=1; }
   got=$(test_ticket tests.handoff) && [ -f "$got" ] || { printf 'FAIL test ram: a test waits with no other test on the host\n'; bad=1; }
   rm -f "$got"
   ticketed_test tests.handoff true
@@ -2342,7 +2362,7 @@ run_lane_through_graph() {
       [ -z "$only_csv" ] || more+=("-DcorpusOnly=$only_csv") ;;
     guard) more=("-DguardShards=${GATE_GUARD_SHARDS:-$PAR}") ;;
     hcr) more=("-DhcrShards=${GATE_HCR_SHARDS:-$PAR}"); hcr_wants_ic_oracle || more+=("-DhcrIcOracle=0") ;;
-    solana) solana_wants_replays || more=("-DsolanaReplays=0") ;;
+    solana) solana_wants_replays || more=("-DsolanaReplays=0"); r=$(solana_jobs); [ -z "$r" ] || more+=("-j$r") ;;
     fmt) r=$(fmt_roots); [ -z "$r" ] || more=("-DfmtRoots=$r") ;;
     crypto) [ "$release" -eq 0 ] || more=("-DcryptoSlow=1") ;;
   esac
@@ -2509,7 +2529,7 @@ reread_share_self_test() (
 # the IC oracle's twelve slices set the hcr lane's wall at 15-22 min each (rtx, 2026-12-10), so a land runs them only for a slice
 # that changes the incremental-compilation machinery they compare, and the release ladder always does (tools/gate/lanes.ms)
 hcr_wants_ic_oracle() {
-  [ "$release" -eq 1 ] || awk -F'\t' '$1=="hcr" && ($2 ~ /^src\/(test\/ic|compiler\/transam)\// || $2 ~ /^src\/compiler\/(cache|compile)\.ms$/){f=1} END{exit !f}' "$OUT/why"
+  [ "$release" -eq 1 ] || awk -F'\t' '$1=="hcr" && $2 ~ /^src\/(test\/ic|compiler\/transam)\//{f=1} END{exit !f}' "$OUT/why"
 }
 
 hcr_oracle_self_test() {
@@ -2521,7 +2541,7 @@ hcr_oracle_self_test() {
   done
   release=1; : >"$d/why"; hcr_wants_ic_oracle && got="$got 1" || got="$got 0"
   rm -rf "$d"
-  [ "$got" = " 1 1 1 0 0 0 1" ] || { printf 'FAIL hcr oracle: which slices run the IC oracle in a land, got%s\n' "$got"; bad=1; }
+  [ "$got" = " 1 0 1 0 0 0 1" ] || { printf 'FAIL hcr oracle: which slices run the IC oracle in a land, got%s\n' "$got"; bad=1; }
   return $bad
 }
 
@@ -2947,14 +2967,11 @@ if [ -z "$lanes_arg" ] && [ "$release" -eq 0 ] && [ "$record" -eq 0 ] && [ "$ful
   land=1
   full_only=$(printf '%s\n' $chosen | grep -vxF -f <(printf '%s\n' $LAND_LANES) | paste -sd' ' -)
   chosen=$(printf '%s\n' $chosen | grep -xF -f <(printf '%s\n' $LAND_LANES))
-  if printf '%s\n' "$paths" | grep -vE "$INERT" | grep -qE "$WASMMIX_OWN"; then
-    chosen=$(printf '%s\n' $chosen wasmmix)
-    full_only=$(printf '%s\n' $full_only | grep -vx wasmmix | paste -sd' ' -)
-  fi
-  if printf '%s\n' "$paths" | grep -vE "$INERT" | grep -qE "$HCR_OWN"; then
-    chosen=$(printf '%s\n' $chosen hcr)
-    full_only=$(printf '%s\n' $full_only | grep -vx hcr | paste -sd' ' -)
-  fi
+  for own in "wasmmix|$WASMMIX_OWN" "hcr|$HCR_OWN" "lsp|$LSP_OWN" "solana|$SOLANA_OWN" "guard|$GUARD_OWN"; do
+    printf '%s\n' "$paths" | grep -vE "$INERT" | grep -qE "${own#*|}" || continue
+    chosen=$(printf '%s\n' $chosen "${own%%|*}")
+    full_only=$(printf '%s\n' $full_only | grep -vx "${own%%|*}" | paste -sd' ' -)
+  done
   # corpus and san run only the programs the change adds or edits; the owner proves the programs it reaches (LANDING.md)
   [ -n "$(touched_programs)" ] || chosen=$(printf '%s\n' $chosen | grep -vx 'corpus\|san')
   for n in $(printf '%s\n' "$programs_arg" | tr ',' ' '); do
