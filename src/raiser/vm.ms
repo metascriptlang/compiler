@@ -26,7 +26,7 @@ import {
 import { objectCellSlot, objectCellSetSlot } from "./objectCell";
 import { orcRegisterCandidate, orcUnregister, orcCollect } from "./orc";
 import { ledgerAudit } from "./ledger";
-import { RaiserCopyKind, RaiserCopyPlan, copyTypedValue } from "./valueCopy";
+import { RaiserCopyKind, RaiserCopyPlan, copyTypedValue, elementPlanAt } from "./valueCopy";
 import { parseIntStr } from "../utils/string";
 import { activeSystem } from "../utils/system";
 import { HostCapability, HostEntry, HostRoutines, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, addHostRoutine, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, setActiveHostHeaps, activeHostObjectHeap, activeHostArrayHeap, setActiveProgramArgv, activeProgramArgv, setActiveSelfCommand, activeSelfCommand, takeHostRaise, hostRaiseIsFatal, hostRaised, hostStateActive, raiseFromHost } from "./hostRegistry";
@@ -5536,7 +5536,7 @@ function vmReleaseByPlan(vm: RaiserVM, handle: int64, plans: RaiserCopyPlan[], p
 	const plan = plans[planIndex];
 	const kind = isObjectCell(handle) ? RaiserHeapKind.Object : handleHeapKind(handle);
 	const index = handleIndex(handle);
-	if (plan.kind == RaiserCopyKind.Array && kind == RaiserHeapKind.Seq) {
+	if ((plan.kind == RaiserCopyKind.Array || plan.kind == RaiserCopyKind.Tuple) && kind == RaiserHeapKind.Seq) {
 		const c = seqCellOf(handle);
 		const base = seqBase(c);
 		if (base != 0) {
@@ -5549,7 +5549,7 @@ function vmReleaseByPlan(vm: RaiserVM, handle: int64, plans: RaiserCopyPlan[], p
 			for (let i = 0; i < seqLen(c); i += 1) {
 				const held = seqLoad(c, i);
 				seqStore(c, i, 0);
-				vmReleasePlanned(vm, held, plans, plan.children[0], cyclic);
+				vmReleasePlanned(vm, held, plans, elementPlanAt(plan, i), cyclic);
 			}
 		} else if (!seqUncounted(c) && seqClass(c) == RaiserRegClass.Dyn) {
 			const cyclic = seqCyclic(c);
@@ -5557,7 +5557,7 @@ function vmReleaseByPlan(vm: RaiserVM, handle: int64, plans: RaiserCopyPlan[], p
 				const held = arrayHeldAt(vm.arrayHeap, handle, i);
 				if (!holdsCount(held.kind)) continue;
 				arrayHeldStore(vm.arrayHeap, handle, i, raiserNil());
-				vmReleasePlanned(vm, held.intVal, plans, plan.children[0], cyclic);
+				vmReleasePlanned(vm, held.intVal, plans, elementPlanAt(plan, i), cyclic);
 			}
 		}
 	} else if (plan.kind == RaiserCopyKind.Object && kind == RaiserHeapKind.Object) {
