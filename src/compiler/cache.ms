@@ -1318,13 +1318,13 @@ function rememberedPresence(memo: string, key: string): RememberedPresence {
 	return { presence: allCurrent ? lines[1] : "", dirs };
 }
 
-function stampLines(walked: string[]): string {
+function stampLines(walked: string[], writtenDir: string = ""): string {
 	const lines: string[] = [];
 	const seen = new HashSet<string>();
 	for (const path of walked) {
 		if (seen.has(path)) continue;
 		seen.add(path);
-		const stamp = dirStamp(path);
+		const stamp = path == writtenDir ? "" : dirStamp(path);
 		lines.push(`w\t${path}\t${stamp == "" ? UNSETTLED_STAMP : stamp}\n`);
 	}
 	return lines.join("");
@@ -1353,10 +1353,11 @@ function presenceOfRecord(depFile: string, text: string, key: string, remembered
 	const folded = walks ? foldedRels(record.rels) : new HashSet<string>();
 	const signature: string[] = [];
 	const memo: string[] = [];
+	const writtenDir = absoluteSlashed(dirname(depFile));
 	for (const dir of record.dirs) {
 		const part = remembered.get(dir) ?? dirPresence(dir, tree, folded);
 		signature.push(signatureLine(dir, part.found));
-		memo.push(`s\t${dir}\t${part.found}\n${stampLines(part.walked)}`);
+		memo.push(`s\t${dir}\t${part.found}\n${stampLines(part.walked, writtenDir)}`);
 	}
 	const parents: string[] = [];
 	for (const path of record.paths) {
@@ -1364,7 +1365,7 @@ function presenceOfRecord(depFile: string, text: string, key: string, remembered
 		signature.push(`e\t${path}\t${exists(path) ? 1 : 0}\n`);
 	}
 	const presence = hashContent(signature.join(""));
-	const next = `${key}\n${presence}\n${memo.join("")}p\n${stampLines(parents)}`;
+	const next = `${key}\n${presence}\n${memo.join("")}p\n${stampLines(parents, writtenDir)}`;
 	if (next == previous) return presence;
 	const memoFile = presenceMemo(depFile);
 	ensureDir(dirname(memoFile));
@@ -3801,6 +3802,65 @@ test "a second identical warm run rewrites no presence memo, even when a walked 
 	assert queryPresence(depFile) == first;
 	assert modifiedTime(memo) < Date.now() / 1000 - 3600;
 	assert remove(`${dir}/inc/x.h`).ok;
+	resetHeaderPresence();
+	assert queryPresence(depFile) != first;
+	assert modifiedTime(memo) > Date.now() / 1000 - 60;
+}
+
+function memoText(memo: string): string {
+	return try readFile(memo) catch "";
+}
+
+test "a build that writes into its own cache directory rewrites no presence memo for it, whether the header is named bare or by path, and a header added there is still found" {
+	if (platform == "windows") return;
+	for (const query of ["x.h", "./x.h"]) {
+		const dir = `out/test/presenceOwnDir${performance.now()}`;
+		ensureDir(dir);
+		writeFile(`${dir}/entry.c`, `#if __has_include("${query}")\n#endif\n`);
+		ageChange(dir);
+		const search: HeaderSearch = { dirs: [], frameworks: [], complete: true };
+		const depFile = `${dir}/entry.d`;
+		assert recordQueries(depFile, [`${dir}/entry.c`], [], search, [], Date.now() / 1000 + 60);
+		resetHeaderPresence();
+		const first = queryPresence(depFile);
+		const memo = presenceMemo(depFile);
+		assert execFileCapture("touch", ["-t", "202001010000", memo]).ok;
+		assert writeFile(`${dir}/other.o`, "o").ok;
+		resetHeaderPresence();
+		assert queryPresence(depFile) == first;
+		assert modifiedTime(memo) < Date.now() / 1000 - 3600;
+		ageChange(dir);
+		resetHeaderPresence();
+		assert queryPresence(depFile) == first;
+		assert modifiedTime(memo) < Date.now() / 1000 - 3600;
+		assert writeFile(`${dir}/x.h`, "int x;\n").ok;
+		resetHeaderPresence();
+		assert queryPresence(depFile) != first;
+		assert modifiedTime(memo) > Date.now() / 1000 - 60;
+		removeAll(dir);
+	}
+}
+
+test "another directory a header query names keeps its settled stamp in the memo and a header added there in the same tick is still found" {
+	if (platform == "windows") return;
+	const dir = `out/test/presenceOtherDir${performance.now()}`;
+	ensureDir(`${dir}/inc`);
+	defer removeAll(dir);
+	writeFile(`${dir}/entry.c`, "#if __has_include(\"x.h\")\n#endif\n");
+	ageChange(dir);
+	ageChange(`${dir}/inc`);
+	const search: HeaderSearch = { dirs: [`${dir}/inc`], frameworks: [], complete: true };
+	const depFile = `${dir}/entry.d`;
+	assert recordQueries(depFile, [`${dir}/entry.c`], [], search, [], Date.now() / 1000 + 60);
+	resetHeaderPresence();
+	const first = queryPresence(depFile);
+	const memo = presenceMemo(depFile);
+	assert memoText(memo).split(UNSETTLED_STAMP).length == 2;
+	assert execFileCapture("touch", ["-t", "202001010000", memo]).ok;
+	resetHeaderPresence();
+	assert queryPresence(depFile) == first;
+	assert modifiedTime(memo) < Date.now() / 1000 - 3600;
+	assert writeFile(`${dir}/inc/x.h`, "int x;\n").ok;
 	resetHeaderPresence();
 	assert queryPresence(depFile) != first;
 	assert modifiedTime(memo) > Date.now() / 1000 - 60;
