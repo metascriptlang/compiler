@@ -1336,7 +1336,7 @@ function stdFirstUse(): void {
 function sharedNativeFlags(): void {
 	const tag = "hcrSharedNativeFlags";
 	let index = 0;
-	for (const source of ["vendor/miniz/miniz_tinfl.c", "vendor/miniz/miniz.c", "runtime/io/engineSelect.c"]) {
+	for (const source of ["vendor/miniz/miniz_tinfl.c", "vendor/miniz/miniz.c"]) {
 		const dir = freshDir(`${TMP}/nativeFlags${index}`);
 		index = index + 1;
 		put(`${dir}/providerConfig.h`, "#if HCR_PROVIDER_CONFIG != 1\n#error missing provider configuration\n#endif\n");

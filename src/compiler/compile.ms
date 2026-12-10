@@ -3054,7 +3054,6 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 }
 
 const HCR_SHARED_NATIVE_SOURCES: string[] = [
-	"runtime/io/engineSelect.c",
 	"vendor/miniz/miniz.c",
 	"vendor/miniz/miniz_tdef.c",
 	"vendor/miniz/miniz_tinfl.c",
@@ -3118,7 +3117,6 @@ function compilePlatformRuntime(includePaths: HashSet<string>, allFlags: string,
 		// Desktop: full dispatcher + thread pool + selectors
 		rtFiles = "runtime/promise/dispatchFull.c";
 		rtFiles = rtFiles + "\n" + "runtime/promise/pool.c";
-		if (sharedDirectives == "") rtFiles = rtFiles + "\n" + "runtime/io/engineSelect.c";
 		rtFiles = rtFiles + "\n" + "runtime/promise/awaitGroup.c";
 		rtFiles = rtFiles + "\n" + "runtime/actor/actor.c";
 	}

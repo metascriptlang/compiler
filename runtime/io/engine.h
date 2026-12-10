@@ -30,10 +30,7 @@
 #define MS_IO_HAS_ENGINE 1
 #endif
 
-/* The readiness backend (kqueue) is std/io/engineReadiness.cms, the io_uring backend std/io/engineUring.cms; Windows IOCP is C. */
-#if MS_IO_HAS_ENGINE && !defined(_WIN32)
-#define MS_IO_ENGINE_IN_MS 1
-#endif
+/* Every backend is std: the readiness backend (kqueue) std/io/engineReadiness.cms, io_uring std/io/engineUring.cms, IOCP std/io/engineIocp.cms. */
 
 #include "request.h"
 
@@ -48,7 +45,7 @@ void msIoEngineDestroy(msIoEngine* e);
 /* Thread-local singleton (lazy-init) */
 msIoEngine* msGetIoEngine(void);
 msIoEngine* msGetIoEngineIfExists(void);
-void msIoOpsAdd(int32_t delta);  /* dispatchFull.c */
+void msIoOpsAdd(int32_t delta);  /* std/core/promise/loop.cms */
 
 /* ===== Async Operations ===== */
 
