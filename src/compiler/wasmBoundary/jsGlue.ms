@@ -473,6 +473,7 @@ const HANDLE_GLUE = [
 	"\trelease() { __msb.release(this); }",
 	"\tretain() { __msb.retain(this); return this; }",
 	"\tview(f) { __msb.view(this, f); }",
+	"\tset(i, x) { __msb.view(this, (s) => { if (!Number.isInteger(i) || i < 0 || i >= s.len) throw new RangeError(\"Handle.set index \" + i + \" out of range for length \" + s.len); s.base[s.off + i] = x; }); }",
 	"\tget released() { return !__msb.live(this); }",
 	"}",
 	"__msbRef.prototype[Symbol.for(\"msb.ref\")] = true;",

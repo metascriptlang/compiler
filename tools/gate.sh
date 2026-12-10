@@ -7,6 +7,7 @@ FLOOR_EXEMPT='^tools/'
 SOLANA_SDK='^(std/(solana|crypto|meta|serialize/json)|runtime/(solana|freestanding)|tools/solana|examples/(escrow|anchorBench))/|^runtime/manual\.h$|^src/test/c/solana'
 SOLANA_COMPILER='^src/(checker|codegen/c|monomorphize)/|^src/module/cparse/target\.ms$|^src/compiler/(meta/|(buildConfig|cc|compile|defines|options|toolchain)\.ms$)|^src/raiser/(hostTable|wire|bigintHost)\.ms$'
 WASMMIX_OWN='^src/compiler/wasmBoundary/|^src/test/wasmmix/|^src/compiler/(placement|compile)\.ms$'
+HCR_OWN='^src/test/(hcr|ic)/|^src/compiler/transam/|^src/compiler/(cache|compile|hcrAbi)\.ms$|^src/transform/native/hcr|^(std|runtime)/hcr|^examples/hcrProbe/'
 EMITS='^src/(analyzer|ast|binder|checker|codegen|diagnostics|lexer|module|monomorphize|parser|raiser|transform|utils)/|^src/compiler/(meta/|[^/]+\.ms$)|^src/index\.ms$|^(std|runtime|vendor)/'
 RULES=(
   'tools|^tools/|^build\.ms$'
@@ -14,7 +15,7 @@ RULES=(
   'build|^tools/.*\.ms$'
   'build,tools|^tools/bundler-plugin/|^src/test/js/declarationBundlers/'
   'hcr|^src/test/(hcr|ic)/|^src/compiler/transam/|^src/compiler/(cache|compile|hcrAbi)\.ms$|^src/transform/native/hcr|^(std|runtime)/|^examples/hcrProbe/'
-  'tests|^src/test/(c|js|handoff|fmt|checker3pass|lang|crypto)/|^src/test/helpers\.ms$|^std/crypto/|^runtime/crypto/|^tools/crypto/'
+  'tests|^src/test/(c|cSlow|js|handoff|handoffSlow|fmt|checker3pass|lang|crypto)/|^src/test/helpers\.ms$|^std/crypto/|^runtime/crypto/|^tools/crypto/'
   'crypto|^std/crypto/(pure|tls)/|^runtime/crypto/|^src/test/crypto/'
   "wasmmix|$WASMMIX_OWN"
   'lsp|^src/compiler/(lsp|transam)/|^src/checker/|^src/test/lsp/|^std/process/|^runtime/process\.h$'
@@ -40,7 +41,13 @@ KNOWN_LANES="boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san ts
 # (--full, --release): cache 10.1m, never red; boundary 8.4m, red 5%; tsan. No gate emits every corpus program to skip
 # those with a recorded pass any more: over 105 gates that select took 22.5 h and saved at most 11 h of corpus and san.
 # wasmmix (28m median, 11m median past its phase over 55 gates to 2026-12-08) runs at land only for its own paths, WASMMIX_OWN.
-LAND_LANES="tools build suite tests lsp fmt solana guard hcr corpus san"
+# hcr (58m median on rtx, its own phase, 2026-12-03..10) runs at land only for its own paths, HCR_OWN: a std or runtime change
+# that breaks hot reload shows in the full gate or at release (the person, 2026-12-10: "đồng ý cả 2").
+# The tests lane's slow tiers (SLOW_TIERS: 1536 s of its 2187 s, 2026-12-10) run at land only when the change edits a file under
+# them, or the owner names them with --with tests; the full gate and the release run them always (the person, 2026-12-10: "the
+# land gate runs only the tests under 2 s, the slow ones when the diff reaches them or in the full gate"). Every test runs the whole
+# pipeline, so an import closure would reach them from any compiler edit and select nothing.
+LAND_LANES="tools build suite tests lsp fmt solana guard corpus san"
 RC_SCAN_PATHS='^(src|std|runtime)/'
 # The Raiser compiles through the same front end as C (lexer to analyzer, the driver, comptime) and the std .ms bodies, so a
 # change there reaches the Raiser cells too: genericDeclarationEmitsOnlyInstances [raiser] landed red through a checker change.
@@ -63,6 +70,7 @@ after another, and compare every red against src/test/known-red.json.
   --full        the lanes the diff selects, all of them, corpus and san on every program: the full gate a release
                  or a suspect change asks for
   --with a,b     add these lanes to the core the land gate runs (the owner pays for what its change can reach);
+                 tests brings the slow tiers (src/test/cSlow, src/test/handoffSlow), which a land runs only for its own paths;
                  corpus or san named here run every program, not only the touched ones
                  (tsan brings san, whose run writes the program list tsan reads)
   --dry-run      print the chosen lanes and the paths that pulled each one in
@@ -117,9 +125,10 @@ change lands, so a changed tools/*.ms also gets build. Native plugin and declara
 bundler consumer changes also get build and tools, with strict native acceptance
 using MSC set to the gate candidate. The tests lane compiles its tiers with the
 candidate, so a pin there tests the change rather than the previous compiler.
-It runs every tier when the compiler changed (a path under src/ outside
-src/test/, or one select cannot see), else only the tiers whose module graph
-holds a changed path.
+It runs every fast tier when the compiler changed (a path under src/ outside
+src/test/, or one select cannot see), else only the fast tiers whose module graph
+holds a changed path; the slow tiers join when the change edits a file under
+them, --with tests names them, or the gate is --full or --release.
 
 corpus and san run the programs that have no recorded pass. A program's key is the digest of
 its candidate emit (C, --danger C and JS, from one per-gate source/std workspace), its own files, the
@@ -508,8 +517,9 @@ select_leaves_nothing() {
   [ "$1" != tests ] && [ "$select" -eq 1 ] && [ -z "$only_csv" ]
 }
 
-TIERS="src/test/c/index.ms src/test/js/index.ms src/test/handoff/index.ms src/test/checker3pass/index.ms src/test/lang/index.ms src/test/fmt/index.ms src/test/helpers.ms src/test/crypto/index.ms"
-SHARDED_TIERS="src/test/c/index.ms"
+TIERS="src/test/c/index.ms src/test/cSlow/index.ms src/test/js/index.ms src/test/handoff/index.ms src/test/handoffSlow/index.ms src/test/checker3pass/index.ms src/test/lang/index.ms src/test/fmt/index.ms src/test/helpers.ms src/test/crypto/index.ms"
+SHARDED_TIERS="src/test/cSlow/index.ms"
+SLOW_TIERS="src/test/cSlow/index.ms src/test/handoffSlow/index.ms"
 TEST_SHARDS=${GATE_TEST_SHARDS:-3}
 
 guard_probe_names() {
@@ -539,6 +549,33 @@ test_jobs() {
       for ((i = 0; i < count; i++)); do printf '%s %s\n' "$f" "$i/$count"; done
     else printf '%s -\n' "$f"; fi
   done
+}
+
+slow_tier_reason() {
+  local f d p
+  if [ -n "$lanes_arg" ]; then printf '%s' "--lanes"; return; fi
+  if [ "$release" -eq 1 ] || [ "$record" -eq 1 ]; then printf '%s' "the full ladder"; return; fi
+  if [ "$full" -eq 1 ]; then printf '%s' "the full gate"; return; fi
+  case ",$with_arg," in *,tests,*) printf '%s' "--with tests"; return ;; esac
+  for f in $SLOW_TIERS; do
+    d=${f%index.ms}
+    p=$(printf '%s\n' "$paths" | grep -vE "$INERT" | awk -v d="$d" 'index($0, d) == 1 { print; exit }')
+    [ -z "$p" ] || { printf '%s' "$p"; return; }
+  done
+}
+
+slow_scope() {
+  local keep="$OUT/tier/keep" f
+  mkdir -p "$OUT/tier"
+  if [ -n "$1" ]; then [ -f "$keep" ] || return 0; else [ -f "$keep" ] || printf '%s\n' $TIERS >"$keep"; fi
+  for f in $TIERS; do
+    case " $SLOW_TIERS " in
+      *" $f "*) [ -n "$1" ] || continue ;;
+      *) grep -qxF "$f" "$keep" || continue ;;
+    esac
+    printf '%s\n' "$f"
+  done >"$keep.slow"
+  mv "$keep.slow" "$keep"
 }
 
 LANE_LIMIT=${GATE_LANE_LIMIT:-5400}
@@ -1166,6 +1203,22 @@ copy_vendor() {
   mkdir -p "$2" && (cd "$1" && tar cf - --exclude=.git .) | (cd "$2" && tar xf -)
 }
 
+# triage_cached <names> <cache>: the names an earlier gate of this main saw red on main's candidate are not the slice's; prints
+# them as triage_judge does and leaves the others in <names>, because rerunning a red that stands on main in every gate cost
+# 273 of 542 gates a main build and reruns, about 23 h a week (2026-11-26..12-10)
+triage_cached() {
+  [ -s "$2" ] || return 0
+  grep -xF -f "$2" "$1" | sed 's/$/\tred on main (an earlier gate of this main)/'
+  grep -vxF -f "$2" "$1" >"$1.next"; mv "$1.next" "$1"
+}
+
+# the file of names red on main's candidate at the merge base's tree, beside that tree's candidate
+triage_cache() {
+  local mb
+  mb=$(git merge-base "$base" HEAD 2>/dev/null) || return 1
+  printf '%s/%s.red.%s\n' "${GATE_MAIN_DIR:-${HOME:-$USERPROFILE}/.metascript/gate-main}" "$(git rev-parse "$mb^{tree}")" "$1"
+}
+
 # root of a candidate built from the merge base, shared by the gates on this host by tree; the caller removes <root>.lock
 triage_main() {
   local mb tree d lock old
@@ -1181,7 +1234,7 @@ triage_main() {
     rm -rf "$d"; git worktree prune
     { git worktree add -q -f --detach "$d" "$mb" && copy_vendor "$TOP/vendor" "$d/vendor" && cp -p "$BUILDER" "$d/msc" \
       && (cd "$d" && ./msc build src/index.ms --danger $CC_FLAG --output=out/gate/msc); } >&2 || { rm -rf "$lock"; return 1; }
-    ls -dt "${d%/*}"/*/ | grep -v '\.lock/$' | tail -n +4 | while read -r old; do [ -d "${old%/}.lock" ] || rm -rf "${old%/}"; done
+    ls -dt "${d%/*}"/*/ | grep -v '\.lock/$' | tail -n +4 | while read -r old; do [ -d "${old%/}.lock" ] || rm -rf "${old%/}" "${old%/}".red.*; done
   fi
   printf '%s\n' "$d"
 }
@@ -1271,13 +1324,24 @@ triage_unran() {
 
 # lane: moves the new reds that are not the slice's from $OUT/<lane>.new to $OUT/<lane>.notyours
 triage_lane() {
-  local lane=$1 n d slice main limit=$TRIAGE_LIMIT
+  local lane=$1 n d slice main limit=$TRIAGE_LIMIT cache
   : >"$OUT/$lane.notyours"; rm -f "$OUT/$lane.judged"
   [ "$record" -eq 0 ] && [ "$release" -eq 0 ] && [ "${GATE_TRIAGE:-1}" != 0 ] || return 0
   case "$TRIAGE_LANES" in *" $lane "*) ;; *) return 0 ;; esac
   triage_eligible "$lane" <"$OUT/$lane.new" >"$OUT/$lane.triage"
   n=$(grep -c . "$OUT/$lane.triage" | tr -d ' ')
   [ "$n" -gt 0 ] || return 0
+  cache=$(triage_cache "$lane") && triage_cached "$OUT/$lane.triage" "$cache" >"$OUT/$lane.notyours.cached"
+  if [ -s "$OUT/$lane.notyours.cached" ]; then
+    say "  triage: $(grep -c . "$OUT/$lane.notyours.cached" | tr -d ' ') red(s) an earlier gate saw on this main stay off this slice without a rerun"
+    cat "$OUT/$lane.notyours.cached" >"$OUT/$lane.notyours"
+    if ! grep -q . "$OUT/$lane.triage"; then
+      : >"$OUT/$lane.judged"
+      cut -f1 "$OUT/$lane.notyours" | grep -vxF -f - "$OUT/$lane.new" >"$OUT/$lane.new.next"
+      mv "$OUT/$lane.new.next" "$OUT/$lane.new"
+      return 0
+    fi
+  fi
   ! through_graph "$lane" || limit=$((TRIAGE_LIMIT + 300))
   d=$(triage_main 2>>"$OUT/$lane.triage.log") || { say "  triage: no candidate of main could be built here ($OUT/$lane.triage.log), so the new reds stay the slice's"; return 0; }
   LANE_LIMIT=$limit bounded triage_side "$lane" "$TOP" "$CAND" "$BUILDER" "$OUT/$lane.triage" "$TRIAGE_RUNS" "$OUT/$lane.tri.slice" >>"$OUT/$lane.triage.log" 2>&1 &
@@ -1293,7 +1357,8 @@ triage_lane() {
     say "  triage: a rerun never ran $(paste -sd' ' "$OUT/$lane.unran"), so $(grep -c . "$OUT/$lane.unjudged" | tr -d ' ') red(s) of it stay the slice's"
     grep -vxF -f "$OUT/$lane.unjudged" "$OUT/$lane.triage" >"$OUT/$lane.triage.next"; mv "$OUT/$lane.triage.next" "$OUT/$lane.triage"
   fi
-  triage_judge "$OUT/$lane.triage" "$OUT/$lane.tri.main" "$OUT/$lane.tri.slice" "$TRIAGE_RUNS" >"$OUT/$lane.notyours"
+  [ -z "$cache" ] || [ ! -f "$OUT/$lane.tri.main" ] || sort -u "$OUT/$lane.tri.main" >>"$cache"
+  triage_judge "$OUT/$lane.triage" "$OUT/$lane.tri.main" "$OUT/$lane.tri.slice" "$TRIAGE_RUNS" >>"$OUT/$lane.notyours"
   : >"$OUT/$lane.judged"
   cut -f1 "$OUT/$lane.notyours" | grep -vxF -f - "$OUT/$lane.new" >"$OUT/$lane.new.next"
   mv "$OUT/$lane.new.next" "$OUT/$lane.new"
@@ -1304,6 +1369,9 @@ triage_self_test() (
   d=$(mktemp -d) || return 1
   trap 'rm -rf "$d"' EXIT
   [ "$(triage_subject corpus 'httpServeBinaryBody [danger]')" = httpServeBinaryBody ] || { echo "FAIL triage: corpus subject"; bad=1; }
+  printf '%s\n' 'standing [c]' 'fresh [c]' >"$d/cachedNames"; printf '%s\n' 'standing [c]' 'other [js]' >"$d/cache"
+  got="$(triage_cached "$d/cachedNames" "$d/cache" | cut -f1)|$(paste -sd, "$d/cachedNames")|$(triage_cached "$d/cachedNames" "$d/none"; paste -sd, "$d/cachedNames")"
+  [ "$got" = 'standing [c]|fresh [c]|fresh [c]' ] || { echo "FAIL triage: a red cached for this main is judged without a rerun and the others are rerun: $got"; bad=1; }
   [ "$(triage_subject tests 'src/test/c/json.ms > parses numbers')" = src/test/c/json.ms ] || { echo "FAIL triage: tests subject"; bad=1; }
   paths=$'src/test/corpus/programs/editedProgram.ms\nsrc/checker/checkPass.ms'
   got=$(printf '%s\n' 'editedProgram [c]' 'httpServeBinaryBody [c]' 'src/test/c/index.ms > no result' 'guard shard 1/4: exit 1 with no named failure' 'timed out' \
@@ -2170,7 +2238,7 @@ lane_cmd() {
     corpus) printf '%s%sMSC=%s %s' "$narrow" "$([ "$raiser_on" -eq 1 ] && printf 'MSCORPUS_RAISER=1 ')" "$CAND" "$(runner_path corpus)" ;;
     san) printf '%sMSCORPUS_SAN=1 MSC=%s %s' "$narrow" "$CAND" "$(runner_path san)" ;;
     tsan) printf '%sMSCORPUS_TSAN=1 MSC=%s %s' "$narrow" "$CAND" "$(runner_path tsan)" ;;
-    fmt) printf '%s' "$(runner_path fmt)" ;;
+    fmt) r=$(fmt_roots); printf '%s%s' "${r:+MSFMT_ROOTS=$r }" "$(runner_path fmt)" ;;
     lsp) printf 'MSC=%s %s run --target=raiser src/test/lsp/run.ms' "$CAND" "$CAND" ;;
   esac
 }
@@ -2236,8 +2304,32 @@ tools_nodes() {
   [ "$native" -eq 0 ] || { tool_node "tools/bundler-plugin/test.test.mjs: self-test"; tool_node "tools/bundler-plugin/test.mjs: check"; }
 }
 
+# a lane node that fails prints its whole log, then `error: lane <name>: ...`, and makes no `lanes` directory: failed_lane_logs
+# OUTPUT DIR writes each such log to DIR/<name>.log, the file graph_lane_log reads
+failed_lane_logs() {
+  awk -v dir="$2" '
+    index($0, "error: lane ") == 1 {
+      rest = substr($0, 13); c = index(rest, ": ")
+      if (c > 1) { f = dir "/" substr(rest, 1, c - 1) ".log"; printf "%s", held > f; close(f) }
+      held = ""; next
+    }
+    { held = held $0 "\n" }
+  ' <<<"$1"
+}
+
+# lane_nodes_in OUTPUT STATE...: the lane nodes a build's --summary=all shows in one of the states, comma-joined
+lane_nodes_in() {
+  local out=$1; shift
+  printf '%s\n' "$out" | awk -v states=" $* " '{ i = index($0, "- lane "); if (i == 0) next; split(substr($0, i + 7), w, " "); if (w[2] != "" && index(states, " " w[2] " ")) s = s (s == "" ? "" : ",") w[1] } END { print s }'
+}
+
+# graph_build NODES: the build of the lanes' nodes with the caller's `more` options
+graph_build() {
+  env -u NO_COLOR -u FORCE_COLOR "$BUILDER" build --colors=off "-Dlanes=$1" "-Dsubject=$CAND" "-DlaneLimit=$LANE_LIMIT" "-DtestMode=$(test_mode)" ${more[@]+"${more[@]}"} lanes 2>&1
+}
+
 run_lane_through_graph() {
-  local lane=$1 run=${2:-$GRAPH_RUN} out dir nodes=$1
+  local lane=$1 out dir nodes=$1 red f seen rc green again ran note=""
   local -a more=()
   case "$lane" in
     build) more=("-DcandidateLto=1") ;;
@@ -2249,13 +2341,36 @@ run_lane_through_graph() {
       [ "$lane" != corpus ] || more=("-DcorpusRaiser=$raiser_on")
       [ -z "$only_csv" ] || more+=("-DcorpusOnly=$only_csv") ;;
     guard) more=("-DguardShards=${GATE_GUARD_SHARDS:-$PAR}") ;;
-    hcr) more=("-DhcrShards=${GATE_HCR_SHARDS:-$PAR}") ;;
+    hcr) more=("-DhcrShards=${GATE_HCR_SHARDS:-$PAR}"); hcr_wants_ic_oracle || more+=("-DhcrIcOracle=0") ;;
     solana) solana_wants_replays || more=("-DsolanaReplays=0") ;;
+    fmt) r=$(fmt_roots); [ -z "$r" ] || more=("-DfmtRoots=$r") ;;
     crypto) [ "$release" -eq 0 ] || more=("-DcryptoSlow=1") ;;
   esac
-  case "$lane" in suite|tests.*) more+=("--summary=all") ;; esac
-  out=$(env -u NO_COLOR -u FORCE_COLOR "$BUILDER" build --colors=off "-Dlanes=$nodes" "-Dsubject=$CAND" "-DlaneLimit=$LANE_LIMIT" "-DlaneRun=$run" "-DtestMode=$(test_mode)" ${more[@]+"${more[@]}"} lanes 2>&1) \
-    || { printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s failed\n' "$lane"; return 1; }
+  more+=("--summary=all")
+  out=$(graph_build "$nodes") || {
+    red=$(mktemp -d) || return 1
+    failed_lane_logs "$out" "$red"
+    seen=0
+    for f in "$red/$lane.log" "$red/$lane".*.log; do [ ! -f "$f" ] || seen=1; done
+    if [ "$seen" -eq 1 ]; then
+      # the nodes that passed are stored: building them alone makes their logs readable, and runs nothing
+      green=$(lane_nodes_in "$out" success reused)
+      if [ -n "$green" ]; then
+        again=$(graph_build "$green"); rc=$?
+        dir=$(printf '%s\n' "$again" | sed -n 's/^.*Built lanes → //p' | tail -1)
+        if [ "$rc" -eq 0 ] && [ -n "$dir" ] && [ -d "$dir" ]; then
+          for f in "$dir"/*.log; do [ -f "$red/${f##*/}" ] || cp "$f" "$red/"; done
+          ran=$(lane_nodes_in "$again" success)
+          [ -z "$ran" ] || note=$(printf 'graph: the second build of lane %s ran %s again: stored by no earlier build' "$lane" "${ran//,/, }")
+        else note=$(printf 'graph: the second build of the green nodes of lane %s failed' "$lane"); fi
+      fi
+      graph_lane_log "$red" "$lane"; rc=$?
+      rm -rf "$red"
+      [ -z "$note" ] || printf '%s\n' "$note"
+      [ "$rc" -eq 0 ] || return "$rc"
+    else rm -rf "$red"; fi
+    printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s failed\n' "$lane"; return 1
+  }
   dir=$(printf '%s\n' "$out" | sed -n 's/^.*Built lanes → //p' | tail -1)
   [ -n "$dir" ] && [ -d "$dir" ] || { printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s named no log directory\n' "$lane"; return 1; }
   graph_dir=$dir
@@ -2272,11 +2387,10 @@ test_node() {
 }
 
 test_one_through_graph() {
-  local f=$2 part=$3 node run=$GRAPH_RUN rc; shift 3
+  local f=$2 part=$3 node rc; shift 3
   node=$(test_node "$f" "$@")
-  [ ! -e "$part.rc" ] || run=$GRAPH_RUN.again
   printf 'gate: test job=%s %s node=%s\n' "${part##*/}" "$*" "$node" >"$part"
-  run_lane_through_graph "$node" "$run" >>"$part" 2>&1
+  run_lane_through_graph "$node" >>"$part" 2>&1
   rc=$?
   case $rc in 137|143) echo "(exit $rc)" >>"$part" ;; esac
   echo $rc >"$part.rc"
@@ -2297,13 +2411,13 @@ graph_lane_self_test() (
   printf 'tools\tbuild.ms\ntools\ttools/build/removed.ms\n' >"$d/why"
   got=$(tools_nodes)
   [ "$got" = tools.buildGraph ] || { printf 'FAIL graph lanes: graph edits select its contract tests once: %s\n' "$got"; bad=1; }
-  run_lane_through_graph() { printf 'ran %s as %s\n' "$1" "$2"; return 143; }
-  GRAPH_RUN=7 test_one_through_graph cand src/test/c/index.ms "$d/c.part" --tests-in-dir --tests-shard=0/3
+  run_lane_through_graph() { printf 'ran %s with %s argument(s)\n' "$1" "$#"; return 143; }
+  test_one_through_graph cand src/test/c/index.ms "$d/c.part" --tests-in-dir --tests-shard=0/3
   got=$(cat "$d/c.part" "$d/c.part.rc" | tr '\n' '|')
-  [ "$got" = "gate: test job=c.part --tests-in-dir --tests-shard=0/3 node=tests.c0|ran tests.c0 as 7|(exit 143)|143|" ] \
+  [ "$got" = "gate: test job=c.part --tests-in-dir --tests-shard=0/3 node=tests.c0|ran tests.c0 with 1 argument(s)|(exit 143)|143|" ] \
     || { printf 'FAIL graph lanes: a test job killed through the graph: %s\n' "$got"; bad=1; }
-  GRAPH_RUN=7 test_one_through_graph cand src/test/c/index.ms "$d/c.part" --tests-in-dir --tests-shard=0/3
-  grep -qx 'ran tests.c0 as 7.again' "$d/c.part" || { printf 'FAIL graph lanes: the second run of a killed test job reads the log of the first: %s\n' "$(sed -n 2p "$d/c.part")"; bad=1; }
+  test_one_through_graph cand src/test/c/index.ms "$d/c.part" --tests-in-dir --tests-shard=0/3
+  grep -qx 'ran tests.c0 with 1 argument(s)' "$d/c.part" || { printf 'FAIL graph lanes: the second run of a killed test job is a plain run of its node: %s\n' "$(sed -n 2p "$d/c.part")"; bad=1; }
   rm -f "$d"/c.part*
   through_graph lsp && through_graph boundary && ! through_graph ls && ! through_graph suite \
     || { printf 'FAIL graph lanes: lsp and boundary are named, ls and suite are not\n'; bad=1; }
@@ -2328,6 +2442,12 @@ graph_lane_self_test() (
   got=$(graph_lane_log "$d" cache); rc=$?
   [ "$rc" -eq 1 ] && [ "$got" = "graph: the build wrote no log of lane cache in $d" ] \
     || { printf 'FAIL graph lanes: no log at all: rc=%s out "%s"\n' "$rc" "$got"; bad=1; }
+  mkdir "$d/red"
+  failed_lane_logs "$(printf 'noise\nFAIL one: broke\n\nSECS=2\nRC=2\nEND\nerror: lane guard.1: bash -c x exited with 2, expected 0\nboom\n\nSECS=4\nRC=139\nEND\nerror: lane guard.2: bash -c y exited with 139, expected 0\nBuild Summary: 1/3')" "$d/red"
+  got=$(graph_lane_log "$d/red" guard); rc=$?
+  [ "$rc" -eq 139 ] && [ "$got" = "$(printf 'noise\nFAIL one: broke\n\nboom\n\nFAIL guard shard 2/2: exit 139 with no named failure')" ] \
+    || { printf 'FAIL graph lanes: the logs of two failed nodes in a build output: rc=%s out "%s"\n' "$rc" "$got"; bad=1; }
+  [ ! -e "$d/red/guard.3.log" ] && [ "$(ls "$d/red" | wc -l)" -eq 2 ] || { printf 'FAIL graph lanes: a failed node log is written per node name and the build summary after the last is no log\n'; bad=1; }
   rm -rf "$d"
   return $bad
 )
@@ -2385,6 +2505,44 @@ reread_share_self_test() (
   rm -rf "$d"
   return $bad
 )
+
+# the IC oracle's twelve slices set the hcr lane's wall at 15-22 min each (rtx, 2026-12-10), so a land runs them only for a slice
+# that changes the incremental-compilation machinery they compare, and the release ladder always does (tools/gate/lanes.ms)
+hcr_wants_ic_oracle() {
+  [ "$release" -eq 1 ] || awk -F'\t' '$1=="hcr" && ($2 ~ /^src\/(test\/ic|compiler\/transam)\// || $2 ~ /^src\/compiler\/(cache|compile)\.ms$/){f=1} END{exit !f}' "$OUT/why"
+}
+
+hcr_oracle_self_test() {
+  local d bad=0 got="" paths OUT release
+  d=$(mktemp -d) && OUT=$d || return 1
+  for paths in "src/compiler/transam/query.ms" "src/compiler/cache.ms" "src/test/ic/cases/a.txt" "std/fs/index.ms" "src/compiler/cacheKey.ms" "src/test/hcr/run.ms"; do
+    printf 'hcr\t%s\n' "$paths" >"$d/why"
+    release=0; hcr_wants_ic_oracle && got="$got 1" || got="$got 0"
+  done
+  release=1; : >"$d/why"; hcr_wants_ic_oracle && got="$got 1" || got="$got 0"
+  rm -rf "$d"
+  [ "$got" = " 1 1 1 0 0 0 1" ] || { printf 'FAIL hcr oracle: which slices run the IC oracle in a land, got%s\n' "$got"; bad=1; }
+  return $bad
+}
+
+# a land whose diff changes no formatter path formats only its own .ms files, because formatting all 8253 files of src, std and
+# neon took 5 min a gate and named no new red in 483 gates (2026-11-26..12-10); --full and --release format every root
+FMT_OWN='^src/(compiler/fmt|parser|lexer|ast)/|^src/test/fmt/'
+fmt_roots() {
+  [ "${land:-0}" -eq 1 ] || return 0
+  ! printf '%s\n' "$paths" | grep -qE "$FMT_OWN" || return 0
+  printf '%s\n' "$paths" | grep -E '^(src|std)/.*\.ms$' | while IFS= read -r p; do [ ! -f "$p" ] || printf '%s\n' "$p"; done | paste -sd, -
+}
+
+fmt_roots_self_test() {
+  local d got land paths
+  d=$(mktemp -d) || return 1
+  mkdir -p "$d/src/utils" "$d/std/x" && touch "$d/src/utils/a.ms" "$d/std/x/b.ms"
+  got=$(cd "$d" && land=1 paths=$'src/utils/a.ms\nstd/x/b.ms\nsrc/utils/gone.ms\nruntime/drc.h' fmt_roots)
+  got="$got|$(cd "$d" && land=1 paths=$'src/utils/a.ms\nsrc/parser/x.ms' fmt_roots)|$(cd "$d" && land=0 paths=src/utils/a.ms fmt_roots)"
+  rm -rf "$d"
+  [ "$got" = 'src/utils/a.ms,std/x/b.ms||' ] || { printf 'FAIL fmt roots: a land formats its existing .ms files, a formatter path or a full gate every root: %s\n' "$got"; return 1; }
+}
 
 self_test() {
   local bad=0 cases got want log
@@ -2591,9 +2749,9 @@ CASES
   rm -f "$log"
   [ "$got" = "x|y" ] || { printf 'FAIL bounded inside a pipeline: want "x|y", got "%s"\n' "$got"; bad=1; }
   got=$(TEST_SHARDS=3; test_jobs | awk '{ n++; if ($2 != "-") s++ } NR == 1 { first = $0 } END { printf "%d %d %s", n, s, first }')
-  [ "$got" = "10 3 src/test/c/index.ms 0/3" ] || { printf 'FAIL test jobs with 3 shards: got "%s"\n' "$got"; bad=1; }
+  [ "$got" = "12 3 src/test/c/index.ms -" ] || { printf 'FAIL test jobs with 3 shards: got "%s"\n' "$got"; bad=1; }
   got=$(TEST_SHARDS=1; test_jobs | awk '$2 != "-" { s++ } END { printf "%d %d", NR, s }')
-  [ "$got" = "8 0" ] || { printf 'FAIL test jobs unsharded: got "%s"\n' "$got"; bad=1; }
+  [ "$got" = "10 0" ] || { printf 'FAIL test jobs unsharded: got "%s"\n' "$got"; bad=1; }
   log=$(mktemp -d) || return 1
   mkdir -p "$log/done"
   guard_probe_names | sed 1d | while read -r got; do : >"$log/done/$got"; done
@@ -2634,6 +2792,29 @@ rc=1" ] || { printf 'FAIL guard claims: an unclaimed probe must be named, got "%
   if printf 'src/test/lang/x.ms\n' | tier_touched "$depsf" C:/w; then printf 'FAIL tier touched: another tier\n'; bad=1; fi
   if printf 'test/helpers.ms\n' | tier_touched "$depsf" C:/w; then printf 'FAIL tier touched: partial segment\n'; bad=1; fi
   rm -f "$depsf"
+  local saved_out=$OUT keptf got_slow
+  OUT=$(mktemp -d); mkdir -p "$OUT/tier"; keptf="$OUT/tier/keep"
+  slow_scope ""
+  got_slow=$(paste -sd' ' "$keptf")
+  [ "$got_slow" = "src/test/c/index.ms src/test/js/index.ms src/test/handoff/index.ms src/test/checker3pass/index.ms src/test/lang/index.ms src/test/fmt/index.ms src/test/helpers.ms src/test/crypto/index.ms" ] || { printf 'FAIL slow scope: a whole run without a reason keeps the fast tiers only, got "%s"\n' "$got_slow"; bad=1; }
+  printf 'src/test/c/index.ms\nsrc/test/cSlow/index.ms\n' >"$keptf"; slow_scope ""
+  [ "$(paste -sd' ' "$keptf")" = "src/test/c/index.ms" ] || { printf 'FAIL slow scope: a selected slow tier is dropped without a reason\n'; bad=1; }
+  printf 'src/test/c/index.ms\n' >"$keptf"; slow_scope why
+  [ "$(paste -sd' ' "$keptf")" = "src/test/c/index.ms src/test/cSlow/index.ms src/test/handoffSlow/index.ms" ] || { printf 'FAIL slow scope: a reason adds both slow tiers\n'; bad=1; }
+  rm -f "$keptf"; slow_scope why
+  [ ! -f "$keptf" ] || { printf 'FAIL slow scope: a reason on a whole run writes no keep list\n'; bad=1; }
+  rm -rf "$OUT"; OUT=$saved_out
+  local lanes_arg="" release=0 record=0 full=0 with_arg="" paths=$'src/checker/flow.ms\nsrc/test/c/a.ms\nsrc/test/cSlow/notes.md'
+  [ -z "$(slow_tier_reason)" ] || { printf 'FAIL slow reason: a compiler edit, a fast test edit and a note beside the slow tier name none\n'; bad=1; }
+  paths=$'src/test/handoffSlow/a.ms'
+  [ "$(slow_tier_reason)" = "src/test/handoffSlow/a.ms" ] || { printf 'FAIL slow reason: an edit under handoffSlow names it\n'; bad=1; }
+  paths="src/test/cSlowX/a.ms"
+  [ -z "$(slow_tier_reason)" ] || { printf 'FAIL slow reason: a sibling directory with the same prefix is not the tier\n'; bad=1; }
+  with_arg="cache,tests"; [ "$(slow_tier_reason)" = "--with tests" ] || { printf 'FAIL slow reason: --with tests\n'; bad=1; }
+  with_arg="testsx"; [ -z "$(slow_tier_reason)" ] || { printf 'FAIL slow reason: --with testsx is not tests\n'; bad=1; }
+  with_arg=""; full=1; [ "$(slow_tier_reason)" = "the full gate" ] || { printf 'FAIL slow reason: --full\n'; bad=1; }
+  full=0; release=1; [ "$(slow_tier_reason)" = "the full ladder" ] || { printf 'FAIL slow reason: --release\n'; bad=1; }
+  release=0; lanes_arg=tests; [ "$(slow_tier_reason)" = "--lanes" ] || { printf 'FAIL slow reason: --lanes\n'; bad=1; }
   local keep_select=${select:-0} keep_emit=${EMIT:-} raiser_on=0 only_csv="" narrow=""
   select=1 EMIT=$(mktemp -d)
   narrow_for tests
@@ -2695,6 +2876,8 @@ CASES
   slow_starts_self_test || bad=1
   runner_self_test || bad=1
   graph_lane_self_test || bad=1
+  hcr_oracle_self_test || bad=1
+  fmt_roots_self_test || bad=1
   copy_vendor_self_test || bad=1
   resume_self_test || bad=1
   stable_emit_self_test || bad=1
@@ -2768,6 +2951,10 @@ if [ -z "$lanes_arg" ] && [ "$release" -eq 0 ] && [ "$record" -eq 0 ] && [ "$ful
     chosen=$(printf '%s\n' $chosen wasmmix)
     full_only=$(printf '%s\n' $full_only | grep -vx wasmmix | paste -sd' ' -)
   fi
+  if printf '%s\n' "$paths" | grep -vE "$INERT" | grep -qE "$HCR_OWN"; then
+    chosen=$(printf '%s\n' $chosen hcr)
+    full_only=$(printf '%s\n' $full_only | grep -vx hcr | paste -sd' ' -)
+  fi
   # corpus and san run only the programs the change adds or edits; the owner proves the programs it reaches (LANDING.md)
   [ -n "$(touched_programs)" ] || chosen=$(printf '%s\n' $chosen | grep -vx 'corpus\|san')
   for n in $(printf '%s\n' "$programs_arg" | tr ',' ' '); do
@@ -2840,6 +3027,11 @@ explain() {
   elif [ -n "$select_why" ]; then
     say "gate: no narrowing for $select_label ($select_why)"
   fi
+  case " $lanes " in *" tests "*)
+    slow_why=$(slow_tier_reason)
+    if [ -n "$slow_why" ]; then say "gate: tests runs the slow tiers too <- $slow_why"
+    else say "gate: tests runs the fast tiers only; the slow tiers ($(printf '%s\n' $SLOW_TIERS | sed 's|/index\.ms$||' | paste -sd' ' -)) run when the change edits them, with --with tests or in the full gate"; fi ;;
+  esac
   case " $lanes " in *" build "*)
     if [ "$rcscan_on" -eq 1 ]; then say "gate: build runs the emit rc scan <- $rcscan_why"; else say "gate: build without the emit rc scan (no change under src/, std/ or runtime/)"; fi ;;
   esac
@@ -3066,11 +3258,12 @@ run_test_lane() {
       esac ;;
     tests)
       jobs=$(test_jobs)
-      if [ -z "$lanes_arg" ] && [ "$release" -eq 0 ] && [ "$record" -eq 0 ] && tier_select; then
-        jobs=$(awk -v k="$OUT/tier/keep" 'BEGIN { while ((getline l < k) > 0) w[l] = 1 } w[$1] { print }' <<<"$jobs")
+      if [ -z "$lanes_arg" ] && [ "$release" -eq 0 ] && [ "$record" -eq 0 ] && tier_select; then :
       else
         rm -f "$OUT/tier/keep"
       fi
+      slow_scope "$(slow_tier_reason)"
+      [ ! -f "$OUT/tier/keep" ] || jobs=$(awk -v k="$OUT/tier/keep" 'BEGIN { while ((getline l < k) > 0) w[l] = 1 } w[$1] { print }' <<<"$jobs")
       local ticket
       while read -r f shard; do
         [ -n "$f" ] || continue
@@ -3298,7 +3491,7 @@ lane_body() {
     tools) bounded run_tools_lane >"$log" 2>&1; rc=$? ;;
     tests|suite) bounded run_test_lane "$lane" >"$log" 2>&1; rc=$? ;;
     guard) bounded run_sharded_lane guard GUARD_SHARD src/test/guard/run.ms "${GATE_GUARD_SHARDS:-$PAR}" >"$log" 2>&1; rc=$? ;;
-    hcr) bounded run_sharded_lane hcr HCR_SHARD src/test/hcr/run.ms "${GATE_HCR_SHARDS:-$PAR}" >"$log" 2>&1; rc=$? ;;
+    hcr) HCR_IC_ORACLE=$(hcr_wants_ic_oracle && echo 1 || echo 0) bounded run_sharded_lane hcr HCR_SHARD src/test/hcr/run.ms "${GATE_HCR_SHARDS:-$PAR}" >"$log" 2>&1; rc=$? ;;
     solana) with_slot bounded run_solana_lane >"$log" 2>&1; rc=$? ;;
     crypto) with_slot bounded run_crypto_lane >"$log" 2>&1; rc=$? ;;
     toolchain) MSC="$CAND" with_slot bounded "$CAND" run tools/managedToolchain/platformMatrix.ms gate >"$log" 2>&1; rc=$? ;;
@@ -3500,6 +3693,7 @@ shadow_verdict() {
   env -u NO_COLOR -u FORCE_COLOR "$CAND" build tools/gate.ms --output="$d/verdict$EXE_SUFFIX" >"$d/build.txt" 2>&1 \
     || { say "gate: shadow verdict: tools/gate.ms did not build ($d/build.txt)"; return 0; }
   "$d/verdict$EXE_SUFFIX" "$d" "${known[@]}" >"$d/verdict.txt" 2>&1
+  sed -n 's/^  slow: /gate: slow: /p' "$d/verdict.txt"
   for lane in $ran; do
     n=$((n + 1))
     sh="$(grep -c . "$OUT/$lane.red" | tr -d ' ') red · $(grep -c . "$OUT/$lane.new" | tr -d ' ') new · $(grep -c . "$OUT/$lane.notyours" | tr -d ' ') not the slice's"

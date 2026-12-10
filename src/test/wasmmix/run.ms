@@ -58,7 +58,8 @@ const LEDGER_FLAGS = [
 	"--passC=-DMS_DRC_LEDGER -DMS_LEDGER_SET_SIZE=65536u",
 ];
 const BROWSER =
-	env.get("WASMMIX_BROWSER") == "1" || env.get("WASMMIX_BROWSER") == "firefox";
+	env.get("WASMMIX_BROWSER") == "1" || env.get("WASMMIX_BROWSER") == "firefox" ||
+	env.get("WASMMIX_BROWSER") == "safari";
 const MODE = (env.get("WASMMIX_MODE") ?? "") == "" ? "dev" : env.get("WASMMIX_MODE")!;
 const DEV = MODE == "dev";
 const TAIL_LINES: int32 = 12;

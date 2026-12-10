@@ -3987,7 +3987,7 @@ run();
 | a `ref` or `out` parameter of a number, `boolean`, an exported enum, `string` or a struct of those, nullable too | a copy of the caller's variable (a local, a module variable, a field or an element), written back to it after the call and also when the call throws, so a write before a `throw` reaches the caller as in the all-C program; an unassigned `out` variable crosses as its zero value |
 | a `sink` parameter (`string`, a struct, `Vec<T>`) | the copy, moved into the parameter, so a callee that stores or returns it makes no second copy |
 | `Handle<C>` of an exported class `C` (`std/ffi`) | wasm owns the object, JS holds a counted reference: `release()`, `retain()`, `[Symbol.dispose]`; `h.value().bump(7)`, `h.value().n`, `h.value().n = 3` and a getter or setter act on the object in wasm, and `h.value()` is refused anywhere else, since JS cannot hold the object itself; `Handle.retain(new C(…))` on the JS side builds the object in wasm, and another way of making a `Handle<C>` there is refused |
-| `Handle<VecBox<T>>` with `h.view(f)` | a `Span<T>` over wasm memory inside `f` only, with no copy |
+| `Handle<VecBox<T>>` with `h.view(f)` and `h.set(i, x)` | `f` takes a `Readonly<Span<T>>` over wasm memory inside `f` only, with no copy; a store is `h.set(i, x)`, which, in a program with wasm-placed code, throws inside `f` like any boundary call |
 
 **Errors cross as themselves.** A JS throw inside a callback reaches the JS caller as the same
 object; a wasm throw reaches it as an `Error` with its message. A trap cannot be unwound: it ends

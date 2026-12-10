@@ -1,4 +1,4 @@
-import { Node, NodeKind, NodeFlag, ProgramData, ExportDeclData, ClassDeclData, InterfaceDeclData, StructDeclData, FunctionDeclData, BlockStmtData, IdentifierData, MemberExprData, NewExprData, ObjectLiteralData, CallExprData, Symbol, createNode, SourceLocation, SymbolKind, Type, TypeKind } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, ProgramData, ExportDeclData, DecoratedDeclData, ClassDeclData, InterfaceDeclData, StructDeclData, FunctionDeclData, BlockStmtData, IdentifierData, MemberExprData, NewExprData, ObjectLiteralData, CallExprData, Symbol, createNode, SourceLocation, SymbolKind, Type, TypeKind } from "../../ast/node";
 import { exportedFunctionOf } from "../../checker/decoratorHelpers";
 import { hasGenericParams, createPtr, createStruct, spelled, voidType } from "../../checker/types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
@@ -249,10 +249,25 @@ export function coreUsesOfImages(program: Node, modulePath: string, modules: Hcr
 		uses: [],
 	};
 	for (const stmt of (program.data as ProgramData).programStmts) {
+		const emitted = emittedDeclOf(stmt);
+		if (emitted == null) continue;
+		if (emitted.kind == NodeKind.FunctionDecl && !functionDeclIsAlive(aliveSet, modulePath, emitted)) continue;
 		scan.winners = overloadWinners(stmt);
-		scanCoreNode(scan, stmt);
+		scanCoreNode(scan, emitted);
 	}
 	return scan.uses;
+}
+
+function emittedDeclOf(stmt: Node): Node | null {
+	let node: Node | null = stmt;
+	while (node != null && (node.kind == NodeKind.ExportDecl || node.kind == NodeKind.DecoratedDecl)) {
+		node = node.kind == NodeKind.ExportDecl ? (node.data as ExportDeclData).exportedDecl : (node.data as DecoratedDeclData).decoratedNode;
+	}
+	if (node == null) return null;
+	match (node.kind) {
+		NodeKind.ImportDecl | NodeKind.TypeAliasDecl | NodeKind.MacroDecl | NodeKind.TestDecl => { return null; },
+		_ => { return node; },
+	};
 }
 
 function namesImageRoutine(scan: HcrCoreScan, sym: Readonly<Symbol>): boolean {
@@ -260,7 +275,6 @@ function namesImageRoutine(scan: HcrCoreScan, sym: Readonly<Symbol>): boolean {
 }
 
 function scanCoreNode(scan: HcrCoreScan, n: Node): void {
-	if (n.kind == NodeKind.FunctionDecl && !functionDeclIsAlive(scan.aliveSet, scan.own.modulePath, n)) return;
 	forEachChild(n, (child: Node): void => { scanCoreNode(scan, child); });
 	let name = "";
 	let targetId = "";

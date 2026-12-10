@@ -2047,6 +2047,27 @@ function coreUsesProject(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function coreUnemitted(): void {
+	const tag = "hcrCoreUnemitted";
+	const dir = freshDir(`${TMP}/coreUnemitted`);
+	for (const sub of ["project/app", "project/lib", "fetch/app", "fetch/lib"]) ensureDir(`${dir}/${sub}`);
+	for (const f of ["project/app/app.ms", "project/app/look.ms", "project/lib/pick.ms", "fetch/app/app.ms", "fetch/lib/client.ms"]) {
+		copy(`${FIXTURES}/coreUnemitted/${f}`, `${dir}/${f}`);
+	}
+	const cases = [
+		{ at: "project/app", want: "HCR-UNEMITTED 8 core", what: "a module outside the project that names a project function only in an import, a re-export, a macro or a test block" },
+		{ at: "fetch/app", want: "HCR-UNEMITTED fetch 5", what: "a program whose module outside the project reaches std/core/fetch" },
+	];
+	for (const c of cases) {
+		const ran = msc(`${dir}/${c.at}`, ["run", "--hcr", "app.ms"]);
+		if (!succeeded(ran) || !lines(both(ran)).includes(c.want)) {
+			console.log(both(ran));
+			failWith(tag, `${c.what} did not run under --hcr`);
+		}
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function coreStd(): void {
 	const tag = "hcrCoreStd";
 	const dir = freshDir(`${TMP}/coreStd`);
@@ -2917,6 +2938,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrCoreStd", run: coreStd },
 	{ name: "hcrCoreExportedConst", run: coreExportedConst },
 	{ name: "hcrCoreUsesProject", run: coreUsesProject },
+	{ name: "hcrCoreUnemitted", run: coreUnemitted },
 	{ name: "hcrCoreGenericInit", run: coreGenericInit },
 	{ name: "hcrMacroHelper", run: macroHelper },
 	{ name: "hcrOverloadCall", run: overloadCall },
@@ -2951,6 +2973,7 @@ const SHARD_INDEX = SHARD[0].parseInt() as int32;
 const SHARD_COUNT = SHARD.length == 2 ? SHARD[1].parseInt() as int32 : 0;
 const ONLY = env.get("HCR_ONLY") == "" ? [] as string[] : env.get("HCR_ONLY").split(",");
 const GREEN_ELSEWHERE = env.get("GATE_PATCH_GREEN_ON");
+const IC_ORACLE = env.get("HCR_IC_ORACLE") != "0";
 if (SHARD_COUNT < 1 || SHARD_INDEX < 0 || SHARD_INDEX >= SHARD_COUNT) {
 	console.log(`hcr: HCR_SHARD must be <index>/<count> with 0 <= index < count, got '${env.get("HCR_SHARD")}'`);
 	exit(2);
@@ -2962,10 +2985,38 @@ for (const name of ONLY) {
 	}
 }
 
+// Seconds a case took in an rtx gate (q1210133455, 2026-12-10); a case not named weighs the median, 64 s. The shards split
+// the cases longest first onto the least loaded shard, because by position the twelve IC oracle slices of 15-22 min doubled
+// up and set the lane at 50 min on 8 and 10 shards where an even split is 41 and 33.
+const CASE_SECONDS = new Map<string, number>([
+	["hcrLayoutVariants", 449], ["hcrWatchWarm", 335], ["hcrDynamicImportParity", 215], ["hcrRegistryVariables", 191],
+	["hcrLayoutReload", 181], ["hcrSharedNativeFlags", 172], ["hcrWatchGeneric", 168], ["hcrStdFirstUse", 166], ["hcrEngine", 148],
+	["hcrUnchangedObjectKeepsImage", 140], ["hcrSameSecondEdit", 131], ["hcrRunEvents", 130], ["hcrSharedVariable", 122],
+	["hcrWatchGenericLayout", 112], ["hcrRunKeys", 111], ["hcrMacroHelper", 108], ["hcrNewInstance", 101], ["hcrIndirect", 100],
+]);
+function caseSeconds(name: string): number {
+	if (name.startsWith("hcrIcOracle")) return IC_ORACLE && GREEN_ELSEWHERE == "" ? 1100 : 0;
+	return CASE_SECONDS.has(name) ? CASE_SECONDS.get(name)! : 64;
+}
+const longestFirst: number[] = [];
+for (let i = 0; i < CASES.length; i++) longestFirst.push(i);
+longestFirst
+	.sort((a: number, b: number): number => caseSeconds(CASES[b].name) - caseSeconds(CASES[a].name) || a - b);
+const shardLoad: number[] = [];
+for (let k = 0; k < SHARD_COUNT; k++) shardLoad.push(0);
+const shardOf: number[] = [];
+for (let i = 0; i < CASES.length; i++) shardOf.push(0);
+for (const i of longestFirst) {
+	let lightest = 0;
+	for (let k = 1; k < SHARD_COUNT; k++) if (shardLoad[k] < shardLoad[lightest]) lightest = k;
+	shardLoad[lightest] += caseSeconds(CASES[i].name);
+	shardOf[i] = lightest;
+}
+
 console.log(`hcr: compiler under test = ${MSC}`);
 ensureDir(TMP);
 for (let i = 0; i < CASES.length; i++) {
-	if (i % SHARD_COUNT != SHARD_INDEX) continue;
+	if (shardOf[i] != SHARD_INDEX) continue;
 	if (ONLY.length > 0 && !ONLY.includes(CASES[i].name)) continue;
 	let parkedCard = "";
 	for (const p of PARKED) {
@@ -2973,6 +3024,10 @@ for (let i = 0; i < CASES.length; i++) {
 	}
 	if (parkedCard != "") {
 		console.log(`skip ${CASES[i].name}: parked on a compiler bug (${parkedCard})`);
+		continue;
+	}
+	if (!IC_ORACLE && CASES[i].name.startsWith("hcrIcOracle")) {
+		console.log(`skip ${CASES[i].name}: HCR_IC_ORACLE=0, a land that changes no incremental-compilation path`);
 		continue;
 	}
 	if (GREEN_ELSEWHERE != "" && CASES[i].name.startsWith("hcrIcOracle")) {

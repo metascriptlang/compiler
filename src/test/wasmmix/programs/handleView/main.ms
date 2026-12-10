@@ -6,12 +6,10 @@ import { makeBuf, sumBuf } from "./handleViewWasm";
 
 const h = makeBuf(4);
 console.log(`${sumBuf(h)}`);
-h.view((v: Span<float32>): void => {
-	v[0] = 10;
-});
+h.set(0, 10);
 console.log(`${sumBuf(h)}`);
 let n = 0;
-h.view((v: Span<float32>): void => {
+h.view((v: Readonly<Span<float32>>): void => {
 	n = v.length;
 });
 console.log(`${n}`);

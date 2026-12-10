@@ -30,26 +30,28 @@ export {
 // defining module's. Here `jsonStringify` body emits `jsonValueOf(...)`
 // calls, so we must import `jsonValueOf` even though we never call it
 // directly. Same for the other two macros.
-import { jsonStringify, jsonValueOf, jsonValueToStruct, jsonValueToStructE } from "std/serialize/json";
+import { jsonStringify, jsonValueOf, jsonValueToStruct, jsonValueToStructE, jsonReadsObject } from "std/serialize/json";
 import { Map } from "std/core/struct";
 
 function _jsonStringifyTyped<T>(value: T): string {
 	return jsonStringify(value);
 }
 
-// Strict contract: the MS type is the contract. Syntax errors, a non-object
-// top level, missing fields, and kind mismatches ALL surface as Result.err —
-// never as fabricated defaults. Optional fields are spelled `T | null` in
-// the interface, not by tolerating absence.
+// Strict contract: the MS type is the contract. Syntax errors, a top level
+// of the wrong kind, missing fields, and kind mismatches ALL surface as
+// Result.err — never as fabricated defaults. Optional fields are spelled
+// `T | null` in the interface, not by tolerating absence. A struct, tagged
+// struct or Map needs an object at the top level; an array or atomic T is
+// read whole and reports its own kind.
 function _jsonParseTyped<T>(input: string): Result<T, string> {
 	const pr = parseJson(input);
 	if (!pr.ok) return Result.err(pr.error);
 	const root: JsonValue = pr.value;
-	if (root == null || root.kind != JsonKind.Object) {
-		const got = root == null ? "null" : kindName(root.kind);
-		return Result.err("expected object at top level, got " + got);
-	}
 	const errs: string[] = [];
+	if (jsonReadsObject(null as T | null)) {
+		root.reqObject("", "", errs);
+		if (errs.length > 0) return Result.err(errs[0]);
+	}
 	const v: T = jsonValueToStructE(root, null as T | null, errs, "");
 	if (errs.length > 0) return Result.err(joinDecodeErrors(errs));
 	return Result.ok(v);

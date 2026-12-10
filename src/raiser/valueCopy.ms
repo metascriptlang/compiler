@@ -17,6 +17,7 @@ export enum RaiserCopyKind {
 	Array,
 	Object,
 	Union,
+	Tuple,
 }
 
 export interface RaiserCopyPlan {
@@ -105,6 +106,10 @@ function copyCell(arrays: RaiserArrayHeap, objects: RaiserObjectHeap, source: in
 	return raiserObject(objectCellHandle(cell));
 }
 
+export function elementPlanAt(plan: RaiserCopyPlan, index: number): int32 {
+	return plan.kind == RaiserCopyKind.Tuple ? plan.children[index] : plan.children[0];
+}
+
 export function copyTypedValue(
 	arrays: RaiserArrayHeap,
 	objects: RaiserObjectHeap,
@@ -116,7 +121,7 @@ export function copyTypedValue(
 		return value;
 	}
 	const plan = plans[index];
-	if (plan.kind == RaiserCopyKind.Array && value.kind == RaiserValueKind.Array) {
+	if ((plan.kind == RaiserCopyKind.Array || plan.kind == RaiserCopyKind.Tuple) && value.kind == RaiserValueKind.Array) {
 		const handle = heapAllocArrayLike(arrays, arrays, value.intVal);
 		const uncounted = heapArrayUncounted(arrays, value.intVal);
 		const unowned = heapArrayUnowned(arrays, value.intVal);
@@ -128,7 +133,7 @@ export function copyTypedValue(
 				if (unowned) heapUnownedRc(arrays, objects, original.intVal, true);
 				continue;
 			}
-			const copied = copyTypedValue(arrays, objects, original, plans, plan.children[0]);
+			const copied = copyTypedValue(arrays, objects, original, plans, elementPlanAt(plan, i));
 			heapArrayPush(arrays, handle, copied);
 			holdCopied(arrays, objects, original, copied);
 		}

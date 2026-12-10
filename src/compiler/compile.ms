@@ -21,6 +21,7 @@ import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramMiddle, transformProgramFinish, TransformHead } from "../transform/index";
 import { snapshotJsValueParams } from "../transform/lowering/valueParamSnapshot";
 import { markJsProgramCursors } from "../transform/lowering/jsCursorMark";
+import { snapshotJsViewArgs } from "../transform/lowering/jsViewArgSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
@@ -2463,6 +2464,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		lowered.push(body);
 	}
 	snapshotJsValueParams(lowered, jsWrites);
+	snapshotJsViewArgs(lowered, jsWriteSummaries(graph));
 	for (const u of lowered) u.program = transformProgramMiddle(u.program, u.ctx);
 	markJsProgramCursors(lowered, jsWrites);
 	for (let li = 0; li < lowered.length; li += 1) {
@@ -6523,6 +6525,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		writtenUnresolvedOf.push(writtenUnresolved);
 	}
 	snapshotJsValueParams(lowered, jsWrites);
+	snapshotJsViewArgs(lowered, jsWriteSummaries(graph));
 	for (const u of lowered) u.program = transformProgramMiddle(u.program, u.ctx);
 	markJsProgramCursors(lowered, jsWrites);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) {
@@ -7197,7 +7200,7 @@ export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string =
 	if (ctx.lastError != "") {
 		const vm = ctx.vm;
 		if (vm == null) throw new Error("internal: a Raiser run reported an error without a VM");
-		console.log(`Error: ${vm.error}`);
+		writeStderr(`Error: ${vm.error}\n`);
 		exit(1);
 	}
 
@@ -7205,12 +7208,12 @@ export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string =
 	// rejection — same contract and exit code as msReportOrphanFailures on C.
 	if (ctx.orphanFailures.length > 0) {
 		for (const msg of ctx.orphanFailures) {
-			console.log(`Error: unhandled rejection: ${msg}`);
+			writeStderr(`Error: unhandled rejection: ${msg}\n`);
 		}
 		exit(1);
 	}
 
-	if (ctx.vm != null && ctx.vm.unsettled) console.log("Warning: Detected unsettled await: no task, timer, message or I/O is left to settle it");
+	if (ctx.vm != null && ctx.vm.unsettled) writeStderr("Warning: Detected unsettled await: no task, timer, message or I/O is left to settle it\n");
 
 	// C-target parity: the program's exit code becomes msc's own.
 	if (ctx.lastResult.kind == RaiserValueKind.Int) {

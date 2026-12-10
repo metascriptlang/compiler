@@ -1,5 +1,7 @@
 import {
 	ensureDir,
+	exists,
+	readDirNames,
 	readFile,
 	readFileBytes,
 	removeAll,
@@ -8,6 +10,7 @@ import {
 } from "std/fs";
 import { resolve } from "std/fs/path";
 import { cwd, env, execFileCapture, pid, ProcessError } from "std/process";
+import { failedBuildLog, failedLaneLogs, laneNodesIn, NodeLog } from "../gate/drive";
 import { builtDirectory, laneLog } from "../gate/lanes";
 
 const COMPILER = resolve(env.get("MSC") ?? "msc", cwd());
@@ -54,19 +57,20 @@ test "standalone CI targets use the supplied compiler without rebuilding it" {
 	}
 }
 
-test "the standalone and gate targets keep their C tier shard contracts" {
-	const entry = "src/test/c/index.ms --tests-in-dir";
+test "the standalone and gate targets run the c tier whole and shard the cSlow tier" {
 	const standalone = build(["--dry-run", "tests"], cwd());
 	assert standalone.ok, standalone.ok ? "" : diagnostic(standalone.error);
-	for (const shard of ["0/3", "1/3", "2/3"]) {
-		assert standalone.value.includes(`${entry} --tests-shard=${shard}`);
-	}
-	const whole = dryRun(["-Dlanes=tests.c", "-DtestShards=1"]);
+	assert standalone.value.includes("src/test/c/index.ms --tests-in-dir") && !standalone.value.includes("--tests-shard=");
+	const whole = dryRun(["-Dlanes=tests.c", "-DtestShards=3"]);
 	assert whole.ok, whole.ok ? "" : diagnostic(whole.error);
-	assert whole.value.includes(entry) && !whole.value.includes("--tests-shard=");
-	const split = dryRun(["-Dlanes=tests.c3", "-DtestShards=4"]);
+	assert whole.value.includes("src/test/c/index.ms --tests-in-dir") && !whole.value.includes("--tests-shard=");
+	const slow = "src/test/cSlow/index.ms --tests-in-dir";
+	const unsharded = dryRun(["-Dlanes=tests.cSlow", "-DtestShards=1"]);
+	assert unsharded.ok, unsharded.ok ? "" : diagnostic(unsharded.error);
+	assert unsharded.value.includes(slow) && !unsharded.value.includes("--tests-shard=");
+	const split = dryRun(["-Dlanes=tests.cSlow3", "-DtestShards=4"]);
 	assert split.ok, split.ok ? "" : diagnostic(split.error);
-	assert split.value.includes(`${entry} --tests-shard=3/4`);
+	assert split.value.includes(`${slow} --tests-shard=3/4`);
 }
 
 test "the release ladder runs both debug handoff halves under the normal test budget" {
@@ -105,22 +109,35 @@ import { Arg, executable, option, path, writeFiles } from "std/build";
 import { bootstrapCommand, compareCompilers } from "../../tools/build/compiler";
 
 const slow = option("slow", "run past the timeout", false);
-const generations: Arg[] = [path("gen1"), path("gen2"), path("gen3")];
+const generations: Arg[] = [path("gen1"), path("gen2")];
+const next: Arg[] = [executable({ entry: path("next.ms") })];
 const check = slow ? bootstrapCommand(
 	generations,
+	next,
 	200,
 	"",
 	executable({ entry: path("slow.ms") }),
-) : bootstrapCommand(generations, 5000, "");
-export const strict = compareCompilers(generations[1], generations[2]);
+) : bootstrapCommand(generations, next, 5000, "");
+export const strict = compareCompilers(generations[1], path("gen3"));
 export const lanes = writeFiles();
 lanes.addCopyFile(check.captureStdOut(), "build.log");
 lanes.addCopyFile(check.addOutputFileArg("msc"), "candidate");
 `;
 
+const NEXT_GENERATION = `
+import { copyFile, writeFile } from "std/fs";
+import { argv, exit } from "std/process";
+
+const output = argv[argv.length - 1].substring(9);
+if (!writeFile("built-gen3", "").ok || !copyFile("gen3", output).ok) exit(3);
+`;
+
 function prepareBootstrap(name: string, generations: uint8[]): string {
 	const dir = `${cwd()}/out/graph test ${pid} ${name}`;
-	if (!ensureDir(dir).ok || !writeFile(`${dir}/build.ms`, FIXTURE_GRAPH).ok) {
+	if (
+		!ensureDir(dir).ok || !writeFile(`${dir}/build.ms`, FIXTURE_GRAPH).ok
+		|| !writeFile(`${dir}/next.ms`, NEXT_GENERATION).ok
+	) {
 		throw new Error(`cannot create build fixture in ${dir}`);
 	}
 	for (let index: int32 = 0; index < generations.length; index++) {
@@ -138,6 +155,7 @@ function checkBootstrap(
 	generations: uint8[],
 	expectedCode: int32,
 	expectedMessage: string,
+	buildsGen3: boolean,
 ): Result<void, string> {
 	const dir = prepareBootstrap(name, generations);
 	defer removeAll(dir);
@@ -161,14 +179,32 @@ function checkBootstrap(
 	if (expectedCode != 0 && candidate.value.length != 0) {
 		return Result.err("a failed bootstrap published a usable candidate");
 	}
+	if (exists(`${dir}/built-gen3`) != buildsGen3) {
+		return Result.err(buildsGen3 ? "gen3 was not built" : "gen3 was built for an equal gen2");
+	}
 	return Result.ok(null);
 }
 
 test "self-host graph publishes gen2 for either fixed point" {
-	const early = checkBootstrap("early match", [255, 255, 0], 0, "gen2 = gen1");
+	const early = checkBootstrap("early match", [255, 255, 0], 0, "gen2 = gen1", false);
 	assert early.ok, early.ok ? "" : early.error;
-	const late = checkBootstrap("late match", [255, 0, 0], 0, "gen3 = gen2");
+	const late = checkBootstrap("late match", [255, 0, 0], 0, "gen3 = gen2", true);
 	assert late.ok, late.ok ? "" : late.error;
+}
+
+test "the build lane compiles two generations and leaves the third to its check" {
+	const ran = dryRun(["-Dlanes=build"]);
+	assert ran.ok, ran.ok ? "" : diagnostic(ran.error);
+	const compiles = ran.value.split("\n").filter((line: string): boolean =>
+		line.includes(" build ") && line.includes("/src/index.ms --output="),
+	);
+	assert compiles.length == 2, ran.value;
+	assert !ran.value.includes("out/stage3"), ran.value;
+}
+
+test "a third generation that does not build is a named self-host red" {
+	const made = checkBootstrap("gen3 build fails", [65, 66], 1, "gen3 build failed (exit 3)", true);
+	assert made.ok, made.ok ? "" : made.error;
 }
 
 test "self-host graph preserves the failure log and no usable candidate" {
@@ -177,6 +213,7 @@ test "self-host graph preserves the failure log and no usable candidate" {
 		[65, 66, 67],
 		1,
 		"no fixed point after 3 generations",
+		true,
 	);
 	assert made.ok, made.ok ? "" : made.error;
 }
@@ -252,4 +289,226 @@ test "a SAN prereq that exits 0 enables all trial runs" {
 		const actual = readFile(`${built}/trial.${run}.log`);
 		assert actual.ok && actual.value == "prog1";
 	}
+}
+
+const TIER_FIXTURE_GRAPH = `
+import { executable, path, step } from "std/build";
+import { readAtRunTime } from "../../tools/build/paths";
+import { tierNode, tierStep, TierNode } from "../../tools/build/tests";
+
+const tiers = ["src/test/a/index.ms", "src/test/b/index.ms"];
+const compiler = executable({ entry: path("fake.ms") });
+const here = path(".").resolved();
+const readByA = readAtRunTime(tiers, tiers[0], here);
+const readByB = readAtRunTime(tiers, tiers[1], here);
+export const a = tierNode(compiler, path("src/test/a/index.ms"), [], readByA);
+export const b0 = tierNode(compiler, path("src/test/b/index.ms"), ["--tests-shard=0/2"], readByB);
+export const b1 = tierNode(compiler, path("src/test/b/index.ms"), ["--tests-shard=1/2"], readByB);
+export const all = step({ description: "every tier", inputs: [a, b0, b1] });
+const nodes: TierNode[] = [{ file: tiers[0], node: a }, { file: tiers[1], node: b0 }, { file: tiers[1], node: b1 }];
+export const tests = tierStep(nodes, [tiers[1]], false);
+export const slowTests = tierStep(nodes, [tiers[1]], true);
+`;
+
+const FAKE_TIER_COMPILER = `
+import { readFile, writeFile } from "std/fs";
+import { argv, cwd, pid } from "std/process";
+
+let entry = "";
+let depfile = "";
+let shard = "";
+for (const arg of argv) {
+	if (arg.startsWith("--depfile=")) depfile = arg.substring(10);
+	else if (arg.startsWith("--tests-shard=")) shard = arg.substring(14);
+	else if (arg.endsWith("index.ms")) entry = arg;
+}
+const dir = entry.substring(0, entry.lastIndexOf("/"));
+const read = [entry];
+for (const line of (try readFile(entry) catch "").split("\\n")) {
+	if (line.startsWith("import ")) read.push(dir + "/" + line.substring(7) + ".ms");
+}
+writeFile(depfile, "out: " + read.map((path: string): string => path.replaceAll(" ", "\\\\ ")).join(" ") + "\\n");
+writeFile(cwd() + "/ran-" + dir.substring(dir.lastIndexOf("/") + 1) + shard.replaceAll("/", "_") + "-" + pid, "");
+`;
+
+function prepareTiers(name: string): string {
+	const dir = `${cwd()}/out/graph test ${pid} ${name}`;
+	const files: string[][] = [
+		["build.ms", TIER_FIXTURE_GRAPH], ["fake.ms", FAKE_TIER_COMPILER],
+		["src/test/a/index.ms", "import ./x\n"], ["src/test/a/x.ms", "0\n"], ["src/test/a/fixture.json", "{}\n"],
+		["src/test/a/cases/program.ms", "0\n"],
+		["src/test/b/index.ms", "import ./y\n"], ["src/test/b/y.ms", "0\n"],
+		["src/test/loose.ms", "0\n"], ["src/other/o.ms", "0\n"], ["std/z.ms", "0\n"],
+	];
+	for (const [name, text] of files) {
+		const at = `${dir}/${name}`;
+		if (!ensureDir(at.substring(0, at.lastIndexOf("/"))).ok || !writeFile(at, text).ok) {
+			throw new Error(`cannot create tier fixture file ${at}`);
+		}
+	}
+	return dir;
+}
+
+function tierRuns(dir: string): string[] {
+	const names = readDirNames(dir);
+	return (names.ok ? names.value : []).filter((name: string): boolean => name.startsWith("ran-"));
+}
+
+function tierName(run: string): string {
+	return run.substring(4, run.lastIndexOf("-")).replaceAll("_", "/");
+}
+
+let lastSummary = "";
+
+function buildTiers(dir: string): void {
+	const ran = build(["--summary=all", "all"], dir);
+	if (!ran.ok) throw new Error(diagnostic(ran.error));
+	lastSummary = ran.value;
+}
+
+function editAndBuild(dir: string, name: string, text: string): string[] {
+	const before = tierRuns(dir);
+	if (!writeFile(`${dir}/${name}`, text).ok) throw new Error(`cannot write ${dir}/${name}`);
+	buildTiers(dir);
+	return tierRuns(dir).filter((run: string): boolean => !before.includes(run)).map(tierName).sort();
+}
+
+test "an edit to one tier's test file reruns that tier's nodes only" {
+	const dir = prepareTiers("tier key");
+	defer removeAll(dir);
+	buildTiers(dir);
+	assert tierRuns(dir).map(tierName).sort().join(",") == "a,b0/2,b1/2", tierRuns(dir).join(",");
+	buildTiers(dir);
+	assert tierRuns(dir).length == 3, `a second run with no edit ran a tier: ${lastSummary}`;
+	assert editAndBuild(dir, "src/test/a/x.ms", "0\n").length == 0, "rewriting the same bytes ran a tier";
+	for (const [name, text, expected] of [
+		["src/test/a/x.ms", "10\n", "a"],
+		["src/test/b/y.ms", "10\n", "b0/2,b1/2"],
+		["src/test/a/index.ms", "import ./x\n// 2\n", "a"],
+		["src/test/a/cases/program.ms", "10\n", "a"],
+	]) {
+		const reran = editAndBuild(dir, name, text).join(",");
+		assert reran == expected, `editing ${name} ran ${reran}, not ${expected}: ${lastSummary}`;
+	}
+}
+
+test "an edit under a path the compile cannot see reruns every tier" {
+	const dir = prepareTiers("tier blind");
+	defer removeAll(dir);
+	buildTiers(dir);
+	for (const name of ["std/z.ms", "src/other/o.ms", "src/test/loose.ms", "src/test/a/fixture.json"]) {
+		const reran = editAndBuild(dir, name, `${name}\n`);
+		assert reran.join(",") == "a,b0/2,b1/2", `${name} ran ${reran.join(",")}`;
+	}
+}
+
+test "a tier named slow is in slowTests and not in tests" {
+	const dir = prepareTiers("tier slow");
+	defer removeAll(dir);
+	for (const [target, expected] of [["slowTests", "b0/2,b1/2"], ["tests", "a"]]) {
+		const before = tierRuns(dir);
+		const ran = build([target], dir);
+		assert ran.ok, ran.ok ? "" : diagnostic(ran.error);
+		const reran = tierRuns(dir).filter((run: string): boolean => !before.includes(run)).map(tierName).sort().join(",");
+		assert reran == expected, `${target} ran ${reran}, not ${expected}`;
+	}
+}
+
+const LANE_FIXTURE = `
+import { writeFiles } from "std/build";
+import { lane, lanes as laneLogs } from "../../tools/build/laneGraph";
+
+export const lanes = laneLogs;
+export const unused = writeFiles();
+lane("green", ["bash", "-c", 'echo ran >> ran.green; echo fine'], {}, []);
+lane("red", ["bash", "-c", 'echo ran >> ran.red; echo "FAIL x: broke"; exit 3'], {}, []);
+lane("slow", ["bash", "-c", 'echo ran >> ran.slow; sleep 30'], {}, []);
+lane("mix.a", ["bash", "-c", 'echo ran >> ran.mixa; echo out a'], {}, []);
+lane("mix.b", ["bash", "-c", 'echo ran >> ran.mixb; echo out b; exit 4'], {}, []);
+lane("mix.c", ["bash", "-c", 'echo ran >> ran.mixc; echo out c'], {}, []);
+`;
+
+function prepareLanes(name: string): string {
+	const dir = `${cwd()}/out/graph test ${pid} ${name}`;
+	if (!ensureDir(dir).ok || !writeFile(`${dir}/build.ms`, LANE_FIXTURE).ok) {
+		throw new Error(`cannot create lane fixture in ${dir}`);
+	}
+	return dir;
+}
+
+function ranTimes(dir: string, lane: string): number {
+	const marks = readFile(`${dir}/ran.${lane}`);
+	return marks.ok ? marks.value.split("\n").filter((line: string): boolean => line != "").length : 0;
+}
+
+test "a red lane node fails its build and reruns, the green one beside it is reused" {
+	const dir = prepareLanes("red lane");
+	defer removeAll(dir);
+	const options = ["-Dlanes=green,red", "lanes"];
+	const first = build(options, dir);
+	assert !first.ok, "a lane that exits 3 was stored as a success";
+	const text = diagnostic(first.error);
+	assert builtDirectory(text) == null, text;
+	assert failedLaneLogs(text).map((log: { name: string; text: string }): string => log.name).join(",") == "red", text;
+	const red = failedBuildLog("red", text, []);
+	assert red != null && red.rc == 3 && red.text.includes("FAIL x: broke"), text;
+	assert failedBuildLog("green", text, []) == null, text;
+	assert !build(options, dir).ok;
+	assert ranTimes(dir, "red") == 2, `the red lane ran ${ranTimes(dir, "red")} time(s) in two builds`;
+	assert ranTimes(dir, "green") == 1, `the green lane ran ${ranTimes(dir, "green")} time(s) in two builds`;
+	const alone = build(["-Dlanes=green", "lanes"], dir);
+	assert alone.ok, alone.ok ? "" : diagnostic(alone.error);
+	const built = builtDirectory(alone.value);
+	assert built != null && ranTimes(dir, "green") == 1, `green alone ran again: ${alone.value}`;
+	const kept = laneLog("green", ["green.log"], (file: string): string | null => {
+		const body = readFile(`${built}/${file}`);
+		return body.ok ? body.value : null;
+	});
+	assert kept.rc == 0 && kept.text.trim() == "fine", kept.text;
+}
+
+test "a lane killed at its limit fails its node, with its trailer in the build output, and runs again" {
+	const dir = prepareLanes("slow lane");
+	defer removeAll(dir);
+	const options = ["-Dlanes=slow", "-DlaneLimit=1", "lanes"];
+	const first = build(options, dir);
+	assert !first.ok;
+	const killed = failedBuildLog("slow", diagnostic(first.error), []);
+	assert killed != null && killed.rc == 137 && killed.text.includes("TIMEOUT after 1s"), diagnostic(first.error);
+	assert !build(options, dir).ok && ranTimes(dir, "slow") == 2;
+}
+
+test "a gate lane node carries no run name and a rerun keeps its own" {
+	const lane = dryRun(["-Dlanes=lsp", "-DlaneRun=7"]);
+	assert lane.ok, lane.ok ? "" : diagnostic(lane.error);
+	assert !lane.value.includes("LANE_RUN="), lane.value;
+	const rerun = build(["--dry-run", "-Drerun=tsan=prog2", "-DrerunCount=1", "-DlaneRun=7", "reruns"], cwd());
+	assert rerun.ok, rerun.ok ? "" : diagnostic(rerun.error);
+	assert rerun.value.includes("LANE_RUN=7"), rerun.value;
+}
+
+test "a lane with one red node in three is read whole from the failed build and a second build of the others, which runs nothing" {
+	const dir = prepareLanes("three nodes");
+	defer removeAll(dir);
+	const first = build(["--summary=all", "-Dlanes=mix", "lanes"], dir);
+	assert !first.ok;
+	const text = diagnostic(first.error);
+	const green = laneNodesIn(text, ["success", "reused"]);
+	assert green.join(",") == "mix.a,mix.c", text;
+	const second = build(["--summary=all", `-Dlanes=${green.join(",")}`, "lanes"], dir);
+	assert second.ok, second.ok ? "" : diagnostic(second.error);
+	assert laneNodesIn(second.value, ["success"]).length == 0, `the second build ran a node: ${second.value}`;
+	assert ranTimes(dir, "mixa") == 1 && ranTimes(dir, "mixc") == 1 && ranTimes(dir, "mixb") == 1;
+	const built = builtDirectory(second.value);
+	assert built != null, second.value;
+	const logs: NodeLog[] = [];
+	const names = readDirNames(built!);
+	for (const name of names.ok ? names.value : []) {
+		const body = readFile(`${built}/${name}`);
+		if (name.endsWith(".log") && body.ok) logs.push({ name: name.substring(0, name.length - 4), text: body.value });
+	}
+	const whole = failedBuildLog("mix", text, logs);
+	assert whole != null && whole.rc == 4, text;
+	assert whole!.text.includes("out a") && whole!.text.includes("out b") && whole!.text.includes("out c"), whole!.text;
+	assert failedBuildLog("mix", text, []) != null && !failedBuildLog("mix", text, [])!.text.includes("out a");
 }

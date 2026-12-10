@@ -12,11 +12,12 @@ export const laneLimit = positiveOption(
 );
 export const laneRun = option(
 	"laneRun",
-	"reuse lane logs only within this named run; reuse across runs when unset",
+	"the run a rerun belongs to, in its key; a gate lane node has no run name, because a red one fails and is never stored",
 	"",
 );
 const killItsWindowsProcessTrees = `if [ -r "/proc/$lane/winpid" ]; then for w in $(ps | awk -v g="$lane" '$1 !~ /^[0-9]+$/ { $1 = ""; $0 = $0 } $3 == g { print $4 }'); do taskkill //T //F //PID "$w" >/dev/null 2>&1; done; fi; `;
 const withTrailer = 'limit=$1; shift; t0=$SECONDS; late=0; set -m; "$@" 2>&1 & lane=$!; set +m; while kill -0 "$lane" 2>/dev/null; do if [ $((SECONDS - t0)) -ge "$limit" ]; then late=1; ' + killItsWindowsProcessTrees + 'kill -KILL -- "-$lane" 2>/dev/null; break; fi; sleep 0.2; done; wait "$lane" 2>/dev/null; rc=$?; kill -KILL -- "-$lane" 2>/dev/null; [ $late = 0 ] || printf "\\nTIMEOUT after %ss, process tree killed\\n" "$limit"; printf "\\nSECS=%d\\nRC=%d\\nEND\\n" $((SECONDS - t0)) $rc';
+const exitsWithItsLane = withTrailer + '; exit $rc';
 
 export const testMode = option("testMode", "how the test lanes build their test binaries: release (-O2 without LTO) or debug (-O0 with UB checks, which the release ladder runs)", "release");
 export const testModeFlags: string[] = testModeFlagsOf(testMode);
@@ -79,6 +80,23 @@ function roomOverTheMeasuredPeak(lane: string): number {
 	return lane == "suite" ? 8e9 : lane == "tests" ? Math.ceil(testsLaneMeasuredPeak * 1.15) : 0;
 }
 
+function boundedBy(
+	exitsWithLane: boolean,
+	lane: string,
+	description: string,
+	command: Arg[],
+	env: Record<string, Arg>,
+	inputs: LazyPath[],
+	limit: float64,
+): Command {
+	const colour: Arg[] = noColourVariable.includes(lane) ? ["-u", "NO_COLOR"] : ["NO_COLOR=1"];
+	if (!exitsWithLane && laneRun != "") colour.push(`LANE_RUN=${laneRun}`);
+	const argv: Arg[] = ["bash", "-c", exitsWithLane ? exitsWithItsLane : withTrailer, lane, `${limit}`, "env", "-u", "FORCE_COLOR"];
+	return systemCommand(argv.concat(colour).concat(command), {
+		env, inputs, description, timeout: (limit + 60) * 1000, maxRss: roomOverTheMeasuredPeak(lane),
+	});
+}
+
 export function bounded(
 	lane: string,
 	description: string,
@@ -87,12 +105,7 @@ export function bounded(
 	inputs: LazyPath[],
 	limit: float64 = laneLimit,
 ): Command {
-	const colour: Arg[] = noColourVariable.includes(lane) ? ["-u", "NO_COLOR"] : ["NO_COLOR=1"];
-	if (laneRun != "") colour.push(`LANE_RUN=${laneRun}`);
-	const argv: Arg[] = ["bash", "-c", withTrailer, lane, `${limit}`, "env", "-u", "FORCE_COLOR"];
-	return systemCommand(argv.concat(colour).concat(command), {
-		env, inputs, description, timeout: (limit + 60) * 1000, maxRss: roomOverTheMeasuredPeak(lane),
-	});
+	return boundedBy(false, lane, description, command, env, inputs, limit);
 }
 
 export function laneNode(
@@ -101,7 +114,7 @@ export function laneNode(
 	env: Record<string, Arg> = {},
 	inputs: LazyPath[] = sources,
 ): Command {
-	const node = bounded(laneGroup(name), `lane ${name}`, command, env, inputs);
+	const node = boundedBy(true, laneGroup(name), `lane ${name}`, command, env, inputs, laneLimit);
 	addLaneLog(name, node);
 	return node;
 }

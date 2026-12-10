@@ -1,11 +1,11 @@
 import {
-	Arg, BuildNode, mscExe, runArtifact, step,
-	systemCommand,
+	Arg, BuildNode, Command, Executable, LazyPath, mscExe, runArtifact, step,
+	systemCommand, test as runTest,
 } from "std/build";
-import { testJobs, tierArgs } from "../gate/lanes";
+import { testJobs, tierArgs, TIERS } from "../gate/lanes";
 import { msc } from "./compiler";
 import { candidate, positiveOption } from "./laneGraph";
-import { sources } from "./paths";
+import { readAtRunTime, repoPath, sources } from "./paths";
 
 export const test = runArtifact(msc, ["test"], { expectExitCode: 0, inputs: sources });
 export function suiteCommand(compiler: Arg, flags: string[] = []): Arg[] {
@@ -21,17 +21,41 @@ export const suite = systemCommand(suiteCommand(candidate), {
 	inputs: sources,
 });
 
-const tiers: BuildNode[] = [];
+export function tierNode(compiler: Executable, entry: LazyPath, args: string[], readAtRun: LazyPath[]): Command {
+	const c = runTest({ entry, testsInDir: true, compiler, args });
+	c.setEnvironmentVariable("MSC", compiler);
+	for (const p of readAtRun) c.addFileInput(p);
+	return c;
+}
+
+export const SLOW_TIERS = ["src/test/cSlow/index.ms", "src/test/handoffSlow/index.ms"];
+
+export interface TierNode {
+	file: string;
+	node: BuildNode;
+}
+
+export function tierStep(tiers: TierNode[], slowTiers: string[], slow: boolean): BuildNode {
+	for (const file of slowTiers) {
+		if (!tiers.some((tier: TierNode): boolean => tier.file == file)) throw new Error(`tierStep: slow tier '${file}' is not a tier`);
+	}
+	return step({
+		description: slow ? "every slow tier index" : "every tier index but the slow ones",
+		inputs: tiers.filter((tier: TierNode): boolean => slowTiers.includes(tier.file) == slow).map((tier: TierNode): BuildNode => tier.node),
+	});
+}
+
+const tiers: TierNode[] = [];
+const readByTier = new Map<string, LazyPath[]>();
+for (const tier of TIERS) readByTier.set(tier, readAtRunTime(TIERS, tier));
 for (const job of testJobs(3)) {
 	const args = tierArgs(job);
-	tiers.push(runArtifact(msc, ["test"].concat(args), {
-		env: { MSC: msc },
-		expectExitCode: 0,
-		inputs: sources,
-		description: ["tests", job.file].concat(args.slice(2)).join(" "),
-	}));
+	const node = tierNode(msc, repoPath(job.file), args.slice(2), readByTier.get(job.file)!);
+	node.describe(["tests", job.file].concat(args.slice(2)).join(" "));
+	tiers.push({ file: job.file, node });
 }
-export const tests = step({ description: "every tier index", inputs: tiers });
+export const tests = tierStep(tiers, SLOW_TIERS, false);
+export const slowTests = tierStep(tiers, SLOW_TIERS, true);
 
 export const guardShards = positiveOption(
 	"guardShards",

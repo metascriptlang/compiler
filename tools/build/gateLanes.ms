@@ -1,6 +1,6 @@
 import { Arg, mscExe, option } from "std/build";
 import { testJobs, testNode, tierArgs } from "../gate/lanes";
-import { bootstrapCommand, msc, stage2, stage3 } from "./compiler";
+import { bootstrapCommand, msc, nextGeneration, stage2 } from "./compiler";
 import {
 	addLaneLog,
 	candidate,
@@ -19,7 +19,8 @@ import { guardShards, suiteCommand } from "./tests";
 
 function addBuildLane(): void {
 	const check = bootstrapCommand(
-		[msc, stage2, stage3],
+		[msc, stage2],
+		nextGeneration(stage2),
 		laneLimit * 1000.0,
 		laneRun,
 	);
@@ -61,10 +62,12 @@ export function addGateLanes(): void {
 		"how many runners split the hot-reload tests between them",
 		4,
 	);
+	const hcrIcOracle = option("hcrIcOracle", "0 leaves the IC oracle cases out of the hcr lane, as a land does when no incremental-compilation path asks for them", 1);
 	for (let shard: int32 = 0; shard < hcrShards; shard++) {
 		lane(`hcr.${shard}`, raiser.concat(["src/test/hcr/run.ms"]), {
 			MSC: candidate,
 			HCR_SHARD: `${shard}/${hcrShards}`,
+			HCR_IC_ORACLE: `${hcrIcOracle}`,
 		});
 	}
 	if (wanted("fmt")) {
@@ -72,7 +75,8 @@ export function addGateLanes(): void {
 			"fmt.runner",
 			[candidate, "build", "src/test/fmt/run.ms"],
 		);
-		lane("fmt", [runner.addPrefixedOutputFileArg("--output=", "fmtRunner")]);
+		const fmtRoots = option("fmtRoots", "the comma-separated .ms files the fmt lane formats, as a land gives when no formatter path changed; every root when unset", "");
+		lane("fmt", [runner.addPrefixedOutputFileArg("--output=", "fmtRunner")], fmtRoots == "" ? {} : { MSFMT_ROOTS: fmtRoots });
 	}
 	lane("lsp", raiser.concat(["src/test/lsp/run.ms"]), testEnvironment);
 	lane("cache", raiser.concat(["src/test/cache/run.ms", candidate]));

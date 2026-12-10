@@ -1738,9 +1738,16 @@ is not a release-mode validation guarantee. A string wire field filled with `n.t
 wire-contract choice requiring consumer agreement, not an automatic codec repair.
 
 The checked enum/nullable interface round trip emits `{"mode":"Write","nul":null}` on C/JS,
-omits a null optional field, and decodes the enum back to its matching member. A direct
-`JSON.parse<int32[]>("[1,2]")` is refused because this typed entry expects a struct/interface;
-use an appropriate tree/schema consumer instead of assuming every top-level shape is supported.
+omits a null optional field, and decodes the enum back to its matching member. `JSON.parse<T>`
+reads a top-level array, struct array, nested array, string, number, boolean, sized integer or
+enum as JavaScript's `JSON.parse` returns it, and requires an object only when `T` is a struct,
+tagged struct or `Map`; a top level of the wrong kind is a Result error that names it. Measured
+2026-12-09 on C, JS and the Raiser (corpus `jsonParseTopLevelValue`): `JSON.parse<int32[]>("[1,2]")`
+gives 2 elements, `JSON.parse<int32[]>('{"a":1}')` gives `expected array at top level, got object`,
+and `JSON.parse<Point>("[1,2]")` gives `expected object at top level, got array`. `JSON.parse<int32[]>("null")`
+is an error (`expected array at top level, got null`), and a function type is refused at compile
+time (`... has no JSON decode; declare a struct, ...`). Not measured: a top-level `T | null` given
+`null`.
 
 | Surface | Contract |
 |---|---|
@@ -2045,7 +2052,7 @@ summed in wasm about 1 us. Contract and refusals: [LANG §JS and wasm](LANG.md#j
 | numbers in, numbers out | plain parameters and a plain result; an exported enum as itself |
 | an array the call reads or fills in place | a `Span<T>` parameter (`Readonly<Span<T>>` when it only reads); a `Vec<T>`, a slice or a typed array passes to it |
 | an array the call makes | a typed array result (`Float32Array`, …) written through a `Span` of it; return it only when nothing on the wasm side keeps it, or return `Float32Array.from(x)` |
-| data wasm keeps between calls | an exported class behind `Handle<C>`, or `Handle<VecBox<T>>` read and written in place through `h.view(f)`; release it with `defer h.release()` |
+| data wasm keeps between calls | an exported class behind `Handle<C>`, or `Handle<VecBox<T>>` read in place through `h.view(f)` (a `Readonly<Span<T>>`) and written through `h.set(i, x)`; release it with `defer h.release()` |
 | work JS must do in the middle | a callback parameter, lent for the call; a `Span` it is handed is a view of wasm memory, written in place, so release a `Handle` after the callback returns rather than inside it |
 | a JS API wasm needs in the middle (a clock, `Math`, a host call) | an `extern function` under `when (js)`, called by name; numbers and strings in, a number or a string out, `| null` when the API can return nothing, `Promise<T>` when the API is asynchronous (`await` it in an `async` `@wasm` function); call it from functions that take no `Span` and no `ref` or `out` parameter |
 | a JS object wasm keeps (an element, a context, an instance of a JS class) | an `extern class` under `when (js)`, returned by one extern function and passed to others, or passed to and returned from a `@wasm` function and its callbacks as itself; reach its members through an extern function that takes it |

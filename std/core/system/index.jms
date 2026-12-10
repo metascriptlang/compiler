@@ -664,6 +664,13 @@ function msSpanValues(v: unknown): unknown {
 }
 
 @compilerFunc
+function msSpanSnapshot(v: unknown): unknown {
+	@emit(`const b = ${v}.base, from = ${v}.off, to = from + ${v}.len;
+	return { base: b.slice(from, to), off: 0, len: ${v}.len };`);
+	unreachable;
+}
+
+@compilerFunc
 function msSpanCell(v: unknown, i: int64): unknown {
 	@emit(`if (!(${i} >= 0 && ${i} < ${v}.len)) ${msDefect}("index " + ${i} + " out of bounds (length " + ${v}.len + ")");
 	return [${v}.base, ${v}.off + Number(${i})];`);
