@@ -6,15 +6,12 @@
 // Pass 1 skips context-sensitive args entirely (object literals, arrow
 // functions). Scoring treats them as unconditional Subtype matches.
 //
-// Pass 2 checks context-sensitive args for the first time against the
-// winning candidate's parameter types — they have no prior Sem flag or
-// cached nodeType, so no reset is needed.
-//
-// Per-candidate snapshot/rewind is intentionally NOT done — the alternative
-// approach was tried in the reference and abandoned. Known leakage edge
-// cases are accepted as part of the design.
+// Pass 2 checks each context-sensitive arg against every candidate on a copy (cloneForTrial), so
+// a candidate's rewrite of the arg never reaches the next candidate; the winner's formal then checks
+// the written arg for the first time.
 
 import { ArrayLiteralData, ArrowFunctionData, Node, NodeKind, UnaryExprData } from "../ast/node";
+import { cloneNodeForCheck } from "../monomorphize/clone";
 
 // "Context-sensitive" arguments: their inferred type depends on the parameter
 // type they're being checked against. Pass 1
@@ -22,11 +19,22 @@ import { ArrayLiteralData, ArrowFunctionData, Node, NodeKind, UnaryExprData } fr
 //
 // ObjectLiteral: contextually typed into a specific struct variant.
 // ArrowFunction: parameter types inferred from the expected function type.
-// Not yet handled (Phase 6+): ArrayLiteral, FunctionExpr, tagged templates.
+// ArrayLiteral: a bracket list that holds a bracket list reads as a tuple under a tuple formal
+// and as an array under another, so each candidate types it.
+// Not yet handled (Phase 6+): FunctionExpr, tagged templates.
 export function isContextSensitive(arg: Node): boolean {
 	if (arg == null) return false;
 	return arg.kind == NodeKind.ObjectLiteral
-		|| (arg.kind == NodeKind.ArrowFunction && !isFullyAnnotated(arg.data as ArrowFunctionData));
+		|| (arg.kind == NodeKind.ArrowFunction && !isFullyAnnotated(arg.data as ArrowFunctionData))
+		|| holdsNestedList(arg);
+}
+
+function holdsNestedList(arg: Node): boolean {
+	if (arg.kind != NodeKind.ArrayLiteral) return false;
+	for (const e of (arg.data as ArrayLiteralData).elements) {
+		if (e != null && e.kind == NodeKind.ArrayLiteral) return true;
+	}
+	return false;
 }
 
 function isFullyAnnotated(arrow: ArrowFunctionData): boolean {
@@ -53,4 +61,8 @@ export function isLiteralTree(arg: Node): boolean {
 		},
 		_ => false,
 	};
+}
+
+export function cloneForTrial(arg: Node): Node {
+	return cloneNodeForCheck(arg);
 }

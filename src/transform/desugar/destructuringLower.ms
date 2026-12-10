@@ -6,7 +6,7 @@ import {
 	ArrayLiteralData, ObjectLiteralData, ExprStmtData, BinaryExprData,
 } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym, reportTransformError } from "../context";
-import { noneType, int32Type, destrPositionalElemType, destrNamedFieldType, destrStoredFieldType, destrRestElemType, destrObjectRestType, destrObjectRestNames, destrHasRuntimeLength } from "../../checker/types";
+import { noneType, int32Type, destrIterates, destrPositionalElemType, destrNamedFieldType, destrStoredFieldType, destrRestElemType, destrObjectRestType, destrObjectRestNames, destrHasRuntimeLength } from "../../checker/types";
 import { walkExpandBlocks } from "../walker";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { cloneIfPure } from "../place";
@@ -15,6 +15,7 @@ import { declaredNames } from "../../checker/bindNames";
 import { forEachChild } from "../../ast/visitor";
 import { nullishLowered } from "../coercion/nullishCoalesce";
 import { boundPushStmt } from "./arraySpreadLower";
+import { lowerIteratorPattern, defaultMayThrow, IteratorElement, IteratorRest } from "./iteratorPattern";
 import { makeIdentResolved, makeVarDecl, makeNumber, makeArrayAccess, makeMember, makeCall, boolToDeclKind, makeWhile, makeBinary, makeAssign, makeExprStmt, makeBlock, makeTypedObjectLiteral, makeConditional, syntheticToken, counterType, makeCounterStep, takeOverDecl } from "../util";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, makeCtx, getStmts } from "../testUtil";
 
@@ -95,6 +96,10 @@ export function expandArrayRet(
 ): Node[] {
 	const apd = pattern.data as ArrayPatternData;
 	const items: Node[] = [];
+	if (destrIterates(base.nodeType)) {
+		expandIteratorPattern(apd, base, declKind, loc, ctx, items);
+		return items;
+	}
 	for (let i = 0; i < apd.patternElements.length; i += 1) {
 		const elem = apd.patternElements[i];
 		if (elem.kind == NodeKind.SpreadExpr && i != apd.patternElements.length - 1) throw new Error(REST_NOT_LAST_REACHED);
@@ -156,6 +161,61 @@ export function expandArrayRet(
 		}
 	}
 	return items;
+}
+
+function restIdentifier(apd: ArrayPatternData, i: int32): Node | null {
+	if (!apd.hasRestElement || i != apd.patternElements.length - 1) return null;
+	const elem = apd.patternElements[i];
+	return elem.kind == NodeKind.SpreadExpr ? (elem.data as SpreadExprData).spreadArg : elem;
+}
+
+function declareBinding(target: Node, value: Node, declKind: DeclKind, loc: SourceLocation, out: Node[]): void {
+	const decl = makeVarDecl((target.data as IdentifierData).name, value, declKind, loc);
+	decl.resolvedSym = target.resolvedSym;
+	takeOverDecl(decl, target.resolvedSym);
+	out.push(decl);
+}
+
+function expandIteratorPattern(
+	apd: ArrayPatternData, base: Node, declKind: DeclKind,
+	loc: SourceLocation, ctx: TransformContext, items: Node[]
+): void {
+	const elements: IteratorElement[] = [];
+	let rest: IteratorRest | null = null;
+	for (let i = 0; i < apd.patternElements.length; i += 1) {
+		const elem = apd.patternElements[i];
+		if (elem.kind == NodeKind.SpreadExpr && i != apd.patternElements.length - 1) throw new Error(REST_NOT_LAST_REACHED);
+		const restTarget = restIdentifier(apd, i);
+		if (restTarget != null) {
+			if (restTarget.kind != NodeKind.Identifier) throw new Error("internal: a rest element of an array pattern over an iterator is not a name");
+			const named = (restTarget.data as IdentifierData).name != "_";
+			rest = {
+				bind: (value: Node, out: Node[]): void => {
+					if (named) declareBinding(restTarget, value, declKind, loc, out);
+				},
+			};
+			continue;
+		}
+		if (isNestedPattern(elem)) {
+			elements.push({ bound: true, name: "a nested pattern", fallback: null, fallbackType: null, bindingMayThrow: true, bind: (value: Node, out: Node[]): void => {
+				for (const inner of expandNested(elem, value, declKind, loc, ctx)) out.push(inner);
+			} });
+			continue;
+		}
+		if (elem.kind != NodeKind.Identifier) throw new Error("internal: an array pattern over an iterator has an element that is neither a name nor a pattern");
+		const name = (elem.data as IdentifierData).name;
+		if (name == "_") {
+			elements.push({ bound: false, name, fallback: null, fallbackType: null, bindingMayThrow: false, bind: (value: Node, out: Node[]): void => {} });
+			continue;
+		}
+		const fallback = i < apd.patternDefaults.length ? apd.patternDefaults[i] : null;
+		elements.push({
+			bound: true, name, fallback, bindingMayThrow: defaultMayThrow(fallback),
+			fallbackType: fallback != null && elem.resolvedSym != null ? elem.resolvedSym.symbolType : null,
+			bind: (value: Node, out: Node[]): void => declareBinding(elem, value, declKind, loc, out),
+		});
+	}
+	lowerIteratorPattern(base, elements, rest, loc, ctx, items);
 }
 
 // Expand object pattern {x, y: z} → member access
@@ -249,9 +309,30 @@ function assignTarget(target: Node, value: Node, loc: SourceLocation, ctx: Trans
 	items.push(makeExprStmt(makeAssign(target, value, loc), loc));
 }
 
+function assignIteratorPattern(elements: Node[], base: Node, loc: SourceLocation, ctx: TransformContext, items: Node[]): void {
+	const bound: IteratorElement[] = [];
+	let rest: IteratorRest | null = null;
+	for (let i = 0; i < elements.length; i += 1) {
+		const target = elements[i];
+		if (target.kind == NodeKind.SpreadExpr) {
+			if (i != elements.length - 1) throw new Error(REST_NOT_LAST_REACHED);
+			const restTarget = (target.data as SpreadExprData).spreadArg;
+			rest = { bind: (value: Node, out: Node[]): void => assignTarget(restTarget, value, loc, ctx, out) };
+			continue;
+		}
+		const name = target.kind == NodeKind.Identifier ? (target.data as IdentifierData).name : "an assignment target";
+		bound.push({ bound: true, name, fallback: null, fallbackType: null, bindingMayThrow: target.kind != NodeKind.Identifier, bind: (value: Node, out: Node[]): void => assignTarget(target, value, loc, ctx, out) });
+	}
+	lowerIteratorPattern(base, bound, rest, loc, ctx, items);
+}
+
 function assignPattern(pattern: Node, base: Node, loc: SourceLocation, ctx: TransformContext, items: Node[]): void {
 	if (pattern.kind == NodeKind.ArrayLiteral) {
 		const elements = (pattern.data as ArrayLiteralData).elements;
+		if (destrIterates(base.nodeType)) {
+			assignIteratorPattern(elements, base, loc, ctx, items);
+			return;
+		}
 		for (let i = 0; i < elements.length; i += 1) {
 			const target = elements[i];
 			if (target.kind == NodeKind.SpreadExpr) {
@@ -293,7 +374,8 @@ function expandPatternAssign(stmt: Node, ctx: TransformContext): Node[] {
 	const bd = e.data as BinaryExprData;
 	if (bd.operator != "=" || !isPattern(bd.left)) return [stmt];
 	const items: Node[] = [];
-	assignPattern(bd.left, tempOf(bd.right, stmt.location, ctx, items), stmt.location, ctx, items);
+	const source = destrIterates(bd.right.nodeType) ? bd.right : tempOf(bd.right, stmt.location, ctx, items);
+	assignPattern(bd.left, source, stmt.location, ctx, items);
 	return items;
 }
 
@@ -427,7 +509,7 @@ function expandDestructuring(stmt: Node, ctx: TransformContext): Node[] {
 		return result;
 	}
 
-	const baseExpr = destructuringBase(d, loc, ctx, result);
+	const baseExpr = d.destrPattern.kind == NodeKind.ArrayPattern && destrIterates(d.destrInit.nodeType) ? d.destrInit : destructuringBase(d, loc, ctx, result);
 
 	const dk = boolToDeclKind(d.destrIsConst);
 	if (d.destrPattern.kind == NodeKind.ArrayPattern) {

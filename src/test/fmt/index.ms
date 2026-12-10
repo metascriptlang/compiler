@@ -174,3 +174,4 @@ import "./cases/commentBeforeToken";
 import "./cases/satisfiesOperator";
 import "./cases/interfaceMethodSignature";
 import "./cases/objectLiteralMethodShorthand";
+import "./cases/forAwait";

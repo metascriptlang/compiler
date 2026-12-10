@@ -31,9 +31,9 @@ import { isScopeBoundary } from "../../ast/shape";
 import { forEachChild, anyChild, anyDescendant, Visit } from "../../ast/visitor";
 import { mapChildren } from "../walker";
 import { setFlag, hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
-import { isIterator, getIteratorYieldType, getIteratorNextFnType, hasGenericParams, createIteratorResult, getProperty } from "../../checker/types";
+import { isIterator, getIteratorYieldType, generatorNextFnType, sendingIteratorSent, isGeneratorResult, hasGenericParams, createIteratorResult, getProperty, isMaybeType } from "../../checker/types";
 import { wrapMaybeValue } from "../maybeCarrier";
-import { TransformContext, SymSet, createSymSet, symSetAdd, symSetContains, reportTransformError, newLoweredSym } from "../context";
+import { TransformContext, SymSet, createSymSet, symSetAdd, symSetContains, reportTransformError, newLoweredSym, mintSym } from "../context";
 import {
 	makeIdentResolved, makeTypedIdent, makeTypedIdentResolved, makeNull, makeNumber, makeBool,
 	makeBlock, makeVarDecl, makeExprStmt, makeReturn,
@@ -42,7 +42,7 @@ import {
 	makeTryCatch, makeTryFinally, makeCatchSym, makeMoveExpr, makeString,
 	makeSwitch, makeSwitchCase, makeDefaultValue, takeOverDecl,
 } from "../util";
-import { createRef, int32Type, booleanType, numberType, hasAsgnFlag, isCountedRef, peelTransparentInstance, skipModifier } from "../../checker/types";
+import { createClosureType, createRef, int32Type, booleanType, numberType, hasAsgnFlag, isCountedRef, peelTransparentInstance, skipModifier } from "../../checker/types";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { isGenericFn, stdSymbol } from "../../checker/context";
 import { closeIterator } from "./forOfLower";
@@ -95,6 +95,8 @@ export interface StateCollector {
 	genReturns?: boolean;
 	genResultType?: Type;
 	closeOpSym?: Symbol;
+	sentSym?: Symbol;
+	absentYield?: boolean;
 }
 
 interface SplitDiag {
@@ -256,8 +258,18 @@ function lookupDeclIdx(syms: Symbol[], sym: Symbol): int32 {
 	return -1 as int32;
 }
 
+// The value a resume is handed when nothing was sent: the type's zero, and a nullable type's own absent value.
+export function sentDefault(t: Type, loc: SourceLocation): Node {
+	const zero = makeDefaultValue(t, loc);
+	return zero.kind == NodeKind.NullLiteral && isMaybeType(t) ? wrapMaybeValue(zero, t, loc) : zero;
+}
+
 function buildIterResultType(returnNodeType: Type | null): Type | null {
-	if (returnNodeType == null || !isIterator(returnNodeType)) return null;
+	if (returnNodeType == null || !isGeneratorResult(returnNodeType)) return null;
+	if (!isIterator(returnNodeType)) {
+		const step = generatorNextFnType(returnNodeType);
+		return step != null ? step.typeReturn : null;
+	}
 	const yieldType = getIteratorYieldType(returnNodeType);
 	if (yieldType == null) return null;
 	return createIteratorResult(yieldType);
@@ -665,6 +677,13 @@ export function splitStmts(given: Node[], sc: StateCollector, startState: number
 				if (stmt.resolvedSym == null) reportUnsplit(stmt, `internal: the binding '${vd.declName}' of a yield or await reached the state machine without its symbol`);
 				sc.items[currentState].yieldVarSym = stmt.resolvedSym;
 				sc.items[currentState].yieldVarType = stmt.nodeType;
+				if (sc.sentSym != null) {
+					vd.initializer = makeTypedIdentResolved(sc.sentSym, sc.sentSym.symbolType, loc);
+					sc.items[nextSt].stmts.push(stmt);
+				} else if (sc.absentYield == true) {
+					vd.initializer = makeNull(loc);
+					sc.items[nextSt].stmts.push(stmt);
+				}
 				// On resume: convert decl to assignment (var is lifted)
 				currentState = nextSt;
 				i += 1;
@@ -1329,17 +1348,17 @@ function buildStateDispatch(sc: StateCollector, loc: SourceLocation, resultType:
 
 // ===== Generator Function Transform =====
 
-function makeResultFn(body: Node, fnType: Type | null, loc: SourceLocation): Node {
+function makeResultFn(body: Node, fnType: Type | null, loc: SourceLocation, param: Symbol | null = null): Node {
 	const fn = createNode(NodeKind.FunctionExpr, {
-		funcExprParams: [],
-		funcExprParamTypes: [],
+		funcExprParams: param != null ? [param.name] : [],
+		funcExprParamTypes: param != null ? [""] : [],
 		funcExprBody: body,
 		funcExprFlags: "",
 		funcExprReturnType: "",
 		funcExprDefaults: [] as Node[],
 	}, syntheticToken(loc));
 	if (fnType != null) fn.nodeType = fnType;
-	fn.paramSyms = [];
+	fn.paramSyms = param != null ? [param] : [];
 	return fn;
 }
 
@@ -1364,12 +1383,16 @@ function transformGeneratorFn(params: string[], paramTypes: string[], body: Node
 	setFlag(stateSym, SymbolFlag.StateMachine);
 	const curExcSym = newLoweredSym(ctx, SymbolKind.Variable, "$curExc", null as unknown as Type, true);
 
-	const closable = returnNodeType != null && isIterator(returnNodeType);
+	const closable = returnNodeType != null && isGeneratorResult(returnNodeType);
+	const sentType = sendingIteratorSent(returnNodeType);
+	const sentSym = sentType != null ? newLoweredSym(ctx, SymbolKind.Variable, "$sent", sentType, true) : null;
+	const resumeArgSym = sentType != null ? mintSym(ctx, SymbolKind.Parameter, "$next", sentType) : null;
 	const opSym = newLoweredSym(ctx, SymbolKind.Variable, "$op", int32Type(), true);
 
 	// 4. Split at yield points
-	const sc: StateCollector = { items: [], loopStack: [], excType: stdErrorType(ctx), finallyStack: [], landings: [], stateSym, curExcSym, genReturns: true, genResultType: iterResultType };
+	const sc: StateCollector = { items: [], loopStack: [], excType: stdErrorType(ctx), finallyStack: [], landings: [], stateSym, curExcSym, genReturns: true, genResultType: iterResultType, absentYield: sentType == null };
 	if (closable) sc.closeOpSym = opSym;
+	if (sentSym != null) sc.sentSym = sentSym;
 	const entryState = allocState(sc);
 	const initState = closable ? allocState(sc) : entryState;
 	if (closable) {
@@ -1405,21 +1428,25 @@ function transformGeneratorFn(params: string[], paramTypes: string[], body: Node
 	// 8. Build the resume body
 	const runSym = newLoweredSym(ctx, SymbolKind.Variable, "$running", booleanType(), true);
 	const guarded = makeTryFinally(makeBlock([loop], loc), makeBlock([makeRunningAssign(runSym, false, loc)], loc), loc);
-	const resumeBody = makeBlock([makeRunningCheck(runSym, loc), makeRunningAssign(runSym, true, loc), guarded], loc);
+	const takeSent: Node[] = sentSym != null && resumeArgSym != null
+		? [makeExprStmt(makeAssign(makeTypedIdentResolved(sentSym, sentType, loc), makeTypedIdentResolved(resumeArgSym, sentType, loc), loc), loc)]
+		: [];
+	const resumeBody = makeBlock([makeRunningCheck(runSym, loc), makeRunningAssign(runSym, true, loc), ...takeSent, guarded], loc);
 
 	// 9. Create the FunctionExprs with proper return type (IteratorResult<T>)
 	// Lambda lifting uses nodeType to determine the lifted function's return type.
-	const nextFnType = getIteratorNextFnType(returnNodeType);
-	const resumeFn = makeResultFn(resumeBody, nextFnType, loc);
+	const nextFnType = generatorNextFnType(returnNodeType);
+	const resumeFn = makeResultFn(resumeBody, nextFnType, loc, resumeArgSym);
 	const resumeSym = newLoweredSym(ctx, SymbolKind.Variable, "$resume", nextFnType, false);
 	setFlag(resumeSym, SymbolFlag.StateMachine);
 	const resumeDecl = makeVarDecl(resumeSym.name, resumeFn, DeclKind.Const, loc);
 	resumeDecl.resolvedSym = resumeSym;
 	if (nextFnType != null) resumeDecl.nodeType = nextFnType;
 	const setOp = makeExprStmt(makeAssign(makeTypedIdentResolved(opSym, int32Type(), loc), makeNumber(CLOSE_OP, loc), loc), loc);
-	const resumeCall = makeCall(makeTypedIdentResolved(resumeSym, nextFnType, loc), [], loc);
+	const resumeCall = makeCall(makeTypedIdentResolved(resumeSym, nextFnType, loc), sentType != null ? [sentDefault(sentType!, loc)] : [], loc);
 	resumeCall.nodeType = iterResultType;
-	const closeFn = makeResultFn(makeBlock([makeRunningCheck(runSym, loc), setOp, makeReturn(resumeCall, loc)], loc), nextFnType, loc);
+	const closeFnType = sentType != null && iterResultType != null ? createClosureType([], [], iterResultType) : nextFnType;
+	const closeFn = makeResultFn(makeBlock([makeRunningCheck(runSym, loc), setOp, makeReturn(resumeCall, loc)], loc), closeFnType, loc);
 
 	// 10. Build iterator object: { next, return } over the one resume routine
 	// Set nodeType to Iterator so C codegen emits the named struct, not anonymous.
@@ -1441,6 +1468,12 @@ function transformGeneratorFn(params: string[], paramTypes: string[], body: Node
 		const opDecl = makeVarDecl(opSym.name, makeNumber(0, loc), DeclKind.Let, loc);
 		opDecl.resolvedSym = opSym;
 		newBodyStmts.push(opDecl);
+	}
+	if (sentSym != null) {
+		const sentDecl = makeVarDecl(sentSym.name, sentDefault(sentType!, loc), DeclKind.Let, loc);
+		sentDecl.resolvedSym = sentSym;
+		sentDecl.nodeType = sentType;
+		newBodyStmts.push(sentDecl);
 	}
 	const runDecl = makeVarDecl(runSym.name, makeBool(false, loc), DeclKind.Let, loc);
 	runDecl.resolvedSym = runSym;

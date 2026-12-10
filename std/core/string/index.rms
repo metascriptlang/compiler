@@ -22,6 +22,26 @@ export extern function charAt(this s: string, idx: int32): string from "msString
 export extern function charCodeAt(this s: string, idx: int32): int32 from "msStringCharCodeAt";
 export extern function slice(this s: string, start: int32, end: int32 = 2147483647): string from "msStringSlice";
 
+/** The code points of a string, as the string iterator of the reference yields them: a surrogate pair is one element. */
+export function* toItems(this s: string): Iterator<string> {
+	const n = s.length;
+	let i = 0;
+	while (i < n) {
+		const pair = i + 1 < n && (s.charCodeAt(i) & 0xFC00) == 0xD800 && (s.charCodeAt(i + 1) & 0xFC00) == 0xDC00;
+		const next = pair ? i + 2 : i + 1;
+		yield s.slice(i, next);
+		i = next;
+	}
+}
+
+export function from(this typeof Array, text: string): string[] {
+	return text.toItems().toArray();
+}
+
+export function from<U>(this typeof Array, text: string, fn: (c: string, i: number) => U): U[] {
+	return text.toItems().map(fn).toArray();
+}
+
 /** Returns the character at the index, counting from the end for a negative one; an index out of range gives null, like `find` on a miss. */
 export function at(this s: string, idx: int32): string | null {
 	const i = idx < 0 ? s.length + idx : idx;

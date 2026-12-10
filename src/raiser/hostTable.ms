@@ -886,7 +886,7 @@ function _bridgeMsProcessUnsetEnv(args: RaiserValue[]): RaiserValue {
 function _bridgeMsProcessEnvAt(args: RaiserValue[]): RaiserValue {
 	registerCompileTimeProcess();
 	const variables = envPairs();
-	const names = variables.keys();
+	const names = variables.keys().toArray();
 	const index = unboxInt(args[0]);
 	return boxString(index < names.length ? `${names[index]}=${variables.get(names[index]) ?? ""}` : "");
 }

@@ -85,3 +85,9 @@ test "a union of string literals folds sizeof to the string that holds it" {
 	assert result.value.contains("= (int32_t)16;");
 	assert result.value.contains("= (int32_t)24;");
 }
+
+test "a union of a struct and null asserts the size C gives it, where null stores no payload" {
+	const result = compileToC("struct Holder { r: IteratorResult<int32> | null }\nconst h: int32 = sizeof(Holder);\nconsole.log(h);");
+	assert result.ok;
+	assert result.value.contains("== 12, \"struct msUnion");
+}

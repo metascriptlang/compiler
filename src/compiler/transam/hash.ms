@@ -338,7 +338,7 @@ function hashInto(h: TaText, node: Node | null, bodies: boolean): TaText {
 		NodeKind.ForOfStmt => {
 			const d = node.data as ForOfStmtData;
 			h = hS(h, d.forOfBinding); h = hB(h, d.forOfIsConst);
-			h = hN(h, d.forOfIterable); h = hN(h, d.forOfBody); h = hN(h, d.forOfPattern); h = hS(h, d.forOfLabel);
+			h = hN(h, d.forOfIterable); h = hN(h, d.forOfBody); h = hN(h, d.forOfPattern); h = hS(h, d.forOfLabel); h = hB(h, d.forOfAwait);
 		},
 		NodeKind.ForInStmt => {
 			const d = node.data as ForInStmtData;

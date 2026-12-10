@@ -485,8 +485,8 @@ export interface NamedSymbol {
 }
 
 function appendScopeNamed(table: SymbolTable, scope: Scope, out: NamedSymbol[]): void {
-	for (const entry of scope.symbols.entries) {
-		out.push({ name: identName(table.identCache, entry.key), sym: entry.value });
+	for (const [key, sym] of scope.symbols.entries()) {
+		out.push({ name: identName(table.identCache, key), sym });
 	}
 }
 

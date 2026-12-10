@@ -543,8 +543,50 @@ export function getIteratorNextFnType(t: Type | null): Type | null {
 }
 
 export function getIteratorReturnFnType(t: Type | null): Type | null {
-	if (t == null || !isIterator(t)) return null;
+	if (t == null || !isGeneratorResult(t)) return null;
 	return getProperty(t, "return");
+}
+
+export function sendingIteratorSent(t: Type | null): Type | null {
+	if (t == null) return null;
+	const held = peelTransparentInstance(t);
+	if (held.kind != TypeKind.Struct && held.kind != TypeKind.GenericInstance && held.kind != TypeKind.Ref) return null;
+	const step = getProperty(held, "next");
+	if (step == null || step.kind != TypeKind.Function || step.typeChildren.length != 1 || step.typeReturn == null || !isIteratorResult(step.typeReturn)) return null;
+	return step.typeChildren[0];
+}
+
+export function sendingAsyncIteratorSent(t: Type | null): Type | null {
+	if (t == null) return null;
+	const held = peelTransparentInstance(t);
+	if (held.kind != TypeKind.Struct && held.kind != TypeKind.GenericInstance && held.kind != TypeKind.Ref) return null;
+	const step = getProperty(held, "next");
+	if (step == null || step.kind != TypeKind.Function || step.typeChildren.length != 1 || asyncIteratorYield(held) == null) return null;
+	return step.typeChildren[0];
+}
+
+export function isGeneratorResult(t: Type | null): boolean {
+	return isIterator(t) || sendingIteratorSent(t) != null;
+}
+
+export function generatorYieldType(t: Type): Type | null {
+	return isIterator(t) ? getIteratorYieldType(t) : asyncIteratorYield(t);
+}
+
+export function generatorNextFnType(t: Type | null): Type | null {
+	if (t == null || !isGeneratorResult(t)) return null;
+	return getProperty(peelTransparentInstance(t), "next");
+}
+
+export function asyncIteratorYield(t: Type | null): Type | null {
+	if (t == null) return null;
+	const held = peelTransparentInstance(t);
+	if (held.kind != TypeKind.Struct && held.kind != TypeKind.GenericInstance && held.kind != TypeKind.Ref) return null;
+	const step = getProperty(held, "next");
+	if (step == null || step.typeReturn == null) return null;
+	const result = awaitedType(step.typeReturn);
+	if (!isIteratorResult(result) || result!.typeChildren == null || result!.typeChildren.length == 0) return null;
+	return result!.typeChildren[0];
 }
 
 export function getIteratorYieldType(t: Type): Type | null;
@@ -3552,7 +3594,22 @@ export function destrPositionalElemType(srcType: Type | null, i: int32): Type | 
 	if ((bt.kind == TypeKind.Ref || bt.kind == TypeKind.Var) && bt.typeReturn != null) bt = bt.typeReturn;
 	if (bt.kind == TypeKind.Tuple && bt.typeChildren != null && i < bt.typeChildren.length) return bt.typeChildren[i];
 	if ((bt.kind == TypeKind.Array || bt.kind == TypeKind.SizedArray) && bt.typeReturn != null) return bt.typeReturn;
-	return null;
+	return destrIteratedElemType(bt);
+}
+
+export function destrIteratedElemType(srcType: Type | null): Type | null {
+	if (srcType == null) return null;
+	const bt = peelDestrSource(srcType);
+	return isIterator(bt) ? getIteratorYieldType(bt) : null;
+}
+
+export function destrIterates(srcType: Type | null): boolean {
+	return srcType != null && isIterator(peelDestrSource(srcType));
+}
+
+function peelDestrSource(srcType: Type): Type {
+	const bt = peelTransparentInstance(srcType);
+	return (bt.kind == TypeKind.Ref || bt.kind == TypeKind.Var) && bt.typeReturn != null ? bt.typeReturn : bt;
 }
 
 function destructuredFields(srcType: Type | null): Type | null {
@@ -3604,7 +3661,8 @@ export function destrRestElemType(srcType: Type | null): Type | null {
 	if ((bt.kind == TypeKind.Ref || bt.kind == TypeKind.Var) && bt.typeReturn != null) bt = bt.typeReturn;
 	if (bt.kind == TypeKind.Array && bt.typeReturn != null) return bt;
 	if (bt.kind == TypeKind.SizedArray && bt.typeReturn != null) return createArray(bt.typeReturn);
-	return null;
+	const yielded = destrIteratedElemType(bt);
+	return yielded != null ? createArray(yielded) : null;
 }
 
 export function destrObjectRestNames(srcType: Type | null, taken: string[]): string[] {
@@ -5166,7 +5224,7 @@ export function isMaybeWrappable(t: Type | null): boolean {
 	if (t.kind == TypeKind.StringLiteral) return true;
 	if (literalUnionBase(t) != null) return true;
 	if (t.kind == TypeKind.SizedArray || t.kind == TypeKind.Tuple || t.kind == TypeKind.Array || t.kind == TypeKind.Span) return true;
-	if (t.kind == TypeKind.GenericInstance) return t.typeExtra != null && (isStructType(t.typeExtra) || peelToStructOrUnion(t.typeExtra)?.kind == TypeKind.Union);
+	if (t.kind == TypeKind.GenericInstance) return t.typeExtra != null && (isStructType(t.typeExtra) || t.typeExtra.kind == TypeKind.Struct || peelToStructOrUnion(t.typeExtra)?.kind == TypeKind.Union);
 	return false;
 }
 
@@ -7642,6 +7700,7 @@ function sizeOfUnion(tg: TargetInfo, t: Readonly<Type>, depth: int32): int32 {
 	let payloadAlign = 1;
 	if (t.typeChildren != null) {
 		for (const variant of t.typeChildren) {
+			if (variant.kind == TypeKind.Null) continue;
 			const vs = sizeOfTypeAt(tg, variant, depth);
 			if (vs < 0) return vs;
 			if (vs > payload) payload = vs;
@@ -7665,6 +7724,7 @@ export function offsetOfUnionPayload(tg: TargetInfo, t: Readonly<Type>): int32 {
 	let payloadAlign = 1;
 	if (t.typeChildren != null) {
 		for (const variant of t.typeChildren) {
+			if (variant.kind == TypeKind.Null) continue;
 			const va = alignOfTypeAt(tg, variant, 1);
 			if (va > payloadAlign) payloadAlign = va;
 		}
@@ -7677,6 +7737,7 @@ function alignOfUnion(tg: TargetInfo, t: Readonly<Type>, depth: int32): int32 {
 	let maxAlign = tag != null ? alignOfTypeAt(tg, tag, depth) : 4;
 	if (t.typeChildren != null) {
 		for (const variant of t.typeChildren) {
+			if (variant.kind == TypeKind.Null) continue;
 			const va = alignOfTypeAt(tg, variant, depth);
 			if (va > maxAlign) maxAlign = va;
 		}
@@ -8919,4 +8980,10 @@ export function iterableElemType(t: Type | null): Type {
 		TypeKind.String => charType(),
 		_ => iteratorYield != null ? iteratorYield : inferredType(),
 	};
+}
+
+test "an Iterator result and an Iterator are value structs: a union with null of either carries presence" {
+	assert isMaybeType(nullableUnionOf([createIteratorResult(int32Type()), nullType()]));
+	assert isMaybeType(nullableUnionOf([nullType(), createIteratorResult(stringType())]));
+	assert isMaybeType(nullableUnionOf([createIterator(int32Type()), nullType()]));
 }

@@ -111,8 +111,16 @@ function parseForClause(state: ParserState, terminator: TokenKind): NodeResult {
 }
 
 export function parseForStmt(state: ParserState): NodeResult {
+	const awaits = peek(state, 1).kind == TokenKind.Await;
+	const loop = try parseFor(state, awaits);
+	if (awaits && loop.kind != NodeKind.ForOfStmt) return Result.err(`'for await' takes a for-of loop at line ${loop.location.line}`);
+	return Result.ok(loop);
+}
+
+function parseFor(state: ParserState, awaits: boolean): NodeResult {
 	const forToken = current(state);
 	advance(state);
+	if (awaits) advance(state);
 	if (current(state).kind != TokenKind.LParen) {
 		return Result.err(`Expected '(' after 'for' at line ${current(state).line}`);
 	}
@@ -148,7 +156,7 @@ export function parseForStmt(state: ParserState): NodeResult {
 					forOfPattern: pattern,
 					bindingLocation: makeLoc(forToken.line, forToken.column),
 					forOfLabel: "",
-					unrollHint: false,
+					forOfAwait: awaits, unrollHint: false,
 				}, forToken));
 			}
 			if (!isAtEnd(state) && current(state).kind == TokenKind.In) {
@@ -191,7 +199,7 @@ export function parseForStmt(state: ParserState): NodeResult {
 					forOfPattern: null as unknown as Node,
 					bindingLocation: makeLoc(nameToken.line, nameToken.column),
 					forOfLabel: "",
-					unrollHint: false,
+					forOfAwait: awaits, unrollHint: false,
 				}, forToken));
 			}
 			if (afterName == TokenKind.In) {

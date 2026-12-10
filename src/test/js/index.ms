@@ -51,3 +51,4 @@ import "../../compiler/wasmBoundary/wasmSideTest";
 import "../../compiler/wasmBoundary/wireKindsTest";
 import "./wasmPlacement";
 import "./jsFunctionKept";
+import "./heldMethodCall";

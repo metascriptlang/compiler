@@ -37,7 +37,7 @@ import { WriteSummaries, noteUnitDecls } from "../analyzer/writeEffects";
 import { bindCompilerFuncs, takeValueShareFns, addGeneratedFn, generatedFnCount, markCounterProofs } from "./util";
 import { skipsModule } from "./moduleFacts";
 import { flowLap, flowMark, flowTally } from "../compiler/flows";
-import { lowerDefer } from "./lowering/deferLower";
+import { lowerDefer, lowerPendingDefer } from "./lowering/deferLower";
 import { lowerBitSet } from "./lowering/bitSetLower";
 import { lowerConstFold } from "./coercion/constantFolding";
 import { lowerTupleLength } from "./coercion/tupleLength";
@@ -59,6 +59,7 @@ import { lowerStringTruthiness, instanceFieldInitializers, lowerMovedFieldInitTr
 import { eraseBrandTypes } from "./coercion/brandErase";
 import { lowerImplicitConv } from "./coercion/implicitConvLower";
 import { lowerDestructuring, lowerMethodDestructuring } from "./desugar/destructuringLower";
+import { lowerForAwait } from "./desugar/forAwaitLower";
 import { lowerObjectSpread } from "./desugar/objectSpreadLower";
 import { lowerArraySpread } from "./desugar/arraySpreadLower";
 import { lowerForLoop } from "./lowering/forLoopLower";
@@ -274,8 +275,11 @@ export function transformProgramHead(program: Node, checkerCtx: CheckerContext, 
 	flowLap("pass.lowerStringTruthiness");
 	result = lowerRestParams(result, ctx);
 	flowLap("pass.lowerRestParams");
+	if (runs(result, ctx, fact(ModuleFact.ForAwait), "pass.lowerForAwait")) result = lowerForAwait(result, ctx);
+	flowLap("pass.lowerForAwait");
 	result = lowerDestructuring(result, ctx);
 	flowLap("pass.lowerDestructuring");
+	result = lowerPendingDefer(result, ctx);
 	result = markCounterProofs(result, !jsBackend);
 	flowLap("pass.markCounterProofs");
 	if (!jsBackend) { result = lowerForLoop(result, ctx); flowLap("pass.lowerForLoop"); }
@@ -293,15 +297,14 @@ function transformProgramBody(head: TransformHead, asyncModuleBody: boolean): No
 	bindCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
 	flowMark();
 	let result = head.program;
-	if (!jsBackend) {
-		if (runs(result, ctx, fact(ModuleFact.Generator), "pass.lowerYieldDelegate")) result = lowerYieldDelegate(result, ctx);
-		flowLap("pass.lowerYieldDelegate");
-	}
+	if (runs(result, ctx, fact(ModuleFact.Generator), "pass.lowerYieldDelegate")) result = lowerYieldDelegate(result, ctx);
+	flowLap("pass.lowerYieldDelegate");
 	result = lowerIterInline(result, ctx);
 	flowLap("pass.lowerIterInline");
 	if (!jsBackend) { result = lowerLambdaLeafCalls(result); flowLap("pass.lowerLambdaLeafCalls"); }
 	result = lowerForOf(result, ctx);
 	flowLap("pass.lowerForOf");
+	result = lowerPendingDefer(result, ctx);
 	if (jsBackend) { result = lowerIteratorHelpersJs(result, ctx); flowLap("pass.lowerIteratorHelpersJs"); }
 	result = lowerTryExpr(result, ctx);
 	flowLap("pass.lowerTryExpr");

@@ -15,6 +15,7 @@ export extern function int64Bits(u: uint64): int64 from "BigInt.asIntN(64, #)";
 export extern class Set<T> {
 	size: number;
 	constructor(items: T[] | Set<T> = []) {}
+	constructor(items: Iterator<T>) {}
 }
 
 export extern function add<T>(this s: Set<T>, value: T): void from "#.add(#)";
@@ -25,7 +26,9 @@ export extern function clear<T>(this s: Set<T>): void from "#.clear()";
 @builtin("IndexableMap")
 export extern class Map<K, V> {
 	size: number;
-	constructor(pairs: Array<[K, V]> | Map<K, V> = []) {}
+	constructor(pairs: Array<[K, V]> = []) {}
+	constructor(pairs: Map<K, V>) {}
+	constructor(pairs: Iterator<[K, V]>) {}
 }
 
 export extern function set<K, V>(this m: Map<K, V>, key: K, sink value: V): void from "#.set(#, #)";
@@ -35,10 +38,6 @@ export extern function readonlyGet<K, V>(this m: Readonly<Map<K, V>>, key: Reado
 export extern function has<K, V>(this m: Readonly<Map<K, V>>, key: Readonly<K>): boolean from "#.has(#)";
 export extern function delete<K, V>(this m: Map<K, V>, key: Readonly<K>): boolean from "#.delete(#)";
 export extern function clear<K, V>(this m: Map<K, V>): void from "#.clear()";
-export extern function keys<K, V>(this m: Map<K, V>): K[] from "Array.from(#.keys())";
-export extern function keys<K, V>(this m: Readonly<Map<K, V>>): Readonly<K>[] from "Array.from(#.keys())";
-export extern function values<K, V>(this m: Map<K, V>): V[] from "Array.from(#.values())";
-export extern function values<K, V>(this m: Readonly<Map<K, V>>): Readonly<V>[] from "Array.from(#.values())";
 
 // HashMap/HashSet promise NO iteration order; native insertion order is a
 // permitted strengthening (STRING-CONTRACT §5). C keeps open addressing.
@@ -84,8 +83,34 @@ extern function nativeKeys<K, V>(this m: HashMap<K, V>): Iterator<K> from "Objec
 extern function nativeEntries<K, V>(this m: Map<K, V>): Iterator<[K, V]> from "Object.assign(#.entries(), { return: () => ({ done: true, value: undefined }) })";
 extern function nativeEntries<K, V>(this m: Readonly<Map<K, V>>): Iterator<[Readonly<K>, Readonly<V>]> from "Object.assign(#.entries(), { return: () => ({ done: true, value: undefined }) })";
 extern function nativeEntries<K, V>(this m: HashMap<K, V>): Iterator<[K, V]> from "Object.assign(#.entries(), { return: () => ({ done: true, value: undefined }) })";
+extern function nativeValues<K, V>(this m: Map<K, V>): Iterator<V> from "Object.assign(#.values(), { return: () => ({ done: true, value: undefined }) })";
+extern function nativeValues<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<V>> from "Object.assign(#.values(), { return: () => ({ done: true, value: undefined }) })";
 extern function nativeValues<T>(this s: Set<T>): Iterator<T> from "Object.assign(#.values(), { return: () => ({ done: true, value: undefined }) })";
 extern function nativeValues<T>(this s: HashSet<T>): Iterator<T> from "Object.assign(#.values(), { return: () => ({ done: true, value: undefined }) })";
+
+export function* keys<K, V>(this m: Map<K, V>): Iterator<K> {
+	const expectedSize = m.size;
+	for (const item of m.nativeKeys()) {
+		yield item;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* values<K, V>(this m: Map<K, V>): Iterator<V> {
+	const expectedSize = m.size;
+	for (const item of m.nativeValues()) {
+		yield item;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* entries<K, V>(this m: Map<K, V>): Iterator<[K, V]> {
+	const expectedSize = m.size;
+	for (const item of m.nativeEntries()) {
+		yield item;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
 
 export function* toItems<K, V>(this m: Map<K, V>): Iterator<K> {
 	const expectedSize = m.size;
@@ -107,6 +132,30 @@ export function forEach<K, V>(this m: Map<K, V>, fn: (value: V, key: K) => void)
 	const expectedSize = m.size;
 	for (const pair of m.nativeEntries()) {
 		fn(pair[1], pair[0]);
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* keys<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<K>> {
+	const expectedSize = m.size;
+	for (const item of m.nativeKeys()) {
+		yield item;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* values<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<V>> {
+	const expectedSize = m.size;
+	for (const item of m.nativeValues()) {
+		yield item;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* entries<K, V>(this m: Readonly<Map<K, V>>): Iterator<[Readonly<K>, Readonly<V>]> {
+	const expectedSize = m.size;
+	for (const item of m.nativeEntries()) {
+		yield item;
 		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
 	}
 }
@@ -159,12 +208,72 @@ export function forEach<K, V>(this m: HashMap<K, V>, fn: (value: V, key: K) => v
 	}
 }
 
+export function* values<T>(this s: Set<T>): Iterator<T> {
+	const expectedSize = s.size;
+	for (const value of s.nativeValues()) {
+		yield value;
+		if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
+	}
+}
+
+export function* keys<T>(this s: Set<T>): Iterator<T> {
+	const expectedSize = s.size;
+	for (const value of s.nativeValues()) {
+		yield value;
+		if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
+	}
+}
+
+export function* entries<T>(this s: Set<T>): Iterator<[T, T]> {
+	const expectedSize = s.size;
+	for (const value of s.nativeValues()) {
+		yield [value, value];
+		if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
+	}
+}
+
 export function* toItems<T>(this s: Set<T>): Iterator<T> {
 	const expectedSize = s.size;
 	for (const value of s.nativeValues()) {
 		yield value;
 		if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
 	}
+}
+
+export function from<T>(this typeof Iterator, it: Iterator<T>): Iterator<T> {
+	return it;
+}
+
+export function from<T>(this typeof Iterator, items: T[]): Iterator<T> {
+	return items.values();
+}
+
+export function from<T>(this typeof Iterator, s: Set<T>): Iterator<T> {
+	return s.values();
+}
+
+export function from<K, V>(this typeof Iterator, m: Map<K, V>): Iterator<[K, V]> {
+	return m.entries();
+}
+
+export function from(this typeof Iterator, text: string): Iterator<string> {
+	return Array.from(text).values();
+}
+
+export function from<T>(this typeof Array, s: Set<T>): T[] {
+	return s.values().toArray();
+}
+
+export function from<T, U>(this typeof Array, s: Set<T>, fn: (x: T, i: number) => U): U[] {
+	return s.values().map(fn).toArray();
+}
+
+export function from<K, V>(this typeof Array, m: Map<K, V>): [K, V][] {
+	return m.entries().toArray();
+}
+
+export function from<K, V, U>(this typeof Array, m: Map<K, V>, fn: (x: [K, V], i: number) => U): U[] {
+	return m.entries().map(fn).toArray();
 }
 
 export function forEach<T>(this s: Set<T>, fn: (value: T) => void): void {
@@ -267,3 +376,21 @@ export function msSetCard32(v: uint32): int32 {
 
 import { Iterator, IteratorResult } from "./array/iteratorBase";
 export { Iterator, IteratorResult, ZipMode, ZipOptions, peekable, toItems, Peekable, min, max, RangeOptions } from "./array/iteratorBase";
+export struct SendingIterator<T, TNext> {
+	next: (value: TNext) => IteratorResult<T>;
+	return: (() => IteratorResult<T>) | null;
+}
+export type Generator<T, TReturn = unknown, TNext = unknown> = unknown extends TNext ? Iterator<T> : [TNext] extends [void] ? Iterator<T> : [TNext] extends [null] ? Iterator<T> : SendingIterator<T, TNext>;
+export type IterableIterator<T, TReturn = unknown, TNext = unknown> = Iterator<T>;
+export type IteratorObject<T, TReturn = unknown, TNext = unknown> = Iterator<T>;
+export struct AsyncIterator<T> {
+	next: () => Promise<IteratorResult<T>>;
+	return: (() => Promise<IteratorResult<T>>) | null;
+}
+export struct SendingAsyncIterator<T, TNext> {
+	next: (value: TNext) => Promise<IteratorResult<T>>;
+	return: (() => Promise<IteratorResult<T>>) | null;
+}
+export type AsyncGenerator<T, TReturn = unknown, TNext = unknown> = unknown extends TNext ? AsyncIterator<T> : [TNext] extends [void] ? AsyncIterator<T> : [TNext] extends [null] ? AsyncIterator<T> : SendingAsyncIterator<T, TNext>;
+export type AsyncIterableIterator<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;
+export type AsyncIteratorObject<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;

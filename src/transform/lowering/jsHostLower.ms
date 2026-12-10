@@ -4,10 +4,11 @@
 // calls the host member, and a constructor passes the arguments its signature takes, so the host
 // applies its own defaults. A span crosses to the host as the host's array. A class over a host
 // class is one the host calls back, leaving trailing arguments out, so its methods apply their own
-// defaults as the TS emit does.
+// defaults as the TS emit does. A `yield` read as a value is the host's `next(value)` argument, which is
+// `undefined` when none is passed, so a read that admits null takes the host's absent value as null.
 
-import { Node, NodeKind, CallExprData, MemberExprData, NewExprData, HiddenStdConvData, IdentifierData, ClassDeclData, MethodDeclData, DecoratedDeclData, BlockStmtData, Type, TypeKind, Symbol, SymbolKind, NodeFlag } from "../../ast/node";
-import { classParentOf } from "../../checker/types";
+import { Node, NodeKind, CallExprData, MemberExprData, NewExprData, HiddenStdConvData, IdentifierData, ClassDeclData, MethodDeclData, DecoratedDeclData, BlockStmtData, Type, TypeKind, Symbol, SymbolKind, NodeFlag, YieldExprData } from "../../ast/node";
+import { classParentOf, isNullableShape } from "../../checker/types";
 import { hasFlag, SymbolFlag } from "../../checker/symbol";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
@@ -21,7 +22,17 @@ function lowerHostNode(node: Node): Node {
 	if (node.kind == NodeKind.CallExpr) return keepFilledDefault(node, hostCall(node));
 	if (node.kind == NodeKind.NewExpr) return hostNew(node);
 	if (node.kind == NodeKind.ClassDecl) return hostCalledDefaults(node);
+	if (node.kind == NodeKind.YieldExpr) return nullishYieldRead(node);
 	return node;
+}
+
+function nullishYieldRead(node: Node): Node {
+	if (node.nodeType == null || (node.data as YieldExprData).isDelegate || !isNullableShape([node.nodeType])) return node;
+	const read = generatedRef("((#) ?? null)", node.location);
+	read.resolvedSym!.nativeName = read.resolvedSym!.name;
+	const call = makeCall(read, [node], node.location);
+	call.nodeType = node.nodeType;
+	return call;
 }
 
 function keepFilledDefault(from: Node, to: Node): Node {

@@ -324,7 +324,7 @@ export function printForOfStmt(node: Node, options: FormatOptions): Doc {
 	if (d.forOfIsConst) { binding = "const"; }
 	const target = d.forOfPattern != null ? callPrintNode(d.forOfPattern, options) : docText(d.forOfBinding);
 	return docGroup([
-		docText(labelPrefix(d.forOfLabel) + "for (" + binding + " "),
+		docText(labelPrefix(d.forOfLabel) + (d.forOfAwait ? "for await (" : "for (") + binding + " "),
 		target,
 		docText(" of "),
 		callPrintNode(d.forOfIterable, options),

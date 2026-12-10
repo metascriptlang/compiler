@@ -21,17 +21,69 @@
 // The absent case (null-typed-as-Maybe) already lowers to native `null` via JS
 // codegen's emitNullLiteral, so construction needs no rewrite — only the reads above.
 
-import { Node, NodeKind, NodeFlag, MemberExprData, ObjectLiteralData, TypeAssertionData } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, Type, MemberExprData, CallExprData, BinaryExprData, ObjectLiteralData, TypeAssertionData } from "../../ast/node";
 import { isMaybeType, peelTransparentInstance, isNullableBigInt } from "../../checker/types";
 import { raiserPackedEligible } from "../../analyzer/classify";
 import { nullAccessHead, unwrapRefusesNull } from "../maybeCarrier";
 import { TransformContext } from "../context";
-import { walkNode } from "../walker";
-import { makeBinary, makeNull, makeCall, makeString, runtimeRef } from "../util";
+import { walkNode, walkExpandBlocks, walkWithinStatement } from "../walker";
+import { makeBinary, makeNull, makeCall, makeMember, makeIdentResolved, makeString, runtimeRef } from "../util";
+import { bindOnce, blockifyArrowsReading } from "../coercion/nullishCoalesce";
+import { cloneIfPure } from "../place";
 
 export function unwrapMaybe(program: Node, ctx: TransformContext): Node {
+	blockifyArrowsReading(program, (node: Node): boolean => heldCallReceiver(node, ctx) != null);
+	walkExpandBlocks(program, (stmt: Node, c: TransformContext): Node[] => bindHeldCalls(stmt, c), ctx);
 	walkNode(program, (node: Node): Node => unwrapMaybeNode(node, ctx));
 	return program;
+}
+
+// The null-refusing read of an `x.m!` or `x?.m` callee. It stays a call on `x`: a method read off
+// its receiver and called bare runs with no `this`, so the call carries the receiver as the
+// reference's optional-chain lowering does (`x.m.call(x, …)`).
+function heldCallReceiver(node: Node, ctx: TransformContext): Node | null {
+	if (node.kind != NodeKind.CallExpr || ctx.raiserBackend) return null;
+	const callee = (node.data as CallExprData).callee;
+	if (nullRefusingCarrier(callee, ctx) == null) return null;
+	const held = (callee.data as TypeAssertionData).asExpr;
+	return held.kind == NodeKind.MemberExpr ? (held.data as MemberExprData).object : null;
+}
+
+function nullRefusingCarrier(node: Node, ctx: TransformContext): Type | null {
+	if (node.kind != NodeKind.TypeAssertion || node.nodeType == null || !unwrapRefusesNull(node.nodeType)) return null;
+	const held = (node.data as TypeAssertionData).asExpr;
+	if (held == null || held.nodeType == null) return null;
+	const carrier = peelTransparentInstance(held.nodeType);
+	if (!isMaybeType(carrier) && !isNullableBigInt(carrier)) return null;
+	return carrier;
+}
+
+function bindHeldCalls(stmt: Node, ctx: TransformContext): Node[] {
+	const temps: Node[] = [];
+	const lowered = walkWithinStatement(stmt, (node: Node): Node => bindHeldCall(node, ctx, temps));
+	temps.push(lowered);
+	return temps;
+}
+
+function bindHeldCall(node: Node, ctx: TransformContext, temps: Node[]): Node {
+	const receiver = heldCallReceiver(node, ctx);
+	if (receiver == null) return node;
+	const loc = node.location;
+	const call = node.data as CallExprData;
+	const assertion = call.callee;
+	const held = (assertion.data as TypeAssertionData).asExpr;
+	const carrier = nullRefusingCarrier(assertion, ctx)!;
+	let thisArg = cloneIfPure(receiver);
+	if (thisArg == null) {
+		const bound = bindOnce(receiver, ctx, temps, loc);
+		(held.data as MemberExprData).object = bound;
+		thisArg = makeIdentResolved((bound.data as BinaryExprData).left.resolvedSym!, loc);
+	}
+	const read = makeCall(runtimeRef("msMaybeGet", loc), [held, makeString(nullAccessHead(carrier), loc), makeString("null", loc)], loc);
+	read.nodeType = isMaybeType(carrier) ? carrier.typeReturn : assertion.nodeType;
+	call.callee = makeMember(read, "call", loc);
+	call.arguments = [thisArg].concat(call.arguments);
+	return node;
 }
 
 function unwrapMaybeNode(node: Node, ctx: TransformContext): Node {
@@ -51,15 +103,13 @@ function unwrapMaybeNode(node: Node, ctx: TransformContext): Node {
 		}
 	}
 
-	if (node.kind == NodeKind.TypeAssertion && node.nodeType != null && unwrapRefusesNull(node.nodeType)) {
+	const carrier = nullRefusingCarrier(node, ctx);
+	if (carrier != null) {
 		const d = node.data as TypeAssertionData;
-		const carrier = d.asExpr != null && d.asExpr.nodeType != null ? peelTransparentInstance(d.asExpr.nodeType) : null;
-		if (carrier != null && (isMaybeType(carrier) || isNullableBigInt(carrier))) {
-			const call = makeCall(runtimeRef("msMaybeGet", loc), [d.asExpr, makeString(nullAccessHead(carrier), loc), makeString("null", loc)], loc);
-			call.nodeType = isMaybeType(carrier) ? carrier.typeReturn : node.nodeType;
-			d.asExpr = call;
-			return node;
-		}
+		const call = makeCall(runtimeRef("msMaybeGet", loc), [d.asExpr, makeString(nullAccessHead(carrier), loc), makeString("null", loc)], loc);
+		call.nodeType = isMaybeType(carrier) ? carrier.typeReturn : node.nodeType;
+		d.asExpr = call;
+		return node;
 	}
 
 	// 2/3. Reads on a Maybe-typed object collapse to native null semantics.

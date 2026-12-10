@@ -159,6 +159,7 @@ import "./lambdaLeafEmit";
 import "./blockStoreEmit";
 import "./presizedPushEmit";
 import "./zipLockstepEmit";
+import "./generatorSentEmit";
 import "./iterArrowEmit";
 import "./iterRustStyleEmit";
 import "./iterArrowPlacedEmit";

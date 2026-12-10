@@ -88,13 +88,9 @@ export function _jsonArrayOfValues<T>(arr: Readonly<Span<T>>): JsonValue {
 export function _jsonObjectOfValues<V>(m: Readonly<Map<string, V>>): JsonValue {
 	const names: string[] = [];
 	const items: JsonValue[] = [];
-	const ks = m.keys();
-	const vs = m.values();
-	let i = 0;
-	while (i < ks.length) {
-		names.push(ks[i]);
-		items.push(jsonValueOf(vs[i]));
-		i = i + 1;
+	for (const [name, value] of m.entries()) {
+		names.push(name);
+		items.push(jsonValueOf(value));
 	}
 	return jsonObject(names, items);
 }

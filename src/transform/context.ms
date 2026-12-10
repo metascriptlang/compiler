@@ -26,6 +26,7 @@ export enum ModuleFact {
 	WhenRaiser,
 	TupleLength,
 	MethodDestructuring,
+	ForAwait,
 }
 
 export class TransformContext {
@@ -55,6 +56,8 @@ export class TransformContext {
 	frameReach: FrameReach | null;  // frame values only their own routine names (operandOrder); null where no pass computed it
 	facts: BitSet<ModuleFact>;
 	factsCollected: boolean;
+	asyncGeneratorIters: HashMap<Node, Node>;  // async generator function → the driver's iterator its outer function returns once the body is a stepper
+	deferPending: boolean;  // a pass emitted a DeferStmt after lowerDefer ran: the pass that emitted it lowers it
 }
 
 export interface FrameReach {
@@ -68,7 +71,7 @@ export interface EnumToStringCopy {
 }
 
 export function createTransformContext(): TransformContext {
-	return { tempCounter: 0, checkerCtx: null as unknown as CheckerContext, jsBackend: false, raiserBackend: false, reloadableModules: [], rangeChecks: true, jsOverflowChecks: true, boundChecks: true, objChecks: true, keepBuiltinMemberCalls: false, pendingTupleOps: [], pendingUnionEqs: [], cyclicCache: createNameSet(), acyclicCache: createNameSet(), liftCounter: 0, instanceLiftCounters: new HashMap<string, number>(), liftedEnvNames: [], actorImpls: new HashMap<Symbol, Symbol>(), lendingImpls: new HashSet<Symbol>(), jsEnumToStrings: [], tdzFlags: new HashMap<Symbol, Symbol>(), liftTables: null, importClosure: null, frameReach: null, facts: 0 as BitSet<ModuleFact>, factsCollected: false };
+	return { tempCounter: 0, checkerCtx: null as unknown as CheckerContext, jsBackend: false, raiserBackend: false, reloadableModules: [], rangeChecks: true, jsOverflowChecks: true, boundChecks: true, objChecks: true, keepBuiltinMemberCalls: false, pendingTupleOps: [], pendingUnionEqs: [], cyclicCache: createNameSet(), acyclicCache: createNameSet(), liftCounter: 0, instanceLiftCounters: new HashMap<string, number>(), liftedEnvNames: [], actorImpls: new HashMap<Symbol, Symbol>(), lendingImpls: new HashSet<Symbol>(), jsEnumToStrings: [], tdzFlags: new HashMap<Symbol, Symbol>(), liftTables: null, importClosure: null, frameReach: null, facts: 0 as BitSet<ModuleFact>, factsCollected: false, asyncGeneratorIters: new HashMap<Node, Node>(), deferPending: false };
 }
 
 export function createTransformContextWithChecker(cc: CheckerContext): TransformContext {

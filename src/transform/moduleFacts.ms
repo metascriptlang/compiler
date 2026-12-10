@@ -3,7 +3,7 @@ import {
 	Node, NodeKind, NodeFlag,
 	FunctionDeclData, MethodDeclData, FunctionExprData, ArrowFunctionData,
 	MemberExprData, BinaryExprData, SwitchStmtData, CallExprData, BuiltinKind, TypeKind,
-	DestructuringDeclData, ObjectPatternData } from "../ast/node";
+	DestructuringDeclData, ObjectPatternData, ForOfStmtData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { isLogicalAssignOp } from "../ast/operators";
 import { RoutineFlag, routineFlagSet } from "../checker/symbol";
@@ -67,6 +67,7 @@ export function factsOf(node: Node): BitSet<ModuleFact> {
 		NodeKind.SpreadExpr => NO_FACTS.incl(ModuleFact.Spread),
 		NodeKind.SwitchStmt => factIf(!(node.data as SwitchStmtData).switchLowered, ModuleFact.Switch),
 		NodeKind.IfStmt => factIf(node.flags.has(NodeFlag.WhenRaiser), ModuleFact.WhenRaiser),
+		NodeKind.ForOfStmt => (node.data as ForOfStmtData).forOfAwait ? NO_FACTS.incl(ModuleFact.ForAwait).incl(ModuleFact.Async) : NO_FACTS,
 		_ => NO_FACTS,
 	};
 	return node.flags.has(NodeFlag.WasAsync) ? own.incl(ModuleFact.Async) : own;

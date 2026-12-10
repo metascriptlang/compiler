@@ -26,12 +26,12 @@ import { bindFromExplicitTypeArgs, explicitTypeArgs, hasExplicitTypeArgs, suppli
 import { markConsumedName, symbolConsumeKey } from "./spawnAffinity";
 import { isNodeWireMetaField } from "../raiser/wire";
 import { isMetaNodeSym } from "../compiler/meta/nodeSym";
-import { isContextSensitive, isLiteralTree } from "./speculate";
+import { isContextSensitive, isLiteralTree, cloneForTrial } from "./speculate";
 import { forEachChild, bodyAwaits } from "../ast/visitor";
 import { ScopeKind, moduleScopeOf, openScope, closeScope, SymbolFlag, findOverloadImpl, hasFlag, hasOverloads, isTypeSymbol, lookupSymbol, makeSymbol, makeSymbolState, markConsumed, setFlag, symbolCarried, parentClassSymOf, enumMemberName, RoutineFlag, routineFlagSet, classDeclNodeOf, builtinKindName } from "./symbol";
 import { isBuiltinDirective } from "./decoratorHelpers";
 import { expandTemplate, isTemplateSym, gensymSplicePrefix, referencedParams, substituteParams } from "./template";
-import { withoutNullMember, heldProperty, typeAsReadName, isReadonlyArray, READONLY_ARRAY_WRITE, unwrapCursor, boxedCountedReference, boxedReferenceRefusal, boundParamName, enterSpeculation, leaveSpeculation, TypeVisitSet, typeVisitAdd, isOutParam, widenNumberLiteralType, unionHasMemberOfKind, isArrayType, nonPrimitiveType, isPlainDataType, needsValueCopy, peelTransparentInstance, skipModifier, peelSink, isPlainFunctionPointer, symGenericParams, builtinGenericParams, genericParamsOf, genericParamNamesOf, distinctCallTarget, distinctBody, borrowedDotBase, createVar, UnifyBindings, booleanType, collectStringDiscriminantValues, createArc, isReadonlyView, withoutReadonlyView, createReadonlyView, createArray, createEnumLiteral, createFunction, createGenericInstance, createLocked, createPrimitive, createPromise, createRef, createSpawnHandle, createUnifyBindings, detectUnionDiscriminant, duFieldRequiresNarrowing, duSharedFieldOffsetDiffers, errorType, findFieldInVariant, enumMemberLiteralOf, findVariantByFieldName, float64Type, getDiscriminantName, getElementType, getMinArity, getProperty, getResultOkType, getReturnType, hasGenericParams, inferredType, instantiateGenericBody, int32Type, isAffineAwaitable, isAtomicRef, isAwaitable, isBrandDistinct, isDiscriminatedUnion, isIntegerType, isLockedRef, isMaybeType, isNumeric, lockedPayloadType, unknownRefusal, unknownRefusalText, UnknownRefusal, isResult, isStringLike, isUnknownType, isUnresolvedType, acceptsVoid, mergeUnifyBindings, nullType, peelToStructOrUnion, positionalFieldsOf, setMinArity, stringType, typeDisplayName, typeNameOf, unifyType, unionVariantHasProperty, createUnion, unwrapRef, unwrapRefBase, unwrapRefNullUnion, unwrapVarargs, voidType, findVariantByBooleanDiscriminant, booleanLiteralValue, createBooleanLiteral, peelThrough, PEEL_ALL, duSharedFieldSlotDiffers, awaitedType, getResultErrType, isPrimitiveKindName, isTypeofTag, createStringLiteral, callMinArity, functionSlotOf, duVariantIndexOfType, derivesFromClass, matchUnionBehindInstance, isIterator, PEEL_ALIAS, isStdCollection, isPlainObjectType, isBuiltinKeyType, bindParam, bindAt, boundSlot, substituteBound, substituteParams as substituteTypeParams, declaredTypeParams, declaredParamsOf, defaultTypeArg, isArrayShaped, createTuple, createTypeRef, numberType, PEEL_MAX_DEPTH, isPrimitiveKind, instantiatedUnionBehind, createSink, mappedIsGeneric, primitiveThroughMapped, literalBase, mappedModifiers, MappedModifier, literalUnionBase, holdsInferred, createBorrow, typedArrayElement, withoutUnowned, closureStorageType, bindTypeParamDefaults, withDefaultTypeArgs, minTypeArgCount, declaredAncestorStruct, declaredAncestorInstance, tupleLengthType, isJsKeptFunction } from "./types";
+import { getIteratorYieldType, withoutNullMember, heldProperty, typeAsReadName, isReadonlyArray, READONLY_ARRAY_WRITE, unwrapCursor, boxedCountedReference, boxedReferenceRefusal, boundParamName, enterSpeculation, leaveSpeculation, TypeVisitSet, typeVisitAdd, isOutParam, widenNumberLiteralType, unionHasMemberOfKind, isArrayType, nonPrimitiveType, isPlainDataType, needsValueCopy, peelTransparentInstance, skipModifier, peelSink, isPlainFunctionPointer, symGenericParams, builtinGenericParams, genericParamsOf, genericParamNamesOf, distinctCallTarget, distinctBody, borrowedDotBase, createVar, UnifyBindings, booleanType, collectStringDiscriminantValues, createArc, isReadonlyView, withoutReadonlyView, createReadonlyView, createArray, createEnumLiteral, createFunction, createGenericInstance, createLocked, createPrimitive, createPromise, createRef, createSpawnHandle, createUnifyBindings, detectUnionDiscriminant, duFieldRequiresNarrowing, duSharedFieldOffsetDiffers, errorType, findFieldInVariant, enumMemberLiteralOf, findVariantByFieldName, float64Type, getDiscriminantName, getElementType, getMinArity, getProperty, getResultOkType, getReturnType, hasGenericParams, inferredType, instantiateGenericBody, int32Type, isAffineAwaitable, isAtomicRef, isAwaitable, isBrandDistinct, isDiscriminatedUnion, isIntegerType, isLockedRef, isMaybeType, isNumeric, lockedPayloadType, unknownRefusal, unknownRefusalText, UnknownRefusal, isResult, isStringLike, isUnknownType, isUnresolvedType, acceptsVoid, mergeUnifyBindings, nullType, peelToStructOrUnion, positionalFieldsOf, setMinArity, stringType, typeDisplayName, typeNameOf, unifyType, unionVariantHasProperty, createUnion, unwrapRef, unwrapRefBase, unwrapRefNullUnion, unwrapVarargs, voidType, findVariantByBooleanDiscriminant, booleanLiteralValue, createBooleanLiteral, peelThrough, PEEL_ALL, duSharedFieldSlotDiffers, awaitedType, getResultErrType, isPrimitiveKindName, isTypeofTag, createStringLiteral, callMinArity, functionSlotOf, duVariantIndexOfType, derivesFromClass, matchUnionBehindInstance, isIterator, PEEL_ALIAS, isStdCollection, isPlainObjectType, isBuiltinKeyType, bindParam, bindAt, boundSlot, substituteBound, substituteParams as substituteTypeParams, declaredTypeParams, declaredParamsOf, defaultTypeArg, isArrayShaped, createTuple, createTypeRef, numberType, PEEL_MAX_DEPTH, isPrimitiveKind, instantiatedUnionBehind, createSink, mappedIsGeneric, primitiveThroughMapped, literalBase, mappedModifiers, MappedModifier, literalUnionBase, holdsInferred, createBorrow, typedArrayElement, withoutUnowned, closureStorageType, bindTypeParamDefaults, withDefaultTypeArgs, minTypeArgCount, declaredAncestorStruct, declaredAncestorInstance, tupleLengthType, isJsKeptFunction } from "./types";
 import { receiverOf, routineBody, unpackDecl } from "./effects";
 import { deferGetterViewRead, isGetterRoutine } from "./getterReceiver";
 import { locBefore, checkActorArgSendable, checkArcPointeeSendable, checkLockedPayloadSendable, checkMoveSoleOwner, checkSpawnCaptures, hasNonisolatedField, refuseUnownedCrossing, isCurrentActorRef, refuseSuspendingLockCallback, refuseKeptView } from "./sendable";
@@ -117,7 +117,7 @@ function inferClassArgsFromFormals(ctx: CheckerContext, args: Node[], classSym: 
 	const candMapped: boolean[] = [];
 	for (let i = 0; i < args.length && i < formals.length; i += 1) {
 		const formal = formals[i];
-		if (formal.kind == TypeKind.Varargs || !hasGenericParams(formal) || isContextSensitive(args[i])) continue;
+		if (formal.kind == TypeKind.Varargs || !hasGenericParams(formal) || (isContextSensitive(args[i]) && args[i].kind != NodeKind.ArrayLiteral)) continue;
 		const mark = ctx.errors.length;
 		clearCheckerState(args[i]);
 		callCheckExpr(ctx, args[i], args[i].kind == NodeKind.ArrayLiteral ? tupleContextOf(formal) : null);
@@ -1823,7 +1823,7 @@ function bareSpreadSource(t: Type | null): Type | null {
 
 function isIndexedSpreadSource(t: Type): boolean {
 	const k = bareSpreadSource(t)!.kind;
-	return k == TypeKind.Array || k == TypeKind.SizedArray || k == TypeKind.Span || k == TypeKind.String || k == TypeKind.Tuple;
+	return k == TypeKind.Array || k == TypeKind.SizedArray || k == TypeKind.Span || k == TypeKind.Tuple;
 }
 
 function protocolCall(ctx: CheckerContext, object: Node, name: string): Node | null {
@@ -5399,9 +5399,10 @@ function rankContextFits(ctx: CheckerContext, callNode: Node, candSyms: Symbol[]
 		if (isNoMatch(scores[ci])) continue;
 		const c = candidates[ci];
 		const formals = winnerFormals(ctx, callNode, candSyms[ci], c, args, argTypes, skipMask, expectedType);
-		if (!contextArgsFit(ctx, args, skipMask, formals.checked)) continue;
-		const typed = typedContextArgs(args, argTypes, skipMask);
-		const score = trialScore(c, args, typed, scored);
+		const trial = trialContextArgs(ctx, args, skipMask, formals.checked, argTypes);
+		if (trial == null) continue;
+		const typed = trial.types;
+		const score = trialScore(c, trial.args, typed, scored);
 		while (fitScores.length < ci) fitScores.push(noMatchScore());
 		fitScores.push(score);
 		if (isNoMatch(score)) continue;
@@ -5516,6 +5517,32 @@ function winnerFormals(ctx: CheckerContext, callNode: Node, winnerSym: Symbol, w
 	mergeUnifyBindings(bindings, bindFromExpectedReturn(winnerType, expectedType));
 	const checked = bindings.names.length > 0 ? substituteBound(winnerType, bindings) : winnerType;
 	return { checked, explicit };
+}
+
+// A trial checks a copy of each context-sensitive argument, so the argument the winner is checked on
+// has never been rewritten by a candidate it lost to.
+interface ContextTrial {
+	args: Node[];
+	types: Type[];
+}
+
+function trialContextArgs(ctx: CheckerContext, args: Node[], skipMask: boolean[], formal: Type, argTypes: Type[]): ContextTrial | null {
+	const trial: ContextTrial = { args: args.slice(0), types: argTypes.slice(0) };
+	if (formal.kind != TypeKind.Function || formal.typeChildren == null) return trial;
+	for (let ai = 0; ai < args.length && ai < formal.typeChildren.length; ai += 1) {
+		if (!skipMask[ai]) continue;
+		const slot = formal.typeChildren[ai];
+		const mark = ctx.errors.length;
+		const probe = cloneForTrial(args[ai]);
+		callCheckExpr(ctx, probe, slot);
+		const argType = probe.nodeType;
+		const fits = ctx.errors.length == mark && (argType == null || fitsFormal(argType, slot));
+		ctx.errors = ctx.errors.slice(0, mark);
+		if (!fits) return null;
+		trial.args[ai] = probe;
+		trial.types[ai] = withBodyReturn(probe, argType!);
+	}
+	return trial;
 }
 
 function contextArgsFit(ctx: CheckerContext, args: Node[], skipMask: boolean[], winnerType: Type): boolean {
@@ -6115,8 +6142,8 @@ function mostSpecificGenericExt(exts: ExtensionMethod[]): int32 {
 }
 
 function rankExtensionOverloads(ctx: CheckerContext, exts: ExtensionMethod[], candidates: Type[], args: Node[], argTypes: Type[],
-	scopeDepths: number[], recvRelations: TypeRelation[], objType: Type | null, skipMask: boolean[], rejected: boolean[], typedPer: Type[][] | null = null): number {
-	let idx = resolveExtensionOverloadIdx(ctx, candidates, args, argTypes, scopeDepths, recvRelations, exts, skipMask, rejected, typedPer);
+	scopeDepths: number[], recvRelations: TypeRelation[], objType: Type | null, skipMask: boolean[], rejected: boolean[], trials: ContextTrial[] | null = null): number {
+	let idx = resolveExtensionOverloadIdx(ctx, candidates, args, argTypes, scopeDepths, recvRelations, exts, skipMask, rejected, trials);
 	if (idx == -2) {
 		// Tiebreaker: an exact receiver beats a widening one — `this uint8[]`
 		// wins over `this number[]` on a uint8[] object instead of tying.
@@ -6261,13 +6288,14 @@ function resolveExtensionOverloadCall(ctx: CheckerContext, exts: ExtensionMethod
 	}
 	let settled = false;
 	if (idx != -1 && skipMask.includes(true)) {
-		const typedPer: Type[][] = [];
+		const trials: ContextTrial[] = [];
 		const unfit = rejected.slice(0);
 		for (let ci = 0; ci < candidates.length; ci += 1) {
-			if (!unfit[ci] && contextArgsFit(ctx, args, skipMask, contextFormals[ci])) typedPer.push(typedContextArgs(args, argTypes, skipMask));
-			else { unfit[ci] = true; typedPer.push(argTypes); }
+			const trial = unfit[ci] ? null : trialContextArgs(ctx, args, skipMask, contextFormals[ci], argTypes);
+			if (trial != null) trials.push(trial);
+			else { unfit[ci] = true; trials.push({ args, types: argTypes }); }
 		}
-		const fitIdx = rankExtensionOverloads(ctx, exts, candidates, args, argTypes, scopeDepths, recvRelations, objType, allScored(skipMask), unfit, typedPer);
+		const fitIdx = rankExtensionOverloads(ctx, exts, candidates, args, argTypes, scopeDepths, recvRelations, objType, allScored(skipMask), unfit, trials);
 		if (fitIdx == -2) {
 			addError(ctx, "Ambiguous call to overloaded extension method '" + methodName + "' — " + ANNOTATE_CONTEXT_ARG, callNode.location.line, callNode.location.column);
 			return getReturnType(candidates[0]);
@@ -6406,14 +6434,6 @@ function upcastReceiver(callNode: Node, instType: Type | null): void {
 	if (upcast != null as unknown as Node) me.object = upcast;
 }
 
-function typedContextArgs(args: Node[], argTypes: Type[], skipMask: boolean[]): Type[] {
-	const typed = argTypes.slice(0);
-	for (let ai = 0; ai < skipMask.length; ai += 1) {
-		if (skipMask[ai]) typed[ai] = withBodyReturn(args[ai], args[ai].nodeType!);
-	}
-	return typed;
-}
-
 // An expression-bodied arrow checked against a `void` callback drops its value; it ranks
 // with the type its body gives, so `(v) => v + 1` relates to `(v) => U` and not to `(v) => void`.
 function withBodyReturn(arg: Node, typed: Type): Type {
@@ -6496,7 +6516,7 @@ function strippedReceiverRelation(recvT: Type, objT: Type): TypeRelation {
 }
 
 function resolveExtensionOverloadIdx(ctx: CheckerContext, candidates: Type[], args: Node[],
-	argTypes: Type[], scopeDepths: number[], recvRelations: TypeRelation[], exts: ExtensionMethod[], skipMask: boolean[], rejected: boolean[], typedPer: Type[][] | null = null): number {
+	argTypes: Type[], scopeDepths: number[], recvRelations: TypeRelation[], exts: ExtensionMethod[], skipMask: boolean[], rejected: boolean[], trials: ContextTrial[] | null = null): number {
 	let bestIdx = -1;
 	let bestScore = emptyCandidateScore();
 	let ambiguous = false;
@@ -6505,8 +6525,8 @@ function resolveExtensionOverloadIdx(ctx: CheckerContext, candidates: Type[], ar
 	let i = 0;
 	while (i < candidates.length) {
 		if (candidates[i].kind != TypeKind.Function || rejected[i]) { i = i + 1; continue; }
-		const at = typedPer != null ? typedPer[i] : argTypes;
-		const score = trialScore(candidates[i], args, at, skipMask);
+		const at = trials != null ? trials[i].types : argTypes;
+		const score = trialScore(candidates[i], trials != null ? trials[i].args : args, at, skipMask);
 		if (isNoMatch(score)) { i = i + 1; continue; }
 		if (i < recvRelations.length) countRelation(score, recvRelations[i]);
 		if (i < scopeDepths.length) {
@@ -7727,13 +7747,24 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 			} else if (isMaybeType(resolvedObjType)) {
 				addError(ctx, `Property '${d.property}' does not exist on type '${typeName}': it is possibly 'null', narrow it with a null check, or unwrap it with '!' or '??'`, node.location.line, node.location.column);
 			} else if (suggestion != "") {
-				addError(ctx, `Property '${d.property}' does not exist on type '${typeName}'. Available: ${suggestion}`, node.location.line, node.location.column);
+				addError(ctx, `Property '${d.property}' does not exist on type '${typeName}'. Available: ${suggestion}${collectHint(ctx, resolvedObjType, d.property)}`, node.location.line, node.location.column);
 			} else {
-				addError(ctx, `Property '${d.property}' does not exist on type '${typeName}'`, node.location.line, node.location.column);
+				addError(ctx, `Property '${d.property}' does not exist on type '${typeName}'${collectHint(ctx, resolvedObjType, d.property)}`, node.location.line, node.location.column);
 			}
 		}
 	}
 	return propType;
+}
+
+// An iterator lacks the member but the array of its yield type has it: the fix is to collect first.
+export function collectHint(ctx: CheckerContext, t: Type, member: string): string {
+	if (!isIterator(t)) return "";
+	const yielded = getIteratorYieldType(t);
+	if (yielded == null) return "";
+	const arr = createArray(yielded);
+	let onArray = member == "[]" || builtinMemberType(arr, member) != null;
+	if (!onArray && ctx.extensionRegistry != null) onArray = filterExtsByReceiverType(findAllExtensionsByName(ctx.extensionRegistry, member), arr).length > 0;
+	return onArray ? "; collect it first with .toArray()" : "";
 }
 
 function removedStringMutatorForm(name: string): string {

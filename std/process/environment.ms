@@ -27,7 +27,7 @@ function environmentText(text: string): string {
 export function childEnvironmentPairs(
 	variables: Readonly<Map<string, string>>, windows: boolean,
 ): Result<string[], string> {
-	const keys = variables.keys();
+	const keys = variables.keys().toArray();
 	if (windows) { keys.sort(); }
 	const seen = new Set<string>();
 	const pairs: string[] = [];

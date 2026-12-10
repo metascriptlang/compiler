@@ -28,7 +28,7 @@ import { checkMovesIn } from "./moveCheck";
 import { listMovePaths } from "./movePathsList";
 import { beginGensymUnit, rewindTemplateGensym } from "./template";
 import { getIdentId } from "./idents";
-import { fitJoinedBranch, settleYields, isSyncGeneratorFlags } from "./fit";
+import { fitJoinedBranch, settleYields, isGeneratorRoutine, attachAsyncGeneratorDriverTo } from "./fit";
 import { bindFunctionFlow } from "../binder/index";
 import { CheckedInstantiation } from "./context";
 import { TypeFlag, AttachedOp, CallingConvention, ActorDeclData } from "../ast/node";
@@ -1396,8 +1396,8 @@ export function instantiateGenericFunction(sym: Symbol, params: Type[], concrete
 		if (instType.kind == TypeKind.Function
 				&& instType.typeReturn != null
 				&& isUnresolvedType(instType.typeReturn)
-				&& isSyncGeneratorFlags(cd.fnFlags)) {
-			instType.typeReturn = settleYields(bodyCtx, sym.name, cd.nameLocation);
+				&& isGeneratorRoutine(cd.fnFlags)) {
+			instType.typeReturn = settleYields(bodyCtx, sym.name, cd.nameLocation, cd.fnFlags);
 		} else if (instType.kind == TypeKind.Function
 				&& instType.typeReturn != null
 				&& isUnresolvedType(instType.typeReturn)) {
@@ -1411,6 +1411,7 @@ export function instantiateGenericFunction(sym: Symbol, params: Type[], concrete
 				instType.typeReturn = voidType();
 			}
 		}
+		attachAsyncGeneratorDriverTo(bodyCtx, cd.fnBody, instType, cd.fnFlags, cd.nameLocation);
 		if (cd.fnReturnType == "" && isLifecycleHookName(sym.name) && getExtReceiverType(cd.fnFlags) != "") {
 			refuseHookInferredReturn(bodyCtx, sym.name, cd.nameLocation, instType);
 		}

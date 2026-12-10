@@ -665,7 +665,7 @@ export type NodeData =
 	| { condition: Owned<Node>, consequent: Owned<Node>, alternate: Owned<Node>, thenSharesScope: boolean, elseSharesScope: boolean, endsLoopTest: boolean } // IfStmt
 	| { whileCondition: Owned<Node>, whileBody: Owned<Node>, whileLabel: string, unrollHint: boolean } // WhileStmt
 	| { forInit: Owned<Node>, forCondition: Owned<Node>, forUpdate: Owned<Node>, forBody: Owned<Node>, forLabel: string, unrollHint: boolean } // ForStmt
-	| { forOfBinding: string, forOfIsConst: boolean, forOfIterable: Owned<Node>, forOfBody: Owned<Node>, forOfPattern: Owned<Node>, bindingLocation: SourceLocation, forOfLabel: string, unrollHint: boolean } // ForOfStmt
+	| { forOfBinding: string, forOfIsConst: boolean, forOfIterable: Owned<Node>, forOfBody: Owned<Node>, forOfPattern: Owned<Node>, bindingLocation: SourceLocation, forOfLabel: string, forOfAwait: boolean, unrollHint: boolean } // ForOfStmt
 	| { forInBinding: string, forInIsConst: boolean, forInObject: Owned<Node>, forInBody: Owned<Node>, forInLabel: string } // ForInStmt
 	| { statements: Owned<Node>[] }                                       // BlockStmt
 	| { expr: Owned<Node> }                                               // ExprStmt
@@ -907,7 +907,7 @@ export type VariableDeclData = { declName: string, declType: string, initializer
 export type IfStmtData = { condition: Owned<Node>, consequent: Owned<Node>, alternate: Owned<Node>, thenSharesScope: boolean, elseSharesScope: boolean, endsLoopTest: boolean };
 export type WhileStmtData = { whileCondition: Owned<Node>, whileBody: Owned<Node>, whileLabel: string, unrollHint: boolean };
 export type ForStmtData = { forInit: Owned<Node>, forCondition: Owned<Node>, forUpdate: Owned<Node>, forBody: Owned<Node>, forLabel: string, unrollHint: boolean };
-export type ForOfStmtData = { forOfBinding: string, forOfIsConst: boolean, forOfIterable: Owned<Node>, forOfBody: Owned<Node>, forOfPattern: Owned<Node>, bindingLocation: SourceLocation, forOfLabel: string, unrollHint: boolean };
+export type ForOfStmtData = { forOfBinding: string, forOfIsConst: boolean, forOfIterable: Owned<Node>, forOfBody: Owned<Node>, forOfPattern: Owned<Node>, bindingLocation: SourceLocation, forOfLabel: string, forOfAwait: boolean, unrollHint: boolean };
 export type ForInStmtData = { forInBinding: string, forInIsConst: boolean, forInObject: Owned<Node>, forInBody: Owned<Node>, forInLabel: string };
 export type BlockStmtData = { statements: Owned<Node>[] };
 export type ExprStmtData = { expr: Owned<Node> };
