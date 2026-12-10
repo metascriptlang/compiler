@@ -75,6 +75,9 @@ function copyPlan(s: RaiserCompState, valueType: Readonly<Type | null>): int32 {
 	if (valueType.kind == TypeKind.Array || valueType.kind == TypeKind.SizedArray) {
 		plan.kind = RaiserCopyKind.Array;
 		plan.children.push(copyPlan(s, valueType.typeReturn));
+	} else if (valueType.kind == TypeKind.Tuple) {
+		plan.kind = RaiserCopyKind.Tuple;
+		for (const member of valueType.typeChildren) plan.children.push(copyPlan(s, member));
 	} else if (valueType.kind == TypeKind.Struct) {
 		plan.kind = RaiserCopyKind.Object;
 		for (let i = 0; i < valueType.typeNames.length; i += 1) {
