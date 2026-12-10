@@ -17,7 +17,7 @@
 #include <string.h>
 #include "runtime/promise/dispatch.h"
 
-static void iocpEngineEntry(const OVERLAPPED_ENTRY* entry);
+static void iocpEngineEntry(OVERLAPPED_ENTRY* entry);
 
 /* AcceptEx function pointer (loaded dynamically via WSAIoctl) */
 static LPFN_ACCEPTEX _fnAcceptEx = NULL;
@@ -537,7 +537,7 @@ static int completeEntries(msIoEngine* e, const OVERLAPPED_ENTRY* entries, ULONG
 	return processed;
 }
 
-static void iocpEngineEntry(const OVERLAPPED_ENTRY* entry) {
+static void iocpEngineEntry(OVERLAPPED_ENTRY* entry) {
 	msIoEngine* e = msGetIoEngineIfExists();
 	if (e != NULL) (void)completeEntries(e, entry, 1);
 }

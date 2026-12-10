@@ -1,0 +1,488 @@
+when (windows) {
+	@include("stdatomic.h");
+	@include("stdio.h");
+	@include("stdlib.h");
+	@include("windows.h");
+	@include("runtime/promise/dispatchMs.h");
+	@include("runtime/promise/pool.h");
+	import { Atomic, MemoryOrder } from "../../atomic";
+
+	extern type AtomicPtr: uint64 from "void* _Atomic";
+	extern type ULong: uint32 from "ULONG";
+	extern function atomic_load_ptr(ref location: AtomicPtr, order: int32): Ptr<void> | null from "atomic_load_explicit";
+	extern function atomic_store_ptr(ref location: AtomicPtr, value: Ptr<void> | null, order: int32): void from "atomic_store_explicit";
+	extern function atomic_compare_exchange_weak_ptr(ref location: AtomicPtr, ref expected: Ptr<void> | null, desired: Ptr<void> | null, success: int32, failure: int32): boolean from "atomic_compare_exchange_weak_explicit";
+	extern const memory_order_relaxed: int32;
+	extern const memory_order_acquire: int32;
+	extern const memory_order_release: int32;
+
+	extern struct OverlappedEntry from "OVERLAPPED_ENTRY" {
+		lpCompletionKey: uint64;
+		lpOverlapped: Ptr<void> | null;
+	}
+
+	extern struct CompletionMsg from "msCompletionMsg" {
+		fut: Ptr<void> | null;
+		value: Ptr<void> | null;
+		isFail: boolean;
+		error: Ptr<void> | null;
+		kind: int32;
+	}
+
+	extern struct File from "FILE" {}
+	extern struct TaskFrame from "msTaskFrame" {}
+	extern struct Timer from "msTimer" {}
+
+	extern struct TimerHeap from "msTimerHeap" {
+		data: Ptr<Timer>;
+		len: int32;
+		cap: int32;
+		live: int32;
+	}
+
+	extern struct CallbackDeque from "msCallbackDeque" {
+		head: int32;
+		tail: int32;
+		cap: int32;
+	}
+
+	extern struct Dispatcher from "msDispatcher" {
+		callbacks: CallbackDeque;
+		iocp: Ptr<void> | null;
+	}
+
+	extern struct FutureBase from "msFutureBase" {
+		actorOwned: boolean;
+		completionQueue: Ptr<void> | null;
+	}
+
+	@threadLocal extern let msIsPoolWorker: boolean;
+	@threadLocal extern let msPoolWorkerSchedId: int32;
+	@threadLocal extern let msLoopDispatcher: Ptr<Dispatcher> | null;
+	@threadLocal extern let msLoopOwnWoken: boolean;
+	@threadLocal extern let msWorkerTakenWork: int32;
+	extern const stderr: Ptr<File>;
+	extern const INVALID_HANDLE_VALUE: Ptr<void>;
+	extern const MS_IOCP_ENGINE_KEY: uint64;
+
+	extern function abort(): void;
+	extern function fputs(text: cstring, file: Ptr<File>): int32;
+	extern function errorPlain(format: cstring): void from "msErrorf";
+	extern function errorKind(format: cstring, kind: int32): void from "msErrorf";
+	extern function errorActorOwned(format: cstring, what: cstring): void from "msErrorf";
+	extern function CreateIoCompletionPort(file: Ptr<void>, existing: Ptr<void> | null, key: uint64, threads: uint32): Ptr<void> | null;
+	extern function CloseHandle(handle: Ptr<void>): int32;
+	extern function PostQueuedCompletionStatus(port: Ptr<void>, bytes: uint32, key: uint64, overlapped: Ptr<void> | null): int32;
+	extern function GetQueuedCompletionStatusEx(port: Ptr<void>, entries: Ptr<OverlappedEntry>, capacity: uint32, ref removed: ULong, waitMs: uint32, alertable: int32): int32;
+	extern function msMemAlloc(size: uint64): Ptr<void>;
+	extern function msMemAlloc0(size: uint64): Ptr<void>;
+	extern function msMemFree(p: Ptr<void> | null): void;
+	extern function msSleepMs(ms: int32): void;
+	extern function msArmExitDrain(): void;
+	extern function msClaimLoopThread(): void;
+	extern function msDequeLen(d: Ptr<CallbackDeque>): int32;
+	extern function msDispatcherInstallCallSoon(): void;
+	extern function msActorCompletionPost(fut: Ptr<void>): void;
+	extern function msReleaseEnvOnLoop(env: Ptr<void> | null): void;
+	extern function msAdoptOrphanFailure(fut: Ptr<void> | null): void;
+	extern function msFutureEndLend(fut: Ptr<void>): void;
+	extern function msFutureComplete(fut: Ptr<void>, value: Ptr<void> | null): void;
+	extern function msFutureFail(fut: Ptr<void>, error: Ptr<void> | null): void;
+	extern function msDispatchFire(fut: Ptr<void>): void;
+	extern function msDispatchDecref(p: Ptr<void> | null): void;
+	extern function msDispatchDrcDestroy(fut: Ptr<void>): void;
+	extern function msFutureReleaseFlush(): void;
+	extern function msPoolPendingAdd(delta: int32): void;
+	extern function msPoolWakeWorker(schedulerId: int32): void;
+	extern function msPoolFrameSwap(frame: Readonly<Ptr<TaskFrame>> | null): Readonly<Ptr<TaskFrame>> | null;
+	extern function msActorStepOut(): Ptr<void> | null;
+	extern function msActorStepBack(actor: Ptr<void> | null): void;
+	@emit("void msSettleWorkerWork(void);");
+	extern function msSettleWorkerWork(): void;
+	@emit("bool msLoopHasReadyWork(void);");
+	extern function msLoopHasReadyWork(): boolean;
+	@emit("void msLoopNoteIoEngine(int32_t engineFd, msIoPollFn poll);");
+	extern function msLoopNoteIoEngine(engineFd: int32, poll: NoThrow<CFunction<(timeoutMs: int32) => int32>>): void;
+	extern function msProcessTimers(d: Ptr<Dispatcher>, ref didWork: boolean): int32;
+	extern function msProcessTimersIn(d: Ptr<Dispatcher> | null, heap: Ptr<TimerHeap>, ref didWork: boolean): int32;
+	extern function msProcessCallbacks(d: Ptr<Dispatcher>, ref didWork: boolean): void;
+	extern function msNextTimerDelayMs(): int32;
+
+	const wakeIocpMax: int32 = 8;
+	let wakeIocps: AtomicPtr[8];
+	let wakeIocpCount = Atomic.create<int32>(0);
+
+	@exportName("msWorkerLoopPort")
+	struct WorkerLoopPort {
+		timers: TimerHeap;
+		iocp: Ptr<void> | null;
+		schedId: int32;
+		nextWorker: Ptr<WorkerLoopPort> | null;
+	}
+
+	@threadLocal let ownPort: Ptr<WorkerLoopPort> | null;
+	let workerPorts: AtomicPtr;
+	@threadLocal let iocpEngineEntry: Ptr<void> | null;
+
+	@inline
+	@checks(false)
+	function portFrom(p: Ptr<void> | null): Ptr<WorkerLoopPort> | null { return p == null ? null : p as Ptr<WorkerLoopPort>; }
+
+	@exportName("msGetDispatcher")
+	@checks(false)
+	function getDispatcher(): Ptr<Dispatcher> {
+		if (msLoopDispatcher == null) {
+			if (!msIsPoolWorker) msClaimLoopThread();
+			const d = msMemAlloc0(sizeof Dispatcher as uint64) as Ptr<Dispatcher>;
+			msLoopDispatcher = d;
+			d.iocp = CreateIoCompletionPort(INVALID_HANDLE_VALUE, null, 0, 0);
+			if (msIsPoolWorker) {
+				const port = msMemAlloc0(sizeof WorkerLoopPort as uint64) as Ptr<WorkerLoopPort>;
+				if ((port.timers as Ptr<TimerHeap> as uint64) != (port as uint64)) {
+					fputs("internal: the timer heap is not the first field of a worker loop port\n", stderr);
+					abort();
+				}
+				port.iocp = d.iocp;
+				port.schedId = msPoolWorkerSchedId;
+				let head = atomic_load_ptr(workerPorts, memory_order_relaxed);
+				do {
+					port.nextWorker = portFrom(head);
+				} while (!atomic_compare_exchange_weak_ptr(workerPorts, head, port as Ptr<void>, memory_order_release, memory_order_relaxed));
+				ownPort = port;
+			} else {
+				const idx = wakeIocpCount.fetchAdd(1, MemoryOrder.SequentiallyConsistent);
+				if (idx >= 0 && idx < wakeIocpMax) atomic_store_ptr(wakeIocps[idx], d.iocp, memory_order_release);
+			}
+			msDispatcherInstallCallSoon();
+			msArmExitDrain();
+		}
+		return msLoopDispatcher as Ptr<Dispatcher>;
+	}
+
+	@checks(false)
+	function firstLoopIocp(): Ptr<void> | null {
+		return wakeIocpCount.load(MemoryOrder.SequentiallyConsistent) > 0 ? atomic_load_ptr(wakeIocps[0], memory_order_acquire) : null;
+	}
+
+	@checks(false)
+	function loopPortOf(queue: Ptr<void> | null): Ptr<void> | null {
+		return queue != null ? (queue as Ptr<WorkerLoopPort>).iocp : firstLoopIocp();
+	}
+
+	@checks(false)
+	function postToLoop(queue: Ptr<void> | null, iocp: Ptr<void>, msg: Ptr<CompletionMsg>): void {
+		const port = portFrom(queue);
+		if (port != null) msPoolPendingAdd(1);
+		PostQueuedCompletionStatus(iocp, 0, 0, msg as Ptr<void>);
+		if (port == null) return;
+		if (port == ownPort) msLoopOwnWoken = true;
+		else msPoolWakeWorker(port.schedId);
+	}
+
+	@checks(false)
+	function newMsg(fut: Ptr<void> | null, value: Ptr<void> | null, isFail: boolean, error: Ptr<void> | null, kind: int32): Ptr<CompletionMsg> {
+		const msg = msMemAlloc(sizeof CompletionMsg as uint64) as Ptr<CompletionMsg>;
+		msg.fut = fut;
+		msg.value = value;
+		msg.isFail = isFail;
+		msg.error = error;
+		msg.kind = kind;
+		return msg;
+	}
+
+	@exportName("msEnsureWakePipe")
+	@checks(false)
+	function ensureWakePipe(): void {
+		if (!msIsPoolWorker) getDispatcher();
+	}
+
+	@exportName("msEnsureLoopChannel")
+	@checks(false)
+	function ensureLoopChannel(): void {
+		if (!msIsPoolWorker) getDispatcher();
+	}
+
+	@exportName("msActorWakeEventLoop")
+	@checks(false)
+	function actorWakeEventLoop(): void {
+		let n = wakeIocpCount.load(MemoryOrder.SequentiallyConsistent);
+		if (n > wakeIocpMax) n = wakeIocpMax;
+		for (let i: int32 = 0; i < n; i++) {
+			const h = atomic_load_ptr(wakeIocps[i], memory_order_acquire);
+			if (h != null) PostQueuedCompletionStatus(h, 0, 0, null);
+		}
+	}
+
+	@exportName("msGetWakePipeFd")
+	@checks(false)
+	function getWakePipeFd(): int32 {
+		return -1;
+	}
+
+	@inline
+	@checks(false)
+	function completionOnActor(fut: Ptr<FutureBase>): boolean {
+		if (fut.actorOwned) {
+			msActorCompletionPost(fut as Ptr<void>);
+			return true;
+		}
+		return false;
+	}
+
+	@checks(false)
+	function refuseActorOwned(fut: Ptr<FutureBase> | null, what: cstring): void {
+		if (fut != null && fut.actorOwned) {
+			errorActorOwned("internal: %s of a future an actor's visit made reached a loop channel (ULTRALOCK M1)\n", what);
+			abort();
+		}
+	}
+
+	@exportName("msCompletionQueuePushOwned")
+	@checks(false)
+	function completionQueuePushOwned(raw: Ptr<void>, isFail: boolean, error: Ptr<void> | null): void {
+		const fut = raw as Ptr<FutureBase>;
+		if (completionOnActor(fut)) return;
+		const queue = fut.completionQueue;
+		const iocp = loopPortOf(queue);
+		if (iocp == null) {
+			if (isFail) msFutureFail(raw, error);
+			else msFutureComplete(raw, null);
+			return;
+		}
+		postToLoop(queue, iocp, newMsg(raw, null, isFail, error, 0));
+	}
+
+	@exportName("msCompletionQueuePushEnvRelease")
+	@checks(false)
+	function completionQueuePushEnvRelease(env: Ptr<void> | null, ownerQueue: Ptr<void> | null): void {
+		const iocp = loopPortOf(ownerQueue);
+		if (iocp == null) {
+			msDispatchDecref(env);
+			return;
+		}
+		postToLoop(ownerQueue, iocp, newMsg(null, env, false, null, -3));
+	}
+
+	@exportName("msCompletionQueuePushReleaseBatch")
+	@checks(false)
+	function completionQueuePushReleaseBatch(futs: Ptr<Ptr<void> | null>, count: int32): void {
+		for (let i: int32 = 0; i < count; i++) {
+			const fut = futs[i];
+			if (fut == null) continue;
+			refuseActorOwned(fut as Ptr<FutureBase>, "a deferred release");
+			const queue = (fut as Ptr<FutureBase>).completionQueue;
+			const iocp = loopPortOf(queue);
+			if (iocp == null) {
+				msDispatchDrcDestroy(fut);
+				continue;
+			}
+			postToLoop(queue, iocp, newMsg(null, fut, false, null, -2));
+		}
+	}
+
+	@exportName("msCompletionQueuePushOrphanNote")
+	@checks(false)
+	function completionQueuePushOrphanNote(fut: Ptr<void>): void {
+		refuseActorOwned(fut as Ptr<FutureBase>, "an orphan note");
+		const queue = (fut as Ptr<FutureBase>).completionQueue;
+		const iocp = loopPortOf(queue);
+		if (iocp == null) {
+			fputs("internal: orphan note posted with no loop to adopt it\n", stderr);
+			abort();
+		}
+		postToLoop(queue, iocp as Ptr<void>, newMsg(null, fut, false, null, -4));
+	}
+
+	@exportName("msPostEnvRelease")
+	@checks(false)
+	function postEnvRelease(env: Ptr<void> | null): void {
+		const iocp = firstLoopIocp();
+		if (iocp == null) {
+			msDispatchDecref(env);
+			return;
+		}
+		PostQueuedCompletionStatus(iocp, 0, 0, newMsg(null, env, false, null, -3) as Ptr<void>);
+	}
+
+	@checks(false)
+	function dispatchMsg(msg: Ptr<CompletionMsg>): void {
+		const kind = msg.kind;
+		if (kind == -4) {
+			msAdoptOrphanFailure(msg.value);
+		} else if (kind == -3) {
+			msReleaseEnvOnLoop(msg.value);
+		} else if (kind == -2) {
+			if (msg.value != null) msDispatchDrcDestroy(msg.value as Ptr<void>);
+		} else if (kind == -1 || kind == 0) {
+			const fut = msg.fut;
+			if (fut != null) {
+				msFutureEndLend(fut);
+				msDispatchFire(fut);
+				msDispatchDrcDestroy(fut);
+			}
+		} else {
+			errorKind("internal: unknown completion kind %d\n", kind);
+			abort();
+		}
+		msMemFree(msg as Ptr<void>);
+	}
+
+	@exportName("msDispatcherShareIocp")
+	@checks(false)
+	function dispatcherShareIocp(engineEntry: NoThrow<CFunction<(entry: Ptr<OverlappedEntry>) => void>>): Ptr<void> | null {
+		iocpEngineEntry = engineEntry as Ptr<void>;
+		return getDispatcher().iocp;
+	}
+
+	@exportName("msDispatcherCompleteEntry")
+	@checks(false)
+	function dispatcherCompleteEntry(entry: Ptr<OverlappedEntry>): void {
+		if (entry.lpCompletionKey == MS_IOCP_ENGINE_KEY) {
+			const engine = iocpEngineEntry;
+			if (engine == null) {
+				errorPlain("internal: IO engine completion on a thread with no IO engine\n");
+				abort();
+			}
+			(engine as NoThrow<CFunction<(entry: Ptr<OverlappedEntry>) => void>>)(entry);
+		} else if (entry.lpOverlapped != null) {
+			if (ownPort != null) msWorkerTakenWork++;
+			dispatchMsg(entry.lpOverlapped as Ptr<CompletionMsg>);
+		}
+	}
+
+	@exportName("msCompletionQueueDrain")
+	@checks(false)
+	function completionQueueDrain(): boolean {
+		const d = msLoopDispatcher;
+		if (d == null) return false;
+		const iocp = d.iocp;
+		if (iocp == null) return false;
+		let didWork = false;
+		@noInit let entries: OverlappedEntry[64];
+		let count: ULong = 0;
+		while (GetQueuedCompletionStatusEx(iocp, entries as Ptr<OverlappedEntry>, 64, count, 0, 0) != 0) {
+			for (let i: uint32 = 0; i < count; i++) {
+				const entry = (entries as Ptr<OverlappedEntry>) + (i as int64);
+				if (entry.lpOverlapped == null) continue;
+				didWork = true;
+				dispatcherCompleteEntry(entry);
+			}
+		}
+		return didWork;
+	}
+
+	@exportName("msCompletionQueueDrainAll")
+	@checks(false)
+	function completionQueueDrainAll(): boolean {
+		let didWork = completionQueueDrain();
+		let port = portFrom(atomic_load_ptr(workerPorts, memory_order_acquire));
+		while (port != null) {
+			const iocp = port.iocp as Ptr<void>;
+			@noInit let entries: OverlappedEntry[64];
+			let count: ULong = 0;
+			while (GetQueuedCompletionStatusEx(iocp, entries as Ptr<OverlappedEntry>, 64, count, 0, 0) != 0) {
+				for (let i: uint32 = 0; i < count; i++) {
+					const entry = (entries as Ptr<OverlappedEntry>) + (i as int64);
+					if (entry.lpOverlapped == null || entry.lpCompletionKey == MS_IOCP_ENGINE_KEY) continue;
+					didWork = true;
+					msWorkerTakenWork++;
+					dispatchMsg(entry.lpOverlapped as Ptr<CompletionMsg>);
+				}
+			}
+			if (port.timers.live == 0 && port.timers.len > 0) msProcessTimersIn(msLoopDispatcher, port.timers as Ptr<TimerHeap>, didWork);
+			port = port.nextWorker;
+		}
+		return didWork;
+	}
+
+	@exportName("msLoopCompletionQueue")
+	@checks(false)
+	function loopCompletionQueue(): Ptr<void> | null {
+		const port = ownPort;
+		return port == null ? null : port as Ptr<void>;
+	}
+
+	@exportName("msWorkerLoopPump")
+	@checks(false)
+	function workerLoopPump(): boolean {
+		const port = ownPort;
+		if (port == null) return false;
+		const d = msLoopDispatcher as Ptr<Dispatcher>;
+		const frame = msPoolFrameSwap(null);
+		const actor = msActorStepOut();
+		let didWork = completionQueueDrain();
+		if (port.timers.len > 0) msProcessTimers(d, didWork);
+		msProcessCallbacks(d, didWork);
+		msFutureReleaseFlush();
+		msSettleWorkerWork();
+		msActorStepBack(actor);
+		msPoolFrameSwap(frame);
+		return didWork;
+	}
+
+	@exportName("msWorkerLoopPending")
+	@checks(false)
+	function workerLoopPending(): boolean {
+		return msLoopHasReadyWork();
+	}
+
+	@exportName("msWorkerTimerDelayMs")
+	@checks(false)
+	function workerTimerDelayMs(): int32 {
+		const port = ownPort;
+		if (port == null || port.timers.len == 0) return -1;
+		return msNextTimerDelayMs();
+	}
+
+	@exportName("msDispatcherWatchIoEngine")
+	@checks(false)
+	function dispatcherWatchIoEngine(engineFd: int32, poll: NoThrow<CFunction<(timeoutMs: int32) => int32>>): void {
+		if (msIsPoolWorker) msLoopNoteIoEngine(-1, poll);
+	}
+
+	@exportName("msWorkerTimers")
+	@checks(false)
+	function workerTimers(): Ptr<TimerHeap> {
+		if (ownPort == null) getDispatcher();
+		return (ownPort as Ptr<WorkerLoopPort>).timers as Ptr<TimerHeap>;
+	}
+
+	@exportName("msWorkerTimerHeapAfter")
+	@checks(false)
+	function workerTimerHeapAfter(heap: Ptr<TimerHeap> | null): Ptr<TimerHeap> | null {
+		const port = heap == null ? portFrom(atomic_load_ptr(workerPorts, memory_order_acquire))
+			: (heap as Ptr<WorkerLoopPort>).nextWorker;
+		return port == null ? null : port.timers as Ptr<TimerHeap>;
+	}
+
+	@exportName("msIocpTurn")
+	@checks(false)
+	function iocpTurn(d: Ptr<Dispatcher>, didWorkIn: boolean, adj: int32): boolean {
+		let didWork = didWorkIn;
+		const iocp = d.iocp;
+		if (iocp != null) {
+			@noInit let entries: OverlappedEntry[64];
+			let count: ULong = 0;
+			const waitMs: uint32 = didWork ? 0 : (adj >= 0 ? adj : 500) as uint32;
+			if (GetQueuedCompletionStatusEx(iocp, entries as Ptr<OverlappedEntry>, 64, count, waitMs, 0) != 0) {
+				for (let i: uint32 = 0; i < count; i++) {
+					didWork = true;
+					dispatcherCompleteEntry((entries as Ptr<OverlappedEntry>) + (i as int64));
+				}
+			}
+		} else if (adj > 0 && msDequeLen(d.callbacks as Ptr<CallbackDeque>) == 0) {
+			msSleepMs(adj);
+		}
+		return didWork;
+	}
+
+	@exportName("msDispatcherCloseIo")
+	@checks(false)
+	function dispatcherCloseIo(d: Ptr<Dispatcher>): void {
+		const iocp = d.iocp;
+		if (iocp != null) {
+			CloseHandle(iocp);
+			d.iocp = null;
+		}
+	}
+}

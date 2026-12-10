@@ -191,9 +191,9 @@ void msDispatcherWatchIoEngine(int engineFd, msIoPollFn poll);
 
 #if defined(_WIN32) && !defined(MSOS_EMCC) && !defined(MSOS_WASM) && !defined(MSOS_BARE)
 #define MS_IOCP_ENGINE_KEY 1
-typedef void (*msIocpEntryFn)(const struct _OVERLAPPED_ENTRY* entry);
+typedef void (*msIocpEntryFn)(struct _OVERLAPPED_ENTRY* entry);
 void* msDispatcherShareIocp(msIocpEntryFn engineEntry);
-void msDispatcherCompleteEntry(const struct _OVERLAPPED_ENTRY* entry);
+void msDispatcherCompleteEntry(struct _OVERLAPPED_ENTRY* entry);
 #endif
 
 #endif /* MS_DISPATCH_H */

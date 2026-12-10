@@ -328,7 +328,7 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 
 const CLAIM_LOOP_THREAD = "  msClaimLoopThread();";
 
-// Targets linked with dispatchFull.c, the only dispatcher that has a loop thread.
+// Targets linked with the threaded dispatcher (std/core/promise/loop.cms), the only one that has a loop thread.
 function claimsLoopThread(targetOs: string): boolean {
 	return targetOs != "solana" && targetOs != "bare" && targetOs != "wasm" && targetOs != "emcc";
 }

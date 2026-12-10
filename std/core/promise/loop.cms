@@ -39,6 +39,8 @@ when (!wasm && !emcc) {
 
 	extern struct File from "FILE" {}
 	extern struct TaskFrame from "msTaskFrame" {}
+	extern struct TypeInfo from "msTypeInfo" { size: uint64; }
+	extern struct RefHeader from "msRefHeader" { type: Readonly<Ptr<TypeInfo>> | null; }
 	extern const stderr: Ptr<File>;
 	extern const MS_EVENT_READ: uint32;
 
@@ -81,6 +83,10 @@ when (!wasm && !emcc) {
 	extern function msDispatcherCloseIo(d: Ptr<Dispatcher>): void;
 	extern function msLoopReturnUnused(): void;
 	extern function msLoopIdleWaitMs(waitMs: int32): int32;
+	extern function msHeader(p: Ptr<void>): Ptr<RefHeader>;
+	extern function msDecRefIsLast(p: Ptr<void>): boolean;
+	extern function MS_DESTROY_DISPATCH(t: Readonly<Ptr<TypeInfo>> | null, p: Ptr<void>): void;
+	extern function msDestroyAndDispose(p: Ptr<void>): void;
 	when (windows) {
 		extern function msIocpTurn(d: Ptr<Dispatcher>, didWork: boolean, adj: int32): boolean;
 		extern function getDispatcher(): Ptr<Dispatcher> from "msGetDispatcher";
@@ -161,6 +167,17 @@ when (!wasm && !emcc) {
 		if (!tryClaimLoopThread()) {
 			fputs("internal: an event loop or an await was started on a thread that is neither the main loop thread nor a pool worker\n", stderr);
 			abort();
+		}
+	}
+
+	@exportName("msReleaseEnvOnLoop")
+	@checks(false)
+	function releaseEnvOnLoop(env: Ptr<void> | null): void {
+		if (env == null) return;
+		const t = msHeader(env).type;
+		if (msDecRefIsLast(env)) {
+			MS_DESTROY_DISPATCH(t, env);
+			msDestroyAndDispose(env);
 		}
 	}
 
