@@ -735,9 +735,12 @@ that loaded the library on one thread and called `MsMain` on another exited with
 event loop or an await was started on a thread that is neither the main loop thread nor a pool
 worker` while the load-time init claimed the loop thread, and prints `second ran` / `lib ran` /
 `loaded` / `42` now that it claims none. Targets with no loader (`wasm`,
-`emcc`, `bare`, `solana`) get no load-time init: their host calls `MsMain`. An `ios` or `android`
-library initialises at load like any other, and a host's later `MsMain` finds every module already
-initialised; neither was built or run. The `DllMain` branch is written and not run.
+`emcc`, `bare`, `solana`) and the mobile targets (`ios`, `android`) get no load-time init: their
+host calls `MsMain` once it has prepared what the top level uses, as the Android hosts of neon and
+ion do (`cacheJni`, the loop and the asset manager before `MsMain`), because the loader would run
+the top level at `dlopen`, before `JNI_OnLoad`. A second `MsMain` and a second `MsDestroyGlobals`
+do nothing (Linux rtx: a C host calling each twice printed `MsMain again, get=5` / `destroyed
+twice`, exit 0). The `DllMain` branch is written and not run.
 
 Measured 2026-12-09 on rtx (Linux x86_64) and m1m (macOS arm64) with a candidate of this change,
 the cases of `dynamicLibraryChecks` in `src/test/projectConfigCommands.ms` (`--dynamic-library`).
