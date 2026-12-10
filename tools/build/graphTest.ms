@@ -1,5 +1,6 @@
 import {
 	ensureDir,
+	exists,
 	readFile,
 	readFileBytes,
 	removeAll,
@@ -99,22 +100,35 @@ import { Arg, executable, option, path, writeFiles } from "std/build";
 import { bootstrapCommand, compareCompilers } from "../../tools/build/compiler";
 
 const slow = option("slow", "run past the timeout", false);
-const generations: Arg[] = [path("gen1"), path("gen2"), path("gen3")];
+const generations: Arg[] = [path("gen1"), path("gen2")];
+const next: Arg[] = [executable({ entry: path("next.ms") })];
 const check = slow ? bootstrapCommand(
 	generations,
+	next,
 	200,
 	"",
 	executable({ entry: path("slow.ms") }),
-) : bootstrapCommand(generations, 5000, "");
-export const strict = compareCompilers(generations[1], generations[2]);
+) : bootstrapCommand(generations, next, 5000, "");
+export const strict = compareCompilers(generations[1], path("gen3"));
 export const lanes = writeFiles();
 lanes.addCopyFile(check.captureStdOut(), "build.log");
 lanes.addCopyFile(check.addOutputFileArg("msc"), "candidate");
 `;
 
+const NEXT_GENERATION = `
+import { copyFile, writeFile } from "std/fs";
+import { argv, exit } from "std/process";
+
+const output = argv[argv.length - 1].substring(9);
+if (!writeFile("built-gen3", "").ok || !copyFile("gen3", output).ok) exit(3);
+`;
+
 function prepareBootstrap(name: string, generations: uint8[]): string {
 	const dir = `${cwd()}/out/graph test ${pid} ${name}`;
-	if (!ensureDir(dir).ok || !writeFile(`${dir}/build.ms`, FIXTURE_GRAPH).ok) {
+	if (
+		!ensureDir(dir).ok || !writeFile(`${dir}/build.ms`, FIXTURE_GRAPH).ok
+		|| !writeFile(`${dir}/next.ms`, NEXT_GENERATION).ok
+	) {
 		throw new Error(`cannot create build fixture in ${dir}`);
 	}
 	for (let index: int32 = 0; index < generations.length; index++) {
@@ -132,6 +146,7 @@ function checkBootstrap(
 	generations: uint8[],
 	expectedCode: int32,
 	expectedMessage: string,
+	buildsGen3: boolean,
 ): Result<void, string> {
 	const dir = prepareBootstrap(name, generations);
 	defer removeAll(dir);
@@ -155,14 +170,32 @@ function checkBootstrap(
 	if (expectedCode != 0 && candidate.value.length != 0) {
 		return Result.err("a failed bootstrap published a usable candidate");
 	}
+	if (exists(`${dir}/built-gen3`) != buildsGen3) {
+		return Result.err(buildsGen3 ? "gen3 was not built" : "gen3 was built for an equal gen2");
+	}
 	return Result.ok(null);
 }
 
 test "self-host graph publishes gen2 for either fixed point" {
-	const early = checkBootstrap("early match", [255, 255, 0], 0, "gen2 = gen1");
+	const early = checkBootstrap("early match", [255, 255, 0], 0, "gen2 = gen1", false);
 	assert early.ok, early.ok ? "" : early.error;
-	const late = checkBootstrap("late match", [255, 0, 0], 0, "gen3 = gen2");
+	const late = checkBootstrap("late match", [255, 0, 0], 0, "gen3 = gen2", true);
 	assert late.ok, late.ok ? "" : late.error;
+}
+
+test "the build lane compiles two generations and leaves the third to its check" {
+	const ran = dryRun(["-Dlanes=build"]);
+	assert ran.ok, ran.ok ? "" : diagnostic(ran.error);
+	const compiles = ran.value.split("\n").filter((line: string): boolean =>
+		line.includes(" build ") && line.includes("/src/index.ms --output="),
+	);
+	assert compiles.length == 2, ran.value;
+	assert !ran.value.includes("out/stage3"), ran.value;
+}
+
+test "a third generation that does not build is a named self-host red" {
+	const made = checkBootstrap("gen3 build fails", [65, 66], 1, "gen3 build failed (exit 3)", true);
+	assert made.ok, made.ok ? "" : made.error;
 }
 
 test "self-host graph preserves the failure log and no usable candidate" {
@@ -171,6 +204,7 @@ test "self-host graph preserves the failure log and no usable candidate" {
 		[65, 66, 67],
 		1,
 		"no fixed point after 3 generations",
+		true,
 	);
 	assert made.ok, made.ok ? "" : made.error;
 }
