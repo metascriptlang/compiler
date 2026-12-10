@@ -3498,6 +3498,7 @@ shadow_verdict() {
   env -u NO_COLOR -u FORCE_COLOR "$CAND" build tools/gate.ms --output="$d/verdict$EXE_SUFFIX" >"$d/build.txt" 2>&1 \
     || { say "gate: shadow verdict: tools/gate.ms did not build ($d/build.txt)"; return 0; }
   "$d/verdict$EXE_SUFFIX" "$d" "${known[@]}" >"$d/verdict.txt" 2>&1
+  sed -n 's/^  slow: /gate: slow: /p' "$d/verdict.txt"
   for lane in $ran; do
     n=$((n + 1))
     sh="$(grep -c . "$OUT/$lane.red" | tr -d ' ') red · $(grep -c . "$OUT/$lane.new" | tr -d ' ') new · $(grep -c . "$OUT/$lane.notyours" | tr -d ' ') not the slice's"
