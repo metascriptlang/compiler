@@ -66,6 +66,13 @@ its external input changes a held fixed-size array layout; it must not make a re
 and the C and the diagnostics of every step must equal those of a build with no units. A case that carries
 `lowered-loaded` runs a second time under `--danger`.
 
+The builds of the `lowered` replay, and the `run` of a step after the first, start from one store of the std unit and std
+objects that is private to the run (`out/ic/sharedStore`), so std is checked once per run instead of once per build. The
+first step's cold build and its `run` keep no store: std is checked from source against the build with the unit, as
+before. A cold `--hcr` build of the watch replay is kept and the `segments` replay of the same step reads it instead of
+building the same sources again (C target). `IC_TIMES=<file>` appends one row per msc process: label, wall ms, graph ms,
+std unit state, units loaded, units transformed.
+
 At every step the warm build's C must equal the cold build's byte for byte, its diagnostics (from its
 build event) must equal those the cold build prints, in order, and a step after the
 first must stay warm unless it says `rebuilt`.
