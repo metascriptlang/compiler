@@ -63,7 +63,7 @@ if (build.exitCode != 0 || !exists(library)) {
 function isExpected(name: string): boolean {
 	if (name == API || name == API_LET || name == FOREIGN || HOST_CALLS.includes(name)) return true;
 	for (const suffix of MODULE_INITS) {
-		if (name.endsWith(suffix)) return true;
+		if (name.endsWith(suffix)) return false;
 	}
 	return platform != "darwin" && name.startsWith("_");
 }

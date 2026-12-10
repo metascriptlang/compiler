@@ -253,9 +253,9 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 	const ost = g.checkerCtx != null ? g.checkerCtx.targetOs : "";
 	const skipGuard = ost == "solana" || ost == "bare";
 
-	// DatInit000: data/type initialization (non-static for cross-module visibility)
-	addLine(hdrs, `MS_LIB_EXPORT void ${datInitName}(void);`);
-	addLine(procs, `MS_LIB_EXPORT void ${datInitName}(void) {`);
+	// DatInit000: data/type initialization (non-static for cross-module visibility, hidden in a shared library)
+	addLine(hdrs, `void ${datInitName}(void);`);
+	addLine(procs, `void ${datInitName}(void) {`);
 	if (!skipGuard) {
 		addLine(procs, `  static MS_BOOL ${datInitName}_guard_ = 0;`);
 		addLine(procs, `  if (${datInitName}_guard_) return;`);
@@ -267,9 +267,9 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 	addLine(procs, "}");
 	addNewline(procs);
 
-	// Init000: user top-level code (non-static for cross-module visibility)
-	addLine(hdrs, `MS_LIB_EXPORT void ${initName}(void);`);
-	addLine(procs, `MS_LIB_EXPORT void ${initName}(void) {`);
+	// Init000: user top-level code (non-static for cross-module visibility, hidden in a shared library)
+	addLine(hdrs, `void ${initName}(void);`);
+	addLine(procs, `void ${initName}(void) {`);
 	if (!skipGuard) {
 		addLine(procs, `  static MS_BOOL ${initName}_guard_ = 0;`);
 		addLine(procs, `  if (${initName}_guard_) return;`);
@@ -309,6 +309,8 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 // Generates the global init dispatcher: forward decls, MsPreMainInner, MsMainInner,
 // MsMain, global vars, and POSIX main.
 
+const CLAIM_LOOP_THREAD = "  msClaimLoopThread();";
+
 // Targets linked with dispatchFull.c, the only dispatcher that has a loop thread.
 function claimsLoopThread(targetOs: string): boolean {
 	return targetOs != "solana" && targetOs != "bare" && targetOs != "wasm" && targetOs != "emcc";
@@ -316,7 +318,8 @@ function claimsLoopThread(targetOs: string): boolean {
 
 // A shared library runs its own init when the loader maps it (`MS_LIB_SELF_INIT`, set for `--app=lib`).
 // The load-time function holds a static copy of MsMain's body, because a call through the exported
-// `MsMain` binds to an executable's own `MsMain`.
+// `MsMain` binds to an executable's own `MsMain`. It claims no loop thread: the loader's thread is
+// not the host's, and the loop goes to MsMain's thread or the first thread that opens one.
 function emitLibrarySelfInit(b: Builder, targetOs: string, mainBody: string[]): void {
 	addLine(b, "#ifdef MS_LIB_SELF_INIT");
 	if (targetOs == "windows") {
@@ -424,7 +427,7 @@ export function genProjectDispatcher(
 
 	// MsMain — exposed for targets where user provides own entry point
 	const mainBody: string[] = [];
-	if (claimsLoopThread(targetOs) && !manualMemory) mainBody.push("  msClaimLoopThread();");
+	if (claimsLoopThread(targetOs) && !manualMemory) mainBody.push(CLAIM_LOOP_THREAD);
 	for (const line of ["  MsPreMainInner();", "  MsMainInner();", "  msTestErrorFlag();", "#ifdef MS_DRC_LEDGER", "  msOrcCollect();", "#endif"]) mainBody.push(line);
 	if (targetOs == "solana") addLine(b, "#ifdef MS_SOL_MAIN_NOINLINE\n__attribute__((noinline))\n#endif");
 	addLine(b, "MS_LIB_EXPORT void MsMain(void) {");
@@ -432,7 +435,7 @@ export function genProjectDispatcher(
 	addLine(b, "}");
 	addNewline(b);
 
-	if (loadsItself) emitLibrarySelfInit(b, targetOs, mainBody);
+	if (loadsItself) emitLibrarySelfInit(b, targetOs, mainBody.filter((line: string): boolean => line != CLAIM_LOOP_THREAD));
 
 	addLine(b, "MS_LIB_EXPORT void MsDestroyGlobals(void) {");
 	b.indent += 1;
@@ -730,6 +733,7 @@ test "a library output holds a load-time init that calls the static init, only o
 	const at = ctor.indexOf("__attribute__((constructor)) static void MsMainInit(void) {");
 	assert at > ctor.indexOf("#ifdef MS_LIB_SELF_INIT"), ctor;
 	assert ctor.indexOf("  MsMainInner();", at) > at && ctor.indexOf("DllMain") < 0, ctor;
+	assert ctor.indexOf("msClaimLoopThread") > 0 && ctor.indexOf("msClaimLoopThread", at) < 0, ctor;
 	const dll = genProjectDispatcher([entry.modulePath], entry.modulePath, "windows", true, [entry]);
 	assert dll.indexOf("DWORD fwdreason") > 0 && dll.indexOf("fwdreason == DLL_PROCESS_ATTACH") > 0 && dll.indexOf("constructor") < 0, dll;
 	for (const os of ["wasm", "emcc", "bare", "solana"]) {
