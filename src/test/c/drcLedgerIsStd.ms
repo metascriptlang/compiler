@@ -1,5 +1,7 @@
 // The DRC ledger and flow counters are std/core/system/drc/ledger.cms and stat.cms, defined only under
 // -d:drcLedger / -d:drcStat: runtime/drc.c defines none of them, and a build without the define links none.
+// The accessor shims the drop, collect and immortal modules read (drc.h's msDropSlot*, msType*Visit, msThreshold*) are
+// those modules' own inline routines: no kept C defines them and no call of them tests the error flag.
 // Runtime behaviour: src/test/drcStat/run.ms, the guards that read the ledger, corpus under MSCORPUS_SAN=1.
 
 import { execFileResult, cwd, env } from "std/process";
@@ -69,4 +71,26 @@ test "drcLedgerIsStd: runtime/drc.c defines none of the ledger and none of the c
 	for (const name of LEDGER) assert !definesIn(text, name), `${name} is still defined by runtime/drc.c`;
 	for (const name of STAT) assert !definesIn(text, name), `${name} is still defined by runtime/drc.c`;
 	assert !text.contains("gLedger") && !text.contains("gDs") && !text.contains("msImmortalsReleasing"), "a ledger or counter global is left in runtime/drc.c";
+}
+
+const SHIMS = [
+	"msTypeTraceVisit", "msTypeCustodyVisit", "msTypeReachVisit", "msTypeHasFinalize", "msTypeFinalize", "msProcVisit",
+	"msThresholdShrunk", "msThresholdGrown", "msDropSlotAt", "msDropSlotSwap", "msDropSlotPtr", "msDropSlotSetPtr", "msDropSlotSetFn",
+	"msDropSlotN", "msDropSlotSetN", "msDropResize", "msDropCallSlot",
+];
+
+test "drcLedgerIsStd: runtime/drc.h defines none of the accessor shims the std modules replaced" {
+	const kept = readFile(`${cwd()}/runtime/drc.h`);
+	assert kept.ok;
+	const text = kept.ok ? kept.value : "";
+	for (const name of SHIMS) assert !text.contains(`${name}(`), `${name} is still defined by runtime/drc.h`;
+}
+
+test "drcLedgerIsStd: the drop, collect and immortal modules call no shim and test no error flag after a trace or drop call" {
+	for (const suffix of ["ZsystemZdrcZdropOcms.c", "ZsystemZdrcZcollectOcms.c", "ZsystemZdrcZimmortalOcms.c"]) {
+		const c = moduleC(suffix, []);
+		assert !c.startsWith("error:"), c;
+		for (const name of SHIMS) assert !c.contains(`${name}(`), `${suffix} still calls ${name}`;
+		assert !c.contains("MS_UNLIKELY(msErr)"), `${suffix} tests the error flag: a visit through a function pointer is NoThrow`;
+	}
 }
