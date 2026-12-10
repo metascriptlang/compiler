@@ -2963,10 +2963,38 @@ for (const name of ONLY) {
 	}
 }
 
+// Seconds a case took in an rtx gate (q1210133455, 2026-12-10); a case not named weighs the median, 64 s. The shards split
+// the cases longest first onto the least loaded shard, because by position the twelve IC oracle slices of 15-22 min doubled
+// up and set the lane at 50 min on 8 and 10 shards where an even split is 41 and 33.
+const CASE_SECONDS = new Map<string, number>([
+	["hcrLayoutVariants", 449], ["hcrWatchWarm", 335], ["hcrDynamicImportParity", 215], ["hcrRegistryVariables", 191],
+	["hcrLayoutReload", 181], ["hcrSharedNativeFlags", 172], ["hcrWatchGeneric", 168], ["hcrStdFirstUse", 166], ["hcrEngine", 148],
+	["hcrUnchangedObjectKeepsImage", 140], ["hcrSameSecondEdit", 131], ["hcrRunEvents", 130], ["hcrSharedVariable", 122],
+	["hcrWatchGenericLayout", 112], ["hcrRunKeys", 111], ["hcrMacroHelper", 108], ["hcrNewInstance", 101], ["hcrIndirect", 100],
+]);
+function caseSeconds(name: string): number {
+	if (name.startsWith("hcrIcOracle")) return IC_ORACLE && GREEN_ELSEWHERE == "" ? 1100 : 0;
+	return CASE_SECONDS.has(name) ? CASE_SECONDS.get(name)! : 64;
+}
+const longestFirst: number[] = [];
+for (let i = 0; i < CASES.length; i++) longestFirst.push(i);
+longestFirst
+	.sort((a: number, b: number): number => caseSeconds(CASES[b].name) - caseSeconds(CASES[a].name) || a - b);
+const shardLoad: number[] = [];
+for (let k = 0; k < SHARD_COUNT; k++) shardLoad.push(0);
+const shardOf: number[] = [];
+for (let i = 0; i < CASES.length; i++) shardOf.push(0);
+for (const i of longestFirst) {
+	let lightest = 0;
+	for (let k = 1; k < SHARD_COUNT; k++) if (shardLoad[k] < shardLoad[lightest]) lightest = k;
+	shardLoad[lightest] += caseSeconds(CASES[i].name);
+	shardOf[i] = lightest;
+}
+
 console.log(`hcr: compiler under test = ${MSC}`);
 ensureDir(TMP);
 for (let i = 0; i < CASES.length; i++) {
-	if (i % SHARD_COUNT != SHARD_INDEX) continue;
+	if (shardOf[i] != SHARD_INDEX) continue;
 	if (ONLY.length > 0 && !ONLY.includes(CASES[i].name)) continue;
 	let parkedCard = "";
 	for (const p of PARKED) {
