@@ -210,6 +210,23 @@ record("a test file red in each checkout's run logs is one name, whatever the ch
 		.concat(runs("main", "tests", [failsIn(`${nextDir()}/main`), failsIn(`${nextDir()}/main`), failsIn(`${nextDir()}/main`)]))
 		.concat(runs("slice", "tests", [failsIn(`${nextDir()}/slice`), failsIn(`${nextDir()}/slice`), failsIn(`${nextDir()}/slice`)])), "run logs"));
 
+function hexOf(text: string): string {
+	let out = "";
+	for (let i = 0; i < text.length; i++) out += (text.charCodeAt(i) + 256).toString(16).substring(1);
+	return out;
+}
+const timed = (file: string, ms: number, name: string): string => `TESTTIME\t${ms}\t0\t${hexOf(`${cwd()}/${file}`)}\t${hexOf(name)}`;
+const slowLog = log([timed("src/test/c/mine.ms", 12000, "slow in an edited file"), timed("src/test/c/mine.ms", 9999, "quick in an edited file"), timed("src/test/c/theirs.ms", 71000, "slow in an unedited file")], 0);
+record("the tests lane names a test of 10 s or more in a file the slice edits",
+	"gate: tests 3s · 0 red · 0 known · 0 new|slow: src/test/c/mine.ms > slow in an edited file 12s|gate: GREEN (tests)",
+	verdict("{}", [["tests", slowLog]], "{}", [["changed.paths", "src/test/c/mine.ms\n"]]));
+record("a slow test in a file the slice leaves alone, or a quick one in an edited file, is not named",
+	"gate: tests 3s · 0 red · 0 known · 0 new|gate: GREEN (tests)",
+	verdict("{}", [["tests", slowLog]], "{}", [["changed.paths", "src/test/c/other.ms\n"]]));
+record("a TESTTIME row that does not parse stops the gate and names the row",
+	"gate: malformed TESTTIME row: TESTTIME\tx\t0\t00\t00|exit 1",
+	verdict("{}", [["tests", log(["TESTTIME\tx\t0\t00\t00"], 0)]], "{}", [["changed.paths", "src/test/c/mine.ms\n"]]).split("|").filter((l: string): boolean => l.startsWith("gate: malformed") || l.startsWith("exit ")).join("|"));
+
 function unjudged(reason: string, main: string[][], slice: string[][]): string {
 	const out = verdict("{}", [["guard", log(["FAIL hookOrder: the ledger differs"], 1)]], "{}", [["changed.paths", ""]].concat(main).concat(slice), "run logs");
 	return out.includes("|new: hookOrder|") && out.includes("gate: RED") && out.includes(`reruns could not judge, so the new reds stay the slice's: `) && out.includes(reason) ? reason : out;
