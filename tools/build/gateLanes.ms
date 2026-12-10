@@ -1,6 +1,6 @@
 import { Arg, mscExe, option } from "std/build";
 import { testJobs, testNode, tierArgs } from "../gate/lanes";
-import { bootstrapCommand, msc, stage2, stage3 } from "./compiler";
+import { bootstrapCommand, msc, nextGeneration, stage2 } from "./compiler";
 import {
 	addLaneLog,
 	candidate,
@@ -18,7 +18,8 @@ import { guardShards, suiteCommand } from "./tests";
 
 function addBuildLane(): void {
 	const check = bootstrapCommand(
-		[msc, stage2, stage3],
+		[msc, stage2],
+		nextGeneration(stage2),
 		laneLimit * 1000.0,
 		laneRun,
 	);
