@@ -286,7 +286,7 @@ test "a SAN prereq that exits 0 enables all trial runs" {
 const TIER_FIXTURE_GRAPH = `
 import { executable, path, step } from "std/build";
 import { readAtRunTime } from "../../tools/build/paths";
-import { tierNode, tierSteps } from "../../tools/build/tests";
+import { tierNode, tierStep } from "../../tools/build/tests";
 
 const tiers = ["src/test/a/index.ms", "src/test/b/index.ms"];
 const compiler = executable({ entry: path("fake.ms") });
@@ -297,9 +297,9 @@ export const a = tierNode(compiler, path("src/test/a/index.ms"), [], readByA);
 export const b0 = tierNode(compiler, path("src/test/b/index.ms"), ["--tests-shard=0/2"], readByB);
 export const b1 = tierNode(compiler, path("src/test/b/index.ms"), ["--tests-shard=1/2"], readByB);
 export const all = step({ description: "every tier", inputs: [a, b0, b1] });
-const split = tierSteps([{ file: tiers[0], node: a }, { file: tiers[1], node: b0 }, { file: tiers[1], node: b1 }], [tiers[1]]);
-export const tests = split.tests;
-export const slowTests = split.slowTests;
+const nodes = [{ file: tiers[0], node: a }, { file: tiers[1], node: b0 }, { file: tiers[1], node: b1 }];
+export const tests = tierStep(nodes, [tiers[1]], false);
+export const slowTests = tierStep(nodes, [tiers[1]], true);
 `;
 
 const FAKE_TIER_COMPILER = `

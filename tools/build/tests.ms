@@ -35,16 +35,14 @@ export interface TierNode {
 	node: BuildNode;
 }
 
-export function tierSteps(tiers: TierNode[], slowTiers: string[]): { tests: BuildNode; slowTests: BuildNode } {
+export function tierStep(tiers: TierNode[], slowTiers: string[], slow: boolean): BuildNode {
 	for (const file of slowTiers) {
-		if (!tiers.some((tier: TierNode): boolean => tier.file == file)) throw new Error(`tierSteps: slow tier '${file}' is not a tier`);
+		if (!tiers.some((tier: TierNode): boolean => tier.file == file)) throw new Error(`tierStep: slow tier '${file}' is not a tier`);
 	}
-	const nodes = (slow: boolean): BuildNode[] =>
-		tiers.filter((tier: TierNode): boolean => slowTiers.includes(tier.file) == slow).map((tier: TierNode): BuildNode => tier.node);
-	return {
-		tests: step({ description: "every tier index but the slow ones", inputs: nodes(false) }),
-		slowTests: step({ description: "every slow tier index", inputs: nodes(true) }),
-	};
+	return step({
+		description: slow ? "every slow tier index" : "every tier index but the slow ones",
+		inputs: tiers.filter((tier: TierNode): boolean => slowTiers.includes(tier.file) == slow).map((tier: TierNode): BuildNode => tier.node),
+	});
 }
 
 const tiers: TierNode[] = [];
@@ -56,9 +54,8 @@ for (const job of testJobs(3)) {
 	node.describe(["tests", job.file].concat(args.slice(2)).join(" "));
 	tiers.push({ file: job.file, node });
 }
-const steps = tierSteps(tiers, SLOW_TIERS);
-export const tests = steps.tests;
-export const slowTests = steps.slowTests;
+export const tests = tierStep(tiers, SLOW_TIERS, false);
+export const slowTests = tierStep(tiers, SLOW_TIERS, true);
 
 export const guardShards = positiveOption(
 	"guardShards",
