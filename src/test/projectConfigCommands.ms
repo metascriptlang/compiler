@@ -1620,14 +1620,9 @@ put(`${timed}/build.ms`, [
 	"",
 ].join("\n"));
 const stuck = errorLine(run(timed, ["build", "--colors=off", "stuck"]));
-if (platform == "windows") {
-	record("a command past its timeout fails the build, and on Windows only the command itself is killed", "ran past its timeout of 500 ms; it was killed, and the processes it started were not",
-		stuck.split("wait ").pop());
-} else {
-	run(timed, ["build", "--colors=off", "pause"]);
-	record("a command past its timeout fails the build and the processes it started die with it", "ran past its timeout of 500 ms; it and the processes it started were killed|late.txt absent",
-		`${stuck.split("wait ").pop()}|late.txt ${exists(`${timed}/late.txt`) ? "written" : "absent"}`);
-}
+run(timed, ["build", "--colors=off", "pause"]);
+record("a command past its timeout fails the build and the processes it started die with it", "ran past its timeout of 500 ms; it and the processes it started were killed|late.txt absent",
+	`${stuck.split("wait ").pop()}|late.txt ${exists(`${timed}/late.txt`) ? "written" : "absent"}`);
 
 const tested = `${root}/tested`;
 
