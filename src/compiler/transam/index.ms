@@ -1028,7 +1028,21 @@ function makeModuleCurrent(modulePath: string): void {
 	const fileId = getFileId(db.fileInput, modulePath);
 	if (fileId < 0 || boundOnReadAt(db.absent, fileId, db.revision.value)) return;
 	recordBoundOnReadAt(db.absent, fileId, db.revision.value);
-	bindUncheckedModule(db, modulePath);
+	if (importedByACheck(db, fileId)) bindUncheckedModule(db, modulePath);
+}
+
+function importedByACheck(db: TransAmDb, fileId: int32): boolean {
+	const seen = new HashSet<int32>();
+	const pending: int32[] = [];
+	for (const path of db.checkInProgress) pending.push(getFileId(db.fileInput, path));
+	while (pending.length > 0) {
+		const id = pending.pop()!;
+		if (id < 0 || seen.has(id)) continue;
+		if (id == fileId) return true;
+		seen.add(id);
+		for (const next of getDirectImports(db.moduleDeps, id)) pending.push(next);
+	}
+	return false;
 }
 
 registerMakeModuleCurrentFn(makeModuleCurrent);
@@ -3500,6 +3514,32 @@ function cycleRoot(root: string, back: boolean): TransAmDb {
 }
 
 const CYCLE_ENTRY = 'import { b } from "./b";\nimport { d } from "./d";\nexport function a(): int32 {\n\treturn 1;\n}\nconst x: int32 = b() + d();\n';
+
+test "a read inside a check binds a module the check imports and not one outside its imports" {
+	const root = "/readsOutside";
+	const db = createTransAmDb();
+	const dep = `${root}/dep.ms`;
+	const lib = `${root}/lib.ms`;
+	const main = `${root}/main.ms`;
+	dbSetFileText(db, dep, "export function id<T>(x: T): T {\n\treturn x;\n}\n");
+	dbSetFileText(db, lib, 'import { id } from "./dep";\nexport const k = id(1);\n');
+	dbSetFileText(db, main, 'import { k } from "./lib";\nexport const m = k;\n');
+	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, lib), getFileId(db.fileInput, dep));
+	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, main), getFileId(db.fileInput, lib));
+	dbEnsureExportsRegistered(db, main, new HashSet<string>(), getCancelVersion(db.cancelCtx));
+	enterCheckProbes(db.absent);
+	db.checkInProgress.add(lib);
+	_checkingDb = db;
+	lookupModuleCtx(main);
+	const outside = db.bound.get(main) == null;
+	lookupModuleCtx(dep);
+	const imported = db.bound.get(dep) != null;
+	_checkingDb = null;
+	db.checkInProgress.delete(lib);
+	leaveCheckProbes(db.absent);
+	assert outside, "the entry, which the module in check does not import, was bound by a read";
+	assert imported, "the import the module in check reads was not bound";
+}
 
 test "a check binds an import only when it reads that module's context" {
 	const root = "/readsOnly";
