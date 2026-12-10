@@ -1,6 +1,6 @@
 A macro reads, through getImpl, the body of a function and the initializer of a constant that another module
 declares. Editing only that body, and only that initializer, changes the expansion with no signature change, so
-user.ms is checked again; the output equals a cold build at every step.
+user.ms is checked again; an edit of main alone is the control. The output equals a cold build at every step.
 #!VERIFY
 #!FILE decl.ms
 import { Node, NodeKind, getImpl, intValue } from "std/meta";
@@ -56,3 +56,9 @@ export function work(): int32 {
 }
 export const K: int32 = 8;
 #!STEP expect: 6 ret=43 K=8
+#!FILE main.ms
+import { fromFirst } from "./first";
+import { describe } from "./user";
+console.log(`${fromFirst()} ${describe()}`);
+console.log("edited");
+#!STEP expect: 6 ret=43 K=8\nedited
