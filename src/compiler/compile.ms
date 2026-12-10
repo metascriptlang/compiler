@@ -6,6 +6,7 @@ import { exists, isDir, readDir, readFile, writeFile, writeFileBytes, appendFile
 import { parseJson } from "std/serialize/json/parser";
 import { getDynamicField, jsonToStringArray } from "std/serialize/json/accessors";
 import { asString } from "std/serialize/json/types";
+import { writeToolchainLine } from "./diagnosticSink";
 import { writeStderr, writeStdout, readLine, stdinHasData, stdinDisableBuffering } from "std/io";
 import { spawn as spawnChild, ChildProcess, ChildStream, ExitStatus } from "std/process/child";
 import { ProcessErrorKind } from "std/process/errors";
@@ -280,19 +281,8 @@ function getSourceLine(source: string, lineNum: number): string {
 	return lineText(source, lineNum as int32);
 }
 
-// MSC_DIAGNOSTICS=<file> appends this run's diagnostics there instead of writing them to stderr, so
-// the program a `msc run` starts is the only writer of stderr.
 function printDiag(line: string): void {
-	const sink = env.get("MSC_DIAGNOSTICS");
-	if (sink == "") {
-		writeStderr(line + "\n");
-		return;
-	}
-	const written = appendFile(sink, line + "\n");
-	if (!written.ok) {
-		writeStderr(`error: cannot write the diagnostic to MSC_DIAGNOSTICS='${sink}': ${written.error.message}\n`);
-		exit(1);
-	}
+	writeToolchainLine(line);
 }
 
 let eventsPath = "";
@@ -7148,7 +7138,9 @@ function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: Che
 }
 
 function outputSidecars(opts: CliOptions, outBinary: string): string[] {
-	return opts.targetOs == "emcc" ? emccSidecars(outBinary) : [];
+	if (opts.targetOs == "emcc") return emccSidecars(outBinary);
+	if (opts.targetOs == "solana" && !opts.strip) return [`${outBinary}.debug`];
+	return [];
 }
 
 // Only a link that writes one file is stored: a debug map, a pdb, an HCR ABI or an emscripten

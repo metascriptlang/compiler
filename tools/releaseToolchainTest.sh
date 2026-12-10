@@ -43,6 +43,9 @@ check() {
 built_without_strip() {
     ! grep -q -- '--strip' "$trace"
 }
+built_for_a_named_target() {
+    grep -q -- '--os=' "$trace" && grep -q -- '--cpu=' "$trace"
+}
 run_case() {
     rm -f "$trace"
     mkdir -p "$repo/out/release/.cache"
@@ -66,6 +69,7 @@ for spec in \
     run_case env -u MSC_NATIVE_TOOLCHAIN bash "$repo/tools/release.sh" "$target"
     check "$target reaches compiler with its config" test -s "$trace"
     check "$target compiler is built without --strip" built_without_strip
+    check "$target compiler is built for a named target, never for the release host's own CPU" built_for_a_named_target
     check "$target keeps compiler cache" test -f "$repo/out/release/.cache/keep"
 done
 mkdir -p "$override/runtime"

@@ -293,19 +293,18 @@ build_target() {
     rm -rf "$stage"
     mkdir -p "$stage/bin"
 
-    # Determine if this is a native or cross build
-    local cross_flags=""
+    local target_flags
+    target_flags=$(target_to_msc_flags "$target")
     if [ "$target" != "$HOST_TARGET" ]; then
-        cross_flags=$(target_to_msc_flags "$target")
         echo "  cross-compile: $HOST_TARGET -> $target (prepared bundle)"
     else
-        echo "  native build"
+        echo "  host build for the named target $target"
     fi
 
     # Compile
     echo "  compiling..."
     # shellcheck disable=SC2086
-    if ! msc build src/index.ms --release $cross_flags --time 2>&1 | tee "$DIST_DIR/${archive_name}.log" | tail -5; then
+    if ! msc build src/index.ms --release $target_flags --time 2>&1 | tee "$DIST_DIR/${archive_name}.log" | tail -5; then
         echo "  FAILED — see $DIST_DIR/${archive_name}.log"
         return 1
     fi

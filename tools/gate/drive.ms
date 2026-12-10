@@ -535,7 +535,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			} else if (lane == "suite") {
 				parts.push(testPart(lane, { file: "src/index.ms", shard: "-" }));
 			} else if (lane == "tests") {
-				let tiers = testJobs(setting("GATE_TEST_SHARDS", 3));
+				let tiers = testJobs(setting("GATE_TEST_SHARDS", 3), asked.release);
 				if (asked.lanesAsked == "" && !asked.release && !asked.record) {
 					if (routed.some(blindToTiers)) {
 						testsHead = "tier-select: blind paths in the diff, whole\n";
