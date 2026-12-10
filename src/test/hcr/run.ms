@@ -1207,6 +1207,17 @@ function coreGroup(): void {
 		if (baseline == "") baseline = group.join("\n");
 		else need(tag, group.join("\n") == baseline, "app imports changed hcr-core");
 	}
+	put(`${dir}/app.ms`, 'import { recvAsync } from "std/net";\nconsole.log(typeof recvAsync);\n' + source);
+	for (const [os, engine] of [["linux", "io/engineReadiness.cms|io/engineUring.cms"], ["windows", "io/engineIocp.cms"]]) {
+		const output = mustBuild(tag, dir, ["build", "app.ms", "--hcr", "--emit=c", "--verbose", `--os=${os}`],
+			`an app reading std/net failed to emit for ${os}`);
+		const owners = engine.split("|");
+		let found = false;
+		for (const line of lines(output)) {
+			if (line.startsWith("  hcr-core ") && owners.includes(line.slice(11, line.length))) found = true;
+		}
+		need(tag, found, `on ${os} the io engine module defining msIoAccept, which the inline runtime/io/engine.h bridges std/net calls reach, is not in hcr-core`);
+	}
 	console.log(`ok   ${tag}`);
 }
 
