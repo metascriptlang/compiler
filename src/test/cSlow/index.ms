@@ -13,6 +13,7 @@ import "./typedArraySpanEmit";
 import "./blockStoreEmit";
 import "./restoredObjectCompileDir";
 import "./killedCheckWarm";
+import "./stdUnitEveryTarget";
 import "./zipLockstepEmit";
 import "./debugRestoreEqualsCold";
 import "./exactIntegerNumberEmit";
