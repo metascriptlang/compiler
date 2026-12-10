@@ -221,6 +221,7 @@ import "./brandArrayRelations";
 import "./storageMutability";
 import "./ownerInCheck";
 import "./readonlyNarrowing";
+import "./handleViewReadonly";
 import "./moduleConstShare";
 import "./symbolNotSpelling";
 import "./viewStructStorage";
