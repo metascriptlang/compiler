@@ -1,6 +1,7 @@
 import {
 	ensureDir,
 	exists,
+	readDirNames,
 	readFile,
 	readFileBytes,
 	removeAll,
@@ -279,5 +280,113 @@ test "a SAN prereq that exits 0 enables all trial runs" {
 	for (let run = 1; run <= 2; run++) {
 		const actual = readFile(`${built}/trial.${run}.log`);
 		assert actual.ok && actual.value == "prog1";
+	}
+}
+
+const TIER_FIXTURE_GRAPH = `
+import { executable, path, step } from "std/build";
+import { readAtRunTime } from "../../tools/build/paths";
+import { tierNode } from "../../tools/build/tests";
+
+const tiers = ["src/test/a/index.ms", "src/test/b/index.ms"];
+const compiler = executable({ entry: path("fake.ms") });
+const here = path(".").resolved();
+const readByA = readAtRunTime(tiers, tiers[0], here);
+const readByB = readAtRunTime(tiers, tiers[1], here);
+export const a = tierNode(compiler, path("src/test/a/index.ms"), [], readByA);
+export const b0 = tierNode(compiler, path("src/test/b/index.ms"), ["--tests-shard=0/2"], readByB);
+export const b1 = tierNode(compiler, path("src/test/b/index.ms"), ["--tests-shard=1/2"], readByB);
+export const all = step({ description: "every tier", inputs: [a, b0, b1] });
+`;
+
+const FAKE_TIER_COMPILER = `
+import { readFile, writeFile } from "std/fs";
+import { argv, cwd, pid } from "std/process";
+
+let entry = "";
+let depfile = "";
+let shard = "";
+for (const arg of argv) {
+	if (arg.startsWith("--depfile=")) depfile = arg.substring(10);
+	else if (arg.startsWith("--tests-shard=")) shard = arg.substring(14);
+	else if (arg.endsWith("index.ms")) entry = arg;
+}
+const dir = entry.substring(0, entry.lastIndexOf("/"));
+const read = [entry];
+for (const line of (try readFile(entry) catch "").split("\\n")) {
+	if (line.startsWith("import ")) read.push(dir + "/" + line.substring(7) + ".ms");
+}
+writeFile(depfile, "out: " + read.map((path: string): string => path.replaceAll(" ", "\\\\ ")).join(" ") + "\\n");
+writeFile(cwd() + "/ran-" + dir.substring(dir.lastIndexOf("/") + 1) + shard.replaceAll("/", "_") + "-" + pid, "");
+`;
+
+function prepareTiers(name: string): string {
+	const dir = `${cwd()}/out/graph test ${pid} ${name}`;
+	const files: string[][] = [
+		["build.ms", TIER_FIXTURE_GRAPH], ["fake.ms", FAKE_TIER_COMPILER],
+		["src/test/a/index.ms", "import ./x\n"], ["src/test/a/x.ms", "0\n"], ["src/test/a/fixture.json", "{}\n"],
+		["src/test/a/cases/program.ms", "0\n"],
+		["src/test/b/index.ms", "import ./y\n"], ["src/test/b/y.ms", "0\n"],
+		["src/test/loose.ms", "0\n"], ["src/other/o.ms", "0\n"], ["std/z.ms", "0\n"],
+	];
+	for (const [name, text] of files) {
+		const at = `${dir}/${name}`;
+		if (!ensureDir(at.substring(0, at.lastIndexOf("/"))).ok || !writeFile(at, text).ok) {
+			throw new Error(`cannot create tier fixture file ${at}`);
+		}
+	}
+	return dir;
+}
+
+function tierRuns(dir: string): string[] {
+	const names = readDirNames(dir);
+	return (names.ok ? names.value : []).filter((name: string): boolean => name.startsWith("ran-"));
+}
+
+function tierName(run: string): string {
+	return run.substring(4, run.lastIndexOf("-")).replaceAll("_", "/");
+}
+
+let lastSummary = "";
+
+function buildTiers(dir: string): void {
+	const ran = build(["--summary=all", "all"], dir);
+	if (!ran.ok) throw new Error(diagnostic(ran.error));
+	lastSummary = ran.value;
+}
+
+function editAndBuild(dir: string, name: string, text: string): string[] {
+	const before = tierRuns(dir);
+	if (!writeFile(`${dir}/${name}`, text).ok) throw new Error(`cannot write ${dir}/${name}`);
+	buildTiers(dir);
+	return tierRuns(dir).filter((run: string): boolean => !before.includes(run)).map(tierName).sort();
+}
+
+test "an edit to one tier's test file reruns that tier's nodes only" {
+	const dir = prepareTiers("tier key");
+	defer removeAll(dir);
+	buildTiers(dir);
+	assert tierRuns(dir).map(tierName).sort().join(",") == "a,b0/2,b1/2", tierRuns(dir).join(",");
+	buildTiers(dir);
+	assert tierRuns(dir).length == 3, `a second run with no edit ran a tier: ${lastSummary}`;
+	assert editAndBuild(dir, "src/test/a/x.ms", "0\n").length == 0, "rewriting the same bytes ran a tier";
+	for (const [name, text, expected] of [
+		["src/test/a/x.ms", "10\n", "a"],
+		["src/test/b/y.ms", "10\n", "b0/2,b1/2"],
+		["src/test/a/index.ms", "import ./x\n// 2\n", "a"],
+		["src/test/a/cases/program.ms", "10\n", "a"],
+	]) {
+		const reran = editAndBuild(dir, name, text).join(",");
+		assert reran == expected, `editing ${name} ran ${reran}, not ${expected}: ${lastSummary}`;
+	}
+}
+
+test "an edit under a path the compile cannot see reruns every tier" {
+	const dir = prepareTiers("tier blind");
+	defer removeAll(dir);
+	buildTiers(dir);
+	for (const name of ["std/z.ms", "src/other/o.ms", "src/test/loose.ms", "src/test/a/fixture.json"]) {
+		const reran = editAndBuild(dir, name, `${name}\n`);
+		assert reran.join(",") == "a,b0/2,b1/2", `${name} ran ${reran.join(",")}`;
 	}
 }
