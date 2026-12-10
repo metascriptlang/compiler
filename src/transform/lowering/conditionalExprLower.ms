@@ -54,6 +54,7 @@ import { cloneTargetIfPure } from "../place";
 import { isImpureArrayOp } from "./bitSetLower";
 import { needsUint64CompoundWrap } from "../coercion/bigIntJS";
 import { readsBeforeHoist, arrayHandleRead, snapshotsLikeJs, isNeverType, isStorageRead } from "./operandOrder";
+import { readsArraySlot } from "./spanLower";
 import { fitJoinedBranch, shortCircuitLeftShare, shortCircuitRightRuns } from "../../checker/fit";
 import { truthinessTest } from "../coercion/stringTruthiness";
 import { tdzBindingOf, moduleBindingRead } from "./moduleTdz";
@@ -524,7 +525,8 @@ function heldArrayHandle(n: Node): Node | null {
 
 function bindViewHandles(view: Node, pre: Node[], ctx: TransformContext): Symbol[] {
 	const t = view.nodeType != null ? skipModifier(view.nodeType) : null;
-	if (t == null || t.kind != TypeKind.Span || (view.kind != NodeKind.ObjectLiteral && view.kind != NodeKind.ArrayAccess)) return [];
+	const cutsView = t != null && t.kind == TypeKind.Span && (view.kind == NodeKind.ObjectLiteral || view.kind == NodeKind.ArrayAccess);
+	if (!cutsView && !readsArraySlot(view)) return [];
 	const bound: Node[] = [];
 	const temps: Symbol[] = [];
 	const visit = (n: Node): void => {
