@@ -2068,6 +2068,18 @@ function coreUnemitted(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function inlineInstanceCtor(): void {
+	const tag = "hcrInlineInstanceCtor";
+	const dir = freshDir(`${TMP}/inlineInstanceCtor`);
+	for (const f of ["app.ms", "bytes.ms"]) copy(`${FIXTURES}/inlineInstanceCtor/${f}`, `${dir}/${f}`);
+	const ran = msc(dir, ["run", "--hcr", "app.ms"]);
+	if (!succeeded(ran) || !lines(both(ran)).includes("HCR-CTOR length 3")) {
+		console.log(both(ran));
+		failWith(tag, "a reloadable module that makes a Uint8Array, whose @inline constructor two core modules minted, did not run under --hcr");
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function coreStd(): void {
 	const tag = "hcrCoreStd";
 	const dir = freshDir(`${TMP}/coreStd`);
@@ -2939,6 +2951,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrCoreExportedConst", run: coreExportedConst },
 	{ name: "hcrCoreUsesProject", run: coreUsesProject },
 	{ name: "hcrCoreUnemitted", run: coreUnemitted },
+	{ name: "hcrInlineInstanceCtor", run: inlineInstanceCtor },
 	{ name: "hcrCoreGenericInit", run: coreGenericInit },
 	{ name: "hcrMacroHelper", run: macroHelper },
 	{ name: "hcrOverloadCall", run: overloadCall },
