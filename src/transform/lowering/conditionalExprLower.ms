@@ -514,8 +514,6 @@ function sameStoragePath(a: Node, b: Node): boolean {
 	return false;
 }
 
-// The storage read through which a node reaches the array object: the handle under a deref of the array, or the
-// array-typed holder a `.p` or `.length` read goes through.
 function heldArrayHandle(n: Node): Node | null {
 	if (n.kind == NodeKind.HiddenDeref) return arrayHandleRead(n);
 	if (n.kind != NodeKind.MemberExpr) return null;
@@ -524,8 +522,6 @@ function heldArrayHandle(n: Node): Node | null {
 	return t != null && t.kind == TypeKind.Ref && t.typeReturn != null && skipModifier(t.typeReturn)!.kind == TypeKind.Array && isStorageRead(holder) ? holder : null;
 }
 
-// A view argument reads the buffer of the array object its source holds, and a later operand may replace that
-// object: the handle is read once, here, into a counted temp, so the call cuts the view from the array it named.
 function bindViewHandles(view: Node, pre: Node[], ctx: TransformContext): Symbol[] {
 	const t = view.nodeType != null ? skipModifier(view.nodeType) : null;
 	if (t == null || t.kind != TypeKind.Span || (view.kind != NodeKind.ObjectLiteral && view.kind != NodeKind.ArrayAccess)) return [];
@@ -552,7 +548,6 @@ function bindViewHandles(view: Node, pre: Node[], ctx: TransformContext): Symbol
 	return temps;
 }
 
-// The view is cut at the call from the bound handles; a read of anything else (a slice bound) still runs here.
 function holdsStorageReadBeyond(view: Node, handles: Symbol[]): boolean {
 	return anyDescendant(view, (n: Node): Visit => {
 		if (n.kind == NodeKind.MemberExpr) {
