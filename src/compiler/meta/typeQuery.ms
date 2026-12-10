@@ -7,6 +7,7 @@ import { RaiserValue, RaiserValueKind, raiserNil, raiserInt, raiserBool } from "
 import { wireGet } from "../../raiser/wire";
 import { HostCapability, registerHostFn, activeHostObjectHeap, activeHostArrayHeap, raiseFromHost } from "../../raiser/hostRegistry";
 import { mapTypeToAst, nodeToValue, builtNodeToValue, boundSymAt, boundSymOfObject, boundTypeOfObject, attachFieldTypeNodes } from "./bridge";
+import { recordBodyRead } from "../../checker/bodyReads";
 import { sameType } from "../../checker/compat";
 import { declaredCallResultType } from "../../checker/fit";
 import { activeMetaCtx, activeMacroScope, activeMacroDefiner, activeMetaLine, activeMetaColumn } from "./callbacks";
@@ -176,6 +177,7 @@ function hostGetImpl(args: RaiserValue[]): RaiserValue {
 	if (sym == null) return namesBuiltinType(ctx, args[0]) ? raiserNil() : queryError(ctx, "node is not a symbol");
 	if (hasFlag(sym, SymbolFlag.Forward)) return queryError(ctx, stillDecoratedMessage(sym.name));
 	if (sym.declNode == null) return raiserNil();
+	recordBodyRead(sym.modulePath);
 	checkFunctionOnDemand(ctx, sym);
 	if (isTypeSymbol(sym)) ensureShaped(sym, ctx);
 	let declaration = sym.declNode;

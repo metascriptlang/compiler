@@ -48,7 +48,7 @@ const SITES: ReaderSite[] = [
 	{ file: "compiler/meta/expand.ms", readers: 4, records: 1 },
 	{ file: "compiler/meta/decorators.ms", readers: 1, records: 0 },
 	{ file: "compiler/meta/stdTags.ms", readers: 1, records: 0 },
-	{ file: "compiler/meta/typeQuery.ms", readers: 1, records: 0 },
+	{ file: "compiler/meta/typeQuery.ms", readers: 1, records: 1 },
 	{ file: "compiler/compile.ms", readers: 12, records: 0 },
 	{ file: "compiler/wasmBoundary/initOnce.ms", readers: 1, records: 0 },
 	{ file: "compiler/wasmBoundary/jsCalls.ms", readers: 3, records: 0 },
