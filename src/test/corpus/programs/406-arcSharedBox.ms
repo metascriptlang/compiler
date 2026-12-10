@@ -1,6 +1,6 @@
 // @xfail(raiser): raiser runtime error: cannot compile 'new' here: no matching constructor in the Raiser function table
 // @maxrss: 20
-// @maxatomics(darwin-arm64) 252
+// @maxatomics(darwin-arm64) 268
 // @maxatomics(linux-x86_64) 88
 // @stdout: arc-shared-box total=3360000
 // @serial

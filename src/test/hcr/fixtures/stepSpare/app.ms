@@ -2,7 +2,7 @@ import { readFile, writeFile } from "std/fs";
 import { exit } from "std/process";
 import { step, lastReload, ReloadKind } from "std/hcr";
 import { work } from "./logic";
-import { cpuCount } from "std/os";
+import { availableParallelism } from "std/os";
 @include("./hold.h");
 extern function holdWorker(): int32;
 extern function holdWaitAll(n: int32): void;
@@ -25,11 +25,11 @@ function extraRunning(): int32 {
 	holdRunningAfter(100);
 	holdRearm();
 	const spinners: Promise<int32>[] = [];
-	for (let i = 0; i <= cpuCount(); i++) spinners.push(spawn(() => holdWorker()));
+	for (let i = 0; i <= availableParallelism(); i++) spinners.push(spawn(() => holdWorker()));
 	const running = holdRunningAfter(300);
 	holdReleaseAll();
 	for (const h of spinners) await h;
-	return running - cpuCount();
+	return running - availableParallelism();
 }
 
 // Every worker waits on its own sleep, so a step that queues tasks and then waits on a promise only a timer
@@ -37,7 +37,7 @@ function extraRunning(): int32 {
 holdHangAfter(240);
 console.log(`STEP start ${work(1)} extra=${extraRunning()}`);
 const sleepers: Promise<int32>[] = [];
-for (let i = 0; i < cpuCount(); i++) sleepers.push(spawn(() => { await sleepAsync(8000); return 1 as int32; }));
+for (let i = 0; i < availableParallelism(); i++) sleepers.push(spawn(() => { await sleepAsync(8000); return 1 as int32; }));
 const queued: Promise<int32>[] = [];
 install("crashSpare.txt");
 const deadline = performance.now() + 180000;

@@ -1,0 +1,166 @@
+when (linux || android) {
+	@include("runtime/actor/selector.h");
+	@include("sys/epoll.h");
+	@include("sys/eventfd.h");
+	@include("unistd.h");
+	@include("errno.h");
+
+	extern struct ReadyEvent from "msReadyEvent" {
+		fd: int32;
+		events: uint32;
+		userdata: Ptr<void> | null;
+	}
+	extern struct EpollData from "epoll_data_t" { fd: int32; }
+	extern struct EpollEvent from "struct epoll_event" {
+		events: uint32;
+		data: EpollData;
+	}
+
+	@threadLocal extern let errno: int32;
+	extern const EINTR: int32;
+	extern const EPOLLIN: uint32;
+	extern const EPOLLOUT: uint32;
+	extern const EPOLLERR: uint32;
+	extern const EPOLLHUP: uint32;
+	extern const EPOLLEXCLUSIVE: uint32;
+	extern const EPOLL_CTL_ADD: int32;
+	extern const EPOLL_CTL_MOD: int32;
+	extern const EPOLL_CTL_DEL: int32;
+	extern const EFD_NONBLOCK: int32;
+	extern const EFD_CLOEXEC: int32;
+	extern const MS_EVENT_READ: uint32;
+	extern const MS_EVENT_WRITE: uint32;
+	extern const MS_EVENT_ERROR: uint32;
+	extern const MS_EVENT_EXCLUSIVE: uint32;
+
+	extern function epoll_create1(flags: int32): int32;
+	extern function epoll_ctl(epfd: int32, op: int32, fd: int32, event: Ptr<EpollEvent> | null): int32;
+	extern function epoll_wait(epfd: int32, events: Ptr<EpollEvent>, maxEvents: int32, timeoutMs: int32): int32;
+	extern function eventfd(initial: uint32, flags: int32): int32;
+	extern function read(fd: int32, buf: Ptr<void>, count: uint64): int64;
+	extern function write(fd: int32, buf: Readonly<Ptr<void>>, count: uint64): int64;
+	extern function close(fd: int32): int32;
+	extern function msMemAlloc0(size: uint64): Ptr<void>;
+	extern function msMemAllocN0(count: uint64, size: uint64): Ptr<void>;
+	extern function msRealloc(old: Ptr<void> | null, oldSize: uint64, newSize: uint64): Ptr<void>;
+	extern function msMemFree(p: Ptr<void> | null): void;
+
+	const EPOLL_INIT_CAP = 256;
+	const EPOLL_BATCH = 64;
+
+	@exportName("msSelector")
+	struct Selector {
+		epfd: int32;
+		userData: Ptr<Ptr<void> | null>;
+		userDataCap: int32;
+		wakeFd: int32;
+	}
+
+	function growUserData(sel: Ptr<Selector>, fd: int32): void {
+		if (fd < sel.userDataCap) return;
+		let newCap = sel.userDataCap;
+		while (newCap <= fd) newCap *= 2;
+		sel.userData = msRealloc(sel.userData as Ptr<void>, sel.userDataCap as uint64 * sizeof Ptr<void> as uint64, newCap as uint64 * sizeof Ptr<void> as uint64) as Ptr<Ptr<void> | null>;
+		for (let i = sel.userDataCap; i < newCap; i++) sel.userData[i] = null;
+		sel.userDataCap = newCap;
+	}
+
+	function eventsToEpoll(events: uint32): uint32 {
+		let ep: uint32 = 0;
+		if ((events & MS_EVENT_READ) != 0) ep |= EPOLLIN;
+		if ((events & MS_EVENT_WRITE) != 0) ep |= EPOLLOUT;
+		if ((events & MS_EVENT_EXCLUSIVE) != 0) ep |= EPOLLEXCLUSIVE;
+		return ep;
+	}
+
+	@exportName("msSelectorCreate")
+	function selectorCreate(): Ptr<Selector> | null {
+		const epfd = epoll_create1(0);
+		if (epfd < 0) return null;
+		const sel = msMemAlloc0(sizeof Selector as uint64) as Ptr<Selector>;
+		sel.epfd = epfd;
+		sel.userDataCap = EPOLL_INIT_CAP;
+		sel.userData = msMemAllocN0(EPOLL_INIT_CAP as uint64, sizeof Ptr<void> as uint64) as Ptr<Ptr<void> | null>;
+		sel.wakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+		if (sel.wakeFd >= 0) {
+			let ev: EpollEvent = { events: EPOLLIN, data: { fd: sel.wakeFd } };
+			epoll_ctl(epfd, EPOLL_CTL_ADD, sel.wakeFd, ev as Ptr<EpollEvent>);
+		}
+		return sel;
+	}
+
+	@exportName("msSelectorWake")
+	function selectorWake(sel: Ptr<Selector> | null): void {
+		if (sel == null || sel.wakeFd < 0) return;
+		let one: uint64[1] = [1];
+		write(sel.wakeFd, one as Ptr<void>, 8);
+	}
+
+	@exportName("msSelectorDestroy")
+	function selectorDestroy(sel: Ptr<Selector> | null): void {
+		if (sel == null) return;
+		if (sel.wakeFd >= 0) close(sel.wakeFd);
+		close(sel.epfd);
+		msMemFree(sel.userData as Ptr<void>);
+		msMemFree(sel as Ptr<void>);
+	}
+
+	@exportName("msSelectorRegister")
+	function selectorRegister(sel: Ptr<Selector>, fd: int32, events: uint32, userdata: Ptr<void> | null): int32 {
+		growUserData(sel, fd);
+		sel.userData[fd] = userdata;
+		let ev: EpollEvent = { events: eventsToEpoll(events), data: { fd: fd } };
+		return epoll_ctl(sel.epfd, EPOLL_CTL_ADD, fd, ev as Ptr<EpollEvent>) < 0 ? -1 : 0;
+	}
+
+	@exportName("msSelectorUpdate")
+	function selectorUpdate(sel: Ptr<Selector>, fd: int32, events: uint32, userdata: Ptr<void> | null): int32 {
+		growUserData(sel, fd);
+		sel.userData[fd] = userdata;
+		let ev: EpollEvent = { events: eventsToEpoll(events), data: { fd: fd } };
+		return epoll_ctl(sel.epfd, EPOLL_CTL_MOD, fd, ev as Ptr<EpollEvent>) < 0 ? -1 : 0;
+	}
+
+	@exportName("msSelectorUnregister")
+	function selectorUnregister(sel: Ptr<Selector>, fd: int32): int32 {
+		if (fd >= 0 && fd < sel.userDataCap) sel.userData[fd] = null;
+		return epoll_ctl(sel.epfd, EPOLL_CTL_DEL, fd, null) < 0 ? -1 : 0;
+	}
+
+	@exportName("msSelectorGetFd")
+	function selectorGetFd(sel: Ptr<Selector> | null): int32 {
+		if (sel == null) return -1;
+		return sel.epfd;
+	}
+
+	@exportName("msSelectorPoll")
+	function selectorPoll(sel: Ptr<Selector>, timeoutMs: int32, out: Ptr<ReadyEvent>, maxEvents: int32): int32 {
+		let events: EpollEvent[64] = [];
+		const limit = maxEvents < EPOLL_BATCH ? maxEvents : EPOLL_BATCH;
+		let nready: int32;
+		do {
+			nready = epoll_wait(sel.epfd, events as Ptr<EpollEvent>, limit, timeoutMs);
+		} while (nready < 0 && errno == EINTR);
+		if (nready < 0) return -1;
+
+		let n = 0;
+		for (let i = 0; i < nready; i++) {
+			const fd = events[i].data.fd;
+			if (fd == sel.wakeFd) {
+				let buf: uint64[1] = [0];
+				read(sel.wakeFd, buf as Ptr<void>, 8);
+				continue;
+			}
+			const got = events[i].events;
+			let flags: uint32 = 0;
+			if ((got & EPOLLIN) != 0) flags |= MS_EVENT_READ;
+			if ((got & EPOLLOUT) != 0) flags |= MS_EVENT_WRITE;
+			if ((got & (EPOLLERR | EPOLLHUP)) != 0) flags |= MS_EVENT_ERROR;
+			out[n].fd = fd;
+			out[n].userdata = fd >= 0 && fd < sel.userDataCap ? sel.userData[fd] : null;
+			out[n].events = flags;
+			n++;
+		}
+		return n;
+	}
+}

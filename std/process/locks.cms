@@ -1,0 +1,9 @@
+@include("runtime/promise/locked.h");
+
+extern function msLockedAcquire<T>(cell: Locked<T>): void;
+extern function msLockedRelease<T>(cell: Locked<T>): void;
+
+const spawnGate: Locked<int32> = new Locked<int32>(0);
+
+export function msSpawnLockTake(): void { msLockedAcquire(spawnGate); }
+export function msSpawnLockRelease(): void { msLockedRelease(spawnGate); }

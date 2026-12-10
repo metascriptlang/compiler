@@ -144,16 +144,13 @@ MS_TLS_PUBLISH(msErrPayload)
  * Held only for list-pointer swaps, never while callbacks execute. */
 _Atomic(int) gMsFutCbLock = 0;
 
-/* One spawn lock and one environment lock for the whole program, declared in runtime/spawnLock.h and
- * runtime/envLock.h and taken by std/process (spawn lock around pipe creation and spawn, environment lock
- * around every read and write of the environment): a lock defined in a module would be one per C file. */
+/* One environment lock for the whole program, declared in runtime/envLock.h and taken by std/process
+ * around every read and write of the environment: a lock defined in a module would be one per C file. */
 #ifdef _WIN32
 #include <windows.h>
-SRWLOCK _msSpawnCreateLock = SRWLOCK_INIT;
 SRWLOCK _msEnvLock = SRWLOCK_INIT;
 #elif !defined(__EMSCRIPTEN__) && !defined(__wasi__) && !defined(MSOS_BARE)
 #include <pthread.h>
-pthread_mutex_t _msSpawnCreateLock = PTHREAD_MUTEX_INITIALIZER;
 pthread_rwlock_t _msEnvLock = PTHREAD_RWLOCK_INITIALIZER;
 #endif
 
@@ -221,56 +218,10 @@ void msLineLockTake(void) { AcquireSRWLockExclusive(&_msLineLock); }
 void msLineLockRelease(void) { ReleaseSRWLockExclusive(&_msLineLock); }
 #endif
 
-static void msErrorDestroy(void* p) {
-	msError* e = (msError*)p;
-	msStringDecref(e->message);
-	msStringDecref(e->name);
-}
-
-const msTypeInfo msErrorTypeInfo = {
-	.name = "Error",
-	.isCyclic = false,
-	.traceFn = NULL,
-	.destroyFn = (msDestroyProc)msErrorDestroy,
-	.flags = 0,
-};
-
-msError* msMakeError(msString message) {
-	msError* e = (msError*)msAllocTyped(sizeof(msError), &msErrorTypeInfo);
-	static const struct { int64_t cap; char data[6]; } errorName = { MS_STRLIT_FLAG | MS_ASCII_BITS | 5, "Error" };
-	e->message = message;
-	e->name = MS_STRING_LIT(&errorName, 5);
-	return e;
-}
-
-void msSetCurrentException(msException* e) {
-	msCurrException = e;
-}
-
 int32_t msModuleEvalDepth = 0;
 void (*msModuleGuard)(msModuleRecord* record, void (*fn)(void)) = NULL;
 
-void msTestErrorFlag(void) {
-	if (!msErr || msCurrException == NULL || msModuleEvalDepth > 0) return;
-	msReportUnhandledError();
-}
-
-void msReportUnhandledError(void) {
-	msString m = ((msError*)msCurrException)->message;
-	fputs("Error: unhandled exception: ", stderr);
-	if (msStrLen(m) > 0) fwrite(msStrData(&m), 1, (size_t)msStrLen(m), stderr);
-	fputc('\n', stderr);
-	msDecrefAny((void*)msCurrException);
-	msCurrException = NULL;
-	exit(1);
-}
-
 void msFutureDecref(void* fut) { msFutureDeferredRelease(fut); }
-
-void msRaiseAwaitedError(void* err) {
-	msRaise(err != NULL ? (msException*)err : (msException*)msMakeError(msStringFromCStr("noproc")));
-	msErrPayload = (void*)msCurrException;
-}
 
 void msFutureRaiseFrom(msFutureBase* f) {
 	if (f != NULL) {
@@ -308,228 +259,5 @@ void msFutureReturnLent(msFutureBase* f) {
 }
 
 void (*msFatalTrap)(void) = NULL;
-
-_Noreturn void msRaiseOutOfMemory(void) {
-	fputs("Error: out of memory\n", stderr);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseIndexError(int64_t idx, int64_t len) {
-	msErrorf("Error: index %lld out of bounds (length %lld)\n",
-		(long long)idx, (long long)len);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-static const char* msTypeInfoShownName(const msTypeInfo* t) {
-	if (t == NULL) return "<untyped>";
-	if (t->displayName != NULL) return t->displayName;
-	return t->name != NULL ? t->name : "<untyped>";
-}
-
-_Noreturn void msRaiseObjectConversionError(void* p, const msTypeInfo* target) {
-	const msTypeInfo* t = msHeader(p)->type;
-	msErrorf("Error: invalid object conversion: %s is not %s\n", msTypeInfoShownName(t), msTypeInfoShownName(target));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseDestroyKeptSelf(void* p) {
-	msErrorf("Error: onDestroy kept a reference to the %s it destroys; that reference would dangle once the object is freed\n", msTypeInfoShownName(msHeader(p)->type));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseOwnedCycle(const msTypeInfo** types, int32_t count) {
-	msErrorf("Error: an owned cycle became garbage:");
-	for (int32_t i = 0; i < count; i++) msErrorf("%s %s", i == 0 ? "" : ",", msTypeInfoShownName(types[i]));
-	msErrorf(" objects own each other only through Owned<T> edges, so a release build would leak them; make the edge back up the cycle Unowned<T>\n");
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseUnownedDead(void* p) {
-	msErrorf("Error: an Unowned<%s> edge was read after its %s was destroyed\n", msTypeInfoShownName(msHeader(p)->type), msTypeInfoShownName(msHeader(p)->type));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseCellTooLarge(size_t total) {
-	msErrorf("Error: an object of %llu bytes is larger than the 2 GiB an object can be\n", (unsigned long long)total);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseAlignTooLarge(size_t align) {
-	msErrorf("Error: a type aligned to %llu bytes cannot be allocated: the alignment must be a power of two of at most 4096\n", (unsigned long long)align);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseAlignUnrecorded(size_t align) {
-	msErrorf("Error: an object aligned to %llu bytes was allocated with a TypeInfo that does not record that alignment, so it could not be freed\n", (unsigned long long)align);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseUnownedOverflow(void* p) {
-	msErrorf("Error: too many Unowned<%s> edges point at one %s\n", msTypeInfoShownName(msHeader(p)->type), msTypeInfoShownName(msHeader(p)->type));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseSliceError(int64_t start, int64_t end, int64_t len) {
-	msErrorf("Error: slice %lld..%lld out of bounds (length %lld)\n",
-		(long long)start, (long long)end, (long long)len);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseDivByZero(void) {
-	msErrorf("Error: division by zero\n");
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseOverflow(void) {
-	msErrorf("Error: over- or underflow\n");
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-/* Parity: standard reference range error handling */
-_Noreturn void msRaiseRangeError(int64_t val, int64_t lo, int64_t hi) {
-	msErrorf("Error: value %lld not in range %lld .. %lld\n",
-		(long long)val, (long long)lo, (long long)hi);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseRangeErrorF(double val, int64_t lo, int64_t hi) {
-	msString text = msNumberToString(val);
-	msErrorf("Error: value %.*s not in range %lld .. %lld\n",
-		(int)msStrLen(text), msStrData(&text), (long long)lo, (long long)hi);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseRangeErrorFToU64(double val) {
-	msString text = msNumberToString(val);
-	msErrorf("Error: value %.*s not in range 0 .. 18446744073709551615\n",
-		(int)msStrLen(text), msStrData(&text));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseIndexNotInteger(double val) {
-	msString text = msNumberToString(val);
-	msErrorf("Error: index %.*s is not an integer\n", (int)msStrLen(text), msStrData(&text));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseRangeErrorU64(uint64_t val, int64_t lo, int64_t hi) {
-	msErrorf("Error: value %llu not in range %lld .. %lld\n",
-		(unsigned long long)val, (long long)lo, (long long)hi);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseVariantError(int64_t tag, int64_t expected) {
-	msErrorf("Error: invalid union conversion: value holds member %lld, target expects %lld\n",
-		(long long)tag, (long long)expected);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseStrLitError(msString s, msString target) {
-	msErrorf("Error: invalid union conversion: \"%.*s\" is not %.*s\n", (int)msStrLen(s), msStrData(&s),
-		(int)msStrLen(target), msStrData(&target));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-msString msStrLitConv(msString s, msString members, msString target) {
-	const char* list = msStrData(&members);
-	const char* text = msStrData(&s);
-	int64_t i = 0;
-	while (i < msStrLen(members)) {
-		int64_t n = 0;
-		while (i < msStrLen(members) && list[i] != ':') {
-			n = n * 10 + (list[i] - '0');
-			i += 1;
-		}
-		i += 1;
-		if (n == msStrLen(s) && i + n <= msStrLen(members) && memcmp(list + i, text, (size_t)n) == 0) return s;
-		i += n;
-	}
-	msRaiseStrLitError(s, target);
-}
-
-_Noreturn void msRaiseNumLitError(double v, msString target) {
-	msString shown = msNumberToString(v);
-	msErrorf("Error: invalid union conversion: %.*s is not %.*s\n", (int)msStrLen(shown), msStrData(&shown),
-		(int)msStrLen(target), msStrData(&target));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseUnreachable(const char* text) {
-	msErrorf("Error: %s\n", text);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseFieldError(msString head, msString labels, int64_t tag) {
-	const char* text = msStrData(&labels);
-	int64_t start = 0;
-	int64_t seen = 0;
-	for (int64_t i = 0; i < msStrLen(labels) && seen < tag; i += 1) {
-		if (text[i] == '|') { seen += 1; start = i + 1; }
-	}
-	int64_t end = start;
-	while (end < msStrLen(labels) && text[end] != '|') end += 1;
-	if (seen < tag || tag < 0) end = start;
-	msErrorf("Error: %.*s%.*s'\n", (int)msStrLen(head), msStrData(&head),
-		(int)(end - start), text + start);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msMapFatal(msString msg) {
-	msErrorf("fatal error: %.*s\n",
-		(int)msStrLen(msg), msStrData(&msg));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(2);
-}
-
-__attribute__((noinline)) void msStringCopy(msString* dest, msString src) {
-	/* Identity: same pointer + same length = same string */
-	if (msStrSameBuffer(*dest, src) && msStrLen(*dest) == msStrLen(src)) return;
-	/* Shared payload (e.g. after bitwise copy): both point to same buffer.
-	   Don't free — source still owns it. Must allocate a fresh independent copy. */
-	if (msStrSameBuffer(*dest, src)) {
-		*dest = msStringDup(src);
-		return;
-	}
-	/* Source is literal (or interned char): shallow copy — pointer only */
-	if (msStrNeedsNoFree(src)) {
-		msStringDestroy(*dest);
-		*dest = src;
-		return;
-	}
-	/* Source is heap: try buffer reuse (reuse if capacity sufficient) */
-	if (msStrIsHeap(*dest) && msStrCap(*dest) >= msStrLen(src)) {
-		msStrSetLen(dest, msStrLen(src));
-		memcpy(msStrWritable(dest), msStrData(&src), msStrLen(src) + 1);
-		msStringInheritAscii(*dest, src);
-		return;
-	}
-	/* Must allocate new buffer */
-	msString newStr = msStrDupHeap(src);
-	msStringDestroy(*dest);
-	*dest = newStr;
-}
 
 #endif /* !MSOS_BARE || !MSGC_MANUAL */

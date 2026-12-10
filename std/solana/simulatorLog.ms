@@ -56,7 +56,7 @@ export function resetSimulator(): void {
 	clearReturnData();
 }
 
-// Called by host.c msSolHostEnter and msSolHostInvoked, where the return data is dropped
+// The simulator drops the return data on entering and after invoking a program
 @exportName("msSolHostClearReturnData")
 export function clearReturnData(): void {
 	returnData = [];
@@ -64,20 +64,17 @@ export function clearReturnData(): void {
 	for (let at = 0; at < 32; at++) { returnProgram.push(0); }
 }
 
-// host.c msSolHostLogTotal
 @exportName("msSolHostLogTotal")
 export function logTotal(): uint64 {
 	return book.lines.length as uint64;
 }
 
-// host.c msSolHostLogAt
 @exportName("msSolHostLogAt")
 export function logAt(index: uint64): string {
 	if (index >= (book.lines.length as uint64)) { return ""; }
 	return book.lines[index as int32];
 }
 
-// host.c msSolHostLog
 @exportName("msSolHostLog")
 export function log(address: uint64, length: uint64): void {
 	const bytes = readBytes(address, length);
@@ -88,49 +85,41 @@ export function log(address: uint64, length: uint64): void {
 	record("Program log: " + bytes.asString(), length + 13);
 }
 
-// host.c msSolHostLog64
 @exportName("msSolHostLog64")
 export function log64(a: uint64, b: uint64, c: uint64, d: uint64, e: uint64): void {
 	recordText(words(a, b, c, d, e));
 }
 
-// host.c msSolHostLogPubkey
 @exportName("msSolHostLogPubkey")
 export function logPubkey(address: uint64): void {
 	recordText("Program log: " + base58(readBytes(address, 32)));
 }
 
-// host.c msSolHostLogData
 @exportName("msSolHostLogData")
 export function logData(address: uint64, length: uint64): void {
 	recordText("Program data: " + base64(readBytes(address, length)));
 }
 
-// host.c msSolHostLogComputeUnits
 @exportName("msSolHostLogComputeUnits")
 export function logComputeUnits(): void {
 	recordText(`Program consumption: ${COMPUTE_BUDGET} units remaining`);
 }
 
-// host.c msSolHostRentReadTotal
 @exportName("msSolHostRentReadTotal")
 export function rentReadTotal(): uint64 {
 	return rentReads;
 }
 
-// host.c msSolHostSetClock
 @exportName("msSolHostSetClock")
 export function setClock(slot: uint64, epochStart: uint64, epoch: uint64, leaderEpoch: uint64, unixTime: uint64): void {
 	clock = [slot, epochStart, epoch, leaderEpoch, unixTime];
 }
 
-// host.c msSolHostSetSysvarStatus
 @exportName("msSolHostSetSysvarStatus")
 export function setSysvarStatus(status: uint64): void {
 	sysvarStatus = status;
 }
 
-// host.c msSolHostGetClock
 @exportName("msSolHostGetClock")
 export function getClock(out: uint64): uint64 {
 	if (sysvarStatus != 0) { return sysvarStatus; }
@@ -138,7 +127,6 @@ export function getClock(out: uint64): uint64 {
 	return 0;
 }
 
-// host.c msSolHostGetRent
 @exportName("msSolHostGetRent")
 export function getRent(out: uint64): uint64 {
 	rentReads++;
@@ -149,7 +137,7 @@ export function getRent(out: uint64): uint64 {
 	return 0;
 }
 
-// host.c msSolHostSetReturnData; the C shim msSolHostSetReturnData passes the pointer and the length as words
+// The pointer and the length arrive as words
 @exportName("msSolHostSetReturnDataAt")
 export function setReturnData(data: uint64, length: uint64): void {
 	if (msSolHostFaultCodeOf() != 0) { return; }
@@ -161,7 +149,6 @@ export function setReturnData(data: uint64, length: uint64): void {
 	returnProgram = readBytes(msSolProgramId(), 32);
 }
 
-// host.c msSolHostGetReturnData
 @exportName("msSolHostGetReturnData")
 export function getReturnData(data: uint64, length: uint64, programId: uint64): uint64 {
 	const stored = returnData.length as uint64;

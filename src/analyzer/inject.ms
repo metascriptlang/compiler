@@ -1013,7 +1013,7 @@ function destructiveMoveVar(srcExpr: Node, rcInfo: RcInfo, dctx: DrcContext): No
 	if (source.nodeType != null) tmpDecl.nodeType = source.nodeType;
 	tmpDecl.resolvedSym = tmpSym;
 	addPre(dctx, tmpDecl);
-	if (isVar) releaseConsumedHoistedTemp(srcExpr.resolvedSym, dctx);
+	if (isVar && releaseConsumedHoistedTemp(srcExpr.resolvedSym, dctx)) return makeIdentResolved(tmpSym, loc);
 	const sourceRc = ownRcOrDest(isVar ? srcExpr.resolvedSym!.symbolType : source.nodeType, rcInfo, dctx);
 	addPre(dctx, isVar ? makeWasMovedCall(srcExpr.resolvedSym!, sourceRc, loc) : makeWasMovedOnExpr(cloneNodeKeepSem(source), sourceRc, loc));
 	return makeIdentResolved(tmpSym, loc);
@@ -1021,12 +1021,13 @@ function destructiveMoveVar(srcExpr: Node, rcInfo: RcInfo, dctx: DrcContext): No
 
 // A raising call's result bound to `__call_N` and moved by the statement right after it is never held
 // across another raise point, so nothing is left to destroy: the reference builds it into the sink.
-function releaseConsumedHoistedTemp(sym: Symbol | null, dctx: DrcContext): void {
-	if (sym == null || !hasFlag(sym, SymbolFlag.HoistedCall) || dctx.currentStmtIdx < 1) return;
+function releaseConsumedHoistedTemp(sym: Symbol | null, dctx: DrcContext): boolean {
+	if (sym == null || !hasFlag(sym, SymbolFlag.HoistedCall) || dctx.currentStmtIdx < 1) return false;
 	const before = dctx.currentStmtList[dctx.currentStmtIdx - 1];
-	if (before.kind != NodeKind.VariableDecl || before.resolvedSym != sym) return;
+	if (before.kind != NodeKind.VariableDecl || before.resolvedSym != sym) return false;
 	const vi = findVarInfoInContext(dctx, sym);
 	if (vi != null) vi.rcInfo = noRcInfo();
+	return true;
 }
 
 function isTempNoScopeDestroys(sym: Symbol, dctx: DrcContext): boolean {
@@ -1741,9 +1742,7 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 				// (also needed because multi-statement-expanding intrinsics like
 				// msUnboxStruct corrupt the iterative codegen's shared result stack
 				// via truncResults when inlined into a call argument position).
-				// Then: sinkFn(dest, $callRes) transfers heap; emit explicit
-				// wasMoved($callRes) so accidental future scope-cleanup registration
-				// won't double-free.
+				// Then: sinkFn(dest, $callRes) transfers heap.
 				const callTmpSym = freshTempSym(dctx.ctx, "callRes", rhs.nodeType);
 				const callTmpDecl = makeVarDecl(callTmpSym.name, rhs, DeclKind.Const, loc);
 				callTmpDecl.nodeType = rhs.nodeType;
@@ -1779,9 +1778,6 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 				const hoisted: Node[] = [];
 				hoisted.push(callTmpDecl);
 				hoisted.push(opCall);
-			if (useSink && rcInfo.wasMovedFn != null) {
-					hoisted.push(makeWasMovedCall(callTmpSym, ownRcOrDest(callTmpSym.symbolType, rcInfo, dctx), loc));
-				}
 				return makeBlock(hoisted, loc);
 			}
 			// Ref/Closure: delegate to genSink. The callee-side

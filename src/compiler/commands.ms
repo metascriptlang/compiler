@@ -1,8 +1,8 @@
 // MetaScript Compiler CLI — Individual commands (check, dump-*, pipeline, run, test, fmt)
 
 import { exit, execFile } from "std/process";
-import { removeAll } from "std/fs";
-import { basename } from "std/fs/path";
+import { removeAll, readFile, readDir, isDir, isLinkLike, realpath } from "std/fs";
+import { basename, join } from "std/fs/path";
 import { lex } from "../lexer/lexer";
 import { formatToken } from "../lexer/token";
 import { parseSource } from "../parser/statements/validation";
@@ -141,40 +141,78 @@ export function cmdRun(filePath: string, opts: CliOptions): void {
 
 // -- fmt --
 
-export function cmdFmt(filePath: string, opts: CliOptions, fmtCfg: FmtSection): void {
-	registerCoreParsers();
-	const source = readSource(filePath);
+function fmtFile(filePath: string, opts: CliOptions, fmtCfg: FmtSection): boolean {
+	const read = readFile(filePath);
+	if (!read.ok) {
+		console.log(error("error") + ": " + read.error.message);
+		return false;
+	}
+	const source = read.value;
 	const result = parseSource(source);
 	if (!result.ok) {
-		console.log(error("parse error") + ": " + result.error);
-		exit(1);
+		console.log(error("parse error") + ": " + result.error + " in " + path(filePath));
+		return false;
 	}
-	const program = result.value;
 	const options = applyFmtSection(defaultFormatOptions(), fmtCfg);
 	options.source = source;
 
-	const printed = formatNode(program, options);
+	const printed = formatNode(result.value, options);
 	if (!printed.ok) {
 		console.log(error("fmt error") + ": " + printed.error + " in " + path(filePath));
-		exit(1);
+		return false;
 	}
 	const formatted = printed.value;
 	const kept = checkLossless(source, formatted);
 	if (!kept.ok) {
 		console.log(error("fmt refused") + ": " + kept.error + " in " + path(filePath));
-		exit(1);
+		return false;
 	}
+	if (formatted == source) return true;
+	if (opts.fmtCheck) {
+		console.log(red("Unformatted") + " " + path(filePath));
+		return false;
+	}
+	writeOutput(filePath, formatted);
+	console.log(success("Formatted") + " " + path(filePath));
+	return true;
+}
 
-	if (formatted != source) {
-		if (opts.fmtCheck) {
-			console.log(red("Unformatted") + " " + path(filePath));
-			exit(1);
-		}
-		writeOutput(filePath, formatted);
-		console.log(success("Formatted") + " " + path(filePath));
-	} else {
-		console.log(dim("Unchanged") + " " + path(filePath));
+function isSourceName(name: string): boolean {
+	return name.endsWith(".ms") || name.endsWith(".cms") || name.endsWith(".jms") || name.endsWith(".rms");
+}
+
+function fmtPath(target: string, seen: HashSet<string>, opts: CliOptions, fmtCfg: FmtSection): boolean {
+	const real = realpath(target);
+	if (real != "") {
+		if (seen.has(real)) return true;
+		seen.add(real);
 	}
+	if (!isDir(target)) return fmtFile(target, opts, fmtCfg);
+	let clean = true;
+	for (const entry of readDir(target).sort()) {
+		const dir = entry.endsWith("/");
+		const name = dir ? entry.slice(0, entry.length - 1) : entry;
+		if (name.startsWith(".") || !(dir || isSourceName(name))) continue;
+		const child = join(target, name);
+		const link = isLinkLike(child);
+		if (link.ok && link.value) continue;
+		if (!fmtPath(child, seen, opts, fmtCfg)) clean = false;
+	}
+	return clean;
+}
+
+export function cmdFmt(paths: string[], opts: CliOptions, fmtCfg: FmtSection): void {
+	registerCoreParsers();
+	const seen = new HashSet<string>();
+	for (const excluded of opts.fmtExcludes) {
+		const real = realpath(excluded);
+		if (real != "") seen.add(real);
+	}
+	let clean = true;
+	for (const target of paths) {
+		if (!fmtPath(target, seen, opts, fmtCfg)) clean = false;
+	}
+	if (!clean) exit(1);
 }
 
 // -- init --

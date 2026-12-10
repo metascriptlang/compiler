@@ -1,5 +1,5 @@
 @include("runtime/solana/solana.h");
-@compile("runtime/solana/host.c");
+import "./hostMemory";
 
 import { SeedSlice, SignerSeeds } from "./addressTables";
 

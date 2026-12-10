@@ -171,7 +171,7 @@ function checkRef(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Pa
 		return;
 	}
 	if (calleeMayResize(ctx.dispatchRegistry, call, b.elem) && othersResize(scope, rp!, b, passed, ri)) {
-		addOnce(ctx, `cannot pass '${pathText(r.node)}' by 'ref' to ${g}: it is an element of an array ${g} can reach another way and may resize, which moves the element — copy it into a local, call, then write it back`, r.node);
+		addOnce(ctx, `cannot pass '${pathText(r.node)}' by 'ref' to ${g}: it is an element of an array ${g} can reach another way and may resize or replace, which moves or frees the element — copy it into a local, call, then write it back`, r.node);
 	}
 }
 

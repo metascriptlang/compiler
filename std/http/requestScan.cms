@@ -1,4 +1,17 @@
-// Byte scans over a request's raw bytes, the first stage of the server's framer.
+// Byte scans over a request's raw bytes, the first stage of the server's framer, and the two edits the server
+// makes to a connection's strings in place.
+
+@include("runtime/core/string.h");
+
+extern function clearKeepingBuffer(this s: string): void from "&msStringClear";
+extern function reserveText(this s: string, n: int64): Ptr<uint8> from "&msStrReserve";
+extern function commitText(this s: string, n: int64): void from "&msStrCommit";
+extern function writableText(this s: string): Ptr<uint8> from "&msStrWritable";
+extern function setTextLength(this s: string, n: int64): void from "&msStrSetLen";
+extern function copyBytes(to: Ptr<uint8>, from: Readonly<Ptr<uint8>>, size: uint64): Ptr<uint8> from "memcpy";
+extern function knownAscii(s: string): boolean from "msStringKnownAscii";
+extern function markAscii(s: string): void from "msStringMarkAscii";
+extern function moveBytes(to: Ptr<uint8>, from: Readonly<Ptr<uint8>>, size: uint64): Ptr<uint8> from "memmove";
 
 const CR = 13;
 const LF = 10;
@@ -53,4 +66,83 @@ export function fastParseMethod(data: string): int32 {
 			break;
 	}
 	return -1;
+}
+
+// The second word of the request line "GET /path HTTP/1.1" written into `dest`'s own buffer, so a warm buffer
+// allocates nothing; empty when `data` is shorter than "GET / HTTP/1.1" or its request line lacks a second space.
+@checks(false)
+export function parsePathInto(this ref dest: string, data: string): void {
+	dest.setTextLength(0);
+	const bytes = data.asBytes();
+	const len = bytes.length;
+	if (len < 14) return;
+	const d = bytes as Readonly<Ptr<uint8>>;
+	let start: int64 = 0;
+	while (start < len && d[start] != SPACE) start++;
+	start++;
+	let end = start;
+	while (end < len && d[end] != SPACE) end++;
+	if (end >= len || end == start) return;
+	copyBytes(dest.reserveText(end - start), d + start, (end - start) as uint64);
+	dest.commitText(end - start);
+}
+
+// Drops the first `offset` bytes of `s` in place, keeping its buffer: what is left of a pipelined read once its
+// first request is served. `s` must own its buffer.
+@checks(false)
+export function shiftLeft(this ref s: string, offset: int32): void {
+	if (offset <= 0) return;
+	const len = s.byteLength as int64;
+	if (offset >= len) {
+		s.clearKeepingBuffer();
+		return;
+	}
+	const rest = len - offset;
+	const w = s.writableText();
+	moveBytes(w, w + offset, rest as uint64);
+	s.setTextLength(rest);
+	w[rest] = 0;
+}
+
+test "parsePathInto writes the second word of the request line over what the buffer held" {
+	let path = "";
+	path.parsePathInto("GET /a/b?x=1 HTTP/1.1\r\nHost: h\r\n\r\n");
+	assert path == "/a/b?x=1";
+	path.parsePathInto("POST /é HTTP/1.1\r\n\r\n");
+	assert path == "/é";
+	assert path.byteLength == 3;
+	path.parsePathInto("GET / HTTP/1.1\r\n\r\n");
+	assert path == "/";
+}
+
+test "parsePathInto leaves the path empty for a short request, a missing space and an empty word" {
+	let path = "/old";
+	path.parsePathInto("GET / HTTP");
+	assert path == "";
+	path = "/old";
+	path.parsePathInto("GETXXXXXXXXXXXXXXXXXXXX");
+	assert path == "";
+	path = "/old";
+	path.parsePathInto("GET  HTTP/1.1\r\n\r\n");
+	assert path == "";
+}
+
+test "parsePathInto after a path marked ASCII leaves a later non-ASCII path unmarked" {
+	let path = "";
+	path.parsePathInto("GET /abc HTTP/1.1\r\n\r\n");
+	markAscii(path);
+	assert knownAscii(path);
+	path.parsePathInto("GET /\u00e9\u00e9 HTTP/1.1\r\n\r\n");
+	assert !knownAscii(path);
+}
+
+test "shiftLeft drops the first bytes in place and keeps the rest" {
+	let data = "G";
+	data += "ET /a HTTP/1.1\r\n\r\nGET /b HTTP/1.1\r\n\r\n";
+	data.shiftLeft(19);
+	assert data == "GET /b HTTP/1.1\r\n\r\n";
+	data.shiftLeft(0);
+	assert data == "GET /b HTTP/1.1\r\n\r\n";
+	data.shiftLeft(100);
+	assert data == "";
 }

@@ -1,0 +1,26 @@
+when (!manual && !solana) {
+	import { RefHeader, TypeInfo, msHeader, msDestroyDispatch, msDestroyAndDispose, msUnregisterCycle } from "./types";
+
+	extern function msFreeCell(h: Ptr<RefHeader>): void;
+	extern function msStatFree(): void;
+	extern function msHcrCountDown(t: Readonly<Ptr<TypeInfo>>): void;
+
+	@exportName("msUnownedFreeHusk")
+	@checks(false)
+	function unownedFreeHusk(p: Ptr<void>): void {
+		const h = msHeader(p);
+		msStatFree();
+		msHcrCountDown(h[0].type);
+		msFreeCell(h);
+	}
+
+	@exportName("msDestroyAndDisposeDyn")
+	@noinline
+	@checks(false)
+	function destroyAndDisposeDyn(p: Ptr<void>): void {
+		const h = msHeader(p);
+		if (h[0].rootIdx >= 0) msUnregisterCycle(p);
+		msDestroyDispatch(h[0].type, p);
+		msDestroyAndDispose(p);
+	}
+}

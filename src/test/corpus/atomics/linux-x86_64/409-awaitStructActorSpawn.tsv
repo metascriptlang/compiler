@@ -6,7 +6,6 @@
 1	msActorSystemInit
 1	msAwaitGroupCompleteSlot
 1	msChannelDrain
-1	msFutureSettleOnActor
 1	msGetDispatcher
 1	msLoopCompletionQueue
 1	msPoolRunQueued
@@ -15,10 +14,14 @@
 1	msSettleWorkerIo
 1	msThreadTimers
 1	msWorkerLoopPump
+1	settleOnActor__SstdZcoreZactorZstampOcms_u0
+1	starved__SstdZcoreZpromiseZpoolOcms_u0
+10	msActorLendWakeCb
 11	msCDDispatch
 12	msActorDestroyWithReason
 12	msActorPollLocal
 2	SsrcZtestZcorpusZprogramsZ409U2DawaitU53tructU41ctorU53pawnOms__Init000
+2	compensateStart__SstdZcoreZpromiseZpoolOcms_u0
 2	msActorCreate
 2	msActorFreeUnpinned
 2	msActorFromPid
@@ -37,16 +40,14 @@
 2	msHeapReturnMost
 2	msMainLoopIdle
 2	msPidTableFull
-2	msPoolRunEdgeQueued
 2	msSpawnWorkerSettle
 2	msTimerDelayFrom
 2	msTimerFiresHere
+2	runEdgeQueued__SstdZcoreZpromiseZpoolOcms_u0
 3	msCancelTimer
 3	msHeapSendFreeSlow
-3	msPoolCompensateStart
 3	msRunOnce
 3	msWaitFor
-4	msActorLendWakeCb
 4	msActorShutdownAtExit
 4	msProcessTimersIn
 5	msActorProcess
@@ -56,4 +57,4 @@
 6	run__SsrcZtestZcorpusZprogramsZ409U2DawaitU53tructU41ctorU53pawnOms_u0
 7	msActorPostJob
 8	msHeapPostBatches
-8	msPoolWorkerLoop
+8	workerEntry__SstdZcoreZpromiseZpoolOcms_u0

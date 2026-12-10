@@ -1,7 +1,7 @@
 import { Execution, NodeState, NodeResult, label } from "./execute";
 import { GraphNode, nodeById } from "./configure";
 import { SummaryMode } from "../options";
-import { bold, cyan, dim, green, red, colorEnabled } from "../../utils/color";
+import { bold, cyan, dim, green, red, yellow, colorEnabled } from "../../utils/color";
 
 function span(ms: number): string {
 	if (ms >= 60000) return `${Math.floor(ms / 60000)}m`;
@@ -26,7 +26,16 @@ function status(r: NodeResult): string {
 		NodeState.Reused => finished(" reused", r),
 		NodeState.Failure => red(" failure"),
 		NodeState.DependencyFailure => dim(" transitive failure"),
+		NodeState.Skipped => yellow(" skipped"),
+		NodeState.DependencySkipped => dim(" transitive skip"),
 	};
+}
+
+function counted(x: Execution): string {
+	const parts: string[] = [];
+	if (x.skipped > 0) parts.push(`${x.skipped} skipped`);
+	if (x.failures > 0) parts.push(`${x.failures} failed`);
+	return parts.length == 0 ? "" : dim(` (${parts.join(", ")})`);
 }
 
 function hidden(mode: SummaryMode, state: NodeState): boolean {
@@ -62,7 +71,7 @@ function tree(x: Execution, n: GraphNode, mode: SummaryMode, indent: string, dep
 
 export function printSummary(x: Execution, id: int32, mode: SummaryMode): void {
 	if (mode == SummaryMode.None || (mode == SummaryMode.Failures && x.failures == 0)) return;
-	console.log(`${bold(cyan("Build Summary:"))} ${x.succeeded}/${x.results.size} steps succeeded${x.failures > 0 ? dim(` (${x.failures} failed)`) : ""}`);
+	console.log(`${bold(cyan("Build Summary:"))} ${x.succeeded}/${x.results.size} steps succeeded${counted(x)}`);
 	if (mode == SummaryMode.Line) return;
 	const unseen = new HashSet<int32>();
 	for (const key of x.results.keys()) unseen.add(key);

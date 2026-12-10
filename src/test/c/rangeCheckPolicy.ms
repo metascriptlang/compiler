@@ -46,19 +46,19 @@ test "float64 to int32 keeps the range check" {
 test "int64 to int32 keeps the range check" {
 	const c = cFor("function f(): int32 { return opaqueI64(3 as int64) as int32; }");
 	assert c != "";
-	assert c.contains("msCheckRangeI32");
+	assert c.contains("msCheckRangeIntI32");
 }
 
 test "uint32 to int32 keeps the range check" {
 	const c = cFor("function f(): int32 { return opaqueU32(3 as uint32) as int32; }");
 	assert c != "";
-	assert c.contains("msCheckRangeI32");
+	assert c.contains("msCheckRangeIntI32");
 }
 
 test "uint64 to int64 keeps the range check" {
 	const c = cFor("function opaqueU64(x: uint64): uint64 { return x; }\nfunction f(): int64 { return opaqueU64(3 as uint64) as int64; }");
 	assert c != "";
-	assert c.contains("msCheckRangeI64FromU64(");
+	assert c.contains("msCheckRangeI64FromU64");
 }
 
 test "a float to an unsigned type keeps the range check at every width" {
@@ -78,7 +78,7 @@ test "an integer to an unsigned type wraps without a range check" {
 
 test "an integer or a float to char keeps an unsigned byte range check" {
 	const ci = cFor("function f(): char { return opaqueI32(300) as char; }");
-	assert ci.contains("msCheckRangeU8") && ci.contains("255"), ci;
+	assert ci.contains("msCheckRangeIntU8") && ci.contains("255"), ci;
 	const cf = cFor("function f(): char { return opaqueF64(65.9) as char; }");
 	assert cf.contains("msCheckRangeU8"), cf;
 	const cu = cFor("function f(): char { return opaqueU8(65 as uint8) as char; }");
@@ -88,7 +88,7 @@ test "an integer or a float to char keeps an unsigned byte range check" {
 test "int32 to an enum is checked against the enum's ordinals" {
 	const c = cFor("function f(): Grade { return opaqueI32(1) as Grade; }");
 	assert c != "";
-	assert c.contains("msCheckRangeI32");
+	assert c.contains("msCheckRangeIntI32");
 	assert c.contains(", 0, 2)");
 }
 
@@ -111,15 +111,15 @@ test "a number index stops unless it is a whole int64, written plain or as arith
 	]) {
 		const c = cFor(body);
 		assert c != "", body;
-		assert c.contains("msCheckIndexI64("), body;
+		assert c.contains("msCheckIndexI64"), body;
 	}
 }
 
 test "an index the author converts with as truncates under the plain range check" {
 	const c = cFor("function f(xs: int32[], k: number): int32 { return xs[k as int64]; }");
 	assert c != "";
-	assert c.contains("msCheckRangeI64(");
-	assert !c.contains("msCheckIndexI64(");
+	assert c.contains("msCheckRangeI64");
+	assert !c.contains("msCheckIndexI64");
 }
 
 test "a span index a guard keeps inside the span's length drops its check on C, as on JS" {

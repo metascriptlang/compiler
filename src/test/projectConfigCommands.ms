@@ -1,7 +1,7 @@
 // Project-config boundary test: every command takes the project's build.ms from the project root of the
 // entry file, so it must run the real `msc` over a project whose build.ms is not in the working directory.
 // Run: msc run --target=raiser src/test/projectConfigCommands.ms <msc>
-import { argv, cwd, env, execFileCapture, exit, platform } from "std/process";
+import { argv, arch, cwd, env, execFileCapture, exit, platform } from "std/process";
 import { copyFile, ensureDir, exists, readFile, readFileBytes, removeAll, writeFile } from "std/fs";
 
 interface CaseResult {
@@ -310,6 +310,449 @@ function linkedLibraryChecks(): void {
 	record("and is reused while the library is the same", "reused", reusedNodes(again).includes("app") ? "reused" : again);
 }
 
+function plain(text: string): string {
+	const parts = text.split("\x1b");
+	let out = parts[0];
+	for (let i = 1; i < parts.length; i += 1) out += parts[i].slice(parts[i].indexOf("m") + 1, parts[i].length);
+	return out;
+}
+
+function unformatted(dir: string, output: string): string {
+	const found: string[] = [];
+	for (const line of plain(output).split("\n")) {
+		const at = line.indexOf("Unformatted ");
+		if (at >= 0) found.push(line.slice(at + 12, line.length).replace(`${dir}/`, ""));
+	}
+	return found.join(",");
+}
+
+function fmtChecks(): void {
+	if (platform == "windows") return;
+	const dir = `${root}/fmt`;
+	const messy = (name: string): string => `const   ${name} =   1;\nconsole.log( ${name} );\n`;
+	const tidy = (name: string): string => `const ${name} = 1;\nconsole.log(${name});\n`;
+	for (const sub of ["src/sub", "src/.hid", "src/vendor", "outside"]) ensureDir(`${dir}/${sub}`);
+	put(`${dir}/build.ms`, [
+		'import { fmt, path, writeFiles } from "std/build";',
+		'export const lint = fmt({ paths: [path("src")], excludePaths: [path("src/vendor")], check: true });',
+		'export const tidy = fmt({ paths: [path("src")], excludePaths: [path("src/vendor")] });',
+		'const made = writeFiles();',
+		'made.add("gen.ms", "const   g =   1;\\nconsole.log( g );\\n");',
+		'export const generated = fmt({ paths: [made.getDirectory()], check: true });',
+		"",
+	].join("\n"));
+	put(`${dir}/src/good.ms`, tidy("good"));
+	put(`${dir}/src/bad.ms`, messy("bad"));
+	put(`${dir}/src/sub/deep.ms`, messy("deep"));
+	put(`${dir}/src/sub/bind.cms`, messy("bind"));
+	put(`${dir}/src/.hid/hidden.ms`, messy("hidden"));
+	put(`${dir}/src/notes.txt`, messy("notes"));
+	put(`${dir}/src/vendor/theirs.ms`, messy("theirs"));
+	put(`${dir}/outside/far.ms`, messy("far"));
+	execFileCapture("ln", ["-s", `${dir}/outside`, `${dir}/src/linked`], dir);
+	const check = ["fmt", "--check", "--colors=off"];
+	const walked = run(dir, [...check, "src", "--exclude", "src/vendor"]);
+	record("fmt --check walks a directory for source files, lists each unformatted one and exits 1, leaving out dot names, other files, symlinks and an excluded directory",
+		"exit 1|src/bad.ms,src/sub/bind.cms,src/sub/deep.ms", `${walked.slice(0, 6)}|${unformatted(dir, walked)}`);
+	record("fmt takes several paths, a file reached twice once, an excluded file and an excluded path that does not exist",
+		"src/sub/deep.ms,src/sub/bind.cms,outside/far.ms",
+		unformatted(dir, run(dir, [...check, "src/sub/deep.ms", "src", "outside", "--exclude=src/bad.ms", "--exclude", "src/vendor", "--exclude", "nowhere"])));
+	record("a file named on the command line is formatted whatever its name", "src/.hid/hidden.ms,src/notes.txt",
+		unformatted(dir, run(dir, [...check, "src/.hid/hidden.ms", "src/notes.txt"])));
+	const missing = run(dir, [...check, "gone.ms", "src/sub"]);
+	record("a path that does not exist is named and the other paths are still checked", "named|src/sub/bind.cms,src/sub/deep.ms",
+		`${missing.includes("gone.ms") ? "named" : missing}|${unformatted(dir, missing)}`);
+	put(`${dir}/src/broken.ms`, "const (;\n");
+	const broken = run(dir, [...check, "src", "--exclude", "src/vendor"]);
+	record("a file that does not parse is named and the walk goes on", "named|src/bad.ms,src/sub/bind.cms,src/sub/deep.ms",
+		`${broken.includes("parse error") && broken.includes("src/broken.ms") ? "named" : broken}|${unformatted(dir, broken)}`);
+	removeAll(`${dir}/src/broken.ms`);
+
+	const caches = ["--colors=off", "-j1", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`];
+	const linted = run(dir, ["build", ...caches, "lint"]);
+	record("a fmt node with check fails naming each unformatted file under its paths, the excluded directory left out",
+		"exit 1|src/bad.ms,src/sub/bind.cms,src/sub/deep.ms", `${linted.slice(0, 6)}|${unformatted(dir, linted)}`);
+	const generated = run(dir, ["build", ...caches, "generated"]);
+	record("a fmt node takes a path another node writes", "gen.ms", plain(generated).includes("Unformatted ") && generated.includes("/gen.ms") ? "gen.ms" : generated);
+	const tidied = run(dir, ["build", ...caches, "tidy"]);
+	record("a fmt node without check rewrites the files and passes", "3|tidy",
+		`${plain(tidied).split("\n").filter((line: string): boolean => line.startsWith("Formatted ")).length}|${(try readFile(`${dir}/src/bad.ms`) catch "") == tidy("bad") ? "tidy" : "messy"}`);
+	const clean = run(dir, ["build", ...caches, "lint"]);
+	record("and the check node then passes and prints no file", "passed", clean.startsWith("exit ") || clean.includes("src/") ? clean : "passed");
+	record("an unchanged file prints nothing", "", run(dir, [...check, "src/good.ms"]));
+	put(`${dir}/src/bad.ms`, messy("bad"));
+	record("a fmt node runs on every build, so a file edited after a pass is caught", "src/bad.ms", unformatted(dir, run(dir, ["build", ...caches, "lint"])));
+	record("fmt with no value after --exclude is refused", "refused", run(dir, ["fmt", "src", "--exclude"]).includes("--exclude: expected a path") ? "refused" : "accepted");
+}
+
+function foreignBuild(dir: string, fakes: string, args: string[]): string {
+	const r = execFileCapture("env", [`PATH=${fakes}`, compiler, "build", "--colors=off", "-j1",
+		`--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, ...args], dir);
+	return plain(r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`);
+}
+
+function foreignShape(dir: string, out: string): string {
+	return out.split(" ").map((w: string): string => w.startsWith(`${dir}/libc`) ? w.replaceAll(dir, "<dir>") : w.startsWith(`${dir}/`) ? "<exe>" : w).join(" ");
+}
+
+function programLine(out: string): string {
+	const kept = out.split("\n").filter((l: string): boolean => !l.startsWith("reused: ") && !l.includes("Built "));
+	return kept.length == 0 ? `(no program line) ${out}` : kept[kept.length - 1];
+}
+
+function foreignRunChecks(): void {
+	if (platform != "linux") return;
+	const dir = `${root}/foreign`;
+	const same = arch == "arm64" ? "aarch64" : "x86_64";
+	const other = arch == "arm64" ? "x86_64" : "aarch64";
+	ensureDir(`${dir}/fake`);
+	ensureDir(`${dir}/empty`);
+	for (const name of [`qemu-${other}`, "darling"]) put(`${dir}/fake/${name}`, `#!/bin/sh\necho "fake ${name} $* mark=\${FOREIGN_MARK-unset}"\n`);
+	put(`${dir}/fake/wine`, '#!/bin/sh\necho "fake wine $* WINEDEBUG=${WINEDEBUG-unset} mark=${FOREIGN_MARK-unset}"\n');
+	put(`${dir}/fake/wasmtime`, '#!/bin/sh\necho "fake wasmtime $* WASMTIME_BACKTRACE_DETAILS=${WASMTIME_BACKTRACE_DETAILS-unset}"\n');
+	execFileCapture("chmod", ["+x", ...[`qemu-${other}`, "darling", "wine", "wasmtime"].map((n: string): string => `${dir}/fake/${n}`)]);
+	put(`${dir}/main.ms`, 'console.log("ran");\n');
+	const target = (os: string, cpu: string, abi: string): string => `{ os: "${os}", cpu: "${cpu}", abi: "${abi}" }`;
+	const nodes: string[][] = [
+		["native", ""],
+		["musl", target("linux", other, "musl")],
+		["gnu", target("linux", other, "gnu")],
+		["win", target("windows", same, "")],
+		["winOther", target("windows", other, "")],
+		["wasm", target("wasm", "wasm32", "")],
+		["mac", target("macos", same, "")],
+	];
+	const lines: string[] = ['import { executable, runArtifact, path } from "std/build";'];
+	for (const node of nodes) {
+		lines.push(`export const ${node[0]} = executable({ entry: path("main.ms")${node[1] == "" ? "" : `, target: ${node[1]}`} });`);
+		lines.push(`export const ${node[0]}Run = runArtifact(${node[0]});`);
+	}
+	lines.push('export const muslEnv = runArtifact(musl, [], { env: { FOREIGN_MARK: "set" } });');
+	lines.push('export const winEnv = runArtifact(win, [], { env: { FOREIGN_MARK: "set" } });');
+	lines.push('export const muslChecked = runArtifact(musl, [], { expectExitCode: 0 });');
+	lines.push('export const muslSkipped = runArtifact(musl, [], { expectExitCode: 0, skipForeignChecks: true });');
+	lines.push('export const muslUncheckedSkip = runArtifact(musl, [], { skipForeignChecks: true });');
+	put(`${dir}/build.ms`, lines.join("\n"));
+	const here = `${dir}/fake:/usr/bin:/bin`;
+	const built: string[] = [];
+	for (const node of nodes) {
+		if (node[0] == "native" || !foreignBuild(dir, here, [node[0]]).startsWith("exit ")) built.push(node[0]);
+		else console.log(`foreign-run: skipped the ${node[0]} cases, the host bundle cannot build it`);
+	}
+	const has = (node: string): boolean => built.includes(node);
+	const via = (flags: string[], node: string): string => {
+		const out = foreignShape(dir, foreignBuild(dir, here, [...flags, `${node}Run`]));
+		return out.startsWith("exit ") ? out : programLine(out);
+	};
+	const nativeOut = foreignBuild(dir, here, ["-fqemu", "-fwine", "nativeRun"]);
+	record("a run of a binary the host runs starts it as it is", "ran", nativeOut.split("\n").includes("ran") ? "ran" : nativeOut.replaceAll("\n", "|"));
+	if (has("musl")) {
+		record("a linux binary of another cpu runs under qemu with -fqemu", `fake qemu-${other} <exe> mark=unset`, via(["-fqemu"], "musl"));
+		const refused = via([], "musl");
+		record("without -fqemu the run fails naming the switch, the target and the host", `true|true|true`,
+			`${refused.includes("consider using -fqemu")}|${refused.includes(`(${other}-linux-musl)`)}|${refused.includes(`host system (${same}-linux)`)}`);
+		const summary = foreignShape(dir, foreignBuild(dir, here, ["--summary=all", "muslSkipped"]));
+		record("a run that checks its result and sets skipForeignChecks is skipped and the build succeeds",
+			"true|true", `${!summary.startsWith("exit ") && summary.includes("(1 skipped)")}|${summary.includes("skipped")}`);
+		const unchecked = foreignBuild(dir, here, ["muslUncheckedSkip"]);
+		record("a run that checks nothing is not skipped by skipForeignChecks", "true|false",
+			`${unchecked.includes("consider using -fqemu")}|${unchecked.includes("skipForeignChecks")}`);
+		record("a checked run's refusal names skipForeignChecks too", "true", `${foreignBuild(dir, here, ["muslChecked"]).includes("-fqemu or setting skipForeignChecks")}`);
+		record("a run with an environment goes through its executor, which sees the variable", `fake qemu-${other} <exe> mark=set`, programLine(foreignShape(dir, foreignBuild(dir, here, ["-fqemu", "muslEnv"]))));
+		record("a run with an environment is refused naming the switch", "true", `${foreignBuild(dir, here, ["muslEnv"]).includes("consider using -fqemu")}`);
+		const absent = foreignBuild(dir, `${dir}/empty`, ["-fqemu", "muslRun"]);
+		record("an emulator that cannot be started fails naming it", "true", `${absent.includes(`unable to spawn interpreter qemu-${other}`)}`);
+	}
+	if (has("gnu")) {
+		record("a dynamically linked linux binary under -fqemu without --libc-runtimes is refused naming it", "true",
+			`${via(["-fqemu"], "gnu").includes("consider using --libc-runtimes")}`);
+		record("--libc-runtimes gives qemu the runtime directory of the target", `fake qemu-${other} -L <dir>/libc/${other}-linux-gnu <exe> mark=unset`,
+			via(["-fqemu", `--libc-runtimes=${dir}/libc`], "gnu"));
+	}
+	if (has("win")) record("a windows run with an environment still gets WINEDEBUG=-all", "fake wine <exe> WINEDEBUG=-all mark=set", programLine(foreignShape(dir, foreignBuild(dir, here, ["-fwine", "winEnv"]))));
+	if (has("win")) record("a windows binary of the host's cpu runs under wine with WINEDEBUG=-all", "fake wine <exe> WINEDEBUG=-all mark=unset", via(["-fwine"], "win"));
+	if (has("wasm")) record("a wasm binary runs under wasmtime with the directory and environment arguments",
+		"fake wasmtime --dir=. -Sinherit-env <exe> WASMTIME_BACKTRACE_DETAILS=1", via(["-fwasmtime"], "wasm"));
+	if (has("mac")) record("a macOS binary of the host's cpu runs under darling", "fake darling <exe> mark=unset", via(["-fdarling"], "mac"));
+	if (has("winOther")) record("a target no emulator runs on this host is refused as unable to execute", "true",
+		`${via(["-fwine", "-fqemu", "-fwasmtime", "-fdarling"], "winOther").includes(`unable to execute binaries from the target (${other}-windows)`)}`);
+}
+
+function headerChecks(): void {
+	const dir = withDrive(`${root}/headers`);
+	ensureDir(`${dir}/c`);
+	put(`${dir}/build.ms`, [
+		'import { configHeader, executable, installArtifact, library, Linkage, option, path } from "std/build";',
+		'const config = configHeader({ includePath: "bf/config.h" });',
+		'config.addValue("BF_BIAS", option("bias", "what bfAdd adds", 100));',
+		'export const clib = library({ linkage: Linkage.Static, entry: path("clib.ms") });',
+		'clib.addCSourceFile({ file: path("c/add.c") });',
+		'clib.addIncludePath(config.getOutputDir());',
+		'export const user = executable({ entry: path("user.ms"), link: [clib] });',
+		'user.addCSourceFile({ file: path("c/user.c") });',
+		'clib.installHeader(path("c/add.h"), "bf/add.h");',
+		'clib.installConfigHeader(config);',
+		'export const wrap = library({ linkage: Linkage.Static, entry: path("wrap.ms") });',
+		'wrap.addCSourceFile({ file: path("c/twice.c") });',
+		'wrap.installLibraryHeaders(clib);',
+		'wrap.installHeader(path("c/twice.h"), "bf/twice.h");',
+		'export const viaWrap = executable({ entry: path("viaWrap.ms"), link: [wrap] });',
+		'viaWrap.addCSourceFile({ file: path("c/via.c") });',
+		'export const staged = installArtifact(clib);',
+		'export const escaping = library({ linkage: Linkage.Static, entry: path("clib.ms") });',
+		'if (option("escape", "install a header outside the include directory", false)) escaping.installHeader(path("c/add.h"), "../add.h");',
+	].join("\n"));
+	const addH = (shift: int32): string => `int bfAdd(int a, int b);\n#define BF_SHIFT ${shift}\n`;
+	put(`${dir}/c/add.h`, addH(0));
+	put(`${dir}/c/add.c`, '#include "add.h"\n#include "bf/config.h"\nint bfAdd(int a, int b) { return a + b + BF_BIAS; }\n');
+	put(`${dir}/clib.ms`, "export function clibVersion(): int32 { return 1; }\n");
+	put(`${dir}/c/user.c`, "#include <bf/add.h>\n#include <bf/config.h>\nint bfUser(void) { return bfAdd(1, 2) + BF_SHIFT + (BF_BIAS > 150); }\n");
+	put(`${dir}/c/user.h`, "int bfUser(void);\n");
+	put(`${dir}/user.ms`, '@include("./c/user.h")\nextern function bfUser(): int32;\nconsole.log(bfUser());\n');
+	put(`${dir}/c/twice.h`, "int bfTwice(int a);\n");
+	put(`${dir}/c/twice.c`, '#include "twice.h"\nint bfTwice(int a) { return 2 * a; }\n');
+	put(`${dir}/wrap.ms`, "export function wrapVersion(): int32 { return 1; }\n");
+	put(`${dir}/c/via.c`, "#include <bf/add.h>\n#include <bf/twice.h>\nint bfVia(void) { return bfTwice(4) + BF_SHIFT; }\n");
+	put(`${dir}/c/via.h`, "int bfVia(void);\n");
+	put(`${dir}/viaWrap.ms`, '@include("./c/via.h")\nextern function bfVia(): int32;\nconsole.log(bfVia());\n');
+	const built = (node: string, extra: string[]): string => run(dir, ["run", "--colors=off", "-j1",
+		`--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, ...extra, node]);
+	record("an executable compiles against the headers a library it links installs, named after the link",
+		"103", lastLine(built("user", [])));
+	const again = built("user", []);
+	record("a no-change build reuses the executable and the library's header tree", "reused", reusedNodes(again).includes("user") ? "reused" : again);
+	put(`${dir}/c/add.h`, addH(1000));
+	record("an edit of an installed header builds the executable that links the library again", "1103", lastLine(built("user", [])));
+	record("a config header a library installs reaches the executable with its new value", "1204", lastLine(built("user", ["-Dbias=200"])));
+	record("a library forwards the headers of another to the executable that links it", "1008", lastLine(built("viaWrap", [])));
+	const stage = `${dir}/stage`;
+	const installed = run(dir, ["build", "--colors=off", "-j1", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, `--prefix=${stage}`, "staged"]);
+	const found = ["include/bf/add.h", "include/bf/config.h", "staged"].filter((sub: string): boolean => exists(`${stage}/${sub}`));
+	record("installing a library puts its headers under the prefix's include directory, beside the archive",
+		"include/bf/add.h|include/bf/config.h|staged", found.length == 3 ? found.join("|") : `${found.join("|")} ${installed}`);
+	const refused = run(dir, ["build", "--colors=off", "--list", "-Descape"]);
+	record("a header destination that leaves the include directory stops configure naming it", "refused",
+		refused.includes("installHeader: '../add.h' is not a path under the include directory") ? "refused" : refused);
+}
+
+function toolOutput(program: string, args: string[], dir: string): string {
+	const r = execFileCapture(program, args, dir);
+	return r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`;
+}
+
+function dynamicBuild(dir: string, command: string, extra: string[], node: string): string {
+	return plain(run(dir, [command, "--colors=off", "-j1", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, ...extra, node])).replaceAll("/private/tmp/", "/tmp/");
+}
+
+function planOf(plan: string, output: string): string[] {
+	const named = plan.split("\n").filter((l: string): boolean => l.split(" ").includes(`--output=${output}`));
+	return named.length == 0 ? [] : named[0].split(" ");
+}
+
+function elfEntries(file: string, tag: string, dir: string): string[] {
+	const found: string[] = [];
+	for (const line of toolOutput("readelf", ["-d", file], dir).split("\n")) {
+		if (!line.includes(`(${tag})`)) continue;
+		found.push(line.slice(line.indexOf("[") + 1, line.indexOf("]")));
+	}
+	return found;
+}
+
+function withoutEnvironment(file: string, dir: string): string {
+	return toolOutput("env", ["-i", file], dir);
+}
+
+function dynamicLibraryFixture(dir: string, suffix: string): void {
+	ensureDir(`${dir}/pre`);
+	put(`${dir}/build.ms`, [
+		'import { executable, installArtifact, library, Linkage, option, path, runArtifact, UsePkgConfig } from "std/build";',
+		'const shared = option("shared", "build the library dynamically", true);',
+		'export const dyn = library({ linkage: shared ? Linkage.Dynamic : Linkage.Static, entry: path("dyn.ms") });',
+		'export const sta = library({ linkage: Linkage.Static, entry: path("dyn.ms") });',
+		'export const app = executable({ entry: path("app.ms"), link: [dyn] });',
+		'export const appSta = executable({ entry: path("app.ms"), link: [sta] });',
+		'export const appRun = runArtifact(app);',
+		'export const inst = installArtifact(dyn);',
+		'export const sysDyn = library({ linkage: Linkage.Dynamic, entry: path("dyn.ms") });',
+		'sysDyn.linkSystemLibrary("m", { usePkgConfig: UsePkgConfig.No });',
+		'export const sysSta = library({ linkage: Linkage.Static, entry: path("dyn.ms") });',
+		'sysSta.linkSystemLibrary("m", { usePkgConfig: UsePkgConfig.No });',
+		'export const sysApp = executable({ entry: path("app.ms"), link: [sysDyn] });',
+		'export const sysAppSta = executable({ entry: path("app.ms"), link: [sysSta] });',
+		`export const pre = library({ linkage: Linkage.Dynamic, from: path("pre/libpre${suffix}") });`,
+		'export const appPre = executable({ entry: path("app.ms"), link: [pre] });',
+		'export const instPre = installArtifact(pre);',
+	].join("\n"));
+	put(`${dir}/dyn.h`, "int dynOne(void);\n");
+	put(`${dir}/dyn.ms`, '@exportName("dynOne")\nexport function dynOne(): int32 { return 1; }\n');
+	put(`${dir}/app.ms`, '@include("./dyn.h")\nextern function dynOne(): int32;\nconsole.log(dynOne());\n');
+}
+
+function moduleInitChecks(dir: string, suffix: string): void {
+	const init = `${root}/dynamicLibraryInit`;
+	ensureDir(init);
+	put(`${init}/second.ms`, [
+		"function make(): int32 {",
+		'\tconsole.log("second ran");',
+		"\treturn 0;",
+		"}",
+		"let base = make();",
+		"export function offset(): int32 { return base; }",
+	].join("\n") + "\n");
+	put(`${init}/lib.ms`, [
+		'import { offset } from "./second";',
+		"function compute(): int32 {",
+		'\tconsole.log("lib ran");',
+		"\tlet total = 0;",
+		"\tfor (let i = 0; i < 42; i += 1) total += 1;",
+		"\treturn total;",
+		"}",
+		"let held = compute();",
+		'@exportName("libGet")',
+		"export function get(): int32 { return held + offset(); }",
+	].join("\n") + "\n");
+	put(`${init}/lib.h`, "void libMsMain(void);\nint libGet(void);\n");
+	put(`${init}/before.ms`, '@include("./lib.h")\nextern function libGet(): int32;\nconsole.log("exe");\nconsole.log(libGet());\n');
+	put(`${init}/after.ms`, [
+		'@include("./lib.h")',
+		"extern function libMsMain(): void;",
+		"extern function libGet(): int32;",
+		"console.log(\"exe\");",
+		"libMsMain();",
+		"libMsMain();",
+		"console.log(libGet());",
+	].join("\n") + "\n");
+	put(`${init}/host.c`, [
+		"#include <dlfcn.h>",
+		"#include <stdio.h>",
+		"int main(int argc, char** argv) {",
+		"\tvoid* lib = dlopen(argv[1], RTLD_NOW);",
+		'\tif (lib == 0) { printf("dlopen failed\\n"); return 1; }',
+		'\tprintf("loaded\\n");',
+		"\tfflush(stdout);",
+		"\tif (argc > 2) ((void (*)(void))dlsym(lib, argv[2]))();",
+		'\tprintf("%d\\n", ((int (*)(void))dlsym(lib, "libGet"))());',
+		"\treturn 0;",
+		"}",
+	].join("\n") + "\n");
+	const identity = suffix == ".so" ? "--passL=-Wl,-soname,libinit.so" : "--passL=-Wl,-install_name,@rpath/libinit.dylib";
+	toolOutput(compiler, ["build", "lib.ms", "--colors=off", "--app=lib", `--output=${init}/libinit${suffix}`, identity], init);
+	toolOutput(compiler, ["build", "lib.ms", "--colors=off", "--app=lib", "--main-prefix=lib", `--output=${init}/libprefixed${suffix}`], init);
+	toolOutput(compiler, ["build", "lib.ms", "--colors=off", "--app=staticlib", "--main-prefix=lib", `--output=${init}/lib.a`], init);
+	const linkedDynamic = [`--passL=${init}/libinit${suffix}`, `--passL=-Wl,-rpath,${init}`];
+	const made = toolOutput(compiler, ["build", "before.ms", "--colors=off", ...linkedDynamic, `--output=${init}/beforeDynamic`], init);
+	record("a program that links a shared library finds the library's top level run before its own",
+		"second ran|lib ran|exe|42", exists(`${init}/beforeDynamic`) ? withoutEnvironment(`${init}/beforeDynamic`, init).split("\n").join("|") : plain(made).split("\n").slice(0, 3).join(" "));
+	const cc = toolOutput("cc", ["host.c", "-o", "host", "-ldl"], init);
+	const host = (library: string, extra: string[]): string => exists(`${init}/host`) ? toolOutput(`${init}/host`, [`${init}/${library}${suffix}`, ...extra], init).split("\n").join("|") : cc;
+	record("a C host that loads a shared library sees its top level run once, at load", "second ran|lib ran|loaded|42", host("libinit", []));
+	record("a C host that calls MsMain itself on a shared library that ran its init at load sees it run once",
+		"second ran|lib ran|loaded|42", host("libinit", ["MsMain"]));
+	record("a library built with --main-prefix exports its init under that prefix, and a host that calls it sees one init",
+		"second ran|lib ran|loaded|42", host("libprefixed", ["libMsMain"]));
+	const results: string[] = [];
+	for (const program of ["before", "after"]) {
+		const exe = `${init}/${program}Static`;
+		const built = toolOutput(compiler, ["build", `${program}.ms`, "--colors=off", `--passL=${init}/lib.a`, `--output=${exe}`], init);
+		results.push(exists(exe) ? withoutEnvironment(exe, init).split("\n").join(",") : plain(built).split("\n").slice(0, 3).join(" "));
+	}
+	record("a program that links a static library reads its module state only after one call of the library's prefixed init",
+		"exe,0|exe,second ran,lib ran,42", results.join("|"));
+	const refused = toolOutput(compiler, ["build", "before.ms", "--colors=off", "--main-prefix=lib", `--output=${init}/refused`], init);
+	record("--main-prefix on an executable is refused naming the app modes", "true", `${plain(refused).includes("--app=lib or --app=staticlib")}`);
+}
+
+function dynamicLibraryChecks(): void {
+	if (platform != "linux" && platform != "darwin") return;
+	const dir = `${root}/dynamicLibrary`;
+	ensureDir(dir);
+	const mac = platform == "darwin";
+	const suffix = mac ? ".dylib" : ".so";
+	dynamicLibraryFixture(dir, suffix);
+	const file = `libdyn${suffix}`;
+	const identity = mac ? "--passL=-Wl,-install_name,@rpath/libdyn.dylib" : "--passL=-Wl,-soname,libdyn.so";
+	const out = `${dir}/out`;
+	const dynPlan = planOf(dynamicBuild(dir, "build", ["--dry-run"], "dyn"), `${out}/${file}`);
+	record("a dynamic library node plans a shared-library build named lib<name> with its identity flag",
+		"true|true|false", `${dynPlan.includes("--app=lib")}|${dynPlan.includes(identity)}|${dynPlan.includes("--app=staticlib")}`);
+	const staPlan = planOf(dynamicBuild(dir, "build", ["--dry-run"], "sta"), `${out}/sta`);
+	record("its static twin still plans the archive build, with no identity flag",
+		"true|false|false", `${staPlan.includes("--app=staticlib")}|${staPlan.includes("--app=lib")}|${staPlan.includes(identity)}`);
+	const built = dynamicBuild(dir, "build", [], "dyn");
+	if (!exists(`${out}/${file}`)) return record("a dynamic library node writes lib<name> in the output directory", "written", built);
+	if (mac) {
+		record("the library's install name is @rpath/lib<name>.dylib", "@rpath/libdyn.dylib",
+			toolOutput("otool", ["-D", `${out}/${file}`], dir).split("\n").pop());
+	} else {
+		record("the library is a shared object whose SONAME is lib<name>.so", "true|libdyn.so",
+			`${toolOutput("file", [`${out}/${file}`], dir).includes("shared object")}|${elfEntries(`${out}/${file}`, "SONAME", dir).join(",")}`);
+	}
+	dynamicBuild(dir, "build", [], "app");
+	const appPlan = planOf(dynamicBuild(dir, "build", ["--dry-run"], "app"), `${out}/app`);
+	record("an executable that links it names the library file and the rpath of its directory",
+		"true|true", `${appPlan.includes(`--passL=${out}/${file}`)}|${appPlan.includes(`--passL=-Wl,-rpath,${out}`)}`);
+	if (mac) {
+		const commands = toolOutput("otool", ["-l", `${out}/app`], dir).replaceAll("/private/tmp/", "/tmp/");
+		record("the executable records the install name and an rpath of the library's directory", "true|true",
+			`${commands.includes("@rpath/libdyn.dylib")}|${commands.includes(`path ${out} `)}`);
+	} else {
+		record("the executable records NEEDED lib<name>.so and a RUNPATH of the library's directory", "libdyn.so|true",
+			`${elfEntries(`${out}/app`, "NEEDED", dir).filter((n: string): boolean => n == "libdyn.so").join(",")}|${elfEntries(`${out}/app`, "RUNPATH", dir).includes(out)}`);
+		dynamicBuild(dir, "build", [], "appSta");
+		record("the executable of the static twin records no NEEDED for the library", "",
+			elfEntries(`${out}/appSta`, "NEEDED", dir).filter((n: string): boolean => n.includes("dyn")).join(","));
+	}
+	record("the executable runs from a shell with an empty environment", "1", withoutEnvironment(`${out}/app`, dir));
+	record("the executable runs through runArtifact", "1", programLine(dynamicBuild(dir, "build", [], "appRun")));
+
+	const sysPlan = dynamicBuild(dir, "build", ["--dry-run"], "sysApp");
+	const sysLib = planOf(sysPlan, `${out}/libsysDyn${suffix}`);
+	const sysApp = planOf(sysPlan, `${out}/sysApp`);
+	const sysAppSta = planOf(dynamicBuild(dir, "build", ["--dry-run"], "sysAppSta"), `${out}/sysAppSta`);
+	record("a static library's system library is forwarded to the executable and a dynamic library's is not",
+		"true|false|true", `${sysLib.includes("--passL=-lm")}|${sysApp.includes("--passL=-lm")}|${sysAppSta.includes("--passL=-lm")}`);
+
+	const stage = `${dir}/stage`;
+	const installed = dynamicBuild(dir, "build", [`--prefix=${stage}`], "inst");
+	record("installArtifact of a dynamic library installs it under its emitted name", file,
+		exists(`${stage}/${file}`) && !exists(`${stage}/inst`) && !exists(`${stage}/dyn`) ? file : installed);
+	if (!mac) {
+		const beside = toolOutput(compiler, ["build", "app.ms", "--colors=off", `--passL=${stage}/${file}`, "--passL=-Wl,-rpath,$ORIGIN", `--output=${stage}/user`], dir);
+		record("an executable with an $ORIGIN rpath beside the installed library runs", "1", exists(`${stage}/user`) ? withoutEnvironment(`${stage}/user`, dir) : beside);
+	}
+
+	const again = dynamicBuild(dir, "build", [], "app");
+	record("a no-change build reuses the library and the executable", "true|true", `${reusedNodes(again).includes("dyn")}|${reusedNodes(again).includes("app")}`);
+	put(`${dir}/dyn.ms`, '@exportName("dynOne")\nexport function dynOne(): int32 { return 2; }\n');
+	const edited = dynamicBuild(dir, "build", [], "app");
+	record("an edit of the library's source builds the library and the executable that links it again",
+		"false|false|2", `${reusedNodes(edited).includes("dyn")}|${reusedNodes(edited).includes("app")}|${withoutEnvironment(`${out}/app`, dir)}`);
+	const archived = dynamicBuild(dir, "build", ["-Dshared=false"], "dyn");
+	record("switching linkage builds the library node again, as an archive",
+		"false|true", `${reusedNodes(archived).includes("dyn")}|${toolOutput("file", [`${out}/dyn`], dir).includes("archive")}`);
+
+	const prebuilt = `${dir}/pre/libpre${suffix}`;
+	toolOutput(compiler, ["build", "dyn.ms", "--colors=off", "--app=lib", `--output=${prebuilt}`, `--passL=-Wl,-${mac ? "install_name,@rpath/libpre.dylib" : "soname,libpre.so"}`], dir);
+	const prePlan = planOf(dynamicBuild(dir, "build", ["--dry-run"], "appPre"), `${out}/appPre`);
+	dynamicBuild(dir, "build", [`--prefix=${stage}`], "instPre");
+	const preBuilt = dynamicBuild(dir, "build", [], "appPre");
+	record("a dynamic library made from a prebuilt file is linked by path with an rpath and installed under its basename",
+		"true|true|true|2", `${prePlan.includes(`--passL=${prebuilt}`)}|${prePlan.includes(`--passL=-Wl,-rpath,${dir}/pre`)}|${exists(`${stage}/libpre${suffix}`)}|${exists(`${out}/appPre`) ? withoutEnvironment(`${out}/appPre`, dir) : preBuilt}`);
+
+	moduleInitChecks(dir, suffix);
+	if (mac) return;
+	dynamicBuild(dir, "build", [], "app");
+	const moved = `${dir}/moved`;
+	ensureDir(moved);
+	copyFile(`${out}/${file}`, `${moved}/${file}`);
+	removeAll(`${out}/${file}`);
+	const lost = withoutEnvironment(`${out}/app`, dir);
+	const found = toolOutput("env", [`LD_LIBRARY_PATH=${moved}`, `${out}/app`], dir);
+	copyFile(`${moved}/${file}`, `${out}/${file}`);
+	record("with a soname and an rpath the executable fails once the library file is moved and runs again under LD_LIBRARY_PATH",
+		"true|2", `${lost.includes("cannot open shared object file")}|${found}`);
+}
+
 function commandEnvironmentCache(): void {
 	const dir = withDrive(`${root}/commandEnvironment`);
 	ensureDir(dir);
@@ -465,6 +908,63 @@ function projectBindingChecks(): void {
 	].join("|"));
 }
 
+const WATCH_DRIVER = [
+	"cd \"$1\" || exit 2",
+	"\"$2\" build --colors=off -j1 \"$3\" --watch > log.txt 2>&1 &",
+	"pid=$!",
+	"trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null' EXIT",
+	"waiting() { i=0; while [ $i -lt 200 ]; do",
+	"\t[ \"$(grep -c '^watching' log.txt)\" -ge \"$1\" ] && return 0",
+	"\tkill -0 $pid 2>/dev/null || { echo \"msc exited before watching $1\"; return 1; }",
+	"\ti=$((i+1)); sleep 0.1; done; echo \"no watching line $1 in 20 s\"; return 1; }",
+	"waiting 1 || exit 0",
+	"eval \"$4\"",
+	"waiting 2 || exit 0",
+	"echo ok",
+	"",
+].join("\n");
+
+function watchedTree(name: string, files: string[]): string {
+	const dir = `${root}/watchedInputs/${name}`;
+	ensureDir(`${dir}/tree/sub`);
+	for (const f of files) put(`${dir}/${f}`, "one\n");
+	put(`${dir}/build.ms`, [
+		"import { systemCommand, path } from \"std/build\";",
+		`export const t = systemCommand(["sh", "-c", "echo x >> ${dir}/count.t"]);`,
+		"t.addFileArg(path(\"tree\"));",
+		"t.expectExitCode(0);",
+		"",
+	].join("\n"));
+	return dir;
+}
+
+function watchedEdit(dir: string, node: string, edit: string): string {
+	const driver = `${root}/watchedInputs/driver.sh`;
+	if (!exists(driver)) put(driver, WATCH_DRIVER);
+	const r = execFileCapture("sh", [driver, dir, compiler, node, edit], root);
+	return r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`;
+}
+
+function watchInputChecks(): void {
+	if (platform != "linux") return;
+	ensureDir(`${root}/watchedInputs`);
+	const added = watchedTree("added", ["tree/a.txt"]);
+	record("build --watch reruns a command with a directory argument when a file is added to the directory", "ok|2", `${watchedEdit(added, "t", "sleep 0.3; echo n > tree/new.txt")}|${lines(`${added}/count.t`)}`);
+	const deep = watchedTree("deep", ["tree/sub/a.txt"]);
+	record("build --watch reruns it when a file is added to a subdirectory of the directory", "ok|2", `${watchedEdit(deep, "t", "sleep 0.3; echo n > tree/sub/new.txt")}|${lines(`${deep}/count.t`)}`);
+	const removed = watchedTree("removed", ["tree/a.txt", "tree/b.txt"]);
+	record("build --watch reruns it when a file is removed from the directory", "ok|2", `${watchedEdit(removed, "t", "sleep 0.3; rm tree/b.txt")}|${lines(`${removed}/count.t`)}`);
+	const beside = watchedTree("beside", ["a.txt"]);
+	put(`${beside}/build.ms`, [
+		"import { systemCommand, path } from \"std/build\";",
+		`export const t = systemCommand(["sh", "-c", "echo x >> ${beside}/count.t"]);`,
+		"t.addFileInput(path(\"a.txt\"));",
+		"t.expectExitCode(0);",
+		"",
+	].join("\n"));
+	record("build --watch does not rebuild when a file is added beside the single-file input of a node", "no watching line 2 in 20 s|1", `${watchedEdit(beside, "t", "sleep 0.3; echo n > extra.txt")}|${lines(`${beside}/count.t`)}`);
+}
+
 if (argv.includes("--project-binding")) {
 	projectBindingChecks();
 	report();
@@ -489,6 +989,27 @@ if (argv.includes("--linked-library")) {
 	linkedLibraryChecks();
 	report();
 }
+if (argv.includes("--watch-inputs")) {
+	watchChecks();
+	watchInputChecks();
+	report();
+}
+if (argv.includes("--foreign-run")) {
+	foreignRunChecks();
+	report();
+}
+if (argv.includes("--headers")) {
+	headerChecks();
+	report();
+}
+if (argv.includes("--dynamic-library")) {
+	dynamicLibraryChecks();
+	report();
+}
+if (argv.includes("--fmt")) {
+	fmtChecks();
+	report();
+}
 buildCorrectness();
 if (argv.includes("--build-correctness")) report();
 projectBindingChecks();
@@ -496,6 +1017,10 @@ commandEnvironmentCache();
 cSourceChecks();
 systemLibraryChecks();
 linkedLibraryChecks();
+headerChecks();
+dynamicLibraryChecks();
+fmtChecks();
+foreignRunChecks();
 
 ensureDir(`${root}/lib`);
 put(`${root}/lib/index.ms`, "export function hello(): string { return \"hi\"; }\n");
@@ -1280,24 +1805,11 @@ if (platform == "linux") {
 	record("msc build with one allowed cpu and -j2 runs two independent commands at once", "overlapped", onOneCpu(["build", "--colors=off", "-j2", "both"]));
 }
 
-if (platform == "linux") {
+function watchChecks(): void {
+	if (platform != "linux") return;
 	const watched = `${root}/watched`;
 	ensureDir(watched);
-	put(`${watched}/driver.sh`, [
-		"cd \"$1\" || exit 2",
-		"\"$2\" build --colors=off -j1 \"$3\" --watch > log.txt 2>&1 &",
-		"pid=$!",
-		"trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null' EXIT",
-		"waiting() { i=0; while [ $i -lt 200 ]; do",
-		"\t[ \"$(grep -c '^watching' log.txt)\" -ge \"$1\" ] && return 0",
-		"\tkill -0 $pid 2>/dev/null || { echo \"msc exited before watching $1\"; return 1; }",
-		"\ti=$((i+1)); sleep 0.1; done; echo \"no watching line $1 in 20 s\"; return 1; }",
-		"waiting 1 || exit 0",
-		"eval \"$4\"",
-		"waiting 2 || exit 0",
-		"echo ok",
-		"",
-	].join("\n"));
+	put(`${watched}/driver.sh`, WATCH_DRIVER);
 	const watching = (dir: string, node: string, edit: string): string => {
 		const r = execFileCapture("sh", [`${watched}/driver.sh`, dir, compiler, node, edit], watched);
 		return r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`;
@@ -1343,6 +1855,9 @@ if (platform == "linux") {
 	record("build --watch keeps watching after a failed node and rebuilds it when its input is fixed", "ok", watching(repaired, "check", "sleep 0.3; echo good > in.txt"));
 	record("the failed node's summary line is followed by the fixed one", "Build Summary: 0/1 steps succeeded (1 failed)|Build Summary: 1/1 steps succeeded", logLines(repaired, "Build Summary"));
 }
+
+watchChecks();
+watchInputChecks();
 
 const configured = `${root}/configured`;
 const nonceRun = execFileCapture("date", ["+%s%N"], root);

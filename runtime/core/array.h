@@ -3,7 +3,8 @@
  *
  * Type-erased allocation core, with typed wrappers for:
  *   msNumberArray (double[]), msStringArray (msString[]), msRefArray (void*[])
- * Growth: <=0 -> 4, <=32K -> x2, else -> x3/2
+ *
+ * The routines behind these declarations are std/core/array/*.cms.
  */
 
 #ifndef MS_ARRAY_H
@@ -77,15 +78,6 @@ typedef struct {
 #define MS_EMPTY_STRING_ARRAY ((msStringArray){0, NULL})
 #define MS_EMPTY_REF_ARRAY    ((msRefArray){0, NULL})
 
-/* ===== Capacity Growth ===== */
-
-static inline int64_t msArrayResizeCap(int64_t old) {
-	if (old <= 0) return 4;
-	if (old <= 32767) return old * 2;
-	int64_t grown = old + old / 2;
-	return grown < MS_LEN_MAX ? grown : MS_LEN_MAX;
-}
-
 /* ===== Type-Erased Core ===== */
 
 /* Allocate payload: header(cap) + cap*elemSize, zero-filled */
@@ -125,12 +117,10 @@ void* msArrayPayloadDupAligned(const void* src, int64_t len, int64_t elemSize, i
 void* msArrayReserve(int64_t len, void* p, int64_t cap, int64_t elemSize);
 void* msArrayFitCap(int64_t len, void* p, int64_t elemSize);
 
-void msArrayRotateBytes(char* data, int64_t lo, int64_t mid, int64_t hi, int64_t elemSize);
+void msArrayRotateBytes(uint8_t* data, int64_t lo, int64_t mid, int64_t hi, int64_t elemSize);
 
 /* ===== Number Array ===== */
 
-msNumberArray msNumberArrayNew(int64_t cap);
-msNumberArray msNumberArrayFrom(int64_t count, ...);
 void msNumberArrayDestroy(msNumberArray* arr);
 void msNumberArrayPush(msNumberArray* arr, double value);
 double msNumberArrayPop(msNumberArray* arr);
@@ -145,8 +135,6 @@ void msNumberArraySort(msNumberArray* arr);
 void msNumberArrayFill(msNumberArray* arr, double value);
 int64_t msNumberArrayCount(msNumberArray* arr, double value);
 msString msNumberArrayJoin(msNumberArray* arr, msString sep);
-void msNumberArrayShrink(msNumberArray* arr, int64_t newLen);
-void msNumberArrayGrow(msNumberArray* arr, int64_t newLen, double value);
 void msNumberArraySetLen(msNumberArray* arr, int64_t newLen);
 int64_t msNumberArrayCapacity(msNumberArray* arr);
 
@@ -168,8 +156,6 @@ void msStringArraySort(msStringArray* arr);
 void msStringArrayFill(msStringArray* arr, msString value);
 int64_t msStringArrayCount(msStringArray* arr, msString value);
 msString msStringArrayJoin(msStringArray* arr, msString sep);
-void msStringArrayShrink(msStringArray* arr, int64_t newLen);
-void msStringArrayGrow(msStringArray* arr, int64_t newLen, msString value);
 void msStringArraySetLen(msStringArray* arr, int64_t newLen);
 int64_t msStringArrayCapacity(msStringArray* arr);
 
@@ -178,20 +164,16 @@ int64_t msStringArrayCapacity(msStringArray* arr);
 void msRefArrayDestroy(msRefArray* arr);
 bool msRefArrayDropEdgesOf(void* owner, msRefArray* arr);
 bool msAcyclicRefArrayDropEdgesOf(void* owner, msRefArray* arr);
-void msRefArrayShrink(msRefArray* arr, int64_t newLen);
-void msRefArrayGrow(msRefArray* arr, int64_t newLen, void* value);
 void msRefArraySetLen(msRefArray* arr, int64_t newLen);
 void msRefArraySplice(msRefArray* arr, int64_t start, int64_t deleteCount);
 void msRefArraySplice3(msRefArray* arr, int64_t start, int64_t deleteCount, void* item);
 void msAtomicRefArrayDestroy(msRefArray* arr);
-void msAtomicRefArrayShrink(msRefArray* arr, int64_t newLen);
 void msAtomicRefArraySetLen(msRefArray* arr, int64_t newLen);
 void msAtomicRefArraySplice(msRefArray* arr, int64_t start, int64_t deleteCount);
 void msAtomicRefArraySplice3(msRefArray* arr, int64_t start, int64_t deleteCount, void* item);
 void msAcyclicRefArrayDestroy(msRefArray* arr);
 void msUnownedRefArrayDestroy(msRefArray* arr);
 void msUnownedRefArraySetLen(msRefArray* arr, int64_t newLen);
-void msAcyclicRefArrayShrink(msRefArray* arr, int64_t newLen);
 void msAcyclicRefArraySetLen(msRefArray* arr, int64_t newLen);
 void msAcyclicRefArraySplice3(msRefArray* arr, int64_t start, int64_t deleteCount, void* item);
 void msRoRefArrayDestroy(msRefArray* arr);
@@ -352,7 +334,7 @@ void msUint8ArraySplice3(msUint8Array* arr, int64_t start, int64_t deleteCount, 
 	int64_t _rlo = (lo), _rmid = (mid), _rhi = (hi); \
 	if (_rlo < 0 || _rmid < _rlo || _rhi < _rmid || _rhi > (arr_ptr)->len) msRaiseIndexError(_rhi, (arr_ptr)->len); \
 	if (_rlo < _rmid && _rmid < _rhi) \
-		msArrayRotateBytes((char*)(arr_ptr)->p->data, _rlo, _rmid, _rhi, sizeof((arr_ptr)->p->data[0])); \
+		msArrayRotateBytes((uint8_t*)(arr_ptr)->p->data, _rlo, _rmid, _rhi, sizeof((arr_ptr)->p->data[0])); \
 } while(0)
 
 #define msGenericArraySwap(arr_ptr, i, j) do { \

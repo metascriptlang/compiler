@@ -787,6 +787,8 @@ export function cliCompileFlags(opts: CliOptions): string {
 	flags = appendFlag(flags, "-fdata-sections");
 	flags = appendFlag(flags, "-ffunction-sections");
 	if (!opts.isHcr && (opts.appMode == "lib" || opts.appMode == "staticlib")) flags = appendFlag(flags, LIBRARY_HIDES_INTERNALS);
+	if (!opts.isHcr && opts.appMode == "lib") flags = appendFlag(flags, "-DMS_LIB_SELF_INIT");
+	if (opts.mainPrefix != "") flags = appendFlag(flags, `-DMS_MAIN_PREFIX=${opts.mainPrefix}`);
 	flags = appendFlag(flags, stripUnwindFlags(opts));
 	// LTO strategy — emitted into the compile flags, which also flow to the link
 	// command (allLink = cliLinkFlags(allFlags)); thin bitcode + -flto=thin at
@@ -2527,8 +2529,9 @@ test "trim mode maps the project root before the support and package roots, whic
 
 test "a debug object key names the compile directory as the build's prefix maps map it" {
 	const dir = cwd();
-	const parent = dir.slice(0, dir.lastIndexOf("/"));
-	const leaf = dir.slice(dir.lastIndexOf("/"), dir.length);
+	const cut = Math.max(dir.lastIndexOf("/"), dir.lastIndexOf("\\"));
+	const parent = dir.slice(0, cut);
+	const leaf = dir.slice(cut, dir.length);
 	assert compileDirKey(["-O0", "-g"], []) == ` | compile-dir ${dir}`;
 	assert compileDirKey(["-gdwarf-4"], ["-O0"]) == ` | compile-dir ${dir}`;
 	assert compileDirKey(["-O2"], []) == "";

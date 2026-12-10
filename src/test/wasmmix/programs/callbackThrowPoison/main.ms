@@ -1,3 +1,5 @@
+// @modes: dev, release
+// the trap oracle is a Vec bounds check, which danger removes
 // @stdout: 3
 // @foreign-stdout: original error: true
 // @foreign-stdout: after: ok 3

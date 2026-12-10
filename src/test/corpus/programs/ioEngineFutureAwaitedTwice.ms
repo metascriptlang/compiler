@@ -11,7 +11,7 @@
 
 import { argv } from "std/process";
 import { writeFile, removeAll, ensureDir, basename, dirname } from "std/fs";
-import { watch, nextChanges, msIoRunOnce, FsWatch } from "std/fs/watch";
+import { watch, nextChanges, closeWatch, msIoRunOnce, FsWatch } from "std/fs/watch";
 import { createSocket, bind, listen, accept, connect, send, close } from "std/net";
 
 @include("runtime/io/engine.h");
@@ -70,10 +70,13 @@ readChanges(batchWatch);
 pumpUntil((): boolean => batchEnded.length == 3, batchDir);
 const laterLine = `next batch after both: ended ${batchEnded[2]} names ${batchNamed[2]}`;
 
-const listener = createSocket();
+let listener = createSocket();
 let port = 41000;
-while (bind(listener, "127.0.0.1", port) < 0) port += 1;
-listen(listener, 4);
+while (bind(listener, "127.0.0.1", port) < 0 || listen(listener, 4) < 0) {
+	close(listener);
+	listener = createSocket();
+	port += 1;
+}
 const client = createSocket();
 connect(client, "127.0.0.1", port);
 const served = accept(listener);
@@ -92,5 +95,7 @@ const recvLine = `recv future awaited twice: same ${recvSeen[0] == recvSeen[1]} 
 close(client);
 close(served);
 close(listener);
+closeWatch(rawWatch);
+closeWatch(batchWatch);
 removeAll(root);
 console.log(`${rawLine}|${twiceLine}|${laterLine}|${recvLine}`);

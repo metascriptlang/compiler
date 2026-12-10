@@ -156,7 +156,7 @@ export function main(): int32 {
 		"dump-tokens" => { requireFile(opts); cmdDumpTokens(opts.inputFile); },
 		"dump-ast" => { requireFile(opts); cmdDumpAst(opts.inputFile); },
 		"pipeline" => { requireFile(opts); cmdPipeline(opts.inputFile); },
-		"fmt" => { requireFile(opts); cmdFmt(opts.inputFile, opts, cfg.fmt); },
+		"fmt" => { requireFile(opts); cmdFmt([opts.inputFile].concat(opts.extraArgs), opts, cfg.fmt); },
 		"run" => {
 			if (cfg.graph && namesGraphNode(opts.inputFile)) process.exit(cmdBuildGraph(`${projectRoot}/build.ms`, projectRoot, opts, opts.inputFile, true));
 			// argv path overrides build.ms root; fallback to build.ms when no argv

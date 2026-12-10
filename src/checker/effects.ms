@@ -3,7 +3,7 @@
 
 import { stdModuleName } from "../module/tiers";
 import { stmtsOf, membersOf } from "./unitsInCheck";
-import { ActorDeclData, ArrayAccessData, ArrayLiteralData, ArrayPatternData, ArrowFunctionData, AwaitExprData, BinaryExprData, CallExprData, ConditionalExprData, HiddenDerefData, HiddenStdConvData, ConstructorDeclData, DecoratedDeclData, DestructuringDeclData, ExportDeclData, ForOfStmtData, FunctionDeclData, FunctionExprData, IdentifierData, MatchCaseData, MatchExprData, MemberExprData, MethodDeclData, MoveExprData, NewExprData, Node, NodeFlag, NodeKind, NumberLiteralData, ObjectLiteralData, ObjectPatternData, ObjectPatternPropData, PropertyDeclData, ReturnStmtData, SpreadExprData, Symbol, SymbolKind, Type, TryCatchStmtData, TryExprData, TypeAssertionData, TypeKind, UpdateExprData, VariableDeclData, BuiltinKind } from "../ast/node";
+import { ActorDeclData, ArrayAccessData, CallingConvention, ArrayLiteralData, ArrayPatternData, ArrowFunctionData, AwaitExprData, BinaryExprData, CallExprData, ConditionalExprData, HiddenDerefData, HiddenStdConvData, ConstructorDeclData, DecoratedDeclData, DestructuringDeclData, ExportDeclData, ForOfStmtData, FunctionDeclData, FunctionExprData, IdentifierData, MatchCaseData, MatchExprData, MemberExprData, MethodDeclData, MoveExprData, NewExprData, Node, NodeFlag, NodeKind, NumberLiteralData, ObjectLiteralData, ObjectPatternData, ObjectPatternPropData, PropertyDeclData, ReturnStmtData, SpreadExprData, Symbol, SymbolKind, Type, TryCatchStmtData, TryExprData, TypeAssertionData, TypeKind, UpdateExprData, VariableDeclData, BuiltinKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { CheckerContext, DispatchRegistry, DispMethodEntry, ExtensionRegistry, LIFECYCLE_HOOK_NAMES, addError, hasErrors, isGenericFn, dispatchEntryFor, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, nominalTypeSym } from "./context";
 import { isAsyncFunctionNode, isSpawnCall } from "./freestanding";
@@ -1649,7 +1649,16 @@ function useEffect(dispatchRegistry: DispatchRegistry, node: Node, e: Effect): E
 }
 
 function isStdNativeMethod(call: Node, sym: Symbol): boolean {
-	return receiverOf(call) != null && stdModuleName(sym.modulePath) != "";
+	return receiverOf(call) != null && stdModuleName(sym.modulePath) != "" && !takesClosure(sym);
+}
+
+function takesClosure(sym: Symbol): boolean {
+	const t = sym.symbolType;
+	return t == null || t.kind != TypeKind.Function || t.typeChildren.some((p: Type): boolean => isClosure(functionSlotOf(p)));
+}
+
+function isClosure(t: Type | null): boolean {
+	return t != null && t.kind == TypeKind.Function && t.callConv == CallingConvention.CcClosure;
 }
 
 function isLentValueView(slot: Type): boolean {
@@ -1659,7 +1668,7 @@ function isLentValueView(slot: Type): boolean {
 function externSignatureHoldsPointer(sym: Symbol): boolean {
 	const t = sym.symbolType;
 	if (t == null || t.kind != TypeKind.Function) return true;
-	return holdsPointerByValue(t.typeReturn, 0) || t.typeChildren.some((p: Type): boolean => holdsPointerByValue(p, 0) && !isLentValueView(p));
+	return holdsPointerByValue(t.typeReturn, 0, true) || t.typeChildren.some((p: Type): boolean => holdsPointerByValue(p, 0, true) && !isLentValueView(p));
 }
 
 export function moduleSourceOf(dispatchRegistry: DispatchRegistry, node: Node | null): EffectCause | null {
@@ -2090,13 +2099,14 @@ function readerKeepsThroughElement(element: Type | null): boolean {
 	return holdsPointerByValue(element, 1);
 }
 
-function holdsPointerByValue(t: Type | null, depth: int32): boolean {
+function holdsPointerByValue(t: Type | null, depth: int32, closureHoldsEnv: boolean = false): boolean {
 	if (t == null || depth > 8) return true;
 	if (isPrimitiveKind(t.kind)) return false;
 	return match (t.kind) {
-		TypeKind.String | TypeKind.BigInt | TypeKind.Function => false,
-		TypeKind.Struct | TypeKind.Tuple | TypeKind.Union => t.typeChildren.some((c: Type): boolean => holdsPointerByValue(c, depth + 1)),
-		TypeKind.SizedArray => holdsPointerByValue(t.typeReturn, depth + 1),
+		TypeKind.String | TypeKind.BigInt => false,
+		TypeKind.Function => closureHoldsEnv && isClosure(t),
+		TypeKind.Struct | TypeKind.Tuple | TypeKind.Union => t.typeChildren.some((c: Type): boolean => holdsPointerByValue(c, depth + 1, closureHoldsEnv)),
+		TypeKind.SizedArray => holdsPointerByValue(t.typeReturn, depth + 1, closureHoldsEnv),
 		_ => true,
 	};
 }

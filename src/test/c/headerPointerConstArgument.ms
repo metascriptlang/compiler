@@ -12,6 +12,7 @@ const COUNTER = "typedef struct { int hits; double total; } Tally;\n"
 function compileC(main: string): string {
 	const t = createDefineTable();
 	applyDefineSwitch(t, "-d:c");
+	applyDefineSwitch(t, "-d:cpu=amd64");
 	applyDefineSwitch(t, "-d:backend=c");
 	setParserDefines(t);
 	const entries: MapEntry[] = [{ entryPath: HEADER, entrySource: COUNTER }, { entryPath: MAIN, entrySource: main }];

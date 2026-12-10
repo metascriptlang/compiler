@@ -1,0 +1,223 @@
+@include("runtime/hcr.h");
+import { platform, pid } from "../process";
+import { changeStamp } from "../fs";
+
+extern function msStringFromCStr(s: cstring): string;
+extern function hcrIsNull(value: Ptr<void>): int32 from "msHcrImageIsNull";
+
+let failureText = "";
+
+export function imageFailure(): string {
+	return failureText;
+}
+
+export function imageExt(): string {
+	return platform == "windows" ? ".dll" : platform == "darwin" ? ".dylib" : ".so";
+}
+
+export function processId(): uint32 {
+	return pid as uint32;
+}
+
+export function copyImage(from: string, to: string): boolean {
+	return copyKernel(from, to);
+}
+
+export function makeDir(path: string): boolean {
+	return makeKernel(path);
+}
+
+when (windows) {
+	@include("windows.h");
+
+	extern type Dword: uint32 from "DWORD";
+	extern const LOAD_WITH_ALTERED_SEARCH_PATH: uint32;
+	extern const MAX_PATH: uint32;
+	extern const SYNCHRONIZE: uint32;
+	extern const WAIT_TIMEOUT: uint32;
+	extern const ERROR_INVALID_PARAMETER: uint32;
+	extern function GetLastError(): Dword;
+	extern function GetFullPathNameA(path: cstring, size: Dword, at: Ptr<uint8>, part: Ptr<void> | null): Dword;
+	extern function LoadLibraryExA(path: cstring, file: Ptr<void> | null, flags: uint32): Ptr<void>;
+	extern function GetProcAddress(handle: Ptr<void>, name: cstring): Ptr<void>;
+	extern function FreeLibrary(handle: Ptr<void>): int32;
+	extern function OpenProcess(access: uint32, inherit: int32, id: uint32): Ptr<void> | null;
+	extern function WaitForSingleObject(handle: Ptr<void>, ms: uint32): uint32;
+	extern function CloseHandle(handle: Ptr<void>): int32;
+	extern function hcrNull(): Ptr<void> from "msHcrImageNull";
+
+	extern function CopyFileA(from: cstring, to: cstring, failIfExists: int32): int32;
+	extern function CreateDirectoryA(path: cstring, security: Ptr<void> | null): int32;
+	extern const ERROR_ALREADY_EXISTS: uint32;
+
+	function copyKernel(from: string, to: string): boolean {
+		if (CopyFileA(from as cstring, to as cstring, 0) != 0) return true;
+		failureText = `error ${GetLastError() as uint32}`;
+		return false;
+	}
+
+	function makeKernel(path: string): boolean {
+		if (CreateDirectoryA(path as cstring, null) != 0 || (GetLastError() as uint32) == ERROR_ALREADY_EXISTS) return true;
+		failureText = `error ${GetLastError() as uint32}`;
+		return false;
+	}
+
+	export function fileStamp(path: string): uint64 {
+		const stamp = changeStamp(path);
+		if (stamp == "") return 0;
+		let hash: uint64 = 14695981039346656037;
+		for (let i: int32 = 0; i < stamp.byteLength; i += 1) hash = (hash ^ (stamp.byteAt(i) as uint64)) * 1099511628211;
+		return hash | 1;
+	}
+
+	export function imageOpen(path: string): Ptr<void> {
+		let full: uint8[260] = [];
+		const length = GetFullPathNameA(path as cstring, MAX_PATH, (full as Span<uint8>) as Ptr<uint8>, null) as uint32;
+		if (length == 0 || length >= MAX_PATH) {
+			failureText = `error ${GetLastError() as uint32}`;
+			return hcrNull();
+		}
+		const handle = LoadLibraryExA(((full as Span<uint8>) as Ptr<uint8>) as cstring, null, LOAD_WITH_ALTERED_SEARCH_PATH);
+		if (hcrIsNull(handle) != 0) failureText = `error ${GetLastError() as uint32}`;
+		return handle;
+	}
+
+	export function imageSymbol(handle: Ptr<void>, name: string): Ptr<void> {
+		return GetProcAddress(handle, name as cstring);
+	}
+
+	export function imageClose(handle: Ptr<void>): int32 {
+		return FreeLibrary(handle) != 0 ? 1 : 0;
+	}
+
+	export function processAlive(id: uint32): boolean {
+		const handle = OpenProcess(SYNCHRONIZE, 0, id);
+		if (handle == null) return (GetLastError() as uint32) != ERROR_INVALID_PARAMETER;
+		const waited = WaitForSingleObject(handle, 0);
+		CloseHandle(handle);
+		return waited == WAIT_TIMEOUT;
+	}
+} else {
+	@include("dlfcn.h");
+	@include("errno.h");
+	@include("signal.h");
+
+	extern const RTLD_NOW: int32;
+	extern const RTLD_LOCAL: int32;
+	extern const EPERM: int32;
+	@threadLocal extern let errno: int32;
+	extern function dlopen(path: cstring, mode: int32): Ptr<void>;
+	extern function dlsym(handle: Ptr<void>, name: cstring): Ptr<void>;
+	extern function dlclose(handle: Ptr<void>): int32;
+	extern function dlerror(): Ptr<void>;
+	extern function kill(id: int32, signal: int32): int32;
+	@include("unistd.h");
+	@include("fcntl.h");
+	@include("string.h");
+	@include("sys/stat.h");
+	extern function open(path: cstring, flags: int32, mode: int32): int32;
+	extern function read(fd: int32, at: Ptr<uint8>, size: uint64): int64;
+	extern function write(fd: int32, at: Ptr<uint8>, size: uint64): int64;
+	extern function close(fd: int32): int32;
+	extern function mkdir(path: cstring, mode: int32): int32;
+	extern function strerror(code: int32): cstring;
+	extern const O_RDONLY: int32;
+	extern const O_WRONLY: int32;
+	extern const O_CREAT: int32;
+	extern const O_TRUNC: int32;
+	extern const O_CLOEXEC: int32;
+	extern const EEXIST: int32;
+
+	extern struct Timespec from "struct timespec" { tv_sec: int64; tv_nsec: int64; }
+	when (macos || ios) {
+		extern struct Stat from "struct stat" {
+			st_dev: uint64; st_ino: uint64; st_size: int64;
+			st_mtimespec: Timespec; st_ctimespec: Timespec;
+		}
+		function mtimeOf(st: Stat): Timespec { return st.st_mtimespec; }
+		function ctimeOf(st: Stat): Timespec { return st.st_ctimespec; }
+	} else {
+		extern struct Stat from "struct stat" {
+			st_dev: uint64; st_ino: uint64; st_size: int64;
+			st_mtim: Timespec; st_ctim: Timespec;
+		}
+		function mtimeOf(st: Stat): Timespec { return st.st_mtim; }
+		function ctimeOf(st: Stat): Timespec { return st.st_ctim; }
+	}
+	extern function stat(path: cstring, ref buf: Stat): int32;
+
+	function mixStamp(hash: uint64, value: uint64): uint64 {
+		return (hash ^ value) * 1099511628211;
+	}
+
+	export function fileStamp(path: string): uint64 {
+		let st: Stat = {};
+		if (stat(path as cstring, st) != 0) return 0;
+		const modified = mtimeOf(st);
+		const changed = ctimeOf(st);
+		let hash: uint64 = 14695981039346656037;
+		hash = mixStamp(hash, st.st_dev);
+		hash = mixStamp(hash, st.st_ino);
+		hash = mixStamp(hash, st.st_size as uint64);
+		hash = mixStamp(hash, modified.tv_sec as uint64);
+		hash = mixStamp(hash, modified.tv_nsec as uint64);
+		hash = mixStamp(hash, changed.tv_sec as uint64);
+		hash = mixStamp(hash, changed.tv_nsec as uint64);
+		return hash | 1;
+	}
+
+	function recordErrno(what: string, path: string): void {
+		failureText = `${what} ${path}: ${msStringFromCStr(strerror(errno))}`;
+	}
+
+	function copyKernel(from: string, to: string): boolean {
+		const input = open(from as cstring, O_RDONLY | O_CLOEXEC, 0);
+		if (input < 0) { recordErrno("cannot open", from); return false; }
+		const output = open(to as cstring, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 493);
+		if (output < 0) { recordErrno("cannot create", to); close(input); return false; }
+		@noInit let buffer: uint8[65536];
+		const at = (buffer as Span<uint8>) as Ptr<uint8>;
+		while (true) {
+			const got = read(input, at, 65536);
+			if (got == 0) break;
+			if (got < 0) { recordErrno("cannot read", from); close(input); close(output); return false; }
+			let done: int64 = 0;
+			while (done < got) {
+				const wrote = write(output, at[done as int32..got as int32] as Ptr<uint8>, (got - done) as uint64);
+				if (wrote < 0) { recordErrno("cannot write", to); close(input); close(output); return false; }
+				done += wrote;
+			}
+		}
+		close(input);
+		if (close(output) != 0) { recordErrno("cannot write", to); return false; }
+		return true;
+	}
+
+	function makeKernel(path: string): boolean {
+		if (mkdir(path as cstring, 493) == 0 || errno == EEXIST) return true;
+		recordErrno("cannot create", path);
+		return false;
+	}
+
+	export function imageOpen(path: string): Ptr<void> {
+		const handle = dlopen(path as cstring, RTLD_NOW | RTLD_LOCAL);
+		if (hcrIsNull(handle) != 0) {
+			const reason = dlerror();
+			failureText = hcrIsNull(reason) != 0 ? "dlopen failed" : msStringFromCStr(reason as cstring);
+		}
+		return handle;
+	}
+
+	export function imageSymbol(handle: Ptr<void>, name: string): Ptr<void> {
+		return dlsym(handle, name as cstring);
+	}
+
+	export function imageClose(handle: Ptr<void>): int32 {
+		return dlclose(handle) == 0 ? 1 : 0;
+	}
+
+	export function processAlive(id: uint32): boolean {
+		if (id == 0 || id > 0x7fffffff) return false;
+		return kill(id as int32, 0) == 0 || errno == EPERM;
+	}
+}

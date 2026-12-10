@@ -1495,7 +1495,7 @@ function runDirectivePaths(): void {
 	need(build(bare, "user-bare-compile") == 0, "user bare @compile build");
 	record("a user module's bare @compile path still resolves in its project", "71", value(bare));
 
-	supportTreeOverDecoy("std @compile", "runtime/core/string.c", "console.log(\"ab\".includes(\"b\"));\n", "true");
+	supportTreeOverDecoy("std @compile", "runtime/core/system.c", "console.log(\"ab\".includes(\"b\"));\n", "true");
 	supportTreeOverDecoy("platform runtime list", "runtime/promise/awaitGroup.c", "console.log(\"ab\".includes(\"b\"));\n", "true");
 	supportTreeOverDecoy("std @passC -I", "vendor/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/bignum.h", "console.log((12345678901234567890n * 3n).toString());\n", "37037036703703703670");
 }

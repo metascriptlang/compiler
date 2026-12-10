@@ -127,6 +127,14 @@ function exactCheckName(fnName: string): string {
 	};
 }
 
+// One helper per source kind, as the reference has chckRangeF, chckRange64 and chckRangeU: the dest names the
+// float source's helper, and a signed or unsigned-64 source takes the Int or Uint spelling of the same dest. The
+// Raiser keeps the names its host bridges carry.
+function sourceKindedCheck(ctx: TransformContext, fnName: string, src: Type | null): string {
+	if (ctx.raiserBackend || isInt64Check(fnName) || exactCheckName(fnName) == "" || isFloatSource(src)) return fnName;
+	return (isUint64Source(src) ? "msCheckRangeUint" : "msCheckRangeInt") + fnName.slice("msCheckRange".length);
+}
+
 export function injectRaiserRangeChecks(program: Node, ctx: TransformContext): Node {
 	walkNode(program, (n: Node): Node => {
 		const conv = n.kind == NodeKind.ArrayAccess && ctx.rangeChecks ? indexConvOf(n) : null;
@@ -304,7 +312,7 @@ function checkedConv(
 		return exact;
 	}
 	if (twin != null && dest.kind != TypeKind.Enum && exactCheckName(fnName) != "") return makeRangeCheckFor(exactCheckName(fnName), makeIdentResolved(twin, node.location), dest, node.location);
-	const call = makeRangeCheckFor(fnName, expr, dest, node.location);
+	const call = makeRangeCheckFor(sourceKindedCheck(ctx, fnName, src), expr, dest, node.location);
 	if (isInt64Check(fnName)) call.nodeType = dest;
 	return call;
 }
@@ -313,7 +321,7 @@ function checkedEnumSource(ctx: TransformContext, expr: Node, dest: Type, untype
 	const fnName = rangeCheckHelper(expr.nodeType, dest, ctx.rangeChecks);
 	if (fnName == "") return expr;
 	const fromU64 = untypedBridge && isUint64Source(expr.nodeType);
-	const call = makeRangeCheckFor(fromU64 ? "msCheckRangeI32FromU64" : fnName, expr, dest, expr.location);
+	const call = makeRangeCheckFor(fromU64 ? "msCheckRangeI32FromU64" : sourceKindedCheck(ctx, fnName, expr.nodeType), expr, dest, expr.location);
 	call.nodeType = createPrimitive(TypeKind.Int32);
 	return call;
 }
@@ -443,15 +451,15 @@ test "an integer converted to an unsigned type wraps unchecked" {
 }
 
 test "an integer or a float converted to char is range checked, as an unsigned byte that stops" {
-	assert rangeHelperOf("function f(v: int32): void { const r = v as char; }") == "msCheckRangeU8";
-	assert rangeHelperOf("function f(v: uint16): void { const r = v as char; }") == "msCheckRangeU8";
-	assert rangeHelperOf("function f(v: int8): void { const r = v as char; }") == "msCheckRangeU8";
+	assert rangeHelperOf("function f(v: int32): void { const r = v as char; }") == "msCheckRangeIntU8";
+	assert rangeHelperOf("function f(v: uint16): void { const r = v as char; }") == "msCheckRangeIntU8";
+	assert rangeHelperOf("function f(v: int8): void { const r = v as char; }") == "msCheckRangeIntU8";
 	assert rangeHelperOf(castOf("char")) == "msCheckRangeU8";
 	assert castExprKind("function f(v: uint8): void { const r = v as char; }") == NodeKind.TypeAssertion;
 }
 
 test "a char converted to a signed type is checked only where the type cannot hold 255" {
-	assert rangeHelperOf("function f(v: char): void { const r = v as int8; }") == "msCheckRangeI8";
+	assert rangeHelperOf("function f(v: char): void { const r = v as int8; }") == "msCheckRangeIntI8";
 	assert castExprKind("function f(v: char): void { const r = v as int16; }") == NodeKind.TypeAssertion;
 	assert castExprKind("function f(v: char): void { const r = v as int32; }") == NodeKind.TypeAssertion;
 	assert castExprKind("function f(v: char): void { const r = v as uint8; }") == NodeKind.TypeAssertion;

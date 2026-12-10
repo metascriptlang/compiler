@@ -1,0 +1,418 @@
+when (!manual && !solana) {
+	import {
+		IntPtr, TypeInfo, Cell, CellSeq, GcEnv, RefHeader, msHeader, msMemFree, msMemAlloc, msCellSeqPushCell, msTypeTraceVisit,
+		MS_RC_SHIFT, MS_RC_INCREMENT, MS_RC_MASK, MS_UNOWNED_MASK, MS_COLOR_MASK, MS_COLLECTING, MS_COL_BLACK, MS_COL_GRAY, MS_COL_WHITE,
+		MS_TYPE_FLAG_FINALIZER, MS_TYPE_FLAG_OWNED_CYCLE, MS_OWNED_CYCLE_NAMES,
+	} from "./types";
+
+	@threadLocal extern let msRoots: CellSeq;
+	@threadLocal extern let msRootsThreshold: int32;
+	@threadLocal let orcFinalizing: boolean;
+
+	extern function msCellSeqInit(s: Ptr<CellSeq>): void;
+	extern function msCellSeqFree(s: Ptr<CellSeq>): void;
+	extern function msOrcDecRefIsLast(p: Ptr<void>): boolean;
+	extern function msDestroyAndDispose(p: Ptr<void>): void;
+	extern function msRaiseDestroyKeptSelf(p: Ptr<void>): never;
+	extern function msOwnedCycleStop(ids: Ptr<uint64>, count: int32): never;
+	extern function msTypeHasFinalize(t: Readonly<Ptr<TypeInfo>>): boolean;
+	extern function msTypeFinalize(t: Readonly<Ptr<TypeInfo>>, p: Ptr<void>): void;
+	extern function msDestroyDispatch(t: Readonly<Ptr<TypeInfo>>, p: Ptr<void>): void;
+	extern function msReleaseDispatch(t: Readonly<Ptr<TypeInfo>>, p: Ptr<void>): void;
+	extern function msStatTraced(p: Ptr<void>, t: Readonly<Ptr<TypeInfo>>): void;
+	extern function msStatCollected(touched: int32): void;
+	extern function msStatCollectFreed(freed: int32): void;
+	extern function msRootGuardCollect(p: Ptr<void>): void;
+	extern function msOrcStatCollected(freed: int32): void;
+	extern function msThresholdShrunk(t: int32): int32;
+	extern function msThresholdGrown(t: int32): int32;
+
+	@inline @checks(false)
+	function colorOf(h: Ptr<RefHeader>): int64 {
+		return h[0].rc & MS_COLOR_MASK;
+	}
+
+	@inline @checks(false)
+	function setColor(h: Ptr<RefHeader>, color: int64): void {
+		h[0].rc = (h[0].rc & ~MS_COLOR_MASK) | color;
+	}
+
+	@inline @checks(false)
+	function countOf(h: Ptr<RefHeader>): int64 {
+		return h[0].rc >> MS_RC_SHIFT;
+	}
+
+	@inline @checks(false)
+	function decCount(h: Ptr<RefHeader>): void {
+		h[0].rc = h[0].rc - MS_RC_INCREMENT;
+	}
+
+	@inline @checks(false)
+	function incCount(h: Ptr<RefHeader>): void {
+		h[0].rc = h[0].rc + MS_RC_INCREMENT;
+	}
+
+	@inline @checks(false)
+	function setLastRefCount(h: Ptr<RefHeader>): void {
+		h[0].rc = h[0].rc & (MS_RC_MASK | MS_UNOWNED_MASK);
+	}
+
+	@inline @checks(false)
+	function popEntry(j: Ptr<GcEnv>): Cell {
+		const s = j[0].traceStack as Ptr<CellSeq>;
+		s[0].len = s[0].len - 1;
+		return s[0].data[s[0].len];
+	}
+
+	@inline @checks(false)
+	function slotOf(entry: Cell): Ptr<Ptr<void>> {
+		return (entry.ptr as uint64) as Ptr<Ptr<void>>;
+	}
+
+	@checks(false)
+	function markGray(j: Ptr<GcEnv>, p: Ptr<void>, type: Readonly<Ptr<TypeInfo>>): void {
+		if (p == null) return;
+		const h = msHeader(p);
+		if (colorOf(h) == MS_COL_GRAY) return;
+		setColor(h, MS_COL_GRAY);
+		j[0].touched = j[0].touched + 1;
+		if (type != null) j[0].typeFlags = (j[0].typeFlags | type[0].flags) as uint8;
+		msStatTraced(p, type);
+		j[0].rcSum = ((j[0].rcSum as int64) + countOf(h) + 1) as IntPtr;
+		msTypeTraceVisit(type, p, j);
+		while (j[0].traceStack.len > 0) {
+			const entry = popEntry(j);
+			const child = slotOf(entry)[0];
+			if (child == null) continue;
+			msRootGuardCollect(child);
+			const ch = msHeader(child);
+			decCount(ch);
+			j[0].edges = ((j[0].edges as int64) + 1) as IntPtr;
+			if (colorOf(ch) != MS_COL_GRAY) {
+				setColor(ch, MS_COL_GRAY);
+				j[0].touched = j[0].touched + 1;
+				if (entry.type != null) j[0].typeFlags = (j[0].typeFlags | entry.type[0].flags) as uint8;
+				msStatTraced(child, entry.type);
+				j[0].rcSum = ((j[0].rcSum as int64) + countOf(ch) + 2) as IntPtr;
+				msTypeTraceVisit(entry.type, child, j);
+			}
+		}
+	}
+
+	@checks(false)
+	function scanBlack(j: Ptr<GcEnv>, p: Ptr<void>, type: Readonly<Ptr<TypeInfo>>): void {
+		setColor(msHeader(p), MS_COL_BLACK);
+		const until = j[0].traceStack.len;
+		msTypeTraceVisit(type, p, j);
+		while (j[0].traceStack.len > until) {
+			const entry = popEntry(j);
+			const child = slotOf(entry)[0];
+			if (child == null) continue;
+			const ch = msHeader(child);
+			incCount(ch);
+			if (colorOf(ch) != MS_COL_BLACK) {
+				setColor(ch, MS_COL_BLACK);
+				msTypeTraceVisit(entry.type, child, j);
+			}
+		}
+	}
+
+	@checks(false)
+	function scan(j: Ptr<GcEnv>, p: Ptr<void>, type: Readonly<Ptr<TypeInfo>>): void {
+		if (p == null) return;
+		const h = msHeader(p);
+		if (colorOf(h) != MS_COL_GRAY) return;
+		if (countOf(h) >= 0) {
+			scanBlack(j, p, type);
+			return;
+		}
+		setColor(h, MS_COL_WHITE);
+		msTypeTraceVisit(type, p, j);
+		while (j[0].traceStack.len > 0) {
+			const entry = popEntry(j);
+			const child = slotOf(entry)[0];
+			if (child == null) continue;
+			const ch = msHeader(child);
+			if (colorOf(ch) == MS_COL_GRAY) {
+				if (countOf(ch) >= 0) {
+					scanBlack(j, child, entry.type);
+				} else {
+					setColor(ch, MS_COL_WHITE);
+					msTypeTraceVisit(entry.type, child, j);
+				}
+			}
+		}
+	}
+
+	@checks(false)
+	function collectColor(j: Ptr<GcEnv>, p: Ptr<void>, type: Readonly<Ptr<TypeInfo>>, col: int64, nilSlots: boolean): void {
+		if (p == null) return;
+		const h = msHeader(p);
+		if (colorOf(h) != col || h[0].rootIdx >= 0) return;
+		setColor(h, MS_COL_BLACK);
+		msCellSeqPushCell(j[0].toFree as Ptr<CellSeq>, p, type);
+		msTypeTraceVisit(type, p, j);
+		while (j[0].traceStack.len > 0) {
+			const entry = popEntry(j);
+			const slot = slotOf(entry);
+			const child = slot[0];
+			if (nilSlots) slot[0] = (0 as uint64) as Ptr<void>;
+			if (child == null) continue;
+			const ch = msHeader(child);
+			if (colorOf(ch) == col && ch[0].rootIdx < 0) {
+				setColor(ch, MS_COL_BLACK);
+				msCellSeqPushCell(j[0].toFree as Ptr<CellSeq>, child, entry.type);
+				msTypeTraceVisit(entry.type, child, j);
+			}
+		}
+	}
+
+	@checks(false)
+	function forEachEdge(j: Ptr<GcEnv>, p: Ptr<void>, type: Readonly<Ptr<TypeInfo>>, drop: boolean): void {
+		msTypeTraceVisit(type, p, j);
+		while (j[0].traceStack.len > 0) {
+			const entry = popEntry(j);
+			const slot = slotOf(entry);
+			const child = slot[0];
+			if (child == null) continue;
+			const ch = msHeader(child);
+			if (!drop) {
+				incCount(ch);
+			} else {
+				slot[0] = (0 as uint64) as Ptr<void>;
+				if ((ch[0].rc & MS_COLLECTING) != 0) {
+					decCount(ch);
+				} else if (msOrcDecRefIsLast(child)) {
+					msDestroyDispatch(ch[0].type, child);
+					msDestroyAndDispose(child);
+				}
+			}
+		}
+	}
+
+	@checks(false)
+	function finalizeCollected(j: Ptr<GcEnv>): void {
+		const set = j[0].toFree as Ptr<CellSeq>;
+		orcFinalizing = true;
+		for (let i: int32 = 0; i < set[0].len; i = i + 1) forEachEdge(j, set[0].data[i].ptr, set[0].data[i].type, false);
+		for (let i: int32 = 0; i < set[0].len; i = i + 1) {
+			const h = msHeader(set[0].data[i].ptr);
+			h[0].rc = h[0].rc | MS_COLLECTING;
+			incCount(h);
+		}
+		for (let i: int32 = 0; i < set[0].len; i = i + 1) {
+			const type = set[0].data[i].type;
+			if (msTypeHasFinalize(type)) msTypeFinalize(type, set[0].data[i].ptr);
+		}
+		for (let i: int32 = 0; i < set[0].len; i = i + 1) forEachEdge(j, set[0].data[i].ptr, set[0].data[i].type, true);
+		for (let i: int32 = 0; i < set[0].len; i = i + 1) {
+			if (countOf(msHeader(set[0].data[i].ptr)) != 0) msRaiseDestroyKeptSelf(set[0].data[i].ptr);
+		}
+		for (let i: int32 = 0; i < set[0].len; i = i + 1) {
+			const p = set[0].data[i].ptr;
+			const type = set[0].data[i].type;
+			const h = msHeader(p);
+			h[0].rc = h[0].rc & ~MS_COLLECTING;
+			setLastRefCount(h);
+			if (msTypeHasFinalize(type)) msReleaseDispatch(type, p);
+			else msDestroyDispatch(type, p);
+			msDestroyAndDispose(p);
+		}
+		orcFinalizing = false;
+	}
+
+	@inline @checks(false)
+	function deadIndex(set: Ptr<CellSeq>, p: Ptr<void>): int32 {
+		const k = msHeader(p)[0].rootIdx;
+		return k >= 0 && k < set[0].len && set[0].data[k].ptr == p ? k : -1;
+	}
+
+	@checks(false)
+	function nameOwnedCycleType(types: Ptr<uint64>, count: Ptr<int32>, type: Readonly<Ptr<TypeInfo>>): void {
+		if (type == null || (type[0].flags & MS_TYPE_FLAG_OWNED_CYCLE) == 0) return;
+		const id = type as uint64;
+		for (let k: int32 = 0; k < count[0]; k = k + 1) if (types[k] == id) return;
+		if (count[0] < MS_OWNED_CYCLE_NAMES) {
+			types[count[0]] = id;
+			count[0] = count[0] + 1;
+		}
+	}
+
+	@checks(false)
+	function refuseOwnedCycle(j: Ptr<GcEnv>): void {
+		const set = j[0].toFree as Ptr<CellSeq>;
+		const n = set[0].len;
+		for (let i: int32 = 0; i < n; i = i + 1) msHeader(set[0].data[i].ptr)[0].rootIdx = i;
+		const start = msMemAlloc((n as uint64 + 1) * 4) as Ptr<int32>;
+		let adjCap: int32 = n > 0 ? n : 1;
+		let adjLen: int32 = 0;
+		let adj = msMemAlloc(adjCap as uint64 * 4) as Ptr<int32>;
+		for (let i: int32 = 0; i < n; i = i + 1) {
+			start[i] = adjLen;
+			msTypeTraceVisit(set[0].data[i].type, set[0].data[i].ptr, j);
+			while (j[0].traceStack.len > 0) {
+				const entry = popEntry(j);
+				const child = slotOf(entry)[0];
+				const k = child == null ? -1 : deadIndex(set, child);
+				if (k < 0) continue;
+				if (adjLen == adjCap) {
+					const grown = msMemAlloc(adjCap as uint64 * 8) as Ptr<int32>;
+					for (let m: int32 = 0; m < adjLen; m = m + 1) grown[m] = adj[m];
+					msMemFree(adj as Ptr<void>);
+					adj = grown;
+					adjCap = adjCap * 2;
+				}
+				adj[adjLen] = k;
+				adjLen = adjLen + 1;
+			}
+		}
+		start[n] = adjLen;
+		for (let i: int32 = 0; i < n; i = i + 1) msHeader(set[0].data[i].ptr)[0].rootIdx = -1;
+
+		const work = msMemAlloc((n > 0 ? n as uint64 : 1) * 24) as Ptr<int32>;
+		const order = work;
+		const low = work + n;
+		const stack = work + 2 * n;
+		const onStack = work + 3 * n;
+		const frameNode = work + 4 * n;
+		const framePos = work + 5 * n;
+		for (let i: int32 = 0; i < n; i = i + 1) {
+			order[i] = -1;
+			onStack[i] = 0;
+		}
+		const names = msMemAlloc(MS_OWNED_CYCLE_NAMES as uint64 * 8) as Ptr<uint64>;
+		const counted = msMemAlloc(4) as Ptr<int32>;
+		counted[0] = 0;
+		let next: int32 = 0;
+		let sp: int32 = 0;
+		for (let root: int32 = 0; root < n; root = root + 1) {
+			if (order[root] >= 0) continue;
+			let fp: int32 = 0;
+			order[root] = next;
+			low[root] = next;
+			next = next + 1;
+			stack[sp] = root;
+			sp = sp + 1;
+			onStack[root] = 1;
+			frameNode[fp] = root;
+			framePos[fp] = start[root];
+			fp = fp + 1;
+			while (fp > 0) {
+				const v = frameNode[fp - 1];
+				if (framePos[fp - 1] < start[v + 1]) {
+					const w = adj[framePos[fp - 1]];
+					framePos[fp - 1] = framePos[fp - 1] + 1;
+					if (order[w] < 0) {
+						order[w] = next;
+						low[w] = next;
+						next = next + 1;
+						stack[sp] = w;
+						sp = sp + 1;
+						onStack[w] = 1;
+						frameNode[fp] = w;
+						framePos[fp] = start[w];
+						fp = fp + 1;
+					} else if (onStack[w] != 0 && order[w] < low[v]) {
+						low[v] = order[w];
+					}
+					continue;
+				}
+				fp = fp - 1;
+				if (fp > 0 && low[v] < low[frameNode[fp - 1]]) low[frameNode[fp - 1]] = low[v];
+				if (low[v] != order[v]) continue;
+				let base = sp;
+				do {
+					base = base - 1;
+					onStack[stack[base]] = 0;
+				} while (stack[base] != v);
+				let cycle = sp - base > 1;
+				for (let e = start[v]; !cycle && e < start[v + 1]; e = e + 1) cycle = adj[e] == v;
+				for (let k = base; cycle && k < sp; k = k + 1) nameOwnedCycleType(names, counted, set[0].data[stack[k]].type);
+				sp = base;
+			}
+		}
+		msMemFree(work as Ptr<void>);
+		msMemFree(adj as Ptr<void>);
+		msMemFree(start as Ptr<void>);
+		const count = counted[0];
+		msMemFree(counted as Ptr<void>);
+		if (count > 0) msOwnedCycleStop(names, count);
+		msMemFree(names as Ptr<void>);
+	}
+
+	@checks(false)
+	function nilEdges(j: Ptr<GcEnv>, p: Ptr<void>, type: Readonly<Ptr<TypeInfo>>): void {
+		msTypeTraceVisit(type, p, j);
+		while (j[0].traceStack.len > 0) slotOf(popEntry(j))[0] = (0 as uint64) as Ptr<void>;
+	}
+
+	@checks(false)
+	function collectCyclesBacon(j: Ptr<GcEnv>, lowMark: int32): void {
+		const last = msRoots.len - 1;
+		for (let i = last; i >= lowMark; i = i - 1) {
+			msRootGuardCollect(msRoots.data[i].ptr);
+			markGray(j, msRoots.data[i].ptr, msRoots.data[i].type);
+		}
+		let colToCollect = MS_COL_WHITE;
+		if ((j[0].rcSum as int64) == (j[0].edges as int64)) {
+			colToCollect = MS_COL_GRAY;
+			j[0].keepThreshold = true;
+		} else {
+			for (let i = last; i >= lowMark; i = i - 1) {
+				scan(j, msRoots.data[i].ptr, msRoots.data[i].type);
+			}
+		}
+		const finalizers = (j[0].typeFlags & MS_TYPE_FLAG_FINALIZER) != 0;
+		const ownedCycles = (j[0].typeFlags & MS_TYPE_FLAG_OWNED_CYCLE) != 0;
+		for (let i: int32 = 0; i < msRoots.len; i = i + 1) {
+			msHeader(msRoots.data[i].ptr)[0].rootIdx = -1;
+			collectColor(j, msRoots.data[i].ptr, msRoots.data[i].type, colToCollect, !finalizers && !ownedCycles);
+		}
+		msStatCollected(j[0].touched);
+		if (ownedCycles) {
+			refuseOwnedCycle(j);
+			for (let i: int32 = 0; !finalizers && i < j[0].toFree.len; i = i + 1) nilEdges(j, j[0].toFree.data[i].ptr, j[0].toFree.data[i].type);
+		}
+		const oldThreshold = msRootsThreshold;
+		msRootsThreshold = 2147483647;
+		msRoots.len = 0;
+		if (finalizers) {
+			finalizeCollected(j);
+		} else {
+			for (let i: int32 = 0; i < j[0].toFree.len; i = i + 1) {
+				const p = j[0].toFree.data[i].ptr;
+				const type = j[0].toFree.data[i].type;
+				setLastRefCount(msHeader(p));
+				msDestroyDispatch(type, p);
+				msDestroyAndDispose(p);
+			}
+		}
+		msRootsThreshold = oldThreshold;
+		j[0].freed = j[0].freed + j[0].toFree.len;
+		msStatCollectFreed(j[0].toFree.len);
+		msCellSeqFree(j[0].toFree as Ptr<CellSeq>);
+	}
+
+	@exportName("msOrcCollect")
+	@checks(false)
+	function orcCollect(): void {
+		if (msRoots.len == 0 || orcFinalizing) return;
+		let j: GcEnv = {};
+		msCellSeqInit(j.traceStack as Ptr<CellSeq>);
+		msCellSeqInit(j.toFree as Ptr<CellSeq>);
+		const env = j as Ptr<GcEnv>;
+		collectCyclesBacon(env, 0);
+		msCellSeqFree(j.traceStack as Ptr<CellSeq>);
+		if (msRoots.len == 0) {
+			msCellSeqFree(msRoots as Ptr<CellSeq>);
+		}
+		msOrcStatCollected(j.freed);
+		if (!j.keepThreshold) {
+			if (j.freed * 2 >= j.touched) {
+				msRootsThreshold = msThresholdShrunk(msRootsThreshold);
+			} else if (msRootsThreshold < 536870911) {
+				msRootsThreshold = msThresholdGrown(msRootsThreshold);
+			}
+		}
+	}
+}

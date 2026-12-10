@@ -1,6 +1,8 @@
 // Pure parts of the wasmmix oracle runner (run.ms): directive head parse and output comparison.
 // Directive shape mirrors the reference testament's `output:` and `errormsg:`.
 
+export const MODES: string[] = ["dev", "release", "danger"];
+
 export interface WasmmixSpec {
 	stdout: string[];
 	hasStdout: boolean;
@@ -9,6 +11,7 @@ export interface WasmmixSpec {
 	errors: string[];
 	slots: boolean;
 	columns: string[];
+	modes: string[];
 	mixedStderr: string[];
 	loads: int32;
 	ledgerBalanced: string[];
@@ -33,6 +36,7 @@ export function parseSpec(src: string): WasmmixSpec {
 		errors: [],
 		slots: false,
 		columns: ["c", "js", "mixed"],
+		modes: MODES,
 		mixedStderr: [],
 		loads: 1,
 		ledgerBalanced: [],
@@ -57,6 +61,13 @@ export function parseSpec(src: string): WasmmixSpec {
 			const names = directiveValue(t, "@columns").split(",").map((n) => n.trim());
 			if (names.every((n) => n == "c" || n == "js" || n == "mixed")) {
 				spec.columns = names;
+			} else {
+				spec.unknown.push(t);
+			}
+		} else if (t.startsWith("// @modes:")) {
+			const names = directiveValue(t, "@modes").split(",").map((n) => n.trim());
+			if (names.every((n) => MODES.includes(n))) {
+				spec.modes = names;
 			} else {
 				spec.unknown.push(t);
 			}
@@ -85,6 +96,25 @@ export function parseSpec(src: string): WasmmixSpec {
 
 export function normalizeOutput(s: string): string {
 	return s.replaceAll("\r\n", "\n");
+}
+
+// Drops the " created at <file>:<line>" a dev build adds to a handle message; a release or
+// danger build prints no site. A ":" right after the line number stays.
+export function stripSites(s: string): string {
+	const marker = " created at ";
+	let out = "";
+	let rest = s;
+	while (true) {
+		const at = rest.indexOf(marker);
+		if (at < 0) break;
+		out += rest.slice(0, at);
+		rest = rest.slice(at + marker.length, rest.length);
+		let end = 0;
+		while (end < rest.length && rest[end] != " " && rest[end] != "\n" && rest[end] != "\r") end += 1;
+		if (end > 0 && rest[end - 1] == ":") end -= 1;
+		rest = rest.slice(end, rest.length);
+	}
+	return out + rest;
 }
 
 // "" when equal, else the first differing line with both sides.
@@ -228,4 +258,24 @@ test "parseSpec flags a bad @columns name, a bad @loads and an unknown directive
 test "hasLineStartingWith matches a line start only" {
 	assert hasLineStartingWith("a\r\nmsb leak: x\n", "msb leak:");
 	assert !hasLineStartingWith("a msb leak: x", "msb leak:");
+}
+
+test "parseSpec defaults to every mode and reads @modes" {
+	assert parseSpec("// @stdout: 1\nx").modes.length == 3;
+	const s = parseSpec("// @modes: dev, release\nx");
+	assert s.modes.length == 2;
+	assert s.modes[0] == "dev";
+	assert s.modes[1] == "release";
+	assert s.unknown.length == 0;
+}
+
+test "parseSpec flags an unknown @modes name" {
+	assert parseSpec("// @modes: dev, fast\nx").unknown.length == 1;
+}
+
+test "stripSites drops the dev-only site and keeps the rest" {
+	assert stripSites("use of Handle<C> created at a.ms:4 after release") == "use of Handle<C> after release";
+	assert stripSites("release of Handle<C> created at a.ms:79: already released") == "release of Handle<C>: already released";
+	assert stripSites("x created at a.ms:1\ny created at b.ms:2") == "x\ny";
+	assert stripSites("no site here") == "no site here";
 }

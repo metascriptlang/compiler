@@ -271,7 +271,7 @@ function stickyName(n: Node): string {
 	}
 	if (name == "msExactI64") return "msStickyExactI64";
 	for (const w of ["I8", "U8", "I16", "U16", "I32", "U32"]) {
-		if ((name == `msCheckRange${w}` && isIntegral(d.arguments[0].nodeType) && !isUint64(d.arguments[0].nodeType)) || name == `msCheckRangeExact${w}`) return `msStickyRange${w}`;
+		if (name == `msCheckRangeInt${w}` || name == `msCheckRangeExact${w}`) return `msStickyRange${w}`;
 	}
 	return "";
 }
@@ -552,7 +552,7 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 	}
 	const endCall = typed(makeCall(runtimeRef("msBlockEndOf", loc), [wide(cloneIdent(s.index, loc), loc), bound, int64(REDUCE_BLOCK, loc)], loc), i64);
 	const end = declareLocal(head, ctx, "end", i64, endCall, DeclKind.Const, loc);
-	const bad = declareLocal(head, ctx, "bad", booleanType(), makeBool(false, loc), DeclKind.Let, loc);
+	const bad = declareLocal(head, ctx, "bad", stickyWordType(), zero(stickyWordType(), loc), DeclKind.Let, loc);
 	const j = declareLocal(head, ctx, "j", indexType, cloneIdent(s.index, loc), DeclKind.Let, loc);
 
 	const renames = new HashMap<Symbol, Symbol>();
@@ -847,7 +847,7 @@ function storeLoop(s: StoreLoop, loop: Node, ctx: TransformContext): Node {
 	const indexType = s.index.nodeType!;
 	const head: Node[] = [];
 	const end = declareLocal(head, ctx, "end", i64, blockEnd(s.index, s.bounds, loc), DeclKind.Const, loc);
-	const bad = declareLocal(head, ctx, "bad", booleanType(), makeBool(false, loc), DeclKind.Let, loc);
+	const bad = declareLocal(head, ctx, "bad", stickyWordType(), zero(stickyWordType(), loc), DeclKind.Let, loc);
 	const j = declareLocal(head, ctx, "j", indexType, cloneIdent(s.index, loc), DeclKind.Let, loc);
 	const renames = new HashMap<Symbol, Symbol>();
 	renames.set(s.index.resolvedSym!, j);
@@ -1055,8 +1055,13 @@ function assignTo(sym: Symbol, value: Node, loc: SourceLocation): Node {
 
 // ===== Helpers =====
 
+function stickyWordType(): Type {
+	return getSysType(TypeKind.Uint32);
+}
+
 function markBad(bad: Symbol, outside: Node, loc: SourceLocation): Node {
-	return makeExprStmt(makeAssign(makeIdentResolved(bad, loc), typed(makeBinary(makeIdentResolved(bad, loc), "||", outside, loc), booleanType()), loc), loc);
+	const word = stickyWordType();
+	return makeExprStmt(makeAssign(makeIdentResolved(bad, loc), typed(makeBinary(makeIdentResolved(bad, loc), "|", convert(outside, word, loc), loc), word), loc), loc);
 }
 
 function declareLocal(out: Node[], ctx: TransformContext, name: string, t: Type, init: Node, kind: DeclKind, loc: SourceLocation): Symbol {

@@ -1,5 +1,3 @@
-@include("runtime/core/buffer.h");
-
 import { Buffer } from "std/core/buffer";
 
 function outputPointer(buf: Buffer): Ptr<uint8> {

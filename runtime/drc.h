@@ -133,10 +133,10 @@ void msDrcStatTraced(const void* p, const msTypeInfo* type);
  * exactly one finalize per object; a second is the drift signal.
  * See src/test/guard/ and the /nim-guard skill. */
 #if defined(MS_HCR_CORE) || defined(MS_HCR_MODULE)
-void msHcrCountAdd(const msTypeInfo* type, int32_t delta);
+void msHcrCountAdd(void* type, int32_t delta);
 #define MS_HCR_COUNT(t, delta) do { \
 	const msTypeInfo* __ct = (t); \
-	if (__ct != NULL && (__ct->flags & MS_TYPE_FLAG_HCR)) msHcrCountAdd(__ct, (delta)); \
+	if (__ct != NULL && (__ct->flags & MS_TYPE_FLAG_HCR)) msHcrCountAdd((void*)__ct, (delta)); \
 } while (0)
 #else
 #define MS_HCR_COUNT(t, delta) ((void)0)
@@ -812,5 +812,88 @@ static inline void msOrcTraceRefRo(void* slotAddr, void* env) {
 MS_TLS_EXTERN(int32_t, msFreedCyclicObjects);
 MS_TLS_EXTERN(int32_t, msOrcCollections);
 #endif
+
+/* ===== C layer of the ported collector =====
+ * the std/core/system/drc modules call these as direct extern functions: they hold what the language
+ * cannot spell (a function-pointer call that must not check msErr, macros that vanish without
+ * -DMS_DRC_STAT, -DMS_DRC_LEDGER or -DMSGC_ORC_STATS, sizeof, a noreturn over a stack array). */
+#define MS_OWNED_CYCLE_NAMES 8
+_Noreturn void msRaiseOwnedCycle(const msTypeInfo** types, int32_t count);
+_Noreturn void msRootsLeaveUnmatched(void);
+void msRootOwnerCheck(void* p, const char* site);
+void msOrphanRootsAcquire(void);
+void msOrphanRootsRelease(void);
+
+static inline _Noreturn void msOwnedCycleStop(const uint64_t* ids, int32_t count) {
+	const msTypeInfo* types[MS_OWNED_CYCLE_NAMES];
+	for (int32_t k = 0; k < count; k++) types[k] = (const msTypeInfo*)(uintptr_t)ids[k];
+	msRaiseOwnedCycle(types, count);
+}
+static inline void msCellSeqPushCell(msCellSeq* s, void* p, const msTypeInfo* type) {
+	msCell cell = { p, type };
+	msCellSeqPush(s, cell);
+}
+static inline void msCellSeqResize(msCellSeq* s, int32_t newCap) {
+	s->data = (msCell*)msRealloc(s->data, (size_t)s->cap * sizeof(msCell), (size_t)newCap * sizeof(msCell));
+	s->cap = newCap;
+}
+static inline void msTypeTraceVisit(const msTypeInfo* t, void* p, void* j) { if (t != NULL && t->traceFn != NULL) t->traceFn(p, j); }
+static inline void msTypeCustodyVisit(const msTypeInfo* t, void* p, void* j) { if (t != NULL && t->custodyFn != NULL) t->custodyFn(p, j); }
+static inline void msTypeReachVisit(const msTypeInfo* t, void* p, void* j) { if (t != NULL && t->reachFn != NULL) t->reachFn(p, j); }
+static inline bool msTypeHasFinalize(const msTypeInfo* t) { return t != NULL && t->finalizeFn != NULL; }
+static inline void msTypeFinalize(const msTypeInfo* t, void* p) { t->finalizeFn(p); }
+static inline void msProcVisit(msTraceProc fn, void* p, void* env) { fn(p, env); }
+static inline void msDestroyDispatch(const msTypeInfo* t, void* p) { MS_DESTROY_DISPATCH(t, p); }
+static inline void msReleaseDispatch(const msTypeInfo* t, void* p) { MS_RELEASE_DISPATCH(t, p); }
+static inline void msStatCellSeqGrow(void) { MS_DRC_STAT_ADD(MS_DS_CELLSEQ_GROW, 1); }
+static inline void msStatCycle(const msTypeInfo* t) { MS_DRC_STAT_CYCLE(t); }
+static inline void msStatTraced(const void* p, const msTypeInfo* t) { MS_DRC_STAT_TRACED(p, t); (void)p; (void)t; }
+static inline void msStatCollected(int32_t touched) { MS_DRC_STAT_ADD(MS_DS_COLLECT, 1); MS_DRC_STAT_ADD(MS_DS_COLLECT_TRACED, touched); (void)touched; }
+static inline void msStatCollectFreed(int32_t freed) { MS_DRC_STAT_ADD(MS_DS_COLLECT_FREED, freed); (void)freed; }
+static inline void msLedgerRootRegistered(void) { MS_LEDGER_COUNT(MS_LEDGER_ROOT_REG); }
+static inline void msRootGuardRegister(void* p) {
+#ifdef MS_DRC_LEDGER
+	msRootOwnerCheck(p, "register");
+#endif
+	(void)p;
+}
+static inline void msRootGuardCollect(void* p) {
+#ifdef MS_DRC_LEDGER
+	msRootOwnerCheck(p, "collect");
+#endif
+	(void)p;
+}
+static inline void msRootGuardFree(void* p) { msRootOwnerCheck(p, "free"); }
+static inline void msOrcStatCollected(int32_t freed) {
+#ifdef MSGC_ORC_STATS
+	msFreedCyclicObjects += freed;
+	msOrcCollections += 1;
+#endif
+	(void)freed;
+}
+static inline void msImmortalsReleasingBegin(void) {
+#ifdef MS_DRC_LEDGER
+	msImmortalsReleasing = true;
+#endif
+}
+static inline int32_t msThresholdShrunk(int32_t t) { t = t / 3 * 2; return t < 16 ? 16 : t; }
+static inline int32_t msThresholdGrown(int32_t t) { if (t <= 0) t = 128; return t / 2 + t; }
+
+/* The ported dispose and drop routines read the union slots and the stack through these. */
+void msDropBounds(msDropState* d);
+static inline msDropSlot* msDropSlotAt(msDropState* d, int32_t i) { return d->data + i; }
+static inline void msDropSlotSwap(msDropState* d, int32_t i, int32_t j) { msDropSlot t = d->data[i]; d->data[i] = d->data[j]; d->data[j] = t; }
+static inline void* msDropSlotPtr(const msDropSlot* s) { return s->p; }
+static inline void msDropSlotSetPtr(msDropSlot* s, void* p) { s->p = p; }
+static inline void msDropSlotSetFn(msDropSlot* s, msDropCont fn) { s->fn = fn; }
+static inline intptr_t msDropSlotN(const msDropSlot* s) { return s->n; }
+static inline void msDropSlotSetN(msDropSlot* s, intptr_t n) { s->n = n; }
+static inline void msDropResize(msDropState* d, int32_t cap) {
+	d->data = (msDropSlot*)msRealloc(d->data, (size_t)d->cap * sizeof(msDropSlot), (size_t)cap * sizeof(msDropSlot));
+	d->cap = cap;
+}
+static inline void msDropCallSlot(const msDropSlot* s, void* owner, int32_t resume) { s->fn(owner, resume); }
+static inline void msStatFree(void) { MS_DRC_STAT_ADD(MS_DS_FREE, 1); }
+static inline void msHcrCountDown(const msTypeInfo* t) { MS_HCR_COUNT(t, -1); (void)t; }
 
 #endif /* MSGC_DRC_H */

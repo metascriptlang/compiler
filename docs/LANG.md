@@ -988,8 +988,13 @@ below were measured 2026-11-30 on rtx on a candidate of main `11ec9fe2007`):
 
 - an element of an array the call can reach another way and may resize: `g(xs, xs[0])` with
   `g(xs: int32[], ref e: int32)` pushing to `xs` is `cannot pass 'xs[…]' by 'ref' to 'g': it is an element of
-  an array 'g' can reach another way and may resize, which moves the element — copy it into a local, call,
-  then write it back`. A later argument that resizes the array is refused the same way;
+  an array 'g' can reach another way and may resize or replace, which moves or frees the element — copy it into
+  a local, call, then write it back`. A later argument that resizes the array is refused the same way. The
+  callee counts as resizing when it sets `length` of the array, and as replacing when it assigns, by name, a
+  module-level or captured value array (`Vec`, or a struct holding one): `v = [7, 8]` freed the payload under
+  the `ref` on C (ASan heap-use-after-free, installed e3c1f01c8c6e) while JS wrote the live array. A shared
+  `int32[]` replaced by name stays accepted and prints `7 8` on C, JS and ASan (corpus
+  `refElementOfASharedArrayTheCalleeReplaces`);
 - a `Vec` passed by value beside a `ref` into it: `vv(v, v)` with `vv(v: Vec<int32>, ref w: Vec<int32>)` is
   `cannot pass 'v' by value beside 'v', which 'vv' takes by 'ref': the array is read in place, … — copy it
   into a local before the call`. Before the rule C and the Raiser printed `301` and JS `409`.
@@ -3247,6 +3252,23 @@ spawn`). Pipeline `src/test/c/threadLocalEmit.ms` 14 of 14 on rtx and d87. Under
 module emits the same `errno` lines and no slot (emitted C read on the Mac, the program not run
 through a reload). Not verified: a C variable that is not thread-local declared so, Android and iOS.
 
+#### A local left unwritten
+
+`@noInit let name: T;` inside a function declares a local with no zero store, for a buffer the function
+fills itself. It takes no initializer and holds only numbers, booleans, enums, `Ptr<T>` or a struct or
+sized array of those; a type that owns memory or runs a hook (`string`, a class) is refused, because it
+could be released before its first store. The read-before-assigned check treats the name as written.
+
+```ts
+@noInit let buf: uint8[128];
+```
+
+The C for `use` above holds `msSizedArray_uint8_t_128 buf_1_;`, where the same `let` without the
+decorator holds `buf_1_ = (msSizedArray_uint8_t_128){0};`. Pipeline `src/test/c/noInitLocalEmit.ms`
+4 of 4 on rtx (Linux x86-64); the installed compiler refuses the decorator
+(`Decorators are not valid here`). Not verified: the JS backend, Windows and macOS, and the
+speed of a consumer (lane POOL's edge local, lane HCR's copy buffer).
+
 #### An exported C name
 
 `@exportName("cName")` on a module-level function or `let` gives its C definition that name, so C
@@ -3264,6 +3286,21 @@ The declaring module emits `int32_t appTally = (int32_t)5;` and `MS_THREAD_LOCAL
 modules leave it off), and a module that imports them declares `extern int32_t appTally;` and
 `extern MS_THREAD_LOCAL int32_t appMark;`. A computed initializer runs in the module's init under the
 same name. On JS the declaration and every reader take the name too, as for a function.
+
+On a module-level `struct` the same attribute names its C type: `@exportName("corpusExportedPair") export struct Pair { tag: uint8; big: int64; }` emits `typedef struct corpusExportedPair corpusExportedPair;` and one definition with the fields in declaration order under their own names, in every module that uses the type, so C code that declares the same layout by that name reads and writes the same bytes. Refused at the declaration, each naming the case: a generic struct, an extern struct (a header defines its layout), a field C would rename (`register`), a class, interface or local struct, and a C name another `@exportName` struct, function or let also takes (reported by the codegen of the struct's module). A name a C header defines is refused by the C toolchain instead. A kept C header must not define the same type name in a unit that includes emitted C, so a type whose layout kept C reads stays an `extern struct` over its header.
+
+On a module-level `const` of static data (numbers, booleans, strings, and structs or sized arrays of them written as a
+literal, and in a struct field a plain function pointer or `CFunction<F> | null` given as a function name or `null`, or a `cstring` given as a string literal) the
+name is a C `const` definition with a braced initializer: `@exportName("corpusInfoTable") const info: corpusInfo = { weight: 7, hook: triple, other: triple, big: 5000000000 };`
+emits `MS_LIB_EXPORT const corpusInfo corpusInfoTable = { .weight = 7, .hook = triple__…, … };` and a reader in another
+module declares it `extern const`. When the type is a header's struct, C declares the same symbol with its own
+`extern const` and the two agree (corpus `exportedConst`, c and danger). A sized array is the one place an exported
+const is a plain C array, `const T name[N] = { … };` with `extern const T name[N];` in every reader, so a header's own
+`extern const corpusRow corpusRows[3];` agrees with it; MetaScript reads it through a cast to the sized-array struct
+that has the same bytes. A `cstring` field takes a string literal and is written as the C literal (`.name = "Error"`).
+A header's macro or enum constant, declared `extern const NAME: T` with no definition, is written in the initializer by its C name, alone or as an `|` of such names (`flags: FLAG_A | FLAG_B` emits `.flags = (FLAG_A | FLAG_B)`).
+A const whose value is computed is refused
+(`@exportName on the const 'doubled' needs data a C definition can hold`), where `let` runs it at start.
 
 Over a declaration list the bare form names every variable after itself, and a given name is
 refused, because one C symbol cannot name two variables (`@exportName names one C symbol, and this
@@ -3561,14 +3598,14 @@ extern function ok<T>(val: T): Result<T, any>;
 | Decorator | Applies To | Purpose | Status |
 |-----------|-----------|---------|--------|
 | `@builtin("Name")` | function, method | Compiler intrinsic (inline codegen, no function call) | DONE (stub) |
-| `@compilerFunc` | extern function | The compiler may synthesize calls to this routine; its declaration is where they read their signature | DONE (2026-09-18) |
+| `@compilerFunc` | extern function, or a std function with a body | The compiler may synthesize calls to this routine; its declaration is where they read their signature. With a body and `@inline`, each unit that holds a synthesized call gets its own `static inline` copy under a module-qualified C name, so no C name is exported (`msCheckRangeExactI32` in `std/core/system/index.ms`) | extern: DONE (2026-09-18); with body and `@inline`: Verified on C (macOS arm64, Linux x86-64), JS and the Raiser for `msCheckRangeExactI32`, 2026-12-01 |
 | `@throws` | extern function | The routine raises by setting the runtime error flag instead of returning | DONE (2026-09-18) |
 | `@delegate` | body-less function, distinct type | Reuse the base function's implementation or expose the base's fields; see [Delegating a distinct](#delegating-a-distinct) | Verified on C and JS (2026-09-30) |
 | `@beforeReload` / `@afterReload` | module-level `(): void` function | Hot-reload lifecycle handler, run by `std/hcr` around a reload under `--hcr` ("Hot Code Reload" below) | DONE on Windows x64 and Linux x64 (`hcrEngine`, 2026-09-27) |
 | `@comptime` | block, function | Evaluate a block, or every call of the function, while compiling; see [docs/LANG-METAPROGRAMMING.md](LANG-METAPROGRAMMING.md) "`@comptime` functions" | Verified on C and JS (2026-10-03) |
 | `@emit("...")` | statement | Inline raw C/JS code into output | PLANNED |
 | `@inline` | module-level function, extension, operator, or a method, accessor, constructor or static method of a class | C gives every module that calls the routine its own `static inline` copy, so the C compiler can inline it without LTO; see [`@inline`](#inline) | Verified on C, JS and Raiser (2026-10-05; constructor and static method 2026-11-06; of a generic class 2026-11-08; instance method and accessor 2026-11-28) |
-| `@exportName("cName")` | module-level function with a body, module-level `let` (a `@threadLocal` one included) | The C definition takes that name instead of the module-qualified one, with external linkage, and every reference in another module uses it; the bare form keeps the declared name; in a library build (`--app=lib`) a project module's symbol is exported; see [An exported C name](#an-exported-c-name) | let: Verified on C (Linux, macOS, Windows), JS, ESM and the Raiser (2026-11-28) |
+| `@exportName("cName")` | module-level function with a body, module-level `let` (a `@threadLocal` one included), module-level `const` of static data, module-level non-generic `struct` | The C definition takes that name instead of the module-qualified one, with external linkage, and every reference in another module uses it; the bare form keeps the declared name; in a library build (`--app=lib`) a project module's symbol is exported; on a struct the C type takes that name verbatim, with its fields named as written, see [An exported C name](#an-exported-c-name) | let: Verified on C (Linux, macOS, Windows), JS, ESM and the Raiser (2026-11-28); struct: Verified on C (corpus `exportedStruct` c, danger and SAN on macOS arm64; emit pin on Linux x86-64 and macOS) and JS emit, 2026-11-30; not Windows; const: Verified on C (corpus `exportedConst` c and danger, emit pins) on Linux x86-64, 2026-12-01 |
 | `@noinline` | function, or a method, accessor, constructor or static method of a class | Keep the routine out of line on the C backend (`__attribute__((noinline))` on its prototype and definition, on every instance of a generic one); the JS backend emits it unchanged; anything else is an error ("@noinline applies to a function, not to 'x'", on a class member the `@inline` refusals below), and so is a routine marked both `@inline` and `@noinline` | Verified on C and JS (2026-10-05; class members and generic instances 2026-11-28) |
 | `@threadLocal` | module-level `let` without an initializer, or an `extern let` | Every thread has its own copy, zero when the thread starts; on JS, which has one thread, it is a module `let`; see [A thread-local module let](#a-thread-local-module-let) | Verified on C (Linux, macOS), JS, ESM and the Raiser (2026-11-19) |
 

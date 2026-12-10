@@ -16,6 +16,7 @@ const SORT = "typedef int (*Compare)(const void *, const void *);\n"
 function compileC(main: string): string {
 	const t = createDefineTable();
 	applyDefineSwitch(t, "-d:c");
+	applyDefineSwitch(t, "-d:cpu=amd64");
 	applyDefineSwitch(t, "-d:backend=c");
 	setParserDefines(t);
 	const entries: MapEntry[] = [{ entryPath: HEADER, entrySource: SORT }, { entryPath: MAIN, entrySource: main }];
@@ -126,6 +127,7 @@ const CONST_SLOTS = "typedef struct Pair { int a; int b; int c; int d; } Pair;\n
 function compileConstSlots(main: string): string {
 	const t = createDefineTable();
 	applyDefineSwitch(t, "-d:c");
+	applyDefineSwitch(t, "-d:cpu=amd64");
 	applyDefineSwitch(t, "-d:backend=c");
 	setParserDefines(t);
 	const entries: MapEntry[] = [{ entryPath: CONST_SLOTS_HEADER, entrySource: CONST_SLOTS }, { entryPath: MAIN, entrySource: main }];

@@ -7,7 +7,6 @@ extern const EINVAL: int32;
 
 when (windows) {
 	@include("windows.h");
-	@include("runtime/fs/header.h");
 
 	import { freeWide, widePath } from "std/fs/widePath";
 
@@ -18,7 +17,7 @@ when (windows) {
 		source: Ptr<uint16>, target: Ptr<uint16>, flags: uint32,
 	): int32;
 	extern function GetLastError(): uint32;
-	extern function msFsErrnoFromWin32(code: uint32): int32;
+	import { errnoFromWin32 } from "std/fs/dir";
 
 	function createCode(path: string): int32 {
 		const wide = widePath(path);
@@ -26,7 +25,7 @@ when (windows) {
 		const made = CreateDirectoryW(wide, null) != 0;
 		const error = made ? 0 : GetLastError();
 		freeWide(wide);
-		return made ? 0 : msFsErrnoFromWin32(error);
+		return made ? 0 : errnoFromWin32(error);
 	}
 
 	function renameCode(source: string, target: string): int32 {
@@ -41,7 +40,7 @@ when (windows) {
 		const error = moved ? 0 : GetLastError();
 		freeWide(from);
 		freeWide(to);
-		return moved ? 0 : msFsErrnoFromWin32(error);
+		return moved ? 0 : errnoFromWin32(error);
 	}
 } else {
 	@include("sys/stat.h");

@@ -143,7 +143,7 @@ function _setFsErrno(ioErrKind: IoErrorKind): void {
 
 // Helper: convert Result<void, IoError> into the rv+errno contract used by the
 // C runtime's mutating fs functions. The C ABI is **1 = ok, 0 = failure** with
-// errno populated (runtime/fs/posix.c, runtime/fs/windows.c: every mutating
+// errno populated (the fs runtime's C entries before they moved to std/fs: every mutating
 // entry returns 1.0 on success), and the MS wrappers test for exactly that
 // (`if (msFsMkdir(path) === 1)`, std/fs/index.cms). Shared by
 // mkdir/rmdir/remove/rename/chmod/writeFileMode.
@@ -1988,9 +1988,9 @@ export function registerRuntimeHosts(): void {
 	registerInPlaceHostFn("msUnionWrapMaybe", _bridgeMsUnionWrapMaybe, HostCapability.Pure);
 	registerInPlaceHostFn("msMaybeGet", _bridgeMsMaybeGet, HostCapability.Pure);
 	registerInPlaceHostFn("msClosureSame", _bridgeMsClosureSame, HostCapability.Pure);
-	registerInPlaceHostFn("msCheckRangeI32", _bridgeMsCheckRangeI32, HostCapability.Pure);
+	registerInPlaceHostFn("std/core/system.msCheckRangeI32", _bridgeMsCheckRangeI32, HostCapability.Pure);
 	registerInPlaceHostFn("msCheckRangeI32FromU64", _bridgeMsCheckRangeI32FromU64, HostCapability.Pure);
-	registerInPlaceHostFn("msCheckIndexI64", _bridgeMsCheckIndexI64, HostCapability.Pure);
+	registerInPlaceHostFn("std/core/system.msCheckIndexI64", _bridgeMsCheckIndexI64, HostCapability.Pure);
 
 	// fs predicates
 	registerHostFn("msFsExists",         _bridgeMsFsExists, HostCapability.FileRead);
@@ -2271,19 +2271,19 @@ test "string padding bridges preserve native semantics" {
 
 test "the enum range bridge raises for a float outside the range without converting it" {
 	registerRuntimeHosts();
-	assert callHost("msCheckRangeI32", [raiserFloat(0.0 / 0.0), raiserInt(0), raiserInt(2)]).error == "value NaN not in range 0 .. 2";
-	assert callHost("msCheckRangeI32", [raiserFloat(1e300), raiserInt(0), raiserInt(2)]).error.endsWith(" not in range 0 .. 2");
-	const inRange = callHost("msCheckRangeI32", [raiserFloat(2.5), raiserInt(0), raiserInt(2)]);
+	assert callHost("std/core/system.msCheckRangeI32", [raiserFloat(0.0 / 0.0), raiserInt(0), raiserInt(2)]).error == "value NaN not in range 0 .. 2";
+	assert callHost("std/core/system.msCheckRangeI32", [raiserFloat(1e300), raiserInt(0), raiserInt(2)]).error.endsWith(" not in range 0 .. 2");
+	const inRange = callHost("std/core/system.msCheckRangeI32", [raiserFloat(2.5), raiserInt(0), raiserInt(2)]);
 	assert inRange.error == "", inRange.error;
 	assert inRange.exitValue.kind == RaiserValueKind.Int && inRange.exitValue.intVal == 2;
 }
 
 test "the index bridge stops a fractional, NaN or out-of-int64 number and passes a whole one as an int" {
 	registerRuntimeHosts();
-	assert callHost("msCheckIndexI64", [raiserFloat(1.5)]).error == "index 1.5 is not an integer";
-	assert callHost("msCheckIndexI64", [raiserFloat(0.0 / 0.0)]).error == "value NaN not in range -9223372036854775808 .. 9223372036854775807";
-	assert callHost("msCheckIndexI64", [raiserFloat(1e300)]).error.endsWith(" not in range -9223372036854775808 .. 9223372036854775807");
-	const whole = callHost("msCheckIndexI64", [raiserFloat(2.0)]);
+	assert callHost("std/core/system.msCheckIndexI64", [raiserFloat(1.5)]).error == "index 1.5 is not an integer";
+	assert callHost("std/core/system.msCheckIndexI64", [raiserFloat(0.0 / 0.0)]).error == "value NaN not in range -9223372036854775808 .. 9223372036854775807";
+	assert callHost("std/core/system.msCheckIndexI64", [raiserFloat(1e300)]).error.endsWith(" not in range -9223372036854775808 .. 9223372036854775807");
+	const whole = callHost("std/core/system.msCheckIndexI64", [raiserFloat(2.0)]);
 	assert whole.error == "", whole.error;
 	assert whole.exitValue.kind == RaiserValueKind.Int && whole.exitValue.intVal == 2;
 }
@@ -2627,7 +2627,7 @@ test "cms extern closure: declared externs are bridged, intercepted, or listed u
 		"&msGenericArrayCapacity", "&msNumberArrayCapacity", "&msStringArrayCapacity", "msStringCapacity",
 		"&msGenericArrayRotate", "&msGenericArraySwap", "&msGenericArraySwapWith", "&msGenericArrayGiveUpEdges",
 		"msSpanSwap", "msSpanSwapWith",
-		"msBytesSlice", "&msRefArraySplice3",
+		"&msRefArraySplice3",
 		"&msStringAppend", "&msStringSetLength", "&msStringSetSlice", "msStringSetSlice", "&msStringStripInPlace",
 		"msStringNewUninit", "msMemCopyTo", "memcpy",
 	];

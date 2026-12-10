@@ -441,7 +441,7 @@ static inline void msFutureDestroyInner(void* fp) {
 /* Non-DRC destroy (direct call) */
 static inline void msFutureDestroy(void* f) { msFutureDestroyInner(f); }
 
-/* Orphan-failure tracking (drain.c). A future that completes FAILED with no
+/* Orphan-failure tracking (std/core/promise/drain.cms). A future that completes FAILED with no
  * callback attached and is never awaited/rejection-read is an unhandled
  * rejection: reported at process exit with exit code 1 (Node parity). */
 void msNoteOrphanFailure(void* fut);
@@ -800,7 +800,7 @@ typedef struct {
 
 /* Wait edges (pool.c): an input of a Promise.all / allSettled result, and the
  * future an async function's body is suspended on. */
-void msFutureEdgeAll(void* result, void* const* inputs, int32_t count);
+void msFutureEdgeAll(void* result, void** inputs, int32_t count);
 void msFutureEdgeSettle(void* result, int32_t index);
 void msFutureEdgeAwait(void* retFut, void* awaited);
 bool msFutureWaitsOn(const void* awaited, const void* target);

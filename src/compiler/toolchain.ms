@@ -12,9 +12,7 @@ import { join } from "std/fs/path";
 import { readLine, writeStderr } from "std/io";
 import { CliOptions, CC_PREPARED, MODE_DEBUG, MODE_RELEASE, MODE_DANGER, buildCpu, debugUbChecks, namesTarget, newCliOptions, isCompilerToolCommand } from "./options";
 
-@include("runtime/core/hostCpu.h");
-
-extern function msHostCpuSignature(): string;
+import { hostCpuSignature } from "./hostCpu";
 
 function eprintln(msg: string): void {
 	writeStderr(msg + "\n");
@@ -861,7 +859,7 @@ function selectNativeToolchain(opts: CliOptions, path: string, stampRoot: string
 		return Result.ok(null);
 	}
 	if (!namesTarget(opts)) {
-		const native = try hostCpuFlags(arch, msHostCpuSignature());
+		const native = try hostCpuFlags(arch, hostCpuSignature());
 		opts.passC = `${native} ${opts.passC}`;
 	}
 	const darwin = opts.targetOs == "darwin" || opts.targetOs == "macos";
@@ -1128,8 +1126,8 @@ test "a build that names no target compiles for this machine's CPU ahead of --pa
 	host.mode = MODE_RELEASE;
 	host.passC = "-march=x86-64-v3";
 	const selected = selectNativeToolchain(host, root, "");
-	const signature = msHostCpuSignature();
-	assert signature == msHostCpuSignature();
+	const signature = hostCpuSignature();
+	assert signature == hostCpuSignature();
 	if (platform == "linux" && arch == "arm64") assert signature.contains("CPU part") && signature.contains("Features");
 	if (signature == "") {
 		assert !selected.ok && selected.error.contains("cannot be identified");

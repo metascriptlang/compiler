@@ -1,0 +1,561 @@
+@include("runtime/types.h");
+@include("runtime/promise/moduleEval.h");
+@include("stdlib.h");
+@include("string.h");
+@include("stdio.h");
+@include("stdatomic.h");
+
+extern function calloc(count: uint64, size: uint64): Ptr<void> | null;
+extern function free(at: Ptr<void>): void;
+extern function abort(): never;
+extern function fputs(text: cstring, to: Ptr<void>): int32;
+extern let stderr: Ptr<void>;
+extern function strlen(text: cstring): uint64;
+extern function strcmp(a: cstring, b: cstring): int32;
+extern function memcpy(to: Ptr<void>, from: Ptr<void>, size: uint64): Ptr<void>;
+extern function msStringFromCStr(s: cstring): string;
+
+extern struct MsTypeInfo from "msTypeInfo" {
+	base: Ptr<MsTypeInfo> | null;
+}
+extern struct MsModuleRecord from "msModuleRecord" {
+	status: int32;
+}
+extern const MS_MODULE_PENDING: int32;
+extern type AtomicInt64: int64 from "_Atomic int64_t";
+extern const memory_order_relaxed: int32;
+extern function atomic_fetch_add_explicit(ref value: AtomicInt64, delta: int64, order: int32): int64;
+extern function atomic_load_explicit(ref value: AtomicInt64, order: int32): int64;
+
+const MODULE_BUCKETS: int32 = 256;
+
+struct Cell {
+	current: Ptr<void> | null;
+	entry: Ptr<void> | null;
+}
+
+struct Storage {
+	next: Ptr<Storage> | null;
+	data: Ptr<void>;
+}
+
+struct Entry {
+	hashNext: Ptr<Entry> | null;
+	moduleNext: Ptr<Entry> | null;
+	owner: Ptr<Module>;
+	symbol: cstring;
+	key: cstring;
+	hash: uint64;
+	cell: Ptr<Cell>;
+	candidate: Ptr<void> | null;
+	saved: Ptr<void> | null;
+	storage: Ptr<Storage> | null;
+	candidateStorage: Ptr<Storage> | null;
+	savedStorage: Ptr<Storage> | null;
+	size: uint64;
+	active: int32;
+	candidateActive: int32;
+	candidateForwards: int32;
+	savedActive: int32;
+	previous: Ptr<void> | null;
+	previousStorage: Ptr<Storage> | null;
+	previousActive: int32;
+}
+
+struct Module {
+	next: Ptr<Module> | null;
+	id: cstring;
+	entries: Ptr<Entry> | null;
+	retired: Ptr<Storage> | null;
+	active: int32;
+	savedActive: int32;
+	phase: int32;
+	previousActive: int32;
+	revertible: int32;
+	deferred: Ptr<MsModuleRecord> | null;
+}
+
+struct ModuleBucket {
+	head: Ptr<Module> | null;
+}
+
+struct EntryBucket {
+	head: Ptr<Entry> | null;
+}
+
+struct TypeEntry {
+	info: MsTypeInfo;
+	saved: MsTypeInfo;
+	previous: MsTypeInfo;
+	next: Ptr<TypeEntry> | null;
+	owner: Ptr<Module>;
+	name: cstring;
+	created: int32;
+	exposed: int32;
+	revertible: int32;
+	live: AtomicInt64;
+}
+
+let moduleBuckets: Ptr<ModuleBucket> | null = null;
+let entryBuckets: Ptr<EntryBucket> | null = null;
+let entryCount: uint64 = 0;
+let bucketCount: uint64 = 0;
+let types: Ptr<TypeEntry> | null = null;
+let staging: int32 = 0;
+
+function stop(moduleId: string, reason: string): never {
+	fputs(`HCR: module '${moduleId}': ${reason}\n` as cstring, stderr);
+	abort();
+}
+
+function allocate(size: uint64): Ptr<void> {
+	const memory = calloc(1, size);
+	if (memory == null) stop("<null>", "cannot allocate registry storage");
+	return memory;
+}
+
+function requireText(text: cstring, what: string): void {
+	if ((text as Ptr<void> | null) == null || (text as Ptr<uint8>)[0] == 0) stop("<null>", what);
+}
+
+function copyText(text: cstring, what: string): cstring {
+	if ((text as Ptr<void> | null) == null) stop("<null>", what);
+	const length = strlen(text);
+	const copy = allocate(length + 1);
+	memcpy(copy, text as Ptr<void>, length + 1);
+	return copy as cstring;
+}
+
+function hashText(start: uint64, text: cstring): uint64 {
+	const bytes = text as Ptr<uint8>;
+	let hash = start;
+	let i = 0;
+	while (bytes[i] != 0) {
+		hash = (hash ^ (bytes[i] as uint64)) * 1099511628211;
+		i += 1;
+	}
+	return hash * 1099511628211;
+}
+
+function allModules(): Ptr<ModuleBucket> {
+	if (moduleBuckets == null) moduleBuckets = allocate(MODULE_BUCKETS as uint64 * sizeof(ModuleBucket) as uint64) as Ptr<ModuleBucket>;
+	return moduleBuckets!;
+}
+
+function moduleOf(moduleId: cstring): Ptr<Module> {
+	requireText(moduleId, "missing module identity");
+	const buckets = allModules();
+	const bucket = (hashText(14695981039346656037, moduleId) & 255) as int32;
+	let at = buckets[bucket].head;
+	while (at != null) {
+		if (strcmp(at.id, moduleId) == 0) return at;
+		at = at.next;
+	}
+	const made = allocate(sizeof(Module) as uint64) as Ptr<Module>;
+	made.id = copyText(moduleId, "missing module identity");
+	made.next = buckets[bucket].head;
+	buckets[bucket].head = made;
+	return made;
+}
+
+function grow(): void {
+	const count: uint64 = bucketCount == 0 ? 256 : bucketCount * 2;
+	const buckets = allocate(count * sizeof(EntryBucket) as uint64) as Ptr<EntryBucket>;
+	if (entryBuckets != null) {
+		const old = entryBuckets!;
+		for (let i: uint64 = 0; i < bucketCount; i += 1) {
+			let entry = old[i as int32].head;
+			while (entry != null) {
+				const next = entry.hashNext;
+				const bucket = (entry.hash & (count - 1)) as int32;
+				entry.hashNext = buckets[bucket].head;
+				buckets[bucket].head = entry;
+				entry = next;
+			}
+		}
+		free(old as Ptr<void>);
+	}
+	entryBuckets = buckets;
+	bucketCount = count;
+}
+
+function entryOf(moduleId: cstring, symbol: cstring, key: cstring): Ptr<Entry> {
+	requireText(symbol, "missing C symbol name");
+	requireText(key, "missing symbol contract key");
+	const keyBytes = key as Ptr<uint8>;
+	if ((keyBytes[0] != 102 && keyBytes[0] != 118) || keyBytes[1] != 58 || keyBytes[2] == 0) {
+		stop(msStringFromCStr(moduleId), "malformed symbol kind or contract key");
+	}
+	const owner = moduleOf(moduleId);
+	const hash = hashText(hashText(hashText(14695981039346656037, moduleId), symbol), key);
+	if (bucketCount == 0) grow();
+	let bucket = (hash & (bucketCount - 1)) as int32;
+	let at = entryBuckets![bucket].head;
+	while (at != null) {
+		if (at.hash == hash && at.owner == owner && strcmp(at.symbol, symbol) == 0 && strcmp(at.key, key) == 0) return at;
+		at = at.hashNext;
+	}
+	if (entryCount >= bucketCount - bucketCount / 4) {
+		grow();
+		bucket = (hash & (bucketCount - 1)) as int32;
+	}
+	const made = allocate(sizeof(Entry) as uint64) as Ptr<Entry>;
+	made.owner = owner;
+	made.symbol = copyText(symbol, "missing C symbol name");
+	made.key = copyText(key, "missing symbol contract key");
+	made.hash = hash;
+	made.cell = allocate(sizeof(Cell) as uint64) as Ptr<Cell>;
+	made.hashNext = entryBuckets![bucket].head;
+	entryBuckets![bucket].head = made;
+	made.moduleNext = owner.entries;
+	owner.entries = made;
+	entryCount += 1;
+	return made;
+}
+
+function pendingOf(owner: Ptr<Module>): boolean {
+	const record = owner.deferred;
+	return record != null && record.status == MS_MODULE_PENDING;
+}
+
+@exportName("msHcrBind")
+function hcrBind(moduleId: cstring, symbol: cstring, key: cstring): Ptr<void> {
+	return entryOf(moduleId, symbol, key).cell as Ptr<void>;
+}
+
+@exportName("msHcrBindThreadVariable")
+function hcrBindThreadVariable(moduleId: cstring, symbol: cstring, key: cstring): Ptr<void> {
+	return entryOf(moduleId, symbol, key).cell as Ptr<void>;
+}
+
+@exportName("msHcrModuleBegin")
+function hcrModuleBegin(moduleId: cstring): int32 {
+	const owner = moduleOf(moduleId);
+	if (owner.phase != 0) stop(msStringFromCStr(moduleId), "module registration already pending");
+	if (staging != 0) {
+		owner.phase = 1;
+		return owner.active != 0 && !pendingOf(owner) ? 0 : 1;
+	}
+	if (owner.active != 0) stop(msStringFromCStr(moduleId), "accepted module registration requires staging");
+	owner.active = 1;
+	return 1;
+}
+
+function registration(entry: Ptr<Entry>, kind: uint8): void {
+	const owner = entry.owner;
+	if ((entry.key as Ptr<uint8>)[0] != kind) stop(msStringFromCStr(owner.id), "registration kind does not match the contract key");
+	if (staging != 0) {
+		if (owner.phase != 1) stop(msStringFromCStr(owner.id), "registration requires a staged module begin");
+		if (entry.candidateActive != 0) stop(msStringFromCStr(owner.id), "symbol registered twice in one candidate");
+	} else {
+		if (owner.active == 0 || owner.phase != 0) stop(msStringFromCStr(owner.id), "registration requires an initial module begin");
+		if (entry.active != 0) stop(msStringFromCStr(owner.id), "symbol registered twice in the accepted image");
+	}
+}
+
+@exportName("msHcrRegisterFunction")
+function hcrRegisterFunction(moduleId: cstring, symbol: cstring, key: cstring, address: Ptr<void> | null, forwards: int32): Ptr<void> {
+	if (address == null) stop(msStringFromCStr(moduleId), "cannot register a null function address");
+	const entry = entryOf(moduleId, symbol, key);
+	registration(entry, 102);
+	if (staging != 0) {
+		entry.candidate = address;
+		entry.candidateActive = 1;
+		entry.candidateForwards = forwards;
+	} else {
+		entry.cell.current = address;
+		if (forwards != 0 && entry.cell.entry == null) entry.cell.entry = address;
+		entry.active = 1;
+	}
+	return entry.cell as Ptr<void>;
+}
+
+@exportName("msHcrRegisterVariable")
+function hcrRegisterVariable(moduleId: cstring, symbol: cstring, key: cstring, size: uint64, out: Ptr<Ptr<void>> | null): int32 {
+	if (out == null || size == 0 || size > 0xffffffffffff0000) stop(msStringFromCStr(moduleId), "invalid variable storage size or output pointer");
+	const entry = entryOf(moduleId, symbol, key);
+	registration(entry, 118);
+	if (entry.size != 0 && entry.size != size) stop(msStringFromCStr(moduleId), "variable size changed without a changed contract key");
+	entry.size = size;
+	const fresh = entry.active == 0 || pendingOf(entry.owner);
+	let storage = entry.storage;
+	if (fresh) {
+		const made = allocate(sizeof(Storage) as uint64) as Ptr<Storage>;
+		made.data = allocate(size);
+		storage = made;
+	}
+	out[0] = storage!.data;
+	if (staging != 0) {
+		entry.candidate = storage!.data;
+		entry.candidateStorage = storage;
+		entry.candidateActive = 1;
+	} else {
+		entry.storage = storage;
+		entry.cell.current = storage!.data;
+		entry.active = 1;
+	}
+	return fresh ? 1 : 0;
+}
+
+@exportName("msHcrStageBegin")
+function hcrStageBegin(): void {
+	if (staging != 0) stop("<null>", "nested staging is invalid");
+	if (moduleBuckets != null) {
+		for (let i = 0; i < MODULE_BUCKETS; i += 1) {
+			let at = moduleBuckets![i].head;
+			while (at != null) {
+				if (at.phase != 0) stop(msStringFromCStr(at.id), "previous transaction has not been resolved");
+				at = at.next;
+			}
+		}
+	}
+	let type = types;
+	while (type != null) {
+		type.saved = type.info;
+		type.created = 0;
+		type.exposed = 0;
+		type = type.next;
+	}
+	staging = 1;
+}
+
+@exportName("msHcrStageEnd")
+function hcrStageEnd(): void {
+	if (staging == 0) stop("<null>", "staging was not begun");
+	staging = 0;
+}
+
+@exportName("msHcrStaged")
+function hcrStaged(moduleId: cstring): int32 {
+	return moduleOf(moduleId).phase == 1 ? 1 : 0;
+}
+
+@exportName("msHcrCommit")
+function hcrCommit(moduleId: cstring): void {
+	const owner = moduleOf(moduleId);
+	if (staging != 0 || owner.phase != 1) stop(msStringFromCStr(moduleId), "commit requires completed module staging");
+	owner.savedActive = owner.active;
+	let entry = owner.entries;
+	while (entry != null) {
+		entry.saved = entry.cell.current;
+		entry.savedStorage = entry.storage;
+		entry.savedActive = entry.active;
+		entry.cell.current = entry.candidateActive != 0 ? entry.candidate : entry.saved;
+		if (entry.candidateActive != 0 && entry.candidateForwards != 0 && entry.cell.entry == null) entry.cell.entry = entry.candidate;
+		entry.storage = entry.candidateActive != 0 ? entry.candidateStorage : entry.savedStorage;
+		entry.active = entry.candidateActive;
+		entry.candidate = null;
+		entry.candidateStorage = null;
+		entry.candidateActive = 0;
+		entry.candidateForwards = 0;
+		entry = entry.moduleNext;
+	}
+	let type = types;
+	while (type != null) {
+		if (type.owner == owner && type.created != 0) type.exposed = 1;
+		type = type.next;
+	}
+	owner.active = 1;
+	owner.phase = 2;
+}
+
+function retire(owner: Ptr<Module>, storage: Ptr<Storage> | null): void {
+	if (storage == null) return;
+	storage.next = owner.retired;
+	owner.retired = storage;
+}
+
+function acceptTypeSnapshots(owner: Ptr<Module>): void {
+	let type = types;
+	while (type != null) {
+		if (type.owner == owner) {
+			type.saved = type.info;
+			type.created = 0;
+			type.exposed = 0;
+		}
+		type = type.next;
+	}
+}
+
+@exportName("msHcrRestoreTypeInfos")
+function hcrRestoreTypeInfos(moduleId: cstring): void {
+	const owner = moduleOf(moduleId);
+	let type = types;
+	while (type != null) {
+		if (type.owner == owner && !(type.created != 0 && type.exposed != 0)) type.info = type.saved;
+		type = type.next;
+	}
+}
+
+@exportName("msHcrRollback")
+function hcrRollback(moduleId: cstring): void {
+	const owner = moduleOf(moduleId);
+	if (staging != 0 || owner.phase != 2) stop(msStringFromCStr(moduleId), "rollback requires a committed module");
+	let entry = owner.entries;
+	while (entry != null) {
+		if (entry.storage != entry.savedStorage) retire(owner, entry.storage);
+		entry.cell.current = entry.saved;
+		entry.storage = entry.savedStorage;
+		entry.active = entry.savedActive;
+		entry.saved = null;
+		entry.savedStorage = null;
+		entry.savedActive = 0;
+		entry = entry.moduleNext;
+	}
+	hcrRestoreTypeInfos(moduleId);
+	acceptTypeSnapshots(owner);
+	owner.active = owner.savedActive;
+	owner.savedActive = 0;
+	owner.phase = 0;
+}
+
+@exportName("msHcrDiscard")
+function hcrDiscard(moduleId: cstring): void {
+	const owner = moduleOf(moduleId);
+	if (owner.phase == 2) stop(msStringFromCStr(moduleId), "cannot discard a committed module; roll it back");
+	if (owner.phase == 0) return;
+	let entry = owner.entries;
+	while (entry != null) {
+		if (entry.candidateStorage != entry.storage && entry.candidateStorage != null) {
+			free(entry.candidateStorage.data);
+			free(entry.candidateStorage as Ptr<void>);
+		}
+		entry.candidate = null;
+		entry.candidateStorage = null;
+		entry.candidateActive = 0;
+		entry.candidateForwards = 0;
+		entry = entry.moduleNext;
+	}
+	hcrRestoreTypeInfos(moduleId);
+	acceptTypeSnapshots(owner);
+	owner.phase = 0;
+}
+
+@exportName("msHcrFinalize")
+function hcrFinalize(moduleId: cstring): void {
+	const owner = moduleOf(moduleId);
+	if (staging != 0 || owner.phase != 2) stop(msStringFromCStr(moduleId), "finalize requires a committed module");
+	let entry = owner.entries;
+	while (entry != null) {
+		if (owner.revertible != 0 && entry.previousStorage != entry.savedStorage && entry.previousStorage != entry.storage) {
+			retire(owner, entry.previousStorage);
+		}
+		entry.previous = entry.saved;
+		entry.previousStorage = entry.savedStorage;
+		entry.previousActive = entry.savedActive;
+		entry.saved = null;
+		entry.savedStorage = null;
+		entry.savedActive = 0;
+		entry = entry.moduleNext;
+	}
+	let type = types;
+	while (type != null) {
+		if (type.owner == owner) {
+			type.previous = type.saved;
+			type.revertible = 1;
+		}
+		type = type.next;
+	}
+	acceptTypeSnapshots(owner);
+	owner.previousActive = owner.savedActive;
+	owner.revertible = 1;
+	owner.savedActive = 0;
+	owner.phase = 0;
+}
+
+@exportName("msHcrRevert")
+function hcrRevert(moduleId: cstring): void {
+	const owner = moduleOf(moduleId);
+	if (staging != 0 || owner.phase != 0 || owner.revertible == 0) stop(msStringFromCStr(moduleId), "revert requires an accepted reload of the module");
+	let entry = owner.entries;
+	while (entry != null) {
+		if (entry.storage != entry.previousStorage) retire(owner, entry.storage);
+		entry.cell.current = entry.previous;
+		entry.storage = entry.previousStorage;
+		entry.active = entry.previousActive;
+		entry.previous = null;
+		entry.previousStorage = null;
+		entry.previousActive = 0;
+		entry = entry.moduleNext;
+	}
+	let type = types;
+	while (type != null) {
+		if (type.owner == owner && type.revertible != 0) {
+			type.info = type.previous;
+			type.saved = type.previous;
+			type.revertible = 0;
+		}
+		type = type.next;
+	}
+	owner.active = owner.previousActive;
+	owner.previousActive = 0;
+	owner.revertible = 0;
+}
+
+@exportName("msHcrTypeInfo")
+function hcrTypeInfo(moduleId: cstring, typeName: cstring): Ptr<void> {
+	requireText(typeName, "missing TypeInfo name");
+	const owner = moduleOf(moduleId);
+	let at = types;
+	while (at != null) {
+		if (at.owner == owner && strcmp(at.name, typeName) == 0) return at as Ptr<void>;
+		at = at.next;
+	}
+	const made = allocate(sizeof(TypeEntry) as uint64) as Ptr<TypeEntry>;
+	made.owner = owner;
+	made.name = copyText(typeName, "missing TypeInfo name");
+	made.created = staging;
+	made.next = types;
+	types = made;
+	return made as Ptr<void>;
+}
+
+@exportName("msHcrCountAdd")
+function hcrCountAdd(type: Ptr<void>, delta: int32): void {
+	const entry = type as Ptr<TypeEntry>;
+	atomic_fetch_add_explicit(entry.live, delta as int64, memory_order_relaxed);
+}
+
+@exportName("msHcrLiveCount")
+function hcrLiveCount(moduleId: cstring, typeName: cstring): int64 {
+	const owner = moduleOf(moduleId);
+	let target: Ptr<TypeEntry> | null = null;
+	let at = types;
+	while (at != null) {
+		if (at.owner == owner && strcmp(at.name, typeName) == 0) target = at;
+		at = at.next;
+	}
+	if (target == null) return 0;
+	let total: int64 = 0;
+	at = types;
+	while (at != null) {
+		let walk: Ptr<MsTypeInfo> | null = at as Ptr<void> as Ptr<MsTypeInfo>;
+		while (walk != null && (walk as Ptr<void>) != (target as Ptr<void>)) walk = walk.base;
+		if (walk != null) total += atomic_load_explicit(at.live, memory_order_relaxed);
+		at = at.next;
+	}
+	return total;
+}
+
+@exportName("msHcrSetDeferred")
+function hcrSetDeferred(moduleId: cstring, record: Ptr<MsModuleRecord>): void {
+	moduleOf(moduleId).deferred = record;
+}
+
+@exportName("msHcrDeferredRecord")
+function hcrDeferredRecord(moduleId: cstring): Ptr<MsModuleRecord> | null {
+	return moduleOf(moduleId).deferred;
+}
+
+@exportName("msHcrDeferredId")
+function hcrDeferredId(record: Ptr<MsModuleRecord>): cstring | null {
+	if (moduleBuckets == null) return null;
+	for (let i = 0; i < MODULE_BUCKETS; i += 1) {
+		let at = moduleBuckets![i].head;
+		while (at != null) {
+			if (at.deferred == record) return at.id;
+			at = at.next;
+		}
+	}
+	return null;
+}

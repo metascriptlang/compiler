@@ -951,6 +951,7 @@ typedef struct msActorJobs {
 } msActorJobs;
 
 extern void msTimerCancelId(int64_t id);  /* dispatchFull.c */
+extern void* msAsyncCurrentChain(void);  /* dispatchFull.c */
 
 static inline void msActorJobUnref(msActorJob* r) {
     if (atomic_fetch_sub_explicit(&r->refs, 1, memory_order_acq_rel) == 1) msMemFree(r);
@@ -1736,40 +1737,6 @@ static inline void msActorRemoveLink(msActor* a, int64_t targetPid) {
     }
 }
 
-/* Bidirectional link (Erlang: link/1). Both pids must be live at link time. */
-static inline void msActorLinkPid(int64_t pidA, int64_t pidB) {
-    msActor* a = msActorFromPid(pidA);
-    if (a == NULL) return;
-    msActor* b = msActorFromPid(pidB);
-    if (b == NULL) { msHazardClear(a); return; }
-    msActorAddLink(a, pidB);
-    msActorAddLink(b, pidA);
-    msHazardClear(a);
-    msHazardClear(b);
-}
-
-/* Bidirectional unlink. */
-static inline void msActorUnlinkPid(int64_t pidA, int64_t pidB) {
-    msActor* a = msActorFromPid(pidA);
-    if (a != NULL) {
-        msActorRemoveLink(a, pidB);
-        msHazardClear(a);
-    }
-    msActor* b = msActorFromPid(pidB);
-    if (b != NULL) {
-        msActorRemoveLink(b, pidA);
-        msHazardClear(b);
-    }
-}
-
-/* Set trap_exits flag (Erlang: process_flag(trap_exit, true)). */
-static inline void msActorTrapExits(int64_t pid, bool trap) {
-    msActor* a = msActorFromPid(pid);
-    if (a == NULL) return;
-    a->trapExits = trap;
-    msHazardClear(a);
-}
-
 /* ===== Idle Timeout (Erlang: gen_server timeout) ===== */
 
 /* Set idle timeout: onIdle fires after ms of no messages. 0 = disable. */
@@ -1818,22 +1785,6 @@ static inline int64_t msActorMonitorPid(int64_t watcherPid, int64_t targetPid) {
     target->monitorCount++;
     msHazardClear(target);
     return ref;
-}
-
-/* Remove a monitor by reference. */
-static inline void msActorDemonitorPid(int64_t targetPid, int64_t ref) {
-    msActor* target = msActorFromPid(targetPid);
-    if (target == NULL) return;
-    for (int i = 0; i < target->monitorCount; i++) {
-        if (target->monitorRefs[i] == ref) {
-            target->monitorWatchers[i] = target->monitorWatchers[target->monitorCount - 1];
-            target->monitorRefs[i] = target->monitorRefs[target->monitorCount - 1];
-            target->monitorCount--;
-            msHazardClear(target);
-            return;
-        }
-    }
-    msHazardClear(target);
 }
 
 /* ===== Name Registry (Erlang: register/2, whereis/1, unregister/1) =====

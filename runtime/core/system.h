@@ -163,6 +163,7 @@ static inline void msRaise(msException* e) {
 }
 static inline void msThrow(msString msg) { msRaise((msException*)msMakeError(msg)); }
 void msTestErrorFlag(void);
+void msRaiseAwaitedError(void* err);
 void msExit(int32_t code);
 #include "runtime/promise/moduleEval.h"
 extern void (*msFatalTrap)(void);
@@ -732,7 +733,6 @@ __attribute__((import_module("env"), import_name("msb_fn_free"))) void msb_fn_fr
 	__vm; \
 })
 
-#include "runtime/core/checks.h"
 _Noreturn void msRaiseDivByZero(void);
 _Noreturn void msRaiseOverflow(void);
 #include "runtime/core/checkedArith.h"

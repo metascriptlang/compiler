@@ -2,6 +2,8 @@
 // `--` included; an msc option right after the file is an error that says to move it.
 // Its stdout is the program's own: the build status line goes to stderr.
 // On Raiser argv[0] is the file as given, and output streams in order with a child's.
+// A runtime error, an uncaught throw, an unhandled rejection and the unsettled-await warning go to
+// stderr on C and Raiser alike, with the same text and exit status.
 // `msc x <cmd>` runs a declared command on Raiser, compiled with the Raiser backend's defines:
 // argv[0] is the command name and its exit status is msc's.
 //
@@ -13,6 +15,7 @@
 // `msc x` built the command to C and gave it the cached binary's path as argv[0].
 // `msc x` ran the command on Raiser with the C backend's defines, so `when (c)` held in a `.rms` module.
 // `msc run` printed "Built N module(s) → …" on stdout ahead of the program's output.
+// `msc run --target=raiser` printed the four fatal reports on stdout.
 // GREEN POST-FIX: GUARD-OK.
 
 import { execFileResult, cwd, exit, env } from "std/process";
@@ -108,6 +111,23 @@ if (!xGreet.output.includes("backend=raiser\n")) report(`msc x compiled the comm
 
 const xFail = execFileResult(msc, ["x", "fail3"], `${dir}/app`);
 if (xFail.exitCode != 3) report(`msc x exit status: ${xFail.exitCode}`);
+
+const fatals: string[][] = [
+	["runtimeError", "console.log(\"line=A\");\nconst xs: int32[] = [1];\nconsole.log(xs[5]);\n", "Error: index 5 out of bounds (length 1)", "1"],
+	["uncaught", "function fail(): void { throw new Error(\"boom\"); }\nconsole.log(\"line=A\");\nfail();\n", "Error: unhandled exception: boom", "1"],
+	["rejection", "import { stop, ExitReason } from \"std/actor\";\nactor A { boom(): void { throw new Error(\"boom\"); } }\nconst a = new A();\na.boom();\nawait sleepAsync(5);\nconsole.log(\"line=A\");\nstop(a.pid, ExitReason.Normal);\n", "Error: unhandled rejection: boom", "1"],
+	["unsettled", "console.log(\"line=A\");\nconst p = new Promise<int32>((resolve) => {});\nawait p;\n", "Warning: Detected unsettled await: no task, timer, message or I/O is left to settle it", "13"],
+];
+for (const f of fatals) {
+	writeFile(`${dir}/${f[0]}.ms`, f[1]);
+	for (const target of ["c", "raiser"]) {
+		const r = execFileResult(msc, ["run", `--target=${target}`, `${f[0]}.ms`], dir);
+		const where = `${f[0]} [${target}]`;
+		if (r.exitCode.toString() != f[3]) report(`${where} exit ${r.exitCode}, want ${f[3]}: ${r.output}${r.errorOutput}`);
+		if (r.output != "line=A\n") report(`${where} stdout carries more than the program's output: ${r.output}`);
+		if (!r.errorOutput.includes(f[2] + "\n")) report(`${where} stderr lacks '${f[2]}': ${r.errorOutput}`);
+	}
+}
 
 if (failed != 0) exit(1);
 console.log("GUARD-OK");

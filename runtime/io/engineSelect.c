@@ -1,16 +1,15 @@
 /*
  * MetaScript I/O Engine — Backend Selection
  *
- * Linux: io_uring by default (raw syscalls, zero dependency).
- * macOS/BSD: readiness simulation (kqueue).
- * Fallback: -DMS_USE_EPOLL forces epoll on Linux.
+ * Linux: std/io/engineUring.cms. macOS/BSD: std/io/engineReadiness.cms, with its macOS file-watch half in C.
+ * Windows: IOCP, in C.
  * Emscripten/WASI: no engine; std/fs/watch reports unsupported.
  */
 
 #include "engine.h"
 #include "runtime/promise/pool.h"
 
-#if MS_IO_HAS_ENGINE
+#if MS_IO_HAS_ENGINE && !defined(MS_IO_ENGINE_IN_MS)
 #include "runtime/promise/dispatch.h"
 MS_TLS_EXTERN(bool, msIsPoolWorker);  /* pool.c */
 
@@ -22,6 +21,7 @@ static int msIoPollThreadEngine(int timeoutMs) {
 /* A pool thread parks in its engine while a read is pending (ULTRALOCK A9), wired as a serve
  * loop wires its engine, so a loop message or a targeted wake breaks the poll. */
 static void msIoEngineCreated(int engineFd) {
+	msPoolSetIoWake((void (*)(void*))msIoEngineWake, (void* (*)(void))msGetIoEngineIfExists);
 	msDispatcherWatchIoEngine(engineFd, msIoPollThreadEngine);
 	if (msIsPoolWorker) msIoEngineAddWakeFd(msGetIoEngineIfExists(), msGetWakePipeFd());
 }
@@ -29,10 +29,8 @@ static void msIoEngineCreated(int engineFd) {
 
 
 #if !MS_IO_HAS_ENGINE
-#elif defined(__linux__) && !defined(MS_USE_EPOLL)
-  #include "engineUring.c"
 #elif defined(_WIN32)
   #include "engineIOCP.c"
-#else
-  #include "engineReadiness.c"
+#elif defined(__APPLE__) && TARGET_OS_OSX
+  #include "engineWatchMac.c"
 #endif

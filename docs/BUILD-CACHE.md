@@ -132,7 +132,7 @@ generated files and restored all 97 native objects. Table and commands:
 - **A host build is keyed by this machine's CPU.** A build through the bundle that names no target
   compiles with `-march=native` (`-mcpu=native` on arm64), a text that is the same on two machines, so
   `selectNativeToolchain` adds `-DMSC_HOST_CPU_<digest>`, a digest of what clang reads to resolve
-  `native` (`runtime/core/hostCpu.h`, `msHostCpuSignature`), and every key the flags reach changes with
+  `native` (`src/compiler/hostCpu.ms`, `hostCpuSignature`), and every key the flags reach changes with
   the CPU. Without it a cache restored on another CPU model (a CI cache, a home directory moved to
   another machine) would link objects that CPU may not run. Measured 2026-11-13 from the `-D` in the
   cc1 lines of `hello.ms` (`CC_PRINT_OPTIONS`): rtx `428fc0ec74eb7a7b` (`znver5`), d87

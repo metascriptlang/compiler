@@ -30,55 +30,12 @@
 #define MS_IO_HAS_ENGINE 1
 #endif
 
-/* ===== Operation Types ===== */
-
-typedef enum {
-	MS_IO_ACCEPT  = 0,
-	MS_IO_RECV    = 1,
-	MS_IO_SEND    = 2,
-	MS_IO_CLOSE   = 3,
-	MS_IO_WATCH   = 4,
-} msIoOp;
-
-/* ===== I/O Request (SQE equivalent) ===== */
-
-typedef struct msIoRequest {
-	msIoOp op;
-	int fd;
-	char* buf;             /* recv: engine-allocated buffer. send: borrowed data pointer */
-	int32_t len;           /* recv: buffer capacity. send: data length */
-	int32_t offset;        /* send: offset for partial writes */
-	void* fut;             /* msFuture* to complete with result; counted while the request is out, as a timer counts its future */
-	void* releaseJob;      /* issued in an actor's visit: the actor job that drops the count on fut (ULTRALOCK M1) */
-	msString strRef;       /* send: incref'd string (decref on completion to prevent use-after-free) */
-	struct msIoRequest* next;  /* free-list chain */
-} msIoRequest;
-
-/* A pending request is what will settle its future, so it holds a count on it until the
- * request is freed: a future awaited by a frame nothing else holds stays reachable from here.
- * The engine frees the request on its own thread, outside any actor's visit, so a count an
- * actor's visit took is dropped by that actor's job, as a spawn's env is. */
-static inline void msIoHoldFuture(msIoRequest* r, void* fut) {
-	msIncRef(fut);
-	r->fut = fut;
-#if MS_ACTOR_JOBS
-	if (__builtin_expect(msActorCurrentForJobs() != NULL, 0)) r->releaseJob = msActorStampEnvRelease(fut);
+/* The readiness backend (kqueue) is std/io/engineReadiness.cms, the io_uring backend std/io/engineUring.cms; Windows IOCP is C. */
+#if MS_IO_HAS_ENGINE && !defined(_WIN32)
+#define MS_IO_ENGINE_IN_MS 1
 #endif
-}
-static inline void msIoReleaseFuture(msIoRequest* r) {
-	void* fut = r->fut;
-	r->fut = NULL;
-#if MS_ACTOR_JOBS
-	void* job = r->releaseJob;
-	r->releaseJob = NULL;
-	if (__builtin_expect(job != NULL, 0)) {
-		msActorJobEnvIdle(job);
-		msActorJobFire(job);
-		return;
-	}
-#endif
-	msFutureDrcDestroy(fut);
-}
+
+#include "request.h"
 
 /* ===== Engine (opaque, backend-specific) ===== */
 
@@ -98,13 +55,6 @@ void msIoOpsAdd(int32_t delta);  /* dispatchFull.c */
 /* Accept: returns msFuture_int32* (client fd, or -1 on error) */
 void* msIoAccept(msIoEngine* e, int listenFd);
 
-static inline void msIoDropStringValue(void* fut) { msStringDecref(msFutureTakeStringRaw(fut)); }
-static inline msFuture_msString* msIoStringFutureCreate(void) {
-	msFuture_msString* fut = msFutureCreateT(msFuture_msString);
-	((msFutureBase*)fut)->valueDrop = msIoDropStringValue;
-	return fut;
-}
-
 /* Recv: returns msFuture_msString* (inline msString — empty string on close/error) */
 void* msIoRecv(msIoEngine* e, int fd, int32_t maxBytes);
 
@@ -116,7 +66,7 @@ void* msIoSendString(msIoEngine* e, int fd, msString data);
 
 #define MS_FS_WATCH_UNSUPPORTED (-2)
 
-#if defined(_WIN32) || (defined(__linux__) && !defined(MS_USE_EPOLL)) || (defined(__APPLE__) && TARGET_OS_OSX)
+#if defined(_WIN32) || defined(__linux__) || (defined(__APPLE__) && TARGET_OS_OSX)
 #define MS_FS_WATCH_BACKEND 1
 int32_t msFsWatchOpen(msIoEngine* e, msString path);
 int32_t msFsWatchLastError(void);
@@ -154,6 +104,10 @@ static inline void msIoEngineCancelFd_ms(int32_t fd) {
 	if (eng != NULL) msIoEngineCancelFd(eng, fd);
 }
 
+/* The readiness backend's request pool and arming, which its macOS file-watch half in C calls. */
+msIoRequest* msIoAllocRequest(msIoEngine* e);
+void msIoArmRequest(msIoEngine* e, msIoRequest* req);
+
 /* Watch an external wake fd (the thread's loop-channel pipe) so cross-thread
  * completions wake the engine immediately; the caller drains the queue it
  * announces. */
@@ -177,13 +131,15 @@ static inline void msIoEngineAddWakeFd_ms(int32_t fd) {
  * still delivers there, just at coarser latency. */
 void msIoEngineWake(msIoEngine* e);
 
+/* The engine's scheduler wake eventfd (io_uring backend), -1 where it has none; and whether this thread's loop has work ready. */
+int msIoEngineSchedWakeFd(void);
+bool msLoopHasReadyWork(void);
+
 /* Per-scheduler registry (defined in pool.c). A serve thread publishes its engine
  * as scheduler `sid`'s wake target via msIoEngineAddWakeFd; msPoolWakeWorker routes
  * a cross-thread send through msIoEngineWake so it reaches a scheduler parked in its
  * engine poll, not just the pool condvar. msSchedWakeUnregisterEngine clears any slot
  * pointing at `e` before it is destroyed. */
-void msSchedWakeRegister(int sid, msIoEngine* e);
-void msSchedWakeUnregisterEngine(msIoEngine* e);
 
 /* ===== MetaScript Bridge Wrappers ===== */
 
@@ -225,7 +181,6 @@ static inline int32_t msFsWriteSettled_ms(msString path) {
 static inline int32_t msIoRunOnce(int32_t timeoutMs) {
 	int32_t did = 0;
 #if MS_IO_HAS_ENGINE
-	extern bool msLoopHasReadyWork(void);
 	msIoEngine* eng = msGetIoEngineIfExists();
 	if (eng != NULL) {
 		did = (int32_t)msIoEnginePoll(eng, timeoutMs > 0 && msLoopHasReadyWork() ? 0 : timeoutMs);

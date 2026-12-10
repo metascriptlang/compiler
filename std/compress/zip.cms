@@ -21,10 +21,10 @@ import { Buffer } from "std/core/buffer";
 import { ByteInput } from "std/core/buffer/bytes";
 import { CompressError, CompressErrorKind, compressError } from "./errors";
 import { growUninit } from "./outputQueue";
+import { CSize } from "std/ffi/cTypes";
 // Re-export for callers — keep in sync with inflate.cms / deflate.cms
 export { CompressFormat, CompressError, CompressErrorKind } from "./errors";
 
-extern type CSize: uint64 from "size_t";
 extern struct Archive from "mz_zip_archive";
 extern struct FileStat from "mz_zip_archive_file_stat" {
 	m_uncomp_size: uint64;

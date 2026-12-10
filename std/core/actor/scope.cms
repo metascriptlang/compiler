@@ -1,0 +1,74 @@
+when (!bare && !solana && !wasm && !emcc) {
+	@include("runtime/actor/actor.h");
+
+	extern struct msActorScope { methodCall: uint64; startOrder: uint64; }
+	extern struct msActorJobs { startCount: uint64; nowRunning: msActorScope; }
+	extern struct msCellSeq { count: int32; }
+	extern struct msActor { roots: msCellSeq; }
+	extern struct msActorJob { timerId: int64; }
+	extern struct msFutureBase { completionQueue: Ptr<void> | null; }
+	@threadLocal extern let msCurrentActor: Ptr<msActor> | null;
+
+	extern function msActorJobsEnsure(a: Ptr<msActor> | null): Ptr<msActorJobs>;
+	extern function msRootsLeaveActor(ref roots: msCellSeq): void;
+	extern function msRootsEnterActor(ref roots: msCellSeq): void;
+	extern function msFutureDrcDestroy(fut: Ptr<void>): void;
+	extern function msActorJobEnvIdle(r: Ptr<void> | null): void;
+	extern function msActorJobFire(r: Ptr<void> | null): void;
+	extern function fputs(text: cstring, stream: Ptr<void>): int32;
+	extern function abort(): never;
+	extern let stderr: Ptr<void>;
+
+	@exportName("msActorScopeNew")
+	function scopeNew(): msActorScope {
+		const j = msActorJobsEnsure(msCurrentActor);
+		const order = j.startCount + 1;
+		j.startCount = order;
+		const call = j.nowRunning.methodCall != 0 ? j.nowRunning.methodCall : order;
+		return { methodCall: call, startOrder: order };
+	}
+
+	@exportName("msActorScopeSwap")
+	function scopeSwap(next: msActorScope): msActorScope {
+		const a = msCurrentActor;
+		if (a == null) return { methodCall: 0, startOrder: 0 };
+		const j = msActorJobsEnsure(a);
+		const outer = j.nowRunning;
+		j.nowRunning = next;
+		return outer;
+	}
+
+	@exportName("msActorVisitPark")
+	function visitPark(a: Ptr<msActor>): void {
+		msCurrentActor = null;
+		msRootsLeaveActor(a.roots);
+	}
+
+	@exportName("msActorVisitResume")
+	function visitResume(a: Ptr<msActor>): void {
+		msRootsEnterActor(a.roots);
+		msCurrentActor = a;
+	}
+
+	@exportName("msActorCompletionPost")
+	function completionPost(fut: Ptr<void>): void {
+		const r = (fut as Ptr<msFutureBase>).completionQueue;
+		msActorJobEnvIdle(r);
+		msActorJobFire(r);
+	}
+
+	@exportName("msActorCompletionTimer")
+	function completionTimer(fut: Ptr<void>, id: int64): void {
+		const r = (fut as Ptr<msFutureBase>).completionQueue as Ptr<msActorJob>;
+		r.timerId = id;
+	}
+
+	@exportName("msActorCompletionRelease")
+	function completionRelease(fut: Ptr<void>): void {
+		if (msCurrentActor == null) {
+			fputs("internal: a future an actor's visit made is released off that actor (ULTRALOCK M1)\n", stderr);
+			abort();
+		}
+		msFutureDrcDestroy(fut);
+	}
+}

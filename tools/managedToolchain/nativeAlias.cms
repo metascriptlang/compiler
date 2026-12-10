@@ -15,7 +15,6 @@ function mismatch(path: string): IoError {
 when (windows) {
 	@include("windows.h");
 	@include("winioctl.h");
-	@include("runtime/fs/header.h");
 
 	import { freeWide, widePath } from "std/fs/widePath";
 	import { parseReparseTarget, SYMLINK_TAG } from "./reparseTarget";
@@ -31,7 +30,7 @@ when (windows) {
 	extern const INVALID_HANDLE_VALUE: Ptr<void>;
 	extern function GetLastError(): uint32;
 	extern function CloseHandle(handle: Ptr<void>): int32;
-	extern function msFsErrnoFromWin32(code: uint32): int32;
+	import { errnoFromWin32 } from "std/fs/dir";
 	extern function lstrlenW(text: Ptr<uint16>): int32;
 	extern function CreateFileW(
 		path: Ptr<uint16>, access: uint32, share: uint32,
@@ -69,7 +68,7 @@ when (windows) {
 		const openError = handle == INVALID_HANDLE_VALUE ? GetLastError() : 0;
 		freeWide(wide);
 		if (handle == INVALID_HANDLE_VALUE) {
-			return Result.err(ioErrorFromErrno(msFsErrnoFromWin32(openError), path));
+			return Result.err(ioErrorFromErrno(errnoFromWin32(openError), path));
 		}
 		return Result.ok(handle);
 	}
@@ -84,7 +83,7 @@ when (windows) {
 		const error = read == 0 ? GetLastError() : 0;
 		CloseHandle(handle);
 		if (read == 0) {
-			return Result.err(ioErrorFromErrno(msFsErrnoFromWin32(error), path));
+			return Result.err(ioErrorFromErrno(errnoFromWin32(error), path));
 		}
 		return Result.ok(info.ReparseTag == SYMLINK_TAG);
 	}
@@ -115,7 +114,7 @@ when (windows) {
 		const readError = read == 0 ? GetLastError() : 0;
 		CloseHandle(handle);
 		if (read == 0) {
-			return Result.err(ioErrorFromErrno(msFsErrnoFromWin32(readError), path));
+			return Result.err(ioErrorFromErrno(errnoFromWin32(readError), path));
 		}
 		const returned = (countBytes[0] as int64) |
 			((countBytes[1] as int64) << 8) |
@@ -163,7 +162,7 @@ when (windows) {
 		freeWide(wideTarget);
 		freeWide(widePathname);
 		if (made == 0) {
-			return Result.err(ioErrorFromErrno(msFsErrnoFromWin32(error), path));
+			return Result.err(ioErrorFromErrno(errnoFromWin32(error), path));
 		}
 		return Result.ok(null);
 	}

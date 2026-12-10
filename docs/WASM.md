@@ -313,7 +313,7 @@ LANG.md example with a driver in a second module, on m1m with the same candidate
 `called`, `total 5`, `called`, then the throw naming `jsListen`, in the dev, `--release` and
 `--danger` mixed builds, and `total 9`, `called` in place of the throw with
 `--wasm-placement=off`. Not measured:
-Chrome; the wasmmix programs in `--release` and `--danger` as pinned columns; the cost of a call
+Chrome; the cost of a call
 through a kept function and of `JsFunction.from`; Windows; an `int64`, another integer width and a
 `float32`; a nullable bool parameter, a nullable float result, a nullable JS object and a JS
 object result; a real build of the refusals `manifestTest.ms` alone pins (a `Promise` of one, a
@@ -325,6 +325,28 @@ the site in handle messages (`use of Handle<Counter> created at core.ms:8 after 
 they print `msb leak: … never released` for every handle and kept callback still held, and `MSB_LEAKS=error` turns
 that into exit code 1 (an exit code the program set is kept). Release and danger builds keep the
 three handle checks and drop the site.
+
+The wasmmix tier runs as dev, `--release` and `--danger` columns (`WASMMIX_MODE=release|danger`
+adds the flag to every build and run of the candidate). Outside dev the runner leaves out what only
+dev builds have: the handle site text (stripped from both sides), the `msb leak:` lines,
+`MSB_LEAKS=` lines and the DRC ledger directives; ten programs run only in dev and release
+(`// @modes: dev, release`) because `--danger` turns off the argument checks of foreign callers and
+JS calls (devChecks, enumCrossing, refForeign, closureLentWrong, jsFunctionKeptWrong,
+jsFunctionKeptEnumWrong, jsCallGuards, handleForeign) or the `Vec` bounds check their trap depends
+on (handleTrap, callbackThrowPoison). Measured on rtx, 2026-12-09: 182/183 in each mode, the one red
+`spanLendResize` (red on main, owned by `udrc-wview-refuse`); a copy of devChecks without `@modes`
+goes red in danger. Before the columns, a classification of every release (10) and danger (28) red
+found no program whose own output, exit status or error identity changed. The gate's lane runs the
+dev pass only (`check.sh`), so a release or danger regression shows only when someone runs a mode.
+Ceiling: dropping `MSB_LEAKS=` lines also drops one line that would hold in release (`exit 3`, a
+program's own exit code kept).
+
+The browser column runs the mixed bundle in headless Chrome (`WASMMIX_BROWSER=1`, `CHROME`) or
+headless Firefox (`WASMMIX_BROWSER=firefox`, `FIREFOX`; Firefox no longer speaks CDP, so the page
+POSTs each line back to the runner's server). Measured 2026-12-09 on m1m over the whole tier: Firefox
+182/183, Chrome 182/183 (a first Chrome pass lost one program to a page-target wait, now a 30 s
+bound that names the wait), no browser-only difference; Safari is not measured (it needs Safari's
+remote automation enabled on the Mac and opens a visible window).
 
 ## Decisions and rejected paths
 
@@ -573,11 +595,32 @@ three handle checks and drop the site.
   host is the JS prelude, so it linked JSPI and failed to load on Node 24 (`WebAssembly.Suspending
   is not a constructor`) as soon as a `@wasm` function called `setTimeout`. The half is now built
   with `MSOS_HOST_PUMPED` and without JSPI: the dispatcher calls the import `msb_wake` when its
-  callback queue stops being empty (a microtask) or a timer becomes the earliest (a `setTimeout`),
-  and the host calls the export `msb_pump`, which runs callbacks, due timers and callbacks again,
-  the order of the all-C drain, and returns when to come back. This is wasm-bindgen's executor
-  (one `queueMicrotask` per non-empty queue, `crates/js-sys/src/futures/queue.rs`, 706a03dc) with
-  timers added. A synchronous wait that the queue cannot finish in wasm-placed code aborts with
+  callback is queued (one `queueMicrotask` per queued job) or a timer becomes the earliest (a
+  `setTimeout`), and the host calls the export `msb_pump`, which runs the oldest queued callback,
+  or the due timers when the queue is empty, and returns when to come back; a pump with nothing
+  to run does nothing, because `msWaitForReady` and `msRunOnce` can drain jobs whose microtasks
+  are still pending. A job a job queues gets its own microtask behind the ones already queued, so
+  wasm jobs and JS promise reactions share one FIFO as in ECMAScript. This diverges from
+  wasm-bindgen's executor (one `queueMicrotask` per non-empty queue, one pass over the tasks
+  present at the tick's start, `crates/js-sys/src/futures/queue.rs` `run_all`, 706a03dc), which
+  batches tasks ready together and so runs a JS reaction started between two ready wasm tasks
+  after both; TS order requires one job per reaction (the person's decision, 2026-12-09). Until
+  2026-12-09 the pump ran the callbacks a second time after the timers, the order of the all-C
+  drain, so a wasm `await` chain ran two steps per microtask and interleaved `await` chains of
+  the two halves printed `w1 w2 j1 j2` where C and all-JS print `w1 j1 w2 j2`. Pins
+  `wasmmix/programs/asyncOrderAwait`, `asyncOrderThen`, `asyncOrderBetween` (two wasm tasks with a
+  JS task started between them: `a1 j1 b1 a2 j2 b2` in every column) and `asyncOrderThenMany`
+  (three wasm and two JS `then` chains) are red on the installed e3c1f01c8c6e and pass on the
+  candidate (rtx, 2026-12-09). Cost, rtx, node 24, `--release`, five interleaved runs on one host (ms per run;
+  100 awaits in each of N wasm tasks): N=100 all-JS 1.2-2.0, mixed before this change 2.0-7.2,
+  after 6.3-13.1; N=300 all-JS 2.2-6.0, before 3.7-8.8, after 11.5-28.7; N=1000 all-JS 5.1-7.9,
+  before 8.5-12.6, after 21.6-39.7. One microtask and one pump per job costs about 200 ns per
+  wasm `await` (2.5-3 times the batched pump on this scheduling work; computation inside wasm is
+  untouched); reusing one microtask callback instead of a closure per job measured no change. The one remaining difference from
+  TS: a wasm `await` of a JS promise resumes one job after the JS reaction (mixed `j1 w7 j2
+  w-after j3`, all-JS `w7 j1 w-after j2 j3`), pinned by `asyncOrderJsPromise` (mixed column);
+  matching it needs a continuation run inline when JS settles a wasm future, which neither
+  reference does (trace `~/metascript/.wt/traces/js-wasm-one-program/async-order.md`). A synchronous wait that the queue cannot finish in wasm-placed code aborts with
   `... cannot finish: the JS side runs the event loop only between boundary calls, so await the
   value instead` (not pinned). Pin `wasmmix/programs/timersInWasm` (a timeout, a zero timeout, an
   interval cleared after three ticks, a `then`): red on the previous compiler in mixed and tree

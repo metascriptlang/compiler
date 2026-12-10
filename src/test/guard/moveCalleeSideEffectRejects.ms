@@ -26,6 +26,9 @@
 // GUARD-CHECK-FAIL a call with side effects may keep an alias of it: calls 'viaRefMethod'
 // GUARD-CHECK-FAIL a call with side effects may keep an alias of it: calls 'viaWritableView'
 // GUARD-CHECK-FAIL a call with side effects may keep an alias of it: calls 'viaRefView'
+// GUARD-CHECK-FAIL calls the external 'setTimeout'
+// GUARD-CHECK-FAIL calls the external 'finally'
+// GUARD-CHECK-FAIL calls the external 'keepCb'
 
 interface Box { n: int32; }
 interface Holder { b: Box | null; }
@@ -165,4 +168,44 @@ function fromRefViewExtern(): int32 {
 	return await spawn(() => g.boxes.length as int32, { move: [g] }); // GUARD-REFUSED
 }
 
-console.log(fromWritableViewExtern() + fromRefViewExtern() + fromRefReturningMethod() + fromRefMethodInFactory() + fromPointerParamExtern() + fromRefReturningExtern() + fromAliasingFactory() + fromPublishingConstructor() + afterStashingMethod() + fieldFromModuleState() + fieldAssignedFromCall() + fromWritingToString());
+interface Items { items: string[]; }
+
+function viaTimerClosure(): Items {
+	const h: Items = { items: [] };
+	setTimeout((): void => { h.items.push("late"); }, 20);
+	return h;
+}
+
+// 13 — a closure handed to the timer queue carries its env, which holds what the factory returns.
+function fromTimerClosure(): int32 {
+	const g = viaTimerClosure();
+	return await spawn(() => g.items.length as int32, { move: [g] }); // GUARD-REFUSED
+}
+
+function viaFinallyClosure(): Items {
+	const h: Items = { items: [] };
+	const p: Promise<void> = Promise.resolve();
+	p.finally((): void => { h.items.push("late"); });
+	return h;
+}
+
+// 14 — std's native promise method keeps the closure until the promise settles.
+function fromFinallyClosure(): int32 {
+	const g = viaFinallyClosure();
+	return await spawn(() => g.items.length as int32, { move: [g] }); // GUARD-REFUSED
+}
+
+extern function keepCb(fn: () => void): int32;
+function viaExternClosure(): Items {
+	const h: Items = { items: [] };
+	keepCb((): void => { h.items.push("late"); });
+	return h;
+}
+
+// 15 — an author extern taking a closure can keep it.
+function fromExternClosure(): int32 {
+	const g = viaExternClosure();
+	return await spawn(() => g.items.length as int32, { move: [g] }); // GUARD-REFUSED
+}
+
+console.log(fromTimerClosure() + fromFinallyClosure() + fromExternClosure() + fromWritableViewExtern() + fromRefViewExtern() + fromRefReturningMethod() + fromRefMethodInFactory() + fromPointerParamExtern() + fromRefReturningExtern() + fromAliasingFactory() + fromPublishingConstructor() + afterStashingMethod() + fieldFromModuleState() + fieldAssignedFromCall() + fromWritingToString());

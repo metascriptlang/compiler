@@ -93,6 +93,7 @@ export interface CliOptions {
 	declarationSourceRoot: string;
 	sourcemap: boolean;        // --sourcemap: js target writes a .map beside each output and links it
 	fmtCheck: boolean;
+	fmtExcludes: string[];
 	isHcr: boolean;
 	hcrHost: boolean;          // msc run --hcr: the std host starts the program, so it must import std/hcr
 	watch: boolean;
@@ -100,6 +101,7 @@ export interface CliOptions {
 	eventsPath: string;        // msc run --hcr --events=<path>|-: JSON Lines of the watch session
 	emitSubdir: string;
 	appMode: string;           // --app=console|lib|staticlib: executable vs shared/static library
+	mainPrefix: string;        // --main-prefix=<p>: a library's exported MsMain and MsDestroyGlobals become <p>MsMain and <p>MsDestroyGlobals
 	wasmPlacement: boolean;    // --wasm-placement=on|off: a js build sends `@wasm` functions to wasm; off builds them as js
 	wasmHalf: boolean;         // --wasm-half: the child build of a placed program's wasm half, whose user modules' top-level code runs on the JS side
 	wasmInits: string;         // --wasm-half=<file>: the initializers the JS build moved into wasm thunks, one line each
@@ -120,6 +122,11 @@ export interface CliOptions {
 	graphOptions: string[];    // -Dname=value: an option build.ms declares with option()
 	graphSystemLibs: string[]; // -fsys=name / -fno-sys=name, each "on:name" or "off:name", in command-line order
 	graphSysroot: string;      // --sysroot <dir>: absolute; compile nodes pass it to the C compiler and linker
+	graphQemu: boolean;        // -fqemu: run a binary built for another linux cpu under qemu-<arch>
+	graphWine: boolean;        // -fwine: run a windows binary under wine
+	graphWasmtime: boolean;    // -fwasmtime: run a wasm binary under wasmtime
+	graphDarling: boolean;     // -fdarling: run a macOS binary under darling
+	graphLibcRuntimes: string; // --libc-runtimes <dir>: absolute; holds one <arch>-linux-<abi> directory per dynamically linked linux target qemu runs
 	graphSearchPrefixes: string[];   // --search-prefix <dir>: absolute; findProgram looks in each bin/, compile nodes add each include/ and lib/
 	graphJobs: int32;          // -j<n>: build graph processes at once; 0 = one per cpu
 	graphSeed: int32;          // --seed=<n>: start ready graph nodes in a shuffled order
@@ -228,6 +235,7 @@ export function newCliOptions(): CliOptions {
 		declarationSourceRoot: "",
 		sourcemap: false,
 		fmtCheck: false,
+		fmtExcludes: [],
 		isHcr: false,
 		hcrHost: false,
 		watch: false,
@@ -235,6 +243,7 @@ export function newCliOptions(): CliOptions {
 		eventsPath: "",
 		emitSubdir: "",
 		appMode: "console",
+		mainPrefix: "",
 		wasmPlacement: true,
 		wasmHalf: false,
 		wasmInits: "",
@@ -253,6 +262,11 @@ export function newCliOptions(): CliOptions {
 		graphOptions: [],
 		graphSystemLibs: [],
 		graphSysroot: "",
+		graphQemu: false,
+		graphWine: false,
+		graphWasmtime: false,
+		graphDarling: false,
+		graphLibcRuntimes: "",
 		graphSearchPrefixes: [],
 		graphJobs: 0,
 		graphSeed: 0,
@@ -266,6 +280,16 @@ export function newCliOptions(): CliOptions {
 		project: newProjectConfig(),
 		extraArgs: [],
 	};
+}
+
+function isCIdentifier(name: string): boolean {
+	if (name == "") return false;
+	for (let i = 0; i < name.length; i += 1) {
+		const c = name.charCodeAt(i);
+		const letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+		if (!letter && !(i > 0 && c >= 48 && c <= 57)) return false;
+	}
+	return true;
 }
 
 export function parseArgs(): CliOptions {
@@ -644,6 +668,17 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			opts.compileEntries.push(cflags == "" ? source : `${source}\t${cflags}`);
 		} else if (arg == "--check") {
 			opts.fmtCheck = true;
+		} else if (arg == "--exclude" || arg.startsWith("--exclude=")) {
+			let value = "";
+			if (arg == "--exclude") {
+				if (i + 1 >= args.length) return Result.err("--exclude: expected a path");
+				i += 1;
+				value = args[i];
+			} else {
+				value = arg.slice(10, arg.length);
+			}
+			if (value == "") return Result.err("--exclude: expected a path");
+			opts.fmtExcludes.push(value);
 		} else if (arg == "--hcr") {
 			opts.isHcr = true;
 			defineSymbol(opts.defines, "hcr", "true");
@@ -662,6 +697,9 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 				console.log(error("error") + ": unknown --app mode '" + bold(appVal) + "'. Valid: " + cyan("console") + ", " + cyan("lib") + ", " + cyan("staticlib"));
 				exit(1);
 			}
+		} else if (arg.startsWith("--main-prefix=")) {
+			opts.mainPrefix = arg.slice(14, arg.length);
+			if (!isCIdentifier(opts.mainPrefix)) return Result.err(`--main-prefix=${opts.mainPrefix} is not a C identifier prefix`);
 		} else if (arg.startsWith("--wasm-placement=")) {
 			const placement = arg.slice(17, arg.length);
 			if (placement != "on" && placement != "off") {
@@ -755,6 +793,25 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			const name = arg.slice(on ? 6 : 9, arg.length);
 			if (name == "" || name.includes("\n")) return Result.err(`${on ? "-fsys" : "-fno-sys"}: expected the name of a system integration build.ms declares`);
 			opts.graphSystemLibs.push(`${on ? "on" : "off"}:${name}`);
+		} else if (arg == "-fqemu" || arg == "-fno-qemu") {
+			opts.graphQemu = arg == "-fqemu";
+		} else if (arg == "-fwine" || arg == "-fno-wine") {
+			opts.graphWine = arg == "-fwine";
+		} else if (arg == "-fwasmtime" || arg == "-fno-wasmtime") {
+			opts.graphWasmtime = arg == "-fwasmtime";
+		} else if (arg == "-fdarling" || arg == "-fno-darling") {
+			opts.graphDarling = arg == "-fdarling";
+		} else if (arg == "--libc-runtimes" || arg.startsWith("--libc-runtimes=")) {
+			let value = "";
+			if (arg == "--libc-runtimes") {
+				if (i + 1 >= args.length || args[i + 1].startsWith("-")) return Result.err("--libc-runtimes: expected a non-empty directory");
+				i += 1;
+				value = args[i];
+			} else {
+				value = arg.slice(16, arg.length);
+			}
+			if (value == "") return Result.err("--libc-runtimes: expected a non-empty directory");
+			opts.graphLibcRuntimes = isAbsolute(value) ? value : join(cwd(), value);
 		} else if (arg == "--sysroot" || arg.startsWith("--sysroot=")) {
 			let value = "";
 			if (arg == "--sysroot") {
@@ -789,7 +846,7 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 				opts.command = arg;
 			} else if (positionalIdx == 1) {
 				opts.inputFile = arg;
-			} else if (isPackageCommand(opts.command)) {
+			} else if (isPackageCommand(opts.command) || opts.command == "fmt") {
 				opts.extraArgs.push(arg);
 			} else {
 				return Result.err(`unexpected argument '${arg}' after ${opts.inputFile}: msc ${opts.command} takes one file`);
@@ -808,6 +865,9 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 	}
 	if (opts.targetOs == "solana" && opts.mode == MODE_DANGER) {
 		return Result.err("--danger is refused on --os=solana: it drops the bound, range, object and division checks that guard a program fed adversarial input\n  → use --release, which links with LTO on this target");
+	}
+	if (opts.mainPrefix != "" && opts.appMode == "console") {
+		return Result.err(`--main-prefix=${opts.mainPrefix} names a library's init, and this build is an executable\n  → add --app=lib or --app=staticlib, or drop --main-prefix`);
 	}
 	if (opts.target == Target.Raiser && (opts.command == "build" || opts.command == "test")) {
 		return Result.err(`msc ${opts.command} has no Raiser output; --target=raiser runs a program: msc run --target=raiser ${opts.inputFile}`);
@@ -1077,10 +1137,18 @@ test "an argument after the file is an error for a command that takes one file" 
 	assert !r.ok;
 	if (!r.ok) { assert r.error == "unexpected argument ' --danger' after a.ms: msc build takes one file"; }
 	assert opts.mode != MODE_DANGER;
-	for (const command of ["build", "test", "check", "fmt"]) {
+	for (const command of ["build", "test", "check"]) {
 		assert !applyArgs(newCliOptions(), [command, "a.ms", "b.ms"], 0).ok;
 		assert !applyArgs(newCliOptions(), ["--release", command, "a.ms", "--danger", "b.ms"], 0).ok;
 	}
+}
+
+test "fmt takes several paths and the paths it leaves out" {
+	const opts = newCliOptions();
+	assert applyArgs(opts, ["fmt", "--check", "src", "build.ms", "--exclude", "src/vendor", "--exclude=out"], 0).ok;
+	assert opts.inputFile == "src" && opts.extraArgs.join("|") == "build.ms";
+	assert opts.fmtCheck && opts.fmtExcludes.join("|") == "src/vendor|out";
+	for (const args of [["fmt", "src", "--exclude"], ["fmt", "src", "--exclude="]]) assert !applyArgs(newCliOptions(), args, 0).ok;
 }
 
 test "--danger is an error on --os=solana whichever order the flags come in" {
@@ -1173,6 +1241,15 @@ test "sysroot takes a directory in either form and refuses none" {
 	assert applyArgs(opts, ["--sysroot", "/opt/other"], 0).ok;
 	assert opts.graphSysroot == "/opt/other";
 	for (const args of [["--sysroot"], ["--sysroot="], ["--sysroot", "--release"]]) assert !applyArgs(newCliOptions(), args, 0).ok;
+}
+
+test "emulator switches turn on and off, and --libc-runtimes takes a directory in either form" {
+	const opts = newCliOptions();
+	assert applyArgs(opts, ["build", "-fqemu", "-fwine", "-fwasmtime", "-fdarling", "--libc-runtimes=/opt/libc"], 0).ok;
+	assert opts.graphQemu && opts.graphWine && opts.graphWasmtime && opts.graphDarling && opts.graphLibcRuntimes == "/opt/libc";
+	assert applyArgs(opts, ["-fno-qemu", "-fno-wine", "-fno-wasmtime", "-fno-darling", "--libc-runtimes", "/opt/other"], 0).ok;
+	assert !opts.graphQemu && !opts.graphWine && !opts.graphWasmtime && !opts.graphDarling && opts.graphLibcRuntimes == "/opt/other";
+	for (const args of [["--libc-runtimes"], ["--libc-runtimes="], ["--libc-runtimes", "--release"]]) assert !applyArgs(newCliOptions(), args, 0).ok;
 }
 
 test "the last explicit global cache toggle wins" {

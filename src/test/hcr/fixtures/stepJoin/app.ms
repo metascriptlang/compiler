@@ -2,7 +2,7 @@ import { readFile, writeFile } from "std/fs";
 import { exit } from "std/process";
 import { step, lastReload, ReloadKind } from "std/hcr";
 import { work } from "./logic";
-import { cpuCount } from "std/os";
+import { availableParallelism } from "std/os";
 @include("./hold.h");
 extern function holdWorker(): int32;
 extern function holdWaitAll(n: int32): void;
@@ -37,8 +37,8 @@ function arm(): void {
 	install(edits[next]);
 	if (edits[next] == "fixed.txt") return;
 	holdRearm();
-	for (let i = 0; i < cpuCount(); i++) held.push(spawn(() => holdWorker()));
-	holdWaitAll(cpuCount());
+	for (let i = 0; i < availableParallelism(); i++) held.push(spawn(() => holdWorker()));
+	holdWaitAll(availableParallelism());
 	if (edits[next] == "crashJoin.txt") joins.push(spawn(() => work(7)));
 	else alls.push(Promise.all([spawn(() => work(7))]));
 }

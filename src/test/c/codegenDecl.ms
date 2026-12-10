@@ -1,4 +1,6 @@
-import { compileToC, compileToJSWithStd, compileProjectToC, MapEntry } from "../helpers";
+import { compileToC, compileToJSWithStd, compileProjectToC, MapEntry, builtModuleC } from "../helpers";
+import { cwd } from "std/process";
+import { readFile, readDir } from "std/fs";
 
 function emitted(source: string): string {
 	const c = compileToC(source);
@@ -86,4 +88,52 @@ test "JS: @codegenDecl writes a module let's declaration with part 2 its name" {
 	const js = compileToJSWithStd("@codegenDecl(\"var $2 /* kept */\")\nlet ticks: int32 = 4;\nfunction bump(): int32 { ticks += 1; return ticks; }\nconsole.log(bump());\n");
 	assert js.ok, js.ok ? "" : js.error;
 	assert js.value.split("\n").some((line: string): boolean => line.trimStart().startsWith("var ticks") && line.includes(" /* kept */")), js.value;
+}
+
+test "C: the runtime's division-by-zero raise is MetaScript and keeps its noreturn declaration" {
+	const own = builtModuleC("codegenDecl", "divide", "function d(a: int32, b: int32): int32 { return a / b; }\nconsole.log(d(7, 1));\n", []);
+	assert !own.startsWith("error:"), own;
+	const at = `${cwd()}/out/codegenDecl/divide/out`;
+	let unit = "";
+	for (const mode of readDir(at)) {
+		const text = readFile(`${at}/${mode}/SstdZcoreZsystemZexceptionsOcms.c`);
+		if (text.ok) unit = text.value;
+	}
+	assert unit.contains("_Noreturn void msRaiseDivByZero(void) {"), unit;
+	assert !unit.contains("MS_LIB_PRIVATE void msRaiseDivByZero"), unit;
+}
+
+test "C: the runtime's value and union raise routines are MetaScript and keep their noreturn declarations" {
+	const own = builtModuleC("codegenDecl", "raisefamily", "type Mode = \"a\" | \"b\";\nfunction pick(s: string): Mode { return s as Mode; }\nconsole.log(pick(\"a\"));\n", []);
+	assert !own.startsWith("error:"), own;
+	const at = `${cwd()}/out/codegenDecl/raisefamily/out`;
+	let unit = "";
+	for (const mode of readDir(at)) {
+		const text = readFile(`${at}/${mode}/SstdZcoreZsystemZraiseOcms.c`);
+		if (text.ok) unit = text.value;
+	}
+	const names = ["msRaiseRangeErrorF", "msRaiseRangeErrorFToU64", "msRaiseRangeErrorU64", "msRaiseIndexNotInteger", "msRaiseSliceError", "msRaiseVariantError", "msRaiseStrLitError", "msRaiseNumLitError", "msRaiseUnreachable", "msMapFatal", "msRaiseObjectConversionError", "msRaiseFieldError"];
+	for (const name of names) assert unit.contains(`_Noreturn void ${name}(`), name + "\n" + unit;
+	assert unit.contains("msString msStrLitConv("), unit;
+	assert !unit.contains("MS_LIB_PRIVATE void msRaiseSliceError"), unit;
+}
+
+test "C: the runtime's fatal stops and error-state routines are MetaScript and keep their declarations" {
+	const own = builtModuleC("codegenDecl", "raisestops", "function pick(a: int32, b: int32): int32 { return a + b; }\nconsole.log(pick(1, 2));\n", []);
+	assert !own.startsWith("error:"), own;
+	const at = `${cwd()}/out/codegenDecl/raisestops/out`;
+	let raise = "";
+	let exceptions = "";
+	for (const mode of readDir(at)) {
+		const a = readFile(`${at}/${mode}/SstdZcoreZsystemZraiseOcms.c`);
+		if (a.ok) raise = a.value;
+		const b = readFile(`${at}/${mode}/SstdZcoreZsystemZexceptionsOcms.c`);
+		if (b.ok) exceptions = b.value;
+	}
+	const names = ["msRaiseOutOfMemory", "msRaiseOverflow", "msRaiseIndexError", "msRaiseRangeError", "msRaiseDestroyKeptSelf", "msRaiseUnownedDead", "msRaiseUnownedOverflow", "msRaiseCellTooLarge", "msRaiseAlignTooLarge", "msRaiseAlignUnrecorded", "msRaiseOwnedCycle"];
+	for (const name of names) assert raise.contains(`_Noreturn void ${name}(`), name + "\n" + raise;
+	assert exceptions.contains("__attribute__((cold, noinline)) void msSetCurrentException("), exceptions;
+	assert exceptions.contains("const msTypeInfo msErrorTypeInfo = {"), exceptions;
+	assert exceptions.contains("msError* msMakeError(msString message"), exceptions;
+	for (const name of ["msReportUnhandledError", "msTestErrorFlag", "msRaiseAwaitedError"]) assert exceptions.contains(`void ${name}(`), name + "\n" + exceptions;
 }

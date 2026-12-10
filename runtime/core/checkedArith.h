@@ -205,7 +205,7 @@ static inline int msBlockProductFits(uint32_t ma, uint32_t mb) {
 }
 static inline int64_t msBlockMagnitude(uint64_t bits) {
 	if (bits > (uint64_t)INT64_MAX) return INT64_MAX;
-	return bits == 0 ? 0 : (int64_t)(UINT64_MAX >> __builtin_clzll(bits));
+	return (int64_t)((UINT64_MAX >> __builtin_clzll(bits | 1)) >> (bits == 0));
 }
 #define msBlockWithin(a, b, e) ((b) >= 0 && (e) <= (int64_t)(a).len)
 #define msBlockWithinSpan(s, b, e) ((b) >= 0 && (e) <= (int64_t)(s).len)

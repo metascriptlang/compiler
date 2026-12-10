@@ -1,0 +1,215 @@
+when (!manual && !solana) {
+	import {
+		TypeInfo, Cell, CellSeq, GcEnv, RefHeader, msHeader, msCellSeqPushCell,
+		MS_RC_MASK, MS_UNOWNED_MASK, MS_RC_IMMORTAL, MS_COL_GRAY, MS_COL_BLACK, MS_TYPE_FLAG_FUTURE, MS_TYPE_FLAG_ATOMIC, MS_COLOR_MASK,
+	} from "./types";
+
+	type TraceProc = CFunction<(p: Ptr<void>, env: Ptr<void>) => void>;
+
+	@threadLocal extern let msRoots: CellSeq;
+	let immortalRoots: CellSeq;
+	let immortalPending: GcEnv;
+
+	extern function msCellSeqInit(s: Ptr<CellSeq>): void;
+	extern function msCellSeqFree(s: Ptr<CellSeq>): void;
+	extern function msUnregisterCycle(p: Ptr<void>): void;
+	extern function msIsImmortal(p: Ptr<void>): boolean;
+	extern function msDestroyAndDispose(p: Ptr<void>): void;
+	extern function msDestroyDispatch(t: Readonly<Ptr<TypeInfo>>, p: Ptr<void>): void;
+	extern function msTypeCustodyVisit(t: Readonly<Ptr<TypeInfo>>, p: Ptr<void>, j: Ptr<GcEnv>): void;
+	extern function msTypeReachVisit(t: Readonly<Ptr<TypeInfo>>, p: Ptr<void>, j: Ptr<GcEnv>): void;
+	extern function msProcVisit(fn: TraceProc, p: Ptr<void>, env: Ptr<GcEnv>): void;
+	extern function msOrphanRootsAcquire(): void;
+	extern function msOrphanRootsRelease(): void;
+	extern function msImmortalsReleasingBegin(): void;
+
+	@inline @checks(false)
+	function popEntry(j: Ptr<GcEnv>): Cell {
+		const s = j[0].traceStack as Ptr<CellSeq>;
+		s[0].len = s[0].len - 1;
+		return s[0].data[s[0].len];
+	}
+
+	@inline @checks(false)
+	function slotOf(entry: Cell): Ptr<Ptr<void>> {
+		return (entry.ptr as uint64) as Ptr<Ptr<void>>;
+	}
+
+	@inline @checks(false)
+	function setColor(h: Ptr<RefHeader>, color: int64): void {
+		h[0].rc = (h[0].rc & ~MS_COLOR_MASK) | color;
+	}
+
+	@checks(false)
+	function custody(p: Ptr<void>, type: Readonly<Ptr<TypeInfo>>, j: Ptr<GcEnv>): void {
+		msTypeCustodyVisit(type, p, j);
+	}
+
+	@checks(false)
+	function disownGray(j: Ptr<GcEnv>): void {
+		while (j[0].traceStack.len > 0 && msRoots.len > 0) {
+			const entry = popEntry(j);
+			const child = slotOf(entry)[0];
+			if (child == null) continue;
+			const ch = msHeader(child);
+			if ((ch[0].rc & MS_COLOR_MASK) == MS_COL_GRAY) continue;
+			setColor(ch, MS_COL_GRAY);
+			if (ch[0].rootIdx >= 0) msUnregisterCycle(child);
+			custody(child, entry.type, j);
+		}
+		j[0].traceStack.len = 0;
+	}
+
+	@checks(false)
+	function disownBlack(j: Ptr<GcEnv>): void {
+		while (j[0].traceStack.len > 0) {
+			const entry = popEntry(j);
+			const child = slotOf(entry)[0];
+			if (child == null) continue;
+			const ch = msHeader(child);
+			if ((ch[0].rc & MS_COLOR_MASK) != MS_COL_GRAY) continue;
+			setColor(ch, MS_COL_BLACK);
+			custody(child, entry.type, j);
+		}
+	}
+
+	@exportName("msOrcDisown")
+	@checks(false)
+	function orcDisown(p: Ptr<void>): void {
+		if (p == null || msRoots.len == 0) return;
+		const h = msHeader(p);
+		let j: GcEnv = {};
+		const env = j as Ptr<GcEnv>;
+		msCellSeqInit(j.traceStack as Ptr<CellSeq>);
+		setColor(h, MS_COL_GRAY);
+		if (h[0].rootIdx >= 0) msUnregisterCycle(p);
+		custody(p, h[0].type, env);
+		disownGray(env);
+		setColor(h, MS_COL_BLACK);
+		custody(p, h[0].type, env);
+		disownBlack(env);
+		msCellSeqFree(j.traceStack as Ptr<CellSeq>);
+	}
+
+	@exportName("msOrcDisownValue")
+	@checks(false)
+	function orcDisownValue(p: Ptr<void>, valueCustody: TraceProc | null): void {
+		if (p == null || valueCustody == null || msRoots.len == 0) return;
+		let j: GcEnv = {};
+		const env = j as Ptr<GcEnv>;
+		msCellSeqInit(j.traceStack as Ptr<CellSeq>);
+		msProcVisit(valueCustody, p, env);
+		disownGray(env);
+		msProcVisit(valueCustody, p, env);
+		disownBlack(env);
+		msCellSeqFree(j.traceStack as Ptr<CellSeq>);
+	}
+
+	@checks(false)
+	function staysMortal(p: Ptr<void>): boolean {
+		const t = msHeader(p)[0].type;
+		return t != null && (t[0].flags & ((MS_TYPE_FLAG_ATOMIC | MS_TYPE_FLAG_FUTURE) as uint8)) != 0;
+	}
+
+	@checks(false)
+	function reach(p: Ptr<void>, j: Ptr<GcEnv>): void {
+		msTypeReachVisit(msHeader(p)[0].type, p, j);
+	}
+
+	@checks(false)
+	function markImmortal(p: Ptr<void>): void {
+		const h = msHeader(p);
+		if (h[0].rootIdx >= 0) msUnregisterCycle(p);
+		h[0].rc = MS_RC_IMMORTAL | (h[0].rc & (MS_RC_MASK | MS_UNOWNED_MASK));
+	}
+
+	@checks(false)
+	function immortalRoot(p: Ptr<void>): void {
+		msOrphanRootsAcquire();
+		msCellSeqPushCell(immortalRoots as Ptr<CellSeq>, p, msHeader(p)[0].type);
+		msOrphanRootsRelease();
+	}
+
+	@checks(false)
+	function immortalizeReached(j: Ptr<GcEnv>): void {
+		while (j[0].traceStack.len > 0) {
+			const child = slotOf(popEntry(j))[0];
+			if (child == null || msIsImmortal(child) || staysMortal(child)) continue;
+			markImmortal(child);
+			reach(child, j);
+		}
+	}
+
+	@exportName("msImmortalize")
+	@checks(false)
+	function immortalize(p: Ptr<void>): void {
+		if (p == null || msIsImmortal(p) || staysMortal(p)) return;
+		let j: GcEnv = {};
+		const env = j as Ptr<GcEnv>;
+		msCellSeqInit(j.traceStack as Ptr<CellSeq>);
+		markImmortal(p);
+		reach(p, env);
+		immortalizeReached(env);
+		msCellSeqFree(j.traceStack as Ptr<CellSeq>);
+		immortalRoot(p);
+	}
+
+	@exportName("msImmortalBegin")
+	@checks(false)
+	function immortalBegin(): Ptr<void> {
+		msCellSeqInit(immortalPending.traceStack as Ptr<CellSeq>);
+		return (immortalPending as Ptr<GcEnv>) as Ptr<void>;
+	}
+
+	@exportName("msImmortalEnd")
+	@checks(false)
+	function immortalEnd(): void {
+		const j = immortalPending as Ptr<GcEnv>;
+		for (let i: int32 = 0; i < j[0].traceStack.len; i = i + 1) {
+			const child = slotOf(j[0].traceStack.data[i])[0];
+			if (child != null && !msIsImmortal(child) && !staysMortal(child)) immortalRoot(child);
+		}
+		immortalizeReached(j);
+		msCellSeqFree(j[0].traceStack as Ptr<CellSeq>);
+	}
+
+	@checks(false)
+	function gatherImmortal(p: Ptr<void>, cells: Ptr<CellSeq>, j: Ptr<GcEnv>): void {
+		const h = msHeader(p);
+		if (h[0].rootIdx == -2 || !msIsImmortal(p)) return;
+		h[0].rootIdx = -2;
+		msCellSeqPushCell(cells, p, h[0].type);
+		reach(p, j);
+	}
+
+	@exportName("msFreeImmortals")
+	@checks(false)
+	function freeImmortals(): void {
+		let cells: CellSeq = {};
+		const cellsPtr = cells as Ptr<CellSeq>;
+		msCellSeqInit(cellsPtr);
+		let j: GcEnv = {};
+		const env = j as Ptr<GcEnv>;
+		msCellSeqInit(j.traceStack as Ptr<CellSeq>);
+		for (let i: int32 = 0; i < immortalRoots.len; i = i + 1) {
+			gatherImmortal(immortalRoots.data[i].ptr, cellsPtr, env);
+			while (j.traceStack.len > 0) {
+				const child = slotOf(popEntry(env))[0];
+				if (child != null) gatherImmortal(child, cellsPtr, env);
+			}
+		}
+		msCellSeqFree(j.traceStack as Ptr<CellSeq>);
+		msCellSeqFree(immortalRoots as Ptr<CellSeq>);
+		for (let i: int32 = 0; i < cells.len; i = i + 1) msHeader(cells.data[i].ptr)[0].rootIdx = -1;
+		msImmortalsReleasingBegin();
+		for (let i: int32 = 0; i < cells.len; i = i + 1) msDestroyDispatch(cells.data[i].type, cells.data[i].ptr);
+		for (let i: int32 = 0; i < cells.len; i = i + 1) {
+			const p = cells.data[i].ptr;
+			const h = msHeader(p);
+			if (h[0].allocSize == 0) continue;
+			h[0].rc = h[0].rc & (MS_RC_MASK | MS_UNOWNED_MASK);
+			msDestroyAndDispose(p);
+		}
+		msCellSeqFree(cellsPtr);
+	}
+}

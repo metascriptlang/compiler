@@ -1,14 +1,14 @@
 // std/os — System information (Node.js os module parity)
 
-@include("runtime/core/cpus.h");
 @include("string.h");
 
 import { env } from "../process";
+import { CSize } from "std/ffi/cTypes";
+import { cpusAllowed } from "./cpus";
 
 extern type CChar: uint8 from "char";
 
 extern function msStringFromCStr(s: cstring): string;
-extern function availableCpus(): int32 from "msAvailableCpus";
 extern function firstByte(ref to: uint8, ref from: uint16, size: uint64): Ptr<void> from "memcpy";
 
 struct CpuInfo {
@@ -18,7 +18,6 @@ struct CpuInfo {
 
 when (windows) {
 	@include("windows.h");
-	@include("runtime/os.h");
 
 	import { allocWide, freeWide, utf8Of } from "../fs/widePath";
 
@@ -50,7 +49,14 @@ when (windows) {
 	extern function GlobalMemoryStatusEx(ref status: MemoryStatus): int32;
 	extern function GetTickCount64(): uint64;
 	extern function GetTempPathW(room: uint32, path: Ptr<uint16> | null): uint32;
-	extern function releaseKernel(): string from "msOsRelease";
+	extern struct OsVersionInfo from "OSVERSIONINFOW" {
+		dwOSVersionInfoSize: uint32;
+		dwMajorVersion: uint32;
+		dwMinorVersion: uint32;
+		dwBuildNumber: uint32;
+	}
+	extern function GetModuleHandleA(name: cstring): Ptr<void> | null;
+	extern function GetProcAddress(module: Ptr<void>, name: cstring): Ptr<void> | null;
 	extern function RegOpenKeyExA(root: RegistryKey, path: cstring, options: uint32, access: uint32, ref key: RegistryKey): int32;
 	extern function RegQueryValueExA(
 		key: RegistryKey, name: cstring, reserved: Ptr<Dword> | null, kind: Ptr<Dword> | null, at: Ptr<uint8>, ref size: Dword,
@@ -80,6 +86,22 @@ when (windows) {
 		if (info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64) return "arm64";
 		if (info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL) return "x86";
 		return "unknown";
+	}
+
+	// RtlGetVersion reports the real version without a manifest (GetVersionEx lies on Win8.1+). Only the
+	// driver header declares it, so it is found through GetProcAddress.
+	function releaseKernel(): string {
+		const ntdll = GetModuleHandleA("ntdll.dll");
+		if (ntdll != null) {
+			const found = GetProcAddress(ntdll, "RtlGetVersion");
+			if (found != null) {
+				let info: OsVersionInfo = {};
+				info.dwOSVersionInfoSize = sizeof(OsVersionInfo) as uint32;
+				(found as CFunction<(info: Ptr<OsVersionInfo>) => int32>)(info as Ptr<OsVersionInfo>);
+				return `${info.dwMajorVersion}.${info.dwMinorVersion}.${info.dwBuildNumber}`;
+			}
+		}
+		return "10.0";
 	}
 
 	function typeKernel(): string {
@@ -200,7 +222,6 @@ when (windows) {
 
 		extern struct Timeval from "struct timeval" { tv_sec: int64; }
 		extern struct VmStatistics from "vm_statistics64_data_t" { free_count: uint32; }
-		extern type CSize: uint64 from "size_t";
 
 		extern const CTL_HW: int32;
 		extern const HW_MEMSIZE: int32;
@@ -415,7 +436,7 @@ export function machine(): string {
 }
 
 export function availableParallelism(): int32 {
-	const n = availableCpus();
+	const n = cpusAllowed();
 	return n > 0 ? n : 1;
 }
 

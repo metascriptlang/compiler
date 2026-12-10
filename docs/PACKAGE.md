@@ -255,6 +255,10 @@ so the rerun runs the nodes whose inputs changed and their dependants and reuses
 what `zig build --watch` reaches by marking steps dirty. The summary defaults to `line` under
 `--watch` (`--summary=<mode>` overrides it), a failed build keeps watching, and Ctrl-C ends it.
 `build.ms` is read once, as `build.zig` is for `zig build --watch`: an edit of it takes a restart.
+A directory a node reads as a tree (measured: a directory given to `addFileArg`; a copied or installed source
+directory takes the same walk, not run) is watched whole, each subdirectory the hash walks included: any event in one reruns the
+node, whatever the name, so an added, removed or renamed file counts. A generated directory registers
+nothing, because its producer is a dependency.
 Measured 2026-11-22 on a candidate of this branch (Linux), where `check` is
 `grep -q good in.txt` with `in.txt` as its file input, `in.txt` held `bad` and was changed to
 `good` while it ran:
@@ -271,9 +275,10 @@ watching 1 directory
 
 (`reused: check` there is the store holding that content from an earlier run.) Pinned in
 `src/test/projectConfigCommands.ms`: an edited input reruns its node and reuses the other, and a
-failed node is rebuilt once its input is fixed. Not verified: macOS and Windows, a file added to a
-directory that is a node's input (only files a run read are watched, so a new file in it does not
-trigger a rebuild), an edit made while the first build is still running, `msc run --watch` (refused).
+failed node is rebuilt once its input is fixed, and a command with a directory argument reruns when a file is
+added to the directory or to a subdirectory of it (Linux, 2 runs of the command; red on the earlier compiler,
+where both stayed at 1) and not when a file is added beside another node's single-file input. Not verified: macOS and Windows, a file that `glob()` would newly match (`build.ms` is configured once per
+`--watch`), a directory that was absent when hashed, an own-output directory inside a walked one, an edit made while the first build is still running, `msc run --watch` (refused).
 
 **Paths.** `path("x")` resolves like Node's `path.resolve` against the directory of the file that
 calls it, so a library's build function in another package names its own files. `glob("src/*.ms")`
@@ -647,6 +652,172 @@ macro prints `105 12 7`; a second build prints `reused: … app`; an edit of the
 Not verified: Windows, `--target=js` and the Raiser (by reading, neither reads the switches), a cross target, a
 source group of more than a few files, and `--compile=` with `msc test`.
 
+### The headers a library installs
+
+A `library` names the headers that belong to it: `installHeader(source, destRelPath)`,
+`installConfigHeader(configHeader)` and `installLibraryHeaders(otherLibrary)` (`Library`,
+`std/build/graph.ms`), Zig's `Compile.installHeader`, `installConfigHeader` and
+`installLibraryHeaders`. They form one tree, a `writeFiles` node the library holds
+(`getEmittedIncludeTree`), and two consumers read it. An `executable` that names the library in
+`link` gets the tree on its include path (`--passC=-I<tree>`) and depends on it. `installArtifact`
+of the library copies the tree under `<prefix>/include` beside the archive. Both are decided when
+configure reads the graph (`installedHeaders`, `src/compiler/build/configure.ms`), not when
+`executable()` is called, so a header installed after the executable was made still reaches it, as
+Zig resolves the tree when it serializes the graph (`lib/std/Build/Serialize.zig:1152` at
+`16d31ceed5`). A destination that leaves the include directory stops configure (`installHeader:
+'../add.h' is not a path under the include directory`).
+
+Not ported: `installHeadersDirectory` (a filtered copy of a directory, which `writeFiles` lacks;
+`glob()` with `installHeader` builds the same tree) and `getEmittedH` (msc writes no C header for a
+module). A `library` has no `link` of its own, so a library compiled against another's headers
+names them with `addIncludePath(other.getEmittedIncludeTree())`; that form was not run.
+
+Measured 2026-12-08 on rtx (Linux x86_64) with a candidate of tree `0b37134468d8`, the seven
+`headerChecks` cases of `src/test/projectConfigCommands.ms` (`--headers`): an executable whose C
+source includes `<bf/add.h>` and `<bf/config.h>`, with no include path of its own and both headers
+installed on the library after `executable({ link: [clib] })`, prints `103`; a second build prints
+`reused: … user`; an edit of `add.h` gives `1103`; `-Dbias=200`, which changes the config header,
+gives `1204`; an executable linking a library that forwards those headers prints `1008`;
+`msc build --prefix=<dir>/stage staged` leaves `include/bf/add.h`, `include/bf/config.h` and the
+archive `staged` in the stage. On the installed `7fd2d75948d` the fixture stops at `Property
+'installHeader' does not exist on type 'Library'`. Not verified: macOS and Windows, a header in a
+module's `@include`, and an install over a tree that already holds other headers.
+
+### A dynamic library node
+
+`library({ linkage: Linkage.Dynamic, entry })` builds a shared library, Zig's `addLibrary({ .linkage
+= .dynamic })`. `Linkage.Static` is unchanged (`--app=staticlib`, file `out/<name>`).
+
+| target | file | what the build records |
+|---|---|---|
+| Linux, FreeBSD, Android | `out/lib<name>.so` | `-Wl,-soname,lib<name>.so` |
+| macOS, iOS | `out/lib<name>.dylib` | `-Wl,-install_name,@rpath/lib<name>.dylib` |
+| Windows | `out/<name>.dll` and an import library `out/<name>.lib` | `-Wl,--out-implib,<name>.lib` |
+
+Any other target stops with an error naming it. An `executable({ link: [lib] })` links the one file
+by path, and off Windows adds `-Wl,-rpath,<the library's directory>`; on Windows it links the import
+library. The library's system libraries (`linkSystemLibrary`) apply to its own build and are not
+forwarded to the executable, as the static twin's are. `installArtifact` copies a dynamic library
+under its emitted name (`libfoo.so`), not the install node's name, flat under the prefix like every
+artifact. Nothing rewrites an rpath at install time, so an installed executable finds an installed
+library only through what the loader already searches. On Windows a `runArtifact` puts the
+directory of each dynamic library the executable links, transitively, in front of the child's
+`PATH`. A dynamic `library({ from })` names a prebuilt shared library: it is linked by path with the
+same rpath and installed under its basename, and no soname is set because msc did not build it.
+
+Module init belongs to the library. A dynamic library initialises itself when the loader maps it
+(a constructor off Windows, `DllMain` on `DLL_PROCESS_ATTACH` on Windows), so an executable that
+links it reads the library's module state already set: a library whose `lib.ms` imports a module
+that prints `second ran`, prints `lib ran` and returns `42` from `libGet` gave, before the change,
+`exe` / `1` (the executable's `MsMain` and the library's own were the same name, and no init ran),
+and gives `second ran` / `lib ran` / `exe` / `42` after it (Linux rtx, with a candidate of this
+change; the macOS run of the same pin matches). A C host that `dlopen`s it prints
+`second ran` / `lib ran` / `loaded` / `42`, and one that also calls `MsMain` prints the same: the
+module inits are guarded, so a second `MsMain` runs nothing again. A static library has no loader,
+so its host calls one function; `--main-prefix=<p>` (the reference's `--nimMainPrefix`) names it
+`<p>MsMain` (and `<p>MsDestroyGlobals`), so it cannot be the executable's own `MsMain`. An
+executable linking `lib.a` built `--main-prefix=lib` printed `exe,0` with no call and
+`exe,second ran,lib ran,42` after `libMsMain()` (called twice). A library node passes no prefix: the
+graph has no field for an `msc` option, and Zig's `Compile` has none either, so a prefixed archive is built by
+hand with `msc build --app=staticlib --main-prefix=<p>`. A library's `cmdCount`, `cmdLine`,
+`gEnv` and `msProgramResult` are weak definitions, because the prefixed entry pulls the library's
+dispatcher into the executable's link, which defines them too. Targets with no loader (`wasm`,
+`emcc`, `bare`, `solana`) get no load-time init: their host calls `MsMain`. An `ios` or `android`
+library initialises at load like any other, and a host's later `MsMain` finds every module already
+initialised; neither was built or run. The `DllMain` branch is written and not run.
+
+Measured 2026-12-09 on rtx (Linux x86_64) and m1m (macOS arm64) with a candidate of this change,
+the cases of `dynamicLibraryChecks` in `src/test/projectConfigCommands.ms` (`--dynamic-library`).
+On the installed `e55a47351bb0` the group fails at its first case (the plan has no `--app=lib`) and
+at the next, which finds no `libdyn.so`; the node still builds the archive `out/dyn`. On the
+candidate 17 cases pass on Linux and 14 on macOS: `file` reports a shared object with SONAME
+`libdyn.so` (macOS: `otool -D` prints `@rpath/libdyn.dylib`); the executable records `NEEDED
+libdyn.so` and a RUNPATH of `out/`, runs from `env -i` and through `runArtifact`; the static twin
+records no NEEDED; with a dynamic library the executable's plan has no `--passL=-lm` and with the
+static twin it has; an edit of the library's source rebuilds the library and the executable, and
+`-Dshared=false` rebuilds the library as an archive. A prediction outside the pins held: with
+soname and rpath the executable runs, fails with `cannot open shared object file` once the
+library file is moved, and runs again under `LD_LIBRARY_PATH`.
+
+Not verified: Windows, which is written and not run (the import library, linking it, the `PATH`
+entry); ARM64 Linux; a library that links another. Not ported: versioned `.so.X` names and their
+symlinks, `addRPath`, an `install_name` override, `win32_module_definition`, and the `bin/` and
+`lib/` install split.
+
+### Formatting as a node
+
+`msc fmt <path>…` takes files and directories, and `fmt({ paths, excludePaths, check })`
+(`std/build/graph.ms`) is the node that runs it, as Zig's `zig fmt` and `std.Build.addFmt` do. A
+directory is walked for names ending `.ms`, `.cms`, `.jms` or `.rms`; names starting with `.`,
+symlinks and other files are left out, and a file named on the command line is taken whatever its
+name. On 2026-12-08 the installed `d87e5cdf672a` read 216 of the 217 `.cms`, `.jms` and `.rms` files under `std` and `src` with `msc fmt --check` and refused `std/process/index.jms` (`fmt refused`: it changes `extern` into `platform`; inbox card `2026-12-08-fmt-drops-extern-from-a-static-extern-class-field.md`); the lossless lane (`src/test/fmt/run.ms`) walks `.ms` only. `--check` lists each unformatted file as `Unformatted <path>` and exits 1; without it the files
+are rewritten and listed as `Formatted <path>`; a file already formatted prints nothing. A file reached
+by several paths is formatted once. `--exclude <path>` (or `--exclude=<path>`) leaves a file or a
+directory out, and one that does not exist is skipped. An unformatted file, a file that does not
+parse and a path that does not exist are each reported and the run goes on, exiting 1 once at the end.
+
+In the node a source path is passed as its resolved text and a generated path (a `writeFiles`
+directory) as a file argument, so the node depends on its producer. The node is never reused: it runs
+on every build, because a formatter's input is a tree the graph does not hash.
+
+Not ported: `--stdin`, `--ast-check`, `--color`, `--zon` and `--stats`. Where Zig's walk stops at an
+I/O error on one file, ours goes on to the next entry.
+
+Measured 2026-12-08 on rtx (Linux x86_64) with a candidate built from the slice, the twelve `fmtChecks`
+cases of `src/test/projectConfigCommands.ms` (`--fmt`): a walk of a directory with a dot directory, a
+text file, a symlinked directory, an excluded directory and a `.cms` file lists the three unformatted
+sources; several paths with one file named twice and an excluded file list each file once; a missing
+path and a file that does not parse are named while the others are still listed; a node with `check`
+fails naming each file, one over a generated path names `gen.ms`, one without `check` rewrites three
+files, and after that the check node passes and prints nothing; a file edited after a pass is caught
+again. On the installed `d87e5cdf672a` the command refuses a second path or `--exclude` and `std/build`
+has no `fmt`. Not verified: macOS and Windows (the pin skips Windows).
+
+### Running a binary built for another target
+
+`runArtifact` of an `executable` built for another target first starts the binary as it is, as Zig's Run
+step does. Only when that start fails as "not executable here" (ENOEXEC, or the not-found a missing
+dynamic linker gives) is an executor chosen from the producer's `{ os, cpu, abi }` and the host, so a
+host that already runs the binary needs no switch. Each emulator runs only under its switch of
+`msc build`, with a `-fno-` form: `-fqemu`, `-fwine`, `-fwasmtime`, `-fdarling`, and `--libc-runtimes <dir>`.
+
+| target on this host | executor | command |
+|---|---|---|
+| same os and cpu | none: the start error stands | |
+| macOS x86_64 on macOS aarch64 | none (Rosetta runs it): the start error stands | |
+| linux, another cpu, linux host (x86_64, aarch64) | `qemu-<cpu>` | `qemu-<cpu> [-L <dir>/<cpu>-linux-gnu] <binary>` |
+| wasm32 | `wasmtime` | `wasmtime --dir=. -Sinherit-env <binary>`, `WASMTIME_BACKTRACE_DETAILS=1` unless set |
+| windows, the host's cpu, other host os | `wine` | `wine <binary>`, `WINEDEBUG=-all` unless set |
+| macOS, the host's cpu, other host os | `darling` | `darling <binary>` |
+| anything else | refused | "the host system (<host>) is unable to execute binaries from the target (<target>)" |
+
+The `-L` is given only for a linux gnu target, which links glibc dynamically; a musl target links
+`-static` (the bundle's `.cfg` files). Without `--libc-runtimes` a gnu target under `-fqemu` is refused
+naming `--libc-runtimes`. Without the switch the run fails with "unable to spawn foreign binary
+'<path>' (<target>) on host system (<host>)", naming the switch. When the emulator itself cannot be started
+the run fails with "unable to spawn interpreter <name>" and the system's message.
+
+`runArtifact(app, args, { expectExitCode: 0, skipForeignChecks: true })`, a run that checks its result, is
+skipped instead of failing when no executor is available: the node is `skipped`, its dependants are
+`transitive skip`, the build exits 0, and `--summary=all|new|line` reads "(K skipped)". The default
+`--summary=failures` prints nothing with no failure, as Zig's does. A run that checks nothing is not skipped
+by the option and its refusal does not name it. A run with `env` or `clearEnv` whose target is foreign is
+started directly with the environment set on the child, because `/usr/bin/env` would hide the failed
+start behind `sh`'s status, so it is intercepted like any other.
+
+Not ported: `-frosetta` (in Zig it only changes arguments of the child; Rosetta adds no interpreter, so
+the switch would read nothing here); Zig's `bad_dl` answer and qemu for a same-cpu glibc binary whose
+dynamic linker is missing (the start error stands); targets outside the bundle's.
+
+Measured 2026-12-09 on rtx (Linux x86_64) with a candidate built from the slice, the sixteen
+`foreignRunChecks` cases of `src/test/projectConfigCommands.ms` (`--foreign-run`): 16 pass, 0 fail; on the
+installed `msc` the first case fails with `unknown option '-fqemu'`. Every emulator in those cases was a
+fake script on `PATH` that prints its name, arguments and one variable: no real qemu, wine, wasmtime or
+darling ran. The host's `env` is uutils coreutils 0.10.0, whose `env` of a file of another format exits 127
+through `sh` rather than 126, so no exit status of `env` is relied on. Not verified: macOS and Windows
+hosts; a macOS host reports a Mach-O of another cpu as EBADARCH, which `std/process` does not name (the
+executor adds nothing there).
+
 ### System integration options and search prefixes
 
 `systemIntegrationOption("zlib", { default })` returns whether this build uses the system's copy of a
@@ -753,8 +924,7 @@ node or a flag here; each line says why:
 - An uninstall step: the reference's own is unimplemented at that commit (above).
 - Two versions of one package in a graph are refused, because a name resolves to one directory for
   the whole build (see `msc.lock`).
-- `Fmt`, a step that checks formatting, has no node. It was not weighed in that reading, and a
-  `systemCommand` running `msc fmt` as its stand-in has not been measured.
+- `Fmt`'s `--stdin`, `--ast-check`, `--color`, `--zon` and `--stats` (see Formatting as a node).
 
 `objCopy`'s `compressDebug` is ported and fails with the bundle's `llvm-objcopy`, which has no zlib
 (above).

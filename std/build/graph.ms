@@ -118,8 +118,10 @@ export class Library extends Compile {
 	target: Target;
 	optimize: Optimize;
 	defines: string[];
+	headers: WriteFiles | null;
 	constructor(linkage: Linkage, entry: LazyPath | null, from: LazyPath | null, target: Target, optimize: Optimize) {
 		super("library");
+		this.headers = null;
 		this.linkage = linkage;
 		this.entry = entry;
 		this.from = from;
@@ -170,6 +172,7 @@ export class Command extends BuildNode {
 	expectedExit: int32 | null;
 	checks: OutputCheck[];
 	timeout: number;
+	skipForeignChecks: boolean;
 	constructor() {
 		super("command", "");
 		this.argv = [];
@@ -185,6 +188,7 @@ export class Command extends BuildNode {
 		this.expectedExit = null;
 		this.checks = [];
 		this.timeout = 0;
+		this.skipForeignChecks = false;
 	}
 }
 
@@ -446,6 +450,7 @@ export interface RunOptions {
 	description?: string;
 	maxRss?: number;
 	timeout?: number;
+	skipForeignChecks?: boolean;
 }
 
 function withOptions(c: Command, o: RunOptions): Command {
@@ -459,6 +464,7 @@ function withOptions(c: Command, o: RunOptions): Command {
 	if (o.description != null) c.describe(o.description);
 	c.maxRss = o.maxRss ?? 0;
 	c.timeout = o.timeout ?? 0;
+	c.skipForeignChecks = o.skipForeignChecks ?? false;
 	if (c.timeout < 0 || Number.isNaN(c.timeout)) throw new Error(`timeout: ${c.timeout} is not a number of milliseconds`);
 	return c;
 }
@@ -478,6 +484,26 @@ export function systemCommand<A extends Arg>(argv: A[], o: RunOptions = {}): Com
 	const c = new Command();
 	for (const a of argv) addArg(c, a);
 	return withOptions(c, o);
+}
+
+export interface FmtOptions {
+	paths: LazyPath[];
+	excludePaths?: LazyPath[];
+	check?: boolean;
+}
+
+function addUnhashedPath(c: Command, prefix: string, p: LazyPath): void {
+	if (p.producer == null) c.addArgs([`${prefix}${p.resolved()}`]);
+	else c.addPrefixedFileArg(prefix, p);
+}
+
+export function fmt(o: FmtOptions): Command {
+	const c = systemCommand([mscExe(), "fmt"], { expectExitCode: 0 });
+	if (o.check ?? false) c.addArgs(["--check"]);
+	for (const p of o.paths) addUnhashedPath(c, "", p);
+	for (const p of o.excludePaths ?? []) addUnhashedPath(c, "--exclude=", p);
+	c.hasSideEffects = true;
+	return c;
 }
 
 export function addArgs(this c: Command, args: string[]): void {
@@ -635,8 +661,12 @@ export function installArtifact(artifact: BuildNode): Install {
 	return new Install(artifact, null, "");
 }
 
+function underPrefix(dest: string): boolean {
+	return dest != "" && !dest.startsWith("/") && !dest.split("/").includes("..");
+}
+
 function installed(source: LazyPath, dest: string, what: string): Install {
-	if (dest == "" || dest.startsWith("/") || dest.split("/").includes("..")) throw new Error(`${what}: '${dest}' is not a path under the install prefix`);
+	if (!underPrefix(dest)) throw new Error(`${what}: '${dest}' is not a path under the install prefix`);
 	return new Install(null, source, dest);
 }
 
@@ -736,6 +766,25 @@ export function addCopyFile(this w: WriteFiles, source: LazyPath, sub: string): 
 
 export function getDirectory(this w: WriteFiles): LazyPath {
 	return generated(w, "");
+}
+
+export function getEmittedIncludeTree(this lib: Library): LazyPath {
+	if (lib.headers == null) lib.headers = writeFiles();
+	return lib.headers!.getDirectory();
+}
+
+export function installHeader(this lib: Library, source: LazyPath, destRelPath: string): void {
+	if (!underPrefix(destRelPath)) throw new Error(`installHeader: '${destRelPath}' is not a path under the include directory`);
+	lib.getEmittedIncludeTree();
+	lib.headers!.addCopyFile(source, destRelPath);
+}
+
+export function installConfigHeader(this lib: Library, header: ConfigHeader): void {
+	lib.installHeader(header.getOutputFile(), header.includePath);
+}
+
+export function installLibraryHeaders(this lib: Library, other: Library): void {
+	for (const f of other.headers?.files ?? []) lib.installHeader(f.from!, f.sub);
 }
 
 export class UpdateSourceFiles extends BuildNode {

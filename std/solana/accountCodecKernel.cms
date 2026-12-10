@@ -1,14 +1,35 @@
-@include("runtime/solana/accountCodec.h");
+extern function floatFromWord32(ref to: float32, ref from: uint32, size: uint64): Ptr<void> from "memcpy";
+extern function floatFromWord64(ref to: float64, ref from: uint64, size: uint64): Ptr<void> from "memcpy";
+extern function wordFromFloat32(ref to: uint32, ref from: float32, size: uint64): Ptr<void> from "memcpy";
+extern function wordFromFloat64(ref to: uint64, ref from: float64, size: uint64): Ptr<void> from "memcpy";
 
-extern function msSolAccountFloat32FromBits(bits: uint32): float32;
-extern function msSolAccountFloat64FromBits(bits: uint64): float64;
-extern function msSolAccountFloat32Bits(value: float32): uint32;
-extern function msSolAccountFloat64Bits(value: float64): uint64;
+export function accountFloat32FromBits(bits: uint32): float32 {
+	let word = bits;
+	let value: float32 = 0;
+	floatFromWord32(value, word, 4);
+	return value;
+}
 
-export function accountFloat32FromBits(bits: uint32): float32 { return msSolAccountFloat32FromBits(bits); }
-export function accountFloat64FromBits(bits: uint64): float64 { return msSolAccountFloat64FromBits(bits); }
-export function accountFloat32Bits(value: float32): uint32 { return msSolAccountFloat32Bits(value); }
-export function accountFloat64Bits(value: float64): uint64 { return msSolAccountFloat64Bits(value); }
+export function accountFloat64FromBits(bits: uint64): float64 {
+	let word = bits;
+	let value: float64 = 0;
+	floatFromWord64(value, word, 8);
+	return value;
+}
+
+export function accountFloat32Bits(value: float32): uint32 {
+	let number = value;
+	let word: uint32 = 0;
+	wordFromFloat32(word, number, 4);
+	return word;
+}
+
+export function accountFloat64Bits(value: float64): uint64 {
+	let number = value;
+	let word: uint64 = 0;
+	wordFromFloat64(word, number, 8);
+	return word;
+}
 
 export function accountByteArray(size: int32): uint8[] {
 	return new Array(size);
