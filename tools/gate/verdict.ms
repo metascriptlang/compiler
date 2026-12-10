@@ -11,6 +11,7 @@ export interface Lane {
 	counted: boolean;
 	xpass: number;
 	timed: Timed[];
+	unreadTimes: string[];
 }
 
 export interface Timed {
@@ -21,11 +22,11 @@ export interface Timed {
 
 export const slowMs = 10000;
 
-export function timedOf(line: string, top: string): Timed {
+export function timedOf(line: string, top: string): Timed | null {
 	const cells = line.split("\t");
 	const file = cells.length == 5 ? decodeHexString(cells[3]) : "";
 	const name = cells.length == 5 ? decodeHexString(cells[4]) : "";
-	if (cells.length != 5 || !digits(cells[1]) || file == "" || name == "") throw new Error(`gate: malformed TESTTIME row: ${line}`);
+	if (cells.length != 5 || !digits(cells[1]) || file == "" || name == "") return null;
 	return { file: file.startsWith(top) ? file.substring(top.length) : file, name, ms: Number(cells[1]) };
 }
 
@@ -242,7 +243,7 @@ export function addLog(lanes: Lane[], entry: string, content: string, top: strin
 	const lines = plain(content).split("\n");
 	let lane = lanes.find((l: Lane): boolean => l.name == name);
 	if (lane == null) {
-		lane = { name, reds: [], secs: 0, passed: 0, cases: 0, counted: false, xpass: 0, timed: [] };
+		lane = { name, reds: [], secs: 0, passed: 0, cases: 0, counted: false, xpass: 0, timed: [], unreadTimes: [] };
 		lanes.push(lane);
 	}
 	const rc = trailer(lines, "RC");
@@ -256,7 +257,14 @@ export function addLog(lanes: Lane[], entry: string, content: string, top: strin
 		lane.counted = true;
 	}
 	lane.xpass += xpassOf(content.split("\n"));
-	if (name == "tests") for (const line of lines) if (line.startsWith("TESTTIME\t")) lane.timed.push(timedOf(line, top));
+	if (name == "tests") {
+		for (const line of lines) {
+			if (!line.startsWith("TESTTIME\t")) continue;
+			const timed = timedOf(line, top);
+			if (timed == null) lane.unreadTimes.push(line);
+			else lane.timed.push(timed);
+		}
+	}
 	if (lines.some((line: string): boolean => line.startsWith("TIMEOUT after "))) reds.push("timed out");
 	if (rc == null || secs == null) {
 		reds.push(`${part}: the log has no RC and SECS trailer`);
@@ -357,7 +365,8 @@ export function judge(lane: Lane, known: Map<string, string[]>, changed: string[
 export function slowOf(lane: Lane, changed: string[] | null): string[] {
 	if (changed == null) return [];
 	const slow = lane.timed.filter((t: Timed): boolean => t.ms >= slowMs && changed.includes(t.file));
-	return slow.sort((a: Timed, b: Timed): number => b.ms - a.ms).map((t: Timed): string => `${t.file} > ${t.name} ${Math.floor(t.ms / 1000)}s`);
+	const rows = slow.sort((a: Timed, b: Timed): number => b.ms - a.ms).map((t: Timed): string => `${t.file} > ${t.name} ${Math.floor(t.ms / 1000)}s`);
+	return rows.concat(lane.unreadTimes.map((row: string): string => `unreadable TESTTIME row: ${row}`));
 }
 
 export function summary(lane: Lane, j: Judged, took: string): string {
