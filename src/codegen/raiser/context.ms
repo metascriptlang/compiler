@@ -10,7 +10,7 @@ import { MemKind } from "../../raiser/layout";
 import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, CLOSURE_LAYOUT, raiserInt, raiserFloat, raiserBool, raiserConstString, raiserNil } from "../../raiser/value";
 import { Node, Symbol, SymbolKind, SymbolFlag, Type, TypeKind, InlineFrame } from "../../ast/node";
 import { RaiserCopyPlan } from "../../raiser/valueCopy";
-import { RaiserInlineSite, RaiserFunction, createRaiserFunction } from "../../raiser/module";
+import { RaiserInlineSite, RaiserFunction, createRaiserFunction, adoptClassTypes } from "../../raiser/module";
 import { CHUNK_IMPORT_BASE, RaiserFunctionSource, classIdOf } from "../../raiser/chunk";
 import { CheckerError, Severity, DispatchRegistry, createDispatchRegistry } from "../../checker/context";
 import { placedCtorBody, placedInstanceOf, placedInstances } from "../../checker/instantiate";
@@ -280,7 +280,7 @@ export function createCompiledFunction(s: RaiserCompState, name: string, arity: 
 	}
 	const func = createRaiserFunction(name, s.code, s.constants, arity, 0, s.regClasses.length, s.regClasses, s.inlineSites, callShape);
 	func.copyPlans = s.copyPlans;
-	func.classTypes = s.classTypes;
+	adoptClassTypes(func, s.classTypes);
 	const sources = _sources;
 	if (sources != null) {
 		sources.push({ name, code: s.code, constants: s.constants, arity, regCount: s.regClasses.length as int32, classes: s.regClasses, inlineSites: s.inlineSites, callShape, copyPlans: s.copyPlans, classTypes: s.classTypes, routineRefs: s.routineRefs, hostSignatures: s.hostSignatures });

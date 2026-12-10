@@ -1224,7 +1224,8 @@ export interface RaiserClassType {
 	destroyFn: int32;   // function index of the lifted destroy routine of the type, -1 when the VM destroys its cells by walking them
 	plain: boolean;   // every slot is a Word, Float or Bool, so a cell holds no reference to release
 	ownedCycle: boolean;   // under the collector only because this build checks owned cycles: a dead set holding one stops the program
-	tableIndex: int32;   // the entry of this type in the class type table, which a cell's header names
+	tableIndex: int32;   // the entry of this type in the class type table, which a cell's header names; -1 once released
+	holders: int32;   // the leases of the functions whose code names this type: the last one to go releases its entry
 	placement: VmPlacement;   // where each field sits in a cell: its byte offset and the width it is read in, and the cell's size
 }
 
@@ -1254,12 +1255,38 @@ export function createClassType(name: string, depth: int32, display: int64[], fi
 			zeroSlots.push(0);
 		}
 	}
-	const type: RaiserClassType = { name, depth, display, fields, fieldIds: constNameIds(fields), kinds, maybeValues: dynClasses(kinds.length), zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, plain, ownedCycle: false, tableIndex: classTypes.length as int32, placement: packedPlacement(kinds) };
-	classTypes.push(type);
+	const reused = freeClassTypeSlots.length > 0;
+	const tableIndex = reused ? freeClassTypeSlots.pop()! : classTypes.length as int32;
+	const type: RaiserClassType = { name, depth, display, fields, fieldIds: constNameIds(fields), kinds, maybeValues: dynClasses(kinds.length), zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, plain, ownedCycle: false, tableIndex, holders: 0, placement: packedPlacement(kinds) };
+	if (reused) classTypes[tableIndex] = type;
+	else classTypes.push(type);
 	return type;
 }
 
 const classTypes: RaiserClassType[] = [];
+const freeClassTypeSlots: int32[] = [];
+
+// Every cell of these types lives in the memory of a VM whose module holds the leasing function, so an entry freed
+// with its type's last lease is named by no live cell.
+export class ClassTypeLease {
+	types: RaiserClassType[];
+	constructor(types: RaiserClassType[]) {
+		this.types = types.slice(0);
+		for (const t of this.types) t.holders += 1;
+	}
+}
+
+function onDestroy(this lease: ClassTypeLease): void {
+	for (const t of lease.types) releaseClassType(t);
+}
+
+function releaseClassType(t: RaiserClassType): void {
+	t.holders -= 1;
+	if (t.holders > 0 || t.tableIndex < 0) return;
+	classTypes[t.tableIndex] = RELEASED_CLASS_TYPE;
+	freeClassTypeSlots.push(t.tableIndex);
+	t.tableIndex = -1;
+}
 
 function packedPlacement(kinds: RaiserRegClass[]): VmPlacement {
 	const offsets: int32[] = [];
@@ -1349,14 +1376,17 @@ export function classTypeIndex(t: RaiserClassType): int32 {
 
 export function classTypeAt(index: int64): RaiserClassType {
 	if (index < 0 || index >= classTypes.length) throw new Error(`internal: type index ${index} is not in the type table`);
-	return classTypes[index as number];
+	const t = classTypes[index as number];
+	if (t == RELEASED_CLASS_TYPE) throw new Error(`internal: type index ${index} names a class type whose functions are gone`);
+	return t;
 }
 
 export function classTypesInUse(): int32 {
-	return classTypes.length as int32;
+	return (classTypes.length - freeClassTypeSlots.length) as int32;
 }
 
 export const RAISER_NO_CLASS: RaiserClassType = createClassType("", -1, [], [], []);
+const RELEASED_CLASS_TYPE: RaiserClassType = createClassType("(released)", -1, [], [], []);
 
 export interface RaiserObjectData {
 	slots: int64[];
