@@ -1193,9 +1193,12 @@ function coreGroup(): void {
 		// locked.cms stays likewise: the Locked entry points are inline routines every unit copies, and its
 		// TicketLock and newTicketLock are what the core pool and dispatcher modules take and build.
 		const declaresCompilerRoutines = ["core/promise/future.cms", "core/promise/locked.cms"];
+		// spawn.cms defines the held-spawn list and the slot settle that emitted spawn code calls by name, which core/system declares extern.
+		const definesEmittedCalls = ["core/promise/spawn.cms"];
+		need(tag, group.includes("core/promise/spawn.cms"), "the module defining msSpawnHeldSubmit, which emitted spawn code calls by name, is not in hcr-core");
 		need(tag, group.includes("core/promise/drain.cms"), "the module defining msDrainUntilIdle, which the kept dispatcher C calls by name, is not in hcr-core");
 		for (const member of group) {
-			if (calledByKeptC.includes(member) || declaresCompilerRoutines.includes(member)) continue;
+			if (calledByKeptC.includes(member) || declaresCompilerRoutines.includes(member) || definesEmittedCalls.includes(member)) continue;
 			for (const excluded of ["core/promise/", "actor/", "crypto/", "core/fetch/",
 				"core/websocket/", "net/"]) {
 				need(tag, !member.startsWith(excluded), `hcr-core includes '${member}'`);

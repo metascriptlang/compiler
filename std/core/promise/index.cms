@@ -16,6 +16,7 @@ when (!manual && !bare && !solana) {
 	import "./drain";
 	import "./pool";
 	import "./awaitGroup";
+	import "./spawn";
 	import "./dispatch";
 	import "./loop";
 	import "./loopChannel";

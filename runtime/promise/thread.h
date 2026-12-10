@@ -303,94 +303,11 @@ static inline void msSpawnSlotSubmit(void* s, int32_t slot, msClosure fn) {
 	msPoolSubmit(&ctx);
 }
 
-/* msPoolRunEdge runs queued tasks on this thread and msSpawnWorkerRun reads msErr as
- * the task's own: keep the caller's in-flight exception out of the wait. */
-static inline void msAwaitSlotSettle(void* sp) {
-	bool err = msErr;
-	msException* exc = msCurrException;
-	msErr = false;
-	msCurrException = NULL;
-	msAwaitSlot* s = (msAwaitSlot*)sp;
-	atomic_store_explicit(&s->cancelled, true, memory_order_release);
-	msAwaitSlotWait(sp);
-	if (atomic_load_explicit(&s->failed, memory_order_acquire)) msNoteOrphanError(s->error);
-	msAwaitSlotRelease(sp);
-	msErr = err;
-	msCurrException = exc;
-}
-
-/* The futures of the spawns a routine keeps in a value (an array, a combinator
- * argument), each held by one reference until the routine exits. */
-typedef struct msSpawnHeld {
-	void** futs;
-	int64_t len;
-	int64_t cap;
-	_Atomic(bool) cancelled;
-} msSpawnHeld;
-
-static inline void* msSpawnHeldCreate(void) {
-	return msMemAlloc0(sizeof(msSpawnHeld));
-}
-
-static inline void msSpawnHeldKeep(void* hp, void* fut) {
-	msSpawnHeld* h = (msSpawnHeld*)hp;
-	if (h->len == h->cap) {
-		int64_t live = 0;
-		for (int64_t i = 0; i < h->len; i += 1) {
-			void* f = h->futs[i];
-			if (atomic_load_explicit(&((msFutureBase*)f)->finished, memory_order_acquire)) msDecrefAny(f);
-			else h->futs[live++] = f;
-		}
-		h->len = live;
-		if (h->len == h->cap) {
-			int64_t oldCap = h->cap;
-			h->cap = oldCap > 0 ? oldCap * 2 : 4;
-			h->futs = (void**)msRealloc(h->futs, (size_t)oldCap * sizeof(void*), (size_t)h->cap * sizeof(void*));
-		}
-	}
-	msIncRef(fut);
-	h->futs[h->len] = fut;
-	h->len += 1;
-}
-
-/* The held spawns submit with the list's cancel flag, so the exit can skip the
- * tasks no worker has admitted yet. */
-static inline void* msSpawnHeldSubmit(void* hp, msClosure fn) {
-	void* fut = msSpawnCancellable(fn, &((msSpawnHeld*)hp)->cancelled);
-	msSpawnHeldKeep(hp, fut);
-#if MS_ACTOR_JOBS
-	if (__builtin_expect(msActorCurrentForJobs() != NULL, 0)) msActorLendNote(fut);
-#endif
-	return fut;
-}
-
-static inline void* msSpawnIntoHeldSubmit(void* fut, msClosure fn, void* hp, uint32_t copySize, uint32_t valueOffset) {
-	msSpawnIntoCancellable(fut, fn, copySize, valueOffset, &((msSpawnHeld*)hp)->cancelled);
-	msSpawnHeldKeep(hp, fut);
-#if MS_ACTOR_JOBS
-	if (__builtin_expect(msActorCurrentForJobs() != NULL, 0)) msActorLendNote(fut);
-#endif
-	return fut;
-}
-
-/* Runs at every exit of the routine: cancel what is not admitted, then join
- * every held task, with the same in-flight exception discipline as
- * msAwaitSlotSettle. */
-static inline void msSpawnHeldSettle(void* hp) {
-	bool err = msErr;
-	msException* exc = msCurrException;
-	msErr = false;
-	msCurrException = NULL;
-	msSpawnHeld* h = (msSpawnHeld*)hp;
-	atomic_store_explicit(&h->cancelled, true, memory_order_release);
-	for (int64_t i = 0; i < h->len; i += 1) {
-		msWaitForReady(h->futs[i]);
-		msDecrefAny(h->futs[i]);
-	}
-	msMemFree(h->futs);
-	msMemFree(h);
-	msErr = err;
-	msCurrException = exc;
-}
+void msAwaitSlotSettle(void* sp);
+void* msSpawnHeldCreate(void);
+void msSpawnHeldKeep(void* hp, void* fut);
+void* msSpawnHeldSubmit(void* hp, msClosure fn);
+void* msSpawnIntoHeldSubmit(void* fut, msClosure fn, void* hp, uint32_t copySize, uint32_t valueOffset);
+void msSpawnHeldSettle(void* hp);
 
 #endif /* MS_THREAD_H */
