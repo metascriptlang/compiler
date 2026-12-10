@@ -98,7 +98,7 @@ export function regenerated(current: string[], hosts: SuiteRun[][], caught: stri
 	const carried = anyWhole ? [] : current.filter((entry: string): boolean => !seen.has(entry));
 	const names = caught.filter((red: string): boolean => red.startsWith("src/index.ms > ")).map((red: string): string => red.substring(12));
 	const isCaught = (entry: string): boolean => caught.includes(entry) || names.some((name: string): boolean => entry.endsWith(name));
-	const kept = slow.concat(carried);
+	const kept = slow.concat(carried).filter((entry: string): boolean => entry.startsWith("src/"));
 	const entries = kept.filter((entry: string): boolean => !isCaught(entry)).sort();
 	return { entries, measured: slow.length, carried: carried.length, caught: kept.length - entries.length };
 }
@@ -110,7 +110,8 @@ export function listText(entries: string[], newest: string): string {
 		"# and in the release.",
 		`# An entry is a test whose median is ${SLOW_MS} ms or more over the last ${SLOW_RUNS} suite runs of a host that ran one of the newest`,
 		`# ${RECENT_GATES} gates, less every test that named a slice's red at a gate. An entry no run measured is kept until a whole`,
-		"# suite run no longer names it.",
+		"# suite run no longer names it. Only a module under src/ is listed: a std module of the prelude keeps its tests in",
+		"# every test binary, so the compiler cannot leave them out.",
 		"# Written by `msc run tools/gate.ms slow <directory of the gate hosts' logs> tools/gate/suiteSlow.txt`: change it by",
 		`# running that, not by hand. Newest gate read: ${newest}.`,
 	].concat(entries).join("\n") + "\n";
@@ -157,9 +158,9 @@ test "a gate log names the suite's new reds, and a mass red names none" {
 
 test "the list is the tests slow on a host, less the caught ones; an unmeasured entry stays until a whole run misses it" {
 	const slowOnOne = [runOf([row(400, "/w/src/a.ms", "edge"), row(900, "/w/src/b.ms", "slow")]), runOf([row(600, "/w/src/a.ms", "edge"), row(900, "/w/src/b.ms", "slow")])];
-	const other = [runOf([row(100, "/w/src/a.ms", "edge"), row(100, "/w/src/b.ms", "slow"), row(800, "/w/src/c.ms", "caught"), row(800, "/w/src/d.ms", "old form")])];
+	const other = [runOf([row(100, "/w/src/a.ms", "edge"), row(100, "/w/src/b.ms", "slow"), row(800, "/w/src/c.ms", "caught"), row(800, "/w/src/d.ms", "old form"), row(800, "/w/std/core/a.cms", "in std")])];
 	const made = regenerated(["src/gone.ms > deleted"], [slowOnOne, other], ["src/c.ms > caught", "src/index.ms > old form"]);
-	assert made.entries.join("|") == "src/a.ms > edge|src/b.ms > slow" && made.measured == 4 && made.carried == 0 && made.caught == 2;
+	assert made.entries.join("|") == "src/a.ms > edge|src/b.ms > slow" && made.measured == 5 && made.carried == 0 && made.caught == 2;
 	const skipping = [runOf([row(900, "/w/src/b.ms", "slow")], ["skipped 1 tests listed in out/gate/suite.skip"])];
 	const kept = regenerated(["src/a.ms > edge", "src/b.ms > slow"], [skipping], []);
 	assert kept.entries.join("|") == "src/a.ms > edge|src/b.ms > slow" && kept.carried == 1;

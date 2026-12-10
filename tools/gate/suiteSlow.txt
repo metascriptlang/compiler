@@ -3,7 +3,8 @@
 # and in the release.
 # An entry is a test whose median is 500 ms or more over the last 30 suite runs of a host that ran one of the newest
 # 200 gates, less every test that named a slice's red at a gate. An entry no run measured is kept until a whole
-# suite run no longer names it.
+# suite run no longer names it. Only a module under src/ is listed: a std module of the prelude keeps its tests in
+# every test binary, so the compiler cannot leave them out.
 # Written by `msc run tools/gate.ms slow <directory of the gate hosts' logs> tools/gate/suiteSlow.txt`: change it by
 # running that, not by hand. Newest gate read: 2026-12-10.
 src/checker/checkPass.ms > a check outside a module graph hands compile-time evaluation no other compilation's modules
@@ -61,6 +62,3 @@ src/raiser/vm.ms > a recoverable host error with a new message each run adds not
 src/transform/lowering/destructorLifting.ms > a struct compared with == gets no generated Eq: the std equality compares its fields
 src/utils/stampDirs.ms > a used entry and its companion survive the collection that removes an unused one
 src/utils/stampDirs.ms > an entry unwritten past the limit goes from a stamp still in use
-std/core/bigint/text.cms > text: a string of more than maxDigits digits is a size error, one that fits is not
-std/core/bigint/text.cms > text: dividing in halves prints what dividing off one chunk at a time prints, around 43 digits and far past
-std/net/index.cms > a connect by address fails when nothing listens, the port is out of range or the family differs
