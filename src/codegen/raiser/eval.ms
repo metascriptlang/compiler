@@ -1347,12 +1347,12 @@ test "engine: for-of stops when its body changes the array length, a catch aroun
 	assert quiet.output == "finished 1,\nfinished 1,2,3,\n", quiet.output;
 }
 
-test "engine: a for-of over a string yields its bytes as chars" {
-	const ctx = evalVM("let n = 0; let sum = 0; for (const c of 'h\u00e9llo') { n += 1; sum += c as int32; } console.log(n, sum);"
-		+ " let s = 'ab'; let seen = ''; for (const c of s) { seen = seen + c + '|'; console.log(c); if (c as int32 == 97) continue; seen = seen + '!'; }"
-		+ " console.log(seen); for (const c of 'xyz') { if (c as int32 == 121) break; console.log(`${c}`); }");
+test "engine: a for-of over a string yields its code points as strings" {
+	const ctx = evalVM("let n = 0; let sum = 0; for (const c of 'h\u00e9llo') { n += 1; sum += c.charCodeAt(0); } console.log(n, sum);"
+		+ " let s = 'ab'; let seen = ''; for (const c of s) { seen = seen + c + '|'; console.log(c); if (c == 'a') continue; seen = seen + '!'; }"
+		+ " console.log(seen); for (const c of 'xyz') { if (c == 'y') break; console.log(`${c}`); }");
 	assert ctx.error == "", ctx.error;
-	assert ctx.output == "6 795\na\nb\na|b|!\nx\n", ctx.output;
+	assert ctx.output == "5 664\na\nb\na|b|!\nx\n", ctx.output;
 }
 
 test "engine: a for-of over a generator runs it as a state machine" {

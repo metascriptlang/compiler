@@ -20,7 +20,7 @@ import { hasFlag, setFlag, makeSymbol, SymbolFlag } from "../../checker/symbol";
 import { appendLoopTail } from "./forLoopLower";
 import { calleeFormals } from "./jsVarParamLower";
 import { receiverIsPlace } from "./operandOrder";
-import { withoutOwned, int32Type, charType, stringType, noneType, booleanType, getIteratorReturnFnType, createArray, createSizedArray, createRef, isIterator, isMaybeType, getIteratorNextFnType, peelTransparentInstance, isReadonlyView, createReadonlyView } from "../../checker/types";
+import { withoutOwned, int32Type, stringType, noneType, booleanType, getIteratorReturnFnType, createArray, createSizedArray, createRef, isIterator, isMaybeType, getIteratorNextFnType, peelTransparentInstance, isReadonlyView, createReadonlyView } from "../../checker/types";
 import { expandArrayRet, expandObjectRet } from "../desugar/destructuringLower";
 import { walkNode } from "../walker";
 import { clonePlace, isVariantRead } from "../place";
@@ -55,6 +55,12 @@ function forOfVisitor(ctx: TransformContext, program: Node): (node: Node) => Nod
 		const iterType = d.forOfIterable.nodeType != null ? peelTransparentInstance(d.forOfIterable.nodeType) : null;
 		if (iterType != null && isIterator(iterType)) {
 			return lowerIteratorForOf(d, ctx, loc, bindingSym);
+		}
+
+		// A string on JS keeps the host's for-of, which already walks code points.
+		if (ctx.jsBackend && d.forOfPattern == null && iterType != null && iterType.kind == TypeKind.String) {
+			node.resolvedSym = bindingSym;
+			return node;
 		}
 
 		// Array/String: index-based pattern
@@ -181,8 +187,7 @@ function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLoc
 	const elemArrType = isRefArray ? iterType.typeReturn : iterType;
 	const isString = iterType != null && iterType.kind == TypeKind.String;
 	const iterable = d.forOfIterable;
-	const lengthCanChange = (isString && !ctx.jsBackend)
-		|| (elemArrType != null && elemArrType.kind == TypeKind.Array && !(iterable.kind == NodeKind.Identifier && holdsFixedLength(iterable.resolvedSym, rebound)));
+	const lengthCanChange = (elemArrType != null && elemArrType.kind == TypeKind.Array && !(iterable.kind == NodeKind.Identifier && holdsFixedLength(iterable.resolvedSym, rebound)));
 
 	// A value iterable reached from a symbol is read at its location each element: a snapshot of a
 	// value is a heap copy whenever the body writes through the same root, and an address taken once
@@ -215,6 +220,7 @@ function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLoc
 	preamble.push(lenDecl);
 
 	const incStmt = makeCounterStep(idxSym, indexType, loc);
+	let stringStep: Node | null = null;
 
 	// Build while body — bindings scoped inside the loop iteration
 	const whileStmts: Node[] = [];
@@ -246,11 +252,22 @@ function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLoc
 			pi += 1;
 		}
 	} else {
-		// Simple binding: const item = <iter>[$idx];
-		const itemAccess = isString
-			? makeCall(runtimeRef("msStringByteAt", loc), [clonePlace(iterExpr, loc), makeIdentResolved(idxSym, loc)], loc)
-			: makeArrayAccess(clonePlace(iterExpr, loc), makeIdentResolved(idxSym, loc), loc);
-		itemAccess.flags = itemAccess.flags.incl(NodeFlag.InBounds);
+		// Simple binding: const item = <iter>[$idx]; a string's item is the code point at byte $idx, and $idx steps past it.
+		let itemAccess: Node;
+		if (isString) {
+			const nextSym = freshTempSym(ctx, "next", indexType);
+			const end = makeCall(runtimeRef("msStringCodePointEnd", loc), [clonePlace(iterExpr, loc), makeIdentResolved(idxSym, loc)], loc);
+			end.nodeType = indexType;
+			const nextDecl = makeVarDecl(nextSym.name, end, DeclKind.Const, loc);
+			nextDecl.resolvedSym = nextSym;
+			nextDecl.nodeType = indexType;
+			whileStmts.push(nextDecl);
+			itemAccess = makeCall(runtimeRef("msStringByteSlice", loc), [clonePlace(iterExpr, loc), makeIdentResolved(idxSym, loc), makeIdentResolved(nextSym, loc)], loc);
+			stringStep = makeExprStmt(makeAssign(makeIdentResolved(idxSym, loc), makeIdentResolved(nextSym, loc), loc), loc);
+		} else {
+			itemAccess = makeArrayAccess(clonePlace(iterExpr, loc), makeIdentResolved(idxSym, loc), loc);
+			itemAccess.flags = itemAccess.flags.incl(NodeFlag.InBounds);
+		}
 		const itemDecl = makeVarDecl(d.forOfBinding, itemAccess, itemDk, loc);
 		if (bindingSym != null) {
 			itemDecl.resolvedSym = bindingSym;
@@ -260,8 +277,8 @@ function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLoc
 		// path above — without this, generic for..of bindings degrade to `void*` in
 		// generated C and break DRC hook resolution.
 		if (isString) {
-			itemDecl.nodeType = charType();
-			itemAccess.nodeType = charType();
+			itemDecl.nodeType = stringType();
+			itemAccess.nodeType = stringType();
 		} else if (elemArrType != null && elemArrType.typeReturn != null) {
 			itemDecl.nodeType = withoutOwned(elemArrType.typeReturn);
 			itemAccess.nodeType = withoutOwned(elemArrType.typeReturn);
@@ -271,12 +288,12 @@ function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLoc
 
 	// Increment BEFORE body: continue in user code must not skip $idx++
 	// (while-loop continue jumps to condition, skipping trailing statements)
-	whileStmts.push(incStmt);
+	whileStmts.push(stringStep != null ? stringStep : incStmt);
 
 	let bodyStmts = extractBodyStmts(d.forOfBody);
 	let whileLabel = d.forOfLabel;
 	if (lengthCanChange) {
-		const tail = appendLoopTail(bodyStmts, lengthCheck(iterExpr, lenSym, isString, loc), ctx, loc, d.forOfLabel);
+		const tail = appendLoopTail(bodyStmts, lengthCheck(iterExpr, lenSym, loc), ctx, loc, d.forOfLabel);
 		bodyStmts = tail.tailStmts;
 		whileLabel = tail.tailLabel;
 	}
@@ -365,16 +382,12 @@ function addTarget(target: Node, out: SymSet): void {
 	forEachChild(target, (c: Node): void => addTarget(c, out));
 }
 
-function lengthCheck(iterExpr: Node, lenSym: Symbol, isString: boolean, loc: SourceLocation): Node {
-	const changed = makeBinary(lengthOf(iterExpr, isString, loc), "!=", makeIdentResolved(lenSym, loc), loc);
-	const raise = createNodeAt(NodeKind.UnreachableStmt, { unreachableMsg: lengthChangedMessage(isString) }, loc);
+function lengthCheck(iterExpr: Node, lenSym: Symbol, loc: SourceLocation): Node {
+	const changed = makeBinary(lengthOf(iterExpr, false, loc), "!=", makeIdentResolved(lenSym, loc), loc);
+	const raise = createNodeAt(NodeKind.UnreachableStmt, { unreachableMsg: "the length of the array changed while iterating over it" }, loc);
 	const guard = makeIf(changed, makeBlock([raise], loc), makeBlock([], loc), loc);
-	if (!isString) guard.flags = guard.flags.incl(NodeFlag.LengthGuard);
+	guard.flags = guard.flags.incl(NodeFlag.LengthGuard);
 	return guard;
-}
-
-function lengthChangedMessage(isString: boolean): string {
-	return `the length of the ${isString ? "string" : "array"} changed while iterating over it`;
 }
 
 export function isArrayLengthGuard(n: Node): boolean {
@@ -573,14 +586,19 @@ test "an index in a value path is evaluated once, before the loop" {
 	assert ((iter.data as ArrayAccessData).index.kind == NodeKind.Identifier);
 }
 
-test "a string for-of binds each byte as a char" {
+test "a string for-of binds each code point as a string and steps past it" {
 	const loop = loweredLoop(stringType());
-	const item = loopBody(loop)[0];
-	assert item.kind == NodeKind.VariableDecl;
-	assert item.nodeType!.kind == TypeKind.Char;
+	const body = loopBody(loop);
+	const next = body[0];
+	assert next.kind == NodeKind.VariableDecl;
+	const end = (next.data as VariableDeclData).initializer;
+	assert ((end.data as CallExprData).callee.data as IdentifierData).name == "msStringCodePointEnd";
+	const item = body[1];
+	assert item.nodeType!.kind == TypeKind.String;
 	const read = (item.data as VariableDeclData).initializer;
-	assert read.kind == NodeKind.CallExpr;
-	assert ((read.data as CallExprData).callee.data as IdentifierData).name == "msStringByteAt";
+	assert ((read.data as CallExprData).callee.data as IdentifierData).name == "msStringByteSlice";
+	const step = body[2];
+	assert step.kind == NodeKind.ExprStmt;
 }
 
 function loopOverBinding(binding: string, declType: Type): Node[] {

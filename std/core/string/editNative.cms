@@ -91,6 +91,11 @@ function writeReplacements(dst: Ptr<uint8>, at: int64, count: int64): int64 {
 	return at + 3 * count;
 }
 
+@exportName("msStringCodePointEnd")
+function codePointEnd(s: string, at: int64): int64 {
+	return at + seqLenAt(s.asBytes(), at);
+}
+
 @exportName("msStringByteSlice")
 function byteSliceCopy(s: string, start: int64, end: int64): string {
 	const sb = s.asBytes();

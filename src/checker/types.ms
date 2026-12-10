@@ -8977,7 +8977,7 @@ export function iterableElemType(t: Type | null): Type {
 	return match (it.kind) {
 		TypeKind.Array | TypeKind.SizedArray | TypeKind.Span =>
 			it.typeReturn != null ? it.typeReturn : inferredType(),
-		TypeKind.String => charType(),
+		TypeKind.String => stringType(),
 		_ => iteratorYield != null ? iteratorYield : inferredType(),
 	};
 }

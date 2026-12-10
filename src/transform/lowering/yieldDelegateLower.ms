@@ -15,8 +15,7 @@ import { isGenericFn } from "../../checker/context";
 import { syntheticToken, makeBlock, makeExprStmt, makeIdentResolved, makeVarDecl, makeWhile, makeIf, makeTryFinally, makeUnary, makeMember, makeCall, makeAssign, makeBool } from "../util";
 import { closeIterator } from "./forOfLower";
 import { sentDefault } from "./generatorLower";
-import { charToString, isCharTyped } from "../native/stringOpLower";
-import { asyncIteratorYield, isIterator, peelTransparentInstance, getIteratorYieldType, generatorNextFnType, sendingIteratorSent, booleanType, charType, hasGenericParams } from "../../checker/types";
+import { asyncIteratorYield, isIterator, peelTransparentInstance, getIteratorYieldType, generatorNextFnType, sendingIteratorSent, booleanType, stringType, hasGenericParams } from "../../checker/types";
 
 export function lowerYieldDelegate(program: Node, ctx: TransformContext): Node {
 	const visit = (node: Node): Node => {
@@ -50,7 +49,7 @@ function delegateElementType(iterable: Node): Type {
 		if (elem == null) throw new Error("internal: yield* iterator operand has no yield type");
 		return elem;
 	}
-	if (t.kind == TypeKind.String) return charType();
+	if (t.kind == TypeKind.String) return stringType();
 	const arr = t.kind == TypeKind.Ref && t.typeReturn != null ? t.typeReturn : t;
 	if (arr.kind == TypeKind.Array && arr.typeReturn != null) return arr.typeReturn;
 	throw new Error(`internal: yield* cannot delegate to an operand of type kind ${t.kind}`);
@@ -116,8 +115,7 @@ function delegateLoop(stmt: Node, expr: Node, ctx: TransformContext): Node {
 	if (sendingIteratorSent(iterable.nodeType) != null) return delegateToSender(stmt, iterable, ctx);
 	const elemSym = freshOwnedSym(ctx, "yd", delegateElementType(iterable));
 	const item = makeIdentResolved(elemSym, loc);
-	const yielded = isCharTyped(item) ? charToString(item, loc) : item;
-	const step = makeExprStmt(createNode(NodeKind.YieldExpr, { yieldArg: yielded, isDelegate: false } as YieldExprData, syntheticToken(loc)), loc);
+	const step = makeExprStmt(createNode(NodeKind.YieldExpr, { yieldArg: item, isDelegate: false } as YieldExprData, syntheticToken(loc)), loc);
 	const loop = createNode(NodeKind.ForOfStmt, {
 		forOfBinding: elemSym.name,
 		forOfIsConst: true,

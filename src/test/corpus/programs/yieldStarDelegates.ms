@@ -1,4 +1,4 @@
-// @stdout: gen=56 array=45 two=1212 tree=1234567 generic=a1,a2,b1,b2 break=122 string=xyz
+// @stdout: gen=56 array=45 two=1212 tree=1234567 generic=a1,a2,b1,b2 break=122 string=x|é|😀
 function* inner(n: int32): Iterator<int32> {
 	yield n;
 	yield n + 1;
@@ -41,7 +41,7 @@ function* firstTwo(): Iterator<int32> {
 }
 
 function* letters(): Iterator<string> {
-	yield* "xyz";
+	yield* "xé\u{1F600}";
 }
 
 function digits(it: Iterator<int32>): string {
@@ -52,7 +52,7 @@ function digits(it: Iterator<int32>): string {
 
 function join(it: Iterator<string>): string {
 	let s = "";
-	for (const v of it) { s = s + v; }
+	for (const v of it) { s = s == "" ? v : s + "|" + v; }
 	return s;
 }
 

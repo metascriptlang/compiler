@@ -2,10 +2,11 @@
 // @stdout: mapped a0|😀1|b2
 // @stdout: iterator 3 a|😀|b
 // @stdout: spread 3 a|😀|b
+// @stdout: for-of 3 a|😀|b
 // @stdout: empty 0 0
 // @stdout: latin h|é|l|l|o
 // @stdout: lazy 😀b
-// note: a string iterates by code point in TypeScript, so a surrogate pair is one element: Array.from(text), Array.from(text, fn), Iterator.from(text) and [...text] yield strings and agree with node; a for-of over a string yields UTF-8 bytes as char, which corpus 869-forOfStringBytes pins and this program leaves alone.
+// note: a string iterates by code point in TypeScript, so a surrogate pair is one element: Array.from(text), Array.from(text, fn), Iterator.from(text), [...text] and a for-of yield strings and agree with node (corpus forOfStringCodePoints pins the for-of shapes).
 function parts(text: string): string[] {
 	return Array.from(text);
 }
@@ -18,6 +19,9 @@ const viaIterator = Iterator.from(s).toArray();
 console.log("iterator", viaIterator.length, viaIterator.join("|"));
 const spread: string[] = [...s];
 console.log("spread", spread.length, spread.join("|"));
+const forOf: string[] = [];
+for (const c of s) forOf.push(c);
+console.log("for-of", forOf.length, forOf.join("|"));
 const none = "";
 console.log("empty", Array.from(none).length, [...none].length);
 console.log("latin", Array.from("héllo").join("|"));

@@ -1542,6 +1542,14 @@ function _bridgeStdHashFarm(vm: RaiserVM): void {
 	hostReturnInt(vm, hashFarm(hostArgString(vm, 0)));
 }
 
+function _bridgeMsStringCodePointEnd(vm: RaiserVM): void {
+	const text = hostArgText(vm, 0);
+	const at = hostArgInt(vm, 1);
+	const lead = (text.at as Ptr<uint8>)[at] as int64;
+	const width: int64 = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+	hostReturnInt(vm, at + width <= text.len ? at + width : at + 1);
+}
+
 function _bridgeMsStringByteSlice(vm: RaiserVM): void {
 	const text = hostArgText(vm, 0);
 	const start = hostArgInt(vm, 1);
@@ -2157,6 +2165,7 @@ export function registerRuntimeHosts(): void {
 	registerInPlaceHostFn("msStringReplaceAll",    _bridgeMsStringReplaceAll, HostCapability.Pure);
 	registerInPlaceHostFn("msStringByteLength",    _bridgeMsStringByteLength, HostCapability.Pure);
 	registerInPlaceHostFn("msStringByteAt",        _bridgeMsStringByteAt, HostCapability.Pure);
+	registerInPlaceHostFn("msStringCodePointEnd",  _bridgeMsStringCodePointEnd, HostCapability.Pure);
 	registerInPlaceHostFn("std/core/struct.hashFarm", _bridgeStdHashFarm, HostCapability.Pure);
 	registerInPlaceHostFn("msStringByteSlice",     _bridgeMsStringByteSlice, HostCapability.Pure);
 	registerInPlaceHostFn("msStringByteIndexOf",   _bridgeMsStringByteIndexOf, HostCapability.Pure);

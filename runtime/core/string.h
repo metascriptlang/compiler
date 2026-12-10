@@ -150,6 +150,7 @@ static inline msString msStringAsciiChar(uint8_t byte) { return MS_STRING_LIT(&m
 
 /* Raw byte at byte offset. Returns -1 if out of range. */
 int64_t msStringByteAt(msString s, int64_t idx);
+int64_t msStringCodePointEnd(msString s, int64_t at);
 
 /* Create a string from a Unicode codepoint (UTF-8 encoded). */
 msString msStringFromCodePoint(int64_t cp);

@@ -534,6 +534,12 @@ extern function msStringUnicodeLength(s: string): int64;
 extern function msStringByteAt(s: string, idx: int64): int64;
 
 @compilerFunc
+extern function msStringByteSlice(s: string, start: int64, end: int64): string;
+
+@compilerFunc
+extern function msStringCodePointEnd(s: string, at: int64): int64;
+
+@compilerFunc
 extern function msStringToCString(s: string): cstring;
 
 @compilerFunc
