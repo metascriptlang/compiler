@@ -5,6 +5,11 @@ extern function atomic_store_bool(ref location: AtomicBool, value: boolean, orde
 extern function isFinished(ref location: AtomicBool, order: int32): boolean from "atomic_load_explicit";
 extern function abortUnless(holds: boolean): void from "assert";
 
+@builtin("Float64Bits")
+extern function msFloat64Bits(d: float64): uint64;
+@builtin("Float64FromBits")
+extern function msBitsFloat64(bits: uint64): float64;
+
 type ValueDrop = CFunction<(fut: Ptr<void>) => void>;
 type ValueTrace = CFunction<(fut: Ptr<void>, visit: Ptr<void>) => void>;
 
@@ -109,6 +114,62 @@ export function msFutureRead(fp: Ptr<void>): Ptr<void> | null {
 	const v = f.value;
 	f.value = null;
 	return v;
+}
+
+@compilerFunc @inline @checks(false)
+function msFutureCheckErr(fp: Ptr<void>): boolean {
+	const f = fp as Ptr<FutureBase>;
+	abortUnless(isFinished(f.finished, memory_order_acquire));
+	if (f.cancelled || f.failed) {
+		msFutureRaiseFrom(f);
+		return true;
+	}
+	return false;
+}
+
+@compilerFunc @inline @checks(false)
+function msFutureFinished(fp: Ptr<void>): boolean {
+	return isFinished((fp as Ptr<FutureBase>).finished, memory_order_acquire);
+}
+
+@compilerFunc @inline @checks(false)
+function msBoxDouble(v: float64): Ptr<void> {
+	return msFloat64Bits(v) as Ptr<void>;
+}
+
+@compilerFunc @inline @checks(false)
+function msUnboxDouble(p: Ptr<void>): float64 {
+	return msBitsFloat64(p as uint64);
+}
+
+@compilerFunc @inline @checks(false)
+function msBoxInt32(v: int32): Ptr<void> {
+	return (v as int64) as Ptr<void>;
+}
+
+@compilerFunc @inline @checks(false)
+function msUnboxInt32(p: Ptr<void>): int32 {
+	return (p as int64) as int32;
+}
+
+@compilerFunc @inline @checks(false)
+function msBoxInt64(v: int64): Ptr<void> {
+	return v as Ptr<void>;
+}
+
+@compilerFunc @inline @checks(false)
+function msUnboxInt64(p: Ptr<void>): int64 {
+	return p as int64;
+}
+
+@compilerFunc @inline @checks(false)
+function msBoxBool(v: boolean): Ptr<void> {
+	return ((v ? 1 : 0) as int64) as Ptr<void>;
+}
+
+@compilerFunc @inline @checks(false)
+function msUnboxBool(p: Ptr<void>): boolean {
+	return (p as int64) != 0;
 }
 
 @compilerFunc @inline @checks(false)

@@ -355,9 +355,6 @@ static inline void* msFutureCreate(void) {
 	return msFutureCreateT(msFuture_ptr);
 }
 
-/* Alias for combinator code clarity */
-#define msFutureCreateUntyped msFutureCreate
-
 void msFutureDropError(msFutureBase* f);
 
 /* What a CALL lends, counted by its caller into the reply future (ULTRALOCK V6). A published
@@ -438,20 +435,12 @@ static inline void msFutureDestroyInner(void* fp) {
 	msDestroyAndDispose(fp);
 }
 
-/* Non-DRC destroy (direct call) */
-static inline void msFutureDestroy(void* f) { msFutureDestroyInner(f); }
-
 /* Orphan-failure tracking (std/core/promise/drain.cms). A future that completes FAILED with no
  * callback attached and is never awaited/rejection-read is an unhandled
  * rejection: reported at process exit with exit code 1 (Node parity). */
 void msNoteOrphanFailure(void* fut);
 void msClearOrphanFailure(void* fut);
 void msNoteOrphanError(void* err);
-
-/* Standard reference future.finished parity */
-static inline bool msFutureFinished(void* fp) {
-	return atomic_load_explicit(&((msFutureBase*)fp)->finished, memory_order_acquire);
-}
 
 /* Global completion notification — wakes worker threads blocking on futures.
  * Implemented in dispatch.c (Change 4: global completion condvar). */
@@ -527,12 +516,6 @@ static inline void msFutureCancel(void* fp) {
 	atomic_store_explicit(&f->finished, true, memory_order_release);
 	msNotifyFutureComplete();
 }
-
-/* Check if future was failed */
-static inline bool msFutureFailed(void* fp) { return ((msFutureBase*)fp)->failed; }
-
-/* Check if future was cancelled */
-static inline bool msFutureCancelled(void* fp) { return ((msFutureBase*)fp)->cancelled; }
 
 /* The owner thread makes its dispatcher at the first callback registration, so a callback
  * of a finished future is queued behind the code that registered it (Promise.resolve(1).then(f)
@@ -632,36 +615,6 @@ MS_TLS_EXTERN(void*, msErrPayload);
  * threads keeps Amendment O's take read. Defined in system.c (needs the
  * exception object types). */
 void msFutureRaiseFrom(msFutureBase* f);
-
-/* Check error status on a future base (used before typed read) */
-static inline bool msFutureCheckErr(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	assert(atomic_load_explicit(&f->finished, memory_order_acquire) && "Future not yet finished");
-	if (f->cancelled || f->failed) { msFutureRaiseFrom(f); return true; }
-	return false;
-}
-
-/* Read typed value. Usage: double v = msFutureReadT(myDoubleFut, 0.0);
- * Sets msErr if failed/cancelled and returns zeroval. */
-#define msFutureReadT(f, zeroval) \
-	(msFutureCheckErr(f) ? (zeroval) : (f)->value)
-
-/* ===== Value Boxing — Inline (zero-copy, zero-malloc) =====
- * Store small values directly in the void* bits instead of heap-allocating.
- * Safe on 64-bit: sizeof(void*) = 8 >= sizeof(double) = sizeof(int64_t).
- * Double uses memcpy to avoid strict aliasing violation.
- * String boxing (msBoxString in native.h) still heap-allocates (16 bytes > pointer). */
-
-#include <string.h> /* memcpy */
-
-static inline void* msBoxDouble(double v) { void* p = NULL; memcpy(&p, &v, sizeof(double)); return p; }
-static inline double msUnboxDouble(void* p) { double v; memcpy(&v, &p, sizeof(double)); return v; }
-static inline void* msBoxInt32(int32_t v) { return (void*)(intptr_t)v; }
-static inline int32_t msUnboxInt32(void* p) { return (int32_t)(intptr_t)p; }
-static inline void* msBoxInt64(int64_t v) { return (void*)(intptr_t)v; }
-static inline int64_t msUnboxInt64(void* p) { return (int64_t)(intptr_t)p; }
-static inline void* msBoxBool(bool v) { return (void*)(intptr_t)v; }
-static inline bool msUnboxBool(void* p) { return (bool)(intptr_t)p; }
 
 /* ===== Value ownership ===== */
 

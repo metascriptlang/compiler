@@ -132,9 +132,6 @@ extern function msAwaitSlotResult(slot: Ptr<void>): Ptr<void> from "msAwaitSlotR
 extern function msAwaitGroupCheckFailed(group: Ptr<void>): void from "msAwaitGroupCheckFailed";
 
 @compilerFunc @throws
-extern function msFutureCheckErr(fut: Ptr<void>): boolean from "msFutureCheckErr";
-
-@compilerFunc @throws
 extern function msWaitFor(fut: Ptr<void>): Ptr<void> from "msWaitFor";
 
 @compilerFunc
@@ -1497,30 +1494,6 @@ extern function msDotSubI64(acc: Ptr<void>, a: Ptr<void>, b: Ptr<void>, s: Ptr<v
 extern function msShrUAssignF64(lv: Ptr<void>, b: Ptr<void>): void;
 
 @compilerFunc
-extern function msBoxDouble(v: float64): Ptr<void>;
-
-@compilerFunc
-extern function msBoxInt32(v: int32): Ptr<void>;
-
-@compilerFunc
-extern function msBoxInt64(v: int64): Ptr<void>;
-
-@compilerFunc
-extern function msBoxBool(v: boolean): Ptr<void>;
-
-@compilerFunc
-extern function msUnboxDouble(p: Ptr<void>): float64;
-
-@compilerFunc
-extern function msUnboxInt32(p: Ptr<void>): int32;
-
-@compilerFunc
-extern function msUnboxInt64(p: Ptr<void>): int64;
-
-@compilerFunc
-extern function msUnboxBool(p: Ptr<void>): boolean;
-
-@compilerFunc
 extern function msUnboxString(p: Ptr<void>): string;
 
 @compilerFunc
@@ -1534,9 +1507,6 @@ extern function msFutureCompleteVoid(fp: Ptr<void>): void;
 
 @compilerFunc
 extern function msFutureFail(fp: Ptr<void>, err: Ptr<void>): void;
-
-@compilerFunc
-extern function msFutureFinished(fp: Ptr<void>): boolean;
 
 @compilerFunc
 extern function msFutureDrcDestroy(f: Ptr<void>): void;
