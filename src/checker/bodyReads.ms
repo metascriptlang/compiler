@@ -11,8 +11,39 @@ export function installBodyReadSink(sink: ((modulePath: string) => void) | null)
 	return outer;
 }
 
+let _consumedSink: (owner: string, modulePath: string) => void = (owner: string, modulePath: string): void => {};
+let _consumedInstalled = false;
+const _owners: string[] = [];
+
 export function recordBodyRead(modulePath: string): void {
 	if (_installed && modulePath != "") _sink(modulePath);
+	recordConsumed(modulePath);
+}
+
+export function installConsumedSink(sink: ((owner: string, modulePath: string) => void) | null): ((owner: string, modulePath: string) => void) | null {
+	const outer = _consumedInstalled ? _consumedSink : null;
+	_consumedInstalled = sink != null;
+	if (sink != null) _consumedSink = sink;
+	return outer;
+}
+
+export function recordsConsumed(): boolean {
+	return _consumedInstalled;
+}
+
+export function enterOwner(modulePath: string): int32 {
+	_owners.push(modulePath);
+	return _owners.length - 1;
+}
+
+export function leaveOwner(depth: int32): void {
+	_owners.shrink(depth);
+}
+
+export function recordConsumed(modulePath: string): void {
+	if (!_consumedInstalled || _owners.length == 0 || modulePath == "") return;
+	const owner = _owners[_owners.length - 1];
+	if (owner != modulePath) _consumedSink(owner, modulePath);
 }
 
 interface ReaderSite {
@@ -123,6 +154,25 @@ test "an installed sink receives the module and the previous sink is restored" {
 	assert inner != null;
 	recordBodyRead("/c.ms");
 	assert seen.length == 1 && seen[0] == "/b.ms";
+}
+
+test "a consumed read is given to the owner on top, never to the module it reads, and leaving restores the outer owner" {
+	const seen: string[] = [];
+	recordConsumed("/a.ms");
+	const outer = installConsumedSink((owner: string, modulePath: string): void => { seen.push(`${owner}>${modulePath}`); });
+	recordConsumed("/a.ms");
+	const m = enterOwner("/m.ms");
+	recordConsumed("/a.ms");
+	const x = enterOwner("/x.ms");
+	recordBodyRead("/y.ms");
+	recordConsumed("/x.ms");
+	leaveOwner(x);
+	recordConsumed("/b.ms");
+	leaveOwner(m);
+	recordConsumed("/c.ms");
+	installConsumedSink(outer);
+	assert !recordsConsumed();
+	assert seen.join(" ") == "/m.ms>/a.ms /x.ms>/y.ms /m.ms>/b.ms", seen.join(" ");
 }
 
 test "every file that reads another module's body is listed and records it" {

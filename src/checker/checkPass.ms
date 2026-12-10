@@ -2,6 +2,7 @@
 // Expression checking extracted to checkExprPass.ms. Uses checkerCallbacks for mutual recursion.
 
 import { iterateThroughProxy } from "./proxy";
+import { enterOwner, leaveOwner, recordConsumed, recordsConsumed } from "./bodyReads";
 import { isSuperReceiver, requiresInit, noDefaultReason, hiddenHolder, refusePrivateField, refuseActorAsObject, hiddenPrivateField, declaringSymOf, befriend, unfriend, expansionFriendsOf, expansionOf, markExpansion, methodOwnerClass } from "./visibility";
 import { Node, NodeKind, NodeFlag, DeclKind, SourceLocation, createNodeAt, ExprStmtData, ThrowStmtData, DeferStmtData, DecoratedDeclData, IdentifierData, BinaryExprData, MemberExprData, UnaryExprData, ArrayAccessData, VariableDeclData, TypeAssertionData, SizeofExprData, TypeAnnotationData, FunctionDeclData, FunctionExprData, ArrowFunctionData, ClassDeclData, ActorDeclData, MethodDeclData, ConstructorDeclData, PropertyDeclData, ExportDeclData, ImportDeclData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, DoWhileStmtData, BlockStmtData, ReturnStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, MatchStmtData, MatchCaseData, DestructuringDeclData, ArrayPatternData, ObjectPatternData, ObjectPatternPropData, ObjectLiteralData, ProgramData, MacroInvocationData, MacroDeclData, SpliceManyData, StringLiteralData, CallExprData, AwaitExprData, TestDeclData, AssertStmtData, HiddenStdConvData, TypeAliasDeclData, Type, TypeKind, Symbol, SymbolKind, SymbolState, SpreadExprData, BooleanLiteralData, BuiltinKind } from "../ast/node";
 import { linkFlags, linkObjects } from "../utils/linkState";
@@ -1343,7 +1344,9 @@ function settleSelfReads(ctx: CheckerContext, sym: Symbol): void {
 
 function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): void {
 	const fnType = sym.symbolType;
-	if (fnType == null || fnType.kind != TypeKind.Function || !isUnresolvedType(fnType.typeReturn)) return;
+	if (fnType == null || fnType.kind != TypeKind.Function) return;
+	if (recordsConsumed() && returnInferredFromBody(sym)) recordConsumed(sym.modulePath);
+	if (!isUnresolvedType(fnType.typeReturn)) return;
 	const decl = sym.declNode;
 	if (decl == null || sym.overloads.length > 0) return;
 	const local = decl.kind == NodeKind.VariableDecl && _forwardLocals.has(sym);
@@ -1366,15 +1369,34 @@ function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): void {
 		return;
 	}
 	if (ctx.decoratorsPending) return;
-	const outer = keptComptimeOuter(ctx, sym);
-	const bodyCtx = enterOwnerModule(ctx, sym);
-	const owned = sym.declNode;
-	const fnAfter = sym.symbolType;
-	if (bodyCtx != null && owned != null && fnAfter != null && fnAfter.kind == TypeKind.Function && isUnresolvedType(fnAfter.typeReturn)) {
-		if (owned.kind == NodeKind.FunctionDecl) demandFunctionBody(bodyCtx, owned, sym);
-		else if (owned.kind == NodeKind.MethodDecl) demandMethodBody(bodyCtx, owned, sym);
+	const depth = enterOwner(sym.modulePath);
+	try {
+		const outer = keptComptimeOuter(ctx, sym);
+		const bodyCtx = enterOwnerModule(ctx, sym);
+		const owned = sym.declNode;
+		const fnAfter = sym.symbolType;
+		if (bodyCtx != null && owned != null && fnAfter != null && fnAfter.kind == TypeKind.Function && isUnresolvedType(fnAfter.typeReturn)) {
+			if (owned.kind == NodeKind.FunctionDecl) demandFunctionBody(bodyCtx, owned, sym);
+			else if (owned.kind == NodeKind.MethodDecl) demandMethodBody(bodyCtx, owned, sym);
+		}
+		restoreComptimeOuter(outer);
+	} finally {
+		leaveOwner(depth);
 	}
-	restoreComptimeOuter(outer);
+}
+
+function returnInferredFromBody(sym: Symbol): boolean {
+	const decl = sym.declNode;
+	if (decl == null) return false;
+	if (decl.kind == NodeKind.FunctionDecl) {
+		const d = decl.data as FunctionDeclData;
+		return d.fnReturnType == "" && d.fnBody != null;
+	}
+	if (decl.kind == NodeKind.MethodDecl) {
+		const d = decl.data as MethodDeclData;
+		return d.methodReturnType == "" && d.methodBody != null;
+	}
+	return false;
 }
 
 function enterOwnerModule(ctx: CheckerContext, sym: Symbol): CheckerContext | null {
@@ -1485,6 +1507,8 @@ function demandBindingType(ctx: CheckerContext, sym: Symbol, read: Node): void {
 	if (decl == null || decl.kind != NodeKind.VariableDecl || decl.resolvedSym != sym) return;
 	const d = decl.data as VariableDeclData;
 	if (d.declType != "" || d.initializer == null) return;
+	recordConsumed(sym.modulePath);
+	if (sym.state == SymbolState.Checked) return;
 	if (sym.state == SymbolState.Checking) {
 		const at = _routinesInFlight.indexOf(sym);
 		if (at < 0) return;
@@ -1496,10 +1520,15 @@ function demandBindingType(ctx: CheckerContext, sym: Symbol, read: Node): void {
 		return;
 	}
 	if (ctx.decoratorsPending) return;
-	const outer = keptComptimeOuter(ctx, sym);
-	const bodyCtx = enterOwnerModule(ctx, sym);
-	if (bodyCtx != null) checkBindingOnDemand(bodyCtx, sym);
-	restoreComptimeOuter(outer);
+	const depth = enterOwner(sym.modulePath);
+	try {
+		const outer = keptComptimeOuter(ctx, sym);
+		const bodyCtx = enterOwnerModule(ctx, sym);
+		if (bodyCtx != null) checkBindingOnDemand(bodyCtx, sym);
+		restoreComptimeOuter(outer);
+	} finally {
+		leaveOwner(depth);
+	}
 }
 
 function checkBindingOnDemand(ctx: CheckerContext, sym: Symbol): void {
@@ -2173,6 +2202,7 @@ function demandFieldType(ctx: CheckerContext, owner: Symbol, name: string, isSta
 		declaring = parentSym != null || parent == null ? parentSym : lookupSymbol(ctx.table, unwrapRef(parent).typeName);
 	}
 	if (member == null || declaring == null || classDecl == null) return;
+	recordConsumed(declaring.modulePath);
 	const field = member;
 	if (!isUnresolvedFieldType(field.nodeType)) {
 		copyFieldToSubclass(owner, declaring, name, field, isStatic);
@@ -2186,10 +2216,15 @@ function demandFieldType(ctx: CheckerContext, owner: Symbol, name: string, isSta
 	}
 	if (ctx.decoratorsPending) return;
 	const cls = declaring;
-	const outer = keptComptimeOuter(ctx, cls);
-	const bodyCtx = enterOwnerModule(ctx, cls);
-	if (bodyCtx != null) demandFieldBody(bodyCtx, cls, classDecl, field);
-	restoreComptimeOuter(outer);
+	const depth = enterOwner(cls.modulePath);
+	try {
+		const outer = keptComptimeOuter(ctx, cls);
+		const bodyCtx = enterOwnerModule(ctx, cls);
+		if (bodyCtx != null) demandFieldBody(bodyCtx, cls, classDecl, field);
+		restoreComptimeOuter(outer);
+	} finally {
+		leaveOwner(depth);
+	}
 	copyFieldToSubclass(owner, cls, name, field, isStatic);
 }
 
