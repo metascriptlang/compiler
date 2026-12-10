@@ -520,9 +520,10 @@ select_leaves_nothing() {
   [ "$1" != tests ] && [ "$select" -eq 1 ] && [ -z "$only_csv" ]
 }
 
-TIERS="src/test/c/index.ms src/test/cSlow/index.ms src/test/js/index.ms src/test/handoff/index.ms src/test/handoffSlow/index.ms src/test/checker3pass/index.ms src/test/lang/index.ms src/test/fmt/index.ms src/test/helpers.ms src/test/crypto/index.ms"
-SHARDED_TIERS="src/test/cSlow/index.ms"
+TIERS="src/test/c/index.ms src/test/c/core.ms src/test/cSlow/index.ms src/test/js/index.ms src/test/js/core.ms src/test/handoff/index.ms src/test/handoff/core.ms src/test/handoffSlow/index.ms src/test/checker3pass/index.ms src/test/lang/index.ms src/test/lang/core.ms src/test/fmt/index.ms src/test/helpers.ms src/test/crypto/index.ms"
+SHARDED_TIERS="src/test/cSlow/index.ms src/test/handoff/index.ms src/test/handoff/core.ms"
 SLOW_TIERS="src/test/cSlow/index.ms src/test/handoffSlow/index.ms"
+CORE_TIERS="src/test/c/core.ms src/test/js/core.ms src/test/handoff/core.ms src/test/lang/core.ms"
 TEST_SHARDS=${GATE_TEST_SHARDS:-3}
 
 guard_probe_names() {
@@ -543,42 +544,67 @@ unrun_claims() {
 }
 
 test_jobs() {
-  local f i count
+  local f i
   for f in $TIERS; do
-    count=1
-    case " $SHARDED_TIERS " in *" $f "*) count=$TEST_SHARDS ;; esac
-    if [ "${release:-0}" -eq 1 ] && [ "$f" = src/test/handoff/index.ms ]; then count=2; fi
-    if [ "$count" -gt 1 ]; then
-      for ((i = 0; i < count; i++)); do printf '%s %s\n' "$f" "$i/$count"; done
-    else printf '%s -\n' "$f"; fi
+    case " $SHARDED_TIERS " in
+      *" $f "*) if [ "$TEST_SHARDS" -gt 1 ]; then for ((i = 0; i < TEST_SHARDS; i++)); do printf '%s %s\n' "$f" "$i/$TEST_SHARDS"; done; continue; fi ;;
+    esac
+    printf '%s -\n' "$f"
   done
 }
 
-slow_tier_reason() {
-  local f d p
+full_tier() { printf '%s' "${1%core.ms}index.ms"; }
+
+optional_tiers() {
+  local f c
+  for f in $TIERS; do
+    case " $SLOW_TIERS " in *" $f "*) printf '%s\n' "$f"; continue ;; esac
+    for c in $CORE_TIERS; do [ "$(full_tier "$c")" != "$f" ] || printf '%s\n' "$f"; done
+  done
+}
+
+tier_reason() {
+  local d p
   if [ -n "$lanes_arg" ]; then printf '%s' "--lanes"; return; fi
   if [ "$release" -eq 1 ] || [ "$record" -eq 1 ]; then printf '%s' "the full ladder"; return; fi
   if [ "$full" -eq 1 ]; then printf '%s' "the full gate"; return; fi
   case ",$with_arg," in *,tests,*) printf '%s' "--with tests"; return ;; esac
-  for f in $SLOW_TIERS; do
-    d=${f%index.ms}
-    p=$(printf '%s\n' "$paths" | grep -vE "$INERT" | awk -v d="$d" 'index($0, d) == 1 { print; exit }')
-    [ -z "$p" ] || { printf '%s' "$p"; return; }
-  done
+  d=${1%index.ms}
+  p=$(printf '%s\n' "$paths" | grep -vE "$INERT" | awk -v d="$d" -v core=" $CORE_TIERS " 'index($0, d) == 1 && index(core, " " $0 " ") == 0 { print; exit }')
+  [ -z "$p" ] || printf '%s' "$p"
 }
 
-slow_scope() {
-  local keep="$OUT/tier/keep" f
+tier_scope() {
+  local keep="$OUT/tier/keep" f optional
   mkdir -p "$OUT/tier"
-  if [ -n "$1" ]; then [ -f "$keep" ] || return 0; else [ -f "$keep" ] || printf '%s\n' $TIERS >"$keep"; fi
+  [ -f "$keep" ] || printf '%s\n' $TIERS >"$keep"
+  optional=" $(optional_tiers | paste -sd' ' -) "
   for f in $TIERS; do
-    case " $SLOW_TIERS " in
-      *" $f "*) [ -n "$1" ] || continue ;;
-      *) grep -qxF "$f" "$keep" || continue ;;
-    esac
+    if [[ "$optional" == *" $f "* ]]; then
+      [ -n "$(tier_reason "$f")" ] || continue
+    else
+      case " $CORE_TIERS " in *" $f "*) [ -z "$(tier_reason "$(full_tier "$f")")" ] || continue ;; esac
+      grep -qxF "$f" "$keep" || continue
+    fi
     printf '%s\n' "$f"
-  done >"$keep.slow"
-  mv "$keep.slow" "$keep"
+  done >"$keep.scoped"
+  mv "$keep.scoped" "$keep"
+}
+
+bare_dir() { local d=${1%index.ms}; d=${d%core.ms}; printf '%s' "${d%/}"; }
+
+tier_lines() {
+  local f why first="" n=0 all=0 whole
+  for f in $(optional_tiers); do
+    all=$((all + 1)); why=$(tier_reason "$f")
+    [ -n "$why" ] || continue
+    n=$((n + 1)); first=${first:-$why}; whole="${whole:-}$(printf 'gate: tests runs %s whole <- %s' "$(bare_dir "$f")" "$why")"$'\n'
+  done
+  if [ "$n" -eq 0 ]; then
+    say "gate: tests runs the core tests ($(for f in $CORE_TIERS; do bare_dir "$f"; printf ' '; done | sed 's/ $//')) and the small tiers; the tiers whole ($(for f in $(optional_tiers); do bare_dir "$f"; printf ' '; done | sed 's/ $//')) run when the change edits them, with --with tests or in the full gate"
+  elif [ "$n" -eq "$all" ]; then say "gate: tests runs every tier whole <- $first"
+  else printf '%s' "$whole" | while read -r why; do say "$why"; done
+  fi
 }
 
 LANE_LIMIT=${GATE_LANE_LIMIT:-5400}
@@ -2401,7 +2427,7 @@ run_lane_through_graph() {
 test_node() {
   local f=$1 shard=${3:-} name
   [ "$f" != src/index.ms ] || { printf 'suite'; return; }
-  name=${f#src/test/}; name=${name%/index.ms}; name=${name%.ms}
+  name=${f#src/test/}; case $name in */core.ms) name=${name%/core.ms}Core ;; esac; name=${name%/index.ms}; name=${name%.ms}
   shard=${shard#--tests-shard=}
   printf 'tests.%s%s' "$name" "${shard%/*}"
 }
@@ -2769,9 +2795,9 @@ CASES
   rm -f "$log"
   [ "$got" = "x|y" ] || { printf 'FAIL bounded inside a pipeline: want "x|y", got "%s"\n' "$got"; bad=1; }
   got=$(TEST_SHARDS=3; test_jobs | awk '{ n++; if ($2 != "-") s++ } NR == 1 { first = $0 } END { printf "%d %d %s", n, s, first }')
-  [ "$got" = "12 3 src/test/c/index.ms -" ] || { printf 'FAIL test jobs with 3 shards: got "%s"\n' "$got"; bad=1; }
+  [ "$got" = "20 9 src/test/c/index.ms -" ] || { printf 'FAIL test jobs with 3 shards: got "%s"\n' "$got"; bad=1; }
   got=$(TEST_SHARDS=1; test_jobs | awk '$2 != "-" { s++ } END { printf "%d %d", NR, s }')
-  [ "$got" = "10 0" ] || { printf 'FAIL test jobs unsharded: got "%s"\n' "$got"; bad=1; }
+  [ "$got" = "14 0" ] || { printf 'FAIL test jobs unsharded: got "%s"\n' "$got"; bad=1; }
   log=$(mktemp -d) || return 1
   mkdir -p "$log/done"
   guard_probe_names | sed 1d | while read -r got; do : >"$log/done/$got"; done
@@ -2812,29 +2838,39 @@ rc=1" ] || { printf 'FAIL guard claims: an unclaimed probe must be named, got "%
   if printf 'src/test/lang/x.ms\n' | tier_touched "$depsf" C:/w; then printf 'FAIL tier touched: another tier\n'; bad=1; fi
   if printf 'test/helpers.ms\n' | tier_touched "$depsf" C:/w; then printf 'FAIL tier touched: partial segment\n'; bad=1; fi
   rm -f "$depsf"
-  local saved_out=$OUT keptf got_slow
+  local saved_out=$OUT keptf got_slow lanes_arg="" release=0 record=0 full=0 with_arg="" paths=""
+  local cores="src/test/c/core.ms src/test/js/core.ms src/test/handoff/core.ms" rest="src/test/checker3pass/index.ms src/test/lang/core.ms src/test/fmt/index.ms src/test/helpers.ms src/test/crypto/index.ms"
   OUT=$(mktemp -d); mkdir -p "$OUT/tier"; keptf="$OUT/tier/keep"
-  slow_scope ""
+  tier_scope
   got_slow=$(paste -sd' ' "$keptf")
-  [ "$got_slow" = "src/test/c/index.ms src/test/js/index.ms src/test/handoff/index.ms src/test/checker3pass/index.ms src/test/lang/index.ms src/test/fmt/index.ms src/test/helpers.ms src/test/crypto/index.ms" ] || { printf 'FAIL slow scope: a whole run without a reason keeps the fast tiers only, got "%s"\n' "$got_slow"; bad=1; }
-  printf 'src/test/c/index.ms\nsrc/test/cSlow/index.ms\n' >"$keptf"; slow_scope ""
-  [ "$(paste -sd' ' "$keptf")" = "src/test/c/index.ms" ] || { printf 'FAIL slow scope: a selected slow tier is dropped without a reason\n'; bad=1; }
-  printf 'src/test/c/index.ms\n' >"$keptf"; slow_scope why
-  [ "$(paste -sd' ' "$keptf")" = "src/test/c/index.ms src/test/cSlow/index.ms src/test/handoffSlow/index.ms" ] || { printf 'FAIL slow scope: a reason adds both slow tiers\n'; bad=1; }
-  rm -f "$keptf"; slow_scope why
-  [ ! -f "$keptf" ] || { printf 'FAIL slow scope: a reason on a whole run writes no keep list\n'; bad=1; }
-  rm -rf "$OUT"; OUT=$saved_out
-  local lanes_arg="" release=0 record=0 full=0 with_arg="" paths=$'src/checker/flow.ms\nsrc/test/c/a.ms\nsrc/test/cSlow/notes.md'
-  [ -z "$(slow_tier_reason)" ] || { printf 'FAIL slow reason: a compiler edit, a fast test edit and a note beside the slow tier name none\n'; bad=1; }
+  [ "$got_slow" = "$cores $rest" ] || { printf 'FAIL tier scope: a whole run without a reason keeps the cores and the small tiers, got "%s"\n' "$got_slow"; bad=1; }
+  printf 'src/test/c/core.ms\nsrc/test/cSlow/index.ms\nsrc/test/c/index.ms\n' >"$keptf"; tier_scope
+  [ "$(paste -sd' ' "$keptf")" = "src/test/c/core.ms" ] || { printf 'FAIL tier scope: a selected tier that runs whole only for a reason is dropped without one\n'; bad=1; }
+  paths="src/test/c/a.ms"; printf 'src/test/c/core.ms\nsrc/test/js/core.ms\n' >"$keptf"; tier_scope
+  [ "$(paste -sd' ' "$keptf")" = "src/test/c/index.ms src/test/js/core.ms" ] || { printf 'FAIL tier scope: an edit under a tier runs it whole in place of its core: %s\n' "$(paste -sd' ' "$keptf")"; bad=1; }
+  paths=""; with_arg=tests; printf 'src/test/c/core.ms\n' >"$keptf"; tier_scope
+  [ "$(paste -sd' ' "$keptf")" = "src/test/c/index.ms src/test/cSlow/index.ms src/test/js/index.ms src/test/handoff/index.ms src/test/handoffSlow/index.ms src/test/lang/index.ms" ] || { printf 'FAIL tier scope: --with tests runs every whole tier and none of the cores, over a keep list of one core: %s\n' "$(paste -sd' ' "$keptf")"; bad=1; }
+  rm -f "$keptf"; tier_scope
+  [ "$(paste -sd' ' "$keptf")" = "src/test/c/index.ms src/test/cSlow/index.ms src/test/js/index.ms src/test/handoff/index.ms src/test/handoffSlow/index.ms src/test/checker3pass/index.ms src/test/lang/index.ms src/test/fmt/index.ms src/test/helpers.ms src/test/crypto/index.ms" ] || { printf 'FAIL tier scope: a reason on a whole run keeps every full tier and the small ones: %s\n' "$(paste -sd' ' "$keptf")"; bad=1; }
+  rm -rf "$OUT"; OUT=$saved_out; with_arg=""
+  paths=$'src/checker/flow.ms\nsrc/test/c/core.ms\nsrc/test/cSlow/notes.md\nsrc/test/helpers.ms'
+  [ -z "$(tier_reason src/test/c/index.ms)$(tier_reason src/test/cSlow/index.ms)" ] || { printf 'FAIL tier reason: a compiler edit, a core edit and a note beside the slow tier name none\n'; bad=1; }
   paths=$'src/test/handoffSlow/a.ms'
-  [ "$(slow_tier_reason)" = "src/test/handoffSlow/a.ms" ] || { printf 'FAIL slow reason: an edit under handoffSlow names it\n'; bad=1; }
-  paths="src/test/cSlowX/a.ms"
-  [ -z "$(slow_tier_reason)" ] || { printf 'FAIL slow reason: a sibling directory with the same prefix is not the tier\n'; bad=1; }
-  with_arg="cache,tests"; [ "$(slow_tier_reason)" = "--with tests" ] || { printf 'FAIL slow reason: --with tests\n'; bad=1; }
-  with_arg="testsx"; [ -z "$(slow_tier_reason)" ] || { printf 'FAIL slow reason: --with testsx is not tests\n'; bad=1; }
-  with_arg=""; full=1; [ "$(slow_tier_reason)" = "the full gate" ] || { printf 'FAIL slow reason: --full\n'; bad=1; }
-  full=0; release=1; [ "$(slow_tier_reason)" = "the full ladder" ] || { printf 'FAIL slow reason: --release\n'; bad=1; }
-  release=0; lanes_arg=tests; [ "$(slow_tier_reason)" = "--lanes" ] || { printf 'FAIL slow reason: --lanes\n'; bad=1; }
+  [ "$(tier_reason src/test/handoffSlow/index.ms)" = "src/test/handoffSlow/a.ms" ] && [ -z "$(tier_reason src/test/handoff/index.ms)$(tier_reason src/test/cSlow/index.ms)" ] || { printf 'FAIL tier reason: an edit under handoffSlow names that tier only\n'; bad=1; }
+  paths="src/test/c/a.ms"
+  [ "$(tier_reason src/test/c/index.ms)" = "src/test/c/a.ms" ] && [ -z "$(tier_reason src/test/cSlow/index.ms)" ] || { printf 'FAIL tier reason: an edit under c names c, and cSlow is a sibling directory with the same prefix\n'; bad=1; }
+  with_arg="cache,tests"; [ "$(tier_reason src/test/js/index.ms)" = "--with tests" ] || { printf 'FAIL tier reason: --with tests\n'; bad=1; }
+  with_arg="testsx"; [ -z "$(tier_reason src/test/js/index.ms)" ] || { printf 'FAIL tier reason: --with testsx is not tests\n'; bad=1; }
+  with_arg=""; full=1; [ "$(tier_reason src/test/js/index.ms)" = "the full gate" ] || { printf 'FAIL tier reason: --full\n'; bad=1; }
+  full=0; release=1; [ "$(tier_reason src/test/js/index.ms)" = "the full ladder" ] || { printf 'FAIL tier reason: --release\n'; bad=1; }
+  release=0; lanes_arg=tests; [ "$(tier_reason src/test/js/index.ms)" = "--lanes" ] || { printf 'FAIL tier reason: --lanes\n'; bad=1; }
+  lanes_arg=""; paths="src/test/js/a.ms"
+  got_slow=$(tier_lines | paste -sd'|' -)
+  [ "$got_slow" = "gate: tests runs src/test/js whole <- src/test/js/a.ms" ] || { printf 'FAIL tier lines: one tier whole: %s\n' "$got_slow"; bad=1; }
+  paths=""; got_slow=$(tier_lines | paste -sd'|' -)
+  [ "$got_slow" = "gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate" ] || { printf 'FAIL tier lines: the core line: %s\n' "$got_slow"; bad=1; }
+  full=1; got_slow=$(tier_lines); full=0
+  [ "$got_slow" = "gate: tests runs every tier whole <- the full gate" ] || { printf 'FAIL tier lines: every tier: %s\n' "$got_slow"; bad=1; }
   local keep_select=${select:-0} keep_emit=${EMIT:-} raiser_on=0 only_csv="" narrow=""
   select=1 EMIT=$(mktemp -d)
   narrow_for tests
@@ -3045,9 +3081,7 @@ explain() {
     say "gate: no narrowing for $select_label ($select_why)"
   fi
   case " $lanes " in *" tests "*)
-    slow_why=$(slow_tier_reason)
-    if [ -n "$slow_why" ]; then say "gate: tests runs the slow tiers too <- $slow_why"
-    else say "gate: tests runs the fast tiers only; the slow tiers ($(printf '%s\n' $SLOW_TIERS | sed 's|/index\.ms$||' | paste -sd' ' -)) run when the change edits them, with --with tests or in the full gate"; fi ;;
+    tier_lines ;;
   esac
   case " $lanes " in *" build "*)
     if [ "$rcscan_on" -eq 1 ]; then say "gate: build runs the emit rc scan <- $rcscan_why"; else say "gate: build without the emit rc scan (no change under src/, std/ or runtime/)"; fi ;;
@@ -3279,7 +3313,7 @@ run_test_lane() {
       else
         rm -f "$OUT/tier/keep"
       fi
-      slow_scope "$(slow_tier_reason)"
+      tier_scope
       [ ! -f "$OUT/tier/keep" ] || jobs=$(awk -v k="$OUT/tier/keep" 'BEGIN { while ((getline l < k) > 0) w[l] = 1 } w[$1] { print }' <<<"$jobs")
       local ticket
       while read -r f shard; do

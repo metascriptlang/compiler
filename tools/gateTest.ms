@@ -2,7 +2,7 @@ import { argv, cwd, envPairs, execFileCapture, exit, findOnPath, pid, platform }
 import { tmpDir } from "std/os";
 import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
 import { resolve } from "std/fs/path";
-import { blindToTiers, compilerPath, GRAPH_LANES_WINDOWS, laneLog, partName, scopeTiers, SLOW_TIERS, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
+import { blindToTiers, compilerPath, CORE_TIERS, fullTier, GRAPH_LANES_WINDOWS, laneLog, optionalTiers, partName, scopeTiers, SLOW_TIERS, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
 import { failedBuildLog, laneNodesIn, liveTickets, testPeakKb, Ticket } from "./gate/drive";
 import { scopeKnown } from "./gate/verdict";
@@ -451,25 +451,31 @@ record("the lanes a Windows gate runs through the build graph are those of tools
 	windowsLanesBySh.join("") == GRAPH_LANES_WINDOWS.join(" ") ? "the same" : `gate.sh: ${windowsLanesBySh.join("")} · gate.ms: ${GRAPH_LANES_WINDOWS.join(" ")}`);
 
 const jobsBySh = shFunctions(["TIERS", "SHARDED_TIERS", "test_jobs", "test_node", "part_of"],
-	`OUT=o; for release in 0 1; do for TEST_SHARDS in 3 1; do test_jobs | while read -r f s; do if [ "$s" = - ]; then echo "$f $s $(test_node "$f" --tests-in-dir) $(part_of tests "$f")"; else echo "$f $s $(test_node "$f" --tests-in-dir "--tests-shard=$s") $(part_of tests "$f.$s")"; fi; done; done; done; echo "$(test_node src/index.ms) $(part_of suite src/index.ms)"`);
+	`OUT=o; for TEST_SHARDS in 3 1; do test_jobs | while read -r f s; do if [ "$s" = - ]; then echo "$f $s $(test_node "$f" --tests-in-dir) $(part_of tests "$f")"; else echo "$f $s $(test_node "$f" --tests-in-dir "--tests-shard=$s") $(part_of tests "$f.$s")"; fi; done; done; echo "$(test_node src/index.ms) $(part_of suite src/index.ms)"`);
 const jobsByMs: string[] = [];
-for (const debug of [false, true]) for (const shards of [3, 1]) for (const job of testJobs(shards, debug)) jobsByMs.push(`${job.file} ${job.shard} ${testNode(job.file, job.shard)} o/${partName("tests", job)}`);
+for (const shards of [3, 1]) for (const job of testJobs(shards)) jobsByMs.push(`${job.file} ${job.shard} ${testNode(job.file, job.shard)} o/${partName("tests", job)}`);
 jobsByMs.push(`${testNode("src/index.ms", "-")} o/${partName("suite", { file: "src/index.ms", shard: "-" })}`);
 record("the tiers, their shards, their nodes and their part files are those of tools/gate.sh",
-	"47 rows|the same rows", `${jobsBySh.length - 1} rows|${firstDifference(jobsBySh, jobsByMs.concat([""]))}`);
+	"35 rows|the same rows", `${jobsBySh.length - 1} rows|${firstDifference(jobsBySh, jobsByMs.concat([""]))}`);
 
-const slowScopes: (string[] | null)[] = [null, ["src/test/c/index.ms", "src/test/helpers.ms"], ["src/test/cSlow/index.ms", "src/test/js/index.ms"]];
-const slowBySh = shFunctions(["TIERS", "SLOW_TIERS", "slow_scope"],
-	`for kept in "-" "src/test/c/index.ms src/test/helpers.ms" "src/test/cSlow/index.ms src/test/js/index.ms"; do for reason in "" why; do OUT=${root}/slow; rm -rf $OUT; mkdir -p $OUT/tier; [ "$kept" = - ] || printf '%s\\n' $kept >$OUT/tier/keep; slow_scope "$reason"; if [ -f $OUT/tier/keep ]; then echo "kept $(paste -sd, $OUT/tier/keep)"; else echo unscoped; fi; done; done`);
-const slowByMs: string[] = [];
-for (const kept of slowScopes) for (const slow of [false, true]) {
-	const scoped = scopeTiers(kept, slow);
-	slowByMs.push(scoped == null ? "unscoped" : `kept ${scoped.join(",")}`);
+const keptSets: (string[] | null)[] = [null, ["src/test/c/core.ms", "src/test/helpers.ms"], ["src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/js/core.ms"]];
+const wholeSets: string[][] = [[], ["src/test/c/index.ms", "src/test/cSlow/index.ms"], optionalTiers()];
+const scopeBySh = shFunctions(["TIERS", "SLOW_TIERS", "CORE_TIERS", "INERT", "full_tier", "optional_tiers", "tier_reason", "tier_scope"],
+	`lanes_arg=""; release=0; record=0; full=0; for kept in "-" "src/test/c/core.ms src/test/helpers.ms" "src/test/cSlow/index.ms src/test/js/index.ms src/test/js/core.ms"; do for mode in none some all; do with_arg=""; paths=""; [ "$mode" != some ] || paths=$'src/test/c/a.ms\nsrc/test/cSlow/b.ms\nsrc/test/c/core.ms'; [ "$mode" != all ] || with_arg=tests; OUT=${root}/slow; rm -rf $OUT; mkdir -p $OUT/tier; [ "$kept" = - ] || printf '%s\\n' $kept >$OUT/tier/keep; tier_scope; echo "$(paste -sd, $OUT/tier/keep)"; done; done`);
+const scopeByMs: string[] = [];
+for (const kept of keptSets) for (const whole of wholeSets) scopeByMs.push(scopeTiers(kept, whole).join(","));
+record("the tiers a land gate keeps, with a tier whole or only its core, are those of tools/gate.sh",
+	"9 rows|the same rows", `${scopeBySh.length - 1} rows|${firstDifference(scopeBySh, scopeByMs.concat([""]))}`);
+const tierListsBySh = shFunctions(["SLOW_TIERS", "CORE_TIERS", "full_tier", "TIERS", "optional_tiers"], "echo $SLOW_TIERS; echo $CORE_TIERS; optional_tiers | paste -sd' ' -");
+record("the slow, core and optional tiers are those tools/gate.sh lists",
+	[SLOW_TIERS.join(" "), CORE_TIERS.join(" "), optionalTiers().join(" ")].join("|"), tierListsBySh.slice(0, 3).join("|"));
+function importsOf(file: string): string[] {
+	const text = readFile(`${cwd()}/${file}`);
+	return text.ok ? text.value.split("\n").filter((line: string): boolean => line.startsWith("import \"")) : ["unreadable"];
 }
-record("the tiers a land gate keeps, with the slow ones in or out, are those of tools/gate.sh",
-	"6 rows|the same rows", `${slowBySh.length - 1} rows|${firstDifference(slowBySh, slowByMs.concat([""]))}`);
-const slowTierList = shFunctions(["SLOW_TIERS"], "echo $SLOW_TIERS").join("");
-record("the slow tiers are those tools/gate.sh lists", SLOW_TIERS.join(" "), slowTierList);
+record("a core index imports only what its full tier imports, and its modules are the ones the tests of its directory name",
+	CORE_TIERS.map((core: string): string => `${core} 0 beyond ${fullTier(core)}`).join("|"),
+	CORE_TIERS.map((core: string): string => `${core} ${importsOf(core).filter((line: string): boolean => !importsOf(fullTier(core)).includes(line)).length} beyond ${fullTier(core)}`).join("|"));
 
 const nodeLogs = `${root}/nodelogs`;
 put(`${nodeLogs}/guard.0.log`, "ok a\n\nSECS=3\nRC=0\nEND\n");

@@ -6,7 +6,9 @@ set -uo pipefail
 EMSDK_HOME=$HOME/projects/emsdk
 [ -f "$EMSDK_HOME/emsdk_env.sh" ] || { echo "wasmmix setup: emsdk not found at ~/projects/emsdk"; exit 2; }
 source "$EMSDK_HOME/emsdk_env.sh" >/dev/null 2>&1
-command -v emcc >/dev/null || { echo "wasmmix setup: emcc is not on PATH after sourcing ~/projects/emsdk/emsdk_env.sh"; exit 2; }
+export PATH="$EMSDK_HOME/upstream/emscripten:$PATH" EM_CONFIG="$EMSDK_HOME/.emscripten"
+command -v emcc >/dev/null || command -v emcc.bat >/dev/null \
+  || { echo "wasmmix setup: neither emcc nor emcc.bat is in ~/projects/emsdk/upstream/emscripten"; exit 2; }
 [ -n "${MSC:-}" ] || { echo "wasmmix setup: MSC names no candidate"; exit 2; }
 
 if [ -n "${WASMMIX_ONLY:-}" ]; then

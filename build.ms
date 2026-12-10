@@ -12,7 +12,7 @@ import { addToolChecks } from "./tools/build/toolChecks";
 
 export { msc, stage2, stage3, fixpoint } from "./tools/build/compiler";
 export { corpusRunner, corpus } from "./tools/build/corpus";
-export { test, suite, tests, slowTests, guard, fmt, lsp } from "./tools/build/tests";
+export { test, suite, tests, slowTests, coreTests, guard, fmt, lsp } from "./tools/build/tests";
 export default msc;
 
 const tables = systemCommand(["node", "tools/genStringCaseTables.mjs"], {

@@ -604,6 +604,7 @@ export function distinctInstances(order: Node[]): Node[] {
 		if (placed != null) {
 			_placedInstances.set(inst.sym, placed);
 			adoptCtorBodies(placed, node);
+			placeCtorBodies(placed, inst.sym);
 			continue;
 		}
 		_placedInstances.set(inst.sym, inst.sym);
@@ -634,6 +635,16 @@ function adoptCtorBodies(placed: Symbol, duplicate: Node): void {
 			routine.ctorOwner = placed;
 		} else {
 			joinCtorBody(placed, placed.ctorRoutine, routine);
+		}
+	}
+}
+
+// NIM-REF CK-49: one routine per generic instance, its constructors included.
+function placeCtorBodies(placed: Symbol, duplicate: Symbol): void {
+	const emitted = ctorBodiesOf(placed);
+	for (const routine of ctorBodiesOf(duplicate)) {
+		for (const body of emitted) {
+			if (body != routine && body.instantiatedFrom == routine.instantiatedFrom) _placedInstances.set(routine, body);
 		}
 	}
 }

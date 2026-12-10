@@ -6326,9 +6326,13 @@ function dropUntestedTestDecls(graph: ModuleGraph, tested: string[]): void {
 	}
 }
 
-function testRootName(entryPath: string): string {
+function entryRootName(kind: string, entryPath: string): string {
 	const key = hashContent(entryPath);
-	return `_test_${replaceExt(basename(entryPath), "")}_${key.slice(0, key.indexOf("_"))}`;
+	return `_${kind}_${replaceExt(basename(entryPath), "")}_${key.slice(0, key.indexOf("_"))}`;
+}
+
+function testRootName(entryPath: string): string {
+	return entryRootName("test", entryPath);
 }
 
 function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boolean, outRootOverride: string): JsTreeResult {
@@ -6351,7 +6355,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		projectRoot = dirname(filePath);
 	}
 	const modeRoot = `${projectRoot}/${outDirForMode(opts.mode)}`;
-	const outRoot = outRootOverride != "" ? outRootOverride : (isTestBuild ? `${modeRoot}/${testRootName(filePath)}_js` : modeRoot);
+	const outRoot = outRootOverride != "" ? outRootOverride : `${modeRoot}/${entryRootName(isTestBuild ? "test" : "run", filePath)}_js`;
 	const stdRoot = config.stdPath;
 
 	const layout = createJsTreeLayout();
@@ -7284,8 +7288,10 @@ test "the prelude pack key names every define a std when-block can read" {
 	}
 }
 
-test "a test run gets an out root of its own per test file" {
+test "a test run and a JS run each get an out root of their own per entry file" {
 	assert testRootName("/p/src/a.test.ms") != testRootName("/p/src/b.test.ms");
 	assert testRootName("/p/x/a.test.ms") != testRootName("/p/y/a.test.ms");
 	assert testRootName("/p/src/a.test.ms") == testRootName("/p/src/a.test.ms");
+	assert entryRootName("run", "/p/a/main.ms") != entryRootName("run", "/p/b/main.ms");
+	assert entryRootName("run", "/p/a/main.ms") != entryRootName("test", "/p/a/main.ms");
 }

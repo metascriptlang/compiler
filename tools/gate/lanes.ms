@@ -1,11 +1,29 @@
-export const TIERS = ["src/test/c/index.ms", "src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/handoff/index.ms", "src/test/handoffSlow/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
+export const TIERS = ["src/test/c/index.ms", "src/test/c/core.ms", "src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/js/core.ms", "src/test/handoff/index.ms", "src/test/handoff/core.ms", "src/test/handoffSlow/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/lang/core.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
 export const GRAPH_LANES_WINDOWS = ["boundary", "build", "cache", "crypto", "guard", "suite", "tests", "toolchain"];
-const SHARDED_TIERS = ["src/test/cSlow/index.ms"];
+const SHARDED_TIERS = ["src/test/cSlow/index.ms", "src/test/handoff/index.ms", "src/test/handoff/core.ms"];
 export const SLOW_TIERS = ["src/test/cSlow/index.ms", "src/test/handoffSlow/index.ms"];
+export const CORE_TIERS = ["src/test/c/core.ms", "src/test/js/core.ms", "src/test/handoff/core.ms", "src/test/lang/core.ms"];
 
-export function scopeTiers(kept: string[] | null, slow: boolean): string[] | null {
-	if (kept == null && slow) return null;
-	return TIERS.filter((tier: string): boolean => SLOW_TIERS.includes(tier) ? slow : kept == null || kept.includes(tier));
+export function fullTier(core: string): string {
+	return `${core.substring(0, core.length - "core.ms".length)}index.ms`;
+}
+
+export function optionalTiers(): string[] {
+	const full = CORE_TIERS.map(fullTier);
+	return TIERS.filter((tier: string): boolean => SLOW_TIERS.includes(tier) || full.includes(tier));
+}
+
+export function tierDirectory(tier: string): string {
+	return tier.substring(0, tier.lastIndexOf("/") + 1);
+}
+
+export function scopeTiers(kept: string[] | null, whole: string[]): string[] {
+	const optional = optionalTiers();
+	return TIERS.filter((tier: string): boolean => {
+		if (optional.includes(tier)) return whole.includes(tier);
+		if (CORE_TIERS.includes(tier) && whole.includes(fullTier(tier))) return false;
+		return kept == null || kept.includes(tier);
+	});
 }
 
 export interface TestJob {
@@ -13,13 +31,11 @@ export interface TestJob {
 	shard: string;
 }
 
-export function testJobs(shards: number, debugHandoff: boolean = false): TestJob[] {
+export function testJobs(shards: number): TestJob[] {
 	const jobs: TestJob[] = [];
 	for (const file of TIERS) {
-		const count = SHARDED_TIERS.includes(file) ? shards :
-			debugHandoff && file == "src/test/handoff/index.ms" ? 2 : 1;
-		if (count > 1) {
-			for (let i = 0; i < count; i++) jobs.push({ file, shard: `${i}/${count}` });
+		if (SHARDED_TIERS.includes(file) && shards > 1) {
+			for (let i = 0; i < shards; i++) jobs.push({ file, shard: `${i}/${shards}` });
 		} else jobs.push({ file, shard: "-" });
 	}
 	return jobs;
@@ -34,6 +50,7 @@ export function tierArgs(job: TestJob): string[] {
 export function testNode(file: string, shard: string): string {
 	if (file == "src/index.ms") return "suite";
 	let name = file.startsWith("src/test/") ? file.substring(9) : file;
+	if (name.endsWith("/core.ms")) name = `${name.substring(0, name.length - 8)}Core`;
 	if (name.endsWith("/index.ms")) name = name.substring(0, name.length - 9);
 	if (name.endsWith(".ms")) name = name.substring(0, name.length - 3);
 	const cut = shard.lastIndexOf("/");
@@ -212,16 +229,16 @@ export function tierCompiles(deps: string, top: string, changed: string[]): bool
 	return changed.some((path: string): boolean => modules.includes(`${top}/${path}`));
 }
 
-test "only the cSlow tier is sharded and the others run whole" {
-	assert testJobs(3).map((j: TestJob): string => `${j.file} ${j.shard}`).slice(0, 4).join("|") == "src/test/c/index.ms -|src/test/cSlow/index.ms 0/3|src/test/cSlow/index.ms 1/3|src/test/cSlow/index.ms 2/3";
-	assert testJobs(3).length == 12 && testJobs(1).length == 10 && testJobs(1)[1].shard == "-";
-	assert testJobs(3).filter((j: TestJob): boolean => j.shard != "-").every((j: TestJob): boolean => j.file == "src/test/cSlow/index.ms");
+test "only the cSlow, handoff and handoff core tiers are sharded and the others run whole" {
+	assert testJobs(3).map((j: TestJob): string => `${j.file} ${j.shard}`).slice(0, 6).join("|") == "src/test/c/index.ms -|src/test/c/core.ms -|src/test/cSlow/index.ms 0/3|src/test/cSlow/index.ms 1/3|src/test/cSlow/index.ms 2/3|src/test/js/index.ms -";
+	assert testJobs(3).length == 20 && testJobs(1).length == 14 && testJobs(1)[2].shard == "-";
+	assert testJobs(3).filter((j: TestJob): boolean => j.shard != "-").every((j: TestJob): boolean => j.file == "src/test/cSlow/index.ms" || j.file == "src/test/handoff/index.ms" || j.file == "src/test/handoff/core.ms");
 }
 
 test "a tier names its node by its directory or file, and a shard by its index" {
 	assert testNode("src/index.ms", "-") == "suite";
 	assert testNode("src/test/c/index.ms", "-") == "tests.c" && testNode("src/test/cSlow/index.ms", "1/3") == "tests.cSlow1";
-	assert testNode("src/test/handoff/index.ms", "-") == "tests.handoff";
+	assert testNode("src/test/handoff/index.ms", "-") == "tests.handoff" && testNode("src/test/handoff/core.ms", "-") == "tests.handoffCore" && testNode("src/test/handoff/index.ms", "2/3") == "tests.handoff2";
 	assert testNode("src/test/helpers.ms", "-") == "tests.helpers";
 	assert partName("tests", { file: "src/test/cSlow/index.ms", shard: "1/3" }) == "tests.src_test_cSlow_index_ms_1_3.part";
 	assert partName("suite", { file: "src/index.ms", shard: "-" }) == "suite.src_index_ms.part";
@@ -270,9 +287,11 @@ test "node logs join without their trailers, and the worst exit code is the lane
 	assert laneLog("fmt", ["lsp.log"], read).rc == -1;
 }
 
-test "a land gate without a reason drops the slow tiers from its list, and a reason keeps them" {
-	assert scopeTiers(null, false)!.length == TIERS.length - 2 && !scopeTiers(null, false)!.includes("src/test/cSlow/index.ms");
-	assert scopeTiers(null, true) == null;
-	assert scopeTiers(["src/test/c/index.ms"], true)!.join(",") == "src/test/c/index.ms,src/test/cSlow/index.ms,src/test/handoffSlow/index.ms";
-	assert scopeTiers(["src/test/cSlow/index.ms", "src/test/js/index.ms"], false)!.join(",") == "src/test/js/index.ms";
+test "a land gate runs the cores and the small tiers, and a tier whole only when it is named" {
+	assert scopeTiers(null, []).length == TIERS.length - optionalTiers().length;
+	assert scopeTiers(null, []).join(",") == "src/test/c/core.ms,src/test/js/core.ms,src/test/handoff/core.ms,src/test/checker3pass/index.ms,src/test/lang/core.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms";
+	assert scopeTiers(null, ["src/test/js/index.ms"]).join(",") == "src/test/c/core.ms,src/test/js/index.ms,src/test/handoff/core.ms,src/test/checker3pass/index.ms,src/test/lang/core.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms";
+	assert scopeTiers(null, optionalTiers()).join(",") == "src/test/c/index.ms,src/test/cSlow/index.ms,src/test/js/index.ms,src/test/handoff/index.ms,src/test/handoffSlow/index.ms,src/test/checker3pass/index.ms,src/test/lang/index.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms";
+	assert scopeTiers(["src/test/c/core.ms", "src/test/lang/core.ms", "src/test/lang/index.ms"], ["src/test/cSlow/index.ms"]).join(",") == "src/test/c/core.ms,src/test/cSlow/index.ms,src/test/lang/core.ms";
+	assert CORE_TIERS.every((core: string): boolean => TIERS.includes(core) && TIERS.includes(fullTier(core))) && SLOW_TIERS.every((tier: string): boolean => TIERS.includes(tier));
 }

@@ -1427,7 +1427,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			const dereferenced = pointerDerefOf(s, node);
 			if (dereferenced != null) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileAddressOperand(s, dereferenced), skipModifier(node.nodeType)!)).reg;
 			const pointer = compileExpr(s, hd.expr);
-			if (classOfReg(s, pointer) == RaiserRegClass.Word && addressedStructOf(s, node.nodeType) != null) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, pointer, node.nodeType!)).reg;
+			if (classOfReg(s, pointer) == RaiserRegClass.Word && addressedStructOf(s, node.nodeType) != null) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, pointer, skipModifier(node.nodeType)!)).reg;
 			const viewType = hd.expr.kind == NodeKind.Identifier && hd.expr.resolvedSym != null ? hd.expr.resolvedSym.symbolType : hd.expr.nodeType;
 			if (!heldByLocation(s, node.nodeType) || borrowHoldsReference(viewType)) return pointer;
 			const dest = allocFor(s, node.nodeType);

@@ -24,6 +24,7 @@ export { p256Math, p384Math } from "./pcurveMath";
 when (c) {
 	import { valueBarrier64 } from "./secret";
 	import { p256Windows, p384Windows } from "./pcurveBaseTable";
+	import { selectAffine } from "./kernels/tableSelect";
 }
 
 export struct Point {
@@ -204,6 +205,14 @@ when (c) {
 	function windowSelect(table: Readonly<uint64[]>, first: int32, slot: uint32, entries: int32, n: int32): Affine {
 		let x = zeroLimbs();
 		let y = zeroLimbs();
+		@noInit let got: uint64[12];
+		if (selectAffine(got as Ptr<uint64>, ((table as Readonly<Span<uint64>>) as Readonly<Ptr<uint64>>) + first * 2 * n, slot, entries, 2 * n)) {
+			for (let w = 0; w < n; w++) {
+				x[w] = got[w];
+				y[w] = got[n + w];
+			}
+			return { x, y };
+		}
 		for (let j = 0; j < entries; j++) {
 			const hit = (((slot ^ ((j + 1) as uint32)) - 1) >> 31) as uint32;
 			const mask = (0 as uint64) - valueBarrier64(hit as uint64);

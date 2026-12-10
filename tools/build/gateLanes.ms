@@ -11,7 +11,6 @@ import {
 	lanes,
 	positiveOption,
 	raiser,
-	testMode,
 	testModeFlags,
 	wanted,
 } from "./laneGraph";
@@ -44,7 +43,7 @@ export function addGateLanes(): void {
 		"how many runs split the C tier between them; 1 runs it whole",
 		3,
 	);
-	for (const job of testJobs(testShards, testMode == "debug")) {
+	for (const job of testJobs(testShards)) {
 		lane(
 			testNode(job.file, job.shard),
 			testCommand(candidate, tierArgs(job)),

@@ -44,6 +44,7 @@ import {
 	rsaModulusBytes,
 } from "./rsaKey";
 import { rsaIfmaAvailable, rsaIfmaK0, rsaIfmaModExp2 } from "./kernels/rsaIfma";
+import { rsaAvx2Available, rsaAvx2K0, rsaAvx2ModExp } from "./kernels/rsaAvx2";
 import { randomOctets } from "./random";
 import { declassify, wipeBytes, wipeWords, wipeWords64 } from "./secret";
 
@@ -192,10 +193,10 @@ export function rsaPaddedExponent(d: Readonly<uint8[]>, m: Modulus): uint8[] {
 	return out;
 }
 
-const ifmaHalfWords = 16;
+const crtHalfWords = 16;
 
 function wordsOfBytes(bytes: Readonly<uint8[]>, out: Ptr<uint64>): void {
-	for (let j = 0; j < ifmaHalfWords; j++) {
+	for (let j = 0; j < crtHalfWords; j++) {
 		let word: uint64 = 0;
 		for (let b = 0; b < 8; b++) word |= (bytes[bytes.length - 1 - 8 * j - b] as uint64) << ((8 * b) as uint64);
 		out[j] = word;
@@ -203,12 +204,12 @@ function wordsOfBytes(bytes: Readonly<uint8[]>, out: Ptr<uint64>): void {
 }
 
 function copyWords(out: Ptr<uint64>, words: Readonly<uint64[]>): void {
-	for (let j = 0; j < ifmaHalfWords; j++) out[j] = words[j];
+	for (let j = 0; j < crtHalfWords; j++) out[j] = words[j];
 }
 
 function halfOf(words: Readonly<Ptr<uint64>>): uint64[] {
-	const half = new Array<uint64>(ifmaHalfWords);
-	for (let j = 0; j < ifmaHalfWords; j++) half[j] = words[j];
+	const half = new Array<uint64>(crtHalfWords);
+	for (let j = 0; j < crtHalfWords; j++) half[j] = words[j];
 	return half;
 }
 
@@ -227,24 +228,24 @@ function powPairIfma(
 	let rr: uint64[32] = [];
 	let res: uint64[32] = [];
 	let k0: uint64[2] = [rsaIfmaK0(mp.w[0]), rsaIfmaK0(mq.w[0])];
-	const bp = toWide(tp, ifmaHalfWords);
-	const bq = toWide(tq, ifmaHalfWords);
+	const bp = toWide(tp, crtHalfWords);
+	const bq = toWide(tq, crtHalfWords);
 	const basePtr = base as Ptr<uint64>;
 	const expPtr = exp as Ptr<uint64>;
 	const mPtr = m as Ptr<uint64>;
 	const rrPtr = rr as Ptr<uint64>;
 	const resPtr = res as Ptr<uint64>;
 	copyWords(basePtr, bp);
-	copyWords(basePtr + ifmaHalfWords, bq);
+	copyWords(basePtr + crtHalfWords, bq);
 	wordsOfBytes(ep, expPtr);
-	wordsOfBytes(eq, expPtr + ifmaHalfWords);
+	wordsOfBytes(eq, expPtr + crtHalfWords);
 	copyWords(mPtr, mp.w);
-	copyWords(mPtr + ifmaHalfWords, mq.w);
+	copyWords(mPtr + crtHalfWords, mq.w);
 	copyWords(rrPtr, mp.wrr);
-	copyWords(rrPtr + ifmaHalfWords, mq.wrr);
+	copyWords(rrPtr + crtHalfWords, mq.wrr);
 	rsaIfmaModExp2(resPtr, basePtr, expPtr, mPtr, rrPtr, k0 as Ptr<uint64>);
 	const rp = halfOf(resPtr);
-	const rq = halfOf(resPtr + ifmaHalfWords);
+	const rq = halfOf(resPtr + crtHalfWords);
 	const out = [fromWide(rp, mp.v.length), fromWide(rq, mq.v.length)];
 	for (const scratch of [bp, bq, rp, rq]) wipeWords64(scratch);
 	wipeBytes((base as Ptr<uint8>)[0..256]);
@@ -252,6 +253,29 @@ function powPairIfma(
 	wipeBytes((m as Ptr<uint8>)[0..256]);
 	wipeBytes((rr as Ptr<uint8>)[0..256]);
 	wipeBytes((res as Ptr<uint8>)[0..256]);
+	return out;
+}
+
+// `t^e mod m` for a 1024-bit prime on the AVX2 kernel.
+function powAvx2(m: Modulus, t: Readonly<uint32[]>, e: Readonly<uint8[]>): uint32[] {
+	let base: uint64[16] = [];
+	let exp: uint64[16] = [];
+	let mw: uint64[16] = [];
+	let rr: uint64[16] = [];
+	let res: uint64[16] = [];
+	const b = toWide(t, crtHalfWords);
+	copyWords(base as Ptr<uint64>, b);
+	wordsOfBytes(e, exp as Ptr<uint64>);
+	copyWords(mw as Ptr<uint64>, m.w);
+	copyWords(rr as Ptr<uint64>, m.wrr);
+	rsaAvx2ModExp(res as Ptr<uint64>, base as Ptr<uint64>, exp as Ptr<uint64>, mw as Ptr<uint64>, rr as Ptr<uint64>, rsaAvx2K0(m.w[0]));
+	const r = halfOf(res as Ptr<uint64>);
+	const out = fromWide(r, m.v.length);
+	wipeWords64(b);
+	wipeWords64(r);
+	wipeBytes((base as Ptr<uint8>)[0..128]);
+	wipeBytes((exp as Ptr<uint8>)[0..128]);
+	wipeBytes((res as Ptr<uint8>)[0..128]);
 	return out;
 }
 
@@ -287,14 +311,23 @@ export function rsaPrivateOperation(
 		let m2: uint32[] | null;
 		if (
 			rsaIfmaAvailable() &&
-			mp.w.length == ifmaHalfWords &&
-			mq.w.length == ifmaHalfWords &&
-			dpPadded.length == ifmaHalfWords * 8 &&
-			dqPadded.length == ifmaHalfWords * 8
+			mp.w.length == crtHalfWords &&
+			mq.w.length == crtHalfWords &&
+			dpPadded.length == crtHalfWords * 8 &&
+			dqPadded.length == crtHalfWords * 8
 		) {
 			const pair = powPairIfma(mp, mq, tp, tq, dpPadded, dqPadded);
 			m1 = pair[0];
 			m2 = pair[1];
+		} else if (
+			rsaAvx2Available() &&
+			mp.w.length == crtHalfWords &&
+			mq.w.length == crtHalfWords &&
+			dpPadded.length == crtHalfWords * 8 &&
+			dqPadded.length == crtHalfWords * 8
+		) {
+			m1 = powAvx2(mp, tp, dpPadded);
+			m2 = powAvx2(mq, tq, dqPadded);
 		} else {
 			m1 = mp.pow(tp, dpPadded);
 			m2 = mq.pow(tq, dqPadded);

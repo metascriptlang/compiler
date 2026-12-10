@@ -19,7 +19,7 @@ const killItsWindowsProcessTrees = `if [ -r "/proc/$lane/winpid" ]; then for w i
 const withTrailer = 'limit=$1; shift; t0=$SECONDS; late=0; set -m; "$@" 2>&1 & lane=$!; set +m; while kill -0 "$lane" 2>/dev/null; do if [ $((SECONDS - t0)) -ge "$limit" ]; then late=1; ' + killItsWindowsProcessTrees + 'kill -KILL -- "-$lane" 2>/dev/null; break; fi; sleep 0.2; done; wait "$lane" 2>/dev/null; rc=$?; kill -KILL -- "-$lane" 2>/dev/null; [ $late = 0 ] || printf "\\nTIMEOUT after %ss, process tree killed\\n" "$limit"; printf "\\nSECS=%d\\nRC=%d\\nEND\\n" $((SECONDS - t0)) $rc';
 const exitsWithItsLane = withTrailer + '; exit $rc';
 
-export const testMode = option("testMode", "how the test lanes build their test binaries: release (-O2 without LTO) or debug (-O0 with UB checks, which the release ladder runs)", "release");
+const testMode = option("testMode", "how the test lanes build their test binaries: release (-O2 without LTO) or debug (-O0 with UB checks, which the release ladder runs)", "release");
 export const testModeFlags: string[] = testModeFlagsOf(testMode);
 function testModeFlagsOf(mode: string): string[] {
 	if (mode == "release") return ["--release", "--lto=off"];

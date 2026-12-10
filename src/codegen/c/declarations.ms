@@ -602,7 +602,7 @@ function genGlobalVar(g: CGen, node: Readonly<Node>): void {
 		}
 		if (staticDataConstBinding(node)) {
 			const plainArrayType = exportedConstArrayType(node.resolvedSym);
-			const braced = readonlyDataBracedInit(g, init, node.nodeType, plainArrayType != null);
+			const braced = readonlyDataBracedInit(g, init, node.nodeType, plainArrayType != null ? 1 : 0);
 			if (braced == "") {
 				addCGenError(g, `internal: module constant '${d.declName}' is static data, but its initializer has no braced form in ${g.modulePath}`, node.location.line, node.location.column);
 				return;
