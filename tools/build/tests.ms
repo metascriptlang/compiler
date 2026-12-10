@@ -28,16 +28,37 @@ export function tierNode(compiler: Executable, entry: LazyPath, args: string[], 
 	return c;
 }
 
-const tiers: BuildNode[] = [];
+export const SLOW_TIERS = ["src/test/cSlow/index.ms", "src/test/handoffSlow/index.ms"];
+
+export interface TierNode {
+	file: string;
+	node: BuildNode;
+}
+
+export function tierSteps(tiers: TierNode[], slowTiers: string[]): { tests: BuildNode; slowTests: BuildNode } {
+	for (const file of slowTiers) {
+		if (!tiers.some((tier: TierNode): boolean => tier.file == file)) throw new Error(`tierSteps: slow tier '${file}' is not a tier`);
+	}
+	const nodes = (slow: boolean): BuildNode[] =>
+		tiers.filter((tier: TierNode): boolean => slowTiers.includes(tier.file) == slow).map((tier: TierNode): BuildNode => tier.node);
+	return {
+		tests: step({ description: "every tier index but the slow ones", inputs: nodes(false) }),
+		slowTests: step({ description: "every slow tier index", inputs: nodes(true) }),
+	};
+}
+
+const tiers: TierNode[] = [];
 const readByTier = new Map<string, LazyPath[]>();
 for (const tier of TIERS) readByTier.set(tier, readAtRunTime(TIERS, tier));
 for (const job of testJobs(3)) {
 	const args = tierArgs(job);
 	const node = tierNode(msc, repoPath(job.file), args.slice(2), readByTier.get(job.file)!);
 	node.describe(["tests", job.file].concat(args.slice(2)).join(" "));
-	tiers.push(node);
+	tiers.push({ file: job.file, node });
 }
-export const tests = step({ description: "every tier index", inputs: tiers });
+const steps = tierSteps(tiers, SLOW_TIERS);
+export const tests = steps.tests;
+export const slowTests = steps.slowTests;
 
 export const guardShards = positiveOption(
 	"guardShards",
