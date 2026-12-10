@@ -463,11 +463,11 @@ The `--os=bare` failure is two stacked problems, both from the same cause — **
 alive-module set still contains `std/net`, `std/crypto` and `std/core/websocket/*`** (10 emitted
 TUs, see the Phase 3b module-DCE TODO, which is the same gap):
 
-1. `runtime/io/engineSelect.c` `#include`s `engineIOCP.c` (line 14), which under the bare defines
-   loses the future-type machinery: 22 `error:` lines, `call to undeclared function
-   'msFutureCreateT'`, `unexpected type name 'msFuture_int32'`. The compiler's own freestanding
-   skip then drops the object — `skip @compile runtime/io/engineSelect.c (freestanding: no libc)`
-   — which is the designed behaviour and works.
+1. (Measured before the port, not re-measured since.) `runtime/io/engineSelect.c` `#include`d `engineIOCP.c`, which under
+   the bare defines lost the future-type machinery: 22 `error:` lines, `call to undeclared function
+   'msFutureCreateT'`, and the freestanding skip dropped the object. Both files are gone: the Windows engine is
+   `std/io/engineIocp.cms` under `when (windows && !manual)`, so whether `std/net` still pulls anything of the engine
+   into a bare build is open.
 2. The link then dies on what survived: `lld-link: error: undefined symbol: BCryptGenRandom`,
    referenced from `vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/platform_util.c:303`. That
    object is on the link line only because `std/crypto/index.cms` `@compile`s mbedtls and std/crypto
@@ -476,7 +476,7 @@ TUs, see the Phase 3b module-DCE TODO, which is the same gap):
 So Phase 2's mechanism (arena, defines, entry point, codegen) is real and emits correctly; what is
 **not** verified is an end-to-end bare binary on this host. The 2026-08-29 "hello world" claim for
 the third row is not reproducible here and is left standing only as history. **Not measured**: this
-same command on macOS/Linux, where the engine selection resolves to `engineSelect`/`engineUring`
+same command on macOS/Linux, where the engine is `engineReadiness`/`engineUring`
 rather than IOCP — the failure may well be Windows-specific.
 
 ## Phase 3: Blockchain / Contract Mode
