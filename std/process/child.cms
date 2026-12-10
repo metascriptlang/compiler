@@ -152,7 +152,7 @@ export class ChildProcess {
 		return Result.err(this.osError("kill"));
 	}
 
-	// The most memory the reaped child and the children it waited for held at once, in bytes; null before it is reaped, where the OS does not say, and on Linux when it is no higher than this process's own peak, which a child's count starts from.
+	// The most memory the reaped child and the children it waited for held at once, in bytes (on Windows the children count only when the child leads its own process group); null before it is reaped, where the OS does not say, and on Linux when it is no higher than this process's own peak, which a child's count starts from.
 	peakRss(): number | null {
 		const peak = this.core.peakRss();
 		return peak > 0 ? peak as number : null;
@@ -179,7 +179,6 @@ export function spawn(
 	opts: SpawnOptions = {},
 ): Result<ChildProcess, ProcessError> {
 	const flags: int32 = ((opts.mergeStderr ?? false) ? SPAWN_MERGE_STDERR : 0) | ((opts.ownProcessGroup ?? false) ? SPAWN_OWN_GROUP : 0);
-	if ((flags & SPAWN_OWN_GROUP) != 0 && platformName() == "windows") return Result.err(startFailed(path, "ENOTSUP: ownProcessGroup is not supported on Windows yet"));
 	const variables = opts.env;
 	let environment: string[] | null = null;
 	if (variables != null) {
