@@ -161,6 +161,7 @@ import "./iterArrowEmit";
 import "./iterRustStyleEmit";
 import "./iterArrowPlacedEmit";
 import "./iterMethodSourceEmit";
+import "./iterConstructorEmit";
 import "./concatSourcesEmit";
 import "./literalTagDispatch";
 import "./templateIntPartEmit";
