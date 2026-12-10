@@ -563,12 +563,17 @@ optional_tiers() {
   done
 }
 
-tier_reason() {
-  local d p
+whole_flag() {
   if [ -n "$lanes_arg" ]; then printf '%s' "--lanes"; return; fi
   if [ "$release" -eq 1 ] || [ "$record" -eq 1 ]; then printf '%s' "the full ladder"; return; fi
   if [ "$full" -eq 1 ]; then printf '%s' "the full gate"; return; fi
-  case ",$with_arg," in *,tests,*) printf '%s' "--with tests"; return ;; esac
+  case ",$with_arg," in *,"$1",*) printf '%s' "--with $1" ;; esac
+}
+
+tier_reason() {
+  local d p
+  p=$(whole_flag tests)
+  [ -z "$p" ] || { printf '%s' "$p"; return; }
   d=${1%index.ms}
   p=$(printf '%s\n' "$paths" | grep -vE "$INERT" | awk -v d="$d" -v core=" $CORE_TIERS " 'index($0, d) == 1 && index(core, " " $0 " ") == 0 { print; exit }')
   [ -z "$p" ] || printf '%s' "$p"
@@ -605,6 +610,49 @@ tier_lines() {
   elif [ "$n" -eq "$all" ]; then say "gate: tests runs every tier whole <- $first"
   else printf '%s' "$whole" | while read -r why; do say "$why"; done
   fi
+}
+
+SUITE_SLOW=tools/gate/suiteSlow.txt
+suite_skip=""
+
+suite_slow_entries() {
+  [ -f "$TOP/$SUITE_SLOW" ] || return 0
+  awk '{ sub(/^[ \t]+/, ""); sub(/[ \t\r]+$/, "") } $0 != "" && substr($0, 1, 1) != "#"' "$TOP/$SUITE_SLOW"
+}
+
+suite_malformed() {
+  suite_slow_entries | awk 'index($0, " > ") <= 1 { print; exit }'
+}
+
+suite_edited() {
+  { printf '%s\n' "$paths" | grep -vE "$INERT" | sed 's/^/P /'; suite_slow_entries | sed 's/^/E /'; } | awk '
+    { kind = substr($0, 1, 1); rest = substr($0, 3) }
+    kind == "P" { live[rest] = 1; next }
+    { m = substr(rest, 1, index(rest, " > ") - 1); if (live[m] && !seen[m]++) print m }'
+}
+
+suite_skips() {
+  [ -z "$(whole_flag suite)" ] || return 0
+  { suite_edited | sed 's/^/M /'; suite_slow_entries | sed 's/^/E /'; } | awk '
+    { kind = substr($0, 1, 1); rest = substr($0, 3) }
+    kind == "M" { edited[rest] = 1; next }
+    { m = substr(rest, 1, index(rest, " > ") - 1); if (!edited[m]) print rest }'
+}
+
+suite_skip_file() {
+  local f="$OUT/suite.skip"
+  suite_skips >"$f"
+  if [ -s "$f" ]; then printf '%s' "$f"; else rm -f "$f"; fi
+}
+
+suite_lines() {
+  local n why m
+  [ -n "$(suite_slow_entries)" ] || return 0
+  why=$(whole_flag suite)
+  if [ -n "$why" ]; then say "gate: suite runs whole <- $why"; return; fi
+  n=$(suite_skips | grep -c .)
+  [ "$n" -eq 0 ] || say "gate: suite skips its $n slow tests ($SUITE_SLOW); a module's run when the change edits it, with --with suite or in the full gate"
+  suite_edited | while read -r m; do say "gate: suite runs the slow tests of $m <- $m"; done
 }
 
 LANE_LIMIT=${GATE_LANE_LIMIT:-5400}
@@ -2402,6 +2450,7 @@ run_lane_through_graph() {
       nodes=$(tools_nodes | sort -u | paste -sd, -)
       [ -n "$nodes" ] || return 0 ;;
     tests.*) more=("-DtestShards=$TEST_SHARDS") ;;
+    suite) [ -z "$suite_skip" ] || more=("-DsuiteSkip=$suite_skip") ;;
     corpus|san|tsan)
       [ "$lane" != corpus ] || more=("-DcorpusRaiser=$raiser_on")
       [ -z "$only_csv" ] || more+=("-DcorpusOnly=$only_csv") ;;
@@ -2891,6 +2940,33 @@ rc=1" ] || { printf 'FAIL guard claims: an unclaimed probe must be named, got "%
   [ "$got_slow" = "gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate" ] || { printf 'FAIL tier lines: the core line: %s\n' "$got_slow"; bad=1; }
   full=1; got_slow=$(tier_lines); full=0
   [ "$got_slow" = "gate: tests runs every tier whole <- the full gate" ] || { printf 'FAIL tier lines: every tier: %s\n' "$got_slow"; bad=1; }
+  local saved_top=$TOP got_suite skip_line="gate: suite skips its %s slow tests (tools/gate/suiteSlow.txt); a module's run when the change edits it, with --with suite or in the full gate"
+  TOP=$(mktemp -d); OUT=$TOP/out; mkdir -p "$TOP/tools/gate" "$OUT"
+  printf '# a comment\n\nsrc/a.ms > one\n  src/a.ms > two > three  \nsrc/b.ms > slow\r\n' >"$TOP/$SUITE_SLOW"
+  paths=$'src/checker/flow.ms\nsrc/b.md\nsrc/b.ms.md'
+  got_suite="$(suite_skips | paste -sd'|' -)#$(suite_lines | paste -sd'|' -)"
+  [ "$got_suite" = "src/a.ms > one|src/a.ms > two > three|src/b.ms > slow#$(printf "$skip_line" 3)" ] || { printf 'FAIL suite rule: a change that edits no listed module leaves every entry out: %s\n' "$got_suite"; bad=1; }
+  paths=$'src/a.ms\nsrc/checker/flow.ms'
+  got_suite="$(suite_lines | paste -sd'|' -)#$(suite_skip_file)#$(cat "$OUT/suite.skip")"
+  [ "$got_suite" = "$(printf "$skip_line" 1)|gate: suite runs the slow tests of src/a.ms <- src/a.ms#$OUT/suite.skip#src/b.ms > slow" ] || { printf 'FAIL suite rule: an edited module runs its entries and the list keeps the others: %s\n' "$got_suite"; bad=1; }
+  paths=$'src/b.ms\nsrc/a.ms'
+  got_suite="$(suite_lines | paste -sd'|' -)#$(suite_skip_file)"
+  [ "$got_suite" = "gate: suite runs the slow tests of src/a.ms <- src/a.ms|gate: suite runs the slow tests of src/b.ms <- src/b.ms#" ] && [ ! -e "$OUT/suite.skip" ] || { printf 'FAIL suite rule: every listed module edited leaves no list: %s\n' "$got_suite"; bad=1; }
+  paths=""; with_arg="cache,suite"; got_suite="$(suite_skips)$(suite_lines)"
+  [ "$got_suite" = "gate: suite runs whole <- --with suite" ] || { printf 'FAIL suite rule: --with suite: %s\n' "$got_suite"; bad=1; }
+  with_arg=tests; [ "$(suite_lines)" = "$(printf "$skip_line" 3)" ] || { printf 'FAIL suite rule: --with tests is not suite\n'; bad=1; }
+  with_arg=""; full=1; [ "$(suite_skips)$(suite_lines)" = "gate: suite runs whole <- the full gate" ] || { printf 'FAIL suite rule: --full\n'; bad=1; }
+  full=0; release=1; [ "$(suite_skips)$(suite_lines)" = "gate: suite runs whole <- the full ladder" ] || { printf 'FAIL suite rule: --release\n'; bad=1; }
+  release=0; record=1; [ "$(suite_skips)$(suite_lines)" = "gate: suite runs whole <- the full ladder" ] || { printf 'FAIL suite rule: --record\n'; bad=1; }
+  record=0; lanes_arg=suite; [ "$(suite_skips)$(suite_lines)" = "gate: suite runs whole <- --lanes" ] || { printf 'FAIL suite rule: --lanes\n'; bad=1; }
+  lanes_arg=""; [ -z "$(suite_malformed)" ] || { printf 'FAIL suite rule: a well-formed list names no malformed entry\n'; bad=1; }
+  printf 'src/a.ms > one\nsrc/a.ms two\n' >"$TOP/$SUITE_SLOW"
+  [ "$(suite_malformed)" = "src/a.ms two" ] || { printf 'FAIL suite rule: an entry without its separator is named\n'; bad=1; }
+  printf ' > one\n' >"$TOP/$SUITE_SLOW"
+  [ "$(suite_malformed)" = "> one" ] || { printf 'FAIL suite rule: an entry without its module is named\n'; bad=1; }
+  rm -f "$TOP/$SUITE_SLOW"
+  [ -z "$(suite_skips)$(suite_lines)$(suite_skip_file)$(suite_malformed)" ] || { printf 'FAIL suite rule: a tree without the list runs the suite whole and says nothing\n'; bad=1; }
+  rm -rf "$TOP"; TOP=$saved_top; OUT=$saved_out
   local keep_select=${select:-0} keep_emit=${EMIT:-} raiser_on=0 only_csv="" narrow=""
   select=1 EMIT=$(mktemp -d)
   narrow_for tests
@@ -3004,6 +3080,8 @@ changed_paths() {
 mkdir -p "$OUT" || die "cannot create $OUT"
 : >"$OUT/why"
 paths=$(changed_paths)
+bad=$(suite_malformed)
+[ -z "$bad" ] || die "$SUITE_SLOW: '$bad' is not '<module> > <test name>'"
 
 land=0
 if [ -n "$lanes_arg" ]; then
@@ -3100,6 +3178,9 @@ explain() {
   elif [ -n "$select_why" ]; then
     say "gate: no narrowing for $select_label ($select_why)"
   fi
+  case " $lanes " in *" suite "*)
+    suite_lines ;;
+  esac
   case " $lanes " in *" tests "*)
     tier_lines ;;
   esac
@@ -3322,11 +3403,12 @@ run_test_lane() {
   case "$1" in
     suite)
       part=$(part_of suite src/index.ms)
-      with_test_binary ticketed_test suite with_slot "$one" "$BUILDER" src/index.ms "$part"
+      suite_skip=$(suite_skip_file)
+      with_test_binary ticketed_test suite with_slot "$one" "$BUILDER" src/index.ms "$part" ${suite_skip:+"--tests-skip-from=$suite_skip"}
       case "$(cat "$part.rc" 2>/dev/null)" in
         137|143)
           printf 'gate: %s was killed under host memory pressure; running it again once the RAM holds it\n' "${part##*/}"
-          with_test_binary ticketed_test suite with_slot "$one" "$BUILDER" src/index.ms "$part" ;;
+          with_test_binary ticketed_test suite with_slot "$one" "$BUILDER" src/index.ms "$part" ${suite_skip:+"--tests-skip-from=$suite_skip"} ;;
       esac ;;
     tests)
       jobs=$(test_jobs)
