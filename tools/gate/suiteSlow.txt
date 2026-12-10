@@ -1,0 +1,66 @@
+# The suite's slow tests: `msc test src/index.ms` at a land gate leaves these out (--tests-skip-from).
+# A module's entries run when the slice edits that module; all of them run with --with suite, in the full gate
+# and in the release.
+# An entry is a test whose median is 500 ms or more over the last 30 suite runs of a host that ran one of the newest
+# 200 gates, less every test that named a slice's red at a gate. An entry no run measured is kept until a whole
+# suite run no longer names it.
+# Written by `msc run tools/gate.ms slow <directory of the gate hosts' logs> tools/gate/suiteSlow.txt`: change it by
+# running that, not by hand. Newest gate read: 2026-12-10.
+src/checker/checkPass.ms > a check outside a module graph hands compile-time evaluation no other compilation's modules
+src/checker/checkPass.ms > a prelude checked from source registers its module views in a registry of its own, so the build's module of the same path stays registered
+src/checker/checkPass.ms > a prelude checked from the relative std root names its modules as the absolute root does
+src/checker/checkPass.ms > an instance requested from inside a prelude generic body stays with the requesting module, so a second check against the same prelude queues it again
+src/checker/checkPass.ms > buildPreludeContext: a fresh prelude check leaves the gensym counter and the pending instances where a pack hit leaves them
+src/checker/checkPass.ms > promoting a module into the prelude every build shares is an internal error
+src/checker/checkPass.ms > the shared prelude is kept per define set, as its pack is, and the same defines reuse it
+src/checker/orchestrator.ms > a generic class instance is assignable and callable only with its own type arguments
+src/checker/orchestrator.ms > a graph that imports a prelude module without loading the prelude still checks against the full prelude
+src/checker/orchestrator.ms > a module binds the prelude module's own declarations, never a second copy
+src/checker/orchestrator.ms > a union's dynamic-field read reaches only a receiver of that union, while its named extension also reaches a variant narrowed out of it
+src/checker/suggest.ms > listing the names in scope stays linear in the file's symbol uses
+src/codegen/raiser/eval.ms > engine: a branch over more than 32768 instructions keeps its target and a do-while branches back
+src/codegen/raiser/eval.ms > engine: a sleep armed at the end of a millisecond still waits its whole delay
+src/compiler/cache.ms > a file rewritten and backdated is not remembered while its change time is fresh
+src/compiler/cache.ms > a removed version leaves the C source every config shares by its content
+src/compiler/cache.ms > a settled link output is trusted by its stamp and its record is upgraded once settled
+src/compiler/cache.ms > a superseded version used inside the live window stays beside the new one
+src/compiler/cache.ms > a support-tree stamp is served from disk to the next process and moves on a same-size edit
+src/compiler/cache.ms > atomicWriteFile replaces existing content and leaves no tmp siblings
+src/compiler/cache.ms > the first version recorded for a module also removes the versions an older compiler left once they are unused
+src/compiler/cc.ms > a precompiled header zig serves from its cache after the header is rewritten still loads
+src/compiler/lsp/server.ms > an opened file's msc.lock packages reach that project's resolver
+src/compiler/lsp/server.ms > completion resolve runs in the project of the file it was listed for
+src/compiler/lsp/server.ms > completion then rename leaves the class a build.ms global import returns the class its importer names
+src/compiler/lsp/server.ms > hover on unknown uri returns wire response
+src/compiler/lsp/server.ms > opening the module a global import bound but never checked, after an edit, keeps the class its importer names
+src/compiler/lsp/server.ms > replay: a build.ms module pass still applies after the session checked another project
+src/compiler/lsp/server.ms > replay: a class reached through a build.ms global import is the class its importer names
+src/compiler/lsp/server.ms > replay: a dependency shared by two projects resolves through each project's own deps
+src/compiler/lsp/server.ms > replay: a generic class from a macro module reached through a build.ms global import keeps its identity
+src/compiler/lsp/server.ms > replay: a generic from a module that imports a macro reads that module's imports
+src/compiler/lsp/server.ms > replay: a macro from a build.ms global import expands in the editor
+src/compiler/lsp/server.ms > replay: a module a build.ms global import reaches does not see the global import, as in batch checking
+src/compiler/lsp/server.ms > replay: a module the second build.ms global import reaches sees the first one only
+src/compiler/lsp/server.ms > replay: an edit to a build.ms global import reaches the modules that use its names
+src/compiler/lsp/server.ms > replay: build.ms config reaches the editor as it reaches batch checking
+src/compiler/lsp/server.ms > replay: configured entry navigation ignores open history
+src/compiler/lsp/server.ms > replay: entry edits remove unopened navigation targets and undo restores them
+src/compiler/lsp/server.ms > replay: two projects in one session each keep their own build.ms
+src/compiler/toolchain.ms > a bundle seal moves when a payload is rewritten to the same size under a preserved mtime
+src/compiler/toolchain.ms > a bundle with a missing or freshly written payload seals nothing
+src/compiler/toolchain.ms > a matching bundle seal never skips payload containment
+src/compiler/toolchain.ms > a payload that fails its manifest, a wrong identity or missing notices never becomes visible
+src/compiler/toolchain.ms > a warm bundle resolve catches a changed file of the selected runtime and leaves the others to the next build that reads them
+src/compiler/toolchain.ms > a warm bundle resolve checks containment of the engine and the selected runtime, and the full payload when the seal misses
+src/compiler/toolchain.ms > an archive installs verified, a second install adopts the first, and the install is discovered
+src/compiler/toolchain.ms > an explicitly requested archive is installed once under its identity beside the compiler when there is no home
+src/compiler/toolchain.ms > an implicit bundle is selected only with the identity this msc pins, and the pinned one is installed beside it
+src/raiser/orc.ms > orcCollect walks a ring as long as the heap without native recursion, kept and collected
+src/raiser/vm.ms > a host function returning a new string each run adds nothing to the constant table in either gc mode
+src/raiser/vm.ms > a recoverable host error with a new message each run adds nothing to the constant table
+src/transform/lowering/destructorLifting.ms > a struct compared with == gets no generated Eq: the std equality compares its fields
+src/utils/stampDirs.ms > a used entry and its companion survive the collection that removes an unused one
+src/utils/stampDirs.ms > an entry unwritten past the limit goes from a stamp still in use
+std/core/bigint/text.cms > text: a string of more than maxDigits digits is a size error, one that fits is not
+std/core/bigint/text.cms > text: dividing in halves prints what dividing off one chunk at a time prints, around 43 digits and far past
+std/net/index.cms > a connect by address fails when nothing listens, the port is out of range or the family differs
