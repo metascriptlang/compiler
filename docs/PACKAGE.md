@@ -441,9 +441,13 @@ merging by shape gives that result without intercepting calls (`keepOne`,
   `src/test/projectConfigCommands.ms` pass (`Build Summary: 3/3 steps succeeded`, `--dry-run`
   ends `MODE=x true)`), where the builder before answered `error: moded: setEnvironmentVariable
   is not supported on Windows yet`. A command past its `timeout`
-  on Windows has only itself killed, as a Node `subprocess.kill()` does there (`ran past its
-  timeout of 500 ms; it was killed, and the processes it started were not`, d87, the same day);
-  elsewhere its process group dies with it. Not verified: macOS.
+  dies with its process group, which on Windows is a job object holding the command and every
+  process it starts (`std/process` `ownProcessGroup`). Measured 2026-12-10 with
+  `sh -c "(sleep 2; echo late > late.txt) & echo started; wait"` and `timeout: 500`: d87, rtx and
+  m1m print `ran past its timeout of 500 ms; it and the processes it started were killed` and
+  `late.txt` stays absent, where d87's main builder (b1ead303a673) printed `it was killed, and the
+  processes it started were not` and the file was written. Not verified: the whole
+  `projectConfigCommands.ms` on d87.
 - A command with no output file, no captured stdout and no check runs every time, streams its
   output and gets no stdin; `hasSideEffects = true` makes any command run every time.
 - `expectExitCode(n)` makes the command a check: it is reused only after it passed, and a failure
