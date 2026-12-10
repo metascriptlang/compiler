@@ -185,7 +185,7 @@ export function compareExchangeFailureOrder(order: MemoryOrder): MemoryOrder {
 
 @error("an Atomic<T> is one cell that threads share through its operations, so a copy would be a second cell the others never see; pass it through a 'ref' parameter or keep it where it is")
 function onCopy<T extends AtomicPlain<T>>(this ref dest: Atomic<T>, src: Atomic<T>): void {
-	throw new Error("internal: the copy of an Atomic is unavailable and the analyzer refuses each site that needs it");
+	unreachable("internal: the copy of an Atomic is unavailable and the analyzer refuses each site that needs it");
 }
 
 export function create<T extends AtomicPlain<T>>(this typeof Atomic, value: T): Atomic<T> {
