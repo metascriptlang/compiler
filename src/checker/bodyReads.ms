@@ -92,7 +92,8 @@ const SITES: ReaderSite[] = [
 	{ file: "transform/lowering/jsCursorMark.ms", readers: 1, records: 0 },
 	{ file: "transform/lowering/jsViewArgSnapshot.ms", readers: 1, records: 0 },
 	{ file: "analyzer/cursors.ms", readers: 1, records: 0 },
-	{ file: "analyzer/writeEffects.ms", readers: 9, records: 1 },
+	// runsNativeOnC asks of another reloadable unit's routine only whether its declaration has a body, which its symbol flags (ImportC, OverloadSig, NativeMethod, Forward) carry into that unit's interface digest.
+	{ file: "analyzer/writeEffects.ms", readers: 10, records: 1 },
 ];
 
 function occurrences(text: string, token: string): int32 {
