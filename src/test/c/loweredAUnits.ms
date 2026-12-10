@@ -4,7 +4,7 @@
 // file that is missing, foreign, cut short or altered is a reason, never a crash.
 import { execFileResult, cwd, env } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
-import { probeLoweredA, decodeLoweredA, AProbe, AReuse, lateCheckAnalysedReuse, finishAnalysedReuse } from "../../compiler/transam/loweredA";
+import { probeLoweredA, decodeLoweredA, STANDING_KINDS, AProbe, AReuse, lateCheckAnalysedReuse, finishAnalysedReuse } from "../../compiler/transam/loweredA";
 import { makeSymbol } from "../../checker/symbol";
 import { SymbolKind } from "../../ast/node";
 import { noneType } from "../../checker/types";
@@ -235,7 +235,8 @@ test "a stage-A unit that is missing, foreign, cut short or altered is a reason"
 		const rows = probeLoweredA(`${dir}/units`, modPath, guard, true);
 		assert rows.reason == "" && rows.body == "", `${name}: the rows file alone reads, without the tree: ${rows.reason}`;
 		assert rows.headId == good.headId && rows.reads.join("\n") == good.reads.join("\n") && rows.owners.length == good.owners.length && rows.items.length == good.items.length, `${name}: the rows file holds the rows of the unit`;
-		assert good.facts.length > 0 && rows.facts.length == 0, `${name}: the passes' fact lists are in the file that holds the tree and not in the rows file the decision reads: ${good.facts.length} in the whole file, ${rows.facts.length} in the rows file`;
+		const standing = good.facts.filter((list: string[]): boolean => STANDING_KINDS.includes(list[0])).map((list: string[]): string => list.join("\t"));
+		assert good.facts.length > standing.length && rows.facts.map((list: string[]): string => list.join("\t")).join("\n") == standing.join("\n"), `${name}: the rows file the decision reads holds only the fact lists of the passes it stands in for: ${good.facts.length} in the whole file, ${standing.length} standing, ${rows.facts.length} in the rows file`;
 		const other = new LoweredGuard();
 		other.source = guard.source;
 		other.config = `${guard.config}x`;
@@ -342,7 +343,7 @@ test "no symbol that has an identity of its own is held in full by two units" {
 		for (const line of u.probe.body.split("\n")) {
 			if (!line.startsWith("S\t")) continue;
 			const c = line.split("\t");
-			assert c.length == 45, `${u.path}: a symbol row of ${c.length} columns`;
+			assert c.length == 46, `${u.path}: a symbol row of ${c.length} columns`;
 			if (c[39] == "0") continue;
 			rows += 1;
 			const id = `${c[38]}:${c[39]}`;

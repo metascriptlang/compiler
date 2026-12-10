@@ -94,7 +94,7 @@ export class AProbe {
 }
 
 // The passes a stored unit's rows stand in for, before analysis: a module whose stored unit holds every one of them is not walked by them.
-const STANDING_KINDS = ["hooks", "raises", "sinks", "edgeReads", "writtenFields"];
+export const STANDING_KINDS = ["hooks", "raises", "sinks", "edgeReads", "writtenFields"];
 
 export function standingFacts(facts: string[][]): HashMap<string, string[]> | null {
 	const byKind = new HashMap<string, string[]>();
