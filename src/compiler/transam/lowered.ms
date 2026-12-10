@@ -1434,6 +1434,7 @@ export class OpenUnit {
 	adoptSymShell: Symbol[] = [];
 	adoptType: int32[] = [];
 	adoptTypeShell: Type[] = [];
+	keptTypes: HashSet<Type> = new HashSet<Type>();
 	opKeys: string[] = [];
 	opSyms: int32[] = [];
 	opCanon: boolean[] = [];
@@ -1890,6 +1891,8 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 	const wrappersRead = new HashSet<string>();
 	const wrapperAt: int32[] = [];
 	const wrapperShell: Type[] = [];
+	const routineAt: int32[] = [];
+	const routineShell: Type[] = [];
 	for (let k = 0; k < p.claimedTypes.length; k += 1) {
 		const i = p.claimedTypes[k];
 		const name = p.claimedTypeNames[k];
@@ -1908,6 +1911,9 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 				if (name.startsWith(PLAIN_WRAPPER_NAME)) {
 					wrapperAt.push(i);
 					wrapperShell.push(types[i]);
+				} else {
+					routineAt.push(i);
+					routineShell.push(types[i]);
 				}
 				types[i] = live;
 				continue;
@@ -1933,7 +1939,10 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 		if (stageT || full) noteTypeClaim(reg, types[i], name);
 	}
 	flowStop(`${flowOf}.names.claimedTypes`, fClaimTypes);
-	if (wrapperAt.length > 0) u.objs.onNamesResolved = (): void => keepWrappersOfOtherObjects(types, u.objs, wrapperAt, wrapperShell);
+	if (wrapperAt.length > 0 || routineAt.length > 0) u.objs.onNamesResolved = (): void => {
+		keepWrappersOfOtherObjects(types, u.objs, wrapperAt, wrapperShell);
+		keepKeyedRoutineTypes(types, u.objs, routineAt, routineShell, p.keptTypes, flowOf);
+	};
 	return p;
 }
 
@@ -1947,6 +1956,17 @@ function keepWrappersOfOtherObjects(types: Type[], objs: RowReader, at: int32[],
 			types[at[k]] = shells[k];
 			moved = true;
 		}
+	}
+}
+
+// A routine type read under its symbol's key is the one object the checker made for that symbol: a unit whose row names other objects for its parts links that row into the row's own shell, and the object keeps the parts it holds.
+function keepKeyedRoutineTypes(types: Type[], objs: RowReader, at: int32[], shells: Type[], kept: HashSet<Type>, flowOf: string): void {
+	for (let k = 0; k < at.length; k += 1) {
+		const live = types[at[k]];
+		if (live == shells[k] || objs.rowLinksAre(at[k], live) || objs.shellOfType.has(live)) continue;
+		objs.shellOfType.set(live, shells[k]);
+		kept.add(live);
+		flowTally(`${flowOf}.keyedRoutine.kept`, 1);
 	}
 }
 
@@ -2011,7 +2031,7 @@ function applyUnit(p: OpenUnit): void {
 		live.typeNames = shell.typeNames;
 		live.optionalFields = shell.optionalFields;
 		live.readonlyFields = shell.readonlyFields;
-		if (u.objs.shellOfType.has(live)) copyLinkedType(live, shell);
+		if (u.objs.shellOfType.has(live) && !p.keptTypes.has(live)) copyLinkedType(live, shell);
 	}
 	const adopted = new HashSet<int32>();
 	for (const i of p.adoptSym) adopted.add(i);
