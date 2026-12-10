@@ -614,6 +614,23 @@ tier_lines() {
 
 SUITE_SLOW=tools/gate/suiteSlow.txt
 suite_skip=""
+suite_option=0
+
+standing_builder() {
+  if [ -x "$TOP/msc" ]; then printf '%s' "$TOP/msc"; else command -v msc; fi
+}
+
+builder_skips_tests() {
+  case "$("$1" --help 2>&1)" in *--tests-skip-from*) return 0 ;; esac
+  return 1
+}
+
+suite_whole() {
+  local why
+  why=$(whole_flag suite)
+  if [ -n "$why" ]; then printf '%s' "$why"; return; fi
+  [ "$suite_option" -eq 1 ] || printf '%s' "the builder predates --tests-skip-from"
+}
 
 suite_slow_entries() {
   [ -f "$TOP/$SUITE_SLOW" ] || return 0
@@ -632,7 +649,7 @@ suite_edited() {
 }
 
 suite_skips() {
-  [ -z "$(whole_flag suite)" ] || return 0
+  [ -z "$(suite_whole)" ] || return 0
   { suite_edited | sed 's/^/M /'; suite_slow_entries | sed 's/^/E /'; } | awk '
     { kind = substr($0, 1, 1); rest = substr($0, 3) }
     kind == "M" { edited[rest] = 1; next }
@@ -648,7 +665,7 @@ suite_skip_file() {
 suite_lines() {
   local n why m
   [ -n "$(suite_slow_entries)" ] || return 0
-  why=$(whole_flag suite)
+  why=$(suite_whole)
   if [ -n "$why" ]; then say "gate: suite runs whole <- $why"; return; fi
   n=$(suite_skips | grep -c .)
   [ "$n" -eq 0 ] || say "gate: suite skips its $n slow tests ($SUITE_SLOW); a module's run when the change edits it, with --with suite or in the full gate"
@@ -2940,7 +2957,7 @@ rc=1" ] || { printf 'FAIL guard claims: an unclaimed probe must be named, got "%
   [ "$got_slow" = "gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate" ] || { printf 'FAIL tier lines: the core line: %s\n' "$got_slow"; bad=1; }
   full=1; got_slow=$(tier_lines); full=0
   [ "$got_slow" = "gate: tests runs every tier whole <- the full gate" ] || { printf 'FAIL tier lines: every tier: %s\n' "$got_slow"; bad=1; }
-  local saved_top=$TOP got_suite skip_line="gate: suite skips its %s slow tests (tools/gate/suiteSlow.txt); a module's run when the change edits it, with --with suite or in the full gate"
+  local saved_top=$TOP got_suite suite_option=1 skip_line="gate: suite skips its %s slow tests (tools/gate/suiteSlow.txt); a module's run when the change edits it, with --with suite or in the full gate"
   TOP=$(mktemp -d); OUT=$TOP/out; mkdir -p "$TOP/tools/gate" "$OUT"
   printf '# a comment\n\nsrc/a.ms > one\n  src/a.ms > two > three  \nsrc/b.ms > slow\r\n' >"$TOP/$SUITE_SLOW"
   paths=$'src/checker/flow.ms\nsrc/b.md\nsrc/b.ms.md'
@@ -2964,6 +2981,16 @@ rc=1" ] || { printf 'FAIL guard claims: an unclaimed probe must be named, got "%
   [ "$(suite_malformed)" = "src/a.ms two" ] || { printf 'FAIL suite rule: an entry without its separator is named\n'; bad=1; }
   printf ' > one\n' >"$TOP/$SUITE_SLOW"
   [ "$(suite_malformed)" = "> one" ] || { printf 'FAIL suite rule: an entry without its module is named\n'; bad=1; }
+  printf 'src/a.ms > one\n' >"$TOP/$SUITE_SLOW"
+  printf '#!/bin/sh\necho "Options:"; echo "  --tests-in-dir   test: only"; echo "  \033[36m--tests-skip-from\033[0m=<file>  test: without"\n' >"$TOP/msc"
+  printf '#!/bin/sh\necho "Options:"; echo "  --tests-in-dir   test: only"; exit 1\n' >"$TOP/old"
+  chmod +x "$TOP/msc" "$TOP/old"
+  [ "$(standing_builder)" = "$TOP/msc" ] && builder_skips_tests "$TOP/msc" && ! builder_skips_tests "$TOP/old" && ! builder_skips_tests "$TOP/none" \
+    || { printf 'FAIL suite rule: the builder is ./msc, and it leaves tests out only when its --help names --tests-skip-from\n'; bad=1; }
+  suite_option=0; got_suite="$(suite_skips)#$(suite_lines)#$(suite_skip_file)"
+  [ "$got_suite" = "#gate: suite runs whole <- the builder predates --tests-skip-from#" ] || { printf 'FAIL suite rule: a builder without the option runs the suite whole: %s\n' "$got_suite"; bad=1; }
+  full=1; [ "$(suite_lines)" = "gate: suite runs whole <- the full gate" ] || { printf 'FAIL suite rule: a flag is named before the builder\n'; bad=1; }
+  full=0; suite_option=1; [ "$(suite_skips)" = "src/a.ms > one" ] || { printf 'FAIL suite rule: a builder with the option leaves the list out\n'; bad=1; }
   rm -f "$TOP/$SUITE_SLOW"
   [ -z "$(suite_skips)$(suite_lines)$(suite_skip_file)$(suite_malformed)" ] || { printf 'FAIL suite rule: a tree without the list runs the suite whole and says nothing\n'; bad=1; }
   rm -rf "$TOP"; TOP=$saved_top; OUT=$saved_out
@@ -3082,6 +3109,9 @@ mkdir -p "$OUT" || die "cannot create $OUT"
 paths=$(changed_paths)
 bad=$(suite_malformed)
 [ -z "$bad" ] || die "$SUITE_SLOW: '$bad' is not '<module> > <test name>'"
+standing=$(standing_builder)
+[ -z "$standing" ] || ! builder_skips_tests "$standing" || suite_option=1
+suite_said=$suite_option
 
 land=0
 if [ -n "$lanes_arg" ]; then
@@ -3222,7 +3252,11 @@ $(printf '%s\n' "$off_main" | head -5 | sed 's/^/  /')"
 fi
 
 promote_builder
-if [ -x "$TOP/msc" ]; then BUILDER="$TOP/msc"; else BUILDER=$(command -v msc) || die "no ./msc and no msc on PATH"; fi
+BUILDER=$(standing_builder) || die "no ./msc and no msc on PATH"
+if [ "$suite_option" -eq 1 ] && ! builder_skips_tests "$BUILDER"; then
+  case " $lanes " in *" suite "*) [ -z "$(suite_skips)" ] || say "gate: suite runs whole <- the builder predates --tests-skip-from" ;; esac
+  suite_option=0
+fi
 [ -n "${GATE_GRAPH_LANES+set}" ] || GATE_GRAPH_LANES=$(graph_lanes_default "$(uname -s)" "$release" "$record")
 [ -z "$GATE_GRAPH_LANES" ] || say "gate: lanes run through the build graph (GATE_GRAPH_LANES= runs them directly): $GATE_GRAPH_LANES"
 for graph_lane in ${GATE_GRAPH_LANES:-}; do
@@ -3830,6 +3864,7 @@ shadow_lanes() {
   [ -z "$lanes_arg" ] || args+=("--lanes=$lanes_arg")
   [ -z "$with_arg" ] || args+=("--with=$with_arg")
   [ -z "$programs_arg" ] || args+=("--programs=$programs_arg")
+  args+=("--builder-skips=$suite_said")
   "$d/verdict$EXE_SUFFIX" "${args[@]}" 2>&1 | grep -v '^gate: core only; ' >"$d/lanes.txt"
   if cmp -s "$OUT/explained" "$d/lanes.txt"; then say "gate: shadow lanes: tools/gate.ms picks the same lanes for the same reasons"
   else say "gate: shadow lanes differ ($d/lanes.txt against $OUT/explained)"; fi
