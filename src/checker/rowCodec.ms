@@ -1471,6 +1471,7 @@ export class RowReader {
 	nodeRowAt: int32[] = [];
 	homes: HomeTable | null = null;
 	missing: string = "";
+	onNamesResolved: (() => void) | null = null;
 	typeNames: string[] = [];
 	symNames: string[] = [];
 	types: Type[] = [];
@@ -1725,8 +1726,33 @@ function resolveNames(this a: RowReader, homes: HomeTable): boolean {
 	return true;
 }
 
+// Whether the type row `i` names, by its indexes, the very objects `t` holds in every link but the views it makes of itself on first ask.
+export function rowLinksAre(this a: RowReader, i: int32, t: Type): boolean {
+	const types = a.types;
+	const syms = a.syms;
+	const typeAt = (k: int32): Type | null => k >= 0 && k < types.length ? types[k] : null;
+	const symAt = (k: int32): Symbol | null => k >= 0 && k < syms.length ? syms[k] : null;
+	const children = a.typeChildrenIdx[i];
+	if (t.typeChildren == null || children.length != t.typeChildren.length) return false;
+	for (let j = 0; j < children.length; j += 1) if (typeAt(children[j]) != t.typeChildren[j]) return false;
+	const held = a.typeHeldIdx[i];
+	if ((held == null) != (t.heldFields == null)) return false;
+	if (held != null) {
+		if (held.length != t.heldFields!.length) return false;
+		for (let j = 0; j < held.length; j += 1) if (typeAt(held[j]) != t.heldFields![j]) return false;
+	}
+	const ops = a.typeOpsIdx[i];
+	if (ops.length != t.attachedOps.length) return false;
+	for (let j = 0; j < ops.length; j += 1) if (symAt(ops[j]) != t.attachedOps[j]) return false;
+	if (a.typeMutableIdx[i] >= 0 && typeAt(a.typeMutableIdx[i]) != t.mutableView) return false;
+	return typeAt(a.typeReturnIdx[i]) == t.typeReturn && typeAt(a.typeExtraIdx[i]) == t.typeExtra && typeAt(a.typeInstIdx[i]) == t.typeInst
+		&& typeAt(a.typeDefaultIdx[i]) == t.typeParamDefault && typeAt(a.typeOwnedIdx[i]) == t.ownedType && typeAt(a.typePlainIdx[i]) == t.plainType
+		&& symAt(a.typeSymIdx[i]) == t.sym && symAt(a.typeDefaultsFromIdx[i]) == t.defaultsFrom;
+}
+
 export function linkTypesAndSymbols(this a: RowReader): boolean {
 	if (a.homes != null && !a.resolveNames(a.homes)) return false;
+	if (a.onNamesResolved != null) a.onNamesResolved();
 	const types = a.types;
 	const syms = a.syms;
 	const nodes = a.nodes;

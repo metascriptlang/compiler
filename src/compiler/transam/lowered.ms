@@ -3,7 +3,7 @@ import { Node, NodeKind, Symbol, Type, TypeFlag, TypeKind, InlineFrame } from ".
 import { CheckerContext, moduleItemPaths, moduleItemId, mapMintRowPaths } from "../../checker/context";
 import { identName, getIdentId } from "../../checker/idents";
 import { wellKnownTypes, isNominalKind, isReadonlyView, isPlainWrapper } from "../../checker/types";
-import { RowWriter, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, materializeNodes, settleOwnTypes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome, copyLinkedSym, copyLinkedType } from "../../checker/rowCodec";
+import { RowWriter, RowReader, rowLinksAre, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, materializeNodes, settleOwnTypes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome, copyLinkedSym, copyLinkedType } from "../../checker/rowCodec";
 import {
 	UnitOut, UnitIn,
 	begin, end, putInt, putText, putIntList, putNode,
@@ -1885,10 +1885,17 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 	}
 	flowStop(`${flowOf}.names.claimedSyms`, fClaimSyms);
 	const fClaimTypes = flowStart();
+	const wrappersRead = new HashSet<string>();
+	const wrapperAt: int32[] = [];
+	const wrapperShell: Type[] = [];
 	for (let k = 0; k < p.claimedTypes.length; k += 1) {
 		const i = p.claimedTypes[k];
 		const name = p.claimedTypeNames[k];
 		if (i < 0 || i >= types.length) throw new Error(`internal: lowered unit of ${modPath} claims a type outside it`);
+		if (name.startsWith(PLAIN_WRAPPER_NAME)) {
+			if (wrappersRead.has(name)) continue;
+			wrappersRead.add(name);
+		}
 		if (!name.startsWith("@")) {
 			const live = reg.homes.typesByName.get(name);
 			if (live != null && live != types[i] && (reg.fnTypeName.get(live) == name || name.startsWith(PLAIN_WRAPPER_NAME))) {
@@ -1896,6 +1903,10 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 				if (moved != "") throw new Error(`internal: lowered unit of ${modPath} reads the type ${name} back with another ${moved}`);
 				p.adoptType.push(i);
 				p.adoptTypeShell.push(types[i]);
+				if (name.startsWith(PLAIN_WRAPPER_NAME)) {
+					wrapperAt.push(i);
+					wrapperShell.push(types[i]);
+				}
 				types[i] = live;
 				continue;
 			}
@@ -1920,7 +1931,21 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 		if (stageT || full) noteTypeClaim(reg, types[i], name);
 	}
 	flowStop(`${flowOf}.names.claimedTypes`, fClaimTypes);
+	if (wrapperAt.length > 0) u.objs.onNamesResolved = (): void => keepWrappersOfOtherObjects(types, u.objs, wrapperAt, wrapperShell);
 	return p;
+}
+
+// A wrapper read under the name of one another unit wrote is that unit's object only when it wraps the very objects this unit's row names, as the checker interns a wrapper by the object it wraps; otherwise the row keeps its own object, and a wrapper of it in turn.
+function keepWrappersOfOtherObjects(types: Type[], objs: RowReader, at: int32[], shells: Type[]): void {
+	let moved = true;
+	while (moved) {
+		moved = false;
+		for (let k = 0; k < at.length; k += 1) {
+			if (types[at[k]] == shells[k] || objs.rowLinksAre(at[k], types[at[k]])) continue;
+			types[at[k]] = shells[k];
+			moved = true;
+		}
+	}
 }
 
 function declaresRoutineOrType(kind: NodeKind): boolean {
