@@ -6,7 +6,7 @@ import { testJobs, tierArgs, TIERS } from "../gate/lanes";
 import { msc } from "./compiler";
 import { candidate, positiveOption } from "./laneGraph";
 import { needsCandidate, TIER_SUBJECTS } from "./tierSubjects";
-import { readAtRunTime, repoPath, sources } from "./paths";
+import { readAtRunTime, repoPath, runsAtRoot, sources } from "./paths";
 
 export const test = runArtifact(msc, ["test"], { expectExitCode: 0, inputs: sources });
 export function suiteCommand(compiler: Arg, flags: string[] = []): Arg[] {
@@ -51,7 +51,7 @@ const readByTier = new Map<string, LazyPath[]>();
 for (const tier of TIERS) readByTier.set(tier, readAtRunTime(TIERS, tier));
 for (const job of testJobs(3)) {
 	const args = tierArgs(job);
-	const node = tierNode(needsCandidate(TIERS, TIER_SUBJECTS, job.file) ? msc : null, repoPath(job.file), args.slice(2), readByTier.get(job.file)!);
+	const node = tierNode(needsCandidate(TIERS, TIER_SUBJECTS, job.file) || !runsAtRoot(mscExe()) ? msc : null, repoPath(job.file), args.slice(2), readByTier.get(job.file)!);
 	node.describe(["tests", job.file].concat(args.slice(2)).join(" "));
 	tiers.push({ file: job.file, node });
 }

@@ -1,6 +1,12 @@
 import { globFrom, LazyPath, path, pathFrom } from "std/build";
+import { dirname, resolve } from "std/fs/path";
 
 const root = path("../..").resolved();
+
+// A compiler beside this tree's std and runtime reads them; one elsewhere reads its own. Compared lexically: a symlinked tree reads as outside, which keeps the slower, safe choice.
+export function runsAtRoot(running: string, at: string = root): boolean {
+	return dirname(resolve(running, root)) == resolve(at, root);
+}
 
 export function repoPath(sub: string): LazyPath {
 	return pathFrom(root, sub);

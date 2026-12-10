@@ -508,36 +508,43 @@ test "a lane with one red node in three is read whole from the failed build and 
 	assert failedBuildLog("mix", text, []) != null && !failedBuildLog("mix", text, [])!.text.includes("out a");
 }
 
-const SUBJECT_FIXTURE_GRAPH = `
+const SUBJECT_FIXTURE_GRAPH = (root: string): string => `
 import { executable, path } from "std/build";
-import { readAtRunTime } from "../../tools/build/paths";
+import { mscExe } from "std/build";
+import { readAtRunTime, runsAtRoot } from "../../tools/build/paths";
 import { tierNode } from "../../tools/build/tests";
 
 const tiers = ["src/test/a/index.ms", "src/test/b/index.ms"];
 const compiler = executable({ entry: path("fake.ms") });
 const here = path(".").resolved();
 export const spawning = tierNode(compiler, path("src/test/a/index.ms"), [], readAtRunTime(tiers, tiers[0], here));
-export const inProcess = tierNode(null, path("src/test/b/index.ms"), [], readAtRunTime(tiers, tiers[1], here));
+export const inProcess = tierNode(runsAtRoot(mscExe(), "${root}") ? null : compiler, path("src/test/b/index.ms"), [], readAtRunTime(tiers, tiers[1], here));
 `;
 
-function planOf(target: string): string {
+function planOf(target: string, root: string): string {
 	const dir = prepareTiers(`subject ${target}`);
 	defer removeAll(dir);
-	if (!writeFile(`${dir}/build.ms`, SUBJECT_FIXTURE_GRAPH).ok) throw new Error(`cannot write ${dir}/build.ms`);
+	if (!writeFile(`${dir}/build.ms`, SUBJECT_FIXTURE_GRAPH(root)).ok) throw new Error(`cannot write ${dir}/build.ms`);
 	const plan = build(["--dry-run", target], dir);
 	if (!plan.ok) throw new Error(diagnostic(plan.error));
 	return plan.value;
 }
 
-test "a tier node that spawns no compiler is planned without building the compiler" {
-	const plan = planOf("inProcess");
+test "a tier node that spawns no compiler is planned without building the compiler when the running compiler is at the tree root" {
+	const plan = planOf("inProcess", COMPILER.substring(0, COMPILER.lastIndexOf("/")));
 	assert !plan.includes("fake.ms"), plan;
 	assert !plan.includes("MSC="), plan;
 	assert plan.includes("src/test/b/index.ms"), plan;
 }
 
+test "a tier node that spawns no compiler is planned with the built compiler when the running one is outside the tree root" {
+	const plan = planOf("inProcess", "/nonexistent/root");
+	assert plan.includes("fake.ms"), plan;
+	assert plan.includes("MSC="), plan;
+}
+
 test "a tier node given a compiler is planned after building it, with MSC set to it" {
-	const plan = planOf("spawning");
+	const plan = planOf("spawning", "/nonexistent/root");
 	assert plan.includes("fake.ms"), plan;
 	assert plan.includes("MSC="), plan;
 }
