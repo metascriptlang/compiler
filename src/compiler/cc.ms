@@ -2529,8 +2529,9 @@ test "trim mode maps the project root before the support and package roots, whic
 
 test "a debug object key names the compile directory as the build's prefix maps map it" {
 	const dir = cwd();
-	const parent = dir.slice(0, dir.lastIndexOf("/"));
-	const leaf = dir.slice(dir.lastIndexOf("/"), dir.length);
+	const cut = Math.max(dir.lastIndexOf("/"), dir.lastIndexOf("\\"));
+	const parent = dir.slice(0, cut);
+	const leaf = dir.slice(cut, dir.length);
 	assert compileDirKey(["-O0", "-g"], []) == ` | compile-dir ${dir}`;
 	assert compileDirKey(["-gdwarf-4"], ["-O0"]) == ` | compile-dir ${dir}`;
 	assert compileDirKey(["-O2"], []) == "";
