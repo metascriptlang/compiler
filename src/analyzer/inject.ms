@@ -1781,6 +1781,7 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 				// via truncResults when inlined into a call argument position).
 				// Then: sinkFn(dest, $callRes) transfers heap.
 				const callTmpSym = freshTempSym(dctx.ctx, "callRes", rhs.nodeType);
+				setFlag(callTmpSym, SymbolFlag.SinkTemp);
 				const callTmpDecl = makeVarDecl(callTmpSym.name, rhs, DeclKind.Const, loc);
 				callTmpDecl.nodeType = rhs.nodeType;
 				callTmpDecl.resolvedSym = callTmpSym;
