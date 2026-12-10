@@ -2202,7 +2202,7 @@ lane_cmd() {
     corpus) printf '%s%sMSC=%s %s' "$narrow" "$([ "$raiser_on" -eq 1 ] && printf 'MSCORPUS_RAISER=1 ')" "$CAND" "$(runner_path corpus)" ;;
     san) printf '%sMSCORPUS_SAN=1 MSC=%s %s' "$narrow" "$CAND" "$(runner_path san)" ;;
     tsan) printf '%sMSCORPUS_TSAN=1 MSC=%s %s' "$narrow" "$CAND" "$(runner_path tsan)" ;;
-    fmt) printf '%s' "$(runner_path fmt)" ;;
+    fmt) r=$(fmt_roots); printf '%s%s' "${r:+MSFMT_ROOTS=$r }" "$(runner_path fmt)" ;;
     lsp) printf 'MSC=%s %s run --target=raiser src/test/lsp/run.ms' "$CAND" "$CAND" ;;
   esac
 }
@@ -2283,6 +2283,7 @@ run_lane_through_graph() {
     guard) more=("-DguardShards=${GATE_GUARD_SHARDS:-$PAR}") ;;
     hcr) more=("-DhcrShards=${GATE_HCR_SHARDS:-$PAR}"); hcr_wants_ic_oracle || more+=("-DhcrIcOracle=0") ;;
     solana) solana_wants_replays || more=("-DsolanaReplays=0") ;;
+    fmt) r=$(fmt_roots); [ -z "$r" ] || more=("-DfmtRoots=$r") ;;
     crypto) [ "$release" -eq 0 ] || more=("-DcryptoSlow=1") ;;
   esac
   case "$lane" in suite|tests.*) more+=("--summary=all") ;; esac
@@ -2435,6 +2436,25 @@ hcr_oracle_self_test() {
   rm -rf "$d"
   [ "$got" = " 1 1 1 0 0 0 1" ] || { printf 'FAIL hcr oracle: which slices run the IC oracle in a land, got%s\n' "$got"; bad=1; }
   return $bad
+}
+
+# a land whose diff changes no formatter path formats only its own .ms files, because formatting all 8253 files of src, std and
+# neon took 5 min a gate and named no new red in 483 gates (2026-11-26..12-10); --full and --release format every root
+FMT_OWN='^src/(compiler/fmt|parser|lexer|ast)/|^src/test/fmt/'
+fmt_roots() {
+  [ "${land:-0}" -eq 1 ] || return 0
+  ! printf '%s\n' "$paths" | grep -qE "$FMT_OWN" || return 0
+  printf '%s\n' "$paths" | grep -E '^(src|std)/.*\.ms$' | while IFS= read -r p; do [ ! -f "$p" ] || printf '%s\n' "$p"; done | paste -sd, -
+}
+
+fmt_roots_self_test() {
+  local d got land paths
+  d=$(mktemp -d) || return 1
+  mkdir -p "$d/src/utils" "$d/std/x" && touch "$d/src/utils/a.ms" "$d/std/x/b.ms"
+  got=$(cd "$d" && land=1 paths=$'src/utils/a.ms\nstd/x/b.ms\nsrc/utils/gone.ms\nruntime/drc.h' fmt_roots)
+  got="$got|$(cd "$d" && land=1 paths=$'src/utils/a.ms\nsrc/parser/x.ms' fmt_roots)|$(cd "$d" && land=0 paths=src/utils/a.ms fmt_roots)"
+  rm -rf "$d"
+  [ "$got" = 'src/utils/a.ms,std/x/b.ms||' ] || { printf 'FAIL fmt roots: a land formats its existing .ms files, a formatter path or a full gate every root: %s\n' "$got"; return 1; }
 }
 
 self_test() {
@@ -2747,6 +2767,7 @@ CASES
   runner_self_test || bad=1
   graph_lane_self_test || bad=1
   hcr_oracle_self_test || bad=1
+  fmt_roots_self_test || bad=1
   copy_vendor_self_test || bad=1
   resume_self_test || bad=1
   stable_emit_self_test || bad=1

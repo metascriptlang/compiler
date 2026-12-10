@@ -74,7 +74,8 @@ export function addGateLanes(): void {
 			"fmt.runner",
 			[candidate, "build", "src/test/fmt/run.ms"],
 		);
-		lane("fmt", [runner.addPrefixedOutputFileArg("--output=", "fmtRunner")]);
+		const fmtRoots = option("fmtRoots", "the comma-separated .ms files the fmt lane formats, as a land gives when no formatter path changed; every root when unset", "");
+		lane("fmt", [runner.addPrefixedOutputFileArg("--output=", "fmtRunner")], fmtRoots == "" ? {} : { MSFMT_ROOTS: fmtRoots });
 	}
 	lane("lsp", raiser.concat(["src/test/lsp/run.ms"]), testEnvironment);
 	lane("cache", raiser.concat(["src/test/cache/run.ms", candidate]));
