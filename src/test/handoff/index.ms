@@ -159,6 +159,7 @@ import "./macroExpansionBoundary";
 import "./macroReflection";
 import "./numericConstants";
 import "./numericLattice";
+import "./destructuringDefaultFit";
 import "./paralockLicences";
 import "./spawnHandleEscape";
 import "./spawnPairLend";

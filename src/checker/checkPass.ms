@@ -2756,7 +2756,7 @@ function defineForOfPatternBindings(ctx: CheckerContext, pattern: Node, iterType
 					const derived = destrPositionalElemType(iterType, i);
 					const hasDefault = i < apd.patternDefaults.length && apd.patternDefaults[i] != null;
 					const bound = hasDefault ? destrDefaultedType(derived) : derived;
-					if (hasDefault) checkExpr(ctx, apd.patternDefaults[i], bound);
+					if (hasDefault) apd.patternDefaults[i] = checkedPatternDefault(ctx, apd.patternDefaults[i], bound);
 					if (bound != null) elem.nodeType = bound;
 					const elemSym = declSymbol(ctx, elem, id.name, SymbolKind.Variable, bound != null ? bound : inferredType(), !isConst);
 					definePatternBinding(ctx, elemSym, elem, declaring);
@@ -2854,7 +2854,7 @@ function defineForOfPatternBindings(ctx: CheckerContext, pattern: Node, iterType
 				}
 				const id = p.propAlias.data as IdentifierData;
 				const bound = p.propDefault != null ? destrDefaultedType(derived) : derived;
-				if (p.propDefault != null) checkExpr(ctx, p.propDefault, bound);
+				if (p.propDefault != null) p.propDefault = checkedPatternDefault(ctx, p.propDefault, bound);
 				if (bound != null) p.propAlias.nodeType = bound;
 				const aliasSym = declSymbol(ctx, p.propAlias, id.name, SymbolKind.Variable, bound != null ? bound : inferredType(), !isConst);
 				definePatternBinding(ctx, aliasSym, p.propAlias, declaring);
@@ -2863,6 +2863,11 @@ function defineForOfPatternBindings(ctx: CheckerContext, pattern: Node, iterType
 			}
 		}
 	}
+}
+
+function checkedPatternDefault(ctx: CheckerContext, def: Node, bound: Type | null): Node {
+	checkExpr(ctx, def, bound);
+	return def.nodeType != null ? fitNode(ctx, def, bound, def.nodeType) : def;
 }
 
 function destructuredFieldIsMissing(ctx: CheckerContext, source: Type | null, sourceStruct: Type | null, key: string): boolean {
