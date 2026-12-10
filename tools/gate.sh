@@ -1073,6 +1073,16 @@ test_ram_room() {
   owed=$(live_test_tickets | awk -v held="$(test_rss_kb)" '{ s += $2 } END { o = s - held; print (o > 0 ? o : 0) }')
   awk -v j="$(test_peak_kb "$1")" -v o="$owed" '/^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 } END { exit !(a - j - o >= t / 10) }' "$MEMINFO"
 }
+# A solana test node's process tree: the gate's largest anon under the solana lane over its 19 native nodes at once
+# (47.7 GB, rtx, 135 gates to 2026-12-10); a node's MaxRSS is its largest process alone, 1 GB.
+SOLANA_NODE_KB=2633000
+# solana nodes at once that the RAM holds by test_ram_room's rule, at least one; nothing where no meminfo is read
+solana_jobs() {
+  [ -r "$MEMINFO" ] || return 0
+  local owed
+  owed=$(live_test_tickets | awk -v held="$(test_rss_kb)" '{ s += $2 } END { o = s - held; print (o > 0 ? o : 0) }')
+  awk -v j="$SOLANA_NODE_KB" -v o="$owed" '/^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 } END { n = int((a - o - t / 10) / j); print (n > 1 ? n : 1) }' "$MEMINFO"
+}
 # test_ticket <node>: waits for the RAM to hold the node, then prints the ticket that counts it until the caller removes it
 test_ticket() {
   local p
@@ -1109,7 +1119,14 @@ test_ram_self_test() (
   printf '%s %s\n' $((7 * 1048576)) 999999999 >"$TEST_RAM/run.dead"
   test_ram_room tests.handoff && [ ! -e "$TEST_RAM/run.dead" ] || { printf 'FAIL test ram: a ticket of a gone gate is counted or kept\n'; bad=1; }
   rm -f "$TEST_RAM"/run.*
+  held=0
+  [ "$(solana_jobs)" = $(((20 - 9) * 1048576 / SOLANA_NODE_KB)) ] || { printf 'FAIL solana jobs: 20 GB available over a 9 GB line gave %s nodes at once\n' "$(solana_jobs)"; bad=1; }
+  printf '%s %s\n' $((7 * 1048576)) $$ >"$TEST_RAM/run.live"
+  [ "$(solana_jobs)" = $(((20 - 9 - 7) * 1048576 / SOLANA_NODE_KB)) ] || { printf 'FAIL solana jobs: a test that has not reached its peak is not counted, got %s\n' "$(solana_jobs)"; bad=1; }
+  rm -f "$TEST_RAM"/run.*
   printf 'MemTotal: %d kB\nMemAvailable: %d kB\n' $((90 * 1048576)) $((1 * 1048576)) >"$MEMINFO"
+  [ "$(solana_jobs)" = 1 ] || { printf 'FAIL solana jobs: a host short of RAM runs %s nodes at once, not one\n' "$(solana_jobs)"; bad=1; }
+  [ -z "$(MEMINFO=$d/none solana_jobs)" ] || { printf 'FAIL solana jobs: a host with no meminfo got a job count\n'; bad=1; }
   got=$(test_ticket tests.handoff) && [ -f "$got" ] || { printf 'FAIL test ram: a test waits with no other test on the host\n'; bad=1; }
   rm -f "$got"
   ticketed_test tests.handoff true
@@ -2340,7 +2357,7 @@ run_lane_through_graph() {
       [ -z "$only_csv" ] || more+=("-DcorpusOnly=$only_csv") ;;
     guard) more=("-DguardShards=${GATE_GUARD_SHARDS:-$PAR}") ;;
     hcr) more=("-DhcrShards=${GATE_HCR_SHARDS:-$PAR}"); hcr_wants_ic_oracle || more+=("-DhcrIcOracle=0") ;;
-    solana) solana_wants_replays || more=("-DsolanaReplays=0") ;;
+    solana) solana_wants_replays || more=("-DsolanaReplays=0"); r=$(solana_jobs); [ -z "$r" ] || more+=("-j$r") ;;
     fmt) r=$(fmt_roots); [ -z "$r" ] || more=("-DfmtRoots=$r") ;;
     crypto) [ "$release" -eq 0 ] || more=("-DcryptoSlow=1") ;;
   esac
