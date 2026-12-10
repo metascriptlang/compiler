@@ -14,7 +14,6 @@
 #include "runtime/core/system.h"  /* pulls in DRC + futures + msString (needed by actor.h) */
 #include "runtime/actor/actor.h"
 #include "runtime/actor/mailbox.h"
-#include "runtime/actor/selector.h"  /* _msEvtBuf extern definition */
 
 /* Per-thread current actor — set inside msActorProcess. */
 MS_THREAD_LOCAL msActor* msCurrentActor = NULL;
@@ -69,12 +68,5 @@ pthread_once_t msNameRegistryOnce = PTHREAD_ONCE_INIT;
 
 /* Cycle detector actor (pinned to scheduler 0, created by msCDInit). */
 msActor* msCycleDetectorActor = NULL;
-
-/* Selector per-thread poll result buffer (selector.h). Single TU-shared
- * TLS slot so msSelectorWait/EventFd/EventFlags called across TUs on the
- * same thread share the same event data. */
-MS_THREAD_LOCAL msReadyEvent _msEvtBuf[64];
-MS_TLS_PUBLISH(_msEvtBuf)
-
 
 #endif /* !MSOS_BARE && !MSOS_WASM && !MSOS_EMCC */

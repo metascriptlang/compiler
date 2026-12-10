@@ -10,7 +10,7 @@ const FUNCTIONS = ["msActorCurrentNoHoist", "msActorVisitRunJobs"];
 const KEPT = ["msActorEntered", "msActorSystemLive", "msNextActorRR", "msActorStealCount", "msActorsWithTimeout",
 	"msActorsStopPending", "msActorsRetirePending", "msPidFreeHead", "msPidNextSlot", "msHazardHead", "msNextMonitorRef",
 	"msSchedulerCount", "msNameRegistry", "msNameRegistryCap", "msNameRegistryCount", "msCycleDetectorActor", "msCurrentActor", "msMySchedulerID", "msSchedulers", "msActorSystemOnce", "msPidSegs", "msPidSegLock", "msMyHazard",
-	"msNameRegistryLock", "msNameRegistryOnce", "_msEvtBuf"];
+	"msNameRegistryLock", "msNameRegistryOnce"];
 
 function definesIn(text: string, name: string): boolean {
 	for (const line of text.split("\n")) {

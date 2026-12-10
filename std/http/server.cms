@@ -2,8 +2,6 @@
 // Each core: kqueue/epoll selector multiplexing all connections.
 // Parallel across cores (spawn; every loop accepts on the one listening socket), concurrent within each (selector).
 
-@emit("#define MS_SELECTOR_BRIDGE");
-@include("runtime/actor/selector.h");
 @include("runtime/io/engine.h");
 
 extern function msIoRecv_ms(fd: int32, maxBytes: int32): Promise<string>;
@@ -13,15 +11,6 @@ async function recvRaw(fd: int32, maxBytes: int32): Promise<string> {
 	const result = await msIoRecv_ms(fd, maxBytes);
 	return result;
 }
-
-extern function msSelectorOpen(): int64;
-extern function msSelectorAdd(sel: int64, fd: int32, events: int32): int32;
-extern function msSelectorModify(sel: int64, fd: int32, events: int32): int32;
-extern function msSelectorRemove(sel: int64, fd: int32): int32;
-extern function msSelectorWait(sel: int64, timeoutMs: int32): int32;
-extern function msSelectorEventFd(index: int32): int32;
-extern function msSelectorEventFlags(index: int32): int32;
-extern function msSelectorClose(sel: int64): void;
 
 
 extern function emptyKeepingBuffer(this s: string): void from "&msStringClear";
@@ -1051,7 +1040,7 @@ function handleBlocking(server: HttpServer, fd: int32): boolean {
 // io_uring RECV dispatch: accumulate bytes into client.data, find header end,
 // frame body, dispatch handler. Submits the next uring op (recv / send / close)
 // based on framer state. Mirrors `dispatch()` (selector path) but with uring
-// submission instead of msSelectorModify.
+// submission instead of a selector update.
 const URING_ACCEPT: int32 = 0;
 const URING_RECV: int32 = 1;
 

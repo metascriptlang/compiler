@@ -175,6 +175,7 @@ import "./drcLedgerIsStd";
 import "./futureFailureIsStd";
 import "./poolRunsGrowIsStd";
 import "./selectorPollIsStd";
+import "./selectorBridgeIsStd";
 import "./actorAnchorIsStd";
 import "./awaitGroupIsStd";
 import "./hcrGuardIsStd";
