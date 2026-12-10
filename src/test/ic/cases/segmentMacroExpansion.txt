@@ -1,0 +1,43 @@
+Two importers expand a macro their library declares; first.ms is the first expansion of the build, which
+mints a table no segment carries and so is never written, user.ms is a later one. The expansion is in
+the importer's stored tree: an edit of main restores the library and user.ms; an edit of the macro body
+reaches both expansions, so both are checked again while main, whose imported interfaces are unchanged,
+restores; an edit of user.ms alone restores the library and main.
+#!FILE lib.ms
+import { Node } from "std/meta";
+export macro five(): Node {
+	return quote { 5 };
+}
+#!FILE first.ms
+import { five } from "./lib";
+export function fromFirst(): int32 {
+	return five() + 1;
+}
+#!FILE user.ms
+import { five } from "./lib";
+export function fromUser(): int32 {
+	return five() + 2;
+}
+#!FILE main.ms
+import { fromFirst } from "./first";
+import { fromUser } from "./user";
+console.log(`${fromFirst()} ${fromUser()}`);
+#!STEP expect: 6 7; segments-restored: 0
+#!FILE main.ms
+import { fromFirst } from "./first";
+import { fromUser } from "./user";
+console.log(`${fromFirst()} ${fromUser()}`);
+console.log("edited");
+#!STEP expect: 6 7\nedited; segments-restored: 2
+#!FILE lib.ms
+import { Node } from "std/meta";
+export macro five(): Node {
+	return quote { 7 };
+}
+#!STEP expect: 8 9\nedited; segments-restored: 1
+#!FILE user.ms
+import { five } from "./lib";
+export function fromUser(): int32 {
+	return five() + 3;
+}
+#!STEP expect: 8 10\nedited; segments-restored: 2

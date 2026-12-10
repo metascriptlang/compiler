@@ -1,0 +1,13 @@
+A fold that asks the clock has an input no recorded edge names, so its module writes no segment and is
+checked again at every step, whatever the importers above it do.
+#!FILE clock.ms
+export const positive = @comptime { return Date.now() > 0 ? 1 : 0; };
+#!FILE main.ms
+import { positive } from "./clock";
+console.log(`${positive}`);
+#!STEP expect: 1; segments-restored: 0
+#!FILE main.ms
+import { positive } from "./clock";
+console.log(`${positive}`);
+console.log("edited");
+#!STEP expect: 1\nedited; segments-restored: 0
