@@ -1,4 +1,4 @@
-import { Symbol, SymbolFlag, NodeFlag, SymbolKind, SymbolState, Type, TypeKind, TypeFlag, Node, NodeData, NodeKind, SourceLocation, CallingConvention, makeLoc, makeLocRange, createNodeAt, DeclKind, ExternKind, BuiltinKind, FlowNode, InlineFrame, backEdges, strongNodes, IfStmtData, ForStmtData, ForOfStmtData, ForInStmtData, WhileStmtData, DoWhileStmtData, SwitchStmtData, InterfaceDeclData, EnumDeclData } from "../ast/node";
+import { Symbol, SymbolFlag, NodeFlag, SymbolKind, SymbolState, Type, TypeKind, TypeFlag, Node, NodeData, NodeKind, SourceLocation, CallingConvention, makeLoc, makeLocRange, createNodeAt, DeclKind, ExternKind, BuiltinKind, FlowNode, InlineFrame, backEdges, strongNodes, IfStmtData, ForStmtData, ForOfStmtData, ForInStmtData, WhileStmtData, DoWhileStmtData, SwitchStmtData, InterfaceDeclData, EnumDeclData, NewExprData } from "../ast/node";
 import { FieldSink, nodeFields } from "../ast/fieldspec";
 import { emptyType, wellKnownTypes, getSysType, createResult, isNominalKind } from "./types";
 import { makeSymbolState, builtinKindName, builtinKindNamed, symbolKey, symbolKeyIn, hasSymbolKey } from "./symbol";
@@ -753,7 +753,7 @@ function buildNodeData(kind: NodeKind, rd: PackReader, nodes: Node[], types: Typ
 	if (kind == NodeKind.TypeAssertion) return { asExpr: rd.nodeRef(nodes) as Node, asType: rd.text() } as NodeData;
 	if (kind == NodeKind.ConditionalExpr) return { ternaryCondition: rd.nodeRef(nodes) as Node, ternaryConsequent: rd.nodeRef(nodes) as Node, ternaryAlternate: rd.nodeRef(nodes) as Node } as NodeData;
 	if (kind == NodeKind.SpreadExpr) return { spreadArg: rd.nodeRef(nodes) as Node } as NodeData;
-	if (kind == NodeKind.NewExpr) return { newCallee: rd.nodeRef(nodes) as Node, newArguments: rd.nodeList(nodes) } as NodeData;
+	if (kind == NodeKind.NewExpr) return { newCallee: rd.nodeRef(nodes) as Node, newArguments: rd.nodeList(nodes), allocOnly: false } as NodeData;
 	if (kind == NodeKind.TryExpr) return { tryArg: rd.nodeRef(nodes) as Node, hasCatch: rd.flag(), catchVal: rd.nodeRef(nodes) as Node } as NodeData;
 	if (kind == NodeKind.MatchExpr) return { matchDisc: rd.nodeRef(nodes) as Node, matchCases: rd.nodeList(nodes) } as NodeData;
 	if (kind == NodeKind.MatchCase) return { casePatterns: rd.nodeList(nodes), caseGuard: rd.nodeRef(nodes) as Node, caseBody: rd.nodeRef(nodes) as Node } as NodeData;
@@ -1144,6 +1144,7 @@ function loweredExtras(this w: RowWriter, n: Node): string {
 		const d = n.data as DoWhileStmtData;
 		cols = `${escapeP(d.dwLabel)}\t${d.dwSwitchWrapper ? 1 : 0}\t`;
 	} else if (kind == NodeKind.SwitchStmt) cols = `${(n.data as SwitchStmtData).switchLowered ? 1 : 0}\t`;
+	else if (kind == NodeKind.NewExpr) cols = `${(n.data as NewExprData).allocOnly ? 1 : 0}\t`;
 	else if (kind == NodeKind.IfStmt) {
 		const d = n.data as IfStmtData;
 		cols = `${d.thenSharesScope ? 1 : 0}\t${d.elseSharesScope ? 1 : 0}\t${d.endsLoopTest ? 1 : 0}\t`;
@@ -1227,6 +1228,7 @@ function transformOnlyField(n: Node): string {
 	if (kind == NodeKind.ForStmt && (n.data as ForStmtData).unrollHint) return "unrollHint";
 	if (kind == NodeKind.ForOfStmt && (n.data as ForOfStmtData).unrollHint) return "unrollHint";
 	if (kind == NodeKind.SwitchStmt && (n.data as SwitchStmtData).switchLowered) return "switchLowered";
+	if (kind == NodeKind.NewExpr && (n.data as NewExprData).allocOnly) return "allocOnly";
 	if (kind == NodeKind.IfStmt) {
 		const d = n.data as IfStmtData;
 		if (d.thenSharesScope) return "thenSharesScope";
@@ -1737,6 +1739,7 @@ function readLoweredExtras(this a: RowReader, n: Node, rd: PackReader): void {
 		d.dwLabel = rd.text();
 		d.dwSwitchWrapper = rd.flag();
 	} else if (kind == NodeKind.SwitchStmt) (n.data as SwitchStmtData).switchLowered = rd.flag();
+	else if (kind == NodeKind.NewExpr) (n.data as NewExprData).allocOnly = rd.flag();
 	else if (kind == NodeKind.IfStmt) {
 		const d = n.data as IfStmtData;
 		d.thenSharesScope = rd.flag();
@@ -2415,11 +2418,12 @@ test "rowCodec: a field only a transform writes is refused at write when it left
 		createNodeAt(NodeKind.WhileStmt, { whileCondition: a, whileBody: a, whileLabel: "", unrollHint: true } as NodeData, loc),
 		createNodeAt(NodeKind.ForStmt, { forInit: a, forCondition: a, forUpdate: a, forBody: a, forLabel: "", unrollHint: true } as NodeData, loc),
 		createNodeAt(NodeKind.ForOfStmt, { forOfBinding: "x", forOfIsConst: true, forOfIterable: a, forOfBody: a, forOfPattern: a, bindingLocation: loc, forOfLabel: "", unrollHint: true } as NodeData, loc),
+		createNodeAt(NodeKind.NewExpr, { newCallee: a, newArguments: [], allocOnly: true } as NodeData, loc),
 		createNodeAt(NodeKind.IfStmt, { condition: a, consequent: a, alternate: a, thenSharesScope: true, elseSharesScope: false, endsLoopTest: false } as NodeData, loc),
 		createNodeAt(NodeKind.IfStmt, { condition: a, consequent: a, alternate: a, thenSharesScope: false, elseSharesScope: true, endsLoopTest: false } as NodeData, loc),
 		createNodeAt(NodeKind.IfStmt, { condition: a, consequent: a, alternate: a, thenSharesScope: false, elseSharesScope: false, endsLoopTest: true } as NodeData, loc),
 	];
-	const fields = ["dwSwitchWrapper", "switchLowered", "unrollHint", "unrollHint", "unrollHint", "thenSharesScope", "elseSharesScope", "endsLoopTest"];
+	const fields = ["dwSwitchWrapper", "switchLowered", "unrollHint", "unrollHint", "unrollHint", "allocOnly", "thenSharesScope", "elseSharesScope", "endsLoopTest"];
 	for (let k = 0; k < cases.length; k += 1) {
 		const message = refusalAtWrite(cases[k]);
 		assert message.startsWith("internal:") && message.includes(fields[k]), fields[k];
@@ -2465,4 +2469,21 @@ test "rowCodec: a lowered loop keeps whether it carries the unroll hint" {
 	assert (r.nodes[w.idxNode(loops[2])].data as ForOfStmtData).unrollHint;
 	assert !(r.nodes[w.idxNode(loops[3])].data as WhileStmtData).unrollHint;
 	assert (r.nodes[w.idxNode(loops[1])].data as ForStmtData).forLabel == "f";
+}
+
+test "rowCodec: a lowered new expression keeps whether it only allocates" {
+	const a = createNodeAt(NodeKind.Identifier, { name: "a" } as NodeData, makeLoc(1, 1));
+	const loc = makeLoc(2, 1);
+	const news: Node[] = [
+		createNodeAt(NodeKind.NewExpr, { newCallee: a, newArguments: [], allocOnly: true } as NodeData, loc),
+		createNodeAt(NodeKind.NewExpr, { newCallee: a, newArguments: [a], allocOnly: false } as NodeData, loc),
+	];
+	const w = new RowWriter();
+	w.lowered = true;
+	for (const n of news) w.enqNode(n);
+	const r = new RowReader();
+	r.lowered = true;
+	assert readLines(writtenLines(w), r);
+	assert (r.nodes[w.idxNode(news[0])].data as NewExprData).allocOnly;
+	assert !(r.nodes[w.idxNode(news[1])].data as NewExprData).allocOnly;
 }

@@ -1961,7 +1961,7 @@ function typedArrayConstruction(handle: int64, t: Type, objHeap: RaiserObjectHea
 	cls.resolvedSym = target.sym;
 	cls.flags = cls.flags.incl(NodeFlag.BoundSym);
 	const at = [buffer, mkInt(wireGet(arrHeap, objHeap, handle, "byteStart").intVal, loc), mkInt(wireGet(arrHeap, objHeap, handle, "count").intVal, loc)];
-	return fromTemplate(createNodeAt(NodeKind.NewExpr, { newCallee: cls, newArguments: at }, loc));
+	return fromTemplate(createNodeAt(NodeKind.NewExpr, { newCallee: cls, newArguments: at, allocOnly: false }, loc));
 }
 
 function fromTemplate(n: Node): Node {
@@ -2200,7 +2200,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 		NodeKind.NewExpr => {
 			const newCallee = readNode(objHeap, arrHeap, h, "newCallee", loc);
 			const newArguments = readNodes(objHeap, arrHeap, h, "newArguments", loc);
-			const created = createNodeAt(NodeKind.NewExpr, { newCallee, newArguments }, loc);
+			const created = createNodeAt(NodeKind.NewExpr, { newCallee, newArguments, allocOnly: false }, loc);
 			created.typeArg = readStr(objHeap, arrHeap, h, "typeArg");
 			return created;
 		},
@@ -3103,7 +3103,7 @@ test "round-trip NewExpr keeps its explicit type arguments" {
 	const arrH = createArrayHeap();
 	const loc = makeLoc(1, 0);
 	const callee = createNode(NodeKind.Identifier, { name: "Cell" }, synthToken(loc));
-	const orig = createNode(NodeKind.NewExpr, { newCallee: callee, newArguments: [] }, synthToken(loc));
+	const orig = createNode(NodeKind.NewExpr, { newCallee: callee, newArguments: [], allocOnly: false }, synthToken(loc));
 	orig.typeArg = "int32";
 	const back = valueToNode(nodeToValue(orig, objH, arrH), objH, arrH, loc);
 	assert back.kind == NodeKind.NewExpr;

@@ -644,7 +644,7 @@ export type NodeData =
 	| { asExpr: Owned<Node>, asType: string }                              // TypeAssertion
 	| { ternaryCondition: Owned<Node>, ternaryConsequent: Owned<Node>, ternaryAlternate: Owned<Node> } // ConditionalExpr
 	| { spreadArg: Owned<Node> }                                          // SpreadExpr
-	| { newCallee: Owned<Node>, newArguments: Owned<Node>[] }                    // NewExpr
+	| { newCallee: Owned<Node>, newArguments: Owned<Node>[], allocOnly: boolean }                    // NewExpr
 	| { tryArg: Owned<Node>, hasCatch: boolean, catchVal: Owned<Node> }          // TryExpr
 	| { matchDisc: Owned<Node>, matchCases: Owned<Node>[] }                      // MatchExpr
 	| { casePatterns: Owned<Node>[], caseGuard: Owned<Node> | null, caseBody: Owned<Node> }    // MatchCase
@@ -885,7 +885,7 @@ export type FunctionExprData = { funcExprParams: string[], funcExprParamTypes: s
 export type TypeAssertionData = { asExpr: Owned<Node>, asType: string };
 export type ConditionalExprData = { ternaryCondition: Owned<Node>, ternaryConsequent: Owned<Node>, ternaryAlternate: Owned<Node> };
 export type SpreadExprData = { spreadArg: Owned<Node> };
-export type NewExprData = { newCallee: Owned<Node>, newArguments: Owned<Node>[] };
+export type NewExprData = { newCallee: Owned<Node>, newArguments: Owned<Node>[], allocOnly: boolean };
 export type TryExprData = { tryArg: Owned<Node>, hasCatch: boolean, catchVal: Owned<Node> };
 export type MatchExprData = { matchDisc: Owned<Node>, matchCases: Owned<Node>[] };
 export type MatchCaseData = { casePatterns: Owned<Node>[], caseGuard: Owned<Node> | null, caseBody: Owned<Node> };

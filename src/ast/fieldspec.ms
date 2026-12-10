@@ -128,7 +128,7 @@ function rebuildTypeAssertion(n: Node, X: FieldXform): NodeData { const d = n.da
 function rebuildSatisfiesExpr(n: Node, X: FieldXform): NodeData { const d = n.data as SatisfiesExprData; return { satisfiesExpr: X.node(d.satisfiesExpr) as Node, satisfiesType: X.str(d.satisfiesType) } as NodeData; }
 function rebuildConditionalExpr(n: Node, X: FieldXform): NodeData { const d = n.data as ConditionalExprData; return { ternaryCondition: X.node(d.ternaryCondition) as Node, ternaryConsequent: X.node(d.ternaryConsequent) as Node, ternaryAlternate: X.node(d.ternaryAlternate) as Node } as NodeData; }
 function rebuildSpreadExpr(n: Node, X: FieldXform): NodeData { const d = n.data as SpreadExprData; return { spreadArg: X.node(d.spreadArg) as Node } as NodeData; }
-function rebuildNewExpr(n: Node, X: FieldXform): NodeData { const d = n.data as NewExprData; return { newCallee: X.node(d.newCallee) as Node, newArguments: X.nodes(d.newArguments) as Node[] } as NodeData; }
+function rebuildNewExpr(n: Node, X: FieldXform): NodeData { const d = n.data as NewExprData; return { newCallee: X.node(d.newCallee) as Node, newArguments: X.nodes(d.newArguments) as Node[], allocOnly: d.allocOnly } as NodeData; }
 function rebuildTryExpr(n: Node, X: FieldXform): NodeData { const d = n.data as TryExprData; return { tryArg: X.node(d.tryArg) as Node, hasCatch: X.bool(d.hasCatch), catchVal: X.node(d.catchVal) as Node } as NodeData; }
 function rebuildMatchExpr(n: Node, X: FieldXform): NodeData { const d = n.data as MatchExprData; return { matchDisc: X.node(d.matchDisc) as Node, matchCases: X.nodes(d.matchCases) as Node[] } as NodeData; }
 function rebuildMatchCase(n: Node, X: FieldXform): NodeData { const d = n.data as MatchCaseData; return { casePatterns: X.nodes(d.casePatterns) as Node[], caseGuard: X.node(d.caseGuard) as Node, caseBody: X.node(d.caseBody) as Node } as NodeData; }
@@ -462,7 +462,7 @@ export function pkSamples(rootSym: Symbol, nodeTypeSample: Type, convTypeSample:
 	out.push(createNodeAt(NodeKind.TypeAssertion, { asExpr: n1, asType: "int64" } as NodeData, makeLoc(17, 18)));
 	out.push(createNodeAt(NodeKind.ConditionalExpr, { ternaryCondition: a, ternaryConsequent: n1, ternaryAlternate: a } as NodeData, makeLoc(17, 19)));
 	out.push(createNodeAt(NodeKind.SpreadExpr, { spreadArg: a } as NodeData, makeLoc(17, 20)));
-	out.push(createNodeAt(NodeKind.NewExpr, { newCallee: a, newArguments: [n1] } as NodeData, makeLoc(17, 21)));
+	out.push(createNodeAt(NodeKind.NewExpr, { newCallee: a, newArguments: [n1], allocOnly: false } as NodeData, makeLoc(17, 21)));
 	out.push(createNodeAt(NodeKind.TryExpr, { tryArg: a, hasCatch: true, catchVal: pkIdent("cv") } as NodeData, makeLoc(17, 22)));
 	out.push(createNodeAt(NodeKind.MatchExpr, { matchDisc: a, matchCases: [matchCase] } as NodeData, makeLoc(17, 23)));
 	out.push(matchCase);

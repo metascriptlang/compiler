@@ -451,11 +451,11 @@ function parsePrimaryNode(state: ParserState): ExprResult {
 		if (!isAtEnd(state) && current(state).kind == TokenKind.LParen) {
 			const lparen = advance(state);
 			const argList = try parseExprList(state, lparen, TokenKind.RParen, parseExprWithPrec);
-			const newNode = createNode(NodeKind.NewExpr, { newCallee: callee, newArguments: argList }, token);
+			const newNode = createNode(NodeKind.NewExpr, { newCallee: callee, newArguments: argList, allocOnly: false }, token);
 			if (newTypeArg != "") newNode.typeArg = newTypeArg;
 			return Result.ok(newNode);
 		}
-		const newNode2 = createNode(NodeKind.NewExpr, { newCallee: callee, newArguments: args }, token);
+		const newNode2 = createNode(NodeKind.NewExpr, { newCallee: callee, newArguments: args, allocOnly: false }, token);
 		if (newTypeArg != "") newNode2.typeArg = newTypeArg;
 		return Result.ok(newNode2);
 	}
