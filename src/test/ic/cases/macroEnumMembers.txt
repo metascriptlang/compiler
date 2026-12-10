@@ -1,0 +1,38 @@
+A macro renders the members and values of an enum that another module declares. Adding a member and changing
+only a member's value each change the expansion at user.ms, so it is checked again; the output equals a cold build.
+#!VERIFY
+#!FILE decl.ms
+import { Node, NodeKind, getImpl } from "std/meta";
+export macro five(): Node {
+	return quote { 5 };
+}
+export macro members(e: Node): Node {
+	const d = getImpl(e)!;
+	let out = "";
+	for (let i = 0; i < d.enumMembers.length; i = i + 1) out = out + d.enumMembers[i] + "=" + d.enumValues[i] + ",";
+	return { kind: NodeKind.StringLiteral, line: e.line, column: e.column, value: out };
+}
+#!FILE t.ms
+export enum Mode { A, B = 5 }
+#!FILE first.ms
+import { five } from "./decl";
+export function fromFirst(): int32 {
+	return five() + 1;
+}
+#!FILE user.ms
+import { members } from "./decl";
+import { Mode } from "./t";
+export function describe(): string {
+	return members(Mode);
+}
+#!FILE main.ms
+import { fromFirst } from "./first";
+import { describe } from "./user";
+console.log(`${fromFirst()} ${describe()}`);
+#!STEP expect: 6 A=0,B=5,; segments-restored: 0
+#!FILE t.ms
+export enum Mode { A, B = 5, C }
+#!STEP expect: 6 A=0,B=5,C=6,; rebuilt; segments-restored: 2
+#!FILE t.ms
+export enum Mode { A, B = 7, C }
+#!STEP expect: 6 A=0,B=7,C=8,; rebuilt; segments-restored: 2

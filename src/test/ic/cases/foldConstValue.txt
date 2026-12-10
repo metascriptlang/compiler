@@ -1,0 +1,42 @@
+Folds read the value of a constant that another module exports: directly, through a module that only re-exports it,
+and through a function of that module the fold calls. Editing the constant's value (same type) checks the first two
+again; editing the called function's body checks the third again. Importers print the folded results, which equal a
+cold build at every step.
+#!VERIFY
+#!FILE t.ms
+export const K: int32 = 10;
+export function viaFn(): int32 {
+	return 3;
+}
+#!FILE mid.ms
+export { K } from "./t";
+#!FILE first.ms
+export const warm = @comptime { return 5; };
+#!FILE direct.ms
+import { K } from "./t";
+export const d = @comptime { return K * 2; };
+#!FILE through.ms
+import { K } from "./mid";
+export const r = @comptime { return K * 3; };
+#!FILE call.ms
+import { viaFn } from "./t";
+export const c = @comptime { return viaFn() * 4; };
+#!FILE main.ms
+import { warm } from "./first";
+import { d } from "./direct";
+import { r } from "./through";
+import { c } from "./call";
+console.log(`${warm} ${d} ${r} ${c}`);
+#!STEP expect: 5 20 30 12; segments-restored: 0
+#!FILE t.ms
+export const K: int32 = 11;
+export function viaFn(): int32 {
+	return 3;
+}
+#!STEP expect: 5 22 33 12; segments-restored: 0
+#!FILE t.ms
+export const K: int32 = 11;
+export function viaFn(): int32 {
+	return 4;
+}
+#!STEP expect: 5 22 33 16; segments-restored: 3

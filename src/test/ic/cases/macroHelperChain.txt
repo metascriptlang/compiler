@@ -1,0 +1,56 @@
+A macro declared in decl.ms calls a helper of h.ms, which calls a helper of deep.ms. user.ms expands the macro.
+Editing only the helper's body, and then only the helper's helper's body (decl.ms and user.ms unchanged both
+times), changes the expansion, so user.ms is checked again; an edit of main alone restores everything but main.
+The output equals a cold build at every step.
+#!VERIFY
+#!FILE deep.ms
+export function deep(): int32 {
+	return 1;
+}
+#!FILE h.ms
+import { deep } from "./deep";
+export function help(): int32 {
+	return deep() + 10;
+}
+#!FILE decl.ms
+import { Node, NodeKind } from "std/meta";
+import { help } from "./h";
+export macro five(): Node {
+	return quote { 5 };
+}
+export macro tick(): Node {
+	const v = help();
+	return { kind: NodeKind.NumberLiteral, line: 0, column: 0, value: v as number, isFloat: false, intVal: v as int64, outOfRangeText: "", isBitPattern: false };
+}
+#!FILE first.ms
+import { five } from "./decl";
+export function fromFirst(): int32 {
+	return five() + 1;
+}
+#!FILE user.ms
+import { tick } from "./decl";
+export function fromUser(): int32 {
+	return tick();
+}
+#!FILE main.ms
+import { fromFirst } from "./first";
+import { fromUser } from "./user";
+console.log(`${fromFirst()} ${fromUser()}`);
+#!STEP expect: 6 11; segments-restored: 0
+#!FILE h.ms
+import { deep } from "./deep";
+export function help(): int32 {
+	return deep() + 20;
+}
+#!STEP expect: 6 21; segments-restored: 3
+#!FILE deep.ms
+export function deep(): int32 {
+	return 2;
+}
+#!STEP expect: 6 22; segments-restored: 3
+#!FILE main.ms
+import { fromFirst } from "./first";
+import { fromUser } from "./user";
+console.log(`${fromFirst()} ${fromUser()}`);
+console.log("edited");
+#!STEP expect: 6 22\nedited; segments-restored: 4

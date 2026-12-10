@@ -1,0 +1,35 @@
+Folds read the size of a struct of another module and of a generic instance whose argument is another struct of
+that module. Changing a field's type changes the size with no value or body edit, so the fold's module is checked
+again; an edit of main alone restores it. The output equals a cold build at every step.
+#!VERIFY
+#!FILE t.ms
+export struct Rec { a: int32; b: int32; }
+export struct Elem { x: int32; }
+export struct Slot<V> { v: V; tag: uint8; }
+#!FILE first.ms
+export const warm = @comptime { return 5; };
+#!FILE fold.ms
+import { Rec, Elem, Slot } from "./t";
+export const recSize = @comptime { return sizeof(Rec); };
+export const slotSize = @comptime { return sizeof(Slot<Elem>); };
+#!FILE main.ms
+import { warm } from "./first";
+import { recSize, slotSize } from "./fold";
+console.log(`${warm} ${recSize} ${slotSize}`);
+#!STEP expect: 5 8 8; segments-restored: 0
+#!FILE t.ms
+export struct Rec { a: int32; b: int64; }
+export struct Elem { x: int32; }
+export struct Slot<V> { v: V; tag: uint8; }
+#!STEP expect: 5 16 8; rebuilt; segments-restored: 0
+#!FILE t.ms
+export struct Rec { a: int32; b: int64; }
+export struct Elem { x: int64; }
+export struct Slot<V> { v: V; tag: uint8; }
+#!STEP expect: 5 16 16; rebuilt; segments-restored: 0
+#!FILE main.ms
+import { warm } from "./first";
+import { recSize, slotSize } from "./fold";
+console.log(`${warm} ${recSize} ${slotSize}`);
+console.log("edited");
+#!STEP expect: 5 16 16\nedited; segments-restored: 2
