@@ -1135,6 +1135,7 @@ export class RowWriter {
 	frameIdx: HashMap<InlineFrame, int32> = new HashMap<InlineFrame, int32>();
 	symClaims: HashMap<Symbol, string> | null = null;
 	typeClaims: HashMap<Type, string> | null = null;
+	mutableFormIsMemo: ((t: Type) => boolean) | null = null;
 }
 
 const OWN_TYPE_OF_SYM: int32 = -2;
@@ -1267,6 +1268,16 @@ function transformOnlyField(n: Node): string {
 	return "";
 }
 
+// A wrapper of a lowered unit is named by its content, which every unit that uses it writes alike; the views a wrapper makes of itself on first ask are no part of that content, so they are neither written nor cleared by a read, and the reader makes them again on ask.
+function writtenReadonlyView(this w: RowWriter, t: Type): Type | null {
+	return w.lowered && isPlainWrapper(t) ? null : t.readonlyView;
+}
+
+function writtenMutableView(this w: RowWriter, t: Type): Type | null {
+	const memo = w.mutableFormIsMemo;
+	return w.lowered && memo != null && isPlainWrapper(t) && memo(t) ? null : t.mutableView;
+}
+
 export function closeOver(this w: RowWriter): void {
 	// Enqueue every Node child of a node, per NodeData variant. Field order
 	// mirrors the reader's buildNodeData — keep the two switches in sync.
@@ -1353,8 +1364,8 @@ export function closeOver(this w: RowWriter): void {
 		w.enqType(t.typeReturn);
 		w.enqType(t.typeExtra);
 		w.enqType(t.typeParamDefault);
-		w.enqType(t.readonlyView);
-		w.enqType(t.mutableView);
+		w.enqType(w.writtenReadonlyView(t));
+		w.enqType(w.writtenMutableView(t));
 		w.enqType(t.typeInst);
 		w.enqType(t.ownedType);
 		w.enqType(t.plainType);
@@ -1398,7 +1409,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 		if (nullList != "") throw nullListError(`type ${i} (${t.typeName})`, nullList);
 		const ops: int32[] = [];
 		for (const o of t.attachedOps) ops.push(w.idxSym(o));
-		lines.push(`T\t${i}\t${t.kind as int32}\t${t.typeFlags as uint32}\t${t.typeValue}\t${t.callConv as int32}\t${escapeP(t.typeName)}\t${strListText(t.typeNames)}\t${w.typeIdxs(t.typeChildren)}\t${w.idxType(t.typeReturn)}\t${w.idxType(t.typeExtra)}\t${w.idxSym(t.sym)}\t${strListText(t.optionalFields)}\t${strListText(t.readonlyFields)}\t${w.heldIdxs(t.heldFields)}\t${intListText(ops)}\t${w.idxType(t.readonlyView)}\t${w.idxType(t.mutableView)}\t${w.idxType(t.typeInst)}\t${w.idxType(t.typeParamDefault)}\t${w.idxType(t.ownedType)}\t${w.idxType(t.plainType)}\t${wellKnownIndex(wellKnown, t)}\t${w.idxSym(t.defaultsFrom)}`);
+		lines.push(`T\t${i}\t${t.kind as int32}\t${t.typeFlags as uint32}\t${t.typeValue}\t${t.callConv as int32}\t${escapeP(t.typeName)}\t${strListText(t.typeNames)}\t${w.typeIdxs(t.typeChildren)}\t${w.idxType(t.typeReturn)}\t${w.idxType(t.typeExtra)}\t${w.idxSym(t.sym)}\t${strListText(t.optionalFields)}\t${strListText(t.readonlyFields)}\t${w.heldIdxs(t.heldFields)}\t${intListText(ops)}\t${w.idxType(w.writtenReadonlyView(t))}\t${w.idxType(w.writtenMutableView(t))}\t${w.idxType(t.typeInst)}\t${w.idxType(t.typeParamDefault)}\t${w.idxType(t.ownedType)}\t${w.idxType(t.plainType)}\t${wellKnownIndex(wellKnown, t)}\t${w.idxSym(t.defaultsFrom)}`);
 	}
 
 	_wnodeIdx = w.nodeIdx;
@@ -1731,8 +1742,9 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 		t.typeReturn = a.typeReturnIdx[i] >= 0 && a.typeReturnIdx[i] < types.length ? types[a.typeReturnIdx[i]] : null as unknown as Type;
 		t.typeExtra = a.typeExtraIdx[i] >= 0 && a.typeExtraIdx[i] < types.length ? types[a.typeExtraIdx[i]] : null as unknown as Type;
 		t.sym = a.typeSymIdx[i] >= 0 && a.typeSymIdx[i] < syms.length ? syms[a.typeSymIdx[i]] : null as unknown as Symbol;
-		t.readonlyView = a.typeViewIdx[i] >= 0 && a.typeViewIdx[i] < types.length ? types[a.typeViewIdx[i]] : null;
-		t.mutableView = a.typeMutableIdx[i] >= 0 && a.typeMutableIdx[i] < types.length ? types[a.typeMutableIdx[i]] : null;
+		const viewsAsMade = a.lowered && isPlainWrapper(t);
+		if (!viewsAsMade || a.typeViewIdx[i] >= 0) t.readonlyView = a.typeViewIdx[i] >= 0 && a.typeViewIdx[i] < types.length ? types[a.typeViewIdx[i]] : null;
+		if (!viewsAsMade || a.typeMutableIdx[i] >= 0) t.mutableView = a.typeMutableIdx[i] >= 0 && a.typeMutableIdx[i] < types.length ? types[a.typeMutableIdx[i]] : null;
 		t.typeParamDefault = a.typeDefaultIdx[i] >= 0 && a.typeDefaultIdx[i] < types.length ? types[a.typeDefaultIdx[i]] : null;
 		t.typeInst = a.typeInstIdx[i] >= 0 && a.typeInstIdx[i] < types.length ? types[a.typeInstIdx[i]] : null;
 		if (badRef(a.typeOwnedIdx[i], types.length) || badRef(a.typePlainIdx[i], types.length) || badRef(a.typeDefaultsFromIdx[i], syms.length)) return false;

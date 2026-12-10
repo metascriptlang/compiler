@@ -422,6 +422,7 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 	const w = o.w;
 	w.ownPath = modPath;
 	w.lowered = true;
+	w.mutableFormIsMemo = (t: Type): boolean => mutableMemo(t, []);
 	w.symClaims = reg.symClaims;
 	w.typeClaims = reg.typeClaims;
 	let fEnc = flowStart();
