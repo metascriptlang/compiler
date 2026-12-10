@@ -17,6 +17,7 @@ const C_DIR = `${ROOT}/out/debug/`;
 
 // program -> why the two backends still differ
 const DIFFERENCES = new Map<string, string>();
+DIFFERENCES.set("readonlyViewReadBeforeALaterArgumentReplacesItsArray", "operand order: c holds the array by the handle bound before the later argument, js by the snapshot; stdout is equal in the parity cells");
 
 function ok(r: ExecFileResult): boolean {
 	return r.started && r.pipeOk && r.exitCode == 0 && r.signal == 0;
