@@ -51,7 +51,7 @@ function rule(lanes: string, patterns: string[]): Rule {
 	return { lanes: lanes.split(","), paths: globs(patterns) };
 }
 
-const wasmmixOwn = rule("wasmmix", ["/src/compiler/wasmBoundary/", "/src/test/wasmmix/", "/src/compiler/{placement,compile}.ms"]);
+const wasmmixOwn = rule("wasmmix", ["/src/compiler/wasmBoundary/", "/src/test/wasmmix/"]);
 const hcrOwn = rule("hcr", ["/src/test/{hcr,ic}/", "/src/compiler/transam/", "/src/compiler/hcrAbi.ms", "/src/transform/native/hcr*", "/src/transform/native/hcr*/", "/{std,runtime}/hcr*", "/{std,runtime}/hcr*/", "/examples/hcrProbe/"]);
 const lspOwn = rule("lsp", ["/src/compiler/lsp/", "/src/test/lsp/"]);
 const solanaOwn = rule("solana", ["/{std,runtime}/solana/", "/runtime/freestanding/", "/tools/solana/", "/examples/{escrow,anchorBench}/", "/src/test/c/solana*", "/src/test/c/solana*/"]);
@@ -293,7 +293,7 @@ test "a land gate keeps the core lanes and names the ones left to the full gate"
 
 test "a land gate runs wasmmix for the boundary's own paths, and leaves it to the full gate for an emitting path" {
 	const own = choose(["src/compiler/wasmBoundary/jsSide.ms"], ask(), []);
-	const emitting = choose(["src/checker/flow.ms"], ask(), []);
+	const emitting = choose(["src/checker/flow.ms", "src/compiler/compile.ms", "src/compiler/placement.ms"], ask(), []);
 	const both = choose(["src/test/wasmmix/run.ms"], ask([], ["wasmmix"]), []);
 	assert own.ok && own.value.lanes.includes("wasmmix") && !own.value.lines.some((line: string): boolean => line.startsWith("gate: core only"));
 	assert emitting.ok && !emitting.value.lanes.includes("wasmmix");
