@@ -121,7 +121,7 @@ function flushWithoutYielding(db: TransAmDb): string {
 
 function refreshEveryProject(state: LspServerState, params: string): string {
 	let flushed = "";
-	for (const root of state.dbs) {
+	for (const root of state.dbs.keys()) {
 		flushed += selectProject(state, root);
 		lspDispatch("workspace/didChangeWatchedFiles", "", params, state.db, state.completionCache);
 	}

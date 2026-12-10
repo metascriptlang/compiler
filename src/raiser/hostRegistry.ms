@@ -232,7 +232,7 @@ export function activeSelfCommand(): string[] | null {
 
 // Test-only: reset state between test runs.
 export function _resetHostRegistryForTests(): void {
-	for (const name of _registry.entries) {
+	for (const name of _registry.entries.keys()) {
 		const entry = _registry.entries.get(name)!;
 		entry.live = false;
 		entry.leaf = false;

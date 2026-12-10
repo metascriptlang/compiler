@@ -44,7 +44,7 @@ function main(): void {
 	console.log("sizeAfterDelete=" + m.size.toString());
 
 	let ks = "";
-	for (const k of sorted(m.keys())) { ks = ks + k + ","; }
+	for (const k of sorted(m.keys().toArray())) { ks = ks + k + ","; }
 	console.log("keys=" + ks);
 
 	const s = new HashSet<string>();

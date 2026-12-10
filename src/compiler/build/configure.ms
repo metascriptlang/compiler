@@ -615,11 +615,11 @@ function systemFlagsGiven(opts: CliOptions): HashMap<string, string> {
 
 function configureKey(opts: CliOptions): string {
 	const given = optionsGiven(opts);
-	const names = given.keys().sort();
+	const names = given.keys().toArray().sort();
 	let key = `${CONFIGURE_FORMAT}\n${compilerStamp()}\n`;
 	for (const name of names) key = `${key}-D${name}=${given.get(name)!}\n`;
 	const libs = systemLibsGiven(opts);
-	for (const name of libs.keys().sort()) key = `${key}-fsys:${name}=${libs.get(name)!}\n`;
+	for (const name of libs.keys().toArray().sort()) key = `${key}-fsys:${name}=${libs.get(name)!}\n`;
 	return key;
 }
 

@@ -212,6 +212,6 @@ test "map keys and values are iterators and hash map keys and values return arra
 	assert m.values().toArray().length == 2;
 	const h = new HashMap<string, int32>();
 	h.set("a", 1);
-	assert h.keys().length == 1;
+	assert h.keys().count() == 1;
 	assert h.values()[0] == 1;
 }

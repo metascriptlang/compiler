@@ -50,7 +50,7 @@ function both(): number {
 function entriesCall(): number {
 	const m = filled();
 	let n: number = 0;
-	for (const e of m.toPairs()) { n += e[1].s.length; }
+	for (const e of m.toItems()) { n += e[1].s.length; }
 	return n;
 }
 

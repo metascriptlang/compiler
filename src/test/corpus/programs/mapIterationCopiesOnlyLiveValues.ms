@@ -47,7 +47,7 @@ function idSum(pairs: Iterator<[string, Tag]>): int32 {
 
 function countThroughView(m: Readonly<Map<string, Tag>>): int32 {
 	let seen: int32 = 0;
-	const keys = m.toItems();
+	const keys = m.keys();
 	let step = keys.next();
 	while (!step.done) {
 		seen += 1;
@@ -62,8 +62,8 @@ function orderedMap(): void {
 	m.set("b", { id: 2 });
 	m.set("c", { id: 3 });
 	copies = 0;
-	report("Map keys stepped by hand", count(m.toItems()));
-	report("Map pairs stepped by hand", idSum(m.toPairs()));
+	report("Map keys stepped by hand", count(m.keys()));
+	report("Map pairs stepped by hand", idSum(m.toItems()));
 	report("Map built from a Map", new Map<string, Tag>(m).size);
 	report("Map keys stepped through a view", countThroughView(m));
 }
@@ -74,8 +74,8 @@ function hashMap(): void {
 	m.set("b", { id: 2 });
 	m.set("c", { id: 3 });
 	copies = 0;
-	report("HashMap keys stepped by hand", count(m.toItems()));
-	report("HashMap pairs stepped by hand", idSum(m.toPairs()));
+	report("HashMap keys stepped by hand", count(m.keys()));
+	report("HashMap pairs stepped by hand", idSum(m.toItems()));
 	report("HashMap built from a HashMap", new HashMap<string, Tag>(m).size);
 }
 

@@ -56,7 +56,6 @@ export extern function readonlyGet<K, V>(this m: Readonly<HashMap<K, V>>, key: R
 export extern function has<K, V>(this m: Readonly<HashMap<K, V>>, key: Readonly<K>): boolean from "#.has(#)";
 export extern function delete<K, V>(this m: HashMap<K, V>, key: Readonly<K>): boolean from "#.delete(#)";
 export extern function clear<K, V>(this m: HashMap<K, V>): void from "#.clear()";
-export extern function keys<K, V>(this m: HashMap<K, V>): K[] from "Array.from(#.keys())";
 export extern function values<K, V>(this m: HashMap<K, V>): V[] from "Array.from(#.values())";
 
 @builtin("MapFromPairs")
@@ -96,6 +95,14 @@ export function* keys<K, V>(this m: Map<K, V>): Iterator<K> {
 	}
 }
 
+export function* keys<K, V>(this m: HashMap<K, V>): Iterator<K> {
+	const expectedSize = m.size;
+	for (const item of m.nativeKeys()) {
+		yield item;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
 export function* values<K, V>(this m: Map<K, V>): Iterator<V> {
 	const expectedSize = m.size;
 	for (const item of m.nativeValues()) {
@@ -112,15 +119,7 @@ export function* entries<K, V>(this m: Map<K, V>): Iterator<[K, V]> {
 	}
 }
 
-export function* toItems<K, V>(this m: Map<K, V>): Iterator<K> {
-	const expectedSize = m.size;
-	for (const key of m.nativeKeys()) {
-		yield key;
-		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
-	}
-}
-
-export function* toPairs<K, V>(this m: Map<K, V>): Iterator<[K, V]> {
+export function* toItems<K, V>(this m: Map<K, V>): Iterator<[K, V]> {
 	const expectedSize = m.size;
 	for (const pair of m.nativeEntries()) {
 		yield pair;
@@ -160,15 +159,7 @@ export function* entries<K, V>(this m: Readonly<Map<K, V>>): Iterator<[Readonly<
 	}
 }
 
-export function* toItems<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<K>> {
-	const expectedSize = m.size;
-	for (const key of m.nativeKeys()) {
-		yield key;
-		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
-	}
-}
-
-export function* toPairs<K, V>(this m: Readonly<Map<K, V>>): Iterator<[Readonly<K>, Readonly<V>]> {
+export function* toItems<K, V>(this m: Readonly<Map<K, V>>): Iterator<[Readonly<K>, Readonly<V>]> {
 	const expectedSize = m.size;
 	for (const pair of m.nativeEntries()) {
 		yield pair;
@@ -184,15 +175,7 @@ export function forEach<K, V>(this m: Readonly<Map<K, V>>, fn: (value: Readonly<
 	}
 }
 
-export function* toItems<K, V>(this m: HashMap<K, V>): Iterator<K> {
-	const expectedSize = m.size;
-	for (const key of m.nativeKeys()) {
-		yield key;
-		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
-	}
-}
-
-export function* toPairs<K, V>(this m: HashMap<K, V>): Iterator<[K, V]> {
+export function* toItems<K, V>(this m: HashMap<K, V>): Iterator<[K, V]> {
 	const expectedSize = m.size;
 	for (const pair of m.nativeEntries()) {
 		yield pair;

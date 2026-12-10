@@ -8,7 +8,7 @@
 const m = new Map<string, int32>();
 m.set("a", 1);
 m.set("b", 2);
-for (const k of m.toItems()) {
+for (const k of m.keys()) {
 	console.log(`visited ${k}`);
 	m.delete("b");
 	m.set("z", 9);
