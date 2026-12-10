@@ -1188,7 +1188,7 @@ function coreGroup(): void {
 		// like combinator and moduleEval; they leave this list as that C ports.
 		const calledByKeptC = ["core/promise/combinator.cms", "core/promise/moduleEval.cms", "core/promise/dispatch.cms",
 			"core/promise/drain.cms", "core/promise/pool.cms", "core/promise/awaitGroup.cms", "core/promise/selectorEpoll.cms", "core/promise/selectorKqueue.cms", "core/promise/selectorPoll.cms",
-			"core/promise/asyncStep.cms", "core/promise/loop.cms", "core/promise/loopChannel.cms"];
+			"core/promise/asyncStep.cms", "core/promise/loop.cms", "core/promise/loopChannel.cms", "core/promise/loopIocp.cms"];
 		// future.cms stays: it declares the inline routines every unit copies for its synthesized future reads.
 		// locked.cms stays likewise: the Locked entry points are inline routines every unit copies, and its
 		// TicketLock and newTicketLock are what the core pool and dispatcher modules take and build.
