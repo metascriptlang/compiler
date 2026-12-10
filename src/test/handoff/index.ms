@@ -98,6 +98,7 @@ import "./callMagic";
 import "./moduleConstFold";
 import "./staticSymbolIdentity";
 import "./constructorSymbolIdentity";
+import "./constructorVariantHome";
 import "./artifactScalarFields";
 import "./artifactIntegrity";
 import "./aggregateRelation";
