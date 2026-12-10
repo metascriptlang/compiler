@@ -1,6 +1,6 @@
-export const TIERS = ["src/test/c/index.ms", "src/test/js/index.ms", "src/test/handoff/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
+export const TIERS = ["src/test/c/index.ms", "src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/handoff/index.ms", "src/test/handoffSlow/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
 export const GRAPH_LANES_WINDOWS = ["boundary", "build", "cache", "crypto", "guard", "suite", "tests", "toolchain"];
-const SHARDED_TIERS = ["src/test/c/index.ms"];
+const SHARDED_TIERS = ["src/test/c/index.ms", "src/test/cSlow/index.ms"];
 
 export interface TestJob {
 	file: string;
@@ -206,9 +206,9 @@ export function tierCompiles(deps: string, top: string, changed: string[]): bool
 	return changed.some((path: string): boolean => modules.includes(`${top}/${path}`));
 }
 
-test "the c tier is sharded and the others run whole" {
-	assert testJobs(3).map((j: TestJob): string => `${j.file} ${j.shard}`).slice(0, 4).join("|") == "src/test/c/index.ms 0/3|src/test/c/index.ms 1/3|src/test/c/index.ms 2/3|src/test/js/index.ms -";
-	assert testJobs(3).length == 10 && testJobs(1).length == 8 && testJobs(1)[0].shard == "-";
+test "the c tiers are sharded and the others run whole" {
+	assert testJobs(3).map((j: TestJob): string => `${j.file} ${j.shard}`).slice(2, 5).join("|") == "src/test/c/index.ms 2/3|src/test/cSlow/index.ms 0/3|src/test/cSlow/index.ms 1/3";
+	assert testJobs(3).length == 14 && testJobs(1).length == 10 && testJobs(1)[0].shard == "-";
 }
 
 test "a tier names its node by its directory or file, and a shard by its index" {
