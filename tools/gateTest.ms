@@ -223,9 +223,10 @@ record("the tests lane names a test of 10 s or more in a file the slice edits",
 record("a slow test in a file the slice leaves alone, or a quick one in an edited file, is not named",
 	"gate: tests 3s · 0 red · 0 known · 0 new|gate: GREEN (tests)",
 	verdict("{}", [["tests", slowLog]], "{}", [["changed.paths", "src/test/c/other.ms\n"]]));
+const unparsed = verdict("{}", [["tests", log(["TESTTIME\tx\t0\t00\t00"], 0)]], "{}", [["changed.paths", "src/test/c/mine.ms\n"]]);
 record("a TESTTIME row that does not parse stops the gate and names the row",
-	"gate: malformed TESTTIME row: TESTTIME\tx\t0\t00\t00|exit 1",
-	verdict("{}", [["tests", log(["TESTTIME\tx\t0\t00\t00"], 0)]], "{}", [["changed.paths", "src/test/c/mine.ms\n"]]).split("|").filter((l: string): boolean => l.startsWith("gate: malformed") || l.startsWith("exit ")).join("|"));
+	"true",
+	`${unparsed.includes("gate: malformed TESTTIME row: TESTTIME\tx\t0\t00\t00") && unparsed.endsWith("exit 1")}`);
 
 function unjudged(reason: string, main: string[][], slice: string[][]): string {
 	const out = verdict("{}", [["guard", log(["FAIL hookOrder: the ledger differs"], 1)]], "{}", [["changed.paths", ""]].concat(main).concat(slice), "run logs");
