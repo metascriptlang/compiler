@@ -1,0 +1,41 @@
+A macro reads, through getImpl, the body of f in t.ms, and f calls g from deep.ms. Editing only g's body does not
+change what the macro read, so user.ms is not checked again (control: only deep.ms is); editing f's body is a read
+body edit, so user.ms is checked again and the output equals a cold build at every step.
+#!VERIFY
+#!FILE decl.ms
+import { Node, NodeKind, getImpl } from "std/meta";
+export macro stmtCount(f: Node): Node {
+	const d = getImpl(f)!;
+	return { kind: NodeKind.StringLiteral, line: f.line, column: f.column, value: `n=${d.fnBody.statements.length}` };
+}
+#!FILE deep.ms
+export function g(): int32 {
+	return 1;
+}
+#!FILE t.ms
+import { g } from "./deep";
+export function f(): int32 {
+	return g();
+}
+#!FILE user.ms
+import { stmtCount } from "./decl";
+import { f } from "./t";
+export function describe(): string {
+	return `${stmtCount(f)} ${f()}`;
+}
+#!FILE main.ms
+import { describe } from "./user";
+console.log(describe());
+#!STEP expect: n=1 1
+#!FILE deep.ms
+export function g(): int32 {
+	return 2;
+}
+#!STEP expect: n=1 2; body-edit; rechecked: deep.ms
+#!FILE t.ms
+import { g } from "./deep";
+export function f(): int32 {
+	const x = g();
+	return x;
+}
+#!STEP expect: n=2 2

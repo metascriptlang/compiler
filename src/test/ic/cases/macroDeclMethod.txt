@@ -1,0 +1,61 @@
+A macro reads, through getImpl, the body of a method of a class that another module declares. Editing only that
+method's body changes the expansion with no signature change, so user.ms is checked again and prints the new
+value; an edit of main alone restores the library and the importer. The output equals a cold build at every step.
+#!VERIFY
+#!FILE decl.ms
+import { Node, NodeKind, getImpl, intValue } from "std/meta";
+export macro five(): Node {
+	return quote { 5 };
+}
+export macro methodRet(t: Node): Node {
+	const d = getImpl(t)!;
+	let out = "";
+	for (const m of d.classBody) {
+		if (m.kind == NodeKind.MethodDecl) {
+			for (const s of m.methodBody.statements) {
+				if (s.kind == NodeKind.ReturnStmt) {
+					const a = s.argument;
+					if (a != null && a.kind == NodeKind.NumberLiteral) out = out + `${m.methodName}=${intValue(a)}`;
+				}
+			}
+		}
+	}
+	return { kind: NodeKind.StringLiteral, line: t.line, column: t.column, value: out };
+}
+#!FILE t.ms
+export class Box {
+	n: int32 = 1;
+	bump(): int32 {
+		return 7;
+	}
+}
+#!FILE first.ms
+import { five } from "./decl";
+export function fromFirst(): int32 {
+	return five() + 1;
+}
+#!FILE user.ms
+import { methodRet } from "./decl";
+import { Box } from "./t";
+export function describe(): string {
+	return methodRet(Box);
+}
+#!FILE main.ms
+import { fromFirst } from "./first";
+import { describe } from "./user";
+console.log(`${fromFirst()} ${describe()}`);
+#!STEP expect: 6 bump=7
+#!FILE t.ms
+export class Box {
+	n: int32 = 1;
+	bump(): int32 {
+		return 8;
+	}
+}
+#!STEP expect: 6 bump=8
+#!FILE main.ms
+import { fromFirst } from "./first";
+import { describe } from "./user";
+console.log(`${fromFirst()} ${describe()}`);
+console.log("edited");
+#!STEP expect: 6 bump=8\nedited

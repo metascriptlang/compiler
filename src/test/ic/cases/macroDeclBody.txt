@@ -1,0 +1,58 @@
+A macro reads, through getImpl, the body of a function and the initializer of a constant that another module
+declares. Editing only that body, and only that initializer, changes the expansion with no signature change, so
+user.ms is checked again; the output equals a cold build at every step.
+#!VERIFY
+#!FILE decl.ms
+import { Node, NodeKind, getImpl, intValue } from "std/meta";
+export macro five(): Node {
+	return quote { 5 };
+}
+export macro bodyShape(f: Node): Node {
+	const d = getImpl(f)!;
+	let out = "";
+	for (const s of d.fnBody.statements) {
+		if (s.kind == NodeKind.ReturnStmt) {
+			const a = s.argument;
+			if (a != null && a.kind == NodeKind.NumberLiteral) out = out + `ret=${intValue(a)}`;
+		}
+	}
+	return { kind: NodeKind.StringLiteral, line: f.line, column: f.column, value: out };
+}
+export macro constInit(c: Node): Node {
+	const d = getImpl(c)!;
+	const i = d.initializer;
+	return { kind: NodeKind.StringLiteral, line: c.line, column: c.column, value: i.kind == NodeKind.NumberLiteral ? `K=${intValue(i)}` : "K=?" };
+}
+#!FILE t.ms
+export function work(): int32 {
+	return 42;
+}
+export const K: int32 = 7;
+#!FILE first.ms
+import { five } from "./decl";
+export function fromFirst(): int32 {
+	return five() + 1;
+}
+#!FILE user.ms
+import { bodyShape, constInit } from "./decl";
+import { work, K } from "./t";
+export function describe(): string {
+	return `${bodyShape(work)} ${constInit(K)}`;
+}
+#!FILE main.ms
+import { fromFirst } from "./first";
+import { describe } from "./user";
+console.log(`${fromFirst()} ${describe()}`);
+#!STEP expect: 6 ret=42 K=7
+#!FILE t.ms
+export function work(): int32 {
+	return 43;
+}
+export const K: int32 = 7;
+#!STEP expect: 6 ret=43 K=7
+#!FILE t.ms
+export function work(): int32 {
+	return 43;
+}
+export const K: int32 = 8;
+#!STEP expect: 6 ret=43 K=8
