@@ -97,8 +97,8 @@ written by older compilers only, and `gate-ctl` by gates before the records.
   (`executable({ trimpath: true })`; `isTrimpath`, `runCompile` in `src/compiler/build/execute.ms`),
   because without it the objects and the image name the directory they were built in. A
   `--trimpath` executable is keyed by its sources (each path relative to the root), flags and
-  compiler, so a copy of the project at another path restores it; `msc`, `stage2`, `stage3` and
-  the bootstrap checker of `tools/build/compiler.ms` are built that way. Measured on rtx
+  compiler, so a copy of the project at another path restores it. `tools/build/compiler.ms` does not
+  build its compilers that way yet: a host `msc` older than this option cannot read it. Measured on rtx
   (2026-12-11, candidate `--danger --lto=off`, `src/test/projectConfigCommands.ms`
   `executableRootChecks`): a small executable, debug and ReleaseFast, built at `rootOne` is
   `reused` at `rootTwo/deeper` through one global store and the two files are equal byte for byte;
