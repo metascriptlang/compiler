@@ -2,7 +2,7 @@ import {
 	Arg, BuildNode, Command, Executable, LazyPath, mscExe, runArtifact, step,
 	systemCommand, test as runTest,
 } from "std/build";
-import { testJobs, tierArgs, TIERS } from "../gate/lanes";
+import { SLOW_TIERS, testJobs, tierArgs, TIERS } from "../gate/lanes";
 import { msc } from "./compiler";
 import { candidate, positiveOption } from "./laneGraph";
 import { needsCandidate, TIER_SUBJECTS } from "./tierSubjects";
@@ -29,7 +29,6 @@ export function tierNode(compiler: Executable | null, entry: LazyPath, args: str
 	return c;
 }
 
-export const SLOW_TIERS = ["src/test/cSlow/index.ms", "src/test/handoffSlow/index.ms"];
 
 export interface TierNode {
 	file: string;
