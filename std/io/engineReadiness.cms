@@ -19,6 +19,7 @@ when ((macos || ios || freebsd) && !manual) {
 	@include("sys/socket.h");
 	@include("netinet/in.h");
 	@include("netinet/tcp.h");
+	@include("runtime/core/cloexec.h");
 
 	extern struct IoRequest from "msIoRequest" {
 		op: int32; fd: int32; buf: Ptr<uint8> | null; len: int32; offset: int32; fut: Ptr<void> | null;
@@ -59,6 +60,7 @@ when ((macos || ios || freebsd) && !manual) {
 	extern function recv(fd: int32, into: Ptr<void>, size: uint64, flags: int32): int64;
 	extern function send(fd: int32, data: Readonly<Ptr<void>>, size: uint64, flags: int32): int64;
 	extern function accept(fd: int32, address: Ptr<void>, ref length: SockLen): int32;
+	extern function msCloexecOrClose(fd: int32): int32;
 	extern function setsockopt(fd: int32, level: int32, name: int32, ref value: int32, length: uint32): int32;
 	extern function fcntl(fd: int32, command: int32, arg: int32): int32;
 	extern function close(fd: int32): int32;
@@ -371,7 +373,7 @@ when ((macos || ios || freebsd) && !manual) {
 		let addrLen: SockLen = sizeof SockaddrStorage as SockLen;
 		let client: int32;
 		do {
-			client = accept(req[0].fd, (addr as Ptr<SockaddrStorage>) as Ptr<void>, addrLen);
+			client = msCloexecOrClose(accept(req[0].fd, (addr as Ptr<SockaddrStorage>) as Ptr<void>, addrLen));
 		} while (client < 0 && errno == EINTR);
 		if (client < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
 			armRequest(e, req);

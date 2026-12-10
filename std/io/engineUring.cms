@@ -33,7 +33,7 @@ when ((linux || android) && !manual) {
 	extern struct CqOffsets from "struct io_cqring_offsets" { head: uint32; tail: uint32; ring_mask: uint32; cqes: uint32; }
 	extern struct Params from "struct io_uring_params" { sq_entries: uint32; cq_entries: uint32; sq_off: SqOffsets; cq_off: CqOffsets; }
 	extern struct Sqe from "struct io_uring_sqe" {
-		opcode: uint8; fd: int32; off: uint64; addr: uint64; len: uint32; msg_flags: uint32; cancel_flags: uint32;
+		opcode: uint8; fd: int32; off: uint64; addr: uint64; len: uint32; msg_flags: uint32; cancel_flags: uint32; accept_flags: uint32;
 		poll_events: uint16; user_data: uint64;
 	}
 	extern struct Cqe from "struct io_uring_cqe" { user_data: uint64; res: int32; }
@@ -72,6 +72,7 @@ when ((linux || android) && !manual) {
 	extern const S_IFDIR: uint32;
 	extern const F_OK: int32;
 	extern const IORING_OP_ACCEPT: uint8;
+	extern const SOCK_CLOEXEC: int32;
 	extern const IORING_OP_RECV: uint8;
 	extern const IORING_OP_SEND: uint8;
 	extern const IORING_OP_TIMEOUT: uint8;
@@ -390,6 +391,7 @@ when ((linux || android) && !manual) {
 		}
 		sqe[0].opcode = IORING_OP_ACCEPT;
 		sqe[0].fd = listenFd;
+		sqe[0].accept_flags = SOCK_CLOEXEC as uint32;
 		sqe[0].user_data = req as Ptr<void> as uint64;
 		submitSqe(e);
 		return fut;

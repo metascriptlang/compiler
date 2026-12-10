@@ -34,6 +34,7 @@ when (linux || android) {
 	extern const MS_EVENT_EXCLUSIVE: uint32;
 
 	extern function epoll_create1(flags: int32): int32;
+	extern const EPOLL_CLOEXEC: int32;
 	extern function epoll_ctl(epfd: int32, op: int32, fd: int32, event: Ptr<EpollEvent> | null): int32;
 	extern function epoll_wait(epfd: int32, events: Ptr<EpollEvent>, maxEvents: int32, timeoutMs: int32): int32;
 	extern function eventfd(initial: uint32, flags: int32): int32;
@@ -75,7 +76,7 @@ when (linux || android) {
 
 	@exportName("msSelectorCreate")
 	function selectorCreate(): Ptr<Selector> | null {
-		const epfd = epoll_create1(0);
+		const epfd = epoll_create1(EPOLL_CLOEXEC);
 		if (epfd < 0) return null;
 		const sel = msMemAlloc0(sizeof Selector as uint64) as Ptr<Selector>;
 		sel.epfd = epfd;
