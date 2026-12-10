@@ -8,7 +8,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
-#include "runtime/spawnLock.h"
 
 static inline int msCloexecOrClose(int fd) {
 	if (fd < 0) return fd;
@@ -21,8 +20,16 @@ static inline int msCloexecOrClose(int fd) {
 	return fd;
 }
 
+#if defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
+extern int pipe2(int fds[2], int flags);
+
 static inline int msPipeCloexec(int fds[2]) {
-	msSpawnLockTake();
+	return pipe2(fds, O_CLOEXEC);
+}
+#else
+// The spawn lock is std/process's Locked cell, which runtime C cannot reach before that module's init, so a child
+// spawned on another thread between pipe() and the fcntl can still inherit the pair here (macOS has no pipe2).
+static inline int msPipeCloexec(int fds[2]) {
 	int made = pipe(fds);
 	if (made == 0 && (fcntl(fds[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(fds[1], F_SETFD, FD_CLOEXEC) < 0)) {
 		int err = errno;
@@ -31,9 +38,9 @@ static inline int msPipeCloexec(int fds[2]) {
 		errno = err;
 		made = -1;
 	}
-	msSpawnLockRelease();
 	return made;
 }
+#endif
 #endif
 
 #endif

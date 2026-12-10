@@ -181,7 +181,8 @@ when (windows) {
 	@include("netinet/tcp.h");
 	@include("arpa/inet.h");
 	@include("netdb.h");
-	@include("runtime/spawnLock.h");
+
+	import { msSpawnLockTake, msSpawnLockRelease } from "../process/locks";
 
 	extern type SockLen: uint32 from "socklen_t";
 	extern struct PollFd from "struct pollfd" { fd: int32; events: int16; revents: int16; }
@@ -210,8 +211,6 @@ when (windows) {
 	extern function accept(fd: int32, address: Ptr<void>, ref length: SockLen): int32;
 	extern const F_SETFD: int32;
 	extern const FD_CLOEXEC: int32;
-	extern function msSpawnLockTake(): void;
-	extern function msSpawnLockRelease(): void;
 	when (linux || android) {
 		extern const SOCK_CLOEXEC: int32;
 		extern function accept4(fd: int32, address: Ptr<void>, ref length: SockLen, flags: int32): int32;
