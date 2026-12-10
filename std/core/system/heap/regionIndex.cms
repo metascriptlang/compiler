@@ -195,11 +195,10 @@ when (!solana && !wasm && !emcc) {
 	@exportName("msHeapInsertBig")
 	@checks(false)
 	function insertBig(a: Ptr<Region>, chunk: Ptr<Big>): void {
-		const none: Ptr<Big> | null = null;
 		let fl: uint32 = 0;
 		let sl: uint32 = 0;
 		mapping(chunk.base.size, fl, sl);
-		chunk.prev = none;
+		chunk.prev = null;
 		chunk.next = a.matrix[fl][sl];
 		if (chunk.next != null) chunk.next.prev = chunk;
 		a.matrix[fl][sl] = chunk;
@@ -209,7 +208,6 @@ when (!solana && !wasm && !emcc) {
 
 	@checks(false)
 	function removeBigFrom(a: Ptr<Region>, chunk: Ptr<Big>, fl: uint32, sl: uint32): void {
-		const none: Ptr<Big> | null = null;
 		if (chunk.next != null) chunk.next.prev = chunk.prev;
 		if (chunk.prev != null) chunk.prev.next = chunk.next;
 		else a.matrix[fl][sl] = chunk.next;
@@ -217,23 +215,22 @@ when (!solana && !wasm && !emcc) {
 			a.slBitmap[fl] &= ~((1 as uint32) << sl);
 			if (a.slBitmap[fl] == 0) a.flBitmap &= ~((1 as uint32) << fl);
 		}
-		chunk.next = none;
-		chunk.prev = none;
+		chunk.next = null;
+		chunk.prev = null;
 	}
 
 	@exportName("msHeapRemoveBigHead")
 	@checks(false)
 	function removeBigHead(a: Ptr<Region>, chunk: Ptr<Big>, fl: uint32, sl: uint32): void {
-		const none: Ptr<Big> | null = null;
 		const next = chunk.next;
 		a.matrix[fl][sl] = next;
-		if (next != null) next.prev = none;
+		if (next != null) next.prev = null;
 		else {
 			a.slBitmap[fl] &= ~((1 as uint32) << sl);
 			if (a.slBitmap[fl] == 0) a.flBitmap &= ~((1 as uint32) << fl);
 		}
-		chunk.next = none;
-		chunk.prev = none;
+		chunk.next = null;
+		chunk.prev = null;
 	}
 
 	@exportName("msHeapRemoveBig")
@@ -278,13 +275,12 @@ when (!solana && !wasm && !emcc) {
 	@exportName("msHeapSplit")
 	@checks(false)
 	function split(a: Ptr<Region>, chunk: Ptr<Big>, size: CSize): Ptr<Big> {
-		const none: Ptr<Big> | null = null;
 		const rest = ((chunk as uint64) + (size as uint64)) as Ptr<Big>;
 		msHeapSetSize(rest.base, chunk.base.size - size);
 		rest.base.prevSize = size;
 		msHeapSetOwner(rest.base, msHeapOwnerOf(a));
-		rest.next = none;
-		rest.prev = none;
+		rest.next = null;
+		rest.prev = null;
 		rest.zeroed = chunk.zeroed;
 		msHeapSetSize(chunk.base, size);
 		include(a, (rest as uint64) as UIntPtr);
@@ -466,12 +462,11 @@ when (!solana && !wasm && !emcc) {
 
 	@checks(false)
 	function adopt(a: Ptr<Region>, chunk: Ptr<Big>, size: CSize): Ptr<Big> {
-		const none: Ptr<Big> | null = null;
 		msHeapSetSize(chunk.base, size);
 		msHeapSetOwner(chunk.base, msHeapOwnerOf(a));
 		chunk.base.prevSize = 0;
-		chunk.next = none;
-		chunk.prev = none;
+		chunk.next = null;
+		chunk.prev = null;
 		chunk.zeroed = MS_HEAP_FRESH_PAGES_ZERO != 0 ? (MS_HEAP_ZEROED as CSize) : 0;
 		const lastSize = a.lastSize != 0 ? a.lastSize : (MS_HEAP_PAGE_SIZE as CSize);
 		const left = ((chunk as uint64) - (lastSize as uint64)) as UIntPtr;
@@ -642,8 +637,8 @@ when (!solana && !wasm && !emcc) {
 		const slot = chunk.base.size / (MS_HEAP_ALIGN as CSize);
 		const head = a.small[slot];
 		if (head == null) {
-			chunk.prev = head;
-			chunk.next = head;
+			chunk.prev = null;
+			chunk.next = null;
 			a.small[slot] = chunk;
 			return;
 		}
@@ -704,9 +699,8 @@ when (!solana && !wasm && !emcc) {
 
 		@checks(false)
 		function postBatch(here: Ptr<Handle>, ref open: Ptr<Batch> | null): void {
-			const none: Ptr<Batch> | null = null;
 			const batch = open as Ptr<Batch>;
-			open = none;
+			open = null;
 			here.heldBytes -= batch.bytes;
 			const owner = batch.owner as Ptr<Handle>;
 			pushBatch(owner.inbox, batch);
@@ -788,8 +782,7 @@ when (!solana && !wasm && !emcc) {
 			const before = chunk.free;
 			chunk.free = before + (total as uint32);
 			msHeapGainedRoom(a, chunk, size, before);
-			const none: Ptr<Small> | null = null;
-			run.chunk = none;
+			run.chunk = null;
 		}
 
 		@exportName("msHeapReceive")
