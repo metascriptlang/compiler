@@ -264,10 +264,6 @@ test "mergeStderr sends stderr down stdout and leaves stderr ended" {
 
 test "kill ends every process a child in its own process group started" {
 	const r = spawn(shell, ["-c", "sleep 30 & echo started; wait"], { ownProcessGroup: true });
-	if (onWindows) {
-		assert !r.ok && r.error.message.includes("ownProcessGroup is not supported on Windows yet");
-		return;
-	}
 	assert r.ok;
 	if (r.ok) {
 		const child = r.value;
@@ -295,5 +291,19 @@ test "a closed handle refuses reads and writes and keeps its status" {
 		assert !sent.ok && sent.error.kind == ProcessErrorKind.PipeClosed;
 		const again = child.wait(0);
 		assert again.ok && again.value.code == 4 && again.value.signal == 0;
+	}
+}
+
+test "peakRss of a child leading its own process group counts the memory of a process it started and waited for" {
+	const r = spawn(shell, ["-c", "sh -c 'held=$(head -c 40000000 /dev/zero | tr \"\\0\" a); echo ${#held}'; echo done"], { ownProcessGroup: true });
+	assert r.ok;
+	if (r.ok) {
+		const child = r.value;
+		const status = child.wait(60000);
+		assert status.ok && status.value.code == 0;
+		assert readAll(child, ChildStream.Stdout) == "40000000\ndone\n";
+		const peak = child.peakRss();
+		assert peak != null && peak >= 40e6;
+		child.close();
 	}
 }
