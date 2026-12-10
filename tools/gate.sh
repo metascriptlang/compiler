@@ -2281,8 +2281,19 @@ failed_lane_logs() {
   ' <<<"$1"
 }
 
+# lane_nodes_in OUTPUT STATE...: the lane nodes a build's --summary=all shows in one of the states, comma-joined
+lane_nodes_in() {
+  local out=$1; shift
+  printf '%s\n' "$out" | awk -v states=" $* " '{ i = index($0, "- lane "); if (i == 0) next; split(substr($0, i + 7), w, " "); if (w[2] != "" && index(states, " " w[2] " ")) s = s (s == "" ? "" : ",") w[1] } END { print s }'
+}
+
+# graph_build NODES: the build of the lanes' nodes with the caller's `more` options
+graph_build() {
+  env -u NO_COLOR -u FORCE_COLOR "$BUILDER" build --colors=off "-Dlanes=$1" "-Dsubject=$CAND" "-DlaneLimit=$LANE_LIMIT" "-DtestMode=$(test_mode)" ${more[@]+"${more[@]}"} lanes 2>&1
+}
+
 run_lane_through_graph() {
-  local lane=$1 out dir nodes=$1 red f seen rc
+  local lane=$1 out dir nodes=$1 red f seen rc green again ran note=""
   local -a more=()
   case "$lane" in
     build) more=("-DcandidateLto=1") ;;
@@ -2299,15 +2310,27 @@ run_lane_through_graph() {
     fmt) r=$(fmt_roots); [ -z "$r" ] || more=("-DfmtRoots=$r") ;;
     crypto) [ "$release" -eq 0 ] || more=("-DcryptoSlow=1") ;;
   esac
-  case "$lane" in suite|tests.*) more+=("--summary=all") ;; esac
-  out=$(env -u NO_COLOR -u FORCE_COLOR "$BUILDER" build --colors=off "-Dlanes=$nodes" "-Dsubject=$CAND" "-DlaneLimit=$LANE_LIMIT" "-DtestMode=$(test_mode)" ${more[@]+"${more[@]}"} lanes 2>&1) || {
+  more+=("--summary=all")
+  out=$(graph_build "$nodes") || {
     red=$(mktemp -d) || return 1
     failed_lane_logs "$out" "$red"
     seen=0
     for f in "$red/$lane.log" "$red/$lane".*.log; do [ ! -f "$f" ] || seen=1; done
     if [ "$seen" -eq 1 ]; then
+      # the nodes that passed are stored: building them alone makes their logs readable, and runs nothing
+      green=$(lane_nodes_in "$out" success reused)
+      if [ -n "$green" ]; then
+        again=$(graph_build "$green"); rc=$?
+        dir=$(printf '%s\n' "$again" | sed -n 's/^.*Built lanes → //p' | tail -1)
+        if [ "$rc" -eq 0 ] && [ -n "$dir" ] && [ -d "$dir" ]; then
+          for f in "$dir"/*.log; do [ -f "$red/${f##*/}" ] || cp "$f" "$red/"; done
+          ran=$(lane_nodes_in "$again" success)
+          [ -z "$ran" ] || note=$(printf 'graph: the second build of lane %s ran %s again: stored by no earlier build' "$lane" "${ran//,/, }")
+        else note=$(printf 'graph: the second build of the green nodes of lane %s failed' "$lane"); fi
+      fi
       graph_lane_log "$red" "$lane"; rc=$?
       rm -rf "$red"
+      [ -z "$note" ] || printf '%s\n' "$note"
       [ "$rc" -eq 0 ] || return "$rc"
     else rm -rf "$red"; fi
     printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s failed\n' "$lane"; return 1

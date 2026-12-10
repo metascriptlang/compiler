@@ -10,7 +10,7 @@ import {
 } from "std/fs";
 import { resolve } from "std/fs/path";
 import { cwd, env, execFileCapture, pid, ProcessError } from "std/process";
-import { failedBuildLog, failedLaneLogs } from "../gate/drive";
+import { failedBuildLog, failedLaneLogs, laneNodesIn, NodeLog } from "../gate/drive";
 import { builtDirectory, laneLog } from "../gate/lanes";
 
 const COMPILER = resolve(env.get("MSC") ?? "msc", cwd());
@@ -417,6 +417,9 @@ export const unused = writeFiles();
 lane("green", ["bash", "-c", 'echo ran >> ran.green; echo fine'], {}, []);
 lane("red", ["bash", "-c", 'echo ran >> ran.red; echo "FAIL x: broke"; exit 3'], {}, []);
 lane("slow", ["bash", "-c", 'echo ran >> ran.slow; sleep 30'], {}, []);
+lane("mix.a", ["bash", "-c", 'echo ran >> ran.mixa; echo out a'], {}, []);
+lane("mix.b", ["bash", "-c", 'echo ran >> ran.mixb; echo out b; exit 4'], {}, []);
+lane("mix.c", ["bash", "-c", 'echo ran >> ran.mixc; echo out c'], {}, []);
 `;
 
 function prepareLanes(name: string): string {
@@ -441,9 +444,9 @@ test "a red lane node fails its build and reruns, the green one beside it is reu
 	const text = diagnostic(first.error);
 	assert builtDirectory(text) == null, text;
 	assert failedLaneLogs(text).map((log: { name: string; text: string }): string => log.name).join(",") == "red", text;
-	const red = failedBuildLog("red", text);
+	const red = failedBuildLog("red", text, []);
 	assert red != null && red.rc == 3 && red.text.includes("FAIL x: broke"), text;
-	assert failedBuildLog("green", text) == null, text;
+	assert failedBuildLog("green", text, []) == null, text;
 	assert !build(options, dir).ok;
 	assert ranTimes(dir, "red") == 2, `the red lane ran ${ranTimes(dir, "red")} time(s) in two builds`;
 	assert ranTimes(dir, "green") == 1, `the green lane ran ${ranTimes(dir, "green")} time(s) in two builds`;
@@ -464,7 +467,7 @@ test "a lane killed at its limit fails its node, with its trailer in the build o
 	const options = ["-Dlanes=slow", "-DlaneLimit=1", "lanes"];
 	const first = build(options, dir);
 	assert !first.ok;
-	const killed = failedBuildLog("slow", diagnostic(first.error));
+	const killed = failedBuildLog("slow", diagnostic(first.error), []);
 	assert killed != null && killed.rc == 137 && killed.text.includes("TIMEOUT after 1s"), diagnostic(first.error);
 	assert !build(options, dir).ok && ranTimes(dir, "slow") == 2;
 }
@@ -476,4 +479,30 @@ test "a gate lane node carries no run name and a rerun keeps its own" {
 	const rerun = build(["--dry-run", "-Drerun=tsan=prog2", "-DrerunCount=1", "-DlaneRun=7", "reruns"], cwd());
 	assert rerun.ok, rerun.ok ? "" : diagnostic(rerun.error);
 	assert rerun.value.includes("LANE_RUN=7"), rerun.value;
+}
+
+test "a lane with one red node in three is read whole from the failed build and a second build of the others, which runs nothing" {
+	const dir = prepareLanes("three nodes");
+	defer removeAll(dir);
+	const first = build(["--summary=all", "-Dlanes=mix", "lanes"], dir);
+	assert !first.ok;
+	const text = diagnostic(first.error);
+	const green = laneNodesIn(text, ["success", "reused"]);
+	assert green.join(",") == "mix.a,mix.c", text;
+	const second = build(["--summary=all", `-Dlanes=${green.join(",")}`, "lanes"], dir);
+	assert second.ok, second.ok ? "" : diagnostic(second.error);
+	assert laneNodesIn(second.value, ["success"]).length == 0, `the second build ran a node: ${second.value}`;
+	assert ranTimes(dir, "mixa") == 1 && ranTimes(dir, "mixc") == 1 && ranTimes(dir, "mixb") == 1;
+	const built = builtDirectory(second.value);
+	assert built != null, second.value;
+	const logs: NodeLog[] = [];
+	const names = readDirNames(built!);
+	for (const name of names.ok ? names.value : []) {
+		const body = readFile(`${built}/${name}`);
+		if (name.endsWith(".log") && body.ok) logs.push({ name: name.substring(0, name.length - 4), text: body.value });
+	}
+	const whole = failedBuildLog("mix", text, logs);
+	assert whole != null && whole.rc == 4, text;
+	assert whole!.text.includes("out a") && whole!.text.includes("out b") && whole!.text.includes("out c"), whole!.text;
+	assert failedBuildLog("mix", text, []) != null && !failedBuildLog("mix", text, [])!.text.includes("out a");
 }

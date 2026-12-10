@@ -4,7 +4,7 @@ import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, wr
 import { resolve } from "std/fs/path";
 import { blindToTiers, compilerPath, GRAPH_LANES_WINDOWS, laneLog, partName, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
-import { failedBuildLog, liveTickets, testPeakKb, Ticket } from "./gate/drive";
+import { failedBuildLog, laneNodesIn, liveTickets, testPeakKb, Ticket } from "./gate/drive";
 import { scopeKnown } from "./gate/verdict";
 import { busy, digestOf, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./gate/resume";
 import { acquire, lockQueue, release, scanQueue } from "./gate/queue";
@@ -475,13 +475,13 @@ const redBuild = "FAIL one: broke\n\nSECS=2\nRC=2\nEND\nerror: lane guard.1: bas
 put(`${root}/redBuild.out`, redBuild);
 function redBuildReading(lane: string): string {
 	const bySh = shFunctions(["failed_lane_logs", "graph_lane_log"], `d=${root}/redBuild.${lane}; rm -rf $d; mkdir $d; failed_lane_logs "$(cat ${root}/redBuild.out)" $d; if ls $d/${lane}.*.log >/dev/null 2>&1; then graph_lane_log $d ${lane}; echo "rc $?"; else echo none; fi`).join("|");
-	const made = failedBuildLog(lane, redBuild);
+	const made = failedBuildLog(lane, redBuild, []);
 	const byMs = made == null ? "none|" : `${made.text}rc ${made.rc}\n`.split("\n").join("|");
 	return bySh == byMs ? "the same" : `gate.sh: ${bySh} - gate.ms: ${byMs}`;
 }
 record("a failed build's red lane logs are read from its output as tools/gate.sh reads them",
 	"the same|the same", ["guard", "lsp"].map((lane: string): string => redBuildReading(lane)).join("|"));
-const redBuilt = failedBuildLog("guard", redBuild);
+const redBuilt = failedBuildLog("guard", redBuild, []);
 const redLogs = new Map<string, string>();
 redLogs.set("guard.1.log", "FAIL one: broke\n\nSECS=2\nRC=2\nEND\n");
 redLogs.set("guard.2.log", "boom\n\nSECS=4\nRC=139\nEND\n");
@@ -489,6 +489,16 @@ const redDirectory = laneLog("guard", ["guard.1.log", "guard.2.log"], (name: str
 record("a red lane's log read from a failed build gives the verdict the lanes directory gives",
 	`${redDirectory.text}|${redDirectory.rc}|139`,
 	redBuilt == null ? "no verdict" : `${redBuilt.text}|${redBuilt.rc}|${redBuilt.rc}`);
+
+const summaryOf = "error: lane guard.1: x\nBuild Summary: 2/5 steps succeeded; 1 failed\nlanes dependency failure\n|  +- lane guard.0 success 5ms\n|  +- lane guard.1 failure 3ms\n+- lane guard.2 reused 1ms\n+- lane guard.3 success 2ms\n";
+put(`${root}/summary.out`, summaryOf);
+record("the nodes a build's summary shows passed are read as tools/gate.sh reads them",
+	"guard.0,guard.2,guard.3|guard.0,guard.3|guard.0,guard.2,guard.3|guard.0,guard.3",
+	`${laneNodesIn(summaryOf, ["success", "reused"]).join(",")}|${laneNodesIn(summaryOf, ["success"]).join(",")}|${shFunctions(["lane_nodes_in"], `lane_nodes_in "$(cat ${root}/summary.out)" success reused; lane_nodes_in "$(cat ${root}/summary.out)" success`).filter((l: string): boolean => l != "").join("|")}`);
+const greenBeside = failedBuildLog("guard", redBuild, [{ name: "guard.0", text: "ok a\n\nSECS=1\nRC=0\nEND\n" }, { name: "guard.3", text: "ok d\n\nSECS=1\nRC=0\nEND\n" }]);
+record("a failed build's red logs are read beside the logs of its green nodes, in shard order",
+	"ok a\n\nFAIL one: broke\n\nboom\n\nFAIL guard shard 2/4: exit 139 with no named failure\nok d\n\n|139",
+	greenBeside == null ? "no verdict" : `${greenBeside.text}|${greenBeside.rc}`);
 
 const limits = [["12", "", "8", "010", "30"], ["12"], ["3", "4"], ["12", "4", "0"], ["12", "many"], ["12", "-2"]];
 const limitsBySh = shFunctions(["die", "say", "cap_jobs"], limits.map((l: string[]): string => `(cap_jobs ${l.map((a: string): string => `'${a}'`).join(" ")}) 2>&1; echo "rc $?"`).join("; "));

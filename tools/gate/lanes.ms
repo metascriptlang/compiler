@@ -88,7 +88,6 @@ export function toolsNodes(changed: string[], isFile: (path: string) => boolean)
 export interface LaneRun {
 	subject: string;
 	limitSecs: number;
-	run: string;
 	par: number;
 	guardShards: number;
 	hcrShards: number;
@@ -121,7 +120,7 @@ export function testMode(release: boolean): string {
 }
 
 export function graphArgs(lane: string, nodes: string, r: LaneRun): string[] {
-	return ["build", "--colors=off", `-Dlanes=${nodes}`, `-Dsubject=${r.subject}`, `-DlaneLimit=${r.limitSecs}`, `-DlaneRun=${r.run}`, `-DtestMode=${testMode(r.release)}`].concat(laneOptions(lane, r)).concat(["lanes"]);
+	return ["build", "--colors=off", `-Dlanes=${nodes}`, `-Dsubject=${r.subject}`, `-DlaneLimit=${r.limitSecs}`, `-DtestMode=${testMode(r.release)}`].concat(laneOptions(lane, r)).concat(["lanes"]);
 }
 
 export function builtDirectory(output: string): string | null {
@@ -233,15 +232,15 @@ test "a changed tool selects its checks, and the gate's own modules run the gate
 }
 
 test "a lane's build names its nodes, the candidate, its limit and what the lane asks for" {
-	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, run: "7.1", par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "a,b", release: false, solanaReplays: false, hcrIcOracle: true };
-	assert graphArgs("corpus", "corpus", r).join(" ") == "build --colors=off -Dlanes=corpus -Dsubject=/c/msc -DlaneLimit=5400 -DlaneRun=7.1 -DtestMode=release -DcorpusRaiser=1 -DcorpusOnly=a,b lanes";
+	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "a,b", release: false, solanaReplays: false, hcrIcOracle: true };
+	assert graphArgs("corpus", "corpus", r).join(" ") == "build --colors=off -Dlanes=corpus -Dsubject=/c/msc -DlaneLimit=5400 -DtestMode=release -DcorpusRaiser=1 -DcorpusOnly=a,b lanes";
 	assert laneOptions("san", r).join(" ") == "-DcorpusOnly=a,b" && laneOptions("guard", r).join(" ") == "-DguardShards=4" && laneOptions("hcr", r).join(" ") == "-DhcrShards=2";
 	assert laneOptions("hcr", { ...r, hcrIcOracle: false }).join(" ") == "-DhcrShards=2 -DhcrIcOracle=0";
 	assert hcrWantsIcOracle(true, []) && hcrWantsIcOracle(false, ["src/compiler/transam/query.ms"]) && hcrWantsIcOracle(false, ["src/compiler/cache.ms"])
 		&& !hcrWantsIcOracle(false, ["std/fs/index.ms", "src/compiler/cacheKey.ms", "src/test/hcr/run.ms"]);
 	assert laneOptions("solana", r).join(" ") == "-DsolanaReplays=0" && laneOptions("crypto", r).length == 0 && laneOptions("build", r).join(" ") == "-DcandidateLto=1";
 	assert laneOptions("tests.cSlow1", r).join(" ") == "-DtestShards=3 --summary=all" && laneOptions("suite", r).join(" ") == "--summary=all" && laneOptions("lsp", r).length == 0;
-	assert graphArgs("suite", "suite", { ...r, release: true }).join(" ") == "build --colors=off -Dlanes=suite -Dsubject=/c/msc -DlaneLimit=5400 -DlaneRun=7.1 -DtestMode=debug --summary=all lanes";
+	assert graphArgs("suite", "suite", { ...r, release: true }).join(" ") == "build --colors=off -Dlanes=suite -Dsubject=/c/msc -DlaneLimit=5400 -DtestMode=debug --summary=all lanes";
 }
 
 test "the directory a build names last is the one read" {

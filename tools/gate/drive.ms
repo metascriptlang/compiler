@@ -93,12 +93,24 @@ export function failedLaneLogs(output: string): NodeLog[] {
 	return found;
 }
 
-// The reading of a failed build of `lane`, from the logs of its failed nodes; null when they hold no red verdict of the lane
-export function failedBuildLog(lane: string, output: string): LaneLog | null {
-	const failed = failedLaneLogs(output);
+// The lane nodes a build's summary (`--summary=all`) shows in one of the states, in its order
+export function laneNodesIn(output: string, states: string[]): string[] {
+	const found: string[] = [];
+	for (const line of output.split("\n")) {
+		const at = line.indexOf("- lane ");
+		if (at < 0) continue;
+		const words = line.substring(at + "- lane ".length).split(" ");
+		if (words.length > 1 && states.includes(words[1])) found.push(words[0]);
+	}
+	return found;
+}
+
+// The reading of a failed build of `lane`: the logs of its failed nodes beside `green`, the logs of the nodes that passed,
+// which a second build of those makes readable; null when they hold no red verdict of the lane
+export function failedBuildLog(lane: string, output: string, green: NodeLog[]): LaneLog | null {
 	const files = new Map<string, string>();
 	const names: string[] = [];
-	for (const f of failed) {
+	for (const f of green.concat(failedLaneLogs(output))) {
 		files.set(`${f.name}.log`, f.text);
 		names.push(`${f.name}.log`);
 	}
@@ -519,17 +531,41 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		let tiersKept: string[] | null = null;
 		let testsHead = "";
 		const laneRun = (only: string): LaneRun => ({
-			subject: cand, limitSecs: laneLimit, run: "", par: slots, guardShards: setting("GATE_GUARD_SHARDS", slots), hcrShards: setting("GATE_HCR_SHARDS", slots),
+			subject: cand, limitSecs: laneLimit, par: slots, guardShards: setting("GATE_GUARD_SHARDS", slots), hcrShards: setting("GATE_HCR_SHARDS", slots),
 			testShards: setting("GATE_TEST_SHARDS", 3), raiser: choice.raiser, only, release: asked.release, solanaReplays: solanaWantsReplays(asked.release, solanaPaths),
 			hcrIcOracle: hcrWantsIcOracle(asked.release, hcrPaths),
 		});
-		const graphJob = (name: string, node: string, nodes: string, only: string): Job =>
-			({ name, program: builder, args: graphArgs(node, nodes, laneRun(only)).filter((arg: string): boolean => !arg.startsWith("-DlaneRun=")), cwd: top, environment: variables, limitSecs: laneLimit });
+		const buildArgs = (node: string, nodes: string, only: string): string[] => {
+			const args = graphArgs(node, nodes, laneRun(only));
+			if (!args.includes("--summary=all")) args.splice(args.length - 1, 0, "--summary=all");
+			return args;
+		};
+		const onlyOf = new Map<string, string>();
+		const graphJob = (name: string, node: string, nodes: string, only: string): Job => {
+			onlyOf.set(node, only);
+			return { name, program: builder, args: buildArgs(node, nodes, only), cwd: top, environment: variables, limitSecs: laneLimit };
+		};
+		const greenLogs = (node: string, first: Ended): { logs: NodeLog[]; note: string } => {
+			const green = laneNodesIn(first.output, ["success", "reused"]);
+			if (green.length == 0) return { logs: [], note: "" };
+			const again = call(builder, buildArgs(node, green.join(","), onlyOf.get(node) ?? ""), top);
+			const dir = builtDirectory(again.text);
+			if (again.code != 0 || dir == null || !isDir(dir)) return { logs: [], note: `graph: the second build of the green nodes of lane ${node} failed: ${tail(again.text, 3).trim()}\n` };
+			const logs: NodeLog[] = [];
+			const names = readDirNames(dir);
+			for (const name of names.ok ? names.value : []) if (name.endsWith(".log")) logs.push({ name: name.substring(0, name.length - 4), text: read(`${dir}/${name}`) ?? "" });
+			const ran = laneNodesIn(again.text, ["success"]);
+			return { logs, note: ran.length == 0 ? "" : `graph: the second build of lane ${node} ran ${ran.join(", ")} again: stored by no earlier build\n` };
+		};
 		const outcome = (node: string, e: Ended): LaneLog => {
 			if (e.code == TIMED_OUT) return { text: tail(e.output, 40), rc: 124 };
 			if (e.code != 0) {
-				const red = failedBuildLog(node, e.output);
-				if (red != null) return red;
+				const seen = failedBuildLog(node, e.output, []);
+				if (seen != null) {
+					const green = greenLogs(node, e);
+					const red = failedBuildLog(node, e.output, green.logs);
+					if (red != null) return { text: `${red.text}${green.note}`, rc: red.rc };
+				}
 				return { text: `${tail(e.output, 40)}graph: the build of lane ${node} failed\n`, rc: 1 };
 			}
 			const dir = builtDirectory(e.output);
