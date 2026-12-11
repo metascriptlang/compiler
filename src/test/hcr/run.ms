@@ -1993,6 +1993,31 @@ function companionC(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function coreArchive(): void {
+	const tag = "hcrCoreArchive";
+	const dir = freshDir(`${TMP}/coreArchive`);
+	for (const sub of ["app", "lib"]) ensureDir(`${dir}/${sub}`);
+	for (const f of ["app/generic.ms", "app/direct.ms", "lib/lib.ms", "lib/cl.h", "lib/bump.c", "lib/width.c", "lib/height.c"]) {
+		copy(`${FIXTURES}/coreArchive/${f}`, `${dir}/${f}`);
+	}
+	const lib = `${dir}/lib`;
+	const pic = platform == "windows" ? [] as string[] : ["-fPIC"];
+	for (const member of ["bump", "width", "height"]) {
+		mustBuild(tag, lib, ["cc"].concat(pic).concat(["-c", `${member}.c`, "-o", `${member}.o`]), `msc cc could not compile the archive member ${member}.c`);
+	}
+	mustBuild(tag, lib, ["ar", "rcs", "libcl.a", "bump.o", "width.o", "height.o"], "msc ar could not make the archive");
+	const want = new Map<string, string>([["generic", "HCR-ARCHIVE generic 42 1"], ["direct", "HCR-ARCHIVE direct 105 1 2"]]);
+	for (const [entry, line] of want) {
+		const ran = msc(`${dir}/app`, ["run", "--hcr", `${entry}.ms`]);
+		const seen = lines(both(ran)).filter((l: string): boolean => l.startsWith("HCR-ARCHIVE "));
+		if (!succeeded(ran) || seen.join("\n") != line) {
+			console.log(both(ran));
+			failWith(tag, `the ${entry} image calling a member of a core module's @link archive that core does not call did not link, or did not share core's copy of the member core calls`);
+		}
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function keptCExport(fixture: string, tag: string): void {
 	const dir = freshDir(`${TMP}/${fixture}`);
 	for (const sub of ["app", "box"]) ensureDir(`${dir}/${sub}`);
@@ -2991,6 +3016,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrCoreConstant", run: coreConstant },
 	{ name: "hcrCoreNative", run: coreNative },
 	{ name: "hcrCompanionC", run: companionC },
+	{ name: "hcrCoreArchive", run: coreArchive },
 	{ name: "hcrKeptCExport", run: (): void => { keptCExport("keptCExport", "hcrKeptCExport"); } },
 	{ name: "hcrKeptHeaderExport", run: (): void => { keptCExport("keptHeaderExport", "hcrKeptHeaderExport"); } },
 	{ name: "hcrGlobalCell", run: globalCell },
