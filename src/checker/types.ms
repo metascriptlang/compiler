@@ -1121,9 +1121,10 @@ interface DuVariantRegistry {
 	items: Type[];
 	held: HashSet<Type>;
 	marks: Type[];
+	resetMarks: int32;
 }
 function emptyDuVariantRegistry(): DuVariantRegistry {
-	return { items: [], held: new HashSet<Type>(), marks: [] };
+	return { items: [], held: new HashSet<Type>(), marks: [], resetMarks: 0 };
 }
 let _duVariantRegistry: DuVariantRegistry = emptyDuVariantRegistry();
 function duRegAdd(reg: DuVariantRegistry, v: Type): boolean {
@@ -1140,6 +1141,7 @@ export function resetDuVariantRegistry(): void {
 	_duVariantRegistry = emptyDuVariantRegistry();
 	_hold.builtinBases.clear();
 	registerBuiltinBaseVariants();
+	_duVariantRegistry.resetMarks = _duVariantRegistry.marks.length;
 }
 
 function registerBuiltinBaseVariants(): void {
@@ -1164,6 +1166,10 @@ export function withDuVariantsApart<T>(build: () => T): T {
 
 export function duVariantMark(): int32 {
 	return _duVariantRegistry.marks.length;
+}
+
+export function duVariantsSinceReset(): int32 {
+	return _duVariantRegistry.marks.length - _duVariantRegistry.resetMarks;
 }
 
 export function duVariantsFrom(mark: int32): Type[] {
