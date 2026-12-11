@@ -11,6 +11,13 @@ Compiles the placed AST into Raiser bytecode: `parse → check → transform →
 | `rgen.ms` | `generateRaiser`, `generateRaiserProject`, class compilation, tests |
 | `eval.ms` | full-pipeline evaluation and its tests |
 | `valueCopy.ms` | static `Type` → flat `RaiserCopyPlan`, `CopyValue` emission |
+| `layout.ms` | `VmLayout` of a type and a class cell, built once per type |
+| `packedValues.ms` / `packedCalls.ms` | packed struct and `Maybe` values in frame blocks and cells; calls that pass and return them packed |
+| `drcLower.ms` / `drcRows.ms` | the analyzer's ownership calls compiled to VM operations; the runtime-routine rows they key on |
+| `lentFirst.ms` | the first parameter of a `Borrow`-returning routine passed as its place |
+| `nativeBridge.ms` | the native routines a program demands and their bridge signatures |
+| `exportLink.ms` | links an `extern` to the export of another module that defines it |
+| `chunks.ms` | one chunk per module and the linker that builds a `RaiserModule` from them |
 
 ## Rules
 

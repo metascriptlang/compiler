@@ -1,40 +1,23 @@
 // Raiser VM — Host function table: the std bridges every Raiser run gets, compile-time or loaded
 //
 // Registers wrappers for the std/* native externs Raiser can call from
-// bytecode via the `CallHost` opcode. Each wrapper unboxes RaiserValue
-// arguments, calls the underlying MS-level std function (which dispatches
-// to a host shim during bootstrap, or to a C native after self-host), and
-// boxes the return.
-//
-// Most bridges return SCALAR types only (string / int / float / bool-as-int).
-// Result<T,E>, arrays, and objects are constructed inside Raiser bytecode by
-// the calling MS code (via NewObject/StoreField opcodes after Phase 3 lowers
-// `Result.ok(x)` to `{ok: true, value: x}`), so those bridges never need heap
-// access. The one exception is the Node child accessors (msNodeChildCount/At),
-// which dereference Object/Array handles through the active-VM heaps that
-// vmHandleCallHost publishes via setActiveHostHeaps.
+// bytecode via the `CallHost` opcode. A `registerHostFn` bridge unboxes its
+// RaiserValue arguments, boxes its return, and reaches objects, arrays and bytes
+// through the heaps vmHandleCallHost publishes via setActiveHostHeaps. A
+// `registerInPlaceHostFn` bridge reads and writes only the VM it is handed
+// (`hostArg*` / `hostReturn*`); nothing is published for it.
 //
 // For natives that use the errno-poll pattern (`msFsReadFile` + `msFsLastErrno`),
 // the bridge stores last-error in a module-level slot that the matching getter
 // bridge returns. Mirrors the C runtime contract exactly.
 //
 // Naming: registry key matches the C extern name (`msFsExists`, etc.) — that
-// is what `Symbol.nativeName` carries through to codegen in Phase 4. The
+// is what `Symbol.nativeName` carries through to codegen. The
 // bridge itself can call any equivalent MS-level wrapper available in the
 // current host.
 //
-// === TODO: Auto-scanner ===
-// This file is currently hand-maintained — each new `extern function msXxx(...)`
-// in std/* must be paired with a `_bridgeMsXxx` here. A small compiler-build
-// tool (~1 day of work) would:
-//   1. Walk the symbol table after the std/* check pass.
-//   2. Filter symbols with `nativeName != ""` (extern decls).
-//   3. Derive a bridge signature from the MS type (e.g. `(string) → string`).
-//   4. Generate the bridge source + the `registerHostFn` call.
-//   5. Emit into a generated file (e.g. `_generated/hostTable.gen.ms`).
-// Until then, additions need 2 lines per native: one bridge function + one
-// `registerHostFn` line. The cost is bounded — ~20 bridges cover the fs +
-// process surface that @comptime actually uses today.
+// The table is hand-maintained: a new `extern function msXxx(...)` in std/* that
+// Raiser must call needs its bridge function and its registration here.
 
 import {
 	RaiserValue, RaiserValueKind, RaiserObjectHeap, RaiserArrayHeap, raiserNil,
