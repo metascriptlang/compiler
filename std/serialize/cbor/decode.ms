@@ -25,6 +25,7 @@ import { _cborEnumOrd, getDynamicField, asString, asBoolean, asNumber, asInt64,
 	cborToInt8Array, cborToInt16Array, cborToInt32Array, cborToInt64Array,
 	cborToUint8Array, cborToUint16Array, cborToUint32Array } from "./accessors";
 import { CborKind, CborValue } from "./types";
+import { cborNull } from "./builder";
 
 export function _cborToEnumArray<T>(cv: CborValue, witness: T | null, ords: int32[], names: string[]): T[] {
 	const out: T[] = [];
@@ -41,6 +42,11 @@ export function _cborToBitSet<E>(cv: CborValue, witness: E | null, ords: int32[]
 	let out = 0 as BitSet<E>;
 	for (const m of _cborToEnumArray(cv, witness, ords, names)) out = out.incl(m);
 	return out;
+}
+
+export function _cborSizedElem<T>(cv: CborValue, witness: T | null, n: int32, i: int32): T {
+	const item = cv != null && cv.kind == CborKind.Array && cv.items.length == n ? cv.items[i] : cborNull();
+	return cborValueToStruct(item, witness);
 }
 
 export function _cborToIntArray<T>(cv: CborValue, witness: T | null): T[] {
@@ -231,7 +237,7 @@ export macro cborValueToStruct(cv: Node, witness: Node): Node {
 
 	// An array or atomic target is one read of `cv` itself: the array helpers
 	// (`_cborToStructArray<T>`, `_cborToVecOfValues<T>`) re-enter here per element.
-	const rootValue: boolean = tt.kind == NodeKind.TypeArray || bitSetMember(tt) != null || (tt.kind == NodeKind.Identifier && !namesStruct(tt));
+	const rootValue: boolean = tt.kind == NodeKind.TypeArray || tt.kind == NodeKind.EnumDecl || bitSetMember(tt) != null || (tt.kind == NodeKind.Identifier && !namesStruct(tt));
 	if (!rootValue && tt.kind != NodeKind.TypeObject) {
 		error("cborValueToStruct: target type must be a struct/interface; atomic types not supported", witness);
 	}
@@ -343,6 +349,22 @@ export macro cborValueToStruct(cv: Node, witness: Node): Node {
 				callee: bindSym("getDynamicField"),
 				arguments: [cv, { kind: NodeKind.StringLiteral, line: cv.line, column: cv.column, value: fname }],
 			};
+			if (arrCore.typExprSize >= 0) {
+				const items: Node[] = [];
+				for (let si = 0; si < arrCore.typExprSize; si = si + 1) {
+					items.push({
+						kind: NodeKind.CallExpr, line: cv.line, column: cv.column,
+						callee: bindSym("_cborSizedElem"),
+						arguments: [getCall, { kind: NodeKind.NullLiteral, line: cv.line, column: cv.column, nullPlaceholder: true },
+							{ kind: NodeKind.NumberLiteral, line: cv.line, column: cv.column, value: arrCore.typExprSize as int64, isFloat: false, intVal: arrCore.typExprSize as int64, outOfRangeText: "", isBitPattern: false },
+							{ kind: NodeKind.NumberLiteral, line: cv.line, column: cv.column, value: si as int64, isFloat: false, intVal: si as int64, outOfRangeText: "", isBitPattern: false }],
+					});
+				}
+				keyNodes.push(fname);
+				valueNodes.push({ kind: NodeKind.ArrayLiteral, line: cv.line, column: cv.column, elements: items });
+				i = i + 1;
+				continue;
+			}
 			if (elemType.kind == NodeKind.EnumDecl) {
 				if (toVec) error("cborValueToStruct: field '" + fname + "' is a Vec of the enum " + elemType.enumName + "; declare it " + elemType.enumName + "[]", witness);
 				const ords: Node[] = [];
@@ -498,7 +520,7 @@ export macro cborValueToStruct(cv: Node, witness: Node): Node {
 					kind: NodeKind.CallExpr, line: cv.line, column: cv.column,
 					callee: bindSym("_cborEnumOrd"),
 					arguments: [
-						{ kind: NodeKind.CallExpr, line: cv.line, column: cv.column, callee: bindSym("getDynamicField"), arguments: [cv, { kind: NodeKind.StringLiteral, line: cv.line, column: cv.column, value: fname }] },
+						rootValue ? cv : { kind: NodeKind.CallExpr, line: cv.line, column: cv.column, callee: bindSym("getDynamicField"), arguments: [cv, { kind: NodeKind.StringLiteral, line: cv.line, column: cv.column, value: fname }] },
 						{ kind: NodeKind.ArrayLiteral, line: cv.line, column: cv.column, elements: ords },
 						{ kind: NodeKind.ArrayLiteral, line: cv.line, column: cv.column, elements: names },
 					],
