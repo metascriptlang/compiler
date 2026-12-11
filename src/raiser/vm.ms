@@ -4315,6 +4315,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 			}
 			case RaiserOpcode.RcDec: {
 				const ia = ((word >> 8) & 65535) as int32;
+				if (slots[fb + ia] == 0) break;
 				const cyclic = ((word >> 24) & 65535) == 1;
 				if (!cyclic && vm.sched.futures.counts.dead.length == 0) {
 					const held = slots[fb + ia];
