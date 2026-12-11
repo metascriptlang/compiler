@@ -55,8 +55,8 @@ export function validateCacheDirectory(value: string): Result<void, string> {
 	return Result.ok(null);
 }
 
-// `defines: { name: value }` — the project's `-d:` switches, as Nim's project config files carry
-// `define:` (read before the command line, which overrides them).
+// `defines: { name: value }` — the project's `-d:` switches (NIM-REF CT-42), read before the
+// command line, which overrides them.
 export interface DefinesSection {
 	keys: string[];
 	values: string[];

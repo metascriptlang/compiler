@@ -1767,7 +1767,7 @@ function bakeTypeIntrinsics(node: Node, ctx: CheckerContext, macroSym: Symbol, m
 	if (node == null) return node;
 	if (node.kind == NodeKind.CallExpr) {
 		const cd = node.data as CallExprData;
-		// bindSym("name") — Nim semBindSym model: resolve the name in the macro's
+		// bindSym("name") (NIM-REF CT-20): resolve the name in the macro's
 		// DECLARING module scope at bake time, register the real Symbol, and
 		// splice a host call that builds the bound Identifier from its handle, so
 		// the macro body reads the same resolvedSym the computed form returns.

@@ -488,8 +488,8 @@ static inline void* msUnownedGiveRo(void* p) {
 	__msRoEdgeP != NULL && !msIsImmortal(__msRoEdgeP) && msDecrefCyclicEdge(owner, __msRoEdgeP); \
 })
 
-/* --- Cyclic ref =copy: incref new, assign, decref old AFTER assign (Nim attachedAsgn
- * isCyclic order — old's destroy may collect; dest must already hold the new value) --- */
+/* --- Cyclic ref =copy: incref new, assign, decref old AFTER assign (the reference's
+ * cyclic =copy order — old's destroy may collect; dest must already hold the new value) --- */
 #define msRefCopyCyclic(d, s) do { \
 	void* __rcold = (void*)(d); \
 	msIncrefCyclic(s); \

@@ -1,16 +1,16 @@
-// Conditional-symbol table — port of Nim `condsyms.nim` (defineSymbol / undefSymbol /
-// initDefines / definedSymbolNames) plus the tiered lookup of `options.nim:634 isDefined`.
+// Conditional-symbol table — a port of the reference's (NIM-REF CK-114, CT-42): defineSymbol /
+// undefSymbol / initDefines / definedSymbolNames plus a tiered isDefined lookup.
 //
-// A define is a name → string value; a valueless define stores "true"
-// (condsyms.nim:18 uses the same default). Primitive facts (backend, OS, gc, build
+// A define is a name → string value; a valueless define stores "true", the
+// reference's default. Primitive facts (backend, OS, gc, build
 // mode, user -d flags) live in the table; derived answers (posix/unix/bsd families)
-// are COMPUTED at lookup, never stored — mirroring Nim, where conf.target answers
+// are COMPUTED at lookup, never stored — as in the reference, where the target answers
 // for the exact OS/CPU name and the alias set is a `case` in isDefined.
 //
-// Deliberate deviation from Nim, one axis only: Nim's table is style-INsensitive
-// because the Nim language is. MetaScript identifiers are case-sensitive, so define
+// Deliberate deviation, one axis only: the reference's table is style-INsensitive
+// because its language is. MetaScript identifiers are case-sensitive, so define
 // names are too — the rule is "defines follow the language's identifier rules",
-// which is what Nim is expressing. Haxe's dash rule is adopted verbatim: a `-d:a-b`
+// which is what the reference is expressing. Haxe's dash rule is adopted verbatim: a `-d:a-b`
 // key reaches the source as `a_b`, since `a-b` lexes as subtraction.
 
 export interface DefineTable {
@@ -54,7 +54,7 @@ export function hasSymbol(t: DefineTable, name: string): boolean {
 }
 
 // Raw value of a define ("" when absent). The `{.strdefine.}`-style typed read
-// (semfold.nim:526 foldDefine) converts at the READ site; the table stays strings.
+// converts at the READ site; the table stays strings.
 export function definedValue(t: DefineTable, name: string): string {
 	const v = t.symbols.get(normalizeDefineName(name));
 	return v != null ? v : "";
@@ -74,9 +74,9 @@ export function cpuPointerBytes(cpu: string): int32 {
 	return 0;
 }
 
-// Tiered lookup, shape of options.nim:634-684: stored symbols first, then the
+// Tiered lookup, the reference's shape: stored symbols first, then the
 // computed OS-family aliases. An unknown symbol is FALSE, never an error
-// (options.nim:684) — the open-world price both Nim and Haxe accept, answered by
+// — the open-world price both the reference and Haxe accept, answered by
 // `msc --help-defines` rather than by a diagnostic.
 export function isDefined(t: DefineTable, name: string): boolean {
 	const key = normalizeDefineName(name);
@@ -94,8 +94,8 @@ export function isDefined(t: DefineTable, name: string): boolean {
 	};
 }
 
-// Nim seeds initDefines BEFORE the command line is processed so a -d: switch wins
-// (condsyms.nim:34 then commands.nim:703). MetaScript parses argv in one pass, so
+// The reference seeds initDefines BEFORE the command line is processed so a -d: switch
+// wins. MetaScript parses argv in one pass, so
 // the seeding runs after it and skips any name the user already set — same
 // precedence, reached from the other side.
 export function initDefines(t: DefineTable, backendName: string, targetOs: string, cpu: string, gcMode: string, mode: number): void {
@@ -123,7 +123,7 @@ function seed(t: DefineTable, name: string, value: string): void {
 }
 
 // The directory of the project's build.ms, so compile-time code finds a project file from any working
-// directory (Nim macros.getProjectPath).
+// directory (NIM-REF CT-42).
 export function seedProjectDir(t: DefineTable, dir: string): void {
 	seed(t, "projectDir", dir);
 }
@@ -140,8 +140,7 @@ export function isOptionDefine(t: DefineTable, name: string): boolean {
 }
 
 // A project config's defines (build.ms `defines`) go in under the command line: a name `-d:` already
-// set keeps its command-line value (commands.nim processes the command line after the config files,
-// cmdlinehelper.nim:67-84). Returns the first name msc reserves, "" when every name went in.
+// set keeps its command-line value (NIM-REF CT-42). Returns the first name msc reserves, "" when every name went in.
 export function applyConfigDefines(t: DefineTable, keys: string[], values: string[]): string {
 	for (const k of keys) { if (isOptionDefine(t, k)) return k; }
 	for (let i = 0; i < keys.length && i < values.length; i += 1) {
@@ -150,8 +149,8 @@ export function applyConfigDefines(t: DefineTable, keys: string[], values: strin
 	return "";
 }
 
-// `-d:name` / `-d:name=value` / `--define:...` — commands.nim:703-711 splits on
-// {':', '='} and stores the remainder verbatim; a bare flag defaults to "true".
+// `-d:name` / `-d:name=value` / `--define:...` — split on {':', '='}, as the
+// reference does, and stores the remainder verbatim; a bare flag defaults to "true".
 export function applyDefineSwitch(t: DefineTable, arg: string): void {
 	let body = arg;
 	if (body.startsWith("--define:")) { body = body.slice(9, body.length); }
@@ -167,7 +166,7 @@ export function applyDefineSwitch(t: DefineTable, arg: string): void {
 	}
 }
 
-// `msc --help-defines`, the listing both Nim (--help-defines) and Haxe
+// `msc --help-defines`, the listing both the reference (--help-defines) and Haxe
 // (--help-defines) ship in place of a typo diagnostic.
 export function formatDefines(t: DefineTable): string {
 	let out = "";

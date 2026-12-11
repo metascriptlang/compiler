@@ -1934,7 +1934,7 @@ function emitTypeInfoDisplay(g: CGen, facts: Readonly<CEmissionFacts>, info: Rea
 // Main entry point: returns C type name string for a MetaScript Type.
 // Emits type definitions to CGen sections as side effect.
 
-// Nim getTypeDescAux else-branch (ccgtypes.nim internalError): a sentinel kind
+// As in the reference's type-descriptor emitter, a sentinel kind
 // reaching codegen is a checker bug, never codegen leniency — see the
 // sentinel-kind map at unknownType (checker/types.ms). Population measured
 // empty 2026-08-06 (battery + Neon sweep + self-build) before this was armed.
@@ -2048,7 +2048,7 @@ export function getTypeDesc(g: CGen, t: Readonly<Type | null>): string {
 		},
 		TypeKind.Tuple => genTupleType(g, t),
 		TypeKind.Unknown => "void*",
-		// Sentinel kinds must never reach emission (Nim getTypeDescAux else-branch);
+		// Sentinel kinds must never reach emission (see gateFlaglessUnknown);
 		// Pending is unconstructible, Inferred must resolve or error in sem.
 		TypeKind.Pending => {
 			gateFlaglessUnknown(g, t);

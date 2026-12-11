@@ -172,14 +172,14 @@ function startsWhen(state: ParserState): boolean {
 // ===== Conditional Compilation =====
 // `when (flag) { … } else when (…) { … } else { … }`.
 //
-// Nim's semWhen (semexprs.nim:2705-2712) takes the first true branch and returns
+// The reference's `when` takes the first true branch and returns
 // immediately, so the other branches are never semantically checked. Flag
 // conditions resolve HERE, at parse, because collectTopLevel runs before any check
 // and would otherwise register declarations belonging to a dead branch — Haxe cuts
 // at the same place ("discarded while parsing … not type-checked").
 //
 // The winning branch's statements are returned for splicing into the enclosing
-// statement list: Nim splices an nkStmtList, never a scope-bearing block, so a
+// statement list: the reference splices a statement list, never a scope-bearing block, so a
 // `when` must not introduce a scope of its own.
 
 function isNumericStr(s: string): boolean {

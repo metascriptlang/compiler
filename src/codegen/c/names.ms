@@ -292,8 +292,7 @@ function encodeModulePath(modulePath: string): string {
 // Canonical composition used by every code path that needs a module-qualified
 // global identifier in C: procs append their overload ID to this, globals use
 // it as-is, future type-wrappers compose on top. Keeping the pattern in one
-// helper prevents drift across codegen sites (reference parity: Nim's
-// `fillBackendName` consolidates the same pattern behind one proc).
+// helper prevents drift across codegen sites.
 
 export function mangleQualified(name: string, moduleName: string): string {
 	return `${mangle(name)}__${moduleName}`;
@@ -307,10 +306,9 @@ export function mangleProcName(name: string, moduleName: string, id: number): st
 }
 
 // ===== Type Name Mangling (module-qualified identity) =====
-// Reference parity: Nim getTypeName — the C type name carries the declaring
-// symbol's identity (Nim appends sigHash; here the module qualifier, matching
-// the proc/global convention). extern/ImportC types keep the raw C name
-// (Nim sfImportc/sfExportc rule). An instance symbol's name already carries the
+// The C type name carries the declaring symbol's identity (NIM-REF CG-7; here
+// the module qualifier, matching the proc/global convention). extern/ImportC
+// types keep the raw C name. An instance symbol's name already carries the
 // generic's owner, and a type without a declaring symbol is named by the
 // compiler from its content, so both keep their spelling.
 

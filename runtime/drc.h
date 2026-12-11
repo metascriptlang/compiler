@@ -327,7 +327,7 @@ static inline void* msSlabAllocRaw(size_t totalSize) {
 }
 
 /* Safe slab primitive: zero-initialises the caller's requested range on both
- * cache hit and fresh alloc. This is the Nim nimNewObj contract — callers see
+ * cache hit and fresh alloc. This is the reference's new-object contract — callers see
  * zero-initialised memory (header + payload) regardless of whether the block
  * was recycled. Only `totalSize` bytes are zeroed (not the whole bucket): the
  * extra slack inside a bucket is never read by the caller. Fresh allocations
@@ -363,7 +363,7 @@ static inline void msFreeCell(msRefHeader* h) {
 /* ===== Allocation ===== */
 
 /* Allocate object with ref header. Returns pointer to user data (past header).
- * Safe default: header + payload are zero-initialised. Matches Nim nimNewObj. */
+ * Safe default: header + payload are zero-initialised. Matches the reference's new-object allocation. */
 static inline void* msAlloc(size_t size) {
 	size_t total = sizeof(msRefHeader) + size;
 	msRefHeader* h = (msRefHeader*)msSlabAlloc(total);   /* full zero */
@@ -376,7 +376,7 @@ static inline void* msAlloc(size_t size) {
 }
 
 /* Allocate with RTTI — for typed class instances (ORC-aware).
- * Safe default: header + payload are zero-initialised. Matches Nim nimNewObj. */
+ * Safe default: header + payload are zero-initialised. Matches the reference's new-object allocation. */
 static inline void* msAllocTyped(size_t size, const msTypeInfo* type) {
 	size_t total = sizeof(msRefHeader) + size;
 	msRefHeader* h = (msRefHeader*)msSlabAlloc(total);   /* full zero */

@@ -719,7 +719,7 @@ function setNodeArrays(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, h: i
 	wireSet(arrHeap, objHeap, h, name, raiserArray(outerHandle));
 }
 
-// bindSym (Nim semBindSym model): bake-time resolves a name in the macro's
+// bindSym (NIM-REF CT-20): bake-time resolves a name in the macro's
 // declaring module and registers the real Symbol here; the baked literal
 // carries the index as `symHandle` and valueToNode rebinds it on the way out.
 // A handle baked into a macro body outlives the compilation that baked it, so

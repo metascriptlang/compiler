@@ -727,8 +727,7 @@ function refOp(hook: string, xf: Node, yf: Node, empties: boolean, heldType: Typ
 		"trace" => {
 			// Arc<T> is acyclic by construction — its atomic rc is the sole owner accountant,
 			// so it must never be traced into the cycle collector (a non-atomic flag mutation
-			// there would race the atomic count). Acyclic pointees are skipped per the
-			// reference attachedTrace gate (liftdestructors.nim:782-791).
+			// there would race the atomic count). Acyclic pointees are skipped (NIM-REF AN-20).
 			if (!atomic && isCyclic) {
 				buf.items.push(makeExprStmt(makeCall(runtimeRef("msOrcTraceRef" + flavor, loc), [makeHiddenAddr(xf, loc), yf], loc), loc));
 			}
@@ -1339,8 +1338,8 @@ function hasUserDefinedHook(type: Type, hook: string, lctx: LiftCtx): boolean {
 	return getUserDefinedHookSym(type, attachedOpOf(hook), lctx) != null;
 }
 
-// Reference parity: declaring any lifecycle hook makes the type need lifecycle
-// management (Nim sets tfHasAsgn in bindTypeHook). A handle-only type (e.g. a
+// Declaring any lifecycle hook makes the type need lifecycle management, as in
+// the reference. A handle-only type (e.g. a
 // uint32 GPU buffer) has no RC fields, so typeNeedsHooks alone would skip it —
 // the user hook would then never be wired into <T>Destroy.
 function hasAnyUserHook(t: Type, lctx: LiftCtx): boolean {
@@ -1419,7 +1418,7 @@ function callBaseHook(owner: Type, hook: string, s1: Symbol, s2: Symbol, lctx: L
 // Emit `dest._tag = src._tag` (variant discriminator copy). Used by sink and
 // every non-unary hook that needs to mirror the source's active-variant tag.
 // Value use of a Var<T> hook param — the deref the caller suppressed by
-// keeping the ident raw (Reference liftdestructors.nim:1340 `newDeref`).
+// keeping the ident raw (NIM-REF CK-78).
 function hookParamDeref(sym: Symbol, loc: SourceLocation): Node {
 	return makeHiddenDeref(makeIdentResolved(sym, loc), loc);
 }
@@ -1448,7 +1447,7 @@ function generateUnionArms(hook: string, typeName: string, objType: Type, s1: Sy
 		return;
 	}
 
-	// reference parity: =copy for case objects (liftdestructors.nim fillBodyObjT) —
+	// =copy for case objects (NIM-REF AN-19) —
 	// blob = dest (snapshot old branch), wasMoved(dest) (whole-object zero: field copies
 	// release old dest bits, which are foreign-variant garbage on unswitched memory),
 	// copy tag + fields, destroy blob LAST (destroy-first frees src reachable through
@@ -1946,7 +1945,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 		const base = hookBaseOf(objType, subject);
 		if (base != null) ensureClassHooks(base, lctx, loc);
 
-		// Param accessors (Reference liftdestructors.nim:1340): deref at the
+		// Param accessors (NIM-REF CK-78): deref at the
 		// use site — Ref unwraps to Struct, Var<T> unwraps the T*. The trace
 		// callback stays raw (a plain pointer, not a value).
 		const x1 = hookParamDeref(s1, loc);
@@ -2236,7 +2235,7 @@ function ensureHooksOf(typeName: string, objType: Type, refType: Type, orig: Typ
 		return;
 	}
 
-	// Exception (Nim parity, `produceSym` in liftdestructors.nim:1180): plain
+	// Exception, as in the reference: plain
 	// value-type Struct still emits empty-body hooks so container iteration
 	// (e.g. `HashSet__numberDestroy` calling `HashSetEntry__numberDestroy` per
 	// element) links — macOS native `ld -dead_strip` hides the missing symbol

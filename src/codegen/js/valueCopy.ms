@@ -2,8 +2,8 @@
 //
 // The native pipeline gets copy semantics from analyzer-generated hooks; the JS
 // pipeline skips that layer (it is DRC-bound), so the copy decision is remade
-// here per emission site from the static type, the same way Nim's jsgen decides
-// in genAsgn/genObjConstr. Vec and T[] are both plain JS arrays at runtime, so
+// here per emission site from the static type, the same way the reference's JS
+// backend decides at assignment and object construction. Vec and T[] are both plain JS arrays at runtime, so
 // a generic structural clone cannot exist — the walker must be per-type.
 
 import { Node, NodeKind, NodeFlag, Type, TypeKind, TypeFlag } from "../../ast/node";
