@@ -2,7 +2,7 @@ import {
 	Node, NodeKind, Symbol, SymbolKind, FlowNode, FlowFlag, FlowList,
 	IdentifierData, BinaryExprData, MoveExprData, OutExprData, CallExprData, NewExprData,
 	HiddenDerefData, HiddenStdConvData, ArrayLiteralData, ObjectLiteralData, SpreadExprData,
-	UpdateExprData, Type, TypeKind, BlockStmtData, ProgramData,
+	UpdateExprData, TypeKind, BlockStmtData, ProgramData,
 	FunctionDeclData, MethodDeclData, ConstructorDeclData, ArrowFunctionData, FunctionExprData, MemberExprData, ArrayAccessData, TestDeclData,
 } from "../ast/node";
 import { forEachChild } from "../ast/visitor";

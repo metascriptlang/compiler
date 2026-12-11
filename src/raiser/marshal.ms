@@ -20,7 +20,7 @@ import {
 	RaiserArrayHeap, RaiserObjectHeap, createArrayHeap, createStructHeap, copyGraph,
 	heapAllocObject, heapObjectSetField, heapObjectGetField,
 	heapAllocArray, heapArrayPush, heapArrayLen, heapArrayGet, heapArrayRc,
-	heapAllocString, heapStringText, heapAllocBigInt, heapBigIntText, handleIndex, handleHeapKind, handleKind, RaiserHeapKind, stringHandleRc, rcDecrefHandle, heapStringHandles,
+	heapAllocString, heapStringText, heapAllocBigInt, heapBigIntText, handleIndex, handleKind, heapStringHandles,
 	rcIncref, rcCountOf, OWNED_BY_RECEIVER_RC,
 } from "./value";
 import { activeHostArrayHeap, setActiveHostHeaps } from "./hostRegistry";

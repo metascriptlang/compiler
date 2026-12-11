@@ -1023,12 +1023,6 @@ export function sgCollectDiagnostics(ctx: CheckerContext): SgDiagnostic[] {
 
 // ===== Completion Helpers =====
 
-export function sgIsIdentChar(ch: string): boolean {
-	if (ch.byteLength == 0) return false;
-	const c = ch.byteAt(0);
-	return sgIsIdentByte(c);
-}
-
 export function sgIsIdentByte(c: int32): boolean {
 	if (c == "_".code) return true;
 	if (c >= "a".code && c <= "z".code) return true;
@@ -1044,12 +1038,6 @@ export function sgGetLineOffset(source: string, line: int32): int32 {
 // Extract full line text for a 1-based line number.
 function sgGetLineText(source: string, line: int32): string {
 	return lineText(source, line);
-}
-
-function sgStartsWith(s: string, prefix: string): boolean {
-	if (prefix.length == 0) return true;
-	if (prefix.length > s.length) return false;
-	return s.slice(0, prefix.length) == prefix;
 }
 
 function sgIsTypeKind(kind: SymbolKind): boolean {
@@ -1172,28 +1160,6 @@ export function findNodeAtPosition(root: Node, line: int32, col: int32): Node | 
 		}
 	});
 	return best;
-}
-
-// Find a MemberExpr with empty property on the given line where cursor >= dot column.
-// Targeted search for incomplete dot access: `config.|`
-function findIncompleteMemberExpr(root: Node, line: int32, col: int32): Node | null {
-	if (root == null) return null;
-	if (root.kind == NodeKind.MemberExpr) {
-		const d = root.data as MemberExprData;
-		if (d.property == "" && root.location.line == line && root.location.column <= col) {
-			return root;
-		}
-	}
-	let found: Node | null = null;
-	forEachChild(root, (child: Node): void => {
-		if (found == null) {
-			const r = findIncompleteMemberExpr(child, line, col);
-			if (r != null) {
-				found = r;
-			}
-		}
-	});
-	return found;
 }
 
 // Find the innermost ObjectLiteral node containing the cursor position.
@@ -1806,15 +1772,6 @@ function sgFindPattern(text: string, pattern: string): int32 {
 		i = i + 1;
 	}
 	return -1;
-}
-
-// Get existing field keys from the ObjectLiteral node at cursor position.
-// Reads keys directly from ObjectLiteralData — no text scanning needed.
-function sgExistingFieldKeysAST(program: Node, line: int32, col: int32): string[] {
-	const objNode = findEnclosingObjectLiteral(program, line, col);
-	if (objNode == null) return [];
-	const d = objNode.data as ObjectLiteralData;
-	return d.keys;
 }
 
 // Complete object literal fields: given a struct type and nesting path,

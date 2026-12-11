@@ -4,16 +4,15 @@
 // Two-tier cache (forwTypeCache for forward decls, typeCache for full defs).
 // Topological emit with cycle detection via forward declarations.
 
-import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, emptyType, assignType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, substituteInstanceArgs, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, arrayElementNeedsCleanup, tupleTypeNameIn, inlineVariantStruct, spelled, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, classParentOf, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
+import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, tupleTypeNameIn, inlineVariantStruct, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
 import { AttachedOp, Node, NodeKind, NodeFlag, CallExprData, ObjectLiteralData, Type, TypeKind, TypeFlag, SymbolKind, SymbolState, Symbol, CallingConvention } from "../../ast/node";
 import { monoInstanceName, monoInstanceNameIn } from "../../monomorphize/registry";
-import { splitTopLevel } from "../../utils/string";
 import { hashToBase36 as _stdHashToBase36 } from "std/hash";
-import { createAliveSet, CEmissionFacts, CGen, CSection, CTypeInfoDemand, TypeInfoKind, DeferredStructDef, add, addLine, addNewline, extract, sec, typeCacheGet, typeCacheSet, typeCacheHas, nameSetHas, nameSetAdd, addCGenError, NameSet, createNameSet, useHeader, createCGen } from "./context";
+import { createAliveSet, CEmissionFacts, CGen, CSection, CTypeInfoDemand, TypeInfoKind, DeferredStructDef, add, addLine, addNewline, extract, sec, typeCacheGet, typeCacheSet, typeCacheHas, nameSetHas, nameSetAdd, addCGenError, useHeader, createCGen } from "./context";
 import { passedByValue } from "../../checker/varPartitions";
-import { SymbolFlag, hasFlag, makeSymbol, setFlag, lookupSymbolReadonly, isCTagSpelling } from "../../checker/symbol";
-import { mangle, mangledTypeName, mangledTypeIdentity, externHookBaseName, ownedGeneratedName, mangledFunctionName, mangleFieldName, safeName, resolveOverloadWinner, overloadAt, mangleQualified, mangleModuleName, buildModuleNameRoots, ModuleNameRoots, paramCName, rootedModuleKey } from "./names";
-import { CheckerContext, GcMode, addError, createContext } from "../../checker/context";
+import { SymbolFlag, hasFlag, makeSymbol, setFlag, isCTagSpelling } from "../../checker/symbol";
+import { mangle, mangledTypeName, mangledTypeIdentity, externHookBaseName, ownedGeneratedName, mangledFunctionName, mangleFieldName, resolveOverloadWinner, overloadAt, buildModuleNameRoots, ModuleNameRoots, paramCName, rootedModuleKey } from "./names";
+import { CheckerContext, GcMode, createContext } from "../../checker/context";
 import { cStringLiteral, escapeCString } from "./literals";
 import { expandDeclPattern } from "../../checker/decoratorHelpers";
 import { lowerReadsOn, recordLowerRead } from "../../compiler/transam/lowerReads";
@@ -35,10 +34,6 @@ function typeIdentityIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, has
 	const owner = namingSym(t);
 	if (owner != null && !t.typeFlags.has(TypeFlag.DuVariant)) return mangledTypeIdentity(roots, owner, t.typeName);
 	return resolvedTypeCNameIn(roots, t, hasCheckerCtx);
-}
-
-export function resolvedTypeCName(t: Readonly<Type>, hasCheckerCtx: boolean): string {
-	return resolvedTypeCNameIn(buildModuleNameRoots(), t, hasCheckerCtx);
 }
 
 function typeIdentityName(g: CGen, t: Readonly<Type>): string {
@@ -433,10 +428,6 @@ export class OpCanonRows {
 	keys: string[] = [];
 }
 
-export function opCanonCount(): int32 {
-	return _opShared.keyOfSym.size as int32;
-}
-
 export function opCanonRows(): OpCanonRows {
 	const rows = new OpCanonRows();
 	for (const [sym, key] of _opShared.keyOfSym) {
@@ -726,10 +717,6 @@ function anonStructKeyRooted(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>
 	return key;
 }
 
-function anonStructKeyIn(t: Readonly<Type>, open: Cursor<Readonly<Type>>[]): string {
-	return anonStructKeyRooted(buildModuleNameRoots(), t, open);
-}
-
 function anonFieldsKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, open: Cursor<Readonly<Type>>[]): string {
 	let key = "";
 	let i = 0;
@@ -748,18 +735,10 @@ function anonFieldsKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, op
 	return key;
 }
 
-function anonFieldsKey(t: Readonly<Type>, open: Cursor<Readonly<Type>>[]): string {
-	return anonFieldsKeyIn(buildModuleNameRoots(), t, open);
-}
-
 function anonStructuralKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
 	const open: Cursor<Readonly<Type>>[] = [];
 	open.push(t);
 	return anonFieldsKeyIn(roots, t, open);
-}
-
-function anonStructuralKey(t: Readonly<Type>): string {
-	return anonStructuralKeyIn(buildModuleNameRoots(), t);
 }
 
 // DJB2 hash → base-36 string for short C identifiers
@@ -837,10 +816,6 @@ function structKeyIdentityIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>
 	if (owner == null && t.typeFlags.has(TypeFlag.Spelled)) return mangledTypeName(roots, null, t.typeName);
 	if (owner != null && !t.typeFlags.has(TypeFlag.DuVariant)) return mangledTypeName(roots, owner, t.typeName);
 	return mangledTypeName(roots, null, nominalTypeKeyIn(roots, t));
-}
-
-function structKeyIdentity(t: Readonly<Type>): string {
-	return structKeyIdentityIn(buildModuleNameRoots(), t);
 }
 
 export function anonUnionCNameIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
@@ -1462,12 +1437,6 @@ export function refArrayCellKey(arrT: Readonly<Type>): string {
 
 export function refArrayCellOp(arrT: Readonly<Type>, op: AttachedOp): Symbol | null {
 	return viewedOp(attachedOpName(op) + "|" + refArrayCellKey(arrT));
-}
-
-export function refArrayCellOpIn(ops: HashMap<string, Symbol>, roots: ModuleNameRoots, arrT: Type, op: AttachedOp): Symbol | null;
-export function refArrayCellOpIn(ops: Readonly<HashMap<string, Symbol>>, roots: Readonly<ModuleNameRoots>, arrT: Readonly<Type>, op: AttachedOp): Readonly<Symbol | null>;
-export function refArrayCellOpIn(ops: Readonly<HashMap<string, Symbol>>, roots: Readonly<ModuleNameRoots>, arrT: Readonly<Type>, op: AttachedOp): Readonly<Symbol | null> {
-	return ops.readonlyGet(attachedOpName(op) + "|" + refArrayCellKeyIn(roots, arrT));
 }
 
 export function isHcrImageModule(g: CGen, modulePath: string): boolean {
@@ -2305,10 +2274,6 @@ function elemArrayCNameIn(roots: Readonly<ModuleNameRoots>, elem: Readonly<Type>
 	return "void*";
 }
 
-function elemArrayCName(elem: Readonly<Type>): string {
-	return elemArrayCNameIn(buildModuleNameRoots(), elem);
-}
-
 // Single source for an array's C type name (structural arrays/tuples carry no
 // stored identity, so this is the one place the name is derived). genArrayType (codegen)
 // and destructorLifting (transform) both route through here — no parallel naming.
@@ -2378,10 +2343,6 @@ function leadsWithEmptyAggregate(t: Readonly<Type | null>, depth: int32): boolea
 function sizedArrayCTypeNameIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
 	const elemType = t.typeReturn != null ? elemArrayCNameIn(roots, t.typeReturn) : "void*";
 	return `msSizedArray_${mangle(elemType)}_${t.typeValue}`;
-}
-
-function sizedArrayCTypeName(t: Readonly<Type>): string {
-	return sizedArrayCTypeNameIn(buildModuleNameRoots(), t);
 }
 
 function genSizedArrayType(g: CGen, t: Readonly<Type>): string {

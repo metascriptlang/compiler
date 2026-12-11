@@ -5,7 +5,7 @@ import { bareAfterDelim, splitTopLevel, numericLiteralIsFloat, parseNumberLitera
 import { hashToBase36 as _stdHashToBase36 } from "std/hash";
 import { mangleSeparatedProperty, ModuleNameRoots, buildModuleNameRoots, mangleModuleName } from "../codegen/c/names";
 import { isAnonLiteralName, isAssignable, isUnnamedShape, sameNominal, sameType } from "./compat";
-import { Type, TypeKind, TypeFlag, SymbolKind, SymbolFlag, SymbolState, CallingConvention, AttachedOp, Symbol, Node, NodeKind, MemberExprData, TypeAliasDeclData, InterfaceDeclData, ClassDeclData, PropertyDeclData, DecoratedDeclData, ExportDeclData, BuiltinKind } from "../ast/node";
+import { Type, TypeKind, TypeFlag, SymbolKind, SymbolFlag, SymbolState, CallingConvention, AttachedOp, Symbol, Node, NodeKind, MemberExprData, TypeAliasDeclData, InterfaceDeclData, DecoratedDeclData, ExportDeclData, BuiltinKind } from "../ast/node";
 
 // =====================================================================
 // Type Storage Schema — what each Type field means per TypeKind
@@ -676,13 +676,6 @@ export function getResultErrType(t: Type | null): Type | null {
 //   - Future @awaitable-annotated types from stdlib plug in via the registry
 //     (T2.6 — currently a stub awaiting collect-pass wiring).
 // =====================================================================
-
-// PeelFlag — bitmask controlling which Type wrappers `peelThrough` unwraps.
-// Matches the reference `skipTypes` peel mask semantics.
-export enum PeelFlag {
-	Alias = 1,       // bit 0 — peel TypeKind.Alias
-	Distinct = 2,    // bit 1 — peel TypeKind.Distinct
-}
 
 export const PEEL_ALIAS: int32 = 1;
 export const PEEL_DISTINCT: int32 = 2;
@@ -4983,12 +4976,6 @@ export function noteHeldBeyond(slot: Type, held: Type): void {
 	_heldVersion += 1;
 }
 
-// An unnamed record is one type wherever it is spelled, so the types held beyond it are those
-// noted under every slot with its identity (field names and field types).
-export function heldBySymCount(): int32 {
-	return _heldBySym.size as int32;
-}
-
 export function heldNoteMark(): int32 {
 	return _heldLog.length as int32;
 }
@@ -5024,6 +5011,8 @@ function keepHeldAnswersCurrent(): void {
 	_heldAnswersByIdentity = new HashMap<string, Type[]>();
 }
 
+// An unnamed record is one type wherever it is spelled, so the types held beyond it are those
+// noted under every slot with its identity (field names and field types).
 // The answers for an unnamed record are kept until a note, a swap, a replay or a generic instantiation
 // can change them; its identity is built from types that instantiation may rewrite.
 export function heldBeyond(slot: Type): Type[] {

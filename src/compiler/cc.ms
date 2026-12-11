@@ -8,7 +8,6 @@ import {
 	cmdExists,
 	findOnPath,
 	platform,
-	exit,
 	execFileCapture,
 	execFileResult,
 	nonZeroExit,
@@ -901,11 +900,6 @@ test "a prepared Windows executable asks for the 16 MB main-thread stack, a libr
 	opts.ccCompiler = 0;
 	opts.ccBinary = "zig cc";
 	assert !cliLinkFlags("", opts).contains("--stack");
-}
-
-// Build all flags for single-file compile+link (cmdRun).
-export function cliAllFlags(opts: CliOptions): string {
-	return cliLinkFlags(cliCompileFlags(opts), opts);
 }
 
 // -- Build command construction --
@@ -2004,11 +1998,6 @@ export function archiveStatic(oFiles: string[], outArchive: string, ccOption: nu
 	const r = execFileCapture(archiver, args);
 	if (!r.ok) return Result.err(r.error);
 	return Result.ok(null);
-}
-
-// Get the runtime directory path (for -I include path).
-export function getRuntimeDir(): string {
-	return resolveRuntime();
 }
 
 test "prepared Windows configurations keep their platform baseline instead of the external compiler default" {

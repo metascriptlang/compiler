@@ -7,7 +7,7 @@ import { isSuperReceiver, requiresInit, noDefaultReason, hiddenHolder, refusePri
 import { Node, NodeKind, NodeFlag, DeclKind, SourceLocation, createNodeAt, ExprStmtData, ThrowStmtData, DeferStmtData, DecoratedDeclData, IdentifierData, BinaryExprData, MemberExprData, UnaryExprData, ArrayAccessData, VariableDeclData, TypeAssertionData, SizeofExprData, TypeAnnotationData, FunctionDeclData, FunctionExprData, ArrowFunctionData, ClassDeclData, ActorDeclData, MethodDeclData, ConstructorDeclData, PropertyDeclData, ExportDeclData, ImportDeclData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, DoWhileStmtData, BlockStmtData, ReturnStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, MatchStmtData, MatchCaseData, DestructuringDeclData, ArrayPatternData, ObjectPatternData, ObjectPatternPropData, ObjectLiteralData, ProgramData, MacroInvocationData, MacroDeclData, SpliceManyData, StringLiteralData, CallExprData, AwaitExprData, TestDeclData, AssertStmtData, HiddenStdConvData, TypeAliasDeclData, Type, TypeKind, Symbol, SymbolKind, SymbolState, SpreadExprData, BooleanLiteralData, BuiltinKind, BreakStmtData, ContinueStmtData } from "../ast/node";
 import { linkFlags, linkObjects } from "../utils/linkState";
 
-import { heldForProcess, iterableElemType, errorType, stringType, booleanType, inferredType, noneType, isUnresolvedType, charType, createReadonlyView, propagateReadonlyView, isReadonlyView, float64Type, voidType, nullType, createFunction, createClosureType, closureStorageType, withoutUnowned, withoutOwned, createPromise, typeDisplayName, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, detectUnionDiscriminant, collectStringDiscriminantValues, destrPositionalElemType, destrNamedFieldType, destrRestElemType, destrObjectRestType, destrDefaultedType, PEEL_MAX_DEPTH, isMaybeType, peelToStructOrUnion, hasGenericParams, createArray, substituteParams, unwrapRef, numberType, findViewType, viewShown, ownedAlternativeOf, getProperty, declGenericParams, duVariantMark, duVariantsFrom, peelTransparentInstance, withoutReadonlyView, symGenericParams, classParentOf, classDeclaredParentOf, isOutParam, typedArrayElement, createSpan, isPlainDataType, isIterator, getIteratorYieldType, getResultOkType, getResultErrType } from "./types";
+import { heldForProcess, iterableElemType, errorType, stringType, booleanType, inferredType, noneType, isUnresolvedType, propagateReadonlyView, isReadonlyView, float64Type, voidType, nullType, createClosureType, closureStorageType, withoutUnowned, withoutOwned, createPromise, typeDisplayName, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, detectUnionDiscriminant, collectStringDiscriminantValues, destrPositionalElemType, destrNamedFieldType, destrRestElemType, destrObjectRestType, destrDefaultedType, PEEL_MAX_DEPTH, isMaybeType, peelToStructOrUnion, hasGenericParams, createArray, substituteParams, unwrapRef, numberType, findViewType, viewShown, ownedAlternativeOf, getProperty, declGenericParams, duVariantMark, duVariantsFrom, peelTransparentInstance, withoutReadonlyView, symGenericParams, classParentOf, classDeclaredParentOf, isOutParam, typedArrayElement, createSpan, isPlainDataType} from "./types";
 import { AffineTracker, saveConsumeState, restoreConsumeState, collectNewConsumes, mergeConsumeBranches, isConsumedName, removeConsumedName, symbolConsumeKey, leaveConsumeScope, markConsumedName, isMovedKey, MOVED_PREFIX } from "./spawnAffinity";
 import { Scope, ScopeKind, SymbolTable, classDeclNodeOf, defineSymbol, lookupSymbol, lookupLocal, isFrameValue, makeSymbol, openScope, closeScope, addSymbolToScope, setFlag, hasFlag, noInitFlag, markConsumed, SymbolFlag, globalScope, moduleScopeSymbols, RoutineFlag, routineFlagSet, NamedSymbol, parentClassSymOf } from "./symbol";
 import { findAllExtensionsByName, getExtFnType, getExtTypeName, isStaticExtensionFlag, markUsedIn, CheckerContext, CheckerError, startDispatchCapture, endDispatchCapture, isExportedBy, isPreludeExport, CancelCtx, addRuntimeConverter, JsImportEntry, createContext, createContextWithCache, createModuleContextWithCache, addError, addFatalError, addWarning, addWarningRange, addHintRange, hasErrors, errorCount, createExtensionRegistry, registerExtension, createExtMethod, reexportExt, ExtensionMethod, ExportRegistry, ExportedSymInfo, registerModuleExports, findModuleExports, buildExportInfo, collectExports, isCancelled, stopForInput, isGenericFn, sgRecordSym, isEngineCheckMode, dispatchOverriddenEntry, dispatchDeclaredEntry, DispMethodEntry, isLifecycleHookName, getExtReceiverType, stampOwner, nextDisamb, stdSymbol, createExportRegistry, createLayeredExtensionRegistry, exportedExtensionLayer, extensionsOf, ExtensionRegistry, filterExtsByReceiverType, hasAccessor, extDeclaresReceiver, noteDefaultCheckedAtDeclaration, noteDefaultSource, dispatchMethodOf } from "./context";
@@ -30,9 +30,9 @@ import { takeUnits, putUnits, membersOf } from "./unitsInCheck";
 import { lookupModuleCtx, registerModuleCtx, enterModuleCheck, leaveModuleCheck, forgetInstances, swapModuleCtxRegistry, createModuleCtxRegistry, preludeBodyCtx, instantiateParentClass, pickBodyCtx, lookupModuleProgram, declareLocalGeneric, takeLocalInstances, declaresUserHook, mintCtorVariants } from "./instantiate";
 import { startCtorCapture, endCtorCapture, isCtorSignature, isRefusedActorBody } from "./ctorRoutine";
 import { noteCtorSunkParams, settleCtorSunkParams } from "./ctorSunkParams";
-import { isBuiltinDirective, decoratorNamed, isWasmPlacementStmt } from "./decoratorHelpers";
+import { decoratorNamed, isWasmPlacementStmt } from "./decoratorHelpers";
 import { isComputedGotoMark, computedGotoMarks, isRegisteredMark, refuseComputedGotoMisuse, refuseComputedGotoDecorator } from "./computedGoto";
-import { splitTopLevel, getModuleDir, appendFlag } from "../utils/string";
+import { getModuleDir, appendFlag } from "../utils/string";
 import { bindFlowGraph } from "../binder/index";
 import { bindContainerNames, bindModuleNames, bindTemplateBodyNames, releaseNames, paramSymbol, genericBodyOutsideReads } from "./bindNames";
 import { getFlowTypeOfReference, isEndOfBodyReachable, isPostSuperFlowNode } from "./flow";
@@ -43,9 +43,8 @@ import { listMovePaths } from "./movePathsList";
 import { checkActorHookEffects, runDeferredEffectChecks, deferredEffectMark, settleDeferredChecksSince } from "./effects";
 import { checkPointerEscapes } from "./pointerAddress";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
-import { REST_NOT_LAST, checkExpr, checkDefaultInParamScope, carryDefaults, checkComptimeStmt, refuseFallingOffEnd, refuseBareAsyncReturn, formatTypeBrief, awaitReturnedPromise, refuseGeneratorReturnValue, checkBareReturn, giveBareReturnsNull, refuseReturnedPromise, readIsDeferred, usedBeforeDeclaration, enterOwnInitializer, exitOwnInitializer, jsxComponentSym, returnsFromAsyncBody, jsxTagPath, recordJsxTagSym, insideObjectLiteralFunction } from "./checkExprPass";
+import { REST_NOT_LAST, checkExpr, checkDefaultInParamScope, carryDefaults, checkComptimeStmt, refuseFallingOffEnd, refuseBareAsyncReturn, formatTypeBrief, awaitReturnedPromise, refuseGeneratorReturnValue, checkBareReturn, giveBareReturnsNull, refuseReturnedPromise, readIsDeferred, usedBeforeDeclaration, enterOwnInitializer, exitOwnInitializer, returnsFromAsyncBody, jsxTagPath, recordJsxTagSym, insideObjectLiteralFunction } from "./checkExprPass";
 import { engineNodeVirtualKeyType, resolveBorrow, checkEnumExhaustiveness, checkDuplicatePatterns, engineIsCompileErrorSentinel, engineReturnMarshalsToNode, estimateExprEndCol, foldComptimeNodeAliasArgs, macroDepthExceeded, resolveCalleeIdent, rewriteCallAsMacroInvocation, stampCallSite, spliceEndsInValue, unwrapSpliceManyAtExpr, hoistedPrefixSyms, bindRefsTo, coversEveryLiteral, mustCoverEveryValue, reportUncoveredMatch, checkPropagatedErrorAgainst, invokedMacroSym, isDirectiveInvocation, macroDeclOf, markNamesUsed, adoptExpansionResult, foldUserOperatorConstant, typeTraitOf, takeDefaultArgTemps, refusesTypeArm, refuseUnwrittenOut, awaitReturnedThenable, raisedOperand, carriesLength, checkOverloadSets } from "./callResolve";
-import { cloneNodeForCheck } from "../monomorphize/clone";
 import { gensymSplicePrefix, rewindTemplateGensym, beginGensymUnit, templateGensymMark } from "./template";
 import { widenArrayBrand, releaseOwnedRead, convertStoredUnionRead, storedTypeOfNullRead, fitNode, fitViewLocal, wrapInConv, joinBranchTypes, fitJoinedBranch, settleYields, isSyncGeneratorFlags, valueOfInPlace, ReadNeed, refuseFunctionTruthiness, checkSwitchCase, kindArmHandled, offersProtocol, widenNumberLiteral, projectNarrowedRead, comparedUnion, widenToSlotUnion, readInStoredLayout, refuseUninstantiatedGenericValue } from "./fit";
 import { checkActorMethodModuleState, checkActorNonisolatedField, checkActorStoredClosures, checkActorReplies, checkActorStaticField, checkWasmFunctions, dropsJsSideCode, isJsSideCode } from "./sendable";
@@ -2516,21 +2515,6 @@ function checkExportDecl(ctx: CheckerContext, node: Node): void {
 // gone. The `checkNarrowedBranch` callers (checkIfStmt, checkBlock
 // guard-clause) now call `checkStmt` directly and rely on the flow graph.
 
-// Check if a block/statement always exits (return, throw, break, continue, unreachable)
-function isDefiniteExit(node: Node): boolean {
-	if (node == null) return false;
-	if (node.kind == NodeKind.ReturnStmt) return true;
-	if (node.kind == NodeKind.ThrowStmt) return true;
-	if (node.kind == NodeKind.BreakStmt) return true;
-	if (node.kind == NodeKind.ContinueStmt) return true;
-	if (node.kind == NodeKind.BlockStmt) {
-		const bd = node.data as BlockStmtData;
-		if (bd.statements.length == 0) return false;
-		return isDefiniteExit(bd.statements[bd.statements.length - 1]);
-	}
-	return false;
-}
-
 function refuseVoidCondition(ctx: CheckerContext, cond: Node): void {
 	if (cond == null as unknown as Node) return;
 	refuseFunctionTruthiness(ctx, cond);
@@ -4768,11 +4752,6 @@ function asPreludeUnit(ctx: CheckerContext, load: () => void): void {
 		swapModuleCtxRegistry(buildModules);
 		rewindTemplateGensym(outerGensym);
 	}
-}
-
-// Get the shared IdentCache from a prelude context.
-export function getSharedIdentCache(ctx: CheckerContext): IdentCache {
-	return ctx.table.identCache;
 }
 
 // Inject exported prelude symbols and converters into a module context.

@@ -17,7 +17,7 @@
 // std/promise are only observable through one of those three, so widening
 // the surface would only duplicate diagnostics.
 
-import { Node, NodeKind, SourceLocation, Symbol, SymbolKind, DeclKind, FunctionDeclData, FunctionExprData, ArrowFunctionData, MethodDeclData, VariableDeclData, ExportDeclData, DecoratedDeclData, ProgramData, createNodeAt, makeLoc, BuiltinKind } from "../ast/node";
+import { Node, NodeKind, SourceLocation, SymbolKind, DeclKind, FunctionDeclData, FunctionExprData, ArrowFunctionData, MethodDeclData, VariableDeclData, ExportDeclData, DecoratedDeclData, ProgramData, createNodeAt, makeLoc, BuiltinKind } from "../ast/node";
 import { forEachChild, anyDescendant, Visit } from "../ast/visitor";
 import { makeSymbol, hasFlag, setFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "./symbol";
 import { readonlyDataConstBinding } from "./constFold";

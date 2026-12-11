@@ -3,7 +3,6 @@ import { resetBuildState } from "../../compiler/buildSession";
 import { parseSource } from "../../parser/statements/validation";
 import { hasErrors, CheckerContext, Severity, ExportRegistry } from "../../checker/context";
 import { checkProgramWithRegistry, preludeContextFor } from "../../checker/checkPass";
-import { monomorphizeProgram } from "../../monomorphize/collect";
 import { expandMacros } from "../../compiler/meta/expand";
 import { evaluateComptimeBlocks } from "../../compiler/meta/comptime";
 import { lowerForRaiser } from "../../codegen/raiser/rgen";
@@ -24,7 +23,7 @@ function raiserAnalyzedErrors(source: string): string {
 	const pr = parseSource(source);
 	if (!pr.ok) return "parse failed: " + pr.error;
 	const ctx: CheckerContext = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, preludeContextFor("", ".rms"));
-	if (!hasErrors(ctx)) lowerForRaiser(evaluateComptimeBlocks(expandMacros(monomorphizeProgram(pr.value, ctx), ctx)), ctx);
+	if (!hasErrors(ctx)) lowerForRaiser(evaluateComptimeBlocks(expandMacros(pr.value, ctx)), ctx);
 	let text = "";
 	for (const e of ctx.errors) {
 		if (e.severity == Severity.Error) text = text + e.message + "\n";

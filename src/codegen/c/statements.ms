@@ -4,7 +4,7 @@ import { CBlock, useHeader } from "./context";
 // Follows standard reference implementation patterns for statement emission.
 // Uses emitStmts/emitStmtsLine for direct write (avoids value-type Builder copy).
 
-import { Node, NodeKind, NodeFlag, DeclKind, VariableDeclData, ArrayLiteralData, IfStmtData, WhileStmtData, DoWhileStmtData, BreakStmtData, ContinueStmtData, BlockStmtData, ExprStmtData, ReturnStmtData, TryCatchStmtData, ThrowStmtData, SwitchStmtData, SwitchCaseData, CallExprData, IdentifierData, UnreachableStmtData, MacroInvocationData, StringLiteralData, BooleanLiteralData, TypeAssertionData, NumberLiteralData, BinaryExprData, isEmptyBlock, Type, TypeKind, Symbol, SymbolKind, NewExprData, MemberExprData, ArrayAccessData, HiddenStdConvData, UnaryExprData, ConditionalExprData, ObjectLiteralData, SpreadExprData, MoveExprData, HiddenDerefData } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, DeclKind, VariableDeclData, ArrayLiteralData, IfStmtData, WhileStmtData, DoWhileStmtData, BreakStmtData, ContinueStmtData, BlockStmtData, ExprStmtData, ReturnStmtData, TryCatchStmtData, ThrowStmtData, SwitchStmtData, SwitchCaseData, CallExprData, IdentifierData, UnreachableStmtData, MacroInvocationData, StringLiteralData, BooleanLiteralData, TypeAssertionData, NumberLiteralData, BinaryExprData, isEmptyBlock, Type, TypeKind, Symbol, SymbolKind, MemberExprData, ArrayAccessData, HiddenStdConvData, UnaryExprData, ConditionalExprData, ObjectLiteralData, SpreadExprData, MoveExprData, HiddenDerefData } from "../../ast/node";
 import { isStructType, isUnresolvedType, mayHoldAddress, peelThrough, PEEL_ALL, PEEL_ALIAS, hasAsgnFlag, isIntegerType, isFloatType, peelTransparentInstance, isMaybeType, unwrapRefNullUnion, declaredFieldType, peelToStructOrUnion } from "../../checker/types";
 import { hasFlag, noInitFlag, SymbolFlag } from "../../checker/symbol";
 import { statementCanRaise, inferredCallRaises, finallyIsErrorBlind } from "../../checker/raises";
@@ -15,14 +15,13 @@ import {
 	CSection, addLine, sec, nameSetAdd, nameSetHas, internString, addCGenError, addUnloweredError, isIndirectRef, raiseTarget,
 } from "./context";
 import { genExpr, genExprInto, buildsInPlace, shimCallArg } from "./expressions";
-import { formatCNumber, formatCNumberLit, cBoolLiteral, msStringPoolRef, cStringByteLen, cStringLiteral } from "./literals";
+import { formatCNumberLit, cBoolLiteral, msStringPoolRef, cStringByteLen, cStringLiteral } from "./literals";
 import { readonlyDataConstBinding, cstringLiteralOf, isCConstant } from "../../checker/constFold";
 import { ensureCrossModuleProto } from "./forward";
 import { safeName, mangledGlobalName, mangledFunctionName, isModuleGlobalVar, mangleFieldName, overloadAt, referenceName } from "./names";
 import { isRuntimeProcSym } from "../../transform/util";
 import { getTypeDesc, isNrvoReturnType, getCalleeReturnType, getCalleeFuncType, callOverloadWinner, genClFullCastNrvo, genClHalfCastNrvo, zeroInit, returnsBorrow } from "./types";
 import { computedGotoSize, isComputedGotoMark } from "../../checker/computedGoto";
-import { forEachChild } from "../../ast/visitor";
 
 // ===== blockLeaveActions — emit finally cleanup on break/continue/return =====
 // Reference parity: when control flow exits through
@@ -1376,39 +1375,6 @@ function genTryCatchStmt(g: CGen, p: CProc, node: Readonly<Node>): void {
 
 // ===== Try/Catch (setjmp/longjmp fallback) =====
 // Kept as alternative strategy. Goto-based (above) is the default.
-
-function genTryCatchSetjmp(g: CGen, p: CProc, node: Node): void {
-	const d = node.data as TryCatchStmtData;
-
-	emitStmtsLine(p, "{");
-	const oldIndent = getStmtsIndent(p);
-	setStmtsIndent(p, oldIndent + 1);
-	emitStmtsLine(p, "msSafePoint __sp;");
-	emitStmtsLine(p, "msPushSafepoint(&__sp);");
-	emitStmtsLine(p, "if (setjmp(__sp.context) == 0) {");
-	setStmtsIndent(p, oldIndent + 2);
-	genStmt(g, p, d.tryBody);
-	setStmtsIndent(p, oldIndent + 1);
-	emitStmtsLine(p, "} else {");
-	setStmtsIndent(p, oldIndent + 2);
-	if (d.catchName != "") {
-		emitStmtsLine(p, `msException* ${safeName(d.catchName)} = msCurrException;`);
-	}
-	emitStmtsLine(p, "msClearException();");
-	if (d.catchBody != null) {
-		genStmt(g, p, d.catchBody);
-	}
-	setStmtsIndent(p, oldIndent + 1);
-	emitStmtsLine(p, "}");
-	emitStmtsLine(p, "msPopSafepoint();");
-
-	if (d.finallyBody != null) {
-		genStmt(g, p, d.finallyBody);
-	}
-
-	setStmtsIndent(p, oldIndent);
-	emitStmtsLine(p, "}");
-}
 
 // ===== Switch Statement (hash dispatch) =====
 

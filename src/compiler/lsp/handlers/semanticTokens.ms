@@ -9,8 +9,6 @@ import {
 } from "../../transam/index";
 import {
 	lspJsonNumber,
-	lspGetField,
-	lspGetObjectField,
 	lspUriToPath,
 	lspResponse,
 } from "../protocol";

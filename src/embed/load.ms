@@ -47,7 +47,10 @@ function runRead(read: Result<LoadedArtifact, LoadError>, argv: string[], print:
 	} catch (e) {
 		return Result.err({ kind: LoadErrorKind.Malformed, message: `the chunks do not link: ${e.message}` });
 	}
-	const mod = ls!.module;
+	return Result.ok(started(ls!.module, registryOf(ls!, read.value), argv, print));
+}
+
+function started(mod: RaiserModule, reg: RaiserRegistry, argv: string[], print: RaiserPrintSink): LoadedRun {
 	const ctx = createContext(false);
 	ctx.programArgv = argv;
 	ctx.hostTurns = true;
@@ -56,7 +59,8 @@ function runRead(read: Result<LoadedArtifact, LoadError>, argv: string[], print:
 	load(ctx, mod);
 	execute(ctx);
 	closeHostChildren();
-	return Result.ok({ run: ctx, artifact: read.value, registry: registryOf(ls!) });
+	if (ctx.vm != null) reg.vms.push(ctx.vm!);
+	return { run: ctx, artifact: reg.artifact, registry: reg };
 }
 
 function refusedHere(): LoadError | null {
@@ -76,6 +80,20 @@ export function rerunSavedProgram(bytes: uint8[], argv: string[], running: Loade
 	const refused = refusedHere();
 	if (refused != null) return Result.err(refused!);
 	return runRead(reloadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, running), argv, print);
+}
+
+export function spawnSavedRun(from: LoadedRun, argv: string[], print: RaiserPrintSink): Result<LoadedRun, LoadError> {
+	const refused = refusedHere();
+	if (refused != null) return Result.err(refused!);
+	const vm = from.run.vm;
+	if (vm == null || !from.registry.vms.includes(vm!)) return Result.err({ kind: LoadErrorKind.Init, message: "the program has no running VM to share" });
+	return Result.ok(started(vm!.mod, from.registry, argv, print));
+}
+
+export function leaveSavedProgram(reg: RaiserRegistry, run: RaiserContext): void {
+	if (run.vm == null) return;
+	const at = reg.vms.indexOf(run.vm!);
+	if (at >= 0) reg.vms.splice(at, 1);
 }
 
 function allChunks(set: RaiserChunkSet): RaiserChunk[] {
@@ -202,11 +220,12 @@ export function swapSavedProgram(bytes: uint8[], running: LoadedRun, print: Rais
 	const refused = refusedHere();
 	if (refused != null) return Result.err(refused!);
 	const vm = running.run.vm;
-	if (vm == null) return refusal(LoadErrorKind.Init, "the running program has no VM to reload into");
-	const read = reloadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, running.artifact);
+	const reg = running.registry;
+	if (vm == null || !reg.vms.includes(vm!)) return refusal(LoadErrorKind.Init, "the running program has no VM to reload into");
+	const read = reloadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, reg.artifact);
 	if (!read.ok) return Result.err(read.error);
 	const next = read.value;
-	const before = running.artifact.set;
+	const before = reg.artifact.set;
 	const unchanged = new HashSet<string>();
 	const reloaded: string[] = [];
 	for (let i = 0; i < next.ids.length; i += 1) {
@@ -217,7 +236,6 @@ export function swapSavedProgram(bytes: uint8[], running: LoadedRun, print: Rais
 	if (!sameRecords(before.records, next.set.records)) return refusal(LoadErrorKind.RestartRequired, "the modules the program imports with import() changed");
 	const layout = changedLayout(before, next.set, next.fresh);
 	if (layout != "") return refusal(LoadErrorKind.RestartRequired, layout);
-	const reg = running.registry;
 	let ls: RaiserChunkLink | null = null;
 	try {
 		ls = linkChunks(next.set, runningTables(reg, vm!.mod, vm!.globals.length as int32, unchanged));
@@ -228,36 +246,43 @@ export function swapSavedProgram(bytes: uint8[], running: LoadedRun, print: Rais
 	if (calls != "") return refusal(LoadErrorKind.RestartRequired, calls);
 	const reset = resetVariables(before, next.set, next.fresh);
 
+	const vms = reg.vms.slice(0);
 	const sink = vm!.printSink;
 	vm!.printSink = print;
 	try {
 		const known = allChunks(before).length as int32;
-		const quiesced = failingHandler(vm!, reg, before, true, known);
-		if (quiesced != null) {
-			const resumed = failingHandler(vm!, reg, before, false, chunkIndex(before, quiesced.module));
+		for (let v = 0; v < vms.length; v += 1) {
+			const quiesced = failingHandler(vms[v], reg, before, true, known);
+			if (quiesced == null) continue;
+			let resumed = failingHandler(vms[v], reg, before, false, chunkIndex(before, quiesced.module));
+			for (let w = 0; w < v && resumed == null; w += 1) resumed = failingHandler(vms[w], reg, before, false, known);
 			return refusal(LoadErrorKind.Rejected, `the before-reload handler of module '${quiesced.module}' threw: ${quiesced.error}${resumeFailure(resumed)}`);
 		}
-		const pub = commitLink(reg, vm!.mod, vm!.globals, ls!, unchanged);
+		const pub = commitLink(reg, vm!.mod, ls!, unchanged);
 		let failed: HandlerFailure | null = null;
 		let initFailed = false;
 		const all = allChunks(next.set);
-		for (let i = 0; i < all.length - 1 && failed == null; i += 1) {
-			if (!next.fresh[i] || all[i].init < 0) continue;
-			const index = placedAt(reg, all[i], all[i].init);
-			if (index < 0 || awaitsFirstImport(vm!, vm!.mod, index)) continue;
-			const error = runRoutine(vm!, index);
-			if (error != "") {
-				failed = { module: all[i].id, error };
-				initFailed = true;
+		for (let v = 0; v < vms.length && failed == null; v += 1) {
+			for (let i = 0; i < all.length - 1 && failed == null; i += 1) {
+				if (!next.fresh[i] || all[i].init < 0) continue;
+				const index = placedAt(reg, all[i], all[i].init);
+				if (index < 0 || awaitsFirstImport(vms[v], vm!.mod, index)) continue;
+				const error = runRoutine(vms[v], index);
+				if (error != "") {
+					failed = { module: all[i].id, error };
+					initFailed = true;
+				}
 			}
+			if (failed == null) failed = failingHandler(vms[v], reg, next.set, false, all.length as int32);
 		}
-		if (failed == null) failed = failingHandler(vm!, reg, next.set, false, all.length as int32);
 		if (failed == null) {
+			reg.artifact = next;
 			running.artifact = next;
 			return Result.ok({ reloaded, reset });
 		}
 		rollbackLink(reg, vm!.mod, pub);
-		const resumed = failingHandler(vm!, reg, before, false, known);
+		let resumed: HandlerFailure | null = null;
+		for (let v = 0; v < vms.length && resumed == null; v += 1) resumed = failingHandler(vms[v], reg, before, false, known);
 		return refusal(LoadErrorKind.Rejected, `the ${initFailed ? "initializer" : "after-reload handler"} of module '${failed.module}' threw: ${failed.error}; rolled back ${reloaded.join(",")}${resumeFailure(resumed)}`);
 	} finally {
 		vm!.printSink = sink;

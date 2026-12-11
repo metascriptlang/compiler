@@ -15,7 +15,7 @@ import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes,
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
 import { CheckerContext, CheckerError, CancelCtx, createContext, createContextWithCache, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
-import { SymbolFlag, hasFlag, lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind } from "../../checker/symbol";
+import { lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind } from "../../checker/symbol";
 import { intrinsicBuiltins } from "../../checker/decoratorHelpers";
 import {
 	TaQueryKey, TaQueryKind, TaQueryState, TaDurability,
@@ -52,7 +52,7 @@ import {
 	getCancelVersion, requestCancel, resetCancel
 } from "./cancel";
 
-import { parseSource, parseSourceLenient } from "../../parser/statements/validation";
+import { parseSource } from "../../parser/statements/validation";
 import { preludeContextFor, bindModuleForCheck, finishModuleCheck, BoundModule, sharedPreludeOwns, buildGlobalImportsLayer, bindModulePassesFrom, openModuleScope } from "../../checker/checkPass";
 import { resetCapturedAssignments, capturedAssignmentCount } from "../../checker/flow";
 import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, registeredModuleCtx, registerMakeModuleCurrentFn, resetInstantiationState, withoutInstanceHooks } from "../../checker/instantiate";
@@ -73,10 +73,10 @@ import { ExportRegistry, ExportedSymInfo, createExportRegistry, findModuleExport
 import { collectTopLevel } from "../../checker/collectPass";
 import { Adoption, adoptDecls, adoptStmt, moduleSymbols, verifyAdoption } from "./adopt";
 import { resolveDeclarations } from "../../checker/resolvePass";
-import { ProgramData, ClassDeclData } from "../../ast/node";
+import { ProgramData } from "../../ast/node";
 import { ModuleGraph, createModule, createModuleGraph, addModule, findModule, findModuleIndex, ImportEntry, createImportEntry, ParsedModule } from "../../module/graph";
 import { getDirectImports } from "./moduleDeps";
-import { headerModuleSource, createTaReadProvider, createFileSystemProvider, moduleIdentity, SourceProvider, MapEntry, createMapProvider, loadModuleGraph, collectImportCalls, parseModuleSourceLenient } from "../../module/loader";
+import { headerModuleSource, createTaReadProvider, createFileSystemProvider, moduleIdentity, SourceProvider, MapEntry, createMapProvider, loadModuleGraph, parseModuleSourceLenient } from "../../module/loader";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
 import { resolveRuntimeDir, physicalPath } from "../../utils/path";
 import { forEachChild } from "../../ast/visitor";

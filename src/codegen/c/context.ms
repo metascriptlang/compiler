@@ -29,14 +29,6 @@ export enum CSection {
 	ModuleDeinit,
 }
 
-// ===== CProcSection — per-proc sections (standard reference parity) =====
-
-export enum CProcSection {
-	Locals,  // cpsLocals: variable declarations
-	Init,    // cpsInit: initialization code
-	Stmts,   // cpsStmts: statement code (the actual body)
-}
-
 // ===== CLocKind — expression result kind (standard reference parity) =====
 
 export enum CLocKind {
@@ -367,11 +359,6 @@ export function currBlock(p: CProc): CBlock {
 	return p.blocks[p.blocks.length - 1];
 }
 
-// Top-level proc block — block[0] (Implementation parity)
-export function procBlock(p: CProc): CBlock {
-	return p.blocks[0];
-}
-
 // ===== Direct Emit Functions =====
 // Builder is a value type — accessor functions return copies.
 // These functions write DIRECTLY through p.blocks[idx] to avoid copies.
@@ -407,19 +394,9 @@ export function setStmtsIndent(p: CProc, indent: number): void {
 	p.blocks[p.blocks.length - 1].stmts.indent = indent;
 }
 
-// Emit to proc-level (block[0]) locals
-export function emitProcLocals(p: CProc, s: string): void {
-	p.blocks[0].locals.parts.push(s);
-}
-
 export function emitProcLocalsLine(p: CProc, s: string): void {
 	p.blocks[0].locals.parts.push(s);
 	p.blocks[0].locals.parts.push("\n");
-}
-
-// Read current block's stmts content
-export function readStmts(p: CProc): string {
-	return p.blocks[p.blocks.length - 1].stmts.parts.join("");
 }
 
 // Read proc-level stmts content (block[0])
@@ -459,31 +436,6 @@ export function emitProcBody(p: CProc, procs: Builder): void {
 export function clearProcBuffers(p: CProc): void {
 	p.blocks[0].locals.parts = [];
 	p.blocks[0].stmts.parts = [];
-}
-
-// Legacy accessors — DEPRECATED, return copies (only for read)
-export function pLocals(p: CProc): Builder {
-	return currBlock(p).locals;
-}
-
-export function pInit(p: CProc): Builder {
-	return currBlock(p).init;
-}
-
-export function pStmts(p: CProc): Builder {
-	return currBlock(p).stmts;
-}
-
-export function pProcLocals(p: CProc): Builder {
-	return procBlock(p).locals;
-}
-
-export function pProcInit(p: CProc): Builder {
-	return procBlock(p).init;
-}
-
-export function pProcStmts(p: CProc): Builder {
-	return procBlock(p).stmts;
 }
 
 // Push/pop blocks
@@ -526,12 +478,7 @@ export function getTemp(p: CProc, cType: string): CLoc {
 	return loc;
 }
 
-// ===== TypeCacheEntry — cached type mappings =====
-
-export interface TypeCacheEntry {
-	key: string;       // type signature key
-	cTypeName: string; // generated C type name
-}
+// ===== TypeCache — cached type mappings =====
 
 export class TypeCache {
 	entries: HashMap<string, string> = new HashMap<string, string>();
@@ -651,13 +598,6 @@ export function aliveSetHasDecl(aliveSet: Readonly<AliveSet>, sym: Readonly<Symb
 
 export function aliveSetAddModule(aliveSet: AliveSet, modulePath: string): void {
 	aliveSet._modules.add(modulePath);
-}
-
-export function aliveSetHasNamed(aliveSet: AliveSet, modulePath: string, name: string): boolean {
-	for (const sym of aliveSet._syms) {
-		if (sym.name == name && sym.modulePath == modulePath) return true;
-	}
-	return false;
 }
 
 export function aliveSetImportsC(aliveSet: AliveSet, cName: string): boolean {

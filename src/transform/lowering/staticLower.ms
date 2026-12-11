@@ -1,6 +1,6 @@
 import {
 	Node, NodeKind, createNodeAt, ClassDeclData, ActorDeclData, PropertyDeclData, BlockStmtData,
-	ExportDeclData, DecoratedDeclData, ExprStmtData, ProgramData, SymbolFlag, SymbolKind, MemberExprData,
+	ExportDeclData, DecoratedDeclData, ExprStmtData, ProgramData, SymbolFlag, SymbolKind,
 } from "../../ast/node";
 import { TransformContext, keepOutOfTree } from "../context";
 import { walkExpandBlocks, walkNode } from "../walker";

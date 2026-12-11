@@ -3,7 +3,7 @@
 
 import {
 	Node, NodeKind, NodeFlag, TypeKind, DeclKind, Symbol, SymbolFlag, SymbolKind,
-	Type, MoveExprData, BinaryExprData, UnaryExprData, UpdateExprData, MemberExprData, ArrayAccessData, HiddenStdConvData, HiddenDerefData, NumberLiteralData, CallExprData, OutExprData,
+	Type, MoveExprData, BinaryExprData, UnaryExprData, UpdateExprData, MemberExprData, ArrayAccessData, HiddenStdConvData, HiddenDerefData, CallExprData, OutExprData,
 	ReturnStmtData, BlockStmtData, ExprStmtData, MacroInvocationData, UnreachableStmtData, ConditionalExprData,
 	VariableDeclData, IfStmtData, WhileStmtData, DoWhileStmtData,
 	ForStmtData, ForOfStmtData, BreakStmtData, ContinueStmtData,
@@ -12,9 +12,9 @@ import {
 	TryCatchStmtData, ThrowStmtData,
 } from "../../ast/node";
 import { RaiserOpcode, RaiserRegClass, RaiserRole, RaiserInstruction, raiserABC, raiserABx, raiserAx, immValue, branchField, branchOffset, isBranchI64, getBx, getSignedAx, opRole, roleNamesNextRegister, opHasSite, siteArgCount, immField, FINALLY_LEAVE, inRefFile } from "../../raiser/bytecode";
-import { raiserNil, raiserInt, raiserConstString, RaiserValueKind } from "../../raiser/value";
+import { raiserInt, raiserConstString, RaiserValueKind } from "../../raiser/value";
 import {
-	RaiserCompState, RaiserTryInfo, emitInst, allocReg, allocBlock, allocWord, allocRef, allocDyn, classOfReg, emitLoadConst, emitRet, emitReturnNothing,
+	RaiserCompState, RaiserTryInfo, emitInst, allocReg, allocBlock, allocWord, allocDyn, classOfReg, emitLoadConst, emitRet, emitReturnNothing,
 	declareLocal, declaredSymbol, regIsFixedLocal, resetTemps, resolveLocal,
 	emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, patchJumpsTo, codeLen,
 	emitAbxPlaceholder, patchAbxTo,

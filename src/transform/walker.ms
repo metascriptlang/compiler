@@ -260,23 +260,6 @@ export function replaceInExpr(node: Node, replacer: Visitor): Node {
 	return replacer(node);
 }
 
-class ExprReplace<S> {
-	state: S;
-	replacer: (s: S, n: Node) => Node;
-}
-
-// replaceInExpr with the replacer's state passed in, so the callback captures nothing.
-export function replaceInExprWith<S>(node: Node, state: S, replacer: (s: S, n: Node) => Node): Node {
-	const w: ExprReplace<S> = { state, replacer };
-	return replaceExprNode(w, node);
-}
-
-function replaceExprNode<S>(w: ExprReplace<S>, node: Node): Node {
-	if (node == null) return node;
-	mapExprChildrenWith(node, w, replaceExprNode);
-	return w.replacer(w.state, node);
-}
-
 // True if the expression contains a CONDITIONALLY-evaluated sub-position: the RHS
 // of a short-circuit `&&`/`||`, or a ternary branch. A fresh call there runs only
 // sometimes — hoisting it to a preceding statement would evaluate it eagerly and

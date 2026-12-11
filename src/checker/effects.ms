@@ -13,7 +13,6 @@ import { constBindingInitializer } from "./constFold";
 import { isScalarPrimitive } from "./fit";
 import { isFrozenByConst } from "./assignable";
 import { ctorRoutineOf } from "./ctorRoutine";
-import { DYNAMIC_IMPORT } from "./importCall";
 import { lookupModuleProgram, takeInstanceHookChecks } from "./instantiate";
 import { ModuleGraph, addModule, createModule, createModuleGraph } from "../module/graph";
 import { recordBodyRead } from "./bodyReads";

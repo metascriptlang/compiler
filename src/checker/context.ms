@@ -6,7 +6,7 @@ import { isUnnamedShape, isAssignable, sameType, isReinterpretUnsafe, scoreCandi
 import { isMetaBuiltin, Scope, SymbolTable, ScopeKind, SymbolFlag, createSymbolTable, hasFlag, isTypeSymbol, setFlag, lookupSymbol, lookupStd, markUsed, makeSymbol, RoutineFlag, routineFlagSet, refuseRoutineFlagDecodeWhileSealed, decodeRoutineFlags } from "./symbol";
 import { IdentCache } from "./idents";
 import { Module, ModuleGraph, createModuleGraph, createModule } from "../module/graph";
-import { Node, NodeKind, NodeFlag, SourceLocation, makeLoc, createNodeAt, DeclKind, Type, TypeKind, Symbol, SymbolKind, EnumDeclData, FunctionDeclData, MethodDeclData, ArrowFunctionData, FunctionExprData, DecoratedDeclData, AttachedOp, BuiltinKind, FlowNode } from "../ast/node";
+import { Node, NodeKind, NodeFlag, SourceLocation, createNodeAt, DeclKind, Type, TypeKind, Symbol, SymbolKind, FunctionDeclData, MethodDeclData, ArrowFunctionData, FunctionExprData, DecoratedDeclData, AttachedOp, BuiltinKind, FlowNode } from "../ast/node";
 import { findChar, splitTopLevel } from "../utils/string";
 import { InitTracker, createInitTracker } from "./initTracker";
 import { AffineTracker, createAffineTracker } from "./spawnAffinity";
@@ -286,10 +286,6 @@ export function reexportExt(ext: ExtensionMethod, methodName: string, sourcePath
 let _defaultsCheckedAtDeclaration: HashSet<Node> = new HashSet<Node>();
 
 let _defaultSources: HashMap<Node, Node> = new HashMap<Node, Node>();
-
-export function defaultsCount(): int32 {
-	return (_defaultsCheckedAtDeclaration.size + _defaultSources.size) as int32;
-}
 
 export function resetDefaultsCheckedAtDeclaration(): void {
 	_defaultsCheckedAtDeclaration = new HashSet<Node>();
@@ -1497,21 +1493,6 @@ export function routineKindFlag(flags: string): string {
 	return routineFlagText(flags).kind;
 }
 
-// Cross-module generic monomorphization: a method must carry its body (declNode)
-// across module boundaries when its signature still mentions unresolved generic
-// params — its own <T> (static generic) OR the enclosing generic class seen through
-// the `this` receiver (instance method of Cell<T>). Without the body the importing
-// module's call site can't monomorphize and falls back to the erased __unknown
-// method (void* params). Nim has no method category: every generic routine body is
-// globally reachable via the ModuleGraph (seminst.nim getBody), so instantiation
-// fires at any site regardless of module. See NIM-REF CK-50 "Generic method
-// cross-module monomorphization". The old `methodIsStatic && isGenericFn(flags)`
-// test dropped instance methods of generic classes (genericity comes from the
-// class T, not the method's own flags).
-export function methodCarriesMonoBody(symType: Type): boolean {
-	return hasGenericParams(symType);
-}
-
 export function isStaticExtensionFlag(flags: string): boolean {
 	return routineFlagText(flags).sextSegment != "";
 }
@@ -2230,11 +2211,6 @@ export function addErrorFullRange(ctx: CheckerContext, msg: string, line: int32,
 	ctx.errors.push({ message: msg, line, column: col, endLine, endColumn: endCol, fatal: false, severity: Severity.Error, tags: 0 });
 }
 
-// warning with full range
-export function addWarningFullRange(ctx: CheckerContext, msg: string, line: int32, col: int32, endLine: int32, endCol: int32): void {
-	ctx.errors.push({ message: msg, line, column: col, endLine, endColumn: endCol, fatal: false, severity: Severity.Warning, tags: 0 });
-}
-
 // warning — non-fatal, compilation continues, shown as warning in LSP
 export function addWarning(ctx: CheckerContext, msg: string, line: int32, col: int32): void {
 	ctx.errors.push({ message: msg, line, column: col, endLine: 0, endColumn: 0, fatal: false, severity: Severity.Warning, tags: 0 });
@@ -2247,15 +2223,6 @@ export function addWarningRange(ctx: CheckerContext, msg: string, line: int32, c
 // globalError — fatal, compilation should abort
 export function addFatalError(ctx: CheckerContext, msg: string, line: int32, col: int32): void {
 	ctx.errors.push({ message: msg, line, column: col, endLine: 0, endColumn: 0, fatal: true, severity: Severity.Error, tags: 0 });
-}
-
-export function addFatalErrorRange(ctx: CheckerContext, msg: string, line: int32, col: int32, endCol: int32): void {
-	ctx.errors.push({ message: msg, line, column: col, endLine: 0, endColumn: endCol, fatal: true, severity: Severity.Error, tags: 0 });
-}
-
-// hint — non-fatal, shown as subtle hint in LSP (curly underline + faded when tag=1)
-export function addHint(ctx: CheckerContext, msg: string, line: int32, col: int32, tags: number): void {
-	ctx.errors.push({ message: msg, line, column: col, endLine: 0, endColumn: 0, fatal: false, severity: Severity.Hint, tags });
 }
 
 export function addHintRange(ctx: CheckerContext, msg: string, line: int32, col: int32, endCol: int32, tags: number): void {

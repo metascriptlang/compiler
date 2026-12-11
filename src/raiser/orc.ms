@@ -10,11 +10,11 @@ import {
 	RaiserValue, RaiserValueKind, RaiserHeapKind, handleIndex, raiserArray, raiserObject,
 	RaiserArrayHeap, RaiserObjectHeap, rcDecref,
 	createArrayHeap, createStructHeap, heapSeqHandles, heapAllocArray, heapAllocObject,
-	heapObjectSetField, heapArrayPush, rcIncref, objectFieldCount, fieldValueAt, arrayHoldsHandles, arrayHeldCount, arrayHeldAt,
+	heapObjectSetField, heapArrayPush, rcIncref, fieldValueAt, arrayHoldsHandles, arrayHeldCount, arrayHeldAt,
 	handleHeapKind, raiserNil, RaiserFutureCounts, futureSlot, futureHandle, futureHandleLive, createFutureCounts, orcField, setOrcField, rcDecrefHandle, rcDecIsLast, rcForgetRoot, ORC_COLOR_MASK, ORC_ROOT_SHIFT, heapAllocArrayOf, ORC_DEFAULT_THRESHOLD, RaiserClassType, createClassType, layOutObject,
 	isSeqHandle, isObjectCell, objectCellHandle, objectCellClass, objectCellFieldValue, objectCellStoreField, seqCellOf, heapArrayRc, heapArraySetRc, heapArrayCyclic, arrayHeldStore, heapArraySetFlags, handleValue
 } from "./value";
-import { cellRootIdx, setCellRootIdx, liveCellBlocks } from "./memory";
+import { liveCellBlocks } from "./memory";
 import { objectCellNew, objectCellSlot, objectCellSetSlot } from "./objectCell";
 import { RaiserRegClass } from "./bytecode";
 

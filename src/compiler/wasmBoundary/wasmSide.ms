@@ -30,7 +30,6 @@ import {
 	isRows,
 	rowColumns,
 	rowLettersOf,
-	RowRole,
 	waitKeyOf,
 	holdsJsObject,
 	crossesJsObject,

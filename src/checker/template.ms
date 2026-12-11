@@ -18,7 +18,7 @@ import {
 	FunctionDeclData, BlockStmtData, ExprStmtData, ReturnStmtData, VariableDeclData,
 	ForOfStmtData, ForInStmtData, TryCatchStmtData, ArrowFunctionData, FunctionExprData,
 	MatchCaseData, SpliceManyData,
-	Type, TypeKind, Symbol, createNodeAt, NodeFlag,
+	Type, Symbol, createNodeAt, NodeFlag,
 } from "../ast/node";
 import { CheckerContext, addError, extractGenericNames } from "./context";
 import { RoutineFlag, routineFlagSet } from "./symbol";

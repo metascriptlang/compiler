@@ -3,7 +3,7 @@ import { linkRaiserChunks } from "../codegen/raiser/chunks";
 import { encodeRaiserArtifact, readRaiserArtifact } from "../raiser/artifact";
 import { RaiserOpcode } from "../raiser/bytecode";
 import { RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS } from "../raiser/fingerprint";
-import { LoadError, LoadErrorKind, LoadedArtifact, LoadedRun, runSavedProgram, rerunSavedProgram, swapSavedProgram, _setRuntimeOsForTests } from "./load";
+import { LoadError, LoadErrorKind, LoadedArtifact, LoadedRun, runSavedProgram, rerunSavedProgram, swapSavedProgram, spawnSavedRun, leaveSavedProgram, _setRuntimeOsForTests } from "./load";
 import { RaiserRegistry } from "../raiser/registry";
 import { ensureHostTableLoaded } from "../compiler/meta/hostTable";
 import { Uint8Array } from "std/core/typed/core";
@@ -431,19 +431,51 @@ export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Re
 	ensureHostTableLoaded();
 	return asHost(interp, (): Result<Reload, LoadError> => {
 		const lines: string[] = [];
-		const loaded = rerunSavedProgram(rawBytes(bytes), ["program"], interp.artifact!, printingTo(interp.hearing, lines));
+		const base = interp.registry != null ? interp.registry!.artifact : interp.artifact!;
+		const loaded = rerunSavedProgram(rawBytes(bytes), ["program"], base, printingTo(interp.hearing, lines));
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) return Result.err(run.error);
 		const read = loaded.value.artifact;
 		const reloaded: string[] = [];
 		for (let i = 0; i < read.ids.length; i += 1) if (read.fresh[i]) reloaded.push(read.ids[i]);
+		if (interp.registry != null && interp.run != null) leaveSavedProgram(interp.registry!, interp.run!);
 		interp.run = run.value;
 		interp.output = lines;
 		interp.artifact = read;
 		interp.registry = loaded.value.registry;
 		return Result.ok({ output: lines, reloaded, reset: [] });
 	});
+}
+
+export function spawnProgram(interp: Interpreter, printSink: PrintSink | null = null): Result<Interpreter, LoadError> {
+	if (interp.run == null || interp.registry == null || interp.artifact == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
+	ensureHostTableLoaded();
+	const made = hearingStderr({ opts: raiserOptions(), session: createBuildSession(true), run: null, output: [], system: interp.system, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null }, inputs: [] });
+	if (printSink != null) made.printSink = printSink;
+	return asHost(made, (): Result<Interpreter, LoadError> => {
+		const from: LoadedRun = { run: interp.run!, artifact: interp.artifact!, registry: interp.registry! };
+		const loaded = spawnSavedRun(from, ["program"], printingTo(made.hearing, made.output));
+		if (!loaded.ok) return Result.err(loaded.error);
+		const run = startedRun(loaded.value);
+		if (!run.ok) {
+			leaveSavedProgram(loaded.value.registry, loaded.value.run);
+			return Result.err(run.error);
+		}
+		made.run = run.value;
+		made.artifact = loaded.value.artifact;
+		made.registry = loaded.value.registry;
+		return Result.ok(made);
+	});
+}
+
+export function closeInterpreter(interp: Interpreter): void {
+	const run = interp.run;
+	if (run != null && run.vm != null) {
+		vmDropPendingWork(run.vm!);
+		if (interp.registry != null) leaveSavedProgram(interp.registry!, run);
+	}
+	interp.run = null;
 }
 
 // A changed program for the one `interp` runs, swapped into its VM in place (docs/HCR.md): module variables keep their

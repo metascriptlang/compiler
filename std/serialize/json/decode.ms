@@ -462,6 +462,22 @@ export macro jsonValueToStruct(jv: Node, witness: Node): Node {
 				callee: { kind: NodeKind.Identifier, line: jv.line, column: jv.column, name: "getDynamicField" },
 				arguments: [jv, { kind: NodeKind.StringLiteral, line: jv.line, column: jv.column, value: fname }],
 			};
+			if (arrayType.typExprSize >= 0) {
+				const items: Node[] = [];
+				for (let si = 0; si < arrayType.typExprSize; si = si + 1) {
+					items.push({
+						kind: NodeKind.CallExpr, line: jv.line, column: jv.column,
+						callee: { kind: NodeKind.Identifier, line: jv.line, column: jv.column, name: "_jsonSizedElem" },
+						arguments: [getCall, { kind: NodeKind.NullLiteral, line: jv.line, column: jv.column, nullPlaceholder: true },
+							{ kind: NodeKind.NumberLiteral, line: jv.line, column: jv.column, value: arrayType.typExprSize as int64, isFloat: false, intVal: arrayType.typExprSize as int64, outOfRangeText: "", isBitPattern: false },
+							{ kind: NodeKind.NumberLiteral, line: jv.line, column: jv.column, value: si as int64, isFloat: false, intVal: si as int64, outOfRangeText: "", isBitPattern: false }],
+					});
+				}
+				keyNodes.push(fname);
+				pushField({ kind: NodeKind.ArrayLiteral, line: jv.line, column: jv.column, elements: items });
+				i = i + 1;
+				continue;
+			}
 			if (elemType.kind == NodeKind.EnumDecl) {
 				if (toVec) error("jsonValueToStruct: field '" + fname + "' is a Vec of the enum " + elemType.enumName + "; declare it " + elemType.enumName + "[]", witness);
 				const ords: Node[] = [];
@@ -1295,6 +1311,34 @@ export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node):
 					ternaryAlternate: v,
 				});
 			};
+			if (fcore.kind == NodeKind.TypeArray && fcore.typExprSize >= 0) {
+				const source: Node = rootValue ? jv : fieldRead;
+				const sizeLit: Node = { kind: NodeKind.NumberLiteral, line: jv.line, column: jv.column, value: fcore.typExprSize as int64, isFloat: false, intVal: fcore.typExprSize as int64, outOfRangeText: "", isBitPattern: false };
+				const items: Node[] = [];
+				for (let si = 0; si < fcore.typExprSize; si = si + 1) {
+					items.push({
+						kind: NodeKind.CallExpr, line: jv.line, column: jv.column,
+						callee: { kind: NodeKind.Identifier, line: jv.line, column: jv.column, name: "_jsonSizedElemE" },
+						arguments: [source, { kind: NodeKind.NullLiteral, line: jv.line, column: jv.column, nullPlaceholder: true }, sizeLit,
+							{ kind: NodeKind.NumberLiteral, line: jv.line, column: jv.column, value: si as int64, isFloat: false, intVal: si as int64, outOfRangeText: "", isBitPattern: false },
+							errs, rootValue ? pfx : fieldPath],
+					});
+				}
+				const literal: Node = { kind: NodeKind.ArrayLiteral, line: jv.line, column: jv.column, elements: items };
+				keyNodes.push(fname);
+				pushField(fcore.typExprSize > 0 ? literal : {
+					kind: NodeKind.ConditionalExpr, line: jv.line, column: jv.column,
+					ternaryCondition: {
+						kind: NodeKind.CallExpr, line: jv.line, column: jv.column,
+						callee: { kind: NodeKind.Identifier, line: jv.line, column: jv.column, name: "_jsonSizedEmptyE" },
+						arguments: [source, errs, rootValue ? pfx : fieldPath],
+					},
+					ternaryConsequent: literal,
+					ternaryAlternate: { kind: NodeKind.ArrayLiteral, line: jv.line, column: jv.column, elements: [] },
+				});
+				i = i + 1;
+				continue;
+			}
 			let ec: Node = implementationOf(elemType);
 			let epeeling: boolean = true;
 			while (epeeling) {

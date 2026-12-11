@@ -149,16 +149,6 @@ export function nameSetAdd(ns: NameSet, name: string): void {
 	}
 }
 
-export function nameSetIntersect(a: NameSet, b: NameSet): NameSet {
-	const result = createNameSet();
-	for (const n of a.items) {
-		if (nameSetContains(b, n)) {
-			nameSetAdd(result, n);
-		}
-	}
-	return result;
-}
-
 export class SymSet {
 	items: Symbol[];
 	index: HashSet<Symbol>;

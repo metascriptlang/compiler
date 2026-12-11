@@ -64,7 +64,7 @@ import { Token, TokenKind, createToken } from "../../lexer/token";
 import { holdType, actorHandleIndex, instantiateGenericBody, isMaybeType, genericParamsOf, nullType, voidType, unwrapRefBase, skipModifier, peelToRepr, unwrapMaybeType, isFloatType, numberLiteralBase, typedArrayElement, hasGenericParams, isUnresolvedType } from "../../checker/types";
 import { isUnsignedIntegerType } from "../../checker/compat";
 import { adaptedValueOf } from "../../checker/fit";
-import { hasFlag, isTypeSymbol, SymbolFlag, symbolCarried, overloadWinner, holdSymbol } from "../../checker/symbol";
+import { hasFlag, isTypeSymbol, SymbolFlag, overloadWinner, holdSymbol } from "../../checker/symbol";
 import { monoConcreteTypeName } from "../../monomorphize/clone";
 import { forEachChild } from "../../ast/visitor";
 import { parseSource } from "../../parser/statements/validation";
@@ -75,7 +75,7 @@ import {
 	RaiserValueKind, RaiserValue,
 	RaiserObjectHeap, RaiserArrayHeap, handleIndex,
 	heapArrayGet, heapArrayLen, raiserInt, raiserFloat, raiserBool, raiserNil, raiserObject, raiserArray,
-	heapAllocObject, heapAllocArray, heapArrayPush, heapStringText, heapAllocString, heapAllocStoredString, heapBigIntText,
+	heapAllocObject, heapAllocArray, heapArrayPush, heapStringText, heapAllocStoredString, heapBigIntText,
 	createStructHeap, createArrayHeap, heapObjectFieldNameAt, heapObjectFieldCount, heapObjectFieldValueAt
 } from "../../raiser/value";
 import { bigToString } from "../../raiser/bigint";

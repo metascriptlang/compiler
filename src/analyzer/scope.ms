@@ -8,7 +8,7 @@
 //
 // Arrays passed by pointer — bare T[] types (wrappers removed).
 
-import { Node, NodeKind, makeLoc, ExprStmtData, CallExprData, IdentifierData, Symbol, SymbolKind, AttachedOp, Type } from "../ast/node";
+import { Node, NodeKind, makeLoc, ExprStmtData, CallExprData, Symbol, SymbolKind, AttachedOp, Type } from "../ast/node";
 import { RcInfo, RcKind, noRcInfo, classifyType } from "./classify";
 import { hasFlag, makeSymbol, SymbolFlag } from "../checker/symbol";
 import { CfgCache, createCfgCache } from "./cfg";

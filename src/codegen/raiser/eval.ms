@@ -7,7 +7,7 @@ import { forEachChild } from "../../ast/visitor";
 import { parseSource } from "../../parser/statements/validation";
 import { parseAsBuildOf } from "../../parser/context";
 import { checkProgram, checkProgramOnPrelude, preludeBuilding, standalonePreludeCtx, checkProgramWithRegistry, checkProgramWithRegistryCancellable, buildPreludeContext, loadPreludeStdModule, registerSeedSymbols, clearSeedSymbols } from "../../checker/checkPass";
-import { DispatchRegistry, createDispatchRegistry, ExportRegistry, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
+import { DispatchRegistry, createDispatchRegistry, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
 import { sameType } from "../../checker/compat";
 import { withDuVariantsApart, typeDisplayName, createUnifyBindings, unifyType, heldForProcess } from "../../checker/types";
 import { lookupSymbol, isMetaBuiltin } from "../../checker/symbol";
@@ -20,9 +20,8 @@ import { join } from "std/fs/path";
 import { exists } from "std/fs";
 import { platform } from "std/process";
 import { writeToolchainLine } from "../../compiler/diagnosticSink";
-import { createTransformContextWithChecker } from "../../transform/context";
 
-import { RaiserValueKind, RaiserValue, RaiserObjectHeap, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectGetField, heapObjectGetString, heapStringText, heapStringLive, heapBoxLive, stringHandleRc, heapSeqHandles, heapObjectCellHandles, heapArrayIsView, heapArrayClass, raiserToFloat, raiserToBool, heapArrayLen, heapArrayGet, raiserConstString, raiserInt, raiserFloat, raiserNil, handleIndex, handleValue, RaiserClassType, seqCellOf } from "../../raiser/value";
+import { RaiserValueKind, RaiserValue, RaiserObjectHeap, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectGetField, heapObjectGetString, heapStringText, heapStringLive, heapBoxLive, stringHandleRc, heapSeqHandles, heapObjectCellHandles, heapArrayIsView, heapArrayClass, raiserToFloat, raiserToBool, heapArrayLen, heapArrayGet, raiserConstString, raiserInt, raiserFloat, raiserNil, RaiserClassType, seqCellOf } from "../../raiser/value";
 import { seqWidth } from "../../raiser/vmSeq";
 import { unboxFloat } from "../../raiser/marshal";
 import { RaiserInstruction, raiserABC, RaiserOpcode, RaiserRegClass, getSignedAx, branchOffset, regClassLetter, carriesSlot, ElemWidth } from "../../raiser/bytecode";
@@ -44,7 +43,7 @@ import { synthToken } from "../../compiler/meta/bridge";
 import { generateRaiser, generateRaiserProject, RaiserModuleInput, appendProgramToImage, lowerForRaiser, underLiftedOps, unwrapToFuncDecl } from "./rgen";
 import { LiftedOpsState, freshLiftedOps } from "../../transform/lowering/destructorLifting";
 import { hasHostCallback, unservedCallReason } from "./expressions";
-import { getComptimeOuterCtx, keepingComptimeOuter, setOuterProgramForComptime, clearOuterCheckContext, registerMacroEngineCompiler, EngineMacroResult, callComptimeHelperPreparer, callHelperBindSymBaker, registerMacroEvaluator, registerMacroCompiler, registerEngineStdSymbol, enterEngineCompile, leaveEngineCompile, engineCompiling } from "../../compiler/meta/callbacks";
+import { getComptimeOuterCtx, keepingComptimeOuter, setOuterProgramForComptime, clearOuterCheckContext, registerMacroEngineCompiler, EngineMacroResult, callComptimeHelperPreparer, callHelperBindSymBaker, registerEngineStdSymbol, enterEngineCompile, leaveEngineCompile, engineCompiling } from "../../compiler/meta/callbacks";
 import { ensureHostTableLoaded } from "../../compiler/meta/hostTable";
 import { registerTypeQueryHostFns } from "../../compiler/meta/typeQuery";
 import { callWithComptimeHostPolicy, observeComptimeRuns } from "../../compiler/meta/hostPolicy";
@@ -153,7 +152,7 @@ function compileCheckedBodyIntoEngine(sym: Symbol, decl: Node, engineName: strin
 	const program = createNode(NodeKind.Program, { programStmts: [clone] }, synthToken(decl.location));
 	const transformed = transformCheckedForEngine(program, bodyCtx);
 	const idx = underLiftedOps(_engine.lifted, (): int32 => appendProgramToImage(_engine.image, _engine.funcMap, transformed, engineName, sym));
-	ownCompiled(before, sym, sym.modulePath);
+	ownCompiled(before, sym.modulePath);
 	return idx;
 }
 
@@ -165,7 +164,7 @@ function compileLiftedOpIntoEngine(sym: Symbol): int32 {
 	const before = _engine.image.functions.length as int32;
 	const program = createNode(NodeKind.Program, { programStmts: [sym.declNode] }, synthToken(sym.declNode.location));
 	const idx = underLiftedOps(_engine.lifted, (): int32 => appendProgramToImage(_engine.image, _engine.funcMap, program, sym.name, sym));
-	ownCompiled(before, sym, sym.modulePath);
+	ownCompiled(before, sym.modulePath);
 	return idx;
 }
 
@@ -173,12 +172,6 @@ function engineDispatchRegistry(): DispatchRegistry {
 	const outer = getComptimeOuterCtx();
 	if (outer != null && outer.graph != null) return outer.graph.dispatchRegistry;
 	return _engine != null ? _engine.funcMap.dispatchRegistry : createDispatchRegistry();
-}
-
-export function evalASTCompile(program: Node): RaiserModule {
-	const lifted = _engine != null ? _engine.lifted : freshLiftedOps();
-	const dispatchRegistry = engineDispatchRegistry();
-	return underLiftedOps(lifted, (): RaiserModule => generateRaiser(transformForEngine(program, lifted, dispatchRegistry), dispatchRegistry));
 }
 
 export function evalASTFull(program: Node): RaiserContext {
@@ -218,7 +211,6 @@ interface ComptimeEngine {
 
 // The routine (null for a fold or macro body) and module whose source a function of the image was compiled from.
 interface EngineOwner {
-	sym: Symbol | null;
 	modulePath: string;
 }
 
@@ -399,25 +391,16 @@ function vmStdSeeds(sym: Symbol): NamedSymbol[] {
 registerEngineBodyCtxFn(engineBodyCtx);
 
 // Every function appended since `before` that a nested compile did not already claim came from this compile's source.
-function ownCompiled(before: int32, sym: Symbol | null, modulePath: string): void {
+function ownCompiled(before: int32, modulePath: string): void {
 	for (let i = before; i < _engine.image.functions.length; i += 1) {
-		if (!_engine.owners.has(i)) _engine.owners.set(i, { sym, modulePath });
+		if (!_engine.owners.has(i)) _engine.owners.set(i, { modulePath });
 	}
-}
-
-let _lastRunCallees: Symbol[] = [];
-
-// The routines the last fold, macro or decorator run entered, each once, valid until the next run ends.
-export function engineRunCallees(): Symbol[] {
-	return _lastRunCallees;
 }
 
 // A run reads the source of every function it entered, a helper an earlier run compiled included, so a body
 // edit of that helper reaches the module whose fold or macro ran it.
 function noteEngineRun(vm: RaiserVM, ran: int32[]): void {
 	if (_engine == null || vm != _engine.vm) return;
-	const callees: Symbol[] = [];
-	const seen = new HashSet<Symbol>();
 	for (const idx of ran) {
 		const owner = _engine.owners.get(idx);
 		if (owner == null) {
@@ -425,13 +408,7 @@ function noteEngineRun(vm: RaiserVM, ran: int32[]): void {
 			throw new Error(`internal: a compile-time run entered ${_engine.image.functions[idx].name} (function ${idx}), which no engine compile owns`);
 		}
 		recordBodyRead(owner.modulePath);
-		const sym = owner.sym;
-		if (sym != null && !seen.has(sym)) {
-			seen.add(sym);
-			callees.push(sym);
-		}
 	}
-	_lastRunCallees = callees;
 }
 
 observeComptimeRuns(noteEngineRun);
@@ -442,7 +419,7 @@ function compileProgramIntoEngine(program: Node, seeds: NamedSymbol[], exts: Ext
 	enterEngineCompile();
 	defer leaveEngineCompile();
 	const before = _engine.image.functions.length as int32;
-	defer ownCompiled(before, wantSym, ownerPath);
+	defer ownCompiled(before, ownerPath);
 	registerSeedSymbols(withMetaSeeds(seeds), exts);
 	const transformed = transformForEngine(program, _engine.lifted, _engine.funcMap.dispatchRegistry);
 	clearSeedSymbols();
@@ -862,7 +839,7 @@ function lowerBuildCheckedHelper(sym: Symbol): int32 {
 	enterEngineCompile();
 	defer leaveEngineCompile();
 	const before = _engine.image.functions.length as int32;
-	defer ownCompiled(before, sym, sym.modulePath);
+	defer ownCompiled(before, sym.modulePath);
 	const outerHost = _tierInstanceHost;
 	const host = engineBodyCtx(sym.modulePath, sym, true);
 	if (host != null) _tierInstanceHost = host;
@@ -1155,9 +1132,6 @@ export function evalProgramViaEngine(program: Node, token: CheckerContext, fnNam
 		orphanFailures: [],
 	};
 }
-
-registerMacroEvaluator(evalASTFull);
-registerMacroCompiler(evalASTCompile);
 
 // --- Test helper ---
 
@@ -3222,12 +3196,14 @@ test "engine: x += literal and x -= literal step with an immediate as i++ does, 
 	const wide = compiledFunc("function f(n: int64): int64 { let s: int64 = 0; for (let i: int64 = 0; i < n; i += 1) { s = i; } return s; } console.log(`${f(3)}`);", "f");
 	assert countNamed(wide, "AddI64") == 0 && countNamed(wide, "NarrowS") == 0, disasmFunc(wide);
 	const down = compiledFunc("function f(a: int32[]): int64 { let s: int64 = 0; for (let i = a.length - 1; i >= 0; i -= 1) { s = a[i]; } return s; } console.log(`${f([1, 2])}`);", "f");
-	assert countNamed(down, "SubI64") == 0 && countNamed(down, "SubI64Imm") >= 2 && countNamed(down, "NarrowS") >= 2, disasmFunc(down);
+	assert countNamed(down, "SubI64") == 0 && countNamed(down, "SubI64Imm") >= 2 && countNamed(down, "NarrowS") == 1, disasmFunc(down);
 	const kept = [
 		"function f(n: int32): int64 { let s: int64 = 0; for (let i: int32 = 0; i < n; i += 1) { if (i == 1) i = 2147483647; s += 1; } return s; } console.log(`${f(5)}`);",
 		"function f(n: int64): int64 { let s: int64 = 0; for (let i: int32 = 0; i < n; i += 1) { s += 1; } return s; } console.log(`${f(5)}`);",
 		"function f(n: int32): int64 { let s: int64 = 0; for (let i: int32 = 0; i <= n; i += 1) { s += 1; } return s; } console.log(`${f(5)}`);",
 	];
+	const downKept = compiledFunc("function f(a: int32[]): int64 { let s: int64 = 0; for (let i = a.length - 1; i >= 0; i -= 1) { s = a[i]; if (s > 100) i = -2147483648; } return s; } console.log(`${f([1, 2])}`);", "f");
+	assert countNamed(downKept, "NarrowS") >= 1, disasmFunc(downKept);
 	for (const program of kept) {
 		const f = compiledFunc(program, "f");
 		assert countNamed(f, "NarrowS") >= 1 && countNamed(f, "AddI64") == 0 && countNamed(f, "AddI64Imm") + countNamed(f, "ForLtI64Imm") + countNamed(f, "ForLtI64") >= 1, disasmFunc(f);

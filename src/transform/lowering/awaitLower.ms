@@ -43,7 +43,7 @@ import { cloneIdent, makeCall, makeVarDecl, makeExprStmt, makeNumber, makeIdentR
 import { lowerDefer } from "./deferLower";
 import { createPtr, createPrimitive, awaitedType, isAwaitable, booleanType, closureStorageType } from "../../checker/types";
 import { isActorMessageCall } from "../../checker/sendable";
-import { TypeKind, AttachedOp, FunctionExprData, ArrowFunctionData, IdentifierData, MemberExprData, TryCatchStmtData } from "../../ast/node";
+import { TypeKind, AttachedOp, FunctionExprData, ArrowFunctionData, MemberExprData, TryCatchStmtData } from "../../ast/node";
 import { injectCancelSafePoints } from "./cancelSafePoints";
 import { RoutineFlag, routineFlagSet, setFlag, SymbolFlag } from "../../checker/symbol";
 import { Symbol } from "../../ast/node";

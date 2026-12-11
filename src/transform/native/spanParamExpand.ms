@@ -23,14 +23,13 @@
 // V1 limitation: top-level FunctionDecl only. Span in closures/function-pointer types
 // emits a diagnostic.
 
-import { Node, NodeKind, FunctionDeclData, Symbol, CallExprData, ObjectLiteralData, ArrayLiteralData, Type, TypeKind, DeclKind, BlockStmtData } from "../../ast/node";
-import { createPtr, getSysType, createSpan, copyTypeShallow } from "../../checker/types";
+import { Node, NodeKind, FunctionDeclData, CallExprData, ObjectLiteralData, ArrayLiteralData, Type, TypeKind } from "../../ast/node";
+import { createPtr, getSysType, copyTypeShallow } from "../../checker/types";
 import { SymbolFlag, hasFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { secondRead } from "../lowering/spanLower";
 import { TransformContext, reportTransformError } from "../context";
 import { walkNode } from "../walker";
 import { makeMember, makeConditional, makeBinary, makeNumber, makeNull } from "../util";
-import { overloadWinner } from "../../checker/symbol";
 
 // Track which functions had Span params expanded (by function name → param indices)
 interface ExpandedParam {

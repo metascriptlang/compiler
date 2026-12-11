@@ -37,8 +37,8 @@ import { forEachChild, anyDescendant, Visit } from "../../ast/visitor";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { setFlag, SymbolFlag } from "../../checker/symbol";
 import { callMayRaise, newMayRaise } from "../../checker/raises";
-import { walkExpandBlocks, expandingInsideTry, mapExprChildren, mapChildren, hasEffect, walkExpandBlocksHooked } from "../walker";
-import { makeIf, makeBlock, makeExprStmt, makeVarDecl, makeAssign, makeIdentResolved, makeTypedIdentResolved, makeNull, makeReturn, makeBool, makeBreak, makeUnary, extractBodyStmts, syntheticToken, makeMember, makeArrayAccess, makeNumber, makeObjectLiteral, makeString, makeCallResolved, compilerFuncSym, makeBinary, makeHiddenStdConv, makeCall, runtimeRef, isValueLayoutType, resultPlaceholder, takeOverDecl } from "../util";
+import { expandingInsideTry, mapExprChildren, mapChildren, hasEffect, walkExpandBlocksHooked } from "../walker";
+import { makeIf, makeBlock, makeExprStmt, makeVarDecl, makeAssign, makeIdentResolved, makeTypedIdentResolved, makeNull, makeReturn, makeUnary, syntheticToken, makeMember, makeArrayAccess, makeNumber, makeObjectLiteral, makeString, makeCallResolved, compilerFuncSym, makeBinary, makeHiddenStdConv, makeCall, runtimeRef, isValueLayoutType, resultPlaceholder, takeOverDecl } from "../util";
 import { firstStmtKindAfter, stmtCountAfter, firstExprKindAfter, parseInput, getStmts } from "../testUtil";
 import { checkProgram } from "../../checker/checkPass";
 import { peelTransparentInstance, PEEL_MAX_DEPTH, isMaybeType, unwrapMaybeType, isBoolType, isNumeric, isIntegerType, int32Type, createPrimitive, isStringLike, isStructType, skipModifier, distinctBody, valueCopyRepr } from "../../checker/types";
@@ -1212,19 +1212,6 @@ function condLowersVerdict(n: Node): Visit {
 
 function condLowersToStatements(n: Node): boolean {
 	return anyDescendant(n, condLowersVerdict);
-}
-
-function loopContinueVerdict(node: Node): Visit {
-	if (node.kind == NodeKind.ContinueStmt) return Visit.Hit;
-	if (node.kind == NodeKind.WhileStmt || node.kind == NodeKind.DoWhileStmt
-		|| node.kind == NodeKind.ForStmt || node.kind == NodeKind.ForOfStmt
-		|| node.kind == NodeKind.ForInStmt || node.kind == NodeKind.FunctionDecl
-		|| node.kind == NodeKind.FunctionExpr || node.kind == NodeKind.ArrowFunction) return Visit.Skip;
-	return Visit.Descend;
-}
-
-function bodyHasLoopContinue(node: Node): boolean {
-	return anyDescendant(node, loopContinueVerdict);
 }
 
 // ===== Entry Point =====

@@ -14,7 +14,7 @@
 //   BuildCache                   → project cache file (key=value format)
 
 import { env, platform, argv, cwd, execFileCapture, execFileResult, findOnPath } from "std/process";
-import { exists, isDir, readFile, readFileBytes, writeFile, writeFileBytes, rename, fileSize, modifiedTime, changedTime, changeStamp, remove, removeAll, readDir, realpath } from "std/fs";
+import { exists, isDir, readFile, readFileBytes, writeFile, writeFileBytes, fileSize, modifiedTime, changedTime, changeStamp, remove, removeAll, readDir, realpath } from "std/fs";
 import { join, dirname, basename, normalize, isAbsolute } from "std/fs/path";
 import { resolveRuntimeDir, resolveArgv0 } from "../utils/path";
 import { localCacheDir, globalCacheRoot, stampMemoRoot } from "../utils/cachePaths";
@@ -347,11 +347,6 @@ function cacheStem(fullPath: string): string {
 	const key = hashContent(path);
 	const tailLength = CACHE_STEM_MAX - key.length - 1;
 	return safe.slice(safe.length - tailLength, safe.length) + "." + key;
-}
-
-// Stable .o path keyed by sanitized source path (unique, readable).
-export function stableOFile(srcPath: string): string {
-	return `${getCacheDir()}/${cacheStem(srcPath)}.o`;
 }
 
 // Short filename-safe key for a fingerprint.
@@ -2353,16 +2348,6 @@ export function isCCodeCached(modPath: string, fp: string): boolean {
 	if (!objectHolds(oFile, fpFile, fp)) return false;
 	markUsed(fpFile, nowSeconds(), LIVE_REFRESH_SECONDS);
 	return true;
-}
-
-// Write C code cache after successful compilation of a module.
-// PREFER `writeCSource` + `writeCompileFingerprint` (split form) for new
-// callers — split form prevents Bug 6 (writing fingerprint before compile
-// confirms success).
-export function writeCCodeCache(modPath: string, cCode: string, compileCmd: string): void {
-	const fp = moduleCompileFp(cCode, compileCmd);
-	writeCSource(modPath, fp, cCode);
-	writeCompileFingerprintFp(modPath, fp);
 }
 
 // Write only the .c source (fp-keyed: emitted C is config-dependent — drc vs

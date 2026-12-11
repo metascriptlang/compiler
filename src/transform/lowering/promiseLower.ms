@@ -21,11 +21,11 @@
 // — shared by asyncBridge, builtinLower, and promiseLower. Keeping it in any one
 // of them would create a circular import.
 
-import { Node, NodeKind, NodeFlag, SourceLocation, CallExprData, MemberExprData, NewExprData, Type, TypeKind, SymbolKind, BuiltinKind } from "../../ast/node";
-import { isAwaitable, awaitedType, unwrapRef, createFunction, typeDisplayName, literalBase } from "../../checker/types";
+import { Node, NodeKind, NodeFlag, SourceLocation, CallExprData, MemberExprData, Type, TypeKind, SymbolKind, BuiltinKind } from "../../ast/node";
+import { awaitedType, unwrapRef, createFunction, typeDisplayName, literalBase } from "../../checker/types";
 import { TransformContext, mintSym } from "../context";
 import { promisePendingAlloc, makeRetFutAlloc, ownedCompletion } from "./asyncBridge";
-import { makeCall, makeNumber, makeNull, inlineInFuture, boxedInFuture, runtimeRef, generatedProcSym, makeTypedIdentResolved, makeValueShareFn, makeLocalDecl, makeReturn, makeBlock, makeFnDecl, generatedFnCount, addGeneratedFn, ownedInFuture, makeFutureDropClosure, futureRepr, makeFutureRead, cloneIdent, makeIdentResolved } from "../util";
+import { makeCall, makeNumber, inlineInFuture, boxedInFuture, runtimeRef, generatedProcSym, makeTypedIdentResolved, makeValueShareFn, makeLocalDecl, makeReturn, makeBlock, makeFnDecl, generatedFnCount, addGeneratedFn, ownedInFuture, makeFutureDropClosure, futureRepr, makeFutureRead, cloneIdent, makeIdentResolved } from "../util";
 
 // ===== Type-tag dispatch =====
 

@@ -6,7 +6,7 @@
 
 import {
 	Node, NodeKind, NodeFlag, DeclKind, SourceLocation, Symbol, SymbolKind, SymbolFlag, Type, TypeKind,
-	CallExprData, BinaryExprData, UnaryExprData, MemberExprData, ArrayAccessData,
+	CallExprData, BinaryExprData, MemberExprData, ArrayAccessData,
 	ArrayLiteralData, ObjectLiteralData, NewExprData, TypeAssertionData, HiddenStdConvData, HiddenDerefData, OutExprData,
 } from "../../ast/node";
 import { forEachChild, anyDescendant, Visit, isFuncBoundary } from "../../ast/visitor";

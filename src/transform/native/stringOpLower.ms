@@ -356,16 +356,3 @@ function isSameIdent(a: Node, b: Node): boolean {
 	return false;
 }
 
-function isEmptyStringLiteral(node: Node): boolean {
-	if (node.kind != NodeKind.StringLiteral) return false;
-	const d = node.data as StringLiteralData;
-	return d.value == "";
-}
-
-import { createNode } from "../../ast/node";
-import { createToken, TokenKind } from "../../lexer/token";
-
-function makeNumberLit(val: number, loc: SourceLocation): Node {
-	const tok = createToken(TokenKind.Number, val.toString(), loc.line);
-	return createNode(NodeKind.NumberLiteral, { value: val, isFloat: val % 1 != 0, intVal: val as int64 }, tok);
-}

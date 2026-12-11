@@ -31,7 +31,7 @@ import {
 import { lspPosition, lspPositionAt } from "../position";
 import { dbResolveImport } from "../../transam/index";
 import { isAlphanumeric, newlineWidth } from "../../../lexer/chars";
-import { LineIndex, lineStart, lineOf } from "../../../utils/sourceLines";
+import { LineIndex, lineStart } from "../../../utils/sourceLines";
 
 // Byte offset of the first whole-word `word` that lies inside [from, to), or -1.
 function findWord(src: string, word: string, from: int32, to: int32): int32 {

@@ -14,7 +14,6 @@ import { computeAliveSet, collectModuleTypeInfoDemands } from "../checker/reacha
 import { inferRaises } from "../checker/raises";
 import { hasErrors, CheckerError, CheckerContext, GcMode, Severity, ExportRegistry } from "../checker/context";
 import { checkProgramWithRegistry, preludeContextFor } from "../checker/checkPass";
-import { monomorphizeProgram } from "../monomorphize/collect";
 import { expandMacros } from "../compiler/meta/expand";
 import { refuseSyncAwaitOnJs } from "../checker/syncAwait";
 import { refusePointerOpsOnJs } from "../checker/byteViews";
@@ -64,7 +63,7 @@ function collectErrors(errors: CheckerError[], prefix: string): string {
 
 // ===== Single-source compilation (1-module graph) =====
 
-// Full C pipeline: parse → check → monomorphize → validate → transform → native → analyze → codegen
+// Full C pipeline: parse → check → validate → transform → native → analyze → codegen
 interface CheckedUnit {
 	path: string;
 	program: Node;
@@ -141,14 +140,12 @@ function compileToCIn(source: string, target: TargetInfo, manualGc: boolean, low
 	if (manualGc) checkerCtx.gcMode = GcMode.Manual;
 	placeOwnedInstances([unit], false);
 
-	const monoed = monomorphizeProgram(unit.program, checkerCtx);
-
-	validateTypedAST(checkerCtx, monoed);
+	validateTypedAST(checkerCtx, unit.program);
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "validate:"));
 
-	// SERIALIZE A2: program-wide macro expansion runs after mono in main pipeline
+	// SERIALIZE A2: program-wide macro expansion runs after validate in main pipeline
 	// (compile.ms:934). Mirror it here so module-top SpliceMany splices fire.
-	const macroExpanded = expandMacros(monoed, checkerCtx);
+	const macroExpanded = expandMacros(unit.program, checkerCtx);
 
 	const transformed = transformProgram(macroExpanded, checkerCtx, false);
 	const nativeCtx = createTransformContextWithChecker(checkerCtx);
@@ -251,12 +248,10 @@ export function compileToCWithStd(source: string): CompileResult {
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "check:"));
 	placeOwnedInstances([unit], false);
 
-	const monoed = monomorphizeProgram(unit.program, checkerCtx);
-
-	validateTypedAST(checkerCtx, monoed);
+	validateTypedAST(checkerCtx, unit.program);
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "validate:"));
 
-	const macroExpanded = expandMacros(monoed, checkerCtx);
+	const macroExpanded = expandMacros(unit.program, checkerCtx);
 
 	const transformed = transformProgram(macroExpanded, checkerCtx, false);
 	const nativeCtx = createTransformContextWithChecker(checkerCtx);
@@ -410,7 +405,7 @@ export function raiserErrors(source: string): string {
 	const pr = parseSource(source);
 	if (!pr.ok) return "parse failed: " + pr.error;
 	const ctx: CheckerContext = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, preludeContextFor("", ".rms"));
-	if (!hasErrors(ctx)) transformForRaiser(evaluateComptimeBlocks(expandMacros(monomorphizeProgram(pr.value, ctx), ctx)), ctx);
+	if (!hasErrors(ctx)) transformForRaiser(evaluateComptimeBlocks(expandMacros(pr.value, ctx)), ctx);
 	let text = "";
 	for (const e of ctx.errors) {
 		if (e.severity == Severity.Error) text = text + e.message + "\n";
@@ -529,7 +524,7 @@ export function compileProjectToC(entries: MapEntry[], entryPath: string): strin
 	const monoed_programs: Node[] = [];
 	const monoed_paths: string[] = [];
 	for (const unit of units) {
-		monoed_programs.push(monomorphizeProgram(unit.program, unit.ctx));
+		monoed_programs.push(unit.program);
 		monoed_paths.push(unit.path);
 	}
 
@@ -611,7 +606,7 @@ function isEntryPath(entries: MapEntry[], modPath: string): boolean {
 // Like compileProjectToC but with std/ resolution enabled (see compileToCWithStd).
 // Codegen covers only the in-memory entry modules — std modules load for
 // checking/macros but are not emitted, mirroring compileToCWithStd. expandMacros
-// runs post-mono in BOTH loops so macro-emitted callees (e.g. bindSym targets)
+// runs after validate in BOTH loops so macro-emitted callees (e.g. bindSym targets)
 // reach the alive set.
 export function checkProjectDiagnostics(entries: MapEntry[], entryPath: string): string[] {
 	resetBuildState();
@@ -692,7 +687,7 @@ export function compileProjectToCWithStd(entries: MapEntry[], entryPath: string)
 	const monoed_programs: Node[] = [];
 	const monoed_paths: string[] = [];
 	for (const unit of units) {
-		monoed_programs.push(expandMacros(monomorphizeProgram(unit.program, unit.ctx), unit.ctx));
+		monoed_programs.push(expandMacros(unit.program, unit.ctx));
 		monoed_paths.push(unit.path);
 	}
 

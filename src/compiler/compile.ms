@@ -11,7 +11,7 @@ import { writeStderr, writeStdout, readLine, stdinHasData, stdinDisableBuffering
 import { spawn as spawnChild, ChildProcess, ChildStream, ExitStatus } from "std/process/child";
 import { ProcessErrorKind } from "std/process/errors";
 import { isAlphanumeric, isDigit } from "../lexer/chars";
-import { NodeFlag, BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDeclData, EnumDeclData, ExportDeclData, IdentifierData, ImportDeclData, InterfaceDeclData, MacroInvocationData, FunctionDeclData, UpdateExprData, Node, NodeKind, ProgramData, StructDeclData, Symbol, SymbolKind, Type, VariableDeclData, createNodeAt } from "../ast/node";
+import { NodeFlag, BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDeclData, EnumDeclData, ExportDeclData, IdentifierData, ImportDeclData, MacroInvocationData, FunctionDeclData, UpdateExprData, Node, NodeKind, ProgramData, Symbol, SymbolKind, VariableDeclData, createNodeAt } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
@@ -29,11 +29,10 @@ import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerRe
 import { RwState, RwCapture, RwVerdict, rwOpen, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams } from "../analyzer/sinkInference";
-import { LoweredHomes, LoweredPub, LoweredToWrite, LoweredToLoad, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter } from "./transam/lowered";
+import { LoweredHomes, LoweredToWrite, LoweredToLoad, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter } from "./transam/lowered";
 import { ContractClaim, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramWrittenFields, noteUnitDecls, restoreContracts, reuseClones, settleUnitFacts } from "../analyzer/writeEffects";
 import { DrcContext } from "../analyzer/scope";
-import { monomorphizeProgram } from "../monomorphize/collect";
-import { generateJS, generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
+import { generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
 import { SourceInfo, createSourceInfo, appendInfo, keepLines, toSourceMapJson, ignoredFileIndexes } from "../codegen/js/sourcemap";
 import { BundleUnit, liveUnits, namedExternalImports } from "../codegen/js/reach";
 import { stringify, jsonString } from "std/core/json";
@@ -55,8 +54,8 @@ import { RaiserPrintSink } from "../raiser/marshal";
 import { RaiserValueKind } from "../raiser/value";
 import { factInlineDecls, hcrBoundKey } from "../codegen/c/forward";
 import { CModuleOutput, generatePreparedCModuleOutput, genHcrCoreDispatcher, genHcrImageDispatcher, genProjectDispatcher, prepareCModuleEmission, replayCModuleEmission } from "../codegen/c/index";
-import { isModuleGlobalVar, mangledFunctionName, mangledGlobalName, mangleModuleName, mangleProcName, mangleQualified, safeName, setModuleNameRoots, moduleDisplayPath, buildModuleNameRoots, registerModuleNames, overloadAt } from "../codegen/c/names";
-import { aliveSetHasDecl, aliveSetHasModule, aliveSetHasNamed, aliveSetImportsC, createAliveSet, AliveSet, CEmissionFacts, aliveSetFingerprint, factCoreUnit, TypeInfoKind } from "../codegen/c/context";
+import { isModuleGlobalVar, mangledFunctionName, mangledGlobalName, mangleModuleName, mangleProcName, safeName, setModuleNameRoots, moduleDisplayPath, buildModuleNameRoots, registerModuleNames, overloadAt } from "../codegen/c/names";
+import { aliveSetHasDecl, aliveSetHasModule, aliveSetImportsC, createAliveSet, AliveSet, CEmissionFacts, aliveSetFingerprint, factCoreUnit, TypeInfoKind } from "../codegen/c/context";
 import { genTestDispatcher } from "../codegen/c/test";
 import { registerCoreParsers } from "../parser/statements/core";
 import { getParserDefines, setParserDefines } from "../parser/context";
@@ -68,9 +67,9 @@ import { refusePointerOpsOnJs } from "../checker/byteViews";
 import { checkJsBundleExports, BundleExport } from "../checker/jsBundleExports";
 import { jsBundleReferenceName, jsTreeFunctionName } from "../codegen/js/expressions";
 import { jsEnumObject } from "../codegen/js/declarations";
-import { KeyedOp, getSimpleTypeDesc, sealHookSyms, opCName, opMark, opsFrom, replayOps, opsReplayable, reuseOps, rankOpModules, opCanonRows, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
+import { KeyedOp, sealHookSyms, opMark, opsFrom, replayOps, opsReplayable, reuseOps, rankOpModules, opCanonRows, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
 import { sealRuntimeProcs, compilerFuncSym, bindCompilerFuncs } from "../transform/util";
-import { TargetInfo, hostTargetInfo, hasGenericParams, isAwaitable, setConcurrentTypeQueries } from "../checker/types";
+import { TargetInfo, hostTargetInfo, hasGenericParams, setConcurrentTypeQueries } from "../checker/types";
 import { SymbolFlag, hasFlag, sealRoutineFlags, sealSymbols } from "../checker/symbol";
 import { transformForNative } from "../transform/native/index";
 import { transformForRaiser } from "../transform/raiserLowering";
@@ -507,7 +506,6 @@ let graphPreludeCtx: CheckerContext = null as unknown as CheckerContext;
 // Reference parity: @compile directive processes each unique file path exactly once.
 let _compiledOFiles: HashSet<string> = new HashSet<string>();
 let _directiveMemos: HashMap<string, DirectiveHit[]> | null = null;
-let _directiveMemoRoot = "";
 
 function resetCompiledOFiles(): void {
 	_compiledOFiles = new HashSet<string>();
@@ -861,8 +859,7 @@ function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	if (opts.verbose) verboseLog(`transforming ${modPath}`);
 	const _tm0 = performance.now();
 	const _fm0 = flowStart();
-	const monoed = monomorphizeProgram(program, ctx);
-	validateTypedAST(ctx, monoed);
+	validateTypedAST(ctx, program);
 	job.timers.mono = job.timers.mono + (performance.now() - _tm0);
 	flowStop("a2.mono", _fm0);
 	if (hasErrorsFrom(ctx, errBase)) {
@@ -877,7 +874,7 @@ function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 
 	const _tmc0 = performance.now();
 	const _fmc0 = flowStart();
-	const macroExpanded = expandMacros(monoed, ctx);
+	const macroExpanded = expandMacros(program, ctx);
 	exitOnCheckerErrorsFrom(ctx, errBase, modPath, job.source);
 	const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
 	job.timers.macro = job.timers.macro + (performance.now() - _tmc0);
@@ -4706,7 +4703,7 @@ resetLiftedOps();
 	retainCheckedInstances(checkedModCtxs(checkedMods));
 	const instancesByOwner = routeInstances(routeOrder, (path: string): Node | null => programByPath.has(path) ? programByPath.get(path) : null, !session.keep, homes);
 
-	// Phase A2 — mono → transform every module, then analyze → lower every module, so a callee is lowered before any caller is analyzed (instances now placed).
+	// Phase A2 — validate → transform every module, then analyze → lower every module, so a callee is lowered before any caller is analyzed (instances now placed).
 	for (let i = 0; i < hcrModulePaths.length; i += 1) {
 		const path = hcrModulePaths[i];
 		const checkedProgram = programByPath.has(path) ? programByPath.get(path) : null;
@@ -5848,7 +5845,7 @@ resetLiftedOps();
 	// Single drain after A1 — each pending generic instance goes to the program of the module that minted it.
 	placePendingInstances((path: string): Node | null => programByPath.has(path) ? programByPath.get(path) : null, checkedModCtxs(checkedMods), false, true);
 
-	// Phase A2 — mono → transform every module, then analyze → lower every module, so a callee is lowered before any caller is analyzed (instances now placed).
+	// Phase A2 — validate → transform every module, then analyze → lower every module, so a callee is lowered before any caller is analyzed (instances now placed).
 	const writeTables = createWriteSummaries(createRoutineDecls(), opts.isHcr ? [filePath] : [], graph.dispatchRegistry);
 	const liftTables = createWriteSummaries(createRoutineDecls(), opts.isHcr ? [filePath] : [], graph.dispatchRegistry);
 	liftTables.unloweredWritesAnything = true;
@@ -5859,11 +5856,10 @@ resetLiftedOps();
 		const modPath = cm.modPath;
 		if (opts.verbose) verboseLog(`transforming ${modPath}`);
 
-		const monoed = monomorphizeProgram(program, ctx);
-		validateTypedAST(ctx, monoed);
+		validateTypedAST(ctx, program);
 		ctx.errors = [];
 
-		const macroExpanded = expandMacros(monoed, ctx);
+		const macroExpanded = expandMacros(program, ctx);
 		exitOnCheckerErrors(ctx, modPath, cm.source);
 		const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
 		const transformed = transformProgram(comptimeResolved, ctx, false, opts.isHcr && modPath == filePath ? [filePath] : [], false, liftTables);
@@ -7112,8 +7108,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 			if (reuse != null) for (const key of inlining.leaves.keys()) leavesBefore.add(key);
 			const externalReads: string[] = [];
 			const transformed = noticingCompileTimeReads(reuse != null ? externalReads : null, (): Node => {
-				const monoed = monomorphizeProgram(unitPrograms[i], modCtx);
-				const macroExpanded = expandMacros(monoed, modCtx);
+				const macroExpanded = expandMacros(unitPrograms[i], modCtx);
 				if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
 				const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
 				return readingFamilies(graph.dispatchRegistry, reuse != null ? reuse.families[i] : null, (): Node => transformForRaiser(comptimeResolved, modCtx, true, true, liftTables, opts.mode != MODE_DANGER, inlining));
