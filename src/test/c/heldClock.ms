@@ -2,37 +2,40 @@ import { builtModuleC } from "../helpers";
 import { execFileResult, cwd, env } from "std/process";
 import { readFile, writeFile, ensureDir, removeAll } from "std/fs";
 
-const holds = `import { holdClock, advanceClock, releaseClock } from "std/clock";
+const holds = `import { holdClock, advanceClock, releaseClock, settleClock, settleClockUntil } from "std/clock";
 holdClock(0);
 advanceClock(1);
+settleClock(1);
+settleClockUntil(1, (): boolean => true);
 releaseClock();`;
 
 const reads = `console.log(performance.now() > 0, Date.now() > 0);`;
 
-let debugLines: string[] | null = null;
+const debugRuns = new Map<string, string[]>();
 
-function debugRun(): string[] {
-	if (debugLines != null) return debugLines!;
+function debugRun(fixture: string = "heldClockProgram"): string[] {
+	const kept = debugRuns.get(fixture);
+	if (kept != null) return kept!;
 	const root = cwd();
 	const mscEnv = env.get("MSC");
 	const msc = mscEnv != "" ? mscEnv : `${root}/msc`;
-	const at = `${root}/out/heldClock/debugRun`;
+	const at = `${root}/out/heldClock/${fixture}`;
 	removeAll(at);
 	ensureDir(at);
-	const fixture = readFile(`${root}/src/test/c/heldClockProgram.ms`);
-	if (!fixture.ok) return ["error: src/test/c/heldClockProgram.ms is unreadable"];
-	writeFile(`${at}/heldClockProgram.ms`, fixture.value);
-	const r = execFileResult(msc, ["run", `${at}/heldClockProgram.ms`], at);
+	const source = readFile(`${root}/src/test/c/${fixture}.ms`);
+	if (!source.ok) return [`error: src/test/c/${fixture}.ms is unreadable`];
+	writeFile(`${at}/${fixture}.ms`, source.value);
+	const r = execFileResult(msc, ["run", `${at}/${fixture}.ms`], at);
 	const lines = r.exitCode == 0 ? r.output.split("\n") : [`exit ${r.exitCode}: ${r.errorOutput}`];
-	debugLines = lines;
+	debugRuns.set(fixture, lines);
 	return lines;
 }
 
-function debugLine(prefix: string): string {
-	for (const line of debugRun()) {
+function debugLine(prefix: string, fixture: string = "heldClockProgram"): string {
+	for (const line of debugRun(fixture)) {
 		if (line.startsWith(prefix)) return line;
 	}
-	return `no line '${prefix}' in: ${debugRun().join(" | ")}`;
+	return `no line '${prefix}' in: ${debugRun(fixture).join(" | ")}`;
 }
 
 test "heldClock: a 3500 ms advance fires a 1000 ms interval at 1000, 2000 and 3000 and stops at 3500" {
@@ -78,10 +81,32 @@ test "heldClock: a spawn task and an actor keep the wall clock while the home lo
 	assert debugLine("wall:") == "wall: home false, spawn task true, actor true, home still true";
 }
 
+test "heldClock: a settle with only held timers left is settled and names them held, after landing a spawn task" {
+	const f = "heldClockSettleProgram";
+	assert debugLine("settled with a held timer:", f) == "settled with a held timer: true [held: 1 timer waits for advanceClock]";
+	assert debugLine("settled after a spawn task:", f) == "settled after a spawn task: true, landed 7 [held: 1 timer waits for advanceClock]";
+}
+
+test "heldClock: a condition that never holds returns at its wall deadline naming a spawn task or an actor's timer uncontrolled" {
+	const f = "heldClockSettleProgram";
+	assert debugLine("never with a spawn task:", f) == "never with a spawn task: false, waited the deadline true [held: 1 timer waits for advanceClock; uncontrolled: 1 spawn task runs on the wall clock]";
+	assert debugLine("never with an actor's wall interval:", f) == "never with an actor's wall interval: false, waited the deadline true [held: 1 timer waits for advanceClock; uncontrolled: 1 timer of an actor or a timed await waits on the wall clock]; plain settle false";
+}
+
+test "heldClock: a condition is met only by the work that can run, a held timer after its advance, and settle works on the live clock" {
+	const f = "heldClockSettleProgram";
+	assert debugLine("condition:", f) == "condition: held timer cannot meet it true, after the advance true";
+	assert debugLine("settle on the live clock:", f) == "settle on the live clock: true joined 7";
+}
+
+test "heldClock: an advance lands a spawn task a timer started before the next timer fires, through a then and an await" {
+	assert debugLine("landing:", "heldClockLandingProgram") == "landing: then 7, await 7";
+}
+
 test "heldClock: a release or a danger build refuses each held-clock call by name, a debug build takes them" {
 	for (const mode of ["--release", "--danger"]) {
 		const c = builtModuleC("heldClock", "holds", holds, [mode]);
-		for (const call of ["holdClock", "advanceClock", "releaseClock"]) {
+		for (const call of ["holdClock", "advanceClock", "releaseClock", "settleClock", "settleClockUntil"]) {
 			assert c.includes(`${call}: the held clock is a debug build's`);
 		}
 	}
