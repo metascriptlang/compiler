@@ -31,6 +31,7 @@ Demand-driven cache of compilation results with red-green invalidation and chang
 | `exportStore.ms` | `TaExportStore`: the exports a written module held (`keepPreviousExports`), a module's implementation `changedAt` (`recordImpl`) and the revision its exports were collected at (`markCollected`) |
 | `adopt.ms` | `adoptDecls`, `verifyAdoption` |
 | `absentProbes.ms` | `TaAbsentProbes`, `enterCheckProbes`, `leaveCheckProbes`, `knownAbsentAt`, `recordAbsentAt` |
+| `lexAhead.ms` | `TaLexAhead`, `queueLex`, `takeLex`, `settleLexAhead`: an import walk's lexes on the pool |
 | `cancel.ms` | `getCancelVersion`, `requestCancel`, `resetCancel` (`CancelCtx` lives in `src/checker/context.ms`) |
 | `index.ms` | `TransAmDb`, `createTransAmDb`, `dbBindGraph`, `dbSetGlobalImports`, `dbSetFileText`, `dbPreprocess`, `dbParse`, `dbTypeCheck`, `dbCheckIsCurrent`, `dbLower`, `dbTransform`, `dbAnalyze`, `dbResolveImport`, `dbEnsureModuleExports` |
 

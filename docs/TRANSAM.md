@@ -204,6 +204,15 @@ A cancelled check returns its partial context to `dbTypeCheck`'s caller but cach
 
 A check that is cancelled or throws stores nothing: its frames are popped, its in-progress mark, `_checkingDb` and the body-read sink are restored, its bound unit is discarded and the checks of its transitive readers are dropped, because they may hold that unit's Symbols. A throw then propagates; the LSP publishes it as an internal-error diagnostic on the file instead of an empty list.
 
+A walk lexes on the pool (`lexAhead.ms`): once a module's imports are pushed, each import it will parse from its own text (no held parse, no graph module, not a header, not registered at this revision) gets a spawned `lex` of that text, the text going in as a copy and the tokens coming back as a move; the parse takes them when the text it parses is the one queued, else lexes again. The import the walk pops next is lexed on the main thread, because it would wait for that whole lex at once. Defines stay the build's: the lexer reads none, and the parse, import resolution and every query record stay on the main thread in the order they had (pin "an import walk lexes on the pool each module it does not parse next, and parses it as a lex here would"). Measured with `msc lsp` (open, three comment edits, a private `const`, a type error, revert, an exported function added, revert), candidates of main `ba44ae075a85` and of this change built in one job on m1m, 2026-12-11, two rounds, load 15-21:
+
+| open | before | after |
+|---|---|---|
+| `src/analyzer/index.ms` | 1027, 1018 ms | 914, 929 ms |
+| `src/compiler/lsp/handlers/completion.ms` | 1166, 1154 ms | 1012, 1037 ms |
+
+Every edit step within the noise of the other arm (53-211 ms both), LSP-STATS counts and diagnostics digests equal at every step, emitted C of `src/index.ms` identical (672 files). A sampled open of `analyzer/index.ms` put 670 main-thread samples in the parse before (lex 274) and 352 after: the rest of the parse 187, node creation (`createNode`, `createNodeAt`) 79, the lexes of imports popped next 65, waits for a pool lex 21; the workers lexed 155.
+
 ### Bound to a loaded graph
 
 `dbBindGraph` gives a db the loader's module graph: each module's `rawSource` becomes its `FileText`, the loader's import edges its module deps, and `dbTypeCheck` checks against the graph's own `Module` (the imports the loader resolved, circular back edges included). Two queries then take what the loader already computed:
