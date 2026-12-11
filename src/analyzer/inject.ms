@@ -1040,10 +1040,14 @@ function releaseConsumedHoistedTemp(sym: Symbol | null, dctx: DrcContext): boole
 	while (at >= 0 && dctx.currentStmtList[at].flags.has(NodeFlag.CannotRaise)) at -= 1;
 	if (at < 0) return false;
 	const before = dctx.currentStmtList[at];
-	if (before.kind != NodeKind.VariableDecl || before.resolvedSym != sym) return false;
+	if (before.kind != NodeKind.VariableDecl || before.resolvedSym != sym || storedOverByEachLoopTest(sym, dctx)) return false;
 	const vi = findVarInfoInContext(dctx, sym);
 	if (vi != null) vi.rcInfo = noRcInfo();
 	return true;
+}
+
+function storedOverByEachLoopTest(sym: Symbol, dctx: DrcContext): boolean {
+	return dctx.loopTestDecls.some((ahead: Node): boolean => ahead.resolvedSym == sym);
 }
 
 function isTempNoScopeDestroys(sym: Symbol, dctx: DrcContext): boolean {
