@@ -212,6 +212,7 @@ import "./raiserNullableScalarPacked";
 import "./raiserFetch";
 import "./embedRoutines";
 import "./embedPrintSink";
+import "./embedHostErrorKept";
 import "./raiserWebSocket";
 import "./sendableFunction";
 import "./noThrowFunction";
