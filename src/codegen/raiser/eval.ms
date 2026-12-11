@@ -3501,6 +3501,22 @@ test "engine: a slot load into a local lands in the local's register, whether it
 	assert vm.error == "" && vm.output == "9\n", `${vm.error} ${vm.output}`;
 }
 
+test "engine: a nil a frame already holds is not loaded at entry, and one a loop or a parameter can reach is" {
+	const decl = "class P { next: P | null = null; n: int64 = 0; }";
+	const entry = decl + " function twoRefs(a: P | null, b: P | null): int64 { let x: P | null = null; let y: P | null = null; if (a != null) x = a; if (b != null) y = b; return (x != null ? 1 : 0) + (y != null ? 2 : 0); }"
+		+ " function guarded(o: P): int64 { let q: P | null = null; try { q = o.next; } finally { o.n = 1; } return q == null ? 0 : 1; }"
+		+ " function loops(o: P, k: int64): int64 { let t: int64 = 0; do { let q: P | null = null; if (t > 1) q = o.next; if (q != null) t += 5; t += 1; } while (t < k); return t; }"
+		+ " console.log(`${twoRefs(new P(), new P())} ${twoRefs(null, new P())} ${guarded(new P())} ${loops(new P(), 4)}`);";
+	assert countNamed(compiledFunc(entry, "twoRefs"), "LoadConst") == 0, disasmFunc(compiledFunc(entry, "twoRefs"));
+	assert countNamed(compiledFunc(entry, "guarded"), "LoadConst") == 1, disasmFunc(compiledFunc(entry, "guarded"));
+	assert countNamed(compiledFunc(entry, "loops"), "LoadConst") == 1, disasmFunc(compiledFunc(entry, "loops"));
+	const vm = evalVM(entry);
+	assert vm.error == "" && vm.output == "3 2 0 4\n", `${vm.error} ${vm.output}`;
+	const gen = evalVM(decl + " function* items(o: P): Iterator<int32> { let q: P | null = null; q = o.next; yield q == null ? 0 : 1; const r: P | null = o; yield r == null ? 5 : 6; }"
+		+ " let out = ''; for (const v of items(new P())) out += `${v} `; console.log(out);");
+	assert gen.error == "" && gen.output == "0 6 \n", `${gen.error} ${gen.output}`;
+}
+
 // --- Immediate operands: an integer literal that fits the 16-bit field rides in the instruction ---
 
 function countNamed(f: RaiserFunction, name: string): number {

@@ -11,7 +11,7 @@ import {
 	SwitchStmtData, SwitchCaseData,
 	TryCatchStmtData, ThrowStmtData,
 } from "../../ast/node";
-import { RaiserOpcode, RaiserRegClass, RaiserRole, RaiserInstruction, raiserABC, raiserABx, raiserAx, immValue, branchField, branchOffset, isBranchI64, getBx, getSignedAx, opRole, roleNamesNextRegister, opHasSite, siteArgCount, immField, FINALLY_LEAVE } from "../../raiser/bytecode";
+import { RaiserOpcode, RaiserRegClass, RaiserRole, RaiserInstruction, raiserABC, raiserABx, raiserAx, immValue, branchField, branchOffset, isBranchI64, getBx, getSignedAx, opRole, roleNamesNextRegister, opHasSite, siteArgCount, immField, FINALLY_LEAVE, inRefFile } from "../../raiser/bytecode";
 import { raiserNil, raiserInt, raiserConstString, RaiserValueKind } from "../../raiser/value";
 import {
 	RaiserCompState, RaiserTryInfo, emitInst, allocReg, allocBlock, allocWord, allocRef, allocDyn, classOfReg, emitLoadConst, emitRet, emitReturnNothing,
@@ -648,8 +648,7 @@ function fuseCountedStep(s: RaiserCompState, loopStart: int32, exitJumps: int32[
 	return true;
 }
 
-export function threadConstantTests(s: RaiserCompState): void {
-	const code = s.code;
+function landedPcs(code: RaiserInstruction[]): boolean[] {
 	const landed: boolean[] = code.map((): boolean => false);
 	for (let pc = 0; pc < code.length; pc += 1) {
 		const to = jumpDestination(code[pc], pc);
@@ -657,6 +656,12 @@ export function threadConstantTests(s: RaiserCompState): void {
 		if (code[pc].op == RaiserOpcode.Try) for (const entry of handlerEntries(code, pc)) landed[entry] = true;
 		if (to < 0 && landsPast(code[pc], pc as int32, (pc + 2) as int32) && pc + 1 + code[pc].c < code.length) landed[pc + 1 + code[pc].c] = true;
 	}
+	return landed;
+}
+
+export function threadConstantTests(s: RaiserCompState): void {
+	const code = s.code;
+	const landed = landedPcs(code);
 	for (let pc = 0; pc < code.length; pc += 1) {
 		const test = jumpDestination(code[pc], pc);
 		if (test <= pc || test + 1 >= code.length) continue;
@@ -673,7 +678,7 @@ export function dropDeadConstantLoads(s: RaiserCompState): void {
 	for (let pc = 0; pc < code.length; pc += 1) {
 		if (guard[pc] >= 0 && (code[pc].op == RaiserOpcode.Ret || code[pc].op == RaiserOpcode.RetN)) guardedReturns.push(pc);
 	}
-	let any = false;
+	let any = dropEntryNilLoads(s, dead);
 	for (let pc = 0; pc < code.length; pc += 1) {
 		const inst = code[pc];
 		if (inst.op != RaiserOpcode.LoadConst && inst.op != RaiserOpcode.LoadInt) continue;
@@ -684,6 +689,28 @@ export function dropDeadConstantLoads(s: RaiserCompState): void {
 		any = true;
 	}
 	if (any) dropInstructions(s, dead);
+}
+
+// A frame starts every Ref and Dyn register that is no parameter at zero, which is what a nil load of one stores, so
+// the nil loads that open the function drop when no jump can land on them again and no earlier load wrote the register.
+function dropEntryNilLoads(s: RaiserCompState, dead: boolean[]): boolean {
+	const code = s.code;
+	const landed = landedPcs(code);
+	let params = 0;
+	for (const local of s.locals.items) if (local.heldThrough + 1 > params) params = local.heldThrough + 1;
+	const written: number[] = [];
+	let any = false;
+	for (let pc = 0; pc < code.length; pc += 1) {
+		const inst = code[pc];
+		if (landed[pc] || (inst.op != RaiserOpcode.LoadConst && inst.op != RaiserOpcode.LoadInt)) break;
+		const first = !written.includes(inst.a);
+		written.push(inst.a);
+		if (inst.op != RaiserOpcode.LoadConst || !first || inst.a < params || !inRefFile(classOfReg(s, inst.a as int32))) continue;
+		if (s.constants[getBx(inst)].kind != RaiserValueKind.Nil) continue;
+		dead[pc] = true;
+		any = true;
+	}
+	return any;
 }
 
 function guardingTries(code: RaiserInstruction[]): number[] {
