@@ -1,7 +1,7 @@
 import {
 	Interpreter, RaiserValue, RaiserVM, System,
 	createInterpreter, evalModule, selectRoutine, callRoutine, machineSystem,
-	implementRoutine, implementRoutineInPlace, runDueTimers, nextTimerDelayMs, pendingHostPromises,
+	implementRoutine, implementRoutineInPlace, runDueTimers, runReadyWork, nextTimerDelayMs, nextTimerDueMs, pendingHostPromises,
 	boxString, boxVoid, unboxInt, boxInt, boxFloat, hostValue, hostString, hostArgInt, hostReturnInt, hostReturnFloat,
 	HostPromise, hostPromise, hostPromiseValue, resolveHostPromise, rejectHostPromise,
 } from "../../embed/index";
@@ -298,5 +298,54 @@ test "an interpreter given no time routine keeps the host clock beside one given
 	if (!turn.ok) throw new Error(turn.error);
 	assert textCall(plain, "seen") == "b,a,c,d", textCall(plain, "seen");
 	assert !textCall(plain, "reads").startsWith("perf=3500 "), textCall(plain, "reads");
+	removeAll(file.slice(0, file.lastIndexOf("/")));
+}
+
+const SETTLE_GUEST = `extern function later(tag: string): Promise<string> from "embedRoutines.later";\n`
+	+ `const log: string[] = [];\n`
+	+ `export function armIn(ms: int32): void { setTimeout((): void => { log.push(\`timer \${ms}\`); }, ms); }\n`
+	+ `export function askThen(): void { later("then").then((v: string): void => { log.push(v); }); }\n`
+	+ `async function awaited(): Promise<void> { log.push(await later("await")); }\n`
+	+ `export function askAwait(): void { awaited(); }\n`
+	+ `export function seen(): string { return log.join(","); }\n`;
+
+function replying(interp: Interpreter, held: HostPromise[]): Interpreter {
+	implementRoutine(interp, "embedRoutines.later", (args: RaiserValue[]): RaiserValue => {
+		const promise = hostPromise();
+		held.push(promise);
+		return hostPromiseValue(promise);
+	});
+	return interp;
+}
+
+function ranWith(interp: Interpreter, name: string, n: int32): void {
+	const routine = selectRoutine(interp, name);
+	if (!routine.ok) throw new Error(routine.error);
+	const r = callRoutine(interp, routine.value, [hostValue(boxInt(n))]);
+	if (!r.ok) throw new Error(r.error);
+}
+
+test "a ready-work turn runs answered host replies and leaves a timer due now unfired, on a supplied and on the host clock" {
+	const file = guestFile(SETTLE_GUEST);
+	for (const supplied of [true, false]) {
+		suppliedMs = 0;
+		const held: HostPromise[] = [];
+		const interp = replying(supplied ? clocked(false) : opened(null), held);
+		assert evaluated(interp, file) == "", evaluated(interp, file);
+		ran(interp, "askThen");
+		ran(interp, "askAwait");
+		ranWith(interp, "armIn", 0);
+		resolveHostPromise(held[0], hostString("then"));
+		resolveHostPromise(held[1], hostString("await"));
+		const landed = runReadyWork(interp);
+		if (!landed.ok) throw new Error(landed.error);
+		const seen = textCall(interp, "seen");
+		assert seen.includes("then") && seen.includes("await") && !seen.includes("timer"), `supplied=${supplied}: ${seen}`;
+		assert pendingHostPromises(interp) == 0, `${pendingHostPromises(interp)} pending`;
+		assert nextTimerDelayMs(interp) == 0, `${nextTimerDelayMs(interp)} ms to a timer due now`;
+		const turn = runDueTimers(interp);
+		if (!turn.ok) throw new Error(turn.error);
+		assert textCall(interp, "seen").endsWith(",timer 0"), `supplied=${supplied}: ${textCall(interp, "seen")}`;
+	}
 	removeAll(file.slice(0, file.lastIndexOf("/")));
 }
