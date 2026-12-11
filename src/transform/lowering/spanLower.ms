@@ -17,9 +17,9 @@ import { TransformContext, freshTempSym, freshOwnedSym } from "../context";
 import { walkNode, walkExpandBlocks, replaceInExpr, containsConditionalEval } from "../walker";
 import { cloneIfPure, cloneSpanPath } from "../place";
 import {
-	makeMember, makeTypedObjectLiteral, makeNumber, makeBinary, makeCall, makeIdent,
+	makeMember, makeTypedObjectLiteral, makeNumber, makeBinary, makeCall,
 	makeVarDecl, makeIdentResolved, makeHiddenAddr, isRuntimeProcSym,
-	makeConditional, makeHiddenStdConv, runtimeRef, generatedRef,
+	makeHiddenStdConv, runtimeRef, generatedRef,
 } from "../util";
 import { overloadRoutine } from "../../checker/symbol";
 import { parseInput, makeCtx, checkedCtx } from "../testUtil";

@@ -7,7 +7,7 @@ import {
 	BlockStmtData, VariableDeclData, ArrowFunctionData, CallExprData, IdentifierData,
 	ConstructorDeclData, ExprStmtData, BinaryExprData, MemberExprData, BuiltinKind, backEdges } from "../../ast/node";
 import { markUsedIn, CheckerContext, Severity, addError, createContext, sgSortRecords } from "../../checker/context";
-import { lookupSymbol, makeSymbol, hasFlag, SymbolFlag, ScopeKind } from "../../checker/symbol";
+import { lookupSymbol, hasFlag, SymbolFlag, ScopeKind } from "../../checker/symbol";
 import { collectOneDirective } from "../../checker/checkPass";
 import { registerApplyDecorators, registerDecoratorDefers, registerApplyDecoratedStmt } from "../../checker/checkerCallbacks";
 import { collectOneStatement, collectTopLevel, getDeclName } from "../../checker/collectPass";

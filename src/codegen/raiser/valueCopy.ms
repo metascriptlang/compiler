@@ -6,7 +6,7 @@ import { getOpByKey } from "../c/types";
 import { isSlotUnion, storesUnionTag } from "../../checker/fit";
 import { RaiserCopyPlan, RaiserCopyKind } from "../../raiser/valueCopy";
 import { peelTransparentInstance, classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, findUnionVariant, setRepr, isAwaitable, numberLiteralBase, literalBase, literalUnionBase, typeDisplayName, offsetOfField, peelToRepr, unwrapRef, isUncountedElement, getElementType, unwrapRefNullUnion, isPlainFunctionPointer, isCountedRef, isUnownedSlot, runtimeClassSym } from "../../checker/types";
-import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET, placeOffset, immField, RaiserSlotShape } from "../../raiser/bytecode";
+import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET, immField, RaiserSlotShape } from "../../raiser/bytecode";
 import { MemKind, VmPlacement, NOT_MAYBE } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, structPlacementFits, isScalarClass } from "./layout";
 import { raiserPackedEligible, raiserCountedBlockEligible, raiserStructSlotUnion } from "../../analyzer/classify";
@@ -14,7 +14,7 @@ import { RaiserValue, RaiserValueKind, createClassType, setClassPlacement, CLOSU
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
 import { createNameSet } from "../../transform/context";
 import { canFormAcycle } from "../../transform/cycles";
-import { RaiserCompState, emitInst, allocReg, allocWord, allocBool, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, classOfConstant, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, queueRaiserCompileError, emitTrap, emitTrapNil, resolveRoutine, slotInst, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, classSymOfType, layoutOperand, compilingChunk } from "./context";
+import { RaiserCompState, emitInst, allocReg, allocWord, allocBool, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, classOfConstant, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, queueRaiserCompileError, emitTrap, emitTrapNil, resolveRoutine, slotInst, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, classSymOfType, compilingChunk } from "./context";
 import { sameType, nonNullMemberOfNullable } from "../../checker/compat";
 
 export function packedSlotShapeOf(

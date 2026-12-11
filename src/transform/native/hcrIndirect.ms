@@ -3,7 +3,7 @@ import { exportedFunctionOf } from "../../checker/decoratorHelpers";
 import { hasGenericParams, createPtr, createStruct, spelled, voidType } from "../../checker/types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { isGenericFn } from "../../checker/context";
-import { mangledFunctionName, mangledGlobalName, isModuleGlobalVar, referenceName, mangleModuleName, safeName, buildModuleNameRoots, overloadAt, staticFieldCName, paramCName } from "../../codegen/c/names";
+import { mangledFunctionName, mangledGlobalName, isModuleGlobalVar, referenceName, mangleModuleName, buildModuleNameRoots, overloadAt, staticFieldCName, paramCName } from "../../codegen/c/names";
 import { isNrvoReturnType, opCName, callOverloadWinner, hasNoRuntimeRepr, isOpenArrayParam, openArrayDataName, openArrayLenName } from "../../codegen/c/types";
 import { hcrSignatureKey, hcrVariableKey } from "../../compiler/hcrAbi";
 import { walkNode } from "../walker";

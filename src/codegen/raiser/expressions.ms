@@ -16,7 +16,7 @@ import {
 	ConditionalExprData, TypeAssertionData, UpdateExprData,
 	ArrayLiteralData, ArrayAccessData, ObjectLiteralData,
 	MoveExprData, OutExprData, VariableDeclData, AwaitExprData, NewExprData,
-	HiddenDerefData, HiddenStdConvData, BlockStmtData, ExprStmtData, PropertyDeclData, SpreadExprData, ClassDeclData, MethodDeclData,
+	HiddenDerefData, HiddenStdConvData, BlockStmtData, ExprStmtData, PropertyDeclData, SpreadExprData, ClassDeclData,
 	createNodeAt, BuiltinKind } from "../../ast/node";
 import { RaiserOpcode, RaiserInstruction, RaiserSlotShape, ElemWidth, arrayClassSlot, RaiserConvClass, RaiserRegClass, RaiserCombine, raiserABC, raiserABx, raiserAx, convOperand, convClassBits, convClassSigned, fitsImm, immField, branchField, inRefFile, MAX_SLOT, MAX_PLACE_OFFSET, UNOWNED_LIVE, regClassLetter, slotPlace as partPlace, placeOffset } from "../../raiser/bytecode";
 import { RaiserValueKind, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserNil, raiserBool, raiserConstString } from "../../raiser/value";
@@ -24,10 +24,10 @@ import { lookupHost } from "../../raiser/hostRegistry";
 import { opName } from "../../raiser/disasm";
 import { raiserRefusal, stdModuleName, hostRoutineKey } from "../../module/tiers";
 import { demandNativeBridge, isNativeExtern } from "./nativeBridge";
-import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, slotClassesOf, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, hookedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, slotInlineOf, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus } from "./valueCopy";
+import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, hookedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus } from "./valueCopy";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { nonNullMemberOfNullable } from "../../checker/compat";
-import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getProperty, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, storesNothing, typeKey, enumMemberValue, offsetOfField } from "../../checker/types";
+import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, storesNothing, typeKey, offsetOfField } from "../../checker/types";
 import { isSlotUnion, storesUnionTag, objectHolderSlots, objectPathHolders } from "../../checker/fit";
 import { SymbolFlag, classDeclNodeOf, hasFlag, makeSymbol } from "../../checker/symbol";
 import { byteViewRefusal, NO_BYTE_MEMORY, pointerOpRefusal, NO_ADDRESS_ARITHMETIC } from "../../checker/byteViews";
@@ -36,8 +36,8 @@ import {
 	RaiserCompState, localSlotShape, legacyRoutineIndex, emitLoadRoutine, emitInst, allocReg, allocBlock, allocWord, allocFloat, allocBool, convDestClass, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, resolveLocal,
 	isLocalString, declareLocal,
 	emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, patchJumpsTo, codeLen,
-	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, knownRoutineIndex, RaiserPackedRoutine, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
-	callRaiserStmtCompiler, enterSite, emitTrap, emitTrapNil, emitClosurePair, RAISER_KIND_CLOSURE, RAISER_KIND_PLAIN_OBJECT, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, slotInst, resolveGlobal, raiserClassKey, raiserClassId, classSymOfType, landResult, declaredSymbol, emitAbxPlaceholder, patchAbxTo,
+	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, knownRoutineIndex, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
+	callRaiserStmtCompiler, enterSite, emitTrap, emitTrapNil, emitClosurePair, RAISER_KIND_CLOSURE, RAISER_KIND_PLAIN_OBJECT, slotInst, resolveGlobal, raiserClassKey, raiserClassId, classSymOfType, landResult, emitAbxPlaceholder, patchAbxTo,
 } from "./context";
 import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue, cellMaybeFieldOf, emitCellMaybeLoad, emitCellMaybeStore, isCountedString, isCountedBlock, emitReleaseCounted, emitCountedCopy, emitCountedCellPack, emitCountedBlockToCell, emitAddressOfBlock, emitAddressToPacked, emitPackedToAddress } from "./packedValues";
 import { nullAccessHead } from "../../transform/maybeCarrier";

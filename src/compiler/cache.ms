@@ -14,7 +14,7 @@
 //   BuildCache                   → project cache file (key=value format)
 
 import { env, platform, argv, cwd, execFileCapture, execFileResult, findOnPath } from "std/process";
-import { exists, isDir, readFile, readFileBytes, writeFile, writeFileBytes, rename, fileSize, modifiedTime, changedTime, changeStamp, remove, removeAll, readDir, realpath } from "std/fs";
+import { exists, isDir, readFile, readFileBytes, writeFile, writeFileBytes, fileSize, modifiedTime, changedTime, changeStamp, remove, removeAll, readDir, realpath } from "std/fs";
 import { join, dirname, basename, normalize, isAbsolute } from "std/fs/path";
 import { resolveRuntimeDir, resolveArgv0 } from "../utils/path";
 import { localCacheDir, globalCacheRoot, stampMemoRoot } from "../utils/cachePaths";

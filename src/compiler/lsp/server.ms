@@ -17,7 +17,6 @@ import { ModuleCtxRegistry, createModuleCtxRegistry, swapModuleCtxRegistry } fro
 import { ensureDir, mkdir, realpath, writeFile, removeAll } from "std/fs";
 import { normalize } from "std/fs/path";
 import { registrySrcPath } from "../package/cache";
-import { env } from "std/process";
 import { newCliOptions, applyProjectConfig } from "../options";
 import { buildResolverConfig } from "../compile";
 import { resetCancel } from "../transam/cancel";

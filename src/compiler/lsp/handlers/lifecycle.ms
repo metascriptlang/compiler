@@ -26,7 +26,6 @@ import {
 import { lspFmtPublishDiagnostics, lspFmtDiagnostic } from "../format";
 import { LineIndex, lineStart } from "../../../utils/sourceLines";
 import { lspByteColumnIn } from "../position";
-import { lineOffset } from "../../fmt/edit";
 import {
 	CompletionCache, ChangedFile, createCompletionCache, markFileChanged, drainChangedFiles,
 	markDocumentOpen, markDocumentClosed, forgetChangedFile, isDocumentOpen, openDocuments,

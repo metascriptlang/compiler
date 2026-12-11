@@ -26,7 +26,7 @@
 // Tests: src/test/js/intArith.ms — every decision reads a resolved type, which
 // a parse-only fixture cannot supply.
 
-import { Node, NodeKind, NodeFlag, DeclKind, createNodeAt, ForStmtData, VariableDeclData, BinaryExprData, ConditionalExprData, UnaryExprData, CallExprData, MemberExprData, UpdateExprData, IdentifierData, NumberLiteralData, BigIntLiteralData, SourceLocation, Type, TypeKind } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, DeclKind, createNodeAt, ForStmtData, VariableDeclData, BinaryExprData, ConditionalExprData, UnaryExprData, CallExprData, MemberExprData, UpdateExprData, NumberLiteralData, BigIntLiteralData, SourceLocation, Type, TypeKind } from "../../ast/node";
 import { peelStdConv } from "../../ast/shape";
 import { TransformContext } from "../context";
 import { peelToRepr, createPrimitive } from "../../checker/types";

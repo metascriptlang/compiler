@@ -1,10 +1,10 @@
 // JavaScript Codegen — Declaration Emitters
 
 import {
-	Node, NodeKind, NodeFlag, DeclKind, TypeKind, FunctionDeclData, EnumDeclData, ClassDeclData, MethodDeclData, IdentifierData,
+	Node, NodeKind, NodeFlag, TypeKind, FunctionDeclData, EnumDeclData, ClassDeclData, MethodDeclData, IdentifierData,
 	ConstructorDeclData, ImportDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, PropertyDeclData, ActorDeclData, ExprStmtData, createNodeAt,
 } from "../../ast/node";
-import { emit, emitNode, emitIndent, emitNewline, emitBlockInline, markNamed, JSGenerator, convertImportPath, emitJoinedSafeStrings, emitJoinedSafeParams, emitBodyOrEmpty, lookupImportSpec, needsAutoAsync, escapeJSString, declareBinding, jsPropertyKey } from "./emit";
+import { emit, emitNode, emitIndent, emitNewline, emitBlockInline, markNamed, JSGenerator, convertImportPath, emitJoinedSafeParams, emitBodyOrEmpty, lookupImportSpec, needsAutoAsync, escapeJSString, declareBinding, jsPropertyKey } from "./emit";
 import { safeJsName, exportedBindingName, jsSymbolName, jsMethodMemberName, JS_ACTOR_CALL_PREFIX, isVoidMessage, jsExportedFunctionName, jsEnumMemberName, classEmitsNoJs, ctorBodyMark } from "./expressions";
 import { ctorBodiesOf, ctorBodyPosition } from "../../checker/ctorRoutine";
 import { anyDescendant, Visit } from "../../ast/visitor";

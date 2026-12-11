@@ -4,16 +4,15 @@
 // Two-tier cache (forwTypeCache for forward decls, typeCache for full defs).
 // Topological emit with cycle detection via forward declarations.
 
-import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, emptyType, assignType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, substituteInstanceArgs, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, arrayElementNeedsCleanup, tupleTypeNameIn, inlineVariantStruct, spelled, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, classParentOf, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
+import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, tupleTypeNameIn, inlineVariantStruct, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
 import { AttachedOp, Node, NodeKind, NodeFlag, CallExprData, ObjectLiteralData, Type, TypeKind, TypeFlag, SymbolKind, SymbolState, Symbol, CallingConvention } from "../../ast/node";
 import { monoInstanceName, monoInstanceNameIn } from "../../monomorphize/registry";
-import { splitTopLevel } from "../../utils/string";
 import { hashToBase36 as _stdHashToBase36 } from "std/hash";
-import { createAliveSet, CEmissionFacts, CGen, CSection, CTypeInfoDemand, TypeInfoKind, DeferredStructDef, add, addLine, addNewline, extract, sec, typeCacheGet, typeCacheSet, typeCacheHas, nameSetHas, nameSetAdd, addCGenError, NameSet, createNameSet, useHeader, createCGen } from "./context";
+import { createAliveSet, CEmissionFacts, CGen, CSection, CTypeInfoDemand, TypeInfoKind, DeferredStructDef, add, addLine, addNewline, extract, sec, typeCacheGet, typeCacheSet, typeCacheHas, nameSetHas, nameSetAdd, addCGenError, useHeader, createCGen } from "./context";
 import { passedByValue } from "../../checker/varPartitions";
-import { SymbolFlag, hasFlag, makeSymbol, setFlag, lookupSymbolReadonly, isCTagSpelling } from "../../checker/symbol";
-import { mangle, mangledTypeName, mangledTypeIdentity, externHookBaseName, ownedGeneratedName, mangledFunctionName, mangleFieldName, safeName, resolveOverloadWinner, overloadAt, mangleQualified, mangleModuleName, buildModuleNameRoots, ModuleNameRoots, paramCName, rootedModuleKey } from "./names";
-import { CheckerContext, GcMode, addError, createContext } from "../../checker/context";
+import { SymbolFlag, hasFlag, makeSymbol, setFlag, isCTagSpelling } from "../../checker/symbol";
+import { mangle, mangledTypeName, mangledTypeIdentity, externHookBaseName, ownedGeneratedName, mangledFunctionName, mangleFieldName, resolveOverloadWinner, overloadAt, buildModuleNameRoots, ModuleNameRoots, paramCName, rootedModuleKey } from "./names";
+import { CheckerContext, GcMode, createContext } from "../../checker/context";
 import { cStringLiteral, escapeCString } from "./literals";
 import { expandDeclPattern } from "../../checker/decoratorHelpers";
 import { lowerReadsOn, recordLowerRead } from "../../compiler/transam/lowerReads";

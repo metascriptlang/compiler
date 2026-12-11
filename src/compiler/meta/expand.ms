@@ -70,7 +70,7 @@ import { callMacroEngineCompiler, EngineMacroResult, registerMacroBodyPreparer, 
 import { isBuiltinDirective } from "../../checker/decoratorHelpers";
 import "./decorators";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
-import { heapObjectGetField, RaiserValueKind, RaiserValue, raiserNil } from "../../raiser/value";
+import { RaiserValue, raiserNil } from "../../raiser/value";
 import { RaiserContext } from "../../raiser/context";
 import { RaiserVM, vmReleaseHeaps } from "../../raiser/vm";
 import { callWithComptimeHostPolicy } from "./hostPolicy";

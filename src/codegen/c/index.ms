@@ -11,7 +11,7 @@ import { Node, NodeKind, ProgramData, SymbolKind, TypeKind, VariableDeclData, Ob
 import { declaredFieldType, createFunction, voidType, createStruct, createPrimitive } from "../../checker/types";
 import { forEachChild } from "../../ast/visitor";
 import { markErrorBlindFinallies } from "../../checker/raises";
-import { CheckerContext, DispatchRegistry, CheckerError, GcMode, findExportedSymbol, createContext, dispatchOverrideTable } from "../../checker/context";
+import { CheckerContext, DispatchRegistry, CheckerError, GcMode, createContext, dispatchOverrideTable } from "../../checker/context";
 import {
 	CGen, CSection, AliveSet, CEmissionFacts, TypeInfoKind, Builder,
 	createCGen, createAliveSet, createBuilder, sec, add, addLine, addNewline, assembleOutput, extract, nameSetAdd, undefPlatformMacros,
@@ -19,7 +19,7 @@ import {
 } from "./context";
 import { genDecl, registerDeclCName, emitInlineCopies } from "./declarations";
 import { factInlineDecls } from "./forward";
-import { mangleModuleName, mangledFunctionName, mangledTypeName, buildModuleNameRoots } from "./names";
+import { mangleModuleName, mangledFunctionName, buildModuleNameRoots } from "./names";
 import { emitStringPoolDecls } from "./literals";
 import { emitTestHeader, emitTestTable, emitModuleRecords } from "./test";
 import { emitIncludeDirectives, emitIncludes } from "./context";

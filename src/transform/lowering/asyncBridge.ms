@@ -26,8 +26,9 @@ import { setFlag, hasFlag, SymbolFlag } from "../../checker/symbol";
 import { canFormAcycle } from "../cycles";
 import { TransformContext, mintSym, keepOutOfTree } from "../context";
 import {
+	makeString,
 	makeTypedIdentResolved, makeVarDecl, makeExprStmt, makeReturn,
-	makeCall, makeBlock, makeNull, makeDefaultValue, makeIf, makeUnary, makeWhile, makeBool, makeNumber, makeString,
+	makeCall, makeBlock, makeNull, makeDefaultValue, makeIf, makeUnary, makeWhile, makeBool, makeNumber,
 	makeAssign, makeBinary, makeMoveExpr, makeTryCatch, makeCatchSym, syntheticToken, extractBodyStmts, runtimeRef, runtimeProcSym,
 	isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck,
 } from "../util";

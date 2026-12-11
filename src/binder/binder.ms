@@ -13,7 +13,7 @@ import { isAssignOp, isLogicalAssignOp } from "../ast/operators";
 import {
 	Node, NodeKind, NodeFlag,
 	FlowNode, FlowFlag, FlowList,
-	FlowSwitchClauseData, FlowReduceLabelData,
+	FlowSwitchClauseData,
 	// NodeData variants
 	ProgramData, BlockStmtData, IfStmtData, WhileStmtData, DoWhileStmtData,
 	ForStmtData, ForOfStmtData, ForInStmtData,

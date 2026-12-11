@@ -1,9 +1,9 @@
 // Meta Callbacks — breaks circular dependency between expand.ms and eval.ms.
 // Same pattern as checker/checkerCallbacks.ms.
 
-import { Node, Symbol } from "../../ast/node";
-import { RaiserContext } from "../../raiser/context";
 import { RaiserModule } from "../../raiser/module";
+import { RaiserContext } from "../../raiser/context";
+import { Node, Symbol } from "../../ast/node";
 import { RaiserVM } from "../../raiser/vm";
 import { CheckerContext, CheckerError, ExportRegistry } from "../../checker/context";
 import { Module, ModuleGraph } from "../../module/graph";

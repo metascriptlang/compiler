@@ -5,10 +5,9 @@ import {
 	Symbol, SymbolFlag, SymbolKind, Type, TypeKind, DeclKind,
 } from "../../ast/node";
 import { linkExternsToExports } from "./exportLink";
-import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserABx } from "../../raiser/bytecode";
-import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, raiserInt, raiserNil, raiserConstString, constStringText } from "../../raiser/value";
-import { RaiserFunction, RaiserModule, RaiserExport, createRaiserFunction, createRaiserModule } from "../../raiser/module";
-import { RaiserCopyPlan } from "../../raiser/valueCopy";
+import { RaiserOpcode, raiserABC } from "../../raiser/bytecode";
+import { RaiserValue, raiserNil } from "../../raiser/value";
+import { RaiserFunction, RaiserModule, RaiserExport } from "../../raiser/module";
 import { DynamicModulePlan } from "../../module/graph";
 import { stdModuleName } from "../../module/tiers";
 import { ctorBodyPosition, isCtorSignature } from "../../checker/ctorRoutine";
@@ -18,11 +17,11 @@ import { hcrSignatureKey, hcrVariableKey, hcrLayoutKey } from "../../compiler/hc
 import { declaredTypeLayout } from "../../transform/native/hcrIndirect";
 import { isLiteralAlias } from "../../transform/native/hcrLift";
 import {
-	RaiserFuncMap, RaiserGlobalMap, RaiserCompState, RaiserFunctionSource, RaiserChunkLinks, RaiserRoutineKind,
+	RaiserFuncMap, RaiserGlobalMap, RaiserFunctionSource, RaiserChunkLinks, RaiserRoutineKind,
 	CHUNK_IMPORT_BASE, createFuncMap, createCompState, setRaiserChunkLinks, captureFunctionSources, createCompiledFunction,
 	takeRaiserCompileErrors, restoreRaiserCompileErrors, setRaiserModulePath, currentRaiserCallSite, compileInsideStd,
-	stdCallRefusal, declaredSymbol, constructorKey, classSymOfType, raiserClassId,
-	allocReg, allocBlock, allocBool, allocDyn, allocRef, emitInst, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder,
+	stdCallRefusal, declaredSymbol, constructorKey, classSymOfType,
+	allocBool, allocDyn, allocRef, emitInst, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder,
 	patchJumpTo, codeLen, emitTrap, emitReturnNothing,
 } from "./context";
 import {
@@ -37,7 +36,7 @@ import { regClassOf, zeroScalar } from "./valueCopy";
 import { isScalarClass } from "./context";
 import { takeNativeDemands } from "./nativeBridge";
 import {
-	RaiserChunkRef, RaiserChunkImport, RaiserChunkExport, RaiserChunk, RaiserChunkGlobal, RaiserProgramRecord, RaiserChunkSet, RaiserChunkLink,
+	RaiserChunkRef, RaiserChunkImport, RaiserChunk, RaiserProgramRecord, RaiserChunkSet, RaiserChunkLink,
 	LinkNode, linkChunks, resolveFunc, functionEdges, nodeName, chunkRefKey,
 } from "../../raiser/chunk";
 

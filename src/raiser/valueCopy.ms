@@ -1,6 +1,6 @@
 import {
 	RaiserValue, RaiserValueKind, RaiserArrayHeap, RaiserObjectHeap,
-	raiserNil, handleIndex, raiserArray, raiserObject,
+	handleIndex, raiserArray, raiserObject,
 	heapAllocArray, heapSeqHandles, heapAllocArrayLike, heapArrayUncounted, heapArrayUnowned, heapUnownedRc, heapAllocObject, heapArrayPush, heapArrayLen, heapArrayGet, heapObjectSetField, rcIncref,
 	isObjectCell, objectCellClass, objectCellHandle, seqCellOf, handleValue, rcCountOf, OWNED_BY_RECEIVER_RC,
 	createArrayHeap, createStructHeap, heapObjectGetField, raiserInt, rcDecref, fieldNameAt, appendField, objectFieldCount, fieldValueAt,

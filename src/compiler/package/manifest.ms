@@ -4,7 +4,10 @@ import { tmpDir } from "../../utils/path";
 import { LineIndex } from "../../utils/sourceLines";
 import { NodeKind, ObjectLiteralData } from "../../ast/node";
 import {
-	PackageSection, DepsSection, loadBuildConfig, parseBuildSettings, ProjectInsert,
+	loadBuildConfig,
+	PackageSection,
+	DepsSection,
+	parseBuildSettings, ProjectInsert,
 } from "../buildConfig";
 
 export function readManifest(buildPath: string): { package: PackageSection, deps: DepsSection, devDeps: DepsSection, valid: boolean } {

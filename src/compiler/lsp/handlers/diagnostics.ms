@@ -15,7 +15,7 @@ import {
 } from "../../transam/index";
 import { detectCycle } from "../../transam/moduleDeps";
 import { writeStderr } from "std/io";
-import { platform, env, cwd } from "std/process";
+import { platform, env } from "std/process";
 import { mkdir, writeFile } from "std/fs";
 import {
 	lspNotification,

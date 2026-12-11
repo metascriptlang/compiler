@@ -1,7 +1,7 @@
 // Target-aware: C emits ms* helpers; JS emits nothing (cstring ≡ string).
 // Runs before analyzer (DRC) so the conversion is a plain CallExpr by then.
 
-import { Node, NodeKind, HiddenStdConvData, CallExprData, IdentifierData, TypeKind } from "../../ast/node";
+import { Node, NodeKind, HiddenStdConvData, CallExprData, TypeKind } from "../../ast/node";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
 import { makeCall, runtimeRef, isRuntimeProcSym } from "../util";

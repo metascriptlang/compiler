@@ -23,7 +23,6 @@ import { TransformContext, freshTempSym } from "../context";
 import { walkNode, walkExpandBlocks, walkOnceEvaluated, OnceEvalState } from "../walker";
 import { makeVarDecl, makeIdentResolved, makeMember } from "../util";
 import { nullishLowered } from "../coercion/nullishCoalesce";
-import { forEachChild } from "../../ast/visitor";
 import { firstStmtKindAfter, stmtCountAfter } from "../testUtil";
 import { fitJoinedBranch } from "../../checker/fit";
 import { lowerImplicitConv } from "../coercion/implicitConvLower";

@@ -1,7 +1,7 @@
-import { VmMemory, createVmMemory, memLoad, memStore, newCell, disposeCell, cellRc, setCellRc, setCellRootIdx, cellTypeIndex, cellAllocSize, isLiveCell, liveCellBlocks, ld64, st64 } from "./memory";
+import { VmMemory, createVmMemory, memLoad, memStore, disposeCell, cellRc, cellTypeIndex, cellAllocSize, isLiveCell, liveCellBlocks } from "./memory";
 import { RaiserRegClass } from "./bytecode";
-import { MemKind, noMaybeFields, noExtents } from "./layout";
-import { RaiserClassType, RaiserValueKind, RaiserHeapKind, createClassType, copyGraph, heapNewObjectCell, setClassPlacement, seqCellOf, objectCellHandle, raiserObject, RAISER_NO_CLASS, createArrayHeap, createStructHeap, handleKind, handleAgrees, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcCountOf, rcFreeHandle, raiserInt, raiserFloat, heapObjectSetField, heapObjectGetField, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectFieldRefusal, heapObjectFieldIndex, heapObjectClass, cellSlotLoad, cellSlotStore, classTypeIndex, classTypeAt, raiserNil, heapAllocString, heapBoxLive, heapStringText } from "./value";
+import { MemKind, noMaybeFields } from "./layout";
+import { RaiserClassType, RaiserValueKind, createClassType, copyGraph, heapNewObjectCell, setClassPlacement, seqCellOf, objectCellHandle, raiserObject, createArrayHeap, createStructHeap, handleKind, handleAgrees, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcCountOf, rcFreeHandle, raiserInt, raiserFloat, heapObjectSetField, heapObjectGetField, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectFieldRefusal, heapObjectFieldIndex, heapObjectClass, cellSlotLoad, cellSlotStore, classTypeAt, raiserNil, heapAllocString, heapBoxLive, heapStringText } from "./value";
 
 // An object with a layout is a cell: the reference header, then the laid fields at the offsets and widths its class places them.
 // The header's type word indexes the class type table, so a cell knows its class and its destroy routine without a handle

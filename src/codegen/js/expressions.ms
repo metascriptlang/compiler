@@ -21,8 +21,7 @@ import { isExtensionRoutine, isNativePattern, routineKindFlag } from "../../chec
 import { int64ToDecimal } from "../../utils/string";
 import { isRuntimeProcSym, runtimeRef } from "../../transform/util";
 import { spreadStructOf } from "../../transform/desugar/objectSpreadLower";
-import { unwrapRefNullUnion, isMaybeType, isStringLike, numberLiteralSet, isAwaitable, isTagCarriedUnion, typeDisplayName, hasGenericParams, runtimeClassSym, unionMemberDisplay, isArrayShaped, classParentOf, peelToRepr, jsMemberKind, peelThrough, PEEL_ALL, unwrapRef, isAtomicRef, isLockedRef } from "../../checker/types";
-import { DYNAMIC_IMPORT } from "../../checker/importCall";
+import { unwrapRefNullUnion, isMaybeType, isStringLike, numberLiteralSet, isAwaitable, isTagCarriedUnion, typeDisplayName, hasGenericParams, runtimeClassSym, unionMemberDisplay, classParentOf, peelToRepr, jsMemberKind, peelThrough, PEEL_ALL, unwrapRef, isAtomicRef, isLockedRef } from "../../checker/types";
 import { isAssignOp, isLogicalAssignOp } from "../../ast/operators";
 import { enumMemberLiteral } from "../../checker/constFold";
 import { anyDescendant, Visit } from "../../ast/visitor";

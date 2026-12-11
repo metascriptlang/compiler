@@ -1,7 +1,7 @@
-import { Node, NodeKind, NodeData, createNodeAt, ProgramData, ClassDeclData, MethodDeclData, ConstructorDeclData, DecoratedDeclData, ExportDeclData, ActorDeclData, SymbolKind, Type } from "../../ast/node";
+import { Node, NodeKind, NodeData, createNodeAt, ProgramData, ClassDeclData, MethodDeclData, ConstructorDeclData, DecoratedDeclData, ExportDeclData, ActorDeclData, Type } from "../../ast/node";
 import { TransformContext, keepOutOfTree, pointDeclAt } from "../context";
-import { setFlag, SymbolFlag, initFnName, makeSymbol } from "../../checker/symbol";
-import { newSym, isGenericFn } from "../../checker/context";
+import { setFlag, SymbolFlag, initFnName } from "../../checker/symbol";
+import { isGenericFn } from "../../checker/context";
 import { ctorNameIndex } from "../../checker/ctorRoutine";
 import { createFunction, voidType, noneType } from "../../checker/types";
 import { declGenericParams } from "../../checker/types";

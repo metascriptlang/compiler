@@ -15,7 +15,7 @@
 // `Math`, `BigInt`, `Number` receivers stay symbol-less on purpose: binding
 // them would reach prelude classes and mangle. Runs after resolveRuntimeIdents.
 
-import { Node, NodeKind, NumberLiteralData, BigIntLiteralData, TypeAssertionData, HiddenStdConvData, BinaryExprData, UnaryExprData, UpdateExprData, SourceLocation, TypeKind, Type, createNode, NodeData } from "../../ast/node";
+import { Node, NodeKind, NumberLiteralData, TypeAssertionData, HiddenStdConvData, BinaryExprData, UnaryExprData, UpdateExprData, SourceLocation, TypeKind, Type, createNode, NodeData } from "../../ast/node";
 import { TokenKind, createToken } from "../../lexer/token";
 import { TransformContext } from "../context";
 import { addError } from "../../checker/context";

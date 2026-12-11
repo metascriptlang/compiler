@@ -5,7 +5,7 @@
 // The wrapper is exported so the generated runner can reach it through a
 // namespace import without knowing per-module naming.
 
-import { Node, NodeKind, TestDeclData, BlockStmtData } from "../../ast/node";
+import { Node, NodeKind, TestDeclData } from "../../ast/node";
 import { JSGenerator, emit, emitIndent, emitNode, emitNewline } from "./emit";
 
 export function emitTestDecl(gen: JSGenerator, node: Node): void {

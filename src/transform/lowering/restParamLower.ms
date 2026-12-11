@@ -11,7 +11,7 @@
 //   f("hello", ["a", "b", "c"]);
 
 import {
-	Node, NodeKind, NodeFlag, NodeData, Type, TypeKind,
+	Node, NodeKind, NodeFlag, Type, TypeKind,
 	CallExprData, IdentifierData, NewExprData, TypeAssertionData,
 	createNode, BuiltinKind } from "../../ast/node";
 import { TransformContext } from "../context";

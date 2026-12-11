@@ -8,7 +8,6 @@ import {
 	cmdExists,
 	findOnPath,
 	platform,
-	exit,
 	execFileCapture,
 	execFileResult,
 	nonZeroExit,

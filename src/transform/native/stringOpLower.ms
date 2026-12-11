@@ -20,7 +20,8 @@
 // isSameIdent handles Identifier, MemberExpr, ArrayAccess, NumberLiteral —
 // conservative syntactic match. Side-effecting indexes (arr[i++]) fall through.
 
-import { Node, NodeKind, SourceLocation, Symbol, BinaryExprData, ArrayAccessData, StringLiteralData, IdentifierData, MemberExprData, NumberLiteralData, CallExprData, HiddenDerefData, UpdateExprData, ExprStmtData, TypeKind } from "../../ast/node";
+import { createToken, TokenKind } from "../../lexer/token";
+import { createNode, Node, NodeKind, SourceLocation, Symbol, BinaryExprData, ArrayAccessData, StringLiteralData, IdentifierData, MemberExprData, NumberLiteralData, CallExprData, HiddenDerefData, UpdateExprData, ExprStmtData, TypeKind } from "../../ast/node";
 import { isNumeric, isStringLike, isIntegerType, peelTransparentInstance, stringType, booleanType } from "../../checker/types";
 import { TransformContext, reportTransformError } from "../context";
 import { walkNode, isFuncBoundary, hasEffect } from "../walker";
@@ -362,8 +363,6 @@ function isEmptyStringLiteral(node: Node): boolean {
 	return d.value == "";
 }
 
-import { createNode } from "../../ast/node";
-import { createToken, TokenKind } from "../../lexer/token";
 
 function makeNumberLit(val: number, loc: SourceLocation): Node {
 	const tok = createToken(TokenKind.Number, val.toString(), loc.line);

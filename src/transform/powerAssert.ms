@@ -18,7 +18,7 @@
 import { Node, NodeKind, DeclKind, ProgramData, TestDeclData, BlockStmtData, AssertStmtData, BinaryExprData, UnaryExprData, CallExprData, MemberExprData, IdentifierData, NumberLiteralData, StringLiteralData, BooleanLiteralData, SourceLocation, makeLoc, Type, TypeKind, Symbol, SymbolKind, BuiltinKind } from "../ast/node";
 import { isIntegerType } from "../checker/types";
 import { TransformContext, newLoweredSym } from "./context";
-import { makeIdentResolved, makeTypedIdentResolved, runtimeRef, makeString, makeNumber, makeBlock, makeVarDecl, makeExprStmt, makeIf, makeUnary, makeNull, syntheticToken, callBuiltinKind } from "./util";
+import { makeIdentResolved, makeTypedIdentResolved, runtimeRef, makeString, makeNumber, makeBlock, makeVarDecl, makeExprStmt, makeIf, makeUnary, syntheticToken, callBuiltinKind } from "./util";
 import { createNode } from "../ast/node";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { calleeFormals } from "./lowering/jsVarParamLower";

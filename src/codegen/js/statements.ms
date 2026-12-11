@@ -9,7 +9,7 @@ import {
 	AssertStmtData, BlockStmtData, UnreachableStmtData, isEmptyBlock, Type, Symbol,
 } from "../../ast/node";
 import { runtimeRef } from "../../transform/util";
-import { emit, emitNode, emitIndent, emitNewline, emitLine, JSGenerator, emitBlockInline, emitBlockOrStmt, escapeJSString, declareBinding } from "./emit";
+import { emit, emitNode, emitIndent, emitNewline, JSGenerator, emitBlockInline, emitBlockOrStmt, escapeJSString, declareBinding } from "./emit";
 import { safeJsName, jsSymbolName } from "./expressions";
 import { emitCopyOnRead, jsDefaultValue } from "./valueCopy";
 import { expandDeclPattern } from "../../checker/decoratorHelpers";
