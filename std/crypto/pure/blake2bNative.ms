@@ -6,6 +6,10 @@ import {
 	Blake2bState, newBlake2b, updateBlake2b, finishBlake2bInto, wipeBlake2b,
 } from "./blake2b";
 
+when (js && nodejs) {
+	import { nodeDigest, nodeInput } from "./nodeCrypto";
+}
+
 export { CryptoError, CryptoErrorKind } from "../errors";
 
 function badHashSize(hashSize: int32, operation: string): CryptoError | null {
@@ -22,6 +26,9 @@ export function blake2bSync<D extends ByteInput>(
 	data: D,
 	hashSize: int32 = 32,
 ): Result<Buffer, CryptoError> {
+	when (js && nodejs) {
+		if (hashSize == 64) return Result.ok(nodeDigest("blake2b512", nodeInput(data)));
+	}
 	const bad = badHashSize(hashSize, "blake2b");
 	if (bad != null) return Result.err(bad);
 	const state = newBlake2b(hashSize, []);
