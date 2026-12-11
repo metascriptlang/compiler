@@ -295,6 +295,18 @@ test "an equal implementation text keeps its revision while the file is unchange
 	assert recordImpl(store, 2, 3, "a", 9) == 3;
 }
 
+test "a first stamp is its file's revision without a digest, and a digest settled later compares as one taken then" {
+	const store = createExportStore();
+	assert recordImplSource(store, 1, 3, "source") == 3;
+	assert knownImplChangedAt(store, 1, 3) == 3;
+	assert undigestedImplSource(store, 1) == "source";
+	assert knownImplChangedAt(store, 1, 5) == null;
+	settleImplText(store, 1, "a");
+	assert recordImpl(store, 1, 5, "a", 5) == 3;
+	assert undigestedImplSource(store, 1) == null;
+	assert recordImpl(store, 1, 6, "b", 6) == 6;
+}
+
 test "a closure surface is valid for the revision it was set at, until a surface stamp moves or a written module gains an entry or a surface" {
 	const store = createExportStore();
 	assert closureSurfaceOf(store, 1, 4) == null;

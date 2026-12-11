@@ -4228,6 +4228,14 @@ test "a comment or whitespace edit of an imported module rebinds no importer and
 	}
 }
 
+test "a check digests the tree of no module it imports, only its own" {
+	const root = "/earlyUndigested";
+	const db = earlyDb(root, EARLY_LEAF);
+	assert earlyMessages(db, root) != "";
+	const texts = db.exportStore.implTexts;
+	assert texts.size == 1 && texts.has(getFileId(db.fileInput, `${root}/top.ms`)), `${texts.size} modules digested`;
+}
+
 test "a body edit of an imported module answers as a fresh db" {
 	const edits = [
 		EARLY_LEAF.replace("return a;", "return a + 0;"),
