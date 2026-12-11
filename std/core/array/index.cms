@@ -480,12 +480,12 @@ export function sortBy<T>(this arr: T[], cmp: (a: T, b: T) => number): void {
 }
 
 when (msRefArrayPayload) {
-	function mergeSpanRuns<T>(a: Span<T>, b: Span<T>, lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
+	function mergeSpanRuns<T>(a: Span<T>, b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
 		if (cmp(a[m], a[m + 1]) <= 0) return;
 		let j = lo;
 		let bb: int64 = 0;
 		while (j <= m) {
-			b.spanSwapWith(bb, a, j);
+			a.spanSwapWith(j, b, bb);
 			bb = bb + 1;
 			j = j + 1;
 		}
