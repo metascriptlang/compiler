@@ -2519,7 +2519,7 @@ function captureLocal(w: WriteEffects, rows: WriteRows, s: WriteSummary): void {
 			const args = (e.call.data as CallExprData).arguments;
 			for (let i = 0; i < args.length && i < 31; i += 1) {
 				const scratch = newSummary(SummaryKind.Routine, null, []);
-				writeTarget(w, scratch, args[i], params, false, null);
+				refParamWriteAt(w, scratch, args[i], params);
 				if (scratch.slots.length > 0 || scratch.refParamWrites != 0 || scratch.unknown) effects.push({ arg: i, slots: scratch.slots.map((x: string): string => x), refParamWrites: scratch.refParamWrites, unknown: scratch.unknown });
 				if (args[i] == null) continue;
 				const element = newSummary(SummaryKind.Routine, null, []);
