@@ -1,0 +1,108 @@
+A macro reflects over a class of another module reached through a module that only re-exports it (getImpl: each member's
+visibility, name, type and default), and a fold builds the class and reads a field's default. Editing only a default, only a
+private member's type and value, adding a member and renaming one each change what user.ms expands to, so it is checked
+again; the fold's module is checked again only when the field it reads changes; an edit of only a method body changes
+neither. The output equals a cold build at every step.
+#!VERIFY
+#!FILE decl.ms
+import { Node, NodeKind, getImpl, intValue } from "std/meta";
+export macro five(): Node {
+	return quote { 5 };
+}
+export macro shape(t: Node): Node {
+	const d = getImpl(t)!;
+	let out = "";
+	for (const m of d.classBody) {
+		if (m.kind == NodeKind.PropertyDecl) {
+			const init = m.propInitializer;
+			out = out + m.propVisibility + "/" + m.propName + ":" + m.propType + "=" + (init.kind == NodeKind.NumberLiteral ? `${intValue(init)}` : "?") + ",";
+		}
+	}
+	return { kind: NodeKind.StringLiteral, line: t.line, column: t.column, value: out };
+}
+#!FILE mid.ms
+export { Cfg } from "./t";
+#!FILE first.ms
+import { five } from "./decl";
+export function fromFirst(): int32 {
+	return five() + 1;
+}
+#!FILE fold.ms
+import { Cfg } from "./t";
+export const total = @comptime {
+	const c = new Cfg();
+	return c.a * 10;
+};
+#!FILE user.ms
+import { shape } from "./decl";
+import { Cfg } from "./mid";
+export function describe(): string {
+	return shape(Cfg);
+}
+#!FILE main.ms
+import { fromFirst } from "./first";
+import { describe } from "./user";
+import { total } from "./fold";
+console.log(`${fromFirst()} ${describe()} ${total}`);
+#!FILE t.ms
+export class Cfg {
+	a: int32 = 1;
+	b: int32 = 2;
+	private hidden: int32 = 5;
+	bump(): int32 {
+		return this.a + 2;
+	}
+}
+#!STEP expect: 6 /a:int32=1,/b:int32=2,private/hidden:int32=5, 10; segments-restored: 0
+#!FILE t.ms
+export class Cfg {
+	a: int32 = 2;
+	b: int32 = 2;
+	private hidden: int32 = 5;
+	bump(): int32 {
+		return this.a + 2;
+	}
+}
+#!STEP expect: 6 /a:int32=2,/b:int32=2,private/hidden:int32=5, 20; segments-restored: 1
+#!FILE t.ms
+export class Cfg {
+	a: int32 = 2;
+	b: int32 = 2;
+	private hidden: int64 = 6;
+	bump(): int32 {
+		return this.a + 2;
+	}
+}
+#!STEP expect: 6 /a:int32=2,/b:int32=2,private/hidden:int64=6, 20; segments-restored: 2; rebuilt
+#!FILE t.ms
+export class Cfg {
+	a: int32 = 2;
+	b: int32 = 2;
+	private hidden: int64 = 6;
+	bump(): int32 {
+		return this.a + 3;
+	}
+}
+#!STEP expect: 6 /a:int32=2,/b:int32=2,private/hidden:int64=6, 20; segments-restored: 3
+#!FILE t.ms
+export class Cfg {
+	a: int32 = 2;
+	b: int32 = 2;
+	private hidden: int64 = 6;
+	c: int32 = 3;
+	bump(): int32 {
+		return this.a + 3;
+	}
+}
+#!STEP expect: 6 /a:int32=2,/b:int32=2,private/hidden:int64=6,/c:int32=3, 20; segments-restored: 2; rebuilt
+#!FILE t.ms
+export class Cfg {
+	a: int32 = 2;
+	d: int32 = 2;
+	private hidden: int64 = 6;
+	c: int32 = 3;
+	bump(): int32 {
+		return this.a + 3;
+	}
+}
+#!STEP expect: 6 /a:int32=2,/d:int32=2,private/hidden:int64=6,/c:int32=3, 20; segments-restored: 2; rebuilt
