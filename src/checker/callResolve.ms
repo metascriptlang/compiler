@@ -27,7 +27,7 @@ import { markConsumedName, symbolConsumeKey } from "./spawnAffinity";
 import { isNodeWireMetaField } from "../raiser/wire";
 import { isMetaNodeSym } from "../compiler/meta/nodeSym";
 import { isContextSensitive, isLiteralTree } from "./speculate";
-import { forEachChild, bodyAwaits } from "../ast/visitor";
+import { forEachChild, bodyAwaits, isFuncBoundary } from "../ast/visitor";
 import { ScopeKind, moduleScopeOf, openScope, closeScope, SymbolFlag, findOverloadImpl, hasFlag, hasOverloads, isTypeSymbol, lookupSymbol, makeSymbol, makeSymbolState, markConsumed, setFlag, symbolCarried, parentClassSymOf, enumMemberName, RoutineFlag, routineFlagSet, classDeclNodeOf, builtinKindName } from "./symbol";
 import { isBuiltinDirective } from "./decoratorHelpers";
 import { expandTemplate, isTemplateSym, gensymSplicePrefix, referencedParams, substituteParams } from "./template";
@@ -1162,10 +1162,6 @@ function promiseStaticOf(ctx: CheckerContext, callee: Node): string {
 	return isStdPromise(lookupSymbol(ctx.table, "Promise")) ? m.property : "";
 }
 
-function takesContext(n: Node): boolean {
-	return n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr;
-}
-
 function resolvedValueContext(ctx: CheckerContext, node: Node, expected: Type | null): Type | null {
 	const spelled = explicitTypeArgs(node, ctx, 1);
 	if (spelled.length > 0 && spelled[0] != null) return spelled[0];
@@ -1176,7 +1172,7 @@ function adoptPromiseInputs(ctx: CheckerContext, node: Node, expected: Type | nu
 	if (node.kind != NodeKind.CallExpr) return expected;
 	const d = node.data as CallExprData;
 	const name = promiseStaticOf(ctx, d.callee);
-	if (name == "" || d.arguments.length != 1 || takesContext(d.arguments[0])) return expected;
+	if (name == "" || d.arguments.length != 1 || isFuncBoundary(d.arguments[0])) return expected;
 	const arg = d.arguments[0];
 	if (name == "reject") {
 		const raised = raisedOperand(ctx, arg);
@@ -1195,7 +1191,7 @@ function adoptPromiseInputs(ctx: CheckerContext, node: Node, expected: Type | nu
 	const elements = (arg.data as ArrayLiteralData).elements;
 	for (let i = 0; i < elements.length; i += 1) {
 		const el = elements[i];
-		if (el == null || takesContext(el) || el.kind == NodeKind.SpreadExpr) continue;
+		if (el == null || isFuncBoundary(el) || el.kind == NodeKind.SpreadExpr) continue;
 		callCheckExpr(ctx, el, null);
 		elements[i] = adoptThenable(ctx, el, `An element of 'Promise.${name}'`);
 	}
