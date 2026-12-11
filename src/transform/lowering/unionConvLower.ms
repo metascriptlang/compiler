@@ -444,10 +444,15 @@ export function armOrder(source: Type, ctx: TransformContext, loc: SourceLocatio
 	for (let vi: int32 = 0; vi < source.typeChildren.length; vi += 1) {
 		if (testedByTypeof(jsValueKind(source.typeChildren[vi]))) order.push(vi);
 	}
-	const rest: int32[] = [];
+	let rest: int32[] = [];
 	for (let vi: int32 = 0; vi < source.typeChildren.length; vi += 1) {
 		const kind = jsValueKind(source.typeChildren[vi]);
 		if (kind != "class" && !testedByTypeof(kind)) rest.push(vi);
+	}
+	const arrays = rest.filter((vi: int32): boolean => jsValueKind(source.typeChildren[vi]) == "array");
+	if ((ctx.jsBackend || ctx.raiserBackend) && arrays.length == 1 && rest.length > 1) {
+		order.push(arrays[0]);
+		rest = rest.filter((vi: int32): boolean => vi != arrays[0]);
 	}
 	if (rest.length > 1) {
 		reportTransformError(ctx, `a '${typeDisplayName(source)}' value carries no tag here, and its members ${rest.map((vi: int32): string => `'${unionMemberDisplay(source.typeChildren[vi])}'`).join(" and ")} cannot be told apart at run time; convert each member on its own`, loc);
@@ -477,6 +482,8 @@ export function holdsMember(source: Type, valueSym: Symbol, vi: int32, ctx: Tran
 		const ref = makeIdentResolved(tested, loc);
 		ref.nodeType = tested.symbolType;
 		test = makeBinary(read(valueSym, source, loc), "instanceof", ref, loc);
+	} else if ((ctx.jsBackend || ctx.raiserBackend) && jsValueKind(member) == "array") {
+		test = makeCall(runtimeRef("msIsArray", loc), [read(valueSym, source, loc)], loc);
 	} else {
 		const kind = makeUnary("typeof", read(valueSym, source, loc), loc);
 		kind.nodeType = stringType();
