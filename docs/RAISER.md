@@ -107,6 +107,21 @@ Per call, measured 2026-11-04 on rtx (Linux x86_64, Ryzen 9 9950X), one run of `
 | `implementRoutine` doing `Math.sqrt` | 34.1 |
 | the same loop compiled to C | 4.5 |
 
+## Embedding — many VMs of one program
+
+`spawnProgram` (`src/embed/index.ms`) starts another VM of a loaded program that shares its decoded module, artifact and registry; `closeInterpreter` takes one out. The shape is Dart's isolate group: program structure shared; globals, heaps, host routines and printed output per interpreter; and one in-place reload reaching every VM of the program, each printing to its own interpreter (pins: `src/test/handoff/raiserSharedProgram.ms`).
+
+Measured 2026-12-11 on rtx (Linux x86_64), host built `--release --lto=off` from main `6595eeb2d3db` plus this API, a std-only program whose artifact is 1239 KiB, one process per run, growth of `VmRSS` (probe kept outside the repo at `~/metascript/.scratch/raiser-vm-probe/`):
+
+| 50 VMs through | RSS growth | per added VM | load per VM |
+|---|---|---|---|
+| `loadProgram` | +1016 MiB | 20.8 MiB | 36 ms |
+| `spawnProgram` (the first VM is a load) | +31 MiB | 0.16 MiB | 2.2 ms |
+
+Of `loadProgram`'s ~20 MiB, about 6.5 MiB is the decoded module (a run keeping only the module grew 6.5 MiB per VM) and the rest the artifact and registry each VM kept for its reloads.
+
+Not covered: VMs on different threads (the host registry's active routines and heaps are module globals in `src/raiser/hostRegistry.ms`), and two different programs sharing their identical std and library chunks, such as Alloium's App and Pages guests, which still decode one copy each.
+
 ## The program's own C
 
 `msc run --target=raiser` runs a program that calls its own C, through a header import (`import { f } from "./x.h"` with its companion `x.c`) or an `extern function` of an `@include`d header: codegen records each such extern a reached call names (a module outside std, a native name that is a C identifier), `src/codegen/raiser/nativeBridge.ms` writes one C bridge per extern and the `msRaiserBridges` table (ABI: `runtime/raiser/bridge.h`), and `compileRaiser` builds them with every `@compile` source of the program into `<cache>/raiser-native/<hash>.so` at `-O2`, loads it and registers each bridge as an in-place host function by its native name. The call site then resolves it like any std bridge. A bridge carries integers, enums, booleans and floats both ways and a `cstring` argument (a copy valid until the call returns, the C backend's contract); a pointer, struct, span, function or `cstring` result is refused at the call naming the parameter. An embedder registers no bridges this way: `evalModule` still refuses an extern with no registered routine.
