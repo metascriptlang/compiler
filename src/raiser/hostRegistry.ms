@@ -226,10 +226,10 @@ export function unrecordedHostCallCount(): int32 {
 	return _unrecordedHostCalls;
 }
 
-const DECLARATION_READER = "msMetaGetImpl";
+const UNRECORDED_PURE_HOSTS = ["msMetaGetImpl", "msBuildOption", "msBuildGlob", "msBuildMscExe", "msBuildSystemIntegration"];
 
 export function noteComptimeHostCall(entry: HostEntry): void {
-	if (entry.capability != HostCapability.Pure || entry.name == DECLARATION_READER) _unrecordedHostCalls += 1;
+	if (entry.capability != HostCapability.Pure || UNRECORDED_PURE_HOSTS.includes(entry.name)) _unrecordedHostCalls += 1;
 }
 
 export function hostEntryAllowedInRestrictedMode(entry: HostEntry): boolean {
