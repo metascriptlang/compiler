@@ -1947,6 +1947,10 @@ function _bridgeMsMaybeGet(vm: RaiserVM): void {
 	hostReturn(vm, v);
 }
 
+function _bridgeMsIsArray(vm: RaiserVM): void {
+	hostReturnBool(vm, hostArg(vm, 0).kind == RaiserValueKind.Array);
+}
+
 function _bridgeMsUnionWrapMaybe(vm: RaiserVM): void {
 	const v = hostArg(vm, 0);
 	if (v.kind == RaiserValueKind.Nil) { hostReturn(vm, raiserNil()); return; }
@@ -1980,6 +1984,7 @@ export function registerRuntimeHosts(): void {
 	registerInPlaceHostFn("msUnionRead", _bridgeMsUnionRead, HostCapability.Pure);
 	registerInPlaceHostFn("msUnionReadMaybe", _bridgeMsUnionReadMaybe, HostCapability.Pure);
 	registerInPlaceHostFn("msUnionWrapMaybe", _bridgeMsUnionWrapMaybe, HostCapability.Pure);
+	registerInPlaceHostFn("msIsArray", _bridgeMsIsArray, HostCapability.Pure);
 	registerInPlaceHostFn("msMaybeGet", _bridgeMsMaybeGet, HostCapability.Pure);
 	registerInPlaceHostFn("msClosureSame", _bridgeMsClosureSame, HostCapability.Pure);
 	registerInPlaceHostFn("std/core/system.msCheckRangeI32", _bridgeMsCheckRangeI32, HostCapability.Pure);

@@ -118,6 +118,12 @@ function msUnionRead(u: unknown, slots: int32[], head: string, labels: string[])
 }
 
 @compilerFunc
+function msIsArray(v: unknown): boolean {
+	@emit(`return globalThis.Array.isArray(${v});`);
+	unreachable;
+}
+
+@compilerFunc
 function msUnionReadMaybe(u: unknown, slots: int32[], head: string, labels: string[]): unknown {
 	@emit(`if (${u} == null) return null; if (${slots}.length !== 0 && !${slots}.includes(${u}.$tag)) ${msDefect}(${head} + ${labels}[${u}.$tag] + "'"); return ${u}.$v;`);
 	unreachable;

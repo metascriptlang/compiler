@@ -251,6 +251,9 @@ extern function msUnionReadMaybe(u: Ptr<void>, slots: int32[], head: string, lab
 extern function msUnionWrapMaybe(v: Ptr<void>, tag: int32): Ptr<void>;
 
 @compilerFunc
+extern function msIsArray(v: Ptr<void>): boolean;
+
+@compilerFunc
 extern function msMaybeGet(v: Ptr<void>, head: string, labels: string): Ptr<void>;
 
 @compilerFunc
