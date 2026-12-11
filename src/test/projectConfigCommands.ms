@@ -588,7 +588,9 @@ function dynamicLibraryFixture(dir: string, suffix: string): void {
 	put(`${dir}/app.ms`, '@include("./dyn.h")\nextern function dynOne(): int32;\nconsole.log(dynOne());\n');
 }
 
-function moduleInitChecks(dir: string, suffix: string): void {
+function libraryInitChecks(): void {
+	if (platform != "linux" && platform != "darwin") return;
+	const suffix = platform == "darwin" ? ".dylib" : ".so";
 	const init = `${root}/dynamicLibraryInit`;
 	ensureDir(init);
 	put(`${init}/second.ms`, [
@@ -601,6 +603,7 @@ function moduleInitChecks(dir: string, suffix: string): void {
 	].join("\n") + "\n");
 	put(`${init}/lib.ms`, [
 		'import { offset } from "./second";',
+		'import { platform } from "std/process";',
 		"function compute(): int32 {",
 		'\tconsole.log("lib ran");',
 		"\tlet total = 0;",
@@ -610,26 +613,14 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		"let held = compute();",
 		'@exportName("libGet")',
 		"export function get(): int32 { return held + offset(); }",
-	].join("\n") + "\n");
-	put(`${init}/lib.h`, "void libMsMain(void);\nint libGet(void);\n");
-	put(`${init}/platlib.ms`, [
-		'import { platform } from "std/process";',
 		'@exportName("libPlat")',
 		"export function plat(): int32 { return platform.length as int32; }",
 	].join("\n") + "\n");
+	put(`${init}/lib.h`, "void libMsMain(void);\nint libGet(void);\nint libPlat(void);\n");
 	put(`${init}/plat.ms`, [
 		'import { platform } from "std/process";',
-		'@include("./platlib.h")',
+		'@include("./lib.h")',
 		"extern function libPlat(): int32;",
-		"console.log(`${libPlat()}|${platform.length}`);",
-	].join("\n") + "\n");
-	put(`${init}/platlib.h`, "void platMsMain(void);\nint libPlat(void);\n");
-	put(`${init}/platStatic.ms`, [
-		'import { platform } from "std/process";',
-		'@include("./platlib.h")',
-		"extern function platMsMain(): void;",
-		"extern function libPlat(): int32;",
-		"platMsMain();",
 		"console.log(`${libPlat()}|${platform.length}`);",
 	].join("\n") + "\n");
 	put(`${init}/staticHost.c`, "#include <stdio.h>\nvoid libMsMain(void);\nint libGet(void);\nint main(void) { libMsMain(); printf(\"%d\\n\", libGet()); return 0; }\n");
@@ -638,9 +629,11 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		'@include("./lib.h")',
 		"extern function libMsMain(): void;",
 		"extern function libGet(): int32;",
+		"extern function libPlat(): int32;",
 		"console.log(\"exe\");",
 		"libMsMain();",
 		"console.log(libGet());",
+		"console.log(libPlat());",
 	].join("\n") + "\n");
 	put(`${init}/host.c`, [
 		"#include <dlfcn.h>",
@@ -671,10 +664,9 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		"stopped by name", stoppedBy(host("libinit", ["MsMain"]), "initialised a second time"));
 	record("a C host that calls MsDestroyGlobals twice is stopped by name",
 		"stopped by name", stoppedBy(host("libinit", ["MsDestroyGlobals", "MsDestroyGlobals"]), "destroyed its globals a second time"));
-	toolOutput(compiler, ["build", "platlib.ms", "--colors=off", "--app=lib", `--output=${init}/libplat${suffix}`, identity.replaceAll("libinit", "libplat")], init);
-	const plat = toolOutput(compiler, ["build", "plat.ms", "--colors=off", `--passL=${init}/libplat${suffix}`, `--passL=-Wl,-rpath,${init}`, `--output=${init}/plat`], init);
+	const plat = toolOutput(compiler, ["build", "plat.ms", "--colors=off", ...linkedDynamic, `--output=${init}/plat`], init);
 	record("a program that links a shared library reads the library's own std/process platform, not zero",
-		`${platform.length}|${platform.length}`, exists(`${init}/plat`) ? withoutEnvironment(`${init}/plat`, init).trim() : plain(plat).split("\n").slice(0, 3).join(" "));
+		`${platform.length}|${platform.length}`, exists(`${init}/plat`) ? withoutEnvironment(`${init}/plat`, init).trim().split("\n").pop() : plain(plat).split("\n").slice(0, 3).join(" "));
 	record("a shared library built with --main-prefix exports its init under that prefix, and a host that calls it after the load-time init is stopped by name",
 		"stopped by name", stoppedBy(host("libprefixed", ["libMsMain"]), "initialised a second time"));
 	const results: string[] = [];
@@ -683,12 +675,8 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		const built = toolOutput(compiler, ["build", `${program}.ms`, "--colors=off", `--passL=${init}/lib.a`, `--output=${exe}`], init);
 		results.push(exists(exe) ? withoutEnvironment(exe, init).split("\n").join(",") : plain(built).split("\n").slice(0, 3).join(" "));
 	}
-	record("a program that links a static MetaScript library keeps its modules apart from the library's, which run once on its prefixed init",
-		"exe,0|exe,second ran,lib ran,42", results.join("|"));
-	toolOutput(compiler, ["build", "platlib.ms", "--colors=off", "--app=staticlib", "--main-prefix=plat", `--output=${init}/libplat.a`], init);
-	const platStatic = toolOutput(compiler, ["build", "platStatic.ms", "--colors=off", `--passL=${init}/libplat.a`, `--output=${init}/platStatic`], init);
-	record("a program that links a static library importing std/process links, and the library reads its own platform after its init",
-		`${platform.length}|${platform.length}`, exists(`${init}/platStatic`) ? withoutEnvironment(`${init}/platStatic`, init).trim() : plain(platStatic).split("\n").slice(0, 3).join(" "));
+	record("a program that links a static MetaScript library importing std/process keeps its modules apart from the library's, which run once on its prefixed init",
+		`exe,0|exe,second ran,lib ran,42,${platform.length}`, results.join("|"));
 	toolOutput(compiler, ["build", "lib.ms", "--colors=off", "--app=staticlib", "--main-prefix=lib", "--release", `--output=${init}/librel.a`], init);
 	const relHost = toolOutput("cc", ["staticHost.c", `${init}/librel.a`, "-o", "staticHost", ...(platform == "darwin" ? [] : ["-lm", "-lpthread", "-ldl"])], init);
 	record("a C toolchain other than the bundle links a release static library and runs its init",
@@ -774,7 +762,6 @@ function dynamicLibraryChecks(): void {
 	record("a dynamic library made from a prebuilt file is linked by path with an rpath and installed under its basename",
 		"true|true|true|2", `${prePlan.includes(`--passL=${prebuilt}`)}|${prePlan.includes(`--passL=-Wl,-rpath,${dir}/pre`)}|${exists(`${stage}/libpre${suffix}`)}|${exists(`${out}/appPre`) ? withoutEnvironment(`${out}/appPre`, dir) : preBuilt}`);
 
-	moduleInitChecks(dir, suffix);
 	if (mac) return;
 	dynamicBuild(dir, "build", [], "app");
 	const moved = `${dir}/moved`;
@@ -1076,6 +1063,10 @@ if (argv.includes("--dynamic-library")) {
 	dynamicLibraryChecks();
 	report();
 }
+if (argv.includes("--library-init")) {
+	libraryInitChecks();
+	report();
+}
 if (argv.includes("--configure-cache")) {
 	configureCacheChecks();
 	report();
@@ -1094,6 +1085,7 @@ systemLibraryChecks();
 linkedLibraryChecks();
 headerChecks();
 dynamicLibraryChecks();
+libraryInitChecks();
 fmtChecks();
 foreignRunChecks();
 
