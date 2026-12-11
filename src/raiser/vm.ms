@@ -6769,7 +6769,6 @@ function vmFinishHostRaise(vm: RaiserVM): void {
 		}
 		if (vmTakeMacroErrorText(vm, raised)) return;
 		const error = heapAllocObject(vm.objectHeap);
-		vm.objectHeap.objects[handleIndex(error)].rc = 0;
 		heapObjectSetField(vm.arrayHeap, vm.objectHeap, error, "name", heapAllocString(vm.arrayHeap, "Error"));
 		heapObjectSetField(vm.arrayHeap, vm.objectHeap, error, "message", heapAllocString(vm.arrayHeap, raised));
 		setException(vm, raiserObject(error));
