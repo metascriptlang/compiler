@@ -8,7 +8,7 @@ import { callMayRaise, newMayRaise, scopedKey, unitRowKey, UnitKeys, unitKeyed, 
 import { boundElement, createSink, getElementType, isUncountedElement } from "../checker/types";
 import { TransformContext } from "../transform/context";
 import { classifyType } from "./classify";
-import { enterLowerReads, lowerOracleOn, lowerRowsOn, lowerReadsOn, settleFromRows, lowerSymKey, lowerSymKeyOf, recordLowerRead, recordUnitFacts, captureCalleeKeys, replayCalleeSinkFormals } from "../compiler/transam/lowerReads";
+import { enterLowerReads, lowerOracleOn, lowerRowsOn, lowerReadsOn, settleFromRows, lowerSymKey, recordLowerRead, recordUnitFacts, captureCalleeKeys, replayCalleeSinkFormals } from "../compiler/transam/lowerReads";
 import { isGeneratorBody, isPtrField } from "./inject";
 import { opKeysOfSyms } from "../codegen/c/types";
 import { flowStart, flowStop } from "../compiler/flows";

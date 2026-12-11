@@ -1,7 +1,7 @@
 import { env } from "std/process";
 import { appendFile, ensureDir, mkdirExclusive, writeFile } from "std/fs";
 import { djb2 } from "std/hash";
-import { Node, NodeKind, CallExprData, DecoratedDeclData, ExportDeclData, MacroDeclData, ProgramData, Symbol, SymbolKind, Type, TypeKind } from "../../ast/node";
+import { Node, NodeKind, CallExprData, DecoratedDeclData, ExportDeclData, MacroDeclData, ProgramData, Symbol, Type, TypeKind } from "../../ast/node";
 import { forEachChild } from "../../ast/visitor";
 import { SymbolFlag, findOverloadImpl, hasFlag, hasSymbolKey, overloadWinner, symbolKey } from "../../checker/symbol";
 import { typeKey } from "../../checker/types";
