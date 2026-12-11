@@ -248,8 +248,8 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 	const hdrs = sec(g, CSection.ProcHeaders);
 	const procs = sec(g, CSection.Procs);
 
-	// Contract targets (solana, bare): single entry point, init called once in sequence.
-	// Skip mutable static guard variables — no re-entry possible.
+	// An image initialises and destroys once; a second call is a bug in its caller, stopped by name
+	// (NIM-REF RT-57). Solana and bare have one entry, their own `main`, and keep no guard.
 	const ost = g.checkerCtx != null ? g.checkerCtx.targetOs : "";
 	const skipGuard = ost == "solana" || ost == "bare";
 
@@ -258,7 +258,7 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 	addLine(procs, `void ${datInitName}(void) {`);
 	if (!skipGuard) {
 		addLine(procs, `  static MS_BOOL ${datInitName}_guard_ = 0;`);
-		addLine(procs, `  if (${datInitName}_guard_) return;`);
+		addLine(procs, `  if (${datInitName}_guard_) msRaiseUnreachable("${modName} initialised a second time: an image initialises once, through one MsMain");`);
 		addLine(procs, `  ${datInitName}_guard_ = 1;`);
 	}
 	if (datContent.length > 0) {
@@ -272,7 +272,7 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 	addLine(procs, `void ${initName}(void) {`);
 	if (!skipGuard) {
 		addLine(procs, `  static MS_BOOL ${initName}_guard_ = 0;`);
-		addLine(procs, `  if (${initName}_guard_) return;`);
+		addLine(procs, `  if (${initName}_guard_) msRaiseUnreachable("${modName} initialised a second time: an image initialises once, through one MsMain");`);
 		addLine(procs, `  ${initName}_guard_ = 1;`);
 	}
 	if (initContent.length > 0) {
@@ -292,7 +292,7 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 	addLine(procs, `void ${deinitName}(void) {`);
 	if (!skipGuard) {
 		addLine(procs, `  static MS_BOOL ${deinitName}_guard_ = 0;`);
-		addLine(procs, `  if (${deinitName}_guard_) return;`);
+		addLine(procs, `  if (${deinitName}_guard_) msRaiseUnreachable("${modName} destroyed its globals a second time: MsDestroyGlobals ran twice");`);
 		addLine(procs, `  ${deinitName}_guard_ = 1;`);
 	}
 	add(procs, deinitContent);
@@ -748,6 +748,12 @@ test "a library output holds a load-time init that calls the static init, only o
 	const exe = genProjectDispatcher([entry.modulePath], entry.modulePath, "linux", false, [entry]);
 	assert exe.indexOf("MS_LIB_SELF_INIT") < 0 && exe.indexOf("MS_MAIN_PREFIX") < 0 && exe.indexOf("weak") < 0, exe;
 	assert ctor.indexOf("#define MsMain MS_MAIN_NAME(MS_MAIN_PREFIX, MsMain)") > 0 && ctor.indexOf("__attribute__((weak)) int msProgramResult;") > 0, ctor;
+}
+
+test "a module's second init or destroy stops the program by name instead of returning" {
+	const out = cOutput("let n = 1;\nconsole.log(n);");
+	assert out.indexOf("_guard_) return;") < 0, out;
+	assert out.indexOf("Init000_guard_) msRaiseUnreachable(\"") > 0 && out.indexOf("initialised a second time") > 0, out;
 }
 
 test "headers include stdint" {

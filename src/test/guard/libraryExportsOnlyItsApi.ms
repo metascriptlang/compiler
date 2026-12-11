@@ -31,7 +31,6 @@ const FOREIGN_SOURCE = `int ${FOREIGN}(void) { return 7; }
 `;
 const HOST = `import ctypes, sys
 lib = ctypes.CDLL(sys.argv[1])
-lib.MsMain()
 print(lib.${API}(13, 3), lib.${FOREIGN}(), ctypes.c_int32.in_dll(lib, "${API_LET}").value)
 lib.msDrainAtExit()
 print(lib.msReportOrphanFailures())

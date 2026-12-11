@@ -631,21 +631,17 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		"extern function libGet(): int32;",
 		"console.log(\"exe\");",
 		"libMsMain();",
-		"libMsMain();",
 		"console.log(libGet());",
 	].join("\n") + "\n");
 	put(`${init}/host.c`, [
 		"#include <dlfcn.h>",
-		"#include <pthread.h>",
 		"#include <stdio.h>",
-		"static void* callOnThread(void* entry) { ((void (*)(void))entry)(); return 0; }",
 		"int main(int argc, char** argv) {",
 		"\tvoid* lib = dlopen(argv[1], RTLD_NOW);",
 		'\tif (lib == 0) { printf("dlopen failed\\n"); return 1; }',
 		'\tprintf("loaded\\n");',
 		"\tfflush(stdout);",
-		"\tif (argc > 3) { pthread_t t; pthread_create(&t, 0, callOnThread, dlsym(lib, argv[2])); pthread_join(t, 0); }",
-		"\telse if (argc > 2) ((void (*)(void))dlsym(lib, argv[2]))();",
+		"\tfor (int i = 2; i < argc; i += 1) ((void (*)(void))dlsym(lib, argv[i]))();",
 		'\tprintf("%d\\n", ((int (*)(void))dlsym(lib, "libGet"))());',
 		"\treturn 0;",
 		"}",
@@ -658,27 +654,28 @@ function moduleInitChecks(dir: string, suffix: string): void {
 	const made = toolOutput(compiler, ["build", "before.ms", "--colors=off", ...linkedDynamic, `--output=${init}/beforeDynamic`], init);
 	record("a program that links a shared library finds the library's top level run before its own",
 		"second ran|lib ran|exe|42", exists(`${init}/beforeDynamic`) ? withoutEnvironment(`${init}/beforeDynamic`, init).split("\n").join("|") : plain(made).split("\n").slice(0, 3).join(" "));
-	const cc = toolOutput("cc", ["host.c", "-o", "host", "-ldl", "-lpthread"], init);
+	const cc = toolOutput("cc", ["host.c", "-o", "host", "-ldl"], init);
 	const host = (library: string, extra: string[]): string => exists(`${init}/host`) ? toolOutput(`${init}/host`, [`${init}/${library}${suffix}`, ...extra], init).split("\n").join("|") : cc;
 	record("a C host that loads a shared library sees its top level run once, at load", "second ran|lib ran|loaded|42", host("libinit", []));
-	record("a C host that calls MsMain itself on a shared library that ran its init at load sees it run once",
-		"second ran|lib ran|loaded|42", host("libinit", ["MsMain"]));
-	record("a C host that calls MsMain on a thread other than the one that loaded the library gets no loop-thread abort",
-		"second ran|lib ran|loaded|42", host("libinit", ["MsMain", "thread"]));
+	const stoppedBy = (out: string, text: string): string => out.includes(text) ? "stopped by name" : out;
+	record("a C host that calls MsMain on a shared library that ran its init at load is stopped by name",
+		"stopped by name", stoppedBy(host("libinit", ["MsMain"]), "initialised a second time"));
+	record("a C host that calls MsDestroyGlobals twice is stopped by name",
+		"stopped by name", stoppedBy(host("libinit", ["MsDestroyGlobals", "MsDestroyGlobals"]), "destroyed its globals a second time"));
 	toolOutput(compiler, ["build", "platlib.ms", "--colors=off", "--app=lib", `--output=${init}/libplat${suffix}`, identity.replaceAll("libinit", "libplat")], init);
 	const plat = toolOutput(compiler, ["build", "plat.ms", "--colors=off", `--passL=${init}/libplat${suffix}`, `--passL=-Wl,-rpath,${init}`, `--output=${init}/plat`], init);
 	record("a program that links a shared library reads the library's own std/process platform, not zero",
 		`${platform.length}|${platform.length}`, exists(`${init}/plat`) ? withoutEnvironment(`${init}/plat`, init).trim() : plain(plat).split("\n").slice(0, 3).join(" "));
-	record("a library built with --main-prefix exports its init under that prefix, and a host that calls it sees one init",
-		"second ran|lib ran|loaded|42", host("libprefixed", ["libMsMain"]));
+	record("a shared library built with --main-prefix exports its init under that prefix, and a host that calls it after the load-time init is stopped by name",
+		"stopped by name", stoppedBy(host("libprefixed", ["libMsMain"]), "initialised a second time"));
 	const results: string[] = [];
 	for (const program of ["before", "after"]) {
 		const exe = `${init}/${program}Static`;
 		const built = toolOutput(compiler, ["build", `${program}.ms`, "--colors=off", `--passL=${init}/lib.a`, `--output=${exe}`], init);
 		results.push(exists(exe) ? withoutEnvironment(exe, init).split("\n").join(",") : plain(built).split("\n").slice(0, 3).join(" "));
 	}
-	record("a program that links a static library reads its module state only after one call of the library's prefixed init",
-		"exe,0|exe,second ran,lib ran,42", results.join("|"));
+	record("a program that links a static MetaScript library is stopped by name when the library's init reaches a std module the program already initialised",
+		"exe,0|stopped by name", `${results[0]}|${stoppedBy(results[1], "initialised a second time")}`);
 	const refused = toolOutput(compiler, ["build", "before.ms", "--colors=off", "--main-prefix=lib", `--output=${init}/refused`], init);
 	record("--main-prefix on an executable is refused naming the app modes", "true", `${plain(refused).includes("--app=lib or --app=staticlib")}`);
 }
