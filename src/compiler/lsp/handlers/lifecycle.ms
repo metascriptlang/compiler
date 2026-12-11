@@ -2,7 +2,7 @@
 // handleInitialize, handleDidOpen, handleDidChange, handleDidClose, lspDispatch
 
 import {
-	TransAmDb, createTransAmDb, dbSetFileText, dbParse, dbTypeCheck, dbCheckIsCurrent,
+	TransAmDb, createTransAmDb, dbSetFileText, dbParse, dbTypeCheck, dbCheckIsCurrent, dbSetEditorOpen,
 	getFileId, getFilePath, recordModuleImport, isProbedAbsent,
 	cacheGet, createQueryKey, TaQueryKind, getTransitiveDependents, dbResolveImport,
 } from "../../transam/index";
@@ -167,6 +167,7 @@ export function handleDidOpen(params: string, db: TransAmDb): string {
 	const text = lspGetField(lspGetObjectField(params, "textDocument"), "text");
 	const path = lspUriToPath(uri);
 	markDocumentOpen(path, uri);
+	dbSetEditorOpen(db, path, true);
 
 	dbSetFileText(db, path, text);
 	const t1 = performance.now();
@@ -211,6 +212,7 @@ export function handleDidClose(params: string, db: TransAmDb): string {
 	const uri = lspDocumentUri(params);
 	const path = lspUriToPath(uri);
 	markDocumentClosed(path);
+	dbSetEditorOpen(db, path, false);
 	forgetPrebuiltCompletion(uri);
 	forgetPublishedDiagnostics(path);
 	forgetChangedFile(path);

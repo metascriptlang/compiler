@@ -179,6 +179,14 @@ export class TransAmDb {
 	passesExemptFor: ModulePass[] | null;
 	exemptFrom: TaGlobalImportClosures | null;
 	handedToCheck: HashSet<int32> | null;       // null for a kept db; else the files whose parse tree their check took over
+	editorFiles: HashSet<string>;              // files open in the editor, whose parse every request reads
+	editorDependents: TaEditorDependents;
+}
+
+// The modules whose import closure holds a file open in the editor, at a revision: each surface edit collects them again.
+interface TaEditorDependents {
+	revision: int32;
+	ids: HashSet<int32>;
 }
 
 interface TaGlobalImport {
@@ -252,6 +260,8 @@ export function createTransAmDb(kept: boolean = true): TransAmDb {
 		passesExemptFor: null,
 		exemptFrom: null,
 		handedToCheck: kept ? null : new HashSet<int32>(),
+		editorFiles: new HashSet<string>(),
+		editorDependents: { revision: -1, ids: new HashSet<int32>() },
 	};
 }
 
@@ -582,8 +592,15 @@ export function dbParse(db: TransAmDb, filePath: string): Node | null {
 	const parsed = dbParsed(db, filePath);
 	if (parsed == null) return null;
 	if (db.handedToCheck != null && db.handedToCheck.has(getFileId(db.fileInput, filePath))) throw new Error(`internal: the parse tree of ${filePath} was handed to its check`);
+	if (parsed.consumedBy == WALK_TAKER) return preCheckParse(db, filePath, "dbParse")!.program;
 	if (parsed.consumedBy != "") throw new Error(`internal: dbParse read the parse of ${filePath} after ${parsed.consumedBy} took it`);
 	return parsed.program;
+}
+
+// The imports a file's parse recorded, readable after a collection took its tree.
+export function dbImportsOf(db: TransAmDb, filePath: string): ImportEntry[] {
+	const parsed = dbParsed(db, filePath);
+	return parsed != null ? parsed.imports : [];
 }
 
 // Execute parse query for a file.
@@ -647,8 +664,30 @@ function preCheckParse(db: TransAmDb, filePath: string, reader: string): ParsedM
 	const fileId = getFileId(db.fileInput, filePath);
 	const loaded = adoptLoaderParse(db, filePath, db.preprocessCache.get(fileId) ?? "");
 	if (loaded == null) throw new Error(`internal: ${reader} read the parse of ${filePath} after ${parsed.consumedBy} took it`);
+	db.cache.reparsed += 1;
 	db.parses.set(fileId, loaded);
 	return loaded;
+}
+
+// The parse a reader of its tree sees: one the export walk took is parsed again.
+function untakenParse(db: TransAmDb, filePath: string): ParsedModule | null {
+	const parsed = dbParsed(db, filePath);
+	return parsed != null && parsed.consumedBy == WALK_TAKER ? preCheckParse(db, filePath, "untakenParse") : parsed;
+}
+
+const WALK_TAKER = "dbEnsureExportsRegistered";
+
+// The tree a collection mutates. In the editor's db the first collection of a module the editor's surface edits do not
+// reach takes its parse after recording its impl stamp, and the next reader parses again. A module they reach is
+// collected again on each such edit, so it collects a clone: a parse costs about three clones.
+function treeForCollection(db: TransAmDb, filePath: string, fileId: int32, parsed: ParsedModule): Node {
+	if (db.handedToCheck == null && db.graph == null && !db.editorFiles.has(filePath) && collectedAtOf(db.exportStore, fileId) == null && !dependsOnEditorFile(db, fileId)) {
+		implStamp(db, fileId);
+		parsed.consumedBy = WALK_TAKER;
+		return parsed.program;
+	}
+	db.cache.cloned += 1;
+	return cloneNodeForCheck(parsed.program);
 }
 
 // The tree a check of filePath mutates. A module outside the loaded graph is checked on a clone,
@@ -656,9 +695,31 @@ function preCheckParse(db: TransAmDb, filePath: string, reader: string): ParsedM
 function treeForCheck(db: TransAmDb, filePath: string, reader: string): Node | null {
 	const parsed = preCheckParse(db, filePath, reader);
 	if (parsed == null) return null;
-	if (db.handedToCheck == null && (db.graph == null || findModule(db.graph, filePath) == null)) return cloneNodeForCheck(parsed.program);
+	if (db.handedToCheck == null && (db.graph == null || findModule(db.graph, filePath) == null)) {
+		db.cache.cloned += 1;
+		return cloneNodeForCheck(parsed.program);
+	}
 	parsed.consumedBy = reader;
 	return parsed.program;
+}
+
+function dependsOnEditorFile(db: TransAmDb, fileId: int32): boolean {
+	if (db.editorDependents.revision != db.revision.value) {
+		const ids = new HashSet<int32>();
+		for (const path of db.editorFiles) {
+			const id = getFileId(db.fileInput, path);
+			if (id < 0) continue;
+			for (const dependent of getTransitiveDependents(db.moduleDeps, id)) ids.add(dependent);
+		}
+		db.editorDependents = { revision: db.revision.value, ids };
+	}
+	return db.editorDependents.ids.has(fileId);
+}
+
+// Files open in the editor keep their parse: every request reads it, and a clone costs less than a parse.
+export function dbSetEditorOpen(db: TransAmDb, filePath: string, open: boolean): void {
+	if (open) db.editorFiles.add(filePath);
+	else db.editorFiles.delete(filePath);
 }
 
 // ===== Cross-Module Export Registration =====
@@ -870,7 +931,7 @@ function collectModuleExports(db: TransAmDb, depPath: string, depId: int32, depP
 	const depMod = createModule(depPath);
 	depMod.imports = buildImportEntries(db, depPath);
 	tmpCtx.currentModule = depMod;
-	const collected = cloneNodeForCheck(depParse.program);
+	const collected = treeForCollection(db, depPath, depId, depParse);
 	tmpCtx.outOfTree.push(collected);
 	const adoption = earlyAdoptions(db, depPath);
 	tmpCtx.adoptedDecls = adoption.decls;
@@ -1085,7 +1146,7 @@ function implStamp(db: TransAmDb, fileId: int32): int32 {
 	const known = knownImplChangedAt(db.exportStore, fileId, fileAt);
 	if (known != null) return known;
 	const path = getFilePath(db.fileInput, fileId);
-	const parsed = path != "" ? dbParsed(db, path) : null;
+	const parsed = path != "" ? untakenParse(db, path) : null;
 	return recordImpl(db.exportStore, fileId, fileAt, parsed != null ? implDigest(parsed.program) : null, db.revision.value);
 }
 
@@ -1189,7 +1250,7 @@ export function dbEnsureModuleExports(db: TransAmDb, filePath: string): void {
 	const depMod = createModule(filePath);
 	depMod.imports = buildImportEntries(db, filePath);
 	tmpCtx.currentModule = depMod;
-	const collected = cloneNodeForCheck(parsed.program);
+	const collected = treeForCollection(db, filePath, fileId, parsed);
 	tmpCtx.outOfTree.push(collected);
 	const adoption = earlyAdoptions(db, filePath);
 	tmpCtx.adoptedDecls = adoption.decls;
@@ -1503,7 +1564,7 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 	const unchecked: string[] = [];
 	const globals = checkGlobalImports(db, filePath, unchecked);
 
-	const parsed = dbParsed(db, filePath);
+	const parsed = untakenParse(db, filePath);
 	if (parsed == null) return null;
 	const implText = db.handedToCheck == null ? implDigest(parsed.program) : "";
 
@@ -1973,7 +2034,7 @@ export function dbStats(db: TransAmDb): string {
 		if (count > 0) recomputed += ` ${(kind as TaQueryKind).toString()}=${count}`;
 	}
 	return `entries=${cache.entries.length} hits=${cache.hits} misses=${cache.misses}`
-		+ ` bound=${cache.bound} collected=${cache.collected}`
+		+ ` bound=${cache.bound} collected=${cache.collected} cloned=${cache.cloned} reparsed=${cache.reparsed}`
 		+ ` macros=${macroCompileCount()}`
 		+ ` recomputed:${recomputed}`;
 }
@@ -3154,6 +3215,54 @@ test "a kept db clones its parse tree and leaves it clean" {
 	assert dbGetCheckedProgram(db, "/o/dep.ms") != parsed;
 	assert typedNodeCount(parsed) == 0;
 	assert dbParse(db, "/o/dep.ms") == parsed;
+}
+
+function editorDb(openDep: boolean): TransAmDb {
+	const db = oneShotDb(true);
+	dbSetFileText(db, "/o/use.ms", 'import { twice } from "./dep";\nexport const r: int32 = twice(2);\n');
+	dbSetEditorOpen(db, "/o/use.ms", true);
+	dbSetEditorOpen(db, "/o/dep.ms", openDep);
+	return db;
+}
+
+function collectedTree(db: TransAmDb, path: string): Node | null {
+	return dbTree(db, exportNodeKey(getFileId(db.fileInput, path)));
+}
+
+test "an editor db collects a module not open in the editor on its parse, and the next read parses it again" {
+	const db = editorDb(false);
+	const parsed = dbParse(db, "/o/dep.ms")!;
+	assert checkMessages(db, "/o/use.ms") == "";
+	assert collectedTree(db, "/o/dep.ms") == parsed;
+	assert db.cache.cloned == 1, `${db.cache.cloned} clones: only the open module's check clones`;
+	const fresh = dbParse(db, "/o/dep.ms")!;
+	assert fresh != parsed && typedNodeCount(fresh) == 0;
+	assert dbParse(db, "/o/dep.ms") == fresh;
+	assert db.cache.reparsed == 1;
+	dbSetFileText(db, "/o/dep.ms", DEP_LIB + "export const k: int32 = 1;\n");
+	assert checkMessages(db, "/o/use.ms") == "";
+	assert db.cache.cloned == 3, `${db.cache.cloned} clones: a module collected before is collected on a clone`;
+}
+
+test "an editor db collects a module whose imports reach an open file on a clone" {
+	const db = oneShotDb(true);
+	dbSetFileText(db, "/o/mid.ms", 'import { r } from "./use";\nimport { twice } from "./dep";\nexport function m(): int32 { return twice(1); }\nexport function mr(): int32 { return r; }\n');
+	dbSetFileText(db, "/o/use.ms", 'import { m } from "./mid";\nexport const r: int32 = m();\n');
+	dbSetEditorOpen(db, "/o/use.ms", true);
+	const mid = dbParse(db, "/o/mid.ms")!;
+	const dep = dbParse(db, "/o/dep.ms")!;
+	assert checkMessages(db, "/o/use.ms") == "";
+	assert collectedTree(db, "/o/mid.ms") != mid && dbParse(db, "/o/mid.ms") == mid;
+	assert collectedTree(db, "/o/dep.ms") == dep;
+}
+
+test "an editor db collects a module open in the editor on a clone" {
+	const db = editorDb(true);
+	const parsed = dbParse(db, "/o/dep.ms")!;
+	assert checkMessages(db, "/o/use.ms") == "";
+	assert collectedTree(db, "/o/dep.ms") != parsed;
+	assert dbParse(db, "/o/dep.ms") == parsed && typedNodeCount(parsed) == 0;
+	assert db.cache.reparsed == 0;
 }
 
 test "a parse read after the check took the tree fails loud" {
