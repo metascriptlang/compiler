@@ -245,7 +245,7 @@ export function dispatchDigest(entries: DispMethodEntry[]): string {
 // Write a foreign type by its key only: its module's own surface stamp is in every importer's closure, and its full
 // declaration would carry the types a check filled on it.
 export function surfaceDigest(modulePath: string, exports: ExportedSymInfo[]): string {
-	const st: DigestState = { modulePath, ids: new HashMap<Type, int32>(), expanded: new HashSet<Symbol>(), foreignByKey: true };
+	const st: DigestState = { modulePath, ids: new HashMap<Type, int32>(), instances: new HashMap<string, int32>(), expanded: new HashSet<Symbol>(), foreignByKey: true };
 	let out = putInt(createText(), exports.length);
 	for (const info of exports) {
 		out = putString(out, info.name);
