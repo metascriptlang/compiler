@@ -1059,6 +1059,15 @@ test_one() {
 TEST_JOB_KB=$((3500 * 1024))
 TEST_RAM=${GATE_TEST_RAM:-$HOME/.metascript/gate-test-ram}
 MEMINFO=/proc/meminfo
+# macOS has no /proc/meminfo, so a Mac gate admitted every test job at once whatever its RAM; there the two lines the
+# check reads come from hw.memsize and vm_stat's free, inactive and speculative pages, written fresh before each read
+DARWIN_MEMINFO=${TMPDIR:-/tmp}/gate-meminfo.$$
+[ "$(uname -s)" != Darwin ] || MEMINFO=$DARWIN_MEMINFO
+darwin_meminfo() {
+  [ "$MEMINFO" = "$DARWIN_MEMINFO" ] || return 0
+  vm_stat | awk -v t="$(sysctl -n hw.memsize)" '/page size of/ { p = $8 } /^Pages free/ { f = $3 } /^Pages inactive/ { i = $3 } /^Pages speculative/ { s = $3 }
+    END { printf "MemTotal: %d kB\nMemAvailable: %d kB\n", t / 1024, (f + i + s) * p / 1024 }' >"$MEMINFO"
+}
 test_peak_kb() {
   local k
   k=$(cat "$TEST_RAM/peak.$1" 2>/dev/null) || k=$(cat "$TEST_RAM"/peak.* 2>/dev/null | sort -n | tail -1)
@@ -1099,6 +1108,7 @@ test_rss_kb() {
   cat $procs 2>/dev/null | awk '/^VmRSS:/ { s += $2 } END { print s + 0 }'
 }
 test_ram_room() {
+  darwin_meminfo
   [ -r "$MEMINFO" ] || return 0
   local owed
   owed=$(live_test_tickets | awk -v held="$(test_rss_kb)" '{ s += $2 } END { o = s - held; print (o > 0 ? o : 0) }')
@@ -1109,6 +1119,7 @@ test_ram_room() {
 SOLANA_NODE_KB=2633000
 # solana nodes at once that the RAM holds by test_ram_room's rule, at least one; nothing where no meminfo is read
 solana_jobs() {
+  darwin_meminfo
   [ -r "$MEMINFO" ] || return 0
   local owed
   owed=$(live_test_tickets | awk -v held="$(test_rss_kb)" '{ s += $2 } END { o = s - held; print (o > 0 ? o : 0) }')
@@ -1164,6 +1175,12 @@ test_ram_self_test() (
   rm -f "$got"
   ticketed_test tests.handoff true
   [ -z "$(ls "$TEST_RAM"/run.* 2>/dev/null)" ] || { printf 'FAIL test ram: a finished test left its ticket\n'; bad=1; }
+  if [ "$(uname -s)" = Darwin ]; then
+    MEMINFO=$DARWIN_MEMINFO; darwin_meminfo
+    grep -qE '^MemAvailable: [1-9][0-9]* kB$' "$MEMINFO" && grep -qE '^MemTotal: [1-9][0-9]* kB$' "$MEMINFO" \
+      || { printf 'FAIL test ram: macOS gives the RAM check no MemTotal and MemAvailable from vm_stat\n'; bad=1; }
+    rm -f "$DARWIN_MEMINFO"
+  fi
   return $bad
 )
 
