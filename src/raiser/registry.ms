@@ -1,10 +1,11 @@
-// Raiser VM — a running program's symbols across in-place reloads (docs/HCR.md §Per-symbol registry): one call cell
-// per named routine, whose older bodies forward to its current one; one slot per global identity; and the index each
-// function of an unchanged chunk already holds.
+// Raiser VM — a running program's symbols across in-place reloads (docs/HCR.md §Per-symbol registry), shared by every VM
+// running it: one call cell per named routine, whose older bodies forward to its current one; one slot per global
+// identity; and the index each function of an unchanged chunk already holds.
 
 import { RaiserModule, RaiserModuleRecord, RaiserExport, RaiserFunction, appendFunctions } from "./module";
 import { RaiserChunkLink, RaiserRunningTables } from "./chunk";
-import { RaiserValue } from "./value";
+import { RaiserVM } from "./vm";
+import { LoadedArtifact } from "./artifact";
 
 export interface RaiserFunctionCell {
 	current: int32;
@@ -15,6 +16,8 @@ export interface RaiserRegistry {
 	cells: HashMap<string, RaiserFunctionCell>;
 	globals: HashMap<string, int32>;
 	placed: HashMap<string, int32[]>;
+	artifact: LoadedArtifact;
+	vms: RaiserVM[];
 }
 
 // What a commit replaced, so a rollback can put it back; the functions and globals it added stay, as an accepted
@@ -27,10 +30,10 @@ export interface RaiserPublication {
 	records: RaiserModuleRecord[];
 }
 
-export function registryOf(ls: RaiserChunkLink): RaiserRegistry {
+export function registryOf(ls: RaiserChunkLink, artifact: LoadedArtifact): RaiserRegistry {
 	const cells = new HashMap<string, RaiserFunctionCell>();
 	for (const [identity, index] of ls.cells) cells.set(identity, { current: index, bodies: [index] });
-	return { cells, globals: ls.globalIds, placed: ls.placed };
+	return { cells, globals: ls.globalIds, placed: ls.placed, artifact, vms: [] };
 }
 
 // The tables a reload links over; only the chunks in `unchanged` keep their functions' indices.
@@ -80,11 +83,11 @@ function forwardTo(mod: RaiserModule, cell: RaiserFunctionCell): void {
 
 // Publishes a link over the running program: its functions and globals are appended, each kept routine's older bodies
 // forward to the new one, and the program's exports and module records are the new set's.
-export function commitLink(reg: RaiserRegistry, mod: RaiserModule, globals: RaiserValue[], ls: RaiserChunkLink, unchanged: HashSet<string>): RaiserPublication {
+export function commitLink(reg: RaiserRegistry, mod: RaiserModule, ls: RaiserChunkLink, unchanged: HashSet<string>): RaiserPublication {
 	const pub: RaiserPublication = { saved: new HashMap<string, int32>(), globals: reg.globals, placed: reg.placed, exports: mod.exports, records: mod.records };
 	appendFunctions(mod, ls.added);
 	for (const value of ls.addedGlobals) {
-		globals.push(value);
+		for (const vm of reg.vms) vm.globals.push(value);
 		mod.globalInit.push(value);
 	}
 	mod.globalCount = mod.globalInit.length as int32;
