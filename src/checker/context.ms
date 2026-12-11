@@ -1025,7 +1025,34 @@ export function dispatchRegistryEntries(registry: DispatchRegistry): DispMethodE
 	if (registry.readSink != null) {
 		throw new Error("internal: untracked dispatch snapshot during a cached query");
 	}
-	return registry.entries;
+	return loadedEntries(registry);
+}
+
+export function scopeDispatchToProgram(registry: DispatchRegistry, modules: string[]): void {
+	const loaded = new HashSet<string>();
+	for (const path of modules) {
+		loaded.add(path);
+		registry.boundModules.add(path);
+	}
+	const unloaded = new HashSet<string>();
+	let moved = false;
+	for (const path of registry.boundModules) {
+		if (loaded.has(path)) continue;
+		unloaded.add(path);
+		if (!registry.unloadedModules.has(path)) moved = true;
+	}
+	if (!moved && unloaded.size == registry.unloadedModules.size) return;
+	changeDispatchRegistry(registry);
+	registry.unloadedModules = unloaded;
+}
+
+function loadedEntry(registry: DispatchRegistry, e: DispMethodEntry): boolean {
+	return registry.unloadedModules.size == 0 || !registry.unloadedModules.has(e.classSym.modulePath);
+}
+
+function loadedEntries(registry: DispatchRegistry): DispMethodEntry[] {
+	if (registry.unloadedModules.size == 0) return registry.entries;
+	return registry.entries.filter((e: DispMethodEntry): boolean => loadedEntry(registry, e));
 }
 
 export function startDispatchCapture(registry: DispatchRegistry): DispatchRecords | null {
@@ -1125,7 +1152,7 @@ export function placeDispatchOfModule(registry: DispatchRegistry, modulePath: st
 }
 
 export function dispatchEntryCount(registry: DispatchRegistry): int32 {
-	return registry.entries.length;
+	return loadedEntries(registry).length;
 }
 
 export function resetDispatchRegistry(registry: DispatchRegistry): void {
@@ -1202,23 +1229,24 @@ export function dispatchOverriddenEntry(registry: DispatchRegistry, classSym: Sy
 
 export function dispatchOverridesFor(registry: DispatchRegistry, classSym: Symbol, methodName: string): DispMethodEntry[] {
 	recordDispatchRead(registry, classSym, methodName);
-	const overrides = overridesAmong(registry.entries, classSym, methodName);
+	const overrides = overridesAmong(loadedEntries(registry), classSym, methodName);
 	if (lowerReadsOn()) recordLowerRead("", "overrides", `${lowerSymKey(classSym)}.${methodName}`, overrides.map((o: DispMethodEntry): string => lowerSymKey(o.sym)).sort().join(","));
 	return overrides;
 }
 
 // Every dispatched method with the overrides its dispatcher tries, deepest first, read once before emission.
 export function dispatchOverrideTable(registry: DispatchRegistry): HashMap<Symbol, Symbol[]> {
-	for (const e of registry.entries) recordDispatchRead(registry, e.classSym, e.methodName);
+	const entries = loadedEntries(registry);
+	for (const e of entries) recordDispatchRead(registry, e.classSym, e.methodName);
 	const byName = new HashMap<string, DispMethodEntry[]>();
-	for (const e of registry.entries) {
+	for (const e of entries) {
 		const named = byName.get(e.methodName);
 		if (named != null) named.push(e);
 		else byName.set(e.methodName, [e]);
 	}
 	const table = new HashMap<Symbol, Symbol[]>();
 	registry.bySym.forEach((e: DispMethodEntry, sym: Symbol): void => {
-		if (e.overloaded) return;
+		if (e.overloaded || !loadedEntry(registry, e)) return;
 		const overrides = overridesAmong(byName.get(e.methodName)!, e.classSym, e.methodName);
 		if (overrides.length == 0) return;
 		const syms: Symbol[] = [];

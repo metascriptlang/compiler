@@ -286,6 +286,8 @@ export const DISPATCH_REGISTRY_FIELD_ROLES: { [K in keyof DispatchRegistry]-?: F
 	version: encodedAs("row r"),
 	readSink: refusedUnlessNull("no cached query tracks dispatch reads between checks"),
 	seeded: refusedUnlessNull("empty: a graph prelude seeds no dispatch records"),
+	boundModules: derivedAs("the graphs dbBindGraph binds to the reading registry"),
+	unloadedModules: derivedAs("the graphs dbBindGraph binds to the reading registry"),
 };
 
 export const DISP_METHOD_ENTRY_FIELD_ROLES: { [K in keyof DispMethodEntry]-?: FieldRole } = {
