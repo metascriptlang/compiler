@@ -21,7 +21,6 @@ The VM that runs Raiser bytecode: `@comptime` blocks and macros, and whole progr
 | `bigint.ms` / `bigintHost.ms` | bigint operations over the canonical hex text; their host bridges |
 | `nativeBridge.ms` / `nativeMap.ms` | loading a library's native bridge table (`msRaiserBridges`); native Map and Set callbacks for scalar keys and values |
 | `layout.ms` / `objectCell.ms` | where a class's fields sit in its cell (`VmLayout`); the object cell: reference header, then the laid-out fields |
-| `layoutC.ms` | tests that `VmLayout` equals the C compiler's layout |
 | `artifact.ms` / `chunk.ms` / `fingerprint.ms` | a saved program: the chunk manifest, the per-module chunks and their linker, the runtime fingerprint it records |
 | `registry.ms` | a running program's symbols across in-place reloads: call cells, global slots |
 | `wire.ms` | the Node wire metadata keys shared by the wire writer and the child-traversal bridges |

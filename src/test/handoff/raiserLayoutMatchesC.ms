@@ -1,21 +1,21 @@
-import { Type, TypeKind, SymbolKind } from "../ast/node";
-import { createStruct, createPrimitive, createArray, createRef, createTuple, createUnion, createFunction, createClosureType, createEnum, createMaybeType } from "../checker/types";
-import { makeSymbol } from "../checker/symbol";
-import { CheckerContext } from "../checker/context";
-import { createAliveSet, CEmissionFacts, CSection, createCGen, sec, extract } from "../codegen/c/context";
-import { getTypeDesc } from "../codegen/c/types";
-import { mangleFieldName } from "../codegen/c/names";
+import { Type, TypeKind, SymbolKind } from "../../ast/node";
+import { createStruct, createPrimitive, createArray, createRef, createTuple, createUnion, createFunction, createClosureType, createEnum, createMaybeType } from "../../checker/types";
+import { makeSymbol } from "../../checker/symbol";
+import { CheckerContext } from "../../checker/context";
+import { createAliveSet, CEmissionFacts, CSection, createCGen, sec, extract } from "../../codegen/c/context";
+import { getTypeDesc } from "../../codegen/c/types";
+import { mangleFieldName } from "../../codegen/c/names";
 import { cwd, execFileCapture } from "std/process";
 import { writeFile, exists, mkdirExclusive, removeAll } from "std/fs";
 import { tmpDir } from "std/os";
-import { MemKind, VmLayout, CELL_HEADER_SIZE, NOT_MAYBE, noMaybeFields, noExtents } from "./layout";
-import { createVmLayouts, vmLayoutOf, vmCellOf, vmStructPlacement } from "../codegen/raiser/layout";
+import { MemKind, VmLayout, CELL_HEADER_SIZE, NOT_MAYBE, noMaybeFields, noExtents } from "../../raiser/layout";
+import { createVmLayouts, vmLayoutOf, vmCellOf, vmStructPlacement } from "../../codegen/raiser/layout";
 @include("runtime/core/hashBits.h");
 extern function msBitsFloat64(u: int64): float64;
 extern function msFloat64Bits(d: float64): int64;
-import { RaiserRegClass } from "./bytecode";
-import { createClassType, setClassPlacement, heapNewObjectCell, cellSlotLoad, cellSlotStore, createArrayHeap, createStructHeap, objectCellHandle, objectCellFieldValue, objectCellStoreField, raiserFloat, raiserInt, raiserBool, raiserNil, RaiserValueKind, rcFreeHandle } from "./value";
-import { createVmMemory, cellAllocSize, ld64, memLoad, liveCellBlocks } from "./memory";
+import { RaiserRegClass } from "../../raiser/bytecode";
+import { createClassType, setClassPlacement, heapNewObjectCell, cellSlotLoad, cellSlotStore, createArrayHeap, createStructHeap, objectCellHandle, objectCellFieldValue, objectCellStoreField, raiserFloat, raiserInt, raiserBool, raiserNil, RaiserValueKind, rcFreeHandle } from "../../raiser/value";
+import { createVmMemory, cellAllocSize, ld64, memLoad, liveCellBlocks } from "../../raiser/memory";
 
 function declared(t: Type): Type {
 	t.sym = makeSymbol(t.typeName, SymbolKind.Struct, t, false);

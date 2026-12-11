@@ -66,7 +66,6 @@ const SITES: ReaderSite[] = [
 	{ file: "checker/callResolve.ms", readers: 4, records: 0 },
 	{ file: "checker/getterReceiver.ms", readers: 1, records: 1 },
 	{ file: "checker/ctorRoutine.ms", readers: 1, records: 0 },
-	{ file: "checker/ctorDecl.ms", readers: 2, records: 0 },
 	{ file: "checker/varPartitions.ms", readers: 18, records: 12 },
 	{ file: "checker/places.ms", readers: 8, records: 0 },
 	{ file: "checker/effects.ms", readers: 11, records: 10 },
