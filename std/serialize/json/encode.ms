@@ -15,6 +15,7 @@ import {
 	parseDiscKey,
 	unwrapType,
 	implementationOf,
+	bitSetMember,
 	distinctBase,
 	literalCarrier,
 	literalMembers,
@@ -134,6 +135,28 @@ export macro jsonValueOf(arg: Node): Node {
 			arguments: [slots],
 		};
 	}
+	const setMember = bitSetMember(tt);
+	if (setMember != null) {
+		const ords: Node[] = [];
+		const names: Node[] = [];
+		for (let mi = 0; mi < setMember.enumMembers.length; mi = mi + 1) {
+			ords.push({ kind: NodeKind.NumberLiteral, line: t.line, column: t.column, value: mi as int64, isFloat: false, intVal: mi as int64, outOfRangeText: "", isBitPattern: false });
+			names.push({ kind: NodeKind.StringLiteral, line: t.line, column: t.column, value: setMember.enumMembers[mi] });
+		}
+		return {
+			kind: NodeKind.CallExpr, line: t.line, column: t.column,
+			callee: { kind: NodeKind.Identifier, line: t.line, column: t.column, name: "_jsonArrayOfEnums" },
+			arguments: [
+				{
+					kind: NodeKind.CallExpr, line: t.line, column: t.column,
+					callee: { kind: NodeKind.MemberExpr, line: t.line, column: t.column, object: t, property: "toItems", isOptional: false },
+					arguments: [],
+				},
+				{ kind: NodeKind.ArrayLiteral, line: t.line, column: t.column, elements: ords },
+				{ kind: NodeKind.ArrayLiteral, line: t.line, column: t.column, elements: names },
+			],
+		};
+	}
 	const isDistinct = distinctBase(tt) != null;
 	while (tt.kind == NodeKind.TypeGeneric) tt = unwrapType(tt);
 
@@ -179,6 +202,8 @@ export macro jsonValueOf(arg: Node): Node {
 			if (en == "") {
 				error("jsonValueOf: anonymous struct element arrays unsupported (must name struct via interface/class)", t);
 			}
+		} else if (bitSetMember(elemType) != null) {
+			elemByValueOf = true;
 		} else if (elemType.kind == NodeKind.TypeGeneric) {
 			// Ref<Struct> wrapper around struct element
 			let peeled: Node = unwrapType(elemType);

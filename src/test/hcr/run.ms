@@ -1504,6 +1504,26 @@ function exitDestroy(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function returnThroughFinally(): void {
+	const tag = "hcrReturnThroughFinally";
+	const dir = freshDir(`${TMP}/returnThroughFinally`);
+	for (const f of readDir(`${FIXTURES}/returnThroughFinally`)) copy(`${FIXTURES}/returnThroughFinally/${f}`, `${dir}/${f}`);
+	const pass = ["FINALLY logic generic open=false", "FINALLY entry plain open=false"];
+	const want = [...pass, ...pass, "FINALLY done"];
+	for (const args of [["run", "app.ms"], ["run", "--hcr", "app.ms"]]) {
+		const ran = msc(dir, args);
+		const seen: string[] = [];
+		for (const line of lines(both(ran))) {
+			if (line.startsWith("FINALLY ")) seen.push(line);
+		}
+		if (!succeeded(ran) || seen.join("\n") != want.join("\n")) {
+			console.log(both(ran));
+			failWith(tag, `msc ${args.join(" ")}: a return inside try must run its finally before the routine returns, as the plain build does`);
+		}
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function raiseReleasesRoot(): void {
 	const tag = "hcrRaiseReleasesRoot";
 	const dir = freshDir(`${TMP}/raiseReleasesRoot`);
@@ -3061,6 +3081,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrGenericIdentity", run: genericIdentity },
 	{ name: "hcrExitDestroy", run: exitDestroy },
 	{ name: "hcrRaiseReleasesRoot", run: raiseReleasesRoot },
+	{ name: "hcrReturnThroughFinally", run: returnThroughFinally },
 	{ name: "hcrRetainReport", run: retainReport },
 	{ name: "hcrRegistryVariables", run: registryVariables },
 	{ name: "hcrModulePassReload", run: modulePassReload },

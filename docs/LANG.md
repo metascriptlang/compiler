@@ -4897,7 +4897,7 @@ as a plain `T`; nullability stays explicit.
 
 On JS every edge is a plain reference, so a read never stops (the programs that pin the stop skip JS). A 32-bit target (wasm32, i386, arm) counts as a 64-bit
 one does: the reference count is 64 bits everywhere and the object header 24 bytes. A read costs a compare and a
-count pair: on the scene-graph benchmark of `udrcp/step6bench` (200 000 leaf-to-root walks through `parent` per
+count pair: on the scene-graph benchmark of `paper/udrcp/step6bench` (200 000 leaf-to-root walks through `parent` per
 round), +8.0% instructions and +3.5% time against an unchecked read (rtx, 2026-11-09). Design the teardown order of
 a structure so that a back edge is not read after its target goes.
 
@@ -4968,7 +4968,7 @@ cannot reach, a value struct and a temporary keep the move. A written `move p` k
 to another thread (a call through an actor proxy, a spawn, `new` of an actor), because a moved graph crosses only
 when it is fresh and a kept copy would count a cell the receiver owns: such a cycle still leaks, as before. NIM-REF
 AN-47. Measured 2026-12-09 on rtx, a candidate of `wt/udrc-cyclekeep` (src of `3e0b352c45c7`) against the installed
-compiler `e3c1f01c8c6e`, `zprobe/q4/shapes.ms` (each shape run 100 times, then `collectCycles()`, the line is
+compiler `e3c1f01c8c6e`, `paper/udrcp/q4/shapes.ms` (each shape run 100 times, then `collectCycles()`, the line is
 `freed N of M`), C: `b.items.push(b)`, `b.items.push(move b)`, `adopt(b)` with a `sink` parameter that pushes itself,
 `link(b, b)`, a three-node chain, `Vec<Bag>.push(b)` and two nodes built from returned values print `freed 0 of 100`,
 `0 of 100`, `0 of 100`, `0 of 100`, `0 of 300`, `0 of 100` and `0 of 200` on the installed compiler and `100 of 100`,
@@ -5048,7 +5048,7 @@ build keeps such classes under the collector and stops when the cycle becomes ga
 `Error: an owned cycle became garbage: N objects own each other only through Owned<T> edges, so a release build would
 leak them; make the edge back up the cycle Unowned<T>`. JS collects every cycle and reports nothing.
 
-Cost, `udrcp/step6bench` (a scene graph of 5.85 million nodes over 60 rounds, `--release`, rtx, 2026-11-09):
+Cost, `paper/udrcp/step6bench` (a scene graph of 5.85 million nodes over 60 rounds, `--release`, rtx, 2026-11-09):
 
 | Arm | Instructions | CPU median |
 |---|---|---|

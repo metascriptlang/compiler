@@ -156,8 +156,8 @@ function rebuildReturnStmt(n: Node, X: FieldXform): NodeData { const d = n.data 
 function rebuildBreakStmt(n: Node, X: FieldXform): NodeData { const d = n.data as BreakStmtData; return { breakLabel: X.str(d.breakLabel) } as NodeData; }
 function rebuildContinueStmt(n: Node, X: FieldXform): NodeData { const d = n.data as ContinueStmtData; return { continueLabel: X.str(d.continueLabel) } as NodeData; }
 function rebuildFunctionDecl(n: Node, X: FieldXform): NodeData { const d = n.data as FunctionDeclData; return { fnName: X.str(d.fnName), params: X.strArr(d.params), fnParamTypes: X.strArr(d.fnParamTypes), fnBody: X.node(d.fnBody) as Node, fnFlags: X.str(d.fnFlags), fnReturnType: X.str(d.fnReturnType), fnDefaults: X.nodes(d.fnDefaults) as Node[], nativeName: X.str(d.nativeName), nameLocation: X.loc(d.nameLocation) as SourceLocation } as NodeData; }
-function rebuildDoWhileStmt(n: Node, X: FieldXform): NodeData { const d = n.data as DoWhileStmtData; return { doBody: X.node(d.doBody) as Node, doCondition: X.node(d.doCondition) as Node, dwLabel: X.str(d.dwLabel) } as NodeData; }
-function rebuildSwitchStmt(n: Node, X: FieldXform): NodeData { const d = n.data as SwitchStmtData; return { switchDisc: X.node(d.switchDisc) as Node, switchCases: X.nodes(d.switchCases) as Node[] } as NodeData; }
+function rebuildDoWhileStmt(n: Node, X: FieldXform): NodeData { const d = n.data as DoWhileStmtData; return { doBody: X.node(d.doBody) as Node, doCondition: X.node(d.doCondition) as Node, dwLabel: X.str(d.dwLabel), dwSwitchWrapper: X.bool(d.dwSwitchWrapper) } as NodeData; }
+function rebuildSwitchStmt(n: Node, X: FieldXform): NodeData { const d = n.data as SwitchStmtData; return { switchDisc: X.node(d.switchDisc) as Node, switchCases: X.nodes(d.switchCases) as Node[], switchLowered: X.bool(d.switchLowered) } as NodeData; }
 function rebuildSwitchCase(n: Node, X: FieldXform): NodeData { const d = n.data as SwitchCaseData; return { caseTests: X.nodes(d.caseTests) as Node[], caseStmts: X.nodes(d.caseStmts) as Node[], isDefault: X.bool(d.isDefault) } as NodeData; }
 function rebuildUnreachableStmt(n: Node, X: FieldXform): NodeData { const d = n.data as UnreachableStmtData; return { unreachableMsg: X.str(d.unreachableMsg) } as NodeData; }
 function rebuildMatchStmt(n: Node, X: FieldXform): NodeData { const d = n.data as MatchStmtData; return { matchStmtDisc: X.node(d.matchStmtDisc) as Node, matchStmtCases: X.nodes(d.matchStmtCases) as Node[] } as NodeData; }
@@ -627,8 +627,8 @@ export function pkDumpNode(n: Node | null, withMeta: boolean = true): string {
 	if (kind == NodeKind.BreakStmt) { const d = n.data as BreakStmtData; return s + `brk=${d.breakLabel}`; }
 	if (kind == NodeKind.ContinueStmt) { const d = n.data as ContinueStmtData; return s + `cont=${d.continueLabel}`; }
 	if (kind == NodeKind.FunctionDecl) { const d = n.data as FunctionDeclData; s = s + `fn=${d.fnName}:${d.params.join("|")}:${d.fnParamTypes.join("|")}:${d.fnFlags}:${d.fnReturnType}:${d.nativeName}:${pkDumpLoc(d.nameLocation)}body=${pkDumpNode(d.fnBody, withMeta)}defs=`; for (const x of d.fnDefaults) s = s + pkDumpNode(x, withMeta) + ";"; return s; }
-	if (kind == NodeKind.DoWhileStmt) { const d = n.data as DoWhileStmtData; return s + `do=${d.dwLabel}(${pkDumpNode(d.doBody, withMeta)}${pkDumpNode(d.doCondition, withMeta)})`; }
-	if (kind == NodeKind.SwitchStmt) { const d = n.data as SwitchStmtData; s = s + `sw=${pkDumpNode(d.switchDisc, withMeta)}cases=`; for (const c of d.switchCases) s = s + pkDumpNode(c, withMeta) + ";"; return s; }
+	if (kind == NodeKind.DoWhileStmt) { const d = n.data as DoWhileStmtData; return s + `do=${d.dwLabel}${d.dwSwitchWrapper ? "W" : ""}(${pkDumpNode(d.doBody, withMeta)}${pkDumpNode(d.doCondition, withMeta)})`; }
+	if (kind == NodeKind.SwitchStmt) { const d = n.data as SwitchStmtData; s = s + `sw=${d.switchLowered ? "L" : ""}${pkDumpNode(d.switchDisc, withMeta)}cases=`; for (const c of d.switchCases) s = s + pkDumpNode(c, withMeta) + ";"; return s; }
 	if (kind == NodeKind.SwitchCase) { const d = n.data as SwitchCaseData; s = s + `swc=${d.isDefault ? "T" : "F"}t=`; for (const t of d.caseTests) s = s + pkDumpNode(t, withMeta) + ";"; s = s + "s="; for (const x of d.caseStmts) s = s + pkDumpNode(x, withMeta) + ";"; return s; }
 	if (kind == NodeKind.UnreachableStmt) { const d = n.data as UnreachableStmtData; return s + `unr=${d.unreachableMsg}`; }
 	if (kind == NodeKind.MatchStmt) { const d = n.data as MatchStmtData; s = s + `msw=${pkDumpNode(d.matchStmtDisc, withMeta)}cases=`; for (const c of d.matchStmtCases) s = s + pkDumpNode(c, withMeta) + ";"; return s; }
@@ -800,4 +800,21 @@ test "fieldspec: a rebuilt if statement keeps which arm shares its scope and whe
 	assert gotFirst.thenSharesScope && !gotFirst.elseSharesScope && gotFirst.endsLoopTest;
 	assert !gotSecond.thenSharesScope && gotSecond.elseSharesScope && !gotSecond.endsLoopTest;
 	assert pkDumpNode(first, false) != pkDumpNode(second, false);
+}
+
+test "fieldspec: a rebuilt loop or switch keeps the label and marks lowering gave it" {
+	const a = pkIdent("a");
+	const kept: Node[] = [
+		createNodeAt(NodeKind.DoWhileStmt, { doBody: a, doCondition: a, dwLabel: "__result_0", dwSwitchWrapper: true } as NodeData, makeLoc(1, 1)),
+		createNodeAt(NodeKind.ForStmt, { forInit: a, forCondition: a, forUpdate: a, forBody: a, forLabel: "__lp1" } as NodeData, makeLoc(2, 1)),
+		createNodeAt(NodeKind.ForOfStmt, { forOfBinding: "x", forOfIsConst: true, forOfIterable: a, forOfBody: a, forOfPattern: a, bindingLocation: pkLoc(1), forOfLabel: "__lp2" } as NodeData, makeLoc(3, 1)),
+		createNodeAt(NodeKind.ForInStmt, { forInBinding: "y", forInIsConst: true, forInObject: a, forInBody: a, forInLabel: "__lp3" } as NodeData, makeLoc(4, 1)),
+		createNodeAt(NodeKind.SwitchStmt, { switchDisc: a, switchCases: [], switchLowered: true } as NodeData, makeLoc(5, 1)),
+	];
+	const got = rebuildNodeData(kept[0], sameValues) as DoWhileStmtData;
+	assert got.dwLabel == "__result_0" && got.dwSwitchWrapper;
+	assert (rebuildNodeData(kept[1], sameValues) as ForStmtData).forLabel == "__lp1";
+	assert (rebuildNodeData(kept[2], sameValues) as ForOfStmtData).forOfLabel == "__lp2";
+	assert (rebuildNodeData(kept[3], sameValues) as ForInStmtData).forInLabel == "__lp3";
+	assert (rebuildNodeData(kept[4], sameValues) as SwitchStmtData).switchLowered;
 }

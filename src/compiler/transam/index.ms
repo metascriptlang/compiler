@@ -34,7 +34,7 @@ import {
 import { TaCacheStore, createCacheStore, cacheGet, cachePut, cacheContains, cacheRemove } from "./cache";
 import { TaOutputStore, createOutputStore, outputChangedAt } from "./outputs";
 import { TaDispatchStore, createDispatchStore, prepareDispatch, trackDispatchReads } from "./dispatch";
-import { DispatchRegistry, createDispatchRegistry, installDispatchReadSink } from "../../checker/context";
+import { DispatchRegistry, createDispatchRegistry, installDispatchReadSink, scopeDispatchToProgram } from "../../checker/context";
 import {
 	TaFileInputStore, createFileInputStore,
 	setFileText, setFileAbsent, getFileText, getFileId, getInputId, getInputPath, getFilePath, hasFile,
@@ -109,6 +109,7 @@ export function dbSetResolverConfig(db: TransAmDb, config: ResolverConfig): void
 export function dbBindGraph(db: TransAmDb, graph: ModuleGraph): void {
 	db.graph = graph;
 	graph.dispatchRegistry = db.dispatchRegistry;
+	scopeDispatchToProgram(db.dispatchRegistry, graph.loadOrder);
 	for (const path of db.externalReads.paths) dbRefreshExternalRead(db, path);
 	for (const key of db.externalValues.paths) dbSetFileText(db, compileTimeValueInput(key), compileTimeValueNow(key));
 	for (const path of graph.loadOrder) {

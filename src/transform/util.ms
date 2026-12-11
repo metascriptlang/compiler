@@ -898,7 +898,7 @@ function markStep(step: Node, p: Proof): boolean {
 function markLoopStep(d: ForStmtData, body: Proof): boolean {
 	if (d.forUpdate == null || d.forBody == null) return false;
 	const sum = stepSum(d.forUpdate);
-	if (sum == null || sum.lo < 1) return false;
+	if (sum == null || sum.lo == 0) return false;
 	return markStep(d.forUpdate, { ranges: body.ranges, facts: factsSurviving(body.facts, d.forBody), consts: body.consts, routine: body.routine, wide: body.wide });
 }
 

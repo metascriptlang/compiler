@@ -68,7 +68,7 @@ import { refusePointerOpsOnJs } from "../checker/byteViews";
 import { checkJsBundleExports, BundleExport } from "../checker/jsBundleExports";
 import { jsBundleReferenceName, jsTreeFunctionName } from "../codegen/js/expressions";
 import { jsEnumObject } from "../codegen/js/declarations";
-import { KeyedOp, getSimpleTypeDesc, sealHookSyms, opCName, opMark, opsFrom, replayOps, reuseOps, rankOpModules, opCanonRows, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
+import { KeyedOp, getSimpleTypeDesc, sealHookSyms, opCName, opMark, opsFrom, replayOps, opsReplayable, reuseOps, rankOpModules, opCanonRows, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
 import { sealRuntimeProcs, compilerFuncSym, bindCompilerFuncs } from "../transform/util";
 import { TargetInfo, hostTargetInfo, hasGenericParams, isAwaitable, setConcurrentTypeQueries } from "../checker/types";
 import { SymbolFlag, hasFlag, sealRoutineFlags, sealSymbols } from "../checker/symbol";
@@ -7087,11 +7087,16 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 		const inlining = new CallInlining(reloadable);
 		inlining.keepsCarriedBodies = opts.viaChunks;
 		const lowered: Node[] = [];
+		const relowering = (): RaiserUnits => ({ graph, modules: [], unitPaths, unitCtxs, plan: new DynamicModulePlan(), exported: [], clonedFrom: new HashMap<Symbol, Symbol>(), reuse, restore });
 		for (let i = 0; i < unitPrograms.length; i += 1) {
 			const modCtx = unitCtxs[i];
 			const mod = findModule(graph, unitPaths[i]);
 			const memo = reuse != null && reuse.clean[i] ? reuse.memos[i]! : null;
 			if (memo != null) {
+				if (!opsReplayable(memo.ops)) {
+					moved.push(unitPaths[i]);
+					return relowering();
+				}
 				replayOps(memo.ops);
 				replayOffers(unitPaths[i], memo.offers);
 				for (let k = 0; k < memo.leafKeys.length; k += 1) inlining.leaves.set(memo.leafKeys[k], memo.leafBodies[k]);
@@ -7141,7 +7146,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 					if (raiseVerdicts(reuse.memos[i]!.calls) != reuse.memos[i]!.raises) moved.push(unitPaths[i]);
 				} else reuse.lowered[i]!.raises = raiseVerdicts(raiseCalls(lowered[i]));
 			}
-			if (moved.length > 0) return { graph, modules: [], unitPaths, unitCtxs, plan: new DynamicModulePlan(), exported: [], clonedFrom: new HashMap<Symbol, Symbol>(), reuse, restore };
+			if (moved.length > 0) return relowering();
 		}
 		if (!kept && !opts.isHcr && !opts.viaChunks) noteProgramEdgeReads(writeTables, lowered);
 		const modules: RaiserModuleInput[] = [];

@@ -12,6 +12,7 @@ enum Color832 { Red, Green, Blue }
 enum Status832 { Active = 5, Inactive = 2 }
 interface Paint832 { name: string; n: int32; c: Color832; s: Status832; cs: Color832[]; }
 interface Palette832 { name: string; cs: Color832[]; }
+interface Marks832 { flags: BitSet<Color832>; many: BitSet<Color832>[]; }
 
 let failures: int32 = 0;
 
@@ -52,6 +53,12 @@ function cborSide(): void {
 	const q: Paint832 = cborValueToStruct(rp.ok ? rp.value : cborInt(0), null as Paint832 | null);
 	check("cbor struct round trip", q.name == "x" && q.n == 3 && q.c == Color832.Blue && q.s == Status832.Inactive
 		&& q.cs.length == 2 && q.cs[0] == Color832.Green);
+	const m: Marks832 = { flags: Color832.Blue | Color832.Red, many: [Color832.Green | Color832.Red, 0 as BitSet<Color832>] };
+	const rm = decode(cborEncode(m));
+	check("cbor set by member names", rm.ok && rm.value.getDynamicField("flags").length() == 2
+		&& rm.value.getDynamicField("flags").at(0).asString() == "Red" && rm.value.getDynamicField("flags").at(1).asString() == "Blue");
+	const mb: Marks832 = cborValueToStruct(rm.ok ? rm.value : cborInt(0), null as Marks832 | null);
+	check("cbor set round trip", mb.flags == m.flags && mb.many.length == 2 && mb.many[0] == m.many[0] && mb.many[1].isEmpty());
 }
 
 jsonSide();

@@ -180,3 +180,19 @@ test "a counting loop keeps the checks its counter or its bound does not prove" 
 	const down = counting("for (let i: int64 = 0; i < width; i--) { sum = sum ^ (width - i); }");
 	assert down != "" && count(down, "msSubI64(") == 1, down;
 }
+
+test "a descending counter held at or above zero proves its own step, and a counter its condition or body leaves open keeps the check" {
+	const proven = emitted(`
+function down64(width: int64): int64 { let sum: int64 = 0; for (let i: int64 = width; i >= 0; i -= 1) { sum = sum ^ i; } return sum; }
+function down32(width: int32): int32 { let sum: int32 = 0; for (let i: int32 = width; i > 0; i--) { sum = sum ^ i; } return sum; }
+function main(): void { console.log(down64(5), down32(5)); }`);
+	assert proven != "" && !proven.contains("msSubAssign(") && !proven.contains("msSubI64(") && !proven.contains("msSubI32("), proven;
+	for (const body of [
+		"for (let i: int64 = width; i != 0; i -= 1) { sum = sum ^ i; }",
+		"for (let i: int64 = width; i >= 0; i -= 1) { sum = sum ^ i; i = i - 3; }",
+		"for (let i: int64 = width; i >= -width; i -= 1) { sum = sum ^ i; }",
+	]) {
+		const c = counting(body);
+		assert c != "" && c.contains("msSubAssign("), body;
+	}
+}

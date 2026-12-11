@@ -24,6 +24,8 @@ export class DispatchRegistry {
 	version: int32;
 	readSink: DispatchReadSink | null;
 	seeded: HashSet<DispatchRecords>;
+	boundModules: HashSet<string>;
+	unloadedModules: HashSet<string>;
 }
 
 export function createDispatchRegistry(): DispatchRegistry {
@@ -35,6 +37,8 @@ export function createDispatchRegistry(): DispatchRegistry {
 		version: 0,
 		readSink: null,
 		seeded: new HashSet<DispatchRecords>(),
+		boundModules: new HashSet<string>(),
+		unloadedModules: new HashSet<string>(),
 	};
 }
 
@@ -63,5 +67,7 @@ export function copyDispatchRegistry(source: DispatchRegistry): DispatchRegistry
 	});
 	copy.version = source.version;
 	for (const seed of source.seeded) copy.seeded.add(seed);
+	for (const path of source.boundModules) copy.boundModules.add(path);
+	for (const path of source.unloadedModules) copy.unloadedModules.add(path);
 	return copy;
 }

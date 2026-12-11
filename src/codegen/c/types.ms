@@ -416,6 +416,14 @@ export function opsFrom(mark: int32): KeyedOp[] {
 	return taken;
 }
 
+export function opsReplayable(ops: KeyedOp[]): boolean {
+	for (const op of ops) {
+		const held = _opWriting.syms.get(op.key);
+		if (held != null && held != op.sym) return false;
+	}
+	return true;
+}
+
 export function replayOps(ops: KeyedOp[]): void {
 	for (const op of ops) recordOp(op.key, op.sym, op.canon);
 }

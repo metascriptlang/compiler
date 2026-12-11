@@ -667,3 +667,121 @@ test "an app edit that starts and stops using library generics builds in a kept 
 	const slots = rebuiltSteps(viewFiles(), "app/main.ms", [[["app/view.ms", THROWING_VIEW]], [["app/view.ms", PRESSING_VIEW]]]);
 	assert !slots.includes("differs"), slots;
 }
+
+const SESSION_LIB = `export abstract class Session {
+	abstract open(): int32;
+}
+
+export class Plain extends Session {
+	open(): int32 {
+		return 1;
+	}
+}
+`;
+
+const SESSION_CALLER = `import { Session } from "./session";
+
+export function play(s: Session): int32 {
+	return s.open();
+}
+`;
+
+const SEEDED = `import { Session } from "./session";
+
+export class Seeded extends Session {
+	turns: int32 = 3;
+
+	open(): int32 {
+		return this.turns;
+	}
+}
+`;
+
+const SEEDED_VIEW = `import { play } from "./duel";
+import { Seeded } from "./fixtures";
+
+export function shown(): int32 {
+	return play(new Seeded());
+}
+`;
+
+const PLAIN_SHOWN = `export function shown(): int32 {
+	return 0;
+}
+`;
+
+function sessionFiles(view: string): string[][] {
+	return [
+		["main.ms", "import { Plain } from \"./session\";\nimport { play } from \"./duel\";\nimport { shown } from \"./view\";\n\nconsole.log(play(new Plain()) + shown());\n"],
+		["pages.ms", "import { play } from \"./duel\";\nimport { Seeded } from \"./fixtures\";\n\nconsole.log(play(new Seeded()));\n"],
+		["session.ms", SESSION_LIB], ["duel.ms", SESSION_CALLER], ["fixtures.ms", SEEDED], ["view.ms", view],
+	];
+}
+
+// Builds each step's entry in one kept session and links it; then each step's state again from a fresh compile.
+function keptLinks(steps: string[][][], entries: string[]): string {
+	const dir = freshDir("kept-links");
+	try {
+		const session = createBuildSession(true);
+		const out: string[] = [];
+		const kept: Encoded[] = [];
+		for (let i = 0; i < steps.length; i += 1) {
+			if (steps[i].length > 0) writeProject(dir, steps[i]);
+			try {
+				const built = compileRaiserChunks(`${dir}/${entries[i]}`, newCliOptions(), session);
+				kept.push(encoded(built));
+				out.push(printed(linkRaiserChunks(built).module).trim());
+			} catch (e) {
+				kept.push({ ids: [], bytes: [] });
+				out.push((e as Error).message.replaceAll(dir, ""));
+			}
+		}
+		for (let i = 0; i < steps.length; i += 1) {
+			if (steps[i].length > 0) writeProject(dir, steps[i]);
+			const drift = changed(chunksOf(`${dir}/${entries[i]}`), kept[i]);
+			if (drift != "") out[i] = `${out[i]} differs from a fresh compile: ${drift.replaceAll(dir, "")}`;
+		}
+		return out.join(" | ");
+	} finally {
+		removeAll(dir);
+	}
+}
+
+test "an override that leaves the program, by an edit or by another entry built in the same session, leaves a kept caller's dispatch" {
+	const entries = keptLinks([sessionFiles(PLAIN_SHOWN), [], []], ["pages.ms", "main.ms", "pages.ms"]);
+	assert entries == "3 | 1 | 3", entries;
+	const edit = keptLinks([sessionFiles(SEEDED_VIEW), [["view.ms", PLAIN_SHOWN]], [["view.ms", SEEDED_VIEW]]], ["main.ms", "main.ms", "main.ms"]);
+	assert edit == "4 | 1 | 4", edit;
+}
+
+const BOX = `export class Box<T> {
+	v: T;
+
+	constructor(v: T) {
+		this.v = v;
+	}
+}
+`;
+
+function heldBoxes(name: string): string {
+	return `import { Box } from "./box";
+
+export function ${name}(): int32 {
+	let xs: Box<string>[] = [];
+	const add = (): void => {
+		xs = [...xs, new Box<string>("${name}")];
+	};
+	add();
+	return xs.length;
+}
+`;
+}
+
+test "an edit that makes an earlier module lift an operation a later held module lifted builds as a fresh compile does" {
+	const files = [
+		["main.ms", "import { d } from \"./d\";\nimport { c } from \"./c\";\n\nconsole.log(d() + c());\n"],
+		["d.ms", "export function d(): int32 {\n\treturn 0;\n}\n"], ["c.ms", heldBoxes("c")], ["box.ms", BOX],
+	];
+	const steps = keptLinks([files, [["d.ms", heldBoxes("d")]], [["d.ms", files[1][1]]]], ["main.ms", "main.ms", "main.ms"]);
+	assert steps == "1 | 2 | 1", steps;
+}

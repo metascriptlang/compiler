@@ -1494,7 +1494,7 @@ export function checkNewExpr(ctx: CheckerContext, node: Node, expected: Type | n
 		: pickedBody < 0 ? ctorRoutineFor(ctx, ctorOwner)
 		: generic.instance == null ? bodies[pickedBody]
 		: instanceCtorBody(ctx, classSym!, generic.instance, bodies[pickedBody], instanceTypeArgs(innerType), node.location);
-	const ctorRoutine = pickedSig != null && ownRoutine == signatureImpl && generic.instance == null ? signatureCtorRoutine(ctx, classSym!, signatureImpl!, pickedSig) : ownRoutine;
+	const ctorRoutine = pickedSig != null && ownRoutine == signatureImpl && generic.instance == null ? signatureCtorRoutine(ctx, constructorDeclaringClass(classSym!) ?? classSym!, pickedSig) : ownRoutine;
 	const typedBy = pickedSig != null ? pickedSig : ctorRoutine;
 	const declaring = hasCtor && ctorOwner != null ? constructorDeclaringClass(ctorOwner) : null;
 	if (hasCtor && ctorOwner != null) refuseHiddenConstructor(ctx, declaring != null ? declaring : ctorOwner, node.location.line, node.location.column);
@@ -2661,7 +2661,7 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 			return voidType();
 		}
 		if (pickedSig != null && parentCtor == signatureImpl && parentInst == null) {
-			const variant = signatureCtorRoutine(ctx, parentSym, signatureImpl!, pickedSig);
+			const variant = signatureCtorRoutine(ctx, signatureOwner, pickedSig);
 			if (variant != parentCtor && argumentsFit(ctx, d.arguments, ctorFormalTypes(variant))) d.callee.resolvedSym = variant;
 		}
 		let ctorParamTypes = ctorFormalTypes(d.callee.resolvedSym);
