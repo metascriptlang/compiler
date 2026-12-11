@@ -1,27 +1,27 @@
 // A module that build.ms imports and whose fold reads the command line (option, systemIntegrationOption) is never stored
 // across processes, whatever the order the modules are checked in; a plain fold module checked after it still is.
-// Run: msc run --target=raiser src/test/cache/buildHostSegments.ms <msc>
-import { argv, cwd, env, execFileCapture, exit } from "std/process";
+// Run by the cache lane (run.ms); MSCACHE_ONLY=build-script host calls selects it alone.
+import { env, execFileCapture } from "std/process";
 import { ensureDir, readDir, readFile, modifiedTime, removeAll, writeFile } from "std/fs";
 
-function absolute(path: string): string {
-	return path.startsWith("/") || (path.length > 1 && path.charAt(1) == ":") ? path : `${cwd()}/${path}`;
+export interface BuildHostCase {
+	name: string;
+	expected: string;
+	actual: string;
 }
 
-const params = argv.slice(1).filter((a: string): boolean => !a.startsWith("--"));
-const compiler = absolute(params.length > 0 ? params[0] : "msc");
-const base = `${cwd()}/out/buildHostSegments`;
-const global = `${base}/global`;
-const project = `${base}/project`;
-let failures = 0;
+let compiler = "";
+let base = "";
+let global = "";
+let project = "";
+let results: BuildHostCase[] = [];
 
 function put(path: string, content: string): void {
 	if (!writeFile(path, content).ok) throw new Error(`internal: buildHostSegments cannot write ${path}`);
 }
 
 function check(what: string, expected: string, actual: string): void {
-	console.log(`${expected == actual ? "ok  " : "FAIL"} ${what}${expected == actual ? "" : `: expected '${expected}', got '${actual}'`}`);
-	if (expected != actual) failures += 1;
+	results.push({ name: `build-script host calls: ${what}`, expected, actual });
 }
 
 function build(step: string, flags: string[]): string {
@@ -49,30 +49,46 @@ function segmentFor(module: string): string {
 	return found;
 }
 
-removeAll(base);
-ensureDir(project);
-put(`${project}/h0.ms`, 'export const first: string = @comptime { return "first".toUpperCase(); };\n');
-put(`${project}/hp.ms`, 'export const plain: string = @comptime { return "plain".toUpperCase(); };\n');
-put(`${project}/ho.ms`, 'import { option } from "std/build";\nexport const o: string = @comptime { return option("x", "d", "none"); };\n');
-put(`${project}/hs.ms`, 'import { systemIntegrationOption } from "std/build";\nexport const s: string = @comptime { return systemIntegrationOption("zlib") ? "y" : "n"; };\n');
-put(`${project}/build.ms`, [
-	'import { step } from "std/build";',
-	'import { first } from "./h0";',
-	'import { plain } from "./hp";',
-	'import { o } from "./ho";',
-	'import { s } from "./hs";',
-	"console.log(`p=${first}${plain} opt=${o} sys=${s}`);",
-	'export const t = step({ description: "t" });',
-	"",
-].join("\n"));
+export function runBuildHostSegments(compilerPath: string, root: string): BuildHostCase[] {
+	compiler = compilerPath;
+	base = `${root}/buildHostSegments`;
+	global = `${base}/global`;
+	project = `${base}/project`;
+	results = [];
+	const names = ["NO_COLOR", "MSC_SEGMENTS", "MSC_GLOBAL_CACHE_DIR", "MSC_CACHE_DIR"];
+	const saved = names.map((name: string): string => env.get(name));
+	try {
+		removeAll(base);
+		ensureDir(project);
+		put(`${project}/h0.ms`, 'export const first: string = @comptime { return "first".toUpperCase(); };\n');
+		put(`${project}/hp.ms`, 'export const plain: string = @comptime { return "plain".toUpperCase(); };\n');
+		put(`${project}/ho.ms`, 'import { option } from "std/build";\nexport const o: string = @comptime { return option("x", "d", "none"); };\n');
+		put(`${project}/hs.ms`, 'import { systemIntegrationOption } from "std/build";\nexport const s: string = @comptime { return systemIntegrationOption("zlib") ? "y" : "n"; };\n');
+		put(`${project}/build.ms`, [
+			'import { step } from "std/build";',
+			'import { first } from "./h0";',
+			'import { plain } from "./hp";',
+			'import { o } from "./ho";',
+			'import { s } from "./hs";',
+			"console.log(`p=${first}${plain} opt=${o} sys=${s}`);",
+			'export const t = step({ description: "t" });',
+			"",
+		].join("\n"));
 
-check("seed", "p=FIRSTPLAIN opt=1 sys=n", build("1", ["-Dx=1"]));
-const plainSegment = segmentFor("hp.ms");
-check("the plain fold module is stored", "true", `${plainSegment != ""}`);
-const plainStamp = plainSegment == "" ? 0 : modifiedTime(plainSegment);
-check("the option fold module is not stored", "", segmentFor("ho.ms"));
-check("the system integration fold module is not stored", "", segmentFor("hs.ms"));
-check("option changed", "p=FIRSTPLAIN opt=2 sys=n", build("2", ["-Dx=2"]));
-check("system integration changed", "p=FIRSTPLAIN opt=2 sys=y", build("3", ["-Dx=2", "-fsys=zlib"]));
-check("the plain fold module was restored, not written again", `${plainStamp}`, `${plainSegment == "" ? 0 : modifiedTime(plainSegment)}`);
-if (failures > 0) exit(1);
+		check("seed", "p=FIRSTPLAIN opt=1 sys=n", build("1", ["-Dx=1"]));
+		const plainSegment = segmentFor("hp.ms");
+		check("the plain fold module is stored", "true", `${plainSegment != ""}`);
+		const plainStamp = plainSegment == "" ? 0 : modifiedTime(plainSegment);
+		check("the option fold module is not stored", "", segmentFor("ho.ms"));
+		check("the system integration fold module is not stored", "", segmentFor("hs.ms"));
+		check("option changed", "p=FIRSTPLAIN opt=2 sys=n", build("2", ["-Dx=2"]));
+		check("system integration changed", "p=FIRSTPLAIN opt=2 sys=y", build("3", ["-Dx=2", "-fsys=zlib"]));
+		check("the plain fold module was restored, not written again", `${plainStamp}`, `${plainSegment == "" ? 0 : modifiedTime(plainSegment)}`);
+	} finally {
+		for (let i = 0; i < names.length; i += 1) {
+			if (saved[i] == "") env.delete(names[i]);
+			else env.set(names[i], saved[i]);
+		}
+	}
+	return results;
+}
