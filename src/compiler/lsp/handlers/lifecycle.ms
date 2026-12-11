@@ -215,7 +215,7 @@ export function handleDidClose(params: string, db: TransAmDb): string {
 	forgetPrebuiltCompletion(uri);
 	forgetPublishedDiagnostics(path);
 	forgetChangedFile(path);
-	refreshFromDisk(db, path);
+	if (refreshFromDiskFindsItGone(db, path)) reresolveOpenDocuments(db);
 	const diagParams = "{\"uri\":" + lspJsonString(uri) + ",\"diagnostics\":[]}";
 	return lspNotification("textDocument/publishDiagnostics", diagParams);
 }
@@ -223,19 +223,19 @@ export function handleDidClose(params: string, db: TransAmDb): string {
 const FILE_CREATED: number = 1;
 
 export function handleDidChangeWatchedFiles(params: string, db: TransAmDb): string {
-	let created = false;
+	let presenceChanged = false;
 	for (const change of lspGetArrayItems(lspGetObjectField(params, "changes"))) {
 		const path = knownPathFor(db, lspUriToPath(lspGetField(change, "uri")));
 		if (path == "" || isDocumentOpen(path)) continue;
 		if (getFileId(db.fileInput, path) >= 0) {
-			refreshFromDisk(db, path);
+			if (refreshFromDiskFindsItGone(db, path)) presenceChanged = true;
 		} else if (lspGetNumberField(change, "type") == FILE_CREATED) {
-			created = true;
+			presenceChanged = true;
 			const probed = normalize(path);
 			if (isProbedAbsent(db.fileInput, probed)) lspEnsureFileLoaded(db, probed);
 		}
 	}
-	if (created) {
+	if (presenceChanged) {
 		reresolveOpenDocuments(db);
 	}
 	return "";
@@ -247,10 +247,14 @@ function knownPathFor(db: TransAmDb, path: string): string {
 	return getFileId(db.fileInput, normalized) >= 0 ? normalized : path;
 }
 
-function refreshFromDisk(db: TransAmDb, path: string): void {
-	if (!lspReloadFromDisk(db, path)) return;
-	recordImportsForFile(db, path, dbParse(db, path));
-	markDependentsStale(path);
+function refreshFromDiskFindsItGone(db: TransAmDb, path: string): boolean {
+	if (!lspReloadFromDisk(db, path)) return false;
+	const lostItsFile = getFileId(db.fileInput, path) < 0;
+	if (!lostItsFile) {
+		recordImportsForFile(db, path, dbParse(db, path));
+		markDependentsStale(path);
+	}
+	return lostItsFile;
 }
 
 function reresolveOpenDocuments(db: TransAmDb): void {

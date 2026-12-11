@@ -309,6 +309,17 @@ export function dbSetFileText(db: TransAmDb, filePath: string, rawSource: string
 	return true;
 }
 
+export function dbSetFileAbsent(db: TransAmDb, filePath: string): boolean {
+	const fileId = getFileId(db.fileInput, filePath);
+	if (fileId < 0) return false;
+	dbRetireExports(db, fileId);
+	const revision = nextRevision(db.revision);
+	setFileAbsent(db.fileInput, filePath, revision);
+	db.revision.value = revision;
+	noteWritten(db.exportStore, fileId);
+	return true;
+}
+
 export function dbForgetAllTypeChecks(db: TransAmDb): void {
 	for (let index = 0; index < getFileCount(db.fileInput); index = index + 1) {
 		const path = getFilePathByIndex(db.fileInput, index);
