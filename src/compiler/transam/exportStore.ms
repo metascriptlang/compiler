@@ -3,6 +3,7 @@ import { ExportedSymInfo } from "../../checker/context";
 export class TaExportStore {
 	previous: HashMap<string, ExportedSymInfo[]>;
 	implTexts: HashMap<int32, string>;
+	implSources: HashMap<int32, string>;
 	implSeen: HashMap<int32, int32>;
 	implChangedAt: HashMap<int32, int32>;
 	collectedAt: HashMap<int32, int32>;
@@ -31,6 +32,7 @@ export function createExportStore(): TaExportStore {
 	return {
 		previous: new HashMap<string, ExportedSymInfo[]>(),
 		implTexts: new HashMap<int32, string>(),
+		implSources: new HashMap<int32, string>(),
 		implSeen: new HashMap<int32, int32>(),
 		implChangedAt: new HashMap<int32, int32>(),
 		collectedAt: new HashMap<int32, int32>(),
@@ -211,6 +213,7 @@ export function recordImpl(
 	const before = store.implTexts.get(fileId);
 	const was = store.implChangedAt.get(fileId);
 	store.implSeen.set(fileId, fileChangedAt);
+	store.implSources.delete(fileId);
 	if (text == null) {
 		store.implTexts.delete(fileId);
 		store.implChangedAt.set(fileId, revision);
@@ -221,6 +224,41 @@ export function recordImpl(
 		before != null && was != null && before == text ? was : fileChangedAt;
 	store.implChangedAt.set(fileId, at);
 	return at;
+}
+
+// A module's first stamp is its file's revision whatever its tree, so it keeps the source it stands for and leaves the
+// digest to the first ask that finds the file changed.
+export function recordImplSource(
+	store: TaExportStore,
+	fileId: int32,
+	fileChangedAt: int32,
+	source: string,
+): int32 {
+	store.implSeen.set(fileId, fileChangedAt);
+	store.implChangedAt.set(fileId, fileChangedAt);
+	store.implSources.set(fileId, source);
+	return fileChangedAt;
+}
+
+export function hasImplStamp(store: TaExportStore, fileId: int32): boolean {
+	return store.implSeen.has(fileId);
+}
+
+export function undigestedImplSource(
+	store: TaExportStore,
+	fileId: int32,
+): string | null {
+	return store.implSources.get(fileId) ?? null;
+}
+
+export function settleImplText(
+	store: TaExportStore,
+	fileId: int32,
+	text: string | null,
+): void {
+	store.implSources.delete(fileId);
+	if (text != null) store.implTexts.set(fileId, text);
+	else store.implTexts.delete(fileId);
 }
 
 export function closureSurfaceOf(

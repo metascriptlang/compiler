@@ -24,7 +24,7 @@ import {
 } from "./revision";
 import { taHashString } from "./hash";
 import { ifaceDigest, implDigest, surfaceDigest } from "./digest";
-import { TaExportStore, TaClosureSurface, createExportStore, keepPreviousExports, previousExports, forgetPreviousExports, forgetCollected, forgetAllCollected, markCollected, holdsPlaceholders, placeholderHolders, forgetPlaceholders, collectedAtOf, collectedSeqOf, knownImplChangedAt, recordImpl, closureSurfaceOf, setClosureSurface, noteWritten, noteEntryChanged, recordSurfaceMoved, surfaceStampOf, writtenSinceCollected, addConsumed, consumedOf, consumedFloorOf, clearConsumed } from "./exportStore";
+import { TaExportStore, TaClosureSurface, createExportStore, keepPreviousExports, previousExports, forgetPreviousExports, forgetCollected, forgetAllCollected, markCollected, holdsPlaceholders, placeholderHolders, forgetPlaceholders, collectedAtOf, collectedSeqOf, knownImplChangedAt, recordImpl, recordImplSource, hasImplStamp, undigestedImplSource, settleImplText, closureSurfaceOf, setClosureSurface, noteWritten, noteEntryChanged, recordSurfaceMoved, surfaceStampOf, writtenSinceCollected, addConsumed, consumedOf, consumedFloorOf, clearConsumed } from "./exportStore";
 import { installBodyReadSink, installConsumedSink, enterOwner, leaveOwner } from "../../checker/bodyReads";
 import {
 	TaCacheEntry, createCacheEntry,
@@ -640,8 +640,10 @@ function dbParsed(db: TransAmDb, filePath: string): ParsedModule | null {
 }
 
 function adoptLoaderParse(db: TransAmDb, filePath: string, source: string): ParsedModule | null {
-	const loaded = takeGraphParse(db, filePath, source);
-	if (loaded != null) return loaded;
+	return takeGraphParse(db, filePath, source) ?? parseSource(db, filePath, source);
+}
+
+function parseSource(db: TransAmDb, filePath: string, source: string): ParsedModule | null {
 	// Use lenient parse: LSP needs partial ASTs from incomplete code (e.g. "config.")
 	const graphLoaded = db.graph != null && findModule(db.graph, filePath) != null;
 	const parseResult = graphLoaded ? parseAsBuildOf(backendName(db.resolverConfig.backend), () => parseModuleSourceLenient(source)) : parseModuleSourceLenient(source);
@@ -682,7 +684,7 @@ const WALK_TAKER = "dbEnsureExportsRegistered";
 // collected again on each such edit, so it collects a clone: a parse costs about three clones.
 function treeForCollection(db: TransAmDb, filePath: string, fileId: int32, parsed: ParsedModule): Node {
 	if (db.handedToCheck == null && db.graph == null && !db.editorFiles.has(filePath) && collectedAtOf(db.exportStore, fileId) == null && !dependsOnEditorFile(db, fileId)) {
-		implStamp(db, fileId);
+		implStamp(db, fileId, null);
 		parsed.consumedBy = WALK_TAKER;
 		return parsed.program;
 	}
@@ -1127,7 +1129,7 @@ function consumedChangedAt(db: TransAmDb, fileId: int32): int32 {
 		const id = pending.pop()!;
 		if (seen.has(id)) continue;
 		seen.add(id);
-		const impl = implStamp(db, id);
+		const impl = implStamp(db, id, null);
 		const floor = consumedFloorOf(store, id);
 		const at = impl > floor ? impl : floor;
 		if (at > latest) latest = at;
@@ -1140,14 +1142,28 @@ function consumedChangedAt(db: TransAmDb, fileId: int32): int32 {
 }
 
 // The revision a module's tree, without comments and positions, last changed at; what a bind or an inference that
-// reads another module's body can see.
-function implStamp(db: TransAmDb, fileId: int32): int32 {
+// reads another module's body can see. A first stamp is the file's revision whatever its tree, so it digests nothing
+// and keeps the source it stands for, digested when an ask first finds the file changed; a check hands the digest of
+// the tree it checked (`checked`).
+function implStamp(db: TransAmDb, fileId: int32, checked: string | null): int32 {
+	const store = db.exportStore;
 	const fileAt = getFileChangedAt(db.fileInput, fileId) ?? ABSENT_ENTRY;
-	const known = knownImplChangedAt(db.exportStore, fileId, fileAt);
-	if (known != null) return known;
+	const known = knownImplChangedAt(store, fileId, fileAt);
+	if (known != null) {
+		if (checked != null && undigestedImplSource(store, fileId) != null) settleImplText(store, fileId, checked);
+		return known;
+	}
 	const path = getFilePath(db.fileInput, fileId);
-	const parsed = path != "" ? untakenParse(db, path) : null;
-	return recordImpl(db.exportStore, fileId, fileAt, parsed != null ? implDigest(parsed.program) : null, db.revision.value);
+	if (path != "" && checked == null && !hasImplStamp(store, fileId) && dbParsed(db, path) != null) {
+		return recordImplSource(store, fileId, fileAt, db.preprocessCache.get(fileId) ?? getFileText(db.fileInput, fileId));
+	}
+	const before = undigestedImplSource(store, fileId);
+	if (before != null) {
+		const parsedBefore = parseSource(db, path, before);
+		settleImplText(store, fileId, parsedBefore != null ? implDigest(parsedBefore.program) : null);
+	}
+	const parsed = checked == null && path != "" ? untakenParse(db, path) : null;
+	return recordImpl(store, fileId, fileAt, checked ?? (parsed != null ? implDigest(parsed.program) : null), db.revision.value);
 }
 
 function markExportsCollected(db: TransAmDb, path: string, fileId: int32, withPlaceholders: boolean): void {
@@ -1416,7 +1432,7 @@ function bindInputs(db: TransAmDb, filePath: string): int32[] {
 			inputs.push(getFileChangedAt(db.fileInput, fileId) ?? ABSENT_ENTRY);
 			inputs.push(changedAtOf(db, TaQueryKind.Parse, fileId));
 		} else {
-			inputs.push(implStamp(db, fileId));
+			inputs.push(implStamp(db, fileId, null));
 		}
 		inputs.push(changedAtOf(db, TaQueryKind.TypeCheck, fileId));
 		for (const depId of getDirectImports(db.moduleDeps, fileId)) pending.push(depId);
@@ -1669,7 +1685,7 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 		const checkChangedAt = outputChangedAt(db.outputs, db.cache, key, iface, [], db.revision.value);
 		executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, checkChangedAt, true);
 		if (kept) storeImpl(db, fileId, implText);
-		implStamp(db, fileId);
+		implStamp(db, fileId, kept ? implText : null);
 		db.checkInProgress.delete(filePath);
 		return checkerCtx;
 	} catch (e) {
