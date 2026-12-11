@@ -17,6 +17,7 @@ class DigestState {
 	instances: HashMap<string, int32>;
 	expanded: HashSet<Symbol>;
 	foreignByKey: boolean;
+	active: HashMap<Type, int32>;
 }
 
 function shapeOf(kind: TypeKind): TypeShape {
@@ -60,24 +61,28 @@ function putNodes(out: TaText, nodes: Node[] | null): TaText {
 	return out;
 }
 
-// A wrapper or literal type is one object only while this process's sharing tables hold it: a unit that
-// restores types leaves those tables empty, so equal copies are separate objects there. They are written
-// whole each time, because a back-reference to an object makes the text depend on how the type was obtained.
-// None can close a cycle alone: a cycle passes through a declared type, which keeps its back-reference.
-// A generic instance without a declaring symbol is one object only while the instance cache holds it, so it
-// is told apart by its canonical key; the copy takes no number of its own, or the numbers would shift.
+// A type with no declaring symbol is one object only while this process's sharing tables hold it: a unit or a
+// segment that restores types leaves those tables empty, so equal copies are separate objects there. It is
+// written whole each time, because a back-reference to an object makes the text depend on how the type was obtained.
+// A type met again while it is being written is a cycle, told apart by its depth in the walk, not by the object.
+// A generic instance without a declaring symbol is told apart by its canonical key; the copy takes no number of
+// its own, or the numbers would shift. A generic parameter is one declared object and keeps its back-reference.
 function isKnownByValue(t: Type): boolean {
-	if (t.sym != null) return false;
-	return match (t.kind) {
-		TypeKind.Array | TypeKind.Span | TypeKind.Ref | TypeKind.Ptr | TypeKind.Cursor | TypeKind.Borrow | TypeKind.Var | TypeKind.Sink
-			| TypeKind.StringLiteral | TypeKind.NumberLiteral | TypeKind.BooleanLiteral | TypeKind.EnumLiteral => true,
-		_ => false,
-	};
+	return t.sym == null && shapeOf(t.kind) == TypeShape.Plain;
 }
 
 function putType(st: DigestState, out: TaText, t: Type | null): TaText {
 	if (t == null) return hNull(out);
-	const byValue = isKnownByValue(t);
+	if (!isKnownByValue(t)) return putTypeBody(st, out, t, false);
+	const depth = st.active.get(t);
+	if (depth != null) return putString(out, `@^${depth}`);
+	st.active.set(t, st.active.size);
+	const written = putTypeBody(st, out, t, true);
+	st.active.delete(t);
+	return written;
+}
+
+function putTypeBody(st: DigestState, out: TaText, t: Type, byValue: boolean): TaText {
 	const seen = byValue ? null : st.ids.get(t);
 	if (seen != null) return putString(out, `@${seen}`);
 	const shape = shapeOf(t.kind);
@@ -210,7 +215,7 @@ function putExport(st: DigestState, out: TaText, ctx: CheckerContext, sym: Symbo
 }
 
 export function ifaceDigest(ctx: CheckerContext): string {
-	const st: DigestState = { modulePath: ctx.modulePath, ids: new HashMap<Type, int32>(), instances: new HashMap<string, int32>(), expanded: new HashSet<Symbol>(), foreignByKey: false };
+	const st: DigestState = { modulePath: ctx.modulePath, ids: new HashMap<Type, int32>(), instances: new HashMap<string, int32>(), expanded: new HashSet<Symbol>(), foreignByKey: false, active: new HashMap<Type, int32>() };
 	let out = putInt(createText(), ctx.interf.length);
 	for (const sym of ctx.interf) out = putExport(st, out, ctx, sym);
 	out = putString(out, ctx.includeDirectives);
@@ -231,6 +236,7 @@ export function dispatchDigest(entries: DispMethodEntry[]): string {
 			instances: new HashMap<string, int32>(),
 			expanded: new HashSet<Symbol>(),
 			foreignByKey: false,
+			active: new HashMap<Type, int32>(),
 		};
 		out = putString(out, symbolKey(entry.classSym));
 		out = putString(out, entry.methodName);
@@ -245,7 +251,7 @@ export function dispatchDigest(entries: DispMethodEntry[]): string {
 // Write a foreign type by its key only: its module's own surface stamp is in every importer's closure, and its full
 // declaration would carry the types a check filled on it.
 export function surfaceDigest(modulePath: string, exports: ExportedSymInfo[]): string {
-	const st: DigestState = { modulePath, ids: new HashMap<Type, int32>(), instances: new HashMap<string, int32>(), expanded: new HashSet<Symbol>(), foreignByKey: true };
+	const st: DigestState = { modulePath, ids: new HashMap<Type, int32>(), instances: new HashMap<string, int32>(), expanded: new HashSet<Symbol>(), foreignByKey: true, active: new HashMap<Type, int32>() };
 	let out = putInt(createText(), exports.length);
 	for (const info of exports) {
 		out = putString(out, info.name);
@@ -531,5 +537,31 @@ test "a generic instance written twice reads the same as one object used twice" 
 	ctx.interf[1].symbolType = ctx.interf[0].symbolType;
 	const shared = ifaceDigest(ctx);
 	ctx.interf[1].symbolType = copyTypeShallow(ctx.interf[0].symbolType);
+	assert ifaceDigest(ctx) == shared;
+}
+
+test "a union written twice reads the same as one object used twice" {
+	const db = createTransAmDb();
+	dbSetFileText(db, DEP, "export let a: string | number = 1;\nexport let b: string | number = 2;");
+	const ctx = dbTypeCheck(db, DEP)!;
+	ctx.interf[1].symbolType = ctx.interf[0].symbolType;
+	const shared = ifaceDigest(ctx);
+	assert ctx.interf[0].symbolType.kind == TypeKind.Union;
+	ctx.interf[1].symbolType = copyTypeShallow(ctx.interf[0].symbolType);
+	assert ifaceDigest(ctx) == shared;
+}
+
+test "a union that holds itself reads the same as a copy that holds itself" {
+	const db = createTransAmDb();
+	dbSetFileText(db, DEP, "export let a: string | number = 1;\nexport let b: string | number = 2;");
+	const ctx = dbTypeCheck(db, DEP)!;
+	const one = copyTypeShallow(ctx.interf[0].symbolType);
+	one.typeChildren = [one.typeChildren[0], one];
+	ctx.interf[0].symbolType = one;
+	ctx.interf[1].symbolType = one;
+	const shared = ifaceDigest(ctx);
+	const other = copyTypeShallow(ctx.interf[0].symbolType);
+	other.typeChildren = [other.typeChildren[0], other];
+	ctx.interf[1].symbolType = other;
 	assert ifaceDigest(ctx) == shared;
 }
