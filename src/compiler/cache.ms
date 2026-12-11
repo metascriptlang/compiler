@@ -2747,9 +2747,8 @@ export function cacheDir(): string {
 // fingerprint behind, otherwise the next run sees a false cache hit and
 // tries to link an empty/partial .o. Symptom was a cryptic
 // "failed to parse TBD file: NotLibStub" link error masking the real
-// compile error. Fix split writeCCodeCache → writeCSource (always) +
-// writeCompileFingerprint (only after cc returns 0) + invalidateCompileCache
-// (called on cc failure path).
+// compile error. So writeCSource writes the source always, writeCompileFingerprint
+// only after cc returns 0, and invalidateCompileCache runs on the cc failure path.
 
 function bug6_clearArtifacts(modPath: string, fp: string): void {
 	tryRemoveFile(stableCFileFp(modPath, fp));

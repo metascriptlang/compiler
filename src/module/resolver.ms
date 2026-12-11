@@ -10,7 +10,6 @@
 // Pure function — no filesystem access. The loader tries candidates in order.
 
 import { dirname, join, normalize, isAbsolute } from "std/fs/path";
-// (utils/string imports removed — using native .slice)
 
 // ===== Backend Enum =====
 
