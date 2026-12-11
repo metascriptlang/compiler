@@ -1281,9 +1281,9 @@ function overridesAmong(entries: DispMethodEntry[], classSym: Symbol, methodName
 export function dispatchFamilyMembers(registry: DispatchRegistry, classSym: Symbol, methodName: string): Symbol[] {
 	const members: Symbol[] = [];
 	for (const e of registry.byClass.get(classSym) ?? []) {
-		if (e.methodName == methodName) members.push(e.sym);
+		if (e.methodName == methodName && loadedEntry(registry, e)) members.push(e.sym);
 	}
-	for (const e of overridesAmong(registry.entries, classSym, methodName)) members.push(e.sym);
+	for (const e of overridesAmong(loadedEntries(registry), classSym, methodName)) members.push(e.sym);
 	return members;
 }
 
