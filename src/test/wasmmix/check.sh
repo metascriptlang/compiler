@@ -25,6 +25,11 @@ else
 	programs=$(find src/test/wasmmix/programs -mindepth 1 -maxdepth 1 -type d | wc -l)
 fi
 SHARDS=${WASMMIX_SHARDS:-8}
+read -ra MODES <<< "${WASMMIX_MODES:-${WASMMIX_MODE:-dev}}"
+[ ${#MODES[@]} -ge 1 ] || { echo "wasmmix setup: WASMMIX_MODES names no mode"; exit 2; }
+for mode in "${MODES[@]}"; do
+	case "$mode" in dev | release | danger) ;; *) echo "wasmmix setup: WASMMIX_MODES names '$mode'; a mode is dev, release or danger"; exit 2 ;; esac
+done
 [ "${WASMMIX_BROWSER:-}" != safari ] || SHARDS=1
 [ "$SHARDS" -le "$programs" ] || SHARDS=$programs
 [ "$SHARDS" -ge 1 ] || { echo "wasmmix setup: no program selected"; exit 2; }
@@ -45,29 +50,44 @@ units() {
 	return $red
 }
 
+shards() {
+	local mode=$1 i pids=()
+	for ((i = 0; i < SHARDS; i++)); do
+		(MSC="$MSC" WASMMIX_MODE="${mode#dev}" WASMMIX_SHARD="$i/$SHARDS" "$runner" >"$OUT/$mode.shard.$i.log" 2>&1
+			echo $? >"$OUT/$mode.shard.$i.rc") &
+		pids+=($!)
+	done
+	wait "${pids[@]}"
+}
+
 (units >"$OUT/units.log" 2>&1; echo $? >"$OUT/units.rc") &
-for ((i = 0; i < SHARDS; i++)); do
-	(MSC="$MSC" WASMMIX_SHARD="$i/$SHARDS" "$runner" >"$OUT/shard.$i.log" 2>&1; echo $? >"$OUT/shard.$i.rc") &
-done
-wait
+units_pid=$!
+# one mode after another, because msc run --release and --danger of one program share out/release/_run_<entry>_js
+for mode in "${MODES[@]}"; do shards "$mode"; done
+wait "$units_pid"
 
 red=0
 cat "$OUT/units.log"
 [ "$(cat "$OUT/units.rc")" = 0 ] || red=1
 pass=0 total=0 skipped=0
-for ((i = 0; i < SHARDS; i++)); do
-	log=$OUT/shard.$i.log
-	[ $i -eq 0 ] && grep -m1 '^wasmmix: compiler ' "$log"
-	grep -vE '^wasmmix: (compiler |[0-9]+/[0-9]+ pass)' "$log"
-	result=$(sed -nE 's/^wasmmix: ([0-9]+)\/([0-9]+) pass( \(([0-9]+) skipped by @modes\))?$/\1 \2 \4/p' "$log")
-	if [ -z "$result" ]; then
-		echo "wasmmix setup: shard $i/$SHARDS exit $(cat "$OUT/shard.$i.rc") with no result"
-		red=1
-		continue
-	fi
-	read -r p t s <<< "$result"
-	pass=$((pass + p)) total=$((total + t)) skipped=$((skipped + ${s:-0}))
-	[ "$(cat "$OUT/shard.$i.rc")" = 0 ] || red=1
+for mode in "${MODES[@]}"; do
+	mpass=0 mtotal=0 mskipped=0
+	for ((i = 0; i < SHARDS; i++)); do
+		log=$OUT/$mode.shard.$i.log
+		[ $i -eq 0 ] && grep -m1 '^wasmmix: compiler ' "$log"
+		grep -vE '^wasmmix: (compiler |[0-9]+/[0-9]+ pass)' "$log"
+		result=$(sed -nE 's/^wasmmix: ([0-9]+)\/([0-9]+) pass( \(([0-9]+) skipped by @modes\))?$/\1 \2 \4/p' "$log")
+		if [ -z "$result" ]; then
+			echo "wasmmix setup: $mode shard $i/$SHARDS exit $(cat "$OUT/$mode.shard.$i.rc") with no result"
+			red=1
+			continue
+		fi
+		read -r p t s <<< "$result"
+		mpass=$((mpass + p)) mtotal=$((mtotal + t)) mskipped=$((mskipped + ${s:-0}))
+		[ "$(cat "$OUT/$mode.shard.$i.rc")" = 0 ] || red=1
+	done
+	[ ${#MODES[@]} -eq 1 ] || echo "wasmmix $mode: $mpass/$mtotal pass$([ $mskipped -eq 0 ] || echo " ($mskipped skipped by @modes)")"
+	pass=$((pass + mpass)) total=$((total + mtotal)) skipped=$((skipped + mskipped))
 done
 [ $skipped -gt 0 ] && skips=" ($skipped skipped by @modes)" || skips=""
 echo "wasmmix: $pass/$total pass$skips"
