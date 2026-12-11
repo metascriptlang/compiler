@@ -351,12 +351,12 @@ function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Di
 	const reads: string[] = [];
 	try {
 		const built = readingInputs(reads, () => underGuestConfig(interp, () => compileRaiserChunks(entryPath, interp.opts, interp.session, true, loaded)));
-		const linked = linkRaiserChunks(built);
+		const linked = linkRaiserChunks(built, true);
 		for (const e of linked.diagnostics) {
 			diagnostics.push({ file: entryPath, line: e.line, column: e.column, message: e.message, severity: e.fatal ? ErrorSeverity.Error : ErrorSeverity.Warning });
 		}
 		if (linked.nativeDemands.length > 0) diagnostics.push(errorAt(entryPath, `the program builds its own C (${linked.nativeDemands[0].name}), which a saved program cannot carry`));
-		if (!diagnostics.some((d: Diagnostic): boolean => d.severity == ErrorSeverity.Error)) bytes = encodeRaiserArtifact(built.set, RAISER_RUNTIME_FINGERPRINT, definedValue(interp.opts.defines, "os"), defineIdentity(interp.opts.defines));
+		if (!diagnostics.some((d: Diagnostic): boolean => d.severity == ErrorSeverity.Error)) bytes = encodeRaiserArtifact(built.set, RAISER_RUNTIME_FINGERPRINT, definedValue(interp.opts.defines, "os"), defineIdentity(interp.opts.defines), interp.session.raiserBodies);
 	} catch (e) {
 		if (e.message != BUILD_STOPPED) {
 			diagnostics.push(errorAt(entryPath, `internal: ${e.message}`));

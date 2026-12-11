@@ -28,7 +28,8 @@ import { sameType } from "../checker/compat";
 import { hasSymbolKey, symbolKey, swapHeldSymbols } from "../checker/symbol";
 import { CheckerContext, CheckerError } from "../checker/context";
 import { RaiserChunk } from "../raiser/chunk";
-import { RaiserFunctionNote } from "../codegen/raiser/chunks";
+import { HeldBody } from "../raiser/artifact";
+import { RaiserFunctionNote, ChunkDeclRows } from "../codegen/raiser/chunks";
 import { CheckedDecl } from "../transform/context";
 import { PublishedOffers } from "../transform/lowering/iterInline";
 
@@ -118,6 +119,7 @@ export class RaiserUnitMemo {
 	dispatch: DispatchFamilyRead[] = [];
 	chunk: RaiserChunk | null = null;
 	notes: RaiserFunctionNote[] = [];
+	declRows: ChunkDeclRows | null = null;
 	constructor(ctx: CheckerContext, shape: string, unanalyzed: Node, analyzed: Node) {
 		this.ctx = ctx;
 		this.shape = shape;
@@ -152,6 +154,7 @@ export class BuildSession {
 	emitMemos: HashMap<string, EmitMemo>;
 	directiveMemos: HashMap<string, DirectiveHit[]>;
 	raiserUnits: HashMap<string, RaiserUnitMemo>;
+	raiserBodies: HashMap<RaiserChunk, HeldBody>;
 }
 
 export function createBuildSession(keep: boolean): BuildSession {
@@ -175,6 +178,7 @@ export function createBuildSession(keep: boolean): BuildSession {
 		emitMemos: new HashMap<string, EmitMemo>(),
 		directiveMemos: new HashMap<string, DirectiveHit[]>(),
 		raiserUnits: new HashMap<string, RaiserUnitMemo>(),
+		raiserBodies: new HashMap<RaiserChunk, HeldBody>(),
 	};
 }
 

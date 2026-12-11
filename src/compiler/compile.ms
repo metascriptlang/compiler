@@ -8623,7 +8623,7 @@ function raiserChunkReuse(units: RaiserUnits): ChunkReuse | null {
 	return {
 		held: (mi: int32): HeldChunk | null => {
 			const memo = reuse.clean[mi] ? reuse.memos[mi] : null;
-			return memo != null && memo.chunk != null ? { chunk: memo.chunk!, notes: memo.notes } : null;
+			return memo != null && memo.chunk != null ? { chunk: memo.chunk!, notes: memo.notes, rows: memo.declRows } : null;
 		},
 		compiling: (mi: int32, compile: () => RaiserChunk): RaiserChunk => readingFamilies(units.graph.dispatchRegistry, reuse.families[mi], compile),
 	};
@@ -8647,6 +8647,7 @@ function keepRaiserUnits(units: RaiserUnits, built: RaiserBuiltChunks): void {
 		for (const read of reuse.families[i].values()) fresh.dispatch.push({ owner: read.owner, method: read.method, overrides: familyOverrides(registry, read.owner, read.method) });
 		fresh.chunk = built.set.chunks[i];
 		fresh.notes = built.notes[i];
+		fresh.declRows = built.rows[i];
 		units_.set(path, fresh);
 	}
 	const gone: string[] = [];

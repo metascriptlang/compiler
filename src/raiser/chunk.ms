@@ -353,7 +353,7 @@ function heldIndex(ls: RaiserChunkLink, over: RaiserRunningTables | null, n: Lin
 }
 
 // Links a chunk set into one program, or, over a running program's tables, into the functions and globals a reload adds.
-export function linkChunks(set: RaiserChunkSet, over: RaiserRunningTables | null = null): RaiserChunkLink {
+export function linkChunks(set: RaiserChunkSet, over: RaiserRunningTables | null = null, reachOnly: boolean = false): RaiserChunkLink {
 	const all: RaiserChunk[] = set.chunks.slice(0);
 	all.push(set.program);
 	const programAt = (all.length - 1) as int32;
@@ -403,7 +403,7 @@ export function linkChunks(set: RaiserChunkSet, over: RaiserRunningTables | null
 		}
 		ls.placed.set(all[ci].id, indices);
 	}
-	for (const n of fresh) ls.added.push(linkFunction(ls, n, functionName(ls, n)));
+	if (!reachOnly) for (const n of fresh) ls.added.push(linkFunction(ls, n, functionName(ls, n)));
 
 	ls.entry = ls.funcIndex.get(nodeName({ chunk: programAt, local: set.entry }))!;
 	for (const r of set.records) {
@@ -413,7 +413,7 @@ export function linkChunks(set: RaiserChunkSet, over: RaiserRunningTables | null
 		ls.programExports.push({ name: e.name, funcIdx: e.funcIdx >= 0 ? ls.funcIndex.get(nodeName(resolveFunc(ls, programAt, e.funcIdx)))! : -1, arity: e.arity, sinks: e.sinks, global: e.global >= 0 ? resolveGlobalSlot(ls, programAt, e.global) : -1 });
 	}
 	ls.order = order;
-	if (over != null) return ls;
+	if (over != null || reachOnly) return ls;
 	const linked = createRaiserModule("project", ls.added, ls.entry);
 	linked.globalCount = ls.addedGlobals.length as int32;
 	linked.globalInit = ls.addedGlobals;
