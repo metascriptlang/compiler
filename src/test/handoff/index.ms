@@ -195,6 +195,7 @@ import "./raiserNativeMap";
 import "./raiserSliceCompareInPlace";
 import "./raiserGuardedBoolStaysJumps";
 import "./raiserFixedLengthForOf";
+import "./raiserForOfStepAtLatch";
 import "./raiserTryFallsIntoFinally";
 import "./raiserClassIdentityBranches";
 import "./raiserLogicalValueBranches";

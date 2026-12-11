@@ -268,18 +268,11 @@ function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLoc
 		whileStmts.push(itemDecl);
 	}
 
-	// Increment BEFORE body: continue in user code must not skip $idx++
-	// (while-loop continue jumps to condition, skipping trailing statements)
-	whileStmts.push(incStmt);
-
-	let bodyStmts = extractBodyStmts(d.forOfBody);
-	let whileLabel = "";
-	if (lengthCanChange) {
-		const tail = appendLoopTail(bodyStmts, lengthCheck(iterExpr, lenSym, isString, loc), ctx, loc);
-		bodyStmts = tail.tailStmts;
-		whileLabel = tail.tailLabel;
-	}
-	for (const s of bodyStmts) whileStmts.push(s);
+	// The length check, then the step, close the body and a `continue` reaches them, so the latch tests the bound right after the step.
+	const tail = appendLoopTail(extractBodyStmts(d.forOfBody), lengthCanChange ? lengthCheck(iterExpr, lenSym, isString, loc) : incStmt, ctx, loc);
+	for (const s of tail.tailStmts) whileStmts.push(s);
+	if (lengthCanChange) whileStmts.push(incStmt);
+	const whileLabel = tail.tailLabel;
 
 	const inRange = makeBinary(makeIdentResolved(idxSym, loc), "<", makeIdentResolved(lenSym, loc), loc);
 	const loop = makeWhile(inRange, makeBlock(whileStmts, loc), loc);
@@ -468,7 +461,7 @@ function loopBody(loop: Node): Node[] {
 }
 
 function lastIsLengthCheck(stmts: Node[]): boolean {
-	const guard = stmts[stmts.length - 1];
+	const guard = stmts[stmts.length - 2];
 	if (guard.kind != NodeKind.IfStmt) return false;
 	const raise = ((guard.data as IfStmtData).consequent.data as BlockStmtData).statements[0];
 	return raise.kind == NodeKind.UnreachableStmt
@@ -484,7 +477,8 @@ test "an array for-of checks the length after the body, under a bounded conditio
 test "a continue in the body still reaches the length check" {
 	const stmts = loweredStmts("for (const x of arr) { if (x) continue; use(x); }", createArray(int32Type()));
 	const body = loopBody(stmts[stmts.length - 1]);
-	assert body[2].kind == NodeKind.DoWhileStmt;
+	assert body[1].kind == NodeKind.DoWhileStmt;
+	assert body[body.length - 1].kind == NodeKind.ExprStmt;
 	assert lastIsLengthCheck(body);
 }
 
