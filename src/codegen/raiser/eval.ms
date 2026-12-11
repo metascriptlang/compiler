@@ -4193,3 +4193,42 @@ test "engine: a host result of int64 | null stored in an array or passed on as a
 	assert vm.error == "", vm.error;
 	assert vm.output == "3 null 11 null 5\n", vm.output;
 }
+
+const HOISTED_FIELD_CLASS = "class N { children: N[] = []; tag: number = 0; } @noinline function grow(n: N): void { n.children.push(new N()); } @noinline function reset(n: N): void { n.children = []; } @noinline function tagOf(n: N): number { return n.tag; } ";
+
+function fieldLoop(body: string): string {
+	return HOISTED_FIELD_CLASS + `function f(p: N, x: N): number { let n: number = 0; for (let i = 0; i < p.children.length; i += 1) { ${body} } return n; } console.log(\`\${f(new N(), new N())}\`);`;
+}
+
+test "engine: a loop that reads an array field and its length makes both reads once when nothing in the loop can change them" {
+	const same = compiledFunc(fieldLoop("if (p.children[i] === x) { n += 1; }"), "f");
+	assert countNamed(same, "LoadSlotR") == 1 && countNamed(same, "ArrayLen") == 1, disasmFunc(same);
+	const clean = compiledFunc(fieldLoop("n += tagOf(p.children[i]);"), "f");
+	assert countNamed(clean, "LoadSlotR") == 1 && countNamed(clean, "ArrayLen") == 1, disasmFunc(clean);
+}
+
+test "engine: a loop keeps the field read where its body stores the field or calls a routine that may" {
+	const stored = compiledFunc(fieldLoop("if (i == 1) { p.children = []; } n += 1;"), "f");
+	assert countNamed(stored, "LoadSlotR") > 1 && countNamed(stored, "ArrayLen") > 1, disasmFunc(stored);
+	const called = compiledFunc(fieldLoop("reset(p); n += 1;"), "f");
+	assert countNamed(called, "LoadSlotR") > 1 && countNamed(called, "ArrayLen") > 1, disasmFunc(called);
+}
+
+test "engine: a loop keeps the length read where its body grows, shrinks or resizes the array" {
+	for (const body of ["grow(p); n += 1;", "p.children.push(x); n += 1;", "p.children.pop(); n += 1;", "p.children.length = 0; n += 1;"]) {
+		const f = compiledFunc(fieldLoop(body), "f");
+		assert countNamed(f, "LoadSlotR") == 1 && countNamed(f, "ArrayLen") > 1, `${body}\n${disasmFunc(f)}`;
+	}
+}
+
+test "engine: a loop that writes the field it reads through an alias, a callee or a callback sees the write" {
+	const vm = evalVM(HOISTED_FIELD_CLASS
+		+ " function viaAlias(): number { const p = new N(); p.children = [new N(), new N(), new N()]; p.children[0].tag = 1; p.children[1].tag = 2; p.children[2].tag = 3; const q = p; let seen: number = 0;"
+		+ " for (let i = 0; i < p.children.length; i += 1) { seen += p.children[i].tag; if (i == 1) q.children = [new N(), new N(), new N(), new N(), new N()]; } return seen * 100 + p.children.length; }"
+		+ " function viaCallee(): number { const p = new N(); p.children = [new N(), new N()]; let passes = 0; for (let i = 0; i < p.children.length && i < 20; i += 1) { if (p.children.length < 6) grow(p); passes += 1; } return passes; }"
+		+ " function viaReset(): number { const p = new N(); p.children = [new N(), new N(), new N()]; let passes = 0; for (let i = 0; i < p.children.length; i += 1) { reset(p); passes += 1; } return passes; }"
+		+ " function viaPop(): number { const p = new N(); p.children = [new N(), new N(), new N(), new N()]; let passes = 0; for (let i = 0; i < p.children.length; i += 1) { p.children.pop(); passes += 1; } return passes; }"
+		+ " function viaCallback(cb: (n: N) => void): number { const p = new N(); p.children = [new N()]; let passes = 0; for (let i = 0; i < p.children.length && i < 20; i += 1) { if (p.children.length < 6) cb(p); passes += 1; } return passes; }"
+		+ " console.log(`${viaAlias()} ${viaCallee()} ${viaReset()} ${viaPop()} ${viaCallback(grow)}`);");
+	assert vm.error == "" && vm.output == "305 6 1 2 6\n", `${vm.error} ${vm.output}`;
+}
