@@ -730,7 +730,7 @@ function readBeforeWritten(code: RaiserInstruction[], guard: number[], guardedRe
 function overwrites(inst: RaiserInstruction, reg: number): boolean {
 	if (inst.a != reg) return false;
 	if (inst.op == RaiserOpcode.LoadConst) return true;
-	if (inst.op != RaiserOpcode.Move && inst.op != RaiserOpcode.MoveW && !writesA(inst.op)) return false;
+	if (inst.op != RaiserOpcode.Move && inst.op != RaiserOpcode.MoveW && inst.op != RaiserOpcode.LoadSlot && !writesA(inst.op)) return false;
 	const fields = [inst.b, inst.c];
 	for (let slot = 1; slot < 3; slot += 1) {
 		const role = opRole(inst.op, slot as int32);

@@ -3478,6 +3478,29 @@ test "engine: an element load into the register holding the only reference to it
 	assert ctx.error == "" && ctx.output == "8 5\n", `${ctx.error} ${ctx.output}`;
 }
 
+function slotLoadsThenMoved(f: RaiserFunction): number {
+	let n = 0;
+	for (let i = 1; i < f.code.length; i += 1) {
+		const moved = opName(f.code[i].op);
+		if ((moved == "MoveR" || moved == "MoveW") && opName(f.code[i - 1].op).startsWith("LoadSlot") && f.code[i - 1].a == f.code[i].b) n += 1;
+	}
+	return n;
+}
+
+test "engine: a slot load into a local lands in the local's register, whether it holds a reference, a word or a narrow field" {
+	const decl = "class P { next: P | null = null; n: int64 = 0; m: int32 = 0; }";
+	const refs = decl + " function walk(o: P): int64 { let cur: P | null = o; let t: int64 = 0; while (cur != null) { t += cur.n; cur = cur.next; } return t; } console.log(`${walk(new P())}`);";
+	const words = decl + " function wordMove(o: P): int64 { let n: int64 = 0; n = o.n; return n; } function narrowMove(o: P): int32 { let n: int32 = 0; n = o.m; return n; } console.log(`${wordMove(new P())} ${narrowMove(new P())}`);";
+	assert slotLoadsThenMoved(compiledFunc(refs, "walk")) == 0, disasmFunc(compiledFunc(refs, "walk"));
+	for (const name of ["wordMove", "narrowMove"]) {
+		const f = compiledFunc(words, name);
+		assert slotLoadsThenMoved(f) == 0 && countNamed(f, "LoadInt") == 0, disasmFunc(f);
+	}
+	const vm = evalVM(decl + " function walk(o: P): int64 { let cur: P | null = o; let t: int64 = 0; while (cur != null) { t += cur.n; cur = cur.next; } return t; }"
+		+ " const a = new P(); a.n = 4; const b = new P(); b.n = 5; b.next = a; console.log(`${walk(b)}`);");
+	assert vm.error == "" && vm.output == "9\n", `${vm.error} ${vm.output}`;
+}
+
 // --- Immediate operands: an integer literal that fits the 16-bit field rides in the instruction ---
 
 function countNamed(f: RaiserFunction, name: string): number {
