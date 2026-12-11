@@ -20,8 +20,7 @@
 // isSameIdent handles Identifier, MemberExpr, ArrayAccess, NumberLiteral —
 // conservative syntactic match. Side-effecting indexes (arr[i++]) fall through.
 
-import { createToken, TokenKind } from "../../lexer/token";
-import { createNode, Node, NodeKind, SourceLocation, Symbol, BinaryExprData, ArrayAccessData, StringLiteralData, IdentifierData, MemberExprData, NumberLiteralData, CallExprData, HiddenDerefData, UpdateExprData, ExprStmtData, TypeKind } from "../../ast/node";
+import { Node, NodeKind, SourceLocation, Symbol, BinaryExprData, ArrayAccessData, StringLiteralData, IdentifierData, MemberExprData, NumberLiteralData, CallExprData, HiddenDerefData, UpdateExprData, ExprStmtData, TypeKind } from "../../ast/node";
 import { isNumeric, isStringLike, isIntegerType, peelTransparentInstance, stringType, booleanType } from "../../checker/types";
 import { TransformContext, reportTransformError } from "../context";
 import { walkNode, isFuncBoundary, hasEffect } from "../walker";
@@ -357,14 +356,3 @@ function isSameIdent(a: Node, b: Node): boolean {
 	return false;
 }
 
-function isEmptyStringLiteral(node: Node): boolean {
-	if (node.kind != NodeKind.StringLiteral) return false;
-	const d = node.data as StringLiteralData;
-	return d.value == "";
-}
-
-
-function makeNumberLit(val: number, loc: SourceLocation): Node {
-	const tok = createToken(TokenKind.Number, val.toString(), loc.line);
-	return createNode(NodeKind.NumberLiteral, { value: val, isFloat: val % 1 != 0, intVal: val as int64 }, tok);
-}

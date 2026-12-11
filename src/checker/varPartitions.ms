@@ -21,7 +21,6 @@ import { refuseBorrowingHandleEscapes, actorCallBorrows, isActorMessageCall } fr
 import { recordBodyRead } from "./bodyReads";
 
 export const MAX_TIME: int32 = 999999;
-export const MIN_TIME: int32 = -1;
 
 export const SF_IS_MUTATED: int32 = 1;
 

@@ -90,21 +90,6 @@ export function createDefaultConfig(backend: Backend, stdPath: string): Resolver
 	};
 }
 
-// Minimal config for bare mode (2-arg resolveImport callers).
-// Only resolves .ms, no std path, no search paths.
-function bareConfig(): ResolverConfig {
-	const extensions: string[] = [];
-	extensions.push(".ms");
-	return {
-		backend: Backend.C,
-		stdPath: "",
-		searchPaths: [],
-		extensions,
-		aliasKeys: [],
-		aliasValues: [],
-	};
-}
-
 // ===== Import Resolution (Full) =====
 
 export function resolveImportWithConfig(specifier: string, fromFile: string, config: ResolverConfig): ResolveCandidates {

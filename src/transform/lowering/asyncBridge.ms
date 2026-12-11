@@ -26,7 +26,6 @@ import { setFlag, hasFlag, SymbolFlag } from "../../checker/symbol";
 import { canFormAcycle } from "../cycles";
 import { TransformContext, mintSym, keepOutOfTree } from "../context";
 import {
-	makeString,
 	makeTypedIdentResolved, makeVarDecl, makeExprStmt, makeReturn,
 	makeCall, makeBlock, makeNull, makeDefaultValue, makeIf, makeUnary, makeWhile, makeBool, makeNumber,
 	makeAssign, makeBinary, makeMoveExpr, makeTryCatch, makeCatchSym, syntheticToken, extractBodyStmts, runtimeRef, runtimeProcSym,
@@ -116,18 +115,6 @@ function makeOwnValueStmt(retFutSym: Symbol, retFutType: Type, fnReturnInner: Ty
 		[makeTypedIdentResolved(retFutSym, retFutType, loc), makeValueDropFn(fnReturnInner!, ctx, loc)], loc);
 	const trace = makeValueTraceStmt(makeTypedIdentResolved(retFutSym, retFutType, loc), fnReturnInner, ctx, loc);
 	return trace != null ? makeBlock([makeExprStmt(call, loc), trace], loc) : makeExprStmt(call, loc);
-}
-
-// Zero value for a type — used as fallback in msFutureReadT(f, zeroval) when future failed
-function zeroValueForType(t: Type, loc: SourceLocation): Node {
-	if (t == null) return makeNull(loc);
-	return match (t.kind) {
-		TypeKind.Number | TypeKind.Float64 | TypeKind.Float32
-			| TypeKind.Int8 | TypeKind.Int16 | TypeKind.Int32 | TypeKind.Int64 => makeNumber(0, loc),
-		TypeKind.Boolean => makeBool(false, loc),
-		TypeKind.String => makeString("", loc),
-		_ => makeNull(loc),
-	};
 }
 
 // ===== Core: Rewrite a was-async function body =====

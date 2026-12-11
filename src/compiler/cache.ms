@@ -349,11 +349,6 @@ function cacheStem(fullPath: string): string {
 	return safe.slice(safe.length - tailLength, safe.length) + "." + key;
 }
 
-// Stable .o path keyed by sanitized source path (unique, readable).
-export function stableOFile(srcPath: string): string {
-	return `${getCacheDir()}/${cacheStem(srcPath)}.o`;
-}
-
 // Short filename-safe key for a fingerprint.
 function fpKey(fp: string): string {
 	return hashContent(fp).slice(0, 18);
@@ -2353,16 +2348,6 @@ export function isCCodeCached(modPath: string, fp: string): boolean {
 	if (!objectHolds(oFile, fpFile, fp)) return false;
 	markUsed(fpFile, nowSeconds(), LIVE_REFRESH_SECONDS);
 	return true;
-}
-
-// Write C code cache after successful compilation of a module.
-// PREFER `writeCSource` + `writeCompileFingerprint` (split form) for new
-// callers — split form prevents Bug 6 (writing fingerprint before compile
-// confirms success).
-export function writeCCodeCache(modPath: string, cCode: string, compileCmd: string): void {
-	const fp = moduleCompileFp(cCode, compileCmd);
-	writeCSource(modPath, fp, cCode);
-	writeCompileFingerprintFp(modPath, fp);
 }
 
 // Write only the .c source (fp-keyed: emitted C is config-dependent — drc vs

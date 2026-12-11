@@ -93,13 +93,6 @@ export function formatRunEdits(run: StatementRun, source: string, options: Forma
 	return Result.ok(kept);
 }
 
-export function applyEdit(source: string, edit: FmtEdit): string {
-	const lines = LineIndex.build(source);
-	const from = lines.lineStart(edit.start.line) + edit.start.column - 1;
-	const to = lines.lineStart(edit.end.line) + edit.end.column - 1;
-	return source.byteSlice(0, from) + edit.newText + source.byteSlice(to, source.byteLength);
-}
-
 function isStatementList(node: Node): boolean {
 	return node.kind == NodeKind.Program || node.kind == NodeKind.BlockStmt;
 }

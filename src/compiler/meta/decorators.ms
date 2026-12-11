@@ -502,19 +502,6 @@ function declaringCtx(ctx: CheckerContext, sym: Symbol): CheckerContext {
 	return declCtx;
 }
 
-function arrowReturnText(t: string): string {
-	let depth: int32 = 0;
-	for (let i = 0; i < t.length; i += 1) {
-		const two = t.slice(i, i + 2);
-		if (two == "=>" && depth == 0) return t.slice(i + 2, t.length);
-		const c = t.slice(i, i + 1);
-		if (c == "(" || c == "<" || c == "[" || c == "{") depth += 1;
-		else if (c == ")" || c == "]" || c == "}") depth -= 1;
-		else if (c == ">" && two != "=>") depth -= 1;
-	}
-	return "";
-}
-
 function trimText(t: string): string {
 	let start: int32 = 0;
 	let end: int32 = t.length;

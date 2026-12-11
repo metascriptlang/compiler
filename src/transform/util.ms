@@ -1,13 +1,12 @@
 // Transform Utilities — node-building helpers for AST transforms
 // Each helper wraps createNode with the correct NodeKind and data shape.
 
-import { mangleQualified, mangleModuleName, buildModuleNameRoots } from "../codegen/c/names";
 import { Node, NodeKind, NodeFlag, ForStmtData, ArrayAccessData, DeclKind, SourceLocation, createNode, makeLoc, Symbol, AttachedOp, BlockStmtData, VariableDeclData, IdentifierData, BinaryExprData, UpdateExprData, UnaryExprData, NumberLiteralData, IfStmtData, WhileStmtData, ArrayLiteralData, Type, TypeKind, SymbolKind, CallExprData, MemberExprData, ExprStmtData, TypeAssertionData, HiddenStdConvData, noFieldDecorators, BuiltinKind, isEmptyBlock } from "../ast/node";
 import { makeSymbol, setFlag, hasFlag, SymbolFlag } from "../checker/symbol";
 import { stdSymbol } from "../checker/context";
 import { canFormAcycle } from "./cycles";
 import { isAtomicRef, literalBase, isOrdinalEnum, createFunction, createStruct, createArray, createPtr, numberType, int32Type, charType, stringType, booleanType, voidType, nullType, noneType, getSysType, isResult, getResultOkType, getResultErrType, setRepr, spelled, isAffineAwaitable, createClosureType, createVar, unwrapRefNullUnion, literalUnionBase, distinctBody, isNumeric, peelTransparentInstance, peelToRepr } from "../checker/types";
-import { freshTempSym, TransformContext, mintSym } from "./context";
+import { TransformContext, mintSym } from "./context";
 import { requireOpByKey } from "../codegen/c/types";
 import { forEachChild } from "../ast/visitor";
 import { isFloatKind } from "./numKinds";
@@ -400,22 +399,6 @@ export function receiverKind(t: Type | null): TypeKind {
 	return cur == null ? TypeKind.Unknown : cur.kind;
 }
 
-
-// Synthetic per-type helpers (struct dump) are declared once per
-// requesting module. Two modules may declare the same type name: C keeps the
-// copies apart with static linkage per translation unit, but the JS bundle is
-// one flat scope where the later declaration silently replaces the earlier one
-// (measured: `enum Kind {Alpha,Beta}` in a.ms printed b.ms's member names).
-// The type's declaring module is what tells them apart — the same qualifier
-// every module-level proc already carries. Definition and every call site
-// derive the name from the same Type, so they agree by construction; a type
-// without a declaring symbol (synthetic, test-only) keeps the bare name.
-export function typeHelperName(t: Type, bare: string): string {
-	if (t != null && t.sym != null && t.sym.modulePath != "") {
-		return mangleQualified(bare, mangleModuleName(buildModuleNameRoots(), t.sym.modulePath));
-	}
-	return bare;
-}
 
 export function enumToStringSym(ctx: TransformContext, t: Type): Symbol {
 	if (ctx.checkerCtx == null || t.typeName == "") throw new Error(`internal: toString of enum '${t.typeName}' requested without a checker context`);
@@ -1676,18 +1659,6 @@ export function boolToDeclKind(isConst: boolean): DeclKind {
 }
 
 // ===== Helpers =====
-
-// Capture an expression into a temp variable to prevent double-evaluation.
-// Returns { decl: const $tmp_N = expr, ref: $tmp_N identifier }.
-// Follows the reference evalOnce pattern.
-export function evalOnce(expr: Node, ctx: TransformContext, loc: SourceLocation): { decl: Node, ref: Node } {
-	const exprType = expr != null && expr.nodeType != null ? expr.nodeType : noneType();
-	const sym = freshTempSym(ctx, "tmp", exprType);
-	const decl = makeVarDecl(sym.name, expr, DeclKind.Const, loc);
-	decl.resolvedSym = sym;
-	const ref = makeIdentResolved(sym, loc);
-	return { decl, ref };
-}
 
 // Extract statements from a body node (block → its stmts, single stmt → [stmt])
 export function extractBodyStmts(body: Node): Node[] {

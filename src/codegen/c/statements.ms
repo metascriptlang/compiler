@@ -1370,39 +1370,6 @@ function genTryCatchStmt(g: CGen, p: CProc, node: Readonly<Node>): void {
 // ===== Try/Catch (setjmp/longjmp fallback) =====
 // Kept as alternative strategy. Goto-based (above) is the default.
 
-function genTryCatchSetjmp(g: CGen, p: CProc, node: Node): void {
-	const d = node.data as TryCatchStmtData;
-
-	emitStmtsLine(p, "{");
-	const oldIndent = getStmtsIndent(p);
-	setStmtsIndent(p, oldIndent + 1);
-	emitStmtsLine(p, "msSafePoint __sp;");
-	emitStmtsLine(p, "msPushSafepoint(&__sp);");
-	emitStmtsLine(p, "if (setjmp(__sp.context) == 0) {");
-	setStmtsIndent(p, oldIndent + 2);
-	genStmt(g, p, d.tryBody);
-	setStmtsIndent(p, oldIndent + 1);
-	emitStmtsLine(p, "} else {");
-	setStmtsIndent(p, oldIndent + 2);
-	if (d.catchName != "") {
-		emitStmtsLine(p, `msException* ${safeName(d.catchName)} = msCurrException;`);
-	}
-	emitStmtsLine(p, "msClearException();");
-	if (d.catchBody != null) {
-		genStmt(g, p, d.catchBody);
-	}
-	setStmtsIndent(p, oldIndent + 1);
-	emitStmtsLine(p, "}");
-	emitStmtsLine(p, "msPopSafepoint();");
-
-	if (d.finallyBody != null) {
-		genStmt(g, p, d.finallyBody);
-	}
-
-	setStmtsIndent(p, oldIndent);
-	emitStmtsLine(p, "}");
-}
-
 // ===== Switch Statement (hash dispatch) =====
 
 function genSwitchStmt(g: CGen, p: CProc, node: Readonly<Node>): void {

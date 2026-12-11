@@ -1,4 +1,4 @@
-import { ExprStmtData, Node, NodeKind, NodeFlag, SourceLocation, createNodeAt, makeLoc, ProgramData, FunctionDeclData, ClassDeclData, ActorDeclData, InterfaceDeclData, EnumDeclData, TypeAliasDeclData, ExternDeclData, ExternKind, MacroDeclData, ImportDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, PropertyDeclData, MethodDeclData, ConstructorDeclData, MacroInvocationData, StringLiteralData, BooleanLiteralData, DeclKind, Type, Symbol, SymbolKind, SymbolState, NumberLiteralData, UnaryExprData, BinaryExprData, MemberExprData, IdentifierData, TypeKind, AttachedOp, BuiltinKind, backEdges } from "../ast/node";
+import { Node, NodeKind, NodeFlag, SourceLocation, createNodeAt, makeLoc, ProgramData, FunctionDeclData, ClassDeclData, ActorDeclData, InterfaceDeclData, EnumDeclData, TypeAliasDeclData, ExternDeclData, ExternKind, MacroDeclData, ImportDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, PropertyDeclData, MethodDeclData, ConstructorDeclData, MacroInvocationData, StringLiteralData, BooleanLiteralData, DeclKind, Type, Symbol, SymbolKind, SymbolState, NumberLiteralData, UnaryExprData, BinaryExprData, MemberExprData, IdentifierData, TypeKind, AttachedOp, BuiltinKind, backEdges } from "../ast/node";
 import { ITERATOR_HELPER_NEEDS_SOURCE } from "./iteratorHelperTexts";
 import { wasmMisuse, extractDecoratorInfo, intrinsicBuiltinOf, hasIntrinsicDecorator, stripIntrinsicMemberWrappers, decoratorNamed, exportedFunctionOf, exportedStructOf, reloadHandlerDecorator, inlineMemberMisuse, expandDeclPattern } from "./decoratorHelpers";
 import { expandAutoAccessors, isAutoAccessorField } from "./autoAccessor";
@@ -1576,25 +1576,6 @@ export function resolveImportSourcePath(ctx: CheckerContext, specifier: string):
 	return "";
 }
 
-// Check if a symbol name is an operator (all operator chars, or [] / []=).
-// Used for auto-propagation of exported operator overloads.
-function isOperatorSymName(name: string): boolean {
-	if (name.byteLength == 0) return false;
-	if (name == "[]" || name == "[]=") return true;
-	let i = 0;
-	while (i < name.byteLength) {
-		const ch = name.byteAt(i);
-		if (ch != "|".code && ch != ">".code && ch != "<".code && ch != "=".code
-			&& ch != "+".code && ch != "-".code && ch != "*".code && ch != "/".code
-			&& ch != "%".code && ch != "&".code && ch != "^".code && ch != "~".code
-			&& ch != "!".code && ch != "?".code && ch != ".".code && ch != "\\".code) {
-			return false;
-		}
-		i = i + 1;
-	}
-	return true;
-}
-
 // Binds `alias` in this module's scope to the defining module's own symbol (reference:
 // rawImportSymbol records the symbol in the importer's importSet; nothing is copied).
 export function importSymFromRegistry(
@@ -1730,13 +1711,6 @@ function collectPreludeNames(ctx: CheckerContext, imp: ImportDeclData, node: Nod
 		const aliased = importAliasedPreludeSym(ctx, alias, name, imp.importSource, sym, loc, aliasLoc, node);
 		if (reexport) exportSymAs(ctx, aliased, alias);
 	}
-}
-
-function stripModuleExtension(path: string): string {
-	for (const suffix of ["/index.ms", "/index.cms", ".ms", ".cms"]) {
-		if (path.endsWith(suffix)) return path.slice(0, path.byteLength - suffix.byteLength);
-	}
-	return path;
 }
 
 // Importing a C header includes it in the importer's C, as `@include` does, so a C declaration
@@ -2100,29 +2074,6 @@ function isCircularBackEdge(graph: ModuleGraph, currentPath: string, sourcePath:
 }
 
 // ===== Directive Extraction =====
-
-// Extract standalone directives (@name(...);) from program AST.
-// Directives are ExprStmt { MacroInvocation } nodes in programStmts.
-// Returns encoded strings: "name:arg" (e.g., "include:stdio.h", "passC:-Ifoo").
-export function extractDirectives(program: Node): string[] {
-	const directives: string[] = [];
-	const stmts = (program.data as ProgramData).programStmts;
-	for (let i = 0; i < stmts.length; i += 1) {
-		const stmt = stmts[i];
-		if (stmt.kind == NodeKind.ExprStmt) {
-			const es = stmt.data as ExprStmtData;
-			if (es.expr.kind == NodeKind.MacroInvocation) {
-				const md = es.expr.data as MacroInvocationData;
-				let dir = md.macroName;
-				if (md.macroArgs.length > 0 && md.macroArgs[0].kind == NodeKind.StringLiteral) {
-					dir = dir + ":" + (md.macroArgs[0].data as StringLiteralData).value;
-				}
-				directives.push(dir);
-			}
-		}
-	}
-	return directives;
-}
 
 // ===== Tests =====
 

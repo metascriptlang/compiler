@@ -13,7 +13,6 @@ import { ctorNameIndex } from "../../checker/ctorRoutine";
 import { isPlainFunctionPointer, skipModifier, isNumberLiteralSet, isUnknownType, unionMemberDisplay, peelTransparentInstance, typeofTagOf, isIntegerType, isFloatType, isNumeric, isMaybeType, unwrapPointerLikeForVariant, findUnionVariant, isDiscriminatedUnion, findVariantByFieldNameUnprofiled, variantKeyMember, findVariantByBooleanDiscriminant, findVariantByStringDiscriminant, findSharedEnumDiscriminant, findSharedUnitDiscriminant, numberLiteralBase, getDiscriminantName, isStringLike, isTagCarriedUnion, awaitedType, unwrapRefNullUnion, unwrapVarargs, peelToStructOrUnion, inlineVariantStruct, findFieldInVariant, typeDisplayNameUnprofiled, booleanLiteralValue, unwrapRefBase, isUnresolvedType, storesNothing, matchUnionBehindInstance, fieldTypeView } from "../../checker/types";
 import { SymbolFlag, hasFlag, isTypeSymbol } from "../../checker/symbol";
 import {
-	pStmts,
 	CGen, CProc, CLoc, CLocKind, CStorageLoc, CSection, rdLoc, addLine, sec,
 	getTemp, nameSetHas, nameSetAdd, emitStmtsLine, internString,
 	emitProcLocalsLine, lookupLocalName, lookupLocalSymName, typeCacheGet, addCGenError, addUnloweredError,
@@ -967,19 +966,6 @@ function pushUnloweredNew(g: CGen, ctx: ExprEvalCtx, node: Readonly<Node>): void
 function pushUnloweredExpr(g: CGen, p: CProc, ctx: ExprEvalCtx, node: Readonly<Node>): void {
 	addUnloweredError(g, p, node);
 	ctx.results.push("MS_NIL");
-}
-
-// Comma-join top N results from the stack, then remove them.
-function joinChildResults(ctx: ExprEvalCtx, count: number): string {
-	let s = "";
-	let i = 0;
-	while (i < count) {
-		if (i > 0) s = s + ", ";
-		s = s + ctx.results[ctx.results.length - count + i];
-		i += 1;
-	}
-	truncResults(ctx, count);
-	return s;
 }
 
 function joinArgs(g: CGen, p: CProc, args: Readonly<Node[]>): string {
@@ -3141,14 +3127,6 @@ function emitCallExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<Ex
 
 	emitNrvoOrValueCall(g, p, ctx, node, finalCallee, argsStr, getCalleeReturnType(node), getCalleeFuncType(node));
 }
-// ===== genExprAssign — evaluate expression and assign to dest =====
-// For statement-level: `dest = expr;`
-
-export function genExprAssign(g: CGen, p: CProc, node: Node, destSnippet: string): void {
-	const snippet = genExpr(g, p, node);
-	addLine(pStmts(p), `${destSnippet} = ${snippet};`);
-}
-
 // ===== Binary helpers =====
 
 // Reference parity — ccgexprs.nim:3068: genMagicExpr's default arm is

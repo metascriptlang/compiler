@@ -1214,19 +1214,6 @@ function condLowersToStatements(n: Node): boolean {
 	return anyDescendant(n, condLowersVerdict);
 }
 
-function loopContinueVerdict(node: Node): Visit {
-	if (node.kind == NodeKind.ContinueStmt) return Visit.Hit;
-	if (node.kind == NodeKind.WhileStmt || node.kind == NodeKind.DoWhileStmt
-		|| node.kind == NodeKind.ForStmt || node.kind == NodeKind.ForOfStmt
-		|| node.kind == NodeKind.ForInStmt || node.kind == NodeKind.FunctionDecl
-		|| node.kind == NodeKind.FunctionExpr || node.kind == NodeKind.ArrowFunction) return Visit.Skip;
-	return Visit.Descend;
-}
-
-function bodyHasLoopContinue(node: Node): boolean {
-	return anyDescendant(node, loopContinueVerdict);
-}
-
 // ===== Entry Point =====
 
 let functionDepth = 0;

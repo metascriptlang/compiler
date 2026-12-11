@@ -177,10 +177,6 @@ export function raiserRegAddr(slot: int64): RaiserValue {
 	return { kind: RaiserValueKind.RegAddr, intVal: slot, floatVal: 0.0 };
 }
 
-export function raiserGlobalAddr(index: int64): RaiserValue {
-	return { kind: RaiserValueKind.GlobalAddr, intVal: index, floatVal: 0.0 };
-}
-
 export function raiserElemAddr(handle: int64, index: int64): RaiserValue {
 	return { kind: RaiserValueKind.ElemAddr, intVal: handle, floatVal: index as number };
 }
@@ -958,20 +954,6 @@ export function arrayHeldStore(heap: RaiserArrayHeap, handle: int64, index: numb
 }
 
 
-function heldSwap(heap: RaiserArrayHeap, handle: int64, i: number, j: number): void {
-	const c = seqCellOf(handle);
-	if (seqClass(c) == RaiserRegClass.Dyn) {
-		const kind = seqDynKind(c, i);
-		const bits = seqDynBits(c, i);
-		seqDynStore(c, i, seqDynKind(c, j), seqDynBits(c, j));
-		seqDynStore(c, j, kind, bits);
-		return;
-	}
-	const kept = seqLoad(c, i);
-	seqStore(c, i, seqLoad(c, j));
-	seqStore(c, j, kept);
-}
-
 // Removes `count` held values from `start` without counting: the caller reads and releases them first.
 export function arrayHeldRemove(heap: RaiserArrayHeap, handle: int64, start: number, count: number): void {
 	seqRemove(seqCellOf(handle), start, count);
@@ -1365,13 +1347,6 @@ export function cellSlotStore(cell: int64, i: number, v: int64): void {
 	const at = cell + (p.offsets[i] as int64);
 	if (p.mems[i] == MemKind.I64 || p.mems[i] == MemKind.F64) st64(at, v);
 	else memStore(at, p.mems[i], v);
-}
-
-// The table index of a class type, given when the type is created: a class type is its own identity, so two
-// types of one name and layout hold two entries and each keeps the flags set on it after creation.
-export function classTypeIndex(t: RaiserClassType): int32 {
-	if (t.tableIndex < 0) throw new Error(`internal: class ${t.name} has no index in the class type table`);
-	return t.tableIndex;
 }
 
 export function classTypeAt(index: int64): RaiserClassType {

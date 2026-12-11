@@ -3965,10 +3965,6 @@ function applySubstitutions(t: Type, b: UnifyBindings): Type {
 	return substituteBound(t, b);
 }
 
-function hasBindingName(b: UnifyBindings, name: string): boolean {
-	return findBindingIndex(b, name) != -1;
-}
-
 // Resolve explicit type args from a CallExpr `f<T1, T2>(...)` against the
 // supplied generic parameter names (in declaration order). Returns empty
 // bindings when no explicit args present, names list empty, or types fail to
@@ -4991,23 +4987,6 @@ function checkArgWithExpected(ctx: CheckerContext, arg: Node, expected: Type | n
 		argType = arg.resolvedSym.symbolType;
 	}
 	return argType!;
-}
-
-// Check all arguments against a candidate's parameter types. Returns the
-// list of inferred argument types. For arity < params, unfilled positions
-// are skipped (defaults are filled later in the commit step).
-function checkArgsAgainstCandidate(ctx: CheckerContext, args: Node[], candType: Type): Type[] {
-	const argTypes: Type[] = [];
-	for (let ai = 0; ai < args.length; ai += 1) {
-		let expected: Type | null = null;
-		if (candType != null && candType.kind == TypeKind.Function
-				&& candType.typeChildren != null
-				&& ai < candType.typeChildren.length) {
-			expected = candType.typeChildren[ai];
-		}
-		argTypes.push(checkArgWithExpected(ctx, args[ai], expected));
-	}
-	return argTypes;
 }
 
 // Phase 5: two-pass overload resolution (ref parity: `chooseOverload`).

@@ -36,10 +36,6 @@ function typeIdentityIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, has
 	return resolvedTypeCNameIn(roots, t, hasCheckerCtx);
 }
 
-export function resolvedTypeCName(t: Readonly<Type>, hasCheckerCtx: boolean): string {
-	return resolvedTypeCNameIn(buildModuleNameRoots(), t, hasCheckerCtx);
-}
-
 function typeIdentityName(g: CGen, t: Readonly<Type>): string {
 	return resolvedTypeCNameIn(g.emissionFacts.moduleNameRoots!, t, g.checkerCtx != null);
 }
@@ -432,10 +428,6 @@ export class OpCanonRows {
 	keys: string[] = [];
 }
 
-export function opCanonCount(): int32 {
-	return _opShared.keyOfSym.size as int32;
-}
-
 export function opCanonRows(): OpCanonRows {
 	const rows = new OpCanonRows();
 	for (const [sym, key] of _opShared.keyOfSym) {
@@ -725,10 +717,6 @@ function anonStructKeyRooted(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>
 	return key;
 }
 
-function anonStructKeyIn(t: Readonly<Type>, open: Cursor<Readonly<Type>>[]): string {
-	return anonStructKeyRooted(buildModuleNameRoots(), t, open);
-}
-
 function anonFieldsKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, open: Cursor<Readonly<Type>>[]): string {
 	let key = "";
 	let i = 0;
@@ -747,18 +735,10 @@ function anonFieldsKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, op
 	return key;
 }
 
-function anonFieldsKey(t: Readonly<Type>, open: Cursor<Readonly<Type>>[]): string {
-	return anonFieldsKeyIn(buildModuleNameRoots(), t, open);
-}
-
 function anonStructuralKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
 	const open: Cursor<Readonly<Type>>[] = [];
 	open.push(t);
 	return anonFieldsKeyIn(roots, t, open);
-}
-
-function anonStructuralKey(t: Readonly<Type>): string {
-	return anonStructuralKeyIn(buildModuleNameRoots(), t);
 }
 
 // DJB2 hash → base-36 string for short C identifiers
@@ -836,10 +816,6 @@ function structKeyIdentityIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>
 	if (owner == null && t.typeFlags.has(TypeFlag.Spelled)) return mangledTypeName(roots, null, t.typeName);
 	if (owner != null && !t.typeFlags.has(TypeFlag.DuVariant)) return mangledTypeName(roots, owner, t.typeName);
 	return mangledTypeName(roots, null, nominalTypeKeyIn(roots, t));
-}
-
-function structKeyIdentity(t: Readonly<Type>): string {
-	return structKeyIdentityIn(buildModuleNameRoots(), t);
 }
 
 export function anonUnionCNameIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
@@ -1461,12 +1437,6 @@ export function refArrayCellKey(arrT: Readonly<Type>): string {
 
 export function refArrayCellOp(arrT: Readonly<Type>, op: AttachedOp): Symbol | null {
 	return viewedOp(attachedOpName(op) + "|" + refArrayCellKey(arrT));
-}
-
-export function refArrayCellOpIn(ops: HashMap<string, Symbol>, roots: ModuleNameRoots, arrT: Type, op: AttachedOp): Symbol | null;
-export function refArrayCellOpIn(ops: Readonly<HashMap<string, Symbol>>, roots: Readonly<ModuleNameRoots>, arrT: Readonly<Type>, op: AttachedOp): Readonly<Symbol | null>;
-export function refArrayCellOpIn(ops: Readonly<HashMap<string, Symbol>>, roots: Readonly<ModuleNameRoots>, arrT: Readonly<Type>, op: AttachedOp): Readonly<Symbol | null> {
-	return ops.readonlyGet(attachedOpName(op) + "|" + refArrayCellKeyIn(roots, arrT));
 }
 
 export function isHcrImageModule(g: CGen, modulePath: string): boolean {
@@ -2303,10 +2273,6 @@ function elemArrayCNameIn(roots: Readonly<ModuleNameRoots>, elem: Readonly<Type>
 	return "void*";
 }
 
-function elemArrayCName(elem: Readonly<Type>): string {
-	return elemArrayCNameIn(buildModuleNameRoots(), elem);
-}
-
 // Single source for an array's C type name (structural arrays/tuples carry no
 // stored identity, so this is the one place the name is derived). genArrayType (codegen)
 // and destructorLifting (transform) both route through here — no parallel naming.
@@ -2376,10 +2342,6 @@ function leadsWithEmptyAggregate(t: Readonly<Type | null>, depth: int32): boolea
 function sizedArrayCTypeNameIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
 	const elemType = t.typeReturn != null ? elemArrayCNameIn(roots, t.typeReturn) : "void*";
 	return `msSizedArray_${mangle(elemType)}_${t.typeValue}`;
-}
-
-function sizedArrayCTypeName(t: Readonly<Type>): string {
-	return sizedArrayCTypeNameIn(buildModuleNameRoots(), t);
 }
 
 function genSizedArrayType(g: CGen, t: Readonly<Type>): string {

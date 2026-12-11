@@ -1,7 +1,7 @@
 import { Node, NodeKind, NodeFlag, Symbol, SymbolFlag, SymbolKind, SymbolState, makeLoc, Type, TypeKind, BuiltinKind } from "../ast/node";
 export { SymbolFlag } from "../ast/node";
 import { noneType } from "./types";
-import { findIdentId, IdentCache, createIdentCache, getIdentId, identName } from "./idents";
+import { IdentCache, createIdentCache, getIdentId, identName } from "./idents";
 import { splitTopLevel } from "../utils/string";
 import { ModuleNameRoots, buildModuleNameRoots, rootedModuleKey, setModuleNameRoots } from "../codegen/c/names";
 
@@ -284,14 +284,6 @@ export function createSymbolTable(): SymbolTable {
 	return { current: global, allScopes: [global], identCache: createIdentCache() };
 }
 
-// Create with shared IdentCache (single IdentCache per compilation).
-// All contexts sharing a cache get identical nameIds for the same string,
-// eliminating cross-context nameId mismatch during generic instantiation.
-export function createSymbolTableWithCache(cache: IdentCache): SymbolTable {
-	const global: Scope = { symbols: new Map<int32, Symbol>(), scopeKind: ScopeKind.Global, parent: null, privateAccess: null, friendModules: [] };
-	return { current: global, allScopes: [global], identCache: cache };
-}
-
 // ===== Scope Operations =====
 
 export function openScope(table: SymbolTable, kind: ScopeKind): void {
@@ -370,12 +362,6 @@ export function lookupSymbol(table: SymbolTable, name: string): Symbol {
 		scope = scope.parent;
 	}
 	return null as unknown as Symbol;
-}
-
-export function lookupSymbolReadonly(table: Readonly<SymbolTable>, name: string): Readonly<Symbol> {
-	const nameId = findIdentId(table.identCache, name);
-	if (nameId == null) return null as unknown as Readonly<Symbol>;
-	return scopeSymbol(table.current, nameId);
 }
 
 function scopeSymbol(scope: Readonly<Scope | null>, nameId: int32): Readonly<Symbol> {

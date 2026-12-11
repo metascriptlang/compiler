@@ -2865,7 +2865,6 @@ function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcCont
 	}
 
 	if (bd.left.kind != NodeKind.Identifier) return stmt;
-	const leftD = bd.left.data as IdentifierData;
 
 	// Demand-driven: use resolvedSym from Phase 2, fall back to VarInfo for synthetic temps
 	const sym = bd.left.resolvedSym;

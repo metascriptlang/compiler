@@ -570,10 +570,6 @@ export function emitRet(
 		: raiserABC(RaiserOpcode.Ret, reg, 0, 0));
 }
 
-export function emitHalt(s: RaiserCompState): void {
-	emitInst(s, raiserABC(RaiserOpcode.Halt, 0, 0, 0));
-}
-
 // --- Locals helpers ---
 
 export function declareLocal(
@@ -914,12 +910,6 @@ export function registerRaiserOnDemand(fn: RaiserOnDemandFn): RaiserOnDemandFn {
 	const previous = _raiserOnDemandFn;
 	_raiserOnDemandFn = fn;
 	return previous;
-}
-
-export function clearRaiserOnDemand(): void {
-	_raiserOnDemandFn = (_sym: Symbol): int32 => {
-		return -1;
-	};
 }
 
 export function isRoutineSym(sym: Symbol): boolean {

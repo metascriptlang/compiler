@@ -2462,21 +2462,6 @@ function checkExportDecl(ctx: CheckerContext, node: Node): void {
 // gone. The `checkNarrowedBranch` callers (checkIfStmt, checkBlock
 // guard-clause) now call `checkStmt` directly and rely on the flow graph.
 
-// Check if a block/statement always exits (return, throw, break, continue, unreachable)
-function isDefiniteExit(node: Node): boolean {
-	if (node == null) return false;
-	if (node.kind == NodeKind.ReturnStmt) return true;
-	if (node.kind == NodeKind.ThrowStmt) return true;
-	if (node.kind == NodeKind.BreakStmt) return true;
-	if (node.kind == NodeKind.ContinueStmt) return true;
-	if (node.kind == NodeKind.BlockStmt) {
-		const bd = node.data as BlockStmtData;
-		if (bd.statements.length == 0) return false;
-		return isDefiniteExit(bd.statements[bd.statements.length - 1]);
-	}
-	return false;
-}
-
 function refuseVoidCondition(ctx: CheckerContext, cond: Node): void {
 	if (cond == null as unknown as Node) return;
 	refuseFunctionTruthiness(ctx, cond);
@@ -4690,11 +4675,6 @@ function asPreludeUnit(ctx: CheckerContext, load: () => void): void {
 		swapModuleCtxRegistry(buildModules);
 		rewindTemplateGensym(outerGensym);
 	}
-}
-
-// Get the shared IdentCache from a prelude context.
-export function getSharedIdentCache(ctx: CheckerContext): IdentCache {
-	return ctx.table.identCache;
 }
 
 // Inject exported prelude symbols and converters into a module context.

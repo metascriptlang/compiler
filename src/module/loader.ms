@@ -303,15 +303,6 @@ function finalizeModule(graph: ModuleGraph, mod: Module, path: string): void {
 	graph.loadOrder.push(path);
 }
 
-// Helper: create module, add to graph, push import stack.
-// Isolates Module* from caller's DRC scope (avoids premature msDecref).
-function createAndAddModule(graph: ModuleGraph, path: string): void {
-	const mod = createModule(path);
-	mod.state = ModuleState.Loading;
-	addModule(graph, mod);
-	pushImportStack(graph, path);
-}
-
 let _moduleParses: int32 = 0;
 
 export function moduleParseCount(): int32 {
