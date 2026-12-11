@@ -532,6 +532,33 @@ function isPackageCommand(command: string): boolean {
 	return command == "add" || command == "remove" || command == "install" || command == "publish" || command == "login" || command == "logout" || command == "whoami" || command == "org";
 }
 
+function checkPackageArgs(opts: CliOptions): Result<void, string> {
+	const command = opts.command;
+	if (opts.dryRun && command != "publish") return Result.err(`msc ${command} has no dry run; drop --dry-run`);
+	const global = opts.extraArgs.includes("-g") || opts.extraArgs.includes("--global");
+	const options: string[] = match (command) {
+		"add" => ["-D", "--dev"],
+		"remove" | "install" => ["-g", "--global"],
+		"whoami" => ["--json"],
+		_ => [],
+	};
+	const operands: string[] = opts.inputFile == "" ? [] : [opts.inputFile];
+	for (const arg of opts.extraArgs) {
+		if (!arg.startsWith("-")) operands.push(arg);
+		else if (!options.includes(arg)) return Result.err(`unknown option '${arg}' for msc ${command}`);
+	}
+	if (command == "org") return Result.ok(null);
+	const takes = match (command) {
+		"add" => "one package specifier",
+		"remove" => "one package name",
+		"install" => global ? "one package specifier after -g" : "no package; msc add <spec> adds one to the project, msc install -g <spec> installs one globally",
+		_ => "no argument",
+	};
+	const limit = command == "add" || command == "remove" || (command == "install" && global) ? 1 : 0;
+	if (operands.length > limit) return Result.err(`unexpected argument '${operands[limit]}': msc ${command} takes ${takes}`);
+	return Result.ok(null);
+}
+
 export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Result<void, string> {
 	let positionalIdx = 0;
 	let cflags = "";
@@ -856,6 +883,7 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 	if (opts.target == Target.Raiser && opts.gcMode != "drc") {
 		return Result.err(`--mm=${opts.gcMode} has no Raiser memory model; --target=raiser runs drc only`);
 	}
+	if (isPackageCommand(opts.command)) try checkPackageArgs(opts);
 	return Result.ok(null);
 }
 
@@ -1144,9 +1172,32 @@ function refusal(args: string[]): string {
 	return parsed.ok ? "" : parsed.error;
 }
 
-test "a package command still takes flags through" {
-	const opts = parseForTest(["add", "pkg", "--dev", "x"]);
-	assert opts.extraArgs.length == 2 && opts.extraArgs[0] == "--dev";
+test "a package command takes the arguments docs/PACKAGE.md lists" {
+	const opts = newCliOptions();
+	assert applyArgs(opts, ["add", "pkg", "--dev"], 0).ok;
+	assert opts.extraArgs.length == 1 && opts.extraArgs[0] == "--dev";
+	for (const args of [
+		["add", "a", "-D"], ["remove", "-g", "a"], ["remove", "a", "--global"],
+		["install"], ["install", "-g"], ["install", "-g", "a"],
+		["publish", "--dry-run"], ["--dry-run", "publish"], ["login"], ["logout"],
+		["whoami", "--json"], ["org", "role", "acme", "son", "admin"],
+	]) {
+		assert refusal(args) == "", args.join(" ");
+	}
+}
+
+test "a package command refuses an argument it would drop, naming it" {
+	assert refusal(["install", "foo"]) == "unexpected argument 'foo': msc install takes no package; msc add <spec> adds one to the project, msc install -g <spec> installs one globally";
+	assert refusal(["install", "-g", "a", "b"]) == "unexpected argument 'b': msc install takes one package specifier after -g";
+	assert refusal(["remove", "a", "b"]) == "unexpected argument 'b': msc remove takes one package name";
+	assert refusal(["add", "a", "b"]) == "unexpected argument 'b': msc add takes one package specifier";
+	for (const command of ["publish", "login", "logout", "whoami"]) {
+		assert refusal([command, "x"]) == `unexpected argument 'x': msc ${command} takes no argument`;
+	}
+	assert refusal(["add", "-g", "a"]) == "unknown option '-g' for msc add";
+	assert refusal(["install", "--frozen"]) == "unknown option '--frozen' for msc install";
+	assert refusal(["org", "list", "--json"]) == "unknown option '--json' for msc org";
+	assert refusal(["add", "--dry-run", "a"]) == "msc add has no dry run; drop --dry-run";
 }
 
 test "update is no command, so it takes no package option or argument" {

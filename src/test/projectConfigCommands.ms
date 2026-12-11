@@ -326,6 +326,22 @@ function unformatted(dir: string, output: string): string {
 	return found.join(",");
 }
 
+function packageCommandChecks(): void {
+	const dir = `${root}/packageCommands`;
+	const home = `${dir}/home`;
+	ensureDir(`${dir}/src`);
+	ensureDir(home);
+	put(`${dir}/build.ms`, 'export default {\n\tpackage: { name: "probe", version: "1.0.0" },\n};\n');
+	put(`${dir}/src/index.ms`, "export const one = 1;\n");
+	const msc = (args: string[]): string => {
+		const r = execFileCapture("env", [`HOME=${home}`, `USERPROFILE=${home}`, "MSC_NO_UPDATE_CHECK=1", compiler, "--colors=off", ...args], dir);
+		return plain(r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`);
+	};
+	record("install refuses a package it would drop, naming it",
+		"exit 1: error: unexpected argument 'foo': msc install takes no package; msc add <spec> adds one to the project, msc install -g <spec> installs one globally",
+		msc(["install", "foo"]));
+}
+
 function fmtChecks(): void {
 	if (platform == "windows") return;
 	const dir = `${root}/fmt`;
@@ -1075,6 +1091,10 @@ if (argv.includes("--fmt")) {
 	fmtChecks();
 	report();
 }
+if (argv.includes("--package-commands")) {
+	packageCommandChecks();
+	report();
+}
 buildCorrectness();
 configureCacheChecks();
 if (argv.includes("--build-correctness")) report();
@@ -1087,6 +1107,7 @@ headerChecks();
 dynamicLibraryChecks();
 libraryInitChecks();
 fmtChecks();
+packageCommandChecks();
 foreignRunChecks();
 
 ensureDir(`${root}/lib`);
