@@ -3131,6 +3131,39 @@ test "engine: an int32 counter below an int32 bound steps without a range check,
 	assert grownByIndex.error == "" && grownByIndex.output == "31\n", `${grownByIndex.error} ${grownByIndex.output}`;
 }
 
+test "engine: x += literal and x -= literal step with an immediate as i++ does, and keep the range check where no counter proof holds" {
+	const same = [
+		"function f(a: int32[]): int64 { let s: int64 = 0; for (let i: int32 = 0; i < a.length; i += 1) { s = a[i]; } return s; } console.log(`${f([1, 2])}`);",
+		"function f(a: int32[]): int64 { let s: int64 = 0; for (let i = 0; i < a.length; i += 1) { s = a[i]; } return s; } console.log(`${f([1, 2])}`);",
+		"function f(n: int32): int64 { let s: int64 = 0; let i: int32 = 0; while (i < n) { s = i; i += 1; } return s; } console.log(`${f(5)}`);",
+	];
+	for (const program of same) {
+		const f = compiledFunc(program, "f");
+		assert countNamed(f, "NarrowS") == 0 && countNamed(f, "AddI64") == 0 && countNamed(f, "AddI64Imm") + countNamed(f, "ForLtI64") >= 1, disasmFunc(f);
+	}
+	const wide = compiledFunc("function f(n: int64): int64 { let s: int64 = 0; for (let i: int64 = 0; i < n; i += 1) { s = i; } return s; } console.log(`${f(3)}`);", "f");
+	assert countNamed(wide, "AddI64") == 0 && countNamed(wide, "NarrowS") == 0, disasmFunc(wide);
+	const down = compiledFunc("function f(a: int32[]): int64 { let s: int64 = 0; for (let i = a.length - 1; i >= 0; i -= 1) { s = a[i]; } return s; } console.log(`${f([1, 2])}`);", "f");
+	assert countNamed(down, "SubI64") == 0 && countNamed(down, "SubI64Imm") >= 2 && countNamed(down, "NarrowS") >= 2, disasmFunc(down);
+	const kept = [
+		"function f(n: int32): int64 { let s: int64 = 0; for (let i: int32 = 0; i < n; i += 1) { if (i == 1) i = 2147483647; s += 1; } return s; } console.log(`${f(5)}`);",
+		"function f(n: int64): int64 { let s: int64 = 0; for (let i: int32 = 0; i < n; i += 1) { s += 1; } return s; } console.log(`${f(5)}`);",
+		"function f(n: int32): int64 { let s: int64 = 0; for (let i: int32 = 0; i <= n; i += 1) { s += 1; } return s; } console.log(`${f(5)}`);",
+	];
+	for (const program of kept) {
+		const f = compiledFunc(program, "f");
+		assert countNamed(f, "NarrowS") >= 1 && countNamed(f, "AddI64") == 0 && countNamed(f, "AddI64Imm") + countNamed(f, "ForLtI64Imm") + countNamed(f, "ForLtI64") >= 1, disasmFunc(f);
+	}
+	const field = compiledFunc("class C { n: int32 = 0; } function f(c: C): int32 { c.n += 3; c.n -= 1; return c.n; } console.log(`${f(new C())}`);", "f");
+	assert countNamed(field, "AddI64") == 0 && countNamed(field, "SubI64") == 0 && countNamed(field, "NarrowS") == 2, disasmFunc(field);
+	const ctx = evalVM("function f(): int64 { let s: int64 = 0; let a: int32 = 5; a += 3; a -= 10; s += a; for (let i: int32 = 0; i < 4; i += 1) { s += i; } let d: int32 = 3; d -= 1; return s + d; } console.log(`${f()}`);");
+	assert ctx.error == "" && ctx.output == "6\n", `${ctx.error} ${ctx.output}`;
+	const up = evalVM("function f(): int32 { let a: int32 = 2147483647; a += 1; return a; } console.log(`${f()}`);");
+	assert up.error.indexOf("over- or underflow") >= 0, up.error;
+	const dn = evalVM("function f(): int32 { let a: int32 = -2147483648; a -= 1; return a; } console.log(`${f()}`);");
+	assert dn.error.indexOf("over- or underflow") >= 0, dn.error;
+}
+
 test "engine: a widening integer conversion emits no instruction, a narrowing one keeps its range check" {
 	const widen = compiledFunc("function f(a: int32, b: uint8, c: uint32, d: int16): int64 { const x: int64 = a; const y: int64 = b; const z: int64 = c; const w: int32 = d; return x + y + z + w; } console.log(`${f(-1, 2, 3, 4)}`);", "f");
 	assert countNamed(widen, "Conv") == 0, disasmFunc(widen);

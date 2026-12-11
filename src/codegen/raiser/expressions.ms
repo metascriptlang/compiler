@@ -2533,6 +2533,15 @@ function compileCompoundOperand(s: RaiserCompState, op: string, right: Node): in
 	return isBitwiseOp(op.slice(0, op.length - 1)) ? compileBitwiseOperand(s, right) : compileExpr(s, right);
 }
 
+function compoundImmStep(s: RaiserCompState, op: string, d: BinaryExprData): boolean {
+	return (op == "+=" || op == "-=") && immLiteral(d.right) && !isFloatExpr(d.left) && !isUnsignedBand(d.left.nodeType) && !exprIsString(s, d.left);
+}
+
+function emitCompoundImm(s: RaiserCompState, node: Node, op: string, reg: int32, d: BinaryExprData): void {
+	emitInst(s, raiserABC(op == "+=" ? RaiserOpcode.AddI64Imm : RaiserOpcode.SubI64Imm, reg, reg, immField(immLiteralValue(d.right))));
+	if (!node.flags.has(NodeFlag.NoOverflowCheck)) emitAtWidth(s, reg, d.left.nodeType);
+}
+
 function compileCompoundAssign(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as BinaryExprData;
 	const op = d.operator;
@@ -2568,6 +2577,11 @@ function compileCompoundAssign(s: RaiserCompState, node: Node): int32 {
 	if (d.left.kind == NodeKind.Identifier) {
 		const global = resolveGlobal(s, d.left.resolvedSym);
 		const targetReg = global >= 0 ? compileExpr(s, d.left) : resolveLocal(s, d.left.resolvedSym);
+		if (targetReg >= 0 && compoundImmStep(s, op, d)) {
+			emitCompoundImm(s, node, op, targetReg, d);
+			if (global >= 0) emitInst(s, raiserABC(RaiserOpcode.StoreGlobal, targetReg, global, 0));
+			return targetReg;
+		}
 		if (targetReg >= 0) {
 			const strConcat = op == "+=" && (exprIsString(s, d.left) || exprIsString(s, d.right));
 			const rhsReg = strConcat ? compileStringPart(s, d.right) : compileCompoundOperand(s, op, d.right);
@@ -2591,6 +2605,11 @@ function compileCompoundAssign(s: RaiserCompState, node: Node): int32 {
 		const nameIdx = addConst(s, raiserConstString(md.property));
 		const tmpReg = allocFor(s, d.left.nodeType);
 		emitInst(s, memberInst(s, d.left, part, true, tmpReg, objReg, nameIdx));
+		if (compoundImmStep(s, op, d)) {
+			emitCompoundImm(s, node, op, tmpReg, d);
+			emitInst(s, memberInst(s, d.left, part, false, objReg, nameIdx, tmpReg));
+			return tmpReg;
+		}
 		const strConcat = op == "+=" && (exprIsString(s, d.left) || exprIsString(s, d.right));
 		const rhsReg = strConcat ? compileStringPart(s, d.right) : compileCompoundOperand(s, op, d.right);
 		if (strConcat) {
