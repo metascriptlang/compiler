@@ -3933,10 +3933,11 @@ function hcrPathChanged(paths: string[], path: string): boolean {
 }
 
 let hcrRestartReason = "";
+let hcrBundleLoaded = true;
 
 function publishHcrBuildAbi(state: HcrBuildAbi, changedPaths: string[]): void {
 	const decisions: HcrReloadDecision[] = [];
-	if (state.hadCurrent) {
+	if (state.hadCurrent && hcrBundleLoaded) {
 		for (const current of state.current) {
 			if (hcrManifestById(state.candidate, current.moduleId) == null) {
 				decisions.push({
@@ -4754,6 +4755,7 @@ export function cmdRunHcr(entryPath: string, opts: CliOptions, reload: WatchOpti
 		return Result.ok(next);
 	};
 	const run = openWatch(entryPath, opts, hcrReload, entryArg);
+	hcrBundleLoaded = false;
 	while (!watchBuild(run)) {
 		if (!watchNext(run, (): boolean => false)) {
 			emitEvent("exit", `,"code":1`);
@@ -4767,6 +4769,7 @@ export function cmdRunHcr(entryPath: string, opts: CliOptions, reload: WatchOpti
 	const tail: VerdictTail = { path: `${dir}/${stem}.reload.jsonl`, offset: 0, line: 0 };
 	remove(tail.path);
 	let running = spawn((): int32 => runHost(host, dir, stem, ctl, hostLabel));
+	hcrBundleLoaded = true;
 	warmHcrSession(run.opts);
 	const keys: string[] = [""];
 	const relayFailed = [false];
