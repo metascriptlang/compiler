@@ -875,7 +875,13 @@ the link of changed images and the ABI bundle. A compile error ends the build, n
 the next save continues from the kept session.
 
 A module is checked again when its text, or any module it imports transitively, changed
-([`TRANSAM.md`](TRANSAM.md) §3), and lowered again when it was checked again. A warm build has to
+([`TRANSAM.md`](TRANSAM.md) §3), or a compile-time input it read changed, and lowered again when it was
+checked again. Every build reads those inputs again before it checks: a file, an env variable, a
+define, and a process run named whole by its arguments (`exec`, `execFileResult`, `captureShell`,
+`captureArgv`), which runs again and is compared by everything it reports; the run made for that
+comparison is the one the module's next check reads, so a build runs each such call once. Any other
+process use (inherited output, a child process, the environment listed whole) is never current, so a
+module that makes one is checked again in every build. Pinned by `src/test/ic/cases/comptimeProcessSame.txt`. A warm build has to
 emit the C a cold build emits, and four inputs of a module's lowering come from other modules.
 Each is compared with the previous build; a change makes the build start from scratch, with the
 reason printed (`watch: rebuilding from scratch: …`):
