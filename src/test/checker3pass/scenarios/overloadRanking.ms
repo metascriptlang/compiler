@@ -194,3 +194,38 @@ function h(x: string): string { return x; }
 `).errors;
 	assert errors.length == 0, errors.join("\n");
 }
+
+test "an overload every argument fits exactly beats one that converts an argument, in either declaration order" {
+	const errors = checkOnly(`
+function h(a: number, b: number): string { return "number"; }
+function h(a: number, b: int32): int32 { return 1; }
+function k(a: number, b: int32): int32 { return 1; }
+function k(a: number, b: number): string { return "number"; }
+const i: int32 = 3;
+const x: number = 1.5;
+const a: int32 = h(x, i);
+const b: string = h(x, x);
+const c: int32 = k(x, i);
+const d: string = k(x, x);
+`).errors;
+	assert errors.length == 0, errors.join("\n");
+}
+
+test "a call no candidate fits, or two overloads that differ only by parameter names fit alike, is refused at the call" {
+	const errors = checkOnly(`
+function one(a: number): number { return a; }
+function two(a: number): number { return a; }
+function two(a: string): string { return a; }
+function same(a: number): string { return "s"; }
+function same(b: number): number { return 1; }
+const p = one("s");
+const q = two();
+const r = two(true);
+const s = same(1);
+`).errors;
+	assert errors.length == 4, errors.join("\n");
+	assert errors[0] == "Argument type mismatch in 'one' arg 0: got string, expected number", errors.join("\n");
+	assert errors[1].startsWith("No matching overload for 'two'") && errors[1].contains("expected 1 argument(s), got 0"), errors.join("\n");
+	assert errors[2].startsWith("No matching overload for 'two'") && errors[2].contains("first mismatch at position 1: expected 'number', got 'boolean'"), errors.join("\n");
+	assert errors[3] == "Ambiguous call to overloaded function 'same'", errors.join("\n");
+}
