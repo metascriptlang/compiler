@@ -94,6 +94,40 @@ On 1 MB inputs it runs at a tenth of node (aes-gcm 263 vs 3463 MB/s) or half (sh
 `msAesBytes` in `std/crypto/aes/index.jms`). The Sync rows run the portable code and are 4x (ed25519 signSync) to
 160x (sha512) behind node; argon2id takes 118 ms per hash against 1.7 ms on C.
 
+### rtx and m1m, 2026-12-11, the RSA and EC rows at the close of arc crypto-wide-kernels
+
+The nine RSA and EC rows only, as `bench.ms`'s and `bench.node.mjs`'s own rows (copies with the other rows cut, harness unchanged), arms `candidate node` alternating in each round, `src/bench/run.sh crypto 9`, `--release`. Tree: main `e5ca4b285634` plus the three commits of `fix-sized-array-param-ptr` (landed as `7dcbd4163dd7`); the cleanup slice landed after it moves no measured path. `msc-cand` built from that tree in the same call. node v24.1.0. Cells are the median of nine rounds; the ratio column is the median of the nine per-round ratios.
+
+m1m (Apple M1 Pro, Darwin arm64, no IFMA), one `--quiet 8` window (ledger `QUIET BEGIN` 2026-12-10T23:43:28Z, `QUIET END` 23:48:37Z), load 13.5 before (the tail of the build) and 1.9 after; per-round ratios spread under 0.03:
+
+| row | unit | candidate | node | C/node |
+|---|---|---|---|---|
+| rsa-2048 sign pkcs1 64 B | us/op | 1043.8 | 517.6 | 2.02x |
+| rsa-2048 verify pkcs1 64 B | us/op | 24.66 | 16.78 | 1.47x |
+| rsa-2048 oaep decrypt 32 B | us/op | 1045.1 | 519.3 | 2.02x |
+| ecdsa-p256 sign 64 B | us/op | 26.36 | 20.45 | 1.29x |
+| ecdsa-p256 verify 64 B | us/op | 67.10 | 55.16 | 1.22x |
+| ecdh-p256 shared | us/op | 60.82 | 82.58 | 0.74x |
+| ecdsa-p384 sign 64 B | us/op | 77.73 | 573.7 | 0.14x |
+| ecdsa-p384 verify 64 B | us/op | 213.4 | 468.3 | 0.45x |
+| ecdh-p384 shared | us/op | 185.0 | 869.0 | 0.21x |
+
+rtx (Ryzen 9 9950X, AVX-512 IFMA): no quiet window opened in eleven hours of waiting (gates ran back to back), so the table is a `--ab` run at load 17.2 before and 16.1 after (1-minute values; 39.4 and 34.8 over 15 minutes). The per-round ratios spread widely, so the range of the nine is given beside the median; compare a ratio only within this table:
+
+| row | unit | candidate | node | C/node median | range of 9 |
+|---|---|---|---|---|---|
+| rsa-2048 sign pkcs1 64 B | us/op | 210.7 | 173.9 | 1.21x | 1.10-1.35 |
+| rsa-2048 verify pkcs1 64 B | us/op | 16.40 | 13.55 | 1.21x | 1.12-1.88 |
+| rsa-2048 oaep decrypt 32 B | us/op | 211.4 | 176.3 | 1.22x | 1.04-1.37 |
+| ecdsa-p256 sign 64 B | us/op | 20.49 | 14.17 | 1.42x | 1.21-1.66 |
+| ecdsa-p256 verify 64 B | us/op | 53.47 | 36.69 | 1.48x | 1.08-2.15 |
+| ecdh-p256 shared | us/op | 48.06 | 54.36 | 0.90x | 0.85-1.20 |
+| ecdsa-p384 sign 64 B | us/op | 52.36 | 426.2 | 0.12x | 0.11-0.17 |
+| ecdsa-p384 verify 64 B | us/op | 148.4 | 359.7 | 0.42x | 0.35-0.59 |
+| ecdh-p384 shared | us/op | 126.5 | 649.4 | 0.19x | 0.12-0.27 |
+
+Two earlier whole-bench runs on rtx the same night (load 13.6 to 78.1) were dropped: node's own AES-GCM read 734-1263 MB/s against 3463 in the 2026-12-06 window, so the host, not the code, set those numbers.
+
 ### rtx and m1m, 2026-12-08, the RSA rows after the IFMA dual exponentiation and the unblinded padded exponents
 
 Only the three RSA rows were re-run, as `bench.ms`'s own rows and `bench.node.mjs`'s (copies with the other rows cut, harness unchanged), `--release`, a fresh 2048-bit key per process. Each round ran this tree (`90e04b14f59e11627181fb039408ed5bb5283a2c`), main `d87e5cdf672a` and node one after another, eight rounds, uptime printed each round; cells are the median of the eight rounds, each round the harness's median of three. rtx (Ryzen 9 9950X, AVX-512 IFMA, node v24.1.0) load 31.99-41.84 in the rounds, so only the ratios within a round compare; m1m (Apple M1 Pro class, Darwin 25.5.0, node v24.1.0, no IFMA, so `ff.ms`) load 3.9-5.9.
