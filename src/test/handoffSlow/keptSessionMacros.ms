@@ -1,8 +1,9 @@
 import { compileRaiserChunks, runRaiser } from "../../compiler/compile";
 import { newCliOptions } from "../../compiler/options";
 import { createBuildSession, BuildSession } from "../../compiler/buildSession";
-import { RaiserBuiltChunks, linkRaiserChunks } from "../../codegen/raiser/chunks";
-import { encodeRaiserChunk, encodeRaiserProgram } from "../../raiser/chunk";
+import { RaiserBuiltChunks, linkRaiserChunks, declRowsBuiltCount } from "../../codegen/raiser/chunks";
+import { RaiserChunk, encodeRaiserChunk, encodeRaiserProgram } from "../../raiser/chunk";
+import { HeldBody, encodeRaiserArtifact, bodiesEncodedCount } from "../../raiser/artifact";
 import { macroCompileCount } from "../../compiler/meta/expand";
 import { engineBuildLoweredCount, engineRecheckCount } from "../../codegen/raiser/eval";
 import { mkdirExclusive, ensureDir, removeAll, writeFile } from "std/fs";
@@ -142,4 +143,27 @@ test "an edit of a module with a comptime block runs the helpers its kept sessio
 	const files = [["main.ms", comptimeMain(0, "")], ["helper.ms", helper("one")], ["shapes.ms", SHAPES]];
 	const steps = keptSteps(files, [[["main.ms", comptimeMain(1, "")]], [["main.ms", comptimeMain(1, SQUARE_NAME)]]]);
 	assert steps == "one shape 1/0/1 | one square 1/0/3", steps;
+}
+
+test "a kept session's next build takes the decl rows and encoded bodies of the modules an edit does not reach" {
+	const dir = freshDir();
+	try {
+		writeProject(dir, [["main.ms", macroMain(0)], ["macros.ms", MACROS], ["helper.ms", helper("one")]]);
+		const entry = `${dir}/main.ms`;
+		const session: BuildSession = createBuildSession(true);
+		const held = new HashMap<RaiserChunk, HeldBody>();
+		encodeRaiserArtifact(compileRaiserChunks(entry, newCliOptions(), session).set, "fingerprint", "os", "", held);
+		writeProject(dir, [["main.ms", macroMain(1)]]);
+		const rows = declRowsBuiltCount();
+		const built = compileRaiserChunks(entry, newCliOptions(), session);
+		const builtRows = declRowsBuiltCount() - rows;
+		const bodies = bodiesEncodedCount();
+		const saved = encodeRaiserArtifact(built.set, "fingerprint", "os", "", held);
+		const encoded = bodiesEncodedCount() - bodies;
+		const same = sameBytes(saved, encodeRaiserArtifact(built.set, "fingerprint", "os", ""));
+		const diagnostics = linkRaiserChunks(built, true).diagnostics.length == linkRaiserChunks(built).diagnostics.length;
+		assert `${builtRows}/${encoded}/${same}/${diagnostics}` == "1/2/true/true", `${builtRows}/${encoded}/${same}/${diagnostics}`;
+	} finally {
+		removeAll(dir);
+	}
 }
