@@ -584,23 +584,27 @@ export function genHcrCoreDispatcher(modulePaths: string[], outputs: CModuleOutp
 	return extract(b);
 }
 
-export function genHcrImageDispatcher(output: CModuleOutput, isEntry: boolean, deferred: boolean): string {
+export function genHcrImageDispatcher(output: CModuleOutput, isEntry: boolean, plan: DynamicModulePlan): string {
 	const b = createBuilder();
 	const modName = mangleModuleName(buildModuleNameRoots(), output.modulePath);
+	const deferred = plan.lazy.has(output.modulePath) && plan.records.includes(output.modulePath);
+	const evaluated = !plan.lazy.has(output.modulePath) || deferred;
+	const runsInit = evaluated && (output.hasInit || isEntry);
+	const runsDeinit = evaluated && output.hasDeinit;
 	addLine(b, "#include \"runtime/hcr.h\"");
 	addNewline(b);
 	if (output.hasDatInit) addLine(b, `void ${modName}__DatInit000(void);`);
-	if (output.hasInit || isEntry) addLine(b, `void ${modName}__Init000(void);`);
-	if (output.hasDeinit) addLine(b, `void ${modName}__Deinit000(void);`);
+	if (runsInit) addLine(b, `void ${modName}__Init000(void);`);
+	if (runsDeinit) addLine(b, `void ${modName}__Deinit000(void);`);
 	addNewline(b);
 	addLine(b, "MS_HCR_EXPORT void DatInit000(void) {");
 	addLine(b, "  msHcrCoreInit();");
 	if (output.hasDatInit) addLine(b, `  ${modName}__DatInit000();`);
 	addLine(b, "}");
 	addLine(b, "MS_HCR_EXPORT void Init000(void) {");
-	if (output.hasInit || isEntry) addLine(b, `  ${modName}__Init000();`);
+	if (runsInit) addLine(b, `  ${modName}__Init000();`);
 	addLine(b, "}");
-	if (output.hasDeinit) {
+	if (runsDeinit) {
 		addLine(b, "MS_HCR_EXPORT void Deinit000(void) {");
 		addLine(b, `  ${modName}__Deinit000();`);
 		addLine(b, "}");

@@ -5542,7 +5542,7 @@ resetLiftedOps();
 			const output = moduleOutputFor(moduleOutputs, mp);
 			if (output == null) continue;
 			const imagePath = `${emitDir}/_hcrimage_${mangleModuleName(buildModuleNameRoots(), mp)}.c`;
-			const imageSource = genHcrImageDispatcher(output, mp == entryPath, dynamicPlan.lazy.has(mp));
+			const imageSource = genHcrImageDispatcher(output, mp == entryPath, dynamicPlan);
 			dumpForVerify(`_hcrimage_${mangleModuleName(buildModuleNameRoots(), mp)}`, imageSource);
 			writeOutput(imagePath, imageSource);
 			printDiag(`${green("  Wrote")} ${bold(imagePath)}`);
@@ -5599,7 +5599,7 @@ resetLiftedOps();
 				printErrorOut(`internal: HCR module '${mp}' produced no C output`);
 				throw new Error(BUILD_STOPPED);
 			}
-			pushDispatcherJob(cJobs, oSlots, `_hcrimage_${mangleModuleName(buildModuleNameRoots(), mp)}`, genHcrImageDispatcher(output, mp == entryPath, dynamicPlan.lazy.has(mp)), imageFlags, opts);
+			pushDispatcherJob(cJobs, oSlots, `_hcrimage_${mangleModuleName(buildModuleNameRoots(), mp)}`, genHcrImageDispatcher(output, mp == entryPath, dynamicPlan), imageFlags, opts);
 			hcrImageSlots.push(oSlots.length - 1);
 		}
 	} else {
