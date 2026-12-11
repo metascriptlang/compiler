@@ -5,7 +5,7 @@ import { CheckerContext } from "../../checker/context";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { checkedRowPayload } from "../../checker/stdUnit";
 import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
-import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, homeOwnSymbols, ownSymbolsDiffer, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub, itemIdentityNow, forgetHomed, homeTreeSymbols, LoadedLowered, factsNameNodes, materializeAnalysed } from "./lowered";
+import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, homeOwnSymbols, ownSymbolsDiffer, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub, itemIdentityNow, forgetHomed, homeTreeSymbols, LoadedLowered, factsNameNodes, materializeAnalysed, splitNodes, publishNodeFile, joinNodes, readNodeText, nodesEagerOn } from "./lowered";
 import { wellKnownTypes } from "../../checker/types";
 import { SymbolFlag } from "../../checker/symbol";
 import { flowStart, flowStop, flowTally } from "../flows";
@@ -81,6 +81,9 @@ export class LoweredAToWrite {
 
 export class AProbe {
 	reason: string = "";
+	dir: string = "";
+	nodeDigest: string = "";
+	apart: boolean = false;
 	owners: string[][] = [];
 	items: string[][] = [];
 	moves: string[] = [];
@@ -174,9 +177,10 @@ function itemRows(refs: LoweredRefs): string[][] {
 }
 
 // The rows the decision reads, then the same rows with the passes' fact lists before the closing line: only the file that holds the tree carries the lists, because no decision reads them.
-function encodeUnitRows(m: LoweredAToWrite, guard: LoweredGuard, owners: string[][], items: string[][], id: string, treeDigest: string): string[] {
+function encodeUnitRows(m: LoweredAToWrite, guard: LoweredGuard, owners: string[][], items: string[][], id: string, treeDigest: string, nodeDigest: string): string[] {
 	const lines = headerLines(m.modPath, guard);
 	lines.push(`T\t${treeDigest}`);
+	if (nodeDigest != "") lines.push(`V\t${nodeDigest}`);
 	for (const o of owners) lines.push(`S\t${escapeP(o[0])}\t${escapeP(o[1])}`);
 	for (const it of items) lines.push(`I\t${it[0]}\t${escapeP(it[1])}\t${escapeP(it[2])}`);
 	for (const row of m.reads) lines.push(`R\t${readRow(row)}`);
@@ -192,8 +196,9 @@ function encodeUnitRows(m: LoweredAToWrite, guard: LoweredGuard, owners: string[
 
 // A file that is missing, written for other inputs, cut short or altered is a reason to build the module again, never an error.
 // With `meta` only the rows file beside the tree is read, and the tree is left unread.
-export function probeLoweredA(dir: string, modPath: string, expected: LoweredGuard, meta: boolean = false, withFacts: boolean = true): AProbe {
+export function probeLoweredA(dir: string, modPath: string, expected: LoweredGuard, meta: boolean = false, withFacts: boolean = true, lazyNodes: boolean = false): AProbe {
 	const probe = new AProbe();
+	probe.dir = dir;
 	const file = meta ? loweredAMetaFile(dir, modPath, expected.key) : loweredAFile(dir, modPath, expected.key);
 	if (!exists(file)) {
 		probe.reason = "no unit";
@@ -265,6 +270,8 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 			else probe.moves.push(unreadRow(cols));
 		} else if (line.startsWith("T\t")) {
 			probe.treeDigest = line.substring(2);
+		} else if (line.startsWith("V\t")) {
+			probe.nodeDigest = line.substring(2);
 		} else if (line.startsWith("R\t") || line.startsWith("Q\t")) {
 			const cols = line.substring(2).split("\t");
 			if (cols.length != 3) {
@@ -305,13 +312,24 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 	probe.headId = loweredTextId(factAt < 0 ? text.substring(0, at) : `${text.substring(0, factAt)}${text.substring(sumAt, at)}`);
 	if (meta) {
 		if (sum == "" || at != text.length) probe.reason = "torn";
+		else if (probe.nodeDigest != "" && nodesEagerOn()) probe.reason = readNodeText(dir, probe.nodeDigest).why;
 		return probe;
 	}
 	probe.body = text.substring(at);
 	if (sum == "") {
 		probe.reason = "torn";
 		probe.body = "";
+		return probe;
 	}
+	if (probe.nodeDigest == "") return probe;
+	if (lazyNodes && !nodesEagerOn()) {
+		probe.apart = true;
+		return probe;
+	}
+	const joined = joinNodes(dir, probe.body);
+	if (joined.why != "") probe.reason = joined.why;
+	else if (joined.digest != probe.nodeDigest) probe.reason = "torn";
+	else probe.body = joined.text;
 	return probe;
 }
 
@@ -777,7 +795,7 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 		return false;
 	}
 	const fFile = flowStart();
-	const probe = probeLoweredA(dir, modPath, guard, false, false);
+	const probe = probeLoweredA(dir, modPath, guard, false, false, defer);
 	flowStop("a.reuse.read.file", fFile);
 	r.treeFilesRead += 1;
 	if (probe.reason != "") {
@@ -812,7 +830,8 @@ export function loadAnalysedAt(r: AReuse, dir: string, modPath: string, tree: No
 	let open: OpenUnit;
 	const fOpen = flowStart();
 	try {
-		open = openFullUnit(probe.body, modPath, ctx, reg, defer);
+		open = openFullUnit(probe.body, modPath, ctx, reg, defer, probe.apart ? dir : "");
+		if (probe.apart && open.u.objs.nodeDigest != probe.nodeDigest) return miss("its node rows are those of another write");
 		flowStop("a.reuse.read.open", fOpen);
 	} catch (e) {
 		return miss(`its unit does not open: ${(e as Error).message}`);
@@ -1066,10 +1085,12 @@ export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config:
 		owned.push(enc.owners);
 		itemLists.push(enc.items);
 		if (ceiling != null) compareStored(ceiling, dir, m, guard, enc.treeDigest);
-		const [decided, rows] = encodeUnitRows(m, guard, enc.owners, enc.items, enc.id, enc.treeDigest);
-		publishUnitFile(loweredAFile(dir, m.modPath, m.key), m.modPath, `${rows}${enc.body}`);
+		const split = splitNodes(enc.body);
+		const [decided, rows] = encodeUnitRows(m, guard, enc.owners, enc.items, enc.id, enc.treeDigest, split.count > 0 ? split.digest : "");
+		if (split.count > 0) publishNodeFile(dir, m.modPath, split);
+		publishUnitFile(loweredAFile(dir, m.modPath, m.key), m.modPath, `${rows}${split.head}`);
 		publishUnitFile(loweredAMetaFile(dir, m.modPath, m.key), m.modPath, decided);
-		bytes += rows.length + decided.length + enc.body.length;
+		bytes += rows.length + decided.length + split.head.length + split.nodes.length;
 		bodies.push(enc.body);
 	}
 	if (reuse != null) lateCheckAnalysedReuse(reuse, reg);

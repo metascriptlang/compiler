@@ -108,7 +108,7 @@ export class RwVerdict {
 }
 
 // Before any head runs: whether each module's key and the recorded reads that can be asked now still hold. The reads of what an import lowered are asked at the module's head turn.
-export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, string>, asyncBodies: HashSet<string>, closures: HashMap<string, HashSet<string>>, overridesNow: (key: string) => string | null, ctorBound: HashMap<string, string>): void {
+export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, string>, asyncBodies: HashSet<string>, closures: HashMap<string, HashSet<string>>, overridesNow: (key: string) => string | null, ctorBound: HashMap<string, string>, lazyNodes: boolean = false): void {
 	const t0 = performance.now();
 	const own = new HashMap<string, boolean>();
 	for (const modPath of order) {
@@ -118,7 +118,7 @@ export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, s
 			rw.why.set(modPath, rw.unkeyed.get(modPath) ?? "unkeyed");
 			continue;
 		}
-		const probe = probeStageT(rw.dir, modPath, rwGuard(rw, modPath, raws.get(modPath)!));
+		const probe = probeStageT(rw.dir, modPath, rwGuard(rw, modPath, raws.get(modPath)!), lazyNodes);
 		if (probe.reason != "") {
 			rw.why.set(modPath, probe.reason == "no unit" ? "no unit for the key of its closure" : `${probe.reason} changed`);
 			continue;

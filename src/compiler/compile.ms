@@ -5361,7 +5361,7 @@ resetLiftedOps();
 		const fProbe = flowStart();
 		const raws = new HashMap<string, string>();
 		for (const cm of checkedMods) raws.set(cm.modPath, cm.source);
-		rwProbeAll(rw, rwOrder, raws, asyncBodies, rwClosures, overridesNow, rwCtorBound);
+		rwProbeAll(rw, rwOrder, raws, asyncBodies, rwClosures, overridesNow, rwCtorBound, deferOn);
 		rwRegistryStart = dispatchRegistryVersion(graph.dispatchRegistry);
 		flowStop("a.rw.probe", fProbe);
 	}

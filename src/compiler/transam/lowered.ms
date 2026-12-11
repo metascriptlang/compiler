@@ -3,7 +3,7 @@ import { Node, NodeKind, Symbol, Type, TypeFlag, TypeKind, InlineFrame } from ".
 import { CheckerContext, moduleItemPaths, moduleItemId, mapMintRowPaths } from "../../checker/context";
 import { identName, getIdentId } from "../../checker/idents";
 import { wellKnownTypes, isNominalKind, isReadonlyView, isPlainWrapper } from "../../checker/types";
-import { RowWriter, RowReader, rowLinksAre, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, materializeNodes, settleOwnTypes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome, copyLinkedSym, copyLinkedType } from "../../checker/rowCodec";
+import { RowWriter, RowReader, rowLinksAre, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, materializeNodes, materializeNodesFrom, settleOwnTypes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome, copyLinkedSym, copyLinkedType } from "../../checker/rowCodec";
 import {
 	UnitOut, UnitIn,
 	begin, end, putInt, putText, putIntList, putNode,
@@ -1424,6 +1424,7 @@ export class OpenUnit {
 	declPairs: int32[] = [];
 	root: Node = null as unknown as Node;
 	deferred: boolean = false;
+	nodeDir: string = "";
 	applied: boolean = false;
 	rootAt: int32 = -1;
 	offerAt: int32[] = [];
@@ -1575,9 +1576,10 @@ export function probeLoweredUnits(dir: string, mods: LoweredToLoad[], config: st
 	return out;
 }
 
-function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: CheckerContext, reg: LoweredHomes, stageT: boolean, full: boolean = false, defer: boolean = false): OpenUnit {
+function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: CheckerContext, reg: LoweredHomes, stageT: boolean, full: boolean = false, defer: boolean = false, nodeDir: string = ""): OpenUnit {
 	const p = new OpenUnit();
 	p.stageT = stageT;
+	p.nodeDir = nodeDir;
 	p.modPath = modPath;
 	p.ctx = ctx;
 	const log = reg.homedLog;
@@ -2202,10 +2204,10 @@ function unitPub(p: OpenUnit): LoadedLowered {
 
 // Reading a full unit among the other units: its own names are homed, and linking waits until every unit is read.
 // A deferred unit holds its node rows unread until its tree is wanted.
-export function openFullUnit(body: string, modPath: string, ctx: CheckerContext, reg: LoweredHomes, defer: boolean = false): OpenUnit {
+export function openFullUnit(body: string, modPath: string, ctx: CheckerContext, reg: LoweredHomes, defer: boolean = false, nodeDir: string = ""): OpenUnit {
 	const header = `${LOWERED_FULL_MAGIC}\nK\t${escapeP(unitModuleKey(modPath))}`;
 	if (!body.startsWith(header)) throw new Error(`internal: the full unit text is not the one of ${modPath}`);
-	const p = parseUnit(body, header.byteLength as int32, modPath, ctx, reg, false, true, defer);
+	const p = parseUnit(body, header.byteLength as int32, modPath, ctx, reg, false, true, defer, nodeDir);
 	if (p.deferred && p.offerAt.length > 0) p.offers.decode = (): void => {
 		materializeAnalysed(p, "offers");
 	};
@@ -2220,7 +2222,7 @@ export function factsNameNodes(p: OpenUnit): boolean {
 export function materializeAnalysed(p: OpenUnit, why: string): boolean {
 	if (!p.deferred) return false;
 	const u = p.u;
-	if (!u.objs.materializeNodes(u.rd)) throw new Error(`internal: analysed unit of ${p.modPath}: a node row does not link when its tree is wanted (first bad: node ${u.objs.badNode})`);
+	if (!loadNodes(p)) throw new Error(`internal: analysed unit of ${p.modPath}: a node row does not link when its tree is wanted (first bad: node ${u.objs.badNode})`);
 	const nodes = u.objs.nodes;
 	if (p.rootAt < 0 || p.rootAt >= nodes.length) throw new Error(`internal: analysed unit of ${p.modPath} roots its tree outside it`);
 	p.root = nodes[p.rootAt];
@@ -2370,6 +2372,8 @@ export function loweredTextId(text: string): string {
 
 export class UnitProbe {
 	reason: string = "";
+	dir: string = "";
+	apart: boolean = false;
 	text: string = "";
 	headerEnd: int32 = 0;
 	reads: string[][] = [];
@@ -2379,8 +2383,9 @@ export class UnitProbe {
 	late: string[][] = [];
 }
 
-export function probeStageT(dir: string, modPath: string, expected: LoweredGuard): UnitProbe {
+export function probeStageT(dir: string, modPath: string, expected: LoweredGuard, lazyNodes: boolean = false): UnitProbe {
 	const probe = new UnitProbe();
+	probe.dir = dir;
 	const file = stageTFile(dir, modPath, expected.key);
 	if (!exists(file)) {
 		probe.reason = "no unit";
@@ -2444,6 +2449,12 @@ export function probeStageT(dir: string, modPath: string, expected: LoweredGuard
 	probe.text = text;
 	probe.headerEnd = (at > 0 ? at - 1 : 0) as int32;
 	flowStop("t.file.header", fHeader);
+	if (lazyNodes && !nodesEagerOn()) probe.apart = true;
+	else {
+		const joined = joinNodes(dir, probe.text);
+		probe.text = joined.text;
+		probe.reason = joined.why;
+	}
 	return probe;
 }
 
@@ -2462,7 +2473,7 @@ export function deferredTopSymbols(p: OpenUnit): Symbol[][] | null {
 export function materializeStageT(p: OpenUnit): boolean {
 	if (!p.deferred) return false;
 	const u = p.u;
-	if (!u.objs.materializeNodes(u.rd)) throw new Error(`internal: lowered unit of ${p.modPath}: a node row does not link when its tree is wanted (first bad: node ${u.objs.badNode})`);
+	if (!loadNodes(p)) throw new Error(`internal: lowered unit of ${p.modPath}: a node row does not link when its tree is wanted (first bad: node ${u.objs.badNode})`);
 	const nodes = u.objs.nodes;
 	if (p.rootAt < 0 || p.rootAt >= nodes.length) throw new Error(`internal: lowered unit of ${p.modPath} roots its tree outside it`);
 	p.root = nodes[p.rootAt];
@@ -2478,7 +2489,7 @@ export function materializeStageT(p: OpenUnit): boolean {
 }
 
 export function openStageT(probe: UnitProbe, modPath: string, ctx: CheckerContext, reg: LoweredHomes, defer: boolean = false): OpenUnit {
-	const p = parseUnit(probe.text, probe.headerEnd, modPath, ctx, reg, true, false, defer);
+	const p = parseUnit(probe.apart && !defer ? wholeAtOpen(probe.dir, probe.text, modPath) : probe.text, probe.headerEnd, modPath, ctx, reg, true, false, defer, probe.dir);
 	for (const row of probe.late) {
 		p.lateAt.push(parseInt(row[0]) as int32);
 		const flags: int32[] = [];
@@ -2507,7 +2518,157 @@ export function stageTApply(p: OpenUnit): void {
 export function writeStageT(dir: string, modPath: string, key: string, text: string): void {
 	const made = ensureDir(dir);
 	if (!made.ok) throw new Error(`internal: the lowered unit directory ${dir} cannot be made`);
-	publishUnitFile(stageTFile(dir, modPath, key), modPath, text);
+	publishSplitUnit(dir, stageTFile(dir, modPath, key), modPath, text);
+}
+
+const NODE_FILE_EXT = ".ln";
+const NODE_MARK = "\nV\t";
+
+function nodeFile(dir: string, digest: string): string {
+	return `${dir}/${digest}${NODE_FILE_EXT}`;
+}
+
+// Whether a unit's node rows are read and verified when the unit is probed, which makes a bad node file a miss at plan time: the restarted build, a verify mode and a session that cannot restart read them so.
+export function nodesEagerOn(): boolean {
+	return env.get("MSC_LOWER_NODES_EAGER") == "1" || env.get("MSC_IC_VERIFY") == "1" || env.get("MSC_LOWER_A_PROBE_VERIFY") == "1" || env.get("MSC_LOWER_A_ROUNDTRIP") == "1";
+}
+
+// How many times this build was started again because a node file failed when a tree was decoded: 0 or 1.
+export function nodesRestarted(): int32 {
+	return env.get("MSC_LOWER_NODES_RESTARTED") == "1" ? 1 : 0;
+}
+
+export class SplitUnit {
+	head: string = "";
+	nodes: string = "";
+	digest: string = "";
+	count: int32 = 0;
+}
+
+// A unit's text with its node rows replaced by one marker row, `V`, naming their count and the digest of the rows; a unit with no node rows is its own head.
+export function splitNodes(text: string): SplitUnit {
+	const out = new SplitUnit();
+	out.head = text;
+	const mark = text.byteIndexOf("\nN\t");
+	if (mark < 0) return out;
+	const b = text.asBytes();
+	const n = b.length as int32;
+	const start = mark + 1;
+	let pos = start;
+	let end = start;
+	while (pos + 1 < n && b[pos] == 78 && b[pos + 1] == 9) {
+		const nl = text.byteIndexOf("\n", pos);
+		end = nl < 0 ? n : nl;
+		out.count += 1;
+		pos = nl < 0 ? n : nl + 1;
+	}
+	if (end < n && text.byteIndexOf("\nN\t", end) >= 0) throw new Error("internal: the node rows of a unit are not one run");
+	out.nodes = text.byteSlice(start, end);
+	out.digest = sha256Hex(out.nodes.asBytes());
+	out.head = `${text.byteSlice(0, start)}V\t${out.count}\t${out.digest}${text.byteSlice(end, n)}`;
+	return out;
+}
+
+// The node rows go first, to a file named by their digest, so a head that names one finds it whole; a head of another write names another file.
+export function publishNodeFile(dir: string, modPath: string, split: SplitUnit): void {
+	if (!publishRows(nodeFile(dir, split.digest), split.nodes)) throw new Error(`internal: the node rows of the lowered unit of ${modPath} cannot be written`);
+}
+
+function publishSplitUnit(dir: string, file: string, modPath: string, text: string): void {
+	const split = splitNodes(text);
+	if (split.count > 0) publishNodeFile(dir, modPath, split);
+	publishUnitFile(file, modPath, split.head);
+}
+
+export class NodeText {
+	text: string = "";
+	why: string = "";
+}
+
+// The node rows of a file named by their digest, read and checked against it before any row is looked at: the file's own seal holds, and the seal is that digest, so the file is the one the head names and no other write's.
+export function readNodeText(dir: string, digest: string): NodeText {
+	const out = new NodeText();
+	if (digest.byteLength != 64) throw new Error(`internal: a unit's node marker names '${digest}', which is not a sha256 digest`);
+	const file = nodeFile(dir, digest);
+	if (!exists(file)) {
+		out.why = "node rows missing";
+		return out;
+	}
+	const fRead = flowStart();
+	const read = readFile(file);
+	flowStop("n.file.read", fRead);
+	if (!read.ok) {
+		out.why = "node rows unreadable";
+		return out;
+	}
+	const fSeal = flowStart();
+	const body = checkedRowPayload(read.value);
+	flowStop("n.file.seal", fSeal);
+	if (body == null) {
+		out.why = "node rows payload checksum";
+		return out;
+	}
+	if (read.value.byteSlice(read.value.byteLength - digest.byteLength, read.value.byteLength) != digest) {
+		out.why = "node rows of another write";
+		return out;
+	}
+	flowTally("n.file.bytes", body.byteLength);
+	out.text = body;
+	return out;
+}
+
+export class JoinedText {
+	text: string = "";
+	digest: string = "";
+	why: string = "";
+}
+
+// The text a unit had before its node rows were set apart, or why they cannot be read; a text with no marker row is returned as it is.
+export function joinNodes(dir: string, head: string): JoinedText {
+	const out = new JoinedText();
+	out.text = head;
+	const at = head.byteIndexOf(NODE_MARK);
+	if (at < 0) return out;
+	const start = at + 1;
+	const nl = head.byteIndexOf("\n", start);
+	const end = nl < 0 ? head.byteLength : nl;
+	const cols = head.byteSlice(start, end).split("\t");
+	if (cols.length != 3) throw new Error(`internal: a unit's node marker row holds ${cols.length} columns, expected 3`);
+	out.digest = cols[2];
+	const got = readNodeText(dir, cols[2]);
+	if (got.why != "") {
+		out.why = got.why;
+		return out;
+	}
+	out.text = `${head.byteSlice(0, start)}${got.text}${head.byteSlice(end, head.byteLength)}`;
+	return out;
+}
+
+let nodeMissHook: ((modPath: string, why: string) => void) | null = null;
+
+// The build's answer to a node file that fails after planning: it starts the build again and does not return.
+export function onNodeSectionMiss(hook: (modPath: string, why: string) => void): void {
+	nodeMissHook = hook;
+}
+
+function nodeSectionMiss(modPath: string, why: string): void {
+	if (nodeMissHook != null) nodeMissHook!(modPath, why);
+	throw new Error(`internal: the node rows of the lowered unit of ${modPath} fail when its tree is wanted (${why}) and this build cannot start again`);
+}
+
+function wholeAtOpen(dir: string, head: string, modPath: string): string {
+	const joined = joinNodes(dir, head);
+	if (joined.why != "") nodeSectionMiss(modPath, joined.why);
+	return joined.text;
+}
+
+// The deferred nodes of an open unit, read and linked; a unit with its node rows apart reads their file here.
+function loadNodes(p: OpenUnit): boolean {
+	const u = p.u;
+	if (u.objs.nodeDigest == "") return u.objs.materializeNodes(u.rd);
+	const got = readNodeText(p.nodeDir, u.objs.nodeDigest);
+	if (got.why != "") nodeSectionMiss(p.modPath, got.why);
+	return u.objs.materializeNodesFrom(got.text);
 }
 
 export function publishUnitFile(file: string, modPath: string, text: string): void {
