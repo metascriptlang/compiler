@@ -717,12 +717,20 @@ that prints `second ran`, prints `lib ran` and returns `42` from `libGet` gave, 
 `exe` / `1` (the executable's `MsMain` and the library's own were the same name, and no init ran),
 and gives `second ran` / `lib ran` / `exe` / `42` after it (Linux rtx, with a candidate of this
 change; the macOS run of the same pin matches). A C host that `dlopen`s it prints
-`second ran` / `lib ran` / `loaded` / `42`, and one that also calls `MsMain` prints the same: the
-module inits are guarded, so a second `MsMain` runs nothing again. A static library has no loader,
+`second ran` / `lib ran` / `loaded` / `42`. A second init or destroy is a bug in its caller and
+stops the program naming the module (NIM-REF RT-57): a host that also calls `MsMain` exits 1 with
+`Error: <module> initialised a second time: an image initialises once, through one MsMain`, and
+one that calls `MsDestroyGlobals` twice with `… destroyed its globals a second time …` (Linux rtx,
+candidate of this change; the installed `e5ca4b285634` printed `42` for both). A static library has no loader,
 so its host calls one function; `--main-prefix=<p>` (the reference's `--nimMainPrefix`) names it
-`<p>MsMain` (and `<p>MsDestroyGlobals`), so it cannot be the executable's own `MsMain`. An
-executable linking `lib.a` built `--main-prefix=lib` printed `exe,0` with no call and
-`exe,second ran,lib ran,42` after `libMsMain()` (called twice). A library node passes no prefix: the
+`<p>MsMain` (and `<p>MsDestroyGlobals`), so it cannot be the executable's own `MsMain`. A C host
+calls it once. A MetaScript executable linking `lib.a` built `--main-prefix=lib` is not supported:
+the archive's modules are global symbols, so the library's init reaches the std modules the
+executable already initialised and stops with `Error: SstdZcoreZsystemZindexOms initialised a
+second time …` (Linux rtx), where the guard used to hide it and print `exe,second ran,lib ran,42`;
+with no call the library's state reads `exe,0`. A Zig static library is one object whose
+non-exported symbols are local (`zig build-lib` 0.16.0: `liblib_zcu.o`, `b _lib.held`,
+`T _libGet`), so two artifacts never share state. A library node passes no prefix: the
 graph has no field for an `msc` option, and Zig's `Compile` has none either, so a prefixed archive is built by
 hand with `msc build --app=staticlib --main-prefix=<p>`. A library's `cmdCount`, `cmdLine`,
 `gEnv` and `msProgramResult` are weak definitions, because the prefixed entry pulls the library's
@@ -730,17 +738,12 @@ dispatcher into the executable's link, which defines them too. A library does no
 own calls to a std module's init bound to the executable's same-named one, which was already
 guarded, so the library's copy of that module stayed zero. A library whose export returns
 `platform.length` (`std/process`) and an executable that links it printed `0|5` with the inits
-exported and `5|5` without (Linux rtx, `dynamicLibraryChecks`). A C host
-that loaded the library on one thread and called `MsMain` on another exited with `internal: an
-event loop or an await was started on a thread that is neither the main loop thread nor a pool
-worker` while the load-time init claimed the loop thread, and prints `second ran` / `lib ran` /
-`loaded` / `42` now that it claims none. Targets with no loader (`wasm`,
+exported and `5|5` without (Linux rtx, `dynamicLibraryChecks`). The
+load-time init claims no loop thread: the loader's thread is not the host's. Targets with no loader (`wasm`,
 `emcc`, `bare`, `solana`) and the mobile targets (`ios`, `android`) get no load-time init: their
 host calls `MsMain` once it has prepared what the top level uses, as the Android hosts of neon and
 ion do (`cacheJni`, the loop and the asset manager before `MsMain`), because the loader would run
-the top level at `dlopen`, before `JNI_OnLoad`. A second `MsMain` and a second `MsDestroyGlobals`
-do nothing (Linux rtx: a C host calling each twice printed `MsMain again, get=5` / `destroyed
-twice`, exit 0). The `DllMain` branch is written and not run.
+the top level at `dlopen`, before `JNI_OnLoad`. The `DllMain` branch is written and not run.
 
 Measured 2026-12-09 on rtx (Linux x86_64) and m1m (macOS arm64) with a candidate of this change,
 the cases of `dynamicLibraryChecks` in `src/test/projectConfigCommands.ms` (`--dynamic-library`).
