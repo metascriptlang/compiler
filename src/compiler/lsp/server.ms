@@ -899,6 +899,15 @@ test "replay: an unknown request answers MethodNotFound and an unknown notificat
 	assert runMemoryScenario("an unknown request answers MethodNotFound and an unknown notification is dropped") == "";
 }
 
+test "replay: params are read by field, whatever their key order or spacing" {
+	assert runMemoryScenario("a code action reads its own range when the context's diagnostics come first") == "";
+	assert runMemoryScenario("params spaced around their colons read as compact params do") == "";
+}
+
+test "replay: params that lack or mistype a field it reads are refused" {
+	assert runMemoryScenario("a request whose params lack or mistype a field it reads answers InvalidParams, a notification's changes nothing") == "";
+}
+
 test "replay: a request before initialize answers ServerNotInitialized and does not end the session" {
 	assert runMemoryScenario("a request before initialize answers ServerNotInitialized and does not end the session") == "";
 }
