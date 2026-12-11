@@ -115,6 +115,11 @@ when (!wasm && !emcc) {
 	let workerIoOps = Atomic.create<int32>(0);
 	let mainIoOps: int32 = 0;
 
+	@checks(false)
+	export function ioOpsInFlight(): int32 {
+		return mainIoOps + workerIoOps.load(MemoryOrder.Relaxed);
+	}
+
 	@exportName("msSetActorPollHook")
 	@checks(false)
 	function setActorPollHook(hook: CFunction<() => boolean>): void {

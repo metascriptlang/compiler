@@ -3,7 +3,7 @@ when (!wasm && !emcc) {
 	@include("stdatomic.h");
 	@include("runtime/promise/dispatchMs.h");
 	import { Atomic, MemoryOrder } from "../../atomic";
-	import { workerIoStarted, workerIoDone } from "./loop";
+	import { workerIoStarted, workerIoDone, isLoopThreadHere, ioOpsInFlight } from "./loop";
 	import { TicketLock, newTicketLock, ticketAcquire, ticketRelease } from "./locked";
 
 	extern type AtomicBool: uint8 from "_Atomic bool";
@@ -544,9 +544,273 @@ when (!wasm && !emcc) {
 		unlockTimers();
 	}
 
+	when (debug) {
+		extern function msTryClaimLoopThread(): boolean;
+		extern function msPoolPendingPeek(): int32;
+		@threadLocal extern let msPoolFrame: Ptr<void> | null;
+
+		const CLOCK_OK: int32 = 0;
+		const CLOCK_NOT_HOME: int32 = 1;
+		const CLOCK_HELD: int32 = 2;
+		const CLOCK_NOT_HELD: int32 = 3;
+		const CLOCK_NESTED: int32 = 4;
+		const CLOCK_BAD_ARG: int32 = 5;
+		const CLOCK_FIRE_LIMIT: int32 = 6;
+		const CLOCK_FIRES_PER_ADVANCE: int32 = 4096;
+		const CLOCK_LANDING_MS: int64 = 20000;
+
+		let clockHeld = false;
+		let clockAdvancing = false;
+		let clockNowMs: number = 0;
+		let clockTakenMs: number = 0;
+		let clockEpochMs: number = 0;
+		let clockFloorMs: number = 0;
+		let clockTimers: TimerHeap;
+
+		@inline
+		@checks(false)
+		function clockHeap(): Ptr<TimerHeap> { return clockTimers as Ptr<TimerHeap>; }
+
+		@inline
+		@checks(false)
+		function clockFinite(x: number): boolean { return x - x == 0; }
+
+		@checks(false)
+		function clockHome(): boolean {
+			return isLoopThreadHere() && msPoolFrame == null && msActorCurrentForJobs() == null;
+		}
+
+		@checks(false)
+		function clockArmsHere(): boolean {
+			return !msIsPoolWorker && clockHeld && msPoolFrame == null && msActorCurrentForJobs() == null;
+		}
+
+		@checks(false)
+		function timerNow(): int64 {
+			return clockArmsHere() ? clockNowMs as int64 : monoTimeMs();
+		}
+
+		@checks(false)
+		function clockTimerInsert(ref t: Timer): void {
+			const list = clockHeap();
+			if (list.len >= list.cap) heapGrow(list);
+			let at = list.len;
+			while (at > 0 && list.data[at - 1].finishAtMs > t.finishAtMs) {
+				list.data[at] = list.data[at - 1];
+				at -= 1;
+			}
+			list.data[at] = t;
+			list.len += 1;
+			if (!t.cancelled) list.live += 1;
+		}
+
+		@checks(false)
+		function clockTimerTake(): Timer {
+			const list = clockHeap();
+			const first = list.data[0];
+			list.len -= 1;
+			for (let i: int32 = 0; i < list.len; i++) list.data[i] = list.data[i + 1];
+			return first;
+		}
+
+		@checks(false)
+		function clockTimerCancel(id: int64): boolean {
+			const list = clockHeap();
+			for (let i: int32 = 0; i < list.len; i++) {
+				if (list.data[i].id != id || list.data[i].fut != null) continue;
+				if (!list.data[i].cancelled) {
+					list.data[i].cancelled = true;
+					list.data[i].periodMs = 0;
+					list.live -= 1;
+				}
+				return true;
+			}
+			return false;
+		}
+
+		@checks(false)
+		function clockTimerFiresHere(fut: Readonly<Ptr<void>>): boolean {
+			let found = false;
+			for (let i: int32 = 0; i < clockTimers.len && !found; i++) found = clockTimers.data[i].fut == fut;
+			return found;
+		}
+
+		@exportName("msClockHold")
+		@checks(false)
+		function clockHold(epochMs: number): int32 {
+			if (msIsPoolWorker || !msTryClaimLoopThread() || !clockHome()) return CLOCK_NOT_HOME;
+			if (clockHeld) return CLOCK_HELD;
+			if (!clockFinite(epochMs)) return CLOCK_BAD_ARG;
+			msGetDispatcher();
+			const now = (monoTimeMs() + 1) as number;
+			clockNowMs = now > clockFloorMs ? now : clockFloorMs;
+			clockTakenMs = clockNowMs;
+			clockEpochMs = epochMs;
+			lockTimers();
+			const main = mainHeap();
+			const n = main.len;
+			const all = msMemAlloc(((n > 0 ? n : 1) as uint64) * (sizeof Timer as uint64)) as Ptr<Timer>;
+			for (let i: int32 = 0; i < n; i++) all[i] = main.data[i];
+			main.len = 0;
+			for (let i: int32 = 0; i < n; i++) {
+				if (all[i].actorJob || all[i].group != null) {
+					heapPush(main, all[i]);
+					continue;
+				}
+				if (!all[i].cancelled) main.live -= 1;
+				clockTimerInsert(all[i]);
+			}
+			clockHeld = true;
+			unlockTimers();
+			msMemFree(all as Ptr<void>);
+			return CLOCK_OK;
+		}
+
+		@checks(false)
+		function clockInFlight(): boolean {
+			return ioOpsInFlight() != 0 || msPoolPendingPeek() > 0;
+		}
+
+		@exportName("msClockAdvance")
+		@checks(false)
+		function clockAdvance(ms: number): int32 {
+			if (!clockHome()) return CLOCK_NOT_HOME;
+			if (!clockHeld) return CLOCK_NOT_HELD;
+			if (clockAdvancing) return CLOCK_NESTED;
+			if (!clockFinite(ms) || ms < 0) return CLOCK_BAD_ARG;
+			const d = msGetDispatcher();
+			const target = clockNowMs + ms;
+			let fired: int32 = 0;
+			let didWork = false;
+			const landUntil = monoTimeMs() + CLOCK_LANDING_MS;
+			clockAdvancing = true;
+			processCallbacks(d, didWork);
+			while (true) {
+				while (clockInFlight() && monoTimeMs() < landUntil) msRunOnce(1);
+				lockTimers();
+				if (clockTimers.len == 0 || (clockTimers.data[0].finishAtMs as number) > target) {
+					unlockTimers();
+					break;
+				}
+				if (fired == CLOCK_FIRES_PER_ADVANCE && !clockTimers.data[0].cancelled) {
+					unlockTimers();
+					clockAdvancing = false;
+					return CLOCK_FIRE_LIMIT;
+				}
+				const t = clockTimerTake();
+				const at = t.finishAtMs;
+				if ((at as number) > clockNowMs) clockNowMs = at as number;
+				if (t.periodMs > 0 && !t.cancelled && t.cb.fn != null) {
+					let next = t;
+					next.finishAtMs = (clockNowMs as int64) + t.periodMs;
+					clockTimers.live -= 1;
+					clockTimerInsert(next);
+				} else if (!t.cancelled) {
+					clockTimers.live -= 1;
+				}
+				unlockTimers();
+				if (t.fut != null) {
+					msFutureCompleteVoid(t.fut as Ptr<void>);
+					msDispatchDrcDestroy(t.fut as Ptr<void>);
+				} else if (t.cancelled || t.cb.fn == null) {
+					msReleaseEnvOnLoop(t.cb.env);
+					continue;
+				} else {
+					msDispatchRun(t.cb);
+					if (t.periodMs == 0) msReleaseEnvOnLoop(t.cb.env);
+				}
+				fired += 1;
+				processCallbacks(d, didWork);
+			}
+			if (target > clockNowMs) clockNowMs = target;
+			processCallbacks(d, didWork);
+			clockAdvancing = false;
+			return CLOCK_OK;
+		}
+
+		@exportName("msClockRelease")
+		@checks(false)
+		function clockRelease(): int32 {
+			if (!clockHome()) return CLOCK_NOT_HOME;
+			if (!clockHeld) return CLOCK_NOT_HELD;
+			if (clockAdvancing) return CLOCK_NESTED;
+			lockTimers();
+			const main = mainHeap();
+			for (let i: int32 = 0; i < clockTimers.len; i++) {
+				heapPush(main, clockTimers.data[i]);
+				if (!clockTimers.data[i].cancelled) main.live += 1;
+			}
+			clockTimers.len = 0;
+			clockTimers.live = 0;
+			clockHeld = false;
+			clockFloorMs = clockNowMs;
+			unlockTimers();
+			return CLOCK_OK;
+		}
+
+		@exportName("msClockPerformanceNow")
+		@checks(false)
+		function clockPerformanceNow(live: number): number {
+			if (!clockHome()) return live;
+			if (clockHeld) return clockNowMs;
+			return live < clockFloorMs ? clockFloorMs : live;
+		}
+
+		@exportName("msClockDateNow")
+		@checks(false)
+		function clockDateNow(wall: number): number {
+			if (!clockHeld || !clockHome()) return wall;
+			return clockEpochMs + (clockNowMs - clockTakenMs);
+		}
+
+		@exportName("msClockSettleAdmit")
+		@checks(false)
+		function clockSettleAdmit(): int32 {
+			if (msIsPoolWorker || !msTryClaimLoopThread() || !clockHome()) return CLOCK_NOT_HOME;
+			if (clockAdvancing) return CLOCK_NESTED;
+			msGetDispatcher();
+			return CLOCK_OK;
+		}
+
+		@exportName("msClockPending")
+		@checks(false)
+		function clockPending(kind: int32): int32 {
+			let n: int32 = 0;
+			if (kind == 0) {
+				lockTimers();
+				n = clockHeld ? clockTimers.live : 0;
+				unlockTimers();
+				return n;
+			}
+			if (kind == 1) return dequeLen(msGetDispatcher().callbacks);
+			if (kind == 2) return ioOpsInFlight();
+			if (kind == 3) return msPoolPendingPeek();
+			if (kind == 4) {
+				lockTimers();
+				n = mainTimers.live;
+				unlockTimers();
+				return n;
+			}
+			if (kind == 5) return clockHeld ? 1 : 0;
+			return -1;
+		}
+	} else {
+		@inline
+		@checks(false)
+		function timerNow(): int64 { return monoTimeMs(); }
+	}
+
 	@checks(false)
 	function timerArm(ref t: Timer): void {
 		if (!msIsPoolWorker) msGetDispatcher();
+		when (debug) {
+			if (clockHeld && !t.actorJob && t.group == null && clockArmsHere()) {
+				lockTimers();
+				clockTimerInsert(t);
+				unlockTimers();
+				return;
+			}
+		}
 		const heap = threadTimers();
 		const worker = heap != mainHeap();
 		if (worker) msPoolPendingAdd(1);
@@ -563,6 +827,9 @@ when (!wasm && !emcc) {
 		let found = false;
 		lockTimers();
 		for (let i: int32 = 0; i < heap.len && !found; i++) found = heap.data[i].fut == fut;
+		when (debug) {
+			if (heap == mainHeap() && !found) found = clockTimerFiresHere(fut);
+		}
 		unlockTimers();
 		return found;
 	}
@@ -576,7 +843,7 @@ when (!wasm && !emcc) {
 			if (msIsPoolWorker) (fut as Ptr<FutureBase>).crossThreadPublished = true;
 		}
 		let t: Timer = {};
-		t.finishAtMs = monoTimeMs() + (ms as int64);
+		t.finishAtMs = timerNow() + (ms as int64);
 		t.fut = fut;
 		if (msActorCurrentForJobs() != null) {
 			msFuturePublishCrossThread(fut);
@@ -596,7 +863,7 @@ when (!wasm && !emcc) {
 		let delay = ms as int64;
 		if (delay < 0) delay = 0;
 		let t: Timer = {};
-		t.finishAtMs = monoTimeMs() + delay;
+		t.finishAtMs = timerNow() + delay;
 		t.cb = cb;
 		t.id = id;
 		t.periodMs = periodMs;
@@ -641,6 +908,9 @@ when (!wasm && !emcc) {
 	function cancelTimer(id: int64): void {
 		lockTimers();
 		let found = cancelTimerIn(mainHeap(), id);
+		when (debug) {
+			if (!found) found = clockTimerCancel(id);
+		}
 		let heap = msWorkerTimerHeapAfter(null);
 		while (!found && heap != null) {
 			found = cancelTimerIn(heap as Ptr<TimerHeap>, id);
