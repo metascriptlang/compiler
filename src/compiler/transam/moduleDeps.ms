@@ -12,6 +12,7 @@ export class TaModuleDepGraph {
 	forwardAdj: int32[][]; // importerFileId → [importedFileId, ...] in import order
 	reverseAdj: int32[][]; // importedFileId → [importerFileId, ...] for O(1) reverse lookup
 	registeredAt: HashMap<int32, int32>; // fileId → revision when exports registered; absent = never
+	importsResolvedAt: HashMap<int32, int32>; // fileId → revision its parse's imports were resolved into its edges; absent = never or cleared
 }
 
 export function createModuleDepGraph(): TaModuleDepGraph {
@@ -19,6 +20,7 @@ export function createModuleDepGraph(): TaModuleDepGraph {
 		forwardAdj: [],
 		reverseAdj: [],
 		registeredAt: new HashMap<int32, int32>(),
+		importsResolvedAt: new HashMap<int32, int32>(),
 	};
 }
 
@@ -41,6 +43,20 @@ export function setRegisteredAt(
 
 export function resetRegisteredAt(deps: TaModuleDepGraph, fileId: int32): void {
 	deps.registeredAt.delete(fileId);
+}
+
+// ===== Import Resolution Revision =====
+
+export function getImportsResolvedAt(deps: TaModuleDepGraph, fileId: int32): int32 | null {
+	return deps.importsResolvedAt.get(fileId);
+}
+
+export function setImportsResolvedAt(deps: TaModuleDepGraph, fileId: int32, rev: int32): void {
+	deps.importsResolvedAt.set(fileId, rev);
+}
+
+export function forgetImportResolutions(deps: TaModuleDepGraph): void {
+	deps.importsResolvedAt = new HashMap<int32, int32>();
 }
 
 // ===== Edge Operations =====
@@ -83,6 +99,7 @@ export function recordModuleImport(
 }
 
 export function clearImportsFor(deps: TaModuleDepGraph, fileId: int32): void {
+	deps.importsResolvedAt.delete(fileId);
 	if (fileId < 0 || fileId >= deps.forwardAdj.length) {
 		return;
 	}

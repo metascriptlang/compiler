@@ -11,7 +11,7 @@ import { Node, NodeKind, Symbol, SymbolKind, TypeKind, BuiltinKind } from "../..
 import { readFile as readStdFile } from "std/fs";
 import { TaExternalReads, createExternalReads, noteExternalRead } from "./externalReads";
 import { installCompileTimeReadSink, compileTimeValueNow } from "../meta/compileTimeReads";
-import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe, recordModuleResolution, importsResolvedAt, recordImportsResolvedAt, boundOnReadAt, recordBoundOnReadAt } from "./absentProbes";
+import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe, recordModuleResolution, boundOnReadAt, recordBoundOnReadAt } from "./absentProbes";
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
 import { CheckerContext, CheckerError, CancelCtx, createContext, createContextWithCache, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
@@ -39,12 +39,13 @@ import {
 	TaFileInputStore, createFileInputStore,
 	setFileText, setFileAbsent, getFileText, getFileId, getInputId, getInputPath, getFilePath, hasFile,
 	getFileCount, getFilePathByIndex,
-	getFileDurability, setFileDurability
+	getFileDurability, setFileDurability, getPresenceChangedAt
 } from "./fileInput";
 import {
 	TaModuleDepGraph, createModuleDepGraph,
 	recordModuleImport, clearImportsFor, getTransitiveDependents,
-	getRegisteredAt, setRegisteredAt, resetRegisteredAt
+	getRegisteredAt, setRegisteredAt, resetRegisteredAt,
+	getImportsResolvedAt, setImportsResolvedAt, forgetImportResolutions
 } from "./moduleDeps";
 import { tryMarkGreen, executeQueryWith } from "./redGreen";
 import {
@@ -99,11 +100,13 @@ function isStdPathFor(db: TransAmDb, filePath: string): boolean {
 export function dbSetStdPath(db: TransAmDb, stdPath: string): void {
 	db.stdPath = stdPath;
 	db.resolverConfig = createDefaultConfig(Backend.C, stdPath);
+	forgetImportResolutions(db.moduleDeps);
 }
 
 export function dbSetResolverConfig(db: TransAmDb, config: ResolverConfig): void {
 	db.stdPath = config.stdPath;
 	db.resolverConfig = config;
+	forgetImportResolutions(db.moduleDeps);
 }
 
 export function dbBindGraph(db: TransAmDb, graph: ModuleGraph): void {
@@ -790,9 +793,8 @@ function dbRecordDepImports(db: TransAmDb, depPath: string): void {
 	const depFileId = getFileId(db.fileInput, depPath);
 	if (depFileId < 0) return;
 	const at = db.revision.value;
-	if (importsResolvedAt(db.absent, depFileId, at)) return;
 	const parsed = dbParsed(db, depPath);
-	if (parsed == null) return;
+	if (parsed == null || importsStillResolved(db, depFileId)) return;
 	recordModuleResolution(db.absent);
 	for (const imp of parsed.imports) {
 		if (imp.dynamic) continue;
@@ -804,7 +806,12 @@ function dbRecordDepImports(db: TransAmDb, depPath: string): void {
 			recordModuleImport(db.moduleDeps, depFileId, targetId);
 		}
 	}
-	if (db.revision.value == at) recordImportsResolvedAt(db.absent, depFileId, at);
+	if (db.revision.value == at) setImportsResolvedAt(db.moduleDeps, depFileId, at);
+}
+
+function importsStillResolved(db: TransAmDb, fileId: int32): boolean {
+	const at = getImportsResolvedAt(db.moduleDeps, fileId);
+	return at != null && at >= changedAtOf(db, TaQueryKind.Parse, fileId) && at >= getPresenceChangedAt(db.fileInput);
 }
 
 // Lazily ensure all files imported by `filePath` have their exports in the registry. The import edges of every module
@@ -3870,23 +3877,49 @@ test "a check probes each absent candidate once and a resolution outside a check
 	assert created == dir + "/missing.ms", created;
 }
 
-test "a check resolves each module's imports once, whatever the number of binds that walk to it" {
-	const root = "/resolveOnce";
+function resolveOnceDb(root: string): TransAmDb {
 	const db = createTransAmDb();
-	const a = 'import { b } from "./b";\nimport { d } from "./d";\nexport function a(): int32 {\n\treturn 1;\n}\nconst x: int32 = b() + d();\n';
 	dbSetFileText(db, `${root}/d.ms`, "export function d(): int32 {\n\treturn 2;\n}\n");
 	dbSetFileText(db, `${root}/c.ms`, 'import { a } from "./a";\nexport function c(): int32 {\n\treturn a();\n}\n');
 	dbSetFileText(db, `${root}/b.ms`, 'import { c } from "./c";\nexport function b(): int32 {\n\treturn c();\n}\n');
-	dbSetFileText(db, `${root}/a.ms`, a);
-	assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
-	const edits = [a + "const zz: int32 = 5;\n", a + "const zz: int32 = 5;\n/* note */\n"];
+	dbSetFileText(db, `${root}/a.ms`, RESOLVE_ONCE_A);
+	checkWithoutErrors(db, `${root}/a.ms`);
+	return db;
+}
+
+const RESOLVE_ONCE_A = 'import { b } from "./b";\nimport { d } from "./d";\nexport function a(): int32 {\n\treturn 1;\n}\nconst x: int32 = b() + d();\n';
+
+function resolutionsOfEdit(db: TransAmDb, root: string, text: string): int32 {
+	dbSetFileText(db, `${root}/a.ms`, text);
+	const before = db.absent.moduleResolutions;
+	checkWithoutErrors(db, `${root}/a.ms`);
+	return db.absent.moduleResolutions - before;
+}
+
+function checkWithoutErrors(db: TransAmDb, path: string): void {
+	const errors = dbTypeCheck(db, path)!.errors;
+	if (errors.length > 0) throw new Error(`${path}: ${errors[0].message}`);
+}
+
+test "a check after an edit resolves the imports of the edited module only, once whatever the number of binds that walk to it" {
+	const root = "/resolveOnce";
+	const db = resolveOnceDb(root);
+	const edits = [RESOLVE_ONCE_A + "const zz: int32 = 5;\n", RESOLVE_ONCE_A + "const zz: int32 = 5;\n/* note */\n"];
 	for (let i = 0; i < edits.length; i += 1) {
-		dbSetFileText(db, `${root}/a.ms`, edits[i]);
-		const before = db.absent.moduleResolutions;
-		assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
-		const resolved = db.absent.moduleResolutions - before;
-		assert resolved == 4, `edit ${i}: the imports of ${resolved} modules were resolved in one check of a cycle of 3 and a leaf`;
+		const resolved = resolutionsOfEdit(db, root, edits[i]);
+		assert resolved == 1, `edit ${i}: the imports of ${resolved} modules were resolved after an edit of one module of a cycle of 3 and a leaf`;
 	}
+}
+
+test "a path gaining or losing its file resolves the imports of every module of the walk again" {
+	const root = "/resolveAgain";
+	const db = resolveOnceDb(root);
+	dbSetFileText(db, `${root}/e.ms`, "export const e: int32 = 1;\n");
+	const gained = resolutionsOfEdit(db, root, RESOLVE_ONCE_A + "const zz: int32 = 5;\n");
+	dbRefreshExternalRead(db, `${root}/e.ms`);
+	const lost = resolutionsOfEdit(db, root, RESOLVE_ONCE_A);
+	assert gained == 4, `${gained} modules resolved after a file was created`;
+	assert lost == 4, `${lost} modules resolved after a file was removed`;
 }
 
 function cycleRoot(root: string, back: boolean): TransAmDb {
