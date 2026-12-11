@@ -187,3 +187,27 @@ test "an HCR image declares another image's routine it holds a binding to" {
 	assert g.errors.length == 0;
 	assert extract(sec(g, CSection.ProcHeaders)).contains("double makeBytes(double);");
 }
+
+function inlineInstanceIn(modulePath: string): Symbol {
+	const num = createPrimitive(TypeKind.Float64);
+	const instance = makeSymbol("at", SymbolKind.Function, createFunction([num], ["n"], num), false);
+	instance.symbolType!.callConv = CallingConvention.CcInline;
+	instance.modulePath = modulePath;
+	return instance;
+}
+
+test "an HCR image copies an @inline instance it minted when a core module claimed the instance's one definition" {
+	const facts = new CEmissionFacts();
+	facts.hcrModules.set("/std/crypto/pure/coreNative.ms", "std.crypto.pure.coreNative");
+	factClaimGeneric(facts, "at__uint8", "/std/core/typed/index.cms", true);
+	const g = createCGen(null as unknown as CheckerContext, "/std/crypto/pure/coreNative.ms", createAliveSet(), facts);
+	assert copiesInline(g, inlineInstanceIn("/std/crypto/pure/coreNative.ms"), "at__uint8");
+}
+
+test "a core module calls an @inline instance a reloadable image claimed as an ordinary routine" {
+	const facts = new CEmissionFacts();
+	facts.hcrModules.set("/app/bytes.ms", "bytes");
+	factClaimGeneric(facts, "at__uint8", "/app/bytes.ms", true);
+	const g = createCGen(null as unknown as CheckerContext, "/std/core/typed/index.cms", createAliveSet(), facts);
+	assert !copiesInline(g, inlineInstanceIn("/std/core/typed/index.cms"), "at__uint8");
+}
