@@ -623,7 +623,7 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 			}
 		}
 		const wholeView = viewArgOf(node, i, cd.arguments[i]) !== cd.arguments[i];
-		dctx.handOverInto = argMode == DrcMode.SinkArg ? intoReceiver : null;
+		dctx.handOverInto = argMode != DrcMode.SinkArg ? null : ctorCallee != null && dctx.ctorReceiver != null ? ctorArgHolder(cd.arguments[i], dctx.ctorReceiver.symbolType, dctx) : intoReceiver;
 		cd.arguments[i] = processNode(cd.arguments[i], dctx, argMode);
 		dctx.handOverInto = outerHandOver;
 		if (argMode == DrcMode.Normal && keepAlive[i]) cd.arguments[i] = wholeView ? keepWholeViewAlive(cd.arguments[i], dctx, node) : keepArgumentAlive(cd.arguments[i], dctx, node);
@@ -1199,9 +1199,10 @@ function processNew(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	const keepAlive = ctor != null ? borrowedArgsToCopy(dctx.writes, node, dctx.callerDefs) : null;
 	if (keepAlive != null) refuseKeptWritableViews(dctx.writes, node, keepAlive, dctx.callerDefs);
 	const outerHandOver = dctx.handOverInto;
-	dctx.handOverInto = null;
+	const built = ctor != null && !makesAnActor(node) ? node.nodeType : null;
 	for (let i = 0; i < nd.newArguments.length; i += 1) {
 		const sunk = ctor != null ? ctorTakesArg(ctor, i, nd.newArguments.length) : (isAtomicRef(node.nodeType) && !isRestArg(node.resolvedSym, i, nd.newArguments.length));
+		dctx.handOverInto = sunk ? built : null;
 		nd.newArguments[i] = processNode(nd.newArguments[i], dctx, sunk ? DrcMode.SinkArg : DrcMode.Normal);
 		if (!sunk && keepAlive != null && keepAlive[i] && !isRestArg(ctor, i, nd.newArguments.length)) nd.newArguments[i] = keepArgumentAlive(nd.newArguments[i], dctx, node);
 		marks.push(markOperandEnd(dctx, node.location));
@@ -2286,12 +2287,22 @@ function sendsToAnotherThread(body: Node): boolean {
 	return anyDescendant(body, (n: Node): Visit => {
 		if (n !== body && (n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr || n.kind == NodeKind.MethodDecl)) return Visit.Skip;
 		if (n.kind == NodeKind.CallExpr && n.resolvedSym != null && (hasFlag(n.resolvedSym, SymbolFlag.ActorProxy) || startsAnotherThread(n.resolvedSym))) return Visit.Hit;
-		if (n.kind == NodeKind.NewExpr) {
-			const made = holderType(n.nodeType);
-			if (made != null && made.sym != null && made.sym.symbolKind == SymbolKind.Actor) return Visit.Hit;
-		}
+		if (n.kind == NodeKind.NewExpr && makesAnActor(n)) return Visit.Hit;
 		return Visit.Descend;
 	});
+}
+
+function makesAnActor(made: Node): boolean {
+	const t = holderType(made.nodeType);
+	return t != null && t.sym != null && t.sym.symbolKind == SymbolKind.Actor;
+}
+
+function ctorArgHolder(arg: Node, built: Type | null, dctx: DrcContext): Type | null {
+	return isParameterJudgedAtItsNewSite(arg, dctx) ? null : built;
+}
+
+function isParameterJudgedAtItsNewSite(value: Node, dctx: DrcContext): boolean {
+	return dctx.ctorReceiver != null && value.kind == NodeKind.Identifier && value.resolvedSym != null && value.resolvedSym.symbolKind == SymbolKind.Parameter && value.resolvedSym != dctx.ctorReceiver;
 }
 
 function startsAnotherThread(sym: Symbol): boolean {
@@ -2527,6 +2538,8 @@ function processFuncBodyWithParams(body: Node, ownerSym: Symbol | null, fnName: 
 	dctx.cfgCache = createCfgCache();
 	const outerSends = dctx.bodySendsToAnotherThread;
 	dctx.bodySendsToAnotherThread = sendsToAnotherThread(body);
+	const outerReceiver = dctx.ctorReceiver;
+	dctx.ctorReceiver = ownerSym != null && isCtorRoutine(ownerSym) && paramSyms != null && paramSyms.length > 0 ? paramSyms[0] : null;
 
 	// Register RC-typed params for cleanup.
 	// Reference parity: ALWAYS use the function's type (owner.typ), never scope lookupSymbol.
@@ -2558,6 +2571,7 @@ function processFuncBodyWithParams(body: Node, ownerSym: Symbol | null, fnName: 
 	dctx.cfgCache = outerCache;
 	dctx.resultIsCursor = outerResultIsCursor;
 	dctx.bodySendsToAnotherThread = outerSends;
+	dctx.ctorReceiver = outerReceiver;
 
 	keepOutOfTree(dctx.ctx, body);
 	return makeBlock(assembleScope(processed, cleanup, scope, loc), loc);
@@ -2795,7 +2809,8 @@ function copiesInPlace(rhs: Node, idx: number, stmts: Node[], dctx: DrcContext):
 // assignments inside hooks with save-assign-destroy — that would double-count references.
 function storeInto(stmt: Node, bd: BinaryExprData, rcInfo: RcInfo, flags: int32, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node {
 	const outerHandOver = dctx.handOverInto;
-	dctx.handOverInto = storeHolder(bd.left);
+	const holder = storeHolder(bd.left);
+	dctx.handOverInto = dctx.ctorReceiver != null && receiverField(bd.left, dctx.ctorReceiver) != "" ? ctorArgHolder(bd.right, holder, dctx) : holder;
 	bd.right = processAssignedValue(bd.right, DrcMode.SinkArg, flags, idx, stmts, dctx);
 	const stored = moveOrCopy(stmt, bd.left, bd.right, rcInfo, flags, idx, stmts, dctx, loc);
 	dctx.handOverInto = outerHandOver;
