@@ -606,16 +606,20 @@ function testRunnerPath(stdPath: string): string {
 	return canonicalModulePath(join(stdPath, "test/runner.cms"));
 }
 
+export function installModuleNameRoots(stdPath: string, project: string): void {
+	const packages = cacheRoot();
+	setModuleNameRoots({
+		compiler: stdPath != "" ? dirname(stdPath) : "",
+		packages: packages != "" ? `${packages}/extracted` : "",
+		project,
+		uniqueNames: new HashMap<string, string>(),
+	});
+}
+
 function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliOptions, targetInfo: TargetInfo = hostTargetInfo(), gcMode: GcMode = GcMode.Drc, session: CheckSession | null = null, testBuild: boolean = false): ModuleGraph {
 	if (opts.verbose) verboseLog(`loading module graph from ${entryPath}`);
 	setOwnedCycleCheck(opts.mode == MODE_DEBUG);
-	const packages = cacheRoot();
-	setModuleNameRoots({
-		compiler: config.stdPath != "" ? dirname(config.stdPath) : "",
-		packages: packages != "" ? `${packages}/extracted` : "",
-		project: moduleNameProjectRoot(entryPath, opts.projectRoot),
-		uniqueNames: new HashMap<string, string>(),
-	});
+	installModuleNameRoots(config.stdPath, moduleNameProjectRoot(entryPath, opts.projectRoot));
 	const provider = createFileSystemProvider();
 	if (opts.wasmHalf) appendWasmPlan(provider, opts);
 	setWasmGlueModule(opts.wasmHalf ? canonicalModulePath(join(dirname(opts.wasmInits), `${JS_CALLS_MODULE}.ms`)) : "");

@@ -18,7 +18,7 @@ import { ensureDir, mkdir, realpath, writeFile, removeAll } from "std/fs";
 import { normalize } from "std/fs/path";
 import { registrySrcPath } from "../package/cache";
 import { newCliOptions, applyProjectConfig } from "../options";
-import { buildResolverConfig } from "../compile";
+import { buildResolverConfig, installModuleNameRoots } from "../compile";
 import { resetCancel } from "../transam/cancel";
 import { CompletionCache, createCompletionCache, clearCompletionCache, markDependentsStale, markDocumentOpen, markDocumentClosed } from "./handlers/shared";
 import { buildTransitiveDiagnosticsWire } from "./handlers/diagnostics";
@@ -347,7 +347,10 @@ function trackLifecycle(state: LspServerState, method: string, params: string): 
 		state.initialized = true;
 		state.watchFilesThroughClient = clientSupportsWatchedFileRegistration(params);
 		const root = resolveRuntimeDir();
-		if (root.length > 0) dbSetStdPath(state.db, root + "/std");
+		if (root.length > 0) {
+			dbSetStdPath(state.db, root + "/std");
+			installModuleNameRoots(root + "/std", "");
+		}
 		dbEnsurePrelude(state.db);
 	}
 	if (method == "shutdown") state.shutdownRequested = true;
