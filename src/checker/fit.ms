@@ -3184,10 +3184,6 @@ export function convertsBetweenUnions(source: Type | null, target: Type | null):
 	return isSlotUnion(source) && isSlotUnion(target) && (!sameType(source, target) || source.typeName != target.typeName);
 }
 
-function sameCarrier(held: Type | null, slot: Type | null): boolean {
-	return sameType(held, slot) && !convertsBetweenUnions(held, slot);
-}
-
 function unionMembers(t: Type): readonly Unowned<Type>[] {
 	return t.kind == TypeKind.Union && t.typeChildren != null ? t.typeChildren : [t];
 }
