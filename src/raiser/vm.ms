@@ -5,7 +5,7 @@ import { MemKind, NOT_MAYBE, CELL_HEADER_SIZE, noMaybeFields } from "./layout";
 
 import {
 	RaiserOpcode, RaiserInstruction, RaiserConvClass, RaiserRegClass, convClassBits, convClassSigned, convTarget, convSource, convOperand,
-	raiserABC, raiserABx, raiserAx, RaiserCombine, inRefFile, regClassLetter, operandKind, operandTagged,
+	raiserABC, raiserABx, raiserAx, RaiserCombine, inRefFile, regClassLetter, operandKind, operandTagged, OPERAND_TAGGED, OPERAND_RAW,
 	packedOp, packedA, packedB, packedBx, packedBranch, immValue, immField, branchField, LAST_RAISER_OPCODE, FINALLY_LEAVE, slotArrayClass, slotArrayCyclic, slotArrayUncounted, slotArrayUnowned, slotArrayWidth, UNOWNED_LIVE, arrayClassSlot, ElemWidth, isShapedSite, RaiserCallShape, SHAPED_SCALAR_SITE, SHAPED_BLOCK_SITE, opHasSite, slotPlace, isSlotLoad, isSlotStore, packedSlotIndex, packedPlace, packedPlaceOffset, packedPlaceKind, packedPlaceIsPresent
 } from "./bytecode";
 import {
@@ -473,7 +473,8 @@ export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM 
 
 // --- Register access ---
 
-// A tagged operand is (register number << 3) | class, and the number is the slot in the frame. Word, Float and Bool
+// A tagged operand is (register number << 3) | class, and the number is the slot in the frame; a packed word keeps
+// only the slot of an operand whose class its role leaves open, and the arm reads the tag from func.regOps. Word, Float and Bool
 // hold a word, Ref and Dyn a handle. The typed handlers read the slots directly; every other opcode reads
 // and writes through the helpers below, which turn a register into a RaiserValue and back.
 
@@ -687,7 +688,7 @@ function storeWordSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots:
 
 @noinline
 function loadSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
-	const ia = ((word >> 8) & 65535) as int32;
+	const ia = func.regOps[((word >> 8) & 65535) as int32];
 	const handle = slots[fb + (((word >> 24) & 65535) as int32)];
 	const idx = packedSlotIndex(word) as int32;
 	if (handleTag(handle) != (RaiserHeapKind.Object as int64)) return false;
@@ -704,7 +705,7 @@ function loadSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<
 
 @noinline
 function storeSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<int64>, func: RaiserFunction, pc: int32, word: int64, fb: int32): boolean {
-	const ic = ((word >> 24) & 65535) as int32;
+	const ic = func.regOps[((word >> 24) & 65535) as int32];
 	const handle = slots[fb + (((word >> 8) & 65535) as int32)];
 	const idx = packedSlotIndex(word) as int32;
 	if (handleTag(handle) != (RaiserHeapKind.Object as int64)) return false;
@@ -2216,7 +2217,7 @@ function unwindStep(vm: RaiserVM): void {
 				// Bind the caught value into the register the handler names,
 				// now rather than later: a throw inside the handler body
 				// overwrites currentException.
-				setRegConform(vm, packedA(meta) as int32, vm.currentException);
+				setRegConform(vm, func.regOps[packedA(meta) as int32], vm.currentException);
 				clearException(vm);
 				vm.ip = (sp + 1) as int32;
 				return;
@@ -3211,7 +3212,13 @@ function buildOperandKinds(): int32[] {
 
 const OPERAND_KINDS: int32[] = buildOperandKinds();
 
-function retag(kind: int32, raw: int32): int32 {
+// The laid-out instruction keeps an open-class operand tagged, where the packed word keeps only its slot.
+function laidOutKind(kind: int32): int32 {
+	return kind == OPERAND_TAGGED ? OPERAND_RAW : kind;
+}
+
+function retag(kind: int32, raw: int32, regOps: int32[]): int32 {
+	if (kind == OPERAND_TAGGED) return regOps[raw];
 	return kind <= CLS_BOOL ? (raw << 3) | kind : raw;
 }
 
@@ -3293,7 +3300,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 
 		switch (op) {
 			case RaiserOpcode.LoadConst: {
-				const ia = ((word >> 8) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const ib = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
 				const bx = (ib * 256 + ic);
@@ -3343,7 +3350,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.LoadNil: {
-				const ia = ((word >> 8) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const cls = ia & 7;
 				if (cls == CLS_REF || cls == CLS_DYN) {
 					writeRef(vm, fb + (ia >> 3), 0);
@@ -3353,13 +3360,13 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.LoadGlobal: {
-				const ia = ((word >> 8) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const ib = ((word >> 24) & 65535) as int32;
 				vm.funcIdx = funcIdx; vm.base = fb; setRegConform(vm, ia, vm.globals[ib]);
 				break;
 			}
 			case RaiserOpcode.StoreGlobal: {
-				const ia = ((word >> 8) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const ib = ((word >> 24) & 65535) as int32;
 				vm.funcIdx = funcIdx; vm.base = fb; storeRegGlobal(vm, ia, ib);
 				break;
@@ -3386,7 +3393,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 			}
 			case RaiserOpcode.IsKind: {
 				const ia = ((word >> 8) & 65535) as int32;
-				const ib = ((word >> 24) & 65535) as int32;
+				const ib = func.regOps[((word >> 24) & 65535) as int32];
 				const ic = ((word >> 40) & 65535) as int32;
 				if ((ib & 7) == CLS_REF && ic < 64) {
 					slots[fb + ia] = (handleKind(slots[fb + (ib >> 3)]) as number) == ic ? 1 : 0;
@@ -3396,7 +3403,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.BTruthy: {
-				const ia = ((word >> 8) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const ic = ((word >> 40) & 65535) as int32;
 				const cls = ia & 7;
 				const truthy = cls == CLS_WORD || cls == CLS_BOOL ? slots[fb + (ia >> 3)] != 0 : raiserToBool(vm.arrayHeap, readAbs(vm, cls, (ia >> 3) + (cls == CLS_REF || cls == CLS_DYN ? fb : fb)));
@@ -3404,7 +3411,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.CallDirect: {
-				const ia = ((word >> 8) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const ib = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
 				const depth = vm.callStack.depth;
@@ -3458,7 +3465,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				}
 				vm.ip = ip; vm.funcIdx = funcIdx; vm.base = fb;
 				vm.hostArgsAt = (((word >> 40) & 65535) as int32) + 3;
-				vm.hostResult = ((word >> 8) & 65535) as int32;
+				vm.hostResult = func.regOps[((word >> 8) & 65535) as int32];
 				vm.hostResultWords = func.blocks[(((word >> 40) & 65535) as int32) + 2] == SHAPED_BLOCK_SITE ? 2 : 1;
 				const outerInPlace = vm.inPlaceHost;
 				vm.inPlaceHost = entry.inPlace;
@@ -3469,7 +3476,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.CallClosureTyped: {
-				const ia = ((word >> 8) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const ib = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
 				const depth = vm.callStack.depth;
@@ -3515,7 +3522,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.Call: case RaiserOpcode.CallIndirect: {
-				const ia = ((word >> 8) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const ib = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
 				let target = op == RaiserOpcode.CallIndirect ? slots[fb + ib] : ib;
@@ -3571,7 +3578,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.Ret: {
-				const ia = ((word >> 8) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const ic = ((word >> 40) & 65535) as int32;
 				const depth = vm.callStack.depth;
 				if (depth > 0 && ((ic & 1) == 0 || vm.safePoints.length == vm.callStack.items[depth - 1].spBase)) {
@@ -4009,7 +4016,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.LoadField: {
-				const ia = ((word >> 8) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const ib = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
 				const handle = slots[fb + ib];
@@ -4034,7 +4041,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 			case RaiserOpcode.StoreField: {
 				const ia = ((word >> 8) & 65535) as int32;
 				const ib = ((word >> 24) & 65535) as int32;
-				const ic = ((word >> 40) & 65535) as int32;
+				const ic = func.regOps[((word >> 40) & 65535) as int32];
 				const handle = slots[fb + ia];
 				if (handleTag(handle) == (RaiserHeapKind.Object as int64) && handleIndex(handle) < vm.objectHeap.objects.length) {
 					const obj: Cursor<RaiserObjectData> = vm.objectHeap.objects[handleIndex(handle)];
@@ -4055,7 +4062,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.LoadSlot: {
-				const ia = ((word >> 8) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const ib = ((word >> 24) & 65535) as int32;
 				const place = packedPlace(word);
 				const handle = slots[fb + ib];
@@ -4074,7 +4081,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 			case RaiserOpcode.StoreSlot: {
 				const ia = ((word >> 8) & 65535) as int32;
 				const place = packedPlace(word);
-				const ic = ((word >> 24) & 65535) as int32;
+				const ic = func.regOps[((word >> 24) & 65535) as int32];
 				const handle = slots[fb + ia];
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
@@ -4175,7 +4182,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.LoadIndex: {
-				const ia = ((word >> 8) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const ib = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
 				const handle = slots[fb + ib];
@@ -4191,7 +4198,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 			}
 			case RaiserOpcode.ArrayPush: {
 				const ia = ((word >> 8) & 65535) as int32;
-				const ib = ((word >> 24) & 65535) as int32;
+				const ib = func.regOps[((word >> 24) & 65535) as int32];
 				const handle = slots[fb + ia];
 				if (!isSeqHandle(handle)) { slow = true; break; }
 				const cell = seqCellOf(handle);
@@ -4422,7 +4429,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.WasMoved: {
-				const ia = ((word >> 8) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const at = fb + (ia >> 3);
 				const moved = slots[at];
 				slots[at] = 0;
@@ -4433,8 +4440,8 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.CopyValue: {
-				const ia = ((word >> 8) & 65535) as int32;
-				const ib = ((word >> 24) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
+				const ib = func.regOps[((word >> 24) & 65535) as int32];
 				const source = slots[fb + (ib >> 3)];
 				if ((ia & 7) != CLS_REF || (ib & 7) != CLS_REF || isShell(source)) { slow = true; break; }
 				const copied = copyTypedValue(vm.arrayHeap, vm.objectHeap, handleValue(source), func.copyPlans, ((word >> 40) & 65535) as int32);
@@ -4506,7 +4513,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.LoadFrame: {
-				const ia = ((word >> 8) & 65535) as int32;
+				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const ib = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
 				const kind = (word >> 56) & 255;
@@ -4518,7 +4525,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 			case RaiserOpcode.StoreFrame: {
 				const ia = ((word >> 8) & 65535) as int32;
 				const ib = ((word >> 24) & 65535) as int32;
-				const ic = ((word >> 40) & 65535) as int32;
+				const ic = func.regOps[((word >> 40) & 65535) as int32];
 				const kind = (word >> 56) & 255;
 				const at = (slots as int64) + ((fb + ia) as int64) * 8 + (ib as int64);
 				if (((WORD_KINDS >> kind) & 1) != 0) st64(at, slots[fb + (ic >> 3)]);
@@ -4539,13 +4546,10 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 			vm.ip = ip;
 			vm.funcIdx = funcIdx; vm.base = fb; vm.loopCount = vm.loopLimit - budget;
 			const placed = isSlotLoad(op) || isSlotStore(op);
-			const ia = ((word >> 8) & 65535) as int32;
-			const ib = placed ? func.code[pc].b as int32 : ((word >> 24) & 65535) as int32;
-			const ic = placed ? func.code[pc].c as int32 : ((word >> 40) & 65535) as int32;
 			const k = (op as int32) * 3;
-			const ta = retag(OPERAND_KINDS[k], ia);
-			const tb = retag(OPERAND_KINDS[k + 1], ib);
-			const tc = retag(OPERAND_KINDS[k + 2], ic);
+			const ta = retag(OPERAND_KINDS[k], ((word >> 8) & 65535) as int32, func.regOps);
+			const tb = placed ? retag(laidOutKind(OPERAND_KINDS[k + 1]), func.code[pc].b as int32, func.regOps) : retag(OPERAND_KINDS[k + 1], ((word >> 24) & 65535) as int32, func.regOps);
+			const tc = placed ? retag(laidOutKind(OPERAND_KINDS[k + 2]), func.code[pc].c as int32, func.regOps) : retag(OPERAND_KINDS[k + 2], ((word >> 40) & 65535) as int32, func.regOps);
 			if (op == RaiserOpcode.CallHost && hostRaised()) {
 				vmFinishHostRaise(vm);
 				if (vm.halted) { vmNoteSite(vm, func, pc); break; }
@@ -7109,6 +7113,28 @@ test "a VM whose entry frame is wider than the first segment starts with a segme
 	assert createVM(mod).regs.cap >= 2000, `${createVM(mod).regs.cap}`;
 	const vm = execModule(mod);
 	assert vm.error == "" && vm.exitValue.intVal == 7, vm.error;
+}
+
+test "an open-class operand names a register past 8191, up to the last slot a 16-bit field holds" {
+	for (const top of [8191, 8192, 65535]) {
+		const classes = wordClasses(top + 1);
+		classes[top] = RaiserRegClass.Dyn;
+		const code = [
+			raiserABC(RaiserOpcode.LoadConst, top - 2, 0, 0),
+			raiserABC(RaiserOpcode.Move, top - 1, top - 2, 0),
+			raiserABC(RaiserOpcode.Box, top, top - 1, 0),
+			raiserABC(RaiserOpcode.Halt, top, 0, 0),
+		];
+		const vm = execModule(classedModule(code, [raiserInt(7)], classes));
+		assert vm.error == "" && vm.exitValue.intVal == 7, `R${top}: ${vm.error} ${vm.exitValue.intVal}`;
+	}
+	let message = "";
+	try {
+		classedModule([raiserABC(RaiserOpcode.Halt, 65536, 0, 0)], [], wordClasses(65537));
+	} catch (e) {
+		message = (e as Error).message;
+	}
+	assert message.includes("names R65536, which is rank 65536 of its file, past what an operand of this opcode holds"), message;
 }
 
 test "a call through the slow path whose callee starts the next segment returns into its caller's segment" {
