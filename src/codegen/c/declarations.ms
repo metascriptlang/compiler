@@ -90,7 +90,9 @@ function genExternDecl(g: CGen, node: Readonly<Node>): void {
 function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlineCopy: boolean = false): void {
 	const d = node.data as FunctionDeclData;
 	const sym = node.resolvedSym;
-	if (!inlineCopy && !g.preparingDeclarations && sym != null && copiesInline(g, sym)) return;
+	const ovIdx = sym != null ? sym.overloadIdx : 0;
+	let name = mangledFunctionName(g.emissionFacts.moduleNameRoots!, sym, d.fnName, ovIdx);
+	if (!inlineCopy && !g.preparingDeclarations && sym != null && copiesInline(g, sym, name)) return;
 
 	// Tier 1: body-less overload signature — typecheck-only, skip codegen emission entirely.
 	// The implementation (same name, no 'overload' flag) emits the actual C function.
@@ -99,8 +101,6 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 
 	// Module-qualified name (Standard reference implementation parity)
 	const isExternFn = (sym != null && hasFlag(sym, SymbolFlag.ImportC)) || decodeRoutineFlags(d.fnFlags).has(RoutineFlag.Extern);
-	const ovIdx = sym != null ? sym.overloadIdx : 0;
-	let name = mangledFunctionName(g.emissionFacts.moduleNameRoots!, sym, d.fnName, ovIdx);
 
 	// Track whether we already emitted the proto or the body
 	const alreadyDeclared = nameSetHas(g.declaredProcs, name);

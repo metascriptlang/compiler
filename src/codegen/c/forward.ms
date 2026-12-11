@@ -29,7 +29,7 @@ export function ensureCrossModuleProto(g: CGen, calleeName: string, fnType: Read
 		ensureDrcProto(g, calleeName, sym);
 		return;
 	}
-	if (sym != null && copiesInline(g, sym)) {
+	if (sym != null && copiesInline(g, sym, calleeName)) {
 		requestInlineCopy(g, g.emissionFacts, calleeName, sym);
 		return;
 	}
@@ -43,7 +43,7 @@ export function ensureCrossModuleProto(g: CGen, calleeName: string, fnType: Read
 }
 
 export function declareClassInit(g: CGen, initName: string, routine: Readonly<Symbol | null>, initType: Readonly<Type>, mutBits: int32): void {
-	if (routine != null && copiesInline(g, routine)) {
+	if (routine != null && copiesInline(g, routine, initName)) {
 		requestInlineCopy(g, g.emissionFacts, initName, routine);
 		return;
 	}
@@ -58,20 +58,24 @@ export function hcrBoundKey(modulePath: string, cName: string): string {
 	return modulePath + "\n" + cName;
 }
 
+function definingModule(facts: Readonly<CEmissionFacts>, cName: string, routine: Readonly<Symbol>): string {
+	return facts.genericOwners.readonlyGet(cName) ?? routine.modulePath;
+}
+
 function refuseUnboundImageName(g: CGen, cName: string, routine: Readonly<Symbol | null>): void {
 	if (routine == null) return;
 	const facts = g.emissionFacts;
-	const owner = facts.genericOwners.readonlyGet(cName) ?? routine.modulePath;
+	const owner = definingModule(facts, cName, routine);
 	const image = owner == g.modulePath ? null : facts.hcrModules.readonlyGet(owner);
 	if (image == null || facts.hcrBoundNames.has(hcrBoundKey(g.modulePath, cName))) return;
 	addCGenError(g, `internal: HCR module '${g.modulePath}' names '${cName}' of the reloadable image '${image}' with no binding to it`, 0, 0);
 }
 
-export function copiesInline(g: CGen, sym: Readonly<Symbol>): boolean {
+export function copiesInline(g: CGen, sym: Readonly<Symbol>, cName: string): boolean {
 	if (sym.symbolType == null || sym.symbolType.callConv != CallingConvention.CcInline) return false;
 	if (hasFlag(sym, SymbolFlag.ImportC)) return false;
 	if (g.emissionFacts.preludeUnlowered && sym.modulePath != g.modulePath && inlineDeclOf(g.emissionFacts, sym) == null) return false;
-	return !g.emissionFacts.hcrModules.has(sym.modulePath);
+	return !g.emissionFacts.hcrModules.has(definingModule(g.emissionFacts, cName, sym));
 }
 
 // An @exportName type is one C type under one verbatim name, so a second declaration of that name,
