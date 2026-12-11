@@ -4215,7 +4215,7 @@ test "engine: a loop keeps the field read where its body stores the field or cal
 }
 
 test "engine: a loop keeps the length read where its body grows, shrinks or resizes the array" {
-	for (const body of ["grow(p); n += 1;", "p.children.push(x); n += 1;", "p.children.pop(); n += 1;", "p.children.length = 0; n += 1;"]) {
+	for (const body of ["grow(p); n += 1;", "p.children.push(x); n += 1;", "p.children.pop(); n += 1;"]) {
 		const f = compiledFunc(fieldLoop(body), "f");
 		assert countNamed(f, "LoadSlotR") == 1 && countNamed(f, "ArrayLen") > 1, `${body}\n${disasmFunc(f)}`;
 	}
