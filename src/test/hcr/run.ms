@@ -2100,6 +2100,18 @@ function inlineInstanceCtor(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function tupleHookClaim(): void {
+	const tag = "hcrTupleHookClaim";
+	const dir = freshDir(`${TMP}/tupleHookClaim`);
+	for (const f of readDir(`${FIXTURES}/tupleHookClaim`)) copy(`${FIXTURES}/tupleHookClaim/${f}`, `${dir}/${f}`);
+	const ran = msc(dir, ["run", "--hcr", "app.ms"]);
+	if (!succeeded(ran) || !lines(both(ran)).includes("HCR-TUPLE-HOOK 5 16 first1 user3 later2")) {
+		console.log(both(ran));
+		failWith(tag, "a tuple hook two images lift, used from a third through the image that loses its claim, did not link under --hcr");
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function coreStd(): void {
 	const tag = "hcrCoreStd";
 	const dir = freshDir(`${TMP}/coreStd`);
@@ -2971,6 +2983,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrCoreExportedConst", run: coreExportedConst },
 	{ name: "hcrCoreUsesProject", run: coreUsesProject },
 	{ name: "hcrCoreUnemitted", run: coreUnemitted },
+	{ name: "hcrTupleHookClaim", run: tupleHookClaim },
 	{ name: "hcrInlineInstanceCtor", run: inlineInstanceCtor },
 	{ name: "hcrCoreGenericInit", run: coreGenericInit },
 	{ name: "hcrMacroHelper", run: macroHelper },
