@@ -3927,6 +3927,44 @@ function closingAnOverlayRestoresDisk(): LspScenario {
 	};
 }
 
+function closingAnUnsavedPreferredModuleFallsBack(empty: boolean): LspScenario {
+	const preferred = PROJECT_URI + "fallback/a.ms";
+	const user = PROJECT_URI + "fallback/use.ms";
+	const unsaved = empty ? "" : "export const v: int32 = 1;\n";
+	const source = "import { v } from \"./a\";\nconst s: string = v;\n";
+	return {
+		name: `closing an unsaved ${empty ? "empty " : ""}module an import prefers gives the import to the module on disk after it`,
+		batching: "any",
+		drains: [
+			initializeDrain(),
+			frames([notification("textDocument/didOpen", openParams(preferred, unsaved))]),
+			frames([notification("textDocument/didOpen", openParams(user, source))]),
+			frames([
+				notification(
+					"textDocument/didClose",
+					`{"textDocument":{"uri":${lspJsonString(preferred)}}}`,
+				),
+			]),
+		],
+		check: (r: LspReplay) =>
+			sameText(
+				"the importer reads fallback/a/index.ms",
+				"0",
+				finalDiagnosticCount(r, user),
+			),
+		checkAnyBatching: null,
+		checkpoints: {
+			afterDrains: [2, 3],
+			probes: [{ uri: user, line: 1, character: 18 }],
+			publications: [{ afterDrain: 3, uri: user }],
+		},
+		project: [
+			{ path: "fallback/a/index.ms", text: "export const v: string = \"fallback\";\n" },
+			{ path: "fallback/use.ms", text: source },
+		],
+	};
+}
+
 export function scenarioSlug(name: string): string {
 	let out = "";
 	for (let i = 0; i < name.byteLength; i++) {
@@ -4518,6 +4556,8 @@ export function lspScenarios(): LspScenario[] {
 		queryHistoryKeepsExactAnswers(),
 		globalImportClassIdentitySurvivesQueryHistory(),
 		closingAnOverlayRestoresDiskMembers(),
+		closingAnUnsavedPreferredModuleFallsBack(false),
+		closingAnUnsavedPreferredModuleFallsBack(true),
 	];
 }
 
