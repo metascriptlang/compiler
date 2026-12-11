@@ -2839,6 +2839,7 @@ function checkObjectLiteral(ctx: CheckerContext, node: Node, expectedType: Type 
 		// Under Tier 2 string-discriminant mode, also report fields missing from the
 		// chosen variant as errors (caller asked for a specific variant, extra fields
 		// are wrong).
+		if (varIdx >= 0 && varIdx < objExpected.typeChildren.length && hasGenericParams(objExpected.typeChildren[varIdx])) varIdx = -1;
 		const variant = (varIdx >= 0 && objExpected.typeChildren != null
 			&& varIdx < objExpected.typeChildren.length)
 			? objExpected.typeChildren[varIdx]

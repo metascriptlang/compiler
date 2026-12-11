@@ -4497,12 +4497,14 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 		}
 		// An object-literal arg that self-typed under the generic-adoption gate
 		// (checkExpr ObjectLiteral: a generic-containing formal is never stamped)
-		// now gets the instantiated formal: codegen must emit the same struct
-		// identity the instance's parameter uses, not the literal's own anon name.
+		// now gets the instantiated formal, or the member of an instantiated union formal:
+		// codegen must emit the struct identity the instance's parameter uses, not the
+		// literal's own anon name.
 		const carried = isMaybeType(substituted) && substituted.typeReturn != null ? substituted.typeReturn : substituted;
 		const substitutedRef = carried.kind == TypeKind.Ref && carried.typeReturn != null ? carried.typeReturn : carried;
 		const substitutedObject = substitutedRef.kind == TypeKind.GenericInstance ? peelToStructOrUnion(substitutedRef) : substitutedRef;
-		if (arg.kind == NodeKind.ObjectLiteral && substitutedObject != null && substitutedObject.kind == TypeKind.Struct
+		if (arg.kind == NodeKind.ObjectLiteral && substitutedObject != null
+				&& (substitutedObject.kind == TypeKind.Struct || substitutedObject.kind == TypeKind.Union)
 				&& !hasGenericParams(substituted)) {
 			let skipConstruct = false;
 			for (const c of conflicted) { if (c == pi) skipConstruct = true; }

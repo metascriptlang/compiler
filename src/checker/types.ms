@@ -1681,9 +1681,10 @@ export function enumMemberLiteralOf(node: Node | null): Type | null {
 // Returns the field name, or "" if no such field exists.
 
 // Preference order: first matching field encountered in variant 0.
-// Peel Ref/Ptr wrapper to reach the underlying Struct so variant field walks
-// work for interface-typed variants (interface = Ref<Struct> in the C backend).
-// Returns the original type if it's already a Struct or has no peelable wrapper.
+// Peel Ref/Ptr/Alias wrappers, and a generic instance whose body is a struct, to reach the
+// underlying Struct so variant field walks work for interface-typed variants (interface =
+// Ref<Struct> in the C backend) and instantiated ones (`Bundle<number>`). A Map instance stays:
+// its keys are entries, not fields. Returns the original type when no struct is behind it.
 export function peelToStruct(t: Type | null): Type | null;
 export function peelToStruct(t: Readonly<Type | null>): Readonly<Type | null>;
 export function peelToStruct(t: Readonly<Type | null>): Readonly<Type | null> {
@@ -1695,6 +1696,10 @@ function peelToStructFrom(t: Readonly<Type>, depth: int32): Readonly<Type> {
 	if (depth >= PEEL_MAX_DEPTH || t.kind == TypeKind.Struct) return t;
 	if ((t.kind == TypeKind.Ref || t.kind == TypeKind.Ptr || t.kind == TypeKind.Alias) && t.typeReturn != null) {
 		return peelToStructFrom(t.typeReturn, depth + 1);
+	}
+	if (t.kind == TypeKind.GenericInstance && t.typeReturn != null && !isIndexableMapType(t)) {
+		const body = peelToStructFrom(t.typeReturn, depth + 1);
+		if (body.kind == TypeKind.Struct) return body;
 	}
 	return t;
 }
@@ -7440,8 +7445,8 @@ function namelessObjectShape(t: Readonly<Type>, open: Cursor<Readonly<Type>>[], 
 // Returns "" if the type has no builtin annotation. Walks transparent wrappers
 // (Sink/Lent/Var/Distinct/Ref/Ptr) and GenericInstance → base class, mirroring
 // typeNameOf's unwrap policy so `sink m: Map<K,V>` still registers as IndexableMap.
-export function getBuiltinKind(t: Type | null): BuiltinKind {
-	let cur: Type | null = t;
+export function getBuiltinKind(t: Readonly<Type> | null): BuiltinKind {
+	let cur: Readonly<Type> | null = t;
 	let _g = 0;
 	while (cur != null && _g < PEEL_MAX_DEPTH) {
 		_g = _g + 1;
@@ -7466,7 +7471,7 @@ export function getBuiltinKind(t: Type | null): BuiltinKind {
 // isIndexableMapType — true when t is a class tagged @builtin("IndexableMap").
 // Used by subscript lowering (m[k] → m.get(k) / m.set(k, v)) and m[k] element typing.
 // Both Map<K,V> and HashMap<K,V> in std/core/struct.ms carry this tag.
-export function isIndexableMapType(t: Type | null): boolean {
+export function isIndexableMapType(t: Readonly<Type> | null): boolean {
 	return getBuiltinKind(t) == BuiltinKind.IndexableMap;
 }
 
