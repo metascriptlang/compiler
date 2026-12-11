@@ -1973,6 +1973,26 @@ function coreCell(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function companionC(): void {
+	const tag = "hcrCompanionC";
+	const dir = freshDir(`${TMP}/companionC`);
+	ensureDir(`${dir}/app`);
+	for (const f of ["app/main.ms", "app/drain.ms", "app/jobs.h", "app/jobs.c", "app/pump.ms", "app/pump.h", "app/pump.c", "drainEdit.ms"]) {
+		copy(`${FIXTURES}/companionC/${f}`, `${dir}/${f}`);
+	}
+	const ran = msc(`${dir}/app`, ["run", "--hcr", "main.ms"]);
+	const seen: string[] = [];
+	for (const line of lines(both(ran))) {
+		if (line.startsWith("HCR-COMPANION ")) seen.push(line);
+	}
+	const want = ["HCR-COMPANION start 7 3 1 2", "HCR-COMPANION reloaded drain 17 3"];
+	if (!succeeded(ran) || seen.join("\n") != want.join("\n")) {
+		console.log(both(ran));
+		failWith(tag, "modules calling the C files beside the headers they import did not link, share one copy of that C, and reload");
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function keptCExport(fixture: string, tag: string): void {
 	const dir = freshDir(`${TMP}/${fixture}`);
 	for (const sub of ["app", "box"]) ensureDir(`${dir}/${sub}`);
@@ -2957,6 +2977,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrOverloadCall", run: overloadCall },
 	{ name: "hcrCoreConstant", run: coreConstant },
 	{ name: "hcrCoreNative", run: coreNative },
+	{ name: "hcrCompanionC", run: companionC },
 	{ name: "hcrKeptCExport", run: (): void => { keptCExport("keptCExport", "hcrKeptCExport"); } },
 	{ name: "hcrKeptHeaderExport", run: (): void => { keptCExport("keptHeaderExport", "hcrKeptHeaderExport"); } },
 	{ name: "hcrGlobalCell", run: globalCell },
