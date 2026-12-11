@@ -906,7 +906,8 @@ function jsArrayResize(w: WriteEffects, s: WriteSummary, call: Node, sym: Symbol
 	const generic = sym.instantiatedFrom ?? sym;
 	if (!w.tables.jsArrayResizes || !JS_ARRAY_RESIZERS.includes(generic.name) || !generic.modulePath.includes("core/array")) return false;
 	const args = (call.data as CallExprData).arguments;
-	const array = receiverOf(call) ?? (args.length > 0 ? args[0] : null);
+	const passed = receiverOf(call) ?? (args.length > 0 ? args[0] : null);
+	const array = passed != null ? jsBoxedVariable(passed) ?? passed : null;
 	if (array == null || !isArrayStorage(array.nodeType)) return false;
 	appendWrite(w, s, array, appends);
 	if (generic.name != "push") elementWrite(w, s, array, stores);
