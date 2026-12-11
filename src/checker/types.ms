@@ -367,7 +367,8 @@ export function sharedWrapperSlot(t: Readonly<Type>): int32 {
 	const inner = t.typeReturn;
 	if (inner == null) return -1;
 	for (let slot = 0; slot < WRAPPER_KINDS.length; slot += 1) {
-		if (WRAPPER_KINDS[slot] == t.kind && _wrappers[slot].get(inner) == t) return slot as int32;
+		if (WRAPPER_KINDS[slot] != t.kind) continue;
+		for (const hold of heldHolds()) if (hold.wrappers[slot].get(inner) == t) return slot as int32;
 	}
 	return -1;
 }
@@ -375,7 +376,11 @@ export function sharedWrapperSlot(t: Readonly<Type>): int32 {
 // The wrapper the interner holds in `slot` for `inner`, null when it holds none.
 export function internedWrapper(slot: int32, inner: Type): Type | null {
 	if (slot < 0 || slot >= WRAPPER_KINDS.length) throw new Error(`internal: wrapper slot ${slot} does not exist`);
-	return _wrappers[slot].get(inner) ?? null;
+	for (const hold of heldHolds()) {
+		const known = hold.wrappers[slot].get(inner);
+		if (known != null) return known;
+	}
+	return null;
 }
 
 // The wrappers a stored checker unit held as the ones the checker makes for their inner types are made those again, as a cold check left them.
@@ -385,8 +390,8 @@ export function internSharedWrappers(slots: int32[], list: Type[]): void {
 		const t = list[k];
 		const inner = t.typeReturn;
 		if (inner == null || slots[k] < 0 || slots[k] >= WRAPPER_KINDS.length || WRAPPER_KINDS[slots[k]] != t.kind) throw new Error(`internal: the std unit interns a shared wrapper of kind ${t.kind.toString()} in slot ${slots[k]}`);
-		const held = _wrappers[slots[k]].get(inner);
-		if (held == null) _wrappers[slots[k]].set(inner, t);
+		const held = internedWrapper(slots[k], inner);
+		if (held == null) _hold.wrappers[slots[k]].set(inner, t);
 		else if (held != t) throw new Error(`internal: the std unit interns a second ${t.kind.toString()} of ${inner.kind.toString()} ${inner.typeName}`);
 	}
 }
