@@ -27,6 +27,7 @@ import {
 	parseDiscKey,
 	unwrapType,
 	implementationOf,
+	bitSetMember,
 	literalCarrier,
 	literalMembers,
 } from "../discDetect";
@@ -73,6 +74,28 @@ export function _cborArrayOfStructs<T>(arr: Readonly<Span<T>>): CborValue {
 export macro cborValueOf(t: Node): Node {
 	// Resolve underlying type-AST node (peel Ref<Struct> wrapper).
 	let tt = implementationOf(t);
+	const setMember = bitSetMember(tt);
+	if (setMember != null) {
+		const ords: Node[] = [];
+		const names: Node[] = [];
+		for (let mi = 0; mi < setMember.enumMembers.length; mi = mi + 1) {
+			ords.push({ kind: NodeKind.NumberLiteral, line: t.line, column: t.column, value: mi as int64, isFloat: false, intVal: mi as int64, outOfRangeText: "", isBitPattern: false });
+			names.push({ kind: NodeKind.StringLiteral, line: t.line, column: t.column, value: setMember.enumMembers[mi] });
+		}
+		return {
+			kind: NodeKind.CallExpr, line: t.line, column: t.column,
+			callee: bindSym("_cborArrayOfEnums"),
+			arguments: [
+				{
+					kind: NodeKind.CallExpr, line: t.line, column: t.column,
+					callee: { kind: NodeKind.MemberExpr, line: t.line, column: t.column, object: t, property: "toItems", isOptional: false },
+					arguments: [],
+				},
+				{ kind: NodeKind.ArrayLiteral, line: t.line, column: t.column, elements: ords },
+				{ kind: NodeKind.ArrayLiteral, line: t.line, column: t.column, elements: names },
+			],
+		};
+	}
 	if (tt.kind == NodeKind.TypeGeneric) tt = unwrapType(tt);
 
 	// Array field — emit a call to a per-element-type runtime helper.
@@ -84,7 +107,7 @@ export macro cborValueOf(t: Node): Node {
 		const elemType: Node = implementationOf(tt.typExprElement);
 		let en: string = "";
 		let elemIsStruct: boolean = false;
-		const elemIsArray: boolean = elemType.kind == NodeKind.TypeArray;
+		const elemArrayOrSet: boolean = elemType.kind == NodeKind.TypeArray || bitSetMember(elemType) != null;
 		if (elemType.kind == NodeKind.EnumDecl) {
 			const ords: Node[] = [];
 			const names: Node[] = [];
@@ -104,7 +127,7 @@ export macro cborValueOf(t: Node): Node {
 		if (elemType.kind == NodeKind.MemberExpr) {
 			error("cborValueOf: an array of the enum-literal type " + elemType.object.name + "." + elemType.property + " is unsupported; type the array by its enum", t);
 		}
-		if (elemIsArray) {
+		if (elemArrayOrSet) {
 		} else if (elemType.kind == NodeKind.Identifier) {
 			en = elemType.name;
 			elemIsStruct = namesStruct(elemType);
@@ -139,7 +162,7 @@ export macro cborValueOf(t: Node): Node {
 			|| en == "uint8" || en == "uint16" || en == "uint32";
 
 		// Struct/interface or array element → generic helper (recursive macro re-expansion at mono-time).
-		if (elemIsArray || elemIsStruct) {
+		if (elemArrayOrSet || elemIsStruct) {
 			return {
 				kind: NodeKind.CallExpr,
 				line: t.line,
