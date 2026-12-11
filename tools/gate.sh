@@ -2410,6 +2410,7 @@ run_lane_through_graph() {
     solana) solana_wants_replays || more=("-DsolanaReplays=0"); r=$(solana_jobs); [ -z "$r" ] || more+=("-j$r") ;;
     fmt) r=$(fmt_roots); [ -z "$r" ] || more=("-DfmtRoots=$r") ;;
     crypto) [ "$release" -eq 0 ] || more=("-DcryptoSlow=1") ;;
+    wasmmix) more=("-DwasmmixModes=$(wasmmix_modes)") ;;
   esac
   more+=("--summary=all")
   out=$(graph_build "$nodes") || {
@@ -3305,10 +3306,11 @@ run_crypto_lane() {
 }
 
 # the wasm boundary's units and programs (tools/gate/wasmmixLane.sh): the 124 programs alone take about 16 min on rtx (2026-12-01), so only
-# --with wasmmix, --full or a path hint the owner follows runs them
+# --with wasmmix, --full or a path hint the owner follows runs them; --release runs the dev, release and danger columns
+wasmmix_modes() { if [ "$release" -eq 1 ]; then echo "dev release danger"; else echo dev; fi; }
 run_wasmmix_lane() {
   [ -f tools/gate/wasmmixLane.sh ] || { printf 'wasmmix setup: tools/gate/wasmmixLane.sh is missing\n'; return 2; }
-  MSC="$CAND" bash tools/gate/wasmmixLane.sh
+  MSC="$CAND" WASMMIX_MODES="$(wasmmix_modes)" bash tools/gate/wasmmixLane.sh
 }
 
 part_of() { printf '%s/%s.%s.part' "$OUT" "$1" "$(printf '%s' "$2" | tr '/.' '__')"; }
