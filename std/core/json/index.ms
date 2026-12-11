@@ -159,6 +159,18 @@ export function _jsonToEnumArrayE<T>(jv: JsonValue, witness: T | null, ords: int
 	return out;
 }
 
+export function _jsonToBitSet<E>(jv: JsonValue, witness: E | null, ords: int32[], names: string[]): BitSet<E> {
+	let out = 0 as BitSet<E>;
+	for (const m of _jsonToEnumArray(jv, witness, ords, names)) out = out.incl(m);
+	return out;
+}
+
+export function _jsonToBitSetE<E>(jv: JsonValue, witness: E | null, ords: int32[], names: string[], enumName: string, errs: string[], arrPath: string): BitSet<E> {
+	let out = 0 as BitSet<E>;
+	for (const m of _jsonToEnumArrayE(jv, witness, ords, names, enumName, errs, arrPath)) out = out.incl(m);
+	return out;
+}
+
 export function _jsonToIntArray<T>(jv: JsonValue, witness: T | null): T[] {
 	const out: T[] = [];
 	if (jv == null || jv.kind != JsonKind.Array) return out;

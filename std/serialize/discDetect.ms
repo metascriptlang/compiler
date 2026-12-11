@@ -28,8 +28,13 @@ export function namesStruct(n: Node): boolean {
 	return n.kind == NodeKind.Identifier && typeKind(n) == TypeKind.Struct;
 }
 
+export function bitSetMember(n: Node): Node | null {
+	if (n.kind != NodeKind.TypeGeneric || typeKind(n) != TypeKind.Set) return null;
+	return implementationOf((n as TypeGenericData).typExprArgs[0]);
+}
+
 export function unwrapType(n: Node): Node {
-	if (n.kind != NodeKind.TypeGeneric) return n;
+	if (n.kind != NodeKind.TypeGeneric || typeKind(n) == TypeKind.Set) return n;
 	if (typeKind(n) != TypeKind.GenericInstance) return (n as TypeGenericData).typExprArgs[0];
 	const impl = getTypeImpl(n);
 	if (impl == null) throw new Error("internal: unwrapType: a generic instance has no implementation");

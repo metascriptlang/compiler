@@ -22,6 +22,7 @@ import {
 	reqIntName,
 	unwrapType,
 	implementationOf,
+	bitSetMember,
 	distinctBase,
 	literalMembers,
 } from "../discDetect";
@@ -29,7 +30,7 @@ import {
 // An array, enum or atomic target is one read of the value itself, which checks its own
 // kind; anything else reads its fields out of an object.
 function readsWhole(tt: Node): boolean {
-	return tt.kind == NodeKind.TypeArray || tt.kind == NodeKind.EnumDecl || (tt.kind == NodeKind.Identifier && !namesStruct(tt));
+	return tt.kind == NodeKind.TypeArray || tt.kind == NodeKind.EnumDecl || bitSetMember(tt) != null || (tt.kind == NodeKind.Identifier && !namesStruct(tt));
 }
 
 // Whether `jsonValueToStructE` reads the witness type out of an object (a struct, a
@@ -245,6 +246,24 @@ export macro jsonValueToStruct(jv: Node, witness: Node): Node {
 			i = i + 1;
 			continue;
 		}
+		const setMember = bitSetMember(ftype);
+		if (setMember != null) {
+			const ords: Node[] = [];
+			const names: Node[] = [];
+			for (let mi = 0; mi < setMember.enumMembers.length; mi = mi + 1) {
+				ords.push({ kind: NodeKind.NumberLiteral, line: jv.line, column: jv.column, value: mi as int64, isFloat: false, intVal: mi as int64, outOfRangeText: "", isBitPattern: false });
+				names.push({ kind: NodeKind.StringLiteral, line: jv.line, column: jv.column, value: setMember.enumMembers[mi] });
+			}
+			keyNodes.push(fname);
+			valueNodes.push({
+				kind: NodeKind.CallExpr, line: jv.line, column: jv.column,
+				callee: { kind: NodeKind.Identifier, line: jv.line, column: jv.column, name: "_jsonToBitSet" },
+				arguments: [rootValue ? jv : fieldRead, { kind: NodeKind.NullLiteral, line: jv.line, column: jv.column, nullPlaceholder: true }, { kind: NodeKind.ArrayLiteral, line: jv.line, column: jv.column, elements: ords },
+					{ kind: NodeKind.ArrayLiteral, line: jv.line, column: jv.column, elements: names }],
+			});
+			i = i + 1;
+			continue;
+		}
 
 		// Nested struct field: peel Ref<Struct> → TypeObject, then emit a
 		// recursive jsonValueToStruct call with the witness
@@ -435,7 +454,7 @@ export macro jsonValueToStruct(jv: Node, witness: Node): Node {
 			let en: string = "";
 			let elemIsStruct: boolean = false;
 			const elemIsArray: boolean = elemType.kind == NodeKind.TypeArray;
-			const elemIsDistinct: boolean = distinctBase(elemType) != null;
+			const elemDistinctOrSet: boolean = distinctBase(elemType) != null || bitSetMember(elemType) != null;
 			const toVec: boolean = typeKind(arrayDecl) == TypeKind.Array;
 			const getCall: Node = rootValue ? jv : {
 				kind: NodeKind.CallExpr, line: jv.line, column: jv.column,
@@ -465,7 +484,7 @@ export macro jsonValueToStruct(jv: Node, witness: Node): Node {
 				i = i + 1;
 				continue;
 			}
-			if (elemIsArray || elemIsDistinct) {
+			if (elemIsArray || elemDistinctOrSet) {
 			} else if (elemType.kind == NodeKind.Identifier) {
 				en = elemType.name;
 				elemIsStruct = namesStruct(elemType);
@@ -500,7 +519,7 @@ export macro jsonValueToStruct(jv: Node, witness: Node): Node {
 
 			// A Vec destination takes a Vec<T>: its elements re-enter this macro.
 			if (toVec) {
-				if (!elemIsArray && !elemIsDistinct && !elemIsStruct && !isBuiltin) {
+				if (!elemIsArray && !elemDistinctOrSet && !elemIsStruct && !isBuiltin) {
 					error("jsonValueToStruct: field '" + fname + "' is a Vec of " + en + "; a Vec element is a string, boolean, number, sized integer, struct or array", witness);
 				}
 				keyNodes.push(fname);
@@ -524,14 +543,14 @@ export macro jsonValueToStruct(jv: Node, witness: Node): Node {
 			// `as <Elem> | null` annotation needed — that path required
 			// scope to see `Elem` (failed for user-file types referenced
 			// from prelude macro expansion). See bug024 for full rationale.
-			if (elemIsArray || elemIsDistinct || elemIsStruct || !isBuiltin) {
+			if (elemIsArray || elemDistinctOrSet || elemIsStruct || !isBuiltin) {
 				const witnessNode: Node = {
 					kind: NodeKind.NullLiteral,
 					line: jv.line,
 					column: jv.column,
 					nullPlaceholder: true,
 				};
-				const helperName: string = elemIsArray || elemIsDistinct || elemIsStruct ? "_jsonToArrayOfValues" : "_jsonToIntArray";
+				const helperName: string = elemIsArray || elemDistinctOrSet || elemIsStruct ? "_jsonToArrayOfValues" : "_jsonToIntArray";
 				const arrFieldAccess: Node = {
 					kind: NodeKind.CallExpr,
 					line: jv.line,
@@ -935,6 +954,36 @@ export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node):
 			}
 		}
 
+		const setMember = bitSetMember(fcore);
+		if (setMember != null) {
+			const ords: Node[] = [];
+			const names: Node[] = [];
+			for (let mi = 0; mi < setMember.enumMembers.length; mi = mi + 1) {
+				ords.push({ kind: NodeKind.NumberLiteral, line: jv.line, column: jv.column, value: mi as int64, isFloat: false, intVal: mi as int64, outOfRangeText: "", isBitPattern: false });
+				names.push({ kind: NodeKind.StringLiteral, line: jv.line, column: jv.column, value: setMember.enumMembers[mi] });
+			}
+			keyNodes.push(fname);
+			valueNodes.push({
+				kind: NodeKind.CallExpr, line: jv.line, column: jv.column,
+				callee: { kind: NodeKind.Identifier, line: jv.line, column: jv.column, name: "_jsonToBitSetE" },
+				arguments: [
+					{
+						kind: NodeKind.CallExpr, line: jv.line, column: jv.column,
+						callee: { kind: NodeKind.MemberExpr, line: jv.line, column: jv.column, object: rootValue ? jv : fieldRead, property: "reqArray" },
+						arguments: [pfx, fnameLit, errs],
+					},
+					{ kind: NodeKind.NullLiteral, line: jv.line, column: jv.column, nullPlaceholder: true },
+					{ kind: NodeKind.ArrayLiteral, line: jv.line, column: jv.column, elements: ords },
+					{ kind: NodeKind.ArrayLiteral, line: jv.line, column: jv.column, elements: names },
+					{ kind: NodeKind.StringLiteral, line: jv.line, column: jv.column, value: setMember.enumName },
+					errs,
+					rootValue ? pfx : fieldPath,
+				],
+			});
+			i = i + 1;
+			continue;
+		}
+
 		const literals = literalMembers(fcore);
 		if (literals.length > 0
 			&& (fcore.kind == NodeKind.TypeUnion || fcore.kind == NodeKind.NumberLiteral)) {
@@ -1181,7 +1230,7 @@ export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node):
 			let en: string = "";
 			let elemIsStruct: boolean = false;
 			let elemIsEnum: boolean = false;
-			let elemIsDistinct: boolean = false;
+			let elemDistinctOrSet: boolean = false;
 			const elemIsArray: boolean = ec.kind == NodeKind.TypeArray
 				|| (ec.kind == NodeKind.TypeGeneric && ec.typExprBase.kind == NodeKind.Identifier && ec.typExprBase.name == "Array");
 			if (elemIsArray) {
@@ -1192,8 +1241,8 @@ export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node):
 				elemIsStruct = namesStruct(ec);
 			} else if (ec.kind == NodeKind.TypeObject || (isTaggedStruct(ec))) {
 				elemIsStruct = true;
-			} else if (distinctBase(ec) != null) {
-				elemIsDistinct = true;
+			} else if (distinctBase(ec) != null || bitSetMember(ec) != null) {
+				elemDistinctOrSet = true;
 			} else {
 				error("jsonValueToStructE: unsupported array element kind=" + ec.kind + " (field '" + fname + "')", witness);
 			}
@@ -1225,7 +1274,7 @@ export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node):
 			// A Vec destination takes a Vec<T>: its elements re-enter this macro.
 			if (typeKind(arrayDecl) == TypeKind.Array) {
 				if (elemIsEnum) error("jsonValueToStructE: field '" + fname + "' is a Vec of the enum " + ec.enumName + "; declare it " + ec.enumName + "[]", witness);
-				if (!elemIsArray && !elemIsDistinct && !elemIsStruct && !isBuiltin) {
+				if (!elemIsArray && !elemDistinctOrSet && !elemIsStruct && !isBuiltin) {
 					error("jsonValueToStructE: field '" + fname + "' is a Vec of " + en + "; a Vec element is a string, boolean, number, sized integer, struct or array", witness);
 				}
 				keyNodes.push(fname);
@@ -1239,7 +1288,7 @@ export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node):
 				i = i + 1;
 				continue;
 			}
-			if (elemIsArray || elemIsDistinct) {
+			if (elemIsArray || elemDistinctOrSet) {
 				keyNodes.push(fname);
 				pushField({
 					kind: NodeKind.CallExpr, line: jv.line, column: jv.column,
