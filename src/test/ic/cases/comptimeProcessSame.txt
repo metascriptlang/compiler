@@ -1,0 +1,18 @@
+A process run at compile time that prints what it printed last build leaves its module current, so a step that changes nothing rechecks nothing; another output reaches the program, through both the shell and the argv run.
+#!VERIFY
+#!FILE b.ms
+import { exec, execFileResult } from "std/process";
+export const shelled: string = @comptime { const r = exec("printf %s \"$IC_FOLD_X\""); return r.ok ? r.value : "failed"; };
+export const argv: string = @comptime { return execFileResult("sh", ["-c", "printf %s \"$IC_FOLD_X\"x"], "").output; };
+#!FILE main.ms
+import { shelled, argv } from "./b";
+console.log(`got ${shelled} ${argv}`);
+#!STEP env: IC_FOLD_X=1; expect: got 1 1x
+#!FILE main.ms
+import { shelled, argv } from "./b";
+console.log(`got ${shelled} ${argv}`);
+#!STEP env: IC_FOLD_X=1; noop; expect: got 1 1x
+#!FILE main.ms
+import { shelled, argv } from "./b";
+console.log(`got ${shelled} ${argv}`);
+#!STEP env: IC_FOLD_X=2; expect: got 2 2x

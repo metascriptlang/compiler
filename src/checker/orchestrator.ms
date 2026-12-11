@@ -14,6 +14,7 @@ import { createFileSystemProvider, provideSource, loadModule, moduleIdentity, So
 import { backendOfExtension, createDefaultConfig, resolveImportWithConfig, ResolverConfig } from "../module/resolver";
 import { preludePackStats } from "./preludePack";
 import { flowAddMs } from "../compiler/flows";
+import { startCompileTimeCaptures } from "../compiler/meta/compileTimeReads";
 import { GraphSegments, segmentCheckOrder, segmentsRequested, homeLoadedBase, ownWrittenBase, beginTurn, endTurn, finishTurn, segmentsReport } from "./moduleSegment";
 import { isAssignableProfile } from "./compat";
 import { TargetInfo, hostTargetInfo, hasAsgnFlag, isPlainFunctionPointer, typeDisplayName, refuseWrittenSharedTypes, refuseWrittenInstances, shareGenericInstances, unifyTypeProfile, substituteParamsProfile, typeNameOfProfile, typeDisplayNameProfile, getPropertyProfile, findVariantByFieldNameProfile } from "./types";
@@ -187,6 +188,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		session.heldChanged = "";
 		session.preludeStale = "";
 	}
+	startCompileTimeCaptures();
 	dbBindGraph(db, graph);
 	const tBind = performance.now() - _tb0;
 	flowAddMs("check.prelude", tPrelude);

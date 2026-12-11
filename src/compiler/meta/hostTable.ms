@@ -9,7 +9,7 @@ import { wireLiteralIsFloat, wireLiteralInteger, wireLiteralIntegerRefusal, wire
 import { nodeKindName } from "../../ast/fieldspec";
 import { NodeKind, TypeKind, SymbolKind } from "../../ast/node";
 import { distinctNumericBase, enumMemberValue } from "../../checker/types";
-import { registerCompileTimeRead, registerCompileTimeEnv, registerCompileTimeProcess } from "../cache";
+import { registerCompileTimeRead, registerCompileTimeEnv, registerCompileTimeProcess, registerCompileTimeCapture } from "../cache";
 
 export { closeHostChildren, _resetBridgeStateForTests } from "../../raiser/hostTable";
 
@@ -122,7 +122,7 @@ export function ensureHostTableLoaded(): void {
 	registerInPlaceHostFn("msNodeFloatValue",      _bridgeMsNodeFloatValue, HostCapability.Pure);
 	registerInPlaceHostFn("msNodeStringValue",     _bridgeMsNodeStringValue, HostCapability.Pure);
 	registeringRuntimeHosts(false);
-	observeCompileTime({ read: registerCompileTimeRead, env: registerCompileTimeEnv, process: registerCompileTimeProcess });
+	observeCompileTime({ read: registerCompileTimeRead, env: registerCompileTimeEnv, process: registerCompileTimeProcess, capture: registerCompileTimeCapture });
 }
 
 test "ensureHostTableLoaded registers the runtime and node bridges, and again after a runtime-only load" {
