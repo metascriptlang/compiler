@@ -116,7 +116,7 @@ function othersResize(scope: PlaceScope, rp: Place, b: BufferSlot, passed: Passe
 	return capturedByClosure(routineBody(scope.routine), rp.root);
 }
 
-function laterResize(ctx: CheckerContext, scope: PlaceScope, rp: Place, b: BufferSlot, node: Node): string {
+function laterResize(ctx: CheckerContext, scope: PlaceScope, rp: Place, b: BufferSlot, node: Node, heldByCaller: boolean = false): string {
 	let found = "";
 	const visit = (n: Node): void => {
 		if (found != "" || nestedRoutine(n)) return;
@@ -134,7 +134,7 @@ function laterResize(ctx: CheckerContext, scope: PlaceScope, rp: Place, b: Buffe
 				const recv = receiverOf(n);
 				const grown = recv != null && resizesReceiver(n, recv) ? touches(scope, rp, recv) : null;
 				if (grown != null) found = `resizes '${pathText(grown.written)}'`;
-				if (found == "" && calleeMayResize(ctx.dispatchRegistry, n, b.elem) && othersResize(scope, rp, b, passedOf(n), -1)) {
+				if (found == "" && !heldByCaller && calleeMayResize(ctx.dispatchRegistry, n, b.elem) && othersResize(scope, rp, b, passedOf(n), -1)) {
 					found = `calls ${calleeName(n)}, which may resize the array it is in`;
 				}
 			},
@@ -193,8 +193,10 @@ function checkView(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: P
 	const rp = elementOfView(scope, passed[ri]);
 	const b = rp != null ? bufferOf(rp) : null;
 	if (b == null) return;
+	const heldByCaller = b.view && (rp!.rootKind == RootKind.PlainParam || rp!.rootKind == RootKind.ReadonlyParam)
+		&& !rp!.steps.some((s: PlaceStep): boolean => s.kind == StepKind.Deref && !isViewFormal(s.type));
 	for (let ai = ri + 1; ai < passed.length; ai += 1) {
-		const change = laterResize(ctx, scope, rp!, b, passed[ai].node);
+		const change = laterResize(ctx, scope, rp!, b, passed[ai].node, heldByCaller);
 		if (change == "") continue;
 		const kind = isReadonlyView(skipModifier(passed[ri].formal)) ? "Readonly<Span>" : "writable Span";
 		addOnce(ctx, `cannot pass '${pathText(passed[ri].node)}' as a ${kind} to ${calleeName(call)}: a later argument ${change}, which moves the array the view reads — do that before the call, into a local`, passed[ri].node);
