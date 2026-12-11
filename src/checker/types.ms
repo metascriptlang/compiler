@@ -2657,6 +2657,13 @@ export function createReadonlyArray(t: Type): Type {
 	return c;
 }
 
+export function withoutReadonlyArray(t: Type): Type {
+	if (!isReadonlyArray(t)) return t;
+	const c = copyTypeShallow(t);
+	c.typeFlags = c.typeFlags.excl(TypeFlag.ReadonlyArray);
+	return c;
+}
+
 export const READONLY_ARRAY_WRITE = " — a readonly array's slots and length are not written through it; copy it with [...x] to get an array you can write";
 
 export function isReadonlyArray(t: Readonly<Type | null>): boolean {
