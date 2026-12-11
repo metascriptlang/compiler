@@ -5,8 +5,7 @@ implementation's ARC and ORC, in wall time, memory and work counted? Every arm i
 twin in `bench.nim`: the same algorithm, sizes and allocation pattern, one process per arm and variant, printing
 `<arm> <checksum>`. `run.sh` stops reading a row when the checksums of an arm differ and marks it `CHECKSUM MISMATCH`.
 
-No timing has been recorded for this area yet. The table below stays empty until the quiet run on m1m after the
-`wt/udrc-cyclekeep` slice (Q4) is on main, and a number is written only from that run.
+The table below is one quiet run on m1m on 2026-12-11, with a candidate built from the tree named under it.
 
 ## The arms
 
@@ -20,24 +19,25 @@ No timing has been recorded for this area yet. The table below stays empty until
 | `closures` | 500 000 live closures per round capturing a counter and a shared box, 100 rounds | the reference's closures held about 3 GB RSS at this size on 2026-12-06 |
 | `treeBack` | a 4-ary tree of 350 k nodes with a `parent` back edge, built, walked through the edge and dropped, 30 rounds; plain edges in both | the add to `kids` is not the last use of the node |
 | `treeBackOwned` | the same tree with `kids: Owned<T>[]` and `parent: Unowned<T>`; the reference arm is `parent {.cursor.}` | acyclic in both, so it also has an ARC variant |
-| `treeHandOver` | the same tree where the node's last use is the add to `kids` (the Q4 shape, `zprobe/q4/shapes.ms` of `wt/udrc-cyclekeep`) | before Q4 reaches main both sides may keep the garbage to exit, which shows as RSS |
+| `treeHandOver` | the same tree where the node's last use is the add to `kids` (a cycle closed by a last-use hand-over, NIM-REF AN-47) | the reference never collects this arm: it keeps every tree to exit, which shows as RSS |
 | `viewSlice` | 20 M calls passing `xs[a..a+64]` (`Readonly<Span<int32>>`; `openArray` in the twin) to a callee that reads it, then may push to the source | the twin reads the view before it pushes: an `openArray` over a grown `seq` is not safe in the reference |
 | `viewWhole` | 20 M calls passing the whole array as a view to the same callee | |
 | `bigHeap` | a live binary tree of 8.4 M nodes with parent edges (hundreds of MB), then 20 000 small cyclic lists built and dropped beside it | whether the collector's cost depends on the live heap |
 
 ## Running
 
-One command, from the repo root of a candidate tree, on m1m only (the README guard applies), in a quiet window:
+One command, from the repo root of a candidate tree, on m1m only (the README guard applies), in a quiet window. m1m
+has no Nim: the run of 2026-12-11 carried a Nim 2.2.2 tree in the job's directory (`bin/` is ignored and does not
+travel, so the binary sat in `nimbin/` beside `lib/`) and named it with `NIM`:
 
 ```
-~/metascript/.gate-host/run-remote.sh --mac --quiet 30 --cores 2 --job "udrc-bench: drc" -- sh -c \
+~/metascript/.gate-host/run-remote.sh --host m1m --quiet 30 --cores 2 --job "<session>: drc bench" -- sh -c \
   'sysctl -n machdep.cpu.brand_string | grep -q "M1 Pro" && cp "$(command -v msc)" builder && \
    ./builder build src/index.ms --danger --lto=off --output=msc-cand >/dev/null && \
-   MSC=./msc-cand MSBENCH_COMMIT=<sha> src/bench/drc/run.sh 7'
+   NIM=<nim tree>/nimbin/nim MSC=./msc-cand MSBENCH_COMMIT=<sha> src/bench/drc/run.sh 7'
 ```
 
-The remote flags are the README's (`src/bench/README.md` §Running, `.gate-host/README.md` §Quiet measurement); this
-exact form has not been run. `SMOKE=smoke src/bench/drc/run.sh 1` runs every arm at a small size to prove the pairs
+The whole run took 186 s with the candidate already built in the host's cache. `SMOKE=smoke src/bench/drc/run.sh 1` runs every arm at a small size to prove the pairs
 build, run and agree; it measures nothing. The run builds `bench.ms` with `msc build --danger` and again with
 `--passC=-DMS_DRC_STAT`, and `bench.nim` with `nim c -d:danger` under `--mm:orc`, under `--mm:arc` (arms marked `arc` in
 `arms`) and under `--mm:orc -d:nimAllocStats`. It prints host, commit, `msc --version`, the installed binary's
@@ -52,10 +52,64 @@ included), so compare a count across runs of one side, not across sides. The ref
 
 ## Table
 
-Filled by the run above; empty until then.
+2026-12-11, m1m (Apple M1 Pro, Darwin arm64), quiet window, tree `928b95a1cb39` (commit 0ea891a25d44 of `wt/udrc-cyclekeep`
+on main 9c0a89285182), builder `msc` 54d567431507, Nim 2.2.2, Apple clang 21.0.0, 7 runs. The load line read
+`18.80 15.46 14.85` before and `7.45 12.97 14.01` after: the window had just opened, and the minimum and maximum of
+each row are the evidence that it was quiet. Every pair printed the same checksum.
 
-| arm | variant | wall s (min–max) | RSS MB | G instructions | counts |
+| arm | variant | wall s (min–max) | RSS MB | G instructions | counts (MetaScript side: alloc / collect / traced / register) |
 |---|---|---|---|---|---|
+| `binaryTrees` | ms | 0.840 (0.840–0.840) | 99.1 | 13.66 | 68 332 208 / 0 / 0 / 0, `rc.inc` 0 |
+| | nim-orc | 1.150 (1.140–1.420) | 66.5 | 16.25 | |
+| | nim-arc | 1.040 (1.040–1.300) | 66.5 | 15.40 | |
+| `cyclicList` | ms | 0.560 (0.560–0.560) | 1.6 | 9.54 | 10 000 002 / 20 003 / 19 782 364 / 18 761 324 |
+| | nim-orc | 0.950 (0.950–0.960) | 1.5 | 12.66 | |
+| `stringChurn` | ms | 0.320 (0.310–0.320) | 1.4 | 6.09 | 2 / 0 / 0 / 0 |
+| | nim-orc | 0.490 (0.480–0.490) | 1.4 | 7.51 | |
+| | nim-arc | 0.490 (0.480–0.490) | 1.4 | 7.51 | |
+| `mapChurn` | ms | 0.240 (0.240–0.240) | 10.9 | 2.73 | 3 / 0 / 0 / 0 |
+| | nim-orc | 0.260 (0.260–0.260) | 9.7 | 2.83 | |
+| | nim-arc | 0.260 (0.260–0.260) | 9.7 | 2.83 | |
+| `structVec` | ms | 0.270 (0.270–0.270) | 33.8 | 2.77 | 8 / 0 / 0 / 0 |
+| | nim-orc | 0.410 (0.410–0.410) | 51.5 | 3.75 | |
+| | nim-arc | 0.410 (0.400–0.410) | 51.4 | 3.75 | |
+| `closures` | ms | 1.010 (1.000–1.010) | 37.3 | 16.87 | 50 000 302 / 0 / 0 / 0, `rc.inc` 50 000 000 |
+| | nim-orc | 1.110 (1.110–1.120) | 3091.6 | 14.95 | |
+| | nim-arc | 1.050 (1.040–1.070) | 2318.5 | 13.74 | |
+| `treeBack` | ms | 1.290 (1.260–1.300) | 78.5 | 13.72 | 20 971 502 / 76 / 25 370 486 / 10 485 750 |
+| | nim-orc | 1.080 (1.080–1.090) | 68.2 | 12.03 | |
+| `treeBackOwned` | ms | 0.440 (0.440–0.440) | 38.1 | 6.58 | 20 971 502 / 0 / 0 / 0, `rc.inc` 10 485 720 |
+| | nim-orc | 0.460 (0.460–0.470) | 41.2 | 6.21 | |
+| | nim-arc | 0.350 (0.350–0.360) | 21.7 | 4.74 | |
+| `treeHandOver` | ms | 1.240 (1.240–1.250) | 78.5 | 13.73 | 20 971 502 / 76 / 25 370 294 / 10 485 750 |
+| | nim-orc | 0.310 (0.310–0.310) | 611.1 | 3.97 | the reference's allocator: 13 107 183 allocations, 0 frees |
+| `viewSlice` | ms | 1.830 (1.820–1.840) | 1.4 | 28.42 | 3 / 0 / 0 / 0, `rc.inc` 20 000 000 |
+| | nim-orc | 0.060 (0.060–0.060) | 1.4 | 1.27 | |
+| | nim-arc | 0.060 (0.060–0.060) | 1.4 | 1.27 | |
+| `viewWhole` | ms | 2.530 (2.520–2.550) | 1.5 | 42.94 | 3 / 0 / 0 / 0, `rc.inc` 0 |
+| | nim-orc | 0.830 (0.830–0.840) | 1.4 | 16.37 | |
+| | nim-arc | 0.830 (0.830–0.840) | 1.4 | 16.37 | |
+| `bigHeap` | ms | 0.170 (0.170–0.170) | 521.8 | 2.58 | 10 388 609 / 19 999 / 2 899 839 / 2 879 941 |
+| | nim-orc | 0.290 (0.290–0.290) | 391.7 | 3.96 | |
+
+## Reading
+
+Against the reference's ORC, by median wall time:
+
+- Ahead on seven arms: `binaryTrees` 0.73x, `cyclicList` 0.59x, `stringChurn` 0.65x, `mapChurn` 0.92x, `structVec`
+  0.66x, `closures` 0.91x with 37 MB against 3092 MB, `bigHeap` 0.59x with 522 MB against 392 MB.
+- Level on `treeBackOwned` (0.96x of ORC; ARC is 0.80x of MetaScript there).
+- Behind on `treeBack`, 1.19x: the same tree, with the cycle collector doing the work on both sides.
+- Not comparable on `treeHandOver`: MetaScript collects every tree at the cost `treeBack` pays (the same collector
+  counts, 1.240 s against 1.290 s, 78.5 MB), the reference frees nothing (0 frees, 611 MB) and takes 0.310 s. This is
+  the cost of the kept hand-over of AN-47, stated on a tree build: the hand-over shape costs what the shape with one
+  later read costs. A constructor fed temporaries pays nothing (`binaryTrees`: `rc.inc` 0, no registration).
+- Behind on the view arms: `viewSlice` 30x (28.4 G instructions against 1.27 G, one `rc.inc` per call), `viewWhole`
+  3.0x (42.9 G against 16.4 G, no rc work). The cause is not traced: the counts say it is not allocation, and on
+  `viewWhole` not reference counting either.
+
+Not verified: any arm on Linux or x86-64, the reference's other managers, why the load line still read 18.80 as the
+window opened, and the cause of the view arms' gap.
 
 ## Earlier numbers, not a baseline
 
@@ -70,7 +124,7 @@ at 10 ms resolution, no instruction or allocation counts: `~/metascript/.wt/wt-u
 - A heap beyond one machine's RAM, and any x86-64 or Linux measurement: the arms run there but have no recorded table.
 - The reference's other managers (`--mm:atomicArc`, `--mm:yrc`) and `--mm:refc`.
 - Pause time: the table has totals, not the longest collection.
-- Source of the RSS difference between the two sides on `binaryTrees` (101 MB against 68 MB on 2026-12-06): not explained.
+- Source of the RSS difference between the two sides on `binaryTrees` (99 MB against 67 MB): not explained.
 
 ## Census: lifetime code an author writes
 
