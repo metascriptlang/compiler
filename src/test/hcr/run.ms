@@ -1210,6 +1210,28 @@ function spanParamForward(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function typeOnlyModule(): void {
+	const tag = "hcrTypeOnlyModule";
+	const variants = [
+		{ name: "viaModule", files: ["values.ms", "user.ms", "app.ms"], want: "HCR-TYPE-ONLY module 42" },
+		{ name: "viaEntry", files: ["handle.ms", "app.ms"], want: "HCR-TYPE-ONLY entry none" },
+	];
+	for (const v of variants) {
+		const dir = freshDir(`${TMP}/typeOnlyModule/${v.name}`);
+		for (const f of v.files) copy(`${FIXTURES}/typeOnlyModule/${v.name}/${f}`, `${dir}/${f}`);
+		const ran = msc(dir, ["run", "--hcr", "app.ms"]);
+		const seen: string[] = [];
+		for (const line of lines(both(ran))) {
+			if (line.startsWith("HCR-TYPE-ONLY ")) seen.push(line);
+		}
+		if (!succeeded(ran) || seen.join("\n") != v.want) {
+			console.log(both(ran));
+			failWith(tag, `${v.name}: a module imported only for its types was initialized or asked for a module record under --hcr, where a plain run never evaluates it`);
+		}
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function stdFirstUse(): void {
 	const tag = "hcrStdFirstUse";
 	const dir = freshDir(`${TMP}/stdFirstUse`);
@@ -3007,6 +3029,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrCompileTimeHelper", run: compileTimeHelper },
 	{ name: "hcrImmortalConstCell", run: immortalConstCell },
 	{ name: "hcrSpanParamForward", run: spanParamForward },
+	{ name: "hcrTypeOnlyModule", run: typeOnlyModule },
 	{ name: "hcrStaticField", run: staticField },
 	{ name: "hcrSharedNativeFlags", run: sharedNativeFlags },
 	{ name: "hcrStepCrash", run: stepCrash },
