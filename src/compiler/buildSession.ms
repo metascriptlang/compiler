@@ -6,10 +6,16 @@ import { resetInstantiationState, instanceArgsOf } from "../checker/instantiate"
 import { resetRaises } from "../checker/raises";
 import { resetResizeSummaries } from "../checker/varPartitions";
 import { resetCapturedAssignments } from "../checker/flow";
-import { resetDuVariantRegistry } from "../checker/types";
+import { resetDuVariantRegistry, swapHeldTypes, TypeHold, restoreWellKnownTypes } from "../checker/types";
 import { resetDuHashes } from "../analyzer/classify";
 import { resetLinkState } from "../utils/linkState";
 import { resetLiftedOps } from "../transform/lowering/destructorLifting";
+import { resetReachMemo } from "../checker/places";
+import { resetSummaryDigests } from "../analyzer/writeEffects";
+import { resetModuleFlags } from "../transform/lowering/moduleTdz";
+import { resetWireDeclared } from "./meta/bridge";
+import { resetRaisingCalls } from "./meta/expand";
+import { resetLowerKeyMemos } from "./transam/lowerReads";
 import { ModuleError } from "../module/graph";
 import { monoTypeKey } from "../monomorphize/registry";
 import { HcrIndirectModule } from "../transform/native/hcrIndirect";
@@ -18,7 +24,12 @@ import { sha256 } from "std/crypto/sha256";
 import { KeyedOp } from "../codegen/c/types";
 import { ContractClaim } from "../analyzer/writeEffects";
 import { sameType } from "../checker/compat";
-import { hasSymbolKey, symbolKey } from "../checker/symbol";
+import { hasSymbolKey, symbolKey, swapHeldSymbols } from "../checker/symbol";
+import { CheckerContext, CheckerError } from "../checker/context";
+import { RaiserChunk } from "../raiser/chunk";
+import { RaiserFunctionNote } from "../codegen/raiser/chunks";
+import { CheckedDecl } from "../transform/context";
+import { PublishedOffers } from "../transform/lowering/iterInline";
 
 export enum BuildStatus {
 	Built,
@@ -81,8 +92,49 @@ export interface EmitMemo {
 	baseFp: string;
 }
 
+export interface DispatchFamilyRead {
+	owner: Symbol;
+	method: string;
+	overrides: string;
+}
+
+export class RaiserUnitMemo {
+	ctx: CheckerContext;
+	shape: string;
+	instances: Node[] = [];
+	unanalyzed: Node;
+	analyzed: Node;
+	ops: KeyedOp[] = [];
+	offers: PublishedOffers;
+	leafKeys: string[] = [];
+	leafBodies: Node[] = [];
+	pointed: CheckedDecl[] = [];
+	errors: CheckerError[] = [];
+	contracts: ContractClaim[] = [];
+	clones: Symbol[] = [];
+	clonedFns: Symbol[] = [];
+	calls: Node[] = [];
+	raises: string = "";
+	dispatch: DispatchFamilyRead[] = [];
+	chunk: RaiserChunk | null = null;
+	notes: RaiserFunctionNote[] = [];
+	constructor(ctx: CheckerContext, shape: string, unanalyzed: Node, analyzed: Node) {
+		this.ctx = ctx;
+		this.shape = shape;
+		this.unanalyzed = unanalyzed;
+		this.analyzed = analyzed;
+		this.offers = new PublishedOffers();
+	}
+}
+
+export class CompileArena {
+	symbols: Symbol[] = [];
+	types: TypeHold = new TypeHold();
+}
+
 export class BuildSession {
 	keep: boolean;
+	arena: CompileArena;
 	check: CheckSession;
 	lowerFingerprints: HashMap<string, string>;
 	lowerDiagnostics: HashMap<string, ModuleError[]>;
@@ -99,11 +151,13 @@ export class BuildSession {
 	prepareMemos: HashMap<string, PrepareMemo>;
 	emitMemos: HashMap<string, EmitMemo>;
 	directiveMemos: HashMap<string, DirectiveHit[]>;
+	raiserUnits: HashMap<string, RaiserUnitMemo>;
 }
 
 export function createBuildSession(keep: boolean): BuildSession {
 	return {
 		keep,
+		arena: new CompileArena(),
 		check: createCheckSession(keep),
 		lowerFingerprints: new HashMap<string, string>(),
 		lowerDiagnostics: new HashMap<string, ModuleError[]>(),
@@ -120,6 +174,7 @@ export function createBuildSession(keep: boolean): BuildSession {
 		prepareMemos: new HashMap<string, PrepareMemo>(),
 		emitMemos: new HashMap<string, EmitMemo>(),
 		directiveMemos: new HashMap<string, DirectiveHit[]>(),
+		raiserUnits: new HashMap<string, RaiserUnitMemo>(),
 	};
 }
 
@@ -132,6 +187,13 @@ export function resetBuildState(): void {
 	resetDuHashes();
 	resetLinkState();
 	resetLiftedOps();
+	resetReachMemo();
+	resetSummaryDigests();
+	resetModuleFlags();
+	resetWireDeclared();
+	resetRaisingCalls();
+	resetLowerKeyMemos();
+	restoreWellKnownTypes();
 }
 
 let _buildStateOwner: BuildSession | null = null;
@@ -142,6 +204,8 @@ export function holdsBuildState(session: BuildSession): boolean {
 
 export function startSessionBuild(session: BuildSession): void {
 	if (!holdsBuildState(session)) throw new Error("internal: a kept build session resumes after another session built in this process; start that build from a fresh session");
+	swapHeldSymbols(session.arena.symbols);
+	swapHeldTypes(session.arena.types);
 	if (session.check.db == null) resetBuildState();
 	_buildStateOwner = session;
 	session.staleReason = "";

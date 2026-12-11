@@ -78,6 +78,7 @@ import "./numericRepresentation";
 import "./optionalParameters";
 import "./outArgumentBox";
 import "./receiverViews";
+import "./writableViewStores";
 import "./sendableFunction";
 import "./serializationVariants";
 import "./jsonNestedVariantRefusal";

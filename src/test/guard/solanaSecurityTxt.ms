@@ -88,7 +88,8 @@ function elf(label: string, fixture: string, expected: uint8[]): void {
 		return;
 	}
 	const file = read.value.asBytes();
-	const begin = occurrences(file, str("=======BEGIN SECURITY.TXT V1======="));
+	const marker = str("=======BEGIN SECURITY.TXT V1=======");
+	const begin = occurrences(file, marker);
 	const whole = occurrences(file, expected);
 	if (begin != 1 || whole != 1) report(`${label}: the ELF holds ${begin} begin marker(s) and ${whole} copy of the expected ${expected.length}-byte block, want 1 and 1`);
 }

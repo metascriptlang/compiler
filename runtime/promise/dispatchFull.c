@@ -20,6 +20,12 @@
 #include <assert.h>
 #include <stdio.h>
 #include <errno.h>
+#ifndef NDEBUG
+#define MS_SESSION_CLOCK 1
+#include <math.h>
+#else
+#define MS_SESSION_CLOCK 0
+#endif
 #ifndef _WIN32
 #include <unistd.h>
 #include <fcntl.h>
@@ -1412,8 +1418,222 @@ void msPostEnvRelease(void* env) {
  *
  * A pool worker's timer counts as pending pool work until it is popped, so the
  * exit drain waits for it as it waits for a running task. */
+#if MS_SESSION_CLOCK
+typedef struct msSessionClock {
+	bool held;
+	bool advancing;
+	double nowMs;
+	double takenMs;
+	double epochMs;
+	double floorMs;
+	msTimerHeap timers;
+} msSessionClock;
+static msSessionClock gClock;
+
+enum { MS_CLOCK_OK, MS_CLOCK_NOT_HOME, MS_CLOCK_HELD, MS_CLOCK_NOT_HELD, MS_CLOCK_NESTED, MS_CLOCK_BAD_ARG, MS_CLOCK_FIRE_LIMIT };
+#define MS_CLOCK_FIRES_PER_ADVANCE 4096
+
+static inline bool msSessionClockHome(void) {
+	return msIsLoopThread() && msPoolFrame == NULL && msActorCurrentForJobs() == NULL;
+}
+
+static inline bool msSessionClockArmsHere(void) {
+	return !msIsPoolWorker && gClock.held && msPoolFrame == NULL && msActorCurrentForJobs() == NULL;
+}
+
+static int64_t msSessionArmNow(void) {
+	return msSessionClockArmsHere() ? (int64_t)gClock.nowMs : msMonoTimeMs();
+}
+
+static void msSessionTimerInsert(msTimer t) {
+	msTimerHeap* list = &gClock.timers;
+	if (list->len >= list->cap) msTimerHeapGrow(list);
+	int at = list->len;
+	while (at > 0 && list->data[at - 1].finishAtMs > t.finishAtMs) {
+		list->data[at] = list->data[at - 1];
+		at--;
+	}
+	list->data[at] = t;
+	list->len++;
+	if (!t.cancelled) list->live++;
+}
+
+static msTimer msSessionTimerTake(void) {
+	msTimerHeap* list = &gClock.timers;
+	msTimer first = list->data[0];
+	list->len--;
+	if (list->len > 0) memmove(list->data, list->data + 1, (size_t)list->len * sizeof(msTimer));
+	return first;
+}
+
+static bool msSessionTimerCancel(int64_t id) {
+	msTimerHeap* list = &gClock.timers;
+	for (int i = 0; i < list->len; i++) {
+		msTimer* t = &list->data[i];
+		if (t->id != id || t->fut != NULL) continue;
+		if (!t->cancelled) {
+			t->cancelled = true;
+			t->periodMs = 0;
+			list->live--;
+		}
+		return true;
+	}
+	return false;
+}
+
+int32_t msClockHold(double epochMs) {
+	if (msIsPoolWorker || !msTryClaimLoopThread() || !msSessionClockHome()) return MS_CLOCK_NOT_HOME;
+	if (gClock.held) return MS_CLOCK_HELD;
+	if (!isfinite(epochMs)) return MS_CLOCK_BAD_ARG;
+	(void)msGetDispatcher();
+	double now = (double)(msMonoTimeMs() + 1);
+	gClock.nowMs = now > gClock.floorMs ? now : gClock.floorMs;
+	gClock.takenMs = gClock.nowMs;
+	gClock.epochMs = epochMs;
+	msTimerLock();
+	int n = gTimers.len;
+	msTimer* all = (msTimer*)msMemAlloc((size_t)(n > 0 ? n : 1) * sizeof(msTimer));
+	if (n > 0) memcpy(all, gTimers.data, (size_t)n * sizeof(msTimer));
+	gTimers.len = 0;
+	for (int i = 0; i < n; i++) {
+		if (all[i].actorJob || all[i].group != NULL) {
+			msTimerPush(&gTimers, all[i]);
+			continue;
+		}
+		if (!all[i].cancelled) gTimers.live--;
+		msSessionTimerInsert(all[i]);
+	}
+	gClock.held = true;
+	msTimerUnlock();
+	msMemFree(all);
+	return MS_CLOCK_OK;
+}
+
+#define MS_CLOCK_LANDING_MS 20000
+
+static bool msClockInFlight(void) {
+	return msMainIoOps != 0 || atomic_load_explicit(&gWorkerIoOps, memory_order_relaxed) != 0 || msPoolPendingPeek() > 0;
+}
+
+int32_t msClockAdvance(double ms) {
+	if (!msSessionClockHome()) return MS_CLOCK_NOT_HOME;
+	if (!gClock.held) return MS_CLOCK_NOT_HELD;
+	if (gClock.advancing) return MS_CLOCK_NESTED;
+	if (!isfinite(ms) || ms < 0) return MS_CLOCK_BAD_ARG;
+	msDispatcher* d = msGetDispatcher();
+	double target = gClock.nowMs + ms;
+	int fired = 0;
+	bool didWork = false;
+	int64_t landUntil = msMonoTimeMs() + MS_CLOCK_LANDING_MS;
+	gClock.advancing = true;
+	msProcessCallbacks(d, &didWork);
+	for (;;) {
+		while (msClockInFlight() && msMonoTimeMs() < landUntil) (void)msRunOnce(1);
+		msTimerLock();
+		if (gClock.timers.len == 0 || (double)gClock.timers.data[0].finishAtMs > target) {
+			msTimerUnlock();
+			break;
+		}
+		if (fired == MS_CLOCK_FIRES_PER_ADVANCE && !gClock.timers.data[0].cancelled) {
+			msTimerUnlock();
+			gClock.advancing = false;
+			return MS_CLOCK_FIRE_LIMIT;
+		}
+		msTimer t = msSessionTimerTake();
+		int64_t at = t.finishAtMs;
+		if ((double)at > gClock.nowMs) gClock.nowMs = (double)at;
+		if (t.periodMs > 0 && !t.cancelled && t.cb.fn != NULL) {
+			msTimer next = t;
+			next.finishAtMs = (int64_t)gClock.nowMs + t.periodMs;
+			gClock.timers.live--;
+			msSessionTimerInsert(next);
+		} else if (!t.cancelled) {
+			gClock.timers.live--;
+		}
+		msTimerUnlock();
+		if (t.fut != NULL) {
+			msFutureCompleteVoid(t.fut);
+			msFutureDrcDestroy(t.fut);
+		} else if (t.cancelled || t.cb.fn == NULL) {
+			msReleaseEnvOnLoop(t.cb.env);
+			continue;
+		} else {
+			((void(*)(void*))t.cb.fn)(t.cb.env);
+			if (t.periodMs == 0) msReleaseEnvOnLoop(t.cb.env);
+		}
+		fired++;
+		msProcessCallbacks(d, &didWork);
+	}
+	if (target > gClock.nowMs) gClock.nowMs = target;
+	msProcessCallbacks(d, &didWork);
+	gClock.advancing = false;
+	return MS_CLOCK_OK;
+}
+
+int32_t msClockRelease(void) {
+	if (!msSessionClockHome()) return MS_CLOCK_NOT_HOME;
+	if (!gClock.held) return MS_CLOCK_NOT_HELD;
+	if (gClock.advancing) return MS_CLOCK_NESTED;
+	msTimerLock();
+	for (int i = 0; i < gClock.timers.len; i++) {
+		msTimerPush(&gTimers, gClock.timers.data[i]);
+		if (!gClock.timers.data[i].cancelled) gTimers.live++;
+	}
+	gClock.timers.len = 0;
+	gClock.timers.live = 0;
+	gClock.held = false;
+	gClock.floorMs = gClock.nowMs;
+	msTimerUnlock();
+	return MS_CLOCK_OK;
+}
+
+double msClockPerformanceNow(double live) {
+	if (!msSessionClockHome()) return live;
+	if (gClock.held) return gClock.nowMs;
+	return live < gClock.floorMs ? gClock.floorMs : live;
+}
+
+double msClockDateNow(double wall) {
+	if (!gClock.held || !msSessionClockHome()) return wall;
+	return gClock.epochMs + (gClock.nowMs - gClock.takenMs);
+}
+
+enum { MS_CLOCK_COUNT_HELD, MS_CLOCK_COUNT_CALLBACKS, MS_CLOCK_COUNT_IO, MS_CLOCK_COUNT_TASKS, MS_CLOCK_COUNT_WALL_TIMERS, MS_CLOCK_COUNT_IS_HELD };
+
+int32_t msClockSettleAdmit(void) {
+	if (msIsPoolWorker || !msTryClaimLoopThread() || !msSessionClockHome()) return MS_CLOCK_NOT_HOME;
+	if (gClock.advancing) return MS_CLOCK_NESTED;
+	(void)msGetDispatcher();
+	return MS_CLOCK_OK;
+}
+
+int32_t msClockPending(int32_t kind) {
+	int32_t n = 0;
+	switch (kind) {
+	case MS_CLOCK_COUNT_HELD: msTimerLock(); n = gClock.held ? gClock.timers.live : 0; msTimerUnlock(); return n;
+	case MS_CLOCK_COUNT_CALLBACKS: return msDequeLen(&msGetDispatcher()->callbacks);
+	case MS_CLOCK_COUNT_IO: return msMainIoOps + atomic_load_explicit(&gWorkerIoOps, memory_order_relaxed);
+	case MS_CLOCK_COUNT_TASKS: return msPoolPendingPeek();
+	case MS_CLOCK_COUNT_WALL_TIMERS: msTimerLock(); n = gTimers.live; msTimerUnlock(); return n;
+	case MS_CLOCK_COUNT_IS_HELD: return gClock.held ? 1 : 0;
+	}
+	return -1;
+}
+#define MS_TIMER_NOW() msSessionArmNow()
+#else
+#define MS_TIMER_NOW() msMonoTimeMs()
+#endif
+
 static void msTimerArm(msTimer t) {
 	if (!msIsPoolWorker) (void)msGetDispatcher();
+#if MS_SESSION_CLOCK
+	if (__builtin_expect(gClock.held, 0) && !t.actorJob && t.group == NULL && msSessionClockArmsHere()) {
+		msTimerLock();
+		msSessionTimerInsert(t);
+		msTimerUnlock();
+		return;
+	}
+#endif
 	msTimerHeap* heap = msThreadTimers();
 	if (heap != &gTimers) msPoolPendingAdd(1);
 	msTimerLock();
@@ -1429,6 +1649,9 @@ bool msTimerFiresHere(const void* fut) {
 	bool found = false;
 	msTimerLock();
 	for (int i = 0; i < heap->len && !found; i++) found = heap->data[i].fut == fut;
+#if MS_SESSION_CLOCK
+	if (heap == &gTimers) for (int i = 0; i < gClock.timers.len && !found; i++) found = gClock.timers.data[i].fut == fut;
+#endif
 	msTimerUnlock();
 	return found;
 }
@@ -1444,7 +1667,7 @@ msFuture_void* msSleepAsync(int ms) {
 	/* The loop thread completes and releases a worker-armed timer: PARALOCK I16/I17. */
 	if (msIsPoolWorker) fut->crossThreadPublished = true;
 #endif
-	int64_t finishAt = msMonoTimeMs() + ms;
+	int64_t finishAt = MS_TIMER_NOW() + ms;
 	msTimer t = { .finishAtMs = finishAt, .fut = fut };
 #if MS_ACTOR_JOBS
 	if (__builtin_expect(msActorCurrentForJobs() != NULL, 0)) {
@@ -1481,7 +1704,7 @@ static int64_t msArmTimer(msClosure cb, double ms, int64_t periodMs) {
 	int64_t delay = (int64_t)ms;
 	if (delay < 0) delay = 0;
 	msTimer t = {
-		.finishAtMs = msMonoTimeMs() + delay,
+		.finishAtMs = MS_TIMER_NOW() + delay,
 		.fut = NULL,
 		.cb = cb,
 		.id = id,
@@ -1518,6 +1741,9 @@ int64_t msArmGroupTimer(struct msAwaitGroup* g, int64_t finishAtMs) {
 static void msCancelTimer(int64_t id) {
 	msTimerLock();
 	bool found = msCancelTimerIn(&gTimers, id);
+#if MS_SESSION_CLOCK
+	if (!found) found = msSessionTimerCancel(id);
+#endif
 #ifdef _WIN32
 	for (msWorkerLoopPort* c = atomic_load_explicit(&gWorkerPorts, memory_order_acquire); c != NULL && !found; c = c->nextWorker) {
 		found = msCancelTimerIn(&c->timers, id);

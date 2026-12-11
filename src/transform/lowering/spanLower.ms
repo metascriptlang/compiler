@@ -351,6 +351,10 @@ function isSlotRead(read: Node): boolean {
 	return read.kind == NodeKind.CallExpr && (isRuntimeProcSym(read.resolvedSym, ARRAY_FIRST_SLOT) || isRuntimeProcSym(read.resolvedSym, ARRAY_SLOT_AT) || isRuntimeProcSym(read.resolvedSym, STRING_BYTES_SLOT));
 }
 
+export function readsArraySlot(e: Node): boolean {
+	return isSlotRead(skipConvDfa(e));
+}
+
 function slotReadThroughLocal(data: Node, definitionOf: ((local: Node) => Node | null) | null): Node {
 	if (data.kind != NodeKind.Identifier || definitionOf == null) return data;
 	const def = definitionOf(data);
@@ -381,7 +385,9 @@ function collectSpanSources(span: Node, definitionOf: ((local: Node) => Node | n
 		addStorage(out, s, definitionOf, depth);
 	} else if (s.kind == NodeKind.Identifier) {
 		const def = definitionOf != null && (isSpanTyped(s) || isBorrowTyped(s) || isViewStruct(s)) ? definitionOf(s) : null;
-		if (def != null) collectSpanSources(def, definitionOf, out, depth + 1);
+		const whole = def != null && isSpanTyped(s) && !isSpanTyped(def) ? skipConvDfa(def) : null;
+		if (whole != null && isCountedStorage(whole.nodeType) && isStoragePath(whole)) addStorage(out, whole, definitionOf, depth + 1);
+		else if (def != null) collectSpanSources(def, definitionOf, out, depth + 1);
 	} else if (s.kind == NodeKind.ArrayAccess) {
 		if (!isRangeSlice(s) || !isSpanTyped(s)) return;
 		const base = (s.data as ArrayAccessData).array;

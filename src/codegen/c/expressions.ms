@@ -1168,7 +1168,7 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 			// pointers in closure literals — direct calls go through ensureCrossModuleProto)
 			const calleeName = mangledFunctionName(g.emissionFacts.moduleNameRoots!, idSym, referenceName(idSym, d.name), idSym.overloadIdx);
 			if (idSym.symbolType != null && idSym.modulePath != null && idSym.modulePath != ""
-					&& (idSym.modulePath != g.modulePath || copiesInline(g, idSym))) {
+					&& (idSym.modulePath != g.modulePath || copiesInline(g, idSym, calleeName))) {
 				ensureCrossModuleProto(g, calleeName, idSym.symbolType, idSym);
 			}
 			const dispatches = g.checkerCtx != null && g.checkerCtx.gcMode != GcMode.Manual && !node.flags.has(NodeFlag.NoDispatch) && !node.flags.has(NodeFlag.DirectMethod);

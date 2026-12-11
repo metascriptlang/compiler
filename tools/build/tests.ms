@@ -1,11 +1,12 @@
 import {
-	Arg, BuildNode, mscExe, runArtifact, step,
-	systemCommand,
+	Arg, BuildNode, Command, Executable, LazyPath, mscExe, runArtifact, step,
+	systemCommand, test as runTest,
 } from "std/build";
-import { testJobs, tierArgs } from "../gate/lanes";
+import { CORE_TIERS, fullTier, SLOW_TIERS, testJobs, tierArgs, TIERS } from "../gate/lanes";
 import { msc } from "./compiler";
 import { candidate, positiveOption } from "./laneGraph";
-import { sources } from "./paths";
+import { needsCandidate, TIER_SUBJECTS } from "./tierSubjects";
+import { readAtRunTime, repoPath, runsAtRoot, sources } from "./paths";
 
 export const test = runArtifact(msc, ["test"], { expectExitCode: 0, inputs: sources });
 export function suiteCommand(compiler: Arg, flags: string[] = []): Arg[] {
@@ -21,17 +22,42 @@ export const suite = systemCommand(suiteCommand(candidate), {
 	inputs: sources,
 });
 
-const tiers: BuildNode[] = [];
+export function tierNode(compiler: Executable | null, entry: LazyPath, args: string[], readAtRun: LazyPath[]): Command {
+	const c = runTest(compiler == null ? { entry, testsInDir: true, args } : { entry, testsInDir: true, compiler, args });
+	if (compiler != null) c.setEnvironmentVariable("MSC", compiler);
+	for (const p of readAtRun) c.addFileInput(p);
+	return c;
+}
+
+
+export interface TierNode {
+	file: string;
+	node: BuildNode;
+}
+
+export function tierStep(tiers: TierNode[], listed: string[], inList: boolean, description: string = inList ? "every listed tier index" : "every tier index but the listed ones"): BuildNode {
+	for (const file of listed) {
+		if (!tiers.some((tier: TierNode): boolean => tier.file == file)) throw new Error(`tierStep: listed tier '${file}' is not a tier`);
+	}
+	return step({
+		description,
+		inputs: tiers.filter((tier: TierNode): boolean => listed.includes(tier.file) == inList).map((tier: TierNode): BuildNode => tier.node),
+	});
+}
+
+const tiers: TierNode[] = [];
+const indexTiers = TIERS.filter((tier: string): boolean => !CORE_TIERS.includes(tier));
+const readByTier = new Map<string, LazyPath[]>();
+for (const tier of TIERS) readByTier.set(tier, readAtRunTime(indexTiers, CORE_TIERS.includes(tier) ? fullTier(tier) : tier));
 for (const job of testJobs(3)) {
 	const args = tierArgs(job);
-	tiers.push(runArtifact(msc, ["test"].concat(args), {
-		env: { MSC: msc },
-		expectExitCode: 0,
-		inputs: sources,
-		description: ["tests", job.file].concat(args.slice(2)).join(" "),
-	}));
+	const node = tierNode(needsCandidate(TIERS, TIER_SUBJECTS, job.file) || !runsAtRoot(mscExe()) ? msc : null, repoPath(job.file), args.slice(2), readByTier.get(job.file)!);
+	node.describe(["tests", job.file].concat(args.slice(2)).join(" "));
+	tiers.push({ file: job.file, node });
 }
-export const tests = step({ description: "every tier index", inputs: tiers });
+export const tests = tierStep(tiers, SLOW_TIERS.concat(CORE_TIERS), false, "every tier index but the slow ones and the cores");
+export const slowTests = tierStep(tiers, SLOW_TIERS, true, "every slow tier index");
+export const coreTests = tierStep(tiers, CORE_TIERS, true, "every core index: what a land gate runs of the tiers that have one");
 
 export const guardShards = positiveOption(
 	"guardShards",

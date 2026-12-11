@@ -1548,6 +1548,10 @@ function consoleIdent(loc: SourceLocation): Node {
 
 let _raisingCalls: HashSet<Node> = new HashSet<Node>();
 
+export function resetRaisingCalls(): void {
+	_raisingCalls = new HashSet<Node>();
+}
+
 // `error(msg)` / `error(msg, node)` in any position becomes `error(payload)`, which the host bridge raises
 // as the "__MACRO_ERROR__:msg[\tline\tcolumn\tendLine\tendColumn]" text the VM reads back as the diagnostic.
 function tryRewriteMacroError(node: Node): Node {

@@ -4,6 +4,7 @@ export class TaAbsentProbes {
 	paths: HashSet<string>;
 	diskProbes: int32;
 	resolved: HashSet<int32>;
+	readBound: HashSet<int32>;
 	moduleResolutions: int32;
 }
 
@@ -14,6 +15,7 @@ export function createAbsentProbes(): TaAbsentProbes {
 		paths: new HashSet<string>(),
 		diskProbes: 0,
 		resolved: new HashSet<int32>(),
+		readBound: new HashSet<int32>(),
 		moduleResolutions: 0,
 	};
 }
@@ -30,6 +32,7 @@ export function leaveCheckProbes(probes: TaAbsentProbes): void {
 	if (probes.depth == 0) {
 		probes.paths = new HashSet<string>();
 		probes.resolved = new HashSet<int32>();
+		probes.readBound = new HashSet<int32>();
 	}
 }
 
@@ -41,6 +44,7 @@ function inCheckAt(probes: TaAbsentProbes, revision: int32): boolean {
 		probes.revision = revision;
 		probes.paths = new HashSet<string>();
 		probes.resolved = new HashSet<int32>();
+		probes.readBound = new HashSet<int32>();
 	}
 	return true;
 }
@@ -78,6 +82,24 @@ export function recordImportsResolvedAt(
 ): void {
 	if (inCheckAt(probes, revision)) {
 		probes.resolved.add(fileId);
+	}
+}
+
+export function boundOnReadAt(
+	probes: TaAbsentProbes,
+	fileId: int32,
+	revision: int32,
+): boolean {
+	return inCheckAt(probes, revision) && probes.readBound.has(fileId);
+}
+
+export function recordBoundOnReadAt(
+	probes: TaAbsentProbes,
+	fileId: int32,
+	revision: int32,
+): void {
+	if (inCheckAt(probes, revision)) {
+		probes.readBound.add(fileId);
 	}
 }
 
@@ -125,6 +147,20 @@ test "a module's imports are known resolved only inside the check and at the rev
 	enterCheckProbes(probes);
 	assert !importsResolvedAt(probes, 7, 4);
 	leaveCheckProbes(probes);
+}
+
+test "a module read for its bind is known read only inside the check and at the revision it was read at" {
+	const probes = createAbsentProbes();
+	recordBoundOnReadAt(probes, 7, 3);
+	assert !boundOnReadAt(probes, 7, 3);
+	enterCheckProbes(probes);
+	recordBoundOnReadAt(probes, 7, 3);
+	assert boundOnReadAt(probes, 7, 3);
+	assert !boundOnReadAt(probes, 8, 3);
+	assert !boundOnReadAt(probes, 7, 4);
+	recordBoundOnReadAt(probes, 7, 4);
+	leaveCheckProbes(probes);
+	assert !boundOnReadAt(probes, 7, 4);
 }
 
 test "leaving a check that was never entered is an internal error" {

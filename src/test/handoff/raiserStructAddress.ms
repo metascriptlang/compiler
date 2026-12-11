@@ -1,4 +1,6 @@
-import { compileRaiser } from "../../compiler/compile";
+import { compileRaiser, setDiagnosticHook } from "../../compiler/compile";
+import { setRecoverableBuild, BUILD_STOPPED } from "../../compiler/io";
+import { ModuleError } from "../../module/graph";
 import { newCliOptions } from "../../compiler/options";
 import { RaiserModule, RaiserFunction } from "../../raiser/module";
 import { RaiserOpcode } from "../../raiser/bytecode";
@@ -152,8 +154,23 @@ test "a ref parameter of a nested scalar struct reaches a nested part at its sum
 	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.LoadSlot) == 0 && count(f, RaiserOpcode.StoreSlot) == 0, disasmFunc(f);
 }
 
-test "a struct that is not a struct of scalars cast to Ptr<void> is refused, as it has no address and a copy would not alias" {
-	const mod = compiled(NESTED);
-	const f = named(mod, "viaNested");
-	assert count(f, RaiserOpcode.Trap) == 1 && count(f, RaiserOpcode.Box) == 0, disasmFunc(f);
+function refusedWith(source: string): string {
+	const refusals: string[] = [];
+	setDiagnosticHook((path: string, e: ModuleError): void => { refusals.push(e.message); });
+	setRecoverableBuild(true);
+	try {
+		compiled(source);
+		return "compiled";
+	} catch (e) {
+		if (e.message != BUILD_STOPPED) throw e;
+		return refusals.join("; ");
+	} finally {
+		setRecoverableBuild(false);
+		setDiagnosticHook(null);
+	}
+}
+
+test "a struct that is not a struct of scalars cast to Ptr<void> stops the build, as it has no address and a copy would not alias" {
+	const refused = refusedWith(NESTED);
+	assert refused.includes("cannot convert Pair to Ptr<void> on the Raiser VM: only a struct of scalars has an address to give a Ptr<void>"), refused;
 }

@@ -33,7 +33,7 @@ function build(entry = primary, extra = [], target = output, expected = 0) {
     `--declaration-source-root=${src}`, `--output=${target}`, ...extra], expected);
 }
 function manifest(target = output) { return JSON.parse(readFileSync(join(target, '_manifest.json'))); }
-function sourceFile(tree, source) { return tree.sourceDeclarations.find(file => file.source === source); }
+function sourceFile(tree, source) { return tree.sourceDeclarations.find(file => resolve(file.source) === source); }
 const oraclePath = join(repo, 'out/compat/typescript/oracle/lib/typescript.js');
 if (!existsSync(oraclePath)) command(process.execPath, [join(repo, 'src/test/compat/typescript/run.mjs'), 'fetch']);
 const { identity } = loadOracle(oraclePath);
@@ -87,8 +87,8 @@ test('explicit source roots share class identity through precise TS/TSX declarat
   symlinkSync('base.jms', join(src, 'baseAlias.jms'));
   build(primary, [`--js-entry=${base}`, `--js-entry=${join(src, 'baseAlias.jms')}`, `--js-entry=${independent}`, `--js-entry=${primary}`]);
   const tree = manifest();
-  assert.deepEqual(tree.entries, [primary, base, independent]);
-  assert.equal(tree.entry, primary);
+  assert.deepEqual(tree.entries.map(entry => resolve(entry)), [primary, base, independent]);
+  assert.equal(resolve(tree.entry), primary);
   assert.equal(tree.sourceDeclarationRoot, '_source_declarations');
   assert.equal(tree.sourceDeclarationPackage, '_source_declarations/package.json');
   assert.deepEqual(JSON.parse(readFileSync(join(output, tree.sourceDeclarationPackage))), { type: 'module' });
@@ -101,11 +101,12 @@ test('explicit source roots share class identity through precise TS/TSX declarat
   const support = sourceFile(tree, realpathSync(join(work, 'support/label.ms')));
   assert.ok(support.out.startsWith('_source_declarations/_types/'));
   assert.ok(!readFileSync(join(output, support.out), 'utf8').includes('internalGeneric'));
-  assert.ok(tree.dependencies.includes(base));
-  assert.ok(tree.dependencies.includes(independent));
+  const dependencies = tree.dependencies.map(input => resolve(input));
+  assert.ok(dependencies.includes(base));
+  assert.ok(dependencies.includes(independent));
   for (const mode of ['NodeNext', 'Bundler']) typecheck(mode);
   writeFileSync(join(output, 'package.json'), '{"type":"module"}');
-  const js = source => pathToFileURL(join(output, tree.modules.find(file => file.source === source).out)).href;
+  const js = source => pathToFileURL(join(output, tree.modules.find(file => resolve(file.source) === source).out)).href;
   const runtime = command(process.execPath, ['--input-type=module', '-e', `
 const api = await import(${JSON.stringify(js(primary))});
 const base = await import(${JSON.stringify(js(base))});
@@ -134,7 +135,7 @@ test('empty source entry emits an ESM sidecar; plain multi-entry split opts out'
   const plain = join(work, 'plain');
   command(msc, ['build', empty, '--target=js', '--split', `--js-entry=${independent}`, `--output=${plain}`]);
   const optedOut = manifest(plain);
-  assert.deepEqual(optedOut.entries, [empty, independent]);
+  assert.deepEqual(optedOut.entries.map(entry => resolve(entry)), [empty, independent]);
   assert.deepEqual(optedOut.declarations, []);
   assert.equal(optedOut.sourceDeclarations, undefined);
   assert.ok(!existsSync(join(plain, '_source_declarations')));

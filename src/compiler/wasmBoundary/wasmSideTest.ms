@@ -1,10 +1,11 @@
-import { ExtensionRegistry, buildExportInfo, ExportedSymInfo, CheckerContext } from "../../checker/context";
+import { ExtensionRegistry, buildExportInfo, ExportedSymInfo, CheckerContext, stdSymbol } from "../../checker/context";
 import { lookupSymbol } from "../../checker/symbol";
 import { checkSource } from "../../test/handoff/helpers";
 import { BoundaryKind } from "./boundaryKinds";
 import { BoundaryCallback, BoundaryEnum, BoundaryMode, HeldAccess, Manifest, manifestFor } from "./manifest";
 import { JsBindings, jsBindings } from "./jsSide";
 import { wasmEntrySource, ledgerEntryLines, LEDGER_EXPORT } from "./wasmSide";
+import { preludeFor } from "./jsGlue";
 
 function textOf(b: JsBindings): string {
 	const awaited = b.prelude.indexOf("\n", b.prelude.indexOf("let __msbTop = ")) + 1;
@@ -75,7 +76,7 @@ function manifestFrom(source: string, names: string[], also: string[] = []): Man
 		if (sym == null) throw new Error("internal: test source lacks " + n);
 		exps.push(buildExportInfo(sym!, null as unknown as ExtensionRegistry, "/p/calc.ms", null as unknown as CheckerContext));
 	}
-	const m = manifestFor("/p/calc.ms", "/p/app.ms", exps, names);
+	const m = manifestFor("/p/calc.ms", "/p/app.ms", exps, names, null, stdSymbol(ctx, "Error"));
 	if (m.errors.length > 0) throw new Error("internal: " + m.errors.map((e) => e.message).join("; "));
 	return m;
 }
@@ -131,7 +132,7 @@ test "wasm entry: one exportName wrapper per function and one import per callbac
 	const e = entryFor(["add64", "evaluate", "isEven", "visit"]);
 	const s = e.source;
 	assert s.includes('import { add64 as msbm0_add64, evaluate as msbm0_evaluate, isEven as msbm0_isEven, visit as msbm0_visit } from "./calc";');
-	assert s.includes('@exportName("msb_calc_add64")\nexport function msb_calc_add64(a: int64, b: int64): int64 {\n\ttry {\n\t\treturn msbm0_add64(a, b);\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t\treturn 0;\n\t}\n}');
+	assert s.includes('@exportName("msb_calc_add64")\nexport function msb_calc_add64(a: int64, b: int64): int64 {\n\ttry {\n\t\treturn msbm0_add64(a, b);\n\t} catch (e) {\n\t\tmsbThrow(e, 0);\n\t\treturn 0;\n\t}\n}');
 	assert s.includes("export function msb_calc_evaluate(value: int32, cb: int32): int32 {");
 	assert s.includes("msbm0_evaluate(value, (a0: int32): int32 => { const w = msb_cb_i_i(cb, a0); msbCheck(); return w; })");
 	assert s.includes("export function msb_calc_isEven(x: uint8): boolean {");
@@ -175,10 +176,10 @@ test "wasm entry: a kept callback's closure captures an owner whose destroy free
 test "wasm entry: a shared callback signature is declared once; exports and library follow the functions" {
 	const e = entryFor(["evaluate", "add64"]);
 	assert e.source.split("extern function msb_cb_i_i").length == 2;
-	assert e.exportedFunctions.join(",") == "_msb_calc_evaluate,_msb_calc_add64,_msb_fail,_malloc,_free,_MsMain";
-	assert e.jsLibrary == "addToLibrary({\n\tmsb_cb_i_i: (id, a0) => { try { return Module['msb'].cb(id)(a0); } catch (e) { return Module['msb'].fail(e, 0); } },\n\tmsb_esc: (a0p, a0l) => { try { return Module['msb'].escape(a0p, a0l); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_wake: (d) => { try { return Module['msb'].wake(d); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_fn_free: (a0) => { try { return Module['msb'].unfn(a0); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_cb_i_i__postset: \"if (!Module['msb']) throw new Error('msb registry missing: pass { msb } to the wasm module factory');\",\n});\n";
+	assert e.exportedFunctions.join(",") == "_msb_calc_evaluate,_msb_calc_add64,_msb_fail,_msb_exw_reset,_msb_exw_i,_msb_exw_j,_msb_exw_d,_msb_exw_s,_malloc,_free,_MsMain";
+	assert e.jsLibrary == "addToLibrary({\n\tmsb_cb_i_i: (id, a0) => { try { return Module['msb'].cb(id)(a0); } catch (e) { return Module['msb'].fail(e, 0); } },\n\tmsb_ex_i: (a0) => { try { return Module['msb'].ex(a0); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_ex_j: (a0) => { try { return Module['msb'].ex(a0); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_ex_f: (a0) => { try { return Module['msb'].ex(a0); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_ex_d: (a0) => { try { return Module['msb'].ex(a0); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_ex_s: (a0p, a0l) => { try { return Module['msb'].exs(a0p, a0l); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_ex_end: (a0) => { try { return Module['msb'].exend(a0); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_wake: (d) => { try { return Module['msb'].wake(d); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_fn_free: (a0) => { try { return Module['msb'].unfn(a0); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_cb_i_i__postset: \"if (!Module['msb']) throw new Error('msb registry missing: pass { msb } to the wasm module factory');\",\n});\n";
 	const plain = entryFor(["add64"]).jsLibrary;
-	assert plain.includes("\tmsb_esc: (a0p, a0l) => { try { return Module['msb'].escape(a0p, a0l); } catch (e) { throw Module['msb'].die(e); } },") && plain.includes("\tmsb_esc__postset:");
+	assert plain.includes("\tmsb_ex_end: (a0) => { try { return Module['msb'].exend(a0); } catch (e) { throw Module['msb'].die(e); } },") && plain.includes("\tmsb_ex_end__postset:");
 	assert !plain.includes("msb_cb_");
 }
 
@@ -188,7 +189,7 @@ test "wasm entry: a string parameter arrives as ptr and len and is adopted witho
 	assert s.includes("function msbStrFrom(ptr: uint32, len: int32): string {\n\treturn msStringNew(ptr as uint64 as Ptr<uint8> as cstring, len as int64);\n}");
 	assert s.includes("extern function msStringAdoptMalloced(block: uint64, length: int64): string;");
 	assert s.includes("function msbStrAdopt(ptr: uint32, len: int32): string {\n\treturn msStringAdoptMalloced(ptr as uint64, len as int64);\n}");
-	assert s.includes('@exportName("msb_calc_twice")\nexport function msb_calc_twice(sPtr: uint32, sLen: int32): void {\n\ttry {\n\t\tconst r = msbm0_twice(msbStrAdopt(sPtr, sLen));\n\t\tmsb_rs_s(msbStrPtr(r), r.asBytes().length);\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t}\n}');
+	assert s.includes('@exportName("msb_calc_twice")\nexport function msb_calc_twice(sPtr: uint32, sLen: int32): void {\n\ttry {\n\t\tconst r = msbm0_twice(msbStrAdopt(sPtr, sLen));\n\t\tmsb_rs_s(msbStrPtr(r), r.asBytes().length);\n\t} catch (e) {\n\t\tmsbThrow(e, 0);\n\t}\n}');
 	assert s.includes('extern function msb_rs_s(a0p: uint32, a0l: int32): void from "msb_rs_s";');
 	assert s.includes("void msb_rs_s(uint32_t a0p, int32_t a0l);");
 	assert s.includes("msbRet") == false && s.includes("msb_ret_len") == false;
@@ -202,7 +203,7 @@ test "wasm entry: a string parameter arrives as ptr and len and is adopted witho
 
 test "wasm entry: string results, with or without a parameter, and a struct string leaf each get one result import" {
 	const e = entryFor(["twice", "banner", "tag"]);
-	assert e.source.includes('@exportName("msb_calc_banner")\nexport function msb_calc_banner(): void {\n\ttry {\n\t\tconst r = msbm0_banner();\n\t\tmsb_rs_s(msbStrPtr(r), r.asBytes().length);\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t}\n}');
+	assert e.source.includes('@exportName("msb_calc_banner")\nexport function msb_calc_banner(): void {\n\ttry {\n\t\tconst r = msbm0_banner();\n\t\tmsb_rs_s(msbStrPtr(r), r.asBytes().length);\n\t} catch (e) {\n\t\tmsbThrow(e, 0);\n\t}\n}');
 	assert e.source.split("extern function msb_rs_s(").length == 2;
 	assert e.source.split("extern function msb_rs_ddsi(").length == 2;
 	assert e.jsLibrary.split("\n\tmsb_rs_s: ").length == 2 && e.jsLibrary.split("\n\tmsb_rs_ddsi: ").length == 2;
@@ -216,7 +217,7 @@ test "wasm entry: a callback string parameter passes ptr and len of a value aliv
 	assert s.includes('extern function msb_cb_i_s(id: int32, a0p: uint32, a0l: int32): int32 from "msb_cb_i_s";');
 	assert s.includes("int32_t msb_cb_i_s(int32_t id, uint32_t a0p, int32_t a0l);");
 	assert s.includes("msbRet") == false;
-	assert e.exportedFunctions.join(",") == "_msb_calc_report,_msb_fail,_malloc,_free,_MsMain";
+	assert e.exportedFunctions.join(",") == "_msb_calc_report,_msb_fail,_msb_exw_reset,_msb_exw_i,_msb_exw_j,_msb_exw_d,_msb_exw_s,_malloc,_free,_MsMain";
 	assert e.runtimeMethods.join(",") == "HEAPU8";
 }
 
@@ -248,7 +249,7 @@ test "wasm entry: a callback Span parameter passes ptr and len of the view, 0 fo
 	assert s.includes("msbm0_sumBy((a0: Readonly<Span<float32>>): float32 => { const w = msb_cb_f_p(cb, (a0.length == 0 ? 0 : a0 as Readonly<Ptr<float32>> as uint64 as uint32), a0.length as int32); msbCheck(); return w; })");
 	assert s.includes("msbm0_edit((a0: Span<int32>, a1: int32): void => { msb_cb_v_pi(cb, (a0.length == 0 ? 0 : a0 as Ptr<int32> as uint64 as uint32), a0.length as int32, a1); msbCheck(); })");
 	assert s.includes('extern function msb_cb_v_pi(id: int32, a0p: uint32, a0l: int32, a1: int32): void from "msb_cb_v_pi";');
-	assert e.exportedFunctions.join(",") == "_msb_calc_sumBy,_msb_calc_edit,_msb_fail,_malloc,_free,_MsMain";
+	assert e.exportedFunctions.join(",") == "_msb_calc_sumBy,_msb_calc_edit,_msb_fail,_msb_exw_reset,_msb_exw_i,_msb_exw_j,_msb_exw_d,_msb_exw_s,_malloc,_free,_MsMain";
 	assert e.runtimeMethods.join(",") == "HEAPU8";
 }
 
@@ -331,7 +332,7 @@ test "wasm entry: each runtime export is used by the js glue of that function an
 		const allocates = code.includes("__msbEncOwned(") || code.includes("__msbCopyIn(") || code.includes("__msbCopyInOwned(");
 		const callback = code.includes("__msb.push(");
 		let want = "_" + m.functions[0].exportSymbol;
-		if (callback) want += ",_msb_fail";
+		if (callback) want += ",_msb_fail,_msb_exw_reset,_msb_exw_i,_msb_exw_j,_msb_exw_d,_msb_exw_s";
 		if (allocates || callback) want += ",_malloc,_free";
 		want += ",_MsMain";
 		assert e.exportedFunctions.join(",") == want;
@@ -345,8 +346,8 @@ test "wasm entry: each runtime export is used by the js glue of that function an
 
 test "wasm entry: enclosing export wrappers poison result import failures, escape and callback imports keep their own guards" {
 	const e = entryFor(["evaluate", "visit", "report", "sumBy", "edit", "tag", "scale"]);
-	assert e.jsLibrary.split("catch (e) { throw Module['msb'].die(e); } },").length == 4;
-	assert e.jsLibrary.split("\n\tmsb_").length == 12;
+	assert e.jsLibrary.split("catch (e) { throw Module['msb'].die(e); } },").length == 9;
+	assert e.jsLibrary.split("\n\tmsb_").length == 17;
 	const m = manifestOf(["twice", "tag", "scale"]);
 	const code = textOf(jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false }));
 	for (const f of m.functions) {
@@ -386,7 +387,7 @@ test "wasm entry: an overload set is imported once and each overload is its own 
 
 test "wasm entry: a nullable scalar parameter arrives as a flag and a value and is rebuilt as null when the flag is 0" {
 	const e = nullableEntryFor(["orMinus"]);
-	assert e.source.includes("export function msb_calc_orMinus(aSome: int32, a: int32): int32 {\n\ttry {\n\t\treturn msbm0_orMinus((aSome != 0 ? a : null));\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t\treturn 0;\n\t}\n}");
+	assert e.source.includes("export function msb_calc_orMinus(aSome: int32, a: int32): int32 {\n\ttry {\n\t\treturn msbm0_orMinus((aSome != 0 ? a : null));\n\t} catch (e) {\n\t\tmsbThrow(e, 0);\n\t\treturn 0;\n\t}\n}");
 	assert e.source.includes("msbRetSome") == false;
 	assert e.exportedFunctions.includes("_msb_ret_some") == false;
 }
@@ -395,10 +396,10 @@ test "wasm entry: a nullable scalar result sets the presence flag the glue reads
 	const e = nullableEntryFor(["halve", "parity", "widthOf", "echoU32"]);
 	const s = e.source;
 	assert s.includes("let msbRetSome: int32 = 0;\n@exportName(\"msb_ret_some\")\nexport function msb_ret_some(): int32 { return msbRetSome; }");
-	assert s.includes("export function msb_calc_halve(x: float64): float64 {\n\ttry {\n\t\tconst r = msbm0_halve(x);\n\t\tmsbRetSome = r != null ? 1 : 0;\n\t\treturn r ?? 0;\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t\treturn 0;\n\t}\n}");
-	assert s.includes("export function msb_calc_parity(n: uint8): boolean {\n\ttry {\n\t\tconst r = msbm0_parity(n);\n\t\tmsbRetSome = r != null ? 1 : 0;\n\t\treturn r ?? false;\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t\treturn false;\n\t}\n}");
-	assert s.includes("export function msb_calc_widthOf(aSome: int32, a: int8): int8 {\n\ttry {\n\t\tconst r = msbm0_widthOf((aSome != 0 ? a : null));\n\t\tmsbRetSome = r != null ? 1 : 0;\n\t\treturn r ?? 0;\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t\treturn 0;\n\t}\n}");
-	assert s.includes("export function msb_calc_echoU32(nSome: int32, n: uint32): uint32 {\n\ttry {\n\t\tconst r = msbm0_echoU32((nSome != 0 ? n : null));\n\t\tmsbRetSome = r != null ? 1 : 0;\n\t\treturn r ?? 0;\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t\treturn 0;\n\t}\n}");
+	assert s.includes("export function msb_calc_halve(x: float64): float64 {\n\ttry {\n\t\tconst r = msbm0_halve(x);\n\t\tmsbRetSome = r != null ? 1 : 0;\n\t\treturn r ?? 0;\n\t} catch (e) {\n\t\tmsbThrow(e, 0);\n\t\treturn 0;\n\t}\n}");
+	assert s.includes("export function msb_calc_parity(n: uint8): boolean {\n\ttry {\n\t\tconst r = msbm0_parity(n);\n\t\tmsbRetSome = r != null ? 1 : 0;\n\t\treturn r ?? false;\n\t} catch (e) {\n\t\tmsbThrow(e, 0);\n\t\treturn false;\n\t}\n}");
+	assert s.includes("export function msb_calc_widthOf(aSome: int32, a: int8): int8 {\n\ttry {\n\t\tconst r = msbm0_widthOf((aSome != 0 ? a : null));\n\t\tmsbRetSome = r != null ? 1 : 0;\n\t\treturn r ?? 0;\n\t} catch (e) {\n\t\tmsbThrow(e, 0);\n\t\treturn 0;\n\t}\n}");
+	assert s.includes("export function msb_calc_echoU32(nSome: int32, n: uint32): uint32 {\n\ttry {\n\t\tconst r = msbm0_echoU32((nSome != 0 ? n : null));\n\t\tmsbRetSome = r != null ? 1 : 0;\n\t\treturn r ?? 0;\n\t} catch (e) {\n\t\tmsbThrow(e, 0);\n\t\treturn 0;\n\t}\n}");
 	assert s.split("let msbRetSome").length == 2;
 	assert e.exportedFunctions.includes("_msb_ret_some");
 }
@@ -406,7 +407,7 @@ test "wasm entry: a nullable scalar result sets the presence flag the glue reads
 test "wasm entry: a nullable string crosses with a flag, and a nullable string result goes through the result import only when present" {
 	const e = nullableEntryFor(["greet"]);
 	const s = e.source;
-	assert s.includes("export function msb_calc_greet(sSome: int32, sPtr: uint32, sLen: int32): void {\n\ttry {\n\t\tconst r = msbm0_greet((sSome != 0 ? msbStrAdopt(sPtr, sLen) : null));\n\t\tif (r != null) {\n\t\t\tmsb_rs_s(msbStrPtr(r), r.asBytes().length);\n\t\t}\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t}\n}");
+	assert s.includes("export function msb_calc_greet(sSome: int32, sPtr: uint32, sLen: int32): void {\n\ttry {\n\t\tconst r = msbm0_greet((sSome != 0 ? msbStrAdopt(sPtr, sLen) : null));\n\t\tif (r != null) {\n\t\t\tmsb_rs_s(msbStrPtr(r), r.asBytes().length);\n\t\t}\n\t} catch (e) {\n\t\tmsbThrow(e, 0);\n\t}\n}");
 	assert s.includes("extern function msb_rs_s(a0p: uint32, a0l: int32): void from \"msb_rs_s\";");
 	assert s.includes("msbRet") == false;
 	assert s.includes("msbRetSome") == false;
@@ -418,8 +419,8 @@ test "wasm entry: a nullable string crosses with a flag, and a nullable string r
 
 test "wasm entry: a nullable Vec parameter is rebuilt only when present and a nullable Vec result skips msb_rv when absent" {
 	const s = nullableEntryFor(["headOr", "upTo"]).source;
-	assert s.includes("export function msb_calc_headOr(xsSome: int32, xsPtr: uint32, xsLen: int32): int32 {\n\ttry {\n\t\treturn msbm0_headOr((xsSome != 0 ? msbVecFrom_int32(xsPtr, xsLen) : null));\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t\treturn 0;\n\t}\n}");
-	assert s.includes("export function msb_calc_upTo(n: int32): void {\n\ttry {\n\t\tlet r = msbm0_upTo(n);\n\t\tif (r != null) {\n\t\t\tmsb_rv((r as Span<float32>) as Ptr<void> as uint64 as int32, r.length as int32);\n\t\t}\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t}\n}");
+	assert s.includes("export function msb_calc_headOr(xsSome: int32, xsPtr: uint32, xsLen: int32): int32 {\n\ttry {\n\t\treturn msbm0_headOr((xsSome != 0 ? msbVecFrom_int32(xsPtr, xsLen) : null));\n\t} catch (e) {\n\t\tmsbThrow(e, 0);\n\t\treturn 0;\n\t}\n}");
+	assert s.includes("export function msb_calc_upTo(n: int32): void {\n\ttry {\n\t\tlet r = msbm0_upTo(n);\n\t\tif (r != null) {\n\t\t\tmsb_rv((r as Span<float32>) as Ptr<void> as uint64 as int32, r.length as int32);\n\t\t}\n\t} catch (e) {\n\t\tmsbThrow(e, 0);\n\t}\n}");
 	assert s.includes("msbRetSome") == false;
 }
 
@@ -434,7 +435,7 @@ test "wasm entry: a struct result of scalar leaves is stored in the slot JS pass
 	const maybe = nullableEntryFor(["near"]).source;
 	assert maybe.includes("): int32 {\n\ttry {\n\t\tconst r = msbm0_near(");
 	assert maybe.includes("\t\tif (r != null) {\n\t\t\tmsbPut_iii(msbRet, r.x, (r.y != null ? 1 : 0), ");
-	assert maybe.includes("\t\t\treturn 1;\n\t\t}\n\t\treturn 0;\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t\treturn 0;\n");
+	assert maybe.includes("\t\t\treturn 1;\n\t\t}\n\t\treturn 0;\n\t} catch (e) {\n\t\tmsbThrow(e, 0);\n\t\treturn 0;\n");
 }
 
 test "wasm entry: a nullable struct and its nullable fields carry flags in leaf order, and the result import names them" {
@@ -474,7 +475,7 @@ test "wasm entry: a Handle result is returned as a raw pointer and a Handle para
 	const s = handleEntryFor(["open", "bump"]).source;
 	assert s.includes("import { Handle } from \"std/ffi\";");
 	assert s.includes("import { open as msbm0_open, bump as msbm0_bump, Counter as msbm0_Counter } from \"./calc\";");
-	assert s.includes("export function msb_calc_open(start: int32): uint32 {\n\ttry {\n\t\tconst r = msbm0_open(start);\n\t\treturn r.ptr as uint64 as uint32;\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t\treturn 0;\n\t}\n}");
+	assert s.includes("export function msb_calc_open(start: int32): uint32 {\n\ttry {\n\t\tconst r = msbm0_open(start);\n\t\treturn r.ptr as uint64 as uint32;\n\t} catch (e) {\n\t\tmsbThrow(e, 0);\n\t\treturn 0;\n\t}\n}");
 	assert s.includes("export function msb_calc_bump(h: uint32, by: int32): int32 {\n\ttry {\n\t\treturn msbm0_bump(Handle.at<msbm0_Counter>(h as uint64 as Ptr<void>), by);");
 }
 
@@ -569,7 +570,7 @@ function modesEntryFor(names: string[]) {
 
 test "wasm entry: a ref parameter is copied into a local passed by reference and copied back before the result, after the call and in the catch unless it already was" {
 	const s = modesEntryFor(["bump"]).source;
-	assert s.includes("export function msb_calc_bump(n: int32): int32 {\n\tlet msbRef0: int32 = n;\n\tlet msbBack = true;\n\ttry {\n\t\tconst msbRet = msbm0_bump(msbRef0);\n\t\tmsbBack = false;\n\t\tmsb_rs_i(msbRef0);\n\t\treturn msbRet;\n\t} catch (e) {\n\t\tif (msbBack) {\n\t\t\tmsb_rs_i(msbRef0);\n\t\t}\n\t\tmsbEscape(e.message);\n\t\treturn 0;\n\t}\n}"), s;
+	assert s.includes("export function msb_calc_bump(n: int32): int32 {\n\tlet msbRef0: int32 = n;\n\tlet msbBack = true;\n\ttry {\n\t\tconst msbRet = msbm0_bump(msbRef0);\n\t\tmsbBack = false;\n\t\tmsb_rs_i(msbRef0);\n\t\treturn msbRet;\n\t} catch (e) {\n\t\tif (msbBack) {\n\t\t\tmsb_rs_i(msbRef0);\n\t\t}\n\t\tmsbThrow(e, 0);\n\t\treturn 0;\n\t}\n}"), s;
 	assert s.split("extern function msb_rs_i(").length == 2;
 	assert modesEntryFor(["bump"]).jsLibrary.includes("\tmsb_rs_i: (a0) => Module['msb'].takes.pop()(a0),");
 }
@@ -734,4 +735,66 @@ test "wasm entry: a kept closure on a member, a constructor and a static of a he
 		assert e.source.includes(`@exportName("msb_fnk_${n}_${i}")`), e.source;
 	}
 	assert e.jsCalls.split('from "std/ffi";').length == 2 && e.jsCalls.includes('import { Handle, JsFunction } from "std/ffi";'), e.jsCalls;
+}
+
+const ERRORS = `
+export class ParseError extends Error {
+	code: int32;
+	hint: string | null;
+	constructor(m: string, code: int32) { super(m); this.code = code; this.hint = null; }
+}
+export class WrapError extends ParseError {
+	cause: Error | null;
+	ratio: float64;
+	constructor(m: string, cause: Error | null) { super(m, 1); this.cause = cause; this.ratio = 0; }
+}
+export function fail(cb: (x: int32) => int32): int32 { return cb(1); }
+`;
+
+function errorEntry() {
+	const m = manifestFrom(ERRORS, ["fail"], ["ParseError", "WrapError"]);
+	return wasmEntrySource(m.functions, (p: string) => "./calc", [], "./msbJsCalls", [], [], m.errorClasses ?? []);
+}
+
+test "wasm entry: a thrown error leaves as its class index and its fields, the most derived class tested first" {
+	const s = errorEntry().source;
+	assert s.includes('import { fail as msbm0_fail, ParseError as msbm0_ParseError, WrapError as msbm0_WrapError } from "./calc";'), s;
+	assert s.includes("function msbErrOut(e: Error): void {\n\tif (e instanceof msbm0_WrapError) {\n\t\tmsbErrOut_2(e as msbm0_WrapError);\n\t\treturn;\n\t}\n\tif (e instanceof msbm0_ParseError) {");
+	assert s.includes("function msbErrOut_1(e: msbm0_ParseError): void {\n\tmsb_ex_i(1);\n\tmsb_ex_s(msbStrPtr(e.message), e.message.asBytes().length);\n\tmsb_ex_s(msbStrPtr(e.name), e.name.asBytes().length);\n\tmsb_ex_i(e.code);\n\tmsb_ex_i(e.hint != null ? 1 : 0);\n\tmsb_ex_s(msbStrPtrOrZero(e.hint), msbStrBytesOrZero(e.hint));\n}"), s;
+	assert s.includes("\tconst msbE4 = e.cause;\n\tif (msbE4 != null) {\n\t\tmsb_ex_i(1);\n\t\tmsbErrOut(msbE4);\n\t} else {\n\t\tmsb_ex_i(0);\n\t}"), s;
+	assert s.includes("\t\tmsbThrow(e, 0);\n"), s;
+}
+
+test "wasm entry: a failure from JS is rebuilt as a class-typed literal and an error rethrown as received leaves as the JS original" {
+	const e = errorEntry();
+	assert e.source.includes("function msbErrIn_1(): msbm0_ParseError {"), e.source;
+	assert e.source.includes("\tconst o: msbm0_ParseError = { message: msbV0, name: msbV1, code: msbV2, hint: (msbF3 != 0 ? msbV3x : null) };\n\treturn o;"), e.source;
+	assert e.source.includes("\tif (msbOrigin != null && e == msbOrigin) {\n\t\tmsbOrigin = null;\n\t\tmsbErrOut(e);\n\t\tmsb_ex_end(1);"), e.source;
+	assert e.source.includes("msbSetRebuild(msbRebuild);") == false;
+	assert e.exportedFunctions.includes("_msb_exw_s") && e.exportedFunctions.includes("_msb_exw_reset");
+	assert e.jsLibrary.includes("\tmsb_ex_s: (a0p, a0l) =>") && e.jsLibrary.includes("\tmsb_ex_end: (a0) =>");
+}
+
+test "wasm entry: an error that wasm still holds when it escapes is refused with a message naming the case" {
+	const s = errorEntry().source;
+	assert s.includes("\tif (base >= 0 && msHeldCount(e as Ptr<void>) > base) {\n\t\tmsbEscape(\"the error it throws is still held on the wasm side"), s;
+}
+
+test "js glue: the class table carries each program class and builds it without running its constructor" {
+	const m = manifestFrom(ERRORS, ["fail"], ["ParseError", "WrapError"]);
+	const classes = m.errorClasses!;
+	classes[0].jsRef = "ParseErrorJs";
+	classes[1].jsRef = "WrapErrorJs";
+	const p = preludeFor("./half.mjs", false, false, [], false, false, false, false, false, [], false, false, [], classes);
+	assert p.includes("{ c: ParseErrorJs, rd: (r, o) => Object.assign(o, { message: r.v(), name: r.v(), code: r.v(), hint: r.z((x) => x) }),"), p;
+	assert p.includes("cause: r.ne(), ratio: r.v() }"), p;
+	assert p.includes("Object.create(t.c.prototype)");
+	classes[1].jsRef = "";
+	let refused = false;
+	try {
+		preludeFor("./half.mjs", false, false, [], false, false, false, false, false, [], false, false, [], classes);
+	} catch (e) {
+		refused = (e as Error).message.includes("internal: error class 'WrapError'");
+	}
+	assert refused;
 }

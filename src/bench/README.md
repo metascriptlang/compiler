@@ -16,6 +16,8 @@ longer than any check the edit loop allows.
 - optionally `bench.rs` and `bench.nim`, the Rust and Nim twins of the same rows with a copy of that harness;
 - `baseline.md`, the recorded tables: host, commit, tree, load, and the command that produced them.
 
+`drc/` is the exception to the rows: each arm is one process, so it has its own `run.sh` that times, counts and compares checksums per process (`drc/baseline.md`).
+
 An area that compares against something other than node lists its arms in `arms` (default `candidate node`):
 `candidate` or `c` is `bench.ms` on C `--release`, `js` is `bench.ms` built `--target=js` and run by node, `raiser` is `msc run --target=raiser bench.ms`, `js-port` is the `js` build run with `crypto.subtle` removed, `noble` runs
 `bench.noble.mjs` on the noble libraries that `run.sh` installs into `out/bench/noble`, `node` runs

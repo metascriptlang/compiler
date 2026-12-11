@@ -3,9 +3,9 @@
 // only passes them and keeps the typed result. The proof kernels and wrappers marked @inline
 // (external, externalMutable, readArgs) are copied into each caller as
 // `static inline`, so no out-of-line copy of them may remain. This builds a program that
-// instantiates every generic for nine account types and reads each copy's size from the `.debug`
-// copy's symbol table. The probe builds with --lto=off: the default LTO link inlines the
-// wrappers and leaves no copies.
+// instantiates every generic for nine account types. Measure required wrappers before link-time
+// garbage collection: a caller can inline a wrapper even without LTO. Measure deployed copies
+// and total text on the linked image.
 //
 // WHY A SUBPROCESS: the observable is the size of linked functions, which only the SBF toolchain
 // produces. The compiler under test is $MSC, else `./msc`; the symbols are read with the
@@ -244,7 +244,8 @@ removeAll(dir);
 ensureDir(dir);
 writeFile(`${dir}/probe.ms`, probeSource());
 
-const built = execFileResult(msc, ["build", "probe.ms", "--os=solana", "--lto=off", `--output=${program}`], dir);
+const objects = `${dir}/objects`;
+const built = execFileResult(msc, ["build", "probe.ms", "--os=solana", "--lto=off", `--cache-dir=${objects}`, `--output=${program}`], dir);
 if (built.exitCode != 0 && (built.output + built.errorOutput).includes("--os=solana requires ")) skip("no SBF toolchain on this host");
 if (built.exitCode != 0) {
 	report(`the probe did not build: ${built.output}${built.errorOutput}`);
@@ -265,8 +266,10 @@ for (const line of sections.split("\n")) {
 }
 
 function nameOf(name: string): string {
-	const cut = name.indexOf("__Z");
-	return cut < 0 ? name : name.slice(0, cut);
+	const cut = name.indexOf("__");
+	if (cut < 0) return name;
+	const id = name.slice(name.lastIndexOf("_u") + 2);
+	return name.lastIndexOf("_u") > cut && id != "" && id.parseInt().toString() == id ? name.slice(0, cut) : name;
 }
 
 function isInstance(name: string): boolean {
@@ -286,17 +289,38 @@ function familyOf(name: string): string {
 	return withoutLastPart(head);
 }
 
-const sizes = new Map<string, int32[]>();
-for (const line of symbols.split("\n")) {
-	const fields = fieldsOf(line);
-	if (fields.length < 8 || fields[3] != "FUNC") continue;
-	const name = fields[7];
-	const generic = isInstance(name);
-	const key = generic ? `generic ${familyOf(name)}` : `plain ${nameOf(name)}`;
-	const list = sizes.get(key) ?? [];
-	list.push(fields[2].parseInt() as int32);
-	sizes.set(key, list);
+function symbolSizes(table: string, objects: boolean): Map<string, int32[]> {
+	const sizes = new Map<string, int32[]>();
+	const seen = new Map<string, int32>();
+	for (const line of table.split("\n")) {
+		const fields = fieldsOf(line);
+		if (fields.length < 8 || fields[3] != "FUNC" || fields[6] == "UND") continue;
+		const name = fields[7];
+		const generic = isInstance(name);
+		if (objects && !generic) continue;
+		const size = fields[2].parseInt() as int32;
+		if (objects && seen.has(name)) {
+			if (seen.get(name) != size) report(`object copies of ${name} disagree in size`);
+			continue;
+		}
+		seen.set(name, size);
+		const key = generic ? `generic ${familyOf(name)}` : `plain ${nameOf(name)}`;
+		const list = sizes.get(key) ?? [];
+		list.push(size);
+		sizes.set(key, list);
+	}
+	return sizes;
 }
+
+const objectArgs = ["-s", "--wide"];
+for (const file of readDir(objects)) {
+	if (file.endsWith(".o")) objectArgs.push(`${objects}/${file}`);
+}
+if (objectArgs.length == 2) { report("no probe objects to measure"); exit(1); }
+const unlinked = execFileResult(readelf, objectArgs);
+if (unlinked.exitCode != 0) { report(`cannot measure probe objects: ${unlinked.errorOutput}`); exit(1); }
+const objectSizes = symbolSizes(unlinked.output, true);
+const sizes = symbolSizes(symbols, false);
 
 function largest(list: int32[]): int32 {
 	let most = 0;
@@ -306,8 +330,13 @@ function largest(list: int32[]): int32 {
 
 for (const bound of BOUNDS) {
 	const list = sizes.get(`generic ${bound.family}`) ?? [];
-	console.log(`GUARD-INFO ${bound.family}: ${list.length} copies, largest ${largest(list)} bytes (bound ${bound.most})`);
-	if (list.length < bound.least || list.length > bound.copies) report(`${bound.family}: ${list.length} copies, want ${bound.least} to ${bound.copies}`);
+	console.log(`GUARD-INFO ${bound.family}: ${list.length} linked copies, largest ${largest(list)} bytes (bound ${bound.most})`);
+	if (list.length > bound.copies) report(`${bound.family}: ${list.length} linked copies, want at most ${bound.copies}`);
+	if (bound.least > 0) {
+		const emitted = objectSizes.get(`generic ${bound.family}`) ?? [];
+		console.log(`GUARD-INFO ${bound.family}: ${emitted.length} object copies, largest ${largest(emitted)} bytes (bound ${bound.most})`);
+		if (emitted.length < bound.least || emitted.length > bound.copies || largest(emitted) > bound.most) report(`${bound.family}: ${emitted.length} object copies, largest ${largest(emitted)} bytes, want ${bound.least} to ${bound.copies} of at most ${bound.most}`);
+	}
 	if (largest(list) > bound.most) report(`${bound.family}: a copy is ${largest(list)} bytes, bound ${bound.most}`);
 }
 

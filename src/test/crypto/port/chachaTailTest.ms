@@ -126,7 +126,10 @@ test "the ChaCha20 key stream matches the reference at every pass boundary and c
 			const dst = randomBytes(length);
 			const fits = blocks <= 4294967296 - (counter as int64);
 			assert chacha20Xor(key, nonce, counter, new Array<uint8>(length), dst) == fits, `bounds ${length} ${counter}`;
-			if (fits) assert sameBytes(dst, referenceStream(key, nonce, counter, length)), `key stream length ${length} counter ${counter}`;
+			if (fits) {
+				const stream = referenceStream(key, nonce, counter, length);
+				assert sameBytes(dst, stream), `key stream length ${length} counter ${counter}`;
+			}
 		}
 	}
 }

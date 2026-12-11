@@ -6,20 +6,22 @@ import { exists, isDir, readDir, readFile, writeFile, writeFileBytes, appendFile
 import { parseJson } from "std/serialize/json/parser";
 import { getDynamicField, jsonToStringArray } from "std/serialize/json/accessors";
 import { asString } from "std/serialize/json/types";
+import { writeToolchainLine } from "./diagnosticSink";
 import { writeStderr, writeStdout, readLine, stdinHasData, stdinDisableBuffering } from "std/io";
 import { spawn as spawnChild, ChildProcess, ChildStream, ExitStatus } from "std/process/child";
 import { ProcessErrorKind } from "std/process/errors";
 import { isAlphanumeric, isDigit } from "../lexer/chars";
-import { BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDeclData, EnumDeclData, ExportDeclData, IdentifierData, ImportDeclData, InterfaceDeclData, MacroInvocationData, FunctionDeclData, UpdateExprData, Node, NodeKind, ProgramData, StructDeclData, Symbol, SymbolKind, Type, VariableDeclData, createNodeAt } from "../ast/node";
+import { NodeFlag, BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDeclData, EnumDeclData, ExportDeclData, IdentifierData, ImportDeclData, InterfaceDeclData, MacroInvocationData, FunctionDeclData, UpdateExprData, Node, NodeKind, ProgramData, StructDeclData, Symbol, SymbolKind, Type, VariableDeclData, createNodeAt } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
-import { CheckerContext, CheckerError, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
+import { CheckerContext, CheckerError, stdSymbol, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchDeclaredEntry, installDispatchReadSink, DispatchRegistry, DispatchReadSink, DispMethodEntry, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
 import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, CheckSession } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramMiddle, transformProgramFinish, TransformHead } from "../transform/index";
 import { snapshotJsValueParams } from "../transform/lowering/valueParamSnapshot";
 import { markJsProgramCursors } from "../transform/lowering/jsCursorMark";
+import { snapshotJsViewArgs } from "../transform/lowering/jsViewArgSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
@@ -37,7 +39,9 @@ import { BundleUnit, liveUnits, namedExternalImports } from "../codegen/js/reach
 import { stringify, jsonString } from "std/core/json";
 import { createJSHelpers, escapeJSString, JsTreeLayout, createJsTreeLayout, relSpecBetween } from "../codegen/js/emit";
 import { generateRaiserProject, analyzeForRaiser, RaiserModuleInput } from "../codegen/raiser/rgen";
-import { RaiserBuiltChunks, generateRaiserChunks, linkRaiserChunks, chunkReloadsApart } from "../codegen/raiser/chunks";
+import { RaiserBuiltChunks, ChunkReuse, HeldChunk, generateRaiserChunks, linkRaiserChunks, chunkReloadsApart } from "../codegen/raiser/chunks";
+import { RaiserChunk } from "../raiser/chunk";
+import { installCompileTimeReadSink } from "./meta/compileTimeReads";
 import { RaiserChunkSet, encodeRaiserChunk, encodeRaiserProgram } from "../raiser/chunk";
 import { encodeRaiserArtifact, loadRaiserArtifact } from "../raiser/artifact";
 import { RAISER_RUNTIME_FINGERPRINT } from "../raiser/fingerprint";
@@ -57,7 +61,7 @@ import { genTestDispatcher } from "../codegen/c/test";
 import { registerCoreParsers } from "../parser/statements/core";
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { computeAliveSet } from "../checker/reachability";
-import { inferRaises, markEveryBodyMayRaise } from "../checker/raises";
+import { inferRaises } from "../checker/raises";
 import { collectFreestandingAsync, collectWritableModuleBindings, emptyTopLevelMessage, freestandingAsyncLoc, refusesAsync, topLevelCallsAnything, writableModuleBindingMessage, FREESTANDING_ASYNC_MSG } from "../checker/freestanding";
 import { refuseSyncAwaitOnJs } from "../checker/syncAwait";
 import { refusePointerOpsOnJs } from "../checker/byteViews";
@@ -79,11 +83,11 @@ import { lookupModuleCtx, lookupModuleProgram, registerModuleProgram, drainPendi
 import { setOuterProgramForComptime, setOuterCheckContext } from "./meta/callbacks";
 import { markTypeOnlyImports } from "../checker/importElision";
 import { markVmOnlyRoutines } from "../checker/vmOnly";
-import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, restoreCheckedDecls } from "../transform/context";
+import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, restoreCheckedDecls, checkedDeclMark, pointedSince, pointDeclAt } from "../transform/context";
 import { resetLiftedOps, setJsProgramScope, swapLiftedOps, copyLiftedOps } from "../transform/lowering/destructorLifting";
 import { setOwnedCycleCheck } from "../transform/cycles";
 import { createModuleGraph, findModule, addModule, ModuleGraph, Module, createModule, ModuleError, ErrorSeverity, planDynamicModules, DynamicModulePlan } from "../module/graph";
-import { canonicalModulePath, createFileSystemProvider, loadModule, provideSource, SourceProvider, takeHeaderTimings, registerHeaderCache, useImportRecords, importRecordReport } from "../module/loader";
+import { canonicalModulePath, createFileSystemProvider, isCHeaderPath, loadModule, provideSource, SourceProvider, takeHeaderTimings, registerHeaderCache, useImportRecords, importRecordReport } from "../module/loader";
 import { registerStdUnitStamps } from "../checker/stdUnit";
 import { registerPreludeStampFn, preludePackKey } from "../checker/preludePack";
 import { modulePassIdentity } from "../checker/prelude";
@@ -91,7 +95,7 @@ import { ResolverConfig, createDefaultConfig, Backend } from "../module/resolver
 import { readLockfile, entryName } from "./package/lockfile";
 import { SourceKind } from "./package/version";
 import { registrySrcPath, gitSrcPath, cacheRoot } from "./package/cache";
-import { BuildSession, BuildStatus, DirectiveHit, LowerClaims, createBuildSession, startSessionBuild, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims } from "./buildSession";
+import { BuildSession, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, startSessionBuild, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims } from "./buildSession";
 import { dbLower, dbStoreLowered } from "./transam/index";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { DepsSection, defaultDepsSection, loadBuildConfig, targetMemoryMode } from "./buildConfig";
@@ -105,7 +109,7 @@ import { InitUnit, ThunkLine, applyInitThunks, callInitThunks, decodeThunks, enc
 import { buildWasmHalf, jsCallsModulePath, wasmHalfDefines } from "./wasmBoundary/placementBuild";
 import { installJsOnly, runsJs } from "../checker/effects";
 import { HeldUse, JsOnlyDecl, JsSideModule, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, jsOnlyDeclsNamedBy, noteJsOnlyDecls, objectViews, planJsCalls, planNamedJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
-import { manifestFor, memberFunctions, initFunctions, BoundaryFunction, BoundaryRefusal, InitCopy, JsObjectOf, MemberAccess, MemberUse } from "./wasmBoundary/manifest";
+import { manifestFor, memberFunctions, initFunctions, BoundaryErrorClass, BoundaryFunction, BoundaryRefusal, InitCopy, JsObjectOf, MemberAccess, MemberUse } from "./wasmBoundary/manifest";
 import { BoundaryKind } from "./wasmBoundary/boundaryKinds";
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
 import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
@@ -280,19 +284,8 @@ function getSourceLine(source: string, lineNum: number): string {
 	return lineText(source, lineNum as int32);
 }
 
-// MSC_DIAGNOSTICS=<file> appends this run's diagnostics there instead of writing them to stderr, so
-// the program a `msc run` starts is the only writer of stderr.
 function printDiag(line: string): void {
-	const sink = env.get("MSC_DIAGNOSTICS");
-	if (sink == "") {
-		writeStderr(line + "\n");
-		return;
-	}
-	const written = appendFile(sink, line + "\n");
-	if (!written.ok) {
-		writeStderr(`error: cannot write the diagnostic to MSC_DIAGNOSTICS='${sink}': ${written.error.message}\n`);
-		exit(1);
-	}
+	writeToolchainLine(line);
 }
 
 let eventsPath = "";
@@ -2168,6 +2161,7 @@ function placeWasmModules(
 	importerPaths: string[],
 	outStem: string,
 	nameOf: (f: BoundaryFunction, sym: Symbol) => string,
+	classNameOf: (cls: BoundaryErrorClass) => string,
 	reachableFromForeignJs: (bundleName: string) => boolean,
 	opts: CliOptions,
 	wrapperCalledIn: (file: string, wrapper: string) => void = (file: string, wrapper: string): void => {},
@@ -2203,6 +2197,7 @@ function placeWasmModules(
 	const jsObjects = jsObjectFinder(wasmNamesOf, (sym: Symbol, decl: Node): JsOnlyDecl | null => jsOnly.has(decl) ? jsOnly.get(decl)! : null);
 	const functions: BoundaryFunction[] = [];
 	const handles: Symbol[] = [];
+	const errorClasses: BoundaryErrorClass[] = [];
 	const heldUses: HeldUse[] = [];
 	const reachedIn: PlacedRoutines[] = [];
 	for (const m of importers) {
@@ -2210,6 +2205,8 @@ function placeWasmModules(
 		reachedIn.push({ path: m.path, inWasm });
 		for (const e of placedHeldUses(jsObjects, m.path, inWasm, heldUses)) errors.push(e);
 	}
+	if (placed.paths.length > 0 && importers.length == 0) throw new Error("internal: placed modules with no checked importer to resolve std Error from");
+	const stdError = importers.length > 0 ? stdSymbol(importers[0].ctx, "Error") : null;
 	for (let i = 0; i < placed.paths.length; i += 1) {
 		const manifest = manifestFor(
 			placed.paths[i],
@@ -2217,10 +2214,12 @@ function placeWasmModules(
 			exportsOf(placed.paths[i]),
 			placed.names[i],
 			jsObjects.classOf,
+			stdError,
 		);
 		for (const e of manifest.errors) errors.push(e);
 		for (const f of manifest.functions) functions.push(f);
 		for (const h of manifest.handles) handles.push(h);
+		for (const cls of manifest.errorClasses ?? []) errorClasses.push(cls);
 	}
 	const uses: MemberUse[] = [];
 	for (let i = 0; i < importers.length; i += 1) {
@@ -2266,7 +2265,7 @@ function placeWasmModules(
 		stopBuild();
 	}
 	const callsModule = jsCallsModulePath(outStem);
-	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule, jsCalls.calls.map((c) => wasmPlaceOf(c.modulePath).path), objectViews(jsObjects));
+	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule, jsCalls.calls.map((c) => wasmPlaceOf(c.modulePath).path), objectViews(jsObjects), errorClasses);
 	const plan = encodeThunks(thunks) + encodeCreates(jsCallCreates(jsCalls.calls, jsObjects.found, jsCalls.stubs)) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule, jsObjects.found, jsCalls.stubs));
 	const built = buildWasmHalf(entry.source, entry.exportedFunctions, entry.runtimeMethods, entry.jsLibrary, plan, entry.jsCalls, outStem, opts);
 	if (!built.ok) {
@@ -2285,7 +2284,8 @@ function placeWasmModules(
 		return ctx == null || runsJs(ctx!, symOf(f)) != null;
 	};
 	installJsOnly((decl: Node): boolean => jsOnly.has(decl));
-	const bindings = jsBindings({ functions, errors: [], handles: [] }, `./${basename(outStem)}.wasm.mjs`, (f: BoundaryFunction): string => f.member != null || f.initializes == true ? f.exportSymbol : nameOf(f, symOf(f)), { checked: (bundleName: string): boolean => opts.mode != MODE_DANGER && reachableFromForeignJs(bundleName), dev: opts.mode == MODE_DEBUG, jsCalls: jsCalls.calls, jsCallsChecked: opts.mode != MODE_DANGER, reachesJs });
+	for (const cls of errorClasses) cls.jsRef = classNameOf(cls);
+	const bindings = jsBindings({ functions, errors: [], handles: [], errorClasses }, `./${basename(outStem)}.wasm.mjs`, (f: BoundaryFunction): string => f.member != null || f.initializes == true ? f.exportSymbol : nameOf(f, symOf(f)), { checked: (bundleName: string): boolean => opts.mode != MODE_DANGER && reachableFromForeignJs(bundleName), dev: opts.mode == MODE_DEBUG, jsCalls: jsCalls.calls, jsCallsChecked: opts.mode != MODE_DANGER, reachesJs });
 	installJsOnly(null);
 	return bindings;
 }
@@ -2302,6 +2302,14 @@ function jsWriteSummaries(graph: ModuleGraph): WriteSummaries {
 	const tables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
 	tables.unloweredWritesAnything = true;
 	return tables;
+}
+
+export function lowerJsUnitsTogether(lowered: TransformHead[], graph: ModuleGraph): void {
+	const writes = jsWriteSummaries(graph);
+	snapshotJsValueParams(lowered, writes);
+	snapshotJsViewArgs(lowered, jsWriteSummaries(graph));
+	for (const u of lowered) u.program = transformProgramMiddle(u.program, u.ctx);
+	markJsProgramCursors(lowered, writes);
 }
 
 export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOptions): void {
@@ -2438,6 +2446,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 			outStem,
 			(f: BoundaryFunction, sym: Symbol): string =>
 				jsBundleReferenceName(sym, f.name),
+			(cls: BoundaryErrorClass): string => jsBundleReferenceName(cls.sym, cls.name),
 			(bundleName: string): boolean => reexportedLocals.has(bundleName),
 			opts,
 		);
@@ -2451,7 +2460,6 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	const helpers = createJSHelpers();
 	setJsProgramScope(true);
 	declareProgramActorsJs(unitPrograms);
-	const jsWrites = jsWriteSummaries(graph);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) scanJsCells(unitPrograms[ui], unitCtxs[ui]);
 	const loweredAt: int32[] = [];
 	const lowered: TransformHead[] = [];
@@ -2472,9 +2480,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		loweredAt.push(ui);
 		lowered.push(body);
 	}
-	snapshotJsValueParams(lowered, jsWrites);
-	for (const u of lowered) u.program = transformProgramMiddle(u.program, u.ctx);
-	markJsProgramCursors(lowered, jsWrites);
+	lowerJsUnitsTogether(lowered, graph);
 	for (let li = 0; li < lowered.length; li += 1) {
 		const modPath = unitPaths[loweredAt[li]];
 		const transformed = transformProgramFinish(lowered[li].program, lowered[li].ctx);
@@ -2705,6 +2711,7 @@ function hcrModuleId(
 	deps: DepsSection,
 	coreModules: string[],
 ): string {
+	if (isCHeaderPath(modPath)) return "";
 	if (stdPath != "" && isUnder(modPath, stdPath)) {
 		if (coreModules.includes(modPath)) return "";
 		for (const dir of RAISER_ONLY_STD_DIRS) {
@@ -2919,7 +2926,10 @@ function linkHcrImage(objects: string[], coreInput: string, externalInputs: stri
 	}
 	const inputs: string[] = [];
 	for (const oFile of objects) inputs.push(oFile);
-	if (coreInput != "") inputs.push(coreInput);
+	if (coreInput != "") {
+		inputs.push(coreInput);
+		for (const obj of externalInputs) inputs.push(obj);
+	}
 	const linked = linkObjects(inputs, image, flags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.targetOs);
 	if (!linked.ok) {
 		recordError(`link failed for HCR image ${image} (exit ${linked.error.exitCode})`);
@@ -5190,8 +5200,7 @@ resetLiftedOps();
 	// Phase B: Compute DCE alive set on post-transform ASTs (reference-aligned)
 	if (opts.verbose) verboseLog("computing alive set (post-transform DCE)");
 	const fRaises = flowStart();
-	if (opts.isHcr) markEveryBodyMayRaise(transformedPrograms, graph.dispatchRegistry);
-	else inferRaises(transformedPrograms, graph.dispatchRegistry);
+	inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => hcrModulePaths.includes(path)));
 
 	flowStop("b.raises", fRaises);
 	const fAlive = flowStart();
@@ -5532,7 +5541,7 @@ resetLiftedOps();
 			const output = moduleOutputFor(moduleOutputs, mp);
 			if (output == null) continue;
 			const imagePath = `${emitDir}/_hcrimage_${mangleModuleName(buildModuleNameRoots(), mp)}.c`;
-			const imageSource = genHcrImageDispatcher(output, mp == entryPath, dynamicPlan.lazy.has(mp));
+			const imageSource = genHcrImageDispatcher(output, mp == entryPath, dynamicPlan);
 			dumpForVerify(`_hcrimage_${mangleModuleName(buildModuleNameRoots(), mp)}`, imageSource);
 			writeOutput(imagePath, imageSource);
 			printDiag(`${green("  Wrote")} ${bold(imagePath)}`);
@@ -5589,7 +5598,7 @@ resetLiftedOps();
 				printErrorOut(`internal: HCR module '${mp}' produced no C output`);
 				throw new Error(BUILD_STOPPED);
 			}
-			pushDispatcherJob(cJobs, oSlots, `_hcrimage_${mangleModuleName(buildModuleNameRoots(), mp)}`, genHcrImageDispatcher(output, mp == entryPath, dynamicPlan.lazy.has(mp)), imageFlags, opts);
+			pushDispatcherJob(cJobs, oSlots, `_hcrimage_${mangleModuleName(buildModuleNameRoots(), mp)}`, genHcrImageDispatcher(output, mp == entryPath, dynamicPlan), imageFlags, opts);
 			hcrImageSlots.push(oSlots.length - 1);
 		}
 	} else {
@@ -6326,9 +6335,13 @@ function dropUntestedTestDecls(graph: ModuleGraph, tested: string[]): void {
 	}
 }
 
-function testRootName(entryPath: string): string {
+function entryRootName(kind: string, entryPath: string): string {
 	const key = hashContent(entryPath);
-	return `_test_${replaceExt(basename(entryPath), "")}_${key.slice(0, key.indexOf("_"))}`;
+	return `_${kind}_${replaceExt(basename(entryPath), "")}_${key.slice(0, key.indexOf("_"))}`;
+}
+
+function testRootName(entryPath: string): string {
+	return entryRootName("test", entryPath);
 }
 
 function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boolean, outRootOverride: string): JsTreeResult {
@@ -6351,7 +6364,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		projectRoot = dirname(filePath);
 	}
 	const modeRoot = `${projectRoot}/${outDirForMode(opts.mode)}`;
-	const outRoot = outRootOverride != "" ? outRootOverride : (isTestBuild ? `${modeRoot}/${testRootName(filePath)}_js` : modeRoot);
+	const outRoot = outRootOverride != "" ? outRootOverride : `${modeRoot}/${entryRootName(isTestBuild ? "test" : "run", filePath)}_js`;
 	const stdRoot = config.stdPath;
 
 	const layout = createJsTreeLayout();
@@ -6469,6 +6482,8 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		placedTreeNames.push([]);
 	}
 	const placedBoundRel = "_wasm/placed.bound.mjs";
+	let boundCode = "";
+	const boundClassImports: string[][] = [];
 	const wrapperImports = new HashMap<string, string[]>();
 	if (placed.paths.length > 0) {
 		const dynamicPlan = planDynamicModules(graph, filePath, unitPaths, stdRoot);
@@ -6481,6 +6496,11 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 			placedTreeNames[at].push(treeName);
 			boundNames.push(bundleName);
 			return bundleName;
+		}, (cls: BoundaryErrorClass): string => {
+			const bundleName = jsBundleReferenceName(cls.sym, cls.name);
+			const treeName = jsTreeFunctionName(cls.sym, cls.name, cls.modulePath, modExportKeys, modExportVals, modFunctionOwnerNames);
+			boundClassImports.push([cls.modulePath, treeName, bundleName]);
+			return bundleName;
 		}, (bundleName: string): boolean => true, opts, (file: string, wrapper: string): void => {
 			const names = wrapperImports.get(file) ?? [];
 			if (!names.includes(wrapper)) names.push(wrapper);
@@ -6490,6 +6510,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		let bound = bindings.prelude;
 		for (const m of bindings.modules) bound = bound + m.code;
 		bound = `${bound}export { ${boundNames.join(", ")} };\n`;
+		boundCode = bound;
 		ensureDir(dirname(`${outRoot}/${placedBoundRel}`));
 		writeOutput(`${outRoot}/${placedBoundRel}`, bound);
 	}
@@ -6502,7 +6523,6 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 	const instanceOutRels: string[] = [];
 	declareProgramActorsJs(unitPrograms);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) scanJsCells(unitPrograms[ui], unitCtxs[ui]);
-	const jsWrites = jsWriteSummaries(graph);
 	const moduleTestNames: string[][] = [];
 	const moduleTestFuncs: string[][] = [];
 	const lowered: TransformHead[] = [];
@@ -6532,9 +6552,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		writtenOf.push(written);
 		writtenUnresolvedOf.push(writtenUnresolved);
 	}
-	snapshotJsValueParams(lowered, jsWrites);
-	for (const u of lowered) u.program = transformProgramMiddle(u.program, u.ctx);
-	markJsProgramCursors(lowered, jsWrites);
+	lowerJsUnitsTogether(lowered, graph);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) {
 		const modPath = unitPaths[ui];
 		const ctx = unitCtxs[ui];
@@ -6675,6 +6693,13 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 			code = `${code}\n//# sourceMappingURL=${mapName}\n`;
 		}
 		writeOutput(outPath, code);
+	}
+	if (boundClassImports.length > 0) {
+		let head = "";
+		for (const c of boundClassImports) {
+			head = `${head}import { ${c[1]} as ${c[2]} } from "${relSpecBetween(placedBoundRel, layout.outRelOf.get(c[0])!)}";\n`;
+		}
+		writeOutput(`${outRoot}/${placedBoundRel}`, head + boundCode);
 	}
 
 	const outRels: string[] = [];
@@ -6841,6 +6866,7 @@ interface RaiserUnits {
 	plan: DynamicModulePlan;
 	exported: ExportedSymInfo[];
 	clonedFrom: HashMap<Symbol, Symbol>;
+	reuse: RaiserReuse | null;
 	restore: () => void;   // puts back the state the check left, which the lowering and codegen of these units wrote a copy of
 }
 
@@ -6864,16 +6890,134 @@ function lowerFromCheck(ctxs: CheckerContext[], kept: boolean): () => void {
 	};
 }
 
+class RaiserReuse {
+	session: BuildSession;
+	paths: string[];
+	shapes: string[] = [];
+	memos: (RaiserUnitMemo | null)[] = [];
+	closures: HashSet<string>[] = [];
+	clean: boolean[] = [];
+	lowered: (RaiserUnitMemo | null)[] = [];
+	families: HashMap<string, DispatchFamilyRead>[] = [];
+	external: boolean[] = [];
+	constructor(session: BuildSession, paths: string[]) {
+		this.session = session;
+		this.paths = paths;
+	}
+}
+
+function sameNodes(a: Node[], b: Node[]): boolean {
+	if (a.length != b.length) return false;
+	for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+	return true;
+}
+
+function familyOverrides(registry: DispatchRegistry, owner: Symbol, method: string): string {
+	const declared = dispatchDeclaredEntry(registry, owner, method);
+	const overrides = dispatchOverridesFor(registry, owner, method).map((o: DispMethodEntry): string => lowerSymKey(o.sym));
+	overrides.sort();
+	return `${declared != null ? lowerSymKey(declared.sym) : "-"}:${overrides.join(",")}`;
+}
+
+function familiesMoved(registry: DispatchRegistry, reads: DispatchFamilyRead[]): boolean {
+	for (const r of reads) if (familyOverrides(registry, r.owner, r.method) != r.overrides) return true;
+	return false;
+}
+
+function importsAnyOf(closure: HashSet<string>, paths: HashSet<string>): boolean {
+	for (const path of paths) if (closure.has(path)) return true;
+	return false;
+}
+
+function planRaiserReuse(session: BuildSession, graph: ModuleGraph, paths: string[], ctxs: CheckerContext[], byOwner: HashMap<string, Node[]>, shapes: string[]): RaiserReuse {
+	const reuse = new RaiserReuse(session, paths);
+	const changed = new HashSet<string>();
+	const everything = session.check.heldChanged != "";
+	for (let i = 0; i < paths.length; i += 1) {
+		const memo = session.raiserUnits.get(paths[i]) ?? null;
+		reuse.memos.push(memo);
+		reuse.shapes.push(shapes[i]);
+		reuse.closures.push(importClosure(graph, paths[i]));
+		reuse.families.push(new HashMap<string, DispatchFamilyRead>());
+		reuse.external.push(false);
+		reuse.lowered.push(null);
+		const routed = byOwner.get(paths[i]) ?? [];
+		if (everything || memo == null || memo.ctx !== ctxs[i] || memo.shape != shapes[i] || !sameNodes(memo.instances, routed) || familiesMoved(graph.dispatchRegistry, memo.dispatch)) changed.add(paths[i]);
+	}
+	for (let i = 0; i < paths.length; i += 1) reuse.clean.push(!changed.has(paths[i]) && !importsAnyOf(reuse.closures[i], changed));
+	return reuse;
+}
+
+function relowerWithImporters(reuse: RaiserReuse, moved: string[]): void {
+	const set = new HashSet<string>();
+	for (const path of moved) set.add(path);
+	for (let i = 0; i < reuse.paths.length; i += 1) {
+		if (set.has(reuse.paths[i]) || importsAnyOf(reuse.closures[i], set)) reuse.clean[i] = false;
+	}
+}
+
+function readingFamilies<T>(registry: DispatchRegistry, into: HashMap<string, DispatchFamilyRead> | null, body: () => T): T {
+	if (into == null) return body();
+	let outer: DispatchReadSink | null = null;
+	outer = installDispatchReadSink(registry, (owner: Symbol, method: string): void => {
+		if (outer != null) outer(owner, method);
+		const key = `${lowerSymKey(owner)}.${method}`;
+		if (!into.has(key)) into.set(key, { owner, method, overrides: "" });
+	});
+	try {
+		return body();
+	} finally {
+		installDispatchReadSink(registry, outer);
+	}
+}
+
+function noticingCompileTimeReads<T>(into: string[] | null, body: () => T): T {
+	if (into == null) return body();
+	let outer: ((key: string, isValue: boolean) => void) | null = null;
+	outer = installCompileTimeReadSink((key: string, isValue: boolean): void => {
+		if (outer != null) outer(key, isValue);
+		into.push(key);
+	});
+	try {
+		return body();
+	} finally {
+		installCompileTimeReadSink(outer);
+	}
+}
+
+function raiseCalls(tree: Node): Node[] {
+	const calls: Node[] = [];
+	const walk = (n: Node): void => {
+		if (n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr) calls.push(n);
+		forEachChild(n, walk);
+	};
+	walk(tree);
+	return calls;
+}
+
+function raiseVerdicts(calls: Node[]): string {
+	let text = "";
+	for (const call of calls) text += call.flags.has(NodeFlag.RaisingCall) ? (call.flags.has(NodeFlag.NonRaisingCall) ? "b" : "r") : call.flags.has(NodeFlag.NonRaisingCall) ? "n" : "-";
+	return text;
+}
+
+function clearRaiseVerdicts(calls: Node[]): void {
+	for (const call of calls) call.flags = call.flags.excl(NodeFlag.RaisingCall).excl(NodeFlag.NonRaisingCall);
+}
+
+function raiserShape(opts: CliOptions, exportRoutines: boolean, reloadsApart: boolean): string {
+	return `${loweredConfigText(opts)}|${exportRoutines}|${reloadsApart}`;
+}
+
 function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSession | null, exportRoutines: boolean, loaded: string[] | null): RaiserUnits {
 	if (session != null) startSessionBuild(session);
 	const config = buildResolverConfig(Target.Raiser, opts, loaded);
 	const graph = loadAndCheckGraph(filePath, config, opts, hostTargetInfo(), GcMode.Drc, session != null ? session.check : null);
 	if (loaded != null) for (const modPath of graph.loadOrder) loaded.push(modPath);
 
-	const modules: RaiserModuleInput[] = [];
 	const entryCanonical = canonicalModulePath(filePath);
 	const unitPaths: string[] = [];
-	const unitPrograms: Node[] = [];
+	const checkedPrograms: Node[] = [];
 	const unitCtxs: CheckerContext[] = [];
 	for (const modPath of graph.loadOrder) {
 		const mod = findModule(graph, modPath);
@@ -6886,30 +7030,56 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 			exitOnCheckerErrors(checked.ctx, modPath, mod.rawSource);
 		}
 		unitPaths.push(modPath);
-		unitPrograms.push(checked.program);
+		checkedPrograms.push(checked.program);
 		unitCtxs.push(checked.ctx);
 	}
+	const reloadable = opts.isHcr || opts.viaChunks ? hcrReloadablePaths(graph, entryCanonical, opts, config.stdPath) : [];
 	const kept = session != null && session.keep ? session : null;
+	let byOwner: HashMap<string, Node[]> | null = null;
 	if (kept != null) {
 		const routeOrder: Node[] = [];
+		const homes = new HashMap<Node, string>();
 		for (const modPath of unitPaths) {
 			const created = kept.check.instances.get(modPath);
-			if (created != null) for (const instNode of created) routeOrder.push(instNode);
+			if (created == null) continue;
+			for (const instNode of created) {
+				routeOrder.push(instNode);
+				homes.set(instNode, modPath);
+			}
 		}
 		retainCheckedInstances(unitCtxs);
-		const byOwner = routeInstances(routeOrder, (path: string): Node | null => unitProgramAt(unitPaths, unitPrograms, path), false, null);
-		for (let i = 0; i < unitPrograms.length; i += 1) {
-			const program = cloneNodeKeepSem(unitPrograms[i]);
-			const routed = byOwner.get(unitPaths[i]);
-			if (routed != null) for (const inst of routed) (program.data as ProgramData).programStmts.push(cloneNodeKeepSem(inst));
-			unitPrograms[i] = program;
-		}
+		byOwner = routeInstances(routeOrder, (path: string): Node | null => unitProgramAt(unitPaths, checkedPrograms, path), false, homes);
 	} else {
-		placePendingInstances((path: string): Node | null => unitProgramAt(unitPaths, unitPrograms, path), unitCtxs);
+		placePendingInstances((path: string): Node | null => unitProgramAt(unitPaths, checkedPrograms, path), unitCtxs, false, true);
 	}
-	const restore = lowerFromCheck(unitCtxs, kept != null);
+	let reuse: RaiserReuse | null = null;
+	if (kept != null && opts.viaChunks) {
+		const shapes = unitPaths.map((path: string): string => raiserShape(opts, exportRoutines, reloadable.includes(path) && chunkReloadsApart(path)));
+		reuse = planRaiserReuse(kept, graph, unitPaths, unitCtxs, byOwner!, shapes);
+	} else if (kept != null) kept.raiserUnits.clear();
+	for (;;) {
+		const unitPrograms: Node[] = [];
+		for (let i = 0; i < unitPaths.length; i += 1) {
+			if (kept == null || (reuse != null && reuse.clean[i])) {
+				unitPrograms.push(checkedPrograms[i]);
+				continue;
+			}
+			const program = cloneNodeKeepSem(checkedPrograms[i]);
+			const routed = byOwner!.get(unitPaths[i]);
+			if (routed != null) for (const inst of routed) (program.data as ProgramData).programStmts.push(cloneNodeKeepSem(inst));
+			unitPrograms.push(program);
+		}
+		const moved: string[] = [];
+		const units = lowerRaiserUnitsOnce(graph, opts, exportRoutines, entryCanonical, config.stdPath, reloadable, unitPaths, unitPrograms, unitCtxs, kept != null, reuse, byOwner, moved);
+		if (moved.length == 0) return units;
+		units.restore();
+		relowerWithImporters(reuse!, moved);
+	}
+}
+
+function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutines: boolean, entryCanonical: string, stdPath: string, reloadable: string[], unitPaths: string[], unitPrograms: Node[], unitCtxs: CheckerContext[], kept: boolean, reuse: RaiserReuse | null, byOwner: HashMap<string, Node[]> | null, moved: string[]): RaiserUnits {
+	const restore = lowerFromCheck(unitCtxs, kept);
 	try {
-		const reloadable = opts.isHcr || opts.viaChunks ? hcrReloadablePaths(graph, entryCanonical, opts, config.stdPath) : [];
 		const writeTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
 		const liftTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
 		liftTables.unloweredWritesAnything = true;
@@ -6919,27 +7089,81 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 		const lowered: Node[] = [];
 		for (let i = 0; i < unitPrograms.length; i += 1) {
 			const modCtx = unitCtxs[i];
-			const monoed = monomorphizeProgram(unitPrograms[i], modCtx);
-			const macroExpanded = expandMacros(monoed, modCtx);
 			const mod = findModule(graph, unitPaths[i]);
-			if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
-			const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
-			const transformed = transformForRaiser(comptimeResolved, modCtx, true, true, liftTables, opts.mode != MODE_DANGER, inlining);
+			const memo = reuse != null && reuse.clean[i] ? reuse.memos[i]! : null;
+			if (memo != null) {
+				replayOps(memo.ops);
+				replayOffers(unitPaths[i], memo.offers);
+				for (let k = 0; k < memo.leafKeys.length; k += 1) inlining.leaves.set(memo.leafKeys[k], memo.leafBodies[k]);
+				for (const pointed of memo.pointed) pointDeclAt(pointed.sym, pointed.decl, pointed.symType);
+				modCtx.errors = memo.errors.slice(0);
+				noteUnitDecls(liftTables, unitPaths[i], memo.unanalyzed);
+				lowered.push(memo.unanalyzed);
+				continue;
+			}
+			const opsAt = opMark();
+			const declsAt = checkedDeclMark();
+			const leavesBefore = new HashSet<string>();
+			if (reuse != null) for (const key of inlining.leaves.keys()) leavesBefore.add(key);
+			const externalReads: string[] = [];
+			const transformed = noticingCompileTimeReads(reuse != null ? externalReads : null, (): Node => {
+				const monoed = monomorphizeProgram(unitPrograms[i], modCtx);
+				const macroExpanded = expandMacros(monoed, modCtx);
+				if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
+				const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
+				return readingFamilies(graph.dispatchRegistry, reuse != null ? reuse.families[i] : null, (): Node => transformForRaiser(comptimeResolved, modCtx, true, true, liftTables, opts.mode != MODE_DANGER, inlining));
+			});
 			if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
 			noteUnitDecls(liftTables, unitPaths[i], transformed);
 			lowered.push(transformed);
+			if (reuse == null) continue;
+			const pristine = cloneNodeKeepSem(transformed);
+			const fresh = new RaiserUnitMemo(modCtx, reuse.shapes[i], pristine, transformed);
+			fresh.instances = byOwner!.get(unitPaths[i]) ?? [];
+			fresh.ops = opsFrom(opsAt);
+			fresh.offers = publishedOffers(unitPaths[i]);
+			for (const [key, body] of inlining.leaves) {
+				if (leavesBefore.has(key)) continue;
+				fresh.leafKeys.push(key);
+				fresh.leafBodies.push(body);
+			}
+			fresh.pointed = pointedSince(declsAt);
+			fresh.calls = raiseCalls(pristine);
+			reuse.external[i] = externalReads.length > 0;
+			reuse.lowered[i] = fresh;
 		}
+		if (reuse != null) for (let i = 0; i < unitPaths.length; i += 1) if (reuse.clean[i]) clearRaiseVerdicts(reuse.memos[i]!.calls);
 		if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path) && chunkReloadsApart(path)));
 		else if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true);
-		if (kept == null && !opts.isHcr && !opts.viaChunks) noteProgramEdgeReads(writeTables, lowered);
+		if (reuse != null) {
+			for (let i = 0; i < unitPaths.length; i += 1) {
+				if (reuse.clean[i]) {
+					if (raiseVerdicts(reuse.memos[i]!.calls) != reuse.memos[i]!.raises) moved.push(unitPaths[i]);
+				} else reuse.lowered[i]!.raises = raiseVerdicts(raiseCalls(lowered[i]));
+			}
+			if (moved.length > 0) return { graph, modules: [], unitPaths, unitCtxs, plan: new DynamicModulePlan(), exported: [], clonedFrom: new HashMap<Symbol, Symbol>(), reuse, restore };
+		}
+		if (!kept && !opts.isHcr && !opts.viaChunks) noteProgramEdgeReads(writeTables, lowered);
+		const modules: RaiserModuleInput[] = [];
 		for (let i = 0; i < unitPrograms.length; i += 1) {
 			const modCtx = unitCtxs[i];
 			const mod = findModule(graph, unitPaths[i]);
-			const analyzed = analyzeForRaiser(lowered[i], modCtx, writeTables);
+			const memo = reuse != null && reuse.clean[i] ? reuse.memos[i]! : null;
+			if (memo != null) {
+				noteUnitDecls(writeTables, unitPaths[i], memo.unanalyzed);
+				restoreContracts(writeTables, memo.contracts);
+				modules.push({ modulePath: unitPaths[i], program: memo.analyzed });
+				continue;
+			}
+			const analyzed = readingFamilies(graph.dispatchRegistry, reuse != null ? reuse.families[i] : null, (): Node => analyzeForRaiser(lowered[i], modCtx, writeTables));
 			if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
-
-			const input: RaiserModuleInput = { modulePath: unitPaths[i], program: analyzed };
-			modules.push(input);
+			if (reuse != null) {
+				const fresh = reuse.lowered[i]!;
+				fresh.analyzed = analyzed;
+				fresh.contracts = contractClaims(writeTables, unitPaths[i]);
+				fresh.errors = modCtx.errors.slice(0);
+			}
+			modules.push({ modulePath: unitPaths[i], program: analyzed });
 		}
 
 		// Before bytecodegen: the coverage check inside generateRaiserProject
@@ -6948,18 +7172,57 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 		ensureHostTableLoaded();
 		const clonedFrom = new HashMap<Symbol, Symbol>();
 		for (const [clone, contract] of writeTables.cloneContracts) clonedFrom.set(clone, contract.fn);
-		return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, config.stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [], clonedFrom, restore };
+		return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [], clonedFrom, reuse, restore };
 	} catch (e) {
 		restore();
 		throw e;
 	}
 }
 
-export function compileRaiserChunks(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false): RaiserBuiltChunks {
+function raiserChunkReuse(units: RaiserUnits): ChunkReuse | null {
+	const reuse = units.reuse;
+	if (reuse == null) return null;
+	return {
+		held: (mi: int32): HeldChunk | null => {
+			const memo = reuse.clean[mi] ? reuse.memos[mi] : null;
+			return memo != null && memo.chunk != null ? { chunk: memo.chunk!, notes: memo.notes } : null;
+		},
+		compiling: (mi: int32, compile: () => RaiserChunk): RaiserChunk => readingFamilies(units.graph.dispatchRegistry, reuse.families[mi], compile),
+	};
+}
+
+function keepRaiserUnits(units: RaiserUnits, built: RaiserBuiltChunks): void {
+	const reuse = units.reuse;
+	if (reuse == null) return;
+	const registry = units.graph.dispatchRegistry;
+	const units_ = reuse.session.raiserUnits;
+	const present = new HashSet<string>();
+	for (let i = 0; i < reuse.paths.length; i += 1) {
+		const path = reuse.paths[i];
+		present.add(path);
+		if (reuse.clean[i]) continue;
+		const fresh = reuse.lowered[i]!;
+		if (reuse.external[i]) {
+			units_.delete(path);
+			continue;
+		}
+		for (const read of reuse.families[i].values()) fresh.dispatch.push({ owner: read.owner, method: read.method, overrides: familyOverrides(registry, read.owner, read.method) });
+		fresh.chunk = built.set.chunks[i];
+		fresh.notes = built.notes[i];
+		units_.set(path, fresh);
+	}
+	const gone: string[] = [];
+	for (const path of units_.keys()) if (!present.has(path)) gone.push(path);
+	for (const path of gone) units_.delete(path);
+}
+
+export function compileRaiserChunks(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false, loaded: string[] | null = null): RaiserBuiltChunks {
 	opts.viaChunks = true;
-	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, null);
+	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, loaded);
 	try {
-		return generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.clonedFrom, units.plan, units.exported, exportRoutines);
+		const built = generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.clonedFrom, units.plan, units.exported, exportRoutines, raiserChunkReuse(units));
+		keepRaiserUnits(units, built);
+		return built;
 	} finally {
 		units.restore();
 	}
@@ -6980,7 +7243,8 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	let queued: CheckerError[] = [];
 	try {
 		if (opts.viaChunks) {
-			const built = generateRaiserChunks(modules, graph.dispatchRegistry, units.clonedFrom, plan, exported, exportRoutines);
+			const built = generateRaiserChunks(modules, graph.dispatchRegistry, units.clonedFrom, plan, exported, exportRoutines, raiserChunkReuse(units));
+			keepRaiserUnits(units, built);
 			collectNativeDemands(false);
 			dumpRaiserChunks(built.set);
 			const linked = linkRaiserChunks(built);
@@ -6998,8 +7262,8 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	} finally {
 		units.restore();
 	}
-	// Only a call the Raiser cannot run stops the build: other queued errors stay
-	// warnings, because a demanded std body can hold a site the run never reaches.
+	// A site the Raiser cannot compile in the program's own code stops the build; one in a
+	// std body stays a warning, because a demanded body can hold a site the run never reaches.
 	const hook = _diagnosticHook;
 	let refused = 0;
 	for (const e of queued) {
@@ -7148,7 +7412,9 @@ function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: Che
 }
 
 function outputSidecars(opts: CliOptions, outBinary: string): string[] {
-	return opts.targetOs == "emcc" ? emccSidecars(outBinary) : [];
+	if (opts.targetOs == "emcc") return emccSidecars(outBinary);
+	if (opts.targetOs == "solana" && !opts.strip) return [`${outBinary}.debug`];
+	return [];
 }
 
 // Only a link that writes one file is stored: a debug map, a pdb, an HCR ABI or an emscripten
@@ -7159,8 +7425,9 @@ function linkStorable(opts: CliOptions, outBinary: string, hcr: boolean): boolea
 	return pdbLinkArg(opts.mode, opts.targetOs, opts.ccCompiler, outBinary) == "" && dsymutilArgv(opts.mode, opts.targetOs, opts.ccCompiler, "", outBinary).length == 0;
 }
 
-export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: RaiserPrintSink, auditLedger: boolean = true, restrictedSource: string = "", hostTurns: boolean = false, selfCommand: string[] | null = null): RaiserContext {
+export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: RaiserPrintSink, auditLedger: boolean = true, restrictedSource: string = "", hostTurns: boolean = false, selfCommand: string[] | null = null, sinkOnly: boolean = false): RaiserContext {
 	const ctx = createRaiserContext(false);
+	ctx.sinkOnly = sinkOnly;
 	ctx.auditLedger = auditLedger;
 	ctx.hostTurns = hostTurns;
 	ctx.restrictedSource = restrictedSource;
@@ -7266,8 +7533,10 @@ test "the prelude pack key names every define a std when-block can read" {
 	}
 }
 
-test "a test run gets an out root of its own per test file" {
+test "a test run and a JS run each get an out root of their own per entry file" {
 	assert testRootName("/p/src/a.test.ms") != testRootName("/p/src/b.test.ms");
 	assert testRootName("/p/x/a.test.ms") != testRootName("/p/y/a.test.ms");
 	assert testRootName("/p/src/a.test.ms") == testRootName("/p/src/a.test.ms");
+	assert entryRootName("run", "/p/a/main.ms") != entryRootName("run", "/p/b/main.ms");
+	assert entryRootName("run", "/p/a/main.ms") != entryRootName("test", "/p/a/main.ms");
 }

@@ -64,10 +64,14 @@ export function snapshotsLikeJs(t: Type | null): boolean {
 	return !isStructType(t) && !isValueLayoutType(t);
 }
 
+function namesCallerSlot(s: Symbol): boolean {
+	return s.symbolKind == SymbolKind.Parameter && s.symbolType != null && s.symbolType.kind == TypeKind.Var;
+}
+
 export function isStorageRead(e: Node): boolean {
 	if (e.kind == NodeKind.Identifier) {
 		const s = e.resolvedSym;
-		if (s == null || !s.symFlags.has(SymbolFlag.Mutable)) return false;
+		if (s == null || !(s.symFlags.has(SymbolFlag.Mutable) || namesCallerSlot(s))) return false;
 		return s.symbolKind == SymbolKind.Variable || s.symbolKind == SymbolKind.Parameter;
 	}
 	if (e.kind == NodeKind.MemberExpr) {
@@ -212,6 +216,11 @@ function settleObject(sp: Spiller, obj: Node, later: Node[], pre: Node[]): Node 
 	}
 	const bound = bindIfEarly(sp, obj, pre);
 	return bound == obj ? settleTarget(sp, obj, later, pre) : bound;
+}
+
+export function settleAssignTarget(sp: Spiller, e: Node, pre: Node[]): void {
+	const d = e.data as BinaryExprData;
+	d.left = settleTarget(sp, d.left, [d.right], pre);
 }
 
 // An assignment target evaluates before its value: what the target reads is settled first.

@@ -33,7 +33,7 @@ import {
 	Node, NodeKind, NodeFlag, DeclKind, SourceLocation,
 	VariableDeclData, ExprStmtData, ReturnStmtData, AssertStmtData,
 	AwaitExprData, YieldExprData, CallExprData, ObjectLiteralData, ExportDeclData, ProgramData,
-	Type, NodeData, createNodeAt, ArrayLiteralData,
+	Type, NodeData, createNodeAt, ArrayLiteralData, BinaryExprData,
 } from "../../ast/node";
 import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, SymSet, createSymSet, symSetAdd, symSetContains, noteFact, reportTransformError } from "../context";
 import { skipsModule } from "../moduleFacts";
@@ -491,6 +491,12 @@ function expandSingleAwait(awaitArg: Node, loc: SourceLocation, ctx: TransformCo
 // AwaitExpr. Returns expanded stmts + replacement node, or null if the slot
 // holds no await. Caller sets the replacement back on the stmt's
 // data field and appends the stmt. (P9 DRY — 3 match arms share this pattern.)
+function awaitWrittenWhole(e: Node | null): BinaryExprData | null {
+	if (e == null || e.kind != NodeKind.BinaryExpr) return null;
+	const d = e.data as BinaryExprData;
+	return d.operator == "=" && d.right.kind == NodeKind.AwaitExpr ? d : null;
+}
+
 function tryExpandAwaitExpr(expr: Node | null, stmt: Node, ctx: TransformContext): { stmts: Node[], replacement: Node | null } {
 	const noResult: { stmts: Node[], replacement: Node | null } = { stmts: [], replacement: null };
 	if (expr == null) return noResult;
@@ -501,7 +507,7 @@ function tryExpandAwaitExpr(expr: Node | null, stmt: Node, ctx: TransformContext
 		return { stmts: expansion.stmts, replacement: expansion.resultIdent };
 	}
 	if (containsExprKind(expr, NodeKind.AwaitExpr)) {
-		reportTransformError(ctx, `internal: an await nested in a ${expr.kind.toString()} expression reached awaitLower; awaitSpill leaves every await as a whole initializer or statement`, expr.location);
+		reportTransformError(ctx, `internal: an await nested in a ${expr.kind.toString()} expression reached awaitLower; awaitSpill leaves every await as a whole initializer, statement or assigned value`, expr.location);
 	}
 	return noResult;
 }
@@ -575,9 +581,11 @@ function expandStmt(stmt: Node, ctx: TransformContext): Node[] {
 				}
 				return expansion.stmts;
 			}
-			const expanded = tryExpandAwaitExpr(d.expr, stmt, ctx);
+			const assigned = awaitWrittenWhole(d.expr);
+			const expanded = tryExpandAwaitExpr(assigned != null ? assigned.right : d.expr, stmt, ctx);
 			if (expanded.replacement != null) {
-				d.expr = expanded.replacement;
+				if (assigned != null) assigned.right = expanded.replacement;
+				else d.expr = expanded.replacement;
 				expanded.stmts.push(stmt);
 				return expanded.stmts;
 			}

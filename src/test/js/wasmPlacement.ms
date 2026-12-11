@@ -165,6 +165,62 @@ test "a JS-side construction or call of a routine that touches wasm-reached modu
 	assert alone == "", alone;
 }
 
+test "state a wasm-placed method touches is exposed through an exported subclass that inherits it, not through one that overrides it" {
+	const wasm = "@wasm\nexport function make(): int32 { return new A().bump(); }\n";
+	const state = "let count = 0;\nclass A { bump(): int32 { count += 1; return count; } }\n";
+	const inherited = checkErrorText(state + "export class B extends A {}\n" + wasm);
+	assert inherited.contains("'bump' uses module state that only wasm-placed code may use, and 'B', which inherits it from 'A', is exported"), inherited;
+	assert inherited.contains("keep 'B' unexported, or keep the module state out of 'bump'"), inherited;
+	const deeper = checkErrorText(state + "class M extends A {}\nexport class B extends M {}\n" + wasm);
+	assert deeper.contains("'B', which inherits it from 'A', is exported"), deeper;
+	const overridden = checkErrorText(state + "export class B extends A { bump(): int32 { return 0; } }\n" + wasm);
+	assert overridden == "", overridden;
+	const unexported = checkErrorText(state + "class B extends A {}\n" + wasm);
+	assert unexported == "", unexported;
+	const construct = checkErrorText(
+		"let count = 0;\nclass A { constructor() { count += 1; } }\nexport class B extends A {}\n@wasm\nexport function make(): int32 { new B(); return count; }\n",
+	);
+	assert construct.contains("'A.constructor' uses module state that only wasm-placed code may use, and 'B', which runs it when built, is exported"), construct;
+	const generic = checkErrorText(
+		"let count = 0;\nclass A<T> { bump(): int32 { count += 1; return count; } }\nexport class B extends A<int32> {}\n@wasm\nexport function make(): int32 { return new B().bump(); }\n",
+	);
+	assert generic.contains("'B', which inherits it from 'A', is exported"), generic;
+	const staticMethod = checkErrorText(
+		"let count = 0;\nclass A { static bump(): int32 { count += 1; return count; } }\nexport class B extends A {}\n@wasm\nexport function make(): int32 { return A.bump(); }\n",
+	);
+	assert staticMethod.contains("'B', which inherits it from 'A', is exported"), staticMethod;
+	const staticField = checkErrorText(
+		"class A { static n: int32 = 0; }\nexport class B extends A {}\n@wasm\nexport function make(): int32 { A.n += 1; return A.n; }\n",
+	);
+	assert staticField.contains("which 'B' inherits from 'A' and is exported"), staticField;
+	const hiddenField = checkErrorText(
+		"class A { static n: int32 = 0; }\nexport class B extends A { static n: int32 = 5; }\n@wasm\nexport function make(): int32 { A.n += 1; return A.n; }\n",
+	);
+	assert hiddenField == "", hiddenField;
+	const alias = checkErrorText(state + "export type T = A;\n" + wasm);
+	assert alias.contains("'A', which declares it, is named by an exported type alias"), alias;
+}
+
+test "a JS-side construction of a class that runs a touching method is refused, in a function, at top level and in a generic body" {
+	const state = "let count = 0;\nclass A { bump(): int32 { count += 1; return count; } }\n";
+	const wasm = "@wasm\nexport function make(): int32 { return new A().bump(); }\n";
+	const inFunction = checkErrorText(state + "export function mk(): A { return new A(); }\n" + wasm);
+	assert inFunction.contains("'bump' uses module state that only wasm-placed code may use, and 'mk' at 3:"), inFunction;
+	assert inFunction.contains("builds a 'A' on the JS side"), inFunction;
+	const topLevel = checkErrorText(state + "export const inst = new A();\n" + wasm);
+	assert topLevel.contains("and top-level code at 3:"), topLevel;
+	const generic = checkErrorText(state + "export function mk<T>(x: T): A { return new A(); }\n" + wasm);
+	assert generic.contains("and 'mk' at 3:"), generic;
+	const subclass = checkErrorText(state + "class B extends A {}\nexport function mk(): B { return new B(); }\n" + wasm);
+	assert subclass.contains("builds a 'B' on the JS side"), subclass;
+	const overridden = checkErrorText(state + "class B extends A { bump(): int32 { return 0; } }\nexport function mk(): B { return new B(); }\n" + wasm);
+	assert overridden == "", overridden;
+	const stateless = checkErrorText(state + "class C { v: int32 = 7; }\nexport function mk(): C { return new C(); }\n" + wasm);
+	assert stateless == "", stateless;
+	const placed = checkErrorText(state + "@wasm\nexport function other(): int32 { const a = new A(); return 1; }\n" + wasm);
+	assert placed == "", placed;
+}
+
 test "a module const closure is a routine of the module-state refusal, like a function declaration" {
 	const head = "function seed(): int32 { return 40; }\nlet base = seed();\n";
 	assert checkErrorText(

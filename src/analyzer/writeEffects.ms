@@ -7,20 +7,23 @@
 import { Node, NodeKind, NodeFlag, ObjectLiteralData, ArrayLiteralData, Symbol, SymbolKind, SourceLocation, Type, TypeFlag, TypeKind, makeLoc, BinaryExprData, BlockStmtData, CallExprData, ClassDeclData, ConditionalExprData, ConstructorDeclData, IfStmtData, DecoratedDeclData, HiddenDerefData, MemberExprData, MoveExprData, NewExprData, OutExprData, PropertyDeclData, ArrayAccessData, IdentifierData, ProgramData, StringLiteralData, ExportDeclData, FunctionDeclData, ReturnStmtData, UpdateExprData, VariableDeclData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { RoutineFlag, SymbolFlag, findOverloadImpl, hasFlag, makeSymbol, parentClassSymOf, routineFlagSet, setFlag } from "../checker/symbol";
-import { CheckerContext, DispatchRegistry, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym } from "../checker/context";
+import { CheckerContext, DispatchRegistry, addOnce, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym } from "../checker/context";
 import { calledRoutine, calledRoutineType, isViewCall, routineBody as declaredBody, receiverOf, viewCallSources } from "../checker/effects";
 import { lookupInstanceHook, pickBodyCtx } from "../checker/instantiate";
 import { isMutatingArrayMethod } from "../checker/paramMutationAnalysis";
 import { containsPointer } from "../checker/varPartitions";
+import { pathText } from "../checker/places";
 import { skipConvDfa } from "./alias";
 import { RcInfo, RcKind, noRcInfo } from "./classify";
 import { returnsBorrow } from "../codegen/c/types";
 import { makeNumber, makeString } from "../checker/literalNodes";
 import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable, typeDisplayName, boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
 import { isAssignable, sameType } from "../checker/compat";
-import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
+import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeHiddenStdConv, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
 import { cloneTargetIfPure } from "../transform/place";
 import { spanSources } from "../transform/lowering/spanLower";
+import { replaceInExpr } from "../transform/walker";
+import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { recordBodyRead } from "../checker/bodyReads";
 import { lowerDigest, lowerNodeDigest, lowerReadsOn, lowerSymKey, lowerTypeKey, recordLowerRead } from "../compiler/transam/lowerReads";
@@ -116,6 +119,7 @@ export interface WriteSummaries {
 	literalFrames: HashMap<Node, LocalDefs>;
 	unloweredWritesAnything: boolean;
 	valueCells: boolean;
+	jsArrayResizes: boolean;
 	programEdgeReads: Type[] | null;
 	programWrittenFields: HashMap<string, (Type | null)[]> | null;
 }
@@ -128,7 +132,7 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 		viewReturns: new HashMap<Symbol, string[]>(), viewReturnsUnknown: new HashSet<Symbol>(), viewReturnsOpen: [], viewReturnsReach: 0,
 		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
 		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: new HashMap<string, CallbackContract[]>(), pendingClones: new HashMap<string, PendingClones>(),
-		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false,
+		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false, jsArrayResizes: false,
 		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null,
 	};
 }
@@ -329,6 +333,13 @@ function heldSlot(w: WriteEffects, slot: string, holder: Type | null): string {
 	return slot + HOLDER_MARK + id;
 }
 
+function isSizedArrayValue(t: Type | null): boolean {
+	let at = t;
+	while (at != null && (at.kind == TypeKind.Var || at.kind == TypeKind.Alias || at.kind == TypeKind.Distinct) && at.typeReturn != null) at = at.typeReturn;
+	if (at != null && isReadonlyView(at)) at = withoutReadonlyView(at);
+	return at != null && at.kind == TypeKind.SizedArray;
+}
+
 function isValueStruct(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Struct && !isClassType(t);
 }
@@ -338,7 +349,7 @@ function isValueStruct(t: Type | null): boolean {
 function isValueArray(t: Type | null): boolean {
 	let at = t;
 	while (at != null && (at.kind == TypeKind.Var || at.kind == TypeKind.Ptr || at.kind == TypeKind.Alias || at.kind == TypeKind.Distinct) && at.typeReturn != null) at = at.typeReturn;
-	return at != null && at.kind == TypeKind.Array;
+	return at != null && (at.kind == TypeKind.Array || at.kind == TypeKind.SizedArray);
 }
 
 // A view of a value struct reads every field it holds, so a write to any field of it, scalar or not,
@@ -534,12 +545,18 @@ function isSharedArray(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Ref && t.typeReturn != null && t.typeReturn!.kind == TypeKind.Array;
 }
 
+function derefsSharedArray(base: Node): boolean {
+	let e = skipConvDfa(base);
+	while (e.kind == NodeKind.HiddenAddr) e = skipConvDfa((e.data as HiddenDerefData).expr);
+	return e.kind == NodeKind.HiddenDeref && isSharedArray(withoutAddress((e.data as HiddenDerefData).expr.nodeType));
+}
+
 function appendSlot(w: WriteEffects, base: Node): string {
 	let e = skipConvDfa(base);
 	while (e.kind == NodeKind.HiddenAddr) e = skipConvDfa((e.data as HiddenDerefData).expr);
 	const t = withoutAddress(e.nodeType);
 	if (t == null || t.typeFlags.has(TypeFlag.HasGenericParam)) return heldSlot(w, APPEND_SLOT, base.nodeType);
-	const derefsShared = e.kind == NodeKind.HiddenDeref && isSharedArray(withoutAddress((e.data as HiddenDerefData).expr.nodeType));
+	const derefsShared = derefsSharedArray(e);
 	if (isSharedArray(t) || (t.kind == TypeKind.Array && derefsShared)) return heldSlot(w, APPEND_SLOT + "<S>", base.nodeType);
 	if (t.kind != TypeKind.Array || e.kind == NodeKind.HiddenDeref) return heldSlot(w, APPEND_SLOT, base.nodeType);
 	return heldSlot(w, APPEND_SLOT + "<V" + valueArrayPlace(base) + ">", base.nodeType);
@@ -610,8 +627,9 @@ function jsFieldPairName(n: Node): string | null {
 }
 
 function jsPairObjectType(object: Node): Type | null {
-	const t = baseLocal(object);
-	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
+	const t = baseLocal(jsCellPlace(object) ?? object);
+	if (t.kind != NodeKind.Identifier) return t.nodeType;
+	const sym = t.resolvedSym;
 	return sym != null && !hasFlag(sym!, SymbolFlag.JsCell) ? sym!.symbolType : null;
 }
 
@@ -642,14 +660,15 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			const field = (!freesNothing(w, t.nodeType) || isValueStruct(holderType(md.object.nodeType))) && addSlot(s, heldSlot(w, fieldSlot(md.property), md.object.nodeType));
 			const elements = md.property == "length" && addSlot(s, heldSlot(w, ELEMENT_SLOT, md.object.nodeType));
 			const resized = md.property == "length" && resizeThroughRef(w, s, md.object, params);
-			return field || elements || resized;
+			const shrunkOrGrown = md.property == "length" && w.tables.jsArrayResizes && addSlot(s, appendSlot(w, md.object));
+			return field || elements || resized || shrunkOrGrown;
 		},
 		NodeKind.ArrayAccess => {
 			const cell = jsCellPlace(t);
 			if (cell != null) return writeTarget(w, s, cell, params, inCtor, fresh);
 			const array = (t.data as ArrayAccessData).array;
 			const through = refParamAt(array, params);
-			if (through >= 0) return elementWriteThroughRef(s, through);
+			if (through >= 0) return elementWriteThrough(w, s, params, through, t.nodeType);
 			return !freshBase(array, fresh) && (!freesNothing(w, t.nodeType) || isValueArray(array.nodeType)) && addSlot(s, elementSlotAt(w, array, array.nodeType));
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return writeTarget(w, s, (t.data as HiddenDerefData).expr, params, inCtor, fresh); },
@@ -684,8 +703,28 @@ function loweredElementWrite(w: WriteEffects, s: WriteSummary, access: Node, par
 	const args = access.kind == NodeKind.CallExpr ? (access.data as CallExprData).arguments : [];
 	if (args.length == 0) return addSlot(s, ELEMENT_SLOT);
 	const through = refParamAt(args[0], params);
-	if (through >= 0) return elementWriteThroughRef(s, through);
-	return (!freesNothing(w, access.nodeType) || isValueArray(args[0].nodeType)) && addSlot(s, elementSlotAt(w, args[0], args[0].nodeType));
+	if (through >= 0) return elementWriteThrough(w, s, params, through, access.nodeType);
+	const cell = isCellProc(access.resolvedSym);
+	const container = cell ? cellContainerType(args[0]) : args[0].nodeType;
+	const element = cell ? (container != null ? container.typeReturn : null) : access.nodeType;
+	return (!freesNothing(w, element) || isValueArray(container)) && addSlot(s, elementSlotAt(w, args[0], container));
+}
+
+// jsVarParamLower passes a `ref` to an element of an array or span as a call that returns the element's cell: the
+// call itself writes nothing, and its own type is not the element's, so the container's is read instead.
+function isCellProc(sym: Symbol | null): boolean {
+	return isRuntimeProcSym(sym, "msSpanCell") || isRuntimeProcSym(sym, "msArrayCell");
+}
+
+// The cell call is typed `unknown`, which reads as a function value passed along, though it is only a pair.
+function isCellCall(n: Node): boolean {
+	const t = skipConvDfa(n);
+	return t.kind == NodeKind.CallExpr && isCellProc(t.resolvedSym);
+}
+
+function cellContainerType(arg: Node): Type | null {
+	const t = arg.nodeType ?? (arg.kind == NodeKind.Identifier && arg.resolvedSym != null ? arg.resolvedSym!.symbolType : null);
+	return t == null ? null : skipModifier(t);
 }
 
 function isRoutineSym(sym: Symbol | null): boolean {
@@ -698,7 +737,7 @@ function mayBeFunctionValue(t: Type | null): boolean {
 
 function passesFunctionValue(call: Node): boolean {
 	for (const a of (call.data as CallExprData).arguments) {
-		if (a != null && mayBeFunctionValue(a.nodeType)) return true;
+		if (a != null && mayBeFunctionValue(a.nodeType) && !isCellCall(a)) return true;
 	}
 	return false;
 }
@@ -861,6 +900,19 @@ function envStoresOf(w: WriteEffects, unit: string, env: Type): HashMap<string, 
 	return byEnv.get(env) ?? new HashMap<string, Node[]>();
 }
 
+const JS_ARRAY_RESIZERS = ["push", "pop", "shift", "unshift", "splice", "setLength", "shrink"];
+
+function jsArrayResize(w: WriteEffects, s: WriteSummary, call: Node, sym: Symbol, stores: Node[] | null, appends: Node[] | null): boolean {
+	const generic = sym.instantiatedFrom ?? sym;
+	if (!w.tables.jsArrayResizes || !JS_ARRAY_RESIZERS.includes(generic.name) || !generic.modulePath.includes("core/array")) return false;
+	const args = (call.data as CallExprData).arguments;
+	const array = receiverOf(call) ?? (args.length > 0 ? args[0] : null);
+	if (array == null || !isArrayStorage(array.nodeType)) return false;
+	appendWrite(w, s, array, appends);
+	if (generic.name != "push") elementWrite(w, s, array, stores);
+	return true;
+}
+
 function calleesOf(w: WriteEffects, call: Node, s: WriteSummary, stores: Node[] | null, appends: Node[] | null, own: OwnCalls | null, defs: LocalDefs | null): WriteSummary[] {
 	const sym = call.resolvedSym;
 	if (!isRoutineSym(sym)) {
@@ -889,6 +941,8 @@ function calleesOf(w: WriteEffects, call: Node, s: WriteSummary, stores: Node[] 
 		return [];
 	}
 	const out: WriteSummary[] = [];
+	if (jsArrayResize(w, s, call, sym!, stores, appends)) return out;
+	if (isCellProc(sym)) return out;
 	if (runsNativeOnC(w, sym!)) nativeEffect(w, s, call, sym!, stores, appends, own != null);
 	else out.push(routineSummary(w, sym!));
 	const entry = dispatchEntryFor(w.tables.dispatchRegistry, sym!);
@@ -994,7 +1048,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 	if (s.literal != null) d.outer = w.tables.literalFrames.get(s.literal!) ?? null;
 	const passFunctions = (args: Node[]): void => {
 		for (const a of args) {
-			if (a != null && mayBeFunctionValue(a.nodeType)) fnArgs.push(a);
+			if (a != null && mayBeFunctionValue(a.nodeType) && !isCellCall(a)) fnArgs.push(a);
 		}
 	};
 	const step = (n: Node): void => {
@@ -1050,7 +1104,11 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 	for (const a of fnArgs) linkFunctionValue(w, s, a, params, assigned, d);
 	const fresh = freshLocals(w, s, d);
 	if (isHookOfReceiver(w, s, params)) fresh.add(params![0]);
-	for (const t of targets) writeTarget(w, s, t, params, inCtor, fresh);
+	for (const t of targets) {
+		writeTarget(w, s, t, params, inCtor, fresh);
+		const captured = capturedLocalWritten(t, d);
+		if (captured != null) addSlot(s, capturedSlot(captured));
+	}
 	for (const b of stores) {
 		const cell = jsCellPlace(b);
 		if (cell != null) {
@@ -1059,13 +1117,14 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 		}
 		resizeThroughRef(w, s, b, params);
 		const through = refParamAt(b, params);
-		if (through >= 0) elementWriteThroughRef(s, through);
+		if (through >= 0) elementWriteThrough(w, s, params, through, null);
 		else if (!freshBase(b, fresh) && (!freesNothing(w, arrayElementType(b.nodeType)) || isValueArray(b.nodeType))) addSlot(s, elementSlotAt(w, b, b.nodeType));
 	}
 	for (const b of appends) {
 		const cell = jsCellPlace(b);
 		if (cell != null) {
 			writeTarget(w, s, cell, params, inCtor, fresh);
+			appendThroughCell(w, s, cell, params, fresh);
 			continue;
 		}
 		if (resizeThroughRef(w, s, b, params) || refParamAt(b, params) >= 0) continue;
@@ -1140,6 +1199,20 @@ function isLocal(sym: Symbol | null): boolean {
 	return sym != null && (sym.symbolKind == SymbolKind.Variable || sym.symbolKind == SymbolKind.Temp) && !isModuleState(sym);
 }
 
+function capturedSlot(sym: Symbol): string {
+	return `K:${sym.modulePath}|${sym.name}|${sym.disamb}`;
+}
+
+function capturedLocalWritten(target: Node, d: LocalDefs): Symbol | null {
+	const t = skipConvDfa(target);
+	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
+	if (!isLocal(sym)) return null;
+	for (let frame = d.outer; frame != null; frame = frame.outer) {
+		if ((frame.index.get(sym!) ?? -1) >= 0) return sym;
+	}
+	return null;
+}
+
 function baseLocal(n: Node): Node {
 	let t = skipConvDfa(n);
 	while (t.kind == NodeKind.HiddenDeref || t.kind == NodeKind.HiddenAddr) t = skipConvDfa((t.data as HiddenDerefData).expr);
@@ -1192,8 +1265,16 @@ function refParamAt(array: Node, params: Symbol[] | null): int32 {
 	if (cell != null) t = cell;
 	while (t.kind == NodeKind.HiddenDeref || t.kind == NodeKind.HiddenAddr) t = skipConvDfa((t.data as HiddenDerefData).expr);
 	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
-	if (sym == null || sym.symbolType == null || sym.symbolType!.kind != TypeKind.Var) return -1;
+	if (sym == null || sym.symbolType == null || (sym.symbolType!.kind != TypeKind.Var && sym.symbolType!.kind != TypeKind.Span)) return -1;
 	return paramIndex(params, sym!);
+}
+
+// A store through a `Span` parameter writes the elements of the caller's view, as one through a `ref` parameter
+// writes the caller's array: it is charged to the parameter, and a call maps it onto its argument. A span of
+// elements that free nothing records no store, as a store into any array of them records none.
+function elementWriteThrough(w: WriteEffects, s: WriteSummary, params: Symbol[] | null, k: int32, element: Type | null): boolean {
+	if (params![k].symbolType!.kind == TypeKind.Span && freesNothing(w, element)) return false;
+	return elementWriteThroughRef(s, k);
 }
 
 // An element store through a `ref` parameter writes the elements of the caller's argument, so it is charged to
@@ -1237,7 +1318,7 @@ function refParamTarget(w: WriteEffects, c: WriteSummary, k: int32): Type | null
 	const decl = summaryDecl(w, c);
 	const params = decl != null ? decl.paramSyms : null;
 	if (params == null || k >= params.length || params[k].symbolType == null) return null;
-	return params[k].symbolType!.typeReturn;
+	return params[k].symbolType!.kind == TypeKind.Span ? params[k].symbolType : params[k].symbolType!.typeReturn;
 }
 
 // Seen with no call to map them onto, the element stores a routine makes through its `ref` parameters write
@@ -1269,9 +1350,20 @@ function jsCellPlace(n: Node): Node | null {
 	return pair;
 }
 
+// An append through a variable's JS cell grows the array the variable holds, as on C: its append slot is the
+// array's besides the variable's own write.
+function appendThroughCell(w: WriteEffects, s: WriteSummary, pair: Node, params: Symbol[] | null, fresh: HashSet<Symbol> | null): boolean {
+	const sym = pair.resolvedSym!;
+	if (paramIndex(params, sym) >= 0) return false;
+	const named = makeIdentResolved(sym, pair.location);
+	named.nodeType = sym.symbolType;
+	return !freshBase(named, fresh) && !ownsItsBuffer(named, params) && isArrayStorage(named.nodeType) && addSlot(s, appendSlot(w, named));
+}
+
 function freshBase(n: Node, fresh: HashSet<Symbol> | null): boolean {
-	if (fresh == null) return false;
 	const t = baseLocal(n);
+	if (t.kind == NodeKind.ArrayLiteral && jsBoxedVariable(t) == null) return true;
+	if (fresh == null) return false;
 	return t.kind == NodeKind.Identifier && t.resolvedSym != null && fresh.has(t.resolvedSym!);
 }
 
@@ -1444,7 +1536,9 @@ function addressWrites(w: WriteEffects, s: WriteSummary, call: Node, params: Sym
 
 function nativeNamed(call: Node, suffixes: string[]): boolean {
 	const sym = call.resolvedSym;
-	return sym != null && sym.nativeName.startsWith("&ms") && suffixes.some((suffix: string): boolean => sym.nativeName.endsWith(suffix));
+	if (sym == null) return false;
+	const name = sym.nativeName.startsWith("&") ? sym.nativeName.slice(1) : sym.nativeName;
+	return name.startsWith("ms") && suffixes.some((suffix: string): boolean => name.endsWith(suffix));
 }
 
 // The runtime's array push grows the storage in place and leaves every element it held alive.
@@ -1652,7 +1746,11 @@ function constructionSummary(w: WriteEffects, cls: Symbol): WriteSummary {
 	return s;
 }
 
-const _summaryDigests = new HashMap<WriteSummary, string>();
+let _summaryDigests = new HashMap<WriteSummary, string>();
+
+export function resetSummaryDigests(): void {
+	_summaryDigests = new HashMap<WriteSummary, string>();
+}
 
 function summaryDigest(s: WriteSummary): string {
 	const memo = _summaryDigests.get(s);
@@ -1711,14 +1809,14 @@ function rebindsByAddress(w: WriteEffects, call: Node, parts: WriteSummary[], at
 	return parts.some((p: WriteSummary): boolean => p.unknown || p.paramCalls.length > 0 || (p.refParamWrites & (1 << at)) != 0);
 }
 
-function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null, bySummary: boolean = false): WriteSummary[] {
+function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null, bySummary: boolean = false, ownView: int32 = -1): WriteSummary[] {
 	const s = newSummary(SummaryKind.Routine, null, []);
 	const parts = [s];
 	if (call.kind == NodeKind.CallExpr && isLifecycleOp(w, call)) return parts;
 	if (call.kind == NodeKind.CallExpr && !(bySummary && writesArgumentsBySummary(w, call))) addressWrites(w, s, call, null, false);
 	const callees = call.kind == NodeKind.NewExpr ? constructionsOf(w, call) : calleesOf(w, call, s, null, null, null, defs);
 	for (const a of call.kind == NodeKind.NewExpr ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments) {
-		if (a != null && mayBeFunctionValue(a.nodeType) && !isLentCallback(w, a) && !routinesOf(w, a, null, null, defs, 0, callees)) markUnknown(s);
+		if (a != null && mayBeFunctionValue(a.nodeType) && !isCellCall(a) && !isLentCallback(w, a) && !routinesOf(w, a, null, null, defs, 0, callees)) markUnknown(s);
 	}
 	const args = call.kind == NodeKind.CallExpr ? (call.data as CallExprData).arguments : [];
 	for (const c of callees) {
@@ -1729,7 +1827,7 @@ function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null, byS
 		parts.push(settled(w, c));
 		for (let i = 0; i < args.length && i < 31; i += 1) {
 			if ((c.refParamWrites & (1 << i)) != 0 && args[i] != null) refParamWriteAt(w, s, args[i], null);
-			if ((c.refParamElementWrites & (1 << i)) != 0 && args[i] != null) elementWritesAt(w, s, args[i], null, refParamTarget(w, c, i));
+			if (i != ownView && (c.refParamElementWrites & (1 << i)) != 0 && args[i] != null) elementWritesAt(w, s, args[i], null, refParamTarget(w, c, i));
 		}
 		if (call.kind == NodeKind.CallExpr) vecResizedByAddress(w, s, call, settled(w, c), null);
 	}
@@ -2006,6 +2104,10 @@ function mayWriteAny(w: WriteEffects, writes: WriteSummary, slots: string[]): bo
 	return false;
 }
 
+export function resizeSlots(w: WriteEffects, array: Node, out: string[]): void {
+	for (const slot of addressSlots([heldSlot(w, ELEMENT_SLOT, array.nodeType)])) out.push(slot);
+}
+
 export function pathSlots(w: WriteEffects, n: Node, out: string[]): Symbol | null {
 	const t = skipConvDfa(n);
 	match (t.kind) {
@@ -2022,9 +2124,15 @@ export function pathSlots(w: WriteEffects, n: Node, out: string[]): Symbol | nul
 			return root;
 		},
 		NodeKind.ArrayAccess => {
+			const cell = jsCellPlace(t);
+			if (cell != null) return pathSlots(w, cell, out);
 			const root = pathSlots(w, (t.data as ArrayAccessData).array, out);
 			out.push(heldSlot(w, ELEMENT_SLOT, (t.data as ArrayAccessData).array.nodeType));
 			return root;
+		},
+		NodeKind.ArrayLiteral => {
+			const boxed = jsBoxedVariable(t);
+			return boxed != null ? pathSlots(w, boxed, out) : null;
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return pathSlots(w, (t.data as HiddenDerefData).expr, out); },
 		NodeKind.CallExpr => {
@@ -2169,11 +2277,25 @@ function pathOverArguments(read: Node, params: Symbol[] | null, call: Node): Nod
 
 export function spanLocalDefinition(defs: LocalDefs | null): (local: Node) => Node | null {
 	return (local: Node): Node | null => {
-		const sym = local.resolvedSym;
-		if (defs == null || sym == null) return null;
-		const k = defs.index.get(sym) ?? -1;
-		return k >= 0 && !defs.spoiled.has(sym) && defs.sources[k].length == 1 ? skipConvDfa(defs.sources[k][0]) : null;
+		const def = oneDefinitionOf(defs, local.resolvedSym);
+		return def == null ? null : spanLiteralWithHoistedDataPointerInlined(defs, def);
 	};
+}
+
+function oneDefinitionOf(defs: LocalDefs | null, sym: Symbol | null): Node | null {
+	if (defs == null || sym == null) return null;
+	const k = defs.index.get(sym) ?? -1;
+	return k >= 0 && !defs.spoiled.has(sym) && defs.sources[k].length == 1 ? skipConvDfa(defs.sources[k][0]) : null;
+}
+
+function spanLiteralWithHoistedDataPointerInlined(defs: LocalDefs | null, def: Node): Node {
+	if (def.kind != NodeKind.ObjectLiteral) return def;
+	const data = (def.data as ObjectLiteralData).keys.indexOf("data");
+	if (data < 0) return def;
+	const held = skipConvDfa((def.data as ObjectLiteralData).properties[data]);
+	const slot = held.kind == NodeKind.Identifier ? oneDefinitionOf(defs, held.resolvedSym) : null;
+	if (slot == null || slot.kind != NodeKind.CallExpr) return def;
+	return replaceInExpr(cloneNodeKeepSem(def), (n: Node): Node => n.kind == NodeKind.Identifier && n.resolvedSym === held.resolvedSym ? makeHiddenStdConv(cloneNodeKeepSem(slot), n.nodeType!, n.location) : n);
 }
 
 // A Borrow of a class is the reference itself (LANG.md Borrowed References; C passes the pointer, `borrowIsPointer`),
@@ -2190,6 +2312,26 @@ export function borrowsReferenceValue(t: Type | null): boolean {
 // because the callee holds the object that place holds.
 export function borrowedReferenceRead(arg: Node): Node {
 	return arg != null && arg.kind == NodeKind.HiddenAddr && borrowsReferenceValue(arg.nodeType) ? (arg.data as HiddenDerefData).expr : arg;
+}
+
+export function formalOfCall(call: Node, at: int32): Type | null {
+	const isNew = call.kind == NodeKind.NewExpr;
+	const sym = call.resolvedSym;
+	const fnType = sym != null && sym.symbolType != null && sym.symbolType.kind == TypeKind.Function ? sym.symbolType : null;
+	const args = isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
+	const params = fnType == null ? null : (isNew ? fnType.typeChildren.slice(1) : fnType.typeChildren);
+	return params == null || params.length != args.length ? null : params[at];
+}
+
+// An array or string handed to a Span parameter with no conversion written (the Raiser, and a JS tree before
+// spanLower) is a view of the whole of it: this is the argument as the Span the callee reads, or the argument itself.
+export function viewArgOf(call: Node, at: int32, arg: Node | null): Node | null {
+	if (arg == null || arg.nodeType == null) return arg;
+	const formal = formalOfCall(call, at);
+	if (formal == null) return arg;
+	if (skipModifier(formal)?.kind != TypeKind.Span || skipModifier(arg.nodeType)?.kind == TypeKind.Span) return arg;
+	const view = makeHiddenStdConv(arg, formal, arg.location);
+	return spanSources(view, null).length > 0 ? view : arg;
 }
 
 export function argsByAddress(call: Node): boolean[] {
@@ -2310,7 +2452,7 @@ function passedByAddress(w: WriteEffects, storage: Node, addressedRoots: Symbol[
 
 export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs | null): boolean[] {
 	const isNew = call.kind == NodeKind.NewExpr;
-	const args = (isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments).map(borrowedReferenceRead);
+	const args = (isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments).map(borrowedReferenceRead).map((a: Node, at: number): Node => viewArgOf(call, at as int32, a)!);
 	const flags: boolean[] = [];
 	const roots: (Symbol | null)[] = [];
 	const slots: string[][] = [];
@@ -2330,6 +2472,8 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		const held = source == null ? viewSources(w, a, defs) : [];
 		roots.push(a != null ? pathSlots(w, source ?? (held.length > 0 ? held[0] : a), s) : null);
 		for (let h = 1; h < held.length; h += 1) pathSlots(w, held[h], s);
+		const rootSym = roots[roots.length - 1];
+		if (rootSym != null && defs != null && defs.spoiled.has(rootSym) && isLocal(rootSym)) s.push(capturedSlot(rootSym));
 		slots.push(s);
 		const viewed: string[] = [];
 		fieldReads.push(viewed);
@@ -2348,21 +2492,23 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		}
 		const root = roots[roots.length - 1];
 		const addressedBeside = root != null && addressedRoots.includes(root);
-		if ((s.length > 0 || addressedBeside) && !byAddress[byAddress.length - 1]) valueFieldSlotsAt(w, holderType(a.nodeType), viewed, 0);
+		if ((s.length > 0 || addressedBeside) && !byAddress[byAddress.length - 1]) {
+			valueFieldSlotsAt(w, holderType(a.nodeType), viewed, 0);
+			if (a != null && isSizedArrayValue(a.nodeType)) viewed.push(ELEMENT_SLOT);
+		}
 		const borrowed = a != null && !byAddress[byAddress.length - 1] && (w.rcOf(a.nodeType).needsCleanup || viewed.length > 0);
 		flags.push(borrowed);
 		if (borrowed) any = true;
 	}
 	if (!any) return flags;
 	const callWrites = callWriteParts(w, call, defs);
-	let viewWrites: WriteSummary[] | null = null;
 	const lends = runsCallbacks(w, call);
 	for (let i = 0; i < args.length; i += 1) {
 		if (!flags[i] || cstringSource(args[i]) != null) continue;
 		let keep = false;
 		const held = viewSources(w, args[i], defs);
-		if (held.length > 0 && viewWrites == null) viewWrites = callWriteParts(w, call, defs, true);
-		const writes = held.length > 0 ? viewWrites! : callWrites;
+		const viewStores = held.length > 0 && isWritableSpanView(call, i as int32, args[i]);
+		const writes = held.length > 0 ? callWriteParts(w, call, defs, true, viewStores ? i as int32 : -1) : callWrites;
 		for (let j = 0; j < args.length && !keep; j += 1) {
 			if (j != i && byAddress[j] && roots[i] != null && roots[j] === roots[i] && pathsMayOverlap(held.length > 0 ? held[0] : args[i], args[j])
 				&& (held.length == 0 || rebindsByAddress(w, call, writes, j))) keep = true;
@@ -2374,10 +2520,51 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		for (let j = i + 1; j < args.length && !keep && slots[i].length > 0 && !immutable; j += 1) {
 			if (args[j] != null) keep = evaluationMayWrite(w, args[j], reads, defs);
 		}
-		if (!keep && lends) noteHeldAcrossCallbacks(w, reads);
+		if (!keep && lends) noteHeldAcrossCallbacks(w, fieldReads[i].length > 0 ? reads.concat(fieldReads[i]) : reads);
 		flags[i] = keep || (holdsUnownedRead(args[i]) && unownedReadMayDie(w, call, args.slice(i + 1), args[i].nodeType, defs));
 	}
 	return flags;
+}
+
+export enum WritableViewUse {
+	NotWritable,
+	WrittenInPlace,
+	WrittenIntoCopy,
+}
+
+function isWritableSpanView(call: Node, at: int32, view: Node | null): boolean {
+	const t = view != null && view.nodeType != null ? skipModifier(view.nodeType) : null;
+	const formal = formalOfCall(call, at);
+	return t != null && t.kind == TypeKind.Span && !isReadonlyView(t) && !(formal != null && isReadonlyView(skipModifier(formal)));
+}
+
+// A writable view argument the caller keeps the source of: its formal says the callee may store through it (a view
+// it only reads is declared Readonly), and the store reaches the array unless the kept source is a copy of its
+// buffer: always for a value array, for a shared array only when the call may resize it.
+export function writableViewUse(w: WriteEffects, call: Node, at: int32, arg: Node | null, defs: LocalDefs | null): WritableViewUse {
+	const view = viewArgOf(call, at, arg);
+	if (!isWritableSpanView(call, at, view)) return WritableViewUse.NotWritable;
+	const held = viewSources(w, view, defs);
+	if (held.length == 0) return WritableViewUse.NotWritable;
+	const parts = callWriteParts(w, call, defs, true);
+	const intoCopy = held.some((storage: Node): boolean => isArrayStorage(storage.nodeType) && ((isValueArray(storage.nodeType) && !derefsSharedArray(storage)) || partsMayWrite(w, parts, [appendSlot(w, storage)])));
+	return intoCopy ? WritableViewUse.WrittenIntoCopy : WritableViewUse.WrittenInPlace;
+}
+
+function reloadHidesCallee(w: WriteEffects, call: Node, defs: LocalDefs | null): boolean {
+	return w.tables.reloadableUnits.length > 0 && callWriteParts(w, call, defs, true).some((p: WriteSummary): boolean => p.unknown);
+}
+
+// NIM-REF CK-140, applied to the unnamed view: a kept source would take the callee's stores in place of the array.
+export function refuseKeptWritableViews(w: WriteEffects, call: Node, keep: boolean[], defs: LocalDefs | null): void {
+	if (w.checker == null) return;
+	const args = call.kind == NodeKind.NewExpr ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
+	const callee = call.resolvedSym != null ? `'${call.resolvedSym.name}'` : "the callee";
+	for (let i = 0; i < args.length && i < keep.length; i += 1) {
+		if (!keep[i] || writableViewUse(w, call, i as int32, args[i], defs) != WritableViewUse.WrittenIntoCopy || reloadHidesCallee(w, call, defs)) continue;
+		const held = viewSources(w, viewArgOf(call, i as int32, args[i]), defs);
+		addOnce(w.checker, `cannot pass '${pathText(held[0])}' as a writable Span to ${callee}: ${callee} may resize or replace the array it views another way, which would lose the writes made through it — take the array by 'ref', or declare the parameter Readonly<Span> if ${callee} only reads it`, args[i]);
+	}
 }
 
 const UNOWNED_EDGE_STORES = ["msUnownedAssign", "msUnownedAssignRo", "msUnownedTake", "msUnownedTakeRo"];

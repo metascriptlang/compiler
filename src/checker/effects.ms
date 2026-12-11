@@ -293,6 +293,29 @@ export function runDeferredEffectChecks(ctx: CheckerContext, program: Node): voi
 	forgetModuleWalks();
 }
 
+export function deferredEffectMark(): int32 {
+	return deferred.length as int32;
+}
+
+export function settleDeferredChecksSince(ctx: CheckerContext, mark: int32): void {
+	if (mark > deferred.length) throw new Error(`internal: deferred effect mark ${mark} is past the ${deferred.length} checks queued`);
+	const own = deferred.slice(mark);
+	deferred = deferred.slice(0, mark);
+	const hooks = hookRegistry;
+	const graph = moduleGraph;
+	const unchecked = uncheckedBodiesReported;
+	hookRegistry = ctx.extensionRegistry;
+	moduleGraph = ctx.moduleGraph;
+	uncheckedBodiesReported = hasErrors(ctx);
+	try {
+		for (const d of own) d.check(ctx);
+	} finally {
+		hookRegistry = hooks;
+		moduleGraph = graph;
+		uncheckedBodiesReported = unchecked;
+	}
+}
+
 function forgetModuleWalks(): void {
 	sideTable = emptyTable();
 	spawnTable = emptyTable();

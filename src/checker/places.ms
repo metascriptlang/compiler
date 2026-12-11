@@ -519,6 +519,10 @@ function opaque(t: Type): boolean {
 
 let reachMemo = new HashMap<Type, Type[]>();
 
+export function resetReachMemo(): void {
+	reachMemo = new HashMap<Type, Type[]>();
+}
+
 function reachableFrom(t: Type): Type[] {
 	const known = reachMemo.get(t);
 	if (known != null) return known;
@@ -631,6 +635,7 @@ function overlapIn(a: Place, b: Place, lockBias: boolean, reach: boolean): Overl
 export interface BufferSlot {
 	elem: Type | null;
 	shared: boolean;
+	view: boolean;
 }
 
 function arrayHeld(t: Type | null): Type | null {
@@ -657,7 +662,7 @@ export function bufferOf(p: Place): BufferSlot | null {
 		const holder = arrayHeld(sideType(p, k - 1));
 		if (holder != null && (holder.kind == TypeKind.SizedArray || holder.kind == TypeKind.Tuple)) continue;
 		if (!growable(holder)) return null;
-		return { elem: holder!.typeReturn, shared: reachedByOthers(p, k) };
+		return { elem: holder!.typeReturn, shared: reachedByOthers(p, k), view: holder!.kind == TypeKind.Span };
 	}
 	return null;
 }

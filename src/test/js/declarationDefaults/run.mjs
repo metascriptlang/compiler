@@ -76,13 +76,13 @@ test('direct MS and JMS source families reuse checked default projection', async
     `--js-entry=${join(src, 'model.jms')}`, `--declaration-source-root=${src}`, `--output=${root}`]);
   const tree = JSON.parse(readFileSync(join(root, '_manifest.json')));
   for (const name of ['api.ms', 'model.jms']) {
-    const file = tree.sourceDeclarations.find(file => file.source === realpathSync(join(src, name)));
+    const file = tree.sourceDeclarations.find(file => resolve(file.source) === realpathSync(join(src, name)));
     assert.ok(file);
     assert.match(readFileSync(join(root, file.out), 'utf8'), /T.* = string/);
   }
   typecheck(root, './api.ms', './model.jms', true);
   writeFileSync(join(root, 'package.json'), '{"type":"module"}');
-  const file = tree.modules.find(file => file.source === realpathSync(join(src, 'api.ms')));
+  const file = tree.modules.find(file => resolve(file.source) === realpathSync(join(src, 'api.ms')));
   const api = await import(pathToFileURL(join(root, file.out)));
   assert.equal(api.increment(8), 9);
   assert.deepEqual(Object.keys(api), ['increment']);

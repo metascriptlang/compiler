@@ -419,6 +419,12 @@ function assignedYield(stmt: Node): Node | null {
 	return isDirectYield((e.data as BinaryExprData).right) ? e : null;
 }
 
+const assignedYieldTemps: HashSet<Symbol> = new HashSet<Symbol>();
+
+export function isAssignedYieldTemp(sym: Symbol): boolean {
+	return assignedYieldTemps.has(sym);
+}
+
 function spillAssignedYieldsIn(stmts: Node[], ctx: TransformContext): Node[] {
 	const out: Node[] = [];
 	for (const stmt of stmts) {
@@ -432,6 +438,7 @@ function spillAssignedYieldsIn(stmts: Node[], ctx: TransformContext): Node[] {
 		const t = ad.left.nodeType != null ? ad.left.nodeType : ad.right.nodeType;
 		const tmp = newLoweredSym(ctx, SymbolKind.Variable, `$yv${ctx.tempCounter}`, t, false);
 		ctx.tempCounter += 1;
+		assignedYieldTemps.add(tmp);
 		const decl = makeVarDecl(tmp.name, ad.right, DeclKind.Const, stmt.location);
 		decl.resolvedSym = tmp;
 		decl.nodeType = t;

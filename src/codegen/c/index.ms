@@ -248,17 +248,17 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 	const hdrs = sec(g, CSection.ProcHeaders);
 	const procs = sec(g, CSection.Procs);
 
-	// Contract targets (solana, bare): single entry point, init called once in sequence.
-	// Skip mutable static guard variables — no re-entry possible.
+	// An image initialises and destroys once; a second call is a bug in its caller, stopped by name
+	// (NIM-REF RT-57). Solana and bare have one entry, their own `main`, and keep no guard.
 	const ost = g.checkerCtx != null ? g.checkerCtx.targetOs : "";
 	const skipGuard = ost == "solana" || ost == "bare";
 
-	// DatInit000: data/type initialization (non-static for cross-module visibility)
-	addLine(hdrs, `MS_LIB_EXPORT void ${datInitName}(void);`);
-	addLine(procs, `MS_LIB_EXPORT void ${datInitName}(void) {`);
+	// DatInit000: data/type initialization (non-static for cross-module visibility, hidden in a shared library)
+	addLine(hdrs, `void ${datInitName}(void);`);
+	addLine(procs, `void ${datInitName}(void) {`);
 	if (!skipGuard) {
 		addLine(procs, `  static MS_BOOL ${datInitName}_guard_ = 0;`);
-		addLine(procs, `  if (${datInitName}_guard_) return;`);
+		addLine(procs, `  if (${datInitName}_guard_) msRaiseUnreachable("${modName} initialised a second time: an image initialises once, through one MsMain");`);
 		addLine(procs, `  ${datInitName}_guard_ = 1;`);
 	}
 	if (datContent.length > 0) {
@@ -267,12 +267,12 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 	addLine(procs, "}");
 	addNewline(procs);
 
-	// Init000: user top-level code (non-static for cross-module visibility)
-	addLine(hdrs, `MS_LIB_EXPORT void ${initName}(void);`);
-	addLine(procs, `MS_LIB_EXPORT void ${initName}(void) {`);
+	// Init000: user top-level code (non-static for cross-module visibility, hidden in a shared library)
+	addLine(hdrs, `void ${initName}(void);`);
+	addLine(procs, `void ${initName}(void) {`);
 	if (!skipGuard) {
 		addLine(procs, `  static MS_BOOL ${initName}_guard_ = 0;`);
-		addLine(procs, `  if (${initName}_guard_) return;`);
+		addLine(procs, `  if (${initName}_guard_) msRaiseUnreachable("${modName} initialised a second time: an image initialises once, through one MsMain");`);
 		addLine(procs, `  ${initName}_guard_ = 1;`);
 	}
 	if (initContent.length > 0) {
@@ -292,7 +292,7 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 	addLine(procs, `void ${deinitName}(void) {`);
 	if (!skipGuard) {
 		addLine(procs, `  static MS_BOOL ${deinitName}_guard_ = 0;`);
-		addLine(procs, `  if (${deinitName}_guard_) return;`);
+		addLine(procs, `  if (${deinitName}_guard_) msRaiseUnreachable("${modName} destroyed its globals a second time: MsDestroyGlobals ran twice");`);
 		addLine(procs, `  ${deinitName}_guard_ = 1;`);
 	}
 	add(procs, deinitContent);
@@ -309,6 +309,8 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 // Generates the global init dispatcher: forward decls, MsPreMainInner, MsMainInner,
 // MsMain, global vars, and POSIX main.
 
+const CLAIM_LOOP_THREAD = "  msClaimLoopThread();";
+
 // Targets linked with dispatchFull.c, the only dispatcher that has a loop thread.
 function claimsLoopThread(targetOs: string): boolean {
 	return targetOs != "solana" && targetOs != "bare" && targetOs != "wasm" && targetOs != "emcc";
@@ -316,7 +318,8 @@ function claimsLoopThread(targetOs: string): boolean {
 
 // A shared library runs its own init when the loader maps it (`MS_LIB_SELF_INIT`, set for `--app=lib`).
 // The load-time function holds a static copy of MsMain's body, because a call through the exported
-// `MsMain` binds to an executable's own `MsMain`.
+// `MsMain` binds to an executable's own `MsMain`. It claims no loop thread: the loader's thread is
+// not the host's, and the loop goes to MsMain's thread or the first thread that opens one.
 function emitLibrarySelfInit(b: Builder, targetOs: string, mainBody: string[]): void {
 	addLine(b, "#ifdef MS_LIB_SELF_INIT");
 	if (targetOs == "windows") {
@@ -332,6 +335,11 @@ function emitLibrarySelfInit(b: Builder, targetOs: string, mainBody: string[]): 
 	addLine(b, "}");
 	addLine(b, "#endif");
 	addNewline(b);
+}
+
+// Targets with no program loader, and mobile hosts that own the entry, never self-initialise.
+function loadsLibraryItself(targetOs: string): boolean {
+	return targetOs != "solana" && targetOs != "bare" && targetOs != "wasm" && targetOs != "emcc" && targetOs != "ios" && targetOs != "android";
 }
 
 export function genProjectDispatcher(
@@ -364,7 +372,7 @@ export function genProjectDispatcher(
 		addLine(b, "#include \"runtime/core/system.h\"");
 	}
 	if (targetOs == "solana") addLine(b, "#include \"runtime/solana/solana.h\"");
-	const loadsItself = noMain && claimsLoopThread(targetOs);
+	const loadsItself = noMain && loadsLibraryItself(targetOs);
 	if (noMain) {
 		addLine(b, "#ifdef MS_MAIN_PREFIX");
 		addLine(b, "#define MS_MAIN_NAME_(p, n) p##n");
@@ -424,7 +432,7 @@ export function genProjectDispatcher(
 
 	// MsMain — exposed for targets where user provides own entry point
 	const mainBody: string[] = [];
-	if (claimsLoopThread(targetOs) && !manualMemory) mainBody.push("  msClaimLoopThread();");
+	if (claimsLoopThread(targetOs) && !manualMemory) mainBody.push(CLAIM_LOOP_THREAD);
 	for (const line of ["  MsPreMainInner();", "  MsMainInner();", "  msTestErrorFlag();", "#ifdef MS_DRC_LEDGER", "  msOrcCollect();", "#endif"]) mainBody.push(line);
 	if (targetOs == "solana") addLine(b, "#ifdef MS_SOL_MAIN_NOINLINE\n__attribute__((noinline))\n#endif");
 	addLine(b, "MS_LIB_EXPORT void MsMain(void) {");
@@ -432,7 +440,7 @@ export function genProjectDispatcher(
 	addLine(b, "}");
 	addNewline(b);
 
-	if (loadsItself) emitLibrarySelfInit(b, targetOs, mainBody);
+	if (loadsItself) emitLibrarySelfInit(b, targetOs, mainBody.filter((line: string): boolean => line != CLAIM_LOOP_THREAD));
 
 	addLine(b, "MS_LIB_EXPORT void MsDestroyGlobals(void) {");
 	b.indent += 1;
@@ -576,23 +584,27 @@ export function genHcrCoreDispatcher(modulePaths: string[], outputs: CModuleOutp
 	return extract(b);
 }
 
-export function genHcrImageDispatcher(output: CModuleOutput, isEntry: boolean, deferred: boolean): string {
+export function genHcrImageDispatcher(output: CModuleOutput, isEntry: boolean, plan: DynamicModulePlan): string {
 	const b = createBuilder();
 	const modName = mangleModuleName(buildModuleNameRoots(), output.modulePath);
+	const deferred = plan.lazy.has(output.modulePath) && plan.records.includes(output.modulePath);
+	const evaluated = !plan.lazy.has(output.modulePath) || deferred;
+	const runsInit = evaluated && (output.hasInit || isEntry);
+	const runsDeinit = evaluated && output.hasDeinit;
 	addLine(b, "#include \"runtime/hcr.h\"");
 	addNewline(b);
 	if (output.hasDatInit) addLine(b, `void ${modName}__DatInit000(void);`);
-	if (output.hasInit || isEntry) addLine(b, `void ${modName}__Init000(void);`);
-	if (output.hasDeinit) addLine(b, `void ${modName}__Deinit000(void);`);
+	if (runsInit) addLine(b, `void ${modName}__Init000(void);`);
+	if (runsDeinit) addLine(b, `void ${modName}__Deinit000(void);`);
 	addNewline(b);
 	addLine(b, "MS_HCR_EXPORT void DatInit000(void) {");
 	addLine(b, "  msHcrCoreInit();");
 	if (output.hasDatInit) addLine(b, `  ${modName}__DatInit000();`);
 	addLine(b, "}");
 	addLine(b, "MS_HCR_EXPORT void Init000(void) {");
-	if (output.hasInit || isEntry) addLine(b, `  ${modName}__Init000();`);
+	if (runsInit) addLine(b, `  ${modName}__Init000();`);
 	addLine(b, "}");
-	if (output.hasDeinit) {
+	if (runsDeinit) {
 		addLine(b, "MS_HCR_EXPORT void Deinit000(void) {");
 		addLine(b, `  ${modName}__Deinit000();`);
 		addLine(b, "}");
@@ -730,19 +742,22 @@ test "a library output holds a load-time init that calls the static init, only o
 	const at = ctor.indexOf("__attribute__((constructor)) static void MsMainInit(void) {");
 	assert at > ctor.indexOf("#ifdef MS_LIB_SELF_INIT"), ctor;
 	assert ctor.indexOf("  MsMainInner();", at) > at && ctor.indexOf("DllMain") < 0, ctor;
+	assert ctor.indexOf("msClaimLoopThread") > 0 && ctor.indexOf("msClaimLoopThread", at) < 0, ctor;
 	const dll = genProjectDispatcher([entry.modulePath], entry.modulePath, "windows", true, [entry]);
 	assert dll.indexOf("DWORD fwdreason") > 0 && dll.indexOf("fwdreason == DLL_PROCESS_ATTACH") > 0 && dll.indexOf("constructor") < 0, dll;
-	for (const os of ["wasm", "emcc", "bare", "solana"]) {
+	for (const os of ["wasm", "emcc", "bare", "solana", "ios", "android"]) {
 		const out = genProjectDispatcher([entry.modulePath], entry.modulePath, os, true, [entry]);
 		assert out.indexOf("MS_LIB_SELF_INIT") < 0, os;
-	}
-	for (const os of ["ios", "android"]) {
-		const out = genProjectDispatcher([entry.modulePath], entry.modulePath, os, true, [entry]);
-		assert out.indexOf("__attribute__((constructor)) static void MsMainInit(void) {") > out.indexOf("#ifdef MS_LIB_SELF_INIT"), os;
 	}
 	const exe = genProjectDispatcher([entry.modulePath], entry.modulePath, "linux", false, [entry]);
 	assert exe.indexOf("MS_LIB_SELF_INIT") < 0 && exe.indexOf("MS_MAIN_PREFIX") < 0 && exe.indexOf("weak") < 0, exe;
 	assert ctor.indexOf("#define MsMain MS_MAIN_NAME(MS_MAIN_PREFIX, MsMain)") > 0 && ctor.indexOf("__attribute__((weak)) int msProgramResult;") > 0, ctor;
+}
+
+test "a module's second init or destroy stops the program by name instead of returning" {
+	const out = cOutput("let n = 1;\nconsole.log(n);");
+	assert out.indexOf("_guard_) return;") < 0, out;
+	assert out.indexOf("Init000_guard_) msRaiseUnreachable(\"") > 0 && out.indexOf("initialised a second time") > 0, out;
 }
 
 test "headers include stdint" {

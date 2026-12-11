@@ -9,7 +9,7 @@ import { parseAsBuildOf } from "../../parser/context";
 import { checkProgram, checkProgramOnPrelude, preludeBuilding, standalonePreludeCtx, checkProgramWithRegistry, checkProgramWithRegistryCancellable, buildPreludeContext, loadPreludeStdModule, registerSeedSymbols, clearSeedSymbols } from "../../checker/checkPass";
 import { DispatchRegistry, createDispatchRegistry, ExportRegistry, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
 import { sameType } from "../../checker/compat";
-import { withDuVariantsApart, typeDisplayName, createUnifyBindings, unifyType } from "../../checker/types";
+import { withDuVariantsApart, typeDisplayName, createUnifyBindings, unifyType, heldForProcess } from "../../checker/types";
 import { lookupSymbol, isMetaBuiltin } from "../../checker/symbol";
 import { layoutOf, slotKindsOf } from "./valueCopy";
 import { metaNodeModulePath, isMetaNodeSym } from "../../compiler/meta/nodeSym";
@@ -19,7 +19,7 @@ import { resolveRuntimeDir } from "../../utils/path";
 import { join } from "std/fs/path";
 import { exists } from "std/fs";
 import { platform } from "std/process";
-import { writeStderr } from "std/io";
+import { writeToolchainLine } from "../../compiler/diagnosticSink";
 import { createTransformContextWithChecker } from "../../transform/context";
 
 import { RaiserValueKind, RaiserValue, RaiserObjectHeap, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectGetField, heapObjectGetString, heapStringText, heapStringLive, heapBoxLive, stringHandleRc, heapSeqHandles, heapObjectCellHandles, heapArrayIsView, heapArrayClass, raiserToFloat, raiserToBool, heapArrayLen, heapArrayGet, raiserConstString, raiserInt, raiserFloat, raiserNil, handleIndex, handleValue, RaiserClassType, seqCellOf } from "../../raiser/value";
@@ -41,7 +41,7 @@ import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
 import { lookupModuleCtx, moduleCtxInCheck, preludeModuleCtx, preludeBodyCtx, registerEngineBodyCtxFn, instanceArgsOf, instanceParamsOf, instantiateGenericFunction, instantiateClassConstructor, instanceCtorBody } from "../../checker/instantiate";
 import { boundModuleCtx } from "../../checker/checkerCallbacks";
 import { synthToken } from "../../compiler/meta/bridge";
-import { generateRaiser, appendProgramToImage, lowerForRaiser, underLiftedOps, unwrapToFuncDecl } from "./rgen";
+import { generateRaiser, generateRaiserProject, RaiserModuleInput, appendProgramToImage, lowerForRaiser, underLiftedOps, unwrapToFuncDecl } from "./rgen";
 import { LiftedOpsState, freshLiftedOps } from "../../transform/lowering/destructorLifting";
 import { hasHostCallback, unservedCallReason } from "./expressions";
 import { getComptimeOuterCtx, keepingComptimeOuter, setOuterProgramForComptime, clearOuterCheckContext, registerMacroEngineCompiler, EngineMacroResult, callComptimeHelperPreparer, callHelperBindSymBaker, registerMacroEvaluator, registerMacroCompiler, registerEngineStdSymbol, enterEngineCompile, leaveEngineCompile, engineCompiling } from "../../compiler/meta/callbacks";
@@ -80,13 +80,14 @@ function raiserPreludeCtx(): CheckerContext {
 		const root = resolveRuntimeDir();
 		const stdPath = root != "" ? join(root, "std") : "";
 		_raiserPreludeBuilding = true;
-		_raiserPreludeCtx = keepingComptimeOuter((): CheckerContext => underLiftedOps(_engine != null ? _engine.lifted : freshLiftedOps(), (): CheckerContext => withDuVariantsApart((): CheckerContext => buildPreludeContext(stdPath, ".rms"))));
+		_raiserPreludeCtx = heldForProcess((): CheckerContext => keepingComptimeOuter((): CheckerContext => underLiftedOps(_engine != null ? _engine.lifted : freshLiftedOps(), (): CheckerContext => withDuVariantsApart((): CheckerContext => buildPreludeContext(stdPath, ".rms")))));
 		_raiserPreludeBuilding = false;
 	}
 	return _raiserPreludeCtx;
 }
 
 let _lastEngineCheckErrors: CheckerError[] = [];
+let _lastEngineGuardFail: RaiserModuleInput | null = null;
 
 
 // On-demand helper compiles (ensureCompiledIntoEngine) run their own check pass
@@ -119,6 +120,7 @@ function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegis
 		keepEngineInstances(checkerCtx);
 		const transformed = lowerForRaiser(program, checkerCtx, lifted);
 		keepEngineNodes(checkerCtx, transformed);
+		_lastEngineGuardFail = guardFailModule(checkerCtx, lifted);
 		return transformed;
 	});
 }
@@ -189,7 +191,8 @@ export function evalASTFull(program: Node): RaiserContext {
 		ctx.lastError = e.message;
 		return ctx;
 	}
-	load(ctx, underLiftedOps(lifted, (): RaiserModule => generateRaiser(transformed, dispatchRegistry)));
+	const guardFail = _lastEngineGuardFail!;
+	load(ctx, underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([guardFail, { modulePath: "main", program: transformed }], dispatchRegistry)));
 	execute(ctx);
 	return ctx;
 }
@@ -241,7 +244,7 @@ function freshEngine(dispatchRegistry: DispatchRegistry): ComptimeEngine {
 	const image = createRaiserModule("comptime-engine", functions, 0);
 	const funcMap = createFuncMap(dispatchRegistry);
 	const vm = createVM(image, true);
-	vm.printSink = (text: string): void => { writeStderr(text + "\n"); };
+	vm.printSink = (text: string): void => { writeToolchainLine(text); };
 	const bodyCtxs = new HashMap<CheckerContext, CheckerContext>();
 	const instanceCtxs = new HashMap<Symbol, CheckerContext>();
 	return { image, funcMap, vm, bodyCtxs, sources: new HashMap<string, Node>(), metaSeeds: null, instanceCtxs, lifted: freshLiftedOps(), owners: new HashMap<int32, EngineOwner>(), kept: [] };
@@ -607,7 +610,8 @@ function jsTierScope(jsPath: string): Symbol[] | null {
 	const specifier = stdModuleName(jsPath);
 	if (specifier == "" || !(exists(stem + ".rms") || exists(stem + ".ms"))) return null;
 	const root = resolveRuntimeDir();
-	keepingComptimeOuter((): void => loadPreludeStdModule(raiserPreludeCtx(), specifier, root != "" ? join(root, "std") : "", ".rms"));
+	const prelude = raiserPreludeCtx();
+	heldForProcess((): void => keepingComptimeOuter((): void => loadPreludeStdModule(prelude, specifier, root != "" ? join(root, "std") : "", ".rms")));
 	_vmPreludeSyms = null;
 	_vmStdHelpers = null;
 	return scopes.get(stem + ".rms") ?? scopes.get(stem + ".ms") ?? null;
@@ -1173,7 +1177,16 @@ function compileLowered(code: string): RaiserModule {
 	const program = parseResult.value;
 	const checkerCtx = checkProgram(program);
 	const lifted = freshLiftedOps();
-	return underLiftedOps(lifted, (): RaiserModule => generateRaiser(lowerForRaiser(program, checkerCtx, lifted), checkerCtx.dispatchRegistry));
+	return underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([guardFailModule(checkerCtx, lifted), { modulePath: "main", program: lowerForRaiser(program, checkerCtx, lifted) }], checkerCtx.dispatchRegistry));
+}
+
+// A guarded module binding read calls the prelude's msModuleBindingUninitialized; a program compiled on its own links that
+// routine beside it, as a project links the module that declares it.
+function guardFailModule(checkerCtx: CheckerContext, lifted: LiftedOpsState): RaiserModuleInput {
+	const guardFail = checkerCtx.compilerFuncs.get("msModuleBindingUninitialized");
+	if (guardFail == null || guardFail.declNode == null) throw new Error("internal: the checked prelude declares no msModuleBindingUninitialized to link beside a guarded module binding read");
+	const failProgram = createNode(NodeKind.Program, { programStmts: [cloneNodeKeepSem(guardFail.declNode!)] }, synthToken(guardFail.declNode!.location));
+	return { modulePath: guardFail.modulePath, program: lowerForRaiser(failProgram, checkerCtx, lifted) };
 }
 
 // Full pipeline — returns the VM so heap state is inspectable.
@@ -3048,6 +3061,75 @@ test "engine: a for loop tests its bound with one compare-and-skip and keeps no 
 	assert !disasmFunc(st).includes("; true"), disasmFunc(st);
 }
 
+function boolShape(body: string, name: string, params: string, args: string): RaiserFunction {
+	return gapFunc(`function ${name}(${params}): ${body} console.log(\`\${${name}(${args})}\`);`, name);
+}
+
+test "engine: && and || of booleans read as a value branch into one register with no copy per operand" {
+	const and2 = boolShape("boolean { return a && b; }", "f", "a: boolean, b: boolean", "true, false");
+	assert countNamed(and2, "MoveW") == 0 && countNamed(and2, "LoadConstW") == 2, disasmFunc(and2);
+	const range = boolShape("boolean { return x >= 48 && x <= 57; }", "f", "x: int32", "5");
+	assert countNamed(range, "MoveW") == 0 && countNamed(range, "LoadConstW") == 2 && range.code.length == 6, disasmFunc(range);
+	const word = boolShape("boolean { return (x >= 48 && x <= 57) || (x >= 65 && x <= 90) || x == 95; }", "f", "x: int32", "5");
+	assert countNamed(word, "MoveW") == 0 && countNamed(word, "LoadConstW") == 2 && word.code.length == 9, disasmFunc(word);
+	const held = boolShape("int32 { const ok = x > 3 || x < -3; if (ok) { return 1; } return 0; }", "f", "x: int32", "5");
+	assert countNamed(held, "MoveW") == 0 && held.code.length == 9, disasmFunc(held);
+	const call = boolShape("boolean { return x > 3 && x < 9 || x == 0; }", "f", "x: int32", "5");
+	assert countNamed(call, "MoveW") == 0 && countNamed(call, "LoadConstW") == 2, disasmFunc(call);
+}
+
+test "engine: a negated comparison or logical read as a value inverts its branch and builds no truth value to negate" {
+	const notOr = boolShape("boolean { return !(x < 3 || x > 9); }", "f", "x: int32", "5");
+	assert countNamed(notOr, "BTruthy") == 0 && countNamed(notOr, "MoveW") == 0 && countNamed(notOr, "LoadConstW") == 2, disasmFunc(notOr);
+	const notCmp = boolShape("boolean { return !(x > 3); }", "f", "x: int32", "5");
+	assert countNamed(notCmp, "BTruthy") == 0 && countNamed(notCmp, "LoadConstW") == 2, disasmFunc(notCmp);
+}
+
+const BOOL_LOGICAL_SOURCE = [
+	"let trace = \"\";",
+	"function t(tag: string, v: boolean): boolean { trace += tag; return v; }",
+	"function n(tag: string, v: int32): int32 { trace += tag; return v; }",
+	"function andOr(a: boolean, b: boolean, c: boolean): boolean { return t(\"a\", a) && t(\"b\", b) || t(\"c\", c); }",
+	"function orAnd(a: boolean, b: boolean, c: boolean): boolean { return t(\"a\", a) || t(\"b\", b) && t(\"c\", c); }",
+	"function range(x: int32): boolean { return n(\"x\", x) >= 48 && n(\"y\", x) <= 57; }",
+	"function notOr(x: int32): boolean { return !(n(\"p\", x) < 3 || n(\"q\", x) > 9); }",
+	"function notAnd(x: int32): boolean { return !(n(\"p\", x) > 3 && n(\"q\", x) < 9); }",
+	"function notCmp(x: int32): boolean { return !(n(\"p\", x) > 3); }",
+	"function held(x: int32): int32 { const ok = n(\"p\", x) > 3 || n(\"q\", x) < -3; if (ok) { return 1; } return 0; }",
+	"function self(): boolean { let ok = true; ok = ok && t(\"s\", false) || ok; return ok; }",
+	"function selfNot(): boolean { let ok = false; ok = !(ok || t(\"s\", false)); return ok; }",
+	"function tern(x: int32): boolean { return n(\"c\", x) > 3 ? t(\"m\", x < 9) : t(\"l\", x > -9); }",
+	"function nest(x: int32): int32 { return x < 0 ? (x < -5 ? -2 : -1) : (x > 5 ? 2 : 1); }",
+	"let counter = 0;",
+	"function bump(by: int32): int32 { counter += by; return counter; }",
+	"function sideEffect(a: boolean): boolean { counter = 0; const r = a && bump(1) > 0 || bump(10) > 5; return r && counter > 0; }",
+	"function mixedInt(a: int32, b: int32): int32 { return a && b; }",
+	"function mixedOr(a: int32, b: int32): int32 { return a || b; }",
+	"function run(): string {",
+	"\tlet out = \"\";",
+	"\tfor (const a of [false, true]) for (const b of [false, true]) for (const c of [false, true]) {",
+	"\t\ttrace = \"\"; const r1 = andOr(a, b, c); const s1 = trace;",
+	"\t\ttrace = \"\"; const r2 = orAnd(a, b, c); const s2 = trace;",
+	"\t\tout += `${r1}${s1} ${r2}${s2};`;",
+	"\t}",
+	"\tfor (const x of [-1, 3, 5, 9, 10, 47, 48, 50, 57, 58]) {",
+	"\t\ttrace = \"\";",
+	"\t\tconst r = `${range(x)},${notOr(x)},${notAnd(x)},${notCmp(x)},${held(x)},${tern(x)}`;",
+	"\t\tout += ` ${x}:${r}:${trace}`;",
+	"\t}",
+	"\ttrace = \"\";",
+	"\tout += ` ${self()} ${selfNot()} ${trace} ${nest(-9)}${nest(-2)}${nest(2)}${nest(9)} ${sideEffect(true)}${sideEffect(false)} ${mixedInt(0, 5)}${mixedInt(2, 5)}${mixedOr(0, 5)}${mixedOr(2, 5)}`;",
+	"\treturn out;",
+	"}",
+	"console.log(run());",
+].join("\n");
+
+test "engine: a boolean && || ! read as a value keeps its short-circuit order and its side effects as C and JS run them" {
+	const vm = evalVM(BOOL_LOGICAL_SOURCE);
+	assert vm.error == "", vm.error;
+	assert vm.output == "falseac falseab;trueac falseab;falseac falseabc;trueac trueabc;falseabc truea;trueabc truea;trueab truea;trueab truea; -1:false,false,true,true,0,true:xppppqcl 3:false,true,true,true,0,true:xpqpppqcl 5:false,true,false,false,1,true:xpqpqppcm 9:false,true,true,false,1,false:xpqpqppcm 10:false,false,true,false,1,false:xpqpqppcm 47:false,false,true,false,1,false:xpqpqppcm 48:true,false,true,false,1,false:xypqpqppcm 50:true,false,true,false,1,false:xypqpqppcm 57:true,false,true,false,1,false:xypqpqppcm 58:false,false,true,false,1,false:xypqpqppcm true true ss -2-112 truetrue 0552" + "\n", vm.output;
+}
+
 test "engine: a counted for loop steps, counts and tests its bound in one instruction at the bottom" {
 	const big = compiledFunc("function f(): int64 { let s: int64 = 0; for (let i: int64 = 0; i < 50000000; i = i + 1) { s = s + i; } return s; } console.log(`${f()}`);", "f");
 	assert big.code.length == 7 && opName(big.code[2].op) == "LoadConstW" && opName(big.code[3].op) == "BrGeI64" && opName(big.code[5].op) == "ForLtI64", disasmFunc(big);
@@ -3125,6 +3207,39 @@ test "engine: an int32 counter below an int32 bound steps without a range check,
 	assert grown.error.indexOf("the length of the array changed while iterating over it") >= 0 && grown.output == "", grown.error;
 	const grownByIndex = evalVM("function f(a: int32[]): int64 { let s: int64 = 0; for (let i: int32 = 0; i < a.length; i++) { s += a[i]; if (i < 3) a.push(10); } return s; } console.log(`${f([1])}`);");
 	assert grownByIndex.error == "" && grownByIndex.output == "31\n", `${grownByIndex.error} ${grownByIndex.output}`;
+}
+
+test "engine: x += literal and x -= literal step with an immediate as i++ does, and keep the range check where no counter proof holds" {
+	const same = [
+		"function f(a: int32[]): int64 { let s: int64 = 0; for (let i: int32 = 0; i < a.length; i += 1) { s = a[i]; } return s; } console.log(`${f([1, 2])}`);",
+		"function f(a: int32[]): int64 { let s: int64 = 0; for (let i = 0; i < a.length; i += 1) { s = a[i]; } return s; } console.log(`${f([1, 2])}`);",
+		"function f(n: int32): int64 { let s: int64 = 0; let i: int32 = 0; while (i < n) { s = i; i += 1; } return s; } console.log(`${f(5)}`);",
+	];
+	for (const program of same) {
+		const f = compiledFunc(program, "f");
+		assert countNamed(f, "NarrowS") == 0 && countNamed(f, "AddI64") == 0 && countNamed(f, "AddI64Imm") + countNamed(f, "ForLtI64") >= 1, disasmFunc(f);
+	}
+	const wide = compiledFunc("function f(n: int64): int64 { let s: int64 = 0; for (let i: int64 = 0; i < n; i += 1) { s = i; } return s; } console.log(`${f(3)}`);", "f");
+	assert countNamed(wide, "AddI64") == 0 && countNamed(wide, "NarrowS") == 0, disasmFunc(wide);
+	const down = compiledFunc("function f(a: int32[]): int64 { let s: int64 = 0; for (let i = a.length - 1; i >= 0; i -= 1) { s = a[i]; } return s; } console.log(`${f([1, 2])}`);", "f");
+	assert countNamed(down, "SubI64") == 0 && countNamed(down, "SubI64Imm") >= 2 && countNamed(down, "NarrowS") >= 2, disasmFunc(down);
+	const kept = [
+		"function f(n: int32): int64 { let s: int64 = 0; for (let i: int32 = 0; i < n; i += 1) { if (i == 1) i = 2147483647; s += 1; } return s; } console.log(`${f(5)}`);",
+		"function f(n: int64): int64 { let s: int64 = 0; for (let i: int32 = 0; i < n; i += 1) { s += 1; } return s; } console.log(`${f(5)}`);",
+		"function f(n: int32): int64 { let s: int64 = 0; for (let i: int32 = 0; i <= n; i += 1) { s += 1; } return s; } console.log(`${f(5)}`);",
+	];
+	for (const program of kept) {
+		const f = compiledFunc(program, "f");
+		assert countNamed(f, "NarrowS") >= 1 && countNamed(f, "AddI64") == 0 && countNamed(f, "AddI64Imm") + countNamed(f, "ForLtI64Imm") + countNamed(f, "ForLtI64") >= 1, disasmFunc(f);
+	}
+	const field = compiledFunc("class C { n: int32 = 0; } function f(c: C): int32 { c.n += 3; c.n -= 1; return c.n; } console.log(`${f(new C())}`);", "f");
+	assert countNamed(field, "AddI64") == 0 && countNamed(field, "SubI64") == 0 && countNamed(field, "NarrowS") == 2, disasmFunc(field);
+	const ctx = evalVM("function f(): int64 { let s: int64 = 0; let a: int32 = 5; a += 3; a -= 10; s += a; for (let i: int32 = 0; i < 4; i += 1) { s += i; } let d: int32 = 3; d -= 1; return s + d; } console.log(`${f()}`);");
+	assert ctx.error == "" && ctx.output == "6\n", `${ctx.error} ${ctx.output}`;
+	const up = evalVM("function f(): int32 { let a: int32 = 2147483647; a += 1; return a; } console.log(`${f()}`);");
+	assert up.error.indexOf("over- or underflow") >= 0, up.error;
+	const dn = evalVM("function f(): int32 { let a: int32 = -2147483648; a -= 1; return a; } console.log(`${f()}`);");
+	assert dn.error.indexOf("over- or underflow") >= 0, dn.error;
 }
 
 test "engine: a widening integer conversion emits no instruction, a narrowing one keeps its range check" {
@@ -3372,6 +3487,58 @@ test "engine: an element load into the register holding the only reference to it
 	assert ctx.error == "" && ctx.output == "8 5\n", `${ctx.error} ${ctx.output}`;
 }
 
+function slotLoadsThenMoved(f: RaiserFunction): number {
+	let n = 0;
+	for (let i = 1; i < f.code.length; i += 1) {
+		const moved = opName(f.code[i].op);
+		if ((moved == "MoveR" || moved == "MoveW") && opName(f.code[i - 1].op).startsWith("LoadSlot") && f.code[i - 1].a == f.code[i].b) n += 1;
+	}
+	return n;
+}
+
+test "engine: a slot load into a local lands in the local's register, whether it holds a reference, a word or a narrow field" {
+	const decl = "class P { next: P | null = null; n: int64 = 0; m: int32 = 0; }";
+	const refs = decl + " function walk(o: P): int64 { let cur: P | null = o; let t: int64 = 0; while (cur != null) { t += cur.n; cur = cur.next; } return t; } console.log(`${walk(new P())}`);";
+	const words = decl + " function wordMove(o: P): int64 { let n: int64 = 0; n = o.n; return n; } function narrowMove(o: P): int32 { let n: int32 = 0; n = o.m; return n; } console.log(`${wordMove(new P())} ${narrowMove(new P())}`);";
+	assert slotLoadsThenMoved(compiledFunc(refs, "walk")) == 0, disasmFunc(compiledFunc(refs, "walk"));
+	for (const name of ["wordMove", "narrowMove"]) {
+		const f = compiledFunc(words, name);
+		assert slotLoadsThenMoved(f) == 0 && countNamed(f, "LoadInt") == 0, disasmFunc(f);
+	}
+	const vm = evalVM(decl + " function walk(o: P): int64 { let cur: P | null = o; let t: int64 = 0; while (cur != null) { t += cur.n; cur = cur.next; } return t; }"
+		+ " const a = new P(); a.n = 4; const b = new P(); b.n = 5; b.next = a; console.log(`${walk(b)}`);");
+	assert vm.error == "" && vm.output == "9\n", `${vm.error} ${vm.output}`;
+}
+
+test "engine: a slot load into a Dyn local keeps its move, because a Dyn write reuses a shell only the register it lands in holds" {
+	const rows = "class N { k: int32 = 0; } class Row { start: unknown | null = null; end: unknown | null = null; parent: unknown | null = null; }"
+		+ " function moveLike(r: Row, parent: unknown, before: unknown | null): number { const start = r.start; if (start === null || before === start) { return 0; }"
+		+ " r.parent = parent; const end = r.end; let node: unknown | null = start; let n = 0; while (node !== null) { const cur = node as unknown; if (cur === end) { return n; } n += 1; node = r.end; } return n; }"
+		+ " const row = new Row(); row.start = new N(); row.end = new N(); console.log(`${moveLike(row, new N(), null)}`);";
+	const f = compiledFunc(rows, "moveLike");
+	let load = 0;
+	while (opName(f.code[load].op) != "LoadSlot") load += 1;
+	assert opName(f.code[load + 1].op) == "MoveR", disasmFunc(f);
+	const vm = evalVM(rows);
+	assert vm.error == "" && vm.output == "1\n", `${vm.error} ${vm.output}`;
+}
+
+test "engine: a nil a frame already holds is not loaded at entry, and one a loop or a parameter can reach is" {
+	const decl = "class P { next: P | null = null; n: int64 = 0; }";
+	const entry = decl + " function twoRefs(a: P | null, b: P | null): int64 { let x: P | null = null; let y: P | null = null; if (a != null) x = a; if (b != null) y = b; return (x != null ? 1 : 0) + (y != null ? 2 : 0); }"
+		+ " function guarded(o: P): int64 { let q: P | null = null; try { q = o.next; } finally { o.n = 1; } return q == null ? 0 : 1; }"
+		+ " function loops(o: P, k: int64): int64 { let t: int64 = 0; do { let q: P | null = null; if (t > 1) q = o.next; if (q != null) t += 5; t += 1; } while (t < k); return t; }"
+		+ " console.log(`${twoRefs(new P(), new P())} ${twoRefs(null, new P())} ${guarded(new P())} ${loops(new P(), 4)}`);";
+	assert countNamed(compiledFunc(entry, "twoRefs"), "LoadConst") == 0, disasmFunc(compiledFunc(entry, "twoRefs"));
+	assert countNamed(compiledFunc(entry, "guarded"), "LoadConst") == 1, disasmFunc(compiledFunc(entry, "guarded"));
+	assert countNamed(compiledFunc(entry, "loops"), "LoadConst") == 1, disasmFunc(compiledFunc(entry, "loops"));
+	const vm = evalVM(entry);
+	assert vm.error == "" && vm.output == "3 2 0 4\n", `${vm.error} ${vm.output}`;
+	const gen = evalVM(decl + " function* items(o: P): Iterator<int32> { let q: P | null = null; q = o.next; yield q == null ? 0 : 1; const r: P | null = o; yield r == null ? 5 : 6; }"
+		+ " let out = ''; for (const v of items(new P())) out += `${v} `; console.log(out);");
+	assert gen.error == "" && gen.output == "0 6 \n", `${gen.error} ${gen.output}`;
+}
+
 // --- Immediate operands: an integer literal that fits the 16-bit field rides in the instruction ---
 
 function countNamed(f: RaiserFunction, name: string): number {
@@ -3505,7 +3672,7 @@ test "engine: an immediate add or sub stops on overflow at int64 and at the narr
 test "engine: an unsigned operand keeps its wrapping add and its unsigned compare beside an immediate" {
 	const f = compiledFunc("function f(x: uint64, y: uint32): boolean { const z = y + 1; return x < 5 || z == 0; } console.log(`${f(1, 2)}`);", "f");
 	assert countNamed(f, "BltU64") == 1 && countNamed(f, "BltI64Imm") == 0 && countNamed(f, "AddU64") == 1 && countNamed(f, "AddI64Imm") == 0, disasmFunc(f);
-	assert countNamed(f, "BeqI64Imm") == 1, disasmFunc(f);
+	assert countNamed(f, "BrEqI64Imm") == 1 && countNamed(f, "BeqI64Imm") == 0, disasmFunc(f);
 	const ctx = evalVM("function lt(x: uint64): boolean { return x < 5; } function wrap(y: uint32): uint32 { return y + 1; } function zero(x: uint64): boolean { return x == 0; }"
 		+ " console.log(`${lt(18446744073709551615)} ${lt(4)} ${wrap(4294967295)} ${zero(0)} ${zero(18446744073709551615)}`);");
 	assert ctx.error == "" && ctx.output == "false true 0 true false\n", `${ctx.error} ${ctx.output}`;
@@ -4094,4 +4261,43 @@ test "registers: the temporaries of a statement in a block are reusable by the n
 	const flat = evalFull("function one(n: int64): int64 { return n; } function run(): int64 { let t: int64 = 0; { " + steps + " } return t; } return run();");
 	assert flat.lastError == "", flat.lastError;
 	assert flat.lastResult.intVal == 10800;
+}
+
+const HOISTED_FIELD_CLASS = "class N { children: N[] = []; tag: number = 0; } @noinline function grow(n: N): void { n.children.push(new N()); } @noinline function reset(n: N): void { n.children = []; } @noinline function tagOf(n: N): number { return n.tag; } ";
+
+function fieldLoop(body: string): string {
+	return HOISTED_FIELD_CLASS + `function f(p: N, x: N): number { let n: number = 0; for (let i = 0; i < p.children.length; i += 1) { ${body} } return n; } console.log(\`\${f(new N(), new N())}\`);`;
+}
+
+test "engine: a loop that reads an array field and its length makes both reads once when nothing in the loop can change them" {
+	const same = compiledFunc(fieldLoop("if (p.children[i] === x) { n += 1; }"), "f");
+	assert countNamed(same, "LoadSlotR") == 1 && countNamed(same, "ArrayLen") == 1, disasmFunc(same);
+	const clean = compiledFunc(fieldLoop("n += tagOf(p.children[i]);"), "f");
+	assert countNamed(clean, "LoadSlotR") == 1 && countNamed(clean, "ArrayLen") == 1, disasmFunc(clean);
+}
+
+test "engine: a loop keeps the field read where its body stores the field or calls a routine that may" {
+	const stored = compiledFunc(fieldLoop("if (i == 1) { p.children = []; } n += 1;"), "f");
+	assert countNamed(stored, "LoadSlotR") > 1 && countNamed(stored, "ArrayLen") > 1, disasmFunc(stored);
+	const called = compiledFunc(fieldLoop("reset(p); n += 1;"), "f");
+	assert countNamed(called, "LoadSlotR") > 1 && countNamed(called, "ArrayLen") > 1, disasmFunc(called);
+}
+
+test "engine: a loop keeps the length read where its body grows, shrinks or resizes the array" {
+	for (const body of ["grow(p); n += 1;", "p.children.push(x); n += 1;", "p.children.pop(); n += 1;"]) {
+		const f = compiledFunc(fieldLoop(body), "f");
+		assert countNamed(f, "LoadSlotR") == 1 && countNamed(f, "ArrayLen") > 1, `${body}\n${disasmFunc(f)}`;
+	}
+}
+
+test "engine: a loop that writes the field it reads through an alias, a callee or a callback sees the write" {
+	const vm = evalVM(HOISTED_FIELD_CLASS
+		+ " function viaAlias(): number { const p = new N(); p.children = [new N(), new N(), new N()]; p.children[0].tag = 1; p.children[1].tag = 2; p.children[2].tag = 3; const q = p; let seen: number = 0;"
+		+ " for (let i = 0; i < p.children.length; i += 1) { seen += p.children[i].tag; if (i == 1) q.children = [new N(), new N(), new N(), new N(), new N()]; } return seen * 100 + p.children.length; }"
+		+ " function viaCallee(): number { const p = new N(); p.children = [new N(), new N()]; let passes = 0; for (let i = 0; i < p.children.length && i < 20; i += 1) { if (p.children.length < 6) grow(p); passes += 1; } return passes; }"
+		+ " function viaReset(): number { const p = new N(); p.children = [new N(), new N(), new N()]; let passes = 0; for (let i = 0; i < p.children.length; i += 1) { reset(p); passes += 1; } return passes; }"
+		+ " function viaPop(): number { const p = new N(); p.children = [new N(), new N(), new N(), new N()]; let passes = 0; for (let i = 0; i < p.children.length; i += 1) { p.children.pop(); passes += 1; } return passes; }"
+		+ " function viaCallback(cb: (n: N) => void): number { const p = new N(); p.children = [new N()]; let passes = 0; for (let i = 0; i < p.children.length && i < 20; i += 1) { if (p.children.length < 6) cb(p); passes += 1; } return passes; }"
+		+ " console.log(`${viaAlias()} ${viaCallee()} ${viaReset()} ${viaPop()} ${viaCallback(grow)}`);");
+	assert vm.error == "" && vm.output == "305 6 1 2 6\n", `${vm.error} ${vm.output}`;
 }

@@ -1239,6 +1239,23 @@ function typeNeedsHooks(objType: Type, lctx: LiftCtx, loc: SourceLocation): bool
 	return false;
 }
 
+// A user onMoved runs on a value whose counted fields are already empty (NIM-REF AN-46); plain
+// fields keep what the hook writes. A field is counted when its destroy emits something. After a
+// user onMove the source still owns every counted field, because the hook can only copy from it,
+// so those are released before they are emptied.
+function resetCountedFields(objType: Type, s1: Symbol, release: boolean, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
+	const selfSym = liftSym(lctx, SymbolKind.Variable, "self", null);
+	for (let i = 0; i < objType.typeNames.length; i += 1) {
+		if (!fieldStored(objType, i)) continue;
+		const probe = newBuf();
+		fillBody("destroy", makeTypedIdentResolved(selfSym, null, loc), makeTypedIdentResolved(selfSym, null, loc), objType.typeNames[i], objType.typeChildren[i], lctx, probe, createNameSet(), loc);
+		if (probe.items.length == 0) continue;
+		const x = hookParamDeref(s1, loc);
+		if (release) fillBody("destroy", x, x, objType.typeNames[i], objType.typeChildren[i], lctx, buf, createNameSet(), loc);
+		fillBody("wasMoved", clonePath(x, loc), clonePath(x, loc), objType.typeNames[i], objType.typeChildren[i], lctx, buf, createNameSet(), loc);
+	}
+}
+
 // ===== Inheritance Helper (Standard reference pattern) =====
 
 function classSymOf(t: Type | null): Symbol | null {
@@ -1908,6 +1925,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 	const releasesAfterHook = ownHook != null && walk == "destroy";
 	const held = hookSym != null && releasesAfterHook && classType != null ? heldCount(s1, lctx, buf, loc) : null;
 	lctx.dropOwner = walk == "destroy" && classType != null && !lctx.jsBackend && !lctx.raiserBackend ? s1 : null;
+	if (hookSym != null && hook == "wasMoved" && classType == null && objType.kind == TypeKind.Struct) resetCountedFields(objType, s1, false, lctx, buf, loc);
 	if (hookSym != null) {
 		const hookIdent = makeIdentResolved(hookSym, loc);
 		hookIdent.flags = hookIdent.flags.incl(NodeFlag.NoDispatch);
@@ -1919,6 +1937,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 		} else {
 			const u2 = userHookArg(hookSym, 1, s2, classType, loc);
 			buf.items.push(makeExprStmt(makeCall(hookIdent, [u1, u2], loc), loc));
+			if (hook == "sink" && classType == null && objType.kind == TypeKind.Struct) resetCountedFields(objType, s2, true, lctx, buf, loc);
 		}
 	}
 	if (hookSym == null && hook == "sink" && hasUserDefinedHook(subject, "destroy", lctx)) {

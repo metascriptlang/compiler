@@ -345,7 +345,8 @@ merging by shape gives that result without intercepting calls (`keepOne`,
   files of 256 KB took 0.96 s to find its output before and 0.006 s after (tree `7d6a63e19c01`,
   host load 16–18, three runs each).
 - An executable node is looked up in the store before `msc build` runs (`runCompile`,
-  `src/compiler/build/execute.ms`): its key is the compiler, the flags and the project root, and
+  `src/compiler/build/execute.ms`): its key is the compiler, the flags and the project root (no root for one built with
+  `--trimpath`, [BUILD-CACHE.md](BUILD-CACHE.md) "What a worktree reuses from another"), and
   its manifest lists every file the build read, which `msc build --depfile=<path>` writes from
   the project record (`writeProjectDepFile`, `src/compiler/cache.ms`). A manifest keeps up to
   16 input states (`MANIFEST_ENTRIES`, `store.ms`), so a tree back at an earlier state (a
@@ -440,9 +441,13 @@ merging by shape gives that result without intercepting calls (`keepOne`,
   `src/test/projectConfigCommands.ms` pass (`Build Summary: 3/3 steps succeeded`, `--dry-run`
   ends `MODE=x true)`), where the builder before answered `error: moded: setEnvironmentVariable
   is not supported on Windows yet`. A command past its `timeout`
-  on Windows has only itself killed, as a Node `subprocess.kill()` does there (`ran past its
-  timeout of 500 ms; it was killed, and the processes it started were not`, d87, the same day);
-  elsewhere its process group dies with it. Not verified: macOS.
+  dies with its process group, which on Windows is a job object holding the command and every
+  process it starts (`std/process` `ownProcessGroup`). Measured 2026-12-10 with
+  `sh -c "(sleep 2; echo late > late.txt) & echo started; wait"` and `timeout: 500`: d87, rtx and
+  m1m print `ran past its timeout of 500 ms; it and the processes it started were killed` and
+  `late.txt` stays absent, where d87's main builder (b1ead303a673) printed `it was killed, and the
+  processes it started were not` and the file was written. Not verified: the whole
+  `projectConfigCommands.ms` on d87.
 - A command with no output file, no captured stdout and no check runs every time, streams its
   output and gets no stdin; `hasSideEffects = true` makes any command run every time.
 - `expectExitCode(n)` makes the command a check: it is reused only after it passed, and a failure
@@ -712,19 +717,33 @@ that prints `second ran`, prints `lib ran` and returns `42` from `libGet` gave, 
 `exe` / `1` (the executable's `MsMain` and the library's own were the same name, and no init ran),
 and gives `second ran` / `lib ran` / `exe` / `42` after it (Linux rtx, with a candidate of this
 change; the macOS run of the same pin matches). A C host that `dlopen`s it prints
-`second ran` / `lib ran` / `loaded` / `42`, and one that also calls `MsMain` prints the same: the
-module inits are guarded, so a second `MsMain` runs nothing again. A static library has no loader,
+`second ran` / `lib ran` / `loaded` / `42`. A second init or destroy is a bug in its caller and
+stops the program naming the module (NIM-REF RT-57): a host that also calls `MsMain` exits 1 with
+`Error: <module> initialised a second time: an image initialises once, through one MsMain`, and
+one that calls `MsDestroyGlobals` twice with `… destroyed its globals a second time …` (Linux rtx,
+candidate of this change; the installed `e5ca4b285634` printed `42` for both). A static library has no loader,
 so its host calls one function; `--main-prefix=<p>` (the reference's `--nimMainPrefix`) names it
-`<p>MsMain` (and `<p>MsDestroyGlobals`), so it cannot be the executable's own `MsMain`. An
-executable linking `lib.a` built `--main-prefix=lib` printed `exe,0` with no call and
-`exe,second ran,lib ran,42` after `libMsMain()` (called twice). A library node passes no prefix: the
+`<p>MsMain` (and `<p>MsDestroyGlobals`), so it cannot be the executable's own `MsMain`. A C host
+calls it once. A MetaScript executable linking `lib.a` built `--main-prefix=lib` is not supported:
+the archive's modules are global symbols, so the library's init reaches the std modules the
+executable already initialised and stops with `Error: SstdZcoreZsystemZindexOms initialised a
+second time …` (Linux rtx), where the guard used to hide it and print `exe,second ran,lib ran,42`;
+with no call the library's state reads `exe,0`. A Zig static library is one object whose
+non-exported symbols are local (`zig build-lib` 0.16.0: `liblib_zcu.o`, `b _lib.held`,
+`T _libGet`), so two artifacts never share state. A library node passes no prefix: the
 graph has no field for an `msc` option, and Zig's `Compile` has none either, so a prefixed archive is built by
 hand with `msc build --app=staticlib --main-prefix=<p>`. A library's `cmdCount`, `cmdLine`,
 `gEnv` and `msProgramResult` are weak definitions, because the prefixed entry pulls the library's
-dispatcher into the executable's link, which defines them too. Targets with no loader (`wasm`,
-`emcc`, `bare`, `solana`) get no load-time init: their host calls `MsMain`. An `ios` or `android`
-library initialises at load like any other, and a host's later `MsMain` finds every module already
-initialised; neither was built or run. The `DllMain` branch is written and not run.
+dispatcher into the executable's link, which defines them too. A library does not export its module inits: inside a MetaScript executable on Linux the library's
+own calls to a std module's init bound to the executable's same-named one, which was already
+guarded, so the library's copy of that module stayed zero. A library whose export returns
+`platform.length` (`std/process`) and an executable that links it printed `0|5` with the inits
+exported and `5|5` without (Linux rtx, `dynamicLibraryChecks`). The
+load-time init claims no loop thread: the loader's thread is not the host's. Targets with no loader (`wasm`,
+`emcc`, `bare`, `solana`) and the mobile targets (`ios`, `android`) get no load-time init: their
+host calls `MsMain` once it has prepared what the top level uses, as the Android hosts of neon and
+ion do (`cacheJni`, the loop and the asset manager before `MsMain`), because the loader would run
+the top level at `dlopen`, before `JNI_OnLoad`. The `DllMain` branch is written and not run.
 
 Measured 2026-12-09 on rtx (Linux x86_64) and m1m (macOS arm64) with a candidate of this change,
 the cases of `dynamicLibraryChecks` in `src/test/projectConfigCommands.ms` (`--dynamic-library`).
@@ -1131,10 +1150,14 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   graph    crypto 0m54s · 0 red · 680/680, 6/6 cells   GREEN 2m45s
   ```
 
-  The build lane through the graph is `msc`, `stage2` and `stage3` linked as the gate's candidate
-  is (`-DcandidateLto=1`: the mode's default LTO, where the edit loop's `msc` links without) and a
-  `build` node that compares them byte for byte, prints the fixed point and hands `stage2` out,
-  which `gate.sh` copies to `out/gate/msc`; the emit rc scan stays `gate.sh`'s. The direct lane
+  The build lane through the graph is `msc` and `stage2` linked as the gate's candidate is
+  (`-DcandidateLto=1`: the mode's default LTO, where the edit loop's `msc` links without) and a
+  `build` node that compares them byte for byte. Equal, it prints the fixed point and hands
+  `stage2` out; different, it builds the third generation itself into `out/stage3`, with the argv
+  the graph gives `stage2`'s own build (`nextGeneration`, `tools/build/compiler.ms`), and compares
+  that with `stage2`. `gate.sh` copies the candidate to `out/gate/msc`; the emit rc scan stays
+  `gate.sh`'s. Until 2026-12-10 the node listed `stage3` as an input and the graph built it in
+  every gate, which the measurements below were taken with. The direct lane
   accepts generations whose link inputs are equal when their bytes differ; the 54 build logs of
   the queue's gates of 2026-11-14 to 17 all ended byte-identical (35 at gen2, 18 at gen3, one
   killed build). Two fresh checkouts of `95f43323b5` on rtx at once, 2026-11-18, `--lanes
@@ -1148,6 +1171,22 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   The two candidates are 24166440 and 24166216 bytes and were not compared further. Not run: a
   fixed point that fails, a generation that does not build, and the emit rc scan after a graph
   build (no path asked for it); `tools/gateBuildReuseTest.sh` covers the direct lane only.
+
+  What the third generation cost a gate that did not need it: 362 of the 483 build logs of the
+  queue's gates of 2026-11-26 to 12-10 ended `gen2 = gen1`. Tree `bb5853fa09dd`, rtx at load 3 to
+  6, 2026-12-10, `msc build --summary=all -Dlanes=build -DcandidateLto=1 lanes` with `stage3`
+  still an input: `msc success 1m`, `stage2 success 1m`, `stage3 success 52s`; the published
+  candidate then rebuilt the same source in 52 s with every object cached (`link restored`) and
+  gave the same bytes. The same command with the check building it, m1m at load 20: `msc success
+  2m`, `stage2 success 2m`, no `stage3` node, `lane build success 1m` (`SECS=74`, the nested
+  build), `gate: self-host gen3 = gen2 (byte-identical fixed point)`, `out/stage3` equal to
+  `out/stage2`. Rejected: keying an executable without its node name, so that `stage3` would hit
+  `stage2`'s stored output (a hit restores a file named after the node that stored it, and the
+  name is in the key of the build system the graph follows); and a second request from the gate's
+  driver when the log says gen2 differs (there are two drivers, `tools/gate.sh` and
+  `tools/gate/drive.ms`, which `tools/gateTest.ms` holds to each other). Not run: the nested
+  build on Windows, and a real lane that ends `gen2 = gen1` after the change (a fixture pins that
+  no third build runs, `tools/build/graphTest.ms`).
 
   Under `--release` the crypto node takes `-DcryptoSlow=1`, the suite's `--slow`: with it and
   `-DlaneLimit=20` the log opens `suite: … 11 cells` (6 without). Run to their end on rtx,

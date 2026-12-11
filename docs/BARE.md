@@ -86,13 +86,22 @@ Why each part is needed, and why no compiler patch is:
 
 #### Init chain — and why you should not call `MsMain()`
 
-A native shared library (`--app=lib` on linux, macos, freebsd or windows) needs none of this: it
-runs `MsMain`'s body itself when the loader maps it, through a constructor (`DllMain` on Windows),
-and a host that also calls `MsMain` runs nothing a second time, because each module init is
-guarded. A static library (`--app=staticlib`) has no loader: the host calls `MsMain()`, or
-`<p>MsMain()` when it was built with `--main-prefix=<p>`. The rest of this section is the targets
-whose host owns the entry (`emcc`, `wasm`, `bare`, `solana`, `ios`, `android`), which get no
-load-time init. Measured output is in `docs/PACKAGE.md` §A dynamic library node.
+A native shared library on a desktop target (`--app=lib` on linux, macos, freebsd or windows)
+needs none of this: it runs `MsMain`'s body itself when the loader maps it, through a constructor (`DllMain`
+on Windows), and a host that also calls `MsMain` runs nothing a second time, because each module
+init is guarded and the second `MsMain` registers no module table again. The load-time init
+claims no loop thread, so a host that loads on one thread and calls `MsMain` on another is not
+aborted: the loop goes to `MsMain`'s thread or to the first thread that opens one. The library's
+surface is `<p>MsMain`, `<p>MsDestroyGlobals`, `msDrainAtExit`, `msReportOrphanFailures` and the
+author's `@exportName` exports; module inits are not exported, because a library loaded into a
+MetaScript executable would bind them to the executable's own copies and leave its std modules
+zero. A static library (`--app=staticlib`) has no loader: the host calls `MsMain()`, or
+`<p>MsMain()` when it was built with `--main-prefix=<p>`, and may call the entry module's inits,
+which stay linkable inside the archive. The rest of this section is the targets whose host owns
+the entry (`emcc`, `wasm`, `bare`, `solana`, `ios`, `android`), which get no load-time init: a
+mobile host prepares what the top level uses (the JVM, the JNI cache, the loop, the assets) and
+then calls `MsMain`, and a loader would run the top level at `dlopen`, before `JNI_OnLoad`. Measured output is in
+`docs/PACKAGE.md` §A dynamic library node.
 
 With `--no-entry` nothing calls `main`, so the init chain never runs on its own. Bind it to whatever entry the host does call — for SpacetimeDB, an export matching its `__preinit__*` scan.
 

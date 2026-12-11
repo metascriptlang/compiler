@@ -103,6 +103,7 @@ export enum RoutineFlag {
 	Inline,
 	NoInline,
 	Weak,
+	ImplicitDerivedConstructor,
 }
 
 const decodedRoutineFlags: HashMap<string, BitSet<RoutineFlag>> = new HashMap<string, BitSet<RoutineFlag>>();
@@ -197,6 +198,7 @@ export function decodeRoutineFlags(text: string): BitSet<RoutineFlag> {
 			"override" => { set = set.incl(RoutineFlag.Override); }
 			"inline" => { set = set.incl(RoutineFlag.Inline); }
 			"noinline" => { set = set.incl(RoutineFlag.NoInline); }
+			"implicitDerivedConstructor" => { set = set.incl(RoutineFlag.ImplicitDerivedConstructor); }
 			"template" => { set = set.incl(RoutineFlag.Template); }
 			"weak" => { set = set.incl(RoutineFlag.Weak); }
 			"gen:" => { set = set.incl(RoutineFlag.Generic); }
@@ -525,12 +527,22 @@ export function makeSymbol(name: string, kind: SymbolKind, symType: Type | null,
 	return makeSymbolState(name, kind, symType, mutable, SymbolState.Hollow);
 }
 
-// Every symbol the compile makes stays alive until it exits: a type names its symbol, and a symbol its owner, Unowned.
-const heldSymbols: Symbol[] = [];
+const processSymbols: Symbol[] = [];
+let heldSymbols: Symbol[] = processSymbols;
 let _symbolsSealed = false;
 
 export function sealSymbols(sealed: boolean): void {
 	_symbolsSealed = sealed;
+}
+
+export function processSymbolCount(): int32 {
+	return processSymbols.length as int32;
+}
+
+export function swapHeldSymbols(next: Symbol[] | null): Symbol[] {
+	const prev = heldSymbols;
+	heldSymbols = next ?? processSymbols;
+	return prev;
 }
 
 export function holdSymbol(sym: Symbol): Symbol {

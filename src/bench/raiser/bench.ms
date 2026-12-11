@@ -20,10 +20,10 @@ function weighNamed(t: NamedCount): int64 {
 
 struct Tally { hits: int64; total: int64 }
 
-struct Pair { x: int64; y: int64 }
+struct Point { x: int64; y: int64 }
 
 class PairHolder {
-	p: Pair = { x: 0, y: 0 };
+	p: Point = { x: 0, y: 0 };
 }
 
 const pairHolder = new PairHolder();

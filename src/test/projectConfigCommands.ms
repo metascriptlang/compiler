@@ -612,13 +612,24 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		"export function get(): int32 { return held + offset(); }",
 	].join("\n") + "\n");
 	put(`${init}/lib.h`, "void libMsMain(void);\nint libGet(void);\n");
+	put(`${init}/platlib.ms`, [
+		'import { platform } from "std/process";',
+		'@exportName("libPlat")',
+		"export function plat(): int32 { return platform.length as int32; }",
+	].join("\n") + "\n");
+	put(`${init}/plat.ms`, [
+		'import { platform } from "std/process";',
+		'@include("./platlib.h")',
+		"extern function libPlat(): int32;",
+		"console.log(`${libPlat()}|${platform.length}`);",
+	].join("\n") + "\n");
+	put(`${init}/platlib.h`, "int libPlat(void);\n");
 	put(`${init}/before.ms`, '@include("./lib.h")\nextern function libGet(): int32;\nconsole.log("exe");\nconsole.log(libGet());\n');
 	put(`${init}/after.ms`, [
 		'@include("./lib.h")',
 		"extern function libMsMain(): void;",
 		"extern function libGet(): int32;",
 		"console.log(\"exe\");",
-		"libMsMain();",
 		"libMsMain();",
 		"console.log(libGet());",
 	].join("\n") + "\n");
@@ -630,7 +641,7 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		'\tif (lib == 0) { printf("dlopen failed\\n"); return 1; }',
 		'\tprintf("loaded\\n");',
 		"\tfflush(stdout);",
-		"\tif (argc > 2) ((void (*)(void))dlsym(lib, argv[2]))();",
+		"\tfor (int i = 2; i < argc; i += 1) ((void (*)(void))dlsym(lib, argv[i]))();",
 		'\tprintf("%d\\n", ((int (*)(void))dlsym(lib, "libGet"))());',
 		"\treturn 0;",
 		"}",
@@ -646,18 +657,25 @@ function moduleInitChecks(dir: string, suffix: string): void {
 	const cc = toolOutput("cc", ["host.c", "-o", "host", "-ldl"], init);
 	const host = (library: string, extra: string[]): string => exists(`${init}/host`) ? toolOutput(`${init}/host`, [`${init}/${library}${suffix}`, ...extra], init).split("\n").join("|") : cc;
 	record("a C host that loads a shared library sees its top level run once, at load", "second ran|lib ran|loaded|42", host("libinit", []));
-	record("a C host that calls MsMain itself on a shared library that ran its init at load sees it run once",
-		"second ran|lib ran|loaded|42", host("libinit", ["MsMain"]));
-	record("a library built with --main-prefix exports its init under that prefix, and a host that calls it sees one init",
-		"second ran|lib ran|loaded|42", host("libprefixed", ["libMsMain"]));
+	const stoppedBy = (out: string, text: string): string => out.includes(text) ? "stopped by name" : out;
+	record("a C host that calls MsMain on a shared library that ran its init at load is stopped by name",
+		"stopped by name", stoppedBy(host("libinit", ["MsMain"]), "initialised a second time"));
+	record("a C host that calls MsDestroyGlobals twice is stopped by name",
+		"stopped by name", stoppedBy(host("libinit", ["MsDestroyGlobals", "MsDestroyGlobals"]), "destroyed its globals a second time"));
+	toolOutput(compiler, ["build", "platlib.ms", "--colors=off", "--app=lib", `--output=${init}/libplat${suffix}`, identity.replaceAll("libinit", "libplat")], init);
+	const plat = toolOutput(compiler, ["build", "plat.ms", "--colors=off", `--passL=${init}/libplat${suffix}`, `--passL=-Wl,-rpath,${init}`, `--output=${init}/plat`], init);
+	record("a program that links a shared library reads the library's own std/process platform, not zero",
+		`${platform.length}|${platform.length}`, exists(`${init}/plat`) ? withoutEnvironment(`${init}/plat`, init).trim() : plain(plat).split("\n").slice(0, 3).join(" "));
+	record("a shared library built with --main-prefix exports its init under that prefix, and a host that calls it after the load-time init is stopped by name",
+		"stopped by name", stoppedBy(host("libprefixed", ["libMsMain"]), "initialised a second time"));
 	const results: string[] = [];
 	for (const program of ["before", "after"]) {
 		const exe = `${init}/${program}Static`;
 		const built = toolOutput(compiler, ["build", `${program}.ms`, "--colors=off", `--passL=${init}/lib.a`, `--output=${exe}`], init);
 		results.push(exists(exe) ? withoutEnvironment(exe, init).split("\n").join(",") : plain(built).split("\n").slice(0, 3).join(" "));
 	}
-	record("a program that links a static library reads its module state only after one call of the library's prefixed init",
-		"exe,0|exe,second ran,lib ran,42", results.join("|"));
+	record("a program that links a static MetaScript library is stopped by name when the library's init reaches a std module the program already initialised",
+		"exe,0|stopped by name", `${results[0]}|${stoppedBy(results[1], "initialised a second time")}`);
 	const refused = toolOutput(compiler, ["build", "before.ms", "--colors=off", "--main-prefix=lib", `--output=${init}/refused`], init);
 	record("--main-prefix on an executable is refused naming the app modes", "true", `${plain(refused).includes("--app=lib or --app=staticlib")}`);
 }
@@ -965,6 +983,41 @@ function watchInputChecks(): void {
 	record("build --watch does not rebuild when a file is added beside the single-file input of a node", "no watching line 2 in 20 s|1", `${watchedEdit(beside, "t", "sleep 0.3; echo n > extra.txt")}|${lines(`${beside}/count.t`)}`);
 }
 
+function configureCacheChecks(): void {
+	const configured = (out: string): string => out.includes("configured") ? "evaluated" : "cached";
+	const exeProject = `${root}/exeProject`;
+	ensureDir(exeProject);
+	put(`${exeProject}/build.ms`, [
+		"import { systemCommand, option, mscExe } from \"std/build\";",
+		"console.log(\"configured\");",
+		"const tag = option(\"tag\", \"a label\") ?? \"none\";",
+		"export default systemCommand([\"echo\", `exe=${mscExe()} tag=${tag}`]);",
+		"",
+	].join("\n"));
+	const compilerDir = compiler.slice(0, compiler.lastIndexOf("/"));
+	const copies = [`${compilerDir}/mscPinA`, `${compilerDir}/mscPinB`];
+	for (const c of copies) {
+		copyFile(compiler, c);
+		execFileCapture("chmod", ["+x", c], compilerDir);
+	}
+	function runExe(path: string, extra: string[] = []): string {
+		const out = execFileCapture(path, ["build", "--colors=off", ...extra], exeProject);
+		return out.ok ? out.value : `failed: ${out.error.output}${out.error.errorOutput}`;
+	}
+	const exeRuns = [runExe(copies[0]), runExe(copies[1]), runExe(copies[1]), runExe(copies[1], ["-Dtag=x"])];
+	for (const c of copies) removeAll(c);
+	record("a graph that read the compiler's path is configured again by a compiler at another path", `${copies[0]}|${copies[1]}`,
+		exeRuns.slice(0, 2).map((o: string): string => { const at = o.indexOf("exe=", 0); return at < 0 ? o : o.slice(at + 4, o.indexOf(" ", at)); }).join("|"));
+	record("a build with nothing changed reuses the configure that read the compiler's path", "cached", configured(exeRuns[2]));
+	record("a -D option still configures again", "evaluated", configured(exeRuns[3]));
+
+	const hostSource = (path: string): string => { const r = readFile(path); return r.ok ? r.value : ""; };
+	const externs = hostSource("std/build/graph.ms").split("\n").filter((l: string): boolean => l.startsWith("extern function msBuild")).map((l: string): string => l.slice("extern function ".length, l.indexOf("(")));
+	const configureText = hostSource("src/compiler/build/configure.ms");
+	record("every host function build.ms can call says what keeps the cached graph true to it", "",
+		externs.filter((n: string): boolean => !configureText.includes(`{ name: "${n}", fn: `) || configureText.includes(`{ name: "${n}", fn: `) && configureText.includes(`covered: ""`)).join(","));
+}
+
 if (argv.includes("--project-binding")) {
 	projectBindingChecks();
 	report();
@@ -1006,11 +1059,16 @@ if (argv.includes("--dynamic-library")) {
 	dynamicLibraryChecks();
 	report();
 }
+if (argv.includes("--configure-cache")) {
+	configureCacheChecks();
+	report();
+}
 if (argv.includes("--fmt")) {
 	fmtChecks();
 	report();
 }
 buildCorrectness();
+configureCacheChecks();
 if (argv.includes("--build-correctness")) report();
 projectBindingChecks();
 commandEnvironmentCache();
@@ -1580,14 +1638,9 @@ put(`${timed}/build.ms`, [
 	"",
 ].join("\n"));
 const stuck = errorLine(run(timed, ["build", "--colors=off", "stuck"]));
-if (platform == "windows") {
-	record("a command past its timeout fails the build, and on Windows only the command itself is killed", "ran past its timeout of 500 ms; it was killed, and the processes it started were not",
-		stuck.split("wait ").pop());
-} else {
-	run(timed, ["build", "--colors=off", "pause"]);
-	record("a command past its timeout fails the build and the processes it started die with it", "ran past its timeout of 500 ms; it and the processes it started were killed|late.txt absent",
-		`${stuck.split("wait ").pop()}|late.txt ${exists(`${timed}/late.txt`) ? "written" : "absent"}`);
-}
+run(timed, ["build", "--colors=off", "pause"]);
+record("a command past its timeout fails the build and the processes it started die with it", "ran past its timeout of 500 ms; it and the processes it started were killed|late.txt absent",
+	`${stuck.split("wait ").pop()}|late.txt ${exists(`${timed}/late.txt`) ? "written" : "absent"}`);
 
 const tested = `${root}/tested`;
 
@@ -2277,6 +2330,38 @@ function forcedIncludeDepFile(): void {
 }
 
 forcedIncludeDepFile();
+function executableRootChecks(): void {
+	if (platform != "linux") return;
+	const store = `${root}/rootStore`;
+	const build = (dir: string, node: string): string => run(dir, ["build", "--colors=off", "-j1", `--global-cache-dir=${store}`, `--cache-dir=${dir}/cache`, node]);
+	const same = (a: string, b: string): boolean => {
+		const left = readFileBytes(a);
+		const right = readFileBytes(b);
+		return left.ok && right.ok && Buffer.compare(left.value, right.value) == 0;
+	};
+	const dirs = [`${root}/rootOne`, `${root}/rootTwo/deeper`];
+	for (const dir of dirs) {
+		ensureDir(dir);
+		put(`${dir}/main.ms`, "console.log(\"root\");\n");
+		put(`${dir}/build.ms`, [
+			'import { executable, path, Optimize } from "std/build";',
+			'export const trimmed = executable({ entry: path("main.ms"), trimpath: true });',
+			'export const trimmedRelease = executable({ entry: path("main.ms"), optimize: Optimize.ReleaseFast, trimpath: true });',
+			'export const plain = executable({ entry: path("main.ms") });',
+			"",
+		].join("\n"));
+	}
+	const second = (node: string): string => {
+		build(dirs[0], node);
+		return reusedNodes(build(dirs[1], node)).includes(node) ? "reused" : "ran";
+	};
+	record("a --trimpath executable of a copy of the project at another path is reused from the store", "reused", second("trimmed"));
+	record("and a release one", "reused", second("trimmedRelease"));
+	record("the restored executable is the one the first path built", "true|true", `${same(`${dirs[0]}/out/trimmed`, `${dirs[1]}/out/trimmed`)}|${same(`${dirs[0]}/out/trimmedRelease`, `${dirs[1]}/out/trimmedRelease`)}`);
+	record("an executable without --trimpath is built again at another path", "ran", second("plain"));
+}
+
+executableRootChecks();
 function report(): void {
 	let failures = 0;
 	console.log(`root ${root}`);

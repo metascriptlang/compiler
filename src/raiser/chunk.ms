@@ -2,7 +2,7 @@
 
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, RaiserCallShape, RaiserSlotShape, LAST_RAISER_OPCODE, raiserABC, raiserABx } from "./bytecode";
 import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserBool, raiserNil, raiserConstString, constStringText, RAISER_NO_CLASS } from "./value";
-import { RaiserFunction, RaiserModule, RaiserExport, RaiserModuleRecord, RaiserInlineSite, createRaiserFunction, createRaiserModule } from "./module";
+import { RaiserFunction, RaiserModule, RaiserExport, RaiserModuleRecord, RaiserInlineSite, createRaiserFunction, createRaiserModule, adoptClassTypes } from "./module";
 import { RaiserCopyPlan, RaiserCopyKind } from "./valueCopy";
 import { MemKind } from "./layout";
 import { wellFormedPrefix } from "std/core/string/utf8Repair";
@@ -292,7 +292,7 @@ function linkFunction(ls: RaiserChunkLink, n: LinkNode, name: string): RaiserFun
 	linked.copyPlans = f.copyPlans;
 	const types: RaiserClassType[] = [];
 	for (const t of f.classTypes) types.push(relocatedClassType(ls, n.chunk, t));
-	linked.classTypes = types;
+	adoptClassTypes(linked, types);
 	return linked;
 }
 
@@ -780,7 +780,7 @@ function getClassType(r: ChunkReader): RaiserClassType {
 	const size = getInt(r, 0, INT32_MAX, "a cell size");
 	const destroyFn = getInt(r, -1, INT32_MAX, "a destroy routine");
 	const ownedCycle = getBool(r);
-	return { name, depth, display, fields, fieldIds: [], kinds, maybeValues, zeroSlots: [], zeroWordSlots: 0, zeroRefSlots: 0, dynCount: 0, cyclic, uncounted, destroyFn, ownedCycle, tableIndex: -1, placement: { offsets, mems, maybePresent, extents, size } };
+	return { name, depth, display, fields, fieldIds: [], kinds, maybeValues, zeroSlots: [], zeroWordSlots: 0, zeroRefSlots: 0, dynCount: 0, cyclic, uncounted, destroyFn, ownedCycle, tableIndex: -1, holders: 0, placement: { offsets, mems, maybePresent, extents, size } };
 }
 
 function getShape(r: ChunkReader): RaiserSlotShape {

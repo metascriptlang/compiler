@@ -45,9 +45,19 @@ when (!bare && !solana) {
 		}
 	}
 
-	@exportName("msTimeNow")
-	function timeNow(): number {
-		return wallClockMs();
+	when (debug && !wasm && !emcc && !manual) {
+		@include("runtime/promise/dispatch.h");
+		extern function msClockDateNow(wall: number): number from "msClockDateNow";
+
+		@exportName("msTimeNow")
+		function timeNow(): number {
+			return msClockDateNow(wallClockMs());
+		}
+	} else {
+		@exportName("msTimeNow")
+		function timeNow(): number {
+			return wallClockMs();
+		}
 	}
 
 	function timeClip(t: number): number {

@@ -14,13 +14,11 @@ export { LoadError, LoadErrorKind, LoadedArtifact } from "../raiser/artifact";
 
 export interface LoadedRun {
 	run: RaiserContext;
-	output: string[];
 	artifact: LoadedArtifact;
 	registry: RaiserRegistry;
 }
 
 export interface Swap {
-	output: string[];     // what the reload's handlers and initializers printed
 	reloaded: string[];   // the chunks it read, checked and published
 	reset: string[];      // module variables whose type changed: new storage, initialized again
 }
@@ -40,7 +38,8 @@ export function loadsPrograms(): boolean {
 	return true;
 }
 
-function runRead(read: Result<LoadedArtifact, LoadError>, argv: string[], forward: RaiserPrintSink | null): Result<LoadedRun, LoadError> {
+// `print` takes each line the program prints; the VM keeps none of them.
+function runRead(read: Result<LoadedArtifact, LoadError>, argv: string[], print: RaiserPrintSink): Result<LoadedRun, LoadError> {
 	if (!read.ok) return Result.err(read.error);
 	let ls: RaiserChunkLink | null = null;
 	try {
@@ -49,18 +48,15 @@ function runRead(read: Result<LoadedArtifact, LoadError>, argv: string[], forwar
 		return Result.err({ kind: LoadErrorKind.Malformed, message: `the chunks do not link: ${e.message}` });
 	}
 	const mod = ls!.module;
-	const output: string[] = [];
 	const ctx = createContext(false);
 	ctx.programArgv = argv;
 	ctx.hostTurns = true;
-	ctx.printSink = (text: string): void => {
-		output.push(text);
-		if (forward != null) forward(text);
-	};
+	ctx.printSink = print;
+	ctx.sinkOnly = true;
 	load(ctx, mod);
 	execute(ctx);
 	closeHostChildren();
-	return Result.ok({ run: ctx, output, artifact: read.value, registry: registryOf(ls!) });
+	return Result.ok({ run: ctx, artifact: read.value, registry: registryOf(ls!) });
 }
 
 function refusedHere(): LoadError | null {
@@ -69,17 +65,17 @@ function refusedHere(): LoadError | null {
 	return null;
 }
 
-export function runSavedProgram(bytes: uint8[], argv: string[]): Result<LoadedRun, LoadError> {
+export function runSavedProgram(bytes: uint8[], argv: string[], print: RaiserPrintSink): Result<LoadedRun, LoadError> {
 	const refused = refusedHere();
 	if (refused != null) return Result.err(refused!);
-	return runRead(readArtifactOver(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, null), argv, null);
+	return runRead(readArtifactOver(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, null), argv, print);
 }
 
 // A changed program for `running` in a fresh VM: only the chunks it changed are read and checked, and its module bodies run anew.
-export function rerunSavedProgram(bytes: uint8[], argv: string[], running: LoadedArtifact, forward: RaiserPrintSink | null): Result<LoadedRun, LoadError> {
+export function rerunSavedProgram(bytes: uint8[], argv: string[], running: LoadedArtifact, print: RaiserPrintSink): Result<LoadedRun, LoadError> {
 	const refused = refusedHere();
 	if (refused != null) return Result.err(refused!);
-	return runRead(reloadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, running), argv, forward);
+	return runRead(reloadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, running), argv, print);
 }
 
 function allChunks(set: RaiserChunkSet): RaiserChunk[] {
@@ -200,8 +196,9 @@ function refusal(kind: LoadErrorKind, message: string): Result<Swap, LoadError> 
 // A changed program swapped into the VM that runs `running` (docs/HCR.md §Per-symbol registry, §Host runtime): only
 // its changed chunks are read; every module variable keeps its value, a new one is initialized, and a routine already
 // called, held or running continues in its newest body at its next call. Handlers quiesce the old generation and
-// resume the new one. A refusal, or a handler or initializer that throws, leaves the running program as it was.
-export function swapSavedProgram(bytes: uint8[], running: LoadedRun): Result<Swap, LoadError> {
+// resume the new one. A refusal, or a handler or initializer that throws, leaves the running program as it was. `print`
+// takes each line the handlers and initializers print.
+export function swapSavedProgram(bytes: uint8[], running: LoadedRun, print: RaiserPrintSink): Result<Swap, LoadError> {
 	const refused = refusedHere();
 	if (refused != null) return Result.err(refused!);
 	const vm = running.run.vm;
@@ -216,8 +213,7 @@ export function swapSavedProgram(bytes: uint8[], running: LoadedRun): Result<Swa
 		if (next.fresh[i]) reloaded.push(next.ids[i]);
 		else unchanged.add(next.ids[i]);
 	}
-	const output: string[] = [];
-	if (reloaded.length == 0) return Result.ok({ output, reloaded, reset: [] });
+	if (reloaded.length == 0) return Result.ok({ reloaded, reset: [] });
 	if (!sameRecords(before.records, next.set.records)) return refusal(LoadErrorKind.RestartRequired, "the modules the program imports with import() changed");
 	const layout = changedLayout(before, next.set, next.fresh);
 	if (layout != "") return refusal(LoadErrorKind.RestartRequired, layout);
@@ -233,10 +229,7 @@ export function swapSavedProgram(bytes: uint8[], running: LoadedRun): Result<Swa
 	const reset = resetVariables(before, next.set, next.fresh);
 
 	const sink = vm!.printSink;
-	vm!.printSink = (text: string): void => {
-		output.push(text);
-		if (sink != null) sink(text);
-	};
+	vm!.printSink = print;
 	try {
 		const known = allChunks(before).length as int32;
 		const quiesced = failingHandler(vm!, reg, before, true, known);
@@ -261,7 +254,7 @@ export function swapSavedProgram(bytes: uint8[], running: LoadedRun): Result<Swa
 		if (failed == null) failed = failingHandler(vm!, reg, next.set, false, all.length as int32);
 		if (failed == null) {
 			running.artifact = next;
-			return Result.ok({ output, reloaded, reset });
+			return Result.ok({ reloaded, reset });
 		}
 		rollbackLink(reg, vm!.mod, pub);
 		const resumed = failingHandler(vm!, reg, before, false, known);

@@ -1,7 +1,7 @@
-import { Node, NodeKind, CallExprData, NumberLiteralData, MemberExprData, ArrayAccessData, HiddenDerefData, HiddenStdConvData, SymbolFlag, AttachedOp, Symbol, Type, TypeKind, TypeFlag } from "../../ast/node";
+import { Node, NodeKind, CallExprData, NumberLiteralData, MemberExprData, ArrayAccessData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, SymbolFlag, AttachedOp, Symbol, Type, TypeKind, TypeFlag } from "../../ast/node";
 import { hasFlag } from "../../checker/symbol";
 import { declaresUserHook } from "../../checker/instantiate";
-import { isMaybeType, isStructType, isIterator, isIteratorResult, needsValueCopy, isPlainDataType, valueCopyRepr, distinctBody, skipModifier, matchUnionBehindInstance } from "../../checker/types";
+import { isMaybeType, isStructType, isIterator, isIteratorResult, needsValueCopy, isPlainDataType, valueCopyRepr, distinctBody, skipModifier, matchUnionBehindInstance, unwrapRefNullUnion } from "../../checker/types";
 import { RaiserOpcode, RaiserRegClass, inRefFile, raiserABC } from "../../raiser/bytecode";
 import { raiserConstString, raiserNil, RaiserValueKind } from "../../raiser/value";
 import { RaiserCompState, emitInst, allocBlock, allocDyn, allocRef, allocWord, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, allocBool, allocReg, classOfReg, resolveLocal, resolveGlobal, addConst, getRaiserModulePath } from "./context";
@@ -12,7 +12,7 @@ import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf, maybePayloadRunsCopyHook } from "../../transform/lowering/destructorLifting";
 import { storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, storeInlineField, releaseSunkCell, addressedMemberOf } from "./expressions";
 import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted, emitPackedToAddress, emitAddressToPacked, emitPackedToLegacy } from "./packedValues";
-import { fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf } from "./valueCopy";
+import { allocFor, fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf, slotUncountedOf, slotCyclicOf, isInlineSlot, regClassOf } from "./valueCopy";
 import {
 	ROW_INCREF, ROW_DECREF, ROW_DECREF_CYCLIC, ROW_CLEAR, ROW_SINK, ROW_SHARE, ROW_KEPT, ROW_COPY_VALUE, ROW_STR_APPEND, ROW_STR_APPEND_CHAR, ROW_STR_APPEND_CODEPOINT, ROW_TRACE, ROW_SET_LEN, ROW_UNOWNED_INC, ROW_UNOWNED_DEC, ROW_UNOWNED_ASSIGN,
 	ownershipName, ownershipRow,
@@ -137,6 +137,7 @@ function samePlace(a: Node, b: Node): boolean {
 		NodeKind.MemberExpr => (a.data as MemberExprData).property == (b.data as MemberExprData).property && samePlace((a.data as MemberExprData).object, (b.data as MemberExprData).object),
 		NodeKind.ArrayAccess => samePlace((a.data as ArrayAccessData).array, (b.data as ArrayAccessData).array) && sameIndex((a.data as ArrayAccessData).index, (b.data as ArrayAccessData).index),
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => samePlace((a.data as HiddenDerefData).expr, (b.data as HiddenDerefData).expr),
+		NodeKind.TypeAssertion => (a.data as TypeAssertionData).asType == (b.data as TypeAssertionData).asType && samePlace((a.data as TypeAssertionData).asExpr, (b.data as TypeAssertionData).asExpr),
 		_ => false,
 	};
 }
@@ -321,16 +322,20 @@ function userHookAt(type: Type, op: AttachedOp): Symbol | null {
 }
 
 function runsUserDestroy(type: Type | null, open: Type[]): boolean {
+	return runsUserHook(type, AttachedOp.AttachedDestructor, open);
+}
+
+function runsUserHook(type: Type | null, op: AttachedOp, open: Type[]): boolean {
 	const t = skipModifier(type);
 	if (t == null || open.includes(t)) return false;
-	if (userHookAt(t, AttachedOp.AttachedDestructor) != null) return true;
+	if (userHookAt(t, op) != null) return true;
 	open.push(t);
 	const shape = valueCopyRepr(hookOwnerOf(t));
-	if (shape != null && shape != t) return runsUserDestroy(shape, open);
-	if (t.kind == TypeKind.SizedArray) return runsUserDestroy(t.typeReturn, open);
+	if (shape != null && shape != t) return runsUserHook(shape, op, open);
+	if (t.kind == TypeKind.SizedArray) return runsUserHook(t.typeReturn, op, open);
 	if (!isStructType(t) && t.kind != TypeKind.Tuple && !(t.kind == TypeKind.Union && isUnionCell(t))) return false;
 	for (const child of t.typeChildren) {
-		if (runsUserDestroy(child, open)) return true;
+		if (runsUserHook(child, op, open)) return true;
 	}
 	return false;
 }
@@ -430,6 +435,14 @@ function isCopyIntoAggregate(call: CallExprData): boolean {
 	return isCellType(type) || isArrayType(type);
 }
 
+// A user onMove copies out of its source and the sink then releases the source's counted fields (NIM-REF AN-46), so a move
+// temp's cell holds nothing once the sink returns; the temp has no destroy, and its cell is freed where C's temp leaves the stack.
+function isHookedSinkFromMoveTemp(call: CallExprData): boolean {
+	if (!isLiftedCellOp(call, AttachedOp.AttachedSink) || userHookAt(placeOf(call.arguments[0]).nodeType!, AttachedOp.AttachedSink) == null) return false;
+	const source = placeOf(call.arguments[1]);
+	return source.kind == NodeKind.Identifier && source.resolvedSym != null && hasFlag(source.resolvedSym, SymbolFlag.SinkTemp);
+}
+
 function isLiftedCellSink(call: CallExprData): boolean {
 	if (isArraySink(call)) return true;
 	return isLiftedCellOp(call, AttachedOp.AttachedSink) && userHookAt(placeOf(call.arguments[0]).nodeType!, AttachedOp.AttachedSink) == null;
@@ -457,7 +470,33 @@ function emitUnownedAssign(s: RaiserCompState, name: string, dest: Node, src: No
 export function movesFromHookedLocal(node: Node, initializer: Node): boolean {
 	const sym = node.resolvedSym;
 	if (sym == null || !hasFlag(sym, SymbolFlag.SinkTemp) || initializer.kind != NodeKind.Identifier || node.nodeType == null) return false;
-	return userHookAt(node.nodeType, AttachedOp.AttachedWasMoved) != null;
+	return runsUserHook(node.nodeType, AttachedOp.AttachedWasMoved, []);
+}
+
+// The copy a move temp took counted what the source's cell still holds, and the lifted wasMoved empties that cell without
+// releasing it. Every counted slot the copy reached is released here; a nested struct cell is walked, because the copy made
+// its own and the source's cell stays where the source's destroy frees it.
+function emitReleaseCountedFields(s: RaiserCompState, cell: int32, type: Type | null): void {
+	const t = skipModifier(type);
+	if (t == null || !isStructType(t)) return;
+	const uncounted = slotUncountedOf(t);
+	const cyclic = slotCyclicOf(t);
+	for (let i = 0; i < t.typeNames.length; i += 1) {
+		const fieldType = skipModifier(t.typeChildren[i]);
+		if (fieldType == null || uncounted[i] || isInlineSlot(s, t, i) || !inRefFile(regClassOf(s, fieldType))) continue;
+		const name = addConst(s, raiserConstString(t.typeNames[i]));
+		const held = allocFor(s, fieldType);
+		emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, held, cell, name));
+		if (isInPlaceCell(s, fieldType)) {
+			emitReleaseCountedFields(s, held, fieldType);
+			continue;
+		}
+		const nullableClass = fieldType.kind == TypeKind.Union ? unwrapRefNullUnion(fieldType) : null;
+		if (fieldType.kind != TypeKind.String && fieldType.kind != TypeKind.Array && fieldType.kind != TypeKind.Ref && nullableClass == null) {
+			throw new Error(`internal: a move of a struct with a user onMoved cannot release its field '${t.typeNames[i]}' of kind ${fieldType.kind} on the Raiser`);
+		}
+		emitInst(s, raiserABC(RaiserOpcode.RcDec, held, cyclic[i] ? 1 : 0, 0));
+	}
 }
 
 // A nullable union of classes with its own onDestroy has no cell class to carry the hook: a held value runs the union's lifted destroy, which calls the hook and releases, and a null value runs none.
@@ -481,7 +520,7 @@ function emitHookedUnionDestroy(s: RaiserCompState, call: Node, d: CallExprData,
 
 function isHooklessCellWasMoved(call: CallExprData): boolean {
 	const type = call.arguments.length == 1 ? placeOf(call.arguments[0]).nodeType : null;
-	return isCellHook(call, SymbolFlag.WasMovedOp) && type != null && userHookAt(type, AttachedOp.AttachedWasMoved) == null;
+	return isCellHook(call, SymbolFlag.WasMovedOp) && type != null && !runsUserHook(type, AttachedOp.AttachedWasMoved, []);
 }
 
 // The lifted hooks a counted frame block admits: destroy and wasMoved of one local (1), a sink of one local (2), a copy of
@@ -631,7 +670,10 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 		patchJumpTo(s, callHook, codeLen(s));
 		if (moveTemp >= 0) {
 			const copied = emitValueCopy(s, held, placeOf(d.arguments[0]).nodeType);
-			if (copied != held) emitInst(s, raiserABC(RaiserOpcode.Move, moveTemp, copied, 0));
+			if (copied != held) {
+				emitInst(s, raiserABC(RaiserOpcode.Move, moveTemp, copied, 0));
+				emitReleaseCountedFields(s, held, placeOf(d.arguments[0]).nodeType);
+			}
 		}
 		compileExpr(s, call);
 		if (movedByHook) emitInst(s, raiserABC(RaiserOpcode.WasMoved, held, 1, 0));
@@ -644,6 +686,11 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 	}
 	if (isLiftedCellSink(d)) {
 		emitSink(s, d.callee.resolvedSym!.name, d.arguments[0], d.arguments[1]);
+		return true;
+	}
+	if (isHookedSinkFromMoveTemp(d)) {
+		compileExpr(s, call);
+		releaseSunkCell(s, placeOf(d.arguments[1]));
 		return true;
 	}
 	if (isCellHook(d, SymbolFlag.DestroyOp)) {

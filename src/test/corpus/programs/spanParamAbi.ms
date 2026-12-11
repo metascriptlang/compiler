@@ -1,11 +1,17 @@
 // Parity program: a Span parameter crosses the C ABI as its element pointer and a length. Every function shape
-// that takes one: module-local, exported, closure, function-typed value, generic, one that reassigns
+// that takes one: module-local, exported, closure, function-typed value (a read-only span: a writable one is refused where the callee is opaque), generic, one that reassigns
 // the span, one that passes it on, element types int64 and struct, empty and sliced sources.
 // @stdout: 6|6|52|6|7|7|6|3|0|4|12|17
 // @exit: 0
 struct Pt { x: int32; y: int32; }
 
 function localSum(xs: Span<int64>): int64 {
+	let s: int64 = 0;
+	for (let i = 0; i < xs.length; i += 1) s += xs[i];
+	return s;
+}
+
+function readSum(xs: Readonly<Span<int64>>): int64 {
 	let s: int64 = 0;
 	for (let i = 0; i < xs.length; i += 1) s += xs[i];
 	return s;
@@ -51,7 +57,7 @@ const out: string[] = [];
 out.push(localSum(v).toString());
 out.push(pubSum(v).toString());
 out.push(skipFirst(v).toString());
-const f: (xs: Span<int64>) => int64 = localSum;
+const f: (xs: Readonly<Span<int64>>) => int64 = readSum;
 out.push(f(v).toString());
 out.push(captured(v).toString());
 out.push(passOn(v, 1).toString());

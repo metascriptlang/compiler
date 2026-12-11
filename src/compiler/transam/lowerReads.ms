@@ -13,8 +13,13 @@ let _current = "";
 let _rowsFile = "";
 const _reads = new HashMap<string, HashSet<string>>();
 const _nodeMemo = new HashMap<Node, string>();
-const _symMemo = new HashMap<Symbol, string>();
-const _typeMemo = new HashMap<Type, string>();
+let _symMemo = new HashMap<Symbol, string>();
+let _typeMemo = new HashMap<Type, string>();
+
+export function resetLowerKeyMemos(): void {
+	_symMemo = new HashMap<Symbol, string>();
+	_typeMemo = new HashMap<Type, string>();
+}
 
 let _turn = "";
 let _recording = false;

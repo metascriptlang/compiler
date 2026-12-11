@@ -3,9 +3,8 @@
 // @mixed-error: spanLendResizeWasm.ms:12:17
 // @stdout: n=2 [1,2]
 // @stdout: n=2 [true,false]
-// @stdout: n=3 [3,2,3]
 // @stdout: n=0 []
-import { peekThen, peekFlagThen, doubleFirstThen } from "./spanLendResizeWasm";
+import { peekThen, peekFlagThen } from "./spanLendResizeWasm";
 
 function show(n: int32, items: string): void {
 	console.log(`n=${n} [${items}]`);
@@ -33,12 +32,6 @@ try {
 	});
 } catch {}
 show(flags.length, flags.join(","));
-
-let reals: Vec<float64> = [1.5, 2, 3, 4];
-doubleFirstThen(reals[0..2], (k: int32): void => {
-	if (k == 0) reals.pop();
-});
-show(reals.length, reals.join(","));
 
 let drained: Vec<int32> = [7, 8, 9];
 try {

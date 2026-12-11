@@ -55,7 +55,7 @@ import { Scope, SymbolTable, ScopeKind, decodedRoutineFlagKeys, prewarmRoutineFl
 import { IdentCache, getIdentId, identName } from "./idents";
 import { InitTracker } from "./initTracker";
 import { AffineTracker } from "./spawnAffinity";
-import { TargetInfo, wellKnownTypes, maybeCacheSize, maybeCacheKeys, maybeCacheTypes, replayMaybeCache, duVariantMark, duVariantsFrom, replayDuVariants, HeldBeyondRows, heldBeyondRows, replayHeldBeyond } from "./types";
+import { TargetInfo, wellKnownTypes, maybeCacheSize, maybeCacheKeys, maybeCacheTypes, replayMaybeCache, duVariantsSinceReset, duVariantsFrom, replayDuVariants, HeldBeyondRows, heldBeyondRows, replayHeldBeyond } from "./types";
 import { ctorVariantRoutines, ctorVariantDecl, replayCtorVariant } from "./ctorRoutine";
 import { InstanceHookRows, instanceHookRows, replayInstanceHooks, registeredModuleCount, localGenericCount } from "./instantiate";
 import { effectsCheckedModules, effectsAtRestAfter, restoreEffectsAfterPrelude } from "./effects";
@@ -410,7 +410,7 @@ export function noteGraphCheck(): void {
 export function processFreshness(): string {
 	if (_graphChecks > 0) return "this process ran an earlier graph check";
 	if (maybeCacheSize() != 0) return "the Maybe cache is not empty";
-	if (duVariantMark() != 0) return "the union variant registry is not empty";
+	if (duVariantsSinceReset() != 0) return "the union variant registry holds more than a reset leaves";
 	if (ctorVariantRoutines().length != 0) return "the constructor variant table is not empty";
 	if (opMark() != 0) return "the type-bound op table is not empty";
 	if (linkFlags().size != 0 || linkObjects().size != 0) return "the link state is not empty";

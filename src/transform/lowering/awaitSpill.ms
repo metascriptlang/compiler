@@ -16,7 +16,7 @@ import {
 } from "../util";
 import { cloneIfPure } from "../coercion/intArithJS";
 import { isNamespaceTyped, isNamespaceRef } from "./namespaceValueLower";
-import { Spiller, bindTemp, tempRef, isVoidType, isNeverType, isAssignOp, lowerOperandList, lowerAssign, frameReach } from "./operandOrder";
+import { Spiller, bindTemp, tempRef, isVoidType, isNeverType, isAssignOp, lowerOperandList, lowerAssign, settleAssignTarget, frameReach } from "./operandOrder";
 import { blockifyArrowsReading } from "../coercion/nullishCoalesce";
 import { truthinessTest } from "../coercion/stringTruthiness";
 import { shortCircuitLeftShare, shortCircuitRightRuns } from "../../checker/fit";
@@ -286,6 +286,12 @@ function lowerLoopBody(body: Node): Node {
 	return makeBlock(lowerAwaitStmts(extractBodyStmts(body)), body.location);
 }
 
+function isAwaitWrittenWhole(e: Node): boolean {
+	if (e.kind != NodeKind.BinaryExpr) return false;
+	const d = e.data as BinaryExprData;
+	return d.operator == "=" && d.right.kind == NodeKind.AwaitExpr && !isVoidType(d.right.nodeType) && !isNeverType(d.right.nodeType);
+}
+
 function lowerAwaitStmt(s: Node): Node[] {
 	if (s == null || !needsSpill(s)) return [s];
 	const loc = s.location;
@@ -299,6 +305,9 @@ function lowerAwaitStmt(s: Node): Node[] {
 		if (d.expr.kind == NodeKind.AwaitExpr) {
 			const ad = d.expr.data as AwaitExprData;
 			lowerAwaitedArgKeepingLentArgsInFrame(ad, pre);
+		} else if (isAwaitWrittenWhole(d.expr)) {
+			settleAssignTarget(_sp, d.expr, pre);
+			lowerAwaitedArgKeepingLentArgsInFrame((d.expr.data as BinaryExprData).right.data as AwaitExprData, pre);
 		} else if (d.expr.kind == NodeKind.ConditionalExpr) {
 			const cd = d.expr.data as ConditionalExprData;
 			const cond = lowerAwaitExpr(cd.ternaryCondition, pre);
@@ -470,6 +479,10 @@ test "an await in a do-while condition runs after the body on every pass" {
 
 test "a statement-level await stays where it is" {
 	assert bodyKinds("async function f() { await p; const v = await q; return await r; }") == "ExprStmt;VariableDecl;VariableDecl;ReturnStmt;";
+}
+
+test "an await written whole by an assignment stays its value" {
+	assert bodyKinds("async function f() { let x = 1; x = await q; }") == "VariableDecl;ExprStmt;";
 }
 
 test "a sync body spills the same way" {

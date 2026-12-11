@@ -15,3 +15,8 @@ export function bump(xs: Span<int32>): void {
 export function forget(): void {
 	kept = (n: int32): void => {};
 }
+
+@wasm
+export function double(xs: Span<int32>): void {
+	xs[0] = xs[0] * 2;
+}

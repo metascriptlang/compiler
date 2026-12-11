@@ -1,8 +1,9 @@
 import { compileGlob, globMatch, Glob } from "std/fs/glob";
+import { CORE_TIERS, optionalTiers, tierDirectory } from "./lanes";
 
 export const ORDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "tsan", "guard", "solana", "toolchain"];
 export const LADDER = ["build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "guard", "solana", "toolchain"];
-export const LAND_LANES = ["tools", "build", "suite", "tests", "lsp", "fmt", "solana", "guard", "hcr", "corpus", "san"];
+export const LAND_LANES = ["tools", "build", "suite", "tests", "fmt", "corpus", "san"];
 export const PHASES = [["build"], ["tools", "boundary", "cache", "suite", "tests", "crypto", "wasmmix", "fmt", "lsp", "guard"], ["hcr"], ["corpus"], ["san"], ["tsan"], ["solana"], ["toolchain"]];
 const FLOOR = ["build", "suite"];
 const PROGRAMS = "src/test/corpus/programs/";
@@ -50,14 +51,18 @@ function rule(lanes: string, patterns: string[]): Rule {
 	return { lanes: lanes.split(","), paths: globs(patterns) };
 }
 
-const wasmmixOwn = rule("wasmmix", ["/src/compiler/wasmBoundary/", "/src/test/wasmmix/", "/src/compiler/{placement,compile}.ms"]);
+const wasmmixOwn = rule("wasmmix", ["/src/compiler/wasmBoundary/", "/src/test/wasmmix/"]);
+const hcrOwn = rule("hcr", ["/src/test/{hcr,ic}/", "/src/compiler/transam/", "/src/compiler/hcrAbi.ms", "/src/transform/native/hcr*", "/src/transform/native/hcr*/", "/{std,runtime}/hcr*", "/{std,runtime}/hcr*/", "/examples/hcrProbe/"]);
+const lspOwn = rule("lsp", ["/src/compiler/lsp/", "/src/test/lsp/"]);
+const solanaOwn = rule("solana", ["/{std,runtime}/solana/", "/runtime/freestanding/", "/tools/solana/", "/examples/{escrow,anchorBench}/", "/src/test/c/solana*", "/src/test/c/solana*/"]);
+const guardOwn = rule("guard", ["/src/test/guard/", "/src/analyzer/", "/runtime/drc.*", "/runtime/drc.*/", "/runtime/{arena,manual}.h*", "/runtime/{arena,manual}.h*/", "/runtime/{promise,actor}/", "/src/transform/lowering/{destructorLifting,deferLower,ctorLower}.ms"]);
 const RULES: Rule[] = [
 	rule("tools", ["/tools/", "/build.ms"]),
 	rule("toolchain", ["/tools/managedToolchain/", "/src/compiler/{cc,toolchain}.ms"]),
 	rule("build", ["/tools/**/*.ms"]),
 	rule("build,tools", ["/tools/bundler-plugin/", "/src/test/js/declarationBundlers/"]),
 	rule("hcr", ["/src/test/{hcr,ic}/", "/src/compiler/transam/", "/src/compiler/{cache,compile,hcrAbi}.ms", "/src/transform/native/hcr*", "/src/transform/native/hcr*/", "/{std,runtime}/", "/examples/hcrProbe/"]),
-	rule("tests", ["/src/test/{c,js,handoff,fmt,checker3pass,lang,crypto}/", "/src/test/helpers.ms", "/std/crypto/", "/runtime/crypto/", "/tools/crypto/"]),
+	rule("tests", ["/src/test/{c,cSlow,js,handoff,handoffSlow,fmt,checker3pass,lang,crypto}/", "/src/test/helpers.ms", "/std/crypto/", "/runtime/crypto/", "/tools/crypto/"]),
 	rule("crypto", ["/std/crypto/pure/", "/std/crypto/tls/", "/runtime/crypto/", "/src/test/crypto/"]),
 	wasmmixOwn,
 	rule("lsp", ["/src/compiler/{lsp,transam}/", "/src/checker/", "/src/test/lsp/", "/std/process/", "/runtime/process.h"]),
@@ -105,6 +110,7 @@ export interface Choice {
 	touched: string[];
 	rcScan: boolean;
 	raiser: boolean;
+	wholeTiers: string[][];
 	lines: string[];
 	saidWhileChoosing: number;
 }
@@ -123,6 +129,42 @@ function touchedPrograms(paths: string[], named: string[], programs: string[]): 
 		names.push(first.endsWith(".ms") ? first.substring(0, first.length - 3) : first);
 	}
 	return programs.filter((p: string): boolean => names.includes(p));
+}
+
+function wholeTiersWhy(paths: string[], asked: Ask): string[][] {
+	let flag = "";
+	if (asked.lanes.length > 0) flag = "--lanes";
+	else if (asked.release || asked.record) flag = "the full ladder";
+	else if (asked.full) flag = "the full gate";
+	else if (asked.added.includes("tests")) flag = "--with tests";
+	const rows: string[][] = [];
+	for (const tier of optionalTiers()) {
+		const directory = tierDirectory(tier);
+		let why = flag;
+		if (why == "") {
+			for (const path of paths) {
+				if (isInert(path) || CORE_TIERS.includes(path) || !path.startsWith(directory)) continue;
+				why = path;
+				break;
+			}
+		}
+		if (why != "") rows.push([tier, why]);
+	}
+	return rows;
+}
+
+function bareDirectory(tier: string): string {
+	return tierDirectory(tier).substring(0, tierDirectory(tier).length - 1);
+}
+
+function wholeTierLines(rows: string[][]): string[] {
+	if (rows.length == 0) {
+		const cores = CORE_TIERS.map((tier: string): string => bareDirectory(tier)).join(" ");
+		const whole = optionalTiers().map(bareDirectory).join(" ");
+		return [`gate: tests runs the core tests (${cores}) and the small tiers; the tiers whole (${whole}) run when the change edits them, with --with tests or in the full gate`];
+	}
+	if (rows.length == optionalTiers().length) return [`gate: tests runs every tier whole <- ${rows[0][1]}`];
+	return rows.map((row: string[]): string => `gate: tests runs ${bareDirectory(row[0])} whole <- ${row[1]}`);
 }
 
 export function choose(paths: string[], ask: Ask, programs: string[]): Result<Choice, string> {
@@ -150,9 +192,10 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 		land = true;
 		let fullOnly = chosen.filter((lane: string): boolean => !LAND_LANES.includes(lane));
 		chosen = chosen.filter((lane: string): boolean => LAND_LANES.includes(lane));
-		if (paths.some((path: string): boolean => !isInert(path) && matches(wasmmixOwn.paths, path))) {
-			chosen.push("wasmmix");
-			fullOnly = fullOnly.filter((lane: string): boolean => lane != "wasmmix");
+		for (const own of [wasmmixOwn, hcrOwn, lspOwn, solanaOwn, guardOwn]) {
+			if (!paths.some((path: string): boolean => !isInert(path) && matches(own.paths, path))) continue;
+			chosen.push(own.lanes[0]);
+			fullOnly = fullOnly.filter((lane: string): boolean => lane != own.lanes[0]);
 		}
 		if (touched.length == 0) chosen = chosen.filter((lane: string): boolean => lane != "corpus" && lane != "san");
 		for (const name of ask.programs) {
@@ -192,6 +235,7 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 		else if (!land) notNarrowed = "the full gate runs them whole";
 		else narrowed = true;
 	}
+	const wholeTiers = wholeTiersWhy(paths, ask);
 	const live = paths.filter((path: string): boolean => !isInert(path));
 	const scanned = live.filter((path: string): boolean => matches(rcScanned, path));
 	const rcScan = wholeLadder || scanned.length > 0;
@@ -201,7 +245,7 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 	const raiserWhy = wholeLadder ? "the full ladder" : reaching.length > 0 ? reaching[0] : "";
 	if (lanes.length == 0) {
 		lines.push(`gate: GREEN (no lane: ${paths.filter((path: string): boolean => path != "").length} changed path(s), none reach the compiler or a tool)`);
-		return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, lines, saidWhileChoosing });
+		return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, wholeTiers, lines, saidWhileChoosing });
 	}
 	for (const lane of lanes) {
 		const reasons = why.filter((row: string[]): boolean => row[0] == lane).map((row: string[]): string => row[1]);
@@ -211,6 +255,9 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 	if (narrowed && land) lines.push(`gate: ${label} narrowed to the corpus programs the change adds or edits and those --programs names: ${touched.join(" ")}`);
 	else if (narrowed) lines.push(`gate: ${label} narrowed to the programs with no recorded pass for their emits`);
 	else if (notNarrowed != "") lines.push(`gate: no narrowing for ${label} (${notNarrowed})`);
+	if (lanes.includes("tests")) {
+		for (const line of wholeTierLines(wholeTiers)) lines.push(line);
+	}
 	if (lanes.includes("build")) {
 		lines.push(rcScan ? `gate: build runs the emit rc scan <- ${wholeLadder ? "the full ladder" : scanned[0]}` : "gate: build without the emit rc scan (no change under src/, std/ or runtime/)");
 	}
@@ -219,7 +266,7 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 		else if (raiser) lines.push(`gate: corpus runs the raiser lane <- ${raiserWhy}`);
 		else lines.push("gate: corpus without the raiser lane (no change reaches the Raiser VM)");
 	}
-	return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, lines, saidWhileChoosing });
+	return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, wholeTiers, lines, saidWhileChoosing });
 }
 
 function ask(lanes: string[] = [], added: string[] = [], programs: string[] = [], release: boolean = false): Ask {
@@ -258,23 +305,47 @@ test "the toolchain scoreboard runs on release or opt-in, not an ordinary land" 
 
 test "a land gate keeps the core lanes and names the ones left to the full gate" {
 	assert linesOf(["src/compiler/cache.ms"], ask()) == [
-		"gate: core only; boundary cache wasmmix run in the full gate (--full or --release; gate-queue submit --full)",
+		"gate: core only; boundary cache hcr wasmmix run in the full gate (--full or --release; gate-queue submit --full)",
 		"gate: build <- src/compiler/cache.ms",
 		"gate: suite <- src/compiler/cache.ms",
-		"gate: hcr <- src/compiler/cache.ms",
 		"gate: tests <- src/compiler/cache.ms",
 		"gate: fmt <- src/compiler/cache.ms",
+		"gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate",
 		"gate: build runs the emit rc scan <- src/compiler/cache.ms",
 	].join("|");
 }
 
 test "a land gate runs wasmmix for the boundary's own paths, and leaves it to the full gate for an emitting path" {
 	const own = choose(["src/compiler/wasmBoundary/jsSide.ms"], ask(), []);
-	const emitting = choose(["src/checker/flow.ms"], ask(), []);
+	const emitting = choose(["src/checker/flow.ms", "src/compiler/compile.ms", "src/compiler/placement.ms"], ask(), []);
 	const both = choose(["src/test/wasmmix/run.ms"], ask([], ["wasmmix"]), []);
 	assert own.ok && own.value.lanes.includes("wasmmix") && !own.value.lines.some((line: string): boolean => line.startsWith("gate: core only"));
 	assert emitting.ok && !emitting.value.lanes.includes("wasmmix");
 	assert both.ok && both.value.lanes.filter((lane: string): boolean => lane == "wasmmix").length == 1;
+}
+
+test "a land gate runs lsp, solana and guard for their own paths or by name, and leaves them to the full gate otherwise" {
+	const general = choose(["src/checker/flow.ms", "src/compiler/meta/comptime.ms", "std/meta/node.ms"], ask(), []);
+	assert general.ok && !general.value.lanes.includes("lsp") && !general.value.lanes.includes("solana") && !general.value.lanes.includes("guard");
+	assert general.ok && general.value.lines.some((line: string): boolean => line.startsWith("gate: core only") && line.includes("lsp") && line.includes("guard") && line.includes("solana"));
+	const lsp = choose(["src/compiler/lsp/server.ms"], ask(), []);
+	const solana = choose(["std/solana/core.ms"], ask(), []);
+	const guard = choose(["src/analyzer/inject.ms"], ask(), []);
+	assert lsp.ok && lsp.value.lanes.includes("lsp") && solana.ok && solana.value.lanes.includes("solana") && guard.ok && guard.value.lanes.includes("guard");
+	const named = choose(["src/checker/flow.ms"], ask([], ["lsp", "solana", "guard"]), []);
+	assert named.ok && named.value.lanes.includes("lsp") && named.value.lanes.includes("solana") && named.value.lanes.includes("guard");
+}
+
+test "a land gate runs hcr for its own paths, and leaves it to the full gate for a std or runtime path" {
+	const std = choose(["std/fs/index.ms", "runtime/drc.h"], ask(), []);
+	const own = choose(["runtime/hcr.c"], ask(), []);
+	const general = choose(["src/compiler/compile.ms", "src/compiler/cache.ms"], ask(), []);
+	const incremental = choose(["src/compiler/transam/query.ms"], ask(), []);
+	const full = choose(["std/fs/index.ms"], { ...ask(), full: true }, []);
+	assert std.ok && !std.value.lanes.includes("hcr") && std.value.lines.some((line: string): boolean => line.startsWith("gate: core only") && line.includes("hcr"));
+	assert own.ok && own.value.lanes.includes("hcr");
+	assert general.ok && !general.value.lanes.includes("hcr") && incremental.ok && incremental.value.lanes.includes("hcr");
+	assert full.ok && full.value.lanes.includes("hcr");
 }
 
 test "corpus and san run in a land gate only for a program the change touches or the owner names" {
@@ -298,21 +369,45 @@ test "corpus and san run in a land gate only for a program the change touches or
 
 test "--with adds a lane the owner names, and corpus named there runs whole" {
 	const added = ask([], ["cache", "corpus"]);
-	assert linesOf(["src/compiler/cache.ms"], added) == [
-		"gate: core only; boundary wasmmix run in the full gate (--full or --release; gate-queue submit --full)",
+	const got = linesOf(["src/compiler/cache.ms"], added);
+	assert got == [
+		"gate: core only; boundary hcr wasmmix run in the full gate (--full or --release; gate-queue submit --full)",
 		"gate: build <- src/compiler/cache.ms",
 		"gate: cache <- src/compiler/cache.ms, --with (the owner pays for it)",
 		"gate: suite <- src/compiler/cache.ms",
-		"gate: hcr <- src/compiler/cache.ms",
 		"gate: tests <- src/compiler/cache.ms",
 		"gate: fmt <- src/compiler/cache.ms",
 		"gate: corpus <- src/compiler/cache.ms, --with (the owner pays for it)",
 		"gate: no narrowing for corpus (the full gate runs them whole)",
+		"gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate",
 		"gate: build runs the emit rc scan <- src/compiler/cache.ms",
 		"gate: corpus without the raiser lane (no change reaches the Raiser VM)",
-	].join("|");
+	].join("|"), got;
 	const unknown = ask([], ["nope"]);
 	assert linesOf(["src/compiler/cache.ms"], unknown) == "error: unknown lane 'nope' in --with";
+}
+
+test "a land gate runs a tier whole when the change edits it, when the owner names tests, and in the full gate" {
+	const whole = (paths: string[], asked: Ask): string => {
+		const made = choose(paths, asked, []);
+		if (!made.ok) return `error: ${made.error}`;
+		const lines = made.value.lines.filter((l: string): boolean => l.startsWith("gate: tests runs"));
+		if (lines.length == 0) return "no tests lane|";
+		const named = made.value.wholeTiers.map((row: string[]): string => `${row[0]}<-${row[1]}`).join(",");
+		return `${lines[0].includes("the core tests") ? "core" : lines.map((l: string): string => l.substring("gate: tests runs ".length)).join("; ")}|${named}`;
+	};
+	assert whole(["src/checker/flow.ms"], ask()) == "core|";
+	assert whole(["src/test/c/core.ms"], ask()) == "core|";
+	assert whole(["src/test/c/actor.ms"], ask()) == "src/test/c whole <- src/test/c/actor.ms|src/test/c/index.ms<-src/test/c/actor.ms";
+	assert whole(["src/test/cSlow/a.ms"], ask()) == "src/test/cSlow whole <- src/test/cSlow/a.ms|src/test/cSlow/index.ms<-src/test/cSlow/a.ms";
+	assert whole(["src/test/js/a.ms", "src/test/handoff/b.ms"], ask()) == "src/test/js whole <- src/test/js/a.ms; src/test/handoff whole <- src/test/handoff/b.ms|src/test/js/index.ms<-src/test/js/a.ms,src/test/handoff/index.ms<-src/test/handoff/b.ms";
+	assert whole(["src/test/checker3pass/a.ms", "src/test/crypto/a.ms", "src/test/helpers.ms"], ask()) == "core|";
+	assert whole(["src/test/cSlowX/a.ms"], ask()) == "no tests lane|";
+	assert whole(["src/test/cSlow/notes.md", "src/checker/flow.ms"], ask()) == "core|";
+	const every = (why: string): string => ["src/test/c/index.ms", "src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/handoff/index.ms", "src/test/handoffSlow/index.ms", "src/test/lang/index.ms"].map((t: string): string => `${t}<-${why}`).join(",");
+	assert whole(["src/checker/flow.ms"], ask([], ["tests"])) == `every tier whole <- --with tests|${every("--with tests")}`;
+	assert whole(["src/checker/flow.ms"], { ...ask(), full: true }) == `every tier whole <- the full gate|${every("the full gate")}`;
+	assert whole(["src/checker/flow.ms"], ask([], [], [], true)) == `every tier whole <- the full ladder|${every("the full ladder")}`;
 }
 
 test "--lanes runs exactly the lanes it names, tsan bringing san" {

@@ -29,7 +29,7 @@ export function ensureCrossModuleProto(g: CGen, calleeName: string, fnType: Read
 		ensureDrcProto(g, calleeName, sym);
 		return;
 	}
-	if (sym != null && copiesInline(g, sym)) {
+	if (sym != null && copiesInline(g, sym, calleeName)) {
 		requestInlineCopy(g, g.emissionFacts, calleeName, sym);
 		return;
 	}
@@ -43,7 +43,7 @@ export function ensureCrossModuleProto(g: CGen, calleeName: string, fnType: Read
 }
 
 export function declareClassInit(g: CGen, initName: string, routine: Readonly<Symbol | null>, initType: Readonly<Type>, mutBits: int32): void {
-	if (routine != null && copiesInline(g, routine)) {
+	if (routine != null && copiesInline(g, routine, initName)) {
 		requestInlineCopy(g, g.emissionFacts, initName, routine);
 		return;
 	}
@@ -58,20 +58,24 @@ export function hcrBoundKey(modulePath: string, cName: string): string {
 	return modulePath + "\n" + cName;
 }
 
+function definingModule(facts: Readonly<CEmissionFacts>, cName: string, routine: Readonly<Symbol>): string {
+	return facts.genericOwners.readonlyGet(cName) ?? routine.modulePath;
+}
+
 function refuseUnboundImageName(g: CGen, cName: string, routine: Readonly<Symbol | null>): void {
 	if (routine == null) return;
 	const facts = g.emissionFacts;
-	const owner = facts.genericOwners.readonlyGet(cName) ?? routine.modulePath;
+	const owner = definingModule(facts, cName, routine);
 	const image = owner == g.modulePath ? null : facts.hcrModules.readonlyGet(owner);
 	if (image == null || facts.hcrBoundNames.has(hcrBoundKey(g.modulePath, cName))) return;
 	addCGenError(g, `internal: HCR module '${g.modulePath}' names '${cName}' of the reloadable image '${image}' with no binding to it`, 0, 0);
 }
 
-export function copiesInline(g: CGen, sym: Readonly<Symbol>): boolean {
+export function copiesInline(g: CGen, sym: Readonly<Symbol>, cName: string): boolean {
 	if (sym.symbolType == null || sym.symbolType.callConv != CallingConvention.CcInline) return false;
 	if (hasFlag(sym, SymbolFlag.ImportC)) return false;
 	if (g.emissionFacts.preludeUnlowered && sym.modulePath != g.modulePath && inlineDeclOf(g.emissionFacts, sym) == null) return false;
-	return !g.emissionFacts.hcrModules.has(sym.modulePath);
+	return !g.emissionFacts.hcrModules.has(definingModule(g.emissionFacts, cName, sym));
 }
 
 // An @exportName type is one C type under one verbatim name, so a second declaration of that name,
@@ -182,4 +186,28 @@ test "an HCR image declares another image's routine it holds a binding to" {
 	const g = imageCall(true);
 	assert g.errors.length == 0;
 	assert extract(sec(g, CSection.ProcHeaders)).contains("double makeBytes(double);");
+}
+
+function inlineInstanceIn(modulePath: string): Symbol {
+	const num = createPrimitive(TypeKind.Float64);
+	const instance = makeSymbol("at", SymbolKind.Function, createFunction([num], ["n"], num), false);
+	instance.symbolType!.callConv = CallingConvention.CcInline;
+	instance.modulePath = modulePath;
+	return instance;
+}
+
+test "an HCR image copies an @inline instance it minted when a core module claimed the instance's one definition" {
+	const facts = new CEmissionFacts();
+	facts.hcrModules.set("/std/crypto/pure/coreNative.ms", "std.crypto.pure.coreNative");
+	factClaimGeneric(facts, "at__uint8", "/std/core/typed/index.cms", true);
+	const g = createCGen(null as unknown as CheckerContext, "/std/crypto/pure/coreNative.ms", createAliveSet(), facts);
+	assert copiesInline(g, inlineInstanceIn("/std/crypto/pure/coreNative.ms"), "at__uint8");
+}
+
+test "a core module calls an @inline instance a reloadable image claimed as an ordinary routine" {
+	const facts = new CEmissionFacts();
+	facts.hcrModules.set("/app/bytes.ms", "bytes");
+	factClaimGeneric(facts, "at__uint8", "/app/bytes.ms", true);
+	const g = createCGen(null as unknown as CheckerContext, "/std/core/typed/index.cms", createAliveSet(), facts);
+	assert !copiesInline(g, inlineInstanceIn("/std/core/typed/index.cms"), "at__uint8");
 }

@@ -1,6 +1,7 @@
 // Call / member / new resolution, overloads and generic instantiation.
 // Reaches the expression dispatcher only through the checkerCallbacks door.
 
+import { recordConsumed, recordsConsumed } from "./bodyReads";
 import { membersOf } from "./unitsInCheck";
 import { macroTakesReceiver } from "../ast/macroParams";
 import { fieldDeclarer, refuseUnassignedRead, requiresInit, noDefaultReason, hiddenHolder, refuseMemberAccess, refuseHiddenConstructor, isSuperReceiver, declaringSymOf, refuseHiddenMethodCall, refuseHookCall, hiddenPrivateField, abstractMethodOwnerName, befriend, unfriend, expansionOf, markExpansion, unwrapDecl, refuseHookValue } from "./visibility";
@@ -7127,6 +7128,8 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 	if (!isStaticClassAccess && isUnresolvedType(propType) && fieldOwnerSym != null) {
 		callDemandField(ctx, fieldOwnerSym, d.property, false, node);
 		propType = getProperty(resolvedObjType, d.property);
+	} else if (!isStaticClassAccess && fieldOwnerSym != null && recordsConsumed()) {
+		recordInferredFieldRead(fieldOwnerSym, d.property, false);
 	}
 	// Engine (macro-body) view of Node.nodeType: the VM wire carries a type-AST
 	// Node tree (mapTypeToAst), not the checker Type the class declares. Type
@@ -7165,6 +7168,7 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 		const staticField = findStaticField(d.object.resolvedSym, d.property);
 		if (staticField != null) {
 			if (isUnresolvedType(staticField.symbolType)) callDemandField(ctx, d.object.resolvedSym, d.property, true, node);
+			else if (recordsConsumed()) recordInferredFieldRead(d.object.resolvedSym, d.property, true);
 			if (ctx.currentFunction == null) {
 				for (const pending of ctx.staticBlockPending) {
 					if (pending == staticField.declNode) {
@@ -8255,3 +8259,22 @@ function findStaticField(classSym: Symbol, fieldName: string): Symbol {
 	return null as unknown as Symbol;
 }
 
+
+function recordInferredFieldRead(owner: Symbol, name: string, isStatic: boolean): void {
+	let cls: Symbol | null = owner;
+	while (cls != null && cls.symbolKind == SymbolKind.Class) {
+		const decl = classDeclNodeOf(cls);
+		if (decl == null || decl.kind != NodeKind.ClassDecl) return;
+		for (const raw of membersOf(decl)) {
+			const wrapped = raw.kind == NodeKind.DecoratedDecl ? (raw.data as DecoratedDeclData).decoratedNode : null;
+			const member = wrapped != null ? wrapped : raw;
+			if (member.kind != NodeKind.PropertyDecl) continue;
+			const pd = member.data as PropertyDeclData;
+			if (pd.propName != name || pd.propIsStatic != isStatic) continue;
+			if (pd.propType == "" && pd.propInitializer != null) recordConsumed(cls.modulePath);
+			return;
+		}
+		if (isStatic) return;
+		cls = parentClassSymOf(cls);
+	}
+}

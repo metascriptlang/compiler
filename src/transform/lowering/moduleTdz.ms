@@ -284,8 +284,13 @@ function guardedWriteStmt(stmt: Node, assign: Node, ctx: TransformContext): Node
 	return makeIf(makeIdentResolved(flagOf(bd.left, ctx)!, loc), makeBlock([stmt], loc), makeBlock(otherwise, loc), loc);
 }
 
-const _moduleFlags = new HashMap<Symbol, Symbol>();
-const _moduleFlagOrder: Symbol[] = [];
+let _moduleFlags = new HashMap<Symbol, Symbol>();
+let _moduleFlagOrder: Symbol[] = [];
+
+export function resetModuleFlags(): void {
+	_moduleFlags = new HashMap<Symbol, Symbol>();
+	_moduleFlagOrder = [];
+}
 
 export function moduleFlagMark(): int32 {
 	return _moduleFlagOrder.length as int32;

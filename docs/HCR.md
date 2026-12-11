@@ -468,6 +468,20 @@ and functions and first calls the idempotent `msHcrCoreInit()`, which runs the
 standard-library inits once. A module id `core` is rejected, because it would collide with
 the core image name.
 
+The files of `@link` and `--link` are link inputs of core and of every image, as the reference
+links its `{.link.}` files into every library; an image names them after the core image, so a
+symbol core already holds resolves to core's one copy and an archive member only the image calls
+is linked into that image. Core alone used to link them, and an archive keeps only the members
+its linker is asked for: an image calling a member core never calls stopped with `undefined
+symbol` (`hcrCoreArchive`: red with the installed msc of `3ca7333b47d4` on m1m and d87 at the
+image link and on rtx at the image load; Alloium's editor met it on macOS through Yoga's
+`libyoga.a`, `YGNodeLayoutGetWidth` called only by a Yoga generic instantiated in a Neon image).
+On a candidate of `72673d59b98b` the case prints `ok` on macOS arm64, rtx Linux and d87 Windows,
+with the count of a member both core and the image call shared (`1 2`); on that candidate plus the
+then-queued `fix-hcr-core-unemitted-mac` and `fix-hcr-tuple-destroy-hook`, the editor's build 0
+linked all its images (`watch: build 0 built in 200694 ms`, this Mac). Not verified: a `.o` named
+by `@link`, which each image now links whole, so a C global in it has a copy per image.
+
 The core image takes the target's shared-library extension (`.dll`, `.so`, `.dylib`)
 whatever `--output` is named, because on Linux and macOS it is a link input of every module
 image, and zig's driver classifies inputs by extension. Measured with zig 0.16.0 on

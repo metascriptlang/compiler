@@ -539,3 +539,131 @@ test "a compile the lowering refuses leaves the session's next compile the same 
 		removeAll(dir);
 	}
 }
+
+const CHAIN_LEAF = "export function leaf(): int32 {\n\treturn 1;\n}\n";
+const CHAIN_MID = "import { leaf } from \"./leaf\";\n\nexport function mid(): int32 {\n\treturn leaf() + 1;\n}\n";
+
+function chainMain(n: int32): string {
+	return `import { mid } from "./mid";\n\nconsole.log(mid() + ${n});\n`;
+}
+
+function chainFiles(): string[][] {
+	return [["main.ms", chainMain(0)], ["mid.ms", CHAIN_MID], ["leaf.ms", CHAIN_LEAF]];
+}
+
+function chunkName(id: string): string {
+	const slash = id.lastIndexOf("/");
+	return slash >= 0 ? id.slice(slash + 1, id.length) : id;
+}
+
+function rebuilt(before: RaiserBuiltChunks, after: RaiserBuiltChunks): string {
+	const out: string[] = [];
+	for (const c of after.set.chunks) {
+		let kept = false;
+		for (const b of before.set.chunks) if (b === c) kept = true;
+		if (!kept) out.push(chunkName(c.id));
+	}
+	return out.join(",");
+}
+
+function rebuiltSteps(files: string[][], entryAt: string, edits: string[][][]): string {
+	const dir = freshDir("rebuilt");
+	try {
+		writeProject(dir, files);
+		const entry = `${dir}/${entryAt}`;
+		const session = createBuildSession(true);
+		let before = compileRaiserChunks(entry, newCliOptions(), session);
+		const steps: string[] = [];
+		const kept: Encoded[] = [];
+		for (const edit of edits) {
+			writeProject(dir, edit);
+			const after = compileRaiserChunks(entry, newCliOptions(), session);
+			steps.push(rebuilt(before, after));
+			kept.push(encoded(after));
+			before = after;
+		}
+		writeProject(dir, files);
+		for (let i = 0; i < edits.length; i += 1) {
+			writeProject(dir, edits[i]);
+			const drift = changed(chunksOf(entry), kept[i]);
+			if (drift != "") steps[i] = `${steps[i]} differs from a fresh compile: ${drift}`;
+		}
+		return steps.join(" | ");
+	} finally {
+		removeAll(dir);
+	}
+}
+
+test "an edit to the entry builds only the entry's chunk again, the same as a fresh compile" {
+	const steps = rebuiltSteps(chainFiles(), "main.ms", [[["main.ms", chainMain(1)]], [["main.ms", chainMain(2)]]]);
+	assert steps == "main.ms | main.ms", steps;
+}
+
+test "an edit to an imported module builds that module and every module importing it again, the same as a fresh compile" {
+	const leaf = rebuiltSteps(chainFiles(), "main.ms", [[["leaf.ms", CHAIN_LEAF.replace("return 1", "return 7")]]]);
+	assert leaf == "leaf.ms,mid.ms,main.ms", leaf;
+	const mid = rebuiltSteps(chainFiles(), "main.ms", [[["mid.ms", CHAIN_MID.replace("+ 1", "+ 5")]]]);
+	assert mid == "mid.ms,main.ms", mid;
+}
+
+const DISPATCH_LIB = `export class Base {
+	m(): int32 {
+		return 1;
+	}
+}
+
+export function callM(b: Base): int32 {
+	return b.m();
+}
+`;
+
+function dispatchMain(body: string): string {
+	return `import { Base, callM } from "./lib";
+
+class Derived extends Base {
+${body}}
+
+try {
+	console.log(callM(new Derived()));
+} catch (e) {
+	console.log("caught", (e as Error).message);
+}
+`;
+}
+
+const OVERRIDES = "\tm(): int32 {\n\t\treturn 2;\n\t}\n";
+const THROWS = "\tm(): int32 {\n\t\tthrow new Error(\"no\");\n\t}\n";
+
+test "an override the entry adds or makes throw builds the library chunk that dispatches to it again, the same as a fresh compile" {
+	const steps = rebuiltSteps([["main.ms", dispatchMain("")], ["lib.ms", DISPATCH_LIB]], "main.ms", [[["main.ms", dispatchMain(OVERRIDES)]], [["main.ms", dispatchMain(THROWS)]], [["main.ms", dispatchMain(OVERRIDES)]]]);
+	assert !steps.includes("differs"), steps;
+	const out = sameOutput([["main.ms", dispatchMain(THROWS)], ["lib.ms", DISPATCH_LIB]]);
+	assert out == "", out;
+}
+
+test "a kept session's later compiles run what a fresh compile runs" {
+	const dir = freshDir("runs");
+	try {
+		const entry = writeProject(dir, [["main.ms", dispatchMain("")], ["lib.ms", DISPATCH_LIB]]);
+		const session = createBuildSession(true);
+		const outputs: string[] = [];
+		for (const body of ["", OVERRIDES, THROWS, ""]) {
+			writeFile(entry, dispatchMain(body));
+			outputs.push(printed(linkRaiserChunks(compileRaiserChunks(entry, newCliOptions(), session)).module).trim());
+		}
+		assert outputs.join(" | ") == "1 | 2 | caught no | 1", outputs.join(" | ");
+	} finally {
+		removeAll(dir);
+	}
+}
+
+test "an app edit that starts and stops using library generics builds in a kept session what a fresh compile builds" {
+	const names = rebuiltSteps(flowFiles(FLOW, PLAIN_VIEW), "app/main.ms", [[["app/view.ms", NAMES_VIEW]], [["app/view.ms", ITEMS_VIEW]], [["app/view.ms", PLAIN_VIEW]]]);
+	assert names == "view.ms,main.ms | view.ms,main.ms | view.ms,main.ms", names;
+	const literal = rebuiltSteps(flowFiles(FLOW, NAMES_VIEW), "app/main.ms", [[["app/view.ms", NAMES_VIEW.replace("\"yy\"", "\"zzz\"")]]]);
+	assert literal == "view.ms,main.ms", literal;
+	const boxes = rebuiltSteps(flowFiles(BOX_WITH_LATER_ASYNC, PLAIN_VIEW), "app/main.ms", [[["app/view.ms", BOX_VIEW]], [["app/view.ms", PLAIN_VIEW]]]);
+	assert !boxes.includes("differs"), boxes;
+	const slots = rebuiltSteps(viewFiles(), "app/main.ms", [[["app/view.ms", THROWING_VIEW]], [["app/view.ms", PRESSING_VIEW]]]);
+	assert !slots.includes("differs"), slots;
+}

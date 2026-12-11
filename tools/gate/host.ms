@@ -59,8 +59,8 @@ export function freeCores(idle: number, cores: number): string {
 	return (idle * cores / 100).toFixed(1);
 }
 
-function kilobytes(meminfo: string, key: string): number {
-	let found: number = 0;
+function kilobytes(meminfo: string, key: string): number | null {
+	let found: number | null = null;
 	for (const line of meminfo.split("\n")) {
 		if (!line.startsWith(key)) continue;
 		const f = fields(line);
@@ -70,7 +70,8 @@ function kilobytes(meminfo: string, key: string): number {
 }
 
 export function ramRoom(meminfo: string, peakKb: number, owedKb: number): boolean {
-	return kilobytes(meminfo, "MemAvailable") - peakKb - owedKb >= kilobytes(meminfo, "MemTotal") / 10;
+	const available = kilobytes(meminfo, "MemAvailable") ?? kilobytes(meminfo, "MemFree") ?? 0;
+	return available - peakKb - owedKb >= (kilobytes(meminfo, "MemTotal") ?? 0) / 10;
 }
 
 export function owedKb(ticketKbs: number[], heldKb: number): number {
@@ -125,6 +126,12 @@ test "a test starts only while a tenth of the RAM stays free past its peak and w
 	assert !ramRoom(meminfo, TEST_JOB_KB, owedKb([7000000, 1000000], 0));
 	assert ramRoom(meminfo, TEST_JOB_KB, owedKb([7000000, 1000000], 6000000));
 	assert owedKb([1000], 5000) == 0;
+}
+
+test "on Windows, whose meminfo has no MemAvailable, MemFree is the RAM a test may take" {
+	const windows = "MemTotal:       100000000 kB\nMemFree:        21000000 kB\nSwapTotal:      11611128 kB\n";
+	assert ramRoom(windows, TEST_JOB_KB, 0);
+	assert !ramRoom(windows, TEST_JOB_KB, owedKb([7000000, 1000000], 0));
 }
 
 test "a peak is the largest MaxRSS a build summary prints, rounded up past its whole unit" {

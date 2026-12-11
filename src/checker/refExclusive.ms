@@ -7,10 +7,10 @@ import { isAssignOp } from "../ast/operators";
 import { CheckerContext, addOnce } from "./context";
 import { receiverOf, calledRoutineType, routineBody } from "./effects";
 import { hasFlag, SymbolFlag } from "./symbol";
-import { skipModifier, valueCopyRepr } from "./types";
+import { skipModifier, valueCopyRepr, isReadonlyView } from "./types";
 import { carriesPointer, formalAt, calleeMayResize, resizesReceiver } from "./varPartitions";
 import {
-	Place, PlaceScope, RootKind, Overlap, BufferSlot,
+	Place, PlaceScope, RootKind, Overlap, BufferSlot, PlaceStep, StepKind, IndexKind,
 	placeOf, placesOf, sourcesOf, structuralOverlap, bufferOf, pathText,
 } from "./places";
 
@@ -28,11 +28,16 @@ function isValueArray(t: Type | null): boolean {
 	return repr != null && repr.kind == TypeKind.Array;
 }
 
-export function passesByAddress(call: Node): boolean {
+function isViewFormal(t: Type | null): boolean {
+	const f = skipModifier(t);
+	return f != null && f.kind == TypeKind.Span;
+}
+
+export function needsExclusivityCheck(call: Node): boolean {
 	const fnType = calledRoutineType(call);
 	if (fnType == null) return false;
 	for (const formal of fnType.typeChildren) {
-		if (isRefFormal(formal)) return true;
+		if (isRefFormal(formal) || isViewFormal(formal)) return true;
 	}
 	return false;
 }
@@ -111,7 +116,7 @@ function othersResize(scope: PlaceScope, rp: Place, b: BufferSlot, passed: Passe
 	return capturedByClosure(routineBody(scope.routine), rp.root);
 }
 
-function laterResize(ctx: CheckerContext, scope: PlaceScope, rp: Place, b: BufferSlot, node: Node): string {
+function laterResize(ctx: CheckerContext, scope: PlaceScope, rp: Place, b: BufferSlot, node: Node, heldByCaller: boolean = false): string {
 	let found = "";
 	const visit = (n: Node): void => {
 		if (found != "" || nestedRoutine(n)) return;
@@ -129,7 +134,7 @@ function laterResize(ctx: CheckerContext, scope: PlaceScope, rp: Place, b: Buffe
 				const recv = receiverOf(n);
 				const grown = recv != null && resizesReceiver(n, recv) ? touches(scope, rp, recv) : null;
 				if (grown != null) found = `resizes '${pathText(grown.written)}'`;
-				if (found == "" && calleeMayResize(ctx.dispatchRegistry, n, b.elem) && othersResize(scope, rp, b, passedOf(n), -1)) {
+				if (found == "" && !heldByCaller && calleeMayResize(ctx.dispatchRegistry, n, b.elem) && othersResize(scope, rp, b, passedOf(n), -1)) {
 					found = `calls ${calleeName(n)}, which may resize the array it is in`;
 				}
 			},
@@ -175,9 +180,34 @@ function checkRef(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Pa
 	}
 }
 
+function elementOfView(scope: PlaceScope, r: Passed): Place | null {
+	const p = placeOf(scope, r.node);
+	if (p == null || p.root == null) return null;
+	const steps: PlaceStep[] = p.steps.slice();
+	if (steps.length > 0 && steps[steps.length - 1].kind == StepKind.Slice) steps.pop();
+	steps.push({ kind: StepKind.Index, field: "", index: IndexKind.Unknown, constant: 0, indexSym: null, checked: false, inUnion: false, type: skipModifier(r.formal)!.typeReturn });
+	return { root: p.root, rootKind: p.rootKind, steps, aliasSteps: p.aliasSteps, written: p.written };
+}
+
+function checkView(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Passed[], ri: int32): void {
+	const rp = elementOfView(scope, passed[ri]);
+	const b = rp != null ? bufferOf(rp) : null;
+	if (b == null) return;
+	const heldByCaller = b.view && (rp!.rootKind == RootKind.PlainParam || rp!.rootKind == RootKind.ReadonlyParam)
+		&& !rp!.steps.some((s: PlaceStep): boolean => s.kind == StepKind.Deref && !isViewFormal(s.type));
+	for (let ai = ri + 1; ai < passed.length; ai += 1) {
+		const change = laterResize(ctx, scope, rp!, b, passed[ai].node, heldByCaller);
+		if (change == "") continue;
+		const kind = isReadonlyView(skipModifier(passed[ri].formal)) ? "Readonly<Span>" : "writable Span";
+		addOnce(ctx, `cannot pass '${pathText(passed[ri].node)}' as a ${kind} to ${calleeName(call)}: a later argument ${change}, which moves the array the view reads — do that before the call, into a local`, passed[ri].node);
+		return;
+	}
+}
+
 export function checkCallExclusivity(ctx: CheckerContext, scope: PlaceScope, call: Node): void {
 	const passed = passedOf(call);
 	for (let i = 0; i < passed.length; i += 1) {
 		if (isRefFormal(passed[i].formal)) checkRef(ctx, scope, call, passed, i);
+		else if (isViewFormal(passed[i].formal)) checkView(ctx, scope, call, passed, i);
 	}
 }

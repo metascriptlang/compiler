@@ -90,7 +90,9 @@ function genExternDecl(g: CGen, node: Readonly<Node>): void {
 function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlineCopy: boolean = false): void {
 	const d = node.data as FunctionDeclData;
 	const sym = node.resolvedSym;
-	if (!inlineCopy && !g.preparingDeclarations && sym != null && copiesInline(g, sym)) return;
+	const ovIdx = sym != null ? sym.overloadIdx : 0;
+	let name = mangledFunctionName(g.emissionFacts.moduleNameRoots!, sym, d.fnName, ovIdx);
+	if (!inlineCopy && !g.preparingDeclarations && sym != null && copiesInline(g, sym, name)) return;
 
 	// Tier 1: body-less overload signature — typecheck-only, skip codegen emission entirely.
 	// The implementation (same name, no 'overload' flag) emits the actual C function.
@@ -100,8 +102,6 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 	// Module-qualified name (Standard reference implementation parity)
 	const routineFlags = decodeRoutineFlags(d.fnFlags);
 	const isExternFn = (sym != null && hasFlag(sym, SymbolFlag.ImportC)) || routineFlags.has(RoutineFlag.Extern);
-	const ovIdx = sym != null ? sym.overloadIdx : 0;
-	let name = mangledFunctionName(g.emissionFacts.moduleNameRoots!, sym, d.fnName, ovIdx);
 
 	// Track whether we already emitted the proto or the body
 	const alreadyDeclared = nameSetHas(g.declaredProcs, name);
@@ -604,7 +604,7 @@ function genGlobalVar(g: CGen, node: Readonly<Node>): void {
 		}
 		if (staticDataConstBinding(node)) {
 			const plainArrayType = exportedConstArrayType(node.resolvedSym);
-			const braced = readonlyDataBracedInit(g, init, node.nodeType, plainArrayType != null);
+			const braced = readonlyDataBracedInit(g, init, node.nodeType, plainArrayType != null ? 1 : 0);
 			if (braced == "") {
 				addCGenError(g, `internal: module constant '${d.declName}' is static data, but its initializer has no braced form in ${g.modulePath}`, node.location.line, node.location.column);
 				return;

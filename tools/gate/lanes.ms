@@ -1,6 +1,30 @@
-export const TIERS = ["src/test/c/index.ms", "src/test/js/index.ms", "src/test/handoff/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
+export const TIERS = ["src/test/c/index.ms", "src/test/c/core.ms", "src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/js/core.ms", "src/test/handoff/index.ms", "src/test/handoff/core.ms", "src/test/handoffSlow/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/lang/core.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
 export const GRAPH_LANES_WINDOWS = ["boundary", "build", "cache", "crypto", "guard", "suite", "tests", "toolchain"];
-const SHARDED_TIERS = ["src/test/c/index.ms"];
+const SHARDED_TIERS = ["src/test/cSlow/index.ms", "src/test/handoff/index.ms", "src/test/handoff/core.ms"];
+export const SLOW_TIERS = ["src/test/cSlow/index.ms", "src/test/handoffSlow/index.ms"];
+export const CORE_TIERS = ["src/test/c/core.ms", "src/test/js/core.ms", "src/test/handoff/core.ms", "src/test/lang/core.ms"];
+
+export function fullTier(core: string): string {
+	return `${core.substring(0, core.length - "core.ms".length)}index.ms`;
+}
+
+export function optionalTiers(): string[] {
+	const full = CORE_TIERS.map(fullTier);
+	return TIERS.filter((tier: string): boolean => SLOW_TIERS.includes(tier) || full.includes(tier));
+}
+
+export function tierDirectory(tier: string): string {
+	return tier.substring(0, tier.lastIndexOf("/") + 1);
+}
+
+export function scopeTiers(kept: string[] | null, whole: string[]): string[] {
+	const optional = optionalTiers();
+	return TIERS.filter((tier: string): boolean => {
+		if (optional.includes(tier)) return whole.includes(tier);
+		if (CORE_TIERS.includes(tier) && whole.includes(fullTier(tier))) return false;
+		return kept == null || kept.includes(tier);
+	});
+}
 
 export interface TestJob {
 	file: string;
@@ -26,6 +50,7 @@ export function tierArgs(job: TestJob): string[] {
 export function testNode(file: string, shard: string): string {
 	if (file == "src/index.ms") return "suite";
 	let name = file.startsWith("src/test/") ? file.substring(9) : file;
+	if (name.endsWith("/core.ms")) name = `${name.substring(0, name.length - 8)}Core`;
 	if (name.endsWith("/index.ms")) name = name.substring(0, name.length - 9);
 	if (name.endsWith(".ms")) name = name.substring(0, name.length - 3);
 	const cut = shard.lastIndexOf("/");
@@ -88,7 +113,6 @@ export function toolsNodes(changed: string[], isFile: (path: string) => boolean)
 export interface LaneRun {
 	subject: string;
 	limitSecs: number;
-	run: string;
 	par: number;
 	guardShards: number;
 	hcrShards: number;
@@ -97,6 +121,7 @@ export interface LaneRun {
 	only: string;
 	release: boolean;
 	solanaReplays: boolean;
+	hcrIcOracle: boolean;
 }
 
 export function laneOptions(lane: string, r: LaneRun): string[] {
@@ -109,7 +134,7 @@ export function laneOptions(lane: string, r: LaneRun): string[] {
 		return more;
 	}
 	if (lane == "guard") return [`-DguardShards=${r.guardShards}`];
-	if (lane == "hcr") return [`-DhcrShards=${r.hcrShards}`];
+	if (lane == "hcr") return r.hcrIcOracle ? [`-DhcrShards=${r.hcrShards}`] : [`-DhcrShards=${r.hcrShards}`, "-DhcrIcOracle=0"];
 	if (lane == "solana") return r.solanaReplays ? [] : ["-DsolanaReplays=0"];
 	if (lane == "crypto") return r.release ? ["-DcryptoSlow=1"] : [];
 	return [];
@@ -120,7 +145,7 @@ export function testMode(release: boolean): string {
 }
 
 export function graphArgs(lane: string, nodes: string, r: LaneRun): string[] {
-	return ["build", "--colors=off", `-Dlanes=${nodes}`, `-Dsubject=${r.subject}`, `-DlaneLimit=${r.limitSecs}`, `-DlaneRun=${r.run}`, `-DtestMode=${testMode(r.release)}`].concat(laneOptions(lane, r)).concat(["lanes"]);
+	return ["build", "--colors=off", `-Dlanes=${nodes}`, `-Dsubject=${r.subject}`, `-DlaneLimit=${r.limitSecs}`, `-DtestMode=${testMode(r.release)}`].concat(laneOptions(lane, r)).concat(["lanes"]);
 }
 
 export function builtDirectory(output: string): string | null {
@@ -134,6 +159,12 @@ export function builtDirectory(output: string): string | null {
 
 export function solanaWantsReplays(release: boolean, solanaPaths: string[]): boolean {
 	return release || solanaPaths.some((path: string): boolean => under(path, "tools/solana/") || under(path, "runtime/freestanding/"));
+}
+
+// The IC oracle's twelve slices set the hcr lane's wall at 15-22 min each (rtx, 2026-12-10), so a land runs them only for a
+// slice that changes the incremental-compilation machinery they compare, and the release ladder always does.
+export function hcrWantsIcOracle(release: boolean, hcrPaths: string[]): boolean {
+	return release || hcrPaths.some((path: string): boolean => under(path, "src/test/ic/") || under(path, "src/compiler/transam/"));
 }
 
 function digitsAfter(line: string, head: string): number | null {
@@ -198,17 +229,18 @@ export function tierCompiles(deps: string, top: string, changed: string[]): bool
 	return changed.some((path: string): boolean => modules.includes(`${top}/${path}`));
 }
 
-test "the c tier is sharded and the others run whole" {
-	assert testJobs(3).map((j: TestJob): string => `${j.file} ${j.shard}`).slice(0, 4).join("|") == "src/test/c/index.ms 0/3|src/test/c/index.ms 1/3|src/test/c/index.ms 2/3|src/test/js/index.ms -";
-	assert testJobs(3).length == 10 && testJobs(1).length == 8 && testJobs(1)[0].shard == "-";
+test "only the cSlow, handoff and handoff core tiers are sharded and the others run whole" {
+	assert testJobs(3).map((j: TestJob): string => `${j.file} ${j.shard}`).slice(0, 6).join("|") == "src/test/c/index.ms -|src/test/c/core.ms -|src/test/cSlow/index.ms 0/3|src/test/cSlow/index.ms 1/3|src/test/cSlow/index.ms 2/3|src/test/js/index.ms -";
+	assert testJobs(3).length == 20 && testJobs(1).length == 14 && testJobs(1)[2].shard == "-";
+	assert testJobs(3).filter((j: TestJob): boolean => j.shard != "-").every((j: TestJob): boolean => j.file == "src/test/cSlow/index.ms" || j.file == "src/test/handoff/index.ms" || j.file == "src/test/handoff/core.ms");
 }
 
 test "a tier names its node by its directory or file, and a shard by its index" {
 	assert testNode("src/index.ms", "-") == "suite";
-	assert testNode("src/test/c/index.ms", "1/3") == "tests.c1";
-	assert testNode("src/test/handoff/index.ms", "-") == "tests.handoff";
+	assert testNode("src/test/c/index.ms", "-") == "tests.c" && testNode("src/test/cSlow/index.ms", "1/3") == "tests.cSlow1";
+	assert testNode("src/test/handoff/index.ms", "-") == "tests.handoff" && testNode("src/test/handoff/core.ms", "-") == "tests.handoffCore" && testNode("src/test/handoff/index.ms", "2/3") == "tests.handoff2";
 	assert testNode("src/test/helpers.ms", "-") == "tests.helpers";
-	assert partName("tests", { file: "src/test/c/index.ms", shard: "1/3" }) == "tests.src_test_c_index_ms_1_3.part";
+	assert partName("tests", { file: "src/test/cSlow/index.ms", shard: "1/3" }) == "tests.src_test_cSlow_index_ms_1_3.part";
 	assert partName("suite", { file: "src/index.ms", shard: "-" }) == "suite.src_index_ms.part";
 }
 
@@ -224,12 +256,15 @@ test "a changed tool selects its checks, and the gate's own modules run the gate
 }
 
 test "a lane's build names its nodes, the candidate, its limit and what the lane asks for" {
-	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, run: "7.1", par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "a,b", release: false, solanaReplays: false };
-	assert graphArgs("corpus", "corpus", r).join(" ") == "build --colors=off -Dlanes=corpus -Dsubject=/c/msc -DlaneLimit=5400 -DlaneRun=7.1 -DtestMode=release -DcorpusRaiser=1 -DcorpusOnly=a,b lanes";
+	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "a,b", release: false, solanaReplays: false, hcrIcOracle: true };
+	assert graphArgs("corpus", "corpus", r).join(" ") == "build --colors=off -Dlanes=corpus -Dsubject=/c/msc -DlaneLimit=5400 -DtestMode=release -DcorpusRaiser=1 -DcorpusOnly=a,b lanes";
 	assert laneOptions("san", r).join(" ") == "-DcorpusOnly=a,b" && laneOptions("guard", r).join(" ") == "-DguardShards=4" && laneOptions("hcr", r).join(" ") == "-DhcrShards=2";
+	assert laneOptions("hcr", { ...r, hcrIcOracle: false }).join(" ") == "-DhcrShards=2 -DhcrIcOracle=0";
+	assert hcrWantsIcOracle(true, []) && hcrWantsIcOracle(false, ["src/compiler/transam/query.ms"]) && hcrWantsIcOracle(false, ["src/test/ic/cases/a.txt"])
+		&& !hcrWantsIcOracle(false, ["std/fs/index.ms", "src/compiler/cache.ms", "src/compiler/compile.ms", "src/test/hcr/run.ms"]);
 	assert laneOptions("solana", r).join(" ") == "-DsolanaReplays=0" && laneOptions("crypto", r).length == 0 && laneOptions("build", r).join(" ") == "-DcandidateLto=1";
-	assert laneOptions("tests.c1", r).join(" ") == "-DtestShards=3 --summary=all" && laneOptions("suite", r).join(" ") == "--summary=all" && laneOptions("lsp", r).length == 0;
-	assert graphArgs("suite", "suite", { ...r, release: true }).join(" ") == "build --colors=off -Dlanes=suite -Dsubject=/c/msc -DlaneLimit=5400 -DlaneRun=7.1 -DtestMode=debug --summary=all lanes";
+	assert laneOptions("tests.cSlow1", r).join(" ") == "-DtestShards=3 --summary=all" && laneOptions("suite", r).join(" ") == "--summary=all" && laneOptions("lsp", r).length == 0;
+	assert graphArgs("suite", "suite", { ...r, release: true }).join(" ") == "build --colors=off -Dlanes=suite -Dsubject=/c/msc -DlaneLimit=5400 -DtestMode=debug --summary=all lanes";
 }
 
 test "the directory a build names last is the one read" {
@@ -250,4 +285,13 @@ test "node logs join without their trailers, and the worst exit code is the lane
 	const lsp = laneLog("lsp", ["lsp.log", "guard.0.log"], read);
 	assert lsp.rc == 1 && lsp.text == "FAIL x: y\n";
 	assert laneLog("fmt", ["lsp.log"], read).rc == -1;
+}
+
+test "a land gate runs the cores and the small tiers, and a tier whole only when it is named" {
+	assert scopeTiers(null, []).length == TIERS.length - optionalTiers().length;
+	assert scopeTiers(null, []).join(",") == "src/test/c/core.ms,src/test/js/core.ms,src/test/handoff/core.ms,src/test/checker3pass/index.ms,src/test/lang/core.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms";
+	assert scopeTiers(null, ["src/test/js/index.ms"]).join(",") == "src/test/c/core.ms,src/test/js/index.ms,src/test/handoff/core.ms,src/test/checker3pass/index.ms,src/test/lang/core.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms";
+	assert scopeTiers(null, optionalTiers()).join(",") == "src/test/c/index.ms,src/test/cSlow/index.ms,src/test/js/index.ms,src/test/handoff/index.ms,src/test/handoffSlow/index.ms,src/test/checker3pass/index.ms,src/test/lang/index.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms";
+	assert scopeTiers(["src/test/c/core.ms", "src/test/lang/core.ms", "src/test/lang/index.ms"], ["src/test/cSlow/index.ms"]).join(",") == "src/test/c/core.ms,src/test/cSlow/index.ms,src/test/lang/core.ms";
+	assert CORE_TIERS.every((core: string): boolean => TIERS.includes(core) && TIERS.includes(fullTier(core))) && SLOW_TIERS.every((tier: string): boolean => TIERS.includes(tier));
 }

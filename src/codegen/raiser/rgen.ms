@@ -33,7 +33,7 @@ import {
 	resolveStaticInitGuard, queueRaiserDiagnostics,
 } from "./context";
 import { linkExternsToExports } from "./exportLink";
-import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads } from "./statements";
+import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads, swapLoopWrites, projectLoopWrites } from "./statements";
 import { bodyIsErrorBlind } from "../../checker/raises";
 import { compilePackedExpr, compileExpr, staticCalleeIndex, classTargetKey, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature, wordAddressNode } from "./expressions";
 import { createLegacyEntry, locationResult } from "./packedCalls";
@@ -913,6 +913,15 @@ export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals
 }
 
 export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserModule {
+	const outer = swapLoopWrites(projectLoopWrites(modules.map((m: RaiserModuleInput): string => m.modulePath), modules.map((m: RaiserModuleInput): Node => m.program), dispatchRegistry, []));
+	try {
+		return generateProjectCode(modules, dispatchRegistry, plan, exported, keepGlobals);
+	} finally {
+		swapLoopWrites(outer);
+	}
+}
+
+function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, plan: DynamicModulePlan, exported: ExportedSymInfo[], keepGlobals: boolean): RaiserModule {
 	queueRaiserDiagnostics(linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program)));
 	const functions: RaiserFunction[] = [];
 	const globals: RaiserGlobalMap = { items: [] };
@@ -1056,7 +1065,12 @@ export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegi
 	const initIndices: number[] = [];
 	const deinitIndices: number[] = [];
 	for (let mi = 0; mi < modules.length; mi += 1) {
-		setRaiserModulePath(modules[mi].modulePath);
+		const path = modules[mi].modulePath;
+		if (plan.lazy.has(path) && !plan.records.includes(path)) {
+			initIndices.push(-1);
+			continue;
+		}
+		setRaiserModulePath(path);
 		const body = compileModuleBody(modules[mi].program, globalFuncMap, globals, `_${mi}`, hostKeepsGlobals);
 		if (body.deinit != null) {
 			functions.push(body.deinit!);

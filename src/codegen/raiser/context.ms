@@ -10,7 +10,7 @@ import { MemKind } from "../../raiser/layout";
 import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, CLOSURE_LAYOUT, raiserInt, raiserFloat, raiserBool, raiserConstString, raiserNil } from "../../raiser/value";
 import { Node, Symbol, SymbolKind, SymbolFlag, Type, TypeKind, InlineFrame } from "../../ast/node";
 import { RaiserCopyPlan } from "../../raiser/valueCopy";
-import { RaiserInlineSite, RaiserFunction, createRaiserFunction } from "../../raiser/module";
+import { RaiserInlineSite, RaiserFunction, createRaiserFunction, adoptClassTypes } from "../../raiser/module";
 import { CHUNK_IMPORT_BASE, RaiserFunctionSource, classIdOf } from "../../raiser/chunk";
 import { CheckerError, Severity, DispatchRegistry, createDispatchRegistry } from "../../checker/context";
 import { placedCtorBody, placedInstanceOf, placedInstances } from "../../checker/instantiate";
@@ -40,7 +40,8 @@ export function getRaiserModulePath(): string {
 	return _raiserModulePath;
 }
 
-export function queueRaiserCompileError(message: string, line: int32, column: int32, fatal: boolean = false): void {
+export function queueRaiserCompileError(message: string, line: int32, column: int32, refusal: boolean = false): void {
+	const fatal = refusal || (_stdDemandDepth == 0 && stdModuleName(_raiserModulePath) == "");
 	const tagged = _raiserModulePath == "" ? message : `[${_raiserModulePath}] ${message}`;
 	if (fatal) {
 		_refusalsQueued += 1;
@@ -280,7 +281,7 @@ export function createCompiledFunction(s: RaiserCompState, name: string, arity: 
 	}
 	const func = createRaiserFunction(name, s.code, s.constants, arity, 0, s.regClasses.length, s.regClasses, s.inlineSites, callShape);
 	func.copyPlans = s.copyPlans;
-	func.classTypes = s.classTypes;
+	adoptClassTypes(func, s.classTypes);
 	const sources = _sources;
 	if (sources != null) {
 		sources.push({ name, code: s.code, constants: s.constants, arity, regCount: s.regClasses.length as int32, classes: s.regClasses, inlineSites: s.inlineSites, callShape, copyPlans: s.copyPlans, classTypes: s.classTypes, routineRefs: s.routineRefs, hostSignatures: s.hostSignatures });
@@ -783,7 +784,8 @@ function demandInsideStd(demand: () => int32): int32 {
 }
 
 function demandStd(sym: Symbol, demand: () => int32): int32 {
-	if (stdModuleName(sym.modulePath) == "") return demand();
+	const origin = sym.instantiatedFrom != null ? sym.instantiatedFrom : sym;
+	if (stdModuleName(origin.modulePath) == "") return demand();
 	const mark = _raiserCompileErrors.length;
 	const idx = demandInsideStd(demand);
 	const site = _callSite;
@@ -961,7 +963,7 @@ export function emitTrapNil(s: RaiserCompState, message: string): int32 {
 
 function writesResultAfterReading(op: RaiserOpcode): boolean {
 	return match (op) {
-		RaiserOpcode.LoadConst | RaiserOpcode.LoadInt | RaiserOpcode.AddI64Imm | RaiserOpcode.SubI64Imm | RaiserOpcode.LoadGlobal | RaiserOpcode.LoadField | RaiserOpcode.LoadIndex
+		RaiserOpcode.LoadConst | RaiserOpcode.LoadInt | RaiserOpcode.AddI64Imm | RaiserOpcode.SubI64Imm | RaiserOpcode.LoadGlobal | RaiserOpcode.LoadField | RaiserOpcode.LoadSlot | RaiserOpcode.LoadIndex
 			| RaiserOpcode.AddI64 | RaiserOpcode.SubI64 | RaiserOpcode.MulI64 | RaiserOpcode.DivI64
 			| RaiserOpcode.ModI64 | RaiserOpcode.NegI64
 			| RaiserOpcode.AddU64 | RaiserOpcode.SubU64 | RaiserOpcode.MulU64 | RaiserOpcode.DivU64 | RaiserOpcode.ModU64
@@ -1040,7 +1042,8 @@ export function landResult(
 		emitInst(s, raiserABC(RaiserOpcode.MoveN, target, reg, words));
 		return;
 	}
-	const tail = reg >= firstTemp && classOfReg(s, reg) == classOfReg(s, target as int32) ? lastWriteTail(s, startPc, reg) : 0;
+	const reusesShell = classOfReg(s, reg) == RaiserRegClass.Dyn && s.code.length > startPc && s.code[s.code.length - 1].op == RaiserOpcode.LoadSlot;
+	const tail = reg >= firstTemp && !reusesShell && classOfReg(s, reg) == classOfReg(s, target as int32) ? lastWriteTail(s, startPc, reg) : 0;
 	if (tail > 0) {
 		const end = s.code.length;
 		s.code[end - tail].a = target;

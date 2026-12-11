@@ -39,9 +39,9 @@ unless its `@columns` says otherwise.
 | A JS object held by wasm | an `extern class` a `when` declares for JS only is a parameter or result of a JS function called by name, of an exported `@wasm` function (its `Promise` result too) and of a callback, nullable too; it crosses as the object itself, so JS gets back the object it passed (`===`); wasm-placed code holds a reference whose `==`, `Map` key and `includes` are the JS object's identity; the JS side keeps the object until wasm drops its last reference; wasm-placed code calls its declared methods, reads and writes its declared fields, builds one with `new C(args)` and calls its static methods, each through a generated JS import keyed by class and member (parameters and result as a JS function called by name has, a `Promise` result awaited); `extern class B extends A` lets a `B` go where an `A` is declared and use `A`'s members; `instanceof` and `as` between JS classes are tested in wasm and agree with JS, because the object is made as the most derived declared class JS reports, a failed `as` being the `invalid object conversion: A is not B` defect naming the declared classes, as the all-JS program prints it; a wasm class extending a JS class, a static field, an accessor of a JS class, a method used as a value, a cast or `instanceof` to or from a non-JS type, a `ref` or `out` of it and a struct field of it at the boundary are refused | `jsObjectHeld`, `jsObjectCrossing`, `jsObjectKeyed`, `jsObjectMembers`, `jsObjectExtends`, `jsObjectMemberAwait`, `jsObjectMemberGuards`, `refusedJsObject`, `refusedJsObjectMembers`, `refusedJsObjectUndeclared` |
 | A closure handed to a JS function | a function-typed parameter of a JS function called by name, or of a method of a held JS class, takes a closure of the wasm side, lent for the call: the JS function calls it any number of times, recursively too, until it returns or throws; its parameters and result are a JS function's result and parameters (bool, integer, float, string, exported enum, JS object, each also nullable; void result); its environment is released when the call ends; a call after the JS function returned throws on the JS side without entering wasm; a throw inside it reaches the JS function, then the wasm caller, then the outer JS caller; outside `--danger` a wrong JS value handed to it throws naming the JS function, the closure and the argument; a nullable closure parameter, a mode, a function, `Span`, `Vec`, struct, `Handle` or `Promise` in its signature, a closure parameter of a JS function that returns a `Promise`, and a function stored in a JS field are refused by name | `closureLent`, `closureLentLate`, `closureLentDestroy`, `closureLentMember`, `closureLentObject`, `closureLentEnum`, `closureLentMix`, `closureLentWrong`, `closureLentLedger`, `refusedClosure`, `refusedClosureField` |
 | A function a JS function keeps | a `JsFunction<F>` parameter (`std/ffi`) of a JS function called by name, or of a method, a constructor or a static of a held JS class, takes an owner that wasm-placed code makes with `JsFunction.from(f)`; JS gets one function per owner (`===` whenever the same owner is passed, to any JS function; two `from` of one closure are two) and calls it while wasm-placed code holds a reference to the owner, recursively too; after the last reference is dropped a call throws on the JS side without entering wasm, naming the JS function that first received the owner, in `--release` and `--danger` too; the closure's environment is released at the drop, and a drop inside its own running call takes effect when that call ends; an owner only its own closure references is dropped by the cycle collector; its parameters are a bool, an integer, a float, a string or an exported enum, each also nullable, or a JS object, its result void or a bool, an integer, a float, a string or an exported enum, each also nullable; a throw inside it reaches the JS caller, and a JS throw passes through it; outside `--danger` a wrong JS value handed to it throws naming the JS function, the closure and the argument; a JS function that returns a `Promise` takes one, and a lent closure may stand beside it; one alive at exit is not in the leak report; `.ms` code cannot call it, cast it or compare two of them, on every backend; the all-JS build has no ownership, so there a call after the drop runs; a nullable one, one as a JS function's result or read from a JS field, one written to a JS field, one inside a lent or kept closure's signature, an `async` closure inside and one as a parameter or result of an exported `@wasm` function are refused by name | `jsFunctionKept`, `jsFunctionKeptDrop`, `jsFunctionKeptSelfDrop`, `jsFunctionKeptIdentity`, `jsFunctionKeptCollector`, `jsFunctionKeptReuse`, `jsFunctionKeptReuseMany`, `jsFunctionKeptKinds`, `jsFunctionKeptEnum`, `jsFunctionKeptEnumTwo`, `jsFunctionKeptEnumMixed`, `jsFunctionKeptEnumWrong`, `jsFunctionKeptWrong`, `jsFunctionKeptThrow`, `jsFunctionKeptSites`, `jsFunctionKeptInference`, `jsFunctionKeptRecursion`, `jsFunctionKeptLeak`, `jsFunctionKeptUnpassed`, `refusedJsFunction`, `refusedJsFunctionChecker` |
-| Errors | a JS throw in a callback reaches the JS caller as the same object; a wasm throw reaches it as an Error; a trap ends the instance and every later call says so | `callbackThrow*`, `spanThrow`, `handleTrap` |
+| Errors | an error crosses as itself: an exported `Error` subclass of a placed module thrown in wasm reaches the JS catcher as an instance of the JS half's own class (built without running its constructor) with `message`, `name` and its public fields (bool, integer, float, string, struct and nested `Error` fields, each also nullable); a JS error reaches wasm the same way, and one wasm rethrows as caught is the JS original, by identity, its fields written back; any other error crosses as `Error` with `name` and `message`; an exported `Error` subclass with a field of another class type, an enum field, a private field or a hook is refused where it is declared; a trap ends the instance and every later call says so | `error*`, `refusedErrorClass`, `callbackThrow*`, `spanThrow`, `handleTrap` |
 | Owner `Handle<T>` of an exported class | wasm owns it, JS holds a counted reference: `release`, `retain`, `[Symbol.dispose]`; a release while a call lends it waits for that call. The JS side reaches the object as `h.value().member`: a method call and a getter or setter run in wasm on the handle, a read or write of a number, boolean or enum field is done by the JS side in wasm memory, and any other field goes through a call; `h.value()` used any other way, and a write or method call through a copied struct or `Vec` field, are refused. `Handle.retain(new C(…))` written on the JS side builds the object in wasm; any other `Handle.retain`, `Handle.borrow` or `Handle.at` of the class there is refused, so a `Handle<C>` on the JS side always holds a wasm object. A JS caller outside the program that holds a handle reaches the object as `h.ptr.object()`, which carries every public member of the class and of its bases with a boundary form (a member the class overrides is the class's): methods, fields, and getters and setters as accessors under their own name (`o.twice`, `o.twice = 4`), the JS half's own calls or not; a member with a callback parameter and one with no boundary form are absent, so a read is `undefined` and a write throws, as on a plain class instance. Outside `--danger` its arguments are checked as an exported function's are (`TypeError`/`RangeError` naming `Class.member` and the parameter, the instance surviving), and a `Handle` argument must be a handle of the declared class (`got Handle<Gauge>`) | `handleForeign`, `handleBasic`, `handleRetain`, `handleMisuse`, `handleDestroy`, `handleMembers`, `handleMemberRelease`, `handleFieldKinds`, `handleFieldMisuse`, `handleConstruct`, `refusedHandleRead`, `refusedHandleCopyWrite`, `refusedHandleMake` |
-| `Handle<VecBox<T>>.view(f)` | a Span over wasm memory, no copy, only inside `f`; a boundary call while it is open throws (it could grow memory) | `handleView*`, `refusedKeptView*` |
+| `Handle<VecBox<T>>.view(f)`, `.set(i, x)` | `f` takes a `Readonly<Span<T>>` over wasm memory, no copy, only inside `f`; `set` stores one element in place (an index outside the length throws `RangeError`); a boundary call, `set` included, while a view is open throws (it could grow memory) | `handleView*`, `refusedKeptView*` |
 | Classes, unions, arrays, functions, module state shared by both halves | refused with a named reason at the declaration | `refused*` |
 
 The enum row was measured 2026-11-09 on m1m with a candidate of `wt/js-wasm-one-program` (base
@@ -341,12 +341,18 @@ dev pass only (`check.sh`), so a release or danger regression shows only when so
 Ceiling: dropping `MSB_LEAKS=` lines also drops one line that would hold in release (`exit 3`, a
 program's own exit code kept).
 
-The browser column runs the mixed bundle in headless Chrome (`WASMMIX_BROWSER=1`, `CHROME`) or
+The browser column runs the mixed bundle in headless Chrome (`WASMMIX_BROWSER=1`, `CHROME`),
 headless Firefox (`WASMMIX_BROWSER=firefox`, `FIREFOX`; Firefox no longer speaks CDP, so the page
-POSTs each line back to the runner's server). Measured 2026-12-09 on m1m over the whole tier: Firefox
-182/183, Chrome 182/183 (a first Chrome pass lost one program to a page-target wait, now a 30 s
-bound that names the wait), no browser-only difference; Safari is not measured (it needs Safari's
-remote automation enabled on the Mac and opens a visible window).
+POSTs each line back to the runner's server) or Safari (`WASMMIX_BROWSER=safari`: a safaridriver
+session opens the page, which POSTs as Firefox's does; it needs `sudo safaridriver --enable` once and
+opens a visible window, so it runs on a Mac with a screen and is not a gate column). Measured
+2026-12-09 on m1m over the whole tier: Firefox 182/183, Chrome 182/183 (a first Chrome pass lost one
+program to a page-target wait, now a 30 s bound that names the wait). Safari 26.6.2, the person's
+Mac, installed msc e3c1f01c8c6e, dev: the whole tier 179/183, of which two programs lost their page
+to session creation (`fetch failed`, then `already paired with another WebDriver session`; now
+retried within 30 s) and `timersInWasm` differed in the node columns under a load average of 60;
+those three and 13 others rerun 15/16. The only red in every browser is main's `spanLendResize`, so no
+browser-only difference. Not run in Safari: `--release`, `--danger`.
 
 ## Decisions and rejected paths
 
@@ -407,6 +413,31 @@ remote automation enabled on the Mac and opens a visible window).
   JS-side reader) refuses every shared form and builds every wasm-only one; rtx, 2026-12-08. Still
   refused as before: a static field whose initializer calls a function that writes module state,
   even when only wasm reads the field, because the initializer runs at module init on the JS side.
+- **The module-state refusal follows a member to every instance JS-side code can hold** (2026-12-10).
+  A member travels with its instance in TS, but the refusal read exposure from the member's own
+  export flag, so a touching method, accessor, constructor, field initializer, static method or
+  static field of an unexported class `A` built and printed `1 1 2` beside an exported `class B
+  extends A {}` used by another module, where C and all-JS print `1 2 3` (rtx, a candidate of b25a1e49d00b); an instance of `A` built
+  by JS-side code of the declaring module and handed out by an exported function, const or callback
+  built too (the pins below, with this fix reverted). Wasm hands JS no instance except a
+  `Handle` of an exported class, so a JS-side instance is built either by another module through an
+  exported class or by this module's JS-side code; `sendable.ms` now checks both. A touching member
+  is exposed when an exported class of the module (or an exported type alias naming one) has its
+  class on the parent chain and does not override it (`exposingClass`): `'bump' uses module state
+  that only wasm-placed code may use, and 'B', which inherits it from 'A', is exported, so JS-side
+  code can build a 'B' and call it on the JS copy instead`. A JS-side `new` of a class whose chain
+  holds a touching member not overridden below it is refused at the `new` (`findJsSideHit`,
+  `genericBodyHit` for a generic body): `… and 'mk' at <line>:<column> builds a 'A' on the JS side, where a
+  call of it would change the JS copy that wasm never sees`. Pins `wasmmix/programs/refusedSharedStateInherited`,
+  `…InheritedConstruct`, `…InheritedStatic`, `…InheritedStaticField`, `…InheritedGeneric`,
+  `refusedSharedStateEscape`, `…EscapeConst`, `…EscapeCallback`, `…EscapeGeneric` and `…EscapeAlias`
+  fail 10/10 on main c72953ae0bbe with this fix reverted and pass 10/10 on the candidate; the control
+  `inheritedStateWasmOnly` (an exported subclass overriding the touching method without state, an
+  exported stateless class built JS-side, wasm using the state alone) prints `1 0 7 2` on both;
+  `src/test/js/wasmPlacement.ms` 16/16 (rtx, 2026-12-10). Ceiling, read from the code and not pinned:
+  a JS-side `new A()` that never escapes and never calls the touching member is refused too, because
+  the check is at the `new`, not at a value flow; the person chose this conservative refusal on
+  2026-12-09, a precise mode waits for an app that reports the friction.
 - **A module's top-level code runs on the JS side only** (2026-11-13). The JS prelude calls the
   wasm half's `MsMain()`, which runs every alive module's `__Init000`, and the child build rooted
   every top-level statement, so a `console.log` at the top of a module with `@wasm` functions, or of
@@ -589,6 +620,26 @@ remote automation enabled on the Mac and opens a visible window).
   `4d1ed2143381`) `declMacroLocal`, `initOnceWhen`, `jsOnlyClosureTop`, `closureConstWasmOnly`,
   `initOnce` and `jsOnlyNamedJsSide` print what Node prints: `wasmmix: 10/10 pass` with the four
   `jsOnlyStub*` pins, every column (c, js, mixed, tree, browser).
+- **An error crosses the boundary as itself** (2026-12-09). The catch of every export sent only
+  the message and the JS glue rethrew `new Error(m)`, picking the JS original back when a pending
+  JS error had the same message: an exported `ParseError extends Error` with a `code` field thrown
+  in wasm was caught JS-side as `false empty 0` where C and all-JS print `true empty 7`, and a fresh
+  error with the text of a caught JS error came back as the JS original. wasm-bindgen throws the
+  error value of its own type (`throw takeObject(err)`, a struct through `Class.__wrap`, built with
+  `Object.create`, 706a03dc); on our copy model the manifest collects the exported `Error`
+  subclasses of the placed modules with their fields (`manifest.ms` `errorClasses`, std `Error`
+  known by its symbol), the wasm catch sends the most derived class's index and fields, and the
+  glue builds the JS half's own class with `Object.create` and throws it; the JS→wasm direction is
+  the mirror, and a rethrow of a caught JS error returns the original by slot, its fields written
+  back. A sync export that throws an error wasm still holds throws a run-time error naming the
+  case. Pins `wasmmix/programs/errorSubclassEscape`, `errorCauseEscape`, `errorFromJs`,
+  `errorMessageCollision`, `refusedErrorClass`, `errorHeldEscape` and `callbackThrowPoison` (its
+  foreign line now `false`: a fresh error is not the original) fail on the installed e3c1f01c8c6e
+  (0/7) and pass on the candidate, whole tier 188/189 with only `spanLendResize` red (rtx,
+  2026-12-09). Not reached: the held check on an async rejection (it crosses as an unchecked copy),
+  an error class of a module wasm does not place (it crosses as `Error`), std `RangeError`,
+  `SyntaxError` and `TypeError` keep their `name` but are not `instanceof` on the other side, and
+  only the last caught JS error is kept for an identity rethrow.
 - **The JS side runs the wasm half's event loop** (2026-11-18). A timer or a promise callback
   wasm-placed code schedules sits in the Emscripten dispatcher (`runtime/promise/dispatchEmcc.c`),
   which an emcc program drains itself by sleeping through JSPI; the wasm half is a library whose

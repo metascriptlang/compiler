@@ -69,10 +69,22 @@ export function moduleCtxInCheck(modulePath: string): CheckerContext | null {
 	return _modulesInCheck.get(modulePath) ?? null;
 }
 
-export function lookupModuleCtx(modulePath: string): CheckerContext | null {
+let _makeModuleCurrentFn: (modulePath: string) => void = (modulePath: string): void => {};
+
+export function registerMakeModuleCurrentFn(fn: (modulePath: string) => void): void {
+	_makeModuleCurrentFn = fn;
+}
+
+export function registeredModuleCtx(modulePath: string): CheckerContext | null {
 	if (modulePath == "") return null;
 	if (!_moduleCtxMap.has(modulePath)) return null;
 	return _moduleCtxMap.get(modulePath);
+}
+
+export function lookupModuleCtx(modulePath: string): CheckerContext | null {
+	if (modulePath == "") return null;
+	_makeModuleCurrentFn(modulePath);
+	return registeredModuleCtx(modulePath);
 }
 
 let _moduleProgramMap: HashMap<string, Node> = new HashMap<string, Node>();
@@ -84,6 +96,7 @@ export function registerModuleProgram(modulePath: string, program: Node): void {
 
 export function lookupModuleProgram(modulePath: string): Node | null {
 	if (modulePath == "") return null;
+	_makeModuleCurrentFn(modulePath);
 	if (!_moduleProgramMap.has(modulePath)) return null;
 	return _moduleProgramMap.get(modulePath);
 }
@@ -194,7 +207,7 @@ function ownerBoundCtx(definingModulePath: string, ctx: CheckerContext): Checker
 	return boundModuleCtx(definingModulePath);
 }
 
-const _preludeBodyCtxs = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
+let _preludeBodyCtxs = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
 
 export function preludeBodyCtx(ctx: CheckerContext, modulePath: string): CheckerContext {
 	let views = _preludeBodyCtxs.get(ctx);
@@ -225,6 +238,7 @@ export function resetInstantiationState(): void {
 	_instanceHookChecks = [];
 	_hookScans = [];
 	_hookChanges = 0;
+	_preludeBodyCtxs = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
 }
 
 export interface InstanceHookCheck {
@@ -612,6 +626,7 @@ export function distinctInstances(order: Node[]): Node[] {
 		if (placed != null) {
 			_placedInstances.set(inst.sym, placed);
 			adoptCtorBodies(placed, node);
+			placeCtorBodies(placed, inst.sym);
 			continue;
 		}
 		_placedInstances.set(inst.sym, inst.sym);
@@ -642,6 +657,16 @@ function adoptCtorBodies(placed: Symbol, duplicate: Node): void {
 			routine.ctorOwner = placed;
 		} else {
 			joinCtorBody(placed, placed.ctorRoutine, routine);
+		}
+	}
+}
+
+// NIM-REF CK-49: one routine per generic instance, its constructors included.
+function placeCtorBodies(placed: Symbol, duplicate: Symbol): void {
+	const emitted = ctorBodiesOf(placed);
+	for (const routine of ctorBodiesOf(duplicate)) {
+		for (const body of emitted) {
+			if (body != routine && body.instantiatedFrom == routine.instantiatedFrom) _placedInstances.set(routine, body);
 		}
 	}
 }

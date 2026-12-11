@@ -42,8 +42,12 @@ function hostStringHeap(): RaiserArrayHeap {
 	return heap;
 }
 
+function wrongKind(expected: string, v: RaiserValue): Error {
+	return new Error(`internal: a host routine expected ${expected} but got a ${v.kind.toString()} value`);
+}
+
 export function unboxString(v: RaiserValue): string {
-	if (v.kind != RaiserValueKind.String) return "";
+	if (v.kind != RaiserValueKind.String) throw wrongKind("a string", v);
 	return heapStringText(hostStringHeap(), v);
 }
 
@@ -52,25 +56,20 @@ export function unboxBigInt(v: RaiserValue): string {
 }
 
 export function unboxInt(v: RaiserValue): number {
-	return match (v.kind) {
-		RaiserValueKind.Int | RaiserValueKind.Bool => v.intVal as number,
-		RaiserValueKind.Float => v.floatVal,
-		_ => 0,
-	};
+	if (v.kind == RaiserValueKind.Float) return v.floatVal;
+	if (v.kind == RaiserValueKind.Int || v.kind == RaiserValueKind.Bool) return v.intVal as number;
+	throw wrongKind("an int", v);
 }
 
 export function unboxFloat(v: RaiserValue): number {
 	if (v.kind == RaiserValueKind.Float) return v.floatVal;
 	if (v.kind == RaiserValueKind.Int) return v.intVal as number;
-	return 0.0;
+	throw wrongKind("a float", v);
 }
 
 export function unboxBool(v: RaiserValue): boolean {
-	return match (v.kind) {
-		RaiserValueKind.Bool | RaiserValueKind.Int => v.intVal != 0,
-		RaiserValueKind.Nil => false,
-		_ => true,
-	};
+	if (v.kind == RaiserValueKind.Bool || v.kind == RaiserValueKind.Int) return v.intVal != 0;
+	throw wrongKind("a bool", v);
 }
 
 // --- Box helpers ---
@@ -245,10 +244,20 @@ test "unboxString from string value" {
 	assert unboxString(v) == "hello";
 }
 
-test "unboxString from non-string returns empty" {
+test "a host read of the wrong kind is refused by name, with the kind it got" {
 	setActiveHostHeaps(createStructHeap(), createArrayHeap());
-	const v = raiserInt(42);
-	assert unboxString(v) == "";
+	let got = "";
+	try { unboxString(raiserInt(42)); } catch (e) { got = e.message; }
+	assert got == "internal: a host routine expected a string but got a Int value";
+	got = "";
+	try { unboxInt(raiserNil()); } catch (e) { got = e.message; }
+	assert got == "internal: a host routine expected an int but got a Nil value";
+	got = "";
+	try { unboxFloat(boxString("1.5")); } catch (e) { got = e.message; }
+	assert got == "internal: a host routine expected a float but got a String value";
+	got = "";
+	try { unboxBool(raiserNil()); } catch (e) { got = e.message; }
+	assert got == "internal: a host routine expected a bool but got a Nil value";
 }
 
 test "unboxInt from int value" {
@@ -282,7 +291,7 @@ test "a boxed bigint is its own kind and unboxes to the text it was boxed with" 
 	setActiveHostHeaps(createStructHeap(), createArrayHeap());
 	const v = boxBigInt("-1f");
 	assert v.kind == RaiserValueKind.BigInt && handleKind(v.intVal) == RaiserValueKind.BigInt;
-	assert unboxBigInt(v) == "-1f" && unboxString(v) == "";
+	assert unboxBigInt(v) == "-1f";
 	assert handleKind(boxString("-1f").intVal) == RaiserValueKind.String;
 }
 

@@ -81,6 +81,9 @@ export interface DrcContext {
 	resultIsCursor: boolean;
 	loopTestScope: DrcScope | null;
 	loopTestDecls: Node[];
+	handOverInto: Type | null;
+	ctorReceiver: Symbol | null;
+	bodySendsToAnotherThread: boolean;
 }
 
 // ===== Constructors =====
@@ -110,6 +113,9 @@ export function createDrcContext(ctx: TransformContext, tables: WriteSummaries):
 		resultIsCursor: false,
 		loopTestScope: null,
 		loopTestDecls: [],
+		handOverInto: null,
+		ctorReceiver: null,
+		bodySendsToAnotherThread: false,
 	};
 }
 

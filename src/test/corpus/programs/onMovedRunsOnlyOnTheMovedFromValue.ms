@@ -1,5 +1,4 @@
 // @skip-js: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): with a user onMoved or onCopy on a struct the Raiser reads 0 from the moved or copied value and ends with exit 139 at scope exit, on the installed build too (`let c = mk(2); const d = move c; d.id` prints 0)
 // @stdout: bind copy: copy=1 moved=0 dies=0
 // @stdout: bind move: copy=0 moved=1 dies=0
 // @stdout: sink copy: copy=1 moved=0 dies=1

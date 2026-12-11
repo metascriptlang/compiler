@@ -1,8 +1,8 @@
 import { Node, Symbol, SymbolKind, SymbolFlag, Type, TypeKind, TypeFlag, strongNodes } from "../../ast/node";
 import { makeSymbol, symbolKey, builtinKindName } from "../../checker/symbol";
 import { createStruct } from "../../checker/types";
-import { CheckerContext, buildExportInfo, errorCount, ExtensionMethod, DispMethodEntry } from "../../checker/context";
-import { TaText, createText, textOf, hNull, hS as putString, hI as putInt, hB as putBool, nodeText, surfaceTextAndRefs } from "./hash";
+import { CheckerContext, buildExportInfo, errorCount, ExtensionMethod, DispMethodEntry, ExportedSymInfo } from "../../checker/context";
+import { TaText, createText, textOf, hNull, hS as putString, hI as putInt, hB as putBool, nodeText, surfaceText, surfaceTextAndRefs } from "./hash";
 import { createTransAmDb, dbSetFileText, dbParse, dbTypeCheck, TransAmDb } from "./index";
 import { recordModuleImport } from "./moduleDeps";
 import { getFileId } from "./fileInput";
@@ -15,6 +15,7 @@ class DigestState {
 	modulePath: string;
 	ids: HashMap<Type, int32>;
 	expanded: HashSet<Symbol>;
+	foreignByKey: boolean;
 }
 
 function shapeOf(kind: TypeKind): TypeShape {
@@ -68,7 +69,7 @@ function putType(st: DigestState, out: TaText, t: Type | null): TaText {
 	if (shape != TypeShape.Param && t.sym != null && t.sym.modulePath != st.modulePath) {
 		out = putString(out, symbolKey(t.sym));
 		if (shape == TypeShape.Instance) out = putTypes(st, out, t.typeChildren);
-		return putForeign(st, out, t.sym);
+		return st.foreignByKey ? out : putForeign(st, out, t.sym);
 	}
 	out = putStrings(out, t.typeNames);
 	out = putTypes(st, out, t.typeChildren);
@@ -186,7 +187,7 @@ function putExport(st: DigestState, out: TaText, ctx: CheckerContext, sym: Symbo
 }
 
 export function ifaceDigest(ctx: CheckerContext): string {
-	const st: DigestState = { modulePath: ctx.modulePath, ids: new HashMap<Type, int32>(), expanded: new HashSet<Symbol>() };
+	const st: DigestState = { modulePath: ctx.modulePath, ids: new HashMap<Type, int32>(), expanded: new HashSet<Symbol>(), foreignByKey: false };
 	let out = putInt(createText(), ctx.interf.length);
 	for (const sym of ctx.interf) out = putExport(st, out, ctx, sym);
 	out = putString(out, ctx.includeDirectives);
@@ -205,6 +206,7 @@ export function dispatchDigest(entries: DispMethodEntry[]): string {
 			modulePath: entry.classSym.modulePath,
 			ids: new HashMap<Type, int32>(),
 			expanded: new HashSet<Symbol>(),
+			foreignByKey: false,
 		};
 		out = putString(out, symbolKey(entry.classSym));
 		out = putString(out, entry.methodName);
@@ -214,6 +216,40 @@ export function dispatchDigest(entries: DispMethodEntry[]): string {
 		out = putRoutine(st, out, entry.sym);
 	}
 	return textOf(out);
+}
+
+// Write a foreign type by its key only: its module's own surface stamp is in every importer's closure, and its full
+// declaration would carry the types a check filled on it.
+export function surfaceDigest(modulePath: string, exports: ExportedSymInfo[]): string {
+	const st: DigestState = { modulePath, ids: new HashMap<Type, int32>(), expanded: new HashSet<Symbol>(), foreignByKey: true };
+	let out = putInt(createText(), exports.length);
+	for (const info of exports) {
+		out = putString(out, info.name);
+		const sym = info.sym;
+		if (sym.modulePath != modulePath) {
+			out = putString(out, symbolKey(sym));
+			continue;
+		}
+		out = putSurface(st, out, sym);
+		out = putInt(out, sym.overloads.length);
+		for (const ov of sym.overloads) out = putSurface(st, out, ov);
+		out = putExtension(out, info.ext);
+		out = putInt(out, info.overloadExts.length);
+		for (const ext of info.overloadExts) out = putExtension(out, ext);
+		out = putType(st, out, info.converterTargetType);
+	}
+	return textOf(out);
+}
+
+function putSurface(st: DigestState, out: TaText, sym: Symbol): TaText {
+	out = putInt(out, sym.symbolKind as int32);
+	out = putFlags(out, sym.symFlags.excl(SymbolFlag.Used).excl(SymbolFlag.Consumed).excl(SymbolFlag.OverloadValidated));
+	out = putTypes(st, out, sym.typeParams);
+	out = putType(st, out, sym.symbolType);
+	out = putInt(out, sym.staticFields.length);
+	for (const field of sym.staticFields) out = putType(st, putString(out, field.name), field.symbolType);
+	out = sym.ctorRoutine != null ? putType(st, out, sym.ctorRoutine.symbolType) : hNull(out);
+	return putString(out, surfaceText(sym.declNode));
 }
 
 export function implDigest(parse: Node): string {

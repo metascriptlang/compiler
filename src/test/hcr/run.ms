@@ -1210,6 +1210,28 @@ function spanParamForward(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function typeOnlyModule(): void {
+	const tag = "hcrTypeOnlyModule";
+	const variants = [
+		{ name: "viaModule", files: ["values.ms", "user.ms", "app.ms"], want: "HCR-TYPE-ONLY module 42" },
+		{ name: "viaEntry", files: ["handle.ms", "app.ms"], want: "HCR-TYPE-ONLY entry none" },
+	];
+	for (const v of variants) {
+		const dir = freshDir(`${TMP}/typeOnlyModule/${v.name}`);
+		for (const f of v.files) copy(`${FIXTURES}/typeOnlyModule/${v.name}/${f}`, `${dir}/${f}`);
+		const ran = msc(dir, ["run", "--hcr", "app.ms"]);
+		const seen: string[] = [];
+		for (const line of lines(both(ran))) {
+			if (line.startsWith("HCR-TYPE-ONLY ")) seen.push(line);
+		}
+		if (!succeeded(ran) || seen.join("\n") != v.want) {
+			console.log(both(ran));
+			failWith(tag, `${v.name}: a module imported only for its types was initialized or asked for a module record under --hcr, where a plain run never evaluates it`);
+		}
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function stdFirstUse(): void {
 	const tag = "hcrStdFirstUse";
 	const dir = freshDir(`${TMP}/stdFirstUse`);
@@ -1477,6 +1499,25 @@ function exitDestroy(): void {
 		if (!succeeded(ran) || seen.join("\n") != want.join("\n")) {
 			console.log(both(ran));
 			failWith(tag, `msc ${args.join(" ")}: module globals were not destroyed once each at exit, entry first`);
+		}
+	}
+	console.log(`ok   ${tag}`);
+}
+
+function raiseReleasesRoot(): void {
+	const tag = "hcrRaiseReleasesRoot";
+	const dir = freshDir(`${TMP}/raiseReleasesRoot`);
+	for (const f of readDir(`${FIXTURES}/raiseReleasesRoot`)) copy(`${FIXTURES}/raiseReleasesRoot/${f}`, `${dir}/${f}`);
+	const want = ["RAISE caught logic kept", "RAISE caught entry kept", "RAISE done"];
+	for (const args of [["run", "app.ms"], ["run", "--hcr", "app.ms"]]) {
+		const ran = msc(dir, args);
+		const seen: string[] = [];
+		for (const line of lines(both(ran))) {
+			if (line.startsWith("RAISE ")) seen.push(line);
+		}
+		if (!succeeded(ran) || seen.join("\n") != want.join("\n")) {
+			console.log(both(ran));
+			failWith(tag, `msc ${args.join(" ")}: a cycle root released while an exception propagates must leave the root set as the plain build does`);
 		}
 	}
 	console.log(`ok   ${tag}`);
@@ -1973,6 +2014,51 @@ function coreCell(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function companionC(): void {
+	const tag = "hcrCompanionC";
+	const dir = freshDir(`${TMP}/companionC`);
+	ensureDir(`${dir}/app`);
+	for (const f of ["app/main.ms", "app/drain.ms", "app/jobs.h", "app/jobs.c", "app/pump.ms", "app/pump.h", "app/pump.c", "drainEdit.ms"]) {
+		copy(`${FIXTURES}/companionC/${f}`, `${dir}/${f}`);
+	}
+	const ran = msc(`${dir}/app`, ["run", "--hcr", "main.ms"]);
+	const seen: string[] = [];
+	for (const line of lines(both(ran))) {
+		if (line.startsWith("HCR-COMPANION ")) seen.push(line);
+	}
+	const want = ["HCR-COMPANION start 7 3 1 2", "HCR-COMPANION reloaded drain 17 3"];
+	if (!succeeded(ran) || seen.join("\n") != want.join("\n")) {
+		console.log(both(ran));
+		failWith(tag, "modules calling the C files beside the headers they import did not link, share one copy of that C, and reload");
+	}
+	console.log(`ok   ${tag}`);
+}
+
+function coreArchive(): void {
+	const tag = "hcrCoreArchive";
+	const dir = freshDir(`${TMP}/coreArchive`);
+	for (const sub of ["app", "lib"]) ensureDir(`${dir}/${sub}`);
+	for (const f of ["app/generic.ms", "app/direct.ms", "lib/lib.ms", "lib/cl.h", "lib/bump.c", "lib/width.c", "lib/height.c"]) {
+		copy(`${FIXTURES}/coreArchive/${f}`, `${dir}/${f}`);
+	}
+	const lib = `${dir}/lib`;
+	const pic = platform == "windows" ? [] as string[] : ["-fPIC"];
+	for (const member of ["bump", "width", "height"]) {
+		mustBuild(tag, lib, ["cc"].concat(pic).concat(["-c", `${member}.c`, "-o", `${member}.o`]), `msc cc could not compile the archive member ${member}.c`);
+	}
+	mustBuild(tag, lib, ["ar", "rcs", "libcl.a", "bump.o", "width.o", "height.o"], "msc ar could not make the archive");
+	const want = new Map<string, string>([["generic", "HCR-ARCHIVE generic 42 1"], ["direct", "HCR-ARCHIVE direct 105 1 2"]]);
+	for (const [entry, line] of want) {
+		const ran = msc(`${dir}/app`, ["run", "--hcr", `${entry}.ms`]);
+		const seen = lines(both(ran)).filter((l: string): boolean => l.startsWith("HCR-ARCHIVE "));
+		if (!succeeded(ran) || seen.join("\n") != line) {
+			console.log(both(ran));
+			failWith(tag, `the ${entry} image calling a member of a core module's @link archive that core does not call did not link, or did not share core's copy of the member core calls`);
+		}
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function keptCExport(fixture: string, tag: string): void {
 	const dir = freshDir(`${TMP}/${fixture}`);
 	for (const sub of ["app", "box"]) ensureDir(`${dir}/${sub}`);
@@ -2042,6 +2128,80 @@ function coreUsesProject(): void {
 		if (succeeded(built) || !refused) {
 			console.log(text);
 			failWith(tag, `${v.name}: a module outside the project that uses a project value was not refused by name before the link`);
+		}
+	}
+	console.log(`ok   ${tag}`);
+}
+
+function coreUnemitted(): void {
+	const tag = "hcrCoreUnemitted";
+	const dir = freshDir(`${TMP}/coreUnemitted`);
+	for (const sub of ["project/app", "project/lib", "fetch/app", "fetch/lib"]) ensureDir(`${dir}/${sub}`);
+	for (const f of ["project/app/app.ms", "project/app/look.ms", "project/lib/pick.ms", "fetch/app/app.ms", "fetch/lib/client.ms"]) {
+		copy(`${FIXTURES}/coreUnemitted/${f}`, `${dir}/${f}`);
+	}
+	const cases = [
+		{ at: "project/app", want: "HCR-UNEMITTED 8 core", what: "a module outside the project that names a project function only in an import, a re-export, a macro or a test block" },
+		{ at: "fetch/app", want: "HCR-UNEMITTED fetch 5", what: "a program whose module outside the project reaches std/core/fetch" },
+	];
+	for (const c of cases) {
+		const ran = msc(`${dir}/${c.at}`, ["run", "--hcr", "app.ms"]);
+		if (!succeeded(ran) || !lines(both(ran)).includes(c.want)) {
+			console.log(both(ran));
+			failWith(tag, `${c.what} did not run under --hcr`);
+		}
+	}
+	console.log(`ok   ${tag}`);
+}
+
+function coreInlineCallee(): void {
+	const tag = "hcrCoreInlineCallee";
+	const dir = freshDir(`${TMP}/coreInlineCallee`);
+	for (const sub of ["project/app", "project/lib"]) ensureDir(`${dir}/${sub}`);
+	for (const f of ["project/app/app.ms", "project/lib/words.ms"]) copy(`${FIXTURES}/coreInlineCallee/${f}`, `${dir}/${f}`);
+	const ran = msc(`${dir}/project/app`, ["run", "--hcr", "app.ms"]);
+	const out = lines(both(ran));
+	const want = ["HCR-INLINE-CALLEE ping,tree ping!,tree!", "HCR-INLINE-CALLEE 0,2 4,4"];
+	if (!succeeded(ran) || !want.every((w: string): boolean => out.includes(w))) {
+		console.log(both(ran));
+		failWith(tag, "a reloadable module whose @inline map instance calls the @inline growForWrites instance a core module also minted, for a string and a number result, did not run under --hcr");
+	}
+	console.log(`ok   ${tag}`);
+}
+
+function inlineInstanceCtor(): void {
+	const tag = "hcrInlineInstanceCtor";
+	const dir = freshDir(`${TMP}/inlineInstanceCtor`);
+	for (const f of ["app.ms", "bytes.ms"]) copy(`${FIXTURES}/inlineInstanceCtor/${f}`, `${dir}/${f}`);
+	const ran = msc(dir, ["run", "--hcr", "app.ms"]);
+	if (!succeeded(ran) || !lines(both(ran)).includes("HCR-CTOR length 3")) {
+		console.log(both(ran));
+		failWith(tag, "a reloadable module that makes a Uint8Array, whose @inline constructor two core modules minted, did not run under --hcr");
+	}
+	console.log(`ok   ${tag}`);
+}
+
+function tupleHookClaim(): void {
+	const tag = "hcrTupleHookClaim";
+	const dir = freshDir(`${TMP}/tupleHookClaim`);
+	for (const f of readDir(`${FIXTURES}/tupleHookClaim`)) copy(`${FIXTURES}/tupleHookClaim/${f}`, `${dir}/${f}`);
+	const ran = msc(dir, ["run", "--hcr", "app.ms"]);
+	if (!succeeded(ran) || !lines(both(ran)).includes("HCR-TUPLE-HOOK 5 16 first1 user3 later2")) {
+		console.log(both(ran));
+		failWith(tag, "a tuple hook two images lift, used from a third through the image that loses its claim, did not link under --hcr");
+	}
+	console.log(`ok   ${tag}`);
+}
+
+function maybeAliasBinding(): void {
+	const tag = "hcrMaybeAliasBinding";
+	for (const owner of ["aliasOwns", "inlineOwns"]) {
+		const dir = freshDir(`${TMP}/maybeAliasBinding/${owner}`);
+		for (const f of readDir(`${FIXTURES}/maybeAliasBinding/${owner}`)) copy(`${FIXTURES}/maybeAliasBinding/${owner}/${f}`, `${dir}/${f}`);
+		const ran = msc(dir, ["run", "--hcr", "app.ms"]);
+		if (!succeeded(ran) || !lines(both(ran)).includes("HCR-MAYBE-ALIAS 50% 7 unset")) {
+			console.log(both(ran));
+			failWith(tag, `${owner}: an image copying a Maybe named through a type alias and one copying it written inline did not agree on its hook's binding key`);
 		}
 	}
 	console.log(`ok   ${tag}`);
@@ -2888,6 +3048,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrCompileTimeHelper", run: compileTimeHelper },
 	{ name: "hcrImmortalConstCell", run: immortalConstCell },
 	{ name: "hcrSpanParamForward", run: spanParamForward },
+	{ name: "hcrTypeOnlyModule", run: typeOnlyModule },
 	{ name: "hcrStaticField", run: staticField },
 	{ name: "hcrSharedNativeFlags", run: sharedNativeFlags },
 	{ name: "hcrStepCrash", run: stepCrash },
@@ -2899,6 +3060,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrGenericOps", run: genericOps },
 	{ name: "hcrGenericIdentity", run: genericIdentity },
 	{ name: "hcrExitDestroy", run: exitDestroy },
+	{ name: "hcrRaiseReleasesRoot", run: raiseReleasesRoot },
 	{ name: "hcrRetainReport", run: retainReport },
 	{ name: "hcrRegistryVariables", run: registryVariables },
 	{ name: "hcrModulePassReload", run: modulePassReload },
@@ -2917,11 +3079,18 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrCoreStd", run: coreStd },
 	{ name: "hcrCoreExportedConst", run: coreExportedConst },
 	{ name: "hcrCoreUsesProject", run: coreUsesProject },
+	{ name: "hcrCoreUnemitted", run: coreUnemitted },
+	{ name: "hcrTupleHookClaim", run: tupleHookClaim },
+	{ name: "hcrCoreInlineCallee", run: coreInlineCallee },
+	{ name: "hcrMaybeAliasBinding", run: maybeAliasBinding },
+	{ name: "hcrInlineInstanceCtor", run: inlineInstanceCtor },
 	{ name: "hcrCoreGenericInit", run: coreGenericInit },
 	{ name: "hcrMacroHelper", run: macroHelper },
 	{ name: "hcrOverloadCall", run: overloadCall },
 	{ name: "hcrCoreConstant", run: coreConstant },
 	{ name: "hcrCoreNative", run: coreNative },
+	{ name: "hcrCompanionC", run: companionC },
+	{ name: "hcrCoreArchive", run: coreArchive },
 	{ name: "hcrKeptCExport", run: (): void => { keptCExport("keptCExport", "hcrKeptCExport"); } },
 	{ name: "hcrKeptHeaderExport", run: (): void => { keptCExport("keptHeaderExport", "hcrKeptHeaderExport"); } },
 	{ name: "hcrGlobalCell", run: globalCell },
@@ -2951,6 +3120,7 @@ const SHARD_INDEX = SHARD[0].parseInt() as int32;
 const SHARD_COUNT = SHARD.length == 2 ? SHARD[1].parseInt() as int32 : 0;
 const ONLY = env.get("HCR_ONLY") == "" ? [] as string[] : env.get("HCR_ONLY").split(",");
 const GREEN_ELSEWHERE = env.get("GATE_PATCH_GREEN_ON");
+const IC_ORACLE = env.get("HCR_IC_ORACLE") != "0";
 if (SHARD_COUNT < 1 || SHARD_INDEX < 0 || SHARD_INDEX >= SHARD_COUNT) {
 	console.log(`hcr: HCR_SHARD must be <index>/<count> with 0 <= index < count, got '${env.get("HCR_SHARD")}'`);
 	exit(2);
@@ -2962,10 +3132,38 @@ for (const name of ONLY) {
 	}
 }
 
+// Seconds a case took in an rtx gate (q1210133455, 2026-12-10); a case not named weighs the median, 64 s. The shards split
+// the cases longest first onto the least loaded shard, because by position the twelve IC oracle slices of 15-22 min doubled
+// up and set the lane at 50 min on 8 and 10 shards where an even split is 41 and 33.
+const CASE_SECONDS = new Map<string, number>([
+	["hcrLayoutVariants", 449], ["hcrWatchWarm", 335], ["hcrDynamicImportParity", 215], ["hcrRegistryVariables", 191],
+	["hcrLayoutReload", 181], ["hcrSharedNativeFlags", 172], ["hcrWatchGeneric", 168], ["hcrStdFirstUse", 166], ["hcrEngine", 148],
+	["hcrUnchangedObjectKeepsImage", 140], ["hcrSameSecondEdit", 131], ["hcrRunEvents", 130], ["hcrSharedVariable", 122],
+	["hcrWatchGenericLayout", 112], ["hcrRunKeys", 111], ["hcrMacroHelper", 108], ["hcrNewInstance", 101], ["hcrIndirect", 100],
+]);
+function caseSeconds(name: string): number {
+	if (name.startsWith("hcrIcOracle")) return IC_ORACLE && GREEN_ELSEWHERE == "" ? 1100 : 0;
+	return CASE_SECONDS.has(name) ? CASE_SECONDS.get(name)! : 64;
+}
+const longestFirst: number[] = [];
+for (let i = 0; i < CASES.length; i++) longestFirst.push(i);
+longestFirst
+	.sort((a: number, b: number): number => caseSeconds(CASES[b].name) - caseSeconds(CASES[a].name) || a - b);
+const shardLoad: number[] = [];
+for (let k = 0; k < SHARD_COUNT; k++) shardLoad.push(0);
+const shardOf: number[] = [];
+for (let i = 0; i < CASES.length; i++) shardOf.push(0);
+for (const i of longestFirst) {
+	let lightest = 0;
+	for (let k = 1; k < SHARD_COUNT; k++) if (shardLoad[k] < shardLoad[lightest]) lightest = k;
+	shardLoad[lightest] += caseSeconds(CASES[i].name);
+	shardOf[i] = lightest;
+}
+
 console.log(`hcr: compiler under test = ${MSC}`);
 ensureDir(TMP);
 for (let i = 0; i < CASES.length; i++) {
-	if (i % SHARD_COUNT != SHARD_INDEX) continue;
+	if (shardOf[i] != SHARD_INDEX) continue;
 	if (ONLY.length > 0 && !ONLY.includes(CASES[i].name)) continue;
 	let parkedCard = "";
 	for (const p of PARKED) {
@@ -2973,6 +3171,10 @@ for (let i = 0; i < CASES.length; i++) {
 	}
 	if (parkedCard != "") {
 		console.log(`skip ${CASES[i].name}: parked on a compiler bug (${parkedCard})`);
+		continue;
+	}
+	if (!IC_ORACLE && CASES[i].name.startsWith("hcrIcOracle")) {
+		console.log(`skip ${CASES[i].name}: HCR_IC_ORACLE=0, a land that changes no incremental-compilation path`);
 		continue;
 	}
 	if (GREEN_ELSEWHERE != "" && CASES[i].name.startsWith("hcrIcOracle")) {

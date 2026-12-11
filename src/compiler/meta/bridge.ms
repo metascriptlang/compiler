@@ -1730,6 +1730,10 @@ function declaresLocal(node: Node): boolean {
 
 let _wireDeclared: Map<Node, Symbol> = new Map<Node, Symbol>();
 
+export function resetWireDeclared(): void {
+	_wireDeclared = new Map<Node, Symbol>();
+}
+
 function wireParamSyms(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, h: int64): Symbol[] {
 	const out: Symbol[] = [];
 	const ph = wireGet(arrHeap, objHeap, h, "paramSymHandles");

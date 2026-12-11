@@ -11,7 +11,8 @@
 //
 // RED MEANS an owner helper in runtime/drc.h went back to `+=`, `-=`, `|=`, `atomic_fetch_*` or a
 // seq_cst store on `rc`, or a SHARE helper lost its RMW. Compiler under test: $MSC, else `./msc`;
-// the runtime read is the one beside it.
+// the runtime read is the one beside it. A host whose clang has no ThreadSanitizer (LLVM has none for
+// Windows) prints GUARD-SKIP after the assembly checks pass, which the runner reports as unscored.
 
 import { execFileResult, cwd, exit, env, platform } from "std/process";
 import { removeAll, ensureDir, readFile, writeFile, exists } from "std/fs";
@@ -122,13 +123,20 @@ for (const [label, flag] of targets) {
 const probeDir = `${dir}/race`;
 removeAll(probeDir);
 ensureDir(probeDir);
+function clangHasTsan(): boolean {
+	writeFile(`${probeDir}/empty.c`, "int main(void) { return 0; }\n");
+	return execFileResult("clang", ["-fsanitize=thread", `${probeDir}/empty.c`, "-o", `${probeDir}/empty`], probeDir).exitCode == 0;
+}
+
+let raceUnscored = "";
 const probeBuilt = execFileResult("clang", ["-O1", "-std=c11", "-pthread", "-fsanitize=thread", "-DRC_RACE_PROBE_MAIN", `-I${runtimeRoot}`, `-I${runtimeRoot}/runtime`, `${root}/src/test/guard/fixtures/rcRaceProbe.c`, "-o", `${probeDir}/probe`], probeDir);
 if (probeBuilt.exitCode != 0) {
-	report(`race probe: clang failed: ${probeBuilt.output}${probeBuilt.errorOutput}`);
+	if (clangHasTsan()) report(`race probe: clang failed: ${probeBuilt.output}${probeBuilt.errorOutput}`);
+	else raceUnscored = "the race probe needs ThreadSanitizer, which this host's clang lacks for its target";
 } else {
 	const probeRun = execFileResult(`${probeDir}/probe`, [], probeDir);
 	if (!`${probeRun.output}${probeRun.errorOutput}`.includes("ThreadSanitizer: data race")) report("race probe: two threads on msIncRef of one cell raised no TSan report, so owner races are invisible to TSan");
 }
 
 if (failed > 0) exit(1);
-console.log("GUARD-OK");
+console.log(raceUnscored != "" ? `GUARD-SKIP ${raceUnscored}` : "GUARD-OK");

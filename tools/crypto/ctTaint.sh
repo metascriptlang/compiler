@@ -38,10 +38,11 @@ firstFrame() {
 }
 
 ok=0 red=0
-for c in "${cases[@]}"; do
-	log=$out/$c.log
-	"${vg[@]}" "$bin" "$c" >"$log" 2>&1
-	status=$?
+runCase() {
+	local label=$1 c=$2 caseEnv=${3:-}
+	local log=$out/$label.log
+	env ${caseEnv:+"$caseEnv"} "${vg[@]}" "$bin" "$c" >"$log" 2>&1
+	local status=$? errors want
 	errors=$(sed -n 's/.*ERROR SUMMARY: \([0-9]*\) errors.*/\1/p' "$log" | tail -1)
 	case "$c" in
 		leakyBranch|leakyIndex) want=99 ;;
@@ -52,23 +53,36 @@ for c in "${cases[@]}"; do
 	if [ "$status" = "$want" ] && { [ "$want" != 0 ] || [ "${errors:-x}" = 0 ]; }; then
 		ok=$((ok + 1))
 		if [ "$c" = argon2id ]; then
-			echo "ok   $c (data-dependent by design, RFC 9106 3.4.1.3: $(firstFrame "$log"))"
+			echo "ok   $label (data-dependent by design, RFC 9106 3.4.1.3: $(firstFrame "$log"))"
 		elif [ "$want" = 99 ]; then
-			echo "ok   $c (control caught: $(firstFrame "$log"))"
+			echo "ok   $label (control caught: $(firstFrame "$log"))"
 		else
-			echo "ok   $c (status $status, ${errors:-?} memcheck errors)"
+			echo "ok   $label (status $status, ${errors:-?} memcheck errors)"
 		fi
 	else
 		red=$((red + 1))
 		if [ "$status" = 99 ]; then
-			echo "RED  $c finding: ${errors:-?} memcheck error(s), first in $(firstFrame "$log")"
+			echo "RED  $label finding: ${errors:-?} memcheck error(s), first in $(firstFrame "$log")"
 		elif [ "$want" = 99 ]; then
-			echo "RED  $c control missed: status $status, wanted a memcheck finding; the tool proves nothing"
+			echo "RED  $label control missed: status $status, wanted a memcheck finding; the tool proves nothing"
 		else
-			echo "RED  $c status $status, wanted $want"
+			echo "RED  $label status $status, wanted $want"
 		fi
 		grep -m1 -A8 -E "depends on uninitialised|Use of uninitialised|uninitialised byte|taint never|changed its output|Error|error" "$log" | sed 's/^/     /'
 	fi
+}
+
+# Valgrind runs no AVX-512, so the plain run taints the AVX2 tier only; force the SSE2 and portable paths here.
+for c in "${cases[@]}"; do
+	runCase "$c" "$c"
+	case $(uname -m):$c in
+		x86_64:xchachaSealLong | x86_64:chachaSimdXorLong | x86_64:p256Sign | x86_64:p384Sign | x86_64:p256Ecdh | x86_64:p384Ecdh | x86_64:rsaSignPkcs1)
+			runCase "$c-sse2" "$c" 'MS_CRYPTO_CPUCAP=~0x80' ;;
+	esac
+	case $(uname -m):$c in
+		x86_64:aesGcmSealLong | x86_64:aesCbcDecryptLong | x86_64:sha256 | x86_64:hmacSha256 | x86_64:p256Sign | x86_64:rsaSignPkcs1)
+			runCase "$c-portable" "$c" MS_CRYPTO_PORTABLE=1 ;;
+	esac
 done
 echo "ctTaint: $ok/$((ok + red)) cases as expected"
 [ "$red" = 0 ]
