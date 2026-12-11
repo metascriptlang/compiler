@@ -4,8 +4,6 @@ when (!solana && !wasm && !emcc && !allocProbePages) {
 	@emit("#ifndef MS_HEAP_DISCARD_STRICT\n#define MS_HEAP_DISCARD_STRICT 0\n#endif");
 	@emit("_Static_assert((MS_HEAP_PAGE_SIZE & (MS_HEAP_PAGE_SIZE - 1)) == 0, \"heap page size must be a power of two\");");
 
-	import { CSize } from "std/ffi/cTypes";
-
 	extern const MS_HEAP_PAGE_SIZE: uint64;
 	extern const MS_HEAP_DISCARD_STRICT: int32;
 	extern function trap(): never from "__builtin_trap";
@@ -14,6 +12,7 @@ when (!solana && !wasm && !emcc && !allocProbePages) {
 
 	when (windows) {
 		@include("windows.h");
+		import { CSize } from "std/ffi/cTypes";
 
 		extern const MEM_RESERVE: uint32;
 		extern const MEM_COMMIT: uint32;
@@ -93,6 +92,7 @@ when (!solana && !wasm && !emcc && !allocProbePages) {
 
 	when (!windows && !bare) {
 		@include("sys/mman.h");
+		import { CSize } from "std/ffi/cTypes";
 		@include("unistd.h");
 		@include("string.h");
 
