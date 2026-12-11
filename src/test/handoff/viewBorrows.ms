@@ -336,3 +336,37 @@ test "a view argument stays legal where a later argument replaces the array it r
 	}
 	assert bothRefuse(grows, "a later argument calls 'grow'") == "", grows;
 }
+
+test "a view argument stays legal where a later argument grows only an array the call creates" {
+	const append = "function append(out: int32[], n: int32): void { for (let i = 0; i < n; i++) out.push(i); }\nfunction look(s: Readonly<Span<int32>>, more: Readonly<Span<int32>>): int32 { return s[0] + (more.length as int32); }\nlet g: int32[] = [1];\n";
+	const local = append + "function made(n: int32): int32[] { const out: int32[] = []; append(out, n); return out; }\nlook(g, made(64));";
+	const literal = append + "function filled(xs: int32[]): int32[] { append(xs, 64); return xs; }\nlook(g, filled([7]));";
+	const twoDeep = append + "function relay(xs: int32[]): void { append(xs, 64); }\nfunction made(n: int32): int32[] { const out: int32[] = []; relay(out); return out; }\nlook(g, made(64));";
+	for (const source of [local, literal, twoDeep]) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+	const read = "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\nlet g: int32[] = [1];\n";
+	const relayed = read + "function grow(xs: int32[]): void { for (let i = 0; i < 64; i++) xs.push(0); }\nfunction relay(xs: int32[]): int32 { grow(xs); return 0; }\nlook(g, relay(g));";
+	const rebound = read + "function sneak(xs: int32[]): int32 { xs = g; for (let i = 0; i < 64; i++) xs.push(0); return 0; }\nlook(g, sneak([]));";
+	let failures = "";
+	for (const source of [relayed, rebound]) {
+		const why = bothRefuse(source, "as a Readonly<Span> to 'look'");
+		if (why != "") failures = failures + source + "\n" + why + "\n";
+	}
+	assert failures == "", failures;
+}
+
+test "a view parameter passed beside a later argument stays legal, because its caller holds the array for the call" {
+	const read = "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\n";
+	const readonly = read + "function beside(view: Readonly<Span<int32>>, later: () => int32): int32 { return look(view, later()); }\nlet g: int32[] = [1];\nbeside(g, (): int32 => { for (let i = 0; i < 64; i++) g.push(0); return 0; });";
+	const slice = read + "function beside(view: Readonly<Span<int32>>, later: () => int32): int32 { return look(view[0..1], later()); }\nfunction main(): void { const xs: int32[] = [1, 2]; beside(xs, (): int32 => 0); }\nmain();";
+	for (const source of [readonly, slice]) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+	const local = read + "let g: int32[] = [1];\nfunction grow(): int32 { for (let i = 0; i < 64; i++) g.push(0); return 0; }\nfunction viaLocal(xs: int32[]): int32 { const view: Readonly<Span<int32>> = xs; return look(view, grow()); }\nviaLocal(g);";
+	assert bothRefuse(local, "'view'") == "", local;
+}
