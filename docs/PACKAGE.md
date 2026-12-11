@@ -743,7 +743,7 @@ dispatcher into the executable's link, which defines them too. A library does no
 own calls to a std module's init bound to the executable's same-named one, which was already
 guarded, so the library's copy of that module stayed zero. A library whose export returns
 `platform.length` (`std/process`) and an executable that links it printed `0|5` with the inits
-exported and `5|5` without (Linux rtx, `dynamicLibraryChecks`). The
+exported and `5|5` without (Linux rtx, `libraryInitChecks`, `--library-init`). The
 load-time init claims no loop thread: the loader's thread is not the host's. Targets with no loader (`wasm`,
 `emcc`, `bare`, `solana`) and the mobile targets (`ios`, `android`) get no load-time init: their
 host calls `MsMain` once it has prepared what the top level uses, as the Android hosts of neon and
