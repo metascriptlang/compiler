@@ -212,7 +212,7 @@ export function builtModuleC(dir: string, name: string, source: string, flags: s
 	if (r.exitCode != 0) return "error: " + r.errorOutput;
 	for (const mode of readDir(`${at}/out`)) {
 		for (const file of readDir(`${at}/out/${mode}`)) {
-			if (file == `${unit}Oms.c` || file.endsWith(`Z${unit}Oms.c`)) {
+			if (file == `${unit}Oms.c` || file.endsWith(`Z${unit}Oms.c`) || file.endsWith(`Z${unit}Ocms.c`)) {
 				const text = readFile(`${at}/out/${mode}/${file}`);
 				return text.ok ? text.value : "error: unreadable " + file;
 			}
