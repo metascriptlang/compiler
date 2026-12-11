@@ -85,13 +85,13 @@ function dropProvenLengthGuards(n: Node, st: LoopCache): void {
 	const d = n.data as WhileStmtData;
 	if (d.whileBody.kind != NodeKind.BlockStmt) return;
 	const body = d.whileBody.data as BlockStmtData;
-	const last = body.statements.length - 1;
-	if (last < 0 || !isArrayLengthGuard(body.statements[last])) return;
+	const guard = body.statements.length - 2;
+	if (guard < 0 || !isArrayLengthGuard(body.statements[guard])) return;
 	if (st.ctx.boundChecks && !storesElement(n)) return;
 	st.cached = [];
 	let stable = isHeaderStable(d.whileCondition, st);
-	for (let i = 0; stable && i < last; i++) stable = isHeaderStable(body.statements[i], st);
-	if (stable) body.statements.pop();
+	for (let i = 0; stable && i < body.statements.length; i++) stable = i == guard || isHeaderStable(body.statements[i], st);
+	if (stable) body.statements.splice(guard, 1);
 }
 
 function scan(node: Node, st: LoopCache): void {

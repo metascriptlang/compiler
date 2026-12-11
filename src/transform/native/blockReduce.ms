@@ -147,8 +147,8 @@ function matchForOf(stmts: Node[], index: Node, len: Node): Reduction | null {
 	const decl = stmts[0];
 	if (decl.kind != NodeKind.VariableDecl || decl.resolvedSym == null) return null;
 	const array = elementRead((decl.data as VariableDeclData).initializer, index);
-	if (array == null || !isCounterStep(stmts[1], index) || !isLengthCheck(stmts[3], array, len)) return null;
-	const reduce = reduceStmt(stmts[2]);
+	if (array == null || !isLengthCheck(stmts[2], array, len) || !isCounterStep(stmts[3], index)) return null;
+	const reduce = reduceStmt(stmts[1]);
 	if (reduce == null) return null;
 	const acc = reduce.acc;
 	const term = widened(reduce.term, acc);
