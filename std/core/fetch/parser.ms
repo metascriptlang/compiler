@@ -46,18 +46,6 @@ function findCRLF(data: string, pos: int32): int32 {
 	return -1;
 }
 
-function joinPieces(pieces: Readonly<Buffer[]>): Buffer {
-	let total: number = 0;
-	for (const piece of pieces) total += piece.length;
-	const out = new Buffer(total);
-	let at: number = 0;
-	for (const piece of pieces) {
-		for (let i = 0; i < piece.length; i++) out[at + i] = piece[i];
-		at += piece.length;
-	}
-	return out;
-}
-
 function findCrlfIn(data: Readonly<Span<uint8>>, pos: int32): int32 {
 	const last = (data.length as int32) - 1;
 	for (let i = pos; i < last; i = i + 1) {
@@ -271,7 +259,7 @@ export function decodeChunked(data: Readonly<Span<uint8>>): Result<Buffer, HttpE
 
 		const chunkSize = parseHex(data[pos..sizeEnd]);
 		if (chunkSize < 0) return Result.err(invalidResponse("invalid chunk size"));
-		if (chunkSize == 0) return Result.ok(joinPieces(pieces));
+		if (chunkSize == 0) return Result.ok(Buffer.concatList(pieces));
 
 		const dataStart = sizeEnd + 2;
 		const dataEnd = dataStart + chunkSize;
@@ -286,7 +274,7 @@ export function decodeChunked(data: Readonly<Span<uint8>>): Result<Buffer, HttpE
 // Encode a single chunk for chunked transfer-encoding. Chunk size header
 // is the BYTE count per RFC 7230 §4.1.
 export function encodeChunk(data: string): string {
-	return toHex(data.byteLength) + "\r\n" + data + "\r\n";
+	return data.byteLength.toString(16) + "\r\n" + data + "\r\n";
 }
 
 // Final chunk marker.
@@ -341,7 +329,7 @@ export function tryDecodeChunked(data: Readonly<Span<uint8>>): ChunkedDecodeResu
 			// Final chunk — expect trailing CRLF (no trailers support in v1).
 			if (dataStart + 1 >= len) return chunkedNeedMore();
 			if (!isCRLFAt(data, dataStart as int32)) return chunkedMalformed();
-			return chunkedReady(joinPieces(pieces), (dataStart + 2) as int32);
+			return chunkedReady(Buffer.concatList(pieces), (dataStart + 2) as int32);
 		}
 
 		const dataEnd = dataStart + chunkSize;
@@ -453,25 +441,6 @@ function parseHex(s: Readonly<Span<uint8>>): int32 {
 		}
 		result = result * 16 + digit;
 		i = i + 1;
-	}
-	return result;
-}
-
-function toHex(n: number): string {
-	if (n == 0) return "0";
-	let result = "";
-	let val = n;
-	while (val > 0) {
-		const digit = val % 16;
-		let ch = "";
-		if (digit < 10) {
-			ch = String(digit);
-		} else {
-			// a=97
-			ch = fromCodePoint(97 + digit - 10);
-		}
-		result = ch + result;
-		val = (val - digit) / 16;
 	}
 	return result;
 }
@@ -633,11 +602,11 @@ test "encodeLastChunk" {
 	assert encodeLastChunk() == "0\r\n\r\n";
 }
 
-test "toHex values" {
-	assert toHex(0) == "0";
-	assert toHex(10) == "a";
-	assert toHex(255) == "ff";
-	assert toHex(16) == "10";
+test "encodeChunk writes the byte count in lowercase hex" {
+	assert encodeChunk("") == "0\r\n\r\n";
+	assert encodeChunk("0123456789") == "a\r\n0123456789\r\n";
+	assert encodeChunk("0123456789abcdef") == "10\r\n0123456789abcdef\r\n";
+	assert encodeChunk("é") == "2\r\né\r\n";
 }
 
 test "parseHex values" {
