@@ -13,7 +13,6 @@ import { isGlobalImport } from "./prelude";
 import { adoptCtorRoutines } from "./ctorRoutine";
 import { getParserDefines } from "../parser/context";
 import { definedValue, hasSymbol } from "../compiler/defines";
-import { ModuleGraph } from "../module/graph";
 import { isCHeaderPath } from "../module/loader";
 import { tiersDeclaring, raiserRefusal } from "../module/tiers";
 import { getModuleDir, appendFlag, findChar, parseIntegerLiteral, integerLiteralFits } from "../utils/string";
@@ -1811,16 +1810,11 @@ function collectImport(ctx: CheckerContext, node: Node): void {
 				}
 				propagateImportedExtensions(ctx, localAlias, exportInfo, sourcePath, primarySym);
 			} else {
-				// Name not found in source module's exports
-				// Suppress error for circular back-edges (Phase 1 placeholders may lack this name)
-				const isCircular = ctx.moduleGraph != null
-					&& ctx.currentModule != null
-					&& isCircularBackEdge(ctx.moduleGraph, ctx.currentModule.path, sourcePath);
-				const tiers = !isCircular && sourcePath.endsWith(".rms") ? tiersDeclaring(sourcePath, importName) : [];
+				const tiers = sourcePath.endsWith(".rms") ? tiersDeclaring(sourcePath, importName) : [];
 				if (tiers.length > 0) {
 					const at = i < d.nameLocations.length ? d.nameLocations[i] : node.location;
 					addError(ctx, raiserRefusal(`'${importName}' from '${d.importSource}'`, "its Raiser tier does not declare it", tiers), at.line, at.column);
-				} else if (!isCircular) {
+				} else {
 					addError(ctx, "Module '" + d.importSource + "' has no export '" + importName + "'", node.location.line, node.location.column);
 				}
 				defineOrError(ctx, makeSymbol(localAlias, SymbolKind.Variable, inferredType(), false), node);
@@ -1945,14 +1939,7 @@ export function collectExport(ctx: CheckerContext, node: Node): void {
 							propagateImportedExtensions(ctx, extensionNameOf(expInfo), expInfo, sourcePath, sym);
 						}
 					} else {
-						const isCirc = ctx.moduleGraph != null
-							&& ctx.currentModule != null
-							&& isCircularBackEdge(ctx.moduleGraph, ctx.currentModule.path, sourcePath);
-						if (isCirc) {
-							addError(ctx, `Circular 'export *' is not supported: '${imp.importSource}' and this module form a cycle`, node.location.line, node.location.column);
-						} else {
-							addError(ctx, `No exports found in '${imp.importSource}' for export *`, node.location.line, node.location.column);
-						}
+						addError(ctx, `No exports found in '${imp.importSource}' for export *`, node.location.line, node.location.column);
 					}
 				}
 				return;
@@ -1978,12 +1965,7 @@ export function collectExport(ctx: CheckerContext, node: Node): void {
 							// reg, named re-export, and star re-export.
 							propagateImportedExtensions(ctx, alias, exportInfo, sourcePath, primaryNamed);
 						} else {
-							const isCirc = ctx.moduleGraph != null
-								&& ctx.currentModule != null
-								&& isCircularBackEdge(ctx.moduleGraph, ctx.currentModule.path, sourcePath);
-							if (!isCirc) {
-								addError(ctx, "Module '" + imp.importSource + "' has no export '" + importName + "'", node.location.line, node.location.column);
-							}
+							addError(ctx, "Module '" + imp.importSource + "' has no export '" + importName + "'", node.location.line, node.location.column);
 							defineOrError(ctx, makeSymbol(alias, SymbolKind.Variable, inferredType(), false), node);
 						}
 					} else {
@@ -2084,19 +2066,6 @@ export function getDeclName(node: Node): string {
 		NodeKind.VariableDecl => { const d = node.data as VariableDeclData; return d.declName; },
 		_ => "",
 	};
-}
-
-// ===== Circular Back-Edge Detection =====
-// Checks if importing from sourcePath creates a circular dependency for the current module.
-// Uses graph.circularDeps recorded by the loader.
-
-function isCircularBackEdge(graph: ModuleGraph, currentPath: string, sourcePath: string): boolean {
-	for (const dep of graph.circularDeps) {
-		// fromPath is the module that tried to import toPath while toPath was loading
-		if (dep.fromPath == currentPath && dep.toPath == sourcePath) return true;
-		if (dep.toPath == currentPath && dep.fromPath == sourcePath) return true;
-	}
-	return false;
 }
 
 // ===== Directive Extraction =====
