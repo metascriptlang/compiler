@@ -3052,6 +3052,75 @@ test "engine: a for loop tests its bound with one compare-and-skip and keeps no 
 	assert !disasmFunc(st).includes("; true"), disasmFunc(st);
 }
 
+function boolShape(body: string, name: string, params: string, args: string): RaiserFunction {
+	return gapFunc(`function ${name}(${params}): ${body} console.log(\`\${${name}(${args})}\`);`, name);
+}
+
+test "engine: && and || of booleans read as a value branch into one register with no copy per operand" {
+	const and2 = boolShape("boolean { return a && b; }", "f", "a: boolean, b: boolean", "true, false");
+	assert countNamed(and2, "MoveW") == 0 && countNamed(and2, "LoadConstW") == 2, disasmFunc(and2);
+	const range = boolShape("boolean { return x >= 48 && x <= 57; }", "f", "x: int32", "5");
+	assert countNamed(range, "MoveW") == 0 && countNamed(range, "LoadConstW") == 2 && range.code.length == 6, disasmFunc(range);
+	const word = boolShape("boolean { return (x >= 48 && x <= 57) || (x >= 65 && x <= 90) || x == 95; }", "f", "x: int32", "5");
+	assert countNamed(word, "MoveW") == 0 && countNamed(word, "LoadConstW") == 2 && word.code.length == 9, disasmFunc(word);
+	const held = boolShape("int32 { const ok = x > 3 || x < -3; if (ok) { return 1; } return 0; }", "f", "x: int32", "5");
+	assert countNamed(held, "MoveW") == 0 && held.code.length == 9, disasmFunc(held);
+	const call = boolShape("boolean { return x > 3 && x < 9 || x == 0; }", "f", "x: int32", "5");
+	assert countNamed(call, "MoveW") == 0 && countNamed(call, "LoadConstW") == 2, disasmFunc(call);
+}
+
+test "engine: a negated comparison or logical read as a value inverts its branch and builds no truth value to negate" {
+	const notOr = boolShape("boolean { return !(x < 3 || x > 9); }", "f", "x: int32", "5");
+	assert countNamed(notOr, "BTruthy") == 0 && countNamed(notOr, "MoveW") == 0 && countNamed(notOr, "LoadConstW") == 2, disasmFunc(notOr);
+	const notCmp = boolShape("boolean { return !(x > 3); }", "f", "x: int32", "5");
+	assert countNamed(notCmp, "BTruthy") == 0 && countNamed(notCmp, "LoadConstW") == 2, disasmFunc(notCmp);
+}
+
+const BOOL_LOGICAL_SOURCE = [
+	"let trace = \"\";",
+	"function t(tag: string, v: boolean): boolean { trace += tag; return v; }",
+	"function n(tag: string, v: int32): int32 { trace += tag; return v; }",
+	"function andOr(a: boolean, b: boolean, c: boolean): boolean { return t(\"a\", a) && t(\"b\", b) || t(\"c\", c); }",
+	"function orAnd(a: boolean, b: boolean, c: boolean): boolean { return t(\"a\", a) || t(\"b\", b) && t(\"c\", c); }",
+	"function range(x: int32): boolean { return n(\"x\", x) >= 48 && n(\"y\", x) <= 57; }",
+	"function notOr(x: int32): boolean { return !(n(\"p\", x) < 3 || n(\"q\", x) > 9); }",
+	"function notAnd(x: int32): boolean { return !(n(\"p\", x) > 3 && n(\"q\", x) < 9); }",
+	"function notCmp(x: int32): boolean { return !(n(\"p\", x) > 3); }",
+	"function held(x: int32): int32 { const ok = n(\"p\", x) > 3 || n(\"q\", x) < -3; if (ok) { return 1; } return 0; }",
+	"function self(): boolean { let ok = true; ok = ok && t(\"s\", false) || ok; return ok; }",
+	"function selfNot(): boolean { let ok = false; ok = !(ok || t(\"s\", false)); return ok; }",
+	"function tern(x: int32): boolean { return n(\"c\", x) > 3 ? t(\"m\", x < 9) : t(\"l\", x > -9); }",
+	"function nest(x: int32): int32 { return x < 0 ? (x < -5 ? -2 : -1) : (x > 5 ? 2 : 1); }",
+	"let counter = 0;",
+	"function bump(by: int32): int32 { counter += by; return counter; }",
+	"function sideEffect(a: boolean): boolean { counter = 0; const r = a && bump(1) > 0 || bump(10) > 5; return r && counter > 0; }",
+	"function mixedInt(a: int32, b: int32): int32 { return a && b; }",
+	"function mixedOr(a: int32, b: int32): int32 { return a || b; }",
+	"function run(): string {",
+	"\tlet out = \"\";",
+	"\tfor (const a of [false, true]) for (const b of [false, true]) for (const c of [false, true]) {",
+	"\t\ttrace = \"\"; const r1 = andOr(a, b, c); const s1 = trace;",
+	"\t\ttrace = \"\"; const r2 = orAnd(a, b, c); const s2 = trace;",
+	"\t\tout += `${r1}${s1} ${r2}${s2};`;",
+	"\t}",
+	"\tfor (const x of [-1, 3, 5, 9, 10, 47, 48, 50, 57, 58]) {",
+	"\t\ttrace = \"\";",
+	"\t\tconst r = `${range(x)},${notOr(x)},${notAnd(x)},${notCmp(x)},${held(x)},${tern(x)}`;",
+	"\t\tout += ` ${x}:${r}:${trace}`;",
+	"\t}",
+	"\ttrace = \"\";",
+	"\tout += ` ${self()} ${selfNot()} ${trace} ${nest(-9)}${nest(-2)}${nest(2)}${nest(9)} ${sideEffect(true)}${sideEffect(false)} ${mixedInt(0, 5)}${mixedInt(2, 5)}${mixedOr(0, 5)}${mixedOr(2, 5)}`;",
+	"\treturn out;",
+	"}",
+	"console.log(run());",
+].join("\n");
+
+test "engine: a boolean && || ! read as a value keeps its short-circuit order and its side effects as C and JS run them" {
+	const vm = evalVM(BOOL_LOGICAL_SOURCE);
+	assert vm.error == "", vm.error;
+	assert vm.output == "falseac falseab;trueac falseab;falseac falseabc;trueac trueabc;falseabc truea;trueabc truea;trueab truea;trueab truea; -1:false,false,true,true,0,true:xppppqcl 3:false,true,true,true,0,true:xpqpppqcl 5:false,true,false,false,1,true:xpqpqppcm 9:false,true,true,false,1,false:xpqpqppcm 10:false,false,true,false,1,false:xpqpqppcm 47:false,false,true,false,1,false:xpqpqppcm 48:true,false,true,false,1,false:xypqpqppcm 50:true,false,true,false,1,false:xypqpqppcm 57:true,false,true,false,1,false:xypqpqppcm 58:false,false,true,false,1,false:xypqpqppcm true true ss -2-112 truetrue 0552" + "\n", vm.output;
+}
+
 test "engine: a counted for loop steps, counts and tests its bound in one instruction at the bottom" {
 	const big = compiledFunc("function f(): int64 { let s: int64 = 0; for (let i: int64 = 0; i < 50000000; i = i + 1) { s = s + i; } return s; } console.log(`${f()}`);", "f");
 	assert big.code.length == 7 && opName(big.code[2].op) == "LoadConstW" && opName(big.code[3].op) == "BrGeI64" && opName(big.code[5].op) == "ForLtI64", disasmFunc(big);
@@ -3542,7 +3611,7 @@ test "engine: an immediate add or sub stops on overflow at int64 and at the narr
 test "engine: an unsigned operand keeps its wrapping add and its unsigned compare beside an immediate" {
 	const f = compiledFunc("function f(x: uint64, y: uint32): boolean { const z = y + 1; return x < 5 || z == 0; } console.log(`${f(1, 2)}`);", "f");
 	assert countNamed(f, "BltU64") == 1 && countNamed(f, "BltI64Imm") == 0 && countNamed(f, "AddU64") == 1 && countNamed(f, "AddI64Imm") == 0, disasmFunc(f);
-	assert countNamed(f, "BeqI64Imm") == 1, disasmFunc(f);
+	assert countNamed(f, "BrEqI64Imm") == 1 && countNamed(f, "BeqI64Imm") == 0, disasmFunc(f);
 	const ctx = evalVM("function lt(x: uint64): boolean { return x < 5; } function wrap(y: uint32): uint32 { return y + 1; } function zero(x: uint64): boolean { return x == 0; }"
 		+ " console.log(`${lt(18446744073709551615)} ${lt(4)} ${wrap(4294967295)} ${zero(0)} ${zero(18446744073709551615)}`);");
 	assert ctx.error == "" && ctx.output == "false true 0 true false\n", `${ctx.error} ${ctx.output}`;
