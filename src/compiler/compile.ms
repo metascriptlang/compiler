@@ -2924,7 +2924,10 @@ function linkHcrImage(objects: string[], coreInput: string, externalInputs: stri
 	}
 	const inputs: string[] = [];
 	for (const oFile of objects) inputs.push(oFile);
-	if (coreInput != "") inputs.push(coreInput);
+	if (coreInput != "") {
+		inputs.push(coreInput);
+		for (const obj of externalInputs) inputs.push(obj);
+	}
 	const linked = linkObjects(inputs, image, flags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.targetOs);
 	if (!linked.ok) {
 		recordError(`link failed for HCR image ${image} (exit ${linked.error.exitCode})`);
