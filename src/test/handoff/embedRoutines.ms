@@ -325,6 +325,41 @@ function ranWith(interp: Interpreter, name: string, n: int32): void {
 	if (!r.ok) throw new Error(r.error);
 }
 
+test "the next timer's due time is the supplied time it was armed at plus its delay, fractional, after the time moved on" {
+	const file = guestFile(SETTLE_GUEST);
+	suppliedMs = 0.5;
+	const interp = replying(clocked(false), []);
+	assert evaluated(interp, file) == "", evaluated(interp, file);
+	ranWith(interp, "armIn", 2);
+	suppliedMs = 1;
+	assert nextTimerDueMs(interp) == 2.5, `due at ${nextTimerDueMs(interp)}`;
+	suppliedMs = 2.5;
+	const turn = runDueTimers(interp);
+	if (!turn.ok) throw new Error(turn.error);
+	assert textCall(interp, "seen") == "timer 2", textCall(interp, "seen");
+	assert nextTimerDueMs(interp) == -1, `due at ${nextTimerDueMs(interp)} with no timer armed`;
+	removeAll(file.slice(0, file.lastIndexOf("/")));
+}
+
+test "the next timer's due time ignores the host promise poll while a host promise is held, and is -1 with none armed" {
+	const file = guestFile(SETTLE_GUEST);
+	suppliedMs = 0;
+	const held: HostPromise[] = [];
+	const interp = replying(clocked(false), held);
+	assert evaluated(interp, file) == "", evaluated(interp, file);
+	ran(interp, "askThen");
+	assert pendingHostPromises(interp) == 1, `${pendingHostPromises(interp)} pending`;
+	assert nextTimerDueMs(interp) == -1, `due at ${nextTimerDueMs(interp)} with only a host promise held`;
+	ranWith(interp, "armIn", 100);
+	assert nextTimerDueMs(interp) == 100, `due at ${nextTimerDueMs(interp)} while a host promise is held`;
+	resolveHostPromise(held[0], hostString("then"));
+	const turn = runDueTimers(interp);
+	if (!turn.ok) throw new Error(turn.error);
+	assert textCall(interp, "seen") == "then", textCall(interp, "seen");
+	assert nextTimerDueMs(interp) == 100, `due at ${nextTimerDueMs(interp)} once the promise settled`;
+	removeAll(file.slice(0, file.lastIndexOf("/")));
+}
+
 test "a ready-work turn runs answered host replies and leaves a timer due now unfired, on a supplied and on the host clock" {
 	const file = guestFile(SETTLE_GUEST);
 	for (const supplied of [true, false]) {
