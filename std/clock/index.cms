@@ -3,6 +3,11 @@ when (debug && !wasm && !emcc && !manual) {
 	extern function msClockHold(epochMs: number): int32 from "msClockHold";
 	extern function msClockAdvance(ms: number): int32 from "msClockAdvance";
 	extern function msClockRelease(): int32 from "msClockRelease";
+	extern function msClockSettleAdmit(): int32 from "msClockSettleAdmit";
+	extern function msClockPending(kind: int32): int32 from "msClockPending";
+	extern function msNothingCanSettle(): boolean from "msNothingCanSettle";
+	extern function msRunOnce(timeoutMs: int32): boolean from "msRunOnce";
+	extern function msMonoTimeMs(): int64 from "msMonoTimeMs";
 
 	function refusal(call: string, status: int32): string {
 		return match (status) {
@@ -29,6 +34,57 @@ when (debug && !wasm && !emcc && !manual) {
 		if (status != 0) throw new Error(refusal("advanceClock", status));
 	}
 
+	export interface ClockSettle {
+		settled: boolean;
+		reasons: string[];
+	}
+
+	function counted(n: int32, one: string, many: string): string {
+		return n == 1 ? `1 ${one}` : `${n} ${many}`;
+	}
+
+	function pendingReasons(idle: boolean): string[] {
+		const reasons: string[] = [];
+		const held = msClockPending(0);
+		if (held > 0) reasons.push(`held: ${counted(held, "timer waits", "timers wait")} for advanceClock`);
+		const callbacks = msClockPending(1);
+		if (callbacks > 0) reasons.push(`pending: ${counted(callbacks, "callback is", "callbacks are")} queued`);
+		const io = msClockPending(2);
+		if (io > 0) reasons.push(`blocked: ${counted(io, "I/O operation is", "I/O operations are")} in flight`);
+		const tasks = msClockPending(3);
+		if (tasks > 0) reasons.push(`uncontrolled: ${counted(tasks, "spawn task runs", "spawn tasks run")} on the wall clock`);
+		const wall = msClockPending(4);
+		if (wall > 0 && msClockPending(5) == 1) reasons.push(`uncontrolled: ${counted(wall, "timer of an actor or a timed await waits", "timers of actors or timed awaits wait")} on the wall clock`);
+		if (wall > 0 && msClockPending(5) == 0) reasons.push(`pending: ${counted(wall, "timer is", "timers are")} armed`);
+		if (!idle && callbacks == 0 && io == 0 && tasks == 0 && wall == 0) reasons.push("uncontrolled: an actor is still working on the wall clock");
+		return reasons;
+	}
+
+	function settle(withinMs: number, until: (() => boolean) | null, call: string): ClockSettle {
+		const admitted = msClockSettleAdmit();
+		if (admitted != 0) throw new Error(refusal(call, admitted));
+		if (!(withinMs >= 0) || withinMs > 2147483647) throw new Error(refusal(call, 5));
+		const deadline = msMonoTimeMs() + (withinMs as int64);
+		while (true) {
+			const idle = msNothingCanSettle();
+			if (until != null ? until!() : idle) return { settled: true, reasons: pendingReasons(idle) };
+			const left = deadline - msMonoTimeMs();
+			if (left <= 0) return { settled: false, reasons: pendingReasons(idle) };
+			msRunOnce(left < 10 ? left as int32 : 10);
+		}
+	}
+
+	/** Runs the event loop until nothing but held timers is left, or until withinMs of wall time has passed. The
+	 * reasons name what is still held, pending, blocked or uncontrolled. */
+	export function settleClock(withinMs: number): ClockSettle {
+		return settle(withinMs, null, "settleClock");
+	}
+
+	/** Runs the event loop until `until` holds, or until withinMs of wall time has passed, with the same reasons. */
+	export function settleClockUntil(withinMs: number, until: () => boolean): ClockSettle {
+		return settle(withinMs, until, "settleClockUntil");
+	}
+
 	/** Gives the clock back to the wall; performance.now() never reads earlier than the held clock stood. */
 	export function releaseClock(): void {
 		const status = msClockRelease();
@@ -42,4 +98,6 @@ when (debug && !wasm && !emcc && !manual) {
 	export macro holdClock(epochMs: Node): Node { error(`holdClock: ${DEBUG_ONLY}`, epochMs); }
 	export macro advanceClock(ms: Node): Node { error(`advanceClock: ${DEBUG_ONLY}`, ms); }
 	export macro releaseClock(): Node { error(`releaseClock: ${DEBUG_ONLY}`); }
+	export macro settleClock(withinMs: Node): Node { error(`settleClock: ${DEBUG_ONLY}`, withinMs); }
+	export macro settleClockUntil(withinMs: Node, until: Node): Node { error(`settleClockUntil: ${DEBUG_ONLY}`, withinMs); }
 }
