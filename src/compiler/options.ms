@@ -529,7 +529,7 @@ test "a compiler tool command keeps msc's target options and passes every other 
 }
 
 function isPackageCommand(command: string): boolean {
-	return command == "add" || command == "remove" || command == "install" || command == "update" || command == "publish" || command == "login" || command == "logout" || command == "whoami" || command == "org";
+	return command == "add" || command == "remove" || command == "install" || command == "publish" || command == "login" || command == "logout" || command == "whoami" || command == "org";
 }
 
 export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Result<void, string> {
@@ -1158,9 +1158,19 @@ test "--danger is an error on --os=solana whichever order the flags come in" {
 	assert applyArgs(newCliOptions(), ["build", "a.ms", "--os=bare", "--danger"], 0).ok;
 }
 
+function refusal(args: string[]): string {
+	const parsed = applyArgs(newCliOptions(), args, 0);
+	return parsed.ok ? "" : parsed.error;
+}
+
 test "a package command still takes flags through" {
 	const opts = parseForTest(["add", "pkg", "--dev", "x"]);
 	assert opts.extraArgs.length == 2 && opts.extraArgs[0] == "--dev";
+}
+
+test "update is no command, so it takes no package option or argument" {
+	assert refusal(["update", "--latest"]) == "unknown option '--latest'";
+	assert refusal(["update", "a", "b"]) != "";
 }
 
 test "x forwards everything after the tool name, flags included" {
