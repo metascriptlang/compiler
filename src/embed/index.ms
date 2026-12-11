@@ -19,7 +19,7 @@ import { RaiserContext } from "../raiser/context";
 import { RaiserValue, RaiserValueKind } from "../raiser/value";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
 import { HostCapability, HostRoutines, registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps, createHostRoutines, addHostRoutine, activeHostRoutines, setActiveHostRoutines } from "../raiser/hostRegistry";
-import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmNextTimerDelayMs, vmDropPendingWork } from "../raiser/vm";
+import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmDropPendingWork } from "../raiser/vm";
 import { liveCellBlocks } from "../raiser/memory";
 import { ledgerAudits } from "../raiser/ledger";
 import { setHostRuntimeDir, resolveRuntimeDir } from "../utils/path";
@@ -436,13 +436,21 @@ function invoke(interp: Interpreter, routine: Routine, args: RaiserHostValue[]):
 // the timers already due fire, with the jobs they queue, nothing sleeps,
 // and the result is the milliseconds until the next timer is due (-1 when none is armed), for the host's own wait.
 export function runDueTimers(interp: Interpreter): Result<number, string> {
+	return hostTurn(interp, vmRunDueTimers, "a timer");
+}
+
+export function runReadyWork(interp: Interpreter): Result<number, string> {
+	return hostTurn(interp, vmRunReadyWork, "a settled promise's continuation");
+}
+
+function hostTurn(interp: Interpreter, turn: (vm: RaiserVM) => number, where: string): Result<number, string> {
 	const run = interp.run;
-	if (run == null || run.vm == null) return Result.err("no evaluated module to run timers in: no evalModule has succeeded");
+	if (run == null || run.vm == null) return Result.err("no evaluated module to run a host turn in: no evalModule has succeeded");
 	const vm = run.vm!;
 	return asInterpreter(interp.system, interp.routines, (): Result<number, string> => {
-		const next = vmRunDueTimers(vm);
+		const next = turn(vm);
 		if (vm.error != "") {
-			const failure = `raiser runtime error in a timer: ${vm.error}\n${vmDumpStack(vm)}`;
+			const failure = `raiser runtime error in ${where}: ${vm.error}\n${vmDumpStack(vm)}`;
 			vmReleaseRun(vm);
 			return Result.err(failure);
 		}

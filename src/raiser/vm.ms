@@ -1753,16 +1753,24 @@ function vmFireDueTimer(vm: RaiserVM): void {
 // own strand, so the timers still due run on the next turn. Returns the milliseconds until the next timer is
 // due, or -1 when none is armed.
 export function vmRunDueTimers(vm: RaiserVM): number {
-	if (!vm.hostTurns) throw new Error("internal: vmRunDueTimers on a VM its host does not drive");
+	return vmHostTurn(vm, true);
+}
+
+export function vmRunReadyWork(vm: RaiserVM): number {
+	return vmHostTurn(vm, false);
+}
+
+function vmHostTurn(vm: RaiserVM, fireDueTimers: boolean): number {
+	if (!vm.hostTurns) throw new Error("internal: a host turn on a VM its host does not drive");
 	if (vm.suspendedRuns.length > 0 || vm.inPlaceHost >= 0) {
-		raiseFromHost("a host turn ran while a host function was still inside the guest: run due timers from the host's loop, after the call returns", true);
+		raiseFromHost("a host turn ran while a host function was still inside the guest: run it from the host's loop, after the call returns", true);
 		return vmNextTimerDelayMs(vm);
 	}
 	vm.error = "";
 	vm.halted = false;
 	runReadyStrands(vm);
 	const now = vmNowMs(vm);
-	while (vm.error == "" && vm.sched.timers.items.length > 0 && vm.sched.timers.items[0].dueMs <= now) {
+	while (fireDueTimers && vm.error == "" && vm.sched.timers.items.length > 0 && vm.sched.timers.items[0].dueMs <= now) {
 		vmFireDueTimer(vm);
 		runReadyStrands(vm);
 	}
