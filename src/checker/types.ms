@@ -3975,10 +3975,10 @@ function conditionalFor(t: Type, check: Type, params: Type[], concretes: Type[])
 }
 
 function extendsPattern(check: Type, pattern: Type): boolean {
-	return isAssignable(check, pattern) || holdsMembersOf(check, pattern);
+	return isAssignable(check, pattern) || holdsMembersByName(check, pattern);
 }
 
-function holdsMembersOf(check: Type, pattern: Type): boolean {
+function holdsMembersByName(check: Type, pattern: Type): boolean {
 	const source = unwrapToStruct(check);
 	const shape = unwrapToStruct(pattern);
 	if (source.kind != TypeKind.Struct || shape.kind != TypeKind.Struct || !isUnnamedShape(shape)
@@ -6454,7 +6454,7 @@ function genericBaseSym(t: Type): Symbol | null {
 
 // Affine and plain Promises share a typeName and carry no declaring symbol, so
 // the spelling only decides between types that have none.
-function sameGenericBase(a: Type, b: Type): boolean {
+function sameGenericBaseKey(a: Type, b: Type): boolean {
 	if (a.typeName != b.typeName) return false;
 	const sa = genericBaseSym(a);
 	const sb = genericBaseSym(b);
@@ -6545,7 +6545,7 @@ function unifyTypeInner(formal: Type | null, concrete: Type | null, bindings: Un
 	if (formal.kind == TypeKind.GenericInstance && concrete.kind == TypeKind.GenericInstance) {
 		// Affine and plain Promises share typeName "Promise" — their distinction
 		// is in flag bits, not in the name. Simple equality covers both.
-		const namesMatch = sameGenericBase(formal, concrete);
+		const namesMatch = sameGenericBaseKey(formal, concrete);
 		if (!namesMatch) {
 			const aliased = peelTransparentInstance(concrete);
 			if (aliased != concrete) {
@@ -6576,7 +6576,7 @@ function unifyTypeInner(formal: Type | null, concrete: Type | null, bindings: Un
 	if (formal.kind == TypeKind.Struct && concrete.kind == TypeKind.GenericInstance) {
 		// Struct("Map") with generic params vs GenericInstance("Map", [string, string])
 		// Unify by matching formal's fields against the instantiated body's fields
-		if (sameGenericBase(formal, concrete) && concrete.typeReturn != null) {
+		if (sameGenericBaseKey(formal, concrete) && concrete.typeReturn != null) {
 			const body = unwrapRef(concrete.typeReturn);
 			if (body.kind == TypeKind.Struct) {
 				const limit = formal.typeChildren.length < body.typeChildren.length ? formal.typeChildren.length : body.typeChildren.length;
