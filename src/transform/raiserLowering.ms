@@ -1,7 +1,5 @@
-// Raiser-specific lowering subset — only semantic transforms, no C-backend transforms.
-//
-// Ordering matches the proven transformProgram pipeline (1000+ tests):
-//   lowerConstFold before lowerMatch (patterns resolved)
+// Raiser lowering pipeline: the calls below, in order, are the pass order; lowerConstFold
+// runs before lowerMatch so the match patterns are folded.
 
 import { wrapTypedArraySpanSources } from "./lowering/spanLower";
 import { lowerNamespaceValues } from "./lowering/namespaceValueLower";
@@ -120,7 +118,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = lowerTryExpr(result, ctx);
 	// Result.ok/err are `static extern` (no body, no nativeName) — Raiser
 	// cannot dispatch via either funcMap or CallHost. Desugar to ObjectLiteral
-	// here, matching the JS-backend pattern (transform/index.ms:91). Without
+	// here, as transformProgram does for both other backends. Without
 	// this, calls to Result.ok/err fall through to compileClosureCall →
 	// LoadField on Nil → "object handle out of bounds: 0".
 	result = lowerResultConstructors(result);
