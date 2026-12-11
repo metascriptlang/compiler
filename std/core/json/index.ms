@@ -22,6 +22,7 @@ export {
 	jsonToUint8ArrayE, jsonToUint16ArrayE, jsonToUint32ArrayE,
 	kindName, reqString, reqBoolean, reqNumber, reqInt64, reqInt8, reqInt16, reqInt32, reqUint8, reqUint16, reqUint32, reqUint64, reqArray, reqObject, joinDecodeErrors,
 	_jsonCheckDiscStr, _jsonIsNull, _jsonDistinct, _jsonDistinctNull, _jsonEnumOrd, _jsonEnumOrdE, _jsonLiteralMatches,
+	_jsonSizedItem, _jsonSizedItemE, _jsonSizedErrs, _jsonSizedEmptyE,
 } from "std/serialize/json/accessors";
 
 // Macro system constraint: when macro X's expansion result contains a call
@@ -269,6 +270,17 @@ export function _jsonToStructVecE<T>(jv: JsonValue, witness: T | null, errs: str
 		i = i + 1;
 	}
 	return out;
+}
+
+export function _jsonSizedElemE<T>(v: JsonValue, witness: T | null, n: int32, i: int32, errs: string[], arrPath: string): T {
+	const item = _jsonSizedItemE(v, n, i, errs, arrPath, "");
+	const sink = _jsonSizedErrs(v, n, errs);
+	if (jsonReadsObject(null as T | null)) return _jsonStructElementE(item, witness, sink, elementPath(arrPath, i));
+	return jsonValueToStructE(item, witness, sink, elementPath(arrPath, i));
+}
+
+export function _jsonSizedElem<T>(v: JsonValue, witness: T | null, n: int32, i: int32): T {
+	return jsonValueToStruct(_jsonSizedItem(v, n, i), witness);
 }
 
 // An array or atomic element: jsonValueToStructE reads it whole and reports

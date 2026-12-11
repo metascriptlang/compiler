@@ -201,6 +201,30 @@ export function _jsonEnumOrdE(v: JsonValue, ords: int32[], names: string[], enum
 	return ords[0];
 }
 
+export function _jsonSizedItemE(v: JsonValue, n: int32, i: int32, errs: string[], pfx: string, field: string): JsonValue {
+	if (v == null || v.kind != JsonKind.Array) {
+		if (i == 0) pushKindErr(errs, pfx, field, "array", v);
+		return jsonNull();
+	}
+	if (v.items.length == n) return v.items[i];
+	if (i == 0) pushExpected(errs, pfx + field, n.toString() + " elements", v.items.length.toString());
+	return jsonNull();
+}
+
+export function _jsonSizedEmptyE(v: JsonValue, errs: string[], arrPath: string): boolean {
+	if (v == null || v.kind != JsonKind.Array) pushKindErr(errs, arrPath, "", "array", v);
+	else if (v.items.length != 0) pushExpected(errs, arrPath, "0 elements", v.items.length.toString());
+	return true;
+}
+
+export function _jsonSizedErrs(v: JsonValue, n: int32, errs: string[]): string[] {
+	return v != null && v.kind == JsonKind.Array && v.items.length == n ? errs : [];
+}
+
+export function _jsonSizedItem(v: JsonValue, n: int32, i: int32): JsonValue {
+	return v != null && v.kind == JsonKind.Array && v.items.length == n ? v.items[i] : jsonNull();
+}
+
 export function _jsonEnumOrd(v: JsonValue, ords: int32[], names: string[]): int32 {
 	if (v != null && v.kind == JsonKind.String) {
 		for (let i = 0; i < names.length; i++) {
