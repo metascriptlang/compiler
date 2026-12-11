@@ -81,7 +81,6 @@ let _walkCaught = false;
 let _classesHoldRoutines = false;
 let _walkInClass = false;
 let _walkedClasses: RoutineInfo[] = [];
-let _holdFound = false;
 let _blindBroken = false;
 let _sharedWriteRows: string[] = [];
 let _sharedWriteUnits: int32[] = [];
@@ -599,26 +598,6 @@ function stoodCallMarks(stood: (StoodRaises | null)[]): string[] {
 		out.push(flags.join(""));
 	}
 	return out;
-}
-
-export function markEveryBodyMayRaise(programs: Node[], dispatchRegistry: DispatchRegistry): void {
-	resetRaises(dispatchRegistry);
-	resetWalk();
-	for (const program of programs) collectMarkSites(program);
-	for (const call of _calls) markCall(call);
-	for (const value of _statementValues) markValue(value);
-	resetWalk();
-}
-
-function collectMarkSites(node: Node): void {
-	if (node == null) return;
-	const value = statementValueOf(node);
-	if (value != null) {
-		_statementValues.push(value);
-		_valueUnits.push(0);
-	}
-	if (node.kind == NodeKind.CallExpr || node.kind == NodeKind.NewExpr) _calls.push(node);
-	forEachChild(node, collectMarkSites);
 }
 
 let _opKeys: HashMap<string, Symbol> | null = null;
@@ -1349,40 +1328,6 @@ function checkWalkedCalls(unit: int32): void {
 		const raises = _valueRaises[i];
 		if (!_statementValues[i].flags.has(raises ? NodeFlag.CanRaise : NodeFlag.CannotRaise)) throw new Error(`internal: unit ${unit} marked alone gives a statement at ${_statementValues[i].location.line}:${_statementValues[i].location.column} raising=${raises}, the walk of every tree the other verdict`);
 	}
-}
-
-function holdStep(expr: Node): void {
-	if (_holdFound || expr == null || isNestedRoutine(expr)) return;
-	if ((expr.kind == NodeKind.CallExpr || expr.kind == NodeKind.NewExpr) && inferredCallRaises(expr)) {
-		_holdFound = true;
-		return;
-	}
-	forEachChild(expr, holdStep);
-}
-
-function markValue(value: Node): void {
-	_holdFound = false;
-	holdStep(value);
-	const raises = _holdFound;
-	value.flags = value.flags.excl(raises ? NodeFlag.CannotRaise : NodeFlag.CanRaise).incl(raises ? NodeFlag.CanRaise : NodeFlag.CannotRaise);
-}
-
-function markCall(call: Node): void {
-	const raises = call.kind == NodeKind.CallExpr ? callCanRaise(call) : newCanRaise(call);
-	call.flags = call.flags.incl(raises ? NodeFlag.RaisingCall : NodeFlag.NonRaisingCall);
-}
-
-export function callCanRaise(call: Readonly<Node>): boolean {
-	const target = calleeTarget(_tables, call, -1);
-	const verdict = classifyCallTo(call, target);
-	if (verdict == CallRaise.AsBody) return !_tables.raisesNothing.has(target!);
-	return verdict == CallRaise.Can;
-}
-
-export function newCanRaise(node: Readonly<Node>): boolean {
-	const verdict = classifyNew(node);
-	if (verdict == CallRaise.AsBody) return !_tables.raisesNothing.has(newTarget(node)!);
-	return verdict == CallRaise.Can;
 }
 
 // The verdict the inference left on a call or `new`, so emission reads it instead of asking again.
