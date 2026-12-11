@@ -4,7 +4,6 @@ import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
 import { checkProgramWithRegistry, preludeContextFor } from "../../checker/checkPass";
 import { ExportRegistry } from "../../checker/context";
-import { monomorphizeProgram } from "../../monomorphize/collect";
 import { validateTypedAST } from "../../checker/validate";
 import { transformProgram } from "../../transform/index";
 import { transformForNative } from "../../transform/native/index";
@@ -177,9 +176,8 @@ function loweredWithRangeChecks(source: string, rangeChecks: boolean): Node {
 		null as unknown as Module,
 		prelude,
 	);
-	const monoed = monomorphizeProgram(pr.value, ctx);
-	validateTypedAST(ctx, monoed);
-	const transformed = transformProgram(monoed, ctx, false);
+	validateTypedAST(ctx, pr.value);
+	const transformed = transformProgram(pr.value, ctx, false);
 	const nativeCtx = createTransformContextWithChecker(ctx);
 	nativeCtx.rangeChecks = rangeChecks;
 	return transformForNative(transformed, nativeCtx);

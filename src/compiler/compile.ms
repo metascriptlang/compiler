@@ -32,7 +32,6 @@ import { inferSinkParams } from "../analyzer/sinkInference";
 import { LoweredHomes, LoweredToWrite, LoweredToLoad, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter } from "./transam/lowered";
 import { ContractClaim, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramWrittenFields, noteUnitDecls, restoreContracts, reuseClones, settleUnitFacts } from "../analyzer/writeEffects";
 import { DrcContext } from "../analyzer/scope";
-import { monomorphizeProgram } from "../monomorphize/collect";
 import { generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
 import { SourceInfo, createSourceInfo, appendInfo, keepLines, toSourceMapJson, ignoredFileIndexes } from "../codegen/js/sourcemap";
 import { BundleUnit, liveUnits, namedExternalImports } from "../codegen/js/reach";
@@ -507,7 +506,6 @@ let graphPreludeCtx: CheckerContext = null as unknown as CheckerContext;
 // Reference parity: @compile directive processes each unique file path exactly once.
 let _compiledOFiles: HashSet<string> = new HashSet<string>();
 let _directiveMemos: HashMap<string, DirectiveHit[]> | null = null;
-let _directiveMemoRoot = "";
 
 function resetCompiledOFiles(): void {
 	_compiledOFiles = new HashSet<string>();
@@ -861,8 +859,7 @@ function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	if (opts.verbose) verboseLog(`transforming ${modPath}`);
 	const _tm0 = performance.now();
 	const _fm0 = flowStart();
-	const monoed = monomorphizeProgram(program, ctx);
-	validateTypedAST(ctx, monoed);
+	validateTypedAST(ctx, program);
 	job.timers.mono = job.timers.mono + (performance.now() - _tm0);
 	flowStop("a2.mono", _fm0);
 	if (hasErrorsFrom(ctx, errBase)) {
@@ -877,7 +874,7 @@ function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 
 	const _tmc0 = performance.now();
 	const _fmc0 = flowStart();
-	const macroExpanded = expandMacros(monoed, ctx);
+	const macroExpanded = expandMacros(program, ctx);
 	exitOnCheckerErrorsFrom(ctx, errBase, modPath, job.source);
 	const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
 	job.timers.macro = job.timers.macro + (performance.now() - _tmc0);
@@ -4706,7 +4703,7 @@ resetLiftedOps();
 	retainCheckedInstances(checkedModCtxs(checkedMods));
 	const instancesByOwner = routeInstances(routeOrder, (path: string): Node | null => programByPath.has(path) ? programByPath.get(path) : null, !session.keep, homes);
 
-	// Phase A2 — mono → transform every module, then analyze → lower every module, so a callee is lowered before any caller is analyzed (instances now placed).
+	// Phase A2 — validate → transform every module, then analyze → lower every module, so a callee is lowered before any caller is analyzed (instances now placed).
 	for (let i = 0; i < hcrModulePaths.length; i += 1) {
 		const path = hcrModulePaths[i];
 		const checkedProgram = programByPath.has(path) ? programByPath.get(path) : null;
@@ -5848,7 +5845,7 @@ resetLiftedOps();
 	// Single drain after A1 — each pending generic instance goes to the program of the module that minted it.
 	placePendingInstances((path: string): Node | null => programByPath.has(path) ? programByPath.get(path) : null, checkedModCtxs(checkedMods), false, true);
 
-	// Phase A2 — mono → transform every module, then analyze → lower every module, so a callee is lowered before any caller is analyzed (instances now placed).
+	// Phase A2 — validate → transform every module, then analyze → lower every module, so a callee is lowered before any caller is analyzed (instances now placed).
 	const writeTables = createWriteSummaries(createRoutineDecls(), opts.isHcr ? [filePath] : [], graph.dispatchRegistry);
 	const liftTables = createWriteSummaries(createRoutineDecls(), opts.isHcr ? [filePath] : [], graph.dispatchRegistry);
 	liftTables.unloweredWritesAnything = true;
@@ -5859,11 +5856,10 @@ resetLiftedOps();
 		const modPath = cm.modPath;
 		if (opts.verbose) verboseLog(`transforming ${modPath}`);
 
-		const monoed = monomorphizeProgram(program, ctx);
-		validateTypedAST(ctx, monoed);
+		validateTypedAST(ctx, program);
 		ctx.errors = [];
 
-		const macroExpanded = expandMacros(monoed, ctx);
+		const macroExpanded = expandMacros(program, ctx);
 		exitOnCheckerErrors(ctx, modPath, cm.source);
 		const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
 		const transformed = transformProgram(comptimeResolved, ctx, false, opts.isHcr && modPath == filePath ? [filePath] : [], false, liftTables);
@@ -7112,8 +7108,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 			if (reuse != null) for (const key of inlining.leaves.keys()) leavesBefore.add(key);
 			const externalReads: string[] = [];
 			const transformed = noticingCompileTimeReads(reuse != null ? externalReads : null, (): Node => {
-				const monoed = monomorphizeProgram(unitPrograms[i], modCtx);
-				const macroExpanded = expandMacros(monoed, modCtx);
+				const macroExpanded = expandMacros(unitPrograms[i], modCtx);
 				if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
 				const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
 				return readingFamilies(graph.dispatchRegistry, reuse != null ? reuse.families[i] : null, (): Node => transformForRaiser(comptimeResolved, modCtx, true, true, liftTables, opts.mode != MODE_DANGER, inlining));
