@@ -8785,6 +8785,16 @@ test "a builtin generic made after the per-build tables reset registers its vari
 	assert first > 0 && duVariantRegistry().length == first, `${first} variants in the first build, ${duVariantRegistry().length} in the next`;
 }
 
+test "a reset union-variant registry holds the built-in Result's arms and counts none of them as a program's" {
+	resetDuVariantRegistry();
+	const reset = duVariantsSinceReset();
+	const resultArms = duVariantMark();
+	createUnion([createStruct("", ["k", "a"], [createStringLiteral("a"), int32Type()], false), createStruct("", ["k", "b"], [createStringLiteral("b"), stringType()], false)]);
+	const added = duVariantsSinceReset();
+	resetDuVariantRegistry();
+	assert resultArms > 0 && reset == 0 && added == 2, `${resultArms} arms after a reset, ${reset} counted since it; ${added} after a program's union of two`;
+}
+
 function heldProbeRecord(fieldType: Type): Type {
 	return createStruct("", ["x"], [fieldType], false);
 }
