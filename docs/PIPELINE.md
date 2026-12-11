@@ -70,8 +70,7 @@ complex expressions are lowered to STATEMENTS**, rather than handled inline in t
   context, the backend flags, and one hand-off field per pass pair (a pass that records what a
   later pass must emit). `freshTempSym` mints `$prefix_N` temps and `freshOwnedSym` mints
   `__prefix_N` locals that own a value.
-- **util.ms** — node builders (`makeVarDecl`, `makeIf`, `makeCall`, …) and `evalOnce` (capture
-  an expression in a temp). `place.ms` clones a place expression for a second read or write;
+- **util.ms** — node builders (`makeVarDecl`, `makeIf`, `makeCall`, …). `place.ms` clones a place expression for a second read or write;
   `numKinds.ms` and `maybeCarrier.ms` hold the numeric-kind and `Maybe` facts several passes
   share. A pass that needs one imports it from there rather than copying it.
 
