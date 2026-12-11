@@ -561,6 +561,13 @@ export function exprIsString(s: RaiserCompState, node: Node): boolean {
 // Returns the register holding the result.
 
 function compileExprInto(s: RaiserCompState, node: Node, target: number): void {
+	if (isBoolLogical(s, node) && classOfReg(s, target as int32) == RaiserRegClass.Bool) {
+		const outer = s.site;
+		enterSite(s, node);
+		emitBoolByJumps(s, node, target as int32);
+		s.site = outer;
+		return;
+	}
 	const startPc = codeLen(s);
 	const firstTemp = s.nextReg;
 	landResult(s, target, startPc, firstTemp, compileExpr(s, node));
@@ -2471,6 +2478,11 @@ function compileTypeof(s: RaiserCompState, operand: Node): int32 {
 function compileUnaryExpr(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as UnaryExprData;
 	if (d.unaryOp == "typeof") return compileTypeof(s, d.operand);
+	if (isBoolLogical(s, node)) {
+		const result = allocBool(s);
+		emitBoolByJumps(s, node, result);
+		return result;
+	}
 	const srcReg = d.unaryOp == "~" ? compileBitwiseOperand(s, d.operand) : compileExpr(s, d.operand);
 	const dest = allocFor(s, node.nodeType);
 
@@ -2495,8 +2507,33 @@ function compileUnaryExpr(s: RaiserCompState, node: Node): int32 {
 
 // --- Logical (short-circuit) ---
 
+function isBoolLogical(s: RaiserCompState, node: Node): boolean {
+	if (node.kind == NodeKind.UnaryExpr && (node.data as UnaryExprData).unaryOp == "!") {
+		const operand = (node.data as UnaryExprData).operand;
+		return operand.kind == NodeKind.BinaryExpr && (isBoolLogical(s, operand) || isComparisonOp((operand.data as BinaryExprData).operator));
+	}
+	if (node.kind != NodeKind.BinaryExpr) return false;
+	const d = node.data as BinaryExprData;
+	return isLogicalOp(d.operator) && regClassOf(s, d.left.nodeType) == RaiserRegClass.Bool && regClassOf(s, d.right.nodeType) == RaiserRegClass.Bool;
+}
+
+// The operands are read before `dest` is written, so `dest` may be a local the operands read.
+function emitBoolByJumps(s: RaiserCompState, node: Node, dest: int32): void {
+	const taken = condJumps(s, node, true);
+	emitLoadConst(s, dest, raiserBool(false));
+	const past = emitJumpPlaceholder(s);
+	patchJumpsTo(s, taken, codeLen(s));
+	emitLoadConst(s, dest, raiserBool(true));
+	patchJumpTo(s, past, codeLen(s));
+}
+
 function compileLogicalExpr(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as BinaryExprData;
+	if (isBoolLogical(s, node)) {
+		const result = allocBool(s);
+		emitBoolByJumps(s, node, result);
+		return result;
+	}
 	const dest = allocReg(s, joinClass(regClassOf(s, d.left.nodeType), regClassOf(s, d.right.nodeType)));
 
 	// Compile left operand
