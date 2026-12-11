@@ -31,6 +31,7 @@ import {
 	ACTOR_EXIT_STOP, ACTOR_RUNTIME_MODULE, RaiserModuleInput,
 } from "./rgen";
 import { emitsRoutine } from "./expressions";
+import { swapLoopWrites, projectLoopWrites } from "./statements";
 import { createLegacyEntry } from "./packedCalls";
 import { regClassOf, zeroScalar } from "./valueCopy";
 import { isScalarClass } from "./context";
@@ -773,14 +774,30 @@ export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegis
 	const linkDiagnostics = linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program));
 	const table = collectDecls(modules, dispatchRegistry, clonedFrom);
 	const hostKeepsGlobals = keepGlobals || exported.length > 0;
+	const paths = modules.map((m: RaiserModuleInput): string => m.modulePath);
+	const programs = modules.map((m: RaiserModuleInput): Node => m.program);
+	const reloadable = paths.filter((path: string): boolean => chunkReloadsApart(path));
+	// A kept session records the dispatch families each emitted module reads, and a summary one module computed is
+	// not read again by the next: each module that is emitted again gets its own table over every module's program.
+	const shared = reuse == null ? projectLoopWrites(paths, programs, dispatchRegistry, reloadable) : null;
+	const emit = (mi: int32): RaiserChunk => {
+		const writes = shared != null ? shared : projectLoopWrites(paths, programs, dispatchRegistry, reloadable);
+		writes.unit = paths[mi];
+		const outer = swapLoopWrites(writes);
+		try {
+			return compileModuleChunk(table, mi, hostKeepsGlobals);
+		} finally {
+			swapLoopWrites(outer);
+		}
+	};
 	const chunks: RaiserChunk[] = [];
 	for (let mi: int32 = 0; mi < modules.length; mi += 1) {
 		const held = reuse != null ? reuse.held(mi) : null;
 		if (held != null) {
 			chunks.push(held.chunk);
 			table.notes.push(held.notes);
-		} else if (reuse != null) chunks.push(reuse.compiling(mi, (): RaiserChunk => compileModuleChunk(table, mi, hostKeepsGlobals)));
-		else chunks.push(compileModuleChunk(table, mi, hostKeepsGlobals));
+		} else if (reuse != null) chunks.push(reuse.compiling(mi, (): RaiserChunk => emit(mi)));
+		else chunks.push(emit(mi));
 	}
 	const set = compileProgramChunk(table, chunks, plan, exported);
 	return { set, notes: table.notes, linkDiagnostics };

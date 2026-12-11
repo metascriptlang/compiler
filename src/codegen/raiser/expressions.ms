@@ -3950,6 +3950,8 @@ function compileEnumOrdinal(s: RaiserCompState, node: Node, member: Symbol): int
 }
 
 function compileMemberExpr(s: RaiserCompState, node: Node): int32 {
+	const loaded = s.loopReadNodes.indexOf(node);
+	if (loaded >= 0) return s.loopReadRegs[loaded];
 	const d = node.data as MemberExprData;
 	const nsMember = namespaceMemberIdent(node);
 	if (nsMember != null) {

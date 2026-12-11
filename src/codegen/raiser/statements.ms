@@ -24,9 +24,10 @@ import {
 } from "./context";
 import { compilePackedExpr, movedCountedBlock, movedCellBlock, notePackedMove, compileExpr, compileExprForEffect, condJumps, exprIsString, isAssignOp, isStrIndexReadCall } from "./expressions";
 import { forEachChild } from "../../ast/visitor";
-import { markBoundedCounterStep, makeIdentResolved } from "../../transform/util";
-import { walkNode } from "../../transform/walker";
-import { WriteEffects, mayWrite, pathSlots, resizeSlots } from "../../analyzer/writeEffects";
+import { markBoundedCounterStep } from "../../transform/util";
+import { WriteEffects, createRoutineDecls, createWriteSummaries, mayWrite, noteUnitDecls, pathSlots, resizeSlots } from "../../analyzer/writeEffects";
+import { RcInfo, noRcInfo } from "../../analyzer/classify";
+import { DispatchRegistry } from "../../checker/context";
 import { compileOwnershipStmt, movesFromHookedLocal } from "./drcLower";
 import { allocPackedValue, isCountedBlock } from "./packedValues";
 import { packedSlotShapeOf, countedSlotShapeOf } from "./valueCopy";
@@ -322,17 +323,8 @@ function compileWhileStmt(s: RaiserCompState, node: Node): void {
 	const d = node.data as WhileStmtData;
 	const outerLocals = loadConstGlobalsBeforeLoop(s, [d.whileCondition, d.whileBody]);
 	const outerReads = loadInvariantReadsBeforeLoop(s, [d.whileCondition, d.whileBody]);
-	const hoist = hoistFieldReadsBeforeLoop(s, [d.whileCondition, d.whileBody], d.whileCondition);
-	if (hoist != null) {
-		d.whileCondition = hoist.parts[0]!;
-		d.whileBody = hoist.parts[1]!;
-	}
+	hoistFieldReadsBeforeLoop(s, [d.whileCondition, d.whileBody], d.whileCondition);
 	compileWhileLoop(s, d);
-	if (hoist != null) {
-		const restored = restoreHoistedReads(hoist);
-		d.whileCondition = restored[0]!;
-		d.whileBody = restored[1]!;
-	}
 	s.locals.items.shrink(outerLocals);
 	s.loopReadNodes.shrink(outerReads);
 	s.loopReadRegs.shrink(outerReads);
@@ -369,6 +361,21 @@ function loadInvariantReadsBeforeLoop(s: RaiserCompState, parts: (Node | null)[]
 
 let _loopWrites: WriteEffects | null = null;
 
+// The summaries a loop hoist asks, built as the JS cursor pass builds them: a reader of a field or a length sees every write.
+function everyWriteSeen(t: Type | null): RcInfo {
+	const rc = noRcInfo();
+	rc.needsCleanup = true;
+	return rc;
+}
+
+export function projectLoopWrites(paths: string[], programs: Node[], dispatchRegistry: DispatchRegistry, reloadable: string[]): WriteEffects {
+	const tables = createWriteSummaries(createRoutineDecls(), reloadable, dispatchRegistry);
+	tables.valueCells = true;
+	tables.jsArrayResizes = true;
+	for (let i = 0; i < paths.length; i += 1) noteUnitDecls(tables, paths[i], programs[i]);
+	return { tables, checker: null, unit: "", rcOf: everyWriteSeen, aliasMemo: new HashMap<Type, HashMap<Type, int32>>() };
+}
+
 export function swapLoopWrites(w: WriteEffects | null): WriteEffects | null {
 	const outer = _loopWrites;
 	_loopWrites = w;
@@ -380,12 +387,6 @@ class LoopScan {
 	sites: Node[] = [];
 	places: Node[] = [];
 	refused: boolean = false;
-}
-
-class FieldHoist {
-	parts: (Node | null)[];
-	replaced: Node[] = [];
-	originals: Node[] = [];
 }
 
 function scanLoop(node: Node | null, scan: LoopScan): void {
@@ -459,12 +460,14 @@ function plainRead(m: Node): boolean {
 	return m.kind == NodeKind.MemberExpr && !(m.data as MemberExprData).isOptional && !m.flags.has(NodeFlag.ConvCheck) && !m.flags.has(NodeFlag.ObjCheck);
 }
 
-function sameField(a: Node, b: Node): boolean {
+function sameRead(a: Node, b: Node): boolean {
+	if (a.kind == NodeKind.HiddenDeref) return sameRead((a.data as HiddenDerefData).expr, b.kind == NodeKind.HiddenDeref ? (b.data as HiddenDerefData).expr : b);
+	if (b.kind == NodeKind.HiddenDeref) return sameRead(a, (b.data as HiddenDerefData).expr);
+	if (a.kind == NodeKind.Identifier) return b.kind == NodeKind.Identifier && a.resolvedSym == b.resolvedSym;
+	if (!plainRead(a) || !plainRead(b)) return false;
 	const ad = a.data as MemberExprData;
 	const bd = b.data as MemberExprData;
-	const ao = receiverLocal(ad.object);
-	const bo = receiverLocal(bd.object);
-	return ad.property == bd.property && ao.kind == NodeKind.Identifier && bo.kind == NodeKind.Identifier && ao.resolvedSym == bo.resolvedSym;
+	return ad.property == bd.property && sameRead(ad.object, bd.object);
 }
 
 function loopMayWrite(w: WriteEffects, scan: LoopScan, slots: string[]): boolean {
@@ -476,65 +479,47 @@ function loopMayWrite(w: WriteEffects, scan: LoopScan, slots: string[]): boolean
 
 // A field of an array type read through a local the loop never rewrites, and the length of an array no part of
 // the loop can resize, are read once before the loop when the loop test reads them on its first pass: each
-// read in the loop then names the register the load left, as a local does.
-function hoistFieldReadsBeforeLoop(s: RaiserCompState, parts: (Node | null)[], test: Node | null): FieldHoist | null {
+// equal read in the loop then takes the register the load left, as a hoisted string read does.
+function hoistFieldReadsBeforeLoop(s: RaiserCompState, parts: (Node | null)[], test: Node | null): void {
 	const w = _loopWrites;
-	if (w == null || test == null) return null;
+	if (w == null || test == null) return;
 	const reads: Node[] = [];
 	collectTestReads(test, reads);
-	if (reads.length == 0) return null;
+	if (reads.length == 0) return;
 	const scan = new LoopScan();
 	for (const part of parts) scanLoop(part, scan);
-	if (scan.refused) return null;
-	const hoist: FieldHoist = { parts: parts, replaced: [], originals: [] };
+	if (scan.refused) return;
+	const hoistedFields: Node[] = [];
 	for (const read of reads) {
-		if (!plainRead(read) || hoist.originals.includes(read)) continue;
+		if (!plainRead(read) || s.loopReadNodes.includes(read)) continue;
 		const md = read.data as MemberExprData;
 		const slots: string[] = [];
 		if (md.property == "length") {
-			if (!isArrayValued(md.object.nodeType) || !unrewrittenLocal(s, receiverLocal(md.object), scan)) continue;
+			if (!isArrayValued(md.object.nodeType)) continue;
+			const array = receiverLocal(md.object);
+			const held = array.kind == NodeKind.MemberExpr && hoistedFields.some((field: Node): boolean => sameRead(field, array));
+			if (!held && !unrewrittenLocal(s, array, scan)) continue;
 			resizeSlots(w, md.object, slots);
 		} else {
 			if (!isArrayValued(read.nodeType) || !nonNullClassLocal(s, md.object, scan)) continue;
 			pathSlots(w, read, slots);
 		}
 		if (slots.length == 0 || loopMayWrite(w, scan, slots)) continue;
-		if (scan.places.some((place: Node): boolean => plainRead(place) && sameField(place, read))) continue;
+		if (scan.places.some((place: Node): boolean => plainRead(place) && sameRead(place, read))) continue;
 		const reg = compileExpr(s, read);
-		const sym = makeSymbol("hoisted", SymbolKind.Variable, read.nodeType, false);
-		declareLocal(s, sym, reg);
-		replaceReads(hoist, read, sym);
-	}
-	return hoist.originals.length > 0 ? hoist : null;
-}
-
-function replaceReads(hoist: FieldHoist, read: Node, sym: Symbol): void {
-	for (let i = 0; i < hoist.parts.length; i += 1) {
-		const part = hoist.parts[i];
-		if (part == null) continue;
-		hoist.parts[i] = walkNode(part, (n: Node): Node => {
-			if (!plainRead(n) || !sameField(n, read)) return n;
-			const ident = makeIdentResolved(sym, n.location);
-			ident.nodeType = n.nodeType;
-			ident.inlineFrame = n.inlineFrame;
-			hoist.replaced.push(ident);
-			hoist.originals.push(n);
-			return ident;
-		});
+		declareLocal(s, makeSymbol("hoisted", SymbolKind.Variable, read.nodeType, false), reg);
+		for (const part of parts) pinEqualReads(s, part, read, reg);
+		if (md.property != "length") hoistedFields.push(read);
 	}
 }
 
-function restoreHoistedReads(hoist: FieldHoist): (Node | null)[] {
-	for (let i = 0; i < hoist.parts.length; i += 1) {
-		const part = hoist.parts[i];
-		if (part != null) hoist.parts[i] = walkNode(part, (n: Node): Node => restoreRead(hoist, n));
+function pinEqualReads(s: RaiserCompState, node: Node | null, read: Node, reg: int32): void {
+	if (node == null) return;
+	if (plainRead(node) && sameRead(node, read)) {
+		s.loopReadNodes.push(node);
+		s.loopReadRegs.push(reg);
 	}
-	return hoist.parts;
-}
-
-function restoreRead(hoist: FieldHoist, n: Node): Node {
-	const at = hoist.replaced.indexOf(n);
-	return at < 0 ? n : walkNode(hoist.originals[at], (inner: Node): Node => restoreRead(hoist, inner));
+	forEachChild(node, (child: Node): void => { pinEqualReads(s, child, read, reg); });
 }
 
 function collectLoopReads(node: Node | null, written: HashSet<Symbol>, reads: Node[]): void {
@@ -849,19 +834,8 @@ function compileForStmt(s: RaiserCompState, node: Node): void {
 
 	const outerLocals = loadConstGlobalsBeforeLoop(s, [d.forCondition, d.forBody, d.forUpdate]);
 	const outerReads = loadInvariantReadsBeforeLoop(s, [d.forCondition, d.forBody, d.forUpdate]);
-	const hoist = hoistFieldReadsBeforeLoop(s, [d.forCondition, d.forBody, d.forUpdate], d.forCondition);
-	if (hoist != null) {
-		d.forCondition = hoist.parts[0]!;
-		d.forBody = hoist.parts[1]!;
-		d.forUpdate = hoist.parts[2]!;
-	}
+	hoistFieldReadsBeforeLoop(s, [d.forCondition, d.forBody, d.forUpdate], d.forCondition);
 	compileForLoop(s, d);
-	if (hoist != null) {
-		const restored = restoreHoistedReads(hoist);
-		d.forCondition = restored[0]!;
-		d.forBody = restored[1]!;
-		d.forUpdate = restored[2]!;
-	}
 	s.locals.items.shrink(outerLocals);
 	s.loopReadNodes.shrink(outerReads);
 	s.loopReadRegs.shrink(outerReads);
