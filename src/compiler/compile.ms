@@ -2,7 +2,7 @@
 
 import { exit, exec, execFile, execFileCapture, execFileResult, execPath, findOnPath, argv, platform, cwd, env, ProcessError } from "std/process";
 import { watch, nextChanges, msIoRunOnce, writeSettled, writerCloseObservable, FsWatch, FsChanges } from "std/fs/watch";
-import { exists, isDir, readDir, readFile, writeFile, writeFileBytes, appendFile, remove, rename } from "std/fs";
+import { exists, isDir, readDir, readFile, writeFile, writeFileBytes, appendFile, remove, removeAll, rename } from "std/fs";
 import { parseJson } from "std/serialize/json/parser";
 import { getDynamicField, jsonToStringArray } from "std/serialize/json/accessors";
 import { asString } from "std/serialize/json/types";
@@ -122,7 +122,7 @@ import { placedModuleErrors, placedImportErrors, placedHeldUses, placedMemberUse
 import { isWasmGlueModule, noteWasmHalfUninitialized, setWasmGlueModule, setWasmHalfEntry, wasmReachedRoutines } from "../checker/sendable";
 import { flowStart, flowStop, flowAddMs, flowTally, flowsEnabled, flowsWrite } from "./flows";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
-import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
+import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, localiseStaticObjects, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
 import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined, isOptionDefine } from "./defines";
 import { resolveCC, requirePreparedToolchain } from "./toolchain";
 import { linkFlags as globalLinkFlags, linkObjects as globalLinkObjects } from "../utils/linkState";
@@ -7043,12 +7043,21 @@ resetLiftedOps();
 	}
 
 	if (opts.verbose) verboseLog("linking → " + outBinary);
-	const storeKey = linkStorable(opts, outBinary, hcrBuildAbi != null) ? linkStoreKey(oFiles, linkFlags, opts.ccCompiler, opts.ccBinary, opts.mode, opts.targetOs, opts.appMode) : "";
+	const linkedAs = opts.appMode == "staticlib" ? "staticlib-localised" : opts.appMode;
+	const storeKey = linkStorable(opts, outBinary, hcrBuildAbi != null) ? linkStoreKey(oFiles, linkFlags, opts.ccCompiler, opts.ccBinary, opts.mode, opts.targetOs, linkedAs) : "";
 	const restored = storeKey != "" && restoreLinked(storeKey, outBinary);
 	if (restored) {
 		if (opts.verbose) verboseLog("  restored the linked image from the store");
 	} else if (opts.appMode == "staticlib") {
-		const arRes = archiveStatic(oFiles, outBinary, opts.ccCompiler, opts.ccBinary);
+		const stageDir = `${outBinary}.objects`;
+		const tag = `MsL${opts.mainPrefix != "" ? opts.mainPrefix : mangleModuleName(buildModuleNameRoots(), entryPath)}_`;
+		const localised = localiseStaticObjects(oFiles, stageDir, tag, opts.mainPrefix, opts.targetOs, opts.cpuTarget);
+		if (!localised.ok) {
+			printError(localised.error);
+			throw new Error(BUILD_STOPPED);
+		}
+		const arRes = archiveStatic(localised.value, outBinary, opts.ccCompiler, opts.ccBinary);
+		if (localised.value != oFiles) removeAll(stageDir);
 		if (!arRes.ok) {
 			printError(`ar failed ${dim(`(exit ${arRes.error.exitCode})`)}`);
 			if (arRes.error.errorOutput != "") printDiag(arRes.error.errorOutput);

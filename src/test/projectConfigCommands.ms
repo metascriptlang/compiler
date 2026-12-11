@@ -623,7 +623,16 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		"extern function libPlat(): int32;",
 		"console.log(`${libPlat()}|${platform.length}`);",
 	].join("\n") + "\n");
-	put(`${init}/platlib.h`, "int libPlat(void);\n");
+	put(`${init}/platlib.h`, "void platMsMain(void);\nint libPlat(void);\n");
+	put(`${init}/platStatic.ms`, [
+		'import { platform } from "std/process";',
+		'@include("./platlib.h")',
+		"extern function platMsMain(): void;",
+		"extern function libPlat(): int32;",
+		"platMsMain();",
+		"console.log(`${libPlat()}|${platform.length}`);",
+	].join("\n") + "\n");
+	put(`${init}/staticHost.c`, "#include <stdio.h>\nvoid libMsMain(void);\nint libGet(void);\nint main(void) { libMsMain(); printf(\"%d\\n\", libGet()); return 0; }\n");
 	put(`${init}/before.ms`, '@include("./lib.h")\nextern function libGet(): int32;\nconsole.log("exe");\nconsole.log(libGet());\n');
 	put(`${init}/after.ms`, [
 		'@include("./lib.h")',
@@ -674,8 +683,16 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		const built = toolOutput(compiler, ["build", `${program}.ms`, "--colors=off", `--passL=${init}/lib.a`, `--output=${exe}`], init);
 		results.push(exists(exe) ? withoutEnvironment(exe, init).split("\n").join(",") : plain(built).split("\n").slice(0, 3).join(" "));
 	}
-	record("a program that links a static MetaScript library is stopped by name when the library's init reaches a std module the program already initialised",
-		"exe,0|stopped by name", `${results[0]}|${stoppedBy(results[1], "initialised a second time")}`);
+	record("a program that links a static MetaScript library keeps its modules apart from the library's, which run once on its prefixed init",
+		"exe,0|exe,second ran,lib ran,42", results.join("|"));
+	toolOutput(compiler, ["build", "platlib.ms", "--colors=off", "--app=staticlib", "--main-prefix=plat", `--output=${init}/libplat.a`], init);
+	const platStatic = toolOutput(compiler, ["build", "platStatic.ms", "--colors=off", `--passL=${init}/libplat.a`, `--output=${init}/platStatic`], init);
+	record("a program that links a static library importing std/process links, and the library reads its own platform after its init",
+		`${platform.length}|${platform.length}`, exists(`${init}/platStatic`) ? withoutEnvironment(`${init}/platStatic`, init).trim() : plain(platStatic).split("\n").slice(0, 3).join(" "));
+	toolOutput(compiler, ["build", "lib.ms", "--colors=off", "--app=staticlib", "--main-prefix=lib", "--release", `--output=${init}/librel.a`], init);
+	const relHost = toolOutput("cc", ["staticHost.c", `${init}/librel.a`, "-o", "staticHost", ...(platform == "darwin" ? [] : ["-lm", "-lpthread", "-ldl"])], init);
+	record("a C toolchain other than the bundle links a release static library and runs its init",
+		"second ran|lib ran|42", exists(`${init}/staticHost`) ? toolOutput(`${init}/staticHost`, [], init).split("\n").join("|") : relHost.split("\n").slice(0, 2).join(" "));
 	const refused = toolOutput(compiler, ["build", "before.ms", "--colors=off", "--main-prefix=lib", `--output=${init}/refused`], init);
 	record("--main-prefix on an executable is refused naming the app modes", "true", `${plain(refused).includes("--app=lib or --app=staticlib")}`);
 }
