@@ -2,9 +2,10 @@ import { Token, TokenKind, tokenKindToString, isIdentLikeKind, isIdentOrKeyword 
 import { lex } from "../../lexer/lexer";
 import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
-import { Node, NodeKind, NodeFlag, Type, SourceLocation, MemberExprData, CallExprData, ArrayAccessData } from "../../ast/node";
+import { Node, NodeFlag, Type, SourceLocation } from "../../ast/node";
 import { FieldSink, nodeFields } from "../../ast/fieldspec";
 import { startsType } from "./printer/types";
+import { groupsOptionalChain } from "./printer/callbacks";
 
 function isCloser(kind: TokenKind): boolean {
 	return match (kind) {
@@ -264,20 +265,6 @@ function shapeNodes(a: Node[] | null): void {
 	shapePut("(");
 	if (a != null) for (const n of a) shapePutNode(n);
 	shapePut(")");
-}
-
-function groupsOptionalChain(n: Node): boolean {
-	let cur = n;
-	while (true) {
-		if (cur.flags.has(NodeFlag.OptionalLink)) return true;
-		if (cur.kind == NodeKind.MemberExpr) {
-			const m = cur.data as MemberExprData;
-			if (m.isOptional) return true;
-			cur = m.object;
-		} else if (cur.kind == NodeKind.CallExpr) cur = (cur.data as CallExprData).callee;
-		else if (cur.kind == NodeKind.ArrayAccess) cur = (cur.data as ArrayAccessData).array;
-		else return false;
-	}
 }
 
 function shapeOpening(n: Node): string {
