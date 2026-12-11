@@ -40,8 +40,6 @@ typedef struct msTypeInfo {
 	uint32_t align;           /* The type's C alignment when above 8, which the free needs to find the block; 0 otherwise */
 } msTypeInfo;
 
-#define MS_ACYCLIC_FLAG false
-#define MS_CYCLIC_FLAG true
 #define MS_TYPE_FLAG_FUTURE 1  /* Object is a future — msDecref routes to msFutureDeferredRelease */
 #define MS_TYPE_FLAG_ARITY_ADAPTER 2  /* Closure env whose first field is the closure it forwards to */
 #define MS_TYPE_FLAG_HCR 4

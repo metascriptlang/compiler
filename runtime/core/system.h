@@ -98,8 +98,6 @@ typedef struct {
 	msClosurePayload* p;
 } msClosureArray;
 
-#define MS_EMPTY_CLOSURE_ARRAY ((msClosureArray){0, NULL})
-
 void msClosureArrayDestroy(msClosureArray* arr);
 void msClosureArrayPush(msClosureArray* arr, msClosure value);
 void msClosureArrayCopy(msClosureArray* dest, const msClosureArray* src);
@@ -316,11 +314,6 @@ void msStringCopy(msString* dest, msString src);
 	(d).p = (void*)_ars_src.p; \
 	if (_ars_old.p != _ars_src.p) destroyArr(&_ars_old); \
 } while(0)
-#define msArrayRefTrace(arr, cb)       do { \
-	for (int64_t _art_i = 0; _art_i < (arr).len && (arr).p; _art_i++) { \
-		if ((arr).p->data[_art_i]) msOrcTraceRef(&(arr).p->data[_art_i], (cb)); \
-	} \
-} while(0)
 #define msArrayRefWasMoved(arr)        msArrayWasMoved(arr)
 #define msArrayAtomicRefDestroy(arr)   msAtomicRefArrayDestroy((msRefArray*)&(arr))
 /* Atomic twin of msArrayRefCopy — the cells are shared across threads, so the
@@ -515,17 +508,6 @@ static inline void* msUnownedGiveRo(void* p) {
 #define msClosureSinkRo(d, ...) do { msClosure __clold = (d); (d) = (__VA_ARGS__); msClosureDestroyRo(__clold); } while(0)
 #define msClosureTrace(c, _env) do { if ((c).env != NULL) msOrcTraceRef(&(c).env, (_env)); } while(0)
 #define msClosureDisown(c) msOrcDisown((c).env)
-
-/* --- Map lifecycle --- */
-/* DRC emits these as fn(varName) — macros handle address-of */
-#define msMapFree(m)          msMapDestroy(&(m))
-#define msMapCopy(m)          do { msMap __mc = msMapCopyFn(m); (m) = __mc; } while(0)
-#define msMapWasMoved(m)      do { (m).len = 0; (m).p = NULL; } while(0)
-#define msMapSink(d, ...)     do { msMapDestroy(&(d)); (d) = (__VA_ARGS__); } while(0)
-#define msMapTrace(m)         /* TODO: ORC trace */
-
-/* --- Named object wasMoved (no-op for value-type named objects) --- */
-#define msObjectWasMoved(p)   /* no-op */
 
 /* AwaitGroup — structured fan-out primitive (PARALOCK Phase 2). Must precede
  * thread.h because msSpawnCtx carries an optional msAwaitGroup* completion target. */

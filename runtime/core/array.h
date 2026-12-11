@@ -76,7 +76,6 @@ typedef struct {
 
 #define MS_EMPTY_NUMBER_ARRAY ((msNumberArray){0, NULL})
 #define MS_EMPTY_STRING_ARRAY ((msStringArray){0, NULL})
-#define MS_EMPTY_REF_ARRAY    ((msRefArray){0, NULL})
 
 /* ===== Type-Erased Core ===== */
 
@@ -100,10 +99,6 @@ void* msArrayPayloadDupAligned(const void* src, int64_t len, int64_t elemSize, i
 	(__alignof__((p_)->data[0]) > 8 ? msArrayPayloadFreeAligned(p_) : msArrayPayloadFree(p_))
 #define msArrayFitCapOf(len, arr_p, p_) \
 	(__alignof__((p_)->data[0]) > 8 ? (void*)(arr_p) : msArrayFitCap((len), (arr_p), sizeof((p_)->data[0])))
-#define msArrayPayloadNewOf(cap, p_) \
-	(__alignof__((p_)->data[0]) > 8 \
-		? msArrayPayloadNewAligned((cap), sizeof((p_)->data[0]), __alignof__((p_)->data[0])) \
-		: msArrayPayloadNew((cap), sizeof((p_)->data[0])))
 #define msArrayPrepareAddOf(len, arr_p, n, p_) \
 	(__alignof__((p_)->data[0]) > 8 \
 		? msArrayPrepareAddAligned((len), (arr_p), (n), sizeof((p_)->data[0]), __alignof__((p_)->data[0])) \
@@ -214,9 +209,6 @@ void msUint8ArraySplice3(msUint8Array* arr, int64_t start, int64_t deleteCount, 
 
 #define MS_ARRAY(T) struct { int64_t len; MS_ARRAY_PAYLOAD(T)* p; }
 
-/* Generic empty initializer — works for any MS_ARRAY(T) */
-#define MS_ARRAY_EMPTY {0, NULL}
-
 /* ===== Generic Array Operations (work with any MS_ARRAY(T) type) ===== */
 
 /* Push a value onto the array. Grows capacity if needed.
@@ -314,12 +306,6 @@ void msUint8ArraySplice3(msUint8Array* arr, int64_t start, int64_t deleteCount, 
 	if (_nl < 0) _nl = 0; \
 	if (_nl > (arr_ptr)->len) msGenericArrayReserve(arr_ptr, _nl); \
 	(arr_ptr)->len = _nl; \
-} while(0)
-
-/* Destroy (free payload). */
-#define msGenericArrayDestroy(arr_ptr) do { \
-	if ((arr_ptr)->p != NULL) { msArrayPayloadFreeOf((arr_ptr)->p); (arr_ptr)->p = NULL; } \
-	(arr_ptr)->len = 0; \
 } while(0)
 
 /* The tail of an array of Unowned elements is given up by the helper the compiler names in this call's place

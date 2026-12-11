@@ -23,7 +23,6 @@
 #define MS_DISPATCH_H
 #define MS_THREAD_H
 #define MS_COMBINATOR_H
-#define MS_ABORT_H
 #define MS_LOCKED_H
 #define MS_POOL_H
 
@@ -565,7 +564,6 @@ static inline void msStringCopy(msString* dest, msString src) { *dest = src; }
 #define msArrayUnownedRoRefDestroy(arr)  ((void)0)
 #define msArrayUnownedRoRefCopy(d, s)    do { (d) = (s); } while(0)
 #define msArrayUnownedRoRefSink(d, ...)  do { (d) = (__VA_ARGS__); } while(0)
-#define msArrayRefTrace(arr, cb)       ((void)0)
 #define msArrayRefWasMoved(arr)        msArrayWasMoved(arr)
 #define msArrayUint8Destroy(arr)       ((void)0)
 #define msArrayUint8WasMoved(arr)      msArrayWasMoved(arr)
@@ -643,21 +641,11 @@ typedef struct {
     msClosurePayload* p;
 } msClosureArray;
 
-#define MS_EMPTY_CLOSURE_ARRAY ((msClosureArray){0, NULL})
-
 void msClosureArrayDestroy(msClosureArray* arr);
 void msClosureArrayPush(msClosureArray* arr, msClosure value);
 void msClosureArrayCopy(msClosureArray* dest, const msClosureArray* src);
 void msClosureArrayWasMoved(msClosureArray* arr);
 #endif
-
-#define msMapFree(m)          ((void)0)
-#define msMapCopy(m)          ((void)0)
-#define msMapWasMoved(m)      do { (m).len = 0; (m).p = (void*)0; } while(0)
-#define msMapSink(d, ...)     do { (d) = (__VA_ARGS__); } while(0)
-#define msMapTrace(m)         ((void)0)
-
-#define msObjectWasMoved(p)   /* no-op */
 
 /* ===== Bounds-Checked Access ===== */
 _Noreturn static inline void msRaiseIndexError(int64_t idx, int64_t len) {
