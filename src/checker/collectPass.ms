@@ -874,8 +874,7 @@ export function collectFunction(ctx: CheckerContext, node: Node): void {
 	// original Sym, leaving subsequent macro invocations to read a polluted
 	// resolvedSym.modulePath and fail transitive helper lookup (Bug B).
 	// Matches Pass 2 `ensureShaped` state guard + Pass 3 `resolvedSym !== null`
-	// preservation. Modeled on the "transform exactly once" cache check at
-	// transf.nim:1307 in the reference compiler.
+	// preservation. Modeled on the reference's "transform exactly once" cache check.
 	const extTypeName = getExtTypeName(d.fnFlags);
 	const isStaticMember = extTypeName != "" && isStaticExtensionFlag(d.fnFlags);
 	if (node.resolvedSym != null && node.resolvedSym.modulePath != "") {

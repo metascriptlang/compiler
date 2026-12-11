@@ -1,12 +1,7 @@
-// src/binder/binder.ms
-//
 // Flow graph construction pass. Runs after parsing (and declaration
 // resolution) and before type checking. Attaches FlowNode references to
-// each expression Node so getFlowTypeOfReference can compute narrowed types
-// at each program point.
-//
-// Phase 1 scope: build the graph. Queries come in Phase 2 (src/checker/flow.ms).
-// Existing tests must still pass — the binder touches NO checker state.
+// each expression Node so getFlowTypeOfReference (src/checker/flow.ms) can
+// compute narrowed types at each program point. The binder touches NO checker state.
 
 import { parseSource } from "../parser/statements/validation";
 import { isAssignOp, isLogicalAssignOp } from "../ast/operators";

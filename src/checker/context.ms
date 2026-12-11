@@ -574,7 +574,7 @@ export function getExtFnType(ext: ExtensionMethod): Type {
 }
 
 // Reference parity: an infix/prefix operator is resolved exactly like a normal
-// call (semexprs.nim nkInfix → semDirectOp → semOverloadedCall), over EVERY
+// call, over EVERY
 // symbol bearing that name. A receiver-form (`this`) declaration and a plain
 // `function \`op\`(a, b)` declaration are one candidate set, scored by one relation.
 function isSelectableAfterMonomorphization(sym: Symbol): boolean {
@@ -702,7 +702,7 @@ export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boo
 	if (fnType.typeChildren.length == 0) return false;
 	const receiverType = fnType.typeChildren[0];
 	// Erased object (unknown) binds only the unknown catch-all, never a concrete
-	// overload — Nim parity: an unresolved receiver isn't matchable by a concrete param.
+	// overload, as in the reference: an unresolved receiver isn't matchable by a concrete param.
 	if (isUnresolvedType(objType) || objType.kind == TypeKind.Unknown) {
 		return isUnresolvedType(receiverType) || receiverType.kind == TypeKind.Unknown;
 	}
@@ -990,7 +990,7 @@ function baseStructOf(parent: Type | null): Type | null {
 	return null;
 }
 
-// ===== Method Dispatch Registry (Nim cgmeth methodDef/g.methods analog) =====
+// ===== Method Dispatch Registry (NIM-REF CG-17) =====
 // collect runs for all modules before any transform/codegen. Codegen consults
 // it at identifier-callee emission to route overridden methods through a
 // msDisp_* if-chain dispatcher. A name declared twice on one class (overload)

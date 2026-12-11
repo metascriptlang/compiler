@@ -42,8 +42,6 @@ import { recordBodyRead } from "./bodyReads";
 // in the defining module's scope, not the caller's. This registry maps modulePath
 // → ctx so the body re-check can target the correct scope.
 //
-// Reference parity: Nim's `graph.ifaces[itemId.module]` serves the same role.
-//
 // Populated by checkProgramCore (checkPass.ms) at the end of each module's check.
 // Looked up by instantiateGenericFunction / instantiateClassConstructor.
 let _moduleCtxMap: HashMap<string, CheckerContext> = new HashMap<string, CheckerContext>();
@@ -127,8 +125,6 @@ export function swapModuleCtxRegistry(next: ModuleCtxRegistry): ModuleCtxRegistr
 //   3. preludeCtx — stdlib/prelude modules share a single ctx, not registered
 //      via checkProgramCore. This fallback covers them.
 //   4. Caller's ctx — last resort when all lookups miss.
-// Reference parity: Nim's `graph.ifaces[module]` via the `symMap` for generic
-// instantiation body re-check.
 let _engineBodyCtxFn: (definingModulePath: string, owner: Symbol | null) => CheckerContext | null = (definingModulePath: string, owner: Symbol | null): CheckerContext | null => null;
 
 export function registerEngineBodyCtxFn(fn: (definingModulePath: string, owner: Symbol | null) => CheckerContext | null): void {
@@ -1853,8 +1849,7 @@ function instanceCtorDecl(ctorNode: Node, classSym: Symbol, instSym: Symbol, nam
 	// Re-check constructor body with concrete types in the class's DEFINING module ctx
 	// (from _moduleCtxMap registry). This resolves private module-level symbols
 	// referenced by the body — e.g. `let cap = INITIAL_CAPACITY;` in `HashSet.constructor`.
-	// Fallback chain: registry → preludeCtx → caller's ctx. Reference parity: Nim's
-	// `graph.ifaces[module]` lookup. Inject concrete type symbols so user types in type
+	// Fallback chain: registry → preludeCtx → caller's ctx. Inject concrete type symbols so user types in type
 	// args (e.g. Item in `new HashSet<Item>(...)`) are visible during resolveAnnotation.
 	if (clonedBody != null) {
 		const savedHost = bodyCtx.instantiatingCtx;

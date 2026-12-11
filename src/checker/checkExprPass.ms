@@ -411,15 +411,6 @@ function reportReadonlyField(ctx: CheckerContext, target: Node): void {
 	}
 }
 
-// Phase 4: invalidateFacts / factReferencesVar deleted.
-// Assignments that invalidate narrowing now flow through the binder's
-// FlowAssignment node + getFlowTypeOfReference. Per-use-site queries see
-// the post-assignment flow state naturally — no fact stack to purge.
-
-
-
-
-
 // ===== Expression Checker =====
 
 
@@ -1990,7 +1981,7 @@ function checkAssignmentWrite(ctx: CheckerContext, node: Node, d: BinaryExprData
 			setObjType = setObjType.typeReturn;
 		}
 		// cstring is an immutable FFI bridge — caller must materialise a
-		// `string` before mutating bytes. Nim parity (jsgen.nim:1285).
+		// `string` before mutating bytes, as in the reference.
 		if (setObjType != null && setObjType.kind == TypeKind.CString) {
 			addError(ctx, "cstring doesn't support `[]=` operator — convert to string first",
 				node.location.line, node.location.column);
@@ -4927,8 +4918,8 @@ export function checkAnonymousFunction(ctx: CheckerContext, name: string, params
 	// produce the concrete T from the body — propagating GenericParam back
 	// in would defeat that.
 	//
-	// Divergence note: TS-parity, not Nim-parity. Nim's semProcAux
-	// (semstmts.nim:2628) uses the lambda's OWN return type for body check
+	// Divergence note: TS-parity, not reference parity. The reference
+	// uses the lambda's OWN return type for body check
 	// and relies on overload resolution at the call site to bind generic
 	// args. MS uses contextual typing here for symmetry with how param
 	// types are inferred from expectedType just above.
@@ -5097,8 +5088,8 @@ export function refuseReturnedPromise(ctx: CheckerContext, what: string, returne
 
 // TS-parity arity subsumption for LITERAL lambdas: a written arrow may declare
 // FEWER params than the fn-typed slot it flows into (`fire(() => {...})` where
-// fire: (h: (e: Ev) => void) => void). Nim rejects this (procTypeRel,
-// sigmatch.nim:813 exact signatureLen) — DIVERGE-INTENTIONAL for TS semantics,
+// fire: (h: (e: Ev) => void) => void). The reference rejects this (NIM-REF
+// CK-38) — DIVERGE-INTENTIONAL for TS semantics,
 // literals only. Without padding the literal keeps its own short type, no
 // conversion is ever materialized, and the C call site casts fn to the
 // DECLARED slot signature (fnSlotReprMismatch invariant) → ABI mismatch,
@@ -5660,8 +5651,8 @@ function structConversionHelp(ctx: CheckerContext, source: Type, target: Type): 
 }
 
 // The conversions above are between related objects; any other conversion of a container
-// holds only between equal types up to distinct (Nim checkConvertible, compareTypes with
-// dcEqIgnoreDistinct), because the container is read in place as the target.
+// holds only between equal types up to distinct (NIM-REF CK-121), because the container
+// is read in place as the target.
 function bareConversionType(t: Type): Type {
 	let s: Type = withoutReadonlyView(skipModifier(t) ?? t);
 	let depth = 0;

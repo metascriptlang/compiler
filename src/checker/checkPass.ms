@@ -185,7 +185,7 @@ function detectSequentialAwaitSpawn(ctx: CheckerContext, node: Node): void {
 	};
 }
 
-// Nim parity (lambdalifting.nim): a statement-position function decl is a
+// As in the reference, a statement-position function decl is a
 // closure candidate like a lambda — rebind as `const name = function-expr` so
 // capture detection/lifting reuse the FunctionExpr path (decl-before-use).
 function rewriteNestedFunctionDecl(ctx: CheckerContext, node: Node): void {
@@ -224,8 +224,7 @@ function rewriteNestedFunctionDecl(ctx: CheckerContext, node: Node): void {
 	node.data = { declName: d.fnName, declType: fnAnnot, initializer: fnExpr, declKind: DeclKind.Const, nameLocation: d.nameLocation };
 }
 
-// Nim enters type symbols into the CURRENT scope (typeDefLeftSidePass ->
-// addInterfaceDeclAt(c, c.currentScope, sym), lookups.nim:435); collectPass only
+// The reference enters type symbols into the CURRENT scope (NIM-REF CK-6); collectPass only
 // registers module-level declarations, so until local declarations are lifted
 // per-block a non-module decl must fail LOUD at the decl — a missed one either
 // dies at the use site, links against nothing (extern), or silently binds a
@@ -237,9 +236,8 @@ function rejectLocalDecl(ctx: CheckerContext, node: Node, what: string): boolean
 	return true;
 }
 
-// Nim registers a local type into the current scope at its point of semantic
-// analysis (typeDefLeftSidePass -> addInterfaceDeclAt(c, c.currentScope, sym))
-// and resolves the right side in that same scope. Reusing the module-level
+// The reference registers a local type into the current scope at its point of
+// semantic analysis (NIM-REF CK-6) and resolves the right side in that same scope. Reusing the module-level
 // collect+resolve pair here does exactly that, because defineSymbol targets
 // table.current. Generic and discriminated-union aliases still go through the
 // instantiation machinery keyed on module-level decls, so they stay gated.
@@ -264,7 +262,7 @@ function checkTypeAliasStmt(ctx: CheckerContext, node: Node): void {
 // module-wide: C keys both the emitted symbol and its include guard by the bare
 // name, so a shadow or a sibling-scope duplicate would silently collapse into
 // whichever definition was emitted first. Shadowing stays rejected until
-// mangling keys on symbol identity the way Nim's getTypeName does.
+// mangling keys on symbol identity (NIM-REF CK-6).
 function claimLocalTypeName(ctx: CheckerContext, node: Node, what: string): boolean {
 	const name = getDeclName(node);
 	if (lookupSymbol(ctx.table, name) != null || ctx.localTypeNames.get(name) != null) {
@@ -1054,7 +1052,7 @@ function findFrameValueRead(node: Node): Symbol {
 
 // Lightweight walk of a generic function/method body that calls markUsed for
 // each resolvable Identifier. Full type-checking is deferred to instantiation
-// (parity with Nim's semProcAux), but the unused-import detector would
+// (as in the reference), but the unused-import detector would
 // otherwise flag any symbol referenced only inside generic bodies as unused.
 function markBodyIdentifiersUsed(ctx: CheckerContext, body: Node): void {
 	if (body == null) return;
@@ -2450,18 +2448,6 @@ function checkExportDecl(ctx: CheckerContext, node: Node): void {
 	checkStmt(ctx, d.exportedDecl);
 }
 
-// ===== Null Narrowing (Fact-Based Model) =====
-// Phase 4: fact-based null narrowing deleted. Narrowing now flows through
-// src/binder/ (CFG construction) and src/checker/flow.ms
-// (getFlowTypeOfReference). The Identifier handler in checkExprPass.ms
-// queries the flow graph per use site — no symbolType mutation, no
-// scope-based fact stack. `narrowFacts`, `addFact`, `addFactNeg`,
-// `applyNarrowing`, `restoreNarrowing`, `saveFacts`, `restoreFacts`,
-// `extractNullCheckedVars`, `collectNullVars`, `removeNullFromType`,
-// `checkNarrowedBranch`, `invalidateFacts`, `factReferencesVar` — all
-// gone. The `checkNarrowedBranch` callers (checkIfStmt, checkBlock
-// guard-clause) now call `checkStmt` directly and rely on the flow graph.
-
 function refuseVoidCondition(ctx: CheckerContext, cond: Node): void {
 	if (cond == null as unknown as Node) return;
 	refuseFunctionTruthiness(ctx, cond);
@@ -3323,10 +3309,6 @@ function checkMatchStmt(ctx: CheckerContext, node: Node): void {
 			}
 		}
 
-		// Phase 4: per-arm variant narrowing flows through the binder's
-		// synthesizeMatchArmFlow → TrueCondition → getFlowTypeOfReference path.
-		// The checker no longer needs to push/pop narrowing state here.
-
 		if (cd.caseGuard != null) {
 			checkExpr(ctx, cd.caseGuard, null);
 		}
@@ -3849,7 +3831,7 @@ function bindProgram(ctx: CheckerContext, program: Node): Node[] {
 	bindTemplateBodies(ctx, program);
 	const _c2 = performance.now();
 	ctx.outOfTree.push(program);
-	bindFlowGraph(program, ctx.outOfTree, ctx.flowNodes);  // Phase 1: build the CFG (unused by checker yet — Phase 2 will query)
+	bindFlowGraph(program, ctx.outOfTree, ctx.flowNodes);
 	const moduleNames = bindModuleNames(ctx, program);
 	const _c3 = performance.now();
 	_tCollect = _tCollect + (_c1 - _c0);
@@ -4952,7 +4934,7 @@ export function finishModuleCheck(bound: BoundModule): CheckerContext {
 	ctx.errors = inSourceOrder(ctx.errors);
 	// Register this module's ctx so later cross-module generic instantiation can
 	// re-check cloned bodies in THIS module's scope (resolving private consts,
-	// helper functions, etc.). Reference parity: Nim's graph.ifaces[module].
+	// helper functions, etc.).
 	if (!isEngineCheckMode() && !sharedPreludeOwns(ctx.preludeCtx, ctx.modulePath) && !isCancelled(ctx.cancelCtx, ctx.cancelVersion)) registerModuleCtx(ctx.modulePath, ctx);
 	return ctx;
 }

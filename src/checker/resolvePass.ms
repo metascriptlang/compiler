@@ -163,14 +163,6 @@ function settleForwardTypes(): void {
 	}
 }
 
-// stripRestParamPrefix — in-place strip of the legacy "..." prefix from the
-// last entry of an AST param-name array. Mirrors what createFunction does for
-// Function.typeNames so downstream consumers (codegen, scope binding, LSP) see
-// clean names. Returns true if the function has a rest param, so callers can
-// adjust minArity in one branch.
-// Rest-ness is the type-level Varargs marker that createFunction installed.
-// AST params still carry the legacy "..." prefix from the parser; strip it
-// in-place so downstream consumers (codegen, suggest, LSP) see clean names.
 function setDeclaredMinArity(fnType: Type, params: string[], defaults: Node[] | null): void {
 	let defCount = 0;
 	if (defaults != null) {
@@ -182,6 +174,10 @@ function setDeclaredMinArity(fnType: Type, params: string[], defaults: Node[] | 
 	if (defCount > 0 || hasRestParam) setMinArity(fnType, params.length - defCount - (hasRestParam ? 1 : 0));
 }
 
+// In-place strip of the parser's "..." prefix from the last entry of an AST
+// param-name array, as createFunction does for Function.typeNames, so downstream
+// consumers (codegen, scope binding, suggest, LSP) see clean names. Returns true
+// if the function has a rest param.
 function stripRestParamPrefix(params: string[]): boolean {
 	const last = params.length - 1;
 	if (last < 0) return false;
@@ -371,7 +367,7 @@ function headerFunctionPointer(ctx: CheckerContext, t: Type): Type {
 }
 
 // Append fields from a struct-like operand into the accumulator arrays.
-// Collision policy: error on duplicate name (Nim-style). Operand label flows
+// Collision policy: error on duplicate name, as in the reference. Operand label flows
 // into error message so user sees which parent / intersection operand introduced
 // the colliding field.
 function appendStructFields(operandStruct: Type, operandLabel: string, accumNames: string[], accumTypes: Unowned<Type>[], ctx: CheckerContext, line: int32, col: int32, accumOptional: string[] = [], accumReadonly: string[] = []): void {
@@ -2940,7 +2936,7 @@ export function resolveInterface(ctx: CheckerContext, node: Node): void {
 		closeScope(ctx.table);
 	}
 
-	// Phase 2: Merge parent fields + own fields. Nim policy: error on duplicate.
+	// Phase 2: Merge parent fields + own fields. Reference policy: error on duplicate.
 	// Helpers `unwrapToStruct` + `appendStructFields` shared with type alias
 	// intersection path (resolveAnnotation) — both apply the same field-merging
 	// algorithm at type resolution time.
@@ -2985,7 +2981,7 @@ export function resolveInterface(ctx: CheckerContext, node: Node): void {
 		}
 	}
 
-	// reference parity (Nim "illegal recursion in type"): hard error. The field is
+	// A recursive value field is a hard error, as in the reference. The field is
 	// still repaired to Ref<T> so later passes (LSP keeps checking after errors)
 	// never walk an infinite-size type.
 	// NOTE: only checks own fields (inherited fields can't reference child by name — they were resolved in parent's scope).

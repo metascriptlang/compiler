@@ -3,8 +3,8 @@
 // User code runs in a child Module scope, so prelude names can be shadowed.
 // See docs/LANG-PRELUDE.md for full design.
 //
-// checkProgram() reads globalImports from disk, parses + checks in Global scope.
-// Later: concat with globalImports from build.ms (user-configurable).
+// checkProgram() reads globalImports from disk, parses + checks in Global scope;
+// a build.ms `globalImports` list adds to these.
 
 import { Symbol } from "../ast/node";
 
