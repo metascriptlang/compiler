@@ -636,16 +636,19 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	// orchestrator PROFILE line covers the check half. Build-perf §1.
 	const backendExt = config.extensions.length > 0 ? config.extensions[0] : ".cms";
 	const _gl0 = performance.now();
+	const fLoad = flowStart();
 	if (config.stdPath != "") {
 		loadPreludeModules(graph, provider, config);
 		if (testBuild) loadModule(graph, testRunnerPath(config.stdPath), provider, config, 1);
 	}
 	const _pl0 = performance.now();
+	flowAddMs("graph.loadPrelude", _pl0 - _gl0);
 	const _r = loadModule(graph, entryPath, provider, config, 1);
 	for (const path of opts.jsEntries) {
 		loadModule(graph, canonicalModulePath(path), provider, config, 1);
 	}
 	registerModuleNames(buildModuleNameRoots(), graph.loadOrder);
+	flowStop("graph.load", fLoad);
 	if (graphLoadTiming) {
 		const ht = takeHeaderTimings();
 		console.log(`    graphLoad: preludeMods=${performance.now() - _gl0}ms entryTree=${performance.now() - _pl0}ms modules=${graph.loadOrder.length} imports=${importRecordReport()} headers=${ht.ms}ms/${ht.n} hits=${ht.hits}`);
@@ -661,10 +664,14 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	// the build target during collectDirectives. Without this, modules check
 	// with stale ctx.targetOs → mac directives leak into a cross-compile
 	// windows build's linkFlags().
+	const fCheck = flowStart();
 	graphRegistry = checkModuleGraph(graph, config.stdPath, backendExt, opts.targetOs, targetInfo, gcMode, config, session, opts.strictNullChecks, opts.appMode);
+	flowStop("graph.check", fCheck);
 	if (session != null && session.preludeStale != "") return graph;
 	graphPreludeCtx = getPreludeContext();
+	const fVm = flowStart();
 	markVmOnlyRoutines(graph, config.stdPath);
+	flowStop("graph.vmOnly", fVm);
 	reportModuleErrors(graph, "type error");
 	// Standard reference parity (main.nim: `if conf.errorCounter > 0: return` before
 	// cgenWriteModules): the gate lives in the shared funnel, so no command can reach
@@ -3700,6 +3707,7 @@ function hcrCoreModules(
 		}
 		if (!changed) return session.hcrCoreModules;
 	}
+	const fPrograms = flowStart();
 	const paths: string[] = [];
 	const programs: Node[] = [];
 	for (const path of graph.loadOrder) {
@@ -3747,6 +3755,7 @@ function hcrCoreModules(
 	}
 	if (group.length == 0 && coreUsers.length == 0) return [];
 	group.sort();
+	flowStop("hcrCore.programs", fPrograms);
 	const kept = new KeptCUse();
 	kept.exports = cExports;
 	kept.stdPath = stdPath;
@@ -3759,8 +3768,11 @@ function hcrCoreModules(
 	}
 	while (true) {
 		const roots = coreUsers.concat(group);
+		const fAlive = flowStart();
 		const alive = computeAliveSet(programs, paths, roots[0], false, graph, roots,
 			[], [], true, true);
+		flowStop("hcrCore.alive", fAlive);
+		const fScan = flowStart();
 		const next: string[] = [];
 		for (const path of paths) {
 			if (isUnder(path, stdPath) && aliveSetHasModule(alive, path) && !raiserOnlyStd(path, stdPath)) next.push(path);
@@ -3789,6 +3801,7 @@ function hcrCoreModules(
 			if (!next.includes(owner)) next.push(owner);
 		}
 		next.sort();
+		flowStop("hcrCore.cScan", fScan);
 		if (next.join("\n") == group.join("\n")) break;
 		group = next;
 	}
@@ -4952,11 +4965,13 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 		return BuildStatus.UpToDate;
 	}
 	requirePreparedToolchain();
+	flowStop("graph.setup", fGraph);
 
 // Before the graph check: enum toString ops register during checking, and this resets the op tables.
 resetLiftedOps();
 	setEmitEverywhere(loweredUnitsMode() == "rw");
 	const graph = loadAndCheckGraph(entryPath, config, opts, opts.targetInfo, gcModeOf(opts.gcMode), session.check);
+	const fHcr = flowStart();
 	if (session.check.preludeStale != "") {
 		session.staleReason = `${session.check.preludeStale} of the prelude changed`;
 		return BuildStatus.Stale;
@@ -4973,6 +4988,8 @@ resetLiftedOps();
 	for (const path of linkInputs(opts)) projectDeps.push(path);
 	for (const path of namedSources(opts)) projectDeps.push(path);
 	const hcrCore = opts.isHcr ? hcrCoreModules(graph, config.stdPath, session, hcrCoreUserModules(graph, entryPath, opts, config.stdPath), opts) : [] as string[];
+	flowStop("graph.hcrCore", fHcr);
+	const fAbi = flowStart();
 	if (opts.verbose && opts.isHcr) {
 		for (const path of hcrCore) verboseLog(`hcr-core ${relative(config.stdPath, path)}`);
 	}
@@ -5005,6 +5022,8 @@ resetLiftedOps();
 		hcrModules = indirect.value;
 		for (const path of abi.value.modulePaths) hcrModulePaths.push(path);
 	}
+	flowStop("graph.hcrAbi", fAbi);
+	const fTail = flowStart();
 	const boundaryUnits: string[] = [];
 	if (unitBuild) for (const mod of graph.modules) boundaryUnits.push(mod.path);
 	const writeTables = createWriteSummaries(session.check.db != null ? session.check.db!.routineDecls : createRoutineDecls(), unitBuild ? boundaryUnits : hcrModulePaths, graph.dispatchRegistry);
@@ -5029,6 +5048,7 @@ resetLiftedOps();
 
 	// Phase A: Parse → Check → Mono → Transform → Analyze all modules, store results
 	if (opts.showTime) printTiming("graph load+check", t0);
+	flowStop("graph.tail", fTail);
 	flowStop("phase.graph", fGraph);
 	const tA = performance.now();
 	const fA = flowStart();

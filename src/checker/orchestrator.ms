@@ -13,6 +13,7 @@ import { createModuleGraph } from "../module/graph";
 import { createFileSystemProvider, provideSource, loadModule, moduleIdentity, SourceProvider } from "../module/loader";
 import { backendOfExtension, createDefaultConfig, resolveImportWithConfig, ResolverConfig } from "../module/resolver";
 import { preludePackStats } from "./preludePack";
+import { flowAddMs } from "../compiler/flows";
 import { GraphSegments, segmentCheckOrder, segmentsRequested, homeLoadedBase, ownWrittenBase, beginTurn, endTurn, finishTurn, segmentsReport } from "./moduleSegment";
 import { isAssignableProfile } from "./compat";
 import { TargetInfo, hostTargetInfo, hasAsgnFlag, isPlainFunctionPointer, typeDisplayName, refuseWrittenSharedTypes, refuseWrittenInstances, shareGenericInstances, unifyTypeProfile, substituteParamsProfile, typeNameOfProfile, typeDisplayNameProfile, getPropertyProfile, findVariantByFieldNameProfile } from "./types";
@@ -188,6 +189,9 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	}
 	dbBindGraph(db, graph);
 	const tBind = performance.now() - _tb0;
+	flowAddMs("check.prelude", tPrelude);
+	flowAddMs("check.bind", tBind);
+	const _tu0 = performance.now();
 
 	const plan = unitWanted && kept == null ? planStdUnit(graph, session, holdsPrelude, unitFresh, resolverConfig, targetOs, targetInfo, gcMode, strictNullChecks, appMode) : null;
 	if (plan != null) plan.engineMark = unitEngine;
@@ -216,7 +220,11 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	const segments = plan != null && (session == null || !session.keep) && segmentsRequested() ? new GraphSegments(db, graph, baseCtx, plan.keyText) : null;
 	if (segments != null && loaded != null) segments.homeLoadedBase(baseCtx, loaded.symbols);
 
+	flowAddMs("check.unit", performance.now() - _tu0);
 	const _tc0 = performance.now();
+	let tDb: number = 0;
+	let tReplay: number = 0;
+	let tExports: number = 0;
 	if (modulePasses().length > 0) setModulePassExempt(globalImportClosure(graph), resolverConfig.stdPath);
 	const checked: { mod: Module, ctx: CheckerContext }[] = [];
 	const checkOrder = segments != null ? segmentCheckOrder(graph, segments.groups) : graph.loadOrder;
@@ -237,6 +245,8 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		const heldMark0 = heldNoteMark();
 		if (segments != null && !mod.stdPrelude) segments.beginTurn(path);
 		const ctx = dbTypeCheck(db, path);
+		const _tdb = performance.now();
+		tDb += _tdb - _tm0;
 		if (segments != null && !mod.stdPrelude) segments.endTurn(path, ctx);
 		const fresh = session == null || session.checks.get(path) != ctx;
 		if (session != null && ctx != null && fresh) {
@@ -255,6 +265,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 			if (warmHeld != null) replayHeldNotes(warmHeld);
 		}
 		const _tm1 = performance.now();
+		tReplay += _tm1 - _tdb;
 		if (graphTiming && (_tm1 - _tm0) > 100) {
 			console.log(`    slowcheck ${path} ${_tm1 - _tm0}ms`);
 		}
@@ -267,16 +278,24 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		if (fresh && mod.extraPrelude) promoteModuleIntoPrelude(baseCtx, ctx);
 		if (mod.extraPrelude) bindModulePasses(mod, ctx);
 		checked.push({ mod, ctx });
+		const _te0 = performance.now();
 		for (const e of collectExports(ctx, path)) {
 			if (!isStaticExtensionSym(e.sym) && !hasExportName(mod, e.name)) mod.exportNames.push(e.name);
 		}
+		tExports += performance.now() - _te0;
 		if (loaded != null && restored) verifyRestoredExports(loaded, path, mod.exportNames);
 		if (segments != null && !mod.stdPrelude) segments.finishTurn(path, mod.exportNames);
 	}
 	if (writePlan != null && !unitWritten) writeUnitAfterPrelude(writePlan, db, graph, baseCtx, checked);
+	const _tmi0 = performance.now();
 	for (const c of checked) mirrorModuleErrors(c.mod, c.ctx);
 	refuseDifferingExternViews(checked);
 	const tCheck = performance.now() - _tc0;
+	flowAddMs("check.db", tDb);
+	flowAddMs("check.replay", tReplay);
+	flowAddMs("check.exports", tExports);
+	flowAddMs("check.mirror", performance.now() - _tmi0);
+	flowAddMs("check.loop", tCheck);
 	if (graphTiming) {
 		console.log(`    prelude=${tPrelude}ms bind=${tBind}ms check=${tCheck}ms`);
 		const pk = preludePackStats();
@@ -301,9 +320,13 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		const fae = findAllExtensionsByNameProfile();
 		console.log(`    getProperty: n=${gp[0]} | findVariantByFieldName: n=${fvb[0]} | findAllExtByName: n=${fae[0]}`);
 	}
+	const _tj0 = performance.now();
 	judgeGraphModuleConsts(graph, checkedUnits(graph));
+	flowAddMs("check.consts", performance.now() - _tj0);
+	const _tr0 = performance.now();
 	refuseWrittenSharedTypes();
 	refuseWrittenInstances();
+	flowAddMs("check.refuse", performance.now() - _tr0);
 	return db.exportRegistry;
 }
 
