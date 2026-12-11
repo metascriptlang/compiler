@@ -5,7 +5,7 @@ import { invokedMacroSym } from "../../checker/callResolve";
 import { hasModuleFlag } from "../../transform/lowering/moduleTdz";
 import {
 	LoweredHomes, LoweredGuard, LoweredPub, LoweredSnap, LoadedLowered, OpenUnit, UnitProbe, claimedIdentityNow,
-	snapMoved, noteMinter, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, unitModuleKey, loweredSourceDigest, loweredReadRows,
+	snapMoved, noteMinter, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, unitModuleKey, loweredSourceDigest, loweredReadRows, nodesRestarted,
 } from "./lowered";
 
 import { flowStart, flowStop } from "../flows";
@@ -278,5 +278,5 @@ export function rwLine(rw: RwState): string {
 	const parts: string[] = [];
 	for (const reason of rw.reasons.keys()) parts.push(`[${reason}]x${rw.reasons.get(reason)}`);
 	parts.sort();
-	return `lowered: loaded=${rw.loaded} transformed=${rw.transformed} written=${rw.written} restarted=0 ${parts.join(" ")} (load ${Math.round(rw.loadMs)}ms, encode ${Math.round(rw.encodeMs)}ms, write ${Math.round(rw.writeMs)}ms)`;
+	return `lowered: loaded=${rw.loaded} transformed=${rw.transformed} written=${rw.written} restarted=${nodesRestarted()} ${parts.join(" ")} (load ${Math.round(rw.loadMs)}ms, encode ${Math.round(rw.encodeMs)}ms, write ${Math.round(rw.writeMs)}ms)`;
 }

@@ -306,3 +306,74 @@ test "a tree decoded from a stored unit reads its node file and the C equals a c
 	}
 }
 
+function restartAfter(f: Reuse, which: string, kind: string, healed: boolean): string {
+	decodeTrigger(f, which);
+	const node = nodeFileOf(`${f.stem}.${which == "A" ? "a" : "lt"}`);
+	need(node != "", `${which}: the unit names no node file`);
+	damageNode(kind, node, which == "A" ? f.otherA : f.otherT);
+	const run = reuseBuild(f.dir, f.units, []);
+	if (run.code != 0) return `${which} ${kind}: ${run.log}`.slice(0, 600);
+	if (run.c != f.cold) return `${which} ${kind}: the C differs from a build with no units`;
+	const line = lastLine(run.log, which == "A" ? "analysed-reused:" : "lowered:");
+	if (!line.contains("restarted=1")) return `${which} ${kind}: ${line}`;
+	if (run.log.split("building again with node rows").length != 2) return `${which} ${kind}: the build did not start again exactly once`;
+	if (!exists(node)) return `${which} ${kind}: the unit's node file was not written again`;
+	if (!healed) return "";
+	const next = reuseBuild(f.dir, f.units, []);
+	const nextLine = lastLine(next.log, "lowered:");
+	if (next.code != 0 || !nextLine.contains("restarted=0") || !nextLine.contains(f.steady) || next.c != f.cold) return `${which} ${kind}: the build after it: ${nextLine}`;
+	return "";
+}
+
+test "a node file that fails when a tree of an analysed unit is decoded starts the build once, equals a cold build, and is written again" {
+	const f = reuse();
+	for (const kind of [NODE_KINDS[0], NODE_KINDS[1]]) {
+		const problem = restartAfter(f, "A", kind, kind == NODE_KINDS[0]);
+		assert problem == "", problem;
+	}
+}
+
+test "a node file that fails when a tree of a stage-T unit is decoded starts the build once, equals a cold build, and is written again" {
+	const f = reuse();
+	for (const kind of [NODE_KINDS[2], NODE_KINDS[3]]) {
+		const problem = restartAfter(f, "T", kind, kind == NODE_KINDS[2]);
+		assert problem == "", problem;
+	}
+}
+
+// Two builds cover the four kinds on both units: the stage-T node file takes the first kind of a pair and the analysed one the second.
+const KIND_PAIRS = [[NODE_KINDS[0], NODE_KINDS[2]], [NODE_KINDS[1], NODE_KINDS[3]]];
+
+test "a damaged node file of a unit whose tree is never decoded is never read: the build hits and equals cold, and a verify build names the miss" {
+	const f = reuse();
+	const nodes = [nodeFileOf(`${f.stem}.lt`), nodeFileOf(`${f.stem}.a`)];
+	const keep = [read(nodes[0]), read(nodes[1])];
+	for (const pair of KIND_PAIRS) {
+		damageNode(pair[0], nodes[0], f.otherT);
+		damageNode(pair[1], nodes[1], f.otherA);
+		const run = reuseBuild(f.dir, f.units, []);
+		assert run.code == 0, `${pair[0]}, ${pair[1]}: ${run.log}`.slice(0, 600);
+		assert run.c == f.cold, `${pair[0]}, ${pair[1]}: the C differs from a build with no units`;
+		assert lastLine(run.log, "lowered:").contains("restarted=0") && !run.log.contains("building again"), `${pair[0]}, ${pair[1]}: ${lastLine(run.log, "lowered:")}`;
+		assert flowCount(f.dir, "n.file.bytes") == 0, `${pair[0]}, ${pair[1]}: a node file was read`;
+		for (let i = 0; i < nodes.length; i += 1) writeFile(nodes[i], keep[i]);
+	}
+	damageNode("flip a byte", nodes[1], f.otherA);
+	const verify = reuseBuild(f.dir, f.units, [["MSC_IC_VERIFY", "1"]]);
+	assert verify.log.contains("main.ms (unit unreadable: node rows payload checksum)"), verify.log.slice(0, 800);
+	writeFile(nodes[1], keep[1]);
+}
+
+test "with node files read at plan time a damaged one is a counted miss of its module, no restart" {
+	const f = reuse();
+	for (const pair of KIND_PAIRS) {
+		const nodes = [nodeFileOf(`${f.stem}.lt`), nodeFileOf(`${f.stem}.a`)];
+		damageNode(pair[0], nodes[0], f.otherT);
+		damageNode(pair[1], nodes[1], f.otherA);
+		const run = reuseBuild(f.dir, f.units, [["MSC_LOWER_NODES_EAGER", "1"]]);
+		assert run.code == 0, `${pair[0]}, ${pair[1]}: ${run.log}`.slice(0, 600);
+		assert run.c == f.cold, `${pair[0]}, ${pair[1]}: the C differs from a build with no units`;
+		assert lastLine(run.log, "lowered:").contains("restarted=0") && !run.log.contains("building again"), `${pair[0]}, ${pair[1]}: ${lastLine(run.log, "lowered:")}`;
+		assert run.log.contains("main.ms (node rows"), `${pair[0]}, ${pair[1]}: the unit was not a plan-time miss`;
+	}
+}

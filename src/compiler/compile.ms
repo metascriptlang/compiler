@@ -32,7 +32,7 @@ import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwGuard, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams, StoodSinks, SinkUndo, undoSinks } from "../analyzer/sinkInference";
-import { LoweredHomes, LoweredGuard, LoweredPub, LoweredToWrite, LoweredToLoad, ProbedUnits, probeLoweredUnits, loweredSourceDigest, unitOwnSymbols, deferredTopSymbols, materializeStageT, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter, applyOpenUnit, materializeAnalysed, OpenUnit, AnalysisDelta, markAnalysisStart, openAnalysisWindow, closeAnalysisWindow, movedRows, TAIL_COUNT, TAIL_OPS, TAIL_MINTS, TAIL_DU, TAIL_HELD, TAIL_TEXTS, TAIL_TEMP, TAIL_AN_OPS, TAIL_AN_MINTS, TAIL_AN_DU, TAIL_AN_HELD, TAIL_AN_TEXTS } from "./transam/lowered";
+import { LoweredHomes, LoweredGuard, LoweredPub, LoweredToWrite, LoweredToLoad, ProbedUnits, probeLoweredUnits, loweredSourceDigest, unitOwnSymbols, deferredTopSymbols, materializeStageT, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter, applyOpenUnit, materializeAnalysed, onNodeSectionMiss, nodesRestarted, OpenUnit, AnalysisDelta, markAnalysisStart, openAnalysisWindow, closeAnalysisWindow, movedRows, TAIL_COUNT, TAIL_OPS, TAIL_MINTS, TAIL_DU, TAIL_HELD, TAIL_TEXTS, TAIL_TEMP, TAIL_AN_OPS, TAIL_AN_MINTS, TAIL_AN_DU, TAIL_AN_HELD, TAIL_AN_TEXTS } from "./transam/lowered";
 import { ContractClaim, routineOfKey, noteUnitDeclSymbols, noteUnitDeclNodes, StoodTypes, programFactKeys, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramDecls, noteProgramWrittenFields, noteUnitDecls, restoreContracts, restoreFacts, storedFactsDiffer, factClaims, unitGlobalsOf, unitGlobalFreesOf, reuseClones, settleUnitFacts, settledReadsOf, settledReadNow, SETTLED_READ_KINDS, TURN_READ_KINDS, turnReadHolds } from "../analyzer/writeEffects";
 import { DrcContext } from "../analyzer/scope";
 import { generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
@@ -4457,16 +4457,30 @@ function rebuildWithoutAnalysedReuse(unstood: string[], kept: boolean): void {
 	console.log(`analysed reuse: ${unstood.length} late misses after their stored unit was applied (${unstood[0]}); rebuilding without analysed reuse`);
 	const prev = withEnv("MSC_LOWER_A_REUSE", "0");
 	const prevProbe = withEnv("MSC_LOWER_A_PROBE_VERIFY", null);
-	const again = execFileResult(execPath, argv.slice(1), cwd());
+	runAgainAndExit("rebuild without analysed reuse");
 	restoreEnv("MSC_LOWER_A_REUSE", prev);
 	restoreEnv("MSC_LOWER_A_PROBE_VERIFY", prevProbe);
+}
+
+function runAgainAndExit(what: string): void {
+	const again = execFileResult(execPath, argv.slice(1), cwd());
 	if (!again.started || !again.pipeOk || again.signal != 0) {
-		printError(`the rebuild without analysed reuse did not run to an exit (${execPath} ${argv.slice(1).join(" ")}):\n${again.output}${again.errorOutput}`);
+		printError(`the ${what} did not run to an exit (${execPath} ${argv.slice(1).join(" ")}):\n${again.output}${again.errorOutput}`);
 		exit(1);
 	}
 	writeStdout(again.output);
 	writeStderr(again.errorOutput);
 	exit(again.exitCode as number);
+}
+
+// The node rows of a stored unit are read when a tree of the unit is decoded, and one that fails then cannot be a miss of that module any more, because the tables of this process hold what the units around it replayed. The build runs again, once, in a new process that reads every node file when it probes the unit: there the bad file is a counted miss of the module, the module is transformed or analysed again and its unit and node file are written again. A kept session cannot start again, and a build that is already reading node rows at plan time has no late miss to answer.
+function rebuildWithEagerNodes(modPath: string, why: string, kept: boolean): void {
+	if (kept) throw new Error(`internal: the node rows of ${modPath} failed (${why}) when its tree was wanted; a kept session cannot start the build again`);
+	if (nodesRestarted() == 1 || env.get("MSC_LOWER_NODES_EAGER") == "1") throw new Error(`internal: the node rows of ${modPath} failed (${why}) in a build that reads node rows at plan time`);
+	console.log(`lowered units: the node rows of ${modPath} fail when its tree is wanted (${why}); building again with node rows read at plan time`);
+	env.set("MSC_LOWER_NODES_EAGER", "1");
+	env.set("MSC_LOWER_NODES_RESTARTED", "1");
+	runAgainAndExit("build again with node rows read at plan time");
 }
 
 function verifyAgainstCold(warmDir: string, warmDiagnostics: string[], warmFailed: boolean, coldDir: string, cacheDir: string, extraArgCount: int32): string[] {
@@ -5221,6 +5235,7 @@ resetLiftedOps();
 	const staged: { at: int32, job: A2Job, tree: Node }[] = [];
 	let unitsMode = loweredUnitsMode();
 	if (unitsMode != "" && (session.keep || opts.isHcr)) throw new Error("internal: MSC_LOWER_UNITS does not support --watch or --hcr");
+	onNodeSectionMiss((modPath: string, why: string): void => rebuildWithEagerNodes(modPath, why, session.keep || opts.isHcr));
 	const loadMods: LoweredToLoad[] = [];
 	let loadProbe = new ProbedUnits();
 	if (unitsMode == "load") {

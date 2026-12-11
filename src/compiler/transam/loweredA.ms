@@ -5,7 +5,7 @@ import { CheckerContext } from "../../checker/context";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { checkedRowPayload } from "../../checker/stdUnit";
 import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
-import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, homeOwnSymbols, ownSymbolsDiffer, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub, itemIdentityNow, forgetHomed, homeTreeSymbols, LoadedLowered, factsNameNodes, materializeAnalysed, splitNodes, publishNodeFile, joinNodes, readNodeText, nodesEagerOn } from "./lowered";
+import { LoweredHomes, LoweredGuard, LoweredRefs, LoweredPub, OpenUnit, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey, openFullUnit, unresolvedNames, homeOwnSymbols, ownSymbolsDiffer, linkOpenUnit, settleOpenUnit, openUnitTypes, openUnitPub, itemIdentityNow, forgetHomed, homeTreeSymbols, LoadedLowered, factsNameNodes, materializeAnalysed, splitNodes, publishNodeFile, joinNodes, readNodeText, nodesEagerOn, nodesRestarted } from "./lowered";
 import { wellKnownTypes } from "../../checker/types";
 import { SymbolFlag } from "../../checker/symbol";
 import { flowStart, flowStop, flowTally } from "../flows";
@@ -898,7 +898,7 @@ export function reuseLine(r: AReuse, total: int32): string {
 	const kinds: string[] = [];
 	for (const k of r.unsettled.keys()) kinds.push(`${k}x${r.unsettled.get(k)}`);
 	kinds.sort();
-	return `analysed-reused: ${r.green.size} of ${total} modules (red: ${parts.join(" ")}) unsettled kinds: ${kinds.join(" ")}`;
+	return `analysed-reused: ${r.green.size} of ${total} modules (red: ${parts.join(" ")}) unsettled kinds: ${kinds.join(" ")} restarted=${nodesRestarted()}`;
 }
 
 // The tree a candidate analyses to, kept to be compared with its stored unit once the late check has said whether it stands.
