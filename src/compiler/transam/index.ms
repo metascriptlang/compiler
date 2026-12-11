@@ -48,6 +48,7 @@ import {
 	getImportsResolvedAt, setImportsResolvedAt, forgetImportResolutions
 } from "./moduleDeps";
 import { tryMarkGreen, executeQueryWith } from "./redGreen";
+import { TaLexAhead, createLexAhead, queueLex, lexQueued, takeLex, settleLexAhead } from "./lexAhead";
 import {
 	createCancelContext,
 	getCancelVersion, requestCancel, resetCancel
@@ -77,7 +78,7 @@ import { resolveDeclarations } from "../../checker/resolvePass";
 import { ProgramData } from "../../ast/node";
 import { ModuleGraph, createModule, createModuleGraph, addModule, findModule, findModuleIndex, ImportEntry, createImportEntry, ParsedModule } from "../../module/graph";
 import { getDirectImports } from "./moduleDeps";
-import { headerModuleSource, createTaReadProvider, createFileSystemProvider, moduleIdentity, SourceProvider, MapEntry, createMapProvider, loadModuleGraph, parseModuleSourceLenient } from "../../module/loader";
+import { headerModuleSource, createTaReadProvider, createFileSystemProvider, moduleIdentity, SourceProvider, MapEntry, createMapProvider, loadModuleGraph, parseModuleLexedLenient } from "../../module/loader";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
 import { resolveRuntimeDir, physicalPath } from "../../utils/path";
 import { forEachChild } from "../../ast/visitor";
@@ -185,6 +186,7 @@ export class TransAmDb {
 	handedToCheck: HashSet<int32> | null;       // null for a kept db; else the files whose parse tree their check took over
 	editorFiles: HashSet<string>;              // files open in the editor, whose parse every request reads
 	editorDependents: TaEditorDependents;
+	lexAhead: TaLexAhead;
 }
 
 // The modules whose import closure holds a file open in the editor, at a revision: each surface edit collects them again.
@@ -266,6 +268,7 @@ export function createTransAmDb(kept: boolean = true): TransAmDb {
 		handedToCheck: kept ? null : new HashSet<int32>(),
 		editorFiles: new HashSet<string>(),
 		editorDependents: { revision: -1, ids: new HashSet<int32>() },
+		lexAhead: createLexAhead(),
 	};
 }
 
@@ -650,7 +653,8 @@ function adoptLoaderParse(db: TransAmDb, filePath: string, source: string): Pars
 function parseSource(db: TransAmDb, filePath: string, source: string): ParsedModule | null {
 	// Use lenient parse: LSP needs partial ASTs from incomplete code (e.g. "config.")
 	const graphLoaded = db.graph != null && findModule(db.graph, filePath) != null;
-	const parseResult = graphLoaded ? parseAsBuildOf(backendName(db.resolverConfig.backend), () => parseModuleSourceLenient(source)) : parseModuleSourceLenient(source);
+	const lexed = takeLex(db.lexAhead, getFileId(db.fileInput, filePath), source);
+	const parseResult = graphLoaded ? parseAsBuildOf(backendName(db.resolverConfig.backend), () => parseModuleLexedLenient(lexed)) : parseModuleLexedLenient(lexed);
 	return parseResult.ok ? parseResult.value : null;
 }
 
@@ -862,15 +866,43 @@ function loadImportClosure(db: TransAmDb, filePath: string): void {
 	const rootId = getFileId(db.fileInput, filePath);
 	const seen = new HashSet<int32>();
 	const pending: int32[] = [rootId];
-	while (pending.length > 0) {
-		const id = pending.pop()!;
-		if (id < 0 || seen.has(id)) continue;
-		seen.add(id);
-		const registeredAt = getRegisteredAt(db.moduleDeps, id);
-		if (id != rootId && registeredAt != null && registeredAt >= db.revision.value) continue;
-		dbRecordDepImports(db, getFilePath(db.fileInput, id));
-		for (const next of getDirectImports(db.moduleDeps, id)) pending.push(next);
+	try {
+		while (pending.length > 0) {
+			const id = pending.pop()!;
+			if (id < 0 || seen.has(id)) continue;
+			seen.add(id);
+			const registeredAt = getRegisteredAt(db.moduleDeps, id);
+			if (id != rootId && registeredAt != null && registeredAt >= db.revision.value) continue;
+			dbRecordDepImports(db, getFilePath(db.fileInput, id));
+			const pushedFrom = pending.length;
+			for (const next of getDirectImports(db.moduleDeps, id)) pending.push(next);
+			queueImportLexes(db, pending, pushedFrom, seen);
+		}
+	} finally {
+		settleLexAhead(db.lexAhead);
 	}
+}
+
+// The import popped next is lexed here: queued, the walk would wait for its whole lex at once.
+function queueImportLexes(db: TransAmDb, pending: int32[], pushedFrom: int32, seen: HashSet<int32>): void {
+	let poppedNext = true;
+	for (let i = pending.length - 1; i >= pushedFrom; i -= 1) {
+		const id = pending[i];
+		if (seen.has(id)) continue;
+		if (poppedNext) {
+			poppedNext = false;
+			continue;
+		}
+		if (!lexQueued(db.lexAhead, id) && parsesOnLoad(db, id)) queueLex(db.lexAhead, id, getFileText(db.fileInput, id));
+	}
+}
+
+function parsesOnLoad(db: TransAmDb, id: int32): boolean {
+	const path = getFilePath(db.fileInput, id);
+	if (path == "" || path.endsWith(".h") || db.parses.has(id) || (db.handedToCheck != null && db.handedToCheck.has(id))) return false;
+	if (db.graph != null && findModule(db.graph, path) != null) return false;
+	const registeredAt = getRegisteredAt(db.moduleDeps, id);
+	return registeredAt == null || registeredAt < db.revision.value;
 }
 
 function ensureExportsRegistered(db: TransAmDb, filePath: string, visited: HashSet<string>, startVersion: int32): void {
@@ -2469,6 +2501,30 @@ test "a syntax error parse is still stored" {
 	const entry = cacheGet(db.cache, parseKey);
 	assert entry != null;
 	assert entry.state == TaQueryState.Green;
+}
+
+import { nodeText } from "./hash";
+import { lex } from "../../lexer/lexer";
+
+test "an import walk lexes on the pool each module it does not parse next, and parses it as a lex here would" {
+	const root = "/lexAhead";
+	const db = createTransAmDb();
+	const texts = [
+		["e", "export const e: int32 = 5;\n"],
+		["d", "export function d(x: int32 = 2, ...rest: string[]): int32 {\n\treturn x + rest.length;\n}\n"],
+		["c", "export const c = `c ${1 + 2}`;\n"],
+		["b", 'import { e } from "./e";\nimport { c } from "./c";\nexport const b: int32 = e + c.length;\n'],
+		["a", 'import { b } from "./b";\nimport { c } from "./c";\nimport { d } from "./d";\nexport const a: int32 = b + d() + c.length;\n'],
+	];
+	for (const t of texts) dbSetFileText(db, `${root}/${t[0]}.ms`, t[1]);
+	loadImportClosure(db, `${root}/a.ms`);
+	assert db.lexAhead.pooled == 2, `${db.lexAhead.pooled} lexes taken from the pool, expected b and c`;
+	assert db.lexAhead.lexes.length == 0;
+	for (const t of texts) {
+		const here = parseModuleLexedLenient(lex(t[1]));
+		assert here.ok;
+		assert nodeText(dbParse(db, `${root}/${t[0]}.ms`)) == nodeText(here.value.program), `${t[0]} parsed otherwise from the pool's tokens`;
+	}
 }
 
 test "cross-module interface field resolution" {
