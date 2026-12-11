@@ -114,7 +114,7 @@ window opened, and the cause of the view arms' gap.
 ## Earlier numbers, not a baseline
 
 Six of these arms ran once on 2026-12-06 on m1m at load 18.86, with the candidate commit not recorded, wall time
-at 10 ms resolution, no instruction or allocation counts: `~/metascript/.wt/wt-unified-drc/udrcp/closeout/perf/`
+at 10 ms resolution, no instruction or allocation counts: `paper/udrcp/closeout/perf/`
 (`results-quiet-2026-12-06.log`, `results-closures-2026-12-06.log`). Unverified. The `closures` pair printed different checksums in the first log (MetaScript 3750037500000, reference
 18750007500000) and the same one in the second; the cause is not verified. The pairs here were rechecked at the small size only.
 
