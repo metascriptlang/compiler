@@ -3501,6 +3501,19 @@ test "engine: a slot load into a local lands in the local's register, whether it
 	assert vm.error == "" && vm.output == "9\n", `${vm.error} ${vm.output}`;
 }
 
+test "engine: a slot load into a Dyn local keeps its move, because a Dyn write reuses a shell only the register it lands in holds" {
+	const rows = "class N { k: int32 = 0; } class Row { start: unknown | null = null; end: unknown | null = null; parent: unknown | null = null; }"
+		+ " function moveLike(r: Row, parent: unknown, before: unknown | null): number { const start = r.start; if (start === null || before === start) { return 0; }"
+		+ " r.parent = parent; const end = r.end; let node: unknown | null = start; let n = 0; while (node !== null) { const cur = node as unknown; if (cur === end) { return n; } n += 1; node = r.end; } return n; }"
+		+ " const row = new Row(); row.start = new N(); row.end = new N(); console.log(`${moveLike(row, new N(), null)}`);";
+	const f = compiledFunc(rows, "moveLike");
+	let load = 0;
+	while (opName(f.code[load].op) != "LoadSlot") load += 1;
+	assert opName(f.code[load + 1].op) == "MoveR", disasmFunc(f);
+	const vm = evalVM(rows);
+	assert vm.error == "" && vm.output == "1\n", `${vm.error} ${vm.output}`;
+}
+
 test "engine: a nil a frame already holds is not loaded at entry, and one a loop or a parameter can reach is" {
 	const decl = "class P { next: P | null = null; n: int64 = 0; }";
 	const entry = decl + " function twoRefs(a: P | null, b: P | null): int64 { let x: P | null = null; let y: P | null = null; if (a != null) x = a; if (b != null) y = b; return (x != null ? 1 : 0) + (y != null ? 2 : 0); }"

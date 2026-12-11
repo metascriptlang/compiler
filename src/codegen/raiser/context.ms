@@ -1042,7 +1042,8 @@ export function landResult(
 		emitInst(s, raiserABC(RaiserOpcode.MoveN, target, reg, words));
 		return;
 	}
-	const tail = reg >= firstTemp && classOfReg(s, reg) == classOfReg(s, target as int32) ? lastWriteTail(s, startPc, reg) : 0;
+	const reusesShell = classOfReg(s, reg) == RaiserRegClass.Dyn && s.code.length > startPc && s.code[s.code.length - 1].op == RaiserOpcode.LoadSlot;
+	const tail = reg >= firstTemp && !reusesShell && classOfReg(s, reg) == classOfReg(s, target as int32) ? lastWriteTail(s, startPc, reg) : 0;
 	if (tail > 0) {
 		const end = s.code.length;
 		s.code[end - tail].a = target;
