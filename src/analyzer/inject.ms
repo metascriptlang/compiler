@@ -3551,9 +3551,25 @@ export function testVarRef(name: string, loc: SourceLocation): Node {
 	return makeIdentResolved(testVarSym(name), loc);
 }
 
-test "injectProgram no-op on primitives" {
-	const dctx = testDrcContext("const x = 1; const y = 2;");
-	const prog = makeBlock([], testLoc());
+function nodeKinds(root: Node): string {
+	const kinds: string[] = [];
+	const visit = (n: Node): void => {
+		kinds.push(`${n.kind as int32}`);
+		forEachChild(n, visit);
+	};
+	visit(root);
+	return kinds.join(" ");
+}
+
+test "injectProgram adds no statement, temporary or hook call to a program of primitives" {
+	const parsed = parseSource("const x = 1;\nlet y: number = x + 2;\ny = y * x;\nfunction add(a: int32, b: int32): int32 { const s = a + b; return s; }\nlet flag = add(1, 2) > 2 && y > 0;\nfor (let i = 0; i < 3; i += 1) { if (flag) y += i; }\n");
+	assert parsed.ok;
+	const program = parsed.value;
+	const tctx = checkedCtx(checkProgram(program));
+	const dctx = createDrcContext(tctx, createWriteSummaries(createRoutineDecls(), [], tctx.checkerCtx.dispatchRegistry));
+	const before = nodeKinds(program);
+	const after = nodeKinds(injectProgram(program, dctx));
+	assert after == before, `${before}\nbecame\n${after}`;
 	assert dctx.ctx.tempCounter == 0;
 }
 
