@@ -23,7 +23,7 @@ import { writeFile, ensureDir, exists, readDir, remove, removeAll, readFileBytes
 import { join, dirname, basename } from "std/fs/path";
 import { writeStderr } from "std/io";
 import { CliOptions, CC_PREPARED, MODE_DEBUG, MODE_DANGER, MODE_RELEASE, DEBUG_UB_CHECKS, debugUbChecks, buildCpu, namesTarget, newCliOptions, applyArgs } from "./options";
-import { renameReplace, atomicWriteFile, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
+import { renameReplace, atomicWriteFile, stopBuild, setRecoverableBuild, BUILD_STOPPED, exeSuffix } from "./io";
 import { writeTmp } from "../utils/stampDirs";
 import { resolveRuntimeDir } from "../utils/path";
 import { bundledNativeTool } from "./toolchain";
@@ -65,10 +65,6 @@ const SBF_KEEP_CONSTANTS_AT_USE = "-csuses-threshold=0";
 
 let _sbfClang = "";
 let _sbfClangChecked = false;
-
-function exeSuffix(): string {
-	return platform == "windows" ? ".exe" : "";
-}
 
 function homeDir(): string {
 	const h = env.get("HOME");
