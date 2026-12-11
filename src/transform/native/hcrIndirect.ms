@@ -1,4 +1,4 @@
-import { Node, NodeKind, NodeFlag, ProgramData, ExportDeclData, DecoratedDeclData, ClassDeclData, InterfaceDeclData, StructDeclData, FunctionDeclData, BlockStmtData, IdentifierData, MemberExprData, NewExprData, ObjectLiteralData, CallExprData, Symbol, createNode, SourceLocation, SymbolKind, Type, TypeKind } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, ProgramData, ExportDeclData, DecoratedDeclData, ClassDeclData, InterfaceDeclData, StructDeclData, FunctionDeclData, BlockStmtData, IdentifierData, MemberExprData, NewExprData, ObjectLiteralData, CallExprData, Symbol, createNode, SymbolKind, Type, TypeKind } from "../../ast/node";
 import { exportedFunctionOf } from "../../checker/decoratorHelpers";
 import { hasGenericParams, createPtr, createStruct, spelled, voidType } from "../../checker/types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
@@ -11,7 +11,7 @@ import { forEachChild } from "../../ast/visitor";
 import { syntheticToken, makeHiddenDeref, makeTypedIdent, makeMember, makeCall, runtimeRef } from "../util";
 import { AliveSet, CEmissionFacts } from "../../codegen/c/context";
 import { functionDeclIsAlive } from "../../checker/reachability";
-import { hcrStorageDecl, hcrThreadSlot } from "./hcrLift";
+import { hcrStorageDecl, hcrThreadSlot, makeEmitStmt } from "./hcrLift";
 import { ctorRoutineOf } from "../../checker/ctorRoutine";
 
 export struct HcrTypeLayout {
@@ -576,8 +576,3 @@ function cString(value: string): string {
 	return out + "\"";
 }
 
-function makeEmitStmt(code: string, loc: SourceLocation): Node {
-	const strNode = createNode(NodeKind.StringLiteral, { value: code }, syntheticToken(loc));
-	const macroNode = createNode(NodeKind.MacroInvocation, { macroName: "emit", macroArgs: [strNode], macroHasParens: true }, syntheticToken(loc));
-	return createNode(NodeKind.ExprStmt, { expr: macroNode }, syntheticToken(loc));
-}
