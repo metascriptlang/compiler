@@ -14,12 +14,12 @@ import {
 	placeOf, placesOf, sourcesOf, structuralOverlap, bufferOf, pathText,
 } from "./places";
 
-interface Passed {
+export interface Passed {
 	node: Node;
 	formal: Type | null;
 }
 
-function isRefFormal(t: Type | null): boolean {
+export function isRefFormal(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Var;
 }
 
@@ -42,7 +42,7 @@ export function needsExclusivityCheck(call: Node): boolean {
 	return false;
 }
 
-function passedOf(call: Node): Passed[] {
+export function passedOf(call: Node): Passed[] {
 	const fnType = calledRoutineType(call);
 	const recv = receiverOf(call);
 	const out: Passed[] = [];
