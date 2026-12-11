@@ -4,7 +4,7 @@ import { argv, cwd, exit, platform, arch, env } from "std/process";
 import { ensureDir, writeFile, removeAll } from "std/fs";
 import { dirname, isAbsolute, join, normalize } from "std/fs/path";
 import { findProjectRoot } from "../utils/path";
-import { error, bold, cyan, setColorEnabled } from "../utils/color";
+import { error, bold, setColorEnabled } from "../utils/color";
 import { parseIntStr } from "../utils/string";
 import {
 	DefineTable,
@@ -343,7 +343,7 @@ function targetNamed(name: string): Result<Target, string> {
 		"c" => Result.ok(Target.C),
 		"js" | "javascript" => Result.ok(Target.JS),
 		"raiser" | "vm" => Result.ok(Target.Raiser),
-		_ => Result.err("unknown target '" + bold(name) + "'. Valid: " + cyan("c") + ", " + cyan("js") + ", " + cyan("raiser")),
+		_ => Result.err(`unknown target '${name}'. Valid: c, js, raiser`),
 	};
 }
 
@@ -572,12 +572,7 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg == "--version" || arg == "-v") {
 			opts.command = "version";
 		} else if (arg.startsWith("--target=")) {
-			const named = targetNamed(arg.slice(9, arg.length));
-			if (!named.ok) {
-				console.log(error("error") + ": " + named.error);
-				exit(1);
-			}
-			opts.target = named.value;
+			opts.target = try targetNamed(arg.slice(9, arg.length));
 			opts.targetExplicit = true;
 		} else if (arg.startsWith("--output=")) {
 			opts.outputPath = arg.slice(9, arg.length);
@@ -691,12 +686,8 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			opts.eventsPath = arg.slice(9, arg.length);
 		} else if (arg.startsWith("--app=")) {
 			const appVal = arg.slice(6, arg.length);
-			if (appVal == "console" || appVal == "lib" || appVal == "staticlib") {
-				opts.appMode = appVal;
-			} else {
-				console.log(error("error") + ": unknown --app mode '" + bold(appVal) + "'. Valid: " + cyan("console") + ", " + cyan("lib") + ", " + cyan("staticlib"));
-				exit(1);
-			}
+			if (appVal != "console" && appVal != "lib" && appVal != "staticlib") return Result.err(`unknown --app mode '${appVal}'. Valid: console, lib, staticlib`);
+			opts.appMode = appVal;
 		} else if (arg.startsWith("--main-prefix=")) {
 			opts.mainPrefix = arg.slice(14, arg.length);
 			if (!isCIdentifier(opts.mainPrefix)) return Result.err(`--main-prefix=${opts.mainPrefix} is not a C identifier prefix`);
@@ -716,10 +707,7 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg.startsWith("--tests-shard=")) {
 			const spec = arg.slice(14, arg.length);
 			const shard = testsShardOf(spec);
-			if (shard.length == 0) {
-				console.log(error("error") + ": --tests-shard wants <index>/<count> with 0 <= index < count, got '" + bold(spec) + "'");
-				exit(1);
-			}
+			if (shard.length == 0) return Result.err(`--tests-shard wants <index>/<count> with 0 <= index < count, got '${spec}'`);
 			opts.testsShard = shard[0];
 			opts.testsShards = shard[1];
 		} else if (arg.startsWith("--mm=")) {
@@ -731,22 +719,15 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			return Result.err(`'${arg}' is gone: memory management is --mm=drc|manual|none, and drc always collects cycles`);
 		} else if (arg.startsWith("--lto=")) {
 			const ltoVal = arg.slice(6, arg.length);
-			if (ltoVal == "off" || ltoVal == "thin" || ltoVal == "full") {
-				opts.lto = ltoVal;
-			} else {
-				console.log(error("error") + ": unknown --lto strategy '" + bold(ltoVal) + "'. Valid: " + cyan("off") + ", " + cyan("thin") + ", " + cyan("full"));
-				exit(1);
-			}
+			if (ltoVal != "off" && ltoVal != "thin" && ltoVal != "full") return Result.err(`unknown --lto strategy '${ltoVal}'. Valid: off, thin, full`);
+			opts.lto = ltoVal;
 		} else if (arg == "--yes" || arg == "-y") {
 			opts.autoYes = true;
 		} else if (arg == "--emit=c") {
 			opts.emitC = true;
 		} else if (arg.startsWith("--emit-jobs=")) {
 			opts.emitJobs = parseIntStr(arg.slice(12, arg.length));
-			if (opts.emitJobs < 1) {
-				console.log(error("error") + ": --emit-jobs must be at least 1");
-				exit(1);
-			}
+			if (opts.emitJobs < 1) return Result.err("--emit-jobs must be at least 1");
 		} else if (arg == "--split") {
 			opts.splitModules = true;
 		} else if (arg.startsWith("--js-entry=")) {
@@ -1171,6 +1152,20 @@ test "a package command still takes flags through" {
 test "update is no command, so it takes no package option or argument" {
 	assert refusal(["update", "--latest"]) == "unknown option '--latest'";
 	assert refusal(["update", "a", "b"]) != "";
+}
+
+test "a refused --target, --app, --tests-shard, --lto or --emit-jobs is an error result, before or after a run's file" {
+	const refused: string[][] = [
+		["--target=x", "unknown target 'x'. Valid: c, js, raiser"],
+		["--app=x", "unknown --app mode 'x'. Valid: console, lib, staticlib"],
+		["--tests-shard=2/2", "--tests-shard wants <index>/<count> with 0 <= index < count, got '2/2'"],
+		["--lto=x", "unknown --lto strategy 'x'. Valid: off, thin, full"],
+		["--emit-jobs=0", "--emit-jobs must be at least 1"],
+	];
+	for (const pair of refused) {
+		assert refusal(["build", pair[0], "a.ms"]) == pair[1], pair[0];
+		assert refusal(["run", "a.ms", pair[0]]) == pair[1], pair[0];
+	}
 }
 
 test "x forwards everything after the tool name, flags included" {
