@@ -2091,6 +2091,10 @@ function mayWriteAny(w: WriteEffects, writes: WriteSummary, slots: string[]): bo
 	return false;
 }
 
+export function resizeSlots(w: WriteEffects, array: Node, out: string[]): void {
+	for (const slot of addressSlots([heldSlot(w, ELEMENT_SLOT, array.nodeType)])) out.push(slot);
+}
+
 export function pathSlots(w: WriteEffects, n: Node, out: string[]): Symbol | null {
 	const t = skipConvDfa(n);
 	match (t.kind) {

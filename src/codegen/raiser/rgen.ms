@@ -33,7 +33,7 @@ import {
 	resolveStaticInitGuard, queueRaiserDiagnostics,
 } from "./context";
 import { linkExternsToExports } from "./exportLink";
-import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads } from "./statements";
+import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads, swapLoopWrites } from "./statements";
 import { bodyIsErrorBlind } from "../../checker/raises";
 import { compilePackedExpr, compileExpr, staticCalleeIndex, classTargetKey, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature, wordAddressNode } from "./expressions";
 import { createLegacyEntry, locationResult } from "./packedCalls";
@@ -55,7 +55,8 @@ import { CallInlining } from "../../transform/lowering/iterInline";
 import { swapLiftedOps, LiftedOpsState } from "../../transform/lowering/destructorLifting";
 import { enterCompilerFuncs, leaveCompilerFuncs } from "../../transform/util";
 import { analyzeProgram } from "../../analyzer/index";
-import { WriteSummaries, createRoutineDecls, createWriteSummaries } from "../../analyzer/writeEffects";
+import { WriteEffects, WriteSummaries, createRoutineDecls, createWriteSummaries, noteUnitDecls } from "../../analyzer/writeEffects";
+import { RcInfo, noRcInfo } from "../../analyzer/classify";
 import { CheckerContext, GcMode, ExportedSymInfo, DispatchRegistry, createDispatchRegistry, dispatchEntryFor } from "../../checker/context";
 import { unboxFloat } from "../../raiser/marshal";
 
@@ -912,7 +913,31 @@ export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals
 	return { init: createCompiledFunction(s, "__init" + suffix, 0), deinit: deinitFunc };
 }
 
+// The summaries a loop hoist asks, built as the JS cursor pass builds them: a reader of a field or a length sees every write.
+function everyWriteSeen(t: Type | null): RcInfo {
+	const rc = noRcInfo();
+	rc.needsCleanup = true;
+	return rc;
+}
+
+function projectWrites(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry): WriteEffects {
+	const tables = createWriteSummaries(createRoutineDecls(), [], dispatchRegistry);
+	tables.valueCells = true;
+	tables.jsArrayResizes = true;
+	for (const m of modules) noteUnitDecls(tables, m.modulePath, m.program);
+	return { tables, checker: null, unit: "", rcOf: everyWriteSeen, aliasMemo: new HashMap<Type, HashMap<Type, int32>>() };
+}
+
 export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserModule {
+	const outer = swapLoopWrites(projectWrites(modules, dispatchRegistry));
+	try {
+		return generateProjectCode(modules, dispatchRegistry, plan, exported, keepGlobals);
+	} finally {
+		swapLoopWrites(outer);
+	}
+}
+
+function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, plan: DynamicModulePlan, exported: ExportedSymInfo[], keepGlobals: boolean): RaiserModule {
 	queueRaiserDiagnostics(linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program)));
 	const functions: RaiserFunction[] = [];
 	const globals: RaiserGlobalMap = { items: [] };
