@@ -2317,6 +2317,16 @@ function literalFields(ctx: CheckerContext, d: ObjectLiteralData, names: string[
 	}
 }
 
+function soleMapMember(union: Type): int32 {
+	let found: int32 = -1;
+	for (let mi: int32 = 0; mi < union.typeChildren.length; mi += 1) {
+		if (!isIndexableMapType(union.typeChildren[mi])) continue;
+		if (found >= 0) return -1;
+		found = mi;
+	}
+	return found;
+}
+
 function memberBuiltFromSpread(d: ObjectLiteralData, union: Type, names: string[]): int32 {
 	if (!d.keys.includes("...") || d.keys.includes("__computed__") || names.includes("...")) return -1;
 	let built: int32 = -1;
@@ -2828,6 +2838,7 @@ function checkObjectLiteral(ctx: CheckerContext, node: Node, expectedType: Type 
 				const refined = findUnionVariant(objExpected, probedNames, probedTypes);
 				if (refined >= 0) varIdx = refined;
 			}
+			if (varIdx < 0 && numberDiscName == "") varIdx = soleMapMember(objExpected);
 			if (varIdx < 0 && numberDiscName == "") {
 				const built = memberBuiltFromSpread(d, objExpected, fieldNames);
 				if (built >= 0) varIdx = built;
@@ -2844,7 +2855,7 @@ function checkObjectLiteral(ctx: CheckerContext, node: Node, expectedType: Type 
 			&& varIdx < objExpected.typeChildren.length)
 			? objExpected.typeChildren[varIdx]
 			: null;
-		if (variant != null && variant.kind == TypeKind.Ref) {
+		if (variant != null && (variant.kind == TypeKind.Ref || isIndexableMapType(variant))) {
 			rearmLiteralForRecheck(node, variant);
 			checkExpr(ctx, node, variant);
 			return;
