@@ -2113,6 +2113,21 @@ function coreUnemitted(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function coreInlineCallee(): void {
+	const tag = "hcrCoreInlineCallee";
+	const dir = freshDir(`${TMP}/coreInlineCallee`);
+	for (const sub of ["project/app", "project/lib"]) ensureDir(`${dir}/${sub}`);
+	for (const f of ["project/app/app.ms", "project/lib/words.ms"]) copy(`${FIXTURES}/coreInlineCallee/${f}`, `${dir}/${f}`);
+	const ran = msc(`${dir}/project/app`, ["run", "--hcr", "app.ms"]);
+	const out = lines(both(ran));
+	const want = ["HCR-INLINE-CALLEE ping,tree ping!,tree!", "HCR-INLINE-CALLEE 0,2 4,4"];
+	if (!succeeded(ran) || !want.every((w: string): boolean => out.includes(w))) {
+		console.log(both(ran));
+		failWith(tag, "a reloadable module whose @inline map instance calls the @inline growForWrites instance a core module also minted, for a string and a number result, did not run under --hcr");
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function inlineInstanceCtor(): void {
 	const tag = "hcrInlineInstanceCtor";
 	const dir = freshDir(`${TMP}/inlineInstanceCtor`);
@@ -3009,6 +3024,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrCoreUsesProject", run: coreUsesProject },
 	{ name: "hcrCoreUnemitted", run: coreUnemitted },
 	{ name: "hcrTupleHookClaim", run: tupleHookClaim },
+	{ name: "hcrCoreInlineCallee", run: coreInlineCallee },
 	{ name: "hcrInlineInstanceCtor", run: inlineInstanceCtor },
 	{ name: "hcrCoreGenericInit", run: coreGenericInit },
 	{ name: "hcrMacroHelper", run: macroHelper },
