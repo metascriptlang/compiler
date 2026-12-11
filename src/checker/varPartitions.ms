@@ -644,10 +644,9 @@ function assigns(node: Node | null, sym: Symbol): boolean {
 	return found;
 }
 
-function stableParams(routine: Node | null): Symbol[] {
+function stableParams(routine: Node | null, body: Node | null): Symbol[] {
 	const out: Symbol[] = [];
 	if (routine == null || routine.paramSyms == null) return out;
-	const body = routineBody(routine);
 	for (const p of routine.paramSyms) {
 		if (!out.includes(p) && !assigns(body, p)) out.push(p);
 	}
@@ -981,7 +980,7 @@ function scanRoutine(dispatchRegistry: DispatchRegistry, sym: Symbol): ResizeSum
 	freshLocals(body, fresh);
 	const declared: Symbol[] = [];
 	declaredIn(sym.declNode, declared);
-	scanResizes(dispatchRegistry, body, s, fresh, declared, NOT_JOINED, stableParams(sym.declNode));
+	scanResizes(dispatchRegistry, body, s, fresh, declared, NOT_JOINED, stableParams(sym.declNode, body));
 	resizeStack.pop();
 	return s;
 }
