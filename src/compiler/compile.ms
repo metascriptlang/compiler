@@ -73,7 +73,8 @@ import { jsBundleReferenceName, jsTreeFunctionName } from "../codegen/js/express
 import { jsEnumObject } from "../codegen/js/declarations";
 import { KeyedOp, sealHookSyms, opMark, opsFrom, replayOps, opsReplayable, reuseOps, rankOpModules, setEmitEverywhere, seededNamesOf, replaySeededNames, sharedOpRead, opCanonRows, hookHomes, rebindOps, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
 import { sealRuntimeProcs, compilerFuncSym, bindCompilerFuncs } from "../transform/util";
-import { TargetInfo, hostTargetInfo, hasGenericParams, setConcurrentTypeQueries } from "../checker/types";
+import { TargetInfo, hostTargetInfo, hasGenericParams, setConcurrentTypeQueries, typeNameOf } from "../checker/types";
+import { sameType } from "../checker/compat";
 import { SymbolFlag, hasFlag, sealRoutineFlags, sealSymbols } from "../checker/symbol";
 import { transformForNative } from "../transform/native/index";
 import { transformForRaiser } from "../transform/raiserLowering";
@@ -759,6 +760,43 @@ interface A2Job {
 	headOps: KeyedOp[];
 	head: TransformHead | null;
 	delta: AnalysisDelta;
+}
+
+function opsText(ops: KeyedOp[]): string[] {
+	return ops.map((op: KeyedOp): string => `${op.key}=${op.sym.name}`);
+}
+
+function claimsChange(before: LowerClaims, after: LowerClaims): string {
+	const was = opsText(before.ops);
+	const now = opsText(after.ops);
+	const gone = was.filter((t: string): boolean => !now.includes(t));
+	const added = now.filter((t: string): boolean => !was.includes(t));
+	if (gone.length > 0 || added.length > 0) return `ops no longer lifted: ${gone.join(", ")}; newly lifted: ${added.join(", ")}`;
+	if (was.join("\n") != now.join("\n")) return `the same ops in another order`;
+	if (before.contracts.length != after.contracts.length) return `contracts ${before.contracts.length} -> ${after.contracts.length}`;
+	for (let i = 0; i < before.contracts.length; i += 1) {
+		const change = contractChange(before.contracts[i], after.contracts[i]);
+		if (change != "") return `contract ${i} of ${before.contracts[i].fn.name}: ${change}`;
+	}
+	return "no difference found";
+}
+
+function routineText(s: Symbol | null): string {
+	return s == null ? "-" : `${s.modulePath}:${s.name}#${s.disamb}`;
+}
+
+function contractChange(a: ContractClaim, b: ContractClaim): string {
+	if (routineText(a.fn) != routineText(b.fn)) return `routine ${routineText(a.fn)} -> ${routineText(b.fn)}`;
+	if (routineText(a.clone) != routineText(b.clone)) return `clone ${routineText(a.clone)} -> ${routineText(b.clone)}`;
+	if (a.params.join(",") != b.params.join(",")) return `params ${a.params.join(",")} -> ${b.params.join(",")}`;
+	if (a.slots.join(",") != b.slots.join(",")) return `slots ${a.slots.join(",")} -> ${b.slots.join(",")}`;
+	for (let i = 0; i < a.holders.length; i += 1) {
+		const x = a.holders[i];
+		const y = b.holders[i];
+		if ((x == null) != (y == null)) return `holder of ${a.slots[i]} ${x == null ? "none" : typeNameOf(x)} -> ${y == null ? "none" : typeNameOf(y)}`;
+		if (x != null && x !== y && !sameType(x!, y!)) return `holder of ${a.slots[i]} ${typeNameOf(x)} -> ${typeNameOf(y)}, another type`;
+	}
+	return "";
 }
 
 function hasErrorsFrom(ctx: CheckerContext, base: int32): boolean {
@@ -5898,7 +5936,7 @@ resetLiftedOps();
 			session.loweredCount = session.loweredCount + 1;
 			const previous = session.lowerClaims.get(modPath);
 			if (previous != null && !sameClaims(previous, job.claims)) {
-				session.staleReason = `the operations lifted by ${modPath} changed`;
+				session.staleReason = `the operations lifted by ${modPath} changed (${claimsChange(previous, job.claims)})`;
 				return BuildStatus.Stale;
 			}
 			session.lowerClaims.set(modPath, job.claims);
