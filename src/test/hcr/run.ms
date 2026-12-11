@@ -1504,6 +1504,25 @@ function exitDestroy(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function raiseReleasesRoot(): void {
+	const tag = "hcrRaiseReleasesRoot";
+	const dir = freshDir(`${TMP}/raiseReleasesRoot`);
+	for (const f of readDir(`${FIXTURES}/raiseReleasesRoot`)) copy(`${FIXTURES}/raiseReleasesRoot/${f}`, `${dir}/${f}`);
+	const want = ["RAISE caught logic kept", "RAISE caught entry kept", "RAISE done"];
+	for (const args of [["run", "app.ms"], ["run", "--hcr", "app.ms"]]) {
+		const ran = msc(dir, args);
+		const seen: string[] = [];
+		for (const line of lines(both(ran))) {
+			if (line.startsWith("RAISE ")) seen.push(line);
+		}
+		if (!succeeded(ran) || seen.join("\n") != want.join("\n")) {
+			console.log(both(ran));
+			failWith(tag, `msc ${args.join(" ")}: a cycle root released while an exception propagates must leave the root set as the plain build does`);
+		}
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function retainReport(): void {
 	const tag = "hcrRetainReport";
 	const dir = freshDir(`${TMP}/retainReport`);
@@ -3041,6 +3060,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrGenericOps", run: genericOps },
 	{ name: "hcrGenericIdentity", run: genericIdentity },
 	{ name: "hcrExitDestroy", run: exitDestroy },
+	{ name: "hcrRaiseReleasesRoot", run: raiseReleasesRoot },
 	{ name: "hcrRetainReport", run: retainReport },
 	{ name: "hcrRegistryVariables", run: registryVariables },
 	{ name: "hcrModulePassReload", run: modulePassReload },
