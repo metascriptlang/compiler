@@ -1140,7 +1140,8 @@ function missingNames(modPath: string, u: UnitIn, reg: LoweredHomes, refusal: ((
 export function decodeLowered(text: string, modPath: string, ctx: CheckerContext, reg: LoweredHomes, refusal: ((name: string) => string) | null = null): Node {
 	const u = new UnitIn(text);
 	const key = `\nK\t${escapeP(unitModuleKey(modPath))}`;
-	const header = `${text.startsWith(LOWERED_FULL_MAGIC) ? LOWERED_FULL_MAGIC : LOWERED_MAGIC}${key}`;
+	const full = text.startsWith(LOWERED_FULL_MAGIC);
+	const header = `${full ? LOWERED_FULL_MAGIC : LOWERED_MAGIC}${key}`;
 	if (!text.startsWith(header)) throw new Error(`internal: the lowered tree text is not the one of ${modPath}`);
 	u.rd.pos = header.byteLength as int32;
 	u.objs.homes = reg.homes;
@@ -1182,7 +1183,7 @@ export function decodeLowered(text: string, modPath: string, ctx: CheckerContext
 		u.close();
 	}
 	let claimedSymNames: string[] = [];
-	if (u.problem == "" && u.row("r")) {
+	if (full && u.problem == "" && u.row("r")) {
 		claimedSymNames = u.getTexts();
 		u.close();
 	}
