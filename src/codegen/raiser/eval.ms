@@ -3490,6 +3490,18 @@ test "engine: a slot load into a Dyn local keeps its move, because a Dyn write r
 	assert vm.error == "" && vm.output == "1\n", `${vm.error} ${vm.output}`;
 }
 
+test "engine: the old value of a field a store replaces is released from the register its load wrote, and a local's from a copy" {
+	const decl = "class P { next: P | null = null; n: int64 = 0; s: string = \"\"; f: (() => void) | null = null; onDestroy(): void { console.log(`drop ${this.n}`); } }";
+	const prog = decl + " function setNext(a: P, b: P): void { a.next = b; } function setStr(a: P, v: string): void { a.s = v; } function setFn(a: P, k: int64): void { a.f = (): void => { console.log(`f ${k}`); }; } function rebindLocal(a: P, b: P): int64 { let x: P = a; x = b; return x.n; }"
+		+ " function mk(n: int64): P { const p = new P(); p.n = n; return p; }"
+		+ " function fill(a: P): void { a.next = mk(5); console.log('x'); a.next = mk(6); console.log('y'); }"
+		+ " const a = mk(1); fill(a); setNext(a, mk(9)); setStr(a, 'u'); setStr(a, 'v'); setFn(a, 3); setFn(a, 4); a.f!(); console.log(a.s); console.log(`${rebindLocal(mk(7), mk(8))}`);";
+	for (const name of ["setNext", "fill", "setStr", "setFn"]) assert slotLoadsThenMoved(compiledFunc(prog, name)) == 0, disasmFunc(compiledFunc(prog, name));
+	assert countNamed(compiledFunc(prog, "rebindLocal"), "MoveR") >= 1, disasmFunc(compiledFunc(prog, "rebindLocal"));
+	const vm = evalVM(prog);
+	assert vm.error == "" && vm.output.startsWith("x\ndrop 5\ny\ndrop 6\nf 4\nv\n"), `${vm.error} ${vm.output}`;
+}
+
 test "engine: a nil a frame already holds is not loaded at entry, and one a loop or a parameter can reach is" {
 	const decl = "class P { next: P | null = null; n: int64 = 0; }";
 	const entry = decl + " function twoRefs(a: P | null, b: P | null): int64 { let x: P | null = null; let y: P | null = null; if (a != null) x = a; if (b != null) y = b; return (x != null ? 1 : 0) + (y != null ? 2 : 0); }"
