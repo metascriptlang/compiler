@@ -11,9 +11,13 @@
 // @stdout: s11 50000
 // @stdout: s17 100000
 // @stdout: s19 100000
+// @stdout: s20 50000
+// @stdout: s21 50000
+// @stdout: s22 50000
+// @stdout: s23 50000
 // @stdout: tree 1364
 // @stdout: items 200040000
-// note: a cycle whose last outside reference is handed at its last use to a holder in its own graph (a push, a written move, a sink parameter that pushes, a struct literal, a Vec, a reassigned let, values returned by a call, a tree with parent edges) is collected on every native target, as the same program with one later read is; a push into an array its element cannot reach stays a move. Each shape runs 50000 times under a 40 MB bound; before, C kept every cycle (196 MB for 2 000 000 of s01) and the Raiser failed at exit. NIM-REF AN-47.
+// note: a cycle whose last outside reference is handed at its last use to a holder in its own graph (a push, a written move, a sink parameter that pushes, a struct literal, a Vec, a reassigned let, values returned by a call, a tree with parent edges, a constructor that stores its parameter, directly or through `super`) is collected on every native target, as the same program with one later read is; a push into an array its element cannot reach stays a move. Each shape runs 50000 times under a 40 MB bound; before, C kept every cycle (196 MB for 2 000 000 of s01) and the Raiser failed at exit. NIM-REF AN-47.
 
 class Bag {
 	items: Bag[] = [];
@@ -36,6 +40,25 @@ class Item {
 	next: Item | null = null;
 }
 
+class Pool {
+	leaves: Leaf[] = [];
+	hooks: Hook[] = [];
+	tag: int32 = 1;
+}
+class Leaf {
+	owner: Pool;
+	constructor(o: Pool) { this.owner = o; }
+}
+class Twig extends Leaf {
+	constructor(o: Pool) { super(o); }
+}
+class Hook {
+	owner: Pool;
+	constructor(o: Pool) { o.hooks.push(this); this.owner = o; }
+}
+
+function graft(x: Pool, sink y: Pool): void { x.leaves.push(new Leaf(y)); }
+function graftTwig(x: Pool, sink y: Pool): void { x.leaves.push(new Twig(y)); }
 function adopt(sink y: Bag): void { y.items.push(y); }
 function link(x: Bag, sink y: Bag): void { x.items.push(y); }
 function close(k: Bag, sink a: Bag): void { k.items.push(a); }
@@ -61,6 +84,10 @@ function s09(): int32 { const b = new SBag(); const t = b.tag; put(b, { b: b });
 function s11(): int32 { const b = new Bag(); const t = b.tag; b.vec.push(b); return t; }
 function s17(): int32 { let b = new Bag(); let t = b.tag; b.items.push(b); b = new Bag(); t += b.tag; b.items.push(b); return t; }
 function s19(): int32 { const a = mk(); a.kid = mk(); const t = a.tag + a.kid!.tag; a.kid!.items.push(a); return t; }
+function s20(): int32 { const p = new Pool(); const t = p.tag; graft(p, p); return t; }
+function s21(): int32 { const p = new Pool(); const t = p.tag; graftTwig(p, p); return t; }
+function s22(): int32 { const p = new Pool(); const t = p.tag; p.leaves.push(new Leaf(p)); return t; }
+function s23(): int32 { new Hook(new Pool()); return 1; }
 
 function build(depth: int32, p: Node): int32 {
 	if (depth == 0) return 0;
@@ -104,6 +131,10 @@ run("s09", s09);
 run("s11", s11);
 run("s17", s17);
 run("s19", s19);
+run("s20", s20);
+run("s21", s21);
+run("s22", s22);
+run("s23", s23);
 let made = 0;
 for (let r = 0; r < 4; r++) { const root = new Node(); made += build(4, root); }
 console.log(`tree ${made + 4}`);
