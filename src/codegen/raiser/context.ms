@@ -784,7 +784,8 @@ function demandInsideStd(demand: () => int32): int32 {
 }
 
 function demandStd(sym: Symbol, demand: () => int32): int32 {
-	if (stdModuleName(sym.modulePath) == "") return demand();
+	const origin = sym.instantiatedFrom != null ? sym.instantiatedFrom : sym;
+	if (stdModuleName(origin.modulePath) == "") return demand();
 	const mark = _raiserCompileErrors.length;
 	const idx = demandInsideStd(demand);
 	const site = _callSite;

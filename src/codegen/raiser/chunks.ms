@@ -417,7 +417,9 @@ function carry(st: ChunkState, at: int32): int32 {
 }
 
 function stdHomed(table: ChunkDecls, decl: ChunkDecl): boolean {
-	return stdModuleName(table.modules[decl.module].modulePath) != "";
+	const routine = decl.routine ?? decl.classSym ?? decl.sym;
+	const written = routine.instantiatedFrom != null ? routine.instantiatedFrom.modulePath : table.modules[decl.module].modulePath;
+	return stdModuleName(written) != "";
 }
 
 function noteStdCall(st: ChunkState, decl: ChunkDecl, slot: int32): void {
