@@ -85,7 +85,7 @@ import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, 
 import { resetLiftedOps, setJsProgramScope, swapLiftedOps, copyLiftedOps } from "../transform/lowering/destructorLifting";
 import { setOwnedCycleCheck } from "../transform/cycles";
 import { createModuleGraph, findModule, addModule, ModuleGraph, Module, createModule, ModuleError, ErrorSeverity, planDynamicModules, DynamicModulePlan } from "../module/graph";
-import { canonicalModulePath, createFileSystemProvider, loadModule, provideSource, SourceProvider, takeHeaderTimings, registerHeaderCache, useImportRecords, importRecordReport } from "../module/loader";
+import { canonicalModulePath, createFileSystemProvider, isCHeaderPath, loadModule, provideSource, SourceProvider, takeHeaderTimings, registerHeaderCache, useImportRecords, importRecordReport } from "../module/loader";
 import { registerStdUnitStamps } from "../checker/stdUnit";
 import { registerPreludeStampFn, preludePackKey } from "../checker/preludePack";
 import { modulePassIdentity } from "../checker/prelude";
@@ -2705,6 +2705,7 @@ function hcrModuleId(
 	deps: DepsSection,
 	coreModules: string[],
 ): string {
+	if (isCHeaderPath(modPath)) return "";
 	if (stdPath != "" && isUnder(modPath, stdPath)) {
 		if (coreModules.includes(modPath)) return "";
 		for (const dir of RAISER_ONLY_STD_DIRS) {
