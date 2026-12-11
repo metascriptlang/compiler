@@ -1,7 +1,7 @@
 // MetaScript Compiler CLI — Argument parsing and option types
 
 import { argv, cwd, exit, platform, arch, env } from "std/process";
-import { ensureDir, writeFile, removeAll } from "std/fs";
+import { ensureDir, writeFile, removeAll, readFile } from "std/fs";
 import { dirname, isAbsolute, join, normalize } from "std/fs/path";
 import { findProjectRoot } from "../utils/path";
 import { error, bold, setColorEnabled } from "../utils/color";
@@ -1217,6 +1217,47 @@ test "a refused --target, --app, --tests-shard, --lto or --emit-jobs is an error
 		assert refusal(["build", pair[0], "a.ms"]) == pair[1], pair[0];
 		assert refusal(["run", "a.ms", pair[0]]) == pair[1], pair[0];
 	}
+}
+
+const HIDDEN_OPTIONS = ["--via-chunks", "--via-artifact", "--watch-replay", "--wasm-half", "--emit-jobs", "--gc"];
+
+function parsedOptions(parser: string): string[] {
+	const names: string[] = [];
+	for (const opener of ['arg == "', 'arg.startsWith("']) {
+		let at = parser.indexOf(opener);
+		while (at >= 0) {
+			const start = at + opener.length;
+			const spelled = parser.slice(start, parser.indexOf('"', start));
+			let end = 1;
+			while (end < spelled.length && spelled.charAt(end) != "=" && spelled.charAt(end) != ":") end += 1;
+			const name = spelled.slice(0, end);
+			if (name.length > 1 && name != "--" && !names.includes(name)) names.push(name);
+			at = parser.indexOf(opener, start);
+		}
+	}
+	return names;
+}
+
+function namedIn(help: string, name: string): boolean {
+	let at = help.indexOf(name);
+	while (at >= 0) {
+		const before = at == 0 ? "" : help.charAt(at - 1);
+		const after = at + name.length < help.length ? help.charAt(at + name.length) : "";
+		const continues = after != "" && (after == "-" || after == "_" || after.toLowerCase() != after.toUpperCase() || (after >= "0" && after <= "9"));
+		if (before != "-" && !continues) return true;
+		at = help.indexOf(name, at + 1);
+	}
+	return false;
+}
+
+test "the help names every option applyArgs parses, but the hidden ones" {
+	const source = try readFile("src/compiler/options.ms") catch "";
+	const help = try readFile("src/compiler/usage.ms") catch "";
+	const parser = source.slice(source.indexOf("export function applyArgs("), source.indexOf("export function testsShardOf("));
+	assert parser != "" && help != "";
+	const missing = parsedOptions(parser).filter((name: string): boolean =>
+		!HIDDEN_OPTIONS.includes(name) && !namedIn(help, name.startsWith("-fno-") ? `-f${name.slice(5, name.length)}` : name));
+	assert missing.length == 0, missing.join(" ");
 }
 
 test "x forwards everything after the tool name, flags included" {
