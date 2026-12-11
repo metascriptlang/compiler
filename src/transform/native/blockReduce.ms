@@ -15,11 +15,11 @@ import { peelStdConv } from "../../ast/shape";
 import { peelToRepr, getSysType, booleanType } from "../../checker/types";
 import { TransformContext, freshTempSym } from "../context";
 import { walkNodeChecked } from "../walker";
-import { makeCall, runtimeRef, makeIdentResolved, cloneIdent, makeVarDecl, makeBlock, makeWhile, makeIf, makeBinary, makeAssign, makeExprStmt, makeHiddenDeref, makeHiddenStdConv, isRuntimeProcCall } from "../util";
+import { makeCall, runtimeRef, makeIdentResolved, cloneIdent, makeVarDecl, makeBlock, makeWhile, makeIf, makeBinary, makeAssign, makeExprStmt, makeHiddenStdConv, isRuntimeProcCall } from "../util";
 import { makeIntNumber } from "../../checker/literalNodes";
 import { clonePlace } from "../place";
-import { isSignedKind, bitsOfKind } from "../numKinds";
-import { versionSumLoop, versionStoreLoop, isStep, REDUCE_BLOCK } from "./blockSum";
+import { bitsOfKind } from "../numKinds";
+import { versionSumLoop, versionStoreLoop, isStep, REDUCE_BLOCK, signedKindOf, isSignedLocal, sameLocal, arrayValue } from "./blockSum";
 import { checkedAccumulation } from "./intCheckInject";
 
 type Reduce = { acc: Node, op: string, term: Node };
@@ -198,8 +198,8 @@ function widened(term: Node, acc: Node): Node | null {
 	if (term.kind != NodeKind.HiddenStdConv) return term;
 	const d = term.data as HiddenStdConvData;
 	const to = peelToRepr(d.convType);
-	const from = signedKind(d.convExpr.nodeType);
-	const accKind = signedKind(acc.nodeType);
+	const from = signedKindOf(d.convExpr.nodeType);
+	const accKind = signedKindOf(acc.nodeType);
 	if (to == null || from == null || accKind == null || to.kind != accKind || bitsOfKind(from) > bitsOfKind(accKind)) return null;
 	return d.convExpr;
 }
@@ -208,7 +208,7 @@ function elementRead(n: Node, index: Node): Node | null {
 	if (n.kind != NodeKind.ArrayAccess) return null;
 	const d = n.data as ArrayAccessData;
 	if (d.index.kind != NodeKind.Identifier || d.index.resolvedSym != index.resolvedSym) return null;
-	if (rootSym(d.array) == null || signedKind(elementType(d.array)) == null) return null;
+	if (rootSym(d.array) == null || signedKindOf(elementType(d.array)) == null) return null;
 	return d.array;
 }
 
@@ -273,14 +273,6 @@ function isOne(n: Node): boolean {
 	return !d.isFloat && d.intVal == 1;
 }
 
-function isSignedLocal(n: Node): boolean {
-	return n.kind == NodeKind.Identifier && n.resolvedSym != null && signedKind(n.nodeType) != null;
-}
-
-function sameLocal(n: Node, local: Node): boolean {
-	return n.kind == NodeKind.Identifier && n.resolvedSym != null && n.resolvedSym == local.resolvedSym;
-}
-
 function distinctFrom(acc: Node, others: Node[]): boolean {
 	for (const o of others) {
 		const sym = o.kind == NodeKind.Identifier || o.kind == NodeKind.VariableDecl ? o.resolvedSym : rootSym(o);
@@ -292,22 +284,16 @@ function distinctFrom(acc: Node, others: Node[]): boolean {
 // ===== Width tags =====
 
 function sumTag(acc: Node, array: Node): string {
-	const a = signedKind(acc.nodeType);
-	const e = signedKind(elementType(array));
+	const a = signedKindOf(acc.nodeType);
+	const e = signedKindOf(elementType(array));
 	if (a == null || e == null || bitsOfKind(e) > bitsOfKind(a)) return "";
 	return widthName(a) + widthName(e);
 }
 
 function dotTag(acc: Node, product: Node, a: Node, b: Node): string {
-	const k = signedKind(acc.nodeType);
-	if (k == null || signedKind(product.nodeType) != k || signedKind(elementType(a)) != k || signedKind(elementType(b)) != k) return "";
+	const k = signedKindOf(acc.nodeType);
+	if (k == null || signedKindOf(product.nodeType) != k || signedKindOf(elementType(a)) != k || signedKindOf(elementType(b)) != k) return "";
 	return widthName(k);
-}
-
-function signedKind(t: Type | null): TypeKind | null {
-	const r = peelToRepr(t);
-	if (r == null) return null;
-	return isSignedKind(r.kind) ? r.kind : null;
 }
 
 function widthName(k: TypeKind): string {
@@ -326,10 +312,4 @@ function maxOf(k: TypeKind): int64 {
 
 function ident(n: Node, loc: SourceLocation): Node {
 	return cloneIdent(n, loc);
-}
-
-function arrayValue(a: Node, loc: SourceLocation): Node {
-	const c = clonePlace(a, loc);
-	if (c.nodeType != null && c.nodeType.kind == TypeKind.Ref) return makeHiddenDeref(c, loc);
-	return c;
 }
