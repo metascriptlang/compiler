@@ -132,7 +132,7 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 	const claimed = isGenericInstance || isDrcHookFn;
 	if (g.preparingDeclarations) {
 		const home = isDrcHookFn || (sym != null && sym.modulePath == g.modulePath);
-		if (claimed && sym != null && !copiesInline(g, sym, name) && g.preparationFacts != null) factClaimGeneric(g.preparationFacts, name, g.modulePath, home, isDrcHookFn);
+		if (claimed && g.preparationFacts != null) factClaimGeneric(g.preparationFacts, name, g.modulePath, home, isDrcHookFn);
 		return;
 	}
 	let cRetType = getTypeDesc(g, fnType.typeReturn);
