@@ -2152,6 +2152,20 @@ function tupleHookClaim(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function maybeAliasBinding(): void {
+	const tag = "hcrMaybeAliasBinding";
+	for (const owner of ["aliasOwns", "inlineOwns"]) {
+		const dir = freshDir(`${TMP}/maybeAliasBinding/${owner}`);
+		for (const f of readDir(`${FIXTURES}/maybeAliasBinding/${owner}`)) copy(`${FIXTURES}/maybeAliasBinding/${owner}/${f}`, `${dir}/${f}`);
+		const ran = msc(dir, ["run", "--hcr", "app.ms"]);
+		if (!succeeded(ran) || !lines(both(ran)).includes("HCR-MAYBE-ALIAS 50% 7 unset")) {
+			console.log(both(ran));
+			failWith(tag, `${owner}: an image copying a Maybe named through a type alias and one copying it written inline did not agree on its hook's binding key`);
+		}
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function coreStd(): void {
 	const tag = "hcrCoreStd";
 	const dir = freshDir(`${TMP}/coreStd`);
@@ -3025,6 +3039,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrCoreUnemitted", run: coreUnemitted },
 	{ name: "hcrTupleHookClaim", run: tupleHookClaim },
 	{ name: "hcrCoreInlineCallee", run: coreInlineCallee },
+	{ name: "hcrMaybeAliasBinding", run: maybeAliasBinding },
 	{ name: "hcrInlineInstanceCtor", run: inlineInstanceCtor },
 	{ name: "hcrCoreGenericInit", run: coreGenericInit },
 	{ name: "hcrMacroHelper", run: macroHelper },
