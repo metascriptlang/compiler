@@ -51,7 +51,7 @@ export function printUsage(): void {
 	console.log("  " + cyan("--cpu") + "=<cpu>           Target CPU " +
 		dim("(x86_64|arm64|wasm32; default: host, where the prepared toolchain and zig cc build for this machine's own CPU model: name the CPU for a program that runs on other machines)"));
 	console.log("  " + cyan("--abi") + "=<abi>           libc of a linux target " + dim("(gnu|musl; default: gnu; musl links statically)"));
-	console.log("  " + cyan("-o") + ", " + cyan("--output") + "=<file>   Output file path");
+	console.log("  " + cyan("-o") + "=<file>, " + cyan("--output") + "=<file>  Output file path");
 	console.log("  " + cyan("--app") + "=<mode>          Output kind " + dim("(console|lib|staticlib: an executable, a shared or a static library; default: console)"));
 	console.log("  " + cyan("--main-prefix") + "=<p>     With --app=lib|staticlib: export the library's init and teardown as <p>MsMain and <p>MsDestroyGlobals");
 	console.log("  " + cyan("-d") + ":<name>[=<value>]   Define a symbol when() and define() read " + dim("(a bare name is true; also --define:)"));
