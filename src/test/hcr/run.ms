@@ -657,30 +657,26 @@ function staleToolchainBundle(): void {
 	const dir = freshDir(`${TMP}/staleBundle`);
 	ensureDir(`${dir}/lib`);
 	copy(`${FIXTURES}/subdir/app.ms`, `${dir}/app.ms`);
+	copy(`${FIXTURES}/subdir/lib/util.ms`, `${dir}/lib/util.ms`);
 	copy(`${FIXTURES}/subdir/utilEdit.ms`, `${dir}/edit.txt`);
 	const image = `out/hcr/app${sharedLibraryExt()}`;
-	const bundle = `${dir}/${image}.hcrabi`;
-	copy(`${FIXTURES}/subdir/lib/util.ms`, `${dir}/lib/util.ms`);
 	mustBuild(tag, dir, ["build", "app.ms", "--hcr", `--output=${image}`], "the previous session's build failed");
-	const previousSessions = [
-		{ name: "toolchain", field: "\"toolchainKey\": \"", previous: "\"toolchainKey\": \"previous-msc:" },
-		{ name: "gcMode", field: "\"gcMode\": \"", previous: "\"gcMode\": \"previous-" },
-	];
-	for (const p of previousSessions) {
-		copy(`${FIXTURES}/subdir/lib/util.ms`, `${dir}/lib/util.ms`);
-		const written = read(bundle);
-		need(tag, written.contains(p.field), `${bundle} holds no ${p.field}`);
-		put(bundle, written.replaceAll(p.field, p.previous));
-		const ran = msc(dir, ["run", "--hcr", "app.ms"]);
-		const seen: string[] = [];
-		for (const line of lines(both(ran))) {
-			if (line.startsWith("HCR-SUB ") || line.contains("restart required")) seen.push(line);
-		}
-		const want = ["HCR-SUB start 7", "HCR-SUB reloaded true 8"];
-		if (!succeeded(ran) || seen.join("\n") != want.join("\n")) {
-			console.log(both(ran));
-			failWith(tag, `${p.name}: a session over an out/hcr another ${p.name} wrote asked for a restart or did not reload the edit`);
-		}
+	const bundle = `${dir}/${image}.hcrabi`;
+	let previous = read(bundle);
+	for (const field of ["\"toolchainKey\": \"", "\"gcMode\": \""]) {
+		need(tag, previous.contains(field), `${bundle} holds no ${field}`);
+		previous = previous.replaceAll(field, `${field}previous-`);
+	}
+	put(bundle, previous);
+	const ran = msc(dir, ["run", "--hcr", "app.ms"]);
+	const seen: string[] = [];
+	for (const line of lines(both(ran))) {
+		if (line.startsWith("HCR-SUB ") || line.contains("restart required")) seen.push(line);
+	}
+	const want = ["HCR-SUB start 7", "HCR-SUB reloaded true 8"];
+	if (!succeeded(ran) || seen.join("\n") != want.join("\n")) {
+		console.log(both(ran));
+		failWith(tag, "a session over an out/hcr another toolchain and GC mode wrote asked for a restart or did not reload the edit");
 	}
 	console.log(`ok   ${tag}`);
 }
