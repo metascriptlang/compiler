@@ -534,8 +534,55 @@ export function sort<T>(this arr: T[], cmp: (a: T, b: T) => number): Borrow<T[]>
 }
 
 when (msRefArrayPayload) {
+	function mergeHeldRuns<T>(ref a: Vec<T>, b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
+		if (cmp(a[m], a[m + 1]) <= 0) return;
+		let j = lo;
+		let bb: int64 = 0;
+		while (j <= m) {
+			a.swapWith(j, b, bb);
+			bb = bb + 1;
+			j = j + 1;
+		}
+		let i: int64 = 0;
+		let k = lo;
+		try {
+			while (k < j && j <= hi) {
+				if (cmp(b[i], a[j]) <= 0) {
+					a.swapWith(k, b, i);
+					i = i + 1;
+				} else {
+					a.swap(k, j);
+					j = j + 1;
+				}
+				k = k + 1;
+			}
+		} finally {
+			while (k < j) {
+				a.swapWith(k, b, i);
+				k = k + 1;
+				i = i + 1;
+			}
+		}
+	}
+
+	function sortHeld<T>(this ref arr: Vec<T>, cmp: (a: T, b: T) => number): void {
+		const n = arr.length as int64;
+		if (n < 2) return;
+		const buf: T[] = [];
+		buf.growEmpty((n + 1) / 2);
+		let s = 1;
+		while (s < n) {
+			let m = n - 1 - s;
+			while (m >= 0) {
+				mergeHeldRuns(arr, buf, m - s + 1 > 0 ? m - s + 1 : 0, m, m + s, cmp);
+				m = m - s * 2;
+			}
+			s = s * 2;
+		}
+	}
+
 	export function sort<T>(this ref arr: Vec<T>, cmp: (a: T, b: T) => number): Borrow<Vec<T>> {
-		arr.sortBy(cmp);
+		arr.sortHeld(cmp);
 		return arr;
 	}
 
