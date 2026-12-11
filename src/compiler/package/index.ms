@@ -13,14 +13,14 @@ import "./install";
 import "./graph";
 
 // Runs one package command; false means it failed and the process exits 1.
-export async function runPackageCommand(cmd: string, inputFile: string, extraArgs: string[], projectRoot: string): Promise<boolean> {
+export async function runPackageCommand(cmd: string, inputFile: string, extraArgs: string[], dryRun: boolean, projectRoot: string): Promise<boolean> {
 	return match (cmd) {
 		"login" => {
 			return await cmdLogin(projectRoot);
 		},
 		"logout" => cmdLogout(),
 		"whoami" => cmdWhoami(extraArgs),
-		"publish" => cmdPublish(projectRoot, extraArgs),
+		"publish" => cmdPublish(projectRoot, dryRun),
 		"org" => cmdOrg(inputFile == "" ? extraArgs : [inputFile].concat(extraArgs)),
 		_ => {
 			console.log(`${error("error")}: ${cmd} is not a package command`);

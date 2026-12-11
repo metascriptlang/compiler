@@ -337,6 +337,12 @@ function packageCommandChecks(): void {
 		const r = execFileCapture("env", [`HOME=${home}`, `USERPROFILE=${home}`, "MSC_NO_UPDATE_CHECK=1", compiler, "--colors=off", ...args], dir);
 		return plain(r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`);
 	};
+	const dryRun = (args: string[]): string => {
+		const out = msc(args);
+		return out.includes("(dry run — not uploading)") ? "dry run" : out;
+	};
+	record("publish --dry-run lists the files and uploads nothing, the flag after or before the command",
+		"dry run|dry run", `${dryRun(["publish", "--dry-run"])}|${dryRun(["--dry-run", "publish"])}`);
 	record("install refuses a package it would drop, naming it",
 		"exit 1: error: unexpected argument 'foo': msc install takes no package; msc add <spec> adds one to the project, msc install -g <spec> installs one globally",
 		msc(["install", "foo"]));
