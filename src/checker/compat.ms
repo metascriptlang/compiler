@@ -2183,19 +2183,6 @@ function ancestorRelation(formal: Type, actual: Type): TypeRelation {
 	return rel == TypeRelation.Exact || rel == TypeRelation.Generic ? TypeRelation.Subtype : rel;
 }
 
-// Score a candidate function against actual arguments.
-// Returns sum of TypeRelation values, or -1 if any param doesn't match.
-export function scoreCandidate(paramTypes: Type[], argTypes: Type[]): int32 {
-	if (paramTypes.length != argTypes.length) return -1;
-	let score = 0;
-	for (let i = 0; i < paramTypes.length; i += 1) {
-		const rel = typeRelation(paramTypes[i], argTypes[i]);
-		if (rel == TypeRelation.None) return -1;
-		score = score + (rel as int32);
-	}
-	return score;
-}
-
 export interface TypeParamFold {
 	names: string[];
 	params: Type[];
@@ -2531,45 +2518,6 @@ export function complexDisambiguation(typeA: Type, typeB: Type): number {
 	return 0;
 }
 
-// Resolve which overload index best matches argTypes.
-// candidates: array of Function types (primary at [0], overloads at [1..n])
-// scopeDepths: parallel array of scope depths per candidate (0 if same scope)
-// Returns: index into candidates, -1 = no match, -2 = ambiguous
-export function resolveOverloadIdx(candidates: Type[], argTypes: Type[],
-	scopeDepths: number[]): number {
-	let bestIdx = -1;
-	let bestScore = emptyCandidateScore();
-	let bestType: Type | null = null;
-	let ambiguous = false;
-	for (let i = 0; i < candidates.length; i += 1) {
-		if (candidates[i].kind != TypeKind.Function) continue;
-		const score = scoreCandidatePriority(candidates[i].typeChildren, argTypes, getMinArity(candidates[i]));
-		if (isNoMatch(score)) continue;
-		// Set scope depth from parallel array
-		if (i < scopeDepths.length) {
-			score.calleeScope = scopeDepths[i];
-		}
-		if (bestIdx == -1) {
-			bestIdx = i;
-			bestScore = score;
-			bestType = candidates[i];
-			ambiguous = false;
-		} else {
-			const cmp = cmpCandidates(score, bestScore, candidates[i], bestType);
-			if (cmp > 0) {
-				bestIdx = i;
-				bestScore = score;
-				bestType = candidates[i];
-				ambiguous = false;
-			} else if (cmp == 0) {
-				ambiguous = true;
-			}
-		}
-	}
-	if (ambiguous) return -2;
-	return bestIdx;
-}
-
 // Find first mismatch position between a candidate's params and actual arg types.
 // Returns 0-based position, or -1 if all match.
 export function findFirstMismatch(paramTypes: readonly Unowned<Type>[], argTypes: Type[], minArity: number): number {
@@ -2740,20 +2688,6 @@ test "a mutable argument ranks below an exact match on a view formal, and a view
 	assert typeRelation(view, view) == TypeRelation.Exact;
 	assert typeRelation(view, cart) == TypeRelation.Subtype;
 	assert typeRelation(cart, view) == TypeRelation.None;
-}
-
-test "exact args" {
-	const score = scoreCandidate([numberType(), stringType()], [numberType(), stringType()]);
-	assert score == 14; // 7 + 7
-}
-
-test "arity mismatch" { assert scoreCandidate([numberType()], []) == -1; }
-
-test "type mismatch" { assert scoreCandidate([numberType()], [stringType()]) == -1; }
-
-test "mixed scoring" {
-	const score = scoreCandidate([numberType(), numberType()], [numberType(), createPrimitive(TypeKind.Int32)]);
-	assert score == 8; // 7 (exact) + 1 (convertible)
 }
 
 test "source union all match" {
@@ -3029,52 +2963,6 @@ test "scope depth: inner wins" {
 	const nullT = null;
 	// a is inner (higher scope) → a wins → result > 0
 	assert cmpCandidates(a, b, nullT, nullT) > 0;
-}
-
-test "single candidate matches" {
-	const fn1 = createFunction([numberType()], ["a"], stringType());
-	const candidates = [fn1];
-	const argTypes = [numberType()];
-	const depths: number[] = [0];
-	assert resolveOverloadIdx(candidates, argTypes, depths) == 0;
-}
-
-test "picks best of two" {
-	// fn1(number) vs fn2(string); call with number → fn1 wins (idx 0)
-	const fn1 = createFunction([numberType()], ["a"], stringType());
-	const fn2 = createFunction([stringType()], ["b"], stringType());
-	const candidates = [fn1, fn2];
-	const argTypes = [numberType()];
-	const depths: number[] = [0, 0];
-	assert resolveOverloadIdx(candidates, argTypes, depths) == 0;
-}
-
-test "picks second overload" {
-	// fn1(number) vs fn2(string); call with string → fn2 wins (idx 1)
-	const fn1 = createFunction([numberType()], ["a"], stringType());
-	const fn2 = createFunction([stringType()], ["b"], stringType());
-	const candidates = [fn1, fn2];
-	const argTypes = [stringType()];
-	const depths: number[] = [0, 0];
-	assert resolveOverloadIdx(candidates, argTypes, depths) == 1;
-}
-
-test "no match returns -1" {
-	const fn1 = createFunction([numberType()], ["a"], stringType());
-	const candidates = [fn1];
-	const argTypes = [stringType()];
-	const depths: number[] = [0];
-	assert resolveOverloadIdx(candidates, argTypes, depths) == -1;
-}
-
-test "ambiguous returns -2" {
-	// Two identical-signature candidates → ambiguous
-	const fn1 = createFunction([numberType()], ["a"], stringType());
-	const fn2 = createFunction([numberType()], ["b"], numberType());
-	const candidates = [fn1, fn2];
-	const argTypes = [numberType()];
-	const depths: number[] = [0, 0];
-	assert resolveOverloadIdx(candidates, argTypes, depths) == -2;
 }
 
 test "all match" { assert findFirstMismatch([numberType()], [numberType()], 1) == -1; }
