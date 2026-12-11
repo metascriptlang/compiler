@@ -606,6 +606,76 @@ test "an edit to an imported module builds that module and every module importin
 	assert mid == "mid.ms,main.ms", mid;
 }
 
+const AWAITS = `export class Link {
+	next: Link | null = null;
+}
+
+async function noWait(): Promise<void> {}
+
+function waits(a: Link): Promise<void>[] {
+	return [noWait()];
+}
+
+export async function settle(a: Link, b: Link): Promise<void> {
+	let done = false;
+	while (!done) {
+		for (const w of waits(a)) {
+			await w;
+		}
+		if (b.next === null) {
+			return;
+		}
+		done = true;
+	}
+}
+`;
+
+function emptyRecordMain(n: int32): string {
+	return `import { Link, settle } from "./awaits";
+
+class Plain {
+	n: int32 = 0;
+}
+
+function run(): int32 {
+	const e: {} = new Plain();
+	return ${n};
+}
+
+settle(new Link(), new Link());
+console.log(run());
+`;
+}
+
+function capturedRecordMain(n: int32): string {
+	return `import { Link, settle } from "./awaits";
+
+class Plain {
+	n: int32 = 0;
+}
+
+function run(): int32 {
+	const e: {} = new Plain();
+	const keep = (): boolean => e !== null;
+	keep();
+	return ${n};
+}
+
+settle(new Link(), new Link());
+console.log(run());
+`;
+}
+
+test "an entry edit releases an unnamed record as a fresh compile does after a library's analysis compared its classes with the record" {
+	const steps = rebuiltSteps([["main.ms", emptyRecordMain(1)], ["awaits.ms", AWAITS]], "main.ms", [[["main.ms", emptyRecordMain(2)]]]);
+	assert steps == "main.ms", steps;
+}
+
+test "an entry edit releases an unnamed record a closure captured as a fresh compile does after a library's analysis compared its classes with the record" {
+	const steps = rebuiltSteps([["main.ms", capturedRecordMain(1)], ["awaits.ms", AWAITS]], "main.ms", [[["main.ms", capturedRecordMain(2)]]]);
+	assert steps == "main.ms", steps;
+}
+
 const DISPATCH_LIB = `export class Base {
 	m(): int32 {
 		return 1;
