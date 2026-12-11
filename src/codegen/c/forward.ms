@@ -199,7 +199,7 @@ function inlineInstanceIn(modulePath: string): Symbol {
 test "an HCR image copies an @inline instance it minted when a core module claimed the instance's one definition" {
 	const facts = new CEmissionFacts();
 	facts.hcrModules.set("/std/crypto/pure/coreNative.ms", "std.crypto.pure.coreNative");
-	factClaimGeneric(facts, "at__uint8", "/std/core/typed/index.cms", true);
+	factClaimGeneric(facts, "at__uint8", "/std/core/typed/index.ms", true);
 	const g = createCGen(null as unknown as CheckerContext, "/std/crypto/pure/coreNative.ms", createAliveSet(), facts);
 	assert copiesInline(g, inlineInstanceIn("/std/crypto/pure/coreNative.ms"), "at__uint8");
 }
@@ -208,6 +208,6 @@ test "a core module calls an @inline instance a reloadable image claimed as an o
 	const facts = new CEmissionFacts();
 	facts.hcrModules.set("/app/bytes.ms", "bytes");
 	factClaimGeneric(facts, "at__uint8", "/app/bytes.ms", true);
-	const g = createCGen(null as unknown as CheckerContext, "/std/core/typed/index.cms", createAliveSet(), facts);
-	assert !copiesInline(g, inlineInstanceIn("/std/core/typed/index.cms"), "at__uint8");
+	const g = createCGen(null as unknown as CheckerContext, "/std/core/typed/index.ms", createAliveSet(), facts);
+	assert !copiesInline(g, inlineInstanceIn("/std/core/typed/index.ms"), "at__uint8");
 }
