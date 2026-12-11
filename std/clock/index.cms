@@ -1,0 +1,45 @@
+when (debug && !wasm && !emcc && !manual) {
+	@include("runtime/promise/dispatch.h");
+	extern function msClockHold(epochMs: number): int32 from "msClockHold";
+	extern function msClockAdvance(ms: number): int32 from "msClockAdvance";
+	extern function msClockRelease(): int32 from "msClockRelease";
+
+	function refusal(call: string, status: int32): string {
+		return match (status) {
+			1 => `${call}: the clock belongs to the program's home loop; an actor or a spawn task keeps the wall clock`,
+			2 => `${call}: the clock is already held`,
+			3 => `${call}: the clock is not held; call holdClock first`,
+			4 => `${call}: refused inside a callback that advanceClock is running`,
+			5 => `${call}: the time must be a finite number of milliseconds, and an advance must not be negative`,
+			6 => `${call}: refused: 4096 timers fired in one advance and another is due`,
+			_ => `${call}: unknown clock status ${status}`,
+		};
+	}
+
+	/** Holds the home loop's clock: its timers fire only through advanceClock, performance.now() stays where the
+	 * clock stands, and Date.now() reads epochMs plus the time advanced since. Actors and spawn tasks keep the wall. */
+	export function holdClock(epochMs: number): void {
+		const status = msClockHold(epochMs);
+		if (status != 0) throw new Error(refusal("holdClock", status));
+	}
+
+	/** Moves the held clock by ms, firing every timer due on the way at its own due time, in due then arm order. */
+	export function advanceClock(ms: number): void {
+		const status = msClockAdvance(ms);
+		if (status != 0) throw new Error(refusal("advanceClock", status));
+	}
+
+	/** Gives the clock back to the wall; performance.now() never reads earlier than the held clock stood. */
+	export function releaseClock(): void {
+		const status = msClockRelease();
+		if (status != 0) throw new Error(refusal("releaseClock", status));
+	}
+} else {
+	import { Node, error } from "std/meta";
+
+	const DEBUG_ONLY = "the held clock is a debug build's on the C backend: a release or danger build, and a wasm or manual-memory target, keep the live clock";
+
+	export macro holdClock(epochMs: Node): Node { error(`holdClock: ${DEBUG_ONLY}`, epochMs); }
+	export macro advanceClock(ms: Node): Node { error(`advanceClock: ${DEBUG_ONLY}`, ms); }
+	export macro releaseClock(): Node { error(`releaseClock: ${DEBUG_ONLY}`); }
+}
