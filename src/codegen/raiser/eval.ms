@@ -3213,12 +3213,14 @@ test "engine: x += literal and x -= literal step with an immediate as i++ does, 
 	const wide = compiledFunc("function f(n: int64): int64 { let s: int64 = 0; for (let i: int64 = 0; i < n; i += 1) { s = i; } return s; } console.log(`${f(3)}`);", "f");
 	assert countNamed(wide, "AddI64") == 0 && countNamed(wide, "NarrowS") == 0, disasmFunc(wide);
 	const down = compiledFunc("function f(a: int32[]): int64 { let s: int64 = 0; for (let i = a.length - 1; i >= 0; i -= 1) { s = a[i]; } return s; } console.log(`${f([1, 2])}`);", "f");
-	assert countNamed(down, "SubI64") == 0 && countNamed(down, "SubI64Imm") >= 2 && countNamed(down, "NarrowS") >= 2, disasmFunc(down);
+	assert countNamed(down, "SubI64") == 0 && countNamed(down, "SubI64Imm") >= 2 && countNamed(down, "NarrowS") == 1, disasmFunc(down);
 	const kept = [
 		"function f(n: int32): int64 { let s: int64 = 0; for (let i: int32 = 0; i < n; i += 1) { if (i == 1) i = 2147483647; s += 1; } return s; } console.log(`${f(5)}`);",
 		"function f(n: int64): int64 { let s: int64 = 0; for (let i: int32 = 0; i < n; i += 1) { s += 1; } return s; } console.log(`${f(5)}`);",
 		"function f(n: int32): int64 { let s: int64 = 0; for (let i: int32 = 0; i <= n; i += 1) { s += 1; } return s; } console.log(`${f(5)}`);",
 	];
+	const downKept = compiledFunc("function f(a: int32[]): int64 { let s: int64 = 0; for (let i = a.length - 1; i >= 0; i -= 1) { s = a[i]; if (s > 100) i = -2147483648; } return s; } console.log(`${f([1, 2])}`);", "f");
+	assert countNamed(downKept, "NarrowS") >= 1, disasmFunc(downKept);
 	for (const program of kept) {
 		const f = compiledFunc(program, "f");
 		assert countNamed(f, "NarrowS") >= 1 && countNamed(f, "AddI64") == 0 && countNamed(f, "AddI64Imm") + countNamed(f, "ForLtI64Imm") + countNamed(f, "ForLtI64") >= 1, disasmFunc(f);

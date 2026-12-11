@@ -64,7 +64,7 @@ import { injectRaiserRangeChecks } from "./native/rangeCheckInject";
 import { lowerStringOps, fuseSliceCompares } from "./native/stringOpLower";
 import { lowerStringIndexReads } from "./lowering/stringIndexLower";
 import { lowerBigIntOps } from "./native/bigIntOpLower";
-import { enterCompilerFuncs, leaveCompilerFuncs, callBuiltinKind } from "./util";
+import { enterCompilerFuncs, leaveCompilerFuncs, callBuiltinKind, markCounterProofs } from "./util";
 import { lowerAsync } from "./lowering/asyncDesugar";
 import { lowerAsyncBridge } from "./lowering/asyncBridge";
 import { lowerAwaitSpill } from "./lowering/awaitSpill";
@@ -110,6 +110,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = lowerTypeCoercion(result, ctx);
 	result = lowerRestParams(result, ctx);
 	result = lowerDestructuring(result, ctx);
+	result = markCounterProofs(result, true);
 	result = lowerForLoop(result, ctx);
 	const inlineStart = performance.now();
 	result = lowerCallInline(result, inlining);
