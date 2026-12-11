@@ -168,6 +168,11 @@ export interface RaiserTimer {
 	task: number;
 }
 
+export interface RaiserHostAnswer {
+	future: int64;
+	failed: boolean;
+}
+
 export interface RaiserTimers {
 	items: RaiserTimer[];
 }
@@ -236,6 +241,7 @@ export interface RaiserSched {
 	futures: RaiserFutures;
 	timers: RaiserTimers;
 	hostHeld: int64[];   // the futures a host routine handed out and settles on a later turn, held as a timer holds its own
+	hostAnswered: RaiserHostAnswer[];   // the host promises the host settled between its calls, in that order, landed by its next turn
 	nextStrandId: number;
 	modules: RaiserModuleEval;
 	thenRuns: RaiserThen[];
@@ -458,7 +464,7 @@ export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM 
 	const timerItems: RaiserTimer[] = [];
 	const timers: RaiserTimers = { items: timerItems };
 	const thenRuns: RaiserThen[] = [];
-	const sched: RaiserSched = { strands, futures, timers, hostHeld: [] as int64[], nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
+	const sched: RaiserSched = { strands, futures, timers, hostHeld: [] as int64[], hostAnswered: [] as RaiserHostAnswer[], nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	const safePoints: number[] = [];
 	const vm: RaiserVM = { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, sinkOnly: false, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), nowHost: null, nowHostBy: 0, restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
 	return vm;
@@ -1040,7 +1046,7 @@ function suspendRun(vm: RaiserVM): void {
 	vm.callStack = { items: frames, depth: 0 };
 	const strandItems: RaiserStrand[] = [];
 	const timerItems: RaiserTimer[] = [];
-	vm.sched = { strands: { items: strandItems }, futures: vm.sched.futures, timers: { items: timerItems }, hostHeld: [] as int64[], nextStrandId: 1, modules: createModuleEval(vm.mod), thenRuns: [] as RaiserThen[], readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
+	vm.sched = { strands: { items: strandItems }, futures: vm.sched.futures, timers: { items: timerItems }, hostHeld: [] as int64[], hostAnswered: [] as RaiserHostAnswer[], nextStrandId: 1, modules: createModuleEval(vm.mod), thenRuns: [] as RaiserThen[], readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	vm.safePoints = [];
 	vm.currentException = raiserNil();
 }
@@ -1091,6 +1097,7 @@ function resetStrands(vm: RaiserVM, entryFuncIdx: number): void {
 		vm.sched.freeStrands.length = 0;
 		vm.sched.timers.items.length = 0;
 		vm.sched.hostHeld.length = 0;
+		vm.sched.hostAnswered.length = 0;
 	}
 	const ev = vm.sched.modules;
 	ev.pending.length = 0;
@@ -1768,6 +1775,7 @@ function vmHostTurn(vm: RaiserVM, fireDueTimers: boolean): number {
 	}
 	vm.error = "";
 	vm.halted = false;
+	landHostAnswers(vm);
 	runReadyStrands(vm);
 	const now = vmNowMs(vm);
 	while (fireDueTimers && vm.error == "" && vm.sched.timers.items.length > 0 && vm.sched.timers.items[0].dueMs <= now) {
@@ -1816,6 +1824,8 @@ export function vmDropPendingWork(vm: RaiserVM): void {
 	vm.sched.timers.items.length = 0;
 	for (const future of vm.sched.hostHeld) futureRelease(vm, future);
 	vm.sched.hostHeld.length = 0;
+	for (const answer of vm.sched.hostAnswered) futureRelease(vm, answer.future);
+	vm.sched.hostAnswered.length = 0;
 	vm.sched.readyOrder.length = 0;
 	const items = vm.sched.strands.items;
 	for (let i = 1; i < items.length; i += 1) {
@@ -1831,6 +1841,7 @@ export function vmDropPendingWork(vm: RaiserVM): void {
 export const HOST_PROMISE_POLL_MS = 16;
 
 export function vmNextTimerDelayMs(vm: RaiserVM): number {
+	if (vm.sched.hostAnswered.length > 0) return 0;
 	const held = vm.sched.hostHeld.length > 0;
 	if (vm.sched.timers.items.length == 0) return held ? HOST_PROMISE_POLL_MS : -1;
 	const wait = vm.sched.timers.items[0].dueMs - vmNowMs(vm);
@@ -1855,13 +1866,17 @@ function vmWaitForTimer(vm: RaiserVM): void {
 // where the host settles it, as a C program's wait pumps its loop (msWaitFor). False when nothing on that loop can
 // settle one and no timer is armed, which ends the run as an unsettled await, as on C.
 function vmWaitForTurn(vm: RaiserVM): boolean {
+	if (landHostAnswers(vm)) return true;
 	if (vm.sched.hostHeld.length == 0) {
 		vmWaitForTimer(vm);
 		return true;
 	}
 	const timers = vm.sched.timers.items;
 	const untilTimer = timers.length > 0 ? Math.max(0, Math.ceil(timers[0].dueMs - vmNowMs(vm))) : HOST_LOOP_POLL_MS;
-	if (msRunOnce(Math.min(untilTimer, HOST_LOOP_POLL_MS) as int32)) return true;
+	if (msRunOnce(Math.min(untilTimer, HOST_LOOP_POLL_MS) as int32)) {
+		landHostAnswers(vm);
+		return true;
+	}
 	return timers.length > 0 || !msNothingCanSettle();
 }
 
@@ -1942,8 +1957,7 @@ export function resolveHostPromise(p: HostPromise, value: RaiserHostValue): void
 	const owned = copyToVm(f.valueArrayHeap, f.valueObjectHeap, value);
 	rcIncref(f.valueArrayHeap, f.valueObjectHeap, owned);
 	f.value = owned;
-	f.finished = true;
-	settleHostPromise(p);
+	settleHostPromise(p, false);
 }
 
 // The guest's await throws an Error carrying `message`.
@@ -1958,9 +1972,7 @@ export function rejectHostPromise(p: HostPromise, message: string): void {
 	rcIncref(f.valueArrayHeap, f.valueObjectHeap, thrown);
 	f.error = thrown;
 	f.errorMsg = message;
-	f.failed = true;
-	f.finished = true;
-	settleHostPromise(p);
+	settleHostPromise(p, true);
 }
 
 // False when the host dropped the guest's pending work (a remount, a new program) before the promise settled.
@@ -1974,15 +1986,36 @@ function takeHostPromise(p: HostPromise): boolean {
 	return true;
 }
 
-// The strands that await it belong to the scheduler it was handed out on, which a run nested in a host call
-// has set aside until that call returns.
-function settleHostPromise(p: HostPromise): void {
+// An answer the host gives between its calls lands on its next turn, as a reply off the loop is settled by a task
+// of that loop, so a call in between, a read, runs none of the strands it wakes; one a host routine gives while the
+// guest calls it lands in that call. The strands that await it belong to the scheduler it was handed out on, which
+// a run nested in a host call has set aside until that call returns.
+function settleHostPromise(p: HostPromise, failed: boolean): void {
 	const vm = p.vm;
+	if (vm.hostTurns && _hostCaller != vm && vm.inPlaceHost < 0) {
+		p.sched.hostAnswered.push({ future: p.future, failed });
+		return;
+	}
 	const current = vm.sched;
 	vm.sched = p.sched;
-	futureSettled(vm, p.future);
-	futureRelease(vm, p.future);
+	landHostAnswer(vm, p.future, failed);
 	vm.sched = current;
+}
+
+function landHostAnswer(vm: RaiserVM, future: int64, failed: boolean): void {
+	const f = futureAt(vm, future);
+	f.failed = failed;
+	f.finished = true;
+	futureSettled(vm, future);
+	futureRelease(vm, future);
+}
+
+function landHostAnswers(vm: RaiserVM): boolean {
+	const answers = vm.sched.hostAnswered;
+	if (answers.length == 0) return false;
+	vm.sched.hostAnswered = [] as RaiserHostAnswer[];
+	for (const answer of answers) landHostAnswer(vm, answer.future, answer.failed);
+	return true;
 }
 
 // A future that failed and was never read is an unhandled rejection, the same
@@ -2459,7 +2492,7 @@ function vmProgramLedger(vm: RaiserVM): void {
 // the host's next turn once its routine finished, and a run nested in a host function keeps waiting, because
 // its scheduler is dropped when it returns.
 function awaitsTurns(vm: RaiserVM): boolean {
-	return vm.sched.timers.items.length > 0 || vm.sched.hostHeld.length > 0;
+	return vm.sched.timers.items.length > 0 || vm.sched.hostHeld.length > 0 || vm.sched.hostAnswered.length > 0;
 }
 
 function waitsOnTimers(vm: RaiserVM): boolean {
