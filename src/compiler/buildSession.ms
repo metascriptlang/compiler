@@ -215,6 +215,13 @@ export function startSessionBuild(session: BuildSession): void {
 	session.layoutDigests = new HashMap<Type, string>();
 }
 
+export function startSessionlessBuild(): void {
+	swapHeldSymbols(null);
+	swapHeldTypes(null);
+	resetBuildState();
+	_buildStateOwner = null;
+}
+
 function typeShape(session: BuildSession, t: Type | null): string {
 	if (t == null) return "_";
 	const memo = session.typeShapes.get(t);
