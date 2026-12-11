@@ -79,8 +79,12 @@ export function copiesInline(g: CGen, sym: Readonly<Symbol>, cName: string): boo
 	if (sym.symbolType == null || sym.symbolType.callConv != CallingConvention.CcInline) return false;
 	if (hasFlag(sym, SymbolFlag.ImportC)) return false;
 	const held = g.emissionFacts.preludeUnlowered && sym.modulePath != g.modulePath ? inlineDeclOf(g.emissionFacts, sym) != null || g.emissionFacts.inlineHeld.has(sym) : true;
-	const image = g.emissionFacts.hcrModules.has(definingModule(g.emissionFacts, cName, sym));
-	if (g.readsOn) noteEmitRead(g, "", "inlineCopy", emitSymKey(g, sym), `${held ? "1" : "0"}${image ? "1" : "0"}`);
+	const owner = definingModule(g.emissionFacts, cName, sym);
+	const image = g.emissionFacts.hcrModules.has(owner);
+	if (g.readsOn) {
+		noteEmitRead(g, "", "inlineCopy", emitSymKey(g, sym), `${held ? "1" : "0"}${image ? "1" : "0"}`);
+		if (g.emissionFacts.hcrModules.size > 0) noteEmitRead(g, "", "owner", cName, owner == g.modulePath ? "self" : owner);
+	}
 	if (!held) return false;
 	return !image;
 }
