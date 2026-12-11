@@ -723,14 +723,19 @@ stops the program naming the module (NIM-REF RT-57): a host that also calls `MsM
 one that calls `MsDestroyGlobals` twice with `… destroyed its globals a second time …` (Linux rtx,
 candidate of this change; the installed `e5ca4b285634` printed `42` for both). A static library has no loader,
 so its host calls one function; `--main-prefix=<p>` (the reference's `--nimMainPrefix`) names it
-`<p>MsMain` (and `<p>MsDestroyGlobals`), so it cannot be the executable's own `MsMain`. A C host
-calls it once. A MetaScript executable linking `lib.a` built `--main-prefix=lib` is not supported:
-the archive's modules are global symbols, so the library's init reaches the std modules the
-executable already initialised and stops with `Error: SstdZcoreZsystemZindexOms initialised a
-second time …` (Linux rtx), where the guard used to hide it and print `exe,second ran,lib ran,42`;
-with no call the library's state reads `exe,0`. A Zig static library is one object whose
-non-exported symbols are local (`zig build-lib` 0.16.0: `liblib_zcu.o`, `b _lib.held`,
-`T _libGet`), so two artifacts never share state. A library node passes no prefix: the
+`<p>MsMain`, `<p>MsDestroyGlobals`, `<p>msDrainAtExit` and `<p>msReportOrphanFailures`, so they
+cannot be the executable's own. A static library keeps its internals to itself (NIM-REF RT-60):
+every symbol its objects define with hidden visibility is renamed `MsL<p>_<name>` in the archive,
+so a MetaScript executable that links it keeps its own modules, std and runtime apart from the
+library's, as two Zig artifacts do (a Zig static library is one object whose non-exported symbols
+are local). A program that prints its `platform.length`, calls `libMsMain()` and prints the
+library's `libGet()` and `libPlat()` printed `exe 5|second ran|lib ran|42|5` on Linux rtx,
+`exe 6|…|6` on m1m and `exe 7|…|7` on d87 (Windows), where the merged archive stopped with
+`Error: SstdZcoreZsystemZindexOms initialised a second time`; with no call the library's state
+reads `exe,0`. A static library builds native objects and refuses `--lto`: an LLVM 23 bitcode
+archive failed both system linkers (`ld.bfd: … error adding symbols` on rtx, Apple `ld`: `could
+not parse bitcode … Producer: 'LLVM23.1.4'` on m1m), and a native `--release` archive links
+through `cc` there. A library node passes no prefix: the
 graph has no field for an `msc` option, and Zig's `Compile` has none either, so a prefixed archive is built by
 hand with `msc build --app=staticlib --main-prefix=<p>`. A library's `cmdCount`, `cmdLine`,
 `gEnv` and `msProgramResult` are weak definitions, because the prefixed entry pulls the library's
