@@ -1,4 +1,4 @@
-A file read at compile time changes what the module computes, though no source module changes; in a lowered unit written for one content and loaded for another (MSC_LOWER_UNITS_MODE write, then load) the module is not reused stale; replayed by the lowered check only.
+A file read at compile time changes what the module computes, though no source module changes; in a lowered unit written for one content and loaded for another (MSC_LOWER_UNITS_MODE write, then load) the units are a named miss and the module is lowered again; replayed by the lowered check only.
 #!FILE data.txt
 abc
 #!FILE main.ms
@@ -12,7 +12,7 @@ console.log(`${length}`);
 #!STEP lowered-mode: write
 #!FILE data.txt
 abcdef
-#!STEP lowered-mode: load; lowered-refused: written for other compile-time inputs
+#!STEP lowered-mode: load; lowered-missed: compile-time inputs
 #!FILE data.txt
 abcdef
 #!STEP lowered-mode: write

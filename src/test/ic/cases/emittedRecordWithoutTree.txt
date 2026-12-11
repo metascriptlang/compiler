@@ -1,0 +1,24 @@
+In the unit mode, a module whose analysed unit is reused takes its object from its stored C record, decided with no read of
+its tree: its own tree is answered by the unit it came from and the raise verdicts the pass after analysis wrote into it,
+across a verified and an unverified step.
+#!FILE a.ms
+export function base(n: int32): int32 {
+	return n + 1;
+}
+#!FILE main.ms
+import { base } from "./a";
+console.log(base(4));
+#!STEP env: MSC_UNIT_BUILD=1; expect: 5; analysed-reused:; emitted-objects:; emitted-tree-free:
+#!FILE a.ms
+export function base(n: int32): int32 {
+	const k = 1;
+	return n + k;
+}
+#!STEP expect: 5; analysed-reused: main.ms; emitted-objects: main.ms; emitted-tree-free: main.ms
+#!FILE a.ms
+export function base(n: int32): int32 {
+	const k = 1;
+	const j = 0;
+	return n + k + j;
+}
+#!STEP expect: 5; analysed-reused: main.ms; analysed-unverified; emitted-objects: main.ms; emitted-tree-free: main.ms

@@ -1,0 +1,26 @@
+A body edit that returns a fresh string instead of an element of its parameter, and back, changes whether the
+importer's result still reads the array it passed, though no signature changes.
+#!FILE a.ms
+export function pick(xs: string[]): string {
+	return xs[0];
+}
+#!FILE main.ms
+import { pick } from "./a";
+function run(): string {
+	let v = ["a" + "b", "c"];
+	const s = pick(v);
+	v = [];
+	return s;
+}
+console.log(run());
+#!STEP expect: ab
+#!FILE a.ms
+export function pick(xs: string[]): string {
+	return xs[0] + "!";
+}
+#!STEP expect: ab!
+#!FILE a.ms
+export function pick(xs: string[]): string {
+	return xs[0];
+}
+#!STEP expect: ab

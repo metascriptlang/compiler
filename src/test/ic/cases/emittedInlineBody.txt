@@ -1,0 +1,22 @@
+An @inline function body edit changes the C of every module that copies the body, though the importers'
+trees do not change; the module that copies nothing keeps its stored C.
+#!FILE lib.ms
+@inline
+export function bump(n: int32): int32 {
+	return n + 1;
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 5;
+}
+#!FILE main.ms
+import { bump } from "./lib";
+import { other } from "./other";
+console.log(bump(1) + other());
+#!STEP expect: 7; emitted-reused:
+#!FILE lib.ms
+@inline
+export function bump(n: int32): int32 {
+	return n + 2;
+}
+#!STEP expect: 8; emitted-reused: other.ms

@@ -1,0 +1,19 @@
+The unit build (each module analysed as its own unit) gets a module's object from the store by the content hash and length
+its stored C record keeps, with no emission and no read of its C text, whether the edit was in its importer or in its import.
+#!FILE other.ms
+export function other(): int32 {
+	return 5;
+}
+#!FILE main.ms
+import { other } from "./other";
+console.log(other() + 2);
+#!STEP expect: 7; env: MSC_UNIT_BUILD=1; emitted-reused:; emitted-objects:
+#!FILE main.ms
+import { other } from "./other";
+console.log(other() + 3);
+#!STEP expect: 8; emitted-reused: other.ms; emitted-objects: other.ms
+#!FILE other.ms
+export function other(): int32 {
+	return 6;
+}
+#!STEP expect: 9; emitted-reused: main.ms; emitted-objects: main.ms

@@ -1,0 +1,26 @@
+A class's TypeInfo and its hooks are demanded only by a module read from its stored unit: the stored rows of `lib` name the
+allocation of `Shape`, whose declaring module is read from its stored unit too, so the demand, its owner and its hooks are
+settled from rows and resolved to the Type and routines this build holds.
+#!FILE shape.ms
+export class Shape {
+	n: int32 = 3;
+	tag: string = "s";
+}
+#!FILE lib.ms
+import { Shape } from "./shape";
+const held: Shape[] = [new Shape()];
+export function make(): int32 {
+	return held[0].n + held[0].tag.length;
+}
+#!FILE main.ms
+import { make } from "./lib";
+console.log(make());
+#!STEP expect: 4; analysed-reused:
+#!FILE main.ms
+import { make } from "./lib";
+console.log(make() + 1);
+#!STEP expect: 5; analysed-reused: lib.ms shape.ms; alive-from-rows: lib.ms shape.ms
+#!FILE main.ms
+import { make } from "./lib";
+console.log(make() + 2);
+#!STEP expect: 6; analysed-reused: lib.ms shape.ms; analysed-unverified; alive-from-rows: lib.ms shape.ms

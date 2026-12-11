@@ -23,6 +23,7 @@ import { ensureDir, atomicWriteFile, atomicCopyFile, renameReplace, stopBuild } 
 import { stepStoreRoot, storedOutput, storeScratch, storePublish, collectStepStore } from "./build/store";
 import { getCompilerName, compilerInvocation, objectCompileKey, objectCompileArgsKey, objectCompileArgs, objectSearchDirs, buildPch, installedBundleClang, prefixMapsByToken } from "./cc";
 import { hashContent, hashBytesContent, collectFilesSorted } from "../utils/contentHash";
+import { buildModuleNameRoots, rootedModuleKey } from "../codegen/c/names";
 import { headerQueries, type HeaderQueries } from "./headerQueries";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
 import { VERSION } from "./usage";
@@ -246,6 +247,7 @@ let _projectInputHashes: string[] = [];
 let _queryRecordDeps: string[] = [];
 let _queryRecordDepSet: HashSet<string> = new HashSet<string>();
 let _compileTimeEnvReads: HashSet<string> = new HashSet<string>();
+let _compileTimeDefineReads: HashSet<string> = new HashSet<string>();
 let _compileTimeAbsentReads: HashSet<string> = new HashSet<string>();
 let _compileTimePresentReads: HashSet<string> = new HashSet<string>();
 let _absentLinkInputs: HashSet<string> = new HashSet<string>();
@@ -266,6 +268,7 @@ export function initCache(mode: number, forceRebuild: boolean, trimRoots: string
 	_queryRecordDeps = [];
 	_queryRecordDepSet = new HashSet<string>();
 	_compileTimeEnvReads = new HashSet<string>();
+	_compileTimeDefineReads = new HashSet<string>();
 	_compileTimeAbsentReads = new HashSet<string>();
 	_compileTimePresentReads = new HashSet<string>();
 	_absentLinkInputs = new HashSet<string>();
@@ -498,6 +501,11 @@ export function registerCompileTimeEnv(name: string): void {
 	recordCompileTimeEnv(name);
 }
 
+/** A define read at compile time is an input by its value: the units' config leaves out `projectDir`, so a read of it makes the units of another project path stale. */
+export function registerCompileTimeDefine(name: string, value: string): void {
+	_compileTimeDefineReads.add(`$define:${name}=${hashContent(value)}`);
+}
+
 /** A process run at compile time has inputs no record can name, so the build that ran it records nothing and the next build runs it again. */
 export function registerCompileTimeProcess(): void {
 	_compileTimeProcessRan = true;
@@ -508,8 +516,9 @@ export function registerCompileTimeProcess(): void {
 function compileTimeInputsText(): string {
 	const lines: string[] = [];
 	for (const name of _compileTimeEnvReads) lines.push(envEntry(name));
-	for (const path of _compileTimePresentReads) lines.push(`$file:${path}=${hashFile(path)}`);
-	for (const path of _compileTimeAbsentReads) if (readOnlyAbsent(path)) lines.push(`$absent:${path}`);
+	for (const entry of _compileTimeDefineReads) lines.push(entry);
+	for (const path of _compileTimePresentReads) lines.push(`$file:${rootedModuleKey(buildModuleNameRoots(), path)}=${hashFile(path)}`);
+	for (const path of _compileTimeAbsentReads) if (readOnlyAbsent(path)) lines.push(`$absent:${rootedModuleKey(buildModuleNameRoots(), path)}`);
 	lines.sort();
 	if (_compileTimeProcessRan) lines.push("$process");
 	return lines.join("\n") + "\n";
@@ -752,7 +761,12 @@ export function nativeStoreSource(srcPath: string): string {
 }
 
 export function moduleStoreSource(cCode: string): string {
-	return `${hashContent(cCode)}:${cCode.byteLength}`;
+	return moduleStoreSourceOf(hashContent(cCode), `${cCode.byteLength}`);
+}
+
+// The same source from the text's content hash and byte length alone, as a stored record keeps them.
+export function moduleStoreSourceOf(textHash: string, textBytes: string): string {
+	return `${textHash}:${textBytes}`;
 }
 
 function absoluteSlashed(path: string): string {
@@ -2162,7 +2176,11 @@ export function stableCFile(modPath: string): string {
 // precompute it at gather time instead of holding every module's C text
 // alive until the post-join fingerprint write.
 export function moduleCompileFp(cCode: string, compileCmd: string): string {
-	return `${hashContent(cCode)}:${compileCmd}:${objectStamp()}`;
+	return moduleCompileFpOf(hashContent(cCode), compileCmd);
+}
+
+export function moduleCompileFpOf(textHash: string, compileCmd: string): string {
+	return `${textHash}:${compileCmd}:${objectStamp()}`;
 }
 
 export function moduleDepFile(modPath: string, baseFp: string): string {

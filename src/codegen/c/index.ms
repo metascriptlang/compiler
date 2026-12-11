@@ -22,10 +22,10 @@ import { factInlineDecls } from "./forward";
 import { mangleModuleName, mangledFunctionName, buildModuleNameRoots } from "./names";
 import { emitStringPoolDecls } from "./literals";
 import { emitTestHeader, emitTestTable, emitModuleRecords } from "./test";
-import { emitIncludeDirectives, emitIncludes } from "./context";
+import { emitIncludeDirectives, emitIncludes, emitReadRows, noteEmitRead } from "./context";
 import { placedInstances } from "../../checker/instantiate";
 import { headerIncludeTable } from "../../module/cimport/emit";
-import { emitOwnedTypeInfos, refArrayCellName, arcCellName, typeInfoCName, defineDeferredElements, isHcrImageModule, objectTypeInfoKey, hookOps } from "./types";
+import { emitOwnedTypeInfos, refArrayCellName, arcCellName, typeInfoCName, defineDeferredElements, isHcrImageModule, objectTypeInfoKey, hookOps, hookHomes, opRanks, emitEverywhere } from "./types";
 import { collectModuleTypeInfoDemands } from "../../checker/reachability";
 import { DynamicModulePlan } from "../../module/graph";
 
@@ -43,6 +43,7 @@ export class CModuleOutput {
 	hasDeinit: boolean = false;
 	immortalizes: boolean = false;
 	errors: CheckerError[] = [];
+	reads: string[] = [];
 }
 
 function prepareEmissionTypes(node: Node, ctx: CheckerContext): void {
@@ -85,6 +86,13 @@ export function prepareCModuleEmission(program: Node, ctx: CheckerContext, modul
 	registerTypeInfoDemands(aliveSet, facts);
 }
 
+// What preparing a module does to its own tree, for a tree decoded after its module's facts were replayed from its stored claim rows.
+export function prepareTreeForEmission(program: Node, ctx: CheckerContext): void {
+	if (program == null || program.kind != NodeKind.Program) return;
+	prepareEmissionTypes(program, ctx);
+	markErrorBlindFinallies(program);
+}
+
 export function replayCModuleEmission(aliveSet: AliveSet, facts: CEmissionFacts, writes: string[], ctx: CheckerContext): void {
 	replayFactWrites(facts, writes);
 	bindRegistryFacts(facts, ctx.dispatchRegistry);
@@ -95,6 +103,9 @@ function bindRegistryFacts(facts: CEmissionFacts, dispatchRegistry: DispatchRegi
 	if (facts.dispatchOverrides == null) facts.dispatchOverrides = dispatchOverrideTable(dispatchRegistry);
 	if (facts.moduleNameRoots == null) facts.moduleNameRoots = buildModuleNameRoots();
 	if (facts.hookOps == null) facts.hookOps = hookOps();
+	facts.emitEverywhere = emitEverywhere();
+	if (facts.hookHomes == null) facts.hookHomes = emitEverywhere() ? hookHomes() : new HashMap<string, string>();
+	if (facts.opRanks == null) facts.opRanks = emitEverywhere() ? opRanks() : new HashMap<string, int32>();
 	if (facts.placedInstances == null) facts.placedInstances = placedInstances();
 	if (facts.headerIncludes == null) facts.headerIncludes = headerIncludeTable();
 }
@@ -134,6 +145,11 @@ export function generatePreparedCModuleOutput(program: Readonly<Node>, ctx: Read
 	const g = createCGen(ctx, modulePath, aliveSet, facts);
 	g.isTestBuild = isTestBuild;
 	g.isHcr = isHcr;
+	if (g.readsOn) {
+		const roots = facts.moduleNameRoots!;
+		noteEmitRead(g, "", "names", "roots", `${roots.compiler}|${roots.packages}|${roots.project}`);
+		noteEmitRead(g, "", "config", "", `${facts.emitEverywhere}|${facts.trimPaths}|${facts.preludeUnlowered}|${isTestBuild}|${isHcr}|${aliveSet.computed}`);
+	}
 
 	// Standard C headers (Standard reference implementation pattern)
 	addLine(sec(g, CSection.Headers), "#include <stdint.h>");
@@ -219,6 +235,7 @@ export function generatePreparedCModuleOutput(program: Readonly<Node>, ctx: Read
 
 	output.code = assembleOutput(g);
 	output.errors = g.errors;
+	output.reads = emitReadRows(g);
 	return output;
 }
 

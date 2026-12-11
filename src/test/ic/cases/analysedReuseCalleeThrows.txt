@@ -1,0 +1,25 @@
+A callee that starts to throw changes what its importer's analysis read of it, so the importer is called red
+with a raises read as the reason, and so is the module above it that calls the importer.
+#!FILE a.ms
+export function f(x: int32): int32 {
+	return x + 1;
+}
+#!FILE b.ms
+import { f } from "./a";
+export function g(x: int32): int32 {
+	return f(x) * 2;
+}
+#!FILE main.ms
+import { g } from "./b";
+try {
+	console.log(`${g(1)}`);
+} catch (e) {
+	console.log("caught");
+}
+#!STEP expect: 4; analysed-reused:
+#!FILE a.ms
+export function f(x: int32): int32 {
+	if (x > 0) throw new Error("boom");
+	return x + 1;
+}
+#!STEP expect: caught; analysed-reused: ; analysed-red: b.ms read raises moved

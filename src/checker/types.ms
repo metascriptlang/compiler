@@ -354,12 +354,46 @@ function sharedWrapper(slot: Wrapper, inner: Type | null, flags: BitSet<TypeFlag
 	return t;
 }
 
-function isPlainWrapper(t: Readonly<Type>): boolean {
+export function isPlainWrapper(t: Readonly<Type>): boolean {
 	if (t.sym != null) return false;
 	return match (t.kind) {
 		TypeKind.Array | TypeKind.Span | TypeKind.Ref | TypeKind.Ptr | TypeKind.Cursor | TypeKind.Borrow | TypeKind.Var | TypeKind.Sink => true,
 		_ => false,
 	};
+}
+
+// The interner slot that holds `t` as the wrapper of its inner type, -1 when `t` is a wrapper of its own.
+export function sharedWrapperSlot(t: Readonly<Type>): int32 {
+	const inner = t.typeReturn;
+	if (inner == null) return -1;
+	for (let slot = 0; slot < WRAPPER_KINDS.length; slot += 1) {
+		if (WRAPPER_KINDS[slot] != t.kind) continue;
+		for (const hold of heldHolds()) if (hold.wrappers[slot].get(inner) == t) return slot as int32;
+	}
+	return -1;
+}
+
+// The wrapper the interner holds in `slot` for `inner`, null when it holds none.
+export function internedWrapper(slot: int32, inner: Type): Type | null {
+	if (slot < 0 || slot >= WRAPPER_KINDS.length) throw new Error(`internal: wrapper slot ${slot} does not exist`);
+	for (const hold of heldHolds()) {
+		const known = hold.wrappers[slot].get(inner);
+		if (known != null) return known;
+	}
+	return null;
+}
+
+// The wrappers a stored checker unit held as the ones the checker makes for their inner types are made those again, as a cold check left them.
+export function internSharedWrappers(slots: int32[], list: Type[]): void {
+	if (slots.length != list.length) throw new Error(`internal: ${slots.length} shared wrapper slots are interned with ${list.length} types`);
+	for (let k = 0; k < list.length; k += 1) {
+		const t = list[k];
+		const inner = t.typeReturn;
+		if (inner == null || slots[k] < 0 || slots[k] >= WRAPPER_KINDS.length || WRAPPER_KINDS[slots[k]] != t.kind) throw new Error(`internal: the std unit interns a shared wrapper of kind ${t.kind.toString()} in slot ${slots[k]}`);
+		const held = internedWrapper(slots[k], inner);
+		if (held == null) _hold.wrappers[slots[k]].set(inner, t);
+		else if (held != t) throw new Error(`internal: the std unit interns a second ${t.kind.toString()} of ${inner.kind.toString()} ${inner.typeName}`);
+	}
 }
 
 export function isSharedWrapper(t: Readonly<Type>): boolean {
@@ -3495,6 +3529,12 @@ function initSysTypes(): void {
 const _sealedSysTypes: Type[] = [];
 initSysTypes();
 
+const _wellKnownReadonlyViews: Type[] = [];
+for (const t of [..._sysTypes, ..._sealedSysTypes, ..._resultParams, _iteratorResultParam]) {
+	const view = createReadonlyView(t);
+	if (view != t) _wellKnownReadonlyViews.push(view);
+}
+
 const STRING_TYPE_VIEW: Readonly<Type> = getSysType(TypeKind.String);
 const INT32_TYPE_VIEW: Readonly<Type> = getSysType(TypeKind.Int32);
 
@@ -3518,7 +3558,12 @@ export function isSharedType(t: Type): boolean {
 }
 
 export function wellKnownTypes(): Type[] {
-	return [..._sysTypes, ..._sealedSysTypes, ..._resultParams, _iteratorResultParam];
+	return [..._sysTypes, ..._sealedSysTypes, ..._resultParams, _iteratorResultParam, ..._wellKnownReadonlyViews];
+}
+
+test "the readonly view of a well-known type is well-known, so no unit claims it" {
+	const view = createReadonlyView(unknownType());
+	assert view != unknownType() && wellKnownTypes().includes(view);
 }
 
 // ===== Well-Known Type Accessors =====

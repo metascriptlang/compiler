@@ -10,6 +10,8 @@ import { djb2, fingerprint, hashToHex } from "std/hash";
 import { hasFlag, makeSymbol, SymbolFlag } from "../../checker/symbol";
 import { headerIncludes } from "../../module/cimport/emit";
 import { ModuleNameRoots, rootModulePath, rootedModuleKey } from "./names";
+import { env } from "std/process";
+import { emitOracleOn } from "../../compiler/transam/lowerReads";
 
 
 // ===== CSection — C file output sections (standard reference parity) =====
@@ -630,40 +632,61 @@ export class CEmissionFacts {
 	dispatchOverrides: HashMap<Symbol, Symbol[]> | null = null;
 	moduleNameRoots: ModuleNameRoots | null = null;
 	hookOps: HashMap<string, Symbol> | null = null;
+	hookHomes: HashMap<string, string> | null = null;
+	emitEverywhere: boolean = false;
+	opRanks: HashMap<string, int32> | null = null;
 	placedInstances: HashMap<Symbol, Symbol> | null = null;
 	inlineDecls: HashMap<Symbol, Node> = new HashMap<Symbol, Node>();
+	inlineHeld: HashSet<Symbol> = new HashSet<Symbol>();
 	exportedCNames: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 	exportedCNameClashes: HashSet<string> = new HashSet<string>();
+	inlineDigests: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 	preludeUnlowered: boolean = false;
 	headerIncludes: HashMap<string, string[]> | null = null;
 	trimPaths: boolean = false;
 }
 
 function noteFactWrite(facts: CEmissionFacts, write: string): void {
-	const mixed = `${facts.trace}\n${write}`;
-	facts.trace = `${hashToHex(djb2(mixed))}${hashToHex(fingerprint(mixed))}`;
 	if (facts.writes != null) facts.writes.push(write);
 }
 
-export function factClaimGeneric(facts: CEmissionFacts, name: string, owner: string, home: boolean): void {
-	facts.genericOwners.set(name, owner);
+// A module's claim on a shared name is recorded whether or not it wins, so the claim rows of its unit do not depend
+// on which modules prepared first; the owner is the best claimant in `claimBeats` order, whatever the arrival order.
+export function factClaimGeneric(facts: CEmissionFacts, name: string, claimant: string, home: boolean, hook: boolean = false): void {
+	noteFactWrite(facts, `q\t${name}\t${claimant}\t${home ? "h" : "n"}\t${hook ? "k" : "f"}`);
+	if (!genericClaimWins(facts, name, claimant, home, hook)) return;
+	facts.genericOwners.set(name, claimant);
 	if (home) facts.genericOwnedByHome.add(name);
 	else facts.genericOwnedByHome.delete(name);
-	noteFactWrite(facts, `g\t${name}\t${owner}\t${home ? "h" : "n"}`);
 }
 
-export function genericClaimWins(facts: Readonly<CEmissionFacts>, name: string, claimant: string, home: boolean): boolean {
-	const prev = facts.genericOwners.readonlyGet(name);
-	if (prev == null) return true;
-	if (!home) return false;
-	if (!facts.genericOwnedByHome.has(name)) return true;
+// A strict total order on the claimants of one name: a home before a user, an HCR core module before an image, a hook's
+// home, the earlier of two ranked modules, then the smaller rooted key. A claimant set has one best element whatever order it arrives in.
+function claimBeats(facts: Readonly<CEmissionFacts>, name: string, hook: boolean, claimant: string, home: boolean, prev: string, prevHome: boolean): boolean {
+	if (home != prevHome) return home;
 	const core = facts.hcrCoreUnits.has(claimant);
 	if (core != facts.hcrCoreUnits.has(prev)) return core;
+	const homes = facts.hookHomes;
+	if (hook && homes != null && homes.has(name)) {
+		const hookHome = homes.readonlyGet(name)!;
+		if (claimant == hookHome) return true;
+		if (prev == hookHome) return false;
+	}
+	const ranks = facts.opRanks;
+	if (hook && ranks != null && (ranks.has(claimant) || ranks.has(prev))) {
+		if (ranks.has(claimant) != ranks.has(prev)) return ranks.has(claimant);
+		return ranks.readonlyGet(claimant)! < ranks.readonlyGet(prev)!;
+	}
 	const roots = facts.moduleNameRoots;
 	if (roots == null) throw new Error(`internal: generic instance '${name}' is claimed before the build's module roots are set`);
 	return rootedModuleKey(roots, claimant) < rootedModuleKey(roots, prev);
 }
 
+export function genericClaimWins(facts: Readonly<CEmissionFacts>, name: string, claimant: string, home: boolean, hook: boolean = false): boolean {
+	const prev = facts.genericOwners.readonlyGet(name);
+	if (prev == null) return true;
+	return claimBeats(facts, name, hook, claimant, home, prev, facts.genericOwnedByHome.has(name));
+}
 
 export function factCoreUnit(facts: CEmissionFacts, modulePath: string): void {
 	facts.hcrCoreUnits.add(modulePath);
@@ -673,9 +696,19 @@ export function factCoreUnit(facts: CEmissionFacts, modulePath: string): void {
 export function replayFactWrites(facts: CEmissionFacts, writes: string[]): void {
 	for (const write of writes) {
 		const fields = write.split("\t");
-		if (fields[0] == "g") factClaimGeneric(facts, fields[1], fields[2], fields[3] == "h");
+		if (fields[0] == "q") factClaimGeneric(facts, fields[1], fields[2], fields[3] == "h", fields[4] == "k");
 		else if (fields[0] == "c") factCoreUnit(facts, fields[1]);
 	}
+}
+
+// What the build's emission keys on: the owners of the shared names and the core units, which no module's own facts hold.
+export function sealEmissionTrace(facts: CEmissionFacts): void {
+	const rows: string[] = [];
+	for (const [name, owner] of facts.genericOwners) rows.push(`g\t${name}\t${owner}\t${facts.genericOwnedByHome.has(name) ? "h" : "n"}`);
+	for (const path of facts.hcrCoreUnits) rows.push(`c\t${path}`);
+	rows.sort();
+	const joined = rows.join("\n");
+	facts.trace = `${hashToHex(djb2(joined))}${hashToHex(fingerprint(joined))}`;
 }
 
 function aliveSymKey(sym: Readonly<Symbol>): string {
@@ -741,6 +774,8 @@ export class CGen {
 	deferredStructs: DeferredStructDef[];
 	inlineCopies: Cursor<Readonly<Symbol>>[];
 	deferredElements: DeferredElement[];
+	readsOn: boolean;          // MSC_LOWER_READS or MSC_LOWER_EMITTED: record what this module's text reads of other modules
+	emitReads: HashSet<string>;
 }
 
 export interface TestEntry {
@@ -789,8 +824,35 @@ export function createCGen(ctx: Readonly<CheckerContext>, modulePath: string, al
 		deferredStructs: [],
 		inlineCopies: [],
 		deferredElements: [],
+		readsOn: emitReadsOn(),
+		emitReads: new HashSet<string>(),
 	};
 }
+
+const EMIT_STORE_ON: boolean = env.get("MSC_LOWER_EMITTED") == "1";
+
+export function emitStoreOn(): boolean {
+	return EMIT_STORE_ON;
+}
+
+// Emission records its reads for the oracle and for the emitted records a store writes.
+export function emitReadsOn(): boolean {
+	return EMIT_STORE_ON || emitOracleOn();
+}
+
+// One fact of another module (`producer`) or of the whole program (`producer` "") that this module's C text depends on; callers test `g.readsOn` before building the digest.
+export function noteEmitRead(g: CGen, producer: string, kind: string, key: string, digest: string): void {
+	if (!g.readsOn || producer == g.modulePath) return;
+	g.emitReads.add(`${kind}\t${key}\t${digest}`);
+}
+
+export function emitReadRows(g: CGen): string[] {
+	const rows: string[] = [];
+	for (const row of g.emitReads) rows.push(row);
+	rows.sort();
+	return rows;
+}
+
 
 export function addCGenError(g: CGen, message: string, line: int32, column: int32): void {
 	g.errors.push({ message, line, column, endLine: 0, endColumn: 0, fatal: false, severity: Severity.Error, tags: 0 });
@@ -895,6 +957,7 @@ function emitOneInclude(g: CGen, header: string): void {
 // an include guard would declare everything twice.
 export function emitIncludes(g: CGen, facts: Readonly<CEmissionFacts>): void {
 	for (const header of g.includes) {
+		if (g.readsOn) noteEmitRead(g, "", "headerIncludes", header, headerIncludes(facts.headerIncludes!, header).join(","));
 		let covered = false;
 		for (const other of g.includes) {
 			if (other != header && headerIncludes(facts.headerIncludes!, other).includes(header) && !headerIncludes(facts.headerIncludes!, header).includes(other)) covered = true;
@@ -915,9 +978,7 @@ function claimedOwner(claims: { path: string, home: boolean }[], core: string[])
 	const facts = new CEmissionFacts();
 	facts.moduleNameRoots = { compiler: "/opt/msc", packages: "/cache/extracted", project: "/work/app", uniqueNames: new HashMap<string, string>() };
 	for (const path of core) factCoreUnit(facts, path);
-	for (const claim of claims) {
-		if (genericClaimWins(facts, "box_int32", claim.path, claim.home)) factClaimGeneric(facts, "box_int32", claim.path, claim.home);
-	}
+	for (const claim of claims) factClaimGeneric(facts, "box_int32", claim.path, claim.home);
 	return facts.genericOwners.get("box_int32") ?? "";
 }
 
@@ -933,6 +994,13 @@ test "a home claim takes an instance from a module that only uses it, and a user
 	const home = { path: "/work/app/z.ms", home: true };
 	assert claimedOwner([user, home], []) == "/work/app/z.ms";
 	assert claimedOwner([home, user], []) == "/work/app/z.ms";
+}
+
+test "two modules that only use an instance leave it to the smaller one whichever prepares first" {
+	const a = { path: "/work/app/a.ms", home: false };
+	const b = { path: "/work/app/b.ms", home: false };
+	assert claimedOwner([a, b], []) == "/work/app/a.ms";
+	assert claimedOwner([b, a], []) == "/work/app/a.ms";
 }
 
 test "an HCR core module owns an instance an image also mints, even when the image sorts first" {

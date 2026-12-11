@@ -2110,6 +2110,13 @@ export function replayMints(rows: string[], ctxOf: (modulePath: string) => Check
 	return "";
 }
 
+export function mapMintRowPaths(row: string, map: (modulePath: string) => string): string {
+	const cols = row.split("\t");
+	cols[1] = map(cols[1]);
+	if (cols[0] == "d") cols[3] = map(cols[3]);
+	return cols.join("\t");
+}
+
 export function stampItem(ctx: CheckerContext, sym: Symbol): void {
 	const minter = mintingCtx(ctx);
 	minter.nextItem += 1;

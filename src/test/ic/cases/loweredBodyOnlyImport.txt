@@ -1,0 +1,38 @@
+A body edit of an import that nothing inlines leaves the importer's unit valid, since the key of a unit covers the
+interface of what the module imports and the facts of an import that its lowering read, not the import's bodies: the
+importer and the module that imports it are loaded, and only the edited module is lowered again.
+#!FILE a.ms
+export function sum(n: int32): int32 {
+	let s = 0;
+	for (let i = 0; i < n; i += 1) {
+		s += i;
+	}
+	return s;
+}
+#!FILE b.ms
+import { sum } from "./a";
+export function total(n: int32): int32 {
+	let t = 0;
+	for (let i = 0; i < 2; i += 1) {
+		t += sum(n);
+	}
+	return t;
+}
+#!FILE c.ms
+export function other(): int32 {
+	return 7;
+}
+#!FILE main.ms
+import { total } from "./b";
+import { other } from "./c";
+console.log(total(4) + other());
+#!STEP expect: 19; lowered-loaded:
+#!FILE a.ms
+export function sum(n: int32): int32 {
+	let s = 0;
+	for (let i = 0; i < n; i += 1) {
+		s += i + 1;
+	}
+	return s;
+}
+#!STEP expect: 27; lowered-loaded: b.ms c.ms main.ms

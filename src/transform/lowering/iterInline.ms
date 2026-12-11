@@ -90,6 +90,44 @@ class ModuleOffers {
 	generators: HashMap<string, Node> = new HashMap<string, Node>();
 	consumers: HashMap<string, Node> = new HashMap<string, Node>();
 	forwarders: HashMap<string, Node> = new HashMap<string, Node>();
+	waiting: PublishedOffers | null = null;
+}
+
+function offerKeys(offers: ModuleOffers, kind: int32): string[] {
+	if (offers.waiting != null) return offers.waiting!.keys[kind];
+	const keys: string[] = [];
+	for (const key of [offers.generators, offers.consumers, offers.forwarders][kind].keys()) keys.push(key);
+	return keys;
+}
+
+// A loaded unit's offered bodies stay in its rows until a lookup wants one; their keys and digests answer every read before that.
+function offerTable(offers: ModuleOffers, modulePath: string, kind: OfferKind): HashMap<string, Node> {
+	const waiting = offers.waiting;
+	if (waiting != null) {
+		offers.waiting = null;
+		waiting.decode!();
+		const tables = [offers.generators, offers.consumers, offers.forwarders];
+		for (let k = 0; k < 3; k += 1) {
+			if (waiting.bodies[k].length != waiting.keys[k].length) throw new Error(`internal: the lowered unit of ${modulePath} decodes ${waiting.bodies[k].length} offered bodies of kind ${k} for ${waiting.keys[k].length} keys`);
+			for (let i = 0; i < waiting.keys[k].length; i += 1) {
+				const key = waiting.keys[k][i];
+				const sym = waiting.bodies[k][i].resolvedSym;
+				if (sym == null || key.substring(0, key.indexOf(".")) != sym.name) throw new Error(`internal: offered body '${key}' of ${modulePath} names no routine of that key`);
+				tables[k].set(key, waiting.bodies[k][i]);
+			}
+		}
+	}
+	return kind == OfferKind.Generator ? offers.generators : kind == OfferKind.Consumer ? offers.consumers : offers.forwarders;
+}
+
+function offeredDigest(offers: ModuleOffers, modulePath: string, kind: OfferKind, key: string): string {
+	const waiting = offers.waiting;
+	if (waiting != null) {
+		const at = waiting.keys[kind as int32].indexOf(key);
+		return at >= 0 ? waiting.digests[kind as int32][at] : "none";
+	}
+	const body = offerTable(offers, modulePath, kind).get(key);
+	return body != null ? lowerNodeDigest(body) : "none";
 }
 
 const _offers = new HashMap<string, ModuleOffers>();
@@ -104,9 +142,7 @@ export function offerIterBodies(program: Node, ctx: TransformContext): void {
 	collectInlinable(program, generators, consumers, forwarders);
 	const previous = _offers.get(modulePath);
 	if (previous != null) {
-		for (const kept of [previous.generators, previous.consumers, previous.forwarders]) {
-			for (const key of kept.keys()) dropHome(key, modulePath);
-		}
+		for (let kind = 0; kind < 3; kind += 1) for (const key of offerKeys(previous, kind as int32)) dropHome(key, modulePath);
 	}
 	const offers = new ModuleOffers();
 	offerBodies(generators, offers.generators, modulePath);
@@ -118,12 +154,15 @@ export function offerIterBodies(program: Node, ctx: TransformContext): void {
 export class PublishedOffers {
 	keys: string[][] = [[], [], []];
 	bodies: Node[][] = [[], [], []];
+	digests: string[][] = [[], [], []];
+	decode: (() => void) | null = null;
 }
 
 export function publishedOffers(modulePath: string): PublishedOffers {
 	const out = new PublishedOffers();
 	const held = _offers.get(modulePath);
 	if (held == null) return out;
+	offerTable(held, modulePath, OfferKind.Generator);
 	const tables = [held.generators, held.consumers, held.forwarders];
 	for (let kind = 0; kind < 3; kind += 1) {
 		const keys: string[] = [];
@@ -140,20 +179,24 @@ export function publishedOffers(modulePath: string): PublishedOffers {
 export function replayOffers(modulePath: string, offered: PublishedOffers): void {
 	const previous = _offers.get(modulePath);
 	if (previous != null) {
-		for (const kept of [previous.generators, previous.consumers, previous.forwarders]) {
-			for (const key of kept.keys()) dropHome(key, modulePath);
-		}
+		for (let kind = 0; kind < 3; kind += 1) for (const key of offerKeys(previous, kind as int32)) dropHome(key, modulePath);
 	}
 	const offers = new ModuleOffers();
 	const tables = [offers.generators, offers.consumers, offers.forwarders];
+	if (offered.decode != null) offers.waiting = offered;
 	for (let kind = 0; kind < 3; kind += 1) {
 		for (let i = 0; i < offered.keys[kind].length; i += 1) {
 			const key = offered.keys[kind][i];
-			const body = offered.bodies[kind][i];
-			const sym = body.resolvedSym;
-			if (sym == null || !key.startsWith(`${sym.name}.`)) throw new Error(`internal: offered body '${key}' of ${modulePath} names no routine of that key`);
-			tables[kind].set(key, body);
-			_offerNames.add(sym.name);
+			if (offered.decode != null) {
+				if (key.indexOf(".") <= 0) throw new Error(`internal: offered body '${key}' of ${modulePath} names no routine of that key`);
+				_offerNames.add(key.substring(0, key.indexOf(".")));
+			} else {
+				const body = offered.bodies[kind][i];
+				const sym = body.resolvedSym;
+				if (sym == null || !key.startsWith(`${sym.name}.`)) throw new Error(`internal: offered body '${key}' of ${modulePath} names no routine of that key`);
+				tables[kind].set(key, body);
+				_offerNames.add(sym.name);
+			}
 			const homes = _offerHomes.get(key);
 			if (homes == null) _offerHomes.set(key, [modulePath]);
 			else if (!homes.includes(modulePath)) homes.push(modulePath);
@@ -202,7 +245,7 @@ function seesModule(ctx: TransformContext, modulePath: string): boolean {
 
 function offersGenerators(ctx: TransformContext): boolean {
 	for (const modulePath of _offers.keys()) {
-		if (_offers.get(modulePath)!.generators.size > 0 && seesModule(ctx, modulePath)) {
+		if (offerKeys(_offers.get(modulePath)!, OfferKind.Generator as int32).length > 0 && seesModule(ctx, modulePath)) {
 			if (lowerReadsOn()) recordLowerRead(modulePath, "iterOffersAny", "generators", "true");
 			return true;
 		}
@@ -212,6 +255,25 @@ function offersGenerators(ctx: TransformContext): boolean {
 }
 
 enum OfferKind { Generator, Consumer, Forwarder }
+
+// What a recorded read of the offers returns now, for a module whose import closure is `closure`: the digest the read recorded, so a unit whose reads all still return theirs lowers as it did.
+export function offerReadNow(kind: string, key: string, modulePath: string, closure: Readonly<HashSet<string>>): string {
+	const sees = (m: string): boolean => m == modulePath || closure.has(m);
+	if (kind == "iterOffersAny") {
+		for (const m of _offers.keys()) if (offerKeys(_offers.get(m)!, OfferKind.Generator as int32).length > 0 && sees(m)) return "true";
+		return "false";
+	}
+	const colon = key.indexOf(":");
+	const offerKind = parseInt(key.substring(0, colon)) as OfferKind;
+	const symKey = key.substring(colon + 1);
+	if (!_offerNames.has(symKey.substring(0, symKey.indexOf(".")))) return "none";
+	const homes = _offerHomes.get(symKey);
+	if (homes == null) return "none";
+	let home = "";
+	for (const m of homes) if (sees(m) && (home == "" || m < home)) home = m;
+	if (home == "") return "none";
+	return `${home}#${offeredDigest(_offers.get(home)!, home, offerKind, symKey)}`;
+}
 
 function offeredBody(sym: Symbol, kind: OfferKind, st: InlineState): Node | null {
 	recordBodyRead(sym.modulePath);
@@ -235,9 +297,7 @@ function offeredBody(sym: Symbol, kind: OfferKind, st: InlineState): Node | null
 	}
 	recordBodyRead(home);
 	if (st.ctx.reloadableModules.indexOf(home) >= 0) return null;
-	const offers = _offers.get(home)!;
-	const table = kind == OfferKind.Generator ? offers.generators : kind == OfferKind.Consumer ? offers.consumers : offers.forwarders;
-	const body = table.get(key!);
+	const body = offerTable(_offers.get(home)!, home, kind).get(key!);
 	if (lowerReadsOn()) recordLowerRead(home, "iterOffer", `${kind as number}:${key!}`, `${home}#${body != null ? lowerNodeDigest(body) : "none"}`);
 	return body;
 }

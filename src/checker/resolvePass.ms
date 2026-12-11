@@ -3603,6 +3603,7 @@ export function resolveClass(ctx: CheckerContext, node: Node): void {
 			// Update the method symbol's type with resolved params/return
 			if (methodSym != null && methodSym.symbolType != null) {
 				assignType(methodSym.symbolType, fnType);
+				member.nodeType = methodSym.symbolType;
 				if (sym.instantiatedFrom == null) checkMethodOverloadDecl(ctx, d.className, d.classBody, mi, member, methodSym, fnType);
 			}
 			if (methodSym != null && isLifecycleHookName(md.methodName) && !md.methodIsStatic && sym.instantiatedFrom == null) {
@@ -3848,6 +3849,7 @@ export function resolveActor(ctx: CheckerContext, node: Node): void {
 			member.nodeType = fnType;
 			if (methodSym != null && methodSym.symbolType != null) {
 				assignType(methodSym.symbolType, fnType);
+				member.nodeType = methodSym.symbolType;
 			}
 			if (methodSym != null && isLifecycleHookName(md.methodName) && !md.methodIsStatic && sym.instantiatedFrom == null) {
 				bindLifecycleHook(ctx, sym, md.methodName, methodSym, md.nameLocation);

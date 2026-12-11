@@ -1,6 +1,6 @@
-An edit of a module others import lowers its importers again, since the key of a unit covers the sources of
-everything the module imports; a module that does not import it is loaded, and reverting the edit loads the
-units of the first build again.
+A body edit of a module others import lowers only that module: the key of a unit covers the interface of what
+the module imports and the facts of an import its lowering read. Reverting the edit loads the units of the
+first build again.
 #!FILE a.ms
 export function base(): int32 {
 	return 4;
@@ -23,7 +23,7 @@ console.log(twice() + other());
 export function base(): int32 {
 	return 5;
 }
-#!STEP expect: 17; lowered-loaded: c.ms
+#!STEP expect: 17; lowered-loaded: b.ms c.ms main.ms
 #!FILE a.ms
 export function base(): int32 {
 	return 4;

@@ -13,6 +13,7 @@ import { readFile, writeFile, readDir, exists, ensureDir, remove, removeAll, cop
 import { parseJson } from "std/serialize/json/parser";
 import { at, length, getDynamicField } from "std/serialize/json/accessors";
 import { asString, asInt32 } from "std/serialize/json/types";
+import { checkedRowPayload, publishRows } from "../../utils/stampDirs";
 
 function slashes(p: string): string {
 	return p.replaceAll("\\", "/");
@@ -94,7 +95,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-refused"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free", "analysed-decoded"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -155,6 +156,25 @@ function parseCase(path: string): IcCase {
 }
 
 // `env: NAME=VALUE` sets a variable for this step's builds and the steps after it; the kept watch session sets it from its replay file.
+// Rewrites the value of the first read the stored analysed unit of a module holds and seals the file again, so that only the read is wrong; "" when done, else why not.
+function breakStoredRead(units: string, name: string): string {
+	for (const f of readDir(units)) {
+		if (!f.endsWith(".a")) continue;
+		const sealed = read(`${units}/${f}`);
+		const text = checkedRowPayload(sealed);
+		if (text == null) continue;
+		const lines = text.split("\n");
+		if (lines.length < 3 || !lines[1].startsWith("K\t") || !lines[1].endsWith(`/${name}`)) continue;
+		for (let i = 0; i < lines.length; i += 1) {
+			if (!lines[i].startsWith("R\t")) continue;
+			lines[i] = `${lines[i]}~`;
+			return publishRows(`${units}/${f}`, lines.join("\n")) ? "" : `cannot write ${units}/${f}`;
+		}
+		return `the unit of ${name} stores no read`;
+	}
+	return `no analysed unit of ${name}`;
+}
+
 function applyStepEnv(step: IcStep): void {
 	const text = step.attrs.get("env");
 	if (text == null) return;
@@ -1015,7 +1035,42 @@ function cFilesUnder(dir: string, prefix: string, out: string[]): void {
 	out.sort();
 }
 
-// Every step builds in a new process against one units directory that the steps share, and must emit what a build with no units emits.
+// After the step's warm build, the same units build the program to objects with a new cache directory and the object store the steps share, so a module whose record holds can only get its object from the store; its stored record must give it without reading its C text, and the program must print what the step expects.
+function objectBuildReasons(work: string, dir: string, k: int32, step: IcStep, where: string, danger: boolean, defines: string[]): string[] {
+	const reasons: string[] = [];
+	env.set("MSC_CACHE_DIR", `${dir}/objectCache${k}`);
+	env.set("MSC_GLOBAL_CACHE_DIR", `${dir}/objectStore`);
+	env.set("MSC_NO_GLOBAL_CACHE", "");
+	env.set("MSC_NO_STD_UNIT", "1");
+	const args = ["build", "main.ms", "--time", "--output=objects"];
+	if (danger) args.push("--danger");
+	const built = execFileResult(MSC, [...args, ...defines], work);
+	env.set("MSC_NO_GLOBAL_CACHE", "1");
+	env.delete("MSC_GLOBAL_CACHE_DIR");
+	env.delete("MSC_NO_STD_UNIT");
+	if (!succeeded(built)) {
+		reasons.push(`${where}: the object build with units failed:\n${both(built)}`);
+		return reasons;
+	}
+	const expected = step.attrs.get("emitted-objects");
+	if (expected != null) {
+		const byRecord: string[] = [];
+		for (const line of both(built).split("\n")) {
+			if (line.startsWith(`emitted unit: object by record ${work}/`)) byRecord.push(line.slice(`emitted unit: object by record ${work}/`.length, line.length));
+		}
+		byRecord.sort();
+		if (byRecord.join(" ") != expected) reasons.push(`${where}: modules whose object came from their stored record without its C text [${byRecord.join(" ")}], declared [${expected}]; ${lineWith(both(built), "emitted reuse:")}`);
+	}
+	if (step.attrs.has("expect")) {
+		const want = step.attrs.get("expect")!.replaceAll("\\n", "\n").trim();
+		const ran = execFileResult(`${work}/objects`, [], work);
+		if (!succeeded(ran) || ran.output.trim() != want) reasons.push(`${where}: the object build printed, expected '${want}':\n${both(ran)}`);
+	}
+	if (exists(`${work}/objects`)) remove(`${work}/objects`);
+	return reasons;
+}
+
+// Every step builds in a new process against one units directory that the steps share, and must emit what a units-mode build with no unit present emits.
 function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: LoweredTotals): string[] {
 	const reasons: string[] = [];
 	const dir = `${TMP}/${LOWERED_CHECK}${danger ? "-danger" : ""}/${name.replace(".txt", "")}`;
@@ -1028,6 +1083,12 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 	const everWritten = new HashSet<string>();
 	for (const s of steps) for (const f of s.writes.keys()) everWritten.add(f);
 	const state = new HashMap<string, string>();
+	let watchesAnalysis = false;
+	let predictsReuse = false;
+	for (const s of steps) if (s.attrs.has("analysed-green")) watchesAnalysis = true;
+	for (const s of steps) if (s.attrs.has("analysed-reused") || s.attrs.has("analysed-restart")) predictsReuse = true;
+	let buildsObjects = false;
+	for (const s of steps) if (s.attrs.has("emitted-objects")) buildsObjects = true;
 	env.set("MSC_NO_GLOBAL_CACHE", "1");
 	for (let k = 0; k < steps.length; k += 1) {
 		const step = steps[k];
@@ -1039,17 +1100,45 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.set("MSC_LOWER_UNITS", `${dir}/units`);
 		env.set("MSC_LOWER_UNITS_MODE", step.attrs.has("lowered-mode") ? step.attrs.get("lowered-mode")! : "rw");
 		env.set("MSC_LOWER_UNITS_LIST", "1");
+		env.set("MSC_LOWER_EMITTED", "1");
+		env.set("MSC_LOWER_EMITTED_REUSE", "1");
 		env.set("MSC_CACHE_DIR", `${dir}/warmCache${k}`);
+		if (watchesAnalysis || predictsReuse) {
+			env.set("MSC_LOWER_A", "1");
+			env.set("MSC_LOWER_A_CEILING", "1");
+		}
+		if (predictsReuse) {
+			env.set("MSC_LOWER_A_PROBE", "1");
+			env.set("MSC_LOWER_A_REUSE", "1");
+			if (!step.attrs.has("analysed-restart") && !step.attrs.has("analysed-unverified")) env.set("MSC_LOWER_A_PROBE_VERIFY", "1");
+		}
+		const broken = step.attrs.get("break-read");
+		if (broken != null) {
+			const why = breakStoredRead(`${dir}/units`, broken);
+			if (why != "") reasons.push(`${where}: break-read ${broken}: ${why}`);
+		}
 		const warm = execFileResult(MSC, [...build, "--time", ...defineArgs(steps, k)], work);
-		env.delete("MSC_LOWER_UNITS");
-		env.delete("MSC_LOWER_UNITS_MODE");
-		env.delete("MSC_LOWER_UNITS_LIST");
 		const warmFiles: string[] = [];
 		cFilesUnder(emitted, "", warmFiles);
 		for (const f of warmFiles) put(`${dir}/warm${k}/${f}`, read(`${emitted}/${f}`));
+		if (buildsObjects) for (const r of objectBuildReasons(work, dir, k, step, where, danger, defineArgs(steps, k))) reasons.push(r);
+		env.delete("MSC_LOWER_UNITS");
+		env.delete("MSC_LOWER_UNITS_MODE");
+		env.delete("MSC_LOWER_UNITS_LIST");
+		env.delete("MSC_LOWER_EMITTED");
+		env.delete("MSC_LOWER_EMITTED_REUSE");
+		env.delete("MSC_LOWER_A");
+		env.delete("MSC_LOWER_A_CEILING");
+		env.delete("MSC_LOWER_A_PROBE");
+		env.delete("MSC_LOWER_A_REUSE");
+		env.delete("MSC_LOWER_A_PROBE_VERIFY");
 		removeAll(`${work}/out`);
 		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
+		env.set("MSC_LOWER_UNITS", `${dir}/coldUnits${k}`);
+		env.set("MSC_LOWER_UNITS_MODE", "rw");
 		const cold = execFileResult(MSC, [...build, ...defineArgs(steps, k)], work);
+		env.delete("MSC_LOWER_UNITS");
+		env.delete("MSC_LOWER_UNITS_MODE");
 		totals.steps += 1;
 		const loaded = loweredCount(both(warm), "loaded");
 		totals.loaded += loaded;
@@ -1061,14 +1150,119 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 				if (line.startsWith(`lowered unit: loaded ${work}/`)) own.push(line.slice(`lowered unit: loaded ${work}/`.length, line.length));
 			}
 			own.sort();
-			if (own.join(" ") != expectedLoaded) reasons.push(`${where}: loaded [${own.join(" ")}] of the project's modules, declared [${expectedLoaded}]; ${lineWith(both(warm), "lowered: loaded=")}`);
+			if (own.join(" ") != expectedLoaded) reasons.push(`${where}: loaded [${own.join(" ")}] of the project's modules, declared [${expectedLoaded}]; ${lineWith(both(warm), "lowered: loaded=")}\n${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`lowered unit: transformed ${work}/`)).join("\n")}`);
 		}
-		const refused = step.attrs.get("lowered-refused");
-		if (refused != null) {
-			if (!succeeded(cold)) reasons.push(`${where}: the cold build failed:\n${both(cold)}`);
-			else if (succeeded(warm)) reasons.push(`${where}: the build with units passed, declared refused with '${refused}'`);
-			else if (!both(warm).includes(refused)) reasons.push(`${where}: the build with units failed without '${refused}':\n${both(warm)}`);
-			continue;
+		const missed = step.attrs.get("lowered-missed");
+		if (missed != null && !lineWith(both(warm), "lowered: loaded=").includes(missed)) reasons.push(`${where}: the build with units names no miss '${missed}': ${lineWith(both(warm), "lowered: loaded=")}`);
+		const expectedReused = step.attrs.get("emitted-reused");
+		if (expectedReused != null) {
+			const reused: string[] = [];
+			for (const line of both(warm).split("\n")) {
+				if (line.startsWith(`emitted unit: reused ${work}/`)) reused.push(line.slice(`emitted unit: reused ${work}/`.length, line.length));
+			}
+			reused.sort();
+			if (reused.join(" ") != expectedReused) reasons.push(`${where}: modules that took their stored C [${reused.join(" ")}], declared [${expectedReused}]; ${lineWith(both(warm), "emitted reuse:")}`);
+		}
+		const expectedTreeFree = step.attrs.get("emitted-tree-free");
+		if (expectedTreeFree != null) {
+			const treeFree: string[] = [];
+			for (const line of both(warm).split("\n")) {
+				if (line.startsWith(`emitted unit: decided without its tree ${work}/`)) treeFree.push(line.slice(`emitted unit: decided without its tree ${work}/`.length, line.length));
+			}
+			treeFree.sort();
+			if (treeFree.join(" ") != expectedTreeFree) reasons.push(`${where}: modules whose stored C was taken with no read of their tree [${treeFree.join(" ")}], declared [${expectedTreeFree}]; ${lineWith(both(warm), "emitted reuse reads:")}`);
+		}
+		const expectedDecoded = step.attrs.get("analysed-decoded");
+		if (expectedDecoded != null) {
+			const decoded: string[] = [];
+			for (const line of both(warm).split("\n")) {
+				if (!line.startsWith(`analysed reuse: tree decoded ${work}/`)) continue;
+				const rest = line.slice(`analysed reuse: tree decoded ${work}/`.length, line.length);
+				decoded.push(rest.substring(0, rest.indexOf(" ")));
+			}
+			decoded.sort();
+			if (lineWith(both(warm), "analysed trees of reused modules decoded:") == "") reasons.push(`${where}: the build reads no reused module's analysed unit with its tree deferred`);
+			else if (decoded.join(" ") != expectedDecoded) reasons.push(`${where}: reused modules whose analysed tree was decoded [${decoded.join(" ")}], declared [${expectedDecoded}]; ${lineWith(both(warm), "analysed trees of reused modules decoded:")}`);
+		}
+		const expectedSettled = step.attrs.get("analysed-settled");
+		if (expectedSettled != null) {
+			const settled: string[] = [];
+			for (const line of both(warm).split("\n")) {
+				if (line.startsWith(`analysed reuse: settled ${work}/`)) settled.push(line.slice(`analysed reuse: settled ${work}/`.length, line.length));
+			}
+			settled.sort();
+			if (settled.join(" ") != expectedSettled) reasons.push(`${where}: modules whose facts were settled [${settled.join(" ")}], declared [${expectedSettled}]`);
+		}
+		const expectedGreen = step.attrs.get("analysed-green");
+		if (expectedGreen != null) {
+			const green: string[] = [];
+			for (const line of both(warm).split("\n")) {
+				if (line.startsWith(`analysed unit: green ${work}/`)) green.push(line.slice(`analysed unit: green ${work}/`.length, line.length));
+			}
+			green.sort();
+			if (green.join(" ") != expectedGreen) reasons.push(`${where}: modules whose reads equal those of the unit before: [${green.join(" ")}], declared [${expectedGreen}]; ${lineWith(both(warm), "analysed ceiling:")}\n${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`analysed unit: red ${work}/`) || l.startsWith("analysed unit: same reads")).join("\n")}`);
+		}
+		if (step.attrs.has("analysed-restart") && !both(warm).includes("rebuilding without analysed reuse")) reasons.push(`${where}: no late miss after apply and no rebuild without analysed reuse:\n${both(warm)}`);
+		const expectedReuse = step.attrs.get("analysed-reused");
+		if (expectedReuse != null) {
+			const reuse: string[] = [];
+			for (const line of both(warm).split("\n")) {
+				if (line.startsWith(`analysed reuse: green ${work}/`)) reuse.push(line.slice(`analysed reuse: green ${work}/`.length, line.length));
+			}
+			reuse.sort();
+			if (reuse.join(" ") != expectedReuse) reasons.push(`${where}: modules read from their stored analysed unit: [${reuse.join(" ")}], declared [${expectedReuse}]; ${lineWith(both(warm), "analysed-reused:")}\n${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`analysed reuse: red ${work}/`)).join("\n")}`);
+			const readLine = lineWith(both(warm), "analysed-reuse units read: ");
+			if (readLine == "") reasons.push(`${where}: the build lists modules as reused and reads no stored analysed unit`);
+			else if (parseInt(readLine.slice(readLine.indexOf("units read: ") + "units read: ".length, readLine.indexOf(" of "))) < reuse.length) reasons.push(`${where}: ${reuse.length} modules of the project are listed as reused, the build says '${readLine.trim()}'`);
+			else {
+				const candidates = parseInt(readLine.slice(readLine.indexOf(" of ") + 4, readLine.indexOf(" candidates")));
+				const trees = parseInt(readLine.slice(readLine.indexOf("tree files read: ") + "tree files read: ".length, readLine.indexOf(", row files")));
+				if (!(trees <= candidates)) reasons.push(`${where}: ${trees} tree files read for ${candidates} candidates, a tree file is read once, at apply: '${readLine.trim()}'`);
+			}
+			if (step.attrs.has("analysed-unverified")) {
+				const treesLine = lineWith(both(warm), "trees of reused modules read by: ");
+				for (const consumer of env.get("MSC_UNIT_BUILD") == "1" ? ["homeTree", "bodyDigests", "wholePrograms", "hookDecls"] : ["bodyDigests"]) if (!treesLine.includes(` ${consumer} 0,`)) reasons.push(`${where}: a reused module's stage-T tree was walked by ${consumer}: '${treesLine.trim()}'`);
+				if (env.get("MSC_UNIT_BUILD") == "1") {
+					const decoded = both(warm).split("\n").filter((line: string): boolean => line.startsWith("analysed reuse: stage-T tree decoded "));
+					for (const line of decoded) if (!line.endsWith(" (offers)")) reasons.push(`${where}: a reused module's stage-T tree was decoded by other than its offered bodies: '${line}'`);
+					if (!treesLine.includes(` tDecode ${decoded.length},`)) reasons.push(`${where}: the stage-T trees decoded of reused modules are not the ${decoded.length} named by need: '${treesLine.trim()}'`);
+				}
+				const rowsLine = lineWith(both(warm), "analysed-reuse reach rows: extracted for ");
+				if (rowsLine == "") reasons.push(`${where}: no reach rows line`);
+				else {
+					const extracted = parseInt(rowsLine.slice(rowsLine.indexOf("extracted for ") + "extracted for ".length, rowsLine.indexOf(" of ")));
+					const modules = parseInt(rowsLine.slice(rowsLine.indexOf(" of ") + 4, rowsLine.indexOf(" modules")));
+					if (!(extracted <= modules - reuse.length)) reasons.push(`${where}: reach rows extracted for ${extracted} of ${modules} modules, ${reuse.length} of them read from their stored unit, which keeps its rows: '${rowsLine.trim()}'`);
+					const raiseAt = rowsLine.indexOf("raise rows collected for ");
+					if (raiseAt < 0) reasons.push(`${where}: no raise rows count: '${rowsLine.trim()}'`);
+					else {
+						const collected = parseInt(rowsLine.slice(raiseAt + "raise rows collected for ".length, rowsLine.length));
+						if (!(collected <= modules - reuse.length)) reasons.push(`${where}: raise rows collected for ${collected} of ${modules} modules, ${reuse.length} of them read from their stored unit, which keeps its rows: '${rowsLine.trim()}'`);
+					}
+				}
+			}
+			const rowsWant = step.attrs.get("alive-from-rows");
+			if (rowsWant != null) {
+				const fromRows: string[] = [];
+				for (const line of both(warm).split("\n")) {
+					if (line.startsWith(`analysed reuse: alive from rows ${work}/`)) fromRows.push(line.slice(`analysed reuse: alive from rows ${work}/`.length, line.length));
+				}
+				fromRows.sort();
+				const aliveLine = lineWith(both(warm), "analysed-reuse alive: ");
+				if (fromRows.join(" ") != rowsWant) reasons.push(`${where}: modules whose stored reach rows the alive set settled from: [${fromRows.join(" ")}], declared [${rowsWant}]; ${aliveLine.trim()}`);
+				if (!aliveLine.includes(" 0 row keys with no symbol")) reasons.push(`${where}: the alive set from stored rows left row keys with no symbol, or did not settle from rows: '${aliveLine.trim()}'`);
+				if (step.attrs.has("analysed-unverified") && !aliveLine.includes(" walked 0 of their trees")) reasons.push(`${where}: the alive set walked trees of modules it settled from their stored rows: '${aliveLine.trim()}'`);
+			}
+			const redWant = step.attrs.get("analysed-red");
+			if (redWant != null) {
+				const space = redWant.indexOf(" ");
+				const redLine = `analysed reuse: red ${work}/${redWant.slice(0, space)} (${redWant.slice(space + 1, redWant.length)}`;
+				if (!both(warm).split("\n").some((l: string): boolean => l.startsWith(redLine))) reasons.push(`${where}: no line '${redLine}'; ${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`analysed reuse: red ${work}/${redWant.slice(0, space)} `)).join(" | ")}`);
+			}
+		}
+		if (watchesAnalysis || predictsReuse) {
+			const conflicts = both(warm).split("\n").filter((l: string): boolean => l.startsWith("analysed unit: same reads"));
+			if (conflicts.length > 0) reasons.push(`${where}: a module whose reads equal those of the unit before analysed to another result:\n${conflicts.join("\n")}`);
 		}
 		const warmKeys = renderedDiagnostics(both(warm));
 		const coldKeys = renderedDiagnostics(both(cold));
@@ -1086,7 +1280,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		if (coldFiles.length == 0) reasons.push(`${where}: the cold build emitted no C, so nothing was compared`);
 		if (warmFiles.join(",") != coldFiles.join(",")) reasons.push(`${where}: with units the build emitted [${warmFiles.join(", ")}], without [${coldFiles.join(", ")}]`);
 		for (const f of coldFiles) {
-			if (warmFiles.includes(f) && read(`${dir}/warm${k}/${f}`) != read(`${emitted}/${f}`)) reasons.push(`${where}: ${f} differs from a build without units (diff ${dir}/warm${k}/${f} ${emitted}/${f}); ${lineWith(both(warm), "lowered: loaded=")}`);
+			if (warmFiles.includes(f) && read(`${dir}/warm${k}/${f}`) != read(`${emitted}/${f}`)) reasons.push(`${where}: ${f} differs from a build with no unit present (diff ${dir}/warm${k}/${f} ${emitted}/${f}); ${lineWith(both(warm), "lowered: loaded=")}`);
 		}
 	}
 	env.delete("MSC_CACHE_DIR");
@@ -1101,7 +1295,7 @@ function runLoweredCheck(caseNames: string[], everyCase: boolean): string[] {
 		const c = parseCase(`${CASES}/${name}`);
 		for (const r of runLoweredCase(name, c.steps, false, totals)) reasons.push(`${name.replace(".txt", "")}: ${r}`);
 		let pinned = false;
-		for (const st of c.steps) if (st.attrs.has("lowered-loaded")) pinned = true;
+		for (const st of c.steps) if (st.attrs.has("lowered-loaded") || st.attrs.has("emitted-reused")) pinned = true;
 		if (pinned) for (const r of runLoweredCase(name, c.steps, true, totals)) reasons.push(`${name.replace(".txt", "")} (danger): ${r}`);
 	}
 	console.log(`     ${LOWERED_CHECK}: ${caseNames.length} cases, ${totals.steps} builds, ${totals.loaded} modules loaded, ${totals.transformed} transformed`);

@@ -1,0 +1,23 @@
+A callee edit that changes no value its importer read: the importer's reads of the callee (contract, write
+summary, body digest, sink formals) are compared with the settled tables before analysis, and what it names of the
+callee (the symbols of its function) is compared by identity with what this build produced for the callee, so the
+importer and the module above it stay reused although the callee's own unit is another one.
+#!FILE a.ms
+export function base(): int32 {
+	return 4;
+}
+#!FILE b.ms
+import { base } from "./a";
+export function twice(): int32 {
+	return base() * 2;
+}
+#!FILE main.ms
+import { twice } from "./b";
+console.log(twice());
+#!STEP expect: 8; analysed-reused:
+#!FILE a.ms
+// the value stays
+export function base(): int32 {
+	return 4;
+}
+#!STEP expect: 8; analysed-reused: b.ms main.ms

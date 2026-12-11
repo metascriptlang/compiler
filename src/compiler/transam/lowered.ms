@@ -1,9 +1,9 @@
 import { env } from "std/process";
-import { Node, NodeKind, Symbol, Type, InlineFrame } from "../../ast/node";
-import { CheckerContext, moduleItemPaths, moduleItemId } from "../../checker/context";
+import { Node, NodeKind, Symbol, Type, TypeFlag, TypeKind, InlineFrame } from "../../ast/node";
+import { CheckerContext, moduleItemPaths, moduleItemId, mapMintRowPaths } from "../../checker/context";
 import { identName, getIdentId } from "../../checker/idents";
-import { wellKnownTypes } from "../../checker/types";
-import { RowWriter, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse } from "../../checker/rowCodec";
+import { wellKnownTypes, isNominalKind, isReadonlyView, isPlainWrapper } from "../../checker/types";
+import { RowWriter, RowReader, rowLinksAre, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, materializeNodes, settleOwnTypes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome, copyLinkedSym, copyLinkedType } from "../../checker/rowCodec";
 import {
 	UnitOut, UnitIn,
 	begin, end, putInt, putText, putIntList, putNode,
@@ -12,23 +12,29 @@ import {
 } from "../../checker/stdUnit";
 import { flowStart, flowStop, flowTally } from "../flows";
 import { ensureDir, readFile, exists } from "std/fs";
-import { sha256 } from "std/crypto/sha256";
 import { hashContent } from "../../utils/contentHash";
 import { PublishedOffers } from "../../transform/lowering/iterInline";
-import { lowerNodeDigest, lowerReadsOf } from "./lowerReads";
+import { lowerNodeDigest, lowerReadsOf, lowerSymKey, lowerTypeKey, UNIT_READ_KINDS } from "./lowerReads";
 import { takenOverDecl } from "../../transform/util";
 import { KeyedOp } from "../../codegen/c/types";
+import { buildModuleNameRoots, rootedModuleKey, rootModulePath, portableModulePath, resolvePortableModulePath } from "../../codegen/c/names";
+import { isAbsolute } from "std/fs/path";
 import { ModuleError, ErrorSeverity } from "../../module/graph";
-import { HeldNote, heldNoteMark, maybeMark, duVariantMark } from "../../checker/types";
+import { HeldNote, heldNoteMark, heldNotesFrom, maybeMark, duVariantMark, duVariantsFrom } from "../../checker/types";
+import { forEachChild } from "../../ast/visitor";
+import { ContractClaim, FactClaim, StoragePath, unitDeclSymbols } from "../../analyzer/writeEffects";
 import { hookScanMark, hookChangeMark, localGenericCount } from "../../checker/instantiate";
-import { DispatchRegistry, defaultsMark, routineFlagTextMark, dispatchRegistryVersion } from "../../checker/context";
+import { DispatchRegistry, defaultsMark, routineFlagTextMark, routineFlagTextKeysFrom, dispatchRegistryVersion, mintJournalOpen, mintJournalTake } from "../../checker/context";
 import { routineFlagMark, hasFlag, hasSymbolKey, symbolKey, SymbolFlag } from "../../checker/symbol";
 import { ctorVariantRoutines } from "../../checker/ctorRoutine";
 import { forwardTablesPending } from "../../checker/resolvePass";
 import { linkFlags, linkObjects } from "../../utils/linkState";
+import { sha256Hex } from "../../utils/stampDirs";
 
 const LOWERED_MAGIC = "MSLW2";
 const LOWERED_T_MAGIC = "MSLT2";
+// A unit written after analysis for loading beside modules analysed again: the load unit with the head, tail and analysis rows of a stage-T unit and the contracts its prepare made.
+const LOWERED_FULL_MAGIC = "MSLW5";
 
 export function loweredRoundTripOn(): boolean {
 	return env.get("MSC_LOWER_ROUNDTRIP") == "1";
@@ -38,10 +44,15 @@ export class LoweredHomes {
 	homes: HomeTable = new HomeTable();
 	symClaims: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 	typeClaims: HashMap<Type, string> = new HashMap<Type, string>();
+	ownSyms: HashMap<string, Symbol[]> = new HashMap<string, Symbol[]>();
+	ownTypes: HashMap<string, Type[]> = new HashMap<string, Type[]>();
 	refusal: string = "";
+	homedLog: string[] | null = null;
 	mintedBy: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 	keyed: HashMap<string, Symbol> = new HashMap<string, Symbol>();
-	unitIds: HashMap<string, string> = new HashMap<string, string>();
+	symIdentity: HashMap<Symbol, string> = new HashMap<Symbol, string>();
+	fnTypesOf: HashMap<string, Type[]> = new HashMap<string, Type[]>();
+	fnTypeName: HashMap<Type, string> = new HashMap<Type, string>();
 	encodeMs: number = 0;
 	decodeMs: number = 0;
 	bytes: number = 0;
@@ -53,6 +64,26 @@ export class LoweredHomes {
 	staged: LoweredStaged[] = [];
 	kept: Node[] = [];
 	nodeRows: Node[][] = [];
+}
+
+function noteSymClaim(reg: LoweredHomes, sym: Symbol, name: string): void {
+	const had = reg.symClaims.get(sym);
+	reg.symClaims.set(sym, name);
+	if (had == name || !name.startsWith("@")) return;
+	const owner = name.substring(1, name.lastIndexOf("#"));
+	const held = reg.ownSyms.get(owner);
+	if (held == null) reg.ownSyms.set(owner, [sym]);
+	else held.push(sym);
+}
+
+function noteTypeClaim(reg: LoweredHomes, t: Type, name: string): void {
+	const had = reg.typeClaims.get(t);
+	reg.typeClaims.set(t, name);
+	if (had == name || !name.startsWith("@")) return;
+	const owner = name.substring(1, name.lastIndexOf("#t"));
+	const held = reg.ownTypes.get(owner);
+	if (held == null) reg.ownTypes.set(owner, [t]);
+	else held.push(t);
 }
 
 // The first module to record an op minted its routine: a later module that records the same symbol under its own key only names it.
@@ -79,13 +110,131 @@ export class LoweredPub {
 	textsHead: int32 = 0;
 	mints: string[] = [];
 	mintsHead: int32 = 0;
+	seededNames: string[] = [];
+	full: boolean = false;
+	contracts: ContractClaim[] = [];
+	facts: FactClaim[] = [];
+	factGlobals: Symbol[] = [];
+	factGlobalFrees: int32[] = [];
+	tails: int32[] = [];
+	anCtxTexts: string[] = [];
 }
+
+// The ends of the head-and-tail part of each list a full unit carries: what lies beyond them is what preparation, settling and analysis added. The marks from TAIL_AN_OPS on end the part before analysis alone, so what analysis added is what lies beyond those.
+export const TAIL_OPS = 0;
+export const TAIL_MINTS = 1;
+export const TAIL_DU = 2;
+export const TAIL_HELD = 3;
+export const TAIL_TEXTS = 4;
+export const TAIL_TEMP = 5;
+export const TAIL_AN_OPS = 6;
+export const TAIL_AN_MINTS = 7;
+export const TAIL_AN_DU = 8;
+export const TAIL_AN_HELD = 9;
+export const TAIL_AN_TEXTS = 10;
+export const TAIL_COUNT = 11;
 
 export class LoweredGuard {
 	source: string = "";
 	config: string = "";
 	compiler: string = "";
 	key: string = "";
+}
+
+// What the preparation, settling and analysis of one module registered in the tables every module shares, taken around each of those passes, and the flags they added to symbols of other modules that the module's tree names.
+export class AnalysisDelta {
+	on: boolean = false;
+	watched: Symbol[] = [];
+	seen: HashSet<Symbol> = new HashSet<Symbol>();
+	before: BitSet<SymbolFlag>[] = [];
+	duVariants: Type[] = [];
+	heldNotes: HeldNote[] = [];
+	flagTexts: string[] = [];
+	mints: string[] = [];
+	moves: string[] = [];
+	movedSyms: Symbol[] = [];
+	anOps: int32 = 0;
+	anMints: int32 = 0;
+	anDu: int32 = 0;
+	anHeld: int32 = 0;
+	anTexts: int32 = 0;
+	anCtx: string[] = [];
+}
+
+// Where the lists stand when analysis proper starts, after preparation and settling: what lies beyond is what analysis alone added.
+export function markAnalysisStart(d: AnalysisDelta, ops: int32, ctx: CheckerContext): void {
+	if (!d.on) return;
+	d.anOps = ops;
+	d.anMints = d.mints.length as int32;
+	d.anDu = d.duVariants.length as int32;
+	d.anHeld = d.heldNotes.length as int32;
+	d.anTexts = d.flagTexts.length as int32;
+	d.anCtx = loweredCtxTexts(ctx);
+}
+
+export class AnalysisWindow {
+	du: int32 = 0;
+	held: int32 = 0;
+	texts: int32 = 0;
+}
+
+function noteWatched(d: AnalysisDelta, modPath: string, n: Node): void {
+	const s = n.resolvedSym;
+	if (s != null && s.modulePath != modPath && s.modulePath != "" && !d.seen.has(s)) {
+		d.seen.add(s);
+		d.watched.push(s);
+		d.before.push(s.symFlags);
+	}
+	forEachChild(n, (c: Node): void => noteWatched(d, modPath, c));
+}
+
+export function openAnalysisWindow(d: AnalysisDelta, modPath: string, tree: Node | null): AnalysisWindow | null {
+	if (!d.on) return null;
+	if (tree != null) noteWatched(d, modPath, tree);
+	mintJournalOpen();
+	const w = new AnalysisWindow();
+	w.du = duVariantMark();
+	w.held = heldNoteMark();
+	w.texts = routineFlagTextMark();
+	return w;
+}
+
+export function closeAnalysisWindow(d: AnalysisDelta, w: AnalysisWindow | null): void {
+	if (w == null) return;
+	for (const t of duVariantsFrom(w.du)) d.duVariants.push(t);
+	for (const n of heldNotesFrom(w.held)) d.heldNotes.push(n);
+	for (const k of routineFlagTextKeysFrom(w.texts)) d.flagTexts.push(k);
+	for (const row of mintJournalTake()) d.mints.push(row);
+	for (let i = 0; i < d.watched.length; i += 1) {
+		const s = d.watched[i];
+		if (s.symFlags == d.before[i]) continue;
+		const added: int32[] = [];
+		for (const f of s.symFlags.toItems()) if (!d.before[i].has(f)) added.push(f as int32);
+		d.before[i] = s.symFlags;
+		d.moves.push(`${unitModuleKey(s.modulePath)}\t${hasSymbolKey(s) ? symbolKey(s) : lowerSymKey(s)}\t${added.join(",")}`);
+		d.movedSyms.push(s);
+	}
+}
+
+// The flag moves of a module as its unit stores them: a symbol local to another module is named as that module's unit names it, by its claim, because the text key of a local is not a name a unit can look up.
+export function movedRows(d: AnalysisDelta, reg: LoweredHomes): string[] {
+	const rows: string[] = [];
+	for (let i = 0; i < d.moves.length; i += 1) {
+		const row = d.moves[i];
+		const s = d.movedSyms[i];
+		const claim = hasSymbolKey(s) ? null : reg.symClaims.get(s);
+		if (claim == null) rows.push(row);
+		else rows.push(`${row.substring(0, row.indexOf("\t"))}\t${claim}\t${row.substring(row.lastIndexOf("\t") + 1)}`);
+	}
+	return rows;
+}
+
+// The modules a unit names: those whose claims it takes positions from, and those it names only by key. Each item is a name and the identity a reader depends on, sorted by name: `claimedItems` for what a claim name stands for, `keyedItems` for what a symbol key stands for.
+export class LoweredRefs {
+	claimed: string[] = [];
+	keyed: string[] = [];
+	claimedItems: string[][] = [];
+	keyedItems: string[][] = [];
 }
 
 export class LoweredSnap {
@@ -190,7 +339,9 @@ export class LoweredEncoded {
 	declPairs: int32[] = [];
 	text: string = "";
 	claimedSyms: int32[] = [];
+	claimedSymNames: string[] = [];
 	claimedTypes: int32[] = [];
+	claimedTypeNames: string[] = [];
 }
 
 // A runtime procedure a pass names is made again by name wherever it is asked for, so each unit holds its own copy and no unit depends on another for it.
@@ -218,15 +369,63 @@ function holdKey(reg: LoweredHomes, modPath: string, key: string, sym: Symbol): 
 	else if (held != sym) throw new Error(`internal: the lowered unit of ${modPath} holds '${sym.name}' under the key ${key}, which another Symbol of this build already holds`);
 }
 
-export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, reg: LoweredHomes, pub: LoweredPub | null = null, guard: LoweredGuard | null = null, snap: LoweredSnap | null = null): string {
+// The module a symbol's key is rooted in: a type parameter's key is its owner's.
+function keyOwner(s: Symbol): string {
+	return s.typeParamOwner != null ? keyOwner(s.typeParamOwner) : s.modulePath;
+}
+
+// The function type of a routine a module defines is named by the routine's key wherever another unit holds it, and the module that defines it writes it as a row of its own.
+export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, reg: LoweredHomes, pub: LoweredPub | null = null, guard: LoweredGuard | null = null, snap: LoweredSnap | null = null, refs: LoweredRefs | null = null, named: LoweredHomes | null = null): string {
+	const own = reg.fnTypesOf.get(modPath);
+	if (own != null) for (const t of own) reg.typeClaims.delete(t);
+	const ownerKey = unitModuleKey(modPath);
+	const mine = named == reg ? reg.ownSyms.get(ownerKey) : null;
+	const mineTypes = named == reg ? reg.ownTypes.get(ownerKey) : null;
+	const mineNames: string[] = [];
+	const mineTypeNames: string[] = [];
+	const heldSyms = new HashMap<Symbol, string>();
+	const heldTypes = new HashMap<Type, string>();
+	const mineNow: Symbol[] = [];
+	const mineTypesNow: Type[] = [];
+	if (mine != null) for (const sym of mine) {
+		const name = reg.symClaims.get(sym);
+		if (name == null) continue;
+		mineNow.push(sym);
+		mineNames.push(name);
+		heldSyms.set(sym, name);
+		reg.symClaims.delete(sym);
+	}
+	if (mineTypes != null) for (const t of mineTypes) {
+		const name = reg.typeClaims.get(t);
+		if (name == null) continue;
+		mineTypesNow.push(t);
+		mineTypeNames.push(name);
+		heldTypes.set(t, name);
+		reg.typeClaims.delete(t);
+	}
+	try {
+		return withUnitTypeMemo((): string => encodeLoweredOf(modPath, tree, ctx, reg, pub, guard, snap, refs, named, named == reg ? heldSyms : null, named == reg ? heldTypes : null));
+	} finally {
+		for (let i = 0; i < mineNow.length; i += 1) reg.symClaims.set(mineNow[i], mineNames[i]);
+		for (let i = 0; i < mineTypesNow.length; i += 1) reg.typeClaims.set(mineTypesNow[i], mineTypeNames[i]);
+		if (own != null) for (const t of own) {
+			const name = reg.fnTypeName.get(t);
+			if (name != null) reg.typeClaims.set(t, name);
+		}
+	}
+}
+
+function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: LoweredHomes, pub: LoweredPub | null, guard: LoweredGuard | null, snap: LoweredSnap | null, refs: LoweredRefs | null, named: LoweredHomes | null, heldSyms: HashMap<Symbol, string> | null, heldTypes: HashMap<Type, string> | null): string {
 	const stageT = guard != null && guard.key != "";
 	reg.refusal = "";
 	const o = new UnitOut();
 	const w = o.w;
 	w.ownPath = modPath;
 	w.lowered = true;
+	w.mutableFormIsMemo = (t: Type): boolean => mutableMemo(t, []);
 	w.symClaims = reg.symClaims;
 	w.typeClaims = reg.typeClaims;
+	let fEnc = flowStart();
 	w.enqNode(tree);
 	if (pub != null) for (const op of pub.ops) w.enqSym(op.sym, false);
 	if (pub != null) for (const bodies of pub.offers.bodies) for (const body of bodies) w.enqNode(body);
@@ -239,7 +438,27 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 		w.enqSym(pub.flagBindings[i], false);
 		w.enqSym(pub.flagSyms[i], false);
 	}
+	if (pub != null) for (const c of pub.contracts) {
+		w.enqSym(c.fn, false);
+		w.enqSym(c.clone, false);
+		for (const h of c.holders) w.enqType(h);
+	}
+	if (pub != null) for (const c of pub.facts) {
+		w.enqSym(c.sym, false);
+		for (const h of c.holders) w.enqType(h);
+		for (const s of c.paramCalls) w.enqSym(s, false);
+		for (const t of c.edgeReads) w.enqType(t);
+		for (const t of c.refTargets) w.enqType(t);
+		for (const h of c.viewHolders) w.enqType(h);
+		for (const path of c.storage) {
+			for (const n of path.indexes) w.enqNode(n);
+			for (const t of path.types) w.enqType(t);
+		}
+	}
+	if (pub != null) for (const g of pub.factGlobals) w.enqSym(g, false);
 	w.closeOver();
+	flowStop(stageT ? "enc.t.closeOver" : "enc.a.closeOver", fEnc);
+	fEnc = flowStart();
 	const frames: InlineFrame[] = [];
 	for (const n of w.nodes) collectFrames(frames, w.frameIdx, n.inlineFrame);
 	const cache = ctx.table.identCache;
@@ -260,6 +479,26 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 	const claimed = new HashSet<int32>();
 	for (let i = 0; i < owned; i += 1) if (!definedSyms.has(i as int32)) claimed.add(i as int32);
 	const owners = new HashSet<string>();
+	const needs = new HashSet<string>();
+	const ownerLabels = new HashMap<string, string[]>();
+	const ownerItems = new HashMap<string, string[]>();
+	const itemsSeen = new HashSet<string>();
+	const itemClaim = (owner: string, name: string, identity: string): void => {
+		const item = `${name}\u0001${identity}`;
+		if (itemsSeen.has(`${owner}\u0001${item}`)) return;
+		itemsSeen.add(`${owner}\u0001${item}`);
+		const held = ownerItems.get(owner);
+		if (held == null) ownerItems.set(owner, [item]);
+		else held.push(item);
+	};
+	const claimedRef = new HashMap<string, string>();
+	const keyedRef = new HashMap<string, string>();
+	const labelRoom = (owner: string): boolean => (ownerLabels.get(owner)?.length ?? 0) < 8;
+	const labelClaim = (owner: string, label: string): void => {
+		const held = ownerLabels.get(owner);
+		if (held == null) ownerLabels.set(owner, [label]);
+		else if (held.length < 8 && !held.includes(label)) held.push(label);
+	};
 	if (stageT) {
 		for (const i of claimed) {
 			const s = w.syms[i];
@@ -275,17 +514,40 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 				return "";
 			}
 		}
+	}
+	const keyed = new HashSet<string>();
+	if (stageT || refs != null) {
 		for (let i = owned; i < w.syms.length; i += 1) {
 			const claim = reg.symClaims.get(w.syms[i]);
-			if (claim != null) owners.add(claim.substring(1, claim.lastIndexOf("#")));
+			if (claim != null) {
+				const owner = claim.substring(1, claim.lastIndexOf("#"));
+				owners.add(owner);
+				labelClaim(owner, `sym ${w.syms[i].name}`);
+				if (stageT) itemClaim(owner, claim, claimedSymbolIdentity(w.syms[i]));
+				if (refs != null) claimedRef.set(claim, itemSymbolIdentity(reg, w.syms[i]));
+			} else if (refs != null) {
+				keyed.add(keyOwner(w.syms[i]));
+				if (hasSymbolKey(w.syms[i])) keyedRef.set(symbolKey(w.syms[i]), itemSymbolIdentity(reg, w.syms[i]));
+			}
 		}
 		for (let i = 0; i < w.types.length; i += 1) {
+			if (isPlainWrapper(w.types[i])) continue;
 			const claim = reg.typeClaims.get(w.types[i]);
-			if (claim != null) owners.add(claim.substring(1, claim.lastIndexOf("#t")));
+			if (claim != null && !claim.startsWith("@")) needs.add(claim);
+			else if (claim != null) {
+				const owner = claim.substring(1, claim.lastIndexOf("#t"));
+				owners.add(owner);
+				if (labelRoom(owner)) labelClaim(owner, `type k${w.types[i].kind as number} ${lowerTypeKey(w.types[i]).substring(0, 90)}`);
+				if (stageT) itemClaim(owner, claim, claimedTypeIdentity(w.types[i]));
+				if (refs != null) claimedRef.set(claim, claimedTypeIdentity(w.types[i]));
+			}
 		}
 	}
+	flowStop(stageT ? "enc.t.claims" : "enc.a.claims", fEnc);
+	fEnc = flowStart();
 	o.emitting = true;
-	o.lines = [stageT ? LOWERED_T_MAGIC : LOWERED_MAGIC, `K\t${escapeP(modPath)}`];
+	const full = pub != null && pub.full;
+	o.lines = [stageT ? LOWERED_T_MAGIC : full ? LOWERED_FULL_MAGIC : LOWERED_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`];
 	if (guard != null) {
 		o.lines.push(`G\tsource\t${guard.source}`);
 		o.lines.push(`G\tconfig\t${escapeP(guard.config)}`);
@@ -297,13 +559,19 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 		const sorted: string[] = [];
 		for (const owner of owners) sorted.push(owner);
 		sorted.sort();
-		for (const owner of sorted) o.lines.push(`S\t${escapeP(owner)}\t${reg.unitIds.get(owner) ?? "?"}`);
+		const sortedNeeds: string[] = [];
+		for (const n of needs) sortedNeeds.push(n);
+		sortedNeeds.sort();
+		for (const n of sortedNeeds) o.lines.push(`W\t${escapeP(n)}`);
+		for (const owner of sorted) o.lines.push(`S\t${escapeP(owner)}\t${escapeP((ownerItems.get(owner) ?? []).sort().join("\u001e"))}\t${escapeP((ownerLabels.get(owner) ?? []).join(", "))}`);
 	}
 	for (let i = 0; i < frames.length; i += 1) {
 		const f = frames[i];
 		o.lines.push(`F\t${i}\t${escapeP(f.name)}\t${f.parent == null ? -1 : w.frameIdx.get(f.parent!)!}\t${f.callLine}`);
 	}
 	w.emitObjectRows(o.lines);
+	flowStop(stageT ? "enc.t.objects" : "enc.a.objects", fEnc);
+	fEnc = flowStart();
 	let namedTypes = 0;
 	for (const line of o.lines) if (line.startsWith("L\t")) namedTypes += 1;
 	const wellKnown = new HashSet<Type>();
@@ -324,7 +592,49 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 		}
 	}
 	const ownedTypes = w.types.length - namedTypes;
-	for (let i = 0; i < ownedTypes; i += 1) if (!definedTypes.has(i as int32) && !wellKnown.has(w.types[i])) out.claimedTypes.push(i as int32);
+	if (refs != null) {
+		for (let i = ownedTypes; i < w.types.length; i += 1) {
+			const named = w.types[i].sym;
+			if (named == null || reg.typeClaims.has(w.types[i])) continue;
+			const claim = reg.symClaims.get(named);
+			if (claim != null) owners.add(claim.substring(1, claim.lastIndexOf("#")));
+			else {
+				keyed.add(keyOwner(named));
+				if (hasSymbolKey(named)) keyedRef.set(symbolKey(named), itemSymbolIdentity(reg, named));
+			}
+		}
+		for (const n of sortedKeys(claimedRef)) refs.claimedItems.push([n, claimedRef.get(n)!]);
+		for (const n of sortedKeys(keyedRef)) refs.keyedItems.push([n, keyedRef.get(n)!]);
+		for (const owner of owners) refs.claimed.push(owner);
+		refs.claimed.sort();
+		for (const owner of keyed) if (owner != "" && !owners.has(owner)) refs.keyed.push(owner);
+		refs.keyed.sort();
+	}
+	const seenTypeNames = new HashMap<string, int32>();
+	const seenSymNames = new HashMap<string, int32>();
+	const nameHead = `@${unitModuleKey(modPath)}#`;
+	for (const i of out.claimedSyms) {
+		const held = full && named != null ? (heldSyms != null ? heldSyms.get(w.syms[i]) : named.symClaims.get(w.syms[i])) : null;
+		const own = held != null && held.startsWith(nameHead);
+		if (own) seedClaimCounter(seenSymNames, held!, nameHead);
+		out.claimedSymNames.push(own ? held! : "");
+	}
+	for (let k = 0; k < out.claimedSyms.length; k += 1) if (out.claimedSymNames[k] == "") out.claimedSymNames[k] = claimNameOf(modPath, w.syms[out.claimedSyms[k]].name, seenSymNames, "", named == reg ? reg.homes.symsByName : null);
+	const heldTypeNames: string[] = [];
+	for (let i = 0; i < ownedTypes; i += 1) if (!definedTypes.has(i as int32) && !wellKnown.has(w.types[i])) {
+		out.claimedTypes.push(i as int32);
+		const held = full && named != null ? (heldTypes != null ? heldTypes.get(w.types[i]) ?? named.typeClaims.get(w.types[i]) : named.typeClaims.get(w.types[i])) : null;
+		const own = held != null && (!held.startsWith("@") || held.startsWith(`${nameHead}t`));
+		if (own && held!.startsWith("@")) seedClaimCounter(seenTypeNames, held!, `${nameHead}t`);
+		heldTypeNames.push(own ? held! : "");
+	}
+	for (let k = 0; k < out.claimedTypes.length; k += 1) {
+		const t = w.types[out.claimedTypes[k]];
+		const byContent = (): string => `${lowerTypeKey(t)}~${claimedTypeIdentity(t)}`;
+		if (isPlainWrapper(t)) out.claimedTypeNames.push(`${PLAIN_WRAPPER_NAME}${byContent()}`);
+		else if (heldTypeNames[k] != "") out.claimedTypeNames.push(heldTypeNames[k]);
+		else out.claimedTypeNames.push(stageT ? (reg.fnTypeName.get(t) ?? claimNameOf(modPath, byContent(), seenTypeNames, "t")) : claimNameOf(modPath, byContent(), seenTypeNames, "t", named == reg ? reg.homes.typesByName : null));
+	}
 	o.begin("i");
 	o.putTexts(nameTexts);
 	o.end();
@@ -343,12 +653,29 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 	o.putIntList(out.claimedSyms);
 	o.putIntList(out.claimedTypes);
 	o.putIntList(out.declPairs);
+	o.putTexts(out.claimedTypeNames);
 	o.end();
+	if (full) {
+		o.begin("r");
+		o.putTexts(out.claimedSymNames);
+		o.end();
+	}
+	flowStop(stageT ? "enc.t.names" : "enc.a.names", fEnc);
+	fEnc = flowStart();
 	o.begin("p");
 	o.putNode(tree);
 	o.end();
-	if (pub != null) putPub(o, pub);
 	if (stageT) {
+		const top = unitDeclSymbols(tree);
+		o.begin("j");
+		o.putIntList(top[0].map((sym: Symbol): int32 => o.w.idxSym(sym)));
+		o.putIntList(top[1].map((sym: Symbol): int32 => o.w.idxSym(sym)));
+		o.end();
+	}
+	flowStop(stageT ? "enc.t.tree" : "enc.a.tree", fEnc);
+	fEnc = flowStart();
+	if (pub != null) putPub(o, pub);
+	if (stageT || full) {
 		o.begin("u");
 		o.putInt(pub!.headOps);
 		o.end();
@@ -384,24 +711,91 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 		o.putInt(pub!.textsHead);
 		o.end();
 		o.begin("k");
-		o.putTexts(pub!.mints);
+		o.putTexts(pub!.mints.map((row: string): string => mapMintRowPaths(row, storedPath)));
 		o.putInt(pub!.mintsHead);
 		o.end();
 	}
+	if (full) {
+		if (pub!.tails.length != TAIL_COUNT) throw new Error(`internal: the full unit of ${modPath} carries ${pub!.tails.length} tail marks, expected ${TAIL_COUNT}`);
+		o.begin("b");
+		o.putIntList(pub!.tails);
+		o.end();
+		o.begin("e");
+		o.putInt(pub!.contracts.length);
+		o.end();
+		for (const c of pub!.contracts) {
+			o.begin("C");
+			o.putSym(c.fn);
+			o.putSym(c.clone);
+			o.putIntList(c.params);
+			o.putTexts(c.slots);
+			o.putInt(c.holders.length);
+			for (const h of c.holders) o.putType(h);
+			o.end();
+		}
+		o.begin("x");
+		o.putInt(pub!.facts.length);
+		o.putIntList(pub!.factGlobals.map((g: Symbol): int32 => claimSymAt(o, g)));
+		o.putIntList(pub!.factGlobalFrees);
+		o.end();
+		for (const c of pub!.facts) {
+			o.begin("X");
+			o.putInt(claimSymAt(o, c.sym));
+			o.putBool(c.construction);
+			o.putText(c.digest);
+			o.putInt(c.flags);
+			o.putInt(c.refParamWrites);
+			o.putInt(c.refParamElementWrites);
+			o.putTexts(c.slots);
+			o.putIntList(claimTypesAt(o, c.holders));
+			o.putIntList(c.paramCalls.map((p: Symbol): int32 => claimSymAt(o, p)));
+			o.putIntList(claimTypesAt(o, c.edgeReads.map((t: Type): Type | null => t)));
+			o.putIntList(claimTypesAt(o, c.refTargets));
+			o.putInt(c.retained);
+			o.putTexts(c.views);
+			o.putIntList(claimTypesAt(o, c.viewHolders));
+			o.putInt(c.storage.length);
+			o.end();
+			for (const path of c.storage) {
+				o.begin("Z");
+				o.putInt(path.param);
+				o.putBool(path.thisFirst);
+				o.putTexts(path.steps);
+				o.putIntList(path.indexes.map((n: Node | null): int32 => claimNodeAt(o, n)));
+				o.putIntList(claimTypesAt(o, path.types));
+				o.end();
+			}
+		}
+		o.begin("y");
+		o.putTexts(pub!.anCtxTexts);
+		o.end();
+	}
 	o.begin("q");
-	o.putTexts(moduleItemPaths());
+	o.putTexts(moduleItemPaths().map(storedPath));
 	o.end();
 	o.begin(".");
 	o.end();
 	if (o.problem != "") throw new Error(`internal: lowered tree of ${modPath} cannot be written: ${o.problem}`);
-	for (const i of out.claimedSyms) {
-		const name = `@${modPath}#${i}`;
-		reg.symClaims.set(w.syms[i], name);
+	flowStop(stageT ? "enc.t.pub" : "enc.a.pub", fEnc);
+	fEnc = flowStart();
+	for (let k = 0; k < out.claimedSyms.length; k += 1) {
+		const i = out.claimedSyms[k];
+		const name = out.claimedSymNames[k];
+		noteSymClaim(reg, w.syms[i], name);
 		if (!reg.homes.homeSym(name, w.syms[i])) throw new Error(`internal: lowered tree of ${modPath} claims ${name} twice`);
 	}
-	for (const i of out.claimedTypes) {
-		const name = `@${modPath}#t${i}`;
-		reg.typeClaims.set(w.types[i], name);
+	for (let k = 0; k < out.claimedTypes.length; k += 1) {
+		const i = out.claimedTypes[k];
+		const name = out.claimedTypeNames[k];
+		if (name.startsWith(PLAIN_WRAPPER_NAME)) {
+			if (!reg.homes.typesByName.has(name)) reg.homes.typesByName.set(name, w.types[i]);
+			continue;
+		}
+		if (!name.startsWith("@")) {
+			reg.homes.typesByName.set(name, w.types[i]);
+			continue;
+		}
+		noteTypeClaim(reg, w.types[i], name);
 		if (!reg.homes.homeType(name, w.types[i])) throw new Error(`internal: lowered tree of ${modPath} claims ${name} twice`);
 	}
 	reg.nodes += w.nodes.length;
@@ -436,7 +830,33 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 			snap.shapeOps.push(t.attachedOps.slice());
 		}
 	}
-	return o.lines.join("\n");
+	flowStop(stageT ? "enc.t.home" : "enc.a.home", fEnc);
+	fEnc = flowStart();
+	const text = o.lines.join("\n");
+	flowStop(stageT ? "enc.t.join" : "enc.a.join", fEnc);
+	return text;
+}
+
+function claimSymAt(o: UnitOut, s: Symbol): int32 {
+	const at = o.w.idxSym(s);
+	if (at < 0) o.fail(`a fact names symbol '${s.name}' of ${s.modulePath}, which is outside the unit`);
+	return at;
+}
+
+function claimTypesAt(o: UnitOut, types: (Type | null)[]): int32[] {
+	return types.map((t: Type | null): int32 => {
+		if (t == null) return -1;
+		const at = o.w.idxType(t);
+		if (at < 0) o.fail(`a fact names a type '${t.typeName}' outside the unit`);
+		return at;
+	});
+}
+
+function claimNodeAt(o: UnitOut, n: Node | null): int32 {
+	if (n == null) return -1;
+	const at = o.w.idxNode(n);
+	if (at < 0) o.fail(`a fact names a node of kind ${n.kind as int32} outside the unit`);
+	return at;
 }
 
 function putPub(o: UnitOut, pub: LoweredPub): void {
@@ -448,6 +868,7 @@ function putPub(o: UnitOut, pub: LoweredPub): void {
 		o.putText(op.key);
 		o.putSym(op.sym);
 		o.putBool(op.canon);
+		o.putBool(op.seeded == true);
 		o.end();
 	}
 	o.begin("g");
@@ -466,6 +887,9 @@ function putPub(o: UnitOut, pub: LoweredPub): void {
 	o.end();
 	o.begin("x");
 	o.putTexts(pub.ctxTexts);
+	o.end();
+	o.begin("z");
+	o.putTexts(pub.seededNames);
 	o.end();
 	let offered = 0;
 	for (const keys of pub.offers.keys) offered += keys.length;
@@ -506,6 +930,164 @@ function sameSymbol(a: Symbol, b: Symbol): string {
 	return "";
 }
 
+// What a unit that names another module's claimed symbol or type reads about it: the answer is the same when the owner is lowered again if nothing that tells the symbol apart moved, wherever it sits in the owner's table.
+export function claimedSymbolIdentity(s: Symbol): string {
+	return `${s.name}|${s.symbolKind as number}|${portableModulePath(buildModuleNameRoots(), s.modulePath)}|${s.disamb}|${s.overloadIdx}|${s.nativeName}|${s.exportName}|${s.builtinKind as number}|${s.symbolType == null ? "-" : claimedTypeIdentity(s.symbolType)}`;
+}
+
+function sortedKeys(m: HashMap<string, string>): string[] {
+	const out: string[] = [];
+	for (const k of m.keys()) out.push(k);
+	out.sort();
+	return out;
+}
+
+// What a reader depends on of a symbol another module owns, as a digest, kept for the build because every reader of a symbol asks.
+export function itemSymbolIdentity(reg: LoweredHomes, s: Symbol): string {
+	const held = reg.symIdentity.get(s);
+	if (held != null) return held;
+	const id = hashContent(claimedSymbolIdentity(s));
+	reg.symIdentity.set(s, id);
+	return id;
+}
+
+// The identity an item a reader stored has in this build now, "" when no module of it holds the name: a claim name stands for a symbol or a type, a key for a symbol.
+export function itemIdentityNow(reg: LoweredHomes, kind: string, name: string): string {
+	if (kind == "c") {
+		const at = name.lastIndexOf("#");
+		if (at < 0) throw new Error(`internal: the claim name ${name} has no position`);
+		if (name.charAt(at + 1) == "t" && name.charAt(at + 2) >= "0" && name.charAt(at + 2) <= "9") {
+			const t = reg.homes.typesByName.get(name);
+			return t == null ? "" : claimedTypeIdentity(t);
+		}
+	} else if (kind != "k") throw new Error(`internal: the item kind '${kind}' of ${name} is neither a claim nor a key`);
+	const s = reg.homes.symsByName.get(name);
+	return s == null ? "" : itemSymbolIdentity(reg, s);
+}
+
+const PLAIN_WRAPPER_NAME = "~";
+
+// A claimed type is told apart by everything a unit restores of it, flags included, as the reference interns a type by its content: `typeKey` does not tell a read-only view from the type it views, and an owner holds many unions of one key.
+export function claimedTypeIdentity(t: Type): string {
+	const memo = _unitIdentities;
+	if (memo == null) return hashContent(typeContent(t, []));
+	const held = memo.get(t);
+	if (held != null) return held;
+	const id = hashContent(typeContent(t, []));
+	memo.set(t, id);
+	return id;
+}
+
+let _unitContents: HashMap<Type, string> | null = null;
+let _unitIdentities: HashMap<Type, string> | null = null;
+let _backRefs: int32 = 0;
+
+function withUnitTypeMemo<T>(body: () => T): T {
+	if (_unitContents != null) throw new Error("internal: a unit's type identities are memoised while another unit is being written");
+	_unitContents = new HashMap<Type, string>();
+	_unitIdentities = new HashMap<Type, string>();
+	try {
+		return body();
+	} finally {
+		_unitContents = null;
+		_unitIdentities = null;
+	}
+}
+
+function typeContent(t: Type | null, open: Type[]): string {
+	if (t == null) return "-";
+	for (let i = 0; i < open.length; i += 1) if (open[i] == t) {
+		_backRefs += 1;
+		return `^${open.length - i}`;
+	}
+	const memo = _unitContents;
+	if (memo != null) {
+		const held = memo.get(t);
+		if (held != null) return held;
+	}
+	const sym = t.sym;
+	if (sym != null) {
+		const own = sym.symbolType;
+		if (own == t) return `=${lowerSymKey(sym)}#0`;
+		if (own != null && own.kind == TypeKind.Ref && own.typeReturn == t && isNominalKind(t.kind)) return `=${lowerSymKey(sym)}#1`;
+	}
+	const refsBefore = _backRefs;
+	open.push(t);
+	const parts: string[] = [`${t.kind as number}|${t.typeFlags as uint32}|${t.typeValue}|${t.callConv as number}|${t.typeName}|${t.typeNames.join(",")}`];
+	parts.push(`c${t.typeChildren.length}`);
+	for (const c of t.typeChildren) parts.push(typeContent(c, open));
+	parts.push(typeContent(t.typeReturn, open));
+	parts.push(typeContent(t.typeExtra, open));
+	parts.push(lowerSymKey(t.sym));
+	parts.push(t.optionalFields == null ? "-" : t.optionalFields.join(","));
+	if (t.heldFields == null) parts.push("-");
+	else {
+		parts.push(`h${t.heldFields.length}`);
+		for (const h of t.heldFields) parts.push(typeContent(h, open));
+	}
+	parts.push(`o${t.attachedOps.length}`);
+	for (const op of t.attachedOps) parts.push(lowerSymKey(op));
+	parts.push(mutableMemo(t, open) ? "-" : typeContent(t.mutableView, open));
+	parts.push(typeContent(t.typeInst, open));
+	parts.push(typeContent(t.typeParamDefault, open));
+	parts.push(typeContent(t.ownedType, open));
+	parts.push(typeContent(t.plainType, open));
+	parts.push(lowerSymKey(t.defaultsFrom));
+	open.pop();
+	const text = `(${parts.join(";")})`;
+	if (memo != null && _backRefs == refsBefore) memo.set(t, text);
+	return text;
+}
+
+// The mutable form a read-only view makes of itself on first ask holds nothing the view does not, so whether a module has asked for it yet is no part of the view.
+function mutableMemo(t: Type, open: Type[]): boolean {
+	const m = t.mutableView;
+	if (m == null || !isReadonlyView(t)) return false;
+	if (m.kind != t.kind || m.typeName != t.typeName || m.typeNames.join(",") != t.typeNames.join(",") || (m.typeFlags as uint32) != (t.typeFlags.excl(TypeFlag.IsReadonly) as uint32) || m.callConv != t.callConv) return false;
+	if (lowerSymKey(m.sym) != lowerSymKey(t.sym) || m.typeChildren.length != t.typeChildren.length) return false;
+	const same = (a: Type | null, b: Type | null): boolean => a == b || typeContent(a, open) == typeContent(b, open);
+	for (let i = 0; i < m.typeChildren.length; i += 1) if (!same(m.typeChildren[i], t.typeChildren[i])) return false;
+	return same(m.typeReturn, t.typeReturn) && same(m.typeExtra, t.typeExtra) && same(m.typeInst, t.typeInst);
+}
+
+// The identity of what a claim name stands for in this build now, "" when no module of it holds the name.
+export function claimedIdentityNow(reg: LoweredHomes, name: string): string {
+	const at = name.lastIndexOf("#");
+	if (at < 0) throw new Error(`internal: the claim name ${name} has no position`);
+	if (name.charAt(at + 1) == "t" && name.charAt(at + 2) >= "0" && name.charAt(at + 2) <= "9") {
+		const t = reg.homes.typesByName.get(name);
+		return t == null ? "" : claimedTypeIdentity(t);
+	}
+	const s = reg.homes.symsByName.get(name);
+	return s == null ? "" : claimedSymbolIdentity(s);
+}
+
+// A claimed symbol is named by its own name, and a claimed type by its structural key and its content, with the number of those before it in its module that share it, as the reference names a local `ident.disamb`, so a symbol another module adds or drops elsewhere does not rename it.
+// A name this unit took from the stage-T claims counts for the base it names, so a name made later for the same base does not repeat it.
+function seedClaimCounter(seen: HashMap<string, int32>, name: string, head: string): void {
+	if (!name.startsWith(head)) return;
+	const dot = name.indexOf(".", head.length);
+	if (dot < 0) return;
+	const digits = name.substring(head.length, dot);
+	if (digits == "") return;
+	for (let i = 0; i < digits.length; i += 1) if (digits.charCodeAt(i) < 48 || digits.charCodeAt(i) > 57) return;
+	const base = name.substring(dot + 1);
+	const n = (parseInt(digits) as int32) + 1;
+	if ((seen.get(base) ?? 0) < n) seen.set(base, n);
+}
+
+function claimNameOf(modPath: string, name: string, seen: HashMap<string, int32>, mark: string, taken: HashMap<string, unknown> | null = null): string {
+	const base = name.replaceAll("#", "\u0002");
+	let n = seen.get(base) ?? 0;
+	let claim = `@${unitModuleKey(modPath)}#${mark}${n}.${base}`;
+	while (taken != null && taken.has(claim)) {
+		n += 1;
+		claim = `@${unitModuleKey(modPath)}#${mark}${n}.${base}`;
+	}
+	seen.set(base, n + 1);
+	return claim;
+}
+
 function sameIdentity(a: Symbol, b: Symbol): string {
 	if (a.name != b.name) return "name";
 	if (a.symbolKind != b.symbolKind) return "symbolKind";
@@ -540,18 +1122,26 @@ function sameType(a: Type, b: Type): string {
 	return "";
 }
 
-function missingNames(modPath: string, u: UnitIn, reg: LoweredHomes): void {
+function unresolvedOf(u: UnitIn, reg: LoweredHomes): string[] {
 	const missing: string[] = [];
 	for (const name of u.objs.typeNames) if (!reg.homes.typesByName.has(name)) missing.push(name);
 	for (const name of u.objs.symNames) if (!reg.homes.symsByName.has(name)) missing.push(name);
+	return missing;
+}
+
+function missingNames(modPath: string, u: UnitIn, reg: LoweredHomes, refusal: ((name: string) => string) | null = null): void {
+	const missing = unresolvedOf(u, reg);
 	if (missing.length == 0) return;
+	if (refusal != null) throw new Error(refusal(missing[0]));
 	const more = missing.length > 1 ? ` (and ${missing.length - 1} more, first of them ${missing.length > 2 ? missing[1] : ""})` : "";
 	throw new Error(`internal: lowered tree of ${modPath} names ${missing[0]}, which no module of this build defines${more}`);
 }
 
-export function decodeLowered(text: string, modPath: string, ctx: CheckerContext, reg: LoweredHomes): Node {
+export function decodeLowered(text: string, modPath: string, ctx: CheckerContext, reg: LoweredHomes, refusal: ((name: string) => string) | null = null): Node {
 	const u = new UnitIn(text);
-	const header = `${LOWERED_MAGIC}\nK\t${escapeP(modPath)}`;
+	const key = `\nK\t${escapeP(unitModuleKey(modPath))}`;
+	const full = text.startsWith(LOWERED_FULL_MAGIC);
+	const header = `${full ? LOWERED_FULL_MAGIC : LOWERED_MAGIC}${key}`;
 	if (!text.startsWith(header)) throw new Error(`internal: the lowered tree text is not the one of ${modPath}`);
 	u.rd.pos = header.byteLength as int32;
 	u.objs.homes = reg.homes;
@@ -584,10 +1174,17 @@ export function decodeLowered(text: string, modPath: string, ctx: CheckerContext
 	}
 	let claimedSyms: int32[] = [];
 	let claimedTypes: int32[] = [];
+	let claimedTypeNames: string[] = [];
 	if (u.problem == "" && u.row("c")) {
 		claimedSyms = u.getIntList();
 		claimedTypes = u.getIntList();
 		u.getIntList();
+		claimedTypeNames = u.getTexts();
+		u.close();
+	}
+	let claimedSymNames: string[] = [];
+	if (full && u.problem == "" && u.row("r")) {
+		claimedSymNames = u.getTexts();
 		u.close();
 	}
 	let root: Node | null = null;
@@ -597,7 +1194,7 @@ export function decodeLowered(text: string, modPath: string, ctx: CheckerContext
 	}
 	if (u.problem != "" || root == null) throw new Error(`internal: lowered tree of ${modPath} cannot be read: ${u.problem != "" ? u.problem : "no root"}`);
 	if (nameTexts.length > syms.length) throw new Error(`internal: lowered tree of ${modPath} names ${nameTexts.length} symbols of ${syms.length}`);
-	missingNames(modPath, u, reg);
+	missingNames(modPath, u, reg, refusal);
 	const adopted = new HashSet<int32>();
 	for (let i = 0; i < names.keys.length; i += 1) {
 		const key = names.keys[i];
@@ -622,8 +1219,10 @@ export function decodeLowered(text: string, modPath: string, ctx: CheckerContext
 			u.objs.typeWellKnown[ti] = 0;
 		}
 	}
-	for (const i of claimedSyms) {
-		const name = `@${modPath}#${i}`;
+	const seenSymNames = new HashMap<string, int32>();
+	for (let k = 0; k < claimedSyms.length; k += 1) {
+		const i = claimedSyms[k];
+		const name = i >= 0 && i < syms.length ? (k < claimedSymNames.length ? claimedSymNames[k] : claimNameOf(modPath, syms[i].name, seenSymNames, "")) : "";
 		const live = reg.homes.symsByName.get(name);
 		if (live == null || i < 0 || i >= syms.length) throw new Error(`internal: lowered tree of ${modPath} claims ${name}, which no module of this build holds`);
 		const moved = sameSymbol(syms[i], live);
@@ -633,8 +1232,9 @@ export function decodeLowered(text: string, modPath: string, ctx: CheckerContext
 		adopted.add(i);
 		u.objs.keptSym.add(i);
 	}
-	for (const i of claimedTypes) {
-		const name = `@${modPath}#t${i}`;
+	for (let k = 0; k < claimedTypes.length; k += 1) {
+		const i = claimedTypes[k];
+		const name = claimedTypeNames[k];
 		const live = reg.homes.typesByName.get(name);
 		if (live == null || i < 0 || i >= types.length) throw new Error(`internal: lowered tree of ${modPath} claims ${name}, which no module of this build holds`);
 		const moved = sameType(types[i], live);
@@ -708,12 +1308,41 @@ export function loweredUnitsMode(): string {
 	return mode;
 }
 
+function storedPath(modPath: string): string {
+	return modPath == "" ? "" : portableModulePath(buildModuleNameRoots(), modPath);
+}
+
+const loadedPaths = new HashMap<string, string>();
+let loadedPathsRoots: string[] = ["", "", ""];
+
+// A stored module path under this build's roots, resolved once per path text while the roots stay the same.
+function loadedPath(text: string): string {
+	const roots = buildModuleNameRoots();
+	if (roots.compiler != loadedPathsRoots[0] || roots.packages != loadedPathsRoots[1] || roots.project != loadedPathsRoots[2]) {
+		loadedPaths.clear();
+		loadedPathsRoots = [roots.compiler, roots.packages, roots.project];
+	}
+	const held = loadedPaths.get(text);
+	if (held != null) return held;
+	const path = resolvePortableModulePath(roots, text);
+	loadedPaths.set(text, path);
+	return path;
+}
+
+export function unitModuleKey(modPath: string): string {
+	if (modPath.startsWith("//S/") || modPath.startsWith("//P/")) return modPath;
+	const roots = buildModuleNameRoots();
+	const rooted = rootModulePath(modPath, roots);
+	if (rooted.mark == "" && isAbsolute(rooted.path)) throw new Error(`internal: the module ${modPath} is under no module root, so a unit cannot name it apart from this checkout`);
+	return rootedModuleKey(roots, modPath);
+}
+
 export function loweredSourceDigest(rawSource: string): string {
-	return sha256(rawSource.asBytes()).toHex();
+	return sha256Hex(rawSource.asBytes());
 }
 
 function unitFile(dir: string, modPath: string): string {
-	return `${dir}/${hashContent(modPath)}.lu`;
+	return `${dir}/${hashContent(unitModuleKey(modPath))}.lu`;
 }
 
 export class LoweredToWrite {
@@ -755,6 +1384,32 @@ export class LoadedLowered {
 	pub: LoweredPub = new LoweredPub();
 }
 
+class StoredPath {
+	param: int32 = 0;
+	thisFirst: boolean = false;
+	steps: string[] = [];
+	indexes: int32[] = [];
+	types: int32[] = [];
+}
+
+class StoredClaim {
+	sym: int32 = 0;
+	construction: boolean = false;
+	digest: string = "";
+	flags: int32 = 0;
+	refParamWrites: int32 = 0;
+	refParamElementWrites: int32 = 0;
+	slots: string[] = [];
+	holders: int32[] = [];
+	paramCalls: int32[] = [];
+	edgeReads: int32[] = [];
+	refTargets: int32[] = [];
+	retained: int32 = 0;
+	views: string[] = [];
+	viewHolders: int32[] = [];
+	storage: StoredPath[] = [];
+}
+
 export class OpenUnit {
 	stageT: boolean = false;
 	modPath: string = "";
@@ -763,16 +1418,29 @@ export class OpenUnit {
 	nameTexts: string[] = [];
 	names: DefinedNames = new DefinedNames();
 	claimedSyms: int32[] = [];
+	claimedSymNames: string[] = [];
 	claimedTypes: int32[] = [];
+	claimedTypeNames: string[] = [];
 	declPairs: int32[] = [];
 	root: Node = null as unknown as Node;
+	deferred: boolean = false;
+	applied: boolean = false;
+	rootAt: int32 = -1;
+	offerAt: int32[] = [];
+	offerKinds: int32[] = [];
+	topRoutines: int32[] | null = null;
+	topOwners: int32[] | null = null;
+	decodedFor: string = "";
 	adoptSym: int32[] = [];
 	adoptSymShell: Symbol[] = [];
 	adoptType: int32[] = [];
 	adoptTypeShell: Type[] = [];
+	keptTypes: HashSet<Type> = new HashSet<Type>();
 	opKeys: string[] = [];
 	opSyms: int32[] = [];
 	opCanon: boolean[] = [];
+	opSeeded: boolean[] = [];
+	seededNames: string[] = [];
 	diagnostics: ModuleError[] = [];
 	asyncHits: int32[] = [];
 	offers: PublishedOffers = new PublishedOffers();
@@ -790,25 +1458,42 @@ export class OpenUnit {
 	textsHead: int32 = 0;
 	mints: string[] = [];
 	mintsHead: int32 = 0;
+	tails: int32[] = [];
+	contractFn: int32[] = [];
+	contractClone: int32[] = [];
+	contractParams: int32[][] = [];
+	contractSlots: string[][] = [];
+	contractHolders: int32[][] = [];
+	factRows: StoredClaim[] = [];
+	factGlobals: int32[] = [];
+	factGlobalFrees: int32[] = [];
+	anCtxTexts: string[] = [];
 	lateAt: int32[] = [];
 	lateFlags: int32[][] = [];
+	pendingFresh: HashSet<Symbol> | null = null;
+	pendingRewritten: HashSet<Symbol> | null = null;
 }
 
-function checkHeader(text: string, modPath: string, expected: LoweredGuard): int32 {
-	const want = [LOWERED_MAGIC, `K\t${escapeP(modPath)}`, `G\tsource\t${expected.source}`, `G\tconfig\t${escapeP(expected.config)}`, `G\tcompiler\t${escapeP(expected.compiler)}`];
+function headerMiss(text: string, modPath: string, expected: LoweredGuard, into: ProbedUnits): boolean {
+	const want = [LOWERED_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tsource\t${expected.source}`, `G\tconfig\t${escapeP(expected.config)}`, `G\tcompiler\t${escapeP(expected.compiler)}`];
 	const which = ["format", "module path", "module source", "config", "compiler"];
 	let at = 0;
 	for (let k = 0; k < want.length; k += 1) {
 		const stop = text.indexOf("\n", at);
 		const line = stop < 0 ? text.substring(at) : text.substring(at, stop);
-		if (line != want[k]) throw new Error(`internal: lowered unit of ${modPath} was written for other inputs: ${which[k]}`);
+		if (line != want[k]) {
+			into.reason = which[k];
+			return true;
+		}
 		at = stop < 0 ? text.length : stop;
 		if (k + 1 < want.length) at += 1;
 	}
-	return at as int32;
+	into.texts.push(text);
+	into.headerEnds.push(at as int32);
+	return false;
 }
 
-function homeChecked(reg: LoweredHomes, modPath: string, program: Node): void {
+function homeChecked(reg: LoweredHomes, modPath: string, program: Node): Symbol[] {
 	const w = new RowWriter();
 	w.ownPath = modPath;
 	w.enqNode(program);
@@ -817,39 +1502,112 @@ function homeChecked(reg: LoweredHomes, modPath: string, program: Node): void {
 	for (const s of w.syms) if (s.modulePath == modPath) own.push(s);
 	const twice = reg.homes.homeSymbols(own);
 	if (twice != "") throw new Error(`internal: the checked tree of ${modPath} defines ${twice} twice${holdersOf(reg, twice, own)}`);
+	return own;
 }
 
-function openUnit(dir: string, m: LoweredToLoad, config: string, compiler: string, reg: LoweredHomes): OpenUnit {
-	const modPath = m.modPath;
-	const file = readFile(unitFile(dir, modPath));
-	if (!file.ok) throw new Error(`internal: lowered unit of ${modPath} is missing from ${dir}`);
-	const sealed = checkedRowPayload(file.value);
-	if (sealed == null) throw new Error(`internal: lowered unit of ${modPath} fails its payload checksum`);
-	const text = sealed;
-	const expected = new LoweredGuard();
-	expected.source = loweredSourceDigest(m.rawSource);
-	expected.config = config;
-	expected.compiler = compiler;
-	const headerEnd = checkHeader(text, modPath, expected);
-	return parseUnit(text, headerEnd, modPath, m.ctx, reg, false);
+// The symbols a tree defines as it stands after preparation and settling, which minted routines of its own (the callback readers' clones), held under their keys so a stored unit that defines the same key reads back the Symbol this build made.
+export function homeTreeSymbols(reg: LoweredHomes, modPath: string, tree: Node): void {
+	homeChecked(reg, modPath, tree);
 }
 
-function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: CheckerContext, reg: LoweredHomes, stageT: boolean): OpenUnit {
+// The module's own symbols as its loaded stage-T unit holds them: the unit was written from the closure of the same tree, so a module that runs no preparation of its own is homed from them without a walk of its tree.
+export function unitOwnSymbols(p: OpenUnit, modPath: string): Symbol[] {
+	return p.u.objs.syms.filter((s: Symbol): boolean => s.modulePath == modPath);
+}
+
+export function homeOwnSymbols(reg: LoweredHomes, modPath: string, own: Symbol[]): void {
+	const twice = reg.homes.homeSymbols(own);
+	if (twice != "") throw new Error(`internal: the stage-T unit of ${modPath} defines ${twice} twice${holdersOf(reg, twice, own)}`);
+}
+
+export function ownSymbolsDiffer(modPath: string, tree: Node, own: Symbol[]): string {
+	const w = new RowWriter();
+	w.ownPath = modPath;
+	w.enqNode(tree);
+	w.closeOver();
+	const walked: Symbol[] = [];
+	for (const s of w.syms) if (s.modulePath == modPath) walked.push(s);
+	const a = new HomeTable();
+	const b = new HomeTable();
+	const twiceA = a.homeSymbols(walked);
+	const twiceB = b.homeSymbols(own);
+	if (twiceA != "" || twiceB != "") return `${twiceA != "" ? `the walk defines ${twiceA} twice` : `the unit defines ${twiceB} twice`}`;
+	for (const key of a.symsByName.keys()) if (b.symsByName.get(key) != a.symsByName.get(key)) return `symbol ${key}: ${b.symsByName.has(key) ? "the unit holds another symbol" : "the walk reaches it, the unit does not"}`;
+	for (const key of b.symsByName.keys()) if (!a.symsByName.has(key)) return `symbol ${key}: the unit holds it, the walk does not reach it`;
+	for (const key of a.typesByName.keys()) if (b.typesByName.get(key) != a.typesByName.get(key)) return `type ${key}: ${b.typesByName.has(key) ? "the unit holds another type" : "the walk reaches it, the unit does not"}`;
+	for (const key of b.typesByName.keys()) if (!a.typesByName.has(key)) return `type ${key}: the unit holds it, the walk does not reach it`;
+	return "";
+}
+
+export class ProbedUnits {
+	reason: string = "";
+	culprit: string = "";
+	texts: string[] = [];
+	headerEnds: int32[] = [];
+}
+
+export function probeLoweredUnits(dir: string, mods: LoweredToLoad[], config: string, compiler: string): ProbedUnits {
+	const out = new ProbedUnits();
+	for (const m of mods) {
+		out.culprit = m.modPath;
+		const path = unitFile(dir, m.modPath);
+		if (!exists(path)) {
+			out.reason = "no unit";
+			return out;
+		}
+		const file = readFile(path);
+		if (!file.ok) {
+			out.reason = "unreadable";
+			return out;
+		}
+		const sealed = checkedRowPayload(file.value);
+		if (sealed == null) {
+			out.reason = "payload checksum";
+			return out;
+		}
+		const expected = new LoweredGuard();
+		expected.source = loweredSourceDigest(m.rawSource);
+		expected.config = config;
+		expected.compiler = compiler;
+		if (headerMiss(sealed, m.modPath, expected, out)) return out;
+	}
+	out.culprit = "";
+	return out;
+}
+
+function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: CheckerContext, reg: LoweredHomes, stageT: boolean, full: boolean = false, defer: boolean = false): OpenUnit {
 	const p = new OpenUnit();
 	p.stageT = stageT;
 	p.modPath = modPath;
 	p.ctx = ctx;
+	const log = reg.homedLog;
+	const flowOf = stageT ? "t.open" : "a.open";
+	const fPack = flowStart();
 	const u = new UnitIn(text);
+	flowStop(`${flowOf}.pack`, fPack);
 	let itemPaths: string[] = [];
 	p.u = u;
 	u.rd.pos = headerEnd;
 	u.objs.homes = reg.homes;
 	u.objs.lowered = true;
+	u.objs.deferNodes = defer;
+	p.deferred = defer;
+	let group = "";
+	let fGroup = flowStart();
 	let tag = u.rd.startRow();
-	while (tag >= 0 && u.objs.readObjectRow(tag, u.rd)) {
+	while (tag >= 0) {
+		const now = tag == 78 ? "nodes" : tag == 83 || tag == 81 ? "syms" : tag == 84 || tag == 76 ? "types" : "other";
+		if (now != group) {
+			if (group != "") flowStop(`${flowOf}.rows.${group}`, fGroup);
+			group = now;
+			fGroup = flowStart();
+		}
+		if (!u.objs.readObjectRow(tag, u.rd)) break;
 		if (u.rd.bad) throw new Error(`internal: lowered unit of ${modPath} has a malformed object row`);
 		tag = u.rd.startRow();
 	}
+	if (group != "") flowStop(`${flowOf}.rows.${group}`, fGroup);
+	const fRest = flowStart();
 	u.peeked = tag;
 	if (u.row("i")) {
 		p.nameTexts = u.getTexts();
@@ -871,12 +1629,25 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 		p.claimedSyms = u.getIntList();
 		p.claimedTypes = u.getIntList();
 		p.declPairs = u.getIntList();
+		p.claimedTypeNames = u.getTexts();
+		u.close();
+	}
+	if (full && u.problem == "" && u.row("r")) {
+		p.claimedSymNames = u.getTexts();
 		u.close();
 	}
 	if (u.problem == "" && u.row("p")) {
-		const root = u.getNode();
+		if (defer) p.rootAt = u.getI32();
+		else {
+			const root = u.getNode();
+			if (root != null) p.root = root;
+		}
 		u.close();
-		if (root != null) p.root = root;
+	}
+	if (stageT && u.problem == "" && u.row("j")) {
+		p.topRoutines = u.getIntList();
+		p.topOwners = u.getIntList();
+		u.close();
 	}
 	if (u.problem == "" && u.row("o")) {
 		const n = u.getCount();
@@ -886,6 +1657,7 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			p.opKeys.push(u.getText());
 			p.opSyms.push(u.getI32());
 			p.opCanon.push(u.getBool());
+			p.opSeeded.push(u.getBool());
 			u.close();
 		}
 	}
@@ -910,6 +1682,10 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 		p.ctxTexts = u.getTexts();
 		u.close();
 	}
+	if (u.problem == "" && u.row("z")) {
+		p.seededNames = u.getTexts();
+		u.close();
+	}
 	if (u.problem == "" && u.row("h")) {
 		const n = u.getCount();
 		u.close();
@@ -917,16 +1693,22 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			if (!u.row("H")) break;
 			const kind = u.getI32();
 			const key = u.getText();
-			const body = u.getNode();
+			const at = defer ? u.getI32() : -1;
+			const body = defer ? null : u.getNode();
 			const digest = u.getText();
 			u.close();
-			if (kind < 0 || kind > 2 || body == null) throw new Error(`internal: lowered unit of ${modPath} offers '${key}' as kind ${kind}`);
+			if (kind < 0 || kind > 2 || (body == null && at < 0)) throw new Error(`internal: lowered unit of ${modPath} offers '${key}' as kind ${kind}`);
 			p.offers.keys[kind].push(key);
-			p.offers.bodies[kind].push(body);
+			p.offers.digests[kind].push(digest);
+			if (body != null) p.offers.bodies[kind].push(body);
+			else {
+				p.offerAt.push(at);
+				p.offerKinds.push(kind);
+			}
 			p.offerDigests.push(digest);
 		}
 	}
-	if (stageT) {
+	if (stageT || full) {
 		if (u.problem == "" && u.row("u")) {
 			p.headOps = u.getCount();
 			u.close();
@@ -961,16 +1743,82 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			u.close();
 		}
 		if (u.problem == "" && u.row("k")) {
-			p.mints = u.getTexts();
+			p.mints = u.getTexts().map((row: string): string => mapMintRowPaths(row, loadedPath));
 			p.mintsHead = u.getCount();
 			u.close();
 		}
 	}
+	if (full) {
+		if (u.problem == "" && u.row("b")) {
+			p.tails = u.getIntList();
+			u.close();
+		}
+		if (u.problem == "" && u.row("e")) {
+			const n = u.getCount();
+			u.close();
+			for (let i = 0; i < n && u.problem == ""; i += 1) {
+				if (!u.row("C")) break;
+				p.contractFn.push(u.getI32());
+				p.contractClone.push(u.getI32());
+				p.contractParams.push(u.getIntList());
+				p.contractSlots.push(u.getTexts());
+				const holders: int32[] = [];
+				const held = u.getCount();
+				for (let h = 0; h < held; h += 1) holders.push(u.getI32());
+				p.contractHolders.push(holders);
+				u.close();
+			}
+		}
+		if (u.problem == "" && u.row("x")) {
+			const n = u.getCount();
+			p.factGlobals = u.getIntList();
+			p.factGlobalFrees = u.getIntList();
+			u.close();
+			for (let i = 0; i < n && u.problem == ""; i += 1) {
+				if (!u.row("X")) break;
+				const c = new StoredClaim();
+				c.sym = u.getI32();
+				c.construction = u.getBool();
+				c.digest = u.getText();
+				c.flags = u.getI32();
+				c.refParamWrites = u.getI32();
+				c.refParamElementWrites = u.getI32();
+				c.slots = u.getTexts();
+				c.holders = u.getIntList();
+				c.paramCalls = u.getIntList();
+				c.edgeReads = u.getIntList();
+				c.refTargets = u.getIntList();
+				c.retained = u.getI32();
+				c.views = u.getTexts();
+				c.viewHolders = u.getIntList();
+				const paths = u.getCount();
+				u.close();
+				for (let k = 0; k < paths && u.problem == ""; k += 1) {
+					if (!u.row("Z")) break;
+					const path = new StoredPath();
+					path.param = u.getI32();
+					path.thisFirst = u.getBool();
+					path.steps = u.getTexts();
+					path.indexes = u.getIntList();
+					path.types = u.getIntList();
+					u.close();
+					c.storage.push(path);
+				}
+				p.factRows.push(c);
+			}
+		}
+		if (u.problem == "" && u.row("y")) {
+			p.anCtxTexts = u.getTexts();
+			u.close();
+		}
+	}
 	if (u.problem == "" && u.row("q")) {
-		itemPaths = u.getTexts();
+		itemPaths = u.getTexts().map(loadedPath);
 		u.close();
 	}
-	if (u.problem != "" || p.root == null) throw new Error(`internal: lowered unit of ${modPath} cannot be read: ${u.problem != "" ? u.problem : "no root"}`);
+	if (u.problem != "" || (p.root == null && p.rootAt < 0)) throw new Error(`internal: lowered unit of ${modPath} cannot be read: ${u.problem != "" ? u.problem : "no root"}`);
+	flowStop(`${flowOf}.rows.rest`, fRest);
+	const fNames = flowStart();
 	const syms = u.objs.syms;
 	const types = u.objs.types;
 	for (const s of syms) if (s.itemModule >= 0 && s.itemModule < itemPaths.length) s.itemModule = moduleItemId(itemPaths[s.itemModule]);
@@ -987,7 +1835,11 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			p.adoptSym.push(si);
 			p.adoptSymShell.push(shell);
 			syms[si] = live;
-		} else if (!reg.homes.homeSym(key, shell)) throw new Error(`internal: lowered unit of ${modPath} defines ${key} twice${holdersOf(reg, key, [shell])}`);
+			if (full) u.objs.shellOfSym.set(live, shell);
+		} else {
+			if (!reg.homes.homeSym(key, shell)) throw new Error(`internal: lowered unit of ${modPath} defines ${key} twice${holdersOf(reg, key, [shell])}`);
+			if (log != null) log.push(`s\t${key}`);
+		}
 		const tis: int32[] = [p.names.ownTypes[i], p.names.nominalTypes[i]];
 		for (let k = 0; k < 2; k += 1) {
 			const ti = tis[k];
@@ -1002,22 +1854,147 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 				if (live != shellType) {
 					p.adoptType.push(ti);
 					p.adoptTypeShell.push(shellType);
-					if (u.objs.typeWellKnown[ti] < 0) types[ti] = live;
+					if (u.objs.typeWellKnown[ti] < 0) {
+						types[ti] = live;
+						if (full) u.objs.shellOfType.set(live, shellType);
+					}
 				}
-			} else if (!reg.homes.homeType(name, shellType)) throw new Error(`internal: lowered unit of ${modPath} defines ${name} twice`);
+			} else {
+				if (!reg.homes.homeType(name, shellType)) throw new Error(`internal: lowered unit of ${modPath} defines ${name} twice`);
+				if (log != null) log.push(`t\t${name}`);
+			}
 		}
 	}
-	for (const i of p.claimedSyms) {
+	flowStop(`${flowOf}.names.keys`, fNames);
+	const fClaimSyms = flowStart();
+	const seenSymNames = new HashMap<string, int32>();
+	for (let k = 0; k < p.claimedSyms.length; k += 1) {
+		const i = p.claimedSyms[k];
 		if (i < 0 || i >= syms.length) throw new Error(`internal: lowered unit of ${modPath} claims a symbol outside it`);
-		if (!reg.homes.homeSym(`@${modPath}#${i}`, syms[i])) throw new Error(`internal: lowered unit of ${modPath} claims @${modPath}#${i} twice`);
-		if (stageT) reg.symClaims.set(syms[i], `@${modPath}#${i}`);
+		const name = full ? p.claimedSymNames[k] : claimNameOf(modPath, syms[i].name, seenSymNames, "");
+		if (name == null || name == "") throw new Error(`internal: lowered unit of ${modPath} claims a symbol with no name`);
+		if (full && reg.homes.symsByName.has(name)) {
+			const live = reg.homes.symsByName.get(name)!;
+			const moved = sameIdentity(syms[i], live);
+			if (moved != "") throw new Error(`internal: lowered unit of ${modPath} reads the claim ${name} back with another ${moved}`);
+			p.adoptSym.push(i);
+			p.adoptSymShell.push(syms[i]);
+			if (full) u.objs.shellOfSym.set(live, syms[i]);
+			syms[i] = live;
+			continue;
+		}
+		if (!reg.homes.homeSym(name, syms[i])) throw new Error(`internal: lowered unit of ${modPath} claims ${name} twice`);
+		if (log != null) log.push(`s\t${name}`);
+		if (stageT || full) noteSymClaim(reg, syms[i], name);
 	}
-	for (const i of p.claimedTypes) {
+	flowStop(`${flowOf}.names.claimedSyms`, fClaimSyms);
+	const fClaimTypes = flowStart();
+	const wrappersRead = new HashSet<string>();
+	const wrapperAt: int32[] = [];
+	const wrapperShell: Type[] = [];
+	const routineAt: int32[] = [];
+	const routineShell: Type[] = [];
+	for (let k = 0; k < p.claimedTypes.length; k += 1) {
+		const i = p.claimedTypes[k];
+		const name = p.claimedTypeNames[k];
 		if (i < 0 || i >= types.length) throw new Error(`internal: lowered unit of ${modPath} claims a type outside it`);
-		if (!reg.homes.homeType(`@${modPath}#t${i}`, types[i])) throw new Error(`internal: lowered unit of ${modPath} claims @${modPath}#t${i} twice`);
-		if (stageT) reg.typeClaims.set(types[i], `@${modPath}#t${i}`);
+		if (name.startsWith(PLAIN_WRAPPER_NAME)) {
+			if (wrappersRead.has(name)) continue;
+			wrappersRead.add(name);
+		}
+		if (!name.startsWith("@")) {
+			const live = reg.homes.typesByName.get(name);
+			if (live != null && live != types[i] && (reg.fnTypeName.get(live) == name || name.startsWith(PLAIN_WRAPPER_NAME))) {
+				const moved = sameTypeIdentity(types[i], live);
+				if (moved != "") throw new Error(`internal: lowered unit of ${modPath} reads the type ${name} back with another ${moved}`);
+				p.adoptType.push(i);
+				p.adoptTypeShell.push(types[i]);
+				if (name.startsWith(PLAIN_WRAPPER_NAME)) {
+					wrapperAt.push(i);
+					wrapperShell.push(types[i]);
+				} else {
+					routineAt.push(i);
+					routineShell.push(types[i]);
+				}
+				types[i] = live;
+				continue;
+			}
+			reg.homes.typesByName.set(name, types[i]);
+			if (log != null) log.push(`t\t${name}`);
+			if (stageT || full) noteTypeClaim(reg, types[i], name);
+			continue;
+		}
+		if (full && reg.homes.typesByName.has(name)) {
+			const live = reg.homes.typesByName.get(name)!;
+			const moved = sameTypeIdentity(types[i], live);
+			if (moved != "") throw new Error(`internal: lowered unit of ${modPath} reads the claim ${name} back with another ${moved}`);
+			if (live != types[i]) {
+				p.adoptType.push(i);
+				p.adoptTypeShell.push(types[i]);
+				if (u.objs.typeWellKnown[i] < 0) types[i] = live;
+			}
+			continue;
+		}
+		if (!reg.homes.homeType(name, types[i])) throw new Error(`internal: lowered unit of ${modPath} claims ${name} twice`);
+		if (log != null) log.push(`t\t${name}`);
+		if (stageT || full) noteTypeClaim(reg, types[i], name);
 	}
+	flowStop(`${flowOf}.names.claimedTypes`, fClaimTypes);
+	if (wrapperAt.length > 0 || routineAt.length > 0) u.objs.onNamesResolved = (): void => {
+		keepWrappersOfOtherObjects(types, u.objs, wrapperAt, wrapperShell);
+		keepKeyedRoutineTypes(types, u.objs, routineAt, routineShell, p.keptTypes, flowOf);
+	};
 	return p;
+}
+
+// A wrapper read under the name of one another unit wrote is that unit's object only when it wraps the very objects this unit's row names, as the checker interns a wrapper by the object it wraps; otherwise the row keeps its own object, and a wrapper of it in turn.
+function keepWrappersOfOtherObjects(types: Type[], objs: RowReader, at: int32[], shells: Type[]): void {
+	let moved = true;
+	while (moved) {
+		moved = false;
+		for (let k = 0; k < at.length; k += 1) {
+			if (types[at[k]] == shells[k] || objs.rowLinksAre(at[k], types[at[k]])) continue;
+			types[at[k]] = shells[k];
+			moved = true;
+		}
+	}
+}
+
+// A routine type read under its symbol's key is the one object the checker made for that symbol: a unit whose row names other objects for its parts links that row into the row's own shell, and the object takes from it only the parts whose content differs (`takeChangedParts`), since a pass lowering the symbol's module rewrites them in a cold build.
+function keepKeyedRoutineTypes(types: Type[], objs: RowReader, at: int32[], shells: Type[], kept: HashSet<Type>, flowOf: string): void {
+	for (let k = 0; k < at.length; k += 1) {
+		const live = types[at[k]];
+		if (live == shells[k] || objs.rowLinksAre(at[k], live) || objs.shellOfType.has(live)) continue;
+		objs.shellOfType.set(live, shells[k]);
+		kept.add(live);
+		flowTally(`${flowOf}.keyedRoutine.kept`, 1);
+	}
+}
+
+// The object keeps each part of the same content as the unit's, so one build holds one object per content, and takes the unit's part where a pass rewrote it, as the cold build holds it.
+function takeChangedParts(live: Type, shell: Type): void {
+	const pick = (own: Type | null, read: Type | null): Type | null => own != null && read != null && own != read && claimedTypeIdentity(own) == claimedTypeIdentity(read) ? own : read;
+	const children = live.typeChildren;
+	const held = live.heldFields;
+	const typeReturn = live.typeReturn;
+	const typeExtra = live.typeExtra;
+	const readonlyView = live.readonlyView;
+	const mutableView = live.mutableView;
+	const typeParamDefault = live.typeParamDefault;
+	const typeInst = live.typeInst;
+	const ownedType = live.ownedType;
+	const plainType = live.plainType;
+	copyLinkedType(live, shell);
+	if (children.length == live.typeChildren.length) for (let j = 0; j < children.length; j += 1) live.typeChildren[j] = pick(children[j], live.typeChildren[j])!;
+	if (held != null && live.heldFields != null && held.length == live.heldFields.length) for (let j = 0; j < held.length; j += 1) live.heldFields[j] = pick(held[j], live.heldFields[j])!;
+	live.typeReturn = pick(typeReturn, live.typeReturn);
+	live.typeExtra = pick(typeExtra, live.typeExtra);
+	live.readonlyView = pick(readonlyView, live.readonlyView);
+	live.mutableView = pick(mutableView, live.mutableView);
+	live.typeParamDefault = pick(typeParamDefault, live.typeParamDefault);
+	live.typeInst = pick(typeInst, live.typeInst);
+	live.ownedType = pick(ownedType, live.ownedType);
+	live.plainType = pick(plainType, live.plainType);
 }
 
 function declaresRoutineOrType(kind: NodeKind): boolean {
@@ -1028,9 +2005,18 @@ function declaresRoutineOrType(kind: NodeKind): boolean {
 function linkUnit(p: OpenUnit, reg: LoweredHomes): void {
 	const modPath = p.modPath;
 	const u = p.u;
+	const flowOf = p.stageT ? "t.link" : "a.link";
+	const fMissing = flowStart();
 	missingNames(modPath, u, reg);
+	flowStop(`${flowOf}.missing`, fMissing);
+	const fTs = flowStart();
 	if (!u.objs.linkTypesAndSymbols()) throw new Error(`internal: lowered unit of ${modPath}: a type or symbol row does not link${u.objs.missing != "" ? ` (${u.objs.missing})` : ""}`);
-	if (!u.objs.linkNodes(u.rd)) throw new Error(`internal: lowered unit of ${modPath}: a node row does not link (first bad: node ${u.objs.badNode} of kind ${u.objs.badNode >= 0 ? u.objs.nodes[u.objs.badNode].kind.toString() : "?"})`);
+	flowStop(`${flowOf}.typesAndSymbols`, fTs);
+	if (u.objs.deferNodes) return;
+	const fNodes = flowStart();
+	const linked = u.objs.linkNodes(u.rd);
+	flowStop(`${flowOf}.nodes`, fNodes);
+	if (!linked) throw new Error(`internal: lowered unit of ${modPath}: a node row does not link (first bad: node ${u.objs.badNode} of kind ${u.objs.badNode >= 0 ? u.objs.nodes[u.objs.badNode].kind.toString() : "?"})`);
 }
 
 function applyUnit(p: OpenUnit): void {
@@ -1057,6 +2043,7 @@ function applyUnit(p: OpenUnit): void {
 		live.fieldDecoratorNames = shell.fieldDecoratorNames;
 		live.metaKeys = shell.metaKeys;
 		live.nonisolatedFields = shell.nonisolatedFields;
+		if (u.objs.shellOfSym.has(live)) copyLinkedSym(live, shell);
 	}
 	for (let k = 0; k < p.lateAt.length; k += 1) {
 		if (p.lateAt[k] < 0 || p.lateAt[k] >= syms.length) throw new Error(`internal: lowered unit of ${modPath} adds flags to a symbol outside it`);
@@ -1071,15 +2058,26 @@ function applyUnit(p: OpenUnit): void {
 		live.typeNames = shell.typeNames;
 		live.optionalFields = shell.optionalFields;
 		live.readonlyFields = shell.readonlyFields;
+		if (p.keptTypes.has(live)) takeChangedParts(live, u.objs.shellOfType.get(live)!);
+		else if (u.objs.shellOfType.has(live)) copyLinkedType(live, shell);
 	}
-	const cache = p.ctx.table.identCache;
 	const adopted = new HashSet<int32>();
 	for (const i of p.adoptSym) adopted.add(i);
 	const fresh = new HashSet<Symbol>();
 	for (let i = 0; i < p.nameTexts.length; i += 1) if (!adopted.has(i as int32)) fresh.add(syms[i]);
 	const rewritten = new HashSet<Symbol>();
 	for (const i of p.adoptSym) rewritten.add(syms[i]);
-	if (!p.stageT) for (const n of u.objs.nodes) {
+	if (!p.stageT && p.deferred) {
+		p.pendingFresh = fresh;
+		p.pendingRewritten = rewritten;
+	} else if (!p.stageT) treeDeclNodes(u.objs.nodes, fresh, rewritten);
+	if (p.stageT && !p.deferred) for (let k = 0; k + 1 < p.declPairs.length; k += 2) syms[p.declPairs[k]].declNode = u.objs.nodes[p.declPairs[k + 1]];
+	restoreNameIds(p);
+	p.applied = true;
+}
+
+function treeDeclNodes(nodes: Node[], fresh: HashSet<Symbol>, rewritten: HashSet<Symbol>): void {
+	for (const n of nodes) {
 		if (!declaresRoutineOrType(n.kind)) continue;
 		const s = n.resolvedSym;
 		if (s == null) continue;
@@ -1091,7 +2089,15 @@ function applyUnit(p: OpenUnit): void {
 			if (s.declNode != null && s.declNode.kind != n.kind) s.declNode = n;
 		}
 	}
-	if (p.stageT) for (let k = 0; k + 1 < p.declPairs.length; k += 2) syms[p.declPairs[k]].declNode = u.objs.nodes[p.declPairs[k + 1]];
+}
+
+// A symbol of the unit that this build did not hold gets the name id of its text; one it held must already have that id.
+function restoreNameIds(p: OpenUnit): void {
+	const modPath = p.modPath;
+	const syms = p.u.objs.syms;
+	const cache = p.ctx.table.identCache;
+	const adopted = new HashSet<int32>();
+	for (const i of p.adoptSym) adopted.add(i);
 	for (let i = 0; i < p.nameTexts.length; i += 1) {
 		if (adopted.has(i as int32) || syms[i].nameId > 0) {
 			const held = syms[i].nameId > 0 ? identName(cache, syms[i].nameId) : "";
@@ -1110,15 +2116,17 @@ function unitPub(p: OpenUnit): LoadedLowered {
 	for (let i = 0; i < p.opKeys.length; i += 1) {
 		const at = p.opSyms[i];
 		if (at < 0 || at >= syms.length) throw new Error(`internal: lowered unit of ${modPath} lifts an operation on a symbol outside it`);
-		out.pub.ops.push({ key: p.opKeys[i], sym: syms[at], canon: p.opCanon[i] });
+		out.pub.ops.push({ key: p.opKeys[i], sym: syms[at], canon: p.opCanon[i], seeded: p.opSeeded[i] });
 	}
 	out.pub.diagnostics = p.diagnostics;
 	out.pub.asyncHits = p.asyncHits;
 	out.pub.offers = p.offers;
 	out.pub.ctxTexts = p.ctxTexts;
+	out.pub.seededNames = p.seededNames;
 	let at = 0;
 	for (let kind = 0; kind < 3; kind += 1) {
 		for (let i = 0; i < p.offers.keys[kind].length; i += 1) {
+			if (p.offers.decode != null) break;
 			if (lowerNodeDigest(p.offers.bodies[kind][i]) != p.offerDigests[at]) throw new Error(`internal: lowered unit of ${modPath} reads the offered body '${p.offers.keys[kind][i]}' back as another tree`);
 			at += 1;
 		}
@@ -1145,9 +2153,135 @@ function unitPub(p: OpenUnit): LoadedLowered {
 	out.pub.textsHead = p.textsHead;
 	out.pub.mints = p.mints;
 	out.pub.mintsHead = p.mintsHead;
+	out.pub.tails = p.tails;
+	out.pub.anCtxTexts = p.anCtxTexts;
+	out.pub.full = p.tails.length > 0;
+	for (let i = 0; i < p.contractFn.length; i += 1) {
+		const holders: (Type | null)[] = [];
+		for (const h of p.contractHolders[i]) {
+			if (h >= u.objs.types.length) throw new Error(`internal: lowered unit of ${modPath} holds a contract slot in a type outside it`);
+			holders.push(h < 0 ? null : u.objs.types[h]);
+		}
+		const fn = p.contractFn[i];
+		const clone = p.contractClone[i];
+		if (fn < 0 || fn >= syms.length || clone >= syms.length) throw new Error(`internal: lowered unit of ${modPath} states a contract on a symbol outside it`);
+		out.pub.contracts.push({ fn: syms[fn], clone: clone < 0 ? null : syms[clone], params: p.contractParams[i], slots: p.contractSlots[i], holders });
+	}
+	const symOf = (at: int32): Symbol => {
+		if (at < 0 || at >= syms.length) throw new Error(`internal: lowered unit of ${modPath} states a fact on a symbol outside it`);
+		return syms[at];
+	};
+	const typesOf = (ats: int32[]): (Type | null)[] => ats.map((at: int32): Type | null => {
+		if (at >= u.objs.types.length) throw new Error(`internal: lowered unit of ${modPath} states a fact on a type outside it`);
+		return at < 0 ? null : u.objs.types[at];
+	});
+	for (const g of p.factGlobals) out.pub.factGlobals.push(symOf(g));
+	out.pub.factGlobalFrees = p.factGlobalFrees;
+	for (const c of p.factRows) {
+		const edgeReads: Type[] = [];
+		for (const t of typesOf(c.edgeReads)) {
+			if (t == null) throw new Error(`internal: lowered unit of ${modPath} states an edge read of no type`);
+			edgeReads.push(t!);
+		}
+		const storage = c.storage.map((path: StoredPath): StoragePath => ({
+			param: path.param, thisFirst: path.thisFirst, steps: path.steps, types: typesOf(path.types),
+			indexes: path.indexes.map((at: int32): Node | null => {
+				if (at >= u.objs.nodes.length) throw new Error(`internal: lowered unit of ${modPath} states a storage index outside it`);
+				return at < 0 ? null : u.objs.nodes[at];
+			}),
+		}));
+		out.pub.facts.push({
+			sym: symOf(c.sym), construction: c.construction, digest: c.digest, flags: c.flags, refParamWrites: c.refParamWrites, refParamElementWrites: c.refParamElementWrites,
+			slots: c.slots, holders: typesOf(c.holders), paramCalls: c.paramCalls.map((at: int32): Symbol => symOf(at)), edgeReads, refTargets: typesOf(c.refTargets),
+			retained: c.retained, views: c.views, viewHolders: typesOf(c.viewHolders), storage,
+		});
+	}
 	return out;
 }
 
+
+// Reading a full unit among the other units: its own names are homed, and linking waits until every unit is read.
+// A deferred unit holds its node rows unread until its tree is wanted.
+export function openFullUnit(body: string, modPath: string, ctx: CheckerContext, reg: LoweredHomes, defer: boolean = false): OpenUnit {
+	const header = `${LOWERED_FULL_MAGIC}\nK\t${escapeP(unitModuleKey(modPath))}`;
+	if (!body.startsWith(header)) throw new Error(`internal: the full unit text is not the one of ${modPath}`);
+	const p = parseUnit(body, header.byteLength as int32, modPath, ctx, reg, false, true, defer);
+	if (p.deferred && p.offerAt.length > 0) p.offers.decode = (): void => {
+		materializeAnalysed(p, "offers");
+	};
+	return p;
+}
+
+export function factsNameNodes(p: OpenUnit): boolean {
+	return p.factRows.some((c: StoredClaim): boolean => c.storage.some((path: StoredPath): boolean => path.indexes.some((at: int32): boolean => at >= 0)));
+}
+
+// The analysed tree of a unit read without its node rows, decoded when first wanted: its nodes are read and linked and the declarations its symbols name are set as at apply. True when this call decoded it.
+export function materializeAnalysed(p: OpenUnit, why: string): boolean {
+	if (!p.deferred) return false;
+	const u = p.u;
+	if (!u.objs.materializeNodes(u.rd)) throw new Error(`internal: analysed unit of ${p.modPath}: a node row does not link when its tree is wanted (first bad: node ${u.objs.badNode})`);
+	const nodes = u.objs.nodes;
+	if (p.rootAt < 0 || p.rootAt >= nodes.length) throw new Error(`internal: analysed unit of ${p.modPath} roots its tree outside it`);
+	p.root = nodes[p.rootAt];
+	for (let i = 0; i < p.offerAt.length; i += 1) {
+		if (p.offerAt[i] < 0 || p.offerAt[i] >= nodes.length) throw new Error(`internal: analysed unit of ${p.modPath} offers a body outside it`);
+		const body = nodes[p.offerAt[i]];
+		if (lowerNodeDigest(body) != p.offerDigests[i]) throw new Error(`internal: analysed unit of ${p.modPath} reads the offered body at node ${p.offerAt[i]} back as another tree`);
+		p.offers.bodies[p.offerKinds[i]].push(body);
+	}
+	p.offers.decode = null;
+	p.deferred = false;
+	p.decodedFor = why;
+	if (p.applied) treeDeclNodes(nodes, p.pendingFresh!, p.pendingRewritten!);
+	p.pendingFresh = null;
+	p.pendingRewritten = null;
+	return true;
+}
+
+export function unresolvedNames(p: OpenUnit, reg: LoweredHomes): string[] {
+	return unresolvedOf(p.u, reg);
+}
+
+export function linkOpenUnit(p: OpenUnit, reg: LoweredHomes): void {
+	linkUnit(p, reg);
+	restoreNameIds(p);
+}
+
+export function openUnitTypes(p: OpenUnit): Type[] {
+	return p.u.objs.types;
+}
+
+export function settleOpenUnit(p: OpenUnit): void {
+	p.u.objs.settleOwnTypes();
+}
+
+// Takes back the names a unit registered while the log held them from `from` on, so a unit that is not used leaves no name for another to resolve to.
+export function forgetHomed(reg: LoweredHomes, from: int32, to: int32): void {
+	const log = reg.homedLog;
+	if (log == null) throw new Error("internal: names are forgotten from a log that was never kept");
+	for (let i = from; i < to; i += 1) {
+		const cols = log[i].split("\t");
+		if (cols[0] == "s") {
+			const s = reg.homes.symsByName.get(cols[1]);
+			if (s != null) reg.symClaims.delete(s);
+			reg.homes.symsByName.delete(cols[1]);
+		} else {
+			const t = reg.homes.typesByName.get(cols[1]);
+			if (t != null) reg.typeClaims.delete(t);
+			reg.homes.typesByName.delete(cols[1]);
+		}
+	}
+}
+
+export function applyOpenUnit(p: OpenUnit): void {
+	applyUnit(p);
+	p.u.objs.settleOwnTypes();
+}
+
+export function openUnitPub(p: OpenUnit): LoadedLowered {
+	return unitPub(p);
+}
 
 function finishUnit(p: OpenUnit, reg: LoweredHomes): LoadedLowered {
 	linkUnit(p, reg);
@@ -1155,11 +2289,12 @@ function finishUnit(p: OpenUnit, reg: LoweredHomes): LoadedLowered {
 	return unitPub(p);
 }
 
-export function loadLoweredUnits(dir: string, mods: LoweredToLoad[], config: string, compiler: string): LoadedLowered[] {
+export function loadLoweredUnits(probed: ProbedUnits, mods: LoweredToLoad[]): LoadedLowered[] {
+	if (probed.reason != "" || probed.texts.length != mods.length) throw new Error(`internal: lowered units loaded after their probe found ${probed.reason != "" ? probed.reason : `${probed.texts.length} units for ${mods.length} modules`}`);
 	const reg = new LoweredHomes();
 	for (const m of mods) homeChecked(reg, m.modPath, m.program);
 	const open: OpenUnit[] = [];
-	for (const m of mods) open.push(openUnit(dir, m, config, compiler, reg));
+	for (let i = 0; i < mods.length; i += 1) open.push(parseUnit(probed.texts[i], probed.headerEnds[i], mods[i].modPath, mods[i].ctx, reg, false));
 	const out: LoadedLowered[] = [];
 	for (const p of open) out.push(finishUnit(p, reg));
 	return out;
@@ -1192,11 +2327,21 @@ export function loweredCtxTexts(ctx: CheckerContext): string[] {
 	return [ctx.includeDirectives, ctx.compileDirectives, ctx.compilerFlags];
 }
 
-export function applyLoweredCtxTexts(ctx: CheckerContext, texts: string[]): void {
-	if (texts.length != 3) throw new Error(`internal: a lowered unit of ${ctx.modulePath} carries ${texts.length} context texts, expected 3`);
-	ctx.includeDirectives = texts[0];
-	ctx.compileDirectives = texts[1];
-	ctx.compilerFlags = texts[2];
+export function loweredCtxAdded(before: string[], ctx: CheckerContext): string[] {
+	const after = loweredCtxTexts(ctx);
+	const added: string[] = [];
+	for (let i = 0; i < after.length; i += 1) {
+		if (!after[i].startsWith(before[i])) throw new Error(`internal: the transform of ${ctx.modulePath} rewrote context text ${i} instead of appending to it, so a unit cannot carry it`);
+		added.push(after[i].slice(before[i].byteLength, after[i].byteLength));
+	}
+	return added;
+}
+
+export function applyLoweredCtxTexts(ctx: CheckerContext, added: string[]): void {
+	if (added.length != 3) throw new Error(`internal: a lowered unit of ${ctx.modulePath} carries ${added.length} context texts, expected 3`);
+	ctx.includeDirectives = ctx.includeDirectives + added[0];
+	ctx.compileDirectives = ctx.compileDirectives + added[1];
+	ctx.compilerFlags = ctx.compilerFlags + added[2];
 }
 
 const CTX_WATCHED = ["jsImportRegistry", "generatedInstances", "pendingLocalTypeDecls", "liftedLocalTypeDecls", "runtimeConverters", "outOfTree", "procInstCache", "typeInstCache", "macroConverters", "instantiationSites", "disambTable", "localTypeNames", "interf", "importSet", "usedImports", "adoptedDecls", "boundIdents", "expansionFriends", "converterTargetTypes", "flowNodes", "staticBlockPending"];
@@ -1211,12 +2356,16 @@ export function loweredCtxMoved(before: int32[], after: int32[], into: HashMap<s
 
 // Stage T: a module's tree as its transform tail leaves it, read back before any analysis runs.
 
+export function stageTStem(dir: string, modPath: string, key: string): string {
+	return `${dir}/${hashContent(unitModuleKey(modPath))}.${key.substring(0, 24)}`;
+}
+
 function stageTFile(dir: string, modPath: string, key: string): string {
-	return `${dir}/${hashContent(modPath)}.${key.substring(0, 24)}.lt`;
+	return `${stageTStem(dir, modPath, key)}.lt`;
 }
 
 export function loweredTextId(text: string): string {
-	return sha256(text.asBytes()).toHex();
+	return sha256Hex(text.asBytes());
 }
 
 export class UnitProbe {
@@ -1225,6 +2374,7 @@ export class UnitProbe {
 	headerEnd: int32 = 0;
 	reads: string[][] = [];
 	refs: string[][] = [];
+	needs: string[] = [];
 	refused: string = "";
 	late: string[][] = [];
 }
@@ -1236,18 +2386,24 @@ export function probeStageT(dir: string, modPath: string, expected: LoweredGuard
 		probe.reason = "no unit";
 		return probe;
 	}
+	const fRead = flowStart();
 	const read = readFile(file);
+	flowStop("t.file.read", fRead);
 	if (!read.ok) {
 		probe.reason = "unreadable";
 		return probe;
 	}
+	const fSeal = flowStart();
 	const sealed = checkedRowPayload(read.value);
+	flowStop("t.file.seal", fSeal);
 	if (sealed == null) {
 		probe.reason = "payload checksum";
 		return probe;
 	}
+	flowTally("t.file.bytes", sealed.byteLength);
+	const fHeader = flowStart();
 	const text = sealed;
-	const want = [LOWERED_T_MAGIC, `K\t${escapeP(modPath)}`, `G\tsource\t${expected.source}`, `G\tconfig\t${escapeP(expected.config)}`, `G\tcompiler\t${escapeP(expected.compiler)}`, `G\tkey\t${expected.key}`];
+	const want = [LOWERED_T_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tsource\t${expected.source}`, `G\tconfig\t${escapeP(expected.config)}`, `G\tcompiler\t${escapeP(expected.compiler)}`, `G\tkey\t${expected.key}`];
 	const which = ["format", "module path", "module source", "config", "compiler", "key"];
 	let at = 0;
 	for (let k = 0; k < want.length; k += 1) {
@@ -1268,9 +2424,10 @@ export function probeStageT(dir: string, modPath: string, expected: LoweredGuard
 			probe.reads.push([unescapeP(cols[0]), unescapeP(cols[1]), unescapeP(cols[2])]);
 		} else if (line.startsWith("S\t")) {
 			const cols = line.substring(2).split("\t");
-			if (cols.length != 2) throw new Error(`internal: lowered unit of ${modPath} has a malformed owner row`);
-			probe.refs.push([unescapeP(cols[0]), cols[1]]);
-		} else if (line.startsWith("Z\t")) probe.refused = unescapeP(line.substring(2));
+			if (cols.length != 3) throw new Error(`internal: lowered unit of ${modPath} has a malformed owner row`);
+			probe.refs.push([unescapeP(cols[0]), unescapeP(cols[1]), unescapeP(cols[2])]);
+		} else if (line.startsWith("W\t")) probe.needs.push(unescapeP(line.substring(2)));
+		else if (line.startsWith("Z\t")) probe.refused = unescapeP(line.substring(2));
 		else break;
 		at = stop < 0 ? text.length : stop + 1;
 	}
@@ -1286,11 +2443,42 @@ export function probeStageT(dir: string, modPath: string, expected: LoweredGuard
 	}
 	probe.text = text;
 	probe.headerEnd = (at > 0 ? at - 1 : 0) as int32;
+	flowStop("t.file.header", fHeader);
 	return probe;
 }
 
-export function openStageT(probe: UnitProbe, modPath: string, ctx: CheckerContext, reg: LoweredHomes): OpenUnit {
-	const p = parseUnit(probe.text, probe.headerEnd, modPath, ctx, reg, true);
+// The symbols a unit whose tree is not decoded lists as its top-level routines and owner types, or null when its stored unit does not list them.
+export function deferredTopSymbols(p: OpenUnit): Symbol[][] | null {
+	if (p.topRoutines == null || p.topOwners == null) return null;
+	const syms = p.u.objs.syms;
+	const at = (k: int32): Symbol => {
+		if (k < 0 || k >= syms.length) throw new Error(`internal: lowered unit of ${p.modPath} lists a top-level declaration outside it`);
+		return syms[k];
+	};
+	return [p.topRoutines!.map(at), p.topOwners!.map(at)];
+}
+
+// The unit's tree, decoded when first wanted: its node rows are read and linked, the declarations its symbols name are set, and its offered bodies are taken. True when this call decoded it.
+export function materializeStageT(p: OpenUnit): boolean {
+	if (!p.deferred) return false;
+	const u = p.u;
+	if (!u.objs.materializeNodes(u.rd)) throw new Error(`internal: lowered unit of ${p.modPath}: a node row does not link when its tree is wanted (first bad: node ${u.objs.badNode})`);
+	const nodes = u.objs.nodes;
+	if (p.rootAt < 0 || p.rootAt >= nodes.length) throw new Error(`internal: lowered unit of ${p.modPath} roots its tree outside it`);
+	p.root = nodes[p.rootAt];
+	for (let i = 0; i < p.offerAt.length; i += 1) {
+		if (p.offerAt[i] < 0 || p.offerAt[i] >= nodes.length) throw new Error(`internal: lowered unit of ${p.modPath} offers a body outside it`);
+		const body = nodes[p.offerAt[i]];
+		if (lowerNodeDigest(body) != p.offerDigests[i]) throw new Error(`internal: lowered unit of ${p.modPath} reads the offered body at node ${p.offerAt[i]} back as another tree`);
+		p.offers.bodies[p.offerKinds[i]].push(body);
+	}
+	p.deferred = false;
+	if (p.applied) for (let k = 0; k + 1 < p.declPairs.length; k += 2) u.objs.syms[p.declPairs[k]].declNode = nodes[p.declPairs[k + 1]];
+	return true;
+}
+
+export function openStageT(probe: UnitProbe, modPath: string, ctx: CheckerContext, reg: LoweredHomes, defer: boolean = false): OpenUnit {
+	const p = parseUnit(probe.text, probe.headerEnd, modPath, ctx, reg, true, false, defer);
 	for (const row of probe.late) {
 		p.lateAt.push(parseInt(row[0]) as int32);
 		const flags: int32[] = [];
@@ -1298,6 +2486,13 @@ export function openStageT(probe: UnitProbe, modPath: string, ctx: CheckerContex
 		p.lateFlags.push(flags);
 	}
 	linkUnit(p, reg);
+	if (p.deferred && p.topRoutines == null) {
+		materializeStageT(p);
+		p.decodedFor = "no top-level list";
+	}
+	if (p.deferred && p.offerAt.length > 0) p.offers.decode = (): void => {
+		if (materializeStageT(p)) p.decodedFor = "offers";
+	};
 	return p;
 }
 
@@ -1312,7 +2507,10 @@ export function stageTApply(p: OpenUnit): void {
 export function writeStageT(dir: string, modPath: string, key: string, text: string): void {
 	const made = ensureDir(dir);
 	if (!made.ok) throw new Error(`internal: the lowered unit directory ${dir} cannot be made`);
-	const file = stageTFile(dir, modPath, key);
+	publishUnitFile(stageTFile(dir, modPath, key), modPath, text);
+}
+
+export function publishUnitFile(file: string, modPath: string, text: string): void {
 	if (!publishRows(file, text)) throw new Error(`internal: the lowered unit of ${modPath} cannot be written`);
 }
 
@@ -1322,20 +2520,30 @@ export function homeCheckerOps(reg: LoweredHomes, syms: Symbol[]): void {
 	if (twice != "") throw new Error(`internal: the operations the checker made define ${twice} twice${holdersOf(reg, twice, syms)}`);
 }
 
+// The function type of each routine the module defines is held under the routine's key from the start, so a unit that names it finds it before the module is lowered.
 export function homeCheckedModule(reg: LoweredHomes, modPath: string, program: Node): void {
-	homeChecked(reg, modPath, program);
+	const own = homeChecked(reg, modPath, program);
+	const types: Type[] = [];
+	for (const s of own) {
+		const t = s.symbolType;
+		if (!isKeyedAtHome(s) || t == null || t.kind != TypeKind.Function || t.sym == s || reg.fnTypeName.has(t)) continue;
+		const name = `${symbolKey(s)}#2`;
+		reg.homes.typesByName.set(name, t);
+		reg.typeClaims.set(t, name);
+		reg.fnTypeName.set(t, name);
+		types.push(t);
+	}
+	reg.fnTypesOf.set(modPath, types);
 }
 
-const T_READ_KINDS = ["overrides", "asyncBody"];
-
-// The reads of a module's head and tail that can be asked again before its head runs, as rows of the unit.
+// The reads of a module's head and tail that a unit records, as rows of the unit.
 export function loweredReadRows(modPath: string): string[] {
 	const rows: string[] = [];
 	for (const row of lowerReadsOf(modPath)) {
 		const first = row.indexOf("\t");
 		const last = row.lastIndexOf("\t");
 		const kind = row.substring(0, first);
-		if (!T_READ_KINDS.includes(kind)) continue;
+		if (!UNIT_READ_KINDS.includes(kind)) continue;
 		rows.push(`${escapeP(kind)}\t${escapeP(row.substring(first + 1, last))}\t${escapeP(row.substring(last + 1))}`);
 	}
 	return rows;
@@ -1343,7 +2551,7 @@ export function loweredReadRows(modPath: string): string[] {
 
 // A module whose unit cannot be loaded still records its key and reads, so the modules that import it can tell its output did not move.
 export function stageTStub(modPath: string, guard: LoweredGuard, reads: string[], reason: string): string {
-	const lines = [LOWERED_T_MAGIC, `K\t${escapeP(modPath)}`, `G\tsource\t${guard.source}`, `G\tconfig\t${escapeP(guard.config)}`, `G\tcompiler\t${escapeP(guard.compiler)}`, `G\tkey\t${guard.key}`];
+	const lines = [LOWERED_T_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tsource\t${guard.source}`, `G\tconfig\t${escapeP(guard.config)}`, `G\tcompiler\t${escapeP(guard.compiler)}`, `G\tkey\t${guard.key}`];
 	for (const row of reads) lines.push(`R\t${row}`);
 	lines.push(`Z\t${escapeP(reason)}`);
 	return lines.join("\n");

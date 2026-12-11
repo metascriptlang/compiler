@@ -42,7 +42,7 @@ import {
 	execFileCapture,
 	findOnPath,
 } from "std/process";
-import { writeFile, readFile, exists, ensureDir, realpath, remove, readDir } from "std/fs";
+import { writeFile, readFile, exists, ensureDir, realpath, remove, removeAll, readDir } from "std/fs";
 import { basename, dirname } from "std/fs/path";
 import { stringify } from "std/serialize/json/stringify";
 import { parseJson } from "std/serialize/json/parser";
@@ -1639,13 +1639,35 @@ function perfMain(): int32 {
 	return ran.value ? 0 : 1;
 }
 
+const BATCH_WROTE_FIRST = "the server reads the global cache a batch check of a macro wrote first";
+const MACRO_PROGRAM =
+	"import { Node, childCount } from \"std/meta\";\nexport macro keepNode(n: Node): Node {\n\tconst count = childCount(n);\n\treturn n;\n}\nconst answer = keepNode(1);\nconsole.log(answer);\n";
+
+function scenarioAfterBatchWroteTheGlobalCache(): string {
+	const scenario = lspScenarioByName("a macro passes its std/meta Node to a std/meta function");
+	if (!scenario.ok) return scenario.error;
+	const saved = env.get("MSC_GLOBAL_CACHE_DIR");
+	const cache = `${OUT}/batchFirstCache`;
+	removeAll(cache);
+	const dir = `${NEUTRAL}/batchFirst`;
+	ensureDir(dir);
+	const file = `${slashes(realpath(dir))}/keepNode.ms`;
+	writeFile(file, MACRO_PROGRAM);
+	env.set("MSC_GLOBAL_CACHE_DIR", cache);
+	const seeded = finishCheck(spawnChild(MSC, ["check", "--colors=off", file], { cwd: NEUTRAL, mergeStderr: true }), file, "batchFirst");
+	const failure = seeded.ok ? runScenario(scenario.value).failure : seeded.error;
+	env.set("MSC_GLOBAL_CACHE_DIR", saved);
+	return failure;
+}
+
 function main(): int32 {
 	ensureDir(OUT);
 	ensureDir(NEUTRAL);
 	console.log(`lsp-replay: compiler under test = ${MSC}`);
 	let scenarios = lspScenarios();
 	const only = env.get("LSP_SCENARIO");
-	if (only != null && only != "") {
+	if (only == BATCH_WROTE_FIRST) scenarios = [];
+	else if (only != null && only != "") {
 		const selected = lspScenarioByName(only);
 		if (!selected.ok) {
 			console.log(selected.error);
@@ -1663,6 +1685,16 @@ function main(): int32 {
 		} else {
 			fails++;
 			console.log(`FAIL ${scenario.name}: ${failure}`);
+		}
+	}
+	if (only == null || only == "" || only == BATCH_WROTE_FIRST) {
+		const failure = scenarioAfterBatchWroteTheGlobalCache();
+		if (failure == "") {
+			passes++;
+			console.log(`ok   ${BATCH_WROTE_FIRST}`);
+		} else {
+			fails++;
+			console.log(`FAIL ${BATCH_WROTE_FIRST}: ${failure}`);
 		}
 	}
 	console.log(fails == 0

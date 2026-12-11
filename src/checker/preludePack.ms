@@ -364,7 +364,7 @@ function tryLoadPreludePackBody(body: string, dispatchRegistry: DispatchRegistry
 	const _r0 = performance.now();
 	const rd = new PackReader(body);
 	rd.pos = rd.fieldEnd();
-	if (rd.pos >= rd.b.length) return null;
+	if (rd.pos >= rd.s.byteLength()) return null;
 	rd.pos += 1;
 	if (packDebug) console.log(`[pack:r] reader ms=${performance.now() - _r0}`);
 

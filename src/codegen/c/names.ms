@@ -8,7 +8,7 @@ import { Symbol, SymbolKind, NodeKind, VariableDeclData, DeclKind, Type, TypeKin
 import { hasFlag, setFlag, SymbolFlag, makeSymbol } from "../../checker/symbol";
 import { noneType } from "../../checker/types";
 import { staticDataConstBinding } from "../../checker/constFold";
-import { isAbsolute, relative } from "std/fs/path";
+import { isAbsolute, relative, join, normalize } from "std/fs/path";
 
 
 // ===== C Keywords — identifiers that need escaping =====
@@ -215,6 +215,23 @@ export function rootedModuleKey(roots: Readonly<ModuleNameRoots>, modulePath: st
 	return rooted.mark == "" ? rooted.path : `//${rooted.mark}/${rooted.path}`;
 }
 
+const PORTABLE_MARKS = ["//S/", "//P/", "//R/"];
+
+export function portableModulePath(roots: Readonly<ModuleNameRoots>, modulePath: string): string {
+	for (const mark of PORTABLE_MARKS) if (modulePath.startsWith(mark)) throw new Error(`internal: the module path ${modulePath} starts like a rooted path, so a stored row cannot name it`);
+	if (!isAbsolute(modulePath)) return modulePath;
+	const rooted = rootModulePath(modulePath, roots);
+	if (rooted.mark != "") return `//${rooted.mark}/${rooted.path}`;
+	return roots.project != "" ? `//R/${rooted.path}` : modulePath;
+}
+
+export function resolvePortableModulePath(roots: Readonly<ModuleNameRoots>, text: string): string {
+	const root = text.startsWith("//S/") ? roots.compiler : text.startsWith("//P/") ? roots.packages : text.startsWith("//R/") ? roots.project : null;
+	if (root == null) return text;
+	if (root == "") throw new Error(`internal: a stored row names ${text}, but this build has no root for it`);
+	return normalize(join(root, text.slice(4, text.byteLength)));
+}
+
 export function moduleDisplayPath(modulePath: string): string {
 	return rootModulePath(modulePath, moduleNameRoots).path;
 }
@@ -222,6 +239,15 @@ export function moduleDisplayPath(modulePath: string): string {
 // The roots this build names modules under; emission reads them from its facts instead.
 export function buildModuleNameRoots(): ModuleNameRoots {
 	return moduleNameRoots;
+}
+
+export function registerItemPaths(roots: ModuleNameRoots, paths: Readonly<string[]>): void {
+	for (let i = 0; i < paths.length; i += 1) if (paths[i] != "") roots.uniqueNames.set(`#item:${i}`, paths[i]);
+}
+
+// The path of the module whose index a symbol carries as the one that minted it; "" when no module of this build has that index.
+export function itemModulePath(roots: Readonly<ModuleNameRoots>, id: int32): string {
+	return roots.uniqueNames.readonlyGet(`#item:${id}`) ?? "";
 }
 
 export function registerModuleNames(roots: ModuleNameRoots, modulePaths: Readonly<string[]>): void {

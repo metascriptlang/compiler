@@ -1,0 +1,35 @@
+In the unit mode a reused module's analysed tree is not decoded: its stored rows stand for it in the pass after analysis,
+the alive set and the C facts, and its C comes from its record. Its tree is decoded only when a module that emits copies an
+@inline body of it. A verified step walks every tree and holds each stored row against it.
+#!FILE lib.ms
+@inline
+export function bump(n: int32): int32 {
+	return n + 1;
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 5;
+}
+#!FILE main.ms
+import { bump } from "./lib";
+import { other } from "./other";
+console.log(bump(1) + other());
+#!STEP env: MSC_UNIT_BUILD=1; expect: 7; analysed-reused:
+#!FILE other.ms
+export function other(): int32 {
+	const k = 5;
+	return k;
+}
+#!STEP expect: 7; analysed-reused: lib.ms main.ms
+#!FILE other.ms
+export function other(): int32 {
+	const k = 5;
+	const j = 0;
+	return k + j;
+}
+#!STEP expect: 7; analysed-reused: lib.ms main.ms; analysed-unverified; analysed-decoded:
+#!FILE main.ms
+import { bump } from "./lib";
+import { other } from "./other";
+console.log(bump(1) + other() + 0);
+#!STEP expect: 7; analysed-reused: lib.ms other.ms; analysed-unverified; analysed-decoded: lib.ms

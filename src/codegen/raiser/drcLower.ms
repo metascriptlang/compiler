@@ -5,7 +5,7 @@ import { isMaybeType, isStructType, isIterator, isIteratorResult, needsValueCopy
 import { RaiserOpcode, RaiserRegClass, inRefFile, raiserABC } from "../../raiser/bytecode";
 import { raiserConstString, raiserNil, RaiserValueKind } from "../../raiser/value";
 import { RaiserCompState, emitInst, allocBlock, allocDyn, allocRef, allocWord, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, allocBool, allocReg, classOfReg, resolveLocal, resolveGlobal, addConst, getRaiserModulePath } from "./context";
-import { getOpByKey, requireOpByKey } from "../c/types";
+import { getOpByKey, requireOpByKey, sameOpSym } from "../c/types";
 import { makeCall, makeTypedIdentResolved } from "../../transform/util";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
 import { isUnionSlotLocation } from "../../analyzer/alias";
@@ -346,14 +346,14 @@ function runsHookOnZeros(s: RaiserCompState, arg: Node): boolean {
 }
 
 function isOpOf(type: Type, op: AttachedOp, sym: Symbol): boolean {
-	return getOpByKey(type, op) == sym || getOpByKey(hookOwnerOf(type), op) == sym;
+	return sameOpSym(getOpByKey(type, op), sym) || sameOpSym(getOpByKey(hookOwnerOf(type), op), sym);
 }
 
 function runsDistinctHook(call: CallExprData, type: Type | null): boolean {
 	const own = skipModifier(type);
 	if (own == null || distinctBody(own) == null || !hasHookedDistinctLayer(own)) return false;
 	for (const op of LIFTED_OPS) {
-		if (getOpByKey(own, op) == call.callee.resolvedSym) return true;
+		if (sameOpSym(getOpByKey(own, op), call.callee.resolvedSym)) return true;
 	}
 	return false;
 }
@@ -431,7 +431,7 @@ function isCopyIntoAggregate(call: CallExprData): boolean {
 	const type = placeOf(call.arguments[0]).nodeType;
 	if (type == null) return false;
 	const body = distinctBody(type) != null ? valueCopyRepr(type) : null;
-	if (getOpByKey(type, AttachedOp.AttachedAsgn) != sym && (body == null || getOpByKey(body, AttachedOp.AttachedAsgn) != sym)) return false;
+	if (!sameOpSym(getOpByKey(type, AttachedOp.AttachedAsgn), sym) && (body == null || !sameOpSym(getOpByKey(body, AttachedOp.AttachedAsgn), sym))) return false;
 	return isCellType(type) || isArrayType(type);
 }
 

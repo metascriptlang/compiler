@@ -1,8 +1,8 @@
 import { Symbol, SymbolFlag, NodeFlag, SymbolKind, SymbolState, Type, TypeKind, TypeFlag, Node, NodeData, NodeKind, SourceLocation, CallingConvention, makeLoc, makeLocRange, createNodeAt, DeclKind, ExternKind, BuiltinKind, FlowNode, InlineFrame, backEdges, strongNodes, IfStmtData, ForStmtData, ForOfStmtData, ForInStmtData, DoWhileStmtData, SwitchStmtData, InterfaceDeclData, EnumDeclData } from "../ast/node";
 import { FieldSink, nodeFields } from "../ast/fieldspec";
-import { emptyType, wellKnownTypes, getSysType, createResult, isNominalKind } from "./types";
+import { emptyType, wellKnownTypes, getSysType, createResult, isNominalKind, isPlainWrapper } from "./types";
 import { makeSymbolState, builtinKindName, builtinKindNamed, symbolKey, symbolKeyIn, hasSymbolKey } from "./symbol";
-import { buildModuleNameRoots } from "../codegen/c/names";
+import { buildModuleNameRoots, portableModulePath, resolvePortableModulePath } from "../codegen/c/names";
 import { ctorVariantIndex } from "./ctorRoutine";
 import { moduleItemPaths } from "./context";
 
@@ -277,7 +277,6 @@ function emitNodePayloadViaSink(at: int32, n: Node): string {
 // allocates nothing and a string is sliced only where the loaded object stores it. A field that
 // is not what its column holds sets `bad`, and the loader answers with a miss.
 export class PackReader {
-	b: uint8[];
 	s: string;
 	pos: int32 = 0;
 	last: int32 = 10;
@@ -285,15 +284,15 @@ export class PackReader {
 
 	constructor(s: string) {
 		this.s = s;
-		this.b = [...s.asBytes()];
 	}
 }
 
 export function fieldEnd(this r: PackReader): int32 {
+	const b = r.s.asBytes();
 	let i = r.pos;
-	const n = r.b.length;
+	const n = b.length;
 	while (i < n) {
-		const c = r.b[i] as int32;
+		const c = b[i] as int32;
 		if (c == 9 || c == 10) break;
 		i += 1;
 	}
@@ -301,30 +300,39 @@ export function fieldEnd(this r: PackReader): int32 {
 }
 
 export function finish(this r: PackReader, end: int32): void {
-	if (end >= r.b.length) {
+	const b = r.s.asBytes();
+	if (end >= b.length) {
 		r.last = 10;
 		r.pos = end;
 		return;
 	}
-	r.last = r.b[end] as int32;
+	r.last = b[end] as int32;
 	r.pos = end + 1;
 }
 
 // Returns the tag byte of the next row, or -1 at the end of the pack. Empty lines are skipped.
 export function startRow(this r: PackReader): int32 {
-	const n = r.b.length;
-	while (r.pos < n && r.b[r.pos] == 10) r.pos += 1;
+	const b = r.s.asBytes();
+	const n = b.length;
+	while (r.pos < n && b[r.pos] == 10) r.pos += 1;
 	if (r.pos >= n) return -1;
-	const tag = r.b[r.pos] as int32;
+	const tag = b[r.pos] as int32;
 	r.pos += 1;
 	r.last = 9;
-	if (r.pos < n && r.b[r.pos] != 9 && r.b[r.pos] != 10) r.bad = true;
+	if (r.pos < n && b[r.pos] != 9 && b[r.pos] != 10) r.bad = true;
 	r.finish(r.pos);
 	return tag;
 }
 
 export function endRow(this r: PackReader): void {
 	while (r.last == 9) r.finish(r.fieldEnd());
+}
+
+// Passes the rest of the current row unread; a row holds no newline, which every field escapes.
+export function skipRow(this r: PackReader): void {
+	if (r.last != 9) return;
+	const end = r.s.byteIndexOf("\n", r.pos);
+	r.finish(end < 0 ? r.s.byteLength() : end);
 }
 
 export function skip(this r: PackReader): void {
@@ -336,11 +344,12 @@ export function skip(this r: PackReader): void {
 }
 
 export function int(this r: PackReader): int64 {
+	const b = r.s.asBytes();
 	if (r.last != 9) {
 		r.bad = true;
 		return 0;
 	}
-	const negative = r.pos < r.b.length && r.b[r.pos] == 45;
+	const negative = r.pos < b.length && b[r.pos] == 45;
 	const value = r.digitsUpTo(negative ? r.pos + 1 : r.pos, negative ? 9223372036854775808 : 9223372036854775807);
 	if (!negative) return value as int64;
 	return value == 0 ? 0 : -((value - 1) as int64) - 1;
@@ -355,17 +364,18 @@ export function uint(this r: PackReader): uint64 {
 }
 
 function digitsUpTo(this r: PackReader, from: int32, limit: uint64): uint64 {
-	const n = r.b.length;
+	const b = r.s.asBytes();
+	const n = b.length;
 	let i = from;
 	let value: uint64 = 0;
 	while (i < n) {
-		const d = (r.b[i] as int32) - 48;
+		const d = (b[i] as int32) - 48;
 		if (d < 0 || d > 9) break;
 		if (value > (limit - (d as uint64)) / 10) r.bad = true;
 		else value = value * 10 + (d as uint64);
 		i += 1;
 	}
-	if (i == from || (i < n && r.b[i] != 9 && r.b[i] != 10)) r.bad = true;
+	if (i == from || (i < n && b[i] != 9 && b[i] != 10)) r.bad = true;
 	r.finish(i);
 	return value;
 }
@@ -386,11 +396,12 @@ export function text(this r: PackReader): string {
 }
 
 export function flag(this r: PackReader): boolean {
-	const n = r.b.length;
+	const b = r.s.asBytes();
+	const n = b.length;
 	const valid = r.last == 9 && r.pos < n &&
-		(r.b[r.pos] == 48 || r.b[r.pos] == 49) &&
-		(r.pos + 1 == n || r.b[r.pos + 1] == 9 || r.b[r.pos + 1] == 10);
-	const yes = valid && r.b[r.pos] == 49;
+		(b[r.pos] == 48 || b[r.pos] == 49) &&
+		(r.pos + 1 == n || b[r.pos + 1] == 9 || b[r.pos + 1] == 10);
+	const yes = valid && b[r.pos] == 49;
 	if (!valid) r.bad = true;
 	r.skip();
 	return yes;
@@ -416,17 +427,19 @@ export function typeRef(this r: PackReader, types: Type[]): Type | null {
 }
 
 function expect(this r: PackReader, c: int32, end: int32): void {
-	if (r.pos < end && (r.b[r.pos] as int32) == c) r.pos += 1;
+	const b = r.s.asBytes();
+	if (r.pos < end && (b[r.pos] as int32) == c) r.pos += 1;
 	else r.bad = true;
 }
 
 function intAt(this r: PackReader, end: int32): int32 {
-	const negative = r.pos < end && r.b[r.pos] == 45;
+	const b = r.s.asBytes();
+	const negative = r.pos < end && b[r.pos] == 45;
 	if (negative) r.pos += 1;
 	const digits = r.pos;
 	let value: int64 = 0;
 	while (r.pos < end) {
-		const d = (r.b[r.pos] as int32) - 48;
+		const d = (b[r.pos] as int32) - 48;
 		if (d < 0 || d > 9) break;
 		value = value * 10 + (d as int64);
 		if (value > 2147483648) {
@@ -444,14 +457,15 @@ function intAt(this r: PackReader, end: int32): int32 {
 
 // -1 for the null mark "-"; otherwise the count before ':', with pos after it.
 function listHead(this r: PackReader, end: int32): int32 {
-	if (end == r.pos + 1 && r.b[r.pos] == 45) {
+	const b = r.s.asBytes();
+	if (end == r.pos + 1 && b[r.pos] == 45) {
 		r.pos = end;
 		return -1;
 	}
 	const digits = r.pos;
 	let count: int32 = 0;
 	while (r.pos < end && count <= end - digits) {
-		const d = (r.b[r.pos] as int32) - 48;
+		const d = (b[r.pos] as int32) - 48;
 		if (d < 0 || d > 9) break;
 		count = count * 10 + d;
 		r.pos += 1;
@@ -475,12 +489,13 @@ function intsUntil(this r: PackReader, end: int32): int32[] | null {
 }
 
 function rawItems(this r: PackReader, end: int32): string[] | null {
+	const b = r.s.asBytes();
 	const count = r.listHead(end);
 	if (count < 0) return null;
 	const out: string[] = [];
 	let start = r.pos;
 	for (let i = r.pos; i < end; i += 1) {
-		if (r.b[i] != 44) continue;
+		if (b[i] != 44) continue;
 		out.push(i > start ? r.s.byteSlice(start, i) : "");
 		start = i + 1;
 	}
@@ -491,7 +506,8 @@ function rawItems(this r: PackReader, end: int32): string[] | null {
 }
 
 function locAt(this r: PackReader, end: int32): SourceLocation | null {
-	if (r.pos < end && r.b[r.pos] == 45 && (r.pos + 1 == end || r.b[r.pos + 1] == 44)) {
+	const b = r.s.asBytes();
+	if (r.pos < end && b[r.pos] == 45 && (r.pos + 1 == end || b[r.pos + 1] == 44)) {
 		r.pos += 1;
 		return null;
 	}
@@ -604,6 +620,7 @@ export function locList(this r: PackReader): SourceLocation[] {
 }
 
 export function idRows(this r: PackReader): int32[][] {
+	const b = r.s.asBytes();
 	const rows: int32[][] = [];
 	if (r.last != 9) {
 		r.bad = true;
@@ -615,7 +632,7 @@ export function idRows(this r: PackReader): int32[][] {
 	for (let k = 0; k < count && !r.bad; k += 1) {
 		if (k > 0) r.expect(59, end);
 		let rowEnd = r.pos;
-		while (rowEnd < end && r.b[rowEnd] != 59) rowEnd += 1;
+		while (rowEnd < end && b[rowEnd] != 59) rowEnd += 1;
 		const row = r.intsUntil(rowEnd);
 		if (row == null) r.bad = true;
 		else rows.push(row);
@@ -691,6 +708,7 @@ export function nodeRows(this r: PackReader, nodes: Node[]): Node[][] {
 
 // The table rows' index lists: "-" and "" are the empty list, anything after a number is skipped.
 export function ints(this r: PackReader): int32[] {
+	const b = r.s.asBytes();
 	const out: int32[] = [];
 	if (r.last != 9) {
 		r.bad = true;
@@ -698,19 +716,19 @@ export function ints(this r: PackReader): int32[] {
 	}
 	const end = r.fieldEnd();
 	let i = r.pos;
-	if (end == i || (end == i + 1 && r.b[i] == 45)) {
+	if (end == i || (end == i + 1 && b[i] == 45)) {
 		r.finish(end);
 		return out;
 	}
 	while (i < end) {
 		let neg = false;
-		if (r.b[i] == 45) {
+		if (b[i] == 45) {
 			neg = true;
 			i += 1;
 		}
 		let v: int32 = 0;
 		while (i < end) {
-			const d = (r.b[i] as int32) - 48;
+			const d = (b[i] as int32) - 48;
 			if (d < 0 || d > 9) break;
 			v = v * 10 + d;
 			i += 1;
@@ -999,6 +1017,11 @@ function isMintedAtItsUse(s: Symbol): boolean {
 		s.symbolKind == SymbolKind.Module || s.builtinKind == BuiltinKind.ToStringMethod;
 }
 
+// A symbol another module names by its key, which its own module defines.
+export function isKeyedAtHome(s: Symbol): boolean {
+	return hasSymbolKey(s) && !isMintedAtItsUse(s);
+}
+
 // A constructor routine the check of a module that calls it made, which the lowering of the class's own module declares.
 export function isCtorVariantMintedAtUse(s: Symbol): boolean {
 	return ctorVariantIndex(s) >= 0 && !isMintedAtDeclaredHome(s);
@@ -1016,8 +1039,13 @@ function namesSym(this w: RowWriter, s: Symbol): boolean {
 	return w.ownPath != "" && s.modulePath != w.ownPath && !isMintedAtItsUse(s) && hasSymbolKey(s);
 }
 
+function claimOfType(this w: RowWriter, t: Type): string | null {
+	if (w.typeClaims == null || (w.lowered && isPlainWrapper(t))) return null;
+	return w.typeClaims.get(t) ?? null;
+}
+
 function namesType(this w: RowWriter, t: Type): boolean {
-	if (w.typeClaims != null && w.typeClaims.has(t)) return true;
+	if (w.claimOfType(t) != null) return true;
 	const sym = t.sym;
 	return sym != null && w.namesSym(sym) && ownTypeHop(sym, t) >= 0;
 }
@@ -1107,6 +1135,7 @@ export class RowWriter {
 	frameIdx: HashMap<InlineFrame, int32> = new HashMap<InlineFrame, int32>();
 	symClaims: HashMap<Symbol, string> | null = null;
 	typeClaims: HashMap<Type, string> | null = null;
+	mutableFormIsMemo: ((t: Type) => boolean) | null = null;
 }
 
 const OWN_TYPE_OF_SYM: int32 = -2;
@@ -1232,6 +1261,16 @@ function transformOnlyField(n: Node): string {
 	return "";
 }
 
+// A wrapper of a lowered unit is named by its content, which every unit that uses it writes alike; the views a wrapper makes of itself on first ask are no part of that content, so they are neither written nor cleared by a read, and the reader makes them again on ask.
+function writtenReadonlyView(this w: RowWriter, t: Type): Type | null {
+	return w.lowered && isPlainWrapper(t) ? null : t.readonlyView;
+}
+
+function writtenMutableView(this w: RowWriter, t: Type): Type | null {
+	const memo = w.mutableFormIsMemo;
+	return w.lowered && memo != null && isPlainWrapper(t) && memo(t) ? null : t.mutableView;
+}
+
 export function closeOver(this w: RowWriter): void {
 	// Enqueue every Node child of a node, per NodeData variant. Field order
 	// mirrors the reader's buildNodeData — keep the two switches in sync.
@@ -1318,8 +1357,8 @@ export function closeOver(this w: RowWriter): void {
 		w.enqType(t.typeReturn);
 		w.enqType(t.typeExtra);
 		w.enqType(t.typeParamDefault);
-		w.enqType(t.readonlyView);
-		w.enqType(t.mutableView);
+		w.enqType(w.writtenReadonlyView(t));
+		w.enqType(w.writtenMutableView(t));
 		w.enqType(t.typeInst);
 		w.enqType(t.ownedType);
 		w.enqType(t.plainType);
@@ -1350,7 +1389,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 	for (let i = 0; i < w.types.length; i += 1) {
 		const t = w.types[i];
 		const named = t.sym;
-		const claimedType = w.typeClaims == null ? null : w.typeClaims.get(t);
+		const claimedType = w.claimOfType(t);
 		if (claimedType != null) {
 			lines.push(`L\t${i}\t${escapeP(claimedType)}`);
 			continue;
@@ -1363,7 +1402,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 		if (nullList != "") throw nullListError(`type ${i} (${t.typeName})`, nullList);
 		const ops: int32[] = [];
 		for (const o of t.attachedOps) ops.push(w.idxSym(o));
-		lines.push(`T\t${i}\t${t.kind as int32}\t${t.typeFlags as uint32}\t${t.typeValue}\t${t.callConv as int32}\t${escapeP(t.typeName)}\t${strListText(t.typeNames)}\t${w.typeIdxs(t.typeChildren)}\t${w.idxType(t.typeReturn)}\t${w.idxType(t.typeExtra)}\t${w.idxSym(t.sym)}\t${strListText(t.optionalFields)}\t${strListText(t.readonlyFields)}\t${w.heldIdxs(t.heldFields)}\t${intListText(ops)}\t${w.idxType(t.readonlyView)}\t${w.idxType(t.mutableView)}\t${w.idxType(t.typeInst)}\t${w.idxType(t.typeParamDefault)}\t${w.idxType(t.ownedType)}\t${w.idxType(t.plainType)}\t${wellKnownIndex(wellKnown, t)}\t${w.idxSym(t.defaultsFrom)}`);
+		lines.push(`T\t${i}\t${t.kind as int32}\t${t.typeFlags as uint32}\t${t.typeValue}\t${t.callConv as int32}\t${escapeP(t.typeName)}\t${strListText(t.typeNames)}\t${w.typeIdxs(t.typeChildren)}\t${w.idxType(t.typeReturn)}\t${w.idxType(t.typeExtra)}\t${w.idxSym(t.sym)}\t${strListText(t.optionalFields)}\t${strListText(t.readonlyFields)}\t${w.heldIdxs(t.heldFields)}\t${intListText(ops)}\t${w.idxType(w.writtenReadonlyView(t))}\t${w.idxType(w.writtenMutableView(t))}\t${w.idxType(t.typeInst)}\t${w.idxType(t.typeParamDefault)}\t${w.idxType(t.ownedType)}\t${w.idxType(t.plainType)}\t${wellKnownIndex(wellKnown, t)}\t${w.idxSym(t.defaultsFrom)}`);
 	}
 
 	_wnodeIdx = w.nodeIdx;
@@ -1394,7 +1433,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 		const nullList = symbolNullList(s);
 		if (nullList != "") throw nullListError(`symbol ${i} (${s.name})`, nullList);
 		const loc = s.location;
-		lines.push(`S\t${i}\t${s.symbolKind as int32}\t${s.state as int32}\t${s.symFlags as uint64}\t${s.overloadIdx}\t${s.mutatedParams}\t${s.sunkParams}\t${s.duVariantSlot}\t${loc !== null ? loc.line : 0}\t${loc !== null ? loc.column : 0}\t${loc !== null ? loc.endLine : 0}\t${loc !== null ? loc.endColumn : 0}\t${w.roots.has(s) ? 1 : 0}\t${escapeP(s.name)}\t${escapeP(s.modulePath)}\t${escapeP(s.nativeName)}\t${escapeP(builtinKindName(s.builtinKind))}\t${escapeP(s.headerPath)}\t${escapeP(s.jsModulePath)}\t${w.idxType(s.symbolType)}\t${w.symIdxs(s.overloads)}\t${w.symIdxs(s.staticFields)}\t${w.lowered ? -1 : w.idxNode(s.declNode)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.defaultParams))}\t${s.disamb}\t${escapeP(s.exportName)}\t${w.idxSym(s.staticOwner)}\t${w.typeIdxs(s.typeParams)}\t${w.idxSym(s.instantiatedFrom)}\t${w.idxSym(s.typeParamOwner)}\t${w.typeIdxs(s.instanceArgs)}\t${w.typeIdxs(s.instanceParams)}\t${strListText(s.fieldDecoratorNames)}\t${w.lowered ? nestedIdxsP([]) : nestedIdxsP(strongRows(s.fieldDecorators))}\t${strListText(s.metaKeys)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.metaValues))}\t${strListText(s.nonisolatedFields)}\t${s.itemModule}\t${s.item}\t${w.idxSym(s.ctorRoutine)}\t${w.idxSym(s.ctorOwner)}\t${w.idxSym(s.borrowedFrom)}\t${w.typeIdxs(s.subclasses)}\t${escapeP(s.codegenDecl)}\t${escapeP(s.errorReason)}`);
+		lines.push(`S\t${i}\t${s.symbolKind as int32}\t${s.state as int32}\t${s.symFlags as uint64}\t${s.overloadIdx}\t${s.mutatedParams}\t${s.sunkParams}\t${s.duVariantSlot}\t${loc !== null ? loc.line : 0}\t${loc !== null ? loc.column : 0}\t${loc !== null ? loc.endLine : 0}\t${loc !== null ? loc.endColumn : 0}\t${w.roots.has(s) ? 1 : 0}\t${escapeP(s.name)}\t${escapeP(portableModulePath(buildModuleNameRoots(), s.modulePath))}\t${escapeP(s.nativeName)}\t${escapeP(builtinKindName(s.builtinKind))}\t${escapeP(s.headerPath)}\t${escapeP(s.jsModulePath)}\t${w.idxType(s.symbolType)}\t${w.symIdxs(s.overloads)}\t${w.symIdxs(s.staticFields)}\t${w.lowered ? -1 : w.idxNode(s.declNode)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.defaultParams))}\t${s.disamb}\t${escapeP(s.exportName)}\t${w.idxSym(s.staticOwner)}\t${w.typeIdxs(s.typeParams)}\t${w.idxSym(s.instantiatedFrom)}\t${w.idxSym(s.typeParamOwner)}\t${w.typeIdxs(s.instanceArgs)}\t${w.typeIdxs(s.instanceParams)}\t${strListText(s.fieldDecoratorNames)}\t${w.lowered ? nestedIdxsP([]) : nestedIdxsP(strongRows(s.fieldDecorators))}\t${strListText(s.metaKeys)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.metaValues))}\t${strListText(s.nonisolatedFields)}\t${s.itemModule}\t${s.item}\t${w.idxSym(s.ctorRoutine)}\t${w.idxSym(s.ctorOwner)}\t${w.idxSym(s.borrowedFrom)}\t${w.typeIdxs(s.subclasses)}\t${escapeP(s.codegenDecl)}\t${escapeP(s.errorReason)}`);
 	}
 }
 
@@ -1421,8 +1460,11 @@ function wellKnownIndex(known: HashMap<Type, int32>, t: Type): int32 {
 // ===== Object rows: reader =====
 
 export class RowReader {
+	deferNodes: boolean = false;
+	nodeRowAt: int32[] = [];
 	homes: HomeTable | null = null;
 	missing: string = "";
+	onNamesResolved: (() => void) | null = null;
 	typeNames: string[] = [];
 	symNames: string[] = [];
 	types: Type[] = [];
@@ -1472,9 +1514,54 @@ export class RowReader {
 	nodePayloadPos: int32[] = [];
 	lowered: boolean = false;
 	keptSym: HashSet<int32> = new HashSet<int32>();
+	modulePathOf: HashMap<string, string> = new HashMap<string, string>();
+	shellOfSym: HashMap<Symbol, Symbol> = new HashMap<Symbol, Symbol>();
+	shellOfType: HashMap<Type, Type> = new HashMap<Type, Type>();
 	frames: InlineFrame[] = [];
 	badNode: int32 = -1;
 	placeholder: NodeData = { nullPlaceholder: true } as NodeData;
+}
+
+// A node row, read where the pack is at its first field; a reader that defers its nodes reads each row here when the tree is wanted.
+export function readNodeRow(this a: RowReader, rd: PackReader): boolean {
+	rd.skip();
+	const kind = rd.dec() as NodeKind;
+	const flags = rd.uint() as BitSet<NodeFlag>;
+	const line = rd.dec();
+	const column = rd.dec();
+	const endLine = rd.dec();
+	const endColumn = rd.dec();
+	const n = createNodeAt(kind, a.placeholder, makeLocRange(line, column, endLine, endColumn));
+	n.flags = flags;
+	a.nodeTypeRef.push(rd.dec());
+	a.nodeSymRef.push(rd.dec());
+	a.nodeTeRef.push(rd.dec());
+	a.nodeTesIdx.push(rd.nullableInts());
+	n.paramLocations = rd.nullableLocs();
+	n.typeArg = unescapeP(rd.str());
+	n.variantSlot = rd.dec();
+	a.nodePssIdx.push(rd.nullableInts());
+	a.nodeBesIdx.push(rd.nullableInts());
+	a.nodeDefaultsIdx.push(rd.nullableInts());
+	a.nodeTypeAstRef.push(rd.dec());
+	a.nodePayloadPos.push(rd.last == 9 ? rd.pos : -1);
+	rd.endRow();
+	a.nodes.push(n);
+	return true;
+}
+
+// The nodes a reader deferred, read from the rows it passed over and linked; false when a row does not read or link.
+export function materializeNodes(this a: RowReader, rd: PackReader): boolean {
+	if (!a.deferNodes) return true;
+	a.deferNodes = false;
+	for (const at of a.nodeRowAt) {
+		rd.pos = at;
+		rd.last = 9;
+		a.readNodeRow(rd);
+		if (rd.bad) return false;
+	}
+	a.nodeRowAt = [];
+	return a.linkNodes(rd);
 }
 
 export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): boolean {
@@ -1537,32 +1624,12 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 		rd.endRow();
 		return true;
 	}
-	if (tag == 78) {
-		rd.skip();
-		const kind = rd.dec() as NodeKind;
-		const flags = rd.uint() as BitSet<NodeFlag>;
-		const line = rd.dec();
-		const column = rd.dec();
-		const endLine = rd.dec();
-		const endColumn = rd.dec();
-		const n = createNodeAt(kind, a.placeholder, makeLocRange(line, column, endLine, endColumn));
-		n.flags = flags;
-		a.nodeTypeRef.push(rd.dec());
-		a.nodeSymRef.push(rd.dec());
-		a.nodeTeRef.push(rd.dec());
-		a.nodeTesIdx.push(rd.nullableInts());
-		n.paramLocations = rd.nullableLocs();
-		n.typeArg = unescapeP(rd.str());
-		n.variantSlot = rd.dec();
-		a.nodePssIdx.push(rd.nullableInts());
-		a.nodeBesIdx.push(rd.nullableInts());
-		a.nodeDefaultsIdx.push(rd.nullableInts());
-		a.nodeTypeAstRef.push(rd.dec());
-		a.nodePayloadPos.push(rd.last == 9 ? rd.pos : -1);
-		rd.endRow();
-		a.nodes.push(n);
+	if (tag == 78 && a.deferNodes) {
+		a.nodeRowAt.push(rd.pos);
+		rd.skipRow();
 		return true;
 	}
+	if (tag == 78) return a.readNodeRow(rd);
 	if (tag == 83) {
 		if (a.symNames.length != 0) rd.bad = true;
 		rd.skip();
@@ -1586,7 +1653,11 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 		s.sunkParams = sunkParams;
 		s.duVariantSlot = duVariantSlot;
 		s.location = makeLocRange(l, c, el, ec);
-		s.modulePath = unescapeP(rd.str());
+		const storedPath = rd.str();
+		const heldPath = a.modulePathOf.get(storedPath);
+		const modulePath = heldPath != null ? heldPath : resolvePortableModulePath(buildModuleNameRoots(), unescapeP(storedPath));
+		if (heldPath == null) a.modulePathOf.set(storedPath, modulePath);
+		s.modulePath = modulePath;
 		s.nativeName = unescapeP(rd.str());
 		s.builtinKind = packedBuiltinKind(unescapeP(rd.str()));
 		s.headerPath = unescapeP(rd.str());
@@ -1648,14 +1719,40 @@ function resolveNames(this a: RowReader, homes: HomeTable): boolean {
 	return true;
 }
 
+// Whether the type row `i` names, by its indexes, the very objects `t` holds in every link but the views it makes of itself on first ask.
+export function rowLinksAre(this a: RowReader, i: int32, t: Type): boolean {
+	const types = a.types;
+	const syms = a.syms;
+	const typeAt = (k: int32): Type | null => k >= 0 && k < types.length ? types[k] : null;
+	const symAt = (k: int32): Symbol | null => k >= 0 && k < syms.length ? syms[k] : null;
+	const children = a.typeChildrenIdx[i];
+	if (t.typeChildren == null || children.length != t.typeChildren.length) return false;
+	for (let j = 0; j < children.length; j += 1) if (typeAt(children[j]) != t.typeChildren[j]) return false;
+	const held = a.typeHeldIdx[i];
+	if ((held == null) != (t.heldFields == null)) return false;
+	if (held != null) {
+		if (held.length != t.heldFields!.length) return false;
+		for (let j = 0; j < held.length; j += 1) if (typeAt(held[j]) != t.heldFields![j]) return false;
+	}
+	const ops = a.typeOpsIdx[i];
+	if (ops.length != t.attachedOps.length) return false;
+	for (let j = 0; j < ops.length; j += 1) if (symAt(ops[j]) != t.attachedOps[j]) return false;
+	if (a.typeMutableIdx[i] >= 0 && typeAt(a.typeMutableIdx[i]) != t.mutableView) return false;
+	return typeAt(a.typeReturnIdx[i]) == t.typeReturn && typeAt(a.typeExtraIdx[i]) == t.typeExtra && typeAt(a.typeInstIdx[i]) == t.typeInst
+		&& typeAt(a.typeDefaultIdx[i]) == t.typeParamDefault && typeAt(a.typeOwnedIdx[i]) == t.ownedType && typeAt(a.typePlainIdx[i]) == t.plainType
+		&& symAt(a.typeSymIdx[i]) == t.sym && symAt(a.typeDefaultsFromIdx[i]) == t.defaultsFrom;
+}
+
 export function linkTypesAndSymbols(this a: RowReader): boolean {
 	if (a.homes != null && !a.resolveNames(a.homes)) return false;
+	if (a.onNamesResolved != null) a.onNamesResolved();
 	const types = a.types;
 	const syms = a.syms;
 	const nodes = a.nodes;
+	const nodeCount = a.deferNodes ? a.nodeRowAt.length : nodes.length;
 	for (let i = 0; i < a.typeWellKnown.length; i += 1) {
 		if (a.typeWellKnown[i] >= 0) continue;
-		const t = types[i];
+		const t = a.shellOfType.get(types[i]) ?? types[i];
 		if (!refsFit(a.typeChildrenIdx[i], types.length, false) || !refsFit(a.typeOpsIdx[i], syms.length, true)) return false;
 		t.typeChildren = typeEdgesAt(a.typeChildrenIdx[i], types);
 		const heldIdx = a.typeHeldIdx[i];
@@ -1664,8 +1761,9 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 		t.typeReturn = a.typeReturnIdx[i] >= 0 && a.typeReturnIdx[i] < types.length ? types[a.typeReturnIdx[i]] : null as unknown as Type;
 		t.typeExtra = a.typeExtraIdx[i] >= 0 && a.typeExtraIdx[i] < types.length ? types[a.typeExtraIdx[i]] : null as unknown as Type;
 		t.sym = a.typeSymIdx[i] >= 0 && a.typeSymIdx[i] < syms.length ? syms[a.typeSymIdx[i]] : null as unknown as Symbol;
-		t.readonlyView = a.typeViewIdx[i] >= 0 && a.typeViewIdx[i] < types.length ? types[a.typeViewIdx[i]] : null;
-		t.mutableView = a.typeMutableIdx[i] >= 0 && a.typeMutableIdx[i] < types.length ? types[a.typeMutableIdx[i]] : null;
+		const viewsAsMade = a.lowered && isPlainWrapper(t);
+		if (!viewsAsMade || a.typeViewIdx[i] >= 0) t.readonlyView = a.typeViewIdx[i] >= 0 && a.typeViewIdx[i] < types.length ? types[a.typeViewIdx[i]] : null;
+		if (!viewsAsMade || a.typeMutableIdx[i] >= 0) t.mutableView = a.typeMutableIdx[i] >= 0 && a.typeMutableIdx[i] < types.length ? types[a.typeMutableIdx[i]] : null;
 		t.typeParamDefault = a.typeDefaultIdx[i] >= 0 && a.typeDefaultIdx[i] < types.length ? types[a.typeDefaultIdx[i]] : null;
 		t.typeInst = a.typeInstIdx[i] >= 0 && a.typeInstIdx[i] < types.length ? types[a.typeInstIdx[i]] : null;
 		if (badRef(a.typeOwnedIdx[i], types.length) || badRef(a.typePlainIdx[i], types.length) || badRef(a.typeDefaultsFromIdx[i], syms.length)) return false;
@@ -1678,17 +1776,17 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 
 	for (let i = 0; i < a.symTypeIdx.length; i += 1) {
 		if (a.keptSym.has(i as int32)) continue;
-		const s = syms[i];
+		const s = a.shellOfSym.get(syms[i]) ?? syms[i];
 		s.symbolType = a.symTypeIdx[i] >= 0 && a.symTypeIdx[i] < types.length ? types[a.symTypeIdx[i]] : null as unknown as Type;
 		const args = a.symInstanceArgsIdx[i];
 		const params = a.symInstanceParamsIdx[i];
 		const subs = a.symSubclassesIdx[i];
 		if (!refsFit(a.symOverloadIdx[i], syms.length, false) || !refsFit(a.symStaticIdx[i], syms.length, false)
 			|| !refsFit(a.symTypeParamsIdx[i], types.length, false) || !refsFit(args, types.length, false)
-			|| !refsFit(params, types.length, false) || !refsFit(subs, types.length, false) || !refsFit(a.symDpIdx[i], nodes.length, true)
-			|| !refsFit(a.symMetaValuesIdx[i], nodes.length, true)) return false;
+			|| !refsFit(params, types.length, false) || !refsFit(subs, types.length, false) || !refsFit(a.symDpIdx[i], nodeCount, true)
+			|| !refsFit(a.symMetaValuesIdx[i], nodeCount, true)) return false;
 		for (const row of a.symFieldDecoratorsIdx[i]) {
-			if (!refsFit(row, nodes.length, true)) return false;
+			if (!refsFit(row, nodeCount, true)) return false;
 		}
 		s.overloads = symsAt(a.symOverloadIdx[i], syms);
 		s.staticFields = symsAt(a.symStaticIdx[i], syms);
@@ -1736,6 +1834,52 @@ function readLoweredExtras(this a: RowReader, n: Node, rd: PackReader): void {
 	n.inlineFrame = at >= 0 && at < a.frames.length ? a.frames[at] : null;
 }
 
+function symbolTypeOf(this a: RowReader, sym: Symbol | null): Type {
+	if (sym == null) return null as unknown as Type;
+	return (a.shellOfSym.get(sym) ?? sym).symbolType;
+}
+
+// What linking wrote into the stored shell of a live symbol or type, moved onto the live object once its unit stands.
+export function copyLinkedSym(live: Symbol, shell: Symbol): void {
+	live.symbolType = shell.symbolType;
+	live.overloads = shell.overloads;
+	live.staticFields = shell.staticFields;
+	live.typeParams = shell.typeParams;
+	live.instanceArgs = shell.instanceArgs;
+	live.instanceParams = shell.instanceParams;
+	live.subclasses = shell.subclasses;
+	live.staticOwner = shell.staticOwner;
+	live.instantiatedFrom = shell.instantiatedFrom;
+	live.typeParamOwner = shell.typeParamOwner;
+	live.ctorRoutine = shell.ctorRoutine;
+	live.ctorOwner = shell.ctorOwner;
+	live.borrowedFrom = shell.borrowedFrom;
+}
+
+export function copyLinkedType(live: Type, shell: Type): void {
+	live.typeChildren = shell.typeChildren;
+	live.heldFields = shell.heldFields;
+	live.typeReturn = shell.typeReturn;
+	live.typeExtra = shell.typeExtra;
+	live.sym = shell.sym;
+	live.readonlyView = shell.readonlyView;
+	live.mutableView = shell.mutableView;
+	live.typeParamDefault = shell.typeParamDefault;
+	live.typeInst = shell.typeInst;
+	live.ownedType = shell.ownedType;
+	live.plainType = shell.plainType;
+	live.defaultsFrom = shell.defaultsFrom;
+	while (live.attachedOps.length > 0) live.attachedOps.pop();
+	for (const op of shell.attachedOps) live.attachedOps.push(op);
+}
+
+// A symbol that several units name takes the type the last unit read for it, so a node that read its symbol's type before then reads it again once every unit is linked.
+export function settleOwnTypes(this a: RowReader): void {
+	for (let i = 0; i < a.nodes.length; i += 1) {
+		if (a.nodeTypeRef[i] == OWN_TYPE_OF_SYM) a.nodes[i].nodeType = a.symbolTypeOf(a.nodes[i].resolvedSym);
+	}
+}
+
 export function linkNodes(this a: RowReader, rd: PackReader): boolean {
 	const types = a.types;
 	const syms = a.syms;
@@ -1746,7 +1890,7 @@ export function linkNodes(this a: RowReader, rd: PackReader): boolean {
 		n.resolvedSym = a.nodeSymRef[i] >= 0 && a.nodeSymRef[i] < syms.length ? syms[a.nodeSymRef[i]] : null as unknown as Symbol;
 		if (a.nodeTypeRef[i] == OWN_TYPE_OF_SYM) {
 			if (!a.lowered || n.resolvedSym == null) return false;
-			n.nodeType = n.resolvedSym.symbolType;
+			n.nodeType = a.symbolTypeOf(n.resolvedSym);
 		}
 		n.typeExpr = nd(a.nodeTeRef[i], nodes) as Node;
 		const tes = a.nodeTesIdx[i];
@@ -1760,7 +1904,7 @@ export function linkNodes(this a: RowReader, rd: PackReader): boolean {
 		n.baseExprs = bes == null ? null : nodesAt(bes, nodes);
 		n.nodeTypeAst = nd(a.nodeTypeAstRef[i], nodes);
 		n.paramSyms = pss == null ? null : symsAt(pss, syms);
-		rd.pos = a.nodePayloadPos[i] < 0 ? rd.b.length : a.nodePayloadPos[i];
+		rd.pos = a.nodePayloadPos[i] < 0 ? rd.s.byteLength() : a.nodePayloadPos[i];
 		rd.last = a.nodePayloadPos[i] < 0 ? 10 : 9;
 		n.data = buildNodeData(n.kind, rd, nodes, types);
 		if (a.lowered) a.readLoweredExtras(n, rd);

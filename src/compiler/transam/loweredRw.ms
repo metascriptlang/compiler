@@ -4,9 +4,11 @@ import { CheckerContext } from "../../checker/context";
 import { invokedMacroSym } from "../../checker/callResolve";
 import { hasModuleFlag } from "../../transform/lowering/moduleTdz";
 import {
-	LoweredHomes, LoweredGuard, LoweredPub, LoweredSnap, LoadedLowered, OpenUnit, UnitProbe,
-	snapMoved, noteMinter, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, loweredSourceDigest, loweredReadRows,
+	LoweredHomes, LoweredGuard, LoweredPub, LoweredSnap, LoadedLowered, OpenUnit, UnitProbe, claimedIdentityNow,
+	snapMoved, noteMinter, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, unitModuleKey, loweredSourceDigest, loweredReadRows,
 } from "./lowered";
+
+import { flowStart, flowStop } from "../flows";
 
 // Partial hits before analysis (MSC_LOWER_UNITS_MODE=rw): a module whose unit is valid is loaded in place of its transform head and tail.
 
@@ -46,21 +48,23 @@ export function rwCount(rw: RwState, reason: string): void {
 	rw.reasons.set(reason, (rw.reasons.get(reason) ?? 0) + 1);
 }
 
-// One key per module over the sources, routed instances and async plan of its import closure, in the order the modules are lowered.
-export function rwPlan(rw: RwState, order: string[], fps: HashMap<string, string>, closures: HashMap<string, HashSet<string>>): void {
+// What a module's unit depends on from the modules it imports: their interface digests, in the order the modules are lowered. Reads of an import's lowered facts (inlined bodies, shared hooks) are recorded in the unit and asked again when the module's head turn comes.
+export function unitKeyText(modPath: string, order: string[], fps: HashMap<string, string>, ifs: HashMap<string, string>, closure: HashSet<string>): string {
+	const rows: string[] = [];
+	for (const path of order) {
+		if (path == modPath) rows.push(`${unitModuleKey(path)}\t${fps.get(path) ?? "?"}`);
+		else if (closure.has(path)) rows.push(`${unitModuleKey(path)}\t${ifs.get(path) ?? "?"}`);
+	}
+	return rows.join("\n");
+}
+
+// One key per module over its own source, checked tree, routed instances and async plan, and the interface of each module it imports.
+export function rwPlan(rw: RwState, order: string[], fps: HashMap<string, string>, ifs: HashMap<string, string>, closures: HashMap<string, HashSet<string>>): void {
 	for (let i = 0; i < order.length; i += 1) rw.position.set(order[i], i as int32);
 	for (const modPath of order) {
-		const closure = closures.get(modPath)!;
-		const rows: string[] = [];
-		let unkeyed = "";
-		for (const path of order) {
-			if (path != modPath && !closure.has(path)) continue;
-			const fp = fps.get(path) ?? "?";
-			if (fp.includes("unkeyed")) unkeyed = path;
-			rows.push(`${path}\t${fp}`);
-		}
-		rw.keys.set(modPath, unkeyed == "" ? loweredSourceDigest(rows.join("\n")) : "");
-		rw.unkeyed.set(modPath, unkeyed == "" ? "" : `instances routed to ${unkeyed} have no content key`);
+		const unkeyed = (fps.get(modPath) ?? "?").includes("unkeyed");
+		rw.keys.set(modPath, unkeyed ? "" : loweredSourceDigest(unitKeyText(modPath, order, fps, ifs, closures.get(modPath)!)));
+		rw.unkeyed.set(modPath, unkeyed ? `instances routed to ${modPath} have no content key` : "");
 	}
 }
 
@@ -101,9 +105,10 @@ export class RwVerdict {
 	detail: string = "";
 	open: OpenUnit | null = null;
 	pub: LoadedLowered | null = null;
+	reads: string[][] = [];
 }
 
-// Before any head runs: whether each module's key and recorded reads still hold, and from that which modules are valid, a module being valid when it and everything it imports still match.
+// Before any head runs: whether each module's key and the recorded reads that can be asked now still hold. The reads of what an import lowered are asked at the module's head turn.
 export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, string>, asyncBodies: HashSet<string>, closures: HashMap<string, HashSet<string>>, overridesNow: (key: string) => string | null, ctorBound: HashMap<string, string>): void {
 	const t0 = performance.now();
 	const own = new HashMap<string, boolean>();
@@ -126,6 +131,10 @@ export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, s
 			} else if (r[0] == "overrides") {
 				const now = overridesNow(r[1]);
 				if (now == null || now != r[2]) why = "overrides changed";
+			} else if (r[0] == "ctorBound") {
+				if (r[2] != (ctorBound.get(modPath) ?? "")) why = "constructor bindings changed";
+			} else if (r[0] == "iterOffer" || r[0] == "iterOffersAny" || r[0] == "hookOp") {
+				continue;
 			} else throw new Error(`internal: lowered unit of ${modPath} records a read of kind '${r[0]}' that nothing can ask again`);
 		}
 		if (why != "") {
@@ -135,18 +144,12 @@ export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, s
 		own.set(modPath, true);
 		rw.probes.set(modPath, probe);
 	}
-	for (const modPath of order) {
-		if (own.get(modPath) != true) continue;
-		let bad = "";
-		for (const path of closures.get(modPath)!) if (own.get(path) != true) bad = path;
-		if (bad != "") rw.why.set(modPath, "an import is not valid");
-		else rw.valid.set(modPath, true);
-	}
+	for (const modPath of order) if (own.get(modPath) == true) rw.valid.set(modPath, true);
 	rw.loadMs += performance.now() - t0;
 }
 
 // At the module's head turn: load its unit in place of its head and tail, or say why not.
-export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext): RwVerdict {
+export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNow: (kind: string, key: string) => string, defer: boolean = false): RwVerdict {
 	const v = new RwVerdict();
 	if (rw.valid.get(modPath) != true) {
 		v.reason = rw.why.get(modPath) ?? "not valid";
@@ -159,28 +162,53 @@ export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext): RwVer
 		return v;
 	}
 	const t0 = performance.now();
-	for (const r of probe.refs) {
-		if (rw.reg.unitIds.get(r[0]) != r[1]) {
-			v.reason = "claims from a module that is not loaded";
-			const have = rw.reg.unitIds.get(r[0]);
-			v.detail = `${r[0]} wanted ${r[1].substring(0, 8)}, ${have == null ? "not loaded" : "loaded as " + have.substring(0, 8)}, position ${rw.position.get(r[0]) ?? -1} of ${rw.position.get(modPath) ?? -1}`;
+	const fCheck = flowStart();
+	for (const r of probe.reads) {
+		if (r[0] != "iterOffer" && r[0] != "iterOffersAny" && r[0] != "hookOp") continue;
+		if (readNow(r[0], r[1]) != r[2]) {
+			v.reason = "a fact of an import changed";
+			v.detail = `${r[0]} ${r[1]}`;
 			return v;
 		}
 	}
-	const open = openStageT(probe, modPath, ctx, rw.reg);
+	for (const n of probe.needs) {
+		if (!rw.reg.homes.typesByName.has(n)) {
+			v.reason = "a type of an import is not defined";
+			v.detail = n;
+			return v;
+		}
+	}
+	for (const r of probe.refs) {
+		for (const item of r[1].split("\u001e")) {
+			if (item == "") continue;
+			const cut = item.indexOf("\u0001");
+			if (cut < 0) throw new Error(`internal: lowered unit of ${modPath} has a malformed claim '${item}' of ${r[0]}`);
+			const name = item.substring(0, cut);
+			const now = claimedIdentityNow(rw.reg, name);
+			if (now != item.substring(cut + 1)) {
+				v.reason = "a claimed symbol of an import changed";
+				v.detail = `${name} of ${r[0]} wanted '${item.substring(cut + 1)}', now '${now}'`;
+				return v;
+			}
+		}
+	}
+	flowStop("a.rw.load.check", fCheck);
+	const open = openStageT(probe, modPath, ctx, rw.reg, defer);
+	const fPub = flowStart();
 	const pub = stageTPub(open);
+	flowStop("a.rw.load.pub", fPub);
 	for (const binding of pub.pub.flagBindings) {
 		if (hasModuleFlag(binding)) {
 			v.reason = "a module flag was made earlier";
 			return v;
 		}
 	}
-	rw.reg.unitIds.set(modPath, rw.keys.get(modPath)!);
 	for (const op of pub.pub.ops) noteMinter(rw.reg, op.sym, modPath);
 	for (const f of pub.pub.flagSyms) rw.reg.mintedBy.set(f, modPath);
 	rw.probes.delete(modPath);
 	rw.loadMs += performance.now() - t0;
 	v.loaded = true;
+	v.reads = probe.reads;
 	v.open = open;
 	v.pub = pub;
 	return v;
@@ -201,7 +229,6 @@ export function rwEncode(rw: RwState, modPath: string, rawSource: string, tree: 
 		else {
 			rw.units.set(modPath, text);
 			rw.snaps.set(modPath, snap);
-			rw.reg.unitIds.set(modPath, guard.key);
 		}
 	}
 	if (why != "") {
@@ -218,23 +245,30 @@ export function rwFlush(rw: RwState, byPath: HashMap<string, string>): void {
 	for (const modPath of rw.units.keys()) written.push(modPath);
 	written.sort((a: string, b: string): number => (rw.position.get(a) ?? 0) - (rw.position.get(b) ?? 0));
 	const dead = new HashMap<string, string>();
+	const stubbed = new HashSet<string>();
+	for (const modPath of rw.stubs.keys()) stubbed.add(unitModuleKey(modPath));
 	for (const modPath of written) {
+		const fMoved = flowStart();
 		const moved = snapMoved(rw.snaps.get(modPath)!);
+		flowStop("flush.moved", fMoved);
 		let why = moved.refusal == "" ? "" : `a symbol or type moved after its tail (${moved.refusal})`;
 		if (why == "") {
 			for (const owner of unitOwners(rw.units.get(modPath)!)) {
-				if (dead.has(owner) || rw.stubs.has(owner)) why = `it names ${owner}, which has no unit`;
+				if (dead.has(owner) || stubbed.has(owner)) why = `it names ${owner}, which has no unit`;
 			}
 		}
 		if (why != "") {
-			dead.set(modPath, why);
+			dead.set(unitModuleKey(modPath), why);
+			stubbed.add(unitModuleKey(modPath));
 			rwCount(rw, why.startsWith("it names") ? "no unit written: its owner has no unit" : "no unit written: a symbol or type moved after its tail");
 			rw.listing.push(`lowered unit: not written ${modPath} (${why})`);
 			rw.stubs.set(modPath, stageTStub(modPath, rwGuard(rw, modPath, byPath.get(modPath)!), loweredReadRows(modPath), why));
 			continue;
 		}
 		const text = rw.units.get(modPath)!;
+		const fWrite = flowStart();
 		writeStageT(rw.dir, modPath, rw.keys.get(modPath)!, moved.rows.length == 0 ? text : `${text}\n${moved.rows.join("\n")}`);
+		flowStop("flush.write", fWrite);
 		rw.written += 1;
 	}
 	for (const modPath of rw.stubs.keys()) writeStageT(rw.dir, modPath, rw.keys.get(modPath)!, rw.stubs.get(modPath)!);
