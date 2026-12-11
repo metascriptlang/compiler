@@ -155,3 +155,67 @@ test "importCycleInference: a function return typed by a prelude class is read w
 	assert hasMessage(messages, "is not assignable to type 'boolean'"), messages.join("\n");
 	assert errorsIn("src/roster.ms").length == 0, errorsIn("src/roster.ms").join("\n");
 }
+
+const cycleHost = `import { Plan } from "./ir";
+export struct Failure { detail: string; }
+export function planned(p: Plan): int32 { return p.n; }
+`;
+const cycleIr = `import { Value } from "./value";
+export struct Plan { n: int32; v: Value; }
+`;
+const cycleValue = `import { failed } from "./codec";
+export struct Value { n: int32; }
+export function valueDetail(): string { return failed().detail; }
+`;
+const cycleLeaf = `import { Node } from "std/meta";
+export macro leafMacro(n: Node): Node { return n; }
+`;
+
+// host -> ir -> value -> codec -> host, entered at host: codec is bound before the cycle settles its exports, and
+// importing a macro module makes the walk collect codec's exports again while its bind still owns their Symbols.
+function boundBeforeRecollected(codecRoutines: string, mainSource: string): MapEntry[] {
+	return [
+		{ entryPath: "src/main.ms", entrySource: mainSource },
+		{ entryPath: "src/host.ms", entrySource: cycleHost },
+		{ entryPath: "src/ir.ms", entrySource: cycleIr },
+		{ entryPath: "src/value.ms", entrySource: cycleValue },
+		{ entryPath: "src/leaf.ms", entrySource: cycleLeaf },
+		{ entryPath: "src/codec.ms", entrySource: `import { Failure } from "./host";
+import { leafMacro } from "./leaf";
+export function failed(): Failure { return { detail: leafMacro("") }; }
+${codecRoutines}` },
+	];
+}
+
+test "importCycleInference: a function of a cycle member bound before its exports settle keeps the body its check walks" {
+	const entries = boundBeforeRecollected(`function writeText(out: Vec<uint8>, s: string): void {}
+export function textElement(value: string): Vec<uint8> {
+	let out: Vec<uint8> = [];
+	writeText(out, value);
+	return out;
+}
+`, `import { planned } from "./host";
+import { textElement } from "./codec";
+const f: Sendable<(k: string) => Vec<uint8>> = (k: string): Vec<uint8> => textElement(k);
+console.log(\`\${planned({ n: f("ab").length as int32, v: { n: 0 } })}\`);
+`);
+	checkProjectDiagnostics(entries, "src/main.ms");
+	assert errorsIn("src/main.ms").length == 0, errorsIn("src/main.ms").join("\n");
+	assert errorsIn("src/codec.ms").length == 0, errorsIn("src/codec.ms").join("\n");
+}
+
+test "importCycleInference: a constructor of a cycle member bound before its exports settle keeps the body its check walks" {
+	const entries = boundBeforeRecollected(`function seed(): int32 { return 1; }
+export class Box {
+	n: int32 = 0;
+	constructor() { this.n = seed(); }
+}
+`, `import { planned } from "./host";
+import { Box } from "./codec";
+const f: Sendable<() => int32> = (): int32 => new Box().n;
+console.log(\`\${planned({ n: f(), v: { n: 0 } })}\`);
+`);
+	checkProjectDiagnostics(entries, "src/main.ms");
+	assert errorsIn("src/main.ms").length == 0, errorsIn("src/main.ms").join("\n");
+	assert errorsIn("src/codec.ms").length == 0, errorsIn("src/codec.ms").join("\n");
+}

@@ -1,4 +1,4 @@
-// The prelude's typed arrays on the C backend: the classes are the shared core, the subscripts
+// The prelude's typed arrays on the C and Raiser backends: the classes are the shared core, the subscripts
 // read and write the view as a Span of its element type, so an index outside it stops like an array
 // index does.
 

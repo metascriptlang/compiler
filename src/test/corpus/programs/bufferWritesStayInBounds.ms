@@ -10,7 +10,7 @@
 // @stdout: 4 97 100
 // A byte write never grows a Buffer, on every backend: a fill past the end throws Node's RangeError and writes nothing, a write past the end keeps the length, `as uint8` keeps
 // the value modulo 256, and writeUInt8 throws Node's RangeError. An indexed store outside the buffer or at a fractional
-// index stops like an array index does (std/core/typed/index.cms, fractionalNumberIndexWriteStops), so it has no line here.
+// index stops like an array index does (std/core/typed/index.ms, fractionalNumberIndexWriteStops), so it has no line here.
 const b = Buffer.alloc(2);
 console.log(b.length, b[0], b[1]);
 const big: int32 = 300;

@@ -76,8 +76,9 @@ export function addLaneLog(name: string, node: Command): LazyPath {
 }
 
 const testsLaneMeasuredPeak = 8811 * 1024 * 1024;
+const suiteLaneMeasuredPeak = 8296 * 1024 * 1024;
 function roomOverTheMeasuredPeak(lane: string): number {
-	return lane == "suite" ? 8e9 : lane == "tests" ? Math.ceil(testsLaneMeasuredPeak * 1.15) : 0;
+	return lane == "suite" ? Math.ceil(suiteLaneMeasuredPeak * 1.15) : lane == "tests" ? Math.ceil(testsLaneMeasuredPeak * 1.15) : 0;
 }
 
 function boundedBy(

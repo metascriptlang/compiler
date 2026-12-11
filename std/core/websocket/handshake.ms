@@ -54,7 +54,7 @@ export function parseWsUrl(url: string): Result<WsUrl, WsError> {
 	let path = "/";
 	const slashStart: int32 = rest.startsWith("[") ? findClosingBracket(rest) + 1 : 0;
 	if (slashStart >= 0) {
-		const slash = indexOfFrom(rest, "/", slashStart);
+		const slash = rest.indexOf("/", slashStart);
 		if (slash >= 0) {
 			hostPart = rest.slice(0, slash);
 			path = rest.slice(slash, rest.length);
@@ -100,18 +100,6 @@ export function parseWsUrl(url: string): Result<WsUrl, WsError> {
 	}
 
 	return Result.ok({ host: host, port: port, path: path, secure: secure });
-}
-
-// indexOf(needle, fromIndex) — std/core/string only exposes a no-args indexOf
-// extension; we need to start searching past the IPv6 closing bracket so the
-// host's internal colons aren't mistaken for the host:port separator.
-function indexOfFrom(s: string, needle: string, fromIdx: int32): int32 {
-	if (fromIdx <= 0) return s.indexOf(needle);
-	if (fromIdx >= s.length) return -1;
-	const tail = s.slice(fromIdx, s.length);
-	const localIdx = tail.indexOf(needle);
-	if (localIdx < 0) return -1;
-	return fromIdx + localIdx;
 }
 
 // Position of ']' in a bracketed-IPv6 host prefix; -1 if missing.

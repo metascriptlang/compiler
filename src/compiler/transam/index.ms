@@ -907,6 +907,7 @@ function registerImportExports(db: TransAmDb, fileId: int32, visited: HashSet<st
 				if (db.backEdges == edgesBefore) setRegisteredAt(db.moduleDeps, depId, db.revision.value);
 				continue;
 			}
+			if (exportsHeldByBind(db, depPath)) continue;
 			retireExportEntry(db, depPath);
 			const staleParse = preCheckParse(db, depPath, "dbEnsureExportsRegistered");
 			if (staleParse != null && !registerCheckedExports(db, depPath, depId)) collectModuleExports(db, depPath, depId, staleParse, startVersion);
@@ -927,6 +928,7 @@ function registerImportExports(db: TransAmDb, fileId: int32, visited: HashSet<st
 }
 
 function collectModuleExports(db: TransAmDb, depPath: string, depId: int32, depParse: ParsedModule, startVersion: int32): void {
+	if (exportsHeldByBind(db, depPath)) throw new Error(`internal: ${depPath} is bound for its check and its exports were about to be collected again, which would move its Symbols to a tree no check reaches`);
 	// Wire db.exportRegistry + module imports so collectImport can resolve
 	// cross-module types (e.g., DrcContext.ctx: TransformContext).
 	const tmpCtx = createTempCollectContext(db, depPath);
@@ -1004,7 +1006,16 @@ function bindsPlaceholders(db: TransAmDb, fileId: int32, walking: boolean): bool
 	return false;
 }
 
+// A module bound or under check at this revision owns its Symbols: its bind adopted the collected ones and points
+// them at the tree its check walks, so a second collection would move them to a fresh tree no check reaches.
+function exportsHeldByBind(db: TransAmDb, path: string): boolean {
+	if (db.checkInProgress.has(path)) return true;
+	const entry = db.bound.get(path);
+	return entry != null && entry.revision == db.revision.value;
+}
+
 function collectExportsAgain(db: TransAmDb, path: string, fileId: int32, startVersion: int32): void {
+	if (exportsHeldByBind(db, path) || registerCheckedExports(db, path, fileId)) return;
 	const parse = preCheckParse(db, path, "dbEnsureExportsRegistered");
 	if (parse == null) throw new Error(`internal: ${path} was collected with placeholders and has no parse to collect again`);
 	forgetPlaceholders(db.exportStore, fileId);
