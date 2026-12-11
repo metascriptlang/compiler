@@ -19,7 +19,7 @@ import { RaiserContext } from "../raiser/context";
 import { RaiserValue, RaiserValueKind } from "../raiser/value";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
 import { HostCapability, HostRoutines, registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps, createHostRoutines, addHostRoutine, activeHostRoutines, setActiveHostRoutines } from "../raiser/hostRegistry";
-import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmDropPendingWork } from "../raiser/vm";
+import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmNextTimerDueMs, vmDropPendingWork } from "../raiser/vm";
 import { liveCellBlocks } from "../raiser/memory";
 import { ledgerAudits } from "../raiser/ledger";
 import { setHostRuntimeDir, resolveRuntimeDir } from "../utils/path";
@@ -470,6 +470,11 @@ export function dropPendingWork(interp: Interpreter): void {
 export function nextTimerDelayMs(interp: Interpreter): number {
 	const run = interp.run;
 	return run == null || run.vm == null ? -1 : vmNextTimerDelayMs(run.vm!);
+}
+
+export function nextTimerDueMs(interp: Interpreter): number {
+	const run = interp.run;
+	return run == null || run.vm == null ? -1 : vmNextTimerDueMs(run.vm!);
 }
 
 export function pendingHostPromises(interp: Interpreter): number {

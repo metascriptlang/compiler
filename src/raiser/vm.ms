@@ -1838,6 +1838,11 @@ export function vmNextTimerDelayMs(vm: RaiserVM): number {
 	return held ? Math.min(due, HOST_PROMISE_POLL_MS) : due;
 }
 
+export function vmNextTimerDueMs(vm: RaiserVM): number {
+	const timers = vm.sched.timers.items;
+	return timers.length == 0 ? -1 : timers[0].dueMs;
+}
+
 function vmWaitForTimer(vm: RaiserVM): void {
 	const wait = vm.sched.timers.items[0].dueMs - vmNowMs(vm);
 	if (wait <= 0) return;
