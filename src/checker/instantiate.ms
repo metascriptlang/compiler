@@ -1913,12 +1913,12 @@ export function signatureCtorRoutine(ctx: CheckerContext, owner: Symbol, sig: Sy
 
 export function mintCtorVariants(ctx: CheckerContext, owner: Symbol): void {
 	const impl = ctorRoutineOf(owner);
-	if (impl == null) return;
+	const pending = ctorSignaturesOf(impl).filter((sig: Symbol): boolean => signatureRoutine(sig) == null);
+	if (impl == null || pending.length == 0) return;
 	const home = homeCtxOf(ctx, owner);
 	const savedHost = home.instantiatingCtx;
 	home.instantiatingCtx = null as unknown as CheckerContext;
-	for (const sig of ctorSignaturesOf(impl)) {
-		if (signatureRoutine(sig) != null) continue;
+	for (const sig of pending) {
 		linkSignatureRoutine(sig, impl);
 		ctorVariant(home, owner, impl, sig);
 	}
