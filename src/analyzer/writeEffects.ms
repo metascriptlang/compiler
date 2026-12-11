@@ -124,6 +124,7 @@ export interface WriteSummaries {
 	unitContracts: HashMap<string, CallbackContract[]>;
 	pendingClones: HashMap<string, PendingClones>;
 	reusedClones: HashMap<Symbol, Symbol>;
+	reusedCloneDisambs: HashMap<string, int32>;   // a routine's identity → the disambiguator its clone had when an earlier lowering minted it
 	lending: Lending;
 	envStores: HashMap<string, HashMap<Type, HashMap<string, Node[]>>>;
 	literalFrames: HashMap<Node, LocalDefs>;
@@ -178,7 +179,7 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 		viewReturns: new HashMap<Symbol, string[]>(), viewReturnsUnknown: new HashSet<Symbol>(), viewReturnsOpen: [], viewReturnsReach: 0,
 		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), calleeFormals: new HashMap<Symbol, string>(), calleeFormalsDiffer: new HashSet<Symbol>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
 		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: new HashMap<string, CallbackContract[]>(), pendingClones: new HashMap<string, PendingClones>(),
-		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false, jsArrayResizes: false,
+		reusedClones: new HashMap<Symbol, Symbol>(), reusedCloneDisambs: new HashMap<string, int32>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false, jsArrayResizes: false,
 		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null, needsProgramFacts: false, writeRows: null, declRows: null,
 		factViews: new HashMap<string, HashSet<string>>(), published: new HashMap<string, UnitFacts>(), unitGlobals: new HashMap<string, Symbol[]>(), publishedValues: new HashMap<string, string>(), settledUnits: [], declKeys: new HashMap<string, Symbol>(), typeKeys: new HashMap<string, Symbol>(), unkeyedSyms: [], unkeyedTypes: [],
 	};
@@ -5042,9 +5043,17 @@ export function contractClaims(tables: WriteSummaries, unit: string): ContractCl
 	return out;
 }
 
+export function routineIdentity(fn: Symbol): string {
+	return `${fn.modulePath}\t${fn.name}\t${fn.disamb}`;
+}
+
+// A routine lowered again keeps the clones of its earlier lowering: the same symbol while the routine is the same symbol,
+// else, for a routine the lowering mints again (a lifted closure), the clone's name under the same disambiguator.
 export function reuseClones(tables: WriteSummaries, claims: ContractClaim[]): void {
 	for (const claim of claims) {
-		if (claim.clone != null) tables.reusedClones.set(claim.fn, claim.clone!);
+		if (claim.clone == null) continue;
+		tables.reusedClones.set(claim.fn, claim.clone!);
+		tables.reusedCloneDisambs.set(routineIdentity(claim.fn), claim.clone!.disamb);
 	}
 }
 

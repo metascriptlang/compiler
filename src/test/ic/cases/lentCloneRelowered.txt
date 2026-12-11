@@ -1,0 +1,27 @@
+A module lowered again because a body it reads changed mints its lifted closure again; the clone that closure lends its callback keeps the name the first lowering gave it, so the build stays warm.
+#!VERIFY
+#!FILE w.ms
+export class Box { s: string = ""; }
+export function each(xs: Box[], f: (t: string) => void): number {
+	const b = xs[0];
+	f("x");
+	return b.s.length;
+}
+#!FILE main.ms
+import { Box, each } from "./w";
+interface Host { answer: (m: string, reply: (t: string) => void) => void; }
+function outer(): Host {
+	const xs = [new Box()];
+	return { answer: (m: string, reply: (t: string) => void): void => { each(xs, reply); } };
+}
+const h = outer();
+h.answer("m", (t: string): void => { console.log(t); });
+#!STEP expect: x
+#!FILE w.ms
+export class Box { s: string = ""; }
+export function each(xs: Box[], f: (t: string) => void): number {
+	const b = xs[0];
+	f("y");
+	return b.s.length;
+}
+#!STEP expect: y

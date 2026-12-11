@@ -16,7 +16,7 @@ import { injectProgram, isGeneratorBody } from "./inject";
 import { optimizeDrc } from "./optimize";
 import { inferCursors } from "./cursors";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
-import { WriteEffects, WriteSummaries, borrowedArgsToCopy, addressedHoldersToKeep, calleeToCopy, callbackParams, callerDefsOf, createRoutineDecls, createWriteSummaries, forwardedTo, lendCallbacks, leaveRoutineLending, noteRoutineDecls, openContract, settleContract, settleUnitFacts } from "./writeEffects";
+import { WriteEffects, WriteSummaries, borrowedArgsToCopy, addressedHoldersToKeep, calleeToCopy, callbackParams, callerDefsOf, createRoutineDecls, createWriteSummaries, forwardedTo, lendCallbacks, leaveRoutineLending, noteRoutineDecls, openContract, routineIdentity, settleContract, settleUnitFacts } from "./writeEffects";
 
 import { parseSource } from "../parser/statements/validation";
 import { checkProgram } from "../checker/checkPass";
@@ -127,7 +127,8 @@ function cloneRoutine(w: WriteEffects, decl: Node): Node {
 		clone.name = name;
 		clone.overloads = [];
 		clone.instantiatedFrom = null;
-		clone.disamb = w.checker != null ? nextDisamb(w.checker!, fn.modulePath, name) : fn.disamb;
+		const earlier = w.tables.reusedCloneDisambs.get(routineIdentity(fn));
+		clone.disamb = earlier != null ? earlier : w.checker != null ? nextDisamb(w.checker!, fn.modulePath, name) : fn.disamb;
 	}
 	clone!.declNode = copy;
 	copy.resolvedSym = clone;
