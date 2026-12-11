@@ -1277,6 +1277,16 @@ function overridesAmong(entries: DispMethodEntry[], classSym: Symbol, methodName
 	return ents;
 }
 
+// The method a family declares, then the overrides its dispatcher tries; reading them records no dispatch read.
+export function dispatchFamilyMembers(registry: DispatchRegistry, classSym: Symbol, methodName: string): Symbol[] {
+	const members: Symbol[] = [];
+	for (const e of registry.byClass.get(classSym) ?? []) {
+		if (e.methodName == methodName) members.push(e.sym);
+	}
+	for (const e of overridesAmong(registry.entries, classSym, methodName)) members.push(e.sym);
+	return members;
+}
+
 // ===== Extension Flag Helpers =====
 
 interface RoutineFlagText {

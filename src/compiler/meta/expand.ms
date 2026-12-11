@@ -66,7 +66,7 @@ import { bindMetaBodyNames, metaIntrinsicOf } from "../../checker/bindNames";
 import { anyArgIsParametric, rewriteCallAsMacroInvocation, invokedMacroSym, macroDeclOf, macroFormalTypes, isDirectiveInvocation } from "../../checker/callResolve";
 import { macroParamNames } from "../../ast/macroParams";
 import { stillDecoratedMessage, peelToImpl } from "./typeQuery";
-import { callMacroEngineCompiler, EngineMacroResult, registerMacroBodyPreparer, registerComptimeHelperPreparer, registerHelperBindSymBaker, pushActiveMetaCtx, popActiveMetaCtx, engineCompiling, engineStdSymbol } from "./callbacks";
+import { callMacroEngineCompiler, EngineMacroResult, registerMacroBodyPreparer, registerComptimeHelperPreparer, registerHelperBindSymBaker, pushActiveMetaCtx, popActiveMetaCtx, engineCompiling, engineStdSymbol, engineHolds, recheckEpoch } from "./callbacks";
 import { isBuiltinDirective } from "../../checker/decoratorHelpers";
 import "./decorators";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
@@ -1873,12 +1873,17 @@ interface MacroBuild {
 	compiled: CompiledMacro | null;
 	errors: CheckerError[];
 	reportedIn: CheckerContext | null;
+	epoch: int32;
 }
 
 function failedBuild(hasTypeArg: boolean, ctx: CheckerContext, mark: int32): MacroBuild {
 	const errors: CheckerError[] = [];
 	for (let i = mark; i < ctx.errors.length; i += 1) errors.push(ctx.errors[i]);
-	return { hasTypeArg, compiled: null, errors, reportedIn: ctx };
+	return { hasTypeArg, compiled: null, errors, reportedIn: ctx, epoch: recheckEpoch() };
+}
+
+function stillHeld(build: MacroBuild): boolean {
+	return build.compiled != null ? engineHolds(build.compiled!.vm, build.compiled!.funcIdx) : build.epoch == recheckEpoch();
 }
 
 function replayBuildErrors(build: MacroBuild, ctx: CheckerContext): void {
@@ -1887,8 +1892,8 @@ function replayBuildErrors(build: MacroBuild, ctx: CheckerContext): void {
 	build.reportedIn = ctx;
 }
 
-// One cache per compilation, as the reference keeps a macro's code on the module graph's VM: the
-// module graph names the compilation, a context outside any graph names itself.
+// One cache per compilation, as the reference keeps a macro's code on the module graph's VM: the dispatch
+// registry every graph of one check database shares names the compilation, a context outside any graph names itself.
 let _macroBuilds: HashMap<Node, MacroBuild[]> = new HashMap<Node, MacroBuild[]>();
 let _macroBuildsGraph: ModuleGraph = null as unknown as ModuleGraph;
 let _macroBuildsCtx: CheckerContext = null as unknown as CheckerContext;
@@ -1906,7 +1911,7 @@ export function macroCompileCount(): int32 {
 
 function inMacroBuildsCompilation(ctx: CheckerContext): boolean {
 	if (engineCompiling()) return true;
-	if (ctx.moduleGraph != null) return ctx.moduleGraph == _macroBuildsGraph;
+	if (ctx.moduleGraph != null) return _macroBuildsGraph != null && ctx.moduleGraph.dispatchRegistry == _macroBuildsGraph.dispatchRegistry;
 	return _macroBuildsGraph == null && ctx == _macroBuildsCtx;
 }
 
@@ -1945,9 +1950,8 @@ function getOrCompileMacro(ctx: CheckerContext, regCtx: CheckerContext, macroSym
 function getOrCompileMacroBody(ctx: CheckerContext, regCtx: CheckerContext, macroSym: Symbol, macroName: string, decl: MacroDeclData, hasTypeArg: boolean): CompiledMacro | null {
 	recordBodyRead(macroSym.modulePath);
 	enterMacroBuildsCompilation(ctx);
-	const known = _macroBuilds.get(decl.macroDeclBody);
-	const builds: MacroBuild[] = known != null ? known : [];
-	if (known == null) _macroBuilds.set(decl.macroDeclBody, builds);
+	const builds: MacroBuild[] = (_macroBuilds.get(decl.macroDeclBody) ?? []).filter(stillHeld);
+	_macroBuilds.set(decl.macroDeclBody, builds);
 	for (let bi = 0; bi < builds.length; bi += 1) {
 		if (builds[bi].hasTypeArg != hasTypeArg) continue;
 		replayBuildErrors(builds[bi], ctx);
@@ -2035,7 +2039,7 @@ function getOrCompileMacroBody(ctx: CheckerContext, regCtx: CheckerContext, macr
 	if (result.funcIdx < 0) return null;
 
 	const cm: CompiledMacro = { vm: result.vm, funcIdx: result.funcIdx, typeArgInput: params.length > declNames.length, typeArgSite };
-	builds.push({ hasTypeArg, compiled: cm, errors: [], reportedIn: null });
+	builds.push({ hasTypeArg, compiled: cm, errors: [], reportedIn: null, epoch: recheckEpoch() });
 	return cm;
 }
 

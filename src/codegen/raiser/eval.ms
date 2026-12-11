@@ -7,7 +7,7 @@ import { forEachChild } from "../../ast/visitor";
 import { parseSource } from "../../parser/statements/validation";
 import { parseAsBuildOf } from "../../parser/context";
 import { checkProgram, checkProgramOnPrelude, preludeBuilding, standalonePreludeCtx, checkProgramWithRegistry, checkProgramWithRegistryCancellable, buildPreludeContext, loadPreludeStdModule, registerSeedSymbols, clearSeedSymbols } from "../../checker/checkPass";
-import { DispatchRegistry, createDispatchRegistry, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
+import { DispatchRegistry, DispatchReadSink, createDispatchRegistry, dispatchRegistryVersion, dispatchFamilyMembers, installDispatchReadSink, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
 import { sameType } from "../../checker/compat";
 import { withDuVariantsApart, typeDisplayName, createUnifyBindings, unifyType, heldForProcess } from "../../checker/types";
 import { lookupSymbol, isMetaBuiltin } from "../../checker/symbol";
@@ -42,11 +42,11 @@ import { synthToken } from "../../compiler/meta/bridge";
 import { generateRaiser, generateRaiserProject, RaiserModuleInput, appendProgramToImage, lowerForRaiser, underLiftedOps, unwrapToFuncDecl } from "./rgen";
 import { LiftedOpsState, freshLiftedOps } from "../../transform/lowering/destructorLifting";
 import { hasHostCallback, unservedCallReason } from "./expressions";
-import { getComptimeOuterCtx, keepingComptimeOuter, setOuterProgramForComptime, clearOuterCheckContext, registerMacroEngineCompiler, EngineMacroResult, callComptimeHelperPreparer, callHelperBindSymBaker, registerEngineStdSymbol, enterEngineCompile, leaveEngineCompile, engineCompiling } from "../../compiler/meta/callbacks";
+import { getComptimeOuterCtx, keepingComptimeOuter, setOuterProgramForComptime, clearOuterCheckContext, registerMacroEngineCompiler, EngineMacroResult, callComptimeHelperPreparer, callHelperBindSymBaker, registerEngineStdSymbol, enterEngineCompile, leaveEngineCompile, engineCompiling, registerEngineHolds, registerModuleRecheck } from "../../compiler/meta/callbacks";
 import { ensureHostTableLoaded } from "../../compiler/meta/hostTable";
 import { registerTypeQueryHostFns } from "../../compiler/meta/typeQuery";
 import { callWithComptimeHostPolicy, observeComptimeRuns } from "../../compiler/meta/hostPolicy";
-import { recordBodyRead } from "../../checker/bodyReads";
+import { recordBodyRead, installBodyReadSink } from "../../checker/bodyReads";
 import { unwrapDecl } from "../../checker/visibility";
 
 // --- Full Pipeline API ---
@@ -116,7 +116,7 @@ function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegis
 		if (checkerCtx.dispatchRegistry != dispatchRegistry) throw new Error("internal: engine checker and emitter have different dispatch owners");
 		_lastEngineCheckErrors = checkerCtx.errors;
 		keepEngineInstances(checkerCtx);
-		const transformed = lowerForRaiser(program, checkerCtx, lifted);
+		const transformed = readingEngineFamilies(dispatchRegistry, (): Node => lowerForRaiser(program, checkerCtx, lifted));
 		keepEngineNodes(checkerCtx, transformed);
 		_lastEngineGuardFail = guardFailModule(checkerCtx, lifted);
 		return transformed;
@@ -129,7 +129,7 @@ function transformCheckedForEngine(program: Node, bodyCtx: CheckerContext): Node
 	ensureHostTableLoaded();
 	registerTypeQueryHostFns();
 	_lastEngineCheckErrors = [];
-	const transformed = lowerForRaiser(program, bodyCtx, _engine != null ? _engine.lifted : null);
+	const transformed = readingEngineFamilies(bodyCtx.dispatchRegistry, (): Node => lowerForRaiser(program, bodyCtx, _engine != null ? _engine.lifted : null));
 	if (_engine != null) _engine.kept.push(transformed);
 	return transformed;
 }
@@ -145,14 +145,14 @@ function compileCheckedBodyIntoEngine(sym: Symbol, decl: Node, engineName: strin
 	enterEngineCompile();
 	defer leaveEngineCompile();
 	const before = _engine.image.functions.length as int32;
+	const frame = openEngineFrame();
+	defer closeEngineFrame(frame, before, sym, sym.modulePath);
 	const clone = cloneNodeKeepSem(decl);
 	if (clone.kind == NodeKind.FunctionDecl) (clone.data as FunctionDeclData).fnName = engineName;
 	if (_engineToken != null) callHelperBindSymBaker(clone, sym, _engineToken);
 	const program = createNode(NodeKind.Program, { programStmts: [clone] }, synthToken(decl.location));
 	const transformed = transformCheckedForEngine(program, bodyCtx);
-	const idx = underLiftedOps(_engine.lifted, (): int32 => appendProgramToImage(_engine.image, _engine.funcMap, transformed, engineName, sym));
-	ownCompiled(before, sym.modulePath);
-	return idx;
+	return underLiftedOps(_engine.lifted, (): int32 => appendProgramToImage(_engine.image, _engine.funcMap, transformed, engineName, sym));
 }
 
 function compileLiftedOpIntoEngine(sym: Symbol): int32 {
@@ -161,10 +161,10 @@ function compileLiftedOpIntoEngine(sym: Symbol): int32 {
 	enterEngineCompile();
 	defer leaveEngineCompile();
 	const before = _engine.image.functions.length as int32;
+	const frame = openEngineFrame();
+	defer closeEngineFrame(frame, before, sym, sym.modulePath);
 	const program = createNode(NodeKind.Program, { programStmts: [sym.declNode] }, synthToken(sym.declNode.location));
-	const idx = underLiftedOps(_engine.lifted, (): int32 => appendProgramToImage(_engine.image, _engine.funcMap, program, sym.name, sym));
-	ownCompiled(before, sym.modulePath);
-	return idx;
+	return underLiftedOps(_engine.lifted, (): int32 => appendProgramToImage(_engine.image, _engine.funcMap, program, sym.name, sym));
 }
 
 function engineDispatchRegistry(): DispatchRegistry {
@@ -193,7 +193,8 @@ export function evalASTFull(program: Node): RaiserContext {
 // ONE image + funcMap + persistent VM for the whole compilation. Each macro
 // wrapper compiles ONCE into the shared image via appendProgramToImage (absolute
 // funcIdx, no relocation); per invocation the caller marshals args into registers
-// and re-enters through vmCallFunction. Scoped to one compilation by `token`.
+// and re-enters through vmCallFunction. A kept check database's later builds are
+// the same compilation; a module it checks again leaves stale the work compiled from it.
 
 interface ComptimeEngine {
 	image: RaiserModule;
@@ -206,22 +207,43 @@ interface ComptimeEngine {
 	lifted: LiftedOpsState;
 	owners: HashMap<int32, EngineOwner>;
 	kept: Node[];                // what the image's symbols still name once a compile's checker context and transformed program are gone
+	groups: EngineGroup[];
+	families: HashMap<Symbol, HashMap<string, Symbol[]>>;
+	rechecked: HashSet<string>;
+	importsOf: (modulePath: string) => string[];
+	closures: HashMap<string, HashSet<string>>;
+	dispatchVersion: int32;
 }
 
 // The routine (null for a fold or macro body) and module whose source a function of the image was compiled from.
 interface EngineOwner {
 	modulePath: string;
+	group: int32;
+}
+
+// The functions one compile appended and the modules whose symbols, bodies or imports they were compiled from.
+interface EngineGroup {
+	functions: int32[];
+	modules: string[];
+	live: boolean;
+}
+
+class EngineFrame {
+	reads: HashSet<string> = new HashSet<string>();
+	families: HashMap<Symbol, HashSet<string>> = new HashMap<Symbol, HashSet<string>>();
+	outerSink: ((modulePath: string) => void) | null = null;
 }
 
 let _engine: ComptimeEngine = null as unknown as ComptimeEngine;
 let _engineToken: CheckerContext = null as unknown as CheckerContext;
 let _engineGraph: ModuleGraph = null as unknown as ModuleGraph;
+const _engineFrames: EngineFrame[] = [];
 
-// The engine belongs to one compilation, named as the macro cache names it: the module
-// graph, or a context outside any graph. _engineToken follows the call site in between.
+// The engine belongs to one compilation, named as the macro cache names it: the dispatch
+// registry every graph checked by one check database shares, or a context outside any graph.
 function inEngineCompilation(token: CheckerContext): boolean {
 	if (_engine == null) return false;
-	if (token.moduleGraph != null) return token.moduleGraph == _engineGraph;
+	if (token.moduleGraph != null) return _engineGraph != null && token.moduleGraph.dispatchRegistry == _engineGraph.dispatchRegistry;
 	return _engineGraph == null && token == _engineToken;
 }
 
@@ -238,7 +260,166 @@ function freshEngine(dispatchRegistry: DispatchRegistry): ComptimeEngine {
 	vm.printSink = (text: string): void => { writeToolchainLine(text); };
 	const bodyCtxs = new HashMap<CheckerContext, CheckerContext>();
 	const instanceCtxs = new HashMap<Symbol, CheckerContext>();
-	return { image, funcMap, vm, bodyCtxs, sources: new HashMap<string, Node>(), metaSeeds: null, instanceCtxs, lifted: freshLiftedOps(), owners: new HashMap<int32, EngineOwner>(), kept: [] };
+	return {
+		image, funcMap, vm, bodyCtxs, sources: new HashMap<string, Node>(), metaSeeds: null, instanceCtxs, lifted: freshLiftedOps(), owners: new HashMap<int32, EngineOwner>(), kept: [],
+		groups: [], families: new HashMap<Symbol, HashMap<string, Symbol[]>>(), rechecked: new HashSet<string>(), importsOf: (modulePath: string): string[] => [], closures: new HashMap<string, HashSet<string>>(), dispatchVersion: dispatchRegistryVersion(dispatchRegistry),
+	};
+}
+
+registerModuleRecheck((modulePath: string, importsOf: (path: string) => string[]): void => {
+	if (_engine == null) return;
+	_engine.rechecked.add(modulePath);
+	_engine.importsOf = importsOf;
+});
+
+function importClosure(start: string): HashSet<string> {
+	const held = _engine.closures.get(start);
+	if (held != null) return held;
+	const seen = new HashSet<string>();
+	const pending = [start];
+	while (pending.length > 0) {
+		const path = pending.pop()!;
+		if (seen.has(path)) continue;
+		seen.add(path);
+		for (const next of _engine.importsOf(path)) pending.push(next);
+	}
+	_engine.closures.set(start, seen);
+	return seen;
+}
+
+function importsAnyOf(start: string, stale: HashSet<string>): boolean {
+	const closure = importClosure(start);
+	for (const path of stale) if (closure.has(path)) return true;
+	return false;
+}
+
+function movedFamilyModules(): HashSet<string> {
+	const moved = new HashSet<string>();
+	const registry = _engine.funcMap.dispatchRegistry;
+	const version = dispatchRegistryVersion(registry);
+	if (version == _engine.dispatchVersion) return moved;
+	_engine.dispatchVersion = version;
+	_engine.families.forEach((methods: HashMap<string, Symbol[]>, owner: Symbol): void => {
+		methods.forEach((members: Symbol[], method: string): void => {
+			const now = dispatchFamilyMembers(registry, owner, method);
+			if (sameSymbols(now, members)) return;
+			moved.add(owner.modulePath);
+			methods.set(method, now);
+		});
+	});
+	return moved;
+}
+
+function sameSymbols(a: Symbol[], b: Symbol[]): boolean {
+	if (a.length != b.length) return false;
+	for (let i = 0; i < a.length; i += 1) if (a[i] != b[i]) return false;
+	return true;
+}
+
+// Before a compile or a run reuses the image, drops every group compiled from a module checked again since, or
+// importing one, as a dirty module's clients are dirty; a dispatch family that moved dirties the module declaring it.
+function settleEngine(): void {
+	const stale = movedFamilyModules();
+	for (const path of _engine.rechecked) stale.add(path);
+	if (stale.size == 0) return;
+	const dirty: string[] = [];
+	_engine.closures.forEach((closure: HashSet<string>, path: string): void => {
+		for (const s of stale) if (closure.has(s)) { dirty.push(path); return; }
+	});
+	const dirtySet = new HashSet<string>();
+	for (const path of stale) dirtySet.add(path);
+	for (const path of dirty) dirtySet.add(path);
+	const dead = new HashSet<int32>();
+	for (const group of _engine.groups) {
+		if (!group.live || !group.modules.some((m: string): boolean => dirtySet.has(m) || importsAnyOf(m, stale))) continue;
+		group.live = false;
+		for (const idx of group.functions) dead.add(idx);
+	}
+	for (const path of dirtySet) _engine.closures.delete(path);
+	if (dead.size > 0) forgetFunctions(dead);
+	for (const path of _engine.rechecked) _engine.sources.delete(path);
+	const staleCtxs: CheckerContext[] = [];
+	for (const declCtx of _engine.bodyCtxs.keys()) if (stale.has(declCtx.modulePath)) staleCtxs.push(declCtx);
+	for (const declCtx of staleCtxs) _engine.bodyCtxs.delete(declCtx);
+	_engine.rechecked.clear();
+}
+
+function forgetFunctions(dead: HashSet<int32>): void {
+	for (const map of [_engine.funcMap.symbolIndices, _engine.funcMap.ctorIndices, _engine.funcMap.initIndices]) {
+		const gone: Symbol[] = [];
+		map.forEach((idx: int32, sym: Symbol): void => { if (dead.has(idx)) gone.push(sym); });
+		for (const sym of gone) map.delete(sym);
+	}
+}
+
+function engineHoldsFunction(vm: RaiserVM, funcIdx: number): boolean {
+	if (_engine == null || vm != _engine.vm) return false;
+	if (!engineCompiling()) settleEngine();
+	const owner = _engine.owners.get(funcIdx as int32);
+	return owner != null && _engine.groups[owner.group].live;
+}
+
+registerEngineHolds(engineHoldsFunction);
+
+function openEngineFrame(): EngineFrame {
+	const frame = new EngineFrame();
+	frame.outerSink = installBodyReadSink((modulePath: string): void => {
+		frame.reads.add(modulePath);
+		if (frame.outerSink != null) frame.outerSink!(modulePath);
+	});
+	_engineFrames.push(frame);
+	return frame;
+}
+
+function closeEngineFrame(frame: EngineFrame, before: int32, sym: Symbol | null, modulePath: string): void {
+	_engineFrames.pop();
+	installBodyReadSink(frame.outerSink);
+	const registry = _engine.funcMap.dispatchRegistry;
+	frame.families.forEach((methods: HashSet<string>, owner: Symbol): void => {
+		let held = _engine.families.get(owner);
+		if (held == null) {
+			held = new HashMap<string, Symbol[]>();
+			_engine.families.set(owner, held);
+		}
+		for (const method of methods) if (!held!.has(method)) held!.set(method, dispatchFamilyMembers(registry, owner, method));
+	});
+	const modules = new HashSet<string>();
+	if (modulePath != "") modules.add(modulePath);
+	for (const path of frame.reads) modules.add(path);
+	if (sym != null && sym.instanceArgs != null) {
+		const seen = new HashSet<Type>();
+		for (const arg of sym.instanceArgs!) typeModules(arg, modules, seen);
+	}
+	ownCompiled(before, modulePath, [...modules]);
+}
+
+function typeModules(t: Type | null, into: HashSet<string>, seen: HashSet<Type>): void {
+	if (t == null || seen.has(t!)) return;
+	seen.add(t!);
+	if (t!.sym != null && t!.sym!.modulePath != "") into.add(t!.sym!.modulePath);
+	for (const child of t!.typeChildren) typeModules(child, into, seen);
+	typeModules(t!.typeReturn, into, seen);
+	typeModules(t!.typeExtra, into, seen);
+}
+
+function readingEngineFamilies<T>(registry: DispatchRegistry, body: () => T): T {
+	if (_engineFrames.length == 0) return body();
+	const frame = _engineFrames[_engineFrames.length - 1];
+	let outer: DispatchReadSink | null = null;
+	outer = installDispatchReadSink(registry, (owner: Symbol, method: string): void => {
+		if (outer != null) outer!(owner, method);
+		let methods = frame.families.get(owner);
+		if (methods == null) {
+			methods = new HashSet<string>();
+			frame.families.set(owner, methods);
+		}
+		methods!.add(method);
+	});
+	try {
+		return body();
+	} finally {
+		installDispatchReadSink(registry, outer);
+	}
 }
 
 function withMetaSeeds(seeds: NamedSymbol[]): NamedSymbol[] {
@@ -380,10 +561,15 @@ function vmStdSeeds(sym: Symbol): NamedSymbol[] {
 registerEngineBodyCtxFn(engineBodyCtx);
 
 // Every function appended since `before` that a nested compile did not already claim came from this compile's source.
-function ownCompiled(before: int32, modulePath: string): void {
+function ownCompiled(before: int32, modulePath: string, modules: string[]): void {
+	const group = _engine.groups.length as int32;
+	const functions: int32[] = [];
 	for (let i = before; i < _engine.image.functions.length; i += 1) {
-		if (!_engine.owners.has(i)) _engine.owners.set(i, { modulePath });
+		if (_engine.owners.has(i)) continue;
+		_engine.owners.set(i, { modulePath, group });
+		functions.push(i);
 	}
+	_engine.groups.push({ functions, modules, live: true });
 }
 
 // A run reads the source of every function it entered, a helper an earlier run compiled included, so a body
@@ -408,7 +594,8 @@ function compileProgramIntoEngine(program: Node, seeds: NamedSymbol[], exts: Ext
 	enterEngineCompile();
 	defer leaveEngineCompile();
 	const before = _engine.image.functions.length as int32;
-	defer ownCompiled(before, ownerPath);
+	const frame = openEngineFrame();
+	defer closeEngineFrame(frame, before, wantSym, ownerPath);
 	registerSeedSymbols(withMetaSeeds(seeds), exts);
 	const transformed = transformForEngine(program, _engine.lifted, _engine.funcMap.dispatchRegistry);
 	clearSeedSymbols();
@@ -455,6 +642,7 @@ function compileIntoEngineSeeded(program: Node, token: CheckerContext, macroFnNa
 			_engineGraph = token.moduleGraph;
 		}
 		_engineToken = token;
+		settleEngine();
 	}
 	const seeds: NamedSymbol[] = [];
 	for (const s of leadSeeds) seeds.push(s);
@@ -830,7 +1018,8 @@ function lowerBuildCheckedHelper(sym: Symbol): int32 {
 	enterEngineCompile();
 	defer leaveEngineCompile();
 	const before = _engine.image.functions.length as int32;
-	defer ownCompiled(before, sym.modulePath);
+	const frame = openEngineFrame();
+	defer closeEngineFrame(frame, before, sym, sym.modulePath);
 	const outerHost = _tierInstanceHost;
 	const host = engineBodyCtx(sym.modulePath, sym, true);
 	if (host != null) _tierInstanceHost = host;

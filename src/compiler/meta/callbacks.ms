@@ -29,6 +29,34 @@ export function registerMacroEngineCompiler(fn: MacroEngineCompilerFn): void {
 	macroEngineCompilerFn = fn;
 }
 
+type EngineHoldsFn = (vm: RaiserVM, funcIdx: number) => boolean;
+let engineHoldsFn: EngineHoldsFn = (vm: RaiserVM, funcIdx: number): boolean => false;
+
+export function engineHolds(vm: RaiserVM, funcIdx: number): boolean {
+	return engineHoldsFn(vm, funcIdx);
+}
+
+export function registerEngineHolds(fn: EngineHoldsFn): void {
+	engineHoldsFn = fn;
+}
+
+type ModuleRecheckFn = (modulePath: string, importsOf: (path: string) => string[]) => void;
+let moduleRecheckFn: ModuleRecheckFn = (modulePath: string, importsOf: (path: string) => string[]): void => {};
+let _recheckEpoch: int32 = 0;
+
+export function noteModuleRechecked(modulePath: string, importsOf: (path: string) => string[]): void {
+	_recheckEpoch += 1;
+	moduleRecheckFn(modulePath, importsOf);
+}
+
+export function recheckEpoch(): int32 {
+	return _recheckEpoch;
+}
+
+export function registerModuleRecheck(fn: ModuleRecheckFn): void {
+	moduleRecheckFn = fn;
+}
+
 type EngineStdSymbolFn = (name: string) => Symbol | null;
 let engineStdSymbolFn: EngineStdSymbolFn = (name: string): Symbol | null => null;
 // The std declaration the engine checks a macro program against, which is not the prelude of the module the macro was written in.
