@@ -336,8 +336,14 @@ jsFunctionKeptEnumWrong, jsCallGuards, handleForeign) or the `Vec` bounds check 
 on (handleTrap, callbackThrowPoison). Measured on rtx, 2026-12-09: 182/183 in each mode, the one red
 `spanLendResize` (red on main, owned by `udrc-wview-refuse`); a copy of devChecks without `@modes`
 goes red in danger. Before the columns, a classification of every release (10) and danger (28) red
-found no program whose own output, exit status or error identity changed. The gate's lane runs the
-dev pass only (`check.sh`), so a release or danger regression shows only when someone runs a mode.
+found no program whose own output, exit status or error identity changed. `WASMMIX_MODES="dev release
+danger"` runs the columns in one `check.sh`, one mode after another because `msc run --release` and
+`--danger` of one program write the same `out/release/_run_<entry>_js` directory, and a red outside
+dev reads `<program> [<mode>]`. A land gate's lane runs the dev pass; the release ladder
+(`tools/gate.sh --release`) runs all three, directly and through the build graph. Measured on rtx,
+2026-12-12, installed msc f1cab77310de: devChecks, scalars and spanLendResize in the three modes
+9/9 (devChecks skipped in danger) in 40 s without the units. Not run yet: the whole tier in three
+modes, expected about three dev passes (one is 13-22 min in a loaded gate).
 Ceiling: dropping `MSB_LEAKS=` lines also drops one line that would hold in release (`exit 3`, a
 program's own exit code kept).
 
