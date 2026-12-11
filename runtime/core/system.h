@@ -70,8 +70,6 @@ void msWarnln(msString s);
 
 /* ===== DRC Lifecycle Stubs ===== */
 
-/* Error flag — declared later (after MS_THREAD_LOCAL is defined by future.h) */
-
 /* Closure function pointer types — with env (for lifted closures) */
 typedef void (*msClosureFn)(void*, ...);
 typedef double (*msClosureFnD)(void*, ...);
@@ -181,7 +179,6 @@ void msReportUnhandledError(void);
 /* Async dispatcher (event loop, msWaitFor, sleepAsync) */
 #include "runtime/promise/dispatch.h"
 
-/* MS_THREAD_LOCAL becomes available via future.h above. */
 MS_TLS_EXTERN(bool, msErr);
 MS_TLS_EXTERN(msException*, msCurrException);
 void msClearException(void);
