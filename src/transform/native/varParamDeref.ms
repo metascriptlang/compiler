@@ -11,22 +11,10 @@ import { TransformContext } from "../context";
 import { mapChildren } from "../walker";
 import { makeHiddenDeref, makeHiddenAddr } from "../util";
 import { hasFlag, SymbolFlag } from "../../checker/symbol";
-
-function isVarType(t: Type): boolean {
-	return t != null && t.kind == TypeKind.Var;
-}
+import { isVarType, calleeFormals } from "../lowering/jsVarParamLower";
 
 function isGeneratedOp(n: Node): boolean {
 	return n.resolvedSym != null && hasFlag(n.resolvedSym, SymbolFlag.GeneratedOp);
-}
-
-function calleeFormals(d: CallExprData): readonly Unowned<Type>[] {
-	let t = d.callee.nodeType;
-	if ((t == null || t.kind != TypeKind.Function) && d.callee.resolvedSym != null) {
-		t = d.callee.resolvedSym.symbolType;
-	}
-	if (t == null || t.kind != TypeKind.Function) return [];
-	return t.typeChildren;
 }
 
 function readsThroughPointer(t: Type): boolean {
