@@ -1,4 +1,5 @@
 import "../../parser/statements/core";
+import { compileProjectToCWithStd, compileProjectToJSWithStd } from "../helpers";
 import { resetBuildState } from "../../compiler/buildSession";
 import { checkModuleGraph } from "../../checker/orchestrator";
 import { moduleItemPaths, Severity } from "../../checker/context";
@@ -109,4 +110,14 @@ export const top = new Q("top").t;`;
 	const sites = newSites("/variantHome/use.ms");
 	assert sites.length == 3;
 	assert sites[0] == variants[1] && sites[1] == variants[0] && sites[2] == variants[1], "a cycle caller runs another routine";
+}
+
+test "constructor variant home: a @comptime function builds a prelude class and an overloaded user class on both backends" {
+	const entries: MapEntry[] = [
+		{ entryPath: "test/lib.ms", entrySource: "export class Q {\n\tt: string = \"\";\n\tconstructor(x: number);\n\tconstructor(x: string);\n\tconstructor(x: number | string) { this.t = `${x}`; }\n}" },
+		{ entryPath: "test/main.ms", entrySource: "import { Q } from \"./lib\";\n@comptime function check(): number {\n\tif (new Q(1).t != \"1\" || new Q(\"s\").t != \"s\") throw new Error(\"variant wrong\");\n\treturn 1;\n}\nconsole.log(check());\n" },
+	];
+	for (const out of [compileProjectToCWithStd(entries, "test/main.ms"), compileProjectToJSWithStd(entries, "test/main.ms")]) {
+		assert out.indexOf("ERROR", 0) < 0, out;
+	}
 }
