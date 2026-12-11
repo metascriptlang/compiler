@@ -137,8 +137,7 @@ export function hcrFunctions(program: Node, aliveSet: Readonly<AliveSet>, module
 		if (d.fnBody == null || routineFlagSet(d.fnFlags).has(RoutineFlag.Extern) || fn.nodeType == null || hasGenericParams(fn.nodeType) || isGenericFn(d.fnFlags)) continue;
 		if (sym != null && (hasFlag(sym, SymbolFlag.ImportC) || hasFlag(sym, SymbolFlag.OverloadSig) || hasFlag(sym, SymbolFlag.CompileTime))) continue;
 		const symbol = mangledFunctionName(buildModuleNameRoots(), sym, d.fnName, sym != null ? sym.overloadIdx : 0);
-		if (facts.genericOwners.has(symbol) && facts.genericOwners.readonlyGet(symbol) != modulePath) continue;
-		if (seen.has(symbol)) continue;
+		if (ownedElsewhere(facts, symbol, modulePath) || seen.has(symbol)) continue;
 		seen.add(symbol);
 		functions.push({
 			symbol,
@@ -151,7 +150,7 @@ export function hcrFunctions(program: Node, aliveSet: Readonly<AliveSet>, module
 		const op = stmt.kind == NodeKind.FunctionDecl ? stmt.resolvedSym : null;
 		if (op == null || !aliveSet.foreignOps.has(op)) continue;
 		const symbol = opCName(op);
-		if (seen.has(symbol)) continue;
+		if (seen.has(symbol) || ownedElsewhere(facts, symbol, modulePath)) continue;
 		seen.add(symbol);
 		functions.push({
 			symbol,
@@ -161,6 +160,11 @@ export function hcrFunctions(program: Node, aliveSet: Readonly<AliveSet>, module
 		});
 	}
 	return functions;
+}
+
+function ownedElsewhere(facts: Readonly<CEmissionFacts>, symbol: string, modulePath: string): boolean {
+	const owner = facts.genericOwners.readonlyGet(symbol);
+	return owner != null && owner != modulePath;
 }
 
 function moduleForPath(modules: HcrIndirectModule[], path: string): HcrIndirectModule | null {
