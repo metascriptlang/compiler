@@ -1,0 +1,247 @@
+when (!bare && !solana && !wasm && !emcc) {
+	@include("stdatomic.h");
+	@include("stddef.h");
+	@include("runtime/drc.h");
+	@include("runtime/core/stringRep.h");
+	@include("runtime/actor/mailbox.h");
+
+	extern type AtomicPtr: uint64 from "void* _Atomic";
+	extern const memory_order_relaxed: int32;
+	extern const memory_order_acquire: int32;
+	extern const memory_order_release: int32;
+	extern const memory_order_acq_rel: int32;
+	extern const memory_order_seq_cst: int32;
+
+	export extern struct msMessage { next: AtomicPtr; kind: int32; replyFuture: Ptr<void> | null; }
+	export extern struct msMpscQueue { head: AtomicPtr; tail: Ptr<msMessage> | null; }
+	export extern struct msStringBits from "msString" { }
+
+	extern function atomic_load_ptr(ref location: AtomicPtr, order: int32): Ptr<void> | null from "atomic_load_explicit";
+	extern function atomic_store_ptr(ref location: AtomicPtr, value: Ptr<void> | null, order: int32): void from "atomic_store_explicit";
+	extern function atomic_exchange_ptr(ref location: AtomicPtr, value: Ptr<void> | null, order: int32): Ptr<void> | null from "atomic_exchange_explicit";
+	extern function atomic_compare_exchange_strong_ptr(ref location: AtomicPtr, ref expected: Ptr<msMessage> | null, desired: Ptr<void> | null, success: int32, failure: int32): boolean from "atomic_compare_exchange_strong_explicit";
+	extern function atomic_thread_fence(order: int32): void;
+	extern function msMemAlloc0(size: uint64): Ptr<void>;
+	extern function msMemFree(p: Ptr<void>): void;
+	extern function msStringDup(s: msStringBits): msStringBits;
+
+	@compilerFunc @inline @checks(false)
+	export function msMsgAllocSized(kind: int32, replyFut: Ptr<void> | null, argCount: int32): Ptr<msMessage> {
+		const slots: uint64 = argCount > 1 ? argCount as uint64 : 1;
+		const m = msMemAlloc0(((sizeof msMessage) as uint64) + slots * 8) as Ptr<msMessage>;
+		m.kind = kind;
+		m.replyFuture = replyFut;
+		return m;
+	}
+
+	@inline @checks(false)
+	export function msMsgAlloc(kind: int32, replyFut: Ptr<void> | null): Ptr<msMessage> {
+		return msMsgAllocSized(kind, replyFut, 0);
+	}
+
+	@inline @checks(false)
+	export function msMsgFree(m: Ptr<msMessage>): void {
+		msMemFree(m as Ptr<void>);
+	}
+
+	@inline @checks(false)
+	function slotAt(m: Ptr<msMessage>, idx: int32): Ptr<uint8> {
+		return (m as Ptr<uint8>) + (((sizeof msMessage) as uint64) + (idx as uint64) * 8);
+	}
+
+	@compilerFunc @inline @checks(false)
+	export function msMsgSetPtr(m: Ptr<msMessage>, idx: int32, val: Ptr<void> | null): void {
+		(slotAt(m, idx) as Ptr<Ptr<void> | null>)[0] = val;
+	}
+
+	@compilerFunc @inline @checks(false)
+	export function msMsgGetPtr(m: Ptr<msMessage>, idx: int32): Ptr<void> | null {
+		return (slotAt(m, idx) as Ptr<Ptr<void> | null>)[0];
+	}
+
+	@compilerFunc @inline @checks(false)
+	export function msMsgSetDouble(m: Ptr<msMessage>, idx: int32, val: float64): void {
+		(slotAt(m, idx) as Ptr<float64>)[0] = val;
+	}
+
+	@compilerFunc @inline @checks(false)
+	export function msMsgGetDouble(m: Ptr<msMessage>, idx: int32): float64 {
+		return (slotAt(m, idx) as Ptr<float64>)[0];
+	}
+
+	@compilerFunc @inline @checks(false)
+	export function msMsgSetInt32(m: Ptr<msMessage>, idx: int32, val: int32): void {
+		(slotAt(m, idx) as Ptr<int32>)[0] = val;
+	}
+
+	@compilerFunc @inline @checks(false)
+	export function msMsgGetInt32(m: Ptr<msMessage>, idx: int32): int32 {
+		return (slotAt(m, idx) as Ptr<int32>)[0];
+	}
+
+	@compilerFunc @inline @checks(false)
+	export function msMsgSetInt64(m: Ptr<msMessage>, idx: int32, val: int64): void {
+		(slotAt(m, idx) as Ptr<int64>)[0] = val;
+	}
+
+	@compilerFunc @inline @checks(false)
+	export function msMsgGetInt64(m: Ptr<msMessage>, idx: int32): int64 {
+		return (slotAt(m, idx) as Ptr<int64>)[0];
+	}
+
+	@compilerFunc @inline @checks(false)
+	export function msMsgSetBool(m: Ptr<msMessage>, idx: int32, val: boolean): void {
+		(slotAt(m, idx) as Ptr<int32>)[0] = val ? 1 : 0;
+	}
+
+	@compilerFunc @inline @checks(false)
+	export function msMsgGetBool(m: Ptr<msMessage>, idx: int32): boolean {
+		return (slotAt(m, idx) as Ptr<int32>)[0] != 0;
+	}
+
+	@compilerFunc @inline @checks(false)
+	export function msMsgSetString(m: Ptr<msMessage>, idx: int32, s: msStringBits): void {
+		(slotAt(m, idx) as Ptr<msStringBits>)[0] = msStringDup(s);
+	}
+
+	@compilerFunc @inline @checks(false)
+	export function msMsgGetString(m: Ptr<msMessage>, idx: int32): msStringBits {
+		return (slotAt(m, idx) as Ptr<msStringBits>)[0];
+	}
+
+	@inline @checks(false)
+	function untag(p: Ptr<void> | null): Ptr<msMessage> {
+		return ((p as uint64) & ~(1 as uint64)) as Ptr<msMessage>;
+	}
+
+	@inline @checks(false)
+	export function msMpscInit(ref q: msMpscQueue): void {
+		const stub = msMsgAlloc(0, null);
+		atomic_store_ptr(stub.next, null, memory_order_relaxed);
+		atomic_store_ptr(q.head, ((stub as uint64) | 1) as Ptr<void>, memory_order_relaxed);
+		q.tail = stub;
+	}
+
+	@inline @checks(false)
+	export function msMpscDestroy(ref q: msMpscQueue): void {
+		if (q.tail != null) {
+			msMsgFree(q.tail);
+			q.tail = null;
+		}
+		atomic_store_ptr(q.head, null, memory_order_relaxed);
+	}
+
+	@inline @checks(false)
+	export function msMpscPush(ref q: msMpscQueue, msg: Ptr<msMessage>): boolean {
+		atomic_store_ptr(msg.next, null, memory_order_relaxed);
+		atomic_thread_fence(memory_order_release);
+		const prev = atomic_exchange_ptr(q.head, msg, memory_order_seq_cst);
+		const wasEmpty = ((prev as uint64) & 1) != 0;
+		atomic_store_ptr(untag(prev).next, msg, memory_order_release);
+		return wasEmpty;
+	}
+
+	@inline @checks(false)
+	export function msMpscPushChain(ref q: msMpscQueue, first: Ptr<msMessage>, last: Ptr<msMessage>): boolean {
+		atomic_store_ptr(last.next, null, memory_order_relaxed);
+		atomic_thread_fence(memory_order_release);
+		const prev = atomic_exchange_ptr(q.head, last, memory_order_acq_rel);
+		const wasEmpty = ((prev as uint64) & 1) != 0;
+		atomic_store_ptr(untag(prev).next, first, memory_order_release);
+		return wasEmpty;
+	}
+
+	@inline @checks(false)
+	export function msMpscPop(ref q: msMpscQueue): Ptr<msMessage> | null {
+		const tail = q.tail!;
+		const next = atomic_load_ptr(tail.next, memory_order_acquire);
+		if (next != null) {
+			q.tail = next as Ptr<msMessage>;
+			atomic_thread_fence(memory_order_acquire);
+			msMsgFree(tail);
+			return next as Ptr<msMessage>;
+		}
+		return null;
+	}
+
+	@inline @checks(false)
+	export function msMpscIsEmpty(ref q: msMpscQueue): boolean {
+		const head = atomic_load_ptr(q.head, memory_order_acquire);
+		if (((head as uint64) & 1) != 0) return true;
+		return untag(head) == q.tail;
+	}
+
+	@inline @checks(false)
+	export function msMpscMarkEmpty(ref q: msMpscQueue): boolean {
+		let tail: Ptr<msMessage> | null = q.tail;
+		const head = atomic_load_ptr(q.head, memory_order_seq_cst);
+		if (((head as uint64) & 1) != 0) return true;
+		if (head != tail) return false;
+		return atomic_compare_exchange_strong_ptr(q.head, tail, ((head as uint64) | 1) as Ptr<void>, memory_order_seq_cst, memory_order_seq_cst);
+	}
+
+	@exportName("msMsgAllocSized") @checks(false)
+	function allocSizedOut(kind: int32, replyFut: Ptr<void> | null, argCount: int32): Ptr<msMessage> {
+		return msMsgAllocSized(kind, replyFut, argCount);
+	}
+
+	@exportName("msMsgAlloc") @checks(false)
+	function allocOut(kind: int32, replyFut: Ptr<void> | null): Ptr<msMessage> {
+		return msMsgAlloc(kind, replyFut);
+	}
+
+	@exportName("msMsgFree") @checks(false)
+	function freeOut(m: Ptr<msMessage>): void {
+		msMsgFree(m);
+	}
+
+	@exportName("msMsgSetPtr") @checks(false)
+	function setPtrOut(m: Ptr<msMessage>, idx: int32, val: Ptr<void> | null): void {
+		msMsgSetPtr(m, idx, val);
+	}
+
+	@exportName("msMsgGetPtr") @checks(false)
+	function getPtrOut(m: Ptr<msMessage>, idx: int32): Ptr<void> | null {
+		return msMsgGetPtr(m, idx);
+	}
+
+	@exportName("msMsgSetDouble") @checks(false)
+	function setDoubleOut(m: Ptr<msMessage>, idx: int32, val: float64): void {
+		msMsgSetDouble(m, idx, val);
+	}
+
+	@exportName("msMpscInit") @checks(false)
+	function initOut(q: Ptr<msMpscQueue>): void {
+		msMpscInit(q[0]);
+	}
+
+	@exportName("msMpscDestroy") @checks(false)
+	function destroyOut(q: Ptr<msMpscQueue>): void {
+		msMpscDestroy(q[0]);
+	}
+
+	@exportName("msMpscPush") @checks(false)
+	function pushOut(q: Ptr<msMpscQueue>, msg: Ptr<msMessage>): boolean {
+		return msMpscPush(q[0], msg);
+	}
+
+	@exportName("msMpscPushChain") @checks(false)
+	function pushChainOut(q: Ptr<msMpscQueue>, first: Ptr<msMessage>, last: Ptr<msMessage>): boolean {
+		return msMpscPushChain(q[0], first, last);
+	}
+
+	@exportName("msMpscPop") @checks(false)
+	function popOut(q: Ptr<msMpscQueue>): Ptr<msMessage> | null {
+		return msMpscPop(q[0]);
+	}
+
+	@exportName("msMpscIsEmpty") @checks(false)
+	function isEmptyOut(q: Ptr<msMpscQueue>): boolean {
+		return msMpscIsEmpty(q[0]);
+	}
+
+	@exportName("msMpscMarkEmpty") @checks(false)
+	function markEmptyOut(q: Ptr<msMpscQueue>): boolean {
+		return msMpscMarkEmpty(q[0]);
+	}
+}
