@@ -20,6 +20,7 @@ import { join } from "std/fs/path";
 import { exists } from "std/fs";
 import { platform } from "std/process";
 import { writeToolchainLine } from "../../compiler/diagnosticSink";
+import { CheckedDecl, swapCheckedDecls, restoreCheckedDecls } from "../../transform/context";
 
 import { RaiserValueKind, RaiserValue, RaiserObjectHeap, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectGetField, heapObjectGetString, heapStringText, heapStringLive, heapBoxLive, stringHandleRc, heapSeqHandles, heapObjectCellHandles, heapArrayIsView, heapArrayClass, raiserToFloat, raiserToBool, heapArrayLen, heapArrayGet, raiserConstString, raiserInt, raiserFloat, raiserNil, RaiserClassType, seqCellOf } from "../../raiser/value";
 import { seqWidth } from "../../raiser/vmSeq";
@@ -232,6 +233,7 @@ class EngineFrame {
 	reads: HashSet<string> = new HashSet<string>();
 	families: HashMap<Symbol, HashSet<string>> = new HashMap<Symbol, HashSet<string>>();
 	outerSink: ((modulePath: string) => void) | null = null;
+	outerDecls: CheckedDecl[] | null = null;
 }
 
 let _engine: ComptimeEngine = null as unknown as ComptimeEngine;
@@ -367,6 +369,7 @@ function openEngineFrame(): EngineFrame {
 		frame.reads.add(modulePath);
 		if (frame.outerSink != null) frame.outerSink!(modulePath);
 	});
+	if (_engineFrames.length == 0) frame.outerDecls = swapCheckedDecls([]);
 	_engineFrames.push(frame);
 	return frame;
 }
@@ -374,6 +377,7 @@ function openEngineFrame(): EngineFrame {
 function closeEngineFrame(frame: EngineFrame, before: int32, sym: Symbol | null, modulePath: string): void {
 	_engineFrames.pop();
 	installBodyReadSink(frame.outerSink);
+	if (_engineFrames.length == 0) restoreCheckedDecls(swapCheckedDecls(frame.outerDecls)!);
 	const registry = _engine.funcMap.dispatchRegistry;
 	frame.families.forEach((methods: HashSet<string>, owner: Symbol): void => {
 		let held = _engine.families.get(owner);
