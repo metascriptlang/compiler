@@ -3518,6 +3518,7 @@ function checkTypeAssertion(ctx: CheckerContext, node: Node, expectedType: Type 
 		const viewed = srcType != null ? objectViewOf(ctx, d.asExpr, srcType, targetType, asLoc.line, asLoc.column) : null;
 		if (reportedErrorSince(ctx, operandMark)) return;
 		if (viewed != null) node.nodeType = viewed;
+		if (srcType != null && refuseOtherClassInstanceAs(ctx, srcType, targetType, asLoc.line, asLoc.column)) return;
 		if (unheldMember && srcType != null && refuseUnheldMemberAs(ctx, operandNode, srcType, targetType, asLoc.line, asLoc.column)) return;
 	}
 	if (srcType != null && !reportedErrorSince(ctx, operandMark) && distinctClassFromValue(srcType, targetType)) {
@@ -5845,6 +5846,38 @@ function viewedObjectBody(t: Type | null): Type | null {
 	return body != null && body.kind == TypeKind.Struct && body.typeNames != null ? body : null;
 }
 
+function heldInstance(t: Type | null): Type | null {
+	const bare = skipModifier(t);
+	const instance = bare != null && bare.kind == TypeKind.Ref ? bare.typeReturn : bare;
+	return instance != null && instance.kind == TypeKind.GenericInstance && !hasGenericParams(instance) ? instance : null;
+}
+
+function sameObjectUpToDistinct(srcType: Type, targetType: Type, source: Type, target: Type): boolean {
+	const from = heldInstance(srcType);
+	const to = heldInstance(targetType);
+	if (from == null || to == null || from.typeExtra == null || to.typeExtra == null) return sameNominal(source, target);
+	if (!sameNominal(unwrapRefBase(from.typeExtra), unwrapRefBase(to.typeExtra)) || from.typeChildren.length != to.typeChildren.length) return false;
+	for (let i = 0; i < from.typeChildren.length; i += 1) {
+		if (!sameUpToDistinct(from.typeChildren[i], to.typeChildren[i])) return false;
+	}
+	return true;
+}
+
+function refuseOtherClassInstanceAs(ctx: CheckerContext, srcType: Type, targetType: Type, line: int32, column: int32): boolean {
+	const from = heldInstance(srcType);
+	const to = heldInstance(targetType);
+	if (from == null || to == null || runtimeClassSym(to) == null || from.typeExtra == null || to.typeExtra == null
+		|| !sameNominal(unwrapRefBase(from.typeExtra), unwrapRefBase(to.typeExtra)) || from.typeChildren.length != to.typeChildren.length) return false;
+	for (let i = 0; i < from.typeChildren.length; i += 1) {
+		if (castHolds(from.typeChildren[i], to.typeChildren[i])) continue;
+		const shown = typeDisplayName(targetType);
+		addError(ctx, "cannot convert " + typeDisplayName(srcType) + " to " + shown + ": it holds " + typeDisplayName(from.typeChildren[i]) + " where " + shown
+			+ " holds " + typeDisplayName(to.typeChildren[i]) + ", so no " + typeDisplayName(srcType) + " is a " + shown + " — build a " + shown + " from its value", line, column);
+		return true;
+	}
+	return false;
+}
+
 function extendsObjectType(t: Type, ancestor: Type): boolean {
 	const decl = t.sym != null ? t.sym.declNode : null;
 	if (decl == null || decl.baseExprs == null) return false;
@@ -5860,10 +5893,10 @@ function objectViewOf(ctx: CheckerContext, operand: Node, srcType: Type, targetT
 	const own = viewedObjectBody(srcType);
 	const layout = own != null ? srcType : peelDistinct(srcType);
 	const source = own ?? viewedObjectBody(layout);
-	const target = viewedObject(targetType);
+	const target = viewedObjectBody(targetType);
 	const targetBare = skipModifier(targetType);
-	if (source == null || target == null || targetBare == null || targetBare.kind != TypeKind.Ref || runtimeClassSym(target) != null) return null;
-	if (sameNominal(source, target) || isAssignable(srcType, targetType) || extendsObjectType(target, source)) return null;
+	if (source == null || target == null || targetBare == null || targetBare.kind != TypeKind.Ref || runtimeClassSym(targetBare.typeReturn) != null) return null;
+	if (sameObjectUpToDistinct(layout ?? srcType, targetType, source, target) || isAssignable(srcType, targetType) || extendsObjectType(target, source)) return null;
 	const field = viewFieldNotHeld(source, target);
 	if (field == "") return layout;
 	const at = source.typeNames.indexOf(field);
