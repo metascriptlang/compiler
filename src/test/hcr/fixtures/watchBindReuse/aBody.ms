@@ -1,0 +1,3 @@
+export function fromA(n: number): number {
+	return n * 3;
+}

@@ -428,6 +428,32 @@ function watchWarm(): void {
 	console.log("ok   hcrWatchWarm");
 }
 
+// Rows of a flows file that name `name`, summed over every build the watch session ran.
+function flowCount(file: string, name: string): int32 {
+	let total: int32 = 0;
+	for (const line of lines(read(file))) {
+		const cols = line.split("\t");
+		if (cols.length == 4 && cols[1] == name && cols[2] == "count") total += parseInt(cols[3]) as int32;
+	}
+	return total;
+}
+
+function watchBindReuse(): void {
+	const tag = "hcrWatchBindReuse";
+	const dir = freshDir(`${TMP}/watchBindReuse`);
+	for (const f of readDir(`${FIXTURES}/watchBindReuse`)) copy(`${FIXTURES}/watchBindReuse/${f}`, `${dir}/${f}`);
+	const steps: WatchStep[] = [
+		{ file: "aBody.ms", target: "a.ms", warm: true, fails: false },
+		{ file: "aSig.ms", target: "a.ms", warm: true, fails: false },
+		{ file: "bAlive.ms", target: "b.ms", warm: true, fails: false },
+	];
+	env.set("MSC_FLOWS", `${dir}/flows.tsv`);
+	replayMatchesCold(tag, dir, `${FIXTURES}/watchBindReuse`, ["a.ms", "b.ms"], steps);
+	env.delete("MSC_FLOWS");
+	need(tag, flowCount(`${dir}/flows.tsv`, "hcr.bind.reused") >= steps.length, "an edit of one module bound every reloadable module again");
+	console.log(`ok   ${tag}`);
+}
+
 function watchAsync(): void {
 	const tag = "hcrWatchAsync";
 	const dir = freshDir(`${TMP}/watchAsync`);
@@ -3072,6 +3098,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrWatchWarm", run: watchWarm },
 	{ name: "hcrWatchGeneric", run: watchGeneric },
 	{ name: "hcrWatchGenericLayout", run: watchGenericLayout },
+	{ name: "hcrWatchBindReuse", run: watchBindReuse },
 	{ name: "hcrWatchAsync", run: watchAsync },
 	{ name: "hcrWatchBrandUnion", run: watchBrandUnion },
 	{ name: "hcrNewInstance", run: newInstance },
