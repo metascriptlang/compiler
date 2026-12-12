@@ -104,21 +104,27 @@ test "a generic alias instance holding a member the other alias lacks is refused
 	}
 }
 
-test "as between two instantiations of one alias holds only type arguments equal up to distinct" {
+test "as between two instantiations of one alias converts by member or reads in place" {
 	const src = ALIASES + `
 type D = distinct P;
+type Open<T> = T | string;
 function nested(): ResA<ResA<P>> { return { ok: false, error: "e" }; }
+function open(): Open<P> { return "s"; }
+const flat = a as ResA<Q>;
+const deep = nested() as ResA<ResA<Q>>;
+const text = open() as Open<Q>;
 const same = a as ResA<P>;
 const viaDistinct = a as ResA<D>;
-const nestedSame = nested() as ResA<ResA<D>>;
+const nestedDistinct = nested() as ResA<ResA<D>>;
 `;
 	const errors = checkOnly(src).errors;
-	assert errors.length == 0, "equal up to distinct, so the instance is read in place: " + errors.join("\n");
+	assert errors.length == 0, "tsc accepts each, as the unions share a member: " + errors.join("\n");
 }
 
-test "as between two instantiations of one alias with another type argument is refused" {
-	const flat = checkOnly(ALIASES + "const q = a as ResA<Q>;\n").errors.join("\n");
-	assert flat.contains("cannot convert ResA<P> to ResA<Q>: it holds P where ResA<Q> holds Q"), "a P would be read as a Q: " + flat;
-	const deep = checkOnly(ALIASES + "function nested(): ResA<ResA<P>> { return { ok: false, error: \"e\" }; }\nconst q = nested() as ResA<ResA<Q>>;\n").errors.join("\n");
-	assert deep.contains("cannot convert ResA<ResA<P>> to ResA<ResA<Q>>: it holds P where ResA<ResA<Q>> holds Q"), "the nested argument is judged too: " + deep;
+test "two instantiations of one alias with another type argument are refused implicitly" {
+	const nest = "function nested(): ResA<ResA<P>> { return { ok: false, error: \"e\" }; }\n";
+	for (const use of ["const q: ResA<Q> = a;", "function t(r: ResA<Q>): boolean { return r.ok; }\nt(a);", "const l: ResA<Q>[] = [a];", nest + "const q: ResA<ResA<Q>> = nested();"]) {
+		const errors = checkOnly(ALIASES + use + "\n").errors;
+		assert errors.length > 0, "'" + use + "' is refused: a P is no Q";
+	}
 }
