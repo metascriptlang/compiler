@@ -964,7 +964,7 @@ export function finishAnalysedReuse(r: AReuse, verify: boolean, applied: boolean
 			if (stored != now) throw new Error(`internal: ${modPath} was called green from its stored unit and its analysed tree has digest ${now}, the unit's ${stored}`);
 			const read = r.loaded.get(modPath);
 			if (read != null) {
-				const readDigest = lowerTreeDigest(read.tree);
+				const readDigest = made != null ? made.readDigest : lowerTreeDigest(read.tree);
 				if (readDigest != now) throw new Error(`internal: ${modPath} was read from its stored unit as a tree with digest ${readDigest} and analyses to ${now}`);
 				r.readVerified += 1;
 			}
@@ -1036,6 +1036,7 @@ export class AEncoded {
 	items: string[][] = [];
 	id: string = "";
 	treeDigest: string = "";
+	readDigest: string = "";
 	pub: LoweredPub = new LoweredPub();
 }
 
@@ -1059,8 +1060,12 @@ function encodeAnalysedUnit(m: LoweredAToWrite, reg: LoweredHomes, named: Lowere
 }
 
 // The unit of a module analysed in this build, made right after its analysis, so the names it claims are held for the modules after it that name them.
+// The tree its stored unit was read as is digested at the same point, before the raise pass after analysis flags the ops both trees name.
 export function encodeAnalysedAt(r: AReuse, m: LoweredAToWrite, reg: LoweredHomes): void {
-	r.encoded.set(m.modPath, encodeAnalysedUnit(m, reg, reg));
+	const enc = encodeAnalysedUnit(m, reg, reg);
+	const read = r.loaded.get(m.modPath);
+	if (read != null) enc.readDigest = lowerTreeDigest(read.tree);
+	r.encoded.set(m.modPath, enc);
 }
 
 export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config: string, compiler: string, check: LoweredHomes | null, ceiling: ACeiling | null = null, reuse: AReuse | null = null, named: LoweredHomes | null = null, shared: boolean = false): string {
