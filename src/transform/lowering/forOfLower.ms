@@ -10,15 +10,13 @@
 import {
 	Node, NodeKind, NodeFlag, DeclKind, ForOfStmtData, SourceLocation, IdentifierData, MemberExprData, Type, TypeKind, Symbol, SymbolKind, createNodeAt,
 	BlockStmtData, WhileStmtData, IfStmtData, UnreachableStmtData, VariableDeclData, CallExprData, TypeAssertionData, HiddenStdConvData, HiddenDerefData,
-	ArrayAccessData, TryCatchStmtData, BinaryExprData, UpdateExprData, OutExprData,
+	ArrayAccessData, TryCatchStmtData,
 } from "../../ast/node";
 import { TransformContext, SymSet, createSymSet, symSetAdd, symSetContains, freshTempSym } from "../context";
 import { forEachChild } from "../../ast/visitor";
-import { isAssignOp } from "../../ast/operators";
 import { hasFlag, setFlag, makeSymbol, SymbolFlag } from "../../checker/symbol";
 import { appendLoopTail } from "./forLoopLower";
-import { calleeFormals } from "./jsVarParamLower";
-import { receiverIsPlace } from "./operandOrder";
+import { collectRebound } from "./operandOrder";
 import { withoutOwned, int32Type, charType, stringType, noneType, booleanType, getIteratorReturnFnType, createArray, createSizedArray, createRef, isIterator, isMaybeType, getIteratorNextFnType, peelTransparentInstance, isReadonlyView, createReadonlyView } from "../../checker/types";
 import { expandArrayRet, expandObjectRet } from "../desugar/destructuringLower";
 import { walkNode } from "../walker";
@@ -326,33 +324,6 @@ function cannotRebind(sym: Symbol | null, rebound: Rebound): boolean {
 	if (hasFlag(sym, SymbolFlag.Global) && hasFlag(sym, SymbolFlag.Mutable)) return false;
 	if (sym.symbolType != null && sym.symbolType.kind == TypeKind.Var) return false;
 	return !symSetContains(reboundSyms(rebound), sym);
-}
-
-function collectRebound(node: Node, out: SymSet): void {
-	if (node.kind == NodeKind.BinaryExpr) {
-		const b = node.data as BinaryExprData;
-		if (isAssignOp(b.operator)) addTarget(b.left, out);
-	} else if (node.kind == NodeKind.UpdateExpr) {
-		addTarget((node.data as UpdateExprData).updateArg, out);
-	} else if (node.kind == NodeKind.HiddenAddr) {
-		addTarget((node.data as HiddenDerefData).expr, out);
-	} else if (node.kind == NodeKind.OutExpr) {
-		addTarget((node.data as OutExprData).outArg, out);
-	} else if (node.kind == NodeKind.CallExpr) {
-		const d = node.data as CallExprData;
-		const formals = calleeFormals(d);
-		for (let i = 0; i < d.arguments.length; i += 1) {
-			if (formals != null && i < formals.length && formals[i] != null && formals[i].kind == TypeKind.Var) addTarget(d.arguments[i], out);
-		}
-		if (d.callee.kind == NodeKind.MemberExpr && receiverIsPlace(node)) addTarget((d.callee.data as MemberExprData).object, out);
-	}
-	forEachChild(node, (c: Node): void => collectRebound(c, out));
-}
-
-function addTarget(target: Node, out: SymSet): void {
-	if (target.kind == NodeKind.ArrayAccess || target.kind == NodeKind.MemberExpr) return;
-	if (target.kind == NodeKind.Identifier && target.resolvedSym != null) symSetAdd(out, target.resolvedSym);
-	forEachChild(target, (c: Node): void => addTarget(c, out));
 }
 
 function lengthCheck(iterExpr: Node, lenSym: Symbol, isString: boolean, loc: SourceLocation): Node {
