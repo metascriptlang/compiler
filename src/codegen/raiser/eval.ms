@@ -3425,6 +3425,22 @@ test "engine: a destination the expression reads, or a merge of branches, keeps 
 	assert ctx.output == "3 -1 2 4 true 1 132 189\n7 1 6 6 true 4 474 311\n346 3.75\n", ctx.output;
 }
 
+test "engine: a void return and a statement clearing a field to null read the frame's nil register, unguarded or after a finally" {
+	const src = "class Link { next: Link | null = null; n: int64 = 0; }"
+		+ " function clear(a: Link, b: Link, deep: boolean): void { a.next = null; if (deep) { b.next = null; return; } b.n = 1; }"
+		+ " function guarded(a: Link): void { try { a.next = null; return; } finally { a.n = a.n + 10; } }"
+		+ " const a = new Link(); const b = new Link(); a.next = b; b.next = a; clear(a, b, true); clear(b, a, false);"
+		+ " const c = new Link(); c.next = c; guarded(c);"
+		+ " console.log(`${a.next == null} ${b.next == null} ${a.n} ${b.n} ${c.next == null} ${c.n}`);";
+	for (const name of ["clear", "guarded"]) {
+		const f = compiledFunc(src, name);
+		assert !disasmFunc(f).includes("; null"), disasmFunc(f);
+	}
+	const ctx = evalVM(src);
+	assert ctx.error == "", ctx.error;
+	assert ctx.output == "true true 1 0 true 10\n", ctx.output;
+}
+
 test "engine: a body ending in return has no second return, one a jump can reach keeps it" {
 	const plain = compiledFunc("function f(a: int64): int64 { return a + 1; } console.log(`${f(1)}`);", "f");
 	assert plain.code[plain.code.length - 1].op == RaiserOpcode.Ret && countOp(plain, RaiserOpcode.Ret) == 1, disasmFunc(plain);
@@ -3509,7 +3525,7 @@ test "engine: a nil a frame already holds is not loaded at entry, and one a loop
 		+ " function loops(o: P, k: int64): int64 { let t: int64 = 0; do { let q: P | null = null; if (t > 1) q = o.next; if (q != null) t += 5; t += 1; } while (t < k); return t; }"
 		+ " console.log(`${twoRefs(new P(), new P())} ${twoRefs(null, new P())} ${guarded(new P())} ${loops(new P(), 4)}`);";
 	assert countNamed(compiledFunc(entry, "twoRefs"), "LoadConst") == 0, disasmFunc(compiledFunc(entry, "twoRefs"));
-	assert countNamed(compiledFunc(entry, "guarded"), "LoadConst") == 1, disasmFunc(compiledFunc(entry, "guarded"));
+	assert countNamed(compiledFunc(entry, "guarded"), "LoadConst") == 0, disasmFunc(compiledFunc(entry, "guarded"));
 	assert countNamed(compiledFunc(entry, "loops"), "LoadConst") == 1, disasmFunc(compiledFunc(entry, "loops"));
 	const vm = evalVM(entry);
 	assert vm.error == "" && vm.output == "3 2 0 4\n", `${vm.error} ${vm.output}`;
@@ -4212,9 +4228,9 @@ test "engine: an in-place host call returning int64 | null or float64 | null wri
 	for (const name of ["pick", "pickFloat"]) {
 		const f = gapFunc(NULLABLE_HOST, name);
 		const text = disasmFunc(f);
-		let dyn = 0; // the one Dyn register left is the nil of the function's unreachable implicit return
+		let dyn = 0; // the one Dyn register left is the nil register the function's unreachable implicit return reads
 		for (const cls of f.regClasses) if (cls == RaiserRegClass.Dyn) dyn += 1;
-		assert countNamed(f, "CallHost") == 1 && countNamed(f, "Box") == 0 && countNamed(f, "Unbox") == 0 && dyn <= 1 && text.includes("LoadConst D") == (dyn == 1), text;
+		assert countNamed(f, "CallHost") == 1 && countNamed(f, "Box") == 0 && countNamed(f, "Unbox") == 0 && dyn <= 1 && !text.includes("LoadConst D"), text;
 		assert text.includes("result block words 2"), text;
 	}
 	const vm = evalVM(NULLABLE_HOST);

@@ -2,7 +2,7 @@
 // Register allocator, constant pool builder, instruction emitter.
 
 import {
-	RaiserOpcode, RaiserInstruction, RaiserRegClass, RaiserRole, RaiserConvClass, opRole, convOperand,
+	RaiserOpcode, RaiserInstruction, RaiserRegClass, RaiserRole, RaiserConvClass, opRole, convOperand, roleNamesNextRegister, opHasSite, siteArgCount,
 	raiserABC, raiserABx, raiserAx, getBx, getSignedAx, fitsImm, immField, isBranchI64, branchField, branchOffset,
 	RaiserSlotShape, RaiserCallShape, slotPlace
 } from "../../raiser/bytecode";
@@ -189,6 +189,9 @@ export interface RaiserCompState {
 	routineRefs: int32[];   // the constants that hold a function index, which a chunk linker relocates
 	hostSignatures: string[];   // name, signature pairs of the embedder-supplied host routines this code calls
 	refusalMark: int32;
+	nilDyn: int32;
+	nilRef: int32;
+	effectAssign: Node | null;
 }
 
 export interface RaiserTryInfo {
@@ -206,7 +209,7 @@ export function createCompState(): RaiserCompState {
 	const loopItems: RaiserLoopInfo[] = [];
 	const loopStack: RaiserLoopStack = { items: loopItems };
 	return { code, constants, nextReg: 0, regClasses: [], layouts: createVmLayouts(), legacyRoots: new HashSet<Symbol>(), countedLocals: new HashSet<Symbol>(), resultType: null, resultShape: null, lentParam: null, locals, loopStack,
-		funcMap: createFuncMap(), copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [], hostSignatures: [], refusalMark: _refusalsQueued };
+		funcMap: createFuncMap(), copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [], hostSignatures: [], refusalMark: _refusalsQueued, nilDyn: -1, nilRef: -1, effectAssign: null };
 }
 
 export function enterSite(s: RaiserCompState, node: Node): void {
@@ -279,6 +282,7 @@ export function createCompiledFunction(s: RaiserCompState, name: string, arity: 
 		s.inlineSites = [];
 		emitTrap(s, _lastRefusal);
 	}
+	refuseWrittenNilRegister(s, name);
 	const func = createRaiserFunction(name, s.code, s.constants, arity, 0, s.regClasses.length, s.regClasses, s.inlineSites, callShape);
 	func.copyPlans = s.copyPlans;
 	adoptClassTypes(func, s.classTypes);
@@ -432,7 +436,7 @@ export function addConst(s: RaiserCompState, val: RaiserValue): int32 {
 
 export function allocReg(s: RaiserCompState, cls: RaiserRegClass): int32 {
 	let r = s.nextReg;
-	while (r < s.regClasses.length && s.regClasses[r] != cls) r = r + 1;
+	while (r < s.regClasses.length && (s.regClasses[r] != cls || isNilRegister(s, r))) r = r + 1;
 	if (r == s.regClasses.length) s.regClasses.push(cls);
 	s.nextReg = r + 1;
 	return r;
@@ -450,6 +454,7 @@ export function allocBlock(s: RaiserCompState, classes: RaiserRegClass[]): int32
 
 function blockFits(s: RaiserCompState, start: int32, classes: RaiserRegClass[]): boolean {
 	for (let i = 0; i < classes.length; i = i + 1) {
+		if (isNilRegister(s, start + i)) return false;
 		if (start + i < s.regClasses.length && s.regClasses[start + i] != classes[i]) return false;
 	}
 	return true;
@@ -470,6 +475,44 @@ function shapeWords(shape: RaiserSlotShape): int32 {
 		throw new Error("internal: invalid Raiser storage shape");
 	}
 	return shape.words as int32;
+}
+
+// A Ref or Dyn register past every other one that no instruction writes: the frame starts it at zero and it stays nil.
+export function nilRegister(s: RaiserCompState, cls: RaiserRegClass): int32 {
+	if (cls != RaiserRegClass.Dyn && cls != RaiserRegClass.Ref) throw new Error(`internal: a nil register is a Ref or Dyn register, not ${cls.toString()}`);
+	const known = cls == RaiserRegClass.Dyn ? s.nilDyn : s.nilRef;
+	if (known >= 0) return known;
+	const r = s.regClasses.length;
+	s.regClasses.push(cls);
+	if (cls == RaiserRegClass.Dyn) s.nilDyn = r;
+	else s.nilRef = r;
+	return r;
+}
+
+export function isNilRegister(s: RaiserCompState, r: int32): boolean {
+	return r == s.nilDyn || r == s.nilRef;
+}
+
+function refuseWrittenNilRegister(s: RaiserCompState, name: string): void {
+	if (s.nilDyn < 0 && s.nilRef < 0) return;
+	for (let pc = 0; pc < s.code.length; pc += 1) {
+		const inst = s.code[pc];
+		const fields = [inst.a as int32, inst.b as int32, inst.c as int32];
+		for (let slot: int32 = 0; slot < 3; slot += 1) {
+			const role = opRole(inst.op, slot);
+			if (role == RaiserRole.None) continue;
+			const r = fields[slot];
+			if (!isNilRegister(s, r) && !(roleNamesNextRegister(role) && isNilRegister(s, r + 1))) continue;
+			const returned = slot == 0 && inst.op == RaiserOpcode.Ret && r == s.nilDyn;
+			const stored = slot == 2 && (inst.op == RaiserOpcode.StoreSlot || inst.op == RaiserOpcode.StoreField) && r == s.nilRef;
+			if (!returned && !stored) throw new Error(`internal: instruction ${pc} (opcode ${inst.op}) of ${name} names the nil register R${r}, which only a Ret or a field store reads`);
+		}
+		if (!opHasSite(inst.op)) continue;
+		const last = (inst.a as int32) + (siteArgCount(inst) as int32);
+		for (const r of [s.nilDyn, s.nilRef]) {
+			if (r > (inst.a as int32) && r <= last) throw new Error(`internal: the call at instruction ${pc} of ${name} passes the nil register R${r}, which only a Ret or a field store reads`);
+		}
+	}
 }
 
 export function allocWord(s: RaiserCompState): int32 {
@@ -1078,9 +1121,7 @@ export function emitReturnNothing(s: RaiserCompState): void {
 		emitRet(s, zero, s.resultShape);
 		return;
 	}
-	const nilReg = allocDyn(s);
-	emitLoadConst(s, nilReg, raiserNil());
-	emitRet(s, nilReg);
+	emitInst(s, raiserABC(RaiserOpcode.Ret, nilRegister(s, RaiserRegClass.Dyn), 0, 0));
 }
 
 test "a body whose compile queued a fatal refusal is laid out as a trap carrying the refusal, not as the code that refusal left broken" {
