@@ -214,6 +214,7 @@ when (!solana && !wasm && !emcc && !allocProbePages) {
 	}
 
 	when (bare && wasm32) {
+		import { CSize } from "std/ffi/cTypes";
 		@emit("extern unsigned char __heap_base;");
 		extern struct HeapByte from "unsigned char" {}
 		extern let heapBase: HeapByte from "__heap_base";
