@@ -5,7 +5,8 @@ import { Node, NodeKind, SourceLocation, CallExprData, SpreadExprData, ProgramDa
 import { getBuiltinKind, isNumeric, isIntegerType, stringType, booleanType, int32Type, typeDisplayName, unwrapRef, isMaybeType, unwrapMaybeType, peelTransparentInstance, literalBase, isStringLike, isNullableBigInt, createFunction, unwrapRefNullUnion } from "../../checker/types";
 import { TransformContext, mintSym, freshTempSym, newLoweredSym, reportTransformError } from "../context";
 import { makeIdentResolved, makeTypedIdentResolved, compilerFuncSym, makeCall, makeString, makeBool, makeBinary, makeMember, makeConditional, enumToStringSym, runtimeRef, makeFnDecl, makeBlock, makeReturn, makeNull, makeVarDecl, makeAssign, makeExprStmt, makeWhile, makeNumber, makeArrayAccess, counterType, makeCounterStep } from "../util";
-import { viewRef } from "../desugar/arraySpreadLower";
+import { viewRef, bareArrayType } from "../desugar/arraySpreadLower";
+import { bigIntEchoText } from "./bigIntOpLower";
 import { walkNode } from "../walker";
 import { charToString } from "./stringOpLower";
 import { cloneIfPure } from "../place";
@@ -162,9 +163,14 @@ function spreadLineText(args: Node[], loc: SourceLocation, ctx: TransformContext
 		atDecl.nodeType = indexType;
 		body.push(atDecl);
 		const item = makeArrayAccess(viewRef(param, valueType, loc), makeTypedIdentResolved(at, indexType, loc), loc);
-		if (isStringLike(peelTransparentInstance(valueType))) item.nodeType = stringType();
+		const source = bareArrayType(valueType);
+		item.nodeType = isStringLike(peelTransparentInstance(valueType)) ? stringType() : source != null ? source.typeReturn : null;
 		if (item.nodeType == null) {
 			reportTransformError(ctx, `a spread of '${typeDisplayName(valueType)}' into console.log is unsupported: spread an array, a tuple or a string`, value.location);
+			continue;
+		}
+		if (!textsWithoutConversion(item.nodeType)) {
+			reportTransformError(ctx, `console.log cannot print the elements of a spread of '${typeDisplayName(valueType)}': an element of type '${typeDisplayName(item.nodeType)}' needs the text conversion a direct argument gets; pass the elements one by one`, value.location);
 			continue;
 		}
 		const each: Node[] = [];
@@ -191,13 +197,13 @@ function spreadLineText(args: Node[], loc: SourceLocation, ctx: TransformContext
 }
 
 // The Raiser keeps console.log as its own opcode and formats each argument while concatenating, as its string `+`
-// does, so its line routine leaves every item as it is.
+// does, so its line routine leaves every item as it is but a bigint, whose `n` suffix a concatenation drops.
 export function lowerEchoSpreadsRaiser(program: Node, ctx: TransformContext): Node {
 	const result = walkNode(program, (node: Node): Node => {
 		if (node.kind != NodeKind.CallExpr || echoSym(node) == null) return node;
 		const cd = node.data as CallExprData;
 		if (!hasSpread(cd.arguments)) return node;
-		cd.arguments = [spreadLineText(cd.arguments, node.location, ctx, (value: Node): Node => value)];
+		cd.arguments = [spreadLineText(cd.arguments, node.location, ctx, bigIntEchoText)];
 		return node;
 	});
 	const routines = takePlaceholderFns();
@@ -207,6 +213,17 @@ export function lowerEchoSpreadsRaiser(program: Node, ctx: TransformContext): No
 		throw new Error("internal: a console.log line routine was built outside a program");
 	}
 	return result;
+}
+
+// The checker plants the text conversion of a direct argument (a struct's dump, a union's member text, a
+// declared toString); a spread element is read only here, so it prints only the types echoCoerceArg texts alone.
+function textsWithoutConversion(t: Type): boolean {
+	const b = literalBase(peelTransparentInstance(t));
+	if (isStringLike(b) || isNumeric(b) || isNullableBigInt(b)) return true;
+	if (b.kind == TypeKind.Char || b.kind == TypeKind.BigInt || b.kind == TypeKind.Boolean || b.kind == TypeKind.Enum || b.kind == TypeKind.Null) return true;
+	if (isMaybeType(b)) return textsWithoutConversion(unwrapMaybeType(b));
+	const inner = unwrapRef(b);
+	return inner.kind == TypeKind.Union && inner.typeName != "" && isJsonValueData(inner);
 }
 
 interface LineLocal { sym: Symbol; decl: Node; }
