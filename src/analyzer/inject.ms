@@ -46,6 +46,7 @@ import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { APPEND_SLOT, mayWrite, LocalDefs, holderType, borrowedArgsToCopy, refuseKeptWritableViews, viewArgOf, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
 import { cstringSource } from "../transform/native/cstringConvLower";
+import { liftedOpMayRaise, liftedOpsMayRaise } from "../checker/raises";
 import { cloneIfPure, cloneTargetIfPure } from "../transform/place";
 import { respanOver } from "../transform/lowering/spanLower";
 import { isLastReadCfgNodeCached, clearCfgCache, createCfgCache } from "./cfg";
@@ -892,6 +893,7 @@ function passCopyToSink(srcExpr: Node, dctx: DrcContext, viaDup: boolean = false
 			const srcArg = isCopySrcByValue(rcInfo) ? srcExpr : makeHiddenAddr(srcExpr, loc);
 			addPre(dctx, makeExprStmt(
 				makeCall(makeTypedIdentResolved(copySym, null, loc), [destArg, srcArg], loc), loc));
+			if (liftedOpMayRaise(copySym)) return ownedUntilHandedOver(tmpSym, rcInfo, dctx, loc);
 		}
 	} else {
 		// Simple refcounted (Ref, Closure): shallow copy + unary incref.
@@ -906,6 +908,12 @@ function passCopyToSink(srcExpr: Node, dctx: DrcContext, viaDup: boolean = false
 	}
 
 	return makeIdentResolved(tmpSym, loc);
+}
+
+function ownedUntilHandedOver(tmpSym: Symbol, rcInfo: RcInfo, dctx: DrcContext, loc: SourceLocation): Node {
+	registerVar(dctx, rcInfo, false, tmpSym);
+	setNeedsTryAll(dctx);
+	return destructiveMoveVar(makeIdentResolved(tmpSym, loc), rcInfo, dctx);
 }
 
 function retroHoistStmtReads(srcSym: Symbol, fallbackType: Type, dctx: DrcContext): void {
@@ -1506,6 +1514,17 @@ function makeCopyAfterInit(destSym: Symbol, rcInfo: RcInfo, loc: SourceLocation,
 }
 
 // Sink call: sinkFn(dest, src) — atomic destroy-old + assign-new
+function sinkKeepingSourceOwned(destSym: Symbol, source: Node, rcInfo: RcInfo, dctx: DrcContext, loc: SourceLocation): Node {
+	const tmpSym = freshTempSym(dctx.ctx, "own", source.nodeType);
+	const decl = makeVarDecl(tmpSym.name, source, DeclKind.Let, loc);
+	decl.nodeType = source.nodeType;
+	decl.resolvedSym = tmpSym;
+	addPre(dctx, decl);
+	registerVar(dctx, rcInfo, false, tmpSym);
+	setNeedsTryAll(dctx);
+	return makeBlock([makeSinkCall(destSym, makeIdentResolved(tmpSym, loc), rcInfo, loc), makeWasMovedCall(tmpSym, rcInfo, loc)], loc);
+}
+
 function makeSinkCall(sym: Symbol, srcExpr: Node, rcInfo: RcInfo, loc: SourceLocation): Node {
 	return makeSinkCallTo(makeIdentResolved(sym, loc), srcExpr, rcInfo, loc);
 }
@@ -1607,7 +1626,9 @@ function genSink(stmt: Node, dest: Node, destSym: Symbol | null, rhs: Node, rcIn
 		const aliased = deepAliases(dest, rhs);
 		if (aliased) clearPendingForVar(dctx, destSym);
 		if (rcInfo.sinkFn != null && !aliased) {
-			return makeSinkCall(destSym, evalSourceFirst(stmt, dest, rhs, dctx), rcInfo, loc);
+			const source = evalSourceFirst(stmt, dest, rhs, dctx);
+			if (liftedOpMayRaise(rcInfo.sinkFn)) return sinkKeepingSourceOwned(destSym, source, rcInfo, dctx, loc);
+			return makeSinkCall(destSym, source, rcInfo, loc);
 		}
 		evalSourceFirst(stmt, dest, rhs, dctx);
 		return emitSaveAssignDestroySimple(stmt, makeIdentResolved(destSym, loc), rcInfo, "old", dctx, loc);
@@ -1742,6 +1763,11 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 				const hoisted: Node[] = [];
 				hoisted.push(callTmpDecl);
 				hoisted.push(opCall);
+				if (useSink && liftedOpMayRaise(opSym)) {
+					registerVar(dctx, rcInfo, false, callTmpSym);
+					setNeedsTryAll(dctx);
+					hoisted.push(makeWasMovedCall(callTmpSym, rcInfo, loc));
+				}
 				return makeBlock(hoisted, loc);
 			}
 			// Ref/Closure: delegate to genSink. The callee-side
@@ -2085,8 +2111,22 @@ function processStmt(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext, l
 			| NodeKind.StructDecl | NodeKind.TypeAliasDecl | NodeKind.ActorDecl | NodeKind.UnreachableStmt => stmt,
 		_ => { throw new Error("internal: processStmt has no arm for " + NodeKind[stmt.kind]); },
 	};
-
+	if (liftedOpsMayRaise()) setNeedsTryIfOpRaises(result, dctx);
 	return result;
+}
+
+function setNeedsTryIfOpRaises(node: Node, dctx: DrcContext): boolean {
+	if (node == null || isNestedRoutineDecl(node)) return false;
+	if (node.kind == NodeKind.CallExpr) {
+		const sym = (node.data as CallExprData).callee.resolvedSym;
+		if (sym != null && liftedOpMayRaise(sym)) {
+			setNeedsTryAll(dctx);
+			return true;
+		}
+	}
+	let found = false;
+	forEachChild(node, (child: Node): void => { if (!found) found = setNeedsTryIfOpRaises(child, dctx); });
+	return found;
 }
 
 function callCanThrow(callExpr: Node): boolean {
@@ -2142,14 +2182,17 @@ function newRunsConstructor(node: Node): boolean {
 	return inferred != null ? inferred : isCtorRoutine(node.resolvedSym);
 }
 
-function setNeedsTryIfRaises(node: Node, dctx: DrcContext): void {
-	if (node == null) return;
-	if (node.kind == NodeKind.FunctionDecl
+function isNestedRoutineDecl(node: Node): boolean {
+	return node.kind == NodeKind.FunctionDecl
 		|| node.kind == NodeKind.ArrowFunction
 		|| node.kind == NodeKind.FunctionExpr
 		|| node.kind == NodeKind.ClassDecl
 		|| node.kind == NodeKind.ActorDecl
-		|| node.kind == NodeKind.TestDecl) return;
+		|| node.kind == NodeKind.TestDecl;
+}
+
+function setNeedsTryIfRaises(node: Node, dctx: DrcContext): void {
+	if (node == null || isNestedRoutineDecl(node)) return;
 	if ((node.kind == NodeKind.CallExpr && callCanThrow(node)) || newRunsConstructor(node) || node.kind == NodeKind.AwaitExpr) {
 		setNeedsTryAll(dctx);
 		return;
