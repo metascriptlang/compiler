@@ -195,14 +195,24 @@ function preludeModuleDeclares(prelude: CheckerContext, modulePath: string, owne
 	return false;
 }
 
-let _preludeBodyCtxs = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
+let _viewsOfSharedPreludes = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
 
-export function preludeBodyCtx(ctx: CheckerContext, modulePath: string): CheckerContext {
-	let views = _preludeBodyCtxs.get(ctx);
+function preludeBodyViewsOf(ctx: CheckerContext): HashMap<string, CheckerContext> {
+	if (ctx.preludeCtx != null) return ctx.preludeBodyViews;
+	let views = _viewsOfSharedPreludes.get(ctx);
 	if (views == null) {
 		views = new HashMap<string, CheckerContext>();
-		_preludeBodyCtxs.set(ctx, views);
+		_viewsOfSharedPreludes.set(ctx, views);
 	}
+	return views;
+}
+
+export function preludeViewHolders(): int32 {
+	return _viewsOfSharedPreludes.size as int32;
+}
+
+export function preludeBodyCtx(ctx: CheckerContext, modulePath: string): CheckerContext {
+	const views = preludeBodyViewsOf(ctx);
 	const known = views.get(modulePath);
 	if (known != null) return known;
 	const prelude = ctx.preludeCtx != null ? ctx.preludeCtx : ctx;
@@ -226,7 +236,7 @@ export function resetInstantiationState(): void {
 	_instanceHookChecks = [];
 	_hookScans = [];
 	_hookChanges = 0;
-	_preludeBodyCtxs = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
+	_viewsOfSharedPreludes = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
 }
 
 export class InstantiationState {
@@ -244,13 +254,13 @@ export class InstantiationState {
 	instanceHookChecks: InstanceHookCheck[];
 	hookScans: HookScan[];
 	hookChanges: int32;
-	preludeBodyCtxs: HashMap<CheckerContext, HashMap<string, CheckerContext>>;
+	viewsOfSharedPreludes: HashMap<CheckerContext, HashMap<string, CheckerContext>>;
 }
 
 export function swapInstantiationState(next: InstantiationState | null): InstantiationState {
 	const ctorRoutines = swapCtorRoutines(null);
 	const defaultsChecked = swapDefaultsCheckedAtDeclaration(null);
-	const prev: InstantiationState = { ctorRoutines, defaultsChecked, localGenerics: _localGenerics, localInstances: _localInstances, placedInstances: _placedInstances, instanceHomes: _instanceHomes, moduleCtxMap: _moduleCtxMap, moduleProgramMap: _moduleProgramMap, instanceHooks: _instanceHooks, hookScannedInstances: _hookScannedInstances, hookInstanceTypes: _hookInstanceTypes, instanceHookChecks: _instanceHookChecks, hookScans: _hookScans, hookChanges: _hookChanges, preludeBodyCtxs: _preludeBodyCtxs };
+	const prev: InstantiationState = { ctorRoutines, defaultsChecked, localGenerics: _localGenerics, localInstances: _localInstances, placedInstances: _placedInstances, instanceHomes: _instanceHomes, moduleCtxMap: _moduleCtxMap, moduleProgramMap: _moduleProgramMap, instanceHooks: _instanceHooks, hookScannedInstances: _hookScannedInstances, hookInstanceTypes: _hookInstanceTypes, instanceHookChecks: _instanceHookChecks, hookScans: _hookScans, hookChanges: _hookChanges, viewsOfSharedPreludes: _viewsOfSharedPreludes };
 	resetInstantiationState();
 	if (next != null) {
 		_localGenerics = next.localGenerics;
@@ -265,7 +275,7 @@ export function swapInstantiationState(next: InstantiationState | null): Instant
 		_instanceHookChecks = next.instanceHookChecks;
 		_hookScans = next.hookScans;
 		_hookChanges = next.hookChanges;
-		_preludeBodyCtxs = next.preludeBodyCtxs;
+		_viewsOfSharedPreludes = next.viewsOfSharedPreludes;
 		swapCtorRoutines(next.ctorRoutines);
 		swapDefaultsCheckedAtDeclaration(next.defaultsChecked);
 	}

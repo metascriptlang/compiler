@@ -1876,6 +1876,7 @@ export class CheckerContext {
 	pendingLocalTypeDecls: Node[]; // admitted local type decls, appended to programStmts after body checking — destructorLifting and codegen discover types by walking module statements only, so a body-only decl would never get DRC hooks or TypeInfo
 	liftedLocalTypeDecls: Node[];
 	preludeCtx: CheckerContext;  // access private prelude symbols during instantiation
+	preludeBodyViews: HashMap<string, CheckerContext>; // prelude module path → the view this module context checks that module's bodies in
 	globalImportsCtx: CheckerContext | null;
 	instantiatingCtx: CheckerContext;
 	interf: Symbol[];
@@ -1992,6 +1993,7 @@ export function createContext(dispatchRegistry: DispatchRegistry = createDispatc
 		conversionTarget: null as unknown as Type,
 		constContext: new HashSet<Node>(),
 		preludeCtx: null as unknown as CheckerContext,
+		preludeBodyViews: new HashMap<string, CheckerContext>(),
 		globalImportsCtx: null,
 		instantiatingCtx: null as unknown as CheckerContext,
 		interf: [],
