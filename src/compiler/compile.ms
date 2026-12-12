@@ -656,12 +656,14 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 		console.log(`    graphLoad: preludeMods=${performance.now() - _gl0}ms entryTree=${performance.now() - _pl0}ms modules=${graph.loadOrder.length} imports=${importRecordReport()} headers=${ht.ms}ms/${ht.n} hits=${ht.hits}`);
 	}
 
+	const fLoadErrors = flowStart();
 	reportGraphErrors(graph);
 	if (graph.errors.length > 0) stopBuild();
 	exitOnModuleErrors(graph, "error");
 	if (testBuild && (opts.testsInDir || opts.testsShards > 1)) dropUntestedTestDecls(graph, testedModules(graph.loadOrder, entryPath, opts));
 	if (testBuild && opts.testsSkipFrom != "") dropListedTestDecls(graph, opts.testsSkipFrom);
 
+	flowStop("graph.errors", fLoadErrors);
 	if (opts.verbose) verboseLog("cross-module type check");
 	// Pass targetOs through so @platform("...") directives are filtered against
 	// the build target during collectDirectives. Without this, modules check
@@ -672,6 +674,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	flowStop("graph.check", fCheck);
 	if (session != null && session.preludeStale != "") return graph;
 	graphPreludeCtx = getPreludeContext();
+	const fErrors = flowStart();
 	reportModuleErrors(graph, "type error");
 	// Standard reference parity (main.nim: `if conf.errorCounter > 0: return` before
 	// cgenWriteModules): the gate lives in the shared funnel, so no command can reach
@@ -686,7 +689,10 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 		if (_diagnosticHook == null) printError(`${graphErrors} type error(s) found, stopping before codegen`);
 		stopBuild();
 	}
+	flowStop("graph.errors", fErrors);
+	const fTypeOnly = flowStart();
 	markTypeOnlyImports(graph, config.stdPath);
+	flowStop("graph.typeOnly", fTypeOnly);
 	return graph;
 }
 
@@ -5046,10 +5052,12 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 	}
 	requirePreparedToolchain();
 	flowStop("graph.setup", fGraph);
+	const fReset = flowStart();
 
 // Before the graph check: enum toString ops register during checking, and this resets the op tables.
 resetLiftedOps();
 	setEmitEverywhere(loweredUnitsMode() == "rw");
+	flowStop("graph.reset", fReset);
 	const graph = loadAndCheckGraph(entryPath, config, opts, opts.targetInfo, gcModeOf(opts.gcMode), session.check);
 	const fHcr = flowStart();
 	if (session.check.preludeStale != "") {

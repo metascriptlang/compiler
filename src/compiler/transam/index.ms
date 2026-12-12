@@ -11,6 +11,7 @@ import { Node, NodeKind, Symbol, SymbolKind, TypeKind, BuiltinKind } from "../..
 import { readFile as readStdFile } from "std/fs";
 import { TaExternalReads, createExternalReads, noteExternalRead } from "./externalReads";
 import { installCompileTimeReadSink, compileTimeValueNow } from "../meta/compileTimeReads";
+import { flowStart, flowStop, flowTally } from "../flows";
 import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe, recordModuleResolution, boundOnReadAt, recordBoundOnReadAt } from "./absentProbes";
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
@@ -114,13 +115,24 @@ export function dbSetResolverConfig(db: TransAmDb, config: ResolverConfig): void
 export function dbBindGraph(db: TransAmDb, graph: ModuleGraph): void {
 	db.graph = graph;
 	graph.dispatchRegistry = db.dispatchRegistry;
+	const fDispatch = flowStart();
 	scopeDispatchToProgram(db.dispatchRegistry, graph.loadOrder);
+	flowStop("bind.dispatch", fDispatch);
+	const fReads = flowStart();
 	for (const path of db.externalReads.paths) dbRefreshExternalRead(db, path);
+	flowStop("bind.reads", fReads);
+	flowTally("bind.readPaths", db.externalReads.paths.length);
+	const fValues = flowStart();
 	for (const key of db.externalValues.paths) dbSetFileText(db, compileTimeValueInput(key), compileTimeValueNow(key));
+	flowStop("bind.values", fValues);
+	flowTally("bind.valueKeys", db.externalValues.paths.length);
+	const fFiles = flowStart();
 	for (const path of graph.loadOrder) {
 		const mod = findModule(graph, path);
 		if (mod != null && (mod.source != "" || mod.program != null)) dbSetFileText(db, path, mod.rawSource);
 	}
+	flowStop("bind.files", fFiles);
+	const fImports = flowStart();
 	for (const path of graph.loadOrder) {
 		const mod = findModule(graph, path);
 		if (mod == null || (mod.source == "" && mod.program == null)) continue;
@@ -131,6 +143,7 @@ export function dbBindGraph(db: TransAmDb, graph: ModuleGraph): void {
 			if (targetId >= 0) recordModuleImport(db.moduleDeps, fileId, targetId);
 		}
 	}
+	flowStop("bind.imports", fImports);
 }
 
 

@@ -5,6 +5,7 @@ import { forEachChild } from "../ast/visitor";
 import { lookupModuleCtx, lookupModuleProgram, declaresInstanceHooks } from "./instantiate";
 import { CheckerContext, findExportedSymbol } from "./context";
 import { lookupSymbol } from "./symbol";
+import { flowTally } from "../compiler/flows";
 
 interface RuntimeUse {
 	syms: HashSet<Symbol>;
@@ -146,6 +147,7 @@ export function markTypeOnlyImports(graph: ModuleGraph, stdPath: string): void {
 		const program = lookupModuleProgram(mod.path);
 		const ctx = lookupModuleCtx(mod.path);
 		if (program == null || ctx == null) continue;
+		flowTally("typeOnly.walked", 1);
 		const use = runtimeUseOf(program, mod.path);
 		const dynamicTargets: string[] = [];
 		for (const entry of mod.imports) if (entry.dynamic) dynamicTargets.push(entry.sourcePath);
