@@ -15,7 +15,7 @@ when (!bare && !solana && !wasm && !emcc) {
 	extern struct msFuture_int64 { base: msFutureBase; value: int64; }
 	extern struct msFuture_bool { base: msFutureBase; value: boolean; }
 	extern struct msFuture_ptr from "msFuture" { base: msFutureBase; value: Ptr<void> | null; }
-	extern struct msFuture_bigint from "msFuture" { base: msFutureBase; value: bigint; }
+	extern struct msFuture_bigint { base: msFutureBase; value: bigint; }
 	extern struct msStringBits from "msString" { }
 	extern struct msFuture_msString { base: msFutureBase; value: msStringBits; }
 	extern struct msActor { mailbox: msMpscQueue; schedulerID: int32; hasWork: AtomicBool; alive: AtomicBool; }

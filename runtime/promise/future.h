@@ -305,6 +305,7 @@ typedef msFutureBase msFuture_void;
 
 /* Future<ptr> — fallback for reference/pointer types (void* value) */
 MS_FUTURE_STRUCT(msFuture_ptr, void*);
+MS_FUTURE_STRUCT(msFuture_bigint, struct msBigInt*);
 
 /* Backward compat: msFuture = msFuture_ptr (used by combinators, dispatch) */
 typedef msFuture_ptr msFuture;

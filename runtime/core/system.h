@@ -403,6 +403,7 @@ MS_FUTURE_STRUCT(msFuture_int32, int32_t);
 MS_FUTURE_STRUCT(msFuture_int64, int64_t);
 MS_FUTURE_STRUCT(msFuture_bool, bool);
 MS_FUTURE_STRUCT(msFuture_ptr, void*);
+MS_FUTURE_STRUCT(msFuture_bigint, struct msBigInt*);
 typedef msFuture_ptr msFuture;
 
 /* future.h:530 without the refcount check - manual mode never frees. */
