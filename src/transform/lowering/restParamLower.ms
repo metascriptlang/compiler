@@ -14,16 +14,25 @@ import {
 	Node, NodeKind, NodeFlag, Type, TypeKind,
 	CallExprData, IdentifierData, NewExprData, TypeAssertionData,
 	createNode, BuiltinKind } from "../../ast/node";
-import { TransformContext } from "../context";
+import { TransformContext, reportTransformError } from "../context";
 import { walkNode } from "../walker";
 import { createToken, TokenKind } from "../../lexer/token";
 import { hasFlag, SymbolFlag, overloadRoutine } from "../../checker/symbol";
 import { ctorFormalTypes } from "../../checker/ctorRoutine";
 import { peelTransparentInstance, functionSlotOf } from "../../checker/types";
 
-export function lowerRestParams(program: Node, _ctx: TransformContext): Node {
-	walkNode(program, lowerRest);
+export function lowerRestParams(program: Node, ctx: TransformContext): Node {
+	walkNode(program, (node: Node): Node => lowerRest(node, ctx));
 	return program;
+}
+
+// A C variadic function takes its arguments one by one (NIM-REF TR-28), so a spread there needs its length when
+// the call compiles: a tuple spread is already expanded, an array's length is not known.
+function refuseForeignSpread(args: Node[], callee: string, ctx: TransformContext): void {
+	for (const arg of args) {
+		if (arg.kind != NodeKind.SpreadExpr) continue;
+		reportTransformError(ctx, `an array spread cannot fill the variadic parameter of the C function '${callee}': C takes those arguments one by one and the array's length is not known when the call compiles; spread a tuple or pass the arguments one by one`, arg.location);
+	}
 }
 
 function isConsoleLogCallee(callee: Node): boolean {
@@ -76,7 +85,7 @@ function packCtorRest(args: Node[], ctorTypes: readonly Unowned<Type>[] | null, 
 	return regularArgs;
 }
 
-function lowerRest(node: Node): Node {
+function lowerRest(node: Node, ctx: TransformContext): Node {
 	if (node.kind == NodeKind.NewExpr) return lowerRestNew(node);
 	if (node.kind != NodeKind.CallExpr) return node;
 
@@ -95,6 +104,7 @@ function lowerRest(node: Node): Node {
 	let sym = node.flags.has(NodeFlag.ExtCall) && node.resolvedSym != null ? node.resolvedSym : named.resolvedSym;
 	if (sym == null) return node;
 	sym = overloadRoutine(sym, d.resolvedOverloadIdx);
+	if (hasFlag(sym, SymbolFlag.ImportC) && sym.builtinKind == BuiltinKind.None && !ctx.jsBackend) refuseForeignSpread(d.arguments, sym.name, ctx);
 	if (sym.builtinKind != BuiltinKind.None || hasFlag(sym, SymbolFlag.ImportC)) return node;
 	if (sym.declNode != null && sym.declNode.kind == NodeKind.ConstructorDecl) return node;
 	const fnType = functionSlotOf(sym.symbolType);
