@@ -57,7 +57,7 @@ import {
 import { parseSource } from "../../parser/statements/validation";
 import { preludeContextFor, bindModuleForCheck, finishModuleCheck, BoundModule, sharedPreludeOwns, buildGlobalImportsLayer, bindModulePassesFrom, openModuleScope } from "../../checker/checkPass";
 import { resetCapturedAssignments, capturedAssignmentCount } from "../../checker/flow";
-import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, registeredModuleCtx, registerMakeModuleCurrentFn, resetInstantiationState, withoutInstanceHooks } from "../../checker/instantiate";
+import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, registeredModuleCtx, registerMakeModuleCurrentFn, resetInstantiationState, withoutInstanceHooks, preludeViewHolders } from "../../checker/instantiate";
 import { registerBoundModuleFn, callDecoratorDefers } from "../../checker/checkerCallbacks";
 import { transformProgram } from "../../transform/index";
 import { lowerIterInline, offerIterBodies } from "../../transform/lowering/iterInline";
@@ -3059,6 +3059,20 @@ test "an edited module checks clean again and stays registered for its importers
 		assert ctx.errors.length == 0, ctx.errors.map((e: CheckerError): string => e.message).join("\n");
 		assert lookupModuleCtx("/p/b.ms") == ctx;
 	}
+}
+
+test "edits of a module in a kept db leave no table holding the prelude views of its replaced checks" {
+	resetInstantiationState();
+	const db = createTransAmDb();
+	dbSetStdPath(db, resolveRuntimeDir() + "/std");
+	dbSetFileText(db, "/p/v.ms", MAP_USE);
+	dbTypeCheck(db, "/p/v.ms");
+	const held = preludeViewHolders();
+	for (let i = 1; i <= 6; i += 1) {
+		dbSetFileText(db, "/p/v.ms", i % 2 == 1 ? MAP_USE + `// edit ${i}\n` : MAP_USE + `const n: int32 = ${i};\n`);
+		dbTypeCheck(db, "/p/v.ms");
+	}
+	assert preludeViewHolders() == held, `${preludeViewHolders()} contexts hold prelude views after 6 edits, ${held} after the open`;
 }
 
 const STD_BODY_READER = 'export const same: boolean = valueEquals<[int32, int32]>([1, 2], [1, 3]);\n';
