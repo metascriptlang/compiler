@@ -4104,7 +4104,7 @@ function viewReadOnlyBeforeItsSourceIsWritten(w: WriteEffects, call: Node, at: i
 	let lastRead = -1;
 	let firstWrite = stmts.length;
 	for (let k = 0; k < stmts.length; k += 1) {
-		const use = namesSymbol(stmts[k], view, false);
+		const use = viewUse(stmts[k], view, null, false);
 		if (use < 0) return false;
 		if (use > 0) lastRead = k;
 		if (firstWrite == stmts.length && statementMayWrite(w, stmts[k], slots, defs)) firstWrite = k;
@@ -4112,17 +4112,21 @@ function viewReadOnlyBeforeItsSourceIsWritten(w: WriteEffects, call: Node, at: i
 	return lastRead < firstWrite;
 }
 
-// 1 when the node names `sym`, 0 when not, -1 when a nested routine names it, whose later calls this scan cannot order.
-function namesSymbol(n: Node, sym: Symbol, nested: boolean): int32 {
-	if (n.kind == NodeKind.Identifier && n.resolvedSym === sym) return nested ? -1 : 1;
+function viewUse(n: Node, sym: Symbol, holder: Node | null, nested: boolean): int32 {
+	if (n.kind == NodeKind.Identifier && n.resolvedSym === sym) return nested || (holder != null && carriesView(holder.nodeType)) ? -1 : 1;
 	const inner = nested || n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr || n.kind == NodeKind.ClassDecl;
+	const through = n.kind == NodeKind.HiddenStdConv || n.kind == NodeKind.HiddenSubConv ? holder : n;
 	let found: int32 = 0;
 	forEachChild(n, (c: Node): void => {
 		if (found < 0) return;
-		const r = namesSymbol(c, sym, inner);
+		const r = viewUse(c, sym, through, inner);
 		if (r != 0) found = r;
 	});
 	return found;
+}
+
+function carriesView(t: Type | null): boolean {
+	return t != null && (isViewType(t) || returnsView(t) || skipModifier(t)!.kind == TypeKind.Ptr);
 }
 
 function opensOnlyALocal(op: Node): boolean {
@@ -4134,6 +4138,8 @@ function opensOnlyALocal(op: Node): boolean {
 }
 
 function statementMayWrite(w: WriteEffects, n: Node, slots: string[], defs: LocalDefs): boolean {
+	const hooks = n.nodeType != null ? hookSummary(w, n.nodeType!, w.unit) : null;
+	if (hooks != null && mayWriteAny(w, settled(w, hooks), slots)) return true;
 	if (n.kind == NodeKind.CallExpr && isLifecycleOp(w, n) && !opensOnlyALocal(n)) return true;
 	if ((n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr || (n.kind == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator))) && mayWrite(w, n, slots, defs)) return true;
 	if (n.kind == NodeKind.UpdateExpr) {
