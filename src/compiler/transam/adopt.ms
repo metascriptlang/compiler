@@ -402,6 +402,23 @@ test "a declaration inserted above keeps every other declaration's Symbol and ta
 	assert one.location.line == 2;
 }
 
+test "a settled adoption holds none of the previous program's declarations and refuses a later statement" {
+	const src = "export class K { m(): int32 { return 1; } }\n" + exportedOne;
+	const second = collectText(src, collectText(src, null));
+	const adoption = second.adoption!;
+	assert adoption.pairs.length == 3;
+	assert adoption.old.byDecl.size == 0 && adoption.index.size == 0;
+	const late = parseSource("function late(): int32 { return 3; }");
+	assert late.ok;
+	let message = "";
+	try {
+		adoptStmt(adoption, (late.value.data as ProgramData).programStmts[0]);
+	} catch (e) {
+		message = (e as Error).message;
+	}
+	assert message == "internal: adoption: 'late' was collected after the adoption of /adopt/m.ms was settled";
+}
+
 test "an overload added below pairs the first with the first, and one removed above pairs by position" {
 	const single = "export function f(x: int32): int32 { return x; }";
 	const double =
