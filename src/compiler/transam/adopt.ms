@@ -68,6 +68,7 @@ export class Adoption {
 	summariesDropped: boolean = false;
 	dispatchForgotten: boolean = false;
 	dispatchAt: int32 = -1;
+	settled: boolean = false;
 }
 
 function memberKey(owner: Symbol | null, name: string, sym: Symbol): string {
@@ -239,6 +240,11 @@ export function adoptStmt(out: Adoption, stmt: Node): void {
 	if (name == "" || out.visited.has(decl)) {
 		return;
 	}
+	if (out.settled) {
+		throw new Error(
+			`internal: adoption: '${name}' was collected after the adoption of ${out.old.modulePath} was settled`,
+		);
+	}
 	out.visited.add(decl);
 	if (!out.dispatchForgotten && out.old.modulePath != "") {
 		out.dispatchForgotten = true;
@@ -289,7 +295,7 @@ export function moduleSymbols(
 	return out;
 }
 
-export function verifyAdoption(adoption: Adoption): void {
+export function settleAdoption(adoption: Adoption): void {
 	placeDispatchOfModule(adoption.dispatchRegistry, adoption.old.modulePath, adoption.dispatchAt);
 	for (const p of adoption.pairs) {
 		const now = memberKey(p.owner, p.name, p.sym);
@@ -299,6 +305,9 @@ export function verifyAdoption(adoption: Adoption): void {
 			);
 		}
 	}
+	adoption.old.byDecl = new HashMap<Node, Symbol>();
+	adoption.index = new HashMap<string, Declared>();
+	adoption.settled = true;
 }
 
 const testPath = "/adopt/m.ms";
@@ -334,7 +343,7 @@ function collectText(text: string, previous: Collected | null, resolve: boolean 
 		resolveDeclarations(ctx, parsed.value);
 	}
 	if (adoption != null) {
-		verifyAdoption(adoption);
+		settleAdoption(adoption);
 	}
 	return { ctx: ctx, program: parsed.value, adoption: adoption };
 }
@@ -499,7 +508,7 @@ test "an adoption whose key moved fails loud after the check" {
 	symbolOf(second, "one").disamb = 4;
 	let message = "";
 	try {
-		verifyAdoption(second.adoption!);
+		settleAdoption(second.adoption!);
 	} catch (e) {
 		message = (e as Error).message;
 	}

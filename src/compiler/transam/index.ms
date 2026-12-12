@@ -74,7 +74,7 @@ import { lifecycleHookOp } from "../../checker/context";
 import { lookupInstanceHook } from "../../checker/instantiate";
 import { ExportRegistry, ExportedSymInfo, createExportRegistry, findModuleExports, registerModuleExports, updateModuleExports, findExportedSymbol, collectExports, buildExportInfo } from "../../checker/context";
 import { collectTopLevel } from "../../checker/collectPass";
-import { Adoption, adoptDecls, adoptStmt, moduleSymbols, verifyAdoption } from "./adopt";
+import { Adoption, adoptDecls, adoptStmt, moduleSymbols, settleAdoption } from "./adopt";
 import { resolveDeclarations } from "../../checker/resolvePass";
 import { ProgramData } from "../../ast/node";
 import { ModuleGraph, createModule, createModuleGraph, addModule, findModule, findModuleIndex, ImportEntry, createImportEntry, ParsedModule } from "../../module/graph";
@@ -999,7 +999,7 @@ function collectModuleExports(db: TransAmDb, depPath: string, depId: int32, depP
 		db.cache.collected += 1;
 		if (db.preludeCtx != null && db.preludeCtx.preludeModuleScopes.has(depPath)) withoutSubclassNotes((): void => resolveDeclarations(tmpCtx, collected));
 		else withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected));
-		if (!isCancelled(db.cancelCtx, startVersion)) verifyAdoption(adoption);
+		if (!isCancelled(db.cancelCtx, startVersion)) settleAdoption(adoption);
 		db.trees.set(exportNodeKey(depId), collected);
 
 		const earlyExports = checkedByPrelude(db, depPath, collectExports(tmpCtx, depPath));
@@ -1340,7 +1340,7 @@ export function dbEnsureModuleExports(db: TransAmDb, filePath: string): void {
 		collectTopLevel(tmpCtx, collected);
 		db.cache.collected += 1;
 		withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected));
-		verifyAdoption(adoption);
+		settleAdoption(adoption);
 		db.trees.set(exportNodeKey(fileId), collected);
 		const exports = collectExports(tmpCtx, filePath);
 		if (exports.length > 0) {
@@ -1549,7 +1549,7 @@ function dbBindModule(db: TransAmDb, filePath: string, program: Node, imports: I
 		leaveModuleOwner(owner);
 	}
 	const unit = bound!;
-	if (!isCancelled(db.cancelCtx, startVersion)) verifyAdoption(adoption);
+	if (!isCancelled(db.cancelCtx, startVersion)) settleAdoption(adoption);
 	if (!isCancelled(db.cancelCtx, startVersion)) db.bound.set(filePath, { revision: db.revision.value, inputs: bindInputs(db, filePath), unit });
 	return unit;
 }
