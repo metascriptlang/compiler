@@ -849,7 +849,7 @@ record("a gate that cannot read the registry stops with the file's name and leav
 	"gate queue: unparseable registry file <q>/1001, row 'none', left ./1001|said: |at each pause: |after release: left ./1001",
 	waits("junk", [["1001", "junk\n"]], (dir: string, live: string[]): string => "paused"));
 
-for (const module of ["select", "known", "jobs", "lanes", "host", "resume", "verdict", "suiteSlow"]) {
+for (const module of ["select", "known", "jobs", "lanes", "host", "resume", "verdict", "suiteSlow", "own"]) {
 	const inline = execFileCapture(compiler, ["test", `tools/gate/${module}.ms`, "--tests-in-dir"], cwd());
 	record(`the tests inside tools/gate/${module}.ms pass`, "passed", inline.ok ? "passed" : `${inline.error.output}${inline.error.errorOutput}`.trim());
 }
