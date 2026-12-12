@@ -73,3 +73,33 @@ const b = wire() as Align;
 	const errors = checkOnly(src).errors;
 	assert errors.length == 0, "a string literal is a member of string, so the unions overlap: " + errors.join("\n");
 }
+
+const ALIASES = `
+struct P { x: int32; }
+struct Q { y: string; }
+type ResA<T> = { ok: true, value: T } | { ok: false, error: string };
+type ResB<T> = { ok: true, value: T } | { ok: false, error: string };
+type PlainQ = { ok: true, value: Q } | { ok: false, error: string };
+function takeB(r: ResB<Q>): boolean { return r.ok; }
+function takePlain(r: PlainQ): boolean { return r.ok; }
+function made(): ResA<P> { return { ok: false, error: "e" }; }
+const a = made();
+`;
+
+test "a generic alias instance converts into another alias whose members it all holds" {
+	const src = ALIASES + `
+function takeBP(r: ResB<P>): boolean { return r.ok; }
+const listed: ResB<P>[] = [a];
+const cast = a as ResB<P>;
+takeBP(a);
+`;
+	const errors = checkOnly(src).errors;
+	assert errors.length == 0, "parameter, element and as convert: " + errors.join("\n");
+}
+
+test "a generic alias instance holding a member the other alias lacks is refused implicitly" {
+	for (const use of ["takeB(a);", "const listed: ResB<Q>[] = [a];", "takePlain(a);", "const listed: PlainQ[] = [a];"]) {
+		const errors = checkOnly(ALIASES + use + "\n").errors;
+		assert errors.length > 0, "'" + use + "' is refused: ResA<P> holds { ok: true, value: P }";
+	}
+}
