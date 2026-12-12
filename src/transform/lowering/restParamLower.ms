@@ -12,26 +12,27 @@
 
 import {
 	Node, NodeKind, NodeFlag, Type, TypeKind,
-	CallExprData, IdentifierData, NewExprData, TypeAssertionData,
+	CallExprData, IdentifierData, NewExprData, TypeAssertionData, SpreadExprData,
 	createNode, BuiltinKind } from "../../ast/node";
 import { TransformContext, reportTransformError } from "../context";
 import { walkNode } from "../walker";
 import { createToken, TokenKind } from "../../lexer/token";
 import { hasFlag, SymbolFlag, overloadRoutine } from "../../checker/symbol";
 import { ctorFormalTypes } from "../../checker/ctorRoutine";
-import { peelTransparentInstance, functionSlotOf } from "../../checker/types";
+import { peelTransparentInstance, functionSlotOf, typeDisplayName } from "../../checker/types";
 
 export function lowerRestParams(program: Node, ctx: TransformContext): Node {
 	walkNode(program, (node: Node): Node => lowerRest(node, ctx));
 	return program;
 }
 
-// A C variadic function takes its arguments one by one (NIM-REF TR-28), so a spread there needs its length when
-// the call compiles: a tuple spread is already expanded, an array's length is not known.
+// A C variadic function takes its arguments one by one (NIM-REF TR-28); the checker expands a tuple spread into
+// them, and a spread of any other source reaching here is refused.
 function refuseForeignSpread(args: Node[], callee: string, ctx: TransformContext): void {
 	for (const arg of args) {
 		if (arg.kind != NodeKind.SpreadExpr) continue;
-		reportTransformError(ctx, `an array spread cannot fill the variadic parameter of the C function '${callee}': C takes those arguments one by one and the array's length is not known when the call compiles; spread a tuple or pass the arguments one by one`, arg.location);
+		const source = (arg.data as SpreadExprData).spreadArg;
+		reportTransformError(ctx, `a spread of '${typeDisplayName(source.nodeType)}' cannot fill the variadic parameter of the C function '${callee}': C takes those arguments one by one; pass the elements one by one`, arg.location);
 	}
 }
 

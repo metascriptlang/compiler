@@ -82,12 +82,12 @@ test "E2E C: an extern's rest arguments are passed to C one by one" {
 	assert !c.value.contains("msGenericArrayPush");
 }
 
-test "E2E C: an array spread into an extern's rest is refused, since C takes those arguments one by one" {
+test "E2E C: a spread of an array into an extern's rest is refused by its type, since C takes those arguments one by one" {
 	const src = "extern function printf(fmt: cstring, ...args: unknown[]): int32;\n" +
 		"const xs: int32[] = [1, 2];\nprintf(\"%d %d\", ...xs);";
 	const c = compileToC(src);
 	assert !c.ok;
-	assert c.error.contains("an array spread cannot fill the variadic parameter of the C function 'printf'");
+	assert c.error.contains("a spread of 'int32[]' cannot fill the variadic parameter of the C function 'printf'");
 }
 
 test "E2E C: a tuple spread into an extern's rest passes each element" {
