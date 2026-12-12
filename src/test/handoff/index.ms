@@ -351,3 +351,4 @@ import "./satisfiesRefusesOmittedMember";
 import "./outRefUnionArgument";
 import "./importRecords";
 import "./emccSidecar";
+import "./throwawayPassInstanceHooks";
