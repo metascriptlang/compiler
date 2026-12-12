@@ -4088,6 +4088,63 @@ function passedByAddress(w: WriteEffects, storage: Node, addressedRoots: Symbol[
 	return root != null && addressedRoots.includes(root);
 }
 
+// A callee that reads its view argument only in statements before the first one that may write what the view
+// reads never reads the view after a write, so the copy the keep makes protects no read (NIM-REF AN-36).
+function viewReadOnlyBeforeItsSourceIsWritten(w: WriteEffects, call: Node, at: int32, slots: string[]): boolean {
+	if (call.kind != NodeKind.CallExpr || (call.data as CallExprData).callee.kind != NodeKind.Identifier) return false;
+	const callee = calledRoutine(call);
+	if (callee == null || apartBody(w, callee) || isViewType(callee.symbolType!.typeReturn) || returnsView(callee.symbolType!.typeReturn)) return false;
+	const decl = routineDecl(w, callee);
+	if (decl == null || decl.kind != NodeKind.FunctionDecl || decl.paramSyms == null || decl.paramSyms.length != (call.data as CallExprData).arguments.length) return false;
+	const view = decl.paramSyms[at];
+	const body = (decl.data as FunctionDeclData).fnBody;
+	if (view == null || body == null || body.kind != NodeKind.BlockStmt) return false;
+	const defs = localDefs(w, body);
+	const stmts = (body.data as BlockStmtData).statements;
+	let lastRead = -1;
+	let firstWrite = stmts.length;
+	for (let k = 0; k < stmts.length; k += 1) {
+		const use = namesSymbol(stmts[k], view, false);
+		if (use < 0) return false;
+		if (use > 0) lastRead = k;
+		if (firstWrite == stmts.length && statementMayWrite(w, stmts[k], slots, defs)) firstWrite = k;
+	}
+	return lastRead < firstWrite;
+}
+
+// 1 when the node names `sym`, 0 when not, -1 when a nested routine names it, whose later calls this scan cannot order.
+function namesSymbol(n: Node, sym: Symbol, nested: boolean): int32 {
+	if (n.kind == NodeKind.Identifier && n.resolvedSym === sym) return nested ? -1 : 1;
+	const inner = nested || n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr || n.kind == NodeKind.ClassDecl;
+	let found: int32 = 0;
+	forEachChild(n, (c: Node): void => {
+		if (found < 0) return;
+		const r = namesSymbol(c, sym, inner);
+		if (r != 0) found = r;
+	});
+	return found;
+}
+
+function opensOnlyALocal(op: Node): boolean {
+	const args = (op.data as CallExprData).arguments;
+	if (args.length == 0 || args[0] == null) return false;
+	const dest = args[0].kind == NodeKind.HiddenAddr ? (args[0].data as HiddenDerefData).expr : args[0];
+	const sym = dest.kind == NodeKind.Identifier ? dest.resolvedSym : null;
+	return sym != null && sym.symbolKind == SymbolKind.Variable && !isModuleState(sym);
+}
+
+function statementMayWrite(w: WriteEffects, n: Node, slots: string[], defs: LocalDefs): boolean {
+	if (n.kind == NodeKind.CallExpr && isLifecycleOp(w, n) && !opensOnlyALocal(n)) return true;
+	if ((n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr || (n.kind == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator))) && mayWrite(w, n, slots, defs)) return true;
+	if (n.kind == NodeKind.UpdateExpr) {
+		const target = (n.data as UpdateExprData).updateArg;
+		return target.kind != NodeKind.Identifier || target.resolvedSym == null || isModuleState(target.resolvedSym!) || target.resolvedSym!.symbolKind != SymbolKind.Variable;
+	}
+	let found = false;
+	forEachChild(n, (c: Node): void => { if (!found) found = statementMayWrite(w, c, slots, defs); });
+	return found;
+}
+
 export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs | null): boolean[] {
 	const isNew = call.kind == NodeKind.NewExpr;
 	const args = (isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments).map(borrowedReferenceRead).map((a: Node, at: number): Node => viewArgOf(call, at as int32, a)!);
@@ -4153,8 +4210,10 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		}
 		const reads = reachesCalleeByValue(w, call, held.length > 0 ? held[0] : args[i], i) ? slots[i] : addressSlots(slots[i]);
 		const immutable = slots[i].length > 0 && slots[i].every((slot: string): boolean => isImmutableEnvSlot(w, slot));
+		const keptByAddress = keep;
 		if (!keep && slots[i].length > 0 && !immutable) keep = partsMayWrite(w, writes, fieldReads[i].length > 0 ? reads.concat(fieldReads[i]) : reads);
 		if (!keep && held.length > 0 && fieldReads[i].length > 0) keep = partsMayWrite(w, writes, fieldReads[i]);
+		if (keep && !keptByAddress && held.length > 0 && !viewStores && viewReadOnlyBeforeItsSourceIsWritten(w, call, i as int32, reads.concat(fieldReads[i]))) keep = false;
 		for (let j = i + 1; j < args.length && !keep && slots[i].length > 0 && !immutable; j += 1) {
 			if (args[j] != null) keep = evaluationMayWrite(w, args[j], reads, defs);
 		}
