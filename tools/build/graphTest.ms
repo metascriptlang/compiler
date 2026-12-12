@@ -12,7 +12,7 @@ import { resolve } from "std/fs/path";
 import { cwd, env, execFileCapture, pid, ProcessError } from "std/process";
 import { failedBuildLog, failedLaneLogs, laneNodesIn, NodeLog } from "../gate/drive";
 import { builtDirectory, CORE_TIERS, fullTier, laneLog, SLOW_TIERS, TIERS } from "../gate/lanes";
-import { needsCandidate, TIER_SUBJECTS, TierSubject } from "./tierSubjects";
+import { needsCandidate, SPAWNS_A_COMPILER, TIER_SUBJECTS, TierSubject } from "./tierSubjects";
 
 const COMPILER = resolve(env.get("MSC") ?? "msc", cwd());
 
@@ -570,7 +570,7 @@ test "every tier is classified, and a tier compiled by the running compiler hold
 			continue;
 		}
 		const target = subject.file.endsWith("/index.ms") ? subject.file.substring(0, subject.file.length - 8) : subject.file;
-		const found = execFileCapture("grep", ["-rlE", "builtModuleC\\(|env\\.get\\(\"MSC\"\\)|execPath", target], cwd());
+		const found = execFileCapture("grep", ["-rlE", SPAWNS_A_COMPILER, target], cwd());
 		const hits = found.ok ? found.value.split("\n").filter((line: string): boolean => line != "" && line != "src/test/helpers.ms") : [];
 		assert hits.length == 0, `${subject.file} is built without the candidate but ${hits.join(", ")} spawns a compiler`;
 	}
@@ -624,3 +624,33 @@ test "a slice's own test modules and guards are lane nodes, refused without thei
 	const others = dryRun(["-Dlanes=lsp", "-DownTests=src/test/c/viewArgs.ms", "-DownGuards=a"]);
 	assert others.ok && !others.value.includes("viewArgs") && !others.value.includes("GUARD_ONLY"), others.ok ? others.value : diagnostic(others.error);
 }
+
+const SPAWNER_FIXTURE_GRAPH = `
+import { path } from "std/build";
+import { spawnsNoCompiler } from "../../tools/build/tests";
+
+export const clean = spawnsNoCompiler(path("src/test/a"));
+export const spawning = spawnsNoCompiler(path("src/test/b"));
+`;
+
+test "a directory the running compiler compiles fails its check, naming the file, once a file under it spawns a compiler" {
+	const dir = prepareTiers("spawner");
+	defer removeAll(dir);
+	assert writeFile(`${dir}/build.ms`, SPAWNER_FIXTURE_GRAPH).ok && writeFile(`${dir}/src/test/b/late.ms`, 'const subject = env.get("MSC");\n').ok;
+	const clean = build(["clean"], dir);
+	assert clean.ok, clean.ok ? "" : diagnostic(clean.error);
+	const spawning = build(["spawning"], dir);
+	assert !spawning.ok && diagnostic(spawning.error).includes("FAIL the running compiler compiles ") && diagnostic(spawning.error).includes("src/test/b/late.ms"), spawning.ok ? spawning.value : diagnostic(spawning.error);
+	assert !diagnostic(spawning.error).includes("src/test/b/y.ms"), diagnostic(spawning.error);
+}
+
+test "a tier the running compiler compiles waits on the check of its directory at a gate and alone, once for its core and shards, and a candidate's tier on none" {
+	const checked = (plan: string): string[] => plan.split("\n").filter((line: string): boolean => line.includes("bash -c hits=")).map((line: string): string => line.substring(line.lastIndexOf("/src/test/") + 1));
+	const lanes = dryRun(["-Dlanes=tests.handoff0,tests.handoffCore1,tests.c,tests.checker3pass,tests.helpers"]);
+	assert lanes.ok, lanes.ok ? "" : diagnostic(lanes.error);
+	assert checked(lanes.value).map((line: string): string => line.split(")")[0]).sort().join(" ") == "src/test/checker3pass src/test/handoff", lanes.value;
+	const standalone = build(["--dry-run", "coreTests"], cwd());
+	assert standalone.ok, standalone.ok ? "" : diagnostic(standalone.error);
+	assert checked(standalone.value).map((line: string): string => line.split(")")[0]).join(" ") == "src/test/handoff", standalone.value;
+}
+

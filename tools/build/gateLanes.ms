@@ -15,7 +15,7 @@ import {
 	wanted,
 } from "./laneGraph";
 import { repoPath } from "./paths";
-import { guardShards, suiteCommand } from "./tests";
+import { guardShards, inProcessTierCheck, suiteCommand } from "./tests";
 
 function addBuildLane(): void {
 	const check = bootstrapCommand(
@@ -54,11 +54,11 @@ export function addGateLanes(): void {
 		3,
 	);
 	for (const job of testJobs(testShards)) {
-		lane(
-			testNode(job.file, job.shard),
-			testCommand(candidate, tierArgs(job)),
-			testEnvironment,
-		);
+		const name = testNode(job.file, job.shard);
+		if (!wanted(name)) continue;
+		const node = laneNode(name, testCommand(candidate, tierArgs(job)), testEnvironment);
+		const check = inProcessTierCheck(job.file);
+		if (check != null) node.addFileInput(check);
 	}
 	for (let shard: int32 = 0; shard < guardShards; shard++) {
 		lane(`guard.${shard}`, raiser.concat(["src/test/guard/run.ms"]), {
