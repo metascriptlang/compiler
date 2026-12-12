@@ -4203,6 +4203,7 @@ function mappedSourceMembers(source: Type): readonly Unowned<Type>[] {
 
 function isObjectSource(t: Type): boolean {
 	const s = peelTransparentInstance(unwrapRef(t));
+	if (s.kind == TypeKind.Union) return s.typeChildren.length > 0 && s.typeChildren.every((m: Type): boolean => isObjectSource(m));
 	return s.kind == TypeKind.Struct || s.kind == TypeKind.Tuple || arrayOf(t) != null;
 }
 
@@ -6842,7 +6843,8 @@ function unifyToMapped(formal: Type, concrete: Type, keys: Type, bindings: Unify
 // Reference: inferTypeForHomomorphicMappedType and createReverseMappedType, for the template
 // `T[P]` that maps each member to itself: an array or tuple of the same elements, else an
 // object type with the source's fields, read-only only where the source was and the modifiers
-// did not add it. A primitive, a union, a type parameter, another template or an optional
+// did not add it; a reference to a union of objects is its own inverse, as each member maps back
+// to itself. A primitive, a bare union, a type parameter, another template or an optional
 // modifier has no inverse here and infers nothing.
 function homomorphicMappedSource(source: Type, target: Type, param: Type): Type | null {
 	const mods = mappedModifiers(target);
@@ -6862,6 +6864,7 @@ function homomorphicMappedSource(source: Type, target: Type, param: Type): Type 
 		if (getMinArity(peeled) < peeled.typeChildren.length) setMinArity(tuple, getMinArity(peeled));
 		return isReadonlyView(source) ? createReadonlyView(tuple) : tuple;
 	}
+	if (peeled.kind == TypeKind.Union) return isObjectSource(source) ? (keepView ? source : withoutReadonlyView(source)) : null;
 	const fields = peelToStruct(peeled.kind == TypeKind.GenericInstance ? peeled.typeReturn : peeled);
 	if (fields == null || isMaybeType(fields) || fields.typeNames.length == 0) return null;
 	const struct = createStruct("", [...fields.typeNames], [...fields.typeChildren], true);
