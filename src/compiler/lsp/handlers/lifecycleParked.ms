@@ -2,8 +2,7 @@ import { TransAmDb, createTransAmDb, dbSetFileText } from "../../transam/index";
 import { parseJson } from "std/serialize/json/parser";
 import { JsonKind, JsonValue } from "std/serialize/json/types";
 import { getDynamicField, asString, asInt32 } from "std/serialize/json/accessors";
-import { lspJsonString, lspUriToPath, lspJsonOf
-} from "../protocol";
+import { lspJsonString, lspUriToPath, lspJsonOf } from "../protocol";
 import { handleDefinition } from "./definition";
 import { handleReferences, handleRename } from "./queries";
 

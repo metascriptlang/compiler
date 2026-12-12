@@ -1349,9 +1349,18 @@ test "unknown doc returns null rename" {
 
 test "empty newName returns null" {
 	const db = testDb("file:///test.ms", "const x = 1;");
+	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":6},\"newName\":\"\"}";
+	const r = lspJsonOf(handleRename("62", lspJsonOf(params), db));
+	assert r.id.asInt32(-1) == 62;
+	assert r.kind == JsonKind.Object && r.keys.indexOf("result") >= 0 && r.result.kind == JsonKind.Null, stringify(r);
+}
+
+test "missing newName answers InvalidParams" {
+	const db = testDb("file:///test.ms", "const x = 1;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":6}}";
-	const r = handleRename("62", lspJsonOf(params), db);
-	assert lspJsonOf(r).id.asInt32(-1) == 62;
+	const r = lspJsonOf(handleRename("65", lspJsonOf(params), db));
+	assert r.id.asInt32(-1) == 65;
+	assert r.error.code.asInt32(0) == -32602, stringify(r);
 }
 
 test "dispatch routes rename" {

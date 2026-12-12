@@ -5,8 +5,7 @@ import { Backend, createDefaultConfig } from "../../../module/resolver";
 import { getParserDefines, setParserDefines } from "../../../parser/context";
 import { createDefineTable, initDefines } from "../../defines";
 import { resolveRuntimeDir } from "../../../utils/path";
-import { lspUriToPath, lspJsonOf
-} from "../protocol";
+import { lspUriToPath, lspJsonOf } from "../protocol";
 import { handleHover, handleInlayHint } from "./queries";
 
 const URI = "file:///boundary.ms";

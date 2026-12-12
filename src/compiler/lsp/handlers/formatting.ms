@@ -4,8 +4,7 @@ import {
 	TransAmDb, dbParse, createTransAmDb, dbSetFileText, dbTypeCheck
 } from "../../transam/index";
 import { writeStderr } from "std/io";
-import { lspJsonString, lspDecodeParams, lspJsonOf, lspUriToPath, lspResponse, lspErrorResponse, lspJsonItems
-} from "../protocol";
+import { lspJsonString, lspDecodeParams, lspJsonOf, lspUriToPath, lspResponse, lspErrorResponse, lspJsonItems } from "../protocol";
 import { JsonKind, JsonValue } from "std/serialize/json/types";
 import { getDynamicField, asInt32, asString, at } from "std/serialize/json/accessors";
 import { parseJson } from "std/serialize/json/parser";

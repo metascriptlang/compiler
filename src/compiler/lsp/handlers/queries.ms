@@ -8,7 +8,7 @@ import {
 	createTransAmDb, dbSetFileText, recordModuleImport
 } from "../../transam/index";
 import {
-	lspJsonString, lspDecodeParams, lspJsonOf, lspUriToPath, lspResponse, lspErrorResponse, lspJsonItems
+	lspJsonString, lspDecodeParams, lspJsonOf, lspUriToPath, lspResponse, lspJsonItems,
 } from "../protocol";
 import {
 	lspFmtLocation, lspFmtTextEdit,
@@ -664,7 +664,8 @@ test "references refuse a request without a boolean includeDeclaration" {
 		assert lspJsonOf(response).error.code.asInt32(-1) == -32602, context;
 		assert lspJsonOf(response).error.message.asString().indexOf("includeDeclaration") >= 0
 			|| lspJsonOf(response).error.message.asString().indexOf("context") >= 0, context;
-		assert lspJsonOf(response).result.kind == JsonKind.Null, context;
+		const answer = lspJsonOf(response);
+		assert answer.kind == JsonKind.Object && answer.keys.indexOf("result") < 0, context;
 	}
 }
 
