@@ -15,7 +15,7 @@ import { stdSymbol, markUsedIn, noteDefaultSource, noteDefaultCheckedAtDeclarati
 import {
 	isAssignable, isReinterpretUnsafe,
 	typeRelation, TypeRelation, arityAdapts,
-	sameType, dropsReadonlyView, isValueStructDecl, sameNominal, expectsEnumMember, valueStructBaseDepth, numericConvRefuses, viewFieldNotHeld, numericRefusalReason, explainStructuralPrefix, fieldReprMismatch } from "./compat";
+	sameType, sameGenericBase, dropsReadonlyView, isValueStructDecl, sameNominal, expectsEnumMember, valueStructBaseDepth, numericConvRefuses, viewFieldNotHeld, numericRefusalReason, explainStructuralPrefix, fieldReprMismatch } from "./compat";
 import { checkArcPointeeSendable } from "./sendable";
 import { keyedProxyAccess, readIndexThroughProxy, refuseProxyOperator, updateThroughProxy, writeThroughProxy } from "./proxy";
 import { viewTypeArgumentFault, distinctNumericBase, PEEL_MAX_DEPTH, isArrayType, typedArrayElement, isKeyConstraint, indexedAccessOf, createStringLiteral, createBooleanLiteral, numberLiteralTypeOf, enumMemberLiteralOf, evictionNeedsElementHook } from "./types";
@@ -5667,6 +5667,7 @@ function bareConversionType(t: Type): Type {
 function containerFamily(t: Type): int32 {
 	if (isResult(t)) return 5;
 	if (nullablePayload(t) != null) return 6;
+	if (instantiatesUnion(t)) return 7;
 	return match (t.kind) {
 		TypeKind.Array => 1,
 		TypeKind.SizedArray => 2,
@@ -5676,6 +5677,11 @@ function containerFamily(t: Type): int32 {
 	};
 }
 
+function instantiatesUnion(t: Type): boolean {
+	const declared = t.kind == TypeKind.GenericInstance ? peelToStructOrUnion(t.typeExtra) : null;
+	return declared != null && declared.kind == TypeKind.Union;
+}
+
 function nullablePayload(t: Type): Type | null {
 	if (isMaybeType(t)) return t.typeReturn;
 	return t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : null;
@@ -5683,6 +5689,7 @@ function nullablePayload(t: Type): Type | null {
 
 function containerParts(t: Type): readonly Unowned<Type>[] {
 	if (isResult(t)) return [getResultOkType(t) ?? voidType(), getResultErrType(t) ?? voidType()];
+	if (instantiatesUnion(t)) return t.typeChildren;
 	const payload = nullablePayload(t);
 	if (payload != null) return [payload];
 	if (t.kind == TypeKind.Tuple) return t.typeChildren;
@@ -5698,7 +5705,7 @@ function firstUnequalPart(source: Type, target: Type): Type[] {
 	const b = bareConversionType(target);
 	const family = containerFamily(a);
 	if (family == 0 || family != containerFamily(b)) return sameType(a, b) ? [] : [source, target];
-	if (family == 2 && a.typeValue != b.typeValue) return [source, target];
+	if ((family == 2 && a.typeValue != b.typeValue) || (family == 7 && !sameGenericBase(a, b))) return [source, target];
 	const left = containerParts(a);
 	const right = containerParts(b);
 	if (left.length != right.length) return [source, target];
@@ -5733,6 +5740,7 @@ function conversionAdvice(family: int32, to: string): string {
 	return match (family) {
 		4 => "build the other tuple from the elements, converting each",
 		5 => "match on the Result and build the other one from its value or error",
+		7 => "narrow it to its member and build the other one from that member's fields",
 		6 => "test for null and convert the value: `x == null ? null : x as " + to + "`",
 		_ => "convert each element instead: `.map((e) => e as " + to + ")`",
 	};
@@ -5744,7 +5752,7 @@ function refuseContainerReinterpret(ctx: CheckerContext, operand: Node, srcType:
 	const source = bareConversionType(srcType);
 	const target = bareConversionType(targetType);
 	const family = containerFamily(source);
-	if (family == 0 || family == 3 || family != containerFamily(target)) return false;
+	if (family == 0 || family == 3 || family != containerFamily(target) || (family == 7 && !sameGenericBase(source, target))) return false;
 	if (family == 6 && (objectConversion(srcType, targetType) != ObjConv.None || objectConversion(targetType, srcType) != ObjConv.None)) return false;
 	const unequal = firstUnequalPart(source, target);
 	if (unequal.length == 0) return false;
