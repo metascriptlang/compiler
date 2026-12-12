@@ -535,12 +535,20 @@ export function noteHookDecl(name: string): void {
 	if (_seeding && _opModule != "") _opWriting.seededNames.add(name);
 }
 
+// The home of a hook is the module that lifted it while lifting the hooks of a type it declares. Two modules that each declare a
+// type of one C struct are both homes; the smaller rooted key wins, as a plain build ranks them, so the home is a function of
+// the set of homes and not of the order the modules entered the op tables.
 export function hookHomes(): HashMap<string, string> {
+	const roots = buildModuleNameRoots();
 	const homes = new HashMap<string, string>();
+	const note = (name: string, path: string): void => {
+		const held = homes.get(name);
+		if (held == null || rootedModuleKey(roots, path) < rootedModuleKey(roots, held)) homes.set(name, path);
+	};
 	for (const path of _opTables.keys()) {
 		const table = _opTables.get(path)!;
-		for (const row of table.order) if (row.canon && row.seeded == true) homes.set(row.sym.name, path);
-		for (const name of table.seededNames) homes.set(name, path);
+		for (const row of table.order) if (row.canon && row.seeded == true) note(row.sym.name, path);
+		for (const name of table.seededNames) note(name, path);
 	}
 	return homes;
 }
