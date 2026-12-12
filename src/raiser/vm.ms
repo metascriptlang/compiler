@@ -7115,8 +7115,8 @@ test "a VM whose entry frame is wider than the first segment starts with a segme
 	assert vm.error == "" && vm.exitValue.intVal == 7, vm.error;
 }
 
-test "an open-class operand names a register past 8191, up to the last slot a 16-bit field holds" {
-	for (const top of [8191, 8192, 65535]) {
+test "an open-class operand names a register past 8191, up to the last register a frame holds" {
+	for (const top of [8191, 8192, 65534]) {
 		const classes = wordClasses(top + 1);
 		classes[top] = RaiserRegClass.Dyn;
 		const code = [
@@ -7130,11 +7130,11 @@ test "an open-class operand names a register past 8191, up to the last slot a 16
 	}
 	let message = "";
 	try {
-		classedModule([raiserABC(RaiserOpcode.Halt, 65536, 0, 0)], [], wordClasses(65537));
+		classedModule([raiserABC(RaiserOpcode.Halt, 65535, 0, 0)], [], wordClasses(65536));
 	} catch (e) {
 		message = (e as Error).message;
 	}
-	assert message.includes("names R65536, which is rank 65536 of its file, past what an operand of this opcode holds"), message;
+	assert message.includes("invalid span ABI count 65536"), message;
 }
 
 test "a call through the slow path whose callee starts the next segment returns into its caller's segment" {
