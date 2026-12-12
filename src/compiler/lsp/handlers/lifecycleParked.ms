@@ -75,7 +75,7 @@ test "references from declaration and use exclude a shadowed parameter" {
 
 test "references for an unknown document return an empty array" {
 	const db = createTransAmDb();
-	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0}}";
+	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0},\"context\":{\"includeDeclaration\":true}}";
 	const result = testQueryResult(handleReferences("51", lspJsonOf(params), db), 51);
 	assert result.kind == JsonKind.Array;
 	if (result.kind == JsonKind.Array) assert result.items.length == 0;
@@ -114,6 +114,6 @@ test "rename for an unknown document returns null" {
 
 test "rename with an empty new name returns null" {
 	const db = testDb("file:///test.ms", "const x = 1;");
-	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":6}}";
+	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":6},\"newName\":\"\"}";
 	assert testQueryResult(handleRename("62", lspJsonOf(params), db), 62).kind == JsonKind.Null;
 }
