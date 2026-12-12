@@ -893,7 +893,7 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			const array = (t.data as ArrayAccessData).array;
 			const through = refParamAt(array, params);
 			if (through >= 0) return elementWriteThrough(w, s, params, through, t.nodeType);
-			return !freshBase(array, fresh) && (!freesNothing(w, t.nodeType) || isValueArray(array.nodeType)) && addSlot(s, elementSlotAt(w, array, array.nodeType));
+			return !freshBase(array, fresh) && !ownsItsElements(array, params) && (!freesNothing(w, t.nodeType) || isValueArray(array.nodeType)) && addSlot(s, elementSlotAt(w, array, array.nodeType));
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return writeTarget(w, s, (t.data as HiddenDerefData).expr, params, inCtor, fresh); },
 		NodeKind.ArrayLiteral => {
@@ -928,6 +928,7 @@ function loweredElementWrite(w: WriteEffects, s: WriteSummary, access: Node, par
 	if (args.length == 0) return addSlot(s, ELEMENT_SLOT);
 	const through = refParamAt(args[0], params);
 	if (through >= 0) return elementWriteThrough(w, s, params, through, access.nodeType);
+	if (ownsItsElements(args[0], params)) return false;
 	const cell = isCellProc(access.resolvedSym);
 	const container = cell ? cellContainerType(args[0]) : args[0].nodeType;
 	const element = cell ? (container != null ? container.typeReturn : null) : access.nodeType;
@@ -1372,7 +1373,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 		resizeThroughRef(w, s, b, params);
 		const through = refParamAt(b, params);
 		if (through >= 0) elementWriteThrough(w, s, params, through, null);
-		else if (!freshBase(b, fresh) && (!freesNothing(w, arrayElementType(b.nodeType)) || isValueArray(b.nodeType))) addSlot(s, elementSlotAt(w, b, b.nodeType));
+		else if (!freshBase(b, fresh) && !ownsItsElements(b, params) && (!freesNothing(w, arrayElementType(b.nodeType)) || isValueArray(b.nodeType))) addSlot(s, elementSlotAt(w, b, b.nodeType));
 	}
 	for (const b of appends) {
 		const cell = jsCellPlace(b);
@@ -1492,9 +1493,21 @@ function resizeThroughRef(w: WriteEffects, s: WriteSummary, base: Node, params: 
 // another array copies it, so no other routine can view or grow that buffer, even when the local was
 // passed by address.
 function ownsItsBuffer(n: Node, params: Symbol[] | null): boolean {
+	const kind = ownedLocalKind(n, params);
+	return kind == TypeKind.Array || kind == TypeKind.SizedArray;
+}
+
+// A sized array in such a local lives in this call's frame, so no caller sees a store into its elements, however
+// the body fills it: lowering turns `let a: T[N] = [x]` into stores, and its summary must stay the declaration's.
+function ownsItsElements(n: Node, params: Symbol[] | null): boolean {
+	return ownedLocalKind(n, params) == TypeKind.SizedArray;
+}
+
+function ownedLocalKind(n: Node, params: Symbol[] | null): TypeKind | null {
 	const t = baseLocal(n);
 	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
-	return sym != null && isLocal(sym) && !hasFlag(sym!, SymbolFlag.Cursor) && paramIndex(params, sym!) < 0 && sym!.symbolType != null && sym!.symbolType!.kind == TypeKind.Array;
+	if (sym == null || !isLocal(sym) || hasFlag(sym!, SymbolFlag.Cursor) || paramIndex(params, sym!) >= 0 || sym!.symbolType == null) return null;
+	return sym!.symbolType!.kind;
 }
 
 // The index of the `ref` parameter whose array an element store writes, read through the parameter on C or
