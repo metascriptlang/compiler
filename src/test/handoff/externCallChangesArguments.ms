@@ -73,3 +73,27 @@ run(["a"]);
 		assert result.ok, (js ? "js: " : "c: ") + (result.ok ? "" : result.error);
 	}
 }
+
+test "a value an extern stores into a local array is joined to it, not escaped, so a later call that changes another array of its element type leaves a lend of the first alone" {
+	const source = `interface S { tags: string[]; }
+interface J { s: S; }
+function touch(xs: string[]): void { xs.push("b"); }
+async function run(): Promise<number> {
+	const src: S[] = [{ tags: ["a"] }];
+	const work: J[] = [];
+	for (const x of src) {
+		const s: S = { tags: [...x.tags] };
+		work.push({ s });
+	}
+	const h = spawn(() => work.length);
+	const other: string[] = [];
+	touch(other);
+	return await h;
+}
+run();
+`;
+	for (const js of [false, true]) {
+		const result = js ? compileToJSWithStd(source) : compileToCWithStd(source);
+		assert result.ok, (js ? "js: " : "c: ") + (result.ok ? "" : result.error);
+	}
+}
