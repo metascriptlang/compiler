@@ -329,12 +329,14 @@ export function liftedOpsMayRaise(): boolean {
 	return _liftedOpsRaise;
 }
 
+const OP_RAISES_READ = "opRaises";
+
 export function liftedOpMayRaise(op: Symbol): boolean {
 	if (!isLiftedOp(op)) return false;
 	const unit = _tables.bodyUnits.get(op);
 	if (unit == null || !_tables.bodies.has(op)) return !hasFlag(op, SymbolFlag.NeverRaises);
 	const raises = !_tables.raisesNothing.has(op);
-	if (lowerReadsOn() && unit < _tables.unitPaths.length) recordLowerRead(_tables.unitPaths[unit], "raises", lowerSymKey(op), `${CallRaise.AsBody as number}${raises ? "1" : "0"}`);
+	if (lowerReadsOn() && unit < _tables.unitPaths.length) recordLowerRead(_tables.unitPaths[unit], OP_RAISES_READ, lowerSymKey(op), raises ? "1" : "0");
 	return raises;
 }
 
@@ -869,6 +871,7 @@ function standEdges(): void {
 }
 
 // The raise reads a standing unit's walk would take: each read it stored, its callee's verdict now; a read of a routine no unit holds a body of is left to its producer.
+// Its analysis's reads of a lifted op's verdict are taken again with the verdict now, apart from the walk's, which the oracle holds against the walk of its tree.
 function recordStoodRaiseReads(unitPaths: string[], stood: (StoodRaises | null)[]): void {
 	let keyed: HashMap<string, RoutineInfo> | null = null;
 	let named: HashSet<string> | null = null;
@@ -888,9 +891,15 @@ function recordStoodRaiseReads(unitPaths: string[], stood: (StoodRaises | null)[
 		for (const row of s.reads) {
 			const at = row.indexOf("\t");
 			const last = row.lastIndexOf("\t");
-			if (row.substring(0, at) != "raises") continue;
+			const kind = row.substring(0, at);
+			if (kind != "raises" && kind != OP_RAISES_READ) continue;
 			const key = row.substring(at + 1, last);
 			const value = row.substring(last + 1);
+			if (kind == OP_RAISES_READ) {
+				const info = keyed!.get(key);
+				if (info != null) recordLowerRead(unitPaths[info.unit], OP_RAISES_READ, key, info.raises ? "1" : "0");
+				continue;
+			}
 			let producer = "";
 			let now = "";
 			if (value.endsWith("-")) {
