@@ -474,7 +474,7 @@ export function holdsMember(source: Type, valueSym: Symbol, vi: int32, ctx: Tran
 		tag.nodeType = int32Type();
 		test = makeBinary(tag, "==", makeIntNumber(vi as int64, loc), loc);
 	} else if (isDiscriminatedUnion(source)) {
-		const want = discriminantValue(source, vi, loc);
+		const want = memberDiscriminantValue(source, vi, loc);
 		if (want == null) throw new Error(`internal: member ${vi} of '${typeDisplayName(source)}' has no discriminant value`);
 		const disc = makeMember(read(valueSym, from, loc), getDiscriminantName(source), loc);
 		disc.nodeType = source.typeExtra;
@@ -497,6 +497,15 @@ export function holdsMember(source: Type, valueSym: Symbol, vi: int32, ctx: Tran
 	}
 	test.nodeType = booleanType();
 	return test;
+}
+
+function memberDiscriminantValue(source: Type, vi: int32, loc: SourceLocation): Node | null {
+	const keyed = discriminantValue(source, vi, loc);
+	if (keyed != null || source.typeExtra == null || source.typeExtra.kind != TypeKind.Boolean) return keyed;
+	const variant = peelToStruct(source.typeChildren[vi]);
+	const at = variant != null && variant.typeNames != null ? variant.typeNames.indexOf(getDiscriminantName(source)) : -1;
+	const field = at >= 0 && at < variant!.typeChildren.length ? variant!.typeChildren[at] : null;
+	return field != null && field.kind == TypeKind.BooleanLiteral ? makeBool(booleanLiteralValue(field), loc) : null;
 }
 
 // The class an instantiation is emitted as, named as its instance declaration names it.
