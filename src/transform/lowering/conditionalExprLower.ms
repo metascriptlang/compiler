@@ -37,8 +37,8 @@ import { forEachChild, anyDescendant, Visit } from "../../ast/visitor";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { setFlag, SymbolFlag } from "../../checker/symbol";
 import { callMayRaise, newMayRaise } from "../../checker/raises";
-import { walkExpandBlocks, expandingInsideTry, mapExprChildren, mapChildren, hasEffect, walkExpandBlocksHooked } from "../walker";
-import { makeIf, makeBlock, makeExprStmt, makeVarDecl, makeAssign, makeIdentResolved, makeTypedIdentResolved, makeNull, makeReturn, makeBool, makeBreak, makeUnary, extractBodyStmts, syntheticToken, makeMember, makeArrayAccess, makeNumber, makeObjectLiteral, makeString, makeCallResolved, compilerFuncSym, makeBinary, makeHiddenStdConv, makeCall, runtimeRef, isValueLayoutType, resultPlaceholder, takeOverDecl } from "../util";
+import { expandingInsideTry, mapExprChildren, mapChildren, hasEffect, walkExpandBlocksHooked } from "../walker";
+import { makeIf, makeBlock, makeExprStmt, makeVarDecl, makeAssign, makeIdentResolved, makeTypedIdentResolved, makeNull, makeReturn, makeUnary, syntheticToken, makeMember, makeArrayAccess, makeNumber, makeObjectLiteral, makeString, makeCallResolved, compilerFuncSym, makeBinary, makeHiddenStdConv, makeCall, runtimeRef, isValueLayoutType, resultPlaceholder, takeOverDecl } from "../util";
 import { firstStmtKindAfter, stmtCountAfter, firstExprKindAfter, parseInput, getStmts } from "../testUtil";
 import { checkProgram } from "../../checker/checkPass";
 import { peelTransparentInstance, PEEL_MAX_DEPTH, isMaybeType, unwrapMaybeType, isBoolType, isNumeric, isIntegerType, int32Type, createPrimitive, isStringLike, isStructType, skipModifier, distinctBody, valueCopyRepr } from "../../checker/types";
@@ -54,6 +54,7 @@ import { cloneTargetIfPure } from "../place";
 import { isImpureArrayOp } from "./bitSetLower";
 import { needsUint64CompoundWrap } from "../coercion/bigIntJS";
 import { readsBeforeHoist, arrayHandleRead, snapshotsLikeJs, isNeverType, isStorageRead } from "./operandOrder";
+import { readsArraySlot } from "./spanLower";
 import { fitJoinedBranch, shortCircuitLeftShare, shortCircuitRightRuns } from "../../checker/fit";
 import { truthinessTest } from "../coercion/stringTruthiness";
 import { tdzBindingOf, moduleBindingRead } from "./moduleTdz";
@@ -493,13 +494,77 @@ function captureSibling(parent: Node, index: int32, child: Node, pre: Node[], wr
 	}
 	const isReceiver = index == 1 && parent.kind == NodeKind.CallExpr
 		&& parent.flags.has(NodeFlag.ExtCall) && !parent.flags.has(NodeFlag.ExtStatic);
+	if (calls || readsAnyOf(child, writes)) {
+		const handles = bindViewHandles(child, pre, ctx);
+		if (handles.length > 0 && !holdsStorageReadBeyond(child, handles)) return child;
+	}
 	const readsBeforeCall = calls && !isReceiver && snapshotsLikeJs(child.nodeType) && holdsStorageRead(child);
 	if (!hasEffect(child) && !readsAnyOf(child, writes) && !readsBeforeCall) return child;
 	return bindOrdered(child, pre, ctx);
 }
 
+function sameStoragePath(a: Node, b: Node): boolean {
+	if (a.kind != b.kind) return false;
+	if (a.kind == NodeKind.Identifier) return a.resolvedSym != null && a.resolvedSym === b.resolvedSym;
+	if (a.kind == NodeKind.MemberExpr) {
+		const ma = a.data as MemberExprData;
+		const mb = b.data as MemberExprData;
+		return ma.property == mb.property && sameStoragePath(ma.object, mb.object);
+	}
+	if (a.kind == NodeKind.HiddenDeref) return sameStoragePath((a.data as HiddenDerefData).expr, (b.data as HiddenDerefData).expr);
+	return false;
+}
+
+function heldArrayHandle(n: Node): Node | null {
+	if (n.kind == NodeKind.HiddenDeref) return arrayHandleRead(n);
+	if (n.kind != NodeKind.MemberExpr) return null;
+	const holder = (n.data as MemberExprData).object;
+	const t = holder.nodeType != null ? skipModifier(holder.nodeType) : null;
+	return t != null && t.kind == TypeKind.Ref && t.typeReturn != null && skipModifier(t.typeReturn)!.kind == TypeKind.Array && isStorageRead(holder) ? holder : null;
+}
+
+function bindViewHandles(view: Node, pre: Node[], ctx: TransformContext): Symbol[] {
+	const t = view.nodeType != null ? skipModifier(view.nodeType) : null;
+	const cutsView = t != null && t.kind == TypeKind.Span && (view.kind == NodeKind.ObjectLiteral || view.kind == NodeKind.ArrayAccess);
+	if (!cutsView && !readsArraySlot(view)) return [];
+	const bound: Node[] = [];
+	const temps: Symbol[] = [];
+	const visit = (n: Node): void => {
+		if (isFunctionNode(n)) return;
+		const handle = heldArrayHandle(n);
+		if (handle == null) {
+			forEachChild(n, visit);
+			return;
+		}
+		let k = 0;
+		while (k < bound.length && !sameStoragePath(bound[k], handle)) k += 1;
+		if (k == bound.length) {
+			bound.push(handle);
+			temps.push(bindOrdered(handle, pre, ctx).resolvedSym!);
+		}
+		const read = makeIdentResolved(temps[k], handle.location);
+		if (n.kind == NodeKind.HiddenDeref) (n.data as HiddenDerefData).expr = read;
+		else (n.data as MemberExprData).object = read;
+	};
+	visit(view);
+	return temps;
+}
+
+function holdsStorageReadBeyond(view: Node, handles: Symbol[]): boolean {
+	return anyDescendant(view, (n: Node): Visit => {
+		if (n.kind == NodeKind.MemberExpr) {
+			const holder = (n.data as MemberExprData).object;
+			if (holder.kind == NodeKind.Identifier && holder.resolvedSym != null && handles.includes(holder.resolvedSym)) return Visit.Skip;
+		}
+		return storageReadVerdict(n);
+	});
+}
+
 function settleRefPlace(place: Node, pre: Node[], writes: Symbol[], calls: boolean, ctx: TransformContext): Node {
-	if (place.kind == NodeKind.MemberExpr) {
+	if (place.kind == NodeKind.ArrayAccess) {
+		const ad = place.data as ArrayAccessData;
+		ad.array = settleRefObject(ad.array, pre, writes, calls, ctx);
+	} else if (place.kind == NodeKind.MemberExpr) {
 		const md = place.data as MemberExprData;
 		md.object = settleRefObject(md.object, pre, writes, calls, ctx);
 	} else if (place.kind == NodeKind.HiddenDeref || place.kind == NodeKind.HiddenAddr) {
@@ -1147,19 +1212,6 @@ function condLowersVerdict(n: Node): Visit {
 
 function condLowersToStatements(n: Node): boolean {
 	return anyDescendant(n, condLowersVerdict);
-}
-
-function loopContinueVerdict(node: Node): Visit {
-	if (node.kind == NodeKind.ContinueStmt) return Visit.Hit;
-	if (node.kind == NodeKind.WhileStmt || node.kind == NodeKind.DoWhileStmt
-		|| node.kind == NodeKind.ForStmt || node.kind == NodeKind.ForOfStmt
-		|| node.kind == NodeKind.ForInStmt || node.kind == NodeKind.FunctionDecl
-		|| node.kind == NodeKind.FunctionExpr || node.kind == NodeKind.ArrowFunction) return Visit.Skip;
-	return Visit.Descend;
-}
-
-function bodyHasLoopContinue(node: Node): boolean {
-	return anyDescendant(node, loopContinueVerdict);
 }
 
 // ===== Entry Point =====

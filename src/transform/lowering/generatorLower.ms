@@ -35,14 +35,14 @@ import { isIterator, getIteratorYieldType, generatorNextFnType, sendingIteratorS
 import { wrapMaybeValue } from "../maybeCarrier";
 import { TransformContext, SymSet, createSymSet, symSetAdd, symSetContains, reportTransformError, newLoweredSym, mintSym } from "../context";
 import {
-	makeIdentResolved, makeTypedIdent, makeTypedIdentResolved, makeNull, makeNumber, makeBool,
+	makeIdentResolved, makeTypedIdentResolved, makeNull, makeNumber, makeBool,
 	makeBlock, makeVarDecl, makeExprStmt, makeReturn,
 	makeIf, makeWhile, makeBinary, makeAssign, makeContinue, makeCall,
 	makeObjectLiteral, syntheticToken, extractBodyStmts,
 	makeTryCatch, makeTryFinally, makeCatchSym, makeMoveExpr, makeString,
 	makeSwitch, makeSwitchCase, makeDefaultValue, takeOverDecl,
 } from "../util";
-import { createClosureType, createRef, int32Type, booleanType, numberType, hasAsgnFlag, isCountedRef, peelTransparentInstance, skipModifier } from "../../checker/types";
+import { createClosureType, createRef, int32Type, booleanType, hasAsgnFlag, isCountedRef, peelTransparentInstance, skipModifier } from "../../checker/types";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { isGenericFn, stdSymbol } from "../../checker/context";
 import { closeIterator } from "./forOfLower";
@@ -431,6 +431,12 @@ function assignedYield(stmt: Node): Node | null {
 	return isDirectYield((e.data as BinaryExprData).right) ? e : null;
 }
 
+const assignedYieldTemps: HashSet<Symbol> = new HashSet<Symbol>();
+
+export function isAssignedYieldTemp(sym: Symbol): boolean {
+	return assignedYieldTemps.has(sym);
+}
+
 function spillAssignedYieldsIn(stmts: Node[], ctx: TransformContext): Node[] {
 	const out: Node[] = [];
 	for (const stmt of stmts) {
@@ -444,6 +450,7 @@ function spillAssignedYieldsIn(stmts: Node[], ctx: TransformContext): Node[] {
 		const t = ad.left.nodeType != null ? ad.left.nodeType : ad.right.nodeType;
 		const tmp = newLoweredSym(ctx, SymbolKind.Variable, `$yv${ctx.tempCounter}`, t, false);
 		ctx.tempCounter += 1;
+		assignedYieldTemps.add(tmp);
 		const decl = makeVarDecl(tmp.name, ad.right, DeclKind.Const, stmt.location);
 		decl.resolvedSym = tmp;
 		decl.nodeType = t;

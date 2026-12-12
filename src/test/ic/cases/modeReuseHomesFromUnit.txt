@@ -1,0 +1,25 @@
+In the unit mode, a module read from its stored analysis takes its names from the symbols its stage-T unit holds and its bodies are not digested: the turn walks no tree of a reused module.
+#!FILE a.ms
+export function base(): int32 {
+	return 4;
+}
+#!FILE b.ms
+import { base } from "./a";
+export function twice(): int32 {
+	return base() * 2;
+}
+#!FILE main.ms
+import { twice } from "./b";
+import { base } from "./a";
+console.log(twice() + base());
+#!STEP env: MSC_UNIT_BUILD=1; expect: 12; analysed-reused:
+#!FILE main.ms
+import { twice } from "./b";
+import { base } from "./a";
+console.log(twice() + base() + 1);
+#!STEP expect: 13; analysed-reused: a.ms b.ms; analysed-unverified
+#!FILE main.ms
+import { twice } from "./b";
+import { base } from "./a";
+console.log(twice() + base() + 2);
+#!STEP expect: 14; analysed-reused: a.ms b.ms; analysed-unverified

@@ -1,10 +1,5 @@
-// Monomorphization clone/substitute utilities — shared by collect + instantiate.
-//
-// These three functions (monoCloneNode, monoSubstAnnotation, monoConcreteTypeName)
-// are pure helpers with no dependency on the collect pass's own state. They
-// live here so both the checker's on-demand instantiation path
-// (src/checker/instantiate.ms) and the monomorphize collect pass
-// (src/monomorphize/collect.ms) can use them without a circular import.
+// Monomorphization clone/substitute utilities for the checker's on-demand
+// instantiation path (src/checker/instantiate.ms).
 
 import { Node, NodeKind, NodeFlag, makeLocRange, createNodeAt, SourceLocation, Symbol, SymbolKind, Type, TypeKind } from "../ast/node";
 import { isResult, getResultOkType, getResultErrType, refSubstInner, refWrapperName, emptyType } from "../checker/types";

@@ -3,8 +3,8 @@
 // Registers emitNodeDispatch callback, provides generateJS entry point.
 // Tests cover the full pipeline: parse → check → transform → generateJS.
 
-import { Node, NodeKind, NodeFlag, ProgramData, ImportDeclData, HiddenDerefData, HiddenStdConvData, FunctionDeclData, ExportDeclData, DecoratedDeclData, VariableDeclData, ExprStmtData, MacroInvocationData, StringLiteralData } from "../../ast/node";
-import { JSGenerator, JSHelpers, JsTreeLayout, createJSGenerator, registerEmitNode, finalize, emit, mark, markNamed, lookupModuleSpec, importSpecifier, collectDeclaredLocals, collectInnerLocals, containsOwnAwait } from "./emit";
+import { Node, NodeKind, NodeFlag, ProgramData, ImportDeclData, HiddenDerefData, HiddenStdConvData, ExportDeclData, DecoratedDeclData, VariableDeclData, ExprStmtData, MacroInvocationData, StringLiteralData } from "../../ast/node";
+import { JSGenerator, JSHelpers, JsTreeLayout, createJSGenerator, registerEmitNode, finalize, emit, mark, lookupModuleSpec, importSpecifier, collectDeclaredLocals, collectInnerLocals, containsOwnAwait } from "./emit";
 import { SourceInfo, shiftLines } from "./sourcemap";
 import { BundleUnit, declaresOnlyFunctions, namedExternalImports } from "./reach";
 import { hasEffect } from "../../transform/walkEffects";
@@ -19,7 +19,6 @@ import {
 	emitConditionalExpr, emitSpreadExpr, emitNewExpr,
 	emitTypeAssertion, emitMoveExpr,
 	emitAwaitExpr, emitYieldExpr,
-	jsSymbolName,
 } from "./expressions";
 import {
 	emitVariableDecl, emitIfStmt, emitWhileStmt, emitDoWhileStmt,

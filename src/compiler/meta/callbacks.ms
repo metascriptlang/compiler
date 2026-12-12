@@ -2,39 +2,9 @@
 // Same pattern as checker/checkerCallbacks.ms.
 
 import { Node, Symbol } from "../../ast/node";
-import { RaiserContext } from "../../raiser/context";
-import { RaiserModule } from "../../raiser/module";
 import { RaiserVM } from "../../raiser/vm";
 import { CheckerContext, CheckerError, ExportRegistry } from "../../checker/context";
 import { Module, ModuleGraph } from "../../module/graph";
-
-type MacroEvaluatorFn = (program: Node) => RaiserContext | null;
-
-let macroEvaluatorFn: MacroEvaluatorFn = (program: Node): RaiserContext | null => {
-	return null;
-};
-
-export function callMacroEvaluator(program: Node): RaiserContext | null {
-	return macroEvaluatorFn(program);
-}
-
-export function registerMacroEvaluator(fn: MacroEvaluatorFn): void {
-	macroEvaluatorFn = fn;
-}
-
-type MacroCompilerFn = (program: Node) => RaiserModule | null;
-
-let macroCompilerFn: MacroCompilerFn = (program: Node): RaiserModule | null => {
-	return null;
-};
-
-export function callMacroCompiler(program: Node): RaiserModule | null {
-	return macroCompilerFn(program);
-}
-
-export function registerMacroCompiler(fn: MacroCompilerFn): void {
-	macroCompilerFn = fn;
-}
 
 // Comptime engine: compile a macro wrapper into the ONE shared project-wide image
 // and return the persistent VM plus the absolute
@@ -167,15 +137,14 @@ export function activeMetaColumn(): int32 {
 // FRAGILE — module-level state. The checker overwrites these per entry,
 // so in normal compilation the slot is always fresh. If `evalComptimeBlock`
 // is invoked WITHOUT first going through the checker (e.g., a test calling
-// it directly), `outer` is whatever the previous run left behind, and
-// `_resetComptimeOuterCtxForTests` should be used to clear it.
+// it directly), `outer` is whatever the previous run left behind.
 //
 // Single struct (was 5 separate `let` vars in Phase 8a/Spike 2 — consolidated
 // here for one source of truth). Threading the struct as a function parameter
 // through `evalASTFull → evalComptimeBlock` would be cleaner, but the types
 // transitively reach checker types which would create a circular import
 // (checker → comptime → eval → checker). The slot pattern is the
-// established workaround in this codebase (mirrors `registerMacroEvaluator`).
+// established workaround in this codebase (mirrors `registerMacroEngineCompiler`).
 
 export interface ComptimeOuterCtx {
 	program: Node | null;             // surrounding Program AST (single-file mode minimum)
@@ -248,17 +217,4 @@ export function clearOuterCheckContext(): void {
 	_comptimeOuter.graph = null as unknown as ModuleGraph;
 	_comptimeOuter.module = null as unknown as Module;
 	_comptimeOuter.preludeCtx = null as unknown as CheckerContext;
-}
-
-// Test-only resets.
-export function _resetComptimeOuterCtxForTests(): void {
-	_comptimeOuter = null;
-}
-
-export function _resetOuterProgramForComptimeForTests(): void {
-	_resetComptimeOuterCtxForTests();
-}
-
-export function _resetOuterCheckContextForTests(): void {
-	_resetComptimeOuterCtxForTests();
 }

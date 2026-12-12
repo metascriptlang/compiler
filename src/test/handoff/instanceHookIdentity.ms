@@ -1,14 +1,18 @@
 import { checkSource } from "./helpers";
 import { lookupSymbol, makeSymbol } from "../../checker/symbol";
 import { createContext } from "../../checker/context";
-import { instanceArgsOf, sameCheckedInstance, distinctInstances, retainCheckedInstances, lookupInstanceHook } from "../../checker/instantiate";
+import { instanceArgsOf, sameCheckedInstance, distinctInstances, retainCheckedInstances, lookupInstanceHook, placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { createGenericInstance, createReadonlyView, unwrapRef, hasAsgnFlag } from "../../checker/types";
 import { ctorRoutineOf } from "../../checker/ctorRoutine";
-import { NodeKind, SymbolKind, FunctionDeclData, createNodeAt, makeLoc, AttachedOp } from "../../ast/node";
+import { Node, NodeKind, SymbolKind, FunctionDeclData, createNodeAt, makeLoc, AttachedOp } from "../../ast/node";
 import { makeIdentResolved, makeExprStmt } from "../../transform/util";
 import { computeAliveSet } from "../../checker/reachability";
 import { aliveSetHasSym } from "../../codegen/c/context";
-import { createModuleGraph } from "../../module/graph";
+import { createModuleGraph, Module, ModuleGraph } from "../../module/graph";
+import { parseSource } from "../../parser/statements/validation";
+import { checkProgramWithRegistry, preludeContextFor } from "../../checker/checkPass";
+import { CheckerContext, ExportRegistry } from "../../checker/context";
+import { resetBuildState } from "../../compiler/buildSession";
 
 const phantomSource = `
 function phantom<T>(value: int32): int32 { return value + 1; }
@@ -143,4 +147,28 @@ function right(): int32 { type Token = distinct int32; const box = new Box<Token
 	assert classes[0].concreteTypes[0].sym!.disamb != classes[1].concreteTypes[0].sym!.disamb;
 	assert classes[0].sym.disamb == 0 && classes[1].sym.disamb == 0;
 	assert distinctInstances(ctx.generatedInstances).length == 2;
+}
+
+function mintedMap(prelude: CheckerContext): Node {
+	const pr = parseSource("const m = new Map<string, int32>();\nm.set(\"k\", 1);\n");
+	if (!pr.ok) throw new Error("the Map source does not parse");
+	const ctx = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, prelude);
+	if (ctx.errors.length > 0) throw new Error(ctx.errors[0].message);
+	for (const node of ctx.generatedInstances) {
+		const from = node.resolvedSym != null ? node.resolvedSym.instantiatedFrom : null;
+		if (node.kind == NodeKind.ClassDecl && from != null && from.name == "Map") return node;
+	}
+	throw new Error("the check minted no Map class instance");
+}
+
+test "instanceHookIdentity: a constructor of a class instance two modules minted places onto the emitted instance's constructor" {
+	resetBuildState();
+	const prelude = preludeContextFor("", ".cms");
+	const emitted = mintedMap(prelude);
+	const duplicate = mintedMap(prelude);
+	assert emitted.resolvedSym != duplicate.resolvedSym;
+	assert distinctInstances([emitted, duplicate]).length == 1;
+	const ctor = ctorRoutineOf(emitted.resolvedSym)!;
+	assert placedInstanceOf(placedInstances(), ctorRoutineOf(duplicate.resolvedSym)!) == ctor;
+	assert placedInstanceOf(placedInstances(), ctor) == ctor;
 }

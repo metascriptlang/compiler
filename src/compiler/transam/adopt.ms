@@ -4,6 +4,7 @@ import {
 	Symbol,
 	SymbolState,
 	Type,
+	TypeKind,
 	ProgramData,
 	ExportDeclData,
 	ClassDeclData,
@@ -33,6 +34,7 @@ import {
 	placeDispatchOfModule,
 } from "../../checker/context";
 import { collectTopLevel } from "../../checker/collectPass";
+import { resolveDeclarations } from "../../checker/resolvePass";
 import { resetResizeSummaries } from "../../checker/varPartitions";
 import { forgetInstanceHooks } from "../../checker/instantiate";
 import { parseSource } from "../../parser/statements/validation";
@@ -307,7 +309,7 @@ class Collected {
 	adoption: Adoption | null;
 }
 
-function collectText(text: string, previous: Collected | null): Collected {
+function collectText(text: string, previous: Collected | null, resolve: boolean = false): Collected {
 	const parsed = parseSource(text);
 	if (!parsed.ok) {
 		throw new Error(`test source does not parse: ${text}`);
@@ -328,6 +330,9 @@ function collectText(text: string, previous: Collected | null): Collected {
 		ctx.adoptStmt = (stmt: Node): void => adoptStmt(taken, stmt);
 	}
 	collectTopLevel(ctx, parsed.value);
+	if (resolve) {
+		resolveDeclarations(ctx, parsed.value);
+	}
 	if (adoption != null) {
 		verifyAdoption(adoption);
 	}
@@ -534,4 +539,53 @@ test "a top-level name equal to a method's mangled name keeps both keys apart ac
 	assert symbolOf(second, "C") == c;
 	assert symbolOf(second, "C_m") == cm;
 	assert methodSymbol(second, "C", "m") == m;
+}
+
+const genericSrc =
+	"export function g<T>(x: T): T { return x; }\nexport class K<A, B> { a: A; b: B; m<U>(u: U): U { return u; } }";
+
+test "a generic function and a generic class keep their type parameter objects across a re-collection" {
+	const first = collectText(genericSrc, null, true);
+	const g = symbolOf(first, "g");
+	const k = symbolOf(first, "K");
+	const m = methodSymbol(first, "K", "m");
+	assert g.typeParams.length == 1 && k.typeParams.length == 2 && m.typeParams.length == 1;
+	const before = [g.typeParams[0], k.typeParams[0], k.typeParams[1], m.typeParams[0]];
+	const second = collectText("\n" + genericSrc, first, true);
+	assert symbolOf(second, "g") == g && symbolOf(second, "K") == k;
+	assert methodSymbol(second, "K", "m") == m;
+	assert g.typeParams.length == 1 && g.typeParams[0] == before[0];
+	assert k.typeParams.length == 2 && k.typeParams[0] == before[1] && k.typeParams[1] == before[2];
+	assert m.typeParams.length == 1 && m.typeParams[0] == before[3];
+	assert g.typeParams[0].sym != null && g.typeParams[0].sym!.typeParamOwner == g;
+}
+
+function constraintKind(t: Type): TypeKind {
+	const constraint = t.typeExtra;
+	return constraint != null ? constraint.kind : TypeKind.None;
+}
+
+test "a type parameter kept across a re-collection takes its constraint from the new declaration" {
+	const plain = "export function g<T>(x: T): T { return x; }";
+	const bounded = "export function g<T extends string>(x: T): T { return x; }";
+	const first = collectText(plain, null, true);
+	const g = symbolOf(first, "g");
+	const t = g.typeParams[0];
+	assert constraintKind(t) == TypeKind.None;
+	const second = collectText(bounded, first, true);
+	assert g.typeParams[0] == t && constraintKind(t) == TypeKind.String;
+	const third = collectText(plain, second, true);
+	assert g.typeParams[0] == t && constraintKind(t) == TypeKind.None;
+}
+
+test "a changed type parameter list gives new type parameter objects" {
+	const one = collectText("export function g<T>(x: T): T { return x; }", null, true);
+	const g = symbolOf(one, "g");
+	const t = g.typeParams[0];
+	const two = collectText("export function g<T, U>(x: T, y: U): T { return x; }", one, true);
+	assert g.typeParams.length == 2 && g.typeParams[0] != t && g.typeParams[0].typeName == "T";
+	const renamed = collectText("export function g<V>(x: V): V { return x; }", two, true);
+	assert g.typeParams.length == 1 && g.typeParams[0] != t && g.typeParams[0].typeName == "V";
+	const plain = collectText("export function g(x: int32): int32 { return x; }", renamed, true);
+	assert g.typeParams.length == 0;
 }

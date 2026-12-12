@@ -1,7 +1,7 @@
 // Raiser VM — Module and Function structures
 
 import { RaiserInstruction, RaiserOpcode, RaiserRegClass, raiserABC, raiserABx, packInstruction, inRefFile, RaiserSlotShape, RaiserCallShape, isShapedSite, SHAPED_BLOCK_SITE } from "./bytecode";
-import { RaiserValue, RaiserValueKind, RaiserClassType, raiserInt, constStringText } from "./value";
+import { RaiserValue, RaiserValueKind, RaiserClassType, ClassTypeLease, raiserInt, constStringText } from "./value";
 import { RaiserCopyPlan } from "./valueCopy";
 import { layoutRegisters } from "./regs";
 import { HostEntry } from "./hostRegistry";
@@ -37,6 +37,7 @@ export interface RaiserFunction {
 	sigs: int64[];        // sigs[n] is the class signature of the first n registers
 	copyPlans: RaiserCopyPlan[];
 	classTypes: RaiserClassType[];
+	typeLease: ClassTypeLease | null;
 	touched: boolean;     // entered since the module's touched list was last taken
 	forward: int32;       // -1, or the index of the generation a call to this one runs instead (docs/HCR.md §Per-symbol registry)
 }
@@ -45,6 +46,11 @@ export interface RaiserInlineSite {
 	name: string;    // the inlined routine, as its own frame is named
 	parent: int32;   // the site this one was inlined into, 0 for the function itself
 	callLine: int32; // the line of the call this site replaced, in its parent
+}
+
+export function adoptClassTypes(func: RaiserFunction, types: RaiserClassType[]): void {
+	func.classTypes = types;
+	func.typeLease = new ClassTypeLease(types);
 }
 
 export function assertPacked(func: RaiserFunction): void {
@@ -126,7 +132,7 @@ export function createRaiserFunction(name: string, code: RaiserInstruction[], co
 		ownRefs.push(r);
 		if (r < paramWords) firstLocalRef += 1;
 	}
-	const func: RaiserFunction = { name, code: layout.code, packed, lines, inlined, inlineSites, fieldCache, constants, constWords, hostCache, hostCacheBy, nameIds, names, arity, paramWords, callShape, localsCount, frameSize: regCount as int32, ownRefs, firstLocalRef, regClasses: layout.regClasses, regOps: layout.regOps, blocks: layout.blocks, sigs: callShape == null ? layout.sigs : [], copyPlans: [], classTypes: [], touched: false, forward: -1 };
+	const func: RaiserFunction = { name, code: layout.code, packed, lines, inlined, inlineSites, fieldCache, constants, constWords, hostCache, hostCacheBy, nameIds, names, arity, paramWords, callShape, localsCount, frameSize: regCount as int32, ownRefs, firstLocalRef, regClasses: layout.regClasses, regOps: layout.regOps, blocks: layout.blocks, sigs: callShape == null ? layout.sigs : [], copyPlans: [], classTypes: [], typeLease: null, touched: false, forward: -1 };
 	validateShapeClasses(func);
 	bindReturns(func);
 	return func;

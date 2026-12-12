@@ -8,7 +8,6 @@ import {
 	cmdExists,
 	findOnPath,
 	platform,
-	exit,
 	execFileCapture,
 	execFileResult,
 	nonZeroExit,
@@ -903,11 +902,6 @@ test "a prepared Windows executable asks for the 16 MB main-thread stack, a libr
 	assert !cliLinkFlags("", opts).contains("--stack");
 }
 
-// Build all flags for single-file compile+link (cmdRun).
-export function cliAllFlags(opts: CliOptions): string {
-	return cliLinkFlags(cliCompileFlags(opts), opts);
-}
-
 // -- Build command construction --
 
 export struct ToolCommand {
@@ -1466,6 +1460,7 @@ export function objectCompileArgs(ccOption: number, ccBinary: string, isCpp: boo
 	if (emitsCodeView(command, lead, trail)) {
 		if (ccOption == CC_PREPARED && mode == MODE_DEBUG) lead.push("-gcodeview");
 		lead.push("-gno-codeview-command-line");
+		if (!isZigDriver(command)) lead.push("-mno-incremental-linker-compatible");
 	} else if (ccOption == CC_PREPARED &&
 		(mode == MODE_DEBUG || trail.includes("-g"))) {
 		lead.push(`-gdwarf-${PREPARED_DWARF_VERSION}`);
@@ -2003,11 +1998,6 @@ export function archiveStatic(oFiles: string[], outArchive: string, ccOption: nu
 	const r = execFileCapture(archiver, args);
 	if (!r.ok) return Result.err(r.error);
 	return Result.ok(null);
-}
-
-// Get the runtime directory path (for -I include path).
-export function getRuntimeDir(): string {
-	return resolveRuntime();
 }
 
 test "prepared Windows configurations keep their platform baseline instead of the external compiler default" {
@@ -2585,6 +2575,20 @@ test "trim mode adds no flag for a compiler that may not take it" {
 	}
 }
 
+function coffTimeDateStamp(object: Buffer): number {
+	const amd64 = object.byteAt(0) == 0x64 && object.byteAt(1) == 0x86;
+	const arm64 = object.byteAt(0) == 0x64 && object.byteAt(1) == 0xaa;
+	if (object.byteLength < 8 || !(amd64 || arm64)) return 0;
+	return object.byteAt(4) + object.byteAt(5) * 0x100 + object.byteAt(6) * 0x10000 + object.byteAt(7) * 0x1000000;
+}
+
+test "clang compiling for a Windows target is told to stamp no build time into the object" {
+	const windows = objectCompileArgs(0, "clang --target=x86_64-pc-windows-msvc", false, MODE_RELEASE, "");
+	assert windows.ok && windows.value.lead.includes("-mno-incremental-linker-compatible");
+	const linux = objectCompileArgs(0, "clang --target=x86_64-unknown-linux-gnu", false, MODE_RELEASE, "");
+	assert linux.ok && !linux.value.lead.includes("-mno-incremental-linker-compatible");
+}
+
 test "compiling the same C twice leaves byte-identical objects, whatever name the cache gives each" {
 	const base = env.get("TEMP") != "" ? env.get("TEMP") : "/tmp";
 	const dir = `${base}/msc-det-${performance.now()}`;
@@ -2598,6 +2602,7 @@ test "compiling the same C twice leaves byte-identical objects, whatever name th
 	assert compileCFile(source, `${dir}/a.2.o`, `${dir}/a.d`, parts.value, NO_PLAN).ok;
 	const second = readFileBytes(`${dir}/a.2.o`);
 	assert first.ok && second.ok;
+	assert coffTimeDateStamp(first.value) == 0;
 	assert first.value.byteLength == second.value.byteLength;
 	for (let i = 0; i < first.value.byteLength; i += 1) assert first.value.byteAt(i as int32) == second.value.byteAt(i as int32);
 	for (const name of ["a.c", "a.1.o", "a.2.o", "a.d"]) remove(`${dir}/${name}`);

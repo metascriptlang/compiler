@@ -352,16 +352,7 @@ export function emitNewline(gen: JSGenerator): void {
 
 // ===== Composite Emit Helpers =====
 
-export function emitJoinedStrings(gen: JSGenerator, items: string[], sep: string): void {
-	if (items.length == 0) return;
-	emit(gen, items[0]);
-	for (let i = 1; i < items.length; i += 1) {
-		emit(gen, sep);
-		emit(gen, items[i]);
-	}
-}
-
-// Like emitJoinedStrings but applies safeJsName to each item (for parameter names).
+// Emits items joined by sep, each passed through safeFn (for parameter names).
 export type SafeNameFn = (name: string) => string;
 export function emitJoinedSafeStrings(gen: JSGenerator, items: string[], sep: string, safeFn: SafeNameFn): void {
 	if (items.length == 0) return;

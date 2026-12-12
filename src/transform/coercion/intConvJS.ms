@@ -5,15 +5,15 @@
 // nodes into the operator that truncates, or the fraction survives the
 // conversion: `const x: int32 = f` emitted `3.9` on JS against `3` on C.
 
-import { Node, NodeKind, NodeFlag, TypeAssertionData, HiddenStdConvData, BinaryExprData, CallExprData, ExprStmtData, SourceLocation, Type, TypeKind, VariableDeclData } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, TypeAssertionData, HiddenStdConvData, BinaryExprData, CallExprData, SourceLocation, Type, TypeKind, VariableDeclData } from "../../ast/node";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
-import { makeBinary, makeCall, makeMember, makeNumber, jsGlobalRef, runtimeRef, isRuntimeProcCall } from "../util";
+import { makeBinary, makeCall, makeMember, makeNumber, jsGlobalRef, isRuntimeProcCall } from "../util";
 import { createPrimitive, isWideningInt64Conv, peelToRepr, distinctNumericBase } from "../../checker/types";
 import { readsUnionMember } from "./bigIntJS";
 import { is64Kind, isFloatKind, isNarrowIntKind } from "../numKinds";
 import { rangeCheckHelper, makeRangeCheckFor, indexConvOf } from "../native/rangeCheckInject";
-import { parseInput, makeJsCtx, getStmts, firstExprKindAfter, castOf } from "../testUtil";
+import { parseInput, makeJsCtx, firstExprKindAfter, castOf } from "../testUtil";
 import { checkProgramJs } from "../../checker/checkPass";
 
 export function lowerIntConvJS(program: Node, ctx: TransformContext): Node {

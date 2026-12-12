@@ -21,6 +21,8 @@ export class TaCacheStore {
 	recomputed: int32[];
 	bound: int32;
 	collected: int32;
+	cloned: int32;
+	reparsed: int32;
 }
 
 export function createCacheStore(): TaCacheStore {
@@ -32,6 +34,8 @@ export function createCacheStore(): TaCacheStore {
 		recomputed: [],
 		bound: 0,
 		collected: 0,
+		cloned: 0,
+		reparsed: 0,
 	};
 }
 

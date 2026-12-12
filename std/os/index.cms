@@ -3,7 +3,6 @@
 @include("string.h");
 
 import { env } from "../process";
-import { CSize } from "std/ffi/cTypes";
 import { cpusAllowed } from "./cpus";
 
 extern type CChar: uint8 from "char";
@@ -217,6 +216,7 @@ when (windows) {
 	}
 
 	when (macos || ios) {
+		import { CSize } from "std/ffi/cTypes";
 		@include("sys/sysctl.h");
 		@include("mach/mach.h");
 

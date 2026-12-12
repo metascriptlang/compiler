@@ -11,7 +11,7 @@ import { forEachChild, anyDescendant, Visit } from "../../ast/visitor";
 import { parseSource } from "../../parser/statements/validation";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC } from "../../raiser/bytecode";
 import {
-	RaiserValue, RaiserValueKind, raiserNil, raiserInt, raiserConstString,
+	RaiserValueKind, raiserNil, raiserInt, raiserConstString,
 	heapObjectGetField, heapObjectGetString, heapObjectGetObjectHandle, heapStringText,
 	heapArrayGet, heapArrayLen
 } from "../../raiser/value";
@@ -24,18 +24,18 @@ import { mangleModuleName, buildModuleNameRoots } from "../c/names";
 import { RaiserContext, createContext, load, execute } from "../../raiser/context";
 import {
 	RaiserFuncMap, RaiserGlobalMap, createFuncMap,
-	createCompState, allocPackedBlock, allocReg, emitInst, emitLoadConst, emitRet, emitImplicitReturn, allocRef, allocDyn, raiserClassKey,
-	addConst, declareLocal, declaredSymbol, constructorKey, resetTemps, emitClosurePair,
+	createCompState, allocPackedBlock, allocReg, emitInst, emitLoadConst, emitRet, emitImplicitReturn, allocRef, allocDyn,
+	addConst, declareLocal, declaredSymbol, constructorKey, resetTemps,
 	registerRaiserFuncDemand, clearRaiserFuncDemand,
 	setRaiserModulePath, getRaiserModulePath,
-	resolveRoutine, RaiserCompState,
+	RaiserCompState,
 	isScalarClass, allocBool, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, createCompiledFunction,
 	resolveStaticInitGuard, queueRaiserDiagnostics,
 } from "./context";
 import { linkExternsToExports } from "./exportLink";
-import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads } from "./statements";
+import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads, swapLoopWrites, projectLoopWrites } from "./statements";
 import { bodyIsErrorBlind } from "../../checker/raises";
-import { compilePackedExpr, compileExpr, staticCalleeIndex, classTargetKey, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature, wordAddressNode } from "./expressions";
+import { compilePackedExpr, compileExpr, staticCalleeIndex, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature, wordAddressNode } from "./expressions";
 import { createLegacyEntry, locationResult } from "./packedCalls";
 import { packedSlotShapeOf, countedSlotShapeOf } from "./valueCopy";
 import { createVmLayouts } from "./layout";
@@ -913,6 +913,15 @@ export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals
 }
 
 export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserModule {
+	const outer = swapLoopWrites(projectLoopWrites(modules.map((m: RaiserModuleInput): string => m.modulePath), modules.map((m: RaiserModuleInput): Node => m.program), dispatchRegistry, []));
+	try {
+		return generateProjectCode(modules, dispatchRegistry, plan, exported, keepGlobals);
+	} finally {
+		swapLoopWrites(outer);
+	}
+}
+
+function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, plan: DynamicModulePlan, exported: ExportedSymInfo[], keepGlobals: boolean): RaiserModule {
 	queueRaiserDiagnostics(linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program)));
 	const functions: RaiserFunction[] = [];
 	const globals: RaiserGlobalMap = { items: [] };
@@ -1056,7 +1065,12 @@ export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegi
 	const initIndices: number[] = [];
 	const deinitIndices: number[] = [];
 	for (let mi = 0; mi < modules.length; mi += 1) {
-		setRaiserModulePath(modules[mi].modulePath);
+		const path = modules[mi].modulePath;
+		if (plan.lazy.has(path) && !plan.records.includes(path)) {
+			initIndices.push(-1);
+			continue;
+		}
+		setRaiserModulePath(path);
 		const body = compileModuleBody(modules[mi].program, globalFuncMap, globals, `_${mi}`, hostKeepsGlobals);
 		if (body.deinit != null) {
 			functions.push(body.deinit!);

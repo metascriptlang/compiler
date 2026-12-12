@@ -123,6 +123,7 @@ interface CachedGraph {
 	sources: string[];
 	hashes: string[];
 	globs: GlobListing[];
+	exe: string;
 	nodes: GraphNode[];
 	exportNames: string[];
 	exportIds: int32[];
@@ -137,7 +138,7 @@ interface GlobListing {
 	listing: string;
 }
 
-const CONFIGURE_FORMAT = "cfg15";
+const CONFIGURE_FORMAT = "cfg16";
 
 export interface GraphOption {
 	name: string;
@@ -156,6 +157,7 @@ let givenSystemFlags = new HashMap<string, string>();
 let declaredSystemLibs: SystemLibrary[] = [];
 let searchPrefixes: string[] = [];
 let globsListed: GlobListing[] = [];
+let exeRead = false;
 
 function walkGlob(dir: string, rel: string, g: Glob, visited: HashSet<string>, found: string[]): void {
 	const real = realpath(dir);
@@ -195,6 +197,7 @@ function hostBuildGlob(args: RaiserValue[]): RaiserValue {
 }
 
 function hostBuildMscExe(args: RaiserValue[]): RaiserValue {
+	exeRead = true;
 	return boxString(execPath);
 }
 
@@ -533,6 +536,16 @@ export function nodeById(g: BuildGraph, id: int32): GraphNode {
 	throw new Error(`internal: the build graph has no node ${id}`);
 }
 
+// Every host function build.ms can call while it is configured, and what makes a cached graph
+// stay true to what the function returned: a function not covered here is refused by a test.
+const HOST_FUNCTIONS: { name: string; fn: (args: RaiserValue[]) => RaiserValue; capability: HostCapability; covered: string }[] = [
+	{ name: "msBuildOption", fn: hostBuildOption, capability: HostCapability.Pure, covered: "configureKey: the -D options" },
+	{ name: "msBuildGlob", fn: hostBuildGlob, capability: HostCapability.Pure, covered: "CachedGraph.globs: each listing is taken again" },
+	{ name: "msBuildMscExe", fn: hostBuildMscExe, capability: HostCapability.Pure, covered: "CachedGraph.exe: the path read, compared with the running compiler's" },
+	{ name: "msBuildSystemIntegration", fn: hostBuildSystemIntegration, capability: HostCapability.Pure, covered: "configureKey: the -fsys choices; the fallback is build.ms's own text" },
+	{ name: "msBuildFindProgram", fn: hostBuildFindProgram, capability: HostCapability.FileRead, covered: "FileRead: a configure that called it is never cached" },
+];
+
 function configureOptions(opts: CliOptions): CliOptions {
 	const raiser = newCliOptions();
 	raiser.command = "build";
@@ -553,12 +566,9 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 	declaredSystemLibs = [];
 	searchPrefixes = opts.graphSearchPrefixes;
 	globsListed = [];
+	exeRead = false;
 	ensureHostTableLoaded();
-	registerHostFn("msBuildOption", hostBuildOption, HostCapability.Pure);
-	registerHostFn("msBuildGlob", hostBuildGlob, HostCapability.Pure);
-	registerHostFn("msBuildMscExe", hostBuildMscExe, HostCapability.Pure);
-	registerHostFn("msBuildSystemIntegration", hostBuildSystemIntegration, HostCapability.Pure);
-	registerHostFn("msBuildFindProgram", hostBuildFindProgram, HostCapability.FileRead);
+	for (const h of HOST_FUNCTIONS) registerHostFn(h.name, h.fn, h.capability);
 	setParserDefines(raiser.defines);
 	defer setParserDefines(opts.defines);
 	const problems: ConfigureProblem[] = [];
@@ -637,6 +647,7 @@ function cachedGraph(buildFile: string, key: string): BuildGraph | null {
 	for (let i = 0; i < c.sources.length; i += 1) {
 		if (hashFile(c.sources[i]) != c.hashes[i]) return null;
 	}
+	if (c.exe != "" && c.exe != execPath) return null;
 	for (const g of c.globs) {
 		const now = listGlob(g.base, g.pattern);
 		if (!now.ok || now.value != g.listing) return null;
@@ -646,7 +657,7 @@ function cachedGraph(buildFile: string, key: string): BuildGraph | null {
 
 function saveGraph(g: BuildGraph, key: string, loaded: string[]): void {
 	const c: CachedGraph = {
-		format: CONFIGURE_FORMAT, key, sources: loaded, hashes: loaded.map((p: string): string => hashFile(p)), globs: globsListed,
+		format: CONFIGURE_FORMAT, key, sources: loaded, hashes: loaded.map((p: string): string => hashFile(p)), globs: globsListed, exe: exeRead ? execPath : "",
 		nodes: g.nodes, exportNames: g.exportNames, exportIds: g.exportIds, defaultId: g.defaultId, options: g.options, systemLibraries: g.systemLibraries,
 	};
 	ensureDir(dirname(cacheFile(g.buildFile)));

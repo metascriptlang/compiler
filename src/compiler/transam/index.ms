@@ -11,11 +11,11 @@ import { Node, NodeKind, Symbol, SymbolKind, TypeKind, BuiltinKind } from "../..
 import { readFile as readStdFile } from "std/fs";
 import { TaExternalReads, createExternalReads, noteExternalRead } from "./externalReads";
 import { installCompileTimeReadSink, compileTimeValueNow } from "../meta/compileTimeReads";
-import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe, recordModuleResolution, importsResolvedAt, recordImportsResolvedAt } from "./absentProbes";
+import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe, recordModuleResolution, boundOnReadAt, recordBoundOnReadAt } from "./absentProbes";
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
 import { CheckerContext, CheckerError, CancelCtx, createContext, createContextWithCache, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
-import { SymbolFlag, hasFlag, lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind } from "../../checker/symbol";
+import { lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind } from "../../checker/symbol";
 import { intrinsicBuiltins } from "../../checker/decoratorHelpers";
 import {
 	TaQueryKey, TaQueryKind, TaQueryState, TaDurability,
@@ -23,9 +23,9 @@ import {
 	createQueryKey, queryKeysEqual
 } from "./revision";
 import { taHashString } from "./hash";
-import { ifaceDigest, implDigest } from "./digest";
-import { TaExportStore, createExportStore, keepPreviousExports, previousExports, forgetPreviousExports, forgetCollected, forgetAllCollected, markCollected, collectedAtOf, knownImplChangedAt, recordImpl, closureChangedAt, setClosureChangedAt } from "./exportStore";
-import { installBodyReadSink } from "../../checker/bodyReads";
+import { ifaceDigest, implDigest, surfaceDigest } from "./digest";
+import { TaExportStore, TaClosureSurface, createExportStore, keepPreviousExports, previousExports, forgetPreviousExports, forgetCollected, forgetAllCollected, markCollected, holdsPlaceholders, placeholderHolders, forgetPlaceholders, collectedAtOf, collectedSeqOf, knownImplChangedAt, recordImpl, recordImplSource, hasImplStamp, undigestedImplSource, settleImplText, closureSurfaceOf, setClosureSurface, noteWritten, noteEntryChanged, recordSurfaceMoved, surfaceStampOf, writtenSinceCollected, addConsumed, consumedOf, consumedFloorOf, clearConsumed } from "./exportStore";
+import { installBodyReadSink, installConsumedSink, enterOwner, leaveOwner } from "../../checker/bodyReads";
 import {
 	TaCacheEntry, createCacheEntry,
 	TaDependencyStack,
@@ -34,28 +34,30 @@ import {
 import { TaCacheStore, createCacheStore, cacheGet, cachePut, cacheContains, cacheRemove } from "./cache";
 import { TaOutputStore, createOutputStore, outputChangedAt } from "./outputs";
 import { TaDispatchStore, createDispatchStore, prepareDispatch, trackDispatchReads } from "./dispatch";
-import { DispatchRegistry, createDispatchRegistry, installDispatchReadSink } from "../../checker/context";
+import { DispatchRegistry, createDispatchRegistry, installDispatchReadSink, scopeDispatchToProgram } from "../../checker/context";
 import {
 	TaFileInputStore, createFileInputStore,
 	setFileText, setFileAbsent, getFileText, getFileId, getInputId, getInputPath, getFilePath, hasFile,
 	getFileCount, getFilePathByIndex,
-	getFileDurability, setFileDurability
+	getFileDurability, setFileDurability, getPresenceChangedAt
 } from "./fileInput";
 import {
 	TaModuleDepGraph, createModuleDepGraph,
 	recordModuleImport, clearImportsFor, getTransitiveDependents,
-	getRegisteredAt, setRegisteredAt, resetRegisteredAt
+	getRegisteredAt, setRegisteredAt, resetRegisteredAt,
+	getImportsResolvedAt, setImportsResolvedAt, forgetImportResolutions
 } from "./moduleDeps";
 import { tryMarkGreen, executeQueryWith } from "./redGreen";
+import { TaLexAhead, createLexAhead, queueLex, lexQueued, takeLex, settleLexAhead } from "./lexAhead";
 import {
 	createCancelContext,
 	getCancelVersion, requestCancel, resetCancel
 } from "./cancel";
 
-import { parseSource, parseSourceLenient } from "../../parser/statements/validation";
+import { parseSource } from "../../parser/statements/validation";
 import { preludeContextFor, bindModuleForCheck, finishModuleCheck, BoundModule, sharedPreludeOwns, buildGlobalImportsLayer, bindModulePassesFrom, openModuleScope } from "../../checker/checkPass";
 import { resetCapturedAssignments, capturedAssignmentCount } from "../../checker/flow";
-import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, resetInstantiationState, withoutInstanceHooks } from "../../checker/instantiate";
+import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, registeredModuleCtx, registerMakeModuleCurrentFn, resetInstantiationState, withoutInstanceHooks } from "../../checker/instantiate";
 import { registerBoundModuleFn, callDecoratorDefers } from "../../checker/checkerCallbacks";
 import { transformProgram } from "../../transform/index";
 import { lowerIterInline, offerIterBodies } from "../../transform/lowering/iterInline";
@@ -69,14 +71,14 @@ import "../meta/modulePass";
 import "../meta/comptime"; // side-effect: registers evalComptimeBlock callback
 import { lifecycleHookOp } from "../../checker/context";
 import { lookupInstanceHook } from "../../checker/instantiate";
-import { ExportRegistry, ExportedSymInfo, ModuleExports, createExportRegistry, findModuleExports, registerModuleExports, updateModuleExports, findExportedSymbol, collectExports, buildExportInfo } from "../../checker/context";
+import { ExportRegistry, ExportedSymInfo, createExportRegistry, findModuleExports, registerModuleExports, updateModuleExports, findExportedSymbol, collectExports, buildExportInfo } from "../../checker/context";
 import { collectTopLevel } from "../../checker/collectPass";
 import { Adoption, adoptDecls, adoptStmt, moduleSymbols, verifyAdoption } from "./adopt";
 import { resolveDeclarations } from "../../checker/resolvePass";
-import { ProgramData, ClassDeclData } from "../../ast/node";
+import { ProgramData } from "../../ast/node";
 import { ModuleGraph, createModule, createModuleGraph, addModule, findModule, findModuleIndex, ImportEntry, createImportEntry, ParsedModule } from "../../module/graph";
 import { getDirectImports } from "./moduleDeps";
-import { headerModuleSource, createTaReadProvider, createFileSystemProvider, moduleIdentity, SourceProvider, MapEntry, createMapProvider, loadModuleGraph, collectImportCalls, parseModuleSourceLenient } from "../../module/loader";
+import { headerModuleSource, createTaReadProvider, createFileSystemProvider, moduleIdentity, SourceProvider, MapEntry, createMapProvider, loadModuleGraph, parseModuleLexedLenient } from "../../module/loader";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
 import { resolveRuntimeDir, physicalPath } from "../../utils/path";
 import { forEachChild } from "../../ast/visitor";
@@ -99,16 +101,19 @@ function isStdPathFor(db: TransAmDb, filePath: string): boolean {
 export function dbSetStdPath(db: TransAmDb, stdPath: string): void {
 	db.stdPath = stdPath;
 	db.resolverConfig = createDefaultConfig(Backend.C, stdPath);
+	forgetImportResolutions(db.moduleDeps);
 }
 
 export function dbSetResolverConfig(db: TransAmDb, config: ResolverConfig): void {
 	db.stdPath = config.stdPath;
 	db.resolverConfig = config;
+	forgetImportResolutions(db.moduleDeps);
 }
 
 export function dbBindGraph(db: TransAmDb, graph: ModuleGraph): void {
 	db.graph = graph;
 	graph.dispatchRegistry = db.dispatchRegistry;
+	scopeDispatchToProgram(db.dispatchRegistry, graph.loadOrder);
 	for (const path of db.externalReads.paths) dbRefreshExternalRead(db, path);
 	for (const key of db.externalValues.paths) dbSetFileText(db, compileTimeValueInput(key), compileTimeValueNow(key));
 	for (const path of graph.loadOrder) {
@@ -179,6 +184,15 @@ export class TransAmDb {
 	passesExemptFor: ModulePass[] | null;
 	exemptFrom: TaGlobalImportClosures | null;
 	handedToCheck: HashSet<int32> | null;       // null for a kept db; else the files whose parse tree their check took over
+	editorFiles: HashSet<string>;              // files open in the editor, whose parse every request reads
+	editorDependents: TaEditorDependents;
+	lexAhead: TaLexAhead;
+}
+
+// The modules whose import closure holds a file open in the editor, at a revision: each surface edit collects them again.
+interface TaEditorDependents {
+	revision: int32;
+	ids: HashSet<int32>;
 }
 
 interface TaGlobalImport {
@@ -252,6 +266,9 @@ export function createTransAmDb(kept: boolean = true): TransAmDb {
 		passesExemptFor: null,
 		exemptFrom: null,
 		handedToCheck: kept ? null : new HashSet<int32>(),
+		editorFiles: new HashSet<string>(),
+		editorDependents: { revision: -1, ids: new HashSet<int32>() },
+		lexAhead: createLexAhead(),
 	};
 }
 
@@ -288,6 +305,7 @@ export function dbSetFileText(db: TransAmDb, filePath: string, rawSource: string
 		setFileDurability(db.fileInput, fileId, TaDurability.High, revision);
 	}
 	dbRetireExports(db, fileId);
+	noteWritten(db.exportStore, fileId);
 	return true;
 }
 
@@ -453,6 +471,7 @@ function retireExportEntry(db: TransAmDb, path: string): void {
 	if (entry == null) return;
 	keepPreviousExports(db.exportStore, path, entry.symbols);
 	removeExportEntry(db.exportRegistry, path);
+	noteEntryChanged(db.exportStore, getFileId(db.fileInput, path));
 }
 
 // Remove ExportRegistry entries for a file and its transitive dependents, and what would adopt their Symbols
@@ -580,8 +599,15 @@ export function dbParse(db: TransAmDb, filePath: string): Node | null {
 	const parsed = dbParsed(db, filePath);
 	if (parsed == null) return null;
 	if (db.handedToCheck != null && db.handedToCheck.has(getFileId(db.fileInput, filePath))) throw new Error(`internal: the parse tree of ${filePath} was handed to its check`);
+	if (parsed.consumedBy == WALK_TAKER) return preCheckParse(db, filePath, "dbParse")!.program;
 	if (parsed.consumedBy != "") throw new Error(`internal: dbParse read the parse of ${filePath} after ${parsed.consumedBy} took it`);
 	return parsed.program;
+}
+
+// The imports a file's parse recorded, readable after a collection took its tree.
+export function dbImportsOf(db: TransAmDb, filePath: string): ImportEntry[] {
+	const parsed = dbParsed(db, filePath);
+	return parsed != null ? parsed.imports : [];
 }
 
 // Execute parse query for a file.
@@ -621,11 +647,14 @@ function dbParsed(db: TransAmDb, filePath: string): ParsedModule | null {
 }
 
 function adoptLoaderParse(db: TransAmDb, filePath: string, source: string): ParsedModule | null {
-	const loaded = takeGraphParse(db, filePath, source);
-	if (loaded != null) return loaded;
+	return takeGraphParse(db, filePath, source) ?? parseSource(db, filePath, source);
+}
+
+function parseSource(db: TransAmDb, filePath: string, source: string): ParsedModule | null {
 	// Use lenient parse: LSP needs partial ASTs from incomplete code (e.g. "config.")
 	const graphLoaded = db.graph != null && findModule(db.graph, filePath) != null;
-	const parseResult = graphLoaded ? parseAsBuildOf(backendName(db.resolverConfig.backend), () => parseModuleSourceLenient(source)) : parseModuleSourceLenient(source);
+	const lexed = takeLex(db.lexAhead, getFileId(db.fileInput, filePath), source);
+	const parseResult = graphLoaded ? parseAsBuildOf(backendName(db.resolverConfig.backend), () => parseModuleLexedLenient(lexed)) : parseModuleLexedLenient(lexed);
 	return parseResult.ok ? parseResult.value : null;
 }
 
@@ -645,8 +674,30 @@ function preCheckParse(db: TransAmDb, filePath: string, reader: string): ParsedM
 	const fileId = getFileId(db.fileInput, filePath);
 	const loaded = adoptLoaderParse(db, filePath, db.preprocessCache.get(fileId) ?? "");
 	if (loaded == null) throw new Error(`internal: ${reader} read the parse of ${filePath} after ${parsed.consumedBy} took it`);
+	db.cache.reparsed += 1;
 	db.parses.set(fileId, loaded);
 	return loaded;
+}
+
+// The parse a reader of its tree sees: one the export walk took is parsed again.
+function untakenParse(db: TransAmDb, filePath: string): ParsedModule | null {
+	const parsed = dbParsed(db, filePath);
+	return parsed != null && parsed.consumedBy == WALK_TAKER ? preCheckParse(db, filePath, "untakenParse") : parsed;
+}
+
+const WALK_TAKER = "dbEnsureExportsRegistered";
+
+// The tree a collection mutates. In the editor's db the first collection of a module the editor's surface edits do not
+// reach takes its parse after recording its impl stamp, and the next reader parses again. A module they reach is
+// collected again on each such edit, so it collects a clone: a parse costs about three clones.
+function treeForCollection(db: TransAmDb, filePath: string, fileId: int32, parsed: ParsedModule): Node {
+	if (db.handedToCheck == null && db.graph == null && !db.editorFiles.has(filePath) && collectedAtOf(db.exportStore, fileId) == null && !dependsOnEditorFile(db, fileId)) {
+		implStamp(db, fileId, null);
+		parsed.consumedBy = WALK_TAKER;
+		return parsed.program;
+	}
+	db.cache.cloned += 1;
+	return cloneNodeForCheck(parsed.program);
 }
 
 // The tree a check of filePath mutates. A module outside the loaded graph is checked on a clone,
@@ -654,9 +705,31 @@ function preCheckParse(db: TransAmDb, filePath: string, reader: string): ParsedM
 function treeForCheck(db: TransAmDb, filePath: string, reader: string): Node | null {
 	const parsed = preCheckParse(db, filePath, reader);
 	if (parsed == null) return null;
-	if (db.handedToCheck == null && (db.graph == null || findModule(db.graph, filePath) == null)) return cloneNodeForCheck(parsed.program);
+	if (db.handedToCheck == null && (db.graph == null || findModule(db.graph, filePath) == null)) {
+		db.cache.cloned += 1;
+		return cloneNodeForCheck(parsed.program);
+	}
 	parsed.consumedBy = reader;
 	return parsed.program;
+}
+
+function dependsOnEditorFile(db: TransAmDb, fileId: int32): boolean {
+	if (db.editorDependents.revision != db.revision.value) {
+		const ids = new HashSet<int32>();
+		for (const path of db.editorFiles) {
+			const id = getFileId(db.fileInput, path);
+			if (id < 0) continue;
+			for (const dependent of getTransitiveDependents(db.moduleDeps, id)) ids.add(dependent);
+		}
+		db.editorDependents = { revision: db.revision.value, ids };
+	}
+	return db.editorDependents.ids.has(fileId);
+}
+
+// Files open in the editor keep their parse: every request reads it, and a clone costs less than a parse.
+export function dbSetEditorOpen(db: TransAmDb, filePath: string, open: boolean): void {
+	if (open) db.editorFiles.add(filePath);
+	else db.editorFiles.delete(filePath);
 }
 
 // ===== Cross-Module Export Registration =====
@@ -724,9 +797,8 @@ function dbRecordDepImports(db: TransAmDb, depPath: string): void {
 	const depFileId = getFileId(db.fileInput, depPath);
 	if (depFileId < 0) return;
 	const at = db.revision.value;
-	if (importsResolvedAt(db.absent, depFileId, at)) return;
 	const parsed = dbParsed(db, depPath);
-	if (parsed == null) return;
+	if (parsed == null || importsStillResolved(db, depFileId)) return;
 	recordModuleResolution(db.absent);
 	for (const imp of parsed.imports) {
 		if (imp.dynamic) continue;
@@ -738,68 +810,118 @@ function dbRecordDepImports(db: TransAmDb, depPath: string): void {
 			recordModuleImport(db.moduleDeps, depFileId, targetId);
 		}
 	}
-	if (db.revision.value == at) recordImportsResolvedAt(db.absent, depFileId, at);
+	if (db.revision.value == at) setImportsResolvedAt(db.moduleDeps, depFileId, at);
 }
 
-// The depth-first walk of one ensure call, with the lowlink bookkeeping that finds import cycles:
-// a module registers its exports once the walk below it has finished, and the modules of one
-// cycle register together.
-class EarlyScan {
-	root: string;
-	next: int32;
-	index: HashMap<string, int32>;
-	low: HashMap<string, int32>;
-	onStack: HashSet<string>;
-	stack: string[];
+function importsStillResolved(db: TransAmDb, fileId: int32): boolean {
+	const at = getImportsResolvedAt(db.moduleDeps, fileId);
+	return at != null && at >= changedAtOf(db, TaQueryKind.Parse, fileId) && at >= getPresenceChangedAt(db.fileInput);
 }
 
-function createEarlyScan(): EarlyScan {
-	return { root: "", next: 0, index: new HashMap<string, int32>(), low: new HashMap<string, int32>(), onStack: new HashSet<string>(), stack: [] };
+// Lazily ensure all files imported by `filePath` have their exports in the registry. The import edges of every module
+// in its closure are recorded from that module's parse first, because a module only loaded (never opened or bound) has
+// no edges and would bind its imports to nothing. Depth-first: processes transitive deps before current (compileModule pattern).
+function dbEnsureExportsRegistered(db: TransAmDb, filePath: string, visited: HashSet<string>, startVersion: int32): void {
+	const outermost = db.ensuring.size == 0 && !db.exportStore.settling;
+	if (outermost) {
+		db.exportStore.walked = [];
+		db.exportStore.unsettled = false;
+	}
+	loadImportClosure(db, filePath);
+	ensureExportsRegistered(db, filePath, visited, startVersion);
+	if (outermost) settleWalk(db, startVersion);
 }
 
-// Lazily ensure all files imported by `filePath` have their exports in the registry, recording
-// the import edges of every module it visits from that module's parse, because a module only
-// loaded (never opened or bound) has no edges and would bind its imports to nothing.
-// Depth-first: processes transitive deps before current (compileModule pattern); the modules of an
-// import cycle are processed as one group (registerEarlyGroup).
-function dbEnsureExportsRegistered(db: TransAmDb, filePath: string, scan: EarlyScan, startVersion: int32): void {
-	if (scan.index.has(filePath)) return;
-	if (scan.root == "") scan.root = filePath;
+// A decision met a written module no collection had given a surface yet, or a surface moved after modules were
+// decided: decide the walked modules again until a pass collects none.
+function settleWalk(db: TransAmDb, startVersion: int32): void {
+	const store = db.exportStore;
+	store.settling = true;
+	try {
+		settlePasses(db, startVersion);
+	} finally {
+		store.settling = false;
+	}
+}
+
+function settlePasses(db: TransAmDb, startVersion: int32): void {
+	const store = db.exportStore;
+	collectPlaceholderHoldersAgain(db, startVersion);
+	let passes = 0;
+	while (store.unsettled) {
+		store.unsettled = false;
+		passes += 1;
+		if (passes > store.walked.length + 1) throw new Error(`internal: the export surfaces of ${store.walked.length} walked modules still move after ${passes - 1} passes`);
+		for (const id of store.walked.slice(0, store.walked.length)) {
+			if (isCancelled(db.cancelCtx, startVersion)) return;
+			const path = getFilePath(db.fileInput, id);
+			if (findModuleExports(db.exportRegistry, path) == null || !exportsStale(db, id, true)) continue;
+			collectExportsAgain(db, path, id, startVersion);
+		}
+		collectPlaceholderHoldersAgain(db, startVersion);
+	}
+}
+
+function loadImportClosure(db: TransAmDb, filePath: string): void {
+	const rootId = getFileId(db.fileInput, filePath);
+	const seen = new HashSet<int32>();
+	const pending: int32[] = [rootId];
+	try {
+		while (pending.length > 0) {
+			const id = pending.pop()!;
+			if (id < 0 || seen.has(id)) continue;
+			seen.add(id);
+			const registeredAt = getRegisteredAt(db.moduleDeps, id);
+			if (id != rootId && registeredAt != null && registeredAt >= db.revision.value) continue;
+			dbRecordDepImports(db, getFilePath(db.fileInput, id));
+			const pushedFrom = pending.length;
+			for (const next of getDirectImports(db.moduleDeps, id)) pending.push(next);
+			queueImportLexes(db, pending, pushedFrom, seen);
+		}
+	} finally {
+		settleLexAhead(db.lexAhead);
+	}
+}
+
+// The import popped next is lexed here: queued, the walk would wait for its whole lex at once.
+function queueImportLexes(db: TransAmDb, pending: int32[], pushedFrom: int32, seen: HashSet<int32>): void {
+	let poppedNext = true;
+	for (let i = pending.length - 1; i >= pushedFrom; i -= 1) {
+		const id = pending[i];
+		if (seen.has(id)) continue;
+		if (poppedNext) {
+			poppedNext = false;
+			continue;
+		}
+		if (!lexQueued(db.lexAhead, id) && parsesOnLoad(db, id)) queueLex(db.lexAhead, id, getFileText(db.fileInput, id));
+	}
+}
+
+function parsesOnLoad(db: TransAmDb, id: int32): boolean {
+	const path = getFilePath(db.fileInput, id);
+	if (path == "" || path.endsWith(".h") || db.parses.has(id) || (db.handedToCheck != null && db.handedToCheck.has(id))) return false;
+	if (db.graph != null && findModule(db.graph, path) != null) return false;
+	const registeredAt = getRegisteredAt(db.moduleDeps, id);
+	return registeredAt == null || registeredAt < db.revision.value;
+}
+
+function ensureExportsRegistered(db: TransAmDb, filePath: string, visited: HashSet<string>, startVersion: int32): void {
+	// Cycle protection — O(1) Set lookup
+	if (visited.has(filePath)) return;
+	visited.add(filePath);
+
 	const fileId = getFileId(db.fileInput, filePath);
 	if (fileId < 0) return;
-	dbRecordDepImports(db, filePath);
-	const mine = scan.next;
-	scan.next += 1;
-	scan.index.set(filePath, mine);
-	scan.low.set(filePath, mine);
-	scan.stack.push(filePath);
-	scan.onStack.add(filePath);
-	const edgesAtEntry = db.backEdges;
 
 	db.ensuring.add(filePath);
 	try {
-		walkImports(db, filePath, fileId, scan, startVersion);
+		registerImportExports(db, fileId, visited, startVersion);
 	} finally {
 		db.ensuring.delete(filePath);
 	}
-	if (isCancelled(db.cancelCtx, startVersion) || scan.low.get(filePath)! != mine) return;
-
-	const members: string[] = [];
-	while (true) {
-		const member = scan.stack.pop()!;
-		scan.onStack.delete(member);
-		members.push(member);
-		if (member == filePath) break;
-	}
-	if (members.length > 1) {
-		members.reverse();
-		registerEarlyGroup(db, members, startVersion);
-	} else if (filePath != scan.root) {
-		registerEarly(db, filePath, fileId, db.backEdges == edgesAtEntry, startVersion);
-	}
 }
 
-function walkImports(db: TransAmDb, filePath: string, fileId: int32, scan: EarlyScan, startVersion: int32): void {
+function registerImportExports(db: TransAmDb, fileId: int32, visited: HashSet<string>, startVersion: int32): void {
 	const depIds = getDirectImports(db.moduleDeps, fileId);
 	for (const depId of depIds) {
 		// G5: Bail early if cancelled (new keystroke arrived)
@@ -809,41 +931,43 @@ function walkImports(db: TransAmDb, filePath: string, fileId: int32, scan: Early
 		if (depPath == "") continue;
 
 		// Skip if registered at current revision (reference: incremental cache hit)
-		if (registeredNow(db, depId)) continue;
+		const registeredAt = getRegisteredAt(db.moduleDeps, depId);
+		if (registeredAt != null && registeredAt >= db.revision.value) continue;
 
 		if (db.ensuring.has(depPath)) db.backEdges += 1;
-		if (scan.index.has(depPath)) {
-			if (scan.onStack.has(depPath)) scan.low.set(filePath, Math.min(scan.low.get(filePath)!, scan.index.get(depPath)!));
+		const edgesBefore = db.backEdges;
+
+		// An entry still held is kept while no import's export surface changed after it was registered; the
+		// walk still recurses for transitive deps.
+		if (findModuleExports(db.exportRegistry, depPath) != null) {
+			ensureExportsRegistered(db, depPath, visited, startVersion);
+			if (findModuleExports(db.exportRegistry, depPath) != null && !exportsStale(db, depId, false) && !holdsPlaceholders(db.exportStore, depId)) {
+				db.exportStore.walked.push(depId);
+				if (db.backEdges == edgesBefore) setRegisteredAt(db.moduleDeps, depId, db.revision.value);
+				continue;
+			}
+			if (exportsHeldByBind(db, depPath)) continue;
+			retireExportEntry(db, depPath);
+			const staleParse = preCheckParse(db, depPath, "dbEnsureExportsRegistered");
+			if (staleParse != null && !registerCheckedExports(db, depPath, depId)) collectModuleExports(db, depPath, depId, staleParse, startVersion);
 			continue;
 		}
-		if (findModuleExports(db.exportRegistry, depPath) == null && preCheckParse(db, depPath, "dbEnsureExportsRegistered") == null) continue;
-		dbEnsureExportsRegistered(db, depPath, scan, startVersion);
-		const lowDep = scan.low.get(depPath);
-		if (lowDep != null) scan.low.set(filePath, Math.min(scan.low.get(filePath)!, lowDep));
-	}
-}
 
-function registeredNow(db: TransAmDb, depId: int32): boolean {
-	const registeredAt = getRegisteredAt(db.moduleDeps, depId);
-	return registeredAt != null && registeredAt >= db.revision.value;
-}
-
-// One module outside any import cycle, after the walk below it has finished. An entry still held is kept while no
-// import's export surface changed after it was registered, and is marked current only when the walk below it met no
-// module still being walked.
-function registerEarly(db: TransAmDb, depPath: string, depId: int32, clean: boolean, startVersion: int32): void {
-	if (registeredNow(db, depId)) return;
-	if (findModuleExports(db.exportRegistry, depPath) != null) {
-		if (!exportsStale(db, depId)) {
-			if (clean) setRegisteredAt(db.moduleDeps, depId, db.revision.value);
-			return;
+		const depParse = preCheckParse(db, depPath, "dbEnsureExportsRegistered");
+		if (depParse == null) continue;
+		ensureExportsRegistered(db, depPath, visited, startVersion);
+		const registeredAtNow = getRegisteredAt(db.moduleDeps, depId);
+		if (registeredAtNow != null && registeredAtNow >= db.revision.value) {
+			if (holdsPlaceholders(db.exportStore, depId) && !bindsPlaceholders(db, depId, false)) collectExportsAgain(db, depPath, depId, startVersion);
+			continue;
 		}
-		retireExportEntry(db, depPath);
+		if (registerCheckedExports(db, depPath, depId)) continue;
+		collectModuleExports(db, depPath, depId, depParse, startVersion);
 	}
-	const depParse = preCheckParse(db, depPath, "dbEnsureExportsRegistered");
-	if (depParse == null) return;
-	if (registerCheckedExports(db, depPath, depId)) return;
+}
 
+function collectModuleExports(db: TransAmDb, depPath: string, depId: int32, depParse: ParsedModule, startVersion: int32): void {
+	if (exportsHeldByBind(db, depPath)) throw new Error(`internal: ${depPath} is bound for its check and its exports were about to be collected again, which would move its Symbols to a tree no check reaches`);
 	// Wire db.exportRegistry + module imports so collectImport can resolve
 	// cross-module types (e.g., DrcContext.ctx: TransformContext).
 	const tmpCtx = createTempCollectContext(db, depPath);
@@ -851,146 +975,250 @@ function registerEarly(db: TransAmDb, depPath: string, depId: int32, clean: bool
 	const depMod = createModule(depPath);
 	depMod.imports = buildImportEntries(db, depPath);
 	tmpCtx.currentModule = depMod;
-	const collected = cloneNodeForCheck(depParse.program);
+	const collected = treeForCollection(db, depPath, depId, depParse);
 	tmpCtx.outOfTree.push(collected);
 	const adoption = earlyAdoptions(db, depPath);
 	tmpCtx.adoptedDecls = adoption.decls;
 	tmpCtx.adoptStmt = (stmt: Node): void => adoptStmt(adoption, stmt);
-	collectTopLevel(tmpCtx, collected);
-	db.cache.collected += 1;
-	if (db.preludeCtx != null && db.preludeCtx.preludeModuleScopes.has(depPath)) withoutSubclassNotes((): void => resolveDeclarations(tmpCtx, collected));
-	else withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected));
-	if (!isCancelled(db.cancelCtx, startVersion)) verifyAdoption(adoption);
-	db.trees.set(exportNodeKey(depId), collected);
+	const withPlaceholders = bindsPlaceholders(db, depId, db.ensuring.has(depPath));
+	const owner = enterModuleOwner(db, depId);
+	try {
+		collectTopLevel(tmpCtx, collected);
+		db.cache.collected += 1;
+		if (db.preludeCtx != null && db.preludeCtx.preludeModuleScopes.has(depPath)) withoutSubclassNotes((): void => resolveDeclarations(tmpCtx, collected));
+		else withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected));
+		if (!isCancelled(db.cancelCtx, startVersion)) verifyAdoption(adoption);
+		db.trees.set(exportNodeKey(depId), collected);
 
-	const earlyExports = checkedByPrelude(db, depPath, collectExports(tmpCtx, depPath));
-	registerModuleExports(db.exportRegistry, depPath, earlyExports);
-	setRegisteredAt(db.moduleDeps, depId, db.revision.value);
-	dbRegisterMacroExpandedExports(db, depPath, depMod.imports, startVersion, decoratorRewritesTop(tmpCtx, collected));
-	markExportsCollected(db, depPath, depId);
+		const earlyExports = checkedByPrelude(db, depPath, collectExports(tmpCtx, depPath));
+		registerModuleExports(db.exportRegistry, depPath, earlyExports);
+		setRegisteredAt(db.moduleDeps, depId, db.revision.value);
+		dbRegisterMacroExpandedExports(db, depPath, depMod.imports, startVersion, decoratorRewritesTop(tmpCtx, collected));
+		if (!withPlaceholders && !isCancelled(db.cancelCtx, startVersion)) noteSurface(db, depId, depPath);
+		markExportsCollected(db, depPath, depId, withPlaceholders);
+	} finally {
+		leaveModuleOwner(owner);
+	}
+	db.exportStore.walked.push(depId);
 }
 
-interface EarlyUnit {
-	path: string;
-	id: int32;
-	imports: ImportEntry[];
-	ctx: CheckerContext | null;
-	collected: Node | null;
-	adoption: Adoption | null;
+interface TaOwnerFrame {
+	depth: int32;
+	outerSink: ((owner: string, modulePath: string) => void) | null;
 }
 
-// The modules of an import cycle run each phase together: every module collects its declarations and
-// imports until the exports of all of them stop growing, and only then does any module resolve its
-// declarations, so a module reads its peers' complete exports whatever order the cycle was entered in.
-// Entries all still held stay while none is stale; otherwise each one is collected again.
-function registerEarlyGroup(db: TransAmDb, paths: string[], startVersion: int32): void {
-	const pending: string[] = [];
-	for (const path of paths) {
-		const id = getFileId(db.fileInput, path);
-		if (!registeredNow(db, id) && !registerCheckedExports(db, path, id)) pending.push(path);
-	}
-	let allHeld = pending.length > 0;
-	for (const path of pending) {
-		if (findModuleExports(db.exportRegistry, path) == null || exportsStale(db, getFileId(db.fileInput, path))) allHeld = false;
-	}
-	if (allHeld) return;
-	const units: EarlyUnit[] = [];
-	for (const path of pending) {
-		retireExportEntry(db, path);
-		if (preCheckParse(db, path, "registerEarlyGroup") == null) continue;
-		units.push({ path, id: getFileId(db.fileInput, path), imports: buildImportEntries(db, path), ctx: null, collected: null, adoption: null });
-	}
-	if (units.length == 0) return;
-	let settled = false;
-	for (let round = 0; round <= units.length && !settled; round += 1) {
-		settled = true;
-		for (const unit of units) {
-			const tmpCtx = createTempCollectContext(db, unit.path);
-			tmpCtx.exportRegistry = db.exportRegistry;
-			const depMod = createModule(unit.path);
-			depMod.imports = unit.imports;
-			tmpCtx.currentModule = depMod;
-			const collected = cloneNodeForCheck(preCheckParse(db, unit.path, "registerEarlyGroup")!.program);
-			tmpCtx.outOfTree.push(collected);
-			const adoption = round == 0 ? earlyAdoptions(db, unit.path) : heldAdoptions(db, unit.path);
-			tmpCtx.adoptedDecls = adoption.decls;
-			tmpCtx.adoptStmt = (stmt: Node): void => adoptStmt(adoption, stmt);
-			collectTopLevel(tmpCtx, collected);
-			db.cache.collected += 1;
-			db.trees.set(exportNodeKey(unit.id), collected);
-			const exports = checkedByPrelude(db, unit.path, collectExports(tmpCtx, unit.path));
-			if (!sameExports(findModuleExports(db.exportRegistry, unit.path), exports)) settled = false;
-			updateModuleExports(db.exportRegistry, unit.path, exports);
-			unit.ctx = tmpCtx;
-			unit.collected = collected;
-			unit.adoption = adoption;
-		}
-	}
-	if (!settled) throw new Error(`internal: the exports of the import cycle through ${units[0].path} did not settle`);
-	for (const unit of units) {
-		if (db.preludeCtx != null && db.preludeCtx.preludeModuleScopes.has(unit.path)) withoutSubclassNotes((): void => resolveDeclarations(unit.ctx!, unit.collected!));
-		else withoutInstanceHooks((): void => resolveDeclarations(unit.ctx!, unit.collected!));
-		if (!isCancelled(db.cancelCtx, startVersion)) verifyAdoption(unit.adoption!);
-		updateModuleExports(db.exportRegistry, unit.path, checkedByPrelude(db, unit.path, collectExports(unit.ctx!, unit.path)));
-		setRegisteredAt(db.moduleDeps, unit.id, db.revision.value);
-		markExportsCollected(db, unit.path, unit.id);
-	}
-	for (const unit of units) dbRegisterMacroExpandedExports(db, unit.path, unit.imports, startVersion, decoratorRewritesTop(unit.ctx!, unit.collected!));
+function enterModuleOwner(db: TransAmDb, fileId: int32): TaOwnerFrame {
+	clearConsumed(db.exportStore, fileId, consumedChangedAt(db, fileId));
+	return { depth: enterOwner(getFilePath(db.fileInput, fileId)), outerSink: installConsumedSink(consumedSink(db)) };
 }
 
-function sameExports(held: ModuleExports | null, exports: ExportedSymInfo[]): boolean {
-	if (held == null || held.symbols.length != exports.length) return false;
-	for (const now of exports) {
-		let found = false;
-		for (const was of held.symbols) {
-			if (was.name == now.name && was.sym == now.sym) found = true;
-		}
-		if (!found) return false;
-	}
-	return true;
+function enterCheckOwner(db: TransAmDb, fileId: int32): TaOwnerFrame {
+	return { depth: enterOwner(getFilePath(db.fileInput, fileId)), outerSink: installConsumedSink(consumedSink(db)) };
 }
 
-// Registered exports are out of date when the implementation of an import, or of anything it imports, changed after
-// they were collected: a type a Symbol of theirs inferred from a body is cached on it.
-function exportsStale(db: TransAmDb, depId: int32): boolean {
-	const collectedAt = collectedAtOf(db.exportStore, depId) ?? -1;
-	for (const importedId of getDirectImports(db.moduleDeps, depId)) {
-		if (importClosureChangedAt(db, importedId) > collectedAt) return true;
+function leaveModuleOwner(frame: TaOwnerFrame): void {
+	leaveOwner(frame.depth);
+	installConsumedSink(frame.outerSink);
+}
+
+function consumedSink(db: TransAmDb): ((owner: string, modulePath: string) => void) | null {
+	if (db.handedToCheck != null) return null;
+	return (owner: string, modulePath: string): void => {
+		const ownerId = getFileId(db.fileInput, owner);
+		const readId = getFileId(db.fileInput, modulePath);
+		if (ownerId >= 0 && readId >= 0 && ownerId != readId) addConsumed(db.exportStore, ownerId, readId);
+	};
+}
+
+function noteSurface(db: TransAmDb, fileId: int32, path: string): void {
+	const entry = findModuleExports(db.exportRegistry, path);
+	const text = surfaceDigest(path, entry != null ? entry.symbols : []);
+	if (recordSurfaceMoved(db.exportStore, fileId, text)) db.exportStore.unsettled = true;
+}
+
+function bindsPlaceholders(db: TransAmDb, fileId: int32, walking: boolean): boolean {
+	for (const importedId of getDirectImports(db.moduleDeps, fileId)) {
+		const path = getFilePath(db.fileInput, importedId);
+		if (path == "" || findModuleExports(db.exportRegistry, path) != null) continue;
+		if (walking || db.ensuring.has(path)) return true;
 	}
 	return false;
 }
 
-function importClosureChangedAt(db: TransAmDb, fileId: int32): int32 {
-	const held = closureChangedAt(db.exportStore, fileId, db.revision.value);
+// A module bound or under check at this revision owns its Symbols: its bind adopted the collected ones and points
+// them at the tree its check walks, so a second collection would move them to a fresh tree no check reaches.
+function exportsHeldByBind(db: TransAmDb, path: string): boolean {
+	if (db.checkInProgress.has(path)) return true;
+	const entry = db.bound.get(path);
+	return entry != null && entry.revision == db.revision.value;
+}
+
+function collectExportsAgain(db: TransAmDb, path: string, fileId: int32, startVersion: int32): void {
+	if (exportsHeldByBind(db, path) || registerCheckedExports(db, path, fileId)) return;
+	const parse = preCheckParse(db, path, "dbEnsureExportsRegistered");
+	if (parse == null) throw new Error(`internal: ${path} was collected with placeholders and has no parse to collect again`);
+	forgetPlaceholders(db.exportStore, fileId);
+	retireExportEntry(db, path);
+	collectModuleExports(db, path, fileId, parse, startVersion);
+}
+
+function collectPlaceholderHoldersAgain(db: TransAmDb, startVersion: int32): void {
+	for (const id of placeholderHolders(db.exportStore)) {
+		if (isCancelled(db.cancelCtx, startVersion)) return;
+		const path = getFilePath(db.fileInput, id);
+		if (!holdsPlaceholders(db.exportStore, id) || findModuleExports(db.exportRegistry, path) == null) continue;
+		collectExportsAgain(db, path, id, startVersion);
+	}
+}
+
+// Registered exports are out of date when a module of their import closure changed its surface after they were
+// collected, or a module whose body or inferred type their Symbols consumed, directly or through another, changed.
+// A walk that meets a written module with no surface yet decides it once the walk is over (`final`).
+function exportsStale(db: TransAmDb, depId: int32, final: boolean): boolean {
+	const store = db.exportStore;
+	if (consumedChangedAt(db, depId) > (collectedAtOf(store, depId) ?? -1)) return true;
+	const collectedSeq = collectedSeqOf(store, depId) ?? -1;
+	let waits = false;
+	for (const importedId of getDirectImports(db.moduleDeps, depId)) {
+		const closure = importClosureSurface(db, importedId);
+		if (closure.known > collectedSeq) return true;
+		if (closure.waitingForCollection > collectedSeq) waits = true;
+	}
+	if (!waits) return false;
+	if (final) return true;
+	store.unsettled = true;
+	return false;
+}
+
+function importClosureSurface(db: TransAmDb, fileId: int32): TaClosureSurface {
+	if (fileId < 0) return { known: -1, waitingForCollection: -1 };
+	const held = closureSurfaceOf(db.exportStore, fileId, db.revision.value);
 	if (held != null) return held;
-	let latest = -1;
+	fillClosureSurfacesByCycleGroup(db, fileId);
+	const filled = closureSurfaceOf(db.exportStore, fileId, db.revision.value);
+	if (filled == null) throw new Error(`internal: the import closure surface of ${getFilePath(db.fileInput, fileId)} was not filled`);
+	return filled;
+}
+
+interface TaClosureFrame {
+	id: int32;
+	next: int32;
+}
+
+function fillClosureSurfacesByCycleGroup(db: TransAmDb, rootId: int32): void {
+	const store = db.exportStore;
+	const revision = db.revision.value;
+	const order = new HashMap<int32, int32>();
+	const low = new HashMap<int32, int32>();
+	const open: int32[] = [];
+	const onOpen = new HashSet<int32>();
+	const work: TaClosureFrame[] = [];
+	const visit = (id: int32): void => {
+		order.set(id, order.size);
+		low.set(id, order.size - 1);
+		open.push(id);
+		onOpen.add(id);
+		work.push({ id: id, next: 0 });
+	};
+	visit(rootId);
+	while (work.length > 0) {
+		const frame = work[work.length - 1];
+		const imports = getDirectImports(db.moduleDeps, frame.id);
+		if (frame.next < imports.length) {
+			const next = imports[frame.next];
+			frame.next += 1;
+			if (next < 0 || closureSurfaceOf(store, next, revision) != null) continue;
+			const at = order.get(next);
+			if (at == null) visit(next);
+			else if (onOpen.has(next) && at < low.get(frame.id)!) low.set(frame.id, at);
+			continue;
+		}
+		work.pop();
+		const frameLow = low.get(frame.id)!;
+		if (work.length > 0) {
+			const parent = work[work.length - 1].id;
+			if (frameLow < low.get(parent)!) low.set(parent, frameLow);
+		}
+		if (frameLow != order.get(frame.id)!) continue;
+		const group: int32[] = [];
+		while (true) {
+			const id = open.pop()!;
+			onOpen.delete(id);
+			group.push(id);
+			if (id == frame.id) break;
+		}
+		const surface: TaClosureSurface = { known: -1, waitingForCollection: -1 };
+		for (const id of group) {
+			store.closureReads += 1;
+			const stamp = surfaceStampOf(store, id);
+			if (writtenSinceCollected(store, id) && findModuleExports(db.exportRegistry, getFilePath(db.fileInput, id)) == null) {
+				if (stamp > surface.waitingForCollection) surface.waitingForCollection = stamp;
+			} else if (stamp > surface.known) {
+				surface.known = stamp;
+			}
+			for (const imported of getDirectImports(db.moduleDeps, id)) {
+				const outside = imported >= 0 ? closureSurfaceOf(store, imported, revision) : null;
+				if (outside == null) continue;
+				if (outside.known > surface.known) surface.known = outside.known;
+				if (outside.waitingForCollection > surface.waitingForCollection) surface.waitingForCollection = outside.waitingForCollection;
+			}
+		}
+		for (const id of group) setClosureSurface(store, id, revision, surface);
+	}
+}
+
+function consumedChangedAt(db: TransAmDb, fileId: int32): int32 {
+	const store = db.exportStore;
+	let latest = consumedFloorOf(store, fileId);
+	const direct = consumedOf(store, fileId);
+	if (direct == null) return latest;
 	const seen = new HashSet<int32>();
-	const pending: int32[] = [fileId];
+	seen.add(fileId);
+	const pending: int32[] = [];
+	for (const id of direct) pending.push(id);
 	while (pending.length > 0) {
 		const id = pending.pop()!;
-		if (id < 0 || seen.has(id)) continue;
+		if (seen.has(id)) continue;
 		seen.add(id);
-		const at = implStamp(db, id);
+		const impl = implStamp(db, id, null);
+		const floor = consumedFloorOf(store, id);
+		const at = impl > floor ? impl : floor;
 		if (at > latest) latest = at;
-		for (const next of getDirectImports(db.moduleDeps, id)) pending.push(next);
+		const next = consumedOf(store, id);
+		if (next != null) {
+			for (const n of next) pending.push(n);
+		}
 	}
-	setClosureChangedAt(db.exportStore, fileId, db.revision.value, latest);
 	return latest;
 }
 
 // The revision a module's tree, without comments and positions, last changed at; what a bind or an inference that
-// reads another module's body can see.
-function implStamp(db: TransAmDb, fileId: int32): int32 {
+// reads another module's body can see. A first stamp is the file's revision whatever its tree, so it digests nothing
+// and keeps the source it stands for, digested when an ask first finds the file changed; a check hands the digest of
+// the tree it checked (`checked`).
+function implStamp(db: TransAmDb, fileId: int32, checked: string | null): int32 {
+	const store = db.exportStore;
 	const fileAt = getFileChangedAt(db.fileInput, fileId) ?? ABSENT_ENTRY;
-	const known = knownImplChangedAt(db.exportStore, fileId, fileAt);
-	if (known != null) return known;
+	const known = knownImplChangedAt(store, fileId, fileAt);
+	if (known != null) {
+		if (checked != null && undigestedImplSource(store, fileId) != null) settleImplText(store, fileId, checked);
+		return known;
+	}
 	const path = getFilePath(db.fileInput, fileId);
-	const parsed = path != "" ? dbParsed(db, path) : null;
-	return recordImpl(db.exportStore, fileId, fileAt, parsed != null ? implDigest(parsed.program) : null, db.revision.value);
+	if (path != "" && checked == null && !hasImplStamp(store, fileId) && dbParsed(db, path) != null) {
+		return recordImplSource(store, fileId, fileAt, db.preprocessCache.get(fileId) ?? getFileText(db.fileInput, fileId));
+	}
+	const before = undigestedImplSource(store, fileId);
+	if (before != null) {
+		const parsedBefore = parseSource(db, path, before);
+		settleImplText(store, fileId, parsedBefore != null ? implDigest(parsedBefore.program) : null);
+	}
+	const parsed = checked == null && path != "" ? untakenParse(db, path) : null;
+	return recordImpl(store, fileId, fileAt, checked ?? (parsed != null ? implDigest(parsed.program) : null), db.revision.value);
 }
 
-function markExportsCollected(db: TransAmDb, path: string, fileId: int32): void {
-	markCollected(db.exportStore, fileId, db.revision.value);
+function markExportsCollected(db: TransAmDb, path: string, fileId: int32, withPlaceholders: boolean): void {
+	markCollected(db.exportStore, fileId, db.revision.value, withPlaceholders);
 	forgetPreviousExports(db.exportStore, path);
 }
 
@@ -1000,7 +1228,7 @@ function registerCheckedExports(db: TransAmDb, depPath: string, depId: int32): b
 	if (!dbMarkGreen(db, createQueryKey(TaQueryKind.TypeCheck, depId))) return false;
 	updateModuleExports(db.exportRegistry, depPath, collectExports(ctx, depPath));
 	setRegisteredAt(db.moduleDeps, depId, db.revision.value);
-	markExportsCollected(db, depPath, depId);
+	markExportsCollected(db, depPath, depId, false);
 	return true;
 }
 
@@ -1047,6 +1275,7 @@ function sameDeclaration(a: Symbol, b: Symbol): boolean {
 	return a.declNode != null && b.declNode != null && a.declNode.location.line == b.declNode.location.line && a.declNode.location.column == b.declNode.location.column;
 }
 
+// Create a minimal CheckerContext for Phase 1 collection (no imports, no type checking)
 function createTempCollectContext(db: TransAmDb, modulePath: string): CheckerContext {
 	const prelude = dbPrelude(db);
 	if (prelude.preludeModuleScopes.has(modulePath)) return preludeModuleCollectContext(db, prelude, modulePath);
@@ -1076,34 +1305,41 @@ export function dbEnsureModuleExports(db: TransAmDb, filePath: string): void {
 	const fileId = getFileId(db.fileInput, filePath);
 	if (findModuleExports(db.exportRegistry, filePath) != null) {
 		if (fileId < 0 || collectedAtOf(db.exportStore, fileId) == null) return;
-		dbEnsureExportsRegistered(db, filePath, createEarlyScan(), getCancelVersion(db.cancelCtx));
-		if (!exportsStale(db, fileId)) return;
+		dbEnsureExportsRegistered(db, filePath, new HashSet<string>(), getCancelVersion(db.cancelCtx));
+		if (!exportsStale(db, fileId, true)) return;
 		retireExportEntry(db, filePath);
 	}
 	const parsed = preCheckParse(db, filePath, "dbEnsureModuleExports");
 	if (parsed == null) return;
-	dbEnsureExportsRegistered(db, filePath, createEarlyScan(), getCancelVersion(db.cancelCtx));
+	dbEnsureExportsRegistered(db, filePath, new HashSet<string>(), getCancelVersion(db.cancelCtx));
 	const tmpCtx = createTempCollectContext(db, filePath);
 	tmpCtx.exportRegistry = db.exportRegistry;
 	const depMod = createModule(filePath);
 	depMod.imports = buildImportEntries(db, filePath);
 	tmpCtx.currentModule = depMod;
-	const collected = cloneNodeForCheck(parsed.program);
+	const collected = treeForCollection(db, filePath, fileId, parsed);
 	tmpCtx.outOfTree.push(collected);
 	const adoption = earlyAdoptions(db, filePath);
 	tmpCtx.adoptedDecls = adoption.decls;
 	tmpCtx.adoptStmt = (stmt: Node): void => adoptStmt(adoption, stmt);
-	collectTopLevel(tmpCtx, collected);
-	db.cache.collected += 1;
-	withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected));
-	verifyAdoption(adoption);
-	db.trees.set(exportNodeKey(fileId), collected);
-	const exports = collectExports(tmpCtx, filePath);
-	if (exports.length > 0) {
-		registerModuleExports(db.exportRegistry, filePath, exports);
-		markExportsCollected(db, filePath, fileId);
+	const withPlaceholders = bindsPlaceholders(db, fileId, db.ensuring.has(filePath));
+	const owner = enterModuleOwner(db, fileId);
+	try {
+		collectTopLevel(tmpCtx, collected);
+		db.cache.collected += 1;
+		withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected));
+		verifyAdoption(adoption);
+		db.trees.set(exportNodeKey(fileId), collected);
+		const exports = collectExports(tmpCtx, filePath);
+		if (exports.length > 0) {
+			registerModuleExports(db.exportRegistry, filePath, exports);
+			markExportsCollected(db, filePath, fileId, withPlaceholders);
+		}
+		dbRegisterMacroExpandedExports(db, filePath, depMod.imports, getCancelVersion(db.cancelCtx), decoratorRewritesTop(tmpCtx, collected));
+		if (!withPlaceholders) noteSurface(db, fileId, filePath);
+	} finally {
+		leaveModuleOwner(owner);
 	}
-	dbRegisterMacroExpandedExports(db, filePath, depMod.imports, getCancelVersion(db.cancelCtx), decoratorRewritesTop(tmpCtx, collected));
 }
 
 // The parse's imports, resolved with the same resolver as everything else.
@@ -1122,13 +1358,9 @@ function earlyAdoptions(db: TransAmDb, filePath: string): Adoption {
 	const checked = dbTree(db, checkNodeKey(fileId));
 	const checkedCtx = db.contexts.get(checkCtxKey(fileId));
 	if (checked != null && checkedCtx != null) return adoptDecls(checked, moduleSymbols(checkedCtx.table, filePath), filePath, db.dispatchRegistry);
-	return heldAdoptions(db, filePath);
-}
-
-function heldAdoptions(db: TransAmDb, filePath: string): Adoption {
 	const entry = findModuleExports(db.exportRegistry, filePath);
 	const held = entry != null ? entry.symbols : previousExports(db.exportStore, filePath);
-	const parsed = dbTree(db, exportNodeKey(getFileId(db.fileInput, filePath)));
+	const parsed = dbTree(db, exportNodeKey(fileId));
 	if (held == null || parsed == null) return new Adoption(db.dispatchRegistry);
 	const exported: Symbol[] = [];
 	for (const info of held) exported.push(info.sym);
@@ -1149,9 +1381,33 @@ function checkMacroDeps(db: TransAmDb, filePath: string, imports: ImportEntry[])
 		if (ie.sourcePath == "" || ie.sourcePath == filePath) continue;
 		if (db.checkInProgress.has(ie.sourcePath)) continue;
 		if (exportsMacro(db, ie.sourcePath)) dbTypeCheck(db, ie.sourcePath);
-		else bindUncheckedModule(db, ie.sourcePath);
 	}
 }
+
+function makeModuleCurrent(modulePath: string): void {
+	const db = _checkingDb;
+	if (db == null || db.checkInProgress.has(modulePath)) return;
+	const fileId = getFileId(db.fileInput, modulePath);
+	if (fileId < 0 || boundOnReadAt(db.absent, fileId, db.revision.value)) return;
+	recordBoundOnReadAt(db.absent, fileId, db.revision.value);
+	if (importedByACheck(db, fileId)) bindUncheckedModule(db, modulePath);
+}
+
+function importedByACheck(db: TransAmDb, fileId: int32): boolean {
+	const seen = new HashSet<int32>();
+	const pending: int32[] = [];
+	for (const path of db.checkInProgress) pending.push(getFileId(db.fileInput, path));
+	while (pending.length > 0) {
+		const id = pending.pop()!;
+		if (id < 0 || seen.has(id)) continue;
+		if (id == fileId) return true;
+		seen.add(id);
+		for (const next of getDirectImports(db.moduleDeps, id)) pending.push(next);
+	}
+	return false;
+}
+
+registerMakeModuleCurrentFn(makeModuleCurrent);
 
 function bindUncheckedModule(db: TransAmDb, modulePath: string): void {
 	if (boundInputsUnchanged(db, modulePath) || dbCheckIsCurrent(db, modulePath)) return;
@@ -1163,7 +1419,7 @@ function bindUncheckedModule(db: TransAmDb, modulePath: string): void {
 }
 
 function checkedElsewhere(db: TransAmDb, modulePath: string): boolean {
-	const held = lookupModuleCtx(modulePath);
+	const held = registeredModuleCtx(modulePath);
 	return held != null && held.exportRegistry != db.exportRegistry || sharedPreludeOwns(db.preludeCtx, modulePath)
 		|| db.preludeCtx != null && db.preludeCtx.preludeModuleScopes.has(modulePath);
 }
@@ -1198,7 +1454,7 @@ function boundInputsUnchanged(db: TransAmDb, filePath: string): boolean {
 	const entry = db.bound.get(filePath);
 	if (entry == null) return false;
 	if (entry.revision == db.revision.value) return true;
-	dbEnsureExportsRegistered(db, filePath, createEarlyScan(), getCancelVersion(db.cancelCtx));
+	dbEnsureExportsRegistered(db, filePath, new HashSet<string>(), getCancelVersion(db.cancelCtx));
 	return sameInputs(entry.inputs, bindInputs(db, filePath));
 }
 
@@ -1227,7 +1483,7 @@ function bindInputs(db: TransAmDb, filePath: string): int32[] {
 			inputs.push(getFileChangedAt(db.fileInput, fileId) ?? ABSENT_ENTRY);
 			inputs.push(changedAtOf(db, TaQueryKind.Parse, fileId));
 		} else {
-			inputs.push(implStamp(db, fileId));
+			inputs.push(implStamp(db, fileId, null));
 		}
 		inputs.push(changedAtOf(db, TaQueryKind.TypeCheck, fileId));
 		for (const depId of getDirectImports(db.moduleDeps, fileId)) pending.push(depId);
@@ -1260,14 +1516,21 @@ function dbBindModule(db: TransAmDb, filePath: string, program: Node, imports: I
 	registerModuleProgram(filePath, program);
 	db.cache.bound += 1;
 	const adoption = earlyAdoptions(db, filePath);
-	const unit = bindModuleForCheck(
-		program, db.exportRegistry, graph, mod,
-		prelude, db.cancelCtx, startVersion,
-		adoption.decls,
-		(stmt: Node): void => adoptStmt(adoption, stmt),
-		true,
-		globalImportsLayer(db, globals)
-	);
+	const owner = enterModuleOwner(db, getFileId(db.fileInput, filePath));
+	let bound: BoundModule | null = null;
+	try {
+		bound = bindModuleForCheck(
+			program, db.exportRegistry, graph, mod,
+			prelude, db.cancelCtx, startVersion,
+			adoption.decls,
+			(stmt: Node): void => adoptStmt(adoption, stmt),
+			true,
+			globalImportsLayer(db, globals)
+		);
+	} finally {
+		leaveModuleOwner(owner);
+	}
+	const unit = bound!;
 	if (!isCancelled(db.cancelCtx, startVersion)) verifyAdoption(adoption);
 	if (!isCancelled(db.cancelCtx, startVersion)) db.bound.set(filePath, { revision: db.revision.value, inputs: bindInputs(db, filePath), unit });
 	return unit;
@@ -1291,7 +1554,7 @@ function dbBoundModule(modulePath: string): CheckerContext | null {
 	const program = treeForCheck(db, filePath, "dbBoundModule");
 	if (program == null) return null;
 	const startVersion = getCancelVersion(db.cancelCtx);
-	dbEnsureExportsRegistered(db, filePath, createEarlyScan(), startVersion);
+	dbEnsureExportsRegistered(db, filePath, new HashSet<string>(), startVersion);
 	const imports = buildImportEntries(db, filePath);
 	db.checkInProgress.add(filePath);
 	let unit: BoundModule;
@@ -1368,14 +1631,15 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 	const unchecked: string[] = [];
 	const globals = checkGlobalImports(db, filePath, unchecked);
 
-	const parsed = dbParsed(db, filePath);
+	const parsed = untakenParse(db, filePath);
 	if (parsed == null) return null;
 	const implText = db.handedToCheck == null ? implDigest(parsed.program) : "";
 
 	const startVersion = getCancelVersion(db.cancelCtx);
 
 	// Ensure cross-module exports are registered for all dependencies
-	dbEnsureExportsRegistered(db, filePath, createEarlyScan(), startVersion);
+	const visitedPaths: HashSet<string> = new HashSet<string>();
+	dbEnsureExportsRegistered(db, filePath, visitedPaths, startVersion);
 
 	const bound = reusableBound(db, filePath);
 	const program = bound != null ? bound.program : treeForCheck(db, filePath, "dbTypeCheck");
@@ -1433,8 +1697,15 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 		const bodyReads = new HashSet<string>();
 		const outerSink = installBodyReadSink((modulePath: string): void => { bodyReads.add(modulePath); });
 		const outerTimeReads = installCompileTimeReadSink((key: string, isValue: boolean): void => { dbRecordExternalRead(db, key, isValue); });
-		const unit = bound != null ? bound : dbBindModule(db, filePath, program, imports, globals, startVersion);
-		const checkerCtx = finishModuleCheck(unit);
+		const owner = enterCheckOwner(db, fileId);
+		let finished: CheckerContext | null = null;
+		try {
+			const unit = bound != null ? bound : dbBindModule(db, filePath, program, imports, globals, startVersion);
+			finished = finishModuleCheck(unit);
+		} finally {
+			leaveModuleOwner(owner);
+		}
+		const checkerCtx = finished!;
 		for (const message of unchecked) addError(checkerCtx, message, 1, 1);
 		installBodyReadSink(outerSink);
 		installCompileTimeReadSink(outerTimeReads);
@@ -1465,6 +1736,7 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 		const checkChangedAt = outputChangedAt(db.outputs, db.cache, key, iface, [], db.revision.value);
 		executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, checkChangedAt, true);
 		if (kept) storeImpl(db, fileId, implText);
+		implStamp(db, fileId, kept ? implText : null);
 		db.checkInProgress.delete(filePath);
 		return checkerCtx;
 	} catch (e) {
@@ -1634,7 +1906,7 @@ export function dbRestoreCheck(db: TransAmDb, filePath: string, ctx: CheckerCont
 	setRegisteredAt(db.moduleDeps, fileId, db.revision.value);
 	db.trees.set(checkNodeKey(fileId), program);
 	executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, db.revision.value, true);
-	if (record.collected) markCollected(db.exportStore, fileId, db.revision.value);
+	if (record.collected) markCollected(db.exportStore, fileId, db.revision.value, false);
 	registerModuleCtx(filePath, ctx);
 }
 
@@ -1829,7 +2101,7 @@ export function dbStats(db: TransAmDb): string {
 		if (count > 0) recomputed += ` ${(kind as TaQueryKind).toString()}=${count}`;
 	}
 	return `entries=${cache.entries.length} hits=${cache.hits} misses=${cache.misses}`
-		+ ` bound=${cache.bound} collected=${cache.collected}`
+		+ ` bound=${cache.bound} collected=${cache.collected} cloned=${cache.cloned} reparsed=${cache.reparsed}`
 		+ ` macros=${macroCompileCount()}`
 		+ ` recomputed:${recomputed}`;
 }
@@ -2231,6 +2503,30 @@ test "a syntax error parse is still stored" {
 	assert entry.state == TaQueryState.Green;
 }
 
+import { nodeText } from "./hash";
+import { lex } from "../../lexer/lexer";
+
+test "an import walk lexes on the pool each module it does not parse next, and parses it as a lex here would" {
+	const root = "/lexAhead";
+	const db = createTransAmDb();
+	const texts = [
+		["e", "export const e: int32 = 5;\n"],
+		["d", "export function d(x: int32 = 2, ...rest: string[]): int32 {\n\treturn x + rest.length;\n}\n"],
+		["c", "export const c = `c ${1 + 2}`;\n"],
+		["b", 'import { e } from "./e";\nimport { c } from "./c";\nexport const b: int32 = e + c.length;\n'],
+		["a", 'import { b } from "./b";\nimport { c } from "./c";\nimport { d } from "./d";\nexport const a: int32 = b + d() + c.length;\n'],
+	];
+	for (const t of texts) dbSetFileText(db, `${root}/${t[0]}.ms`, t[1]);
+	loadImportClosure(db, `${root}/a.ms`);
+	assert db.lexAhead.pooled == 2, `${db.lexAhead.pooled} lexes taken from the pool, expected b and c`;
+	assert db.lexAhead.lexes.length == 0;
+	for (const t of texts) {
+		const here = parseModuleLexedLenient(lex(t[1]));
+		assert here.ok;
+		assert nodeText(dbParse(db, `${root}/${t[0]}.ms`)) == nodeText(here.value.program), `${t[0]} parsed otherwise from the pool's tokens`;
+	}
+}
+
 test "cross-module interface field resolution" {
 	const db = createTransAmDb();
 	dbSetFileText(db, "/test/c.ms", "export interface Bar { value: number; }");
@@ -2241,7 +2537,8 @@ test "cross-module interface field resolution" {
 	const bId = getFileId(db.fileInput, "/test/b.ms");
 	recordModuleImport(db.moduleDeps, aId, bId);
 
-	dbEnsureExportsRegistered(db, "/test/a.ms", createEarlyScan(), 0);
+	const visited: HashSet<string> = new HashSet<string>();
+	dbEnsureExportsRegistered(db, "/test/a.ms", visited, 0);
 
 	// Foo should be registered with resolved fields
 	const fooInfo = findExportedSymbol(db.exportRegistry, "/test/b.ms", "Foo");
@@ -2264,7 +2561,8 @@ test "exported static extension carries its signature" {
 	dbSetFileText(db, "/test/box.ms", "export struct Box { v: int32; }\nexport function make(this typeof Box, v: int32, w: int32): Box { const b: Box = { v: v + w }; return b; }");
 	dbSetFileText(db, "/test/use.ms", 'import { Box } from "./box";\nexport function f(): int32 { return Box.make(3, 4).v; }');
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, "/test/use.ms"), getFileId(db.fileInput, "/test/box.ms"));
-	dbEnsureExportsRegistered(db, "/test/use.ms", createEarlyScan(), 0);
+	const visited: HashSet<string> = new HashSet<string>();
+	dbEnsureExportsRegistered(db, "/test/use.ms", visited, 0);
 	const make = findExportedSymbol(db.exportRegistry, "/test/box.ms", "make");
 	assert make != null;
 	assert make.ext != null && make.ext.isStatic;
@@ -2307,7 +2605,8 @@ test "a dependency's exported type keeps its declaring module" {
 	dbSetFileText(db, "/test/box.ms", "export class Box { v: int32 = 1; }\nexport struct Pair { a: int32; b: int32; }");
 	dbSetFileText(db, "/test/use.ms", 'import { Box, Pair } from "./box";\nexport function f(b: Box, p: Pair): int32 { return b.v + p.a; }');
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, "/test/use.ms"), getFileId(db.fileInput, "/test/box.ms"));
-	dbEnsureExportsRegistered(db, "/test/use.ms", createEarlyScan(), 0);
+	const visited: HashSet<string> = new HashSet<string>();
+	dbEnsureExportsRegistered(db, "/test/use.ms", visited, 0);
 	for (const name of ["Box", "Pair"]) {
 		const info = findExportedSymbol(db.exportRegistry, "/test/box.ms", name);
 		assert info != null;
@@ -3009,6 +3308,54 @@ test "a kept db clones its parse tree and leaves it clean" {
 	assert dbParse(db, "/o/dep.ms") == parsed;
 }
 
+function editorDb(openDep: boolean): TransAmDb {
+	const db = oneShotDb(true);
+	dbSetFileText(db, "/o/use.ms", 'import { twice } from "./dep";\nexport const r: int32 = twice(2);\n');
+	dbSetEditorOpen(db, "/o/use.ms", true);
+	dbSetEditorOpen(db, "/o/dep.ms", openDep);
+	return db;
+}
+
+function collectedTree(db: TransAmDb, path: string): Node | null {
+	return dbTree(db, exportNodeKey(getFileId(db.fileInput, path)));
+}
+
+test "an editor db collects a module not open in the editor on its parse, and the next read parses it again" {
+	const db = editorDb(false);
+	const parsed = dbParse(db, "/o/dep.ms")!;
+	assert checkMessages(db, "/o/use.ms") == "";
+	assert collectedTree(db, "/o/dep.ms") == parsed;
+	assert db.cache.cloned == 1, `${db.cache.cloned} clones: only the open module's check clones`;
+	const fresh = dbParse(db, "/o/dep.ms")!;
+	assert fresh != parsed && typedNodeCount(fresh) == 0;
+	assert dbParse(db, "/o/dep.ms") == fresh;
+	assert db.cache.reparsed == 1;
+	dbSetFileText(db, "/o/dep.ms", DEP_LIB + "export const k: int32 = 1;\n");
+	assert checkMessages(db, "/o/use.ms") == "";
+	assert db.cache.cloned == 3, `${db.cache.cloned} clones: a module collected before is collected on a clone`;
+}
+
+test "an editor db collects a module whose imports reach an open file on a clone" {
+	const db = oneShotDb(true);
+	dbSetFileText(db, "/o/mid.ms", 'import { r } from "./use";\nimport { twice } from "./dep";\nexport function m(): int32 { return twice(1); }\nexport function mr(): int32 { return r; }\n');
+	dbSetFileText(db, "/o/use.ms", 'import { m } from "./mid";\nexport const r: int32 = m();\n');
+	dbSetEditorOpen(db, "/o/use.ms", true);
+	const mid = dbParse(db, "/o/mid.ms")!;
+	const dep = dbParse(db, "/o/dep.ms")!;
+	assert checkMessages(db, "/o/use.ms") == "";
+	assert collectedTree(db, "/o/mid.ms") != mid && dbParse(db, "/o/mid.ms") == mid;
+	assert collectedTree(db, "/o/dep.ms") == dep;
+}
+
+test "an editor db collects a module open in the editor on a clone" {
+	const db = editorDb(true);
+	const parsed = dbParse(db, "/o/dep.ms")!;
+	assert checkMessages(db, "/o/use.ms") == "";
+	assert collectedTree(db, "/o/dep.ms") != parsed;
+	assert dbParse(db, "/o/dep.ms") == parsed && typedNodeCount(parsed) == 0;
+	assert db.cache.reparsed == 0;
+}
+
 test "a parse read after the check took the tree fails loud" {
 	const db = oneShotDb(false);
 	dbTypeCheck(db, "/o/dep.ms");
@@ -3130,27 +3477,43 @@ test "a same-hash edit of an import this db only binds re-checks its reader" {
 	const root = "/boundHash";
 	const texts = ["export const Az: int32 = 1;", "export const BY: int32 = 1;"];
 	assert taHashString(texts[0]) == taHashString(texts[1]);
+	const generic = "\nexport function id<T>(x: T): T { return x; }";
+	const db = createTransAmDb();
+	dbSetFileText(db, `${root}/dep.ms`, texts[0] + generic);
+	dbSetFileText(db, `${root}/user.ms`, 'import { Az, id } from "./dep";\nexport const seen = Az;\nexport const k = id(1);');
+	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, `${root}/user.ms`), getFileId(db.fileInput, `${root}/dep.ms`));
+	assert dbTypeCheck(db, `${root}/user.ms`).errors.length == 0;
+	assert db.bound.get(`${root}/dep.ms`) != null;
+	const bound = db.cache.bound;
+	dbSetFileText(db, `${root}/dep.ms`, texts[1] + generic);
+	assert dbTypeCheck(db, `${root}/user.ms`).errors.length > 0;
+	assert db.cache.bound - bound == 2, `${db.cache.bound - bound}`;
+}
+
+test "a same-hash edit of an import no check bound re-checks its reader" {
+	const root = "/collectedHash";
+	const texts = ["export const Az: int32 = 1;", "export const BY: int32 = 1;"];
 	const db = createTransAmDb();
 	dbSetFileText(db, `${root}/dep.ms`, texts[0]);
 	dbSetFileText(db, `${root}/user.ms`, 'import { Az } from "./dep";\nexport const seen = Az;');
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, `${root}/user.ms`), getFileId(db.fileInput, `${root}/dep.ms`));
 	assert dbTypeCheck(db, `${root}/user.ms`).errors.length == 0;
-	const bound = db.cache.bound;
+	assert db.bound.get(`${root}/dep.ms`) == null;
 	dbSetFileText(db, `${root}/dep.ms`, texts[1]);
 	assert dbTypeCheck(db, `${root}/user.ms`).errors.length > 0;
-	assert db.cache.bound - bound == 2, `${db.cache.bound - bound}`;
 }
 
 test "an edited bind-only import is not reused before its parse reruns" {
 	const root = "/boundStale";
+	const generic = "\nexport function id<T>(x: T): T { return x; }";
 	const db = createTransAmDb();
-	dbSetFileText(db, `${root}/dep.ms`, "export const Az: int32 = 1;");
-	dbSetFileText(db, `${root}/user.ms`, 'import { Az } from "./dep";\nexport const seen = Az;');
+	dbSetFileText(db, `${root}/dep.ms`, "export const Az: int32 = 1;" + generic);
+	dbSetFileText(db, `${root}/user.ms`, 'import { Az, id } from "./dep";\nexport const seen = Az;\nexport const k = id(1);');
 	const depId = getFileId(db.fileInput, `${root}/dep.ms`);
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, `${root}/user.ms`), depId);
 	assert dbTypeCheck(db, `${root}/user.ms`).errors.length == 0;
 	assert boundInputsUnchanged(db, `${root}/dep.ms`);
-	dbSetFileText(db, `${root}/dep.ms`, "export const BY: int32 = 1;");
+	dbSetFileText(db, `${root}/dep.ms`, "export const BY: int32 = 1;" + generic);
 	assert !boundInputsUnchanged(db, `${root}/dep.ms`);
 }
 
@@ -3570,23 +3933,224 @@ test "a check probes each absent candidate once and a resolution outside a check
 	assert created == dir + "/missing.ms", created;
 }
 
-test "a check resolves each module's imports once, whatever the number of binds that walk to it" {
-	const root = "/resolveOnce";
+function resolveOnceDb(root: string): TransAmDb {
 	const db = createTransAmDb();
-	const a = 'import { b } from "./b";\nimport { d } from "./d";\nexport function a(): int32 {\n\treturn 1;\n}\nconst x: int32 = b() + d();\n';
 	dbSetFileText(db, `${root}/d.ms`, "export function d(): int32 {\n\treturn 2;\n}\n");
 	dbSetFileText(db, `${root}/c.ms`, 'import { a } from "./a";\nexport function c(): int32 {\n\treturn a();\n}\n');
 	dbSetFileText(db, `${root}/b.ms`, 'import { c } from "./c";\nexport function b(): int32 {\n\treturn c();\n}\n');
-	dbSetFileText(db, `${root}/a.ms`, a);
-	assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
-	const edits = [a + "const zz: int32 = 5;\n", a + "const zz: int32 = 5;\n/* note */\n"];
+	dbSetFileText(db, `${root}/a.ms`, RESOLVE_ONCE_A);
+	checkWithoutErrors(db, `${root}/a.ms`);
+	return db;
+}
+
+const RESOLVE_ONCE_A = 'import { b } from "./b";\nimport { d } from "./d";\nexport function a(): int32 {\n\treturn 1;\n}\nconst x: int32 = b() + d();\n';
+
+function resolutionsOfEdit(db: TransAmDb, root: string, text: string): int32 {
+	dbSetFileText(db, `${root}/a.ms`, text);
+	const before = db.absent.moduleResolutions;
+	checkWithoutErrors(db, `${root}/a.ms`);
+	return db.absent.moduleResolutions - before;
+}
+
+function checkWithoutErrors(db: TransAmDb, path: string): void {
+	const errors = dbTypeCheck(db, path)!.errors;
+	if (errors.length > 0) throw new Error(`${path}: ${errors[0].message}`);
+}
+
+test "a check after an edit resolves the imports of the edited module only, once whatever the number of binds that walk to it" {
+	const root = "/resolveOnce";
+	const db = resolveOnceDb(root);
+	const edits = [RESOLVE_ONCE_A + "const zz: int32 = 5;\n", RESOLVE_ONCE_A + "const zz: int32 = 5;\n/* note */\n"];
 	for (let i = 0; i < edits.length; i += 1) {
-		dbSetFileText(db, `${root}/a.ms`, edits[i]);
-		const before = db.absent.moduleResolutions;
-		assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
-		const resolved = db.absent.moduleResolutions - before;
-		assert resolved == 4, `edit ${i}: the imports of ${resolved} modules were resolved in one check of a cycle of 3 and a leaf`;
+		const resolved = resolutionsOfEdit(db, root, edits[i]);
+		assert resolved == 1, `edit ${i}: the imports of ${resolved} modules were resolved after an edit of one module of a cycle of 3 and a leaf`;
 	}
+}
+
+test "a path gaining or losing its file resolves the imports of every module of the walk again" {
+	const root = "/resolveAgain";
+	const db = resolveOnceDb(root);
+	dbSetFileText(db, `${root}/e.ms`, "export const e: int32 = 1;\n");
+	const gained = resolutionsOfEdit(db, root, RESOLVE_ONCE_A + "const zz: int32 = 5;\n");
+	dbRefreshExternalRead(db, `${root}/e.ms`);
+	const lost = resolutionsOfEdit(db, root, RESOLVE_ONCE_A);
+	assert gained == 4, `${gained} modules resolved after a file was created`;
+	assert lost == 4, `${lost} modules resolved after a file was removed`;
+}
+
+function cycleRoot(root: string, back: boolean): TransAmDb {
+	const db = createTransAmDb();
+	dbSetFileText(db, `${root}/d.ms`, "export function d(): int32 {\n\treturn 2;\n}\n");
+	dbSetFileText(db, `${root}/c.ms`, back ? 'import { a } from "./a";\nexport function c(): int32 {\n\treturn a();\n}\n' : "export function c(): int32 {\n\treturn 3;\n}\n");
+	dbSetFileText(db, `${root}/b.ms`, 'import { c } from "./c";\nexport function b(): int32 {\n\treturn c();\n}\n');
+	dbSetFileText(db, `${root}/a.ms`, CYCLE_ENTRY);
+	return db;
+}
+
+const CYCLE_ENTRY = 'import { b } from "./b";\nimport { d } from "./d";\nexport function a(): int32 {\n\treturn 1;\n}\nconst x: int32 = b() + d();\n';
+
+test "a read inside a check binds a module the check imports and not one outside its imports" {
+	const root = "/readsOutside";
+	const db = createTransAmDb();
+	const dep = `${root}/dep.ms`;
+	const lib = `${root}/lib.ms`;
+	const main = `${root}/main.ms`;
+	dbSetFileText(db, dep, "export function id<T>(x: T): T {\n\treturn x;\n}\n");
+	dbSetFileText(db, lib, 'import { id } from "./dep";\nexport const k = id(1);\n');
+	dbSetFileText(db, main, 'import { k } from "./lib";\nexport const m = k;\n');
+	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, lib), getFileId(db.fileInput, dep));
+	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, main), getFileId(db.fileInput, lib));
+	dbEnsureExportsRegistered(db, main, new HashSet<string>(), getCancelVersion(db.cancelCtx));
+	enterCheckProbes(db.absent);
+	db.checkInProgress.add(lib);
+	_checkingDb = db;
+	makeModuleCurrent(main);
+	const outside = db.bound.get(main) == null;
+	makeModuleCurrent(dep);
+	const imported = db.bound.get(dep) != null;
+	_checkingDb = null;
+	db.checkInProgress.delete(lib);
+	leaveCheckProbes(db.absent);
+	assert outside, "the entry, which the module in check does not import, was bound by a read";
+	assert imported, "the import the module in check reads was not bound";
+}
+
+test "a check binds an import only when it reads that module's context" {
+	const root = "/readsOnly";
+	const db = cycleRoot(root, true);
+	assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+	assert db.cache.bound == 1, `${db.cache.bound} binds for a check of a cycle of 3 and a leaf that reads no other module's context`;
+}
+
+test "a chain of imports without a back edge binds nothing but the checked module" {
+	const root = "/readsChain";
+	const db = cycleRoot(root, false);
+	assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+	assert db.cache.bound == 1, `${db.cache.bound} binds for a check of a chain that reads no other module's context`;
+}
+
+const COLD_A = 'import { B } from "./b";\nimport { D } from "./d";\nexport const ab: B = new B();\nexport const ad: D = new D();\n';
+const COLD_FILES = [
+	["a.ms", COLD_A],
+	["b.ms", 'import { C } from "./c";\nexport class B {\n\tw: int32 = 2;\n}\nexport function mc(): C {\n\treturn new C();\n}\n'],
+	["c.ms", 'import { ab } from "./a";\nexport class C {\n\tu: int32 = 3;\n}\nexport function cw(): int32 {\n\treturn ab.w;\n}\n'],
+	["d.ms", "export class D {\n\tv: int32 = 1;\n}\n"],
+	["r.ms", 'export { ab, ad } from "./a";\n'],
+];
+const COLD_READS = "const s: string = ab.w;\nconst t: string = ad.v;\n";
+const COLD_ERRORS = "2: Type 'int32' is not assignable to type 'string'; 3: Type 'int32' is not assignable to type 'string'";
+
+function checkWithImportsOnDisk(name: string, from: string): string[] {
+	const dir = resolveTmpDir(name);
+	for (const f of COLD_FILES) writeFile(`${dir}/${f[0]}`, f[1]);
+	const db = createTransAmDb();
+	dbSetFileText(db, `${dir}/e.ms`, `import { ab, ad } from "${from}";\n` + COLD_READS);
+	const messages: string[] = [];
+	for (const e of dbTypeCheck(db, `${dir}/e.ms`).errors) messages.push(`${e.line}: ${e.message}`);
+	removeAll(dir);
+	return [`${db.cache.collected}`, messages.join("; ")];
+}
+
+test "a cold check of an import cycle with a leaf collects each module once and the module collected at the back edge once more" {
+	const run = checkWithImportsOnDisk("coldCycle", "./a");
+	assert run[1] == COLD_ERRORS, `the importer read placeholder types of the back edge's module: ${run[1]}`;
+	assert run[0] == "5", `${run[0]} collections of a, b, c and d, a collected at the back edge`;
+}
+
+test "a cold check that reaches an import cycle through a re-export collects each module once and the module collected at the back edge once more" {
+	const run = checkWithImportsOnDisk("coldReexport", "./r");
+	assert run[1] == COLD_ERRORS, `the importer read placeholder types of the back edge's module: ${run[1]}`;
+	assert run[0] == "6", `${run[0]} collections of r, a, b, c and d, a collected at the back edge`;
+}
+
+test "an import whose generic the checked module instantiates is bound and its sibling import is not" {
+	const root = "/readsGeneric";
+	const db = createTransAmDb();
+	dbSetFileText(db, `${root}/g.ms`, "export function id<T>(x: T): T {\n\treturn x;\n}\n");
+	dbSetFileText(db, `${root}/h.ms`, "export function h(): int32 {\n\treturn 2;\n}\n");
+	dbSetFileText(db, `${root}/a.ms`, 'import { id } from "./g";\nimport { h } from "./h";\nexport const x = id(1);\nexport const y: int32 = h();\n');
+	assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+	assert db.bound.get(`${root}/g.ms`) != null, "the module whose generic was instantiated has no bound unit";
+	assert db.bound.get(`${root}/h.ms`) == null, "an import nothing read was bound";
+	assert db.cache.bound == 2, `${db.cache.bound}`;
+}
+
+test "the first comment edit after a check of a module in an import cycle binds and collects it once" {
+	const root = "/cycFirst";
+	const db = cycleRoot(root, true);
+	assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+	const lines: string[] = [];
+	for (const note of ["one", "two"]) {
+		const bound = db.cache.bound;
+		const collected = db.cache.collected;
+		dbSetFileText(db, `${root}/a.ms`, CYCLE_ENTRY + "/" + `/ ${note}\n`);
+		assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+		lines.push(`bound +${db.cache.bound - bound} collected +${db.cache.collected - collected}`);
+	}
+	assert lines.join(", ") == "bound +1 collected +1, bound +1 collected +1", lines.join(", ");
+}
+
+const WAITING_A = 'import { b } from "./b";\nexport function a(): int32 {\n\treturn 1;\n}\nconst x: int32 = b();\n';
+
+function waitingCycle(root: string): TransAmDb {
+	const db = createTransAmDb();
+	dbSetFileText(db, `${root}/z.ms`, 'import { a } from "./a";\nexport function z(): int32 {\n\treturn a();\n}\n');
+	dbSetFileText(db, `${root}/c.ms`, 'import { b } from "./b";\nexport function c(): int32 {\n\treturn 3;\n}\nexport function cb(): int32 {\n\treturn b();\n}\n');
+	dbSetFileText(db, `${root}/b.ms`, 'import { c } from "./c";\nimport { z } from "./z";\nexport function b(): int32 {\n\treturn c() + z();\n}\n');
+	dbSetFileText(db, `${root}/a.ms`, WAITING_A);
+	return db;
+}
+
+test "a comment edit of a module in an import cycle reads each module's surface once per surface stamp change to decide the cycle" {
+	const root = "/waitingCycle";
+	const db = waitingCycle(root);
+	assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+	const lines: string[] = [];
+	for (const note of ["one", "two"]) {
+		const reads = db.exportStore.closureReads;
+		const collected = db.cache.collected;
+		dbSetFileText(db, `${root}/a.ms`, WAITING_A + "/" + `/ ${note}\n`);
+		assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+		lines.push(`reads +${db.exportStore.closureReads - reads} collected +${db.cache.collected - collected}`);
+	}
+	assert lines.join(", ") == "reads +8 collected +1, reads +8 collected +1", `${lines.join(", ")}: the write and the collection of a move a stamp, so 8 reads for 4 modules`;
+}
+
+const CYCLE_HELPER = "import { thrice } from \"./deep\";\n\nexport function twice(n: int32): int32 { return n * 2; }\n\nexport function sixfold(n: int32): int32 { return thrice(twice(n)); }\n\nexport class Tag {\n\tlabel: string = \"tag\";\n}\n";
+const CYCLE_GENERICS = "import { twice, sixfold, Tag } from \"./helper\";\nimport { useIt } from \"./b\";\n\nexport function apply<T>(v: int32, body: () => T): T {\n\tconst n = twice(v);\n\treturn body();\n}\n\nexport function applyTyped<T>(v: int32, body: () => T): string {\n\tconst tag = new Tag();\n\treturn `${twice(v) / 2}${tag.label}:${body()}`;\n}\n\nexport function applyDeep<T>(v: int32, body: () => T): string {\n\treturn `${body()} ${sixfold(v)}`;\n}\n\nexport function guarded<T>(body: () => T): T {\n\tconst before = twice(1);\n\ttry {\n\t\treturn body();\n\t} finally {\n\t\tsixfold(before);\n\t}\n}\n\nexport function run(): string { return useIt(); }\n";
+const CYCLE_USER = "export function useIt(): string {\n\treturn `${apply<string>(3, (): string => \"ok\")} ${applyTyped<int32>(2, (): int32 => 7)} ${applyDeep<string>(1, (): string => \"deep\")} ${guarded((): string => \"inferred\")}`;\n}\n";
+
+test "generics of a module in an import cycle instantiate in the module checked first, direct import" {
+	const root = "/shapeDirect";
+	const files = [
+		[`${root}/deep.ms`, "export function thrice(n: int32): int32 { return n * 3; }\n"],
+		[`${root}/helper.ms`, CYCLE_HELPER],
+		[`${root}/a.ms`, CYCLE_GENERICS],
+		[`${root}/b.ms`, 'import { apply, applyTyped, applyDeep, guarded } from "./a";\n\n' + CYCLE_USER],
+	];
+	assert checkLoadedInOrder(files, [`${root}/b.ms`]) == "";
+}
+
+test "generics of a module in an import cycle instantiate in the module checked first, re-exported by a third module" {
+	const root = "/shapeReexport";
+	const files = [
+		[`${root}/deep.ms`, "export function thrice(n: int32): int32 { return n * 3; }\n"],
+		[`${root}/helper.ms`, CYCLE_HELPER],
+		[`${root}/a.ms`, CYCLE_GENERICS],
+		[`${root}/mid.ms`, 'export { apply, applyTyped, applyDeep, guarded } from "./a";\n'],
+		[`${root}/b.ms`, 'import { apply, applyTyped, applyDeep, guarded } from "./mid";\n\n' + CYCLE_USER],
+	];
+	assert checkLoadedInOrder(files, [`${root}/b.ms`]) == "";
+}
+
+test "a generic class method of an indirect import instantiates in the module checked first" {
+	const root = "/shapeMethod";
+	const files = [
+		[`${root}/c.ms`, "export class Box<T> {\n\tv: T;\n\tconstructor(v: T) { this.v = v; }\n\tmap<U>(f: (x: T) => U): U { return f(this.v); }\n}\n"],
+		[`${root}/mid.ms`, 'import { Box } from "./c";\n\nexport function make(): Box<int32> { return new Box<int32>(4); }\n'],
+		[`${root}/b.ms`, 'import { make } from "./mid";\n\nexport function useIt(): string {\n\treturn make().map<string>((x: int32): string => `${x}`);\n}\n'],
+	];
+	assert checkLoadedInOrder(files, [`${root}/b.ms`]) == "";
 }
 
 test "an empty file on disk is a module an import resolves to" {
@@ -3765,6 +4329,14 @@ test "a comment or whitespace edit of an imported module rebinds no importer and
 	}
 }
 
+test "a check digests the tree of no module it imports, only its own" {
+	const root = "/earlyUndigested";
+	const db = earlyDb(root, EARLY_LEAF);
+	assert earlyMessages(db, root) != "";
+	const texts = db.exportStore.implTexts;
+	assert texts.size == 1 && texts.has(getFileId(db.fileInput, `${root}/top.ms`)), `${texts.size} modules digested`;
+}
+
 test "a body edit of an imported module answers as a fresh db" {
 	const edits = [
 		EARLY_LEAF.replace("return a;", "return a + 0;"),
@@ -3809,7 +4381,7 @@ test "a class keeps its identity across an edit of its module, so no Box is not 
 	}
 }
 
-test "a registered entry whose import's implementation changed is collected again, a current one is served as held" {
+test "a registered entry whose import's surface changed is collected again, a current one is served as held" {
 	const root = "/ensureStale";
 	const db = createTransAmDb();
 	dbSetFileText(db, `${root}/leaf.ms`, "export type T = int32;\n");
@@ -3846,6 +4418,82 @@ test "a registered entry stays held after an unrelated file is written, over an 
 		dbEnsureModuleExports(db, top);
 		assert db.cache.collected == held, `${db.cache.collected - held} collections of a current entry at depth ${depth}`;
 	}
+}
+
+const CONSUMED_LEAF = "export function g() {\n\treturn 1;\n}\nexport function h(): int32 {\n\treturn 2;\n}\n";
+const CONSUMED_MID = 'import { g } from "./leaf";\nimport { Tag } from "./top";\nexport const gv = g();\nexport function tag(t: Tag): int32 {\n\treturn t.n;\n}\n';
+const CONSUMED_TOP = 'import { gv, tag } from "./mid";\nimport { qv } from "./q";\nimport { h } from "./leaf";\nexport class Tag {\n\tn: int32 = 1;\n}\nconst k: int32 = gv;\nconst kq: int32 = qv;\nconst kh: int32 = h();\nconst kt: int32 = tag(new Tag());\n';
+
+function consumedDb(root: string, leaf: string): TransAmDb {
+	const db = createTransAmDb();
+	dbSetFileText(db, `${root}/leaf.ms`, leaf);
+	dbSetFileText(db, `${root}/mid.ms`, CONSUMED_MID);
+	dbSetFileText(db, `${root}/q.ms`, 'import { gv } from "./mid";\nexport const qv = gv;\n');
+	dbSetFileText(db, `${root}/top.ms`, CONSUMED_TOP);
+	return db;
+}
+
+function consumedMessages(db: TransAmDb, root: string): string {
+	const messages: string[] = [];
+	for (const e of dbTypeCheck(db, `${root}/top.ms`).errors) messages.push(`${e.line}: ${e.message}`);
+	return messages.join("; ");
+}
+
+test "a type inferred from a body and read already typed by another module's binding reaches that binding's reader when the body changes" {
+	const root = "/consumedTyped";
+	const db = consumedDb(root, CONSUMED_LEAF);
+	assert consumedMessages(db, root).indexOf("string") < 0;
+	const edited = CONSUMED_LEAF.replace("return 1;", 'return "s";');
+	dbSetFileText(db, `${root}/leaf.ms`, edited);
+	const after = consumedMessages(db, root);
+	const fresh = consumedMessages(consumedDb(`${root}Fresh`, edited), `${root}Fresh`);
+	assert after == fresh, `${after} | ${fresh}`;
+	assert after.indexOf("8: Type 'string' is not assignable to type 'int32'") >= 0, after;
+	const collected = db.cache.collected;
+	dbSetFileText(db, `${root}/top.ms`, CONSUMED_TOP + "const kp: int32 = 4;\n");
+	assert consumedMessages(db, root) == after;
+	assert db.cache.collected - collected == 1, `${db.cache.collected - collected} collections after a private edit of the checked module, which no module consumed`;
+}
+
+test "a private declaration edit in an import cycle collects the edited module, an export added collects the cycle" {
+	const root = "/surfaceCycle";
+	const db = cycleRoot(root, true);
+	assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+	const lines: string[] = [];
+	for (const added of ["const zp: int32 = 7;\n", "export function az(): int32 {\n\treturn 9;\n}\n"]) {
+		const collected = db.cache.collected;
+		dbSetFileText(db, `${root}/a.ms`, CYCLE_ENTRY + added);
+		assert dbTypeCheck(db, `${root}/a.ms`).errors.length == 0;
+		lines.push(`collected +${db.cache.collected - collected}`);
+	}
+	assert lines.join(", ") == "collected +1, collected +3", lines.join(", ");
+}
+
+const DECIDED_TWICE_A = 'import { xv } from "./x";\nexport function a(): int32 {\n\treturn 1;\n}\nconst k: int32 = xv;\n';
+
+function decidedTwiceDb(root: string, a: string): TransAmDb {
+	const db = createTransAmDb();
+	dbSetFileText(db, `${root}/y.ms`, 'import { xv } from "./x";\nexport const yv: int32 = 3;\nexport function yx(): int32 {\n\treturn xv;\n}\n');
+	dbSetFileText(db, `${root}/x.ms`, 'import { yv } from "./y";\nimport { a } from "./a";\nexport const xv: int32 = 2;\nexport function xa(): int32 {\n\treturn a() + yv;\n}\n');
+	dbSetFileText(db, `${root}/a.ms`, a);
+	return db;
+}
+
+function decidedTwiceMessages(db: TransAmDb, root: string): string {
+	const messages: string[] = [];
+	for (const e of dbTypeCheck(db, `${root}/a.ms`).errors) messages.push(`${e.line}: ${e.message}`);
+	return messages.join("; ");
+}
+
+test "a module of a cycle kept inside its own walk before the edited module moved its surface is collected again and keeps its exports" {
+	const root = "/decidedTwice";
+	const db = decidedTwiceDb(root, DECIDED_TWICE_A);
+	assert decidedTwiceMessages(db, root) == "";
+	const edited = DECIDED_TWICE_A + "export function az(): int32 {\n\treturn 9;\n}\n";
+	dbSetFileText(db, `${root}/a.ms`, edited);
+	const after = decidedTwiceMessages(db, root);
+	assert after == decidedTwiceMessages(decidedTwiceDb(`${root}Fresh`, edited), `${root}Fresh`) && after == "", after;
+	assert findModuleExports(db.exportRegistry, `${root}/x.ms`) != null, "the cycle member lost its registered exports";
 }
 
 const CYCLE_A = 'import { B, hb } from "./b";\nexport class A {\n\tv: int32 = 1;\n}\nexport function mk(): B {\n\treturn new B();\n}\nexport const av = hb();\n';

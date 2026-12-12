@@ -20,9 +20,29 @@ sources at every step. The format follows the reference compiler's metamorphic I
   leaving its seal untouched; `artifactPayloadIntegrity.txt` pins the checksum miss and healed hit
   under the same cold-byte/diagnostic oracle.
 - `env: NAME=VALUE` sets a variable for this step and the steps after it; the kept watch session sets it from its replay file (`env NAME=VALUE`) before that build, and a step may change only it. `define: NAME=VALUE` does the same for a define (`--define`; `define NAME=VALUE` in the replay file).
-- `lowered-mode: <mode>` runs this step of the `lowered` replay under that `MSC_LOWER_UNITS_MODE` (default `rw`); `lowered-refused: <text>` declares the build with units must fail with that text while the cold build passes.
+- `lowered-mode: <mode>` runs this step of the `lowered` replay under that `MSC_LOWER_UNITS_MODE` (default `rw`); `lowered-missed: <text>` declares that the `lowered:` line of the build with units names that miss; the step is then compared with the cold build like any other.
 - `lowered-loaded: <a.ms b.ms>` pins which of the case's own modules the `lowered` replay loads from the units of the steps
   before instead of lowering them (sorted, space separated; empty for none). Std modules are not listed.
+- `alive-from-rows: <a.ms b.ms>`, on a step with `analysed-reused`, pins which of the case's own modules the alive set
+  takes from their stored reach rows, with every row key resolved; under `analysed-unverified` it also pins that none of
+  their trees was walked. A verified step compares the rows' alive set with the walk of every tree and fails on a difference.
+- A step with `analysed-unverified` also pins that no reused module's stage-T tree was walked to digest its bodies
+  (`bodyDigests 0` on the `trees of reused modules read by:` line) and, under `MSC_UNIT_BUILD=1`, to home its names
+  (`homeTree 0`) or to run the passes before analysis (`wholePrograms 0`, `hookDecls 0`: they take its stored rows); a
+  verified step in the unit mode compares the names its stage-T unit homes, and what each pass settles and reads from the
+  stored rows, with the walk of every tree, and fails on a difference.
+- `emitted-objects: <a.ms b.ms>` makes every step of the `lowered` replay also build the program to objects with the same units,
+  a new cache directory and an object store the steps share, and pins which of the case's own modules took their object from
+  their stored record without reading its C text (sorted; empty for none); the program must print `expect`.
+- `emitted-tree-free: <a.ms b.ms>`, on a step with `analysed-reused`, pins which of the case's own modules took their stored C
+  record with its own-tree read answered by the unit the tree came from and the raise verdicts written into it after analysis,
+  and every symbol read answered from the declaring module's symbols as its stored unit or this build's analysis holds them.
+  A verified step still emits each taken module and fails on C that differs from its record, and on a tree that differs from
+  the one the unit stands for.
+- `analysed-decoded: <a.ms b.ms>`, on an unverified step with `analysed-reused`, pins which of the case's own reused modules
+  had their analysed tree decoded (sorted; empty for none). The others stand by their stored rows in the pass after analysis,
+  the alive set, the C facts and the claims, and take their C from their record; a module that emits and copies an @inline
+  body of a reused module has that module's tree decoded. The step must print the line counting those decodes.
 - `#!VERIFY` runs the warm session under `MSC_IC_VERIFY=1`: after each warm build the session builds the
   same sources cold in a child process and compares every C unit and the diagnostics, in order; a failed
   warm build is compared by its diagnostics alone. The runner checks that verdict against

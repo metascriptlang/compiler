@@ -221,8 +221,6 @@ msString msNumberToString(double value);
 msString msNumberToStringRadix(double value, double radix);
 /* msNumberToString is the no-radix fast path; msNumberToStringRadix handles arbitrary base */
 msString msBoolToString(int value);
-#define msIntToStr msIntToString
-#define msBoolToStr msBoolToString
 
 /* ===== Splitting & Joining ===== */
 

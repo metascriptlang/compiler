@@ -6,8 +6,9 @@
 
 import { Type, TypeKind, Symbol, Node, NodeKind, FunctionDeclData, CallingConvention, DecoratedDeclData, ExportDeclData, ProgramData } from "../../ast/node";
 import { hasFlag, SymbolFlag } from "../../checker/symbol";
-import { CEmissionFacts, CGen, CSection, addLine, sec, nameSetHas, nameSetAdd, addCGenError } from "./context";
-import { ensureDrcProto, procHeader } from "./types";
+import { CEmissionFacts, CGen, CSection, addLine, sec, nameSetHas, nameSetAdd, addCGenError, noteEmitRead, emitReadsOn } from "./context";
+import { ensureDrcProto, procHeader, noteEmitSym, emitSymKey } from "./types";
+import { lowerTreeDigest, lowerSymKeyOf } from "../../compiler/transam/lowerReads";
 import { mangledFunctionName } from "./names";
 import { placedInstanceOf } from "../../checker/instantiate";
 
@@ -29,11 +30,12 @@ export function ensureCrossModuleProto(g: CGen, calleeName: string, fnType: Read
 		ensureDrcProto(g, calleeName, sym);
 		return;
 	}
-	if (sym != null && copiesInline(g, sym)) {
+	if (sym != null && copiesInline(g, sym, calleeName)) {
 		requestInlineCopy(g, g.emissionFacts, calleeName, sym);
 		return;
 	}
 	if (sym != null && sym.modulePath != "" && sym.modulePath == g.modulePath) return;
+	noteEmitSym(g, sym);
 	const protoKey = "proto:" + calleeName;
 	if (nameSetHas(g.declaredProcs, protoKey)) return;
 	nameSetAdd(g.declaredProcs, protoKey);
@@ -43,7 +45,7 @@ export function ensureCrossModuleProto(g: CGen, calleeName: string, fnType: Read
 }
 
 export function declareClassInit(g: CGen, initName: string, routine: Readonly<Symbol | null>, initType: Readonly<Type>, mutBits: int32): void {
-	if (routine != null && copiesInline(g, routine)) {
+	if (routine != null && copiesInline(g, routine, initName)) {
 		requestInlineCopy(g, g.emissionFacts, initName, routine);
 		return;
 	}
@@ -58,20 +60,33 @@ export function hcrBoundKey(modulePath: string, cName: string): string {
 	return modulePath + "\n" + cName;
 }
 
+function definingModule(facts: Readonly<CEmissionFacts>, cName: string, routine: Readonly<Symbol>): string {
+	return facts.genericOwners.readonlyGet(cName) ?? routine.modulePath;
+}
+
 function refuseUnboundImageName(g: CGen, cName: string, routine: Readonly<Symbol | null>): void {
 	if (routine == null) return;
 	const facts = g.emissionFacts;
-	const owner = facts.genericOwners.readonlyGet(cName) ?? routine.modulePath;
+	const held = facts.genericOwners.readonlyGet(cName);
+	const owner = held ?? routine.modulePath;
+	if (g.readsOn) noteEmitRead(g, "", "owner", cName, facts.hcrModules.size > 0 ? (owner == g.modulePath ? "self" : owner) : held != null ? (held == g.modulePath ? "self" : "other") : owner == g.modulePath ? "own" : "foreign");
 	const image = owner == g.modulePath ? null : facts.hcrModules.readonlyGet(owner);
 	if (image == null || facts.hcrBoundNames.has(hcrBoundKey(g.modulePath, cName))) return;
 	addCGenError(g, `internal: HCR module '${g.modulePath}' names '${cName}' of the reloadable image '${image}' with no binding to it`, 0, 0);
 }
 
-export function copiesInline(g: CGen, sym: Readonly<Symbol>): boolean {
+export function copiesInline(g: CGen, sym: Readonly<Symbol>, cName: string): boolean {
 	if (sym.symbolType == null || sym.symbolType.callConv != CallingConvention.CcInline) return false;
 	if (hasFlag(sym, SymbolFlag.ImportC)) return false;
-	if (g.emissionFacts.preludeUnlowered && sym.modulePath != g.modulePath && inlineDeclOf(g.emissionFacts, sym) == null) return false;
-	return !g.emissionFacts.hcrModules.has(sym.modulePath);
+	const held = g.emissionFacts.preludeUnlowered && sym.modulePath != g.modulePath ? inlineDeclOf(g.emissionFacts, sym) != null || g.emissionFacts.inlineHeld.has(sym) : true;
+	const owner = definingModule(g.emissionFacts, cName, sym);
+	const image = g.emissionFacts.hcrModules.has(owner);
+	if (g.readsOn) {
+		noteEmitRead(g, "", "inlineCopy", emitSymKey(g, sym), `${held ? "1" : "0"}${image ? "1" : "0"}`);
+		if (g.emissionFacts.hcrModules.size > 0) noteEmitRead(g, "", "owner", cName, owner == g.modulePath ? "self" : owner);
+	}
+	if (!held) return false;
+	return !image;
 }
 
 // An @exportName type is one C type under one verbatim name, so a second declaration of that name,
@@ -97,8 +112,51 @@ export function factInlineDecls(facts: CEmissionFacts, program: Node): void {
 		if (decl != null && decl.kind == NodeKind.FunctionDecl) factExportedName(facts, decl.resolvedSym, false);
 		if (decl == null || decl.kind != NodeKind.FunctionDecl || decl.nodeType == null || (decl.data as FunctionDeclData).fnBody == null) continue;
 		const sym = decl.resolvedSym;
-		if (sym != null && sym.symbolType != null && sym.symbolType.callConv == CallingConvention.CcInline) facts.inlineDecls.set(sym!, decl);
+		if (sym != null && sym.symbolType != null && sym.symbolType.callConv == CallingConvention.CcInline) {
+			facts.inlineDecls.set(sym!, decl);
+			facts.inlineHeld.delete(sym!);
+			if (emitReadsOn()) facts.inlineDigests.set(sym!, lowerTreeDigest(decl));
+		}
 	}
+}
+
+// The rows a module stores for the facts factInlineDecls takes from its tree, in statement order: an exported C name (`x`, then 1 for a type) and an @inline routine with a body (`i`, then its body digest). A module whose analysed tree is not decoded gives the same facts from them.
+export function inlineFactRows(program: Node): string[] {
+	const rows: string[] = [];
+	for (const stmt of (program.data as ProgramData).programStmts) {
+		let decl = stmt;
+		if (decl.kind == NodeKind.ExportDecl) decl = (decl.data as ExportDeclData).exportedDecl;
+		if (decl != null && decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
+		if (decl == null) continue;
+		const named = decl.resolvedSym;
+		const kind = decl.kind;
+		if (named != null && named.exportName != "" && (kind == NodeKind.StructDecl || kind == NodeKind.VariableDecl || kind == NodeKind.FunctionDecl)) rows.push(`x\t${kind == NodeKind.StructDecl ? 1 : 0}\t${named.name}\t${lowerSymKeyOf(named)}`);
+		if (kind != NodeKind.FunctionDecl || decl.nodeType == null || (decl.data as FunctionDeclData).fnBody == null) continue;
+		if (named != null && named.symbolType != null && named.symbolType.callConv == CallingConvention.CcInline) rows.push(`i\t0\t${named.name}\t${lowerSymKeyOf(named)}\t${lowerTreeDigest(decl)}`);
+	}
+	return rows;
+}
+
+// The facts of inlineFactRows for a module whose tree is not decoded; its @inline routines are returned, whose bodies are wanted only by a module that copies one. Null, with nothing noted, when a row names no symbol `symOf` finds.
+export function factHeldInline(facts: CEmissionFacts, rows: string[], symOf: (name: string, key: string) => Symbol | null): Symbol[] | null {
+	const syms: Symbol[] = [];
+	for (const row of rows) {
+		const cols = row.split("\t");
+		const sym = symOf(cols[2], cols[3]);
+		if (sym == null) return null;
+		syms.push(sym!);
+	}
+	const inline: Symbol[] = [];
+	for (let i = 0; i < rows.length; i += 1) {
+		const cols = rows[i].split("\t");
+		if (cols[0] == "x") factExportedName(facts, syms[i], cols[1] == "1");
+		else {
+			if (emitReadsOn()) facts.inlineDigests.set(syms[i], cols[4]);
+			facts.inlineHeld.add(syms[i]);
+			inline.push(syms[i]);
+		}
+	}
+	return inline;
 }
 
 export function inlineDeclOf(facts: Readonly<CEmissionFacts>, sym: Readonly<Symbol>): Readonly<Node | null> {
@@ -111,6 +169,11 @@ function requestInlineCopy(g: CGen, facts: Readonly<CEmissionFacts>, calleeName:
 	nameSetAdd(g.declaredProcs, key);
 	const sym = placedInstanceOf(facts.placedInstances!, called);
 	const decl = inlineDeclOf(facts, sym);
+	if (g.readsOn) {
+		noteEmitRead(g, "", "placed", emitSymKey(g, called), emitSymKey(g, sym));
+		noteEmitSym(g, sym);
+		noteEmitRead(g, sym.modulePath, "inlineBody", emitSymKey(g, sym), facts.inlineDigests.readonlyGet(sym) ?? "none");
+	}
 	if (decl == null) {
 		addCGenError(g, `internal: @inline function '${sym.name}' has no declaration to copy into ${g.modulePath}`, 0, 0);
 		return;
@@ -182,4 +245,28 @@ test "an HCR image declares another image's routine it holds a binding to" {
 	const g = imageCall(true);
 	assert g.errors.length == 0;
 	assert extract(sec(g, CSection.ProcHeaders)).contains("double makeBytes(double);");
+}
+
+function inlineInstanceIn(modulePath: string): Symbol {
+	const num = createPrimitive(TypeKind.Float64);
+	const instance = makeSymbol("at", SymbolKind.Function, createFunction([num], ["n"], num), false);
+	instance.symbolType!.callConv = CallingConvention.CcInline;
+	instance.modulePath = modulePath;
+	return instance;
+}
+
+test "an HCR image copies an @inline instance it minted when a core module claimed the instance's one definition" {
+	const facts = new CEmissionFacts();
+	facts.hcrModules.set("/std/crypto/pure/coreNative.ms", "std.crypto.pure.coreNative");
+	factClaimGeneric(facts, "at__uint8", "/std/core/typed/index.ms", true);
+	const g = createCGen(null as unknown as CheckerContext, "/std/crypto/pure/coreNative.ms", createAliveSet(), facts);
+	assert copiesInline(g, inlineInstanceIn("/std/crypto/pure/coreNative.ms"), "at__uint8");
+}
+
+test "a core module calls an @inline instance a reloadable image claimed as an ordinary routine" {
+	const facts = new CEmissionFacts();
+	facts.hcrModules.set("/app/bytes.ms", "bytes");
+	factClaimGeneric(facts, "at__uint8", "/app/bytes.ms", true);
+	const g = createCGen(null as unknown as CheckerContext, "/std/core/typed/index.ms", createAliveSet(), facts);
+	assert !copiesInline(g, inlineInstanceIn("/std/core/typed/index.ms"), "at__uint8");
 }

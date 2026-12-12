@@ -17,7 +17,7 @@
 // GREEN POST-FIX: GUARD-OK.
 
 import { execFileResult, ExecFileResult, cwd, exit, env } from "std/process";
-import { ensureDir, removeAll, exists, readFile } from "std/fs";
+import { ensureDir, removeAll, exists, readFile, readFileBytes } from "std/fs";
 
 const root = cwd();
 const mscEnv = env.get("MSC");
@@ -45,9 +45,9 @@ function run(args: string[]): ExecFileResult {
 }
 
 function calls(path: string, instruction: Readonly<Span<uint8>>): boolean {
-	const read = readFile(path);
-	if (!read.ok) return false;
-	const bytes = read.value.asBytes();
+	const read = readFileBytes(path);
+	if (!read.ok) throw new Error(`cannot read ${path}: ${read.error.message}`);
+	const bytes = read.value;
 	for (let at = 0; at + 8 <= bytes.length; at++) {
 		let same = true;
 		for (let i = 0; i < 8 && same; i++) { same = bytes[at + i] == instruction[i]; }

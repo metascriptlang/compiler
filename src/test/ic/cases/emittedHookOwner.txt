@@ -1,0 +1,37 @@
+A hook added to the module of a generic class changes how an importer releases an instance, so the importer's
+emitted C changes though its tree and the class's exports do not; the module that uses none of it keeps its C.
+#!FILE other.ms
+export function other(): int32 {
+	return 5;
+}
+#!FILE a.ms
+let trail = "";
+export function trailOf(): string {
+	return trail;
+}
+export class Bag<T> {
+	n: T;
+	constructor(n: T) { this.n = n; }
+}
+#!FILE main.ms
+import { Bag, trailOf } from "./a";
+import { other } from "./other";
+function run(): void {
+	const b = new Bag<int32>(3);
+}
+run();
+console.log(`end${trailOf()}${other()}`);
+#!STEP expect: end5; emitted-reused:
+#!FILE a.ms
+let trail = "";
+export function trailOf(): string {
+	return trail;
+}
+export class Bag<T> {
+	n: T;
+	constructor(n: T) { this.n = n; }
+}
+function onDestroy<T>(this self: Bag<T>): void {
+	trail = trail + " d";
+}
+#!STEP expect: end d5; rebuilt; emitted-reused: other.ms

@@ -63,7 +63,7 @@ scope or surviving storage growth.
 
 The bridge table is compiler-side, so Tier 1 exists only where a host compiler does: roles 1 and 2. Roles 3 and 4 get whatever minimal surface the embedder supplies, so their stdlib has to come from Tier 2. Answering "Raiser needs X" with "add a bridge" is a role-1-only answer. Comptime runs a std routine of a `.cms` module through that module's `.rms` tier when one declares it, and a tier that lacks the routine refuses the call rather than falling back to the C body (`raiserTierOf`, `src/codegen/raiser/eval.ms`).
 
-A reached call the Raiser cannot run is a compile error at the call, naming the routine, its module, the reason and the backends whose tier declares it (`src/module/tiers.ms`). The import refuses a module with no Raiser tier (loader) and a name its `.rms` tier lacks (checker); codegen refuses an extern with no bridge, and moves the refusal of a std body it compiles on demand to the outermost call into std. Only that refusal stops the build; other queued codegen errors stay `raiser warning`s, because a demanded body can hold a site its run never reaches. A body nothing calls is never compiled, so its unbridged externs cost nothing. Measured 2026-11-03 on a candidate of `wt/rs-raiser-tier-diagnostic` (Linux):
+A reached call the Raiser cannot run is a compile error at the call, naming the routine, its module, the reason and the backends whose tier declares it (`src/module/tiers.ms`). The import refuses a module with no Raiser tier (loader) and a name its `.rms` tier lacks (checker); codegen refuses an extern with no bridge, and moves the refusal of a std body it compiles on demand to the outermost call into std. A queued codegen error in the program's own code stops the build, as a C codegen error does; inside a std body it stays a `raiser warning` plus a `Trap`, because a demanded std body can hold a site its run never reaches. Measured 2026-12-07 on a candidate of `wt/raiser-speed-lane-failloud` (rtx, handoff `raiserRunFailures`): an unreached pointer index in the program ran and printed `ran` on the installed msc, and on the candidate exits non-zero with the error on stderr and nothing on stdout. A body nothing calls is never compiled, so its unbridged externs cost nothing. Measured 2026-11-03 on a candidate of `wt/rs-raiser-tier-diagnostic` (Linux):
 
 | Probe | Output |
 |---|---|
@@ -106,6 +106,21 @@ Per call, measured 2026-11-04 on rtx (Linux x86_64, Ryzen 9 9950X), one run of `
 | `implementRoutineInPlace` doing `Math.sqrt` | 28.2 |
 | `implementRoutine` doing `Math.sqrt` | 34.1 |
 | the same loop compiled to C | 4.5 |
+
+## Embedding — many VMs of one program
+
+`spawnProgram` (`src/embed/index.ms`) starts another VM of a loaded program that shares its decoded module, artifact and registry; `closeInterpreter` takes one out. The shape is Dart's isolate group: program structure shared; globals, heaps, host routines and printed output per interpreter; and one in-place reload reaching every VM of the program, each printing to its own interpreter (pins: `src/test/handoff/raiserSharedProgram.ms`).
+
+Measured 2026-12-11 on rtx (Linux x86_64), host built `--release --lto=off` from main `6595eeb2d3db` plus this API, a std-only program whose artifact is 1239 KiB, one process per run, growth of `VmRSS` (probe kept outside the repo at `~/metascript/.scratch/raiser-vm-probe/`):
+
+| 50 VMs through | RSS growth | per added VM | load per VM |
+|---|---|---|---|
+| `loadProgram` | +1016 MiB | 20.8 MiB | 36 ms |
+| `spawnProgram` (the first VM is a load) | +31 MiB | 0.16 MiB | 2.2 ms |
+
+Of `loadProgram`'s ~20 MiB, about 6.5 MiB is the decoded module (a run keeping only the module grew 6.5 MiB per VM) and the rest the artifact and registry each VM kept for its reloads.
+
+Not covered: VMs on different threads (the host registry's active routines and heaps are module globals in `src/raiser/hostRegistry.ms`), and two different programs sharing their identical std and library chunks, such as Alloium's App and Pages guests, which still decode one copy each.
 
 ## The program's own C
 

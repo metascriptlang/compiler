@@ -11,7 +11,7 @@
 // GREEN POST-FIX: GUARD-OK.
 
 import { execFileResult, ExecFileResult, cwd, exit, env, findOnPath } from "std/process";
-import { writeFile, ensureDir, removeAll, exists, readDir, readFile } from "std/fs";
+import { writeFile, ensureDir, removeAll, exists, readDir, readFileBytes } from "std/fs";
 import { dirname } from "std/fs/path";
 
 const root = cwd();
@@ -99,8 +99,13 @@ if (again.exitCode != 0) report(`rebuild without --strip failed: ${again.output}
 sections("rebuilt deploy artifact", program, ".text ");
 sections("rebuilt .debug copy", `${program}.debug`, ".text .symtab .strtab ");
 
+writeFile(`${program}.debug`, "not an ELF file");
+const repaired = build(["prog.ms", "--os=solana", `--output=${program}`]);
+if (repaired.exitCode != 0) report(`repair of damaged .debug copy failed: ${repaired.output}${repaired.errorOutput}`);
+sections("repaired .debug copy", `${program}.debug`, ".text .symtab .strtab ");
+
 function size(path: string): int64 {
-	const r = readFile(exists(`${path}.exe`) ? `${path}.exe` : path);
+	const r = readFileBytes(exists(`${path}.exe`) ? `${path}.exe` : path);
 	return r.ok ? r.value.length as int64 : -1;
 }
 

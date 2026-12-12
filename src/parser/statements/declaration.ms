@@ -6,7 +6,7 @@ import { Node, NodeKind, ProgramData, TypeFunctionData, TypeGenericData, Identif
 import { ParserState, current, advance, isAtEnd, peek, consumeSemicolon, skipBalanced, collectTokenText, finishNode, finishOnce, finishAfter, finishToken } from "../cursor";
 import { skipGenericParams, captureGenericParams, captureDeclarationTypeParams } from "../generics";
 import { splitTopLevel, optionalizeTypeString } from "../../utils/string";
-import { skipTypeAnnotation, parseTypeExpr, captureType, parseMethodSignatureType } from "../typeAnnotation";
+import { skipTypeAnnotation, captureType, parseMethodSignatureType } from "../typeAnnotation";
 import { parseParamList, extractParamNames, extractParamTypes, captureOptionalType, getLastTypeExpr, skipOptionalType, getLastParsedDefaults, getLastParamTypeExprs, getLastParamLocations, getLastParamPatterns, getLastParamProps, prependParamPatterns, isIdentLike, isPropertyName, isDeclaredMemberName, liftParamModifiers } from "../util";
 import { callBlockParser, callExprParser } from "./callbacks";
 import { programOk, stmtKind, stmtAt, parseSource } from "./validation";

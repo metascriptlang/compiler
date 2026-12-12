@@ -2,7 +2,7 @@ import {
 	Node, NodeKind, Symbol, SymbolKind, FlowNode, FlowFlag, FlowList,
 	IdentifierData, BinaryExprData, MoveExprData, OutExprData, CallExprData, NewExprData,
 	HiddenDerefData, HiddenStdConvData, ArrayLiteralData, ObjectLiteralData, SpreadExprData,
-	UpdateExprData, Type, TypeKind, BlockStmtData, ProgramData,
+	UpdateExprData, TypeKind, BlockStmtData, ProgramData,
 	FunctionDeclData, MethodDeclData, ConstructorDeclData, ArrowFunctionData, FunctionExprData, MemberExprData, ArrayAccessData, TestDeclData,
 } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
@@ -12,7 +12,7 @@ import { Overlap, Place, PlaceScope, StepKind, overlap, placeOf, readPlacesOf, p
 import { routineBody } from "./effects";
 import { hasFlag, SymbolFlag } from "./symbol";
 import { isSinkTypeForParam } from "./types";
-import { passesByAddress, checkCallExclusivity } from "./refExclusive";
+import { needsExclusivityCheck, checkCallExclusivity } from "./refExclusive";
 
 export interface MoveEvent {
 	at: Node;
@@ -117,7 +117,7 @@ function collectMoves(node: Node | null, scan: MoveScan, routines: Node[]): void
 			}
 		},
 		NodeKind.CallExpr => {
-			if (passesByAddress(node)) {
+			if (needsExclusivityCheck(node)) {
 				scan.byAddress.push(node);
 				scan.byAddressIn.push(routines.length > 0 ? routines[routines.length - 1] : null);
 			}

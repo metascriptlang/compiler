@@ -1,0 +1,34 @@
+In the unit mode a struct's lifecycle hooks declared in the module being analysed give their own writes, so a for-of binding passed to a reading routine of the same module stays a borrow. The copy hook marks every copy in the value it makes, so a copied binding prints a different sum.
+#!FILE main.ms
+struct Key { id: int32; tag: string; }
+
+function onCopy(this ref dest: Key, src: Key): void { dest.id = src.id + 100; dest.tag = src.tag; }
+
+function idOf(k: Key): int32 { return k.id; }
+
+function sum(keys: Key[]): int32 {
+	let total: int32 = 0;
+	for (const k of keys) total += idOf(k);
+	return total;
+}
+
+const keys: Key[] = [{ id: 1, tag: "a" }, { id: 2, tag: "b" }];
+console.log(`sum=${sum(keys)}`);
+#!STEP env: MSC_UNIT_BUILD=1; expect: sum=3
+#!FILE main.ms
+struct Key { id: int32; tag: string; }
+struct Wrap { k: Key; n: int32; }
+
+function onCopy(this ref dest: Key, src: Key): void { dest.id = src.id + 100; dest.tag = src.tag; }
+
+function idOf(w: Wrap): int32 { return w.k.id; }
+
+function sum(ws: Wrap[]): int32 {
+	let total: int32 = 0;
+	for (const w of ws) total += idOf(w);
+	return total;
+}
+
+const ws: Wrap[] = [{ k: { id: 1, tag: "a" }, n: 1 }, { k: { id: 2, tag: "b" }, n: 2 }];
+console.log(`wrap=${sum(ws)}`);
+#!STEP rebuilt; expect: wrap=3

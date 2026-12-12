@@ -1,8 +1,8 @@
 import { Node, Symbol, SymbolKind, SymbolFlag, Type, TypeKind, TypeFlag, strongNodes } from "../../ast/node";
 import { makeSymbol, symbolKey, builtinKindName } from "../../checker/symbol";
-import { createStruct } from "../../checker/types";
-import { CheckerContext, buildExportInfo, errorCount, ExtensionMethod, DispMethodEntry } from "../../checker/context";
-import { TaText, createText, textOf, hNull, hS as putString, hI as putInt, hB as putBool, nodeText, surfaceTextAndRefs } from "./hash";
+import { createStruct, copyTypeShallow, typeKey, instanceIdentityFlags } from "../../checker/types";
+import { CheckerContext, buildExportInfo, errorCount, ExtensionMethod, DispMethodEntry, ExportedSymInfo } from "../../checker/context";
+import { TaText, createText, textOf, hNull, hS as putString, hI as putInt, hB as putBool, nodeText, surfaceText, surfaceTextAndRefs } from "./hash";
 import { createTransAmDb, dbSetFileText, dbParse, dbTypeCheck, TransAmDb } from "./index";
 import { recordModuleImport } from "./moduleDeps";
 import { getFileId } from "./fileInput";
@@ -14,7 +14,10 @@ enum TypeShape { Plain, Param, Instance }
 class DigestState {
 	modulePath: string;
 	ids: HashMap<Type, int32>;
+	instances: HashMap<string, int32>;
 	expanded: HashSet<Symbol>;
+	foreignByKey: boolean;
+	active: HashMap<Type, int32>;
 }
 
 function shapeOf(kind: TypeKind): TypeShape {
@@ -58,17 +61,43 @@ function putNodes(out: TaText, nodes: Node[] | null): TaText {
 	return out;
 }
 
+// A type with no declaring symbol is one object only while this process's sharing tables hold it: a unit or a
+// segment that restores types leaves those tables empty, so equal copies are separate objects there. It is
+// written whole each time, because a back-reference to an object makes the text depend on how the type was obtained.
+// A type met again while it is being written is a cycle, told apart by its depth in the walk, not by the object.
+// A generic instance without a declaring symbol is told apart by its canonical key; the copy takes no number of
+// its own, or the numbers would shift. A generic parameter is one declared object and keeps its back-reference.
+function isKnownByValue(t: Type): boolean {
+	return t.sym == null && shapeOf(t.kind) == TypeShape.Plain;
+}
+
 function putType(st: DigestState, out: TaText, t: Type | null): TaText {
 	if (t == null) return hNull(out);
-	const seen = st.ids.get(t);
+	if (!isKnownByValue(t)) return putTypeBody(st, out, t, false);
+	const depth = st.active.get(t);
+	if (depth != null) return putString(out, `@^${depth}`);
+	st.active.set(t, st.active.size);
+	const written = putTypeBody(st, out, t, true);
+	st.active.delete(t);
+	return written;
+}
+
+function putTypeBody(st: DigestState, out: TaText, t: Type, byValue: boolean): TaText {
+	const seen = byValue ? null : st.ids.get(t);
 	if (seen != null) return putString(out, `@${seen}`);
-	st.ids.set(t, st.ids.size);
 	const shape = shapeOf(t.kind);
+	if (shape == TypeShape.Instance && t.sym == null) {
+		const key = `${typeKey(t)}|${t.typeName}|${instanceIdentityFlags(t.typeFlags).toItems().map((f): string => `${f as int32}`).join(",")}`;
+		const same = st.instances.get(key);
+		if (same != null) return putString(out, `@${same}`);
+		st.instances.set(key, st.ids.size);
+	}
+	if (!byValue) st.ids.set(t, st.ids.size);
 	out = putString(putInt(out, t.kind as int32), t.typeName);
 	if (shape != TypeShape.Param && t.sym != null && t.sym.modulePath != st.modulePath) {
 		out = putString(out, symbolKey(t.sym));
 		if (shape == TypeShape.Instance) out = putTypes(st, out, t.typeChildren);
-		return putForeign(st, out, t.sym);
+		return st.foreignByKey ? out : putForeign(st, out, t.sym);
 	}
 	out = putStrings(out, t.typeNames);
 	out = putTypes(st, out, t.typeChildren);
@@ -186,7 +215,7 @@ function putExport(st: DigestState, out: TaText, ctx: CheckerContext, sym: Symbo
 }
 
 export function ifaceDigest(ctx: CheckerContext): string {
-	const st: DigestState = { modulePath: ctx.modulePath, ids: new HashMap<Type, int32>(), expanded: new HashSet<Symbol>() };
+	const st: DigestState = { modulePath: ctx.modulePath, ids: new HashMap<Type, int32>(), instances: new HashMap<string, int32>(), expanded: new HashSet<Symbol>(), foreignByKey: false, active: new HashMap<Type, int32>() };
 	let out = putInt(createText(), ctx.interf.length);
 	for (const sym of ctx.interf) out = putExport(st, out, ctx, sym);
 	out = putString(out, ctx.includeDirectives);
@@ -204,7 +233,10 @@ export function dispatchDigest(entries: DispMethodEntry[]): string {
 		const st: DigestState = {
 			modulePath: entry.classSym.modulePath,
 			ids: new HashMap<Type, int32>(),
+			instances: new HashMap<string, int32>(),
 			expanded: new HashSet<Symbol>(),
+			foreignByKey: false,
+			active: new HashMap<Type, int32>(),
 		};
 		out = putString(out, symbolKey(entry.classSym));
 		out = putString(out, entry.methodName);
@@ -214,6 +246,40 @@ export function dispatchDigest(entries: DispMethodEntry[]): string {
 		out = putRoutine(st, out, entry.sym);
 	}
 	return textOf(out);
+}
+
+// Write a foreign type by its key only: its module's own surface stamp is in every importer's closure, and its full
+// declaration would carry the types a check filled on it.
+export function surfaceDigest(modulePath: string, exports: ExportedSymInfo[]): string {
+	const st: DigestState = { modulePath, ids: new HashMap<Type, int32>(), instances: new HashMap<string, int32>(), expanded: new HashSet<Symbol>(), foreignByKey: true, active: new HashMap<Type, int32>() };
+	let out = putInt(createText(), exports.length);
+	for (const info of exports) {
+		out = putString(out, info.name);
+		const sym = info.sym;
+		if (sym.modulePath != modulePath) {
+			out = putString(out, symbolKey(sym));
+			continue;
+		}
+		out = putSurface(st, out, sym);
+		out = putInt(out, sym.overloads.length);
+		for (const ov of sym.overloads) out = putSurface(st, out, ov);
+		out = putExtension(out, info.ext);
+		out = putInt(out, info.overloadExts.length);
+		for (const ext of info.overloadExts) out = putExtension(out, ext);
+		out = putType(st, out, info.converterTargetType);
+	}
+	return textOf(out);
+}
+
+function putSurface(st: DigestState, out: TaText, sym: Symbol): TaText {
+	out = putInt(out, sym.symbolKind as int32);
+	out = putFlags(out, sym.symFlags.excl(SymbolFlag.Used).excl(SymbolFlag.Consumed).excl(SymbolFlag.OverloadValidated));
+	out = putTypes(st, out, sym.typeParams);
+	out = putType(st, out, sym.symbolType);
+	out = putInt(out, sym.staticFields.length);
+	for (const field of sym.staticFields) out = putType(st, putString(out, field.name), field.symbolType);
+	out = sym.ctorRoutine != null ? putType(st, out, sym.ctorRoutine.symbolType) : hNull(out);
+	return putString(out, surfaceText(sym.declNode));
 }
 
 export function implDigest(parse: Node): string {
@@ -452,4 +518,50 @@ test "an anonymous foreign symbol has no key" {
 	let message = "";
 	try { ifaceDigest(ctx); } catch (e) { message = (e as Error).message; }
 	assert message.contains("is local to its module and has no key"), message;
+}
+
+test "a wrapper type written twice reads the same as one object used twice" {
+	const db = createTransAmDb();
+	dbSetFileText(db, DEP, "export let a: string[] = [];\nexport let b: string[] = [];");
+	const ctx = dbTypeCheck(db, DEP)!;
+	const shared = ifaceDigest(ctx);
+	assert ctx.interf[0].symbolType == ctx.interf[1].symbolType;
+	ctx.interf[1].symbolType = copyTypeShallow(ctx.interf[0].symbolType);
+	assert ifaceDigest(ctx) == shared;
+}
+
+test "a generic instance written twice reads the same as one object used twice" {
+	const db = createTransAmDb();
+	dbSetFileText(db, DEP, "export let a: Promise<string> = null as unknown as Promise<string>;\nexport let b: Promise<string> = null as unknown as Promise<string>;");
+	const ctx = dbTypeCheck(db, DEP)!;
+	ctx.interf[1].symbolType = ctx.interf[0].symbolType;
+	const shared = ifaceDigest(ctx);
+	ctx.interf[1].symbolType = copyTypeShallow(ctx.interf[0].symbolType);
+	assert ifaceDigest(ctx) == shared;
+}
+
+test "a union written twice reads the same as one object used twice" {
+	const db = createTransAmDb();
+	dbSetFileText(db, DEP, "export let a: string | number = 1;\nexport let b: string | number = 2;");
+	const ctx = dbTypeCheck(db, DEP)!;
+	ctx.interf[1].symbolType = ctx.interf[0].symbolType;
+	const shared = ifaceDigest(ctx);
+	assert ctx.interf[0].symbolType.kind == TypeKind.Union;
+	ctx.interf[1].symbolType = copyTypeShallow(ctx.interf[0].symbolType);
+	assert ifaceDigest(ctx) == shared;
+}
+
+test "a union that holds itself reads the same as a copy that holds itself" {
+	const db = createTransAmDb();
+	dbSetFileText(db, DEP, "export let a: string | number = 1;\nexport let b: string | number = 2;");
+	const ctx = dbTypeCheck(db, DEP)!;
+	const one = copyTypeShallow(ctx.interf[0].symbolType);
+	one.typeChildren = [one.typeChildren[0], one];
+	ctx.interf[0].symbolType = one;
+	ctx.interf[1].symbolType = one;
+	const shared = ifaceDigest(ctx);
+	const other = copyTypeShallow(ctx.interf[0].symbolType);
+	other.typeChildren = [other.typeChildren[0], other];
+	ctx.interf[1].symbolType = other;
+	assert ifaceDigest(ctx) == shared;
 }

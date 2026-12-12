@@ -2,9 +2,9 @@ import { argv, cwd, envPairs, execFileCapture, exit, findOnPath, pid, platform }
 import { tmpDir } from "std/os";
 import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
 import { resolve } from "std/fs/path";
-import { blindToTiers, compilerPath, GRAPH_LANES_WINDOWS, laneLog, partName, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
+import { blindToTiers, compilerPath, CORE_TIERS, fullTier, GRAPH_LANES_WINDOWS, laneLog, optionalTiers, partName, scopeTiers, SLOW_TIERS, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
-import { liveTickets, testPeakKb, Ticket } from "./gate/drive";
+import { failedBuildLog, laneNodesIn, liveTickets, testPeakKb, Ticket } from "./gate/drive";
 import { scopeKnown } from "./gate/verdict";
 import { busy, digestOf, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./gate/resume";
 import { acquire, lockQueue, release, scanQueue } from "./gate/queue";
@@ -210,6 +210,23 @@ record("a test file red in each checkout's run logs is one name, whatever the ch
 		.concat(runs("main", "tests", [failsIn(`${nextDir()}/main`), failsIn(`${nextDir()}/main`), failsIn(`${nextDir()}/main`)]))
 		.concat(runs("slice", "tests", [failsIn(`${nextDir()}/slice`), failsIn(`${nextDir()}/slice`), failsIn(`${nextDir()}/slice`)])), "run logs"));
 
+function hexOf(text: string): string {
+	let out = "";
+	for (let i = 0; i < text.length; i++) out += (text.charCodeAt(i) + 256).toString(16).substring(1);
+	return out;
+}
+const timed = (file: string, ms: number, name: string): string => `TESTTIME\t${ms}\t0\t${hexOf(`${cwd()}/${file}`)}\t${hexOf(name)}`;
+const slowLog = log([timed("src/test/c/mine.ms", 12000, "slow in an edited file"), timed("src/test/c/mine.ms", 9999, "quick in an edited file"), timed("src/test/c/theirs.ms", 71000, "slow in an unedited file")], 0);
+record("the tests lane names a test of 10 s or more in a file the slice edits",
+	"gate: tests 3s · 0 red · 0 known · 0 new|slow: src/test/c/mine.ms > slow in an edited file 12s|gate: GREEN (tests)",
+	verdict("{}", [["tests", slowLog]], "{}", [["changed.paths", "src/test/c/mine.ms\n"]]));
+record("a slow test in a file the slice leaves alone, or a quick one in an edited file, is not named",
+	"gate: tests 3s · 0 red · 0 known · 0 new|gate: GREEN (tests)",
+	verdict("{}", [["tests", slowLog]], "{}", [["changed.paths", "src/test/c/other.ms\n"]]));
+record("a TESTTIME row that does not parse is named and leaves the verdict alone",
+	"gate: tests 3s · 0 red · 0 known · 0 new|slow: unreadable TESTTIME row: TESTTIME\tx\t0\t00|gate: GREEN (tests)",
+	verdict("{}", [["tests", log(["TESTTIME\tx\t0\t00"], 0)]], "{}", [["changed.paths", "src/test/c/mine.ms\n"]]));
+
 function unjudged(reason: string, main: string[][], slice: string[][]): string {
 	const out = verdict("{}", [["guard", log(["FAIL hookOrder: the ledger differs"], 1)]], "{}", [["changed.paths", ""]].concat(main).concat(slice), "run logs");
 	return out.includes("|new: hookOrder|") && out.includes("gate: RED") && out.includes(`reruns could not judge, so the new reds stay the slice's: `) && out.includes(reason) ? reason : out;
@@ -334,7 +351,12 @@ record("a land gate picks the lanes tools/gate.sh --dry-run picks, for the same 
 	["the same lines", "the same lines", "the same lines", "the same lines", "the same lines", "the same lines"].join("|"),
 	[picks([], []), picks(["--full"], ["--full"]), picks(["--with", "cache,tsan"], ["--with=cache,tsan"]), picks(["--programs", "beta"], ["--programs=beta"]),
 		picks(["--release"], ["--release"]), picks(["--base", "slice"], ["--base=slice"])].join("|"));
-inPicked("bash", ["-c", "git add -A && " + commit + " -m rest && echo w >src/lexer/a.ms"]);
+inPicked("bash", ["-c", "git add -A && " + commit + " -m rest && mkdir -p src/test/cSlow && echo v >src/test/cSlow/a.ms"]);
+record("a change under a slow tier, or --with tests, runs the slow tiers in both, and a change beside them does not",
+	"the same lines|the same lines|the same lines|the same lines",
+	[picks(["--base", "HEAD"], ["--base=HEAD"]), picks(["--with", "tests", "--base", "HEAD"], ["--with=tests", "--base=HEAD"]),
+		picks(["--base", "slice"], ["--base=slice"]), picks(["--full", "--base", "HEAD"], ["--full", "--base=HEAD"])].join("|"));
+inPicked("bash", ["-c", "rm -rf src/test/cSlow && echo w >src/lexer/a.ms"]);
 record("a change that touches no corpus program leaves corpus and san out in both, until tsan or --programs brings them",
 	"the same lines|the same lines|the same lines",
 	[picks(["--base", "HEAD"], ["--base=HEAD"]), picks(["--with", "tsan", "--base", "HEAD"], ["--with=tsan", "--base=HEAD"]),
@@ -434,7 +456,26 @@ const jobsByMs: string[] = [];
 for (const shards of [3, 1]) for (const job of testJobs(shards)) jobsByMs.push(`${job.file} ${job.shard} ${testNode(job.file, job.shard)} o/${partName("tests", job)}`);
 jobsByMs.push(`${testNode("src/index.ms", "-")} o/${partName("suite", { file: "src/index.ms", shard: "-" })}`);
 record("the tiers, their shards, their nodes and their part files are those of tools/gate.sh",
-	"19 rows|the same rows", `${jobsBySh.length - 1} rows|${firstDifference(jobsBySh, jobsByMs.concat([""]))}`);
+	"35 rows|the same rows", `${jobsBySh.length - 1} rows|${firstDifference(jobsBySh, jobsByMs.concat([""]))}`);
+
+const keptSets: (string[] | null)[] = [null, ["src/test/c/core.ms", "src/test/helpers.ms"], ["src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/js/core.ms"]];
+const wholeSets: string[][] = [[], ["src/test/c/index.ms", "src/test/cSlow/index.ms"], optionalTiers()];
+const scopeBySh = shFunctions(["TIERS", "SLOW_TIERS", "CORE_TIERS", "INERT", "full_tier", "optional_tiers", "tier_reason", "tier_scope"],
+	`lanes_arg=""; release=0; record=0; full=0; for kept in "-" "src/test/c/core.ms src/test/helpers.ms" "src/test/cSlow/index.ms src/test/js/index.ms src/test/js/core.ms"; do for mode in none some all; do with_arg=""; paths=""; [ "$mode" != some ] || paths=$'src/test/c/a.ms\nsrc/test/cSlow/b.ms\nsrc/test/c/core.ms'; [ "$mode" != all ] || with_arg=tests; OUT=${root}/slow; rm -rf $OUT; mkdir -p $OUT/tier; [ "$kept" = - ] || printf '%s\\n' $kept >$OUT/tier/keep; tier_scope; echo "$(paste -sd, $OUT/tier/keep)"; done; done`);
+const scopeByMs: string[] = [];
+for (const kept of keptSets) for (const whole of wholeSets) scopeByMs.push(scopeTiers(kept, whole).join(","));
+record("the tiers a land gate keeps, with a tier whole or only its core, are those of tools/gate.sh",
+	"9 rows|the same rows", `${scopeBySh.length - 1} rows|${firstDifference(scopeBySh, scopeByMs.concat([""]))}`);
+const tierListsBySh = shFunctions(["SLOW_TIERS", "CORE_TIERS", "full_tier", "TIERS", "optional_tiers"], "echo $SLOW_TIERS; echo $CORE_TIERS; optional_tiers | paste -sd' ' -");
+record("the slow, core and optional tiers are those tools/gate.sh lists",
+	[SLOW_TIERS.join(" "), CORE_TIERS.join(" "), optionalTiers().join(" ")].join("|"), tierListsBySh.slice(0, 3).join("|"));
+function importsOf(file: string): string[] {
+	const text = readFile(`${cwd()}/${file}`);
+	return text.ok ? text.value.split("\n").filter((line: string): boolean => line.startsWith("import \"")) : ["unreadable"];
+}
+record("a core index imports only what its full tier imports, and its modules are the ones the tests of its directory name",
+	CORE_TIERS.map((core: string): string => `${core} 0 beyond ${fullTier(core)}`).join("|"),
+	CORE_TIERS.map((core: string): string => `${core} ${importsOf(core).filter((line: string): boolean => !importsOf(fullTier(core)).includes(line)).length} beyond ${fullTier(core)}`).join("|"));
 
 const nodeLogs = `${root}/nodelogs`;
 put(`${nodeLogs}/guard.0.log`, "ok a\n\nSECS=3\nRC=0\nEND\n");
@@ -453,6 +494,35 @@ function joined(lane: string): string {
 }
 record("the logs of a lane's nodes join into the lane log tools/gate.sh reads, with its exit code",
 	"the same|the same|the same|the same|the same", ["guard", "lsp", "hcr", "cache", "fmt"].map((lane: string): string => joined(lane)).join("|"));
+
+const redBuild = "FAIL one: broke\n\nSECS=2\nRC=2\nEND\nerror: lane guard.1: bash -c x exited with 2, expected 0\nboom\n\nSECS=4\nRC=139\nEND\nerror: lane guard.2: bash -c y exited with 139, expected 0\nBuild Summary: 1/3 steps succeeded; 2 failed\n";
+put(`${root}/redBuild.out`, redBuild);
+function redBuildReading(lane: string): string {
+	const bySh = shFunctions(["failed_lane_logs", "graph_lane_log"], `d=${root}/redBuild.${lane}; rm -rf $d; mkdir $d; failed_lane_logs "$(cat ${root}/redBuild.out)" $d; if ls $d/${lane}.*.log >/dev/null 2>&1; then graph_lane_log $d ${lane}; echo "rc $?"; else echo none; fi`).join("|");
+	const made = failedBuildLog(lane, redBuild, []);
+	const byMs = made == null ? "none|" : `${made.text}rc ${made.rc}\n`.split("\n").join("|");
+	return bySh == byMs ? "the same" : `gate.sh: ${bySh} - gate.ms: ${byMs}`;
+}
+record("a failed build's red lane logs are read from its output as tools/gate.sh reads them",
+	"the same|the same", ["guard", "lsp"].map((lane: string): string => redBuildReading(lane)).join("|"));
+const redBuilt = failedBuildLog("guard", redBuild, []);
+const redLogs = new Map<string, string>();
+redLogs.set("guard.1.log", "FAIL one: broke\n\nSECS=2\nRC=2\nEND\n");
+redLogs.set("guard.2.log", "boom\n\nSECS=4\nRC=139\nEND\n");
+const redDirectory = laneLog("guard", ["guard.1.log", "guard.2.log"], (name: string): string | null => redLogs.get(name) ?? null);
+record("a red lane's log read from a failed build gives the verdict the lanes directory gives",
+	`${redDirectory.text}|${redDirectory.rc}|139`,
+	redBuilt == null ? "no verdict" : `${redBuilt.text}|${redBuilt.rc}|${redBuilt.rc}`);
+
+const summaryOf = "error: lane guard.1: x\nBuild Summary: 2/5 steps succeeded; 1 failed\nlanes dependency failure\n|  +- lane guard.0 success 5ms\n|  +- lane guard.1 failure 3ms\n+- lane guard.2 reused 1ms\n+- lane guard.3 success 2ms\n";
+put(`${root}/summary.out`, summaryOf);
+record("the nodes a build's summary shows passed are read as tools/gate.sh reads them",
+	"guard.0,guard.2,guard.3|guard.0,guard.3|guard.0,guard.2,guard.3|guard.0,guard.3",
+	`${laneNodesIn(summaryOf, ["success", "reused"]).join(",")}|${laneNodesIn(summaryOf, ["success"]).join(",")}|${shFunctions(["lane_nodes_in"], `lane_nodes_in "$(cat ${root}/summary.out)" success reused; lane_nodes_in "$(cat ${root}/summary.out)" success`).filter((l: string): boolean => l != "").join("|")}`);
+const greenBeside = failedBuildLog("guard", redBuild, [{ name: "guard.0", text: "ok a\n\nSECS=1\nRC=0\nEND\n" }, { name: "guard.3", text: "ok d\n\nSECS=1\nRC=0\nEND\n" }]);
+record("a failed build's red logs are read beside the logs of its green nodes, in shard order",
+	"ok a\n\nFAIL one: broke\n\nboom\n\nFAIL guard shard 2/4: exit 139 with no named failure\nok d\n\n|139",
+	greenBeside == null ? "no verdict" : `${greenBeside.text}|${greenBeside.rc}`);
 
 const limits = [["12", "", "8", "010", "30"], ["12"], ["3", "4"], ["12", "4", "0"], ["12", "many"], ["12", "-2"]];
 const limitsBySh = shFunctions(["die", "say", "cap_jobs"], limits.map((l: string[]): string => `(cap_jobs ${l.map((a: string): string => `'${a}'`).join(" ")}) 2>&1; echo "rc $?"`).join("; "));
@@ -492,32 +562,37 @@ interface RamRow {
 	peaks: string[];
 	tickets: string[];
 	held: number;
+	windows: boolean;
 }
-const memory = (available: number): string => `MemTotal:       100000000 kB\nMemFree:         1000 kB\nMemAvailable:   ${available} kB\nSwapTotal: 0 kB\n`;
+const memory = (available: number, windows: boolean): string => windows
+	? `MemTotal:       100000000 kB\nMemFree:        ${available} kB\nSwapTotal: 0 kB\n`
+	: `MemTotal:       100000000 kB\nMemFree:         1000 kB\nMemAvailable:   ${available} kB\nSwapTotal: 0 kB\n`;
 const rams: RamRow[] = [
-	{ available: 21000000, node: "tests.a", peaks: [], tickets: [], held: 0 },
-	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: [`7000000 ${pid}`], held: 0 },
-	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: [`7000000 ${pid}`], held: 6000000 },
-	{ available: 21000000, node: "tests.b", peaks: ["tests.a 7000000", "tests.c 12000000"], tickets: [], held: 0 },
-	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: ["7000000 999999999"], held: 0 },
-	{ available: 13584000, node: "suite", peaks: [], tickets: [], held: 0 },
-	{ available: 13583999, node: "suite", peaks: [], tickets: [], held: 0 },
+	{ available: 21000000, node: "tests.a", peaks: [], tickets: [], held: 0, windows: false },
+	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: [`7000000 ${pid}`], held: 0, windows: false },
+	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: [`7000000 ${pid}`], held: 6000000, windows: false },
+	{ available: 21000000, node: "tests.b", peaks: ["tests.a 7000000", "tests.c 12000000"], tickets: [], held: 0, windows: false },
+	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: ["7000000 999999999"], held: 0, windows: false },
+	{ available: 13584000, node: "suite", peaks: [], tickets: [], held: 0, windows: false },
+	{ available: 13583999, node: "suite", peaks: [], tickets: [], held: 0, windows: false },
+	{ available: 21000000, node: "tests.a", peaks: [], tickets: [], held: 0, windows: true },
+	{ available: 13583999, node: "suite", peaks: [], tickets: [], held: 0, windows: true },
 ];
 for (const side of ["sh", "ms"]) for (let i = 0; i < rams.length; i++) {
 	ensureDir(`${root}/ram/${side}/${i}`);
 	for (const peak of rams[i].peaks) put(`${root}/ram/${side}/${i}/peak.${peak.split(" ")[0]}`, `${peak.split(" ")[1]}\n`);
 	for (let t = 0; t < rams[i].tickets.length; t++) put(`${root}/ram/${side}/${i}/run.${t}`, `${rams[i].tickets[t]}\n`);
-	put(`${root}/mem/${i}`, memory(rams[i].available));
+	put(`${root}/mem/${i}`, memory(rams[i].available, rams[i].windows));
 }
 const roomBySh = shFunctions(["TEST_JOB_KB", "test_peak_kb", "live_test_tickets", "test_ram_room"], rams.map((r: RamRow, i: number): string =>
 	`TEST_RAM=${root}/ram/sh/${i} MEMINFO=${root}/mem/${i}; test_rss_kb() { echo ${r.held}; }; test_ram_room ${r.node}; echo "rc $?"`).join("; "));
 const roomByMs = rams.map((r: RamRow, i: number): string => {
 	const ram = `${root}/ram/ms/${i}`;
 	const owed = owedKb(liveTickets(ram).map((t: Ticket): number => t.kb), r.held);
-	return `rc ${ramRoom(memory(r.available), testPeakKb(ram, r.node), owed) ? 0 : 1}`;
+	return `rc ${ramRoom(memory(r.available, r.windows), testPeakKb(ram, r.node), owed) ? 0 : 1}`;
 });
 record("a test starts while the RAM holds its peak beside what running tests owe, by the reckoning of tools/gate.sh",
-	"7 rows|the same rows", `${roomBySh.length - 1} rows|${firstDifference(roomBySh, roomByMs.concat([""]))}`);
+	"9 rows|the same rows", `${roomBySh.length - 1} rows|${firstDifference(roomBySh, roomByMs.concat([""]))}`);
 record("a ticket of a gone gate goes, as tools/gate.sh drops it",
 	"gone|gone", `${exists(`${root}/ram/sh/4/run.0`) ? "kept" : "gone"}|${exists(`${root}/ram/ms/4/run.0`) ? "kept" : "gone"}`);
 

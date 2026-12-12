@@ -16,7 +16,7 @@ import {
 	ConditionalExprData, TypeAssertionData, UpdateExprData,
 	ArrayLiteralData, ArrayAccessData, ObjectLiteralData,
 	MoveExprData, OutExprData, VariableDeclData, AwaitExprData, NewExprData,
-	HiddenDerefData, HiddenStdConvData, BlockStmtData, ExprStmtData, PropertyDeclData, SpreadExprData, ClassDeclData, MethodDeclData,
+	HiddenDerefData, HiddenStdConvData, BlockStmtData, ExprStmtData, PropertyDeclData, SpreadExprData, ClassDeclData,
 	createNodeAt, BuiltinKind } from "../../ast/node";
 import { RaiserOpcode, RaiserInstruction, RaiserSlotShape, ElemWidth, arrayClassSlot, RaiserConvClass, RaiserRegClass, RaiserCombine, raiserABC, raiserABx, raiserAx, convOperand, convClassBits, convClassSigned, fitsImm, immField, branchField, inRefFile, MAX_SLOT, MAX_PLACE_OFFSET, UNOWNED_LIVE, regClassLetter, slotPlace as partPlace, placeOffset } from "../../raiser/bytecode";
 import { RaiserValueKind, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserNil, raiserBool, raiserConstString } from "../../raiser/value";
@@ -24,10 +24,10 @@ import { lookupHost } from "../../raiser/hostRegistry";
 import { opName } from "../../raiser/disasm";
 import { raiserRefusal, stdModuleName, hostRoutineKey } from "../../module/tiers";
 import { demandNativeBridge, isNativeExtern } from "./nativeBridge";
-import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, slotClassesOf, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, hookedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, slotInlineOf, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus } from "./valueCopy";
+import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, hookedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus } from "./valueCopy";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { nonNullMemberOfNullable } from "../../checker/compat";
-import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getProperty, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, storesNothing, typeKey, enumMemberValue, offsetOfField } from "../../checker/types";
+import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, storesNothing, typeKey, offsetOfField } from "../../checker/types";
 import { isSlotUnion, storesUnionTag, objectHolderSlots, objectPathHolders } from "../../checker/fit";
 import { SymbolFlag, classDeclNodeOf, hasFlag, makeSymbol } from "../../checker/symbol";
 import { byteViewRefusal, NO_BYTE_MEMORY, pointerOpRefusal, NO_ADDRESS_ARITHMETIC } from "../../checker/byteViews";
@@ -36,8 +36,8 @@ import {
 	RaiserCompState, localSlotShape, legacyRoutineIndex, emitLoadRoutine, emitInst, allocReg, allocBlock, allocWord, allocFloat, allocBool, convDestClass, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, resolveLocal,
 	isLocalString, declareLocal,
 	emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, patchJumpsTo, codeLen,
-	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, knownRoutineIndex, RaiserPackedRoutine, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
-	callRaiserStmtCompiler, enterSite, emitTrap, emitTrapNil, emitClosurePair, RAISER_KIND_CLOSURE, RAISER_KIND_PLAIN_OBJECT, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, slotInst, resolveGlobal, raiserClassKey, raiserClassId, classSymOfType, landResult, declaredSymbol, emitAbxPlaceholder, patchAbxTo,
+	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, knownRoutineIndex, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
+	callRaiserStmtCompiler, enterSite, emitTrap, emitTrapNil, emitClosurePair, RAISER_KIND_CLOSURE, RAISER_KIND_PLAIN_OBJECT, slotInst, resolveGlobal, raiserClassKey, raiserClassId, classSymOfType, landResult, emitAbxPlaceholder, patchAbxTo,
 } from "./context";
 import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue, cellMaybeFieldOf, emitCellMaybeLoad, emitCellMaybeStore, isCountedString, isCountedBlock, emitReleaseCounted, emitCountedCopy, emitCountedCellPack, emitCountedBlockToCell, emitAddressOfBlock, emitAddressToPacked, emitPackedToAddress } from "./packedValues";
 import { nullAccessHead } from "../../transform/maybeCarrier";
@@ -561,6 +561,13 @@ export function exprIsString(s: RaiserCompState, node: Node): boolean {
 // Returns the register holding the result.
 
 function compileExprInto(s: RaiserCompState, node: Node, target: number): void {
+	if (isBoolLogical(s, node) && classOfReg(s, target as int32) == RaiserRegClass.Bool) {
+		const outer = s.site;
+		enterSite(s, node);
+		emitBoolByJumps(s, node, target as int32);
+		s.site = outer;
+		return;
+	}
 	const startPc = codeLen(s);
 	const firstTemp = s.nextReg;
 	landResult(s, target, startPc, firstTemp, compileExpr(s, node));
@@ -839,6 +846,16 @@ export function movedCountedBlock(s: RaiserCompState, node: Node, valueType: Typ
 	if (held == null || !isCountedBlock(held.valueType)) throw new Error("internal: a counted block is handed on from a use the counted-local predicate did not admit");
 	const result = allocPackedValue(s, s.layouts, valueType);
 	emitPackedCopy(s, s.layouts, result, held);
+	return result;
+}
+
+export function movedCellBlock(s: RaiserCompState, node: Node, valueType: Type): RaiserFramePlace {
+	const reg = node.kind == NodeKind.Identifier ? resolveLocal(s, node.resolvedSym) : -1;
+	const result = compilePackedExpr(s, node, valueType);
+	if (reg >= 0 && storedFramePlace(s, node) == null && !isAddressIdentifier(s, node) && inRefFile(classOfReg(s, reg))) {
+		emitInst(s, raiserABC(RaiserOpcode.RcDec, reg, 0, 0));
+		emitInst(s, raiserABC(RaiserOpcode.WasMoved, reg, 0, 0));
+	}
 	return result;
 }
 
@@ -1427,7 +1444,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			const dereferenced = pointerDerefOf(s, node);
 			if (dereferenced != null) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileAddressOperand(s, dereferenced), skipModifier(node.nodeType)!)).reg;
 			const pointer = compileExpr(s, hd.expr);
-			if (classOfReg(s, pointer) == RaiserRegClass.Word && addressedStructOf(s, node.nodeType) != null) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, pointer, node.nodeType!)).reg;
+			if (classOfReg(s, pointer) == RaiserRegClass.Word && addressedStructOf(s, node.nodeType) != null) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, pointer, skipModifier(node.nodeType)!)).reg;
 			const viewType = hd.expr.kind == NodeKind.Identifier && hd.expr.resolvedSym != null ? hd.expr.resolvedSym.symbolType : hd.expr.nodeType;
 			if (!heldByLocation(s, node.nodeType) || borrowHoldsReference(viewType)) return pointer;
 			const dest = allocFor(s, node.nodeType);
@@ -2465,6 +2482,11 @@ function compileTypeof(s: RaiserCompState, operand: Node): int32 {
 function compileUnaryExpr(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as UnaryExprData;
 	if (d.unaryOp == "typeof") return compileTypeof(s, d.operand);
+	if (isBoolLogical(s, node)) {
+		const result = allocBool(s);
+		emitBoolByJumps(s, node, result);
+		return result;
+	}
 	const srcReg = d.unaryOp == "~" ? compileBitwiseOperand(s, d.operand) : compileExpr(s, d.operand);
 	const dest = allocFor(s, node.nodeType);
 
@@ -2489,8 +2511,33 @@ function compileUnaryExpr(s: RaiserCompState, node: Node): int32 {
 
 // --- Logical (short-circuit) ---
 
+function isBoolLogical(s: RaiserCompState, node: Node): boolean {
+	if (node.kind == NodeKind.UnaryExpr && (node.data as UnaryExprData).unaryOp == "!") {
+		const operand = (node.data as UnaryExprData).operand;
+		return operand.kind == NodeKind.BinaryExpr && (isBoolLogical(s, operand) || isComparisonOp((operand.data as BinaryExprData).operator));
+	}
+	if (node.kind != NodeKind.BinaryExpr) return false;
+	const d = node.data as BinaryExprData;
+	return isLogicalOp(d.operator) && regClassOf(s, d.left.nodeType) == RaiserRegClass.Bool && regClassOf(s, d.right.nodeType) == RaiserRegClass.Bool;
+}
+
+// The operands are read before `dest` is written, so `dest` may be a local the operands read.
+function emitBoolByJumps(s: RaiserCompState, node: Node, dest: int32): void {
+	const taken = condJumps(s, node, true);
+	emitLoadConst(s, dest, raiserBool(false));
+	const past = emitJumpPlaceholder(s);
+	patchJumpsTo(s, taken, codeLen(s));
+	emitLoadConst(s, dest, raiserBool(true));
+	patchJumpTo(s, past, codeLen(s));
+}
+
 function compileLogicalExpr(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as BinaryExprData;
+	if (isBoolLogical(s, node)) {
+		const result = allocBool(s);
+		emitBoolByJumps(s, node, result);
+		return result;
+	}
 	const dest = allocReg(s, joinClass(regClassOf(s, d.left.nodeType), regClassOf(s, d.right.nodeType)));
 
 	// Compile left operand
@@ -2525,6 +2572,15 @@ function compileLogicalExpr(s: RaiserCompState, node: Node): int32 {
 
 function compileCompoundOperand(s: RaiserCompState, op: string, right: Node): int32 {
 	return isBitwiseOp(op.slice(0, op.length - 1)) ? compileBitwiseOperand(s, right) : compileExpr(s, right);
+}
+
+function compoundImmStep(s: RaiserCompState, op: string, d: BinaryExprData): boolean {
+	return (op == "+=" || op == "-=") && immLiteral(d.right) && !isFloatExpr(d.left) && !isUnsignedBand(d.left.nodeType) && !exprIsString(s, d.left);
+}
+
+function emitCompoundImm(s: RaiserCompState, node: Node, op: string, reg: int32, d: BinaryExprData): void {
+	emitInst(s, raiserABC(op == "+=" ? RaiserOpcode.AddI64Imm : RaiserOpcode.SubI64Imm, reg, reg, immField(immLiteralValue(d.right))));
+	if (!node.flags.has(NodeFlag.NoOverflowCheck)) emitAtWidth(s, reg, d.left.nodeType);
 }
 
 function compileCompoundAssign(s: RaiserCompState, node: Node): int32 {
@@ -2562,6 +2618,11 @@ function compileCompoundAssign(s: RaiserCompState, node: Node): int32 {
 	if (d.left.kind == NodeKind.Identifier) {
 		const global = resolveGlobal(s, d.left.resolvedSym);
 		const targetReg = global >= 0 ? compileExpr(s, d.left) : resolveLocal(s, d.left.resolvedSym);
+		if (targetReg >= 0 && compoundImmStep(s, op, d)) {
+			emitCompoundImm(s, node, op, targetReg, d);
+			if (global >= 0) emitInst(s, raiserABC(RaiserOpcode.StoreGlobal, targetReg, global, 0));
+			return targetReg;
+		}
 		if (targetReg >= 0) {
 			const strConcat = op == "+=" && (exprIsString(s, d.left) || exprIsString(s, d.right));
 			const rhsReg = strConcat ? compileStringPart(s, d.right) : compileCompoundOperand(s, op, d.right);
@@ -2585,6 +2646,11 @@ function compileCompoundAssign(s: RaiserCompState, node: Node): int32 {
 		const nameIdx = addConst(s, raiserConstString(md.property));
 		const tmpReg = allocFor(s, d.left.nodeType);
 		emitInst(s, memberInst(s, d.left, part, true, tmpReg, objReg, nameIdx));
+		if (compoundImmStep(s, op, d)) {
+			emitCompoundImm(s, node, op, tmpReg, d);
+			emitInst(s, memberInst(s, d.left, part, false, objReg, nameIdx, tmpReg));
+			return tmpReg;
+		}
 		const strConcat = op == "+=" && (exprIsString(s, d.left) || exprIsString(s, d.right));
 		const rhsReg = strConcat ? compileStringPart(s, d.right) : compileCompoundOperand(s, op, d.right);
 		if (strConcat) {
@@ -3888,6 +3954,8 @@ function compileEnumOrdinal(s: RaiserCompState, node: Node, member: Symbol): int
 }
 
 function compileMemberExpr(s: RaiserCompState, node: Node): int32 {
+	const loaded = s.loopReadNodes.indexOf(node);
+	if (loaded >= 0) return s.loopReadRegs[loaded];
 	const d = node.data as MemberExprData;
 	const nsMember = namespaceMemberIdent(node);
 	if (nsMember != null) {

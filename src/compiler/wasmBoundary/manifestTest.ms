@@ -1,9 +1,9 @@
 import { ExtensionRegistry, buildExportInfo, ExportedSymInfo } from "../../checker/context";
-import { CheckerContext } from "../../checker/context";
+import { CheckerContext, stdSymbol } from "../../checker/context";
 import { lookupSymbol } from "../../checker/symbol";
 import { checkSource } from "../../test/handoff/helpers";
 import { BoundaryKind } from "./boundaryKinds";
-import { BoundaryCallback, BoundaryMode, BoundaryRefusal, HeldAccess, InitCopy, JsCallShape, closureFunctionOf, closureKept, closureKeyOf, initFunctions, jsCallShape, jsCallShapeOf, keptSymbolOf, manifestFor, moduleKeyOf } from "./manifest";
+import { BoundaryCallback, BoundaryMode, Manifest, BoundaryRefusal, HeldAccess, InitCopy, JsCallShape, closureFunctionOf, closureKept, closureKeyOf, initFunctions, jsCallShape, jsCallShapeOf, keptSymbolOf, manifestFor, moduleKeyOf } from "./manifest";
 import { jsBindings } from "./jsSide";
 import { HeldUse, JsCallPlan, JsObjectClass, JsObjectFinder, planJsCalls } from "./jsCalls";
 import { wasmEntrySource } from "./wasmSide";
@@ -1046,4 +1046,64 @@ test "manifest: an unexported enum in a JS function's closure is refused in one 
 	const shape = callShapeOf(src, "jsHidden");
 	assert shape.errors.length == 1 && shape.errors[0].code == "enum-unexported", shape.errors.map((e) => e.message).join("; ");
 	assert shape.errors[0].message.endsWith("parameter 1 of closure parameter 1 of this JS function, which wasm-placed code calls: Hidden must be exported by this module to cross: export it, or re-export it with export { Hidden }"), shape.errors[0].message;
+}
+
+const ERRORS = `
+export class ParseError extends Error {
+	code: int32;
+	hint: string | null;
+	constructor(m: string, code: int32) { super(m); this.code = code; this.hint = null; }
+}
+export class WrapError extends ParseError {
+	cause: Error | null;
+	inner: Error;
+	ratio: float64;
+	constructor(m: string, cause: Error | null, inner: Error) { super(m, 1); this.cause = cause; this.inner = inner; this.ratio = 0; }
+}
+export class Tag { id: int32 = 0; }
+export class TaggedError extends Error { tag: Tag; constructor(m: string, tag: Tag) { super(m); this.tag = tag; } }
+export class HiddenError extends Error { private secret: int32 = 1; constructor(m: string) { super(m); } }
+export class Plain { n: int32 = 0; }
+export function fail(): int32 { return 1; }
+`;
+
+function errorManifest(names: string[], placed: string[]): Manifest {
+	const ctx = checkSource(ERRORS);
+	if (ctx == null) throw new Error("internal: test source did not check");
+	return manifestFor(MODULE, ENTRY, exportsIn(ctx, names), placed, null, stdSymbol(ctx, "Error"));
+}
+
+function errorNames(m: Manifest): string {
+	return (m.errorClasses ?? []).map((c) => c.name).join(",");
+}
+
+test "manifest: an exported Error subclass is collected with its inherited and own fields, deepest classes last" {
+	const m = errorManifest(["ParseError", "WrapError", "fail"], ["fail"]);
+	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
+	assert errorNames(m) == "ParseError,WrapError", errorNames(m);
+	const parse = m.errorClasses![0];
+	assert parse.depth == 1;
+	assert parse.leaves.map((l) => l.path.join(".")).join(",") == "message,name,code,hint";
+	assert parse.leaves[3].nullable && parse.leaves[3].kind == BoundaryKind.String;
+	const wrap = m.errorClasses![1];
+	assert wrap.depth == 2;
+	assert wrap.leaves.map((l) => l.path.join(".")).join(",") == "message,name,code,hint,cause,inner,ratio";
+	assert wrap.leaves[4].error == true && wrap.leaves[4].nullable;
+	assert wrap.leaves[5].error == true && !wrap.leaves[5].nullable;
+}
+
+test "manifest: a class that does not extend Error and a module without a placed function collect nothing" {
+	const m = errorManifest(["Plain", "fail"], ["fail"]);
+	assert errorNames(m) == "" && m.errors.length == 0;
+	const none = errorManifest(["ParseError", "fail"], []);
+	assert errorNames(none) == "";
+}
+
+test "manifest: an Error subclass with a class-typed field, a private field or a hook is refused where it is declared" {
+	const tagged = errorManifest(["TaggedError", "Tag", "fail"], ["fail"]);
+	assert tagged.errors.length == 1;
+	assert tagged.errors[0].message.includes("field 'tag' of error class 'TaggedError' has type 'Tag', and an error class carries a field of class type only as a std Error"), tagged.errors[0].message;
+	const hidden = errorManifest(["HiddenError", "fail"], ["fail"]);
+	assert hidden.errors.length == 1;
+	assert hidden.errors[0].message.includes("field 'secret' of error class 'HiddenError' is not public, and an error crosses as a copy of its public fields"), hidden.errors[0].message;
 }

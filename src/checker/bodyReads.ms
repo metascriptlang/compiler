@@ -11,8 +11,39 @@ export function installBodyReadSink(sink: ((modulePath: string) => void) | null)
 	return outer;
 }
 
+let _consumedSink: (owner: string, modulePath: string) => void = (owner: string, modulePath: string): void => {};
+let _consumedInstalled = false;
+const _owners: string[] = [];
+
 export function recordBodyRead(modulePath: string): void {
 	if (_installed && modulePath != "") _sink(modulePath);
+	recordConsumed(modulePath);
+}
+
+export function installConsumedSink(sink: ((owner: string, modulePath: string) => void) | null): ((owner: string, modulePath: string) => void) | null {
+	const outer = _consumedInstalled ? _consumedSink : null;
+	_consumedInstalled = sink != null;
+	if (sink != null) _consumedSink = sink;
+	return outer;
+}
+
+export function recordsConsumed(): boolean {
+	return _consumedInstalled;
+}
+
+export function enterOwner(modulePath: string): int32 {
+	_owners.push(modulePath);
+	return _owners.length - 1;
+}
+
+export function leaveOwner(depth: int32): void {
+	_owners.shrink(depth);
+}
+
+export function recordConsumed(modulePath: string): void {
+	if (!_consumedInstalled || _owners.length == 0 || modulePath == "") return;
+	const owner = _owners[_owners.length - 1];
+	if (owner != modulePath) _consumedSink(owner, modulePath);
 }
 
 interface ReaderSite {
@@ -48,19 +79,21 @@ const SITES: ReaderSite[] = [
 	{ file: "compiler/meta/expand.ms", readers: 4, records: 1 },
 	{ file: "compiler/meta/decorators.ms", readers: 1, records: 0 },
 	{ file: "compiler/meta/stdTags.ms", readers: 1, records: 0 },
-	{ file: "compiler/meta/typeQuery.ms", readers: 1, records: 0 },
+	{ file: "compiler/meta/typeQuery.ms", readers: 1, records: 1 },
 	{ file: "compiler/compile.ms", readers: 12, records: 0 },
 	{ file: "compiler/wasmBoundary/initOnce.ms", readers: 1, records: 0 },
 	{ file: "compiler/wasmBoundary/jsCalls.ms", readers: 3, records: 0 },
-	{ file: "compiler/transam/index.ms", readers: 7, records: 0 },
+	{ file: "compiler/transam/index.ms", readers: 6, records: 0 },
 	{ file: "compiler/lsp/handlers/lifecycle.ms", readers: 3, records: 0 },
 	{ file: "codegen/raiser/eval.ms", readers: 7, records: 3 },
 	{ file: "transform/lowering/iterInline.ms", readers: 5, records: 3 },
 	{ file: "transform/lowering/jsPointerLower.ms", readers: 2, records: 0 },
 	{ file: "transform/lowering/methodDispatchLower.ms", readers: 1, records: 0 },
 	{ file: "transform/lowering/jsCursorMark.ms", readers: 1, records: 0 },
+	{ file: "transform/lowering/jsViewArgSnapshot.ms", readers: 1, records: 0 },
 	{ file: "analyzer/cursors.ms", readers: 1, records: 0 },
-	{ file: "analyzer/writeEffects.ms", readers: 9, records: 1 },
+	// runsNativeOnC asks of another reloadable unit's routine only whether its declaration has a body, which its symbol flags (ImportC, OverloadSig, NativeMethod, Forward) carry into that unit's interface digest.
+	{ file: "analyzer/writeEffects.ms", readers: 10, records: 1 },
 ];
 
 function occurrences(text: string, token: string): int32 {
@@ -122,6 +155,25 @@ test "an installed sink receives the module and the previous sink is restored" {
 	assert inner != null;
 	recordBodyRead("/c.ms");
 	assert seen.length == 1 && seen[0] == "/b.ms";
+}
+
+test "a consumed read is given to the owner on top, never to the module it reads, and leaving restores the outer owner" {
+	const seen: string[] = [];
+	recordConsumed("/a.ms");
+	const outer = installConsumedSink((owner: string, modulePath: string): void => { seen.push(`${owner}>${modulePath}`); });
+	recordConsumed("/a.ms");
+	const m = enterOwner("/m.ms");
+	recordConsumed("/a.ms");
+	const x = enterOwner("/x.ms");
+	recordBodyRead("/y.ms");
+	recordConsumed("/x.ms");
+	leaveOwner(x);
+	recordConsumed("/b.ms");
+	leaveOwner(m);
+	recordConsumed("/c.ms");
+	installConsumedSink(outer);
+	assert !recordsConsumed();
+	assert seen.join(" ") == "/m.ms>/a.ms /x.ms>/y.ms /m.ms>/b.ms", seen.join(" ");
 }
 
 test "every file that reads another module's body is listed and records it" {

@@ -21,7 +21,7 @@
 // reference Sym/Type/Node rows by index, the reader materializes the whole
 // graph eagerly, and object identity falls out of "one row = one object".
 
-import { Symbol, SymbolFlag, NodeFlag, SymbolKind, SymbolState, Type, TypeKind, Node, NodeData, NodeKind, makeLoc, createNodeAt, BinaryExprData, UnaryExprData, UpdateExprData, CallExprData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ArrowFunctionData, FunctionExprData, TypeAssertionData, ConditionalExprData, SpreadExprData, NewExprData, TryExprData, MatchExprData, MatchCaseData, AwaitExprData, YieldExprData, MoveExprData, OutExprData, SizeofExprData, HiddenStdConvData, ExprStmtData, TypeAnnotationData, ArrayPatternData, ObjectPatternData, ObjectPatternPropData, DestructuringDeclData, VariableDeclData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, BlockStmtData, ReturnStmtData, FunctionDeclData, DoWhileStmtData, SwitchStmtData, SwitchCaseData, MatchStmtData, ImportDeclData, ExportDeclData, TypeAliasDeclData, EnumDeclData, InterfaceDeclData, ClassDeclData, PropertyDeclData, MethodDeclData, ConstructorDeclData, ThrowStmtData, TryCatchStmtData, MacroInvocationData, DecoratedDeclData, DeferStmtData, TestDeclData, AssertStmtData, ExternDeclData, MacroDeclData, QuoteExprData, ComptimeBlockData, TypeGenericData, TypeArrayData, TypeUnionData, TypeIntersectionData, TypeFunctionData, TypeObjectData, ProgramData, ActorDeclData, SpliceManyData, JSXElementData, JSXFragmentData, JSXTextData, JSXExpressionContainerData, JSXAttributeData, JSXSpreadAttributeData, NumberLiteralData, StringLiteralData, BooleanLiteralData, BigIntLiteralData, RegexLiteralData, IdentifierData, BreakStmtData, ContinueStmtData, UnreachableStmtData } from "../ast/node";
+import { Symbol, SymbolFlag, NodeFlag, SymbolKind, SymbolState, Type, TypeKind, Node, NodeData, NodeKind, makeLoc, createNodeAt, BinaryExprData, BlockStmtData, ReturnStmtData, FunctionDeclData, MacroDeclData, ProgramData, NumberLiteralData } from "../ast/node";
 import { pkSamples, pkDumpNode } from "../ast/fieldspec";
 import { DispatchRegistry, createDispatchRegistry } from "./dispatchRegistry";
 import { CheckerContext, createContextWithCache, createExtensionRegistry, createExtMethod, registerExtension, DispatchRecords, replayDispatchRecords, extensionsOf, ExportedSymInfo, buildExportInfo, registerModuleExports } from "./context";
@@ -54,7 +54,7 @@ import {
 	linkTypesAndSymbols,
 	linkNodes,
 } from "./rowCodec";
-import { resolveRuntimeDir, resolveArgv0 } from "../utils/path";
+import { resolveArgv0 } from "../utils/path";
 import { globalCacheRoot } from "../utils/cachePaths";
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { defineIdentity, createDefineTable, defineSymbol } from "../compiler/defines";
@@ -364,7 +364,7 @@ function tryLoadPreludePackBody(body: string, dispatchRegistry: DispatchRegistry
 	const _r0 = performance.now();
 	const rd = new PackReader(body);
 	rd.pos = rd.fieldEnd();
-	if (rd.pos >= rd.b.length) return null;
+	if (rd.pos >= rd.s.byteLength()) return null;
 	rd.pos += 1;
 	if (packDebug) console.log(`[pack:r] reader ms=${performance.now() - _r0}`);
 

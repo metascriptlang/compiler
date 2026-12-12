@@ -1,9 +1,9 @@
-import { Node, NodeKind, NodeFlag, ProgramData, ExportDeclData, ClassDeclData, InterfaceDeclData, StructDeclData, FunctionDeclData, BlockStmtData, IdentifierData, MemberExprData, NewExprData, ObjectLiteralData, CallExprData, Symbol, createNode, SourceLocation, SymbolKind, Type, TypeKind } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, ProgramData, ExportDeclData, DecoratedDeclData, ClassDeclData, InterfaceDeclData, StructDeclData, FunctionDeclData, BlockStmtData, IdentifierData, MemberExprData, NewExprData, ObjectLiteralData, CallExprData, Symbol, createNode, SourceLocation, SymbolKind, Type, TypeKind } from "../../ast/node";
 import { exportedFunctionOf } from "../../checker/decoratorHelpers";
 import { hasGenericParams, createPtr, createStruct, spelled, voidType } from "../../checker/types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { isGenericFn } from "../../checker/context";
-import { mangledFunctionName, mangledGlobalName, isModuleGlobalVar, referenceName, mangleModuleName, safeName, buildModuleNameRoots, overloadAt, staticFieldCName, paramCName } from "../../codegen/c/names";
+import { mangledFunctionName, mangledGlobalName, isModuleGlobalVar, referenceName, mangleModuleName, buildModuleNameRoots, overloadAt, staticFieldCName, paramCName } from "../../codegen/c/names";
 import { isNrvoReturnType, opCName, callOverloadWinner, hasNoRuntimeRepr, isOpenArrayParam, openArrayDataName, openArrayLenName } from "../../codegen/c/types";
 import { hcrSignatureKey, hcrVariableKey } from "../../compiler/hcrAbi";
 import { walkNode } from "../walker";
@@ -137,8 +137,7 @@ export function hcrFunctions(program: Node, aliveSet: Readonly<AliveSet>, module
 		if (d.fnBody == null || routineFlagSet(d.fnFlags).has(RoutineFlag.Extern) || fn.nodeType == null || hasGenericParams(fn.nodeType) || isGenericFn(d.fnFlags)) continue;
 		if (sym != null && (hasFlag(sym, SymbolFlag.ImportC) || hasFlag(sym, SymbolFlag.OverloadSig) || hasFlag(sym, SymbolFlag.CompileTime))) continue;
 		const symbol = mangledFunctionName(buildModuleNameRoots(), sym, d.fnName, sym != null ? sym.overloadIdx : 0);
-		if (facts.genericOwners.has(symbol) && facts.genericOwners.readonlyGet(symbol) != modulePath) continue;
-		if (seen.has(symbol)) continue;
+		if (ownedElsewhere(facts, symbol, modulePath) || seen.has(symbol)) continue;
 		seen.add(symbol);
 		functions.push({
 			symbol,
@@ -151,7 +150,7 @@ export function hcrFunctions(program: Node, aliveSet: Readonly<AliveSet>, module
 		const op = stmt.kind == NodeKind.FunctionDecl ? stmt.resolvedSym : null;
 		if (op == null || !aliveSet.foreignOps.has(op)) continue;
 		const symbol = opCName(op);
-		if (seen.has(symbol)) continue;
+		if (seen.has(symbol) || ownedElsewhere(facts, symbol, modulePath)) continue;
 		seen.add(symbol);
 		functions.push({
 			symbol,
@@ -161,6 +160,11 @@ export function hcrFunctions(program: Node, aliveSet: Readonly<AliveSet>, module
 		});
 	}
 	return functions;
+}
+
+function ownedElsewhere(facts: Readonly<CEmissionFacts>, symbol: string, modulePath: string): boolean {
+	const owner = facts.genericOwners.readonlyGet(symbol);
+	return owner != null && owner != modulePath;
 }
 
 function moduleForPath(modules: HcrIndirectModule[], path: string): HcrIndirectModule | null {
@@ -249,10 +253,25 @@ export function coreUsesOfImages(program: Node, modulePath: string, modules: Hcr
 		uses: [],
 	};
 	for (const stmt of (program.data as ProgramData).programStmts) {
+		const emitted = emittedDeclOf(stmt);
+		if (emitted == null) continue;
+		if (emitted.kind == NodeKind.FunctionDecl && !functionDeclIsAlive(aliveSet, modulePath, emitted)) continue;
 		scan.winners = overloadWinners(stmt);
-		scanCoreNode(scan, stmt);
+		scanCoreNode(scan, emitted);
 	}
 	return scan.uses;
+}
+
+function emittedDeclOf(stmt: Node): Node | null {
+	let node: Node | null = stmt;
+	while (node != null && (node.kind == NodeKind.ExportDecl || node.kind == NodeKind.DecoratedDecl)) {
+		node = node.kind == NodeKind.ExportDecl ? (node.data as ExportDeclData).exportedDecl : (node.data as DecoratedDeclData).decoratedNode;
+	}
+	if (node == null) return null;
+	match (node.kind) {
+		NodeKind.ImportDecl | NodeKind.TypeAliasDecl | NodeKind.MacroDecl | NodeKind.TestDecl => { return null; },
+		_ => { return node; },
+	};
 }
 
 function namesImageRoutine(scan: HcrCoreScan, sym: Readonly<Symbol>): boolean {
@@ -260,7 +279,6 @@ function namesImageRoutine(scan: HcrCoreScan, sym: Readonly<Symbol>): boolean {
 }
 
 function scanCoreNode(scan: HcrCoreScan, n: Node): void {
-	if (n.kind == NodeKind.FunctionDecl && !functionDeclIsAlive(scan.aliveSet, scan.own.modulePath, n)) return;
 	forEachChild(n, (child: Node): void => { scanCoreNode(scan, child); });
 	let name = "";
 	let targetId = "";

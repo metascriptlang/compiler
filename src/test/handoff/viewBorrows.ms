@@ -217,3 +217,156 @@ test "a borrow trigger after a nested routine is found" {
 	const c = compileToCWithStd(spawn);
 	assert !c.ok && c.error.includes("a send without a reply runs this closure on the actor after this code moves on"), c.ok ? "compiled" : c.error;
 }
+
+function bothRefuse(source: string, needle: string): string {
+	const c = compileToCWithStd(source);
+	const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+	if (c.ok) return "C compiled";
+	if (!js.startsWith("ERROR:")) return "JS compiled";
+	if (!c.error.includes(needle)) return "C: " + c.error;
+	return js.includes(needle) ? "" : "JS: " + js;
+}
+
+test "a writable view argument is refused where the stores through it would land in a kept copy" {
+	const grow = "let g: int32[] = [1];\nfunction f(s: Span<int32>): void { for (let i = 0; i < 64; i++) g.push(0); s[0] = 9; }\nf(g);";
+	const replaceVec = "let v: Vec<int32> = [1, 2];\nfunction f(s: Span<int32>): void { v = [7, 8]; s[0] = 9; }\nf(v);";
+	const lend = "function f(xs: Span<float64>, cb: (k: int32) => void): void { xs[0] = xs[0] * 2; cb(9); }\nlet reals: Vec<float64> = [1.5, 2, 3, 4];\nf(reals[0..2], (k: int32): void => { if (k == 0) reals.pop(); });";
+	const aliased = "let other: int32[] = [1];\nfunction f(s: Span<int32>): void { other.push(0); s[0] = 9; }\nfunction main(): void { const xs: int32[] = other; const s: Span<int32> = xs; f(s); }\nmain();";
+	let failures = "";
+	for (const source of [grow, replaceVec, lend, aliased]) {
+		const why = bothRefuse(source, "as a writable Span to 'f'");
+		if (why != "") failures = failures + source + "\n" + why + "\n";
+	}
+	assert failures == "", failures;
+	const later = "function put(s: Span<int32>, n: int32): void { s[0] = n; }\nfunction grow(xs: int32[]): int32 { xs.push(0); return 9; }\nlet g: int32[] = [1];\nput(g, grow(g));";
+	assert bothRefuse(later, "a later argument calls 'grow'") == "", later;
+}
+
+test "a writable view argument whose stores reach the array still compiles" {
+	const readonly = "let g: int32[] = [1];\nfunction f(s: Readonly<Span<int32>>): int32 { for (let i = 0; i < 64; i++) g.push(0); return s[0]; }\nf(g);";
+	const replaceShared = "let g: int32[] = [1, 2];\nfunction f(s: Span<int32>): void { g = [7, 8]; s[0] = 9; }\nf(g);";
+	const refVec = "let v: Vec<int32> = [1];\nfunction f(ref s: Vec<int32>): void { for (let i = 0; i < 64; i++) v.push(0); s[0] = 9; }\nf(v);";
+	const refElement = "function put(ref v: uint8): void { v = 99; }\nfunction write(view: Span<uint8>): void { put(view[1]); }\nlet d: uint8[] = [11, 22, 33, 44];\nwrite(d);";
+	const refStruct = "struct Item { value: uint32; }\nfunction putItem(ref item: Item): void { item = { value: 77 }; }\nfunction writeItems(view: Span<Item>): void { putItem(view[1]); }\nlet items: Item[] = [{ value: 1 }, { value: 2 }, { value: 3 }];\nwriteItems(items);";
+	const replaceSharedSlice = "let g: int32[] = [1, 2];\nfunction f(s: Span<int32>): void { g = [7, 8]; s[0] = 9; }\nf(g[0..1]);";
+	for (const source of [readonly, replaceShared, replaceSharedSlice, refVec, refElement, refStruct]) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+}
+
+test "a writable view argument is refused where the callee grows or lends the source it views before it stores" {
+	const loop = "for (let i = 0; i < 64; i++)";
+	const global = `let g: int32[] = [1];\nfunction growG(): void { ${loop} g.push(0); }\nfunction writeAfterGrow(s: Span<int32>): void { growG(); s[0] = 9; }\nwriteAfterGrow(g);`;
+	const field = `class Box { a: int32[] = [1]; }\nconst box = new Box();\nfunction writeAfterGrowBox(s: Span<int32>): void { ${loop} box.a.push(0); s[0] = 9; }\nwriteAfterGrowBox(box.a);`;
+	const beside = `function writeAfterGrowing(a: int32[], s: Span<int32>): void { ${loop} a.push(0); s[0] = 9; }\nconst ys: int32[] = [1];\nwriteAfterGrowing(ys, ys);`;
+	const refBeside = "function poke(ref n: int32, xs: Span<int32>): int32 { n = 5; return xs[0]; }\nlet arr: Vec<int32> = [1, 2, 9];\npoke(arr[0], arr);";
+	const keptCallback = "let kept: (n: int32) => void = (n: int32): void => {};\nfunction bump(xs: Span<int32>): void { xs[0] = xs[0] + 1; kept(xs[0]); }\nlet ns: Vec<int32> = [1, 2];\nbump(ns);";
+	const failures = bothRefuse(global, "as a writable Span to 'writeAfterGrow'")
+		+ bothRefuse(field, "as a writable Span to 'writeAfterGrowBox'")
+		+ bothRefuse(beside, "as a writable Span to 'writeAfterGrowing'")
+		+ bothRefuse(refBeside, "as a writable Span to 'poke'")
+		+ bothRefuse(keptCallback, "as a writable Span to 'bump'");
+	assert failures == "", failures;
+}
+
+test "a writable view of a ref parameter is refused where another path resizes the array it reads" {
+	const head = "let gi: int32[] = [1, 2, 3];\n";
+	const tail = "function f(ref a: int32[]): void { g(a); }\nf(gi);";
+	const push = head + "function g(s: Span<int32>): void { for (let i = 0; i < 64; i++) gi.push(0); s[0] = 9; }\n" + tail;
+	const grow = head + "function g(s: Span<int32>): void { gi.length = 64; s[0] = 9; }\n" + tail;
+	const shrink = head + "function g(s: Span<int32>): void { gi.length = 1; s[0] = 9; }\n" + tail;
+	const growSlice = head + "function g(s: Span<int32>): void { for (let i = 0; i < 64; i++) gi.push(0); s[0] = 9; }\nfunction f(ref a: int32[]): void { g(a[1..3]); }\nf(gi);";
+	const beside = head + "function g(s: Span<int32>, ref b: int32[]): void { b.push(0); s[0] = 9; }\nfunction f(ref a: int32[]): void { g(a, a); }\nf(gi);";
+	let failures = "";
+	for (const source of [push, grow, shrink, growSlice, beside]) {
+		const why = bothRefuse(source, "as a writable Span to 'g'");
+		if (why != "") failures = failures + source + "\n" + why + "\n";
+	}
+	assert failures == "", failures;
+}
+
+test "a writable view of a ref parameter whose array another path replaces still compiles" {
+	const replace = "let gi: int32[] = [1, 2, 3];\nfunction g(s: Span<int32>): void { gi = [7, 8, 9]; s[0] = 9; }\nfunction f(ref a: int32[]): void { g(a); }\nf(gi);";
+	const owner = "struct Item { tags: int32[]; }\nlet items: Item[] = [{ tags: [1] }];\nfunction g(s: Span<int32>, o: Span<Item>): void { o[0] = { tags: [7] }; s[0] = 9; }\nfunction f(ref t: int32[]): void { g(t, items); }\nf(items[0].tags);";
+	const replaceSlice = "let gi: int32[] = [1, 2, 3];\nfunction g(s: Span<int32>): void { gi = [7, 8, 9]; s[0] = 9; }\nfunction f(ref a: int32[]): void { g(a[1..3]); }\nf(gi);";
+	for (const source of [replace, replaceSlice, owner]) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+}
+
+test "a readonly view argument is refused where a later argument resizes the array it reads" {
+	const grow = "function grow(xs: int32[]): int32 { for (let i = 0; i < 64; i++) xs.push(0); return 9; }\n";
+	const read = "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\n";
+	const shared = grow + read + "let g: int32[] = [1];\nlook(g, grow(g));";
+	const viaRef = grow + read + "let g: int32[] = [1];\nfunction f(ref a: int32[]): int32 { return look(a, grow(a)); }\nf(g);";
+	let failures = "";
+	for (const source of [shared, viaRef]) {
+		const why = bothRefuse(source, "as a Readonly<Span> to 'look'");
+		if (why != "") failures = failures + source + "\n" + why + "\n";
+	}
+	assert failures == "", failures;
+}
+
+test "a view argument stays legal where a later argument resizes another array" {
+	const growWords = "function growWords(xs: string[]): int32 { for (let i = 0; i < 64; i++) xs.push(\"w\"); return 9; }\n";
+	const readonly = growWords + "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\nlet g: int32[] = [1];\nlet words: string[] = [\"a\"];\nlook(g, growWords(words));";
+	const writable = growWords + "function put(s: Span<int32>, n: int32): void { s[0] = n; }\nlet g: int32[] = [1];\nlet words: string[] = [\"a\"];\nput(g, growWords(words));";
+	for (const source of [readonly, writable]) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+}
+
+test "a view argument stays legal where a later argument replaces the array it reads" {
+	const replace = "let g: int32[] = [1, 2, 3];\nfunction reset(): int32 { g = [7, 8, 9]; return 0; }\n";
+	const put = replace + "function put(s: Span<int32>, n: int32): void { s[0] = n; }\nput(g, reset());";
+	const look = replace + "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\nlook(g, reset());";
+	const grows = "let g: int32[] = [1];\nfunction grow(): int32 { g.push(0); return 0; }\nfunction put(s: Span<int32>, n: int32): void { s[0] = n; }\nput(g, grow());";
+	const putSlice = replace + "function put(s: Span<int32>, n: int32): void { s[0] = n; }\nput(g[1..3], reset());";
+	const putVarSlice = replace + "function put(s: Span<int32>, n: int32): void { s[0] = n; }\nlet lo = 1;\nput(g[lo..3], reset());";
+	for (const source of [put, look, putSlice, putVarSlice]) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+	assert bothRefuse(grows, "a later argument calls 'grow'") == "", grows;
+}
+
+test "a view argument stays legal where a later argument grows only an array the call creates" {
+	const append = "function append(out: int32[], n: int32): void { for (let i = 0; i < n; i++) out.push(i); }\nfunction look(s: Readonly<Span<int32>>, more: Readonly<Span<int32>>): int32 { return s[0] + (more.length as int32); }\nlet g: int32[] = [1];\n";
+	const local = append + "function made(n: int32): int32[] { const out: int32[] = []; append(out, n); return out; }\nlook(g, made(64));";
+	const literal = append + "function filled(xs: int32[]): int32[] { append(xs, 64); return xs; }\nlook(g, filled([7]));";
+	const twoDeep = append + "function relay(xs: int32[]): void { append(xs, 64); }\nfunction made(n: int32): int32[] { const out: int32[] = []; relay(out); return out; }\nlook(g, made(64));";
+	for (const source of [local, literal, twoDeep]) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+	const read = "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\nlet g: int32[] = [1];\n";
+	const relayed = read + "function grow(xs: int32[]): void { for (let i = 0; i < 64; i++) xs.push(0); }\nfunction relay(xs: int32[]): int32 { grow(xs); return 0; }\nlook(g, relay(g));";
+	const rebound = read + "function sneak(xs: int32[]): int32 { xs = g; for (let i = 0; i < 64; i++) xs.push(0); return 0; }\nlook(g, sneak([]));";
+	let failures = "";
+	for (const source of [relayed, rebound]) {
+		const why = bothRefuse(source, "as a Readonly<Span> to 'look'");
+		if (why != "") failures = failures + source + "\n" + why + "\n";
+	}
+	assert failures == "", failures;
+}
+
+test "a view parameter passed beside a later argument stays legal, because its caller holds the array for the call" {
+	const read = "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\n";
+	const readonly = read + "function beside(view: Readonly<Span<int32>>, later: () => int32): int32 { return look(view, later()); }\nlet g: int32[] = [1];\nbeside(g, (): int32 => { for (let i = 0; i < 64; i++) g.push(0); return 0; });";
+	const slice = read + "function beside(view: Readonly<Span<int32>>, later: () => int32): int32 { return look(view[0..1], later()); }\nfunction main(): void { const xs: int32[] = [1, 2]; beside(xs, (): int32 => 0); }\nmain();";
+	for (const source of [readonly, slice]) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+	const local = read + "let g: int32[] = [1];\nfunction grow(): int32 { for (let i = 0; i < 64; i++) g.push(0); return 0; }\nfunction viaLocal(xs: int32[]): int32 { const view: Readonly<Span<int32>> = xs; return look(view, grow()); }\nviaLocal(g);";
+	assert bothRefuse(local, "'view'") == "", local;
+}

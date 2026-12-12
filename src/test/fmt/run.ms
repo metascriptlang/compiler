@@ -1,6 +1,6 @@
 // Lossless-fmt lane: formats every .ms under the roots in memory, never writes.
 // A file is red when fmt changes a token (checkLossless) or a second pass is not
-// byte-identical. Roots come from MSFMT_ROOTS (comma-separated), else the repo's src/ and std/ plus neon's.
+// byte-identical. Roots come from MSFMT_ROOTS (comma-separated directories or .ms files), else the repo's src/ and std/ plus neon's.
 
 import { readFile, readDir, exists, isDir } from "std/fs";
 import { env, exit } from "std/process";
@@ -40,6 +40,10 @@ registerCoreParsers();
 const explicitRoots = env.get("MSFMT_ROOTS") != "";
 const files: string[] = [];
 for (const root of roots()) {
+	if (explicitRoots && root.endsWith(".ms") && exists(root) && !isDir(root)) {
+		files.push(root);
+		continue;
+	}
 	if (!exists(root) || !isDir(root)) {
 		if (explicitRoots || root == "src" || root == "std") {
 			console.log("missing root " + root);

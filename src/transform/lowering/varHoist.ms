@@ -22,7 +22,7 @@ import {
 import { TransformContext } from "../context";
 import { forEachChild, isFuncBoundary } from "../../ast/visitor";
 import { makeVarDecl, makeTypedIdentResolved, resultPlaceholder, makeAssign, makeExprStmt, makeBlock } from "../util";
-import { stmtCountAfter, firstStmtKindAfter, fnBodyStmtCount, checkedFnBodyCount } from "../testUtil";
+import { stmtCountAfter, firstStmtKindAfter, checkedFnBodyCount } from "../testUtil";
 
 // ===== Conversion =====
 // Replace var decls with assignments (or drop if no init). Recurse into nested blocks.

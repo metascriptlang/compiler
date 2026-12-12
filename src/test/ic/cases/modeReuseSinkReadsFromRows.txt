@@ -1,0 +1,31 @@
+In the unit mode, a module that stands by its stored rows in the sink pass takes the reads of its callees' formals its walk would take: a verified build compares them with the walk, and without verifying no such read misses at the module's turn.
+#!FILE a.ms
+class Box {
+	v: string = "";
+}
+const box = new Box();
+export function eat(s: string): int32 {
+	box.v = s;
+	return box.v.length;
+}
+#!FILE c.ms
+import { eat } from "./a";
+function pass(s: string): int32 {
+	const n = eat(s);
+	return n + 1;
+}
+export function relay(s: string): int32 {
+	return pass(s);
+}
+#!FILE main.ms
+import { relay } from "./c";
+console.log(relay("abc"));
+#!STEP env: MSC_UNIT_BUILD=1; expect: 4; analysed-reused:
+#!FILE main.ms
+import { relay } from "./c";
+console.log(relay("abcd"));
+#!STEP expect: 5; analysed-reused: a.ms c.ms
+#!FILE main.ms
+import { relay } from "./c";
+console.log(relay("abcde"));
+#!STEP expect: 6; analysed-reused: a.ms c.ms; analysed-unverified

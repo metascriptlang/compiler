@@ -49,6 +49,7 @@ cells=(
 	"c src/test/crypto/port/diffTests.ms"
 	"js src/test/crypto/port/diffTests.ms"
 	"c src/test/crypto/port/cDiffTests.cms"
+	"c src/test/crypto/port/cDiffTests.cms MS_CRYPTO_PORTABLE=1"
 	"c src/test/crypto/port/cpuCapTests.cms MS_CRYPTO_CPUCAP=~0x80"
 	"c std/crypto/tls/portTests.ms"
 )

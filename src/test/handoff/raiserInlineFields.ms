@@ -76,6 +76,46 @@ const d = new Gen<Lesson>(read.value.value);
 console.log(\`\${first} \${later} \${g.value.step} \${g.value.score} \${d.value.step} \${d.value.score}\`);
 `;
 
+const UNTRACK = `let tracking = true;
+function untrack<T>(fn: () => T): T {
+	const prev = tracking;
+	tracking = false;
+	try {
+		return fn();
+	} finally {
+		tracking = prev;
+	}
+}
+struct Vec3 { x: float32; y: float32; z: float32; }
+`;
+
+const AT_TWELVE = UNTRACK + `struct Box { min: Vec3; max: Vec3; }
+struct Held { items: number[]; box: Box; on: boolean; }
+const held = untrack((): Held => ({ items: [1, 2], box: { min: { x: 1, y: 2, z: 3 }, max: { x: 4, y: 5, z: 6 } }, on: true }));
+console.log(\`\${held.items.length} \${held.box.min.z} \${held.box.max.x} \${held.box.max.z} \${held.on}\`);
+`;
+
+const AT_FOUR = UNTRACK + `struct Edge { id: int32; at: Vec3; }
+struct Link { name: string; edge: Edge; }
+function link(id: int32): Link { return { name: \`l\${id}\`, edge: { id, at: { x: id as float32, y: (id + 1) as float32, z: (id + 2) as float32 } } }; }
+function put(ref to: Link, from: Link): void { to = from; }
+const viaFinally = untrack((): Link => link(4));
+let l = link(1);
+put(l, link(20));
+const kept = l.edge.at.z;
+l = link(30);
+console.log(\`\${viaFinally.edge.at.z} \${kept} \${l.name} \${l.edge.at.y}\`);
+`;
+
+function ranOutput(source: string): string {
+	try {
+		const vm = execModule(compiled(source), false);
+		return `${vm.error}|${vm.output.trim()}`;
+	} catch (e) {
+		return e.message;
+	}
+}
+
 function compiled(source: string): RaiserModule {
 	const dir = tmpDir() + "/ms-inlineFields-" + String(Math.floor(Math.random() * 1000000000));
 	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
@@ -152,4 +192,14 @@ test "a part of a nested scalar struct field of a class is one slot opcode at th
 test "a scalar struct field of a generic class instance is stored by its constructor, a method, an assignment and a decoded value, and read back" {
 	const vm = execModule(compiled(GENERIC), false);
 	assert vm.error == "" && vm.output.trim() == "1 4 7 2.5 7 1.5", `${vm.error}\n${vm.output}`;
+}
+
+test "an inline struct field 12 bytes into its cell is exchanged through a finally in chunks aligned at their offsets" {
+	const ran = ranOutput(AT_TWELVE);
+	assert ran == "|2 3 4 6 true", ran;
+}
+
+test "an inline struct field 4 bytes into its cell is exchanged through a finally, assigned by ref and reassigned in chunks aligned at their offsets" {
+	const ran = ranOutput(AT_FOUR);
+	assert ran == "|6 22 l30 31", ran;
 }

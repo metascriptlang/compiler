@@ -13,10 +13,10 @@ import { constBindingInitializer } from "./constFold";
 import { isScalarPrimitive } from "./fit";
 import { isFrozenByConst } from "./assignable";
 import { ctorRoutineOf } from "./ctorRoutine";
-import { DYNAMIC_IMPORT } from "./importCall";
 import { lookupModuleProgram, takeInstanceHookChecks } from "./instantiate";
 import { ModuleGraph, addModule, createModule, createModuleGraph } from "../module/graph";
 import { recordBodyRead } from "./bodyReads";
+import { noteCalleeSinkFormals } from "../compiler/transam/lowerReads";
 
 export enum Effect {
 	SideEffect,
@@ -169,6 +169,7 @@ let inAsync = false;
 let ownParams: string[] = [];
 let enclosingParams: string[] = [];
 let unitRoot: Node | null = null;
+let unitModule = "";
 let ownThis = false;
 let ownResult: Type | null = null;
 interface DeferredCheck {
@@ -286,11 +287,38 @@ export function runDeferredEffectChecks(ctx: CheckerContext, program: Node): voi
 	moduleGraph = ctx.moduleGraph;
 	checkedModules.add(ctx.modulePath);
 	uncheckedBodiesReported = hasErrors(ctx);
+	unitModule = ctx.modulePath;
 	for (const d of checks) d.check(ctx);
 	judgeReadonlyModuleConsts(ctx.dispatchRegistry, program);
 	hookRegistry = null;
 	checkHookEffects(ctx);
 	forgetModuleWalks();
+}
+
+export function deferredEffectMark(): int32 {
+	return deferred.length as int32;
+}
+
+export function settleDeferredChecksSince(ctx: CheckerContext, mark: int32): void {
+	if (mark > deferred.length) throw new Error(`internal: deferred effect mark ${mark} is past the ${deferred.length} checks queued`);
+	const own = deferred.slice(mark);
+	deferred = deferred.slice(0, mark);
+	const hooks = hookRegistry;
+	const graph = moduleGraph;
+	const unchecked = uncheckedBodiesReported;
+	const outerModule = unitModule;
+	hookRegistry = ctx.extensionRegistry;
+	moduleGraph = ctx.moduleGraph;
+	uncheckedBodiesReported = hasErrors(ctx);
+	unitModule = ctx.modulePath;
+	try {
+		for (const d of own) d.check(ctx);
+	} finally {
+		hookRegistry = hooks;
+		moduleGraph = graph;
+		uncheckedBodiesReported = unchecked;
+		unitModule = outerModule;
+	}
 }
 
 function forgetModuleWalks(): void {
@@ -431,8 +459,10 @@ function walkRoutine(dispatchRegistry: DispatchRegistry, decl: Node | null, e: E
 	const outerEnclosing = enclosingParams;
 	const outerRoot = unitRoot;
 	const outerConstruction = ownThis;
+	const outerModule = unitModule;
 	enclosingParams = [];
 	unitRoot = decl;
+	if (decl.resolvedSym != null) unitModule = decl.resolvedSym.modulePath;
 	ownThis = decl.kind == NodeKind.ConstructorDecl || decl.kind == NodeKind.MethodDecl;
 	ownParams = routineParams(decl);
 	ownResult = routineResult(decl);
@@ -450,6 +480,7 @@ function walkRoutine(dispatchRegistry: DispatchRegistry, decl: Node | null, e: E
 	sharedParams = outerShared;
 	enclosingParams = outerEnclosing;
 	unitRoot = outerRoot;
+	unitModule = outerModule;
 	ownThis = outerConstruction;
 	return c;
 }
@@ -885,12 +916,16 @@ export function returnsView(t: Readonly<Type | null>): boolean {
 // their implementation's body, so a matched signature's result type does not decide.
 export function calledRoutineType(call: Node): Type | null {
 	const sym = call.resolvedSym;
+	let type: Type | null = null;
 	if (sym != null && sym.symbolType != null && sym.symbolType.kind == TypeKind.Function) {
 		const impl = calledRoutine(call);
-		return impl != null && impl.symbolType != null ? impl.symbolType : sym.symbolType;
+		type = impl != null && impl.symbolType != null ? impl.symbolType : sym.symbolType;
+	} else {
+		const callee = (call.data as CallExprData).callee;
+		type = callee != null && callee.nodeType != null && callee.nodeType.kind == TypeKind.Function ? callee.nodeType : null;
 	}
-	const callee = (call.data as CallExprData).callee;
-	return callee != null && callee.nodeType != null && callee.nodeType.kind == TypeKind.Function ? callee.nodeType : null;
+	if (type != null) noteCalleeSinkFormals(call, type.typeChildren);
+	return type;
 }
 
 export function calledRoutine(call: Node): Symbol | null {
@@ -1468,7 +1503,7 @@ export function callEffect(dispatchRegistry: DispatchRegistry, call: Node, e: Ef
 	if (!isRoutine(sym)) {
 		if (call.nodeType == null && (callee == null || callee.nodeType == null)) {
 			if (uncheckedBodiesReported) return null;
-			throw new Error(`internal: the effect walk reached a call at ${call.location.line}:${call.location.column} whose routine body was never checked`);
+			throw new Error(`internal: the effect walk reached a call at ${unitModule}:${call.location.line}:${call.location.column} whose routine body was never checked`);
 		}
 		if (isOwnParam(callee) || isOwnParamField(callee, e)) return null;
 		const valueType: Type | null = callee != null ? callee.nodeType : null;

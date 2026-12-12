@@ -182,7 +182,9 @@ when (windows) {
 	@include("arpa/inet.h");
 	@include("netdb.h");
 
-	import { msSpawnLockTake, msSpawnLockRelease } from "../process/locks";
+	when (!linux && !android) {
+		import { msSpawnLockTake, msSpawnLockRelease } from "../process/locks";
+	}
 
 	extern type SockLen: uint32 from "socklen_t";
 	extern struct PollFd from "struct pollfd" { fd: int32; events: int16; revents: int16; }

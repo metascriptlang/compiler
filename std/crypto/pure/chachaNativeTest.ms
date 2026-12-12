@@ -365,9 +365,12 @@ test "chacha20 over aligned and odd-offset typed bytes equals the array result" 
 			let src = Buffer.alloc(size + 8);
 			let dst = Buffer.alloc(size + 8);
 			for (let i = 0; i < size; i++) src[at + i] = plain[i];
-			assert chacha20Xor(key, nonce, 1, src.subarray(at, at + size), dst.subarray(at, at + size));
+			const input = src.subarray(at, at + size);
+			const output = dst.subarray(at, at + size);
+			assert chacha20Xor(key, nonce, 1, input, output);
 			for (let i = 0; i < size; i++) assert dst[at + i] == expected[i];
-			assert chacha20Xor(key, nonce, 1, src.subarray(at, at + size), dst.subarray((at + 1) & 3, ((at + 1) & 3) + size));
+			const shifted = dst.subarray((at + 1) & 3, ((at + 1) & 3) + size);
+			assert chacha20Xor(key, nonce, 1, input, shifted);
 			for (let i = 0; i < size; i++) assert dst[((at + 1) & 3) + i] == expected[i];
 		}
 	}

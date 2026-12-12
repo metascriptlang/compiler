@@ -1,0 +1,28 @@
+An importer starts to call a library function nothing called before: the library keeps a body it dropped, so
+its emitted C changes, while the module that shares nothing with the edit keeps its stored C.
+#!FILE lib.ms
+export function used(): int32 {
+	return 1;
+}
+export function spare(): int32 {
+	return 2;
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 5;
+}
+#!FILE main.ms
+import { used } from "./lib";
+import { other } from "./other";
+console.log(used() + other());
+#!STEP expect: 6; emitted-reused:
+#!FILE main.ms
+import { used, spare } from "./lib";
+import { other } from "./other";
+console.log(used() + spare() + other());
+#!STEP expect: 8; emitted-reused: other.ms
+#!FILE main.ms
+import { used, spare } from "./lib";
+import { other } from "./other";
+console.log(used() + spare() + other());
+#!STEP expect: 8; emitted-reused: lib.ms main.ms other.ms

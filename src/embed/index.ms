@@ -3,7 +3,7 @@ import { linkRaiserChunks } from "../codegen/raiser/chunks";
 import { encodeRaiserArtifact, readRaiserArtifact } from "../raiser/artifact";
 import { RaiserOpcode } from "../raiser/bytecode";
 import { RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS } from "../raiser/fingerprint";
-import { LoadError, LoadErrorKind, LoadedArtifact, LoadedRun, runSavedProgram, rerunSavedProgram, swapSavedProgram, _setRuntimeOsForTests } from "./load";
+import { LoadError, LoadErrorKind, LoadedArtifact, LoadedRun, runSavedProgram, rerunSavedProgram, swapSavedProgram, spawnSavedRun, leaveSavedProgram, _setRuntimeOsForTests } from "./load";
 import { RaiserRegistry } from "../raiser/registry";
 import { ensureHostTableLoaded } from "../compiler/meta/hostTable";
 import { Uint8Array } from "std/core/typed/core";
@@ -16,20 +16,24 @@ import { BuildSession, createBuildSession, holdsBuildState } from "../compiler/b
 import { ModuleError, ErrorSeverity } from "../module/graph";
 import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
-import { RaiserValue, RaiserValueKind } from "../raiser/value";
-import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
+import { RaiserValue, RaiserValueKind, classTypesInUse } from "../raiser/value";
+import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, unboxString, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
 import { HostCapability, HostRoutines, registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps, createHostRoutines, addHostRoutine, activeHostRoutines, setActiveHostRoutines } from "../raiser/hostRegistry";
-import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmNextTimerDelayMs, vmDropPendingWork } from "../raiser/vm";
+import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmNextTimerDueMs, vmDropPendingWork } from "../raiser/vm";
 import { liveCellBlocks } from "../raiser/memory";
 import { ledgerAudits } from "../raiser/ledger";
 import { setHostRuntimeDir, resolveRuntimeDir } from "../utils/path";
 import { System, machineSystem, activeSystem, setActiveSystem } from "../utils/system";
 import { writeFile, ensureDir, removeAll, exists } from "std/fs";
 import { tmpDir } from "std/os";
-import { platform } from "std/process";
+import { writeStderr } from "std/io";
+import { cwd, platform } from "std/process";
 import { IoError, notFound } from "std/io/errors";
 import { Buffer } from "std/core/buffer";
-import { join } from "std/fs/path";
+import { isAbsolute, join } from "std/fs/path";
+import { processSymbolCount } from "../checker/symbol";
+import { processTypeCount } from "../checker/types";
+import { installCompileTimeReadSink } from "../compiler/meta/compileTimeReads";
 
 export interface Diagnostic {
 	file: string;
@@ -43,7 +47,16 @@ export interface Evaluation {
 	output: string;
 	exitCode: int32;
 	warnings: Diagnostic[];
+	inputs: string[];   // every file the build read: the entry, its imports, package and std files, and compile-time reads
 }
+
+// The stream a guest line went to: `console.log` writes Out, `console.error` and `console.warn` write Err.
+export enum PrintStream {
+	Out,
+	Err,
+}
+
+export type PrintSink = (text: string, stream: PrintStream) => void;
 
 export interface Interpreter {
 	opts: CliOptions;
@@ -54,7 +67,13 @@ export interface Interpreter {
 	routines: HostRoutines;
 	artifact: LoadedArtifact | null;   // the saved program loadProgram or reloadProgram ran last
 	registry: RaiserRegistry | null;   // its symbols, which an in-place reload keeps
-	printSink?: RaiserPrintSink;   // each line the guest prints, as it prints it, in every later call, timer and reload
+	printSink?: PrintSink;   // each line the guest prints, as it prints it, in every later call, timer and reload; while set, no output keeps the line and Err lines leave stderr alone
+	hearing: HostHearing;
+	inputs: string[];   // the files the last evalModule or saveProgram read
+}
+
+interface HostHearing {
+	sink: PrintSink | null;
 }
 
 export interface Reload {
@@ -179,7 +198,7 @@ function savingFor(interp: Interpreter, targetOs: string): Result<Interpreter, s
 	const projectDirDefine = definedValue(interp.opts.defines, "projectDir");
 	if (projectDirDefine != "") seedProjectDir(opts.defines, projectDirDefine);
 	opts.project = unboundProjectConfig(interp.opts.project);
-	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: interp.system, routines: interp.routines, artifact: null, registry: null });
+	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: interp.system, routines: interp.routines, artifact: null, registry: null, hearing: interp.hearing, inputs: [] });
 }
 
 function underGuestConfig<T>(interp: Interpreter, compile: () => T): T {
@@ -223,19 +242,40 @@ export function createInterpreter(runtimeRoot: string, searchPaths: string[] = [
 	}
 	setHostRuntimeDir(runtimeRoot);
 	const sandbox = system != null ? readingRuntimeFromMachine(system, [runtimeRoot, resolveRuntimeDir()]) : null;
-	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, routines: createHostRoutines(), artifact: null, registry: null });
+	return Result.ok(hearingStderr({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null }, inputs: [] }));
 }
 
-function hostPrint(interp: Interpreter, text: string): void {
-	const sink = interp.printSink;
-	if (sink != null) sink(text);
-}
-
-function printingTo(interp: Interpreter, lines: string[]): RaiserPrintSink {
+function printingTo(hearing: HostHearing, lines: string[]): RaiserPrintSink {
 	return (text: string): void => {
-		lines.push(text);
-		hostPrint(interp, text);
+		const sink = hearing.sink;
+		if (sink != null) sink(text, PrintStream.Out);
+		else lines.push(text);
 	};
+}
+
+// `console.error` and `console.warn` both reach the host as `msEprintln`.
+function hearingStderr(interp: Interpreter): Interpreter {
+	const hearing = interp.hearing;
+	addHostRoutine(interp.routines, "msEprintln", (args: RaiserValue[]): RaiserValue => {
+		const text = unboxString(args[0]);
+		const sink = hearing.sink;
+		if (sink != null) sink(text, PrintStream.Err);
+		else writeStderr(`${text}\n`);
+		return boxVoid();
+	}, "");
+	return interp;
+}
+
+function asHost<T>(interp: Interpreter, work: () => T): T {
+	const hearing = interp.hearing;
+	const outer = hearing.sink;
+	const sink = interp.printSink;
+	hearing.sink = sink != null ? sink : null;
+	try {
+		return asInterpreter(interp.system, interp.routines, work);
+	} finally {
+		hearing.sink = outer;
+	}
 }
 
 function errorAt(file: string, message: string): Diagnostic {
@@ -243,7 +283,7 @@ function errorAt(file: string, message: string): Diagnostic {
 }
 
 export function evalModule(interp: Interpreter, path: string): Result<Evaluation, Diagnostic[]> {
-	return asInterpreter(interp.system, interp.routines, () => evaluate(interp, path));
+	return asHost(interp, () => evaluate(interp, path));
 }
 
 function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnostic[]> {
@@ -254,8 +294,10 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	setRecoverableBuild(true);
 	if (!holdsBuildState(interp.session)) interp.session = createBuildSession(true);
 	let compiled: RaiserModule | null = null;
+	const loaded: string[] = [];
+	const reads: string[] = [];
 	try {
-		compiled = underGuestConfig(interp, (): RaiserModule => compileRaiser(path, interp.opts, interp.session, true));
+		compiled = readingInputs(reads, (): RaiserModule => underGuestConfig(interp, (): RaiserModule => compileRaiser(path, interp.opts, interp.session, true, false, loaded)));
 	} catch (e) {
 		if (e.message != BUILD_STOPPED) {
 			diagnostics.push(errorAt(path, `internal: ${e.message}`));
@@ -267,7 +309,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	if (compiled == null) return Result.err(diagnostics);
 
 	const lines: string[] = [];
-	const ctx = runRaiser(compiled, [path], printingTo(interp, lines), true, "", true);
+	const ctx = runRaiser(compiled, [path], printingTo(interp.hearing, lines), true, "", true, null, true);
 	if (ctx.lastError != "") return Result.err([errorAt(path, `raiser runtime error: ${ctx.lastError}`)]);
 	if (ctx.orphanFailures.length > 0) {
 		const failures: Diagnostic[] = [];
@@ -281,7 +323,8 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	interp.artifact = null;
 	interp.registry = null;
 	interp.output = lines;
-	return Result.ok({ output, exitCode, warnings: diagnostics });
+	interp.inputs = buildInputs(interp, loaded, reads);
+	return Result.ok({ output, exitCode, warnings: diagnostics, inputs: interp.inputs });
 }
 
 // The program `entryPath` starts, compiled from source for `targetOs` (an `--os=` name; "" for the interpreter's OS) and saved
@@ -290,7 +333,9 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 export function saveProgram(interp: Interpreter, entryPath: string, targetOs: string = ""): Result<Uint8Array, Diagnostic[]> {
 	const saver = savingFor(interp, targetOs);
 	if (!saver.ok) return Result.err([errorAt(entryPath, saver.error)]);
-	return asInterpreter(saver.value.system, saver.value.routines, () => saveFrom(saver.value, entryPath));
+	const saved = asInterpreter(saver.value.system, saver.value.routines, () => saveFrom(saver.value, entryPath));
+	interp.inputs = saver.value.inputs;
+	return saved;
 }
 
 function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Diagnostic[]> {
@@ -302,8 +347,10 @@ function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Di
 	if (!holdsBuildState(interp.session)) interp.session = createBuildSession(true);
 	let bytes: uint8[] | null = null;
 	const viaChunks = interp.opts.viaChunks;
+	const loaded: string[] = [];
+	const reads: string[] = [];
 	try {
-		const built = underGuestConfig(interp, () => compileRaiserChunks(entryPath, interp.opts, interp.session, true));
+		const built = readingInputs(reads, () => underGuestConfig(interp, () => compileRaiserChunks(entryPath, interp.opts, interp.session, true, loaded)));
 		const linked = linkRaiserChunks(built);
 		for (const e of linked.diagnostics) {
 			diagnostics.push({ file: entryPath, line: e.line, column: e.column, message: e.message, severity: e.fatal ? ErrorSeverity.Error : ErrorSeverity.Warning });
@@ -320,7 +367,37 @@ function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Di
 	setRecoverableBuild(false);
 	setDiagnosticHook(null);
 	if (bytes == null) return Result.err(diagnostics);
+	interp.inputs = buildInputs(interp, loaded, reads);
 	return Result.ok(new Uint8Array(bytes!));
+}
+
+function readingInputs<T>(into: string[], compile: () => T): T {
+	let outer: ((key: string, isValue: boolean) => void) | null = null;
+	outer = installCompileTimeReadSink((key: string, isValue: boolean): void => {
+		if (outer != null) outer(key, isValue);
+		if (!isValue) into.push(key);
+	});
+	try {
+		return compile();
+	} finally {
+		installCompileTimeReadSink(outer);
+	}
+}
+
+function buildInputs(interp: Interpreter, loaded: string[], reads: string[]): string[] {
+	const inputs: string[] = [];
+	const seen = new HashSet<string>();
+	const db = interp.session.check.db;
+	const recorded = db != null ? db.externalReads.paths : [];
+	for (const paths of [loaded, recorded, reads]) {
+		for (const read of paths) {
+			const path = isAbsolute(read) ? read : join(cwd(), read);
+			if (seen.has(path)) continue;
+			seen.add(path);
+			inputs.push(path);
+		}
+	}
+	return inputs;
 }
 
 function startedRun(loaded: LoadedRun): Result<RaiserContext, LoadError> {
@@ -331,16 +408,19 @@ function startedRun(loaded: LoadedRun): Result<RaiserContext, LoadError> {
 }
 
 // A program `saveProgram` wrote, checked and run as `evalModule` runs one; the host routines it calls must be registered first.
-export function loadProgram(bytes: Uint8Array, system: System | null = null): Result<Interpreter, LoadError> {
+// `printSink` hears what its module bodies print, as `Interpreter.printSink` does later.
+export function loadProgram(bytes: Uint8Array, system: System | null = null, printSink: PrintSink | null = null): Result<Interpreter, LoadError> {
 	ensureHostTableLoaded();
-	const routines = createHostRoutines();
-	return asInterpreter(system, routines, (): Result<Interpreter, LoadError> => {
-		const loaded = runSavedProgram(rawBytes(bytes), ["program"]);
+	const made = hearingStderr({ opts: raiserOptions(), session: createBuildSession(true), run: null, output: [], system, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null }, inputs: [] });
+	if (printSink != null) made.printSink = printSink;
+	return asHost(made, (): Result<Interpreter, LoadError> => {
+		const loaded = runSavedProgram(rawBytes(bytes), ["program"], printingTo(made.hearing, made.output));
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) return Result.err(run.error);
-		const made: Interpreter = { opts: raiserOptions(), session: createBuildSession(true), run: run.value, output: loaded.value.output, system, routines, artifact: loaded.value.artifact, registry: loaded.value.registry };
-		run.value.vm!.printSink = printingTo(made, made.output);
+		made.run = run.value;
+		made.artifact = loaded.value.artifact;
+		made.registry = loaded.value.registry;
 		return Result.ok(made);
 	});
 }
@@ -349,20 +429,53 @@ export function loadProgram(bytes: Uint8Array, system: System | null = null): Re
 export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Reload, LoadError> {
 	if (interp.artifact == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
 	ensureHostTableLoaded();
-	return asInterpreter(interp.system, interp.routines, (): Result<Reload, LoadError> => {
-		const loaded = rerunSavedProgram(rawBytes(bytes), ["program"], interp.artifact!, (text: string): void => hostPrint(interp, text));
+	return asHost(interp, (): Result<Reload, LoadError> => {
+		const lines: string[] = [];
+		const base = interp.registry != null ? interp.registry!.artifact : interp.artifact!;
+		const loaded = rerunSavedProgram(rawBytes(bytes), ["program"], base, printingTo(interp.hearing, lines));
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) return Result.err(run.error);
 		const read = loaded.value.artifact;
 		const reloaded: string[] = [];
 		for (let i = 0; i < read.ids.length; i += 1) if (read.fresh[i]) reloaded.push(read.ids[i]);
+		if (interp.registry != null && interp.run != null) leaveSavedProgram(interp.registry!, interp.run!);
 		interp.run = run.value;
-		interp.output = loaded.value.output;
+		interp.output = lines;
 		interp.artifact = read;
 		interp.registry = loaded.value.registry;
-		return Result.ok({ output: loaded.value.output, reloaded, reset: [] });
+		return Result.ok({ output: lines, reloaded, reset: [] });
 	});
+}
+
+export function spawnProgram(interp: Interpreter, printSink: PrintSink | null = null): Result<Interpreter, LoadError> {
+	if (interp.run == null || interp.registry == null || interp.artifact == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
+	ensureHostTableLoaded();
+	const made = hearingStderr({ opts: raiserOptions(), session: createBuildSession(true), run: null, output: [], system: interp.system, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null }, inputs: [] });
+	if (printSink != null) made.printSink = printSink;
+	return asHost(made, (): Result<Interpreter, LoadError> => {
+		const from: LoadedRun = { run: interp.run!, artifact: interp.artifact!, registry: interp.registry! };
+		const loaded = spawnSavedRun(from, ["program"], printingTo(made.hearing, made.output));
+		if (!loaded.ok) return Result.err(loaded.error);
+		const run = startedRun(loaded.value);
+		if (!run.ok) {
+			leaveSavedProgram(loaded.value.registry, loaded.value.run);
+			return Result.err(run.error);
+		}
+		made.run = run.value;
+		made.artifact = loaded.value.artifact;
+		made.registry = loaded.value.registry;
+		return Result.ok(made);
+	});
+}
+
+export function closeInterpreter(interp: Interpreter): void {
+	const run = interp.run;
+	if (run != null && run.vm != null) {
+		vmDropPendingWork(run.vm!);
+		if (interp.registry != null) leaveSavedProgram(interp.registry!, run);
+	}
+	interp.run = null;
 }
 
 // A changed program for the one `interp` runs, swapped into its VM in place (docs/HCR.md): module variables keep their
@@ -372,12 +485,18 @@ export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Re
 export function reloadProgramInPlace(interp: Interpreter, bytes: Uint8Array): Result<Reload, LoadError> {
 	if (interp.artifact == null || interp.registry == null || interp.run == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
 	ensureHostTableLoaded();
-	return asInterpreter(interp.system, interp.routines, (): Result<Reload, LoadError> => {
-		const running: LoadedRun = { run: interp.run!, output: interp.output, artifact: interp.artifact!, registry: interp.registry! };
-		const swapped = swapSavedProgram(rawBytes(bytes), running);
+	return asHost(interp, (): Result<Reload, LoadError> => {
+		const running: LoadedRun = { run: interp.run!, artifact: interp.artifact!, registry: interp.registry! };
+		const lines: string[] = [];
+		const hearing = interp.hearing;
+		const toInterp = printingTo(hearing, interp.output);
+		const swapped = swapSavedProgram(rawBytes(bytes), running, (text: string): void => {
+			if (hearing.sink == null) lines.push(text);
+			toInterp(text);
+		});
 		if (!swapped.ok) return Result.err(swapped.error);
 		interp.artifact = running.artifact;
-		return Result.ok({ output: swapped.value.output, reloaded: swapped.value.reloaded, reset: swapped.value.reset });
+		return Result.ok({ output: lines, reloaded: swapped.value.reloaded, reset: swapped.value.reset });
 	});
 }
 
@@ -408,7 +527,7 @@ function sinkParams(routine: Routine): boolean[] {
 }
 
 export function callRoutine(interp: Interpreter, routine: Routine, args: RaiserHostValue[]): Result<RaiserHostValue, string> {
-	return asInterpreter(interp.system, interp.routines, () => invoke(interp, routine, args));
+	return asHost(interp, () => invoke(interp, routine, args));
 }
 
 function invoke(interp: Interpreter, routine: Routine, args: RaiserHostValue[]): Result<RaiserHostValue, string> {
@@ -434,13 +553,21 @@ function invoke(interp: Interpreter, routine: Routine, args: RaiserHostValue[]):
 // the timers already due fire, with the jobs they queue, nothing sleeps,
 // and the result is the milliseconds until the next timer is due (-1 when none is armed), for the host's own wait.
 export function runDueTimers(interp: Interpreter): Result<number, string> {
+	return hostTurn(interp, vmRunDueTimers, "a timer");
+}
+
+export function runReadyWork(interp: Interpreter): Result<number, string> {
+	return hostTurn(interp, vmRunReadyWork, "a settled promise's continuation");
+}
+
+function hostTurn(interp: Interpreter, turn: (vm: RaiserVM) => number, where: string): Result<number, string> {
 	const run = interp.run;
-	if (run == null || run.vm == null) return Result.err("no evaluated module to run timers in: no evalModule has succeeded");
+	if (run == null || run.vm == null) return Result.err("no evaluated module to run a host turn in: no evalModule has succeeded");
 	const vm = run.vm!;
-	return asInterpreter(interp.system, interp.routines, (): Result<number, string> => {
-		const next = vmRunDueTimers(vm);
+	return asHost(interp, (): Result<number, string> => {
+		const next = turn(vm);
 		if (vm.error != "") {
-			const failure = `raiser runtime error in a timer: ${vm.error}\n${vmDumpStack(vm)}`;
+			const failure = `raiser runtime error in ${where}: ${vm.error}\n${vmDumpStack(vm)}`;
 			vmReleaseRun(vm);
 			return Result.err(failure);
 		}
@@ -460,6 +587,16 @@ export function dropPendingWork(interp: Interpreter): void {
 export function nextTimerDelayMs(interp: Interpreter): number {
 	const run = interp.run;
 	return run == null || run.vm == null ? -1 : vmNextTimerDelayMs(run.vm!);
+}
+
+export function nextTimerDueMs(interp: Interpreter): number {
+	const run = interp.run;
+	return run == null || run.vm == null ? -1 : vmNextTimerDueMs(run.vm!);
+}
+
+export function pendingHostPromises(interp: Interpreter): number {
+	const run = interp.run;
+	return run == null || run.vm == null ? 0 : run.vm!.sched.hostHeld.length;
 }
 
 // `signature` is the extern's type as a loaded program records it, `(int32, string) => int32`; a loaded program refuses a routine whose signature differs or was not declared.
@@ -819,7 +956,7 @@ test "a host reads each line its guest prints, in a later call and a timer, and 
 	const interp = testInterpreter();
 	interp.printSink = (text: string): void => { heard.push(text); };
 	const evaluated = evalModule(interp, `${dir}/main.ms`);
-	assert evaluated.ok && evaluated.value.output == "ready\n";
+	assert evaluated.ok && evaluated.value.output == "";
 	const overheard: string[] = [];
 	const bystander = testInterpreter();
 	bystander.printSink = (text: string): void => { overheard.push(text); };
@@ -1001,6 +1138,28 @@ test "callRoutine refuses a wrong arity and a routine selected before a reload" 
 	assert !stale.ok;
 	if (!stale.ok) assert stale.error.includes("select it again");
 	assert intCall(interp, routineOf(interp, "twice"), [hostValue(boxInt(5))]) == 15;
+	removeAll(dir);
+}
+
+test "each build session holds the symbols and types its compiles make, so none outlive a replaced session, after a good and after a failed compile" {
+	const dir = scratchDir();
+	writeFile(`${dir}/shapes.ms`, `export class Box<T> { items: T[] = []; add(x: T): void { this.items.push(x); } }\n`);
+	writeFile(`${dir}/main.ms`, `import { Box } from "./shapes";\nconst b = new Box<string>();\nb.add("a");\nconsole.log(b.items.length);\n`);
+	assert outputOf(testInterpreter(), `${dir}/main.ms`) == "1\n";
+	const symbols = processSymbolCount();
+	const types = processTypeCount();
+	const good = testInterpreter();
+	assert outputOf(good, `${dir}/main.ms`) == "1\n";
+	assert good.session.arena.symbols.length > 0 && good.session.arena.types.types.length > 0;
+	writeFile(`${dir}/main.ms`, `import { Box } from "./shapes";\nconst b = new Box<string>();\nb.add(1);\n`);
+	const failed = testInterpreter();
+	assert !evalModule(failed, `${dir}/main.ms`).ok;
+	assert failed.session.arena.symbols.length > 0;
+	writeFile(`${dir}/main.ms`, `import { Box } from "./shapes";\nconst b = new Box<int32>();\nb.add(2);\nconsole.log(b.items[0]);\n`);
+	assert outputOf(failed, `${dir}/main.ms`) == "2\n";
+	assert outputOf(testInterpreter(), `${dir}/main.ms`) == "2\n";
+	assert processSymbolCount() == symbols, `${processSymbolCount() - symbols} symbols outlive their session`;
+	assert processTypeCount() == types, `${processTypeCount() - types} types outlive their session`;
 	removeAll(dir);
 }
 
@@ -1558,6 +1717,143 @@ test "a saved program loads without its sources, runs its module bodies and serv
 	const refused = loadProgram(saved.value);
 	assert !refused.ok && refused.error.kind == LoadErrorKind.UnknownHost, refused.ok ? "loaded" : refused.error.message;
 	implementRoutine("embedTest.savedTwice", twice, "(int32) => int32");
+}
+
+const LAYOUTS_GUEST = `class Shape {\n\tconstructor(public sides: int32) {}\n\tarea(): int32 { return this.sides; }\n}\n`
+	+ `class Square extends Shape {\n\tconstructor() { super(4); }\n}\n`
+	+ `interface Point { x: int32; label: string; }\n`
+	+ `type Answer = { kind: "num"; n: int32 } | { kind: "text"; s: string };\n`
+	+ `const kept: Shape[] = [new Square()];\n`
+	+ `export function run(n: int32): int32 {\n`
+	+ `\tconst p: Point = { x: n, label: "p" };\n`
+	+ `\tconst a: Answer = n > 1 ? { kind: "num", n } : { kind: "text", s: "t" };\n`
+	+ `\tconst add = (k: int32): int32 => k + p.x + kept.length;\n`
+	+ `\treturn add(new Shape(3).area()) + (a.kind == "num" ? a.n : 0);\n`
+	+ `}\n`;
+
+test "a host that loads a saved program and drops it, again and again, keeps none of the dropped programs' class types" {
+	const dir = projectDir();
+	writeFile(`${dir}/main.ms`, LAYOUTS_GUEST);
+	const bytes = savedBytes(testInterpreter(), `${dir}/main.ms`);
+	removeAll(dir);
+	const loadAndDrop = (): void => {
+		const loaded = loadProgram(bytes);
+		assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+		assert intCall(loaded.value, routineOf(loaded.value, "run"), [hostValue(boxInt(2))]) == 8;
+	};
+	loadAndDrop();
+	const settled = classTypesInUse();
+	for (let i = 0; i < 3; i += 1) loadAndDrop();
+	assert classTypesInUse() == settled, `three dropped programs kept ${classTypesInUse() - settled} class types`;
+}
+
+test "a host that evaluates a module in a fresh interpreter and drops it, again and again, keeps none of the dropped evaluations' class types" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, LAYOUTS_GUEST);
+	const evalAndDrop = (): void => {
+		const interp = testInterpreter();
+		assert evalModule(interp, `${dir}/main.ms`).ok;
+		assert intCall(interp, routineOf(interp, "run"), [hostValue(boxInt(2))]) == 8;
+	};
+	evalAndDrop();
+	evalAndDrop();
+	const settled = classTypesInUse();
+	for (let i = 0; i < 3; i += 1) evalAndDrop();
+	assert classTypesInUse() == settled, `three dropped evaluations kept ${classTypesInUse() - settled} class types`;
+	removeAll(dir);
+}
+
+function sameSaved(a: Uint8Array, b: Uint8Array): boolean {
+	if (a.length != b.length) return false;
+	for (let i = 0; i < a.length; i += 1) if (a[i] != b[i]) return false;
+	return true;
+}
+
+function editedEntry(edit: int32): string {
+	return `import { readFile } from "std/fs";\nimport { dirname } from "std/fs/path";\n// leaf edit ${edit}\nexport function shown(): string { return "edit ${edit}" + dirname("/a/b"); }\n`;
+}
+
+test "a kept interpreter saves an edited entry as a fresh interpreter does, adding only the symbols the entry's own build makes" {
+	const dir = scratchDir();
+	const entry = `${dir}/main.ms`;
+	writeFile(entry, editedEntry(0));
+	const interp = testInterpreter();
+	assert saveProgram(interp, entry).ok;
+	const program = interp.session.arena.symbols.length;
+	writeFile(entry, editedEntry(1));
+	assert saveProgram(interp, entry).ok;
+	const afterOne = interp.session.arena.symbols.length;
+	writeFile(entry, editedEntry(2));
+	const kept = saveProgram(interp, entry);
+	const perEdit = interp.session.arena.symbols.length - afterOne;
+	const fresh = saveProgram(testInterpreter(), entry);
+	removeAll(dir);
+	assert kept.ok && fresh.ok;
+	if (kept.ok && fresh.ok) assert sameSaved(kept.value, fresh.value), "the kept interpreter saved other bytes than a fresh one";
+	assert perEdit * 20 < program, `${perEdit} symbols per entry edit against ${program} for the program`;
+}
+
+function projectInputs(dir: string, inputs: string[]): string {
+	const project = `${join(cwd(), dir)}/`;
+	const names: string[] = [];
+	for (const path of inputs) if (path.startsWith(project)) names.push(path.slice(project.length));
+	names.sort();
+	return names.join(",");
+}
+
+function stdInputCount(inputs: string[]): int32 {
+	const std = `${resolveRuntimeDir()}/std/`;
+	let n: int32 = 0;
+	for (const path of inputs) if (path.startsWith(std)) n += 1;
+	return n;
+}
+
+test "evalModule and saveProgram report the files their build read, and an added import adds its file" {
+	const dir = scratchDir();
+	writeFile(`${dir}/theme.ms`, `export const t: string = "dark";\n`);
+	writeFile(`${dir}/config.ms`, `import { t } from "./theme";\nexport const c: string = t;\n`);
+	writeFile(`${dir}/views.ms`, `export function view(): string { return "v"; }\n`);
+	writeFile(`${dir}/evaluate.ms`, `import { c } from "./config";\nconsole.log(c);\n`);
+	writeFile(`${dir}/save.ms`, `import { view } from "./views";\nconsole.log(view());\n`);
+	const interp = testInterpreter();
+	const ran = evalModule(interp, `${dir}/evaluate.ms`);
+	assert ran.ok, ran.ok ? "" : ran.error[0].message;
+	if (ran.ok) {
+		assert projectInputs(dir, ran.value.inputs) == "config.ms,evaluate.ms,theme.ms", projectInputs(dir, ran.value.inputs);
+		assert stdInputCount(ran.value.inputs) > 0;
+	}
+	assert saveProgram(interp, `${dir}/save.ms`).ok;
+	assert projectInputs(dir, interp.inputs) == "save.ms,views.ms", projectInputs(dir, interp.inputs);
+	writeFile(`${dir}/save.ms`, `import { view } from "./views";\nimport { t } from "./theme";\nconsole.log(view() + t);\n`);
+	assert saveProgram(interp, `${dir}/save.ms`).ok;
+	assert projectInputs(dir, interp.inputs) == "save.ms,theme.ms,views.ms", projectInputs(dir, interp.inputs);
+	removeAll(dir);
+}
+
+test "a kept interpreter's later builds still report and read again the files compile-time code read" {
+	const dir = scratchDir();
+	const text = `${dir}/theme.txt`;
+	writeFile(text, "dark");
+	writeFile(`${dir}/data.ms`, `import { readFile } from "std/fs";\nexport const T: string = @comptime {\n\tconst r = readFile(${JSON.stringify(text)});\n\tif (!r.ok) return "missing";\n\treturn r.value;\n};\n`);
+	const interp = testInterpreter();
+	const reported: string[] = [];
+	for (const edit of ["a", "b"]) {
+		writeFile(`${dir}/main.ms`, `import { T } from "./data";\nconsole.log(T + "${edit}");\n`);
+		const ran = evalModule(interp, `${dir}/main.ms`);
+		assert ran.ok, ran.ok ? "" : ran.error[0].message;
+		if (ran.ok) reported.push(projectInputs(dir, ran.value.inputs));
+		assert saveProgram(interp, `${dir}/main.ms`).ok;
+		reported.push(projectInputs(dir, interp.inputs));
+	}
+	writeFile(text, "light");
+	const saved = saveProgram(interp, `${dir}/main.ms`);
+	removeAll(dir);
+	assert reported.join(" | ") == "data.ms,main.ms,theme.txt | data.ms,main.ms,theme.txt | data.ms,main.ms,theme.txt | data.ms,main.ms,theme.txt", reported.join(" | ");
+	assert saved.ok;
+	if (saved.ok) {
+		const loaded = loadProgram(saved.value);
+		assert loaded.ok && loaded.value.output.join("|") == "lightb", loaded.ok ? loaded.value.output.join("|") : loaded.error.message;
+	}
 }
 
 test "saveProgram returns a type error as a diagnostic and writes nothing" {

@@ -152,7 +152,7 @@ export class ChildProcess {
 		return Result.err(this.osError("kill"));
 	}
 
-	// The most memory the reaped child and the children it waited for held at once, in bytes; null before it is reaped, where the OS does not say, and on Linux when it is no higher than this process's own peak, which a child's count starts from.
+	// The most memory the reaped child and the children it waited for held at once, in bytes (on Windows the children count only when the child leads its own process group); null before it is reaped, where the OS does not say, and on Linux when it is no higher than this process's own peak, which a child's count starts from.
 	peakRss(): number | null {
 		const peak = this.core.peakRss();
 		return peak > 0 ? peak as number : null;
@@ -179,7 +179,6 @@ export function spawn(
 	opts: SpawnOptions = {},
 ): Result<ChildProcess, ProcessError> {
 	const flags: int32 = ((opts.mergeStderr ?? false) ? SPAWN_MERGE_STDERR : 0) | ((opts.ownProcessGroup ?? false) ? SPAWN_OWN_GROUP : 0);
-	if ((flags & SPAWN_OWN_GROUP) != 0 && platformName() == "windows") return Result.err(startFailed(path, "ENOTSUP: ownProcessGroup is not supported on Windows yet"));
 	const variables = opts.env;
 	let environment: string[] | null = null;
 	if (variables != null) {
@@ -265,10 +264,6 @@ test "mergeStderr sends stderr down stdout and leaves stderr ended" {
 
 test "kill ends every process a child in its own process group started" {
 	const r = spawn(shell, ["-c", "sleep 30 & echo started; wait"], { ownProcessGroup: true });
-	if (onWindows) {
-		assert !r.ok && r.error.message.includes("ownProcessGroup is not supported on Windows yet");
-		return;
-	}
 	assert r.ok;
 	if (r.ok) {
 		const child = r.value;
@@ -296,5 +291,32 @@ test "a closed handle refuses reads and writes and keeps its status" {
 		assert !sent.ok && sent.error.kind == ProcessErrorKind.PipeClosed;
 		const again = child.wait(0);
 		assert again.ok && again.value.code == 4 && again.value.signal == 0;
+	}
+}
+
+test "peakRss of a child leading its own process group counts the memory of a process it started and waited for" {
+	let ownPeak: number = 0;
+	if (platformName() == "linux") {
+		const probe = spawn(shell, ["-c", "awk '/^VmHWM:/ { print $2 * 1024 }' /proc/$PPID/status"]);
+		assert probe.ok;
+		if (probe.ok) {
+			ownPeak = parseFloat(readAll(probe.value, ChildStream.Stdout));
+			probe.value.close();
+		}
+	}
+	const r = spawn(shell, ["-c", "sh -c 'held=$(head -c 40000000 /dev/zero | tr \"\\0\" a); echo ${#held}'; echo done"], { ownProcessGroup: true });
+	assert r.ok;
+	if (r.ok) {
+		const child = r.value;
+		const status = child.wait(60000);
+		assert status.ok && status.value.code == 0;
+		assert readAll(child, ChildStream.Stdout) == "40000000\ndone\n";
+		const peak = child.peakRss();
+		if (ownPeak >= 40e6) {
+			assert peak == null || peak >= 40e6;
+		} else {
+			assert peak != null && peak >= 40e6;
+		}
+		child.close();
 	}
 }

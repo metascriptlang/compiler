@@ -5,7 +5,6 @@ import { Node, NodeKind, MemberExprData, CallExprData, SymbolKind, Type, TypeKin
 import { makeSymbol } from "../../checker/symbol";
 import { getSysType } from "../../checker/types";
 import { makeNumber, makeString } from "../../checker/literalNodes";
-import { DYNAMIC_IMPORT } from "../../checker/importCall";
 import { mangleModuleName, buildModuleNameRoots } from "../../codegen/c/names";
 import { mapChildren } from "../walker";
 import { makeCall, makeIdentResolved, runtimeRef } from "../util";

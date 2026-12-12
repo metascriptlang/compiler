@@ -10,16 +10,15 @@
 import { Node, NodeKind, NodeFlag, SourceLocation, DeclKind, Type, TypeKind,
 	ActorDeclData, ClassDeclData, MethodDeclData, ConstructorDeclData,
 	DecoratedDeclData, ExportDeclData, ProgramData,
-	VariableDeclData, IfStmtData,
-	WhileStmtData, ForOfStmtData, ForStmtData, BlockStmtData,
-	DoWhileStmtData, TryCatchStmtData,
-	ExprStmtData, ReturnStmtData, MemberExprData, HiddenDerefData, BinaryExprData, CallExprData,
+	VariableDeclData,
+	BlockStmtData,
+	MemberExprData, HiddenDerefData, BinaryExprData, CallExprData,
 	Symbol, SymbolKind, createNode } from "../../ast/node";
 import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, mintSym, noteFact, reportTransformError, pointDeclAt } from "../context";
 import { canFormAcycle } from "../cycles";
 import { mapChildren } from "../walker";
 import { parseInput } from "../testUtil";
-import { anyDescendant, bodyAwaits, Visit } from "../../ast/visitor";
+import { bodyAwaits } from "../../ast/visitor";
 import { hasFlag, setFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { mayHoldCycleRoot, disownStmt, disownReturns } from "./spawnLower";
 import { methodToFunctionDecl } from "./methodToFunction";
@@ -30,7 +29,7 @@ import {
 	makeFnDecl, makeLocalDecl, addGeneratedFn, generatedFnCount, makeMoveExpr, makeDefaultValue, makeAssign, makeIf,
 	ownedInFuture, makeFutureDropClosure,
 } from "../util";
-import { voidType, noneType, createFunction, createPromise, createSink, createRef, createStruct, createPtr, createPrimitive, freshPrimitive, copyTypeShallow, unwrapRefNullUnion, getSysType, isStructType, isAtomicRef, instantiateGenericBody, typeDisplayName } from "../../checker/types";
+import { voidType, noneType, createFunction, createPromise, createSink, createRef, createStruct, createPtr, createPrimitive, freshPrimitive, copyTypeShallow, unwrapRefNullUnion, getSysType, isAtomicRef, instantiateGenericBody, typeDisplayName } from "../../checker/types";
 import { genericParamsOf, literalBase, setRepr, isReadonlyView, declGenericParams, booleanType } from "../../checker/types";
 import { ctorRoutineFor } from "../../checker/ctorRoutine";
 import { peelHidden } from "../../checker/sendable";

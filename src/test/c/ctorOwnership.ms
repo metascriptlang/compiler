@@ -46,6 +46,33 @@ test "ctorOwnership: a constructor moves its arguments into the fresh fields wit
 	assert !body.contains("Decref(left_p1)") && !body.contains("Decref(right_p2)"), body;
 }
 
+const NAMED_SRC = `
+class Node {
+	left: Node | null;
+	right: Node | null;
+	constructor(left: Node | null, right: Node | null) { this.left = left; this.right = right; }
+}
+function fromTemporaries(d: int32): Node {
+	if (d > 0) return new Node(fromTemporaries(d - 1), fromTemporaries(d - 1));
+	return new Node(null, null);
+}
+function fromLocals(d: int32): Node {
+	if (d == 0) return new Node(null, null);
+	const left = fromLocals(d - 1);
+	const right = fromLocals(d - 1);
+	return new Node(left, right);
+}
+console.log(String(fromTemporaries(2).left == null), String(fromLocals(2).left == null));
+`;
+
+test "ctorOwnership: a cyclic value handed to new is kept where it is named, and a temporary moves in" {
+	const result = compileToC(NAMED_SRC);
+	assert result.ok, result.error;
+	assert !initBody(result.value, "Node").contains("Incref"), initBody(result.value, "Node");
+	assert !routineBody(result.value, "fromTemporaries").contains("Incref"), routineBody(result.value, "fromTemporaries");
+	assert occurrences(routineBody(result.value, "fromLocals"), "msIncrefCyclic(") == 2, routineBody(result.value, "fromLocals");
+}
+
 test "ctorOwnership: the caller of a constructor that cannot raise carries no error check" {
 	const result = compileToC(TREE_SRC);
 	assert result.ok, result.error;

@@ -18,7 +18,7 @@ import { forEachChild } from "../../ast/visitor";
 import { TransformContext, newLoweredSym, mintingChecker, pointDeclAt } from "../context";
 import { makeAssign, makeMember, makeExprStmt, makeTypedIdent, makeTypedIdentResolved, makeBlock, makeCall, makeIdent } from "../util";
 import { createFunction, voidType, classParentOf, getProperty, isUnresolvedType } from "../../checker/types";
-import { parentClassSymOf, makeSymbol } from "../../checker/symbol";
+import { parentClassSymOf } from "../../checker/symbol";
 import { ctorRoutineFor, ctorFormalTypes, isCtorSignature, ctorBodiesOnDemand } from "../../checker/ctorRoutine";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { instantiateParentClass } from "../../checker/instantiate";

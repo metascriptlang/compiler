@@ -8,9 +8,9 @@ import { makeBuf, sumBuf } from "./handleViewReleaseWasm";
 
 const h = makeBuf(4);
 console.log(`${sumBuf(h)}`);
-h.view((v: Span<float32>): void => {
+h.set(0, 7);
+h.view((v: Readonly<Span<float32>>): void => {
 	h.release();
-	v[0] = 7;
 	console.log(`${v[0]}`);
 });
 try {

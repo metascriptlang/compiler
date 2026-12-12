@@ -427,6 +427,10 @@ function systemRootFlags(x: Execution, n: GraphNode): string[] {
 	return flags;
 }
 
+function isTrimpath(a: GraphArg): boolean {
+	return a.path == null && a.text == "--trimpath";
+}
+
 function isSystemLib(a: GraphArg): boolean {
 	return a.kind == ArgKind.SystemLib || a.kind == ArgKind.PkgConfigLib || a.kind == ArgKind.PkgConfigLibForced;
 }
@@ -594,7 +598,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 		x.digests.set(n.id, `dry:${n.id}`);
 		return null;
 	}
-	let key = `${STORE_FORMAT}\ncompile2\n${platform}\n${x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(execPath)}\n${keyPath(x, entry)}\n${n.name}\n`;
+	let key = `${STORE_FORMAT}\ncompile2\n${platform}\n${n.argv.some(isTrimpath) ? "" : x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(execPath)}\n${keyPath(x, entry)}\n${n.name}\n`;
 	for (const flag of args.slice(3, args.length)) key = `${key}${linked.includes(flag) ? "" : flag}\n`;
 	for (const libId of n.link) key = `${key}link:${x.digests.get(libId)!}\n`;
 	const store = storeDir(x);
@@ -1398,8 +1402,7 @@ function expire(j: Job): string {
 	if (j.out != "") console.log(j.out.trimEnd());
 	if (j.err != "") console.log(j.err.trimEnd());
 	j.abandon();
-	const reached = platform == "windows" ? "it was killed, and the processes it started were not" : "it and the processes it started were killed";
-	return `${label(j.node)}: ${j.shown} ran past its timeout of ${j.node.timeout} ms; ${reached}`;
+	return `${label(j.node)}: ${j.shown} ran past its timeout of ${j.node.timeout} ms; it and the processes it started were killed`;
 }
 
 const SCRATCH_CHECK_MS = 1000;
@@ -1511,8 +1514,9 @@ function executePlan(x: Execution, id: int32): string {
 				}
 				j.startedAt = startedAt;
 				j.startMark = buildStartMark();
-				const killsItsTree = n.timeout > 0 && platform != "windows";
-				let child = spawnJob(j, killsItsTree);
+				// On Windows a child's peakRss counts the processes it started only when it leads its own group.
+				const ownGroup = n.timeout > 0 || (n.maxRss > 0 && platform == "windows");
+				let child = spawnJob(j, ownGroup);
 				if (!child.ok) {
 					const foreign = foreignRun(x, j, child.error);
 					if (foreign == null) {
@@ -1530,7 +1534,7 @@ function executePlan(x: Execution, id: int32): string {
 					j.args = foreign.args;
 					j.env = foreign.env;
 					j.shown = [foreign.exe].concat(foreign.args).join(" ");
-					child = spawnJob(j, killsItsTree);
+					child = spawnJob(j, ownGroup);
 					if (!child.ok) {
 						j.abandon();
 						fail(n, startedAt, `${label(n)}: unable to spawn interpreter ${foreign.exe}: ${child.error.message}`);

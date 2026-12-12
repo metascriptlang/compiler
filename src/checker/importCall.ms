@@ -5,8 +5,6 @@ import { makeSymbol } from "./symbol";
 import { callCheckExpr } from "./checkerCallbacks";
 import { resolveImportSourcePath, autoPropagateModuleExtensions } from "./collectPass";
 
-export const DYNAMIC_IMPORT = "DynamicImport";
-
 function refuse(ctx: CheckerContext, at: Node, message: string): Type {
 	addError(ctx, message, at.location.line, at.location.column);
 	return errorType();

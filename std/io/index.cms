@@ -249,16 +249,20 @@ when (windows) {
 }
 
 when (!windows) {
-	@include("poll.h");
-	extern struct PollFd from "struct pollfd" { fd: int32; events: int16; revents: int16; }
-	extern const POLLIN: int16;
-	extern const POLLNVAL: int16;
-	extern function poll(fds: Ptr<PollFd>, count: uint32, timeoutMs: int32): int32;
+	@include("sys/select.h");
+	extern struct FdSet from "fd_set" {}
+	extern struct SelectTimeout from "struct timeval" { tv_sec: int64; tv_usec: int64; }
+	extern function FD_ZERO(ref set: FdSet): void;
+	extern function FD_SET(fd: int32, ref set: FdSet): void;
+	extern function select(count: int32, ref read: FdSet, write: Ptr<FdSet> | null, except: Ptr<FdSet> | null, ref timeout: SelectTimeout): int32;
 
+	// A zero-timeout poll() of an empty pipe took 8-11 us on m1m and 240-650 us on an M-series Mac at load 40-55,
+	// select() under 1.5 us (2026-12-11): the LSP asks this before every top-level statement it checks.
 	export function stdinHasData(): boolean {
-		let fds: PollFd[1] = [];
-		fds[0] = { fd: 0, events: POLLIN, revents: 0 };
-		const ready = poll((fds as Span<PollFd>) as Ptr<PollFd>, 1, 0);
-		return ready > 0 && (fds[0].revents & POLLNVAL) == 0;
+		let readable: FdSet = {};
+		FD_ZERO(readable);
+		FD_SET(0, readable);
+		let now: SelectTimeout = { tv_sec: 0, tv_usec: 0 };
+		return select(1, readable, null, null, now) > 0;
 	}
 }

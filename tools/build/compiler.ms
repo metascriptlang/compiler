@@ -44,19 +44,34 @@ export function compareCompilers(left: Arg, right: Arg): Command {
 
 export const fixpoint = compareCompilers(stage2, stage3);
 
+export function nextGeneration(compiler: Executable): Arg[] {
+	const command: Arg[] = [compiler, "build", repoPath("src/index.ms"), "--danger"];
+	if (candidateLto == 0) command.push("--lto=off");
+	return command;
+}
+
+function addPrefixed(command: Command, prefix: string, arg: Arg): void {
+	if (typeof arg == "string") command.addArgs([`${prefix}${arg}`]);
+	else if (arg instanceof Executable) command.addPrefixedArtifactArg(prefix, arg);
+	else command.addPrefixedFileArg(prefix, arg);
+}
+
 export function bootstrapCommand(
 	generations: Arg[],
+	next: Arg[],
 	timeoutMs: float64,
 	runName: string,
 	checker: Executable = bootstrapChecker,
 ): Command {
-	const args: Arg[] = [checker];
 	const env: Record<string, Arg> = {};
 	if (runName != "") env.set("LANE_RUN", runName);
-	return systemCommand(args.concat(generations), {
+	const check = systemCommand([checker], {
 		env,
 		description: "lane build",
 		timeout: timeoutMs,
 		expectExitCode: 0,
 	});
+	for (const arg of next) addPrefixed(check, "--next=", arg);
+	for (const generation of generations) addPrefixed(check, "", generation);
+	return check;
 }

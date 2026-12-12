@@ -132,7 +132,7 @@ export function fill(this arr: string[], value: string): Borrow<string[]> {
 }
 
 when (msRefArrayPayload) {
-	function mergeRuns<T>(a: Span<T>, b: Span<T>, lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
+	function mergeRuns<T>(a: Span<T>, b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
 		if (cmp(a[m], a[m + 1]) <= 0) return;
 		let j = lo;
 		let bb = 0;
@@ -211,6 +211,10 @@ when (msRefArrayPayload) {
 		sortSpan(arr, cmp);
 	}
 
+	export function sortBy<T>(this arr: T[], cmp: (a: T, b: T) => number): void {
+		arr.sortHeld(cmp);
+	}
+
 	function mergeHeldRuns<T>(ref a: Vec<T>, b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
 		if (cmp(a[m], a[m + 1]) <= 0) return;
 		let j = lo;
@@ -239,7 +243,7 @@ when (msRefArrayPayload) {
 		}
 	}
 
-	function sortHeld<T>(ref arr: Vec<T>, cmp: (a: T, b: T) => number): void {
+	function sortHeld<T>(this ref arr: Vec<T>, cmp: (a: T, b: T) => number): void {
 		const n = arr.length;
 		if (n < 2) return;
 		const half = n / 2;
@@ -303,12 +307,12 @@ when (msRefArrayPayload) {
 	}
 
 	export function sort<T>(this ref arr: Vec<T>, cmp: (a: T, b: T) => number): Borrow<Vec<T>> {
-		sortHeld(arr, cmp);
+		arr.sortHeld(cmp);
 		return arr;
 	}
 
 	export function sort(this ref arr: Vec<number>): Borrow<Vec<number>> {
-		sortHeld(arr, (a: number, b: number): number => a < b ? -1 : (a > b ? 1 : 0));
+		arr.sortHeld((a: number, b: number): number => a < b ? -1 : (a > b ? 1 : 0));
 		return arr;
 	}
 
@@ -336,7 +340,7 @@ when (msRefArrayPayload) {
 	}
 
 	export function sort(this ref arr: Vec<string>): Borrow<Vec<string>> {
-		sortHeld(arr, (a: string, b: string): number => a < b ? -1 : (a > b ? 1 : 0));
+		arr.sortHeld((a: string, b: string): number => a < b ? -1 : (a > b ? 1 : 0));
 		return arr;
 	}
 

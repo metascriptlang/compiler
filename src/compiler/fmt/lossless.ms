@@ -20,11 +20,6 @@ function nextSignificant(tokens: Token[], from: int32): Token | null {
 	return null;
 }
 
-export function significantTokens(tokens: Token[]): Token[] {
-	const gaps: boolean[] = [];
-	return significantTokensWithGaps(tokens, gaps);
-}
-
 // `gaps[k]` is true when a dropped semicolon or trailing comma directly precedes token `k` of the result.
 function significantTokensWithGaps(tokens: Token[], gaps: boolean[]): Token[] {
 	const out: Token[] = [];

@@ -1,7 +1,7 @@
 import { Node, NodeKind, NodeFlag, Symbol, SymbolFlag, SymbolKind, SymbolState, makeLoc, Type, TypeKind, BuiltinKind } from "../ast/node";
 export { SymbolFlag } from "../ast/node";
 import { noneType } from "./types";
-import { IdentCache, createIdentCache, findIdentId, getIdentId, identName } from "./idents";
+import { IdentCache, createIdentCache, getIdentId, identName } from "./idents";
 import { splitTopLevel } from "../utils/string";
 import { ModuleNameRoots, buildModuleNameRoots, rootedModuleKey, setModuleNameRoots } from "../codegen/c/names";
 
@@ -103,6 +103,7 @@ export enum RoutineFlag {
 	Inline,
 	NoInline,
 	Weak,
+	ImplicitDerivedConstructor,
 }
 
 const decodedRoutineFlags: HashMap<string, BitSet<RoutineFlag>> = new HashMap<string, BitSet<RoutineFlag>>();
@@ -197,6 +198,7 @@ export function decodeRoutineFlags(text: string): BitSet<RoutineFlag> {
 			"override" => { set = set.incl(RoutineFlag.Override); }
 			"inline" => { set = set.incl(RoutineFlag.Inline); }
 			"noinline" => { set = set.incl(RoutineFlag.NoInline); }
+			"implicitDerivedConstructor" => { set = set.incl(RoutineFlag.ImplicitDerivedConstructor); }
 			"template" => { set = set.incl(RoutineFlag.Template); }
 			"weak" => { set = set.incl(RoutineFlag.Weak); }
 			"gen:" => { set = set.incl(RoutineFlag.Generic); }
@@ -284,14 +286,6 @@ export function createSymbolTable(): SymbolTable {
 	return { current: global, allScopes: [global], identCache: createIdentCache() };
 }
 
-// Create with shared IdentCache (single IdentCache per compilation).
-// All contexts sharing a cache get identical nameIds for the same string,
-// eliminating cross-context nameId mismatch during generic instantiation.
-export function createSymbolTableWithCache(cache: IdentCache): SymbolTable {
-	const global: Scope = { symbols: new Map<int32, Symbol>(), scopeKind: ScopeKind.Global, parent: null, privateAccess: null, friendModules: [] };
-	return { current: global, allScopes: [global], identCache: cache };
-}
-
 // ===== Scope Operations =====
 
 export function openScope(table: SymbolTable, kind: ScopeKind): void {
@@ -370,12 +364,6 @@ export function lookupSymbol(table: SymbolTable, name: string): Symbol {
 		scope = scope.parent;
 	}
 	return null as unknown as Symbol;
-}
-
-export function lookupSymbolReadonly(table: Readonly<SymbolTable>, name: string): Readonly<Symbol> {
-	const nameId = findIdentId(table.identCache, name);
-	if (nameId == null) return null as unknown as Readonly<Symbol>;
-	return scopeSymbol(table.current, nameId);
 }
 
 function scopeSymbol(scope: Readonly<Scope | null>, nameId: int32): Readonly<Symbol> {
@@ -525,12 +513,22 @@ export function makeSymbol(name: string, kind: SymbolKind, symType: Type | null,
 	return makeSymbolState(name, kind, symType, mutable, SymbolState.Hollow);
 }
 
-// Every symbol the compile makes stays alive until it exits: a type names its symbol, and a symbol its owner, Unowned.
-const heldSymbols: Symbol[] = [];
+const processSymbols: Symbol[] = [];
+let heldSymbols: Symbol[] = processSymbols;
 let _symbolsSealed = false;
 
 export function sealSymbols(sealed: boolean): void {
 	_symbolsSealed = sealed;
+}
+
+export function processSymbolCount(): int32 {
+	return processSymbols.length as int32;
+}
+
+export function swapHeldSymbols(next: Symbol[] | null): Symbol[] {
+	const prev = heldSymbols;
+	heldSymbols = next ?? processSymbols;
+	return prev;
 }
 
 export function holdSymbol(sym: Symbol): Symbol {
@@ -637,7 +635,16 @@ export function hasSymbolKey(sym: Readonly<Symbol>): boolean {
 export function symbolKeyIn(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol>): string {
 	if (sym.typeParamOwner != null) return `${symbolKeyIn(roots, sym.typeParamOwner)}#${sym.disamb}`;
 	if (!hasSymbolKey(sym)) throw new Error(`internal: ${sym.symbolKind} '${sym.name}' of '${sym.modulePath}' is local to its module and has no key another module can name`);
-	return `${sym.name}.${sym.instantiatedFrom != null ? 0 : sym.disamb}.${rootedModuleKey(roots, sym.modulePath)}`;
+	return `${keyedName(sym)}.${sym.instantiatedFrom != null ? 0 : sym.disamb}.${rootedModuleKey(roots, sym.modulePath)}`;
+}
+
+// An enum member is minted at each use under its own name, so two enums of one module that both name a member `Struct` would share a key: a member's key names its enum. A field shares its name with the module-level function of that name (`leading` the field and `leading` the extension function), so a field's key names its kind.
+function keyedName(sym: Readonly<Symbol>): string {
+	if (sym.symbolKind == SymbolKind.Property) return `field:${sym.name}`;
+	if (sym.symbolKind != SymbolKind.EnumMember || sym.symbolType == null) return sym.name;
+	const t = sym.symbolType;
+	const e = t.kind == TypeKind.EnumLiteral && t.typeReturn != null ? t.typeReturn : t;
+	return e.kind == TypeKind.Enum && e.typeName != "" ? `${e.typeName}:${sym.name}` : sym.name;
 }
 
 // Look up an exported symbol in Module / Global scopes. Uses symbols for

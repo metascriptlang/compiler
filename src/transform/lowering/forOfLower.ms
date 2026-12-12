@@ -9,9 +9,9 @@
 //                             if (arr.length != $len) unreachable "..." } }
 
 import {
-	Node, NodeKind, NodeFlag, DeclKind, ForOfStmtData, SourceLocation, ArrayPatternData, IdentifierData, MemberExprData, Type, TypeKind, Symbol, SymbolKind, createNodeAt,
+	Node, NodeKind, NodeFlag, DeclKind, ForOfStmtData, SourceLocation, IdentifierData, MemberExprData, Type, TypeKind, Symbol, SymbolKind, createNodeAt,
 	BlockStmtData, WhileStmtData, IfStmtData, UnreachableStmtData, VariableDeclData, CallExprData, TypeAssertionData, HiddenStdConvData, HiddenDerefData,
-	ArrayAccessData, NumberLiteralData, TryCatchStmtData, BinaryExprData, UpdateExprData, OutExprData,
+	ArrayAccessData, TryCatchStmtData, BinaryExprData, UpdateExprData, OutExprData,
 } from "../../ast/node";
 import { TransformContext, SymSet, createSymSet, symSetAdd, symSetContains, freshTempSym } from "../context";
 import { forEachChild } from "../../ast/visitor";
@@ -27,7 +27,7 @@ import { clonePlace, isVariantRead } from "../place";
 import { isRangeSlice } from "./spanLower";
 import {
 	makeIdentResolved, makeNumber, makeBlock, makeVarDecl, makeWhile,
-	makeBinary, makeUnary, makeAssign, makeExprStmt, makeMember, makeArrayAccess, makeCall,
+	makeBinary, makeAssign, makeExprStmt, makeMember, makeArrayAccess, makeCall,
 	makeIf, runtimeRef, extractBodyStmts, boolToDeclKind, counterType, makeCounterStep,
 	makeBool, makeNull, makeBreak, makeTryCatch, makeTryFinally, makeCatchSym,
 } from "../util";
@@ -286,18 +286,12 @@ function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLoc
 		whileStmts.push(itemDecl);
 	}
 
-	// Increment BEFORE body: continue in user code must not skip $idx++
-	// (while-loop continue jumps to condition, skipping trailing statements)
-	whileStmts.push(stringStep != null ? stringStep : incStmt);
-
-	let bodyStmts = extractBodyStmts(d.forOfBody);
-	let whileLabel = d.forOfLabel;
-	if (lengthCanChange) {
-		const tail = appendLoopTail(bodyStmts, lengthCheck(iterExpr, lenSym, loc), ctx, loc, d.forOfLabel);
-		bodyStmts = tail.tailStmts;
-		whileLabel = tail.tailLabel;
-	}
-	for (const s of bodyStmts) whileStmts.push(s);
+	// The length check, then the step, close the body and a `continue` reaches them, so the latch tests the bound right after the step.
+	const step = stringStep != null ? stringStep : incStmt;
+	const tail = appendLoopTail(extractBodyStmts(d.forOfBody), lengthCanChange ? lengthCheck(iterExpr, lenSym, loc) : step, ctx, loc, d.forOfLabel);
+	for (const s of tail.tailStmts) whileStmts.push(s);
+	if (lengthCanChange) whileStmts.push(step);
+	const whileLabel = tail.tailLabel;
 
 	const inRange = makeBinary(makeIdentResolved(idxSym, loc), "<", makeIdentResolved(lenSym, loc), loc);
 	const loop = makeWhile(inRange, makeBlock(whileStmts, loc), loc);
@@ -483,7 +477,7 @@ function loopBody(loop: Node): Node[] {
 }
 
 function lastIsLengthCheck(stmts: Node[]): boolean {
-	const guard = stmts[stmts.length - 1];
+	const guard = stmts[stmts.length - 2];
 	if (guard.kind != NodeKind.IfStmt) return false;
 	const raise = ((guard.data as IfStmtData).consequent.data as BlockStmtData).statements[0];
 	return raise.kind == NodeKind.UnreachableStmt
@@ -499,7 +493,8 @@ test "an array for-of checks the length after the body, under a bounded conditio
 test "a continue in the body still reaches the length check" {
 	const stmts = loweredStmts("for (const x of arr) { if (x) continue; use(x); }", createArray(int32Type()));
 	const body = loopBody(stmts[stmts.length - 1]);
-	assert body[2].kind == NodeKind.DoWhileStmt;
+	assert body[1].kind == NodeKind.DoWhileStmt;
+	assert body[body.length - 1].kind == NodeKind.ExprStmt;
 	assert lastIsLengthCheck(body);
 }
 

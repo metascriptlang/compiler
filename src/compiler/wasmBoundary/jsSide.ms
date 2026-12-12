@@ -1204,6 +1204,7 @@ export function jsBindings(
 			|| m.functions.some((f) => f.params.some((p) => p.callback != null && p.callback!.resultAwaited == true)),
 		calls.some((c) => holdsJsObject(c.callback)) || m.functions.some(crossesJsObject),
 		bound,
+		m.errorClasses ?? [],
 	);
 	const members = proxies.map((key) => {
 		return proxyClassLines(key, m.functions, bundleNameOf, handedOut.includes(key));

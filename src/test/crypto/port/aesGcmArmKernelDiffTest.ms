@@ -1,4 +1,5 @@
 import { expandKey } from "std/crypto/pure/aes";
+import { portableForced } from "std/crypto/pure/hw";
 import { aesGcmHwOpen, aesGcmHwOpenFresh, aesGcmHwSeal } from "std/crypto/pure/kernels/aesHw";
 import { aesGcmArmAvailable, aesGcmArmOpen, aesGcmArmOpenFresh, aesGcmArmSeal } from "std/crypto/pure/kernels/aesGcmArm";
 
@@ -94,9 +95,9 @@ function inPlaceCase(keySize: int32, length: int32): void {
 	expect(sameBytes(buffer, plain), `in-place round trip key ${keySize} length ${length}`);
 }
 
-test "the arm kernel runs on this CPU when the CPU has AES and PMULL" {
+test "the arm kernel runs on this CPU when the CPU has AES and PMULL, and MS_CRYPTO_PORTABLE turns it off" {
 	when (arm64) {
-		assert runs;
+		assert runs != portableForced();
 	}
 }
 

@@ -149,7 +149,20 @@ export function noRcInfo(): RcInfo {
 
 // ===== RC Info Factory — reduces verbose inline literals =====
 
+let opSymbolsLeftOut = false;
+
+/** The classification of `classifyType` without the hook symbols, for a caller that asks only whether a value needs cleanup and never emits a hook call (the JS view-argument pass). */
+export function classifyCleanupOnly(t: Type | null, ctx: TransformContext): RcInfo {
+	opSymbolsLeftOut = true;
+	try {
+		return classifyType(t, ctx, false);
+	} finally {
+		opSymbolsLeftOut = false;
+	}
+}
+
 function makeRcInfo(kind: RcKind, typeName: string, destroy: string, copy: string, wasMoved: string, sink: string, seqLike: boolean): RcInfo {
+	if (opSymbolsLeftOut) return { rcKind: kind, typeName, needsCleanup: true, seqLike, destroyFn: null, copyFn: null, wasMovedFn: null, sinkFn: null, dupFn: null };
 	return {
 		rcKind: kind, typeName, needsCleanup: true, seqLike,
 		destroyFn: destroy != "" ? attachedOpSym(destroy, AttachedOp.AttachedDestructor) : null,

@@ -207,7 +207,6 @@ void msLedgerDestroy(void* p, const msTypeInfo* type);
 #define MS_SLAB_MAX 128        /* max total size (header + payload) for caching */
 #endif
 #endif
-#define MS_SLAB_BUCKET_SIZE 32 /* bucket granularity: 32, 64, 96, 128 */
 #define MS_SLAB_BUCKETS 4
 #define MS_SLAB_LIMIT 256      /* max cached entries per bucket (prevents unbounded growth) */
 
@@ -425,21 +424,8 @@ static inline void* msAllocArc(size_t size, const msTypeInfo* type) {
 
 /* Uninit opt-in: payload stays dirty from the slab free-list (or malloc).
  * ONLY use when the caller guarantees every payload byte is written before
- * the next read. Mirrors Nim nimNewObjUninit. Codegen emits this only for
- * call sites it can prove fully initialise the payload (e.g. new T(args)
- * with args.length === fieldNames.length). */
-static inline void* msAllocUninit(size_t size) {
-	size_t total = sizeof(msRefHeader) + size;
-	msRefHeader* h = (msRefHeader*)msSlabAllocRaw(total);  /* dirty */
-	h->rc = 0;
-	h->rootIdx = -1;
-	h->type = NULL;
-	h->allocSize = msCellAllocSize(total);
-	MS_LEDGER_ALLOC((void*)(h + 1), NULL);
-	MS_DRC_STAT_ADD(MS_DS_ALLOC, 1); MS_DRC_STAT_ADD(MS_DS_ALLOC_BYTES, total);
-	return (void*)(h + 1);
-}
-
+ * the next read. Codegen emits this only for call sites it can prove fully
+ * initialise the payload (e.g. new T(args) with args.length === fieldNames.length). */
 static inline void* msAllocTypedUninit(size_t size, const msTypeInfo* type) {
 	size_t total = sizeof(msRefHeader) + size;
 	msRefHeader* h = (msRefHeader*)msSlabAllocRaw(total);  /* dirty */
@@ -779,9 +765,6 @@ void msImmortalize(void* p);
 void* msImmortalBegin(void);
 void msImmortalEnd(void);
 void msFreeImmortals(void);
-
-static inline void msOrcEnable(void) { msRootsThreshold = 0; }
-static inline void msOrcDisable(void) { msRootsThreshold = INT32_MAX; }
 
 typedef struct {
 	msCellSeq traceStack;

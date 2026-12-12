@@ -1,5 +1,6 @@
-import { chmod, readFileBytes, writeFile, writeFileBytes } from "std/fs";
-import { argv, exit } from "std/process";
+import { chmod, ensureDir, readFileBytes, remove, writeFile, writeFileBytes } from "std/fs";
+import { dirname, join } from "std/fs/path";
+import { argv, cwd, execFileCapture, exit } from "std/process";
 
 function generation(path: string): Result<Buffer, string> {
 	const read = readFileBytes(path);
@@ -15,15 +16,29 @@ function sameBytes(gen2: Buffer, otherPath: string): Result<boolean, string> {
 	return Result.ok(Buffer.compare(gen2, other) == 0);
 }
 
+function buildGen3(next: string[], gen2Path: string): Result<string, string> {
+	const gen3Path = join(cwd(), `out/stage3${gen2Path.endsWith(".exe") ? ".exe" : ""}`);
+	ensureDir(dirname(gen3Path));
+	remove(gen3Path);
+	const built = execFileCapture(next[0], next.slice(1).concat([`--output=${gen3Path}`]));
+	if (!built.ok) {
+		const lines = `${built.error.output}${built.error.errorOutput}`.split("\n");
+		console.log(lines.slice(Math.max(0, lines.length - 40)).join("\n"));
+		return Result.err(`gen3 build failed (exit ${built.error.exitCode})`);
+	}
+	return Result.ok(gen3Path);
+}
+
 function publishCandidate(
 	gen1Path: string,
 	gen2Path: string,
-	gen3Path: string,
+	next: string[],
 	output: string,
 ): Result<string, string> {
 	const gen2 = try generation(gen2Path);
 	let fixedPoint = "gen2 = gen1";
 	if (!(try sameBytes(gen2, gen1Path))) {
+		const gen3Path = try buildGen3(next, gen2Path);
 		if (!(try sameBytes(gen2, gen3Path))) {
 			return Result.err(
 				"no fixed point after 3 generations (gen2 and gen3 differ)",
@@ -60,14 +75,20 @@ function run(): void {
 		console.error(`FAIL self-host: ${compared.error}`);
 		exit(1);
 	}
-	if (argv.length != 5) {
-		console.error("usage: bootstrapCheck GEN1 GEN2 GEN3 CANDIDATE");
+	const next: string[] = [];
+	const paths: string[] = [];
+	for (const arg of argv.slice(1)) {
+		if (arg.startsWith("--next=")) next.push(arg.substring(7));
+		else paths.push(arg);
+	}
+	if (paths.length != 3 || next.length == 0) {
+		console.error("usage: bootstrapCheck --next=COMPILER --next=ARG... GEN1 GEN2 CANDIDATE");
 		console.error("       bootstrapCheck --compare GEN2 GEN3");
 		exit(2);
 	}
 	const started = performance.now();
-	const output = argv[4];
-	const result = publishCandidate(argv[1], argv[2], argv[3], output);
+	const output = paths[2];
+	const result = publishCandidate(paths[0], paths[1], next, output);
 	if (result.ok) {
 		console.log(`gate: self-host ${result.value} (byte-identical fixed point)`);
 	} else {

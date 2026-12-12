@@ -14,12 +14,12 @@ import { computeAliveSet, collectModuleTypeInfoDemands } from "../checker/reacha
 import { inferRaises } from "../checker/raises";
 import { hasErrors, CheckerError, CheckerContext, GcMode, Severity, ExportRegistry } from "../checker/context";
 import { checkProgramWithRegistry, preludeContextFor } from "../checker/checkPass";
-import { monomorphizeProgram } from "../monomorphize/collect";
 import { expandMacros } from "../compiler/meta/expand";
 import { refuseSyncAwaitOnJs } from "../checker/syncAwait";
 import { refusePointerOpsOnJs } from "../checker/byteViews";
 import { validateTypedAST } from "../checker/validate";
-import { transformProgram } from "../transform/index";
+import { transformProgram, transformJsUnitBody, transformProgramFinish, TransformHead } from "../transform/index";
+import { lowerJsUnitsTogether } from "../compiler/compile";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { transformForNative } from "../transform/native/index";
@@ -63,7 +63,7 @@ function collectErrors(errors: CheckerError[], prefix: string): string {
 
 // ===== Single-source compilation (1-module graph) =====
 
-// Full C pipeline: parse → check → monomorphize → validate → transform → native → analyze → codegen
+// Full C pipeline: parse → check → validate → transform → native → analyze → codegen
 interface CheckedUnit {
 	path: string;
 	program: Node;
@@ -140,14 +140,12 @@ function compileToCIn(source: string, target: TargetInfo, manualGc: boolean, low
 	if (manualGc) checkerCtx.gcMode = GcMode.Manual;
 	placeOwnedInstances([unit], false);
 
-	const monoed = monomorphizeProgram(unit.program, checkerCtx);
-
-	validateTypedAST(checkerCtx, monoed);
+	validateTypedAST(checkerCtx, unit.program);
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "validate:"));
 
-	// SERIALIZE A2: program-wide macro expansion runs after mono in main pipeline
+	// SERIALIZE A2: program-wide macro expansion runs after validate in main pipeline
 	// (compile.ms:934). Mirror it here so module-top SpliceMany splices fire.
-	const macroExpanded = expandMacros(monoed, checkerCtx);
+	const macroExpanded = expandMacros(unit.program, checkerCtx);
 
 	const transformed = transformProgram(macroExpanded, checkerCtx, false);
 	const nativeCtx = createTransformContextWithChecker(checkerCtx);
@@ -211,7 +209,7 @@ export function builtModuleC(dir: string, name: string, source: string, flags: s
 	if (r.exitCode != 0) return "error: " + r.errorOutput;
 	for (const mode of readDir(`${at}/out`)) {
 		for (const file of readDir(`${at}/out/${mode}`)) {
-			if (file == `${unit}Oms.c` || file.endsWith(`Z${unit}Oms.c`)) {
+			if (file == `${unit}Oms.c` || file.endsWith(`Z${unit}Oms.c`) || file.endsWith(`Z${unit}Ocms.c`)) {
 				const text = readFile(`${at}/out/${mode}/${file}`);
 				return text.ok ? text.value : "error: unreadable " + file;
 			}
@@ -250,12 +248,10 @@ export function compileToCWithStd(source: string): CompileResult {
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "check:"));
 	placeOwnedInstances([unit], false);
 
-	const monoed = monomorphizeProgram(unit.program, checkerCtx);
-
-	validateTypedAST(checkerCtx, monoed);
+	validateTypedAST(checkerCtx, unit.program);
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "validate:"));
 
-	const macroExpanded = expandMacros(monoed, checkerCtx);
+	const macroExpanded = expandMacros(unit.program, checkerCtx);
 
 	const transformed = transformProgram(macroExpanded, checkerCtx, false);
 	const nativeCtx = createTransformContextWithChecker(checkerCtx);
@@ -279,6 +275,13 @@ function entryOnlyFacts(entry: Node, ctx: CheckerContext, modPath: string, alive
 	prepareCModuleEmission(entry, ctx, modPath, aliveSet, facts);
 	registerTypeInfoDemands(collectModuleTypeInfoDemands(ctx.dispatchRegistry, entry, modPath), facts);
 	return facts;
+}
+
+function lowerJsUnit(program: Node, ctx: CheckerContext, graph: ModuleGraph, overflowChecks: boolean): Node {
+	const lowered = [transformJsUnitBody(program, ctx, overflowChecks)];
+	if (hasErrors(ctx)) return program;
+	lowerJsUnitsTogether(lowered, graph);
+	return transformProgramFinish(lowered[0].program, lowered[0].ctx);
 }
 
 // Full JS pipeline: parse → check → transform(jsBackend=true) → codegen
@@ -307,7 +310,7 @@ export function compileToJS(source: string, target: TargetInfo = hostTargetInfo(
 	declareProgramActorsJs([unit.program]);
 	defer resetProgramActorsJs();
 	scanJsCells(unit.program, checkerCtx);
-	const transformed = transformProgram(unit.program, checkerCtx, true, [], false, null, !danger);
+	const transformed = lowerJsUnit(unit.program, checkerCtx, graph, !danger);
 	// Mirrors the drain compile.ms runs after the JS transform: a pass that
 	// refuses a construct reports it here instead of emitting silently-wrong JS.
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "transform:"));
@@ -344,7 +347,7 @@ export function compileToJSWithStd(source: string, target: TargetInfo = hostTarg
 	declareProgramActorsJs([unit.program]);
 	defer resetProgramActorsJs();
 	scanJsCells(unit.program, checkerCtx);
-	const transformed = transformProgram(unit.program, checkerCtx, true, [], false, null, !danger);
+	const transformed = lowerJsUnit(unit.program, checkerCtx, graph, !danger);
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "transform:"));
 	return Result.ok(generateJS(transformed, []));
 }
@@ -402,7 +405,7 @@ export function raiserErrors(source: string): string {
 	const pr = parseSource(source);
 	if (!pr.ok) return "parse failed: " + pr.error;
 	const ctx: CheckerContext = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, preludeContextFor("", ".rms"));
-	if (!hasErrors(ctx)) transformForRaiser(evaluateComptimeBlocks(expandMacros(monomorphizeProgram(pr.value, ctx), ctx)), ctx);
+	if (!hasErrors(ctx)) transformForRaiser(evaluateComptimeBlocks(expandMacros(pr.value, ctx)), ctx);
 	let text = "";
 	for (const e of ctx.errors) {
 		if (e.severity == Severity.Error) text = text + e.message + "\n";
@@ -449,7 +452,7 @@ export function compileTestBuildToJS(source: string): CompileResult {
 	declareProgramActorsJs([unit.program]);
 	defer resetProgramActorsJs();
 	scanJsCells(unit.program, checkerCtx);
-	const transformed = transformProgram(unit.program, checkerCtx, true);
+	const transformed = lowerJsUnit(unit.program, checkerCtx, graph, true);
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "transform:"));
 	const res = generateJSModule(transformed, [], modPath, modPath, createJsTreeLayout(), [], [], [], [], [], true, false);
 	return Result.ok(res.code);
@@ -521,7 +524,7 @@ export function compileProjectToC(entries: MapEntry[], entryPath: string): strin
 	const monoed_programs: Node[] = [];
 	const monoed_paths: string[] = [];
 	for (const unit of units) {
-		monoed_programs.push(monomorphizeProgram(unit.program, unit.ctx));
+		monoed_programs.push(unit.program);
 		monoed_paths.push(unit.path);
 	}
 
@@ -603,7 +606,7 @@ function isEntryPath(entries: MapEntry[], modPath: string): boolean {
 // Like compileProjectToC but with std/ resolution enabled (see compileToCWithStd).
 // Codegen covers only the in-memory entry modules — std modules load for
 // checking/macros but are not emitted, mirroring compileToCWithStd. expandMacros
-// runs post-mono in BOTH loops so macro-emitted callees (e.g. bindSym targets)
+// runs after validate in BOTH loops so macro-emitted callees (e.g. bindSym targets)
 // reach the alive set.
 export function checkProjectDiagnostics(entries: MapEntry[], entryPath: string): string[] {
 	resetBuildState();
@@ -684,7 +687,7 @@ export function compileProjectToCWithStd(entries: MapEntry[], entryPath: string)
 	const monoed_programs: Node[] = [];
 	const monoed_paths: string[] = [];
 	for (const unit of units) {
-		monoed_programs.push(expandMacros(monomorphizeProgram(unit.program, unit.ctx), unit.ctx));
+		monoed_programs.push(expandMacros(unit.program, unit.ctx));
 		monoed_paths.push(unit.path);
 	}
 
@@ -758,6 +761,12 @@ export function compileProjectToJS(entries: MapEntry[], entryPath: string): stri
 	return emitJSTwoPhase(graph, null, canonEntries);
 }
 
+function transformFailure(modPath: string, ctx: CheckerContext): string {
+	let msg = `ERROR: transform [${modPath}]:`;
+	for (const err of ctx.errors) msg = `${msg} ${err.message}`;
+	return msg;
+}
+
 // Two-phase JS emission shared by compileProjectToJS / compileProjectToJSWithStd.
 // Phase 1 checks + expands macros for EVERY module before phase 2 transforms any:
 // transformProgram mutates the registered module AST in place, and a later
@@ -825,6 +834,7 @@ function emitJSTwoPhase(graph: ModuleGraph, entryFilter: MapEntry[] | null, cano
 	}
 
 	let combined = "";
+	const lowered: TransformHead[] = [];
 	declareProgramActorsJs(unitPrograms);
 	defer resetProgramActorsJs();
 	for (let i = 0; i < unitPrograms.length; i += 1) scanJsCells(unitPrograms[i], unitCtxs[i]);
@@ -835,12 +845,13 @@ function emitJSTwoPhase(graph: ModuleGraph, entryFilter: MapEntry[] | null, cano
 			for (const err of unitCtxs[i].errors) msg = `${msg} ${err.message}`;
 			return msg;
 		}
-		const transformed = transformProgram(unitPrograms[i], unitCtxs[i], true);
-		if (hasErrors(unitCtxs[i])) {
-			let msg = `ERROR: transform [${unitPaths[i]}]:`;
-			for (const err of unitCtxs[i].errors) msg = `${msg} ${err.message}`;
-			return msg;
-		}
+		lowered.push(transformJsUnitBody(unitPrograms[i], unitCtxs[i], true));
+		if (hasErrors(unitCtxs[i])) return transformFailure(unitPaths[i], unitCtxs[i]);
+	}
+	lowerJsUnitsTogether(lowered, graph);
+	for (let i = 0; i < lowered.length; i += 1) {
+		const transformed = transformProgramFinish(lowered[i].program, lowered[i].ctx);
+		if (hasErrors(unitCtxs[i])) return transformFailure(unitPaths[i], unitCtxs[i]);
 		combined = combined + generateJS(transformed, []);
 	}
 	return combined;

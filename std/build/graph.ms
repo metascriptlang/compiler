@@ -350,12 +350,14 @@ export interface ExecutableOptions {
 	compiler?: Executable;
 	maxRss?: number;
 	defines?: string[];
+	trimpath?: boolean;
 }
 
 export function executable(o: ExecutableOptions): Executable {
 	const made = new Executable(o.entry, o.target ?? host(), o.optimize ?? Optimize.Debug, o.link ?? [], o.lto ?? null, o.compiler ?? null);
 	made.maxRss = o.maxRss ?? 0;
 	made.defines = o.defines ?? [];
+	if (o.trimpath ?? false) addCompileText(made, "--trimpath");
 	return made;
 }
 

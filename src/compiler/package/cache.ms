@@ -64,13 +64,6 @@ export function gitSrcPath(url: string, commit: string): string {
 	return `${root}/extracted/${urlDirs(url)}@${commit}`;
 }
 
-// Download archive path for a git package.
-export function gitDownloadPath(url: string, commit: string): string {
-	const root = cacheRoot();
-	if (root == "") return "";
-	return `${root}/download/git/${urlDirs(url)}/${commit}.zip`;
-}
-
 // --- Cache check ---
 
 // Check if a package is already extracted in the cache.

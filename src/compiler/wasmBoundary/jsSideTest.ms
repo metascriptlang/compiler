@@ -567,12 +567,12 @@ test "js side: the registry poisons itself on the first exception that crossed t
 	assert p.includes("\t\tdie(e) { if (!dead) { dead = true; cause = e; this.lent = Infinity; } return e; },\n");
 }
 
-test "js side: a callback failure is stored in wasm by its message and the original object waits here for the export that lets it escape" {
+test "js side: a callback failure crosses to wasm as a record of its class and fields and the original object waits here for the export that lets it escape" {
 	const p = bindingsFor(["add64"]).prelude;
 	assert p.includes("\tlet pending = null;\n\tlet escaped = null;\n");
-	assert p.includes("\t\tfail(e, z) {\n\t\t\tif (dead) throw e;\n\t\t\tconst m = String(e?.message ?? e);\n\t\t\tpending = [e, m];\n\t\t\tthis.dirty = true;\n\t\t\tconst b = __msbEncOwned(m);\n\t\t\t__msbMod._msb_fail(b, __msbLen);\n\t\t\treturn z;\n\t\t},\n");
-	assert p.includes("\t\tescape(p, n) { escaped = __msbDec(p >>> 0, n); this.dirty = true; },\n");
-	assert p.includes("\t\tleave() {\n\t\t\tthis.dirty = false;\n\t\t\tconst p = pending;\n\t\t\tpending = null;\n\t\t\tif (escaped === null) return;\n\t\t\tconst m = escaped;\n\t\t\tescaped = null;\n\t\t\tthrow p !== null && p[1] === m ? p[0] : new Error(m);\n\t\t},\n");
+	assert p.includes("\t\tfail(e, z) {\n\t\t\tif (dead) throw e;\n\t\t\tpending = e;\n\t\t\tthis.dirty = true;\n\t\t\t__msbErrSend(e);\n\t\t\t__msbMod._msb_fail();\n\t\t\treturn z;\n\t\t},\n");
+	assert p.includes("\t\texend(m) {\n\t\t\tconst r = __msbExRead();\n\t\t\tthis.dirty = true;\n\t\t\tif (m === 0) { escaped = { e: __msbErrNext(r) }; return; }\n");
+	assert p.includes("\t\tleave() {\n\t\t\tthis.dirty = false;\n\t\t\tpending = null;\n\t\t\tif (escaped === null) return;\n\t\t\tconst x = escaped;\n\t\t\tescaped = null;\n\t\t\tthrow x.e;\n\t\t},\n");
 }
 
 test "js side: every wrapper poisons the instance when its wasm call throws and leaves the escaped error after the call returns" {
@@ -1112,7 +1112,7 @@ test "a JS function wasm calls: a fixed slot the prelude fills, behind a wasm fu
 	assert e.jsLibrary.includes("\tmsb_cb_i_ds: (id, a0, a1p, a1l) =>");
 	assert e.exportedFunctions.includes("_msb_fail") && e.exportedFunctions.includes("_malloc");
 	const beside = wasmEntrySource(manifestOf(["evaluate"]).functions, (p: string) => "./calc", [call.callback]);
-	assert beside.source.includes('import { msbCheck } from "./msbJsCalls";') && !beside.source.includes("msb_fail");
+	assert beside.source.includes('import { msbCheck, msbSetRebuild } from "./msbJsCalls";') && !beside.source.includes("msb_fail");
 	assert wasmEntrySource(m.functions, (p: string) => "./calc").jsCalls == "";
 	const titled: JsCall = { modulePath: "/p/calc.ms", name: "jsTitle", exported: false, native: "String(#)", callback: { params: [BoundaryKind.I32], nullables: [false], elements: [BoundaryKind.Void], modes: [BoundaryMode.Copied], enums: [null], result: BoundaryKind.String, resultEnum: null, signature: "s_i" } };
 	const t = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [titled], jsCallsChecked: true });
@@ -1133,7 +1133,7 @@ test "a JS function wasm awaits: the adapter hands its promise to the registry, 
 	assert b.prelude.includes("__msb.wait(x0, r, \"I64N\", (v) => v == null ? [0, 0n] : [1, __msbWide(v, true, \"int64\", \"jsMaybe\", \"result\")]); });");
 	assert b.prelude.includes("__msb.wait(x0, r, \"Void\", () => []); });");
 	assert b.prelude.includes("\t\twait(id, p, k, w) {") && b.prelude.includes("this.back(() => __msbMod[\"_msb_got_\" + k](id, ...a));");
-	assert b.prelude.includes("\t\t\t\tpending = [e, m];") && b.prelude.includes("__msbMod[\"_msb_lost_\" + k](id, b, __msbLen);");
+	assert b.prelude.includes("\t\t\t\tpending = e;") && b.prelude.includes("__msbMod[\"_msb_lost_\" + k](id);");
 	const none = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [jsCallOf("jsMeasure", "measure(#, #)")] });
 	assert !none.prelude.includes("wait(id, p, k, w)");
 	const e = wasmEntrySource(m.functions, (p: string) => "./calc", calls.map((c) => c.callback));
@@ -1143,7 +1143,7 @@ test "a JS function wasm awaits: the adapter hands its promise to the registry, 
 	assert e.jsCalls.split("function msbWaited_String(").length == 2;
 	assert e.jsCalls.includes("export function msb_got_String(id: int32, vPtr: uint32, vLen: int32): void {") && e.jsCalls.includes("\tresolve(msbStrAdopt(vPtr, vLen));");
 	assert e.jsCalls.includes("export function msb_got_I64N(id: int32, vSome: int32, v: int64): void {") && e.jsCalls.includes("\tresolve((vSome != 0 ? v : null));");
-	assert e.jsCalls.includes("export function msb_lost_Void(id: int32, ptr: uint32, len: int32): void {") && e.jsCalls.includes("\treject(msbStrAdopt(ptr, len));");
+	assert e.jsCalls.includes("export function msb_lost_Void(id: int32): void {") && e.jsCalls.includes("\treject(msbRebuilt());");
 	for (const name of ["_msb_got_String", "_msb_lost_String", "_msb_got_I64N", "_msb_lost_I64N", "_msb_got_Void", "_msb_lost_Void"]) assert e.exportedFunctions.includes(name), name;
 }
 
@@ -1256,7 +1256,7 @@ test "a JS object through an exported function: JS holds the argument right befo
 	assert textOf(b).includes("const o0 = __msb.hold(a0); try { v = __msbMod._msb_calc_seen(o0); }");
 	assert b.prelude.includes("\t\thold(v) {") && b.prelude.includes("\t\tdrop(id) {");
 	const e = wasmEntrySource(m.functions, (p: string) => "./calc");
-	assert e.source.includes("import { Bag, msbObjOf_Bag } from \"./msbJsCalls\";");
+	assert e.source.includes("import { msbSetRebuild, Bag, msbObjOf_Bag } from \"./msbJsCalls\";");
 	assert e.source.includes("export function msb_calc_touch(b: int32): void {") && e.source.includes("\t\tconst r = msbm0_touch(msbObjOf_Bag(b));") && e.source.includes("\t\tmsb_rs_i(r.msbId);");
 	assert e.source.includes("export function msb_calc_pick(aSome: int32, a: int32, n: int32): void {") && e.source.includes("msbm0_pick((aSome != 0 ? msbObjOf_Bag(a) : null), n);");
 	assert e.source.includes("\t\tif (r != null) {\n\t\t\tmsb_rs_i(r.msbId);\n\t\t}");
@@ -1268,11 +1268,11 @@ test "a JS object through an exported function: JS holds the argument right befo
 test "a JS object through a callback and a Promise of an exported function: the entry's closure and its pending map use the glue module's class" {
 	const m = heldManifest(["each", "later"]);
 	const e = wasmEntrySource(m.functions, (p: string) => "./calc");
-	assert e.source.includes("import { msbCheck, Bag, msbObjOf_Bag } from \"./msbJsCalls\";") && !e.source.includes("export function msb_fail(");
+	assert e.source.includes("import { msbCheck, msbSetRebuild, Bag, msbObjOf_Bag } from \"./msbJsCalls\";") && !e.source.includes("export function msb_fail(");
 	assert e.source.includes("(a0: Bag): Bag => { const w = msb_cb_i_i(see, a0.msbId); msbCheck(); return msbObjOf_Bag(w); }");
 	assert e.source.includes("const msbPend_msb_calc_later = new Map<int32, Bag>();");
 	assert e.source.includes("export function msb_calc_later_take(msbSlot: int32): void {") && e.source.includes("\t\tmsb_rs_i(r.msbId);");
-	assert e.jsCalls.includes("export function msb_fail(ptr: uint32, len: int32): void {");
+	assert e.jsCalls.includes("export function msb_fail(): void {");
 	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false });
 	assert textOf(b).includes("__msb.push((x0) => __msb.hold(a0(__msb.obj(x0))))");
 	assert textOf(b).includes("function bundled_later$start(a0, a1) {") && textOf(b).includes("const o1 = __msb.hold(a1); try { __msbMod._msb_calc_later(a0, o1); }");

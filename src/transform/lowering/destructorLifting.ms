@@ -20,12 +20,12 @@
 //   =dup       TypeName_dup(src): TypeName       — clone (init + copy, return)
 //   =trace     TypeName_trace(self, callback)    — ORC cycle tracing (cyclic types only)
 
-import { Node, NodeKind, NodeFlag, DeclKind, ProgramData, FunctionDeclData, SourceLocation, makeLoc, InterfaceDeclData, ClassDeclData, ExportDeclData, VariableDeclData, TypeAliasDeclData, IdentifierData, MemberExprData, ArrayAccessData, HiddenDerefData, BlockStmtData, ExprStmtData, WhileStmtData, DoWhileStmtData, IfStmtData, BinaryExprData, ForStmtData, ForOfStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, Type, TypeKind, TypeFlag, AttachedOp, Symbol, SymbolKind, SymbolState, createNodeAt, CallingConvention } from "../../ast/node";
-import { TransformContext, NameSet, nameSetContains, nameSetAdd, createNameSet, createTransformContext, createTransformContextWithChecker } from "../context";
-import { resetTakenOverDecls, attachedOpSym, isRuntimeProcSym, isRuntimeProcCall, makeIdentResolved, makeTypedIdentResolved, makeTypedIdent, makeBlock, makeExprStmt, makeCall, makeMember, makeAssign, makeFnDecl, makeVarDecl, makeReturn, makeIf, makeBinary, makeUnary, makeNull, makeString, makeBool, makeNumber, makeObjectLiteral, makeHiddenAddr, makeHiddenDeref, makeHiddenSubConv, makeWhile, makeArrayAccess, runtimeRef, makeIdent } from "../util";
-import { isForeignPointer, isUnownedSlot, isReadonlyUnownedSlot, createReadonlyView, copyTypeShallow, isPlainFunctionPointer, int32Type, peelTransparentInstance, distinctBody, distinctLayerBody, isPrimitiveKind, isNumeric, isPrimitiveUnionMember, getAttachedOp, unwrapRef, unwrapRefNullUnion, hasAsgnFlag, isAllStringLiteralUnion, createArray, createPtr, createVar, createPrimitive, createRef, stringType, isStringLike, createStruct, isStructType, isAwaitable, isAtomicRef, isUnownedRef, instantiateGenericBody, instantiatedBodyCount, resetHeldBeyond, inlineVariantStruct, tupleTypeName, typeNameOf, voidType, hasGenericParams, isTagCarriedUnion, isMaybeType, unwrapMaybeType, numberType, arrayElementNeedsCleanup, isUncountedElement, setRepr, hasTypeIdentity, spelled, genericParamsOf, classParentOf, isReadonlyView, isSendableFunction, typeCarriesRef, readonlyCountedElement, createUnionInOrder, storesNothing, isNullableBigInt, propagateToOwner, swapHeldBeyond, copyHeldBeyond, HeldBeyondState, literalTagDiscriminant, peelToStruct, enumMemberValue, runtimeClassSym, typeDisplayName, booleanType, jsMemberKind } from "../../checker/types";
+import { Node, NodeKind, NodeFlag, DeclKind, ProgramData, FunctionDeclData, SourceLocation, makeLoc, InterfaceDeclData, ClassDeclData, ExportDeclData, VariableDeclData, TypeAliasDeclData, IdentifierData, MemberExprData, ArrayAccessData, HiddenDerefData, BlockStmtData, ExprStmtData, WhileStmtData, DoWhileStmtData, IfStmtData, BinaryExprData, ForStmtData, ForOfStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, Type, TypeKind, TypeFlag, AttachedOp, Symbol, SymbolKind, SymbolState, CallingConvention } from "../../ast/node";
+import { TransformContext, NameSet, nameSetContains, nameSetAdd, createNameSet, createTransformContext } from "../context";
+import { resetTakenOverDecls, attachedOpSym, isRuntimeProcSym, isRuntimeProcCall, makeIdentResolved, makeTypedIdentResolved, makeBlock, makeExprStmt, makeCall, makeMember, makeAssign, makeFnDecl, makeVarDecl, makeReturn, makeIf, makeBinary, makeUnary, makeNull, makeString, makeBool, makeNumber, makeObjectLiteral, makeHiddenAddr, makeHiddenDeref, makeHiddenSubConv, makeWhile, makeArrayAccess, runtimeRef } from "../util";
+import { isForeignPointer, isUnownedSlot, isReadonlyUnownedSlot, createReadonlyView, copyTypeShallow, isPlainFunctionPointer, int32Type, peelTransparentInstance, distinctBody, distinctLayerBody, isPrimitiveKind, isPrimitiveUnionMember, getAttachedOp, unwrapRef, unwrapRefNullUnion, hasAsgnFlag, isAllStringLiteralUnion, createArray, createPtr, createVar, createPrimitive, createRef, stringType, isStringLike, isAwaitable, isAtomicRef, isUnownedRef, instantiatedBodyCount, resetHeldBeyond, inlineVariantStruct, tupleTypeName, voidType, hasGenericParams, isTagCarriedUnion, isMaybeType, unwrapMaybeType, numberType, arrayElementNeedsCleanup, isUncountedElement, setRepr, hasTypeIdentity, classParentOf, isReadonlyView, isSendableFunction, typeCarriesRef, readonlyCountedElement, storesNothing, isNullableBigInt, propagateToOwner, swapHeldBeyond, copyHeldBeyond, HeldBeyondState, literalTagDiscriminant, peelToStruct, enumMemberValue, runtimeClassSym, typeDisplayName, booleanType, jsMemberKind } from "../../checker/types";
 import { storesUnionTag } from "../../checker/fit";
-import { arrayHookSuffix, anonTypeName, isAnonTypeName, arrayCTypeName, isReadonlyStructView, viewedArrayElement, refArrayCellName, hookBaseCName, resetHookSyms, copyHookSyms, anonUnionCName, setOpByKey, aliasOpByKey, requireOpByKey, getOpByKey, bindOpByKey, arrayOpElement, isRuntimeArrayFamily, liftedOp, unrecordedOp, opKey, opTypeKey, hasLiftedOp, swapHookSyms, HookSymsState } from "../../codegen/c/types";
+import { arrayHookSuffix, emitEverywhere, noteHookDecl, setSeeding, declaresHere, anonTypeName, isAnonTypeName, arrayCTypeName, isReadonlyStructView, viewedArrayElement, refArrayCellName, hookBaseCName, copyHookSyms, resetHookSyms, anonUnionCName, setOpByKey, aliasOpByKey, requireOpByKey, getOpByKey, bindOpByKey, arrayOpElement, isRuntimeArrayFamily, liftedOp, unrecordedOp, opKey, opTypeKey, hasLiftedOp, swapHookSyms, HookSymsState } from "../../codegen/c/types";
 import { TAG_FIELD, VALUE_FIELD } from "./unionTagLower";
 import { mayCarryForeignAlignment } from "../../codegen/c/types";
 import { parseNumberLiteral } from "../../utils/string";
@@ -33,7 +33,7 @@ import { monoInstanceName } from "../../monomorphize/registry";
 import { instanceHomeOf, lookupInstanceHook } from "../../checker/instantiate";
 import { walkNode } from "../walker";
 import { canFormAcycle, isAcyclicRefElement, traceReachesCycle, cellTraceHasEdge, custodyReaches, custodyAddsEdge, formsOnlyOwnedCycles, canFormAcycleCountingOwned } from "../cycles";
-import { lookupSymbol, makeSymbol, setFlag, hasFlag, SymbolFlag } from "../../checker/symbol";
+import { makeSymbol, setFlag, hasFlag, SymbolFlag } from "../../checker/symbol";
 import { CheckerContext, newSym, addError } from "../../checker/context";
 import { checkProgram } from "../../checker/checkPass";
 import { parseInput, checkedCtx } from "../testUtil";
@@ -1239,6 +1239,23 @@ function typeNeedsHooks(objType: Type, lctx: LiftCtx, loc: SourceLocation): bool
 	return false;
 }
 
+// A user onMoved runs on a value whose counted fields are already empty (NIM-REF AN-46); plain
+// fields keep what the hook writes. A field is counted when its destroy emits something. After a
+// user onMove the source still owns every counted field, because the hook can only copy from it,
+// so those are released before they are emptied.
+function resetCountedFields(objType: Type, s1: Symbol, release: boolean, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
+	const selfSym = liftSym(lctx, SymbolKind.Variable, "self", null);
+	for (let i = 0; i < objType.typeNames.length; i += 1) {
+		if (!fieldStored(objType, i)) continue;
+		const probe = newBuf();
+		fillBody("destroy", makeTypedIdentResolved(selfSym, null, loc), makeTypedIdentResolved(selfSym, null, loc), objType.typeNames[i], objType.typeChildren[i], lctx, probe, createNameSet(), loc);
+		if (probe.items.length == 0) continue;
+		const x = hookParamDeref(s1, loc);
+		if (release) fillBody("destroy", x, x, objType.typeNames[i], objType.typeChildren[i], lctx, buf, createNameSet(), loc);
+		fillBody("wasMoved", clonePath(x, loc), clonePath(x, loc), objType.typeNames[i], objType.typeChildren[i], lctx, buf, createNameSet(), loc);
+	}
+}
+
 // ===== Inheritance Helper (Standard reference pattern) =====
 
 function classSymOf(t: Type | null): Symbol | null {
@@ -1509,7 +1526,7 @@ function buildVariantDispatch(hook: string, typeName: string, objType: Type, s1:
 					setHookParamType(helperFn, 0, h1.symbolType);
 					if (!isUnary || isTrace) setHookParamType(helperFn, 1, h2.symbolType);
 					liftHelperOp(helperFn, helperName, hook, lctx);
-					lctx.collector.push(helperFn);
+					pushHook(lctx, helperFn);
 				}
 
 			// Dispatch: call the helper from the main if/else chain
@@ -1860,7 +1877,7 @@ function generateHook(hook: string, typeName: string, cName: string, objType: Ty
 function liftHook(h: HookNode, hook: string, cName: string, objType: Type, lctx: LiftCtx): Symbol {
 	const sym = liftOp(h.fnNode, objType, objType, attachedOpOf(hook), cName + hookSuffix(hook));
 	if (h.callsUnavailable) setFlag(sym, SymbolFlag.UnavailableOp);
-	lctx.collector.push(h.fnNode);
+	pushHook(lctx, h.fnNode);
 	return sym;
 }
 
@@ -1908,6 +1925,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 	const releasesAfterHook = ownHook != null && walk == "destroy";
 	const held = hookSym != null && releasesAfterHook && classType != null ? heldCount(s1, lctx, buf, loc) : null;
 	lctx.dropOwner = walk == "destroy" && classType != null && !lctx.jsBackend && !lctx.raiserBackend ? s1 : null;
+	if (hookSym != null && hook == "wasMoved" && classType == null && objType.kind == TypeKind.Struct) resetCountedFields(objType, s1, false, lctx, buf, loc);
 	if (hookSym != null) {
 		const hookIdent = makeIdentResolved(hookSym, loc);
 		hookIdent.flags = hookIdent.flags.incl(NodeFlag.NoDispatch);
@@ -1919,6 +1937,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 		} else {
 			const u2 = userHookArg(hookSym, 1, s2, classType, loc);
 			buf.items.push(makeExprStmt(makeCall(hookIdent, [u1, u2], loc), loc));
+			if (hook == "sink" && classType == null && objType.kind == TypeKind.Struct) resetCountedFields(objType, s2, true, lctx, buf, loc);
 		}
 	}
 	if (hookSym == null && hook == "sink" && hasUserDefinedHook(subject, "destroy", lctx)) {
@@ -2063,7 +2082,7 @@ function generateFinalize(typeName: string, cName: string, objType: Type, subjec
 	const fnNode = makeFnDecl(name, [self], [typeName], makeBlock(buf.items, loc), "", "void", loc);
 	setHookParamType(fnNode, 0, classType);
 	const sym = liftOp(fnNode, objType, objType, AttachedOp.AttachedFinalize, name);
-	lctx.collector.push(fnNode);
+	pushHook(lctx, fnNode);
 	return sym;
 }
 
@@ -2120,7 +2139,7 @@ function deferAfterDropEdges(items: Node[], self: Symbol, classType: Type, cName
 	}
 	for (const it of segment) rest.push(it);
 	(restFn.data as FunctionDeclData).fnBody = makeBlock(rest, loc);
-	lctx.collector.push(restFn);
+	pushHook(lctx, restFn);
 	return head;
 }
 
@@ -2159,11 +2178,22 @@ function emitDup(typeName: string, cName: string, objType: Type, classType: Type
 	setHookParamType(dupNode, 0, dupType);
 	setHookReturnType(dupNode, dupType);
 	const sym = liftOp(dupNode, objType, objType, AttachedOp.AttachedDup, cName + "Dup");
-	lctx.collector.push(dupNode);
+	pushHook(lctx, dupNode);
 	return sym;
 }
 
+function pushHook(lctx: LiftCtx, decl: Node): void {
+	if (decl.resolvedSym != null) noteHookDecl(decl.resolvedSym.name);
+	lctx.collector.push(decl);
+}
+
 function ensureHooks(typeName: string, objType: Type, refType: Type, orig: Type, declaring: boolean, lctx: LiftCtx, loc: SourceLocation): void {
+	const before = setSeeding(declaresHere(objType));
+	ensureHooksOf(typeName, objType, refType, orig, declaring, lctx, loc);
+	setSeeding(before);
+}
+
+function ensureHooksOf(typeName: string, objType: Type, refType: Type, orig: Type, declaring: boolean, lctx: LiftCtx, loc: SourceLocation): void {
 	// ----- Guards (order matches old ensureTypeHooks for perf parity) -----
 	if (typeName == "") return;
 	if (hasGenericParams(objType)) return;
@@ -2195,7 +2225,7 @@ function ensureHooks(typeName: string, objType: Type, refType: Type, orig: Type,
 				isClassOrInterface = true;
 				if (refType == null) refType = sym.symbolType;
 				const home = instanceHomeOf(sym);
-				isCrossModuleClass = home != "" && home != lctx.checkerCtx.modulePath;
+				isCrossModuleClass = !emitEverywhere() && home != "" && home != lctx.checkerCtx.modulePath;
 			}
 		}
 	}
@@ -2457,7 +2487,7 @@ function generateUnionEq(typeName: string, t: Type, lctx: LiftCtx, loc: SourceLo
 	setHookParamType(eqFn, 0, t);
 	setHookParamType(eqFn, 1, t);
 	liftOp(eqFn, t, t, AttachedOp.AttachedEq, typeName + "Eq");
-	lctx.collector.push(eqFn);
+	pushHook(lctx, eqFn);
 }
 
 // ===== Tuple Lifecycle Hooks (first-class value type) =====
@@ -2496,7 +2526,7 @@ function generateTupleHook(hook: string, tupleName: string, t: Type, lctx: LiftC
 	setHookParamType(fnNode, 0, paramType);
 	if (!isUnary) setHookParamType(fnNode, 1, paramType);
 	endHookLift(lctx, outerLift, hook, liftOp(fnNode, t, t, attachedOpOf(hook), tupleName + suffix), false);
-	lctx.collector.push(fnNode);
+	pushHook(lctx, fnNode);
 }
 
 // Probe whether any tuple element emits cleanup (mirror typeNeedsHooks for structs).
@@ -2578,7 +2608,7 @@ function generateSizedArrayHook(hook: string, name: string, t: Type, lctx: LiftC
 	setHookParamType(fnNode, 0, createVar(t));
 	if (!isUnary) setHookParamType(fnNode, 1, createVar(t));
 	endHookLift(lctx, outerLift, hook, liftOp(fnNode, t, t, attachedOpOf(hook), name + suffix), false);
-	lctx.collector.push(fnNode);
+	pushHook(lctx, fnNode);
 }
 
 function ensureSizedArrayHooks(t: Type, lctx: LiftCtx, loc: SourceLocation): void {
@@ -2665,7 +2695,7 @@ function generateTupleOrder(tupleName: string, suffix: string, op: AttachedOp, w
 	setHookParamType(fn, 0, t);
 	setHookParamType(fn, 1, t);
 	liftOp(fn, t, t, op, tupleName + suffix);
-	lctx.collector.push(fn);
+	pushHook(lctx, fn);
 }
 
 function generateTupleLt(tupleName: string, t: Type, lctx: LiftCtx, loc: SourceLocation): void {
@@ -2741,7 +2771,7 @@ function generateArrayHook(hook: string, arrayType: Type, lctx: LiftCtx, loc: So
 	sym.declNode = fnNode;
 	fnNode.resolvedSym = sym;
 	endHookLift(lctx, outerLift, hook, sym, false);
-	lctx.collector.push(fnNode);
+	pushHook(lctx, fnNode);
 }
 
 function generateArrayHooks(lctx: LiftCtx, loc: SourceLocation): void {

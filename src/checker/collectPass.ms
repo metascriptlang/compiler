@@ -1,19 +1,18 @@
-import { Node, NodeKind, NodeFlag, SourceLocation, createNodeAt, makeLoc, ProgramData, FunctionDeclData, ClassDeclData, ActorDeclData, InterfaceDeclData, EnumDeclData, TypeAliasDeclData, ExternDeclData, ExternKind, MacroDeclData, ImportDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, PropertyDeclData, MethodDeclData, ConstructorDeclData, ExprStmtData, MacroInvocationData, StringLiteralData, BooleanLiteralData, DeclKind, Type, Symbol, SymbolKind, SymbolState, TestDeclData, BlockStmtData, NumberLiteralData, UnaryExprData, BinaryExprData, MemberExprData, IdentifierData, TypeKind, AttachedOp, BuiltinKind, backEdges } from "../ast/node";
+import { Node, NodeKind, NodeFlag, SourceLocation, createNodeAt, makeLoc, ProgramData, FunctionDeclData, ClassDeclData, ActorDeclData, InterfaceDeclData, EnumDeclData, TypeAliasDeclData, ExternDeclData, ExternKind, MacroDeclData, ImportDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, PropertyDeclData, MethodDeclData, ConstructorDeclData, MacroInvocationData, StringLiteralData, BooleanLiteralData, DeclKind, Type, Symbol, SymbolKind, SymbolState, NumberLiteralData, UnaryExprData, BinaryExprData, MemberExprData, IdentifierData, TypeKind, AttachedOp, BuiltinKind, backEdges } from "../ast/node";
 import { ITERATOR_HELPER_NEEDS_SOURCE } from "./iteratorHelperTexts";
 import { wasmMisuse, extractDecoratorInfo, intrinsicBuiltinOf, hasIntrinsicDecorator, stripIntrinsicMemberWrappers, decoratorNamed, exportedFunctionOf, exportedStructOf, reloadHandlerDecorator, inlineMemberMisuse, expandDeclPattern } from "./decoratorHelpers";
 import { expandAutoAccessors, isAutoAccessorField } from "./autoAccessor";
 import { expandParamProperties, hasParamProperties, isParamProperty } from "./paramProperty";
 import { isBuiltinStubHeader } from "../utils/path";
-import { inferredType, noneType, freshPrimitive, freshRef, createModuleNamespace, emptyType, createStruct, createEnum, createTypeRef, createFunction, createRef, assignType, int32Type, getSysType, stringType, createPrimitive } from "./types";
+import { inferredType, noneType, freshPrimitive, freshRef, createModuleNamespace, createStruct, createEnum, createTypeRef, createFunction, assignType, int32Type, getSysType, stringType, createPrimitive } from "./types";
 import { builtinKindName, builtinKindNamed, defineSymbol, defineSymbolAs, redefineSymbol, makeSymbol, makeSymbolState, initSymbol, lookupSymbol, lookupLocal, setFlag, hasFlag, SymbolFlag, openScope, closeScope, ScopeKind, RoutineFlag, routineFlagSet, isCTagSpelling } from "./symbol";
 import { constantLiteralOf, integerValueFits, typedIntegerLiteral } from "./constFold";
 import { makeIntNumber } from "./literalNodes";
-import { receiverBaseName, isEngineCheckMode, CheckerContext, ExportedSymInfo, exportSym, exportSymAs, noteImported, buildExportInfo, addError, addWarning, findExportedSymbol, findModuleExports, registerExtension, createExtMethod, isStaticExtensionFlag, isGenericFn, getExtTypeName, sgRecordSym, dispatchRecordMethod, nextDisamb, addRuntimeConverter, reportDuplicateConverter, stampOwner, stampItem, replicaOriginOf, isStaticExtensionSym, newSym, isExportedBy, isNativePattern, reexportExt, isLifecycleHookName, isOutsideResolvedStd, routineKindFlag } from "./context";
+import { receiverBaseName, isEngineCheckMode, CheckerContext, ExportedSymInfo, exportSym, exportSymAs, noteImported, buildExportInfo, addError, findExportedSymbol, findModuleExports, registerExtension, createExtMethod, isStaticExtensionFlag, isGenericFn, getExtTypeName, sgRecordSym, dispatchRecordMethod, nextDisamb, addRuntimeConverter, reportDuplicateConverter, stampOwner, stampItem, replicaOriginOf, isStaticExtensionSym, newSym, isExportedBy, isNativePattern, reexportExt, isOutsideResolvedStd, routineKindFlag } from "./context";
 import { isGlobalImport } from "./prelude";
 import { adoptCtorRoutines } from "./ctorRoutine";
 import { getParserDefines } from "../parser/context";
 import { definedValue, hasSymbol } from "../compiler/defines";
-import { ModuleGraph } from "../module/graph";
 import { isCHeaderPath } from "../module/loader";
 import { tiersDeclaring, raiserRefusal } from "../module/tiers";
 import { getModuleDir, appendFlag, findChar, parseIntegerLiteral, integerLiteralFits } from "../utils/string";
@@ -717,6 +716,15 @@ export function declSymbol(ctx: CheckerContext, node: Node, name: string, kind: 
 	return sym;
 }
 
+const retainedTypeParams = new HashMap<Symbol, Type[]>();
+
+export function takeRetainedTypeParams(sym: Symbol): Type[] | null {
+	const kept = retainedTypeParams.get(sym);
+	if (kept == null) return null;
+	retainedTypeParams.delete(sym);
+	return kept;
+}
+
 function takeSymbol(ctx: CheckerContext, node: Node, name: string, kind: SymbolKind, symType: Type | null, mutable: boolean): Symbol {
 	const adopted = ctx.adoptedDecls.get(node);
 	if (adopted == null) return makeSymbol(name, kind, symType, mutable);
@@ -724,9 +732,9 @@ function takeSymbol(ctx: CheckerContext, node: Node, name: string, kind: SymbolK
 	if (adopted.declNode != null && adopted.symbolKind != kind) {
 		throw new Error(`internal: adoption: '${adopted.name}' is a symbol of kind ${adopted.symbolKind as int32} and its declaration is now kind ${kind as int32}; a kind change is a new symbol`);
 	}
-	const typeParams = adopted.typeParams;
+	const keptTypeParams = adopted.typeParams;
 	initSymbol(adopted, name, kind, symType, mutable, SymbolState.Hollow);
-	adopted.typeParams = typeParams;
+	if (keptTypeParams.length > 0) retainedTypeParams.set(adopted, keptTypeParams);
 	adopted.instanceArgs = null;
 	adopted.instanceParams = null;
 	adoptCtorRoutines(adopted);
@@ -1567,25 +1575,6 @@ export function resolveImportSourcePath(ctx: CheckerContext, specifier: string):
 	return "";
 }
 
-// Check if a symbol name is an operator (all operator chars, or [] / []=).
-// Used for auto-propagation of exported operator overloads.
-function isOperatorSymName(name: string): boolean {
-	if (name.byteLength == 0) return false;
-	if (name == "[]" || name == "[]=") return true;
-	let i = 0;
-	while (i < name.byteLength) {
-		const ch = name.byteAt(i);
-		if (ch != "|".code && ch != ">".code && ch != "<".code && ch != "=".code
-			&& ch != "+".code && ch != "-".code && ch != "*".code && ch != "/".code
-			&& ch != "%".code && ch != "&".code && ch != "^".code && ch != "~".code
-			&& ch != "!".code && ch != "?".code && ch != ".".code && ch != "\\".code) {
-			return false;
-		}
-		i = i + 1;
-	}
-	return true;
-}
-
 // Binds `alias` in this module's scope to the defining module's own symbol (reference:
 // rawImportSymbol records the symbol in the importer's importSet; nothing is copied).
 export function importSymFromRegistry(
@@ -1721,13 +1710,6 @@ function collectPreludeNames(ctx: CheckerContext, imp: ImportDeclData, node: Nod
 		const aliased = importAliasedPreludeSym(ctx, alias, name, imp.importSource, sym, loc, aliasLoc, node);
 		if (reexport) exportSymAs(ctx, aliased, alias);
 	}
-}
-
-function stripModuleExtension(path: string): string {
-	for (const suffix of ["/index.ms", "/index.cms", ".ms", ".cms"]) {
-		if (path.endsWith(suffix)) return path.slice(0, path.byteLength - suffix.byteLength);
-	}
-	return path;
 }
 
 // Importing a C header includes it in the importer's C, as `@include` does, so a C declaration
@@ -2061,29 +2043,6 @@ export function getDeclName(node: Node): string {
 }
 
 // ===== Directive Extraction =====
-
-// Extract standalone directives (@name(...);) from program AST.
-// Directives are ExprStmt { MacroInvocation } nodes in programStmts.
-// Returns encoded strings: "name:arg" (e.g., "include:stdio.h", "passC:-Ifoo").
-export function extractDirectives(program: Node): string[] {
-	const directives: string[] = [];
-	const stmts = (program.data as ProgramData).programStmts;
-	for (let i = 0; i < stmts.length; i += 1) {
-		const stmt = stmts[i];
-		if (stmt.kind == NodeKind.ExprStmt) {
-			const es = stmt.data as ExprStmtData;
-			if (es.expr.kind == NodeKind.MacroInvocation) {
-				const md = es.expr.data as MacroInvocationData;
-				let dir = md.macroName;
-				if (md.macroArgs.length > 0 && md.macroArgs[0].kind == NodeKind.StringLiteral) {
-					dir = dir + ":" + (md.macroArgs[0].data as StringLiteralData).value;
-				}
-				directives.push(dir);
-			}
-		}
-	}
-	return directives;
-}
 
 // ===== Tests =====
 

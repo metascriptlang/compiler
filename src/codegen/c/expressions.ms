@@ -6,27 +6,26 @@
 // Follows standard reference implementation pattern for destination carriers.
 // MetaScript value-type interfaces (CLoc passed by value → use return).
 
-import { Node, NodeKind, NodeFlag, NumberLiteralData, SizeofExprData, StringLiteralData, BooleanLiteralData, IdentifierData, BinaryExprData, UnaryExprData, MemberExprData, ArrayAccessData, ConditionalExprData, TypeAssertionData, CallExprData, ObjectLiteralData, ArrayLiteralData, UpdateExprData, BigIntLiteralData, NewExprData, MoveExprData, OutExprData, SpreadExprData, ExprStmtData, HiddenStdConvData, ClassDeclData, PropertyDeclData, VariableDeclData, DeclKind, Type, TypeKind, Symbol, SymbolKind, ProgramData, BuiltinKind } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, NumberLiteralData, SizeofExprData, StringLiteralData, BooleanLiteralData, IdentifierData, BinaryExprData, UnaryExprData, MemberExprData, ArrayAccessData, ConditionalExprData, TypeAssertionData, CallExprData, ObjectLiteralData, ArrayLiteralData, UpdateExprData, BigIntLiteralData, NewExprData, MoveExprData, OutExprData, SpreadExprData, ExprStmtData, HiddenStdConvData, VariableDeclData, DeclKind, Type, TypeKind, Symbol, SymbolKind, ProgramData, BuiltinKind } from "../../ast/node";
 import { readonlyDataConstBinding } from "../../checker/constFold";
 import { duVariantIndexOfType } from "../../checker/compat";
 import { ctorNameIndex } from "../../checker/ctorRoutine";
-import { isPlainFunctionPointer, skipModifier, isNumberLiteralSet, isUnknownType, unionMemberDisplay, peelTransparentInstance, typeofTagOf, isIntegerType, isFloatType, isNumeric, isMaybeType, unwrapPointerLikeForVariant, getProperty, findUnionVariant, isDiscriminatedUnion, findVariantByFieldNameUnprofiled, variantKeyMember, findVariantByBooleanDiscriminant, findVariantByStringDiscriminant, findSharedEnumDiscriminant, findSharedUnitDiscriminant, numberLiteralBase, getDiscriminantName, isStringLike, isTagCarriedUnion, awaitedType, unwrapRefNullUnion, unwrapVarargs, peelToStructOrUnion, hasAsgnFlag, inlineVariantStruct, createFunction, findFieldInVariant, typeDisplayNameUnprofiled, booleanLiteralValue, unwrapRefBase, isAtomicRef, isUnresolvedType, storesNothing, matchUnionBehindInstance, fieldTypeView } from "../../checker/types";
+import { isPlainFunctionPointer, skipModifier, isNumberLiteralSet, isUnknownType, unionMemberDisplay, peelTransparentInstance, typeofTagOf, isIntegerType, isFloatType, isNumeric, isMaybeType, unwrapPointerLikeForVariant, findUnionVariant, isDiscriminatedUnion, findVariantByFieldNameUnprofiled, variantKeyMember, findVariantByBooleanDiscriminant, findVariantByStringDiscriminant, findSharedEnumDiscriminant, findSharedUnitDiscriminant, numberLiteralBase, getDiscriminantName, isStringLike, isTagCarriedUnion, awaitedType, unwrapRefNullUnion, unwrapVarargs, peelToStructOrUnion, inlineVariantStruct, findFieldInVariant, typeDisplayNameUnprofiled, booleanLiteralValue, unwrapRefBase, isUnresolvedType, storesNothing, matchUnionBehindInstance, fieldTypeView } from "../../checker/types";
 import { SymbolFlag, hasFlag, isTypeSymbol } from "../../checker/symbol";
 import {
 	CGen, CProc, CLoc, CLocKind, CStorageLoc, CSection, rdLoc, addLine, sec,
-	pStmts, getTemp, nameSetHas, nameSetAdd, emitStmtsLine, internString,
+	getTemp, nameSetHas, nameSetAdd, emitStmtsLine, internString,
 	emitProcLocalsLine, lookupLocalName, lookupLocalSymName, typeCacheGet, addCGenError, addUnloweredError,
 	isIndirectRef,
 } from "./context";
 import { mangle, paramCName, classInitCName, mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, isModuleGlobalVar, isExportedStaticConst, exportedConstArrayType, threadStorageOf, resolveOverloadWinner, overloadAt, safeName, staticFieldCName, referenceName } from "./names";
-import { getTypeDesc, globalDeclaration, hasNoRuntimeRepr, isNrvoReturnType, getCalleeReturnType, getCalleeFuncType, isPointerType, isNilableValueType, annotationToC, genClHalfCast, genClFullCast, genClHalfCastNrvo, genClFullCastNrvo, shouldIndirectParam, isOpenArrayParam, returnsBorrow, borrowIsPointer, ccgIntroducedPtr, typeInfoRef, ensureForwardDecl, ensureRefArrayCellTypeInfo, ensureArcCellTypeInfo, valueCustodyRef, getArrayContentType, ensurePromiseAllInstance, ensurePromiseFirstInstance, ensureFutureThenBoxedInstance, typeKey, ensureDrcProto, procHeader, zeroInit, typeKeyIn, mayCarryForeignAlignment, cellNeedsAlignment, typeInfoSubject } from "./types";
-import { formatCNumber, formatCNumberLit, cBoolLiteral, cNullLiteral, msStringPoolRef, cStringByteLen } from "./literals";
+import { getTypeDesc, globalDeclaration, noteEmitSym, emitSymKey, hasNoRuntimeRepr, isNrvoReturnType, getCalleeReturnType, getCalleeFuncType, isPointerType, isNilableValueType, annotationToC, genClHalfCast, genClFullCast, genClHalfCastNrvo, genClFullCastNrvo, shouldIndirectParam, isOpenArrayParam, returnsBorrow, borrowIsPointer, typeInfoRef, ensureForwardDecl, ensureRefArrayCellTypeInfo, ensureArcCellTypeInfo, valueCustodyRef, getArrayContentType, ensurePromiseAllInstance, ensurePromiseFirstInstance, ensureFutureThenBoxedInstance, ensureDrcProto, zeroInit, typeKeyIn, mayCarryForeignAlignment, cellNeedsAlignment, typeInfoSubject } from "./types";
+import { formatCNumberLit, cBoolLiteral, cNullLiteral, msStringPoolRef, cStringByteLen } from "./literals";
 import { int64ToDecimal, parseIntegerLiteral, findChar } from "../../utils/string";
 import { ensureCrossModuleProto, copiesInline, declareClassInit } from "./forward";
-import { createAliveSet, CEmissionFacts, useHeader, createCGen, createProc, sec, CSection, readProcStmts, raiseTarget } from "./context";
+import { createAliveSet, CEmissionFacts, useHeader, createCGen, createProc, sec, CSection, readProcStmts, raiseTarget, noteEmitRead } from "./context";
 import { inferredCallRaises, statementCanRaise } from "../../checker/raises";
 import { GcMode, CheckerContext } from "../../checker/context";
-import { monoBaseName } from "../../monomorphize/registry";
 import { isRuntimeProcSym } from "../../transform/util";
 
 // Every class carries a `<Class>_init(this)` — ctorLower synthesizes one when
@@ -969,19 +968,6 @@ function pushUnloweredExpr(g: CGen, p: CProc, ctx: ExprEvalCtx, node: Readonly<N
 	ctx.results.push("MS_NIL");
 }
 
-// Comma-join top N results from the stack, then remove them.
-function joinChildResults(ctx: ExprEvalCtx, count: number): string {
-	let s = "";
-	let i = 0;
-	while (i < count) {
-		if (i > 0) s = s + ", ";
-		s = s + ctx.results[ctx.results.length - count + i];
-		i += 1;
-	}
-	truncResults(ctx, count);
-	return s;
-}
-
 function joinArgs(g: CGen, p: CProc, args: Readonly<Node[]>): string {
 	let result = "";
 	for (let i = 0; i < args.length; i += 1) {
@@ -1043,9 +1029,10 @@ function viewImportedCArray(g: CGen, node: Readonly<Node>, ctx: ExprEvalCtx): vo
 
 // ===== Discover phase: push leaf results or Emit + children =====
 
-function refuseUndispatched(facts: Readonly<CEmissionFacts>, idSym: Readonly<Symbol>): void {
+function refuseUndispatched(g: CGen, facts: Readonly<CEmissionFacts>, idSym: Readonly<Symbol>): void {
 	const dispatched = facts.dispatchOverrides;
 	if (dispatched == null) throw new Error(`internal: '${idSym.name}' is emitted before the dispatch table reached emission`);
+	if (g.readsOn) noteEmitRead(g, "", "overrides", emitSymKey(g, idSym), dispatched.readonlyGet(idSym) == null ? "none" : "some");
 	if (dispatched.readonlyGet(idSym) != null) throw new Error(`internal: '${idSym.name}' has overrides and reaches emission without its dispatcher`);
 }
 
@@ -1138,6 +1125,7 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 		// Cross-module global variable: emit extern declaration.
 		// isModuleGlobalVar already excludes enum members (SymbolKind.EnumMember).
 		const idSym = node.resolvedSym;
+		noteEmitSym(g, idSym);
 		if (idSym != null && hasFlag(idSym, SymbolFlag.ImportC)) useHeader(g, idSym);
 		if (isModuleGlobalVar(idSym)
 			&& idSym.modulePath != g.modulePath
@@ -1168,11 +1156,11 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 			// pointers in closure literals — direct calls go through ensureCrossModuleProto)
 			const calleeName = mangledFunctionName(g.emissionFacts.moduleNameRoots!, idSym, referenceName(idSym, d.name), idSym.overloadIdx);
 			if (idSym.symbolType != null && idSym.modulePath != null && idSym.modulePath != ""
-					&& (idSym.modulePath != g.modulePath || copiesInline(g, idSym))) {
+					&& (idSym.modulePath != g.modulePath || copiesInline(g, idSym, calleeName))) {
 				ensureCrossModuleProto(g, calleeName, idSym.symbolType, idSym);
 			}
 			const dispatches = g.checkerCtx != null && g.checkerCtx.gcMode != GcMode.Manual && !node.flags.has(NodeFlag.NoDispatch) && !node.flags.has(NodeFlag.DirectMethod);
-			if (dispatches) refuseUndispatched(g.emissionFacts, idSym);
+			if (dispatches) refuseUndispatched(g, g.emissionFacts, idSym);
 			ctx.results.push(calleeName);
 		} else {
 			// Reference parity (sym.loc.snippet): symbol-based resolution first.
@@ -1425,7 +1413,11 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 			const routineType: Readonly<Type | null> = node.resolvedSym != null ? node.resolvedSym.symbolType : null;
 			const initType = routineType != null && routineType.kind == TypeKind.Function ? routineType : null;
 			const allocOnly = d.allocOnly;
-			if (initType != null && node.nodeType != null && !allocOnly) declareClassInit(g, initName, ctorImplementation(node.resolvedSym, d.newCallee.resolvedSym), initType, 0);
+			if (initType != null && node.nodeType != null && !allocOnly) {
+				noteEmitSym(g, node.resolvedSym);
+				noteEmitSym(g, d.newCallee.resolvedSym);
+				declareClassInit(g, initName, ctorImplementation(node.resolvedSym, d.newCallee.resolvedSym), initType, 0);
+			}
 			if (initType == null && d.newArguments.length > 0) {
 				addCGenError(g, `internal: the constructor of '${d.newCallee.resolvedSym.name}' has no parameter types for its arguments at ${node.location.line}:${node.location.column}`, node.location.line, node.location.column);
 			}
@@ -1526,6 +1518,7 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 function discoverCallExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx): void {
 	const cd = node.data as CallExprData;
 	const sym = node.resolvedSym;
+	noteEmitSym(g, sym);
 
 	// Phase 5: super(args) → emit ParentClass_init((Parent*)this, args).
 	// Reuses the parent's _init function (lifted by methodToFunction).
@@ -1535,6 +1528,7 @@ function discoverCallExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEval
 			&& (cd.callee.data as IdentifierData).name == "super"
 			&& cd.callee.resolvedSym != null) {
 		const parentCtor = cd.callee.resolvedSym;
+		noteEmitSym(g, parentCtor);
 		const parentType: Readonly<Type | null> = parentCtor.symbolType;
 		if (parentType == null || parentType.kind != TypeKind.Function) {
 			addCGenError(g, `internal: super() reached codegen without a parent constructor signature at ${node.location.line}:${node.location.column}`, node.location.line, node.location.column);
@@ -1544,7 +1538,9 @@ function discoverCallExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEval
 		const parentName = getTypeDesc(g, parentThis.kind == TypeKind.Ref && parentThis.typeReturn != null ? parentThis.typeReturn : parentThis);
 		if (parentName != "") {
 			const parentInitName = classInitCName(parentName, ctorNameIndex(parentCtor));
-			declareClassInit(g, parentInitName, ctorImplementation(parentCtor, parentThis.kind == TypeKind.Ref && parentThis.typeReturn != null ? parentThis.typeReturn.sym : parentThis.sym), parentType, parentCtor.mutatedParams);
+			const parentOwner: Readonly<Symbol | null> = parentThis.kind == TypeKind.Ref && parentThis.typeReturn != null ? parentThis.typeReturn.sym : parentThis.sym;
+			noteEmitSym(g, parentOwner);
+			declareClassInit(g, parentInitName, ctorImplementation(parentCtor, parentOwner), parentType, parentCtor.mutatedParams);
 			if (p.params.length == 0) {
 				addCGenError(g, `internal: super() in '${p.name}' has no receiver parameter at ${node.location.line}:${node.location.column}`, node.location.line, node.location.column);
 				return;
@@ -1797,6 +1793,7 @@ function emitExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<ExprSt
 		// Module namespace access: ns.X → emit the resolved symbol's mangled name
 		if (d.object.resolvedSym != null && d.object.resolvedSym.symbolKind == SymbolKind.Module) {
 			const nsSym = node.resolvedSym;
+			noteEmitSym(g, nsSym);
 			if (nsSym != null && nsSym.symbolKind == SymbolKind.Function) {
 				const fnName = mangledFunctionName(g.emissionFacts.moduleNameRoots!, nsSym, referenceName(nsSym, d.property), nsSym.overloadIdx);
 				ensureCrossModuleProto(g, fnName, nsSym.symbolType, nsSym);
@@ -1828,6 +1825,7 @@ function emitExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<ExprSt
 
 		// Static property access: emit global variable name (ClassName.prop → ClassName__prop)
 		if (node.resolvedSym != null && hasFlag(node.resolvedSym, SymbolFlag.Static)) {
+			noteEmitSym(g, node.resolvedSym);
 			const staticCName = staticFieldCName(g.emissionFacts.moduleNameRoots!, node.resolvedSym);
 			// Declared in every module that reads it. The owning module also defines
 			// it, and an extern next to the definition is legal C — so this needs no
@@ -2795,11 +2793,13 @@ function emitCallExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<Ex
 	const cc = item.childCount;
 	const tag = item.tag;
 	const sym = node.resolvedSym;
+	noteEmitSym(g, sym);
 
 	if (tag == TAG_CALL_OVERLOAD) {
 		// Overloaded: all cc children are args (no callee child).
 		const emitIdx = resolveOverloadWinner(sym!, cd.resolvedOverloadIdx);
 		const emitSym = overloadAt(sym!, emitIdx);
+		noteEmitSym(g, emitSym);
 		// ABI shim uses the EMITTED (impl) function type — that's the
 		// actual C function signature we're calling into.
 		let ovType = emitSym != null && emitSym.symbolType != null
@@ -3115,6 +3115,7 @@ function emitCallExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<Ex
 		const innerT = awaitedType(cd.arguments[0].nodeType!);
 		if (innerT != null) {
 			const callback = closureFunctionSym(cd.arguments[1]);
+			noteEmitSym(g, callback);
 			const cbType = callback != null ? callback.symbolType : cd.arguments[1].nodeType;
 			const paramType = cbType != null && cbType.kind == TypeKind.Function && cbType.typeChildren.length > 0 ? cbType.typeChildren[0] : innerT;
 			const mutated = callback != null && (callback.mutatedParams & 1) != 0;
@@ -3146,14 +3147,6 @@ function emitCallExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<Ex
 
 	emitNrvoOrValueCall(g, p, ctx, node, finalCallee, argsStr, getCalleeReturnType(node), getCalleeFuncType(node));
 }
-// ===== genExprAssign — evaluate expression and assign to dest =====
-// For statement-level: `dest = expr;`
-
-export function genExprAssign(g: CGen, p: CProc, node: Node, destSnippet: string): void {
-	const snippet = genExpr(g, p, node);
-	addLine(pStmts(p), `${destSnippet} = ${snippet};`);
-}
-
 // ===== Binary helpers =====
 
 // Reference parity — ccgexprs.nim:3068: genMagicExpr's default arm is

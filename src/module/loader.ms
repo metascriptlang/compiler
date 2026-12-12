@@ -26,6 +26,7 @@ import {
 	createDefaultConfig,
 } from "./resolver";
 import { lex } from "../lexer/lexer";
+import { Token } from "../lexer/token";
 import { getParserDefines, setParserDefines, parseAsBuildOf } from "../parser/context";
 import { createState } from "../parser/cursor";
 import { definedValue, createDefineTable, initDefines, defineIdentity } from "../compiler/defines";
@@ -303,15 +304,6 @@ function finalizeModule(graph: ModuleGraph, mod: Module, path: string): void {
 	graph.loadOrder.push(path);
 }
 
-// Helper: create module, add to graph, push import stack.
-// Isolates Module* from caller's DRC scope (avoids premature msDecref).
-function createAndAddModule(graph: ModuleGraph, path: string): void {
-	const mod = createModule(path);
-	mod.state = ModuleState.Loading;
-	addModule(graph, mod);
-	pushImportStack(graph, path);
-}
-
 let _moduleParses: int32 = 0;
 
 export function moduleParseCount(): int32 {
@@ -319,8 +311,12 @@ export function moduleParseCount(): int32 {
 }
 
 export function parseModuleSourceLenient(source: string): Result<ParsedModule, string> {
+	return parseModuleLexedLenient(lex(source));
+}
+
+// The parse of a module lexed elsewhere, as on a pool task: the lexer reads no defines, so only the parse depends on the build's.
+export function parseModuleLexedLenient(lr: Result<Token[], string>): Result<ParsedModule, string> {
 	_moduleParses += 1;
-	const lr = lex(source);
 	if (!lr.ok) return Result.err(lr.error);
 	const state = createState(lr.value);
 	const parsed = callStateProgramParser(state);

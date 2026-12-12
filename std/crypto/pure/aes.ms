@@ -1289,6 +1289,7 @@ function sealGcm(xk: Readonly<Word[]>, nonce: InputBytes, aad: InputBytes, src: 
 	const computed = new Array<uint8>(16);
 	gcmTag(authKey, aad, dst, dstAt, length, computed);
 	for (let i = 0; i < 16; i++) tag[tagAt + i] = computed[i];
+	wipeBytes(computed);
 	wipeBytes(authKey);
 	wipe(batch);
 }

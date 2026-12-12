@@ -4,8 +4,8 @@ import { CBlock, useHeader } from "./context";
 // Follows standard reference implementation patterns for statement emission.
 // Uses emitStmts/emitStmtsLine for direct write (avoids value-type Builder copy).
 
-import { Node, NodeKind, NodeFlag, DeclKind, VariableDeclData, ArrayLiteralData, IfStmtData, WhileStmtData, DoWhileStmtData, BreakStmtData, ContinueStmtData, BlockStmtData, ExprStmtData, ReturnStmtData, TryCatchStmtData, ThrowStmtData, SwitchStmtData, SwitchCaseData, CallExprData, IdentifierData, UnreachableStmtData, MacroInvocationData, StringLiteralData, BooleanLiteralData, TypeAssertionData, NumberLiteralData, BinaryExprData, isEmptyBlock, Type, TypeKind, Symbol, SymbolKind, NewExprData, MemberExprData, ArrayAccessData, HiddenStdConvData, UnaryExprData, ConditionalExprData, ObjectLiteralData, SpreadExprData, MoveExprData, HiddenDerefData } from "../../ast/node";
-import { isStructType, isUnresolvedType, mayHoldAddress, peelThrough, PEEL_ALL, PEEL_ALIAS, hasAsgnFlag, isIntegerType, isFloatType, peelTransparentInstance, isMaybeType, unwrapRefNullUnion, declaredFieldType } from "../../checker/types";
+import { Node, NodeKind, NodeFlag, DeclKind, VariableDeclData, ArrayLiteralData, IfStmtData, WhileStmtData, DoWhileStmtData, BreakStmtData, ContinueStmtData, BlockStmtData, ExprStmtData, ReturnStmtData, TryCatchStmtData, ThrowStmtData, SwitchStmtData, SwitchCaseData, CallExprData, IdentifierData, UnreachableStmtData, MacroInvocationData, StringLiteralData, BooleanLiteralData, TypeAssertionData, NumberLiteralData, BinaryExprData, isEmptyBlock, Type, TypeKind, Symbol, SymbolKind, MemberExprData, ArrayAccessData, HiddenStdConvData, UnaryExprData, ConditionalExprData, ObjectLiteralData, SpreadExprData, MoveExprData, HiddenDerefData } from "../../ast/node";
+import { isStructType, isUnresolvedType, mayHoldAddress, peelThrough, PEEL_ALL, PEEL_ALIAS, hasAsgnFlag, isIntegerType, isFloatType, peelTransparentInstance, isMaybeType, unwrapRefNullUnion, declaredFieldType, peelToStructOrUnion } from "../../checker/types";
 import { hasFlag, noInitFlag, SymbolFlag } from "../../checker/symbol";
 import { statementCanRaise, inferredCallRaises, finallyIsErrorBlind } from "../../checker/raises";
 import {
@@ -15,14 +15,13 @@ import {
 	CSection, addLine, sec, nameSetAdd, nameSetHas, internString, addCGenError, addUnloweredError, isIndirectRef, raiseTarget,
 } from "./context";
 import { genExpr, genExprInto, buildsInPlace, shimCallArg } from "./expressions";
-import { formatCNumber, formatCNumberLit, cBoolLiteral, msStringPoolRef, cStringByteLen, cStringLiteral } from "./literals";
+import { formatCNumberLit, cBoolLiteral, msStringPoolRef, cStringByteLen, cStringLiteral } from "./literals";
 import { readonlyDataConstBinding, cstringLiteralOf, isCConstant } from "../../checker/constFold";
 import { ensureCrossModuleProto } from "./forward";
 import { safeName, mangledGlobalName, mangledFunctionName, isModuleGlobalVar, mangleFieldName, overloadAt, referenceName } from "./names";
 import { isRuntimeProcSym } from "../../transform/util";
 import { getTypeDesc, isNrvoReturnType, getCalleeReturnType, getCalleeFuncType, callOverloadWinner, genClFullCastNrvo, genClHalfCastNrvo, zeroInit, returnsBorrow } from "./types";
 import { computedGotoSize, isComputedGotoMark } from "../../checker/computedGoto";
-import { forEachChild } from "../../ast/visitor";
 
 // ===== blockLeaveActions — emit finally cleanup on break/continue/return =====
 // Reference parity: when control flow exits through
@@ -472,7 +471,7 @@ function genNestedGlobalVar(g: CGen, p: CProc, node: Readonly<Node>, d: Readonly
 	emitStmtsLine(p, `${varName} = ${genExpr(g, p, d.initializer)};`);
 }
 
-export function readonlyDataBracedInit(g: CGen, init: Readonly<Node>, t: Readonly<Type | null>, plainArray: boolean = false): string {
+export function readonlyDataBracedInit(g: CGen, init: Readonly<Node>, t: Readonly<Type | null>, plainArrayLevels: int32 = 0): string {
 	match (init.kind) {
 		NodeKind.NumberLiteral => {
 			return formatCNumberLit(init.data as NumberLiteralData, init.nodeType);
@@ -513,27 +512,28 @@ export function readonlyDataBracedInit(g: CGen, init: Readonly<Node>, t: Readonl
 			return fnName;
 		},
 		NodeKind.HiddenStdConv => {
-			return readonlyDataBracedInit(g, (init.data as HiddenStdConvData).convExpr, t);
+			return readonlyDataBracedInit(g, (init.data as HiddenStdConvData).convExpr, t, plainArrayLevels);
 		},
 		NodeKind.ArrayLiteral => {
-			// A sized array's C type is a struct with one `data[N]` member, so
-			// the element list needs the extra struct-level brace at every depth.
 			const ad = init.data as ArrayLiteralData;
 			const elemT = t != null && t.kind == TypeKind.SizedArray ? t.typeReturn : null;
 			let parts = "";
 			for (const e of ad.elements) {
-				const part = readonlyDataBracedInit(g, e, elemT);
+				const part = readonlyDataBracedInit(g, e, elemT, plainArrayLevels > 0 ? plainArrayLevels - 1 : 0);
 				if (part == "") return "";
 				parts = parts.length == 0 ? part : parts + ", " + part;
 			}
 			const arrayBraced = `{ ${parts} }`;
-			return t != null && t.kind == TypeKind.SizedArray && !plainArray ? `{ ${arrayBraced} }` : arrayBraced;
+			return t != null && t.kind == TypeKind.SizedArray && plainArrayLevels == 0 ? `{ ${arrayBraced} }` : arrayBraced;
 		},
 		NodeKind.ObjectLiteral => {
 			const od = init.data as ObjectLiteralData;
+			const owner = peelToStructOrUnion(t);
+			const headerStruct = owner != null && owner.kind == TypeKind.Struct && owner.sym != null && hasFlag(owner.sym, SymbolFlag.ImportC);
 			let parts = "";
 			for (let i = 0; i < od.properties.length; i += 1) {
-				const part = readonlyDataBracedInit(g, od.properties[i], declaredFieldType(t, od.keys[i]));
+				const fieldT = declaredFieldType(t, od.keys[i]);
+				const part = readonlyDataBracedInit(g, od.properties[i], fieldT, headerStruct ? sizedArrayRank(fieldT) : 0);
 				if (part == "") return "";
 				const kv = `.${mangleFieldName(od.keys[i])} = ${part}`;
 				parts = parts.length == 0 ? kv : parts + ", " + kv;
@@ -542,6 +542,16 @@ export function readonlyDataBracedInit(g: CGen, init: Readonly<Node>, t: Readonl
 		},
 		_ => { return ""; },
 	};
+}
+
+function sizedArrayRank(t: Readonly<Type | null>): int32 {
+	let rank: int32 = 0;
+	let at = t;
+	while (at != null && at.kind == TypeKind.SizedArray) {
+		rank += 1;
+		at = at.typeReturn;
+	}
+	return rank;
 }
 
 function genReadonlyDataLocal(g: CGen, p: CProc, node: Readonly<Node>, d: Readonly<VariableDeclData>): boolean {
@@ -1366,39 +1376,6 @@ function genTryCatchStmt(g: CGen, p: CProc, node: Readonly<Node>): void {
 
 // ===== Try/Catch (setjmp/longjmp fallback) =====
 // Kept as alternative strategy. Goto-based (above) is the default.
-
-function genTryCatchSetjmp(g: CGen, p: CProc, node: Node): void {
-	const d = node.data as TryCatchStmtData;
-
-	emitStmtsLine(p, "{");
-	const oldIndent = getStmtsIndent(p);
-	setStmtsIndent(p, oldIndent + 1);
-	emitStmtsLine(p, "msSafePoint __sp;");
-	emitStmtsLine(p, "msPushSafepoint(&__sp);");
-	emitStmtsLine(p, "if (setjmp(__sp.context) == 0) {");
-	setStmtsIndent(p, oldIndent + 2);
-	genStmt(g, p, d.tryBody);
-	setStmtsIndent(p, oldIndent + 1);
-	emitStmtsLine(p, "} else {");
-	setStmtsIndent(p, oldIndent + 2);
-	if (d.catchName != "") {
-		emitStmtsLine(p, `msException* ${safeName(d.catchName)} = msCurrException;`);
-	}
-	emitStmtsLine(p, "msClearException();");
-	if (d.catchBody != null) {
-		genStmt(g, p, d.catchBody);
-	}
-	setStmtsIndent(p, oldIndent + 1);
-	emitStmtsLine(p, "}");
-	emitStmtsLine(p, "msPopSafepoint();");
-
-	if (d.finallyBody != null) {
-		genStmt(g, p, d.finallyBody);
-	}
-
-	setStmtsIndent(p, oldIndent);
-	emitStmtsLine(p, "}");
-}
 
 // ===== Switch Statement (hash dispatch) =====
 

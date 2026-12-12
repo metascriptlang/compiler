@@ -1,7 +1,7 @@
 // MetaScript Compiler — managed C toolchain provisioning (locate + install Zig).
 
 import { stopBuild, setRecoverableBuild, atomicWriteFile } from "./io";
-import { exec, execFileCapture, env, platform, arch, exit, cwd, cmdExists } from "std/process";
+import { exec, execFileCapture, env, platform, arch, cwd, cmdExists } from "std/process";
 import { exists, ensureDir, remove, readFile, readDir, realpath, isDir, isExecutable, rmdir, rename, changeStamp, changedTime, modifiedTime, writeFile, removeAll, symlink, readFileBytes } from "std/fs";
 import { quoteCcArg } from "../utils/commandLine";
 import { sha256, toHex } from "std/crypto/sha256";

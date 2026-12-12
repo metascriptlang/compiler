@@ -30,7 +30,7 @@ import {
 import { forEachChild } from "../ast/visitor";
 import { getAttachedOp, unwrapRef, unwrapRefNullUnion } from "../checker/types";
 import { lookupInstanceHook } from "../checker/instantiate";
-import { setFlag, hasFlag, isCursorSym, SymbolFlag, findOverloadImpl, routineFlagSet, RoutineFlag } from "../checker/symbol";
+import { setFlag, hasFlag, isCursorSym, SymbolFlag, routineFlagSet, RoutineFlag } from "../checker/symbol";
 import { routineFlags } from "../checker/context";
 import { parseSource } from "../parser/statements/validation";
 import { checkProgram } from "../checker/checkPass";

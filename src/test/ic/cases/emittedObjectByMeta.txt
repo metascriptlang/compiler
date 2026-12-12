@@ -1,0 +1,19 @@
+A module whose stored C record still holds gets its object from the object store by the content hash and length
+its record keeps: no emission and no read of its C text, whether the edit was in its importer or in its import.
+#!FILE other.ms
+export function other(): int32 {
+	return 5;
+}
+#!FILE main.ms
+import { other } from "./other";
+console.log(other() + 2);
+#!STEP expect: 7; analysed-reused:; emitted-reused:; emitted-objects:
+#!FILE main.ms
+import { other } from "./other";
+console.log(other() + 3);
+#!STEP expect: 8; analysed-reused: other.ms; emitted-reused: other.ms; emitted-objects: other.ms
+#!FILE other.ms
+export function other(): int32 {
+	return 6;
+}
+#!STEP expect: 9; analysed-reused: main.ms; analysed-unverified; emitted-reused: main.ms; emitted-objects: main.ms

@@ -136,21 +136,6 @@ export function firstCalleeKind(prog: Node): NodeKind {
 	return NodeKind.ExprStmt;
 }
 
-// Count statements inside the body of the first FunctionDecl after transform.
-export function fnBodyStmtCount(input: string, transform: (prog: Node, ctx: TransformContext) => Node): number {
-	const stmts = transformStmts(input, transform);
-	for (let i = 0; i < stmts.length; i += 1) {
-		if (stmts[i].kind == NodeKind.FunctionDecl) {
-			const fd = stmts[i].data as FunctionDeclData;
-			if (fd.fnBody != null && fd.fnBody.kind == NodeKind.BlockStmt) {
-				const bd = fd.fnBody.data as BlockStmtData;
-				return bd.statements.length;
-			}
-		}
-	}
-	return -1;
-}
-
 // Get the argument count of the first CallExpr in an ExprStmt.
 export function firstCallArgCount(prog: Node): number {
 	if (prog == null) return -1;

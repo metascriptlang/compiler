@@ -137,7 +137,10 @@ function monoTypeKeyBody(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, ke
 		TypeKind.EnumLiteral => "k" + (t.kind as number).toString() + "_" + monoKeyAt(roots, keying, t.typeReturn) + "_" + (t.typeNames.length > 0 ? t.typeNames[0] : ""),
 		TypeKind.Struct | TypeKind.Enum => {
 			if (t.typeName == "") return "anon" + hashToBase36(monoStructuralKey(roots, t, keying));
-			if (isMaybeType(t) && t.typeReturn != null && representedPayload(t.typeReturn) != t.typeReturn) return "Maybe_" + monoKeyAt(roots, keying, t.typeReturn);
+			if (isMaybeType(t) && t.typeReturn != null) {
+				if (representedPayload(t.typeReturn) != t.typeReturn) return "Maybe_" + monoKeyAt(roots, keying, t.typeReturn);
+				return t.typeName;
+			}
 			if (t.typeFlags.has(TypeFlag.DuVariant)) return t.typeName + "_" + hashToBase36(nominalTypeKeyIn(roots, t));
 			const owner = monoOwnerPath(roots, t);
 			const name = monoDeclaredName(t);
@@ -245,6 +248,16 @@ test "monoTypeKey array" {
 	const numT: Type = { kind: TypeKind.Number, typeName: "", typeNames: [], typeChildren: [], typeReturn: null, typeExtra: null, typeFlags: 0 as BitSet<TypeFlag>, attachedOps: [] };
 	const arrT: Type = { kind: TypeKind.Array, typeName: "", typeNames: [], typeChildren: [], typeReturn: numT, typeExtra: null, typeFlags: 0 as BitSet<TypeFlag>, attachedOps: [] };
 	assert monoTypeKey(arrT) == "arr_float64";
+}
+
+test "a Maybe named through a type alias keys as the same Maybe written inline" {
+	const num: Type = { kind: TypeKind.Number, typeName: "", typeNames: [], typeChildren: [], typeReturn: null, typeExtra: null, typeFlags: 0 as BitSet<TypeFlag>, attachedOps: [] };
+	const str: Type = { kind: TypeKind.String, typeName: "", typeNames: [], typeChildren: [], typeReturn: null, typeExtra: null, typeFlags: 0 as BitSet<TypeFlag>, attachedOps: [] };
+	const payload = createUnion([num, str]);
+	const flags = (0 as BitSet<TypeFlag>).incl(TypeFlag.IsStruct).incl(TypeFlag.IsMaybe).incl(TypeFlag.Spelled);
+	const inline: Type = { kind: TypeKind.Struct, typeName: "Maybe_p34_union", typeNames: ["value", "present"], typeChildren: [payload, booleanType()], typeReturn: payload, typeExtra: null, typeFlags: flags, attachedOps: [] };
+	const aliased = declaredAt({ kind: TypeKind.Struct, typeName: "Maybe_p34_union", typeNames: ["value", "present"], typeChildren: [payload, booleanType()], typeReturn: payload, typeExtra: null, typeFlags: flags, attachedOps: [] }, SymbolKind.TypeAlias, "/p/style.ms");
+	assert monoTypeKey(aliased) == monoTypeKey(inline), `${monoTypeKey(aliased)} != ${monoTypeKey(inline)}`;
 }
 
 test "monoTypeKey object" {

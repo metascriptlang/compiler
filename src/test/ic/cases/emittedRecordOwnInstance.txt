@@ -1,0 +1,30 @@
+In the unit mode, a body edit of one import leaves the stored C record of a module that makes its own generic instance
+green: the instance its record read is the one its stored unit holds, not the copy this build's checker made of it.
+#!FILE b.ms
+export function twice(n: int32): int32 {
+	return n * 2;
+}
+#!FILE c.ms
+export function label(n: int32): string {
+	const m = new HashMap<string, string>();
+	m.set("k", `n=${n}`);
+	return m.get("k") ?? "";
+}
+#!FILE main.ms
+import { twice } from "./b";
+import { label } from "./c";
+console.log(label(twice(21)));
+#!STEP env: MSC_UNIT_BUILD=1; expect: n=42; analysed-reused:; emitted-reused:
+#!FILE b.ms
+export function twice(n: int32): int32 {
+	const k = 2;
+	return n * k;
+}
+#!STEP expect: n=42; analysed-reused: c.ms main.ms; emitted-reused: c.ms main.ms
+#!FILE b.ms
+export function twice(n: int32): int32 {
+	const k = 2;
+	const j = 0;
+	return n * k + j;
+}
+#!STEP expect: n=42; analysed-reused: c.ms main.ms; analysed-unverified; emitted-reused: c.ms main.ms

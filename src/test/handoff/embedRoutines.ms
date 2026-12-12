@@ -1,8 +1,8 @@
 import {
 	Interpreter, RaiserValue, RaiserVM, System,
 	createInterpreter, evalModule, selectRoutine, callRoutine, machineSystem,
-	implementRoutine, implementRoutineInPlace, runDueTimers, nextTimerDelayMs,
-	boxString, unboxInt, boxInt, hostValue, hostString, hostArgInt, hostReturnInt,
+	implementRoutine, implementRoutineInPlace, runDueTimers, runReadyWork, nextTimerDelayMs, nextTimerDueMs, pendingHostPromises,
+	boxString, boxVoid, unboxInt, boxInt, boxFloat, hostValue, hostString, hostArgInt, hostReturnInt, hostReturnFloat,
 	HostPromise, hostPromise, hostPromiseValue, resolveHostPromise, rejectHostPromise,
 } from "../../embed/index";
 import { compileRaiser, runRaiser } from "../../compiler/compile";
@@ -132,11 +132,13 @@ test "a guest awaits a promise its embedder's routine settles on a later host tu
 		return hostPromiseValue(promise);
 	});
 	assert evaluated(interp, file) == "", evaluated(interp, file);
+	assert pendingHostPromises(interp) == 0, `${pendingHostPromises(interp)} pending before the guest called the routine`;
 	const routine = selectRoutine(interp, "start");
 	if (!routine.ok) throw new Error(routine.error);
 	const started = callRoutine(interp, routine.value, []);
 	if (!started.ok) throw new Error(started.error);
 	assert held.length == 2, `${held.length} promises`;
+	assert pendingHostPromises(interp) == 2, `${pendingHostPromises(interp)} pending while the guest awaits two`;
 	const pending = nextTimerDelayMs(interp);
 	assert pending >= 0 && pending <= HOST_PROMISE_POLL_MS, `${pending} ms while two host promises are held`;
 	const idle = runDueTimers(interp);
@@ -146,6 +148,7 @@ test "a guest awaits a promise its embedder's routine settles on a later host tu
 	const turn = runDueTimers(interp);
 	if (!turn.ok) throw new Error(turn.error);
 	assert interp.output.join("|") == "started|kept got the value|refused caught the host refused", interp.output.join("|");
+	assert pendingHostPromises(interp) == 0, `${pendingHostPromises(interp)} pending once both settled`;
 	assert nextTimerDelayMs(interp) == -1, `${nextTimerDelayMs(interp)} ms once every host promise settled`;
 	removeAll(file.slice(0, file.lastIndexOf("/")));
 }
@@ -172,4 +175,212 @@ test "a program run waits on the host's loop for the promise a routine settles t
 	const never = runPrints(`extern function never(): Promise<string> from "embedRoutines.never";\n`
 		+ `console.log("waiting");\nconsole.log("got " + await never());\n`);
 	assert never == "waiting (unsettled)", never;
+}
+
+const CLOCKED_GUEST = `extern function jump(): void from "embedRoutines.jump";\n`
+	+ `const fired: string[] = [];\n`
+	+ `export function reads(): string { return \`perf=\${performance.now()} date=\${Date.now()}\`; }\n`
+	+ `export function start(): void { setInterval((): void => { fired.push(\`\${performance.now()}\`); }, 1000); }\n`
+	+ `export function arm(): void {\n`
+	+ `\tsetTimeout((): void => { fired.push("a"); }, 500);\n`
+	+ `\tsetTimeout((): void => { fired.push("b"); }, 200);\n`
+	+ `\tsetTimeout((): void => { fired.push("c"); }, 500);\n`
+	+ `\tsetTimeout((): void => { fired.push("d"); }, 500);\n`
+	+ `}\n`
+	+ `export function seen(): string { return fired.join(","); }\n`;
+
+const EPOCH_MS = 1767225600000;
+let suppliedMs: number = 0;
+let jumpedAt: number = 0;
+
+function clocked(boxed: boolean): Interpreter {
+	const interp = opened(null);
+	if (boxed) {
+		implementRoutine(interp, "msPerformanceNow", (args: RaiserValue[]): RaiserValue => boxFloat(suppliedMs));
+		implementRoutine(interp, "msTimeNow", (args: RaiserValue[]): RaiserValue => boxFloat(EPOCH_MS + suppliedMs));
+	} else {
+		implementRoutineInPlace(interp, "msPerformanceNow", (vm: RaiserVM): void => { hostReturnFloat(vm, suppliedMs); });
+		implementRoutineInPlace(interp, "msTimeNow", (vm: RaiserVM): void => { hostReturnFloat(vm, EPOCH_MS + suppliedMs); });
+	}
+	implementRoutine(interp, "embedRoutines.jump", (args: RaiserValue[]): RaiserValue => {
+		suppliedMs += 100000;
+		jumpedAt = performance.now();
+		return boxVoid();
+	});
+	return interp;
+}
+
+function textCall(interp: Interpreter, name: string): string {
+	const routine = selectRoutine(interp, name);
+	if (!routine.ok) return `unselected: ${routine.error}`;
+	const r = callRoutine(interp, routine.value, []);
+	return r.ok ? r.value.text() : `failed: ${r.error}`;
+}
+
+function ran(interp: Interpreter, name: string): void {
+	const routine = selectRoutine(interp, name);
+	if (!routine.ok) throw new Error(routine.error);
+	const r = callRoutine(interp, routine.value, []);
+	if (!r.ok) throw new Error(r.error);
+}
+
+function steppedTo(interp: Interpreter, target: number): void {
+	for (let step = 0; step < 100; step += 1) {
+		const wait = nextTimerDelayMs(interp);
+		if (wait < 0 || suppliedMs + wait > target) break;
+		suppliedMs += wait;
+		const turn = runDueTimers(interp);
+		if (!turn.ok) throw new Error(turn.error);
+	}
+	suppliedMs = target;
+	const last = runDueTimers(interp);
+	if (!last.ok) throw new Error(last.error);
+}
+
+test "an interval fires at each due time of the time an embedder supplies, as the guest reads it, in-place and boxed" {
+	const file = guestFile(CLOCKED_GUEST);
+	for (const boxed of [false, true]) {
+		suppliedMs = 0;
+		const interp = clocked(boxed);
+		assert evaluated(interp, file) == "", evaluated(interp, file);
+		assert textCall(interp, "reads") == `perf=0 date=${EPOCH_MS}`, textCall(interp, "reads");
+		ran(interp, "start");
+		assert nextTimerDelayMs(interp) == 1000, `${nextTimerDelayMs(interp)} ms to the first beat`;
+		steppedTo(interp, 3500);
+		assert textCall(interp, "seen") == "1000,2000,3000", `boxed=${boxed}: ${textCall(interp, "seen")}`;
+		assert textCall(interp, "reads") == `perf=3500 date=${EPOCH_MS + 3500}`, textCall(interp, "reads");
+		assert nextTimerDelayMs(interp) == 500, `${nextTimerDelayMs(interp)} ms to the fourth beat`;
+	}
+	removeAll(file.slice(0, file.lastIndexOf("/")));
+}
+
+test "timers due at the same supplied time fire in the order they were armed" {
+	const file = guestFile(CLOCKED_GUEST);
+	suppliedMs = 0;
+	const interp = clocked(false);
+	assert evaluated(interp, file) == "", evaluated(interp, file);
+	ran(interp, "arm");
+	steppedTo(interp, 500);
+	assert textCall(interp, "seen") == "b,a,c,d", textCall(interp, "seen");
+	assert nextTimerDelayMs(interp) == -1, `${nextTimerDelayMs(interp)} ms with every timer fired`;
+	removeAll(file.slice(0, file.lastIndexOf("/")));
+}
+
+test "the VM's own wait for a timer ends when the supplied time passes its due time" {
+	const file = guestFile(CLOCKED_GUEST + `const woke = new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 3000); });\njump();\nawait woke;\nconsole.log("woke");\n`);
+	suppliedMs = 0;
+	const interp = clocked(false);
+	const out = evaluated(interp, file);
+	const waited = performance.now() - jumpedAt;
+	assert out == "woke\n", out;
+	assert waited < 1500, `${waited} ms of host time for a wait the supplied time already passed`;
+	removeAll(file.slice(0, file.lastIndexOf("/")));
+}
+
+test "an interpreter given no time routine keeps the host clock beside one given a time" {
+	const file = guestFile(CLOCKED_GUEST);
+	suppliedMs = 0;
+	const given = clocked(false);
+	const plain = opened(null);
+	implementRoutine(plain, "embedRoutines.jump", (args: RaiserValue[]): RaiserValue => boxVoid());
+	assert evaluated(given, file) == "", evaluated(given, file);
+	assert evaluated(plain, file) == "", evaluated(plain, file);
+	ran(given, "start");
+	ran(plain, "arm");
+	steppedTo(given, 3500);
+	const early = runDueTimers(plain);
+	assert early.ok && textCall(plain, "seen") == "", textCall(plain, "seen");
+	const wait = nextTimerDelayMs(plain);
+	assert wait > 0 && wait <= 200, `${wait} ms on the host clock`;
+	const until = performance.now() + 550;
+	while (performance.now() < until) {}
+	const turn = runDueTimers(plain);
+	if (!turn.ok) throw new Error(turn.error);
+	assert textCall(plain, "seen") == "b,a,c,d", textCall(plain, "seen");
+	assert !textCall(plain, "reads").startsWith("perf=3500 "), textCall(plain, "reads");
+	removeAll(file.slice(0, file.lastIndexOf("/")));
+}
+
+const SETTLE_GUEST = `extern function later(tag: string): Promise<string> from "embedRoutines.later";\n`
+	+ `const log: string[] = [];\n`
+	+ `export function armIn(ms: int32): void { setTimeout((): void => { log.push(\`timer \${ms}\`); }, ms); }\n`
+	+ `export function askThen(): void { later("then").then((v: string): void => { log.push(v); }); }\n`
+	+ `async function awaited(): Promise<void> { log.push(await later("await")); }\n`
+	+ `export function askAwait(): void { awaited(); }\n`
+	+ `export function seen(): string { return log.join(","); }\n`;
+
+function replying(interp: Interpreter, held: HostPromise[]): Interpreter {
+	implementRoutine(interp, "embedRoutines.later", (args: RaiserValue[]): RaiserValue => {
+		const promise = hostPromise();
+		held.push(promise);
+		return hostPromiseValue(promise);
+	});
+	return interp;
+}
+
+function ranWith(interp: Interpreter, name: string, n: int32): void {
+	const routine = selectRoutine(interp, name);
+	if (!routine.ok) throw new Error(routine.error);
+	const r = callRoutine(interp, routine.value, [hostValue(boxInt(n))]);
+	if (!r.ok) throw new Error(r.error);
+}
+
+test "the next timer's due time is the supplied time it was armed at plus its delay, fractional, after the time moved on" {
+	const file = guestFile(SETTLE_GUEST);
+	suppliedMs = 0.5;
+	const interp = replying(clocked(false), []);
+	assert evaluated(interp, file) == "", evaluated(interp, file);
+	ranWith(interp, "armIn", 2);
+	suppliedMs = 1;
+	assert nextTimerDueMs(interp) == 2.5, `due at ${nextTimerDueMs(interp)}`;
+	suppliedMs = 2.5;
+	const turn = runDueTimers(interp);
+	if (!turn.ok) throw new Error(turn.error);
+	assert textCall(interp, "seen") == "timer 2", textCall(interp, "seen");
+	assert nextTimerDueMs(interp) == -1, `due at ${nextTimerDueMs(interp)} with no timer armed`;
+	removeAll(file.slice(0, file.lastIndexOf("/")));
+}
+
+test "the next timer's due time ignores the host promise poll while a host promise is held, and is -1 with none armed" {
+	const file = guestFile(SETTLE_GUEST);
+	suppliedMs = 0;
+	const held: HostPromise[] = [];
+	const interp = replying(clocked(false), held);
+	assert evaluated(interp, file) == "", evaluated(interp, file);
+	ran(interp, "askThen");
+	assert pendingHostPromises(interp) == 1, `${pendingHostPromises(interp)} pending`;
+	assert nextTimerDueMs(interp) == -1, `due at ${nextTimerDueMs(interp)} with only a host promise held`;
+	ranWith(interp, "armIn", 100);
+	assert nextTimerDueMs(interp) == 100, `due at ${nextTimerDueMs(interp)} while a host promise is held`;
+	resolveHostPromise(held[0], hostString("then"));
+	const turn = runDueTimers(interp);
+	if (!turn.ok) throw new Error(turn.error);
+	assert textCall(interp, "seen") == "then", textCall(interp, "seen");
+	assert nextTimerDueMs(interp) == 100, `due at ${nextTimerDueMs(interp)} once the promise settled`;
+	removeAll(file.slice(0, file.lastIndexOf("/")));
+}
+
+test "a ready-work turn runs answered host replies and leaves a timer due now unfired, on a supplied and on the host clock" {
+	const file = guestFile(SETTLE_GUEST);
+	for (const supplied of [true, false]) {
+		suppliedMs = 0;
+		const held: HostPromise[] = [];
+		const interp = replying(supplied ? clocked(false) : opened(null), held);
+		assert evaluated(interp, file) == "", evaluated(interp, file);
+		ran(interp, "askThen");
+		ran(interp, "askAwait");
+		ranWith(interp, "armIn", 0);
+		resolveHostPromise(held[0], hostString("then"));
+		resolveHostPromise(held[1], hostString("await"));
+		const landed = runReadyWork(interp);
+		if (!landed.ok) throw new Error(landed.error);
+		const seen = textCall(interp, "seen");
+		assert seen.includes("then") && seen.includes("await") && !seen.includes("timer"), `supplied=${supplied}: ${seen}`;
+		assert pendingHostPromises(interp) == 0, `${pendingHostPromises(interp)} pending`;
+		assert nextTimerDelayMs(interp) == 0, `${nextTimerDelayMs(interp)} ms to a timer due now`;
+		const turn = runDueTimers(interp);
+		if (!turn.ok) throw new Error(turn.error);
+		assert textCall(interp, "seen").endsWith(",timer 0"), `supplied=${supplied}: ${textCall(interp, "seen")}`;
+	}
+	removeAll(file.slice(0, file.lastIndexOf("/")));
 }

@@ -11,13 +11,12 @@ import { flowLap, flowMark } from "../compiler/flows";
 import { RoutineFlag, hasFlag, routineFlagSet, SymbolFlag, holdSymbol } from "../checker/symbol";
 import { CheckerContext, GcMode, createDispatchRegistry, dispatchEntryFor, nextDisamb } from "../checker/context";
 import { createTransformContextWithChecker } from "../transform/context";
-import { DrcContext, createDrcContext, pushScope, popScope } from "./scope";
+import { DrcContext, createDrcContext } from "./scope";
 import { injectProgram, isGeneratorBody } from "./inject";
 import { optimizeDrc } from "./optimize";
 import { inferCursors } from "./cursors";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { WriteEffects, WriteSummaries, borrowedArgsToCopy, addressedHoldersToKeep, calleeToCopy, callbackParams, callerDefsOf, createRoutineDecls, createWriteSummaries, forwardedTo, lendCallbacks, leaveRoutineLending, noteRoutineDecls, openContract, settleContract, settleUnitFacts } from "./writeEffects";
-import { classifyType, RcKind, noRcInfo } from "./classify";
 
 import { parseSource } from "../parser/statements/validation";
 import { checkProgram } from "../checker/checkPass";
@@ -210,6 +209,7 @@ export function settleCallbackReaders(w: WriteEffects): void {
 				decls.decls.set(clone.resolvedSym!, clone);
 				decls.routineUnits.set(clone.resolvedSym!, w.unit);
 				if (unitSyms != null) unitSyms.push(clone.resolvedSym!);
+				if (w.tables.reloadableUnits.length > 0) w.tables.unkeyedSyms.push(clone.resolvedSym!);
 			}
 			k += 1;
 		}

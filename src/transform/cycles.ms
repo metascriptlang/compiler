@@ -327,6 +327,99 @@ function implementerCanFormAcycle(t: Type, cyclicCache: NameSet): boolean {
 	return false;
 }
 
+// NIM-REF AN-47: answer yes for a shape the walk cannot follow, because a no skips the keep and leaks.
+export function holderInGraphOf(holder: Type, from: Type, cyclicCache: NameSet): boolean {
+	const cell = cellTypeOf(holder);
+	if (cell == null) return true;
+	const marker = createSharingNameSet(cyclicCache);
+	const target = typeIdentity(cell, marker);
+	if (target == "") return true;
+	const start = cellTypeOf(from);
+	return start == null || reachesHolder(start, target, marker);
+}
+
+function cellTypeOf(t: Type): Type | null {
+	let s: Type | null = skipAbstract(t);
+	if (s.kind == TypeKind.Union) {
+		const held = unwrapRefNullUnion(s);
+		if (held != null) s = skipAbstract(held);
+	}
+	if (s.kind == TypeKind.Ref) s = s.typeReturn;
+	return s;
+}
+
+function reachesHolder(t: Type | null, target: string, marker: NameSet): boolean {
+	if (t == null) return false;
+	return match (t.kind) {
+		TypeKind.Ref => t.typeReturn == null || (!isUnownedRef(t) && reachesHolder(t.typeReturn, target, marker)),
+		TypeKind.Function => !isPlainFunctionPointer(t),
+		TypeKind.Unknown => true,
+		TypeKind.Struct | TypeKind.Union | TypeKind.Tuple | TypeKind.GenericInstance | TypeKind.Array | TypeKind.SizedArray | TypeKind.Span => {
+			const key = typeIdentity(t, marker);
+			if (key == target) return true;
+			if (key != "") {
+				if (nameSetContains(marker, "reach:" + key)) return false;
+				nameSetAdd(marker, "reach:" + key);
+			}
+			return reachesHolderInside(t, target, marker);
+		},
+		TypeKind.Varargs => t.typeChildren.length > 0 && reachesHolder(t.typeChildren[0], target, marker),
+		TypeKind.Distinct | TypeKind.Alias | TypeKind.Var | TypeKind.Sink | TypeKind.Lent | TypeKind.Result => reachesHolder(t.typeReturn, target, marker),
+		_ => !ownsNoCell(t),
+	};
+}
+
+function ownsNoCell(t: Type): boolean {
+	return match (t.kind) {
+		TypeKind.Number | TypeKind.String | TypeKind.Boolean | TypeKind.Void | TypeKind.Char | TypeKind.Null | TypeKind.Never
+			| TypeKind.Int8 | TypeKind.Int16 | TypeKind.Int32 | TypeKind.Int64
+			| TypeKind.Uint8 | TypeKind.Uint16 | TypeKind.Uint32 | TypeKind.Uint64
+			| TypeKind.Float32 | TypeKind.Float64 | TypeKind.BigInt | TypeKind.CString
+			| TypeKind.Enum | TypeKind.StringLiteral | TypeKind.EnumLiteral | TypeKind.BooleanLiteral | TypeKind.NumberLiteral
+			| TypeKind.Set | TypeKind.None | TypeKind.NonPrimitive
+			| TypeKind.Ptr | TypeKind.Borrow | TypeKind.Cursor | TypeKind.Module | TypeKind.GenericParam | TypeKind.Inferred => true,
+		_ => false,
+	};
+}
+
+function reachesHolderInside(t: Type, target: string, marker: NameSet): boolean {
+	if (t.kind == TypeKind.Struct) {
+		if (extendedWithoutNotes(t, t)) return true;
+		if (t.typeExtra != null && !t.typeFlags.has(TypeFlag.HasInheritedFields) && reachesHolder(t.typeExtra, target, marker)) return true;
+		for (const child of t.typeChildren) {
+			if (reachesHolder(child, target, marker)) return true;
+		}
+		for (const held of heldOrSubclasses(t, t)) {
+			if (heldKey(held, marker) == "" || reachesHolder(held, target, marker)) return true;
+		}
+		return false;
+	}
+	if (t.kind == TypeKind.GenericInstance) {
+		if (isAwaitable(t)) return true;
+		if (t.typeReturn == null) {
+			const params = genericParamsOf(t);
+			if (params != "") instantiateGenericBody(t, params);
+		}
+		const body = t.typeReturn;
+		if (body == null) return true;
+		if (body.kind == TypeKind.Struct) {
+			if (extendedWithoutNotes(body, t)) return true;
+			for (const held of heldOrSubclasses(body, t)) {
+				if (heldKey(held, marker) == "" || reachesHolder(held, target, marker)) return true;
+			}
+			return reachesHolderInside(body, target, marker);
+		}
+		return reachesHolder(body, target, marker);
+	}
+	if (t.kind == TypeKind.Union || t.kind == TypeKind.Tuple) {
+		for (const child of t.typeChildren) {
+			if (reachesHolder(child, target, marker)) return true;
+		}
+		return false;
+	}
+	return reachesHolder(t.typeReturn, target, marker);
+}
+
 export function isAcyclicRefElement(elem: Type | null, cyclicCache: NameSet, acyclicCache: NameSet): boolean {
 	const bare = countedEvictElement(elem);
 	return bare != null && bare.kind == TypeKind.Ref && !isAtomicRef(bare) && !canFormAcycle(bare, cyclicCache, acyclicCache);

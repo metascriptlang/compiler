@@ -1,0 +1,38 @@
+A body edit that starts and stops writing the array an importer holds an element of changes whether the
+importer keeps its own copy of that element across the call, though no signature changes.
+#!FILE a.ms
+let log: string[] = ["x" + "y"];
+export function entries(): string[] {
+	return log;
+}
+export function touch(): int32 {
+	return log.length;
+}
+#!FILE main.ms
+import { entries, touch } from "./a";
+function first(): string {
+	const s = entries()[0];
+	const n = touch();
+	return `${s} ${n}`;
+}
+console.log(first());
+#!STEP expect: xy 1
+#!FILE a.ms
+let log: string[] = ["x" + "y"];
+export function entries(): string[] {
+	return log;
+}
+export function touch(): int32 {
+	log = [];
+	return log.length;
+}
+#!STEP expect: xy 0
+#!FILE a.ms
+let log: string[] = ["x" + "y"];
+export function entries(): string[] {
+	return log;
+}
+export function touch(): int32 {
+	return log.length;
+}
+#!STEP expect: xy 1

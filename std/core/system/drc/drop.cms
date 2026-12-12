@@ -1,6 +1,6 @@
 when (!manual && !solana) {
 	import { msHeader, msDestroyDispatch } from "./types";
-	import { UIntPtr, CSize } from "std/ffi/cTypes";
+	import { UIntPtr } from "std/ffi/cTypes";
 
 	extern struct DropSlot from "msDropSlot" {}
 	extern struct DropState from "msDropState" { floor: UIntPtr; span: UIntPtr; cur: Ptr<void>; data: Ptr<DropSlot>; len: int32; cap: int32; base: int32; }
@@ -24,6 +24,7 @@ when (!manual && !solana) {
 
 
 	when (macos || ios) {
+		import { CSize } from "std/ffi/cTypes";
 		@include("pthread.h");
 		extern type PThread: uint64 from "pthread_t";
 		extern function pthread_self(): PThread;
@@ -54,6 +55,7 @@ when (!manual && !solana) {
 	}
 
 	when (linux || android) {
+		import { CSize } from "std/ffi/cTypes";
 		@include("pthread.h");
 		@include("unistd.h");
 		@include("sys/resource.h");

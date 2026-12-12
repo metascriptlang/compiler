@@ -2363,6 +2363,24 @@ field, a `Vec` element, a nested struct field, a `Result` payload, a local decla
 the refused ones are rejected through the C pipeline (handoff `bindingOwnership`); not run as programs on
 JS or the Raiser.
 
+A struct `onMoved` hook runs after the compiler has emptied the value's counted fields (strings, arrays,
+class references, closures); plain fields keep what the hook writes, so a sentinel such as `fd = -1` survives
+and the hook reads a counted field as empty. A hook that writes a counted field is safe too. Measured on C and
+`--danger` (corpus program `onMovedFieldsEmptyBeforeTheHook`): `Fd { fd, name: string }` prints
+` moved5 take5:aa close5`, a type of plain fields only prints ` moved5 take5 close5`.
+
+A user `onMove` can only copy from its source, because `src` is a read-only view (`dest.name = move src.name`
+is refused: `cannot mutate value-type parameter 'src'`), so after it the source still holds its own counted
+fields. The sink therefore releases them right after the hook, and `onMoved` then runs on them empty, as after
+any other move. Measured on tree `ff0c02f3e035` (rtx, C, `--danger`, the Raiser and SAN), corpus
+`onMoveThatCopiesLeavesNothingBehind`: a struct holding a string and a `Tag | null` frees every `Tag` once when
+it is reassigned from a local, from a call result, or bound by a declaration (`drops 2`, `drops 4`, `drops 5`);
+on main `780d3cd79a73` C freed one `Tag` too few on the reassignment and the Raiser reported the moved string
+or cell as leaked. Not covered yet: on the Raiser such a struct's cell leaks when it moves inside another
+struct or into a class field (corpus `onMoveNestedOrIntoAFieldLeavesNothingBehind`, `@xfail(raiser)`, inbox
+card `2026-12-09-raiser-leaks-the-cell-of-a-hooked-struct-moved-inside-another-or-into-a-field`), and a
+`distinct string` with a copying `onMove` still leaks its string on the Raiser (C not measured).
+
 A struct `onDestroy` hook must tolerate a zeroed, moved-from value: a moved-from value is reset field by
 field (plain fields too), and its hook runs on the zeros wherever the scope keeps its destroys in a `finally`,
 which it does when a call in it can raise. Where no call can raise, the `wasMoved`/destroy pair sits in one
@@ -4024,10 +4042,14 @@ run();
 | a `ref` or `out` parameter of a number, `boolean`, an exported enum, `string` or a struct of those, nullable too | a copy of the caller's variable (a local, a module variable, a field or an element), written back to it after the call and also when the call throws, so a write before a `throw` reaches the caller as in the all-C program; an unassigned `out` variable crosses as its zero value |
 | a `sink` parameter (`string`, a struct, `Vec<T>`) | the copy, moved into the parameter, so a callee that stores or returns it makes no second copy |
 | `Handle<C>` of an exported class `C` (`std/ffi`) | wasm owns the object, JS holds a counted reference: `release()`, `retain()`, `[Symbol.dispose]`; `h.value().bump(7)`, `h.value().n`, `h.value().n = 3` and a getter or setter act on the object in wasm, and `h.value()` is refused anywhere else, since JS cannot hold the object itself; `Handle.retain(new C(…))` on the JS side builds the object in wasm, and another way of making a `Handle<C>` there is refused |
-| `Handle<VecBox<T>>` with `h.view(f)` | a `Span<T>` over wasm memory inside `f` only, with no copy |
+| `Handle<VecBox<T>>` with `h.view(f)` and `h.set(i, x)` | `f` takes a `Readonly<Span<T>>` over wasm memory inside `f` only, with no copy; a store is `h.set(i, x)`, which, in a program with wasm-placed code, throws inside `f` like any boundary call |
 
 **Errors cross as themselves.** A JS throw inside a callback reaches the JS caller as the same
-object; a wasm throw reaches it as an `Error` with its message. A trap cannot be unwound: it ends
+object; an exported `Error` subclass thrown in wasm reaches the JS catcher as that class with
+`message`, `name` and its public fields, so `instanceof` agrees with all-JS, and any other wasm
+throw reaches it as an `Error` with its `name` and message; an exported `Error` subclass with a
+field of another class type, an enum field, a private field or a hook is refused where it is
+declared ([`WASM.md`](WASM.md), "An error crosses the boundary as itself"). A trap cannot be unwound: it ends
 the wasm instance, and every later call to it throws saying so. A kept callback called while a
 `Span` parameter's copy is live throws `a kept callback was called while 'bump' holds a copy of its
 Span, so a JS write to the array would be lost`, because the copy back would overwrite the write;
@@ -4279,6 +4301,12 @@ How it is built, what was not taken from the reference's owned closure and the m
   function, method or class, so `the module variable 'count' is used by wasm-placed function 'make'
   through 'C.constructor' and also by 'peek'` (`refusedSharedStateConstruct` and its siblings,
   [`WASM.md`](WASM.md) "The module-state refusal follows every way wasm-placed code runs other code");
+  a member travels with its instance, so a touching member of an unexported class is exposed when
+  an exported class inherits it without overriding it (`'bump' uses module state that only
+  wasm-placed code may use, and 'B', which inherits it from 'A', is exported`) or JS-side code of
+  the module builds its class (`… and 'mk' at <line>:<column> builds a 'A' on the JS side`;
+  `refusedSharedStateInherited`, `refusedSharedStateEscape` and their siblings, [`WASM.md`](WASM.md)
+  "The module-state refusal follows a member to every instance JS-side code can hold");
 - a type with no copy form, as a parameter or result; each message names what crosses instead:
   a class instance (`crosses as Handle<Counter>`, or return its values as a struct), an array
   reference `T[]` (a `Vec` of bool, integer or float elements), a `Map` or `Set` (its keys and
@@ -4869,7 +4897,7 @@ as a plain `T`; nullability stays explicit.
 
 On JS every edge is a plain reference, so a read never stops (the programs that pin the stop skip JS). A 32-bit target (wasm32, i386, arm) counts as a 64-bit
 one does: the reference count is 64 bits everywhere and the object header 24 bytes. A read costs a compare and a
-count pair: on the scene-graph benchmark of `udrcp/step6bench` (200 000 leaf-to-root walks through `parent` per
+count pair: on the scene-graph benchmark of `paper/udrcp/step6bench` (200 000 leaf-to-root walks through `parent` per
 round), +8.0% instructions and +3.5% time against an unchecked read (rtx, 2026-11-09). Design the teardown order of
 a structure so that a back edge is not read after its target goes.
 
@@ -4889,7 +4917,7 @@ h.up = p;                            // an Unowned edge to p's object
 console.log(h.up!.name);             // a
 ```
 
-A written `move p` ends the life at the move. Before 2026-11-13 the last use always moved, the object died with the
+A written `move p` ends the life at the move, except into a holder of the value's own graph (the paragraph after this block). Before 2026-11-13 the last use always moved, the object died with the
 box, and the read stopped on C and the Raiser with `Error: an Unowned<P> edge was read after its P was destroyed`
 while JS printed `a`. Measured 2026-11-13 on a candidate of `wt/unified-drc` against a control of main
 `d695beb5ee02` (rtx): corpus `localKeepsItsObjectWhileAnEdgeToItCanStillBeRead` (a holder in an inner scope, a
@@ -4928,6 +4956,33 @@ it that cut allocations 0.79% and 1.39% on their own with identical output. Not 
 reader, so with no edge read left in the scope the object still dies at its last receiver. A watch or HCR session
 and the Raiser do not see the whole program and keep the local wherever a call they cannot read follows. Not
 measured: wall time and instructions (the host was loaded and has no counters), threads.
+
+A value that can form a cycle and is handed into a holder of its own graph (a push into an array whose element
+reaches it, a field or element store into an object that reaches it, a `sink` parameter or constructor that stores it,
+a struct or array literal) is kept to the end of its scope as a copy, whether the hand-over is its last use or a
+written `move p`, so that the scope-end decrement registers the cycle for the collector. Without the copy a cycle
+whose last outside reference is the one handed over has no counted reference from outside and no decrement ever
+registers it: C kept it for good and the Raiser stopped at exit with `items live after program end held only by a
+cycle no root reaches`, as the reference's collector does, while JS reclaimed it. A push into an array its element
+cannot reach, a value struct and a temporary keep the move. A written `move p` keeps no copy in a routine that sends
+to another thread (a call through an actor proxy, a spawn, `new` of an actor), because a moved graph crosses only
+when it is fresh and a kept copy would count a cell the receiver owns: such a cycle still leaks, as before. NIM-REF
+AN-47. Measured 2026-12-09 on rtx, a candidate of `wt/udrc-cyclekeep` (src of `3e0b352c45c7`) against the installed
+compiler `e3c1f01c8c6e`, `paper/udrcp/q4/shapes.ms` (each shape run 100 times, then `collectCycles()`, the line is
+`freed N of M`), C: `b.items.push(b)`, `b.items.push(move b)`, `adopt(b)` with a `sink` parameter that pushes itself,
+`link(b, b)`, a three-node chain, `Vec<Bag>.push(b)` and two nodes built from returned values print `freed 0 of 100`,
+`0 of 100`, `0 of 100`, `0 of 100`, `0 of 300`, `0 of 100` and `0 of 200` on the installed compiler and `100 of 100`,
+`100 of 100`, `100 of 100`, `100 of 100`, `300 of 300`, `100 of 100` and `200 of 200` on the candidate; the same file
+on the Raiser ends with the installed compiler's `Error: internal: 10500 items live after program end held only by a
+cycle no root reaches` and with no error on the candidate; corpus `cycleClosedByALastUseHandOverIsCollected` runs in
+110 MB on the installed compiler's C and in 3.5 MB on the candidate's, and prints on C, danger, JS, ESM, the Raiser and
+SAN. The crossing exception: corpus `writtenMoveIntoAGraphSentToAnotherThreadKeepsNoCopy` (a spawn, an actor method
+and an actor constructor each receive a graph that holds a written-moved child) stops on C and danger with `M1 owner
+violation at free` on a candidate without the exception and prints on the candidate with it, and a TSan run of the same
+shapes reports a data race in `msOrcDecRefIsLastKeepRoot` without it and none with it. Not verified: a program that
+sends to another thread through a function value of unknown origin (the exception looks only at the routine's own
+body), the cost of the exception beyond the program above, thread-crossing under the Raiser, the guard's `new` arm
+told apart from its `msActorCreatePid` arm, and any wall-time effect beyond the AN-47 measurements.
 
 Measured on candidates of `wt/unified-drc` (rtx, 2026-11-09, C, danger and Raiser; JS where the program has no
 `onDestroy`): corpus `unownedEdgeReadsItsTarget`, `unownedEdgeElements` and `unownedEdgeOutlivesItsTarget` (the stop),
@@ -4993,7 +5048,7 @@ build keeps such classes under the collector and stops when the cycle becomes ga
 `Error: an owned cycle became garbage: N objects own each other only through Owned<T> edges, so a release build would
 leak them; make the edge back up the cycle Unowned<T>`. JS collects every cycle and reports nothing.
 
-Cost, `udrcp/step6bench` (a scene graph of 5.85 million nodes over 60 rounds, `--release`, rtx, 2026-11-09):
+Cost, `paper/udrcp/step6bench` (a scene graph of 5.85 million nodes over 60 rounds, `--release`, rtx, 2026-11-09):
 
 | Arm | Instructions | CPU median |
 |---|---|---|

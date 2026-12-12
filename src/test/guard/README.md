@@ -161,7 +161,7 @@ drift still compiles. Same `main()` + `run.sh` shape; no ledger directive.
   `python3` ctypes; skipped on Windows and without `python3`.
 - **`libraryExportsOnlyItsApi.ms`** — a shared library (`--app=lib`) exports its `@exportName`
   function and `@exportName` let (a plain exported let stays hidden), the host's entry points (`MsMain`, `MsDestroyGlobals`, `msDrainAtExit`,
-  `msReportOrphanFailures`, each module's `__DatInit000` and `__Init000`) and the C function of a
+  `msReportOrphanFailures`; no module's `__DatInit000` or `__Init000`) and the C function of a
   source it compiles with `@compile`, and nothing of std or the runtime. Builds the library at
   `--danger`, reads its exported symbols with `nm` (`-D --defined-only`, on macOS `-gU`), and, where
   `python3` exists, loads it and calls each entry point. Proven RED on the compiler of

@@ -4,16 +4,16 @@
 // Two-tier cache (forwTypeCache for forward decls, typeCache for full defs).
 // Topological emit with cycle detection via forward declarations.
 
-import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, emptyType, assignType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, substituteInstanceArgs, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, arrayElementNeedsCleanup, tupleTypeNameIn, inlineVariantStruct, spelled, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, classParentOf, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
+import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, tupleTypeNameIn, inlineVariantStruct, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, representedPayload, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
 import { AttachedOp, Node, NodeKind, NodeFlag, CallExprData, ObjectLiteralData, Type, TypeKind, TypeFlag, SymbolKind, SymbolState, Symbol, CallingConvention } from "../../ast/node";
 import { monoInstanceName, monoInstanceNameIn } from "../../monomorphize/registry";
-import { splitTopLevel } from "../../utils/string";
 import { hashToBase36 as _stdHashToBase36 } from "std/hash";
-import { createAliveSet, CEmissionFacts, CGen, CSection, CTypeInfoDemand, TypeInfoKind, DeferredStructDef, add, addLine, addNewline, extract, sec, typeCacheGet, typeCacheSet, typeCacheHas, nameSetHas, nameSetAdd, addCGenError, NameSet, createNameSet, useHeader, createCGen } from "./context";
+import { noteEmitRead, } from "./context";
+import { createAliveSet, CEmissionFacts, CGen, CSection, CTypeInfoDemand, TypeInfoKind, DeferredStructDef, add, addLine, addNewline, extract, sec, typeCacheGet, typeCacheSet, typeCacheHas, nameSetHas, nameSetAdd, addCGenError, useHeader, createCGen } from "./context";
 import { passedByValue } from "../../checker/varPartitions";
-import { SymbolFlag, hasFlag, makeSymbol, setFlag, lookupSymbolReadonly, isCTagSpelling } from "../../checker/symbol";
-import { mangle, mangledTypeName, mangledTypeIdentity, externHookBaseName, ownedGeneratedName, mangledFunctionName, mangleFieldName, safeName, resolveOverloadWinner, overloadAt, mangleQualified, mangleModuleName, buildModuleNameRoots, ModuleNameRoots, paramCName, rootedModuleKey } from "./names";
-import { CheckerContext, GcMode, addError, createContext } from "../../checker/context";
+import { SymbolFlag, hasFlag, makeSymbol, setFlag, isCTagSpelling, hasSymbolKey, symbolKeyIn } from "../../checker/symbol";
+import { mangle, mangledTypeName, mangledTypeIdentity, externHookBaseName, ownedGeneratedName, mangledFunctionName, mangleFieldName, resolveOverloadWinner, overloadAt, buildModuleNameRoots, ModuleNameRoots, paramCName, rootedModuleKey, itemModulePath } from "./names";
+import { CheckerContext, GcMode, createContext } from "../../checker/context";
 import { cStringLiteral, escapeCString } from "./literals";
 import { expandDeclPattern } from "../../checker/decoratorHelpers";
 import { lowerReadsOn, recordLowerRead } from "../../compiler/transam/lowerReads";
@@ -35,10 +35,6 @@ function typeIdentityIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, has
 	const owner = namingSym(t);
 	if (owner != null && !t.typeFlags.has(TypeFlag.DuVariant)) return mangledTypeIdentity(roots, owner, t.typeName);
 	return resolvedTypeCNameIn(roots, t, hasCheckerCtx);
-}
-
-export function resolvedTypeCName(t: Readonly<Type>, hasCheckerCtx: boolean): string {
-	return resolvedTypeCNameIn(buildModuleNameRoots(), t, hasCheckerCtx);
 }
 
 function typeIdentityName(g: CGen, t: Readonly<Type>): string {
@@ -73,12 +69,15 @@ export interface KeyedOp {
 	key: string;
 	sym: Symbol;
 	canon: boolean;
+	seeded?: boolean;
 }
 
 class OpTable {
 	owner: string = "";
 	syms: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 	keyOfSym: HashMap<Symbol, string> = new HashMap<Symbol, string>();
+	seededKeys: HashSet<string> = new HashSet<string>();
+	seededNames: HashSet<string> = new HashSet<string>();
 	order: KeyedOp[] = [];
 }
 
@@ -89,9 +88,48 @@ let _opWriting = _opShared;
 let _opView: OpTable[] = [];
 let _opRanked: string[] = [];
 let _opRank: HashMap<string, int32> = new HashMap<string, int32>();
+let _opRankTexts: HashMap<string, string> = new HashMap<string, string>();
 let _opMerged: HashMap<string, Symbol> | null = null;
 let _reusedOps: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 let _opNameKey: HashMap<string, string> = new HashMap<string, string>();
+export function declaresHere(t: Readonly<Type>): boolean {
+	return _opModule != "" && t.sym != null && t.typeInst == null && t.sym.modulePath == _opModule;
+}
+
+// While a module lifts the hooks of a type it declares, what it lifts is its own to define: the merge keeps its copy over any other module's.
+let _seeding = false;
+let _emitEverywhere = false;
+
+// Under the lowered-units cache every module lifts the hooks it uses into its own table and the merge keeps one owner per hook; a plain build keeps the first demander's ownership.
+// What a read of the shared table's hook for `key` recorded, asked again.
+export function sharedOpRead(key: string): string {
+	const sym = _opShared.syms.get(key);
+	return sym == null ? "none" : `#${sym.name}#${sym.state as number}`;
+}
+
+// The routine names a module lifted while it lifted the hooks of a type it declares, kept in its unit so a loaded module still owns them.
+export function seededNamesOf(modulePath: string): string[] {
+	const names: string[] = [];
+	const table = _opTables.get(modulePath);
+	if (table != null) for (const n of table.seededNames) names.push(n);
+	names.sort();
+	return names;
+}
+
+export function replaySeededNames(modulePath: string, names: string[]): void {
+	const table = opTableOf(modulePath);
+	for (const n of names) table.seededNames.add(n);
+}
+
+export function setEmitEverywhere(on: boolean): void {
+	_emitEverywhere = on;
+}
+
+export function emitEverywhere(): boolean {
+	return _emitEverywhere;
+}
+
+let _opKeyOfAny: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 
 export function sealHookSyms(sealed: boolean): void {
 	_hookSymsSealed = sealed;
@@ -166,24 +204,62 @@ export function resetHookSyms(): void {
 	_opView = [];
 	_opRanked = [];
 	_opRank = new HashMap<string, int32>();
+	_opRankTexts = new HashMap<string, string>();
 	_opMerged = null;
 	_reusedOps = new HashMap<string, Symbol>();
 	_opNameKey = new HashMap<string, string>();
+	_opKeyOfAny = new HashMap<Symbol, string>();
 }
 
+// A hook minted by several modules is owned by the one that lowers first, so the owner is the module whose
+// lowering would have minted it alone and does not move when a later module starts to mint it too.
 export function rankOpModules(paths: Readonly<string[]>, images: Readonly<string[]>): void {
+	_opRanked = [];
+	_opRank = new HashMap<string, int32>();
+	_opRankTexts = new HashMap<string, string>();
+	if (_emitEverywhere) {
+		for (const image of [false, true]) {
+			for (const path of paths) {
+				if (images.includes(path) != image) continue;
+				_opRank.set(path, _opRanked.length as int32);
+				_opRankTexts.set(path, image ? "1" : "0");
+				_opRanked.push(path);
+			}
+		}
+		_opMerged = null;
+		return;
+	}
 	const roots = buildModuleNameRoots();
 	const keyed: string[] = [];
 	for (const path of paths) keyed.push(`${images.includes(path) ? "1" : "0"}${rootedModuleKey(roots, path)}\t${path}`);
 	keyed.sort();
-	_opRanked = [];
-	_opRank = new HashMap<string, int32>();
 	for (const entry of keyed) {
 		const path = entry.substring(entry.indexOf("\t") + 1);
 		_opRank.set(path, _opRanked.length as int32);
+		_opRankTexts.set(path, entry);
 		_opRanked.push(path);
 	}
 	_opMerged = null;
+}
+
+export function opRankText(modulePath: string): string {
+	const text = _opRankTexts.get(modulePath);
+	if (text == null || !_opRank.has(modulePath)) throw new Error(`internal: module ${modulePath} lifts operations but was never ranked for their ownership`);
+	return text;
+}
+
+export function opTableKeys(modulePath: string): KeyedOp[] {
+	const keys: KeyedOp[] = [];
+	const table = _opTables.get(modulePath);
+	if (table == null) return keys;
+	for (const [key, sym] of table.syms) keys.push({ key, sym, canon: table.keyOfSym.get(sym) == key, seeded: table.seededKeys.has(key) });
+	return keys;
+}
+
+export function opSharedKeys(): HashSet<string> {
+	const keys = new HashSet<string>();
+	for (const key of _opShared.syms.keys()) keys.add(key);
+	return keys;
 }
 
 function opRankOf(modulePath: string): int32 {
@@ -204,6 +280,10 @@ function opTableOf(modulePath: string): OpTable {
 export function enterModuleOps(modulePath: string, closure: Readonly<HashSet<string>>): void {
 	_opModule = modulePath;
 	_opWriting = opTableOf(modulePath);
+	if (_emitEverywhere) {
+		_opView = [_opWriting, _opShared];
+		return;
+	}
 	_opView = [_opWriting];
 	for (const path of _opRanked) {
 		if (path != modulePath && closure.has(path)) _opView.push(opTableOf(path));
@@ -228,7 +308,11 @@ function mergedOps(): HashMap<string, Symbol> {
 		for (const key of table.syms.keys()) {
 			if (merged.has(key) && !winners.has(key)) continue;
 			const held = winners.get(key);
-			if (held != null && opRankOf(path) > opRankOf(held)) continue;
+			if (held != null) {
+				const heldSeeded = _opTables.get(held)!.seededKeys.has(key);
+				const seeded = table.seededKeys.has(key);
+				if (heldSeeded != seeded ? heldSeeded : opRankOf(path) > opRankOf(held)) continue;
+			}
 			merged.set(key, table.syms.get(key)!);
 			winners.set(key, path);
 		}
@@ -246,7 +330,7 @@ function viewedOp(key: string): Symbol | null {
 			return sym;
 		}
 	}
-	if (lowerReadsOn()) recordLowerRead("", "hookOp", key, "none");
+	if (lowerReadsOn() && !_emitEverywhere) recordLowerRead("", "hookOp", key, "none");
 	return null;
 }
 
@@ -273,6 +357,18 @@ function attachedOpName(op: AttachedOp): string {
 		AttachedOp.AttachedRelease => "release",
 		AttachedOp.AttachedReach => "reach",
 	};
+}
+
+export function opKeyOfTypeKey(typeKey: string, op: AttachedOp): string {
+	return attachedOpName(op) + "|" + typeKey;
+}
+
+const ATTACHED_OPS: AttachedOp[] = [AttachedOp.AttachedWasMoved, AttachedOp.AttachedDestructor, AttachedOp.AttachedAsgn, AttachedOp.AttachedDup, AttachedOp.AttachedSink, AttachedOp.AttachedTrace, AttachedOp.AttachedEq, AttachedOp.AttachedLt, AttachedOp.AttachedLe, AttachedOp.AttachedToString, AttachedOp.AttachedCustody, AttachedOp.AttachedFinalize, AttachedOp.AttachedRelease, AttachedOp.AttachedReach];
+
+// Whether a hook-op key is the whole key of an op (`destroy|T`) rather than the key of a type.
+export function isOpKeyText(key: string): boolean {
+	for (const op of ATTACHED_OPS) if (key.startsWith(attachedOpName(op) + "|")) return true;
+	return false;
 }
 
 export function arrayOpElement(elem: Type | null): Type | null;
@@ -335,7 +431,7 @@ export function opKey(t: Readonly<Type>, op: AttachedOp): string {
 	return opKeyIn(buildModuleNameRoots(), t, op);
 }
 
-function recordOp(key: string, sym: Symbol, canon: boolean): void {
+function recordOp(key: string, sym: Symbol, canon: boolean, seeded: boolean = false): void {
 	const table = _opWriting;
 	const held = table.syms.get(key);
 	if (held != null && held != sym) {
@@ -347,16 +443,18 @@ function recordOp(key: string, sym: Symbol, canon: boolean): void {
 			throw new Error(`internal: generated op '${sym.name}' serves two types: ${heldKey} and ${key}`);
 		}
 		if (heldKey == null) table.keyOfSym.set(sym, key);
+		if (_emitEverywhere) _opKeyOfAny.set(sym, key);
 		setFlag(sym, SymbolFlag.TypeBoundOp);
 	}
 	if (held == sym) return;
 	table.syms.set(key, sym);
-	table.order.push({ key, sym, canon });
+	if (seeded) table.seededKeys.add(key);
+	table.order.push({ key, sym, canon, seeded });
 	_opMerged = null;
 }
 
 export function setOpByKey(t: Type, op: AttachedOp, sym: Symbol): void {
-	recordOp(opKey(t, op), sym, true);
+	recordOp(opKey(t, op), sym, true, _seeding && _opModule != "");
 }
 
 export function bindOpByKey(t: Type, op: AttachedOp, sym: Symbol): void {
@@ -374,6 +472,89 @@ export function hasLiftedOp(t: Type, op: AttachedOp): boolean {
 
 export function getOpByKey(t: Readonly<Type>, op: AttachedOp): Symbol | null {
 	return viewedOp(opKey(t, op));
+}
+
+// Two modules that both mint a hook hold two symbols of one key; the merge keeps the lowest-ranked one.
+export function sameOpSym(held: Symbol | null, sym: Symbol | null): boolean {
+	if (held == sym) return true;
+	if (held == null || sym == null) return false;
+	const key = _opKeyOfAny.get(held);
+	return key != null && key == _opKeyOfAny.get(sym);
+}
+
+// The symbol the merge keeps for the key a hook symbol was lifted under, so reaching any module's copy keeps the owner's.
+export function opMergeWinner(sym: Symbol): Symbol {
+	const key = _opKeyOfAny.get(sym);
+	if (key == null || _opTables.size == 0) return sym;
+	return mergedOps().get(key) ?? sym;
+}
+
+// The key `opKeyOfSym` gives each lifted symbol, for a pass that asks it of many symbols while no operation is lifted.
+export function opKeysOfSyms(): HashMap<Symbol, string> {
+	const keys = new HashMap<Symbol, string>();
+	for (const table of _opTables.values()) for (const [sym, key] of table.keyOfSym) if (!keys.has(sym)) keys.set(sym, key);
+	for (const [sym, key] of _opShared.keyOfSym) keys.set(sym, key);
+	for (const [sym, key] of _opKeyOfAny) keys.set(sym, key);
+	return keys;
+}
+
+export function opKeyOfSym(sym: Readonly<Symbol>): string | null {
+	const any = _opKeyOfAny.get(sym);
+	if (any != null) return any;
+	const shared = _opShared.keyOfSym.get(sym);
+	if (shared != null) return shared;
+	for (const table of _opTables.values()) {
+		const key = table.keyOfSym.get(sym);
+		if (key != null) return key;
+	}
+	return null;
+}
+
+export function setSeeding(on: boolean): boolean {
+	const before = _seeding;
+	_seeding = on && _emitEverywhere;
+	return before;
+}
+
+// A routine lifted while the declaring module lifts its own type's hooks is that module's to define.
+export function noteHookDecl(name: string): void {
+	if (_seeding && _opModule != "") _opWriting.seededNames.add(name);
+}
+
+export function hookHomes(): HashMap<string, string> {
+	const homes = new HashMap<string, string>();
+	for (const path of _opTables.keys()) {
+		const table = _opTables.get(path)!;
+		for (const row of table.order) if (row.canon && row.seeded == true) homes.set(row.sym.name, path);
+		for (const name of table.seededNames) homes.set(name, path);
+	}
+	return homes;
+}
+
+export function opRanks(): HashMap<string, int32> {
+	const ranks = new HashMap<string, int32>();
+	for (const path of _opRank.keys()) ranks.set(path, _opRank.get(path)!);
+	return ranks;
+}
+
+// A routine another module owns replaces the symbol this module lifted for the same hook, so what the module looks up afterwards names the owner's.
+export function rebindOps(to: HashMap<Symbol, Symbol>): void {
+	for (const path of _opTables.keys()) {
+		const table = _opTables.get(path)!;
+		for (const key of table.syms.keys()) {
+			const held = table.syms.get(key)!;
+			const owner = to.get(held);
+			if (owner == null) continue;
+			table.syms.set(key, owner);
+			if (!table.keyOfSym.has(owner)) table.keyOfSym.set(owner, key);
+			if (!_opKeyOfAny.has(owner)) _opKeyOfAny.set(owner, key);
+		}
+		for (const row of table.order) {
+			const owner = to.get(row.sym);
+			if (owner != null) row.sym = owner;
+		}
+	}
+	_opMerged = null;
 }
 
 export function hookOps(): HashMap<string, Symbol> {
@@ -416,17 +597,21 @@ export function opsFrom(mark: int32): KeyedOp[] {
 	return taken;
 }
 
+export function opsReplayable(ops: KeyedOp[]): boolean {
+	for (const op of ops) {
+		const held = _opWriting.syms.get(op.key);
+		if (held != null && held != op.sym) return false;
+	}
+	return true;
+}
+
 export function replayOps(ops: KeyedOp[]): void {
-	for (const op of ops) recordOp(op.key, op.sym, op.canon);
+	for (const op of ops) recordOp(op.key, op.sym, op.canon, op.seeded == true);
 }
 
 export class OpCanonRows {
 	syms: Symbol[] = [];
 	keys: string[] = [];
-}
-
-export function opCanonCount(): int32 {
-	return _opShared.keyOfSym.size as int32;
 }
 
 export function opCanonRows(): OpCanonRows {
@@ -455,7 +640,7 @@ export function liftedOp(t: Type, op: AttachedOp, name: string, fnType: Type | n
 		return held;
 	}
 	const sym = newOp(key, op, name, fnType);
-	recordOp(key, sym, true);
+	recordOp(key, sym, true, _seeding && _opModule != "");
 	return sym;
 }
 
@@ -554,6 +739,7 @@ function declaredAs(g: CGen, declPattern: string, cType: string, name: string, r
 export function ensureDrcProto(g: CGen, callee: string, sym: Readonly<Symbol | null>): void {
 	const hook = sym;
 	if (hook == null || !hasFlag(hook, SymbolFlag.GeneratedOp)) return;
+	noteEmitSym(g, hook);
 	const fnType = hook.symbolType;
 	if (fnType == null || fnType.kind != TypeKind.Function) return;
 	const cName = hook.modulePath != "" ? mangledFunctionName(g.emissionFacts.moduleNameRoots!, hook, hook.name, hook.overloadIdx) : callee;
@@ -718,10 +904,6 @@ function anonStructKeyRooted(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>
 	return key;
 }
 
-function anonStructKeyIn(t: Readonly<Type>, open: Cursor<Readonly<Type>>[]): string {
-	return anonStructKeyRooted(buildModuleNameRoots(), t, open);
-}
-
 function anonFieldsKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, open: Cursor<Readonly<Type>>[]): string {
 	let key = "";
 	let i = 0;
@@ -740,18 +922,10 @@ function anonFieldsKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, op
 	return key;
 }
 
-function anonFieldsKey(t: Readonly<Type>, open: Cursor<Readonly<Type>>[]): string {
-	return anonFieldsKeyIn(buildModuleNameRoots(), t, open);
-}
-
 function anonStructuralKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
 	const open: Cursor<Readonly<Type>>[] = [];
 	open.push(t);
 	return anonFieldsKeyIn(roots, t, open);
-}
-
-function anonStructuralKey(t: Readonly<Type>): string {
-	return anonStructuralKeyIn(buildModuleNameRoots(), t);
 }
 
 // DJB2 hash → base-36 string for short C identifiers
@@ -831,16 +1005,73 @@ function structKeyIdentityIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>
 	return mangledTypeName(roots, null, nominalTypeKeyIn(roots, t));
 }
 
-function structKeyIdentity(t: Readonly<Type>): string {
-	return structKeyIdentityIn(buildModuleNameRoots(), t);
-}
-
 export function anonUnionCNameIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
 	return "msUnion_" + hashToBase36(typeKeyIn(roots, t));
 }
 
 export function anonUnionCName(t: Readonly<Type>): string {
 	return anonUnionCNameIn(buildModuleNameRoots(), t);
+}
+
+export function emitSymKey(g: CGen, sym: Readonly<Symbol> | null): string {
+	return emitSymKeyIn(g.emissionFacts.moduleNameRoots!, sym);
+}
+
+export function emitSymKeyIn(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol> | null): string {
+	if (sym == null) return "-";
+	if (hasSymbolKey(sym)) return instanceSymKeyIn(roots, sym);
+	return `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${sym.symFlags.toItems().join(",")}:${sym.symbolType == null ? "-" : typeKeyIn(roots, sym.symbolType)}`;
+}
+
+// The instances of one generic share `name.0.module`; an instance's key adds the key of its own type, whose arguments tell it from the others, and the module that minted it, because each instantiating module mints its own instance of the same arguments (an instance is its generic's identity plus its arguments). A type no key can be written for makes a key that names the reason, so a record that read it is refused by that name.
+function instanceSymKeyIn(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol>): string {
+	const base = symbolKeyIn(roots, sym);
+	if (sym.instantiatedFrom == null || sym.symbolType == null) return base;
+	try {
+		const minter = itemModulePath(roots, sym.itemModule);
+		if (minter == "") return `${base}@${UNKEYABLE}(no module has the index ${sym.itemModule} that minted it)`;
+		return `${base}@${typeKeyIn(roots, sym.symbolType)}#${rootedModuleKey(roots, minter)}`;
+	} catch (e) {
+		return `${base}@${UNKEYABLE}(${(e as Error).message})`;
+	}
+}
+
+export const UNKEYABLE = "unkeyable";
+
+// The facts of a symbol another module declares that its uses read (a local of an @inline body copied into several modules is no fact of another module, and emission writes its native name while other modules copy the same body): the bits the analysis wrote on it, its native and export names, its flags, its type and its constructor routine.
+export function symReadDigest(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol>): string {
+	const cName = sym.symbolKind == SymbolKind.Function ? mangledFunctionName(roots, sym, sym.name, sym.overloadIdx) : "";
+	return `${cName}|${sym.mutatedParams}|${sym.nativeName}|${sym.exportName}|${sym.symFlags.toItems().join(",")}|${sym.symbolType == null ? "-" : typeKeyIn(roots, sym.symbolType)}|${sym.ctorRoutine == null ? "-" : emitSymKeyIn(roots, sym.ctorRoutine)}`;
+}
+
+export function noteEmitSym(g: CGen, sym: Readonly<Symbol> | null): void {
+	if (!g.readsOn || sym == null || !hasSymbolKey(sym)) return;
+	noteEmitRead(g, sym.modulePath, "sym", emitSymKey(g, sym), symReadDigest(g.emissionFacts.moduleNameRoots!, sym));
+}
+
+// The member names and the field types or member values of a type that this module's text spells out, read from the module that declares it (a type with no declaring symbol is read from the program): a field's C type and an enum member's `#define` come from the type, and the type's key names neither.
+export function shapeReadDigest(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
+	const parts: string[] = [];
+	for (let i = 0; i < t.typeNames.length; i += 1) {
+		const child = i < t.typeChildren.length ? t.typeChildren[i] : null;
+		if (t.kind == TypeKind.Enum) parts.push(`${t.typeNames[i]}=${child == null ? i : child.typeValue}`);
+		else parts.push(`${t.typeNames[i]}:${typeKeyIn(roots, t.typeFlags.has(TypeFlag.IsMaybe) && i == 0 && child != null ? representedPayload(child) : child)}`);
+	}
+	if (t.kind == TypeKind.Union) {
+		for (const variant of t.typeChildren) {
+			const body = inlineVariantStruct(variant);
+			if (body == null || body.kind != TypeKind.Struct) continue;
+			const fields: string[] = [];
+			for (let i = 0; i < body.typeNames.length; i += 1) fields.push(`${body.typeNames[i]}:${typeKeyIn(roots, i < body.typeChildren.length ? body.typeChildren[i] : null)}`);
+			parts.push(`{${fields.join(",")}}`);
+		}
+	}
+	return parts.join(",");
+}
+
+export function noteEmitShape(g: CGen, t: Readonly<Type>, key: string): void {
+	if (!g.readsOn) return;
+	noteEmitRead(g, t.sym == null ? "" : t.sym.modulePath, "shape", key, shapeReadDigest(g.emissionFacts.moduleNameRoots!, t));
 }
 
 export function typeKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type | null>): string {
@@ -1073,6 +1304,7 @@ export function ccgIntroducedPtr(tg: TargetInfo, t: Readonly<Type>): boolean {
 	return match (inner.kind) {
 		TypeKind.Tuple => sizeOfType(tg, inner) > ptrThreshold(tg),
 		TypeKind.Array => true,  // arrays always by pointer: mutable by default, realloc invalidates caller copy
+		TypeKind.SizedArray => true,
 		TypeKind.Union => true,
 		TypeKind.GenericInstance => {
 			const repr = genericInstanceAbiRepr(inner);
@@ -1134,7 +1366,7 @@ export function shouldConstParam(paramType: Readonly<Type>, isMutated: boolean):
 	if (isMutated) return false;
 	if (paramType == null || paramType.kind == TypeKind.Sink) return false;
 	const inner = paramAbiType(paramType);
-	return inner != null && isStructType(inner);
+	return inner != null && (isStructType(inner) || inner.kind == TypeKind.SizedArray);
 }
 
 // needsRC is now in checker/types.ms — imported above
@@ -1425,6 +1657,7 @@ function undemandedTypeInfo(g: CGen, key: string, what: string): string {
 
 function demandedTypeInfoPointer(g: CGen, facts: Readonly<CEmissionFacts>, key: string, what: string): string {
 	const info = facts.typeInfos.readonlyGet(key);
+	if (g.readsOn) noteEmitRead(g, "", "typeInfo", key, info == null ? "none" : `${info.cName}|${info.owner == g.modulePath ? "self" : "other"}`);
 	return info == null ? undemandedTypeInfo(g, key, what) : typeInfoPointer(g, info.cName);
 }
 
@@ -1455,19 +1688,16 @@ export function refArrayCellOp(arrT: Readonly<Type>, op: AttachedOp): Symbol | n
 	return viewedOp(attachedOpName(op) + "|" + refArrayCellKey(arrT));
 }
 
-export function refArrayCellOpIn(ops: HashMap<string, Symbol>, roots: ModuleNameRoots, arrT: Type, op: AttachedOp): Symbol | null;
-export function refArrayCellOpIn(ops: Readonly<HashMap<string, Symbol>>, roots: Readonly<ModuleNameRoots>, arrT: Readonly<Type>, op: AttachedOp): Readonly<Symbol | null>;
-export function refArrayCellOpIn(ops: Readonly<HashMap<string, Symbol>>, roots: Readonly<ModuleNameRoots>, arrT: Readonly<Type>, op: AttachedOp): Readonly<Symbol | null> {
-	return ops.readonlyGet(attachedOpName(op) + "|" + refArrayCellKeyIn(roots, arrT));
-}
-
 export function isHcrImageModule(g: CGen, modulePath: string): boolean {
-	return g.emissionFacts.hcrModules.has(modulePath);
+	const image = g.emissionFacts.hcrModules.has(modulePath);
+	if (g.readsOn) noteEmitRead(g, "", "hcr", modulePath, image ? "1" : "0");
+	return image;
 }
 
 export function hcrTypeInfoRef(g: CGen, cName: string): boolean {
 	if (!isHcrImageModule(g, g.modulePath)) return false;
 	const owner = g.emissionFacts.hcrTypeInfoOwners.readonlyGet(cName);
+	if (g.readsOn) noteEmitRead(g, "", "hcr", `typeInfo:${cName}`, owner == null ? "none" : owner);
 	if (owner == null) return false;
 	const key = "hcrTypeInfo:" + cName;
 	if (typeCacheHas(g.forwTypeCache, key)) return true;
@@ -1485,12 +1715,13 @@ export function ensureRefArrayCellTypeInfo(g: CGen, arrT: Readonly<Type>): strin
 }
 
 function cellTypeInfoPointer(g: CGen, facts: Readonly<CEmissionFacts>, key: string, what: string): string {
-	const cName = demandedCName(facts, key);
+	const cName = demandedCName(g, facts, key);
 	return cName == "" ? undemandedTypeInfo(g, key, what) : declareCellTypeInfo(g, key, cName, what);
 }
 
-function demandedCName(facts: Readonly<CEmissionFacts>, key: string): string {
+function demandedCName(g: CGen, facts: Readonly<CEmissionFacts>, key: string): string {
 	const info = facts.typeInfos.readonlyGet(key);
+	if (g.readsOn) noteEmitRead(g, "", "typeInfo", key, info == null ? "none" : `${info.cName}|${info.owner == g.modulePath ? "self" : "other"}`);
 	return info == null ? "" : info.cName;
 }
 
@@ -1505,6 +1736,7 @@ function declareCellTypeInfo(g: CGen, key: string, cName: string, what: string):
 	typeCacheSet(g.forwTypeCache, forwKey, name);
 	g.cellTypeInfos.push(key);
 	const moduleId = g.emissionFacts.hcrModules.readonlyGet(g.modulePath);
+	if (g.readsOn) noteEmitRead(g, "", "hcr", g.modulePath, moduleId == null ? "none" : moduleId);
 	if (moduleId == null) {
 		addLine(sec(g, CSection.ForwardDecls), `static msTypeInfo ${name};`);
 		return `&${name}`;
@@ -1525,6 +1757,7 @@ function emitCellTypeInfos(g: CGen, facts: Readonly<CEmissionFacts>, viaRegistry
 function emitCellTypeInfo(g: CGen, facts: Readonly<CEmissionFacts>, viaRegistry: boolean, key: string): void {
 	for (const info of facts.typeInfoOrder) {
 		if (info.key != key) continue;
+		noteTypeInfoDemand(g, info);
 		const fields = typeInfoFields(g, facts, info, false);
 		if (viaRegistry) addLine(sec(g, CSection.DatInit), `  ${info.cName}TypeInfo = (msTypeInfo){ ${fields} };`);
 		else addLine(sec(g, CSection.GlobalVars), `static msTypeInfo ${info.cName}TypeInfo = { ${fields} };`);
@@ -1582,6 +1815,10 @@ export function valueCustodyRef(g: CGen, t: Readonly<Type | null>): string {
 
 function valueCustodyRefIn(g: CGen, facts: Readonly<CEmissionFacts>, t: Readonly<Type | null>): string {
 	const op = valueCustodyOpIn(facts.hookOps!, facts.moduleNameRoots!, t);
+	if (g.readsOn) {
+		noteEmitRead(g, "", "hookOp", opTypeKeyIn(facts.moduleNameRoots!, t), emitSymKey(g, op));
+		noteEmitSym(g, op);
+	}
 	if (op == null) {
 		addCGenError(g, `internal: a value disowned from its thread's cycle roots has neither a custody nor a trace op: ${opTypeKeyIn(facts.moduleNameRoots!, t)}`, 0, 0);
 		return "NULL";
@@ -1600,6 +1837,7 @@ export function valueReachOp(t: Readonly<Type | null>): Symbol | null {
 }
 
 function emitRttiHook(g: CGen, name: string, hook: Readonly<Symbol>, trace: boolean): string {
+	noteEmitSym(g, hook);
 	const hookName = opCNameIn(g.emissionFacts.moduleNameRoots!, hook);
 	ensureDrcProto(g, hookName, hook);
 	const params = trace ? "void* dest, void* env" : "void* dest";
@@ -1612,6 +1850,15 @@ export function emitOwnedTypeInfos(g: CGen, facts: Readonly<CEmissionFacts>): vo
 	if (g.checkerCtx != null && g.checkerCtx.gcMode == GcMode.Manual) return;
 	emitTypeInfoTable(g, facts, isHcrImageModule(g, g.modulePath));
 	emitCellTypeInfos(g, facts, isHcrImageModule(g, g.modulePath));
+}
+
+export function typeInfoDemandDigest(roots: Readonly<ModuleNameRoots>, modulePath: string, info: Readonly<CTypeInfoDemand>): string {
+	return `${info.kind as number}|${info.owner == modulePath ? "self" : "other"}|${info.cName}|${info.baseKey}|${typeKeyIn(roots, info.subject)}|${emitSymKeyIn(roots, info.destroy)},${emitSymKeyIn(roots, info.trace)},${emitSymKeyIn(roots, info.custody)},${emitSymKeyIn(roots, info.finalize)},${emitSymKeyIn(roots, info.release)},${emitSymKeyIn(roots, info.reach)}`;
+}
+
+function noteTypeInfoDemand(g: CGen, info: Readonly<CTypeInfoDemand>): void {
+	if (!g.readsOn) return;
+	noteEmitRead(g, "", "typeInfoDemand", info.key, typeInfoDemandDigest(g.emissionFacts.moduleNameRoots!, g.modulePath, info));
 }
 
 function typeInfoFields(g: CGen, facts: Readonly<CEmissionFacts>, info: Readonly<CTypeInfoDemand>, viaRegistry: boolean): string {
@@ -1641,12 +1888,14 @@ function emitTypeInfoTable(g: CGen, facts: Readonly<CEmissionFacts>, viaRegistry
 		if (info.kind == TypeInfoKind.Object && info.owner == g.modulePath) owned.push(info.key);
 	}
 	owned.sort();
+	if (g.readsOn) noteEmitRead(g, "", "typeInfoOwned", "", owned.join(","));
 	for (const key of owned) emitOwnedTypeInfo(g, facts, viaRegistry, key);
 }
 
 function emitOwnedTypeInfo(g: CGen, facts: Readonly<CEmissionFacts>, viaRegistry: boolean, key: string): void {
 	for (const info of facts.typeInfoOrder) {
 		if (info.key != key) continue;
+		noteTypeInfoDemand(g, info);
 		const fields = typeInfoFields(g, facts, info, viaRegistry);
 		if (viaRegistry && !hcrTypeInfoRef(g, info.cName)) {
 			addCGenError(g, `internal: HCR image ${g.modulePath} owns TypeInfo ${info.cName} but no image module registers it`, 0, 0);
@@ -1663,6 +1912,7 @@ function emitTypeInfoDisplay(g: CGen, facts: Readonly<CEmissionFacts>, info: Rea
 	let key = info.baseKey;
 	while (key != "") {
 		const base = facts.typeInfos.readonlyGet(key);
+		if (g.readsOn) noteEmitRead(g, "", "typeInfo", key, base == null ? "none" : `${base.cName}|${base.baseKey}`);
 		if (base == null) {
 			undemandedTypeInfo(g, key, "base class");
 			return;
@@ -1868,6 +2118,7 @@ function genEnumType(g: CGen, t: Readonly<Type>): string {
 	}
 
 	if (isImportedType(t)) { useImportedTypeHeader(g, t); return name; }
+	noteEmitShape(g, t, key);
 
 	addLine(sec(g, CSection.Types), `typedef ${enumCTypeName(t)} ${name};`);
 
@@ -1917,6 +2168,7 @@ function genObjectTypeAs(g: CGen, t: Readonly<Type>, name: string, key: string, 
 	// Always value type — Ref<Object> adds the * via TypeKind.Ref path
 	const cTypeName = name;
 	typeCacheSet(g.typeCache, key, cTypeName);
+	noteEmitShape(g, t, key);
 	if (!isAnonTypeName(bareName) && bareName != "") {
 		typeCacheSet(g.typeCache, "decl:" + cTypeName, cTypeName);
 		typeCacheSet(g.typeCache, "bare:" + cTypeName, bareName);
@@ -2036,6 +2288,7 @@ function genUnionTypeAs(g: CGen, t: Readonly<Type>, key: string, identity: strin
 
 	const name = identity != "" ? identity : anonUnionCNameIn(g.emissionFacts.moduleNameRoots!, t);
 	typeCacheSet(g.typeCache, key, name);
+	noteEmitShape(g, t, key);
 	if (bareName != "") {
 		typeCacheSet(g.typeCache, "decl:" + name, name);
 		typeCacheSet(g.typeCache, "bare:" + name, bareName);
@@ -2296,10 +2549,6 @@ function elemArrayCNameIn(roots: Readonly<ModuleNameRoots>, elem: Readonly<Type>
 	return "void*";
 }
 
-function elemArrayCName(elem: Readonly<Type>): string {
-	return elemArrayCNameIn(buildModuleNameRoots(), elem);
-}
-
 // Single source for an array's C type name (structural arrays/tuples carry no
 // stored identity, so this is the one place the name is derived). genArrayType (codegen)
 // and destructorLifting (transform) both route through here — no parallel naming.
@@ -2369,10 +2618,6 @@ function leadsWithEmptyAggregate(t: Readonly<Type | null>, depth: int32): boolea
 function sizedArrayCTypeNameIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
 	const elemType = t.typeReturn != null ? elemArrayCNameIn(roots, t.typeReturn) : "void*";
 	return `msSizedArray_${mangle(elemType)}_${t.typeValue}`;
-}
-
-function sizedArrayCTypeName(t: Readonly<Type>): string {
-	return sizedArrayCTypeNameIn(buildModuleNameRoots(), t);
 }
 
 function genSizedArrayType(g: CGen, t: Readonly<Type>): string {
@@ -2602,6 +2847,10 @@ export function ensurePromiseFirstInstance(g: CGen, promiseT: Readonly<Type>): s
 // name. The drop is the type's destructor hook.
 function futureDropHook(g: CGen, facts: Readonly<CEmissionFacts>, innerType: Readonly<Type>): string {
 	const hook = getOpByKeyIn(facts.hookOps!, facts.moduleNameRoots!, innerType, AttachedOp.AttachedDestructor);
+	if (g.readsOn) {
+		noteEmitRead(g, "", "hookOp", opKeyIn(facts.moduleNameRoots!, innerType, AttachedOp.AttachedDestructor), emitSymKey(g, hook));
+		noteEmitSym(g, hook);
+	}
 	if (hook == null) return "MS_NO_DROP";
 	const drop = opCNameIn(facts.moduleNameRoots!, hook);
 	ensureDrcProto(g, drop, hook);

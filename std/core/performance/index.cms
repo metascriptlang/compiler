@@ -125,9 +125,19 @@ when (!bare && !solana) {
 		}
 	}
 
-	@exportName("msTimeMonotonic")
-	function timeMonotonic(): number {
-		return monotonicMs();
+	when (debug && !wasm && !emcc && !manual) {
+		@include("runtime/promise/dispatch.h");
+		extern function msClockPerformanceNow(live: number): number from "msClockPerformanceNow";
+
+		@exportName("msTimeMonotonic")
+		function timeMonotonic(): number {
+			return msClockPerformanceNow(monotonicMs());
+		}
+	} else {
+		@exportName("msTimeMonotonic")
+		function timeMonotonic(): number {
+			return monotonicMs();
+		}
 	}
 
 	@exportName("msCpuInstructions")

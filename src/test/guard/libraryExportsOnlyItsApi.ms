@@ -31,7 +31,6 @@ const FOREIGN_SOURCE = `int ${FOREIGN}(void) { return 7; }
 `;
 const HOST = `import ctypes, sys
 lib = ctypes.CDLL(sys.argv[1])
-lib.MsMain()
 print(lib.${API}(13, 3), lib.${FOREIGN}(), ctypes.c_int32.in_dll(lib, "${API_LET}").value)
 lib.msDrainAtExit()
 print(lib.msReportOrphanFailures())
@@ -63,7 +62,7 @@ if (build.exitCode != 0 || !exists(library)) {
 function isExpected(name: string): boolean {
 	if (name == API || name == API_LET || name == FOREIGN || HOST_CALLS.includes(name)) return true;
 	for (const suffix of MODULE_INITS) {
-		if (name.endsWith(suffix)) return true;
+		if (name.endsWith(suffix)) return false;
 	}
 	return platform != "darwin" && name.startsWith("_");
 }

@@ -1,0 +1,24 @@
+One read of a stored analysed unit made wrong by hand, its seal made again, turns that module red; the module above it read
+none of its facts and names only items whose identity is unchanged, so it stays reused. The build after it writes the unit
+again and every module is green.
+#!FILE a.ms
+export function base(): int32 {
+	return 4;
+}
+#!FILE b.ms
+import { base } from "./a";
+export function twice(): int32 {
+	return base() * 2;
+}
+#!FILE main.ms
+import { twice } from "./b";
+console.log(twice());
+#!STEP expect: 8; analysed-reused:
+#!FILE main.ms
+import { twice } from "./b";
+console.log(twice());
+#!STEP expect: 8; break-read: b.ms; analysed-reused: a.ms main.ms
+#!FILE main.ms
+import { twice } from "./b";
+console.log(twice());
+#!STEP expect: 8; analysed-reused: a.ms b.ms main.ms

@@ -7,6 +7,7 @@ import { RaiserValue, RaiserValueKind, raiserNil, raiserInt, raiserBool } from "
 import { wireGet } from "../../raiser/wire";
 import { HostCapability, registerHostFn, activeHostObjectHeap, activeHostArrayHeap, raiseFromHost } from "../../raiser/hostRegistry";
 import { mapTypeToAst, nodeToValue, builtNodeToValue, boundSymAt, boundSymOfObject, boundTypeOfObject, attachFieldTypeNodes } from "./bridge";
+import { recordBodyRead } from "../../checker/bodyReads";
 import { sameType } from "../../checker/compat";
 import { declaredCallResultType } from "../../checker/fit";
 import { activeMetaCtx, activeMacroScope, activeMacroDefiner, activeMetaLine, activeMetaColumn } from "./callbacks";
@@ -21,8 +22,8 @@ import { callDemandBinding } from "../../checker/checkerCallbacks";
 import { readFile } from "std/fs";
 import { resolve } from "std/fs/path";
 import { cwd } from "std/process";
-import { registerCompileTimeRead } from "../cache";
 import { recordCompileTimeDefine } from "./compileTimeReads";
+import { registerCompileTimeRead, registerCompileTimeDefine } from "../cache";
 
 export function stillDecoratedMessage(name: string): string {
 	return `'${name}' is still being decorated - its type is not available until its decorators finish`;
@@ -176,6 +177,7 @@ function hostGetImpl(args: RaiserValue[]): RaiserValue {
 	if (sym == null) return namesBuiltinType(ctx, args[0]) ? raiserNil() : queryError(ctx, "node is not a symbol");
 	if (hasFlag(sym, SymbolFlag.Forward)) return queryError(ctx, stillDecoratedMessage(sym.name));
 	if (sym.declNode == null) return raiserNil();
+	recordBodyRead(sym.modulePath);
 	checkFunctionOnDemand(ctx, sym);
 	if (isTypeSymbol(sym)) ensureShaped(sym, ctx);
 	let declaration = sym.declNode;
@@ -301,8 +303,10 @@ function hostSymKind(args: RaiserValue[]): RaiserValue {
 function hostDefine(args: RaiserValue[]): RaiserValue {
 	if (args.length < 1) return boxString("");
 	const name = unboxString(args[0]);
+	const value = definedValue(getParserDefines(), name);
 	recordCompileTimeDefine(name);
-	return boxString(definedValue(getParserDefines(), name));
+	registerCompileTimeDefine(name, value);
+	return boxString(value);
 }
 
 function hostReadFile(args: RaiserValue[]): RaiserValue {

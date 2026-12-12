@@ -24,8 +24,8 @@
 // GUARD-BALANCE dollarEnv_reNotKept_shared_
 // GUARD-BALANCE dollarEnv_reNotKept_loop12_
 // GUARD-BALANCE dollarEnv_reKeptInMachine_shared_
-// GUARD-BALANCE dollarEnv_reKeptInMachine_fexpr16_shared_
-// GUARD-BALANCE dollarEnv_reKeptInMachine_fexpr16_loop17_
+// GUARD-BALANCE dollarEnv_reKeptInMachine_shared1_
+// GUARD-BALANCE dollarEnv_reKeptInMachine_loop15_
 // GUARD-JS
 
 type ReGet = () => int32;

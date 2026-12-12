@@ -25,6 +25,7 @@ export class TaFileInputStore {
 	nextFileId: int32;
 	pathIndex: HashMap<string, int32>; // filePath → array index (O(1) lookup)
 	lastChange: int32[]; // per TaDurability: revision of the last input change at or above it
+	presenceChangedAt: int32; // revision a path last gained or lost its file
 }
 
 export function createFileInputStore(): TaFileInputStore {
@@ -33,6 +34,7 @@ export function createFileInputStore(): TaFileInputStore {
 		nextFileId: 0,
 		pathIndex: new HashMap<string, int32>(),
 		lastChange: [0, 0, 0],
+		presenceChangedAt: 0,
 	};
 }
 
@@ -67,6 +69,7 @@ export function setFileText(
 		if (file.present && file.source == source) {
 			return false;
 		}
+		if (!file.present) store.presenceChangedAt = revision;
 		file.present = true;
 		file.source = source;
 		file.changedAt = revision;
@@ -85,6 +88,7 @@ export function setFileText(
 	};
 	store.pathIndex.set(filePath, store.files.length);
 	store.files.push(entry);
+	store.presenceChangedAt = revision;
 	moveChangeMarkers(store, TaDurability.Low, revision);
 	return true;
 }
@@ -96,6 +100,7 @@ export function setFileAbsent(store: TaFileInputStore, filePath: string, revisio
 	file.present = false;
 	file.source = "";
 	file.changedAt = revision;
+	store.presenceChangedAt = revision;
 	moveChangeMarkers(store, file.durability, revision);
 	return true;
 }
@@ -123,6 +128,10 @@ export function getInputId(
 		present: false,
 	});
 	return fileId;
+}
+
+export function getPresenceChangedAt(store: TaFileInputStore): int32 {
+	return store.presenceChangedAt;
 }
 
 export function getFileText(store: TaFileInputStore, fileId: int32): string {

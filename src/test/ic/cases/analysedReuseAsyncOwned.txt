@@ -1,0 +1,24 @@
+A module whose async routine keeps an owned local across an await is read from its stored analysed unit and, with the verify mode on, analyses to the tree the unit holds: reading a unit leaves no shell type in what a module analysed afterwards sees.
+#!FILE a.ms
+export function base(): int32 {
+	return 4;
+}
+#!FILE b.ms
+export interface Reader { _n: int32; }
+export function newReader(): Reader { return { _n: 1 }; }
+export async function pause(n: int32): Promise<int32> { return n; }
+export async function run(): Promise<int32> {
+	const reader = newReader();
+	reader._n = reader._n + await pause(2);
+	return reader._n;
+}
+#!FILE main.ms
+import { run } from "./b";
+import { base } from "./a";
+console.log(await run() + base());
+#!STEP expect: 7; analysed-reused:
+#!FILE main.ms
+import { run } from "./b";
+import { base } from "./a";
+console.log(await run() + base() + 1);
+#!STEP expect: 8; analysed-reused: a.ms b.ms

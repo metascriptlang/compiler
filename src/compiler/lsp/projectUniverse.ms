@@ -1,25 +1,13 @@
 import {
-	TransAmDb, createTransAmDb, dbSetFileText, dbParse, dbTypeCheck, dbCheckIsCurrent, dbResolveImport,
+	TransAmDb, createTransAmDb, dbSetFileText, dbImportsOf, dbTypeCheck, dbCheckIsCurrent, dbResolveImport,
 	getFileId, recordModuleImport, getDirectImports,
 	dbSetGlobalImports, dbSetStdPath, cacheGet, createQueryKey, TaQueryKind,
 } from "../transam/index";
-import { collectImportCalls } from "../../module/loader";
 import { isStdImport } from "../../module/resolver";
-import { Node, NodeKind, ProgramData, ImportDeclData, ExportDeclData } from "../../ast/node";
 import { openDocuments, markDocumentOpen, markDocumentClosed } from "./handlers/shared";
 import { join, normalize } from "std/fs/path";
 import { mkdir, removeAll, writeFile } from "std/fs";
 import { tmpDir, resolveRuntimeDir, physicalPath } from "../../utils/path";
-
-function staticImportSources(program: Node | null): string[] {
-	const sources: string[] = [];
-	if (program == null || program.kind != NodeKind.Program) return sources;
-	for (const stmt of (program.data as ProgramData).programStmts) {
-		const decl = stmt.kind == NodeKind.ExportDecl ? (stmt.data as ExportDeclData).exportedDecl : stmt;
-		if (decl.kind == NodeKind.ImportDecl) sources.push((decl.data as ImportDeclData).importSource);
-	}
-	return sources;
-}
 
 function walkImports(db: TransAmDb, roots: string[], stdLeaves: string[] | null = null): string[] {
 	const reached = new HashSet<string>();
@@ -30,7 +18,7 @@ function walkImports(db: TransAmDb, roots: string[], stdLeaves: string[] | null 
 		if (reached.has(path)) continue;
 		reached.add(path);
 		universe.push(path);
-		const program = dbParse(db, path);
+		const imports = dbImportsOf(db, path);
 		const fileId = getFileId(db.fileInput, path);
 		const follow = (source: string, recordEdge: boolean): void => {
 			if (isStdImport(source)) {
@@ -45,10 +33,7 @@ function walkImports(db: TransAmDb, roots: string[], stdLeaves: string[] | null 
 			if (recordEdge) recordModuleImport(db.moduleDeps, fileId, targetId);
 			pending.push(target);
 		};
-		for (const source of staticImportSources(program)) follow(source, true);
-		if (program != null) {
-			for (const source of collectImportCalls(program)) follow(source, false);
-		}
+		for (const imp of imports) follow(imp.sourceSpecifier, !imp.dynamic);
 	}
 	universe.sort();
 	return universe;
