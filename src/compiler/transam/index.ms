@@ -1025,7 +1025,7 @@ function collectModuleExports(db: TransAmDb, depPath: string, depId: int32, depP
 	try {
 		collectTopLevel(tmpCtx, collected);
 		db.cache.collected += 1;
-		if (db.preludeCtx != null && db.preludeCtx.preludeModuleScopes.has(depPath)) withoutSubclassNotes((): void => resolveDeclarations(tmpCtx, collected));
+		if (db.preludeCtx != null && db.preludeCtx.preludeModuleScopes.has(depPath)) withoutSubclassNotes((): void => withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected)));
 		else withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected));
 		if (!isCancelled(db.cancelCtx, startVersion)) settleAdoption(adoption);
 		db.trees.set(exportNodeKey(depId), collected);
