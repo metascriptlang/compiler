@@ -3487,9 +3487,11 @@ function checkTypeAssertion(ctx: CheckerContext, node: Node, expectedType: Type 
 	} else {
 		node.nodeType = targetType;
 	}
+	let unheldMember = false;
 	if (srcType != null && (srcType.kind != TypeKind.Union || isLiteralSet(srcType)) && (targetType.kind == TypeKind.Union || instantiatedUnionBehind(targetType) != targetType)) {
 		const widened = widenVariantToUnion(d.asExpr, targetType, srcType, ctx);
 		if (widened != null as unknown as Node) node.data = { asExpr: widened, asType: d.asType };
+		unheldMember = widened == null as unknown as Node;
 	}
 	const castSrcUnknown =(srcType != null && srcType.kind == TypeKind.Union) ? unwrapRefNullUnion(srcType) : srcType;
 	if (castSrcUnknown != null && isUnknownType(castSrcUnknown) && !isUnresolvedType(targetType)
@@ -3516,6 +3518,7 @@ function checkTypeAssertion(ctx: CheckerContext, node: Node, expectedType: Type 
 		const viewed = srcType != null ? objectViewOf(ctx, d.asExpr, srcType, targetType, asLoc.line, asLoc.column) : null;
 		if (reportedErrorSince(ctx, operandMark)) return;
 		if (viewed != null) node.nodeType = viewed;
+		if (unheldMember && srcType != null && refuseUnheldMemberAs(ctx, operandNode, srcType, targetType, asLoc.line, asLoc.column)) return;
 	}
 	if (srcType != null && !reportedErrorSince(ctx, operandMark) && distinctClassFromValue(srcType, targetType)) {
 		addError(ctx, "cannot convert " + typeDisplayName(srcType) + " to " + typeDisplayName(targetType) + ": it is not an object, and only an object of the class " + typeDisplayName(peelDistinct(targetType)!) + " converts to it", asLoc.line, asLoc.column);
@@ -3585,6 +3588,27 @@ function refuseUncheckedObjectDownConversion(ctx: CheckerContext, operand: Node,
 		+ " — keep the values in a discriminated union (a `kind` field) and narrow it, or " + (named ? "make " + shown + " a class" : "use a class") + " and test `instanceof`",
 		line, column);
 	return true;
+}
+
+function refuseUnheldMemberAs(ctx: CheckerContext, operand: Node, srcType: Type, targetType: Type, line: int32, column: int32): boolean {
+	if (operand.kind == NodeKind.ObjectLiteral || operand.kind == NodeKind.ArrayLiteral) return false;
+	if (hasGenericParams(srcType) || hasGenericParams(targetType)) return false;
+	const target = instantiatedUnionBehind(targetType);
+	if (target.kind != TypeKind.Union || unwrapRefNullUnion(target) != null || instantiatedUnionBehind(srcType) != srcType) return false;
+	for (const member of target.typeChildren) {
+		if (overlapsMember(srcType, member)) return false;
+	}
+	addError(ctx, "cannot convert " + typeDisplayName(srcType) + " to " + typeDisplayName(targetType)
+		+ " — it is no member of the union and converts to none of its members; build the member you mean from its fields", line, column);
+	return true;
+}
+
+function overlapsMember(source: Type, member: Type): boolean {
+	if (!castHolds(source, member)) return false;
+	const from = viewedObjectBody(source);
+	const to = viewedObjectBody(member);
+	return from == null || to == null || isAssignable(source, member) || isAssignable(member, source)
+		|| viewFieldNotHeld(from, to) == "" || viewFieldNotHeld(to, from) == "";
 }
 
 function checkArrayLiteral(ctx: CheckerContext, node: Node, expectedType: Type | null): void {
