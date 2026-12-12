@@ -12,6 +12,10 @@ when (!wasm && !emcc) {
 	extern function atomic_load_ptr(ref location: AtomicPtr, order: int32): Ptr<void> | null from "atomic_load_explicit";
 	extern function atomic_store_ptr(ref location: AtomicPtr, value: Ptr<void> | null, order: int32): void from "atomic_store_explicit";
 	extern const memory_order_acquire: int32;
+	extern const memory_order_relaxed: int32;
+	extern type ThreadCell: int64 from "_Atomic int64_t";
+	extern function atomic_load_thread(ref location: ThreadCell, order: int32): int64 from "atomic_load_explicit";
+	extern function atomic_claim_thread(ref location: ThreadCell, ref expected: int64, desired: int64, success: int32, failure: int32): boolean from "atomic_compare_exchange_strong_explicit";
 	extern const memory_order_release: int32;
 
 	extern struct Closure from "msClosure" {
@@ -111,7 +115,7 @@ when (!wasm && !emcc) {
 	let actorIdleHook: AtomicPtr;
 	let actorParkReadyHook: AtomicPtr;
 	let actorIdleCapMs = Atomic.create<int32>(0);
-	@exportName("msLoopThread") export let loopThread = Atomic.create<int64>(0);
+	@exportName("msLoopThread") export let loopThread: ThreadCell;
 	let workerIoOps = Atomic.create<int32>(0);
 	let mainIoOps: int32 = 0;
 
@@ -147,7 +151,7 @@ when (!wasm && !emcc) {
 	@inline
 	@checks(false)
 	export function isLoopThreadHere(): boolean {
-		return loopThread.load(MemoryOrder.Relaxed) == lockedSelf();
+		return atomic_load_thread(loopThread, memory_order_relaxed) == lockedSelf();
 	}
 
 	@exportName("msIsLoopThread")
@@ -161,7 +165,7 @@ when (!wasm && !emcc) {
 	function tryClaimLoopThread(): boolean {
 		const self = lockedSelf();
 		let owner: int64 = 0;
-		if (!loopThread.compareExchange(owner, self, MemoryOrder.Relaxed) && owner != self) return false;
+		if (!atomic_claim_thread(loopThread, owner, self, memory_order_relaxed, memory_order_relaxed) && owner != self) return false;
 		msMySchedulerID = 0;
 		return true;
 	}
@@ -202,7 +206,7 @@ when (!wasm && !emcc) {
 			else workerIoDone -= delta;
 			return;
 		}
-		if (loopThread.load(MemoryOrder.Relaxed) != lockedSelf()) claimLoopThread();
+		if (atomic_load_thread(loopThread, memory_order_relaxed) != lockedSelf()) claimLoopThread();
 		mainIoOps += delta;
 	}
 
