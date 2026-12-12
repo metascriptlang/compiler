@@ -1899,7 +1899,8 @@ let _macroBuildsGraph: ModuleGraph = null as unknown as ModuleGraph;
 let _macroBuildsCtx: CheckerContext = null as unknown as CheckerContext;
 let _macroCompiles: int32 = 0;
 let _macroPreprocesses: int32 = 0;
-let _preprocessedMacros: HashSet<Node> = new HashSet<Node>();
+// A declared macro body mapped to the copy its expansions preprocess and bake, so an importer's expansion never writes the declaring module's tree.
+let _preparedMacros: HashMap<Node, Node> = new HashMap<Node, Node>();
 
 export function macroPreprocessCount(): int32 {
 	return _macroPreprocesses;
@@ -1927,23 +1928,23 @@ export class ExpansionState {
 	builds: HashMap<Node, MacroBuild[]>;
 	buildsGraph: ModuleGraph;
 	buildsCtx: CheckerContext;
-	preprocessed: HashSet<Node>;
+	prepared: HashMap<Node, Node>;
 }
 
 export function swapExpansionState(next: ExpansionState | null): ExpansionState {
-	const prev: ExpansionState = { raisingCalls: _raisingCalls, builds: _macroBuilds, buildsGraph: _macroBuildsGraph, buildsCtx: _macroBuildsCtx, preprocessed: _preprocessedMacros };
+	const prev: ExpansionState = { raisingCalls: _raisingCalls, builds: _macroBuilds, buildsGraph: _macroBuildsGraph, buildsCtx: _macroBuildsCtx, prepared: _preparedMacros };
 	_raisingCalls = next != null ? next.raisingCalls : new HashSet<Node>();
 	_macroBuilds = next != null ? next.builds : new HashMap<Node, MacroBuild[]>();
 	_macroBuildsGraph = next != null ? next.buildsGraph : null as unknown as ModuleGraph;
 	_macroBuildsCtx = next != null ? next.buildsCtx : null as unknown as CheckerContext;
-	_preprocessedMacros = next != null ? next.preprocessed : new HashSet<Node>();
+	_preparedMacros = next != null ? next.prepared : new HashMap<Node, Node>();
 	return prev;
 }
 
 function enterMacroBuildsCompilation(ctx: CheckerContext): void {
 	if (inMacroBuildsCompilation(ctx)) return;
 	_macroBuilds = new HashMap<Node, MacroBuild[]>();
-	_preprocessedMacros = new HashSet<Node>();
+	_preparedMacros = new HashMap<Node, Node>();
 	_macroBuildsGraph = ctx.moduleGraph;
 	_macroBuildsCtx = ctx;
 }
@@ -1975,7 +1976,8 @@ function getOrCompileMacroBody(ctx: CheckerContext, regCtx: CheckerContext, macr
 		replayBuildErrors(builds[bi], ctx);
 		return builds[bi].compiled;
 	}
-	let body = decl.macroDeclBody;
+	let body = _preparedMacros.get(decl.macroDeclBody);
+	if (body == null) throw new Error(`internal: macro '${macroName}' is compiled before its body was prepared`);
 	const declNames = macroParamNames(decl);
 	let params = declNames;
 	if (hasTypeArg) {
@@ -1983,7 +1985,7 @@ function getOrCompileMacroBody(ctx: CheckerContext, regCtx: CheckerContext, macr
 		for (const param of declNames) params.push(param);
 	}
 
-	// Bake into a CLONE when the call site supplies a type argument: the declared
+	// Bake into a CLONE when the call site supplies a type argument: the prepared
 	// body is shared by every call site, and getTypeArg() resolves per site.
 	let workBody = body;
 	if (hasTypeArg) workBody = cloneNodeForCheck(body);
@@ -2094,14 +2096,14 @@ function invokeMacroOrThrow(node: Node, ctx: CheckerContext): Node {
 		}
 		regCtx = bmc;
 	}
-	const body = decl.macroDeclBody;
 	const params = macroParamNames(decl);
 
 	enterMacroBuildsCompilation(ctx);
-	if (!_preprocessedMacros.has(body)) {
+	if (!_preparedMacros.has(decl.macroDeclBody)) {
 		_macroPreprocesses += 1;
-		preprocessMacroBody(body, regCtx, macroSym.name, params);
-		_preprocessedMacros.add(body);
+		const prepared = cloneNodeForCheck(decl.macroDeclBody);
+		preprocessMacroBody(prepared, regCtx, macroSym.name, params);
+		_preparedMacros.set(decl.macroDeclBody, prepared);
 	}
 
 	// Validate arity
