@@ -691,7 +691,8 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	}
 	flowStop("graph.errors", fErrors);
 	const fTypeOnly = flowStart();
-	markTypeOnlyImports(graph, config.stdPath);
+	if (session != null && session.keep) markTypeOnlyImports(graph, config.stdPath, session.runtimeUses, session.rechecked);
+	else markTypeOnlyImports(graph, config.stdPath);
 	flowStop("graph.typeOnly", fTypeOnly);
 	return graph;
 }

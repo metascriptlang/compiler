@@ -12,6 +12,21 @@ interface RuntimeUse {
 	modules: HashSet<string>;
 }
 
+export interface KeptRuntimeUse {
+	program: Node;
+	use: RuntimeUse;
+}
+
+// A module the build did not check again keeps its checked tree, so the use read from that tree stands.
+function runtimeUseKept(program: Node, modulePath: string, kept: HashMap<string, KeptRuntimeUse> | null, rechecked: HashSet<string> | null): RuntimeUse {
+	const held = kept != null ? kept.get(modulePath) : null;
+	if (held != null && held.program == program && rechecked != null && !rechecked.has(modulePath)) return held.use;
+	flowTally("typeOnly.walked", 1);
+	const use = runtimeUseOf(program, modulePath);
+	if (kept != null) kept.set(modulePath, { program, use });
+	return use;
+}
+
 function runtimeUseOf(program: Node, modulePath: string): RuntimeUse {
 	const use: RuntimeUse = { syms: new HashSet<Symbol>(), modules: new HashSet<string>() };
 	const visit = (n: Node): void => {
@@ -137,7 +152,7 @@ function typeOnlyEntry(entry: ImportEntry, reexport: boolean, ctx: CheckerContex
 	return true;
 }
 
-export function markTypeOnlyImports(graph: ModuleGraph, stdPath: string): void {
+export function markTypeOnlyImports(graph: ModuleGraph, stdPath: string, kept: HashMap<string, KeptRuntimeUse> | null = null, rechecked: HashSet<string> | null = null): void {
 	const implicit = new HashMap<string, boolean>();
 	const reach: HookReach = { known: new HashMap<Type, boolean>(), open: new HashSet<Type>() };
 	for (const mod of graph.modules) {
@@ -147,8 +162,7 @@ export function markTypeOnlyImports(graph: ModuleGraph, stdPath: string): void {
 		const program = lookupModuleProgram(mod.path);
 		const ctx = lookupModuleCtx(mod.path);
 		if (program == null || ctx == null) continue;
-		flowTally("typeOnly.walked", 1);
-		const use = runtimeUseOf(program, mod.path);
+		const use = runtimeUseKept(program, mod.path, kept, rechecked);
 		const dynamicTargets: string[] = [];
 		for (const entry of mod.imports) if (entry.dynamic) dynamicTargets.push(entry.sourcePath);
 		for (const path of use.modules) if (!dynamicTargets.includes(path)) mod.runtimeDeps.push(path);

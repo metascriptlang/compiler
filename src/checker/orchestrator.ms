@@ -23,6 +23,7 @@ import { checkCallExprProfile } from "./callResolve";
 import { instantiateProfile, instantiateTimings, lookupModuleCtx, lookupModuleProgram, resetInstantiationState } from "./instantiate";
 import { CheckedModuleUnit, judgeGraphModuleConsts } from "./effects";
 import { createVmOnlyPass, vmOnlyModuleChecked, vmOnlyFinish } from "./vmOnly";
+import { KeptRuntimeUse } from "./importElision";
 import { createTransAmDb, dbSetResolverConfig, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckCurrent, TransAmDb } from "../compiler/transam/index";
 import { opMark, opsFrom, replayOps, KeyedOp, typeKey } from "../codegen/c/types";
 import { HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes, heldNotesText } from "./types";
@@ -40,6 +41,7 @@ export class CheckSession {
 	rebuildsWhenStale: boolean;         // the driver starts a fresh session when a build reports stale state
 	unit: StdUnitLoaded | null;         // the std unit the first build restored
 	preludeStale: string;               // a prelude module a later build would check again, "" when none
+	runtimeUses: HashMap<string, KeptRuntimeUse>;
 }
 
 export function createCheckSession(keep: boolean): CheckSession {
@@ -55,6 +57,7 @@ export function createCheckSession(keep: boolean): CheckSession {
 		rebuildsWhenStale: false,
 		unit: null,
 		preludeStale: "",
+		runtimeUses: new HashMap<string, KeptRuntimeUse>(),
 	};
 }
 
