@@ -1939,6 +1939,12 @@ function placeArrowCalls(body: Node, fn: Symbol, arrow: Node, st: InlineState): 
 				continue;
 			}
 			const bare = stmt.kind == NodeKind.ExprStmt && (stmt.data as ExprStmtData).expr == site;
+			const leaf = bare ? null : leafCallValue(site, arrow, fn.name);
+			if (leaf != null) {
+				markCalls(leaf, st.fromCaller);
+				out.push(walkNode(stmt, (c: Node): Node => c == site ? leaf : c));
+				continue;
+			}
 			const placed = placedCall(site, arrow, !bare, st, stmt.location);
 			for (const s of placed.stmts) out.push(s);
 			if (bare) continue;
@@ -2630,16 +2636,23 @@ function inlinedLambdaCall(call: Node, leaves: HashMap<Symbol, Node>): Node | nu
 	const c = call.data as CallExprData;
 	if (call.flags.has(NodeFlag.ExtCall) || c.callee.kind != NodeKind.Identifier || c.callee.resolvedSym == null) return null;
 	const arrow = leaves.get(c.callee.resolvedSym!);
-	if (arrow == null) return null;
+	return arrow == null ? null : leafCallValue(call, arrow, c.callee.resolvedSym!.name);
+}
+
+// The call of a leaf arrow as the arrow's value with its parameters replaced by the arguments, whether the arrow
+// reached the call through a closure local or was placed at the call.
+function leafCallValue(call: Node, arrow: Node, frameName: string): Node | null {
+	const c = call.data as CallExprData;
+	const value = lambdaLeafValue(arrow);
+	if (value == null) return null;
 	const params = arrow.paramSyms!;
-	const value = lambdaLeafValue(arrow)!;
 	if (c.arguments.length < params.length || !sameType(value.nodeType, call.nodeType)) return null;
 	for (let i = 0; i < c.arguments.length; i += 1) {
 		const arg = c.arguments[i];
 		if (i < params.length ? !passesAsIs(arg, params[i]) : !droppable(arg)) return null;
 	}
 	const copy = cloneNodeKeepSem(value);
-	frameCopy(copy, new InlineFrame(c.callee.resolvedSym!.name, null, call.location.line), new HashMap<InlineFrame, InlineFrame>());
+	frameCopy(copy, new InlineFrame(frameName, null, call.location.line), new HashMap<InlineFrame, InlineFrame>());
 	return substituteParams(copy, params, c.arguments.slice(0, params.length));
 }
 
