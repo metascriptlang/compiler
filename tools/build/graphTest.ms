@@ -580,7 +580,7 @@ test "coreTests runs the core indexes, tests none of them, and a core is a lane 
 	const core = build(["--dry-run", "coreTests"], cwd());
 	assert core.ok, core.ok ? "" : diagnostic(core.error);
 	for (const tier of CORE_TIERS) assert core.value.includes(`${tier} --tests-in-dir`), `coreTests does not run ${tier}`;
-	assert core.value.includes("src/test/handoff/core.ms --tests-in-dir --tests-shard=2/3");
+	assert core.value.includes("src/test/handoff/core.ms --tests-in-dir") && !core.value.includes("src/test/handoff/core.ms --tests-in-dir --tests-shard"), "the handoff core runs whole";
 	assert !core.value.includes("index.ms --tests-in-dir"), "coreTests runs a full tier index";
 	const fast = build(["--dry-run", "tests"], cwd());
 	assert fast.ok, fast.ok ? "" : diagnostic(fast.error);
@@ -590,9 +590,9 @@ test "coreTests runs the core indexes, tests none of them, and a core is a lane 
 	const slow = build(["--dry-run", "slowTests"], cwd());
 	assert slow.ok, slow.ok ? "" : diagnostic(slow.error);
 	assert !slow.value.includes("core.ms --tests-in-dir") && slow.value.includes("src/test/handoffSlow/index.ms --tests-in-dir");
-	const node = dryRun(["-Dlanes=tests.handoffCore0", "-DtestShards=3"]);
+	const node = dryRun(["-Dlanes=tests.handoffCore", "-DtestShards=3"]);
 	assert node.ok, node.ok ? "" : diagnostic(node.error);
-	assert node.value.includes("src/test/handoff/core.ms --tests-in-dir --tests-shard=0/3") && !node.value.includes("src/test/handoff/index.ms");
+	assert node.value.includes("src/test/handoff/core.ms --tests-in-dir") && !node.value.includes("--tests-shard") && !node.value.includes("src/test/handoff/index.ms");
 }
 
 test "the suite lane leaves out the tests of the file it is given, and the lane and the standalone suite run whole without one" {
@@ -646,7 +646,7 @@ test "a directory the running compiler compiles fails its check, naming the file
 
 test "a tier the running compiler compiles waits on the check of its directory at a gate and alone, once for its core and shards, and a candidate's tier on none" {
 	const checked = (plan: string): string[] => plan.split("\n").filter((line: string): boolean => line.includes("bash -c hits=")).map((line: string): string => line.substring(line.lastIndexOf("/src/test/") + 1));
-	const lanes = dryRun(["-Dlanes=tests.handoff0,tests.handoffCore1,tests.c,tests.checker3pass,tests.helpers"]);
+	const lanes = dryRun(["-Dlanes=tests.handoff0,tests.handoffCore,tests.c,tests.checker3pass,tests.helpers"]);
 	assert lanes.ok, lanes.ok ? "" : diagnostic(lanes.error);
 	assert checked(lanes.value).map((line: string): string => line.split(")")[0]).sort().join(" ") == "src/test/checker3pass src/test/handoff", lanes.value;
 	const standalone = build(["--dry-run", "coreTests"], cwd());
