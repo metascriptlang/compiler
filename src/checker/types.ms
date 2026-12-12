@@ -6551,6 +6551,13 @@ function unifyTypeInner(formal: Type | null, concrete: Type | null, bindings: Un
 		unifyTypeGuard(formal.typeChildren[0], withoutJsKept(concrete), bindings);
 		return;
 	}
+	if (formal.kind == TypeKind.GenericInstance && !(concrete.kind == TypeKind.GenericInstance && sameGenericBaseKey(formal, concrete))) {
+		const formalUnion = instantiatedUnionBehind(formal);
+		if (formalUnion != formal) {
+			unifyTypeGuard(formalUnion, instantiatedUnionBehind(concrete), bindings);
+			return;
+		}
+	}
 	// GenericInstance: structural unification of type arguments
 	// HashMap<K,V> (formal, with GenericParam children) vs HashMap<string,string> (concrete)
 	// Base type must match: HashMap<K,V> unifies with HashMap<string,string> but NOT HashSet<string>
