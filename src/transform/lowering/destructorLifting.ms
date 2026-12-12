@@ -2122,8 +2122,10 @@ function deferAfterDropEdges(items: Node[], self: Symbol, classType: Type, cName
 			continue;
 		}
 		resume += 1;
+		const defer = runtimeRef("msDropDefer", loc);
+		setFlag(defer.resolvedSym!, SymbolFlag.NeverRaises);
 		const deferred: Node[] = [
-			makeExprStmt(makeCall(runtimeRef("msDropDefer", loc), [makeIdentResolved(self, loc), makeIdentResolved(restSym, loc), makeNumber(resume, loc)], loc), loc),
+			makeExprStmt(makeCall(defer, [makeIdentResolved(self, loc), makeIdentResolved(restSym, loc), makeNumber(resume, loc)], loc), loc),
 			makeReturn(null as unknown as Node, loc),
 		];
 		const guard = makeIf(edge, makeBlock(deferred, loc), null as unknown as Node, loc);
