@@ -95,3 +95,29 @@ test "a slice of a let some statement writes keeps the source in a counted temp"
 	assert slicePinsSource("replace(xs);"), "ref argument";
 	assert slicePinsSource("const reset = (): void => { xs = []; }; reset();"), "assigned in a closure";
 }
+
+const ALIAS_THEN_GROW = `function sum(view: Readonly<Span<int32>>, xs: int32[]): int64 {
+	const v = view;
+	if (xs.length < 0) xs.push(1);
+	let s: int64 = 0;
+	for (let i: int32 = 0; i < v.length; i += 1) s += v[i];
+	return s;
+}`;
+
+const REASSIGN_THEN_GROW = `function sum(view: Readonly<Span<int32>>, xs: int32[]): int64 {
+	if (view.length > 1000) view = view[1..view.length];
+	if (xs.length < 0) xs.push(1);
+	let s: int64 = 0;
+	for (let i: int32 = 0; i < view.length; i += 1) s += view[i];
+	return s;
+}`;
+
+test "a view argument the callee reads through an alias after it may grow the source keeps its copy" {
+	assert copies(ALIAS_THEN_GROW, "xs[3..13]"), "slice";
+	assert copies(ALIAS_THEN_GROW, "xs"), "whole array";
+}
+
+test "a view parameter the callee reassigns and reads after it may grow the source keeps its copy" {
+	assert copies(REASSIGN_THEN_GROW, "xs[3..13]"), "slice";
+	assert copies(REASSIGN_THEN_GROW, "xs"), "whole array";
+}
