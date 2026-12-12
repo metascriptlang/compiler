@@ -1,4 +1,5 @@
 import { Arg, Command, LazyPath, option, systemCommand, writeFiles } from "std/build";
+import { roomOverTheMeasuredPeak } from "../gate/lanes";
 import { msc } from "./compiler";
 import { repoPath, sources } from "./paths";
 
@@ -35,7 +36,7 @@ const selected = option(
 const requested = selected == "" ? [] : selected.split(",");
 const scheduled: string[] = [];
 export const lanes = writeFiles();
-const noColourVariable = ["suite", "tests", "fmt", "cache", "crypto", "tools"];
+const noColourVariable = ["suite", "tests", "own", "fmt", "cache", "crypto", "tools"];
 
 export function positiveOption(
 	name: string,
@@ -73,12 +74,6 @@ export function addLaneLog(name: string, node: Command): LazyPath {
 	const log = node.captureStdOut();
 	lanes.addCopyFile(log, `${name}.log`);
 	return log;
-}
-
-const testsLaneMeasuredPeak = 8811 * 1024 * 1024;
-const suiteLaneMeasuredPeak = 8296 * 1024 * 1024;
-function roomOverTheMeasuredPeak(lane: string): number {
-	return lane == "suite" ? Math.ceil(suiteLaneMeasuredPeak * 1.15) : lane == "tests" ? Math.ceil(testsLaneMeasuredPeak * 1.15) : 0;
 }
 
 function boundedBy(

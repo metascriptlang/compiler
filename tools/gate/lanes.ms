@@ -57,6 +57,16 @@ export function testNode(file: string, shard: string): string {
 	return `tests.${name}${shard == "-" ? "" : cut < 0 ? shard : shard.substring(0, cut)}`;
 }
 
+const testsLaneMeasuredPeak = 8811 * 1024 * 1024;
+const suiteLaneMeasuredPeak = 8296 * 1024 * 1024;
+export function roomOverTheMeasuredPeak(lane: string): number {
+	return lane == "suite" ? Math.ceil(suiteLaneMeasuredPeak * 1.15) : lane == "tests" || lane == "own" ? Math.ceil(testsLaneMeasuredPeak * 1.15) : 0;
+}
+
+export function ownNode(file: string): string {
+	return `own.${file.split("/").join("_").split(".").join("_")}`;
+}
+
 export function partName(lane: string, job: TestJob): string {
 	const of = job.shard == "-" ? job.file : `${job.file}.${job.shard}`;
 	return `${lane}.${of.split("/").join("_").split(".").join("_")}.part`;
@@ -243,6 +253,7 @@ test "a tier names its node by its directory or file, and a shard by its index" 
 	assert testNode("src/test/helpers.ms", "-") == "tests.helpers";
 	assert partName("tests", { file: "src/test/cSlow/index.ms", shard: "1/3" }) == "tests.src_test_cSlow_index_ms_1_3.part";
 	assert partName("suite", { file: "src/index.ms", shard: "-" }) == "suite.src_index_ms.part";
+	assert ownNode("src/test/c/viewArgs.ms") == "own.src_test_c_viewArgs_ms" && ownNode("std/fs/dir.ms") == "own.std_fs_dir_ms";
 }
 
 test "a changed tool selects its checks, and the gate's own modules run the gate tool's tests" {

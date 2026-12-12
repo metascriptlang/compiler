@@ -1,5 +1,5 @@
 import { Arg, mscExe, option } from "std/build";
-import { testJobs, testNode, tierArgs } from "../gate/lanes";
+import { ownNode, testJobs, testNode, tierArgs } from "../gate/lanes";
 import { bootstrapCommand, msc, nextGeneration, stage2 } from "./compiler";
 import {
 	addLaneLog,
@@ -42,7 +42,12 @@ export function addGateLanes(): void {
 	if (wanted("suite")) {
 		const suite = laneNode("suite", suiteCommand(mscExe(), ["--time"].concat(testModeFlags)), { MSC: mscExe() });
 		if (suiteSkip != "") suite.addPrefixedFileArg("--tests-skip-from=", repoPath(suiteSkip));
+		lanes.addCopyFile(suite.addPrefixedOutputFileArg("--depfile=", "suite.d"), "suite.d");
 	}
+	const ownTests = option("ownTests", "the comma-separated test modules a slice adds or edits, each run alone with --tests-in-dir, as `gate.ms own` names them", "");
+	for (const file of ownTests == "" ? [] : ownTests.split(",")) lane(ownNode(file), testCommand(candidate, [file, "--tests-in-dir"]), testEnvironment);
+	const ownGuards = option("ownGuards", "the comma-separated guards a slice adds or edits, run by one runner", "");
+	if (ownGuards != "") lane("ownGuard", raiser.concat(["src/test/guard/run.ms"]), { MSC: candidate, GUARD_ONLY: ownGuards });
 	const testShards = positiveOption(
 		"testShards",
 		"how many runs split the C tier between them; 1 runs it whole",

@@ -610,3 +610,17 @@ test "the suite lane leaves out the tests of the file it is given, and the lane 
 	assert standalone.value.includes("src/index.ms") && !standalone.value.includes("--tests-skip-from");
 	removeAll(dir);
 }
+
+test "a slice's own test modules and guards are lane nodes, refused without their option, and the suite lane writes its depfile beside its log" {
+	const plan = dryRun(["-Dlanes=suite,own,ownGuard", "-DownTests=src/test/c/viewArgs.ms,std/fs/dir.ms", "-DownGuards=a,b"]);
+	assert plan.ok, plan.ok ? "" : diagnostic(plan.error);
+	assert plan.value.includes("test --time --release --lto=off src/test/c/viewArgs.ms --tests-in-dir") && plan.value.includes("std/fs/dir.ms --tests-in-dir"), plan.value;
+	assert plan.value.includes("GUARD_ONLY=a,b") && plan.value.includes("src/index.ms --depfile="), plan.value;
+	for (const written of ["suite.log", "suite.d", "own.src_test_c_viewArgs_ms.log", "own.std_fs_dir_ms.log", "ownGuard.log"]) assert plan.value.includes(`write ${written}\n`), written;
+	for (const lane of ["own", "ownGuard"]) {
+		const absent = dryRun([`-Dlanes=${lane}`]);
+		assert !absent.ok && diagnostic(absent.error).includes(`-Dlanes: '${lane}' selects no enabled gate node`), lane;
+	}
+	const others = dryRun(["-Dlanes=lsp", "-DownTests=src/test/c/viewArgs.ms", "-DownGuards=a"]);
+	assert others.ok && !others.value.includes("viewArgs") && !others.value.includes("GUARD_ONLY"), others.ok ? others.value : diagnostic(others.error);
+}
