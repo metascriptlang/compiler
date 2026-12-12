@@ -4219,9 +4219,10 @@ export function float32ConstantLiteral(expr: Node, target: Type): Node {
 
 export function fitNumericIntoUnion(ctx: CheckerContext, expr: Node, exprType: Type, formal: Type): Node {
 	const none = null as unknown as Node;
-	if (formal.kind != TypeKind.Union || exprType.kind == TypeKind.Union || hasGenericParams(formal) || unwrapRefNullUnion(formal) != null) return none;
-	if (variantIndexInUnion(formal, exprType) >= 0) return none;
-	const members = implicitNumericMembers(exprType, formal);
+	const union = instantiatedUnionBehind(formal);
+	if (union.kind != TypeKind.Union || exprType.kind == TypeKind.Union || hasGenericParams(union) || unwrapRefNullUnion(union) != null) return none;
+	if (variantIndexInUnion(union, exprType) >= 0) return none;
+	const members = implicitNumericMembers(exprType, union);
 	if (members.length == 0) return none;
 	if (members.length > 1) {
 		addError(ctx, "implicit " + typeDisplayName(exprType) + " conversion into '" + typeDisplayName(formal) + "' fits both " + typeDisplayName(members[0])
