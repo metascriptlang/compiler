@@ -157,4 +157,5 @@ import "./heldClock";
 import "./reachHookRows";
 import "./unitPathIndependence";
 import "./testsSkipFrom";
+import "./testsIsolated";
 import "./raiserRunFailures";
