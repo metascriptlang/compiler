@@ -103,6 +103,17 @@ test "heldClock: an advance lands a spawn task a timer started before the next t
 	assert debugLine("landing:", "heldClockLandingProgram") == "landing: then 7, await 7";
 }
 
+test "heldClock: an advance with no timer due on the way does not wait for a read in flight, which stays in flight" {
+	const f = "heldClockInFlightProgram";
+	assert debugLine("in flight before:", f) == "in flight before: held: 1 timer waits for advanceClock; blocked: 1 I/O operation is in flight";
+	assert debugLine("read waits:", f) == "read waits: advanced in under a second true, timer unfired true, landed ''";
+	assert debugLine("in flight after:", f) == "in flight after: held: 1 timer waits for advanceClock; blocked: 1 I/O operation is in flight";
+}
+
+test "heldClock: a timer due on the way fires after the reply of a read in flight lands" {
+	assert debugLine("reply before timer:", "heldClockInFlightProgram") == "reply before timer: pong";
+}
+
 test "heldClock: a release or a danger build refuses each held-clock call by name, a debug build takes them" {
 	for (const mode of ["--release", "--danger"]) {
 		const c = builtModuleC("heldClock", "holds", holds, [mode]);
