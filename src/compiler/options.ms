@@ -110,6 +110,7 @@ export interface CliOptions {
 	testsShard: int32;         // --tests-shard=<i>/<n>: test runs the tested modules whose position mod n is i
 	testsShards: int32;
 	testsSkipFrom: string;     // --tests-skip-from=<file>: test leaves out the tests the file lists, one "<path> > <name>" a line
+	testsIsolated: boolean;    // --tests-isolated: test links one binary and runs it once per tested module, each in its own process
 	gcMode: string;            // --mm=drc|manual|none: memory management mode
 	gcExplicit: boolean;       // true when --mm= was passed. Distinguishes an explicit
 	                           // --mm=drc from the default, so target-implied modes
@@ -253,6 +254,7 @@ export function newCliOptions(): CliOptions {
 		testsShard: 0,
 		testsShards: 1,
 		testsSkipFrom: "",
+		testsIsolated: false,
 		gcMode: "drc",
 		gcExplicit: false,
 		lto: "",
@@ -739,6 +741,8 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			if (shard.length == 0) return Result.err(`--tests-shard wants <index>/<count> with 0 <= index < count, got '${spec}'`);
 			opts.testsShard = shard[0];
 			opts.testsShards = shard[1];
+		} else if (arg == "--tests-isolated") {
+			opts.testsIsolated = true;
 		} else if (arg.startsWith("--tests-skip-from=")) {
 			opts.testsSkipFrom = arg.slice(18, arg.length);
 			if (opts.testsSkipFrom == "") return Result.err("--tests-skip-from wants a file: --tests-skip-from=<file>");
@@ -917,6 +921,11 @@ test "--tests-skip-from names the list file, and an empty name is refused" {
 	const opts = parseForTest(["test", "a.ms", "--tests-skip-from=slow.txt"]);
 	assert opts.testsSkipFrom == "slow.txt";
 	assert !applyArgs(newCliOptions(), ["test", "a.ms", "--tests-skip-from="], 0).ok;
+}
+
+test "--tests-isolated asks for one process per tested module" {
+	assert !parseForTest(["test", "a.ms"]).testsIsolated;
+	assert parseForTest(["test", "a.ms", "--tests-isolated"]).testsIsolated;
 }
 
 test "pointer width follows the target cpu, not the host" {

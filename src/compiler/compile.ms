@@ -7515,7 +7515,7 @@ resetLiftedOps();
 		exit(1);
 	}
 	const fRun = flowStart();
-	const runCode = execFile(testBin);
+	const runCode = opts.testsIsolated ? runEachModule(testBin, tested) : execFile(testBin);
 	flowStop("test.run", fRun);
 	flowStop("total", fTotal);
 	flowsWrite();
@@ -7529,6 +7529,55 @@ resetLiftedOps();
 	}
 	if (runCode > 128) printError(`test binary terminated by signal ${runCode - 128}`);
 	exit(runCode);
+}
+
+function abnormalEnd(code: number): string | null {
+	if (code < 0) return "could not be started: the operating system refused to launch it";
+	if (platform == "windows" && code >= 0xC0000000) return `terminated with status 0x${code.toString(16).toUpperCase()}`;
+	if (code > 128) return `terminated by signal ${code - 128}`;
+	if (code > 1) return `exited with status ${code}`;
+	return null;
+}
+
+function countLine(label: string, passed: int64, failed: int64): string {
+	return `${label}  ${green(`${passed} passed`)}${failed > 0 ? ` | ${red(`${failed} failed`)}` : ""} (${passed + failed})`;
+}
+
+// One process of the linked binary per tested module: each module's tests run in a fresh process,
+// so a module that crashes or leaves state behind fails alone, and only one link is paid.
+function runEachModule(testBin: string, tested: string[]): number {
+	const countsFile = `${testBin}.counts`;
+	const start = performance.now();
+	let filesPassed = 0;
+	let filesFailed = 0;
+	let testsPassed: int64 = 0;
+	let testsFailed: int64 = 0;
+	for (const module of tested) {
+		if (exists(countsFile)) remove(countsFile);
+		const code = execFile(testBin, [`--module=${module}`, `--counts=${countsFile}`]);
+		const read = exists(countsFile) ? readFile(countsFile) : null;
+		const counts = read != null && read.ok ? read.value.trim().split(" ") : [];
+		const ended = abnormalEnd(code) ?? (counts.length == 2 ? null : "wrote no counts");
+		if (ended != null) {
+			printError(`${module}: its test process ${ended}`);
+			filesFailed += 1;
+			continue;
+		}
+		const passed = parseInt(counts[0]);
+		const failed = parseInt(counts[1]);
+		if (passed + failed == 0) continue;
+		if (failed > 0) filesFailed += 1;
+		else filesPassed += 1;
+		testsPassed += passed;
+		testsFailed += failed;
+	}
+	if (exists(countsFile)) remove(countsFile);
+	console.log("");
+	console.log(countLine(" Test Files", filesPassed, filesFailed));
+	console.log(countLine("      Tests", testsPassed, testsFailed));
+	console.log(`   Duration  ${cyan(`${Math.floor(performance.now() - start)}ms`)}`);
+	console.log("");
+	return filesFailed > 0 ? 1 : 0;
 }
 
 // ===== Run JS =====
@@ -8245,6 +8294,10 @@ function jsTestHarnessSource(): string {
 }
 
 export function cmdTestJS(filePath: string, opts: CliOptions): void {
+	if (opts.testsIsolated) {
+		printError("--tests-isolated runs a C test binary once per module; the JS test flow has no such run");
+		exit(1);
+	}
 	filePath = canonicalModulePath(filePath);
 	const t0 = performance.now();
 	const tree = emitJSModuleTree(filePath, opts, true, "");
