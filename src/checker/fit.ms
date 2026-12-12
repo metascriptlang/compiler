@@ -3304,7 +3304,7 @@ export function numericUnionRefusal(source: Type | null, target: Type | null): s
 }
 
 export function unionConversionRefusal(source: Type, target: Type, implicit: boolean): string {
-	const bodies = instanceUnionBodies(source, target);
+	const bodies = instanceUnionBodies(source, target) ?? (implicit ? null : sameDeclarationUnionBodies(source, target));
 	if (bodies != null) return unionConversionRefusal(bodies[0], bodies[1], implicit);
 	const slots = unionMemberSlots(source, target);
 	let held = 0;
@@ -3372,7 +3372,7 @@ export function convertUnionToUnion(expr: Node, source: Type, target: Type): Nod
 		return expr;
 	}
 	if (declared != null) expr.nodeType = keepInstance(expr, declared);
-	return unionConvNode(expr, target, target.kind != TypeKind.Union && instanceUnionBodies(expr.nodeType, target) == null);
+	return unionConvNode(expr, target, target.kind != TypeKind.Union && convertedUnionBodies(expr.nodeType, target) == null);
 }
 
 function unionConvNode(expr: Node, target: Type, checked: boolean): Node {
@@ -3385,10 +3385,26 @@ function unionConvNode(expr: Node, target: Type, checked: boolean): Node {
 
 // A discriminated generic instance stays the nominal carrier of its body union, so a value moving
 // between it and another carrier is re-tagged by their unions' members while each carrier names its storage.
-// Two instantiations of one declaration differ by a type argument, which the container rule judges instead.
+// Two instantiations of one declaration differ by a type argument, which the container rule judges implicitly.
 export function instanceUnionBodies(source: Type | null, target: Type | null): Type[] | null {
-	if (source == null || target == null || (source.kind != TypeKind.GenericInstance && target.kind != TypeKind.GenericInstance) || sameCarrier(source, target)) return null;
+	if (source == null || target == null || (source.kind != TypeKind.GenericInstance && target.kind != TypeKind.GenericInstance)) return null;
 	if (source.kind == TypeKind.GenericInstance && target.kind == TypeKind.GenericInstance && sameGenericBase(source, target)) return null;
+	return carriedUnionBodies(source, target);
+}
+
+// Only `as` re-tags between two instantiations of one union declaration, as between two unions; Result keeps the container rule.
+export function sameDeclarationUnionBodies(source: Type | null, target: Type | null): Type[] | null {
+	if (source == null || target == null || source.kind != TypeKind.GenericInstance || target.kind != TypeKind.GenericInstance) return null;
+	if (!sameGenericBase(source, target) || isResult(source)) return null;
+	return carriedUnionBodies(source, target);
+}
+
+export function convertedUnionBodies(source: Type | null, target: Type | null): Type[] | null {
+	return instanceUnionBodies(source, target) ?? sameDeclarationUnionBodies(source, target);
+}
+
+function carriedUnionBodies(source: Type, target: Type): Type[] | null {
+	if (sameCarrier(source, target)) return null;
 	const from = carriedSlotUnion(source);
 	const to = carriedSlotUnion(target);
 	if (from == null || to == null || from == to || hasGenericParams(from) || hasGenericParams(to)) return null;
