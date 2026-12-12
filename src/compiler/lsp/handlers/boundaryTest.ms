@@ -5,7 +5,8 @@ import { Backend, createDefaultConfig } from "../../../module/resolver";
 import { getParserDefines, setParserDefines } from "../../../parser/context";
 import { createDefineTable, initDefines } from "../../defines";
 import { resolveRuntimeDir } from "../../../utils/path";
-import { lspUriToPath } from "../protocol";
+import { lspUriToPath, lspJsonOf
+} from "../protocol";
 import { handleHover, handleInlayHint } from "./queries";
 
 const URI = "file:///boundary.ms";
@@ -78,7 +79,7 @@ function hoverOn(lineText: string, name: string): string {
 	const character = SOURCE.split("\n")[line].indexOf(name) + 1;
 	const params = `{"textDocument":{"uri":"${URI}"},"position":`
 		+ `{"line":${line},"character":${character}}}`;
-	return handleHover("1", params, openDb());
+	return handleHover("1", lspJsonOf(params), openDb());
 }
 
 function hintsOn(lineText: string): string {
@@ -86,7 +87,7 @@ function hintsOn(lineText: string): string {
 	const params = `{"textDocument":{"uri":"${URI}"},"range":`
 		+ `{"start":{"line":${line},"character":0},`
 		+ `"end":{"line":${line},"character":0}}}`;
-	return handleInlayHint("2", params, openDb());
+	return handleInlayHint("2", lspJsonOf(params), openDb());
 }
 
 test "hover on a placed function says how each parameter and the result cross" {
@@ -211,13 +212,13 @@ function onJsBuild(run: (db: TransAmDb, line: int32) => string, lineText: string
 function hoverOnJsBuild(lineText: string, name: string): string {
 	return onJsBuild((db: TransAmDb, line: int32): string => {
 		const character = JS_USER.split("\n")[line].indexOf(name) + 1;
-		return handleHover("3", `{"textDocument":{"uri":"${JS_USER_URI}"},"position":{"line":${line},"character":${character}}}`, db);
+		return handleHover("3", lspJsonOf(`{"textDocument":{"uri":"${JS_USER_URI}"},"position":{"line":${line},"character":${character}}}`), db);
 	}, lineText);
 }
 
 function hintsOnJsBuild(lineText: string): string {
 	return onJsBuild((db: TransAmDb, line: int32): string => handleInlayHint(
-		"4", `{"textDocument":{"uri":"${JS_USER_URI}"},"range":{"start":{"line":${line},"character":0},"end":{"line":${line},"character":0}}}`, db,
+		"4", lspJsonOf(`{"textDocument":{"uri":"${JS_USER_URI}"},"range":{"start":{"line":${line},"character":0},"end":{"line":${line},"character":0}}}`), db,
 	), lineText);
 }
 

@@ -18,7 +18,8 @@ import {
 	sgCollectSemanticTokens,
 	sgSortTokens,
 } from "../../../checker/suggest";
-import { dbGetSource, lspDocumentUri } from "./shared";
+import { dbGetSource, lspDocumentParams, lspInvalidParams } from "./shared";
+import { JsonValue } from "std/serialize/json/types";
 import { LineIndex } from "../../../utils/sourceLines";
 import { lspPositionIn } from "../position";
 
@@ -60,10 +61,12 @@ let _semTokenCache: HashMap<string, SemanticTokenEntry> =
 
 export function handleSemanticTokensFull(
 	id: string,
-	params: string,
+	params: JsonValue,
 	db: TransAmDb,
 ): string {
-	const uri = lspDocumentUri(params);
+	const document = lspDocumentParams(params);
+	if (!document.ok) return lspInvalidParams(id, "textDocument/semanticTokens/full", document.error);
+	const uri = document.value.textDocument.uri;
 	const path = lspUriToPath(uri);
 
 	const rev = db.revision.value;

@@ -2,7 +2,8 @@ import { TransAmDb, createTransAmDb, dbSetFileText } from "../../transam/index";
 import { parseJson } from "std/serialize/json/parser";
 import { JsonKind, JsonValue } from "std/serialize/json/types";
 import { getDynamicField, asString, asInt32 } from "std/serialize/json/accessors";
-import { lspJsonString, lspUriToPath } from "../protocol";
+import { lspJsonString, lspUriToPath, lspJsonOf
+} from "../protocol";
 import { handleDefinition } from "./definition";
 import { handleReferences, handleRename } from "./queries";
 
@@ -34,7 +35,7 @@ function testRange(range: JsonValue): string {
 test "definition returns the declaration name range" {
 	const db = testDb("file:///test.ms", "const myVar = 42;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":6}}";
-	const result = testQueryResult(handleDefinition("7", params, db), 7);
+	const result = testQueryResult(handleDefinition("7", lspJsonOf(params), db), 7);
 	assert result.getDynamicField("uri").asString() == "file:///test.ms";
 	assert testRange(result.getDynamicField("range")) == "0:6-0:11";
 }
@@ -42,13 +43,13 @@ test "definition returns the declaration name range" {
 test "definition for an unknown document returns null" {
 	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0}}";
-	assert testQueryResult(handleDefinition("8", params, db), 8).kind == JsonKind.Null;
+	assert testQueryResult(handleDefinition("8", lspJsonOf(params), db), 8).kind == JsonKind.Null;
 }
 
 test "definition for an unknown position returns null" {
 	const db = testDb("file:///test.ms", "const x = 1;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":99,\"character\":0}}";
-	assert testQueryResult(handleDefinition("9", params, db), 9).kind == JsonKind.Null;
+	assert testQueryResult(handleDefinition("9", lspJsonOf(params), db), 9).kind == JsonKind.Null;
 }
 
 test "references from declaration and use exclude a shadowed parameter" {
@@ -58,7 +59,7 @@ test "references from declaration and use exclude a shadowed parameter" {
 	const positions = ["{\"line\":0,\"character\":6}", "{\"line\":2,\"character\":12}"];
 	for (const position of positions) {
 		const params = `{"textDocument":{"uri":${lspJsonString(uri)}},"position":${position},"context":{"includeDeclaration":true}}`;
-		const result = testQueryResult(handleReferences("50", params, db), 50);
+		const result = testQueryResult(handleReferences("50", lspJsonOf(params), db), 50);
 		assert result.kind == JsonKind.Array;
 		if (result.kind == JsonKind.Array) {
 			assert result.items.length == 2;
@@ -76,7 +77,7 @@ test "references from declaration and use exclude a shadowed parameter" {
 test "references for an unknown document return an empty array" {
 	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0}}";
-	const result = testQueryResult(handleReferences("51", params, db), 51);
+	const result = testQueryResult(handleReferences("51", lspJsonOf(params), db), 51);
 	assert result.kind == JsonKind.Array;
 	if (result.kind == JsonKind.Array) assert result.items.length == 0;
 }
@@ -88,7 +89,7 @@ test "rename from declaration and use edits only the selected symbol" {
 	const positions = ["{\"line\":0,\"character\":6}", "{\"line\":2,\"character\":12}"];
 	for (const position of positions) {
 		const params = `{"textDocument":{"uri":${lspJsonString(uri)}},"position":${position},"newName":"xyz"}`;
-		const changes = testQueryResult(handleRename("60", params, db), 60).getDynamicField("changes");
+		const changes = testQueryResult(handleRename("60", lspJsonOf(params), db), 60).getDynamicField("changes");
 		assert changes.kind == JsonKind.Object;
 		if (changes.kind == JsonKind.Object) assert changes.keys.length == 1;
 		const edits = changes.getDynamicField(uri);
@@ -109,11 +110,11 @@ test "rename from declaration and use edits only the selected symbol" {
 test "rename for an unknown document returns null" {
 	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0},\"newName\":\"xyz\"}";
-	assert testQueryResult(handleRename("61", params, db), 61).kind == JsonKind.Null;
+	assert testQueryResult(handleRename("61", lspJsonOf(params), db), 61).kind == JsonKind.Null;
 }
 
 test "rename with an empty new name returns null" {
 	const db = testDb("file:///test.ms", "const x = 1;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":6}}";
-	assert testQueryResult(handleRename("62", params, db), 62).kind == JsonKind.Null;
+	assert testQueryResult(handleRename("62", lspJsonOf(params), db), 62).kind == JsonKind.Null;
 }

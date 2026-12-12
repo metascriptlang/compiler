@@ -153,7 +153,7 @@ export function notification(method: string, params: string): string {
 
 export function initializeDrain(): string[] {
 	return frames([
-		request("1", "initialize", "{}"),
+		request("1", "initialize", "{\"capabilities\":{}}"),
 		notification("initialized", "{}"),
 	]);
 }

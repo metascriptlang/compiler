@@ -8,8 +8,7 @@ import {
 	createTransAmDb, dbSetFileText, recordModuleImport
 } from "../../transam/index";
 import {
-	lspJsonString, lspGetField, lspGetNumberField, lspGetObjectField, lspGetArrayItems,
-	lspUriToPath, lspResponse, lspErrorResponse
+	lspJsonString, lspDecodeParams, lspJsonOf, lspUriToPath, lspResponse, lspErrorResponse, lspJsonItems
 } from "../protocol";
 import {
 	lspFmtLocation, lspFmtTextEdit,
@@ -27,23 +26,25 @@ import {
 	SgSymbolRef,
 	SgInlayHintKind,
 } from "../../../checker/suggest";
-import { parseJson } from "std/serialize/json/parser";
-import { JsonKind } from "std/serialize/json/types";
-import { getDynamicField, asBoolean } from "std/serialize/json/accessors";
+import { JsonKind, JsonValue } from "std/serialize/json/types";
+import { getDynamicField, asInt32, asString, at } from "std/serialize/json/accessors";
 import { CheckerContext } from "../../../checker/context";
 import { lookupSymbol } from "../../../checker/symbol";
 import { Symbol, SymbolKind, SymbolFlag, CallExprData, MemberExprData, NodeKind, Type, TypeKind, ImportDeclData, ExportDeclData, ProgramData, Node } from "../../../ast/node";
 import {
-	lspExtractPosition, lspDocumentUri, dbGetSource, lspEnsureFileLoaded, lspHasBuiltinDoc, documentUri,
+	lspExtractPosition, lspDocumentParams, lspRangeParams, lspCursorAt, lspInvalidParams, LspTextDocumentIdentifier,
+	dbGetSource, lspEnsureFileLoaded, lspHasBuiltinDoc, documentUri,
 } from "./shared";
 import { LineIndex } from "../../../utils/sourceLines";
 import { boundaryHoverSection, collectBoundaryHints } from "./boundary";
-import { lspPositionIn, lspSourcePosition } from "../position";
+import { lspPositionIn, lspSourcePosition, LspPosition } from "../position";
 
 // ===== Hover =====
 
-export function handleHover(id: string, params: string, db: TransAmDb): string {
-	const pos = lspExtractPosition(params, db);
+export function handleHover(id: string, params: JsonValue, db: TransAmDb): string {
+	const cursor = lspExtractPosition(params, db);
+	if (!cursor.ok) return lspInvalidParams(id, "textDocument/hover", cursor.error);
+	const pos = cursor.value;
 	const path = lspUriToPath(pos.uri);
 
 	const program = dbParse(db, path);
@@ -169,8 +170,10 @@ function formatDocumentSymbolArray(symbols: SgDocumentSymbol[], source: string, 
 	return "[" + items.join(",") + "]";
 }
 
-export function handleDocumentSymbol(id: string, params: string, db: TransAmDb): string {
-	const uri = lspDocumentUri(params);
+export function handleDocumentSymbol(id: string, params: JsonValue, db: TransAmDb): string {
+	const document = lspDocumentParams(params);
+	if (!document.ok) return lspInvalidParams(id, "textDocument/documentSymbol", document.error);
+	const uri = document.value.textDocument.uri;
 	const path = lspUriToPath(uri);
 
 	const program = dbParse(db, path);
@@ -186,8 +189,10 @@ export function handleDocumentSymbol(id: string, params: string, db: TransAmDb):
 
 // ===== Signature Help =====
 
-export function handleSignatureHelp(id: string, params: string, db: TransAmDb): string {
-	const pos = lspExtractPosition(params, db);
+export function handleSignatureHelp(id: string, params: JsonValue, db: TransAmDb): string {
+	const cursor = lspExtractPosition(params, db);
+	if (!cursor.ok) return lspInvalidParams(id, "textDocument/signatureHelp", cursor.error);
+	const pos = cursor.value;
 	const path = lspUriToPath(pos.uri);
 	const source = dbGetSource(db, path);
 	if (source == "") return lspResponse(id, "null");
@@ -260,16 +265,16 @@ export function handleSignatureHelp(id: string, params: string, db: TransAmDb): 
 
 // ===== Inlay Hints =====
 
-export function handleInlayHint(id: string, params: string, db: TransAmDb): string {
-	const uri = lspDocumentUri(params);
+export function handleInlayHint(id: string, params: JsonValue, db: TransAmDb): string {
+	const decoded = lspRangeParams(params);
+	if (!decoded.ok) return lspInvalidParams(id, "textDocument/inlayHint", decoded.error);
+	const uri = decoded.value.textDocument.uri;
 	const path = lspUriToPath(uri);
 
-	const range = lspGetObjectField(params, "range");
-	const rangeStart = lspGetObjectField(range, "start");
-	const rangeEnd = lspGetObjectField(range, "end");
+	const range = decoded.value.range;
 	const source = dbGetSource(db, path);
-	const startLine = lspSourcePosition(source, (lspGetNumberField(rangeStart, "line") as int32) + 1, lspGetNumberField(rangeStart, "character") as int32).line;
-	const endLine = lspSourcePosition(source, (lspGetNumberField(rangeEnd, "line") as int32) + 1, lspGetNumberField(rangeEnd, "character") as int32).line;
+	const startLine = lspSourcePosition(source, range.start.line + 1, range.start.character).line;
+	const endLine = lspSourcePosition(source, range.end.line + 1, range.end.character).line;
 
 	const ctx = dbTypeCheck(db, path);
 	if (ctx == null) return lspResponse(id, "[]");
@@ -327,14 +332,14 @@ function lspRefKey(ref: SgSymbolRef): int64 {
 	return ((ref.line as int64) << 32) | (ref.col as int64);
 }
 
-function referenceIncludesDeclaration(params: string): Result<boolean, string> {
-	const parsed = parseJson(params);
-	if (!parsed.ok || parsed.value.kind != JsonKind.Object) return Result.err("References params must be a JSON object");
-	const context = parsed.value.getDynamicField("context");
-	if (context.kind != JsonKind.Object) return Result.err("References params require an object context");
-	const flag = context.getDynamicField("includeDeclaration");
-	if (flag.kind != JsonKind.Bool) return Result.err("References context requires a boolean includeDeclaration");
-	return Result.ok(flag.asBoolean());
+interface LspReferenceContext {
+	includeDeclaration: boolean;
+}
+
+interface LspReferenceParams {
+	textDocument: LspTextDocumentIdentifier;
+	position: LspPosition;
+	context: LspReferenceContext;
 }
 
 function pushUniqueLocations(items: string[], uri: string, source: string, refs: SgSymbolRef[], includeDeclaration: boolean): void {
@@ -442,11 +447,13 @@ function filesSpellingName(db: TransAmDb, sym: Symbol | null, spelled: string[],
 	return kept;
 }
 
-export function handleReferences(id: string, params: string, db: TransAmDb, candidates: string[] | null = null): string {
-	const flag = referenceIncludesDeclaration(params);
-	if (!flag.ok) return lspErrorResponse(id, -32602, flag.error);
-	const includeDeclaration = flag.value;
-	const pos = lspExtractPosition(params, db);
+export function handleReferences(id: string, params: JsonValue, db: TransAmDb, candidates: string[] | null = null): string {
+	const decoded = lspDecodeParams<LspReferenceParams>(params);
+	if (!decoded.ok) return lspInvalidParams(id, "textDocument/references", decoded.error);
+	const includeDeclaration = decoded.value.context.includeDeclaration;
+	const cursor = lspCursorAt(db, decoded.value.textDocument.uri, decoded.value.position);
+	if (!cursor.ok) return lspInvalidParams(id, "textDocument/references", cursor.error);
+	const pos = cursor.value;
 	const path = lspUriToPath(pos.uri);
 
 	const ctx = dbTypeCheck(db, path);
@@ -475,8 +482,10 @@ export function handleReferences(id: string, params: string, db: TransAmDb, cand
 
 // ===== Document Highlight =====
 
-export function handleDocumentHighlight(id: string, params: string, db: TransAmDb): string {
-	const pos = lspExtractPosition(params, db);
+export function handleDocumentHighlight(id: string, params: JsonValue, db: TransAmDb): string {
+	const cursor = lspExtractPosition(params, db);
+	if (!cursor.ok) return lspInvalidParams(id, "textDocument/documentHighlight", cursor.error);
+	const pos = cursor.value;
 	const path = lspUriToPath(pos.uri);
 
 	const ctx = dbTypeCheck(db, path);
@@ -555,11 +564,21 @@ function renameImportAlias(db: TransAmDb, path: string, ctx: CheckerContext, sym
 	return buildTextEdits(refs, newName, source);
 }
 
-export function handleRename(id: string, params: string, db: TransAmDb, candidates: string[] | null = null): string {
-	const pos = lspExtractPosition(params, db);
+interface LspRenameParams {
+	textDocument: LspTextDocumentIdentifier;
+	position: LspPosition;
+	newName: string;
+}
+
+export function handleRename(id: string, params: JsonValue, db: TransAmDb, candidates: string[] | null = null): string {
+	const decoded = lspDecodeParams<LspRenameParams>(params);
+	if (!decoded.ok) return lspInvalidParams(id, "textDocument/rename", decoded.error);
+	const cursor = lspCursorAt(db, decoded.value.textDocument.uri, decoded.value.position);
+	if (!cursor.ok) return lspInvalidParams(id, "textDocument/rename", cursor.error);
+	const pos = cursor.value;
 	const path = lspUriToPath(pos.uri);
 
-	const newName = lspGetField(params, "newName");
+	const newName = decoded.value.newName;
 	if (newName == "") return lspResponse(id, "null");
 
 	const ctx = dbTypeCheck(db, path);
@@ -600,9 +619,9 @@ export function handleRename(id: string, params: string, db: TransAmDb, candidat
 function referencesRows(db: TransAmDb, uri: string, line: int32, character: int32, context: string): string {
 	const params = `{"textDocument":{"uri":${lspJsonString(uri)}},"position":{"line":${line},"character":${character}}${context}}`;
 	const rows: string[] = [];
-	for (const item of lspGetArrayItems(lspGetObjectField(handleReferences("1", params, db), "result"))) {
-		const start = lspGetObjectField(lspGetObjectField(item, "range"), "start");
-		rows.push(`${lspGetField(item, "uri")} ${lspGetNumberField(start, "line")}:${lspGetNumberField(start, "character")}`);
+	for (const item of lspJsonItems(lspJsonOf(handleReferences("1", lspJsonOf(params), db)).result)) {
+		const start = item.range.start;
+		rows.push(`${item.uri.asString()} ${start.line.asInt32(-1)}:${start.character.asInt32(-1)}`);
 	}
 	return rows.join(", ");
 }
@@ -640,12 +659,12 @@ test "references refuse a request without a boolean includeDeclaration" {
 	];
 	for (const context of bodies) {
 		const params = `{"textDocument":{"uri":"file:///incl/main.ms"},"position":{"line":0,"character":6}${context}}`;
-		const response = handleReferences("7", params, db);
-		assert lspGetNumberField(response, "id") == 7, context;
-		assert lspGetNumberField(lspGetObjectField(response, "error"), "code") == -32602, context;
-		assert lspGetField(lspGetObjectField(response, "error"), "message").indexOf("includeDeclaration") >= 0
-			|| lspGetField(lspGetObjectField(response, "error"), "message").indexOf("context") >= 0, context;
-		assert lspGetObjectField(response, "result") == "", context;
+		const response = handleReferences("7", lspJsonOf(params), db);
+		assert lspJsonOf(response).id.asInt32(-1) == 7, context;
+		assert lspJsonOf(response).error.code.asInt32(-1) == -32602, context;
+		assert lspJsonOf(response).error.message.asString().indexOf("includeDeclaration") >= 0
+			|| lspJsonOf(response).error.message.asString().indexOf("context") >= 0, context;
+		assert lspJsonOf(response).result.kind == JsonKind.Null, context;
 	}
 }
 
@@ -688,18 +707,18 @@ test "references and rename cover the candidates they are given instead of the d
 	const db = candidateDb();
 	const lib = "file:///cand/lib.ms";
 	const params = `{"textDocument":{"uri":"${lib}"},"position":{"line":0,"character":16},"context":{"includeDeclaration":true},"newName":"g"}`;
-	const held = handleReferences("1", params, db) + handleRename("2", params, db);
+	const held = handleReferences("1", lspJsonOf(params), db) + handleRename("2", lspJsonOf(params), db);
 	assert held.indexOf("kept.ms") >= 0 && held.indexOf("dropped.ms") >= 0, held;
-	const scoped = handleReferences("1", params, db, ["/cand/kept.ms"]) + handleRename("2", params, db, ["/cand/kept.ms"]);
+	const scoped = handleReferences("1", lspJsonOf(params), db, ["/cand/kept.ms"]) + handleRename("2", lspJsonOf(params), db, ["/cand/kept.ms"]);
 	assert scoped.indexOf("kept.ms") >= 0, scoped;
 	assert scoped.indexOf("dropped.ms") < 0, scoped;
-	const none = handleReferences("1", params, db, []) + handleRename("2", params, db, []);
+	const none = handleReferences("1", lspJsonOf(params), db, []) + handleRename("2", lspJsonOf(params), db, []);
 	assert none.indexOf("kept.ms") < 0 && none.indexOf("lib.ms") >= 0, none;
 }
 
 test "hover on a value checked with satisfies shows the operand's own type" {
 	const db = createTransAmDb();
 	dbSetFileText(db, "/sat/main.ms", "type Kind = \"circle\" | \"square\";\nconst k = \"circle\" satisfies Kind;\nconsole.log(k);");
-	const r = handleHover("1", `{"textDocument":{"uri":"file:///sat/main.ms"},"position":{"line":1,"character":6}}`, db);
+	const r = handleHover("1", lspJsonOf(`{"textDocument":{"uri":"file:///sat/main.ms"},"position":{"line":1,"character":6}}`), db);
 	assert r.indexOf("const k: \\\"circle\\\"") >= 0 || r.indexOf("k: \\\"circle\\\"") >= 0, r;
 }
