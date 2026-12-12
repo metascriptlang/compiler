@@ -10,6 +10,7 @@
 // @stdout: 50 50 50 3
 // @stdout: 1 1 9
 // @stdout: 1 3
+// @stdout: 5 1 0 0 1 1
 // Logical assignment keeps its TS meaning on C and JS: the place (object and index
 // included) is evaluated once, read once, the right side runs only when the test
 // passes, and the expression's value is the place afterwards.
@@ -139,3 +140,20 @@ let full: Pt | null = { x: 4, y: 0 };
 full &&= other;
 if (full != null) full.x = 8;
 console.log(source.x, other.x);
+
+const widths: uint8[] = [0, 0];
+let steps = 0;
+function at0(): int32 { steps = steps + 1; return 0; }
+function yes(): boolean { steps = steps + 1; return true; }
+class Spot { x: int32 = 0; y: int32 = 0; }
+let spot: Spot | null = new Spot();
+spot ??= new Spot(at0(), 2);
+let held: int32 | null = 5;
+held ??= widths[at0()]++;
+let shown: int32 = 1;
+shown ||= yes() ? widths[at0()]++ : 0;
+let none: int32 = 0;
+none &&= widths[at0()]++;
+let open: int32 | null = null;
+open ??= widths[at0()]++;
+console.log(held, shown, none, open, steps, widths[0]);

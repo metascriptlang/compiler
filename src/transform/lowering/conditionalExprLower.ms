@@ -34,6 +34,8 @@
 import { Node, NodeKind, DeclKind, TypeKind, AttachedOp, Symbol, FunctionDeclData, BlockStmtData, createNode, SourceLocation, ExprStmtData, ConditionalExprData, VariableDeclData, ReturnStmtData, BinaryExprData, WhileStmtData, DoWhileStmtData, ArrayAccessData, MemberExprData, HiddenDerefData, UpdateExprData, OutExprData, IfStmtData, SwitchStmtData, SpreadExprData, CallExprData, NodeFlag, Type, ArrayLiteralData, ObjectLiteralData, ExportDeclData, MoveExprData, TypeAssertionData } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym, createTransformContextWithChecker, reportTransformError } from "../context";
 import { forEachChild, anyDescendant, Visit } from "../../ast/visitor";
+import { isLogicalAssignOp } from "../../ast/operators";
+import { lowerLogicalAssign } from "../coercion/nullishCoalesce";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { setFlag, SymbolFlag } from "../../checker/symbol";
 import { callMayRaise, newMayRaise } from "../../checker/raises";
@@ -940,6 +942,7 @@ function expandConditionalStmt(stmt: Node, ctx: TransformContext): Node[] {
 			}
 			if (d.expr.kind == NodeKind.BinaryExpr) {
 				const bd = d.expr.data as BinaryExprData;
+				if (isLogicalAssignOp(bd.operator)) return lowerLogicalAssign(stmt, ctx);
 				if (isAssignOperator(bd.operator)) { return expandAssignStmt(stmt, ctx); }
 			}
 			if (d.expr.kind == NodeKind.UpdateExpr) {
