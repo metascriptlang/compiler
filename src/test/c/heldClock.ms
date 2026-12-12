@@ -2,9 +2,10 @@ import { builtModuleC } from "../helpers";
 import { execFileResult, cwd, env } from "std/process";
 import { readFile, writeFile, ensureDir, removeAll } from "std/fs";
 
-const holds = `import { holdClock, advanceClock, releaseClock, settleClock, settleClockUntil } from "std/clock";
+const holds = `import { holdClock, advanceClock, releaseClock, settleClock, settleClockUntil, nextTimerDueMs } from "std/clock";
 holdClock(0);
 advanceClock(1);
+nextTimerDueMs();
 settleClock(1);
 settleClockUntil(1, (): boolean => true);
 releaseClock();`;
@@ -114,10 +115,14 @@ test "heldClock: a timer due on the way fires after the reply of a read in fligh
 	assert debugLine("reply before timer:", "heldClockInFlightProgram") == "reply before timer: pong";
 }
 
+test "heldClock: the next held timer's due time skips a cleared timer, follows the advance, and is -1 with none held" {
+	assert debugLine("next due:", "heldClockNextDueProgram") == "next due: before the hold -1, none held -1, in 300, after 100 in 200, after it fired -1";
+}
+
 test "heldClock: a release or a danger build refuses each held-clock call by name, a debug build takes them" {
 	for (const mode of ["--release", "--danger"]) {
 		const c = builtModuleC("heldClock", "holds", holds, [mode]);
-		for (const call of ["holdClock", "advanceClock", "releaseClock", "settleClock", "settleClockUntil"]) {
+		for (const call of ["holdClock", "advanceClock", "releaseClock", "settleClock", "settleClockUntil", "nextTimerDueMs"]) {
 			assert c.includes(`${call}: the held clock is a debug build's`);
 		}
 	}
