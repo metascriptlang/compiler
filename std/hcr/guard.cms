@@ -9,7 +9,7 @@ extern struct TaskFrame from "msTaskFrame" {}
 extern struct DropState from "msDropState" {}
 extern struct Slab from "msSlab" { drop: DropState; }
 extern struct MsModuleRecord from "msModuleRecord" { name: cstring; init: Ptr<void> | null; }
-extern struct msError { message: string; }
+extern struct msError { message: string; name: string; }
 extern struct msException;
 
 extern function calloc(count: uint64, size: uint64): Ptr<void> | null;
