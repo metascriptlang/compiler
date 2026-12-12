@@ -8,7 +8,7 @@ function grownString(): string {
 	let s = "abc";
 	let seen = "";
 	try {
-		for (const ch of s) { seen = seen + String(ch as int32) + ","; s = s + "d"; }
+		for (const ch of s) { seen = seen + String(ch.charCodeAt(0)) + ","; s = s + "d"; }
 	} catch (e) {
 		return "string raised after " + seen;
 	}
@@ -19,7 +19,7 @@ function sameLengthString(): string {
 	let s = "abc";
 	let seen = "";
 	try {
-		for (const ch of s) { seen = seen + String(ch as int32) + ","; s = "xyz"; }
+		for (const ch of s) { seen = seen + String(ch.charCodeAt(0)) + ","; s = "xyz"; }
 	} catch (e) {
 		return "same-length string raised after " + seen;
 	}
