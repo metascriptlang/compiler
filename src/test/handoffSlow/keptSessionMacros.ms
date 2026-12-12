@@ -106,8 +106,7 @@ function printed(built: RaiserBuiltChunks): string {
 }
 
 // Builds the project, then each edit in one kept session; each step reads `<printed>/<macros compiled>/<helpers compiled>`.
-// The last step is compared with a fresh compile of the same files, after the session, because a compile outside
-// the session resets the state it holds.
+// The last step is compared with a fresh compile of the same files.
 function keptSteps(files: string[][], edits: string[][][]): string {
 	const dir = freshDir();
 	try {

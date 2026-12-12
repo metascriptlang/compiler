@@ -13,13 +13,13 @@ import { decideInstanceTypeTests, decideParameterTypeTests, decideSignatureTypeT
 import { instanceIdentityFlags, boxedCountedReference, boxedReferenceRefusal, boundParamName, getAttachedOp, setAttachedOp, isMaybeType, createGenericParam, inferredType, isUnresolvedType, createFunction, createRef, createStruct, isStructType, typeDisplayName, voidType, createEnum, createEnumLiteral, int32Type, createUnifyBindings, unifyType, hasGenericParams, createGenericInstance, isAwaitable, unwrapRef, genericParamsOf, instantiateGenericBody, symGenericParams, peelTransparentInstance, classParentOf, runtimeClassSym, genericParamNamesOf, substituteParams, substituteBound, declaredTypeParams, TypeVisitSet, typeVisitAdd, isDeclaredStruct, UnifyBindings, bindParam, bindAt, boundSlot, isBrandDistinct } from "./types";
 import { ensureShaped, refuseHookInferredReturn } from "./resolvePass";
 import { lookupSymbol, makeSymbol, addSymbolToScope, globalScope, SymbolFlag, hasFlag, setFlag, openScope, Scope, ScopeKind } from "./symbol";
-import { mintCtorRoutine, mintCtorBody, joinCtorBody, ctorBodiesOf, ctorBodyPosition, isCtorSignature, mintCtorVariant, resetCtorRoutines, ctorRoutineOf, ctorSignaturesOf, ctorFormalTypes, signatureRoutine, linkSignatureRoutine } from "./ctorRoutine";
+import { mintCtorRoutine, mintCtorBody, joinCtorBody, ctorBodiesOf, ctorBodyPosition, isCtorSignature, mintCtorVariant, resetCtorRoutines, swapCtorRoutines, CtorRoutinesState, ctorRoutineOf, ctorSignaturesOf, ctorFormalTypes, signatureRoutine, linkSignatureRoutine } from "./ctorRoutine";
 import { splitTopLevel } from "../utils/string";
 import { monoRoutineBaseName } from "../monomorphize/registry";
 import { callCheckExpr } from "./checkerCallbacks";
 import { fitNode, adaptedValueOf } from "./fit";
 import { CheckerContext, stripGenFlag, getExtReceiverType, isExtensionFlag, registerExtension, truncateExtensions, addError, isEngineCheckMode, nominalTypeSym, newSym, stampItem, LIFECYCLE_HOOK_NAMES, isLifecycleHookName, lifecycleHookOp, hookReceiverSym, hookReceiverFormal, declaredTypeSym, ownExtensionCount, extensionsUnsharedWith } from "./context";
-import { createContext, resetDefaultsCheckedAtDeclaration } from "./context";
+import { createContext, resetDefaultsCheckedAtDeclaration, swapDefaultsCheckedAtDeclaration, DefaultsCheckedState } from "./context";
 import { monoCloneNode } from "../monomorphize/clone";
 import { mangleMonoName, monoInstanceNameOf } from "../monomorphize/registry";
 import { callCheckFunctionBody, callCheckLocalInstance, callCheckActorInstance, registerActorInstanceType, registerInstantiateGeneric, registerTypeInstanceHooks, registerGenericTypeHook } from "./checkerCallbacks";
@@ -227,6 +227,49 @@ export function resetInstantiationState(): void {
 	_hookScans = [];
 	_hookChanges = 0;
 	_preludeBodyCtxs = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
+}
+
+export class InstantiationState {
+	ctorRoutines: CtorRoutinesState;
+	defaultsChecked: DefaultsCheckedState;
+	localGenerics: HashMap<Symbol, Scope>;
+	localInstances: HashMap<Symbol, Node[]>;
+	placedInstances: HashMap<Symbol, Symbol>;
+	instanceHomes: HashMap<Symbol, string>;
+	moduleCtxMap: HashMap<string, CheckerContext>;
+	moduleProgramMap: HashMap<string, Node>;
+	instanceHooks: HashMap<Symbol, InstanceHook[]>;
+	hookScannedInstances: HashMap<Symbol, Type[]>;
+	hookInstanceTypes: HashMap<Symbol, Type[]>;
+	instanceHookChecks: InstanceHookCheck[];
+	hookScans: HookScan[];
+	hookChanges: int32;
+	preludeBodyCtxs: HashMap<CheckerContext, HashMap<string, CheckerContext>>;
+}
+
+export function swapInstantiationState(next: InstantiationState | null): InstantiationState {
+	const ctorRoutines = swapCtorRoutines(null);
+	const defaultsChecked = swapDefaultsCheckedAtDeclaration(null);
+	const prev: InstantiationState = { ctorRoutines, defaultsChecked, localGenerics: _localGenerics, localInstances: _localInstances, placedInstances: _placedInstances, instanceHomes: _instanceHomes, moduleCtxMap: _moduleCtxMap, moduleProgramMap: _moduleProgramMap, instanceHooks: _instanceHooks, hookScannedInstances: _hookScannedInstances, hookInstanceTypes: _hookInstanceTypes, instanceHookChecks: _instanceHookChecks, hookScans: _hookScans, hookChanges: _hookChanges, preludeBodyCtxs: _preludeBodyCtxs };
+	resetInstantiationState();
+	if (next != null) {
+		_localGenerics = next.localGenerics;
+		_localInstances = next.localInstances;
+		_placedInstances = next.placedInstances;
+		_instanceHomes = next.instanceHomes;
+		_moduleCtxMap = next.moduleCtxMap;
+		_moduleProgramMap = next.moduleProgramMap;
+		_instanceHooks = next.instanceHooks;
+		_hookScannedInstances = next.hookScannedInstances;
+		_hookInstanceTypes = next.hookInstanceTypes;
+		_instanceHookChecks = next.instanceHookChecks;
+		_hookScans = next.hookScans;
+		_hookChanges = next.hookChanges;
+		_preludeBodyCtxs = next.preludeBodyCtxs;
+		swapCtorRoutines(next.ctorRoutines);
+		swapDefaultsCheckedAtDeclaration(next.defaultsChecked);
+	}
+	return prev;
 }
 
 export interface InstanceHookCheck {

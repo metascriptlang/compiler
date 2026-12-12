@@ -12,7 +12,7 @@ import { CliOptions, ProjectOverlay, Target, applyProjectConfig, newCliOptions, 
 import { DefineTable, defineIdentity, defineSymbol, definedValue, seedProjectDir } from "../compiler/defines";
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { unboundProjectConfig, installedProjectConfig, installProjectConfig } from "../checker/prelude";
-import { BuildSession, createBuildSession, holdsBuildState } from "../compiler/buildSession";
+import { BuildSession, createBuildSession } from "../compiler/buildSession";
 import { ModuleError, ErrorSeverity } from "../module/graph";
 import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
@@ -292,7 +292,6 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 		diagnostics.push({ file, line: e.line, column: e.column, message: e.message, severity: e.severity });
 	});
 	setRecoverableBuild(true);
-	if (!holdsBuildState(interp.session)) interp.session = createBuildSession(true);
 	let compiled: RaiserModule | null = null;
 	const loaded: string[] = [];
 	const reads: string[] = [];
@@ -344,7 +343,6 @@ function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Di
 		diagnostics.push({ file, line: e.line, column: e.column, message: e.message, severity: e.severity });
 	});
 	setRecoverableBuild(true);
-	if (!holdsBuildState(interp.session)) interp.session = createBuildSession(true);
 	let bytes: uint8[] | null = null;
 	const viaChunks = interp.opts.viaChunks;
 	const loaded: string[] = [];

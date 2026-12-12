@@ -1727,6 +1727,19 @@ export function resetWireDeclared(): void {
 	_wireDeclared = new Map<Node, Symbol>();
 }
 
+export class WireDeclaredState {
+	declared: Map<Node, Symbol>;
+}
+
+export function swapWireDeclared(next: WireDeclaredState | null): WireDeclaredState {
+	const prev: WireDeclaredState = { declared: _wireDeclared };
+	resetWireDeclared();
+	if (next != null) {
+		_wireDeclared = next.declared;
+	}
+	return prev;
+}
+
 function wireParamSyms(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, h: int64): Symbol[] {
 	const out: Symbol[] = [];
 	const ph = wireGet(arrHeap, objHeap, h, "paramSymHandles");

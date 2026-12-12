@@ -208,6 +208,14 @@ function copyWellKnown(from: Type, to: Type): void {
 	to.plainType = from.plainType;
 }
 
+export function swapWellKnownTypes(next: Type[] | null): Type[] {
+	const known = wellKnownTypes();
+	const prev = known.map((t: Type): Type => wellKnownState(t));
+	if (next == null) restoreWellKnownTypes();
+	else for (let i = 0; i < known.length; i += 1) copyWellKnown(next[i], known[i]);
+	return prev;
+}
+
 export function restoreWellKnownTypes(): void {
 	const known = wellKnownTypes();
 	if (_wellKnownBaseline == null) {
@@ -1144,7 +1152,7 @@ export function markDuVariant(v: Type): void {
 // NameSet-shaped on purpose: module-scope state must be a struct mutated through
 // free functions taking it as a param — a method call directly on a module-level
 // array emits broken C (`->push` on msRefArray, moduleless-sym family).
-interface DuVariantRegistry {
+export interface DuVariantRegistry {
 	items: Type[];
 	held: HashSet<Type>;
 	marks: Type[];
@@ -1169,6 +1177,13 @@ export function resetDuVariantRegistry(): void {
 	_hold.builtinBases.clear();
 	registerBuiltinBaseVariants();
 	_duVariantRegistry.resetMarks = _duVariantRegistry.marks.length;
+}
+
+export function swapDuVariantRegistry(next: DuVariantRegistry | null): DuVariantRegistry {
+	const prev = _duVariantRegistry;
+	if (next != null) _duVariantRegistry = next;
+	else resetDuVariantRegistry();
+	return prev;
 }
 
 function registerBuiltinBaseVariants(): void {

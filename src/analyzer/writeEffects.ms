@@ -2027,6 +2027,19 @@ export function resetSummaryDigests(): void {
 	_summaryDigests = new HashMap<WriteSummary, string>();
 }
 
+export class SummaryDigestsState {
+	digests: HashMap<WriteSummary, string>;
+}
+
+export function swapSummaryDigests(next: SummaryDigestsState | null): SummaryDigestsState {
+	const prev: SummaryDigestsState = { digests: _summaryDigests };
+	resetSummaryDigests();
+	if (next != null) {
+		_summaryDigests = next.digests;
+	}
+	return prev;
+}
+
 function slotKey(w: WriteEffects, slot: string): string {
 	const holder = slotHolder(w, slot);
 	return holder == null ? slot : bareSlot(slot) + HOLDER_MARK + lowerTypeKey(holder);

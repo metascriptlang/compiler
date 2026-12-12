@@ -22,6 +22,19 @@ export function resetLowerKeyMemos(): void {
 	_symMemo = new HashMap<Symbol, string>();
 }
 
+export class LowerKeyMemosState {
+	symbols: HashMap<Symbol, string>;
+}
+
+export function swapLowerKeyMemos(next: LowerKeyMemosState | null): LowerKeyMemosState {
+	const prev: LowerKeyMemosState = { symbols: _symMemo };
+	resetLowerKeyMemos();
+	if (next != null) {
+		_symMemo = next.symbols;
+	}
+	return prev;
+}
+
 let _turn = "";
 let _recording = false;
 let _bodyWindow = false;

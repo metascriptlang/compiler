@@ -1940,6 +1940,27 @@ export function resetCapturedAssignments(): void {
 	enumFacts = new HashMap<Type, EnumFacts>();
 }
 
+export class CapturedAssignmentsState {
+	containerAssignments: HashMap<Node, ContainerAssignments>;
+	lastAssignments: HashMap<Symbol, int32>;
+	closureContainers: HashMap<Node, Node>;
+	aliasPaths: HashMap<Node, AliasPath>;
+	enumFacts: HashMap<Type, EnumFacts>;
+}
+
+export function swapCapturedAssignments(next: CapturedAssignmentsState | null): CapturedAssignmentsState {
+	const prev: CapturedAssignmentsState = { containerAssignments: containerAssignments, lastAssignments: lastAssignments, closureContainers: closureContainers, aliasPaths: aliasPaths, enumFacts: enumFacts };
+	resetCapturedAssignments();
+	if (next != null) {
+		containerAssignments = next.containerAssignments;
+		lastAssignments = next.lastAssignments;
+		closureContainers = next.closureContainers;
+		aliasPaths = next.aliasPaths;
+		enumFacts = next.enumFacts;
+	}
+	return prev;
+}
+
 function assignmentsIn(container: Node): ContainerAssignments {
 	const known = containerAssignments.get(container);
 	if (known != null) return known;

@@ -293,6 +293,23 @@ export function resetDefaultsCheckedAtDeclaration(): void {
 	_defaultsLog = new DefaultsRows();
 }
 
+export class DefaultsCheckedState {
+	checked: HashSet<Node>;
+	sources: HashMap<Node, Node>;
+	log: DefaultsRows;
+}
+
+export function swapDefaultsCheckedAtDeclaration(next: DefaultsCheckedState | null): DefaultsCheckedState {
+	const prev: DefaultsCheckedState = { checked: _defaultsCheckedAtDeclaration, sources: _defaultSources, log: _defaultsLog };
+	resetDefaultsCheckedAtDeclaration();
+	if (next != null) {
+		_defaultsCheckedAtDeclaration = next.checked;
+		_defaultSources = next.sources;
+		_defaultsLog = next.log;
+	}
+	return prev;
+}
+
 export class DefaultsMark {
 	checked: int32 = 0;
 	stored: int32 = 0;

@@ -17,3 +17,18 @@ export function resetLinkState(): void {
 	_linkFlags = new Set<string>();
 	_linkObjects = new Set<string>();
 }
+
+export class LinkState {
+	flags: Set<string> | null;
+	objects: Set<string> | null;
+}
+
+export function swapLinkState(next: LinkState | null): LinkState {
+	const prev: LinkState = { flags: _linkFlags, objects: _linkObjects };
+	resetLinkState();
+	if (next != null) {
+		_linkFlags = next.flags;
+		_linkObjects = next.objects;
+	}
+	return prev;
+}

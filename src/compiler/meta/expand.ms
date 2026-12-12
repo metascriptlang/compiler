@@ -1922,6 +1922,24 @@ function errorsSince(ctx: CheckerContext, mark: int32): boolean {
 	return false;
 }
 
+export class ExpansionState {
+	raisingCalls: HashSet<Node>;
+	builds: HashMap<Node, MacroBuild[]>;
+	buildsGraph: ModuleGraph;
+	buildsCtx: CheckerContext;
+	preprocessed: HashSet<Node>;
+}
+
+export function swapExpansionState(next: ExpansionState | null): ExpansionState {
+	const prev: ExpansionState = { raisingCalls: _raisingCalls, builds: _macroBuilds, buildsGraph: _macroBuildsGraph, buildsCtx: _macroBuildsCtx, preprocessed: _preprocessedMacros };
+	_raisingCalls = next != null ? next.raisingCalls : new HashSet<Node>();
+	_macroBuilds = next != null ? next.builds : new HashMap<Node, MacroBuild[]>();
+	_macroBuildsGraph = next != null ? next.buildsGraph : null as unknown as ModuleGraph;
+	_macroBuildsCtx = next != null ? next.buildsCtx : null as unknown as CheckerContext;
+	_preprocessedMacros = next != null ? next.preprocessed : new HashSet<Node>();
+	return prev;
+}
+
 function enterMacroBuildsCompilation(ctx: CheckerContext): void {
 	if (inMacroBuildsCompilation(ctx)) return;
 	_macroBuilds = new HashMap<Node, MacroBuild[]>();

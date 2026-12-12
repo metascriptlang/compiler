@@ -331,6 +331,21 @@ export function resetDuHashes(): void {
 	_duHashes = null as unknown as NameSet;
 	_duHashCursor = 0;
 }
+
+export class DuHashesState {
+	hashes: NameSet;
+	cursor: number;
+}
+
+export function swapDuHashes(next: DuHashesState | null): DuHashesState {
+	const prev: DuHashesState = { hashes: _duHashes, cursor: _duHashCursor };
+	resetDuHashes();
+	if (next != null) {
+		_duHashes = next.hashes;
+		_duHashCursor = next.cursor;
+	}
+	return prev;
+}
 function isDuVariantHashName(name: string): boolean {
 	if (_duHashes == null) _duHashes = createNameSet();
 	const reg = duVariantRegistry();

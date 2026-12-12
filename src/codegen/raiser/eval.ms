@@ -241,6 +241,21 @@ let _engineToken: CheckerContext = null as unknown as CheckerContext;
 let _engineGraph: ModuleGraph = null as unknown as ModuleGraph;
 const _engineFrames: EngineFrame[] = [];
 
+export class EngineState {
+	engine: ComptimeEngine;
+	token: CheckerContext;
+	graph: ModuleGraph;
+}
+
+export function swapEngine(next: EngineState | null): EngineState {
+	if (_engineFrames.length > 0) throw new Error("internal: the comptime engine changes hands while it compiles");
+	const prev: EngineState = { engine: _engine, token: _engineToken, graph: _engineGraph };
+	_engine = next != null ? next.engine : null as unknown as ComptimeEngine;
+	_engineToken = next != null ? next.token : null as unknown as CheckerContext;
+	_engineGraph = next != null ? next.graph : null as unknown as ModuleGraph;
+	return prev;
+}
+
 // The engine belongs to one compilation, named as the macro cache names it: the dispatch
 // registry every graph checked by one check database shares, or a context outside any graph.
 function inEngineCompilation(token: CheckerContext): boolean {

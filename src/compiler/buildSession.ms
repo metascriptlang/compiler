@@ -2,26 +2,28 @@ import { Node, Type, TypeFlag, TypeKind, Symbol, SymbolKind } from "../ast/node"
 import { CModuleOutput } from "../codegen/c/index";
 import { forEachChild } from "../ast/visitor";
 import { CheckSession, createCheckSession } from "../checker/orchestrator";
-import { resetInstantiationState, instanceArgsOf } from "../checker/instantiate";
-import { resetRaises } from "../checker/raises";
-import { resetResizeSummaries } from "../checker/varPartitions";
-import { resetCapturedAssignments } from "../checker/flow";
-import { resetDuVariantRegistry, swapHeldTypes, TypeHold, restoreWellKnownTypes } from "../checker/types";
-import { resetDuHashes } from "../analyzer/classify";
-import { resetLinkState } from "../utils/linkState";
-import { resetLiftedOps } from "../transform/lowering/destructorLifting";
-import { resetReachMemo } from "../checker/places";
-import { resetSummaryDigests } from "../analyzer/writeEffects";
-import { resetModuleFlags } from "../transform/lowering/moduleTdz";
-import { resetWireDeclared } from "./meta/bridge";
-import { resetRaisingCalls } from "./meta/expand";
-import { resetLowerKeyMemos } from "./transam/lowerReads";
+import { swapInstantiationState, InstantiationState, instanceArgsOf } from "../checker/instantiate";
+import { swapRaises, RaisesState } from "../checker/raises";
+import { swapResizeSummaries, ResizeSummariesState } from "../checker/varPartitions";
+import { swapCapturedAssignments, CapturedAssignmentsState } from "../checker/flow";
+import { swapDuVariantRegistry, DuVariantRegistry, swapHeldTypes, TypeHold, swapWellKnownTypes } from "../checker/types";
+import { swapDuHashes, DuHashesState } from "../analyzer/classify";
+import { swapLinkState, LinkState } from "../utils/linkState";
+import { swapLiftedOps, LiftedOpsState } from "../transform/lowering/destructorLifting";
+import { swapTakenOverDecls, TakenOverDeclsState } from "../transform/util";
+import { swapReachMemo, ReachMemoState } from "../checker/places";
+import { swapSummaryDigests, SummaryDigestsState } from "../analyzer/writeEffects";
+import { swapModuleFlags, ModuleFlagsState } from "../transform/lowering/moduleTdz";
+import { swapWireDeclared, WireDeclaredState } from "./meta/bridge";
+import { swapExpansionState, ExpansionState } from "./meta/expand";
+import { swapLowerKeyMemos, LowerKeyMemosState } from "./transam/lowerReads";
+import { swapEngine, EngineState } from "../codegen/raiser/eval";
 import { ModuleError } from "../module/graph";
 import { monoTypeKey } from "../monomorphize/registry";
 import { HcrIndirectModule } from "../transform/native/hcrIndirect";
 import { TaText, createText, hS, hI, hNull, textOf, nodeText } from "./transam/hash";
 import { sha256 } from "std/crypto/sha256";
-import { KeyedOp } from "../codegen/c/types";
+import { KeyedOp, swapOpMemos, OpMemosState } from "../codegen/c/types";
 import { buildModuleNameRoots, rootedModuleKey } from "../codegen/c/names";
 import { ContractClaim } from "../analyzer/writeEffects";
 import { sameType } from "../checker/compat";
@@ -155,6 +157,7 @@ export class BuildSession {
 	directiveMemos: HashMap<string, DirectiveHit[]>;
 	raiserUnits: HashMap<string, RaiserUnitMemo>;
 	raiserBodies: HashMap<RaiserChunk, HeldBody>;
+	setAside: BuildState | null;
 }
 
 export function createBuildSession(keep: boolean): BuildSession {
@@ -179,39 +182,74 @@ export function createBuildSession(keep: boolean): BuildSession {
 		directiveMemos: new HashMap<string, DirectiveHit[]>(),
 		raiserUnits: new HashMap<string, RaiserUnitMemo>(),
 		raiserBodies: new HashMap<RaiserChunk, HeldBody>(),
+		setAside: null,
+	};
+}
+
+export class BuildState {
+	instantiation: InstantiationState;
+	raises: RaisesState;
+	resizes: ResizeSummariesState;
+	assignments: CapturedAssignmentsState;
+	duVariants: DuVariantRegistry;
+	duHashes: DuHashesState;
+	link: LinkState;
+	takenOver: TakenOverDeclsState;
+	lifted: LiftedOpsState;
+	opMemos: OpMemosState;
+	reach: ReachMemoState;
+	digests: SummaryDigestsState;
+	moduleFlags: ModuleFlagsState;
+	wire: WireDeclaredState;
+	expansion: ExpansionState;
+	lowerKeys: LowerKeyMemosState;
+	wellKnown: Type[];
+	engine: EngineState;
+}
+
+export function swapBuildState(next: BuildState | null): BuildState {
+	return {
+		instantiation: swapInstantiationState(next != null ? next.instantiation : null),
+		raises: swapRaises(next != null ? next.raises : null),
+		resizes: swapResizeSummaries(next != null ? next.resizes : null),
+		assignments: swapCapturedAssignments(next != null ? next.assignments : null),
+		duVariants: swapDuVariantRegistry(next != null ? next.duVariants : null),
+		duHashes: swapDuHashes(next != null ? next.duHashes : null),
+		link: swapLinkState(next != null ? next.link : null),
+		takenOver: swapTakenOverDecls(next != null ? next.takenOver : null),
+		lifted: swapLiftedOps(next != null ? next.lifted : null),
+		opMemos: swapOpMemos(next != null ? next.opMemos : null),
+		reach: swapReachMemo(next != null ? next.reach : null),
+		digests: swapSummaryDigests(next != null ? next.digests : null),
+		moduleFlags: swapModuleFlags(next != null ? next.moduleFlags : null),
+		wire: swapWireDeclared(next != null ? next.wire : null),
+		expansion: swapExpansionState(next != null ? next.expansion : null),
+		lowerKeys: swapLowerKeyMemos(next != null ? next.lowerKeys : null),
+		wellKnown: swapWellKnownTypes(next != null ? next.wellKnown : null),
+		engine: swapEngine(next != null ? next.engine : null),
 	};
 }
 
 export function resetBuildState(): void {
-	resetInstantiationState();
-	resetRaises();
-	resetResizeSummaries();
-	resetCapturedAssignments();
-	resetDuVariantRegistry();
-	resetDuHashes();
-	resetLinkState();
-	resetLiftedOps();
-	resetReachMemo();
-	resetSummaryDigests();
-	resetModuleFlags();
-	resetWireDeclared();
-	resetRaisingCalls();
-	resetLowerKeyMemos();
-	restoreWellKnownTypes();
+	swapBuildState(null);
 }
 
 let _buildStateOwner: BuildSession | null = null;
 
-export function holdsBuildState(session: BuildSession): boolean {
-	return session.check.db == null || _buildStateOwner == session;
+function takeBuildState(session: BuildSession | null, next: BuildState | null): void {
+	const outgoing = swapBuildState(next);
+	if (_buildStateOwner != null) _buildStateOwner.setAside = outgoing;
+	_buildStateOwner = session;
 }
 
 export function startSessionBuild(session: BuildSession): void {
-	if (!holdsBuildState(session)) throw new Error("internal: a kept build session resumes after another session built in this process; start that build from a fresh session");
 	swapHeldSymbols(session.arena.symbols);
 	swapHeldTypes(session.arena.types);
-	if (session.check.db == null) resetBuildState();
-	_buildStateOwner = session;
+	if (_buildStateOwner != session) {
+		if (session.check.db != null && session.setAside == null) throw new Error("internal: a kept build session resumes without the build state it set aside");
+		takeBuildState(session, session.check.db != null ? session.setAside : null);
+		session.setAside = null;
+	} else if (session.check.db == null) resetBuildState();
 	session.staleReason = "";
 	session.moduleCount = 0;
 	session.loweredCount = 0;
@@ -222,8 +260,7 @@ export function startSessionBuild(session: BuildSession): void {
 export function startSessionlessBuild(): void {
 	swapHeldSymbols(null);
 	swapHeldTypes(null);
-	resetBuildState();
-	_buildStateOwner = null;
+	takeBuildState(null, null);
 }
 
 function typeShape(session: BuildSession, t: Type | null): string {

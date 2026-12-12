@@ -211,6 +211,20 @@ export function resetHookSyms(): void {
 	_opKeyOfAny = new HashMap<Symbol, string>();
 }
 
+export class OpMemosState {
+	rankTexts: HashMap<string, string>;
+	reused: HashMap<string, Symbol>;
+	keyOfAny: HashMap<Symbol, string>;
+}
+
+export function swapOpMemos(next: OpMemosState | null): OpMemosState {
+	const prev: OpMemosState = { rankTexts: _opRankTexts, reused: _reusedOps, keyOfAny: _opKeyOfAny };
+	_opRankTexts = next != null ? next.rankTexts : new HashMap<string, string>();
+	_reusedOps = next != null ? next.reused : new HashMap<string, Symbol>();
+	_opKeyOfAny = next != null ? next.keyOfAny : new HashMap<Symbol, string>();
+	return prev;
+}
+
 // A hook minted by several modules is owned by the one that lowers first, so the owner is the module whose
 // lowering would have minted it alone and does not move when a later module starts to mint it too.
 export function rankOpModules(paths: Readonly<string[]>, images: Readonly<string[]>): void {

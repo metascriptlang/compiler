@@ -381,6 +381,65 @@ export function resetResizeSummaries(): void {
 	lentCut = false;
 }
 
+export class ResizeSummariesState {
+	resizeDone: HashMap<Symbol, ResizeSummary>;
+	resizeOpen: HashMap<Symbol, ResizeSummary>;
+	resizeStack: Symbol[];
+	resizeCyclic: boolean;
+	pendingDone: HashMap<Node, PendingLend[]>;
+	pendingOpen: HashMap<Node, PendingLend[]>;
+	pendingStack: Node[];
+	pendingCyclic: boolean;
+	reachDone: HashMap<Node, ReachInput[]>;
+	reachOpen: HashMap<Node, ReachInput[]>;
+	reachIndex: HashMap<Node, int32>;
+	reachLow: HashMap<Node, int32>;
+	reachStack: Node[];
+	reachCounter: int32;
+	reachCurrent: Node | null;
+	reachSelf: Node[];
+	reachSettling: int32;
+	reachLate: Node[];
+	leaverScansOpen: Node[];
+	idleReach: ReachTables;
+	lentScan: boolean;
+	lentMemo: LentMemo[];
+	lentOpen: LentMemo[];
+	lentCut: boolean;
+}
+
+export function swapResizeSummaries(next: ResizeSummariesState | null): ResizeSummariesState {
+	const prev: ResizeSummariesState = { resizeDone: resizeDone, resizeOpen: resizeOpen, resizeStack: resizeStack, resizeCyclic: resizeCyclic, pendingDone: pendingDone, pendingOpen: pendingOpen, pendingStack: pendingStack, pendingCyclic: pendingCyclic, reachDone: reachDone, reachOpen: reachOpen, reachIndex: reachIndex, reachLow: reachLow, reachStack: reachStack, reachCounter: reachCounter, reachCurrent: reachCurrent, reachSelf: reachSelf, reachSettling: reachSettling, reachLate: reachLate, leaverScansOpen: leaverScansOpen, idleReach: idleReach, lentScan: lentScan, lentMemo: lentMemo, lentOpen: lentOpen, lentCut: lentCut };
+	resetResizeSummaries();
+	if (next != null) {
+		resizeDone = next.resizeDone;
+		resizeOpen = next.resizeOpen;
+		resizeStack = next.resizeStack;
+		resizeCyclic = next.resizeCyclic;
+		pendingDone = next.pendingDone;
+		pendingOpen = next.pendingOpen;
+		pendingStack = next.pendingStack;
+		pendingCyclic = next.pendingCyclic;
+		reachDone = next.reachDone;
+		reachOpen = next.reachOpen;
+		reachIndex = next.reachIndex;
+		reachLow = next.reachLow;
+		reachStack = next.reachStack;
+		reachCounter = next.reachCounter;
+		reachCurrent = next.reachCurrent;
+		reachSelf = next.reachSelf;
+		reachSettling = next.reachSettling;
+		reachLate = next.reachLate;
+		leaverScansOpen = next.leaverScansOpen;
+		idleReach = next.idleReach;
+		lentScan = next.lentScan;
+		lentMemo = next.lentMemo;
+		lentOpen = next.lentOpen;
+		lentCut = next.lentCut;
+	}
+	return prev;
+}
+
 function noResize(): ResizeSummary {
 	return { unknown: false, keys: [], outside: [], viaParams: [], writes: false, leavesRunning: false };
 }
