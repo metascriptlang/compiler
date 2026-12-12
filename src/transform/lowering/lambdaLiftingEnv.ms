@@ -14,6 +14,7 @@ import {
 } from "../../checker/types";
 import { sameType } from "../../checker/compat";
 import { forEachChild } from "../../ast/visitor";
+import { isAssignOp } from "../../ast/operators";
 import { CaptureCursors, inferCaptureCursors } from "../../analyzer/cursors";
 import { WriteEffects, createRoutineDecls, createWriteSummaries } from "../../analyzer/writeEffects";
 import { RcInfo, RcKind, classifyType } from "../../analyzer/classify";
@@ -782,7 +783,7 @@ function collectBinds(n: Node | null, captures: SymSet, bound: HashMap<Symbol, N
 		const target = d.left.kind == NodeKind.Identifier ? d.left.resolvedSym : null;
 		if (target != null && symSetContains(captures, target)) {
 			if (d.operator == "=") bindTo(bound, target, d.right);
-			else if (d.operator.endsWith("=") && d.operator != "==" && d.operator != "!=" && d.operator != "===" && d.operator != "!==" && d.operator != "<=" && d.operator != ">=") written.add(target);
+			else if (isAssignOp(d.operator)) written.add(target);
 		}
 	} else if (n.kind == NodeKind.UpdateExpr) {
 		const arg = (n.data as UpdateExprData).updateArg;

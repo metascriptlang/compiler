@@ -5,6 +5,8 @@ import { stdModuleName } from "../module/tiers";
 import { stmtsOf, membersOf } from "./unitsInCheck";
 import { ActorDeclData, ArrayAccessData, CallingConvention, ArrayLiteralData, ArrayPatternData, ArrowFunctionData, AwaitExprData, BinaryExprData, CallExprData, ConditionalExprData, HiddenDerefData, HiddenStdConvData, ConstructorDeclData, DecoratedDeclData, DestructuringDeclData, ExportDeclData, ForOfStmtData, FunctionDeclData, FunctionExprData, IdentifierData, MatchCaseData, MatchExprData, MemberExprData, MethodDeclData, MoveExprData, NewExprData, Node, NodeFlag, NodeKind, NumberLiteralData, ObjectLiteralData, ObjectPatternData, ObjectPatternPropData, PropertyDeclData, ReturnStmtData, SpreadExprData, Symbol, SymbolKind, Type, TryCatchStmtData, TryExprData, TypeAssertionData, TypeKind, UpdateExprData, VariableDeclData, BuiltinKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
+import { isAssignOp } from "../ast/operators";
+import { isRoutineNode } from "../ast/shape";
 import { CheckerContext, DispatchRegistry, DispMethodEntry, ExtensionRegistry, LIFECYCLE_HOOK_NAMES, addError, hasErrors, isGenericFn, dispatchEntryFor, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, nominalTypeSym } from "./context";
 import { isAsyncFunctionNode, isSpawnCall } from "./freestanding";
 import { RoutineFlag, ScopeKind, SymbolFlag, SymbolTable, findOverloadImpl, hasFlag, lookupSymbol, overloadWinner, parentClassSymOf, routineFlagSet, setFlag } from "./symbol";
@@ -441,11 +443,6 @@ function routineParams(decl: Node): string[] {
 		NodeKind.FunctionExpr => (decl.data as FunctionExprData).funcExprParams,
 		_ => [],
 	};
-}
-
-function isRoutineNode(n: Node): boolean {
-	return n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.MethodDecl || n.kind == NodeKind.ConstructorDecl
-		|| n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr;
 }
 
 function walkRoutine(dispatchRegistry: DispatchRegistry, decl: Node | null, e: Effect, views: string[] = [], shared: boolean = false): EffectCause | null {
@@ -1136,14 +1133,10 @@ function collectStaticWrites(node: Node, sym: Symbol, w: StaticWrites): void {
 	if (node.kind == NodeKind.BinaryExpr) {
 		const d = node.data as BinaryExprData;
 		if (d.left.resolvedSym == sym && d.operator == "=") w.values.push(d.right);
-		else if (d.left.resolvedSym == sym && isAssignOperator(d.operator)) w.other = true;
+		else if (d.left.resolvedSym == sym && isAssignOp(d.operator)) w.other = true;
 	}
 	if (node.kind == NodeKind.UpdateExpr && (node.data as UpdateExprData).updateArg.resolvedSym == sym) w.other = true;
 	forEachChild(node, (child: Node): void => { collectStaticWrites(child, sym, w); });
-}
-
-function isAssignOperator(op: string): boolean {
-	return op.length >= 2 && op.endsWith("=") && op != "==" && op != "!=" && op != "<=" && op != ">=" && op != "===" && op != "!==";
 }
 
 function moduleStatements(modulePath: string): Node[] | null {

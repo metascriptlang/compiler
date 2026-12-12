@@ -9,6 +9,8 @@ import {
 	MatchExprData, MatchCaseData, TryExprData, ExprStmtData, IfStmtData, TryCatchStmtData, DestructuringDeclData, ObjectPatternData,
 	ObjectPatternPropData, ArrayPatternData, ActorDeclData, createNodeAt, BuiltinKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
+import { isAssignOp } from "../ast/operators";
+import { isScopeBoundary } from "../ast/shape";
 import { receiverOf, returnsView, routineBody, viewCallSources, isViewCall, aliasTarget, boundRoutine, isImmortalModuleConst, moduleSourceOf, moduleStateCause, mayStoreIntoReceiver, runsVisibleBody, calledRoutine, unpackDecl, installResultReach, noteSourceCut, EffectCause, cause, through, LentUse, installLentUse, foreignTakesNothing, calledRoutineType, isExternalRoutine } from "./effects";
 import { hasGenericParams, valueCopyRepr, isAwaitable, isOwnedRef, ownsNoStorage, typeVisitAdd, viewStructChangesInPlace, isPrimitiveKind, isViewType, isViewStruct, findViewType, nestedViewType, nestedViewShown, ownedAlternativeOf, holdsViewSkippingClear, TypeVisitSet, isReadonlyView, isStructType, typeDisplayName, isLockedRef, isAtomicRef, typeCarriesRef, withoutReadonlyView, withoutNullMember, isSendableFunction } from "./types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "./symbol";
@@ -896,7 +898,7 @@ function mentions(node: Node | null, sym: Symbol): boolean {
 function onlyCalls(node: Node | null, routine: Symbol): boolean {
 	if (node == null) return true;
 	if (node.kind == NodeKind.Identifier) return node.resolvedSym != routine;
-	if (isNestedRoutineNode(node)) return !mentions(node, routine);
+	if (isScopeBoundary(node)) return !mentions(node, routine);
 	const callee = node.kind == NodeKind.CallExpr ? peelConv((node.data as CallExprData).callee) : null;
 	const calledHere = callee != null && callee.kind == NodeKind.Identifier && callee.resolvedSym == routine;
 	let only = true;
@@ -1205,11 +1207,6 @@ function pendingLends(dispatchRegistry: DispatchRegistry, decl: Node): PendingLe
 	return pendingDone.get(decl)!;
 }
 
-function isNestedRoutineNode(n: Node): boolean {
-	return n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr
-		|| n.kind == NodeKind.ClassDecl || n.kind == NodeKind.MethodDecl || n.kind == NodeKind.ConstructorDecl;
-}
-
 function declaredIn(node: Node | null, out: Symbol[]): void {
 	if (node == null) return;
 	if (node.paramSyms != null) {
@@ -1284,7 +1281,7 @@ function lendInput(s: PendingScan, root: Symbol, task: Node, seen: Symbol[]): vo
 }
 
 function scanPendingBody(dispatchRegistry: DispatchRegistry, s: PendingScan, node: Node | null): void {
-	if (node == null || isNestedRoutineNode(node)) return;
+	if (node == null || isScopeBoundary(node)) return;
 	if (node.kind == NodeKind.CallExpr) {
 		const args = (node.data as CallExprData).arguments;
 		if (isSpawnCall(node)) {
@@ -1525,13 +1522,6 @@ function ownsStorage(t: Type | null, depth: int32 = 0): boolean {
 		TypeKind.SizedArray | TypeKind.Alias | TypeKind.Distinct | TypeKind.Sink => ownsStorage(t.typeReturn, depth + 1),
 		TypeKind.GenericInstance => t.typeReturn != null ? ownsStorage(t.typeReturn, depth + 1) : true,
 		TypeKind.GenericParam | TypeKind.Unknown => true,
-		_ => false,
-	};
-}
-
-function isAssignOp(op: string): boolean {
-	return match (op) {
-		"=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "<<=" | ">>=" | ">>>=" | "&=" | "|=" | "^=" | "&&=" | "||=" | "??=" => true,
 		_ => false,
 	};
 }
@@ -2576,7 +2566,7 @@ function returnedValues(node: Node, out: Node[]): void {
 		if (value != null) out.push(value);
 		return;
 	}
-	forEachChild(node, (child: Node): void => { if (!isNestedRoutineNode(child)) returnedValues(child, out); });
+	forEachChild(node, (child: Node): void => { if (!isScopeBoundary(child)) returnedValues(child, out); });
 }
 
 let reachContext: CheckerContext | null = null;
@@ -3743,7 +3733,7 @@ function collectLeavers(node: Node | null, out: Node[]): void {
 			const made = madeRoutine(peelConv(child));
 			if (made != null) out.push(made);
 		}
-		if (!isNestedRoutineNode(child)) collectLeavers(child, out);
+		if (!isScopeBoundary(child)) collectLeavers(child, out);
 	});
 }
 
@@ -3942,7 +3932,7 @@ function refuseLeavingLends(ctx: CheckerContext, node: Node | null, up: Node[]):
 		if (pending.length > 0 && !onlyActorCaptureLends(pending)) refuseLendingValue(ctx, node, "this async function value cannot be made", node, pending);
 		return;
 	}
-	if (isNestedRoutineNode(node)) return;
+	if (isScopeBoundary(node)) return;
 	if ((node.kind == NodeKind.Identifier || node.kind == NodeKind.MemberExpr) && !asCallee && node.resolvedSym != null) {
 		const sym = node.resolvedSym;
 		const pending = pendingOfRoutine(ctx.dispatchRegistry, sym);
@@ -4730,7 +4720,7 @@ function lentUseAt(w: LentWalk, node: Node, parent: Node | null): LentUse | null
 }
 
 function lentWalk(w: LentWalk, node: Node | null, parent: Node | null): LentUse | null {
-	if (node == null || isNestedRoutineNode(node)) return null;
+	if (node == null || isScopeBoundary(node)) return null;
 	const here = lentUseAt(w, node, parent);
 	if (here != null) return here;
 	const transparent = node.kind == NodeKind.HiddenStdConv || node.kind == NodeKind.HiddenSubConv;

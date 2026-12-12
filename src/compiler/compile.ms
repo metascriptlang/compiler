@@ -13,6 +13,7 @@ import { ProcessErrorKind } from "std/process/errors";
 import { isAlphanumeric, isDigit } from "../lexer/chars";
 import { TestDeclData, NodeData, makeLoc, NodeFlag, BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDeclData, EnumDeclData, ExportDeclData, IdentifierData, ImportDeclData, MacroInvocationData, FunctionDeclData, UpdateExprData, Node, NodeKind, ProgramData, Symbol, Type, SymbolKind, VariableDeclData, createNodeAt } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
+import { isAssignOp } from "../ast/operators";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
 import { CheckerContext, CheckerError, stdSymbol, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryEntries, dispatchDeclaredEntry, installDispatchReadSink, DispatchRegistry, DispatchReadSink, DispMethodEntry, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry, moduleItemPaths } from "../checker/context";
@@ -7572,14 +7573,6 @@ function jsInstanceBindingName(node: Node): string {
 	return "";
 }
 
-function isAssignment(operator: string): boolean {
-	if (!operator.endsWith("=")) return false;
-	return match (operator) {
-		"==" | "!=" | "<=" | ">=" | "===" | "!==" => false,
-		_ => true,
-	};
-}
-
 function namesModuleBinding(target: Node): boolean {
 	if (target.kind == NodeKind.Identifier) return isModuleGlobalVar(target.resolvedSym);
 	if (target.kind == NodeKind.MemberExpr || target.kind == NodeKind.ArrayAccess) return false;
@@ -7595,7 +7588,7 @@ function namesModuleBinding(target: Node): boolean {
 function assignsModuleBinding(node: Node): boolean {
 	if (node.kind == NodeKind.BinaryExpr) {
 		const d = node.data as BinaryExprData;
-		if (isAssignment(d.operator) && namesModuleBinding(d.left)) return true;
+		if (isAssignOp(d.operator) && namesModuleBinding(d.left)) return true;
 	}
 	if (node.kind == NodeKind.UpdateExpr && namesModuleBinding((node.data as UpdateExprData).updateArg)) return true;
 	let found = false;

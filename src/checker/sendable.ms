@@ -4,6 +4,8 @@ import { membersOf, stmtsOf } from "./unitsInCheck";
 import { classMemberDecl, declOfStatement } from "./collectPass";
 import { ActorDeclData, BlockStmtData, ExprStmtData, ArrayAccessData, ArrayLiteralData, ArrayPatternData, ArrowFunctionData, AwaitExprData, BinaryExprData, CallExprData, ConditionalExprData, ConstructorDeclData, DecoratedDeclData, DestructuringDeclData, ForOfStmtData, FunctionDeclData, FunctionExprData, HiddenDerefData, HiddenStdConvData, IdentifierData, MatchCaseData, MatchExprData, MemberExprData, MethodDeclData, MoveExprData, NewExprData, Node, NodeFlag, NodeKind, ObjectLiteralData, ObjectPatternData, ObjectPatternPropData, OutExprData, PropertyDeclData, ReturnStmtData, SourceLocation, SpreadExprData, Symbol, SymbolKind, TestDeclData, ThrowStmtData, Type, TypeKind, UpdateExprData, VariableDeclData, YieldExprData, BuiltinKind, ProgramData, TypeAssertionData, createNodeAt } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
+import { isAssignOp, storesRightOperand } from "../ast/operators";
+import { isScopeBoundary } from "../ast/shape";
 import { exportedFunctionOf, decoratorNamed } from "./decoratorHelpers";
 import { CheckerContext, DispatchRegistry, addError, isGenericFn, isOutsideResolvedStd } from "./context";
 import { isAsyncFunctionNode } from "./freestanding";
@@ -1493,7 +1495,7 @@ function walkForMutableCaptures(node: Node | null, params: string[], reported: s
 		},
 		NodeKind.BinaryExpr | NodeKind.UpdateExpr => {
 			const target = node.kind == NodeKind.UpdateExpr ? (node.data as UpdateExprData).updateArg
-				: writesItsLeft((node.data as BinaryExprData).operator) ? (node.data as BinaryExprData).left : null;
+				: isAssignOp((node.data as BinaryExprData).operator) ? (node.data as BinaryExprData).left : null;
 			if (target != null) reportMutableCapture(target, true, params, reported, ctx, by);
 			forEachChild(node, (child: Node): void => { walkForMutableCaptures(child, params, reported, ctx, by, via); });
 		},
@@ -1545,10 +1547,6 @@ function reportMutableCapture(
 	if (!hasFlag(sym, SymbolFlag.Mutable) && !(written && sym.symbolKind == SymbolKind.Parameter)) return;
 	addError(ctx, "mutable variable '" + d.name + "' cannot be captured by " + by + " — use const or move", node.location.line, node.location.column);
 	reported.push(d.name);
-}
-
-function writesItsLeft(op: string): boolean {
-	return op.endsWith("=") && op != "==" && op != "===" && op != "!=" && op != "!==" && op != "<=" && op != ">=";
 }
 
 export function checkSpawnCaptures(ctx: CheckerContext, closureNode: Node, spawnNode: Node): void {
@@ -1764,13 +1762,8 @@ function refuseReturnedHandle(f: HandleFrame, value: Node | null): void {
 	if (f.returnsLeave && carriesHandle(f, value)) refuseHandleEscape(f, value!, "returning it");
 }
 
-function isNestedRoutine(n: Node): boolean {
-	return n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr
-		|| n.kind == NodeKind.ClassDecl || n.kind == NodeKind.MethodDecl || n.kind == NodeKind.ConstructorDecl;
-}
-
 function collectFrameLocals(node: Node, out: Symbol[]): void {
-	if (isNestedRoutine(node)) return;
+	if (isScopeBoundary(node)) return;
 	if (node.kind == NodeKind.ArrayPattern || node.kind == NodeKind.ObjectPattern) {
 		collectPatternSyms(node, out);
 		return;
@@ -1798,10 +1791,6 @@ function bindElements(f: HandleFrame, pattern: Node | null, value: Node): void {
 	for (const s of syms) f.binds.push({ sym: s, value, whole: false });
 }
 
-function isAssignOp(op: string): boolean {
-	return op == "=" || op == "??=" || op == "||=" || op == "&&=";
-}
-
 function elementWriteRoot(target: Node): Symbol | null {
 	if (target.kind != NodeKind.ArrayAccess) return null;
 	const array = peelView((target.data as ArrayAccessData).array);
@@ -1819,7 +1808,7 @@ function arrayReceiver(call: Node): Symbol | null {
 }
 
 function collectHandleFlows(f: HandleFrame, node: Node | null): void {
-	if (node == null || isNestedRoutine(node)) return;
+	if (node == null || isScopeBoundary(node)) return;
 	if (node.kind == NodeKind.VariableDecl) {
 		const init = (node.data as VariableDeclData).initializer;
 		if (init != null && node.resolvedSym != null) f.binds.push({ sym: node.resolvedSym!, value: init, whole: true });
@@ -1830,7 +1819,7 @@ function collectHandleFlows(f: HandleFrame, node: Node | null): void {
 		const d = node.data as ForOfStmtData;
 		if (node.resolvedSym != null) f.binds.push({ sym: node.resolvedSym!, value: d.forOfIterable, whole: false });
 		bindElements(f, d.forOfPattern, d.forOfIterable);
-	} else if (node.kind == NodeKind.BinaryExpr && isAssignOp((node.data as BinaryExprData).operator)) {
+	} else if (node.kind == NodeKind.BinaryExpr && storesRightOperand((node.data as BinaryExprData).operator)) {
 		const d = node.data as BinaryExprData;
 		const target = peelView(d.left);
 		if (target.kind == NodeKind.Identifier && target.resolvedSym != null) f.binds.push({ sym: target.resolvedSym!, value: d.right, whole: true });
@@ -1885,7 +1874,7 @@ function holdAliasRoots(f: HandleFrame, n: Node | null): boolean {
 		},
 		NodeKind.BinaryExpr => {
 			const d = p.data as BinaryExprData;
-			if (isAssignOp(d.operator)) return holdAliasRoots(f, d.right);
+			if (storesRightOperand(d.operator)) return holdAliasRoots(f, d.right);
 			if (d.operator != "??" && d.operator != "||" && d.operator != "&&") return false;
 			const a = holdAliasRoots(f, d.left);
 			return holdAliasRoots(f, d.right) || a;
@@ -1963,7 +1952,7 @@ function carriesHandle(f: HandleFrame, n: Node | null): boolean {
 		},
 		NodeKind.BinaryExpr => {
 			const d = p.data as BinaryExprData;
-			if (isAssignOp(d.operator) || d.operator == ",") return carriesHandle(f, d.right);
+			if (storesRightOperand(d.operator) || d.operator == ",") return carriesHandle(f, d.right);
 			return (d.operator == "??" || d.operator == "||" || d.operator == "&&") && (carriesHandle(f, d.left) || carriesHandle(f, d.right));
 		},
 		NodeKind.MemberExpr => carriesHandle(f, (p.data as MemberExprData).object) && holdsAwaitable(p.nodeType, []),
@@ -1984,7 +1973,7 @@ function callCarriesHandle(f: HandleFrame, call: Node): boolean {
 }
 
 function containsHandle(f: HandleFrame, n: Node | null): boolean {
-	if (n == null || isNestedRoutine(n)) return false;
+	if (n == null || isScopeBoundary(n)) return false;
 	if (n.kind == NodeKind.Identifier) return n.resolvedSym != null && f.holders.includes(n.resolvedSym!);
 	if (isBorrowingSpawn(f, n)) return true;
 	let found = false;
@@ -2093,7 +2082,7 @@ function checkHandleCallback(f: HandleFrame, arg: Node): void {
 
 function walkHandleUses(f: HandleFrame, node: Node | null): void {
 	if (node == null) return;
-	if (isNestedRoutine(node)) {
+	if (isScopeBoundary(node)) {
 		const held = capturedHolder(f, node);
 		if (held != null) refuseHandleEscape(f, held, "capturing it in a closure");
 		return;
@@ -2114,7 +2103,7 @@ function walkHandleUses(f: HandleFrame, node: Node | null): void {
 		},
 		NodeKind.BinaryExpr => {
 			const d = node.data as BinaryExprData;
-			if (isAssignOp(d.operator) && carriesHandle(f, d.right)) refuseUnlessKept(f, d.left, d.right);
+			if (storesRightOperand(d.operator) && carriesHandle(f, d.right)) refuseUnlessKept(f, d.left, d.right);
 		},
 		NodeKind.CallExpr => checkHandleArguments(f, node),
 		NodeKind.AwaitExpr => { f.awaited.push(peelView((node.data as AwaitExprData).awaitArg)); },

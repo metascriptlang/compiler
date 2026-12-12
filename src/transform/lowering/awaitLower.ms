@@ -38,6 +38,7 @@ import {
 import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, SymSet, createSymSet, symSetAdd, symSetContains, noteFact, reportTransformError } from "../context";
 import { skipsModule } from "../moduleFacts";
 import { forEachChild, anyDescendant, Visit, mapChildren } from "../../ast/visitor";
+import { isRoutineOrTestNode } from "../../ast/shape";
 import { walkExpandBlocksHooked, containsExprKind, walkNode } from "../walker";
 import { cloneIdent, makeCall, makeVarDecl, makeExprStmt, makeNumber, makeIdentResolved, makeBlock, makeReturn, makeString, makeIf, makeBinary, makeAssign, makeDefaultValue, unboxVoidPtrToTyped, runtimeRef, makeNull, attachedOpSym, makeTypedIdentResolved, isRuntimeProcSym, ownedInFuture, isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck, makeFutureTakeRead, typedFutureReadFn, makeBool, makeUnary, makeTryFinally } from "../util";
 import { lowerDefer } from "./deferLower";
@@ -679,11 +680,6 @@ function isSpawnNode(n: Node): boolean {
 	return sym != null && sym.builtinKind == BuiltinKind.PromiseSpawn;
 }
 
-function isRoutineNode(n: Node): boolean {
-	return n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr
-		|| n.kind == NodeKind.MethodDecl || n.kind == NodeKind.ConstructorDecl || n.kind == NodeKind.TestDecl;
-}
-
 function routineFlags(n: Node): string {
 	return match (n.kind) {
 		NodeKind.FunctionDecl => (n.data as FunctionDeclData).fnFlags,
@@ -709,7 +705,7 @@ function isSlotJoined(n: Node): boolean {
 
 function holdSpawns(n: Node | null, ctx: TransformContext): void {
 	if (n == null) return;
-	if (isRoutineNode(n)) {
+	if (isRoutineOrTestNode(n)) {
 		joinHeldInRoutine(n, ctx);
 		return;
 	}
@@ -814,7 +810,7 @@ function scanJoins(n: Node | null, nested: boolean, awaited: SymSet, others: Sym
 		}
 		return;
 	}
-	const inner = nested || isRoutineNode(n);
+	const inner = nested || isRoutineOrTestNode(n);
 	forEachChild(n, (c: Node): void => { scanJoins(c, inner, awaited, others); });
 }
 
@@ -883,13 +879,13 @@ function suspendsOnJs(fn: Node, body: Node): boolean {
 	if (kind.has(RoutineFlag.Generator)) return false;
 	return anyDescendant(body, (c: Node): Visit => {
 		if (c.kind == NodeKind.AwaitExpr) return Visit.Hit;
-		return c !== body && (isRoutineNode(c) || c.kind == NodeKind.ClassDecl) ? Visit.Skip : Visit.Descend;
+		return c !== body && (isRoutineOrTestNode(c) || c.kind == NodeKind.ClassDecl) ? Visit.Skip : Visit.Descend;
 	});
 }
 
 function hasOwnSpawn(n: Node | null): boolean {
 	return anyDescendant(n, (c: Node): Visit => {
-		if (isRoutineNode(c)) return Visit.Skip;
+		if (isRoutineOrTestNode(c)) return Visit.Skip;
 		return isSpawnNode(c) ? Visit.Hit : Visit.Descend;
 	});
 }
@@ -974,7 +970,7 @@ function programHasActorsJs(): boolean {
 export function noteLendsJs(n: Node, ctx: TransformContext, raiser: boolean): Node {
 	mapChildren(n, (c: Node): Node => c == null ? c : noteLendsJs(c, ctx, raiser));
 	if (n.kind != NodeKind.CallExpr) {
-		if (!raiser && isRoutineNode(n)) scopeAwaitsJs(n, ctx);
+		if (!raiser && isRoutineOrTestNode(n)) scopeAwaitsJs(n, ctx);
 		return n;
 	}
 	if (raiser) return isActorLend(n) ? wrapActorLend(n, "msRaiserActorLend") : n;
@@ -1039,7 +1035,7 @@ function scopeAwaitsJs(fn: Node, ctx: TransformContext): void {
 	};
 	const wrap = (c: Node): Node => {
 		if (c == null) return c;
-		if (isRoutineNode(c) || c.kind == NodeKind.ClassDecl) return c;
+		if (isRoutineOrTestNode(c) || c.kind == NodeKind.ClassDecl) return c;
 		mapChildren(c, wrap);
 		if (c.kind == NodeKind.TryCatchStmt) {
 			const t = c.data as TryCatchStmtData;
@@ -1078,6 +1074,6 @@ function scopeAwaitsJs(fn: Node, ctx: TransformContext): void {
 function hasOwnAwait(body: Node): boolean {
 	return anyDescendant(body, (c: Node): Visit => {
 		if (c.kind == NodeKind.AwaitExpr) return Visit.Hit;
-		return c !== body && (isRoutineNode(c) || c.kind == NodeKind.ClassDecl) ? Visit.Skip : Visit.Descend;
+		return c !== body && (isRoutineOrTestNode(c) || c.kind == NodeKind.ClassDecl) ? Visit.Skip : Visit.Descend;
 	});
 }

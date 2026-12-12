@@ -4,6 +4,7 @@
 import { ctorBodyPosition, ctorVariantIndex, isCtorSignature } from "../../checker/ctorRoutine";
 import { isRuntimeProcSym, isRuntimeProcCall } from "../../transform/util";
 import { forEachChild } from "../../ast/visitor";
+import { isAssignOp, isEagerAssignOp } from "../../ast/operators";
 import { resolveOverloadWinner, overloadAt } from "../c/names";
 import { getOpByKey } from "../c/types";
 import { refuseOwnershipCall, refuseUnknownRuntimeProc, ownershipRow, ROW_HELD, ROW_STR_CONCAT, ROW_STR_TEXT, ROW_UNOWNED_TAKE, ROW_UNOWNED_GIVE, ROW_UNOWNED_PEEK } from "./drcRows";
@@ -376,16 +377,8 @@ function bitwiseOpcode(op: string): RaiserOpcode {
 	};
 }
 
-export function isAssignOp(op: string): boolean {
-	return op == "=" || isCompoundAssignOp(op);
-}
-
 function isCompoundAssignOp(op: string): boolean {
-	return match (op) {
-		"+=" | "-=" | "*=" | "/=" | "%=" | "**=" => true,
-		"&=" | "|=" | "^=" | "<<=" | ">>=" | ">>>=" => true,
-		_ => false,
-	};
+	return op != "=" && isEagerAssignOp(op);
 }
 
 function emitBitwise(s: RaiserCompState, op: string, dest: int32, lReg: int32, rReg: int32, t: Type | null): void {
@@ -2199,7 +2192,7 @@ function writesLocals(node: Node): boolean {
 	if (node.kind == NodeKind.UpdateExpr || node.kind == NodeKind.OutExpr || node.kind == NodeKind.HiddenAddr || node.kind == NodeKind.BlockStmt) return true;
 	if (node.kind == NodeKind.BinaryExpr) {
 		const op = (node.data as BinaryExprData).operator;
-		if (op == "=" || isCompoundAssignOp(op)) return true;
+		if (isAssignOp(op)) return true;
 	}
 	let found = false;
 	forEachChild(node, (child: Node): void => {

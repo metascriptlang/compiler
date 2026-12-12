@@ -28,6 +28,7 @@ import {
 	TypeAssertionData, HiddenStdConvData, AttachedOp,
 } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
+import { isAssignOp } from "../ast/operators";
 import { getAttachedOp, unwrapRef, unwrapRefNullUnion } from "../checker/types";
 import { lookupInstanceHook } from "../checker/instantiate";
 import { setFlag, hasFlag, isCursorSym, SymbolFlag, routineFlagSet, RoutineFlag } from "../checker/symbol";
@@ -36,7 +37,7 @@ import { parseSource } from "../parser/statements/validation";
 import { checkProgram } from "../checker/checkPass";
 import { CK_ROOT_OF, Partitions, createPartitions, variableId, registerVariable as registerPartitionVariable, ufRoot, ufConnect, potentialMutation, dangerousMutation, containsPointer } from "../checker/varPartitions";
 import { calledRoutineType, judgedImmutableModuleConst, isViewCall, receiverOf, routineBody, viewCallSources } from "../checker/effects";
-import { ANY_HEAP_SLOT, APPEND_SLOT, UNOWNED_TARGET_SLOT, addressSlots, callerDefsOf, callsPlainRoutine, canAlias, canOwn, collectsHeld, createRoutineDecls, createWriteSummaries, holdsUnownedRead, isAssign, LocalDefs, mayWrite, noteHeldAcrossCallbacks, reachesModuleState, readsArrayData, readsUnownedEdge, releasesAnything, retainsArg, runsCallbacks, runsHooks, stepSlot, storesUnownedEdge, valueFieldSlots, viewReturnSlots, WriteEffects } from "./writeEffects";
+import { ANY_HEAP_SLOT, APPEND_SLOT, UNOWNED_TARGET_SLOT, addressSlots, callerDefsOf, callsPlainRoutine, canAlias, canOwn, collectsHeld, createRoutineDecls, createWriteSummaries, holdsUnownedRead, LocalDefs, mayWrite, noteHeldAcrossCallbacks, reachesModuleState, readsArrayData, readsUnownedEdge, releasesAnything, retainsArg, runsCallbacks, runsHooks, stepSlot, storesUnownedEdge, valueFieldSlots, viewReturnSlots, WriteEffects } from "./writeEffects";
 import { makeCtx } from "../transform/testUtil";
 import { RcInfo, classifyType } from "./classify";
 import { isAwaitable, isReadonlyView, withoutReadonlyView, ownedEdgeOf, isSinkTypeForParam } from "../checker/types";
@@ -377,7 +378,7 @@ function bindsOwnerThatCanHold(site: Node, view: Symbol | null, held: Type | nul
 function reassignedAfter(p: Partitions, vid: int32, time: int32): boolean {
 	for (let k = 0; k < writeSites.length; k += 1) {
 		const site = writeSites[k];
-		if (writeTimes[k] > time && site.kind == NodeKind.BinaryExpr && isAssign((site.data as BinaryExprData).operator) && variableId(p, getIdentSym((site.data as BinaryExprData).left)) == vid) return true;
+		if (writeTimes[k] > time && site.kind == NodeKind.BinaryExpr && isAssignOp((site.data as BinaryExprData).operator) && variableId(p, getIdentSym((site.data as BinaryExprData).left)) == vid) return true;
 	}
 	return false;
 }
@@ -845,7 +846,7 @@ function namesOf(routine: Node): Symbol[] {
 			},
 			NodeKind.BinaryExpr => {
 				const bd = n.data as BinaryExprData;
-				if (isAssign(bd.operator)) assignedLocal(bd.left);
+				if (isAssignOp(bd.operator)) assignedLocal(bd.left);
 			},
 			NodeKind.UpdateExpr => assignedLocal((n.data as { updateOp: string, updateArg: Node, isPrefix: boolean }).updateArg),
 			NodeKind.HiddenAddr => assignedLocal(n),

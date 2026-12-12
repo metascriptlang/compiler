@@ -18,6 +18,7 @@ import { int64Bits } from "../utils/stdBackport";
 import { viewRefusal } from "./assignable";
 import { checkSendableSource, checkNoThrowSource } from "./sendable";
 import { forEachChild } from "../ast/visitor";
+import { isAssignOp } from "../ast/operators";
 import { isFunctionLike } from "./freestanding";
 import { hasFlag, isFrameValue } from "./symbol";
 
@@ -1283,16 +1284,12 @@ function outlivesItsCString(expr: Node): boolean {
 }
 
 function assignsName(n: Node, name: string): boolean {
-	const target: Node | null = n.kind == NodeKind.BinaryExpr && writesItsLeft((n.data as BinaryExprData).operator) ? (n.data as BinaryExprData).left
+	const target: Node | null = n.kind == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator) ? (n.data as BinaryExprData).left
 		: n.kind == NodeKind.UpdateExpr ? (n.data as UpdateExprData).updateArg : null;
 	if (target != null && target.kind == NodeKind.Identifier && (target.data as IdentifierData).name == name) return true;
 	let found = false;
 	forEachChild(n, (c: Node): void => { if (!found && assignsName(c, name)) found = true; });
 	return found;
-}
-
-function writesItsLeft(op: string): boolean {
-	return op.endsWith("=") && op != "==" && op != "===" && op != "!=" && op != "!==" && op != "<=" && op != ">=";
 }
 
 function reportDanglingCString(ctx: CheckerContext, expr: Node, source: Node): void {
