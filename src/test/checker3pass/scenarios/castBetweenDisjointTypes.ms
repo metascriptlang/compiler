@@ -119,3 +119,39 @@ test "as from an integer narrower than an address to a pointer is refused, namin
 		assert text.contains(c[1]), c[0] + " must be refused: " + text;
 	}
 }
+
+const MEMBERS = `
+struct P { x: int32; }
+struct Q { y: string; }
+type RA = { ok: true, value: P } | { ok: false, error: string };
+type RQ = { ok: true, value: Q } | { ok: false, error: string };
+type ResA<T> = { ok: true, value: T } | { ok: false, error: string };
+function made(): RA { return { ok: false, error: "e" }; }
+const b: RA = { ok: true, value: { x: 7 } };
+const g: ResA<P> = { ok: true, value: { x: 7 } };
+const e: RA = { ok: false, error: "e" };
+const p: P = { x: 1 };
+const r = made();
+`;
+
+test "as from a member into a union holding no member it overlaps is refused" {
+	const narrowed = "cannot convert { ok: true; value: P; } to ";
+	const why = " — it is no member of the union and converts to none of its members; build the member you mean from its fields";
+	const cases: string[][] = [
+		["const q = b as RQ;", narrowed + "{ ok: false; error: string; } | { ok: true; value: Q; }" + why],
+		["const q = g as ResA<Q>;", narrowed + "ResA<Q>" + why],
+		["if (r.ok) { const q = r as RQ; }", narrowed + "{ ok: false; error: string; } | { ok: true; value: Q; }" + why],
+		["const q = p as (Q | string);", "cannot convert P to Q | string" + why],
+	];
+	for (const c of cases) {
+		const text = refusal(MEMBERS + c[0]);
+		assert text.contains(c[1]), c[0] + " must be refused: " + text;
+	}
+}
+
+test "as from a member into a union holding it or a member it overlaps still checks" {
+	for (const use of ["const q = b as RA;", "const q = e as RQ;", "const q = p as (P | string);", "const q = g as ResA<P>;", "if (!r.ok) { const q = r as RQ; }"]) {
+		const text = refusal(MEMBERS + use);
+		assert text == "", use + " must check: " + text;
+	}
+}
