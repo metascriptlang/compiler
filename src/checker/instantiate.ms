@@ -441,6 +441,18 @@ function instanceHook(owner: Symbol, types: readonly Unowned<Type>[], op: Attach
 	return null;
 }
 
+export function instanceHookKey(modulePath: string, name: string): string {
+	return `${modulePath}\u0000${name}`;
+}
+
+export function checkedInstanceHooks(): HashMap<string, Symbol> {
+	const byKey = new HashMap<string, Symbol>();
+	for (const hooks of _instanceHooks.values()) {
+		for (const hook of hooks) byKey.set(instanceHookKey(hook.sym.modulePath, hook.sym.name), hook.sym);
+	}
+	return byKey;
+}
+
 export function declaresInstanceHooks(owner: Symbol): boolean {
 	const hooks = _instanceHooks.get(owner);
 	return hooks != null && hooks.length > 0;
