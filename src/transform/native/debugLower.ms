@@ -1,10 +1,12 @@
 // console.log(a, b) becomes msPrintln(str(a) + " " + str(b)); a value type or class
 // arrives already converted by the checker's std dump call.
 
-import { Node, NodeKind, SourceLocation, CallExprData, Type, TypeKind, Symbol, SymbolKind, BuiltinKind } from "../../ast/node";
-import { getBuiltinKind, isNumeric, isIntegerType, stringType, booleanType, unwrapRef, isMaybeType, unwrapMaybeType, peelTransparentInstance, literalBase, isStringLike, isNullableBigInt, createFunction, unwrapRefNullUnion } from "../../checker/types";
-import { TransformContext, mintSym } from "../context";
-import { makeIdentResolved, makeTypedIdentResolved, compilerFuncSym, makeCall, makeString, makeBool, makeBinary, makeMember, makeConditional, enumToStringSym, runtimeRef, makeFnDecl, makeBlock, makeReturn, makeNull } from "../util";
+import { Node, NodeKind, SourceLocation, CallExprData, SpreadExprData, ProgramData, DeclKind, Type, TypeKind, Symbol, SymbolKind, BuiltinKind } from "../../ast/node";
+import { getBuiltinKind, isNumeric, isIntegerType, stringType, booleanType, int32Type, typeDisplayName, unwrapRef, isMaybeType, unwrapMaybeType, peelTransparentInstance, literalBase, isStringLike, isNullableBigInt, createFunction, unwrapRefNullUnion } from "../../checker/types";
+import { TransformContext, mintSym, freshTempSym, newLoweredSym, reportTransformError } from "../context";
+import { makeIdentResolved, makeTypedIdentResolved, compilerFuncSym, makeCall, makeString, makeBool, makeBinary, makeMember, makeConditional, enumToStringSym, runtimeRef, makeFnDecl, makeBlock, makeReturn, makeNull, makeVarDecl, makeAssign, makeExprStmt, makeWhile, makeNumber, makeArrayAccess, counterType, makeCounterStep } from "../util";
+import { viewRef } from "../desugar/arraySpreadLower";
+import { walkNode } from "../walker";
 import { charToString } from "./stringOpLower";
 import { cloneIfPure } from "../place";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
@@ -124,6 +126,114 @@ function callTextRoutine(sym: Symbol, param: Symbol, paramType: Type, text: Node
 	return call;
 }
 
+function hasSpread(args: Node[]): boolean {
+	for (const arg of args) { if (arg.kind == NodeKind.SpreadExpr) return true; }
+	return false;
+}
+
+// console.log(a, ...xs, b) prints every element of a spread as one argument, so a line holding a spread is
+// built by a routine that walks each spread source; one space goes between items, and an empty spread adds none.
+function spreadLineText(args: Node[], loc: SourceLocation, ctx: TransformContext, text: (value: Node) => Node): Node {
+	const params: Symbol[] = [];
+	const paramTypes: Type[] = [];
+	const paramNames: string[] = [];
+	const callArgs: Node[] = [];
+	const line = lineLocal(ctx, "echoLine", loc);
+	const sep = lineLocal(ctx, "echoSep", loc);
+	const body: Node[] = [line.decl, sep.decl];
+	for (const arg of args) {
+		const spread = arg.kind == NodeKind.SpreadExpr;
+		const value = spread ? (arg.data as SpreadExprData).spreadArg : text(arg);
+		const valueType = value.nodeType;
+		if (valueType == null) throw new Error("internal: a console.log argument reached its text lowering without a type");
+		const param = mintSym(ctx, SymbolKind.Parameter, "x" + params.length.toString(), valueType);
+		params.push(param);
+		paramTypes.push(valueType);
+		paramNames.push(param.name);
+		callArgs.push(value);
+		if (!spread) {
+			appendItem(body, line.sym, sep.sym, makeTypedIdentResolved(param, valueType, loc), loc);
+			continue;
+		}
+		const indexType = counterType(ctx);
+		const at = freshTempSym(ctx, "echoAt", indexType);
+		const atDecl = makeVarDecl(at.name, makeNumber(0, loc), DeclKind.Let, loc);
+		atDecl.resolvedSym = at;
+		atDecl.nodeType = indexType;
+		body.push(atDecl);
+		const item = makeArrayAccess(viewRef(param, valueType, loc), makeTypedIdentResolved(at, indexType, loc), loc);
+		if (isStringLike(peelTransparentInstance(valueType))) item.nodeType = stringType();
+		if (item.nodeType == null) {
+			reportTransformError(ctx, `a spread of '${typeDisplayName(valueType)}' into console.log is unsupported: spread an array, a tuple or a string`, value.location);
+			continue;
+		}
+		const each: Node[] = [];
+		appendItem(each, line.sym, sep.sym, text(item), loc);
+		each.push(makeCounterStep(at, indexType, loc));
+		const length = makeMember(viewRef(param, valueType, loc), "length", loc);
+		length.nodeType = int32Type();
+		const more = makeBinary(makeTypedIdentResolved(at, indexType, loc), "<", length, loc);
+		more.nodeType = booleanType();
+		body.push(makeWhile(more, makeBlock(each, loc), loc));
+	}
+	body.push(makeReturn(makeTypedIdentResolved(line.sym, stringType(), loc), loc));
+	const sym = mintSym(ctx, SymbolKind.Function, "$echoLine" + _placeholderFnDecls.length.toString(), null);
+	const unknowns: string[] = [];
+	for (const _ of params) unknowns.push("unknown");
+	const fnNode = makeFnDecl(sym.name, params, unknowns, makeBlock(body, loc), "", "string", loc);
+	fnNode.nodeType = createFunction(paramTypes, paramNames, stringType());
+	sym.symbolType = fnNode.nodeType;
+	fnNode.resolvedSym = sym;
+	_placeholderFnDecls.push(fnNode);
+	const call = makeCall(makeTypedIdentResolved(sym, fnNode.nodeType, loc), callArgs, loc);
+	call.nodeType = stringType();
+	return call;
+}
+
+// The Raiser keeps console.log as its own opcode and formats each argument while concatenating, as its string `+`
+// does, so its line routine leaves every item as it is.
+export function lowerEchoSpreadsRaiser(program: Node, ctx: TransformContext): Node {
+	const result = walkNode(program, (node: Node): Node => {
+		if (node.kind != NodeKind.CallExpr || echoSym(node) == null) return node;
+		const cd = node.data as CallExprData;
+		if (!hasSpread(cd.arguments)) return node;
+		cd.arguments = [spreadLineText(cd.arguments, node.location, ctx, (value: Node): Node => value)];
+		return node;
+	});
+	const routines = takePlaceholderFns();
+	if (result.kind == NodeKind.Program) {
+		for (const decl of routines) (result.data as ProgramData).programStmts.push(decl);
+	} else if (routines.length != 0) {
+		throw new Error("internal: a console.log line routine was built outside a program");
+	}
+	return result;
+}
+
+interface LineLocal { sym: Symbol; decl: Node; }
+
+function lineLocal(ctx: TransformContext, prefix: string, loc: SourceLocation): LineLocal {
+	const sym = newLoweredSym(ctx, SymbolKind.Variable, "__" + prefix + "_" + ctx.tempCounter.toString(), stringType(), true);
+	ctx.tempCounter += 1;
+	const empty = makeString("", loc);
+	empty.nodeType = stringType();
+	const decl = makeVarDecl(sym.name, empty, DeclKind.Let, loc);
+	decl.resolvedSym = sym;
+	decl.nodeType = stringType();
+	return { sym, decl };
+}
+
+// line = line + sep + text; sep = " ";
+function appendItem(out: Node[], line: Symbol, sep: Symbol, text: Node, loc: SourceLocation): void {
+	const withSep = makeBinary(makeTypedIdentResolved(line, stringType(), loc), "+", makeTypedIdentResolved(sep, stringType(), loc), loc);
+	withSep.nodeType = stringType();
+	const joined = makeBinary(withSep, "+", text, loc);
+	joined.nodeType = stringType();
+	out.push(makeExprStmt(makeAssign(makeTypedIdentResolved(line, stringType(), loc), joined, loc), loc));
+	const space = makeString(" ", loc);
+	space.nodeType = stringType();
+	out.push(makeExprStmt(makeAssign(makeTypedIdentResolved(sep, stringType(), loc), space, loc), loc));
+}
+
 function isJsonValueData(t: Type): boolean {
 	return getBuiltinKind(t) == BuiltinKind.JsonValueData;
 }
@@ -160,6 +270,7 @@ export function rewriteEcho(node: Node, ctx: TransformContext): Node {
 	if (cd.arguments.length == 0) {
 		return makeCall(runtimeRef(sink, loc), [makeString("", loc)], loc);
 	}
+	if (hasSpread(cd.arguments)) return makeCall(runtimeRef(sink, loc), [spreadLineText(cd.arguments, loc, ctx, (value: Node): Node => echoCoerceArg(value, loc, ctx))], loc);
 	const coerced: Node[] = [];
 	for (const arg of cd.arguments) coerced.push(echoCoerceArg(arg, loc, ctx));
 	if (coerced.length == 1) {
