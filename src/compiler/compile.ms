@@ -4527,6 +4527,7 @@ function verifyAgainstCold(warmDir: string, warmDiagnostics: string[], warmFaile
 		args.push(arg);
 	}
 	const prevVerify = withEnv("MSC_IC_VERIFY", null);
+	const prevFlows = withEnv("MSC_FLOWS", null);
 	const prevDump = withEnv("MSC_IC_VERIFY_DUMP", coldDir);
 	const prevCache = withEnv("MSC_CACHE_DIR", cacheDir);
 	const prevGlobal = withEnv("MSC_NO_GLOBAL_CACHE", "1");
@@ -4534,6 +4535,7 @@ function verifyAgainstCold(warmDir: string, warmDiagnostics: string[], warmFaile
 	const cold = execFileResult(execPath, args, cwd());
 	restoreEnv("MSC_IC_VERIFY_DIAGNOSTICS", prevDiagnostics);
 	restoreEnv("MSC_IC_VERIFY", prevVerify);
+	restoreEnv("MSC_FLOWS", prevFlows);
 	restoreEnv("MSC_IC_VERIFY_DUMP", prevDump);
 	restoreEnv("MSC_CACHE_DIR", prevCache);
 	restoreEnv("MSC_NO_GLOBAL_CACHE", prevGlobal);
