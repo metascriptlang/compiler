@@ -4532,6 +4532,12 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 		}
 		const substitutedValue = skipModifier(substituted);
 		if (substitutedValue != null && instantiatedUnionBehind(substitutedValue).kind == TypeKind.Union && arg.nodeType != null) {
+			const unionFit = hasGenericParams(substitutedValue) ? null : fitUnionIntoUnion(arg, peelTransparentInstance(arg.nodeType), peelTransparentInstance(substitutedValue));
+			if (unionFit != null) {
+				cd.arguments[pi] = unionFit;
+				if (pi < argTypes.length) argTypes[pi] = substitutedValue;
+				continue;
+			}
 			let uw = widenVariantToUnion(arg, substitutedValue, arg.nodeType, ctx);
 			if (uw == null as unknown as Node) uw = fitNumericIntoUnion(ctx, arg, arg.nodeType, substitutedValue);
 			if (uw != null as unknown as Node) {
