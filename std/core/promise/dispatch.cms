@@ -686,7 +686,6 @@ when (!wasm && !emcc) {
 			clockAdvancing = true;
 			processCallbacks(d, didWork);
 			while (true) {
-				while (clockInFlight() && monoTimeMs() < landUntil) msRunOnce(1);
 				lockTimers();
 				if (clockTimers.len == 0 || (clockTimers.data[0].finishAtMs as number) > target) {
 					unlockTimers();
@@ -696,6 +695,11 @@ when (!wasm && !emcc) {
 					unlockTimers();
 					clockAdvancing = false;
 					return CLOCK_FIRE_LIMIT;
+				}
+				if (!clockTimers.data[0].cancelled && clockInFlight() && monoTimeMs() < landUntil) {
+					unlockTimers();
+					while (clockInFlight() && monoTimeMs() < landUntil) msRunOnce(1);
+					continue;
 				}
 				const t = clockTimerTake();
 				const at = t.finishAtMs;
@@ -761,6 +765,20 @@ when (!wasm && !emcc) {
 		function clockDateNow(wall: number): number {
 			if (!clockHeld || !clockHome()) return wall;
 			return clockEpochMs + (clockNowMs - clockTakenMs);
+		}
+
+		@exportName("msClockNextDueMs")
+		@checks(false)
+		function clockNextDueMs(): number {
+			let due: number = -1;
+			lockTimers();
+			for (let i: int32 = 0; clockHeld && i < clockTimers.len; i++) {
+				if (clockTimers.data[i].cancelled || (clockTimers.data[i].fut == null && clockTimers.data[i].cb.fn == null)) continue;
+				due = clockTimers.data[i].finishAtMs as number;
+				break;
+			}
+			unlockTimers();
+			return due;
 		}
 
 		@exportName("msClockSettleAdmit")
