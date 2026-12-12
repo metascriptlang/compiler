@@ -28,7 +28,7 @@ import { isNodeWireMetaField } from "../raiser/wire";
 import { isMetaNodeSym } from "../compiler/meta/nodeSym";
 import { isContextSensitive, isLiteralTree } from "./speculate";
 import { forEachChild, bodyAwaits, isFuncBoundary } from "../ast/visitor";
-import { ScopeKind, moduleScopeOf, openScope, closeScope, SymbolFlag, findOverloadImpl, hasFlag, hasOverloads, isTypeSymbol, lookupSymbol, makeSymbol, makeSymbolState, markConsumed, setFlag, symbolCarried, parentClassSymOf, enumMemberName, RoutineFlag, routineFlagSet, classDeclNodeOf, builtinKindName } from "./symbol";
+import { ScopeKind, moduleScopeOf, openScope, closeScope, SymbolFlag, findOverloadImpl, hasFlag, isDeclaredCompileTime, hasOverloads, isTypeSymbol, lookupSymbol, makeSymbol, makeSymbolState, markConsumed, setFlag, symbolCarried, parentClassSymOf, enumMemberName, RoutineFlag, routineFlagSet, classDeclNodeOf, builtinKindName } from "./symbol";
 import { isBuiltinDirective } from "./decoratorHelpers";
 import { expandTemplate, isTemplateSym, gensymSplicePrefix, referencedParams, substituteParams } from "./template";
 import { isJsKeptFunction, withoutNullMember, heldProperty, typeAsReadName, isReadonlyArray, READONLY_ARRAY_WRITE, unwrapCursor, boxedCountedReference, boxedReferenceRefusal, boundParamName, enterSpeculation, leaveSpeculation, TypeVisitSet, typeVisitAdd, isOutParam, widenNumberLiteralType, unionHasMemberOfKind, isArrayType, nonPrimitiveType, isPlainDataType, needsValueCopy, peelTransparentInstance, skipModifier, peelSink, isPlainFunctionPointer, symGenericParams, builtinGenericParams, genericParamsOf, genericParamNamesOf, distinctCallTarget, distinctBody, borrowedDotBase, createVar, UnifyBindings, booleanType, collectStringDiscriminantValues, createArc, isReadonlyView, withoutReadonlyView, createReadonlyView, createArray, createEnumLiteral, createFunction, createGenericInstance, createLocked, createPrimitive, createPromise, createRef, createSpawnHandle, createUnifyBindings, detectUnionDiscriminant, duFieldRequiresNarrowing, duSharedFieldOffsetDiffers, errorType, findFieldInVariant, enumMemberLiteralOf, findVariantByFieldName, float64Type, getDiscriminantName, getElementType, getMinArity, getProperty, getResultOkType, getReturnType, hasGenericParams, inferredType, instantiateGenericBody, int32Type, isAffineAwaitable, isAtomicRef, isAwaitable, isBrandDistinct, isDiscriminatedUnion, isIntegerType, isLockedRef, isMaybeType, isNumeric, lockedPayloadType, unknownRefusal, unknownRefusalText, UnknownRefusal, isResult, isStringLike, isUnknownType, isUnresolvedType, acceptsVoid, mergeUnifyBindings, nullType, peelToStructOrUnion, positionalFieldsOf, setMinArity, stringType, typeDisplayName, typeNameOf, unifyType, unionVariantHasProperty, createUnion, unwrapRef, unwrapRefBase, unwrapRefNullUnion, unwrapVarargs, voidType, findVariantByBooleanDiscriminant, booleanLiteralValue, createBooleanLiteral, peelThrough, PEEL_ALL, duSharedFieldSlotDiffers, awaitedType, getResultErrType, isPrimitiveKindName, isTypeofTag, createStringLiteral, callMinArity, functionSlotOf, duVariantIndexOfType, derivesFromClass, isIterator, PEEL_ALIAS, isStdCollection, isPlainObjectType, isBuiltinKeyType, bindParam, bindAt, boundSlot, substituteBound, substituteParams as substituteTypeParams, declaredTypeParams, declaredParamsOf, defaultTypeArg, isArrayShaped, createTuple, instantiatedUnionBehind, createSink, mappedIsGeneric, primitiveThroughMapped, literalBase, mappedModifiers, MappedModifier, literalUnionBase, holdsInferred, createBorrow, typedArrayElement, withoutUnowned } from "./types";
@@ -2275,7 +2275,7 @@ function compileTimeCallee(node: Node): Symbol | null {
 	if (set == null) return null;
 	const idx = d.resolvedOverloadIdx;
 	const winner = idx > 0 && idx - 1 < set.overloads.length ? set.overloads[idx - 1] : set;
-	return hasFlag(winner, SymbolFlag.CompileTime) ? winner : null;
+	return isDeclaredCompileTime(winner) ? winner : null;
 }
 
 function evalCompileTimeCall(ctx: CheckerContext, node: Node, callType: Type): Type {
@@ -2905,7 +2905,7 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 	}
 	const textSym = node.resolvedSym != null ? node.resolvedSym : d.callee.resolvedSym;
 	if (textSym != null && !isEngineCheckMode()
-		&& (ctx.currentFunction == null || !hasFlag(ctx.currentFunction, SymbolFlag.CompileTime))
+		&& (ctx.currentFunction == null || !isDeclaredCompileTime(ctx.currentFunction))
 		&& (textSym.builtinKind == BuiltinKind.MetaError || textSym.builtinKind == BuiltinKind.MetaWarning
 			|| textSym.builtinKind == BuiltinKind.MetaSplice || textSym.builtinKind == BuiltinKind.MetaGetTypeArg)) {
 		addError(ctx, `'${textSym.name}' can only be called at compile time`, node.location.line, node.location.column);
