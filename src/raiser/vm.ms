@@ -20,7 +20,7 @@ import {
 	holdsBox,
 } from "./value";
 import {
-	RaiserModule, RaiserFunction,
+	RaiserModule, RaiserFunction, RaiserUnionPlan, RaiserUnionMember, UnionMemberTest,
 	makeTestModule, assertPacked, callSiteMatches, getFuncConst, getFuncConstLen, getModuleFunc, createRaiserFunction, createRaiserModule, touchFunction, currentBody,
 } from "./module";
 import { objectCellSlot, objectCellSetSlot } from "./objectCell";
@@ -1538,39 +1538,75 @@ function futureFailPrepared(vm: RaiserVM, handle: int64): void {
 }
 
 // The display of the union member `held` is when the plan marks that member refused; "" when it is allowed.
-function unionConvRefusal(vm: RaiserVM, held: RaiserValue, plan: string): string {
-	let i = 0;
-	while (i < plan.length) {
-		const semi = plan.indexOf(";", i);
-		const colon = plan.indexOf(":", semi);
-		const token = plan.substring(i + 1, semi);
-		const length = parseIntStr(plan.substring(semi + 1, colon));
-		if (unionTokenHolds(vm, held, token)) return plan.charAt(i) == "+" ? "" : plan.substring(colon + 1, colon + 1 + length);
-		i = colon + 1 + length;
+function unionConvRefusal(vm: RaiserVM, held: RaiserValue, plan: RaiserUnionPlan): string {
+	for (const m of plan.members) {
+		if (unionMemberHolds(vm, held, m)) return m.allowed ? "" : m.display;
 	}
 	return held.kind.toString();
 }
 
-function discriminantHolds(vm: RaiserVM, held: RaiserValue, spec: string): boolean {
-	const eq = spec.indexOf("=");
-	const at = heapObjectFieldIndex(vm.objectHeap, held.intVal, spec.substring(0, eq));
-	if (at < 0) return false;
-	const stored = heapObjectFieldValueAt(vm.arrayHeap, vm.objectHeap, held.intVal, at as int64);
-	return stored.kind == RaiserValueKind.Int && stored.intVal == parseIntStr(spec.substring(eq + 1)) as int64;
+function unionPlanAt(func: RaiserFunction, at: int32): RaiserUnionPlan {
+	const cached = func.unionPlans[at];
+	if (cached != null) return cached;
+	const decoded = decodeUnionPlan(constStringText(getFuncConst(func, at)));
+	func.unionPlans[at] = decoded;
+	return decoded;
 }
 
-function unionTokenHolds(vm: RaiserVM, held: RaiserValue, token: string): boolean {
+// A plan is `+` or `-`, a kind token, `;`, the display's length, `:` and the display, per member in match order.
+function decodeUnionPlan(plan: string): RaiserUnionPlan {
+	const members: RaiserUnionMember[] = [];
+	let i = 0;
+	while (i < plan.length) {
+		const semi = plan.indexOf(";", i);
+		const colon = plan.indexOf(":", semi);
+		if (semi < 0 || colon < 0) throw new Error("internal: the union conversion plan '" + plan + "' is cut at " + i.toString());
+		const token = plan.substring(i + 1, semi);
+		const length = parseIntStr(plan.substring(semi + 1, colon));
+		members.push(unionMember(plan.charAt(i) == "+", token, plan.substring(colon + 1, colon + 1 + length)));
+		i = colon + 1 + length;
+	}
+	if (members.length == 0) throw new Error("internal: the union conversion plan names no member");
+	return { members };
+}
+
+function unionMember(allowed: boolean, token: string, display: string): RaiserUnionMember {
 	const head = token.charAt(0);
-	if (head == "n") return held.kind == RaiserValueKind.Nil;
-	if (head == "b") return held.kind == RaiserValueKind.Bool;
-	if (head == "u") return held.kind == RaiserValueKind.Int || held.kind == RaiserValueKind.Float;
-	if (head == "s") return held.kind == RaiserValueKind.String;
-	if (head == "g") return held.kind == RaiserValueKind.BigInt;
-	if (head == "a") return held.kind == RaiserValueKind.Array;
-	if (head == "o") return held.kind == RaiserValueKind.Object;
-	if (head == "d") return held.kind == RaiserValueKind.Object && discriminantHolds(vm, held, token.substring(1));
-	if (head == "c") return held.kind == RaiserValueKind.Object && raiserIsInstance(heapObjectClass(vm.objectHeap, held.intVal), raiserInt(parseIntStr(token.substring(1)) as int64));
+	const plain = (test: UnionMemberTest): RaiserUnionMember => ({ allowed, test, field: "", value: 0, display });
+	if (head == "n") return plain(UnionMemberTest.Nil);
+	if (head == "b") return plain(UnionMemberTest.Bool);
+	if (head == "u") return plain(UnionMemberTest.Number);
+	if (head == "s") return plain(UnionMemberTest.Text);
+	if (head == "g") return plain(UnionMemberTest.BigInt);
+	if (head == "a") return plain(UnionMemberTest.Array);
+	if (head == "o") return plain(UnionMemberTest.Object);
+	if (head == "d") {
+		const eq = token.indexOf("=");
+		return { allowed, test: UnionMemberTest.Discriminant, field: token.substring(1, eq), value: parseIntStr(token.substring(eq + 1)) as int64, display };
+	}
+	if (head == "c") return { allowed, test: UnionMemberTest.Class, field: "", value: parseIntStr(token.substring(1)) as int64, display };
 	throw new Error("internal: the union conversion plan names the kind token '" + token + "'");
+}
+
+function discriminantHolds(vm: RaiserVM, held: RaiserValue, m: RaiserUnionMember): boolean {
+	const at = heapObjectFieldIndex(vm.objectHeap, held.intVal, m.field);
+	if (at < 0) return false;
+	const stored = heapObjectFieldValueAt(vm.arrayHeap, vm.objectHeap, held.intVal, at as int64);
+	return stored.kind == RaiserValueKind.Int && stored.intVal == m.value;
+}
+
+function unionMemberHolds(vm: RaiserVM, held: RaiserValue, m: RaiserUnionMember): boolean {
+	return match (m.test) {
+		UnionMemberTest.Nil => held.kind == RaiserValueKind.Nil,
+		UnionMemberTest.Bool => held.kind == RaiserValueKind.Bool,
+		UnionMemberTest.Number => held.kind == RaiserValueKind.Int || held.kind == RaiserValueKind.Float,
+		UnionMemberTest.Text => held.kind == RaiserValueKind.String,
+		UnionMemberTest.BigInt => held.kind == RaiserValueKind.BigInt,
+		UnionMemberTest.Array => held.kind == RaiserValueKind.Array,
+		UnionMemberTest.Object => held.kind == RaiserValueKind.Object,
+		UnionMemberTest.Discriminant => held.kind == RaiserValueKind.Object && discriminantHolds(vm, held, m),
+		UnionMemberTest.Class => held.kind == RaiserValueKind.Object && raiserIsInstance(heapObjectClass(vm.objectHeap, held.intVal), raiserInt(m.value)),
+	};
 }
 
 function literalListHolds(arr: RaiserArrayHeap, list: string, held: RaiserValue): boolean {
@@ -4696,7 +4732,7 @@ function vmStepHeap(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: in
 			}
 		},
 		RaiserOpcode.UnionConv => {
-			const shown = unionConvRefusal(vm, getDyn(vm, ia), constStringText(getFuncConst(func, ib)));
+			const shown = unionConvRefusal(vm, getDyn(vm, ia), unionPlanAt(func, ib));
 			if (shown != "") vmError(vm, constStringText(getFuncConst(func, ic)) + shown + "'");
 		},
 		RaiserOpcode.SameLoc => {
