@@ -131,6 +131,7 @@ import "./logicalAssignment";
 import "./raiseCheckBeforeEnclosingCall";
 import "./generatorInlineInPlace";
 import "./numberVecFieldCopy";
+import "./viewArgumentKeep";
 import "./forOfConstArrayBorrow";
 import "./instanceofNullableUnion";
 import "./nullableDeclaredUnionJoin";
