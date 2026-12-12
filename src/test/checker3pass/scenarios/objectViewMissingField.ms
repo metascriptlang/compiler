@@ -78,3 +78,38 @@ const m = new F() as M;
 	assert !text.contains("an object type cast reads the object's own fields"), "the object view rule does not fire down the chain: " + text;
 	assert errors.length == 2, "a function-typed field held by a class is not refused: " + text;
 }
+
+const INSTANCES = `
+struct P { x: int32; }
+struct Q { y: string; }
+type D = distinct P;
+type Box<T> = { value: T };
+class CBox<T> { value: T; constructor(v: T) { this.value = v; } }
+interface IBox<T> { value: T; }
+function mb(): Box<P> { return { value: { x: 7 } }; }
+const b = mb();
+const c = new CBox<P>({ x: 7 });
+const i: IBox<P> = c;
+`;
+
+test "as between two instantiations of one object type, class or interface whose fields differ is refused" {
+	const cases: string[][] = [
+		["const z = b as Box<Q>;", "cannot convert Box<P> to Box<Q>: its field 'value' is P, and an object type cast reads the object's own fields"],
+		["const z = mb() as Box<Q>;", "cannot convert Box<P> to Box<Q>: its field 'value' is P"],
+		["const z = b as Box<int32>;", "cannot convert Box<P> to Box<int32>: its field 'value' is P"],
+		["const z = i as IBox<Q>;", "cannot convert IBox<P> to IBox<Q>: its field 'value' is P, and an object type cast reads the object's own fields"],
+		["const z = c as CBox<Q>;", "cannot convert CBox<P> to CBox<Q>: it holds P where CBox<Q> holds Q, so no CBox<P> is a CBox<Q> — build a CBox<Q> from its value"],
+	];
+	for (const c of cases) {
+		const errors = checkOnly(INSTANCES + c[0]).errors;
+		const text = errors.join("\n");
+		assert text.contains(c[1]) && errors.length == 1, c[0] + " must be refused once: " + text;
+	}
+}
+
+test "as between two instantiations of one object type, class or interface with arguments equal up to distinct still converts" {
+	for (const use of ["const z = b as Box<P>;", "const z = b as Box<D>;", "const z = i as IBox<P>;", "const z = i as IBox<D>;", "const z = c as CBox<P>;", "const z = c as CBox<D>;"]) {
+		const errors = checkOnly(INSTANCES + use).errors;
+		assert errors.length == 0, use + " must check: " + errors.join("\n");
+	}
+}
