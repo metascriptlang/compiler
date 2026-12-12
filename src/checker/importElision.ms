@@ -6,6 +6,7 @@ import { lookupModuleCtx, lookupModuleProgram, declaresInstanceHooks } from "./i
 import { CheckerContext, findExportedSymbol } from "./context";
 import { lookupSymbol } from "./symbol";
 import { flowTally } from "../compiler/flows";
+import { createStruct } from "./types";
 
 interface RuntimeUse {
 	syms: HashSet<Symbol>;
@@ -66,6 +67,8 @@ interface HookReach {
 
 enum Reach { No, Yes, CutAtOpenType }
 
+let _hookSearchVisits = 0;
+
 function reachesUserHook(t: Type, reach: HookReach): boolean {
 	const answer = reachFrom(t, reach) == Reach.Yes;
 	reach.known.set(t, answer);
@@ -77,6 +80,7 @@ function reachFrom(t: Type | null, reach: HookReach): Reach {
 	const known = reach.known.get(t);
 	if (known != null) return known ? Reach.Yes : Reach.No;
 	if (reach.open.has(t)) return Reach.CutAtOpenType;
+	_hookSearchVisits += 1;
 	if (ownsUserHook(t)) {
 		reach.known.set(t, true);
 		return Reach.Yes;
@@ -181,4 +185,21 @@ export function markTypeOnlyImports(graph: ModuleGraph, stdPath: string, kept: H
 			for (const decl of sites) decl.flags = decl.flags.incl(NodeFlag.TypeOnlyImport);
 		}
 	}
+	flowTally("typeOnly.reachVisits", _hookSearchVisits);
+	_hookSearchVisits = 0;
+}
+
+test "a hook search visits each type a value holds once, however densely the types hold each other" {
+	const n = 8;
+	const types: Type[] = [];
+	for (let i = 0; i < n; i += 1) types.push(createStruct(`T${i}`, [], [], false));
+	for (const t of types) for (const u of types) t.typeChildren.push(u);
+	const reach: HookReach = { known: new HashMap<Type, boolean>(), open: new HashSet<Type>() };
+	_hookSearchVisits = 0;
+	assert !reachesUserHook(types[0], reach);
+	assert _hookSearchVisits <= n, `${_hookSearchVisits} visits of ${n} types`;
+	_hookSearchVisits = 0;
+	for (const t of types) assert !reachesUserHook(t, reach);
+	assert _hookSearchVisits == 0, `${_hookSearchVisits} visits after every type was searched`;
+	_hookSearchVisits = 0;
 }
