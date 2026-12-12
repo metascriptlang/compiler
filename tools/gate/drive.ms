@@ -4,7 +4,7 @@ import { availableParallelism } from "std/os";
 import { BUILDER_PREDATES, Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
 import { blindToTiers, builtDirectory, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
-import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, shareOfCores, TEST_JOB_KB } from "./host";
+import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, roomKb, shareOfCores, TEST_JOB_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, freshOf, judge, Judged, Lane, plain, readKnown, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, summary, mainRerunFailure } from "./verdict";
 import { formatKnown, heldRows, recordedKnown, unnotedRows } from "./known";
@@ -310,10 +310,19 @@ function roomForTest(ram: string, node: string): boolean {
 	return ramRoom(call("cat", ["/proc/meminfo"], "").text, testPeakKb(ram, node), owed);
 }
 
-function takeTicket(ram: string, node: string): string {
+export function testRoomKb(ram: string): number | null {
+	if (!procReadable("/proc/meminfo")) return null;
+	return roomKb(call("cat", ["/proc/meminfo"], "").text, owedKb(liveTickets(ram).map((t: Ticket): number => t.kb), testRssKb()));
+}
+
+export function ticketOf(ram: string, kb: number): string {
 	const path = `${ram}/run.${pid}.${performance.now()}`;
-	if (ensureDir(ram).ok) writeFile(path, `${testPeakKb(ram, node)} ${pid}\n`);
+	if (ensureDir(ram).ok) writeFile(path, `${kb} ${pid}\n`);
 	return path;
+}
+
+function takeTicket(ram: string, node: string): string {
+	return ticketOf(ram, testPeakKb(ram, node));
 }
 
 function childEnvironment(buildJobs: number): Record<string, string> {
