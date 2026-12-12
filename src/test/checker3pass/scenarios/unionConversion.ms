@@ -103,3 +103,22 @@ test "a generic alias instance holding a member the other alias lacks is refused
 		assert errors.length > 0, "'" + use + "' is refused: ResA<P> holds { ok: true, value: P }";
 	}
 }
+
+test "as between two instantiations of one alias holds only type arguments equal up to distinct" {
+	const src = ALIASES + `
+type D = distinct P;
+function nested(): ResA<ResA<P>> { return { ok: false, error: "e" }; }
+const same = a as ResA<P>;
+const viaDistinct = a as ResA<D>;
+const nestedSame = nested() as ResA<ResA<D>>;
+`;
+	const errors = checkOnly(src).errors;
+	assert errors.length == 0, "equal up to distinct, so the instance is read in place: " + errors.join("\n");
+}
+
+test "as between two instantiations of one alias with another type argument is refused" {
+	const flat = checkOnly(ALIASES + "const q = a as ResA<Q>;\n").errors.join("\n");
+	assert flat.contains("cannot convert ResA<P> to ResA<Q>: it holds P where ResA<Q> holds Q"), "a P would be read as a Q: " + flat;
+	const deep = checkOnly(ALIASES + "function nested(): ResA<ResA<P>> { return { ok: false, error: \"e\" }; }\nconst q = nested() as ResA<ResA<Q>>;\n").errors.join("\n");
+	assert deep.contains("cannot convert ResA<ResA<P>> to ResA<ResA<Q>>: it holds P where ResA<ResA<Q>> holds Q"), "the nested argument is judged too: " + deep;
+}
