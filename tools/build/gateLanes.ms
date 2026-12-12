@@ -14,6 +14,7 @@ import {
 	testModeFlags,
 	wanted,
 } from "./laneGraph";
+import { repoPath } from "./paths";
 import { guardShards, suiteCommand } from "./tests";
 
 function addBuildLane(): void {
@@ -37,7 +38,11 @@ function testCommand(compiler: Arg, args: string[]): Arg[] {
 export function addGateLanes(): void {
 	if (wanted("build")) addBuildLane();
 	const testEnvironment: Record<string, Arg> = { MSC: candidate };
-	lane("suite", suiteCommand(mscExe(), ["--time"].concat(testModeFlags)), { MSC: mscExe() });
+	const suiteSkip = option("suiteSkip", "the file of the tests the suite lane leaves out, one '<module> > <test name>' a line, as a land gives it; every test runs when unset", "");
+	if (wanted("suite")) {
+		const suite = laneNode("suite", suiteCommand(mscExe(), ["--time"].concat(testModeFlags)), { MSC: mscExe() });
+		if (suiteSkip != "") suite.addPrefixedFileArg("--tests-skip-from=", repoPath(suiteSkip));
+	}
 	const testShards = positiveOption(
 		"testShards",
 		"how many runs split the C tier between them; 1 runs it whole",
@@ -91,7 +96,8 @@ export function addGateLanes(): void {
 	const cryptoSuite: Arg[] = ["bash", "src/test/crypto/suite.sh"];
 	if (cryptoSlow != 0) cryptoSuite.push("--slow");
 	lane("crypto", cryptoSuite, testEnvironment);
-	lane("wasmmix", ["bash", "tools/gate/wasmmixLane.sh"], testEnvironment);
+	const wasmmixModes = option("wasmmixModes", "the space-separated wasmmix columns run at once: dev, release, danger", "dev");
+	lane("wasmmix", ["bash", "tools/gate/wasmmixLane.sh"], { MSC: candidate, WASMMIX_MODES: wasmmixModes });
 	if (wanted("toolchain")) {
 		const matrix = laneNode(
 			"toolchain",

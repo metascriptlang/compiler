@@ -429,7 +429,7 @@ function isDeclarationOrEmit(stmt: Node): boolean {
 	};
 }
 
-function makeEmitStmt(code: string, loc: SourceLocation): Node {
+export function makeEmitStmt(code: string, loc: SourceLocation): Node {
 	const strNode = createNode(NodeKind.StringLiteral, { value: code }, syntheticToken(loc));
 	const macroNode = createNode(NodeKind.MacroInvocation, { macroName: "emit", macroArgs: [strNode], macroHasParens: true }, syntheticToken(loc));
 	return createNode(NodeKind.ExprStmt, { expr: macroNode }, syntheticToken(loc));

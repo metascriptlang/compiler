@@ -86,6 +86,13 @@ function localOfPlace(s: RaiserCompState, place: Node): int32 {
 	return place.kind == NodeKind.Identifier && resolveGlobal(s, place.resolvedSym) < 0 ? resolveLocal(s, place.resolvedSym) : -1;
 }
 
+function heldPastStore(s: RaiserCompState, dest: Node, held: int32): int32 {
+	if (held != localOfPlace(s, placeOf(dest))) return held;
+	const old = allocReg(s, classOfReg(s, held));
+	emitInst(s, raiserABC(RaiserOpcode.Move, old, held, 0));
+	return old;
+}
+
 function emitClear(s: RaiserCompState, name: string, arg: Node, leavesEmptyArray: boolean = true): void {
 	const place = clearedPlaceOf(arg);
 	const local = localOfPlace(s, place);
@@ -152,8 +159,7 @@ function sameIndex(a: Node, b: Node): boolean {
 }
 
 function emitRebind(s: RaiserCompState, name: string, dest: Node, incoming: int32, oldSource: int32): void {
-	const old = allocReg(s, classOfReg(s, oldSource));
-	emitInst(s, raiserABC(RaiserOpcode.Move, old, oldSource, 0));
+	const old = heldPastStore(s, dest, oldSource);
 	emitPlaceStore(s, name, placeOf(dest), incoming);
 	emitInst(s, raiserABC(RaiserOpcode.RcDec, old, 0, 0));
 }
@@ -459,9 +465,7 @@ function emitMaterialize(s: RaiserCompState, name: string, dest: Node): void {
 function emitUnownedAssign(s: RaiserCompState, name: string, dest: Node, src: Node): void {
 	const incoming = compileExpr(s, src);
 	emitInst(s, raiserABC(RaiserOpcode.UnownedRc, incoming, 1, 0));
-	const held = refRegister(s, name, dest);
-	const old = allocReg(s, classOfReg(s, held));
-	emitInst(s, raiserABC(RaiserOpcode.Move, old, held, 0));
+	const old = heldPastStore(s, dest, refRegister(s, name, dest));
 	emitPlaceStore(s, name, placeOf(dest), incoming);
 	emitInst(s, raiserABC(RaiserOpcode.UnownedRc, old, 0, 0));
 }

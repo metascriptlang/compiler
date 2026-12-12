@@ -1,5 +1,6 @@
 import { compileGlob, globMatch, Glob } from "std/fs/glob";
 import { CORE_TIERS, optionalTiers, tierDirectory } from "./lanes";
+import { entryModule, malformedEntry, SUITE_SLOW } from "./suiteSlow";
 
 export const ORDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "tsan", "guard", "solana", "toolchain"];
 export const LADDER = ["build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "guard", "solana", "toolchain"];
@@ -111,6 +112,7 @@ export interface Choice {
 	rcScan: boolean;
 	raiser: boolean;
 	wholeTiers: string[][];
+	suiteSkips: string[];
 	lines: string[];
 	saidWhileChoosing: number;
 }
@@ -131,12 +133,43 @@ function touchedPrograms(paths: string[], named: string[], programs: string[]): 
 	return programs.filter((p: string): boolean => names.includes(p));
 }
 
+function wholeFlag(asked: Ask, lane: string): string {
+	if (asked.lanes.length > 0) return "--lanes";
+	if (asked.release || asked.record) return "the full ladder";
+	if (asked.full) return "the full gate";
+	return asked.added.includes(lane) ? `--with ${lane}` : "";
+}
+
+export interface SuiteScope {
+	whole: string;
+	edited: string[];
+	skips: string[];
+}
+
+export const BUILDER_PREDATES = "the builder predates --tests-skip-from";
+
+export function suiteScope(entries: string[], paths: string[], asked: Ask, builderSkips: boolean = true): SuiteScope {
+	const flag = wholeFlag(asked, "suite");
+	const whole = flag != "" || builderSkips ? flag : BUILDER_PREDATES;
+	const edited: string[] = [];
+	for (const entry of entries) {
+		const module = entryModule(entry);
+		if (!edited.includes(module) && paths.some((path: string): boolean => path == module && !isInert(path))) edited.push(module);
+	}
+	const skips = whole != "" ? [] : entries.filter((entry: string): boolean => !edited.includes(entryModule(entry)));
+	return { whole, edited, skips };
+}
+
+function suiteLines(entries: string[], scope: SuiteScope): string[] {
+	if (entries.length == 0) return [];
+	if (scope.whole != "") return [`gate: suite runs whole <- ${scope.whole}`];
+	const lines = scope.skips.length == 0 ? [] : [`gate: suite skips its ${scope.skips.length} slow tests (${SUITE_SLOW}); a module's run when the change edits it, with --with suite or in the full gate`];
+	for (const module of scope.edited) lines.push(`gate: suite runs the slow tests of ${module} <- ${module}`);
+	return lines;
+}
+
 function wholeTiersWhy(paths: string[], asked: Ask): string[][] {
-	let flag = "";
-	if (asked.lanes.length > 0) flag = "--lanes";
-	else if (asked.release || asked.record) flag = "the full ladder";
-	else if (asked.full) flag = "the full gate";
-	else if (asked.added.includes("tests")) flag = "--with tests";
+	const flag = wholeFlag(asked, "tests");
 	const rows: string[][] = [];
 	for (const tier of optionalTiers()) {
 		const directory = tierDirectory(tier);
@@ -167,7 +200,9 @@ function wholeTierLines(rows: string[][]): string[] {
 	return rows.map((row: string[]): string => `gate: tests runs ${bareDirectory(row[0])} whole <- ${row[1]}`);
 }
 
-export function choose(paths: string[], ask: Ask, programs: string[]): Result<Choice, string> {
+export function choose(paths: string[], ask: Ask, programs: string[], suiteSlow: string[] = [], builderSkips: boolean = true): Result<Choice, string> {
+	const refused = malformedEntry(suiteSlow);
+	if (refused != null) return Result.err(refused);
 	const why: string[][] = [];
 	const lines: string[] = [];
 	let chosen: string[] = [];
@@ -236,6 +271,7 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 		else narrowed = true;
 	}
 	const wholeTiers = wholeTiersWhy(paths, ask);
+	const suite = suiteScope(suiteSlow, paths, ask, builderSkips);
 	const live = paths.filter((path: string): boolean => !isInert(path));
 	const scanned = live.filter((path: string): boolean => matches(rcScanned, path));
 	const rcScan = wholeLadder || scanned.length > 0;
@@ -245,7 +281,7 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 	const raiserWhy = wholeLadder ? "the full ladder" : reaching.length > 0 ? reaching[0] : "";
 	if (lanes.length == 0) {
 		lines.push(`gate: GREEN (no lane: ${paths.filter((path: string): boolean => path != "").length} changed path(s), none reach the compiler or a tool)`);
-		return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, wholeTiers, lines, saidWhileChoosing });
+		return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, wholeTiers, suiteSkips: suite.skips, lines, saidWhileChoosing });
 	}
 	for (const lane of lanes) {
 		const reasons = why.filter((row: string[]): boolean => row[0] == lane).map((row: string[]): string => row[1]);
@@ -255,6 +291,9 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 	if (narrowed && land) lines.push(`gate: ${label} narrowed to the corpus programs the change adds or edits and those --programs names: ${touched.join(" ")}`);
 	else if (narrowed) lines.push(`gate: ${label} narrowed to the programs with no recorded pass for their emits`);
 	else if (notNarrowed != "") lines.push(`gate: no narrowing for ${label} (${notNarrowed})`);
+	if (lanes.includes("suite")) {
+		for (const line of suiteLines(suiteSlow, suite)) lines.push(line);
+	}
 	if (lanes.includes("tests")) {
 		for (const line of wholeTierLines(wholeTiers)) lines.push(line);
 	}
@@ -266,16 +305,21 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 		else if (raiser) lines.push(`gate: corpus runs the raiser lane <- ${raiserWhy}`);
 		else lines.push("gate: corpus without the raiser lane (no change reaches the Raiser VM)");
 	}
-	return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, wholeTiers, lines, saidWhileChoosing });
+	return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, wholeTiers, suiteSkips: suite.skips, lines, saidWhileChoosing });
 }
 
 function ask(lanes: string[] = [], added: string[] = [], programs: string[] = [], release: boolean = false): Ask {
 	return { release, record: false, full: false, lanes, added, programs };
 }
 
-function linesOf(paths: string[], asked: Ask, programs: string[] = []): string {
-	const made = choose(paths, asked, programs);
+function linesOf(paths: string[], asked: Ask, programs: string[] = [], suiteSlow: string[] = []): string {
+	const made = choose(paths, asked, programs, suiteSlow);
 	return made.ok ? made.value.lines.join("|") : `error: ${made.error}`;
+}
+
+function skipsOf(paths: string[], asked: Ask, suiteSlow: string[]): string {
+	const made = choose(paths, asked, [], suiteSlow);
+	return made.ok ? made.value.suiteSkips.join("|") : `error: ${made.error}`;
 }
 
 test "a document reaches no lane and a compiler file gets the floor and its rules" {
@@ -429,4 +473,37 @@ test "the full ladder runs whatever the diff says, and inert paths alone run not
 test "a tools-only change builds no candidate, and a fourth reason is counted" {
 	assert linesOf(["tools/wt.sh"], ask()) == "gate: tools <- tools/wt.sh";
 	assert linesOf(["src/lexer/a.ms", "src/lexer/b.ms", "src/lexer/c.ms", "src/lexer/d.ms"], ask()).includes("gate: fmt <- src/lexer/a.ms, src/lexer/b.ms, src/lexer/c.ms (+1 more)");
+}
+
+test "a land's suite leaves out its listed slow tests, a module's run when the change edits it, and a flag runs it whole" {
+	const list = ["src/checker/checkPass.ms > one", "src/checker/checkPass.ms > two > three", "src/compiler/cache.ms > slow"];
+	const skipLine = (n: number): string => `gate: suite skips its ${n} slow tests (tools/gate/suiteSlow.txt); a module's run when the change edits it, with --with suite or in the full gate`;
+	const beside = ["src/checker/flow.ms", "src/checker/checkPass.md", "src/compiler/cache.ms.md"];
+	assert skipsOf(beside, ask(), list) == list.join("|");
+	assert linesOf(beside, ask(), [], list).includes(`|${skipLine(3)}|gate: tests runs the core tests`);
+	const one = ["src/checker/checkPass.ms", "src/checker/flow.ms"];
+	assert skipsOf(one, ask(), list) == "src/compiler/cache.ms > slow";
+	assert linesOf(one, ask(), [], list).includes(`|${skipLine(1)}|gate: suite runs the slow tests of src/checker/checkPass.ms <- src/checker/checkPass.ms|gate: tests runs`);
+	const both = ["src/compiler/cache.ms", "src/checker/checkPass.ms"];
+	assert skipsOf(both, ask(), list) == "";
+	const bothLines = linesOf(both, ask(), [], list);
+	assert !bothLines.includes("gate: suite skips") && bothLines.includes("|gate: suite runs the slow tests of src/checker/checkPass.ms <- src/checker/checkPass.ms|gate: suite runs the slow tests of src/compiler/cache.ms <- src/compiler/cache.ms|");
+	const asks: Ask[] = [ask([], ["cache", "suite"]), { ...ask(), full: true }, ask([], [], [], true), { ...ask(), record: true }, ask(["suite"])];
+	const whys = ["--with suite", "the full gate", "the full ladder", "the full ladder", "--lanes"];
+	for (let i = 0; i < asks.length; i++) {
+		assert skipsOf(one, asks[i], list) == "", whys[i];
+		const said = linesOf(one, asks[i], [], list).split("|");
+		assert said.includes(`gate: suite runs whole <- ${whys[i]}`) && !said.some((line: string): boolean => line.startsWith("gate: suite skips") || line.startsWith("gate: suite runs the slow")), whys[i];
+	}
+	assert skipsOf(beside, ask([], ["tests"]), list) == list.join("|");
+	assert !linesOf(one, ask(), []).includes("gate: suite skips") && !linesOf(one, ask(), []).includes("gate: suite runs");
+	assert linesOf(["docs/a.md"], ask(), [], list) == "gate: GREEN (no lane: 1 changed path(s), none reach the compiler or a tool)";
+	assert linesOf(["tools/wt.sh"], ask(), [], list) == "gate: tools <- tools/wt.sh";
+	const old = choose(one, ask(), [], list, false);
+	assert old.ok && old.value.suiteSkips.length == 0 && old.value.lines.includes("gate: suite runs whole <- the builder predates --tests-skip-from");
+	const oldFull = choose(one, { ...ask(), full: true }, [], list, false);
+	assert oldFull.ok && oldFull.value.lines.includes("gate: suite runs whole <- the full gate") && !oldFull.value.lines.some((line: string): boolean => line.includes("predates"));
+	const oldBare = choose(one, ask(), [], [], false);
+	assert oldBare.ok && !oldBare.value.lines.some((line: string): boolean => line.includes("predates"));
+	assert linesOf(one, ask(), [], ["src/checker/checkPass.ms two"]) == "error: tools/gate/suiteSlow.txt: 'src/checker/checkPass.ms two' is not '<module> > <test name>'";
 }

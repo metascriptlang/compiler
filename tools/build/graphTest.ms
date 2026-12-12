@@ -594,3 +594,19 @@ test "coreTests runs the core indexes, tests none of them, and a core is a lane 
 	assert node.ok, node.ok ? "" : diagnostic(node.error);
 	assert node.value.includes("src/test/handoff/core.ms --tests-in-dir --tests-shard=0/3") && !node.value.includes("src/test/handoff/index.ms");
 }
+
+test "the suite lane leaves out the tests of the file it is given, and the lane and the standalone suite run whole without one" {
+	const whole = dryRun(["-Dlanes=suite"]);
+	assert whole.ok, whole.ok ? "" : diagnostic(whole.error);
+	assert whole.value.includes("src/index.ms") && !whole.value.includes("--tests-skip-from");
+	const dir = `${cwd()}/out/graphTest-suiteSkip-${pid}`;
+	ensureDir(dir);
+	assert writeFile(`${dir}/suite.skip`, "src/a.ms > one\n").ok;
+	const skipping = dryRun(["-Dlanes=suite", `-DsuiteSkip=${dir}/suite.skip`]);
+	assert skipping.ok, skipping.ok ? "" : diagnostic(skipping.error);
+	assert skipping.value.includes("src/index.ms --tests-skip-from=") && skipping.value.includes("suite.skip"), skipping.value;
+	const standalone = build(["--dry-run", `-DsuiteSkip=${dir}/suite.skip`, "suite"], cwd());
+	assert standalone.ok, standalone.ok ? "" : diagnostic(standalone.error);
+	assert standalone.value.includes("src/index.ms") && !standalone.value.includes("--tests-skip-from");
+	removeAll(dir);
+}

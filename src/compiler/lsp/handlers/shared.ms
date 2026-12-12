@@ -6,6 +6,7 @@
 import {
 	TransAmDb,
 	dbSetFileText,
+	dbSetFileAbsent,
 	dbTypeCheck,
 	getFileText,
 	getFileId,
@@ -273,10 +274,7 @@ export function lspReloadFromDisk(db: TransAmDb, filePath: string): boolean {
 		return false;
 	}
 	const source = lspReadDiskSource(filePath);
-	if (!source.ok) {
-		return dbSetFileText(db, filePath, "");
-	}
-	return dbSetFileText(db, filePath, source.value);
+	return source.ok ? dbSetFileText(db, filePath, source.value) : dbSetFileAbsent(db, filePath);
 }
 
 // Insertion order is the order reresolveOpenDocuments publishes in; the set answers membership.

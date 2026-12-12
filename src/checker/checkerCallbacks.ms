@@ -1,4 +1,4 @@
-// Checker Callbacks — breaks circular dependency between checkExpr.ms and checkPass.ms
+// Checker Callbacks — breaks circular dependency between checkExprPass.ms and checkPass.ms
 // Same pattern as parser/statements/callbacks.ms.
 
 import { Node, Type, Symbol } from "../ast/node";

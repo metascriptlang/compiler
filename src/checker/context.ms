@@ -1,7 +1,7 @@
 import { platform } from "std/process";
 import { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
 export { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
-import { sameDeclaredSym, isNumeric, peelThrough, PEEL_ALIAS, TargetInfo, hostTargetInfo, unknownRefusal, UnknownRefusal, noneType, inferredType, isUnresolvedType, hasGenericParams, unifyType, createUnifyBindings, typeNameOf, typeDisplayName, createFunction, getMinArity, setMinArity, withoutReadonlyView, createReadonlyView, classParentOf, declaredBasesOf, classDeclaredParentOf, distinctWidenBody, isArrayShaped, sameGenericBase } from "./types";
+import { sameDeclaredSym, isNumeric, peelThrough, PEEL_ALIAS, TargetInfo, hostTargetInfo, unknownRefusal, UnknownRefusal, noneType, inferredType, isUnresolvedType, hasGenericParams, unifyType, createUnifyBindings, typeNameOf, typeDisplayName, createFunction, getMinArity, setMinArity, withoutReadonlyView, createReadonlyView, classParentOf, declaredBasesOf, classDeclaredParentOf, distinctWidenBody, isArrayShaped, sameGenericBaseKey } from "./types";
 import { isUnnamedShape, isAssignable, sameType, isReinterpretUnsafe, scoreCandidatePriority, cmpCandidates, isNoMatch, emptyCandidateScore, typeRelation, TypeRelation } from "./compat";
 import { isMetaBuiltin, Scope, SymbolTable, ScopeKind, SymbolFlag, createSymbolTable, hasFlag, isTypeSymbol, setFlag, lookupSymbol, lookupStd, markUsed, makeSymbol, RoutineFlag, routineFlagSet, refuseRoutineFlagDecodeWhileSealed, decodeRoutineFlags } from "./symbol";
 import { IdentCache } from "./idents";
@@ -293,6 +293,23 @@ export function resetDefaultsCheckedAtDeclaration(): void {
 	_defaultsLog = new DefaultsRows();
 }
 
+export class DefaultsCheckedState {
+	checked: HashSet<Node>;
+	sources: HashMap<Node, Node>;
+	log: DefaultsRows;
+}
+
+export function swapDefaultsCheckedAtDeclaration(next: DefaultsCheckedState | null): DefaultsCheckedState {
+	const prev: DefaultsCheckedState = { checked: _defaultsCheckedAtDeclaration, sources: _defaultSources, log: _defaultsLog };
+	resetDefaultsCheckedAtDeclaration();
+	if (next != null) {
+		_defaultsCheckedAtDeclaration = next.checked;
+		_defaultSources = next.sources;
+		_defaultsLog = next.log;
+	}
+	return prev;
+}
+
 export class DefaultsMark {
 	checked: int32 = 0;
 	stored: int32 = 0;
@@ -574,7 +591,7 @@ export function getExtFnType(ext: ExtensionMethod): Type {
 }
 
 // Reference parity: an infix/prefix operator is resolved exactly like a normal
-// call (semexprs.nim nkInfix → semDirectOp → semOverloadedCall), over EVERY
+// call, over EVERY
 // symbol bearing that name. A receiver-form (`this`) declaration and a plain
 // `function \`op\`(a, b)` declaration are one candidate set, scored by one relation.
 function isSelectableAfterMonomorphization(sym: Symbol): boolean {
@@ -735,7 +752,7 @@ export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boo
 	if (fnType.typeChildren.length == 0) return false;
 	const receiverType = fnType.typeChildren[0];
 	// Erased object (unknown) binds only the unknown catch-all, never a concrete
-	// overload — Nim parity: an unresolved receiver isn't matchable by a concrete param.
+	// overload, as in the reference: an unresolved receiver isn't matchable by a concrete param.
 	if (isUnresolvedType(objType) || objType.kind == TypeKind.Unknown) {
 		return isUnresolvedType(receiverType) || receiverType.kind == TypeKind.Unknown;
 	}
@@ -790,7 +807,7 @@ export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boo
 // receiver that merely extends it at the level of that base, so a nearer extension on a derived type wins.
 function derivesThroughSpelledBase(recvT: Type, objT: Type): boolean {
 	const recv = addressed(recvT);
-	return recv.kind == TypeKind.GenericInstance && !sameGenericBase(recv, addressed(objT)) && declaredBasesOf(objT).length > 0;
+	return recv.kind == TypeKind.GenericInstance && !sameGenericBaseKey(recv, addressed(objT)) && declaredBasesOf(objT).length > 0;
 }
 
 function instanceArgs(t: Type): readonly Unowned<Type>[] | null {
@@ -1031,7 +1048,7 @@ function baseStructOf(parent: Type | null): Type | null {
 	return null;
 }
 
-// ===== Method Dispatch Registry (Nim cgmeth methodDef/g.methods analog) =====
+// ===== Method Dispatch Registry (NIM-REF CG-17) =====
 // collect runs for all modules before any transform/codegen. Codegen consults
 // it at identifier-callee emission to route overridden methods through a
 // msDisp_* if-chain dispatcher. A name declared twice on one class (overload)
@@ -1316,6 +1333,16 @@ function overridesAmong(entries: DispMethodEntry[], classSym: Symbol, methodName
 		i += 1;
 	}
 	return ents;
+}
+
+// The method a family declares, then the overrides its dispatcher tries; reading them records no dispatch read.
+export function dispatchFamilyMembers(registry: DispatchRegistry, classSym: Symbol, methodName: string): Symbol[] {
+	const members: Symbol[] = [];
+	for (const e of registry.byClass.get(classSym) ?? []) {
+		if (e.methodName == methodName && loadedEntry(registry, e)) members.push(e.sym);
+	}
+	for (const e of overridesAmong(loadedEntries(registry), classSym, methodName)) members.push(e.sym);
+	return members;
 }
 
 // ===== Extension Flag Helpers =====

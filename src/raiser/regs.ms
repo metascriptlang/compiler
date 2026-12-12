@@ -8,7 +8,6 @@ import {
 import { RaiserValue, RaiserValueKind, raiserBool } from "./value";
 import { MemKind } from "./layout";
 
-const MAX_TAGGED_RANK: int32 = 8191;
 const MAX_FIELD: int32 = 65535;
 const MAX_SIG_ARGS: int32 = 20;
 
@@ -367,7 +366,7 @@ export function layoutRegisters(name: string, code: RaiserInstruction[], constan
 				fields[1] = regOps[reg + 1] >> 3;
 			}
 			const rank = regOps[reg] >> 3;
-			if (role == RaiserRole.Any ? rank > MAX_TAGGED_RANK : rank > MAX_FIELD) throw new Error(`internal: operand ${slot == 0 ? "A" : slot == 1 ? "B" : "C"} of instruction ${pc} of ${name} names R${reg}, which is rank ${rank} of its file, past what an operand of this opcode holds`);
+			if (rank > MAX_FIELD) throw new Error(`internal: operand ${slot == 0 ? "A" : slot == 1 ? "B" : "C"} of instruction ${pc} of ${name} names R${reg}, which is rank ${rank} of its file, past what an operand of this opcode holds`);
 			fields[slot] = role == RaiserRole.Any ? regOps[reg] : rank;
 		}
 		if (op == RaiserOpcode.LoadConst || op == RaiserOpcode.LoadConstW) {

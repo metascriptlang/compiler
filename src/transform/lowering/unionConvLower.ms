@@ -1,6 +1,6 @@
 import { Node, NodeKind, NodeFlag, DeclKind, TypeKind, TypeFlag, Type, Symbol, SymbolKind, SourceLocation, HiddenStdConvData, BinaryExprData, ProgramData, CallExprData, ArrayLiteralData, ObjectLiteralData, BooleanLiteralData, BuiltinKind } from "../../ast/node";
 import { instantiatedUnionBehind, isTagCarriedUnion, inlineVariantStruct, storesNothing, peelToStruct, unwrapRef, peelTransparentInstance, typeDisplayName, unionMemberDisplay, jsMemberKind, jsValueKind, runtimeClassSym, classParentOf, int32Type, booleanType, stringType, createArray, unknownType, isNumeric, booleanLiteralValue, isFloatType, numberLiteralBase, isDiscriminatedUnion, getDiscriminantName } from "../../checker/types";
-import { convertsBetweenUnions, unionMemberSlots, storesUnionTag, nullableUnionPayloads, isSlotUnion, wrapInConv, convertStoredUnionRead, brandArrayBase } from "../../checker/fit";
+import { convertsBetweenUnions, instanceUnionBodies, unionMemberSlots, storesUnionTag, nullableUnionPayloads, isSlotUnion, wrapInConv, convertStoredUnionRead, brandArrayBase } from "../../checker/fit";
 import { hashToBase36, typeKey } from "../../codegen/c/types";
 import { sameType } from "../../checker/compat";
 import { parseIntegerLiteral, parseNumberLiteral } from "../../utils/string";
@@ -45,7 +45,7 @@ function unionPair(node: Node): Type[] | null {
 	const target = peelTransparentInstance(d.convType);
 	if (nullableUnionPayloads(source, target) != null) return [source, target];
 	if (node.flags.has(NodeFlag.ConvCheck) && target.kind != TypeKind.Union && isSlotUnion(source)) return [source, target];
-	return convertsBetweenUnions(source, target) ? [source, target] : null;
+	return convertsBetweenUnions(source, target) || instanceUnionBodies(source, target) != null ? [source, target] : null;
 }
 
 function targetMembers(target: Type): readonly Unowned<Type>[] {
@@ -256,6 +256,8 @@ function comparisonRoutine(left: Type, right: Type, unionOnLeft: boolean, ctx: T
 
 function passesUnchanged(source: Type, target: Type, ctx: TransformContext): boolean {
 	if (!ctx.jsBackend && !ctx.raiserBackend) return false;
+	const bodies = instanceUnionBodies(source, target);
+	if (bodies != null) return passesUnchanged(bodies[0], bodies[1], ctx);
 	if (target.kind != TypeKind.Union || storesUnionTag(source) || storesUnionTag(target)) return false;
 	const slots = unionMemberSlots(source, target);
 	for (let i = 0; i < slots.length; i += 1) {
@@ -274,7 +276,9 @@ function conversionRoutine(source: Type, target: Type, ctx: TransformContext, lo
 	_convNames.push(name);
 	_convSyms.push(sym);
 	const valueSym = mintSym(ctx, SymbolKind.Parameter, "x", source);
-	return declareRoutine(sym, name, [valueSym], [source], target, conversionArms(source, target, valueSym, ctx, loc), loc);
+	const bodies = instanceUnionBodies(source, target);
+	const arms = bodies != null ? conversionArms(bodies[0], bodies[1], source, target, valueSym, ctx, loc) : conversionArms(source, target, source, target, valueSym, ctx, loc);
+	return declareRoutine(sym, name, [valueSym], [source], target, arms, loc);
 }
 
 function nullableConversionRoutine(source: Type, target: Type, from: Type, to: Type, ctx: TransformContext, loc: SourceLocation): Symbol {
@@ -326,41 +330,41 @@ function slotConv(expr: Node, target: Type, slot: int32): Node {
 	return conv;
 }
 
-function conversionArms(source: Type, target: Type, valueSym: Symbol, ctx: TransformContext, loc: SourceLocation): Node[] {
+function conversionArms(source: Type, target: Type, from: Type, into: Type, valueSym: Symbol, ctx: TransformContext, loc: SourceLocation): Node[] {
 	const slots = unionMemberSlots(source, target);
 	const order = armOrder(source, ctx, loc);
-	const stmts: Node[] = movedFromArm(source, target, valueSym, ctx, loc);
+	const stmts: Node[] = movedFromArm(source, target, from, into, valueSym, ctx, loc);
 	for (let k = 0; k < order.length; k += 1) {
 		const vi = order[k];
 		const member = source.typeChildren[vi];
 		const arm = slots[vi] >= 0
-			? [makeReturn(intoTarget(heldAs(slotConv(read(valueSym, source, loc), member, vi), targetMembers(target)[slots[vi]], loc), target, slots[vi]), loc)]
-			: literalArms(source, target, valueSym, vi, ctx, loc);
+			? [makeReturn(intoTarget(heldAs(slotConv(read(valueSym, from, loc), member, vi), targetMembers(target)[slots[vi]], loc), target, into, slots[vi]), loc)]
+			: literalArms(source, target, from, into, valueSym, vi, ctx, loc);
 		if (k == order.length - 1) {
 			for (const stmt of arm) stmts.push(stmt);
 		} else {
-			stmts.push(makeIf(holdsMember(source, valueSym, vi, ctx, loc), makeBlock(arm, loc), null, loc));
+			stmts.push(makeIf(holdsMember(source, valueSym, vi, ctx, loc, from), makeBlock(arm, loc), null, loc));
 		}
 	}
 	return stmts;
 }
 
-function movedFromArm(source: Type, target: Type, valueSym: Symbol, ctx: TransformContext, loc: SourceLocation): Node[] {
+function movedFromArm(source: Type, target: Type, from: Type, into: Type, valueSym: Symbol, ctx: TransformContext, loc: SourceLocation): Node[] {
 	if (ctx.jsBackend || ctx.raiserBackend || !isSlotUnion(source) || !isSlotUnion(target)) return [];
-	const tag = makeMember(read(valueSym, source, loc), "_tag", loc);
+	const tag = makeMember(read(valueSym, from, loc), "_tag", loc);
 	tag.nodeType = int32Type();
 	const moved = makeBinary(tag, "==", makeIntNumber(-1, loc), loc);
 	moved.nodeType = booleanType();
-	const emptySym = mintSym(ctx, SymbolKind.Variable, "$moved", target);
+	const emptySym = mintSym(ctx, SymbolKind.Variable, "$moved", into);
 	const zero = makeNull(loc);
-	zero.nodeType = target;
+	zero.nodeType = into;
 	const decl = makeVarDecl(emptySym.name, zero, DeclKind.Let, loc);
-	decl.nodeType = target;
+	decl.nodeType = into;
 	decl.resolvedSym = emptySym;
-	const emptyTag = makeMember(makeTypedIdentResolved(emptySym, target, loc), "_tag", loc);
+	const emptyTag = makeMember(makeTypedIdentResolved(emptySym, into, loc), "_tag", loc);
 	emptyTag.nodeType = int32Type();
 	const reset = makeExprStmt(makeAssign(emptyTag, makeIntNumber(-1, loc), loc), loc);
-	return [makeIf(moved, makeBlock([decl, reset, makeReturn(makeTypedIdentResolved(emptySym, target, loc), loc)], loc), null, loc)];
+	return [makeIf(moved, makeBlock([decl, reset, makeReturn(makeTypedIdentResolved(emptySym, into, loc), loc)], loc), null, loc)];
 }
 
 function heldAs(held: Node, slot: Type, loc: SourceLocation): Node {
@@ -373,26 +377,26 @@ function heldAs(held: Node, slot: Type, loc: SourceLocation): Node {
 	return upcast;
 }
 
-function intoTarget(held: Node, target: Type, slot: int32): Node {
+function intoTarget(held: Node, target: Type, into: Type, slot: int32): Node {
 	if (target.kind != TypeKind.Union) {
-		held.nodeType = target;
+		held.nodeType = into;
 		return held;
 	}
-	return slotConv(held, target, slot);
+	return slotConv(held, into, slot);
 }
 
-function literalArms(source: Type, target: Type, valueSym: Symbol, vi: int32, ctx: TransformContext, loc: SourceLocation): Node[] {
+function literalArms(source: Type, target: Type, from: Type, into: Type, valueSym: Symbol, vi: int32, ctx: TransformContext, loc: SourceLocation): Node[] {
 	const member = source.typeChildren[vi];
 	const stmts: Node[] = [];
 	const members = targetMembers(target);
 	for (let slot: int32 = 0; slot < members.length; slot += 1) {
 		const operand = literalOperand(member, members[slot], loc);
 		if (operand == null) continue;
-		const held = slotConv(read(valueSym, source, loc), member, vi);
+		const held = slotConv(read(valueSym, from, loc), member, vi);
 		const same = makeBinary(held, "==", operand, loc);
 		same.nodeType = booleanType();
-		const value = slotConv(read(valueSym, source, loc), members[slot], vi);
-		stmts.push(makeIf(same, makeBlock([makeReturn(intoTarget(value, target, slot), loc)], loc), null, loc));
+		const value = slotConv(read(valueSym, from, loc), members[slot], vi);
+		stmts.push(makeIf(same, makeBlock([makeReturn(intoTarget(value, target, into, slot), loc)], loc), null, loc));
 	}
 	stmts.push(memberMissing(source, target, vi, ctx, loc));
 	return stmts;
@@ -444,10 +448,15 @@ export function armOrder(source: Type, ctx: TransformContext, loc: SourceLocatio
 	for (let vi: int32 = 0; vi < source.typeChildren.length; vi += 1) {
 		if (testedByTypeof(jsValueKind(source.typeChildren[vi]))) order.push(vi);
 	}
-	const rest: int32[] = [];
+	let rest: int32[] = [];
 	for (let vi: int32 = 0; vi < source.typeChildren.length; vi += 1) {
 		const kind = jsValueKind(source.typeChildren[vi]);
 		if (kind != "class" && !testedByTypeof(kind)) rest.push(vi);
+	}
+	const arrays = rest.filter((vi: int32): boolean => jsValueKind(source.typeChildren[vi]) == "array");
+	if ((ctx.jsBackend || ctx.raiserBackend) && arrays.length == 1 && rest.length > 1) {
+		order.push(arrays[0]);
+		rest = rest.filter((vi: int32): boolean => vi != arrays[0]);
 	}
 	if (rest.length > 1) {
 		reportTransformError(ctx, `a '${typeDisplayName(source)}' value carries no tag here, and its members ${rest.map((vi: int32): string => `'${unionMemberDisplay(source.typeChildren[vi])}'`).join(" and ")} cannot be told apart at run time; convert each member on its own`, loc);
@@ -456,17 +465,18 @@ export function armOrder(source: Type, ctx: TransformContext, loc: SourceLocatio
 	return order;
 }
 
-export function holdsMember(source: Type, valueSym: Symbol, vi: int32, ctx: TransformContext, loc: SourceLocation): Node {
+export function holdsMember(source: Type, valueSym: Symbol, vi: int32, ctx: TransformContext, loc: SourceLocation, carrier: Type | null = null): Node {
 	const member = source.typeChildren[vi];
+	const from = carrier ?? source;
 	let test: Node;
 	if (testsByTag(source, ctx)) {
-		const tag = makeMember(read(valueSym, source, loc), ctx.jsBackend || ctx.raiserBackend ? "$tag" : "_tag", loc);
+		const tag = makeMember(read(valueSym, from, loc), ctx.jsBackend || ctx.raiserBackend ? "$tag" : "_tag", loc);
 		tag.nodeType = int32Type();
 		test = makeBinary(tag, "==", makeIntNumber(vi as int64, loc), loc);
 	} else if (isDiscriminatedUnion(source)) {
 		const want = discriminantValue(source, vi, loc);
 		if (want == null) throw new Error(`internal: member ${vi} of '${typeDisplayName(source)}' has no discriminant value`);
-		const disc = makeMember(read(valueSym, source, loc), getDiscriminantName(source), loc);
+		const disc = makeMember(read(valueSym, from, loc), getDiscriminantName(source), loc);
 		disc.nodeType = source.typeExtra;
 		test = makeBinary(disc, "==", want, loc);
 	} else if (jsValueKind(member) == "class") {
@@ -476,9 +486,11 @@ export function holdsMember(source: Type, valueSym: Symbol, vi: int32, ctx: Tran
 		const tested = body != null && body.kind == TypeKind.GenericInstance ? instanceClassSym(cls, member, body) : cls;
 		const ref = makeIdentResolved(tested, loc);
 		ref.nodeType = tested.symbolType;
-		test = makeBinary(read(valueSym, source, loc), "instanceof", ref, loc);
+		test = makeBinary(read(valueSym, from, loc), "instanceof", ref, loc);
+	} else if ((ctx.jsBackend || ctx.raiserBackend) && jsValueKind(member) == "array") {
+		test = makeCall(runtimeRef("msIsArray", loc), [read(valueSym, from, loc)], loc);
 	} else {
-		const kind = makeUnary("typeof", read(valueSym, source, loc), loc);
+		const kind = makeUnary("typeof", read(valueSym, from, loc), loc);
 		kind.nodeType = stringType();
 		const want = makeString(ctx.raiserBackend ? jsMemberKind(member) : jsValueKind(member), loc);
 		test = makeBinary(kind, "===", want, loc);

@@ -1881,7 +1881,7 @@ export function runsVisibleBody(call: Node): boolean {
 	return impl != null && !isExternalRoutine(impl);
 }
 
-function isExternalRoutine(sym: Symbol): boolean {
+export function isExternalRoutine(sym: Symbol): boolean {
 	return hasFlag(sym, SymbolFlag.ImportC) || routineBody(unpackDecl(sym.declNode)) == null;
 }
 

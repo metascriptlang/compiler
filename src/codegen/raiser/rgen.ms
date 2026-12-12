@@ -2310,3 +2310,10 @@ test "every Ret of a direct callee returns the class its call site allocates" {
 	assert directCallReturnMismatches("class A { x: number = 0; constructor(x: number) { if (x < 0) return; this.x = x; } } class B extends A { constructor() { super(3); } } console.log(new B().x);") == 0;
 	assert directCallReturnMismatches("function n(x: number): number { return x + 1; } function s(): string { return 'a'; } console.log(n(1) + s().length);") == 0;
 }
+
+test "a function holding more than 8191 call results at once runs, each in its own register" {
+	let items = "";
+	for (let k = 0; k < 9000; k += 1) items += `${k == 0 ? "" : ", "}cell(${k})`;
+	const ctx = evalRaiser(`@noinline function cell(k: number): number { return k * 0.5; }\nfunction build(): number[] { return [${items}]; }\nconst r = build();\nlet sum: number = 0;\nfor (const v of r) sum += v;\nreturn sum;`);
+	assert ctx.lastError == "" && ctx.lastResult.floatVal == 20247750.0, `${ctx.lastError} ${ctx.lastResult.floatVal}`;
+}

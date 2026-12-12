@@ -27,7 +27,8 @@
 //                                    Outside dev: no ledger hook, no @mixed-stderr or leak
 //                                    check, no MSB_LEAKS= foreign lines (dev-only diagnostics),
 //                                    and the " created at <file>:<line>" site is stripped from
-//                                    every output before comparing
+//                                    every output before comparing; a red reads
+//                                    `FAIL <name> [<mode>]`, so a known-red row names its mode
 //
 // Columns: c = `build` into out/wasmmix/<name>/c/ then the binary; js = `build --target=js --wasm-placement=off` then
 // node; mixed = `build --target=js` then node, and the build must write
@@ -63,6 +64,7 @@ const BROWSER =
 	env.get("WASMMIX_BROWSER") == "safari";
 const MODE = (env.get("WASMMIX_MODE") ?? "") == "" ? "dev" : env.get("WASMMIX_MODE")!;
 const DEV = MODE == "dev";
+const FAIL_TAG = DEV ? "" : ` [${MODE}]`;
 const TAIL_LINES: int32 = 12;
 
 function resolveMsc(): string {
@@ -319,7 +321,7 @@ function runProgram(name: string): boolean {
 	const entry = PROG_DIR + name + "/main.ms";
 	const spec = parseSpec(readText(entry));
 	if (spec.unknown.length > 0) {
-		say(`  FAIL ${name} — unknown directive ${spec.unknown[0]}`);
+		say(`  FAIL ${name}${FAIL_TAG} — unknown directive ${spec.unknown[0]}`);
 		return false;
 	}
 	if (!spec.modes.includes(MODE)) {
@@ -332,7 +334,7 @@ function runProgram(name: string): boolean {
 		problems.push(`@loads: ${spec.loads} is not available yet`);
 	}
 	if (problems.length > 0) {
-		say(`  FAIL ${name}`);
+		say(`  FAIL ${name}${FAIL_TAG}`);
 		for (const p of problems) say("    " + p);
 		return false;
 	}
@@ -410,7 +412,7 @@ function report(name: string, problems: string[]): boolean {
 		say(`  PASS ${name}`);
 		return true;
 	}
-	say(`  FAIL ${name}`);
+	say(`  FAIL ${name}${FAIL_TAG}`);
 	for (const p of problems) say("    " + p.replaceAll("\n", "\n      "));
 	return false;
 }

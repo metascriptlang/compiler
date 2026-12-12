@@ -523,6 +523,19 @@ export function resetReachMemo(): void {
 	reachMemo = new HashMap<Type, Type[]>();
 }
 
+export class ReachMemoState {
+	memo: HashMap<Type, Type[]>;
+}
+
+export function swapReachMemo(next: ReachMemoState | null): ReachMemoState {
+	const prev: ReachMemoState = { memo: reachMemo };
+	resetReachMemo();
+	if (next != null) {
+		reachMemo = next.memo;
+	}
+	return prev;
+}
+
 function reachableFrom(t: Type): Type[] {
 	const known = reachMemo.get(t);
 	if (known != null) return known;

@@ -1,31 +1,4 @@
-// Transform Pipeline Runner — applies all AST transforms in order
-//
-// Fixed order matches reference compiler dependency chain:
-//  1. deferLower            — may create try/finally that later transforms see
-//  2. constantFolding       — simplifies literal expressions for all later transforms
-//  3. stringConcatFlatten   — flatten known-string + chains into concat call (after constFold)
-//  4. optionalChain         — must run BEFORE nullishCoalesce
-//  5. nullishCoalesce       — sees already-lowered optional chains
-//  6. stringTruthiness      — normalize bare conditions after coercions
-//  8. destructuringLower    — unpack array/object patterns before forOf/result
-// 11. forLoopLower          — normalize for→while before forOf
-// 12. forOfLower            — desugars for-of to while
-// 13. resultDesugar         — 1:N expansion of try expressions
-// 15. switchLower           — user switch → the match engine (ordinal discs pass through)
-//     matchLower            — sees simplest AST
-// 16. tailCallLower         — tail recursion → while + loop-carried shadow locals (both targets)
-//     paramReassignLower    — assigned params → owned shadow locals (C only: DRC sink/destroy)
-//     awaitSpill            — an await inside an expression → its own declaration, operands in order (C); on JS only the arguments of a deferred-splice extern pattern
-// 17. asyncDesugar          — await → yield, async → generator (before generatorLower)
-// 18. generatorLower        — function* → state machine returning iterator object
-// 19. varHoist              — hoist var declarations to function scope top (JS semantics)
-// 20. lambdaLifting         — closures with captures → lifted functions + env structs
-// 21. rvalueLower           — f().method() → { const tmp = f(); tmp.method() } (evalOnce pattern)
-// 22. extensionMethodLower  — obj.method(args) → method(obj, args) for UFCS extensions
-// 23. conditionalExprLower  — ternary→if in statement position
-// 24. updateExprLower       — x++/-- → assignment in statement position
-// 25. dce                   — dead code elimination (2-tier: statement + symbol level)
-// 26. destructorLifting     — generate per-type _destroy/_copy function bodies
+// Transform pipeline runner: the calls below, in order, are the pass order.
 
 import { Node, NodeKind, NodeFlag, ProgramData, Symbol, SymbolKind, FunctionDeclData, ClassDeclData, PropertyDeclData, ExportDeclData, ImportDeclData, SourceLocation } from "../ast/node";
 import { CheckerContext, findExportedSymbol, isExtensionRoutine, isGenericFn } from "../checker/context";
@@ -383,8 +356,6 @@ function transformProgramBody(head: TransformHead, asyncModuleBody: boolean): No
 		if (runs(result, ctx, fact(ModuleFact.Generator).incl(ModuleFact.Async), "pass.lowerLambda#2")) result = lowerLambda(result, ctx);
 		flowLap("pass.lowerLambda#2");
 	}
-	// Hoist fresh RC-returning calls out of non-RC bindings so the analyzer cleans
-	// them (fixes `const has = provide(path).ok` leaking the Result). C/DRC only.
 	result = lowerUnionConversions(result, ctx);
 	flowLap("pass.lowerUnionConversions");
 	if (!jsBackend) { result = fuseSliceCompares(result); flowLap("pass.fuseSliceCompares"); }
@@ -483,9 +454,9 @@ export function transformProgramFinish(program: Node, ctx: TransformContext): No
 	if (jsBackend) { result = lowerAccessJS(result, ctx); flowLap("pass.lowerAccessJS"); }
 	if (jsBackend) { result = holdUint32BitsJS(result); flowLap("pass.holdUint32BitsJS"); }
 	// Definitions for the `EnumName_toString` calls the lowerings above emit
-	// (enum reverse index + `.toString()`). C injects the same functions at the
-	// tail of its native pipeline (transform/native/index.ms); JS has no native
-	// pipeline, so its injection lands here — last for the same reason: every
+	// (enum reverse index + `.toString()`). C injects the same functions in
+	// its native pipeline (transform/native/index.ms); JS has no native
+	// pipeline, so its injection lands here, last: every
 	// pass that can request an enum has already run, and DCE cannot sweep a
 	// definition whose only reference is a call the lowerings just created.
 	if (jsBackend) { result = lowerEnumToString(result, ctx); flowLap("pass.lowerEnumToString"); }

@@ -652,6 +652,35 @@ function subdirModule(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function staleToolchainBundle(): void {
+	const tag = "hcrStaleToolchainBundle";
+	const dir = freshDir(`${TMP}/staleBundle`);
+	ensureDir(`${dir}/lib`);
+	copy(`${FIXTURES}/subdir/app.ms`, `${dir}/app.ms`);
+	copy(`${FIXTURES}/subdir/lib/util.ms`, `${dir}/lib/util.ms`);
+	copy(`${FIXTURES}/subdir/utilEdit.ms`, `${dir}/edit.txt`);
+	const image = `out/hcr/app${sharedLibraryExt()}`;
+	mustBuild(tag, dir, ["build", "app.ms", "--hcr", `--output=${image}`], "the previous session's build failed");
+	const bundle = `${dir}/${image}.hcrabi`;
+	let previous = read(bundle);
+	for (const field of ["\"toolchainKey\": \"", "\"gcMode\": \""]) {
+		need(tag, previous.contains(field), `${bundle} holds no ${field}`);
+		previous = previous.replaceAll(field, `${field}previous-`);
+	}
+	put(bundle, previous);
+	const ran = msc(dir, ["run", "--hcr", "app.ms"]);
+	const seen: string[] = [];
+	for (const line of lines(both(ran))) {
+		if (line.startsWith("HCR-SUB ") || line.contains("restart required")) seen.push(line);
+	}
+	const want = ["HCR-SUB start 7", "HCR-SUB reloaded true 8"];
+	if (!succeeded(ran) || seen.join("\n") != want.join("\n")) {
+		console.log(both(ran));
+		failWith(tag, "a session over an out/hcr another toolchain and GC mode wrote asked for a restart or did not reload the edit");
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function runBound(): void {
 	const tag = "hcrRunBound";
 	const cases = [
@@ -3048,6 +3077,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrNewInstance", run: newInstance },
 	{ name: "hcrPrivateHelper", run: privateHelper },
 	{ name: "hcrSubdirModule", run: subdirModule },
+	{ name: "hcrStaleToolchainBundle", run: staleToolchainBundle },
 	{ name: "hcrReloadOff", run: reloadOff },
 	{ name: "hcrCoreLinkClang", run: coreLinkClang },
 	{ name: "hcrIndirect", run: indirect },

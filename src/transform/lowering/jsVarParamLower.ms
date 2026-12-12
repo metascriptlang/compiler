@@ -41,7 +41,7 @@ function boxSym(s: Symbol, run: VarParamRun): void {
 	s.symFlags = s.symFlags.incl(SymbolFlag.JsCell);
 }
 
-function isVarType(t: Type | null): boolean {
+export function isVarType(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Var;
 }
 

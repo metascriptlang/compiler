@@ -9,18 +9,12 @@ import { shimFileName, shimContent, isShim, SHIM_MODE } from "./package/shim";
 import { cmdAdd } from "./package/add";
 import { findChar } from "../utils/string";
 import { error as errStyle, bold, cyan, dim } from "../utils/color";
+import { metascriptHome } from "../utils/path";
 
-
-function homeDir(): string | null {
-	const home = env.get("HOME");
-	if (home != "") return home;
-	const profile = env.get("USERPROFILE");
-	return profile != "" ? profile : null;
-}
 
 export function globalManifestRoot(): string {
-	const home = homeDir();
-	return home == null ? "" : join(home, ".metascript/global");
+	const home = metascriptHome();
+	return home == "" ? "" : join(home, "global");
 }
 
 function dirEntryName(entry: string): string {
@@ -83,8 +77,8 @@ export function projectShimDir(projectRoot: string): string {
 }
 
 export function globalShimDir(): string {
-	const home = homeDir();
-	return home == null ? "" : join(home, join(".metascript", "bin"));
+	const home = metascriptHome();
+	return home == "" ? "" : join(home, "bin");
 }
 
 function pruneStaleShims(shimDir: string, keep: string[]): int32 {

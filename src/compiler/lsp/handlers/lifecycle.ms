@@ -215,7 +215,7 @@ export function handleDidClose(params: string, db: TransAmDb): string {
 	forgetPrebuiltCompletion(uri);
 	forgetPublishedDiagnostics(path);
 	forgetChangedFile(path);
-	refreshFromDisk(db, path);
+	if (refreshFromDiskFindsItGone(db, path)) reresolveOpenDocuments(db);
 	const diagParams = "{\"uri\":" + lspJsonString(uri) + ",\"diagnostics\":[]}";
 	return lspNotification("textDocument/publishDiagnostics", diagParams);
 }
@@ -223,19 +223,19 @@ export function handleDidClose(params: string, db: TransAmDb): string {
 const FILE_CREATED: number = 1;
 
 export function handleDidChangeWatchedFiles(params: string, db: TransAmDb): string {
-	let created = false;
+	let presenceChanged = false;
 	for (const change of lspGetArrayItems(lspGetObjectField(params, "changes"))) {
 		const path = knownPathFor(db, lspUriToPath(lspGetField(change, "uri")));
 		if (path == "" || isDocumentOpen(path)) continue;
 		if (getFileId(db.fileInput, path) >= 0) {
-			refreshFromDisk(db, path);
+			if (refreshFromDiskFindsItGone(db, path)) presenceChanged = true;
 		} else if (lspGetNumberField(change, "type") == FILE_CREATED) {
-			created = true;
+			presenceChanged = true;
 			const probed = normalize(path);
 			if (isProbedAbsent(db.fileInput, probed)) lspEnsureFileLoaded(db, probed);
 		}
 	}
-	if (created) {
+	if (presenceChanged) {
 		reresolveOpenDocuments(db);
 	}
 	return "";
@@ -247,10 +247,14 @@ function knownPathFor(db: TransAmDb, path: string): string {
 	return getFileId(db.fileInput, normalized) >= 0 ? normalized : path;
 }
 
-function refreshFromDisk(db: TransAmDb, path: string): void {
-	if (!lspReloadFromDisk(db, path)) return;
-	recordImportsForFile(db, path, dbParse(db, path));
-	markDependentsStale(path);
+function refreshFromDiskFindsItGone(db: TransAmDb, path: string): boolean {
+	if (!lspReloadFromDisk(db, path)) return false;
+	const lostItsFile = getFileId(db.fileInput, path) < 0;
+	if (!lostItsFile) {
+		recordImportsForFile(db, path, dbParse(db, path));
+		markDependentsStale(path);
+	}
+	return lostItsFile;
 }
 
 function reresolveOpenDocuments(db: TransAmDb): void {
@@ -2063,7 +2067,7 @@ test "closing a document falls back to disk and re-checks its importers" {
 	markDocumentClosed(usePath);
 }
 
-test "a deleted dependency is emptied and its importer reports it" {
+test "a deleted dependency is absent and its importer reports it" {
 	const dir = syncTmpDir("deleted");
 	const depPath = dir + "/dep.ms";
 	const usePath = dir + "/use.ms";
@@ -2078,6 +2082,49 @@ test "a deleted dependency is emptied and its importer reports it" {
 	assert dbGetSource(db, depPath) == "";
 	assert syncReportsAnything(db, usePath);
 	markDocumentClosed(usePath);
+}
+
+const PREFERS_A = 'import { v } from "./a";\nconst s: string = v;\n';
+
+function deletedPreferredModuleFallsBack(name: string, preferred: string): string {
+	const dir = syncTmpDir(name);
+	const preferredPath = dir + "/a.ms";
+	const fallbackPath = dir + "/a/index.ms";
+	const usePath = dir + "/use.ms";
+	writeFile(preferredPath, preferred);
+	mkdir(dir + "/a");
+	writeFile(fallbackPath, 'export const v: string = "fallback";\n');
+	writeFile(usePath, PREFERS_A);
+	const db = createTransAmDb();
+	handleDidOpen(syncOpenParams(usePath, PREFERS_A), db);
+	const reportedBefore = syncReportsAnything(db, usePath);
+	remove(preferredPath);
+	handleDidChangeWatchedFiles(syncWatchedParams(preferredPath, 3), db);
+	const deleted = publishPendingDiagnostics(db);
+	const afterDelete = dbResolveImport(db, usePath, "./a");
+	const reportedAfterDelete = syncReportsAnything(db, usePath);
+	writeFile(preferredPath, preferred);
+	handleDidChangeWatchedFiles(syncWatchedParams(preferredPath, 1), db);
+	publishPendingDiagnostics(db);
+	const afterCreate = dbResolveImport(db, usePath, "./a");
+	const reportedAfterCreate = syncReportsAnything(db, usePath);
+	markDocumentClosed(usePath);
+	if (!reportedBefore) return "no diagnostic before the delete";
+	if (deleted.indexOf(lspJsonString(lspPathToUri(usePath))) < 0) return "the importer is not republished on the delete: " + deleted;
+	if (afterDelete != fallbackPath) return "after the delete ./a resolves to " + afterDelete;
+	if (reportedAfterDelete) return "after the delete: " + buildDiagnosticsJson(lspPathToUri(usePath), db, usePath);
+	if (afterCreate != preferredPath) return "after the create ./a resolves to " + afterCreate;
+	return reportedAfterCreate ? "" : "no diagnostic after the create";
+}
+
+test "a deleted module an import prefers gives the import to its next candidate, and created again takes it back" {
+	const failure = deletedPreferredModuleFallsBack("deletedPreferred", "export const v: int32 = 1;\n");
+	assert failure == "", failure;
+}
+
+test "a deleted empty module an import prefers gives the import to its next candidate, and created again takes it back" {
+	const failure = deletedPreferredModuleFallsBack("deletedEmptyPreferred", "");
+	assert failure == "", failure;
 }
 
 test "a document opened through a linked directory is the module an import of it resolves to" {

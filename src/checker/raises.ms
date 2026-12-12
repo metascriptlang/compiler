@@ -20,7 +20,7 @@ interface RoutineInfo {
 	destroyCallers: int32[];
 }
 
-interface RaiseTables {
+export interface RaiseTables {
 	dispatchRegistry: DispatchRegistry;
 	raisesNothing: HashSet<Symbol>;
 	leavesErrorFlagUnread: HashSet<Symbol>;
@@ -110,6 +110,19 @@ let _finallyUnit: int32 = -1;
 
 export function resetRaises(dispatchRegistry: DispatchRegistry = createDispatchRegistry()): void {
 	_tables = freshRaiseTables(hookOps(), buildModuleNameRoots(), dispatchRegistry);
+}
+
+export class RaisesState {
+	tables: RaiseTables;
+}
+
+export function swapRaises(next: RaisesState | null): RaisesState {
+	const prev: RaisesState = { tables: _tables };
+	resetRaises();
+	if (next != null) {
+		_tables = next.tables;
+	}
+	return prev;
 }
 
 function closurePairTarget(value: Readonly<Node> | null): Readonly<Symbol | null> {

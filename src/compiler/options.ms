@@ -1,10 +1,10 @@
 // MetaScript Compiler CLI — Argument parsing and option types
 
 import { argv, cwd, exit, platform, arch, env } from "std/process";
-import { ensureDir, writeFile, removeAll } from "std/fs";
+import { ensureDir, writeFile, removeAll, readFile } from "std/fs";
 import { dirname, isAbsolute, join, normalize } from "std/fs/path";
 import { findProjectRoot } from "../utils/path";
-import { error, bold, cyan, setColorEnabled } from "../utils/color";
+import { error, bold, setColorEnabled } from "../utils/color";
 import { parseIntStr } from "../utils/string";
 import {
 	DefineTable,
@@ -109,6 +109,7 @@ export interface CliOptions {
 	testsInDir: boolean;       // --tests-in-dir: test runs only modules under the entry's directory
 	testsShard: int32;         // --tests-shard=<i>/<n>: test runs the tested modules whose position mod n is i
 	testsShards: int32;
+	testsSkipFrom: string;     // --tests-skip-from=<file>: test leaves out the tests the file lists, one "<path> > <name>" a line
 	gcMode: string;            // --mm=drc|manual|none: memory management mode
 	gcExplicit: boolean;       // true when --mm= was passed. Distinguishes an explicit
 	                           // --mm=drc from the default, so target-implied modes
@@ -251,6 +252,7 @@ export function newCliOptions(): CliOptions {
 		testsInDir: false,
 		testsShard: 0,
 		testsShards: 1,
+		testsSkipFrom: "",
 		gcMode: "drc",
 		gcExplicit: false,
 		lto: "",
@@ -343,7 +345,7 @@ function targetNamed(name: string): Result<Target, string> {
 		"c" => Result.ok(Target.C),
 		"js" | "javascript" => Result.ok(Target.JS),
 		"raiser" | "vm" => Result.ok(Target.Raiser),
-		_ => Result.err("unknown target '" + bold(name) + "'. Valid: " + cyan("c") + ", " + cyan("js") + ", " + cyan("raiser")),
+		_ => Result.err(`unknown target '${name}'. Valid: c, js, raiser`),
 	};
 }
 
@@ -529,7 +531,34 @@ test "a compiler tool command keeps msc's target options and passes every other 
 }
 
 function isPackageCommand(command: string): boolean {
-	return command == "add" || command == "remove" || command == "install" || command == "update" || command == "publish" || command == "login" || command == "logout" || command == "whoami" || command == "org";
+	return command == "add" || command == "remove" || command == "install" || command == "publish" || command == "login" || command == "logout" || command == "whoami" || command == "org";
+}
+
+function checkPackageArgs(opts: CliOptions): Result<void, string> {
+	const command = opts.command;
+	if (opts.dryRun && command != "publish") return Result.err(`msc ${command} has no dry run; drop --dry-run`);
+	const global = opts.extraArgs.includes("-g") || opts.extraArgs.includes("--global");
+	const options: string[] = match (command) {
+		"add" => ["-D", "--dev"],
+		"remove" | "install" => ["-g", "--global"],
+		"whoami" => ["--json"],
+		_ => [],
+	};
+	const operands: string[] = opts.inputFile == "" ? [] : [opts.inputFile];
+	for (const arg of opts.extraArgs) {
+		if (!arg.startsWith("-")) operands.push(arg);
+		else if (!options.includes(arg)) return Result.err(`unknown option '${arg}' for msc ${command}`);
+	}
+	if (command == "org") return Result.ok(null);
+	const takes = match (command) {
+		"add" => "one package specifier",
+		"remove" => "one package name",
+		"install" => global ? "one package specifier after -g" : "no package; msc add <spec> adds one to the project, msc install -g <spec> installs one globally",
+		_ => "no argument",
+	};
+	const limit = command == "add" || command == "remove" || (command == "install" && global) ? 1 : 0;
+	if (operands.length > limit) return Result.err(`unexpected argument '${operands[limit]}': msc ${command} takes ${takes}`);
+	return Result.ok(null);
 }
 
 export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Result<void, string> {
@@ -572,12 +601,7 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg == "--version" || arg == "-v") {
 			opts.command = "version";
 		} else if (arg.startsWith("--target=")) {
-			const named = targetNamed(arg.slice(9, arg.length));
-			if (!named.ok) {
-				console.log(error("error") + ": " + named.error);
-				exit(1);
-			}
-			opts.target = named.value;
+			opts.target = try targetNamed(arg.slice(9, arg.length));
 			opts.targetExplicit = true;
 		} else if (arg.startsWith("--output=")) {
 			opts.outputPath = arg.slice(9, arg.length);
@@ -691,12 +715,8 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			opts.eventsPath = arg.slice(9, arg.length);
 		} else if (arg.startsWith("--app=")) {
 			const appVal = arg.slice(6, arg.length);
-			if (appVal == "console" || appVal == "lib" || appVal == "staticlib") {
-				opts.appMode = appVal;
-			} else {
-				console.log(error("error") + ": unknown --app mode '" + bold(appVal) + "'. Valid: " + cyan("console") + ", " + cyan("lib") + ", " + cyan("staticlib"));
-				exit(1);
-			}
+			if (appVal != "console" && appVal != "lib" && appVal != "staticlib") return Result.err(`unknown --app mode '${appVal}'. Valid: console, lib, staticlib`);
+			opts.appMode = appVal;
 		} else if (arg.startsWith("--main-prefix=")) {
 			opts.mainPrefix = arg.slice(14, arg.length);
 			if (!isCIdentifier(opts.mainPrefix)) return Result.err(`--main-prefix=${opts.mainPrefix} is not a C identifier prefix`);
@@ -716,12 +736,12 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg.startsWith("--tests-shard=")) {
 			const spec = arg.slice(14, arg.length);
 			const shard = testsShardOf(spec);
-			if (shard.length == 0) {
-				console.log(error("error") + ": --tests-shard wants <index>/<count> with 0 <= index < count, got '" + bold(spec) + "'");
-				exit(1);
-			}
+			if (shard.length == 0) return Result.err(`--tests-shard wants <index>/<count> with 0 <= index < count, got '${spec}'`);
 			opts.testsShard = shard[0];
 			opts.testsShards = shard[1];
+		} else if (arg.startsWith("--tests-skip-from=")) {
+			opts.testsSkipFrom = arg.slice(18, arg.length);
+			if (opts.testsSkipFrom == "") return Result.err("--tests-skip-from wants a file: --tests-skip-from=<file>");
 		} else if (arg.startsWith("--mm=")) {
 			const mm = arg.slice(5, arg.length);
 			if (mm != "drc" && mm != "manual" && mm != "none") return Result.err(`unknown memory management '${mm}'. Valid: --mm=drc|manual|none`);
@@ -731,22 +751,15 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			return Result.err(`'${arg}' is gone: memory management is --mm=drc|manual|none, and drc always collects cycles`);
 		} else if (arg.startsWith("--lto=")) {
 			const ltoVal = arg.slice(6, arg.length);
-			if (ltoVal == "off" || ltoVal == "thin" || ltoVal == "full") {
-				opts.lto = ltoVal;
-			} else {
-				console.log(error("error") + ": unknown --lto strategy '" + bold(ltoVal) + "'. Valid: " + cyan("off") + ", " + cyan("thin") + ", " + cyan("full"));
-				exit(1);
-			}
+			if (ltoVal != "off" && ltoVal != "thin" && ltoVal != "full") return Result.err(`unknown --lto strategy '${ltoVal}'. Valid: off, thin, full`);
+			opts.lto = ltoVal;
 		} else if (arg == "--yes" || arg == "-y") {
 			opts.autoYes = true;
 		} else if (arg == "--emit=c") {
 			opts.emitC = true;
 		} else if (arg.startsWith("--emit-jobs=")) {
 			opts.emitJobs = parseIntStr(arg.slice(12, arg.length));
-			if (opts.emitJobs < 1) {
-				console.log(error("error") + ": --emit-jobs must be at least 1");
-				exit(1);
-			}
+			if (opts.emitJobs < 1) return Result.err("--emit-jobs must be at least 1");
 		} else if (arg == "--split") {
 			opts.splitModules = true;
 		} else if (arg.startsWith("--js-entry=")) {
@@ -875,6 +888,7 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 	if (opts.target == Target.Raiser && opts.gcMode != "drc") {
 		return Result.err(`--mm=${opts.gcMode} has no Raiser memory model; --target=raiser runs drc only`);
 	}
+	if (isPackageCommand(opts.command)) try checkPackageArgs(opts);
 	return Result.ok(null);
 }
 
@@ -897,6 +911,12 @@ test "a tests shard is <index>/<count> with the index below the count" {
 	for (const bad of ["3/3", "x/2", "1", "-1/2", "01/2", "0/0", "1/2/3", "/2", "1/"]) {
 		assert testsShardOf(bad).length == 0;
 	}
+}
+
+test "--tests-skip-from names the list file, and an empty name is refused" {
+	const opts = parseForTest(["test", "a.ms", "--tests-skip-from=slow.txt"]);
+	assert opts.testsSkipFrom == "slow.txt";
+	assert !applyArgs(newCliOptions(), ["test", "a.ms", "--tests-skip-from="], 0).ok;
 }
 
 test "pointer width follows the target cpu, not the host" {
@@ -1158,9 +1178,97 @@ test "--danger is an error on --os=solana whichever order the flags come in" {
 	assert applyArgs(newCliOptions(), ["build", "a.ms", "--os=bare", "--danger"], 0).ok;
 }
 
-test "a package command still takes flags through" {
-	const opts = parseForTest(["add", "pkg", "--dev", "x"]);
-	assert opts.extraArgs.length == 2 && opts.extraArgs[0] == "--dev";
+function refusal(args: string[]): string {
+	const parsed = applyArgs(newCliOptions(), args, 0);
+	return parsed.ok ? "" : parsed.error;
+}
+
+test "a package command takes the arguments docs/PACKAGE.md lists" {
+	const opts = newCliOptions();
+	assert applyArgs(opts, ["add", "pkg", "--dev"], 0).ok;
+	assert opts.extraArgs.length == 1 && opts.extraArgs[0] == "--dev";
+	for (const args of [
+		["add", "a", "-D"], ["remove", "-g", "a"], ["remove", "a", "--global"],
+		["install"], ["install", "-g"], ["install", "-g", "a"],
+		["publish", "--dry-run"], ["--dry-run", "publish"], ["login"], ["logout"],
+		["whoami", "--json"], ["org", "role", "acme", "son", "admin"],
+	]) {
+		assert refusal(args) == "", args.join(" ");
+	}
+}
+
+test "a package command refuses an argument it would drop, naming it" {
+	assert refusal(["install", "foo"]) == "unexpected argument 'foo': msc install takes no package; msc add <spec> adds one to the project, msc install -g <spec> installs one globally";
+	assert refusal(["install", "-g", "a", "b"]) == "unexpected argument 'b': msc install takes one package specifier after -g";
+	assert refusal(["remove", "a", "b"]) == "unexpected argument 'b': msc remove takes one package name";
+	assert refusal(["add", "a", "b"]) == "unexpected argument 'b': msc add takes one package specifier";
+	for (const command of ["publish", "login", "logout", "whoami"]) {
+		assert refusal([command, "x"]) == `unexpected argument 'x': msc ${command} takes no argument`;
+	}
+	assert refusal(["add", "-g", "a"]) == "unknown option '-g' for msc add";
+	assert refusal(["install", "--frozen"]) == "unknown option '--frozen' for msc install";
+	assert refusal(["org", "list", "--json"]) == "unknown option '--json' for msc org";
+	assert refusal(["add", "--dry-run", "a"]) == "msc add has no dry run; drop --dry-run";
+}
+
+test "update is no command, so it takes no package option or argument" {
+	assert refusal(["update", "--latest"]) == "unknown option '--latest'";
+	assert refusal(["update", "a", "b"]) != "";
+}
+
+test "a refused --target, --app, --tests-shard, --lto or --emit-jobs is an error result, before or after a run's file" {
+	const refused: string[][] = [
+		["--target=x", "unknown target 'x'. Valid: c, js, raiser"],
+		["--app=x", "unknown --app mode 'x'. Valid: console, lib, staticlib"],
+		["--tests-shard=2/2", "--tests-shard wants <index>/<count> with 0 <= index < count, got '2/2'"],
+		["--lto=x", "unknown --lto strategy 'x'. Valid: off, thin, full"],
+		["--emit-jobs=0", "--emit-jobs must be at least 1"],
+	];
+	for (const pair of refused) {
+		assert refusal(["build", pair[0], "a.ms"]) == pair[1], pair[0];
+		assert refusal(["run", "a.ms", pair[0]]) == pair[1], pair[0];
+	}
+}
+
+const HIDDEN_OPTIONS = ["--via-chunks", "--via-artifact", "--watch-replay", "--wasm-half", "--emit-jobs", "--gc"];
+
+function parsedOptions(parser: string): string[] {
+	const names: string[] = [];
+	for (const opener of ['arg == "', 'arg.startsWith("']) {
+		let at = parser.indexOf(opener);
+		while (at >= 0) {
+			const start = at + opener.length;
+			const spelled = parser.slice(start, parser.indexOf('"', start));
+			let end = 1;
+			while (end < spelled.length && spelled.charAt(end) != "=" && spelled.charAt(end) != ":") end += 1;
+			const name = spelled.slice(0, end);
+			if (name.length > 1 && name != "--" && !names.includes(name)) names.push(name);
+			at = parser.indexOf(opener, start);
+		}
+	}
+	return names;
+}
+
+function namedIn(help: string, name: string): boolean {
+	let at = help.indexOf(name);
+	while (at >= 0) {
+		const before = at == 0 ? "" : help.charAt(at - 1);
+		const after = at + name.length < help.length ? help.charAt(at + name.length) : "";
+		const continues = after != "" && (after == "-" || after == "_" || after.toLowerCase() != after.toUpperCase() || (after >= "0" && after <= "9"));
+		if (before != "-" && !continues) return true;
+		at = help.indexOf(name, at + 1);
+	}
+	return false;
+}
+
+test "the help names every option applyArgs parses, but the hidden ones" {
+	const source = try readFile("src/compiler/options.ms") catch "";
+	const help = try readFile("src/compiler/usage.ms") catch "";
+	const parser = source.slice(source.indexOf("export function applyArgs("), source.indexOf("export function testsShardOf("));
+	assert parser != "" && help != "";
+	const missing = parsedOptions(parser).filter((name: string): boolean =>
+		!HIDDEN_OPTIONS.includes(name) && !namedIn(help, name.startsWith("-fno-") ? `-f${name.slice(5, name.length)}` : name));
+	assert missing.length == 0, missing.join(" ");
 }
 
 test "x forwards everything after the tool name, flags included" {

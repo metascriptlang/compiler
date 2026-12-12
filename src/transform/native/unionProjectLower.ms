@@ -69,16 +69,16 @@ function isLocation(n: Node): boolean {
 
 function lowerUnionInstanceof(node: Node): Node {
 	const d = node.data as BinaryExprData;
-	const held = d.left.nodeType;
-	if (held == null || !isLocation(d.left)) return node;
+	if (d.left.nodeType == null || !isLocation(d.left)) return node;
+	const held = instantiatedUnionBehind(d.left.nodeType);
 	const loc = node.location;
 	if (isSlotUnion(held)) return slotInstanceof(d.left, held, d.right, loc);
-	if (!isMaybeType(held) || held.typeReturn == null || !isSlotUnion(held.typeReturn)) return node;
+	if (!isMaybeType(held) || held.typeReturn == null || !isSlotUnion(instantiatedUnionBehind(held.typeReturn))) return node;
 	const payload = makeMember(cloneNodeKeepSem(d.left), "value", loc);
 	payload.nodeType = held.typeReturn;
 	const present = makeMember(d.left, "present", loc);
 	present.nodeType = booleanType();
-	return makeBinary(present, "&&", slotInstanceof(payload, held.typeReturn, d.right, loc), loc);
+	return makeBinary(present, "&&", slotInstanceof(payload, instantiatedUnionBehind(held.typeReturn), d.right, loc), loc);
 }
 
 function slotInstanceof(u: Node, ut: Type, cls: Node, loc: SourceLocation): Node {

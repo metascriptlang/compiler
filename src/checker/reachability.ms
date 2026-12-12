@@ -435,7 +435,7 @@ function walkNamedDecls(dispatchRegistry: DispatchRegistry, modulePath: string, 
 	}
 }
 
-// Dispatch bucket edge (Nim cgmeth: a reachable base method makes every
+// Dispatch bucket edge (NIM-REF CG-17: a reachable base method makes every
 // override + its class TypeInfo reachable — the msDisp_* if-chain
 // references them all regardless of static call sites).
 function markDispatchOverrides(dispatchRegistry: DispatchRegistry, dde: DispMethodEntry | null): void {

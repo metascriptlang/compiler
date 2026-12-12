@@ -66,6 +66,7 @@ import { analyzeProgram } from "../../analyzer/index";
 import { RoutineDecls, createRoutineDecls, createWriteSummaries } from "../../analyzer/writeEffects";
 import "../../codegen/raiser/eval"; // side-effect: registers macro evaluator callback
 import { macroCompileCount, macroPreprocessCount } from "../meta/expand";
+import { noteModuleRechecked } from "../meta/callbacks";
 import { boundHandleCount } from "../meta/bridge"; // also registers the expandMacroInvocation callback
 import "../meta/modulePass";
 import "../meta/comptime"; // side-effect: registers evalComptimeBlock callback
@@ -305,6 +306,17 @@ export function dbSetFileText(db: TransAmDb, filePath: string, rawSource: string
 		setFileDurability(db.fileInput, fileId, TaDurability.High, revision);
 	}
 	dbRetireExports(db, fileId);
+	noteWritten(db.exportStore, fileId);
+	return true;
+}
+
+export function dbSetFileAbsent(db: TransAmDb, filePath: string): boolean {
+	const fileId = getFileId(db.fileInput, filePath);
+	if (fileId < 0) return false;
+	dbRetireExports(db, fileId);
+	const revision = nextRevision(db.revision);
+	setFileAbsent(db.fileInput, filePath, revision);
+	db.revision.value = revision;
 	noteWritten(db.exportStore, fileId);
 	return true;
 }
@@ -1376,6 +1388,12 @@ function exportsMacro(db: TransAmDb, modulePath: string): boolean {
 	return false;
 }
 
+function directImportPaths(db: TransAmDb, filePath: string): string[] {
+	const fileId = getFileId(db.fileInput, filePath);
+	if (fileId < 0) return [];
+	return getDirectImports(db.moduleDeps, fileId).map((id: int32): string => getFilePath(db.fileInput, id));
+}
+
 function checkMacroDeps(db: TransAmDb, filePath: string, imports: ImportEntry[]): void {
 	for (const ie of imports) {
 		if (ie.sourcePath == "" || ie.sourcePath == filePath) continue;
@@ -1628,6 +1646,7 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 	if (recheckImports(db, key) && dbMarkGreen(db, key)) {
 		return dbContext(db, checkCtxKey(fileId));
 	}
+	noteModuleRechecked(filePath, (path: string): string[] => directImportPaths(db, path));
 	const unchecked: string[] = [];
 	const globals = checkGlobalImports(db, filePath, unchecked);
 

@@ -1,8 +1,7 @@
 // For-Of Lowering — transforms for-of loops into index-based while loops
-// Follows reference for_of_lower.zig
 //
 // Arrays/Strings (a string yields its bytes as char; arrays and strings check
-// their length after each element, as Nim's items in lib/system/iterators.nim):
+// their length after each element, NIM-REF TR-33):
 //   for (const item of arr) { body }
 //   → { let $idx = 0; const $len = arr.length;
 //       while ($idx < $len) { const item = arr[$idx]; $idx++; body;

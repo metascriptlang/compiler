@@ -326,6 +326,28 @@ function unformatted(dir: string, output: string): string {
 	return found.join(",");
 }
 
+function packageCommandChecks(): void {
+	const dir = `${root}/packageCommands`;
+	const home = `${dir}/home`;
+	ensureDir(`${dir}/src`);
+	ensureDir(home);
+	put(`${dir}/build.ms`, 'export default {\n\tpackage: { name: "probe", version: "1.0.0" },\n};\n');
+	put(`${dir}/src/index.ms`, "export const one = 1;\n");
+	const msc = (args: string[]): string => {
+		const r = execFileCapture("env", [`HOME=${home}`, `USERPROFILE=${home}`, "MSC_NO_UPDATE_CHECK=1", compiler, "--colors=off", ...args], dir);
+		return plain(r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`);
+	};
+	const dryRun = (args: string[]): string => {
+		const out = msc(args);
+		return out.includes("(dry run — not uploading)") ? "dry run" : out;
+	};
+	record("publish --dry-run lists the files and uploads nothing, the flag after or before the command",
+		"dry run|dry run", `${dryRun(["publish", "--dry-run"])}|${dryRun(["--dry-run", "publish"])}`);
+	record("install refuses a package it would drop, naming it",
+		"exit 1: error: unexpected argument 'foo': msc install takes no package; msc add <spec> adds one to the project, msc install -g <spec> installs one globally",
+		msc(["install", "foo"]));
+}
+
 function fmtChecks(): void {
 	if (platform == "windows") return;
 	const dir = `${root}/fmt`;
@@ -588,7 +610,9 @@ function dynamicLibraryFixture(dir: string, suffix: string): void {
 	put(`${dir}/app.ms`, '@include("./dyn.h")\nextern function dynOne(): int32;\nconsole.log(dynOne());\n');
 }
 
-function moduleInitChecks(dir: string, suffix: string): void {
+function libraryInitChecks(): void {
+	if (platform != "linux" && platform != "darwin") return;
+	const suffix = platform == "darwin" ? ".dylib" : ".so";
 	const init = `${root}/dynamicLibraryInit`;
 	ensureDir(init);
 	put(`${init}/second.ms`, [
@@ -601,6 +625,7 @@ function moduleInitChecks(dir: string, suffix: string): void {
 	].join("\n") + "\n");
 	put(`${init}/lib.ms`, [
 		'import { offset } from "./second";',
+		'import { platform } from "std/process";',
 		"function compute(): int32 {",
 		'\tconsole.log("lib ran");',
 		"\tlet total = 0;",
@@ -610,28 +635,27 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		"let held = compute();",
 		'@exportName("libGet")',
 		"export function get(): int32 { return held + offset(); }",
-	].join("\n") + "\n");
-	put(`${init}/lib.h`, "void libMsMain(void);\nint libGet(void);\n");
-	put(`${init}/platlib.ms`, [
-		'import { platform } from "std/process";',
 		'@exportName("libPlat")',
 		"export function plat(): int32 { return platform.length as int32; }",
 	].join("\n") + "\n");
+	put(`${init}/lib.h`, "void libMsMain(void);\nint libGet(void);\nint libPlat(void);\n");
 	put(`${init}/plat.ms`, [
 		'import { platform } from "std/process";',
-		'@include("./platlib.h")',
+		'@include("./lib.h")',
 		"extern function libPlat(): int32;",
 		"console.log(`${libPlat()}|${platform.length}`);",
 	].join("\n") + "\n");
-	put(`${init}/platlib.h`, "int libPlat(void);\n");
+	put(`${init}/staticHost.c`, "#include <stdio.h>\nvoid libMsMain(void);\nint libGet(void);\nint main(void) { libMsMain(); printf(\"%d\\n\", libGet()); return 0; }\n");
 	put(`${init}/before.ms`, '@include("./lib.h")\nextern function libGet(): int32;\nconsole.log("exe");\nconsole.log(libGet());\n');
 	put(`${init}/after.ms`, [
 		'@include("./lib.h")',
 		"extern function libMsMain(): void;",
 		"extern function libGet(): int32;",
+		"extern function libPlat(): int32;",
 		"console.log(\"exe\");",
 		"libMsMain();",
 		"console.log(libGet());",
+		"console.log(libPlat());",
 	].join("\n") + "\n");
 	put(`${init}/host.c`, [
 		"#include <dlfcn.h>",
@@ -662,10 +686,9 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		"stopped by name", stoppedBy(host("libinit", ["MsMain"]), "initialised a second time"));
 	record("a C host that calls MsDestroyGlobals twice is stopped by name",
 		"stopped by name", stoppedBy(host("libinit", ["MsDestroyGlobals", "MsDestroyGlobals"]), "destroyed its globals a second time"));
-	toolOutput(compiler, ["build", "platlib.ms", "--colors=off", "--app=lib", `--output=${init}/libplat${suffix}`, identity.replaceAll("libinit", "libplat")], init);
-	const plat = toolOutput(compiler, ["build", "plat.ms", "--colors=off", `--passL=${init}/libplat${suffix}`, `--passL=-Wl,-rpath,${init}`, `--output=${init}/plat`], init);
+	const plat = toolOutput(compiler, ["build", "plat.ms", "--colors=off", ...linkedDynamic, `--output=${init}/plat`], init);
 	record("a program that links a shared library reads the library's own std/process platform, not zero",
-		`${platform.length}|${platform.length}`, exists(`${init}/plat`) ? withoutEnvironment(`${init}/plat`, init).trim() : plain(plat).split("\n").slice(0, 3).join(" "));
+		`${platform.length}|${platform.length}`, exists(`${init}/plat`) ? withoutEnvironment(`${init}/plat`, init).trim().split("\n").pop() : plain(plat).split("\n").slice(0, 3).join(" "));
 	record("a shared library built with --main-prefix exports its init under that prefix, and a host that calls it after the load-time init is stopped by name",
 		"stopped by name", stoppedBy(host("libprefixed", ["libMsMain"]), "initialised a second time"));
 	const results: string[] = [];
@@ -674,8 +697,12 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		const built = toolOutput(compiler, ["build", `${program}.ms`, "--colors=off", `--passL=${init}/lib.a`, `--output=${exe}`], init);
 		results.push(exists(exe) ? withoutEnvironment(exe, init).split("\n").join(",") : plain(built).split("\n").slice(0, 3).join(" "));
 	}
-	record("a program that links a static MetaScript library is stopped by name when the library's init reaches a std module the program already initialised",
-		"exe,0|stopped by name", `${results[0]}|${stoppedBy(results[1], "initialised a second time")}`);
+	record("a program that links a static MetaScript library importing std/process keeps its modules apart from the library's, which run once on its prefixed init",
+		`exe,0|exe,second ran,lib ran,42,${platform.length}`, results.join("|"));
+	toolOutput(compiler, ["build", "lib.ms", "--colors=off", "--app=staticlib", "--main-prefix=lib", "--release", `--output=${init}/librel.a`], init);
+	const relHost = toolOutput("cc", ["staticHost.c", `${init}/librel.a`, "-o", "staticHost", ...(platform == "darwin" ? [] : ["-lm", "-lpthread", "-ldl"])], init);
+	record("a C toolchain other than the bundle links a release static library and runs its init",
+		"second ran|lib ran|42", exists(`${init}/staticHost`) ? toolOutput(`${init}/staticHost`, [], init).split("\n").join("|") : relHost.split("\n").slice(0, 2).join(" "));
 	const refused = toolOutput(compiler, ["build", "before.ms", "--colors=off", "--main-prefix=lib", `--output=${init}/refused`], init);
 	record("--main-prefix on an executable is refused naming the app modes", "true", `${plain(refused).includes("--app=lib or --app=staticlib")}`);
 }
@@ -757,7 +784,6 @@ function dynamicLibraryChecks(): void {
 	record("a dynamic library made from a prebuilt file is linked by path with an rpath and installed under its basename",
 		"true|true|true|2", `${prePlan.includes(`--passL=${prebuilt}`)}|${prePlan.includes(`--passL=-Wl,-rpath,${dir}/pre`)}|${exists(`${stage}/libpre${suffix}`)}|${exists(`${out}/appPre`) ? withoutEnvironment(`${out}/appPre`, dir) : preBuilt}`);
 
-	moduleInitChecks(dir, suffix);
 	if (mac) return;
 	dynamicBuild(dir, "build", [], "app");
 	const moved = `${dir}/moved`;
@@ -1059,12 +1085,20 @@ if (argv.includes("--dynamic-library")) {
 	dynamicLibraryChecks();
 	report();
 }
+if (argv.includes("--library-init")) {
+	libraryInitChecks();
+	report();
+}
 if (argv.includes("--configure-cache")) {
 	configureCacheChecks();
 	report();
 }
 if (argv.includes("--fmt")) {
 	fmtChecks();
+	report();
+}
+if (argv.includes("--package-commands")) {
+	packageCommandChecks();
 	report();
 }
 buildCorrectness();
@@ -1077,7 +1111,9 @@ systemLibraryChecks();
 linkedLibraryChecks();
 headerChecks();
 dynamicLibraryChecks();
+libraryInitChecks();
 fmtChecks();
+packageCommandChecks();
 foreignRunChecks();
 
 ensureDir(`${root}/lib`);

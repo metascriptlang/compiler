@@ -211,6 +211,20 @@ export function resetHookSyms(): void {
 	_opKeyOfAny = new HashMap<Symbol, string>();
 }
 
+export class OpMemosState {
+	rankTexts: HashMap<string, string>;
+	reused: HashMap<string, Symbol>;
+	keyOfAny: HashMap<Symbol, string>;
+}
+
+export function swapOpMemos(next: OpMemosState | null): OpMemosState {
+	const prev: OpMemosState = { rankTexts: _opRankTexts, reused: _reusedOps, keyOfAny: _opKeyOfAny };
+	_opRankTexts = next != null ? next.rankTexts : new HashMap<string, string>();
+	_reusedOps = next != null ? next.reused : new HashMap<string, Symbol>();
+	_opKeyOfAny = next != null ? next.keyOfAny : new HashMap<Symbol, string>();
+	return prev;
+}
+
 // A hook minted by several modules is owned by the one that lowers first, so the owner is the module whose
 // lowering would have minted it alone and does not move when a later module starts to mint it too.
 export function rankOpModules(paths: Readonly<string[]>, images: Readonly<string[]>): void {
@@ -521,12 +535,20 @@ export function noteHookDecl(name: string): void {
 	if (_seeding && _opModule != "") _opWriting.seededNames.add(name);
 }
 
+// The home of a hook is the module that lifted it while lifting the hooks of a type it declares. Two modules that each declare a
+// type of one C struct are both homes; the smaller rooted key wins, as a plain build ranks them, so the home is a function of
+// the set of homes and not of the order the modules entered the op tables.
 export function hookHomes(): HashMap<string, string> {
+	const roots = buildModuleNameRoots();
 	const homes = new HashMap<string, string>();
+	const note = (name: string, path: string): void => {
+		const held = homes.get(name);
+		if (held == null || rootedModuleKey(roots, path) < rootedModuleKey(roots, held)) homes.set(name, path);
+	};
 	for (const path of _opTables.keys()) {
 		const table = _opTables.get(path)!;
-		for (const row of table.order) if (row.canon && row.seeded == true) homes.set(row.sym.name, path);
-		for (const name of table.seededNames) homes.set(name, path);
+		for (const row of table.order) if (row.canon && row.seeded == true) note(row.sym.name, path);
+		for (const name of table.seededNames) note(name, path);
 	}
 	return homes;
 }
@@ -1934,7 +1956,7 @@ function emitTypeInfoDisplay(g: CGen, facts: Readonly<CEmissionFacts>, info: Rea
 // Main entry point: returns C type name string for a MetaScript Type.
 // Emits type definitions to CGen sections as side effect.
 
-// Nim getTypeDescAux else-branch (ccgtypes.nim internalError): a sentinel kind
+// As in the reference's type-descriptor emitter, a sentinel kind
 // reaching codegen is a checker bug, never codegen leniency — see the
 // sentinel-kind map at unknownType (checker/types.ms). Population measured
 // empty 2026-08-06 (battery + Neon sweep + self-build) before this was armed.
@@ -2049,7 +2071,7 @@ export function getTypeDesc(g: CGen, t: Readonly<Type | null>): string {
 		},
 		TypeKind.Tuple => genTupleType(g, t),
 		TypeKind.Unknown => "void*",
-		// Sentinel kinds must never reach emission (Nim getTypeDescAux else-branch);
+		// Sentinel kinds must never reach emission (see gateFlaglessUnknown);
 		// Pending is unconstructible, Inferred must resolve or error in sem.
 		TypeKind.Pending => {
 			gateFlaglessUnknown(g, t);

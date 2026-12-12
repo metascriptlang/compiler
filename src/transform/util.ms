@@ -653,7 +653,7 @@ export function makeVarDecl(varName: string, init: Node, declKind: DeclKind, loc
 	return n;
 }
 
-const _takenOverDecls = new HashMap<Symbol, Node>();
+let _takenOverDecls = new HashMap<Symbol, Node>();
 
 // A declaration that replaces a dropped one is noted for its symbol and the symbol is left alone: its back-pointer names the checked declaration, which the checked tree, the macro VM and the diagnostics still read after the lowered tree is gone. A lowered unit pairs the symbol with the declaration that holds it now.
 export function takeOverDecl(decl: Node | null, sym: Symbol | null): void {
@@ -665,7 +665,20 @@ export function takenOverDecl(sym: Symbol): Node | null {
 }
 
 export function resetTakenOverDecls(): void {
-	_takenOverDecls.clear();
+	_takenOverDecls = new HashMap<Symbol, Node>();
+}
+
+export class TakenOverDeclsState {
+	decls: HashMap<Symbol, Node>;
+}
+
+export function swapTakenOverDecls(next: TakenOverDeclsState | null): TakenOverDeclsState {
+	const prev: TakenOverDeclsState = { decls: _takenOverDecls };
+	resetTakenOverDecls();
+	if (next != null) {
+		_takenOverDecls = next.decls;
+	}
+	return prev;
 }
 
 export function makeExprStmt(exprNode: Node, loc: SourceLocation): Node {

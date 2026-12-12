@@ -2,7 +2,7 @@
 
 import { exit, exec, execFile, execFileCapture, execFileResult, execPath, findOnPath, argv, platform, cwd, env, ProcessError } from "std/process";
 import { watch, nextChanges, msIoRunOnce, writeSettled, writerCloseObservable, FsWatch, FsChanges } from "std/fs/watch";
-import { exists, isDir, readDir, readFile, writeFile, writeFileBytes, appendFile, remove, rename } from "std/fs";
+import { exists, isDir, readDir, readFile, writeFile, writeFileBytes, appendFile, remove, removeAll, rename } from "std/fs";
 import { parseJson } from "std/serialize/json/parser";
 import { getDynamicField, jsonToStringArray } from "std/serialize/json/accessors";
 import { asString } from "std/serialize/json/types";
@@ -11,7 +11,7 @@ import { writeStderr, writeStdout, readLine, stdinHasData, stdinDisableBuffering
 import { spawn as spawnChild, ChildProcess, ChildStream, ExitStatus } from "std/process/child";
 import { ProcessErrorKind } from "std/process/errors";
 import { isAlphanumeric, isDigit } from "../lexer/chars";
-import { NodeData, makeLoc, NodeFlag, BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDeclData, EnumDeclData, ExportDeclData, IdentifierData, ImportDeclData, MacroInvocationData, FunctionDeclData, UpdateExprData, Node, NodeKind, ProgramData, Symbol, Type, SymbolKind, VariableDeclData, createNodeAt } from "../ast/node";
+import { TestDeclData, NodeData, makeLoc, NodeFlag, BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDeclData, EnumDeclData, ExportDeclData, IdentifierData, ImportDeclData, MacroInvocationData, FunctionDeclData, UpdateExprData, Node, NodeKind, ProgramData, Symbol, Type, SymbolKind, VariableDeclData, createNodeAt } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
@@ -73,7 +73,8 @@ import { jsBundleReferenceName, jsTreeFunctionName } from "../codegen/js/express
 import { jsEnumObject } from "../codegen/js/declarations";
 import { KeyedOp, sealHookSyms, opMark, opsFrom, replayOps, opsReplayable, reuseOps, rankOpModules, setEmitEverywhere, seededNamesOf, replaySeededNames, sharedOpRead, opCanonRows, hookHomes, rebindOps, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
 import { sealRuntimeProcs, compilerFuncSym, bindCompilerFuncs } from "../transform/util";
-import { TargetInfo, hostTargetInfo, hasGenericParams, setConcurrentTypeQueries } from "../checker/types";
+import { TargetInfo, hostTargetInfo, hasGenericParams, setConcurrentTypeQueries, typeNameOf } from "../checker/types";
+import { sameType } from "../checker/compat";
 import { SymbolFlag, hasFlag, sealRoutineFlags, sealSymbols } from "../checker/symbol";
 import { transformForNative } from "../transform/native/index";
 import { transformForRaiser } from "../transform/raiserLowering";
@@ -121,8 +122,9 @@ import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
 import { placedModuleErrors, placedImportErrors, placedHeldUses, placedMemberUses, placedObjectUses, publicMemberUses } from "./wasmBoundary/refusals";
 import { isWasmGlueModule, noteWasmHalfUninitialized, setWasmGlueModule, setWasmHalfEntry, wasmReachedRoutines } from "../checker/sendable";
 import { flowStart, flowStop, flowAddMs, flowTally, flowsEnabled, flowsWrite } from "./flows";
+import { ListedTest, listedTestsReport, parseListedTests, skipsListedTest } from "./testSkip";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
-import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
+import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, localiseStaticObjects, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
 import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined, isOptionDefine } from "./defines";
 import { resolveCC, requirePreparedToolchain } from "./toolchain";
 import { linkFlags as globalLinkFlags, linkObjects as globalLinkObjects } from "../utils/linkState";
@@ -636,16 +638,19 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	// orchestrator PROFILE line covers the check half. Build-perf §1.
 	const backendExt = config.extensions.length > 0 ? config.extensions[0] : ".cms";
 	const _gl0 = performance.now();
+	const fLoad = flowStart();
 	if (config.stdPath != "") {
 		loadPreludeModules(graph, provider, config);
 		if (testBuild) loadModule(graph, testRunnerPath(config.stdPath), provider, config, 1);
 	}
 	const _pl0 = performance.now();
+	flowAddMs("graph.loadPrelude", _pl0 - _gl0);
 	const _r = loadModule(graph, entryPath, provider, config, 1);
 	for (const path of opts.jsEntries) {
 		loadModule(graph, canonicalModulePath(path), provider, config, 1);
 	}
 	registerModuleNames(buildModuleNameRoots(), graph.loadOrder);
+	flowStop("graph.load", fLoad);
 	if (graphLoadTiming) {
 		const ht = takeHeaderTimings();
 		console.log(`    graphLoad: preludeMods=${performance.now() - _gl0}ms entryTree=${performance.now() - _pl0}ms modules=${graph.loadOrder.length} imports=${importRecordReport()} headers=${ht.ms}ms/${ht.n} hits=${ht.hits}`);
@@ -655,16 +660,21 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	if (graph.errors.length > 0) stopBuild();
 	exitOnModuleErrors(graph, "error");
 	if (testBuild && (opts.testsInDir || opts.testsShards > 1)) dropUntestedTestDecls(graph, testedModules(graph.loadOrder, entryPath, opts));
+	if (testBuild && opts.testsSkipFrom != "") dropListedTestDecls(graph, opts.testsSkipFrom);
 
 	if (opts.verbose) verboseLog("cross-module type check");
 	// Pass targetOs through so @platform("...") directives are filtered against
 	// the build target during collectDirectives. Without this, modules check
 	// with stale ctx.targetOs → mac directives leak into a cross-compile
 	// windows build's linkFlags().
+	const fCheck = flowStart();
 	graphRegistry = checkModuleGraph(graph, config.stdPath, backendExt, opts.targetOs, targetInfo, gcMode, config, session, opts.strictNullChecks, opts.appMode);
+	flowStop("graph.check", fCheck);
 	if (session != null && session.preludeStale != "") return graph;
 	graphPreludeCtx = getPreludeContext();
+	const fVm = flowStart();
 	markVmOnlyRoutines(graph, config.stdPath);
+	flowStop("graph.vmOnly", fVm);
 	reportModuleErrors(graph, "type error");
 	// Standard reference parity (main.nim: `if conf.errorCounter > 0: return` before
 	// cgenWriteModules): the gate lives in the shared funnel, so no command can reach
@@ -752,6 +762,43 @@ interface A2Job {
 	headOps: KeyedOp[];
 	head: TransformHead | null;
 	delta: AnalysisDelta;
+}
+
+function opsText(ops: KeyedOp[]): string[] {
+	return ops.map((op: KeyedOp): string => `${op.key}=${op.sym.name}`);
+}
+
+function claimsChange(before: LowerClaims, after: LowerClaims): string {
+	const was = opsText(before.ops);
+	const now = opsText(after.ops);
+	const gone = was.filter((t: string): boolean => !now.includes(t));
+	const added = now.filter((t: string): boolean => !was.includes(t));
+	if (gone.length > 0 || added.length > 0) return `ops no longer lifted: ${gone.join(", ")}; newly lifted: ${added.join(", ")}`;
+	if (was.join("\n") != now.join("\n")) return `the same ops in another order`;
+	if (before.contracts.length != after.contracts.length) return `contracts ${before.contracts.length} -> ${after.contracts.length}`;
+	for (let i = 0; i < before.contracts.length; i += 1) {
+		const change = contractChange(before.contracts[i], after.contracts[i]);
+		if (change != "") return `contract ${i} of ${before.contracts[i].fn.name}: ${change}`;
+	}
+	return "no difference found";
+}
+
+function routineText(s: Symbol | null): string {
+	return s == null ? "-" : `${s.modulePath}:${s.name}#${s.disamb}`;
+}
+
+function contractChange(a: ContractClaim, b: ContractClaim): string {
+	if (routineText(a.fn) != routineText(b.fn)) return `routine ${routineText(a.fn)} -> ${routineText(b.fn)}`;
+	if (routineText(a.clone) != routineText(b.clone)) return `clone ${routineText(a.clone)} -> ${routineText(b.clone)}`;
+	if (a.params.join(",") != b.params.join(",")) return `params ${a.params.join(",")} -> ${b.params.join(",")}`;
+	if (a.slots.join(",") != b.slots.join(",")) return `slots ${a.slots.join(",")} -> ${b.slots.join(",")}`;
+	for (let i = 0; i < a.holders.length; i += 1) {
+		const x = a.holders[i];
+		const y = b.holders[i];
+		if ((x == null) != (y == null)) return `holder of ${a.slots[i]} ${x == null ? "none" : typeNameOf(x)} -> ${y == null ? "none" : typeNameOf(y)}`;
+		if (x != null && x !== y && !sameType(x!, y!)) return `holder of ${a.slots[i]} ${typeNameOf(x)} -> ${typeNameOf(y)}, another type`;
+	}
+	return "";
 }
 
 function hasErrorsFrom(ctx: CheckerContext, base: int32): boolean {
@@ -3700,6 +3747,7 @@ function hcrCoreModules(
 		}
 		if (!changed) return session.hcrCoreModules;
 	}
+	const fPrograms = flowStart();
 	const paths: string[] = [];
 	const programs: Node[] = [];
 	for (const path of graph.loadOrder) {
@@ -3747,6 +3795,7 @@ function hcrCoreModules(
 	}
 	if (group.length == 0 && coreUsers.length == 0) return [];
 	group.sort();
+	flowStop("hcrCore.programs", fPrograms);
 	const kept = new KeptCUse();
 	kept.exports = cExports;
 	kept.stdPath = stdPath;
@@ -3759,8 +3808,11 @@ function hcrCoreModules(
 	}
 	while (true) {
 		const roots = coreUsers.concat(group);
+		const fAlive = flowStart();
 		const alive = computeAliveSet(programs, paths, roots[0], false, graph, roots,
 			[], [], true, true);
+		flowStop("hcrCore.alive", fAlive);
+		const fScan = flowStart();
 		const next: string[] = [];
 		for (const path of paths) {
 			if (isUnder(path, stdPath) && aliveSetHasModule(alive, path) && !raiserOnlyStd(path, stdPath)) next.push(path);
@@ -3789,6 +3841,7 @@ function hcrCoreModules(
 			if (!next.includes(owner)) next.push(owner);
 		}
 		next.sort();
+		flowStop("hcrCore.cScan", fScan);
 		if (next.join("\n") == group.join("\n")) break;
 		group = next;
 	}
@@ -3933,10 +3986,11 @@ function hcrPathChanged(paths: string[], path: string): boolean {
 }
 
 let hcrRestartReason = "";
+let hcrBundleLoaded = true;
 
 function publishHcrBuildAbi(state: HcrBuildAbi, changedPaths: string[]): void {
 	const decisions: HcrReloadDecision[] = [];
-	if (state.hadCurrent) {
+	if (state.hadCurrent && hcrBundleLoaded) {
 		for (const current of state.current) {
 			if (hcrManifestById(state.candidate, current.moduleId) == null) {
 				decisions.push({
@@ -4754,6 +4808,7 @@ export function cmdRunHcr(entryPath: string, opts: CliOptions, reload: WatchOpti
 		return Result.ok(next);
 	};
 	const run = openWatch(entryPath, opts, hcrReload, entryArg);
+	hcrBundleLoaded = false;
 	while (!watchBuild(run)) {
 		if (!watchNext(run, (): boolean => false)) {
 			emitEvent("exit", `,"code":1`);
@@ -4767,6 +4822,7 @@ export function cmdRunHcr(entryPath: string, opts: CliOptions, reload: WatchOpti
 	const tail: VerdictTail = { path: `${dir}/${stem}.reload.jsonl`, offset: 0, line: 0 };
 	remove(tail.path);
 	let running = spawn((): int32 => runHost(host, dir, stem, ctl, hostLabel));
+	hcrBundleLoaded = true;
 	warmHcrSession(run.opts);
 	const keys: string[] = [""];
 	const relayFailed = [false];
@@ -4949,11 +5005,13 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 		return BuildStatus.UpToDate;
 	}
 	requirePreparedToolchain();
+	flowStop("graph.setup", fGraph);
 
 // Before the graph check: enum toString ops register during checking, and this resets the op tables.
 resetLiftedOps();
 	setEmitEverywhere(loweredUnitsMode() == "rw");
 	const graph = loadAndCheckGraph(entryPath, config, opts, opts.targetInfo, gcModeOf(opts.gcMode), session.check);
+	const fHcr = flowStart();
 	if (session.check.preludeStale != "") {
 		session.staleReason = `${session.check.preludeStale} of the prelude changed`;
 		return BuildStatus.Stale;
@@ -4970,6 +5028,8 @@ resetLiftedOps();
 	for (const path of linkInputs(opts)) projectDeps.push(path);
 	for (const path of namedSources(opts)) projectDeps.push(path);
 	const hcrCore = opts.isHcr ? hcrCoreModules(graph, config.stdPath, session, hcrCoreUserModules(graph, entryPath, opts, config.stdPath), opts) : [] as string[];
+	flowStop("graph.hcrCore", fHcr);
+	const fAbi = flowStart();
 	if (opts.verbose && opts.isHcr) {
 		for (const path of hcrCore) verboseLog(`hcr-core ${relative(config.stdPath, path)}`);
 	}
@@ -5002,6 +5062,8 @@ resetLiftedOps();
 		hcrModules = indirect.value;
 		for (const path of abi.value.modulePaths) hcrModulePaths.push(path);
 	}
+	flowStop("graph.hcrAbi", fAbi);
+	const fTail = flowStart();
 	const boundaryUnits: string[] = [];
 	if (unitBuild) for (const mod of graph.modules) boundaryUnits.push(mod.path);
 	const writeTables = createWriteSummaries(session.check.db != null ? session.check.db!.routineDecls : createRoutineDecls(), unitBuild ? boundaryUnits : hcrModulePaths, graph.dispatchRegistry);
@@ -5026,6 +5088,7 @@ resetLiftedOps();
 
 	// Phase A: Parse → Check → Mono → Transform → Analyze all modules, store results
 	if (opts.showTime) printTiming("graph load+check", t0);
+	flowStop("graph.tail", fTail);
 	flowStop("phase.graph", fGraph);
 	const tA = performance.now();
 	const fA = flowStart();
@@ -5875,7 +5938,7 @@ resetLiftedOps();
 			session.loweredCount = session.loweredCount + 1;
 			const previous = session.lowerClaims.get(modPath);
 			if (previous != null && !sameClaims(previous, job.claims)) {
-				session.staleReason = `the operations lifted by ${modPath} changed`;
+				session.staleReason = `the operations lifted by ${modPath} changed (${claimsChange(previous, job.claims)})`;
 				return BuildStatus.Stale;
 			}
 			session.lowerClaims.set(modPath, job.claims);
@@ -7040,12 +7103,21 @@ resetLiftedOps();
 	}
 
 	if (opts.verbose) verboseLog("linking → " + outBinary);
-	const storeKey = linkStorable(opts, outBinary, hcrBuildAbi != null) ? linkStoreKey(oFiles, linkFlags, opts.ccCompiler, opts.ccBinary, opts.mode, opts.targetOs, opts.appMode) : "";
+	const linkedAs = opts.appMode == "staticlib" ? "staticlib-localised" : opts.appMode;
+	const storeKey = linkStorable(opts, outBinary, hcrBuildAbi != null) ? linkStoreKey(oFiles, linkFlags, opts.ccCompiler, opts.ccBinary, opts.mode, opts.targetOs, linkedAs) : "";
 	const restored = storeKey != "" && restoreLinked(storeKey, outBinary);
 	if (restored) {
 		if (opts.verbose) verboseLog("  restored the linked image from the store");
 	} else if (opts.appMode == "staticlib") {
-		const arRes = archiveStatic(oFiles, outBinary, opts.ccCompiler, opts.ccBinary);
+		const stageDir = `${outBinary}.objects`;
+		const tag = `MsL${opts.mainPrefix != "" ? opts.mainPrefix : mangleModuleName(buildModuleNameRoots(), entryPath)}_`;
+		const localised = localiseStaticObjects(oFiles, stageDir, tag, opts.mainPrefix, opts.targetOs, opts.cpuTarget);
+		if (!localised.ok) {
+			printError(localised.error);
+			throw new Error(BUILD_STOPPED);
+		}
+		const arRes = archiveStatic(localised.value, outBinary, opts.ccCompiler, opts.ccBinary);
+		if (localised.value != oFiles) removeAll(stageDir);
 		if (!arRes.ok) {
 			printError(`ar failed ${dim(`(exit ${arRes.error.exitCode})`)}`);
 			if (arRes.error.errorOutput != "") printDiag(arRes.error.errorOutput);
@@ -7659,6 +7731,37 @@ function dropUntestedTestDecls(graph: ModuleGraph, tested: string[]): void {
 	}
 }
 
+function listedTests(file: string): ListedTest[] {
+	const text = readFile(file);
+	if (!text.ok) {
+		printError(`--tests-skip-from: cannot read ${file}: ${text.error.message}`);
+		stopBuild();
+		return [];
+	}
+	const listed = parseListedTests(text.value);
+	if (!listed.ok) {
+		printError(`${file}: ${listed.error}`);
+		stopBuild();
+		return [];
+	}
+	return listed.value;
+}
+
+function dropListedTestDecls(graph: ModuleGraph, file: string): void {
+	const listed = listedTests(file);
+	for (const mod of graph.modules) {
+		if (mod.program == null || mod.stdPrelude || mod.extraPrelude) continue;
+		const d = mod.program.data as ProgramData;
+		const stmts: Node[] = [];
+		for (const stmt of d.programStmts) {
+			if (stmt != null && stmt.kind == NodeKind.TestDecl && skipsListedTest(listed, mod.path, (stmt.data as TestDeclData).testName)) continue;
+			stmts.push(stmt);
+		}
+		d.programStmts = stmts;
+	}
+	for (const line of listedTestsReport(listed, file)) console.log(line);
+}
+
 function entryRootName(kind: string, entryPath: string): string {
 	const key = hashContent(entryPath);
 	return `_${kind}_${replaceExt(basename(entryPath), "")}_${key.slice(0, key.indexOf("_"))}`;
@@ -8142,6 +8245,7 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 	ensureDir(`${tree.outRoot}/_test`);
 	writeOutput(`${tree.outRoot}/${harnessRel}`, jsTestHarnessSource());
 
+	const listed = opts.testsSkipFrom != "" ? listedTests(opts.testsSkipFrom) : [];
 	let entries = "";
 	for (let i = 0; i < tree.modulePaths.length; i += 1) {
 		if (tree.testFuncs[i].length == 0) continue;
@@ -8150,11 +8254,16 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 		let funcs = "";
 		let names = "";
 		for (let ti = 0; ti < tree.testFuncs[i].length; ti += 1) {
-			if (ti > 0) { funcs = `${funcs}, `; names = `${names}, `; }
+			if (skipsListedTest(listed, tree.modulePaths[i], tree.testNames[i][ti])) continue;
+			if (funcs != "") { funcs = `${funcs}, `; names = `${names}, `; }
 			funcs = `${funcs}"${tree.testFuncs[i][ti]}"`;
 			names = `${names}"${escapeJSString(tree.testNames[i][ti])}"`;
 		}
+		if (funcs == "") continue;
 		entries = `${entries}  { path: "${escapeJSString(tree.modulePaths[i])}", spec: "${spec}", funcs: [${funcs}], names: [${names}] },\n`;
+	}
+	if (opts.testsSkipFrom != "") {
+		for (const line of listedTestsReport(listed, opts.testsSkipFrom)) console.log(line);
 	}
 	const mainSrc = `import { run } from "./harness.js";\nawait run([\n${entries}]);\n`;
 	writeOutput(`${tree.outRoot}/_test/main.js`, mainSrc);
@@ -8257,11 +8366,14 @@ function planRaiserReuse(session: BuildSession, graph: ModuleGraph, paths: strin
 	const reuse = new RaiserReuse(session, paths);
 	const changed = new HashSet<string>();
 	const everything = session.check.heldChanged != "";
+	session.raiserBuilds += 1;
+	for (const path of session.check.rechecked) session.recheckedAt.set(path, session.raiserBuilds);
 	for (let i = 0; i < paths.length; i += 1) {
 		const memo = session.raiserUnits.get(paths[i]) ?? null;
 		reuse.memos.push(memo);
 		reuse.shapes.push(shapes[i]);
 		reuse.closures.push(importClosure(graph, paths[i]));
+		if (memo != null && recheckedSince(session, reuse.closures[i], memo.built)) changed.add(paths[i]);
 		reuse.families.push(new HashMap<string, DispatchFamilyRead>());
 		reuse.external.push(false);
 		reuse.lowered.push(null);
@@ -8270,6 +8382,12 @@ function planRaiserReuse(session: BuildSession, graph: ModuleGraph, paths: strin
 	}
 	for (let i = 0; i < paths.length; i += 1) reuse.clean.push(!changed.has(paths[i]) && !importsAnyOf(reuse.closures[i], changed));
 	return reuse;
+}
+
+// A unit kept while builds of other entries left it out is stale when a module it imports was checked again meanwhile.
+function recheckedSince(session: BuildSession, closure: HashSet<string>, built: int32): boolean {
+	for (const path of closure) if ((session.recheckedAt.get(path) ?? 0) > built) return true;
+	return false;
 }
 
 function relowerWithImporters(reuse: RaiserReuse, moved: string[]): void {
@@ -8514,7 +8632,7 @@ function raiserChunkReuse(units: RaiserUnits): ChunkReuse | null {
 	return {
 		held: (mi: int32): HeldChunk | null => {
 			const memo = reuse.clean[mi] ? reuse.memos[mi] : null;
-			return memo != null && memo.chunk != null ? { chunk: memo.chunk!, notes: memo.notes } : null;
+			return memo != null && memo.chunk != null ? { chunk: memo.chunk!, notes: memo.notes, rows: memo.declRows } : null;
 		},
 		compiling: (mi: int32, compile: () => RaiserChunk): RaiserChunk => readingFamilies(units.graph.dispatchRegistry, reuse.families[mi], compile),
 	};
@@ -8525,10 +8643,8 @@ function keepRaiserUnits(units: RaiserUnits, built: RaiserBuiltChunks): void {
 	if (reuse == null) return;
 	const registry = units.graph.dispatchRegistry;
 	const units_ = reuse.session.raiserUnits;
-	const present = new HashSet<string>();
 	for (let i = 0; i < reuse.paths.length; i += 1) {
 		const path = reuse.paths[i];
-		present.add(path);
 		if (reuse.clean[i]) continue;
 		const fresh = reuse.lowered[i]!;
 		if (reuse.external[i]) {
@@ -8538,11 +8654,16 @@ function keepRaiserUnits(units: RaiserUnits, built: RaiserBuiltChunks): void {
 		for (const read of reuse.families[i].values()) fresh.dispatch.push({ owner: read.owner, method: read.method, overrides: familyOverrides(registry, read.owner, read.method) });
 		fresh.chunk = built.set.chunks[i];
 		fresh.notes = built.notes[i];
+		fresh.declRows = built.rows[i];
+		fresh.built = reuse.session.raiserBuilds;
 		units_.set(path, fresh);
 	}
-	const gone: string[] = [];
-	for (const path of units_.keys()) if (!present.has(path)) gone.push(path);
-	for (const path of gone) units_.delete(path);
+	const chunks = new HashSet<RaiserChunk>();
+	for (const memo of units_.values()) if (memo.chunk != null) chunks.add(memo.chunk!);
+	const bodies = reuse.session.raiserBodies;
+	const unheld: RaiserChunk[] = [];
+	for (const chunk of bodies.keys()) if (!chunks.has(chunk)) unheld.push(chunk);
+	for (const chunk of unheld) bodies.delete(chunk);
 }
 
 export function compileRaiserChunks(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false, loaded: string[] | null = null): RaiserBuiltChunks {

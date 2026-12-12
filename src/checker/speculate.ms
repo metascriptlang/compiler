@@ -1,7 +1,5 @@
-// src/checker/speculate.ms
-//
-// Phase 5 helpers for two-pass overload resolution. See resolveOverloadCall
-// in checkExprPass.ms for the algorithm. Ref parity: `chooseOverload`.
+// Helpers for two-pass overload resolution; the algorithm is in callResolve.ms.
+// Ref parity: `chooseOverload`.
 //
 // Pass 1 skips context-sensitive args entirely (object literals, arrow
 // functions). Scoring treats them as unconditional Subtype matches.
@@ -22,7 +20,7 @@ import { ArrayLiteralData, ArrowFunctionData, Node, NodeKind, UnaryExprData } fr
 //
 // ObjectLiteral: contextually typed into a specific struct variant.
 // ArrowFunction: parameter types inferred from the expected function type.
-// Not yet handled (Phase 6+): ArrayLiteral, FunctionExpr, tagged templates.
+// Not handled: ArrayLiteral, FunctionExpr, tagged templates.
 export function isContextSensitive(arg: Node): boolean {
 	if (arg == null) return false;
 	return arg.kind == NodeKind.ObjectLiteral

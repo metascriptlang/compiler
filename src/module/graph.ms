@@ -1,6 +1,4 @@
 // Module Graph — core data structures for compilation
-//
-// Arrays passed by pointer — bare T[] types (wrappers removed).
 
 import { Node } from "../ast/node";
 import { DispatchRegistry, createDispatchRegistry } from "../checker/dispatchRegistry";

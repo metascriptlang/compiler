@@ -2,10 +2,10 @@
 // Reference parallel implementation
 
 import { platform } from "std/process";
-import { Node, NodeKind, VariableDeclData, Symbol, ClassDeclData } from "../ast/node";
+import { Node, NodeKind, VariableDeclData, Symbol, ClassDeclData, Type, TypeKind } from "../ast/node";
 import { CheckerContext, Severity, GcMode, ExportRegistry, collectExports, isStaticExtensionSym, moduleItemId, findExportedSymbol, extensionsOf } from "./context";
 import { forEachChild } from "../ast/visitor";
-import { lookupLocal } from "./symbol";
+import { lookupLocal, moduleScopeSymbols, SymbolFlag, hasFlag } from "./symbol";
 import { ModuleGraph, Module, findModule, createModuleError, ErrorSeverity } from "../module/graph";
 import { threePassTimings, buildPreludeContext, preludeContextFor, createGraphPreludeContext, promoteModuleIntoPrelude, promoteStdModuleIntoPrelude, bindModulePassesFrom, setSlowTrace } from "./checkPass";
 import { defaultGlobalImports, extraGlobalImports, extraGlobalImportOrigin, hasExtraGlobalImports, setExtraGlobalImports, modulePasses, setModulePassExempt } from "./prelude";
@@ -13,15 +13,16 @@ import { createModuleGraph } from "../module/graph";
 import { createFileSystemProvider, provideSource, loadModule, moduleIdentity, SourceProvider } from "../module/loader";
 import { backendOfExtension, createDefaultConfig, resolveImportWithConfig, ResolverConfig } from "../module/resolver";
 import { preludePackStats } from "./preludePack";
+import { flowAddMs } from "../compiler/flows";
 import { GraphSegments, segmentCheckOrder, segmentsRequested, homeLoadedBase, ownWrittenBase, beginTurn, endTurn, finishTurn, segmentsReport } from "./moduleSegment";
 import { isAssignableProfile } from "./compat";
-import { TargetInfo, hostTargetInfo, refuseWrittenSharedTypes, refuseWrittenInstances, shareGenericInstances, unifyTypeProfile, substituteParamsProfile, typeNameOfProfile, typeDisplayNameProfile, getPropertyProfile, findVariantByFieldNameProfile } from "./types";
+import { TargetInfo, hostTargetInfo, hasAsgnFlag, isPlainFunctionPointer, typeDisplayName, refuseWrittenSharedTypes, refuseWrittenInstances, shareGenericInstances, unifyTypeProfile, substituteParamsProfile, typeNameOfProfile, typeDisplayNameProfile, getPropertyProfile, findVariantByFieldNameProfile } from "./types";
 import { findAllExtensionsByNameProfile } from "./context";
 import { checkCallExprProfile } from "./callResolve";
 import { instantiateProfile, instantiateTimings, lookupModuleCtx, lookupModuleProgram, resetInstantiationState } from "./instantiate";
 import { CheckedModuleUnit, judgeGraphModuleConsts } from "./effects";
 import { createTransAmDb, dbSetResolverConfig, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckCurrent, TransAmDb } from "../compiler/transam/index";
-import { opMark, opsFrom, replayOps, KeyedOp } from "../codegen/c/types";
+import { opMark, opsFrom, replayOps, KeyedOp, typeKey } from "../codegen/c/types";
 import { HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes, heldNotesText } from "./types";
 import { StdUnitInput, StdUnitModule, StdUnitLoaded, replayStdUnitBuildTables, stdUnitRequested, stdUnitStoreOff, processFreshness, engineMark, noteGraphCheck, noteStdUnitRefused, stdUnitKeyText, stdUnitTimeKey, stdUnitReport, loadStdUnit, applyStdUnit, adoptStdUnitTarget, verifyRestoredExports, writeStdUnit } from "./stdUnit";
 
@@ -188,6 +189,9 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	}
 	dbBindGraph(db, graph);
 	const tBind = performance.now() - _tb0;
+	flowAddMs("check.prelude", tPrelude);
+	flowAddMs("check.bind", tBind);
+	const _tu0 = performance.now();
 
 	const plan = unitWanted && kept == null ? planStdUnit(graph, session, holdsPrelude, unitFresh, resolverConfig, targetOs, targetInfo, gcMode, strictNullChecks, appMode) : null;
 	if (plan != null) plan.engineMark = unitEngine;
@@ -216,7 +220,11 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	const segments = plan != null && (session == null || !session.keep) && segmentsRequested() ? new GraphSegments(db, graph, baseCtx, plan.keyText) : null;
 	if (segments != null && loaded != null) segments.homeLoadedBase(baseCtx, loaded.symbols);
 
+	flowAddMs("check.unit", performance.now() - _tu0);
 	const _tc0 = performance.now();
+	let tDb: number = 0;
+	let tReplay: number = 0;
+	let tExports: number = 0;
 	if (modulePasses().length > 0) setModulePassExempt(globalImportClosure(graph), resolverConfig.stdPath);
 	const checked: { mod: Module, ctx: CheckerContext }[] = [];
 	const checkOrder = segments != null ? segmentCheckOrder(graph, segments.groups) : graph.loadOrder;
@@ -237,6 +245,8 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		const heldMark0 = heldNoteMark();
 		if (segments != null && !mod.stdPrelude) segments.beginTurn(path);
 		const ctx = dbTypeCheck(db, path);
+		const _tdb = performance.now();
+		tDb += _tdb - _tm0;
 		if (segments != null && !mod.stdPrelude) segments.endTurn(path, ctx);
 		const fresh = session == null || session.checks.get(path) != ctx;
 		if (session != null && ctx != null && fresh) {
@@ -255,6 +265,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 			if (warmHeld != null) replayHeldNotes(warmHeld);
 		}
 		const _tm1 = performance.now();
+		tReplay += _tm1 - _tdb;
 		if (graphTiming && (_tm1 - _tm0) > 100) {
 			console.log(`    slowcheck ${path} ${_tm1 - _tm0}ms`);
 		}
@@ -267,15 +278,24 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		if (fresh && mod.extraPrelude) promoteModuleIntoPrelude(baseCtx, ctx);
 		if (mod.extraPrelude) bindModulePasses(mod, ctx);
 		checked.push({ mod, ctx });
+		const _te0 = performance.now();
 		for (const e of collectExports(ctx, path)) {
 			if (!isStaticExtensionSym(e.sym) && !hasExportName(mod, e.name)) mod.exportNames.push(e.name);
 		}
+		tExports += performance.now() - _te0;
 		if (loaded != null && restored) verifyRestoredExports(loaded, path, mod.exportNames);
 		if (segments != null && !mod.stdPrelude) segments.finishTurn(path, mod.exportNames);
 	}
 	if (writePlan != null && !unitWritten) writeUnitAfterPrelude(writePlan, db, graph, baseCtx, checked);
+	const _tmi0 = performance.now();
 	for (const c of checked) mirrorModuleErrors(c.mod, c.ctx);
+	refuseDifferingExternViews(checked);
 	const tCheck = performance.now() - _tc0;
+	flowAddMs("check.db", tDb);
+	flowAddMs("check.replay", tReplay);
+	flowAddMs("check.exports", tExports);
+	flowAddMs("check.mirror", performance.now() - _tmi0);
+	flowAddMs("check.loop", tCheck);
 	if (graphTiming) {
 		console.log(`    prelude=${tPrelude}ms bind=${tBind}ms check=${tCheck}ms`);
 		const pk = preludePackStats();
@@ -300,9 +320,13 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		const fae = findAllExtensionsByNameProfile();
 		console.log(`    getProperty: n=${gp[0]} | findVariantByFieldName: n=${fvb[0]} | findAllExtByName: n=${fae[0]}`);
 	}
+	const _tj0 = performance.now();
 	judgeGraphModuleConsts(graph, checkedUnits(graph));
+	flowAddMs("check.consts", performance.now() - _tj0);
+	const _tr0 = performance.now();
 	refuseWrittenSharedTypes();
 	refuseWrittenInstances();
+	flowAddMs("check.refuse", performance.now() - _tr0);
 	return db.exportRegistry;
 }
 
@@ -454,6 +478,46 @@ function mirrorModuleErrors(mod: Module, ctx: CheckerContext): void {
 		};
 		mod.errors.push(createModuleError(err.message, err.line, err.column, sev));
 	}
+}
+
+// Every extern struct that names one C struct reaches the one copy and destroy hook named after that C
+// struct, built from whichever declaration is lifted first, so two declarations that disagree on a field
+// holding counted memory copy or free by the wrong field list.
+function refuseDifferingExternViews(checked: { mod: Module, ctx: CheckerContext }[]): void {
+	const firstView = new HashMap<string, Symbol>();
+	for (const c of checked) {
+		for (const sym of moduleScopeSymbols(c.ctx.table)) {
+			if (sym.modulePath != c.ctx.modulePath || !hasFlag(sym, SymbolFlag.ImportC) || sym.symbolType == null || sym.symbolType.kind != TypeKind.Struct) continue;
+			const first = firstView.get(sym.nativeName);
+			if (first == null) {
+				firstView.set(sym.nativeName, sym);
+				continue;
+			}
+			if (first == sym || (!holdsCountedField(first.symbolType, 0) && !holdsCountedField(sym.symbolType, 0))) continue;
+			if (viewFields(first.symbolType, true) == viewFields(sym.symbolType, true)) continue;
+			c.mod.errors.push(createModuleError(`extern struct '${sym.name}' declares the C struct '${sym.nativeName}' as { ${viewFields(sym.symbolType, false)} }, but extern struct '${first.name}' at ${first.modulePath}:${first.location.line} declares it as { ${viewFields(first.symbolType, false)} }; both reach one copy and destroy hook, so a C struct holding counted memory is declared with the same fields, in the same order, everywhere`, sym.location.line, sym.location.column, ErrorSeverity.Error));
+		}
+	}
+}
+
+function holdsCountedField(t: Readonly<Type | null>, depth: int32): boolean {
+	if (t == null || depth > 8) return false;
+	return match (t.kind) {
+		TypeKind.Ptr | TypeKind.CString => false,
+		TypeKind.Function => !isPlainFunctionPointer(t),
+		TypeKind.Alias | TypeKind.Distinct | TypeKind.SizedArray => holdsCountedField(t.typeReturn, depth + 1),
+		TypeKind.Struct | TypeKind.Union => t.typeChildren.some((f) => holdsCountedField(f, depth + 1)),
+		_ => hasAsgnFlag(t),
+	};
+}
+
+function viewFields(t: Readonly<Type>, keyed: boolean): string {
+	const fields: string[] = [];
+	for (let i = 0; i < t.typeNames.length; i += 1) {
+		const ft = i < t.typeChildren.length ? t.typeChildren[i] : null;
+		fields.push(`${t.typeNames[i]}: ${keyed ? typeKey(ft) : typeDisplayName(ft)}`);
+	}
+	return fields.join("; ");
 }
 
 function hasModuleError(mod: Module): boolean {

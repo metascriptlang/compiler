@@ -1142,12 +1142,12 @@ function isBoolean(t: Type | null): boolean {
 	return r != null && (r.kind == TypeKind.Boolean || r.kind == TypeKind.BooleanLiteral);
 }
 
-function signedKindOf(t: Type | null): TypeKind | null {
+export function signedKindOf(t: Type | null): TypeKind | null {
 	const r = peelToRepr(t);
 	return r != null && isSignedKind(r.kind) ? r.kind : null;
 }
 
-function isSignedLocal(n: Node): boolean {
+export function isSignedLocal(n: Node): boolean {
 	return n.kind == NodeKind.Identifier && n.resolvedSym != null && signedKindOf(n.nodeType) != null;
 }
 
@@ -1156,7 +1156,7 @@ function isSmallSignedLocal(n: Node): boolean {
 	return k != null && bitsOfKind(k) <= 32;
 }
 
-function sameLocal(n: Node, local: Node): boolean {
+export function sameLocal(n: Node, local: Node): boolean {
 	return n.kind == NodeKind.Identifier && n.resolvedSym != null && n.resolvedSym == local.resolvedSym;
 }
 
@@ -1199,7 +1199,7 @@ function declareBlockSpans(head: Node[], f: Fast, loc: SourceLocation): void {
 	}
 }
 
-function arrayValue(a: Node, loc: SourceLocation): Node {
+export function arrayValue(a: Node, loc: SourceLocation): Node {
 	const c = clonePlace(a, loc);
 	if (c.nodeType != null && c.nodeType.kind == TypeKind.Ref) return makeHiddenDeref(c, loc);
 	return c;

@@ -763,7 +763,8 @@ export function placeKind(place: number): MemKind {
 	return ((place as int32) & 15) as MemKind;
 }
 
-// Packed word: opcode in bits 0-7, then a, b and c in 16 bits each; a branch's offset and a jump's take the 24 bits
+// Packed word: opcode in bits 0-7, then a, b and c in 16 bits each, a register operand as its frame slot (an operand
+// whose class the role leaves open gets it from the function's regOps); a branch's offset and a jump's take the 24 bits
 // from bit 40 up as a signed field, and a slot opcode keeps a and its one other register in bits 8-39, its kind in 40-43, its slot in 44-51, its byte offset in 52-62 and the present-byte bit in 63.
 const PACKED_FIELD_LIMIT = 65536;
 export const MAX_SLOT = 255;
@@ -776,6 +777,11 @@ function packedField(inst: RaiserInstruction, v: number, name: string, limit: in
 		throw new Error(`internal: operand ${name} = ${v} of opcode ${inst.op} does not fit the packed ${bits}-bit field`);
 	}
 	return whole;
+}
+
+function packedOperand(inst: RaiserInstruction, slot: int32, v: number, name: string): int64 {
+	if (opRole(inst.op, slot) != RaiserRole.Any) return packedField(inst, v, name, PACKED_FIELD_LIMIT, 16);
+	return operandRank(packedField(inst, v, `${name} (tagged)`, PACKED_FIELD_LIMIT << 3, 16) as int32) as int64;
 }
 
 export function packedOp(word: int64): RaiserOpcode {
@@ -811,12 +817,12 @@ export function packInstruction(inst: RaiserInstruction): int64 {
 		const slot = packedField(inst, inst.slot, "slot", MAX_SLOT + 1, 8) << 44;
 		const place = packedField(inst, inst.place, "place", PLACE_PRESENT * 2, 16);
 		const tail = ((place >> 4) << 52) | slot | ((place & 15) << 40);
-		const other = packedField(inst, isSlotLoad(inst.op) ? inst.b : inst.c, "operand", PACKED_FIELD_LIMIT, 16) << 24;
-		return op | (packedField(inst, inst.a, "a", PACKED_FIELD_LIMIT, 16) << 8) | other | tail;
+		const other = (isSlotLoad(inst.op) ? packedOperand(inst, 1, inst.b, "operand") : packedOperand(inst, 2, inst.c, "operand")) << 24;
+		return op | (packedOperand(inst, 0, inst.a, "a") << 8) | other | tail;
 	}
-	const c = isBranchI64(inst.op) ? branchOffset(packedField(inst, inst.c, "c", PACKED_BRANCH_LIMIT, 24) as number) << 40 : packedField(inst, inst.c, "c", PACKED_FIELD_LIMIT, 16) << 40;
+	const c = isBranchI64(inst.op) ? branchOffset(packedField(inst, inst.c, "c", PACKED_BRANCH_LIMIT, 24) as number) << 40 : packedOperand(inst, 2, inst.c, "c") << 40;
 	const slot = carriesSlot(inst.op) ? packedField(inst, inst.slot, "slot", MAX_SLOT + 1, 8) << 56 : 0;
-	return op | (packedField(inst, inst.a, "a", PACKED_FIELD_LIMIT, 16) << 8) | (packedField(inst, inst.b, "b", PACKED_FIELD_LIMIT, 16) << 24) | c | slot;
+	return op | (packedOperand(inst, 0, inst.a, "a") << 8) | (packedOperand(inst, 1, inst.b, "b") << 24) | c | slot;
 }
 
 // --- Tests ---
@@ -916,11 +922,23 @@ test "packed word keeps a jump's signed offset in one field" {
 test "an operand outside 16 bits stops the pack" {
 	let message = "";
 	try {
-		packInstruction(raiserABC(RaiserOpcode.Move, 65536, 0, 0));
+		packInstruction(raiserABC(RaiserOpcode.AddI64, 65536, 0, 0));
 	} catch (e) {
 		message = (e as Error).message;
 	}
 	assert message.includes("does not fit the packed 16-bit field");
+	message = "";
+	try {
+		packInstruction(raiserABC(RaiserOpcode.Move, operandTagged(65536, RaiserRegClass.Word), 0, 0));
+	} catch (e) {
+		message = (e as Error).message;
+	}
+	assert message.includes("does not fit the packed 16-bit field");
+}
+
+test "a register operand whose class the role leaves open packs its frame slot past 8191" {
+	const w = packInstruction(raiserABC(RaiserOpcode.Move, operandTagged(65535, RaiserRegClass.Dyn), operandTagged(8192, RaiserRegClass.Ref), 0));
+	assert packedA(w) == 65535 && packedB(w) == 8192;
 }
 
 test "an immediate keeps its value across the field and stops one past each end" {
@@ -1009,7 +1027,7 @@ test "frame data opcodes append to the numeric ABI and pack scalar MemKind in sl
 	assert opRoleLetters(RaiserOpcode.LoadFrame) == "xi-";
 	assert opRoleLetters(RaiserOpcode.StoreFrame) == "i-x";
 	for (const op of [RaiserOpcode.LoadFrame, RaiserOpcode.StoreFrame, RaiserOpcode.LoadAt, RaiserOpcode.StoreAt]) {
-		const inst = raiserABC(op, 17, 8, 23);
+		const inst = raiserABC(op, opRole(op, 0) == RaiserRole.Any ? operandTagged(17, RaiserRegClass.Word) : 17, 8, opRole(op, 2) == RaiserRole.Any ? operandTagged(23, RaiserRegClass.Word) : 23);
 		inst.slot = 9;
 		const packed = packInstruction(inst);
 		assert packedOp(packed) == op && packedA(packed) == 17 && packedB(packed) == 8;

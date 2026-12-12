@@ -1,5 +1,4 @@
-// canFormAcycle — reference parity: types.nim canFormAcycleAux + cyclicType
-// (liftdestructors.nim:695-699). Answers "can a reference cycle pass THROUGH
+// canFormAcycle (NIM-REF AN-20). Answers "can a reference cycle pass THROUGH
 // cells of this type", not "does this type transitively contain a ref".
 // A walk is cyclic only when it returns to the origin through >=1 Ref hop,
 // or reaches a closure (reference tyProc ccClosure arm).
@@ -10,8 +9,8 @@
 // the MS-native ItemId under per-module type copies (NIM-REF CK-19).
 //
 // Intermediate results depend on the walk origin and MUST NOT be memoized;
-// only entry-level answers go to the caller-owned caches (reference: Nim uses
-// a fresh IntSet marker per query and no cache at all).
+// only entry-level answers go to the caller-owned caches (the reference uses
+// a fresh marker per query and no cache at all).
 //
 // Unknown pointee (Ref with null typeReturn) is conservatively cyclic.
 // A class that is extended (OpenClass) is open to the subclasses noted on it, as an interface
@@ -168,7 +167,7 @@ function cfaAux(t: Type | null, origKey: string, withRef: boolean, sawPlainEdge:
 		},
 		TypeKind.GenericInstance => {
 			// A Promise is a reference to a future, an inheritable object holding its value and
-			// its callbacks' closures, as Nim's Future[T] (NIM-REF AN-20).
+			// its callbacks' closures (NIM-REF AN-20).
 			if (isAwaitable(t)) return true;
 			if (t.typeReturn == null) {
 				const params = genericParamsOf(t);
@@ -428,7 +427,7 @@ export function isAcyclicRefElement(elem: Type | null, cyclicCache: NameSet, acy
 // Whether the lifted trace of a cell of type `t` reaches any cell: the reference lifts a
 // trace for every type and it is non-trivial when the type can form a cycle itself, or when
 // a field held by value (through structs, tuples, unions and arrays) is a closure or a ref
-// whose pointee can form a cycle (liftdestructors.nim fillBodyObj, atomicRefOp attachedTrace).
+// whose pointee can form a cycle (NIM-REF AN-19).
 // A ref to an acyclic pointee ends the walk, as its trace does.
 export function traceReachesCycle(t: Type | null, cyclicCache: NameSet, acyclicCache: NameSet): boolean {
 	if (canFormAcycle(t, cyclicCache, acyclicCache)) return true;

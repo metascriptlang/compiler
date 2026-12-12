@@ -210,7 +210,7 @@ export function main(): int32 {
 			if (!runShimCommand(cmd, opts, projectRoot)) process.exit(1);
 		},
 		"login" | "logout" | "whoami" | "publish" | "org" => {
-			if (!await runPackageCommand(cmd, opts.inputFile, opts.extraArgs, projectRoot)) process.exit(1);
+			if (!await runPackageCommand(cmd, opts.inputFile, opts.extraArgs, opts.dryRun, projectRoot)) process.exit(1);
 		},
 		"x" => {
 			if (!cmdX(projectRoot, commandArgs(opts), opts)) process.exit(1);

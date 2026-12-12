@@ -67,11 +67,33 @@ function hostRefs(all: RaiserChunk[]): HostRef[] {
 }
 
 // `os` is the OS the chunks were compiled for and `defines` the identity of every define they were compiled under.
-export function encodeRaiserArtifact(set: RaiserChunkSet, fingerprint: string, os: string, defines: string): uint8[] {
+export interface HeldBody {
+	body: uint8[];
+	hash: uint8[];
+}
+
+let _bodiesEncoded: int32 = 0;
+
+export function bodiesEncodedCount(): int32 {
+	return _bodiesEncoded;
+}
+
+export function encodeRaiserArtifact(set: RaiserChunkSet, fingerprint: string, os: string, defines: string, held: HashMap<RaiserChunk, HeldBody> | null = null): uint8[] {
 	const all: RaiserChunk[] = set.chunks.slice(0);
 	all.push(set.program);
 	const bodies: uint8[][] = [];
-	for (const c of all) bodies.push(encodeRaiserChunk(c));
+	const hashes: uint8[][] = [];
+	for (const c of all) {
+		let one = held != null ? held!.get(c) : null;
+		if (one == null) {
+			const body = encodeRaiserChunk(c);
+			one = { body, hash: hashOf(body) };
+			_bodiesEncoded += 1;
+		}
+		bodies.push(one!.body);
+		hashes.push(one!.hash);
+		if (held != null && c != set.program) held!.set(c, one!);
+	}
 	const hosts = hostRefs(all);
 	const w = new ChunkWriter();
 	for (let i = 0; i < ARTIFACT_MAGIC.length; i += 1) putByte(w, ARTIFACT_MAGIC.charCodeAt(i) as int32);
@@ -83,7 +105,7 @@ export function encodeRaiserArtifact(set: RaiserChunkSet, fingerprint: string, o
 	for (let i = 0; i < all.length; i += 1) {
 		putText(w, all[i].id);
 		putVar(w, bodies[i].length as int64);
-		for (const b of hashOf(bodies[i])) putByte(w, b as int32);
+		for (const b of hashes[i]) putByte(w, b as int32);
 	}
 	const part = encodeProgramPart(set);
 	putVar(w, part.length as int64);

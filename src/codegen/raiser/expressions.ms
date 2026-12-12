@@ -34,7 +34,7 @@ import { byteViewRefusal, NO_BYTE_MEMORY, pointerOpRefusal, NO_ADDRESS_ARITHMETI
 import { isGenericFn } from "../../checker/context";
 import {
 	RaiserCompState, localSlotShape, legacyRoutineIndex, emitLoadRoutine, emitInst, allocReg, allocBlock, allocWord, allocFloat, allocBool, convDestClass, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, resolveLocal,
-	isLocalString, declareLocal,
+	isLocalString, declareLocal, nilRegister,
 	emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, patchJumpsTo, codeLen,
 	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, knownRoutineIndex, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
 	callRaiserStmtCompiler, enterSite, emitTrap, emitTrapNil, emitClosurePair, RAISER_KIND_CLOSURE, RAISER_KIND_PLAIN_OBJECT, slotInst, resolveGlobal, raiserClassKey, raiserClassId, classSymOfType, landResult, emitAbxPlaceholder, patchAbxTo,
@@ -2228,6 +2228,8 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 
 	// Assignment: x = expr  or  arr[i] = expr
 	if (op == "=") {
+		const forEffect = s.effectAssign == node;
+		s.effectAssign = null;
 		const refusedTarget = refusePointerOp(s, d.left);
 		if (refusedTarget >= 0) return refusedTarget;
 		const frameDest = storedFramePlace(s, d.left);
@@ -2266,7 +2268,7 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 			const part = inlinePartOf(s, d.left);
 			const objReg = keepAcross(s, memberOwner(s, d.left, part), writesLocals(d.right));
 			const nameIdx = addConst(s, raiserConstString(md.property));
-			const srcReg = compileExpr(s, d.right);
+			const srcReg = forEffect && d.right.kind == NodeKind.NullLiteral ? nilRegister(s, RaiserRegClass.Ref) : compileExpr(s, d.right);
 			emitInst(s, memberInst(s, d.left, part, false, objReg, nameIdx, srcReg));
 			return srcReg;
 		}
@@ -3560,7 +3562,11 @@ export function compileExprForEffect(s: RaiserCompState, node: Node): void {
 
 	if (node.kind == NodeKind.UpdateExpr) compileUpdateExpr(s, node, true);
 	else if (node.kind == NodeKind.ConditionalExpr) compileConditionalForEffect(s, node);
-	else compileExpr(s, node);
+	else {
+		if (node.kind == NodeKind.BinaryExpr) s.effectAssign = node;
+		compileExpr(s, node);
+		s.effectAssign = null;
+	}
 }
 
 function compileConditionalForEffect(s: RaiserCompState, node: Node): void {

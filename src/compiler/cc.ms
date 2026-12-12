@@ -23,7 +23,7 @@ import { writeFile, ensureDir, exists, readDir, remove, removeAll, readFileBytes
 import { join, dirname, basename } from "std/fs/path";
 import { writeStderr } from "std/io";
 import { CliOptions, CC_PREPARED, MODE_DEBUG, MODE_DANGER, MODE_RELEASE, DEBUG_UB_CHECKS, debugUbChecks, buildCpu, namesTarget, newCliOptions, applyArgs } from "./options";
-import { renameReplace, atomicWriteFile, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
+import { renameReplace, atomicWriteFile, stopBuild, setRecoverableBuild, BUILD_STOPPED, exeSuffix } from "./io";
 import { writeTmp } from "../utils/stampDirs";
 import { resolveRuntimeDir } from "../utils/path";
 import { bundledNativeTool } from "./toolchain";
@@ -65,10 +65,6 @@ const SBF_KEEP_CONSTANTS_AT_USE = "-csuses-threshold=0";
 
 let _sbfClang = "";
 let _sbfClangChecked = false;
-
-function exeSuffix(): string {
-	return platform == "windows" ? ".exe" : "";
-}
 
 function homeDir(): string {
 	const h = env.get("HOME");
@@ -604,6 +600,15 @@ function ltoDefaultOn(cc: string, targetOs: string): boolean {
 export function resolveLto(opts: CliOptions): void {
 	const cc = opts.targetOs == "solana" ? "clang" : getCompilerName(opts.ccCompiler, opts.ccBinary);
 	const ccName = isZigCC(cc) ? "zig cc" : cc;
+	if (opts.appMode == "staticlib") {
+		if (opts.lto != "" && opts.lto != "off") {
+			writeStderr(`error: --lto=${opts.lto} cannot build a static library: its archive holds native objects a host's linker reads and the library renames.\n`);
+			writeStderr("  → drop --lto.\n");
+			stopBuild();
+		}
+		opts.lto = "off";
+		return;
+	}
 	if (opts.lto == "") {
 		const wantsLto = opts.mode == MODE_DANGER || opts.mode == MODE_RELEASE;
 		if (wantsLto && ltoDefaultOn(cc, opts.targetOs)) {
@@ -1998,6 +2003,95 @@ export function archiveStatic(oFiles: string[], outArchive: string, ccOption: nu
 	const r = execFileCapture(archiver, args);
 	if (!r.ok) return Result.err(r.error);
 	return Result.ok(null);
+}
+
+enum ObjectFormat { Elf, MachO, Coff }
+
+function objectFormatOf(targetOs: string): ObjectFormat {
+	if (targetOs == "darwin" || targetOs == "macos" || targetOs == "ios") return ObjectFormat.MachO;
+	if (targetOs == "windows") return ObjectFormat.Coff;
+	return ObjectFormat.Elf;
+}
+
+export function hiddenDefinitions(listing: string, format: ObjectFormat): string[] {
+	const names: string[] = [];
+	for (const line of listing.split("\n")) {
+		const fields = line.replaceAll("\t", " ").split(" ").filter((f: string): boolean => f != "");
+		match (format) {
+			ObjectFormat.Elf => {
+				if (fields.length >= 8 && (fields[4] == "GLOBAL" || fields[4] == "WEAK") && fields[5] == "HIDDEN" && fields[6] != "UND") names.push(fields[7]);
+			},
+			ObjectFormat.MachO => {
+				if (line.includes("private external") && !line.includes("(undefined)")) names.push(fields[fields.length - 1]);
+			},
+			ObjectFormat.Coff => {
+				for (const field of fields) {
+					if (!field.startsWith("-exclude-symbols:")) continue;
+					for (const name of field.slice("-exclude-symbols:".length).split(",")) if (name != "") names.push(name);
+				}
+			},
+		};
+	}
+	return names;
+}
+
+const STATIC_LIBRARY_HOST_CALLS = ["msDrainAtExit", "msReportOrphanFailures"];
+
+// Renames in copies, because the objects belong to the object store (NIM-REF RT-60).
+export function localiseStaticObjects(oFiles: string[], stageDir: string, tag: string, hostPrefix: string, targetOs: string, cpu: string): Result<string[], string> {
+	if (cpu == "wasm32" || targetOs == "wasm" || targetOs == "emcc" || targetOs == "solana") return Result.ok(oFiles);
+	const format = objectFormatOf(targetOs);
+	const lister = format == ObjectFormat.Elf ? "llvm-readelf" : format == ObjectFormat.MachO ? "llvm-nm" : "llvm-readobj";
+	const listTool = bundledNativeTool(lister);
+	const objcopy = bundledNativeTool("llvm-objcopy");
+	if (listTool == "" || objcopy == "") return Result.err(`a static library renames its internal symbols with the toolchain bundle's ${lister} and llvm-objcopy, and the bundle has none`);
+	removeAll(stageDir);
+	ensureDir(stageDir);
+	const objectList = join(stageDir, "objects.rsp");
+	writeFile(objectList, oFiles.map((o: string): string => quoteCcArg(o)).join("\n") + "\n");
+	const listArgs = format == ObjectFormat.Elf ? ["--syms", "--wide"] : format == ObjectFormat.MachO ? ["-m"] : ["--coff-directives"];
+	listArgs.push(`@${objectList}`);
+	const listed = execFileCapture(listTool, listArgs);
+	if (!listed.ok) return Result.err(`${lister} could not list the library's symbols: ${listed.error.message}`);
+	const underscore = format == ObjectFormat.MachO ? "_" : "";
+	const renames = new Map<string, string>();
+	for (const name of hiddenDefinitions(listed.value, format)) {
+		const bare = underscore != "" && name.startsWith(underscore) ? name.slice(1) : name;
+		renames.set(name, `${underscore}${tag}${bare}`);
+	}
+	if (hostPrefix != "") for (const call of STATIC_LIBRARY_HOST_CALLS) renames.set(`${underscore}${call}`, `${underscore}${hostPrefix}${call}`);
+	const mapFile = join(stageDir, "renames.txt");
+	let map = "";
+	for (const [from, to] of renames) map = `${map}${from} ${to}\n`;
+	writeFile(mapFile, map);
+	const staged: string[] = [];
+	for (let i = 0; i < oFiles.length; i += 1) {
+		const out = join(stageDir, `${i}.o`);
+		const copied = execFileCapture(objcopy, [`--redefine-syms=${mapFile}`, oFiles[i], out]);
+		if (!copied.ok) return Result.err(`llvm-objcopy could not rename the symbols of ${oFiles[i]}: ${copied.error.message}`);
+		staged.push(out);
+	}
+	return Result.ok(staged);
+}
+
+test "a static library renames what each object format marks hidden and defined, and keeps its exports" {
+	const elf = [
+		"     3: 0000000000000000    19 FUNC    GLOBAL DEFAULT     2 libGet",
+		"     4: 0000000000000000     4 OBJECT  GLOBAL HIDDEN      4 held",
+		"     5: 0000000000000000     0 NOTYPE  GLOBAL HIDDEN    UND helper",
+		"     3: 0000000000000000     4 FUNC    WEAK   HIDDEN      2 helper",
+	].join("\n");
+	assert hiddenDefinitions(elf, ObjectFormat.Elf).join(",") == "held,helper";
+	const macho = [
+		"0000000000000014 (__DATA,__data) private external _held",
+		"                 (undefined) external _helper",
+		"0000000000000000 (__TEXT,__text) external _libGet",
+		"0000000000000000 (__TEXT,__text) non-external ltmp0",
+		"0000000000000000 (__TEXT,__text) private external _helper",
+	].join("\n");
+	assert hiddenDefinitions(macho, ObjectFormat.MachO).join(",") == "_held,_helper";
+	const coff = "Directive(s):  -export:libGet -exclude-symbols:held\nDirective(s):  -exclude-symbols:helper,other";
+	assert hiddenDefinitions(coff, ObjectFormat.Coff).join(",") == "held,helper,other";
 }
 
 test "prepared Windows configurations keep their platform baseline instead of the external compiler default" {

@@ -1017,6 +1017,38 @@ hours apart on a loaded host, so only the arms of one run compare; most of each 
 outside `cc -c` and the link and was not split here. Not verified: macOS, Windows, a C++ or
 Objective-C module (a C++ file takes no header), wasm, and a quiet host.
 
+`MSC_FLOWS` splits a build's `phase.graph` into `graph.setup`, `graph.load` (`graph.loadPrelude`
+inside it), `graph.check` (`check.*` rows from `checkModuleGraph`), `graph.vmOnly`, `graph.hcrCore`
+(`hcrCore.programs`, `hcrCore.alive`, `hcrCore.cScan` when the core set is computed again),
+`graph.hcrAbi` and `graph.tail`. Measured 2026-12-12 on m1m, a candidate of tree `ffed78c29635` plus
+these rows, the Alloium editor (`src/entry/editorDesktop.ms` of alloium `1f7a23c` with the neon,
+void, yoga, pulse, ion and wings beside it, 1075 modules, 705 of them outside the project and its
+`deps`, so in the core image), `msc build --hcr --watch-replay --emit=c`, ms:
+
+| flow | build 0 | step rewriting a file unchanged (`checked 1/1075, lowered 1`) |
+|---|---|---|
+| graph.load | 1996 | 2740 |
+| graph.check | 24229 | 2002 |
+| graph.vmOnly | 136 | 558 |
+| graph.hcrCore | 13778 | 14561 (alive 1313, C scan 10669) |
+| phase.graph | 42986 | 22916 |
+| phase.A / B / C | 57667 / 2245 / 3860 | 659 / 3322 / 3014 |
+| total | 107620 | 30136 |
+
+The module checked again with no source changed is `ion/src/ipc.ms`: its `@comptime { exec(...) }`
+reads a process, and a process run is never current (`compileTimeValueNow("process")`), so the
+module is checked and lowered again in every warm build. It is outside the project, so its recheck
+also computes the core image's module set again (`hcrCoreModules`), which is the 14.6 s. A step that
+changes a string literal in `src/editor/world.ms` checked the same two modules and then rebuilt from
+scratch, on m1m and on rtx: `the operations lifted by src/entry/editorDesktop.ms changed (contract 0
+of $lifted_serveLocally_247: clone …$lifted_serveLocally_247$lent#0 -> …$lent#1)`. The entry was
+lowered again because its lowering read a body of `world.ms`; lowering mints its lifted closures again
+as new symbols, so the earlier clone, kept by the routine's symbol (`reusedClones`), was not found and
+the clone took the next disambiguator. The clone now keeps its earlier disambiguator by the routine's
+module, name and disambiguator (`reuseClones`), pinned by `src/test/ic/cases/lentCloneRelowered.txt`
+(red on `32d0ff50f628`, green with byte-equal C under `#!VERIFY`). Not measured: `msc run --hcr` with
+cc and the link, the Alloium edit after that fix, and a quiet host (m1m load not recorded).
+
 A writer that empties the file before writing it (`cat new > logic.ms` from Git Bash, whose fork
 takes more than the 60 ms settle) can let a build read the empty file. That build fails with
 `Cannot resolve module './logic'`, because the loader treats an empty module as a missing one (an

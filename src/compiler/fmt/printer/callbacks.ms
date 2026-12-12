@@ -78,7 +78,7 @@ function bindsLooserThanChain(parent: Node, node: Node): boolean {
 	};
 }
 
-function groupsOptionalChain(node: Node): boolean {
+export function groupsOptionalChain(node: Node): boolean {
 	let cur = node;
 	while (true) {
 		if (cur.flags.has(NodeFlag.OptionalLink)) return true;
