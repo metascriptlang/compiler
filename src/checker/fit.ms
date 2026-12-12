@@ -3371,8 +3371,8 @@ export function convertUnionToUnion(expr: Node, source: Type, target: Type): Nod
 		expr.nodeType = target;
 		return expr;
 	}
-	if (declared != null) expr.nodeType = declared;
-	return unionConvNode(expr, target, target.kind != TypeKind.Union);
+	if (declared != null) expr.nodeType = keepInstance(expr, declared);
+	return unionConvNode(expr, target, target.kind != TypeKind.Union && instanceUnionBodies(expr.nodeType, target) == null);
 }
 
 function unionConvNode(expr: Node, target: Type, checked: boolean): Node {
@@ -3384,13 +3384,20 @@ function unionConvNode(expr: Node, target: Type, checked: boolean): Node {
 }
 
 // A discriminated generic instance stays the nominal carrier of its body union, so a value moving
-// between two such carriers is re-tagged by their bodies' members while each instance names its storage.
+// between it and another carrier is re-tagged by their unions' members while each carrier names its storage.
 export function instanceUnionBodies(source: Type | null, target: Type | null): Type[] | null {
-	if (source == null || target == null || source.kind != TypeKind.GenericInstance || target.kind != TypeKind.GenericInstance || sameCarrier(source, target)) return null;
-	const from = instantiatedUnionBehind(source);
-	const to = instantiatedUnionBehind(target);
-	if (from == source || to == target || hasGenericParams(from) || hasGenericParams(to) || !isSlotUnion(from) || !isSlotUnion(to)) return null;
+	if (source == null || target == null || (source.kind != TypeKind.GenericInstance && target.kind != TypeKind.GenericInstance) || sameCarrier(source, target)) return null;
+	const from = carriedSlotUnion(source);
+	const to = carriedSlotUnion(target);
+	if (from == null || to == null || from == to || hasGenericParams(from) || hasGenericParams(to)) return null;
 	return [from, to];
+}
+
+function carriedSlotUnion(carrier: Type): Type | null {
+	if (carrier.kind == TypeKind.Union) return hasTypeIdentity(carrier) && isSlotUnion(carrier) ? carrier : null;
+	if (carrier.kind != TypeKind.GenericInstance) return null;
+	const body = instantiatedUnionBehind(carrier);
+	return body != carrier && isSlotUnion(body) ? body : null;
 }
 
 function hasSharedDiscriminant(t: Readonly<Type>): boolean {
@@ -4442,7 +4449,7 @@ test "a union whose members the value names keeps no tag" {
 	assert !storesUnionTag(createUnion([p, stringType()]));
 }
 
-import { spellsTopLevelOperator, signatureText, createFunction, createReadonlyArray, getElementType, createNumberLiteral, layoutFromC, unwrapRefBase, classBodyOf, declaredBasesOf } from "./types";
+import { spellsTopLevelOperator, signatureText, createFunction, createReadonlyArray, getElementType, createNumberLiteral, layoutFromC, unwrapRefBase, classBodyOf, declaredBasesOf, hasTypeIdentity } from "./types";
 
 test "an as into a literal union is checked only when the source can hold a value outside it" {
 	const narrow = createUnion([createStringLiteral("a"), createStringLiteral("b")]);
