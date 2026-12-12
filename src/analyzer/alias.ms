@@ -10,6 +10,8 @@
 //   isAnalysableFieldAccess(n)        — ownership gatekeeper
 //   deepAliases(dest, ri): boolean     — recursive self-alias check
 //   skipConvDfa(n): Node               — strip transparent wrappers
+//   collectWrites(n, writes)          — roots a node may write, through casts and conversions
+//   readsAnyOf(n, writes): boolean     — whether a node reads one of those roots
 
 import { Node, NodeKind, Symbol, Type, TypeKind, IdentifierData, MemberExprData, ArrayAccessData, NumberLiteralData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, CallExprData, ObjectLiteralData, ArrayLiteralData, NewExprData, SpreadExprData, BinaryExprData, UnaryExprData, ConditionalExprData, ExprStmtData, MoveExprData, OutExprData, UpdateExprData, SymbolKind } from "../ast/node";
 import { forEachChild, isFuncBoundary } from "../ast/visitor";
