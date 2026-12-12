@@ -267,6 +267,7 @@ import "./fieldVisibility";
 import "./constructorVisibility";
 import "./classExtendsInterface";
 import "./useBeforeAssign";
+import "./externStructViews";
 import "./outParameterWrites";
 import "./paramModeFunctionSlot";
 import "./genericDefaultPerInstance";
