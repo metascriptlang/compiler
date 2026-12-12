@@ -15,7 +15,9 @@ import { isWasmHalfUninitialized } from "../checker/sendable";
 import { flowStart, flowStop } from "../compiler/flows";
 import { wrapElseIfWhen } from "../transform/lowering/jumpRetarget";
 import { Node, NodeKind, DecoratedDeclData, DeclKind, SourceLocation, makeLoc, ProgramData, NodeFlag, UpdateExprData, OutExprData, FunctionDeclData, ArrowFunctionData, FunctionExprData, MethodDeclData, ConstructorDeclData, BlockStmtData, VariableDeclData, ExprStmtData, ReturnStmtData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, TryCatchStmtData, ThrowStmtData, AssertStmtData, SwitchStmtData, SwitchCaseData, BinaryExprData, UnaryExprData, CallExprData, IdentifierData, NumberLiteralData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ConditionalExprData, NewExprData, ExportDeclData, ClassDeclData, PropertyDeclData, DoWhileStmtData, MoveExprData, AwaitExprData, TypeAssertionData, HiddenDerefData, HiddenStdConvData, MatchStmtData, MatchCaseData, TestDeclData, Symbol, Type, TypeKind, SymbolKind, createNodeAt, AttachedOp } from "../ast/node";
-import { forEachChild, anyDescendant, Visit } from "../ast/visitor";
+import { forEachChild, anyDescendant, isFuncBoundary, Visit } from "../ast/visitor";
+import { isAssignOp } from "../ast/operators";
+import { hasEffect } from "../transform/walkEffects";
 import { skipModifier, isSinkTypeForParam, boundElement, unownedSlotOf, createPrimitive, typeDisplayName, unwrapRefNullUnion, isUncountedElement, isAwaitable, isUnresolvedType, isAtomicRef, noneType, isBoolType, declGenericParams, hasNullMember } from "../checker/types";
 import { holdsNonNullRef } from "../checker/visibility";
 import { declaredTypeOfLocation } from "../checker/fit";
@@ -35,7 +37,7 @@ import {
 	addPre,
 	testStringRc, classifyRc,
 } from "./scope";
-import { AliasKind, aliases, deepAliases, isAnalysableFieldAccess, getRootSym, isUnionProjection, isUnionSlotLocation } from "./alias";
+import { AliasKind, aliases, deepAliases, isAnalysableFieldAccess, getRootSym, isUnionProjection, isUnionSlotLocation, collectWrites, readsAnyOf } from "./alias";
 import { inferCursors } from "./cursors";
 import { isViewType } from "../checker/types";
 import { calledRoutineType, isViewCall, returnsView, runsVisibleBody } from "../checker/effects";
@@ -393,82 +395,6 @@ function markOperandEnd(dctx: DrcContext, loc: SourceLocation): Node {
 	return mark;
 }
 
-function isAssignOp(op: string): boolean {
-	if (op == "==" || op == "!=" || op == "===" || op == "!==" || op == "<=" || op == ">=") return false;
-	return op.endsWith("=");
-}
-
-function isFunctionNode(n: Node): boolean {
-	return n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.FunctionExpr || n.kind == NodeKind.ArrowFunction;
-}
-
-function hasEffect(n: Node): boolean {
-	if (n == null || isFunctionNode(n)) return false;
-	const k = n.kind;
-	if (k == NodeKind.CallExpr || k == NodeKind.NewExpr || k == NodeKind.UpdateExpr
-		|| k == NodeKind.AwaitExpr || k == NodeKind.YieldExpr || k == NodeKind.OutExpr) return true;
-	if (k == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator)) return true;
-	let found = false;
-	forEachChild(n, (c: Node): void => {
-		if (!found && hasEffect(c)) found = true;
-	});
-	return found;
-}
-
-function writtenRoot(target: Node): Symbol | null {
-	let cur = target;
-	while (cur != null) {
-		match (cur.kind) {
-			NodeKind.Identifier => { return cur.resolvedSym; },
-			NodeKind.MemberExpr => { cur = (cur.data as MemberExprData).object; },
-			NodeKind.ArrayAccess => { cur = (cur.data as ArrayAccessData).array; },
-			NodeKind.HiddenDeref | NodeKind.HiddenAddr => { cur = (cur.data as HiddenDerefData).expr; },
-			NodeKind.TypeAssertion => { cur = (cur.data as TypeAssertionData).asExpr; },
-			NodeKind.HiddenStdConv | NodeKind.HiddenSubConv => { cur = (cur.data as HiddenStdConvData).convExpr; },
-			_ => { return null; },
-		};
-	}
-	return null;
-}
-
-function isWasMovedCall(n: Node): boolean {
-	if (n.kind != NodeKind.CallExpr) return false;
-	const cd = n.data as CallExprData;
-	return cd.arguments.length == 1 && cd.callee != null && cd.callee.resolvedSym != null
-		&& hasFlag(cd.callee.resolvedSym, SymbolFlag.WasMovedOp);
-}
-
-function collectWrites(n: Node, writes: Symbol[]): void {
-	if (n == null || isFunctionNode(n)) return;
-	let target: Node | null = null;
-	if (n.kind == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator)) {
-		target = (n.data as BinaryExprData).left;
-	} else if (n.kind == NodeKind.UpdateExpr) {
-		target = (n.data as UpdateExprData).updateArg;
-	} else if (n.kind == NodeKind.OutExpr) {
-		target = (n.data as OutExprData).outArg;
-	} else if (n.kind == NodeKind.HiddenAddr) {
-		target = (n.data as HiddenDerefData).expr;
-	} else if (isWasMovedCall(n)) {
-		target = (n.data as CallExprData).arguments[0];
-	}
-	if (target != null) {
-		const root = writtenRoot(target);
-		if (root != null) symListAdd(writes, root);
-	}
-	forEachChild(n, (c: Node): void => { collectWrites(c, writes); });
-}
-
-function readsAnyOf(n: Node, writes: Symbol[]): boolean {
-	if (n == null || writes.length == 0 || isFunctionNode(n)) return false;
-	if (n.kind == NodeKind.Identifier) return n.resolvedSym != null && symListHas(writes, n.resolvedSym);
-	let found = false;
-	forEachChild(n, (c: Node): void => {
-		if (!found && readsAnyOf(c, writes)) found = true;
-	});
-	return found;
-}
-
 function isClosurePairOverBindings(n: Node): boolean {
 	let pair = n;
 	while (pair.kind == NodeKind.HiddenStdConv || pair.kind == NodeKind.HiddenSubConv) pair = (pair.data as HiddenStdConvData).convExpr;
@@ -477,7 +403,7 @@ function isClosurePairOverBindings(n: Node): boolean {
 }
 
 function captureOperand(n: Node, captured: Node[], writes: Symbol[], dctx: DrcContext): Node {
-	if (n == null || isFunctionNode(n) || isClosurePairOverBindings(n)) return n;
+	if (n == null || isFuncBoundary(n) || isClosurePairOverBindings(n)) return n;
 	if (!hasEffect(n) && !readsAnyOf(n, writes)) return n;
 	if (n.kind == NodeKind.HiddenAddr) return captureAddressed(n, captured, writes, dctx);
 	const t = n.nodeType;
@@ -3222,7 +3148,7 @@ function processIf(stmt: Node, dctx: DrcContext, loc: SourceLocation): Node {
 }
 
 function condBecomesStatements(n: Node, dctx: DrcContext): boolean {
-	if (n == null || isFunctionNode(n)) return false;
+	if (n == null || isFuncBoundary(n)) return false;
 	if (n.kind == NodeKind.ConditionalExpr || isGuardedBoolValue(n) || buildsValueToDestroy(n, dctx)) return true;
 	let found = false;
 	forEachChild(n, (c: Node): void => {
