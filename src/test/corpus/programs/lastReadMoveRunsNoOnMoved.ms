@@ -8,8 +8,8 @@
 // @stdout: raisingAfterThrows: sunk=700 moved=1 dies=2
 // @stdout: oneArmTaken: sunk=7 moved=1 dies=2
 // @stdout: oneArmSkipped: sunk=0 moved=0 dies=1
-// @stdout: bothArmsThen: sunk=7 moved=0 dies=1
-// @stdout: bothArmsElse: sunk=7 moved=0 dies=1
+// @stdout: bothArmsThen: sunk=7 moved=1 dies=2
+// @stdout: bothArmsElse: sunk=7 moved=1 dies=2
 // @stdout: earlyReturnTaken: sunk=0 moved=0 dies=1
 // @stdout: earlyReturnSkipped: sunk=7 moved=1 dies=2
 // @stdout: countedField: sunk=3 moved=0 dies=1
