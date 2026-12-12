@@ -136,7 +136,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free", "analysed-decoded"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free", "analysed-decoded", "elision-walked"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -385,6 +385,19 @@ function verifyVerdict(log: string, build: int32): string {
 	return "";
 }
 
+// One count per build the flows file records, each build's rows starting at its phase.setup row; 0 when a build has no such tally.
+function tallyPerBuild(path: string, name: string): int32[] {
+	const counts: int32[] = [];
+	if (!exists(path)) return counts;
+	for (const line of read(path).split("\n")) {
+		const f = line.split("\t");
+		if (f.length != 4) continue;
+		if (f[1] == "phase.setup" && f[2] == "ms") counts.push(0);
+		else if (f[1] == name && f[2] == "count" && counts.length > 0) counts[counts.length - 1] = parseInt(f[3]) as int32;
+	}
+	return counts;
+}
+
 function emittedDiffers(warmDir: string, coldDir: string): boolean {
 	const warmFiles = cFilesIn(warmDir);
 	const coldFiles = cFilesIn(coldDir);
@@ -427,8 +440,13 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 	env.set("MSC_CACHE_DIR", `${dir}/warmCache`);
 	if (verify) env.set("MSC_IC_VERIFY", "1");
 	applyStepEnv(steps[0]);
+	const flowsFile = `${dir}/flows.tsv`;
+	const countsWalks = steps.some((s: IcStep): boolean => s.attrs.has("elision-walked"));
+	if (countsWalks) env.set("MSC_FLOWS", flowsFile);
 	const watched = timed(`${name} watch`, ["build", "main.ms", "--hcr", `--watch-replay=${dir}/replay.txt`, "--emit=c", `--events=${dir}/events.jsonl`, ...defineArgs(steps, 0)], work);
 	env.delete("MSC_IC_VERIFY");
+	env.delete("MSC_FLOWS");
+	const walkedPerBuild = countsWalks ? tallyPerBuild(flowsFile, "typeOnly.walked") : [] as int32[];
 	const statuses: WarmStatus[] = [];
 	const warmLogs: string[] = [];
 	let log = "";
@@ -525,6 +543,11 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 			if (step.attrs.has("modules") && `${warm.checked}` != step.attrs.get("modules")!) fail.reasons.push(`${where}: rechecked ${warm.checked}, declared ${step.attrs.get("modules")!}: ${warm.text}`);
 			if (step.attrs.has("rechecked") && !warm.text.endsWith(`rechecked [${step.attrs.get("rechecked")!}]`)) fail.reasons.push(`${where}: declared rechecked [${step.attrs.get("rechecked")!}]: ${warm.text}`);
 			if (step.attrs.has("lowered") && `${warm.lowered}` != step.attrs.get("lowered")!) fail.reasons.push(`${where}: relowered ${warm.lowered}, declared ${step.attrs.get("lowered")!}: ${warm.text}`);
+		}
+
+		if (step.attrs.has("elision-walked")) {
+			const walked = k < walkedPerBuild.length ? `${walkedPerBuild[k]}` : "no row";
+			if (walked != step.attrs.get("elision-walked")!) fail.reasons.push(`${where}: import elision walked ${walked} module trees, declared ${step.attrs.get("elision-walked")!}`);
 		}
 
 		if (step.attrs.has("expect")) {

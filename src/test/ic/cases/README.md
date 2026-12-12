@@ -43,6 +43,8 @@ sources at every step. The format follows the reference compiler's metamorphic I
   had their analysed tree decoded (sorted; empty for none). The others stand by their stored rows in the pass after analysis,
   the alive set, the C facts and the claims, and take their C from their record; a module that emits and copies an @inline
   body of a reused module has that module's tree decoded. The step must print the line counting those decodes.
+- `elision-walked: <n>` pins how many module trees the warm build's import elision walked (the `typeOnly.walked` tally of
+  `MSC_FLOWS`); a module not checked again keeps the use read from its kept tree.
 - `#!VERIFY` runs the warm session under `MSC_IC_VERIFY=1`: after each warm build the session builds the
   same sources cold in a child process and compares every C unit and the diagnostics, in order; a failed
   warm build is compared by its diagnostics alone. The runner checks that verdict against
