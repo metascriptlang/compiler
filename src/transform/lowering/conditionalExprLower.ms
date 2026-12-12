@@ -56,7 +56,7 @@ import { needsIntegerCompoundRewrite, needsIntegerUpdateRewrite, cloneIfPure } f
 import { cloneTargetIfPure } from "../place";
 import { isImpureArrayOp } from "./bitSetLower";
 import { needsUint64CompoundWrap } from "../coercion/bigIntJS";
-import { readsBeforeHoist, arrayHandleRead, snapshotsLikeJs, isNeverType, isStorageRead } from "./operandOrder";
+import { readsBeforeHoist, arrayHandleRead, snapshotsLikeJs, isNeverType, isStorageRead, noteWrittenLocals } from "./operandOrder";
 import { readsArraySlot } from "./spanLower";
 import { fitJoinedBranch, shortCircuitLeftShare, shortCircuitRightRuns } from "../../checker/fit";
 import { truthinessTest } from "../coercion/stringTruthiness";
@@ -1225,13 +1225,18 @@ export function lowerConditionalExpr(program: Node, ctx: TransformContext): Node
 	tdzFlags = ctx.tdzFlags;
 	tdzGuards = new HashSet<Node>();
 	movePathAccesses = new HashSet<Node>();
-	walkExpandBlocksHooked(
-		program,
-		expandConditionalStmt,
-		ctx,
-		(fn: Node): void => { functionDepth += 1; },
-		(fn: Node): void => { functionDepth -= 1; },
-	);
+	noteWrittenLocals(program);
+	try {
+		walkExpandBlocksHooked(
+			program,
+			expandConditionalStmt,
+			ctx,
+			(fn: Node): void => { functionDepth += 1; },
+			(fn: Node): void => { functionDepth -= 1; },
+		);
+	} finally {
+		noteWrittenLocals(null);
+	}
 	return program;
 }
 
