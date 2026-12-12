@@ -108,12 +108,18 @@ test "dispatchLoopIsStd: the loop's hooks, loop claim, run-once, get and destroy
 	for (const name of LOOP_THREAD_LOCALS) assert definesThreadLocal(c, name), `${name} is not a thread-local defined by std/core/promise/loop.cms`;
 }
 
-test "dispatchLoopIsStd: the idle cap, the loop claim and the worker io count are Atomic cells" {
+test "dispatchLoopIsStd: the idle cap and the worker io count are Atomic cells" {
 	const c = moduleC("ZpromiseZloopOcms.c", DISPATCH_PROGRAM);
 	assert !c.startsWith("error:"), c;
 	assert c.contains("_Atomic int32_t value;"), "no Atomic<int32> cell in std/core/promise/loop.cms";
-	assert c.contains("_Atomic int64_t value;"), "loopThread is not an Atomic<int64> cell";
 	assert !c.contains("_Atomic int32_t actorIdleCapMs") && !c.contains("_Atomic int32_t workerIoOps"), "a cell is a bare C atomic again";
+}
+
+test "dispatchLoopIsStd: the loop claim is zero from load and no module init stores it, so the claim MsMain makes first survives" {
+	const c = moduleC("ZpromiseZloopOcms.c", DISPATCH_PROGRAM);
+	assert !c.startsWith("error:"), c;
+	assert c.contains("_Atomic int64_t msLoopThread;"), "msLoopThread is not a load-time zero atomic";
+	assert !c.contains("msLoopThread ="), "a store to msLoopThread outside the claim's compare-exchange";
 }
 
 const CHANNEL_API = ["msEnsureWakePipe", "msLoopCompletionQueue", "msWorkerTimers", "msWorkerTimerHeapAfter", "msCompletionQueuePushOwned",
