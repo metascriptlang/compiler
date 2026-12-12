@@ -71,6 +71,20 @@ test "C: the calling module holds an inline copy of the send and the completers,
 	}
 }
 
+function definesExport(text: string, name: string): boolean {
+	for (const raw of text.split("\n")) {
+		const line = raw.replace("\r", "");
+		if (!line.startsWith("static") && line.contains(` ${name}(`) && line.endsWith(") {")) return true;
+	}
+	return false;
+}
+
+test "C: the std unit defines, out of line, the send and the push that kept C and the corpus fixtures call by name" {
+	const c = builtModuleC("actorMessageIsStd", "unit", program, ["--danger"], "message");
+	assert !c.startsWith("error:"), c;
+	for (const name of ["msActorSendOrDropOut", "msActorPush"]) assert definesExport(c, name), `${name} is not an exported definition of std/core/actor/message.cms\n${c}`;
+}
+
 const valueProgram = `actor B {
 	total: bigint = 0n;
 	plus(v: bigint): bigint { return this.total + v; }
