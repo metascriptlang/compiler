@@ -9,7 +9,7 @@ import { isAssignOp } from "../ast/operators";
 import { isRoutineNode } from "../ast/shape";
 import { CheckerContext, DispatchRegistry, DispMethodEntry, ExtensionRegistry, LIFECYCLE_HOOK_NAMES, addError, hasErrors, isGenericFn, dispatchEntryFor, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, nominalTypeSym } from "./context";
 import { isAsyncFunctionNode, isSpawnCall } from "./freestanding";
-import { RoutineFlag, ScopeKind, SymbolFlag, SymbolTable, findOverloadImpl, hasFlag, lookupSymbol, overloadWinner, parentClassSymOf, routineFlagSet, setFlag } from "./symbol";
+import { RoutineFlag, ScopeKind, SymbolFlag, SymbolTable, findOverloadImpl, hasFlag, isFlaggedImmutableModuleConst, lookupSymbol, markImmutableModuleConst, overloadWinner, parentClassSymOf, routineFlagSet, setFlag } from "./symbol";
 import { brandBase, declaredFieldType, functionSlotOf, hasGenericParams, isAtomicRef, isImmortalConstType, isNumeric, widenNumberLiteralType, isPrimitiveKind, isReadonlyArray, isReadonlyView, isSendableFunction, isValueOnlyType, typeCarriesRef, typeNameOf, unwrapRefNullUnion } from "./types";
 import { constBindingInitializer } from "./constFold";
 import { isScalarPrimitive } from "./fit";
@@ -279,7 +279,7 @@ function moduleBindingsOf(ctx: CheckerContext, decl: Node): Symbol[] {
 }
 
 export function judgedImmutableModuleConst(sym: Symbol): boolean {
-	return hasFlag(sym, SymbolFlag.ImmutableModuleConst);
+	return isFlaggedImmutableModuleConst(sym);
 }
 
 export function runDeferredEffectChecks(ctx: CheckerContext, program: Node): void {
@@ -999,10 +999,10 @@ export function isImmutableModuleConst(dispatchRegistry: DispatchRegistry, sym: 
 }
 
 function immutableConstValue(dispatchRegistry: DispatchRegistry, sym: Symbol, t: Type): boolean {
-	if (hasFlag(sym, SymbolFlag.ImmutableModuleConst)) return true;
+	if (isFlaggedImmutableModuleConst(sym)) return true;
 	const immutable = isReadonlyView(t) || isReadonlyArrayOfFrozen(t) ? builtFresh(dispatchRegistry, sym)
 		: sym.symbolKind == SymbolKind.Variable && !hasFlag(sym, SymbolFlag.Mutable) && isFrozenByConst(t) && noTaskStartsBefore(dispatchRegistry, sym, Effect.StartsTask);
-	if (immutable) setFlag(sym, SymbolFlag.ImmutableModuleConst);
+	if (immutable) markImmutableModuleConst(sym);
 	return immutable;
 }
 

@@ -7,7 +7,7 @@
 import { Node, NodeKind, ProgramData, VariableDeclData, ExportDeclData, DecoratedDeclData, Symbol, SymbolFlag, Type, TypeKind, SourceLocation } from "../../ast/node";
 import { isSendableFunction } from "../../checker/types";
 import { immortalConstShape } from "../../checker/effects";
-import { hasFlag } from "../../checker/symbol";
+import { isFlaggedImmutableModuleConst } from "../../checker/symbol";
 import { isBakeableAggregateConst } from "../../checker/reachability";
 import { valueReachOp } from "../../codegen/c/types";
 import { TransformContext } from "../context";
@@ -38,7 +38,7 @@ function moduleVarDecl(stmt: Node | null): Node | null {
 }
 
 function judgedImmutable(sym: Symbol): boolean {
-	return hasFlag(sym, SymbolFlag.ImmutableModuleConst) && immortalConstShape(sym.symbolType);
+	return isFlaggedImmutableModuleConst(sym) && immortalConstShape(sym.symbolType);
 }
 
 function immortalizeCalls(sym: Symbol, loc: SourceLocation): Node[] {
