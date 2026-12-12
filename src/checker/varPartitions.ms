@@ -929,6 +929,7 @@ function reboundToOther(dispatchRegistry: DispatchRegistry, node: Node | null, s
 		if (isSym(left, sym) && !isMadeBy(dispatchRegistry, d.right)) return true;
 		if (left != null && (left.kind == NodeKind.ArrayLiteral || left.kind == NodeKind.ObjectLiteral) && mentions(left, sym)) return true;
 	}
+	if (node.kind == NodeKind.OutExpr && mentions(node, sym)) return true;
 	if (node.kind == NodeKind.CallExpr) {
 		const fnType = calledRoutineType(node);
 		const recv = receiverOf(node);
