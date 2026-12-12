@@ -1527,7 +1527,6 @@ int32_t msClockAdvance(double ms) {
 	gClock.advancing = true;
 	msProcessCallbacks(d, &didWork);
 	for (;;) {
-		while (msClockInFlight() && msMonoTimeMs() < landUntil) (void)msRunOnce(1);
 		msTimerLock();
 		if (gClock.timers.len == 0 || (double)gClock.timers.data[0].finishAtMs > target) {
 			msTimerUnlock();
@@ -1537,6 +1536,11 @@ int32_t msClockAdvance(double ms) {
 			msTimerUnlock();
 			gClock.advancing = false;
 			return MS_CLOCK_FIRE_LIMIT;
+		}
+		if (!gClock.timers.data[0].cancelled && msClockInFlight() && msMonoTimeMs() < landUntil) {
+			msTimerUnlock();
+			while (msClockInFlight() && msMonoTimeMs() < landUntil) (void)msRunOnce(1);
+			continue;
 		}
 		msTimer t = msSessionTimerTake();
 		int64_t at = t.finishAtMs;
