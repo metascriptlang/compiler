@@ -8366,11 +8366,14 @@ function planRaiserReuse(session: BuildSession, graph: ModuleGraph, paths: strin
 	const reuse = new RaiserReuse(session, paths);
 	const changed = new HashSet<string>();
 	const everything = session.check.heldChanged != "";
+	session.raiserBuilds += 1;
+	for (const path of session.check.rechecked) session.recheckedAt.set(path, session.raiserBuilds);
 	for (let i = 0; i < paths.length; i += 1) {
 		const memo = session.raiserUnits.get(paths[i]) ?? null;
 		reuse.memos.push(memo);
 		reuse.shapes.push(shapes[i]);
 		reuse.closures.push(importClosure(graph, paths[i]));
+		if (memo != null && recheckedSince(session, reuse.closures[i], memo.built)) changed.add(paths[i]);
 		reuse.families.push(new HashMap<string, DispatchFamilyRead>());
 		reuse.external.push(false);
 		reuse.lowered.push(null);
@@ -8379,6 +8382,12 @@ function planRaiserReuse(session: BuildSession, graph: ModuleGraph, paths: strin
 	}
 	for (let i = 0; i < paths.length; i += 1) reuse.clean.push(!changed.has(paths[i]) && !importsAnyOf(reuse.closures[i], changed));
 	return reuse;
+}
+
+// A unit kept while builds of other entries left it out is stale when a module it imports was checked again meanwhile.
+function recheckedSince(session: BuildSession, closure: HashSet<string>, built: int32): boolean {
+	for (const path of closure) if ((session.recheckedAt.get(path) ?? 0) > built) return true;
+	return false;
 }
 
 function relowerWithImporters(reuse: RaiserReuse, moved: string[]): void {
@@ -8634,10 +8643,8 @@ function keepRaiserUnits(units: RaiserUnits, built: RaiserBuiltChunks): void {
 	if (reuse == null) return;
 	const registry = units.graph.dispatchRegistry;
 	const units_ = reuse.session.raiserUnits;
-	const present = new HashSet<string>();
 	for (let i = 0; i < reuse.paths.length; i += 1) {
 		const path = reuse.paths[i];
-		present.add(path);
 		if (reuse.clean[i]) continue;
 		const fresh = reuse.lowered[i]!;
 		if (reuse.external[i]) {
@@ -8648,11 +8655,15 @@ function keepRaiserUnits(units: RaiserUnits, built: RaiserBuiltChunks): void {
 		fresh.chunk = built.set.chunks[i];
 		fresh.notes = built.notes[i];
 		fresh.declRows = built.rows[i];
+		fresh.built = reuse.session.raiserBuilds;
 		units_.set(path, fresh);
 	}
-	const gone: string[] = [];
-	for (const path of units_.keys()) if (!present.has(path)) gone.push(path);
-	for (const path of gone) units_.delete(path);
+	const chunks = new HashSet<RaiserChunk>();
+	for (const memo of units_.values()) if (memo.chunk != null) chunks.add(memo.chunk!);
+	const bodies = reuse.session.raiserBodies;
+	const unheld: RaiserChunk[] = [];
+	for (const chunk of bodies.keys()) if (!chunks.has(chunk)) unheld.push(chunk);
+	for (const chunk of unheld) bodies.delete(chunk);
 }
 
 export function compileRaiserChunks(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false, loaded: string[] | null = null): RaiserBuiltChunks {

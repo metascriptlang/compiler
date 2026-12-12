@@ -122,6 +122,7 @@ export class RaiserUnitMemo {
 	chunk: RaiserChunk | null = null;
 	notes: RaiserFunctionNote[] = [];
 	declRows: ChunkDeclRows | null = null;
+	built: int32 = 0;
 	constructor(ctx: CheckerContext, shape: string, unanalyzed: Node, analyzed: Node) {
 		this.ctx = ctx;
 		this.shape = shape;
@@ -156,6 +157,8 @@ export class BuildSession {
 	emitMemos: HashMap<string, EmitMemo>;
 	directiveMemos: HashMap<string, DirectiveHit[]>;
 	raiserUnits: HashMap<string, RaiserUnitMemo>;
+	raiserBuilds: int32;
+	recheckedAt: HashMap<string, int32>;
 	raiserBodies: HashMap<RaiserChunk, HeldBody>;
 	setAside: BuildState | null;
 }
@@ -181,6 +184,8 @@ export function createBuildSession(keep: boolean): BuildSession {
 		emitMemos: new HashMap<string, EmitMemo>(),
 		directiveMemos: new HashMap<string, DirectiveHit[]>(),
 		raiserUnits: new HashMap<string, RaiserUnitMemo>(),
+		raiserBuilds: 0,
+		recheckedAt: new HashMap<string, int32>(),
 		raiserBodies: new HashMap<RaiserChunk, HeldBody>(),
 		setAside: null,
 	};

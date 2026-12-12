@@ -83,7 +83,6 @@ export function encodeRaiserArtifact(set: RaiserChunkSet, fingerprint: string, o
 	all.push(set.program);
 	const bodies: uint8[][] = [];
 	const hashes: uint8[][] = [];
-	const kept = new HashMap<RaiserChunk, HeldBody>();
 	for (const c of all) {
 		let one = held != null ? held!.get(c) : null;
 		if (one == null) {
@@ -93,11 +92,7 @@ export function encodeRaiserArtifact(set: RaiserChunkSet, fingerprint: string, o
 		}
 		bodies.push(one!.body);
 		hashes.push(one!.hash);
-		if (c != set.program) kept.set(c, one!);
-	}
-	if (held != null) {
-		held!.clear();
-		kept.forEach((v: HeldBody, k: RaiserChunk): void => { held!.set(k, v); });
+		if (held != null && c != set.program) held!.set(c, one!);
 	}
 	const hosts = hostRefs(all);
 	const w = new ChunkWriter();
