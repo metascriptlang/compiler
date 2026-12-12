@@ -27,7 +27,7 @@ import { buildModuleNameRoots, rootedModuleKey } from "../codegen/c/names";
 import { headerQueries, type HeaderQueries } from "./headerQueries";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
 import { VERSION } from "./usage";
-import { recordCompileTimeRead, recordCompileTimeEnv, recordCompileTimeProcess } from "./meta/compileTimeReads";
+import { recordCompileTimeRead, recordCompileTimeEnv, recordCompileTimeProcess, runCompileTimeCapture } from "./meta/compileTimeReads";
 import { selectedNativeToolchain, type NativeToolchain } from "./toolchain";
 import { CC_PREPARED } from "./options";
 
@@ -510,6 +510,12 @@ export function registerCompileTimeDefine(name: string, value: string): void {
 export function registerCompileTimeProcess(): void {
 	_compileTimeProcessRan = true;
 	recordCompileTimeProcess();
+}
+
+/** A process run the build can repeat: the project record still names no input of it, and a kept session compares what it prints. */
+export function registerCompileTimeCapture(key: string, run: () => string): string {
+	_compileTimeProcessRan = true;
+	return runCompileTimeCapture(key, run);
 }
 
 /** Every compile-time input this build registered, as lines: env name=value hash, file read content hash or absence, and a process run. */

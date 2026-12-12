@@ -7,10 +7,10 @@ import { forEachChild } from "../../ast/visitor";
 import { parseSource } from "../../parser/statements/validation";
 import { parseAsBuildOf } from "../../parser/context";
 import { checkProgram, checkProgramOnPrelude, preludeBuilding, standalonePreludeCtx, checkProgramWithRegistry, checkProgramWithRegistryCancellable, buildPreludeContext, loadPreludeStdModule, registerSeedSymbols, clearSeedSymbols } from "../../checker/checkPass";
-import { DispatchRegistry, DispatchReadSink, createDispatchRegistry, dispatchRegistryVersion, dispatchFamilyMembers, installDispatchReadSink, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
+import { DispatchRegistry, DispatchReadSink, createDispatchRegistry, dispatchRegistryVersion, dispatchFamilyMembers, installDispatchObserver, installDispatchReadSink, dispatchRecordMethod, dispatchDeclaredEntry, forgetDispatchOfModule, placeDispatchOfModule, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
 import { sameType } from "../../checker/compat";
-import { withDuVariantsApart, typeDisplayName, createUnifyBindings, unifyType, heldForProcess } from "../../checker/types";
-import { lookupSymbol, isMetaBuiltin } from "../../checker/symbol";
+import { withDuVariantsApart, typeDisplayName, createUnifyBindings, unifyType, heldForProcess, createStruct, createRef, createFunction, stringType } from "../../checker/types";
+import { lookupSymbol, isMetaBuiltin, makeSymbol } from "../../checker/symbol";
 import { layoutOf, slotKindsOf } from "./valueCopy";
 import { metaNodeModulePath, isMetaNodeSym } from "../../compiler/meta/nodeSym";
 import { createCompState } from "./context";
@@ -232,7 +232,7 @@ interface EngineGroup {
 
 class EngineFrame {
 	reads: HashSet<string> = new HashSet<string>();
-	families: HashMap<Symbol, HashSet<string>> = new HashMap<Symbol, HashSet<string>>();
+	families: HashMap<Symbol, HashMap<string, Symbol[]>> = new HashMap<Symbol, HashMap<string, Symbol[]>>();
 	outerSink: ((modulePath: string) => void) | null = null;
 	outerDecls: CheckedDecl[] | null = null;
 }
@@ -394,14 +394,15 @@ function closeEngineFrame(frame: EngineFrame, before: int32, sym: Symbol | null,
 	_engineFrames.pop();
 	installBodyReadSink(frame.outerSink);
 	if (_engineFrames.length == 0) restoreCheckedDecls(swapCheckedDecls(frame.outerDecls)!);
-	const registry = _engine.funcMap.dispatchRegistry;
-	frame.families.forEach((methods: HashSet<string>, owner: Symbol): void => {
+	frame.families.forEach((methods: HashMap<string, Symbol[]>, owner: Symbol): void => {
 		let held = _engine.families.get(owner);
 		if (held == null) {
 			held = new HashMap<string, Symbol[]>();
 			_engine.families.set(owner, held);
 		}
-		for (const method of methods) if (!held!.has(method)) held!.set(method, dispatchFamilyMembers(registry, owner, method));
+		methods.forEach((members: Symbol[], method: string): void => {
+			if (!held!.has(method)) held!.set(method, members);
+		});
 	});
 	const modules = new HashSet<string>();
 	if (modulePath != "") modules.add(modulePath);
@@ -426,19 +427,19 @@ function readingEngineFamilies<T>(registry: DispatchRegistry, body: () => T): T 
 	if (_engineFrames.length == 0) return body();
 	const frame = _engineFrames[_engineFrames.length - 1];
 	let outer: DispatchReadSink | null = null;
-	outer = installDispatchReadSink(registry, (owner: Symbol, method: string): void => {
+	outer = installDispatchObserver(registry, (owner: Symbol, method: string): void => {
 		if (outer != null) outer!(owner, method);
 		let methods = frame.families.get(owner);
 		if (methods == null) {
-			methods = new HashSet<string>();
+			methods = new HashMap<string, Symbol[]>();
 			frame.families.set(owner, methods);
 		}
-		methods!.add(method);
+		if (!methods!.has(method)) methods!.set(method, dispatchFamilyMembers(_engine.funcMap.dispatchRegistry, owner, method));
 	});
 	try {
 		return body();
 	} finally {
-		installDispatchReadSink(registry, outer);
+		installDispatchObserver(registry, outer);
 	}
 }
 
@@ -1438,6 +1439,79 @@ test "engine: a check the engine starts on its own leaves the comptime block's o
 		});
 		assert getComptimeOuterCtx() == held && held.program == block, "a nested check left its own module as the block's outer context";
 	});
+}
+
+const FAMILY_BASE = "/engine/base.ms";
+const FAMILY_MAIN = "/engine/main.ms";
+
+function familyMethod(base: Symbol, line: int32): Symbol {
+	const method = makeSymbol("Base_name", SymbolKind.Function, createFunction([base.symbolType!], ["this"], stringType()), false);
+	method.modulePath = FAMILY_BASE;
+	method.location = makeLoc(line, 1);
+	return method;
+}
+
+// One engine compile of FAMILY_MAIN that reads Base.name, during which FAMILY_BASE is bound again and records
+// `rebound` as its method; answers whether the compile is still live once the engine settles.
+function engineCompileAcrossRebind(rebound: (base: Symbol, first: Symbol) => Symbol): boolean {
+	const registry = createDispatchRegistry();
+	const body = createStruct("Base", [], [], false);
+	const base = makeSymbol("Base", SymbolKind.Class, createRef(body), false);
+	base.modulePath = FAMILY_BASE;
+	body.sym = base;
+	const first = familyMethod(base, 2);
+	dispatchRecordMethod(registry, base, "name", first);
+	const outer = swapEngine({ engine: freshEngine(registry), token: null as unknown as CheckerContext, graph: null as unknown as ModuleGraph });
+	try {
+		_engine.importsOf = (path: string): string[] => path == FAMILY_MAIN ? [FAMILY_BASE] : [];
+		const before = _engine.image.functions.length as int32;
+		const frame = openEngineFrame();
+		try {
+			readingEngineFamilies(registry, (): void => {
+				dispatchDeclaredEntry(registry, base, "name");
+				const at = forgetDispatchOfModule(registry, FAMILY_BASE);
+				dispatchRecordMethod(registry, base, "name", rebound(base, first));
+				placeDispatchOfModule(registry, FAMILY_BASE, at);
+				_engine.image.functions.push(createRaiserFunction("probe", [raiserABC(RaiserOpcode.Halt, 0, 0, 0)], [], 0, 0, 2));
+			});
+		} finally {
+			closeEngineFrame(frame, before, null, FAMILY_MAIN);
+		}
+		settleEngine();
+		return _engine.groups[0].live;
+	} finally {
+		swapEngine(outer);
+	}
+}
+
+test "engine: a module bound again while an engine compile reads dispatch keeps the compile when its entries come back the same" {
+	assert engineCompileAcrossRebind((base: Symbol, first: Symbol): Symbol => first), "the compile was dropped though the family it read did not move";
+}
+
+test "engine: a module bound again while an engine compile reads dispatch drops the compile when a family it read moved" {
+	assert !engineCompileAcrossRebind((base: Symbol, first: Symbol): Symbol => familyMethod(base, 7)), "the compile stayed live on the family it read before the bind moved it";
+}
+
+test "engine: a dispatch change under an engine compile inside a cached query is still refused" {
+	const registry = createDispatchRegistry();
+	const outer = swapEngine({ engine: freshEngine(registry), token: null as unknown as CheckerContext, graph: null as unknown as ModuleGraph });
+	const query = installDispatchReadSink(registry, (owner: Symbol, method: string): void => {});
+	let message = "";
+	try {
+		const before = _engine.image.functions.length as int32;
+		const frame = openEngineFrame();
+		try {
+			readingEngineFamilies(registry, (): void => { forgetDispatchOfModule(registry, FAMILY_BASE); });
+		} catch (e) {
+			message = (e as Error).message;
+		} finally {
+			closeEngineFrame(frame, before, null, FAMILY_MAIN);
+		}
+	} finally {
+		installDispatchReadSink(registry, query);
+		swapEngine(outer);
+	}
+	assert message == "internal: dispatch changed during a cached query", message;
 }
 
 test "engine: an extern routine with no host bridge read as a value is refused by its name" {

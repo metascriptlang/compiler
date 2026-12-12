@@ -17,7 +17,7 @@ import { skipConvDfa } from "./alias";
 import { RcInfo, RcKind, noRcInfo } from "./classify";
 import { opKeyOfSym, returnsBorrow } from "../codegen/c/types";
 import { makeNumber, makeString } from "../checker/literalNodes";
-import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable, typeDisplayName, boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, enterSpeculation, leaveSpeculation, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
+import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable, typeDisplayName, boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, enterSpeculation, leaveSpeculation, createArray, createFunction, createGenericParam, createSizedArray, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
 import { isAssignable, sameType } from "../checker/compat";
 import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeHiddenStdConv, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
 import { cloneTargetIfPure } from "../transform/place";
@@ -893,7 +893,7 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			const array = (t.data as ArrayAccessData).array;
 			const through = refParamAt(array, params);
 			if (through >= 0) return elementWriteThrough(w, s, params, through, t.nodeType);
-			return !freshBase(array, fresh) && (!freesNothing(w, t.nodeType) || isValueArray(array.nodeType)) && addSlot(s, elementSlotAt(w, array, array.nodeType));
+			return !freshBase(array, fresh) && !ownsItsElements(array, params) && (!freesNothing(w, t.nodeType) || isValueArray(array.nodeType)) && addSlot(s, elementSlotAt(w, array, array.nodeType));
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return writeTarget(w, s, (t.data as HiddenDerefData).expr, params, inCtor, fresh); },
 		NodeKind.ArrayLiteral => {
@@ -928,6 +928,7 @@ function loweredElementWrite(w: WriteEffects, s: WriteSummary, access: Node, par
 	if (args.length == 0) return addSlot(s, ELEMENT_SLOT);
 	const through = refParamAt(args[0], params);
 	if (through >= 0) return elementWriteThrough(w, s, params, through, access.nodeType);
+	if (ownsItsElements(args[0], params)) return false;
 	const cell = isCellProc(access.resolvedSym);
 	const container = cell ? cellContainerType(args[0]) : args[0].nodeType;
 	const element = cell ? (container != null ? container.typeReturn : null) : access.nodeType;
@@ -1373,7 +1374,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 		resizeThroughRef(w, s, b, params);
 		const through = refParamAt(b, params);
 		if (through >= 0) elementWriteThrough(w, s, params, through, null);
-		else if (!freshBase(b, fresh) && (!freesNothing(w, arrayElementType(b.nodeType)) || isValueArray(b.nodeType))) addSlot(s, elementSlotAt(w, b, b.nodeType));
+		else if (!freshBase(b, fresh) && !ownsItsElements(b, params) && (!freesNothing(w, arrayElementType(b.nodeType)) || isValueArray(b.nodeType))) addSlot(s, elementSlotAt(w, b, b.nodeType));
 	}
 	for (const b of appends) {
 		const cell = jsCellPlace(b);
@@ -1493,9 +1494,21 @@ function resizeThroughRef(w: WriteEffects, s: WriteSummary, base: Node, params: 
 // another array copies it, so no other routine can view or grow that buffer, even when the local was
 // passed by address.
 function ownsItsBuffer(n: Node, params: Symbol[] | null): boolean {
+	const kind = ownedLocalKind(n, params);
+	return kind == TypeKind.Array || kind == TypeKind.SizedArray;
+}
+
+// A sized array in such a local lives in this call's frame, so no caller sees a store into its elements, however
+// the body fills it: lowering turns `let a: T[N] = [x]` into stores, and its summary must stay the declaration's.
+function ownsItsElements(n: Node, params: Symbol[] | null): boolean {
+	return ownedLocalKind(n, params) == TypeKind.SizedArray;
+}
+
+function ownedLocalKind(n: Node, params: Symbol[] | null): TypeKind | null {
 	const t = baseLocal(n);
 	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
-	return sym != null && isLocal(sym) && !hasFlag(sym!, SymbolFlag.Cursor) && paramIndex(params, sym!) < 0 && sym!.symbolType != null && sym!.symbolType!.kind == TypeKind.Array;
+	if (sym == null || !isLocal(sym) || hasFlag(sym!, SymbolFlag.Cursor) || paramIndex(params, sym!) >= 0 || sym!.symbolType == null) return null;
+	return sym!.symbolType!.kind;
 }
 
 // A `ref Vec<T>` parameter also takes a `T[]`'s payload, so a write through it resizes and rewrites that shared
@@ -5150,6 +5163,19 @@ test "a store into elements of a type matches a union slot only through a member
 	assert mayWrite(w, store, [slotOf(createUnion([stringType(), nullType()]))], null);
 	assert !mayWrite(w, store, [slotOf(createUnion([int32Type(), nullType()]))], null);
 	assert mayWrite(w, store, [slotOf(createUnion([int32Type(), createGenericParam("T")]))], null);
+}
+
+function storesIntoSizedArray(holder: Symbol, loc: SourceLocation): Node[] {
+	const lowered = makeCall(generatedRef("msSizedArrayAccessUnchecked", loc), [makeIdentResolved(holder, loc), makeNumber(0, loc), makeNumber(1, loc)], loc);
+	return [makeAssign(lowered, makeNumber(0, loc), loc), makeAssign(makeArrayAccess(makeIdentResolved(holder, loc), makeNumber(0, loc), loc), makeNumber(0, loc), loc)];
+}
+
+test "a store into an element of a sized array the routine holds in a local reaches no caller, lowered or not" {
+	const w = writeProbe();
+	const loc = makeLoc(0, 0);
+	const cells = createSizedArray(int32Type(), 1);
+	for (const store of storesIntoSizedArray(makeSymbol("cell", SymbolKind.Variable, cells, false), loc)) assert !mayWrite(w, store, [ELEMENT_SLOT], null);
+	for (const store of storesIntoSizedArray(makeSymbol("cell", SymbolKind.Parameter, cells, false), loc)) assert mayWrite(w, store, [ELEMENT_SLOT], null);
 }
 
 function loweredViewCall(keep: Node[], returned: (param: Node, loc: SourceLocation) => Node, paramType: Type, loc: SourceLocation): Node {

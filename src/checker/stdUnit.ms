@@ -287,6 +287,7 @@ export const DISPATCH_REGISTRY_FIELD_ROLES: { [K in keyof DispatchRegistry]-?: F
 	capture: refusedUnlessNull("no capture runs in a graph check"),
 	version: encodedAs("row r"),
 	readSink: refusedUnlessNull("no cached query tracks dispatch reads between checks"),
+	observer: refusedUnlessNull("no engine compile observes dispatch reads between checks"),
 	seeded: refusedUnlessNull("empty: a graph prelude seeds no dispatch records"),
 	boundModules: derivedAs("the graphs dbBindGraph binds to the reading registry"),
 	unloadedModules: derivedAs("the graphs dbBindGraph binds to the reading registry"),
@@ -1017,7 +1018,7 @@ test "the std unit refuses a well-known type that holds a member and writes a cl
 }
 
 function putDispatch(o: UnitOut, reg: DispatchRegistry): void {
-	if (reg.capture != null || reg.readSink != null || reg.seeded.size != 0) o.fail("the dispatch registry captures, tracks reads or holds seeds");
+	if (reg.capture != null || reg.readSink != null || reg.observer != null || reg.seeded.size != 0) o.fail("the dispatch registry captures, tracks reads or holds seeds");
 	const entryIdx = new HashMap<DispMethodEntry, int32>();
 	o.begin("r");
 	o.putInt(reg.version);

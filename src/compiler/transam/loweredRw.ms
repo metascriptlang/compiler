@@ -80,8 +80,7 @@ export function rwGuard(rw: RwState, modPath: string, rawSource: string): Lowere
 export function rwSensitive(tree: Node, ctx: CheckerContext): string {
 	let kind = "";
 	anyDescendant(tree, (n: Node): Visit => {
-		if (n.kind == NodeKind.MacroDecl) kind = "declares a macro";
-		else if (n.kind == NodeKind.MacroInvocation && invokedMacroSym(ctx, n) != null) kind = "invokes a macro";
+		if (n.kind == NodeKind.MacroInvocation && invokedMacroSym(ctx, n) != null) kind = "invokes a macro";
 		else if (n.kind == NodeKind.ComptimeBlock) kind = "has a comptime block";
 		return kind == "" ? Visit.Descend : Visit.Hit;
 	});

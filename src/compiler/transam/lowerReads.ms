@@ -424,7 +424,7 @@ function typeKeyText(t: Readonly<Type>): string {
 	}
 }
 
-// An importer's expansion prepares a library macro's body in place, and the passes lower that body like any other (its temporaries shift the numbering of every later routine of the library), so the body as it stands when a phase of the library starts is an input of that phase.
+// The passes lower a library macro's body like any other (its temporaries shift the numbering of every later routine of the library), so the body as it stands when a phase of the library starts is an input of that phase; an importer's expansion works on its own copy and leaves it as declared.
 export function noteMacroBodies(tree: Node, phase: string): void {
 	if (tree.kind != NodeKind.Program) return;
 	for (const stmt of (tree.data as ProgramData).programStmts) {

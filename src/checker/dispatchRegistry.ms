@@ -23,6 +23,7 @@ export class DispatchRegistry {
 	capture: DispatchRecords | null;
 	version: int32;
 	readSink: DispatchReadSink | null;
+	observer: DispatchReadSink | null;
 	seeded: HashSet<DispatchRecords>;
 	boundModules: HashSet<string>;
 	unloadedModules: HashSet<string>;
@@ -36,6 +37,7 @@ export function createDispatchRegistry(): DispatchRegistry {
 		capture: null,
 		version: 0,
 		readSink: null,
+		observer: null,
 		seeded: new HashSet<DispatchRecords>(),
 		boundModules: new HashSet<string>(),
 		unloadedModules: new HashSet<string>(),
@@ -43,7 +45,7 @@ export function createDispatchRegistry(): DispatchRegistry {
 }
 
 export function copyDispatchRegistry(source: DispatchRegistry): DispatchRegistry {
-	if (source.readSink != null) {
+	if (source.readSink != null || source.observer != null) {
 		throw new Error("internal: cannot copy dispatch during a cached query");
 	}
 	const copy = createDispatchRegistry();
