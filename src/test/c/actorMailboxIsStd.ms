@@ -8,13 +8,14 @@ import { builtModuleC } from "../helpers";
 import { cwd } from "std/process";
 import { readFile } from "std/fs";
 
-const program = `actor Echo {
+const program = `class Box { n: int32 = 0; }
+actor Echo {
 	n: int32 = 0;
-	echo(x: int32, s: string, d: float64, b: boolean, l: int64): int32 { this.n += x; return x + 1; }
+	echo(x: int32, s: string, d: float64, b: boolean, l: int64, c: Box): int32 { this.n += x + c.n; return x + 1; }
 }
 async function main(): Promise<void> {
 	const e = new Echo();
-	console.log(await e.echo(1, "a", 2.5, true, 7));
+	console.log(await e.echo(1, "a", 2.5, true, 7, new Box()));
 }
 await main();`;
 
@@ -26,13 +27,40 @@ function definesCopy(text: string, name: string): boolean {
 	return false;
 }
 
+const COPIES = ["msMsgAllocSized", "msMsgSetInt32", "msMsgSetInt64", "msMsgSetBool", "msMsgSetDouble", "msMsgSetString", "msMsgSetPtr", "msMsgGetInt32", "msMsgGetString", "msMsgGetPtr"];
+
+function missingCopy(name: string, flags: string[]): string {
+	const c = builtModuleC("actorMailboxIsStd", name, program, flags);
+	if (c.startsWith("error:")) return c;
+	for (const copy of COPIES) if (!definesCopy(c, copy)) return `${copy} has no inline copy in the module\n${c}`;
+	if (c.contains(" msMsgAllocSized(") || c.contains(" msMsgSetInt32(")) return "the module calls a name the header no longer defines";
+	return "";
+}
+
 test "C: the calling module holds an inline copy of the message allocation and slot accessors, std defines them" {
-	const c = builtModuleC("actorMailboxIsStd", "slots", program, ["--danger"]);
-	assert !c.startsWith("error:"), c;
-	for (const name of ["msMsgAllocSized", "msMsgSetInt32", "msMsgSetInt64", "msMsgSetBool", "msMsgSetDouble", "msMsgSetString", "msMsgGetInt32", "msMsgGetString", "msMsgGetPtr"]) {
-		assert definesCopy(c, name), `${name}\n${c}`;
+	const missing = missingCopy("slots", ["--danger"]);
+	assert missing == "", missing;
+}
+
+test "C: the copies are the same in a release build" {
+	const missing = missingCopy("slotsrel", ["--release"]);
+	assert missing == "", missing;
+}
+
+function definesExport(text: string, name: string): boolean {
+	for (const raw of text.split("\n")) {
+		const line = raw.replace("\r", "");
+		if (!line.startsWith("static") && line.contains(` ${name}(`) && line.endsWith(") {")) return true;
 	}
-	assert !c.contains(" msMsgAllocSized(") && !c.contains(" msMsgSetInt32("), "the module calls a name the header no longer defines";
+	return false;
+}
+
+const EXPORTED = ["msMsgAllocSized", "msMsgAlloc", "msMsgFree", "msMsgSetPtr", "msMsgGetPtr", "msMsgSetDouble", "msMpscInit", "msMpscDestroy", "msMpscPush", "msMpscPushChain", "msMpscPop", "msMpscIsEmpty", "msMpscMarkEmpty"];
+
+test "C: the std unit defines, out of line, each name the kept C calls" {
+	const c = builtModuleC("actorMailboxIsStd", "unit", program, ["--danger"], "mailbox");
+	assert !c.startsWith("error:"), c;
+	for (const name of EXPORTED) assert definesExport(c, name), `${name} is not an exported definition of std/core/actor/mailbox.cms\n${c}`;
 }
 
 test "C: runtime/actor/mailbox.h defines no function and no macro" {
