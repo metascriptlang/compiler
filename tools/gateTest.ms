@@ -849,10 +849,20 @@ record("a gate that cannot read the registry stops with the file's name and leav
 	"gate queue: unparseable registry file <q>/1001, row 'none', left ./1001|said: |at each pause: |after release: left ./1001",
 	waits("junk", [["1001", "junk\n"]], (dir: string, live: string[]): string => "paused"));
 
-for (const module of ["select", "known", "jobs", "lanes", "host", "resume", "verdict", "suiteSlow", "own"]) {
-	const inline = execFileCapture(compiler, ["test", `tools/gate/${module}.ms`, "--tests-in-dir"], cwd());
-	record(`the tests inside tools/gate/${module}.ms pass`, "passed", inline.ok ? "passed" : `${inline.error.output}${inline.error.errorOutput}`.trim());
+const inline = execFileCapture(compiler, ["test", "tools/gate/own.ms", "--tests-in-dir"], cwd());
+const inlineOut = inline.ok ? inline.value : `${inline.error.output}${inline.error.errorOutput}`;
+function hasTests(path: string): boolean {
+	const text = readFile(path);
+	return text.ok && text.value.split("\n").some((line: string): boolean => line.startsWith('test "'));
 }
+const listedGate = readDirNames("tools/gate");
+const gateModules = (listedGate.ok ? listedGate.value : []).filter((name: string): boolean => name.endsWith(".ms") && hasTests(`tools/gate/${name}`))
+	.map((name: string): string => name.substring(0, name.length - 3));
+if (gateModules.length == 0) record("tools/gate lists its test modules", "listed", "none listed");
+const untested = gateModules.filter((module: string): boolean => !inlineOut.includes(`tools/gate/${module}.ms (`));
+record("the tests inside every tools/gate module pass in one build that reaches them all",
+	"passed",
+	!inline.ok ? inlineOut.trim() : untested.length > 0 ? `not reached: ${untested.join(", ")}` : "passed");
 
 let failures = 0;
 console.log(`root ${root}`);
