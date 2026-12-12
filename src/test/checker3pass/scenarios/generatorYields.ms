@@ -13,6 +13,10 @@ const SRC_YIELD_MISMATCH = `
 function* g(): Iterator<int32> { yield "s"; }
 `;
 
+const SRC_ASYNC_DECLARED_SYNC = `
+async function* g(): Iterator<int32> { yield 1; }
+`;
+
 const SRC_INFERRED = `
 function* g() { yield 1; yield 2; }
 const it = g();
@@ -41,4 +45,9 @@ test "a yield is checked against the declared element type" {
 test "an unannotated generator's next() reads the yielded type" {
 	const result = checkOnly(SRC_INFERRED);
 	assert result.errors.length == 0, "the yields type next().value: " + result.errors.join("\n");
+}
+
+test "an async generator declared to return a synchronous iterator is refused at its declaration" {
+	const text = checkOnly(SRC_ASYNC_DECLARED_SYNC).errors.join("\n");
+	assert text.contains("an async generator returns an AsyncIterator<T>, which is not assignable to its declared return type 'Iterator<int32>'"), text;
 }

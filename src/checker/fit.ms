@@ -406,11 +406,15 @@ export function boundCallOf(sym: Symbol, args: Node[], loc: SourceLocation): Nod
 
 export function attachAsyncGeneratorDriver(ctx: CheckerContext, body: Node, returned: Type | null, flags: string, at: SourceLocation): void {
 	if (routineKindFlag(flags) != "async_generator") return;
+	const yielded = returned == null ? null : asyncIteratorYield(returned);
+	if (returned != null && yielded == null && !isUnresolvedType(returned)) {
+		addError(ctx, "an async generator returns an AsyncIterator<T>, which is not assignable to its declared return type '" + typeDisplayName(returned) + "'", at.line, at.column);
+		return;
+	}
 	const sent = returned == null ? null : sendingAsyncIteratorSent(returned);
 	const entry = sent == null ? "asyncGeneratorDriver" : "asyncSendingGeneratorDriver";
 	const driver = ctx.compilerFuncs.get(entry);
 	if (driver == null) return;
-	const yielded = returned == null ? null : asyncIteratorYield(returned);
 	if (yielded == null || body.kind != NodeKind.BlockStmt) throw new Error("internal: an async generator settled to '" + (returned == null ? "no type" : typeDisplayName(returned)) + "', which is not an async iterator over a block body");
 	const operand = createNodeAt(NodeKind.Identifier, { name: typeDisplayName(yielded) }, at);
 	operand.nodeType = yielded;
