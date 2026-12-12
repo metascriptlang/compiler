@@ -848,12 +848,55 @@ function joinSummary(s: ResizeSummary, c: ResizeSummary): void {
 }
 
 function freshLocals(node: Node | null, out: Symbol[]): void {
-	if (node == null) return;
-	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null && !hasFlag(node.resolvedSym, SymbolFlag.Mutable)) {
-		const init = peelConv((node.data as VariableDeclData).initializer);
-		if (init != null && (init.kind == NodeKind.NewExpr || init.kind == NodeKind.ObjectLiteral || init.kind == NodeKind.ArrayLiteral)) out.push(node.resolvedSym);
+	const made: Symbol[] = [];
+	madeLocals(node, made);
+	for (const sym of made) {
+		if (!hasFlag(sym, SymbolFlag.Mutable) || !reboundToOther(node, sym)) out.push(sym);
 	}
-	forEachChild(node, (child: Node): void => { freshLocals(child, out); });
+}
+
+function madeLocals(node: Node | null, out: Symbol[]): void {
+	if (node == null) return;
+	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null && isMadeValue((node.data as VariableDeclData).initializer)) out.push(node.resolvedSym);
+	forEachChild(node, (child: Node): void => { madeLocals(child, out); });
+}
+
+function isMadeValue(value: Node | null): boolean {
+	const v = peelConv(value);
+	return v != null && (v.kind == NodeKind.NewExpr || v.kind == NodeKind.ObjectLiteral || v.kind == NodeKind.ArrayLiteral);
+}
+
+function isSym(node: Node | null, sym: Symbol): boolean {
+	const n = peelConv(node);
+	return n != null && n.kind == NodeKind.Identifier && n.resolvedSym == sym;
+}
+
+function reboundToOther(node: Node | null, sym: Symbol): boolean {
+	if (node == null) return false;
+	if (node.kind == NodeKind.BinaryExpr && isAssignOp((node.data as BinaryExprData).operator)) {
+		const d = node.data as BinaryExprData;
+		const left = peelConv(d.left);
+		if (isSym(left, sym) && !isMadeValue(d.right)) return true;
+		if (left != null && (left.kind == NodeKind.ArrayLiteral || left.kind == NodeKind.ObjectLiteral) && mentions(left, sym)) return true;
+	}
+	if (node.kind == NodeKind.OutExpr && mentions(node, sym)) return true;
+	if (node.kind == NodeKind.CallExpr) {
+		const fnType = calledRoutineType(node);
+		const recv = receiverOf(node);
+		const ext = node.flags.has(NodeFlag.ExtCall) && recv != null;
+		if (ext && isSym(recv, sym) && isRefOrOut(formalAt(fnType, 0))) return true;
+		const args = (node.data as CallExprData).arguments;
+		for (let i = 0; i < args.length; i += 1) {
+			if (isSym(args[i], sym) && (fnType == null || isRefOrOut(formalAt(fnType, (i as int32) + (ext ? 1 : 0))))) return true;
+		}
+	}
+	let found = false;
+	forEachChild(node, (child: Node): void => { if (!found) found = reboundToOther(child, sym); });
+	return found;
+}
+
+function isRefOrOut(formal: Type | null): boolean {
+	return formal != null && formal.kind == TypeKind.Var;
 }
 
 function writesShared(target: Node | null, fresh: Symbol[]): boolean {
