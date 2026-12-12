@@ -155,6 +155,7 @@ int32_t msClockAdvance(double ms);
 int32_t msClockRelease(void);
 double msClockPerformanceNow(double live);
 double msClockDateNow(double wall);
+double msClockNextDueMs(void);
 int32_t msClockSettleAdmit(void);
 int32_t msClockPending(int32_t kind);
 #endif

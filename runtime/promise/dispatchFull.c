@@ -1601,6 +1601,19 @@ double msClockDateNow(double wall) {
 	return gClock.epochMs + (gClock.nowMs - gClock.takenMs);
 }
 
+double msClockNextDueMs(void) {
+	double due = -1;
+	msTimerLock();
+	for (int i = 0; gClock.held && i < gClock.timers.len; i++) {
+		msTimer* t = &gClock.timers.data[i];
+		if (t->cancelled || (t->fut == NULL && t->cb.fn == NULL)) continue;
+		due = (double)t->finishAtMs;
+		break;
+	}
+	msTimerUnlock();
+	return due;
+}
+
 enum { MS_CLOCK_COUNT_HELD, MS_CLOCK_COUNT_CALLBACKS, MS_CLOCK_COUNT_IO, MS_CLOCK_COUNT_TASKS, MS_CLOCK_COUNT_WALL_TIMERS, MS_CLOCK_COUNT_IS_HELD };
 
 int32_t msClockSettleAdmit(void) {
