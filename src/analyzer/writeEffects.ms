@@ -17,7 +17,7 @@ import { skipConvDfa } from "./alias";
 import { RcInfo, RcKind, noRcInfo } from "./classify";
 import { opKeyOfSym, returnsBorrow } from "../codegen/c/types";
 import { makeNumber, makeString } from "../checker/literalNodes";
-import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable, typeDisplayName, boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, enterSpeculation, leaveSpeculation, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
+import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable, typeDisplayName, boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, enterSpeculation, leaveSpeculation, createArray, createFunction, createGenericParam, createSizedArray, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
 import { isAssignable, sameType } from "../checker/compat";
 import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeHiddenStdConv, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
 import { cloneTargetIfPure } from "../transform/place";
@@ -5149,6 +5149,19 @@ test "a store into elements of a type matches a union slot only through a member
 	assert mayWrite(w, store, [slotOf(createUnion([stringType(), nullType()]))], null);
 	assert !mayWrite(w, store, [slotOf(createUnion([int32Type(), nullType()]))], null);
 	assert mayWrite(w, store, [slotOf(createUnion([int32Type(), createGenericParam("T")]))], null);
+}
+
+function storesIntoSizedArray(holder: Symbol, loc: SourceLocation): Node[] {
+	const lowered = makeCall(generatedRef("msSizedArrayAccessUnchecked", loc), [makeIdentResolved(holder, loc), makeNumber(0, loc), makeNumber(1, loc)], loc);
+	return [makeAssign(lowered, makeNumber(0, loc), loc), makeAssign(makeArrayAccess(makeIdentResolved(holder, loc), makeNumber(0, loc), loc), makeNumber(0, loc), loc)];
+}
+
+test "a store into an element of a sized array the routine holds in a local reaches no caller, lowered or not" {
+	const w = writeProbe();
+	const loc = makeLoc(0, 0);
+	const cells = createSizedArray(int32Type(), 1);
+	for (const store of storesIntoSizedArray(makeSymbol("cell", SymbolKind.Variable, cells, false), loc)) assert !mayWrite(w, store, [ELEMENT_SLOT], null);
+	for (const store of storesIntoSizedArray(makeSymbol("cell", SymbolKind.Parameter, cells, false), loc)) assert mayWrite(w, store, [ELEMENT_SLOT], null);
 }
 
 function loweredViewCall(keep: Node[], returned: (param: Node, loc: SourceLocation) => Node, paramType: Type, loc: SourceLocation): Node {
