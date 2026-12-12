@@ -412,7 +412,10 @@ test "a view argument stays legal where a later argument grows a call result tha
 	const either = read + "function either(c: boolean): int32[] { if (c) return []; return g; }\nfunction sneak(): int32 { let m = either(false); for (let i = 0; i < 64; i++) m.push(0); return 0; }\nlook(g, sneak());";
 	const relayRef = read + "function point(ref a: int32[], b: int32[]): void { a = b; }\nfunction relay(ref a: int32[], b: int32[]): void { point(a, b); }\nfunction sneak(xs: int32[]): int32 { let m: int32[] = []; relay(m, xs); for (let i = 0; i < 64; i++) m.push(0); return 0; }\nlook(g, sneak(g));";
 	let failures = "";
-	for (const source of [argument, global, either, relayRef]) {
+	const outBind = read + "function bind(out a: int32[]): void { a = g; }\nfunction sneak(): int32 { let m: int32[] = []; bind(out m); for (let i = 0; i < 64; i++) m.push(0); return 0; }\nlook(g, sneak());";
+	const refToOut = read + "function bind(out a: int32[]): void { a = g; }\nfunction relay(ref a: int32[]): void { bind(out a); }\nfunction sneak(): int32 { let m: int32[] = []; relay(m); for (let i = 0; i < 64; i++) m.push(0); return 0; }\nlook(g, sneak());";
+	const intoField = "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\nclass Holder { items: int32[] = [1]; }\nconst holder = new Holder();\nfunction made(): int32[] { const a: int32[] = [5]; holder.items = a; return a; }\nfunction sneak(): int32 { let m = made(); for (let i = 0; i < 64; i++) m.push(0); return 0; }\nlook(holder.items, sneak());";
+	for (const source of [argument, global, either, relayRef, outBind, refToOut, intoField]) {
 		const why = bothRefuse(source, "as a Readonly<Span> to 'look'");
 		if (why != "") failures = failures + source + "\n" + why + "\n";
 	}
