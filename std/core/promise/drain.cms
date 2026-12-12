@@ -6,6 +6,7 @@
 
 extern struct Error from "msError" {
 	message: string;
+	name: string;
 }
 
 extern struct Future from "msFutureBase" {
