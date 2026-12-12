@@ -738,7 +738,7 @@ function hasGuardedImpureArrayOp(node: Node, guarded: boolean = false): boolean 
 	}
 	if (node.kind == NodeKind.BinaryExpr) {
 		const d = node.data as BinaryExprData;
-		if (d.operator == "&&" || d.operator == "||") {
+		if (d.operator == "&&" || d.operator == "||" || isLogicalAssignOp(d.operator)) {
 			return hasGuardedImpureArrayOp(d.left, guarded)
 				|| hasGuardedImpureArrayOp(d.right, true);
 		}
@@ -888,7 +888,7 @@ function expandConditionalStmt(stmt: Node, ctx: TransformContext): Node[] {
 			}
 			if (d.expr.kind == NodeKind.BinaryExpr) {
 				const bd = d.expr.data as BinaryExprData;
-				if (isLogicalAssignOp(bd.operator)) return lowerLogicalAssign(stmt, ctx);
+				if (isLogicalAssignOp(bd.operator)) return expandLogicalAssign(stmt, ctx);
 				if (isAssignOp(bd.operator)) { return expandAssignStmt(stmt, ctx); }
 			}
 			if (d.expr.kind == NodeKind.UpdateExpr) {
@@ -983,6 +983,18 @@ function expandWhileCond(stmt: Node, ctx: TransformContext): Node[] {
 	if (pre.length == 0) return [stmt];
 	moveWhileTestIntoBody(stmt, pre, cond);
 	return [stmt];
+}
+
+function expandLogicalAssign(stmt: Node, ctx: TransformContext): Node[] {
+	const out: Node[] = [];
+	for (const piece of lowerLogicalAssign(stmt, ctx)) {
+		if (piece.kind == NodeKind.IfStmt) {
+			out.push(piece);
+		} else {
+			for (const expanded of expandConditionalStmt(piece, ctx)) out.push(expanded);
+		}
+	}
+	return out;
 }
 
 // Assignment statement: TS evaluates the target reference BEFORE the RHS.
