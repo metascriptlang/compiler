@@ -20,7 +20,7 @@ import { swapLowerKeyMemos, LowerKeyMemosState } from "./transam/lowerReads";
 import { swapEngine, EngineState } from "../codegen/raiser/eval";
 import { ModuleError } from "../module/graph";
 import { monoTypeKey } from "../monomorphize/registry";
-import { HcrIndirectModule } from "../transform/native/hcrIndirect";
+import { HcrIndirectModule, HcrStorageEntry } from "../transform/native/hcrIndirect";
 import { TaText, createText, hS, hI, hNull, textOf, nodeText } from "./transam/hash";
 import { sha256 } from "std/crypto/sha256";
 import { KeyedOp, swapOpMemos, OpMemosState } from "../codegen/c/types";
@@ -95,6 +95,26 @@ export interface EmitMemo {
 	baseFp: string;
 }
 
+// What binding a reloadable module to the image indirection made of it, held while the module's tree and everything the binding read are the same.
+export interface BindMemo {
+	program: Node;
+	key: string;
+	lowered: Node;
+	imports: string[];
+	boundNames: string[];
+}
+
+export interface StorageMemo {
+	program: Node;
+	key: string;
+	entries: HcrStorageEntry[];
+}
+
+export interface CoreUseMemo {
+	program: Node;
+	key: string;
+}
+
 export interface DispatchFamilyRead {
 	owner: Symbol;
 	method: string;
@@ -155,6 +175,9 @@ export class BuildSession {
 	layoutDigests: HashMap<Type, string>;
 	prepareMemos: HashMap<string, PrepareMemo>;
 	emitMemos: HashMap<string, EmitMemo>;
+	bindMemos: HashMap<string, BindMemo>;
+	storageMemos: HashMap<string, StorageMemo>;
+	coreUseMemos: HashMap<string, CoreUseMemo>;
 	directiveMemos: HashMap<string, DirectiveHit[]>;
 	raiserUnits: HashMap<string, RaiserUnitMemo>;
 	raiserBuilds: int32;
@@ -182,6 +205,9 @@ export function createBuildSession(keep: boolean): BuildSession {
 		layoutDigests: new HashMap<Type, string>(),
 		prepareMemos: new HashMap<string, PrepareMemo>(),
 		emitMemos: new HashMap<string, EmitMemo>(),
+		bindMemos: new HashMap<string, BindMemo>(),
+		storageMemos: new HashMap<string, StorageMemo>(),
+		coreUseMemos: new HashMap<string, CoreUseMemo>(),
 		directiveMemos: new HashMap<string, DirectiveHit[]>(),
 		raiserUnits: new HashMap<string, RaiserUnitMemo>(),
 		raiserBuilds: 0,

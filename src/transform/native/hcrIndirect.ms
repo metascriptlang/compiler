@@ -102,8 +102,14 @@ function storageId(own: HcrIndirectModule, v: HcrImportedVariable): string {
 	return own.modulePath + "\n" + v.targetId + "\n" + v.symbol + "\n" + v.key;
 }
 
-export function buildHcrStorage(table: HcrStorageTable, program: Node, own: HcrIndirectModule, modules: HcrIndirectModule[]): void {
-	if (program == null || program.kind != NodeKind.Program) return;
+export struct HcrStorageEntry {
+	id: string;
+	storage: HcrVariableStorage;
+}
+
+export function buildHcrStorage(table: HcrStorageTable, program: Node, own: HcrIndirectModule, modules: HcrIndirectModule[]): HcrStorageEntry[] {
+	const added: HcrStorageEntry[] = [];
+	if (program == null || program.kind != NodeKind.Program) return added;
 	let slot: int32 = 0;
 	for (const stmt of (program.data as ProgramData).programStmts) {
 		walkNode(stmt, (n: Node): Node => {
@@ -113,10 +119,29 @@ export function buildHcrStorage(table: HcrStorageTable, program: Node, own: HcrI
 			if (table.byBinding.has(id)) return n;
 			slot += 1;
 			const value = spelled(createStruct(`_ms_hcr_import_value${slot}`, ["value"], [n.resolvedSym!.symbolType], true));
-			table.byBinding.set(id, { value, pointer: createPtr(value) });
+			const storage: HcrVariableStorage = { value, pointer: createPtr(value) };
+			table.byBinding.set(id, storage);
+			added.push({ id, storage });
 			return n;
 		});
 	}
+	return added;
+}
+
+// Per module, the foreign ops its lowering binds: the C name and signature of each, sorted.
+export function hcrForeignOpsByModule(aliveSet: Readonly<AliveSet>): HashMap<string, string[]> {
+	const byModule = new HashMap<string, string[]>();
+	for (const entry of aliveSet.foreignOps.data) {
+		if (entry.hcode == 0) continue;
+		const row = `${opCName(entry.key)}=${hcrSignatureKey(entry.key.symbolType)}`;
+		for (const user of entry.value) {
+			const rows = byModule.get(user);
+			if (rows == null) byModule.set(user, [row]);
+			else rows.push(row);
+		}
+	}
+	for (const rows of byModule.values()) rows.sort();
+	return byModule;
 }
 
 export struct HcrFunction {

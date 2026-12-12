@@ -82,7 +82,7 @@ import { transformForRaiser } from "../transform/raiserLowering";
 import { CallInlining, publishedOffers, replayOffers } from "../transform/lowering/iterInline";
 import { lowerNativeAccess } from "../transform/native/nativeLower";
 import { liftHcrState } from "../transform/native/hcrLift";
-import { HcrIndirectModule, HcrTypeLayout, HcrStorageTable, declaredTypeLayouts, hcrFunctions, lowerHcrIndirection, createHcrStorageTable, buildHcrStorage, coreUsesOfImages } from "../transform/native/hcrIndirect";
+import { HcrIndirectModule, HcrTypeLayout, HcrStorageTable, declaredTypeLayouts, hcrFunctions, lowerHcrIndirection, createHcrStorageTable, buildHcrStorage, coreUsesOfImages, hcrForeignOpsByModule } from "../transform/native/hcrIndirect";
 import { hcrTypeCounts } from "./hcrCount";
 import { lookupModuleCtx, lookupModuleProgram, registerModuleProgram, drainPendingInstances, distinctInstances, placeInstance, retainCheckedInstances, setInstanceHome, placedInstanceOf } from "../checker/instantiate";
 import { setOuterProgramForComptime, setOuterCheckContext } from "./meta/callbacks";
@@ -3875,10 +3875,13 @@ function refuseCoreCallsIntoImageOps(unit: ProcessedModule, imagePaths: string[]
 	}
 }
 
-function refuseCoreUsesOfImages(graph: ModuleGraph, modules: HcrIndirectModule[], processed: ProcessedModule[], imagePaths: string[], owners: HashMap<string, string>, aliveSet: Readonly<AliveSet>): void {
+function refuseCoreUsesOfImages(graph: ModuleGraph, modules: HcrIndirectModule[], processed: ProcessedModule[], imagePaths: string[], owners: HashMap<string, string>, aliveSet: Readonly<AliveSet>, session: BuildSession, sharedKey: string): void {
 	let refused = false;
 	for (const unit of processed) {
 		if (imagePaths.includes(unit.modPath) || !aliveSetHasModule(aliveSet, unit.modPath)) continue;
+		const held = session.keep ? session.coreUseMemos.get(unit.modPath) : null;
+		if (held != null && held.program == unit.program && held.key == sharedKey) continue;
+		let usesImage = false;
 		for (const use of coreUsesOfImages(unit.program, unit.modPath, modules, owners, aliveSet)) {
 			const mod = findModule(graph, unit.modPath);
 			renderModuleError(unit.modPath, mod != null ? mod.rawSource : "", {
@@ -3886,12 +3889,14 @@ function refuseCoreUsesOfImages(graph: ModuleGraph, modules: HcrIndirectModule[]
 				line: use.line, column: use.column, severity: ErrorSeverity.Error,
 			});
 			refused = true;
+			usesImage = true;
 		}
+		if (session.keep && !usesImage) session.coreUseMemos.set(unit.modPath, { program: unit.program, key: sharedKey });
 	}
 	if (refused) throw new Error(BUILD_STOPPED);
 }
 
-function bindHcrUnits(graph: ModuleGraph, modules: HcrIndirectModule[], processed: ProcessedModule[], aliveSet: Readonly<AliveSet>, facts: CEmissionFacts, counted: boolean, storage: HcrStorageTable): void {
+function bindHcrUnits(graph: ModuleGraph, modules: HcrIndirectModule[], processed: ProcessedModule[], aliveSet: Readonly<AliveSet>, facts: CEmissionFacts, counted: boolean, storage: HcrStorageTable, session: BuildSession, aliveKey: string): void {
 	const imagePaths: string[] = [];
 	for (const module of modules) {
 		imagePaths.push(module.modulePath);
@@ -3923,11 +3928,35 @@ function bindHcrUnits(graph: ModuleGraph, modules: HcrIndirectModule[], processe
 			}
 		}
 	}
-	refuseCoreUsesOfImages(graph, modules, processed, imagePaths, owners, aliveSet);
+	let sharedKey = "";
+	let foreignOps = new HashMap<string, string[]>();
+	if (session.keep) {
+		const ownerRows: string[] = [];
+		for (const [symbol, id] of owners) ownerRows.push(`${symbol}=${id}`);
+		ownerRows.sort();
+		const moduleRows = modules.map((module: HcrIndirectModule): string => `${module.modulePath}|${module.moduleId}|${module.imports.join(",")}|${module.typeKeys.join(",")}|${module.typeCounts.join(",")}|${module.beforeReload.join(",")}|${module.afterReload.join(",")}`);
+		sharedKey = hashContent(`${aliveKey}\n${facts.trace}\n${ownerRows.join("\n")}\n${moduleRows.join("\n")}`);
+		foreignOps = hcrForeignOpsByModule(aliveSet);
+	}
+	refuseCoreUsesOfImages(graph, modules, processed, imagePaths, owners, aliveSet, session, sharedKey);
 	for (const module of modules) {
 		for (const unit of processed) {
 			if (unit.modPath != module.modulePath) continue;
-			unit.program = lowerHcrIndirection(cloneNodeKeepSem(unit.program), module, modules, owners, aliveSet, facts, storage);
+			const key = session.keep ? `${sharedKey}|${(foreignOps.get(module.modulePath) ?? []).join(",")}` : "";
+			const held = session.keep ? session.bindMemos.get(unit.modPath) : null;
+			if (held != null && held.program == unit.program && held.key == key) {
+				module.imports.length = 0;
+				for (const id of held.imports) module.imports.push(id);
+				module.boundNames.length = 0;
+				for (const name of held.boundNames) module.boundNames.push(name);
+				unit.program = held.lowered;
+				flowTally("hcr.bind.reused", 1);
+			} else {
+				const source = unit.program;
+				unit.program = lowerHcrIndirection(cloneNodeKeepSem(source), module, modules, owners, aliveSet, facts, storage);
+				if (session.keep) session.bindMemos.set(unit.modPath, { program: source, key, lowered: unit.program, imports: module.imports.slice(), boundNames: module.boundNames.slice() });
+				flowTally("hcr.bind.lowered", 1);
+			}
 			for (const name of module.boundNames) facts.hcrBoundNames.add(hcrBoundKey(module.modulePath, name));
 		}
 	}
@@ -6422,10 +6451,18 @@ resetLiftedOps();
 	emissionFacts.trimPaths = opts.trimpath;
 	const aliveKey = session.keep ? aliveSetFingerprint(aliveSet) : "";
 	const hcrStorage = createHcrStorageTable();
+	const hcrShapeKey = hcrModules.map((module: HcrIndirectModule): string => `${module.modulePath}=${module.moduleId}`).join("\n");
 	if (opts.isHcr) {
 		for (const module of hcrModules) {
 			for (const p of processed) {
-				if (p.modPath == module.modulePath) buildHcrStorage(hcrStorage, p.program, module, hcrModules);
+				if (p.modPath != module.modulePath) continue;
+				const held = session.keep ? session.storageMemos.get(p.modPath) : null;
+				if (held != null && held.program == p.program && held.key == hcrShapeKey) {
+					for (const entry of held.entries) hcrStorage.byBinding.set(entry.id, entry.storage);
+					continue;
+				}
+				const entries = buildHcrStorage(hcrStorage, p.program, module, hcrModules);
+				if (session.keep) session.storageMemos.set(p.modPath, { program: p.program, key: hcrShapeKey, entries });
 			}
 		}
 	}
@@ -6524,7 +6561,7 @@ resetLiftedOps();
 			flowStop("c.aUnits.late", fLate);
 			if (opts.showTime) console.log(`    ${lateLine}`);
 		}
-		if (opts.isHcr) bindHcrUnits(graph, hcrModules, processed, aliveSet, emissionFacts, gcModeOf(opts.gcMode) == GcMode.Drc, hcrStorage);
+		if (opts.isHcr) bindHcrUnits(graph, hcrModules, processed, aliveSet, emissionFacts, gcModeOf(opts.gcMode) == GcMode.Drc, hcrStorage, session, aliveKey);
 	} catch (e) {
 		setConcurrentTypeQueries(false);
 		throw e;
