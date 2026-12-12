@@ -5,7 +5,7 @@ import { resolve } from "std/fs/path";
 import { blindToTiers, compilerPath, CORE_TIERS, fullTier, GRAPH_LANES_WINDOWS, laneLog, optionalTiers, partName, scopeTiers, SLOW_TIERS, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
 import { failedBuildLog, laneNodesIn, liveTickets, testPeakKb, Ticket } from "./gate/drive";
-import { scopeKnown } from "./gate/verdict";
+import { rerunJudges, rerunLanes, scopeKnown } from "./gate/verdict";
 import { suiteScope } from "./gate/select";
 import { busy, digestOf, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./gate/resume";
 import { acquire, lockQueue, release, scanQueue } from "./gate/queue";
@@ -462,6 +462,25 @@ inCheckout("chmod", ["+x", `${root}/rootGraph/candidate`]);
 const directGraph = shFunctions(["run_tool_test", "run_tools_lane"], `OUT=${root}/rootGraph; CAND=$OUT/candidate; run_tools_lane`);
 record("the direct tools lane tests the root graph with the candidate once and propagates its failure",
 	"test tools/build/graphTest.ms --tests-in-dir|FAIL tools/build/graphTest.ms: run|exit 1", directGraph.join("|").trim());
+
+const triageNames = [
+	"spanLendResize", "spanLendResize [c]", "wasmmix setup: emsdk not found at ~/projects/emsdk", "src/test/wasmmix/spec.ms", "hookOrder", "711-http [c]", "edited [c]",
+	"src/test/c/json.ms > parses numbers", "src/test/c/edited.ms > adds", "src/test/c/index.ms > no result", "guard.1: exit 2 with no named failure", "timed out",
+	"setup: build the fixture", "self-host: gen2 differs from gen3", "hcrRun", "a scenario that hovers",
+];
+const triagePaths = ["src/checker/flow.ms", "src/test/corpus/programs/edited.ms", "src/test/c/edited.ms"];
+const triageLanes = ["corpus", "san", "tsan", "guard", "hcr", "lsp", "tests", "suite", "wasmmix", "crypto", "fmt"];
+put(`${root}/triage.names`, triageNames.join("\n") + "\n");
+const eligibleBySh = shFunctions(["TRIAGE_LANES", "triage_subject", "triage_eligible"],
+	`paths='${triagePaths.join("\n")}'; for lane in ${triageLanes.join(" ")}; do case "$TRIAGE_LANES" in *" $lane "*) triage_eligible "$lane" <${root}/triage.names | sed "s/^/$lane\t/" ;; esac; done`);
+const eligibleByMs: string[] = [];
+for (const lane of triageLanes) {
+	if (!rerunLanes.includes(lane)) continue;
+	for (const name of triageNames) if (rerunJudges(lane, name, triagePaths)) eligibleByMs.push(`${lane}\t${name}`);
+}
+record("the reds a rerun may judge are those tools/gate.sh sends to triage, lane by lane",
+	"more than 50 rows|the same rows",
+	`${eligibleBySh.length > 50 ? "more than 50" : `${eligibleBySh.length}`} rows|${firstDifference(eligibleBySh, eligibleByMs.concat([""]))}`);
 
 const windowsLanesBySh = shFunctions(["GRAPH_LANES_WINDOWS"], `echo $GRAPH_LANES_WINDOWS`);
 record("the lanes a Windows gate runs through the build graph are those of tools/gate.sh",

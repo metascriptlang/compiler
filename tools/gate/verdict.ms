@@ -106,7 +106,7 @@ export function trailer(lines: string[], key: string): number | null {
 	return null;
 }
 
-export const rerunLanes = ["corpus", "san", "tsan", "guard", "hcr", "lsp", "tests", "suite"];
+export const rerunLanes = ["corpus", "san", "tsan", "guard", "hcr", "lsp", "tests", "suite", "wasmmix"];
 export const rerunCount = 3;
 
 export function mainRerunFailure(root: string): string {
@@ -131,7 +131,8 @@ export function rerunsWholeLane(lane: string): boolean {
 }
 
 export function rerunJudges(lane: string, red: string, changed: string[]): boolean {
-	if (red.endsWith("no result") || red.includes("no named failure") || red == "timed out" || red.startsWith("setup:") || red.startsWith("self-host: ")) return false;
+	if (red.endsWith("no result") || red.includes("no named failure") || red == "timed out" || red.startsWith("setup:") || red.startsWith("self-host: ") || red.startsWith("wasmmix setup: ")) return false;
+	if (lane == "wasmmix" && red.endsWith(".ms")) return false;
 	const subject = subjectOf(lane, red);
 	if (subject == "" || (!rerunsWholeLane(lane) && (subject.includes(",") || subject.includes(";")))) return false;
 	return !changed.some((path: string): boolean => path.includes(subject));
