@@ -1734,7 +1734,7 @@ function isOwnGenericBase(base: Type, inst: Type): boolean {
 	return inst.kind == TypeKind.GenericInstance && inst.typeExtra != null && unwrapRefBase(inst.typeExtra) == base;
 }
 
-function sameGenericBase(a: Readonly<Type>, b: Readonly<Type>, c: SameTypeClosure = createSameTypeClosure()): boolean {
+export function sameGenericBase(a: Readonly<Type>, b: Readonly<Type>, c: SameTypeClosure = createSameTypeClosure()): boolean {
 	if (a.typeExtra != null && b.typeExtra != null) {
 		return sameNominalAux(unwrapRefBase(a.typeExtra), unwrapRefBase(b.typeExtra), c);
 	}
