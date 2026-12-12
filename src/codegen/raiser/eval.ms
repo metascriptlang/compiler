@@ -3569,6 +3569,43 @@ test "engine: a checked read of a scalar or null tests for nil and unboxes, with
 	assert absent.error.includes("member 'int64' is not accessible for type 'int64 | null' using 'null'"), absent.error;
 }
 
+function decodedUnionPlans(f: RaiserFunction): number {
+	let n = 0;
+	for (const p of f.unionPlans) {
+		if (p != null) n = n + 1;
+	}
+	return n;
+}
+
+const variantReads = "enum K { Num, Str } type D = match (kind: K) { K.Num => { value: float64 }, K.Str => { text: string } };"
+	+ " class Box { d: D = { kind: K.Str, text: \"hi\" }; }"
+	+ " function setNum(x: Box): void { x.d = { kind: K.Num, value: 2.5 }; }"
+	+ " @noinline function read(b: Box): string { let s = \"\"; for (let i = 0; i < 3; i += 1) { if (b.d.kind == K.Str) s = s + b.d.text; } return s; }"
+	+ " const b = new Box(); console.log(read(b)); if (b.d.kind == K.Str) { setNum(b); console.log(b.d.text); }";
+
+test "engine: a variant read through a narrowed union decodes its check once and refuses the other variant by name" {
+	const mod = compileLowered(variantReads);
+	const vm = execModule(mod, false);
+	assert vm.output == "hihihi\n", vm.output;
+	assert vm.error.includes("field 'text' is not accessible for type 'D' using 'kind = Num'"), vm.error;
+	const read = mod.functions.find((f: RaiserFunction): boolean => f.name == "read");
+	assert read != null && countNamed(read, "UnionConv") == 1 && decodedUnionPlans(read) == 1, read == null ? "no read" : disasmFunc(read);
+}
+
+const classOrNumber = "class Row { value: int32; constructor(value: int32) { this.value = value; } }"
+	+ " function pick(k: int32): number | Row | null { if (k == 0) return new Row(7); if (k == 1) return null; return 9; }"
+	+ " @noinline function rowOf(k: int32): Row | null { return pick(k) as Row | null; }"
+	+ " const r = rowOf(0); console.log(`${r == null ? -1 : r.value} ${rowOf(1) == null}`); console.log(rowOf(2) == null);";
+
+test "engine: a checked as out of a class and number union keeps the class and null and refuses the number by name" {
+	const mod = compileLowered(classOrNumber);
+	const vm = execModule(mod, false);
+	assert vm.output == "7 true\n", vm.output;
+	assert vm.error.includes("member 'Row' is not accessible for type 'Row | number' using 'number'"), vm.error;
+	const rowOf = mod.functions.find((f: RaiserFunction): boolean => f.name == "rowOf");
+	assert rowOf != null && decodedUnionPlans(rowOf) == 1, rowOf == null ? "no rowOf" : disasmFunc(rowOf);
+}
+
 test "engine: an integer converted to uint64 and int64Bits keep their bits and emit nothing" {
 	const code = "import { int64Bits } from \"std/core/struct\"; function wide(i: int64): uint64 { return i as uint64; } function narrow(i: int32): uint64 { return i as uint64; }"
 		+ " function bits(u: uint64): int64 { return int64Bits(u); }"
