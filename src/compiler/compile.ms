@@ -1560,6 +1560,7 @@ function copyModuleOutput(output: Readonly<CModuleOutput>): CModuleOutput {
 	copy.hasDatInit = output.hasDatInit;
 	copy.hasInit = output.hasInit;
 	copy.hasDeinit = output.hasDeinit;
+	copy.testsErrorFlag = output.testsErrorFlag;
 	return copy;
 }
 

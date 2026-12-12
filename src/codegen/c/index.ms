@@ -42,6 +42,7 @@ export class CModuleOutput {
 	hasInit: boolean = false;
 	hasDeinit: boolean = false;
 	immortalizes: boolean = false;
+	testsErrorFlag: boolean = false;
 	errors: CheckerError[] = [];
 	reads: string[] = [];
 }
@@ -268,12 +269,12 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 	// An image initialises and destroys once; a second call is a bug in its caller, stopped by name
 	// (NIM-REF RT-57). Solana and bare have one entry, their own `main`, and keep no guard.
 	const ost = g.checkerCtx != null ? g.checkerCtx.targetOs : "";
-	const skipGuard = ost == "solana" || ost == "bare";
+	const noOs = hasNoOs(ost);
 
 	// DatInit000: data/type initialization (non-static for cross-module visibility, hidden in a shared library)
 	addLine(hdrs, `void ${datInitName}(void);`);
 	addLine(procs, `void ${datInitName}(void) {`);
-	if (!skipGuard) {
+	if (!noOs) {
 		addLine(procs, `  static MS_BOOL ${datInitName}_guard_ = 0;`);
 		addLine(procs, `  if (${datInitName}_guard_) msRaiseUnreachable("${modName} initialised a second time: an image initialises once, through one MsMain");`);
 		addLine(procs, `  ${datInitName}_guard_ = 1;`);
@@ -287,7 +288,7 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 	// Init000: user top-level code (non-static for cross-module visibility, hidden in a shared library)
 	addLine(hdrs, `void ${initName}(void);`);
 	addLine(procs, `void ${initName}(void) {`);
-	if (!skipGuard) {
+	if (!noOs) {
 		addLine(procs, `  static MS_BOOL ${initName}_guard_ = 0;`);
 		addLine(procs, `  if (${initName}_guard_) msRaiseUnreachable("${modName} initialised a second time: an image initialises once, through one MsMain");`);
 		addLine(procs, `  ${initName}_guard_ = 1;`);
@@ -295,11 +296,13 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 	if (initContent.length > 0) {
 		add(procs, initContent);
 	}
-	if (g.initProc.beforeRetNeeded) {
+	const initRaises = g.initProc.beforeRetNeeded;
+	if (initRaises) {
 		addLine(procs, "  BeforeRet_: ;");
 		g.initProc.beforeRetNeeded = false;
 	}
-	if (output.hasInit && !isHcrImageModule(g, g.modulePath)) addLine(procs, "  msTestErrorFlag();");
+	output.testsErrorFlag = output.hasInit && !isHcrImageModule(g, g.modulePath) && (noOs || initRaises);
+	if (output.testsErrorFlag) addLine(procs, "  msTestErrorFlag();");
 	addLine(procs, "}");
 	addNewline(procs);
 
@@ -307,7 +310,7 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 	const deinitName = `${modName}__Deinit000`;
 	addLine(hdrs, `void ${deinitName}(void);`);
 	addLine(procs, `void ${deinitName}(void) {`);
-	if (!skipGuard) {
+	if (!noOs) {
 		addLine(procs, `  static MS_BOOL ${deinitName}_guard_ = 0;`);
 		addLine(procs, `  if (${deinitName}_guard_) msRaiseUnreachable("${modName} destroyed its globals a second time: MsDestroyGlobals ran twice");`);
 		addLine(procs, `  ${deinitName}_guard_ = 1;`);
@@ -327,6 +330,10 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 // MsMain, global vars, and POSIX main.
 
 const CLAIM_LOOP_THREAD = "  msClaimLoopThread();";
+
+function hasNoOs(targetOs: string): boolean {
+	return targetOs == "solana" || targetOs == "bare";
+}
 
 // Targets linked with the threaded dispatcher (std/core/promise/loop.cms), the only one that has a loop thread.
 function claimsLoopThread(targetOs: string): boolean {
@@ -372,11 +379,13 @@ export function genProjectDispatcher(
 	const emptyInits = new HashSet<string>();
 	const deinits = new HashSet<string>();
 	let immortalizes = false;
+	let testsErrorFlag = hasNoOs(targetOs);
 	for (const output of outputs) {
 		if (!output.hasDatInit) emptyDatInits.add(output.modulePath);
 		if (!output.hasInit) emptyInits.add(output.modulePath);
 		if (output.hasDeinit) deinits.add(output.modulePath);
 		if (output.immortalizes) immortalizes = true;
+		if (output.testsErrorFlag) testsErrorFlag = true;
 	}
 
 	// Include stdint.h for int32_t, the runtime header for msOrcCollect, msTestErrorFlag + async futures
@@ -444,7 +453,9 @@ export function genProjectDispatcher(
 	// MsMain — exposed for targets where user provides own entry point
 	const mainBody: string[] = [];
 	if (claimsLoopThread(targetOs)) mainBody.push(CLAIM_LOOP_THREAD);
-	for (const line of ["  MsPreMainInner();", "  MsMainInner();", "  msTestErrorFlag();", "#ifdef MS_DRC_LEDGER", "  msOrcCollect();", "#endif"]) mainBody.push(line);
+	for (const line of ["  MsPreMainInner();", "  MsMainInner();"]) mainBody.push(line);
+	if (testsErrorFlag) mainBody.push("  msTestErrorFlag();");
+	for (const line of ["#ifdef MS_DRC_LEDGER", "  msOrcCollect();", "#endif"]) mainBody.push(line);
 	if (targetOs == "solana") addLine(b, "#ifdef MS_SOL_MAIN_NOINLINE\n__attribute__((noinline))\n#endif");
 	addLine(b, "MS_LIB_EXPORT void MsMain(void) {");
 	for (const line of mainBody) addLine(b, line);
@@ -708,6 +719,24 @@ test "every main drains at exit through the hook a facility arms, so a program w
 		const out = genProjectDispatcher([entry.modulePath], entry.modulePath, os, false, [entry]);
 		assert out.indexOf("  msDrainAtExit();") >= 0;
 		assert out.indexOf("msDrainUntilIdle") < 0;
+	}
+}
+
+test "a hosted main tests the error flag only when some init does, a target with no OS always" {
+	const quiet = new CModuleOutput();
+	quiet.modulePath = "test/quiet";
+	quiet.hasInit = true;
+	const raising = new CModuleOutput();
+	raising.modulePath = "test/raising";
+	raising.hasInit = true;
+	raising.testsErrorFlag = true;
+	const paths = [quiet.modulePath, raising.modulePath];
+	for (const os of ["", "linux", "macos", "windows", "wasm", "emcc"]) {
+		assert genProjectDispatcher([quiet.modulePath], quiet.modulePath, os, false, [quiet]).indexOf("msTestErrorFlag") < 0, os;
+		assert genProjectDispatcher(paths, raising.modulePath, os, false, [quiet, raising]).indexOf("  msTestErrorFlag();") > 0, os;
+	}
+	for (const os of ["bare", "solana"]) {
+		assert genProjectDispatcher([quiet.modulePath], quiet.modulePath, os, false, [quiet]).indexOf("  msTestErrorFlag();") > 0, os;
 	}
 }
 

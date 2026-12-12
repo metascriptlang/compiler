@@ -76,6 +76,7 @@ import "./arrayLengthAssignEmit";
 import "./matchIntoNamedUnionEmit";
 import "./hoistedOperandAppendEmit";
 import "./raiseChecks";
+import "./initErrorTest";
 import "./ctorOwnership";
 import "./inlineFunctions";
 import "./pointerAddress";
