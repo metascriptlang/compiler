@@ -3307,6 +3307,8 @@ export function numericUnionRefusal(source: Type | null, target: Type | null): s
 }
 
 export function unionConversionRefusal(source: Type, target: Type, implicit: boolean): string {
+	const bodies = instanceUnionBodies(source, target);
+	if (bodies != null) return unionConversionRefusal(bodies[0], bodies[1], implicit);
 	const slots = unionMemberSlots(source, target);
 	let held = 0;
 	for (let i = 0; i < slots.length; i += 1) {
@@ -3327,7 +3329,7 @@ export function nullableUnionPayloads(source: Type | null, target: Type | null):
 	if (!isMaybeType(source) || !isMaybeType(target)) return null;
 	const from = source!.typeReturn;
 	const to = target!.typeReturn;
-	return convertsBetweenUnions(from, to) ? [from!, to!] : null;
+	return convertsBetweenUnions(from, to) || instanceUnionBodies(from, to) != null ? [from!, to!] : null;
 }
 
 export function convertsUnionImplicitly(source: Type | null, target: Type | null): boolean {
@@ -3340,6 +3342,7 @@ export function fitUnionIntoUnion(expr: Node, exprType: Type, formal: Type): Nod
 	const storedRead = convertStoredUnionRead(expr, exprType, formal);
 	if (storedRead != null) return storedRead;
 	if (convertsUnionImplicitly(exprType, formal)) return convertUnionToUnion(expr, exprType, formal);
+	if (instanceUnionBodies(exprType, formal) != null && unionConversionRefusal(exprType, formal, true) == "") return unionConvNode(expr, formal, false);
 	const number = fitUnionIntoNumber(expr, exprType, formal);
 	if (number != null) return number;
 	if (!isMaybeType(formal) || formal.typeReturn == null || exprType.kind != TypeKind.Union) return null;
@@ -3372,11 +3375,25 @@ export function convertUnionToUnion(expr: Node, source: Type, target: Type): Nod
 		return expr;
 	}
 	if (declared != null) expr.nodeType = declared;
+	return unionConvNode(expr, target, target.kind != TypeKind.Union);
+}
+
+function unionConvNode(expr: Node, target: Type, checked: boolean): Node {
 	const convNode = createNode(NodeKind.HiddenSubConv, { convExpr: expr, convType: target }, createToken(TokenKind.Ident, "", expr.location.line));
 	convNode.nodeType = target;
 	convNode.flags = convNode.flags.incl(NodeFlag.Sem);
-	if (target.kind != TypeKind.Union) convNode.flags = convNode.flags.incl(NodeFlag.ConvCheck);
+	if (checked) convNode.flags = convNode.flags.incl(NodeFlag.ConvCheck);
 	return convNode;
+}
+
+// A discriminated generic instance stays the nominal carrier of its body union, so a value moving
+// between two such carriers is re-tagged by their bodies' members while each instance names its storage.
+export function instanceUnionBodies(source: Type | null, target: Type | null): Type[] | null {
+	if (source == null || target == null || source.kind != TypeKind.GenericInstance || target.kind != TypeKind.GenericInstance || sameCarrier(source, target)) return null;
+	const from = instantiatedUnionBehind(source);
+	const to = instantiatedUnionBehind(target);
+	if (from == source || to == target || hasGenericParams(from) || hasGenericParams(to) || !isSlotUnion(from) || !isSlotUnion(to)) return null;
+	return [from, to];
 }
 
 function hasSharedDiscriminant(t: Readonly<Type>): boolean {
