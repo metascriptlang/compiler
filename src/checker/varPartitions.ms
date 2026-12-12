@@ -2237,7 +2237,7 @@ function storedIntoOther(u: BorrowUnit, call: Node, args: Node[], summary: Resiz
 		if (own.length == 0) continue;
 		for (let j = 0; j < args.length; j += 1) {
 			if (j != i && (into == null || into[j]) && keysMeet(own, holdsKeys(args[j].nodeType))) {
-				escape(u, args[i]);
+				if (into == null) escape(u, args[i]);
 				joinStored(u, args[i], args[j]);
 				break;
 			}
