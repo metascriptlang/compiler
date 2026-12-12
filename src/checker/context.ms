@@ -1019,8 +1019,15 @@ export function installDispatchReadSink(registry: DispatchRegistry, sink: Dispat
 	return outer;
 }
 
+export function installDispatchObserver(registry: DispatchRegistry, observer: DispatchReadSink | null): DispatchReadSink | null {
+	const outer = registry.observer;
+	registry.observer = observer;
+	return outer;
+}
+
 function recordDispatchRead(registry: DispatchRegistry, classSym: Symbol, methodName: string): void {
 	if (registry.readSink != null) registry.readSink(classSym, methodName);
+	if (registry.observer != null) registry.observer(classSym, methodName);
 }
 
 function changeDispatchRegistry(registry: DispatchRegistry): void {
@@ -1035,7 +1042,7 @@ export function dispatchRegistryVersion(registry: DispatchRegistry): int32 {
 }
 
 export function dispatchRegistryEntries(registry: DispatchRegistry): DispMethodEntry[] {
-	if (registry.readSink != null) {
+	if (registry.readSink != null || registry.observer != null) {
 		throw new Error("internal: untracked dispatch snapshot during a cached query");
 	}
 	return loadedEntries(registry);

@@ -7,7 +7,7 @@ import { forEachChild } from "../../ast/visitor";
 import { parseSource } from "../../parser/statements/validation";
 import { parseAsBuildOf } from "../../parser/context";
 import { checkProgram, checkProgramOnPrelude, preludeBuilding, standalonePreludeCtx, checkProgramWithRegistry, checkProgramWithRegistryCancellable, buildPreludeContext, loadPreludeStdModule, registerSeedSymbols, clearSeedSymbols } from "../../checker/checkPass";
-import { DispatchRegistry, DispatchReadSink, createDispatchRegistry, dispatchRegistryVersion, dispatchFamilyMembers, installDispatchReadSink, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
+import { DispatchRegistry, DispatchReadSink, createDispatchRegistry, dispatchRegistryVersion, dispatchFamilyMembers, installDispatchObserver, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
 import { sameType } from "../../checker/compat";
 import { withDuVariantsApart, typeDisplayName, createUnifyBindings, unifyType, heldForProcess } from "../../checker/types";
 import { lookupSymbol, isMetaBuiltin } from "../../checker/symbol";
@@ -231,7 +231,7 @@ interface EngineGroup {
 
 class EngineFrame {
 	reads: HashSet<string> = new HashSet<string>();
-	families: HashMap<Symbol, HashSet<string>> = new HashMap<Symbol, HashSet<string>>();
+	families: HashMap<Symbol, HashMap<string, Symbol[]>> = new HashMap<Symbol, HashMap<string, Symbol[]>>();
 	outerSink: ((modulePath: string) => void) | null = null;
 	outerDecls: CheckedDecl[] | null = null;
 }
@@ -393,14 +393,15 @@ function closeEngineFrame(frame: EngineFrame, before: int32, sym: Symbol | null,
 	_engineFrames.pop();
 	installBodyReadSink(frame.outerSink);
 	if (_engineFrames.length == 0) restoreCheckedDecls(swapCheckedDecls(frame.outerDecls)!);
-	const registry = _engine.funcMap.dispatchRegistry;
-	frame.families.forEach((methods: HashSet<string>, owner: Symbol): void => {
+	frame.families.forEach((methods: HashMap<string, Symbol[]>, owner: Symbol): void => {
 		let held = _engine.families.get(owner);
 		if (held == null) {
 			held = new HashMap<string, Symbol[]>();
 			_engine.families.set(owner, held);
 		}
-		for (const method of methods) if (!held!.has(method)) held!.set(method, dispatchFamilyMembers(registry, owner, method));
+		methods.forEach((members: Symbol[], method: string): void => {
+			if (!held!.has(method)) held!.set(method, members);
+		});
 	});
 	const modules = new HashSet<string>();
 	if (modulePath != "") modules.add(modulePath);
@@ -425,19 +426,19 @@ function readingEngineFamilies<T>(registry: DispatchRegistry, body: () => T): T 
 	if (_engineFrames.length == 0) return body();
 	const frame = _engineFrames[_engineFrames.length - 1];
 	let outer: DispatchReadSink | null = null;
-	outer = installDispatchReadSink(registry, (owner: Symbol, method: string): void => {
+	outer = installDispatchObserver(registry, (owner: Symbol, method: string): void => {
 		if (outer != null) outer!(owner, method);
 		let methods = frame.families.get(owner);
 		if (methods == null) {
-			methods = new HashSet<string>();
+			methods = new HashMap<string, Symbol[]>();
 			frame.families.set(owner, methods);
 		}
-		methods!.add(method);
+		if (!methods!.has(method)) methods!.set(method, dispatchFamilyMembers(_engine.funcMap.dispatchRegistry, owner, method));
 	});
 	try {
 		return body();
 	} finally {
-		installDispatchReadSink(registry, outer);
+		installDispatchObserver(registry, outer);
 	}
 }
 
