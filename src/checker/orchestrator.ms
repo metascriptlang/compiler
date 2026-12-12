@@ -22,6 +22,7 @@ import { findAllExtensionsByNameProfile } from "./context";
 import { checkCallExprProfile } from "./callResolve";
 import { instantiateProfile, instantiateTimings, lookupModuleCtx, lookupModuleProgram, resetInstantiationState } from "./instantiate";
 import { CheckedModuleUnit, judgeGraphModuleConsts } from "./effects";
+import { createVmOnlyPass, vmOnlyModuleChecked, vmOnlyFinish } from "./vmOnly";
 import { createTransAmDb, dbSetResolverConfig, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckCurrent, TransAmDb } from "../compiler/transam/index";
 import { opMark, opsFrom, replayOps, KeyedOp, typeKey } from "../codegen/c/types";
 import { HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes, heldNotesText } from "./types";
@@ -229,6 +230,8 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	let tExports: number = 0;
 	if (modulePasses().length > 0) setModulePassExempt(globalImportClosure(graph), resolverConfig.stdPath);
 	const checked: { mod: Module, ctx: CheckerContext }[] = [];
+	const vmOnly = createVmOnlyPass(graph, stdPath);
+	for (const path of preludeOwned) if (findModule(graph, path) != null) vmOnlyModuleChecked(vmOnly, path);
 	const checkOrder = segments != null ? segmentCheckOrder(graph, segments.groups) : graph.loadOrder;
 	for (let index = 0; index < checkOrder.length; index += 1) {
 		if (writePlan != null && !unitWritten && index > writePlan.lastPrelude) {
@@ -238,7 +241,10 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		}
 		const path = checkOrder[index];
 		const mod = findModule(graph, path);
-		if (mod == null || (mod.source == "" && mod.program == null) || preludeOwned.has(path)) continue;
+		if (mod == null || (mod.source == "" && mod.program == null) || preludeOwned.has(path)) {
+			if (mod != null) vmOnlyModuleChecked(vmOnly, path);
+			continue;
+		}
 		mod.exportNames = [];
 		const injectedIncludes = baseCtx.includeDirectives;
 		const injectedFlags = baseCtx.compilerFlags;
@@ -247,6 +253,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		const heldMark0 = heldNoteMark();
 		if (segments != null && !mod.stdPrelude) segments.beginTurn(path);
 		const ctx = dbTypeCheck(db, path);
+		vmOnlyModuleChecked(vmOnly, path);
 		const _tdb = performance.now();
 		tDb += _tdb - _tm0;
 		if (segments != null && !mod.stdPrelude) segments.endTurn(path, ctx);
@@ -329,6 +336,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	refuseWrittenSharedTypes();
 	refuseWrittenInstances();
 	flowAddMs("check.refuse", performance.now() - _tr0);
+	vmOnlyFinish(vmOnly);
 	return db.exportRegistry;
 }
 

@@ -87,7 +87,6 @@ import { hcrTypeCounts } from "./hcrCount";
 import { lookupModuleCtx, lookupModuleProgram, registerModuleProgram, drainPendingInstances, distinctInstances, placeInstance, retainCheckedInstances, setInstanceHome, placedInstanceOf } from "../checker/instantiate";
 import { setOuterProgramForComptime, setOuterCheckContext } from "./meta/callbacks";
 import { markTypeOnlyImports } from "../checker/importElision";
-import { markVmOnlyRoutines } from "../checker/vmOnly";
 import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, restoreCheckedDecls, checkedDeclMark, pointedSince, pointDeclAt } from "../transform/context";
 import { resetLiftedOps, setJsProgramScope, swapLiftedOps, copyLiftedOps } from "../transform/lowering/destructorLifting";
 import { offerReadNow } from "../transform/lowering/iterInline";
@@ -673,9 +672,6 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	flowStop("graph.check", fCheck);
 	if (session != null && session.preludeStale != "") return graph;
 	graphPreludeCtx = getPreludeContext();
-	const fVm = flowStart();
-	markVmOnlyRoutines(graph, config.stdPath);
-	flowStop("graph.vmOnly", fVm);
 	reportModuleErrors(graph, "type error");
 	// Standard reference parity (main.nim: `if conf.errorCounter > 0: return` before
 	// cgenWriteModules): the gate lives in the shared funnel, so no command can reach
