@@ -1696,6 +1696,37 @@ test "passing a struct that holds a Vec of class refs by value ends the borrow" 
 	assert !isCursorNamed(body, "b");
 }
 
+const DEEP = "struct D1 { k: Vec<float32>; }\nstruct D2 { a: D1; }\nstruct D3 { a: D2; }\nstruct D4 { a: D3; }\nstruct D5 { a: D4; }\n"
+	+ "struct D6 { a: D5; }\nstruct D7 { a: D6; }\nstruct D8 { a: D7; }\nstruct D9 { a: D8; }\nstruct D10 { a: D9; }\nfunction take(x: D10): boolean { return true; }\n";
+
+test "passing a value struct nested ten levels deep by value keeps the borrow a cursor" {
+	const body = inferredNamed(DEEP + "function f(all: Vec<D10>): boolean { const x = all[0]; return take(x); }", "f");
+	assert isCursorNamed(body, "x");
+}
+
+test "passing a struct whose tenth level holds a class by value ends the borrow" {
+	const body = inferredNamed(BOXES + "struct E1 { box: Box; }\nstruct E2 { a: E1; }\nstruct E3 { a: E2; }\nstruct E4 { a: E3; }\nstruct E5 { a: E4; }\n"
+		+ "struct E6 { a: E5; }\nstruct E7 { a: E6; }\nstruct E8 { a: E7; }\nstruct E9 { a: E8; }\nstruct E10 { a: E9; }\n"
+		+ "function look(x: E10): void { show(x.a.a.a.a.a.a.a.a.a.box.v); }\nfunction f(all: Vec<E10>): void { const x = all[0]; look(x); show(x.a.a.a.a.a.a.a.a.a.box.v); }", "f");
+	assert !isCursorNamed(body, "x");
+}
+
+test "passing a struct that holds a Vec of itself by value keeps the borrow a cursor" {
+	const body = inferredNamed("struct Tree { v: int32; kids: Vec<Tree>; }\nfunction size(t: Tree): int32 { return t.kids.length; }\nfunction f(all: Vec<Tree>): int32 { const t = all[0]; return size(t); }", "f");
+	assert isCursorNamed(body, "t");
+}
+
+test "passing a struct that holds a Vec of itself and a class by value ends the borrow" {
+	const body = inferredNamed(BOXES + "struct Tree { kids: Vec<Tree>; box: Box; }\nfunction look(t: Tree): void { show(t.box.v); }\nfunction f(all: Vec<Tree>): void { const t = all[0]; look(t); show(t.box.v); }", "f");
+	assert !isCursorNamed(body, "t");
+}
+
+test "passing a struct that holds two classes referring to each other by value ends the borrow" {
+	const body = inferredNamed("class A { b: B | null; constructor() { this.b = null; } }\nclass B { a: A | null; constructor() { this.a = null; } }\n"
+		+ "struct Pair { a: A; tags: Vec<int32>; }\nfunction look(p: Pair): int32 { return p.tags.length; }\nfunction f(all: Vec<Pair>): int32 { const p = all[0]; return look(p); }", "f");
+	assert !isCursorNamed(body, "p");
+}
+
 test "pushing the borrow into another array keeps it a cursor" {
 	const body = inferredNamed(BOXES + "function f(src: Box[], dst: Box[]): void { const b = src[0]; dst.push(b); show(b.v); }", "f");
 	assert isCursorNamed(body, "b");
