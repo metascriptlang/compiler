@@ -110,6 +110,7 @@ export interface CliOptions {
 	testsShard: int32;         // --tests-shard=<i>/<n>: test runs the tested modules whose position mod n is i
 	testsShards: int32;
 	testsSkipFrom: string;     // --tests-skip-from=<file>: test leaves out the tests the file lists, one "<path> > <name>" a line
+	testsFilters: string[];    // --tests-filter=<text>, repeatable: test keeps only the tests whose "<path> > <name>" contains a text
 	testsIsolated: boolean;    // --tests-isolated: test links one binary and runs it once per tested module, each in its own process
 	gcMode: string;            // --mm=drc|manual|none: memory management mode
 	gcExplicit: boolean;       // true when --mm= was passed. Distinguishes an explicit
@@ -254,6 +255,7 @@ export function newCliOptions(): CliOptions {
 		testsShard: 0,
 		testsShards: 1,
 		testsSkipFrom: "",
+		testsFilters: [],
 		testsIsolated: false,
 		gcMode: "drc",
 		gcExplicit: false,
@@ -757,6 +759,10 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg.startsWith("--tests-skip-from=")) {
 			opts.testsSkipFrom = arg.slice(18, arg.length);
 			if (opts.testsSkipFrom == "") return Result.err("--tests-skip-from wants a file: --tests-skip-from=<file>");
+		} else if (arg.startsWith("--tests-filter=")) {
+			const text = arg.slice(15, arg.length);
+			if (text == "") return Result.err("--tests-filter wants a text: --tests-filter=<text>");
+			opts.testsFilters.push(text);
 		} else if (arg.startsWith("--mm=")) {
 			const mm = arg.slice(5, arg.length);
 			if (mm != "drc" && mm != "manual" && mm != "none") return Result.err(`unknown memory management '${mm}'. Valid: --mm=drc|manual|none`);
@@ -927,6 +933,13 @@ test "--tests-skip-from names the list file, and an empty name is refused" {
 	const opts = parseForTest(["test", "a.ms", "--tests-skip-from=slow.txt"]);
 	assert opts.testsSkipFrom == "slow.txt";
 	assert !applyArgs(newCliOptions(), ["test", "a.ms", "--tests-skip-from="], 0).ok;
+}
+
+test "--tests-filter collects each text, and an empty one is refused" {
+	const opts = parseForTest(["test", "a.ms", "--tests-filter=adds", "--tests-filter=b.ms > "]);
+	assert opts.testsFilters.length == 2;
+	assert opts.testsFilters[0] == "adds" && opts.testsFilters[1] == "b.ms > ";
+	assert !applyArgs(newCliOptions(), ["test", "a.ms", "--tests-filter="], 0).ok;
 }
 
 test "--tests-isolated asks for one process per tested module" {

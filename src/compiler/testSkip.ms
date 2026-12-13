@@ -47,6 +47,34 @@ export function listedTestsReport(listed: ListedTest[], file: string): string[] 
 	return lines;
 }
 
+export interface TestFilter {
+	text: string;
+	matched: boolean;
+}
+
+export function testFilters(texts: string[]): TestFilter[] {
+	return texts.map((text: string): TestFilter => ({ text, matched: false }));
+}
+
+export function keepsFilteredTest(filters: TestFilter[], path: string, name: string): boolean {
+	const qualified = `${path} > ${name}`;
+	let found = false;
+	for (const filter of filters) {
+		if (!qualified.includes(filter.text)) continue;
+		filter.matched = true;
+		found = true;
+	}
+	return found;
+}
+
+export function unmatchedTestFilters(filters: TestFilter[]): string[] {
+	const lines: string[] = [];
+	for (const filter of filters) {
+		if (!filter.matched) lines.push(`--tests-filter=${filter.text}: matches no test of this run`);
+	}
+	return lines;
+}
+
 test "a list names one test a line by module path and name, past blank lines and # comments" {
 	const listed = parseListedTests("# slow\n\n/w/a.ms > adds two\r\n  /w/b.ms > a name with > inside  \n");
 	assert listed.ok;
@@ -74,4 +102,20 @@ test "only the listed test of the listed module is skipped, and the report count
 	assert report.length == 2;
 	assert report[0] == "skipped 1 tests listed in slow.txt", report[0];
 	assert report[1] == "slow.txt:2: names no test of this run", report[1];
+}
+
+test "a filter keeps a test whose path and name, joined as a list line, contain its text" {
+	const filters = testFilters(["adds", "b.ms > "]);
+	assert keepsFilteredTest(filters, "/w/a.ms", "adds two");
+	assert keepsFilteredTest(filters, "/w/b.ms", "anything");
+	assert !keepsFilteredTest(filters, "/w/a.ms", "subtracts");
+	assert unmatchedTestFilters(filters).length == 0;
+}
+
+test "a filter no test matched is named" {
+	const filters = testFilters(["adds", "typo"]);
+	assert keepsFilteredTest(filters, "/w/a.ms", "adds two");
+	const unmatched = unmatchedTestFilters(filters);
+	assert unmatched.length == 1;
+	assert unmatched[0] == "--tests-filter=typo: matches no test of this run";
 }

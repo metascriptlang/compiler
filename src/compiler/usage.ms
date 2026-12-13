@@ -113,6 +113,7 @@ export function printUsage(): void {
 	console.log("  " + cyan("--tests-in-dir") + "        test: only the tests of modules under the entry's directory");
 	console.log("  " + cyan("--tests-shard") + "=<i>/<n>  test: only every n-th tested module, starting at i");
 	console.log("  " + cyan("--tests-skip-from") + "=<file>  test: without the tests the file lists, one '<path> > <name>' a line");
+	console.log("  " + cyan("--tests-filter") + "=<text>  test: only the tests whose '<path> > <name>' contains the text; repeat for more");
 	console.log("  " + cyan("--tests-isolated") + "      test (C): link once, run each tested module in its own process");
 	console.log("");
 	console.log(yellow("EXAMPLES:"));

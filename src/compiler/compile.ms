@@ -124,7 +124,10 @@ import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
 import { placedModuleErrors, placedImportErrors, placedHeldUses, placedMemberUses, placedObjectUses, publicMemberUses } from "./wasmBoundary/refusals";
 import { isWasmGlueModule, noteWasmHalfUninitialized, setWasmGlueModule, setWasmHalfEntry, wasmReachedRoutines } from "../checker/sendable";
 import { flowStart, flowStop, flowAddMs, flowTally, flowsEnabled, flowsWrite } from "./flows";
-import { ListedTest, listedTestsReport, parseListedTests, skipsListedTest } from "./testSkip";
+import {
+	ListedTest, keepsFilteredTest, listedTestsReport, parseListedTests,
+	skipsListedTest, testFilters, unmatchedTestFilters,
+} from "./testSkip";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
 import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, localiseStaticObjects, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
 import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined, isOptionDefine } from "./defines";
@@ -670,6 +673,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	exitOnModuleErrors(graph, "error");
 	if (testBuild && (opts.testsInDir || opts.testsShards > 1)) dropUntestedTestDecls(graph, testedModules(graph.loadOrder, entryPath, opts));
 	if (testBuild && opts.testsSkipFrom != "") dropListedTestDecls(graph, opts.testsSkipFrom);
+	if (testBuild && opts.testsFilters.length > 0) dropUnfilteredTestDecls(graph, opts.testsFilters);
 
 	flowStop("graph.errors", fLoadErrors);
 	if (opts.verbose) verboseLog("cross-module type check");
@@ -7893,19 +7897,29 @@ function listedTests(file: string): ListedTest[] {
 	return listed.value;
 }
 
-function dropListedTestDecls(graph: ModuleGraph, file: string): void {
-	const listed = listedTests(file);
+function dropTestDecls(graph: ModuleGraph, drops: (path: string, name: string) => boolean): void {
 	for (const mod of graph.modules) {
 		if (mod.program == null || mod.stdPrelude || mod.extraPrelude) continue;
 		const d = mod.program.data as ProgramData;
 		const stmts: Node[] = [];
 		for (const stmt of d.programStmts) {
-			if (stmt != null && stmt.kind == NodeKind.TestDecl && skipsListedTest(listed, mod.path, (stmt.data as TestDeclData).testName)) continue;
+			if (stmt != null && stmt.kind == NodeKind.TestDecl && drops(mod.path, (stmt.data as TestDeclData).testName)) continue;
 			stmts.push(stmt);
 		}
 		d.programStmts = stmts;
 	}
+}
+
+function dropListedTestDecls(graph: ModuleGraph, file: string): void {
+	const listed = listedTests(file);
+	dropTestDecls(graph, (path: string, name: string): boolean => skipsListedTest(listed, path, name));
 	for (const line of listedTestsReport(listed, file)) console.log(line);
+}
+
+function dropUnfilteredTestDecls(graph: ModuleGraph, texts: string[]): void {
+	const filters = testFilters(texts);
+	dropTestDecls(graph, (path: string, name: string): boolean => !keepsFilteredTest(filters, path, name));
+	for (const line of unmatchedTestFilters(filters)) console.log(line);
 }
 
 function entryRootName(kind: string, entryPath: string): string {
@@ -8396,6 +8410,7 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 	writeOutput(`${tree.outRoot}/${harnessRel}`, jsTestHarnessSource());
 
 	const listed = opts.testsSkipFrom != "" ? listedTests(opts.testsSkipFrom) : [];
+	const filters = testFilters(opts.testsFilters);
 	let entries = "";
 	for (let i = 0; i < tree.modulePaths.length; i += 1) {
 		if (tree.testFuncs[i].length == 0) continue;
@@ -8405,6 +8420,7 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 		let names = "";
 		for (let ti = 0; ti < tree.testFuncs[i].length; ti += 1) {
 			if (skipsListedTest(listed, tree.modulePaths[i], tree.testNames[i][ti])) continue;
+			if (filters.length > 0 && !keepsFilteredTest(filters, tree.modulePaths[i], tree.testNames[i][ti])) continue;
 			if (funcs != "") { funcs = `${funcs}, `; names = `${names}, `; }
 			funcs = `${funcs}"${tree.testFuncs[i][ti]}"`;
 			names = `${names}"${escapeJSString(tree.testNames[i][ti])}"`;
@@ -8415,6 +8431,7 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 	if (opts.testsSkipFrom != "") {
 		for (const line of listedTestsReport(listed, opts.testsSkipFrom)) console.log(line);
 	}
+	for (const line of unmatchedTestFilters(filters)) console.log(line);
 	const mainSrc = `import { run } from "./harness.js";\nawait run([\n${entries}]);\n`;
 	writeOutput(`${tree.outRoot}/_test/main.js`, mainSrc);
 
