@@ -4,7 +4,7 @@ import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, wr
 import { resolve } from "std/fs/path";
 import { blindToTiers, compilerPath, CORE_TIERS, fmtRoots, fullTier, GRAPH_LANES_WINDOWS, laneLog, optionalTiers, partName, scopeTiers, SLOW_TIERS, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
-import { failedBuildLog, laneNodesIn, liveTickets, rootBuilder, testPeakKb, Ticket } from "./gate/drive";
+import { failedBuildLog, failureTail, laneNodesIn, liveTickets, rootBuilder, testPeakKb, Ticket } from "./gate/drive";
 import { rerunJudges, rerunLanes, scopeKnown } from "./gate/verdict";
 import { suiteScope } from "./gate/select";
 import { busy, digestOf, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./gate/resume";
@@ -619,6 +619,19 @@ const greenBeside = failedBuildLog("guard", redBuild, [{ name: "guard.0", text: 
 record("a failed build's red logs are read beside the logs of its green nodes, in shard order",
 	"ok a\n\nFAIL one: broke\n\nboom\n\nFAIL guard shard 2/4: exit 139 with no named failure\nok d\n\n|139",
 	greenBeside == null ? "no verdict" : `${greenBeside.text}|${greenBeside.rc}`);
+
+const brokenBuild = ["\x1b[31merror\x1b[0m: Undefined variable 'x'", "  \x1b[36m-->\x1b[0m src/a.ms:3:7", "   |", "error: lane fmt.runner: msc build exited with 1, expected 0"]
+	.concat(["noise 1", "noise 2", "noise 3", "noise 4", "noise 5", "error: in the tail", "  --> src/b.ms:1:1", ""]).join("\n");
+put(`${root}/brokenBuild.out`, brokenBuild);
+let manyErrors = "";
+for (let n = 0; n < 23; n++) manyErrors += `error: e${n}\n`;
+manyErrors += "last\n";
+put(`${root}/manyErrors.out`, manyErrors);
+put(`${root}/quietBuild.out`, "quiet\nend\n");
+record("a failed build shows its error lines and their places above the lines it keeps, as tools/gate.sh shows them",
+	"---- error lines above the last 4 lines|error: Undefined variable 'x'|  --> src/a.ms:3:7|error: lane fmt.runner: msc build exited with 1, expected 0|noise 4|noise 5|error: in the tail|  --> src/b.ms:1:1|#end|#---- 3 more error line(s) not shown|last|#the same",
+	`${failureTail(brokenBuild, 4).split("\n").join("|")}#${failureTail("quiet\nend\n", 1).split("\n").join("|")}#${failureTail(manyErrors, 1).split("\n").slice(21).join("|")}#${
+		shFunctions(["failure_tail"], `failure_tail 4 <${root}/brokenBuild.out; failure_tail 1 <${root}/quietBuild.out; failure_tail 1 <${root}/manyErrors.out`).join("\n") == `${failureTail(brokenBuild, 4)}${failureTail("quiet\nend\n", 1)}${failureTail(manyErrors, 1)}` ? "the same" : "gate.sh differs"}`);
 
 const limits = [["12", "", "8", "010", "30"], ["12"], ["3", "4"], ["12", "4", "0"], ["12", "many"], ["12", "-2"]];
 const limitsBySh = shFunctions(["die", "say", "cap_jobs"], limits.map((l: string[]): string => `(cap_jobs ${l.map((a: string): string => `'${a}'`).join(" ")}) 2>&1; echo "rc $?"`).join("; "));
