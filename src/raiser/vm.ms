@@ -3339,20 +3339,15 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const ib = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
-				const bx = (ib * 256 + ic);
-				if (bx >= getFuncConstLen(func)) {
-					vm.ip = ip; vm.funcIdx = funcIdx; vm.base = fb; vm.loopCount = vm.loopLimit - budget; vmError(vm, `constant index out of bounds: ${bx}`); return;
+				const val: Cursor<RaiserValue> = func.constants[ib * 256 + ic];
+				const cls = ia & 7;
+				if (cls == CLS_WORD || cls == CLS_BOOL) {
+					slots[fb + (ia >> 3)] = val.intVal;
+				} else if (cls == CLS_FLOAT) {
+					slots[fb + (ia >> 3)] = msFloat64Bits(val.floatVal);
 				} else {
-					const val: Cursor<RaiserValue> = func.constants[bx];
-					const cls = ia & 7;
-					if (cls == CLS_WORD || cls == CLS_BOOL) {
-						slots[fb + (ia >> 3)] = val.intVal;
-					} else if (cls == CLS_FLOAT) {
-						slots[fb + (ia >> 3)] = msFloat64Bits(val.floatVal);
-					} else {
-						const h = val.kind == RaiserValueKind.Nil ? 0 : val.intVal;
-						if (!storedWithoutShells(slots, fb + (ia >> 3), h)) writeRef(vm, fb + (ia >> 3), h);
-					}
+					const h = val.kind == RaiserValueKind.Nil ? 0 : val.intVal;
+					if (!storedWithoutShells(slots, fb + (ia >> 3), h)) writeRef(vm, fb + (ia >> 3), h);
 				}
 				break;
 			}
@@ -8891,15 +8886,18 @@ test "setLength on nil is a nil access" {
 	assert vm.error == "attempt to access a nil address";
 }
 
-test "constant index out of bounds" {
+test "a function naming a constant it lacks is refused when it is created, not run" {
 	const code: RaiserInstruction[] = [
-		raiserABx(RaiserOpcode.LoadConst, 0, 9999),  // K9999 doesn't exist
+		raiserABx(RaiserOpcode.LoadConst, 0, 9999),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const consts: RaiserValue[] = [raiserInt(1)];
-	const vm = execModule(makeTestModule(code, consts));
-	assert vm.error.length > 0;
-	assert vm.halted;
+	let refused = "";
+	try {
+		makeTestModule(code, [raiserInt(1)]);
+	} catch (e) {
+		refused = (e as Error).message;
+	}
+	assert refused.includes("LoadConst at instruction 0 of test names constant K9999, past the 1 the function holds"), refused;
 }
 
 test "call depth overflow" {
@@ -9936,10 +9934,11 @@ test "a runtime error after a call reports the caller's line and the caller's re
 
 test "a runtime error inside a direct callee reports the callee as the current frame" {
 	const calleeCode: RaiserInstruction[] = [
-		raiserABx(RaiserOpcode.LoadConst, 0, 9999),
+		raiserABx(RaiserOpcode.LoadConst, 0, 0),
+		raiserABC(RaiserOpcode.DivI64, 0, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
-	calleeCode[0].line = 7;
+	calleeCode[1].line = 7;
 	const callee = createRaiserFunction("boom", calleeCode, [raiserInt(0)], 0, 0, 1);
 	const mainCode: RaiserInstruction[] = [
 		raiserABC(RaiserOpcode.Call, 1, 0, 0),
@@ -9950,7 +9949,7 @@ test "a runtime error inside a direct callee reports the callee as the current f
 	const mod = createRaiserModule("test", funcs, 1);
 	assert main.code[0].op == RaiserOpcode.CallDirect;
 	const vm = execModule(mod);
-	assert vm.error.indexOf("constant index out of bounds") >= 0, vm.error;
+	assert vm.error.indexOf("division by zero") >= 0, vm.error;
 	assert vmDumpStack(vm).endsWith("line 7 in boom (current)"), vmDumpStack(vm);
 }
 
