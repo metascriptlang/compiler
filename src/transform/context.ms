@@ -249,6 +249,61 @@ export function restoreCheckedDecls(noted: CheckedDecl[]): void {
 	}
 }
 
+export interface CheckedWrite {
+	undo: () => void;
+	redo: () => void;
+}
+
+let _checkedWrites: CheckedWrite[] | null = null;
+
+export function logCheckedWrites(log: CheckedWrite[] | null): CheckedWrite[] | null {
+	const outer = _checkedWrites;
+	_checkedWrites = log;
+	return outer;
+}
+
+export function undoCheckedWrites(writes: CheckedWrite[]): void {
+	for (let i = writes.length - 1; i >= 0; i -= 1) writes[i].undo();
+}
+
+export function redoCheckedWrites(writes: CheckedWrite[]): void {
+	for (const w of writes) w.redo();
+}
+
+export function retypeChecked(sym: Symbol, t: Type): void {
+	const checked = sym.symbolType;
+	if (checked == t) return;
+	if (_checkedWrites != null) _checkedWrites!.push({ undo: (): void => { sym.symbolType = checked; }, redo: (): void => { sym.symbolType = t; } });
+	sym.symbolType = t;
+}
+
+export function flagChecked(sym: Symbol, flag: SymbolFlag): void {
+	if (hasFlag(sym, flag)) return;
+	if (_checkedWrites != null) _checkedWrites!.push({ undo: (): void => { sym.symFlags = sym.symFlags.excl(flag); }, redo: (): void => { setFlag(sym, flag); } });
+	setFlag(sym, flag);
+}
+
+export function retypeCheckedParts(t: Type, children: Type[], ret: Type | null, extra: Type | null, inst: Type | null): void {
+	let same = ret == t.typeReturn && extra == t.typeExtra && inst == t.typeInst;
+	for (let i = 0; i < children.length; i += 1) if (children[i] != t.typeChildren[i]) same = false;
+	if (same) return;
+	const put = (parts: Type[], r: Type | null, e: Type | null, n: Type | null): void => {
+		for (let i = 0; i < parts.length; i += 1) t.typeChildren[i] = parts[i];
+		t.typeReturn = r;
+		t.typeExtra = e;
+		t.typeInst = n;
+	};
+	if (_checkedWrites != null) {
+		const was: Type[] = [];
+		for (const c of t.typeChildren) was.push(c);
+		const wasRet = t.typeReturn;
+		const wasExtra = t.typeExtra;
+		const wasInst = t.typeInst;
+		_checkedWrites!.push({ undo: (): void => put(was, wasRet, wasExtra, wasInst), redo: (): void => put(children, ret, extra, inst) });
+	}
+	put(children, ret, extra, inst);
+}
+
 export function mintingChecker(ctx: TransformContext, name: string): CheckerContext {
 	if (ctx.checkerCtx == null) throw new Error(`internal: symbol '${name}' minted by a transform with no checker context`);
 	return ctx.checkerCtx;

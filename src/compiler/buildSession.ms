@@ -10,7 +10,7 @@ import { swapDuVariantRegistry, DuVariantRegistry, swapHeldTypes, TypeHold, swap
 import { swapDuHashes, DuHashesState } from "../analyzer/classify";
 import { swapLinkState, LinkState } from "../utils/linkState";
 import { swapLiftedOps, LiftedOpsState } from "../transform/lowering/destructorLifting";
-import { CheckedTypeWrite } from "../transform/native/spanParamExpand";
+import { CheckedWrite, undoCheckedWrites } from "../transform/context";
 import { swapTakenOverDecls, TakenOverDeclsState } from "../transform/util";
 import { swapReachMemo, ReachMemoState } from "../checker/places";
 import { swapSummaryDigests, SummaryDigestsState } from "../analyzer/writeEffects";
@@ -166,7 +166,7 @@ export class BuildSession {
 	lowerDiagnostics: HashMap<string, ModuleError[]>;
 	lowerClaims: HashMap<string, LowerClaims>;
 	analysedCursors: HashMap<string, Symbol[]>; // per module: the locals its last analysis inferred as cursors, cleared before it is lowered again
-	loweredTypeWrites: HashMap<string, CheckedTypeWrite[]>; // per module: the checked types its last lowering replaced on a Symbol, put back before it is lowered again
+	loweredWrites: HashMap<string, CheckedWrite[]>; // per module: what its last lowering rewrote of the check's Symbols and Types, put back before the next build checks and replayed where that lowering is kept
 	hcrTypeLayouts: HashMap<string, string>;
 	hcrCoreModules: string[];
 	staleReason: string;
@@ -198,7 +198,7 @@ export function createBuildSession(keep: boolean): BuildSession {
 		lowerDiagnostics: new HashMap<string, ModuleError[]>(),
 		lowerClaims: new HashMap<string, LowerClaims>(),
 		analysedCursors: new HashMap<string, Symbol[]>(),
-		loweredTypeWrites: new HashMap<string, CheckedTypeWrite[]>(),
+		loweredWrites: new HashMap<string, CheckedWrite[]>(),
 		hcrTypeLayouts: new HashMap<string, string>(),
 		hcrCoreModules: [],
 		staleReason: "",
@@ -286,6 +286,7 @@ export function startSessionBuild(session: BuildSession): void {
 		takeBuildState(session, session.check.db != null ? session.setAside : null);
 		session.setAside = null;
 	} else if (session.check.db == null) resetBuildState();
+	for (const writes of session.loweredWrites.values()) undoCheckedWrites(writes);
 	session.staleReason = "";
 	session.moduleCount = 0;
 	session.loweredCount = 0;

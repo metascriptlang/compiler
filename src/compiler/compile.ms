@@ -87,7 +87,7 @@ import { hcrTypeCounts } from "./hcrCount";
 import { lookupModuleCtx, lookupModuleProgram, registerModuleProgram, drainPendingInstances, distinctInstances, placeInstance, retainCheckedInstances, setInstanceHome, placedInstanceOf } from "../checker/instantiate";
 import { setOuterProgramForComptime, setOuterCheckContext } from "./meta/callbacks";
 import { markTypeOnlyImports } from "../checker/importElision";
-import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, restoreCheckedDecls, checkedDeclMark, pointedSince, pointDeclAt } from "../transform/context";
+import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, restoreCheckedDecls, checkedDeclMark, pointedSince, pointDeclAt, CheckedWrite, logCheckedWrites, redoCheckedWrites } from "../transform/context";
 import { resetLiftedOps, setJsProgramScope, swapLiftedOps, copyLiftedOps } from "../transform/lowering/destructorLifting";
 import { offerReadNow } from "../transform/lowering/iterInline";
 import { ifaceDigest } from "./transam/digest";
@@ -104,7 +104,6 @@ import { registrySrcPath, gitSrcPath, cacheRoot } from "./package/cache";
 import { BuildSession, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, startSessionBuild, startSessionlessBuild, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims } from "./buildSession";
 import { dbAnalyzeLowered, dbLower, dbStoreLowered } from "./transam/index";
 import { logInferredCursors } from "../analyzer/cursors";
-import { CheckedTypeWrite, logCheckedTypeWrites } from "../transform/native/spanParamExpand";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { DepsSection, defaultDepsSection, loadBuildConfig, targetMemoryMode } from "./buildConfig";
 import { evaluateComptimeBlocks } from "./meta/comptime";
@@ -762,7 +761,6 @@ interface A2Job {
 	instances: Node[];
 	cloneInput: boolean;
 	staleCursors: Symbol[];
-	staleTypeWrites: CheckedTypeWrite[];
 	ran: boolean;
 	claims: LowerClaims;
 	asyncModuleBody: boolean;
@@ -1218,7 +1216,6 @@ function transformModuleA2(checked: Node, ctx: CheckerContext, job: A2Job): Node
 function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	job.ran = true;
 	for (const sym of job.staleCursors) sym.symFlags = sym.symFlags.excl(SymbolFlag.Cursor);
-	for (const w of job.staleTypeWrites) w.sym.symbolType = w.checked;
 	const readsBefore = enterLowerReads(job.modPath);
 	const turnBefore = beginTurnReads(job.modPath);
 	if (lowerReadsOn()) noteMacroBodies(checked, "head");
@@ -1446,11 +1443,12 @@ function noteDeclaredOverrides(registry: DispatchRegistry, modPath: string): voi
 }
 
 function lowerKept(session: BuildSession, modPath: string, job: A2Job): Node | null {
-	const writes: CheckedTypeWrite[] = [];
-	const outer = logCheckedTypeWrites(writes);
-	defer logCheckedTypeWrites(outer);
+	const writes: CheckedWrite[] = [];
+	const outer = logCheckedWrites(writes);
+	defer logCheckedWrites(outer);
 	const tree = dbLower(session.check.db!, modPath, transformModuleA2, job);
-	if (job.ran) session.loweredTypeWrites.set(modPath, writes);
+	if (job.ran) session.loweredWrites.set(modPath, writes);
+	else redoCheckedWrites(session.loweredWrites.get(modPath) ?? []);
 	return tree;
 }
 
@@ -5571,7 +5569,6 @@ resetLiftedOps();
 
 			cloneInput: session.keep,
 			staleCursors: session.analysedCursors.get(modPath) ?? [],
-			staleTypeWrites: session.loweredTypeWrites.get(modPath) ?? [],
 			ran: false,
 			claims: { ops: [], contracts: [] },
 			asyncModuleBody: asyncBodies.has(modPath),
