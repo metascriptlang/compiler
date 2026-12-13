@@ -5863,13 +5863,17 @@ function sameObjectUpToDistinct(srcType: Type, targetType: Type, source: Type, t
 	return true;
 }
 
+function openTypeArgument(t: Type): boolean {
+	return hasGenericParams(t) || isUnresolvedType(t) || isUnknownType(t);
+}
+
 function refuseOtherClassInstanceAs(ctx: CheckerContext, srcType: Type, targetType: Type, line: int32, column: int32): boolean {
 	const from = heldInstance(srcType);
 	const to = heldInstance(targetType);
 	if (from == null || to == null || runtimeClassSym(to) == null || from.typeExtra == null || to.typeExtra == null
 		|| !sameNominal(unwrapRefBase(from.typeExtra), unwrapRefBase(to.typeExtra)) || from.typeChildren.length != to.typeChildren.length) return false;
 	for (let i = 0; i < from.typeChildren.length; i += 1) {
-		if (castHolds(from.typeChildren[i], to.typeChildren[i])) continue;
+		if (openTypeArgument(from.typeChildren[i]) || openTypeArgument(to.typeChildren[i]) || sameUpToDistinct(from.typeChildren[i], to.typeChildren[i])) continue;
 		const shown = typeDisplayName(targetType);
 		addError(ctx, "cannot convert " + typeDisplayName(srcType) + " to " + shown + ": it holds " + typeDisplayName(from.typeChildren[i]) + " where " + shown
 			+ " holds " + typeDisplayName(to.typeChildren[i]) + ", so no " + typeDisplayName(srcType) + " is a " + shown + " — build a " + shown + " from its value", line, column);
