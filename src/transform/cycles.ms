@@ -20,7 +20,7 @@
 
 import { Symbol, Type, TypeKind, TypeFlag, SymbolKind } from "../ast/node";
 import { NameSet, createNameSet, createSharingNameSet, nameSetTypeKey, nameSetRememberTypeKey, nameSetAdd, nameSetContains } from "./context";
-import { isAwaitable, unwrapRefNullUnion, isUnknownType, genericParamsOf, instantiateGenericBody, nominalTypeKey, countedEvictElement, isAtomicRef, isOwnedRef, isUnownedRef, genericOwnerOf, heldBeyond, subclassesOf, isOwnedClosure, isPlainFunctionPointer, hasGenericParams, hasTypeIdentity, isStdCollection, createPrimitive, createArray, createTypeRef, numberType } from "../checker/types";
+import { isAwaitable, unwrapRefNullUnion, isUnknownType, genericParamsOf, instantiateGenericBody, nominalTypeKey, countedEvictElement, isAtomicRef, isOwnedRef, isUnownedRef, genericOwnerOf, unwrapRef, heldBeyond, subclassesOf, isOwnedClosure, isPlainFunctionPointer, hasGenericParams, hasTypeIdentity, isStdCollection, createPrimitive, createArray, createTypeRef, numberType } from "../checker/types";
 import { anonTypeName, isAnonTypeName, typeKey } from "../codegen/c/types";
 import { monoInstanceName } from "../monomorphize/registry";
 import { lowerReadsOn, lowerReadsModule, lowerSymKey, recordLowerRead, SUBCLASSES_READ } from "../compiler/transam/lowerReads";
@@ -231,7 +231,7 @@ function cfaStructFields(t: Type, noted: Type, origKey: string, withRef: boolean
 
 function extendedWithoutNotes(t: Type, noted: Type): boolean {
 	const holder = genericOwnerOf(noted);
-	if (holder != null) noteSubclassFact(WALK_OPEN, instanceArg(holder, t), holder);
+	if (holder != null && notingSubclassFacts(holder)) noteSubclassFact(WALK_OPEN, instanceArg(holder, t, noted), holder);
 	return t.typeFlags.has(TypeFlag.OpenClass) && subclassesOf(noted) == null;
 }
 
@@ -239,7 +239,7 @@ function extendedWithoutNotes(t: Type, noted: Type): boolean {
 export function isOpenClass(t: Type): boolean {
 	if (t.sym != null) {
 		const holder = t.sym.instantiatedFrom ?? t.sym;
-		noteSubclassFact(WALK_FLAG, instanceArg(holder, t), holder);
+		if (notingSubclassFacts(holder)) noteSubclassFact(WALK_FLAG, instanceArg(holder, t, t), holder);
 	}
 	return t.typeFlags.has(TypeFlag.OpenClass);
 }
@@ -274,10 +274,13 @@ function subclassPart(walk: string, args: string, noted: Type, each: (sub: Type)
 	}
 }
 
+function notingSubclassFacts(holder: Symbol): boolean {
+	return _inPart == 0 && !_recomputing && holder.symbolKind == SymbolKind.Class && lowerReadsOn() && lowerReadsModule() != "";
+}
+
 function noteSubclassFact(walk: string, args: string, holder: Symbol): void {
-	if (_inPart > 0 || _recomputing || holder.symbolKind != SymbolKind.Class || !lowerReadsOn()) return;
+	if (!notingSubclassFacts(holder)) return;
 	const module = lowerReadsModule();
-	if (module == "") return;
 	if (module != _factsModule) {
 		_factsModule = module;
 		_factsTaken = new HashSet<string>();
@@ -301,9 +304,22 @@ export function subclassFactNow(key: string, holderOf: (key: string) => Symbol |
 	return subclassFactOf(key.substring(0, a), key.substring(a + 1, b) == "o", args, holder);
 }
 
-// The checker marks the body a subclass extends: the class's own struct, or the body of one instance of a generic class, which is named by its identity.
-function instanceArg(holder: Symbol, t: Type): string {
-	return declaredStruct(holder) == t ? "" : identityOf(t);
+// The checker marks the body a subclass extends: the class's own struct, or the body of one instance of a generic
+// class. A body built for an instance has no name of its own, so the instance holding it names it.
+function instanceArg(holder: Symbol, body: Type, noted: Type): string {
+	if (declaredStruct(holder) == body) return "";
+	const name = identityOf(noted.kind == TypeKind.GenericInstance ? noted : body);
+	if (name == "") throw new Error(`internal: an instance of class ${holder.name} has no identity to record a subclass fact under`);
+	return name;
+}
+
+function extendsInstance(written: Type, instance: string): boolean {
+	const base = unwrapRef(written);
+	if (base.kind != TypeKind.GenericInstance) return hasTypeIdentity(base) && identityOf(base) == instance;
+	if (identityOf(base) == instance) return true;
+	const body = instanceBody(base);
+	const own = body != null && body.kind == TypeKind.Ref ? body.typeReturn : body;
+	return own != null && hasTypeIdentity(own) && identityOf(own) == instance;
 }
 
 function extendedBody(holder: Symbol, instance: string): boolean {
@@ -314,12 +330,7 @@ function extendedBody(holder: Symbol, instance: string): boolean {
 	}
 	const subs = subclassListOf(holder);
 	if (subs == null) return false;
-	for (const sub of subs) {
-		let base: Type | null = sub.typeExtra;
-		if (base != null && base.kind == TypeKind.GenericInstance) base = instanceBody(base);
-		if (base != null && base.kind == TypeKind.Ref) base = base.typeReturn;
-		if (base != null && identityOf(base) == instance) return true;
-	}
+	for (const sub of subs) if (sub.typeExtra != null && extendsInstance(sub.typeExtra, instance)) return true;
 	return false;
 }
 
