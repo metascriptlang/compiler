@@ -13,7 +13,7 @@ import { isJsKeptFunction, iterableElemType, signatureText, isLiteralKind, heldA
 import { ScopeKind, SymbolFlag, defineSymbol, isCapturableValue, isCapturedAcross, isFrameValue, lookupSymbol, makeSymbol, makeSymbolState, openScope, closeScope, hasOverloads, hasFlag, isDeclaredCompileTime, setFlag, markConsumed, classDeclNodeOf, parentClassSymOf, isVisibleSymbol, scopeHolding, Scope, RoutineFlag, routineFlagSet } from "./symbol";
 import { stdSymbol, markUsedIn, noteDefaultSource, noteDefaultCheckedAtDeclaration, CheckerContext, Severity, addError, addErrorRange, addWarning, findAllExtensionsByName, resolveOperatorCall, resolveUserOperator, ExtensionMethod, isCancelled, filterExtsByReceiverType, getExtFnType, sgRecordSym, findExportedSymbol, isGenericFn, isEngineCheckMode, macroConverterFor, isGeneratorFlags, routineFlags, routineSuspends, refusesTypeAsValue, extDeclaresReceiver, addFatalError, hasAccessor, dispatchMethodOf } from "./context";
 import {
-	isAssignable, isReinterpretUnsafe,
+	isAssignable, isReinterpretUnsafe, isUnnamedShape,
 	typeRelation, TypeRelation, arityAdapts,
 	sameType, sameGenericBase, dropsReadonlyView, isValueStructDecl, sameNominal, expectsEnumMember, valueStructBaseDepth, numericConvRefuses, viewFieldNotHeld, numericRefusalReason, explainStructuralPrefix, fieldReprMismatch } from "./compat";
 import { checkArcPointeeSendable } from "./sendable";
@@ -3596,12 +3596,63 @@ function refuseUnheldMemberAs(ctx: CheckerContext, operand: Node, srcType: Type,
 	if (hasGenericParams(srcType) || hasGenericParams(targetType)) return false;
 	const target = instantiatedUnionBehind(targetType);
 	if (target.kind != TypeKind.Union || unwrapRefNullUnion(target) != null || instantiatedUnionBehind(srcType) != srcType) return false;
-	for (const member of target.typeChildren) {
-		if (overlapsMember(srcType, member)) return false;
+	const bare = unwrapRef(skipModifier(srcType) ?? srcType);
+	const unnamedObject = bare.kind == TypeKind.Struct && isUnnamedShape(bare);
+	if (!unnamedObject) {
+		for (const member of target.typeChildren) {
+			if (overlapsMember(srcType, member)) return false;
+		}
 	}
+	const literal = memberLiteralFrom(operandPath(operand), srcType, target);
 	addError(ctx, "cannot convert " + typeDisplayName(srcType) + " to " + typeDisplayName(targetType)
-		+ " — it is no member of the union and converts to none of its members; build the member you mean from its fields", line, column);
+		+ " — it is no member of the union and converts to none of its members; build the member you mean from its fields"
+		+ (literal != "" ? ", e.g. `" + literal + "`" : ""), line, column);
 	return true;
+}
+
+function operandPath(n: Node): string {
+	if (n.kind == NodeKind.HiddenDeref) return operandPath((n.data as HiddenDerefData).expr);
+	if (n.kind == NodeKind.Identifier) return (n.data as IdentifierData).name;
+	if (n.kind != NodeKind.MemberExpr) return "";
+	const d = n.data as MemberExprData;
+	const object = operandPath(d.object);
+	return object == "" ? "" : object + "." + d.property;
+}
+
+function memberLiteralFrom(path: string, source: Type, union: Type): string {
+	if (path == "") return "";
+	for (const member of union.typeChildren) {
+		const literal = objectLiteralFrom(path, source, member, 0);
+		if (literal != "") return literal;
+	}
+	return "";
+}
+
+function objectLiteralFrom(path: string, source: Type, target: Type, depth: int32): string {
+	const from = viewedObjectBody(source);
+	const to = viewedObjectBody(target);
+	if (from == null || to == null || depth > PEEL_MAX_DEPTH) return "";
+	const parts: string[] = [];
+	for (let i = 0; i < to.typeNames.length; i += 1) {
+		const name = to.typeNames[i];
+		const want = to.typeChildren[i];
+		const at = from.typeNames.indexOf(name);
+		const have = at >= 0 ? from.typeChildren[at] : null;
+		if (isLiteralKind(want)) {
+			if (have != null && isLiteralKind(have) && !sameType(have, want)) return "";
+			parts.push(name + ": " + typeDisplayName(want));
+			continue;
+		}
+		if (have == null) return "";
+		if (isAssignable(have, want)) {
+			parts.push(name + ": " + path + "." + name);
+			continue;
+		}
+		const inner = objectLiteralFrom(path + "." + name, have, want, depth + 1);
+		if (inner == "") return "";
+		parts.push(name + ": " + inner);
+	}
+	return "{ " + parts.join(", ") + " }";
 }
 
 function overlapsMember(source: Type, member: Type): boolean {
