@@ -136,7 +136,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free", "analysed-decoded", "elision-walked", "parsed", "vmonly-walked", "core-emitted"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free", "analysed-decoded", "elision-walked", "parsed", "vmonly-walked", "core-emitted", "raises-walked"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -441,7 +441,7 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 	if (verify) env.set("MSC_IC_VERIFY", "1");
 	applyStepEnv(steps[0]);
 	const flowsFile = `${dir}/flows.tsv`;
-	const countsFlows = steps.some((s: IcStep): boolean => s.attrs.has("elision-walked") || s.attrs.has("parsed") || s.attrs.has("vmonly-walked") || s.attrs.has("core-emitted"));
+	const countsFlows = steps.some((s: IcStep): boolean => s.attrs.has("elision-walked") || s.attrs.has("parsed") || s.attrs.has("vmonly-walked") || s.attrs.has("core-emitted") || s.attrs.has("raises-walked"));
 	if (countsFlows) env.set("MSC_FLOWS", flowsFile);
 	const watched = timed(`${name} watch`, ["build", "main.ms", "--hcr", `--watch-replay=${dir}/replay.txt`, "--emit=c", `--events=${dir}/events.jsonl`, ...defineArgs(steps, 0)], work);
 	env.delete("MSC_IC_VERIFY");
@@ -450,6 +450,7 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 	const parsedPerBuild = countsFlows ? tallyPerBuild(flowsFile, "load.parse") : [] as int32[];
 	const vmOnlyPerBuild = countsFlows ? tallyPerBuild(flowsFile, "vmOnly.walked") : [] as int32[];
 	const coreEmittedPerBuild = countsFlows ? tallyPerBuild(flowsFile, "emit.coreModules") : [] as int32[];
+	const raisesPerBuild = countsFlows ? tallyPerBuild(flowsFile, "raises.walked") : [] as int32[];
 	const statuses: WarmStatus[] = [];
 	const warmLogs: string[] = [];
 	let log = "";
@@ -566,6 +567,11 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 		if (step.attrs.has("core-emitted")) {
 			const emitted = k < coreEmittedPerBuild.length ? `${coreEmittedPerBuild[k]}` : "no row";
 			if (emitted != step.attrs.get("core-emitted")!) fail.reasons.push(`${where}: the warm build emitted ${emitted} core units again, declared ${step.attrs.get("core-emitted")!}`);
+		}
+
+		if (step.attrs.has("raises-walked")) {
+			const walked = k < raisesPerBuild.length ? `${raisesPerBuild[k]}` : "no row";
+			if (walked != step.attrs.get("raises-walked")!) fail.reasons.push(`${where}: the raise inference walked ${walked} module trees, declared ${step.attrs.get("raises-walked")!}`);
 		}
 
 		if (step.attrs.has("expect")) {

@@ -1,0 +1,28 @@
+A warm build's raise inference walks only the trees lowered again; a tree the session kept adds the walk it took at the last build. A callee that starts to throw is caught by its caller as in a cold build.
+#!VERIFY
+#!FILE risk.ms
+export function risky(n: number): number {
+	return n + 1;
+}
+#!FILE main.ms
+import { risky } from "./risk";
+function guarded(n: number): string {
+	try {
+		return `${risky(n)}`;
+	} catch (e) {
+		return "caught";
+	}
+}
+console.log(`${guarded(1)} ${guarded(200)}`);
+#!STEP expect: 2 201
+#!FILE risk.ms
+export function risky(n: number): number {
+	return n + 1;
+}
+#!STEP expect: 2 201; noop; raises-walked: 0
+#!FILE risk.ms
+export function risky(n: number): number {
+	if (n > 100) throw new Error("big");
+	return n + 1;
+}
+#!STEP expect: 2 caught; body-edit; raises-walked: 1
