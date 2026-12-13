@@ -301,8 +301,8 @@ export function checkLockedPayloadSendable(ctx: CheckerContext, payload: Type, d
 // result) — a plain const ref is a BORROW and needs the park, so it is rejected.
 function isSendable(t: Type, argNode: Node, sendClass: boolean): boolean {
 	if (t == null) return true;
-	// move always transfers ownership safely
-	if (argNode != null && argNode.kind == NodeKind.MoveExpr) return true;
+	// a move transfers ownership, and a null carries no reference
+	if (argNode != null && (argNode.kind == NodeKind.MoveExpr || argNode.kind == NodeKind.NullLiteral)) return true;
 	// If the type itself contains no refs, it's always sendable (value copy)
 	if (isTypeSendable(t)) return true;
 	if (isActorRef(t)) return true;
