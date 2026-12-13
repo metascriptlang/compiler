@@ -46,6 +46,8 @@ import { firstStmtKindAfter, stmtCountAfter, firstExprKindAfter, parseInput, get
 import { checkProgram } from "../../checker/checkPass";
 import { peelTransparentInstance, PEEL_MAX_DEPTH, isMaybeType, unwrapMaybeType, isBoolType, isNumeric, isIntegerType, int32Type, createPrimitive, isStringLike, isStructType, skipModifier, distinctBody, valueCopyRepr } from "../../checker/types";
 import { readonlyDataConstBinding } from "../../checker/constFold";
+import { isNilableValueType, typeKey } from "../../codegen/c/types";
+import { sameUpToDistinct } from "../../checker/checkExprPass";
 import { nodeHasPositionalNew } from "./newExprLower";
 import { armReadsItsOwnValue, parkArmSources } from "./armTemps";
 import { moveDoWhileTestIntoBody, moveWhileTestIntoBody, wrapElseIfWhen } from "./jumpRetarget";
@@ -148,6 +150,11 @@ function hoistTernaries(expr: Node, hoisted: Node[], ctx: TransformContext): Nod
 		if (expr.kind == NodeKind.SpreadExpr) return hoistSpreadOperand(expr, hoisted, ctx);
 	}
 	hoistChildrenInOrder(expr, hoisted, ctx);
+	if (!ctx.jsBackend && readsCallResultInPlace(expr)) {
+		const ad = expr.data as TypeAssertionData;
+		ad.asExpr = bindToStatement(ad.asExpr, "call", hoisted, ctx);
+		return expr;
+	}
 	if (callsToStatements > 0 && isNeverType(expr.nodeType)) {
 		hoisted.push(makeExprStmt(shallowCopy(expr), expr.location));
 		return expr;
@@ -175,9 +182,28 @@ function hoistNestedRaisingCalls(expr: Node, hoisted: Node[], ctx: TransformCont
 	return expr;
 }
 
+function readsCallResultInPlace(n: Node): boolean {
+	if (n.kind != NodeKind.TypeAssertion || n.flags.has(NodeFlag.ObjCheck) || n.flags.has(NodeFlag.ConvCheck)) return false;
+	const operand = (n.data as TypeAssertionData).asExpr;
+	const to = n.nodeType;
+	const from = operand.nodeType;
+	if (operand.kind != NodeKind.CallExpr || to == null || from == null || !isNilableValueType(to) || !isNilableValueType(from)) return false;
+	return sameUpToDistinct(from, to) && typeKey(cRepresentation(to)) != typeKey(cRepresentation(from));
+}
+
+function cRepresentation(t: Type): Type {
+	let s = t;
+	for (let depth = 0; depth < PEEL_MAX_DEPTH; depth += 1) {
+		const body = s.kind == TypeKind.Alias ? s.typeReturn : distinctBody(s);
+		if (body == null) return s;
+		s = body;
+	}
+	return s;
+}
+
 function topLevelCall(expr: Node | null): Node | null {
 	let n = expr;
-	while (n != null && n.kind == NodeKind.TypeAssertion) n = (n.data as TypeAssertionData).asExpr;
+	while (n != null && n.kind == NodeKind.TypeAssertion && !readsCallResultInPlace(n)) n = (n.data as TypeAssertionData).asExpr;
 	return n != null && (n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr) ? n : null;
 }
 
