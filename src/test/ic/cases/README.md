@@ -49,6 +49,8 @@ sources at every step. The format follows the reference compiler's metamorphic I
   session reads the imports of a module whose text did not change from its import record.
 - `vmonly-walked: <n>` pins how many module trees the warm build's vm-only pass walked (the `vmOnly.walked` tally of
   `MSC_FLOWS`); a module not checked again keeps the references read from its kept tree.
+- `core-emitted: <n>` pins how many core units (the modules outside every reloadable image) the warm build emitted again
+  (the `emit.coreModules` tally of `MSC_FLOWS`); a core unit whose tree and alive facts did not change keeps its C.
 - `#!VERIFY` runs the warm session under `MSC_IC_VERIFY=1`: after each warm build the session builds the
   same sources cold in a child process and compares every C unit and the diagnostics, in order; a failed
   warm build is compared by its diagnostics alone. The runner checks that verdict against

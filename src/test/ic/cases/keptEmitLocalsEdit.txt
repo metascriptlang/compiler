@@ -1,0 +1,29 @@
+A body edit that adds locals to a module changes only that module's own symbols in the alive set, so the warm build keeps the C of every core unit; the C equals a cold build.
+#!VERIFY
+#!FILE sum.ms
+export function total(xs: number[]): number {
+	let s: number = 0;
+	for (const x of xs) s += x;
+	return s;
+}
+#!FILE main.ms
+import { total } from "./sum";
+console.log(`${total([1, 2, 3])}`);
+#!STEP expect: 6
+#!FILE sum.ms
+export function total(xs: number[]): number {
+	let s: number = 0;
+	for (const x of xs) s += x;
+	return s;
+}
+#!STEP expect: 6; noop; core-emitted: 0
+#!FILE sum.ms
+export function total(xs: number[]): number {
+	let s: number = 0;
+	for (const x of xs) s += x;
+	let t: number = 0;
+	for (const x of xs) t += x;
+	const both = s + t;
+	return both;
+}
+#!STEP expect: 12; body-edit; core-emitted: 0

@@ -6799,6 +6799,7 @@ resetLiftedOps();
 	}
 	if (greenCountOn()) noteGreenTrees("emit", reuse!, freshJobs.map((job: ModuleEmissionJob): string => job.modPath));
 	flowTally("emit.modules", freshJobs.length);
+	if (opts.isHcr) flowTally("emit.coreModules", freshJobs.filter((job: ModuleEmissionJob): boolean => emissionFacts.hcrCoreUnits.has(job.modPath)).length);
 	let freshResults: ModuleEmissionResult[] = [];
 	const fEmit = flowStart();
 	try {
