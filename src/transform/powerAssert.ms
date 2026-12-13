@@ -16,7 +16,7 @@
 // Outside test blocks, AssertStmt is left untouched (codegen emits simple abort).
 
 import { Node, NodeKind, DeclKind, ProgramData, TestDeclData, BlockStmtData, AssertStmtData, BinaryExprData, UnaryExprData, CallExprData, MemberExprData, IdentifierData, NumberLiteralData, StringLiteralData, BooleanLiteralData, SourceLocation, makeLoc, Type, TypeKind, Symbol, SymbolKind, BuiltinKind } from "../ast/node";
-import { isIntegerType } from "../checker/types";
+import { isIntegerType, createSpan, createPrimitive, skipModifier, withoutReadonlyView } from "../checker/types";
 import { TransformContext, newLoweredSym } from "./context";
 import { makeIdentResolved, makeTypedIdentResolved, runtimeRef, makeString, makeNumber, makeBlock, makeVarDecl, makeExprStmt, makeIf, makeUnary, syntheticToken, callBuiltinKind } from "./util";
 import { createNode } from "../ast/node";
@@ -268,6 +268,7 @@ function captureValue(
 	captures: CaptureEntry[],
 	loc: SourceLocation,
 ): Node {
+	if (isView(expr.nodeType)) return expr;
 	const name = "__pa_" + captures.length.toString();
 	const tempSym = newLoweredSym(ctx, SymbolKind.Temp, name, expr.nodeType);
 	const varDecl = makeVarDecl(name, expr, DeclKind.Const, loc);
@@ -275,6 +276,11 @@ function captureValue(
 	const ref = makeTypedIdentResolved(tempSym, expr.nodeType, loc);
 	captures.push({ tempSym, tempDecl: varDecl, label, column });
 	return ref;
+}
+
+function isView(t: Type | null): boolean {
+	const bare = t != null ? skipModifier(t) : null;
+	return bare != null && withoutReadonlyView(bare).kind == TypeKind.Span;
 }
 
 function isDecomposable(expr: Node): boolean {
@@ -377,6 +383,20 @@ test "isDecomposable binary" {
 test "isDecomposable literal" {
 	const lit = createNode(NodeKind.NumberLiteral, { value: 42, isFloat: false, intVal: 42 as int64 }, syntheticToken(makeLoc(1, 0)));
 	assert !isDecomposable(lit);
+}
+
+test "a view operand stays in place instead of a capture handed to the reporter" {
+	const loc = makeLoc(1, 0);
+	const view = testRef("view", makeLoc(1, 6));
+	view.nodeType = createSpan(createPrimitive(TypeKind.Uint8));
+	const call = createNode(NodeKind.CallExpr, {
+		callee: testRef("plain", loc), arguments: [view], isDirectCall: true, resolvedOverloadIdx: -1,
+	}, syntheticToken(loc));
+	call.nodeType = createPrimitive(TypeKind.Uint64);
+	const captures: CaptureEntry[] = [];
+	decomposeExpr(makeCtx(), call, captures, 0, loc);
+	assert captures.length == 1;
+	assert captures[0].label == "plain(view)";
 }
 
 test "decompose simple binary" {
