@@ -18,11 +18,12 @@
 // through any of them, so a hierarchy whose subtypes cannot reach back and cannot form a cycle
 // themselves stays acyclic. An extended class without notes is cyclic, the reference non-final rule.
 
-import { Type, TypeKind, TypeFlag, SymbolKind } from "../ast/node";
+import { Symbol, Type, TypeKind, TypeFlag, SymbolKind } from "../ast/node";
 import { NameSet, createNameSet, createSharingNameSet, nameSetTypeKey, nameSetRememberTypeKey, nameSetAdd, nameSetContains } from "./context";
-import { isAwaitable, unwrapRefNullUnion, isUnknownType, genericParamsOf, instantiateGenericBody, nominalTypeKey, countedEvictElement, isAtomicRef, isOwnedRef, isUnownedRef, heldBeyond, subclassesOf, isOwnedClosure, isPlainFunctionPointer, hasGenericParams, hasTypeIdentity, isStdCollection, createPrimitive, createArray, createTypeRef, numberType } from "../checker/types";
+import { isAwaitable, unwrapRefNullUnion, isUnknownType, genericParamsOf, instantiateGenericBody, nominalTypeKey, countedEvictElement, isAtomicRef, isOwnedRef, isUnownedRef, genericOwnerOf, heldBeyond, subclassesOf, isOwnedClosure, isPlainFunctionPointer, hasGenericParams, hasTypeIdentity, isStdCollection, createPrimitive, createArray, createTypeRef, numberType } from "../checker/types";
 import { anonTypeName, isAnonTypeName, typeKey } from "../codegen/c/types";
 import { monoInstanceName } from "../monomorphize/registry";
+import { lowerReadsOn, lowerReadsModule, lowerSymKey, recordLowerRead, SUBCLASSES_READ } from "../compiler/transam/lowerReads";
 
 // The holder keeps a type's identity for its own lifetime: a pass that rewrites a type's
 // fields in place between two classifications of it must use a fresh cache.
@@ -229,25 +230,166 @@ function cfaStructFields(t: Type, noted: Type, origKey: string, withRef: boolean
 }
 
 function extendedWithoutNotes(t: Type, noted: Type): boolean {
+	const holder = genericOwnerOf(noted);
+	if (holder != null) noteSubclassFact(WALK_OPEN, instanceArg(holder, t), holder);
 	return t.typeFlags.has(TypeFlag.OpenClass) && subclassesOf(noted) == null;
 }
 
-// The object types a cell of `t` can be: those the checker accepted behind an interface or unnamed
-// record (noteHeldBeyond), and the subclasses of an extended class (noteSubclass).
-function heldOrSubclasses(t: Type, noted: Type): Type[] {
-	const held = heldBeyond(t);
+// Whether a class is extended anywhere in the program, a fact of the whole program a lowering that reads it records.
+export function isOpenClass(t: Type): boolean {
+	if (t.sym != null) {
+		const holder = t.sym.instantiatedFrom ?? t.sym;
+		noteSubclassFact(WALK_FLAG, instanceArg(holder, t), holder);
+	}
+	return t.typeFlags.has(TypeFlag.OpenClass);
+}
+
+// The subclasses noted on a class are a fact of the whole program (NIM-REF AN-20): what a walk
+// gets from them is recorded under the class as the answer a fresh walk from the subclasses gives,
+// and asked again of the program as it stands, so a subclass that changes no answer changes no unit.
+// The walks inside that part are covered by its answer and record nothing of their own.
+const WALK_CFA = "cfa";
+const WALK_IMPL = "impl";
+const WALK_REACH = "reach";
+const WALK_CUSTODY = "custody";
+const WALK_OPEN = "open";
+const WALK_FLAG = "flag";
+
+let _inPart = 0;
+let _recomputing = false;
+let _factsModule = "";
+let _factsTaken = new HashSet<string>();
+
+function subclassPart(walk: string, args: string, noted: Type, each: (sub: Type) => boolean): boolean {
+	const holder = genericOwnerOf(noted);
+	if (holder != null) noteSubclassFact(walk, args, holder);
 	const subs = subclassesOf(noted);
-	return subs == null ? held : held.concat(subs);
+	if (subs == null) return false;
+	_inPart += 1;
+	try {
+		for (const sub of subs) if (each(sub)) return true;
+		return false;
+	} finally {
+		_inPart -= 1;
+	}
+}
+
+function noteSubclassFact(walk: string, args: string, holder: Symbol): void {
+	if (_inPart > 0 || _recomputing || holder.symbolKind != SymbolKind.Class || !lowerReadsOn()) return;
+	const module = lowerReadsModule();
+	if (module == "") return;
+	if (module != _factsModule) {
+		_factsModule = module;
+		_factsTaken = new HashSet<string>();
+	}
+	const key = `${walk}|${_checkOwnedCycles ? "o" : "r"}|${args.length}|${args}${lowerSymKey(holder)}`;
+	if (_factsTaken.has(key)) return;
+	_factsTaken.add(key);
+	recordLowerRead("", SUBCLASSES_READ, key, subclassFactOf(walk, _checkOwnedCycles, args, holder));
+}
+
+// The answer a recorded subclass fact has in the program as it stands, or null when its class is not one this build holds.
+export function subclassFactNow(key: string, holderOf: (key: string) => Symbol | null): string | null {
+	const a = key.indexOf("|");
+	const b = key.indexOf("|", a + 1);
+	const c = key.indexOf("|", b + 1);
+	if (a < 0 || b < 0 || c < 0) throw new Error(`internal: the subclass fact key '${key}' has no walk, mode and argument length`);
+	const len = parseInt(key.substring(b + 1, c)) as int32;
+	const args = key.substring(c + 1, c + 1 + len);
+	const holder = holderOf(key.substring(c + 1 + len));
+	if (holder == null) return null;
+	return subclassFactOf(key.substring(0, a), key.substring(a + 1, b) == "o", args, holder);
+}
+
+// The checker marks the body a subclass extends: the class's own struct, or the body of one instance of a generic class, which is named by its identity.
+function instanceArg(holder: Symbol, t: Type): string {
+	return declaredStruct(holder) == t ? "" : identityOf(t);
+}
+
+function extendedBody(holder: Symbol, instance: string): boolean {
+	if (instance == "") {
+		const own = declaredStruct(holder);
+		if (own == null) throw new Error(`internal: class ${holder.name} has no struct of its own to read OpenClass off`);
+		return own.typeFlags.has(TypeFlag.OpenClass);
+	}
+	const subs = subclassListOf(holder);
+	if (subs == null) return false;
+	for (const sub of subs) {
+		let base: Type | null = sub.typeExtra;
+		if (base != null && base.kind == TypeKind.GenericInstance) base = instanceBody(base);
+		if (base != null && base.kind == TypeKind.Ref) base = base.typeReturn;
+		if (base != null && identityOf(base) == instance) return true;
+	}
+	return false;
+}
+
+function declaredStruct(holder: Symbol): Type | null {
+	const own = holder.symbolType;
+	const body = own != null && own.kind == TypeKind.Ref ? own.typeReturn : own;
+	return body != null && body.kind == TypeKind.Struct ? body : null;
+}
+
+function subclassListOf(holder: Symbol): Type[] | null {
+	if (holder.subclasses != null) return holder.subclasses;
+	return holder.instantiatedFrom != null ? holder.instantiatedFrom.subclasses : null;
+}
+
+function anySubclass(subs: Type[] | null, each: (sub: Type) => boolean): boolean {
+	if (subs == null) return false;
+	for (const sub of subs) if (each(sub)) return true;
+	return false;
+}
+
+function subclassFactOf(walk: string, ownedCycles: boolean, args: string, holder: Symbol): string {
+	const wasMode = _checkOwnedCycles;
+	const wasRecomputing = _recomputing;
+	_checkOwnedCycles = ownedCycles;
+	_recomputing = true;
+	try {
+		const subs = subclassListOf(holder);
+		const yes = (b: boolean): string => b ? "1" : "0";
+		if (walk == WALK_FLAG) return yes(extendedBody(holder, args));
+		if (walk == WALK_OPEN) return yes(subs == null && extendedBody(holder, args));
+		if (walk == WALK_CFA) {
+			const marker = createNameSet();
+			const withRef = args.charAt(0) == "1";
+			const sawPlainEdge = args.charAt(1) == "1";
+			const origKey = args.substring(2);
+			return yes(anySubclass(subs, (sub: Type): boolean => heldKey(sub, marker) == "" || cfaAux(sub, origKey, withRef, sawPlainEdge, marker)));
+		}
+		if (walk == WALK_IMPL) {
+			const cyclicCache = createNameSet();
+			const seen = createNameSet();
+			const slots: Type[] = [];
+			const nested: boolean[] = [];
+			if (anySubclass(subs, (sub: Type): boolean => implementerVisit(sub, seen, slots, nested, false, cyclicCache))) return "1";
+			return yes(implementerWalk(slots, nested, seen, cyclicCache));
+		}
+		if (walk == WALK_REACH) {
+			const marker = createNameSet();
+			return yes(anySubclass(subs, (sub: Type): boolean => heldKey(sub, marker) == "" || reachesHolder(sub, args, marker)));
+		}
+		if (walk == WALK_CUSTODY) {
+			const cyclicCache = createNameSet();
+			const acyclicCache = createNameSet();
+			const marker = createSharingNameSet(cyclicCache);
+			return yes(anySubclass(subs, (sub: Type): boolean => heldKey(sub, marker) == "" || custodyEdgeAux(sub, true, cyclicCache, acyclicCache, marker)));
+		}
+		throw new Error(`internal: subclass fact of unknown walk '${walk}'`);
+	} finally {
+		_checkOwnedCycles = wasMode;
+		_recomputing = wasRecomputing;
+	}
 }
 
 // An interface, unnamed record or extended class stands for every object type a cell of it can be;
 // a cycle can run through any of them. One with generic parameters, or with no key to mark a walk
 // by, has fields no walk can see, so it counts as closing one.
 function cfaHeldBeyond(t: Type, noted: Type, origKey: string, withRef: boolean, sawPlainEdge: boolean, marker: NameSet): boolean {
-	for (const held of heldOrSubclasses(t, noted)) {
+	for (const held of heldBeyond(t)) {
 		if (heldKey(held, marker) == "" || cfaAux(held, origKey, withRef, sawPlainEdge, marker)) return true;
 	}
-	return false;
+	return subclassPart(WALK_CFA, `${withRef ? 1 : 0}${sawPlainEdge ? 1 : 0}${origKey}`, noted, (sub: Type): boolean => heldKey(sub, marker) == "" || cfaAux(sub, origKey, withRef, sawPlainEdge, marker));
 }
 
 function cfaInstanceBody(body: Type | null, noted: Type, origKey: string, withRef: boolean, sawPlainEdge: boolean, marker: NameSet, hopCounted: boolean = false): boolean {
@@ -296,7 +438,14 @@ export function canFormAcycle(t: Type | null, cyclicCache: NameSet, acyclicCache
 		if (nameSetContains(acyclicCache, key)) return false;
 	}
 	const marker = createSharingNameSet(cyclicCache);
-	const result = cfaAux(subject, key, false, false, marker) || implementerCanFormAcycle(subject, cyclicCache);
+	const outerPart = _inPart;
+	_inPart = 0;
+	let result = false;
+	try {
+		result = cfaAux(subject, key, false, false, marker) || implementerCanFormAcycle(subject, cyclicCache);
+	} finally {
+		_inPart = outerPart;
+	}
 	if (key != "") {
 		if (result) { nameSetAdd(cyclicCache, key); } else { nameSetAdd(acyclicCache, key); }
 	}
@@ -307,22 +456,38 @@ export function canFormAcycle(t: Type | null, cyclicCache: NameSet, acyclicCache
 // one of its subclasses, so it can form a cycle whenever one of them can, even when no path returns
 // to the type itself.
 function implementerCanFormAcycle(t: Type, cyclicCache: NameSet): boolean {
-	const seen = createNameSet();
-	const slots: Type[] = [t];
+	return implementerWalk([t], [false], createNameSet(), cyclicCache);
+}
+
+// A slot reached through a subclass part is walked inside that part, whose answer covers it.
+function implementerWalk(slots: Type[], nested: boolean[], seen: NameSet, cyclicCache: NameSet): boolean {
 	while (slots.length > 0) {
 		const slot = slots.pop()!;
-		const inst = slot.kind == TypeKind.GenericInstance ? instanceBody(slot) : slot;
-		const body = inst != null && inst.kind == TypeKind.Ref ? inst.typeReturn : inst;
-		if (body == null || body.kind != TypeKind.Struct) continue;
-		for (const held of heldOrSubclasses(body, slot.kind == TypeKind.GenericInstance ? slot : body)) {
-			const key = heldKey(held, cyclicCache);
-			if (key == "") return true;
-			if (nameSetContains(seen, key)) continue;
-			nameSetAdd(seen, key);
-			if (nameSetContains(cyclicCache, key) || cfaAux(held, key, false, false, createSharingNameSet(cyclicCache))) return true;
-			slots.push(held);
+		const inPart = nested.pop()!;
+		if (inPart) _inPart += 1;
+		try {
+			const inst = slot.kind == TypeKind.GenericInstance ? instanceBody(slot) : slot;
+			const body = inst != null && inst.kind == TypeKind.Ref ? inst.typeReturn : inst;
+			if (body == null || body.kind != TypeKind.Struct) continue;
+			for (const held of heldBeyond(body)) {
+				if (implementerVisit(held, seen, slots, nested, inPart, cyclicCache)) return true;
+			}
+			if (subclassPart(WALK_IMPL, "", slot.kind == TypeKind.GenericInstance ? slot : body, (sub: Type): boolean => implementerVisit(sub, seen, slots, nested, true, cyclicCache))) return true;
+		} finally {
+			if (inPart) _inPart -= 1;
 		}
 	}
+	return false;
+}
+
+function implementerVisit(held: Type, seen: NameSet, slots: Type[], nested: boolean[], inPart: boolean, cyclicCache: NameSet): boolean {
+	const key = heldKey(held, cyclicCache);
+	if (key == "") return true;
+	if (nameSetContains(seen, key)) return false;
+	nameSetAdd(seen, key);
+	if (nameSetContains(cyclicCache, key) || cfaAux(held, key, false, false, createSharingNameSet(cyclicCache))) return true;
+	slots.push(held);
+	nested.push(inPart);
 	return false;
 }
 
@@ -388,10 +553,10 @@ function reachesHolderInside(t: Type, target: string, marker: NameSet): boolean 
 		for (const child of t.typeChildren) {
 			if (reachesHolder(child, target, marker)) return true;
 		}
-		for (const held of heldOrSubclasses(t, t)) {
+		for (const held of heldBeyond(t)) {
 			if (heldKey(held, marker) == "" || reachesHolder(held, target, marker)) return true;
 		}
-		return false;
+		return subclassPart(WALK_REACH, target, t, (sub: Type): boolean => heldKey(sub, marker) == "" || reachesHolder(sub, target, marker));
 	}
 	if (t.kind == TypeKind.GenericInstance) {
 		if (isAwaitable(t)) return true;
@@ -403,9 +568,10 @@ function reachesHolderInside(t: Type, target: string, marker: NameSet): boolean 
 		if (body == null) return true;
 		if (body.kind == TypeKind.Struct) {
 			if (extendedWithoutNotes(body, t)) return true;
-			for (const held of heldOrSubclasses(body, t)) {
+			for (const held of heldBeyond(body)) {
 				if (heldKey(held, marker) == "" || reachesHolder(held, target, marker)) return true;
 			}
+			if (subclassPart(WALK_REACH, target, t, (sub: Type): boolean => heldKey(sub, marker) == "" || reachesHolder(sub, target, marker))) return true;
 			return reachesHolderInside(body, target, marker);
 		}
 		return reachesHolder(body, target, marker);
@@ -540,10 +706,10 @@ function custodyEdgeFields(t: Type, noted: Type, cyclicCache: NameSet, acyclicCa
 	for (const child of t.typeChildren) {
 		if (custodyEdgeAux(child, false, cyclicCache, acyclicCache, marker)) return true;
 	}
-	for (const held of heldOrSubclasses(t, noted)) {
+	for (const held of heldBeyond(t)) {
 		if (heldKey(held, marker) == "" || custodyEdgeAux(held, true, cyclicCache, acyclicCache, marker)) return true;
 	}
-	return false;
+	return subclassPart(WALK_CUSTODY, "", noted, (sub: Type): boolean => heldKey(sub, marker) == "" || custodyEdgeAux(sub, true, cyclicCache, acyclicCache, marker));
 }
 
 function instanceBody(t: Type): Type | null {

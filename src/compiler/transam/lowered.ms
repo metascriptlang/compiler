@@ -2067,7 +2067,7 @@ function applyUnit(p: OpenUnit): void {
 		const shell = p.adoptTypeShell[k];
 		live.typeValue = shell.typeValue;
 		live.callConv = shell.callConv;
-		live.typeFlags = shell.typeFlags;
+		live.typeFlags = live.typeFlags.has(TypeFlag.OpenClass) ? shell.typeFlags.incl(TypeFlag.OpenClass) : shell.typeFlags.excl(TypeFlag.OpenClass);
 		live.typeNames = shell.typeNames;
 		live.optionalFields = shell.optionalFields;
 		live.readonlyFields = shell.readonlyFields;

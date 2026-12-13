@@ -66,6 +66,7 @@ export function recordLowerTurns(on: boolean): void {
 export function recordProducedReads(on: boolean): void {
 	_produce = on;
 	_producedAt = null;
+	_subclassesNow = null;
 	_produced.clear();
 	_published.clear();
 	_kindKeys.clear();
@@ -90,6 +91,10 @@ export function recordSeenReads(on: boolean): void {
 
 // 0 when no read of this fact has been taken yet in this build, 1 when some read took this value of it, 2 when the reads so far took other values.
 export function settledRead(kind: string, key: string, value: string): int32 {
+	if (kind == SUBCLASSES_READ && _subclassesNow != null) {
+		const now = _subclassesNow(key);
+		return now == null ? 0 : now == value ? 1 : 2;
+	}
 	const keys = _kindKeys.get(kind);
 	if (keys == null) return 0;
 	const id: int32 = keys.get(key) ?? -1;
@@ -100,6 +105,24 @@ export function settledRead(kind: string, key: string, value: string): int32 {
 }
 
 let _nowOf: ((kind: string, key: string) => string | null) | null = null;
+let _subclassesNow: ((key: string) => string | null) | null = null;
+
+export const SUBCLASSES_READ = "subclasses";
+
+// What a walk got from the subclasses of a class is a fact of the whole program, final once every module is checked: from here a stored read of it is answered by the program as it stands.
+export function answerSubclassReads(now: (key: string) => string | null): void {
+	_subclassesNow = now;
+}
+
+export function subclassReadNow(key: string): string | null {
+	if (_subclassesNow == null) throw new Error(`internal: the subclass fact '${key}' is asked before the build can answer it`);
+	return _subclassesNow(key);
+}
+
+// The module whose reads are being recorded, "" outside one.
+export function lowerReadsModule(): string {
+	return _current;
+}
 
 // From here every read of a fact the settled tables answer must take the value the tables gave before analysis, or the build stops naming the fact.
 export function armSettledReads(nowOf: (kind: string, key: string) => string | null): void {
@@ -524,7 +547,7 @@ export function lowerTreeDigest(node: Node): string {
 }
 
 // The reads of a module's head and tail that a stored unit records and checks again before it is loaded.
-export const UNIT_READ_KINDS = ["overrides", "asyncBody", "ctorBound", "iterOffer", "iterOffersAny", "hookOp", "constVerdict"];
+export const UNIT_READ_KINDS = ["overrides", "asyncBody", "ctorBound", "iterOffer", "iterOffersAny", "hookOp", "constVerdict", SUBCLASSES_READ];
 
 export function recordLowerOracle(modulePath: string, source: string, closureText: string, config: string, instances: string, entry: string, lowered: Node, unitKey: string, preHash: string): void {
 	const reads = oracleReadsOf(modulePath);
