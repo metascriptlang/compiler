@@ -645,9 +645,15 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	}
 	const _pl0 = performance.now();
 	flowAddMs("graph.loadPrelude", _pl0 - _gl0);
-	const _r = loadModule(graph, entryPath, provider, config, 1);
-	for (const path of opts.jsEntries) {
-		loadModule(graph, canonicalModulePath(path), provider, config, 1);
+	const keptParses = session != null && session.keep && !testBuild && config.stdPath != "";
+	useImportRecords(keptParses, config);
+	try {
+		const _r = loadModule(graph, entryPath, provider, config, 1);
+		for (const path of opts.jsEntries) {
+			loadModule(graph, canonicalModulePath(path), provider, config, 1);
+		}
+	} finally {
+		useImportRecords(false, config);
 	}
 	registerModuleNames(buildModuleNameRoots(), graph.loadOrder);
 	flowStop("graph.load", fLoad);
@@ -702,7 +708,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 //
 // Each std module's imports come from its own import record when its source and the parse defines
 // match one (module/loader.ms Import Records), so a warm build lexes and parses no std module;
-// a miss parses the module and stores the record. Records are used for the std closure only.
+// a miss parses the module and stores the record. Outside a kept session records serve the std closure only.
 function loadPreludeModules(graph: ModuleGraph, provider: SourceProvider, config: ResolverConfig): void {
 	useImportRecords(config.stdPath != "", config);
 	try {

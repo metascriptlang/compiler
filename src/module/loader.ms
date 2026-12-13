@@ -352,9 +352,11 @@ export function parsedImports(program: Node, sawImportCall: boolean): ImportEntr
 // order) is a function of its source text and the build's parse defines, so it is kept per module
 // in the header store, as the reference keeps one deps file per module. Resolution is not kept: a
 // hit replays every import through processImport, which resolves against the disk as it is, so
-// the graph, its load order and its cycles come out as a parse would give them. Only the std
-// prelude closure uses records (compile.ms loadPreludeModules): a hit leaves `program` null, as
-// the deps seed this replaced did.
+// the graph, its load order and its cycles come out as a parse would give them. The std prelude
+// closure uses records (compile.ms loadPreludeModules), and so does every module a kept session
+// loads (loadAndCheckGraph), because its checker holds the parse of each module whose text did not
+// change: a hit leaves `program` null, as the deps seed this replaced did, and the checker parses a
+// module it needs and holds no tree for.
 interface ImportRow {
 	specifier: string;
 	names: string[];
