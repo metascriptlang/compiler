@@ -121,3 +121,24 @@ test "a view parameter the callee reassigns and reads after it may grow the sour
 	assert copies(REASSIGN_THEN_GROW, "xs[3..13]"), "slice";
 	assert copies(REASSIGN_THEN_GROW, "xs"), "whole array";
 }
+
+function copiesWholeSource(callee: string, viewArg: string): boolean {
+	const caller = callerOf(callee, viewArg);
+	if (!caller.contains("sum__")) throw new Error(caller);
+	return caller.contains("msArrayCopy(");
+}
+
+function copiesWindow(callee: string, viewArg: string): boolean {
+	return callerOf(callee, viewArg).contains("msArrayCopyWindow(");
+}
+
+test "a kept slice of plain elements copies its window, not its source" {
+	assert copiesWindow(GROW_THEN_READ, "xs[3..13]"), "window";
+	assert !copiesWholeSource(GROW_THEN_READ, "xs[3..13]"), "no whole copy";
+	assert copiesWindow(ALIAS_THEN_GROW, "xs[3..13]"), "read through an alias";
+}
+
+test "a kept whole array of plain elements copies its elements, not its capacity" {
+	assert copiesWindow(GROW_THEN_READ, "xs"), "window";
+	assert !copiesWholeSource(GROW_THEN_READ, "xs"), "no whole copy";
+}
