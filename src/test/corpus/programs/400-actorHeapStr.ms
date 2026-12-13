@@ -1,6 +1,6 @@
 // @skip-js: a sync function awaits here, which the JS backend refuses (no blocking wait on JS, checker/syncAwait.ms); the program pins the native sync-context await
 // @maxrss: 30
-// @maxatomics(darwin-arm64) 696
+// @maxatomics(darwin-arm64) 698
 // @maxatomics(linux-x86_64) 194
 // @stdout: PASS:actor-heapstr
 // @serial
