@@ -93,7 +93,7 @@ import { resetLiftedOps, setJsProgramScope, swapLiftedOps, copyLiftedOps } from 
 import { offerReadNow } from "../transform/lowering/iterInline";
 import { ifaceDigest } from "./transam/digest";
 import { setOwnedCycleCheck } from "../transform/cycles";
-import { createModuleGraph, findModule, addModule, ModuleGraph, Module, createModule, ModuleError, ErrorSeverity, planDynamicModules, DynamicModulePlan } from "../module/graph";
+import { createModuleGraph, findModule, addModule, ModuleGraph, Module, createModule, ModuleError, ErrorSeverity, planDynamicModules, evaluatedAlone, DynamicModulePlan } from "../module/graph";
 import { canonicalModulePath, createFileSystemProvider, isCHeaderPath, loadModule, provideSource, SourceProvider, takeHeaderTimings, registerHeaderCache, useImportRecords, importRecordReport } from "../module/loader";
 import { registerStdUnitStamps } from "../checker/stdUnit";
 import { registerPreludeStampFn, preludePackKey } from "../checker/preludePack";
@@ -7535,6 +7535,7 @@ resetLiftedOps();
 		filePath,
 		opts.showTime,
 		planDynamicModules(graph, filePath, graph.loadOrder, config.stdPath, tested),
+		opts.testsIsolated ? evaluatedAlone(graph, filePath, graph.loadOrder, tested) : [],
 	);
 	pushDispatcherJob(cJobs, oSlots, "_test_dispatch", dispatcher, allFlags, opts);
 

@@ -219,6 +219,25 @@ function evaluationClosure(graph: ModuleGraph, roots: string[]): HashSet<string>
 	return closed;
 }
 
+function importedFrom(graph: ModuleGraph, entryPath: string): HashSet<string> {
+	const reached = new HashSet<string>();
+	const pending: string[] = [entryPath];
+	while (pending.length > 0) {
+		const path = pending.pop();
+		if (reached.has(path)) continue;
+		reached.add(path);
+		const mod = findModule(graph, path);
+		if (mod != null) for (const imp of mod.imports) pending.push(imp.sourcePath);
+	}
+	return reached;
+}
+
+export function evaluatedAlone(graph: ModuleGraph, entryPath: string, order: string[], modules: string[]): HashSet<string>[] {
+	const imported = importedFrom(graph, entryPath);
+	const implicit = order.filter((path: string): boolean => !imported.has(path));
+	return modules.map((module: string): HashSet<string> => evaluationClosure(graph, [module].concat(implicit)));
+}
+
 export function planDynamicModules(graph: ModuleGraph, entryPath: string, order: string[], stdPath: string, eagerRoots: string[] = []): DynamicModulePlan {
 	const plan = new DynamicModulePlan();
 	const targets: string[] = [];
@@ -230,15 +249,7 @@ export function planDynamicModules(graph: ModuleGraph, entryPath: string, order:
 		}
 	}
 	if (targets.length == 0 && !typeOnlyEdges) return plan;
-	const reached = new HashSet<string>();
-	const pending: string[] = [entryPath];
-	while (pending.length > 0) {
-		const path = pending.pop();
-		if (reached.has(path)) continue;
-		reached.add(path);
-		const mod = findModule(graph, path);
-		if (mod != null) for (const imp of mod.imports) pending.push(imp.sourcePath);
-	}
+	const reached = importedFrom(graph, entryPath);
 	const roots: string[] = [entryPath];
 	for (const path of eagerRoots) roots.push(path);
 	for (const path of order) {
