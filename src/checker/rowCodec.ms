@@ -1163,6 +1163,14 @@ function itemModuleCol(this w: RowWriter, s: Symbol): int32 {
 	return at;
 }
 
+// Whether a class is extended is a fact of the program, which the live class keeps: a lowered unit leaves it out of a class's own struct, which every load adopts onto the live one. The body of a generic instance keeps it, as a unit may be its only maker.
+function writtenTypeFlags(this w: RowWriter, t: Type): BitSet<TypeFlag> {
+	const sym = t.sym;
+	if (!w.lowered || sym == null || sym.symbolKind != SymbolKind.Class) return t.typeFlags;
+	const own = sym.symbolType;
+	return own == t || (own != null && own.kind == TypeKind.Ref && own.typeReturn == t) ? t.typeFlags.excl(TypeFlag.OpenClass) : t.typeFlags;
+}
+
 // A lowered unit holds the subclasses it owns; a subclass another module declares is a fact of the program, which the live class keeps.
 function writtenSubclasses(this w: RowWriter, s: Symbol): Type[] | null {
 	const all = s.subclasses;
@@ -1427,7 +1435,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 		if (nullList != "") throw nullListError(`type ${i} (${t.typeName})`, nullList);
 		const ops: int32[] = [];
 		for (const o of t.attachedOps) ops.push(w.idxSym(o));
-		lines.push(`T\t${i}\t${t.kind as int32}\t${t.typeFlags as uint32}\t${t.typeValue}\t${t.callConv as int32}\t${escapeP(t.typeName)}\t${strListText(t.typeNames)}\t${w.typeIdxs(t.typeChildren)}\t${w.idxType(t.typeReturn)}\t${w.idxType(t.typeExtra)}\t${w.idxSym(t.sym)}\t${strListText(t.optionalFields)}\t${strListText(t.readonlyFields)}\t${w.heldIdxs(t.heldFields)}\t${intListText(ops)}\t${w.idxType(w.writtenReadonlyView(t))}\t${w.idxType(w.writtenMutableView(t))}\t${w.idxType(t.typeInst)}\t${w.idxType(t.typeParamDefault)}\t${w.idxType(t.ownedType)}\t${w.idxType(t.plainType)}\t${wellKnownIndex(wellKnown, t)}\t${w.idxSym(t.defaultsFrom)}`);
+		lines.push(`T\t${i}\t${t.kind as int32}\t${w.writtenTypeFlags(t) as uint32}\t${t.typeValue}\t${t.callConv as int32}\t${escapeP(t.typeName)}\t${strListText(t.typeNames)}\t${w.typeIdxs(t.typeChildren)}\t${w.idxType(t.typeReturn)}\t${w.idxType(t.typeExtra)}\t${w.idxSym(t.sym)}\t${strListText(t.optionalFields)}\t${strListText(t.readonlyFields)}\t${w.heldIdxs(t.heldFields)}\t${intListText(ops)}\t${w.idxType(w.writtenReadonlyView(t))}\t${w.idxType(w.writtenMutableView(t))}\t${w.idxType(t.typeInst)}\t${w.idxType(t.typeParamDefault)}\t${w.idxType(t.ownedType)}\t${w.idxType(t.plainType)}\t${wellKnownIndex(wellKnown, t)}\t${w.idxSym(t.defaultsFrom)}`);
 	}
 
 	_wnodeIdx = w.nodeIdx;
@@ -1843,7 +1851,8 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 		s.typeParams = typesAt(a.symTypeParamsIdx[i], types);
 		s.instanceArgs = args == null ? null : typeEdgesAt(args, types);
 		s.instanceParams = params == null ? null : typesAt(params, types);
-		s.subclasses = subs == null ? null : typesAt(subs, types);
+		if (a.lowered) addSubclasses(s, subs == null ? null : typesAt(subs, types));
+		else s.subclasses = subs == null ? null : typesAt(subs, types);
 		s.staticOwner = a.symOwnerIdx[i] >= 0 && a.symOwnerIdx[i] < syms.length ? syms[a.symOwnerIdx[i]] : null;
 		s.instantiatedFrom = a.symOriginIdx[i] >= 0 && a.symOriginIdx[i] < syms.length ? syms[a.symOriginIdx[i]] : null;
 		s.typeParamOwner = a.symParamOwnerIdx[i] >= 0 && a.symParamOwnerIdx[i] < syms.length ? syms[a.symParamOwnerIdx[i]] : null;
@@ -1890,8 +1899,7 @@ function symbolTypeOf(this a: RowReader, sym: Symbol | null): Type {
 }
 
 // The live class already holds every subclass the program declared; the unit adds the ones it owns.
-function adoptSubclasses(live: Symbol, shell: Symbol): void {
-	const stored = shell.subclasses;
+function addSubclasses(live: Symbol, stored: Type[] | null): void {
 	if (stored == null) return;
 	if (live.subclasses == null) live.subclasses = [];
 	const list = live.subclasses!;
@@ -1906,7 +1914,7 @@ export function copyLinkedSym(live: Symbol, shell: Symbol): void {
 	live.typeParams = shell.typeParams;
 	live.instanceArgs = shell.instanceArgs;
 	live.instanceParams = shell.instanceParams;
-	adoptSubclasses(live, shell);
+	addSubclasses(live, shell.subclasses);
 	live.staticOwner = shell.staticOwner;
 	live.instantiatedFrom = shell.instantiatedFrom;
 	live.typeParamOwner = shell.typeParamOwner;
