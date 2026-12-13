@@ -1,0 +1,33 @@
+A kept session's first build lowers `f()?.x` with the call bound once, as a cold build does: the checker reads
+the probe and the chain through one node, and the session's copy of the checked tree keeps that one node.
+#!VERIFY
+#!FILE box.ms
+export class Box {
+	n: int32 = 7;
+}
+let calls = 0;
+export function make(): Box | null {
+	calls += 1;
+	return new Box();
+}
+export function callCount(): int32 {
+	return calls;
+}
+#!FILE main.ms
+import { make, callCount } from "./box";
+const n = make()?.n ?? 0;
+console.log(`${n} ${callCount()}`);
+#!STEP expect: 7 1
+#!FILE box.ms
+export class Box {
+	n: int32 = 7;
+}
+let calls = 0;
+export function make(): Box | null {
+	calls += 1;
+	return new Box();
+}
+export function callCount(): int32 {
+	return calls + 0;
+}
+#!STEP expect: 7 1; body-edit
