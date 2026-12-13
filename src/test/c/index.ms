@@ -160,6 +160,7 @@ import "./atomicCopyRefused";
 import "./heldClock";
 import "./reachHookRows";
 import "./unitPathIndependence";
+import "./libDir";
 import "./testsFilter";
 import "./testsSkipFrom";
 import "./testsIsolated";
