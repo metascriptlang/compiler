@@ -456,6 +456,19 @@ void msStringCopy(msString* dest, msString src);
 	} \
 	(d).len = (s).len; \
 } while(0)
+#define msArrayCopyWindow(d, src, n)   do { \
+	int64_t _aw_n = (n); \
+	if (_aw_n > 0) { \
+		size_t _aw_esz = sizeof((d).p->data[0]); \
+		(d).p = (__typeof__((d).p))(__alignof__((d).p->data[0]) > 8 \
+			? msArrayPayloadNewAligned(_aw_n, (int64_t)_aw_esz, (int64_t)__alignof__((d).p->data[0])) \
+			: msArrayPayloadNewUninit(_aw_n, (int64_t)_aw_esz)); \
+		memcpy((d).p->data, (src), (size_t)_aw_n * _aw_esz); \
+	} else { \
+		(d).p = NULL; \
+	} \
+	(d).len = _aw_n; \
+} while(0)
 #define msArraySetLen(d, s)            msGenericArraySetLen(&(d), (s).len)
 #define msArrayCopyPayload(d, s)       do { \
 	if ((d).p != (s).p && (s).len > 0) memcpy((d).p->data, (s).p->data, (size_t)(s).len * sizeof((s).p->data[0])); \

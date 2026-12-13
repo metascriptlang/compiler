@@ -603,6 +603,9 @@ extern function msArrayUnownedRefDestroy(arr: Ptr<void>): void;
 extern function msArrayCopy(d: Ptr<void>, s: Ptr<void>): void;
 
 @compilerFunc
+extern function msArrayCopyWindow(d: Ptr<void>, data: Ptr<void>, n: int64): void;
+
+@compilerFunc
 extern function msArrayRefCopy(d: Ptr<void>, s: Ptr<void>): void;
 
 @compilerFunc
