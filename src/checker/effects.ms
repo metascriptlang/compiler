@@ -20,7 +20,7 @@ import { lookupModuleProgram, takeInstanceHookChecks } from "./instantiate";
 import { ModuleGraph, addModule, createModule, createModuleGraph } from "../module/graph";
 import { recordBodyRead } from "./bodyReads";
 import { flowTally } from "../compiler/flows";
-import { noteCalleeSinkFormals } from "../compiler/transam/lowerReads";
+import { noteCalleeSinkFormals, lowerReadsOn, recordLowerRead, lowerSymKey } from "../compiler/transam/lowerReads";
 
 export enum Effect {
 	SideEffect,
@@ -311,7 +311,13 @@ function moduleConstsOf(u: CheckedModuleUnit): Symbol[] {
 
 export function judgedImmutableModuleConst(sym: Symbol): boolean {
 	recordVerdictRead(sym.modulePath);
-	return isFlaggedImmutableModuleConst(sym);
+	const immutable = isFlaggedImmutableModuleConst(sym);
+	if (lowerReadsOn()) recordLowerRead("", "constVerdict", lowerSymKey(sym), immutable ? "1" : "0");
+	return immutable;
+}
+
+export function moduleConstVerdicts(u: CheckedModuleUnit, into: HashMap<string, string>): void {
+	for (const sym of moduleConstsOf(u)) into.set(lowerSymKey(sym), isFlaggedImmutableModuleConst(sym) ? "1" : "0");
 }
 
 export function runDeferredEffectChecks(ctx: CheckerContext, program: Node): void {
