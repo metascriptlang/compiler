@@ -10,7 +10,8 @@ import { isFrameValue } from "../checker/symbol";
 // Mono: monomorphization (copies nodeType, drops typeExpr — used by generic instantiation)
 // Check: dbTypeCheck (copies typeExpr for resolvePass, drops nodeType/resolvedSym so checker re-populates)
 // Keep: template repeated-param clone (keeps Sem/nodeType/resolvedSym — the already-checked
-//       argument expression is duplicated verbatim, no re-check)
+//       argument expression is duplicated verbatim, no re-check); a node the checked tree
+//       reaches twice (the probe of `x?.f`) is cloned once, so the copy has the tree's shape
 export enum CloneMode {
 	Mono,
 	Check,
@@ -21,6 +22,7 @@ export enum CloneMode {
 // read by copyNodeMeta deep inside the recursive traversal. Single-threaded + non-reentrant
 // clone assumption — each public call save/restores.
 let currentCloneMode: CloneMode = CloneMode.Mono;
+let keptClones: Map<Node, Node> | null = null;
 
 // ===== Public Entry Points =====
 
@@ -42,9 +44,12 @@ export function cloneNodeForCheck(node: Node): Node {
 
 export function cloneNodeKeepSem(node: Node): Node {
 	const saved = currentCloneMode;
+	const savedClones = keptClones;
 	currentCloneMode = CloneMode.Keep;
+	keptClones = new Map<Node, Node>();
 	const result = cloneNodeImpl(node);
 	currentCloneMode = saved;
+	keptClones = savedClones;
 	return result;
 }
 
@@ -216,9 +221,12 @@ const cloneXform: FieldXform = {
 
 function cloneNodeImpl(node: Node | null): Node {
 	if (node == null) return null as unknown as Node;
+	const seen = keptClones != null ? keptClones.get(node) : null;
+	if (seen != null) return seen;
 	const loc = node.location;
 	const dst = createNodeAt(node.kind, rebuildNodeData(node, cloneXform), makeLocRange(loc.line, loc.column, loc.endLine, loc.endColumn));
 	copyNodeMeta(node, dst);
+	if (keptClones != null) keptClones.set(node, dst);
 	return dst;
 }
 
