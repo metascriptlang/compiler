@@ -131,7 +131,7 @@ function cSourceChecks(): void {
 	const dir = withDrive(`${root}/cSources`);
 	ensureDir(`${dir}/c`);
 	put(`${dir}/build.ms`, [
-		'import { configHeader, executable, library, Linkage, option, path, writeFiles } from "std/build";',
+		'import { configHeader, executable, library, Linkage, option, path, step, writeFiles } from "std/build";',
 		'const bias = option("bias", "what bfAdd adds", 100);',
 		'const config = configHeader({ includePath: "bias.h" });',
 		'config.addValue("BF_BIAS", bias);',
@@ -148,6 +148,7 @@ function cSourceChecks(): void {
 		'clib.addIncludePath(config.getOutputDir());',
 		'clib.addCMacro("BF_SCALE", "2");',
 		'export const linked = executable({ entry: path("linked.ms"), link: [clib] });',
+		'export const both = step({ description: "both executables", inputs: [app, linked] });',
 		'export const absolute = executable({ entry: path("app.ms") });',
 		'if (option("absolute", "name a source by an absolute path", false)) absolute.addCSourceFiles({ root: path("c"), files: ["/tmp/add.c"] });',
 	].join("\n"));
@@ -161,25 +162,30 @@ function cSourceChecks(): void {
 	put(`${dir}/linked.ms`, `${externs}console.log(\`\${bfAdd(1, 2)}\`);\n`);
 	const built = (node: string, extra: string[]): string => run(dir, ["run", "--colors=off", "-j1",
 		`--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, ...extra, node]);
+	const both = run(dir, ["build", "--colors=off", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, "both"]);
 	const first = built("app", []);
 	record("an executable node compiles the C and C++ sources it names, a generated one included, with its include path and macro",
-		"105 12 7", lastLine(first));
+		"105 12 7", both.startsWith("exit ") ? both : lastLine(first));
 	const again = built("app", []);
 	record("a no-change build reuses a node with C sources", "reused", reusedNodes(again).includes("app") ? "reused" : again);
-	put(`${dir}/c/add.c`, addC(" + 1"));
-	record("an edit of a C source a node names builds it again", "106 12 7", lastLine(built("app", [])));
-	record("a changed value of a generated header on a node's include path builds it again", "206 12 7", lastLine(built("app", ["-Dbias=200"])));
+	record("an executable links a library node built from C sources", "105", lastLine(built("linked", [])));
 	const plan = run(dir, ["build", "--colors=off", "--dry-run", "app"]).split("\n").filter((l: string): boolean => l.includes("app.ms")).join("|");
 	const switches = plan.replaceAll("\\", "/").split(" --")
 		.filter((w: string): boolean => w.startsWith("cflags=") || w.startsWith("compile="))
 		.map((w: string): string => w.startsWith("compile=") ? `compile=${w.split("/").pop()}` : w);
 	record("the flags of a source group go to that group's sources only",
 		"cflags=-std=c++17 -DBF_CPP_ONLY|compile=mul.cpp|cflags=|compile=add.c|cflags=|compile=gen.c", switches.join("|"));
-	record("an executable links a library node built from C sources", "106", lastLine(built("linked", [])));
+	put(`${dir}/c/add.c`, addC(" + 1"));
+	record("an edit of a C source a node names builds it again", "106 12 7", lastLine(built("app", [])));
+	record("a changed value of a generated header on a node's include path builds it again", "206 12 7", lastLine(built("app", ["-Dbias=200"])));
 	const refused = run(dir, ["build", "--colors=off", "--list", "-Dabsolute"]);
 	record("an absolute path in addCSourceFiles stops configure naming it", "refused",
 		refused.includes("addCSourceFiles takes paths relative to root, and '/tmp/add.c' is absolute") ? "refused" : refused);
+}
 
+function compileFlagChecks(): void {
+	const dir = withDrive(`${root}/compileFlags`);
+	ensureDir(dir);
 	put(`${dir}/one.c`, "int bfOne(void) { return ONE; }\n");
 	put(`${dir}/one.h`, "int bfOne(void);\n");
 	put(`${dir}/direct.ms`, "@include(\"./one.h\")\nextern function bfOne(): int32;\nconsole.log(bfOne());\n");
@@ -1069,6 +1075,10 @@ if (argv.includes("--c-sources")) {
 	cSourceChecks();
 	report();
 }
+if (argv.includes("--compile-flags")) {
+	compileFlagChecks();
+	report();
+}
 if (argv.includes("--system-library")) {
 	systemLibraryChecks();
 	report();
@@ -1116,6 +1126,7 @@ if (argv.includes("--build-correctness")) report();
 projectBindingChecks();
 commandEnvironmentCache();
 cSourceChecks();
+compileFlagChecks();
 systemLibraryChecks();
 linkedLibraryChecks();
 headerChecks();
