@@ -6228,8 +6228,8 @@ resetLiftedOps();
 		}
 		if (flagsFromRows == null) throw new Error(`internal: the pass after analysis stood reused modules by their rows and kept no call flags`);
 		for (let i = 0; i < oracleB.length; i += 1) if (oracleB[i] != null && transformedPrograms[i] != null) checkStoodTree(transformedPrograms[i], i as int32, flagsFromRows);
-	} else if (opts.isHcr) inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => (unitBuild ? boundaryUnits : hcrModulePaths).includes(path)));
-	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, reloadableB, transformedPaths, "raisesB", unitRows, viewsB, stoodB);
+	} else if (opts.isHcr) inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => (unitBuild ? boundaryUnits : hcrModulePaths).includes(path)), [], "raises", null, [], [], session.keep ? session.raiseWalks : null);
+	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, reloadableB, transformedPaths, "raisesB", unitRows, viewsB, stoodB, session.keep ? session.raiseWalks : null);
 	keepRaiseRowsB(false);
 	for (let i = 0; i < stoodB.length; i += 1) if (stoodB[i] != null) stoodInB.add(transformedPaths[i]);
 	const unitTrees = new HashMap<string, string>();

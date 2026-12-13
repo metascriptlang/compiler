@@ -3,7 +3,7 @@ import { CModuleOutput } from "../codegen/c/index";
 import { forEachChild } from "../ast/visitor";
 import { CheckSession, createCheckSession } from "../checker/orchestrator";
 import { swapInstantiationState, InstantiationState, instanceArgsOf } from "../checker/instantiate";
-import { swapRaises, RaisesState } from "../checker/raises";
+import { swapRaises, RaisesState, KeptRaiseWalk } from "../checker/raises";
 import { swapResizeSummaries, ResizeSummariesState } from "../checker/varPartitions";
 import { swapCapturedAssignments, CapturedAssignmentsState } from "../checker/flow";
 import { swapDuVariantRegistry, DuVariantRegistry, swapHeldTypes, TypeHold, swapWellKnownTypes } from "../checker/types";
@@ -187,6 +187,7 @@ export class BuildSession {
 	raiserBuilds: int32;
 	recheckedAt: HashMap<string, int32>;
 	raiserBodies: HashMap<RaiserChunk, HeldBody>;
+	raiseWalks: HashMap<Node, KeptRaiseWalk>; // per kept tree after analysis: what the raise inference's walk of it added, taken again while the tree is kept
 	setAside: BuildState | null;
 }
 
@@ -220,6 +221,7 @@ export function createBuildSession(keep: boolean): BuildSession {
 		raiserBuilds: 0,
 		recheckedAt: new HashMap<string, int32>(),
 		raiserBodies: new HashMap<RaiserChunk, HeldBody>(),
+		raiseWalks: new HashMap<Node, KeptRaiseWalk>(),
 		setAside: null,
 	};
 }
