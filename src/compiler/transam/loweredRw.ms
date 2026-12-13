@@ -133,7 +133,7 @@ export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, s
 			} else if (r[0] == "ctorBound") {
 				if (r[2] != (ctorBound.get(modPath) ?? "")) why = "constructor bindings changed";
 			} else if (r[0] == "constVerdict") {
-				if (r[2] != (verdicts.get(r[1]) ?? "")) why = "a const verdict changed";
+				if (r[2] != (verdicts.get(r[1]) ?? "0")) why = "a const verdict changed";
 			} else if (r[0] == "iterOffer" || r[0] == "iterOffersAny" || r[0] == "hookOp") {
 				continue;
 			} else throw new Error(`internal: lowered unit of ${modPath} records a read of kind '${r[0]}' that nothing can ask again`);
