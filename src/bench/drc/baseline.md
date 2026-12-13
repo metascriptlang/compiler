@@ -133,8 +133,11 @@ the source, and a `let` no statement writes takes no counted temp (NIM-REF AN-36
 `~/metascript/.wt/traces/unified-drc/view-argument-cost.md` R7, R12). What remains of `viewSlice` is the approved wrap rule meeting the arm's `int32` index: `--danger` passes
 `-fwrapv` (NIM-REF CG-14), so `at + 64` may wrap before it widens and clang cannot fold the window length `(at + 64) - at`
 to 64. Measured on m1m with the delivered `msc` f0f6da2a6337 (3 runs, median, not a quiet window; instructions):
-without `-fwrapv` the arm is 1.292 G (1.016x the reference); with a 64-bit start (`const at: int64`, the reference's
-`int` is 64-bit) and `-fwrapv` kept, 1.292 G as well; the reference is 1.2715 G with or without `-fwrapv`. Ledger R13-R16.
+without `-fwrapv` the arm is 1.292 G (1.016x the reference); with a 64-bit start (`const at: int64`) and `-fwrapv`
+kept, 1.292 G as well; the reference is 1.2715 G with or without `-fwrapv`. The twins differ here, not the languages:
+`bench.nim` widens before it adds (`toOpenArray(int(at), int(at) + 63)`), and written as `bench.ms` is
+(`toOpenArray(at, at + 63)`, an int32 add) the reference is 2.113 G under `-fwrapv` and folds without it only because
+its signed overflow is undefined. Ledger R13-R18.
 A callee that reads the view
 after it may grow the source still copies the whole array (card `~/metascript/.inbox/compiler/2026-12-13-a-kept-slice-copies-the-whole-array-not-its-window.md`); no arm measures it.
 
