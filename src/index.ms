@@ -9,6 +9,7 @@ import { lspRunServer } from "./compiler/lsp/server";
 import { resolveCcForTarget, BuildConfig } from "./compiler/buildConfig";
 import { verboseLog } from "./compiler/io";
 import { error, bold, green, cyan } from "./utils/color";
+import { namedLibDirProblem } from "./utils/path";
 import "./ast/childTableGuard";
 import "./ast/childSlotGuard";
 import "./ast/cloneDepthGuard";
@@ -100,6 +101,11 @@ export function main(): int32 {
 
 	const opts = parseArgs();
 	const cmd = opts.command;
+	const libDirProblem = namedLibDirProblem();
+	if (libDirProblem != "") {
+		console.log(`${error("error")}: ${libDirProblem}`);
+		process.exit(1);
+	}
 	if (isCompilerToolCommand(cmd)) process.exit(cmdCompilerTool(opts));
 	const hcrNative = opts.isHcr && opts.target != Target.JS && opts.target != Target.Raiser;
 	if (opts.eventsPath != "" && !(hcrNative && (cmd == "run" || (cmd == "build" && opts.watch)))) {
