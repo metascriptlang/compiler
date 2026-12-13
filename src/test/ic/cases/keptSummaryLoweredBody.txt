@@ -1,0 +1,86 @@
+A kept session's first build reads a routine's write summary from its lowered body, as a cold build does: b.ms's
+chain() copies `cur` into `path` because peeks() reads an Unowned edge, and a.ms, analysed first, asks for
+peeks()'s summary before b.ms notes its own routines. The modules sit outside the build root so they are not
+reloadable units.
+#!VERIFY
+#!FILE build.ms
+const config = {
+	entry: "./main.ms",
+};
+export default config;
+#!FILE ../lib/a.ms
+import { Node, probe } from "./b";
+
+export function useB(n: Node): boolean {
+	return probe(n);
+}
+
+export function tagOf(n: Node): int32 {
+	return n.tag;
+}
+#!FILE ../lib/b.ms
+import { tagOf } from "./a";
+
+export class Info {
+	back: Unowned<Info> | null = null;
+	owner: Node | null = null;
+}
+
+export class Node {
+	next: Node | null = null;
+	info: Info | null = null;
+	tag: int32 = 0;
+}
+
+function peeks(n: Node): boolean {
+	let t: Info | null = n.info;
+	while (t != null && t.back != null) t = t.back;
+	return t != null && t.owner != null;
+}
+
+export function probe(n: Node): boolean {
+	return peeks(n);
+}
+
+function step(n: Node): Node | null {
+	return tagOf(n) == 7 ? new Node() : n.next;
+}
+
+export function chain(n: Node): Node[] {
+	const path: Node[] = [];
+	let cur: Node | null = step(n);
+	while (cur != null) {
+		match (cur.tag) {
+			1 => {
+				path.push(cur);
+				return path;
+			},
+			_ => {
+				if (!peeks(cur)) path.push(cur);
+				cur = step(cur);
+			},
+		}
+	}
+	return path;
+}
+#!FILE main.ms
+import { Node, chain } from "../lib/b";
+import { useB } from "../lib/a";
+
+const a = new Node();
+const b = new Node();
+b.tag = 1;
+a.next = b;
+console.log(`${chain(a).length} ${useB(a)}`);
+#!STEP expect: 1 false
+#!FILE ../lib/a.ms
+import { Node, probe } from "./b";
+
+export function useB(n: Node): boolean {
+	return probe(n);
+}
+
+export function tagOf(n: Node): int32 {
+	return n.tag + 0;
+}
+#!STEP expect: 1 false
