@@ -73,6 +73,28 @@ export function parseIntStr(s: string): int32 {
 	return result;
 }
 
+export function parseWholeNumber(s: string, most: int64): int64 {
+	if (s.byteLength == 0 || (s.byteLength > 1 && s.byteAt(0) == "0".code)) return -1;
+	let value: int64 = 0;
+	for (let i = 0; i < s.byteLength; i += 1) {
+		const ch = s.byteAt(i);
+		if (ch < "0".code || ch > "9".code) return -1;
+		const digit = (ch - "0".code) as int64;
+		if (value > (most - digit) / 10) return -1;
+		value = value * 10 + digit;
+	}
+	return value;
+}
+
+test "parseWholeNumber reads plain decimal digits up to its bound and refuses anything else" {
+	assert parseWholeNumber("0", 5) == 0 && parseWholeNumber("4000000000", 9223372036854775807) == 4000000000;
+	assert parseWholeNumber("9223372036854775807", 9223372036854775807) == 9223372036854775807;
+	for (const bad of ["", "-1", "+1", " 1", "1 ", "1x", "01", "9223372036854775808", "99999999999999999999"]) {
+		assert parseWholeNumber(bad, 9223372036854775807) == -1, bad;
+	}
+	assert parseWholeNumber("2147483647", 2147483647) == 2147483647 && parseWholeNumber("2147483648", 2147483647) == -1;
+}
+
 export function numericLiteralIsFloat(s: string): boolean {
 	if (s.byteLength > 2 && s.charAt(0) == "0") {
 		const prefix = s.charAt(1);
