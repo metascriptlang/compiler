@@ -34,6 +34,13 @@ test "a default value is checked where it is declared, seeing only the parameter
 	assert strictErrorCount("function label(name: string, shown: string = name): string { return shown; }") == 0;
 }
 
+test "an untyped parameter takes the type of its default" {
+	assert hasError("function q(n = 1): string { return `${n}`; }\nq(\"x\");", "got string, expected int32");
+	assert hasError("class K { m(s = \"a\"): string { return s; } }\nnew K().m(2);", "got int32, expected string");
+	assert hasError("function e(xs = []): int32 { return xs.length; }", "cannot infer the type of parameter 'xs' from its default — annotate the parameter");
+	assert strictErrorCount("function plain(v: int32): string { return `<${v}>`; }\nfunction q(g = plain, n = 1, s = \"a\"): string { return g(n) + s; }\nconst r = q();\nconst a = (k = 2): int32 => k + 1;") == 0;
+}
+
 test "a default value that reads an earlier parameter takes the argument at the call" {
 	const pre = "function label(name: string, shown: string = name): string { return name + shown; }\n"
 		+ "function next(): string { return \"n\"; }\n";

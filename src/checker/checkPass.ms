@@ -1343,7 +1343,7 @@ function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): void {
 	const fnType = sym.symbolType;
 	if (fnType == null || fnType.kind != TypeKind.Function) return;
 	if (recordsConsumed() && returnInferredFromBody(sym)) recordConsumed(sym.modulePath);
-	if (!isUnresolvedType(fnType.typeReturn)) return;
+	if (!isUnresolvedType(fnType.typeReturn) && !hasParamTypedByDefault(sym)) return;
 	const decl = sym.declNode;
 	if (decl == null || sym.overloads.length > 0) return;
 	const local = decl.kind == NodeKind.VariableDecl && _forwardLocals.has(sym);
@@ -1361,7 +1361,7 @@ function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): void {
 		return;
 	}
 	const discarded = discardedCall(ctx, read);
-	if (discarded != null && laterInTheModuleWalk(ctx, sym, decl)) {
+	if (discarded != null && laterInTheModuleWalk(ctx, sym, decl) && !hasParamTypedByDefault(sym)) {
 		_discardedInFlightCalls.push({ call: discarded, sym });
 		return;
 	}
@@ -1372,7 +1372,7 @@ function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): void {
 		const bodyCtx = enterOwnerModule(ctx, sym);
 		const owned = sym.declNode;
 		const fnAfter = sym.symbolType;
-		if (bodyCtx != null && owned != null && fnAfter != null && fnAfter.kind == TypeKind.Function && isUnresolvedType(fnAfter.typeReturn)) {
+		if (bodyCtx != null && owned != null && fnAfter != null && fnAfter.kind == TypeKind.Function && (isUnresolvedType(fnAfter.typeReturn) || hasParamTypedByDefault(sym))) {
 			if (owned.kind == NodeKind.FunctionDecl) demandFunctionBody(bodyCtx, owned, sym);
 			else if (owned.kind == NodeKind.MethodDecl) demandMethodBody(bodyCtx, owned, sym);
 		}
@@ -1380,6 +1380,20 @@ function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): void {
 	} finally {
 		leaveOwner(depth);
 	}
+}
+
+function hasParamTypedByDefault(sym: Symbol): boolean {
+	const decl = sym.declNode;
+	const defaults = decl == null ? null
+		: decl.kind == NodeKind.FunctionDecl ? (decl.data as FunctionDeclData).fnDefaults
+		: decl.kind == NodeKind.MethodDecl ? (decl.data as MethodDeclData).methodDefaults
+		: null;
+	if (defaults == null) return false;
+	const params = sym.symbolType.typeChildren;
+	for (let i = 0; i < defaults.length && i < params.length; i += 1) {
+		if (defaults[i] != null && isUnresolvedType(params[i])) return true;
+	}
+	return false;
 }
 
 function returnInferredFromBody(sym: Symbol): boolean {
@@ -2335,6 +2349,7 @@ function checkClassMemberNode(ctx: CheckerContext, node: Node, className: string
 			}
 			if (extendsParentClass(classType)) refuseThisBeforeSuper(ctx, d.ctorBody);
 			node.paramSyms = checkFunctionBody(ctx, ctorSym, ctorParams, d.ctorBody, ctorLocs, ctorDefaults);
+			if (node.nodeType != null && node.nodeType.kind == TypeKind.Function) settleParamsTypedByDefault(node.nodeType, ctorSym.symbolType, 1);
 			noteCtorSunkParams(ctx, ctorSym, node, classType.sym);
 		},
 		NodeKind.BlockStmt => checkStaticBlockMember(ctx, node, classType.sym),
@@ -2378,8 +2393,17 @@ function checkMethodBody(ctx: CheckerContext, node: Node, sym: Symbol, classType
 	settleReturnInference(ctx, sym, d.methodName, d.methodFlags, d.nameLocation, outer);
 	settleDiscardedCalls(sym);
 	settleSelfReads(ctx, sym);
-	if (node.nodeType != null && node.nodeType != sym.symbolType && node.nodeType.kind == TypeKind.Function) node.nodeType.typeReturn = sym.symbolType.typeReturn;
+	if (node.nodeType != null && node.nodeType != sym.symbolType && node.nodeType.kind == TypeKind.Function) {
+		node.nodeType.typeReturn = sym.symbolType.typeReturn;
+		settleParamsTypedByDefault(node.nodeType, sym.symbolType, 0);
+	}
 	if (d.methodIsStatic) closeScope(ctx.table);
+}
+
+function settleParamsTypedByDefault(held: Type, settled: Type, receiverSlots: int32): void {
+	for (let i = 0; i < held.typeChildren.length && i + receiverSlots < settled.typeChildren.length; i += 1) {
+		if (isUnresolvedType(held.typeChildren[i])) held.typeChildren[i] = settled.typeChildren[i + receiverSlots];
+	}
 }
 
 function openStaticReceiverScope(ctx: CheckerContext, owner: Symbol | null): void {
@@ -3443,8 +3467,12 @@ export function checkFunctionBody(ctx: CheckerContext, sym: Symbol, params: stri
 			const at = (paramLocs != null && i < paramLocs.length && paramLocs[i] != null) ? paramLocs[i] : body.location;
 			addError(ctx, "a destructured parameter needs a type annotation", at.line, at.column);
 		}
+		if (defaults != null && i < defaults.length && defaults[i] != null) {
+			const typedByDefault = isUnresolvedType(paramType) && sym != null && sym.symbolType.kind == TypeKind.Function && i < sym.symbolType.typeChildren.length;
+			paramType = checkDefaultInParamScope(ctx, defaults, i, param, paramType);
+			if (typedByDefault) sym.symbolType.typeChildren[i] = paramType;
+		}
 		paramTypes.push(paramType);
-		if (defaults != null && i < defaults.length && defaults[i] != null) checkDefaultInParamScope(ctx, defaults, i, paramType);
 		const paramSym = paramSymbol(ctx, body, i, param, SymbolKind.Parameter, paramType);
 		if (sinkParam) setFlag(paramSym, SymbolFlag.Sink);
 		// Set declaration location for go-to-definition

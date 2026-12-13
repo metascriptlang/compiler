@@ -4993,8 +4993,8 @@ export function checkAnonymousFunction(ctx: CheckerContext, name: string, params
 			// Contextual fallback: untyped param inherits expected param type
 			pType = ctxParamTypes[pi];
 		}
+		if (defaults != null && pi < defaults.length && defaults[pi] != null) pType = checkAnonymousDefault(ctx, defaults, pi, p, pType);
 		paramValueTypes.push(pType);
-		if (defaults != null && pi < defaults.length && defaults[pi] != null) checkAnonymousDefault(ctx, defaults, pi, p, pType);
 		const paramSym = paramSymbol(ctx, body, pi, p, SymbolKind.Parameter, pType);
 		if (paramLocs != null && pi < paramLocs.length && paramLocs[pi] != null) {
 			paramSym.location = paramLocs[pi];
@@ -5148,18 +5148,35 @@ function padLiteralParams(params: string[], paramTypes: string[], node: Node, ex
 	}
 }
 
-export function checkDefaultInParamScope(ctx: CheckerContext, defaults: Node[], at: int32, paramType: Type): void {
+export function checkDefaultInParamScope(ctx: CheckerContext, defaults: Node[], at: int32, param: string, paramType: Type): Type {
 	const def = defaults[at];
-	if (paramType == null || hasGenericParams(paramType) || ctx.inGenericContext > 0) return;
+	if (paramType == null || hasGenericParams(paramType) || ctx.inGenericContext > 0) return paramType;
+	const typedByDefault = paramType.kind == TypeKind.Inferred;
 	const hoistMark = ctx.pendingHoisted.length;
 	const source = cloneNodeForCheck(def);
-	checkExpr(ctx, def, paramType);
-	const checked = def.nodeType != null ? fitNode(ctx, def, paramType, def.nodeType) : def;
+	checkExpr(ctx, def, typedByDefault ? null : paramType);
+	let slot = paramType;
+	let checked = def;
+	if (!typedByDefault) {
+		if (def.nodeType != null) checked = fitNode(ctx, def, paramType, def.nodeType);
+	} else if (refuseGenericRoutineBinding(ctx, def, `parameter '${param}'`)) {
+		slot = errorType();
+	} else if (def.nodeType != null && !isUnresolvedType(def.nodeType)) {
+		const stored = storedTypeOfNullRead(def, def.nodeType, def.nodeType);
+		slot = closureStorageType(stored);
+		if (holdsInferred(slot)) {
+			addError(ctx, `cannot infer the type of parameter '${param}' from its default — annotate the parameter`, def.location.line, def.location.column);
+			slot = errorType();
+		} else if (slot != stored) {
+			checked = fitNode(ctx, def, slot, stored);
+		}
+	}
 	noteDefaultSource(checked, source);
 	ctx.pendingHoisted.shrink(hoistMark);
 	noteDefaultCheckedAtDeclaration(def);
 	noteDefaultCheckedAtDeclaration(checked);
 	defaults[at] = checked;
+	return slot;
 }
 
 // `x?: T` parses to a null default, so it counts as defaulted here.
@@ -5183,15 +5200,17 @@ export function carryDefaults(ctx: CheckerContext, fnType: Type, name: string, d
 	fnType.defaultsFrom = routine;
 }
 
-function checkAnonymousDefault(ctx: CheckerContext, defaults: Node[], at: int32, param: string, paramType: Type): void {
-	if (!isUnresolvedType(paramType)) {
-		checkDefaultInParamScope(ctx, defaults, at, paramType);
-	} else {
+function checkAnonymousDefault(ctx: CheckerContext, defaults: Node[], at: int32, param: string, paramType: Type): Type {
+	let slot = paramType;
+	if (isUnresolvedType(paramType) && ctx.inGenericContext > 0) {
 		const hoistMark = ctx.pendingHoisted.length;
 		checkExpr(ctx, defaults[at], null);
 		ctx.pendingHoisted.shrink(hoistMark);
+	} else {
+		slot = checkDefaultInParamScope(ctx, defaults, at, param, paramType);
 	}
 	refuseCapturedDefaultRead(ctx, defaults[at], param, ctx.table.current);
+	return slot;
 }
 
 // A default is filled at each call in the module scope of the function that declares it, so a
