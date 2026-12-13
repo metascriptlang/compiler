@@ -414,8 +414,8 @@ function fmtChecks(): void {
 	record("fmt with no value after --exclude is refused", "refused", run(dir, ["fmt", "src", "--exclude"]).includes("--exclude: expected a path") ? "refused" : "accepted");
 }
 
-function foreignBuild(dir: string, fakes: string, args: string[]): string {
-	const r = execFileCapture("env", [`PATH=${fakes}`, compiler, "build", "--colors=off", "-j1",
+function foreignBuild(dir: string, fakes: string, args: string[], jobs: string[] = ["-j1"]): string {
+	const r = execFileCapture("env", [`PATH=${fakes}`, compiler, "build", "--colors=off", ...jobs,
 		`--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, ...args], dir);
 	return plain(r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`);
 }
@@ -451,7 +451,7 @@ function foreignRunChecks(): void {
 		["wasm", target("wasm", "wasm32", "")],
 		["mac", target("macos", same, "")],
 	];
-	const lines: string[] = ['import { executable, runArtifact, path } from "std/build";'];
+	const lines: string[] = ['import { executable, runArtifact, path, step } from "std/build";'];
 	for (const node of nodes) {
 		lines.push(`export const ${node[0]} = executable({ entry: path("main.ms")${node[1] == "" ? "" : `, target: ${node[1]}`} });`);
 		lines.push(`export const ${node[0]}Run = runArtifact(${node[0]});`);
@@ -461,8 +461,10 @@ function foreignRunChecks(): void {
 	lines.push('export const muslChecked = runArtifact(musl, [], { expectExitCode: 0 });');
 	lines.push('export const muslSkipped = runArtifact(musl, [], { expectExitCode: 0, skipForeignChecks: true });');
 	lines.push('export const muslUncheckedSkip = runArtifact(musl, [], { skipForeignChecks: true });');
+	lines.push(`export const every = step({ description: "every target", inputs: [${nodes.map((node: string[]): string => node[0]).join(", ")}] });`);
 	put(`${dir}/build.ms`, lines.join("\n"));
 	const here = `${dir}/fake:/usr/bin:/bin`;
+	foreignBuild(dir, here, ["every"], []);
 	const built: string[] = [];
 	for (const node of nodes) {
 		if (node[0] == "native" || !foreignBuild(dir, here, [node[0]]).startsWith("exit ")) built.push(node[0]);
