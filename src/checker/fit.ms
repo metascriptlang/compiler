@@ -2,11 +2,11 @@
 // Split out of checkExprPass.ms — depends on the expression dispatcher only
 // through the checkerCallbacks door.
 
-import { ArrayAccessData, BinaryExprData, CallingConvention, FunctionDeclData, HiddenDerefData, IdentifierData, MemberExprData, Node, NodeData, NodeFlag, NodeKind, NumberLiteralData, SourceLocation, Symbol, Type, TypeAssertionData, TypeKind, TypeFlag, UnaryExprData, VariableDeclData, createNode, createNodeAt, CallExprData, StringLiteralData, YieldExprData, ArrayLiteralData, ConditionalExprData, HiddenStdConvData, ObjectLiteralData, SymbolKind, SymbolFlag, SizeofExprData, UpdateExprData, BuiltinKind } from "../ast/node";
+import { ArrayAccessData, BinaryExprData, CallingConvention, HiddenDerefData, IdentifierData, MemberExprData, Node, NodeData, NodeFlag, NodeKind, NumberLiteralData, SourceLocation, Symbol, Type, TypeAssertionData, TypeKind, TypeFlag, UnaryExprData, VariableDeclData, createNode, createNodeAt, CallExprData, StringLiteralData, YieldExprData, ArrayLiteralData, ConditionalExprData, HiddenStdConvData, ObjectLiteralData, SymbolKind, SymbolFlag, SizeofExprData, UpdateExprData, BuiltinKind } from "../ast/node";
 import { refusePrivateField, hiddenPrivateField, declaringSymOf } from "./visibility";
 import { TokenKind, createToken } from "../lexer/token";
 import { variantIndexInUnion, sameGenericBase, TypeRelation, maybePayloadWidenSlot, structuralMemberIndex, keyDroppedIntoUnion, sameNominal, typeRelation, convertsImplicitly, numericConvRefuses, numericRefusalReason, refusesIntConv, isUnsignedIntegerType, dropsReadonlyView, explainStructuralPrefix, isAnonStructAdoption, isAssignable, isValueStructDecl, valueStructBaseDepth, isNominalMismatch, isReinterpretUnsafe, isStructIntoPtr, needsStdConv, nonNullMemberOfNullable, sameType, unionOrderHint, isStructIntoRef, isRefIntoValue, isAnonLiteralName, crossesCharBoundary, returnReprRefusal, unownedElementsRefusal, arityAdapts, runtimeParams, functionRefusalReason, jsKeptRefusalReason } from "./compat";
-import { CheckerContext, isEngineCheckMode, Severity, ExtensionMethod, isGenericFn, addError, addWarning, sgRecordSym, findAllExtensionsByName, findFirstMatchingExt, resolveOperatorCall, resolveUserOperator, extDeclaresReceiver, newSym, markUsedIn } from "./context";
+import { CheckerContext, isEngineCheckMode, Severity, ExtensionMethod, isGenericFn, routineFlags, addError, addWarning, sgRecordSym, findAllExtensionsByName, findFirstMatchingExt, resolveOperatorCall, resolveUserOperator, extDeclaresReceiver, newSym, markUsedIn } from "./context";
 import { unionOfTypes, canonicalizeBranchJoin, isPointerKindJoinPair, joinedPointerMember } from "./flow";
 import { typeAsReadName, heldProperty, heldOfMember, isReadonlyArray, isVarargs, createOwned, ownedClosureIn, peelTransparentInstance, isNullableShape, errorType, createUnionInOrder, heldKindNames, createUnifyBindings, unifyType, closureStorageType, isTagCarriedUnion, inlineVariantStruct, BITSET_MAX_MEMBERS, bitSetElemType, createBitSet, isOrdinalEnum, booleanType, createMaybeType, createPrimitive, createUnion, float64Type, hasGenericParams, inferredType, int32Type, integerRank, isAtomicRef, isFloatType, isIntegerType, isMaybeType, isNarrowingIntConv, isNumeric, unknownRefusal, unknownRefusalText, UnknownRefusal, isWideningInt64Conv, isPrimitiveUnionMember, jsValueKind, isStringLike, withoutNullMember, isUnknownType, isUnresolvedType, nullType, numberType, peelToStructOrUnion, skipModifier, stringType, typeDisplayName, unwrapRef, unwrapRefNullUnion, voidType, withoutReadonlyView, isReadonlyView, distinctWidenBody, brandBase, distinctBody, PEEL_MAX_DEPTH, PEEL_ALIAS, peelThrough, isAwaitable, awaitedType, isResult, runtimeClassSym, objectConversion, ObjConv, enumOrdinalBounds, literalBase, classAncestorInstance, createIterator, maybePayloadWidenSlot, anonStructName, createRef, createStruct, createArray, isDiscriminatedUnion, jsMemberKind, findSharedUnitDiscriminant, findSharedEnumDiscriminant, createStringLiteral, primitiveMemberHits, typeofResultType, isTypeofResultType, isPrimitiveKindName, holdsNoExactKind, variantIndexInUnion, typeofTagOf, primitiveKindName, classParentOf, unionMemberDisplay, isArrayShaped, holdsFalsyValue, unwrapMaybeType, literalUnionBase, isLiteralSet, holdsNumberLiteral, widenNumberLiteralType, numberLiteralSet, functionSlotOf, isSendableFunction, createSendable, isNoThrowFunction, createNoThrow, instantiatedUnionBehind, isOwnedRef, withoutOwned, createOwned, withoutUnowned, createReadonlyView } from "./types";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
@@ -1306,10 +1306,20 @@ export function synthCStringConv(expr: Node, cstr: Type): Node {
 	return conv;
 }
 
+// A generic function or static method read as a value, by name or through its class or namespace: it has no
+// concrete type until a function-typed slot instantiates it.
+export function genericRoutineRead(expr: Node): Symbol | null {
+	if (expr.kind != NodeKind.Identifier && expr.kind != NodeKind.MemberExpr) return null;
+	const sym = expr.resolvedSym;
+	if (sym == null || sym.symbolKind != SymbolKind.Function || sym.symbolType == null || expr.nodeType == null || !hasGenericParams(expr.nodeType)) return null;
+	const names = sym.symbolType.typeNames;
+	if (names != null && names.length > 0 && names[0] == "this") return null;
+	return isGenericFn(routineFlags(sym.declNode)) ? sym : null;
+}
+
 export function instantiateGenericFnValue(ctx: CheckerContext, expr: Node, formal: Type): boolean {
-	const sym = expr.kind == NodeKind.Identifier ? expr.resolvedSym : null;
-	if (sym == null || sym.declNode == null || sym.declNode.kind != NodeKind.FunctionDecl || sym.symbolType == null) return false;
-	if (!isGenericFn((sym.declNode.data as FunctionDeclData).fnFlags)) return false;
+	const sym = genericRoutineRead(expr);
+	if (sym == null) return false;
 	const target = skipModifier(formal) ?? formal;
 	const fnType = sym.symbolType;
 	if (target.kind != TypeKind.Function || hasGenericParams(target) || fnType.kind != TypeKind.Function) return false;
