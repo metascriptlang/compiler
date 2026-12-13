@@ -341,6 +341,22 @@ Each site writes a value cast `as uint64` into a `CSize` slot (a local at `std/i
 the wasm Raiser, after the register file stopped reserving its deepest stack up front (`07c37383f11`: 1024 slots, grown
 by segments), is not measured yet.
 
+### 2026-12-12: rowsEl and haro run on the wasm Raiser
+
+`1a6258c21355` writes the four sites `as CSize`. On its tree (rtx, `run-remote.sh --linux-kernel emsdk --cores 8`, load
+not recorded; the wasm compiler built by a native candidate of the same tree, because the host `msc` reads its installed
+std), `msc build src/index.ms --os=emcc --danger` took 727 s and the apps ran under node `--experimental-wasm-jspi` as
+`run --target=raiser --danger`, one run each:
+
+```
+wasm compiler build rc=0 in 727 s
+wasm raiser rowsEl rc=0 wall 13 s: rows iter=20 ms=6933 check=903171
+wasm raiser haro rc=0 wall 9 s: haro iter=40 ms=5419 check=45922760
+```
+
+rowsEl now runs on the wasm Raiser, checksum equal to C. One run on a loaded host: compare with a native arm measured in
+the same call before reading a ratio; the micro rows of this section were not rerun.
+
 ### 2026-11-22
 
 Commit `430727b2c56`, on this Mac (M3 Max, no remote Mac free), load 7.9 before, 12.9 after: compare the ratio of the two
