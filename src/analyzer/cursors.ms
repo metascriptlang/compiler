@@ -52,6 +52,8 @@ const VF_IS_REASSIGNED: int32 = 4;
 const VF_IS_COND_REASSIGNED: int32 = 8;
 const VF_IS_PARAM: int32 = 16;
 const VF_ASSIGNED: int32 = 32;
+const VF_ALIASES_GLOBAL: int32 = 64;
+const VF_NOT_A_BORROW: int32 = VF_PREVENT_CURSOR | VF_ALIASES_GLOBAL;
 
 let borrowedSlots: string[][] = [];
 let viewSources: int32[][] = [];
@@ -219,7 +221,7 @@ function onlyOtherPartitions(p: Partitions, roots: Symbol[], viewRoot: int32): b
 	if (roots.length == 0) return false;
 	for (const r of roots) {
 		const id = variableId(p, r);
-		if (id < 0 || (p.vars[id].flags & (VF_IS_PARAM | VF_PREVENT_CURSOR)) != 0 || ufRoot(p, id) == viewRoot) return false;
+		if (id < 0 || (p.vars[id].flags & (VF_IS_PARAM | VF_NOT_A_BORROW)) != 0 || ufRoot(p, id) == viewRoot) return false;
 	}
 	return true;
 }
@@ -1037,7 +1039,7 @@ function deps(w: WriteEffects, p: Partitions, dest: Symbol | null, src: Node): v
 		const viewedId = variableId(p, srcSym);
 		if (viewsThroughEdges && viewedId >= 0 && unownedViews[viewedId]) unownedViews[destId] = true;
 		if (hasFlag(srcSym, SymbolFlag.Global)) {
-			if (!judgedImmutableModuleConst(srcSym) && !lentModuleElement(dest!)) p.vars[destId].flags = p.vars[destId].flags | VF_PREVENT_CURSOR;
+			if (!judgedImmutableModuleConst(srcSym) && !lentModuleElement(dest!)) p.vars[destId].flags = p.vars[destId].flags | VF_ALIASES_GLOBAL;
 			continue;
 		}
 		const srcId = variableId(p, srcSym);
@@ -1052,7 +1054,8 @@ function deps(w: WriteEffects, p: Partitions, dest: Symbol | null, src: Node): v
 				p.vars[destId].flags = p.vars[destId].flags | VF_PREVENT_CURSOR;
 			}
 			// Source is reassigned or prevented → can't borrow
-			if ((p.vars[srcId].flags & (VF_IS_REASSIGNED | VF_PREVENT_CURSOR)) != 0 && !(hasFlag(dest!, SymbolFlag.ForVar) && unassignedTemp(p, srcId))) {
+			const srcStops = VF_IS_REASSIGNED | VF_PREVENT_CURSOR | (lentModuleElement(dest!) ? 0 : VF_ALIASES_GLOBAL);
+			if ((p.vars[srcId].flags & srcStops) != 0 && !(hasFlag(dest!, SymbolFlag.ForVar) && unassignedTemp(p, srcId))) {
 				p.vars[destId].flags = p.vars[destId].flags | VF_PREVENT_CURSOR;
 			}
 			// Source reassigned to different target → can't borrow
@@ -1325,7 +1328,7 @@ function computeCursorDecisions(w: WriteEffects, p: Partitions, defs: LocalDefs)
 		if ((v.flags & VF_IS_PARAM) != 0) { i += 1; continue; }
 		// Must not own data, be prevented, or be conditionally reassigned
 		const condReassigned = isViewVar(p, i) ? 0 : VF_IS_COND_REASSIGNED;
-		if ((v.flags & (VF_OWNS_DATA | VF_PREVENT_CURSOR | condReassigned)) != 0) {
+		if ((v.flags & (VF_OWNS_DATA | VF_NOT_A_BORROW | condReassigned)) != 0) {
 			i += 1; continue;
 		}
 
