@@ -62,12 +62,12 @@ function withP(generic: string, body: string): string {
 
 test "a generic function or method read with no destination is refused in an array literal, an untyped let and an inferred return" {
 	const generic = "function id<T>(x: T): T { return x; }\nfunction apply<F>(f: F): F { return f; }\nclass P {\n\tpick<U>(u: U): U { return u; }\n}\n";
-	assert refusedOnEveryBackend(withP(generic, "\tconst g = [id];"), "cannot instantiate: 'T'") == "";
+	assert refusedOnEveryBackend(withP(generic, "\tconst g = [id];"), "'id' is generic") == "";
 	assert refusedOnEveryBackend(withP(generic, "\tconst g = [p.pick];"), "cannot instantiate: 'U'") == "";
-	assert refusedOnEveryBackend(withP(generic, "\tconst g = [[id]];"), "cannot instantiate: 'T'") == "";
-	assert refusedOnEveryBackend(withP(generic, "\tlet f = id;"), "cannot instantiate: 'T'") == "";
-	assert refusedOnEveryBackend(generic + "function r() { return id; }\nfunction main(): void {\n\tr();\n}", "cannot instantiate: 'T'") == "";
-	assert refusedOnEveryBackend(generic + "function main(): void {\n\tconst r = () => id;\n}", "cannot instantiate: 'T'") == "";
+	assert refusedOnEveryBackend(withP(generic, "\tconst g = [[id]];"), "'id' is generic") == "";
+	assert refusedOnEveryBackend(withP(generic, "\tlet f = id;"), "'id' is generic") == "";
+	assert refusedOnEveryBackend(generic + "function r() { return id; }\nfunction main(): void {\n\tr();\n}", "'id' is generic") == "";
+	assert refusedOnEveryBackend(generic + "function main(): void {\n\tconst r = () => id;\n}", "'id' is generic") == "";
 	assert refusedOnEveryBackend(withP(generic, "\tconst g = apply(p.pick);"), "cannot instantiate") == "";
 	assert compileToC(withP(generic, "\tconst g: ((x: int32) => int32)[] = [id, p.pick];\n\tconsole.log(g[0](1));")).ok;
 	assert compileToJSWithStd(withP(generic, "\tconst g: ((x: int32) => int32)[] = [id, p.pick];\n\tconsole.log(g[0](1));")).ok;
