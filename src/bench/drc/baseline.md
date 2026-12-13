@@ -104,12 +104,36 @@ Against the reference's ORC, by median wall time:
   counts, 1.240 s against 1.290 s, 78.5 MB), the reference frees nothing (0 frees, 611 MB) and takes 0.310 s. This is
   the cost of the kept hand-over of AN-47, stated on a tree build: the hand-over shape costs what the shape with one
   later read costs. A constructor fed temporaries pays nothing (`binaryTrees`: `rc.inc` 0, no registration).
-- Behind on the view arms: `viewSlice` 30x (28.4 G instructions against 1.27 G, one `rc.inc` per call), `viewWhole`
-  3.0x (42.9 G against 16.4 G, no rc work). The cause is not traced: the counts say it is not allocation, and on
-  `viewWhole` not reference counting either.
+- The view arms of this table are superseded by the next section: `viewSlice` was 30x (28.4 G instructions against
+  1.27 G, one `rc.inc` per call) and `viewWhole` 3.0x (42.9 G against 16.4 G) here, from a whole-array copy before
+  each call and a counted temp of the source.
 
-Not verified: any arm on Linux or x86-64, the reference's other managers, why the load line still read 18.80 as the
-window opened, and the cause of the view arms' gap.
+Not verified: any arm on Linux or x86-64, the reference's other managers, and why the load line still read 18.80 as the
+window opened.
+
+## The view arms after arc unified-drc (2026-12-13)
+
+m1m (Apple M1 Pro), quiet window (`run-remote.sh --host m1m --quiet 20`), main 07e679f39b7f built by the host's `msc`
+as `--danger --lto=off`, `bench.ms` built `--danger`; the reference is Nim 2.2.2's C for `bench.nim` (`-d:danger
+--mm:orc`) compiled with `clang -O3`, as in the table above; 7 runs each, `/usr/bin/time -l`. The load line read
+`13.30 8.83 5.31` at the start (the decay of jobs that had just ended) and `13.79 9.17 5.49` at the end; the 7 runs of
+each row span at most 0.12% in instructions (the reference's first `viewSlice` run took 0.35 s wall, the others 0.07). Every pair printed the same checksum. Recipe: `zprobe/viewcost/run9.sh` of
+worktree unified-drc (untracked); the arms' other columns were not rerun.
+
+| arm | variant | wall s (median) | G instructions (median, min–max) |
+|---|---|---|---|
+| `viewSlice` | ms | 0.08 | 1.972 (1.972–1.973) |
+| | nim-orc | 0.07 | 1.271 (1.271–1.273) |
+| `viewWhole` | ms | 0.84 | 16.452 (16.452–16.453) |
+| | nim-orc | 0.83 | 16.372 (16.372–16.373) |
+
+`viewWhole` is level (1.005x in instructions). `viewSlice` is 1.55x in instructions and within the 10 ms resolution in
+wall time. What changed: the keep no longer copies the source when the callee reads the view only before it may write
+the source, and a `let` no statement writes takes no counted temp (NIM-REF AN-36, ledger
+`~/metascript/.wt/traces/unified-drc/view-argument-cost.md` R7, R12). What remains of `viewSlice` is about 35
+instructions a call; the ledger's decomposition (R8, a tree before these fixes) puts about 45 of them on `-fwrapv`,
+which `--danger` passes and the reference does not, and 37 of those 45 are not isolated. A callee that reads the view
+after it may grow the source still copies the whole array (card `~/metascript/.inbox/compiler/2026-12-13-a-kept-slice-copies-the-whole-array-not-its-window.md`); no arm measures it.
 
 ## Earlier numbers, not a baseline
 
