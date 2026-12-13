@@ -769,6 +769,7 @@ function argumentEffect(dispatchRegistry: DispatchRegistry, site: Node, arg: Nod
 	return e == Effect.StoresBorrowed || e == Effect.ActorReach ? null : cause(arg, "passes a function value");
 }
 
+const UNSEEN_CALLEE_ADVICE = "; a callee the checker cannot see counts as reaching module state, so declare the function value Sendable<...> to call it there";
 const HOLDER_ADVICE = "; a callee answers for the function values its parameters hold only when its caller built them, so build the value in the code that hands it on, or declare the function field Sendable<...>";
 
 function unjudgedHolder(dispatchRegistry: DispatchRegistry, site: Node, part: Node, e: Effect): EffectCause | null {
@@ -1546,7 +1547,9 @@ export function callEffect(dispatchRegistry: DispatchRegistry, call: Node, e: Ef
 		if (callee != null && callee.kind == NodeKind.Identifier && boundRoutine(callee.resolvedSym) != null) {
 			return through(call, "calls '" + (callee.data as IdentifierData).name + "'", boundRoutineEffect(dispatchRegistry, callee.resolvedSym!, e));
 		}
-		return e == Effect.StoresBorrowed || e == Effect.ActorReach ? null : cause(call, "calls a function value");
+		if (e == Effect.StoresBorrowed || e == Effect.ActorReach) return null;
+		const unseen = cause(call, "calls a function value");
+		return reachesModuleState(e) ? { site: unseen.site, text: unseen.text, advice: UNSEEN_CALLEE_ADVICE } : unseen;
 	}
 	if (hasFlag(sym!, SymbolFlag.GeneratedOp) || isStdBuiltinWritingNothing(sym!) || isScalarToString(call, sym!)) return null;
 	if (e == Effect.Throws && hasFlag(sym!, SymbolFlag.Throws)) return { site: call, text: cause(call, "calls '" + sym!.name + "'").text + ", which is marked @throws" };
