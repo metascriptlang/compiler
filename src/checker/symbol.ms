@@ -122,6 +122,11 @@ export function markImmutableModuleConst(sym: Symbol): void {
 	setFlag(sym, SymbolFlag.ImmutableModuleConst);
 }
 
+export function withLiveConstVerdict(live: Readonly<Symbol>, flags: BitSet<SymbolFlag>): BitSet<SymbolFlag> {
+	if (!carriesConstProof(live)) return flags;
+	return isFlaggedImmutableModuleConst(live) ? flags.incl(SymbolFlag.ImmutableModuleConst) : flags.excl(SymbolFlag.ImmutableModuleConst);
+}
+
 export function forgetImmutableModuleConst(sym: Symbol): void {
 	if (carriesConstProof(sym)) sym.symFlags = sym.symFlags.excl(SymbolFlag.ImmutableModuleConst);
 }

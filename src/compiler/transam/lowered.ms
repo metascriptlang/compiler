@@ -25,7 +25,7 @@ import { forEachChild } from "../../ast/visitor";
 import { ContractClaim, FactClaim, StoragePath, unitDeclSymbols } from "../../analyzer/writeEffects";
 import { hookScanMark, hookChangeMark, localGenericCount } from "../../checker/instantiate";
 import { DispatchRegistry, defaultsMark, routineFlagTextMark, routineFlagTextKeysFrom, dispatchRegistryVersion, mintJournalOpen, mintJournalTake } from "../../checker/context";
-import { routineFlagMark, hasFlag, hasSymbolKey, symbolKey, SymbolFlag } from "../../checker/symbol";
+import { routineFlagMark, hasFlag, hasSymbolKey, symbolKey, SymbolFlag, withLiveConstVerdict } from "../../checker/symbol";
 import { ctorVariantRoutines } from "../../checker/ctorRoutine";
 import { forwardTablesPending } from "../../checker/resolvePass";
 import { linkFlags, linkObjects } from "../../utils/linkState";
@@ -2038,7 +2038,7 @@ function applyUnit(p: OpenUnit): void {
 		live.builtinKind = shell.builtinKind;
 		live.location = shell.location;
 		live.state = shell.state;
-		live.symFlags = shell.symFlags;
+		live.symFlags = withLiveConstVerdict(live, shell.symFlags);
 		live.mutatedParams = shell.mutatedParams;
 		live.sunkParams = shell.sunkParams;
 		live.duVariantSlot = shell.duVariantSlot;
