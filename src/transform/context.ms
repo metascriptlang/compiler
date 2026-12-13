@@ -1,7 +1,7 @@
 // Transform Context — shared state across all transforms
 
 import { CheckerContext, addError, newSym, stampItem, createContext } from "../checker/context";
-import { Node, Type, Symbol, SymbolKind, SymbolState, SourceLocation } from "../ast/node";
+import { Node, Type, TypeFlag, Symbol, SymbolKind, SymbolState, SourceLocation } from "../ast/node";
 import { makeSymbol, setFlag, hasFlag, SymbolFlag } from "../checker/symbol";
 import { noneType } from "../checker/types";
 import { WriteSummaries } from "../analyzer/writeEffects";
@@ -283,15 +283,16 @@ export function flagChecked(sym: Symbol, flag: SymbolFlag): void {
 	setFlag(sym, flag);
 }
 
-export function retypeCheckedParts(t: Type, children: Type[], ret: Type | null, extra: Type | null, inst: Type | null): void {
-	let same = ret == t.typeReturn && extra == t.typeExtra && inst == t.typeInst;
+export function retypeCheckedParts(t: Type, children: Type[], ret: Type | null, extra: Type | null, inst: Type | null, flags: BitSet<TypeFlag>): void {
+	let same = ret == t.typeReturn && extra == t.typeExtra && inst == t.typeInst && flags == t.typeFlags;
 	for (let i = 0; i < children.length; i += 1) if (children[i] != t.typeChildren[i]) same = false;
 	if (same) return;
-	const put = (parts: Type[], r: Type | null, e: Type | null, n: Type | null): void => {
+	const put = (parts: Type[], r: Type | null, e: Type | null, n: Type | null, f: BitSet<TypeFlag>): void => {
 		for (let i = 0; i < parts.length; i += 1) t.typeChildren[i] = parts[i];
 		t.typeReturn = r;
 		t.typeExtra = e;
 		t.typeInst = n;
+		t.typeFlags = f;
 	};
 	if (_checkedWrites != null) {
 		const was: Type[] = [];
@@ -299,9 +300,10 @@ export function retypeCheckedParts(t: Type, children: Type[], ret: Type | null, 
 		const wasRet = t.typeReturn;
 		const wasExtra = t.typeExtra;
 		const wasInst = t.typeInst;
-		_checkedWrites!.push({ undo: (): void => put(was, wasRet, wasExtra, wasInst), redo: (): void => put(children, ret, extra, inst) });
+		const wasFlags = t.typeFlags;
+		_checkedWrites!.push({ undo: (): void => put(was, wasRet, wasExtra, wasInst, wasFlags), redo: (): void => put(children, ret, extra, inst, flags) });
 	}
-	put(children, ret, extra, inst);
+	put(children, ret, extra, inst, flags);
 }
 
 export function mintingChecker(ctx: TransformContext, name: string): CheckerContext {

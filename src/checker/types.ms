@@ -5829,7 +5829,7 @@ export function evictionNeedsElementHook(elem: Type | null): boolean {
 	return countedEvictElement(elem) == null && !isUncountedElement(peelTransparentInstance(elem));
 }
 
-function carriesAsgn(child: Type | null): boolean {
+export function carriesAsgn(child: Type | null): boolean {
 	return child != null && (child.typeFlags.has(TypeFlag.HasAsgn) || child.kind == TypeKind.StringLiteral || isAwaitable(child));
 }
 

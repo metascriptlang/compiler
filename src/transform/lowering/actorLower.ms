@@ -7,7 +7,7 @@
 // - FunctionDecl dispatch (switches on msg kind, calls _impl handlers)
 // - @include("runtime/actor/actor.h") injected for C compilation
 
-import { Node, NodeKind, NodeFlag, SourceLocation, DeclKind, Type, TypeKind,
+import { Node, NodeKind, NodeFlag, SourceLocation, DeclKind, Type, TypeKind, TypeFlag, AttachedOp,
 	ActorDeclData, ClassDeclData, MethodDeclData, ConstructorDeclData,
 	DecoratedDeclData, ExportDeclData, ProgramData,
 	VariableDeclData,
@@ -22,6 +22,7 @@ import { bodyAwaits } from "../../ast/visitor";
 import { hasFlag, setFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { mayHoldCycleRoot, disownStmt, disownReturns } from "./spawnLower";
 import { methodToFunctionDecl } from "./methodToFunction";
+import { userHookOf } from "./destructorLifting";
 import {
 	syntheticToken, makeIdentResolved, makeTypedIdentResolved, makeCall, makeExprStmt, makeReturn,
 	makeVarDecl, makeMember, makeNumber, makeNull, makeAbsent, makeBlock, makeBinary,
@@ -29,7 +30,7 @@ import {
 	makeFnDecl, makeLocalDecl, addGeneratedFn, generatedFnCount, makeMoveExpr, makeDefaultValue, makeAssign, makeIf,
 	ownedInFuture, makeFutureDropClosure,
 } from "../util";
-import { voidType, noneType, createFunction, createPromise, createSink, createRef, createStruct, createPtr, createPrimitive, freshPrimitive, copyTypeShallow, unwrapRefNullUnion, getSysType, isAtomicRef, instantiateGenericBody, typeDisplayName } from "../../checker/types";
+import { voidType, noneType, createFunction, createPromise, createSink, createRef, createStruct, createPtr, createPrimitive, freshPrimitive, copyTypeShallow, unwrapRefNullUnion, getSysType, isAtomicRef, instantiateGenericBody, typeDisplayName, hasAsgnFlag, carriesAsgn } from "../../checker/types";
 import { genericParamsOf, literalBase, setRepr, isReadonlyView, declGenericParams, booleanType } from "../../checker/types";
 import { ctorRoutineFor } from "../../checker/ctorRoutine";
 import { peelHidden } from "../../checker/sendable";
@@ -1363,9 +1364,18 @@ function handleType(h: ActorHandles, t: Type | null): Type | null {
 	if (actor != null) return handleOf(h, actor);
 	if (h.seen.has(t)) return t;
 	h.seen.add(t);
+	const ownedByFields = ownsOnlyThroughFields(t);
 	const children = t.typeChildren.map((c: Type): Type => handleType(h, c) as Type);
-	retypeCheckedParts(t, children, handleType(h, t.typeReturn), handleType(h, t.typeExtra), handleType(h, t.typeInst));
+	const flags = ownedByFields && !children.some(carriesAsgn) ? t.typeFlags.excl(TypeFlag.HasAsgn) : t.typeFlags;
+	retypeCheckedParts(t, children, handleType(h, t.typeReturn), handleType(h, t.typeExtra), handleType(h, t.typeInst), flags);
 	return t;
+}
+
+const USER_HOOK_OPS: AttachedOp[] = [AttachedOp.AttachedDestructor, AttachedOp.AttachedAsgn, AttachedOp.AttachedSink, AttachedOp.AttachedWasMoved, AttachedOp.AttachedDup, AttachedOp.AttachedTrace];
+
+function ownsOnlyThroughFields(t: Type): boolean {
+	if (t.kind != TypeKind.Struct && t.kind != TypeKind.Union && t.kind != TypeKind.Tuple) return false;
+	return hasAsgnFlag(t) && t.typeChildren.some(carriesAsgn) && !USER_HOOK_OPS.some((op: AttachedOp): boolean => userHookOf(t, op) != null);
 }
 
 function isHandle(h: ActorHandles, t: Type | null): boolean {

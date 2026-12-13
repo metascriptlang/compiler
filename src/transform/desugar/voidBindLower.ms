@@ -127,7 +127,7 @@ function materializeVoidSlots(expr: Node, ctx: TransformContext): Node[] {
 			if (t != null && t.typeChildren != null) {
 				const fields: Type[] = [];
 				for (const c of t.typeChildren) fields.push(c != null && c.kind == TypeKind.Void ? nullType() : c);
-				retypeCheckedParts(t, fields, t.typeReturn, t.typeExtra, t.typeInst);
+				retypeCheckedParts(t, fields, t.typeReturn, t.typeExtra, t.typeInst, t.typeFlags);
 			}
 		}
 		return pre;
