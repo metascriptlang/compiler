@@ -760,6 +760,7 @@ interface A2Job {
 	diagnostics: ModuleError[];
 	instances: Node[];
 	cloneInput: boolean;
+	staleCursors: Symbol[];
 	ran: boolean;
 	claims: LowerClaims;
 	asyncModuleBody: boolean;
@@ -1214,6 +1215,7 @@ function transformModuleA2(checked: Node, ctx: CheckerContext, job: A2Job): Node
 
 function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	job.ran = true;
+	for (const sym of job.staleCursors) sym.symFlags = sym.symFlags.excl(SymbolFlag.Cursor);
 	const readsBefore = enterLowerReads(job.modPath);
 	const turnBefore = beginTurnReads(job.modPath);
 	if (lowerReadsOn()) noteMacroBodies(checked, "head");
@@ -5556,6 +5558,7 @@ resetLiftedOps();
 			instances: routed != null ? routed : [],
 
 			cloneInput: session.keep,
+			staleCursors: session.analysedCursors.get(modPath) ?? [],
 			ran: false,
 			claims: { ops: [], contracts: [] },
 			asyncModuleBody: asyncBodies.has(modPath),
@@ -5591,7 +5594,6 @@ resetLiftedOps();
 			const tree = dbLower(session.check.db!, modPath, transformModuleA2, job);
 			if (tree == null) throw new Error(`internal: ${modPath} has no lowered tree after its graph check`);
 			if (job.ran) {
-				for (const sym of session.analysedCursors.get(modPath) ?? []) sym.symFlags = sym.symFlags.excl(SymbolFlag.Cursor);
 				staged.push({ at, job, tree });
 				noteUnitDecls(liftTables, modPath, tree);
 			} else {
