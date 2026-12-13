@@ -156,6 +156,7 @@ import "./atomicCopyRefused";
 import "./heldClock";
 import "./reachHookRows";
 import "./unitPathIndependence";
+import "./testsFilter";
 import "./testsSkipFrom";
 import "./testsIsolated";
 import "./raiserRunFailures";
