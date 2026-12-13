@@ -23,7 +23,7 @@ import {
 	ObjectLiteralData, ArrayLiteralData, ConditionalExprData,
 	ThrowStmtData, SwitchStmtData, SwitchCaseData,
 	FunctionDeclData,
-	MoveExprData, SpreadExprData, NewExprData,
+	MoveExprData, SpreadExprData, NewExprData, UpdateExprData,
 	ExportDeclData, ProgramData,
 	TypeAssertionData, HiddenStdConvData, AttachedOp,
 } from "../ast/node";
@@ -42,6 +42,7 @@ import { makeCtx } from "../transform/testUtil";
 import { RcInfo, classifyType } from "./classify";
 import { isAwaitable, isReadonlyView, withoutReadonlyView, ownedEdgeOf, isSinkTypeForParam } from "../checker/types";
 import { skipConvDfa } from "./alias";
+import { checkedScalarTarget } from "../transform/native/intCheckInject";
 
 // ===== VarFlag (per-variable analysis flags) =====
 
@@ -1057,6 +1058,17 @@ function deps(w: WriteEffects, p: Partitions, dest: Symbol | null, src: Node): v
 	}
 }
 
+function writeThroughPath(p: Partitions, target: Node, intoValueRootsOnly: boolean): Symbol[] {
+	const roots: Symbol[] = [];
+	allRoots(p, target, roots);
+	if (target.kind != NodeKind.Identifier) {
+		for (const r of roots) {
+			if (!intoValueRootsOnly || !isHeapHandle(r)) potentialMutation(p, r);
+		}
+	}
+	return roots;
+}
+
 function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 	if (node == null) return;
 	p.abstractTime += 1;
@@ -1083,11 +1095,7 @@ function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 				trav(w, p, d.right);
 				p.inAsgnSource -= 1;
 
-				const lhsRoots: Symbol[] = [];
-				allRoots(p, d.left, lhsRoots);
-				if (d.left.kind != NodeKind.Identifier) {
-					for (const r of lhsRoots) { potentialMutation(p, r); }
-				}
+				const lhsRoots = writeThroughPath(p, d.left, false);
 				if (d.left.kind == NodeKind.Identifier || !holdsOnlyReadonlyViews(d.left.nodeType)) connectStore(p, lhsRoots, d.left.nodeType, d.right);
 				recordWrite(p, node);
 
@@ -1096,8 +1104,14 @@ function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 				if (lhs != null) deps(w, p, lhs, d.right);
 			} else {
 				trav(w, p, d.right);
+				if (isAssignOp(d.operator)) writeThroughPath(p, d.left, true);
 				recordWrite(p, node);
 			}
+		},
+		NodeKind.UpdateExpr => {
+			const target = (node.data as UpdateExprData).updateArg;
+			trav(w, p, target);
+			writeThroughPath(p, target, true);
 		},
 
 		NodeKind.Identifier => {
@@ -1108,6 +1122,8 @@ function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 			const d = node.data as CallExprData;
 			trav(w, p, d.callee);
 			for (const arg of d.arguments) { trav(w, p, arg); }
+			const checkedTarget = checkedScalarTarget(node);
+			if (checkedTarget != null) writeThroughPath(p, checkedTarget, true);
 			if (readsUnownedEdge(node)) return;
 
 			const keptRoots: Symbol[] = [];
@@ -1766,6 +1782,28 @@ const ENTRIES = BOXES + "struct Narrow<T> { h: int64; k: T; }\n"
 	+ "struct Wide<K, V> { h: int64; k: K; v: V; }\n"
 	+ "function putNarrow<T>(arr: Narrow<T>[], n: Narrow<T>): void { arr[0] = n; }\n"
 	+ "function putWide<K, V>(arr: Wide<K, V>[], n: Wide<K, V>): void { arr[0] = n; }\n";
+
+const HOOKED = "struct R { id: int32; }\nfunction onDestroy(this ref r: R): void {}\nfunction take(n: int32): void {}\n";
+
+test "a value local whose field a compound assignment writes is not a cursor" {
+	const body = inferredNamed(HOOKED + "function f(a: R): void { let c = a; c.id += 10; take(c.id); }", "f");
+	assert !isCursorNamed(body, "c");
+}
+
+test "a value local whose field a step writes is not a cursor" {
+	const body = inferredNamed(HOOKED + "function f(a: R): void { let c = a; c.id++; take(c.id); }", "f");
+	assert !isCursorNamed(body, "c");
+}
+
+test "a value local that is only read stays a cursor" {
+	const body = inferredNamed(HOOKED + "function f(a: R): void { let c = a; take(c.id); }", "f");
+	assert isCursorNamed(body, "c");
+}
+
+test "a class handle whose field a compound assignment writes stays a cursor" {
+	const body = inferredNamed("class C { n: int32 = 0; }\nfunction take(n: int32): void {}\nfunction f(o: C): void { const q = o; q.n += 5; take(q.n); }", "f");
+	assert isCursorNamed(body, "q");
+}
 
 test "a callee that stores a whole element of another value struct type keeps the cursor" {
 	const body = inferredNamed(ENTRIES + "function f(src: Wide<string, Box>[], dst: Narrow<string>[], n: Narrow<string>): void { const c = src[0].v; putNarrow(dst, n); show(c.v); }", "f");
