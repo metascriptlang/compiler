@@ -4,7 +4,7 @@
 import { bareAfterDelim, splitTopLevel, numericLiteralIsFloat, parseNumberLiteral, parseIntegerLiteral, integerLiteralIsBitPattern, fitsInt64Decimal, int64ToDecimal } from "../utils/string";
 import { hashToBase36 as _stdHashToBase36 } from "std/hash";
 import { mangleSeparatedProperty, ModuleNameRoots, buildModuleNameRoots, mangleModuleName } from "../codegen/c/names";
-import { isAnonLiteralName, isAssignable, isUnnamedShape, sameNominal, sameType } from "./compat";
+import { arityAdapts, isAnonLiteralName, isAssignable, isUnnamedShape, sameNominal, sameType } from "./compat";
 import { Type, TypeKind, TypeFlag, SymbolKind, SymbolFlag, SymbolState, CallingConvention, AttachedOp, Symbol, Node, NodeKind, MemberExprData, TypeAliasDeclData, InterfaceDeclData, DecoratedDeclData, ExportDeclData, BuiltinKind } from "../ast/node";
 
 // =====================================================================
@@ -1530,6 +1530,7 @@ export function primitiveMemberHits(formal: Type, exprType: Type): int32[] {
 		let hit = child == exprType;
 		if (!hit && memberEnum != null) hit = child.kind == TypeKind.Enum && sameNominal(child, memberEnum);
 		if (!hit && child.kind != TypeKind.Struct && child.kind != TypeKind.Ref) hit = child.kind == ek;
+		if (hit && ek == TypeKind.Function && child != exprType) hit = isAssignable(exprType, child) || arityAdapts(exprType, child);
 		if (hit) hits.push(vi);
 		vi += 1;
 	}
