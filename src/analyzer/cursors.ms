@@ -470,7 +470,7 @@ function isViewArg(arg: Node): boolean {
 
 function potentialMutationViaArg(p: Partitions, arg: Node): void {
 	if (arg == null || arg.kind == NodeKind.HiddenAddr) return;
-	if (!holdsRefOrPtr(arg.nodeType, 0)) return;
+	if (!holdsRefOrPtr(arg.nodeType)) return;
 	const roots: Symbol[] = [];
 	allRoots(p, arg, roots);
 	for (const r of roots) { potentialMutation(p, r); }
