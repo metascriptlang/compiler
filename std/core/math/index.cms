@@ -27,6 +27,29 @@ export extern function log1p(this typeof Math, x: float64): float64 from "log1p"
 export extern function log2(this typeof Math, x: float64): float64 from "log2";
 export extern function log10(this typeof Math, x: float64): float64 from "log10";
 export extern function hypot(this typeof Math, x: float64, y: float64): float64 from "hypot";
+
+export function hypot(this typeof Math, ...values: float64[]): float64 {
+	let largest = 0.0;
+	let sawNaN = false;
+	for (const v of values) {
+		const size = Math.abs(v);
+		if (size != size) sawNaN = true;
+		else if (size > largest) largest = size;
+	}
+	if (largest == Infinity) return Infinity;
+	if (sawNaN) return NaN;
+	if (largest == 0.0) return 0.0;
+	let sum = 0.0;
+	let carry = 0.0;
+	for (const v of values) {
+		const scaled = Math.abs(v) / largest;
+		const term = scaled * scaled - carry;
+		const next = sum + term;
+		carry = (next - sum) - term;
+		sum = next;
+	}
+	return Math.sqrt(sum) * largest;
+}
 export extern function sin(this typeof Math, x: float64): float64 from "sin";
 export extern function cos(this typeof Math, x: float64): float64 from "cos";
 export extern function tan(this typeof Math, x: float64): float64 from "tan";
