@@ -1,0 +1,16 @@
+An importer adds a subclass of a std class and calls it through the std type: the std units built before the subclass existed are taken, and the program dispatches to the subclass as a cold build does.
+#!FILE main.ms
+const e: Error = new Error("x");
+console.log(e.toString());
+#!STEP expect: Error: x
+#!FILE extra.ms
+export class MyErr extends Error {
+	toString(): string {
+		return `my ${this.message}`;
+	}
+}
+#!FILE main.ms
+import { MyErr } from "./extra";
+const e: Error = new MyErr("x");
+console.log(e.toString());
+#!STEP expect: my x
