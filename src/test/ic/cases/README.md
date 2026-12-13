@@ -47,6 +47,8 @@ sources at every step. The format follows the reference compiler's metamorphic I
   `MSC_FLOWS`); a module not checked again keeps the use read from its kept tree.
 - `parsed: <n>` pins how many modules the warm build's loader parsed (the `load.parse` count of `MSC_FLOWS`); a kept
   session reads the imports of a module whose text did not change from its import record.
+- `vmonly-walked: <n>` pins how many module trees the warm build's vm-only pass walked (the `vmOnly.walked` tally of
+  `MSC_FLOWS`); a module not checked again keeps the references read from its kept tree.
 - `#!VERIFY` runs the warm session under `MSC_IC_VERIFY=1`: after each warm build the session builds the
   same sources cold in a child process and compares every C unit and the diagnostics, in order; a failed
   warm build is compared by its diagnostics alone. The runner checks that verdict against
