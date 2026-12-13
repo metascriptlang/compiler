@@ -18,6 +18,7 @@ import { ctorRoutineOf } from "./ctorRoutine";
 import { lookupModuleProgram, takeInstanceHookChecks } from "./instantiate";
 import { ModuleGraph, addModule, createModule, createModuleGraph } from "../module/graph";
 import { recordBodyRead } from "./bodyReads";
+import { flowTally } from "../compiler/flows";
 import { noteCalleeSinkFormals } from "../compiler/transam/lowerReads";
 
 export enum Effect {
@@ -260,11 +261,16 @@ function judgeModuleConsts(dispatchRegistry: DispatchRegistry, u: CheckedModuleU
 		if (n != null && n.kind == NodeKind.DecoratedDecl) n = (n.data as DecoratedDeclData).decoratedNode;
 		if (n != null && n.kind == NodeKind.ExportDecl) n = (n.data as ExportDeclData).exportedDecl;
 		if (n == null) continue;
-		if (n.kind == NodeKind.VariableDecl && n.resolvedSym != null) isImmutableModuleConst(dispatchRegistry, n.resolvedSym);
+		if (n.kind == NodeKind.VariableDecl && n.resolvedSym != null) judgeModuleConst(dispatchRegistry, n.resolvedSym);
 		if (n.kind == NodeKind.DestructuringDecl && u.ctx != null) {
-			for (const sym of moduleBindingsOf(u.ctx!, n)) isImmutableModuleConst(dispatchRegistry, sym);
+			for (const sym of moduleBindingsOf(u.ctx!, n)) judgeModuleConst(dispatchRegistry, sym);
 		}
 	}
+}
+
+function judgeModuleConst(dispatchRegistry: DispatchRegistry, sym: Symbol): void {
+	flowTally(isFlaggedImmutableModuleConst(sym) ? "consts.flagged" : "consts.judged", 1);
+	isImmutableModuleConst(dispatchRegistry, sym);
 }
 
 function moduleBindingsOf(ctx: CheckerContext, decl: Node): Symbol[] {

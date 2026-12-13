@@ -676,6 +676,8 @@ function adoptLoaderParse(db: TransAmDb, filePath: string, source: string): Pars
 }
 
 function parseSource(db: TransAmDb, filePath: string, source: string): ParsedModule | null {
+	const fParse = flowStart();
+	defer flowStop("db.parse", fParse);
 	// Use lenient parse: LSP needs partial ASTs from incomplete code (e.g. "config.")
 	const graphLoaded = db.graph != null && findModule(db.graph, filePath) != null;
 	const lexed = takeLex(db.lexAhead, getFileId(db.fileInput, filePath), source);
@@ -1651,9 +1653,14 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 	const fileId = getFileId(db.fileInput, filePath);
 	if (fileId < 0) return null;
 	const key = createQueryKey(TaQueryKind.TypeCheck, fileId);
+	const fEdges = flowStart();
 	recordGlobalImportEdges(db, filePath, fileId);
+	flowStop("db.globalEdges", fEdges);
 
-	if (dbMarkGreen(db, key)) {
+	const fGreen = flowStart();
+	const green = dbMarkGreen(db, key);
+	flowStop("db.green", fGreen);
+	if (green) {
 		return dbContext(db, checkCtxKey(fileId));
 	}
 	if (recheckImports(db, key) && dbMarkGreen(db, key)) {
