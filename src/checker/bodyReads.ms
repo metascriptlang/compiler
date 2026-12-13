@@ -11,6 +11,29 @@ export function installBodyReadSink(sink: ((modulePath: string) => void) | null)
 	return outer;
 }
 
+let _verdictSink: ((modulePath: string) => void) | null = null;
+let _importShapeSink: (() => void) | null = null;
+
+export function installVerdictReadSink(sink: ((modulePath: string) => void) | null): ((modulePath: string) => void) | null {
+	const outer = _verdictSink;
+	_verdictSink = sink;
+	return outer;
+}
+
+export function recordVerdictRead(modulePath: string): void {
+	if (_verdictSink != null) _verdictSink!(modulePath);
+}
+
+export function installImportShapeSink(sink: (() => void) | null): (() => void) | null {
+	const outer = _importShapeSink;
+	_importShapeSink = sink;
+	return outer;
+}
+
+export function recordImportShapeRead(): void {
+	if (_importShapeSink != null) _importShapeSink!();
+}
+
 let _consumedSink: (owner: string, modulePath: string) => void = (owner: string, modulePath: string): void => {};
 let _consumedInstalled = false;
 const _owners: string[] = [];

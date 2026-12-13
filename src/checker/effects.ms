@@ -3,13 +3,14 @@
 
 import { stdModuleName } from "../module/tiers";
 import { stmtsOf, membersOf } from "./unitsInCheck";
+import { recordImportShapeRead, recordVerdictRead } from "./bodyReads";
 import { ActorDeclData, ArrayAccessData, CallingConvention, ArrayLiteralData, ArrayPatternData, ArrowFunctionData, AwaitExprData, BinaryExprData, CallExprData, ConditionalExprData, HiddenDerefData, HiddenStdConvData, ConstructorDeclData, DecoratedDeclData, DestructuringDeclData, ExportDeclData, ForOfStmtData, FunctionDeclData, FunctionExprData, IdentifierData, MatchCaseData, MatchExprData, MemberExprData, MethodDeclData, MoveExprData, NewExprData, Node, NodeFlag, NodeKind, NumberLiteralData, ObjectLiteralData, ObjectPatternData, ObjectPatternPropData, PropertyDeclData, ReturnStmtData, SpreadExprData, Symbol, SymbolKind, Type, TryCatchStmtData, TryExprData, TypeAssertionData, TypeKind, UpdateExprData, VariableDeclData, BuiltinKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { isAssignOp } from "../ast/operators";
 import { isRoutineNode } from "../ast/shape";
 import { CheckerContext, DispatchRegistry, DispMethodEntry, ExtensionRegistry, LIFECYCLE_HOOK_NAMES, addError, hasErrors, isGenericFn, dispatchEntryFor, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, nominalTypeSym } from "./context";
 import { isAsyncFunctionNode, isSpawnCall } from "./freestanding";
-import { RoutineFlag, ScopeKind, SymbolFlag, SymbolTable, findOverloadImpl, hasFlag, isFlaggedImmutableModuleConst, lookupSymbol, markImmutableModuleConst, overloadWinner, parentClassSymOf, routineFlagSet, setFlag } from "./symbol";
+import { RoutineFlag, ScopeKind, SymbolFlag, SymbolTable, findOverloadImpl, hasFlag, forgetImmutableModuleConst, isFlaggedImmutableModuleConst, lookupSymbol, markImmutableModuleConst, overloadWinner, parentClassSymOf, routineFlagSet, setFlag } from "./symbol";
 import { brandBase, declaredFieldType, functionSlotOf, hasGenericParams, isAtomicRef, isImmortalConstType, isNumeric, widenNumberLiteralType, isPrimitiveKind, isReadonlyArray, isReadonlyView, isSendableFunction, isValueOnlyType, typeCarriesRef, typeNameOf, unwrapRefNullUnion } from "./types";
 import { constBindingInitializer } from "./constFold";
 import { isScalarPrimitive } from "./fit";
@@ -239,18 +240,24 @@ function judgeReadonlyModuleConsts(dispatchRegistry: DispatchRegistry, program: 
 }
 
 export interface CheckedModuleUnit {
+	path: string;
 	program: Node;
 	ctx: CheckerContext | null;
 }
 
-export function judgeGraphModuleConsts(graph: ModuleGraph, units: CheckedModuleUnit[]): void {
+export type ConstVerdictFrame = (u: CheckedModuleUnit, judge: () => string, keep: boolean) => void;
+
+export function judgeGraphModuleConsts(graph: ModuleGraph, units: CheckedModuleUnit[], frame: ConstVerdictFrame | null = null): void {
 	moduleGraph = graph;
 	hookRegistry = null;
 	uncheckedBodiesReported = false;
 	for (const u of units) {
 		if (u.ctx != null && hasErrors(u.ctx!)) uncheckedBodiesReported = true;
 	}
-	for (const u of units) judgeModuleConsts(graph.dispatchRegistry, u);
+	for (const u of units) {
+		if (frame == null) judgeModuleConsts(graph.dispatchRegistry, u);
+		else frame!(u, (): string => judgeModuleConstsAgain(graph.dispatchRegistry, u), !uncheckedBodiesReported);
+	}
 	forgetModuleWalks();
 	uncheckedBodiesReported = false;
 }
@@ -284,7 +291,34 @@ function moduleBindingsOf(ctx: CheckerContext, decl: Node): Symbol[] {
 	return out;
 }
 
+function judgeModuleConstsAgain(dispatchRegistry: DispatchRegistry, u: CheckedModuleUnit): string {
+	forgetModuleWalks();
+	const consts = moduleConstsOf(u);
+	for (const sym of consts) forgetImmutableModuleConst(sym);
+	const immutable: string[] = [];
+	for (const sym of consts) {
+		if (isImmutableModuleConst(dispatchRegistry, sym)) immutable.push(sym.name);
+	}
+	return immutable.join(",");
+}
+
+function moduleConstsOf(u: CheckedModuleUnit): Symbol[] {
+	const consts: Symbol[] = [];
+	for (const stmt of stmtsOf(u.program)) {
+		let n: Node | null = stmt;
+		if (n != null && n.kind == NodeKind.DecoratedDecl) n = (n.data as DecoratedDeclData).decoratedNode;
+		if (n != null && n.kind == NodeKind.ExportDecl) n = (n.data as ExportDeclData).exportedDecl;
+		if (n == null) continue;
+		if (n.kind == NodeKind.VariableDecl && n.resolvedSym != null) consts.push(n.resolvedSym!);
+		if (n.kind == NodeKind.DestructuringDecl && u.ctx != null) {
+			for (const sym of moduleBindingsOf(u.ctx!, n)) consts.push(sym);
+		}
+	}
+	return consts;
+}
+
 export function judgedImmutableModuleConst(sym: Symbol): boolean {
+	recordVerdictRead(sym.modulePath);
 	return isFlaggedImmutableModuleConst(sym);
 }
 
@@ -1005,7 +1039,10 @@ export function isImmutableModuleConst(dispatchRegistry: DispatchRegistry, sym: 
 }
 
 function immutableConstValue(dispatchRegistry: DispatchRegistry, sym: Symbol, t: Type): boolean {
-	if (isFlaggedImmutableModuleConst(sym)) return true;
+	if (isFlaggedImmutableModuleConst(sym)) {
+		recordVerdictRead(sym.modulePath);
+		return true;
+	}
 	const immutable = isReadonlyView(t) || isReadonlyArrayOfFrozen(t) ? builtFresh(dispatchRegistry, sym)
 		: sym.symbolKind == SymbolKind.Variable && !hasFlag(sym, SymbolFlag.Mutable) && isFrozenByConst(t) && noTaskStartsBefore(dispatchRegistry, sym, Effect.StartsTask);
 	if (immutable) markImmutableModuleConst(sym);
@@ -1204,6 +1241,7 @@ function topLevelHas(dispatchRegistry: DispatchRegistry, stmt: Node, e: Effect):
 
 function cycleStartsNoTask(dispatchRegistry: DispatchRegistry, path: string): boolean {
 	if (moduleGraph == null) return false;
+	recordImportShapeRead();
 	for (const member of importCycleOf(moduleGraph!, path)) {
 		if (member == path) continue;
 		const known = startsByModule.get(member);

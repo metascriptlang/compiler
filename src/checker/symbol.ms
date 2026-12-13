@@ -122,6 +122,10 @@ export function markImmutableModuleConst(sym: Symbol): void {
 	setFlag(sym, SymbolFlag.ImmutableModuleConst);
 }
 
+export function forgetImmutableModuleConst(sym: Symbol): void {
+	if (carriesConstProof(sym)) sym.symFlags = sym.symFlags.excl(SymbolFlag.ImmutableModuleConst);
+}
+
 export enum RoutineFlag {
 	Async,
 	Generator,

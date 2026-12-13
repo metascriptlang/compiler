@@ -27,6 +27,7 @@ import { KeptRuntimeUse } from "./importElision";
 import { createTransAmDb, dbSetResolverConfig, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckCurrent, TransAmDb } from "../compiler/transam/index";
 import { opMark, opsFrom, replayOps, KeyedOp, typeKey } from "../codegen/c/types";
 import { HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes, heldNotesText } from "./types";
+import { dbJudgeConsts } from "../compiler/transam/index";
 import { StdUnitInput, StdUnitModule, StdUnitLoaded, replayStdUnitBuildTables, stdUnitRequested, stdUnitStoreOff, processFreshness, engineMark, noteGraphCheck, noteStdUnitRefused, stdUnitKeyText, stdUnitTimeKey, stdUnitReport, loadStdUnit, applyStdUnit, adoptStdUnitTarget, verifyRestoredExports, writeStdUnit } from "./stdUnit";
 
 export class CheckSession {
@@ -342,7 +343,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		console.log(`    getProperty: n=${gp[0]} | findVariantByFieldName: n=${fvb[0]} | findAllExtByName: n=${fae[0]}`);
 	}
 	const _tj0 = performance.now();
-	judgeGraphModuleConsts(graph, checkedUnits(graph));
+	judgeGraphModuleConsts(graph, checkedUnits(graph), session != null && session.keep ? (u: CheckedModuleUnit, judge: () => string, keep: boolean): void => dbJudgeConsts(db, u.path, u.program, judge, keep) : null);
 	flowAddMs("check.consts", performance.now() - _tj0);
 	const _tr0 = performance.now();
 	refuseWrittenSharedTypes();
@@ -371,7 +372,7 @@ function checkedUnits(graph: ModuleGraph): CheckedModuleUnit[] {
 	const units: CheckedModuleUnit[] = [];
 	for (const path of graph.loadOrder) {
 		const program = lookupModuleProgram(path);
-		if (program != null) units.push({ program, ctx: lookupModuleCtx(path) });
+		if (program != null) units.push({ path, program, ctx: lookupModuleCtx(path) });
 	}
 	return units;
 }
