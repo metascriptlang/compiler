@@ -1469,12 +1469,15 @@ export function computeAliveSet(
 	_markedUnions = new HashSet<Type>();
 	_cellInfos = new HashMap<string, CTypeInfoDemand>();
 	_cellDemanders = new HashMap<string, string[]>();
+	const fIndex = flowStart();
 	declIndexBuild(programs, paths);
+	flowStop("alive.declIndex", fIndex);
 	aliveSetAddModule(_aliveSet, entryPath);
 	for (const path of imageModules) aliveSetAddModule(_aliveSet, path);
 	const globalDestroys: GlobalDestroysBlock[] = [];
 	const initModules = new HashSet<string>();
 
+	const fRoots = flowStart();
 	// For each module, find roots and mark them alive
 	for (let m = 0; m < programs.length; m += 1) {
 		const modulePath = paths[m];
@@ -1550,10 +1553,15 @@ export function computeAliveSet(
 		if (completeClasses.size > 0) markCompleteStatics(graph.dispatchRegistry, program, modulePath, completeClasses);
 	}
 
+	flowStop("alive.roots", fRoots);
+	const fImported = flowStart();
 	markImportedInitModulesAlive(graph, entryPath, initModules);
 	markImportedModulesAlive(graph);
 	while (markAliveGlobalDestroys(graph.dispatchRegistry, globalDestroys)) markImportedModulesAlive(graph);
+	flowStop("alive.imported", fImported);
+	const fReach = flowStart();
 	if (_immortalizes || _imageModules.size > 0) markReachWalks(graph.dispatchRegistry);
+	flowStop("alive.reachWalks", fReach);
 	if (lowerRowsOn() && !_sourceDependenciesOnly && !rootModulesOnly && exportRootModules.length == 0 && imageModules.length == 0) {
 		checkReachRows(graph, programs, paths, entryPath, isTest, lowerOracleOn() ? null : rowModules);
 	}

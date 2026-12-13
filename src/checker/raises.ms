@@ -1230,6 +1230,7 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	if (stood.length > 0) _keptRoutines = null;
 	_keptCallFlags = null;
 	if (stood.length > 0 && (stood.length != programs.length || (pass != "raises" && pass != "raisesB") || classesHoldRoutines)) throw new Error(`internal: raises inference given ${stood.length} standing units for ${programs.length} units in its ${pass} pass`);
+	const fWalk = flowStart();
 	for (let unit: int32 = 0; unit < programs.length; unit += 1) {
 		const standing = stood.length > 0 ? stood[unit] : null;
 		if (standing != null) {
@@ -1246,6 +1247,7 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 		_tables.bodies.add(info.sym);
 		_tables.bodyUnits.set(info.sym, info.unit);
 	}
+	flowStop(`${pass}.walk`, fWalk);
 	const fCollect = flowStart();
 	const fromRows = settleFromRows() && pass == "raises" && !classesHoldRoutines && reloadable.length == 0;
 	const rowsAvailable = (lowerRowsOn() || fromRows) && !classesHoldRoutines && (reloadable.length == 0 || pass == "raises" || (pass == "raisesB" && _rowsB));
@@ -1256,9 +1258,12 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	const rows = rowsAvailable ? raiseRows(programs.length as int32, pass != "raises" || fromRows, wanted) : null;
 	if (rows != null) for (let unit = 0; unit < stood.length; unit += 1) if (stood[unit] != null) rows[unit] = stood[unit]!.rows;
 	flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.collect`, fCollect);
+	const fClassify = flowStart();
 	unseenOrRaisingBaseRaisesDerived();
 	classifyWalkedCalls(!fromRows);
 	standEdges();
+	flowStop(`${pass}.classify`, fClassify);
+	const fSpread = flowStart();
 	if (fromRows) {
 		const fSettle = flowStart();
 		const settled = settleRaiseRows(rows!);
@@ -1289,9 +1294,12 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 			if (!info.raises) _tables.raisesNothing.add(info.sym);
 		}
 		spreadErrorFlagReads();
+		flowStop(`${pass}.spread`, fSpread);
+		const fMark = flowStart();
 		_marking = _marksOn && pass != "raises";
 		_markUnitCount = programs.length as int32;
 		markWalkedCalls(null);
+		flowStop(`${pass}.mark`, fMark);
 		const callFlags = pass == "raisesB" && stood.length > 0 ? stoodCallMarks(stood) : null;
 		_keptCallFlags = callFlags;
 		if (_marking && callFlags != null) {
