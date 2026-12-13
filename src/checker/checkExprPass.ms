@@ -33,7 +33,7 @@ import { markInitialized, isInitialized, getDeclBlock, breaksBlock, BreakState }
 import { bindContainerNames, releaseNames, paramSymbol } from "./bindNames";
 import { getFlowTypeOfReference, isEndOfBodyReachable } from "./flow";
 import { isTemplateSym, expandTemplate } from "./template";
-import { slotRefuses, LAYOUT_DIFFERS_REASON, heldOfPlace, brandArrayBase, widenArrayBrand, releaseOwnedRead, storedTypeOfNullRead, branchFitsSlot, checkBitwiseOperands, checkNegatedIntLiteral, reportConstIndexBound, reportConstCast, tupleIndexType, checkRelationalOperands, checkBinaryOperands, recordLiteralContext, fitJoinedBranch, fitNode, inferBinaryOp, inferUnaryOp, isBitwiseAllowed, isBitwiseBinaryOp, isNodeIntLit, joinBranchTypes, branchContributesToJoin, literalFitsInType, narrowUnionToVariant, assertIntoNullable, checkedProjection, assertionNarrows, rejectBigIntMix, reportLiteralRange, cstringIntoStringHint, synthMaybeWrap, synthClosureThunk, synthStringify, tryAdoptAnonStruct, tryApplyConverter, convertsWithoutRoutine, operandConverter, slotTakesValue, reportedErrorSince, valueOfInPlace, ReadNeed, operandReadsValue, refuseFunctionTruthiness, isFunctionShaped, unaryArithFails, arrayIndexFails, widenVariantToUnion, wrapInConv, tagUnionMemberSlot, projectTagUnionMember, isSlotUnion, constantOperandAs, nullishPayloadType, exactConstantType, untypedIntegerLiteralType, wideOperandLiteralSlot, rejectLossyIntFloatMix, literalAdoptsFloat32, intLiteralExactInFloat, reportFloat32LiteralRange, constantAdoptsFloat32, compoundOperandRefuses, reportCompoundOperand, synthValueEquality, synthExplicitDump, objectPathHolders, isPayloadCarrier, isScalarPrimitive, narrowsToMember, isFittingNumericConstant, declaredTagUnionOf, isSyncGeneratorFlags, settleYields, isBitwiseCompoundOp, compoundBase, refuseMixedSignedOperands, convertsBetweenUnions, instanceUnionBodies, sameDeclarationUnionBodies, unionConversionRefusal, convertUnionToUnion, nullableUnionPayloads, convertStoredUnionRead, heldInTarget, unionsOverlap, adoptLiteralArms, literalArmJoinsInto, fitLiteralArmInto, refuseDisjointStrings, fitComparedOperands, fitDistinctComparison, DistinctComparison, comparesAtBase, widenBrandOperands, typeofComparisonHint, UnionRead, readUnionOperand, integerLiteralText, convertedTo, wrapsIntoUnsignedTarget, rejectCharArith, rejectCharUnary, textlessValue, scalarConversionRefusal, scalarConversionReason, adoptLiteralTo, shortCircuitLeftShare, shortCircuitRightRuns, widenNumberLiteral, declaredTypeOfLocation, refuseMatchStructEquality, widenEqualityOperand, replaceWithCall, boundCallOf } from "./fit";
+import { slotRefuses, refuseGenericRoutineBinding, openGenericRoutine, LAYOUT_DIFFERS_REASON, heldOfPlace, brandArrayBase, widenArrayBrand, releaseOwnedRead, storedTypeOfNullRead, branchFitsSlot, checkBitwiseOperands, checkNegatedIntLiteral, reportConstIndexBound, reportConstCast, tupleIndexType, checkRelationalOperands, checkBinaryOperands, recordLiteralContext, fitJoinedBranch, fitNode, inferBinaryOp, inferUnaryOp, isBitwiseAllowed, isBitwiseBinaryOp, isNodeIntLit, joinBranchTypes, branchContributesToJoin, literalFitsInType, narrowUnionToVariant, assertIntoNullable, checkedProjection, assertionNarrows, rejectBigIntMix, reportLiteralRange, cstringIntoStringHint, synthMaybeWrap, synthClosureThunk, synthStringify, tryAdoptAnonStruct, tryApplyConverter, convertsWithoutRoutine, operandConverter, slotTakesValue, reportedErrorSince, valueOfInPlace, ReadNeed, operandReadsValue, refuseFunctionTruthiness, isFunctionShaped, unaryArithFails, arrayIndexFails, widenVariantToUnion, wrapInConv, tagUnionMemberSlot, projectTagUnionMember, isSlotUnion, constantOperandAs, nullishPayloadType, exactConstantType, untypedIntegerLiteralType, wideOperandLiteralSlot, rejectLossyIntFloatMix, literalAdoptsFloat32, intLiteralExactInFloat, reportFloat32LiteralRange, constantAdoptsFloat32, compoundOperandRefuses, reportCompoundOperand, synthValueEquality, synthExplicitDump, objectPathHolders, isPayloadCarrier, isScalarPrimitive, narrowsToMember, isFittingNumericConstant, declaredTagUnionOf, isSyncGeneratorFlags, settleYields, isBitwiseCompoundOp, compoundBase, refuseMixedSignedOperands, convertsBetweenUnions, instanceUnionBodies, sameDeclarationUnionBodies, unionConversionRefusal, convertUnionToUnion, nullableUnionPayloads, convertStoredUnionRead, heldInTarget, unionsOverlap, adoptLiteralArms, literalArmJoinsInto, fitLiteralArmInto, refuseDisjointStrings, fitComparedOperands, fitDistinctComparison, DistinctComparison, comparesAtBase, widenBrandOperands, typeofComparisonHint, UnionRead, readUnionOperand, integerLiteralText, convertedTo, wrapsIntoUnsignedTarget, rejectCharArith, rejectCharUnary, textlessValue, scalarConversionRefusal, scalarConversionReason, adoptLiteralTo, shortCircuitLeftShare, shortCircuitRightRuns, widenNumberLiteral, declaredTypeOfLocation, refuseMatchStructEquality, widenEqualityOperand, replaceWithCall, boundCallOf } from "./fit";
 import { isUntypedIntegerConstant } from "./constFold";
 import { sgTypeToString } from "./suggest";
 
@@ -2882,6 +2882,7 @@ function checkObjectLiteral(ctx: CheckerContext, node: Node, expectedType: Type 
 			const value = d.properties[pi];
 			if (inConstContext && value.kind == NodeKind.ObjectLiteral) ctx.constContext.add(value);
 			checkExpr(ctx, value, inConstContext ? constLiteralType(value) : null);
+			if (pi < d.keys.length) refuseGenericRoutineBinding(ctx, value, `field '${d.keys[pi]}'`);
 			if (inConstContext && value.kind == NodeKind.ArrayLiteral) refuseConstArray(ctx, value);
 			const readFt = d.properties[pi].nodeType;
 			const rawFt = readFt != null ? storedTypeOfNullRead(d.properties[pi], readFt, readFt) : readFt;
@@ -3748,6 +3749,7 @@ function checkArrayLiteral(ctx: CheckerContext, node: Node, expectedType: Type |
 			if (elemExpected != null) {
 				if (!holdsInferred(elemExpected)) d.elements[i] = fitNode(ctx, d.elements[i], elemExpected, d.elements[i].nodeType);
 			} else if (d.elements[i].nodeType != null) {
+				refuseGenericRoutineBinding(ctx, d.elements[i], "the array's elements");
 				storedTypeOfNullRead(d.elements[i], d.elements[i].nodeType, d.elements[i].nodeType);
 			}
 		}
@@ -4500,6 +4502,7 @@ function fitConditionalArms(ctx: CheckerContext, d: ConditionalExprData, expecte
 		const fitted = d.ternaryConsequent.nodeType;
 		return fitted != null && sameType(fitted, d.ternaryAlternate.nodeType) ? fitted : expectedType;
 	}
+	if (openGenericRoutine(d.ternaryConsequent) != null || openGenericRoutine(d.ternaryAlternate) != null) return d.ternaryConsequent.nodeType;
 	for (const arm of [d.ternaryConsequent, d.ternaryAlternate]) {
 		if (arm.nodeType != null) storedTypeOfNullRead(arm, arm.nodeType, arm.nodeType);
 	}
@@ -5082,6 +5085,8 @@ export function checkAnonymousFunction(ctx: CheckerContext, name: string, params
 		if (returnTypeAnnotation == "void" && body.kind == NodeKind.ConditionalExpr) ctx.stmtPosExpr = body;
 		checkExpr(ctx, body, bodyExpected);
 		ctx.stmtPosExpr = prevStmtPos;
+		const bodySlot = functionSlotOf(bodyExpected);
+		if (bodySlot == null || hasGenericParams(bodySlot)) refuseGenericRoutineBinding(ctx, body, "the arrow's return type");
 		let result = body;
 		if (fnNode.kind == NodeKind.ArrowFunction && returnsFromAsyncBody(ctx)) {
 			result = awaitReturnedThenable(ctx, awaitReturnedPromise(ctx, body, bodyExpected));

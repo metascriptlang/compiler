@@ -1318,12 +1318,22 @@ export function genericRoutineRead(expr: Node): Symbol | null {
 	return isGenericFn(routineFlags(sym.declNode)) ? sym : null;
 }
 
-export function refuseGenericRoutineBinding(ctx: CheckerContext, expr: Node, binding: string): boolean {
-	if (genericRoutineRead(expr) == null) return false;
+export function openGenericRoutine(expr: Node): Node | null {
+	if (expr.kind == NodeKind.ConditionalExpr) {
+		const d = expr.data as ConditionalExprData;
+		const consequent = openGenericRoutine(d.ternaryConsequent);
+		return consequent != null ? consequent : openGenericRoutine(d.ternaryAlternate);
+	}
+	return genericRoutineRead(expr) != null ? expr : null;
+}
+
+export function refuseGenericRoutineBinding(ctx: CheckerContext, value: Node, slotToType: string): boolean {
+	const expr = openGenericRoutine(value);
+	if (expr == null) return false;
 	const text = expr.kind == NodeKind.Identifier ? (expr.data as IdentifierData).name
 		: (expr.data as MemberExprData).object.kind == NodeKind.Identifier ? ((expr.data as MemberExprData).object.data as IdentifierData).name + "." + (expr.data as MemberExprData).property
 		: (expr.data as MemberExprData).property;
-	addError(ctx, `'${text}' is generic, so as a value it has no concrete type until its type parameters are known: give '${binding}' a function type with them written out (its signature is '${sgTypeToString(expr.nodeType)}'), or call '${text}' inside an arrow`,
+	addError(ctx, `'${text}' is generic, so as a value it has no concrete type until its type parameters are known: give ${slotToType} a function type with them written out (its signature is '${sgTypeToString(expr.nodeType)}'), or call '${text}' inside an arrow`,
 		expr.location.line, expr.location.column);
 	return true;
 }

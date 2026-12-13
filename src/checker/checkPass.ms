@@ -912,7 +912,7 @@ function checkVariableDecl(ctx: CheckerContext, node: Node): void {
 			addError(ctx, "cannot infer the element type of an empty array literal — annotate the variable type", d.nameLocation.line, d.nameLocation.column);
 		}
 	}
-	if (declType == null && d.initializer != null) refuseGenericRoutineBinding(ctx, d.initializer, d.declName);
+	if (declType == null && d.initializer != null) refuseGenericRoutineBinding(ctx, d.initializer, `'${d.declName}'`);
 	if (declType != null && initType != null
 		&& isAwaitable(declType) && !isAffineAwaitable(declType) && isAffineAwaitable(initType)) {
 		declType = initType;
@@ -2275,6 +2275,7 @@ function checkClassMemberNode(ctx: CheckerContext, node: Node, className: string
 				if (inferring) _fieldsInFlight.push(node);
 				checkExpr(ctx, pd.propInitializer, node.nodeType);
 				if (inferring) _fieldsInFlight.pop();
+				if (inferring) refuseGenericRoutineBinding(ctx, pd.propInitializer, `field '${pd.propName}'`);
 				if (!pd.propIsStatic && takeDefaultArgTemps(ctx, hoistMark).length > 0) {
 					addError(ctx, "the initializer of field '" + pd.propName + "' passes an argument that a default value reads, and a field initializer has no statement to bind it in — pass a variable, or assign the field in the constructor",
 						pd.propInitializer.location.line, pd.propInitializer.location.column);
@@ -3132,6 +3133,10 @@ function checkReturnStmt(ctx: CheckerContext, node: Node): void {
 			&& d.argument.nodeType != null && d.argument.nodeType.kind != TypeKind.Borrow) {
 			d.argument = wrapInConv(d.argument, returnExpected);
 		}
+	}
+	if (returnExpected == null && !errSentinel && ctx.currentFunction != null) {
+		const owner = ctx.currentFunction.name;
+		refuseGenericRoutineBinding(ctx, d.argument, owner == "<arrow>" ? "the arrow's return type" : owner.startsWith("<") || owner.startsWith("(") ? "the function's return type" : `the return type of '${owner}'`);
 	}
 	// Re-read the post-fitNode type so converter substitutions
 	// (e.g. `expr` → `toNumber(expr)`) are reflected in downstream checks.
