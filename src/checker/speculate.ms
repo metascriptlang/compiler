@@ -1,7 +1,5 @@
-// src/checker/speculate.ms
-//
-// Phase 5 helpers for two-pass overload resolution. See resolveOverloadCall
-// in checkExprPass.ms for the algorithm. Ref parity: `chooseOverload`.
+// Helpers for two-pass overload resolution; the algorithm is in callResolve.ms.
+// Ref parity: `chooseOverload`.
 //
 // Pass 1 skips context-sensitive args entirely (object literals, arrow
 // functions). Scoring treats them as unconditional Subtype matches.
@@ -21,7 +19,7 @@ import { cloneNodeForCheck } from "../monomorphize/clone";
 // ArrowFunction: parameter types inferred from the expected function type.
 // ArrayLiteral: a bracket list that holds a bracket list reads as a tuple under a tuple formal
 // and as an array under another, so each candidate types it.
-// Not yet handled (Phase 6+): FunctionExpr, tagged templates.
+// Not handled: FunctionExpr, tagged templates.
 export function isContextSensitive(arg: Node): boolean {
 	if (arg == null) return false;
 	return arg.kind == NodeKind.ObjectLiteral

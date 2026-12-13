@@ -236,7 +236,7 @@ function classifyArray(t: Type, ctx: TransformContext, requireOps: boolean): RcI
 		return makeRcInfo(RcKind.Named, "", "msArrayRefDestroy", "msArrayRefCopy", "msArrayRefWasMoved", "msArrayRefSink", true);
 	}
 	let structElem = elem;
-	if (elem.kind == TypeKind.GenericInstance && elem.typeExtra != null && elem.typeExtra.kind == TypeKind.Struct) {
+	if (elem.kind == TypeKind.GenericInstance && elem.typeExtra != null && (elem.typeExtra.kind == TypeKind.Struct || elem.typeExtra.kind == TypeKind.Union)) {
 		structElem = elem.typeExtra;
 	}
 	const isManaged = (structElem.kind == TypeKind.Struct || structElem.kind == TypeKind.Union)
@@ -330,6 +330,21 @@ let _duHashCursor: number = 0;
 export function resetDuHashes(): void {
 	_duHashes = null as unknown as NameSet;
 	_duHashCursor = 0;
+}
+
+export class DuHashesState {
+	hashes: NameSet;
+	cursor: number;
+}
+
+export function swapDuHashes(next: DuHashesState | null): DuHashesState {
+	const prev: DuHashesState = { hashes: _duHashes, cursor: _duHashCursor };
+	resetDuHashes();
+	if (next != null) {
+		_duHashes = next.hashes;
+		_duHashCursor = next.cursor;
+	}
+	return prev;
 }
 function isDuVariantHashName(name: string): boolean {
 	if (_duHashes == null) _duHashes = createNameSet();

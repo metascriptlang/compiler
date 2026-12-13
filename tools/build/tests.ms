@@ -5,7 +5,7 @@ import {
 import { CORE_TIERS, fullTier, SLOW_TIERS, testJobs, tierArgs, TIERS } from "../gate/lanes";
 import { msc } from "./compiler";
 import { candidate, positiveOption } from "./laneGraph";
-import { needsCandidate, TIER_SUBJECTS } from "./tierSubjects";
+import { needsCandidate, SPAWNS_A_COMPILER, TIER_SUBJECTS } from "./tierSubjects";
 import { readAtRunTime, repoPath, runsAtRoot, sources } from "./paths";
 
 export const test = runArtifact(msc, ["test"], { expectExitCode: 0, inputs: sources });
@@ -30,6 +30,25 @@ export function tierNode(compiler: Executable | null, entry: LazyPath, args: str
 }
 
 
+const refusesASpawner = 'hits=$(grep -rlE "$1" "$2"); [ -z "$hits" ] || { printf "FAIL the running compiler compiles %s, where these spawn a compiler: %s\\n" "$2" "$(echo $hits)"; exit 1; }';
+
+export function spawnsNoCompiler(directory: LazyPath): Command {
+	return systemCommand(["bash", "-c", refusesASpawner, "tier", SPAWNS_A_COMPILER, directory], {
+		inputs: [directory],
+		description: `no spawner of a compiler under ${directory.sub}`,
+		expectExitCode: 0,
+	});
+}
+
+const checkedDirectories = new Map<string, LazyPath>();
+export function inProcessTierCheck(tier: string): LazyPath | null {
+	if (needsCandidate(TIERS, TIER_SUBJECTS, tier) || !(tier.endsWith("/index.ms") || tier.endsWith("/core.ms"))) return null;
+	const directory = tier.substring(0, tier.lastIndexOf("/"));
+	const made = checkedDirectories.get(directory) ?? spawnsNoCompiler(repoPath(directory)).captureStdOut();
+	checkedDirectories.set(directory, made);
+	return made;
+}
+
 export interface TierNode {
 	file: string;
 	node: BuildNode;
@@ -53,6 +72,8 @@ for (const job of testJobs(3)) {
 	const args = tierArgs(job);
 	const node = tierNode(needsCandidate(TIERS, TIER_SUBJECTS, job.file) || !runsAtRoot(mscExe()) ? msc : null, repoPath(job.file), args.slice(2), readByTier.get(job.file)!);
 	node.describe(["tests", job.file].concat(args.slice(2)).join(" "));
+	const check = inProcessTierCheck(job.file);
+	if (check != null) node.addFileInput(check);
 	tiers.push({ file: job.file, node });
 }
 export const tests = tierStep(tiers, SLOW_TIERS.concat(CORE_TIERS), false, "every tier index but the slow ones and the cores");

@@ -172,3 +172,38 @@ test "in the unit build each module of an import cycle emits the same C whicheve
 	assert moduleC(ba, "a") == abA, "the C of module a does not depend on the order of main's imports";
 	assert moduleC(ba, "b") == abB, "the C of module b does not depend on the order of main's imports";
 }
+
+const STANDING_ENV = ["MSC_UNIT_BUILD", "MSC_NO_GLOBAL_CACHE", "MSC_LOWER_UNITS", "MSC_LOWER_UNITS_MODE", "MSC_LOWER_EMITTED", "MSC_LOWER_EMITTED_REUSE", "MSC_LOWER_A", "MSC_LOWER_A_CEILING", "MSC_LOWER_A_PROBE", "MSC_LOWER_A_REUSE", "MSC_LOWER_A_PROBE_VERIFY", "MSC_CACHE_DIR"];
+
+function verifiedRebuild(name: string): string {
+	const dir = `${root}/out/unitBuildRaises/${name}`;
+	removeAll(dir);
+	ensureDir(dir);
+	writeFile(`${dir}/lib.ms`, LIB);
+	writeFile(`${dir}/main.ms`, MAIN);
+	const vars = [["MSC_UNIT_BUILD", "1"], ["MSC_NO_GLOBAL_CACHE", "1"], ["MSC_LOWER_UNITS", `${dir}/units`], ["MSC_LOWER_UNITS_MODE", "rw"], ["MSC_LOWER_EMITTED", "1"], ["MSC_LOWER_EMITTED_REUSE", "1"], ["MSC_LOWER_A", "1"], ["MSC_LOWER_A_CEILING", "1"], ["MSC_LOWER_A_PROBE", "1"], ["MSC_LOWER_A_REUSE", "1"]];
+	try {
+		for (const v of vars) env.set(v[0], v[1]);
+		env.set("MSC_CACHE_DIR", `${dir}/cache0`);
+		const first = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--output=prog"], dir);
+		if (first.exitCode != 0) throw new Error(`the first unit build failed: ${first.output}${first.errorOutput}`);
+		writeFile(`${dir}/lib.ms`, LIB.replace("let s: int32 = 1;", "let s: int32 = 0;\n\ts += 1;"));
+		removeAll(`${dir}/out`);
+		env.set("MSC_CACHE_DIR", `${dir}/cache1`);
+		env.set("MSC_LOWER_A_PROBE_VERIFY", "1");
+		const second = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--output=prog"], dir);
+		return second.exitCode == 0 ? "" : `${second.output}${second.errorOutput}`.substring(0, 1500);
+	} finally {
+		for (const name of STANDING_ENV) env.delete(name);
+	}
+}
+
+test "in the unit build a verified rebuild takes from each standing unit's rows the raise reads the walk of its tree takes, and the lifted-op reads of its analysis apart from them" {
+	const failed = verifiedRebuild("standingReads");
+	assert !failed.contains("the raise pass: the stored rows give the read"), failed;
+}
+
+test "in the unit build a verified rebuild reads each standing unit as the tree its module analyses to, though the raise pass after analysis flags the lifted ops both trees name" {
+	const failed = verifiedRebuild("standingTrees");
+	assert failed == "", failed;
+}

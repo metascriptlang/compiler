@@ -1,5 +1,6 @@
 // LSP Handlers — Diagnostics, format violations, dependency recording, transitive diagnostics.
 
+import { asString, asInt32 } from "std/serialize/json/accessors";
 import {
 	TransAmDb,
 	createTransAmDb,
@@ -20,13 +21,12 @@ import { mkdir, writeFile } from "std/fs";
 import {
 	lspNotification,
 	lspFormatMessage,
-	lspGetField,
-	lspGetObjectField,
-	lspGetArrayItems,
-	lspGetNumberField,
+	lspJsonOf,
+	lspJsonItems,
 	dirname,
 } from "../protocol";
 import { parseJson } from "std/serialize/json/parser";
+import { stringify } from "std/serialize/json/stringify";
 import {
 	lspFmtDiagnostic,
 	lspFmtDiagnosticRange,
@@ -565,22 +565,22 @@ test "synthetic checker spans keep both UTF-16 endpoints" {
 		addErrorFullRange(ctx, messages[1], 1, 9, 2, 3);
 		const response = buildDiagnosticsJson(uri, db, path);
 		assert parseJson(response).ok;
-		assert lspGetField(response, "uri") == uri;
-		const items = lspGetArrayItems(lspGetObjectField(response, "diagnostics"));
+		assert lspJsonOf(response).uri.asString() == uri;
+		const items = lspJsonItems(lspJsonOf(response).diagnostics);
 		assert items.length == 2;
 		for (let j = 0; j < items.length; j++) {
-			assert lspGetField(items[j], "message") == messages[j];
-			assert lspGetField(items[j], "source") == "metascript";
-			assert lspGetNumberField(items[j], "severity") == 1;
-			const range = lspGetObjectField(items[j], "range");
-			const start = lspGetObjectField(range, "start");
-			const end = lspGetObjectField(range, "end");
+			assert items[j].message.asString() == messages[j];
+			assert items[j].source.asString() == "metascript";
+			assert items[j].severity.asInt32(-1) == 1;
+			const range = items[j].range;
+			const start = range.start;
+			const end = range.end;
 			const expectedStart = j == 0 ? 2 : characters[i];
 			const expectedEnd = j == 0 ? characters[i] : 2;
-			assert lspGetNumberField(start, "line") == 0;
-			assert lspGetNumberField(start, "character") == expectedStart;
-			assert lspGetNumberField(end, "line") == j;
-			assert lspGetNumberField(end, "character") == expectedEnd;
+			assert start.line.asInt32(-1) == 0;
+			assert start.character.asInt32(-1) == expectedStart;
+			assert end.line.asInt32(-1) == j;
+			assert end.character.asInt32(-1) == expectedEnd;
 		}
 	}
 }
@@ -591,29 +591,29 @@ function assertTrailingWhitespaceDiagnostic(eol: string): void {
 	const db = createTransAmDb();
 	dbSetFileText(db, path, "export const value = \"é😀\";   " + eol);
 	const response = buildDiagnosticsJson(uri, db, path);
-	if (!parseJson(response).ok || lspGetField(response, "uri") != uri) {
+	if (!parseJson(response).ok || lspJsonOf(response).uri.asString() != uri) {
 		throw new Error("Invalid diagnostics envelope");
 	}
-	const items = lspGetArrayItems(lspGetObjectField(response, "diagnostics"));
+	const items = lspJsonItems(lspJsonOf(response).diagnostics);
 	if (items.length != 1) {
 		throw new Error("Expected one trailing-whitespace diagnostic: " + response);
 	}
 	const item = items[0];
 	if (
-		lspGetField(item, "message") != "Remove trailing whitespace" ||
-		lspGetField(item, "source") != "metascript-fmt" ||
-		lspGetNumberField(item, "severity") != 4
+		item.message.asString() != "Remove trailing whitespace" ||
+		item.source.asString() != "metascript-fmt" ||
+		item.severity.asInt32(-1) != 4
 	) {
-		throw new Error("Wrong formatting diagnostic: " + item);
+		throw new Error("Wrong formatting diagnostic: " + stringify(item));
 	}
-	const range = lspGetObjectField(item, "range");
-	const start = lspGetObjectField(range, "start");
-	const end = lspGetObjectField(range, "end");
+	const range = item.range;
+	const start = range.start;
+	const end = range.end;
 	if (
-		lspGetNumberField(start, "line") != 0 ||
-		lspGetNumberField(start, "character") != 27 ||
-		lspGetNumberField(end, "line") != 0 ||
-		lspGetNumberField(end, "character") != 30
+		start.line.asInt32(-1) != 0 ||
+		start.character.asInt32(-1) != 27 ||
+		end.line.asInt32(-1) != 0 ||
+		end.character.asInt32(-1) != 30
 	) {
 		throw new Error("Wrong whitespace UTF-16 range: " + item);
 	}
@@ -643,20 +643,17 @@ function assertCommentContinuationTrailingWhitespace(eol: string): void {
 			eol,
 	);
 	const response = buildDiagnosticsJson("file:///fmt/comment.ms", db, path);
-	const items = lspGetArrayItems(lspGetObjectField(response, "diagnostics"));
+	const items = lspJsonItems(lspJsonOf(response).diagnostics);
 	if (items.length != 1) {
 		throw new Error("Expected one trailing-whitespace diagnostic: " + response);
 	}
-	if (lspGetField(items[0], "message") != "Remove trailing whitespace") {
+	if (items[0].message.asString() != "Remove trailing whitespace") {
 		throw new Error("Wrong formatting diagnostic: " + items[0]);
 	}
-	const start = lspGetObjectField(
-		lspGetObjectField(items[0], "range"),
-		"start",
-	);
+	const start = items[0].range.start;
 	if (
-		lspGetNumberField(start, "line") != 1 ||
-		lspGetNumberField(start, "character") != 7
+		start.line.asInt32(-1) != 1 ||
+		start.character.asInt32(-1) != 7
 	) {
 		throw new Error("Wrong whitespace range: " + items[0]);
 	}

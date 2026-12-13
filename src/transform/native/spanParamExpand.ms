@@ -27,7 +27,7 @@ import { Node, NodeKind, FunctionDeclData, CallExprData, ObjectLiteralData, Arra
 import { createPtr, getSysType, copyTypeShallow } from "../../checker/types";
 import { SymbolFlag, hasFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { secondRead } from "../lowering/spanLower";
-import { TransformContext, reportTransformError } from "../context";
+import { TransformContext, reportTransformError, retypeChecked } from "../context";
 import { walkNode } from "../walker";
 import { makeMember, makeConditional, makeBinary, makeNumber, makeNull } from "../util";
 
@@ -173,7 +173,7 @@ function expandFunctionDecl(node: Node): void {
 	const flat = flattenSpanFormals(fnType, spanParams);
 	_writtenFormalsOf.set(flat, fnType);
 	node.nodeType = flat;
-	if (node.resolvedSym != null && node.resolvedSym.symbolType == fnType) node.resolvedSym.symbolType = flat;
+	if (node.resolvedSym != null && node.resolvedSym.symbolType == fnType) retypeChecked(node.resolvedSym, flat);
 
 }
 

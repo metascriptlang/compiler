@@ -11,7 +11,7 @@ import { int64ToDecimal, uint64ToDecimal } from "../../utils/string";
 // ===== C String Escaping =====
 // Produces a C-compatible escaped string literal body (without quotes).
 
-// Port of Nim's toCChar (compiler/msgs.nim): every byte outside printable ASCII
+// As the reference escapes a C char: every byte outside printable ASCII
 // is emitted as a 3-digit OCTAL escape. C hex escapes have no length bound, so
 // "\\xC3" followed by a hex digit parses as one out-of-range escape; octal is
 // self-terminating after 3 digits.

@@ -144,9 +144,8 @@ export function moduleBindingNeedsWritableStorage(node: Node): boolean {
 	return !isReadonlyDataConst(binding);
 }
 
-// A `const` sized array or struct of scalar literals lands in .rodata (Nim
-// genConstDefinition emits the braced initializer as C `const`), so it needs no
-// writable storage. Must agree with genGlobalVar's solana emission in
+// A `const` sized array or struct of scalar literals lands in .rodata as a
+// braced C `const` initializer (NIM-REF CK-120), so it needs no writable storage. Must agree with genGlobalVar's solana emission in
 // codegen/c/declarations.ms, or the SBF link fails where E02 stayed silent.
 export function isReadonlyDataConst(binding: Node): boolean {
 	return readonlyDataConstBinding(binding);

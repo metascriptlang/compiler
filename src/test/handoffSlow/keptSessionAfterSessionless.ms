@@ -1,6 +1,6 @@
 import { compileRaiserChunks, runRaiser } from "../../compiler/compile";
 import { newCliOptions } from "../../compiler/options";
-import { createBuildSession, holdsBuildState, BuildSession } from "../../compiler/buildSession";
+import { createBuildSession, BuildSession } from "../../compiler/buildSession";
 import { linkRaiserChunks } from "../../codegen/raiser/chunks";
 import { mkdirExclusive, ensureDir, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
@@ -51,20 +51,18 @@ function keptAroundSessionless(files: string[][], edit: string[][]): string {
 		const kept = printedBy(entry, session);
 		const outside = printedBy(entry, null);
 		writeProject(dir, edit);
-		const holds = holdsBuildState(session);
-		const next = holds ? session : createBuildSession(true);
-		return `${kept} | ${outside} | ${printedBy(entry, next)} | ${holds ? "kept" : "fresh"}`;
+		return `${kept} | ${outside} | ${printedBy(entry, session)} | rechecked ${session.check.rechecked.size}`;
 	} finally {
 		removeAll(dir);
 	}
 }
 
-test "a compile without a session takes the build state from a kept session, so a macro program's edit builds in a fresh one" {
+test "a compile without a session leaves a kept session its build state, so a macro program's edit rechecks only the edited module" {
 	const steps = keptAroundSessionless([["main.ms", macroMain(0)], ["macros.ms", MACROS]], [["main.ms", macroMain(1)]]);
-	assert steps == "one 0 | one 0 | one 1 | fresh", steps;
+	assert steps == "one 0 | one 0 | one 1 | rechecked 1", steps;
 }
 
-test "a compile without a session takes the build state from a kept session, so a generic map program's edit builds in a fresh one" {
+test "a compile without a session leaves a kept session its build state, so a generic map program's edit rechecks only the edited module" {
 	const steps = keptAroundSessionless([["main.ms", mapMain(1)]], [["main.ms", mapMain(2)]]);
-	assert steps == "1 | 1 | 2 | fresh", steps;
+	assert steps == "1 | 1 | 2 | rechecked 1", steps;
 }

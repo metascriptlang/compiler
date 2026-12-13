@@ -1,5 +1,5 @@
 import { Arg, mscExe, option } from "std/build";
-import { testJobs, testNode, tierArgs } from "../gate/lanes";
+import { ownNode, testJobs, testNode, tierArgs } from "../gate/lanes";
 import { bootstrapCommand, msc, nextGeneration, stage2 } from "./compiler";
 import {
 	addLaneLog,
@@ -14,7 +14,8 @@ import {
 	testModeFlags,
 	wanted,
 } from "./laneGraph";
-import { guardShards, suiteCommand } from "./tests";
+import { repoPath, sources } from "./paths";
+import { guardShards, inProcessTierCheck, suiteCommand } from "./tests";
 
 function addBuildLane(): void {
 	const check = bootstrapCommand(
@@ -37,18 +38,27 @@ function testCommand(compiler: Arg, args: string[]): Arg[] {
 export function addGateLanes(): void {
 	if (wanted("build")) addBuildLane();
 	const testEnvironment: Record<string, Arg> = { MSC: candidate };
-	lane("suite", suiteCommand(mscExe(), ["--time"].concat(testModeFlags)), { MSC: mscExe() });
+	const suiteSkip = option("suiteSkip", "the file of the tests the suite lane leaves out, one '<module> > <test name>' a line, as a land gives it; every test runs when unset", "");
+	if (wanted("suite")) {
+		const suite = laneNode("suite", suiteCommand(mscExe(), ["--time"].concat(testModeFlags)), { MSC: mscExe() });
+		if (suiteSkip != "") suite.addPrefixedFileArg("--tests-skip-from=", repoPath(suiteSkip));
+		lanes.addCopyFile(suite.addPrefixedOutputFileArg("--depfile=", "suite.d"), "suite.d");
+	}
+	const ownTests = option("ownTests", "the comma-separated test modules a slice adds or edits, each run alone with --tests-in-dir, as `gate.ms own` names them", "");
+	for (const file of ownTests == "" ? [] : ownTests.split(",")) lane(ownNode(file), testCommand(candidate, [file, "--tests-in-dir"]), testEnvironment, sources.concat([repoPath(file)]));
+	const ownGuards = option("ownGuards", "the comma-separated guards a slice adds or edits, run by one runner", "");
+	if (ownGuards != "") lane("ownGuard", raiser.concat(["src/test/guard/run.ms"]), { MSC: candidate, GUARD_ONLY: ownGuards });
 	const testShards = positiveOption(
 		"testShards",
 		"how many runs split the C tier between them; 1 runs it whole",
 		3,
 	);
 	for (const job of testJobs(testShards)) {
-		lane(
-			testNode(job.file, job.shard),
-			testCommand(candidate, tierArgs(job)),
-			testEnvironment,
-		);
+		const name = testNode(job.file, job.shard);
+		if (!wanted(name)) continue;
+		const node = laneNode(name, testCommand(candidate, tierArgs(job)), testEnvironment);
+		const check = inProcessTierCheck(job.file);
+		if (check != null) node.addFileInput(check);
 	}
 	for (let shard: int32 = 0; shard < guardShards; shard++) {
 		lane(`guard.${shard}`, raiser.concat(["src/test/guard/run.ms"]), {
@@ -91,12 +101,14 @@ export function addGateLanes(): void {
 	const cryptoSuite: Arg[] = ["bash", "src/test/crypto/suite.sh"];
 	if (cryptoSlow != 0) cryptoSuite.push("--slow");
 	lane("crypto", cryptoSuite, testEnvironment);
-	lane("wasmmix", ["bash", "tools/gate/wasmmixLane.sh"], testEnvironment);
+	const wasmmixModes = option("wasmmixModes", "the space-separated wasmmix columns run at once: dev, release, danger", "dev");
+	lane("wasmmix", ["bash", "tools/gate/wasmmixLane.sh"], { MSC: candidate, WASMMIX_MODES: wasmmixModes }, sources.concat([repoPath("tools/gate/wasmmixLane.sh")]));
 	if (wanted("toolchain")) {
 		const matrix = laneNode(
 			"toolchain",
 			[candidate, "run", "tools/managedToolchain/platformMatrix.ms", "gate"],
 			testEnvironment,
+			sources.concat([repoPath("tools/managedToolchain")]),
 		);
 		matrix.hasSideEffects = true;
 	}

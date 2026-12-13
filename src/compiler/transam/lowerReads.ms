@@ -22,6 +22,19 @@ export function resetLowerKeyMemos(): void {
 	_symMemo = new HashMap<Symbol, string>();
 }
 
+export class LowerKeyMemosState {
+	symbols: HashMap<Symbol, string>;
+}
+
+export function swapLowerKeyMemos(next: LowerKeyMemosState | null): LowerKeyMemosState {
+	const prev: LowerKeyMemosState = { symbols: _symMemo };
+	resetLowerKeyMemos();
+	if (next != null) {
+		_symMemo = next.symbols;
+	}
+	return prev;
+}
+
 let _turn = "";
 let _recording = false;
 let _bodyWindow = false;
@@ -411,7 +424,7 @@ function typeKeyText(t: Readonly<Type>): string {
 	}
 }
 
-// An importer's expansion prepares a library macro's body in place, and the passes lower that body like any other (its temporaries shift the numbering of every later routine of the library), so the body as it stands when a phase of the library starts is an input of that phase.
+// The passes lower a library macro's body like any other (its temporaries shift the numbering of every later routine of the library), so the body as it stands when a phase of the library starts is an input of that phase; an importer's expansion works on its own copy and leaves it as declared.
 export function noteMacroBodies(tree: Node, phase: string): void {
 	if (tree.kind != NodeKind.Program) return;
 	for (const stmt of (tree.data as ProgramData).programStmts) {
@@ -511,7 +524,7 @@ export function lowerTreeDigest(node: Node): string {
 }
 
 // The reads of a module's head and tail that a stored unit records and checks again before it is loaded.
-export const UNIT_READ_KINDS = ["overrides", "asyncBody", "ctorBound", "iterOffer", "iterOffersAny", "hookOp"];
+export const UNIT_READ_KINDS = ["overrides", "asyncBody", "ctorBound", "iterOffer", "iterOffersAny", "hookOp", "constVerdict"];
 
 export function recordLowerOracle(modulePath: string, source: string, closureText: string, config: string, instances: string, entry: string, lowered: Node, unitKey: string, preHash: string): void {
 	const reads = oracleReadsOf(modulePath);

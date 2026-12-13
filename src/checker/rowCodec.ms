@@ -1468,6 +1468,7 @@ function wellKnownIndex(known: HashMap<Type, int32>, t: Type): int32 {
 export class RowReader {
 	deferNodes: boolean = false;
 	nodeRowAt: int32[] = [];
+	nodeDigest: string = "";
 	homes: HomeTable | null = null;
 	missing: string = "";
 	onNamesResolved: (() => void) | null = null;
@@ -1570,6 +1571,22 @@ export function materializeNodes(this a: RowReader, rd: PackReader): boolean {
 	return a.linkNodes(rd);
 }
 
+// The nodes a reader deferred behind a marker row, read from the rows of their own text; false when that text does not hold as many node rows as the marker counts, or a row does not read or link.
+export function materializeNodesFrom(this a: RowReader, nodeText: string): boolean {
+	if (!a.deferNodes) return true;
+	const rd = new PackReader(nodeText);
+	const at: int32[] = [];
+	let tag = rd.startRow();
+	while (tag == 78) {
+		at.push(rd.pos);
+		rd.skipRow();
+		tag = rd.startRow();
+	}
+	if (tag >= 0 || rd.bad || at.length != a.nodeRowAt.length) return false;
+	a.nodeRowAt = at;
+	return a.materializeNodes(rd);
+}
+
 export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): boolean {
 	if (tag == 70 && a.lowered) {
 		rd.skip();
@@ -1628,6 +1645,14 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 			a.types.push(t);
 		}
 		rd.endRow();
+		return true;
+	}
+	if (tag == 86 && a.lowered && a.deferNodes) {
+		const count = rd.dec();
+		a.nodeDigest = rd.str();
+		rd.endRow();
+		if (count <= 0 || a.nodeRowAt.length != 0 || a.nodeDigest == "") rd.bad = true;
+		else for (let i = 0; i < count; i += 1) a.nodeRowAt.push(0);
 		return true;
 	}
 	if (tag == 78 && a.deferNodes) {

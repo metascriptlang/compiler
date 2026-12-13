@@ -4,7 +4,7 @@
 // Two-tier cache (forwTypeCache for forward decls, typeCache for full defs).
 // Topological emit with cycle detection via forward declarations.
 
-import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, tupleTypeNameIn, inlineVariantStruct, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, representedPayload, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
+import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isBrandDistinct, isAtomicRef, isUnownedSlot, setRepr, tupleTypeNameIn, inlineVariantStruct, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, representedPayload, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
 import { AttachedOp, Node, NodeKind, NodeFlag, CallExprData, ObjectLiteralData, Type, TypeKind, TypeFlag, SymbolKind, SymbolState, Symbol, CallingConvention } from "../../ast/node";
 import { monoInstanceName, monoInstanceNameIn } from "../../monomorphize/registry";
 import { hashToBase36 as _stdHashToBase36 } from "std/hash";
@@ -209,6 +209,20 @@ export function resetHookSyms(): void {
 	_reusedOps = new HashMap<string, Symbol>();
 	_opNameKey = new HashMap<string, string>();
 	_opKeyOfAny = new HashMap<Symbol, string>();
+}
+
+export class OpMemosState {
+	rankTexts: HashMap<string, string>;
+	reused: HashMap<string, Symbol>;
+	keyOfAny: HashMap<Symbol, string>;
+}
+
+export function swapOpMemos(next: OpMemosState | null): OpMemosState {
+	const prev: OpMemosState = { rankTexts: _opRankTexts, reused: _reusedOps, keyOfAny: _opKeyOfAny };
+	_opRankTexts = next != null ? next.rankTexts : new HashMap<string, string>();
+	_reusedOps = next != null ? next.reused : new HashMap<string, Symbol>();
+	_opKeyOfAny = next != null ? next.keyOfAny : new HashMap<Symbol, string>();
+	return prev;
 }
 
 // A hook minted by several modules is owned by the one that lowers first, so the owner is the module whose
@@ -521,12 +535,20 @@ export function noteHookDecl(name: string): void {
 	if (_seeding && _opModule != "") _opWriting.seededNames.add(name);
 }
 
+// The home of a hook is the module that lifted it while lifting the hooks of a type it declares. Two modules that each declare a
+// type of one C struct are both homes; the smaller rooted key wins, as a plain build ranks them, so the home is a function of
+// the set of homes and not of the order the modules entered the op tables.
 export function hookHomes(): HashMap<string, string> {
+	const roots = buildModuleNameRoots();
 	const homes = new HashMap<string, string>();
+	const note = (name: string, path: string): void => {
+		const held = homes.get(name);
+		if (held == null || rootedModuleKey(roots, path) < rootedModuleKey(roots, held)) homes.set(name, path);
+	};
 	for (const path of _opTables.keys()) {
 		const table = _opTables.get(path)!;
-		for (const row of table.order) if (row.canon && row.seeded == true) homes.set(row.sym.name, path);
-		for (const name of table.seededNames) homes.set(name, path);
+		for (const row of table.order) if (row.canon && row.seeded == true) note(row.sym.name, path);
+		for (const name of table.seededNames) note(name, path);
 	}
 	return homes;
 }
@@ -1165,7 +1187,9 @@ function kindTypeKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): str
 				let ui = 0;
 				while (ui < t.typeChildren.length) {
 					if (ui > 0) key = key + "|";
-					key = key + typeKeyIn(roots, t.typeChildren[ui]);
+					let member: Readonly<Type> = t.typeChildren[ui];
+					while (isBrandDistinct(member) && member.typeReturn != null) member = member.typeReturn!;
+					key = key + typeKeyIn(roots, member);
 					ui += 1;
 				}
 				return key + ")";
@@ -1934,7 +1958,7 @@ function emitTypeInfoDisplay(g: CGen, facts: Readonly<CEmissionFacts>, info: Rea
 // Main entry point: returns C type name string for a MetaScript Type.
 // Emits type definitions to CGen sections as side effect.
 
-// Nim getTypeDescAux else-branch (ccgtypes.nim internalError): a sentinel kind
+// As in the reference's type-descriptor emitter, a sentinel kind
 // reaching codegen is a checker bug, never codegen leniency — see the
 // sentinel-kind map at unknownType (checker/types.ms). Population measured
 // empty 2026-08-06 (battery + Neon sweep + self-build) before this was armed.
@@ -2049,7 +2073,7 @@ export function getTypeDesc(g: CGen, t: Readonly<Type | null>): string {
 		},
 		TypeKind.Tuple => genTupleType(g, t),
 		TypeKind.Unknown => "void*",
-		// Sentinel kinds must never reach emission (Nim getTypeDescAux else-branch);
+		// Sentinel kinds must never reach emission (see gateFlaglessUnknown);
 		// Pending is unconstructible, Inferred must resolve or error in sem.
 		TypeKind.Pending => {
 			gateFlaglessUnknown(g, t);
@@ -2553,7 +2577,8 @@ function elemArrayCNameIn(roots: Readonly<ModuleNameRoots>, elem: Readonly<Type>
 // stored identity, so this is the one place the name is derived). genArrayType (codegen)
 // and destructorLifting (transform) both route through here — no parallel naming.
 export function arrayCTypeNameIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
-	const elem = t.typeReturn;
+	let elem = t.typeReturn;
+	while (isBrandDistinct(elem)) elem = elem!.typeReturn;
 	if (elem == null || elem.kind == TypeKind.Void) return "msRefArray";
 	// Awaitable element, nullable or not → getTypeDesc emits msFuture_X* (pointer) → msRefArray.
 	const nonNull = unwrapRefNullUnion(elem);

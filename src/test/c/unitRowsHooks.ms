@@ -58,3 +58,34 @@ test "under the units cache the election of the module that keeps each hook sett
 	assert build(true), "the project builds under rw, where a differing election is an internal error";
 	assert hookRows("/a.ms").length > 0 && hookRows("/b.ms").length > 0, "both holders have hook rows";
 }
+
+// Two modules that import neither each other declare one C struct, so both lift its hooks; main imports them in `order`.
+function pairOwner(order: string): string {
+	const p = `${root}/out/unitRowsHooks/pair-${order}`;
+	removeAll(p);
+	ensureDir(p);
+	writeFile(`${p}/pair.h`, "#include \"runtime/core/system.h\"\ntypedef struct PairC { msString left; msString right; } PairC;\n");
+	for (const m of ["a", "z"]) {
+		writeFile(`${p}/${m}.ms`, `@include("${p}/pair.h");\nextern struct Pair${m} from "PairC" {\n\tleft: string;\n\tright: string;\n}\nexport function ${m}Join(x: string): string {\n\tconst e: Pair${m} = { left: x, right: "${m}" };\n\tconst f: Pair${m} = e;\n\treturn f.left + e.right;\n}\n`);
+	}
+	const imports = order == "az" ? "import { aJoin } from \"./a\";\nimport { zJoin } from \"./z\";\n" : "import { zJoin } from \"./z\";\nimport { aJoin } from \"./a\";\n";
+	writeFile(`${p}/main.ms`, `${imports}console.log(zJoin("1") + aJoin("2"));\n`);
+	env.set("MSC_LOWER_UNITS", `${p}/units`);
+	env.set("MSC_LOWER_UNITS_MODE", "rw");
+	const built = execFileResult(msc, ["build", `${p}/main.ms`, "--emit=c", "--output=prog"], p);
+	env.set("MSC_LOWER_UNITS", "");
+	env.set("MSC_LOWER_UNITS_MODE", "");
+	if (built.exitCode != 0) return `build failed: ${built.errorOutput}`;
+	const owners: string[] = [];
+	for (const entry of readDir(`${p}/out/debug`)) {
+		if (!entry.endsWith("ZaOms.c") && !entry.endsWith("ZzOms.c")) continue;
+		const c = readFile(`${p}/out/debug/${entry}`);
+		if (c.ok && c.value.includes("void msExt_PairCDestroy(PairC* self_p0) {")) owners.push(entry.endsWith("ZaOms.c") ? "a.ms" : "z.ms");
+	}
+	return owners.join(",");
+}
+
+test "under the units cache a hook two declaring modules both lift is owned by the smaller rooted key, whatever order main imports them in" {
+	assert pairOwner("za") == "a.ms", `main importing z then a: ${pairOwner("za")}`;
+	assert pairOwner("az") == "a.ms", `main importing a then z: ${pairOwner("az")}`;
+}

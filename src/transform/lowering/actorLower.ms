@@ -7,14 +7,14 @@
 // - FunctionDecl dispatch (switches on msg kind, calls _impl handlers)
 // - @include("runtime/actor/actor.h") injected for C compilation
 
-import { Node, NodeKind, NodeFlag, SourceLocation, DeclKind, Type, TypeKind,
+import { Node, NodeKind, NodeFlag, SourceLocation, DeclKind, Type, TypeKind, TypeFlag, AttachedOp,
 	ActorDeclData, ClassDeclData, MethodDeclData, ConstructorDeclData,
 	DecoratedDeclData, ExportDeclData, ProgramData,
 	VariableDeclData,
 	BlockStmtData,
 	MemberExprData, HiddenDerefData, BinaryExprData, CallExprData,
 	Symbol, SymbolKind, createNode } from "../../ast/node";
-import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, mintSym, noteFact, reportTransformError, pointDeclAt } from "../context";
+import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, mintSym, noteFact, reportTransformError, pointDeclAt, retypeChecked, retypeCheckedParts, flagChecked } from "../context";
 import { canFormAcycle } from "../cycles";
 import { mapChildren } from "../walker";
 import { parseInput } from "../testUtil";
@@ -22,6 +22,7 @@ import { bodyAwaits } from "../../ast/visitor";
 import { hasFlag, setFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { mayHoldCycleRoot, disownStmt, disownReturns } from "./spawnLower";
 import { methodToFunctionDecl } from "./methodToFunction";
+import { userHookOf } from "./destructorLifting";
 import {
 	syntheticToken, makeIdentResolved, makeTypedIdentResolved, makeCall, makeExprStmt, makeReturn,
 	makeVarDecl, makeMember, makeNumber, makeNull, makeAbsent, makeBlock, makeBinary,
@@ -29,7 +30,7 @@ import {
 	makeFnDecl, makeLocalDecl, addGeneratedFn, generatedFnCount, makeMoveExpr, makeDefaultValue, makeAssign, makeIf,
 	ownedInFuture, makeFutureDropClosure,
 } from "../util";
-import { voidType, noneType, createFunction, createPromise, createSink, createRef, createStruct, createPtr, createPrimitive, freshPrimitive, copyTypeShallow, unwrapRefNullUnion, getSysType, isAtomicRef, instantiateGenericBody, typeDisplayName } from "../../checker/types";
+import { voidType, noneType, createFunction, createPromise, createSink, createRef, createStruct, createPtr, createPrimitive, freshPrimitive, copyTypeShallow, unwrapRefNullUnion, getSysType, isAtomicRef, instantiateGenericBody, typeDisplayName, hasAsgnFlag, carriesAsgn } from "../../checker/types";
 import { genericParamsOf, literalBase, setRepr, isReadonlyView, declGenericParams, booleanType } from "../../checker/types";
 import { ctorRoutineFor } from "../../checker/ctorRoutine";
 import { peelHidden } from "../../checker/sendable";
@@ -765,13 +766,13 @@ function emitActorMethods(d: ActorDeclData, name: string, methods: Node[], lower
 			// If a later pass needs the ORIGINAL `T getR()` shape, capture it
 			// BEFORE this point — sym now refers to the proxy.
 			if (m.resolvedSym != null) {
-				m.resolvedSym.symbolType = proxyFnType;
+				retypeChecked(m.resolvedSym, proxyFnType);
 				// The analyzer reads this to classify UNPARKED calls to the proxy as
 				// SEND-class handoffs (plain-ref args consumed into the message);
 				// parked calls carry NodeFlag.AwaitParked instead and stay borrows.
 				// A void method's proxy takes `reply`, true on an awaited call.
-				setFlag(m.resolvedSym, SymbolFlag.ActorProxy);
-				if (isVoid) setFlag(m.resolvedSym, SymbolFlag.ActorReplyProxy);
+				flagChecked(m.resolvedSym, SymbolFlag.ActorProxy);
+				if (isVoid) flagChecked(m.resolvedSym, SymbolFlag.ActorReplyProxy);
 			}
 			proxyNode.typeExprs = m.typeExprs;
 			proxyNode.paramLocations = m.paramLocations;
@@ -1363,11 +1364,18 @@ function handleType(h: ActorHandles, t: Type | null): Type | null {
 	if (actor != null) return handleOf(h, actor);
 	if (h.seen.has(t)) return t;
 	h.seen.add(t);
-	for (let i = 0; i < t.typeChildren.length; i += 1) t.typeChildren[i] = handleType(h, t.typeChildren[i]) as Type;
-	t.typeReturn = handleType(h, t.typeReturn);
-	t.typeExtra = handleType(h, t.typeExtra);
-	t.typeInst = handleType(h, t.typeInst);
+	const ownedByFields = ownsOnlyThroughFields(t);
+	const children = t.typeChildren.map((c: Type): Type => handleType(h, c) as Type);
+	const flags = ownedByFields && !children.some(carriesAsgn) ? t.typeFlags.excl(TypeFlag.HasAsgn) : t.typeFlags;
+	retypeCheckedParts(t, children, handleType(h, t.typeReturn), handleType(h, t.typeExtra), handleType(h, t.typeInst), flags);
 	return t;
+}
+
+const USER_HOOK_OPS: AttachedOp[] = [AttachedOp.AttachedDestructor, AttachedOp.AttachedAsgn, AttachedOp.AttachedSink, AttachedOp.AttachedWasMoved, AttachedOp.AttachedDup, AttachedOp.AttachedTrace];
+
+function ownsOnlyThroughFields(t: Type): boolean {
+	if (t.kind != TypeKind.Struct && t.kind != TypeKind.Union && t.kind != TypeKind.Tuple) return false;
+	return hasAsgnFlag(t) && t.typeChildren.some(carriesAsgn) && !USER_HOOK_OPS.some((op: AttachedOp): boolean => userHookOf(t, op) != null);
 }
 
 function isHandle(h: ActorHandles, t: Type | null): boolean {
@@ -1380,7 +1388,7 @@ function handleSymbol(h: ActorHandles, sym: Symbol | null): void {
 		handleType(h, sym.symbolType.typeReturn);
 		return;
 	}
-	sym.symbolType = handleType(h, sym.symbolType) as Type;
+	retypeChecked(sym, handleType(h, sym.symbolType) as Type);
 }
 
 function bindReceivers(h: ActorHandles, actor: Symbol, members: Node[]): void {
@@ -1391,7 +1399,7 @@ function bindReceivers(h: ActorHandles, actor: Symbol, members: Node[]): void {
 		if (m.kind == NodeKind.MethodDecl && (m.data as MethodDeclData).methodIsStatic) continue;
 		const params = m.paramSyms;
 		if (params == null || params.length == 0 || params[0].name != "this") throw new Error(`internal: a member of actor '${actor.name}' reached handle lowering without its receiver symbol`);
-		params[0].symbolType = stateOf(h, actor);
+		retypeChecked(params[0], stateOf(h, actor));
 		h.receivers.set(params[0], actor);
 	}
 }
@@ -1406,7 +1414,7 @@ function bindReceiverAlias(h: ActorHandles, decl: Node): boolean {
 	const state = stateOf(h, actor);
 	init.nodeType = state;
 	d.initializer = init;
-	sym.symbolType = state;
+	retypeChecked(sym, state);
 	decl.nodeType = state;
 	h.receivers.set(sym, actor);
 	return true;

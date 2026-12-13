@@ -1,4 +1,4 @@
-// Assignability — the one relation every write site asks (Nim parampatterns.isAssignable)
+// Assignability — the one relation every write site asks (NIM-REF CK-91)
 //
 // A write lands in the storage of the lvalue's root unless a step on the way
 // reaches through a reference: `.field` / `[i]` on a Ptr, Ref, Var, class,

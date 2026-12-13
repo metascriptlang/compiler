@@ -1,11 +1,11 @@
 // MetaScript Compiler CLI — Argument parsing and option types
 
 import { argv, cwd, exit, platform, arch, env } from "std/process";
-import { ensureDir, writeFile, removeAll } from "std/fs";
+import { ensureDir, writeFile, removeAll, readFile } from "std/fs";
 import { dirname, isAbsolute, join, normalize } from "std/fs/path";
 import { findProjectRoot } from "../utils/path";
-import { error, bold, cyan, setColorEnabled } from "../utils/color";
-import { parseIntStr } from "../utils/string";
+import { error, bold, setColorEnabled } from "../utils/color";
+import { parseWholeNumber } from "../utils/string";
 import {
 	DefineTable,
 	createDefineTable,
@@ -57,7 +57,7 @@ export interface CliOptions {
 	showTime: boolean;
 	verbose: boolean;
 	errorMax: int32;
-	vmIterations: number;    // --max-vm-iterations=<n>: Raiser VM loop budget (0 = VM default, 10M iterations)
+	vmIterations: int64;     // --max-vm-iterations=<n>: Raiser VM loop budget (0 = VM default, 10M iterations)
 	viaChunks: boolean;      // --via-chunks: the Raiser compile emits one chunk per module and links them into the module it runs
 	viaArtifact: boolean;    // --via-artifact: as --via-chunks, then the run loads the module back from the saved artifact bytes
 	mode: number;
@@ -109,6 +109,9 @@ export interface CliOptions {
 	testsInDir: boolean;       // --tests-in-dir: test runs only modules under the entry's directory
 	testsShard: int32;         // --tests-shard=<i>/<n>: test runs the tested modules whose position mod n is i
 	testsShards: int32;
+	testsSkipFrom: string;     // --tests-skip-from=<file>: test leaves out the tests the file lists, one "<path> > <name>" a line
+	testsFilters: string[];    // --tests-filter=<text>, repeatable: test keeps only the tests whose "<path> > <name>" contains a text
+	testsIsolated: boolean;    // --tests-isolated: test links one binary and runs it once per tested module, each in its own process
 	gcMode: string;            // --mm=drc|manual|none: memory management mode
 	gcExplicit: boolean;       // true when --mm= was passed. Distinguishes an explicit
 	                           // --mm=drc from the default, so target-implied modes
@@ -251,6 +254,9 @@ export function newCliOptions(): CliOptions {
 		testsInDir: false,
 		testsShard: 0,
 		testsShards: 1,
+		testsSkipFrom: "",
+		testsFilters: [],
+		testsIsolated: false,
 		gcMode: "drc",
 		gcExplicit: false,
 		lto: "",
@@ -327,6 +333,17 @@ export function parseArgs(): CliOptions {
 	return opts;
 }
 
+const INT32_HIGH: int64 = 2147483647;
+const INT64_HIGH: int64 = 9223372036854775807;
+const MAX_SAFE_WHOLE: int64 = 9007199254740991;
+
+function wholeNumberFlag(arg: string, flag: string, unit: string, least: int64, most: int64): Result<int64, string> {
+	const n = parseWholeNumber(arg.slice(flag.length, arg.length), most);
+	if (n >= least) return Result.ok(n);
+	const name = flag.endsWith("=") ? flag.slice(0, flag.length - 1) : flag;
+	return Result.err(`${arg}: ${name} takes a whole number${unit} from ${least} to ${most}`);
+}
+
 function summaryNamed(arg: string): Result<SummaryMode, string> {
 	return match (arg.slice(10, arg.length)) {
 		"all" => Result.ok(SummaryMode.All),
@@ -343,7 +360,7 @@ function targetNamed(name: string): Result<Target, string> {
 		"c" => Result.ok(Target.C),
 		"js" | "javascript" => Result.ok(Target.JS),
 		"raiser" | "vm" => Result.ok(Target.Raiser),
-		_ => Result.err("unknown target '" + bold(name) + "'. Valid: " + cyan("c") + ", " + cyan("js") + ", " + cyan("raiser")),
+		_ => Result.err(`unknown target '${name}'. Valid: c, js, raiser`),
 	};
 }
 
@@ -529,7 +546,34 @@ test "a compiler tool command keeps msc's target options and passes every other 
 }
 
 function isPackageCommand(command: string): boolean {
-	return command == "add" || command == "remove" || command == "install" || command == "update" || command == "publish" || command == "login" || command == "logout" || command == "whoami" || command == "org";
+	return command == "add" || command == "remove" || command == "install" || command == "publish" || command == "login" || command == "logout" || command == "whoami" || command == "org";
+}
+
+function checkPackageArgs(opts: CliOptions): Result<void, string> {
+	const command = opts.command;
+	if (opts.dryRun && command != "publish") return Result.err(`msc ${command} has no dry run; drop --dry-run`);
+	const global = opts.extraArgs.includes("-g") || opts.extraArgs.includes("--global");
+	const options: string[] = match (command) {
+		"add" => ["-D", "--dev"],
+		"remove" | "install" => ["-g", "--global"],
+		"whoami" => ["--json"],
+		_ => [],
+	};
+	const operands: string[] = opts.inputFile == "" ? [] : [opts.inputFile];
+	for (const arg of opts.extraArgs) {
+		if (!arg.startsWith("-")) operands.push(arg);
+		else if (!options.includes(arg)) return Result.err(`unknown option '${arg}' for msc ${command}`);
+	}
+	if (command == "org") return Result.ok(null);
+	const takes = match (command) {
+		"add" => "one package specifier",
+		"remove" => "one package name",
+		"install" => global ? "one package specifier after -g" : "no package; msc add <spec> adds one to the project, msc install -g <spec> installs one globally",
+		_ => "no argument",
+	};
+	const limit = command == "add" || command == "remove" || (command == "install" && global) ? 1 : 0;
+	if (operands.length > limit) return Result.err(`unexpected argument '${operands[limit]}': msc ${command} takes ${takes}`);
+	return Result.ok(null);
 }
 
 export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Result<void, string> {
@@ -572,12 +616,7 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg == "--version" || arg == "-v") {
 			opts.command = "version";
 		} else if (arg.startsWith("--target=")) {
-			const named = targetNamed(arg.slice(9, arg.length));
-			if (!named.ok) {
-				console.log(error("error") + ": " + named.error);
-				exit(1);
-			}
-			opts.target = named.value;
+			opts.target = try targetNamed(arg.slice(9, arg.length));
 			opts.targetExplicit = true;
 		} else if (arg.startsWith("--output=")) {
 			opts.outputPath = arg.slice(9, arg.length);
@@ -588,9 +627,9 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg == "--verbose") {
 			opts.verbose = true;
 		} else if (arg.startsWith("--error-max=")) {
-			opts.errorMax = parseIntStr(arg.slice(12, arg.length));
+			opts.errorMax = (try wholeNumberFlag(arg, "--error-max=", " of errors", 0, INT32_HIGH)) as int32;
 		} else if (arg.startsWith("--max-vm-iterations=")) {
-			opts.vmIterations = parseIntStr(arg.slice(20, arg.length));
+			opts.vmIterations = try wholeNumberFlag(arg, "--max-vm-iterations=", " of loop back-edges", 1, INT64_HIGH);
 			// Applied at parse time: the comptime engine builds its VM lazily
 			// long after parsing, and createVM reads this default.
 			setDefaultLoopLimit(opts.vmIterations);
@@ -691,12 +730,8 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			opts.eventsPath = arg.slice(9, arg.length);
 		} else if (arg.startsWith("--app=")) {
 			const appVal = arg.slice(6, arg.length);
-			if (appVal == "console" || appVal == "lib" || appVal == "staticlib") {
-				opts.appMode = appVal;
-			} else {
-				console.log(error("error") + ": unknown --app mode '" + bold(appVal) + "'. Valid: " + cyan("console") + ", " + cyan("lib") + ", " + cyan("staticlib"));
-				exit(1);
-			}
+			if (appVal != "console" && appVal != "lib" && appVal != "staticlib") return Result.err(`unknown --app mode '${appVal}'. Valid: console, lib, staticlib`);
+			opts.appMode = appVal;
 		} else if (arg.startsWith("--main-prefix=")) {
 			opts.mainPrefix = arg.slice(14, arg.length);
 			if (!isCIdentifier(opts.mainPrefix)) return Result.err(`--main-prefix=${opts.mainPrefix} is not a C identifier prefix`);
@@ -716,12 +751,18 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg.startsWith("--tests-shard=")) {
 			const spec = arg.slice(14, arg.length);
 			const shard = testsShardOf(spec);
-			if (shard.length == 0) {
-				console.log(error("error") + ": --tests-shard wants <index>/<count> with 0 <= index < count, got '" + bold(spec) + "'");
-				exit(1);
-			}
+			if (shard.length == 0) return Result.err(`--tests-shard wants <index>/<count> with 0 <= index < count, got '${spec}'`);
 			opts.testsShard = shard[0];
 			opts.testsShards = shard[1];
+		} else if (arg == "--tests-isolated") {
+			opts.testsIsolated = true;
+		} else if (arg.startsWith("--tests-skip-from=")) {
+			opts.testsSkipFrom = arg.slice(18, arg.length);
+			if (opts.testsSkipFrom == "") return Result.err("--tests-skip-from wants a file: --tests-skip-from=<file>");
+		} else if (arg.startsWith("--tests-filter=")) {
+			const text = arg.slice(15, arg.length);
+			if (text == "") return Result.err("--tests-filter wants a text: --tests-filter=<text>");
+			opts.testsFilters.push(text);
 		} else if (arg.startsWith("--mm=")) {
 			const mm = arg.slice(5, arg.length);
 			if (mm != "drc" && mm != "manual" && mm != "none") return Result.err(`unknown memory management '${mm}'. Valid: --mm=drc|manual|none`);
@@ -731,22 +772,14 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			return Result.err(`'${arg}' is gone: memory management is --mm=drc|manual|none, and drc always collects cycles`);
 		} else if (arg.startsWith("--lto=")) {
 			const ltoVal = arg.slice(6, arg.length);
-			if (ltoVal == "off" || ltoVal == "thin" || ltoVal == "full") {
-				opts.lto = ltoVal;
-			} else {
-				console.log(error("error") + ": unknown --lto strategy '" + bold(ltoVal) + "'. Valid: " + cyan("off") + ", " + cyan("thin") + ", " + cyan("full"));
-				exit(1);
-			}
+			if (ltoVal != "off" && ltoVal != "thin" && ltoVal != "full") return Result.err(`unknown --lto strategy '${ltoVal}'. Valid: off, thin, full`);
+			opts.lto = ltoVal;
 		} else if (arg == "--yes" || arg == "-y") {
 			opts.autoYes = true;
 		} else if (arg == "--emit=c") {
 			opts.emitC = true;
 		} else if (arg.startsWith("--emit-jobs=")) {
-			opts.emitJobs = parseIntStr(arg.slice(12, arg.length));
-			if (opts.emitJobs < 1) {
-				console.log(error("error") + ": --emit-jobs must be at least 1");
-				exit(1);
-			}
+			opts.emitJobs = (try wholeNumberFlag(arg, "--emit-jobs=", " of emission workers", 1, INT32_HIGH)) as int32;
 		} else if (arg == "--split") {
 			opts.splitModules = true;
 		} else if (arg.startsWith("--js-entry=")) {
@@ -770,8 +803,7 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg == "--dry-run") {
 			opts.dryRun = true;
 		} else if (arg.startsWith("--seed=")) {
-			opts.graphSeed = parseIntStr(arg.slice(7, arg.length));
-			if (opts.graphSeed < 1 || `${opts.graphSeed}` != arg.slice(7, arg.length)) return Result.err(`${arg}: --seed takes a whole number, at least 1`);
+			opts.graphSeed = (try wholeNumberFlag(arg, "--seed=", "", 1, INT32_HIGH)) as int32;
 		} else if (arg.startsWith("--maxrss=")) {
 			opts.graphMaxRss = parseSize(arg.slice(9, arg.length));
 			if (opts.graphMaxRss < 1) return Result.err(`${arg}: --maxrss takes a byte count, at least 1, with an optional K, M, G or T (Ki, Mi, Gi, Ti for powers of 1024)`);
@@ -782,12 +814,9 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			opts.graphSummary = try summaryNamed(arg);
 			opts.graphSummaryGiven = true;
 		} else if (arg.startsWith("--debounce=")) {
-			const text = arg.slice(11, arg.length);
-			opts.debounceMs = parseIntStr(text);
-			if (opts.debounceMs < 0 || `${opts.debounceMs}` != text) return Result.err(`${arg}: --debounce takes a whole number of milliseconds, at least 0`);
+			opts.debounceMs = (try wholeNumberFlag(arg, "--debounce=", " of milliseconds", 0, INT32_HIGH)) as int32;
 		} else if (arg.startsWith("-j") && arg.length > 2) {
-			opts.graphJobs = parseIntStr(arg.slice(2, arg.length));
-			if (opts.graphJobs < 1 || `${opts.graphJobs}` != arg.slice(2, arg.length)) return Result.err(`${arg}: -j takes a whole number of processes, at least 1`);
+			opts.graphJobs = (try wholeNumberFlag(arg, "-j", " of processes", 1, INT32_HIGH)) as int32;
 		} else if (arg.startsWith("-fsys=") || arg.startsWith("-fno-sys=")) {
 			const on = arg.startsWith("-fsys=");
 			const name = arg.slice(on ? 6 : 9, arg.length);
@@ -875,6 +904,7 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 	if (opts.target == Target.Raiser && opts.gcMode != "drc") {
 		return Result.err(`--mm=${opts.gcMode} has no Raiser memory model; --target=raiser runs drc only`);
 	}
+	if (isPackageCommand(opts.command)) try checkPackageArgs(opts);
 	return Result.ok(null);
 }
 
@@ -897,6 +927,24 @@ test "a tests shard is <index>/<count> with the index below the count" {
 	for (const bad of ["3/3", "x/2", "1", "-1/2", "01/2", "0/0", "1/2/3", "/2", "1/"]) {
 		assert testsShardOf(bad).length == 0;
 	}
+}
+
+test "--tests-skip-from names the list file, and an empty name is refused" {
+	const opts = parseForTest(["test", "a.ms", "--tests-skip-from=slow.txt"]);
+	assert opts.testsSkipFrom == "slow.txt";
+	assert !applyArgs(newCliOptions(), ["test", "a.ms", "--tests-skip-from="], 0).ok;
+}
+
+test "--tests-filter collects each text, and an empty one is refused" {
+	const opts = parseForTest(["test", "a.ms", "--tests-filter=adds", "--tests-filter=b.ms > "]);
+	assert opts.testsFilters.length == 2;
+	assert opts.testsFilters[0] == "adds" && opts.testsFilters[1] == "b.ms > ";
+	assert !applyArgs(newCliOptions(), ["test", "a.ms", "--tests-filter="], 0).ok;
+}
+
+test "--tests-isolated asks for one process per tested module" {
+	assert !parseForTest(["test", "a.ms"]).testsIsolated;
+	assert parseForTest(["test", "a.ms", "--tests-isolated"]).testsIsolated;
 }
 
 test "pointer width follows the target cpu, not the host" {
@@ -989,9 +1037,9 @@ export function parseSize(text: string): number {
 	const order = last == "" ? -1 : last == "k" ? 0 : "KMGT".indexOf(last);
 	if (order >= 0) digits = digits.slice(0, digits.length - 1);
 	else if (base == 1024) return -1;
-	const count = parseIntStr(digits);
-	if (count < 1 || `${count}` != digits) return -1;
-	return count * Math.pow(base, order + 1);
+	const count = parseWholeNumber(digits, MAX_SAFE_WHOLE);
+	if (count < 1) return -1;
+	return (count as number) * Math.pow(base, order + 1);
 }
 
 test "build: --maxrss reads a byte count with Zig's size suffixes" {
@@ -1158,9 +1206,121 @@ test "--danger is an error on --os=solana whichever order the flags come in" {
 	assert applyArgs(newCliOptions(), ["build", "a.ms", "--os=bare", "--danger"], 0).ok;
 }
 
-test "a package command still takes flags through" {
-	const opts = parseForTest(["add", "pkg", "--dev", "x"]);
-	assert opts.extraArgs.length == 2 && opts.extraArgs[0] == "--dev";
+function refusal(args: string[]): string {
+	const parsed = applyArgs(newCliOptions(), args, 0);
+	return parsed.ok ? "" : parsed.error;
+}
+
+test "a package command takes the arguments docs/PACKAGE.md lists" {
+	const opts = newCliOptions();
+	assert applyArgs(opts, ["add", "pkg", "--dev"], 0).ok;
+	assert opts.extraArgs.length == 1 && opts.extraArgs[0] == "--dev";
+	for (const args of [
+		["add", "a", "-D"], ["remove", "-g", "a"], ["remove", "a", "--global"],
+		["install"], ["install", "-g"], ["install", "-g", "a"],
+		["publish", "--dry-run"], ["--dry-run", "publish"], ["login"], ["logout"],
+		["whoami", "--json"], ["org", "role", "acme", "son", "admin"],
+	]) {
+		assert refusal(args) == "", args.join(" ");
+	}
+}
+
+test "a package command refuses an argument it would drop, naming it" {
+	assert refusal(["install", "foo"]) == "unexpected argument 'foo': msc install takes no package; msc add <spec> adds one to the project, msc install -g <spec> installs one globally";
+	assert refusal(["install", "-g", "a", "b"]) == "unexpected argument 'b': msc install takes one package specifier after -g";
+	assert refusal(["remove", "a", "b"]) == "unexpected argument 'b': msc remove takes one package name";
+	assert refusal(["add", "a", "b"]) == "unexpected argument 'b': msc add takes one package specifier";
+	for (const command of ["publish", "login", "logout", "whoami"]) {
+		assert refusal([command, "x"]) == `unexpected argument 'x': msc ${command} takes no argument`;
+	}
+	assert refusal(["add", "-g", "a"]) == "unknown option '-g' for msc add";
+	assert refusal(["install", "--frozen"]) == "unknown option '--frozen' for msc install";
+	assert refusal(["org", "list", "--json"]) == "unknown option '--json' for msc org";
+	assert refusal(["add", "--dry-run", "a"]) == "msc add has no dry run; drop --dry-run";
+}
+
+test "update is no command, so it takes no package option or argument" {
+	assert refusal(["update", "--latest"]) == "unknown option '--latest'";
+	assert refusal(["update", "a", "b"]) != "";
+}
+
+test "a refused --target, --app, --tests-shard, --lto or --emit-jobs is an error result, before or after a run's file" {
+	const refused: string[][] = [
+		["--target=x", "unknown target 'x'. Valid: c, js, raiser"],
+		["--app=x", "unknown --app mode 'x'. Valid: console, lib, staticlib"],
+		["--tests-shard=2/2", "--tests-shard wants <index>/<count> with 0 <= index < count, got '2/2'"],
+		["--lto=x", "unknown --lto strategy 'x'. Valid: off, thin, full"],
+		["--emit-jobs=0", "--emit-jobs=0: --emit-jobs takes a whole number of emission workers from 1 to 2147483647"],
+	];
+	for (const pair of refused) {
+		assert refusal(["build", pair[0], "a.ms"]) == pair[1], pair[0];
+		assert refusal(["run", "a.ms", pair[0]]) == pair[1], pair[0];
+	}
+}
+
+test "a numeric flag takes the whole numbers its consumer holds and refuses any other value, naming the flag and the value" {
+	const opts = newCliOptions();
+	assert applyArgs(opts, ["build", "a.ms", "--max-vm-iterations=4000000000"], 0).ok;
+	assert opts.vmIterations == 4000000000;
+	assert applyArgs(opts, ["build", "a.ms", "--max-vm-iterations=9223372036854775807"], 0).ok;
+	assert opts.vmIterations == 9223372036854775807;
+	assert applyArgs(opts, ["build", "a.ms", "--error-max=0", "--emit-jobs=2147483647", "--seed=7", "--debounce=0", "-j3"], 0).ok;
+	assert opts.errorMax == 0 && opts.emitJobs == 2147483647 && opts.graphSeed == 7 && opts.debounceMs == 0 && opts.graphJobs == 3;
+	for (const flag of ["--max-vm-iterations=", "--error-max=", "--emit-jobs=", "--seed=", "--debounce=", "-j"]) {
+		for (const bad of ["abc", "-1", "+1", " 1", "1x", "01", "99999999999999999999"]) {
+			assert refusal(["build", "a.ms", flag + bad]).startsWith(`${flag}${bad}: `), flag + bad;
+		}
+	}
+	for (const bad of ["--max-vm-iterations=", "--error-max=", "--emit-jobs=", "--seed=", "--debounce="]) {
+		assert refusal(["build", "a.ms", bad]).startsWith(`${bad}: `), bad;
+	}
+	assert refusal(["build", "a.ms", "--max-vm-iterations=0"]) == "--max-vm-iterations=0: --max-vm-iterations takes a whole number of loop back-edges from 1 to 9223372036854775807";
+	assert refusal(["build", "a.ms", "--max-vm-iterations=9223372036854775808"]) != "";
+	assert refusal(["build", "a.ms", "--error-max=2147483648"]) == "--error-max=2147483648: --error-max takes a whole number of errors from 0 to 2147483647";
+	assert refusal(["build", "a.ms", "--emit-jobs=0"]) != "" && refusal(["build", "a.ms", "--seed=0"]) != "" && refusal(["build", "a.ms", "-j0"]) != "";
+	assert parseSize("8000000000") == 8000000000;
+	assert parseSize("99999999999999999999") == -1;
+}
+
+const HIDDEN_OPTIONS = ["--via-chunks", "--via-artifact", "--watch-replay", "--wasm-half", "--emit-jobs", "--gc"];
+
+function parsedOptions(parser: string): string[] {
+	const names: string[] = [];
+	for (const opener of ['arg == "', 'arg.startsWith("']) {
+		let at = parser.indexOf(opener);
+		while (at >= 0) {
+			const start = at + opener.length;
+			const spelled = parser.slice(start, parser.indexOf('"', start));
+			let end = 1;
+			while (end < spelled.length && spelled.charAt(end) != "=" && spelled.charAt(end) != ":") end += 1;
+			const name = spelled.slice(0, end);
+			if (name.length > 1 && name != "--" && !names.includes(name)) names.push(name);
+			at = parser.indexOf(opener, start);
+		}
+	}
+	return names;
+}
+
+function namedIn(help: string, name: string): boolean {
+	let at = help.indexOf(name);
+	while (at >= 0) {
+		const before = at == 0 ? "" : help.charAt(at - 1);
+		const after = at + name.length < help.length ? help.charAt(at + name.length) : "";
+		const continues = after != "" && (after == "-" || after == "_" || after.toLowerCase() != after.toUpperCase() || (after >= "0" && after <= "9"));
+		if (before != "-" && !continues) return true;
+		at = help.indexOf(name, at + 1);
+	}
+	return false;
+}
+
+test "the help names every option applyArgs parses, but the hidden ones" {
+	const source = try readFile("src/compiler/options.ms") catch "";
+	const help = try readFile("src/compiler/usage.ms") catch "";
+	const parser = source.slice(source.indexOf("export function applyArgs("), source.indexOf("export function testsShardOf("));
+	assert parser != "" && help != "";
+	const missing = parsedOptions(parser).filter((name: string): boolean =>
+		!HIDDEN_OPTIONS.includes(name) && !namedIn(help, name.startsWith("-fno-") ? `-f${name.slice(5, name.length)}` : name));
+	assert missing.length == 0, missing.join(" ");
 }
 
 test "x forwards everything after the tool name, flags included" {

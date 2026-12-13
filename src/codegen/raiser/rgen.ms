@@ -8,6 +8,7 @@ import {
 	ClassDeclData, MethodDeclData, ConstructorDeclData, PropertyDeclData
 } from "../../ast/node";
 import { forEachChild, anyDescendant, Visit } from "../../ast/visitor";
+import { isScopeBoundary } from "../../ast/shape";
 import { parseSource } from "../../parser/statements/validation";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC } from "../../raiser/bytecode";
 import {
@@ -280,10 +281,6 @@ function callReturnsCountedBlock(scan: CountedScan, call: CallExprData): boolean
 	return idx == scan.selfIdx && scan.resultCounted;
 }
 
-function isFunctionLike(kind: NodeKind): boolean {
-	return kind == NodeKind.FunctionDecl || kind == NodeKind.ArrowFunction || kind == NodeKind.FunctionExpr || kind == NodeKind.MethodDecl || kind == NodeKind.ConstructorDecl || kind == NodeKind.ClassDecl;
-}
-
 function scanCountedUses(node: Node, up: Node[], inFunction: boolean, scan: CountedScan): void {
 	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null && scan.candidates.has(node.resolvedSym)) {
 		const init = (node.data as VariableDeclData).initializer;
@@ -292,7 +289,7 @@ function scanCountedUses(node: Node, up: Node[], inFunction: boolean, scan: Coun
 	if (node.kind == NodeKind.Identifier && node.resolvedSym != null && scan.candidates.has(node.resolvedSym) && (inFunction || !admitsCountedUse(node, up, scan))) {
 		scan.candidates.delete(node.resolvedSym);
 	}
-	const nested = inFunction || isFunctionLike(node.kind);
+	const nested = inFunction || isScopeBoundary(node);
 	up.push(node);
 	forEachChild(node, (child: Node): void => scanCountedUses(child, up, nested, scan));
 	up.pop();
@@ -372,7 +369,7 @@ function admitsCountedUse(id: Node, up: Node[], scan: CountedScan): boolean {
 }
 
 function countedReturnsOk(s: RaiserCompState, node: Node, scan: CountedScan): boolean {
-	if (isFunctionLike(node.kind)) return true;
+	if (isScopeBoundary(node)) return true;
 	if (node.kind == NodeKind.ReturnStmt) {
 		const arg = (node.data as ReturnStmtData).argument;
 		if (arg == null) return true;
@@ -2309,4 +2306,11 @@ test "every Ret of a direct callee returns the class its call site allocates" {
 	assert directCallReturnMismatches("class A { x: number; constructor(x: number) { this.x = x; } } class B extends A { constructor() { super(3); } } console.log(new B().x);") == 0;
 	assert directCallReturnMismatches("class A { x: number = 0; constructor(x: number) { if (x < 0) return; this.x = x; } } class B extends A { constructor() { super(3); } } console.log(new B().x);") == 0;
 	assert directCallReturnMismatches("function n(x: number): number { return x + 1; } function s(): string { return 'a'; } console.log(n(1) + s().length);") == 0;
+}
+
+test "a function holding more than 8191 call results at once runs, each in its own register" {
+	let items = "";
+	for (let k = 0; k < 9000; k += 1) items += `${k == 0 ? "" : ", "}cell(${k})`;
+	const ctx = evalRaiser(`@noinline function cell(k: number): number { return k * 0.5; }\nfunction build(): number[] { return [${items}]; }\nconst r = build();\nlet sum: number = 0;\nfor (const v of r) sum += v;\nreturn sum;`);
+	assert ctx.lastError == "" && ctx.lastResult.floatVal == 20247750.0, `${ctx.lastError} ${ctx.lastResult.floatVal}`;
 }

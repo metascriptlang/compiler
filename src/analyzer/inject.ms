@@ -15,7 +15,9 @@ import { isWasmHalfUninitialized } from "../checker/sendable";
 import { flowStart, flowStop } from "../compiler/flows";
 import { wrapElseIfWhen } from "../transform/lowering/jumpRetarget";
 import { Node, NodeKind, DecoratedDeclData, DeclKind, SourceLocation, makeLoc, ProgramData, NodeFlag, UpdateExprData, OutExprData, FunctionDeclData, ArrowFunctionData, FunctionExprData, MethodDeclData, ConstructorDeclData, BlockStmtData, VariableDeclData, ExprStmtData, ReturnStmtData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, TryCatchStmtData, ThrowStmtData, AssertStmtData, SwitchStmtData, SwitchCaseData, BinaryExprData, UnaryExprData, CallExprData, IdentifierData, NumberLiteralData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ConditionalExprData, NewExprData, ExportDeclData, ClassDeclData, PropertyDeclData, DoWhileStmtData, MoveExprData, AwaitExprData, TypeAssertionData, HiddenDerefData, HiddenStdConvData, MatchStmtData, MatchCaseData, TestDeclData, Symbol, Type, TypeKind, SymbolKind, createNodeAt, AttachedOp } from "../ast/node";
-import { forEachChild, anyDescendant, Visit } from "../ast/visitor";
+import { forEachChild, anyDescendant, isFuncBoundary, Visit } from "../ast/visitor";
+import { isAssignOp } from "../ast/operators";
+import { hasEffect } from "../transform/walkEffects";
 import { skipModifier, isSinkTypeForParam, boundElement, unownedSlotOf, createPrimitive, typeDisplayName, unwrapRefNullUnion, isUncountedElement, isAwaitable, isUnresolvedType, isAtomicRef, noneType, isBoolType, declGenericParams, hasNullMember } from "../checker/types";
 import { holdsNonNullRef } from "../checker/visibility";
 import { declaredTypeOfLocation } from "../checker/fit";
@@ -35,7 +37,7 @@ import {
 	addPre,
 	testStringRc, classifyRc,
 } from "./scope";
-import { AliasKind, aliases, deepAliases, isAnalysableFieldAccess, getRootSym, isUnionProjection, isUnionSlotLocation } from "./alias";
+import { AliasKind, aliases, deepAliases, isAnalysableFieldAccess, getRootSym, isUnionProjection, isUnionSlotLocation, collectWrites, readsAnyOf } from "./alias";
 import { inferCursors } from "./cursors";
 import { isViewType } from "../checker/types";
 import { calledRoutineType, isViewCall, returnsView, runsVisibleBody } from "../checker/effects";
@@ -44,12 +46,13 @@ import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { APPEND_SLOT, mayWrite, LocalDefs, holderType, borrowedArgsToCopy, refuseKeptWritableViews, viewArgOf, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
 import { cstringSource } from "../transform/native/cstringConvLower";
+import { liftedOpMayRaise, liftedOpsMayRaise } from "../checker/raises";
 import { cloneIfPure, cloneTargetIfPure } from "../transform/place";
 import { respanOver } from "../transform/lowering/spanLower";
 import { isLastReadCfgNodeCached, clearCfgCache, createCfgCache } from "./cfg";
 import { checkSource, checkProgram } from "../checker/checkPass";
 import { parseSource } from "../parser/statements/validation";
-import { liftDestructors, userHookOf } from "../transform/lowering/destructorLifting";
+import { liftDestructors, sinkRunsUserOnMove, userHookOf } from "../transform/lowering/destructorLifting";
 import { checkedCtx, bindCStd } from "../transform/testUtil";
 
 // ===== DRC Modes (standard ProcessMode parity) =====
@@ -393,82 +396,6 @@ function markOperandEnd(dctx: DrcContext, loc: SourceLocation): Node {
 	return mark;
 }
 
-function isAssignOp(op: string): boolean {
-	if (op == "==" || op == "!=" || op == "===" || op == "!==" || op == "<=" || op == ">=") return false;
-	return op.endsWith("=");
-}
-
-function isFunctionNode(n: Node): boolean {
-	return n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.FunctionExpr || n.kind == NodeKind.ArrowFunction;
-}
-
-function hasEffect(n: Node): boolean {
-	if (n == null || isFunctionNode(n)) return false;
-	const k = n.kind;
-	if (k == NodeKind.CallExpr || k == NodeKind.NewExpr || k == NodeKind.UpdateExpr
-		|| k == NodeKind.AwaitExpr || k == NodeKind.YieldExpr || k == NodeKind.OutExpr) return true;
-	if (k == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator)) return true;
-	let found = false;
-	forEachChild(n, (c: Node): void => {
-		if (!found && hasEffect(c)) found = true;
-	});
-	return found;
-}
-
-function writtenRoot(target: Node): Symbol | null {
-	let cur = target;
-	while (cur != null) {
-		match (cur.kind) {
-			NodeKind.Identifier => { return cur.resolvedSym; },
-			NodeKind.MemberExpr => { cur = (cur.data as MemberExprData).object; },
-			NodeKind.ArrayAccess => { cur = (cur.data as ArrayAccessData).array; },
-			NodeKind.HiddenDeref | NodeKind.HiddenAddr => { cur = (cur.data as HiddenDerefData).expr; },
-			NodeKind.TypeAssertion => { cur = (cur.data as TypeAssertionData).asExpr; },
-			NodeKind.HiddenStdConv | NodeKind.HiddenSubConv => { cur = (cur.data as HiddenStdConvData).convExpr; },
-			_ => { return null; },
-		};
-	}
-	return null;
-}
-
-function isWasMovedCall(n: Node): boolean {
-	if (n.kind != NodeKind.CallExpr) return false;
-	const cd = n.data as CallExprData;
-	return cd.arguments.length == 1 && cd.callee != null && cd.callee.resolvedSym != null
-		&& hasFlag(cd.callee.resolvedSym, SymbolFlag.WasMovedOp);
-}
-
-function collectWrites(n: Node, writes: Symbol[]): void {
-	if (n == null || isFunctionNode(n)) return;
-	let target: Node | null = null;
-	if (n.kind == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator)) {
-		target = (n.data as BinaryExprData).left;
-	} else if (n.kind == NodeKind.UpdateExpr) {
-		target = (n.data as UpdateExprData).updateArg;
-	} else if (n.kind == NodeKind.OutExpr) {
-		target = (n.data as OutExprData).outArg;
-	} else if (n.kind == NodeKind.HiddenAddr) {
-		target = (n.data as HiddenDerefData).expr;
-	} else if (isWasMovedCall(n)) {
-		target = (n.data as CallExprData).arguments[0];
-	}
-	if (target != null) {
-		const root = writtenRoot(target);
-		if (root != null) symListAdd(writes, root);
-	}
-	forEachChild(n, (c: Node): void => { collectWrites(c, writes); });
-}
-
-function readsAnyOf(n: Node, writes: Symbol[]): boolean {
-	if (n == null || writes.length == 0 || isFunctionNode(n)) return false;
-	if (n.kind == NodeKind.Identifier) return n.resolvedSym != null && symListHas(writes, n.resolvedSym);
-	let found = false;
-	forEachChild(n, (c: Node): void => {
-		if (!found && readsAnyOf(c, writes)) found = true;
-	});
-	return found;
-}
-
 function isClosurePairOverBindings(n: Node): boolean {
 	let pair = n;
 	while (pair.kind == NodeKind.HiddenStdConv || pair.kind == NodeKind.HiddenSubConv) pair = (pair.data as HiddenStdConvData).convExpr;
@@ -477,7 +404,7 @@ function isClosurePairOverBindings(n: Node): boolean {
 }
 
 function captureOperand(n: Node, captured: Node[], writes: Symbol[], dctx: DrcContext): Node {
-	if (n == null || isFunctionNode(n) || isClosurePairOverBindings(n)) return n;
+	if (n == null || isFuncBoundary(n) || isClosurePairOverBindings(n)) return n;
 	if (!hasEffect(n) && !readsAnyOf(n, writes)) return n;
 	if (n.kind == NodeKind.HiddenAddr) return captureAddressed(n, captured, writes, dctx);
 	const t = n.nodeType;
@@ -1674,7 +1601,8 @@ function genSink(stmt: Node, dest: Node, destSym: Symbol | null, rhs: Node, rcIn
 	// IsField (MemberExpr/ArrayAccess LHS): save old → assign → destroy old
 	if ((flags & MOC_IS_FIELD) != 0) {
 		evalSourceFirst(stmt, dest, rhs, dctx);
-		if (dctx.ctx.raiserBackend && (rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array) && rcInfo.sinkFn != null) return makeSinkCallTo(dest, assignedSource(stmt, rhs), rcInfo, loc);
+		const sinkOpOwnsTheStore = dctx.ctx.raiserBackend ? rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array : rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(dest.nodeType);
+		if (sinkOpOwnsTheStore && rcInfo.sinkFn != null) return makeSinkCallTo(dest, assignedSource(stmt, rhs), rcInfo, loc);
 		return emitSaveAssignDestroySimple(stmt, cloneNodeKeepSem(dest), rcInfo, "oldField", dctx, loc);
 	}
 	if (destSym != null) {
@@ -2159,8 +2087,22 @@ function processStmt(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext, l
 			| NodeKind.StructDecl | NodeKind.TypeAliasDecl | NodeKind.ActorDecl | NodeKind.UnreachableStmt => stmt,
 		_ => { throw new Error("internal: processStmt has no arm for " + NodeKind[stmt.kind]); },
 	};
-
+	if (liftedOpsMayRaise()) setNeedsTryIfOpRaises(result, dctx);
 	return result;
+}
+
+function setNeedsTryIfOpRaises(node: Node, dctx: DrcContext): boolean {
+	if (node == null || isNestedRoutineDecl(node)) return false;
+	if (node.kind == NodeKind.CallExpr) {
+		const sym = (node.data as CallExprData).callee.resolvedSym;
+		if (sym != null && liftedOpMayRaise(sym)) {
+			setNeedsTryAll(dctx);
+			return true;
+		}
+	}
+	let found = false;
+	forEachChild(node, (child: Node): void => { if (!found) found = setNeedsTryIfOpRaises(child, dctx); });
+	return found;
 }
 
 function callCanThrow(callExpr: Node): boolean {
@@ -2216,14 +2158,17 @@ function newRunsConstructor(node: Node): boolean {
 	return inferred != null ? inferred : isCtorRoutine(node.resolvedSym);
 }
 
-function setNeedsTryIfRaises(node: Node, dctx: DrcContext): void {
-	if (node == null) return;
-	if (node.kind == NodeKind.FunctionDecl
+function isNestedRoutineDecl(node: Node): boolean {
+	return node.kind == NodeKind.FunctionDecl
 		|| node.kind == NodeKind.ArrowFunction
 		|| node.kind == NodeKind.FunctionExpr
 		|| node.kind == NodeKind.ClassDecl
 		|| node.kind == NodeKind.ActorDecl
-		|| node.kind == NodeKind.TestDecl) return;
+		|| node.kind == NodeKind.TestDecl;
+}
+
+function setNeedsTryIfRaises(node: Node, dctx: DrcContext): void {
+	if (node == null || isNestedRoutineDecl(node)) return;
 	if ((node.kind == NodeKind.CallExpr && callCanThrow(node)) || newRunsConstructor(node) || node.kind == NodeKind.AwaitExpr) {
 		setNeedsTryAll(dctx);
 		return;
@@ -3222,7 +3167,7 @@ function processIf(stmt: Node, dctx: DrcContext, loc: SourceLocation): Node {
 }
 
 function condBecomesStatements(n: Node, dctx: DrcContext): boolean {
-	if (n == null || isFunctionNode(n)) return false;
+	if (n == null || isFuncBoundary(n)) return false;
 	if (n.kind == NodeKind.ConditionalExpr || isGuardedBoolValue(n) || buildsValueToDestroy(n, dctx)) return true;
 	let found = false;
 	forEachChild(n, (c: Node): void => {
@@ -3625,9 +3570,25 @@ export function testVarRef(name: string, loc: SourceLocation): Node {
 	return makeIdentResolved(testVarSym(name), loc);
 }
 
-test "injectProgram no-op on primitives" {
-	const dctx = testDrcContext("const x = 1; const y = 2;");
-	const prog = makeBlock([], testLoc());
+function nodeKinds(root: Node): string {
+	const kinds: string[] = [];
+	const visit = (n: Node): void => {
+		kinds.push(`${n.kind as int32}`);
+		forEachChild(n, visit);
+	};
+	visit(root);
+	return kinds.join(" ");
+}
+
+test "injectProgram adds no statement, temporary or hook call to a program of primitives" {
+	const parsed = parseSource("const x = 1;\nlet y: number = x + 2;\ny = y * x;\nfunction add(a: int32, b: int32): int32 { const s = a + b; return s; }\nlet flag = add(1, 2) > 2 && y > 0;\nfor (let i = 0; i < 3; i += 1) { if (flag) y += i; }\n");
+	assert parsed.ok;
+	const program = parsed.value;
+	const tctx = checkedCtx(checkProgram(program));
+	const dctx = createDrcContext(tctx, createWriteSummaries(createRoutineDecls(), [], tctx.checkerCtx.dispatchRegistry));
+	const before = nodeKinds(program);
+	const after = nodeKinds(injectProgram(program, dctx));
+	assert after == before, `${before}\nbecame\n${after}`;
 	assert dctx.ctx.tempCounter == 0;
 }
 

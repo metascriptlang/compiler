@@ -11,6 +11,7 @@ import { lookupModuleCtx } from "../../../checker/instantiate";
 import { typeDisplayName } from "../../../checker/types";
 import { requestCancel, resetCancel } from "../../transam/cancel";
 import { parseJson } from "std/serialize/json/parser";
+import { stringify } from "std/serialize/json/stringify";
 import { JsonKind, JsonValue } from "std/serialize/json/types";
 import { getDynamicField, asString, asInt32 } from "std/serialize/json/accessors";
 import { writeStderr } from "std/io";
@@ -19,9 +20,9 @@ import { cwd, env, platform } from "std/process";
 import { normalize } from "std/fs/path";
 import { physicalPath } from "../../../utils/path";
 import {
-	lspJsonString, lspGetField, lspGetNumberField, lspGetObjectField,
+	lspJsonString, lspDecodeParams, lspJsonOf,
 	lspResponse, lspNotification, lspFormatMessage, lspUriToPath,
-	lspPathToUri, lspGetArrayItems, lspGetBoolField, lspRequest, lspParseContentLength, lspErrorResponse,
+	lspPathToUri, lspRequest, lspParseContentLength, lspErrorResponse, lspJsonItems
 } from "../protocol";
 import { lspFmtPublishDiagnostics, lspFmtDiagnostic } from "../format";
 import { LineIndex, lineStart } from "../../../utils/sourceLines";
@@ -29,7 +30,7 @@ import { lspByteColumnIn } from "../position";
 import {
 	CompletionCache, ChangedFile, createCompletionCache, markFileChanged, drainChangedFiles,
 	markDocumentOpen, markDocumentClosed, forgetChangedFile, isDocumentOpen, openDocuments,
-	markDependentsStale, drainStaleDependents, lspReloadFromDisk, dbGetSource, lspDocumentUri, lspEnsureFileLoaded, documentUri,
+	markDependentsStale, drainStaleDependents, lspReloadFromDisk, dbGetSource, lspDocumentParams, lspInvalidParams, LspTextDocumentIdentifier, lspEnsureFileLoaded, documentUri,
 } from "./shared";
 import {
 	buildDiagnosticsJson, buildTransitiveDiagnosticsWire, recordImportsForFile,
@@ -160,10 +161,21 @@ export function handleShutdown(id: string): string {
 
 // ===== Did Open =====
 
-export function handleDidOpen(params: string, db: TransAmDb): string {
+interface LspTextDocumentItem {
+	uri: string;
+	text: string;
+}
+
+interface LspDidOpenParams {
+	textDocument: LspTextDocumentItem;
+}
+
+export function handleDidOpen(params: JsonValue, db: TransAmDb): string {
 	const t0 = performance.now();
-	const uri = lspDocumentUri(params);
-	const text = lspGetField(lspGetObjectField(params, "textDocument"), "text");
+	const decoded = lspDecodeParams<LspDidOpenParams>(params);
+	if (!decoded.ok) return lspInvalidParams("", "textDocument/didOpen", decoded.error);
+	const uri = decoded.value.textDocument.uri;
+	const text = decoded.value.textDocument.text;
 	const path = lspUriToPath(uri);
 	markDocumentOpen(path, uri);
 	dbSetEditorOpen(db, path, true);
@@ -190,11 +202,22 @@ export function handleDidOpen(params: string, db: TransAmDb): string {
 
 // ===== Did Change =====
 
-export function handleDidChange(params: string, db: TransAmDb): string {
-	const uri = lspDocumentUri(params);
-	const entries = lspGetArrayItems(lspGetObjectField(params, "contentChanges"));
+interface LspContentChange {
+	text: string;
+}
+
+interface LspDidChangeParams {
+	textDocument: LspTextDocumentIdentifier;
+	contentChanges: LspContentChange[];
+}
+
+export function handleDidChange(params: JsonValue, db: TransAmDb): string {
+	const decoded = lspDecodeParams<LspDidChangeParams>(params);
+	if (!decoded.ok) return lspInvalidParams("", "textDocument/didChange", decoded.error);
+	const uri = decoded.value.textDocument.uri;
+	const entries = decoded.value.contentChanges;
 	if (entries.length == 0) return "";
-	const changes = lspGetField(entries[entries.length - 1], "text");
+	const changes = entries[entries.length - 1].text;
 	const path = lspUriToPath(uri);
 	// Lightweight: update text + parse only. No type check on keystrokes.
 	// Diagnostics publish post-drain via publishPendingDiagnostics().
@@ -207,35 +230,48 @@ export function handleDidChange(params: string, db: TransAmDb): string {
 
 // ===== Did Close =====
 
-export function handleDidClose(params: string, db: TransAmDb): string {
-	const uri = lspDocumentUri(params);
+export function handleDidClose(params: JsonValue, db: TransAmDb): string {
+	const document = lspDocumentParams(params);
+	if (!document.ok) return lspInvalidParams("", "textDocument/didClose", document.error);
+	const uri = document.value.textDocument.uri;
 	const path = lspUriToPath(uri);
 	markDocumentClosed(path);
 	dbSetEditorOpen(db, path, false);
 	forgetPrebuiltCompletion(uri);
 	forgetPublishedDiagnostics(path);
 	forgetChangedFile(path);
-	refreshFromDisk(db, path);
+	if (refreshFromDiskFindsItGone(db, path)) reresolveOpenDocuments(db);
 	const diagParams = "{\"uri\":" + lspJsonString(uri) + ",\"diagnostics\":[]}";
 	return lspNotification("textDocument/publishDiagnostics", diagParams);
 }
 
-const FILE_CREATED: number = 1;
+const FILE_CREATED: int32 = 1;
 
-export function handleDidChangeWatchedFiles(params: string, db: TransAmDb): string {
-	let created = false;
-	for (const change of lspGetArrayItems(lspGetObjectField(params, "changes"))) {
-		const path = knownPathFor(db, lspUriToPath(lspGetField(change, "uri")));
+interface LspFileEvent {
+	uri: string;
+	type: int32;
+}
+
+interface LspDidChangeWatchedFilesParams {
+	changes: LspFileEvent[];
+}
+
+export function handleDidChangeWatchedFiles(params: JsonValue, db: TransAmDb): string {
+	const decoded = lspDecodeParams<LspDidChangeWatchedFilesParams>(params);
+	if (!decoded.ok) return lspInvalidParams("", "workspace/didChangeWatchedFiles", decoded.error);
+	let presenceChanged = false;
+	for (const change of decoded.value.changes) {
+		const path = knownPathFor(db, lspUriToPath(change.uri));
 		if (path == "" || isDocumentOpen(path)) continue;
 		if (getFileId(db.fileInput, path) >= 0) {
-			refreshFromDisk(db, path);
-		} else if (lspGetNumberField(change, "type") == FILE_CREATED) {
-			created = true;
+			if (refreshFromDiskFindsItGone(db, path)) presenceChanged = true;
+		} else if (change.type == FILE_CREATED) {
+			presenceChanged = true;
 			const probed = normalize(path);
 			if (isProbedAbsent(db.fileInput, probed)) lspEnsureFileLoaded(db, probed);
 		}
 	}
-	if (created) {
+	if (presenceChanged) {
 		reresolveOpenDocuments(db);
 	}
 	return "";
@@ -247,10 +283,14 @@ function knownPathFor(db: TransAmDb, path: string): string {
 	return getFileId(db.fileInput, normalized) >= 0 ? normalized : path;
 }
 
-function refreshFromDisk(db: TransAmDb, path: string): void {
-	if (!lspReloadFromDisk(db, path)) return;
-	recordImportsForFile(db, path, dbParse(db, path));
-	markDependentsStale(path);
+function refreshFromDiskFindsItGone(db: TransAmDb, path: string): boolean {
+	if (!lspReloadFromDisk(db, path)) return false;
+	const lostItsFile = getFileId(db.fileInput, path) < 0;
+	if (!lostItsFile) {
+		recordImportsForFile(db, path, dbParse(db, path));
+		markDependentsStale(path);
+	}
+	return lostItsFile;
 }
 
 function reresolveOpenDocuments(db: TransAmDb): void {
@@ -261,11 +301,30 @@ function reresolveOpenDocuments(db: TransAmDb): void {
 	}
 }
 
-export function clientSupportsWatchedFileRegistration(initializeParams: string): boolean {
-	const capabilities = lspGetObjectField(initializeParams, "capabilities");
-	const workspace = lspGetObjectField(capabilities, "workspace");
-	const watchedFiles = lspGetObjectField(workspace, "didChangeWatchedFiles");
-	return lspGetBoolField(watchedFiles, "dynamicRegistration");
+interface LspDidChangeWatchedFilesClientCapabilities {
+	dynamicRegistration: boolean | null;
+}
+
+interface LspWorkspaceClientCapabilities {
+	didChangeWatchedFiles: LspDidChangeWatchedFilesClientCapabilities | null;
+}
+
+interface LspClientCapabilities {
+	workspace: LspWorkspaceClientCapabilities | null;
+}
+
+export interface LspInitializeParams {
+	capabilities: LspClientCapabilities;
+}
+
+export function decodeInitializeParams(params: JsonValue): Result<LspInitializeParams, string> {
+	return lspDecodeParams<LspInitializeParams>(params);
+}
+
+export function clientSupportsWatchedFileRegistration(params: LspInitializeParams): boolean {
+	const workspace = params.capabilities.workspace;
+	const watchedFiles = workspace != null ? workspace.didChangeWatchedFiles : null;
+	return watchedFiles != null && watchedFiles.dynamicRegistration == true;
 }
 
 export function watchedFilesRegistration(): string {
@@ -285,8 +344,10 @@ export function watchedFilesRegistration(): string {
 
 // ===== Did Save =====
 
-export function handleDidSave(params: string): string {
-	const uri = lspDocumentUri(params);
+export function handleDidSave(params: JsonValue): string {
+	const document = lspDocumentParams(params);
+	if (!document.ok) return lspInvalidParams("", "textDocument/didSave", document.error);
+	const uri = document.value.textDocument.uri;
 	const path = lspUriToPath(uri);
 	// Reload format config when build.ms or msc.json is saved
 	if (path.endsWith("/build.ms") || path.endsWith("/msc.json")) {
@@ -300,7 +361,7 @@ export function handleDidSave(params: string): string {
 
 export const METHOD_NOT_FOUND: int32 = -32601;
 
-export function lspDispatch(method: string, id: string, params: string, db: TransAmDb, cache: CompletionCache, scope: string[] | null = null): string {
+export function lspDispatch(method: string, id: string, params: JsonValue, db: TransAmDb, cache: CompletionCache, scope: string[] | null = null): string {
 	return match (method) {
 		"initialize" => handleInitialize(id),
 		"shutdown" => handleShutdown(id),
@@ -348,26 +409,25 @@ function testCache(): CompletionCache {
 
 test "returns capabilities" {
 	const r = handleInitialize("1");
-	assert lspGetField(r, "jsonrpc") == "2.0";
-	assert lspGetNumberField(r, "id") == 1;
-	const result = lspGetObjectField(r, "result");
-	assert result.length > 0;
+	assert lspJsonOf(r).jsonrpc.asString() == "2.0";
+	assert lspJsonOf(r).id.asInt32(-1) == 1;
+	assert lspJsonOf(r).result.kind == JsonKind.Object;
 }
 
 test "returns null result" {
 	const r = handleShutdown("2");
-	assert lspGetNumberField(r, "id") == 2;
+	assert lspJsonOf(r).id.asInt32(-1) == 2;
 }
 
 test "clean source has no diagnostics" {
 	const db = testDb("file:///test.ms", "const x = 1;");
 	const diags = buildDiagnosticsJson("file:///test.ms", db, lspUriToPath("file:///test.ms"));
-	assert lspGetField(diags, "uri") == "file:///test.ms";
+	assert lspJsonOf(diags).uri.asString() == "file:///test.ms";
 }
 
 test "a type check that throws publishes one error naming it, not a clean file" {
 	const params = checkFailureDiagnostics("file:///crash.ms", "boom");
-	assert lspGetField(params, "uri") == "file:///crash.ms";
+	assert lspJsonOf(params).uri.asString() == "file:///crash.ms";
 	assert params.includes("\"diagnostics\":[{\"range\":{\"start\":{\"line\":0,\"character\":0}"), params;
 	assert params.includes("\"severity\":1,\"source\":\"metascript\",\"message\":\"internal: type check failed: boom\"}]"), params;
 }
@@ -385,26 +445,26 @@ test "actor static without readonly is reported" {
 
 test "initialize" {
 	const db = createTransAmDb();
-	const r = lspDispatch("initialize", "1", "{}", db, testCache());
-	assert lspGetNumberField(r, "id") == 1;
+	const r = lspDispatch("initialize", "1", lspJsonOf("{}"), db, testCache());
+	assert lspJsonOf(r).id.asInt32(-1) == 1;
 }
 
 test "shutdown" {
 	const db = createTransAmDb();
-	const r = lspDispatch("shutdown", "2", "{}", db, testCache());
-	assert lspGetNumberField(r, "id") == 2;
+	const r = lspDispatch("shutdown", "2", lspJsonOf("{}"), db, testCache());
+	assert lspJsonOf(r).id.asInt32(-1) == 2;
 }
 
 test "unknown method with id answers MethodNotFound" {
 	const db = createTransAmDb();
-	const r = lspDispatch("unknown/method", "3", "{}", db, testCache());
-	assert lspGetNumberField(r, "id") == 3;
-	assert lspGetNumberField(lspGetObjectField(r, "error"), "code") == -32601, r;
+	const r = lspDispatch("unknown/method", "3", lspJsonOf("{}"), db, testCache());
+	assert lspJsonOf(r).id.asInt32(-1) == 3;
+	assert lspJsonOf(r).error.code.asInt32(-1) == -32601, r;
 }
 
 test "unknown notification" {
 	const db = createTransAmDb();
-	const r = lspDispatch("$/unknownNotification", "", "{}", db, testCache());
+	const r = lspDispatch("$/unknownNotification", "", lspJsonOf("{}"), db, testCache());
 	assert r == "";
 }
 
@@ -416,7 +476,7 @@ function localsComplete(source: string, line: int32, character: int32): string {
 	const db = testDb("file:///locals.ms", source);
 	prebuildCompletionCache(db, lspUriToPath("file:///locals.ms"), "file:///locals.ms");
 	const params = `{"textDocument":{"uri":"file:///locals.ms"},"position":{"line":${line},"character":${character}}}`;
-	return handleCompletion("12", params, db, testCache());
+	return handleCompletion("12", lspJsonOf(params), db, testCache());
 }
 
 test "completion lists the parameters and locals of every scope around the cursor" {
@@ -441,47 +501,47 @@ test "completion after a block no longer lists the block's locals" {
 test "completion dispatch" {
 	const db = testDb("file:///test.ms", "const abc = 1;\nconst abd = 2;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":1,\"character\":3}}";
-	const r = lspDispatch("textDocument/completion", "10", params, db, testCache());
-	assert lspGetNumberField(r, "id") == 10;
+	const r = lspDispatch("textDocument/completion", "10", lspJsonOf(params), db, testCache());
+	assert lspJsonOf(r).id.asInt32(-1) == 10;
 	assert r.length > 0;
 }
 
 test "definition dispatch" {
 	const db = testDb("file:///test.ms", "const myVar = 42;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":6}}";
-	const r = lspDispatch("textDocument/definition", "11", params, db, testCache());
-	assert lspGetNumberField(r, "id") == 11;
+	const r = lspDispatch("textDocument/definition", "11", lspJsonOf(params), db, testCache());
+	assert lspJsonOf(r).id.asInt32(-1) == 11;
 	assert r.length > 0;
 }
 
 test "returns completion items" {
 	const db = testDb("file:///test.ms", "const abc = 1;\nconst abd = 2;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":1,\"character\":0}}";
-	const r = handleCompletion("5", params, db, testCache());
-	assert lspGetNumberField(r, "id") == 5;
+	const r = handleCompletion("5", lspJsonOf(params), db, testCache());
+	assert lspJsonOf(r).id.asInt32(-1) == 5;
 	assert r.length > 50;
 }
 
 test "unknown doc returns empty" {
 	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0}}";
-	const r = handleCompletion("6", params, db, testCache());
-	assert lspGetNumberField(r, "id") == 6;
+	const r = handleCompletion("6", lspJsonOf(params), db, testCache());
+	assert lspJsonOf(r).id.asInt32(-1) == 6;
 }
 
 test "completion cache reuses scope candidates on prefix extend" {
 	const db = testDb("file:///test.ms", "const abc = 1;\nconst abd = 2;");
 	const cache = testCache();
 	const params1 = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":1,\"character\":2}}";
-	handleCompletion("9", params1, db, cache);
-	const r1 = handleCompletion("10", params1, db, cache);
+	handleCompletion("9", lspJsonOf(params1), db, cache);
+	const r1 = handleCompletion("10", lspJsonOf(params1), db, cache);
 	assert cache.items.length > 0;
 	assert cache.uri == "file:///test.ms";
 	const snapshot = cache.snapshot;
 	assert snapshot != null && cache.scopeCandidates.length > 0;
 	const firstCandidate = cache.scopeCandidates[0];
 	const params2 = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":1,\"character\":3}}";
-	const r2 = handleCompletion("11", params2, db, cache);
+	const r2 = handleCompletion("11", lspJsonOf(params2), db, cache);
 	assert r2.length > 0;
 	assert cache.snapshot != null;
 	assert cache.snapshot.check == snapshot.check && cache.snapshot.revision == snapshot.revision;
@@ -492,10 +552,10 @@ test "completion cache miss on different line" {
 	const db = testDb("file:///test.ms", "const abc = 1;\nconst abd = 2;\nconst xyz = 3;");
 	const cache = testCache();
 	const params1 = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":1,\"character\":2}}";
-	handleCompletion("10", params1, db, cache);
+	handleCompletion("10", lspJsonOf(params1), db, cache);
 	const cachedLine = cache.line;
 	const params2 = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":2,\"character\":2}}";
-	handleCompletion("11", params2, db, cache);
+	handleCompletion("11", lspJsonOf(params2), db, cache);
 	assert cache.line != cachedLine;
 }
 
@@ -503,8 +563,8 @@ test "member access completion returns struct fields" {
 	const src = "interface Foo {\n\tx: number;\n\ty: string;\n}\nconst f: Foo = { x: 1, y: \"hi\" };\nf.";
 	const db = testDb("file:///test.ms", src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":5,\"character\":2}}";
-	const r = handleCompletion("20", params, db, testCache());
-	assert lspGetNumberField(r, "id") == 20;
+	const r = handleCompletion("20", lspJsonOf(params), db, testCache());
+	assert lspJsonOf(r).id.asInt32(-1) == 20;
 	assert r.indexOf("\"label\":\"x\"") >= 0;
 	assert r.indexOf("\"label\":\"y\"") >= 0;
 	assert r.indexOf("\"detail\":\"number\"") >= 0;
@@ -514,30 +574,30 @@ test "member access completion returns struct fields" {
 test "returns location for known symbol" {
 	const db = testDb("file:///test.ms", "const myVar = 42;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":6}}";
-	const r = handleDefinition("7", params, db);
-	assert lspGetNumberField(r, "id") == 7;
+	const r = handleDefinition("7", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 7;
 	assert r.length > 0;
 }
 
 test "unknown doc returns null" {
 	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0}}";
-	const r = handleDefinition("8", params, db);
-	assert lspGetNumberField(r, "id") == 8;
+	const r = handleDefinition("8", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 8;
 }
 
 test "unknown position returns null result" {
 	const db = testDb("file:///test.ms", "const x = 1;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":99,\"character\":0}}";
-	const r = handleDefinition("9", params, db);
-	assert lspGetNumberField(r, "id") == 9;
+	const r = handleDefinition("9", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 9;
 }
 
 test "definition inside template literal" {
 	const src = "const myName = \"world\";\nconst msg = `hello ${myName}`;";
 	const db = testDb("file:///test.ms", src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":1,\"character\":21}}";
-	const r = handleDefinition("50", params, db);
+	const r = handleDefinition("50", lspJsonOf(params), db);
 	assert r.indexOf("\"line\":0") >= 0;
 	assert r.indexOf("\"character\":6") >= 0;
 }
@@ -546,7 +606,7 @@ test "definition on param inside template literal" {
 	const src = "function fmt(expected: string): string {\n\treturn `Expected ${expected}!`;\n}";
 	const db = testDb("file:///test.ms", src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":1,\"character\":22}}";
-	const r = handleDefinition("51", params, db);
+	const r = handleDefinition("51", lspJsonOf(params), db);
 	assert r.indexOf("\"line\":0") >= 0;
 	assert r.indexOf("\"character\":13") >= 0;
 }
@@ -555,7 +615,7 @@ test "definition on JSX component tag jumps to its function" {
 	const src = "function Counter(): number { return 0; }\nconst v = <Counter/>;";
 	const db = testDb("file:///test.ms", src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":1,\"character\":12}}";
-	const r = handleDefinition("60", params, db);
+	const r = handleDefinition("60", lspJsonOf(params), db);
 	assert r.indexOf("\"line\":0") >= 0;
 }
 
@@ -564,7 +624,7 @@ test "definition on nested JSX component tag resolves" {
 	const src = "function Outer(): number { return 0; }\nfunction Inner(): number { return 1; }\nconst v = <Outer><Inner/></Outer>;";
 	const db = testDb("file:///test.ms", src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":2,\"character\":19}}";
-	const r = handleDefinition("61", params, db);
+	const r = handleDefinition("61", lspJsonOf(params), db);
 	assert r.indexOf("\"line\":1") >= 0;
 }
 
@@ -573,7 +633,7 @@ test "definition on member JSX tag <Foo.Bar/> resolves base" {
 	const src = "function Foo(): number { return 0; }\nconst v = <Foo.Bar/>;";
 	const db = testDb("file:///test.ms", src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":1,\"character\":12}}";
-	const r = handleDefinition("62", params, db);
+	const r = handleDefinition("62", lspJsonOf(params), db);
 	assert r.indexOf("\"line\":0") >= 0;
 }
 
@@ -582,7 +642,7 @@ test "definition on lowercase JSX tag does not resolve (platform string)" {
 	const src = "function div(): number { return 0; }\nconst v = <div/>;";
 	const db = testDb("file:///test.ms", src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":1,\"character\":12}}";
-	const r = handleDefinition("63", params, db);
+	const r = handleDefinition("63", lspJsonOf(params), db);
 	assert r.indexOf("\"line\":0") < 0;
 }
 
@@ -590,8 +650,8 @@ test "definition on undefined JSX component does not crash" {
 	const src = "const v = <Missing/>;";
 	const db = testDb("file:///test.ms", src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":12}}";
-	const r = handleDefinition("64", params, db);
-	assert lspGetNumberField(r, "id") == 64;
+	const r = handleDefinition("64", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 64;
 }
 
 test "definition on JSX tag with attributes resolves" {
@@ -599,7 +659,7 @@ test "definition on JSX tag with attributes resolves" {
 	const src = "function Btn(): number { return 0; }\nconst v = <Btn id=\"x\" disabled/>;";
 	const db = testDb("file:///test.ms", src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":1,\"character\":12}}";
-	const r = handleDefinition("65", params, db);
+	const r = handleDefinition("65", lspJsonOf(params), db);
 	assert r.indexOf("\"line\":0") >= 0;
 }
 
@@ -616,13 +676,13 @@ function jsxMainUri(): string {
 // Opened as a client opens it, so the imports it names are recorded before the check.
 function jsxDb(main: string): TransAmDb {
 	const db = createTransAmDb();
-	handleDidOpen(`{"textDocument":{"uri":${lspJsonString(jsxMainUri())},"text":${lspJsonString(main)}}}`, db);
+	handleDidOpen(lspJsonOf(`{"textDocument":{"uri":${lspJsonString(jsxMainUri())},"text":${lspJsonString(main)}}}`), db);
 	return db;
 }
 
 function jsxQuery(db: TransAmDb, line: int32, character: int32, definition: boolean): string {
 	const params = `{"textDocument":{"uri":${lspJsonString(jsxMainUri())}},"position":{"line":${line},"character":${character}}}`;
-	return definition ? handleDefinition("71", params, db) : handleHover("70", params, db);
+	return definition ? handleDefinition("71", lspJsonOf(params), db) : handleHover("70", lspJsonOf(params), db);
 }
 
 // line 1: `const v: number = <a href="x" id="y"/>;` — a at 19, href at 21, id at 30
@@ -718,7 +778,7 @@ test "hover on a function component's JSX attribute typed by an alias body shows
 
 function jsxComplete(main: string, line: int32, character: int32): string {
 	const params = `{"textDocument":{"uri":${lspJsonString(jsxMainUri())}},"position":{"line":${line},"character":${character}}}`;
-	return handleCompletion("72", params, jsxDb(main), testCache());
+	return handleCompletion("72", lspJsonOf(params), jsxDb(main), testCache());
 }
 
 // line 1: `const v: number = <a href="x" />;` — a at 19, href at 21, its value at 26..28, `/` at 30
@@ -812,7 +872,7 @@ test "find references from a JSX tag finds the other usages" {
 	const src = "function Counter(): number { return 0; }\nconst a = <Counter/>;\nconst b = <Counter/>;";
 	const db = testDb("file:///test.ms", src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":1,\"character\":12},\"context\":{\"includeDeclaration\":true}}";
-	const r = handleReferences("66", params, db);
+	const r = handleReferences("66", lspJsonOf(params), db);
 	assert r.indexOf("\"line\":2") >= 0;
 	assert r.indexOf("\"line\":0") >= 0;
 }
@@ -821,7 +881,7 @@ test "rename a component updates its JSX tag occurrence" {
 	const src = "function Counter(): number { return 0; }\nconst v = <Counter/>;";
 	const db = testDb("file:///test.ms", src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":1,\"character\":12},\"newName\":\"Tally\"}";
-	const r = handleRename("67", params, db);
+	const r = handleRename("67", lspJsonOf(params), db);
 	assert r.indexOf("\"line\":0") >= 0;
 	assert r.indexOf("\"line\":1") >= 0;
 }
@@ -829,8 +889,8 @@ test "rename a component updates its JSX tag occurrence" {
 test "returns symbols for file" {
 	const db = testDb("file:///test.ms", "function foo() { return 1; }\nconst x = 1;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"}}";
-	const r = handleDocumentSymbol("20", params, db);
-	assert lspGetNumberField(r, "id") == 20;
+	const r = handleDocumentSymbol("20", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 20;
 	assert r.length > 60;
 }
 
@@ -838,7 +898,7 @@ test "outline carries struct, macro and test blocks" {
 	const src = "struct P { x: int32; }\nmacro twice(a: int32): int32 { return a; }\ntest \"it works\" { assert 1 === 1; }";
 	const db = testDb("file:///outline.ms", src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///outline.ms\"}}";
-	const r = handleDocumentSymbol("23", params, db);
+	const r = handleDocumentSymbol("23", lspJsonOf(params), db);
 	assert r.indexOf("\"kind\":23") >= 0;
 	assert r.indexOf("\"name\":\"twice\"") >= 0;
 	assert r.indexOf("\"name\":\"it works\"") >= 0;
@@ -847,38 +907,38 @@ test "outline carries struct, macro and test blocks" {
 test "unknown doc returns empty array" {
 	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"}}";
-	const r = handleDocumentSymbol("21", params, db);
-	assert lspGetNumberField(r, "id") == 21;
+	const r = handleDocumentSymbol("21", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 21;
 }
 
 test "dispatch routes correctly" {
 	const db = testDb("file:///test.ms", "const a = 1;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"}}";
-	const r = lspDispatch("textDocument/documentSymbol", "22", params, db, testCache());
-	assert lspGetNumberField(r, "id") == 22;
+	const r = lspDispatch("textDocument/documentSymbol", "22", lspJsonOf(params), db, testCache());
+	assert lspJsonOf(r).id.asInt32(-1) == 22;
 	assert r.length > 0;
 }
 
 test "returns signature for function" {
 	const db = testDb("file:///test.ms", "function greet(name: string): void { }\ngreet(");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":1,\"character\":6}}";
-	const r = handleSignatureHelp("30", params, db);
-	assert lspGetNumberField(r, "id") == 30;
+	const r = handleSignatureHelp("30", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 30;
 	assert r.length > 0;
 }
 
 test "unknown doc returns null sig" {
 	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0}}";
-	const r = handleSignatureHelp("31", params, db);
-	assert lspGetNumberField(r, "id") == 31;
+	const r = handleSignatureHelp("31", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 31;
 }
 
 test "dispatch routes sig help" {
 	const db = testDb("file:///test.ms", "const x = 1;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":0}}";
-	const r = lspDispatch("textDocument/signatureHelp", "32", params, db, testCache());
-	assert lspGetNumberField(r, "id") == 32;
+	const r = lspDispatch("textDocument/signatureHelp", "32", lspJsonOf(params), db, testCache());
+	assert lspJsonOf(r).id.asInt32(-1) == 32;
 }
 
 test "signature help picks matching enum-literal overload" {
@@ -891,8 +951,8 @@ test "signature help picks matching enum-literal overload" {
 		+ "const x = f(K.B);\n";
 	const db = testDb("file:///ovlsig.ms", src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///ovlsig.ms\"},\"position\":{\"line\":4,\"character\":15}}";
-	const r = handleSignatureHelp("40", params, db);
-	assert lspGetNumberField(r, "id") == 40;
+	const r = handleSignatureHelp("40", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 40;
 	assert r.indexOf("\"activeSignature\":1", 0) >= 0;
 }
 
@@ -910,8 +970,8 @@ test "phase 5: sig help narrows on object literal arg via Pass-2 commit" {
 	const db = testDb("file:///phase5sig.ms", src);
 	// Cursor inside the `{` object literal at line 4 (0-indexed), after "{ "
 	const params = "{\"textDocument\":{\"uri\":\"file:///phase5sig.ms\"},\"position\":{\"line\":4,\"character\":20}}";
-	const r = handleSignatureHelp("41", params, db);
-	assert lspGetNumberField(r, "id") == 41;
+	const r = handleSignatureHelp("41", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 41;
 	assert r.indexOf("\"activeSignature\":1", 0) >= 0;
 }
 
@@ -982,7 +1042,7 @@ test "outline: src/test/fixtures/lsp/outlineKinds.ms reports every decl kind" {
 	const uri = "file:///ex-outline2.ms";
 	const db = testDb(uri, src);
 	const params = "{\"textDocument\":{\"uri\":\"" + uri + "\"}}";
-	const r = handleDocumentSymbol("24", params, db);
+	const r = handleDocumentSymbol("24", lspJsonOf(params), db);
 	assert r.indexOf("\"name\":\"Vec2\"") >= 0;
 	assert r.indexOf("\"name\":\"puts\"") >= 0;
 	assert r.indexOf("\"name\":\"twice\"") >= 0;
@@ -999,8 +1059,8 @@ test "phase 5: sig help on src/test/fixtures/lsp/phase5Overloads.ms narrows to S
 	const uri = "file:///ex-phase5ovlsig.ms";
 	const db = testDb(uri, src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///ex-phase5ovlsig.ms\"},\"position\":{\"line\":30,\"character\":32}}";
-	const r = handleSignatureHelp("100", params, db);
-	assert lspGetNumberField(r, "id") == 100;
+	const r = handleSignatureHelp("100", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 100;
 	assert r.indexOf("\"activeSignature\":1", 0) >= 0;
 }
 
@@ -1022,7 +1082,7 @@ const OPTIONAL_PARAMS = "function g(a: int32, xs?: string[]): int32 { return xs 
 function optionalQuery(method: string, line: int32, character: int32): string {
 	const db = testDb("file:///optional.ms", OPTIONAL_PARAMS);
 	const params = `{"textDocument":{"uri":"file:///optional.ms"},"position":{"line":${line},"character":${character}}}`;
-	return method == "hover" ? handleHover("80", params, db) : handleSignatureHelp("81", params, db);
+	return method == "hover" ? handleHover("80", lspJsonOf(params), db) : handleSignatureHelp("81", lspJsonOf(params), db);
 }
 
 test "hover writes an optional parameter as optional, not as nullable" {
@@ -1045,7 +1105,7 @@ const CLASS_VARS = "class Box { n: int32 = 1; }\nfunction makeBox(): Box { retur
 
 function classVarHover(line: int32, character: int32): string {
 	const db = testDb("file:///classVars.ms", CLASS_VARS);
-	return handleHover("82", `{"textDocument":{"uri":"file:///classVars.ms"},"position":{"line":${line},"character":${character}}}`, db);
+	return handleHover("82", lspJsonOf(`{"textDocument":{"uri":"file:///classVars.ms"},"position":{"line":${line},"character":${character}}}`), db);
 }
 
 test "hover on a class instance names the class, from a call and from new alike" {
@@ -1064,8 +1124,8 @@ test "phase 5 hover: Kind.Circle call shows Circle overload" {
 	const db = testDb(uri, src);
 	// Line 26 col 11: `\tconst c = area(Kind.Circle, { radius: 4 });`
 	const params = "{\"textDocument\":{\"uri\":\"file:///ex-phase5hovC.ms\"},\"position\":{\"line\":26,\"character\":11}}";
-	const r = handleHover("200", params, db);
-	assert lspGetNumberField(r, "id") == 200;
+	const r = handleHover("200", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 200;
 	assert r.indexOf("Kind.Circle", 0) >= 0;
 	assert r.indexOf("radius", 0) >= 0;
 }
@@ -1077,8 +1137,8 @@ test "phase 5 hover: Kind.Square call shows Square overload" {
 	const db = testDb(uri, src);
 	// Line 30 col 11: `\tconst s = area(Kind.Square, { side: 5 });`
 	const params = "{\"textDocument\":{\"uri\":\"file:///ex-phase5hovS.ms\"},\"position\":{\"line\":30,\"character\":11}}";
-	const r = handleHover("201", params, db);
-	assert lspGetNumberField(r, "id") == 201;
+	const r = handleHover("201", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 201;
 	assert r.indexOf("Kind.Square", 0) >= 0;
 	assert r.indexOf("side", 0) >= 0;
 	// Negative assertion: must NOT surface the Circle variant any more.
@@ -1092,8 +1152,8 @@ test "phase 5 hover: Kind.Line call shows Line overload" {
 	const db = testDb(uri, src);
 	// Line 34 col 11: `\tconst l = area(Kind.Line, { length: 10 });`
 	const params = "{\"textDocument\":{\"uri\":\"file:///ex-phase5hovL.ms\"},\"position\":{\"line\":34,\"character\":11}}";
-	const r = handleHover("202", params, db);
-	assert lspGetNumberField(r, "id") == 202;
+	const r = handleHover("202", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 202;
 	assert r.indexOf("Kind.Line", 0) >= 0;
 	assert r.indexOf("length", 0) >= 0;
 }
@@ -1108,8 +1168,8 @@ test "phase 5 hover: runtime kind shows wide impl" {
 	const db = testDb(uri, src);
 	// Line 40 col 11: `\tconst r = area(runtime, runtimeData);`
 	const params = "{\"textDocument\":{\"uri\":\"file:///ex-phase5hovR.ms\"},\"position\":{\"line\":40,\"character\":11}}";
-	const r = handleHover("203", params, db);
-	assert lspGetNumberField(r, "id") == 203;
+	const r = handleHover("203", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 203;
 	// Wide impl: `area(k: Kind, ...)` — Kind without a member-access dot.
 	// Must NOT show `Kind.Circle` / `Kind.Square` / `Kind.Line`.
 	assert r.indexOf("Kind.Circle", 0) < 0;
@@ -1135,8 +1195,8 @@ test "phase 5 hover: identifier-as-value falls back to primary" {
 	// Line 4 col 10: position of `g` in `const f = g;` (0-indexed: tab=0, c=0 nope — no tab here).
 	// `const f = g;` — c=0 o=1 n=2 s=3 t=4 space=5 f=6 space=7 ==8 space=9 g=10.
 	const params = "{\"textDocument\":{\"uri\":\"file:///ex-ovlvalue.ms\"},\"position\":{\"line\":4,\"character\":10}}";
-	const r = handleHover("204", params, db);
-	assert lspGetNumberField(r, "id") == 204;
+	const r = handleHover("204", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 204;
 	// Falls back to the primary sig (K.A, declared first).
 	assert r.indexOf("K.A", 0) >= 0;
 }
@@ -1144,43 +1204,43 @@ test "phase 5 hover: identifier-as-value falls back to primary" {
 test "type hint for untyped var" {
 	const db = testDb("file:///test.ms", "const x = 42;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":10,\"character\":0}}}";
-	const r = handleInlayHint("40", params, db);
-	assert lspGetNumberField(r, "id") == 40;
+	const r = handleInlayHint("40", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 40;
 	assert r.length > 50;
 }
 
 test "empty for unknown doc" {
 	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":10,\"character\":0}}}";
-	const r = handleInlayHint("41", params, db);
-	assert lspGetNumberField(r, "id") == 41;
+	const r = handleInlayHint("41", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 41;
 }
 
 test "dispatch inlay hint" {
 	const db = testDb("file:///test.ms", "const y = true;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":10,\"character\":0}}}";
-	const r = lspDispatch("textDocument/inlayHint", "42", params, db, testCache());
-	assert lspGetNumberField(r, "id") == 42;
+	const r = lspDispatch("textDocument/inlayHint", "42", lspJsonOf(params), db, testCache());
+	assert lspJsonOf(r).id.asInt32(-1) == 42;
 }
 
 test "array size hint: inferred type shows string[4]" {
 	const db = testDb("file:///test.ms", "const a = new Array<string>(4);");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":10,\"character\":0}}}";
-	const r = handleInlayHint("43", params, db);
+	const r = handleInlayHint("43", lspJsonOf(params), db);
 	assert r.indexOf("string[4]") >= 0;
 }
 
 test "array size hint: annotated type shows string[8] trailing" {
 	const db = testDb("file:///test.ms", "const e: string[] = new Array(8);");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":10,\"character\":0}}}";
-	const r = handleInlayHint("44", params, db);
+	const r = handleInlayHint("44", lspJsonOf(params), db);
 	assert r.indexOf("string[8]") >= 0;
 }
 
 test "no array size hint for empty new Array<T>()" {
 	const db = testDb("file:///test.ms", "const a = new Array<string>();");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":10,\"character\":0}}}";
-	const r = handleInlayHint("45", params, db);
+	const r = handleInlayHint("45", lspJsonOf(params), db);
 	assert r.indexOf("string[]") >= 0;
 }
 
@@ -1191,7 +1251,7 @@ test "no array size hint for empty new Array<T>()" {
 test "type hint has no paddingLeft, no paddingRight" {
 	const db = testDb("file:///test.ms", "const x = 42;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":10,\"character\":0}}}";
-	const r = handleInlayHint("46", params, db);
+	const r = handleInlayHint("46", lspJsonOf(params), db);
 	// JSON should contain `"paddingLeft":false` and `"paddingRight":false`
 	assert r.indexOf("\"paddingLeft\":false") >= 0;
 	assert r.indexOf("\"paddingRight\":false") >= 0;
@@ -1200,7 +1260,7 @@ test "type hint has no paddingLeft, no paddingRight" {
 test "parameter hint has paddingRight, no paddingLeft" {
 	const db = testDb("file:///test.ms", "function foo(name: number): void {}\nfoo(42);");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":10,\"character\":0}}}";
-	const r = handleInlayHint("47", params, db);
+	const r = handleInlayHint("47", lspJsonOf(params), db);
 	// At least one hint with kind=2 (Parameter) should have paddingRight=true
 	assert r.indexOf("\"label\":\"name:\"") >= 0;
 	assert r.indexOf("\"paddingRight\":true") >= 0;
@@ -1209,7 +1269,7 @@ test "parameter hint has paddingRight, no paddingLeft" {
 test "exception hint has paddingLeft" {
 	const db = testDb("file:///test.ms", "function f(s: string) { return Result.ok(1) as Result<number, string>; }");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":10,\"character\":0}}}";
-	const r = handleInlayHint("48", params, db);
+	const r = handleInlayHint("48", lspJsonOf(params), db);
 	// Exception hint label starts with "throws " — verify it's present and padded
 	assert r.indexOf("\"label\":\"throws ") >= 0;
 	assert r.indexOf("\"paddingLeft\":true") >= 0;
@@ -1227,7 +1287,7 @@ test "try-expr in var-decl produces no duplicate hints (real pipeline)" {
 		+ "}";
 	const db = testDb("file:///test.ms", src);
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":20,\"character\":0}}}";
-	const r = handleInlayHint("60", params, db);
+	const r = handleInlayHint("60", lspJsonOf(params), db);
 	let stringHintCount = 0;
 	let throwsHintCount = 0;
 	let i = 0;
@@ -1251,54 +1311,63 @@ test "try-expr in var-decl produces no duplicate hints (real pipeline)" {
 test "finds all references to a variable" {
 	const db = testDb("file:///test.ms", "const abc = 1;\nconst def = abc + 2;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":6},\"context\":{\"includeDeclaration\":true}}";
-	const r = handleReferences("50", params, db);
-	assert lspGetNumberField(r, "id") == 50;
-	assert lspGetArrayItems(lspGetObjectField(r, "result")).length == 2;
+	const r = handleReferences("50", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 50;
+	assert lspJsonItems(lspJsonOf(r).result).length == 2;
 }
 
 test "unknown doc returns empty refs" {
 	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0},\"context\":{\"includeDeclaration\":true}}";
-	const r = handleReferences("51", params, db);
-	assert lspGetNumberField(r, "id") == 51;
-	assert lspGetObjectField(r, "result") == "[]";
+	const r = handleReferences("51", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 51;
+	assert stringify(lspJsonOf(r).result) == "[]";
 }
 
 test "dispatch routes refs" {
 	const db = testDb("file:///test.ms", "const x = 1;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":6},\"context\":{\"includeDeclaration\":true}}";
-	const r = lspDispatch("textDocument/references", "52", params, db, testCache());
-	assert lspGetNumberField(r, "id") == 52;
-	assert lspGetArrayItems(lspGetObjectField(r, "result")).length == 1;
+	const r = lspDispatch("textDocument/references", "52", lspJsonOf(params), db, testCache());
+	assert lspJsonOf(r).id.asInt32(-1) == 52;
+	assert lspJsonItems(lspJsonOf(r).result).length == 1;
 }
 
 test "renames variable occurrences" {
 	const db = testDb("file:///test.ms", "const abc = 1;\nconst def = abc + 2;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":6},\"newName\":\"xyz\"}";
-	const r = handleRename("60", params, db);
-	assert lspGetNumberField(r, "id") == 60;
+	const r = handleRename("60", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 60;
 	assert r.length > 60;
 }
 
 test "unknown doc returns null rename" {
 	const db = createTransAmDb();
 	const params = "{\"textDocument\":{\"uri\":\"file:///nope.ms\"},\"position\":{\"line\":0,\"character\":0},\"newName\":\"xyz\"}";
-	const r = handleRename("61", params, db);
-	assert lspGetNumberField(r, "id") == 61;
+	const r = handleRename("61", lspJsonOf(params), db);
+	assert lspJsonOf(r).id.asInt32(-1) == 61;
 }
 
 test "empty newName returns null" {
 	const db = testDb("file:///test.ms", "const x = 1;");
+	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":6},\"newName\":\"\"}";
+	const r = lspJsonOf(handleRename("62", lspJsonOf(params), db));
+	assert r.id.asInt32(-1) == 62;
+	assert r.kind == JsonKind.Object && r.keys.indexOf("result") >= 0 && r.result.kind == JsonKind.Null, stringify(r);
+}
+
+test "missing newName answers InvalidParams" {
+	const db = testDb("file:///test.ms", "const x = 1;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":6}}";
-	const r = handleRename("62", params, db);
-	assert lspGetNumberField(r, "id") == 62;
+	const r = lspJsonOf(handleRename("65", lspJsonOf(params), db));
+	assert r.id.asInt32(-1) == 65;
+	assert r.error.code.asInt32(0) == -32602, stringify(r);
 }
 
 test "dispatch routes rename" {
 	const db = testDb("file:///test.ms", "const x = 1;");
 	const params = "{\"textDocument\":{\"uri\":\"file:///test.ms\"},\"position\":{\"line\":0,\"character\":6},\"newName\":\"y\"}";
-	const r = lspDispatch("textDocument/rename", "63", params, db, testCache());
-	assert lspGetNumberField(r, "id") == 63;
+	const r = lspDispatch("textDocument/rename", "63", lspJsonOf(params), db, testCache());
+	assert lspJsonOf(r).id.asInt32(-1) == 63;
 }
 
 test "Trans-Am cache hit on comment-only change" {
@@ -1331,7 +1400,7 @@ const MACRO_CONST_DIR = "src/test/fixtures/lsp/macroForeignConst";
 function macroConstDiagnostics(main: string): string {
 	const uri = `file://${cwd()}/${MACRO_CONST_DIR}/main.ms`;
 	const db = createTransAmDb();
-	handleDidOpen(didOpenParams(uri, main), db);
+	handleDidOpen(lspJsonOf(didOpenParams(uri, main)), db);
 	return buildDiagnosticsJson(uri, db, lspUriToPath(uri));
 }
 
@@ -1348,8 +1417,8 @@ test "a macro reads the inferred type of a module const the db only binds, calle
 test "didChange publishes diagnostics post-drain" {
 	const uri = "file:///test.ms";
 	const db = createTransAmDb();
-	handleDidOpen(didOpenParams(uri, "const x = 1;"), db);
-	handleDidChange(didChangeParams(uri, "const x = 1;\nconst y = 2;"), db);
+	handleDidOpen(lspJsonOf(didOpenParams(uri, "const x = 1;")), db);
+	handleDidChange(lspJsonOf(didChangeParams(uri, "const x = 1;\nconst y = 2;")), db);
 	const diag = publishPendingDiagnostics(db);
 	assert diag.indexOf("publishDiagnostics") >= 0;
 	assert diag.indexOf(uri) >= 0;
@@ -1381,7 +1450,7 @@ function testPublishedItems(wire: string, uri: string): JsonValue[] {
 		const bodyStart = headerEnd + 4;
 		if (size < 0 || bodyStart + size > remaining.byteLength) throw new Error("Invalid diagnostics frame length");
 		const json = remaining.byteSlice(bodyStart, bodyStart + size);
-		if (lspGetField(json, "uri") == uri) {
+		if (lspJsonOf(json).params.uri.asString() == uri) {
 			if (found) throw new Error("Duplicate diagnostics notification: " + uri);
 			items = testDiagnosticItems(json, uri);
 			found = true;
@@ -1395,12 +1464,12 @@ function testPublishedItems(wire: string, uri: string): JsonValue[] {
 test "didChange with error then fix clears diagnostics" {
 	const uri = "file:///lsp-clear.ms";
 	const db = createTransAmDb();
-	const before = testDiagnosticItems(handleDidOpen(didOpenParams(uri, "export const value: int32 = \"wrong\";"), db), uri);
+	const before = testDiagnosticItems(handleDidOpen(lspJsonOf(didOpenParams(uri, "export const value: int32 = \"wrong\";")), db), uri);
 	assert before.length == 1;
 	assert before[0].getDynamicField("message").asString() == "Type 'string' is not assignable to type 'int32'";
 	assert before[0].getDynamicField("severity").asInt32(-1) == 1;
 	assert before[0].getDynamicField("source").asString() == "metascript";
-	handleDidChange(didChangeParams(uri, "export const value: int32 = 42;"), db);
+	handleDidChange(lspJsonOf(didChangeParams(uri, "export const value: int32 = 42;")), db);
 	assert testPublishedItems(publishPendingDiagnostics(db), uri).length == 0;
 	assert publishPendingDiagnostics(db) == "";
 }
@@ -1408,10 +1477,10 @@ test "didChange with error then fix clears diagnostics" {
 test "didChange publishes a new error after clearing the previous one" {
 	const uri = "file:///lsp-clear-again.ms";
 	const db = createTransAmDb();
-	assert testDiagnosticItems(handleDidOpen(didOpenParams(uri, "export const value: int32 = true;"), db), uri).length == 1;
-	handleDidChange(didChangeParams(uri, "export const value: int32 = 42;"), db);
+	assert testDiagnosticItems(handleDidOpen(lspJsonOf(didOpenParams(uri, "export const value: int32 = true;")), db), uri).length == 1;
+	handleDidChange(lspJsonOf(didChangeParams(uri, "export const value: int32 = 42;")), db);
 	assert testPublishedItems(publishPendingDiagnostics(db), uri).length == 0;
-	handleDidChange(didChangeParams(uri, "export const value: int32 = \"wrong\";"), db);
+	handleDidChange(lspJsonOf(didChangeParams(uri, "export const value: int32 = \"wrong\";")), db);
 	const after = testPublishedItems(publishPendingDiagnostics(db), uri);
 	assert after.length == 1;
 	assert after[0].getDynamicField("message").asString() == "Type 'string' is not assignable to type 'int32'";
@@ -1422,14 +1491,14 @@ test "multi-file: edit B updates A diagnostics" {
 	const depUri = "file:///lsp-import/b.ms";
 	const uri = "file:///lsp-import/a.ms";
 	const good = "export function foo(): int32 { return 1; }";
-	handleDidOpen(didOpenParams(depUri, good), db);
-	assert testDiagnosticItems(handleDidOpen(didOpenParams(uri, "import { foo } from \"./b\";\nexport const x: int32 = foo();"), db), uri).length == 0;
-	handleDidChange(didChangeParams(depUri, "export function foo(): string { return \"wrong\"; }"), db);
+	handleDidOpen(lspJsonOf(didOpenParams(depUri, good)), db);
+	assert testDiagnosticItems(handleDidOpen(lspJsonOf(didOpenParams(uri, "import { foo } from \"./b\";\nexport const x: int32 = foo();")), db), uri).length == 0;
+	handleDidChange(lspJsonOf(didChangeParams(depUri, "export function foo(): string { return \"wrong\"; }")), db);
 	const after = testPublishedItems(publishPendingDiagnostics(db), uri);
 	assert after.length == 1;
 	assert after[0].getDynamicField("message").asString() == "Type 'string' is not assignable to type 'int32'";
 	assert after[0].getDynamicField("severity").asInt32(-1) == 1;
-	handleDidChange(didChangeParams(depUri, good), db);
+	handleDidChange(lspJsonOf(didChangeParams(depUri, good)), db);
 	assert testPublishedItems(publishPendingDiagnostics(db), uri).length == 0;
 }
 
@@ -1468,7 +1537,7 @@ test "a check stopped for input at a top-level statement is not cached and the r
 	const fresh = createTransAmDb();
 	dbSetFileText(fresh, path, STOP_SOURCE);
 	const wanted = buildDiagnosticsJson(uri, fresh, path);
-	const wantedHover = handleHover("1", STOP_HOVER, fresh);
+	const wantedHover = handleHover("1", lspJsonOf(STOP_HOVER), fresh);
 	const db = createTransAmDb();
 	dbSetFileText(db, path, STOP_SOURCE);
 	const probes = stopAtProbe(db, 3);
@@ -1481,7 +1550,7 @@ test "a check stopped for input at a top-level statement is not cached and the r
 	resetCancel(db.cancelCtx);
 	db.cancelCtx.inputPending = null;
 	assert buildDiagnosticsJson(uri, db, path) == wanted;
-	assert handleHover("1", STOP_HOVER, db) == wantedHover;
+	assert handleHover("1", lspJsonOf(STOP_HOVER), db) == wantedHover;
 	assert dbCheckIsCurrent(db, path);
 }
 
@@ -1512,8 +1581,8 @@ test "a check stopped for input registers no module context for a module never c
 test "diagnostics stopped for input stay pending and publish the same once input is read" {
 	const uri = "file:///lsp-stop-pending.ms";
 	const db = createTransAmDb();
-	handleDidOpen(didOpenParams(uri, "export const value: int32 = 1;"), db);
-	handleDidChange(didChangeParams(uri, STOP_SOURCE), db);
+	handleDidOpen(lspJsonOf(didOpenParams(uri, "export const value: int32 = 1;")), db);
+	handleDidChange(lspJsonOf(didChangeParams(uri, STOP_SOURCE)), db);
 	stopAtProbe(db, 2);
 	assert publishPendingDiagnostics(db) == "";
 	assert db.cancelCtx.stoppedForInput;
@@ -1529,7 +1598,7 @@ test "position-only edits preserve UTF-16 diagnostic spans through undo" {
 	const db = createTransAmDb();
 	const uri = "file:///lsp-position.ms";
 	const source = "export const value: int32 = \"wrong\";";
-	assert testDiagnosticItems(handleDidOpen(didOpenParams(uri, source), db), uri).length == 1;
+	assert testDiagnosticItems(handleDidOpen(lspJsonOf(didOpenParams(uri, source)), db), uri).length == 1;
 	const prefixes = [
 		"\n", "\r\n\r\n", "\n// moved\n", "", "/*a*/ ", "/*é*/ ",
 		"/*😀*/ ", "\n/*é*/ ", "\r\n\r\n/*😀*/ ", "",
@@ -1538,10 +1607,10 @@ test "position-only edits preserve UTF-16 diagnostic spans through undo" {
 	const characters = [28, 28, 28, 28, 34, 34, 35, 34, 35, 28];
 	for (let i = 0; i < prefixes.length; i += 1) {
 		const text = prefixes[i] + source;
-		handleDidChange(didChangeParams(uri, text), db);
+		handleDidChange(lspJsonOf(didChangeParams(uri, text)), db);
 		const warm = testPublishedItems(publishPendingDiagnostics(db), uri);
 		assert warm.length == 1;
-		const cold = testDiagnosticItems(handleDidOpen(didOpenParams(uri, text), createTransAmDb()), uri);
+		const cold = testDiagnosticItems(handleDidOpen(lspJsonOf(didOpenParams(uri, text)), createTransAmDb()), uri);
 		assert cold.length == 1;
 		for (const diagnostic of [warm[0], cold[0]]) {
 			assert diagnostic.getDynamicField("message").asString()
@@ -1559,16 +1628,16 @@ test "position-only edits preserve UTF-16 diagnostic spans through undo" {
 	}
 }
 
-function utf16Span(item: string): string {
-	const range = lspGetObjectField(item, "range");
-	const start = lspGetObjectField(range, "start");
-	const end = lspGetObjectField(range, "end");
-	if (lspGetNumberField(start, "line") != lspGetNumberField(end, "line")) return "multiline:" + range;
-	return (lspGetNumberField(start, "line") as int32) + ":" + (lspGetNumberField(start, "character") as int32)
-		+ "-" + (lspGetNumberField(end, "character") as int32);
+function utf16Span(item: JsonValue): string {
+	const range = item.range;
+	const start = range.start;
+	const end = range.end;
+	if (start.line.asInt32(-1) != end.line.asInt32(-1)) return "multiline:" + stringify(range);
+	return (start.line.asInt32(-1) as int32) + ":" + (start.character.asInt32(-1) as int32)
+		+ "-" + (end.character.asInt32(-1) as int32);
 }
 
-function utf16SpansMatch(label: string, items: string[], expected: string[]): boolean {
+function utf16SpansMatch(label: string, items: JsonValue[], expected: string[]): boolean {
 	const spans: string[] = [];
 	for (const item of items) spans.push(utf16Span(item));
 	let matched = spans.length == expected.length;
@@ -1593,14 +1662,14 @@ test "queries read and answer UTF-16 positions after non-ASCII text" {
 		const params = "{\"textDocument\":{\"uri\":" + lspJsonString(uri) + "},\"position\":{\"line\":"
 			+ lines[i] + ",\"character\":" + uses[i] + "}";
 		const label = "utf16 case " + i;
-		assert utf16SpansMatch(label + " definition", lspGetArrayItems(lspGetObjectField(handleDefinition("80", params + "}", db), "result")), [decl]);
-		assert utf16SpansMatch(label + " hover", [lspGetObjectField(handleHover("81", params + "}", db), "result")], [use]);
-		assert utf16SpansMatch(label + " references", lspGetArrayItems(lspGetObjectField(handleReferences("82", params + ",\"context\":{\"includeDeclaration\":true}}", db), "result")), [decl, use]);
-		assert utf16SpansMatch(label + " highlight", lspGetArrayItems(lspGetObjectField(handleDocumentHighlight("83", params + "}", db), "result")), [decl, use]);
-		const rename = handleRename("84", params + ",\"newName\":\"v\"}", db);
-		const edits = lspGetArrayItems(lspGetObjectField(lspGetObjectField(lspGetObjectField(rename, "result"), "changes"), uri));
+		assert utf16SpansMatch(label + " definition", lspJsonItems(lspJsonOf(handleDefinition("80", lspJsonOf(params + "}"), db)).result), [decl]);
+		assert utf16SpansMatch(label + " hover", [lspJsonOf(handleHover("81", lspJsonOf(params + "}"), db)).result], [use]);
+		assert utf16SpansMatch(label + " references", lspJsonItems(lspJsonOf(handleReferences("82", lspJsonOf(params + ",\"context\":{\"includeDeclaration\":true}}"), db)).result), [decl, use]);
+		assert utf16SpansMatch(label + " highlight", lspJsonItems(lspJsonOf(handleDocumentHighlight("83", lspJsonOf(params + "}"), db)).result), [decl, use]);
+		const rename = handleRename("84", lspJsonOf(params + ",\"newName\":\"v\"}"), db);
+		const edits = lspJsonItems(lspJsonOf(rename).result.changes.getDynamicField(uri));
 		assert utf16SpansMatch(label + " rename", edits, [decl, use]);
-		for (const edit of edits) assert lspGetField(edit, "newText") == "v";
+		for (const edit of edits) assert edit.newText.asString() == "v";
 	}
 }
 
@@ -1635,7 +1704,7 @@ test "semantic UTF-16 deltas survive prefix and gap edits and undo" {
 	for (let i = 0; i < prefixes.length; i++) {
 		const source = prefixes[i] + "const first = 1; " + gaps[i] + "const second = first;";
 		assert dbSetFileText(db, path, source);
-		const response = handleSemanticTokensFull("71", params, db);
+		const response = handleSemanticTokensFull("71", lspJsonOf(params), db);
 		assert dbTypeCheck(db, path).errors.length == 0;
 		const parsed = parseJson(response);
 		assert parsed.ok;
@@ -1654,11 +1723,11 @@ test "semantic UTF-16 deltas survive prefix and gap edits and undo" {
 				assert data.items[j].asInt32(-1) == expected[j];
 			}
 		}
-		assert handleSemanticTokensFull("71", params, db) == response;
+		assert handleSemanticTokensFull("71", lspJsonOf(params), db) == response;
 		const revision = db.revision.value;
 		assert !dbSetFileText(db, path, source);
 		assert db.revision.value == revision;
-		assert handleSemanticTokensFull("71", params, db) == response;
+		assert handleSemanticTokensFull("71", lspJsonOf(params), db) == response;
 	}
 }
 
@@ -1929,19 +1998,19 @@ test "a dependency changed on disk re-checks an open importer" {
 	writeFile(depPath, DEP_WITH_PCT);
 	writeFile(usePath, USE_PERCENT);
 	const db = createTransAmDb();
-	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(usePath, USE_PERCENT)), db);
 	assert syncReportsMissingPercent(db, usePath);
 	const cache = createCompletionCache();
 	const params = syncMemberParams(usePath);
-	handleCompletion("1", params, db, cache);
-	const before = handleCompletion("2", params, db, cache);
+	handleCompletion("1", lspJsonOf(params), db, cache);
+	const before = handleCompletion("2", lspJsonOf(params), db, cache);
 	assert cache.snapshot != null;
 	assert before.includes("\"label\":\"pct\"");
 	writeFile(depPath, DEP_WITH_PERCENT);
-	handleDidChangeWatchedFiles(syncWatchedParams(depPath, 2), db);
+	handleDidChangeWatchedFiles(lspJsonOf(syncWatchedParams(depPath, 2)), db);
 	publishPendingDiagnostics(db);
 	assert !syncReportsMissingPercent(db, usePath);
-	const after = handleCompletion("3", params, db, cache);
+	const after = handleCompletion("3", lspJsonOf(params), db, cache);
 	assert after.includes("\"label\":\"percent\"");
 	assert !after.includes("\"label\":\"pct\"");
 	markDocumentClosed(usePath);
@@ -1954,8 +2023,8 @@ test "an importer published on open is not republished while its diagnostics sta
 	writeFile(depPath, DEP_WITH_PERCENT);
 	writeFile(usePath, USE_PERCENT);
 	const db = createTransAmDb();
-	handleDidOpen(syncOpenParams(depPath, DEP_WITH_PERCENT), db);
-	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(depPath, DEP_WITH_PERCENT)), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(usePath, USE_PERCENT)), db);
 	assert !syncReportsMissingPercent(db, usePath);
 	assert buildTransitiveDiagnosticsWire(db, depPath) == "";
 	markDocumentClosed(depPath);
@@ -1963,7 +2032,7 @@ test "an importer published on open is not republished while its diagnostics sta
 }
 
 function dependentsPublishedAfterDepEdit(db: TransAmDb, depPath: string): string {
-	handleDidChange(syncDocumentParams(depPath).byteSlice(0, syncDocumentParams(depPath).byteLength - 1) + ",\"contentChanges\":[{\"text\":" + lspJsonString(DEP_WITH_PCT) + "}]}", db);
+	handleDidChange(lspJsonOf(syncDocumentParams(depPath).byteSlice(0, syncDocumentParams(depPath).byteLength - 1) + ",\"contentChanges\":[{\"text\":" + lspJsonString(DEP_WITH_PCT) + "}]}"), db);
 	return buildTransitiveDiagnosticsWire(db, depPath);
 }
 
@@ -1974,9 +2043,9 @@ test "editing a dependency publishes nothing for an importer that was closed" {
 	writeFile(depPath, DEP_WITH_PERCENT);
 	writeFile(usePath, USE_PERCENT);
 	const db = createTransAmDb();
-	handleDidOpen(syncOpenParams(depPath, DEP_WITH_PERCENT), db);
-	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
-	handleDidClose(syncDocumentParams(usePath), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(depPath, DEP_WITH_PERCENT)), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(usePath, USE_PERCENT)), db);
+	handleDidClose(lspJsonOf(syncDocumentParams(usePath)), db);
 	const wire = dependentsPublishedAfterDepEdit(db, depPath);
 	markDocumentClosed(depPath);
 	assert wire == "", wire;
@@ -1989,7 +2058,7 @@ test "editing a dependency publishes nothing for an importer that was only check
 	writeFile(depPath, DEP_WITH_PERCENT);
 	writeFile(usePath, USE_PERCENT);
 	const db = createTransAmDb();
-	handleDidOpen(syncOpenParams(depPath, DEP_WITH_PERCENT), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(depPath, DEP_WITH_PERCENT)), db);
 	lspEnsureFileLoaded(db, usePath);
 	assert dbTypeCheck(db, usePath) != null;
 	const wire = dependentsPublishedAfterDepEdit(db, depPath);
@@ -2007,13 +2076,13 @@ test "a created module re-checks only the checks that probed its path, open or n
 	writeFile(use, importsLater);
 	writeFile(closed, importsLater);
 	const db = createTransAmDb();
-	handleDidOpen(syncOpenParams(other, "export const o: int32 = 1;\n"), db);
-	handleDidOpen(syncOpenParams(use, importsLater), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(other, "export const o: int32 = 1;\n")), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(use, importsLater)), db);
 	lspEnsureFileLoaded(db, closed);
 	dbTypeCheck(db, closed);
 	const before = dbCheckIsCurrent(db, other) && dbCheckIsCurrent(db, use) && dbCheckIsCurrent(db, closed);
 	writeFile(dir + "/later.ms", "export const later: int32 = 2;\n");
-	handleDidChangeWatchedFiles(syncWatchedParams(dir + "/later.ms", 1), db);
+	handleDidChangeWatchedFiles(lspJsonOf(syncWatchedParams(dir + "/later.ms", 1)), db);
 	const otherKept = dbCheckIsCurrent(db, other);
 	const useStale = !dbCheckIsCurrent(db, use);
 	const closedStale = !dbCheckIsCurrent(db, closed);
@@ -2031,8 +2100,8 @@ test "an open document ignores disk events for itself" {
 	const depPath = dir + "/dep.ms";
 	writeFile(depPath, DEP_WITH_PCT);
 	const db = createTransAmDb();
-	handleDidOpen(syncOpenParams(depPath, DEP_WITH_PERCENT), db);
-	handleDidChangeWatchedFiles(syncWatchedParams(depPath, 2), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(depPath, DEP_WITH_PERCENT)), db);
+	handleDidChangeWatchedFiles(lspJsonOf(syncWatchedParams(depPath, 2)), db);
 	assert dbGetSource(db, depPath) == DEP_WITH_PERCENT;
 	markDocumentClosed(depPath);
 }
@@ -2044,40 +2113,83 @@ test "closing a document falls back to disk and re-checks its importers" {
 	writeFile(depPath, DEP_WITH_PCT);
 	writeFile(usePath, USE_PERCENT);
 	const db = createTransAmDb();
-	handleDidOpen(syncOpenParams(depPath, DEP_WITH_PERCENT), db);
-	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(depPath, DEP_WITH_PERCENT)), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(usePath, USE_PERCENT)), db);
 	assert !syncReportsMissingPercent(db, usePath);
 	const cache = createCompletionCache();
 	const params = syncMemberParams(usePath);
-	handleCompletion("1", params, db, cache);
-	const before = handleCompletion("2", params, db, cache);
+	handleCompletion("1", lspJsonOf(params), db, cache);
+	const before = handleCompletion("2", lspJsonOf(params), db, cache);
 	assert cache.snapshot != null;
 	assert before.includes("\"label\":\"percent\"");
-	handleDidClose(syncDocumentParams(depPath), db);
+	handleDidClose(lspJsonOf(syncDocumentParams(depPath)), db);
 	assert dbGetSource(db, depPath) == DEP_WITH_PCT;
 	assert publishPendingDiagnostics(db).indexOf("'percent'") >= 0;
 	assert syncReportsMissingPercent(db, usePath);
-	const after = handleCompletion("3", params, db, cache);
+	const after = handleCompletion("3", lspJsonOf(params), db, cache);
 	assert after.includes("\"label\":\"pct\"");
 	assert !after.includes("\"label\":\"percent\"");
 	markDocumentClosed(usePath);
 }
 
-test "a deleted dependency is emptied and its importer reports it" {
+test "a deleted dependency is absent and its importer reports it" {
 	const dir = syncTmpDir("deleted");
 	const depPath = dir + "/dep.ms";
 	const usePath = dir + "/use.ms";
 	writeFile(depPath, DEP_WITH_PERCENT);
 	writeFile(usePath, USE_PERCENT);
 	const db = createTransAmDb();
-	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(usePath, USE_PERCENT)), db);
 	assert !syncReportsAnything(db, usePath);
 	remove(depPath);
-	handleDidChangeWatchedFiles(syncWatchedParams(depPath, 3), db);
+	handleDidChangeWatchedFiles(lspJsonOf(syncWatchedParams(depPath, 3)), db);
 	publishPendingDiagnostics(db);
 	assert dbGetSource(db, depPath) == "";
 	assert syncReportsAnything(db, usePath);
 	markDocumentClosed(usePath);
+}
+
+const PREFERS_A = 'import { v } from "./a";\nconst s: string = v;\n';
+
+function deletedPreferredModuleFallsBack(name: string, preferred: string): string {
+	const dir = syncTmpDir(name);
+	const preferredPath = dir + "/a.ms";
+	const fallbackPath = dir + "/a/index.ms";
+	const usePath = dir + "/use.ms";
+	writeFile(preferredPath, preferred);
+	mkdir(dir + "/a");
+	writeFile(fallbackPath, 'export const v: string = "fallback";\n');
+	writeFile(usePath, PREFERS_A);
+	const db = createTransAmDb();
+	handleDidOpen(lspJsonOf(syncOpenParams(usePath, PREFERS_A)), db);
+	const reportedBefore = syncReportsAnything(db, usePath);
+	remove(preferredPath);
+	handleDidChangeWatchedFiles(lspJsonOf(syncWatchedParams(preferredPath, 3)), db);
+	const deleted = publishPendingDiagnostics(db);
+	const afterDelete = dbResolveImport(db, usePath, "./a");
+	const reportedAfterDelete = syncReportsAnything(db, usePath);
+	writeFile(preferredPath, preferred);
+	handleDidChangeWatchedFiles(lspJsonOf(syncWatchedParams(preferredPath, 1)), db);
+	publishPendingDiagnostics(db);
+	const afterCreate = dbResolveImport(db, usePath, "./a");
+	const reportedAfterCreate = syncReportsAnything(db, usePath);
+	markDocumentClosed(usePath);
+	if (!reportedBefore) return "no diagnostic before the delete";
+	if (deleted.indexOf(lspJsonString(lspPathToUri(usePath))) < 0) return "the importer is not republished on the delete: " + deleted;
+	if (afterDelete != fallbackPath) return "after the delete ./a resolves to " + afterDelete;
+	if (reportedAfterDelete) return "after the delete: " + buildDiagnosticsJson(lspPathToUri(usePath), db, usePath);
+	if (afterCreate != preferredPath) return "after the create ./a resolves to " + afterCreate;
+	return reportedAfterCreate ? "" : "no diagnostic after the create";
+}
+
+test "a deleted module an import prefers gives the import to its next candidate, and created again takes it back" {
+	const failure = deletedPreferredModuleFallsBack("deletedPreferred", "export const v: int32 = 1;\n");
+	assert failure == "", failure;
+}
+
+test "a deleted empty module an import prefers gives the import to its next candidate, and created again takes it back" {
+	const failure = deletedPreferredModuleFallsBack("deletedEmptyPreferred", "");
+	assert failure == "", failure;
 }
 
 test "a document opened through a linked directory is the module an import of it resolves to" {
@@ -2089,7 +2201,7 @@ test "a document opened through a linked directory is the module an import of it
 	writeFile(real + "/dep.ms", DEP_WITH_PCT);
 	writeFile(real + "/use.ms", USE_PERCENT);
 	const db = createTransAmDb();
-	handleDidOpen(syncOpenParams(linked + "/dep.ms", DEP_WITH_PERCENT), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(linked + "/dep.ms", DEP_WITH_PERCENT)), db);
 	const resolved = dbResolveImport(db, real + "/use.ms", "./dep");
 	const source = dbGetSource(db, resolved);
 	markDocumentClosed(real + "/dep.ms");
@@ -2109,12 +2221,12 @@ test "a document opened through a linked directory is republished under its own 
 	writeFile(depPath, DEP_WITH_PCT);
 	writeFile(usePath, USE_PERCENT);
 	const db = createTransAmDb();
-	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(usePath, USE_PERCENT)), db);
 	writeFile(depPath, DEP_WITH_PERCENT);
-	handleDidChangeWatchedFiles(syncWatchedParams(depPath, 2), db);
+	handleDidChangeWatchedFiles(lspJsonOf(syncWatchedParams(depPath, 2)), db);
 	const changed = publishPendingDiagnostics(db);
 	remove(depPath);
-	handleDidChangeWatchedFiles(syncWatchedParams(depPath, 3), db);
+	handleDidChangeWatchedFiles(lspJsonOf(syncWatchedParams(depPath, 3)), db);
 	const deleted = publishPendingDiagnostics(db);
 	markDocumentClosed(real + "/use.ms");
 	remove(linked);
@@ -2130,10 +2242,10 @@ test "a created file resolves an open importer's missing import" {
 	remove(depPath);
 	writeFile(usePath, USE_PERCENT);
 	const db = createTransAmDb();
-	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(usePath, USE_PERCENT)), db);
 	assert syncReportsAnything(db, usePath);
 	writeFile(depPath, DEP_WITH_PERCENT);
-	handleDidChangeWatchedFiles(syncWatchedParams(depPath, 1), db);
+	handleDidChangeWatchedFiles(lspJsonOf(syncWatchedParams(depPath, 1)), db);
 	publishPendingDiagnostics(db);
 	assert !syncReportsAnything(db, usePath);
 	markDocumentClosed(usePath);
@@ -2146,23 +2258,25 @@ test "a created file resolves a closed importer when it is reopened" {
 	remove(depPath);
 	writeFile(usePath, USE_PERCENT);
 	const db = createTransAmDb();
-	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(usePath, USE_PERCENT)), db);
 	assert syncReportsAnything(db, usePath);
-	handleDidClose(syncDocumentParams(usePath), db);
+	handleDidClose(lspJsonOf(syncDocumentParams(usePath)), db);
 	writeFile(depPath, DEP_WITH_PERCENT);
-	handleDidChangeWatchedFiles(syncWatchedParams(depPath, 1), db);
+	handleDidChangeWatchedFiles(lspJsonOf(syncWatchedParams(depPath, 1)), db);
 	publishPendingDiagnostics(db);
-	handleDidOpen(syncOpenParams(usePath, USE_PERCENT), db);
+	handleDidOpen(lspJsonOf(syncOpenParams(usePath, USE_PERCENT)), db);
 	assert !syncReportsAnything(db, usePath);
 	markDocumentClosed(usePath);
 }
 
 test "watched files are registered only for clients that support it" {
-	const supported = "{\"capabilities\":{\"workspace\":{\"didChangeWatchedFiles\":{\"dynamicRegistration\":true}}}}";
-	assert clientSupportsWatchedFileRegistration(supported);
-	assert !clientSupportsWatchedFileRegistration("{\"capabilities\":{\"workspace\":{}}}");
+	const supported = decodeInitializeParams(lspJsonOf("{\"capabilities\":{\"workspace\":{\"didChangeWatchedFiles\":{\"dynamicRegistration\":true}}}}"));
+	assert supported.ok && clientSupportsWatchedFileRegistration(supported.value);
+	const unsupported = decodeInitializeParams(lspJsonOf("{\"capabilities\":{\"workspace\":{}}}"));
+	assert unsupported.ok && !clientSupportsWatchedFileRegistration(unsupported.value);
+	assert !decodeInitializeParams(lspJsonOf("{}")).ok;
 	const request = watchedFilesRegistration();
-	assert lspGetField(request, "method") == "client/registerCapability";
+	assert lspJsonOf(request).method.asString() == "client/registerCapability";
 	assert request.indexOf("**/*.ms") >= 0;
 	assert request.indexOf("workspace/didChangeWatchedFiles") >= 0;
 }
@@ -2171,22 +2285,22 @@ function applyRangeFormatting(source: string, line: number, character: number): 
 	const db = testDb("file:///rangefmt.ms", source);
 	const pos = `{"line":${line},"character":${character}}`;
 	const params = `{"textDocument":{"uri":"file:///rangefmt.ms"},"range":{"start":${pos},"end":${pos}},"options":{"tabSize":2,"insertSpaces":true}}`;
-	const r = lspDispatch("textDocument/rangeFormatting", "20", params, db, testCache());
+	const r = lspDispatch("textDocument/rangeFormatting", "20", lspJsonOf(params), db, testCache());
 	const at = r.indexOf("\"result\":", 0);
 	if (at < 0) return "NO RESULT: " + r;
-	const items = lspGetArrayItems(r.byteSlice(at + 9, r.byteLength - 1));
+	const items = lspJsonItems(lspJsonOf(r.byteSlice(at + 9, r.byteLength - 1)));
 	let out = source;
 	let i = items.length - 1;
 	while (i >= 0) {
-		const range = lspGetObjectField(items[i], "range");
-		const s = lspGetObjectField(range, "start");
-		const e = lspGetObjectField(range, "end");
+		const range = items[i].range;
+		const s = range.start;
+		const e = range.end;
 		const lines = LineIndex.buildLsp(out);
-		const startLine = (lspGetNumberField(s, "line") as int32) + 1;
-		const endLine = (lspGetNumberField(e, "line") as int32) + 1;
-		const from = lines.lineStart(startLine) + lspByteColumnIn(lines, out, startLine, lspGetNumberField(s, "character") as int32) - 1;
-		const to = lines.lineStart(endLine) + lspByteColumnIn(lines, out, endLine, lspGetNumberField(e, "character") as int32) - 1;
-		out = out.byteSlice(0, from) + lspGetField(items[i], "newText") + out.byteSlice(to, out.byteLength);
+		const startLine = (s.line.asInt32(-1) as int32) + 1;
+		const endLine = (e.line.asInt32(-1) as int32) + 1;
+		const from = lines.lineStart(startLine) + lspByteColumnIn(lines, out, startLine, s.character.asInt32(-1) as int32) - 1;
+		const to = lines.lineStart(endLine) + lspByteColumnIn(lines, out, endLine, e.character.asInt32(-1) as int32) - 1;
+		out = out.byteSlice(0, from) + items[i].newText.asString() + out.byteSlice(to, out.byteLength);
 		i = i - 1;
 	}
 	return out;
@@ -2218,6 +2332,6 @@ test "onTypeFormatting is dispatched and formats the statement a semicolon ends"
 	const source = "function f(): int32 {\n\tlet   x=1;\n\treturn x;\n}\n";
 	const db = testDb("file:///ontype.ms", source);
 	const params = "{\"textDocument\":{\"uri\":\"file:///ontype.ms\"},\"position\":{\"line\":1,\"character\":11},\"ch\":\";\",\"options\":{\"tabSize\":2,\"insertSpaces\":true}}";
-	const r = lspDispatch("textDocument/onTypeFormatting", "21", params, db, testCache());
+	const r = lspDispatch("textDocument/onTypeFormatting", "21", lspJsonOf(params), db, testCache());
 	assert r.indexOf("\"result\":[{\"range\":{\"start\":{\"line\":1,") >= 0;
 }

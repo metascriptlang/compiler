@@ -5,10 +5,27 @@ import { forEachChild } from "../ast/visitor";
 import { lookupModuleCtx, lookupModuleProgram, declaresInstanceHooks } from "./instantiate";
 import { CheckerContext, findExportedSymbol } from "./context";
 import { lookupSymbol } from "./symbol";
+import { flowTally } from "../compiler/flows";
+import { createStruct } from "./types";
 
 interface RuntimeUse {
 	syms: HashSet<Symbol>;
 	modules: HashSet<string>;
+}
+
+export interface KeptRuntimeUse {
+	program: Node;
+	use: RuntimeUse;
+}
+
+// A module the build did not check again keeps its checked tree, so the use read from that tree stands.
+function runtimeUseKept(program: Node, modulePath: string, kept: HashMap<string, KeptRuntimeUse> | null, rechecked: HashSet<string> | null): RuntimeUse {
+	const held = kept != null ? kept.get(modulePath) : null;
+	if (held != null && held.program == program && rechecked != null && !rechecked.has(modulePath)) return held.use;
+	flowTally("typeOnly.walked", 1);
+	const use = runtimeUseOf(program, modulePath);
+	if (kept != null) kept.set(modulePath, { program, use });
+	return use;
 }
 
 function runtimeUseOf(program: Node, modulePath: string): RuntimeUse {
@@ -45,41 +62,30 @@ function elidableBinding(sym: Symbol | null, use: RuntimeUse, reexport: boolean,
 
 interface HookReach {
 	known: HashMap<Type, boolean>;
-	open: HashSet<Type>;
 }
 
-enum Reach { No, Yes, CutAtOpenType }
+let _hookSearchVisits = 0;
 
+// A search that finds no hook has visited every type the start holds, so none of them reaches one either.
 function reachesUserHook(t: Type, reach: HookReach): boolean {
-	const answer = reachFrom(t, reach) == Reach.Yes;
-	reach.known.set(t, answer);
+	const visited: Type[] = [];
+	const answer = searchHook(t, reach, new HashSet<Type>(), visited);
+	if (!answer) for (const v of visited) reach.known.set(v, false);
 	return answer;
 }
 
-function reachFrom(t: Type | null, reach: HookReach): Reach {
-	if (t == null || t.kind == TypeKind.Function || t.kind == TypeKind.Ptr) return Reach.No;
+function searchHook(t: Type | null, reach: HookReach, marker: HashSet<Type>, visited: Type[]): boolean {
+	if (t == null || t.kind == TypeKind.Function || t.kind == TypeKind.Ptr) return false;
 	const known = reach.known.get(t);
-	if (known != null) return known ? Reach.Yes : Reach.No;
-	if (reach.open.has(t)) return Reach.CutAtOpenType;
-	if (ownsUserHook(t)) {
-		reach.known.set(t, true);
-		return Reach.Yes;
-	}
-	reach.open.add(t);
-	let result = Reach.No;
-	const parts: (Type | null)[] = [t.typeReturn, t.typeExtra];
-	for (const c of t.typeChildren) parts.push(c);
-	for (const part of parts) {
-		const r = reachFrom(part, reach);
-		if (r == Reach.Yes) {
-			result = Reach.Yes;
-			break;
-		}
-		if (r == Reach.CutAtOpenType) result = Reach.CutAtOpenType;
-	}
-	reach.open.delete(t);
-	if (result != Reach.CutAtOpenType) reach.known.set(t, result == Reach.Yes);
-	return result;
+	if (known != null) return known;
+	if (marker.has(t)) return false;
+	marker.add(t);
+	visited.push(t);
+	_hookSearchVisits += 1;
+	let found = ownsUserHook(t) || searchHook(t.typeReturn, reach, marker, visited) || searchHook(t.typeExtra, reach, marker, visited);
+	for (let i = 0; !found && i < t.typeChildren.length; i += 1) found = searchHook(t.typeChildren[i], reach, marker, visited);
+	if (found) reach.known.set(t, true);
+	return found;
 }
 
 function ownsUserHook(t: Type): boolean {
@@ -136,9 +142,9 @@ function typeOnlyEntry(entry: ImportEntry, reexport: boolean, ctx: CheckerContex
 	return true;
 }
 
-export function markTypeOnlyImports(graph: ModuleGraph, stdPath: string): void {
+export function markTypeOnlyImports(graph: ModuleGraph, stdPath: string, kept: HashMap<string, KeptRuntimeUse> | null = null, rechecked: HashSet<string> | null = null): void {
 	const implicit = new HashMap<string, boolean>();
-	const reach: HookReach = { known: new HashMap<Type, boolean>(), open: new HashSet<Type>() };
+	const reach: HookReach = { known: new HashMap<Type, boolean>() };
 	for (const mod of graph.modules) {
 		mod.runtimeDeps = [];
 		for (let i = 0; i < mod.imports.length; i += 1) mod.imports[i].typeOnly = false;
@@ -146,7 +152,7 @@ export function markTypeOnlyImports(graph: ModuleGraph, stdPath: string): void {
 		const program = lookupModuleProgram(mod.path);
 		const ctx = lookupModuleCtx(mod.path);
 		if (program == null || ctx == null) continue;
-		const use = runtimeUseOf(program, mod.path);
+		const use = runtimeUseKept(program, mod.path, kept, rechecked);
 		const dynamicTargets: string[] = [];
 		for (const entry of mod.imports) if (entry.dynamic) dynamicTargets.push(entry.sourcePath);
 		for (const path of use.modules) if (!dynamicTargets.includes(path)) mod.runtimeDeps.push(path);
@@ -165,4 +171,21 @@ export function markTypeOnlyImports(graph: ModuleGraph, stdPath: string): void {
 			for (const decl of sites) decl.flags = decl.flags.incl(NodeFlag.TypeOnlyImport);
 		}
 	}
+	flowTally("typeOnly.reachVisits", _hookSearchVisits);
+	_hookSearchVisits = 0;
+}
+
+test "a hook search visits each type a value holds once, however densely the types hold each other" {
+	const n = 8;
+	const types: Type[] = [];
+	for (let i = 0; i < n; i += 1) types.push(createStruct(`T${i}`, [], [], false));
+	for (const t of types) for (const u of types) t.typeChildren.push(u);
+	const reach: HookReach = { known: new HashMap<Type, boolean>() };
+	_hookSearchVisits = 0;
+	assert !reachesUserHook(types[0], reach);
+	assert _hookSearchVisits <= n, `${_hookSearchVisits} visits of ${n} types`;
+	_hookSearchVisits = 0;
+	for (const t of types) assert !reachesUserHook(t, reach);
+	assert _hookSearchVisits == 0, `${_hookSearchVisits} visits after every type was searched`;
+	_hookSearchVisits = 0;
 }

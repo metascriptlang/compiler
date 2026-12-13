@@ -6,7 +6,7 @@
 // Follows standard reference implementation pattern for destination carriers.
 // MetaScript value-type interfaces (CLoc passed by value → use return).
 
-import { Node, NodeKind, NodeFlag, NumberLiteralData, SizeofExprData, StringLiteralData, BooleanLiteralData, IdentifierData, BinaryExprData, UnaryExprData, MemberExprData, ArrayAccessData, ConditionalExprData, TypeAssertionData, CallExprData, ObjectLiteralData, ArrayLiteralData, UpdateExprData, BigIntLiteralData, NewExprData, MoveExprData, OutExprData, SpreadExprData, ExprStmtData, HiddenStdConvData, VariableDeclData, DeclKind, Type, TypeKind, Symbol, SymbolKind, ProgramData, BuiltinKind } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, NumberLiteralData, SizeofExprData, StringLiteralData, BooleanLiteralData, IdentifierData, BinaryExprData, UnaryExprData, MemberExprData, ArrayAccessData, ConditionalExprData, TypeAssertionData, CallExprData, ObjectLiteralData, ArrayLiteralData, UpdateExprData, BigIntLiteralData, NewExprData, MoveExprData, OutExprData, ExprStmtData, HiddenStdConvData, VariableDeclData, DeclKind, Type, TypeKind, Symbol, SymbolKind, ProgramData, BuiltinKind } from "../../ast/node";
 import { readonlyDataConstBinding } from "../../checker/constFold";
 import { duVariantIndexOfType } from "../../checker/compat";
 import { ctorNameIndex } from "../../checker/ctorRoutine";
@@ -1213,15 +1213,6 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 		}
 		return;
 	}
-	if (kind == NodeKind.ArrowFunction) {
-		ctx.results.push("0 /* unlowered ArrowFunction */");
-		return;
-	}
-	if (kind == NodeKind.FunctionExpr) {
-		ctx.results.push("0 /* unlowered FunctionExpr */");
-		return;
-	}
-
 	// MoveExpr — passthrough, just redirect to inner node
 	if (kind == NodeKind.MoveExpr) {
 		const d = node.data as MoveExprData;
@@ -1314,14 +1305,6 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 		}
 		ctx.workStack.push({ node, phase: 1, childCount: 1, tag: TAG_DEFAULT });
 		ctx.workStack.push({ node: d.asExpr, phase: 0, childCount: 0, tag: 0 });
-		return;
-	}
-
-	// SpreadExpr — 1 child
-	if (kind == NodeKind.SpreadExpr) {
-		const d = node.data as SpreadExprData;
-		ctx.workStack.push({ node, phase: 1, childCount: 1, tag: TAG_DEFAULT });
-		ctx.workStack.push({ node: d.spreadArg, phase: 0, childCount: 0, tag: 0 });
 		return;
 	}
 
@@ -2217,14 +2200,6 @@ function emitExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<ExprSt
 			return;
 		}
 		ctx.results.push(`((${targetType})${expr})`);
-		return;
-	}
-
-	// SpreadExpr
-	if (kind == NodeKind.SpreadExpr) {
-		const inner = peekResult(ctx, cc, 0);
-		truncResults(ctx, cc);
-		ctx.results.push("/* spread */ " + inner);
 		return;
 	}
 
@@ -3613,6 +3588,16 @@ test "an await that reaches codegen unlowered is an internal error naming it" {
 
 test "an unlowered kind nested in a lowered one is still an internal error" {
 	assert exprErrors("a + (await p);").contains("internal: AwaitExpr reached C codegen unlowered");
+}
+
+test "a closure that reaches codegen unlifted is an internal error naming it" {
+	assert exprErrors("foo(() => 1);").contains("internal: ArrowFunction reached C codegen unlowered at 1:");
+	assert exprErrors("foo(function () { return 1; });").contains("internal: FunctionExpr reached C codegen unlowered at 1:");
+}
+
+test "a spread that reaches codegen unlowered is an internal error naming it" {
+	assert exprErrors("foo(...xs);").contains("internal: SpreadExpr reached C codegen unlowered at 1:");
+	assert exprErrors("foo([0, ...xs]);").contains("internal: SpreadExpr reached C codegen unlowered at 1:");
 }
 
 test "unsigned right shift is a logical shift of the operand width with a masked count" {

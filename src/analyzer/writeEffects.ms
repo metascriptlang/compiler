@@ -6,6 +6,8 @@
 
 import { Node, NodeKind, NodeFlag, ObjectLiteralData, ArrayLiteralData, Symbol, SymbolKind, SourceLocation, Type, TypeFlag, TypeKind, makeLoc, BinaryExprData, BlockStmtData, CallExprData, ClassDeclData, ConditionalExprData, ConstructorDeclData, IfStmtData, DecoratedDeclData, HiddenDerefData, MemberExprData, MoveExprData, NewExprData, OutExprData, PropertyDeclData, ArrayAccessData, IdentifierData, ProgramData, StringLiteralData, ExportDeclData, FunctionDeclData, ReturnStmtData, UpdateExprData, VariableDeclData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
+import { isAssignOp } from "../ast/operators";
+import { isScopeBoundary } from "../ast/shape";
 import { RoutineFlag, SymbolFlag, findOverloadImpl, hasFlag, hasSymbolKey, makeSymbol, parentClassSymOf, routineFlagSet, setFlag } from "../checker/symbol";
 import { CheckerContext, DispatchRegistry, addOnce, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym } from "../checker/context";
 import { calledRoutine, calledRoutineType, isViewCall, returnsView, routineBody as declaredBody, receiverOf, viewCallSources } from "../checker/effects";
@@ -17,7 +19,7 @@ import { skipConvDfa } from "./alias";
 import { RcInfo, RcKind, noRcInfo } from "./classify";
 import { opKeyOfSym, returnsBorrow } from "../codegen/c/types";
 import { makeNumber, makeString } from "../checker/literalNodes";
-import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable, typeDisplayName, boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, enterSpeculation, leaveSpeculation, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
+import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable, typeDisplayName, boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, enterSpeculation, leaveSpeculation, createArray, createFunction, createGenericParam, createSizedArray, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
 import { isAssignable, sameType } from "../checker/compat";
 import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeHiddenStdConv, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
 import { cloneTargetIfPure } from "../transform/place";
@@ -124,6 +126,7 @@ export interface WriteSummaries {
 	unitContracts: HashMap<string, CallbackContract[]>;
 	pendingClones: HashMap<string, PendingClones>;
 	reusedClones: HashMap<Symbol, Symbol>;
+	reusedCloneDisambs: HashMap<string, int32>;   // a routine's identity → the disambiguator its clone had when an earlier lowering minted it
 	lending: Lending;
 	envStores: HashMap<string, HashMap<Type, HashMap<string, Node[]>>>;
 	literalFrames: HashMap<Node, LocalDefs>;
@@ -178,7 +181,7 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 		viewReturns: new HashMap<Symbol, string[]>(), viewReturnsUnknown: new HashSet<Symbol>(), viewReturnsOpen: [], viewReturnsReach: 0,
 		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), calleeFormals: new HashMap<Symbol, string>(), calleeFormalsDiffer: new HashSet<Symbol>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
 		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: new HashMap<string, CallbackContract[]>(), pendingClones: new HashMap<string, PendingClones>(),
-		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false, jsArrayResizes: false,
+		reusedClones: new HashMap<Symbol, Symbol>(), reusedCloneDisambs: new HashMap<string, int32>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false, jsArrayResizes: false,
 		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null, needsProgramFacts: false, writeRows: null, declRows: null,
 		factViews: new HashMap<string, HashSet<string>>(), published: new HashMap<string, UnitFacts>(), unitGlobals: new HashMap<string, Symbol[]>(), publishedValues: new HashMap<string, string>(), settledUnits: [], declKeys: new HashMap<string, Symbol>(), typeKeys: new HashMap<string, Symbol>(), unkeyedSyms: [], unkeyedTypes: [],
 	};
@@ -477,11 +480,6 @@ function outsideClosure(w: WriteEffects, s: WriteSummary, override: Symbol): boo
 
 function summaryDecl(w: WriteEffects, s: WriteSummary): Node | null {
 	return s.kind == SummaryKind.Closure ? s.literal : routineDecl(w, s.sym!);
-}
-
-function isRoutineNode(n: Node): boolean {
-	return n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.MethodDecl || n.kind == NodeKind.ConstructorDecl
-		|| n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr || n.kind == NodeKind.ClassDecl;
 }
 
 function isModuleState(sym: Symbol): boolean {
@@ -892,7 +890,7 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			const array = (t.data as ArrayAccessData).array;
 			const through = refParamAt(array, params);
 			if (through >= 0) return elementWriteThrough(w, s, params, through, t.nodeType);
-			return !freshBase(array, fresh) && (!freesNothing(w, t.nodeType) || isValueArray(array.nodeType)) && addSlot(s, elementSlotAt(w, array, array.nodeType));
+			return !freshBase(array, fresh) && !ownsItsElements(array, params) && (!freesNothing(w, t.nodeType) || isValueArray(array.nodeType)) && addSlot(s, elementSlotAt(w, array, array.nodeType));
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return writeTarget(w, s, (t.data as HiddenDerefData).expr, params, inCtor, fresh); },
 		NodeKind.ArrayLiteral => {
@@ -927,6 +925,7 @@ function loweredElementWrite(w: WriteEffects, s: WriteSummary, access: Node, par
 	if (args.length == 0) return addSlot(s, ELEMENT_SLOT);
 	const through = refParamAt(args[0], params);
 	if (through >= 0) return elementWriteThrough(w, s, params, through, access.nodeType);
+	if (ownsItsElements(args[0], params)) return false;
 	const cell = isCellProc(access.resolvedSym);
 	const container = cell ? cellContainerType(args[0]) : args[0].nodeType;
 	const element = cell ? (container != null ? container.typeReturn : null) : access.nodeType;
@@ -1105,7 +1104,7 @@ function envStoresOf(w: WriteEffects, unit: string, env: Type): HashMap<string, 
 			if (n.kind == NodeKind.BinaryExpr) {
 				const bd = n.data as BinaryExprData;
 				const left = skipConvDfa(bd.left);
-				if (isAssign(bd.operator) && left.kind == NodeKind.MemberExpr) {
+				if (isAssignOp(bd.operator) && left.kind == NodeKind.MemberExpr) {
 					const md = left.data as MemberExprData;
 					note(md.object.nodeType, md.property, bd.operator == "=" ? bd.right : n);
 				}
@@ -1306,7 +1305,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 		}
 	};
 	const step = (n: Node): void => {
-		if (isRoutineNode(n)) return;
+		if (isScopeBoundary(n)) return;
 		if (n.nodeType != null) {
 			const hooks = hookSummary(w, n.nodeType, unitOf(w, s));
 			if (hooks != null && hooks !== s && !s.linked.has(hooks)) {
@@ -1317,7 +1316,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 		match (n.kind) {
 			NodeKind.BinaryExpr => {
 				const bd = n.data as BinaryExprData;
-				if (isAssign(bd.operator)) targets.push(bd.left);
+				if (isAssignOp(bd.operator)) targets.push(bd.left);
 			},
 			NodeKind.UpdateExpr => { targets.push((n.data as UpdateExprData).updateArg); },
 			NodeKind.CallExpr => {
@@ -1372,7 +1371,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 		resizeThroughRef(w, s, b, params);
 		const through = refParamAt(b, params);
 		if (through >= 0) elementWriteThrough(w, s, params, through, null);
-		else if (!freshBase(b, fresh) && (!freesNothing(w, arrayElementType(b.nodeType)) || isValueArray(b.nodeType))) addSlot(s, elementSlotAt(w, b, b.nodeType));
+		else if (!freshBase(b, fresh) && !ownsItsElements(b, params) && (!freesNothing(w, arrayElementType(b.nodeType)) || isValueArray(b.nodeType))) addSlot(s, elementSlotAt(w, b, b.nodeType));
 	}
 	for (const b of appends) {
 		const cell = jsCellPlace(b);
@@ -1492,9 +1491,21 @@ function resizeThroughRef(w: WriteEffects, s: WriteSummary, base: Node, params: 
 // another array copies it, so no other routine can view or grow that buffer, even when the local was
 // passed by address.
 function ownsItsBuffer(n: Node, params: Symbol[] | null): boolean {
+	const kind = ownedLocalKind(n, params);
+	return kind == TypeKind.Array || kind == TypeKind.SizedArray;
+}
+
+// A sized array in such a local lives in this call's frame, so no caller sees a store into its elements, however
+// the body fills it: lowering turns `let a: T[N] = [x]` into stores, and its summary must stay the declaration's.
+function ownsItsElements(n: Node, params: Symbol[] | null): boolean {
+	return ownedLocalKind(n, params) == TypeKind.SizedArray;
+}
+
+function ownedLocalKind(n: Node, params: Symbol[] | null): TypeKind | null {
 	const t = baseLocal(n);
 	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
-	return sym != null && isLocal(sym) && !hasFlag(sym!, SymbolFlag.Cursor) && paramIndex(params, sym!) < 0 && sym!.symbolType != null && sym!.symbolType!.kind == TypeKind.Array;
+	if (sym == null || !isLocal(sym) || hasFlag(sym!, SymbolFlag.Cursor) || paramIndex(params, sym!) >= 0 || sym!.symbolType == null) return null;
+	return sym!.symbolType!.kind;
 }
 
 // A `ref Vec<T>` parameter also takes a `T[]`'s payload, so a write through it resizes and rewrites that shared
@@ -1659,7 +1670,7 @@ function spoilLocal(d: LocalDefs, n: Node | null): void {
 // assignment can change behind the definitions this walk sees, so none of them is fresh.
 function collectDefs(w: WriteEffects, d: LocalDefs, n: Node, nested: boolean): void {
 	if (!nested && (n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr)) w.tables.literalFrames.set(n, d);
-	if (nested || isRoutineNode(n)) {
+	if (nested || isScopeBoundary(n)) {
 		if (n.kind == NodeKind.Identifier) spoilLocal(d, n);
 		forEachChild(n, (c: Node): void => { collectDefs(w, d, c, true); });
 		return;
@@ -1672,7 +1683,7 @@ function collectDefs(w: WriteEffects, d: LocalDefs, n: Node, nested: boolean): v
 		NodeKind.BinaryExpr => {
 			const bd = n.data as BinaryExprData;
 			if (bd.operator == "=") addDef(d, bd.left, bd.right);
-			else if (isAssign(bd.operator)) spoilLocal(d, bd.left);
+			else if (isAssignOp(bd.operator)) spoilLocal(d, bd.left);
 		},
 		NodeKind.CallExpr => {
 			const args = (n.data as CallExprData).arguments;
@@ -1753,7 +1764,7 @@ function returnsFreshObject(w: WriteEffects, s: WriteSummary, body: Node, fresh:
 	let sawFresh = false;
 	let allFresh = true;
 	const step = (n: Node): void => {
-		if (!allFresh || isRoutineNode(n)) return;
+		if (!allFresh || isScopeBoundary(n)) return;
 		if (n.kind == NodeKind.ReturnStmt) {
 			const arg = (n.data as ReturnStmtData).argument;
 			if (arg != null && containsPointer(arg.nodeType, 0)) {
@@ -1828,11 +1839,6 @@ function isArrayStorage(t: Type | null): boolean {
 	let at = t;
 	while (at != null && (at.kind == TypeKind.Var || at.kind == TypeKind.Ref || at.kind == TypeKind.Ptr) && at.typeReturn != null) at = at.typeReturn;
 	return at != null && at.kind == TypeKind.Array;
-}
-
-export function isAssign(op: string): boolean {
-	if (op == "==" || op == "!=" || op == "===" || op == "!==" || op == "<=" || op == ">=") return false;
-	return op.endsWith("=");
 }
 
 function link(w: WriteEffects, s: WriteSummary, call: Node | null, target: WriteSummary): void {
@@ -2038,6 +2044,19 @@ let _summaryDigests = new HashMap<WriteSummary, string>();
 
 export function resetSummaryDigests(): void {
 	_summaryDigests = new HashMap<WriteSummary, string>();
+}
+
+export class SummaryDigestsState {
+	digests: HashMap<WriteSummary, string>;
+}
+
+export function swapSummaryDigests(next: SummaryDigestsState | null): SummaryDigestsState {
+	const prev: SummaryDigestsState = { digests: _summaryDigests };
+	resetSummaryDigests();
+	if (next != null) {
+		_summaryDigests = next.digests;
+	}
+	return prev;
 }
 
 function slotKey(w: WriteEffects, slot: string): string {
@@ -3424,7 +3443,7 @@ function retainedParams(w: WriteEffects, body: Node, params: Symbol[], part: Ret
 		forEachChild(n, retain);
 	};
 	const step = (n: Node): void => {
-		if (isRoutineNode(n) || n.kind == NodeKind.Identifier) {
+		if (isScopeBoundary(n) || n.kind == NodeKind.Identifier) {
 			retain(n);
 			return;
 		}
@@ -3519,7 +3538,7 @@ function routineReturnSlots(w: WriteEffects, sym: Symbol): string[] | null {
 }
 
 function returnArmsSlots(w: WriteEffects, n: Node, params: Symbol[] | null, d: LocalDefs, out: string[]): boolean {
-	if (isRoutineNode(n)) return true;
+	if (isScopeBoundary(n)) return true;
 	if (n.kind == NodeKind.ReturnStmt) {
 		const arg = (n.data as ReturnStmtData).argument;
 		return arg == null || pathFromParams(w, arg, params, d, new HashSet<Symbol>(), out);
@@ -3622,7 +3641,7 @@ export function stepSlot(w: WriteEffects, n: Node): string | null {
 
 export function mayWrite(w: WriteEffects, n: Node, slots: string[], defs: LocalDefs | null): boolean {
 	if (n.kind != NodeKind.BinaryExpr) return partsMayWrite(w, callWriteParts(w, n, defs), slots);
-	if (!isAssign((n.data as BinaryExprData).operator)) return false;
+	if (!isAssignOp((n.data as BinaryExprData).operator)) return false;
 	const writes = newSummary(SummaryKind.Routine, null, []);
 	const target = (n.data as BinaryExprData).left;
 	writeTarget(w, writes, target, null, false, null);
@@ -3897,7 +3916,7 @@ function storageOverCall(path: StoragePath, call: Node): Node | null {
 }
 
 function returnedValues(n: Node, out: Node[]): boolean {
-	if (isRoutineNode(n)) return true;
+	if (isScopeBoundary(n)) return true;
 	if (n.kind == NodeKind.ReturnStmt) {
 		const value = (n.data as ReturnStmtData).argument;
 		if (value != null) out.push(value);
@@ -4083,6 +4102,69 @@ function passedByAddress(w: WriteEffects, storage: Node, addressedRoots: Symbol[
 	return root != null && addressedRoots.includes(root);
 }
 
+// A callee that reads its view argument only in statements before the first one that may write what the view
+// reads never reads the view after a write, so the copy the keep makes protects no read (NIM-REF AN-36).
+function viewReadOnlyBeforeItsSourceIsWritten(w: WriteEffects, call: Node, at: int32, slots: string[]): boolean {
+	if (call.kind != NodeKind.CallExpr || (call.data as CallExprData).callee.kind != NodeKind.Identifier) return false;
+	const callee = calledRoutine(call);
+	if (callee == null || apartBody(w, callee) || isViewType(callee.symbolType!.typeReturn) || returnsView(callee.symbolType!.typeReturn)) return false;
+	const decl = routineDecl(w, callee);
+	if (decl == null || decl.kind != NodeKind.FunctionDecl || decl.paramSyms == null || decl.paramSyms.length != (call.data as CallExprData).arguments.length) return false;
+	const view = decl.paramSyms[at];
+	const body = (decl.data as FunctionDeclData).fnBody;
+	if (view == null || body == null || body.kind != NodeKind.BlockStmt) return false;
+	const defs = localDefs(w, body);
+	const stmts = (body.data as BlockStmtData).statements;
+	let lastRead = -1;
+	let firstWrite = stmts.length;
+	for (let k = 0; k < stmts.length; k += 1) {
+		const use = viewUse(stmts[k], view, null, false);
+		if (use < 0) return false;
+		if (use > 0) lastRead = k;
+		if (firstWrite == stmts.length && statementMayWrite(w, stmts[k], slots, defs)) firstWrite = k;
+	}
+	return lastRead < firstWrite;
+}
+
+function viewUse(n: Node, sym: Symbol, holder: Node | null, nested: boolean): int32 {
+	if (n.kind == NodeKind.Identifier && n.resolvedSym === sym) return nested || (holder != null && carriesView(holder.nodeType)) ? -1 : 1;
+	const inner = nested || n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr || n.kind == NodeKind.ClassDecl;
+	const through = n.kind == NodeKind.HiddenStdConv || n.kind == NodeKind.HiddenSubConv ? holder : n;
+	let found: int32 = 0;
+	forEachChild(n, (c: Node): void => {
+		if (found < 0) return;
+		const r = viewUse(c, sym, through, inner);
+		if (r != 0) found = r;
+	});
+	return found;
+}
+
+function carriesView(t: Type | null): boolean {
+	return t != null && (isViewType(t) || returnsView(t) || skipModifier(t)!.kind == TypeKind.Ptr);
+}
+
+function opensOnlyALocal(op: Node): boolean {
+	const args = (op.data as CallExprData).arguments;
+	if (args.length == 0 || args[0] == null) return false;
+	const dest = args[0].kind == NodeKind.HiddenAddr ? (args[0].data as HiddenDerefData).expr : args[0];
+	const sym = dest.kind == NodeKind.Identifier ? dest.resolvedSym : null;
+	return sym != null && sym.symbolKind == SymbolKind.Variable && !isModuleState(sym);
+}
+
+function statementMayWrite(w: WriteEffects, n: Node, slots: string[], defs: LocalDefs): boolean {
+	const hooks = n.nodeType != null ? hookSummary(w, n.nodeType!, w.unit) : null;
+	if (hooks != null && mayWriteAny(w, settled(w, hooks), slots)) return true;
+	if (n.kind == NodeKind.CallExpr && isLifecycleOp(w, n) && !opensOnlyALocal(n)) return true;
+	if ((n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr || (n.kind == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator))) && mayWrite(w, n, slots, defs)) return true;
+	if (n.kind == NodeKind.UpdateExpr) {
+		const target = (n.data as UpdateExprData).updateArg;
+		return target.kind != NodeKind.Identifier || target.resolvedSym == null || isModuleState(target.resolvedSym!) || target.resolvedSym!.symbolKind != SymbolKind.Variable;
+	}
+	let found = false;
+	forEachChild(n, (c: Node): void => { if (!found) found = statementMayWrite(w, c, slots, defs); });
+	return found;
+}
+
 export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs | null): boolean[] {
 	const isNew = call.kind == NodeKind.NewExpr;
 	const args = (isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments).map(borrowedReferenceRead).map((a: Node, at: number): Node => viewArgOf(call, at as int32, a)!);
@@ -4148,8 +4230,10 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		}
 		const reads = reachesCalleeByValue(w, call, held.length > 0 ? held[0] : args[i], i) ? slots[i] : addressSlots(slots[i]);
 		const immutable = slots[i].length > 0 && slots[i].every((slot: string): boolean => isImmutableEnvSlot(w, slot));
+		const keptByAddress = keep;
 		if (!keep && slots[i].length > 0 && !immutable) keep = partsMayWrite(w, writes, fieldReads[i].length > 0 ? reads.concat(fieldReads[i]) : reads);
 		if (!keep && held.length > 0 && fieldReads[i].length > 0) keep = partsMayWrite(w, writes, fieldReads[i]);
+		if (keep && !keptByAddress && held.length > 0 && !viewStores && viewReadOnlyBeforeItsSourceIsWritten(w, call, i as int32, reads.concat(fieldReads[i]))) keep = false;
 		for (let j = i + 1; j < args.length && !keep && slots[i].length > 0 && !immutable; j += 1) {
 			if (args[j] != null) keep = evaluationMayWrite(w, args[j], reads, defs);
 		}
@@ -4217,7 +4301,7 @@ export function storesUnownedEdge(n: Node | null): boolean {
 }
 
 export function holdsUnownedRead(n: Node | null): boolean {
-	if (n == null || isRoutineNode(n)) return false;
+	if (n == null || isScopeBoundary(n)) return false;
 	if (readsUnownedEdge(n)) return true;
 	let hit = false;
 	forEachChild(n, (c: Node): void => { if (!hit) hit = holdsUnownedRead(c); });
@@ -4257,7 +4341,7 @@ function takesOwnerOrAddress(w: WriteEffects, call: Node, held: Type | null): bo
 export function releasesAnything(w: WriteEffects, site: Node, held: Type | null, defs: LocalDefs | null): boolean {
 	if (site.kind == NodeKind.BinaryExpr) {
 		const target = (site.data as BinaryExprData).left;
-		return isAssign((site.data as BinaryExprData).operator) && w.rcOf(target.nodeType).needsCleanup && canOwn(w, held, target.nodeType);
+		return isAssignOp((site.data as BinaryExprData).operator) && w.rcOf(target.nodeType).needsCleanup && canOwn(w, held, target.nodeType);
 	}
 	if (site.kind == NodeKind.MoveExpr) return namesExistingOwner(w, (site.data as MoveExprData).moveArg, held);
 	if (site.kind == NodeKind.VariableDecl) return namesExistingOwner(w, (site.data as VariableDeclData).initializer, held);
@@ -4272,7 +4356,7 @@ export function releasesAnything(w: WriteEffects, site: Node, held: Type | null,
 }
 
 function evaluationReleases(w: WriteEffects, n: Node | null, held: Type | null, defs: LocalDefs | null): boolean {
-	if (n == null || isRoutineNode(n)) return false;
+	if (n == null || isScopeBoundary(n)) return false;
 	const k = n.kind;
 	if ((k == NodeKind.CallExpr || k == NodeKind.NewExpr || k == NodeKind.BinaryExpr || k == NodeKind.MoveExpr) && releasesAnything(w, n, held, defs)) return true;
 	let hit = false;
@@ -4535,7 +4619,7 @@ function unitWrittenFields(tree: Node): FieldWrite[] {
 		writes.push({ field, holder });
 	};
 	const step = (n: Node): void => {
-		if (n.kind == NodeKind.BinaryExpr && isAssign((n.data as BinaryExprData).operator)) note((n.data as BinaryExprData).left);
+		if (n.kind == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator)) note((n.data as BinaryExprData).left);
 		else if (n.kind == NodeKind.UpdateExpr) note((n.data as UpdateExprData).updateArg);
 		else if (n.kind == NodeKind.HiddenAddr) note((n.data as HiddenDerefData).expr);
 		forEachChild(n, step);
@@ -4675,7 +4759,7 @@ function readsEdgeInto(w: WriteEffects, site: Node, owner: Type, defs: LocalDefs
 }
 
 function evaluationReadsEdgeInto(w: WriteEffects, n: Node | null, owner: Type, defs: LocalDefs | null): boolean {
-	if (n == null || isRoutineNode(n)) return false;
+	if (n == null || isScopeBoundary(n)) return false;
 	if (readsEdgeInto(w, n, owner, defs)) return true;
 	let hit = false;
 	forEachChild(n, (c: Node): void => { if (!hit) hit = evaluationReadsEdgeInto(w, c, owner, defs); });
@@ -4811,9 +4895,9 @@ export function borrowedReceiverToCopy(w: WriteEffects, call: Node, defs: LocalD
 }
 
 function evaluationMayWrite(w: WriteEffects, n: Node, slots: string[], defs: LocalDefs | null): boolean {
-	if (isRoutineNode(n)) return false;
+	if (isScopeBoundary(n)) return false;
 	const k = n.kind;
-	if ((k == NodeKind.CallExpr || k == NodeKind.NewExpr || (k == NodeKind.BinaryExpr && isAssign((n.data as BinaryExprData).operator))) && mayWrite(w, n, slots, defs)) return true;
+	if ((k == NodeKind.CallExpr || k == NodeKind.NewExpr || (k == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator))) && mayWrite(w, n, slots, defs)) return true;
 	let hit = false;
 	forEachChild(n, (c: Node): void => {
 		if (!hit && c != null) hit = evaluationMayWrite(w, c, slots, defs);
@@ -4883,7 +4967,7 @@ export function callbackParams(w: WriteEffects, decl: Node): int32[] {
 	if (params == null || body == null) return out;
 	const targets: Node[] = [];
 	const step = (n: Node): void => {
-		if (n.kind == NodeKind.BinaryExpr && isAssign((n.data as BinaryExprData).operator)) targets.push((n.data as BinaryExprData).left);
+		if (n.kind == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator)) targets.push((n.data as BinaryExprData).left);
 		if (n.kind == NodeKind.CallExpr) {
 			const args = (n.data as CallExprData).arguments;
 			if (isLifecycleOp(w, n)) targets.push(args[0]);
@@ -5056,9 +5140,17 @@ export function contractClaims(tables: WriteSummaries, unit: string): ContractCl
 	return out;
 }
 
+export function routineIdentity(fn: Symbol): string {
+	return `${fn.modulePath}\t${fn.name}\t${fn.disamb}`;
+}
+
+// A routine lowered again keeps the clones of its earlier lowering: the same symbol while the routine is the same symbol,
+// else, for a routine the lowering mints again (a lifted closure), the clone's name under the same disambiguator.
 export function reuseClones(tables: WriteSummaries, claims: ContractClaim[]): void {
 	for (const claim of claims) {
-		if (claim.clone != null) tables.reusedClones.set(claim.fn, claim.clone!);
+		if (claim.clone == null) continue;
+		tables.reusedClones.set(claim.fn, claim.clone!);
+		tables.reusedCloneDisambs.set(routineIdentity(claim.fn), claim.clone!.disamb);
 	}
 }
 
@@ -5128,6 +5220,19 @@ test "a store into elements of a type matches a union slot only through a member
 	assert mayWrite(w, store, [slotOf(createUnion([stringType(), nullType()]))], null);
 	assert !mayWrite(w, store, [slotOf(createUnion([int32Type(), nullType()]))], null);
 	assert mayWrite(w, store, [slotOf(createUnion([int32Type(), createGenericParam("T")]))], null);
+}
+
+function storesIntoSizedArray(holder: Symbol, loc: SourceLocation): Node[] {
+	const lowered = makeCall(generatedRef("msSizedArrayAccessUnchecked", loc), [makeIdentResolved(holder, loc), makeNumber(0, loc), makeNumber(1, loc)], loc);
+	return [makeAssign(lowered, makeNumber(0, loc), loc), makeAssign(makeArrayAccess(makeIdentResolved(holder, loc), makeNumber(0, loc), loc), makeNumber(0, loc), loc)];
+}
+
+test "a store into an element of a sized array the routine holds in a local reaches no caller, lowered or not" {
+	const w = writeProbe();
+	const loc = makeLoc(0, 0);
+	const cells = createSizedArray(int32Type(), 1);
+	for (const store of storesIntoSizedArray(makeSymbol("cell", SymbolKind.Variable, cells, false), loc)) assert !mayWrite(w, store, [ELEMENT_SLOT], null);
+	for (const store of storesIntoSizedArray(makeSymbol("cell", SymbolKind.Parameter, cells, false), loc)) assert mayWrite(w, store, [ELEMENT_SLOT], null);
 }
 
 function loweredViewCall(keep: Node[], returned: (param: Node, loc: SourceLocation) => Node, paramType: Type, loc: SourceLocation): Node {

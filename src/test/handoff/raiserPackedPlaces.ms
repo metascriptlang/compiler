@@ -397,7 +397,7 @@ test "raiserPackedPlaces: jump past RetN still requires an implicit return" {
 	patchJumpTo(s, jump, codeLen(s));
 	emitImplicitReturn(s);
 	assert s.code[s.code.length - 1].op == RaiserOpcode.Ret;
-	assert s.code.length == 4;
+	assert s.code.length == 3;
 }
 
 test "raiserPackedPlaces: a struct of scalars and strings is a counted block shape, never a type-wide packed shape" {

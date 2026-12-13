@@ -1,4 +1,4 @@
-import { Node, NodeKind, NodeFlag, ProgramData, ExportDeclData, DecoratedDeclData, ClassDeclData, InterfaceDeclData, StructDeclData, FunctionDeclData, BlockStmtData, IdentifierData, MemberExprData, NewExprData, ObjectLiteralData, CallExprData, Symbol, createNode, SourceLocation, SymbolKind, Type, TypeKind } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, ProgramData, ExportDeclData, DecoratedDeclData, ClassDeclData, InterfaceDeclData, StructDeclData, FunctionDeclData, BlockStmtData, IdentifierData, MemberExprData, NewExprData, ObjectLiteralData, CallExprData, Symbol, createNode, SymbolKind, Type, TypeKind } from "../../ast/node";
 import { exportedFunctionOf } from "../../checker/decoratorHelpers";
 import { hasGenericParams, createPtr, createStruct, spelled, voidType } from "../../checker/types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
@@ -11,7 +11,7 @@ import { forEachChild } from "../../ast/visitor";
 import { syntheticToken, makeHiddenDeref, makeTypedIdent, makeMember, makeCall, runtimeRef } from "../util";
 import { AliveSet, CEmissionFacts } from "../../codegen/c/context";
 import { functionDeclIsAlive } from "../../checker/reachability";
-import { hcrStorageDecl, hcrThreadSlot } from "./hcrLift";
+import { hcrStorageDecl, hcrThreadSlot, makeEmitStmt } from "./hcrLift";
 import { ctorRoutineOf } from "../../checker/ctorRoutine";
 
 export struct HcrTypeLayout {
@@ -102,8 +102,14 @@ function storageId(own: HcrIndirectModule, v: HcrImportedVariable): string {
 	return own.modulePath + "\n" + v.targetId + "\n" + v.symbol + "\n" + v.key;
 }
 
-export function buildHcrStorage(table: HcrStorageTable, program: Node, own: HcrIndirectModule, modules: HcrIndirectModule[]): void {
-	if (program == null || program.kind != NodeKind.Program) return;
+export struct HcrStorageEntry {
+	id: string;
+	storage: HcrVariableStorage;
+}
+
+export function buildHcrStorage(table: HcrStorageTable, program: Node, own: HcrIndirectModule, modules: HcrIndirectModule[]): HcrStorageEntry[] {
+	const added: HcrStorageEntry[] = [];
+	if (program == null || program.kind != NodeKind.Program) return added;
 	let slot: int32 = 0;
 	for (const stmt of (program.data as ProgramData).programStmts) {
 		walkNode(stmt, (n: Node): Node => {
@@ -113,10 +119,29 @@ export function buildHcrStorage(table: HcrStorageTable, program: Node, own: HcrI
 			if (table.byBinding.has(id)) return n;
 			slot += 1;
 			const value = spelled(createStruct(`_ms_hcr_import_value${slot}`, ["value"], [n.resolvedSym!.symbolType], true));
-			table.byBinding.set(id, { value, pointer: createPtr(value) });
+			const storage: HcrVariableStorage = { value, pointer: createPtr(value) };
+			table.byBinding.set(id, storage);
+			added.push({ id, storage });
 			return n;
 		});
 	}
+	return added;
+}
+
+// Per module, the foreign ops its lowering binds: the C name and signature of each, sorted.
+export function hcrForeignOpsByModule(aliveSet: Readonly<AliveSet>): HashMap<string, string[]> {
+	const byModule = new HashMap<string, string[]>();
+	for (const entry of aliveSet.foreignOps.data) {
+		if (entry.hcode == 0) continue;
+		const row = `${opCName(entry.key)}=${hcrSignatureKey(entry.key.symbolType)}`;
+		for (const user of entry.value) {
+			const rows = byModule.get(user);
+			if (rows == null) byModule.set(user, [row]);
+			else rows.push(row);
+		}
+	}
+	for (const rows of byModule.values()) rows.sort();
+	return byModule;
 }
 
 export struct HcrFunction {
@@ -576,8 +601,3 @@ function cString(value: string): string {
 	return out + "\"";
 }
 
-function makeEmitStmt(code: string, loc: SourceLocation): Node {
-	const strNode = createNode(NodeKind.StringLiteral, { value: code }, syntheticToken(loc));
-	const macroNode = createNode(NodeKind.MacroInvocation, { macroName: "emit", macroArgs: [strNode], macroHasParens: true }, syntheticToken(loc));
-	return createNode(NodeKind.ExprStmt, { expr: macroNode }, syntheticToken(loc));
-}

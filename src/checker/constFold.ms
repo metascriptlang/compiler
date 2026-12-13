@@ -5,6 +5,7 @@ import {
 	MemberExprData, ArrayAccessData, ArrayLiteralData, ObjectLiteralData, ConditionalExprData, SpreadExprData, HiddenDerefData, BuiltinKind } from "../ast/node";
 import { isIntegerType, isFloatType, isStringLike, createPrimitive, enumMemberValue, isPlainFunctionPointer } from "./types";
 import { hasFlag } from "./symbol";
+import { isUnsignedIntegerType } from "./compat";
 import { makeNumber, makeFloatNumber, makeIntNumber, makeString, makeBool, syntheticToken } from "./literalNodes";
 import { int64Bits } from "../utils/stdBackport";
 
@@ -589,10 +590,6 @@ function integerBitWidth(t: Type): int32 {
 		TypeKind.Uint32 => 32,
 		_ => 64,
 	};
-}
-
-function isUnsignedIntegerType(t: Type): boolean {
-	return t.kind == TypeKind.Uint8 || t.kind == TypeKind.Uint16 || t.kind == TypeKind.Uint32 || t.kind == TypeKind.Uint64;
 }
 
 function wrapToWidth(bits: uint64, t: Type): int64 {

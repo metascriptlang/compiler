@@ -412,7 +412,7 @@ export function emitUpdateExpr(gen: JSGenerator, node: Node): void {
 
 // ===== Call Expression =====
 
-// Native-binding pattern substitution — reference parity: jsgen.nim importjs.
+// Native-binding pattern substitution, as the reference's importjs patterns.
 // A symbol's `nativeName` is a JS template with placeholders:
 //   #   consume next arg          @   splat remaining args
 //   \x1f  literal '#'             \x1d  literal '@'

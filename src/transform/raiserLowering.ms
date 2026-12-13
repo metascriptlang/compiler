@@ -1,7 +1,5 @@
-// Raiser-specific lowering subset — only semantic transforms, no C-backend transforms.
-//
-// Ordering matches the proven transformProgram pipeline (1000+ tests):
-//   lowerConstFold before lowerMatch (patterns resolved)
+// Raiser lowering pipeline: the calls below, in order, are the pass order; lowerConstFold
+// runs before lowerMatch so the match patterns are folded.
 
 import { wrapTypedArraySpanSources } from "./lowering/spanLower";
 import { lowerNamespaceValues } from "./lowering/namespaceValueLower";
@@ -14,6 +12,7 @@ import { CheckerContext } from "../checker/context";
 import { createTransformContextWithChecker, TransformContext, ModuleFact } from "./context";
 import { lowerStaticInit } from "./lowering/staticLower";
 import { lowerEnumNames, lowerArrayLengthAssign } from "./native/builtinLower";
+import { lowerEchoSpreadsRaiser } from "./native/debugLower";
 import { lowerEnumToString } from "./native/enumToStringLower";
 import { lowerDefer, lowerPendingDefer } from "./lowering/deferLower";
 import { lowerConstFold } from "./coercion/constantFolding";
@@ -116,6 +115,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = lowerTypeCoercion(result, ctx);
 	result = lowerRestParams(result, ctx);
 	if (facts.has(ModuleFact.ForAwait)) result = lowerForAwait(result, ctx);
+	result = lowerEchoSpreadsRaiser(result, ctx);
 	result = lowerDestructuring(result, ctx);
 	result = lowerPendingDefer(result, ctx);
 	result = markCounterProofs(result, true);
@@ -129,7 +129,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = lowerTryExpr(result, ctx);
 	// Result.ok/err are `static extern` (no body, no nativeName) — Raiser
 	// cannot dispatch via either funcMap or CallHost. Desugar to ObjectLiteral
-	// here, matching the JS-backend pattern (transform/index.ms:91). Without
+	// here, as transformProgram does for both other backends. Without
 	// this, calls to Result.ok/err fall through to compileClosureCall →
 	// LoadField on Nil → "object handle out of bounds: 0".
 	result = lowerResultConstructors(result);

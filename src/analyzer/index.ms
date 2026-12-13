@@ -7,6 +7,7 @@
 import { reportShareIfRequested } from "../transform/shareCount";
 import { Node, NodeKind, NodeFlag, ProgramData, BlockStmtData, ExportDeclData, FunctionDeclData, Symbol, SymbolKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
+import { isScopeBoundary } from "../ast/shape";
 import { flowLap, flowMark } from "../compiler/flows";
 import { RoutineFlag, hasFlag, routineFlagSet, SymbolFlag, holdSymbol } from "../checker/symbol";
 import { CheckerContext, GcMode, createDispatchRegistry, dispatchEntryFor, nextDisamb } from "../checker/context";
@@ -16,7 +17,7 @@ import { injectProgram, isGeneratorBody } from "./inject";
 import { optimizeDrc } from "./optimize";
 import { inferCursors } from "./cursors";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
-import { WriteEffects, WriteSummaries, borrowedArgsToCopy, addressedHoldersToKeep, calleeToCopy, callbackParams, callerDefsOf, createRoutineDecls, createWriteSummaries, forwardedTo, lendCallbacks, leaveRoutineLending, noteRoutineDecls, openContract, settleContract, settleUnitFacts } from "./writeEffects";
+import { WriteEffects, WriteSummaries, borrowedArgsToCopy, addressedHoldersToKeep, calleeToCopy, callbackParams, callerDefsOf, createRoutineDecls, createWriteSummaries, forwardedTo, lendCallbacks, leaveRoutineLending, noteRoutineDecls, openContract, routineIdentity, settleContract, settleUnitFacts } from "./writeEffects";
 
 import { parseSource } from "../parser/statements/validation";
 import { checkProgram } from "../checker/checkPass";
@@ -127,17 +128,13 @@ function cloneRoutine(w: WriteEffects, decl: Node): Node {
 		clone.name = name;
 		clone.overloads = [];
 		clone.instantiatedFrom = null;
-		clone.disamb = w.checker != null ? nextDisamb(w.checker!, fn.modulePath, name) : fn.disamb;
+		const earlier = w.tables.reusedCloneDisambs.get(routineIdentity(fn));
+		clone.disamb = earlier != null ? earlier : w.checker != null ? nextDisamb(w.checker!, fn.modulePath, name) : fn.disamb;
 	}
 	clone!.declNode = copy;
 	copy.resolvedSym = clone;
 	(copy.data as FunctionDeclData).fnName = name;
 	return copy;
-}
-
-function isRoutineNode(n: Node): boolean {
-	return n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.MethodDecl || n.kind == NodeKind.ConstructorDecl
-		|| n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr || n.kind == NodeKind.ClassDecl;
 }
 
 function heldAcrossCallbacks(w: WriteEffects, decl: Node, params: int32[], held: string[], forwards: Symbol[]): void {
@@ -148,7 +145,7 @@ function heldAcrossCallbacks(w: WriteEffects, decl: Node, params: int32[], held:
 	try {
 		const defs = inferCursors(w, body) ?? callerDefsOf(w, body);
 		const step = (n: Node): void => {
-			if (isRoutineNode(n)) return;
+			if (isScopeBoundary(n)) return;
 			if (n.kind == NodeKind.CallExpr) {
 				borrowedArgsToCopy(w, n, defs);
 				addressedHoldersToKeep(w, n, defs);

@@ -24,6 +24,25 @@ export function resetCtorRoutines(): void {
 	_adoptedBodies = new HashMap<Symbol, Symbol[]>();
 }
 
+export class CtorRoutinesState {
+	variantDecls: HashMap<Symbol, Node>;
+	adoptedImpls: HashMap<Symbol, Symbol>;
+	adoptedSignatures: HashMap<Symbol, Symbol[]>;
+	adoptedBodies: HashMap<Symbol, Symbol[]>;
+}
+
+export function swapCtorRoutines(next: CtorRoutinesState | null): CtorRoutinesState {
+	const prev: CtorRoutinesState = { variantDecls: _variantDecls, adoptedImpls: _adoptedImpls, adoptedSignatures: _adoptedSignatures, adoptedBodies: _adoptedBodies };
+	resetCtorRoutines();
+	if (next != null) {
+		_variantDecls = next.variantDecls;
+		_adoptedImpls = next.adoptedImpls;
+		_adoptedSignatures = next.adoptedSignatures;
+		_adoptedBodies = next.adoptedBodies;
+	}
+	return prev;
+}
+
 // An adopted class keeps the constructor routines its earlier collection minted: a module of its import
 // cycle checked against that collection already bound them, so this check declares the same Symbols again.
 export function adoptCtorRoutines(owner: Symbol): void {

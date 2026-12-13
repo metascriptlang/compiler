@@ -124,7 +124,7 @@ function readHeap(file: Ptr<FILE>, firstAt: Ptr<uint8>, firstRoom: int32): strin
 // The rest of a line that outgrows the stack chunk comes from one getline call: it returns
 // the byte count, so NUL bytes need no LF fill to be told apart from the end.
 function readRest(file: Ptr<FILE>, firstAt: Ptr<uint8>, head: int32): string {
-	let cap: CSize = FIRST_HEAP as uint64;
+	let cap: CSize = FIRST_HEAP as CSize;
 	const fresh = cMalloc(cap);
 	if (fresh == null) throw new Error("readLine: out of memory");
 	let rest: Ptr<CChar> = fresh;

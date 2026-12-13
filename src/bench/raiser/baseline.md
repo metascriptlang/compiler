@@ -1,8 +1,8 @@
 # Raiser bench baseline
 
-Each table is one `src/bench/run.sh raiser 3` run: the median of three runs per arm, each run itself the median of
-three rounds of at least 250 ms. Every row but `fib(25)` and `sha256` runs a loop of 1000 iterations, so its us/op
-reads as ns per iteration, loop included; `int add loop 1k` is the loop with one add.
+A table that states no other method is one `src/bench/run.sh raiser 3` run: the median of three runs per arm, each run
+itself the median of three rounds of at least 250 ms. Every row but `fib(25)` and `sha256` runs a loop of 1000
+iterations, so its us/op reads as ns per iteration, loop included; `int add loop 1k` is the loop with one add.
 
 - `raiser` is `msc run --target=raiser bench.ms` with a candidate built as it ships: `--danger`, thin LTO (`--cc=clang`
   on macOS, where the default compiler cannot link LTO).
@@ -32,6 +32,68 @@ A row reads a module-level variable only when its name says so. A first one-roun
 rtx, against 7.5, 7.0 and 19 us/op with a local copy below. `module object read 1k` names that cost.
 
 ## rtx — AMD Ryzen 9 9950X, Linux x86_64
+
+### 2026-12-12
+
+Main `772177d4f6cc`, 2026-12-12. One `run-remote.sh` call per host (`--host rtx --ab --cores 8`, `--mac --host m1m --ab
+--cores 8`) builds the candidate as it ships (`./builder build src/index.ms --danger`, the default bundle, thin LTO),
+LuaJIT `ea9eb7edb5e` by `buildLua.sh` and the C arm (`--release`), builder msc `cb79f81ba307` (3 commits behind, none in
+`std`, `runtime` or `src/raiser`), then runs three alternated rounds of raiser, c, `luajit -joff` and `luajit -jon`;
+each cell is the best of the three rounds (the lowest us/op, the highest MB/s), each round itself the harness's median
+of three. `lua54` was not run. `raiser / joff` divides the two best cells: below 1.00x the Raiser is ahead.
+`src/bench/run.sh` misreads the three rows whose name is 28 characters or more (`struct with string returned 1k`,
+`struct with string element 1k`, `struct mutated through ref 1k`): the harness prints no space before their value, so
+the value is cut as `1k131.94`; these tables read those rows from the raw lines.
+
+rtx: load 53.6 at the start (its own build beside a gate), 35.5 before the rounds, 36.3, 66.4 and 48.9 after rounds
+1, 2 and 3, 40.7 at the end (32 threads); 957 s for the call. **This table is load-noisy and not a clean baseline**: the
+Raiser's three rounds differ up to 18x on one row (`module variable read 1k` 8.69, 160.9 and 9.55 us/op; `fib(25)` 4077,
+51277 and 7849) while LuaJIT's stay within 6% on most rows, because `bench.ms` times wall time (`performance.now`) and
+`bench.lua` process CPU time (`os.clock`), so time lost to other processes counts against the Raiser and C only. The
+ratios below most likely read the Raiser slower than it is; the m1m table of the same day is the one to compare against.
+
+| row | unit | raiser | c | luajit-joff | luajit-jon | raiser / joff |
+|---|---|---|---|---|---|---|
+| int add loop 1k | us/op | 3.2 | 0.212 | 2.474 | 0.523 | 1.29x |
+| float add loop 1k | us/op | 4.7 | 0.381 | 2.496 | 0.389 | 1.88x |
+| int to float 1k | us/op | 4.566 | 0.535 | 2.567 | 0.521 | 1.78x |
+| fib(25) recursion | us/op | 4077.2 | 230.327 | 2289.22 | 324 | 1.78x |
+| module variable read 1k | us/op | 8.686 | 0.002 | 3.059 | 0.404 | 2.84x |
+| module object read 1k | us/op | 3.795 | 0.064 | 4.853 | 0.4 | 0.78x |
+| field read/write 1k | us/op | 11.4 | 0.263 | 11.956 | 0.457 | 0.95x |
+| field ref store 1k | us/op | 15.563 | 0.856 | 7.817 | 2.409 | 1.99x |
+| ms call 1k | us/op | 4.645 | 0.194 | 8.272 | 0.538 | 0.56x |
+| closure call 1k | us/op | 27.185 | 1.874 | 10.951 | 0.594 | 2.48x |
+| Math.sqrt host call 1k | us/op | 17.718 | 4.573 | 9.732 | 4.533 | 1.82x |
+| user C sqrt call 1k | us/op | 32.679 | 4.54 | 38.438 | 4.642 | 0.85x |
+| array push 1k | us/op | 3.507 | 0.578 | 4.336 | 1.889 | 0.81x |
+| array index 1k | us/op | 4.533 | 0.202 | 4.429 | 0.427 | 1.02x |
+| string concat 1k | us/op | 14.995 | 1.154 | 151.113 | 152.997 | 0.10x |
+| Map set 1k | us/op | 142.839 | 3.826 | 16.308 | 2.859 | 8.76x |
+| Map get 1k | us/op | 158.35 | 2.3 | 19.659 | 2.194 | 8.05x |
+| object alloc 1k | us/op | 40.614 | 5 | 56.26 | 0.529 | 0.72x |
+| union string tag 1k | us/op | 80.822 | 0.983 | 19.518 | 2.533 | 4.14x |
+| union number tag 1k | us/op | 72.327 | 1.024 | 19.387 | 2.844 | 3.73x |
+| int tag record 1k | us/op | 53.721 | 0.92 | 18.651 | 3.491 | 2.88x |
+| nullable local 1k | us/op | 28.843 | 0.089 | 7.831 | 2.437 | 3.68x |
+| sha256 64 KB host bridge | MB/s | 2084.92 | 2595.64 | - | - | - |
+| nullable field 1k | us/op | 30.784 | 0.526 | 11.436 | 0.286 | 2.69x |
+| nullable returned 1k | us/op | 54.386 | 0.089 | 12.664 | 2.404 | 4.29x |
+| scalar struct returned 1k | us/op | 80.611 | 0.393 | 66.955 | 1.094 | 1.20x |
+| nullable string local 1k | us/op | 28.942 | 0.535 | 8.328 | 2.464 | 3.48x |
+| struct with string local 1k | us/op | 37.253 | 2.065 | 71.486 | 49.881 | 0.52x |
+| struct with string passed 1k | us/op | 74.508 | 1.623 | 76.672 | 0.972 | 0.97x |
+| struct with string returned 1k | us/op | 148.369 | 1.498 | 79.059 | 1.082 | 1.88x |
+| struct with string field 1k | us/op | 335.219 | 6.22 | 78.111 | 30.302 | 4.29x |
+| struct with string element 1k | us/op | 439.123 | 7.213 | 98.067 | 50.807 | 4.48x |
+| virtual call 1k | us/op | 77.664 | 1.167 | 26.491 | 8.878 | 2.93x |
+| struct mutated through ref 1k | us/op | 91.156 | 0.414 | 74.174 | 5.006 | 1.23x |
+| scalar struct field 1k | us/op | 46.366 | 0.402 | 68.002 | 41.177 | 0.68x |
+| scalar struct field part 1k | us/op | 4.529 | 0.207 | 10.549 | 0.573 | 0.43x |
+
+11 of 35 rows at or past `-joff` at this load (module object read, field read/write, ms call, user C sqrt, array push,
+string concat, object alloc, struct with string local and passed, scalar struct field and field part). Not compared
+with 2026-11-22 (load 16): the noise above is larger than any change between the two.
 
 ### 2026-11-22
 
@@ -127,6 +189,64 @@ The ns costs of the call opcodes are differences between rows, not measured in i
 
 ## m1m — Apple M1 Pro, macOS arm64
 
+### 2026-12-12
+
+Same method and tip as the rtx table of 2026-12-12. m1m: load 12.2 at the start (its own build), 10.7 before the rounds,
+12.0, 12.6 and 16.3 after rounds 1, 2 and 3, 13.2 at the end (8 cores); 722 s for the call. The Raiser's rounds agree
+within 5% on 25 of 36 rows; round 2 read 18-29% slower on the first five rows (`int add` 4.005, 5.09, 4.031 us/op;
+`fib(25)` 4000, 5173, 4004), and the best of three drops it.
+
+| row | unit | raiser | c | luajit-joff | luajit-jon | raiser / joff |
+|---|---|---|---|---|---|---|
+| int add loop 1k | us/op | 4.005 | 0.329 | 6.018 | 0.34 | 0.67x |
+| float add loop 1k | us/op | 4.805 | 0.826 | 6.256 | 0.901 | 0.77x |
+| int to float 1k | us/op | 4.631 | 0.848 | 5.975 | 0.339 | 0.78x |
+| fib(25) recursion | us/op | 3999.91 | 292.127 | 3090.38 | 504.023 | 1.29x |
+| module variable read 1k | us/op | 7.041 | 0.004 | 6.371 | 0.336 | 1.11x |
+| module object read 1k | us/op | 4.742 | 0.332 | 7.348 | 0.361 | 0.65x |
+| field read/write 1k | us/op | 9.649 | 0.332 | 14.197 | 0.572 | 0.68x |
+| field ref store 1k | us/op | 15.929 | 2.765 | 20.557 | 1.668 | 0.77x |
+| ms call 1k | us/op | 4.851 | 0.33 | 10.167 | 0.495 | 0.48x |
+| closure call 1k | us/op | 23.478 | 1.302 | 11.114 | 0.583 | 2.11x |
+| Math.sqrt host call 1k | us/op | 15.926 | 4.93 | 11.34 | 4.951 | 1.40x |
+| user C sqrt call 1k | us/op | 29.143 | 4.93 | 36.305 | 5.008 | 0.80x |
+| array push 1k | us/op | 4.995 | 1.098 | 8.508 | 1.566 | 0.59x |
+| array index 1k | us/op | 4.992 | 0.486 | 7.248 | 0.589 | 0.69x |
+| string concat 1k | us/op | 19.932 | 2.505 | 170.444 | 44.695 | 0.12x |
+| Map set 1k | us/op | 105.487 | 6.538 | 14.398 | 2.039 | 7.33x |
+| Map get 1k | us/op | 134.527 | 3.959 | 29.638 | 2.4 | 4.54x |
+| object alloc 1k | us/op | 45.787 | 6.104 | 46.184 | 0.355 | 0.99x |
+| union string tag 1k | us/op | 67.713 | 2.383 | 31.261 | 4.573 | 2.17x |
+| union number tag 1k | us/op | 63.169 | 1.846 | 31.978 | 4.822 | 1.98x |
+| int tag record 1k | us/op | 61.337 | 1.192 | 31.464 | 4.934 | 1.95x |
+| nullable local 1k | us/op | 33.643 | 0.645 | 25.749 | 1.63 | 1.31x |
+| sha256 64 KB host bridge | MB/s | 1999.29 | 2391.62 | - | - | - |
+| nullable field 1k | us/op | 40.949 | 0.647 | 33.042 | 0.436 | 1.24x |
+| nullable returned 1k | us/op | 46.794 | 0.646 | 34.623 | 1.634 | 1.35x |
+| scalar struct returned 1k | us/op | 59.942 | 0.637 | 58.887 | 0.676 | 1.02x |
+| nullable string local 1k | us/op | 26.464 | 0.966 | 26.049 | 1.671 | 1.02x |
+| struct with string local 1k | us/op | 32.352 | 2.574 | 55.777 | 37.347 | 0.58x |
+| struct with string passed 1k | us/op | 57.499 | 2.257 | 62.319 | 1.226 | 0.92x |
+| struct with string returned 1k | us/op | 126.057 | 2.258 | 63.58 | 1.012 | 1.98x |
+| struct with string field 1k | us/op | 376.253 | 2.569 | 59.967 | 37.816 | 6.27x |
+| struct with string element 1k | us/op | 381.569 | 2.893 | 70.208 | 38.792 | 5.43x |
+| virtual call 1k | us/op | 97.746 | 2.124 | 36.307 | 9.116 | 2.69x |
+| struct mutated through ref 1k | us/op | 74.912 | 0.618 | 62.983 | 2.979 | 1.19x |
+| scalar struct field 1k | us/op | 38.533 | 0.794 | 54.681 | 36.946 | 0.70x |
+| scalar struct field part 1k | us/op | 5.369 | 0.323 | 12.05 | 0.487 | 0.45x |
+
+16 of 35 rows at or past `-joff`: int add, float add, int to float, module object read, field read/write, field ref store,
+ms call, user C sqrt, array push, array index, string concat, object alloc (0.99x), struct with string local and passed,
+scalar struct field and field part. Furthest behind: Map set (7.3x), struct with string field (6.3x) and element (5.4x),
+Map get (4.5x), virtual call (2.7x), union string tag (2.2x), closure call (2.1x), union number tag, struct with string
+returned and int tag record (2.0x). Against `-jon` only string concat and struct with string local lead.
+
+Against 2026-11-30 (main `f092ec8e44b` plus spine step 7.1, load 15-19 at the start), where `-joff` reads within 5% of
+then on each row named here: Map set 287 -> 105 us/op and Map get 342 -> 135. Slower than then, in all three rounds:
+user C sqrt call 19.9 -> 29.1, field ref store 12.2 -> 15.9, module variable read 4.98 -> 7.04 (now behind `-joff`,
+1.11x), object alloc 39.7 -> 45.8, fib(25) 3620 -> 4000. Not bisected and not A/B'd against a control in one call, so
+these are leads, not measured regressions.
+
 ### 2026-11-30
 
 Main `f092ec8e44b` plus spine step 7.1 (since landed as `4776bd34cf2`), without the Map callbacks of `cb1e6261e17`; candidate built `--danger` (thin LTO) on m1m by `run-remote.sh --mac --host m1m`, two calls on the same tree, each two alternated rounds of raiser, c (`--release`), LuaJIT `-joff` and `-jon`; the table holds the best of the four rounds per arm. Load 18.9 and 15.4 at the start of each call (its own compiler build), 5.1 and 4.9 after. The two calls agree to within 3% on every row.
@@ -196,9 +316,51 @@ Against 2026-11-04 (`1b4eafd7173`): Map set 817 → 416 and get 842 → 360, mod
 
 `src/bench/raiser/wasm/run.sh 3` builds this tree's compiler with `--os=emcc --danger` and runs it under node
 (`--experimental-wasm-jspi`) as `run --target=raiser`; the C arm is the same program built by emcc `--danger`, and the
-native Raiser arm runs in the same call. Commit `430727b2c56`, 2026-11-22, on this Mac (M3 Max, no remote Mac free),
-load 7.9 before, 12.9 after: compare the ratio of the two Raiser arms, not the numbers with other tables. node v24.1.0,
-emcc 5.0.5.
+native Raiser arm runs in the same call. It ends with rowsEl and haro on all three arms.
+
+### 2026-12-12: the wasm compiler does not build on main
+
+Main `772177d4f6cc`, rtx (`run-remote.sh --linux-kernel emsdk --cores 8`, load 38.8 at the start), builder msc
+`cb79f81ba307`, whose std is the tree's (no std, runtime or `src/raiser` change between the two). The `--os=emcc` build
+of `src/index.ms` stops in the checker, so no row ran, rowsEl and haro included (paths cut to the std tree):
+
+```
+error: implicit uint64 → CSize conversion narrows — the constant is typed uint64, so its type decides, not its value 4096; write an explicit 'as CSize'
+  --> std/io/index.cms:127:30
+error: implicit uint64 → CSize conversion in 'copyBytes' arg 2 narrows — write an explicit 'as CSize'
+  --> std/compress/zip.cms:103:99
+error: implicit uint64 → CSize conversion in 'readerInitMem' arg 2 narrows — write an explicit 'as CSize'
+  --> std/compress/zip.cms:104:106
+error: implicit uint64 → CSize conversion in 'writerAddMem' arg 3 narrows — write an explicit 'as CSize'
+  --> std/compress/zip.cms:200:60
+error: 4 type error(s) found, stopping before codegen
+```
+
+Each site writes a value cast `as uint64` into a `CSize` slot (a local at `std/io`, a parameter at `zip.cms`), and
+`CSize` is 32 bits on wasm32, so the conversion narrows on that target only. Not bisected. So whether rowsEl now runs on
+the wasm Raiser, after the register file stopped reserving its deepest stack up front (`07c37383f11`: 1024 slots, grown
+by segments), is not measured yet.
+
+### 2026-12-12: rowsEl and haro run on the wasm Raiser
+
+`1a6258c21355` writes the four sites `as CSize`. On its tree (rtx, `run-remote.sh --linux-kernel emsdk --cores 8`, load
+not recorded; the wasm compiler built by a native candidate of the same tree, because the host `msc` reads its installed
+std), `msc build src/index.ms --os=emcc --danger` took 727 s and the apps ran under node `--experimental-wasm-jspi` as
+`run --target=raiser --danger`, one run each:
+
+```
+wasm compiler build rc=0 in 727 s
+wasm raiser rowsEl rc=0 wall 13 s: rows iter=20 ms=6933 check=903171
+wasm raiser haro rc=0 wall 9 s: haro iter=40 ms=5419 check=45922760
+```
+
+rowsEl now runs on the wasm Raiser, checksum equal to C. One run on a loaded host: compare with a native arm measured in
+the same call before reading a ratio; the micro rows of this section were not rerun.
+
+### 2026-11-22
+
+Commit `430727b2c56`, on this Mac (M3 Max, no remote Mac free), load 7.9 before, 12.9 after: compare the ratio of the two
+Raiser arms, not the numbers with other tables. node v24.1.0, emcc 5.0.5.
 
 | row | unit | raiser wasm | c wasm | raiser native | wasm / native |
 |---|---|---|---|---|---|
@@ -226,10 +388,10 @@ emcc 5.0.5.
 | haro | ms | 6611 | 594 | 4059 | 1.6x |
 
 A c-wasm cell of 0.002-0.003 us/op is a loop emcc removed. `user C sqrt call 1k` has no wasm Raiser arm: the Raiser
-builds a program's own C bridges by spawning a C compiler, which a wasm process cannot (`spawnSync … ENOSYS`). rowsEl
-does not run on the wasm Raiser: `internal: the host refused 99907776 bytes of VM memory` from `reserveSlots` in
-`createRegFile` (`src/raiser/vm.ms`), because each register file reserves (MAX_CALL_DEPTH + 2) * 2 * the widest frame
-up front (about 100 MB), which wasm32 commits (4.6 GB peak) and a native process never touches (408 MB peak).
+builds a program's own C bridges by spawning a C compiler, which a wasm process cannot (`spawnSync … ENOSYS`). At this
+commit rowsEl did not run on the wasm Raiser (`internal: the host refused 99907776 bytes of VM memory` from
+`reserveSlots`): each register file then reserved (MAX_CALL_DEPTH + 2) * 2 * the widest frame up front, about 100 MB,
+which wasm32 commits. `07c37383f11` removed that reservation; a run after it is the open item of 2026-12-12.
 
 ## App-shaped rows
 
@@ -239,6 +401,18 @@ select, swap, remove, append, clear; 20 iterations), and `haro` drives Haro's wo
 a layout after each step) plus `urlSpans` over 2000 terminal lines (40 iterations). Each prints its own timer and a
 checksum; `MSC=<candidate> apps/run.sh 3` builds C `--danger`, runs both arms and refuses a checksum that differs.
 The Raiser time excludes its front end, which is about 19% of a run's wall time on both programs.
+
+Main `772177d4f6cc`, 2026-12-12, `apps/run.sh 3` (median of three runs) in the same call as that day's micro table, on
+its candidate; checksums equal on both arms and hosts (rowsEl `check=903171`, haro `check=45922760`):
+
+| host | rowsEl c ms | rowsEl raiser ms | ratio | haro c ms | haro raiser ms | ratio |
+|---|---|---|---|---|---|---|
+| m1m, load 16.3 before, 13.2 after | 225 | 3883 | 17.3x | 121 | 3823 | 31.6x |
+| rtx, load 48.9 before, 40.7 after | 493 | 5662 | 11.5x | 154 | 3512 | 22.8x |
+
+The rtx row is load-noisy: its rowsEl C arm reads 493 ms against 135 ms in the quiet windows below, so its low ratios
+come from a slowed C arm, not a faster Raiser. On m1m against 2026-11-30: rowsEl 3576 -> 3883 ms (17.3x both), haro
+3867 -> 3823 ms (33.1x -> 31.6x).
 
 Main `b8cd6f4631e2`, 2026-11-13, median of three runs:
 

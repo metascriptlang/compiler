@@ -50,6 +50,13 @@ function isStringNode(n: Node): boolean {
 	return n.nodeType != null && n.nodeType.kind == TypeKind.String;
 }
 
+// console.log prints a bigint with its `n` suffix; a string concatenation drops it.
+export function bigIntEchoText(n: Node): Node {
+	if (isBigNode(n)) return bigCall("msBigIntToDebugString", [n], n.location, stringType());
+	if (isNullableBigNode(n)) return bigCall("msBigIntDebugText", [n], n.location, stringType());
+	return n;
+}
+
 function bigAsText(n: Node): Node {
 	const fn = isBigNode(n) ? "msBigIntToString" : isNullableBigNode(n) ? "msBigIntToStringOrNull" : "";
 	if (fn == "") return n;
@@ -236,11 +243,7 @@ function rewriteBigIntOp(node: Node, ctx: TransformContext): Node {
 		const kind = callBuiltinKind(node);
 		const cd = node.data as CallExprData;
 		if (kind == BuiltinKind.Echo) {
-			for (let i = 0; i < cd.arguments.length; i += 1) {
-				const arg = cd.arguments[i];
-				if (isBigNode(arg)) cd.arguments[i] = bigCall("msBigIntToDebugString", [arg], arg.location, stringType());
-				else if (isNullableBigNode(arg)) cd.arguments[i] = bigCall("msBigIntDebugText", [arg], arg.location, stringType());
-			}
+			for (let i = 0; i < cd.arguments.length; i += 1) cd.arguments[i] = bigIntEchoText(cd.arguments[i]);
 		} else if (kind == BuiltinKind.ToString && cd.arguments.length == 1 && (isBigNode(cd.arguments[0]) || isNullableBigNode(cd.arguments[0]))) {
 			return bigAsText(cd.arguments[0]);
 		}

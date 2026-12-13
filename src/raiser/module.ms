@@ -22,6 +22,7 @@ export interface RaiserFunction {
 	constWords: int64[];  // constants[i] as the word a Word, Bool or Float register holds (float bits), 0 for any other kind
 	hostCache: (HostEntry | null)[];  // CallHost entry resolved once per constant index, null = not resolved yet
 	hostCacheBy: int32[];
+	unionPlans: (RaiserUnionPlan | null)[];  // UnionConv plan decoded once per constant index, null = not decoded yet
 	nameIds: int64[];     // the interned handle of constants[i] when it is a string, -1 otherwise, so a cached field access compares integers
 	names: string[];      // constants[i] read as text, "" for a non-string; a cache miss in LoadField and StoreField compares it
 	arity: number;
@@ -40,6 +41,30 @@ export interface RaiserFunction {
 	typeLease: ClassTypeLease | null;
 	touched: boolean;     // entered since the module's touched list was last taken
 	forward: int32;       // -1, or the index of the generation a call to this one runs instead (docs/HCR.md §Per-symbol registry)
+}
+
+export enum UnionMemberTest {
+	Nil,
+	Bool,
+	Number,
+	Text,
+	BigInt,
+	Array,
+	Object,
+	Discriminant,
+	Class,
+}
+
+export interface RaiserUnionMember {
+	allowed: boolean;
+	test: UnionMemberTest;
+	field: string;   // the discriminant field a Discriminant member reads, "" otherwise
+	value: int64;    // the discriminant ordinal, or the packed class key of a Class member
+	display: string;
+}
+
+export interface RaiserUnionPlan {
+	members: RaiserUnionMember[];
 }
 
 export interface RaiserInlineSite {
@@ -116,6 +141,7 @@ export function createRaiserFunction(name: string, code: RaiserInstruction[], co
 	const names: string[] = [];
 	const hostCache: (HostEntry | null)[] = [];
 	const hostCacheBy: int32[] = [];
+	const unionPlans: (RaiserUnionPlan | null)[] = [];
 	const nameIds: int64[] = [];
 	const constWords: int64[] = [];
 	for (const c of constants) {
@@ -123,6 +149,7 @@ export function createRaiserFunction(name: string, code: RaiserInstruction[], co
 		names.push(c.kind == RaiserValueKind.String ? constStringText(c) : "");
 		hostCache.push(null);
 		hostCacheBy.push(0);
+		unionPlans.push(null);
 		nameIds.push(c.kind == RaiserValueKind.String ? c.intVal : -1);
 	}
 	const ownRefs: int32[] = [];
@@ -132,7 +159,7 @@ export function createRaiserFunction(name: string, code: RaiserInstruction[], co
 		ownRefs.push(r);
 		if (r < paramWords) firstLocalRef += 1;
 	}
-	const func: RaiserFunction = { name, code: layout.code, packed, lines, inlined, inlineSites, fieldCache, constants, constWords, hostCache, hostCacheBy, nameIds, names, arity, paramWords, callShape, localsCount, frameSize: regCount as int32, ownRefs, firstLocalRef, regClasses: layout.regClasses, regOps: layout.regOps, blocks: layout.blocks, sigs: callShape == null ? layout.sigs : [], copyPlans: [], classTypes: [], typeLease: null, touched: false, forward: -1 };
+	const func: RaiserFunction = { name, code: layout.code, packed, lines, inlined, inlineSites, fieldCache, constants, constWords, hostCache, hostCacheBy, unionPlans, nameIds, names, arity, paramWords, callShape, localsCount, frameSize: regCount as int32, ownRefs, firstLocalRef, regClasses: layout.regClasses, regOps: layout.regOps, blocks: layout.blocks, sigs: callShape == null ? layout.sigs : [], copyPlans: [], classTypes: [], typeLease: null, touched: false, forward: -1 };
 	validateShapeClasses(func);
 	bindReturns(func);
 	return func;

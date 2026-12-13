@@ -435,7 +435,7 @@ function walkNamedDecls(dispatchRegistry: DispatchRegistry, modulePath: string, 
 	}
 }
 
-// Dispatch bucket edge (Nim cgmeth: a reachable base method makes every
+// Dispatch bucket edge (NIM-REF CG-17: a reachable base method makes every
 // override + its class TypeInfo reachable — the msDisp_* if-chain
 // references them all regardless of static call sites).
 function markDispatchOverrides(dispatchRegistry: DispatchRegistry, dde: DispMethodEntry | null): void {
@@ -1434,6 +1434,7 @@ export function computeAliveSet(
 	compileTimeModules: string[] = [],
 	rowModules: HashSet<string> | null = null,
 	stored: StoredReach | null = null,
+	listKeyedSyms: boolean = false,
 ): AliveSet {
 	_sourceDependenciesOnly = sourceDependenciesOnly;
 	_compileTimeModules = new HashSet<string>();
@@ -1557,6 +1558,13 @@ export function computeAliveSet(
 		checkReachRows(graph, programs, paths, entryPath, isTest, lowerOracleOn() ? null : rowModules);
 	}
 	if (fromRows != null) sameAlive(fromRows, _aliveSet, stored!, graph.dispatchRegistry);
+	if (listKeyedSyms) {
+		const fKeyed = flowStart();
+		const keyed: Symbol[] = [];
+		for (const sym of _aliveSet._syms) if (!onlyMarksItsModule(graph.dispatchRegistry, sym)) keyed.push(sym);
+		_aliveSet.keyedSyms = keyed;
+		flowStop("b.alive.keyed", fKeyed);
+	}
 	const walked = takeReachability();
 	return fromRows ?? walked;
 }

@@ -571,6 +571,7 @@ export class AliveSet {
 	computed: boolean;       // reachability ran: what it did not mark is dead, even when nothing was marked by name
 	_modules: HashSet<string>;   // O(1) module-level lookup
 	_syms: HashSet<Symbol>;
+	keyedSyms: Symbol[] | null;   // the alive symbols whose aliveness is more than their module's, as the reach rows record them
 	typeInfos: CTypeInfoDemand[];
 	typeInfoKeys: HashSet<string>;
 	foreignOps: HashMap<Symbol, string[]>;
@@ -579,7 +580,7 @@ export class AliveSet {
 
 export function createAliveSet(): AliveSet {
 	return {
-		computed: false, _modules: new HashSet<string>(), _syms: new HashSet<Symbol>(),
+		computed: false, _modules: new HashSet<string>(), _syms: new HashSet<Symbol>(), keyedSyms: null,
 		typeInfos: [], typeInfoKeys: new HashSet<string>(), foreignOps: new HashMap<Symbol, string[]>(),
 		compileTimeReaches: [],
 	};
@@ -718,7 +719,9 @@ function aliveSymKey(sym: Readonly<Symbol>): string {
 export function aliveSetFingerprint(aliveSet: AliveSet): string {
 	const entries: string[] = [];
 	aliveSet._modules.forEach((modulePath: string): void => { entries.push(`m:${modulePath}`); });
-	aliveSet._syms.forEach((sym: Symbol): void => { entries.push(aliveSymKey(sym)); });
+	const keyed = aliveSet.keyedSyms;
+	if (keyed != null) for (const sym of keyed) entries.push(aliveSymKey(sym));
+	else aliveSet._syms.forEach((sym: Symbol): void => { entries.push(aliveSymKey(sym)); });
 	entries.sort();
 	for (const info of aliveSet.typeInfos) {
 		entries.push(`t\t${info.key}\t${info.owner}\t${info.destroy != null ? aliveSymKey(info.destroy) : ""}\t${info.trace != null ? aliveSymKey(info.trace) : ""}\t${info.baseKey}\t${info.custody != null ? aliveSymKey(info.custody) : ""}\t${info.finalize != null ? aliveSymKey(info.finalize) : ""}\t${info.release != null ? aliveSymKey(info.release) : ""}\t${info.reach != null ? aliveSymKey(info.reach) : ""}`);

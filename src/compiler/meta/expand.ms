@@ -66,7 +66,7 @@ import { bindMetaBodyNames, metaIntrinsicOf } from "../../checker/bindNames";
 import { anyArgIsParametric, rewriteCallAsMacroInvocation, invokedMacroSym, macroDeclOf, macroFormalTypes, isDirectiveInvocation } from "../../checker/callResolve";
 import { macroParamNames } from "../../ast/macroParams";
 import { stillDecoratedMessage, peelToImpl } from "./typeQuery";
-import { callMacroEngineCompiler, EngineMacroResult, registerMacroBodyPreparer, registerComptimeHelperPreparer, registerHelperBindSymBaker, pushActiveMetaCtx, popActiveMetaCtx, engineCompiling, engineStdSymbol } from "./callbacks";
+import { callMacroEngineCompiler, EngineMacroResult, registerMacroBodyPreparer, registerComptimeHelperPreparer, registerHelperBindSymBaker, pushActiveMetaCtx, popActiveMetaCtx, engineCompiling, engineStdSymbol, engineHolds, recheckEpoch } from "./callbacks";
 import { isBuiltinDirective } from "../../checker/decoratorHelpers";
 import "./decorators";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
@@ -1768,7 +1768,7 @@ function bakeTypeIntrinsics(node: Node, ctx: CheckerContext, macroSym: Symbol, m
 	if (node == null) return node;
 	if (node.kind == NodeKind.CallExpr) {
 		const cd = node.data as CallExprData;
-		// bindSym("name") — Nim semBindSym model: resolve the name in the macro's
+		// bindSym("name") (NIM-REF CT-20): resolve the name in the macro's
 		// DECLARING module scope at bake time, register the real Symbol, and
 		// splice a host call that builds the bound Identifier from its handle, so
 		// the macro body reads the same resolvedSym the computed form returns.
@@ -1874,12 +1874,17 @@ interface MacroBuild {
 	compiled: CompiledMacro | null;
 	errors: CheckerError[];
 	reportedIn: CheckerContext | null;
+	epoch: int32;
 }
 
 function failedBuild(hasTypeArg: boolean, ctx: CheckerContext, mark: int32): MacroBuild {
 	const errors: CheckerError[] = [];
 	for (let i = mark; i < ctx.errors.length; i += 1) errors.push(ctx.errors[i]);
-	return { hasTypeArg, compiled: null, errors, reportedIn: ctx };
+	return { hasTypeArg, compiled: null, errors, reportedIn: ctx, epoch: recheckEpoch() };
+}
+
+function stillHeld(build: MacroBuild): boolean {
+	return build.compiled != null ? engineHolds(build.compiled!.vm, build.compiled!.funcIdx) : build.epoch == recheckEpoch();
 }
 
 function replayBuildErrors(build: MacroBuild, ctx: CheckerContext): void {
@@ -1888,14 +1893,15 @@ function replayBuildErrors(build: MacroBuild, ctx: CheckerContext): void {
 	build.reportedIn = ctx;
 }
 
-// One cache per compilation, as the reference keeps a macro's code on the module graph's VM: the
-// module graph names the compilation, a context outside any graph names itself.
+// One cache per compilation, as the reference keeps a macro's code on the module graph's VM: the dispatch
+// registry every graph of one check database shares names the compilation, a context outside any graph names itself.
 let _macroBuilds: HashMap<Node, MacroBuild[]> = new HashMap<Node, MacroBuild[]>();
 let _macroBuildsGraph: ModuleGraph = null as unknown as ModuleGraph;
 let _macroBuildsCtx: CheckerContext = null as unknown as CheckerContext;
 let _macroCompiles: int32 = 0;
 let _macroPreprocesses: int32 = 0;
-let _preprocessedMacros: HashSet<Node> = new HashSet<Node>();
+// A declared macro body mapped to the copy its expansions preprocess and bake, so an importer's expansion never writes the declaring module's tree.
+let _preparedMacros: HashMap<Node, Node> = new HashMap<Node, Node>();
 
 export function macroPreprocessCount(): int32 {
 	return _macroPreprocesses;
@@ -1907,7 +1913,7 @@ export function macroCompileCount(): int32 {
 
 function inMacroBuildsCompilation(ctx: CheckerContext): boolean {
 	if (engineCompiling()) return true;
-	if (ctx.moduleGraph != null) return ctx.moduleGraph == _macroBuildsGraph;
+	if (ctx.moduleGraph != null) return _macroBuildsGraph != null && ctx.moduleGraph.dispatchRegistry == _macroBuildsGraph.dispatchRegistry;
 	return _macroBuildsGraph == null && ctx == _macroBuildsCtx;
 }
 
@@ -1918,10 +1924,28 @@ function errorsSince(ctx: CheckerContext, mark: int32): boolean {
 	return false;
 }
 
+export class ExpansionState {
+	raisingCalls: HashSet<Node>;
+	builds: HashMap<Node, MacroBuild[]>;
+	buildsGraph: ModuleGraph;
+	buildsCtx: CheckerContext;
+	prepared: HashMap<Node, Node>;
+}
+
+export function swapExpansionState(next: ExpansionState | null): ExpansionState {
+	const prev: ExpansionState = { raisingCalls: _raisingCalls, builds: _macroBuilds, buildsGraph: _macroBuildsGraph, buildsCtx: _macroBuildsCtx, prepared: _preparedMacros };
+	_raisingCalls = next != null ? next.raisingCalls : new HashSet<Node>();
+	_macroBuilds = next != null ? next.builds : new HashMap<Node, MacroBuild[]>();
+	_macroBuildsGraph = next != null ? next.buildsGraph : null as unknown as ModuleGraph;
+	_macroBuildsCtx = next != null ? next.buildsCtx : null as unknown as CheckerContext;
+	_preparedMacros = next != null ? next.prepared : new HashMap<Node, Node>();
+	return prev;
+}
+
 function enterMacroBuildsCompilation(ctx: CheckerContext): void {
 	if (inMacroBuildsCompilation(ctx)) return;
 	_macroBuilds = new HashMap<Node, MacroBuild[]>();
-	_preprocessedMacros = new HashSet<Node>();
+	_preparedMacros = new HashMap<Node, Node>();
 	_macroBuildsGraph = ctx.moduleGraph;
 	_macroBuildsCtx = ctx;
 }
@@ -1946,15 +1970,15 @@ function getOrCompileMacro(ctx: CheckerContext, regCtx: CheckerContext, macroSym
 function getOrCompileMacroBody(ctx: CheckerContext, regCtx: CheckerContext, macroSym: Symbol, macroName: string, decl: MacroDeclData, hasTypeArg: boolean): CompiledMacro | null {
 	recordBodyRead(macroSym.modulePath);
 	enterMacroBuildsCompilation(ctx);
-	const known = _macroBuilds.get(decl.macroDeclBody);
-	const builds: MacroBuild[] = known != null ? known : [];
-	if (known == null) _macroBuilds.set(decl.macroDeclBody, builds);
+	const builds: MacroBuild[] = (_macroBuilds.get(decl.macroDeclBody) ?? []).filter(stillHeld);
+	_macroBuilds.set(decl.macroDeclBody, builds);
 	for (let bi = 0; bi < builds.length; bi += 1) {
 		if (builds[bi].hasTypeArg != hasTypeArg) continue;
 		replayBuildErrors(builds[bi], ctx);
 		return builds[bi].compiled;
 	}
-	let body = decl.macroDeclBody;
+	let body = _preparedMacros.get(decl.macroDeclBody);
+	if (body == null) throw new Error(`internal: macro '${macroName}' is compiled before its body was prepared`);
 	const declNames = macroParamNames(decl);
 	let params = declNames;
 	if (hasTypeArg) {
@@ -1962,7 +1986,7 @@ function getOrCompileMacroBody(ctx: CheckerContext, regCtx: CheckerContext, macr
 		for (const param of declNames) params.push(param);
 	}
 
-	// Bake into a CLONE when the call site supplies a type argument: the declared
+	// Bake into a CLONE when the call site supplies a type argument: the prepared
 	// body is shared by every call site, and getTypeArg() resolves per site.
 	let workBody = body;
 	if (hasTypeArg) workBody = cloneNodeForCheck(body);
@@ -2036,7 +2060,7 @@ function getOrCompileMacroBody(ctx: CheckerContext, regCtx: CheckerContext, macr
 	if (result.funcIdx < 0) return null;
 
 	const cm: CompiledMacro = { vm: result.vm, funcIdx: result.funcIdx, typeArgInput: params.length > declNames.length, typeArgSite };
-	builds.push({ hasTypeArg, compiled: cm, errors: [], reportedIn: null });
+	builds.push({ hasTypeArg, compiled: cm, errors: [], reportedIn: null, epoch: recheckEpoch() });
 	return cm;
 }
 
@@ -2073,14 +2097,14 @@ function invokeMacroOrThrow(node: Node, ctx: CheckerContext): Node {
 		}
 		regCtx = bmc;
 	}
-	const body = decl.macroDeclBody;
 	const params = macroParamNames(decl);
 
 	enterMacroBuildsCompilation(ctx);
-	if (!_preprocessedMacros.has(body)) {
+	if (!_preparedMacros.has(decl.macroDeclBody)) {
 		_macroPreprocesses += 1;
-		preprocessMacroBody(body, regCtx, macroSym.name, params);
-		_preprocessedMacros.add(body);
+		const prepared = cloneNodeForCheck(decl.macroDeclBody);
+		preprocessMacroBody(prepared, regCtx, macroSym.name, params);
+		_preparedMacros.set(decl.macroDeclBody, prepared);
 	}
 
 	// Validate arity

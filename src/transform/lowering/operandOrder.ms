@@ -6,13 +6,13 @@
 
 import {
 	Node, NodeKind, NodeFlag, DeclKind, SourceLocation, Symbol, SymbolKind, SymbolFlag, Type, TypeKind,
-	CallExprData, BinaryExprData, MemberExprData, ArrayAccessData,
+	CallExprData, BinaryExprData, MemberExprData, ArrayAccessData, UpdateExprData, MoveExprData,
 	ArrayLiteralData, ObjectLiteralData, NewExprData, TypeAssertionData, HiddenStdConvData, HiddenDerefData, OutExprData,
 } from "../../ast/node";
 import { forEachChild, anyDescendant, Visit, isFuncBoundary } from "../../ast/visitor";
 import { isFrameValue } from "../../checker/symbol";
 import { isStructType } from "../../checker/types";
-import { TransformContext, FrameReach, newLoweredSym } from "../context";
+import { TransformContext, FrameReach, newLoweredSym, SymSet, createSymSet, symSetAdd, symSetContains } from "../context";
 import { isAssignOp } from "../../ast/operators";
 export { isAssignOp } from "../../ast/operators";
 import { makeVarDecl, makeTypedIdentResolved, makeBinary, isValueLayoutType } from "../util";
@@ -68,10 +68,87 @@ function namesCallerSlot(s: Symbol): boolean {
 	return s.symbolKind == SymbolKind.Parameter && s.symbolType != null && s.symbolType.kind == TypeKind.Var;
 }
 
+let writtenLocals: SymSet | null = null;
+
+export function noteWrittenLocals(program: Node | null): void {
+	if (program == null) {
+		writtenLocals = null;
+		return;
+	}
+	const written = createSymSet();
+	collectRebound(program, written);
+	writtenLocals = written;
+}
+
+function neverWritten(s: Symbol): boolean {
+	return writtenLocals != null && !s.symFlags.has(SymbolFlag.Global) && !namesCallerSlot(s) && !symSetContains(writtenLocals, s);
+}
+
+export function collectRebound(n: Node, out: SymSet): void {
+	if (n.kind == NodeKind.BinaryExpr) {
+		const d = n.data as BinaryExprData;
+		if (isAssignOp(d.operator)) noteTargets(d.left, out);
+	} else if (n.kind == NodeKind.UpdateExpr) {
+		noteName((n.data as UpdateExprData).updateArg, out);
+	} else if (n.kind == NodeKind.MoveExpr) {
+		noteName((n.data as MoveExprData).moveArg, out);
+	} else if (n.kind == NodeKind.CallExpr) {
+		noteCallWrites(n, out);
+	}
+	const place = addressedPlace(n);
+	if (place != null) {
+		anyDescendant(place, (c: Node): Visit => {
+			if (c.kind == NodeKind.Identifier && c.resolvedSym != null) symSetAdd(out, c.resolvedSym);
+			return Visit.Descend;
+		});
+	}
+	forEachChild(n, (c: Node): void => collectRebound(c, out));
+}
+
+function noteTargets(target: Node, out: SymSet): void {
+	const t = stripToPlace(target);
+	const k = t.kind;
+	if (k == NodeKind.ArrayLiteral || k == NodeKind.ObjectLiteral || k == NodeKind.SpreadExpr
+		|| k == NodeKind.ArrayPattern || k == NodeKind.ObjectPattern || k == NodeKind.ObjectPatternProp) {
+		forEachChild(t, (part: Node): void => noteTargets(part, out));
+	} else {
+		noteName(t, out);
+	}
+}
+
+function noteCallWrites(call: Node, out: SymSet): void {
+	const d = call.data as CallExprData;
+	const formals = calleeFormals(d);
+	const ext = call.flags.has(NodeFlag.ExtCall) && !call.flags.has(NodeFlag.ExtStatic);
+	if (ext && d.callee.kind == NodeKind.MemberExpr && receiverIsPlace(call)) noteName((d.callee.data as MemberExprData).object, out);
+	for (let i = 0; i < d.arguments.length; i += 1) {
+		if (formals == null || bindsCallerSlot(formals, i) || (ext && bindsCallerSlot(formals, i + 1))) noteName(d.arguments[i], out);
+	}
+}
+
+function bindsCallerSlot(formals: readonly Unowned<Type>[], i: int32): boolean {
+	return i < formals.length && formals[i] != null && formals[i].kind == TypeKind.Var;
+}
+
+function noteName(e: Node, out: SymSet): void {
+	const n = stripToPlace(e);
+	if (n.kind == NodeKind.Identifier && n.resolvedSym != null) symSetAdd(out, n.resolvedSym);
+}
+
+function stripToPlace(e: Node): Node {
+	let n = e;
+	while (true) {
+		if (n.kind == NodeKind.HiddenDeref || n.kind == NodeKind.HiddenAddr) n = (n.data as HiddenDerefData).expr;
+		else if (n.kind == NodeKind.HiddenStdConv || n.kind == NodeKind.HiddenSubConv) n = (n.data as HiddenStdConvData).convExpr;
+		else if (n.kind == NodeKind.TypeAssertion) n = (n.data as TypeAssertionData).asExpr;
+		else return n;
+	}
+}
+
 export function isStorageRead(e: Node): boolean {
 	if (e.kind == NodeKind.Identifier) {
 		const s = e.resolvedSym;
-		if (s == null || !(s.symFlags.has(SymbolFlag.Mutable) || namesCallerSlot(s))) return false;
+		if (s == null || !(s.symFlags.has(SymbolFlag.Mutable) || namesCallerSlot(s)) || neverWritten(s)) return false;
 		return s.symbolKind == SymbolKind.Variable || s.symbolKind == SymbolKind.Parameter;
 	}
 	if (e.kind == NodeKind.MemberExpr) {

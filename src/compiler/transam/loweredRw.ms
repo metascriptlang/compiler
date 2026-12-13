@@ -5,7 +5,7 @@ import { invokedMacroSym } from "../../checker/callResolve";
 import { hasModuleFlag } from "../../transform/lowering/moduleTdz";
 import {
 	LoweredHomes, LoweredGuard, LoweredPub, LoweredSnap, LoadedLowered, OpenUnit, UnitProbe, claimedIdentityNow,
-	snapMoved, noteMinter, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, unitModuleKey, loweredSourceDigest, loweredReadRows,
+	snapMoved, noteMinter, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, unitModuleKey, loweredSourceDigest, loweredReadRows, nodesRestarted,
 } from "./lowered";
 
 import { flowStart, flowStop } from "../flows";
@@ -80,8 +80,7 @@ export function rwGuard(rw: RwState, modPath: string, rawSource: string): Lowere
 export function rwSensitive(tree: Node, ctx: CheckerContext): string {
 	let kind = "";
 	anyDescendant(tree, (n: Node): Visit => {
-		if (n.kind == NodeKind.MacroDecl) kind = "declares a macro";
-		else if (n.kind == NodeKind.MacroInvocation && invokedMacroSym(ctx, n) != null) kind = "invokes a macro";
+		if (n.kind == NodeKind.MacroInvocation && invokedMacroSym(ctx, n) != null) kind = "invokes a macro";
 		else if (n.kind == NodeKind.ComptimeBlock) kind = "has a comptime block";
 		return kind == "" ? Visit.Descend : Visit.Hit;
 	});
@@ -109,7 +108,7 @@ export class RwVerdict {
 }
 
 // Before any head runs: whether each module's key and the recorded reads that can be asked now still hold. The reads of what an import lowered are asked at the module's head turn.
-export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, string>, asyncBodies: HashSet<string>, closures: HashMap<string, HashSet<string>>, overridesNow: (key: string) => string | null, ctorBound: HashMap<string, string>): void {
+export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, string>, asyncBodies: HashSet<string>, closures: HashMap<string, HashSet<string>>, overridesNow: (key: string) => string | null, ctorBound: HashMap<string, string>, verdicts: HashMap<string, string>, lazyNodes: boolean = false): void {
 	const t0 = performance.now();
 	const own = new HashMap<string, boolean>();
 	for (const modPath of order) {
@@ -119,7 +118,7 @@ export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, s
 			rw.why.set(modPath, rw.unkeyed.get(modPath) ?? "unkeyed");
 			continue;
 		}
-		const probe = probeStageT(rw.dir, modPath, rwGuard(rw, modPath, raws.get(modPath)!));
+		const probe = probeStageT(rw.dir, modPath, rwGuard(rw, modPath, raws.get(modPath)!), lazyNodes);
 		if (probe.reason != "") {
 			rw.why.set(modPath, probe.reason == "no unit" ? "no unit for the key of its closure" : `${probe.reason} changed`);
 			continue;
@@ -133,6 +132,8 @@ export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, s
 				if (now == null || now != r[2]) why = "overrides changed";
 			} else if (r[0] == "ctorBound") {
 				if (r[2] != (ctorBound.get(modPath) ?? "")) why = "constructor bindings changed";
+			} else if (r[0] == "constVerdict") {
+				if (r[2] != (verdicts.get(r[1]) ?? "0")) why = "a const verdict changed";
 			} else if (r[0] == "iterOffer" || r[0] == "iterOffersAny" || r[0] == "hookOp") {
 				continue;
 			} else throw new Error(`internal: lowered unit of ${modPath} records a read of kind '${r[0]}' that nothing can ask again`);
@@ -279,5 +280,5 @@ export function rwLine(rw: RwState): string {
 	const parts: string[] = [];
 	for (const reason of rw.reasons.keys()) parts.push(`[${reason}]x${rw.reasons.get(reason)}`);
 	parts.sort();
-	return `lowered: loaded=${rw.loaded} transformed=${rw.transformed} written=${rw.written} restarted=0 ${parts.join(" ")} (load ${Math.round(rw.loadMs)}ms, encode ${Math.round(rw.encodeMs)}ms, write ${Math.round(rw.writeMs)}ms)`;
+	return `lowered: loaded=${rw.loaded} transformed=${rw.transformed} written=${rw.written} restarted=${nodesRestarted()} ${parts.join(" ")} (load ${Math.round(rw.loadMs)}ms, encode ${Math.round(rw.encodeMs)}ms, write ${Math.round(rw.writeMs)}ms)`;
 }

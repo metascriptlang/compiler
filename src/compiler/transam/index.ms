@@ -11,6 +11,7 @@ import { Node, NodeKind, Symbol, SymbolKind, TypeKind, BuiltinKind } from "../..
 import { readFile as readStdFile } from "std/fs";
 import { TaExternalReads, createExternalReads, noteExternalRead } from "./externalReads";
 import { installCompileTimeReadSink, compileTimeValueNow } from "../meta/compileTimeReads";
+import { flowStart, flowStop, flowTally } from "../flows";
 import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe, recordModuleResolution, boundOnReadAt, recordBoundOnReadAt } from "./absentProbes";
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
@@ -25,7 +26,7 @@ import {
 import { taHashString } from "./hash";
 import { ifaceDigest, implDigest, surfaceDigest } from "./digest";
 import { TaExportStore, TaClosureSurface, createExportStore, keepPreviousExports, previousExports, forgetPreviousExports, forgetCollected, forgetAllCollected, markCollected, holdsPlaceholders, placeholderHolders, forgetPlaceholders, collectedAtOf, collectedSeqOf, knownImplChangedAt, recordImpl, recordImplSource, hasImplStamp, undigestedImplSource, settleImplText, closureSurfaceOf, setClosureSurface, noteWritten, noteEntryChanged, recordSurfaceMoved, surfaceStampOf, writtenSinceCollected, addConsumed, consumedOf, consumedFloorOf, clearConsumed } from "./exportStore";
-import { installBodyReadSink, installConsumedSink, enterOwner, leaveOwner } from "../../checker/bodyReads";
+import { installBodyReadSink, installConsumedSink, enterOwner, leaveOwner, installImportShapeSink, installVerdictReadSink } from "../../checker/bodyReads";
 import {
 	TaCacheEntry, createCacheEntry,
 	TaDependencyStack,
@@ -57,7 +58,7 @@ import {
 import { parseSource } from "../../parser/statements/validation";
 import { preludeContextFor, bindModuleForCheck, finishModuleCheck, BoundModule, sharedPreludeOwns, buildGlobalImportsLayer, bindModulePassesFrom, openModuleScope } from "../../checker/checkPass";
 import { resetCapturedAssignments, capturedAssignmentCount } from "../../checker/flow";
-import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, registeredModuleCtx, registerMakeModuleCurrentFn, resetInstantiationState, withoutInstanceHooks } from "../../checker/instantiate";
+import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, registeredModuleCtx, registerMakeModuleCurrentFn, resetInstantiationState, withoutInstanceHooks, preludeViewHolders } from "../../checker/instantiate";
 import { registerBoundModuleFn, callDecoratorDefers } from "../../checker/checkerCallbacks";
 import { transformProgram } from "../../transform/index";
 import { lowerIterInline, offerIterBodies } from "../../transform/lowering/iterInline";
@@ -66,6 +67,7 @@ import { analyzeProgram } from "../../analyzer/index";
 import { RoutineDecls, createRoutineDecls, createWriteSummaries } from "../../analyzer/writeEffects";
 import "../../codegen/raiser/eval"; // side-effect: registers macro evaluator callback
 import { macroCompileCount, macroPreprocessCount } from "../meta/expand";
+import { noteModuleRechecked } from "../meta/callbacks";
 import { boundHandleCount } from "../meta/bridge"; // also registers the expandMacroInvocation callback
 import "../meta/modulePass";
 import "../meta/comptime"; // side-effect: registers evalComptimeBlock callback
@@ -73,7 +75,7 @@ import { lifecycleHookOp } from "../../checker/context";
 import { lookupInstanceHook } from "../../checker/instantiate";
 import { ExportRegistry, ExportedSymInfo, createExportRegistry, findModuleExports, registerModuleExports, updateModuleExports, findExportedSymbol, collectExports, buildExportInfo } from "../../checker/context";
 import { collectTopLevel } from "../../checker/collectPass";
-import { Adoption, adoptDecls, adoptStmt, moduleSymbols, verifyAdoption } from "./adopt";
+import { Adoption, adoptDecls, adoptStmt, moduleSymbols, settleAdoption } from "./adopt";
 import { resolveDeclarations } from "../../checker/resolvePass";
 import { ProgramData } from "../../ast/node";
 import { ModuleGraph, createModule, createModuleGraph, addModule, findModule, findModuleIndex, ImportEntry, createImportEntry, ParsedModule } from "../../module/graph";
@@ -113,13 +115,24 @@ export function dbSetResolverConfig(db: TransAmDb, config: ResolverConfig): void
 export function dbBindGraph(db: TransAmDb, graph: ModuleGraph): void {
 	db.graph = graph;
 	graph.dispatchRegistry = db.dispatchRegistry;
+	const fDispatch = flowStart();
 	scopeDispatchToProgram(db.dispatchRegistry, graph.loadOrder);
+	flowStop("bind.dispatch", fDispatch);
+	const fReads = flowStart();
 	for (const path of db.externalReads.paths) dbRefreshExternalRead(db, path);
+	flowStop("bind.reads", fReads);
+	flowTally("bind.readPaths", db.externalReads.paths.length);
+	const fValues = flowStart();
 	for (const key of db.externalValues.paths) dbSetFileText(db, compileTimeValueInput(key), compileTimeValueNow(key));
+	flowStop("bind.values", fValues);
+	flowTally("bind.valueKeys", db.externalValues.paths.length);
+	const fFiles = flowStart();
 	for (const path of graph.loadOrder) {
 		const mod = findModule(graph, path);
 		if (mod != null && (mod.source != "" || mod.program != null)) dbSetFileText(db, path, mod.rawSource);
 	}
+	flowStop("bind.files", fFiles);
+	const fImports = flowStart();
 	for (const path of graph.loadOrder) {
 		const mod = findModule(graph, path);
 		if (mod == null || (mod.source == "" && mod.program == null)) continue;
@@ -130,6 +143,18 @@ export function dbBindGraph(db: TransAmDb, graph: ModuleGraph): void {
 			if (targetId >= 0) recordModuleImport(db.moduleDeps, fileId, targetId);
 		}
 	}
+	flowStop("bind.imports", fImports);
+	if (db.handedToCheck == null) dbSetFileText(db, IMPORT_EDGES, importEdgesText(graph));
+}
+
+const IMPORT_EDGES = "<import edges>";
+
+function importEdgesText(graph: ModuleGraph): string {
+	const lines: string[] = [];
+	for (const m of graph.modules) {
+		for (const imp of m.imports) if (!imp.typeOnly) lines.push(`${m.path}\t${imp.sourcePath}`);
+	}
+	return lines.join("\n");
 }
 
 
@@ -187,6 +212,7 @@ export class TransAmDb {
 	editorFiles: HashSet<string>;              // files open in the editor, whose parse every request reads
 	editorDependents: TaEditorDependents;
 	lexAhead: TaLexAhead;
+	constsJudged: HashMap<int32, Node>;        // fileId → the checked program its const verdicts were judged on
 }
 
 // The modules whose import closure holds a file open in the editor, at a revision: each surface edit collects them again.
@@ -269,6 +295,7 @@ export function createTransAmDb(kept: boolean = true): TransAmDb {
 		editorFiles: new HashSet<string>(),
 		editorDependents: { revision: -1, ids: new HashSet<int32>() },
 		lexAhead: createLexAhead(),
+		constsJudged: new HashMap<int32, Node>(),
 	};
 }
 
@@ -305,6 +332,17 @@ export function dbSetFileText(db: TransAmDb, filePath: string, rawSource: string
 		setFileDurability(db.fileInput, fileId, TaDurability.High, revision);
 	}
 	dbRetireExports(db, fileId);
+	noteWritten(db.exportStore, fileId);
+	return true;
+}
+
+export function dbSetFileAbsent(db: TransAmDb, filePath: string): boolean {
+	const fileId = getFileId(db.fileInput, filePath);
+	if (fileId < 0) return false;
+	dbRetireExports(db, fileId);
+	const revision = nextRevision(db.revision);
+	setFileAbsent(db.fileInput, filePath, revision);
+	db.revision.value = revision;
 	noteWritten(db.exportStore, fileId);
 	return true;
 }
@@ -651,6 +689,8 @@ function adoptLoaderParse(db: TransAmDb, filePath: string, source: string): Pars
 }
 
 function parseSource(db: TransAmDb, filePath: string, source: string): ParsedModule | null {
+	const fParse = flowStart();
+	defer flowStop("db.parse", fParse);
 	// Use lenient parse: LSP needs partial ASTs from incomplete code (e.g. "config.")
 	const graphLoaded = db.graph != null && findModule(db.graph, filePath) != null;
 	const lexed = takeLex(db.lexAhead, getFileId(db.fileInput, filePath), source);
@@ -987,7 +1027,7 @@ function collectModuleExports(db: TransAmDb, depPath: string, depId: int32, depP
 		db.cache.collected += 1;
 		if (db.preludeCtx != null && db.preludeCtx.preludeModuleScopes.has(depPath)) withoutSubclassNotes((): void => resolveDeclarations(tmpCtx, collected));
 		else withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected));
-		if (!isCancelled(db.cancelCtx, startVersion)) verifyAdoption(adoption);
+		if (!isCancelled(db.cancelCtx, startVersion)) settleAdoption(adoption);
 		db.trees.set(exportNodeKey(depId), collected);
 
 		const earlyExports = checkedByPrelude(db, depPath, collectExports(tmpCtx, depPath));
@@ -1328,7 +1368,7 @@ export function dbEnsureModuleExports(db: TransAmDb, filePath: string): void {
 		collectTopLevel(tmpCtx, collected);
 		db.cache.collected += 1;
 		withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected));
-		verifyAdoption(adoption);
+		settleAdoption(adoption);
 		db.trees.set(exportNodeKey(fileId), collected);
 		const exports = collectExports(tmpCtx, filePath);
 		if (exports.length > 0) {
@@ -1374,6 +1414,12 @@ function exportsMacro(db: TransAmDb, modulePath: string): boolean {
 		if (es.sym.symbolKind == SymbolKind.Macro) return true;
 	}
 	return false;
+}
+
+function directImportPaths(db: TransAmDb, filePath: string): string[] {
+	const fileId = getFileId(db.fileInput, filePath);
+	if (fileId < 0) return [];
+	return getDirectImports(db.moduleDeps, fileId).map((id: int32): string => getFilePath(db.fileInput, id));
 }
 
 function checkMacroDeps(db: TransAmDb, filePath: string, imports: ImportEntry[]): void {
@@ -1531,7 +1577,7 @@ function dbBindModule(db: TransAmDb, filePath: string, program: Node, imports: I
 		leaveModuleOwner(owner);
 	}
 	const unit = bound!;
-	if (!isCancelled(db.cancelCtx, startVersion)) verifyAdoption(adoption);
+	if (!isCancelled(db.cancelCtx, startVersion)) settleAdoption(adoption);
 	if (!isCancelled(db.cancelCtx, startVersion)) db.bound.set(filePath, { revision: db.revision.value, inputs: bindInputs(db, filePath), unit });
 	return unit;
 }
@@ -1620,14 +1666,20 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 	const fileId = getFileId(db.fileInput, filePath);
 	if (fileId < 0) return null;
 	const key = createQueryKey(TaQueryKind.TypeCheck, fileId);
+	const fEdges = flowStart();
 	recordGlobalImportEdges(db, filePath, fileId);
+	flowStop("db.globalEdges", fEdges);
 
-	if (dbMarkGreen(db, key)) {
+	const fGreen = flowStart();
+	const green = dbMarkGreen(db, key);
+	flowStop("db.green", fGreen);
+	if (green) {
 		return dbContext(db, checkCtxKey(fileId));
 	}
 	if (recheckImports(db, key) && dbMarkGreen(db, key)) {
 		return dbContext(db, checkCtxKey(fileId));
 	}
+	noteModuleRechecked(filePath, (path: string): string[] => directImportPaths(db, path));
 	const unchecked: string[] = [];
 	const globals = checkGlobalImports(db, filePath, unchecked);
 
@@ -1968,6 +2020,8 @@ export function dbLower<T>(db: TransAmDb, filePath: string, lower: (checked: Nod
 	const outerSink = installBodyReadSink((modulePath: string): void => { lowerReads.add(modulePath); });
 	const outerTimeReads = installCompileTimeReadSink((key: string, isValue: boolean): void => { dbRecordExternalRead(db, key, isValue); });
 	const outerDispatch = trackDispatchReads(db.dispatch, db.cache, db.fileInput, db.depStack);
+	const verdictReads = new HashSet<string>();
+	const outerVerdicts = installVerdictReadSink((modulePath: string): void => { verdictReads.add(modulePath); });
 	let lowered: Node;
 	try {
 		lowered = lower(checked, ctx, arg);
@@ -1978,12 +2032,14 @@ export function dbLower<T>(db: TransAmDb, filePath: string, lower: (checked: Nod
 		installDispatchReadSink(db.dispatchRegistry, outerDispatch);
 		installBodyReadSink(outerSink);
 		installCompileTimeReadSink(outerTimeReads);
+		installVerdictReadSink(outerVerdicts);
 		ctx.disambTable = checkTable;
 	}
 	for (const read of lowerReads) {
 		const readId = getFileId(db.fileInput, read);
 		if (readId >= 0 && readId != fileId) recordImplRead(db, readId);
 	}
+	recordVerdictReads(db, verdictReads, -1);
 	db.trees.set(lowerNodeKey(fileId), lowered);
 	executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, db.revision.value, true);
 	return lowered;
@@ -1992,6 +2048,77 @@ export function dbLower<T>(db: TransAmDb, filePath: string, lower: (checked: Nod
 function recordInputsOfBackdatedCheck(db: TransAmDb, checkKey: TaQueryKey): void {
 	const checkEntry = cacheGet(db.cache, checkKey);
 	if (checkEntry != null) for (const dep of checkEntry.dependencies) recordDependency(db.depStack, dep);
+}
+
+// The analysis runs after every head of the build, so outside the lowering's frame; its tree is the lowering's output, so its verdict reads join that query.
+export function dbAnalyzeLowered(db: TransAmDb, filePath: string, analyze: () => Node): Node {
+	const key = createQueryKey(TaQueryKind.Lower, getFileId(db.fileInput, filePath));
+	const entry = cacheGet(db.cache, key);
+	if (entry == null) throw new Error(`internal: ${filePath} is analysed with no lowering`);
+	const verdictReads = new HashSet<string>();
+	const outerVerdicts = installVerdictReadSink((modulePath: string): void => { verdictReads.add(modulePath); });
+	defer installVerdictReadSink(outerVerdicts);
+	const analyzed = analyze();
+	pushFrame(db.depStack, key);
+	for (const dep of entry.dependencies) recordDependency(db.depStack, dep);
+	recordDurability(db.depStack, entry.durability);
+	recordVerdictReads(db, verdictReads, -1);
+	executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, entry.changedAt, true);
+	return analyzed;
+}
+
+function recordVerdictReads(db: TransAmDb, paths: HashSet<string>, judging: int32): void {
+	for (const path of paths) {
+		const id = getFileId(db.fileInput, path);
+		if (id >= 0 && id != judging) recordDependency(db.depStack, createQueryKey(TaQueryKind.Consts, id));
+	}
+}
+
+export function dbJudgeConsts(db: TransAmDb, filePath: string, program: Node, judge: () => string, keep: boolean): void {
+	const fileId = getFileId(db.fileInput, filePath);
+	if (fileId < 0) throw new Error(`internal: the consts of ${filePath} are judged with no file in the db`);
+	const key = createQueryKey(TaQueryKind.Consts, fileId);
+	if (!keep) {
+		db.constsJudged.delete(fileId);
+		judge();
+		return;
+	}
+	prepareDispatch(db.dispatch, db.cache, db.fileInput, db.depStack, db.revision.value);
+	if (db.constsJudged.get(fileId) == program && dbMarkGreen(db, key)) return;
+	pushFrame(db.depStack, key);
+	recordDurability(db.depStack, getFileDurability(db.fileInput, fileId));
+	const bodyReads = new HashSet<string>();
+	const verdictReads = new HashSet<string>();
+	let shapeRead = false;
+	const outerSink = installBodyReadSink((modulePath: string): void => { bodyReads.add(modulePath); });
+	const outerVerdicts = installVerdictReadSink((modulePath: string): void => { verdictReads.add(modulePath); });
+	const outerShape = installImportShapeSink((): void => { shapeRead = true; });
+	const outerDispatch = trackDispatchReads(db.dispatch, db.cache, db.fileInput, db.depStack);
+	let output: string;
+	try {
+		output = judge();
+	} catch (e) {
+		popFrame(db.depStack);
+		throw e;
+	} finally {
+		installDispatchReadSink(db.dispatchRegistry, outerDispatch);
+		installImportShapeSink(outerShape);
+		installVerdictReadSink(outerVerdicts);
+		installBodyReadSink(outerSink);
+	}
+	for (const read of bodyReads) {
+		const readId = getFileId(db.fileInput, read);
+		if (readId >= 0) recordImplRead(db, readId);
+	}
+	recordVerdictReads(db, verdictReads, fileId);
+	if (shapeRead) {
+		const edgesId = getFileId(db.fileInput, IMPORT_EDGES);
+		if (edgesId < 0) throw new Error(`internal: the consts of ${filePath} read the import cycle of a db that holds no import edges`);
+		recordDependency(db.depStack, createQueryKey(TaQueryKind.FileText, edgesId));
+	}
+	const changedAt = outputChangedAt(db.outputs, db.cache, key, output, [], db.revision.value);
+	executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, changedAt, true);
+	db.constsJudged.set(fileId, program);
 }
 
 export function dbStoreLowered(db: TransAmDb, filePath: string, lowered: Node): void {
@@ -3040,6 +3167,20 @@ test "an edited module checks clean again and stays registered for its importers
 		assert ctx.errors.length == 0, ctx.errors.map((e: CheckerError): string => e.message).join("\n");
 		assert lookupModuleCtx("/p/b.ms") == ctx;
 	}
+}
+
+test "edits of a module in a kept db leave no table holding the prelude views of its replaced checks" {
+	resetInstantiationState();
+	const db = createTransAmDb();
+	dbSetStdPath(db, resolveRuntimeDir() + "/std");
+	dbSetFileText(db, "/p/v.ms", MAP_USE);
+	dbTypeCheck(db, "/p/v.ms");
+	const held = preludeViewHolders();
+	for (let i = 1; i <= 6; i += 1) {
+		dbSetFileText(db, "/p/v.ms", i % 2 == 1 ? MAP_USE + `// edit ${i}\n` : MAP_USE + `const n: int32 = ${i};\n`);
+		dbTypeCheck(db, "/p/v.ms");
+	}
+	assert preludeViewHolders() == held, `${preludeViewHolders()} contexts hold prelude views after 6 edits, ${held} after the open`;
 }
 
 const STD_BODY_READER = 'export const same: boolean = valueEquals<[int32, int32]>([1, 2], [1, 3]);\n';

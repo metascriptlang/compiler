@@ -1,17 +1,19 @@
-import { Symbol } from "../ast/node";
-import { MapEntry, createMapProvider, loadModuleGraph } from "../module/loader";
-import { checkModuleGraph } from "./orchestrator";
-import { lookupModuleCtx } from "./instantiate";
-import { lookupLocal, symbolKey } from "./symbol";
-import { ctorRoutineOf } from "./ctorRoutine";
+import { Symbol } from "../../ast/node";
+import { MapEntry, createMapProvider, loadModuleGraph } from "../../module/loader";
+import { checkModuleGraph } from "../../checker/orchestrator";
+import { lookupModuleCtx } from "../../checker/instantiate";
+import { lookupLocal, symbolKey } from "../../checker/symbol";
+import { ctorRoutineOf } from "../../checker/ctorRoutine";
+import { resetBuildState } from "../../compiler/buildSession";
 
 function ctorKeyOf(user: string, className: string): string {
+	resetBuildState();
 	const entries: MapEntry[] = [];
-	entries.push({ entryPath: "/src/b.ms", entrySource: "export function g<T>(x: T): T { return x; }\nexport class P { v: number = 1; }\nexport class Cell<T> { v: number = 1; }\nexport class Q extends P { w: number = 2; }" });
-	entries.push({ entryPath: "/src/a.ms", entrySource: user });
-	const graph = loadModuleGraph(user == "" ? "/src/b.ms" : "/src/a.ms", createMapProvider(entries));
+	entries.push({ entryPath: "/implicitCtorHome/b.ms", entrySource: "export function g<T>(x: T): T { return x; }\nexport class P { v: number = 1; }\nexport class Cell<T> { v: number = 1; }\nexport class Q extends P { w: number = 2; }" });
+	entries.push({ entryPath: "/implicitCtorHome/a.ms", entrySource: user });
+	const graph = loadModuleGraph(user == "" ? "/implicitCtorHome/b.ms" : "/implicitCtorHome/a.ms", createMapProvider(entries));
 	checkModuleGraph(graph, "");
-	const owner = lookupModuleCtx("/src/b.ms");
+	const owner = lookupModuleCtx("/implicitCtorHome/b.ms");
 	if (owner == null) return "b unchecked";
 	const cls: Symbol | null = lookupLocal(owner.table, className);
 	const routine = ctorRoutineOf(cls);
@@ -27,7 +29,7 @@ function usersOf(name: string): string {
 }
 
 test "a class without a written constructor owns its routine after its own check" {
-	assert ctorKeyOf("", "P").startsWith("P_init.0./src/b.ms owner "), ctorKeyOf("", "P");
+	assert ctorKeyOf("", "P").startsWith("P_init.0./implicitCtorHome/b.ms owner "), ctorKeyOf("", "P");
 }
 
 test "a user's new reaches the routine its class's own check minted" {
@@ -36,14 +38,14 @@ test "a user's new reaches the routine its class's own check minted" {
 
 test "a generic class and a subclass of a class without a constructor do the same" {
 	for (const name of ["Cell", "Q"]) {
-		assert ctorKeyOf("", name).startsWith(`${name}_init.0./src/b.ms owner `), ctorKeyOf("", name);
+		assert ctorKeyOf("", name).startsWith(`${name}_init.0./implicitCtorHome/b.ms owner `), ctorKeyOf("", name);
 		assert ctorKeyOf(usersOf(name), name) == ctorKeyOf("", name), `${name}: ${ctorKeyOf(usersOf(name), name)} vs ${ctorKeyOf("", name)}`;
 	}
 }
 
 function idSpaceAfter(user: string): string {
 	ctorKeyOf(user, "P");
-	const owner = lookupModuleCtx("/src/b.ms")!;
+	const owner = lookupModuleCtx("/implicitCtorHome/b.ms")!;
 	const names: string[] = [];
 	for (const name of owner.disambTable.keys()) names.push(`${name}=${owner.disambTable.get(name)}`);
 	names.sort();

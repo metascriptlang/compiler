@@ -434,7 +434,7 @@ export class Symbol {
 	instantiatedFrom: Unowned<Symbol> | null;
 	instanceArgs: readonly Unowned<Type>[] | null;
 	instanceParams: Type[] | null;
-	ctorRoutine: Owned<Symbol> | null;
+	ctorRoutine: Unowned<Symbol> | null;  // a signature's routine is often the implementation that owns the signature through `overloads`
 	ctorOwner: Unowned<Symbol> | null;
 	borrowedFrom: Unowned<Symbol> | null;
 	staticOwner: Unowned<Symbol> | null;

@@ -6,7 +6,8 @@
 // widening as well as narrowing); this pass consumes those marks plus the
 // operand shapes the checker does not mark (mixed comparisons, shift counts).
 //
-// Reference: jsgen.nim arithAux + genConv, no-overflow-check rows only.
+// Representation: NIM-REF CG-21; the conversions follow the reference's
+// no-overflow-check rows.
 // One deliberate divergence: 64→narrow conversions emit
 // Number(BigInt.asIntN(bits, x)) instead of the reference's bare Number(x) —
 // the reference form diverges from its own C backend past 2^53, ours matches

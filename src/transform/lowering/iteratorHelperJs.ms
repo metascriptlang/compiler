@@ -6,7 +6,7 @@ import { walkNode } from "../walker";
 import { hasFlag, SymbolFlag } from "../../checker/symbol";
 import { booleanType } from "../../checker/types";
 import { isGenericFn } from "../../checker/context";
-import { makeIdentResolved, makeVarDecl, makeExprStmt, makeIf, makeBlock, makeReturn, makeUnary, makeCall, makeMember, makeAssign, syntheticToken } from "../util";
+import { makeIdentResolved, makeVarDecl, makeExprStmt, makeIf, makeBlock, makeReturn, makeUnary, makeCall, makeMember, makeAssign, syntheticToken, makeBool } from "../util";
 import { closeIterator } from "./forOfLower";
 
 export function lowerIteratorHelpersJs(program: Node, ctx: TransformContext): Node {
@@ -20,12 +20,6 @@ export function lowerIteratorHelpersJs(program: Node, ctx: TransformContext): No
 		d.fnFlags = "";
 		return node;
 	});
-}
-
-function makeBool(value: boolean, loc: SourceLocation): Node {
-	const n = createNode(NodeKind.BooleanLiteral, { boolValue: value }, syntheticToken(loc));
-	n.nodeType = booleanType();
-	return n;
 }
 
 function local(sym: Symbol, init: Node, kind: DeclKind, loc: SourceLocation): Node {

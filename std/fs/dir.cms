@@ -218,7 +218,10 @@ when (windows) {
 		let end: uint64 = 0;
 		const pattern = patternOf(path, end);
 		if (pattern == null) return "";
-		let attributes = GetFileAttributesW(pattern);
+		const kept = pattern[end];
+		pattern[end] = 0;
+		const attributes = GetFileAttributesW(pattern);
+		pattern[end] = kept;
 		if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
 			lastErrno = attributes == INVALID_FILE_ATTRIBUTES ? errnoFromWin32(GetLastError()) : ENOTDIR;
 			freeWide(pattern);
@@ -227,11 +230,7 @@ when (windows) {
 		let data: FindData = {};
 		const handle = FindFirstFileW(pattern, data);
 		let firstError: uint32 = handle == INVALID_HANDLE_VALUE ? GetLastError() : 0;
-		if (handle == INVALID_HANDLE_VALUE && firstError == ERROR_FILE_NOT_FOUND) {
-			pattern[end] = 0;
-			attributes = GetFileAttributesW(pattern);
-			if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) firstError = 0;
-		}
+		if (firstError == ERROR_FILE_NOT_FOUND) firstError = 0;
 		freeWide(pattern);
 		if (handle == INVALID_HANDLE_VALUE) {
 			lastErrno = firstError == 0 ? 0 : errnoFromWin32(firstError);

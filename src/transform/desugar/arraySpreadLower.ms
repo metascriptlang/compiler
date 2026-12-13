@@ -59,7 +59,7 @@ function isRefArray(t: Type | null): boolean {
 	return u != null && u.kind == TypeKind.Ref && u.typeReturn != null && u.typeReturn.kind == TypeKind.Array;
 }
 
-function bareArrayType(t: Type | null): Type | null {
+export function bareArrayType(t: Type | null): Type | null {
 	if (t == null) return null;
 	const u = peelTransparentInstance(t);
 	return u.kind == TypeKind.Ref && u.typeReturn != null ? u.typeReturn : u;
@@ -75,7 +75,7 @@ function isIndexedSource(t: Type | null): boolean {
 	return u != null && (u.kind == TypeKind.Array || u.kind == TypeKind.SizedArray || u.kind == TypeKind.Span || u.kind == TypeKind.String);
 }
 
-function viewRef(sym: Symbol, t: Type | null, loc: SourceLocation): Node {
+export function viewRef(sym: Symbol, t: Type | null, loc: SourceLocation): Node {
 	if (!isRefArray(t)) return typedRef(sym, t, loc);
 	const deref = makeHiddenDeref(typedRef(sym, t, loc), loc);
 	deref.nodeType = bareArrayType(t);

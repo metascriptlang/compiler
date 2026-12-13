@@ -370,3 +370,54 @@ test "a view parameter passed beside a later argument stays legal, because its c
 	const local = read + "let g: int32[] = [1];\nfunction grow(): int32 { for (let i = 0; i < 64; i++) g.push(0); return 0; }\nfunction viaLocal(xs: int32[]): int32 { const view: Readonly<Span<int32>> = xs; return look(view, grow()); }\nviaLocal(g);";
 	assert bothRefuse(local, "'view'") == "", local;
 }
+
+test "a view argument stays legal where a later argument grows a let local that only ever holds arrays it creates" {
+	const look = "function look(s: Readonly<Span<int32>>, more: Readonly<Span<int32>>): int32 { return s[0] + (more.length as int32); }\nlet g: int32[] = [1];\n";
+	const onePush = look + "function fresh(): int32[] { let out: int32[] = []; out.push(0); return out; }\nlook(g, fresh());";
+	const loop = look + "function fresh(): int32[] { let out: int32[] = []; for (let i = 0; i < 64; i++) out.push(i); return out; }\nlook(g, fresh());";
+	const renewed = look + "function fresh(): int32[] { let out: int32[] = [9]; out = []; out.push(0); return out; }\nlook(g, fresh());";
+	const vec = look + "function fresh(): Vec<int32> { let out: Vec<int32> = []; out.push(0); return out; }\nlook(g, fresh());";
+	for (const source of [onePush, loop, renewed, vec]) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+	const read = "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\nlet g: int32[] = [1];\n";
+	const toParam = read + "function sneak(xs: int32[]): int32 { let out: int32[] = []; out = xs; for (let i = 0; i < 64; i++) out.push(0); return 0; }\nlook(g, sneak(g));";
+	const toGlobal = read + "function sneak(): int32 { let out: int32[] = []; out = g; for (let i = 0; i < 64; i++) out.push(0); return 0; }\nlook(g, sneak());";
+	const byRef = read + "function point(ref a: int32[], b: int32[]): void { a = b; }\nfunction sneak(xs: int32[]): int32 { let out: int32[] = []; point(out, xs); for (let i = 0; i < 64; i++) out.push(0); return 0; }\nlook(g, sneak(g));";
+	let failures = "";
+	for (const source of [toParam, toGlobal, byRef]) {
+		const why = bothRefuse(source, "as a Readonly<Span> to 'look'");
+		if (why != "") failures = failures + source + "\n" + why + "\n";
+	}
+	assert failures == "", failures;
+}
+
+test "a view argument stays legal where a later argument grows a call result that is a new array, or passes it to a ref parameter that only grows it" {
+	const look = "function look(s: Readonly<Span<int32>>, more: Readonly<Span<int32>>): int32 { return s[0] + (more.length as int32); }\nlet g: int32[] = [1];\nfunction made(): int32[] { let b: int32[] = []; b.push(1); return b; }\nfunction append(ref bytes: int32[], n: int32): void { bytes.push(n); }\n";
+	const letCall = look + "function fresh(): int32[] { let m = made(); for (let i = 0; i < 64; i++) m.push(i); return m; }\nlook(g, fresh());";
+	const constCall = look + "function fresh(): int32[] { const m = made(); m.push(2); return m; }\nlook(g, fresh());";
+	const twoDeep = look + "function relay(): int32[] { return made(); }\nfunction fresh(): int32[] { let m = relay(); m.push(2); return m; }\nlook(g, fresh());";
+	const refPush = look + "function fresh(): int32[] { let m: int32[] = []; append(m, 2); return m; }\nlook(g, fresh());";
+	const both = look + "function fresh(): int32[] { let m = made(); append(m, 2); append(m, 3); return m; }\nlook(g, fresh());";
+	for (const source of [letCall, constCall, twoDeep, refPush, both]) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+	const read = "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\nlet g: int32[] = [1];\n";
+	const argument = read + "function pass(xs: int32[]): int32[] { return xs; }\nfunction sneak(xs: int32[]): int32 { let m = pass(xs); for (let i = 0; i < 64; i++) m.push(0); return 0; }\nlook(g, sneak(g));";
+	const global = read + "function get(): int32[] { return g; }\nfunction sneak(): int32 { const m = get(); for (let i = 0; i < 64; i++) m.push(0); return 0; }\nlook(g, sneak());";
+	const either = read + "function either(c: boolean): int32[] { if (c) return []; return g; }\nfunction sneak(): int32 { let m = either(false); for (let i = 0; i < 64; i++) m.push(0); return 0; }\nlook(g, sneak());";
+	const relayRef = read + "function point(ref a: int32[], b: int32[]): void { a = b; }\nfunction relay(ref a: int32[], b: int32[]): void { point(a, b); }\nfunction sneak(xs: int32[]): int32 { let m: int32[] = []; relay(m, xs); for (let i = 0; i < 64; i++) m.push(0); return 0; }\nlook(g, sneak(g));";
+	let failures = "";
+	const outBind = read + "function bind(out a: int32[]): void { a = g; }\nfunction sneak(): int32 { let m: int32[] = []; bind(out m); for (let i = 0; i < 64; i++) m.push(0); return 0; }\nlook(g, sneak());";
+	const refToOut = read + "function bind(out a: int32[]): void { a = g; }\nfunction relay(ref a: int32[]): void { bind(out a); }\nfunction sneak(): int32 { let m: int32[] = []; relay(m); for (let i = 0; i < 64; i++) m.push(0); return 0; }\nlook(g, sneak());";
+	const intoField = "function look(s: Readonly<Span<int32>>, n: int32): int32 { return s[0] + n; }\nclass Holder { items: int32[] = [1]; }\nconst holder = new Holder();\nfunction made(): int32[] { const a: int32[] = [5]; holder.items = a; return a; }\nfunction sneak(): int32 { let m = made(); for (let i = 0; i < 64; i++) m.push(0); return 0; }\nlook(holder.items, sneak());";
+	for (const source of [argument, global, either, relayRef, outBind, refToOut, intoField]) {
+		const why = bothRefuse(source, "as a Readonly<Span> to 'look'");
+		if (why != "") failures = failures + source + "\n" + why + "\n";
+	}
+	assert failures == "", failures;
+}

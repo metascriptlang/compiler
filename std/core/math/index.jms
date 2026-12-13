@@ -30,6 +30,7 @@ export extern function log1p(this typeof Math, x: float64): float64 from "Math.l
 export extern function log2(this typeof Math, x: float64): float64 from "Math.log2";
 export extern function log10(this typeof Math, x: float64): float64 from "Math.log10";
 export extern function hypot(this typeof Math, x: float64, y: float64): float64 from "Math.hypot";
+export extern function hypot(this typeof Math, ...values: float64[]): float64 from "Math.hypot";
 export function min<T>(this typeof Math, a: T, b: T): T {
 	if (a != a) return a;
 	if (b != b) return b;

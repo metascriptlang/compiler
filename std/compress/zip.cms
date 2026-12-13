@@ -100,8 +100,8 @@ export class ZipReader {
 	start(input: Readonly<Span<uint8>>): boolean {
 		if (input.length <= 0) return false;
 		this.data.growUninit(input.length as int64);
-		copyBytes((this.data as Span<uint8>) as Ptr<uint8>, input as Readonly<Ptr<uint8>>, input.length as uint64);
-		this.open = readerInitMem(this.zip(), (this.data as Span<uint8>) as Readonly<Ptr<uint8>>, input.length as uint64, 0) != 0;
+		copyBytes((this.data as Span<uint8>) as Ptr<uint8>, input as Readonly<Ptr<uint8>>, input.length as CSize);
+		this.open = readerInitMem(this.zip(), (this.data as Span<uint8>) as Readonly<Ptr<uint8>>, input.length as CSize, 0) != 0;
 		if (!this.open) this.data = [];
 		return this.open;
 	}
@@ -197,7 +197,7 @@ export class ZipWriter {
 		if (size <= 0 || size >= MAX_NAME_SIZE) return false;
 		const bounded = level < 0 ? 6 : level > 9 ? 9 : level;
 		const bytes = data.length > 0 ? data as Readonly<Ptr<uint8>> : null;
-		return writerAddMem(this.zip(), name, bytes, data.length as uint64, bounded as uint32) != 0;
+		return writerAddMem(this.zip(), name, bytes, data.length as CSize, bounded as uint32) != 0;
 	}
 
 	finalize(): Buffer | null {

@@ -106,6 +106,20 @@ test "macro unsupported evaluation: mutable module state identifies the unavaila
 	}
 }
 
+test "comptime unsupported evaluation: a store into mutable module state is refused by its name, as a read is" {
+	const writes = [
+		{ decl: "let reason: string | null = null;", body: "reason = r;" },
+		{ decl: "let reason: string = \"\";", body: "reason = r;" },
+		{ decl: "let reason: int32 = 0;", body: "reason = r.length;" },
+	];
+	for (const w of writes) {
+		const c = compileToCWithStd(w.decl + " function fail(r: string): boolean { " + w.body + " return false; }"
+			+ ' const R = @comptime { fail("bad"); return 1; }; console.log(R);');
+		assert !c.ok, w.decl;
+		assert c.error.contains("cannot evaluate 'reason' at comptime: symbol is mutable") && !c.error.contains("internal"), c.error;
+	}
+}
+
 const unbridgedCallSource = `
 import { Node, NodeKind } from "std/meta";
 

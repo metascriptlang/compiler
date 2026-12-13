@@ -1,0 +1,49 @@
+A module lowered again because a body it reads changed, its own text and check kept, emits the C a cold build emits.
+The relower starts from its checked symbols as the check left them, not as its last lowering and analysis left them:
+the loop variable the analysis inferred a cursor (the presized-push copy of the loop body would carry it) and the
+extern whose span parameter the lowering flattened (the call would no longer bind its fixed array as a span).
+#!VERIFY
+#!FILE w.ms
+export class Box { s: string = ""; }
+export function each(xs: Box[], f: (t: string) => void): number {
+	const b = xs[0];
+	f("x");
+	return b.s.length;
+}
+#!FILE main.ms
+import { Box, each } from "./w";
+extern function newBytes(length: int64): string from "msStringNewUninit";
+extern function copyBytes(dst: Ptr<uint8>, at: int64, src: Readonly<Span<uint8>>, from: int64, n: int64): void from "msMemCopyTo";
+function entriesOf(listing: string): string[] {
+	const result: string[] = [];
+	for (const line of listing.split("\n")) {
+		if (line != "") result.push(line);
+	}
+	return result;
+}
+function wordText(word: uint64): string {
+	let scratch: uint8[66] = [];
+	const digits = (scratch as Span<uint8>) as Ptr<uint8>;
+	let at: int64 = 66;
+	let rest = word;
+	while (true) {
+		at -= 1;
+		digits[at] = (48 + rest % 10) as uint8;
+		rest = rest / 10;
+		if (rest == 0) break;
+	}
+	const result = newBytes(66 - at);
+	copyBytes((result as cstring) as Ptr<uint8>, 0, scratch, at, 66 - at);
+	return result;
+}
+const xs = [new Box()];
+each(xs, (t: string): void => { console.log(t, entriesOf("a\nb\n").length, wordText(1234)); });
+#!STEP expect: x 2 1234
+#!FILE w.ms
+export class Box { s: string = ""; }
+export function each(xs: Box[], f: (t: string) => void): number {
+	const b = xs[0];
+	f("y");
+	return b.s.length;
+}
+#!STEP expect: y 2 1234; rechecked: w.ms

@@ -12,7 +12,7 @@ import { CliOptions, ProjectOverlay, Target, applyProjectConfig, newCliOptions, 
 import { DefineTable, defineIdentity, defineSymbol, definedValue, seedProjectDir } from "../compiler/defines";
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { unboundProjectConfig, installedProjectConfig, installProjectConfig } from "../checker/prelude";
-import { BuildSession, createBuildSession, holdsBuildState } from "../compiler/buildSession";
+import { BuildSession, createBuildSession } from "../compiler/buildSession";
 import { ModuleError, ErrorSeverity } from "../module/graph";
 import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
@@ -292,7 +292,6 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 		diagnostics.push({ file, line: e.line, column: e.column, message: e.message, severity: e.severity });
 	});
 	setRecoverableBuild(true);
-	if (!holdsBuildState(interp.session)) interp.session = createBuildSession(true);
 	let compiled: RaiserModule | null = null;
 	const loaded: string[] = [];
 	const reads: string[] = [];
@@ -344,19 +343,18 @@ function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Di
 		diagnostics.push({ file, line: e.line, column: e.column, message: e.message, severity: e.severity });
 	});
 	setRecoverableBuild(true);
-	if (!holdsBuildState(interp.session)) interp.session = createBuildSession(true);
 	let bytes: uint8[] | null = null;
 	const viaChunks = interp.opts.viaChunks;
 	const loaded: string[] = [];
 	const reads: string[] = [];
 	try {
 		const built = readingInputs(reads, () => underGuestConfig(interp, () => compileRaiserChunks(entryPath, interp.opts, interp.session, true, loaded)));
-		const linked = linkRaiserChunks(built);
+		const linked = linkRaiserChunks(built, true);
 		for (const e of linked.diagnostics) {
 			diagnostics.push({ file: entryPath, line: e.line, column: e.column, message: e.message, severity: e.fatal ? ErrorSeverity.Error : ErrorSeverity.Warning });
 		}
 		if (linked.nativeDemands.length > 0) diagnostics.push(errorAt(entryPath, `the program builds its own C (${linked.nativeDemands[0].name}), which a saved program cannot carry`));
-		if (!diagnostics.some((d: Diagnostic): boolean => d.severity == ErrorSeverity.Error)) bytes = encodeRaiserArtifact(built.set, RAISER_RUNTIME_FINGERPRINT, definedValue(interp.opts.defines, "os"), defineIdentity(interp.opts.defines));
+		if (!diagnostics.some((d: Diagnostic): boolean => d.severity == ErrorSeverity.Error)) bytes = encodeRaiserArtifact(built.set, RAISER_RUNTIME_FINGERPRINT, definedValue(interp.opts.defines, "os"), defineIdentity(interp.opts.defines), interp.session.raiserBodies);
 	} catch (e) {
 		if (e.message != BUILD_STOPPED) {
 			diagnostics.push(errorAt(entryPath, `internal: ${e.message}`));

@@ -1,3 +1,4 @@
+import { lspJsonOf } from "./protocol";
 import {
 	TransAmDb,
 	createTransAmDb,
@@ -58,7 +59,7 @@ test "references to a parameter check no other module" {
 	const at = params("a", 1, 18);
 	let found = "";
 	const checks = checksDuring(db, (): string => {
-		found = handleReferences("1", at, db, universe());
+		found = handleReferences("1", lspJsonOf(at), db, universe());
 		return found;
 	});
 	assert checks == 0, "" + checks;
@@ -71,7 +72,7 @@ test "references to an exported symbol check only the modules spelling its name,
 	const at = params("lib", 0, 16);
 	let found = "";
 	const checks = checksDuring(db, (): string => {
-		found = handleReferences("1", at, db, universe());
+		found = handleReferences("1", lspJsonOf(at), db, universe());
 		return found;
 	});
 	assert checks == 3, "" + checks;
@@ -87,14 +88,14 @@ test "rename of an exported symbol checks only the modules spelling its name, an
 	dbTypeCheck(db, "/scope/lib.ms");
 	let found = "";
 	const exported = checksDuring(db, (): string => {
-		found = handleRename("1", params("lib", 0, 16), db, universe());
+		found = handleRename("1", lspJsonOf(params("lib", 0, 16)), db, universe());
 		return found;
 	});
 	assert exported == 3, "" + exported;
 	assert found.indexOf("a.ms") >= 0 && found.indexOf("barrel.ms") >= 0, found;
 	dbTypeCheck(db, "/scope/a.ms");
 	const local = checksDuring(db, (): string =>
-		handleRename("2", params("a", 1, 18), db, universe()),
+		handleRename("2", lspJsonOf(params("a", 1, 18)), db, universe()),
 	);
 	assert local == 0, "" + local;
 }
@@ -127,14 +128,14 @@ test "references and rename reach an importer of a renaming re-export that never
 	dbTypeCheck(db, "/alias/lib.ms");
 	let refs = "";
 	const checks = checksDuring(db, (): string => {
-		refs = handleReferences("1", AT_F, db, ALIAS_FILES);
+		refs = handleReferences("1", lspJsonOf(AT_F), db, ALIAS_FILES);
 		return refs;
 	});
 	assert refs.indexOf("file:///alias/user.ms") >= 0 &&
 		refs.indexOf("file:///alias/barrel.ms") >= 0, refs;
 	assert refs.indexOf("other.ms") < 0, refs;
 	assert checks == 2, "" + checks;
-	const renamed = handleRename("2", AT_F, db, ALIAS_FILES);
+	const renamed = handleRename("2", lspJsonOf(AT_F), db, ALIAS_FILES);
 	assert renamed.indexOf("file:///alias/lib.ms") >= 0 &&
 		renamed.indexOf("file:///alias/barrel.ms") >= 0, renamed;
 	assert renamed.indexOf("user.ms") < 0 &&
@@ -149,13 +150,13 @@ test "a re-export as default keeps the answer of searching every module: the def
 	dbTypeCheck(db, "/alias/lib.ms");
 	let refs = "";
 	const checks = checksDuring(db, (): string => {
-		refs = handleReferences("1", AT_F, db, ALIAS_FILES);
+		refs = handleReferences("1", lspJsonOf(AT_F), db, ALIAS_FILES);
 		return refs;
 	});
 	assert checks == 3, "" + checks;
 	assert refs.indexOf("file:///alias/barrel.ms") >= 0 &&
 		refs.indexOf("user.ms") < 0, refs;
-	const renamed = handleRename("2", AT_F, db, ALIAS_FILES);
+	const renamed = handleRename("2", lspJsonOf(AT_F), db, ALIAS_FILES);
 	assert renamed.indexOf("file:///alias/lib.ms") >= 0 &&
 		renamed.indexOf("other.ms") < 0, renamed;
 }

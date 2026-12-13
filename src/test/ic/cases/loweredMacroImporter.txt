@@ -1,6 +1,5 @@
-An importer starts to expand a macro its library declares: the library prepares the macro's body in place
-when it is expanded, so a library that declares a macro is never loaded and the expansion lowers as it
-does without units.
+An importer starts to expand a macro its library declares: the expansion prepares its own copy of the
+macro's body, so the library's tree and key stay as they were and its unit is loaded beside the expansion.
 #!FILE lib.ms
 import { Node } from "std/meta";
 export macro five(): Node {
@@ -22,4 +21,4 @@ console.log(plain() + other());
 import { plain, five } from "./lib";
 import { other } from "./other";
 console.log(plain() + other() + five());
-#!STEP expect: 17; lowered-loaded: other.ms
+#!STEP expect: 17; lowered-loaded: lib.ms other.ms

@@ -21,7 +21,7 @@ import {
 	BlockStmtData, MatchStmtData, MatchExprData, MatchCaseData, SatisfiesExprData,
 } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
-import { isLogicalAssignOp } from "../ast/operators";
+import { isAssignOp, isLogicalAssignOp } from "../ast/operators";
 import {
 	createUnion, createUnionInOrder, inferredType, nullType, neverType,
 	createStringLiteral, createBooleanLiteral, booleanLiteralValue, createEnumLiteral, literalDiscValue, createNumberLiteral, integerLiteralName, fractionLiteralName, numberLiteralBase, isFloatType, float64Type, int32Type,
@@ -30,7 +30,7 @@ import {
 	isMaybeType, unwrapMaybeType, isDiscriminatedUnion, peelTransparentInstance, holdsFalsyValue,
 	nullableUnionOf, hasGenericParams, isNullableShape, withoutUnowned, symGenericParams, genericInstanceMembers,
 	isAtomicRef, peelToStructOrUnion, instantiatedUnionBehind, isTypeofTag, isNumeric, isPrimitiveKindName, typeofNameMatches,
-	classAncestorInstance, isReadonlyView, createReadonlyView, peelToStruct, hasNullMember,
+	classAncestorInstance, isReadonlyView, createReadonlyView, withoutReadonlyView, isReadonlyArray, createReadonlyArray, withoutReadonlyArray, peelToStruct, hasNullMember,
 } from "./types";
 import { typeRelation, TypeRelation, sameType, findVariantByEnumMember, declaresProperty } from "./compat";
 import { parseNumberLiteral } from "../utils/string";
@@ -1290,23 +1290,20 @@ function narrowToPredicateTarget(t: Type, predicateTarget: Type, assumeTrue: boo
 		if (t.kind == TypeKind.Union && t.typeChildren != null) {
 			const kept: Type[] = [];
 			for (const v of t.typeChildren) {
-				if (typeRelation(predicateTarget, v) != TypeRelation.None) appendIfUnique(kept, v);
+				if (holdsAsReadable(predicateTarget, v)) appendIfUnique(kept, v);
 				else if (typeRelation(v, predicateTarget) != TypeRelation.None) appendIfUnique(kept, narrowedKeepingView(v, predicateTarget));
 			}
 			if (kept.length == 0) return t;
 			return kept.length == 1 ? kept[0] : unionPreservingDiscriminant(t, kept);
 		}
 		if (t.kind == TypeKind.Unknown || t.kind == TypeKind.Inferred) return narrowedKeepingView(t, predicateTarget);
-		return typeRelation(predicateTarget, t) != TypeRelation.None ? t : narrowedKeepingView(t, predicateTarget);
+		return holdsAsReadable(predicateTarget, t) ? t : narrowedKeepingView(t, predicateTarget);
 	}
 	// FalseCondition: remove variants assignable to the predicate target.
 	if (t.kind == TypeKind.Union && t.typeChildren != null) {
 		const remaining: Type[] = [];
 		for (const v of t.typeChildren) {
-			const rel = typeRelation(predicateTarget, v);
-			if (rel == TypeRelation.None) {
-				remaining.push(v);
-			}
+			if (typeRelation(predicateTarget, v) == TypeRelation.None) remaining.push(v);
 		}
 		if (remaining.length == 0) return t;
 		if (remaining.length == 1) return remaining[0];
@@ -1338,7 +1335,14 @@ function narrowTypeByInKeyword(t: Type | null, left: Node, right: Node, refNode:
 }
 
 function narrowedKeepingView(tested: Type, candidate: Type): Type {
+	if (isReadonlyArray(tested) && candidate.kind == TypeKind.Ref) return createReadonlyArray(candidate);
 	return isReadonlyView(tested) ? createReadonlyView(candidate) : candidate;
+}
+
+function holdsAsReadable(target: Type, tested: Type): boolean {
+	if (typeRelation(target, tested) != TypeRelation.None) return true;
+	const writable = isReadonlyView(tested) ? withoutReadonlyView(tested) : withoutReadonlyArray(tested);
+	return writable != tested && typeRelation(target, writable) != TypeRelation.None;
 }
 
 // ===== instanceof narrowing =====
@@ -1936,6 +1940,27 @@ export function resetCapturedAssignments(): void {
 	enumFacts = new HashMap<Type, EnumFacts>();
 }
 
+export class CapturedAssignmentsState {
+	containerAssignments: HashMap<Node, ContainerAssignments>;
+	lastAssignments: HashMap<Symbol, int32>;
+	closureContainers: HashMap<Node, Node>;
+	aliasPaths: HashMap<Node, AliasPath>;
+	enumFacts: HashMap<Type, EnumFacts>;
+}
+
+export function swapCapturedAssignments(next: CapturedAssignmentsState | null): CapturedAssignmentsState {
+	const prev: CapturedAssignmentsState = { containerAssignments: containerAssignments, lastAssignments: lastAssignments, closureContainers: closureContainers, aliasPaths: aliasPaths, enumFacts: enumFacts };
+	resetCapturedAssignments();
+	if (next != null) {
+		containerAssignments = next.containerAssignments;
+		lastAssignments = next.lastAssignments;
+		closureContainers = next.closureContainers;
+		aliasPaths = next.aliasPaths;
+		enumFacts = next.enumFacts;
+	}
+	return prev;
+}
+
 function assignmentsIn(container: Node): ContainerAssignments {
 	const known = containerAssignments.get(container);
 	if (known != null) return known;
@@ -2022,7 +2047,7 @@ function extendsAssignment(node: Node): boolean {
 function writtenNames(node: Node, out: Node[]): void {
 	if (node.kind == NodeKind.BinaryExpr) {
 		const d = node.data as BinaryExprData;
-		if (isAssignmentOperator(d.operator)) collectTargets(d.left, out);
+		if (isAssignOp(d.operator)) collectTargets(d.left, out);
 	} else if (node.kind == NodeKind.UpdateExpr) {
 		collectName((node.data as UpdateExprData).updateArg, out);
 	} else if (node.kind == NodeKind.OutExpr) {
@@ -2041,10 +2066,6 @@ function writtenNames(node: Node, out: Node[]): void {
 function argumentMayBeRef(fnType: Type | null, i: int32): boolean {
 	if (fnType == null) return true;
 	return i < fnType.typeChildren.length && fnType.typeChildren[i] != null && fnType.typeChildren[i].kind == TypeKind.Var;
-}
-
-function isAssignmentOperator(op: string): boolean {
-	return op.endsWith("=") && op != "==" && op != "===" && op != "!=" && op != "!==" && op != "<=" && op != ">=";
 }
 
 function collectTargets(target: Node | null, out: Node[]): void {

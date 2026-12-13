@@ -6,6 +6,7 @@
 import {
 	TransAmDb,
 	dbSetFileText,
+	dbSetFileAbsent,
 	dbTypeCheck,
 	getFileText,
 	getFileId,
@@ -16,13 +17,14 @@ import { getCancelVersion } from "../../transam/cancel";
 import { readFile } from "std/fs";
 import { writeStderr } from "std/io";
 import {
-	lspGetField,
-	lspGetNumberField,
-	lspGetObjectField,
+	lspDecodeParams,
+	lspErrorResponse,
 	lspUriToPath,
 	lspPathToUri,
+	INVALID_PARAMS,
 } from "../protocol";
-import { lspSourcePosition } from "../position";
+import { JsonValue } from "std/serialize/json/types";
+import { lspSourcePosition, LspPosition } from "../position";
 import { Symbol } from "../../../ast/node";
 
 // ===== Completion Cache =====
@@ -217,24 +219,70 @@ export interface LspCursorParams {
 	col1: int32; // 1-based (for AST node position matching)
 }
 
-export function lspDocumentUri(params: string): string {
-	return lspGetField(lspGetObjectField(params, "textDocument"), "uri");
+export interface LspTextDocumentIdentifier {
+	uri: string;
 }
 
-export function lspExtractPosition(
-	params: string,
-	db: TransAmDb,
-): LspCursorParams {
-	const uri = lspDocumentUri(params);
-	const position = lspGetObjectField(params, "position");
-	const line = (lspGetNumberField(position, "line") as int32) + 1;
-	const character = lspGetNumberField(position, "character") as int32;
+export interface LspTextDocumentParams {
+	textDocument: LspTextDocumentIdentifier;
+}
+
+export interface LspTextDocumentPositionParams {
+	textDocument: LspTextDocumentIdentifier;
+	position: LspPosition;
+}
+
+export interface LspRange {
+	start: LspPosition;
+	end: LspPosition;
+}
+
+export interface LspRangeParams {
+	textDocument: LspTextDocumentIdentifier;
+	range: LspRange;
+}
+
+// A request whose params do not decode answers InvalidParams; a notification has no answer,
+// so its problem goes to the log.
+export function lspInvalidParams(id: string, method: string, problem: string): string {
+	if (id == "") {
+		writeStderr(`[LSP] ${method}: invalid params: ${problem}\n`);
+		return "";
+	}
+	return lspErrorResponse(id, INVALID_PARAMS, `InvalidParams: ${method}: ${problem}`);
+}
+
+// LSP's uinteger runs from 0 to 2^31 - 1; the int32 decode bounds the top.
+export function lspCheckPosition(p: LspPosition, path: string): Result<LspPosition, string> {
+	if (p.line < 0) return Result.err(`field '${path}.line': expected uinteger, got ${p.line}`);
+	if (p.character < 0) return Result.err(`field '${path}.character': expected uinteger, got ${p.character}`);
+	return Result.ok(p);
+}
+
+export function lspDocumentParams(params: JsonValue): Result<LspTextDocumentParams, string> {
+	return lspDecodeParams<LspTextDocumentParams>(params);
+}
+
+export function lspRangeParams(params: JsonValue): Result<LspRangeParams, string> {
+	const decoded = try lspDecodeParams<LspRangeParams>(params);
+	try lspCheckPosition(decoded.range.start, "range.start");
+	try lspCheckPosition(decoded.range.end, "range.end");
+	return Result.ok(decoded);
+}
+
+export function lspCursorAt(db: TransAmDb, uri: string, position: LspPosition): Result<LspCursorParams, string> {
+	const checked = try lspCheckPosition(position, "position");
 	const at = lspSourcePosition(
 		dbGetSource(db, lspUriToPath(uri)),
-		line,
-		character,
+		checked.line + 1,
+		checked.character,
 	);
-	return { uri, line: at.line, col: at.column - 1, col1: at.column };
+	return Result.ok({ uri, line: at.line, col: at.column - 1, col1: at.column });
+}
+
+export function lspExtractPosition(params: JsonValue, db: TransAmDb): Result<LspCursorParams, string> {
+	const decoded = try lspDecodeParams<LspTextDocumentPositionParams>(params);
+	return lspCursorAt(db, decoded.textDocument.uri, decoded.position);
 }
 
 // Get raw source text from Trans-Am DB for a given path.
@@ -273,10 +321,7 @@ export function lspReloadFromDisk(db: TransAmDb, filePath: string): boolean {
 		return false;
 	}
 	const source = lspReadDiskSource(filePath);
-	if (!source.ok) {
-		return dbSetFileText(db, filePath, "");
-	}
-	return dbSetFileText(db, filePath, source.value);
+	return source.ok ? dbSetFileText(db, filePath, source.value) : dbSetFileAbsent(db, filePath);
 }
 
 // Insertion order is the order reresolveOpenDocuments publishes in; the set answers membership.

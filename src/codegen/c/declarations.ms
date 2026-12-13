@@ -194,7 +194,7 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 	if (instanceAlreadyEmitted && !inlineCopy) return;
 	if (d.fnBody != null) {
 		const p = createProc(name, fnType.typeReturn != null ? getTypeDesc(g, fnType.typeReturn) : "", fnType.typeReturn != null && fnType.typeReturn.kind == TypeKind.Void);
-		p.suppressRaiseCheck = isDrcHookFn || (sym != null && hasFlag(sym, SymbolFlag.NeverRaises));
+		p.suppressRaiseCheck = sym != null && (hasFlag(sym, SymbolFlag.DestroyOp) || hasFlag(sym, SymbolFlag.NeverRaises));
 		if (nrvo) p.isNrvo = true;
 		// Populate param names + pointer promotion (auto-deref via indirectParams)
 		const mutBits: int32 = sym != null ? sym.mutatedParams : 0;

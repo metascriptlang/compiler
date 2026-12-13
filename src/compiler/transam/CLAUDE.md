@@ -29,7 +29,7 @@ Demand-driven cache of compilation results with red-green invalidation and chang
 | `digest.ms` | `ifaceDigest` (a check's exact interface text), `implDigest` |
 | `outputs.ms` | `TaOutputStore`, `outputChangedAt` |
 | `exportStore.ms` | `TaExportStore`: the exports a written module held (`keepPreviousExports`), a module's implementation `changedAt` (`recordImpl`) and the revision its exports were collected at (`markCollected`) |
-| `adopt.ms` | `adoptDecls`, `verifyAdoption` |
+| `adopt.ms` | `adoptDecls`, `settleAdoption` |
 | `absentProbes.ms` | `TaAbsentProbes`, `enterCheckProbes`, `leaveCheckProbes`, `knownAbsentAt`, `recordAbsentAt` |
 | `lexAhead.ms` | `TaLexAhead`, `queueLex`, `takeLex`, `settleLexAhead`: an import walk's lexes on the pool |
 | `cancel.ms` | `getCancelVersion`, `requestCancel`, `resetCancel` (`CancelCtx` lives in `src/checker/context.ms`) |

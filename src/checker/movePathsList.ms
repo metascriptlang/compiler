@@ -1,5 +1,5 @@
 import {
-	Node, NodeKind, NodeFlag, Type, TypeKind, FlowNode, FlowFlag,
+	Node, NodeKind, NodeFlag, TypeKind, FlowNode, FlowFlag,
 	MemberExprData, ArrayAccessData, CallExprData, MoveExprData, OutExprData, BinaryExprData,
 	FunctionDeclData, MethodDeclData, ConstructorDeclData, ArrowFunctionData, FunctionExprData, TestDeclData,
 	HiddenStdConvData, TypeAssertionData,
@@ -7,10 +7,11 @@ import {
 import { forEachChild } from "../ast/visitor";
 import { env } from "std/process";
 import { CheckerContext } from "./context";
-import { receiverOf, calledRoutineType } from "./effects";
+import { receiverOf } from "./effects";
 import { isPrimitiveKind, skipModifier } from "./types";
-import { carriesPointer, formalAt, calleeMayWrite } from "./varPartitions";
+import { carriesPointer, calleeMayWrite } from "./varPartitions";
 import { MoveScan, MoveEvent, numberNodes, reachingMove } from "./moveCheck";
+import { Passed, isRefFormal, passedOf } from "./refExclusive";
 import {
 	Place, PlaceScope, RootKind, StepKind, Overlap, placeScope, placeOf, sourcesOf, overlap, structuralOverlap, placeText,
 } from "./places";
@@ -30,11 +31,6 @@ interface Unit {
 	body: Node;
 	calls: Node[];
 	moves: Node[];
-}
-
-interface Passed {
-	node: Node;
-	formal: Type | null;
 }
 
 export function listMovePaths(ctx: CheckerContext, root: Node | null, modulePath: string = ""): void {
@@ -91,31 +87,12 @@ function say(u: Unit, stage: string, tag: string, at: Node, text: string): void 
 	console.log(line);
 }
 
-function isRefFormal(t: Type | null): boolean {
-	return t != null && t.kind == TypeKind.Var;
-}
-
 function byValueScalar(p: Passed): boolean {
 	if (isRefFormal(p.formal)) return false;
 	const t = skipModifier(p.node.nodeType);
 	if (t == null) return false;
 	return isPrimitiveKind(t.kind) || t.kind == TypeKind.String || t.kind == TypeKind.StringLiteral || t.kind == TypeKind.Enum
 		|| t.kind == TypeKind.EnumLiteral || t.kind == TypeKind.BooleanLiteral || t.kind == TypeKind.NumberLiteral;
-}
-
-function passedOf(call: Node): Passed[] {
-	const fnType = calledRoutineType(call);
-	const recv = receiverOf(call);
-	const out: Passed[] = [];
-	let offset: int32 = 0;
-	if (recv != null) {
-		const ext = call.flags.has(NodeFlag.ExtCall);
-		out.push({ node: recv, formal: ext ? formalAt(fnType, 0) : null });
-		offset = ext ? 1 : 0;
-	}
-	const args = (call.data as CallExprData).arguments;
-	for (let i = 0; i < args.length; i += 1) { out.push({ node: args[i], formal: formalAt(fnType, (i as int32) + offset) }); }
-	return out;
 }
 
 function crossesShared(p: Place): boolean {

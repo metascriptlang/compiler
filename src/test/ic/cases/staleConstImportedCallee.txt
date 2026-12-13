@@ -1,0 +1,41 @@
+A module const is judged immutable when no statement before it starts a task, and a local bound to it then
+borrows it. The const's module never changes; the function its earlier statement calls, in a module it
+imports, starts an actor after the edit, so the const is no longer immutable and the reader must copy it.
+The reader is edited in the same step so it is lowered again and reads the verdict afresh.
+The actor type exists in both versions, so the edit changes a body, not a type layout.
+#!VERIFY
+#!FILE b.ms
+actor Ticker {
+	n: int32 = 0;
+}
+export function kick(): int32 {
+	return 1;
+}
+#!FILE a.ms
+import { kick } from "./b";
+export const started = kick();
+export const WORD: string = "alpha" + "beta";
+#!FILE main.ms
+import { WORD, started } from "./a";
+function wordLength(): int32 {
+	const w = WORD;
+	return w.length;
+}
+console.log(wordLength(), started);
+#!STEP expect: 9 1
+#!FILE b.ms
+actor Ticker {
+	n: int32 = 0;
+}
+export function kick(): int32 {
+	const t = new Ticker();
+	return 2;
+}
+#!FILE main.ms
+import { WORD, started } from "./a";
+function wordLength(): int32 {
+	const w = WORD;
+	return w.length;
+}
+console.log(wordLength(), started, "!");
+#!STEP expect: 9 2 !

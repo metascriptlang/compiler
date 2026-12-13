@@ -1,40 +1,23 @@
 // Raiser VM — Host function table: the std bridges every Raiser run gets, compile-time or loaded
 //
 // Registers wrappers for the std/* native externs Raiser can call from
-// bytecode via the `CallHost` opcode. Each wrapper unboxes RaiserValue
-// arguments, calls the underlying MS-level std function (which dispatches
-// to a host shim during bootstrap, or to a C native after self-host), and
-// boxes the return.
-//
-// Most bridges return SCALAR types only (string / int / float / bool-as-int).
-// Result<T,E>, arrays, and objects are constructed inside Raiser bytecode by
-// the calling MS code (via NewObject/StoreField opcodes after Phase 3 lowers
-// `Result.ok(x)` to `{ok: true, value: x}`), so those bridges never need heap
-// access. The one exception is the Node child accessors (msNodeChildCount/At),
-// which dereference Object/Array handles through the active-VM heaps that
-// vmHandleCallHost publishes via setActiveHostHeaps.
+// bytecode via the `CallHost` opcode. A `registerHostFn` bridge unboxes its
+// RaiserValue arguments, boxes its return, and reaches objects, arrays and bytes
+// through the heaps vmHandleCallHost publishes via setActiveHostHeaps. A
+// `registerInPlaceHostFn` bridge reads and writes only the VM it is handed
+// (`hostArg*` / `hostReturn*`); nothing is published for it.
 //
 // For natives that use the errno-poll pattern (`msFsReadFile` + `msFsLastErrno`),
 // the bridge stores last-error in a module-level slot that the matching getter
 // bridge returns. Mirrors the C runtime contract exactly.
 //
 // Naming: registry key matches the C extern name (`msFsExists`, etc.) — that
-// is what `Symbol.nativeName` carries through to codegen in Phase 4. The
+// is what `Symbol.nativeName` carries through to codegen. The
 // bridge itself can call any equivalent MS-level wrapper available in the
 // current host.
 //
-// === TODO: Auto-scanner ===
-// This file is currently hand-maintained — each new `extern function msXxx(...)`
-// in std/* must be paired with a `_bridgeMsXxx` here. A small compiler-build
-// tool (~1 day of work) would:
-//   1. Walk the symbol table after the std/* check pass.
-//   2. Filter symbols with `nativeName != ""` (extern decls).
-//   3. Derive a bridge signature from the MS type (e.g. `(string) → string`).
-//   4. Generate the bridge source + the `registerHostFn` call.
-//   5. Emit into a generated file (e.g. `_generated/hostTable.gen.ms`).
-// Until then, additions need 2 lines per native: one bridge function + one
-// `registerHostFn` line. The cost is bounded — ~20 bridges cover the fs +
-// process surface that @comptime actually uses today.
+// The table is hand-maintained: a new `extern function msXxx(...)` in std/* that
+// Raiser must call needs its bridge function and its registration here.
 
 import {
 	RaiserValue, RaiserValueKind, RaiserObjectHeap, RaiserArrayHeap, raiserNil,
@@ -70,7 +53,7 @@ import {
 	ensureDir, removeAll, copyFile, cwd, env, execPath,
 } from "../utils/system";
 import { writeFileBytes, writeFileExclusive, copyFileExclusive, chmod, mkdirExclusive, readLines, writeLines } from "std/fs";
-import { platform, arch, pid as ownPid, env as machineEnv, envPairs, exec, argv, execFile, execFileResult } from "std/process";
+import { platform, arch, pid as ownPid, env as machineEnv, envPairs, argv, execFile, execFileResult } from "std/process";
 import { readLine, readBytes, writeStdout, writeStderr, stdinHasData, stdinDisableBuffering } from "std/io";
 import { utf8String, findBytesFrom, byteEqAt, asciiWords } from "std/core/string/bytes";
 import { wellFormedPrefix } from "std/core/string/utf8Repair";
@@ -89,9 +72,9 @@ import { asciiLower, asciiUpper, isSpaceByte, repeat, reverse, equalsIgnoreCase 
 import { resolveRuntimeDir } from "../utils/path";
 import { join, resolve } from "std/fs/path";
 import { IoError, IoErrorKind } from "std/io/errors";
-import { ProcessErrorKind } from "std/process/errors";
-import { ChildCore, spawnChild, spawnUnsupported, captureShell, captureArgv, runInherited } from "std/process/native";
+import { ChildCore, spawnChild, spawnUnsupported, runInherited } from "std/process/native";
 import { ExecFileResult } from "std/process/outcome";
+import { captureKey, decodeCapture, runCapture } from "./processCapture";
 import { FetchOptions, HttpResponse, HttpError, fetch, fetchSync } from "std/core/fetch";
 import { ZipReader, ZipWriter } from "std/compress/zip";
 import { HashAlgorithm, init as cryptoInit, cleanup as cryptoCleanup, encodedHash, digestSync, isHashSupported } from "std/crypto/pure/coreNative";
@@ -105,6 +88,7 @@ export interface CompileTimeObserver {
 	read: (path: string) => void;
 	env: (name: string) => void;
 	process: () => void;
+	capture: (key: string, run: () => string) => string;
 }
 
 let _compileTime: CompileTimeObserver | null = null;
@@ -123,6 +107,13 @@ function registerCompileTimeEnv(name: string): void {
 
 function registerCompileTimeProcess(): void {
 	if (_compileTime != null) _compileTime!.process();
+}
+
+// A process run named whole by its arguments: a build records it so a later build can run it again and compare.
+function compileTimeCapture(kind: string, args: string[]): ExecFileResult {
+	const key = captureKey(kind, args);
+	const run = (): string => runCapture(key);
+	return decodeCapture(_compileTime != null ? _compileTime!.capture(key, run) : run());
 }
 
 // --- Errno-poll state ---
@@ -361,13 +352,11 @@ function _vmExecFileResult(r: ExecFileResult): RaiserValue {
 }
 
 function _stdProcessCaptureShell(args: RaiserValue[]): RaiserValue {
-	registerCompileTimeProcess();
-	return _vmExecFileResult(captureShell(unboxString(args[0])));
+	return _vmExecFileResult(compileTimeCapture("captureShell", [unboxString(args[0])]));
 }
 
 function _stdProcessCaptureArgv(args: RaiserValue[]): RaiserValue {
-	registerCompileTimeProcess();
-	return _vmExecFileResult(captureArgv(unboxString(args[0]), _unboxStringArrayArg(args[1]), unboxString(args[2])));
+	return _vmExecFileResult(compileTimeCapture("captureArgv", [unboxString(args[0]), unboxString(args[2]), ..._unboxStringArrayArg(args[1])]));
 }
 
 function _stdProcessRunInherited(args: RaiserValue[]): RaiserValue {
@@ -388,8 +377,7 @@ function _stdProcessUnsetEnv(args: RaiserValue[]): RaiserValue {
 }
 
 function _stdProcessExecFileResult(args: RaiserValue[]): RaiserValue {
-	registerCompileTimeProcess();
-	return _vmExecFileResult(execFileResult(unboxString(args[0]), args.length > 1 ? _unboxStringArrayArg(args[1]) : [], args.length > 2 ? unboxString(args[2]) : ""));
+	return _vmExecFileResult(compileTimeCapture("execFileResult", [unboxString(args[0]), args.length > 2 ? unboxString(args[2]) : "", ...(args.length > 1 ? _unboxStringArrayArg(args[1]) : [])]));
 }
 
 // --- Network ---
@@ -776,38 +764,14 @@ let _spawnOk: number = 0;
 let _spawnPipeOk: number = 1;
 let _spawnErrno: number = 0;
 
-// ProcessErrorKind: SpawnFailed=0, NotFound=1, NonZeroExit=2,
-// SignalTerminated=3, PipeError=4, Unknown=5
-
-function _resetSpawnStateOk(stdout: string): void {
-	_spawnStdout = stdout;
-	_spawnStderr = "";
-	_spawnExitCode = 0;
-	_spawnSignal = 0;
-	_spawnOk = 1;
-	_spawnPipeOk = 1;
-}
-
-function _setSpawnStateErr(
-	kind: ProcessErrorKind, stdout: string, stderr: string, exitCode: number, signal: number,
-): void {
-	_spawnStdout = stdout;
-	_spawnStderr = stderr;
-	_spawnExitCode = exitCode;
-	_spawnSignal = signal;
-	_spawnOk = kind == ProcessErrorKind.SpawnFailed ? 0 : 1;
-	_spawnPipeOk = kind == ProcessErrorKind.PipeError ? 0 : 1;
-}
-
 function _bridgeMsProcessSpawnSync(args: RaiserValue[]): RaiserValue {
-	registerCompileTimeProcess();
-	const r = exec(unboxString(args[0]));
-	if (r.ok) {
-		_resetSpawnStateOk(r.value);
-	} else {
-		const e = r.error;
-		_setSpawnStateErr(e.kind, e.output, e.errorOutput, e.exitCode as number, e.signal);
-	}
+	const r = compileTimeCapture("exec", [unboxString(args[0])]);
+	_spawnStdout = r.output;
+	_spawnStderr = r.errorOutput;
+	_spawnExitCode = r.exitCode as number;
+	_spawnSignal = r.signal;
+	_spawnOk = r.started ? 1 : 0;
+	_spawnPipeOk = r.pipeOk ? 1 : 0;
 	return boxString(_spawnStdout);
 }
 
@@ -913,8 +877,7 @@ function _bridgeMsProcessExecFile(args: RaiserValue[]): RaiserValue {
 }
 
 function _bridgeMsProcessSpawnSyncArgv(args: RaiserValue[]): RaiserValue {
-	registerCompileTimeProcess();
-	const r = execFileResult(unboxString(args[0]), _unboxStringArrayArg(args[1]), unboxString(args[2]));
+	const r = compileTimeCapture("execFileResult", [unboxString(args[0]), unboxString(args[2]), ..._unboxStringArrayArg(args[1])]);
 	_spawnStdout = r.output;
 	_spawnStderr = r.errorOutput;
 	_spawnExitCode = r.exitCode as number;
@@ -1961,6 +1924,10 @@ function _bridgeMsMaybeGet(vm: RaiserVM): void {
 	hostReturn(vm, v);
 }
 
+function _bridgeMsIsArray(vm: RaiserVM): void {
+	hostReturnBool(vm, hostArg(vm, 0).kind == RaiserValueKind.Array);
+}
+
 function _bridgeMsUnionWrapMaybe(vm: RaiserVM): void {
 	const v = hostArg(vm, 0);
 	if (v.kind == RaiserValueKind.Nil) { hostReturn(vm, raiserNil()); return; }
@@ -1994,6 +1961,7 @@ export function registerRuntimeHosts(): void {
 	registerInPlaceHostFn("msUnionRead", _bridgeMsUnionRead, HostCapability.Pure);
 	registerInPlaceHostFn("msUnionReadMaybe", _bridgeMsUnionReadMaybe, HostCapability.Pure);
 	registerInPlaceHostFn("msUnionWrapMaybe", _bridgeMsUnionWrapMaybe, HostCapability.Pure);
+	registerInPlaceHostFn("msIsArray", _bridgeMsIsArray, HostCapability.Pure);
 	registerInPlaceHostFn("msMaybeGet", _bridgeMsMaybeGet, HostCapability.Pure);
 	registerInPlaceHostFn("msClosureSame", _bridgeMsClosureSame, HostCapability.Pure);
 	registerInPlaceHostFn("std/core/system.msCheckRangeI32", _bridgeMsCheckRangeI32, HostCapability.Pure);

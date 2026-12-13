@@ -22,8 +22,10 @@ import {
 	ExportDeclData,
 	ProgramData,
 } from "../../../ast/node";
+import { JsonValue } from "std/serialize/json/types";
 import {
 	lspExtractPosition,
+	lspInvalidParams,
 	dbGetSource,
 	lspEnsureFileLoaded,
 	documentUri,
@@ -217,10 +219,12 @@ function lspSearchHeaderForName(
 
 export function handleDefinition(
 	id: string,
-	params: string,
+	params: JsonValue,
 	db: TransAmDb,
 ): string {
-	const pos = lspExtractPosition(params, db);
+	const cursor = lspExtractPosition(params, db);
+	if (!cursor.ok) return lspInvalidParams(id, "textDocument/definition", cursor.error);
+	const pos = cursor.value;
 	const path = lspUriToPath(pos.uri);
 
 	const program = dbParse(db, path);

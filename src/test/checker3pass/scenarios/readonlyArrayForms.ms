@@ -82,6 +82,32 @@ test "readonly-array: a method that writes its receiver is refused" {
 	}
 }
 
+test "readonly-array: Array.isArray narrows a readonly array to itself, read through as its own elements" {
+	for (const body of [
+		"function f(xs: readonly string[] | Map<string, string>): string { return Array.isArray(xs) ? xs.join(\"+\") : \"other\"; }\n",
+		"function f(xs: readonly string[]): string { return Array.isArray(xs) ? xs.join(\",\") : \"no\"; }\n",
+		"function f(xs: readonly Item[] | string): int32 { return Array.isArray(xs) ? xs[0].n : typeof xs === \"string\" ? xs.length : 0; }\n",
+	]) {
+		const errors = refusals(ITEM + body);
+		assert errors == "", body + " -> " + errors;
+	}
+}
+
+test "readonly-array: the false branch of Array.isArray keeps a readonly array member, as tsc does" {
+	const text = refusals(ITEM + "function f(xs: readonly string[] | Map<string, string>): number { return Array.isArray(xs) ? 0 : xs.size; }\n");
+	assert text.contains("Property 'size' does not exist on type 'readonly string[] | Map<string, string>'"), text;
+}
+
+test "readonly-array: a readonly array narrowed by Array.isArray stays readonly" {
+	for (const body of [
+		"function f(xs: readonly Item[] | Map<string, string>, i: Item): void { if (Array.isArray(xs)) xs.push(i); }\n",
+		"function f(xs: readonly Item[], i: Item): void { if (Array.isArray(xs)) xs.push(i); }\n",
+	]) {
+		const text = refusals(ITEM + body);
+		assert text.contains("is a readonly array"), body + " -> " + text;
+	}
+}
+
 test "readonly-array: a readonly array never converts back to a writable one" {
 	for (const body of [
 		"function f(xs: readonly Item[]): void { const w: Item[] = xs; }\n",

@@ -23,24 +23,26 @@ import {
 	ObjectLiteralData, ArrayLiteralData, ConditionalExprData,
 	ThrowStmtData, SwitchStmtData, SwitchCaseData,
 	FunctionDeclData,
-	MoveExprData, SpreadExprData, NewExprData,
+	MoveExprData, SpreadExprData, NewExprData, UpdateExprData,
 	ExportDeclData, ProgramData,
 	TypeAssertionData, HiddenStdConvData, AttachedOp,
 } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
+import { isAssignOp } from "../ast/operators";
 import { getAttachedOp, unwrapRef, unwrapRefNullUnion } from "../checker/types";
 import { lookupInstanceHook } from "../checker/instantiate";
 import { setFlag, hasFlag, isCursorSym, SymbolFlag, routineFlagSet, RoutineFlag } from "../checker/symbol";
 import { routineFlags } from "../checker/context";
 import { parseSource } from "../parser/statements/validation";
 import { checkProgram } from "../checker/checkPass";
-import { CK_ROOT_OF, Partitions, createPartitions, variableId, registerVariable as registerPartitionVariable, ufRoot, ufConnect, potentialMutation, dangerousMutation, containsPointer } from "../checker/varPartitions";
+import { CK_ROOT_OF, Partitions, createPartitions, variableId, registerVariable as registerPartitionVariable, ufRoot, ufConnect, potentialMutation, dangerousMutation, containsPointer, holdsRefOrPtr } from "../checker/varPartitions";
 import { calledRoutineType, judgedImmutableModuleConst, isViewCall, receiverOf, routineBody, viewCallSources } from "../checker/effects";
-import { ANY_HEAP_SLOT, APPEND_SLOT, UNOWNED_TARGET_SLOT, addressSlots, callerDefsOf, callsPlainRoutine, canAlias, canOwn, collectsHeld, createRoutineDecls, createWriteSummaries, holdsUnownedRead, isAssign, LocalDefs, mayWrite, noteHeldAcrossCallbacks, reachesModuleState, readsArrayData, readsUnownedEdge, releasesAnything, retainsArg, runsCallbacks, runsHooks, stepSlot, storesUnownedEdge, valueFieldSlots, viewReturnSlots, WriteEffects } from "./writeEffects";
+import { ANY_HEAP_SLOT, APPEND_SLOT, UNOWNED_TARGET_SLOT, addressSlots, callerDefsOf, callsPlainRoutine, canAlias, canOwn, collectsHeld, createRoutineDecls, createWriteSummaries, holdsUnownedRead, LocalDefs, mayWrite, noteHeldAcrossCallbacks, reachesModuleState, readsArrayData, readsUnownedEdge, releasesAnything, retainsArg, runsCallbacks, runsHooks, stepSlot, storesUnownedEdge, valueFieldSlots, viewReturnSlots, WriteEffects } from "./writeEffects";
 import { makeCtx } from "../transform/testUtil";
 import { RcInfo, classifyType } from "./classify";
 import { isAwaitable, isReadonlyView, withoutReadonlyView, ownedEdgeOf, isSinkTypeForParam } from "../checker/types";
 import { skipConvDfa } from "./alias";
+import { checkedScalarTarget } from "../transform/native/intCheckInject";
 
 // ===== VarFlag (per-variable analysis flags) =====
 
@@ -62,6 +64,13 @@ let restsOn: int32[][] = [];
 let bindSites: Node[] = [];
 let bindTimes: int32[] = [];
 let analysis: WriteEffects | null = null;
+let cursorLog: Symbol[] | null = null;
+
+export function logInferredCursors(log: Symbol[] | null): Symbol[] | null {
+	const outer = cursorLog;
+	cursorLog = log;
+	return outer;
+}
 let closureNames: HashMap<Node, Symbol[]> = new HashMap<Node, Symbol[]>();
 let holderNames: HashMap<Symbol, Symbol[]> = new HashMap<Symbol, Symbol[]>();
 let capturedLocals: Symbol[] = [];
@@ -377,7 +386,7 @@ function bindsOwnerThatCanHold(site: Node, view: Symbol | null, held: Type | nul
 function reassignedAfter(p: Partitions, vid: int32, time: int32): boolean {
 	for (let k = 0; k < writeSites.length; k += 1) {
 		const site = writeSites[k];
-		if (writeTimes[k] > time && site.kind == NodeKind.BinaryExpr && isAssign((site.data as BinaryExprData).operator) && variableId(p, getIdentSym((site.data as BinaryExprData).left)) == vid) return true;
+		if (writeTimes[k] > time && site.kind == NodeKind.BinaryExpr && isAssignOp((site.data as BinaryExprData).operator) && variableId(p, getIdentSym((site.data as BinaryExprData).left)) == vid) return true;
 	}
 	return false;
 }
@@ -461,7 +470,7 @@ function isViewArg(arg: Node): boolean {
 
 function potentialMutationViaArg(p: Partitions, arg: Node): void {
 	if (arg == null || arg.kind == NodeKind.HiddenAddr) return;
-	if (!containsPointer(arg.nodeType, 0)) return;
+	if (!holdsRefOrPtr(arg.nodeType, 0)) return;
 	const roots: Symbol[] = [];
 	allRoots(p, arg, roots);
 	for (const r of roots) { potentialMutation(p, r); }
@@ -845,7 +854,7 @@ function namesOf(routine: Node): Symbol[] {
 			},
 			NodeKind.BinaryExpr => {
 				const bd = n.data as BinaryExprData;
-				if (isAssign(bd.operator)) assignedLocal(bd.left);
+				if (isAssignOp(bd.operator)) assignedLocal(bd.left);
 			},
 			NodeKind.UpdateExpr => assignedLocal((n.data as { updateOp: string, updateArg: Node, isPrefix: boolean }).updateArg),
 			NodeKind.HiddenAddr => assignedLocal(n),
@@ -1049,6 +1058,17 @@ function deps(w: WriteEffects, p: Partitions, dest: Symbol | null, src: Node): v
 	}
 }
 
+function writeThroughPath(p: Partitions, target: Node, intoValueRootsOnly: boolean): Symbol[] {
+	const roots: Symbol[] = [];
+	allRoots(p, target, roots);
+	if (target.kind != NodeKind.Identifier) {
+		for (const r of roots) {
+			if (!intoValueRootsOnly || !isHeapHandle(r)) potentialMutation(p, r);
+		}
+	}
+	return roots;
+}
+
 function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 	if (node == null) return;
 	p.abstractTime += 1;
@@ -1075,11 +1095,7 @@ function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 				trav(w, p, d.right);
 				p.inAsgnSource -= 1;
 
-				const lhsRoots: Symbol[] = [];
-				allRoots(p, d.left, lhsRoots);
-				if (d.left.kind != NodeKind.Identifier) {
-					for (const r of lhsRoots) { potentialMutation(p, r); }
-				}
+				const lhsRoots = writeThroughPath(p, d.left, false);
 				if (d.left.kind == NodeKind.Identifier || !holdsOnlyReadonlyViews(d.left.nodeType)) connectStore(p, lhsRoots, d.left.nodeType, d.right);
 				recordWrite(p, node);
 
@@ -1088,8 +1104,14 @@ function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 				if (lhs != null) deps(w, p, lhs, d.right);
 			} else {
 				trav(w, p, d.right);
+				if (isAssignOp(d.operator)) writeThroughPath(p, d.left, true);
 				recordWrite(p, node);
 			}
+		},
+		NodeKind.UpdateExpr => {
+			const target = (node.data as UpdateExprData).updateArg;
+			trav(w, p, target);
+			writeThroughPath(p, target, true);
 		},
 
 		NodeKind.Identifier => {
@@ -1100,6 +1122,8 @@ function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 			const d = node.data as CallExprData;
 			trav(w, p, d.callee);
 			for (const arg of d.arguments) { trav(w, p, arg); }
+			const checkedTarget = checkedScalarTarget(node);
+			if (checkedTarget != null) writeThroughPath(p, checkedTarget, true);
 			if (readsUnownedEdge(node)) return;
 
 			const keptRoots: Symbol[] = [];
@@ -1353,7 +1377,10 @@ export function inferCursors(w: WriteEffects, body: Node): LocalDefs | null {
 	analysis = w;
 	try {
 		const defs = callerDefsOf(w, body);
-		for (const sym of inferCursorsIn(w, body, defs)) { setFlag(sym, SymbolFlag.Cursor); }
+		for (const sym of inferCursorsIn(w, body, defs)) {
+			if (cursorLog != null && !hasFlag(sym, SymbolFlag.Cursor)) cursorLog!.push(sym);
+			setFlag(sym, SymbolFlag.Cursor);
+		}
 		return defs;
 	} finally {
 		analysis = null;
@@ -1652,6 +1679,23 @@ test "passing a value without references keeps the borrow a cursor" {
 	assert isCursorNamed(body, "c");
 }
 
+const SYS = "struct Curve { keys: Vec<float32>; }\nstruct Sys { curve: Curve; count: int32; }\nfunction alive(s: Sys): boolean { return s.count > 0; }\n";
+
+test "passing a value struct that holds a Vec by value keeps the borrow a cursor" {
+	const body = inferredNamed(SYS + "function f(all: Vec<Sys>): boolean { const s = all[0]; return alive(s); }", "f");
+	assert isCursorNamed(body, "s");
+}
+
+test "passing a struct that holds a class by value ends the borrow" {
+	const body = inferredNamed(BOXES + "struct Pack { box: Box; tags: Vec<int32>; }\nfunction look(p: Pack): void { show(p.box.v); }\nfunction f(all: Vec<Pack>): void { const p = all[0]; look(p); show(p.box.v); }", "f");
+	assert !isCursorNamed(body, "p");
+}
+
+test "passing a struct that holds a Vec of class refs by value ends the borrow" {
+	const body = inferredNamed(BOXES + "struct Bag { boxes: Vec<Box>; }\nfunction look(b: Bag): void { show(b.boxes[0].v); }\nfunction f(all: Vec<Bag>): void { const b = all[0]; look(b); show(b.boxes[0].v); }", "f");
+	assert !isCursorNamed(body, "b");
+}
+
 test "pushing the borrow into another array keeps it a cursor" {
 	const body = inferredNamed(BOXES + "function f(src: Box[], dst: Box[]): void { const b = src[0]; dst.push(b); show(b.v); }", "f");
 	assert isCursorNamed(body, "b");
@@ -1738,6 +1782,28 @@ const ENTRIES = BOXES + "struct Narrow<T> { h: int64; k: T; }\n"
 	+ "struct Wide<K, V> { h: int64; k: K; v: V; }\n"
 	+ "function putNarrow<T>(arr: Narrow<T>[], n: Narrow<T>): void { arr[0] = n; }\n"
 	+ "function putWide<K, V>(arr: Wide<K, V>[], n: Wide<K, V>): void { arr[0] = n; }\n";
+
+const HOOKED = "struct R { id: int32; }\nfunction onDestroy(this ref r: R): void {}\nfunction take(n: int32): void {}\n";
+
+test "a value local whose field a compound assignment writes is not a cursor" {
+	const body = inferredNamed(HOOKED + "function f(a: R): void { let c = a; c.id += 10; take(c.id); }", "f");
+	assert !isCursorNamed(body, "c");
+}
+
+test "a value local whose field a step writes is not a cursor" {
+	const body = inferredNamed(HOOKED + "function f(a: R): void { let c = a; c.id++; take(c.id); }", "f");
+	assert !isCursorNamed(body, "c");
+}
+
+test "a value local that is only read stays a cursor" {
+	const body = inferredNamed(HOOKED + "function f(a: R): void { let c = a; take(c.id); }", "f");
+	assert isCursorNamed(body, "c");
+}
+
+test "a class handle whose field a compound assignment writes stays a cursor" {
+	const body = inferredNamed("class C { n: int32 = 0; }\nfunction take(n: int32): void {}\nfunction f(o: C): void { const q = o; q.n += 5; take(q.n); }", "f");
+	assert isCursorNamed(body, "q");
+}
 
 test "a callee that stores a whole element of another value struct type keeps the cursor" {
 	const body = inferredNamed(ENTRIES + "function f(src: Wide<string, Box>[], dst: Narrow<string>[], n: Narrow<string>): void { const c = src[0].v; putNarrow(dst, n); show(c.v); }", "f");

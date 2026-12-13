@@ -1,4 +1,4 @@
-Two importers of a library that is lowered again because it declares a macro each keep a unit while the library is lowered fresh: the hook routines of the result type the library returns are the library's, and no loaded importer calls a routine of its own.
+Two importers of a library that declares a macro keep a unit beside the library's own: the hook routines of the result type the library returns are the library's, and no loaded importer calls a routine of its own.
 #!FILE lib.ms
 import { Node } from "std/meta";
 export macro five(): Node {
@@ -42,4 +42,4 @@ console.log(second(1) + other());
 import { second } from "./second";
 import { other } from "./other";
 console.log(second(1) + other() + 1);
-#!STEP expect: 12; lowered-loaded: first.ms other.ms second.ms
+#!STEP expect: 12; lowered-loaded: first.ms lib.ms other.ms second.ms

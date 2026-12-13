@@ -1,0 +1,47 @@
+A module const of an immortal shape is judged immutable when no statement before it starts a task, and its module's
+initialization then immortalizes it. The statement before it calls a method through its base class; the override lives
+in a module the const's module does not import, which the entry imports first, and starts an actor after the edit,
+so the const is no longer immutable and the module stops immortalizing it. The const's module and its imports do not
+change, so a unit stored for it must not carry the immortalize call of the earlier verdict.
+#!VERIFY
+#!FILE job.ms
+export class Job {
+	run(): int32 {
+		return 1;
+	}
+}
+export function pickJob(fast: boolean): Job {
+	return new Job();
+}
+#!FILE fast.ms
+import { Job } from "./job";
+actor Ticker {
+	n: int32 = 0;
+}
+export class Fast extends Job {
+	override run(): int32 {
+		return 3;
+	}
+}
+#!FILE a.ms
+import { pickJob } from "./job";
+export class Node { kids: Node[] = []; }
+export const started = pickJob(false).run();
+export const ROOT: Readonly<Node> = new Node();
+#!FILE main.ms
+import { Fast } from "./fast";
+import { Node, ROOT, started } from "./a";
+console.log(ROOT.kids.length, started, new Fast().run());
+#!STEP expect: 0 1 3
+#!FILE fast.ms
+import { Job } from "./job";
+actor Ticker {
+	n: int32 = 0;
+}
+export class Fast extends Job {
+	override run(): int32 {
+		const t = new Ticker();
+		return 4;
+	}
+}
+#!STEP expect: 0 1 4

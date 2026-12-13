@@ -4,3 +4,7 @@ import "./raiserChunks";
 import "./viewStructWrites";
 import "./viewStructTemporaries";
 import "./keptSessionAfterSessionless";
+import "./droppedSessionSymbols";
+import "./keptSessionMacros";
+import "./keptSessionsApart";
+import "./keptSessionEntries";

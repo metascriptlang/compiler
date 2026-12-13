@@ -1,4 +1,5 @@
 import { Arg, Command, LazyPath, option, systemCommand, writeFiles } from "std/build";
+import { roomOverTheMeasuredPeak } from "../gate/lanes";
 import { msc } from "./compiler";
 import { repoPath, sources } from "./paths";
 
@@ -16,7 +17,7 @@ export const laneRun = option(
 	"",
 );
 const killItsWindowsProcessTrees = `if [ -r "/proc/$lane/winpid" ]; then for w in $(ps | awk -v g="$lane" '$1 !~ /^[0-9]+$/ { $1 = ""; $0 = $0 } $3 == g { print $4 }'); do taskkill //T //F //PID "$w" >/dev/null 2>&1; done; fi; `;
-const withTrailer = 'limit=$1; shift; t0=$SECONDS; late=0; set -m; "$@" 2>&1 & lane=$!; set +m; while kill -0 "$lane" 2>/dev/null; do if [ $((SECONDS - t0)) -ge "$limit" ]; then late=1; ' + killItsWindowsProcessTrees + 'kill -KILL -- "-$lane" 2>/dev/null; break; fi; sleep 0.2; done; wait "$lane" 2>/dev/null; rc=$?; kill -KILL -- "-$lane" 2>/dev/null; [ $late = 0 ] || printf "\\nTIMEOUT after %ss, process tree killed\\n" "$limit"; printf "\\nSECS=%d\\nRC=%d\\nEND\\n" $((SECONDS - t0)) $rc';
+const withTrailer = 'limit=$1; shift; t0=$SECONDS; late=0; set -m; "$@" 2>&1 & lane=$!; set +m; while kill -0 "$lane" 2>/dev/null; do if [ $((SECONDS - t0)) -ge "$limit" ]; then late=1; ' + killItsWindowsProcessTrees + 'kill -KILL -- "-$lane" 2>/dev/null; break; fi; sleep 0.2; done; wait "$lane" 2>/dev/null; rc=$?; kill -KILL -- "-$lane" 2>/dev/null; [ $late = 0 ] || { rc=137; printf "\\nTIMEOUT after %ss, process tree killed\\n" "$limit"; }; printf "\\nSECS=%d\\nRC=%d\\nEND\\n" $((SECONDS - t0)) $rc';
 const exitsWithItsLane = withTrailer + '; exit $rc';
 
 const testMode = option("testMode", "how the test lanes build their test binaries: release (-O2 without LTO) or debug (-O0 with UB checks, which the release ladder runs)", "release");
@@ -35,7 +36,7 @@ const selected = option(
 const requested = selected == "" ? [] : selected.split(",");
 const scheduled: string[] = [];
 export const lanes = writeFiles();
-const noColourVariable = ["suite", "tests", "fmt", "cache", "crypto", "tools"];
+const noColourVariable = ["suite", "tests", "own", "fmt", "cache", "crypto", "tools"];
 
 export function positiveOption(
 	name: string,
@@ -75,12 +76,6 @@ export function addLaneLog(name: string, node: Command): LazyPath {
 	return log;
 }
 
-const testsLaneMeasuredPeak = 8811 * 1024 * 1024;
-const suiteLaneMeasuredPeak = 8296 * 1024 * 1024;
-function roomOverTheMeasuredPeak(lane: string): number {
-	return lane == "suite" ? Math.ceil(suiteLaneMeasuredPeak * 1.15) : lane == "tests" ? Math.ceil(testsLaneMeasuredPeak * 1.15) : 0;
-}
-
 function boundedBy(
 	exitsWithLane: boolean,
 	lane: string,
@@ -109,12 +104,27 @@ export function bounded(
 	return boundedBy(false, lane, description, command, env, inputs, limit);
 }
 
+const RUN_FILE_ENDINGS = [".sh", ".ms", ".mjs"];
+
+function fileItRunsUndeclared(command: Arg[], inputs: LazyPath[]): string | null {
+	for (const arg of command) {
+		if (typeof arg != "string") continue;
+		const word: string = arg;
+		if (word.startsWith("-") || word.includes(" ") || !word.includes("/")) continue;
+		if (!RUN_FILE_ENDINGS.some((ending: string): boolean => word.endsWith(ending))) continue;
+		if (!inputs.some((input: LazyPath): boolean => input.sub == word || word.startsWith(`${input.sub}/`))) return word;
+	}
+	return null;
+}
+
 export function laneNode(
 	name: string,
 	command: Arg[],
 	env: Record<string, Arg> = {},
 	inputs: LazyPath[] = sources,
 ): Command {
+	const undeclared = fileItRunsUndeclared(command, inputs);
+	if (undeclared != null) throw new Error(`lane ${name} runs ${undeclared}, which its inputs do not name: an edit to it would reuse a stored green`);
 	const node = boundedBy(true, laneGroup(name), `lane ${name}`, command, env, inputs, laneLimit);
 	addLaneLog(name, node);
 	return node;

@@ -9,8 +9,8 @@ import { linkFlags, linkObjects } from "../utils/linkState";
 
 import { iterableElemType, asyncIteratorYield, errorType, stringType, booleanType, inferredType, noneType, isUnresolvedType, propagateReadonlyView, isReadonlyView, float64Type, voidType, nullType, createClosureType, closureStorageType, withoutUnowned, withoutOwned, createPromise, typeDisplayName, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, detectUnionDiscriminant, collectStringDiscriminantValues, destrPositionalElemType, destrIterates, destrNamedFieldType, destrRestElemType, destrObjectRestType, destrDefaultedType, PEEL_MAX_DEPTH, isMaybeType, peelToStructOrUnion, hasGenericParams, createArray, substituteParams, unwrapRef, numberType, findViewType, viewShown, ownedAlternativeOf, getProperty, declGenericParams, duVariantMark, duVariantsFrom, peelTransparentInstance, withoutReadonlyView, symGenericParams, classParentOf, classDeclaredParentOf, isOutParam, typedArrayElement, createSpan, isPlainDataType, heldForProcess } from "./types";
 import { AffineTracker, saveConsumeState, restoreConsumeState, collectNewConsumes, mergeConsumeBranches, isConsumedName, removeConsumedName, symbolConsumeKey, leaveConsumeScope, markConsumedName, isMovedKey, MOVED_PREFIX } from "./spawnAffinity";
-import { Scope, ScopeKind, SymbolTable, classDeclNodeOf, defineSymbol, lookupSymbol, lookupLocal, isFrameValue, makeSymbol, openScope, closeScope, addSymbolToScope, setFlag, hasFlag, noInitFlag, markConsumed, SymbolFlag, globalScope, moduleScopeSymbols, RoutineFlag, routineFlagSet, NamedSymbol, parentClassSymOf } from "./symbol";
-import { findAllExtensionsByName, getExtFnType, getExtTypeName, isStaticExtensionFlag, markUsedIn, CheckerContext, CheckerError, startDispatchCapture, endDispatchCapture, isExportedBy, isPreludeExport, CancelCtx, addRuntimeConverter, JsImportEntry, createContext, createContextWithCache, createModuleContextWithCache, addError, addFatalError, addWarning, addWarningRange, addHintRange, hasErrors, errorCount, createExtensionRegistry, registerExtension, createExtMethod, reexportExt, ExtensionMethod, ExportRegistry, ExportedSymInfo, registerModuleExports, findModuleExports, buildExportInfo, collectExports, isCancelled, stopForInput, isGenericFn, sgRecordSym, isEngineCheckMode, dispatchOverriddenEntry, dispatchDeclaredEntry, DispMethodEntry, isLifecycleHookName, getExtReceiverType, stampOwner, nextDisamb, stdSymbol, createExportRegistry, createLayeredExtensionRegistry, exportedExtensionLayer, extensionsOf, ExtensionRegistry, filterExtsByReceiverType, hasAccessor, extDeclaresReceiver, noteDefaultCheckedAtDeclaration, noteDefaultSource, dispatchMethodOf } from "./context";
+import { Scope, ScopeKind, classDeclNodeOf, defineSymbol, lookupSymbol, lookupLocal, isFrameValue, makeSymbol, openScope, closeScope, addSymbolToScope, setFlag, hasFlag, noInitFlag, markConsumed, SymbolFlag, globalScope, moduleScopeSymbols, RoutineFlag, routineFlagSet, NamedSymbol, parentClassSymOf, isDeclaredCompileTime } from "./symbol";
+import { findAllExtensionsByName, getExtFnType, getExtTypeName, isStaticExtensionFlag, markUsedIn, CheckerContext, CheckerError, startDispatchCapture, endDispatchCapture, isExportedBy, isPreludeExport, CancelCtx, addRuntimeConverter, JsImportEntry, createContext, createContextWithCache, createModuleContextWithCache, addError, addFatalError, addWarning, addWarningRange, addHintRange, hasErrors, errorCount, createExtensionRegistry, registerExtension, reexportExt, ExtensionMethod, ExportRegistry, ExportedSymInfo, registerModuleExports, findModuleExports, buildExportInfo, collectExports, isCancelled, stopForInput, isGenericFn, sgRecordSym, isEngineCheckMode, dispatchOverriddenEntry, dispatchDeclaredEntry, DispMethodEntry, isLifecycleHookName, getExtReceiverType, stampOwner, nextDisamb, stdSymbol, createExportRegistry, createLayeredExtensionRegistry, exportedExtensionLayer, extensionsOf, ExtensionRegistry, filterExtsByReceiverType, hasAccessor, extDeclaresReceiver, dispatchMethodOf } from "./context";
 import { collectFunction, collectClass, collectActor, collectInterface, collectStruct, collectEnumDecl, collectTypeAlias, collectExtern, collectMacro, collectExport, collectDecorated, collectVariable, mintClass, fillClass, mintActor, fillActor, collectTopLevel, collectTopLevelStmt, isComptimeNodeAliasDecl, defineOrError, declSymbol, registerConverter, getDeclName, classMemberDecl, declOfStatement } from "./collectPass";
 import { IdentCache, createIdentCache, getIdentId } from "./idents";
 import { Module, ModuleGraph, createModuleGraph, createModule } from "../module/graph";
@@ -47,7 +47,7 @@ import { REST_NOT_LAST, checkExpr, checkDefaultInParamScope, carryDefaults, chec
 import { engineNodeVirtualKeyType, resolveBorrow, checkEnumExhaustiveness, checkDuplicatePatterns, engineIsCompileErrorSentinel, engineReturnMarshalsToNode, estimateExprEndCol, foldComptimeNodeAliasArgs, macroDepthExceeded, resolveCalleeIdent, rewriteCallAsMacroInvocation, stampCallSite, spliceEndsInValue, unwrapSpliceManyAtExpr, hoistedPrefixSyms, bindRefsTo, coversEveryLiteral, mustCoverEveryValue, reportUncoveredMatch, checkPropagatedErrorAgainst, invokedMacroSym, isDirectiveInvocation, macroDeclOf, markNamesUsed, adoptExpansionResult, foldUserOperatorConstant, typeTraitOf, takeDefaultArgTemps, refusesTypeArm, refuseUnwrittenOut, awaitReturnedThenable, raisedOperand, carriesLength, checkOverloadSets } from "./callResolve";
 import { gensymSplicePrefix, rewindTemplateGensym, beginGensymUnit, templateGensymMark } from "./template";
 import { attachAsyncGeneratorDriver } from "./fit";
-import { widenArrayBrand, releaseOwnedRead, convertStoredUnionRead, storedTypeOfNullRead, fitNode, fitViewLocal, wrapInConv, joinBranchTypes, fitJoinedBranch, settleYields, isGeneratorRoutine, valueOfInPlace, ReadNeed, refuseFunctionTruthiness, checkSwitchCase, kindArmHandled, offersProtocol, widenNumberLiteral, projectNarrowedRead, comparedUnion, widenToSlotUnion, readInStoredLayout, refuseUninstantiatedGenericValue } from "./fit";
+import { widenArrayBrand, releaseOwnedRead, convertStoredUnionRead, storedTypeOfNullRead, fitNode, fitViewLocal, wrapInConv, joinBranchTypes, fitJoinedBranch, settleYields, valueOfInPlace, ReadNeed, refuseFunctionTruthiness, checkSwitchCase, kindArmHandled, offersProtocol, widenNumberLiteral, projectNarrowedRead, comparedUnion, widenToSlotUnion, readInStoredLayout, refuseUninstantiatedGenericValue, refuseGenericRoutineBinding, isGeneratorRoutine } from "./fit";
 import { checkActorMethodModuleState, checkActorNonisolatedField, checkActorStoredClosures, checkActorReplies, checkActorStaticField, checkWasmFunctions, dropsJsSideCode, isJsSideCode } from "./sendable";
 import { DispatchRegistry, createDispatchRegistry, copyDispatchRegistry } from "./dispatchRegistry";
 import { replayDispatchRecords } from "./context";
@@ -187,7 +187,7 @@ function detectSequentialAwaitSpawn(ctx: CheckerContext, node: Node): void {
 	};
 }
 
-// Nim parity (lambdalifting.nim): a statement-position function decl is a
+// As in the reference, a statement-position function decl is a
 // closure candidate like a lambda — rebind as `const name = function-expr` so
 // capture detection/lifting reuse the FunctionExpr path (decl-before-use).
 function rewriteNestedFunctionDecl(ctx: CheckerContext, node: Node): void {
@@ -226,8 +226,7 @@ function rewriteNestedFunctionDecl(ctx: CheckerContext, node: Node): void {
 	node.data = { declName: d.fnName, declType: fnAnnot, initializer: fnExpr, declKind: DeclKind.Const, nameLocation: d.nameLocation };
 }
 
-// Nim enters type symbols into the CURRENT scope (typeDefLeftSidePass ->
-// addInterfaceDeclAt(c, c.currentScope, sym), lookups.nim:435); collectPass only
+// The reference enters type symbols into the CURRENT scope (NIM-REF CK-6); collectPass only
 // registers module-level declarations, so until local declarations are lifted
 // per-block a non-module decl must fail LOUD at the decl — a missed one either
 // dies at the use site, links against nothing (extern), or silently binds a
@@ -239,9 +238,8 @@ function rejectLocalDecl(ctx: CheckerContext, node: Node, what: string): boolean
 	return true;
 }
 
-// Nim registers a local type into the current scope at its point of semantic
-// analysis (typeDefLeftSidePass -> addInterfaceDeclAt(c, c.currentScope, sym))
-// and resolves the right side in that same scope. Reusing the module-level
+// The reference registers a local type into the current scope at its point of
+// semantic analysis (NIM-REF CK-6) and resolves the right side in that same scope. Reusing the module-level
 // collect+resolve pair here does exactly that, because defineSymbol targets
 // table.current. Generic and discriminated-union aliases still go through the
 // instantiation machinery keyed on module-level decls, so they stay gated.
@@ -266,7 +264,7 @@ function checkTypeAliasStmt(ctx: CheckerContext, node: Node): void {
 // module-wide: C keys both the emitted symbol and its include guard by the bare
 // name, so a shadow or a sibling-scope duplicate would silently collapse into
 // whichever definition was emitted first. Shadowing stays rejected until
-// mangling keys on symbol identity the way Nim's getTypeName does.
+// mangling keys on symbol identity (NIM-REF CK-6).
 function claimLocalTypeName(ctx: CheckerContext, node: Node, what: string): boolean {
 	const name = getDeclName(node);
 	if (lookupSymbol(ctx.table, name) != null || ctx.localTypeNames.get(name) != null) {
@@ -966,6 +964,7 @@ function checkVariableDecl(ctx: CheckerContext, node: Node): void {
 			addError(ctx, "cannot infer the element type of an empty array literal — annotate the variable type", d.nameLocation.line, d.nameLocation.column);
 		}
 	}
+	if (declType == null && d.initializer != null) refuseGenericRoutineBinding(ctx, d.initializer, `'${d.declName}'`);
 	if (declType != null && initType != null
 		&& isAwaitable(declType) && !isAffineAwaitable(declType) && isAffineAwaitable(initType)) {
 		declType = initType;
@@ -1106,7 +1105,7 @@ function findFrameValueRead(node: Node): Symbol {
 
 // Lightweight walk of a generic function/method body that calls markUsed for
 // each resolvable Identifier. Full type-checking is deferred to instantiation
-// (parity with Nim's semProcAux), but the unused-import detector would
+// (as in the reference), but the unused-import detector would
 // otherwise flag any symbol referenced only inside generic bodies as unused.
 function markBodyIdentifiersUsed(ctx: CheckerContext, body: Node): void {
 	if (body == null) return;
@@ -1397,7 +1396,7 @@ function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): void {
 	const fnType = sym.symbolType;
 	if (fnType == null || fnType.kind != TypeKind.Function) return;
 	if (recordsConsumed() && returnInferredFromBody(sym)) recordConsumed(sym.modulePath);
-	if (!isUnresolvedType(fnType.typeReturn)) return;
+	if (!isUnresolvedType(fnType.typeReturn) && !hasParamTypedByDefault(sym)) return;
 	const decl = sym.declNode;
 	if (decl == null || sym.overloads.length > 0) return;
 	const local = decl.kind == NodeKind.VariableDecl && _forwardLocals.has(sym);
@@ -1415,7 +1414,7 @@ function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): void {
 		return;
 	}
 	const discarded = discardedCall(ctx, read);
-	if (discarded != null && laterInTheModuleWalk(ctx, sym, decl)) {
+	if (discarded != null && laterInTheModuleWalk(ctx, sym, decl) && !hasParamTypedByDefault(sym)) {
 		_discardedInFlightCalls.push({ call: discarded, sym });
 		return;
 	}
@@ -1426,7 +1425,7 @@ function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): void {
 		const bodyCtx = enterOwnerModule(ctx, sym);
 		const owned = sym.declNode;
 		const fnAfter = sym.symbolType;
-		if (bodyCtx != null && owned != null && fnAfter != null && fnAfter.kind == TypeKind.Function && isUnresolvedType(fnAfter.typeReturn)) {
+		if (bodyCtx != null && owned != null && fnAfter != null && fnAfter.kind == TypeKind.Function && (isUnresolvedType(fnAfter.typeReturn) || hasParamTypedByDefault(sym))) {
 			if (owned.kind == NodeKind.FunctionDecl) demandFunctionBody(bodyCtx, owned, sym);
 			else if (owned.kind == NodeKind.MethodDecl) demandMethodBody(bodyCtx, owned, sym);
 		}
@@ -1434,6 +1433,20 @@ function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): void {
 	} finally {
 		leaveOwner(depth);
 	}
+}
+
+function hasParamTypedByDefault(sym: Symbol): boolean {
+	const decl = sym.declNode;
+	const defaults = decl == null ? null
+		: decl.kind == NodeKind.FunctionDecl ? (decl.data as FunctionDeclData).fnDefaults
+		: decl.kind == NodeKind.MethodDecl ? (decl.data as MethodDeclData).methodDefaults
+		: null;
+	if (defaults == null) return false;
+	const params = sym.symbolType.typeChildren;
+	for (let i = 0; i < defaults.length && i < params.length; i += 1) {
+		if (defaults[i] != null && isUnresolvedType(params[i])) return true;
+	}
+	return false;
 }
 
 function returnInferredFromBody(sym: Symbol): boolean {
@@ -2218,10 +2231,12 @@ function storeFieldType(owner: Type, name: string, held: Type): void {
 	owner.typeChildren[slot] = held;
 }
 
-function settleInferredField(node: Node, pd: PropertyDeclData, classType: Type): void {
+function settleInferredField(ctx: CheckerContext, node: Node, pd: PropertyDeclData, classType: Type): void {
 	const init = pd.propInitializer;
 	if (init == null || init.nodeType == null || isUnresolvedType(init.nodeType) || !isUnresolvedFieldType(node.nodeType)) return;
-	const held = closureStorageType(storedTypeOfNullRead(init, init.nodeType, init.nodeType));
+	const stored = storedTypeOfNullRead(init, init.nodeType, init.nodeType);
+	const held = closureStorageType(stored);
+	if (held != stored) pd.propInitializer = fitNode(ctx, init, held, stored);
 	node.nodeType = held;
 	if (node.resolvedSym != null) node.resolvedSym.symbolType = held;
 	if (!pd.propIsStatic) storeFieldType(unwrapRef(classType), pd.propName, held);
@@ -2331,6 +2346,7 @@ function checkClassMemberNode(ctx: CheckerContext, node: Node, className: string
 				if (inferring) _fieldsInFlight.push(node);
 				checkExpr(ctx, pd.propInitializer, node.nodeType);
 				if (inferring) _fieldsInFlight.pop();
+				if (inferring) refuseGenericRoutineBinding(ctx, pd.propInitializer, `field '${pd.propName}'`);
 				if (!pd.propIsStatic && takeDefaultArgTemps(ctx, hoistMark).length > 0) {
 					addError(ctx, "the initializer of field '" + pd.propName + "' passes an argument that a default value reads, and a field initializer has no statement to bind it in — pass a variable, or assign the field in the constructor",
 						pd.propInitializer.location.line, pd.propInitializer.location.column);
@@ -2338,9 +2354,9 @@ function checkClassMemberNode(ctx: CheckerContext, node: Node, className: string
 				if (node.nodeType != null && pd.propInitializer.nodeType != null) {
 					pd.propInitializer = fitNode(ctx, pd.propInitializer, node.nodeType, pd.propInitializer.nodeType);
 				}
+				if (inferring) settleInferredField(ctx, node, pd, classType);
 				closeScope(ctx.table);
 				ctx.staticInitBoundary = savedBoundary;
-				if (pd.propType == "") settleInferredField(node, pd, classType);
 			}
 		},
 		NodeKind.MethodDecl => {
@@ -2388,6 +2404,7 @@ function checkClassMemberNode(ctx: CheckerContext, node: Node, className: string
 			}
 			if (extendsParentClass(classType)) refuseThisBeforeSuper(ctx, d.ctorBody);
 			node.paramSyms = checkFunctionBody(ctx, ctorSym, ctorParams, d.ctorBody, ctorLocs, ctorDefaults);
+			if (node.nodeType != null && node.nodeType.kind == TypeKind.Function) settleParamsTypedByDefault(node.nodeType, ctorSym.symbolType, 1);
 			noteCtorSunkParams(ctx, ctorSym, node, classType.sym);
 		},
 		NodeKind.BlockStmt => checkStaticBlockMember(ctx, node, classType.sym),
@@ -2432,8 +2449,17 @@ function checkMethodBody(ctx: CheckerContext, node: Node, sym: Symbol, classType
 	attachAsyncGeneratorDriver(ctx, d.methodBody, sym.symbolType.typeReturn, d.methodFlags, d.nameLocation);
 	settleDiscardedCalls(sym);
 	settleSelfReads(ctx, sym);
-	if (node.nodeType != null && node.nodeType != sym.symbolType && node.nodeType.kind == TypeKind.Function) node.nodeType.typeReturn = sym.symbolType.typeReturn;
+	if (node.nodeType != null && node.nodeType != sym.symbolType && node.nodeType.kind == TypeKind.Function) {
+		node.nodeType.typeReturn = sym.symbolType.typeReturn;
+		settleParamsTypedByDefault(node.nodeType, sym.symbolType, 0);
+	}
 	if (d.methodIsStatic) closeScope(ctx.table);
+}
+
+function settleParamsTypedByDefault(held: Type, settled: Type, receiverSlots: int32): void {
+	for (let i = 0; i < held.typeChildren.length && i + receiverSlots < settled.typeChildren.length; i += 1) {
+		if (isUnresolvedType(held.typeChildren[i])) held.typeChildren[i] = settled.typeChildren[i + receiverSlots];
+	}
 }
 
 function openStaticReceiverScope(ctx: CheckerContext, owner: Symbol | null): void {
@@ -2505,18 +2531,6 @@ function checkExportDecl(ctx: CheckerContext, node: Node): void {
 	}
 	checkStmt(ctx, d.exportedDecl);
 }
-
-// ===== Null Narrowing (Fact-Based Model) =====
-// Phase 4: fact-based null narrowing deleted. Narrowing now flows through
-// src/binder/ (CFG construction) and src/checker/flow.ms
-// (getFlowTypeOfReference). The Identifier handler in checkExprPass.ms
-// queries the flow graph per use site — no symbolType mutation, no
-// scope-based fact stack. `narrowFacts`, `addFact`, `addFactNeg`,
-// `applyNarrowing`, `restoreNarrowing`, `saveFacts`, `restoreFacts`,
-// `extractNullCheckedVars`, `collectNullVars`, `removeNullFromType`,
-// `checkNarrowedBranch`, `invalidateFacts`, `factReferencesVar` — all
-// gone. The `checkNarrowedBranch` callers (checkIfStmt, checkBlock
-// guard-clause) now call `checkStmt` directly and rely on the flow graph.
 
 function refuseVoidCondition(ctx: CheckerContext, cond: Node): void {
 	if (cond == null as unknown as Node) return;
@@ -3277,6 +3291,10 @@ function checkReturnStmt(ctx: CheckerContext, node: Node): void {
 			d.argument = wrapInConv(d.argument, returnExpected);
 		}
 	}
+	if (returnExpected == null && !errSentinel && ctx.currentFunction != null) {
+		const owner = ctx.currentFunction.name;
+		refuseGenericRoutineBinding(ctx, d.argument, owner == "<arrow>" ? "the arrow's return type" : owner.startsWith("<") || owner.startsWith("(") ? "the function's return type" : `the return type of '${owner}'`);
+	}
 	// Re-read the post-fitNode type so converter substitutions
 	// (e.g. `expr` → `toNumber(expr)`) are reflected in downstream checks.
 	const finalRetType = d.argument != null ? d.argument.nodeType : retType;
@@ -3454,10 +3472,6 @@ function checkMatchStmt(ctx: CheckerContext, node: Node): void {
 			}
 		}
 
-		// Phase 4: per-arm variant narrowing flows through the binder's
-		// synthesizeMatchArmFlow → TrueCondition → getFlowTypeOfReference path.
-		// The checker no longer needs to push/pop narrowing state here.
-
 		if (cd.caseGuard != null) {
 			checkExpr(ctx, cd.caseGuard, null);
 		}
@@ -3542,7 +3556,7 @@ export function checkFunctionBody(ctx: CheckerContext, sym: Symbol, params: stri
 	ctx.ctorExits = ctx.ctorExitsNext;
 	ctx.ctorExitsNext = null;
 	ctx.currentFunction = sym;
-	const compileTimeBody = sym != null && hasFlag(sym, SymbolFlag.CompileTime);
+	const compileTimeBody = sym != null && isDeclaredCompileTime(sym);
 	if (compileTimeBody) ctx.compileTimeBodyDepth = ctx.compileTimeBodyDepth + 1;
 	// Ref parity: trackProc — scope + param init
 	const savedBlock = ctx.initTracker.currentBlock;
@@ -3584,8 +3598,12 @@ export function checkFunctionBody(ctx: CheckerContext, sym: Symbol, params: stri
 			const at = (paramLocs != null && i < paramLocs.length && paramLocs[i] != null) ? paramLocs[i] : body.location;
 			addError(ctx, "a destructured parameter needs a type annotation", at.line, at.column);
 		}
+		if (defaults != null && i < defaults.length && defaults[i] != null) {
+			const typedByDefault = isUnresolvedType(paramType) && sym != null && sym.symbolType.kind == TypeKind.Function && i < sym.symbolType.typeChildren.length;
+			paramType = checkDefaultInParamScope(ctx, defaults, i, param, paramType);
+			if (typedByDefault) sym.symbolType.typeChildren[i] = paramType;
+		}
 		paramTypes.push(paramType);
-		if (defaults != null && i < defaults.length && defaults[i] != null) checkDefaultInParamScope(ctx, defaults, i, paramType);
 		const paramSym = paramSymbol(ctx, body, i, param, SymbolKind.Parameter, paramType);
 		if (sinkParam) setFlag(paramSym, SymbolFlag.Sink);
 		// Set declaration location for go-to-definition
@@ -3989,7 +4007,7 @@ function bindProgram(ctx: CheckerContext, program: Node): Node[] {
 	bindTemplateBodies(ctx, program);
 	const _c2 = performance.now();
 	ctx.outOfTree.push(program);
-	bindFlowGraph(program, ctx.outOfTree, ctx.flowNodes);  // Phase 1: build the CFG (unused by checker yet — Phase 2 will query)
+	bindFlowGraph(program, ctx.outOfTree, ctx.flowNodes);
 	const moduleNames = bindModuleNames(ctx, program);
 	const _c3 = performance.now();
 	_tCollect = _tCollect + (_c1 - _c0);
@@ -5091,7 +5109,7 @@ export function finishModuleCheck(bound: BoundModule): CheckerContext {
 	ctx.errors = inSourceOrder(ctx.errors);
 	// Register this module's ctx so later cross-module generic instantiation can
 	// re-check cloned bodies in THIS module's scope (resolving private consts,
-	// helper functions, etc.). Reference parity: Nim's graph.ifaces[module].
+	// helper functions, etc.).
 	if (!isEngineCheckMode() && !sharedPreludeOwns(ctx.preludeCtx, ctx.modulePath) && !isCancelled(ctx.cancelCtx, ctx.cancelVersion)) registerModuleCtx(ctx.modulePath, ctx);
 	return ctx;
 }

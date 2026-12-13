@@ -73,6 +73,28 @@ export function parseIntStr(s: string): int32 {
 	return result;
 }
 
+export function parseWholeNumber(s: string, most: int64): int64 {
+	if (s.byteLength == 0 || (s.byteLength > 1 && s.byteAt(0) == "0".code)) return -1;
+	let value: int64 = 0;
+	for (let i = 0; i < s.byteLength; i += 1) {
+		const ch = s.byteAt(i);
+		if (ch < "0".code || ch > "9".code) return -1;
+		const digit = (ch - "0".code) as int64;
+		if (value > (most - digit) / 10) return -1;
+		value = value * 10 + digit;
+	}
+	return value;
+}
+
+test "parseWholeNumber reads plain decimal digits up to its bound and refuses anything else" {
+	assert parseWholeNumber("0", 5) == 0 && parseWholeNumber("4000000000", 9223372036854775807) == 4000000000;
+	assert parseWholeNumber("9223372036854775807", 9223372036854775807) == 9223372036854775807;
+	for (const bad of ["", "-1", "+1", " 1", "1 ", "1x", "01", "9223372036854775808", "99999999999999999999"]) {
+		assert parseWholeNumber(bad, 9223372036854775807) == -1, bad;
+	}
+	assert parseWholeNumber("2147483647", 2147483647) == 2147483647 && parseWholeNumber("2147483648", 2147483647) == -1;
+}
+
 export function numericLiteralIsFloat(s: string): boolean {
 	if (s.byteLength > 2 && s.charAt(0) == "0") {
 		const prefix = s.charAt(1);
@@ -199,6 +221,34 @@ export function parseIntegerLiteral(s: string): int64 {
 // and 9223372036854775808 are the same double, so `value` cannot separate them.
 export function integerLiteralFits(s: string): boolean {
 	return scanInteger(s).fits;
+}
+
+export function integerDefineText(text: string): boolean {
+	let i = text.startsWith("-") || text.startsWith("+") ? 1 : 0;
+	if (i >= text.byteLength || text.byteAt(i) < "0".code || text.byteAt(i) > "9".code) return false;
+	for (; i < text.byteLength; i += 1) {
+		const c = text.byteAt(i);
+		if ((c < "0".code || c > "9".code) && c != "_".code) return false;
+	}
+	return true;
+}
+
+export function defineInteger(text: string): int64 | null {
+	if (!integerDefineText(text)) return null;
+	const negative = text.startsWith("-");
+	const digits = negative || text.startsWith("+") ? text.slice(1, text.length) : text;
+	const scanned = scanInteger(negative ? "-" + digits : digits);
+	if (!scanned.fits || (negative ? scanned.value > 0 : scanned.value < 0)) return null;
+	return scanned.value;
+}
+
+test "defineInteger reads a signed decimal define as int64 and refuses anything else" {
+	assert defineInteger("-5") == -5 && defineInteger("+7") == 7 && defineInteger("1_000") == 1000 && defineInteger("09") == 9;
+	assert defineInteger("4294967296") == 4294967296 && defineInteger("9223372036854775807") == 9223372036854775807;
+	assert defineInteger("-9223372036854775808") == -9223372036854775807 - 1;
+	for (const bad of ["", "-", "abc", "true", "1.5", "0x10", " 1", "1x", "9223372036854775808", "-9223372036854775809", "18446744073709551615", "99999999999999999999"]) {
+		assert defineInteger(bad) == null, bad;
+	}
 }
 
 // Hex/binary/octal literals denote a BIT PATTERN, so they may fill the whole

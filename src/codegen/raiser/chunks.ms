@@ -17,7 +17,7 @@ import { hcrSignatureKey, hcrVariableKey, hcrLayoutKey } from "../../compiler/hc
 import { declaredTypeLayout } from "../../transform/native/hcrIndirect";
 import { isLiteralAlias } from "../../transform/native/hcrLift";
 import {
-	RaiserFuncMap, RaiserGlobalMap, RaiserFunctionSource, RaiserChunkLinks, RaiserRoutineKind,
+	RaiserFuncMap, RaiserGlobalMap, RaiserGlobalEntry, RaiserFunctionSource, RaiserChunkLinks, RaiserRoutineKind,
 	CHUNK_IMPORT_BASE, createFuncMap, createCompState, setRaiserChunkLinks, captureFunctionSources, createCompiledFunction,
 	takeRaiserCompileErrors, restoreRaiserCompileErrors, setRaiserModulePath, currentRaiserCallSite, compileInsideStd,
 	stdCallRefusal, declaredSymbol, constructorKey, classSymOfType,
@@ -61,6 +61,7 @@ export interface RaiserFunctionNote {
 
 export interface RaiserBuiltChunks {
 	set: RaiserChunkSet;
+	rows: ChunkDeclRows[];
 	notes: RaiserFunctionNote[][];   // per chunk in set order, then the program chunk; per function
 	linkDiagnostics: CheckerError[];   // an extern refused against the definition exported under its name
 }
@@ -111,6 +112,7 @@ interface ChunkDecls {
 	copyStmts: HashSet<Node>;
 	notes: RaiserFunctionNote[][];
 	registry: DispatchRegistry;
+	rows: ChunkDeclRows[];
 }
 
 function chunkModuleId(path: string): string {
@@ -190,87 +192,153 @@ function addDecl(table: ChunkDecls, decl: ChunkDecl, byKind: HashMap<Symbol, int
 	return at;
 }
 
-function collectDecls(modules: RaiserModuleInput[], registry: DispatchRegistry, clonedFrom: HashMap<Symbol, Symbol>): ChunkDecls {
-	const table: ChunkDecls = { modules, moduleIds: [], decls: [], routines: new HashMap<Symbol, int32>(), ctors: new HashMap<Symbol, int32>(), inits: new HashMap<Symbol, int32>(), globals: new HashMap<Symbol, int32>(), copyGlobals: new HashMap<Symbol, int32>(), copyStmts: new HashSet<Node>(), notes: [], registry };
-	for (const m of modules) table.moduleIds.push(chunkModuleId(m.modulePath));
-	const keys = new HashMap<string, int32>();
+interface RoutineRow {
+	stmt: Node;
+	decl: ChunkDecl;
+}
+
+interface CtorRows {
+	ctor: ChunkDecl;
+	init: ChunkDecl;
+	body: Symbol | null;
+}
+
+interface ClassRow {
+	stmt: Node;
+	classNode: Node;
+	instance: boolean;
+	methods: ChunkDecl[];
+	ctors: CtorRows[];
+}
+
+interface GlobalRow {
+	stmt: Node;
+	globals: Symbol[];
+}
+
+export interface ChunkDeclRows {
+	routines: RoutineRow[];
+	classes: ClassRow[];
+	globals: GlobalRow[];
+}
+
+let _declRowsBuilt: int32 = 0;
+
+export function declRowsBuiltCount(): int32 {
+	return _declRowsBuilt;
+}
+
+function moduleDeclRows(program: Node, clonedFrom: HashMap<Symbol, Symbol>): ChunkDeclRows {
+	_declRowsBuilt += 1;
+	const rows: ChunkDeclRows = { routines: [], classes: [], globals: [] };
 	const noNodes: Node[] = [];
 	const noSyms: Symbol[] = [];
 	const nullNode = null as unknown as Node;
+	const pd = program.data as ProgramData;
+	for (const stmt of pd.programStmts) {
+		const fnNode = unwrapToFuncDecl(stmt);
+		if (fnNode != null && emitsRoutine(fnNode, (fnNode.data as FunctionDeclData).fnFlags)) {
+			const fd = fnNode.data as FunctionDeclData;
+			const sym = declaredSymbol(fnNode, fd.fnName);
+			const symbol = `${fd.fnName}#${sym.disamb}`;
+			const key = sigKey(sym.symbolType);
+			const copyKey = routineCopyKey(sym, symbol, key, clonedFrom.get(sym));
+			rows.routines.push({ stmt, decl: { kind: ChunkDeclKind.Function, module: -1, sym, fnName: fd.fnName, paramSyms: runtimeParamSyms(fnNode, fd.fnName), body: fd.fnBody, className: "", classBody: noNodes, ctorBody: nullNode, routine: fnNode.resolvedSym, classSym: null, node: fnNode, symbol, key, copyKey } });
+		}
+	}
+	for (const stmt of pd.programStmts) {
+		const classNode = unwrapToClassDecl(stmt);
+		if (classNode == null) continue;
+		const cd = classNode.data as ClassDeclData;
+		const classSym = declaredSymbol(classNode, cd.className);
+		const own = ownClassSym(classSym);
+		const instance = own.instantiatedFrom != null;
+		const home = chunkModuleId(own.modulePath);
+		const memberCopy = (symbol: string, key: string): string => instance ? `${home}/${symbol}/${key}` : "";
+		const row: ClassRow = { stmt, classNode, instance, methods: [], ctors: [] };
+		for (const member of cd.classBody) {
+			if (member.kind != NodeKind.MethodDecl || !emitsRoutine(member, (member.data as MethodDeclData).methodFlags)) continue;
+			const md = member.data as MethodDeclData;
+			const methodKey = `${cd.className}_${md.methodName}`;
+			const sym = declaredSymbol(member, methodKey);
+			const symbol = `${methodKey}#${sym.disamb}`;
+			const key = sigKey(sym.symbolType);
+			row.methods.push({ kind: ChunkDeclKind.Method, module: -1, sym, fnName: methodKey, paramSyms: paramSymbolsOf(member, methodKey), body: md.methodBody, className: "", classBody: noNodes, ctorBody: nullNode, routine: null, classSym: null, node: classNode, symbol, key, copyKey: memberCopy(symbol, key) });
+		}
+		const classKey = sigKey(classSym.symbolType);
+		let ctors: int32 = 0;
+		let signatures: int32 = 0;
+		for (const member of cd.classBody) {
+			if (member.kind != NodeKind.ConstructorDecl) continue;
+			const body = declaredSymbol(member, `${cd.className} constructor`);
+			const nth = isCtorSignature(member) ? ctors : signatures + ctorBodyPosition(body);
+			const suffix = nth == 0 ? "" : `$${nth}`;
+			ctors += 1;
+			if (isCtorSignature(member)) signatures += 1;
+			const sym = constructorKey(classSym, body);
+			const ctd = member.data as ConstructorDeclData;
+			const ctorSyms = paramSymbolsOf(member, `${cd.className} constructor`);
+			const newSymbol = `${cd.className}_new${suffix}#${classSym.disamb}`;
+			const initSymbol = `${cd.className}_init${suffix}#${classSym.disamb}`;
+			row.ctors.push({
+				ctor: { kind: ChunkDeclKind.Constructor, module: -1, sym, fnName: cd.className + "_new", paramSyms: ctorSyms, body: nullNode, className: cd.className, classBody: cd.classBody, ctorBody: ctd.ctorBody, routine: null, classSym, node: classNode, symbol: newSymbol, key: classKey, copyKey: memberCopy(newSymbol, classKey) },
+				init: { kind: ChunkDeclKind.ClassInit, module: -1, sym, fnName: cd.className + "_init", paramSyms: ctorSyms, body: nullNode, className: cd.className, classBody: cd.classBody, ctorBody: ctd.ctorBody, routine: null, classSym, node: classNode, symbol: initSymbol, key: classKey, copyKey: memberCopy(initSymbol, classKey) },
+				body,
+			});
+		}
+		if (ctors == 0) {
+			const newSymbol = `${cd.className}_new#${classSym.disamb}`;
+			const initSymbol = `${cd.className}_init#${classSym.disamb}`;
+			row.ctors.push({
+				ctor: { kind: ChunkDeclKind.Constructor, module: -1, sym: classSym, fnName: cd.className + "_new", paramSyms: noSyms, body: nullNode, className: cd.className, classBody: cd.classBody, ctorBody: nullNode, routine: null, classSym, node: classNode, symbol: newSymbol, key: classKey, copyKey: memberCopy(newSymbol, classKey) },
+				init: { kind: ChunkDeclKind.ClassInit, module: -1, sym: classSym, fnName: cd.className + "_init", paramSyms: noSyms, body: nullNode, className: cd.className, classBody: cd.classBody, ctorBody: nullNode, routine: null, classSym, node: classNode, symbol: initSymbol, key: classKey, copyKey: memberCopy(initSymbol, classKey) },
+				body: null,
+			});
+		}
+		rows.classes.push(row);
+	}
+	for (const stmt of pd.programStmts) {
+		const found: RaiserGlobalMap = { items: [] };
+		collectRaiserGlobals(stmt, found, 0);
+		if (found.items.length > 0) rows.globals.push({ stmt, globals: found.items.map((e: RaiserGlobalEntry): Symbol => e.symbol) });
+	}
+	return rows;
+}
+
+function placed(decl: ChunkDecl, mi: int32): ChunkDecl {
+	return { kind: decl.kind, module: mi, sym: decl.sym, fnName: decl.fnName, paramSyms: decl.paramSyms, body: decl.body, className: decl.className, classBody: decl.classBody, ctorBody: decl.ctorBody, routine: decl.routine, classSym: decl.classSym, node: decl.node, symbol: decl.symbol, key: decl.key, copyKey: decl.copyKey };
+}
+
+function collectDecls(modules: RaiserModuleInput[], registry: DispatchRegistry, clonedFrom: HashMap<Symbol, Symbol>, heldRows: (mi: int32) => ChunkDeclRows | null): ChunkDecls {
+	const table: ChunkDecls = { modules, moduleIds: [], decls: [], routines: new HashMap<Symbol, int32>(), ctors: new HashMap<Symbol, int32>(), inits: new HashMap<Symbol, int32>(), globals: new HashMap<Symbol, int32>(), copyGlobals: new HashMap<Symbol, int32>(), copyStmts: new HashSet<Node>(), notes: [], registry, rows: [] };
+	for (const m of modules) table.moduleIds.push(chunkModuleId(m.modulePath));
+	const keys = new HashMap<string, int32>();
+	for (let mi: int32 = 0; mi < modules.length; mi += 1) table.rows.push(heldRows(mi) ?? moduleDeclRows(modules[mi].program, clonedFrom));
 	for (let mi: int32 = 0; mi < modules.length; mi += 1) {
-		const pd = modules[mi].program.data as ProgramData;
-		for (const stmt of pd.programStmts) {
-			const fnNode = unwrapToFuncDecl(stmt);
-			if (fnNode != null && emitsRoutine(fnNode, (fnNode.data as FunctionDeclData).fnFlags)) {
-				const fd = fnNode.data as FunctionDeclData;
-				const sym = declaredSymbol(fnNode, fd.fnName);
-				if (table.routines.has(sym)) continue;
-				const symbol = `${fd.fnName}#${sym.disamb}`;
-				const key = sigKey(sym.symbolType);
-				const copyKey = routineCopyKey(sym, symbol, key, clonedFrom.get(sym));
-				if (copyKey != "") table.copyStmts.add(stmt);
-				addDecl(table, { kind: ChunkDeclKind.Function, module: mi, sym, fnName: fd.fnName, paramSyms: runtimeParamSyms(fnNode, fd.fnName), body: fd.fnBody, className: "", classBody: noNodes, ctorBody: nullNode, routine: fnNode.resolvedSym, classSym: null, node: fnNode, symbol, key, copyKey }, table.routines, keys);
+		for (const row of table.rows[mi].routines) {
+			if (table.routines.has(row.decl.sym)) continue;
+			if (row.decl.copyKey != "") table.copyStmts.add(row.stmt);
+			addDecl(table, placed(row.decl, mi), table.routines, keys);
+		}
+	}
+	for (let mi: int32 = 0; mi < modules.length; mi += 1) {
+		for (const row of table.rows[mi].classes) {
+			if (classDeclAt(table, row.classNode) >= 0) continue;
+			if (row.instance) table.copyStmts.add(row.stmt);
+			for (const method of row.methods) addDecl(table, placed(method, mi), table.routines, keys);
+			for (const c of row.ctors) {
+				addDecl(table, placed(c.ctor, mi), table.ctors, keys);
+				const initAt = addDecl(table, placed(c.init, mi), table.inits, keys);
+				if (c.body != null) table.routines.set(c.body!, initAt);
 			}
 		}
 	}
 	for (let mi: int32 = 0; mi < modules.length; mi += 1) {
-		const pd = modules[mi].program.data as ProgramData;
-		for (const stmt of pd.programStmts) {
-			const classNode = unwrapToClassDecl(stmt);
-			if (classNode == null) continue;
-			const cd = classNode.data as ClassDeclData;
-			const classSym = declaredSymbol(classNode, cd.className);
-			if (classDeclAt(table, classNode) >= 0) continue;
-			const own = ownClassSym(classSym);
-			const instance = own.instantiatedFrom != null;
-			const home = chunkModuleId(own.modulePath);
-			if (instance) table.copyStmts.add(stmt);
-			const memberCopy = (symbol: string, key: string): string => instance ? `${home}/${symbol}/${key}` : "";
-			for (const member of cd.classBody) {
-				if (member.kind != NodeKind.MethodDecl || !emitsRoutine(member, (member.data as MethodDeclData).methodFlags)) continue;
-				const md = member.data as MethodDeclData;
-				const methodKey = `${cd.className}_${md.methodName}`;
-				const sym = declaredSymbol(member, methodKey);
-				const symbol = `${methodKey}#${sym.disamb}`;
-				const key = sigKey(sym.symbolType);
-				addDecl(table, { kind: ChunkDeclKind.Method, module: mi, sym, fnName: methodKey, paramSyms: paramSymbolsOf(member, methodKey), body: md.methodBody, className: "", classBody: noNodes, ctorBody: nullNode, routine: null, classSym: null, node: classNode, symbol, key, copyKey: memberCopy(symbol, key) }, table.routines, keys);
-			}
-			const classKey = sigKey(classSym.symbolType);
-			let ctors: int32 = 0;
-			let signatures: int32 = 0;
-			for (const member of cd.classBody) {
-				if (member.kind != NodeKind.ConstructorDecl) continue;
-				const body = declaredSymbol(member, `${cd.className} constructor`);
-				const nth = isCtorSignature(member) ? ctors : signatures + ctorBodyPosition(body);
-				const suffix = nth == 0 ? "" : `$${nth}`;
-				ctors += 1;
-				if (isCtorSignature(member)) signatures += 1;
-				const sym = constructorKey(classSym, body);
-				const ctd = member.data as ConstructorDeclData;
-				const ctorSyms = paramSymbolsOf(member, `${cd.className} constructor`);
-				const newSymbol = `${cd.className}_new${suffix}#${classSym.disamb}`;
-				const initSymbol = `${cd.className}_init${suffix}#${classSym.disamb}`;
-				addDecl(table, { kind: ChunkDeclKind.Constructor, module: mi, sym, fnName: cd.className + "_new", paramSyms: ctorSyms, body: nullNode, className: cd.className, classBody: cd.classBody, ctorBody: ctd.ctorBody, routine: null, classSym, node: classNode, symbol: newSymbol, key: classKey, copyKey: memberCopy(newSymbol, classKey) }, table.ctors, keys);
-				const initAt = addDecl(table, { kind: ChunkDeclKind.ClassInit, module: mi, sym, fnName: cd.className + "_init", paramSyms: ctorSyms, body: nullNode, className: cd.className, classBody: cd.classBody, ctorBody: ctd.ctorBody, routine: null, classSym, node: classNode, symbol: initSymbol, key: classKey, copyKey: memberCopy(initSymbol, classKey) }, table.inits, keys);
-				table.routines.set(body, initAt);
-			}
-			if (ctors == 0) {
-				const newSymbol = `${cd.className}_new#${classSym.disamb}`;
-				const initSymbol = `${cd.className}_init#${classSym.disamb}`;
-				addDecl(table, { kind: ChunkDeclKind.Constructor, module: mi, sym: classSym, fnName: cd.className + "_new", paramSyms: noSyms, body: nullNode, className: cd.className, classBody: cd.classBody, ctorBody: nullNode, routine: null, classSym, node: classNode, symbol: newSymbol, key: classKey, copyKey: memberCopy(newSymbol, classKey) }, table.ctors, keys);
-				addDecl(table, { kind: ChunkDeclKind.ClassInit, module: mi, sym: classSym, fnName: cd.className + "_init", paramSyms: noSyms, body: nullNode, className: cd.className, classBody: cd.classBody, ctorBody: nullNode, routine: null, classSym, node: classNode, symbol: initSymbol, key: classKey, copyKey: memberCopy(initSymbol, classKey) }, table.inits, keys);
-			}
-		}
-	}
-	for (let mi: int32 = 0; mi < modules.length; mi += 1) {
-		const pd = modules[mi].program.data as ProgramData;
-		for (const stmt of pd.programStmts) {
-			const found: RaiserGlobalMap = { items: [] };
-			collectRaiserGlobals(stmt, found, 0);
-			const carrier = copyDeclOf(table, stmt);
-			for (const entry of found.items) {
-				if (carrier >= 0) table.copyGlobals.set(entry.symbol, carrier);
-				else if (!table.globals.has(entry.symbol)) table.globals.set(entry.symbol, mi);
+		for (const row of table.rows[mi].globals) {
+			const carrier = copyDeclOf(table, row.stmt);
+			for (const sym of row.globals) {
+				if (carrier >= 0) table.copyGlobals.set(sym, carrier);
+				else if (!table.globals.has(sym)) table.globals.set(sym, mi);
 			}
 		}
 	}
@@ -762,6 +830,7 @@ function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: Dyn
 export interface HeldChunk {
 	chunk: RaiserChunk;
 	notes: RaiserFunctionNote[];
+	rows: ChunkDeclRows | null;
 }
 
 export interface ChunkReuse {
@@ -771,7 +840,10 @@ export interface ChunkReuse {
 
 export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, clonedFrom: HashMap<Symbol, Symbol>, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false, reuse: ChunkReuse | null = null): RaiserBuiltChunks {
 	const linkDiagnostics = linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program));
-	const table = collectDecls(modules, dispatchRegistry, clonedFrom);
+	const table = collectDecls(modules, dispatchRegistry, clonedFrom, (mi: int32): ChunkDeclRows | null => {
+		const held = reuse != null ? reuse.held(mi) : null;
+		return held != null ? held.rows : null;
+	});
 	const hostKeepsGlobals = keepGlobals || exported.length > 0;
 	const paths = modules.map((m: RaiserModuleInput): string => m.modulePath);
 	const programs = modules.map((m: RaiserModuleInput): Node => m.program);
@@ -799,7 +871,7 @@ export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegis
 		else chunks.push(emit(mi));
 	}
 	const set = compileProgramChunk(table, chunks, plan, exported);
-	return { set, notes: table.notes, linkDiagnostics };
+	return { set, rows: table.rows, notes: table.notes, linkDiagnostics };
 }
 
 
@@ -836,8 +908,8 @@ function reportStdCalls(ls: RaiserChunkLink, notes: RaiserFunctionNote[][], out:
 	return covered;
 }
 
-export function linkRaiserChunks(built: RaiserBuiltChunks): RaiserLinked {
-	const ls = linkChunks(built.set);
+export function linkRaiserChunks(built: RaiserBuiltChunks, reachOnly: boolean = false): RaiserLinked {
+	const ls = linkChunks(built.set, null, reachOnly);
 	const diagnostics: CheckerError[] = built.linkDiagnostics.slice(0);
 	const nativeDemands: Symbol[] = [];
 	for (const n of ls.order) {

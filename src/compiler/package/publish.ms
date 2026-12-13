@@ -105,15 +105,7 @@ function buildMetadataJson(pkg: PackageSection, version: string): string {
 
 import { extractJsonField } from "./json";
 
-export function cmdPublish(projectRoot: string, args: string[]): boolean {
-	// --- Parse flags ---
-	let dryRun = false;
-	let k = 0;
-	while (k < args.length) {
-		if (args[k] == "--dry-run") dryRun = true;
-		k = k + 1;
-	}
-
+export function cmdPublish(projectRoot: string, dryRun: boolean): boolean {
 	// --- Load & validate build.ms ---
 	const buildPath = join(projectRoot, "build.ms");
 	if (!exists(buildPath)) {

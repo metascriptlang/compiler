@@ -4,7 +4,7 @@
 import { bareAfterDelim, splitTopLevel, numericLiteralIsFloat, parseNumberLiteral, parseIntegerLiteral, integerLiteralIsBitPattern, fitsInt64Decimal, int64ToDecimal } from "../utils/string";
 import { hashToBase36 as _stdHashToBase36 } from "std/hash";
 import { mangleSeparatedProperty, ModuleNameRoots, buildModuleNameRoots, mangleModuleName } from "../codegen/c/names";
-import { isAnonLiteralName, isAssignable, isUnnamedShape, sameNominal, sameType } from "./compat";
+import { arityAdapts, isAnonLiteralName, isAssignable, isUnnamedShape, sameNominal, sameType } from "./compat";
 import { Type, TypeKind, TypeFlag, SymbolKind, SymbolFlag, SymbolState, CallingConvention, AttachedOp, Symbol, Node, NodeKind, MemberExprData, TypeAliasDeclData, InterfaceDeclData, DecoratedDeclData, ExportDeclData, BuiltinKind } from "../ast/node";
 
 // =====================================================================
@@ -206,6 +206,14 @@ function copyWellKnown(from: Type, to: Type): void {
 	to.mutableView = from.mutableView;
 	to.ownedType = from.ownedType;
 	to.plainType = from.plainType;
+}
+
+export function swapWellKnownTypes(next: Type[] | null): Type[] {
+	const known = wellKnownTypes();
+	const prev = known.map((t: Type): Type => wellKnownState(t));
+	if (next == null) restoreWellKnownTypes();
+	else for (let i = 0; i < known.length; i += 1) copyWellKnown(next[i], known[i]);
+	return prev;
 }
 
 export function restoreWellKnownTypes(): void {
@@ -1186,7 +1194,7 @@ export function markDuVariant(v: Type): void {
 // NameSet-shaped on purpose: module-scope state must be a struct mutated through
 // free functions taking it as a param — a method call directly on a module-level
 // array emits broken C (`->push` on msRefArray, moduleless-sym family).
-interface DuVariantRegistry {
+export interface DuVariantRegistry {
 	items: Type[];
 	held: HashSet<Type>;
 	marks: Type[];
@@ -1211,6 +1219,13 @@ export function resetDuVariantRegistry(): void {
 	_hold.builtinBases.clear();
 	registerBuiltinBaseVariants();
 	_duVariantRegistry.resetMarks = _duVariantRegistry.marks.length;
+}
+
+export function swapDuVariantRegistry(next: DuVariantRegistry | null): DuVariantRegistry {
+	const prev = _duVariantRegistry;
+	if (next != null) _duVariantRegistry = next;
+	else resetDuVariantRegistry();
+	return prev;
 }
 
 function registerBuiltinBaseVariants(): void {
@@ -1557,6 +1572,7 @@ export function primitiveMemberHits(formal: Type, exprType: Type): int32[] {
 		let hit = child == exprType;
 		if (!hit && memberEnum != null) hit = child.kind == TypeKind.Enum && sameNominal(child, memberEnum);
 		if (!hit && child.kind != TypeKind.Struct && child.kind != TypeKind.Ref) hit = child.kind == ek;
+		if (hit && ek == TypeKind.Function && child != exprType) hit = isAssignable(exprType, child) || arityAdapts(exprType, child);
 		if (hit) hits.push(vi);
 		vi += 1;
 	}
@@ -1723,9 +1739,10 @@ export function enumMemberLiteralOf(node: Node | null): Type | null {
 // Returns the field name, or "" if no such field exists.
 
 // Preference order: first matching field encountered in variant 0.
-// Peel Ref/Ptr wrapper to reach the underlying Struct so variant field walks
-// work for interface-typed variants (interface = Ref<Struct> in the C backend).
-// Returns the original type if it's already a Struct or has no peelable wrapper.
+// Peel Ref/Ptr/Alias wrappers, and a generic instance whose body is a struct, to reach the
+// underlying Struct so variant field walks work for interface-typed variants (interface =
+// Ref<Struct> in the C backend) and instantiated ones (`Bundle<number>`). A Map instance stays:
+// its keys are entries, not fields. Returns the original type when no struct is behind it.
 export function peelToStruct(t: Type | null): Type | null;
 export function peelToStruct(t: Readonly<Type | null>): Readonly<Type | null>;
 export function peelToStruct(t: Readonly<Type | null>): Readonly<Type | null> {
@@ -1737,6 +1754,10 @@ function peelToStructFrom(t: Readonly<Type>, depth: int32): Readonly<Type> {
 	if (depth >= PEEL_MAX_DEPTH || t.kind == TypeKind.Struct) return t;
 	if ((t.kind == TypeKind.Ref || t.kind == TypeKind.Ptr || t.kind == TypeKind.Alias) && t.typeReturn != null) {
 		return peelToStructFrom(t.typeReturn, depth + 1);
+	}
+	if (t.kind == TypeKind.GenericInstance && t.typeReturn != null && !isIndexableMapType(t)) {
+		const body = peelToStructFrom(t.typeReturn, depth + 1);
+		if (body.kind == TypeKind.Struct) return body;
 	}
 	return t;
 }
@@ -2691,6 +2712,13 @@ export function createReadonlyArray(t: Type): Type {
 	if (isReadonlyView(t) || isReadonlyArray(t)) return t;
 	const c = copyTypeShallow(t);
 	c.typeFlags = c.typeFlags.incl(TypeFlag.ReadonlyArray);
+	return c;
+}
+
+export function withoutReadonlyArray(t: Type): Type {
+	if (!isReadonlyArray(t)) return t;
+	const c = copyTypeShallow(t);
+	c.typeFlags = c.typeFlags.excl(TypeFlag.ReadonlyArray);
 	return c;
 }
 
@@ -4058,10 +4086,10 @@ function conditionalFor(t: Type, check: Type, params: Type[], concretes: Type[])
 }
 
 function extendsPattern(check: Type, pattern: Type): boolean {
-	return isAssignable(check, pattern) || holdsMembersOf(check, pattern);
+	return isAssignable(check, pattern) || holdsMembersByName(check, pattern);
 }
 
-function holdsMembersOf(check: Type, pattern: Type): boolean {
+function holdsMembersByName(check: Type, pattern: Type): boolean {
 	const source = unwrapToStruct(check);
 	const shape = unwrapToStruct(pattern);
 	if (source.kind != TypeKind.Struct || shape.kind != TypeKind.Struct || !isUnnamedShape(shape)
@@ -5577,7 +5605,7 @@ export function declaredAncestorInstance(t: Type | null, target: Type): Type | n
 			const body = cur.kind == TypeKind.Ref && cur.typeReturn != null ? cur.typeReturn : cur;
 			const base = body.kind == TypeKind.GenericInstance ? genericInstanceClass(body) : null;
 			// A built-in base such as Iterator<T> has no declaring symbol, so only its spelling names it.
-			if (base != null && (origin.sym == null ? sameGenericBase(body, tgt) : base.sym != null && sameDeclaredSym(base.sym, origin.sym))) return body;
+			if (base != null && (origin.sym == null ? sameGenericBaseKey(body, tgt) : base.sym != null && sameDeclaredSym(base.sym, origin.sym))) return body;
 			for (const parent of declaredBasesOf(body)) next.push(parent);
 		}
 		level = next;
@@ -5593,7 +5621,7 @@ export function declaredAncestorStruct(t: Type | null, target: Type): Type | nul
 		const next: Type[] = [];
 		for (const cur of level) {
 			const body = cur.kind == TypeKind.Ref && cur.typeReturn != null ? cur.typeReturn : cur;
-			if (body.kind == TypeKind.Struct && sameGenericBase(body, target)) return body;
+			if (body.kind == TypeKind.Struct && sameGenericBaseKey(body, target)) return body;
 			for (const parent of declaredBasesOf(body)) next.push(parent);
 		}
 		level = next;
@@ -5902,7 +5930,7 @@ export function evictionNeedsElementHook(elem: Type | null): boolean {
 	return countedEvictElement(elem) == null && !isUncountedElement(peelTransparentInstance(elem));
 }
 
-function carriesAsgn(child: Type | null): boolean {
+export function carriesAsgn(child: Type | null): boolean {
 	return child != null && (child.typeFlags.has(TypeFlag.HasAsgn) || child.kind == TypeKind.StringLiteral || isAwaitable(child));
 }
 
@@ -6555,7 +6583,7 @@ function genericBaseSym(t: Type): Symbol | null {
 
 // Affine and plain Promises share a typeName and carry no declaring symbol, so
 // the spelling only decides between types that have none.
-export function sameGenericBase(a: Type, b: Type): boolean {
+export function sameGenericBaseKey(a: Type, b: Type): boolean {
 	if (a.typeName != b.typeName) return false;
 	const sa = genericBaseSym(a);
 	const sb = genericBaseSym(b);
@@ -6665,13 +6693,20 @@ function unifyTypeInner(formal: Type | null, concrete: Type | null, bindings: Un
 		unifyTypeGuard(formal.typeChildren[0], withoutJsKept(concrete), bindings);
 		return;
 	}
+	if (formal.kind == TypeKind.GenericInstance && !(concrete.kind == TypeKind.GenericInstance && sameGenericBaseKey(formal, concrete))) {
+		const formalUnion = instantiatedUnionBehind(formal);
+		if (formalUnion != formal) {
+			unifyTypeGuard(formalUnion, instantiatedUnionBehind(concrete), bindings);
+			return;
+		}
+	}
 	// GenericInstance: structural unification of type arguments
 	// HashMap<K,V> (formal, with GenericParam children) vs HashMap<string,string> (concrete)
 	// Base type must match: HashMap<K,V> unifies with HashMap<string,string> but NOT HashSet<string>
 	if (formal.kind == TypeKind.GenericInstance && concrete.kind == TypeKind.GenericInstance) {
 		// Affine and plain Promises share typeName "Promise" — their distinction
 		// is in flag bits, not in the name. Simple equality covers both.
-		const namesMatch = sameGenericBase(formal, concrete);
+		const namesMatch = sameGenericBaseKey(formal, concrete);
 		if (!namesMatch) {
 			const aliased = peelTransparentInstance(concrete);
 			if (aliased != concrete) {
@@ -6702,7 +6737,7 @@ function unifyTypeInner(formal: Type | null, concrete: Type | null, bindings: Un
 	if (formal.kind == TypeKind.Struct && concrete.kind == TypeKind.GenericInstance) {
 		// Struct("Map") with generic params vs GenericInstance("Map", [string, string])
 		// Unify by matching formal's fields against the instantiated body's fields
-		if (!sameGenericBase(formal, concrete)) {
+		if (!sameGenericBaseKey(formal, concrete)) {
 			const ancestor = declaredAncestorStruct(concrete, formal);
 			if (ancestor != null) unifyType(formal, ancestor, bindings);
 			return;
@@ -7580,8 +7615,8 @@ function namelessObjectShape(t: Readonly<Type>, open: Cursor<Readonly<Type>>[], 
 // Returns "" if the type has no builtin annotation. Walks transparent wrappers
 // (Sink/Lent/Var/Distinct/Ref/Ptr) and GenericInstance → base class, mirroring
 // typeNameOf's unwrap policy so `sink m: Map<K,V>` still registers as IndexableMap.
-export function getBuiltinKind(t: Type | null): BuiltinKind {
-	let cur: Type | null = t;
+export function getBuiltinKind(t: Readonly<Type> | null): BuiltinKind {
+	let cur: Readonly<Type> | null = t;
 	let _g = 0;
 	while (cur != null && _g < PEEL_MAX_DEPTH) {
 		_g = _g + 1;
@@ -7606,7 +7641,7 @@ export function getBuiltinKind(t: Type | null): BuiltinKind {
 // isIndexableMapType — true when t is a class tagged @builtin("IndexableMap").
 // Used by subscript lowering (m[k] → m.get(k) / m.set(k, v)) and m[k] element typing.
 // Both Map<K,V> and HashMap<K,V> in std/core/struct.ms carry this tag.
-export function isIndexableMapType(t: Type | null): boolean {
+export function isIndexableMapType(t: Readonly<Type> | null): boolean {
 	return getBuiltinKind(t) == BuiltinKind.IndexableMap;
 }
 

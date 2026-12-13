@@ -47,6 +47,13 @@ function record(name: string, expected: string, actual: string): void {
 	results.push({ name, expected, actual });
 }
 
+const skipped: string[] = [];
+
+function runsHere(group: string, applies: boolean): boolean {
+	if (!applies) skipped.push(group);
+	return applies;
+}
+
 function buildCorrectness(): void {
 	const local = `${root}/buildLibrary`;
 	ensureDir(local);
@@ -124,7 +131,7 @@ function cSourceChecks(): void {
 	const dir = withDrive(`${root}/cSources`);
 	ensureDir(`${dir}/c`);
 	put(`${dir}/build.ms`, [
-		'import { configHeader, executable, library, Linkage, option, path, writeFiles } from "std/build";',
+		'import { configHeader, executable, library, Linkage, option, path, step, writeFiles } from "std/build";',
 		'const bias = option("bias", "what bfAdd adds", 100);',
 		'const config = configHeader({ includePath: "bias.h" });',
 		'config.addValue("BF_BIAS", bias);',
@@ -141,6 +148,7 @@ function cSourceChecks(): void {
 		'clib.addIncludePath(config.getOutputDir());',
 		'clib.addCMacro("BF_SCALE", "2");',
 		'export const linked = executable({ entry: path("linked.ms"), link: [clib] });',
+		'export const both = step({ description: "both executables", inputs: [app, linked] });',
 		'export const absolute = executable({ entry: path("app.ms") });',
 		'if (option("absolute", "name a source by an absolute path", false)) absolute.addCSourceFiles({ root: path("c"), files: ["/tmp/add.c"] });',
 	].join("\n"));
@@ -154,25 +162,30 @@ function cSourceChecks(): void {
 	put(`${dir}/linked.ms`, `${externs}console.log(\`\${bfAdd(1, 2)}\`);\n`);
 	const built = (node: string, extra: string[]): string => run(dir, ["run", "--colors=off", "-j1",
 		`--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, ...extra, node]);
+	const both = run(dir, ["build", "--colors=off", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, "both"]);
 	const first = built("app", []);
 	record("an executable node compiles the C and C++ sources it names, a generated one included, with its include path and macro",
-		"105 12 7", lastLine(first));
+		"105 12 7", both.startsWith("exit ") ? both : lastLine(first));
 	const again = built("app", []);
 	record("a no-change build reuses a node with C sources", "reused", reusedNodes(again).includes("app") ? "reused" : again);
-	put(`${dir}/c/add.c`, addC(" + 1"));
-	record("an edit of a C source a node names builds it again", "106 12 7", lastLine(built("app", [])));
-	record("a changed value of a generated header on a node's include path builds it again", "206 12 7", lastLine(built("app", ["-Dbias=200"])));
+	record("an executable links a library node built from C sources", "105", lastLine(built("linked", [])));
 	const plan = run(dir, ["build", "--colors=off", "--dry-run", "app"]).split("\n").filter((l: string): boolean => l.includes("app.ms")).join("|");
 	const switches = plan.replaceAll("\\", "/").split(" --")
 		.filter((w: string): boolean => w.startsWith("cflags=") || w.startsWith("compile="))
 		.map((w: string): string => w.startsWith("compile=") ? `compile=${w.split("/").pop()}` : w);
 	record("the flags of a source group go to that group's sources only",
 		"cflags=-std=c++17 -DBF_CPP_ONLY|compile=mul.cpp|cflags=|compile=add.c|cflags=|compile=gen.c", switches.join("|"));
-	record("an executable links a library node built from C sources", "106", lastLine(built("linked", [])));
+	put(`${dir}/c/add.c`, addC(" + 1"));
+	record("an edit of a C source a node names builds it again", "106 12 7", lastLine(built("app", [])));
+	record("a changed value of a generated header on a node's include path builds it again", "206 12 7", lastLine(built("app", ["-Dbias=200"])));
 	const refused = run(dir, ["build", "--colors=off", "--list", "-Dabsolute"]);
 	record("an absolute path in addCSourceFiles stops configure naming it", "refused",
 		refused.includes("addCSourceFiles takes paths relative to root, and '/tmp/add.c' is absolute") ? "refused" : refused);
+}
 
+function compileFlagChecks(): void {
+	const dir = withDrive(`${root}/compileFlags`);
+	ensureDir(dir);
 	put(`${dir}/one.c`, "int bfOne(void) { return ONE; }\n");
 	put(`${dir}/one.h`, "int bfOne(void);\n");
 	put(`${dir}/direct.ms`, "@include(\"./one.h\")\nextern function bfOne(): int32;\nconsole.log(bfOne());\n");
@@ -194,7 +207,7 @@ function passSwitches(dryRun: string, prefix: string): string {
 }
 
 function systemLibraryChecks(): void {
-	if (platform == "windows") return;
+	if (!runsHere("systemLibraryChecks", platform != "windows")) return;
 	const dir = `${root}/systemLibrary`;
 	const prefix = `${dir}/prefix`;
 	for (const sub of ["c", "pc", "prefix/include", "prefix/lib"]) ensureDir(`${dir}/${sub}`);
@@ -264,7 +277,7 @@ function systemLibraryChecks(): void {
 }
 
 function linkedLibraryChecks(): void {
-	if (platform == "windows") return;
+	if (!runsHere("linkedLibraryChecks", platform != "windows")) return;
 	const dir = `${root}/linkedLibrary`;
 	for (const sub of ["lib", "first"]) ensureDir(`${dir}/${sub}`);
 	put(`${dir}/bfsys.h`, "int bfSys(void);\n");
@@ -326,8 +339,30 @@ function unformatted(dir: string, output: string): string {
 	return found.join(",");
 }
 
+function packageCommandChecks(): void {
+	const dir = `${root}/packageCommands`;
+	const home = `${dir}/home`;
+	ensureDir(`${dir}/src`);
+	ensureDir(home);
+	put(`${dir}/build.ms`, 'export default {\n\tpackage: { name: "probe", version: "1.0.0" },\n};\n');
+	put(`${dir}/src/index.ms`, "export const one = 1;\n");
+	const msc = (args: string[]): string => {
+		const r = execFileCapture("env", [`HOME=${home}`, `USERPROFILE=${home}`, "MSC_NO_UPDATE_CHECK=1", compiler, "--colors=off", ...args], dir);
+		return plain(r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`);
+	};
+	const dryRun = (args: string[]): string => {
+		const out = msc(args);
+		return out.includes("(dry run — not uploading)") ? "dry run" : out;
+	};
+	record("publish --dry-run lists the files and uploads nothing, the flag after or before the command",
+		"dry run|dry run", `${dryRun(["publish", "--dry-run"])}|${dryRun(["--dry-run", "publish"])}`);
+	record("install refuses a package it would drop, naming it",
+		"exit 1: error: unexpected argument 'foo': msc install takes no package; msc add <spec> adds one to the project, msc install -g <spec> installs one globally",
+		msc(["install", "foo"]));
+}
+
 function fmtChecks(): void {
-	if (platform == "windows") return;
+	if (!runsHere("fmtChecks", platform != "windows")) return;
 	const dir = `${root}/fmt`;
 	const messy = (name: string): string => `const   ${name} =   1;\nconsole.log( ${name} );\n`;
 	const tidy = (name: string): string => `const ${name} = 1;\nconsole.log(${name});\n`;
@@ -385,8 +420,8 @@ function fmtChecks(): void {
 	record("fmt with no value after --exclude is refused", "refused", run(dir, ["fmt", "src", "--exclude"]).includes("--exclude: expected a path") ? "refused" : "accepted");
 }
 
-function foreignBuild(dir: string, fakes: string, args: string[]): string {
-	const r = execFileCapture("env", [`PATH=${fakes}`, compiler, "build", "--colors=off", "-j1",
+function foreignBuild(dir: string, fakes: string, args: string[], jobs: string[] = ["-j1"]): string {
+	const r = execFileCapture("env", [`PATH=${fakes}`, compiler, "build", "--colors=off", ...jobs,
 		`--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, ...args], dir);
 	return plain(r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`);
 }
@@ -401,7 +436,7 @@ function programLine(out: string): string {
 }
 
 function foreignRunChecks(): void {
-	if (platform != "linux") return;
+	if (!runsHere("foreignRunChecks", platform == "linux")) return;
 	const dir = `${root}/foreign`;
 	const same = arch == "arm64" ? "aarch64" : "x86_64";
 	const other = arch == "arm64" ? "x86_64" : "aarch64";
@@ -422,7 +457,7 @@ function foreignRunChecks(): void {
 		["wasm", target("wasm", "wasm32", "")],
 		["mac", target("macos", same, "")],
 	];
-	const lines: string[] = ['import { executable, runArtifact, path } from "std/build";'];
+	const lines: string[] = ['import { executable, runArtifact, path, step } from "std/build";'];
 	for (const node of nodes) {
 		lines.push(`export const ${node[0]} = executable({ entry: path("main.ms")${node[1] == "" ? "" : `, target: ${node[1]}`} });`);
 		lines.push(`export const ${node[0]}Run = runArtifact(${node[0]});`);
@@ -432,8 +467,10 @@ function foreignRunChecks(): void {
 	lines.push('export const muslChecked = runArtifact(musl, [], { expectExitCode: 0 });');
 	lines.push('export const muslSkipped = runArtifact(musl, [], { expectExitCode: 0, skipForeignChecks: true });');
 	lines.push('export const muslUncheckedSkip = runArtifact(musl, [], { skipForeignChecks: true });');
+	lines.push(`export const every = step({ description: "every target", inputs: [${nodes.map((node: string[]): string => node[0]).join(", ")}] });`);
 	put(`${dir}/build.ms`, lines.join("\n"));
 	const here = `${dir}/fake:/usr/bin:/bin`;
+	foreignBuild(dir, here, ["every"], []);
 	const built: string[] = [];
 	for (const node of nodes) {
 		if (node[0] == "native" || !foreignBuild(dir, here, [node[0]]).startsWith("exit ")) built.push(node[0]);
@@ -482,12 +519,11 @@ function headerChecks(): void {
 	const dir = withDrive(`${root}/headers`);
 	ensureDir(`${dir}/c`);
 	put(`${dir}/build.ms`, [
-		'import { configHeader, executable, installArtifact, library, Linkage, option, path } from "std/build";',
+		'import { configHeader, executable, installArtifact, library, Linkage, option, path, step } from "std/build";',
 		'const config = configHeader({ includePath: "bf/config.h" });',
 		'config.addValue("BF_BIAS", option("bias", "what bfAdd adds", 100));',
 		'export const clib = library({ linkage: Linkage.Static, entry: path("clib.ms") });',
 		'clib.addCSourceFile({ file: path("c/add.c") });',
-		'clib.addIncludePath(config.getOutputDir());',
 		'export const user = executable({ entry: path("user.ms"), link: [clib] });',
 		'user.addCSourceFile({ file: path("c/user.c") });',
 		'clib.installHeader(path("c/add.h"), "bf/add.h");',
@@ -498,15 +534,16 @@ function headerChecks(): void {
 		'wrap.installHeader(path("c/twice.h"), "bf/twice.h");',
 		'export const viaWrap = executable({ entry: path("viaWrap.ms"), link: [wrap] });',
 		'viaWrap.addCSourceFile({ file: path("c/via.c") });',
+		'export const both = step({ description: "both executables", inputs: [user, viaWrap] });',
 		'export const staged = installArtifact(clib);',
 		'export const escaping = library({ linkage: Linkage.Static, entry: path("clib.ms") });',
 		'if (option("escape", "install a header outside the include directory", false)) escaping.installHeader(path("c/add.h"), "../add.h");',
 	].join("\n"));
 	const addH = (shift: int32): string => `int bfAdd(int a, int b);\n#define BF_SHIFT ${shift}\n`;
 	put(`${dir}/c/add.h`, addH(0));
-	put(`${dir}/c/add.c`, '#include "add.h"\n#include "bf/config.h"\nint bfAdd(int a, int b) { return a + b + BF_BIAS; }\n');
+	put(`${dir}/c/add.c`, "int bfAdd(int a, int b);\nint bfAdd(int a, int b) { return a + b; }\n");
 	put(`${dir}/clib.ms`, "export function clibVersion(): int32 { return 1; }\n");
-	put(`${dir}/c/user.c`, "#include <bf/add.h>\n#include <bf/config.h>\nint bfUser(void) { return bfAdd(1, 2) + BF_SHIFT + (BF_BIAS > 150); }\n");
+	put(`${dir}/c/user.c`, "#include <bf/add.h>\n#include <bf/config.h>\nint bfUser(void) { return bfAdd(1, 2) + BF_SHIFT + BF_BIAS; }\n");
 	put(`${dir}/c/user.h`, "int bfUser(void);\n");
 	put(`${dir}/user.ms`, '@include("./c/user.h")\nextern function bfUser(): int32;\nconsole.log(bfUser());\n');
 	put(`${dir}/c/twice.h`, "int bfTwice(int a);\n");
@@ -517,19 +554,23 @@ function headerChecks(): void {
 	put(`${dir}/viaWrap.ms`, '@include("./c/via.h")\nextern function bfVia(): int32;\nconsole.log(bfVia());\n');
 	const built = (node: string, extra: string[]): string => run(dir, ["run", "--colors=off", "-j1",
 		`--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, ...extra, node]);
+	const both = (): string => run(dir, ["build", "--colors=off", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, "both"]);
+	const cold = both();
 	record("an executable compiles against the headers a library it links installs, named after the link",
-		"103", lastLine(built("user", [])));
+		"103", cold.startsWith("exit ") ? cold : lastLine(built("user", [])));
 	const again = built("user", []);
 	record("a no-change build reuses the executable and the library's header tree", "reused", reusedNodes(again).includes("user") ? "reused" : again);
 	put(`${dir}/c/add.h`, addH(1000));
-	record("an edit of an installed header builds the executable that links the library again", "1103", lastLine(built("user", [])));
-	record("a config header a library installs reaches the executable with its new value", "1204", lastLine(built("user", ["-Dbias=200"])));
+	const edited = both();
+	record("an edit of an installed header builds the executable that links the library again", "1103|true",
+		`${lastLine(built("user", []))}|${!edited.startsWith("exit ") && !reusedNodes(edited).includes("user") && reusedNodes(edited).includes("clib")}`);
 	record("a library forwards the headers of another to the executable that links it", "1008", lastLine(built("viaWrap", [])));
 	const stage = `${dir}/stage`;
 	const installed = run(dir, ["build", "--colors=off", "-j1", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, `--prefix=${stage}`, "staged"]);
 	const found = ["include/bf/add.h", "include/bf/config.h", "staged"].filter((sub: string): boolean => exists(`${stage}/${sub}`));
 	record("installing a library puts its headers under the prefix's include directory, beside the archive",
 		"include/bf/add.h|include/bf/config.h|staged", found.length == 3 ? found.join("|") : `${found.join("|")} ${installed}`);
+	record("a config header a library installs reaches the executable with its new value", "1203", lastLine(built("user", ["-Dbias=200"])));
 	const refused = run(dir, ["build", "--colors=off", "--list", "-Descape"]);
 	record("a header destination that leaves the include directory stops configure naming it", "refused",
 		refused.includes("installHeader: '../add.h' is not a path under the include directory") ? "refused" : refused);
@@ -588,7 +629,9 @@ function dynamicLibraryFixture(dir: string, suffix: string): void {
 	put(`${dir}/app.ms`, '@include("./dyn.h")\nextern function dynOne(): int32;\nconsole.log(dynOne());\n');
 }
 
-function moduleInitChecks(dir: string, suffix: string): void {
+function libraryInitChecks(): void {
+	if (!runsHere("libraryInitChecks", platform == "linux" || platform == "darwin")) return;
+	const suffix = platform == "darwin" ? ".dylib" : ".so";
 	const init = `${root}/dynamicLibraryInit`;
 	ensureDir(init);
 	put(`${init}/second.ms`, [
@@ -601,6 +644,7 @@ function moduleInitChecks(dir: string, suffix: string): void {
 	].join("\n") + "\n");
 	put(`${init}/lib.ms`, [
 		'import { offset } from "./second";',
+		'import { platform } from "std/process";',
 		"function compute(): int32 {",
 		'\tconsole.log("lib ran");',
 		"\tlet total = 0;",
@@ -610,28 +654,27 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		"let held = compute();",
 		'@exportName("libGet")',
 		"export function get(): int32 { return held + offset(); }",
-	].join("\n") + "\n");
-	put(`${init}/lib.h`, "void libMsMain(void);\nint libGet(void);\n");
-	put(`${init}/platlib.ms`, [
-		'import { platform } from "std/process";',
 		'@exportName("libPlat")',
 		"export function plat(): int32 { return platform.length as int32; }",
 	].join("\n") + "\n");
+	put(`${init}/lib.h`, "void libMsMain(void);\nint libGet(void);\nint libPlat(void);\n");
 	put(`${init}/plat.ms`, [
 		'import { platform } from "std/process";',
-		'@include("./platlib.h")',
+		'@include("./lib.h")',
 		"extern function libPlat(): int32;",
 		"console.log(`${libPlat()}|${platform.length}`);",
 	].join("\n") + "\n");
-	put(`${init}/platlib.h`, "int libPlat(void);\n");
+	put(`${init}/staticHost.c`, "#include <stdio.h>\nvoid libMsMain(void);\nint libGet(void);\nint main(void) { libMsMain(); printf(\"%d\\n\", libGet()); return 0; }\n");
 	put(`${init}/before.ms`, '@include("./lib.h")\nextern function libGet(): int32;\nconsole.log("exe");\nconsole.log(libGet());\n');
 	put(`${init}/after.ms`, [
 		'@include("./lib.h")',
 		"extern function libMsMain(): void;",
 		"extern function libGet(): int32;",
+		"extern function libPlat(): int32;",
 		"console.log(\"exe\");",
 		"libMsMain();",
 		"console.log(libGet());",
+		"console.log(libPlat());",
 	].join("\n") + "\n");
 	put(`${init}/host.c`, [
 		"#include <dlfcn.h>",
@@ -662,10 +705,9 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		"stopped by name", stoppedBy(host("libinit", ["MsMain"]), "initialised a second time"));
 	record("a C host that calls MsDestroyGlobals twice is stopped by name",
 		"stopped by name", stoppedBy(host("libinit", ["MsDestroyGlobals", "MsDestroyGlobals"]), "destroyed its globals a second time"));
-	toolOutput(compiler, ["build", "platlib.ms", "--colors=off", "--app=lib", `--output=${init}/libplat${suffix}`, identity.replaceAll("libinit", "libplat")], init);
-	const plat = toolOutput(compiler, ["build", "plat.ms", "--colors=off", `--passL=${init}/libplat${suffix}`, `--passL=-Wl,-rpath,${init}`, `--output=${init}/plat`], init);
+	const plat = toolOutput(compiler, ["build", "plat.ms", "--colors=off", ...linkedDynamic, `--output=${init}/plat`], init);
 	record("a program that links a shared library reads the library's own std/process platform, not zero",
-		`${platform.length}|${platform.length}`, exists(`${init}/plat`) ? withoutEnvironment(`${init}/plat`, init).trim() : plain(plat).split("\n").slice(0, 3).join(" "));
+		`${platform.length}|${platform.length}`, exists(`${init}/plat`) ? withoutEnvironment(`${init}/plat`, init).trim().split("\n").pop() : plain(plat).split("\n").slice(0, 3).join(" "));
 	record("a shared library built with --main-prefix exports its init under that prefix, and a host that calls it after the load-time init is stopped by name",
 		"stopped by name", stoppedBy(host("libprefixed", ["libMsMain"]), "initialised a second time"));
 	const results: string[] = [];
@@ -674,14 +716,18 @@ function moduleInitChecks(dir: string, suffix: string): void {
 		const built = toolOutput(compiler, ["build", `${program}.ms`, "--colors=off", `--passL=${init}/lib.a`, `--output=${exe}`], init);
 		results.push(exists(exe) ? withoutEnvironment(exe, init).split("\n").join(",") : plain(built).split("\n").slice(0, 3).join(" "));
 	}
-	record("a program that links a static MetaScript library is stopped by name when the library's init reaches a std module the program already initialised",
-		"exe,0|stopped by name", `${results[0]}|${stoppedBy(results[1], "initialised a second time")}`);
+	record("a program that links a static MetaScript library importing std/process keeps its modules apart from the library's, which run once on its prefixed init",
+		`exe,0|exe,second ran,lib ran,42,${platform.length}`, results.join("|"));
+	toolOutput(compiler, ["build", "lib.ms", "--colors=off", "--app=staticlib", "--main-prefix=lib", "--release", `--output=${init}/librel.a`], init);
+	const relHost = toolOutput("cc", ["staticHost.c", `${init}/librel.a`, "-o", "staticHost", ...(platform == "darwin" ? [] : ["-lm", "-lpthread", "-ldl"])], init);
+	record("a C toolchain other than the bundle links a release static library and runs its init",
+		"second ran|lib ran|42", exists(`${init}/staticHost`) ? toolOutput(`${init}/staticHost`, [], init).split("\n").join("|") : relHost.split("\n").slice(0, 2).join(" "));
 	const refused = toolOutput(compiler, ["build", "before.ms", "--colors=off", "--main-prefix=lib", `--output=${init}/refused`], init);
 	record("--main-prefix on an executable is refused naming the app modes", "true", `${plain(refused).includes("--app=lib or --app=staticlib")}`);
 }
 
 function dynamicLibraryChecks(): void {
-	if (platform != "linux" && platform != "darwin") return;
+	if (!runsHere("dynamicLibraryChecks", platform == "linux" || platform == "darwin")) return;
 	const dir = `${root}/dynamicLibrary`;
 	ensureDir(dir);
 	const mac = platform == "darwin";
@@ -757,7 +803,6 @@ function dynamicLibraryChecks(): void {
 	record("a dynamic library made from a prebuilt file is linked by path with an rpath and installed under its basename",
 		"true|true|true|2", `${prePlan.includes(`--passL=${prebuilt}`)}|${prePlan.includes(`--passL=-Wl,-rpath,${dir}/pre`)}|${exists(`${stage}/libpre${suffix}`)}|${exists(`${out}/appPre`) ? withoutEnvironment(`${out}/appPre`, dir) : preBuilt}`);
 
-	moduleInitChecks(dir, suffix);
 	if (mac) return;
 	dynamicBuild(dir, "build", [], "app");
 	const moved = `${dir}/moved`;
@@ -964,7 +1009,7 @@ function watchedEdit(dir: string, node: string, edit: string): string {
 }
 
 function watchInputChecks(): void {
-	if (platform != "linux") return;
+	if (!runsHere("watchInputChecks", platform == "linux")) return;
 	ensureDir(`${root}/watchedInputs`);
 	const added = watchedTree("added", ["tree/a.txt"]);
 	record("build --watch reruns a command with a directory argument when a file is added to the directory", "ok|2", `${watchedEdit(added, "t", "sleep 0.3; echo n > tree/new.txt")}|${lines(`${added}/count.t`)}`);
@@ -1034,6 +1079,10 @@ if (argv.includes("--c-sources")) {
 	cSourceChecks();
 	report();
 }
+if (argv.includes("--compile-flags")) {
+	compileFlagChecks();
+	report();
+}
 if (argv.includes("--system-library")) {
 	systemLibraryChecks();
 	report();
@@ -1059,6 +1108,10 @@ if (argv.includes("--dynamic-library")) {
 	dynamicLibraryChecks();
 	report();
 }
+if (argv.includes("--library-init")) {
+	libraryInitChecks();
+	report();
+}
 if (argv.includes("--configure-cache")) {
 	configureCacheChecks();
 	report();
@@ -1067,17 +1120,24 @@ if (argv.includes("--fmt")) {
 	fmtChecks();
 	report();
 }
+if (argv.includes("--package-commands")) {
+	packageCommandChecks();
+	report();
+}
 buildCorrectness();
 configureCacheChecks();
 if (argv.includes("--build-correctness")) report();
 projectBindingChecks();
 commandEnvironmentCache();
 cSourceChecks();
+compileFlagChecks();
 systemLibraryChecks();
 linkedLibraryChecks();
 headerChecks();
 dynamicLibraryChecks();
+libraryInitChecks();
 fmtChecks();
+packageCommandChecks();
 foreignRunChecks();
 
 ensureDir(`${root}/lib`);
@@ -1130,7 +1190,7 @@ record("fmt takes fmt from the project's build.ms in the working directory", "  
 record("fmt takes fmt from the file's project when the working directory is elsewhere", "   const a = 1;", indentAfterFmt(root, "formatted/a.ms"));
 
 function checkThroughLinkedDir(): void {
-	if (platform == "windows") return;
+	if (!runsHere("checkThroughLinkedDir", platform != "windows")) return;
 	const dir = `${root}/linked`;
 	ensureDir(`${dir}/libreal/sub`);
 	ensureDir(`${dir}/app`);
@@ -1859,7 +1919,7 @@ if (platform == "linux") {
 }
 
 function watchChecks(): void {
-	if (platform != "linux") return;
+	if (!runsHere("watchChecks", platform == "linux")) return;
 	const watched = `${root}/watched`;
 	ensureDir(watched);
 	put(`${watched}/driver.sh`, WATCH_DRIVER);
@@ -2331,7 +2391,7 @@ function forcedIncludeDepFile(): void {
 
 forcedIncludeDepFile();
 function executableRootChecks(): void {
-	if (platform != "linux") return;
+	if (!runsHere("executableRootChecks", platform == "linux")) return;
 	const store = `${root}/rootStore`;
 	const build = (dir: string, node: string): string => run(dir, ["build", "--colors=off", "-j1", `--global-cache-dir=${store}`, `--cache-dir=${dir}/cache`, node]);
 	const same = (a: string, b: string): boolean => {
@@ -2365,6 +2425,11 @@ executableRootChecks();
 function report(): void {
 	let failures = 0;
 	console.log(`root ${root}`);
+	for (const group of skipped) console.log(`skip  ${group} does not run on ${platform}`);
+	if (results.length == 0) {
+		console.log(`FAIL  ${argv.slice(1).filter((a: string): boolean => a.startsWith("--")).join(" ")} records a case on ${platform}  expected=at least one case actual=none`);
+		exit(1);
+	}
 	for (const r of results) {
 		const pass = r.expected == r.actual;
 		if (!pass) failures = failures + 1;

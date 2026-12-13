@@ -20,7 +20,8 @@
 //   =dup       TypeName_dup(src): TypeName       — clone (init + copy, return)
 //   =trace     TypeName_trace(self, callback)    — ORC cycle tracing (cyclic types only)
 
-import { Node, NodeKind, NodeFlag, DeclKind, ProgramData, FunctionDeclData, SourceLocation, makeLoc, InterfaceDeclData, ClassDeclData, ExportDeclData, VariableDeclData, TypeAliasDeclData, IdentifierData, MemberExprData, ArrayAccessData, HiddenDerefData, BlockStmtData, ExprStmtData, WhileStmtData, DoWhileStmtData, IfStmtData, BinaryExprData, ForStmtData, ForOfStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, Type, TypeKind, TypeFlag, AttachedOp, Symbol, SymbolKind, SymbolState, CallingConvention } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, DeclKind, ProgramData, FunctionDeclData, SourceLocation, makeLoc, InterfaceDeclData, ClassDeclData, ExportDeclData, VariableDeclData, TypeAliasDeclData, IdentifierData, MemberExprData, ArrayAccessData, HiddenDerefData, BlockStmtData, ExprStmtData, WhileStmtData, DoWhileStmtData, IfStmtData, BinaryExprData, ForStmtData, ForOfStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, CallExprData, Type, TypeKind, TypeFlag, AttachedOp, Symbol, SymbolKind, SymbolState, CallingConvention } from "../../ast/node";
+import { forEachChild } from "../../ast/visitor";
 import { TransformContext, NameSet, nameSetContains, nameSetAdd, createNameSet, createTransformContext } from "../context";
 import { resetTakenOverDecls, attachedOpSym, isRuntimeProcSym, isRuntimeProcCall, makeIdentResolved, makeTypedIdentResolved, makeBlock, makeExprStmt, makeCall, makeMember, makeAssign, makeFnDecl, makeVarDecl, makeReturn, makeIf, makeBinary, makeUnary, makeNull, makeString, makeBool, makeNumber, makeObjectLiteral, makeHiddenAddr, makeHiddenDeref, makeHiddenSubConv, makeWhile, makeArrayAccess, runtimeRef } from "../util";
 import { isForeignPointer, isUnownedSlot, isReadonlyUnownedSlot, createReadonlyView, copyTypeShallow, isPlainFunctionPointer, int32Type, peelTransparentInstance, distinctBody, distinctLayerBody, isPrimitiveKind, isPrimitiveUnionMember, getAttachedOp, unwrapRef, unwrapRefNullUnion, hasAsgnFlag, isAllStringLiteralUnion, createArray, createPtr, createVar, createPrimitive, createRef, stringType, isStringLike, isAwaitable, isAtomicRef, isUnownedRef, instantiatedBodyCount, resetHeldBeyond, inlineVariantStruct, tupleTypeName, voidType, hasGenericParams, isTagCarriedUnion, isMaybeType, unwrapMaybeType, numberType, arrayElementNeedsCleanup, isUncountedElement, setRepr, hasTypeIdentity, classParentOf, isReadonlyView, isSendableFunction, typeCarriesRef, readonlyCountedElement, storesNothing, isNullableBigInt, propagateToOwner, swapHeldBeyond, copyHeldBeyond, HeldBeyondState, literalTagDiscriminant, peelToStruct, enumMemberValue, runtimeClassSym, typeDisplayName, booleanType, jsMemberKind } from "../../checker/types";
@@ -727,8 +728,7 @@ function refOp(hook: string, xf: Node, yf: Node, empties: boolean, heldType: Typ
 		"trace" => {
 			// Arc<T> is acyclic by construction — its atomic rc is the sole owner accountant,
 			// so it must never be traced into the cycle collector (a non-atomic flag mutation
-			// there would race the atomic count). Acyclic pointees are skipped per the
-			// reference attachedTrace gate (liftdestructors.nim:782-791).
+			// there would race the atomic count). Acyclic pointees are skipped (NIM-REF AN-20).
 			if (!atomic && isCyclic) {
 				buf.items.push(makeExprStmt(makeCall(runtimeRef("msOrcTraceRef" + flavor, loc), [makeHiddenAddr(xf, loc), yf], loc), loc));
 			}
@@ -792,7 +792,7 @@ function endHookLift(lctx: LiftCtx, outer: HookLiftScope, hook: string, sym: Sym
 // Reference parity: Named-type hooks take pointer params (ccgIntroducedPtr).
 // Wrap field accesses in HiddenAddr so codegen emits &(self.field).
 function namedObjOp(hook: string, t: Type, xf: Node, yf: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
-	if (hook == "sink") {
+	if (hook == "sink" && !sinkRunsUserOnMove(t)) {
 		const old = storeKeepingOld(xf, yf, lctx, buf, loc);
 		buf.items.push(makeExprStmt(makeCall(makeTypedIdentResolved(requireOpByKey(t, AttachedOp.AttachedDestructor), null, loc), [makeHiddenAddr(old, loc)], loc), loc));
 		return;
@@ -1339,8 +1339,8 @@ function hasUserDefinedHook(type: Type, hook: string, lctx: LiftCtx): boolean {
 	return getUserDefinedHookSym(type, attachedOpOf(hook), lctx) != null;
 }
 
-// Reference parity: declaring any lifecycle hook makes the type need lifecycle
-// management (Nim sets tfHasAsgn in bindTypeHook). A handle-only type (e.g. a
+// Declaring any lifecycle hook makes the type need lifecycle management, as in
+// the reference. A handle-only type (e.g. a
 // uint32 GPU buffer) has no RC fields, so typeNeedsHooks alone would skip it —
 // the user hook would then never be wired into <T>Destroy.
 function hasAnyUserHook(t: Type, lctx: LiftCtx): boolean {
@@ -1350,6 +1350,17 @@ function hasAnyUserHook(t: Type, lctx: LiftCtx): boolean {
 		|| hasUserDefinedHook(t, "wasMoved", lctx)
 		|| hasUserDefinedHook(t, "dup", lctx)
 		|| hasUserDefinedHook(t, "trace", lctx);
+}
+
+export function sinkRunsUserOnMove(t: Type | null): boolean {
+	if (t == null) return false;
+	if (t.kind == TypeKind.Alias) return sinkRunsUserOnMove(t.typeReturn);
+	if (userHookOf(t, AttachedOp.AttachedSink) != null) return true;
+	if (userHookOf(t, AttachedOp.AttachedDestructor) != null) return false;
+	if (t.kind == TypeKind.SizedArray || distinctBody(t) != null) return sinkRunsUserOnMove(distinctBody(t) != null ? distinctBody(t) : t.typeReturn);
+	const body = t.kind == TypeKind.GenericInstance ? unwrapGenericInstance(t).body : t;
+	if (body == null || (body.kind != TypeKind.Struct && body.kind != TypeKind.Tuple && body.kind != TypeKind.Union)) return false;
+	return body.typeChildren.some((held: Type): boolean => sinkRunsUserOnMove(held));
 }
 
 // The outermost layer of `t` (through aliases, distincts and generic distinct instances) that
@@ -1419,7 +1430,7 @@ function callBaseHook(owner: Type, hook: string, s1: Symbol, s2: Symbol, lctx: L
 // Emit `dest._tag = src._tag` (variant discriminator copy). Used by sink and
 // every non-unary hook that needs to mirror the source's active-variant tag.
 // Value use of a Var<T> hook param — the deref the caller suppressed by
-// keeping the ident raw (Reference liftdestructors.nim:1340 `newDeref`).
+// keeping the ident raw (NIM-REF CK-78).
 function hookParamDeref(sym: Symbol, loc: SourceLocation): Node {
 	return makeHiddenDeref(makeIdentResolved(sym, loc), loc);
 }
@@ -1448,7 +1459,7 @@ function generateUnionArms(hook: string, typeName: string, objType: Type, s1: Sy
 		return;
 	}
 
-	// reference parity: =copy for case objects (liftdestructors.nim fillBodyObjT) —
+	// =copy for case objects (NIM-REF AN-19) —
 	// blob = dest (snapshot old branch), wasMoved(dest) (whole-object zero: field copies
 	// release old dest bits, which are foreign-variant garbage on unswitched memory),
 	// copy tag + fields, destroy blob LAST (destroy-first frees src reachable through
@@ -1653,8 +1664,16 @@ function maybeNullSkippingSink(maybe: Type, x1: Node, x2: Node, lctx: LiftCtx, b
 	into.nodeType = payload;
 	const from = makeMember(clonePath(x2, loc), "value", loc);
 	from.nodeType = payload;
-	const emptyDest = makeExprStmt(makeAssign(into, from, loc), loc);
-	buf.items.push(makeIf(maybePresent(clonePath(x1, loc), loc), makeBlock(held.items, loc), makeBlock([emptyDest], loc), loc));
+	const absent = newBuf();
+	let bothHeld = maybePresent(clonePath(x1, loc), loc);
+	if (sinkRunsUserOnMove(payload)) {
+		const dropped = newBuf();
+		fillBody("destroy", clonePath(x1, loc), clonePath(x1, loc), "value", payload, lctx, dropped, createNameSet(), loc);
+		if (dropped.items.length > 0) absent.items.push(makeIf(maybePresent(clonePath(x1, loc), loc), makeBlock(dropped.items, loc), null as unknown as Node, loc));
+		bothHeld = makeBinary(bothHeld, "&&", maybePresent(clonePath(x2, loc), loc), loc);
+	}
+	absent.items.push(makeExprStmt(makeAssign(into, from, loc), loc));
+	buf.items.push(makeIf(bothHeld, makeBlock(held.items, loc), makeBlock(absent.items, loc), loc));
 	fillBody("sink", clonePath(x1, loc), clonePath(x2, loc), "present", booleanType(), lctx, buf, createNameSet(), loc);
 }
 
@@ -1946,7 +1965,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 		const base = hookBaseOf(objType, subject);
 		if (base != null) ensureClassHooks(base, lctx, loc);
 
-		// Param accessors (Reference liftdestructors.nim:1340): deref at the
+		// Param accessors (NIM-REF CK-78): deref at the
 		// use site — Ref unwraps to Struct, Var<T> unwraps the T*. The trace
 		// callback stays raw (a plain pointer, not a value).
 		const x1 = hookParamDeref(s1, loc);
@@ -1992,7 +2011,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 		} else if (hook == "copy" && isMaybeType(objType) && (lctx.raiserBackend ? maybePayloadRunsCopyHook(objType) : maybePayloadHasUserHook(objType))) {
 			if (lctx.raiserBackend) maybePayloadCopy(objType, x1, x2, lctx, buf, loc);
 			else maybeNullSkippingCopy(objType, x1, x2, lctx, buf, loc);
-		} else if (hook == "sink" && !lctx.raiserBackend && isMaybeType(objType) && maybePayloadHasUserHook(objType)) {
+		} else if (hook == "sink" && !lctx.raiserBackend && isMaybeType(objType) && (maybePayloadHasUserHook(objType) || sinkRunsUserOnMove(unwrapMaybeType(objType)))) {
 			maybeNullSkippingSink(objType, x1, x2, lctx, buf, loc);
 		} else if (walk == "destroy") {
 			const releaseBase = (): void => {
@@ -2123,8 +2142,10 @@ function deferAfterDropEdges(items: Node[], self: Symbol, classType: Type, cName
 			continue;
 		}
 		resume += 1;
+		const defer = runtimeRef("msDropDefer", loc);
+		setFlag(defer.resolvedSym!, SymbolFlag.NeverRaises);
 		const deferred: Node[] = [
-			makeExprStmt(makeCall(runtimeRef("msDropDefer", loc), [makeIdentResolved(self, loc), makeIdentResolved(restSym, loc), makeNumber(resume, loc)], loc), loc),
+			makeExprStmt(makeCall(defer, [makeIdentResolved(self, loc), makeIdentResolved(restSym, loc), makeNumber(resume, loc)], loc), loc),
 			makeReturn(null as unknown as Node, loc),
 		];
 		const guard = makeIf(edge, makeBlock(deferred, loc), null as unknown as Node, loc);
@@ -2183,8 +2204,22 @@ function emitDup(typeName: string, cName: string, objType: Type, classType: Type
 }
 
 function pushHook(lctx: LiftCtx, decl: Node): void {
-	if (decl.resolvedSym != null) noteHookDecl(decl.resolvedSym.name);
+	if (decl.resolvedSym != null) {
+		noteHookDecl(decl.resolvedSym.name);
+		const op = decl.resolvedSym;
+		op.symFlags = callsOnlyNeverRaising(decl) ? op.symFlags.incl(SymbolFlag.NeverRaises) : op.symFlags.excl(SymbolFlag.NeverRaises);
+	}
 	lctx.collector.push(decl);
+}
+
+function callsOnlyNeverRaising(node: Node): boolean {
+	if (node.kind == NodeKind.CallExpr) {
+		const callee = (node.data as CallExprData).callee.resolvedSym;
+		if (callee == null || !(hasFlag(callee, SymbolFlag.NeverRaises) || hasFlag(callee, SymbolFlag.DestroyOp) || (hasFlag(callee, SymbolFlag.ImportC) && !hasFlag(callee, SymbolFlag.Throws)))) return false;
+	}
+	let only = true;
+	forEachChild(node, (child: Node): void => { if (only) only = callsOnlyNeverRaising(child); });
+	return only;
 }
 
 function ensureHooks(typeName: string, objType: Type, refType: Type, orig: Type, declaring: boolean, lctx: LiftCtx, loc: SourceLocation): void {
@@ -2236,7 +2271,7 @@ function ensureHooksOf(typeName: string, objType: Type, refType: Type, orig: Typ
 		return;
 	}
 
-	// Exception (Nim parity, `produceSym` in liftdestructors.nim:1180): plain
+	// Exception, as in the reference: plain
 	// value-type Struct still emits empty-body hooks so container iteration
 	// (e.g. `HashSet__numberDestroy` calling `HashSetEntry__numberDestroy` per
 	// element) links — macOS native `ld -dead_strip` hides the missing symbol

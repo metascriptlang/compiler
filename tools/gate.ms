@@ -3,8 +3,10 @@ import { isDir, isFile, readDirNames, readFile, removeAll, writeFile } from "std
 import { Ask, choose, routeOf } from "./gate/select";
 import { formatKnown, heldRows, unapprovedRows } from "./gate/known";
 import { JsonKind, JsonValue } from "std/serialize/json/types";
-import { drive } from "./gate/drive";
-import { freshOf, judge, linesOf, readKnown, readLanes, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, summary, mainRerunFailure } from "./gate/verdict";
+import { builderSkipsTests, drive, rootBuilder } from "./gate/drive";
+import { driveOwn } from "./gate/own";
+import { caughtBy, listText, RECENT_GATES, regenerated, slowEntries, SLOW_RUNS, SuiteRun, suiteRunOf, SUITE_SLOW } from "./gate/suiteSlow";
+import { freshOf, judge, Lane, linesOf, notRemembered, readKnown, readLanes, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, summary, mainRerunFailure } from "./gate/verdict";
 
 function git(args: string[]): string[] {
 	const ran = execFileCapture("git", args, cwd());
@@ -76,6 +78,60 @@ function corpusPrograms(dir: string): string[] {
 	return names;
 }
 
+function slowMode(args: string[]): number {
+	if (args.length != 2) {
+		console.error(`usage: gate slow <directory of the gate hosts' logs> <${SUITE_SLOW}>`);
+		return 2;
+	}
+	const gates = readDirNames(args[0]);
+	const current = readFile(args[1]);
+	if (!gates.ok || !current.ok) {
+		console.error(`gate: cannot read ${gates.ok ? args[1] : args[0]}`);
+		return 2;
+	}
+	const byHost = new Map<string, string[]>();
+	const caught: string[] = [];
+	let newest = "";
+	const named = gates.value.filter((gate: string): boolean => gate.startsWith("q") && gate.includes("-")).sort();
+	const recent = named.slice(-RECENT_GATES).map((gate: string): string => gate.substring(gate.indexOf("-") + 1));
+	for (const gate of named) {
+		const cut = gate.indexOf("-");
+		const log = readFile(`${args[0]}/${gate}/gate-${gate}.log`);
+		if (log.ok) {
+			for (const red of caughtBy(log.value)) if (!caught.includes(red)) caught.push(red);
+			const started = log.value.startsWith("START ") ? log.value.substring(6, 16) : "";
+			if (started > newest) newest = started;
+		}
+		if (!isFile(`${args[0]}/${gate}/suite.log`)) continue;
+		const host = gate.substring(cut + 1);
+		const held = byHost.get(host);
+		if (held == null) byHost.set(host, [gate]);
+		else held.push(gate);
+	}
+	const hosts: SuiteRun[][] = [];
+	for (const host of byHost.keys()) {
+		if (!recent.includes(host)) continue;
+		const runs: SuiteRun[] = [];
+		for (const gate of byHost.get(host)!.slice(-SLOW_RUNS)) {
+			const log = readFile(`${args[0]}/${gate}/suite.log`);
+			const run = log.ok ? suiteRunOf(log.value) : null;
+			if (run != null) runs.push(run);
+		}
+		if (runs.length > 0) hosts.push(runs);
+	}
+	if (hosts.length == 0) {
+		console.error(`gate: ${args[0]} holds no suite run of a host that still gates`);
+		return 2;
+	}
+	const made = regenerated(slowEntries(current.value), hosts, caught);
+	if (!writeFile(args[1], listText(made.entries, newest)).ok) {
+		console.error(`gate: cannot write ${args[1]}`);
+		return 2;
+	}
+	console.log(`gate: ${args[1]}: ${made.entries.length} slow tests from ${hosts.length} host(s) (${made.measured} measured slow, ${made.carried} kept unmeasured, ${made.caught} left out for naming a slice's red)`);
+	return 0;
+}
+
 function wordsOfGateSh(words: string[]): string[] {
 	const made: string[] = [];
 	for (let i = 0; i < words.length; i++) {
@@ -119,7 +175,10 @@ if (params.length > 0 && (params[0] == "lanes" || driving)) {
 	const top = git(["rev-parse", "--show-toplevel"])[0];
 	const listed = flag("paths");
 	const paths = listed == null ? changedSince(flag("base") ?? "main") : linesOf(listed) ?? [];
-	const made = choose(paths, asked, corpusPrograms(`${top}/src/test/corpus/programs`));
+	const slow = readFile(`${top}/${SUITE_SLOW}`);
+	const told = flag("builder-skips");
+	const builderSkips = told != null ? told == "1" : builderSkipsTests(rootBuilder(top));
+	const made = choose(paths, asked, corpusPrograms(`${top}/src/test/corpus/programs`), slow.ok ? slowEntries(slow.value) : [], builderSkips);
 	if (!made.ok) {
 		console.error(`gate: ${made.error}`);
 		exit(2);
@@ -152,7 +211,29 @@ if (params.length > 0 && (params[0] == "lanes" || driving)) {
 		}, made.value));
 	}
 }
+function ownMode(): number {
+	const valued = ["base", "paths", "subject", "limit"];
+	const strange = flags.filter((f: string): boolean => f != "--dry-run" && !valued.some((name: string): boolean => f.startsWith(`--${name}=`)));
+	const listed = flag("paths");
+	const given = listed == null ? null : linesOf(listed);
+	const limit = (flag("limit") ?? "900").parseFloat();
+	if (params.length > 1 || strange.length > 0 || (listed != null && given == null) || !(limit >= 1)) {
+		console.error("usage: gate own [--base=<rev> | --paths=<readable file of the changed paths, one per line>] [--subject=<the candidate msc>] [--limit=<seconds a node may run>] [--dry-run]");
+		return 2;
+	}
+	const top = listed == null ? git(["rev-parse", "--show-toplevel"])[0] : cwd();
+	const builder = rootBuilder(top);
+	if (builder == "") {
+		console.error("gate: no ./msc and no msc on PATH");
+		return 2;
+	}
+	const slow = readFile(`${top}/${SUITE_SLOW}`);
+	const paths = (given ?? changedSince(flag("base") ?? "main")).filter((path: string): boolean => isFile(`${top}/${path}`));
+	return driveOwn({ top, builder, subject: flag("subject") ?? "", slow: slow.ok ? slowEntries(slow.value) : [], limitSecs: limit, dryRun: flags.includes("--dry-run") }, paths);
+}
+if (params.length > 0 && params[0] == "own") exit(ownMode());
 if (params.length > 0 && params[0] == "known") exit(knownMode(params.slice(1)));
+if (params.length > 0 && params[0] == "slow") exit(slowMode(params.slice(1)));
 const planOnly = flags.includes("--plan");
 let mainRoot = flag("main");
 const sliceRoot = flag("slice") ?? cwd();
@@ -172,10 +253,16 @@ if (lanes.length == 0) throw new Error(`gate: ${dir} holds no lane log`);
 const base = flag("base") ?? "main";
 const changed = builder == null ? linesOf(`${dir}/changed.paths`) :
 	git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]).concat(git(["diff", "--name-only", "--no-renames", "HEAD"])).concat(git(["ls-files", "--others", "--exclude-standard"]));
+function rememberedOf(lane: string): string[] {
+	return linesOf(`${dir}/${lane}.reruns.cached`) ?? [];
+}
+function subjectsOf(lane: Lane, changed: string[]): string[] {
+	return rerunSubjects(lane.name, notRemembered(lane.name, freshOf(lane, known), changed, rememberedOf(lane.name)), changed);
+}
 function planOf(changed: string[]): string {
 	const plan: string[] = [];
 	for (const lane of lanes) {
-		const subjects = rerunSubjects(lane.name, freshOf(lane, known), changed);
+		const subjects = subjectsOf(lane, changed);
 		if (subjects.length > 0) plan.push(`${lane.name}=${rerunsWholeLane(lane.name) ? lane.name : subjects.join(",")}`);
 	}
 	return plan.join(";");
@@ -201,10 +288,12 @@ let anyNew = false;
 for (const lane of lanes) {
 	let onMain = rerunLanes.includes(lane.name) ? linesOf(`${dir}/${lane.name}.reruns.main`) : null;
 	let onSlice = rerunLanes.includes(lane.name) ? linesOf(`${dir}/${lane.name}.reruns.slice`) : null;
+	const remembered = rememberedOf(lane.name);
+	let unran = linesOf(`${dir}/${lane.name}.reruns.unran`) ?? [];
 	let unjudged = rerunFailure;
 	if (mainRoot != null) {
 		if (changed == null) throw new Error(`gate: --main needs ${dir}/changed.paths`);
-		const subjects = rerunSubjects(lane.name, freshOf(lane, known), changed);
+		const subjects = subjectsOf(lane, changed);
 		onMain = null;
 		onSlice = null;
 		if (subjects.length > 0 && rerunFailure == "") {
@@ -213,14 +302,16 @@ for (const lane of lanes) {
 			if (!main.ok) unjudged = main.error;
 			else if (!slice.ok) unjudged = slice.error;
 			else {
-				onMain = main.value;
-				onSlice = slice.value;
+				onMain = main.value.names;
+				onSlice = slice.value.names;
+				unran = main.value.unran.concat(slice.value.unran);
 			}
 		}
 	}
-	const judged = judge(lane, known, changed, onMain, onSlice);
+	const judged = judge(lane, known, changed, onMain, onSlice, null, remembered, unran);
 	console.log(summary(lane, judged, `${lane.secs}s`));
 	if (unjudged != "") console.log(`  reruns could not judge, so the new reds stay the slice's: ${unjudged}`);
+	if (unran.length > 0) console.log(`  a rerun never ran ${unran.join(" ")}, so its reds stay the slice's`);
 	for (const red of judged.owed) console.log(`  new: ${red}`);
 	for (const other of judged.others) console.log(`  not the slice's: ${other}`);
 	for (const row of judged.fixed) console.log(`  known-now-green: ${row}`);

@@ -5,9 +5,9 @@
 // env field ever reaches the emitters. The checker has already applied the
 // TS-strict refusals by the time this runs.
 
-import { Node, NodeKind, SymbolKind, Type, TypeKind, DeclKind, VariableDeclData, BinaryExprData, MemberExprData, HiddenDerefData, HiddenStdConvData, ExprStmtData, BlockStmtData, ProgramData, ArrayLiteralData, ObjectLiteralData } from "../../ast/node";
+import { Node, NodeKind, SymbolKind, Type, TypeKind, DeclKind, VariableDeclData, BinaryExprData, MemberExprData, HiddenDerefData, HiddenStdConvData, ExprStmtData, BlockStmtData, ProgramData, ExportDeclData, ArrayLiteralData, ObjectLiteralData } from "../../ast/node";
 import { nullType, createArray, createRef } from "../../checker/types";
-import { TransformContext, freshOwnedSym } from "../context";
+import { TransformContext, freshOwnedSym, retypeChecked, retypeCheckedParts } from "../context";
 import { walkBlockExpanding } from "../walker";
 import { forEachChild, mapChildren } from "../../ast/visitor";
 import { makeNull, makeExprStmt, makeVarDecl, makeIdentResolved, makeBinary } from "../util";
@@ -94,7 +94,7 @@ function isEffectFree(n: Node): boolean {
 function retypeDeclSymbol(decl: Node): void {
 	if (decl.resolvedSym != null && decl.resolvedSym.symbolType != null
 		&& decl.resolvedSym.symbolType.kind == TypeKind.Void) {
-		decl.resolvedSym.symbolType = nullType();
+		retypeChecked(decl.resolvedSym, nullType());
 	}
 	if (decl.nodeType != null && decl.nodeType.kind == TypeKind.Void) {
 		decl.nodeType = nullType();
@@ -125,11 +125,9 @@ function materializeVoidSlots(expr: Node, ctx: TransformContext): Node[] {
 			const lit = expr.nodeType;
 			const t = lit != null && lit.kind == TypeKind.Ref && lit.typeReturn != null ? lit.typeReturn : lit;
 			if (t != null && t.typeChildren != null) {
-				for (let i = 0; i < t.typeChildren.length; i += 1) {
-					if (t.typeChildren[i] != null && t.typeChildren[i].kind == TypeKind.Void) {
-						t.typeChildren[i] = nullType();
-					}
-				}
+				const fields: Type[] = [];
+				for (const c of t.typeChildren) fields.push(c != null && c.kind == TypeKind.Void ? nullType() : c);
+				retypeCheckedParts(t, fields, t.typeReturn, t.typeExtra, t.typeInst, t.typeFlags);
 			}
 		}
 		return pre;
@@ -175,6 +173,13 @@ function withNullElement(t: Type | null): Type | null {
 }
 
 function rewriteStmt(stmt: Node, ctx: TransformContext): Node[] {
+	if (stmt.kind == NodeKind.ExportDecl) {
+		const inner = (stmt.data as ExportDeclData).exportedDecl;
+		if (inner == null || inner.kind != NodeKind.VariableDecl) return [stmt];
+		const out = rewriteStmt(inner, ctx);
+		out[out.length - 1] = stmt;
+		return out;
+	}
 	if (stmt.kind == NodeKind.VariableDecl) {
 		const d = stmt.data as VariableDeclData;
 		if (d.initializer != null && isVoidTyped(d.initializer)) {
@@ -191,7 +196,7 @@ function rewriteStmt(stmt: Node, ctx: TransformContext): Node[] {
 				if (nt != null) stmt.nodeType = nt;
 				if (stmt.resolvedSym != null) {
 					const st = withNullElement(stmt.resolvedSym.symbolType);
-					if (st != null) stmt.resolvedSym.symbolType = st;
+					if (st != null) retypeChecked(stmt.resolvedSym, st);
 				}
 				pre.push(stmt);
 				return pre;

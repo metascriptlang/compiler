@@ -4,8 +4,11 @@ import {
 	TransAmDb, dbParse, createTransAmDb, dbSetFileText, dbTypeCheck
 } from "../../transam/index";
 import { writeStderr } from "std/io";
-import { lspJsonString, lspGetObjectField, lspGetField, lspGetNumberField, lspGetArrayItems, lspUriToPath, lspResponse, lspErrorResponse } from "../protocol";
+import { lspJsonString, lspDecodeParams, lspJsonOf, lspUriToPath, lspResponse, lspErrorResponse, lspJsonItems } from "../protocol";
+import { JsonKind, JsonValue } from "std/serialize/json/types";
+import { getDynamicField, asInt32, asString, at } from "std/serialize/json/accessors";
 import { parseJson } from "std/serialize/json/parser";
+import { stringify } from "std/serialize/json/stringify";
 import { lspFmtMultiLineTextEdit, lspFmtQuickFix, lspFmtTextEdit } from "../format";
 import { formatNode } from "../../fmt/printer";
 import { FormatOptions } from "../../fmt/options";
@@ -16,7 +19,7 @@ import { checkLossless } from "../../fmt/lossless";
 import { ByteEdit, diffTextEdits } from "../../fmt/textEdit";
 import { registerCoreParsers } from "../../../parser/statements/core";
 import { parseSource } from "../../../parser/statements/validation";
-import { dbGetSource, lspDocumentUri } from "./shared";
+import { dbGetSource, lspDocumentParams, lspRangeParams, lspCheckPosition, lspInvalidParams, LspTextDocumentIdentifier } from "./shared";
 import { getFormatOptions } from "./diagnostics";
 import { splitLines, detectLineIndent, indentFault } from "./formatLint";
 
@@ -91,16 +94,15 @@ function formattedLine(text: string, start: int32): string {
 	return text.byteSlice(start, end);
 }
 
-export function handleCodeAction(id: string, params: string, db: TransAmDb): string {
-	const uri = lspDocumentUri(params);
+export function handleCodeAction(id: string, params: JsonValue, db: TransAmDb): string {
+	const decoded = lspRangeParams(params);
+	if (!decoded.ok) return lspInvalidParams(id, "textDocument/codeAction", decoded.error);
+	const uri = decoded.value.textDocument.uri;
 	const path = lspUriToPath(uri);
 	const source = dbGetSource(db, path);
 	if (source == "") return lspResponse(id, "[]");
 
-	// Get requested range (cursor line)
-	const rangeObj = lspGetObjectField(params, "range");
-	const startObj = lspGetObjectField(rangeObj, "start");
-	const startLine = lspGetNumberField(startObj, "line"); // 0-based
+	const startLine = decoded.value.range.start.line;
 
 	const lines = splitLines(source);
 	if (startLine < 0 || startLine >= lines.length) return lspResponse(id, "[]");
@@ -132,9 +134,11 @@ export function handleCodeAction(id: string, params: string, db: TransAmDb): str
 	return lspResponse(id, "[" + actions.join(",") + "]");
 }
 
-export function handleFormatting(id: string, params: string, db: TransAmDb): string {
+export function handleFormatting(id: string, params: JsonValue, db: TransAmDb): string {
 	const t0 = performance.now();
-	const uri = lspDocumentUri(params);
+	const document = lspDocumentParams(params);
+	if (!document.ok) return lspInvalidParams(id, "textDocument/formatting", document.error);
+	const uri = document.value.textDocument.uri;
 	const path = lspUriToPath(uri);
 	const source = dbGetSource(db, path);
 	if (source == "") return lspResponse(id, "[]");
@@ -183,27 +187,21 @@ function textEditsJson(source: string, edits: ByteEdit[], base: int32): Result<s
 	return Result.ok(items.join(","));
 }
 
-function formattingBytePosition(source: string, position: string): Result<FmtPos, string> {
-	const line = (lspGetNumberField(position, "line") + 1) as int32;
-	const character = lspGetNumberField(position, "character") as int32;
-	if (line < 1 || character < 0) return Result.err("Formatting position requires non-negative line and character");
-	const at = lspSourcePosition(source, line, character);
-	return Result.ok({ line: at.line, column: at.column });
+function formattingBytePosition(source: string, position: LspPosition): FmtPos {
+	const at = lspSourcePosition(source, position.line + 1, position.character);
+	return { line: at.line, column: at.column };
 }
 
-export function handleRangeFormatting(id: string, params: string, db: TransAmDb): string {
-	const uri = lspDocumentUri(params);
+export function handleRangeFormatting(id: string, params: JsonValue, db: TransAmDb): string {
+	const decoded = lspRangeParams(params);
+	if (!decoded.ok) return lspInvalidParams(id, "textDocument/rangeFormatting", decoded.error);
+	const uri = decoded.value.textDocument.uri;
 	const path = lspUriToPath(uri);
 	const source = dbGetSource(db, path);
 	if (source == "") return lspResponse(id, "[]");
 
-	const range = lspGetObjectField(params, "range");
-	const rs = lspGetObjectField(range, "start");
-	const re = lspGetObjectField(range, "end");
-	const from = formattingBytePosition(source, rs);
-	if (!from.ok) return lspErrorResponse(id, -32602, from.error);
-	const to = formattingBytePosition(source, re);
-	if (!to.ok) return lspErrorResponse(id, -32602, to.error);
+	const from = formattingBytePosition(source, decoded.value.range.start);
+	const to = formattingBytePosition(source, decoded.value.range.end);
 
 	if (!_fmtParsersRegistered) {
 		registerCoreParsers();
@@ -211,7 +209,7 @@ export function handleRangeFormatting(id: string, params: string, db: TransAmDb)
 	}
 	const parsed = parseSource(source);
 	if (!parsed.ok) return lspResponse(id, "[]");
-	const stmts = rangeStatements(parsed.value, from.value, to.value);
+	const stmts = rangeStatements(parsed.value, from, to);
 	if (!stmts.ok) return lspErrorResponse(id, -32603, stmts.error);
 	if (stmts.value == null) return lspResponse(id, "[]");
 
@@ -233,17 +231,26 @@ function formatRunResponse(id: string, source: string, db: TransAmDb, path: stri
 	return lspResponse(id, "[" + items.value + "]");
 }
 
-export function handleOnTypeFormatting(id: string, params: string, db: TransAmDb): string {
-	const uri = lspDocumentUri(params);
+interface LspOnTypeFormattingParams {
+	textDocument: LspTextDocumentIdentifier;
+	position: LspPosition;
+	ch: string;
+}
+
+export function handleOnTypeFormatting(id: string, params: JsonValue, db: TransAmDb): string {
+	const decoded = lspDecodeParams<LspOnTypeFormattingParams>(params);
+	if (!decoded.ok) return lspInvalidParams(id, "textDocument/onTypeFormatting", decoded.error);
+	const position = lspCheckPosition(decoded.value.position, "position");
+	if (!position.ok) return lspInvalidParams(id, "textDocument/onTypeFormatting", position.error);
+	const uri = decoded.value.textDocument.uri;
 	const path = lspUriToPath(uri);
 	const source = dbGetSource(db, path);
 	if (source == "") return lspResponse(id, "[]");
 
-	const typed = lspGetField(params, "ch");
+	const typed = decoded.value.ch;
 	if (typed != ";" && typed != "}") return lspResponse(id, "[]");
-	const cursor = formattingBytePosition(source, lspGetObjectField(params, "position"));
-	if (!cursor.ok) return lspErrorResponse(id, -32602, cursor.error);
-	const offset = lineOffset(source, cursor.value.line) + cursor.value.column - 1;
+	const cursor = formattingBytePosition(source, position.value);
+	const offset = lineOffset(source, cursor.line) + cursor.column - 1;
 	if (offset < 1 || offset > source.byteLength || source.byteSlice(offset - 1, offset) != typed) return lspResponse(id, "[]");
 
 	if (!_fmtParsersRegistered) {
@@ -252,12 +259,12 @@ export function handleOnTypeFormatting(id: string, params: string, db: TransAmDb
 	}
 	const parsed = parseSource(source);
 	if (!parsed.ok) return lspResponse(id, "[]");
-	const typedAt: FmtPos = { line: cursor.value.line, column: cursor.value.column - 1 };
+	const typedAt: FmtPos = { line: cursor.line, column: cursor.column - 1 };
 	const run = rangeStatements(parsed.value, typedAt, typedAt);
 	if (!run.ok) return lspErrorResponse(id, -32603, run.error);
 	if (run.value == null) return lspResponse(id, "[]");
 	const end = run.value.last.location;
-	if (end.endLine != cursor.value.line || end.endColumn != cursor.value.column) return lspResponse(id, "[]");
+	if (end.endLine != cursor.line || end.endColumn != cursor.column) return lspResponse(id, "[]");
 	return formatRunResponse(id, source, db, path, run.value);
 }
 
@@ -272,38 +279,36 @@ const RANGE_PARAMS = "{\"textDocument\":{\"uri\":\"file:///fmt/probe.ms\"},\"ran
 const LOSSY = "const x = a // why a\n\t+ b;\n";
 
 test "document formatting refuses an edit that changes a token" {
-	assert handleFormatting("1", FORMAT_PARAMS, formattingDb(LOSSY)).contains("fmt refused");
+	assert handleFormatting("1", lspJsonOf(FORMAT_PARAMS), formattingDb(LOSSY)).contains("fmt refused");
 }
 
 test "range formatting refuses an edit that changes a token" {
-	assert handleRangeFormatting("1", RANGE_PARAMS, formattingDb(LOSSY)).contains("fmt refused");
+	assert handleRangeFormatting("1", lspJsonOf(RANGE_PARAMS), formattingDb(LOSSY)).contains("fmt refused");
 }
 
 test "document formatting still edits a lossless source" {
-	assert handleFormatting("1", FORMAT_PARAMS, formattingDb("const  a=1;\n")).contains("newText");
+	assert handleFormatting("1", lspJsonOf(FORMAT_PARAMS), formattingDb("const  a=1;\n")).contains("newText");
 }
 
-function formattingItems(response: string): string[] {
-	const parsed = parseJson(response);
-	if (!parsed.ok) throw new Error(parsed.error);
-	const items = lspGetObjectField(response, "result");
-	if (lspGetNumberField(response, "id") != 1 || !items.startsWith("[")) throw new Error("Expected formatting result: " + response);
-	return lspGetArrayItems(items);
+function formattingItems(response: string): JsonValue[] {
+	const message = lspJsonOf(response);
+	if (message.id.asInt32(-1) != 1 || message.result.kind != JsonKind.Array) throw new Error("Expected formatting result: " + response);
+	return lspJsonItems(message.result);
 }
 
-function quickfixItemsAt(source: string, line: int32): string[] {
+function quickfixItemsAt(source: string, line: int32): JsonValue[] {
 	const params = "{\"textDocument\":{\"uri\":\"file:///fmt/probe.ms\"},\"range\":{\"start\":{\"line\":" + line.toString() + ",\"character\":0},\"end\":{\"line\":" + line.toString() + ",\"character\":1}}}";
-	return formattingItems(handleCodeAction("1", params, formattingDb(source)));
+	return formattingItems(handleCodeAction("1", lspJsonOf(params), formattingDb(source)));
 }
 
-function quickfixItems(source: string): string[] {
+function quickfixItems(source: string): JsonValue[] {
 	return quickfixItemsAt(source, 1);
 }
 
-function quickfixEdit(action: string): string {
-	const changes = lspGetObjectField(lspGetObjectField(action, "edit"), "changes");
-	const edits = lspGetArrayItems(lspGetObjectField(changes, "file:///fmt/probe.ms"));
-	if (edits.length != 1) throw new Error("Expected one quickfix edit: " + action);
+function quickfixEdit(action: JsonValue): JsonValue {
+	const changes = action.edit.changes;
+	const edits = lspJsonItems(changes.getDynamicField("file:///fmt/probe.ms"));
+	if (edits.length != 1) throw new Error("Expected one quickfix edit: " + stringify(action));
 	return edits[0];
 }
 
@@ -342,33 +347,33 @@ function clientUtf16Offset(source: string, line: int32, character: int32): int32
 	return source.byteSlice(0, start).length + (character > length ? length : character);
 }
 
-function applyClientUtf16Edit(source: string, edit: string): string {
-	const range = lspGetObjectField(edit, "range");
-	const start = lspGetObjectField(range, "start");
-	const end = lspGetObjectField(range, "end");
-	const from = clientUtf16Offset(source, lspGetNumberField(start, "line") as int32, lspGetNumberField(start, "character") as int32);
-	const to = clientUtf16Offset(source, lspGetNumberField(end, "line") as int32, lspGetNumberField(end, "character") as int32);
-	if (to < from) throw new Error("Reversed client edit: " + edit);
-	return source.slice(0, from) + lspGetField(edit, "newText") + source.slice(to, source.length);
+function applyClientUtf16Edit(source: string, edit: JsonValue): string {
+	const range = edit.range;
+	const start = range.start;
+	const end = range.end;
+	const from = clientUtf16Offset(source, start.line.asInt32(-1) as int32, start.character.asInt32(-1) as int32);
+	const to = clientUtf16Offset(source, end.line.asInt32(-1) as int32, end.character.asInt32(-1) as int32);
+	if (to < from) throw new Error("Reversed client edit: " + stringify(edit));
+	return source.slice(0, from) + edit.newText.asString() + source.slice(to, source.length);
 }
 
-function editCharacter(edit: string, side: string, field: string): int32 {
-	return lspGetNumberField(lspGetObjectField(lspGetObjectField(edit, "range"), side), field) as int32;
+function editCharacter(edit: JsonValue, side: string, field: string): int32 {
+	return edit.range.getDynamicField(side).getDynamicField(field).asInt32(-1) as int32;
 }
 
-function assertEditsWithin(edits: string[], line: int32, from: int32, to: int32): void {
+function assertEditsWithin(edits: JsonValue[], line: int32, from: int32, to: int32): void {
 	if (edits.length == 0) throw new Error("Expected at least one edit");
 	for (const edit of edits) {
 		const inside = editCharacter(edit, "start", "line") == line && editCharacter(edit, "end", "line") == line;
-		if (!inside || editCharacter(edit, "start", "character") < from || editCharacter(edit, "end", "character") > to) throw new Error("Edit leaves the formatted span: " + edit);
+		if (!inside || editCharacter(edit, "start", "character") < from || editCharacter(edit, "end", "character") > to) throw new Error("Edit leaves the formatted span: " + stringify(edit));
 	}
 }
 
 function assertDocumentUtf16(text: string, endCharacter: int32): void {
 	const source = "export const s=\"" + text + "\";";
-	const edits = formattingItems(handleFormatting("1", FORMAT_PARAMS, formattingDb(source)));
+	const edits = formattingItems(handleFormatting("1", lspJsonOf(FORMAT_PARAMS), formattingDb(source)));
 	const last = edits[edits.length - 1];
-	if (editCharacter(last, "end", "line") != 0 || editCharacter(last, "end", "character") != endCharacter) throw new Error("Wrong document UTF-16 end: " + last);
+	if (editCharacter(last, "end", "line") != 0 || editCharacter(last, "end", "character") != endCharacter) throw new Error("Wrong document UTF-16 end: " + stringify(last));
 	const result = applyClientUtf16Edits(source, edits);
 	if (result != "export const s = \"" + text + "\";\n") throw new Error("Wrong formatted document: " + result);
 	if (!parseSource(result).ok || dbTypeCheck(formattingDb(result), "/fmt/probe.ms").errors.length != 0) throw new Error("Formatted document must parse and check");
@@ -379,7 +384,7 @@ function assertRangeUtf16(text: string, startCharacter: int32, endCharacter: int
 	const source = prefix + "export const   n=2;";
 	const character = startCharacter + 1;
 	const params = `{"textDocument":{"uri":"file:///fmt/probe.ms"},"range":{"start":{"line":0,"character":${character}},"end":{"line":0,"character":${character}}}}`;
-	const edits = formattingItems(handleRangeFormatting("1", params, formattingDb(source)));
+	const edits = formattingItems(handleRangeFormatting("1", lspJsonOf(params), formattingDb(source)));
 	assertEditsWithin(edits, 0, startCharacter, endCharacter);
 	const result = applyClientUtf16Edits(source, edits);
 	if (result != prefix + "export const n = 2;") throw new Error("Range edit changed surrounding text: " + result);
@@ -387,23 +392,19 @@ function assertRangeUtf16(text: string, startCharacter: int32, endCharacter: int
 }
 
 test "formatting position clamps inside an astral pair to its start" {
-	const before = formattingBytePosition("é😀z", "{\"line\":0,\"character\":1}");
-	const inside = formattingBytePosition("é😀z", "{\"line\":0,\"character\":2}");
-	const after = formattingBytePosition("é😀z", "{\"line\":0,\"character\":3}");
-	assert before.ok && inside.ok && after.ok;
-	assert before.value.column == 3;
-	assert inside.value.column == 3;
-	assert after.value.column == 7;
+	assert formattingBytePosition("é😀z", { line: 0, character: 1 }).column == 3;
+	assert formattingBytePosition("é😀z", { line: 0, character: 2 }).column == 3;
+	assert formattingBytePosition("é😀z", { line: 0, character: 3 }).column == 7;
 }
 
 test "range formatting reports invalid position parameters" {
 	const db = formattingDb("export const x=1;");
 	for (const position of ["{\"line\":0,\"character\":-1}", "{\"line\":-1,\"character\":0}", "{}"]) {
 		const params = `{"textDocument":{"uri":"file:///fmt/probe.ms"},"range":{"start":${position},"end":${position}}}`;
-		const response = handleRangeFormatting("1", params, db);
+		const response = handleRangeFormatting("1", lspJsonOf(params), db);
 		assert parseJson(response).ok;
-		assert lspGetNumberField(response, "id") == 1;
-		assert lspGetNumberField(lspGetObjectField(response, "error"), "code") == -32602;
+		assert lspJsonOf(response).id.asInt32(-1) == 1;
+		assert lspJsonOf(response).error.code.asInt32(-1) == -32602;
 	}
 }
 
@@ -446,13 +447,13 @@ function assertFormattedBuffer(source: string, result: string): void {
 
 function assertMultilineDocument(eol: string): void {
 	const source = "export const first=\"é😀\";" + eol + "export const last=\"日😀\";";
-	const edits = formattingItems(handleFormatting("1", FORMAT_PARAMS, formattingDb(source)));
+	const edits = formattingItems(handleFormatting("1", lspJsonOf(FORMAT_PARAMS), formattingDb(source)));
 	const last = edits[edits.length - 1];
-	if (editCharacter(last, "end", "line") != 1 || editCharacter(last, "end", "character") != 24) throw new Error("Wrong multiline document end: " + last);
+	if (editCharacter(last, "end", "line") != 1 || editCharacter(last, "end", "character") != 24) throw new Error("Wrong multiline document end: " + stringify(last));
 	const result = applyClientUtf16Edits(source, edits);
 	if (!result.contains("export const first = \"é😀\";") || !result.contains("export const last = \"日😀\";")) throw new Error("Missing formatted declarations");
 	assertFormattedBuffer(source, result);
-	if (formattingItems(handleFormatting("1", FORMAT_PARAMS, formattingDb(result))).length != 0) throw new Error("Document formatting is not idempotent");
+	if (formattingItems(handleFormatting("1", lspJsonOf(FORMAT_PARAMS), formattingDb(result))).length != 0) throw new Error("Document formatting is not idempotent");
 }
 
 function assertMultilineRange(eol: string): void {
@@ -460,12 +461,12 @@ function assertMultilineRange(eol: string): void {
 	const suffix = eol + "export const last=\"日\";" + eol;
 	const source = prefix + "export const   n=2;" + suffix;
 	const params = "{\"textDocument\":{\"uri\":\"file:///fmt/probe.ms\"},\"range\":{\"start\":{\"line\":1,\"character\":27},\"end\":{\"line\":1,\"character\":27}}}";
-	const edits = formattingItems(handleRangeFormatting("1", params, formattingDb(source)));
+	const edits = formattingItems(handleRangeFormatting("1", lspJsonOf(params), formattingDb(source)));
 	assertEditsWithin(edits, 1, 26, 45);
 	const result = applyClientUtf16Edits(source, edits);
 	if (result != prefix + "export const n = 2;" + suffix) throw new Error("Multiline range edit changed surrounding text");
 	assertFormattedBuffer(source, result);
-	if (formattingItems(handleRangeFormatting("1", params, formattingDb(result))).length != 0) throw new Error("Range formatting is not idempotent");
+	if (formattingItems(handleRangeFormatting("1", lspJsonOf(params), formattingDb(result))).length != 0) throw new Error("Range formatting is not idempotent");
 }
 
 function assertUnicodeQuickfix(eol: string, line: string, endCharacter: int32): void {
@@ -475,12 +476,12 @@ function assertUnicodeQuickfix(eol: string, line: string, endCharacter: int32): 
 	const actions = quickfixItems(source);
 	if (actions.length != 1) throw new Error("Expected Unicode quickfix");
 	const edit = quickfixEdit(actions[0]);
-	const range = lspGetObjectField(edit, "range");
-	const start = lspGetObjectField(range, "start");
-	const end = lspGetObjectField(range, "end");
-	if (lspGetNumberField(start, "line") != 1 || lspGetNumberField(start, "character") != 0 || lspGetNumberField(end, "line") != 1 || lspGetNumberField(end, "character") != endCharacter) throw new Error("Quickfix range must exclude the line ending: " + edit);
+	const range = edit.range;
+	const start = range.start;
+	const end = range.end;
+	if (start.line.asInt32(-1) != 1 || start.character.asInt32(-1) != 0 || end.line.asInt32(-1) != 1 || end.character.asInt32(-1) != endCharacter) throw new Error("Quickfix range must exclude the line ending: " + stringify(edit));
 	const result = applyClientUtf16Edit(source, edit);
-	if (!result.startsWith(prefix) || !result.endsWith(suffix) || lspGetField(edit, "newText").trim() != "const x = \"é😀\";") throw new Error("Quickfix changed surrounding text");
+	if (!result.startsWith(prefix) || !result.endsWith(suffix) || edit.newText.asString().trim() != "const x = \"é😀\";") throw new Error("Quickfix changed surrounding text");
 	assertFormattedBuffer(source, result);
 	if (quickfixItems(result).length != 0) throw new Error("Quickfix is not idempotent");
 }
@@ -526,7 +527,7 @@ test "trailing-space Unicode quickfix preserves CRLF surroundings" {
 function quickfixText(source: string): string {
 	const actions = quickfixItems(source);
 	if (actions.length != 1) throw new Error("Expected one quickfix, got " + actions.length.toString());
-	return lspGetField(quickfixEdit(actions[0]), "newText");
+	return quickfixEdit(actions[0]).newText.asString();
 }
 
 test "indent quickfix spells each literal as the document format does" {
@@ -544,7 +545,7 @@ test "indent quickfix takes its line from the edits when an earlier line splits 
 	const source = "const a = 1; const b = 2;\nfunction f(): int32 {\n \tconst x = 1;\n\treturn x;\n}\n";
 	const actions = quickfixItemsAt(source, 2);
 	assert actions.length == 1;
-	assert lspGetField(quickfixEdit(actions[0]), "newText") == "\tconst x = 1;";
+	assert quickfixEdit(actions[0]).newText.asString() == "\tconst x = 1;";
 }
 
 test "quickfix cache follows the format options of the same source" {
@@ -560,11 +561,11 @@ test "quickfix cache follows the format options of the same source" {
 
 test "indent quickfix reads its own buffer after another document was formatted" {
 	const source = "export function f(): string {\n \tconst x = \"a\";\n\treturn x;\n}\n";
-	handleFormatting("1", FORMAT_PARAMS, formattingDb("export const a = 1;\nconst x12 = 'zzzz';\n"));
+	handleFormatting("1", lspJsonOf(FORMAT_PARAMS), formattingDb("export const a = 1;\nconst x12 = 'zzzz';\n"));
 	assert quickfixText(source) == "\tconst x = \"a\";";
 }
 
-function applyClientUtf16Edits(source: string, edits: string[]): string {
+function applyClientUtf16Edits(source: string, edits: JsonValue[]): string {
 	let result = source;
 	for (let i = edits.length - 1; i >= 0; i -= 1) result = applyClientUtf16Edit(result, edits[i]);
 	return result;
@@ -574,7 +575,7 @@ function assertOneLineChange(eol: string, value: string): void {
 	const head = "export const a = \"é😀\";" + eol;
 	const tail = "export const last = 3;" + eol;
 	const source = head + "export const   b = " + value + ";" + eol + tail;
-	const edits = formattingItems(handleFormatting("1", FORMAT_PARAMS, formattingDb(source)));
+	const edits = formattingItems(handleFormatting("1", lspJsonOf(FORMAT_PARAMS), formattingDb(source)));
 	assertEditsWithin(edits, 1, 0, 1000);
 	if (applyClientUtf16Edits(source, edits) != head + "export const b = " + value + ";" + eol + tail) throw new Error("Edits do not reproduce the formatted text");
 }
@@ -589,11 +590,11 @@ test "document formatting edits only the changed line holding non-ASCII text" {
 
 test "document formatting turns CRLF into LF with one edit per line break and one edit for the changed line" {
 	const source = "export const a = \"é😀\";\r\nexport const   b = \"日😀\";\r\nexport const last = 3;\r\n";
-	const edits = formattingItems(handleFormatting("1", FORMAT_PARAMS, formattingDb(source)));
+	const edits = formattingItems(handleFormatting("1", lspJsonOf(FORMAT_PARAMS), formattingDb(source)));
 	if (applyClientUtf16Edits(source, edits) != "export const a = \"é😀\";\nexport const b = \"日😀\";\nexport const last = 3;\n") throw new Error("Edits do not reproduce the formatted text");
 	let inline = 0;
 	for (const edit of edits) {
-		if (lspGetField(edit, "newText") != "\n") {
+		if (edit.newText.asString() != "\n") {
 			assertEditsWithin([edit], 1, 0, 1000);
 			inline += 1;
 		}
@@ -605,14 +606,14 @@ test "document formatting turns CRLF into LF with one edit per line break and on
 test "document formatting projects all compiler terminators to client edits after an astral literal" {
 	for (const separator of ["\n", "\r\n", "\r", "\u2028", "\u2029"]) {
 		const source = "export const icon = \"😀\";" + separator + "export const   value=icon;\n";
-		const edits = formattingItems(handleFormatting("1", FORMAT_PARAMS, formattingDb(source)));
+		const edits = formattingItems(handleFormatting("1", lspJsonOf(FORMAT_PARAMS), formattingDb(source)));
 		assert applyClientUtf16Edits(source, edits) == "export const icon = \"😀\";\nexport const value = icon;\n";
 	}
 }
 
 function rangeFormatted(source: string, startLine: int32, startCharacter: int32, endLine: int32, endCharacter: int32): string {
 	const params = `{"textDocument":{"uri":"file:///fmt/probe.ms"},"range":{"start":{"line":${startLine},"character":${startCharacter}},"end":{"line":${endLine},"character":${endCharacter}}}}`;
-	const result = applyClientUtf16Edits(source, formattingItems(handleRangeFormatting("1", params, formattingDb(source))));
+	const result = applyClientUtf16Edits(source, formattingItems(handleRangeFormatting("1", lspJsonOf(params), formattingDb(source))));
 	assertFormattedBuffer(source, result);
 	return result;
 }
@@ -675,7 +676,7 @@ test "range formatting over a run is idempotent" {
 
 function onTypeFormatted(source: string, line: int32, character: int32, ch: string): string {
 	const params = `{"textDocument":{"uri":"file:///fmt/probe.ms"},"position":{"line":${line},"character":${character}},"ch":"${ch}","options":{"tabSize":2,"insertSpaces":true}}`;
-	const result = applyClientUtf16Edits(source, formattingItems(handleOnTypeFormatting("1", params, formattingDb(source))));
+	const result = applyClientUtf16Edits(source, formattingItems(handleOnTypeFormatting("1", lspJsonOf(params), formattingDb(source))));
 	assertFormattedBuffer(source, result);
 	return result;
 }
@@ -697,7 +698,7 @@ test "closing brace formats the block it closes" {
 
 test "on-type formatting answers no edit when the source does not parse" {
 	const params = "{\"textDocument\":{\"uri\":\"file:///fmt/probe.ms\"},\"position\":{\"line\":0,\"character\":10},\"ch\":\";\"}";
-	assert formattingItems(handleOnTypeFormatting("1", params, formattingDb("const  x=;\nconst   y=2;\n"))).length == 0;
+	assert formattingItems(handleOnTypeFormatting("1", lspJsonOf(params), formattingDb("const  x=;\nconst   y=2;\n"))).length == 0;
 }
 
 test "on-type formatting answers no edit when the typed character is not at the cursor" {

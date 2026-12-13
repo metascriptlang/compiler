@@ -1,0 +1,19 @@
+A warm build's vm-only pass reads the references of a module it did not check again from that module's kept tree, so it walks only the trees it checked; a routine that calls a macro-VM-only std function stays compile-time and the C equals a cold build.
+#!VERIFY
+#!FILE meta.ms
+import { define } from "std/meta";
+export function flag(): string { return define("icVmFlag"); }
+#!FILE area.ms
+export function area(w: number, h: number): number { return w * h; }
+#!FILE main.ms
+import { flag } from "./meta";
+import { area } from "./area";
+const label: string = @comptime { return flag(); };
+console.log(`${label}${area(2, 3)}`);
+#!STEP expect: 6
+#!FILE area.ms
+export function area(w: number, h: number): number { return w * h; }
+#!STEP expect: 6; noop; vmonly-walked: 0
+#!FILE area.ms
+export function area(w: number, h: number): number { return w * h + 1; }
+#!STEP expect: 7; body-edit; vmonly-walked: 1

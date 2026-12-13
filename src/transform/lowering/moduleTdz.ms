@@ -292,6 +292,21 @@ export function resetModuleFlags(): void {
 	_moduleFlagOrder = [];
 }
 
+export class ModuleFlagsState {
+	flags: HashMap<Symbol, Symbol>;
+	order: Symbol[];
+}
+
+export function swapModuleFlags(next: ModuleFlagsState | null): ModuleFlagsState {
+	const prev: ModuleFlagsState = { flags: _moduleFlags, order: _moduleFlagOrder };
+	resetModuleFlags();
+	if (next != null) {
+		_moduleFlags = next.flags;
+		_moduleFlagOrder = next.order;
+	}
+	return prev;
+}
+
 export function moduleFlagMark(): int32 {
 	return _moduleFlagOrder.length as int32;
 }
