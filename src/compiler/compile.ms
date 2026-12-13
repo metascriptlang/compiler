@@ -90,7 +90,7 @@ import { hcrTypeCounts } from "./hcrCount";
 import { lookupModuleCtx, lookupModuleProgram, registerModuleProgram, drainPendingInstances, distinctInstances, placeInstance, retainCheckedInstances, setInstanceHome, placedInstanceOf } from "../checker/instantiate";
 import { setOuterProgramForComptime, setOuterCheckContext } from "./meta/callbacks";
 import { markTypeOnlyImports } from "../checker/importElision";
-import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, restoreCheckedDecls, checkedDeclMark, pointedSince, pointDeclAt, CheckedWrite, logCheckedWrites, redoCheckedWrites } from "../transform/context";
+import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, restoreCheckedDecls, checkedDeclMark, pointedSince, pointDeclAt, pointCheckedDeclAt, CheckedWrite, logCheckedWrites, redoCheckedWrites } from "../transform/context";
 import { resetLiftedOps, setJsProgramScope, swapLiftedOps, copyLiftedOps } from "../transform/lowering/destructorLifting";
 import { offerReadNow } from "../transform/lowering/iterInline";
 import { ifaceDigest } from "./transam/digest";
@@ -107,7 +107,7 @@ import { registrySrcPath, gitSrcPath, cacheRoot } from "./package/cache";
 import { BuildSession, CompileArena, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, startSessionBuild, startSessionlessBuild, enterNameRoot, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims, beginLoweringGeneration, readsGeneration } from "./buildSession";
 import { dbAnalyzeLowered, dbLower, dbStoreLowered } from "./transam/index";
 import { logInferredCursors } from "../analyzer/cursors";
-import { cloneNodeKeepSem } from "../monomorphize/clone";
+import { cloneNodeKeepSem, cloneNodeKeepSemInto } from "../monomorphize/clone";
 import { DepsSection, defaultDepsSection, loadBuildConfig, targetMemoryMode } from "./buildConfig";
 import { evaluateComptimeBlocks } from "./meta/comptime";
 import { expandMacros } from "./meta/expand";
@@ -1235,8 +1235,13 @@ function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	const modPath = job.modPath;
 	let program = checked;
 	if (job.cloneInput) {
-		program = cloneNodeKeepSem(checked);
-		for (const inst of job.instances) (program.data as ProgramData).programStmts.push(cloneNodeKeepSem(inst));
+		const clones = new Map<Node, Node>();
+		program = cloneNodeKeepSemInto(checked, clones);
+		for (const inst of job.instances) (program.data as ProgramData).programStmts.push(cloneNodeKeepSemInto(inst, clones));
+		clones.forEach((copy: Node, original: Node): void => {
+			const sym = original.resolvedSym;
+			if (sym != null && sym.declNode === original) pointCheckedDeclAt(sym, copy);
+		});
 	}
 	const errBase = ctx.errors.length;
 	if (opts.verbose) verboseLog(`transforming ${modPath}`);

@@ -281,6 +281,13 @@ export function retypeChecked(sym: Symbol, t: Type): void {
 	sym.symbolType = t;
 }
 
+export function pointCheckedDeclAt(sym: Symbol, decl: Node): void {
+	const checked = sym.declNode;
+	if (checked == decl) return;
+	if (_checkedWrites != null) _checkedWrites!.push({ undo: (): void => { sym.declNode = checked; }, redo: (): void => { sym.declNode = decl; } });
+	sym.declNode = decl;
+}
+
 export function flagChecked(sym: Symbol, flag: SymbolFlag): void {
 	if (hasFlag(sym, flag)) return;
 	if (_checkedWrites != null) _checkedWrites!.push({ undo: (): void => { sym.symFlags = sym.symFlags.excl(flag); }, redo: (): void => { setFlag(sym, flag); } });

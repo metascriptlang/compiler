@@ -43,10 +43,14 @@ export function cloneNodeForCheck(node: Node): Node {
 }
 
 export function cloneNodeKeepSem(node: Node): Node {
+	return cloneNodeKeepSemInto(node, new Map<Node, Node>());
+}
+
+export function cloneNodeKeepSemInto(node: Node, clones: Map<Node, Node>): Node {
 	const saved = currentCloneMode;
 	const savedClones = keptClones;
 	currentCloneMode = CloneMode.Keep;
-	keptClones = new Map<Node, Node>();
+	keptClones = clones;
 	const result = cloneNodeImpl(node);
 	currentCloneMode = saved;
 	keptClones = savedClones;
