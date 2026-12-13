@@ -2,7 +2,8 @@
 
 import { exit, exec, execFile, execFileCapture, execFileResult, execPath, findOnPath, argv, platform, cwd, env, ProcessError } from "std/process";
 import { watch, nextChanges, msIoRunOnce, writeSettled, writerCloseObservable, FsWatch, FsChanges } from "std/fs/watch";
-import { exists, isDir, readDir, readFile, writeFile, writeFileBytes, appendFile, remove, removeAll, rename } from "std/fs";
+import { exists, isDir, readDir, readFile, readFileBytes, writeFile, writeFileBytes, appendFile, remove, removeAll, rename } from "std/fs";
+import { wellFormedString } from "std/core/string/bytes";
 import { parseJson } from "std/serialize/json/parser";
 import { getDynamicField, jsonToStringArray } from "std/serialize/json/accessors";
 import { asString } from "std/serialize/json/types";
@@ -3717,9 +3718,11 @@ class KeptCUse {
 function keptCScan(kept: KeptCUse, path: string): CScan {
 	let scan = kept.scans.get(path);
 	if (scan == null) {
-		const text = readFile(path);
-		if (!text.ok) throw new Error(`internal: the kept C file '${path}' cannot be read: ${text.error}`);
-		scan = scanCText(text.value);
+		const raw = readFileBytes(path);
+		if (!raw.ok) throw new Error(`internal: the kept C file '${path}' cannot be read: ${raw.error}`);
+		const bytes = raw.value;
+		for (let i = 0; i < bytes.length; i += 1) if (bytes[i] >= 128) bytes[i] = 32;
+		scan = scanCText(wellFormedString(bytes));
 		kept.scans.set(path, scan);
 	}
 	return scan;
