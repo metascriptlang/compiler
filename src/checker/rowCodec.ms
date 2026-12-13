@@ -1136,6 +1136,9 @@ export class RowWriter {
 	symClaims: HashMap<Symbol, string> | null = null;
 	typeClaims: HashMap<Type, string> | null = null;
 	mutableFormIsMemo: ((t: Type) => boolean) | null = null;
+	itemPaths: string[] = [];
+	itemSlot: HashMap<int32, int32> = new HashMap<int32, int32>();
+	programItemPaths: string[] = [];
 }
 
 const OWN_TYPE_OF_SYM: int32 = -2;
@@ -1145,6 +1148,28 @@ function nodeTypeCol(this w: RowWriter, n: Node): int32 {
 	const s = n.resolvedSym;
 	if (w.lowered && s != null && n.nodeType != null && s.symbolType == n.nodeType) return OWN_TYPE_OF_SYM;
 	return w.idxType(n.nodeType);
+}
+
+// A lowered unit names the modules its symbols were minted by in the order its own rows first meet them, so its bytes do not depend on how many modules the program interned before them.
+function itemModuleCol(this w: RowWriter, s: Symbol): int32 {
+	if (!w.lowered || s.itemModule < 0) return s.itemModule;
+	const held = w.itemSlot.get(s.itemModule);
+	if (held != null) return held;
+	if (w.programItemPaths.length == 0) w.programItemPaths = moduleItemPaths();
+	if (s.itemModule >= w.programItemPaths.length) throw new Error(`internal: symbol '${s.name}' of ${w.ownPath} was minted by item module ${s.itemModule}, which names no module`);
+	const at = w.itemPaths.length as int32;
+	w.itemPaths.push(w.programItemPaths[s.itemModule]);
+	w.itemSlot.set(s.itemModule, at);
+	return at;
+}
+
+// A lowered unit holds the subclasses it owns; a subclass another module declares is a fact of the program, which the live class keeps.
+function writtenSubclasses(this w: RowWriter, s: Symbol): Type[] | null {
+	const all = s.subclasses;
+	if (!w.lowered || all == null) return all;
+	const own: Type[] = [];
+	for (const t of all) if (!w.namesType(t)) own.push(t);
+	return own.length == 0 ? null : own;
 }
 
 function symName(this w: RowWriter, s: Symbol): string {
@@ -1300,7 +1325,7 @@ export function closeOver(this w: RowWriter): void {
 			for (const tp of s.typeParams) w.enqType(tp);
 			for (const t of s.instanceArgs ?? []) w.enqType(t);
 			for (const t of s.instanceParams ?? []) w.enqType(t);
-			for (const t of s.subclasses ?? []) w.enqType(t);
+			for (const t of w.writtenSubclasses(s) ?? []) w.enqType(t);
 			if (s.overloads != null) {
 				for (const ov of s.overloads) w.enqSym(ov, false);
 			}
@@ -1433,7 +1458,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 		const nullList = symbolNullList(s);
 		if (nullList != "") throw nullListError(`symbol ${i} (${s.name})`, nullList);
 		const loc = s.location;
-		lines.push(`S\t${i}\t${s.symbolKind as int32}\t${s.state as int32}\t${s.symFlags as uint64}\t${s.overloadIdx}\t${s.mutatedParams}\t${s.sunkParams}\t${s.duVariantSlot}\t${loc !== null ? loc.line : 0}\t${loc !== null ? loc.column : 0}\t${loc !== null ? loc.endLine : 0}\t${loc !== null ? loc.endColumn : 0}\t${w.roots.has(s) ? 1 : 0}\t${escapeP(s.name)}\t${escapeP(portableModulePath(buildModuleNameRoots(), s.modulePath))}\t${escapeP(s.nativeName)}\t${escapeP(builtinKindName(s.builtinKind))}\t${escapeP(s.headerPath)}\t${escapeP(s.jsModulePath)}\t${w.idxType(s.symbolType)}\t${w.symIdxs(s.overloads)}\t${w.symIdxs(s.staticFields)}\t${w.lowered ? -1 : w.idxNode(s.declNode)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.defaultParams))}\t${s.disamb}\t${escapeP(s.exportName)}\t${w.idxSym(s.staticOwner)}\t${w.typeIdxs(s.typeParams)}\t${w.idxSym(s.instantiatedFrom)}\t${w.idxSym(s.typeParamOwner)}\t${w.typeIdxs(s.instanceArgs)}\t${w.typeIdxs(s.instanceParams)}\t${strListText(s.fieldDecoratorNames)}\t${w.lowered ? nestedIdxsP([]) : nestedIdxsP(strongRows(s.fieldDecorators))}\t${strListText(s.metaKeys)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.metaValues))}\t${strListText(s.nonisolatedFields)}\t${s.itemModule}\t${s.item}\t${w.idxSym(s.ctorRoutine)}\t${w.idxSym(s.ctorOwner)}\t${w.idxSym(s.borrowedFrom)}\t${w.typeIdxs(s.subclasses)}\t${escapeP(s.codegenDecl)}\t${escapeP(s.errorReason)}`);
+		lines.push(`S\t${i}\t${s.symbolKind as int32}\t${s.state as int32}\t${s.symFlags as uint64}\t${s.overloadIdx}\t${s.mutatedParams}\t${s.sunkParams}\t${s.duVariantSlot}\t${loc !== null ? loc.line : 0}\t${loc !== null ? loc.column : 0}\t${loc !== null ? loc.endLine : 0}\t${loc !== null ? loc.endColumn : 0}\t${w.roots.has(s) ? 1 : 0}\t${escapeP(s.name)}\t${escapeP(portableModulePath(buildModuleNameRoots(), s.modulePath))}\t${escapeP(s.nativeName)}\t${escapeP(builtinKindName(s.builtinKind))}\t${escapeP(s.headerPath)}\t${escapeP(s.jsModulePath)}\t${w.idxType(s.symbolType)}\t${w.symIdxs(s.overloads)}\t${w.symIdxs(s.staticFields)}\t${w.lowered ? -1 : w.idxNode(s.declNode)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.defaultParams))}\t${s.disamb}\t${escapeP(s.exportName)}\t${w.idxSym(s.staticOwner)}\t${w.typeIdxs(s.typeParams)}\t${w.idxSym(s.instantiatedFrom)}\t${w.idxSym(s.typeParamOwner)}\t${w.typeIdxs(s.instanceArgs)}\t${w.typeIdxs(s.instanceParams)}\t${strListText(s.fieldDecoratorNames)}\t${w.lowered ? nestedIdxsP([]) : nestedIdxsP(strongRows(s.fieldDecorators))}\t${strListText(s.metaKeys)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.metaValues))}\t${strListText(s.nonisolatedFields)}\t${w.itemModuleCol(s)}\t${s.item}\t${w.idxSym(s.ctorRoutine)}\t${w.idxSym(s.ctorOwner)}\t${w.idxSym(s.borrowedFrom)}\t${w.typeIdxs(w.writtenSubclasses(s))}\t${escapeP(s.codegenDecl)}\t${escapeP(s.errorReason)}`);
 	}
 }
 
@@ -1864,6 +1889,15 @@ function symbolTypeOf(this a: RowReader, sym: Symbol | null): Type {
 	return (a.shellOfSym.get(sym) ?? sym).symbolType;
 }
 
+// The live class already holds every subclass the program declared; the unit adds the ones it owns.
+function adoptSubclasses(live: Symbol, shell: Symbol): void {
+	const stored = shell.subclasses;
+	if (stored == null) return;
+	if (live.subclasses == null) live.subclasses = [];
+	const list = live.subclasses!;
+	for (const t of stored) if (!list.includes(t)) list.push(t);
+}
+
 // What linking wrote into the stored shell of a live symbol or type, moved onto the live object once its unit stands.
 export function copyLinkedSym(live: Symbol, shell: Symbol): void {
 	live.symbolType = shell.symbolType;
@@ -1872,7 +1906,7 @@ export function copyLinkedSym(live: Symbol, shell: Symbol): void {
 	live.typeParams = shell.typeParams;
 	live.instanceArgs = shell.instanceArgs;
 	live.instanceParams = shell.instanceParams;
-	live.subclasses = shell.subclasses;
+	adoptSubclasses(live, shell);
 	live.staticOwner = shell.staticOwner;
 	live.instantiatedFrom = shell.instantiatedFrom;
 	live.typeParamOwner = shell.typeParamOwner;
