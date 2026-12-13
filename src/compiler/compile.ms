@@ -639,13 +639,13 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	const backendExt = config.extensions.length > 0 ? config.extensions[0] : ".cms";
 	const _gl0 = performance.now();
 	const fLoad = flowStart();
+	const keptParses = session != null && session.keep && !testBuild && config.stdPath != "";
 	if (config.stdPath != "") {
-		loadPreludeModules(graph, provider, config);
+		loadPreludeModules(graph, provider, config, keptParses);
 		if (testBuild) loadModule(graph, testRunnerPath(config.stdPath), provider, config, 1);
 	}
 	const _pl0 = performance.now();
 	flowAddMs("graph.loadPrelude", _pl0 - _gl0);
-	const keptParses = session != null && session.keep && !testBuild && config.stdPath != "";
 	useImportRecords(keptParses, config);
 	try {
 		const _r = loadModule(graph, entryPath, provider, config, 1);
@@ -709,14 +709,19 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 // Each std module's imports come from its own import record when its source and the parse defines
 // match one (module/loader.ms Import Records), so a warm build lexes and parses no std module;
 // a miss parses the module and stores the record. Outside a kept session records serve the std closure only.
-function loadPreludeModules(graph: ModuleGraph, provider: SourceProvider, config: ResolverConfig): void {
+function loadPreludeModules(graph: ModuleGraph, provider: SourceProvider, config: ResolverConfig, keptParses: boolean): void {
 	useImportRecords(config.stdPath != "", config);
 	try {
 		loadStdGlobalImportModules(graph, provider, config);
 	} finally {
 		useImportRecords(false, config);
 	}
-	loadExtraGlobalImportModules(graph, provider, config);
+	useImportRecords(keptParses, config);
+	try {
+		loadExtraGlobalImportModules(graph, provider, config);
+	} finally {
+		useImportRecords(false, config);
+	}
 }
 
 // Stored result of Phase A (transform all modules) for Phase B (DCE) and Phase C (codegen).
