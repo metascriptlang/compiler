@@ -199,7 +199,7 @@ export enum RaiserOpcode {
 	LoadSlot,         // ABC: LoadField; an object NewObject laid out holds the field at the instruction's slot
 	StoreSlot,        // ABC: StoreField; an object NewObject laid out holds the field at the instruction's slot
 	MoveW,            // ABC: words[A] = words[B]
-	MoveR,            // ABC: refs[A] = refs[B], counted
+	MoveR,            // ABC: refs[A] = refs[B] for a Ref pair, the handle alone
 	BeqR,             // ABC: if refs[A] == refs[B] skip C instructions
 	BneR,             // ABC: if refs[A] != refs[B] skip C instructions
 	BrEqR,            // ABC: if refs[A] == refs[B] pc += branchOffset(C)
@@ -260,9 +260,10 @@ export enum RaiserOpcode {
 	AddrCell,         // ABC: R[A] = the address the pointer R[B] names: the memory of the object cell it holds, or the address it already carries; null stays null in a Dyn R[A] and is 0 in a Word one; fatal for any other handle
 	LoadAt,           // ABC: R[A] = the scalar of MemKind `slot` at the address in words[B] plus the byte offset C; fatal outside VM memory or through a freed cell
 	StoreAt,          // ABC: the scalar R[C] of MemKind `slot` goes to the address in words[A] plus the byte offset B; fatal outside writable VM memory or through a freed cell
+	MoveD,            // ABC: refs[A] = refs[B] for a Dyn pair, holding the box shell it takes and releasing the one it replaces
 }
 
-export const LAST_RAISER_OPCODE: RaiserOpcode = RaiserOpcode.StoreAt;
+export const LAST_RAISER_OPCODE: RaiserOpcode = RaiserOpcode.MoveD;
 
 export const FINALLY_LEAVE: int32 = 1;
 
@@ -364,7 +365,8 @@ export function opRoleLetters(op: RaiserOpcode): string {
 		RaiserOpcode.LoadAt => "xi-",
 		RaiserOpcode.StoreAt => "i-x",
 		RaiserOpcode.RetN => "i--",
-		RaiserOpcode.MoveR => "yy-",
+		RaiserOpcode.MoveR => "rr-",
+		RaiserOpcode.MoveD => "dd-",
 		RaiserOpcode.AddI64 | RaiserOpcode.SubI64 | RaiserOpcode.MulI64 | RaiserOpcode.DivI64 | RaiserOpcode.ModI64
 			| RaiserOpcode.AddU64 | RaiserOpcode.SubU64 | RaiserOpcode.MulU64 | RaiserOpcode.DivU64 | RaiserOpcode.ModU64
 			| RaiserOpcode.BitAnd | RaiserOpcode.BitOr | RaiserOpcode.BitXor | RaiserOpcode.HiXorLo
@@ -1009,7 +1011,8 @@ test "the last opcodes have their roles in the table" {
 	assert opRole(RaiserOpcode.LoadFieldRequired, 1) == RaiserRole.Ref;
 	assert opRole(RaiserOpcode.LoadFieldRequired, 2) == RaiserRole.None;
 	assert opRole(RaiserOpcode.HiXorLo, 0) == RaiserRole.Int && opRole(RaiserOpcode.HiXorLo, 1) == RaiserRole.Int && opRole(RaiserOpcode.HiXorLo, 2) == RaiserRole.Int;
-	assert LAST_RAISER_OPCODE == RaiserOpcode.StoreAt;
+	assert LAST_RAISER_OPCODE == RaiserOpcode.MoveD && (RaiserOpcode.MoveD as int32) == (RaiserOpcode.StoreAt as int32) + 1;
+	assert opRoleLetters(RaiserOpcode.MoveR) == "rr-" && opRoleLetters(RaiserOpcode.MoveD) == "dd-";
 	assert (RaiserOpcode.AddrSlot as int32) == (RaiserOpcode.BrNotInstance as int32) + 1;
 	assert opRoleLetters(RaiserOpcode.AddrSlot) == "ii-" && opRoleLetters(RaiserOpcode.AddrCell) == "xx-";
 	assert opRoleLetters(RaiserOpcode.LoadAt) == "xi-" && opRoleLetters(RaiserOpcode.StoreAt) == "i-x";
