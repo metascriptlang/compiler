@@ -3366,7 +3366,10 @@ function argLabelCap(pi: int32, hasReceiver: boolean): string {
 function relateArgs(ctx: CheckerContext, node: Node, calleeType: Type, args: Node[], argTypes: Type[], isActorMethodCall: boolean, hasReceiver: boolean = false): void {
 	const builtin = node.resolvedSym != null ? node.resolvedSym.builtinKind : BuiltinKind.None;
 	if (builtin == BuiltinKind.Echo || builtin == BuiltinKind.ToString) textOfDistinctArgs(ctx, args, argTypes, hasReceiver);
-	if (builtin == BuiltinKind.Echo) return;
+	if (builtin == BuiltinKind.Echo) {
+		for (const arg of args) refuseGenericRoutineBinding(ctx, arg, "the argument");
+		return;
+	}
 	if (builtin == BuiltinKind.ToString && refuseTextlessArgs(ctx, args, hasReceiver)) return;
 	const d = node.data as CallExprData;
 	const lastCT = calleeType.typeChildren.length > 0

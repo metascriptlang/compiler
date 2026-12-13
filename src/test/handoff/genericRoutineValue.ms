@@ -60,3 +60,12 @@ test "a generic function returned from a function or arrow without a return type
 test "a generic function passed to an unknown parameter is refused" {
 	assert hasError(DECLS + "function keep(v: unknown): void {}\nkeep(show);", "'show' is generic, so as a value it has no concrete type until its type parameters are known: give the argument a function type");
 }
+
+test "a generic function as the default of an untyped parameter is refused" {
+	assert hasError(DECLS + "function q(g = show): string { return g(1); }", "'show' is generic, so as a value it has no concrete type until its type parameters are known: give parameter 'g' a function type");
+	assert strictErrorCount(DECLS + "function q(g: (value: int32) => string = show): string { return g(1); }") == 0;
+}
+
+test "a generic function logged to the console is refused" {
+	assert hasError(DECLS + "console.log(show);", "'show' is generic, so as a value it has no concrete type until its type parameters are known: give the argument a function type");
+}
