@@ -410,7 +410,7 @@ test "a tier named slow is in slowTests and not in tests" {
 }
 
 const LANE_FIXTURE = `
-import { writeFiles } from "std/build";
+import { path, writeFiles } from "std/build";
 import { lane, lanes as laneLogs } from "../../tools/build/laneGraph";
 
 export const lanes = laneLogs;
@@ -421,6 +421,9 @@ lane("slow", ["bash", "-c", 'echo ran >> ran.slow; sleep 30'], {}, []);
 lane("mix.a", ["bash", "-c", 'echo ran >> ran.mixa; echo out a'], {}, []);
 lane("mix.b", ["bash", "-c", 'echo ran >> ran.mixb; echo out b; exit 4'], {}, []);
 lane("mix.c", ["bash", "-c", 'echo ran >> ran.mixc; echo out c'], {}, []);
+lane("script", ["bash", "tools/x.sh"], {}, []);
+lane("scriptNamed", ["bash", "tools/x.sh"], {}, [path("tools/x.sh")]);
+lane("scriptUnderADirectory", ["bash", "tools/x.sh"], {}, [path("tools")]);
 `;
 
 function prepareLanes(name: string): string {
@@ -460,6 +463,20 @@ test "a red lane node fails its build and reruns, the green one beside it is reu
 		return body.ok ? body.value : null;
 	});
 	assert kept.rc == 0 && kept.text.trim() == "fine", kept.text;
+}
+
+test "a lane that runs a file its inputs do not name is refused, and one that names the file or its directory runs" {
+	const dir = prepareLanes("undeclared script");
+	defer removeAll(dir);
+	assert ensureDir(`${dir}/tools`).ok && writeFile(`${dir}/tools/x.sh`, "echo fine\n").ok;
+	const refused = build(["-Dlanes=script", "lanes"], dir);
+	assert !refused.ok && diagnostic(refused.error).includes("lane script runs tools/x.sh, which its inputs do not name"), refused.ok ? refused.value : diagnostic(refused.error);
+	for (const named of ["scriptNamed", "scriptUnderADirectory"]) {
+		const ran = build([`-Dlanes=${named}`, "lanes"], dir);
+		assert ran.ok, ran.ok ? "" : diagnostic(ran.error);
+	}
+	const real = dryRun(["-Dlanes=wasmmix,toolchain,crypto"]);
+	assert real.ok, real.ok ? "" : diagnostic(real.error);
 }
 
 test "a lane killed at its limit fails its node, with its trailer in the build output, and runs again" {

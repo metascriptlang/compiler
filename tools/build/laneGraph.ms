@@ -104,12 +104,27 @@ export function bounded(
 	return boundedBy(false, lane, description, command, env, inputs, limit);
 }
 
+const RUN_FILE_ENDINGS = [".sh", ".ms", ".mjs"];
+
+function fileItRunsUndeclared(command: Arg[], inputs: LazyPath[]): string | null {
+	for (const arg of command) {
+		if (typeof arg != "string") continue;
+		const word: string = arg;
+		if (word.startsWith("-") || word.includes(" ") || !word.includes("/")) continue;
+		if (!RUN_FILE_ENDINGS.some((ending: string): boolean => word.endsWith(ending))) continue;
+		if (!inputs.some((input: LazyPath): boolean => input.sub == word || word.startsWith(`${input.sub}/`))) return word;
+	}
+	return null;
+}
+
 export function laneNode(
 	name: string,
 	command: Arg[],
 	env: Record<string, Arg> = {},
 	inputs: LazyPath[] = sources,
 ): Command {
+	const undeclared = fileItRunsUndeclared(command, inputs);
+	if (undeclared != null) throw new Error(`lane ${name} runs ${undeclared}, which its inputs do not name: an edit to it would reuse a stored green`);
 	const node = boundedBy(true, laneGroup(name), `lane ${name}`, command, env, inputs, laneLimit);
 	addLaneLog(name, node);
 	return node;

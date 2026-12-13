@@ -7,7 +7,7 @@ function solanaTest(entry: string, flags: string[]): void {
 	const name = [entry].concat(flags).join(" ");
 	const command: Arg[] = ["bash", "-c", namedTest, "solana", name, candidate, "test", entry];
 	for (const flag of flags) command.push(flag);
-	lane(`solana.${name.split("/").join("_").split(" ").join("_")}`, command);
+	lane(`solana.${name.split("/").join("_").split(" ").join("_")}`, command, {}, programSources);
 }
 
 const checked = 'name=$1; shift; "$@"; rc=$?; [ $rc -eq 0 ] || printf "FAIL solana %s: exit %d\\n" "$name" $rc; exit $rc';

@@ -14,7 +14,7 @@ import {
 	testModeFlags,
 	wanted,
 } from "./laneGraph";
-import { repoPath } from "./paths";
+import { repoPath, sources } from "./paths";
 import { guardShards, inProcessTierCheck, suiteCommand } from "./tests";
 
 function addBuildLane(): void {
@@ -45,7 +45,7 @@ export function addGateLanes(): void {
 		lanes.addCopyFile(suite.addPrefixedOutputFileArg("--depfile=", "suite.d"), "suite.d");
 	}
 	const ownTests = option("ownTests", "the comma-separated test modules a slice adds or edits, each run alone with --tests-in-dir, as `gate.ms own` names them", "");
-	for (const file of ownTests == "" ? [] : ownTests.split(",")) lane(ownNode(file), testCommand(candidate, [file, "--tests-in-dir"]), testEnvironment);
+	for (const file of ownTests == "" ? [] : ownTests.split(",")) lane(ownNode(file), testCommand(candidate, [file, "--tests-in-dir"]), testEnvironment, sources.concat([repoPath(file)]));
 	const ownGuards = option("ownGuards", "the comma-separated guards a slice adds or edits, run by one runner", "");
 	if (ownGuards != "") lane("ownGuard", raiser.concat(["src/test/guard/run.ms"]), { MSC: candidate, GUARD_ONLY: ownGuards });
 	const testShards = positiveOption(
@@ -102,12 +102,13 @@ export function addGateLanes(): void {
 	if (cryptoSlow != 0) cryptoSuite.push("--slow");
 	lane("crypto", cryptoSuite, testEnvironment);
 	const wasmmixModes = option("wasmmixModes", "the space-separated wasmmix columns run at once: dev, release, danger", "dev");
-	lane("wasmmix", ["bash", "tools/gate/wasmmixLane.sh"], { MSC: candidate, WASMMIX_MODES: wasmmixModes });
+	lane("wasmmix", ["bash", "tools/gate/wasmmixLane.sh"], { MSC: candidate, WASMMIX_MODES: wasmmixModes }, sources.concat([repoPath("tools/gate/wasmmixLane.sh")]));
 	if (wanted("toolchain")) {
 		const matrix = laneNode(
 			"toolchain",
 			[candidate, "run", "tools/managedToolchain/platformMatrix.ms", "gate"],
 			testEnvironment,
+			sources.concat([repoPath("tools/managedToolchain")]),
 		);
 		matrix.hasSideEffects = true;
 	}
