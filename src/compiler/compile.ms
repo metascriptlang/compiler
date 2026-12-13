@@ -103,6 +103,7 @@ import { SourceKind } from "./package/version";
 import { registrySrcPath, gitSrcPath, cacheRoot } from "./package/cache";
 import { BuildSession, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, startSessionBuild, startSessionlessBuild, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims } from "./buildSession";
 import { dbAnalyzeLowered, dbLower, dbStoreLowered } from "./transam/index";
+import { logInferredCursors } from "../analyzer/cursors";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { DepsSection, defaultDepsSection, loadBuildConfig, targetMemoryMode } from "./buildConfig";
 import { evaluateComptimeBlocks } from "./meta/comptime";
@@ -1437,6 +1438,15 @@ function noteDeclaredOverrides(registry: DispatchRegistry, modPath: string): voi
 	for (const e of dispatchRegistryEntries(registry)) {
 		if (!e.overloaded && e.sym.modulePath == modPath) dispatchOverridesFor(registry, e.classSym, e.methodName);
 	}
+}
+
+function analyzeKept(session: BuildSession, modPath: string, analyze: () => Node): Node {
+	const cursors: Symbol[] = [];
+	const outer = logInferredCursors(cursors);
+	defer logInferredCursors(outer);
+	const analyzed = analyze();
+	session.analysedCursors.set(modPath, cursors);
+	return analyzed;
 }
 
 function analyzeModuleA2(hcrLifted: Node, ctx: CheckerContext, job: A2Job): Node {
@@ -5581,6 +5591,7 @@ resetLiftedOps();
 			const tree = dbLower(session.check.db!, modPath, transformModuleA2, job);
 			if (tree == null) throw new Error(`internal: ${modPath} has no lowered tree after its graph check`);
 			if (job.ran) {
+				for (const sym of session.analysedCursors.get(modPath) ?? []) sym.symFlags = sym.symFlags.excl(SymbolFlag.Cursor);
 				staged.push({ at, job, tree });
 				noteUnitDecls(liftTables, modPath, tree);
 			} else {
@@ -5973,7 +5984,7 @@ resetLiftedOps();
 		noteBodiesBeforeAnalysis(modPath, st.tree);
 		if (readNow) noteGreen("green.tree.bodyDigests", 1);
 		if (unitBuild) writeTables.factViews.set(modPath, job.opView);
-		const analyzedTree = session.keep ? dbAnalyzeLowered(session.check.db!, modPath, (): Node => analyzeModuleA2(st.tree, cm.ctx, job)) : analyzeModuleA2(st.tree, cm.ctx, job);
+		const analyzedTree = session.keep ? dbAnalyzeLowered(session.check.db!, modPath, (): Node => analyzeKept(session, modPath, (): Node => analyzeModuleA2(st.tree, cm.ctx, job))) : analyzeModuleA2(st.tree, cm.ctx, job);
 		if (readNow && unitBuild && loweredAProbeVerifyOn()) {
 			const held = reuse!.loaded.get(modPath)!.pub;
 			const why = storedFactsDiffer(writeTables, modPath, held.facts, held.contracts);

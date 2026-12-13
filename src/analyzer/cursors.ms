@@ -63,6 +63,13 @@ let restsOn: int32[][] = [];
 let bindSites: Node[] = [];
 let bindTimes: int32[] = [];
 let analysis: WriteEffects | null = null;
+let cursorLog: Symbol[] | null = null;
+
+export function logInferredCursors(log: Symbol[] | null): Symbol[] | null {
+	const outer = cursorLog;
+	cursorLog = log;
+	return outer;
+}
 let closureNames: HashMap<Node, Symbol[]> = new HashMap<Node, Symbol[]>();
 let holderNames: HashMap<Symbol, Symbol[]> = new HashMap<Symbol, Symbol[]>();
 let capturedLocals: Symbol[] = [];
@@ -1354,7 +1361,10 @@ export function inferCursors(w: WriteEffects, body: Node): LocalDefs | null {
 	analysis = w;
 	try {
 		const defs = callerDefsOf(w, body);
-		for (const sym of inferCursorsIn(w, body, defs)) { setFlag(sym, SymbolFlag.Cursor); }
+		for (const sym of inferCursorsIn(w, body, defs)) {
+			if (cursorLog != null && !hasFlag(sym, SymbolFlag.Cursor)) cursorLog!.push(sym);
+			setFlag(sym, SymbolFlag.Cursor);
+		}
 		return defs;
 	} finally {
 		analysis = null;

@@ -164,6 +164,7 @@ export class BuildSession {
 	lowerFingerprints: HashMap<string, string>;
 	lowerDiagnostics: HashMap<string, ModuleError[]>;
 	lowerClaims: HashMap<string, LowerClaims>;
+	analysedCursors: HashMap<string, Symbol[]>; // per module: the locals its last analysis inferred as cursors, cleared before it is lowered again
 	hcrTypeLayouts: HashMap<string, string>;
 	hcrCoreModules: string[];
 	staleReason: string;
@@ -194,6 +195,7 @@ export function createBuildSession(keep: boolean): BuildSession {
 		lowerFingerprints: new HashMap<string, string>(),
 		lowerDiagnostics: new HashMap<string, ModuleError[]>(),
 		lowerClaims: new HashMap<string, LowerClaims>(),
+		analysedCursors: new HashMap<string, Symbol[]>(),
 		hcrTypeLayouts: new HashMap<string, string>(),
 		hcrCoreModules: [],
 		staleReason: "",
