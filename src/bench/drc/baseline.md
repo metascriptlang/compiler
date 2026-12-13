@@ -130,9 +130,12 @@ worktree unified-drc (untracked); the arms' other columns were not rerun.
 `viewWhole` is level (1.005x in instructions). `viewSlice` is 1.55x in instructions and within the 10 ms resolution in
 wall time. What changed: the keep no longer copies the source when the callee reads the view only before it may write
 the source, and a `let` no statement writes takes no counted temp (NIM-REF AN-36, ledger
-`~/metascript/.wt/traces/unified-drc/view-argument-cost.md` R7, R12). What remains of `viewSlice` is about 35
-instructions a call; the ledger's decomposition (R8, a tree before these fixes) puts about 45 of them on `-fwrapv`,
-which `--danger` passes and the reference does not, and 37 of those 45 are not isolated. A callee that reads the view
+`~/metascript/.wt/traces/unified-drc/view-argument-cost.md` R7, R12). What remains of `viewSlice` is the approved wrap rule meeting the arm's `int32` index: `--danger` passes
+`-fwrapv` (NIM-REF CG-14), so `at + 64` may wrap before it widens and clang cannot fold the window length `(at + 64) - at`
+to 64. Measured on m1m with the delivered `msc` f0f6da2a6337 (3 runs, median, not a quiet window; instructions):
+without `-fwrapv` the arm is 1.292 G (1.016x the reference); with a 64-bit start (`const at: int64`, the reference's
+`int` is 64-bit) and `-fwrapv` kept, 1.292 G as well; the reference is 1.2715 G with or without `-fwrapv`. Ledger R13-R16.
+A callee that reads the view
 after it may grow the source still copies the whole array (card `~/metascript/.inbox/compiler/2026-12-13-a-kept-slice-copies-the-whole-array-not-its-window.md`); no arm measures it.
 
 ## Earlier numbers, not a baseline
