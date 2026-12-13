@@ -10,6 +10,7 @@ import { swapDuVariantRegistry, DuVariantRegistry, swapHeldTypes, TypeHold, swap
 import { swapDuHashes, DuHashesState } from "../analyzer/classify";
 import { swapLinkState, LinkState } from "../utils/linkState";
 import { swapLiftedOps, LiftedOpsState } from "../transform/lowering/destructorLifting";
+import { CheckedTypeWrite } from "../transform/native/spanParamExpand";
 import { swapTakenOverDecls, TakenOverDeclsState } from "../transform/util";
 import { swapReachMemo, ReachMemoState } from "../checker/places";
 import { swapSummaryDigests, SummaryDigestsState } from "../analyzer/writeEffects";
@@ -165,6 +166,7 @@ export class BuildSession {
 	lowerDiagnostics: HashMap<string, ModuleError[]>;
 	lowerClaims: HashMap<string, LowerClaims>;
 	analysedCursors: HashMap<string, Symbol[]>; // per module: the locals its last analysis inferred as cursors, cleared before it is lowered again
+	loweredTypeWrites: HashMap<string, CheckedTypeWrite[]>; // per module: the checked types its last lowering replaced on a Symbol, put back before it is lowered again
 	hcrTypeLayouts: HashMap<string, string>;
 	hcrCoreModules: string[];
 	staleReason: string;
@@ -196,6 +198,7 @@ export function createBuildSession(keep: boolean): BuildSession {
 		lowerDiagnostics: new HashMap<string, ModuleError[]>(),
 		lowerClaims: new HashMap<string, LowerClaims>(),
 		analysedCursors: new HashMap<string, Symbol[]>(),
+		loweredTypeWrites: new HashMap<string, CheckedTypeWrite[]>(),
 		hcrTypeLayouts: new HashMap<string, string>(),
 		hcrCoreModules: [],
 		staleReason: "",

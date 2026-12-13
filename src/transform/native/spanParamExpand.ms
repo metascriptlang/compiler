@@ -23,7 +23,7 @@
 // V1 limitation: top-level FunctionDecl only. Span in closures/function-pointer types
 // emits a diagnostic.
 
-import { Node, NodeKind, FunctionDeclData, CallExprData, ObjectLiteralData, ArrayLiteralData, Type, TypeKind } from "../../ast/node";
+import { Node, NodeKind, FunctionDeclData, CallExprData, ObjectLiteralData, ArrayLiteralData, Symbol, Type, TypeKind } from "../../ast/node";
 import { createPtr, getSysType, copyTypeShallow } from "../../checker/types";
 import { SymbolFlag, hasFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { secondRead } from "../lowering/spanLower";
@@ -36,6 +36,19 @@ interface ExpandedParam {
 	originalIndex: number;
 	paramName: string;
 	elemType: Type;
+}
+
+export interface CheckedTypeWrite {
+	sym: Symbol;
+	checked: Type;
+}
+
+let typeWriteLog: CheckedTypeWrite[] | null = null;
+
+export function logCheckedTypeWrites(log: CheckedTypeWrite[] | null): CheckedTypeWrite[] | null {
+	const outer = typeWriteLog;
+	typeWriteLog = log;
+	return outer;
 }
 
 // ===== Main Entry Point =====
@@ -170,7 +183,10 @@ function expandFunctionDecl(node: Node): void {
 	d.fnParamTypes = newParamTypes;
 	const flat = flattenSpanFormals(fnType, spanParams);
 	node.nodeType = flat;
-	if (node.resolvedSym != null && node.resolvedSym.symbolType == fnType) node.resolvedSym.symbolType = flat;
+	if (node.resolvedSym != null && node.resolvedSym.symbolType == fnType) {
+		if (typeWriteLog != null) typeWriteLog!.push({ sym: node.resolvedSym, checked: fnType });
+		node.resolvedSym.symbolType = flat;
+	}
 
 }
 

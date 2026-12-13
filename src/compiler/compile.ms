@@ -104,6 +104,7 @@ import { registrySrcPath, gitSrcPath, cacheRoot } from "./package/cache";
 import { BuildSession, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, startSessionBuild, startSessionlessBuild, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims } from "./buildSession";
 import { dbAnalyzeLowered, dbLower, dbStoreLowered } from "./transam/index";
 import { logInferredCursors } from "../analyzer/cursors";
+import { CheckedTypeWrite, logCheckedTypeWrites } from "../transform/native/spanParamExpand";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { DepsSection, defaultDepsSection, loadBuildConfig, targetMemoryMode } from "./buildConfig";
 import { evaluateComptimeBlocks } from "./meta/comptime";
@@ -761,6 +762,7 @@ interface A2Job {
 	instances: Node[];
 	cloneInput: boolean;
 	staleCursors: Symbol[];
+	staleTypeWrites: CheckedTypeWrite[];
 	ran: boolean;
 	claims: LowerClaims;
 	asyncModuleBody: boolean;
@@ -1216,6 +1218,7 @@ function transformModuleA2(checked: Node, ctx: CheckerContext, job: A2Job): Node
 function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	job.ran = true;
 	for (const sym of job.staleCursors) sym.symFlags = sym.symFlags.excl(SymbolFlag.Cursor);
+	for (const w of job.staleTypeWrites) w.sym.symbolType = w.checked;
 	const readsBefore = enterLowerReads(job.modPath);
 	const turnBefore = beginTurnReads(job.modPath);
 	if (lowerReadsOn()) noteMacroBodies(checked, "head");
@@ -1440,6 +1443,15 @@ function noteDeclaredOverrides(registry: DispatchRegistry, modPath: string): voi
 	for (const e of dispatchRegistryEntries(registry)) {
 		if (!e.overloaded && e.sym.modulePath == modPath) dispatchOverridesFor(registry, e.classSym, e.methodName);
 	}
+}
+
+function lowerKept(session: BuildSession, modPath: string, job: A2Job): Node | null {
+	const writes: CheckedTypeWrite[] = [];
+	const outer = logCheckedTypeWrites(writes);
+	defer logCheckedTypeWrites(outer);
+	const tree = dbLower(session.check.db!, modPath, transformModuleA2, job);
+	if (job.ran) session.loweredTypeWrites.set(modPath, writes);
+	return tree;
 }
 
 function analyzeKept(session: BuildSession, modPath: string, analyze: () => Node): Node {
@@ -5559,6 +5571,7 @@ resetLiftedOps();
 
 			cloneInput: session.keep,
 			staleCursors: session.analysedCursors.get(modPath) ?? [],
+			staleTypeWrites: session.loweredTypeWrites.get(modPath) ?? [],
 			ran: false,
 			claims: { ops: [], contracts: [] },
 			asyncModuleBody: asyncBodies.has(modPath),
@@ -5591,7 +5604,7 @@ resetLiftedOps();
 				reuseClones(writeTables, earlier.contracts);
 				reuseOps(earlier.ops);
 			}
-			const tree = dbLower(session.check.db!, modPath, transformModuleA2, job);
+			const tree = lowerKept(session, modPath, job);
 			if (tree == null) throw new Error(`internal: ${modPath} has no lowered tree after its graph check`);
 			if (job.ran) {
 				staged.push({ at, job, tree });
