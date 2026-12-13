@@ -5,7 +5,7 @@
 // env field ever reaches the emitters. The checker has already applied the
 // TS-strict refusals by the time this runs.
 
-import { Node, NodeKind, SymbolKind, Type, TypeKind, DeclKind, VariableDeclData, BinaryExprData, MemberExprData, HiddenDerefData, HiddenStdConvData, ExprStmtData, BlockStmtData, ProgramData, ArrayLiteralData, ObjectLiteralData } from "../../ast/node";
+import { Node, NodeKind, SymbolKind, Type, TypeKind, DeclKind, VariableDeclData, BinaryExprData, MemberExprData, HiddenDerefData, HiddenStdConvData, ExprStmtData, BlockStmtData, ProgramData, ExportDeclData, ArrayLiteralData, ObjectLiteralData } from "../../ast/node";
 import { nullType, createArray, createRef } from "../../checker/types";
 import { TransformContext, freshOwnedSym } from "../context";
 import { walkBlockExpanding } from "../walker";
@@ -175,6 +175,13 @@ function withNullElement(t: Type | null): Type | null {
 }
 
 function rewriteStmt(stmt: Node, ctx: TransformContext): Node[] {
+	if (stmt.kind == NodeKind.ExportDecl) {
+		const inner = (stmt.data as ExportDeclData).exportedDecl;
+		if (inner == null || inner.kind != NodeKind.VariableDecl) return [stmt];
+		const out = rewriteStmt(inner, ctx);
+		out[out.length - 1] = stmt;
+		return out;
+	}
 	if (stmt.kind == NodeKind.VariableDecl) {
 		const d = stmt.data as VariableDeclData;
 		if (d.initializer != null && isVoidTyped(d.initializer)) {
