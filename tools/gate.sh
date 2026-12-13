@@ -2453,6 +2453,25 @@ lane_nodes_in() {
   printf '%s\n' "$out" | awk -v states=" $* " '{ i = index($0, "- lane "); if (i == 0) next; split(substr($0, i + 7), w, " "); if (w[2] != "" && index(states, " " w[2] " ")) s = s (s == "" ? "" : ",") w[1] } END { print s }'
 }
 
+failure_tail() {
+  sed $'s/\x1b\\[[0-9;]*m//g' | awk -v count="$1" -v shown=20 '
+    { l[NR] = $0 }
+    END {
+      n = NR; while (n > 0 && l[n] == "") n--
+      from = n > count ? n - count : 0
+      for (i = 1; i <= from; i++) {
+        if (index(l[i], "error") != 1) continue
+        if (++errors > shown) continue
+        kept[++k] = l[i]
+        if (i < from && l[i + 1] ~ /^[ \t]*-->/) kept[++k] = l[i + 1]
+      }
+      if (k) printf "---- error lines above the last %d lines\n", count
+      for (i = 1; i <= k; i++) print kept[i]
+      if (errors > shown) printf "---- %d more error line(s) not shown\n", errors - shown
+      for (i = from + 1; i <= n; i++) print l[i]
+    }'
+}
+
 # graph_build NODES: the build of the lanes' nodes with the caller's `more` options
 graph_build() {
   env -u NO_COLOR -u FORCE_COLOR "$BUILDER" build --colors=off "-Dlanes=$1" "-Dsubject=$CAND" "-DlaneLimit=$LANE_LIMIT" "-DtestMode=$(test_mode)" ${more[@]+"${more[@]}"} lanes 2>&1
@@ -2501,10 +2520,10 @@ run_lane_through_graph() {
       [ -z "$note" ] || printf '%s\n' "$note"
       [ "$rc" -eq 0 ] || return "$rc"
     else rm -rf "$red"; fi
-    printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s failed\n' "$lane"; return 1
+    printf '%s\n' "$out" | failure_tail 40; printf 'graph: the build of lane %s failed\n' "$lane"; return 1
   }
   dir=$(printf '%s\n' "$out" | sed -n 's/^.*Built lanes → //p' | tail -1)
-  [ -n "$dir" ] && [ -d "$dir" ] || { printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s named no log directory\n' "$lane"; return 1; }
+  [ -n "$dir" ] && [ -d "$dir" ] || { printf '%s\n' "$out" | failure_tail 40; printf 'graph: the build of lane %s named no log directory\n' "$lane"; return 1; }
   graph_dir=$dir
   case "$lane" in suite|tests.*) record_test_peak "$lane" "$out" ;; esac
   graph_lane_log "$dir" "$lane"

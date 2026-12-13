@@ -70,6 +70,27 @@ function tail(text: string, count: number): string {
 	return kept.length == 0 ? "" : `${kept.join("\n")}\n`;
 }
 
+const ERRORS_SHOWN = 20;
+
+export function failureTail(output: string, count: number): string {
+	const lines = plain(output).split("\n");
+	while (lines.length > 0 && lines[lines.length - 1] == "") lines.pop();
+	const from = lines.length > count ? lines.length - count : 0;
+	const kept: string[] = [];
+	let errors = 0;
+	for (let i = 0; i < from; i++) {
+		if (!lines[i].startsWith("error")) continue;
+		errors++;
+		if (errors > ERRORS_SHOWN) continue;
+		kept.push(lines[i]);
+		if (i + 1 < from && lines[i + 1].trimStart().startsWith("-->")) kept.push(lines[i + 1]);
+	}
+	if (errors > ERRORS_SHOWN) kept.push(`---- ${errors - ERRORS_SHOWN} more error line(s) not shown`);
+	const head = kept.length > 0 ? [`---- error lines above the last ${count} lines`] : [];
+	const shown = head.concat(kept).concat(lines.slice(from));
+	return shown.length == 0 ? "" : `${shown.join("\n")}\n`;
+}
+
 export interface NodeLog {
 	name: string;
 	text: string;
@@ -575,10 +596,10 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 					const red = failedBuildLog(node, e.output, green.logs);
 					if (red != null) return { text: `${red.text}${green.note}`, rc: red.rc };
 				}
-				return { text: `${tail(e.output, 40)}graph: the build of lane ${node} failed\n`, rc: 1 };
+				return { text: `${failureTail(e.output, 40)}graph: the build of lane ${node} failed\n`, rc: 1 };
 			}
 			const dir = builtDirectory(e.output);
-			if (dir == null || !isDir(dir)) return { text: `${tail(e.output, 40)}graph: the build of lane ${node} named no log directory\n`, rc: 1 };
+			if (dir == null || !isDir(dir)) return { text: `${failureTail(e.output, 40)}graph: the build of lane ${node} named no log directory\n`, rc: 1 };
 			const names = readDirNames(dir);
 			const made = laneLog(node, names.ok ? names.value : [], (name: string): string | null => read(`${dir}/${name}`));
 			if (made.rc < 0) return { text: `graph: the build wrote no log of lane ${node} in ${dir}\n`, rc: 1 };
