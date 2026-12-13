@@ -149,6 +149,18 @@ test "as from a member into a union holding no member it overlaps is refused" {
 	}
 }
 
+test "as from an anonymous object into a discriminated union is refused, even when its fields fit a member, and names the member literal to build" {
+	const cases: string[][] = [
+		["const w = { ok: true as boolean, value: { x: 1 } };\nconst q = w as RA;", "build the member you mean from its fields, e.g. `{ ok: true, value: w.value }`"],
+		["const v = { ok: true as boolean, value: p };\nconst q = v as RA;", "e.g. `{ ok: true, value: v.value }`"],
+		["const h = { w: { ok: true as boolean, value: p } };\nconst q = h.w as RA;", "cannot convert { ok: boolean; value: P; } to { ok: false; error: string; } | { ok: true; value: P; } — it is no member of the union and converts to none of its members; build the member you mean from its fields, e.g. `{ ok: true, value: h.w.value }`"],
+	];
+	for (const c of cases) {
+		const text = refusal(MEMBERS + c[0]);
+		assert text.contains(c[1]), c[0] + " must name the literal: " + text;
+	}
+}
+
 test "as from a member into a union holding it or a member it overlaps still checks" {
 	for (const use of ["const q = b as RA;", "const q = e as RQ;", "const q = p as (P | string);", "const q = g as ResA<P>;", "if (!r.ok) { const q = r as RQ; }"]) {
 		const text = refusal(MEMBERS + use);
