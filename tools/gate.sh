@@ -1455,7 +1455,7 @@ triage_unran() {
 # lane: moves the new reds that are not the slice's from $OUT/<lane>.new to $OUT/<lane>.notyours
 triage_lane() {
   local lane=$1 n d slice main limit=$TRIAGE_LIMIT cache
-  : >"$OUT/$lane.notyours"; rm -f "$OUT/$lane.judged"
+  : >"$OUT/$lane.notyours"; rm -f "$OUT/$lane.judged" "$OUT/$lane.unran" "$OUT/$lane.notyours.cached" "$OUT/$lane.tri.main" "$OUT/$lane.tri.slice"
   [ "$record" -eq 0 ] && [ "$release" -eq 0 ] && [ "${GATE_TRIAGE:-1}" != 0 ] || return 0
   case "$TRIAGE_LANES" in *" $lane "*) ;; *) return 0 ;; esac
   triage_eligible "$lane" <"$OUT/$lane.new" >"$OUT/$lane.triage"
@@ -3877,7 +3877,9 @@ shadow_verdict() {
   printf '%s\n' "$paths" >"$d/changed.paths"
   for lane in $ran; do
     cp "$OUT/$lane.log" "$d/" 2>/dev/null
-    [ ! -f "$OUT/$lane.judged" ] || { cp "$OUT/$lane.tri.main" "$d/$lane.reruns.main"; cp "$OUT/$lane.tri.slice" "$d/$lane.reruns.slice"; }
+    [ ! -f "$OUT/$lane.judged" ] || { cp "$OUT/$lane.tri.main" "$d/$lane.reruns.main"; cp "$OUT/$lane.tri.slice" "$d/$lane.reruns.slice"; } 2>/dev/null
+    [ ! -s "$OUT/$lane.notyours.cached" ] || cut -f1 "$OUT/$lane.notyours.cached" >"$d/$lane.reruns.cached"
+    [ ! -s "$OUT/$lane.unran" ] || cp "$OUT/$lane.unran" "$d/$lane.reruns.unran"
   done
   env -u NO_COLOR -u FORCE_COLOR "$CAND" build tools/gate.ms --output="$d/verdict$EXE_SUFFIX" >"$d/build.txt" 2>&1 \
     || { say "gate: shadow verdict: tools/gate.ms did not build ($d/build.txt)"; return 0; }

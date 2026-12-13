@@ -6,7 +6,7 @@ import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
 import { blindToTiers, builtDirectory, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, roomKb, shareOfCores, TEST_JOB_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
-import { addLog, freshOf, judge, Judged, Lane, plain, readKnown, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, summary, mainRerunFailure } from "./verdict";
+import { addLog, freshOf, judge, Judged, Lane, linesOf as fileLines, mainRedsPath, notRemembered, plain, readKnown, redOnMainBefore, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, subjectOf, summary, mainRerunFailure } from "./verdict";
 import { formatKnown, heldRows, recordedKnown, unnotedRows } from "./known";
 import { acquire, liveGates as liveGatesIn, release } from "./queue";
 
@@ -794,15 +794,22 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			addLog(read1, `${lane}.log`, text, `${top}/`);
 		}
 		const wanting: string[] = [];
-		if (env.get("GATE_TRIAGE") != "0" && !asked.release && !asked.record) {
+		const triaging = env.get("GATE_TRIAGE") != "0" && !asked.release && !asked.record;
+		const forked = triaging ? call("git", ["merge-base", asked.base, "HEAD"], top) : { code: 1, text: "" };
+		const fork = forked.text.trim();
+		const forkTree = forked.code == 0 ? call("git", ["rev-parse", `${fork}^{tree}`], top) : { code: 1, text: "" };
+		const mainRedsDir = env.get("GATE_MAIN_DIR") != "" ? env.get("GATE_MAIN_DIR") : `${home}/.metascript/gate-main`;
+		const memoryOf = (lane: string): string => forkTree.code == 0 ? mainRedsPath(mainRedsDir, forkTree.text.trim(), lane) : "";
+		const rememberedOf = (lane: string): string[] => memoryOf(lane) == "" ? [] : fileLines(memoryOf(lane)) ?? [];
+		const subjectsOf = (lane: Lane): string[] => rerunSubjects(lane.name, notRemembered(lane.name, freshOf(lane, rows, scopeOf(lane.name)), asked.paths, rememberedOf(lane.name)), asked.paths);
+		if (triaging) {
 			for (const lane of read1) {
-				const subjects = rerunSubjects(lane.name, freshOf(lane, rows, scopeOf(lane.name)), asked.paths);
+				const subjects = subjectsOf(lane);
 				if (subjects.length > 0) wanting.push(`${lane.name}=${rerunsWholeLane(lane.name) ? lane.name : subjects.join(",")}`);
 			}
 		}
 		let unjudged = "";
 		if (wanting.length > 0) {
-			const fork = call("git", ["merge-base", asked.base, "HEAD"], top).text.trim();
 			const limit = Math.floor(setting("GATE_TRIAGE_LIMIT", 1200) / 3);
 			removeAll(`${top}/out/reruns`);
 			const again = call(builder, ["build", "--colors=off", `-Drerun=${wanting.join(";")}`, `-DrerunBase=${fork}`, `-DlaneLimit=${limit}`, `-Dsubject=${cand}`, `-DtestMode=${testMode(asked.release)}`, "reruns"], top);
@@ -823,7 +830,9 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			}
 			let onMain: string[] | null = null;
 			let onSlice: string[] | null = null;
-			const subjects = wanting.length > 0 && unjudged == "" ? rerunSubjects(lane.name, freshOf(lane, rows, scopeOf(lane.name)), asked.paths) : [];
+			let unran: string[] = [];
+			const remembered = triaging ? rememberedOf(lane.name) : [];
+			const subjects = wanting.length > 0 && unjudged == "" ? subjectsOf(lane) : [];
 			let cannot = unjudged;
 			if (subjects.length > 0) {
 				const main = rerunReds(lane.name, `${top}/out/gate-main`, subjects);
@@ -831,11 +840,19 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				if (!main.ok) cannot = main.error;
 				else if (!slice.ok) cannot = slice.error;
 				else {
-					onMain = main.value;
-					onSlice = slice.value;
+					onMain = main.value.names;
+					onSlice = slice.value.names;
+					unran = main.value.unran.concat(slice.value.unran.filter((subject: string): boolean => !main.value.unran.includes(subject))).sort();
+					if (memoryOf(lane.name) != "") {
+						ensureDir(mainRedsDir);
+						appendFile(memoryOf(lane.name), onMain.filter((red: string, at: number): boolean => onMain!.indexOf(red) == at).sort().map((red: string): string => `${red}\n`).join(""));
+					}
 				}
 			}
-			const judged = judge(lane, rows, asked.paths, onMain, onSlice, scopeOf(lane.name));
+			const judged = judge(lane, rows, asked.paths, onMain, onSlice, scopeOf(lane.name), remembered, unran);
+			const fromMemory = judged.others.filter((other: string): boolean => other.endsWith(`(${redOnMainBefore})`)).length;
+			if (fromMemory > 0) say(`  triage: ${fromMemory} red(s) an earlier gate saw on this main stay off this slice without a rerun (${memoryOf(lane.name)})`);
+			if (unran.length > 0) say(`  triage: a rerun never ran ${unran.join(" ")}, so ${judged.owed.filter((red: string): boolean => unran.includes(subjectOf(lane.name, red))).length} red(s) of it stay the slice's`);
 			judgedOf.set(lane.name, judged);
 			const only = scopes.get(lane.name) ?? [];
 			const reused = `${asked.reuse ? "(reused log) " : kept.includes(lane.name) ? "(kept from the BUSY run) " : ""}${only.length > 0 ? `on ${only.length} program(s) ` : ""}`;

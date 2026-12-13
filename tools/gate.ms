@@ -6,7 +6,7 @@ import { JsonKind, JsonValue } from "std/serialize/json/types";
 import { builderSkipsTests, drive, rootBuilder } from "./gate/drive";
 import { driveOwn } from "./gate/own";
 import { caughtBy, listText, RECENT_GATES, regenerated, slowEntries, SLOW_RUNS, SuiteRun, suiteRunOf, SUITE_SLOW } from "./gate/suiteSlow";
-import { freshOf, judge, linesOf, readKnown, readLanes, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, summary, mainRerunFailure } from "./gate/verdict";
+import { freshOf, judge, Lane, linesOf, notRemembered, readKnown, readLanes, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, summary, mainRerunFailure } from "./gate/verdict";
 
 function git(args: string[]): string[] {
 	const ran = execFileCapture("git", args, cwd());
@@ -253,10 +253,16 @@ if (lanes.length == 0) throw new Error(`gate: ${dir} holds no lane log`);
 const base = flag("base") ?? "main";
 const changed = builder == null ? linesOf(`${dir}/changed.paths`) :
 	git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]).concat(git(["diff", "--name-only", "--no-renames", "HEAD"])).concat(git(["ls-files", "--others", "--exclude-standard"]));
+function rememberedOf(lane: string): string[] {
+	return linesOf(`${dir}/${lane}.reruns.cached`) ?? [];
+}
+function subjectsOf(lane: Lane, changed: string[]): string[] {
+	return rerunSubjects(lane.name, notRemembered(lane.name, freshOf(lane, known), changed, rememberedOf(lane.name)), changed);
+}
 function planOf(changed: string[]): string {
 	const plan: string[] = [];
 	for (const lane of lanes) {
-		const subjects = rerunSubjects(lane.name, freshOf(lane, known), changed);
+		const subjects = subjectsOf(lane, changed);
 		if (subjects.length > 0) plan.push(`${lane.name}=${rerunsWholeLane(lane.name) ? lane.name : subjects.join(",")}`);
 	}
 	return plan.join(";");
@@ -282,10 +288,12 @@ let anyNew = false;
 for (const lane of lanes) {
 	let onMain = rerunLanes.includes(lane.name) ? linesOf(`${dir}/${lane.name}.reruns.main`) : null;
 	let onSlice = rerunLanes.includes(lane.name) ? linesOf(`${dir}/${lane.name}.reruns.slice`) : null;
+	const remembered = rememberedOf(lane.name);
+	let unran = linesOf(`${dir}/${lane.name}.reruns.unran`) ?? [];
 	let unjudged = rerunFailure;
 	if (mainRoot != null) {
 		if (changed == null) throw new Error(`gate: --main needs ${dir}/changed.paths`);
-		const subjects = rerunSubjects(lane.name, freshOf(lane, known), changed);
+		const subjects = subjectsOf(lane, changed);
 		onMain = null;
 		onSlice = null;
 		if (subjects.length > 0 && rerunFailure == "") {
@@ -294,14 +302,16 @@ for (const lane of lanes) {
 			if (!main.ok) unjudged = main.error;
 			else if (!slice.ok) unjudged = slice.error;
 			else {
-				onMain = main.value;
-				onSlice = slice.value;
+				onMain = main.value.names;
+				onSlice = slice.value.names;
+				unran = main.value.unran.concat(slice.value.unran);
 			}
 		}
 	}
-	const judged = judge(lane, known, changed, onMain, onSlice);
+	const judged = judge(lane, known, changed, onMain, onSlice, null, remembered, unran);
 	console.log(summary(lane, judged, `${lane.secs}s`));
 	if (unjudged != "") console.log(`  reruns could not judge, so the new reds stay the slice's: ${unjudged}`);
+	if (unran.length > 0) console.log(`  a rerun never ran ${unran.join(" ")}, so its reds stay the slice's`);
 	for (const red of judged.owed) console.log(`  new: ${red}`);
 	for (const other of judged.others) console.log(`  not the slice's: ${other}`);
 	for (const row of judged.fixed) console.log(`  known-now-green: ${row}`);
