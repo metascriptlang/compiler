@@ -1444,11 +1444,16 @@ function noteDeclaredOverrides(registry: DispatchRegistry, modPath: string): voi
 
 function lowerKept(session: BuildSession, modPath: string, job: A2Job): Node | null {
 	const writes: CheckedWrite[] = [];
+	session.appliedWrites.push(writes);
 	const outer = logCheckedWrites(writes);
 	defer logCheckedWrites(outer);
 	const tree = dbLower(session.check.db!, modPath, transformModuleA2, job);
 	if (job.ran) session.loweredWrites.set(modPath, writes);
-	else redoCheckedWrites(session.loweredWrites.get(modPath) ?? []);
+	else {
+		const kept = session.loweredWrites.get(modPath) ?? [];
+		redoCheckedWrites(kept);
+		session.appliedWrites.push(kept);
+	}
 	return tree;
 }
 

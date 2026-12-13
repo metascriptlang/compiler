@@ -166,7 +166,8 @@ export class BuildSession {
 	lowerDiagnostics: HashMap<string, ModuleError[]>;
 	lowerClaims: HashMap<string, LowerClaims>;
 	analysedCursors: HashMap<string, Symbol[]>; // per module: the locals its last analysis inferred as cursors, cleared before it is lowered again
-	loweredWrites: HashMap<string, CheckedWrite[]>; // per module: what its last lowering rewrote of the check's Symbols and Types, put back before the next build checks and replayed where that lowering is kept
+	loweredWrites: HashMap<string, CheckedWrite[]>; // per module: what its last lowering rewrote of the check's Symbols and Types, replayed where that lowering is kept
+	appliedWrites: CheckedWrite[][]; // this build's logged writes in the order they were made, undone in reverse before the next build checks
 	hcrTypeLayouts: HashMap<string, string>;
 	hcrCoreModules: string[];
 	staleReason: string;
@@ -199,6 +200,7 @@ export function createBuildSession(keep: boolean): BuildSession {
 		lowerClaims: new HashMap<string, LowerClaims>(),
 		analysedCursors: new HashMap<string, Symbol[]>(),
 		loweredWrites: new HashMap<string, CheckedWrite[]>(),
+		appliedWrites: [],
 		hcrTypeLayouts: new HashMap<string, string>(),
 		hcrCoreModules: [],
 		staleReason: "",
@@ -286,7 +288,8 @@ export function startSessionBuild(session: BuildSession): void {
 		takeBuildState(session, session.check.db != null ? session.setAside : null);
 		session.setAside = null;
 	} else if (session.check.db == null) resetBuildState();
-	for (const writes of session.loweredWrites.values()) undoCheckedWrites(writes);
+	for (let i = session.appliedWrites.length - 1; i >= 0; i -= 1) undoCheckedWrites(session.appliedWrites[i]);
+	session.appliedWrites = [];
 	session.staleReason = "";
 	session.moduleCount = 0;
 	session.loweredCount = 0;
