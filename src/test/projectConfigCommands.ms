@@ -47,6 +47,13 @@ function record(name: string, expected: string, actual: string): void {
 	results.push({ name, expected, actual });
 }
 
+const skipped: string[] = [];
+
+function runsHere(group: string, applies: boolean): boolean {
+	if (!applies) skipped.push(group);
+	return applies;
+}
+
 function buildCorrectness(): void {
 	const local = `${root}/buildLibrary`;
 	ensureDir(local);
@@ -194,7 +201,7 @@ function passSwitches(dryRun: string, prefix: string): string {
 }
 
 function systemLibraryChecks(): void {
-	if (platform == "windows") return;
+	if (!runsHere("systemLibraryChecks", platform != "windows")) return;
 	const dir = `${root}/systemLibrary`;
 	const prefix = `${dir}/prefix`;
 	for (const sub of ["c", "pc", "prefix/include", "prefix/lib"]) ensureDir(`${dir}/${sub}`);
@@ -264,7 +271,7 @@ function systemLibraryChecks(): void {
 }
 
 function linkedLibraryChecks(): void {
-	if (platform == "windows") return;
+	if (!runsHere("linkedLibraryChecks", platform != "windows")) return;
 	const dir = `${root}/linkedLibrary`;
 	for (const sub of ["lib", "first"]) ensureDir(`${dir}/${sub}`);
 	put(`${dir}/bfsys.h`, "int bfSys(void);\n");
@@ -349,7 +356,7 @@ function packageCommandChecks(): void {
 }
 
 function fmtChecks(): void {
-	if (platform == "windows") return;
+	if (!runsHere("fmtChecks", platform != "windows")) return;
 	const dir = `${root}/fmt`;
 	const messy = (name: string): string => `const   ${name} =   1;\nconsole.log( ${name} );\n`;
 	const tidy = (name: string): string => `const ${name} = 1;\nconsole.log(${name});\n`;
@@ -423,7 +430,7 @@ function programLine(out: string): string {
 }
 
 function foreignRunChecks(): void {
-	if (platform != "linux") return;
+	if (!runsHere("foreignRunChecks", platform == "linux")) return;
 	const dir = `${root}/foreign`;
 	const same = arch == "arm64" ? "aarch64" : "x86_64";
 	const other = arch == "arm64" ? "x86_64" : "aarch64";
@@ -611,7 +618,7 @@ function dynamicLibraryFixture(dir: string, suffix: string): void {
 }
 
 function libraryInitChecks(): void {
-	if (platform != "linux" && platform != "darwin") return;
+	if (!runsHere("libraryInitChecks", platform == "linux" || platform == "darwin")) return;
 	const suffix = platform == "darwin" ? ".dylib" : ".so";
 	const init = `${root}/dynamicLibraryInit`;
 	ensureDir(init);
@@ -708,7 +715,7 @@ function libraryInitChecks(): void {
 }
 
 function dynamicLibraryChecks(): void {
-	if (platform != "linux" && platform != "darwin") return;
+	if (!runsHere("dynamicLibraryChecks", platform == "linux" || platform == "darwin")) return;
 	const dir = `${root}/dynamicLibrary`;
 	ensureDir(dir);
 	const mac = platform == "darwin";
@@ -990,7 +997,7 @@ function watchedEdit(dir: string, node: string, edit: string): string {
 }
 
 function watchInputChecks(): void {
-	if (platform != "linux") return;
+	if (!runsHere("watchInputChecks", platform == "linux")) return;
 	ensureDir(`${root}/watchedInputs`);
 	const added = watchedTree("added", ["tree/a.txt"]);
 	record("build --watch reruns a command with a directory argument when a file is added to the directory", "ok|2", `${watchedEdit(added, "t", "sleep 0.3; echo n > tree/new.txt")}|${lines(`${added}/count.t`)}`);
@@ -1166,7 +1173,7 @@ record("fmt takes fmt from the project's build.ms in the working directory", "  
 record("fmt takes fmt from the file's project when the working directory is elsewhere", "   const a = 1;", indentAfterFmt(root, "formatted/a.ms"));
 
 function checkThroughLinkedDir(): void {
-	if (platform == "windows") return;
+	if (!runsHere("checkThroughLinkedDir", platform != "windows")) return;
 	const dir = `${root}/linked`;
 	ensureDir(`${dir}/libreal/sub`);
 	ensureDir(`${dir}/app`);
@@ -1895,7 +1902,7 @@ if (platform == "linux") {
 }
 
 function watchChecks(): void {
-	if (platform != "linux") return;
+	if (!runsHere("watchChecks", platform == "linux")) return;
 	const watched = `${root}/watched`;
 	ensureDir(watched);
 	put(`${watched}/driver.sh`, WATCH_DRIVER);
@@ -2367,7 +2374,7 @@ function forcedIncludeDepFile(): void {
 
 forcedIncludeDepFile();
 function executableRootChecks(): void {
-	if (platform != "linux") return;
+	if (!runsHere("executableRootChecks", platform == "linux")) return;
 	const store = `${root}/rootStore`;
 	const build = (dir: string, node: string): string => run(dir, ["build", "--colors=off", "-j1", `--global-cache-dir=${store}`, `--cache-dir=${dir}/cache`, node]);
 	const same = (a: string, b: string): boolean => {
@@ -2401,6 +2408,11 @@ executableRootChecks();
 function report(): void {
 	let failures = 0;
 	console.log(`root ${root}`);
+	for (const group of skipped) console.log(`skip  ${group} does not run on ${platform}`);
+	if (results.length == 0) {
+		console.log(`FAIL  ${argv.slice(1).filter((a: string): boolean => a.startsWith("--")).join(" ")} records a case on ${platform}  expected=at least one case actual=none`);
+		exit(1);
+	}
 	for (const r of results) {
 		const pass = r.expected == r.actual;
 		if (!pass) failures = failures + 1;
