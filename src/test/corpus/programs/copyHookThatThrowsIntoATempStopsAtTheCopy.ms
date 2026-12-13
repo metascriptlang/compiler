@@ -1,5 +1,5 @@
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): a copy temp or a sink source a throwing hook leaves half built leaks, as in the reference (inbox 2026-12-12-a-copy-temp-or-sink-source-leaks-when-a-copy-or-move-hook-throws-part-way)
+// @xfail(raiser): a copy temp or a sink source a throwing hook leaves half built leaks, as in the reference, kept by decision (NIM-REF AN-48)
 // @stdout: return: caught after=false
 // @stdout: array: caught after=false
 // @stdout: field: caught after=false
