@@ -97,6 +97,32 @@ const c: Cmd = owned(niX);
 const d: Cmd = (name: string, arg: string): cstring => niX(name, arg);
 `;
 
+const SRC_UNION_GENERIC_CALL = `
+type Cleanup = () => void;
+interface Bundle<T> { effect: (v: T, p: T | null) => Cleanup | null; }
+function run<T>(x: T, effect: ((v: T, p: T | null) => Cleanup | null) | Bundle<T>): void { }
+run<int32>(7, (v: int32): null => null);
+`;
+
+const SRC_UNION_STORED = `
+type Cleanup = () => void;
+interface Bundle { n: int32; }
+function nothing(v: int32): null { return null; }
+const e: ((v: int32) => Cleanup | null) | Bundle = nothing;
+`;
+
+const SRC_UNION_ACCEPTED = `
+type Cleanup = () => void;
+interface Bundle<T> { effect: (v: T, p: T | null) => Cleanup | null; }
+function run<T>(x: T, effect: ((v: T, p: T | null) => Cleanup | null) | Bundle<T>): void { }
+function named(v: int32): Cleanup | null { return null; }
+run<int32>(7, (v: int32): Cleanup | null => null);
+run(7 as int32, (v: int32, p: int32 | null): Cleanup | null => null);
+run<int32>(7, (v: int32) => null);
+run<int32>(7, named);
+const e: ((v: int32) => Cleanup | null) | Bundle<int32> = named;
+`;
+
 function errorsOf(source: string): string {
 	return checkOnly(source).errors.join("\n");
 }
@@ -169,5 +195,20 @@ test "a null parameter and a nullable parameter are different slots in either di
 
 test "a nullable-return and nullable-parameter function fills the same slot" {
 	const result = checkOnly(SRC_NULL_ACCEPTED);
+	assert result.errors.length == 0, "the same-representation functions must check: " + result.errors.join("\n");
+}
+
+test "a null-returning lambda passed through a generic union of a function and an object is refused" {
+	const text = errorsOf(SRC_UNION_GENERIC_CALL);
+	assert text.contains("a function returning 'null' cannot fill a slot returning 'function | null'"), "run<int32>(7, (v): null => null) must be refused with the wrap: " + text;
+}
+
+test "a null-returning function stored in a union of a function and an object is refused" {
+	const text = errorsOf(SRC_UNION_STORED);
+	assert text.contains("a function returning 'null' cannot fill a slot returning 'function | null': the result would need a conversion. Pass a lambda ((a0) => nothing(a0))"), "the store must be refused with the wrap: " + text;
+}
+
+test "a function whose return is the slot's union fills a union of a function and an object" {
+	const result = checkOnly(SRC_UNION_ACCEPTED);
 	assert result.errors.length == 0, "the same-representation functions must check: " + result.errors.join("\n");
 }
