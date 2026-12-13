@@ -1,12 +1,12 @@
 import { Node, NodeKind, NodeFlag, BinaryExprData, IfStmtData, ConditionalExprData, MemberExprData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 
-const CONDITIONAL_KINDS = [
+const CONDITIONAL_KINDS: readonly NodeKind[] = [
 	NodeKind.SwitchStmt, NodeKind.MatchExpr, NodeKind.MatchStmt, NodeKind.WhileStmt, NodeKind.DoWhileStmt,
 	NodeKind.ForStmt, NodeKind.ForOfStmt, NodeKind.ForInStmt, NodeKind.TryCatchStmt, NodeKind.TryExpr, NodeKind.DeferStmt,
 ];
-const SHORT_CIRCUITS = ["&&", "||", "??", "&&=", "||=", "??="];
-const LEAVING_KINDS = [
+const SHORT_CIRCUITS: readonly string[] = ["&&", "||", "??", "&&=", "||=", "??="];
+const LEAVING_KINDS: readonly NodeKind[] = [
 	NodeKind.ReturnStmt, NodeKind.ThrowStmt, NodeKind.BreakStmt, NodeKind.ContinueStmt,
 	NodeKind.AwaitExpr, NodeKind.YieldExpr, NodeKind.MacroInvocation, NodeKind.ForOfStmt,
 ];

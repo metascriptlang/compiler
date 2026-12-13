@@ -19,11 +19,11 @@ export interface DecoratorInfo {
 	jsHost: boolean;
 }
 
-const passThroughDirectives: string[] = [
+const passThroughDirectives: readonly string[] = [
 	"emit", "include", "compile", "link", "passC", "passL", "import",
 	"comptime", "builtin", "exportName", "beforeReload", "afterReload", "inline", "noinline", "computedGoto", "iteratorHelper", "wasm", "jsHost", "threadLocal", "intDefine", "codegenDecl", "checks", "noInit", "error",
 ];
-export const intrinsicBuiltins: BuiltinKind[] = [BuiltinKind.nonisolated, BuiltinKind.compilerFunc, BuiltinKind.throws, BuiltinKind.delegate];
+export const intrinsicBuiltins: readonly BuiltinKind[] = [BuiltinKind.nonisolated, BuiltinKind.compilerFunc, BuiltinKind.throws, BuiltinKind.delegate];
 
 export function isWasmPlacementStmt(stmt: Node): boolean {
 	if (stmt.kind != NodeKind.ExprStmt) return false;

@@ -193,7 +193,7 @@ function valueShape(t: Type | null): Type | null {
 	return t;
 }
 
-const INLINE_CHUNKS: MemKind[] = [MemKind.I64, MemKind.U32, MemKind.U16, MemKind.U8];
+const INLINE_CHUNKS: readonly MemKind[] = [MemKind.I64, MemKind.U32, MemKind.U16, MemKind.U8];
 
 function inlineExtentOf(s: RaiserCompState, t: Type | null, slot: number): number {
 	const placement = slotPlacementOf(s, t, slotKindsOf(s, t));

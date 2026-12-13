@@ -316,7 +316,7 @@ export function anonStructName(fieldNames: string[], fieldTypes: readonly Unowne
 
 enum Wrapper { Array, Span, Ref, Arc, Ptr, Cursor, Borrow, Var, OutVar, Sink }
 
-const WRAPPER_KINDS: TypeKind[] = [TypeKind.Array, TypeKind.Span, TypeKind.Ref, TypeKind.Ref, TypeKind.Ptr, TypeKind.Cursor, TypeKind.Borrow, TypeKind.Var, TypeKind.Var, TypeKind.Sink];
+const WRAPPER_KINDS: readonly TypeKind[] = [TypeKind.Array, TypeKind.Span, TypeKind.Ref, TypeKind.Ref, TypeKind.Ptr, TypeKind.Cursor, TypeKind.Borrow, TypeKind.Var, TypeKind.Var, TypeKind.Sink];
 
 export class TypeHold {
 	types: Type[] = [];

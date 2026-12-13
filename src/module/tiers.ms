@@ -5,8 +5,8 @@ import { exists, readFile } from "../utils/system";
 import { dirname, join, normalize } from "std/fs/path";
 import { resolveRuntimeDir } from "../utils/path";
 
-export const TIER_EXTENSIONS: string[] = [".cms", ".jms"];
-export const TIER_NAMES: string[] = ["C", "JS"];
+export const TIER_EXTENSIONS: readonly string[] = [".cms", ".jms"];
+export const TIER_NAMES: readonly string[] = ["C", "JS"];
 
 function declName(decl: Node): string {
 	return match (decl.kind) {

@@ -38,7 +38,7 @@ export function checkNewProxy(ctx: CheckerContext, node: Node, expected: Type | 
 	return true;
 }
 
-const OBJECT_MODEL_TRAPS = ["defineProperty", "getOwnPropertyDescriptor", "getPrototypeOf", "setPrototypeOf", "isExtensible", "preventExtensions", "apply", "construct"];
+const OBJECT_MODEL_TRAPS: readonly string[] = ["defineProperty", "getOwnPropertyDescriptor", "getPrototypeOf", "setPrototypeOf", "isExtensible", "preventExtensions", "apply", "construct"];
 
 function refuseObjectModelTraps(ctx: CheckerContext, handler: Type, loc: SourceLocation): void {
 	for (const trap of OBJECT_MODEL_TRAPS) {
@@ -363,7 +363,7 @@ const CHAINS: Chain[] = [
 	{ method: "at", fn: "proxyAt", steps: ["len", "get"], minArgs: 1, maxArgs: 1 },
 ];
 
-const TRAPS = ["get", "set", "has", "deleteProperty", "ownKeys"];
+const TRAPS: readonly string[] = ["get", "set", "has", "deleteProperty", "ownKeys"];
 
 // One step of a chain as a routine that captures nothing: each reads or writes the proxy
 // it is given, so the read or write goes through the trap like one written in the source.

@@ -187,9 +187,9 @@ interface DeferredCheck {
 
 let deferred: DeferredCheck[] = [];
 let hookRegistry: ExtensionRegistry | null = null;
-const TASK_DROP_HOOKS: string[] = ["onDestroy", "onCopy", "onClone"];
-const NO_THROW_HOOKS: string[] = ["onDestroy", "onTrace"];
-const BUILTINS_WRITING_NOTHING: BuiltinKind[] = [BuiltinKind.PtrBits, BuiltinKind.Float64Bits, BuiltinKind.Float64FromBits, BuiltinKind.HiXorLo, BuiltinKind.MapFatal, BuiltinKind.LoadLE64, BuiltinKind.LoadLE32, BuiltinKind.AsBytes, BuiltinKind.ResultOk, BuiltinKind.ResultErr, BuiltinKind.Swap];
+const TASK_DROP_HOOKS: readonly string[] = ["onDestroy", "onCopy", "onClone"];
+const NO_THROW_HOOKS: readonly string[] = ["onDestroy", "onTrace"];
+const BUILTINS_WRITING_NOTHING: readonly BuiltinKind[] = [BuiltinKind.PtrBits, BuiltinKind.Float64Bits, BuiltinKind.Float64FromBits, BuiltinKind.HiXorLo, BuiltinKind.MapFatal, BuiltinKind.LoadLE64, BuiltinKind.LoadLE32, BuiltinKind.AsBytes, BuiltinKind.ResultOk, BuiltinKind.ResultErr, BuiltinKind.Swap];
 
 function tableFor(e: Effect): EffectTable {
 	return match (e) {
@@ -1739,7 +1739,7 @@ function isStdBuiltinWritingNothing(sym: Symbol): boolean {
 	return BUILTINS_WRITING_NOTHING.includes(sym.builtinKind);
 }
 
-const GENERIC_ARRAY_BYTE_MOVERS = [
+const GENERIC_ARRAY_BYTE_MOVERS: readonly string[] = [
 	"msGenericArrayPush", "msGenericArrayPop", "msGenericArrayCapacity", "msGenericArrayCheckedIndex",
 	"msGenericArrayReserve", "msGenericArrayReserveMore", "msGenericArrayAppendBlock", "msGenericArraySetLen",
 	"msGenericArraySetLenUninit", "msGenericArrayRotate", "msGenericArraySwap", "msGenericArraySwapWith",

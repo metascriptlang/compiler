@@ -1156,7 +1156,7 @@ export function raisedOperand(ctx: CheckerContext, operand: Node): Node | null {
 	return boxed;
 }
 
-const PROMISE_COMBINATORS = ["all", "race", "any", "allSettled"];
+const PROMISE_COMBINATORS: readonly string[] = ["all", "race", "any", "allSettled"];
 
 function promiseStaticOf(ctx: CheckerContext, callee: Node): string {
 	if (callee.kind != NodeKind.MemberExpr) return "";

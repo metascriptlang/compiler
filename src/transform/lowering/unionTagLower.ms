@@ -8,7 +8,7 @@ import { memberLabels, accessHead } from "../native/unionProjectLower";
 
 export const TAG_FIELD = "$tag";
 export const VALUE_FIELD = "$v";
-const ECHO_BUILTIN_KINDS: BuiltinKind[] = [BuiltinKind.Echo, BuiltinKind.ToString, BuiltinKind.UnionText, BuiltinKind.UnionDebug];
+const ECHO_BUILTIN_KINDS: readonly BuiltinKind[] = [BuiltinKind.Echo, BuiltinKind.ToString, BuiltinKind.UnionText, BuiltinKind.UnionDebug];
 
 export function lowerUnionTags(program: Node, ctx: TransformContext): Node {
 	return lowerNode(program, "", ctx);

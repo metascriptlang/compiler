@@ -547,7 +547,7 @@ export function lowerTreeDigest(node: Node): string {
 }
 
 // The reads of a module's head and tail that a stored unit records and checks again before it is loaded.
-export const UNIT_READ_KINDS = ["overrides", "asyncBody", "ctorBound", "iterOffer", "iterOffersAny", "hookOp", "constVerdict", SUBCLASSES_READ];
+export const UNIT_READ_KINDS: readonly string[] = ["overrides", "asyncBody", "ctorBound", "iterOffer", "iterOffersAny", "hookOp", "constVerdict", SUBCLASSES_READ];
 
 export function recordLowerOracle(modulePath: string, source: string, closureText: string, config: string, instances: string, entry: string, lowered: Node, unitKey: string, preHash: string): void {
 	const reads = oracleReadsOf(modulePath);

@@ -282,7 +282,7 @@ function skipParens(ctx: ParseCtx, startDepth: int32): void {
 
 // ===== Skip __attribute__((...)) =====
 
-const LAYOUT_ATTRIBUTES: string[] = [
+const LAYOUT_ATTRIBUTES: readonly string[] = [
 	"packed", "aligned", "mode", "vector_size", "ext_vector_type", "ms_struct", "gcc_struct", "transparent_union",
 ];
 
@@ -547,7 +547,7 @@ function declarator(ctx: ParseCtx, ty: CType): DeclResult {
 	return { type: ty, name, at };
 }
 
-const TYPE_KEYWORDS: string[] = [
+const TYPE_KEYWORDS: readonly string[] = [
 	"void", "char", "short", "int", "long", "float", "double",
 	"signed", "unsigned", "_Bool", "struct", "union", "enum",
 ];

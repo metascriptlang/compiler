@@ -1952,7 +1952,7 @@ export function valueToTypedNode(val: RaiserValue, t: Type | null, objHeap: Rais
 	};
 }
 
-const TYPED_ARRAY_FIELDS = ["storage", "byteStart", "count", "data"];
+const TYPED_ARRAY_FIELDS: readonly string[] = ["storage", "byteStart", "count", "data"];
 
 function holdsOnlyTypedArrayFields(handle: int64, objHeap: RaiserObjectHeap): boolean {
 	const count = heapObjectFieldCount(objHeap, handle);

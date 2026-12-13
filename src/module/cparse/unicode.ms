@@ -26,14 +26,14 @@ export function decodeUtf8(source: string, pos: int32): int32[] {
 }
 
 // C11 Annex D identifier-start characters.
-function inRange(ranges: int32[], cp: int32): boolean {
+function inRange(ranges: readonly int32[], cp: int32): boolean {
 	for (let i = 0; i < ranges.length; i += 2) {
 		if (cp >= ranges[i] && cp <= ranges[i + 1]) return true;
 	}
 	return false;
 }
 
-const IDENT1_RANGES: int32[] = [
+const IDENT1_RANGES: readonly int32[] = [
 	"_".code, "_".code, "a".code, "z".code, "A".code, "Z".code, "$".code, "$".code,
 	0x00A8, 0x00A8, 0x00AA, 0x00AA, 0x00AD, 0x00AD, 0x00AF, 0x00AF,
 	0x00B2, 0x00B5, 0x00B7, 0x00BA, 0x00BC, 0x00BE, 0x00C0, 0x00D6,
@@ -50,7 +50,7 @@ const IDENT1_RANGES: int32[] = [
 	0xD0000, 0xDFFFD, 0xE0000, 0xEFFFD,
 ];
 
-const IDENT2_EXTRA: int32[] = [
+const IDENT2_EXTRA: readonly int32[] = [
 	"0".code, "9".code, "$".code, "$".code,
 	0x0300, 0x036F, 0x1DC0, 0x1DFF, 0x20D0, 0x20FF, 0xFE20, 0xFE2F,
 ];

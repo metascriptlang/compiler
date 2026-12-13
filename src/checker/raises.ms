@@ -968,7 +968,7 @@ export function freshUnitKeys(u: UnitKeys, opKeys: HashMap<Symbol, string>): voi
 	u.found = new HashMap<string, Symbol>();
 }
 
-const KEY_SEPARATORS = [":", ".", "@", "#"];
+const KEY_SEPARATORS: readonly string[] = [":", ".", "@", "#"];
 
 function indexUnitNames(u: UnitKeys): HashMap<string, int32[]> {
 	const byName = new HashMap<string, int32[]>();

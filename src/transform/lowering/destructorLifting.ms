@@ -1627,7 +1627,7 @@ function maybePresent(maybe: Node, loc: SourceLocation): Node {
 	return present;
 }
 
-const USER_COPY_DESTROY: AttachedOp[] = [AttachedOp.AttachedDestructor, AttachedOp.AttachedAsgn];
+const USER_COPY_DESTROY: readonly AttachedOp[] = [AttachedOp.AttachedDestructor, AttachedOp.AttachedAsgn];
 
 // A nullable struct, or a nullable union with a struct arm, whose struct has an onCopy or an onDestroy, or a nullable union of classes with its own onDestroy: a null value
 // holds no value, so its hooks run only when the value is present.

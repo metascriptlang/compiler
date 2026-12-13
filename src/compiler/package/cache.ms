@@ -36,7 +36,7 @@ export function registryDownloadPath(name: string, version: string): string {
 
 // --- Git paths ---
 
-const WINDOWS_FILE_NAME_FORBIDDEN = ["%", ":", "<", ">", "\"", "|", "?", "*"];
+const WINDOWS_FILE_NAME_FORBIDDEN: readonly string[] = ["%", ":", "<", ">", "\"", "|", "?", "*"];
 
 export function urlDirsOn(os: string, url: string): string {
 	if (os != "windows") return url;

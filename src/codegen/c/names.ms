@@ -215,7 +215,7 @@ export function rootedModuleKey(roots: Readonly<ModuleNameRoots>, modulePath: st
 	return rooted.mark == "" ? rooted.path : `//${rooted.mark}/${rooted.path}`;
 }
 
-const PORTABLE_MARKS = ["//S/", "//P/", "//R/"];
+const PORTABLE_MARKS: readonly string[] = ["//S/", "//P/", "//R/"];
 
 export function portableModulePath(roots: Readonly<ModuleNameRoots>, modulePath: string): string {
 	for (const mark of PORTABLE_MARKS) if (modulePath.startsWith(mark)) throw new Error(`internal: the module path ${modulePath} starts like a rooted path, so a stored row cannot name it`);

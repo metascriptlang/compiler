@@ -233,7 +233,7 @@ function applyAlias(specifier: string, config: ResolverConfig): string {
 // ===== MetaScript Module Extensions =====
 
 // Authoritative list of MetaScript source extensions (no .ts/.js/.h).
-export const msModuleExtensions: string[] = [".cms", ".ms", ".jms", ".rms", ".ems", ".wms"];
+export const msModuleExtensions: readonly string[] = [".cms", ".ms", ".jms", ".rms", ".ems", ".wms"];
 
 // Check if a filename has a MetaScript module extension.
 export function isMsModuleExtension(name: string): boolean {

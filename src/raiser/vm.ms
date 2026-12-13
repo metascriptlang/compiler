@@ -3252,7 +3252,7 @@ function buildOperandKinds(): int32[] {
 	return table;
 }
 
-const OPERAND_KINDS: int32[] = buildOperandKinds();
+const OPERAND_KINDS: readonly int32[] = buildOperandKinds();
 
 // The laid-out instruction keeps an open-class operand tagged, where the packed word keeps only its slot.
 function laidOutKind(kind: int32): int32 {

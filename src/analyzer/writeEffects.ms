@@ -309,7 +309,7 @@ export function noteUnitDeclSymbols(tables: WriteSummaries, unit: string, routin
 	for (const sym of owners) tables.unkeyedTypes.push(sym);
 }
 
-const OWNER_KINDS = [SymbolKind.Class, SymbolKind.Actor, SymbolKind.Interface, SymbolKind.Struct, SymbolKind.Enum];
+const OWNER_KINDS: readonly SymbolKind[] = [SymbolKind.Class, SymbolKind.Actor, SymbolKind.Interface, SymbolKind.Struct, SymbolKind.Enum];
 
 // A unit's decl rows, `D kind key digest` for each routine or class its tree declares once the contract clones are in it: the digest a reader of the routine's body records.
 // Under the reads oracle each body read is checked against the digest the rows settle for its key.
@@ -909,9 +909,9 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 	};
 }
 
-const LOWERED_ELEMENT_READS = ["msArrayAccess", "msArrayAccessUnchecked", "msRefArrayAccess", "msRefArrayAccessUnchecked", "msSizedArrayAccess",
+const LOWERED_ELEMENT_READS: readonly string[] = ["msArrayAccess", "msArrayAccessUnchecked", "msRefArrayAccess", "msRefArrayAccessUnchecked", "msSizedArrayAccess",
 	"msSizedArrayAccessUnchecked", "msSpanAccess", "msSpanAccessUnchecked", "msNumberArrayAccess", "msStringArrayAccess", "msUint8ArrayAccess"];
-const LOWERED_INLINE_READS = ["msVariantAccess", "msVariantAccessVal", "msVariantObject", "msVariantObjectVal", "msMaybeVariantObject", "msMaybeAccess", "msMaybeAccessVal", "msMaybeGet", "msUnionRead", "msUnionReadMaybe"];
+const LOWERED_INLINE_READS: readonly string[] = ["msVariantAccess", "msVariantAccessVal", "msVariantObject", "msVariantObjectVal", "msMaybeVariantObject", "msMaybeAccess", "msMaybeAccessVal", "msMaybeGet", "msUnionRead", "msUnionReadMaybe"];
 
 function loweredAccessStep(call: Node): string | null {
 	const sym = call.resolvedSym;
@@ -1124,7 +1124,7 @@ function envStoresOf(w: WriteEffects, unit: string, env: Type): HashMap<string, 
 	return byEnv.get(env) ?? new HashMap<string, Node[]>();
 }
 
-const JS_ARRAY_RESIZERS = ["push", "pop", "shift", "unshift", "splice", "setLength", "shrink"];
+const JS_ARRAY_RESIZERS: readonly string[] = ["push", "pop", "shift", "unshift", "splice", "setLength", "shrink"];
 
 function jsArrayResize(w: WriteEffects, s: WriteSummary, call: Node, sym: Symbol, stores: Node[] | null, appends: Node[] | null): boolean {
 	const generic = sym.instantiatedFrom ?? sym;
@@ -3359,7 +3359,7 @@ function partsMayWrite(w: WriteEffects, parts: WriteSummary[], slots: string[]):
 	return false;
 }
 
-const SUBMITS_JOINED_BEFORE_FRAME_EXIT = ["msSpawnSlotSubmit", "msSpawnTaskSubmit", "msSpawnHeldSubmit", "msSpawnIntoHeldSubmit"];
+const SUBMITS_JOINED_BEFORE_FRAME_EXIT: readonly string[] = ["msSpawnSlotSubmit", "msSpawnTaskSubmit", "msSpawnHeldSubmit", "msSpawnIntoHeldSubmit"];
 
 const ARG_RETAINED: int32 = -1;
 const ARG_NOT_RETAINED: int32 = -2;
@@ -4313,7 +4313,7 @@ export function refuseKeptWritableViews(w: WriteEffects, call: Node, keep: boole
 	}
 }
 
-const UNOWNED_EDGE_STORES = ["msUnownedAssign", "msUnownedAssignRo", "msUnownedTake", "msUnownedTakeRo"];
+const UNOWNED_EDGE_STORES: readonly string[] = ["msUnownedAssign", "msUnownedAssignRo", "msUnownedTake", "msUnownedTakeRo"];
 
 // An Unowned<T> target's owner is a location the read never names (NIM-REF AN-41), so a read through
 // the edge stays a view only where nothing can release a value that owns a T, not only where its slots stay unwritten.
@@ -4499,7 +4499,7 @@ function holdsValueOf(w: WriteEffects, location: Type | null, t: Type | null, de
 	};
 }
 
-const UNOWNED_EDGE_READS = ["msUnownedPeek", "msUnownedPeekRo", "msUnownedGive", "msUnownedGiveRo"];
+const UNOWNED_EDGE_READS: readonly string[] = ["msUnownedPeek", "msUnownedPeekRo", "msUnownedGive", "msUnownedGiveRo"];
 
 function edgeReadsOf(call: Node): Type[] {
 	const out: Type[] = [];

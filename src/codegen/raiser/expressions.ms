@@ -4450,8 +4450,8 @@ function memberCallSym(call: Node): Symbol | null {
 	return call.resolvedSym != null ? call.resolvedSym : callee.resolvedSym;
 }
 
-const ARRAY_PUSH_NATIVES = ["&msGenericArrayPush", "&msNumberArrayPush", "&msStringArrayPush", "&msUint8ArrayPush"];
-const ARRAY_SET_LENGTH_NATIVES = ["&msGenericArraySetLen", "&msGenericArraySetLenUninit", "&msNumberArraySetLen", "&msStringArraySetLen"];
+const ARRAY_PUSH_NATIVES: readonly string[] = ["&msGenericArrayPush", "&msNumberArrayPush", "&msStringArrayPush", "&msUint8ArrayPush"];
+const ARRAY_SET_LENGTH_NATIVES: readonly string[] = ["&msGenericArraySetLen", "&msGenericArraySetLenUninit", "&msNumberArraySetLen", "&msStringArraySetLen"];
 
 function isArrayPush(call: Node): boolean {
 	const sym = memberCallSym(call);
@@ -4463,16 +4463,16 @@ function isArraySetLengthCall(call: Node): boolean {
 	return sym != null && ARRAY_SET_LENGTH_NATIVES.includes(sym.nativeName);
 }
 
-const ARRAY_POP_NATIVES = ["&msGenericArrayPop", "&msNumberArrayPop", "&msStringArrayPop"];
+const ARRAY_POP_NATIVES: readonly string[] = ["&msGenericArrayPop", "&msNumberArrayPop", "&msStringArrayPop"];
 const ARRAY_TAKE_NATIVE = "&msGenericArrayTake";
-const ARRAY_SHIFT_NATIVES = ["&msNumberArrayShift", "&msStringArrayShift", "&msGenericArrayShift"];
-const ARRAY_SPLICE_NATIVES = ["&msNumberArraySplice", "&msStringArraySplice", "&msGenericArraySplice"];
-const ARRAY_SPLICE3_NATIVES = ["&msNumberArraySplice3", "&msStringArraySplice3", "&msUint8ArraySplice3", "&msGenericArraySplice3"];
-const ARRAY_REVERSE_NATIVES = ["&msNumberArrayReverse", "&msStringArrayReverse", "&msGenericArrayReverse"];
-const ARRAY_SORT_NATIVES = ["&msNumberArraySort", "&msStringArraySort"];
-const ARRAY_FILL_NATIVES = ["&msNumberArrayFill", "&msStringArrayFill"];
-const ARRAY_SLICE_NATIVES = ["&msNumberArraySlice", "&msStringArraySlice"];
-const ARRAY_CONCAT_NATIVES = ["&msNumberArrayConcat", "&msStringArrayConcat"];
+const ARRAY_SHIFT_NATIVES: readonly string[] = ["&msNumberArrayShift", "&msStringArrayShift", "&msGenericArrayShift"];
+const ARRAY_SPLICE_NATIVES: readonly string[] = ["&msNumberArraySplice", "&msStringArraySplice", "&msGenericArraySplice"];
+const ARRAY_SPLICE3_NATIVES: readonly string[] = ["&msNumberArraySplice3", "&msStringArraySplice3", "&msUint8ArraySplice3", "&msGenericArraySplice3"];
+const ARRAY_REVERSE_NATIVES: readonly string[] = ["&msNumberArrayReverse", "&msStringArrayReverse", "&msGenericArrayReverse"];
+const ARRAY_SORT_NATIVES: readonly string[] = ["&msNumberArraySort", "&msStringArraySort"];
+const ARRAY_FILL_NATIVES: readonly string[] = ["&msNumberArrayFill", "&msStringArrayFill"];
+const ARRAY_SLICE_NATIVES: readonly string[] = ["&msNumberArraySlice", "&msStringArraySlice"];
+const ARRAY_CONCAT_NATIVES: readonly string[] = ["&msNumberArrayConcat", "&msStringArrayConcat"];
 
 function arrayKernelArity(native: string): int32 {
 	if (ARRAY_POP_NATIVES.includes(native) || ARRAY_SHIFT_NATIVES.includes(native)

@@ -325,7 +325,7 @@ function readPPNumber(s: ScanState, tokenStart: int32, startLine: int32, startCo
 
 // ===== Keyword detection =====
 
-const KEYWORDS: string[] = [
+const KEYWORDS: readonly string[] = [
 	"return", "if", "else", "for", "while", "int", "sizeof", "char",
 	"struct", "union", "short", "long", "void", "typedef", "_Bool",
 	"enum", "static", "goto", "break", "continue", "switch", "case",

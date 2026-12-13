@@ -464,7 +464,7 @@ function buildRoleTable(): RaiserRole[] {
 	return table;
 }
 
-const ROLE_TABLE: RaiserRole[] = buildRoleTable();
+const ROLE_TABLE: readonly RaiserRole[] = buildRoleTable();
 
 export function opRole(op: RaiserOpcode, slot: int32): RaiserRole {
 	return ROLE_TABLE[(op as int32) * 3 + slot];

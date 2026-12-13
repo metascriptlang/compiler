@@ -314,8 +314,8 @@ function isSizedArrayType(type: Type | null): boolean {
 	return t != null && (t.kind == TypeKind.SizedArray || t.kind == TypeKind.Tuple);
 }
 
-const LIFTED_OPS: AttachedOp[] = [AttachedOp.AttachedDestructor, AttachedOp.AttachedWasMoved, AttachedOp.AttachedAsgn, AttachedOp.AttachedSink];
-const USER_HOOK_OPS: AttachedOp[] = [AttachedOp.AttachedDestructor, AttachedOp.AttachedWasMoved, AttachedOp.AttachedAsgn, AttachedOp.AttachedSink, AttachedOp.AttachedDup, AttachedOp.AttachedTrace];
+const LIFTED_OPS: readonly AttachedOp[] = [AttachedOp.AttachedDestructor, AttachedOp.AttachedWasMoved, AttachedOp.AttachedAsgn, AttachedOp.AttachedSink];
+const USER_HOOK_OPS: readonly AttachedOp[] = [AttachedOp.AttachedDestructor, AttachedOp.AttachedWasMoved, AttachedOp.AttachedAsgn, AttachedOp.AttachedSink, AttachedOp.AttachedDup, AttachedOp.AttachedTrace];
 
 function hasHookedDistinctLayer(type: Type | null): boolean {
 	for (let layer = skipModifier(type); layer != null && distinctBody(layer) != null; layer = skipModifier(distinctBody(layer))) {

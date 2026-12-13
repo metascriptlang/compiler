@@ -177,7 +177,7 @@ export function segmentCheckOrder(graph: ModuleGraph, groups: SegmentGroups): st
 	return out;
 }
 
-const TABLES_NO_SEGMENT_CARRIES: string[] = [
+const TABLES_NO_SEGMENT_CARRIES: readonly string[] = [
 	"an instance hook or its mark",
 	"link flags", "a well-known type",
 	"C tags", "the compile-time engine", "files read at compile time", "local generics", "forward type tables",

@@ -14,7 +14,7 @@ import {
 	isObjectCell, heapObjectGetField, heapObjectSetField, heapNewObjectCell, objectCellHandle, OWNED_BY_RECEIVER_RC,
 } from "./value";
 
-const NODE_WIRE_META: string[] = ["kind", "line", "column", "endLine", "endColumn", "argOrigin", "declSymHandle", "paramSymHandles",
+const NODE_WIRE_META: readonly string[] = ["kind", "line", "column", "endLine", "endColumn", "argOrigin", "declSymHandle", "paramSymHandles",
 	"symHandle", "typeHandle", "nodeType", "resolvedSym", "gensym", "typeAst", "typeAsts"];
 
 export function isNodeWireMetaField(name: string): boolean {

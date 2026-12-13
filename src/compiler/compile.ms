@@ -3531,7 +3531,7 @@ function hcrReloadHandlers(program: Node | null, flag: SymbolFlag): string[] {
 	return names;
 }
 
-const RAISER_ONLY_STD_DIRS: string[] = ["meta"];
+const RAISER_ONLY_STD_DIRS: readonly string[] = ["meta"];
 
 function raiserOnlyStd(path: string, stdPath: string): boolean {
 	for (const dir of RAISER_ONLY_STD_DIRS) {
