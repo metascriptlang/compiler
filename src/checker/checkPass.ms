@@ -2162,10 +2162,12 @@ function storeFieldType(owner: Type, name: string, held: Type): void {
 	owner.typeChildren[slot] = held;
 }
 
-function settleInferredField(node: Node, pd: PropertyDeclData, classType: Type): void {
+function settleInferredField(ctx: CheckerContext, node: Node, pd: PropertyDeclData, classType: Type): void {
 	const init = pd.propInitializer;
 	if (init == null || init.nodeType == null || isUnresolvedType(init.nodeType) || !isUnresolvedFieldType(node.nodeType)) return;
-	const held = closureStorageType(storedTypeOfNullRead(init, init.nodeType, init.nodeType));
+	const stored = storedTypeOfNullRead(init, init.nodeType, init.nodeType);
+	const held = closureStorageType(stored);
+	if (held != stored) pd.propInitializer = fitNode(ctx, init, held, stored);
 	node.nodeType = held;
 	if (node.resolvedSym != null) node.resolvedSym.symbolType = held;
 	if (!pd.propIsStatic) storeFieldType(unwrapRef(classType), pd.propName, held);
@@ -2283,9 +2285,9 @@ function checkClassMemberNode(ctx: CheckerContext, node: Node, className: string
 				if (node.nodeType != null && pd.propInitializer.nodeType != null) {
 					pd.propInitializer = fitNode(ctx, pd.propInitializer, node.nodeType, pd.propInitializer.nodeType);
 				}
+				if (inferring) settleInferredField(ctx, node, pd, classType);
 				closeScope(ctx.table);
 				ctx.staticInitBoundary = savedBoundary;
-				if (pd.propType == "") settleInferredField(node, pd, classType);
 			}
 		},
 		NodeKind.MethodDecl => {
