@@ -21,6 +21,7 @@ import { forEachChild } from "../ast/visitor";
 import { isAssignOp } from "../ast/operators";
 import { isFunctionLike } from "./freestanding";
 import { hasFlag, isFrameValue } from "./symbol";
+import { sgTypeToString } from "./suggest";
 
 // ===== Operator Inference =====
 
@@ -1315,6 +1316,16 @@ export function genericRoutineRead(expr: Node): Symbol | null {
 	const names = sym.symbolType.typeNames;
 	if (names != null && names.length > 0 && names[0] == "this") return null;
 	return isGenericFn(routineFlags(sym.declNode)) ? sym : null;
+}
+
+export function refuseGenericRoutineBinding(ctx: CheckerContext, expr: Node, binding: string): boolean {
+	if (genericRoutineRead(expr) == null) return false;
+	const text = expr.kind == NodeKind.Identifier ? (expr.data as IdentifierData).name
+		: (expr.data as MemberExprData).object.kind == NodeKind.Identifier ? ((expr.data as MemberExprData).object.data as IdentifierData).name + "." + (expr.data as MemberExprData).property
+		: (expr.data as MemberExprData).property;
+	addError(ctx, `'${text}' is generic, so as a value it has no concrete type until its type parameters are known: give '${binding}' a function type with them written out (its signature is '${sgTypeToString(expr.nodeType)}'), or call '${text}' inside an arrow`,
+		expr.location.line, expr.location.column);
+	return true;
 }
 
 export function instantiateGenericFnValue(ctx: CheckerContext, expr: Node, formal: Type): boolean {
