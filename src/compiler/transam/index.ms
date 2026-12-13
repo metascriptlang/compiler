@@ -2079,7 +2079,6 @@ export function dbJudgeConsts(db: TransAmDb, filePath: string, program: Node, ju
 	if (fileId < 0) throw new Error(`internal: the consts of ${filePath} are judged with no file in the db`);
 	const key = createQueryKey(TaQueryKind.Consts, fileId);
 	if (!keep) {
-		cacheRemove(db.cache, key);
 		db.constsJudged.delete(fileId);
 		judge();
 		return;
