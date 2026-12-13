@@ -133,6 +133,7 @@ export interface LaneRun {
 	solanaReplays: boolean;
 	hcrIcOracle: boolean;
 	suiteSkip: string;
+	fmtRoots: string;
 }
 
 export function laneOptions(lane: string, r: LaneRun): string[] {
@@ -148,6 +149,7 @@ export function laneOptions(lane: string, r: LaneRun): string[] {
 	if (lane == "hcr") return r.hcrIcOracle ? [`-DhcrShards=${r.hcrShards}`] : [`-DhcrShards=${r.hcrShards}`, "-DhcrIcOracle=0"];
 	if (lane == "solana") return r.solanaReplays ? [] : ["-DsolanaReplays=0"];
 	if (lane == "crypto") return r.release ? ["-DcryptoSlow=1"] : [];
+	if (lane == "fmt") return r.fmtRoots == "" ? [] : [`-DfmtRoots=${r.fmtRoots}`];
 	return [];
 }
 
@@ -166,6 +168,13 @@ export function builtDirectory(output: string): string | null {
 		if (at >= 0) found = line.substring(at + "Built lanes → ".length);
 	}
 	return found;
+}
+
+const FORMATTER_PATHS = ["src/compiler/fmt/", "src/parser/", "src/lexer/", "src/ast/", "src/test/fmt/"];
+
+export function fmtRoots(land: boolean, paths: string[], isFile: (path: string) => boolean): string {
+	if (!land || paths.some((path: string): boolean => FORMATTER_PATHS.some((own: string): boolean => under(path, own)))) return "";
+	return paths.filter((path: string): boolean => (under(path, "src/") || under(path, "std/")) && path.endsWith(".ms") && isFile(path)).join(",");
 }
 
 export function solanaWantsReplays(release: boolean, solanaPaths: string[]): boolean {
@@ -269,7 +278,7 @@ test "a changed tool selects its checks, and the gate's own modules run the gate
 }
 
 test "a lane's build names its nodes, the candidate, its limit and what the lane asks for" {
-	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "a,b", release: false, solanaReplays: false, hcrIcOracle: true, suiteSkip: "" };
+	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "a,b", release: false, solanaReplays: false, hcrIcOracle: true, suiteSkip: "", fmtRoots: "" };
 	assert graphArgs("corpus", "corpus", r).join(" ") == "build --colors=off -Dlanes=corpus -Dsubject=/c/msc -DlaneLimit=5400 -DtestMode=release -DcorpusRaiser=1 -DcorpusOnly=a,b lanes";
 	assert laneOptions("san", r).join(" ") == "-DcorpusOnly=a,b" && laneOptions("guard", r).join(" ") == "-DguardShards=4" && laneOptions("hcr", r).join(" ") == "-DhcrShards=2";
 	assert laneOptions("hcr", { ...r, hcrIcOracle: false }).join(" ") == "-DhcrShards=2 -DhcrIcOracle=0";
@@ -280,6 +289,15 @@ test "a lane's build names its nodes, the candidate, its limit and what the lane
 	assert graphArgs("suite", "suite", { ...r, release: true }).join(" ") == "build --colors=off -Dlanes=suite -Dsubject=/c/msc -DlaneLimit=5400 -DtestMode=debug --summary=all lanes";
 	assert graphArgs("suite", "suite", { ...r, suiteSkip: "/t/out/gate/suite.skip" }).join(" ") == "build --colors=off -Dlanes=suite -Dsubject=/c/msc -DlaneLimit=5400 -DtestMode=release -DsuiteSkip=/t/out/gate/suite.skip --summary=all lanes";
 	assert laneOptions("tests.c", { ...r, suiteSkip: "/t/out/gate/suite.skip" }).join(" ") == "-DtestShards=3 --summary=all";
+}
+
+test "a land that changes no formatter path formats only its own .ms files, and a formatter path or a full gate every root" {
+	const there = (path: string): boolean => path != "src/utils/gone.ms";
+	assert fmtRoots(true, ["src/utils/a.ms", "std/x/b.ms", "src/utils/gone.ms", "runtime/drc.h", "docs/a.md"], there) == "src/utils/a.ms,std/x/b.ms";
+	assert fmtRoots(true, ["src/utils/a.ms", "src/parser/x.ms"], there) == "" && fmtRoots(true, ["src/test/fmt/run.ms"], there) == "";
+	assert fmtRoots(false, ["src/utils/a.ms"], there) == "";
+	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "", release: false, solanaReplays: false, hcrIcOracle: true, suiteSkip: "", fmtRoots: "src/utils/a.ms,std/x/b.ms" };
+	assert laneOptions("fmt", r).join(" ") == "-DfmtRoots=src/utils/a.ms,std/x/b.ms" && laneOptions("fmt", { ...r, fmtRoots: "" }).length == 0;
 }
 
 test "the directory a build names last is the one read" {
