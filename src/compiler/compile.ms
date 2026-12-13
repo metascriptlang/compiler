@@ -6404,7 +6404,7 @@ resetLiftedOps();
 		}
 	}
 	const aliveSet = computeAliveSet(transformedPrograms, transformedPaths, entryPath, false, graph, exportRootModules, hcrRootFunctions(hcrModulePaths), hcrModulePaths,
-		false, false, compileTimeModules(transformedPaths, config.stdPath), rowModules, storedReach);
+		false, false, compileTimeModules(transformedPaths, config.stdPath), rowModules, storedReach, session.keep);
 	flowStop("b.alive", fAlive);
 	const fromRows = storedReach != null && storedReach.used;
 	const aliveWalked = transformedPaths.filter((path: string, at: number): boolean => transformedPrograms[at] != null && !(fromRows && !storedReach!.walkToo && storedReach!.rows.has(path)));
