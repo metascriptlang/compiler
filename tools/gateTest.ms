@@ -2,7 +2,7 @@ import { argv, cwd, envPairs, execFileCapture, exit, findOnPath, pid, platform }
 import { tmpDir } from "std/os";
 import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
 import { resolve } from "std/fs/path";
-import { blindToTiers, compilerPath, CORE_TIERS, fullTier, GRAPH_LANES_WINDOWS, laneLog, optionalTiers, partName, scopeTiers, SLOW_TIERS, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
+import { blindToTiers, compilerPath, CORE_TIERS, fmtRoots, fullTier, GRAPH_LANES_WINDOWS, laneLog, optionalTiers, partName, scopeTiers, SLOW_TIERS, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
 import { failedBuildLog, laneNodesIn, liveTickets, testPeakKb, Ticket } from "./gate/drive";
 import { rerunJudges, rerunLanes, scopeKnown } from "./gate/verdict";
@@ -531,6 +531,12 @@ const scopeByMs: string[] = [];
 for (const kept of keptSets) for (const whole of wholeSets) scopeByMs.push(scopeTiers(kept, whole).join(","));
 record("the tiers a land gate keeps, with a tier whole or only its core, are those of tools/gate.sh",
 	"9 rows|the same rows", `${scopeBySh.length - 1} rows|${firstDifference(scopeBySh, scopeByMs.concat([""]))}`);
+const fmtDiffs: string[][] = [["1", "src/utils/a.ms", "std/x/b.ms", "src/utils/gone.ms", "runtime/drc.h"], ["1", "src/utils/a.ms", "src/parser/x.ms"], ["1", "src/test/fmt/run.ms", "std/x/b.ms"], ["0", "src/utils/a.ms"]];
+const fmtBySh = shFunctions(["FMT_OWN", "fmt_roots"], `d=${root}/fmtRoots; mkdir -p $d/src/utils $d/std/x; touch $d/src/utils/a.ms $d/std/x/b.ms; cd $d; `
+	+ fmtDiffs.map((diff: string[]): string => `echo "[$(land=${diff[0]} paths=$'${diff.slice(1).join("\\n")}' fmt_roots)]"`).join("; "));
+const fmtByMs = fmtDiffs.map((diff: string[]): string => `[${fmtRoots(diff[0] == "1", diff.slice(1), (path: string): boolean => path == "src/utils/a.ms" || path == "std/x/b.ms")}]`);
+record("the files a land's fmt lane formats are those of tools/gate.sh",
+	"4 rows|the same rows", `${fmtBySh.length - 1} rows|${firstDifference(fmtBySh, fmtByMs.concat([""]))}`);
 const suiteList = ["src/a.ms > one", "src/a.ms > two > three", "src/b.ms > slow"];
 const suitePaths: string[][] = [["src/x.ms", "src/a.md"], ["src/a.ms"], ["src/b.ms", "src/a.ms", "docs/a.md"]];
 const suiteBySh = shFunctions(["INERT", "SUITE_SLOW", "whole_flag", "suite_whole", "suite_slow_entries", "suite_edited", "suite_skips"],
