@@ -5,7 +5,7 @@ import { ensureDir, writeFile, removeAll, readFile } from "std/fs";
 import { dirname, isAbsolute, join, normalize } from "std/fs/path";
 import { findProjectRoot } from "../utils/path";
 import { error, bold, setColorEnabled } from "../utils/color";
-import { parseIntStr } from "../utils/string";
+import { parseWholeNumber } from "../utils/string";
 import {
 	DefineTable,
 	createDefineTable,
@@ -57,7 +57,7 @@ export interface CliOptions {
 	showTime: boolean;
 	verbose: boolean;
 	errorMax: int32;
-	vmIterations: number;    // --max-vm-iterations=<n>: Raiser VM loop budget (0 = VM default, 10M iterations)
+	vmIterations: int64;     // --max-vm-iterations=<n>: Raiser VM loop budget (0 = VM default, 10M iterations)
 	viaChunks: boolean;      // --via-chunks: the Raiser compile emits one chunk per module and links them into the module it runs
 	viaArtifact: boolean;    // --via-artifact: as --via-chunks, then the run loads the module back from the saved artifact bytes
 	mode: number;
@@ -329,6 +329,17 @@ export function parseArgs(): CliOptions {
 	opts.targetInfo = resolveTargetSizes(opts.targetOs, opts.cpuTarget);
 
 	return opts;
+}
+
+const INT32_HIGH: int64 = 2147483647;
+const INT64_HIGH: int64 = 9223372036854775807;
+const MAX_SAFE_WHOLE: int64 = 9007199254740991;
+
+function wholeNumberFlag(arg: string, flag: string, unit: string, least: int64, most: int64): Result<int64, string> {
+	const n = parseWholeNumber(arg.slice(flag.length, arg.length), most);
+	if (n >= least) return Result.ok(n);
+	const name = flag.endsWith("=") ? flag.slice(0, flag.length - 1) : flag;
+	return Result.err(`${arg}: ${name} takes a whole number${unit} from ${least} to ${most}`);
 }
 
 function summaryNamed(arg: string): Result<SummaryMode, string> {
@@ -614,9 +625,9 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg == "--verbose") {
 			opts.verbose = true;
 		} else if (arg.startsWith("--error-max=")) {
-			opts.errorMax = parseIntStr(arg.slice(12, arg.length));
+			opts.errorMax = (try wholeNumberFlag(arg, "--error-max=", " of errors", 0, INT32_HIGH)) as int32;
 		} else if (arg.startsWith("--max-vm-iterations=")) {
-			opts.vmIterations = parseIntStr(arg.slice(20, arg.length));
+			opts.vmIterations = try wholeNumberFlag(arg, "--max-vm-iterations=", " of loop back-edges", 1, INT64_HIGH);
 			// Applied at parse time: the comptime engine builds its VM lazily
 			// long after parsing, and createVM reads this default.
 			setDefaultLoopLimit(opts.vmIterations);
@@ -762,8 +773,7 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg == "--emit=c") {
 			opts.emitC = true;
 		} else if (arg.startsWith("--emit-jobs=")) {
-			opts.emitJobs = parseIntStr(arg.slice(12, arg.length));
-			if (opts.emitJobs < 1) return Result.err("--emit-jobs must be at least 1");
+			opts.emitJobs = (try wholeNumberFlag(arg, "--emit-jobs=", " of emission workers", 1, INT32_HIGH)) as int32;
 		} else if (arg == "--split") {
 			opts.splitModules = true;
 		} else if (arg.startsWith("--js-entry=")) {
@@ -787,8 +797,7 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg == "--dry-run") {
 			opts.dryRun = true;
 		} else if (arg.startsWith("--seed=")) {
-			opts.graphSeed = parseIntStr(arg.slice(7, arg.length));
-			if (opts.graphSeed < 1 || `${opts.graphSeed}` != arg.slice(7, arg.length)) return Result.err(`${arg}: --seed takes a whole number, at least 1`);
+			opts.graphSeed = (try wholeNumberFlag(arg, "--seed=", "", 1, INT32_HIGH)) as int32;
 		} else if (arg.startsWith("--maxrss=")) {
 			opts.graphMaxRss = parseSize(arg.slice(9, arg.length));
 			if (opts.graphMaxRss < 1) return Result.err(`${arg}: --maxrss takes a byte count, at least 1, with an optional K, M, G or T (Ki, Mi, Gi, Ti for powers of 1024)`);
@@ -799,12 +808,9 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			opts.graphSummary = try summaryNamed(arg);
 			opts.graphSummaryGiven = true;
 		} else if (arg.startsWith("--debounce=")) {
-			const text = arg.slice(11, arg.length);
-			opts.debounceMs = parseIntStr(text);
-			if (opts.debounceMs < 0 || `${opts.debounceMs}` != text) return Result.err(`${arg}: --debounce takes a whole number of milliseconds, at least 0`);
+			opts.debounceMs = (try wholeNumberFlag(arg, "--debounce=", " of milliseconds", 0, INT32_HIGH)) as int32;
 		} else if (arg.startsWith("-j") && arg.length > 2) {
-			opts.graphJobs = parseIntStr(arg.slice(2, arg.length));
-			if (opts.graphJobs < 1 || `${opts.graphJobs}` != arg.slice(2, arg.length)) return Result.err(`${arg}: -j takes a whole number of processes, at least 1`);
+			opts.graphJobs = (try wholeNumberFlag(arg, "-j", " of processes", 1, INT32_HIGH)) as int32;
 		} else if (arg.startsWith("-fsys=") || arg.startsWith("-fno-sys=")) {
 			const on = arg.startsWith("-fsys=");
 			const name = arg.slice(on ? 6 : 9, arg.length);
@@ -1018,9 +1024,9 @@ export function parseSize(text: string): number {
 	const order = last == "" ? -1 : last == "k" ? 0 : "KMGT".indexOf(last);
 	if (order >= 0) digits = digits.slice(0, digits.length - 1);
 	else if (base == 1024) return -1;
-	const count = parseIntStr(digits);
-	if (count < 1 || `${count}` != digits) return -1;
-	return count * Math.pow(base, order + 1);
+	const count = parseWholeNumber(digits, MAX_SAFE_WHOLE);
+	if (count < 1) return -1;
+	return (count as number) * Math.pow(base, order + 1);
 }
 
 test "build: --maxrss reads a byte count with Zig's size suffixes" {
@@ -1231,12 +1237,36 @@ test "a refused --target, --app, --tests-shard, --lto or --emit-jobs is an error
 		["--app=x", "unknown --app mode 'x'. Valid: console, lib, staticlib"],
 		["--tests-shard=2/2", "--tests-shard wants <index>/<count> with 0 <= index < count, got '2/2'"],
 		["--lto=x", "unknown --lto strategy 'x'. Valid: off, thin, full"],
-		["--emit-jobs=0", "--emit-jobs must be at least 1"],
+		["--emit-jobs=0", "--emit-jobs=0: --emit-jobs takes a whole number of emission workers from 1 to 2147483647"],
 	];
 	for (const pair of refused) {
 		assert refusal(["build", pair[0], "a.ms"]) == pair[1], pair[0];
 		assert refusal(["run", "a.ms", pair[0]]) == pair[1], pair[0];
 	}
+}
+
+test "a numeric flag takes the whole numbers its consumer holds and refuses any other value, naming the flag and the value" {
+	const opts = newCliOptions();
+	assert applyArgs(opts, ["build", "a.ms", "--max-vm-iterations=4000000000"], 0).ok;
+	assert opts.vmIterations == 4000000000;
+	assert applyArgs(opts, ["build", "a.ms", "--max-vm-iterations=9223372036854775807"], 0).ok;
+	assert opts.vmIterations == 9223372036854775807;
+	assert applyArgs(opts, ["build", "a.ms", "--error-max=0", "--emit-jobs=2147483647", "--seed=7", "--debounce=0", "-j3"], 0).ok;
+	assert opts.errorMax == 0 && opts.emitJobs == 2147483647 && opts.graphSeed == 7 && opts.debounceMs == 0 && opts.graphJobs == 3;
+	for (const flag of ["--max-vm-iterations=", "--error-max=", "--emit-jobs=", "--seed=", "--debounce=", "-j"]) {
+		for (const bad of ["abc", "-1", "+1", " 1", "1x", "01", "99999999999999999999"]) {
+			assert refusal(["build", "a.ms", flag + bad]).startsWith(`${flag}${bad}: `), flag + bad;
+		}
+	}
+	for (const bad of ["--max-vm-iterations=", "--error-max=", "--emit-jobs=", "--seed=", "--debounce="]) {
+		assert refusal(["build", "a.ms", bad]).startsWith(`${bad}: `), bad;
+	}
+	assert refusal(["build", "a.ms", "--max-vm-iterations=0"]) == "--max-vm-iterations=0: --max-vm-iterations takes a whole number of loop back-edges from 1 to 9223372036854775807";
+	assert refusal(["build", "a.ms", "--max-vm-iterations=9223372036854775808"]) != "";
+	assert refusal(["build", "a.ms", "--error-max=2147483648"]) == "--error-max=2147483648: --error-max takes a whole number of errors from 0 to 2147483647";
+	assert refusal(["build", "a.ms", "--emit-jobs=0"]) != "" && refusal(["build", "a.ms", "--seed=0"]) != "" && refusal(["build", "a.ms", "-j0"]) != "";
+	assert parseSize("8000000000") == 8000000000;
+	assert parseSize("99999999999999999999") == -1;
 }
 
 const HIDDEN_OPTIONS = ["--via-chunks", "--via-artifact", "--watch-replay", "--wasm-half", "--emit-jobs", "--gc"];
