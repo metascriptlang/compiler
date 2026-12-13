@@ -15,13 +15,6 @@ function definesIn(text: string, name: string): boolean {
 	return false;
 }
 
-function callsWith(text: string, fn: string, arg: string): boolean {
-	for (const line of text.split("\n")) {
-		if (line.contains(fn) && line.contains(arg)) return true;
-	}
-	return false;
-}
-
 function moduleC(suffix: string, files: string[][]): string {
 	const root = cwd();
 	const mscEnv = env.get("MSC");
@@ -49,11 +42,11 @@ test "dispatchLoopIsStd: the std module's C defines the ring and the waits" {
 	for (const name of PORTED) assert definesIn(c, name), `${name} is not defined by std/core/promise/dispatch.cms`;
 }
 
-test "dispatchLoopIsStd: the module-queue lock is a Locked gate of std/core/promise/moduleEval.cms" {
+test "dispatchLoopIsStd: the module-queue lock is a static ticket lock of std/core/promise/moduleEval.cms" {
 	const c = moduleC("ZpromiseZmoduleU45valOcms.c", [["prog.ms", "const m = await import(\"./lazy\");\nconsole.log(`${m.hi()}`);\n"], ["lazy.ms", "export function hi(): string { return \"hi\"; }\n"]]);
 	assert !c.startsWith("error:"), c;
-	assert callsWith(c, "lockedAcquire_", "(queueGate__"), "moduleEval.cms does not take its queue gate";
-	assert callsWith(c, "lockedRelease_", "(queueGate__"), "moduleEval.cms does not release its queue gate";
+	assert c.contains("ticketAcquire__SstdZcoreZpromiseZlockedOcms_u0((&(queueLock__"), "moduleEval.cms does not take its queue lock";
+	assert c.contains("ticketRelease__SstdZcoreZpromiseZlockedOcms_u0((&(queueLock__"), "moduleEval.cms does not release its queue lock";
 	const kept = readFile(`${cwd()}/runtime/promise/moduleEvalMs.h`);
 	assert kept.ok;
 	assert !(kept.ok ? kept.value : "").contains("msTicketLock"), "runtime/promise/moduleEvalMs.h still holds a ticket lock";
