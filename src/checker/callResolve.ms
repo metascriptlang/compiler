@@ -15,7 +15,7 @@ import { callCheckStmt, callReadonlyFieldWrite, callDemandReturn, callDemandFiel
 import { isCompileTimeValue, isUserOperatorConstant } from "./constFold";
 import { macroPreludeKind, markUsedIn, noteImported, shadowedImportOf, refusesTypeAsValue, CheckerContext, ExtensionMethod, addError, addErrorRange, addWarning, extractGenericNames, filterExtsByReceiverType, findAllExtensionsByName, findExportedSymbol, findFirstMatchingExt, getExtFnType, isEngineCheckMode, isGenericFn, sgRecordSym, stripReceiverParam, errorCount, extDeclaresReceiver, extReceiverDisplay, extReceiverSym, filterStaticExtsByOwner, nominalTypeSym, stampItem, defaultCheckedAtDeclaration, sourceOfDefault, hasAccessor, accessorNamesOf, dispatchMethodOf, dispatchEntryFor, declaredKeyHash, stdSymbol, assignTemp, boundRead, hoistedTemp, getExtTypeName, isStaticExtensionFlag, ExtensionRegistry, resolveUserOperator } from "./context";
 import { duVariantIndexOfType, findVariantByEnumMember, CandidateScore, convertsImplicitly, numericConvRefuses, numericRefusalReason, checkGenericSpecialization, cmpCandidates, complexDisambiguation, emptyCandidateScore, explainStructuralPrefix, findFirstMismatch, isAssignable, foldTypeParamCandidates, TypeParamFold, isNoMatch, isNominalMismatch, needsStdConv, expectsEnumMember, sameType, scoreCandidateWithSkip, takesAddressAtCArg, TypeRelation, countRelation, unmetConstraint, typeRelation, unknownReturnRefusal, returnReprRefusal, unownedElementsRefusal, arityAdapts, dropsReadonlyView, nonNullMemberOfNullable, functionRefusalReason } from "./compat";
-import { refuseGenericRoutineBinding, heldOfPlace, nullTakesSlot, declaredTypeOfLocation, branchFitsSlot, nullConstantOfRead, comparesAtBase, convertsBetweenUnions, convertUnionToUnion, fitUnionIntoUnion, numericUnionRefusal, checkSwitchCase, recordOverloadArgContexts, convertIntoUnknown, fitIntegerConstant, storedTypeOfNullRead, fitJoinedBranch, fitNode, slotRefuses, instantiateGenericFnValue, isFittingNumericConstant, float32ConstantLiteral, widenNumberLiteral, numericConstantForCarrier, fitNumericIntoUnion, reportNumericConvConstAware, isNodeIntLit, intLiteralExactInFloat, joinBranchTypes, literalFitsInType, narrowUnionToVariant, synthCStringConv, synthClosureThunk, synthMaybeWrap, tryAdoptAnonStruct, tryApplyConverter, valueOfInPlace, widenMaybePayload, viewNullablePayload, widenVariantToUnion, declaredTagUnionOf, propagatedErrorConverter, synthStringify, refDerefHint, cstringIntoStringHint, adoptLiteralArms, adoptLiteralTo, kindArmHandled, distinctText, refuseNamespaceText, distinctTextRefusal, textlessValue, wrappedFnText, wrapInConv, tryStructUpcast, boundCallOf, variantIntoObjectRefusal, offersProtocol, fitSendable, fitNoThrow, refuseDanglingCString, fitOwnership, checkedProjection, isSlotUnion, tagUnionMemberSlot, convertsUnionImplicitly, formsOwnedClosure } from "./fit";
+import { pickOverloadAsValue, refuseGenericRoutineBinding, heldOfPlace, nullTakesSlot, declaredTypeOfLocation, branchFitsSlot, nullConstantOfRead, comparesAtBase, convertsBetweenUnions, convertUnionToUnion, fitUnionIntoUnion, numericUnionRefusal, checkSwitchCase, recordOverloadArgContexts, convertIntoUnknown, fitIntegerConstant, storedTypeOfNullRead, fitJoinedBranch, fitNode, slotRefuses, instantiateGenericFnValue, isFittingNumericConstant, float32ConstantLiteral, widenNumberLiteral, numericConstantForCarrier, fitNumericIntoUnion, reportNumericConvConstAware, isNodeIntLit, intLiteralExactInFloat, joinBranchTypes, literalFitsInType, narrowUnionToVariant, synthCStringConv, synthClosureThunk, synthMaybeWrap, tryAdoptAnonStruct, tryApplyConverter, valueOfInPlace, widenMaybePayload, viewNullablePayload, widenVariantToUnion, declaredTagUnionOf, propagatedErrorConverter, synthStringify, refDerefHint, cstringIntoStringHint, adoptLiteralArms, adoptLiteralTo, kindArmHandled, distinctText, refuseNamespaceText, distinctTextRefusal, textlessValue, wrappedFnText, wrapInConv, tryStructUpcast, boundCallOf, variantIntoObjectRefusal, offersProtocol, fitSendable, fitNoThrow, refuseDanglingCString, fitOwnership, checkedProjection, isSlotUnion, tagUnionMemberSlot, convertsUnionImplicitly, formsOwnedClosure } from "./fit";
 import { checkImportCall } from "./importCall";
 import { isImportKeyword } from "../module/loader";
 import { getFlowTypeOfReference, isDefinitelyNonNullAt } from "./flow";
@@ -7217,6 +7217,21 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 		if (ext == null && isStaticClassAccess && d.object.resolvedSym != null) {
 			const owned = staticExtsOwnedBy(ctx, allByName, d.object.resolvedSym, objType);
 			if (owned.length > 0) ext = owned[0];
+		}
+		if (ext != null && ext.isStatic && ext.sym != null && node != ctx.calleeExpr && node != ctx.typeExprSlot) {
+			const rivals = isStaticClassAccess && d.object.resolvedSym != null ? staticExtsOwnedBy(ctx, allByName, d.object.resolvedSym, objType) : filterExtsByReceiverType(allByName, extObjType);
+			const cands: Symbol[] = [];
+			for (const r of rivals) {
+				if (r.isStatic && r.sym != null) cands.push(r.sym);
+			}
+			if (cands.length > 1) {
+				const shownName = d.object.kind == NodeKind.Identifier ? (d.object.data as IdentifierData).name + "." + d.property : d.property;
+				const picked = pickOverloadAsValue(ctx, node, shownName, cands, expectedType);
+				if (picked == null) return errorType();
+				for (const r of rivals) {
+					if (r.sym == picked) ext = r;
+				}
+			}
 		}
 		if (ext != null) {
 			// Direct sym link — no name-based lookup needed

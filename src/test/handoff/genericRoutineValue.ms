@@ -1,7 +1,8 @@
 // Checker — a generic function or static method used as a value has no concrete type until a
 // function-typed slot instantiates it; in a slot without one (a name, an array element, a field,
 // a return, an argument taking any value) it is refused, never emitted with its type parameters
-// open. The instantiated value's run-time result is pinned by corpus genericFunctionValue.
+// open. An overloaded static extension used as a value takes the overload its slot selects. The
+// instantiated value's run-time result is pinned by corpus genericFunctionValue.
 
 import { strictErrorCount, hasError } from "./helpers";
 
@@ -34,6 +35,15 @@ test "a generic function in an object literal without a field type is refused" {
 
 test "a generic function in a conditional bound to a name without a function type is refused" {
 	assert hasError(DECLS + "const c = 1 > 0;\nconst t = c ? show : K.show;", "'show' is generic, so as a value it has no concrete type until its type parameters are known: give 't' a function type");
+}
+
+test "an overloaded static extension used as a value picks the overload its slot selects" {
+	assert strictErrorCount("const g: (a: int32, b: int32) => int32 = Math.max;\nconst h: (...values: float64[]) => float64 = Math.max;") == 0;
+}
+
+test "an overloaded static extension used as a value without a fitting function type is refused" {
+	assert hasError("const g = Math.max;", "'Math.max' is overloaded, so using it as a value needs a function type to pick one");
+	assert hasError("const g: (s: string) => boolean = Math.max;", "no overload of 'Math.max' fits '(s: string) => boolean'");
 }
 
 test "a generic function initializing a class field without a type is refused" {

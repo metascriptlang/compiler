@@ -8,7 +8,7 @@ import { TokenKind, createToken } from "../lexer/token";
 import { variantIndexInUnion, sameGenericBase, TypeRelation, maybePayloadWidenSlot, structuralMemberIndex, keyDroppedIntoUnion, sameNominal, typeRelation, convertsImplicitly, numericConvRefuses, numericRefusalReason, refusesIntConv, isUnsignedIntegerType, dropsReadonlyView, explainStructuralPrefix, isAnonStructAdoption, isAssignable, isValueStructDecl, valueStructBaseDepth, isNominalMismatch, isReinterpretUnsafe, isStructIntoPtr, needsStdConv, nonNullMemberOfNullable, sameType, unionOrderHint, isStructIntoRef, isRefIntoValue, isAnonLiteralName, crossesCharBoundary, returnReprRefusal, unownedElementsRefusal, arityAdapts, runtimeParams, functionRefusalReason, jsKeptRefusalReason } from "./compat";
 import { CheckerContext, isEngineCheckMode, Severity, ExtensionMethod, isGenericFn, routineFlags, addError, addWarning, sgRecordSym, findAllExtensionsByName, findFirstMatchingExt, resolveOperatorCall, resolveUserOperator, extDeclaresReceiver, newSym, markUsedIn } from "./context";
 import { unionOfTypes, canonicalizeBranchJoin, isPointerKindJoinPair, joinedPointerMember } from "./flow";
-import { typeAsReadName, heldProperty, heldOfMember, isReadonlyArray, isVarargs, createOwned, ownedClosureIn, peelTransparentInstance, isNullableShape, errorType, createUnionInOrder, heldKindNames, createUnifyBindings, unifyType, closureStorageType, isTagCarriedUnion, inlineVariantStruct, BITSET_MAX_MEMBERS, bitSetElemType, createBitSet, isOrdinalEnum, booleanType, createMaybeType, createPrimitive, createUnion, float64Type, hasGenericParams, inferredType, int32Type, integerRank, isAtomicRef, isFloatType, isIntegerType, isMaybeType, isNarrowingIntConv, isNumeric, unknownRefusal, unknownRefusalText, UnknownRefusal, isWideningInt64Conv, isPrimitiveUnionMember, jsValueKind, isStringLike, withoutNullMember, isUnknownType, isUnresolvedType, nullType, numberType, peelToStructOrUnion, skipModifier, stringType, typeDisplayName, unwrapRef, unwrapRefNullUnion, voidType, withoutReadonlyView, isReadonlyView, distinctWidenBody, brandBase, distinctBody, PEEL_MAX_DEPTH, PEEL_ALIAS, peelThrough, isAwaitable, awaitedType, isResult, runtimeClassSym, objectConversion, ObjConv, enumOrdinalBounds, literalBase, classAncestorInstance, createIterator, maybePayloadWidenSlot, anonStructName, createRef, createStruct, createArray, isDiscriminatedUnion, jsMemberKind, findSharedUnitDiscriminant, findSharedEnumDiscriminant, createStringLiteral, primitiveMemberHits, typeofResultType, isTypeofResultType, isPrimitiveKindName, holdsNoExactKind, variantIndexInUnion, typeofTagOf, primitiveKindName, classParentOf, unionMemberDisplay, isArrayShaped, holdsFalsyValue, unwrapMaybeType, literalUnionBase, isLiteralSet, holdsNumberLiteral, widenNumberLiteralType, numberLiteralSet, functionSlotOf, isSendableFunction, createSendable, isNoThrowFunction, createNoThrow, instantiatedUnionBehind, isOwnedRef, withoutOwned, createOwned, withoutUnowned, createReadonlyView } from "./types";
+import { substituteBound, typeAsReadName, heldProperty, heldOfMember, isReadonlyArray, isVarargs, createOwned, ownedClosureIn, peelTransparentInstance, isNullableShape, errorType, createUnionInOrder, heldKindNames, createUnifyBindings, unifyType, closureStorageType, isTagCarriedUnion, inlineVariantStruct, BITSET_MAX_MEMBERS, bitSetElemType, createBitSet, isOrdinalEnum, booleanType, createMaybeType, createPrimitive, createUnion, float64Type, hasGenericParams, inferredType, int32Type, integerRank, isAtomicRef, isFloatType, isIntegerType, isMaybeType, isNarrowingIntConv, isNumeric, unknownRefusal, unknownRefusalText, UnknownRefusal, isWideningInt64Conv, isPrimitiveUnionMember, jsValueKind, isStringLike, withoutNullMember, isUnknownType, isUnresolvedType, nullType, numberType, peelToStructOrUnion, skipModifier, stringType, typeDisplayName, unwrapRef, unwrapRefNullUnion, voidType, withoutReadonlyView, isReadonlyView, distinctWidenBody, brandBase, distinctBody, PEEL_MAX_DEPTH, PEEL_ALIAS, peelThrough, isAwaitable, awaitedType, isResult, runtimeClassSym, objectConversion, ObjConv, enumOrdinalBounds, literalBase, classAncestorInstance, createIterator, maybePayloadWidenSlot, anonStructName, createRef, createStruct, createArray, isDiscriminatedUnion, jsMemberKind, findSharedUnitDiscriminant, findSharedEnumDiscriminant, createStringLiteral, primitiveMemberHits, typeofResultType, isTypeofResultType, isPrimitiveKindName, holdsNoExactKind, variantIndexInUnion, typeofTagOf, primitiveKindName, classParentOf, unionMemberDisplay, isArrayShaped, holdsFalsyValue, unwrapMaybeType, literalUnionBase, isLiteralSet, holdsNumberLiteral, widenNumberLiteralType, numberLiteralSet, functionSlotOf, isSendableFunction, createSendable, isNoThrowFunction, createNoThrow, instantiatedUnionBehind, isOwnedRef, withoutOwned, createOwned, withoutUnowned, createReadonlyView } from "./types";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { callCheckExpr, callInstantiateGeneric } from "./checkerCallbacks";
 import { ensureShaped } from "./resolvePass";
@@ -1360,6 +1360,75 @@ export function instantiateGenericFnValue(ctx: CheckerContext, expr: Node, forma
 	expr.resolvedSym = inst;
 	expr.nodeType = inst.symbolType;
 	return true;
+}
+
+export function pickOverloadAsValue(ctx: CheckerContext, node: Node, name: string, cands: Symbol[], expectedType: Type | null): Symbol | null {
+	const at = node.location;
+	const slot = functionSlotOf(expectedType);
+	if (slot == null) {
+		addError(ctx, `'${name}' is overloaded, so using it as a value needs a function type to pick one: give the slot a type, as in 'const g: ${sgTypeToString(cands[0].symbolType)} = ${name}'`, at.line, at.column);
+		return null;
+	}
+	let best: Symbol | null = null;
+	let bestFit: OverloadValueFit | null = null;
+	let tie: Symbol | null = null;
+	for (const cand of cands) {
+		ensureShaped(cand, ctx);
+		const fit = overloadValueFit(slot, cand.symbolType);
+		if (fit == null) continue;
+		const order = bestFit == null ? 1 : cmpOverloadValueFits(fit, bestFit);
+		if (order > 0) { best = cand; bestFit = fit; tie = null; }
+		else if (order == 0) tie = cand;
+	}
+	const shown = sgTypeToString(slot);
+	if (best == null) {
+		addError(ctx, `no overload of '${name}' fits '${shown}'`, at.line, at.column);
+		return null;
+	}
+	if (tie != null) {
+		addError(ctx, `'${name}' is ambiguous here: both '${sgTypeToString(best.symbolType)}' and '${sgTypeToString(tie.symbolType)}' fit '${shown}'; wrap the call you mean in an arrow`, at.line, at.column);
+		return null;
+	}
+	if (hasFlag(best, SymbolFlag.OverloadSig)) {
+		addError(ctx, `'${name}' is declared by overload signatures, whose implementation takes other parameter types, so it cannot be used as a value: wrap the call in an arrow of type '${shown}'`, at.line, at.column);
+		return null;
+	}
+	markUsedIn(ctx, best);
+	return best;
+}
+
+interface OverloadValueFit {
+	exactArity: boolean;
+	relation: TypeRelation;
+}
+
+function cmpOverloadValueFits(a: OverloadValueFit, b: OverloadValueFit): int32 {
+	if (a.exactArity != b.exactArity) return a.exactArity ? 1 : -1;
+	return (a.relation as int32) - (b.relation as int32);
+}
+
+function overloadValueFit(slot: Type, cand: Type | null): OverloadValueFit | null {
+	if (cand == null || cand.kind != TypeKind.Function) return null;
+	let target = slot;
+	if (hasGenericParams(slot)) {
+		const b = createUnifyBindings();
+		unifyType(slot, cand, b);
+		target = substituteBound(slot, b);
+	}
+	const source = hasGenericParams(cand) && !hasGenericParams(target) ? inferredFromSlot(cand, target) : cand;
+	if (source == null) return null;
+	const adapted = arityAdapts(source, target);
+	if (!adapted && !isAssignable(source, target)) return null;
+	const relation = typeRelation(target, source);
+	return { exactArity: !adapted, relation: source != cand && relation > TypeRelation.Generic ? TypeRelation.Generic : relation };
+}
+
+function inferredFromSlot(cand: Type, target: Type): Type | null {
+	const b = createUnifyBindings();
+	for (let i = 0; i < cand.typeChildren.length && i < target.typeChildren.length; i += 1) unifyType(cand.typeChildren[i], target.typeChildren[i], b);
+	unifyType(cand.typeReturn, target.typeReturn, b);
+	const inferred = substituteBound(cand, b);
+	return hasGenericParams(inferred) ? null : inferred;
 }
 
 // Direct function → closure auto-wrap: a named function (CcDefault) flowing into a
