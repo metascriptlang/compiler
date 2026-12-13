@@ -3053,6 +3053,8 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	printDiag(success(`${compiled} module(s) bundled → ${bold(outPath)}`));
 }
 
+const HCR_CORE_STD_ROOTS: string[] = ["hcr/engine.cms", "io/engineUring.cms", "io/engineReadiness.cms", "io/engineIocp.cms"];
+
 const HCR_SHARED_NATIVE_SOURCES: string[] = [
 	"vendor/miniz/miniz.c",
 	"vendor/miniz/miniz_tdef.c",
@@ -3833,8 +3835,10 @@ function hcrCoreModules(
 		cExterns.set(paths[i], externs);
 	}
 	let group: string[] = [];
-	const engine = canonicalModulePath(join(stdPath, "hcr/engine.cms"));
-	if (findModule(graph, engine) != null) group.push(engine);
+	for (const root of HCR_CORE_STD_ROOTS) {
+		const path = canonicalModulePath(join(stdPath, root));
+		if (findModule(graph, path) != null) group.push(path);
+	}
 	for (const name of compilerCalls) {
 		const owner = cExports.get(name);
 		if (owner != null && !group.includes(owner) && !raiserOnlyStd(owner, stdPath)) group.push(owner);
