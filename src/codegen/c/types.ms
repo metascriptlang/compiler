@@ -2897,6 +2897,21 @@ export function ensureFutureThenBoxedInstance(g: CGen, innerType: Readonly<Type>
 	return name;
 }
 
+export function ensureFutureStruct(g: CGen, innerType: Readonly<Type>): string {
+	const innerDesc = getTypeDesc(g, innerType);
+	const name = "msFuture_" + mangle(innerDesc);
+	emitFutureStruct(g, name, innerDesc);
+	return name;
+}
+
+function emitFutureStruct(g: CGen, name: string, innerDesc: string): void {
+	const b = sec(g, CSection.Types);
+	addLine(b, "#ifndef " + name + "_DEFINED");
+	addLine(b, "#define " + name + "_DEFINED");
+	addLine(b, "MS_FUTURE_STRUCT(" + name + ", " + innerDesc + ");");
+	addLine(b, "#endif");
+}
+
 export function genFutureType(g: CGen, t: Readonly<Type>): string {
 	const innerType = awaitedType(t);
 	const key = typeKeyIn(g.emissionFacts.moduleNameRoots!, t);
@@ -2932,12 +2947,8 @@ export function genFutureType(g: CGen, t: Readonly<Type>): string {
 	// site references `msPromiseAllFor_msFuture_<T>`, avoiding dead inline code
 	// for Promise<T> types that are never Promise.all'd.
 	ensureForwardDecl(g, name);
-	const b = sec(g, CSection.Types);
-	addLine(b, "#ifndef " + name + "_DEFINED");
-	addLine(b, "#define " + name + "_DEFINED");
-	addLine(b, "MS_FUTURE_STRUCT(" + name + ", " + innerDesc + ");");
-	addLine(b, "#endif");
-	addNewline(b);
+	emitFutureStruct(g, name, innerDesc);
+	addNewline(sec(g, CSection.Types));
 
 	return name + "*";
 }

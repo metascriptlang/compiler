@@ -362,7 +362,7 @@ function expandFusedAwaitHeap(closureArg: Node, loc: SourceLocation, ctx: Transf
 	return { stmts, resultIdent: read.value };
 }
 
-// ===== Deferred Path: await handle → msFutureReadT(handle) or msWaitFor(handle) =====
+// ===== Deferred Path: await handle → typed future read or msWaitFor(handle) =====
 
 // Used when the spawn result was stored in a variable first. For primitive
 // types (double, int32, bool), emits a typed future reader (msFutureReadDouble
@@ -374,7 +374,7 @@ function expandDeferredAwait(handleExpr: Node, loc: SourceLocation, ctx: Transfo
 
 	// If handleExpr is a complex expression (call, member, etc.), hoist it into
 	// a temp so it's only evaluated once. Without this, actor CALL futures get
-	// created twice — once for msWaitForReady and once for msFutureReadT — and
+	// created twice — once for msWaitForReady and once for the typed read — and
 	// the second future is never awaited, causing an assertion failure.
 	const soleRead = isSoleFutureRead(handleExpr);
 	let futIdent = handleExpr;
@@ -395,9 +395,9 @@ function expandDeferredAwait(handleExpr: Node, loc: SourceLocation, ctx: Transfo
 		return expandSharedAwait(futIdent, stmts, loc, ctx, innerType);
 	}
 
-	// Typed path: msWaitForReady(handle) + msFutureReadT(handle) → typed value
+	// Typed path: msWaitForReady(handle) + typed future read → typed value
 	// msWaitForReady blocks until the future finishes (without consuming the value),
-	// then msFutureReadT extracts the typed value from the future struct.
+	// then the typed read extracts the typed value from the future struct.
 	if (typedFutureReadFn(innerType) != "") {
 		stmts.push(makeExprStmt(
 			makeCall(runtimeRef("msWaitForReady", loc), [cloneIdent(futIdent, loc)], loc), loc));
@@ -431,7 +431,7 @@ function expandSharedAwait(futIdent: Node, stmts: Node[], loc: SourceLocation, c
 
 // ===== Unified Expansion =====
 
-// Dispatches to fused (AwaitGroup) or deferred (msFutureReadT / msWaitFor)
+// Dispatches to fused (AwaitGroup) or deferred (typed read / msWaitFor)
 // based on whether the awaited expression is a direct spawn() call.
 // Fused path: AwaitGroup stores void* — still needs unboxing.
 // Deferred path: typed reader handles both boxed/typed futures internally.
@@ -477,7 +477,7 @@ function expandSingleAwait(awaitArg: Node, loc: SourceLocation, ctx: TransformCo
 	}
 
 	// Deferred path: typed future reader for primitives, msWaitFor for rest.
-	// expandDeferredAwait signals via `typed` whether it used msFutureReadT
+	// expandDeferredAwait signals via `typed` whether it used the typed read
 	// (no unboxing needed) or fell back to void* msWaitFor (needs unboxing).
 	let expansion = expandDeferredAwait(awaitArg, loc, ctx, innerType);
 	if (!expansion.typed && innerType != null) {

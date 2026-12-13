@@ -8,9 +8,8 @@ const INFO_SIZE: uint64 = 56;
 export type Invoker = (instruction: uint64, infos: uint64, count: uint64, signers: uint64, signerCount: uint64) => uint64;
 
 // The runtime's SolAccountInfo of each meta's record and the instruction header, built
-// in the caller's frames (`infos` of 448 words, `header` of 5) and handed to `invoke` (msSolInvokeSigned on chain,
-// the simulator's dispatcher here)
-export function invokeMetasAt(
+// in the caller's frames (`infos` of 448 words, `header` of 5); false when the instruction names more accounts than a frame holds
+export function fillInvokeFrames(
 	infos: uint64,
 	header: uint64,
 	program: uint64,
@@ -18,13 +17,10 @@ export function invokeMetasAt(
 	count: uint64,
 	data: uint64,
 	length: uint64,
-	signers: uint64,
-	signerCount: uint64,
-	invoke: Invoker,
-): uint64 {
+): boolean {
 	if (count > MAX_CPI_ACCOUNTS) {
 		msSolHostRaise(REFUSED, "solana invoke: more than 64 accounts in one instruction");
-		return REFUSED;
+		return false;
 	}
 	for (let index: uint64 = 0; index < count; index++) {
 		const at = infos + index * INFO_SIZE;
@@ -43,6 +39,23 @@ export function invokeMetasAt(
 	msSolStoreU64(header + 16, count);
 	msSolStoreU64(header + 24, data);
 	msSolStoreU64(header + 32, length);
+	return true;
+}
+
+// handed to `invoke` (msSolInvokeSigned on chain, the simulator's dispatcher here)
+export function invokeMetasAt(
+	infos: uint64,
+	header: uint64,
+	program: uint64,
+	metas: uint64,
+	count: uint64,
+	data: uint64,
+	length: uint64,
+	signers: uint64,
+	signerCount: uint64,
+	invoke: Invoker,
+): uint64 {
+	if (!fillInvokeFrames(infos, header, program, metas, count, data, length)) { return REFUSED; }
 	return invoke(header, infos, count, signers, signerCount);
 }
 

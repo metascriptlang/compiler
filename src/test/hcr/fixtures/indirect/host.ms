@@ -1,19 +1,14 @@
 import { argv, exit } from "std/process";
+import { imageOpen, imageSymbol, imageExt } from "std/hcr/image";
 
-@include("runtime/hcr.h");
-@include("runtime/hcrEngine.h");
 @include("./hostCalls.h");
 
-extern function hcrOpen(path: cstring): Ptr<void> from "msHcrImageOpen";
-extern function hcrSymbol(handle: Ptr<void>, name: cstring): Ptr<void> from "msHcrImageSymbol";
-extern function hcrIsNull(value: Ptr<void>): int32 from "msHcrImageIsNull";
-extern function hcrCallInit(raw: Ptr<void>): void from "msHcrImageCallInit";
-extern function hcrCallProbe(raw: Ptr<void>): int32 from "msHcrImageCallProbe";
 extern function msStringFromCStr(s: cstring): string;
 
 type HcrList = CFunction<() => Ptr<Ptr<void>>>;
-extern function hcrFixtureCore(): Ptr<void> from "hcrFixtureCore";
-extern function hcrImageExt(): string from "hcrFixtureImageExt";
+type HcrCall = CFunction<() => void>;
+type HcrProbe = CFunction<() => int32>;
+extern function hcrFixtureCore(name: cstring): Ptr<void>;
 extern function hcrFixtureCallName(raw: Ptr<void>, name: cstring): void from "hcrFixtureCallName";
 extern function hcrFixtureCallNameInt(raw: Ptr<void>, name: cstring): int32 from "hcrFixtureCallNameInt";
 extern function hcrFixtureBindingsMatch(bindings: Ptr<void>, moduleId: cstring, functions: Ptr<void>, variables: Ptr<void>): int32 from "hcrFixtureBindingsMatch";
@@ -21,7 +16,7 @@ extern function hcrFixtureBindingsMatch(bindings: Ptr<void>, moduleId: cstring, 
 function listCount(raw: Ptr<void>): int32 {
 	const cells = (raw as HcrList)();
 	let count: int32 = 0;
-	while (hcrIsNull(cells[count]) == 0) count += 1;
+	while (cells[count] != null) count += 1;
 	return count;
 }
 
@@ -30,8 +25,8 @@ function listItem(raw: Ptr<void>, index: int32): string {
 }
 
 function required(handle: Ptr<void>, name: string): Ptr<void> {
-	const raw = hcrSymbol(handle, name);
-	if (hcrIsNull(raw) != 0) {
+	const raw = imageSymbol(handle, name);
+	if (raw == null) {
 		console.log("HCR-HOST missing symbol " + name);
 		exit(1);
 	}
@@ -39,8 +34,8 @@ function required(handle: Ptr<void>, name: string): Ptr<void> {
 }
 
 function open(path: string): Ptr<void> {
-	const image = hcrOpen(path);
-	if (hcrIsNull(image) != 0) {
+	const image = imageOpen(path);
+	if (image == null) {
 		console.log("HCR-HOST cannot load " + path);
 		exit(1);
 	}
@@ -49,7 +44,7 @@ function open(path: string): Ptr<void> {
 
 function probe(entry: Ptr<void>, generation: string): void {
 	for (const symbol of ["hcrIndirectValue", "hcrShapeValue", "hcrErrorValue", "hcrTickValue"]) {
-		const value = hcrCallProbe(required(entry, symbol));
+		const value = (required(entry, symbol) as HcrProbe)();
 		console.log("HCR-HOST " + generation + " " + symbol + " -> " + value.toString());
 	}
 }
@@ -60,7 +55,7 @@ function imageName(path: string): string {
 }
 
 function imageModuleId(name: string): string {
-	const ext = hcrImageExt();
+	const ext = imageExt();
 	return name == `module${ext}` ? "app" : name.substring("module.".length, name.length - ext.length);
 }
 
@@ -77,7 +72,7 @@ function load(path: string): void {
 	const directory = path.substring(0, path.lastIndexOf("/") + 1);
 	for (let i: int32 = 0; i < listCount(imports); i += 1) {
 		const id = listItem(imports, i);
-		load(`${directory}module.${id.replaceAll("/", ".")}${hcrImageExt()}`);
+		load(`${directory}module.${id.replaceAll("/", ".")}${imageExt()}`);
 	}
 	images.push(image);
 	names.push(name);
@@ -98,12 +93,12 @@ if (images.length == 0) {
 	console.log("usage: host <image in dependency order>... [-- <reload image>...]");
 	exit(2);
 }
-for (const image of images) hcrCallInit(required(image, "DatInit000"));
-for (const image of images) hcrCallInit(required(image, "Init000"));
+for (const image of images) (required(image, "DatInit000") as HcrCall)();
+for (const image of images) (required(image, "Init000") as HcrCall)();
 const entry = images[images.length - 1];
 probe(entry, "gen1");
-const core = hcrFixtureCore();
-if (hcrIsNull(core) != 0) {
+const core = hcrFixtureCore(`module.core${imageExt()}` as cstring);
+if (core == null) {
 	console.log("HCR-HOST the core image is not loaded");
 	exit(1);
 }
@@ -131,24 +126,24 @@ for (let index = 0; index < reloads.length; index += 1) {
 	const candidate = open(path);
 	if (!bindingsMatch(candidate, moduleId)) {
 		console.log("HCR-HOST rejected " + path);
-		console.log("HCR-HOST rejection hcrIndirectValue -> " + hcrCallProbe(required(entry, "hcrIndirectValue")).toString());
-		console.log("HCR-HOST rejection hcrTickValue -> " + hcrCallProbe(required(entry, "hcrTickValue")).toString());
+		console.log("HCR-HOST rejection hcrIndirectValue -> " + (required(entry, "hcrIndirectValue") as HcrProbe)().toString());
+		console.log("HCR-HOST rejection hcrTickValue -> " + (required(entry, "hcrTickValue") as HcrProbe)().toString());
 		continue;
 	}
-	hcrCallInit(required(core, "msHcrStageBegin"));
-	hcrCallInit(required(candidate, "DatInit000"));
-	hcrCallInit(required(core, "msHcrStageEnd"));
+	(required(core, "msHcrStageBegin") as HcrCall)();
+	(required(candidate, "DatInit000") as HcrCall)();
+	(required(core, "msHcrStageEnd") as HcrCall)();
 	console.log("HCR-HOST staged " + moduleId + " -> " + hcrFixtureCallNameInt(required(core, "msHcrStaged"), moduleId).toString());
-	console.log("HCR-HOST staged hcrIndirectValue -> " + hcrCallProbe(required(entry, "hcrIndirectValue")).toString());
+	console.log("HCR-HOST staged hcrIndirectValue -> " + (required(entry, "hcrIndirectValue") as HcrProbe)().toString());
 	hcrFixtureCallName(required(core, "msHcrCommit"), moduleId);
-	hcrCallInit(required(candidate, "Init000"));
+	(required(candidate, "Init000") as HcrCall)();
 	console.log("HCR-HOST reloaded " + path);
 	probe(entry, "gen2");
 	if (index == 0) {
 		hcrFixtureCallName(required(core, "msHcrRollback"), moduleId);
 		console.log("HCR-HOST rolled back " + moduleId);
-		console.log("HCR-HOST rollback hcrIndirectValue -> " + hcrCallProbe(required(entry, "hcrIndirectValue")).toString());
-		console.log("HCR-HOST rollback hcrTickValue -> " + hcrCallProbe(required(entry, "hcrTickValue")).toString());
+		console.log("HCR-HOST rollback hcrIndirectValue -> " + (required(entry, "hcrIndirectValue") as HcrProbe)().toString());
+		console.log("HCR-HOST rollback hcrTickValue -> " + (required(entry, "hcrTickValue") as HcrProbe)().toString());
 	} else {
 		hcrFixtureCallName(required(core, "msHcrFinalize"), moduleId);
 		images[slot] = candidate;

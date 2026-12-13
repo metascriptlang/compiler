@@ -2,8 +2,8 @@
 //
 // The freestanding runtime (`--os=bare`, `--os=solana` or `--mm=manual`)
 // has no dispatcher, no thread pool and no await slots:
-// runtime/manual.h REPLACES runtime/core/system.h (it reuses its include
-// guard) and stubs the future machinery, so an emitted `await` / `spawn`
+// runtime/core/system.h leaves the future machinery out of a manual build
+// and stubs what the emitted code names, so an emitted `await` / `spawn`
 // reaches clang as a wall of undeclared symbols — msAwaitSlotCreate,
 // msAwaitSlotWait, msFutureCreate, msBoxInt32, msFutureCompleteT. Those
 // cannot be stubbed no-op: msAwaitSlotWait has to park for real.

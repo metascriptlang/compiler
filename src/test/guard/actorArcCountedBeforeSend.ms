@@ -90,8 +90,8 @@ if (text != "") {
 			report(`sending wrapper ${prefix}* not found in the emitted C`);
 			continue;
 		}
-		const counted = body.indexOf("msMsgSetPtrShared(");
-		const send = body.indexOf("msActorSendOrDrop(");
+		const counted = body.indexOf("msMsgSetPtrShared__");
+		const send = body.indexOf("msActorSendOrDrop__");
 		if (send < 0) report(`${prefix}*: no msActorSendOrDrop`);
 		else if (counted < 0) report(`${prefix}*: the Arc goes into the message without a counting setter`);
 		else if (counted > send) report(`${prefix}*: the counting setter runs after msActorSendOrDrop`);

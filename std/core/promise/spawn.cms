@@ -1,0 +1,143 @@
+@include("stdatomic.h");
+@include("runtime/allocator.h");
+@include("runtime/core/system.h");
+@include("runtime/promise/thread.h");
+
+extern struct Closure from "msClosure" {
+	fn: Ptr<void>;
+	env: Ptr<void> | null;
+}
+
+extern type AtomicBool: uint8 from "_Atomic bool";
+extern function atomic_load_bool(ref location: AtomicBool, order: int32): uint8 from "atomic_load_explicit";
+extern function atomic_store_bool(ref location: AtomicBool, value: uint8, order: int32): void from "atomic_store_explicit";
+extern const memory_order_acquire: int32;
+extern const memory_order_release: int32;
+
+extern struct FutureBase from "msFutureBase" { finished: AtomicBool; }
+
+extern struct AwaitSlot from "msAwaitSlot" {
+	failed: AtomicBool;
+	cancelled: AtomicBool;
+	error: Ptr<void> | null;
+}
+
+struct SpawnHeld {
+	futs: Ptr<Ptr<void>> | null;
+	len: int64;
+	cap: int64;
+	cancelled: AtomicBool;
+}
+
+@threadLocal extern let msErr: boolean;
+@threadLocal extern let msCurrException: Ptr<void> | null;
+
+extern function msMemAlloc0(size: uint64): Ptr<void> | null;
+extern function msMemFree(p: Ptr<void> | null): void;
+extern function msRealloc(p: Ptr<void> | null, oldSize: uint64, newSize: uint64): Ptr<void> | null;
+extern function msReallocFuts(p: Ptr<Ptr<void>> | null, oldSize: uint64, newSize: uint64): Ptr<Ptr<void>> | null from "msRealloc";
+extern function msMemFreeFuts(p: Ptr<Ptr<void>> | null): void from "msMemFree";
+extern function msIncRef(p: Ptr<void>): void;
+extern function msDecrefAny(p: Ptr<void>): void;
+extern function msWaitForReady(fut: Ptr<void>): void;
+extern function msNoteOrphanError(error: Ptr<void> | null): void;
+extern function msAwaitSlotWait(sp: Ptr<void>): void;
+extern function msAwaitSlotRelease(sp: Ptr<void>): void;
+extern function msSpawnCancellable(fn: Closure, ref cancelFlag: AtomicBool): Ptr<void>;
+extern function msSpawnIntoCancellable(fut: Ptr<void>, fn: Closure, copySize: uint32, valueOffset: uint32, ref cancelFlag: AtomicBool): Ptr<void>;
+
+when (!wasm && !emcc) {
+	extern function msActorCurrentForJobs(): Ptr<void> | null;
+	extern function msActorLendNote(fut: Ptr<void>): void;
+}
+
+@exportName("msAwaitSlotSettle")
+@checks(false)
+function awaitSlotSettle(sp: Ptr<void>): void {
+	const err = msErr;
+	const exc = msCurrException;
+	msErr = false;
+	msCurrException = null;
+	const s = sp as Ptr<AwaitSlot>;
+	atomic_store_bool(s.cancelled, 1, memory_order_release);
+	msAwaitSlotWait(sp);
+	if (atomic_load_bool(s.failed, memory_order_acquire) != 0) msNoteOrphanError(s.error);
+	msAwaitSlotRelease(sp);
+	msErr = err;
+	msCurrException = exc;
+}
+
+@exportName("msSpawnHeldCreate")
+@checks(false)
+function spawnHeldCreate(): Ptr<void> {
+	return msMemAlloc0(sizeof(SpawnHeld) as uint64)!;
+}
+
+@exportName("msSpawnHeldKeep")
+@checks(false)
+function spawnHeldKeep(hp: Ptr<void>, fut: Ptr<void>): void {
+	const h = hp as Ptr<SpawnHeld>;
+	if (h.len == h.cap) {
+		let live: int64 = 0;
+		for (let i: int64 = 0; i < h.len; i += 1) {
+			const f = h.futs![i];
+			if (atomic_load_bool((f as Ptr<FutureBase>).finished, memory_order_acquire) != 0) msDecrefAny(f);
+			else {
+				h.futs![live] = f;
+				live += 1;
+			}
+		}
+		h.len = live;
+		if (h.len == h.cap) {
+			const oldCap = h.cap;
+			h.cap = oldCap > 0 ? oldCap * 2 : 4;
+			h.futs = msReallocFuts(h.futs, (oldCap as uint64) * (sizeof(Ptr<void>) as uint64), (h.cap as uint64) * (sizeof(Ptr<void>) as uint64));
+		}
+	}
+	msIncRef(fut);
+	h.futs![h.len] = fut;
+	h.len += 1;
+}
+
+@exportName("msSpawnHeldSubmit")
+@checks(false)
+function spawnHeldSubmit(hp: Ptr<void>, fn: Closure): Ptr<void> {
+	const h = hp as Ptr<SpawnHeld>;
+	const fut = msSpawnCancellable(fn, h.cancelled);
+	spawnHeldKeep(hp, fut);
+	when (!wasm && !emcc) {
+		if (msActorCurrentForJobs() != null) msActorLendNote(fut);
+	}
+	return fut;
+}
+
+@exportName("msSpawnIntoHeldSubmit")
+@checks(false)
+function spawnIntoHeldSubmit(fut: Ptr<void>, fn: Closure, hp: Ptr<void>, copySize: uint32, valueOffset: uint32): Ptr<void> {
+	const h = hp as Ptr<SpawnHeld>;
+	msSpawnIntoCancellable(fut, fn, copySize, valueOffset, h.cancelled);
+	spawnHeldKeep(hp, fut);
+	when (!wasm && !emcc) {
+		if (msActorCurrentForJobs() != null) msActorLendNote(fut);
+	}
+	return fut;
+}
+
+@exportName("msSpawnHeldSettle")
+@checks(false)
+function spawnHeldSettle(hp: Ptr<void>): void {
+	const err = msErr;
+	const exc = msCurrException;
+	msErr = false;
+	msCurrException = null;
+	const h = hp as Ptr<SpawnHeld>;
+	atomic_store_bool(h.cancelled, 1, memory_order_release);
+	for (let i: int64 = 0; i < h.len; i += 1) {
+		msWaitForReady(h.futs![i]);
+		msDecrefAny(h.futs![i]);
+	}
+	msMemFreeFuts(h.futs);
+	msMemFree(hp);
+	msErr = err;
+	msCurrException = exc;
+}

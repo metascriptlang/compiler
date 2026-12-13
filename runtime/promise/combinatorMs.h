@@ -1,72 +1,11 @@
 /*
  * C primitives under the combinators written in MetaScript (std/core/promise/combinator.cms):
- * the field reads, macros and allocator calls a .cms body cannot name itself.
+ * the closure values, type-info allocations and cast function-pointer calls a .cms body cannot write itself.
  */
 #ifndef MS_COMBINATOR_MS_H
 #define MS_COMBINATOR_MS_H
 
 #include "runtime/promise/combinator.h"
-
-static inline int32_t msPromiseArrayCount(void* arr) {
-	msRefArray* a = (msRefArray*)arr;
-	return (a != NULL && a->p != NULL) ? (int32_t)a->len : 0;
-}
-
-static inline void* msPromiseArrayAt(void* arr, int32_t i) {
-	return ((msRefArray*)arr)->p->data[i];
-}
-
-static inline void msPromiseHold(void* p) { msIncref(p); }
-static inline __attribute__((always_inline)) void msPromiseRelease(void* p) { msDecrefAny(p); }
-
-static inline void** msPromiseSlots(int32_t count) {
-	return (void**)msMemAlloc((size_t)count * sizeof(void*));
-}
-
-static inline void** msPromiseSlotsZeroed(int32_t count) {
-	return (void**)msMemAllocN0((size_t)count, sizeof(void*));
-}
-
-static inline void msPromiseFreeValueOnDestroy(void* fut) {
-	((msFuture*)fut)->base.valueDestructor = msMemFree;
-}
-
-static inline bool msPromiseInputRejected(void* f) {
-	return ((msFuture*)f)->base.failed || ((msFuture*)f)->base.cancelled;
-}
-
-static inline void* msPromiseInputError(void* f) { return ((msFuture*)f)->base.error; }
-static inline void* msPromiseInputValue(void* f) { return ((msFuture*)f)->value; }
-
-static inline void msPromiseCompleteEmpty(void* fut) { msFutureComplete(fut, NULL); }
-
-static inline void msPromiseCellOnDestroy(void* fut) {
-	((msFuture*)fut)->base.valueDestructor = msPromiseAllArrRelease;
-}
-
-static inline void* msPromiseVtMake(const void* vt, int32_t count) {
-	return ((const msPromiseAllVt*)vt)->make(count);
-}
-
-static inline void msPromiseVtCollect(const void* vt, void* arr, int32_t index, void* fut, void* shareFn) {
-	((const msPromiseAllVt*)vt)->collect(arr, index, fut, shareFn);
-}
-
-static inline int32_t msPromiseLoadAcquire(void* p) {
-	return atomic_load_explicit((_Atomic(int32_t)*)p, memory_order_acquire);
-}
-
-static inline int32_t msPromiseExchangeAcqRel(void* p, int32_t v) {
-	return atomic_exchange_explicit((_Atomic(int32_t)*)p, v, memory_order_acq_rel);
-}
-
-static inline int32_t msPromiseFetchSubAcqRel(void* p, int32_t n) {
-	return atomic_fetch_sub_explicit((_Atomic(int32_t)*)p, n, memory_order_acq_rel);
-}
-
-static inline int32_t msPromiseFetchAddAcqRel(void* p, int32_t n) {
-	return atomic_fetch_add_explicit((_Atomic(int32_t)*)p, n, memory_order_acq_rel);
-}
 
 static void msPromiseFirstGenericDeliver(void* result, void* input, void* shareFn, void* dropFn, void* dropEnv) {
 	(void)shareFn; (void)dropFn; (void)dropEnv;
@@ -79,10 +18,6 @@ static inline void* msPromiseFirstGeneric(void) { return (void*)&msPromiseFirstG
 
 static inline void* msPromiseFirstCreate(const void* vt) {
 	return msAllocTyped(((const msPromiseFirstVt*)vt)->futSize, &msFutureTypeInfo);
-}
-
-static inline void msPromiseFirstDeliver(const void* vt, void* result, void* input, void* shareFn, void* dropFn, void* dropEnv) {
-	((const msPromiseFirstVt*)vt)->deliver(result, input, shareFn, dropFn, dropEnv);
 }
 
 static inline void* msPromiseAllRejectedError(void) {
@@ -129,57 +64,8 @@ static inline void* msPromiseFinallyEnvNew(void) {
 
 static inline void msPromiseEnvFree(void* env) { msDecrefCyclic(env); }
 
-static const msFutureCbOps msFutureThenCbOps = { .drop = msFutureThenEnvDrop, .trace = msFutureTraceCell };
-static const msFutureCbOps msFutureCatchCbOps = { .drop = msFutureCatchEnvDrop, .trace = msFutureTraceCell };
-static const msFutureCbOps msFutureFinallyCbOps = { .drop = msFutureFinallyEnvDrop, .trace = msFutureTraceCell };
-
 /* The node holds the env's count unless an actor job took it (msActorStampIf): the job then drops it. */
-_Static_assert(offsetof(msFutureThenEnv, output) == 0 && offsetof(msFutureCatchEnv, output) == 0 && offsetof(msFutureFinallyEnv, output) == 0, "msPromiseEnvJobDrop reads the output first");
-
-static inline void msPromiseEnvJobDrop(void* env) {
-	msFutureEdgeAwait(((msFutureThenEnv*)env)->output, NULL);
-	msDecrefCyclic(env);
-}
-
-static inline void msPromiseEnvWatch(void* fut, void* output, msClosureFn fn, void* env, const msFutureCbOps* ops) {
-	msClosure cb = msActorStampIf((msClosure){ .fn = fn, .env = env }, msPromiseEnvJobDrop, output);
-	if (cb.env != env) msFutureEdgeAwait(output, fut);
-	msFutureAddCallbackOwned(fut, cb, cb.env == env ? ops : NULL);
-}
-
-static inline void msPromiseThenWatch(void* fut, void* env) {
-	msPromiseEnvWatch(fut, ((msFutureThenEnv*)env)->output, (msClosureFn)msFutureThenCb, env, &msFutureThenCbOps);
-}
-
-static inline void msPromiseCatchWatch(void* fut, void* env) {
-	msPromiseEnvWatch(fut, ((msFutureCatchEnv*)env)->output, (msClosureFn)msFutureCatchCb, env, &msFutureCatchCbOps);
-}
-
-static inline void msPromiseFinallyWatch(void* fut, void* env) {
-	msPromiseEnvWatch(fut, ((msFutureFinallyEnv*)env)->output, (msClosureFn)msFutureFinallyCb, env, &msFutureFinallyCbOps);
-}
-
-static inline void msPromiseInvokeRun(void* run, void* env) { ((void (*)(void*))run)(env); }
-
-static inline void msPromiseInvokeOk(void* ok, void* output, void* input) { ((void (*)(void*, void*))ok)(output, input); }
-
-static inline void msPromiseCallError(void* fn, void* env, void* err) {
-	if (env) ((void (*)(void*, void*))fn)(err, env);
-	else ((void (*)(void*))fn)(err);
-}
-
-static inline void msPromiseCallVoid(void* fn, void* env) {
-	if (env) ((void (*)(void*))fn)(env);
-	else ((void (*)(void))fn)();
-}
-
-static inline bool msPromiseThrown(void) { return msErr; }
-
-static inline void* msPromiseTakeThrown(void) {
-	void* exception = (void*)msCurrException;
-	msErr = false; msCurrException = NULL;
-	return exception;
-}
+_Static_assert(offsetof(msFutureThenEnv, output) == 0 && offsetof(msFutureCatchEnv, output) == 0 && offsetof(msFutureFinallyEnv, output) == 0, "envJobDrop in combinator.cms reads the output first");
 
 /* A closure parameter is a by-value pair a .cms body cannot split, and a raw C function pointer cannot be written in .cms. */
 static inline void* msPromiseClosureFn(msClosure c) { return (void*)c.fn; }

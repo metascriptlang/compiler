@@ -360,3 +360,4 @@ import "./importRecords";
 import "./interfaceMethodSignature";
 import "./objectLiteralMethodShorthand";
 import "./emccSidecar";
+import "./throwawayPassInstanceHooks";

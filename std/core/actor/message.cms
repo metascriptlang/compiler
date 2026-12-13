@@ -1,0 +1,184 @@
+when (!bare && !solana && !wasm && !emcc) {
+	@include("stdatomic.h");
+	@include("runtime/actor/actor.h");
+
+	extern type AtomicBool: uint8 from "_Atomic bool";
+	extern const memory_order_acquire: int32;
+	extern const memory_order_release: int32;
+	extern const MS_ACTOR_SUSPENDED: uint8;
+
+	extern struct msMessage { kind: int32; replyFuture: Ptr<void> | null; }
+	extern struct msMpscQueue { }
+	extern struct msFutureBase { finished: AtomicBool; failed: boolean; actorReply: boolean; error: Ptr<void> | null; }
+	extern struct msFuture_double { base: msFutureBase; value: float64; }
+	extern struct msFuture_int32 { base: msFutureBase; value: int32; }
+	extern struct msFuture_int64 { base: msFutureBase; value: int64; }
+	extern struct msFuture_bool { base: msFutureBase; value: boolean; }
+	extern struct msFuture_ptr from "msFuture" { base: msFutureBase; value: Ptr<void> | null; }
+	extern struct msFuture_bigint { base: msFutureBase; value: bigint; }
+	extern struct msStringBits from "msString" { }
+	extern struct msFuture_msString { base: msFutureBase; value: msStringBits; }
+	extern struct msActor { mailbox: msMpscQueue; schedulerID: int32; hasWork: AtomicBool; alive: AtomicBool; }
+
+	extern function atomic_load_bool(ref location: AtomicBool, order: int32): uint8 from "atomic_load_explicit";
+	extern function atomic_store_bool(ref location: AtomicBool, value: uint8, order: int32): void from "atomic_store_explicit";
+
+	extern function msAtomicIncRef(p: Ptr<void>): void;
+	extern function msIncRef(p: Ptr<void>): void;
+	extern function msDecrefAny(p: Ptr<void> | null): void;
+	extern function msNoteOrphanError(err: Ptr<void> | null): void;
+	extern function msMsgReplyDispatch(fut: Ptr<void>): void;
+	extern function msMsgSetPtr(m: Ptr<msMessage>, idx: int32, val: Ptr<void>): void;
+	extern function msMsgDrop(m: Ptr<msMessage>, drop: Ptr<void> | null): void;
+	extern function msMsgFree(m: Ptr<msMessage>): void;
+	extern function msMpscPush(ref q: msMpscQueue, msg: Ptr<msMessage>): boolean;
+	extern function msFutureFail(fut: Ptr<void>, err: Ptr<void> | null): void;
+	extern function msFuturePublishCrossThread(fut: Ptr<void>): void;
+	extern function msActorHasFlag(a: Ptr<msActor>, flag: uint8): boolean;
+	extern function msActorScheduleEdge(a: Ptr<msActor>): void;
+	extern function msHazardClear(p: Ptr<void>): void;
+
+	@compilerFunc @inline @checks(false)
+	function msMsgSetPtrShared(m: Ptr<msMessage>, idx: int32, val: Ptr<void>): void {
+		msMsgSetPtr(m, idx, val);
+		msAtomicIncRef(val);
+	}
+
+	@compilerFunc @inline @checks(false)
+	function msMsgKind(msg: Ptr<msMessage>): int32 {
+		return msg.kind;
+	}
+
+	@compilerFunc @inline @checks(false)
+	function msMsgReplyFuture(msg: Ptr<msMessage>): Ptr<void> | null {
+		return msg.replyFuture;
+	}
+
+	@compilerFunc @inline @checks(false)
+	function msMsgCompleteFailed(fut: Ptr<msFutureBase> | null, err: Ptr<void>): void {
+		if (fut == null) {
+			msNoteOrphanError(err);
+			return;
+		}
+		if (atomic_load_bool(fut.finished, memory_order_acquire) != 0) {
+			msDecrefAny(err);
+			return;
+		}
+		fut.error = err;
+		fut.failed = true;
+		atomic_store_bool(fut.finished, 1, memory_order_release);
+		msMsgReplyDispatch(fut);
+	}
+
+	@compilerFunc @inline @checks(false)
+	function msMsgCompleteDouble(fut: Ptr<msFuture_double> | null, sink val: float64): void {
+		if (fut == null) return;
+		if (atomic_load_bool(fut.base.finished, memory_order_acquire) != 0) return;
+		fut.value = val;
+		atomic_store_bool(fut.base.finished, 1, memory_order_release);
+		msMsgReplyDispatch(fut);
+	}
+
+	@compilerFunc @inline @checks(false)
+	function msMsgCompleteInt32(fut: Ptr<msFuture_int32> | null, sink val: int32): void {
+		if (fut == null) return;
+		if (atomic_load_bool(fut.base.finished, memory_order_acquire) != 0) return;
+		fut.value = val;
+		atomic_store_bool(fut.base.finished, 1, memory_order_release);
+		msMsgReplyDispatch(fut);
+	}
+
+	@compilerFunc @inline @checks(false)
+	function msMsgCompleteInt64(fut: Ptr<msFuture_int64> | null, sink val: int64): void {
+		if (fut == null) return;
+		if (atomic_load_bool(fut.base.finished, memory_order_acquire) != 0) return;
+		fut.value = val;
+		atomic_store_bool(fut.base.finished, 1, memory_order_release);
+		msMsgReplyDispatch(fut);
+	}
+
+	@compilerFunc @inline @checks(false)
+	function msMsgCompleteBool(fut: Ptr<msFuture_bool> | null, sink val: boolean): void {
+		if (fut == null) return;
+		if (atomic_load_bool(fut.base.finished, memory_order_acquire) != 0) return;
+		fut.value = val;
+		atomic_store_bool(fut.base.finished, 1, memory_order_release);
+		msMsgReplyDispatch(fut);
+	}
+
+	@compilerFunc @inline @checks(false)
+	function msMsgCompletePtr(fut: Ptr<msFuture_ptr> | null, sink val: Ptr<void>): void {
+		if (fut == null) return;
+		if (atomic_load_bool(fut.base.finished, memory_order_acquire) != 0) return;
+		fut.value = val;
+		atomic_store_bool(fut.base.finished, 1, memory_order_release);
+		msMsgReplyDispatch(fut);
+	}
+
+	@compilerFunc @inline @checks(false)
+	function msMsgCompleteBigInt(fut: Ptr<msFuture_bigint> | null, sink val: bigint): void {
+		if (fut == null) return;
+		if (atomic_load_bool(fut.base.finished, memory_order_acquire) != 0) return;
+		fut.value = val;
+		atomic_store_bool(fut.base.finished, 1, memory_order_release);
+		msMsgReplyDispatch(fut);
+	}
+
+	@compilerFunc @inline @checks(false)
+	function msMsgCompleteString(fut: Ptr<msFuture_msString> | null, sink val: msStringBits): void {
+		if (fut == null) return;
+		if (atomic_load_bool(fut.base.finished, memory_order_acquire) != 0) return;
+		fut.value = val;
+		atomic_store_bool(fut.base.finished, 1, memory_order_release);
+		msMsgReplyDispatch(fut);
+	}
+
+	@compilerFunc @inline @checks(false)
+	function msMsgCompleteVoid(fut: Ptr<msFutureBase> | null): void {
+		if (fut == null) return;
+		if (atomic_load_bool(fut.finished, memory_order_acquire) != 0) return;
+		atomic_store_bool(fut.finished, 1, memory_order_release);
+		msMsgReplyDispatch(fut);
+	}
+
+	@inline @checks(false)
+	function msActorPush(a: Ptr<msActor>, msg: Ptr<msMessage>): void {
+		if (msg.replyFuture != null) {
+			msIncRef(msg.replyFuture);
+			msFuturePublishCrossThread(msg.replyFuture);
+			(msg.replyFuture as Ptr<msFutureBase>).actorReply = true;
+		}
+		const wasEmpty = msMpscPush(a.mailbox, msg);
+		atomic_store_bool(a.hasWork, 1, memory_order_release);
+		if (wasEmpty && !msActorHasFlag(a, MS_ACTOR_SUSPENDED)) msActorScheduleEdge(a);
+		msHazardClear(a);
+	}
+
+	@compilerFunc @inline @checks(false)
+	function msActorSendOrDrop(a: Ptr<msActor> | null, msg: Ptr<msMessage>, drop: Ptr<void>): void {
+		if (a == null) {
+			if (msg.replyFuture != null) msFutureFail(msg.replyFuture, null);
+			msMsgDrop(msg, drop);
+			msMsgFree(msg);
+			return;
+		}
+		if (atomic_load_bool(a.alive, memory_order_acquire) == 0) {
+			if (msg.replyFuture != null) msFutureFail(msg.replyFuture, null);
+			msMsgDrop(msg, drop);
+			msMsgFree(msg);
+			msHazardClear(a);
+			return;
+		}
+		msActorPush(a, msg);
+	}
+
+	@exportName("msActorSendOrDropOut") @checks(false)
+	function sendOrDropOut(a: Ptr<msActor> | null, msg: Ptr<msMessage>, drop: Ptr<void>): void {
+		msActorSendOrDrop(a, msg, drop);
+	}
+
+	@exportName("msActorPush") @checks(false)
+	function pushOut(a: Ptr<msActor>, msg: Ptr<msMessage>): void {
+		msActorPush(a, msg);
+	}
+}

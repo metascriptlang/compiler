@@ -73,11 +73,16 @@ extern bool msTimerFiresHere(const void* fut);
 void msPoolRunQueued(struct msSpawnCtx* task);
 void msPoolRunTask(struct msSpawnCtx* task);
 void msPoolEdgeRan(void);
-void* msSchedWakeEngineOf(int sid);
 bool msCompletionQueueDrainAll(void);
-void msAfterThreadRuns(void);
 void msPoolLedgerThreadStart(void);
 void msPoolLedgerCollect(void);
-int32_t msPoolConfiguredWorkers(void);
+void msPoolRunsGrow(void);
+/* The worker count a build fixes with -DMS_POOL_WORKERS=N; 0 asks the pool to count the CPUs. */
+#ifndef MS_POOL_WORKERS
+#define MS_POOL_WORKERS 0
+#endif
+#ifdef _WIN32
+void msThreadExitArm(void* armed);
+#endif
 
 #endif

@@ -1,0 +1,757 @@
+// The Windows backend of the async I/O engine: every operation is an overlapped call on a socket (or directory) bound
+// to the thread's I/O completion port, which is the dispatcher's own port (std/core/promise/loopIocp.cms), so the
+// completion semantics are those runtime/io/engine.h describes. The poll reads the port and hands each engine entry
+// to the engine that issued it. Linux and macOS have their own backends.
+//
+// The request layout and its future helpers are runtime/io/request.h's; the C prototypes of every export below are
+// runtime/io/engine.h's.
+
+when (windows && !manual) {
+	@include("winsock2.h");
+	@include("mswsock.h");
+	@include("ws2tcpip.h");
+	@include("windows.h");
+	@include("runtime/io/request.h");
+	@include("runtime/promise/dispatch.h");
+	@include("runtime/promise/pool.h");
+	@include("runtime/actor/actor.h");
+	@include("string.h");
+
+	extern struct IoRequest from "msIoRequest" {
+		op: int32; fd: int32; buf: Ptr<uint8> | null; len: int32; offset: int32; fut: Ptr<void> | null;
+		strRef: string; next: Ptr<IoRequest> | null;
+	}
+	extern struct OverlappedEntry from "OVERLAPPED_ENTRY" {
+		lpCompletionKey: uint64;
+		lpOverlapped: Ptr<void> | null;
+		Internal: uint64;
+		dwNumberOfBytesTransferred: uint32;
+	}
+	extern struct Overlapped from "OVERLAPPED" { Internal: uint64; }
+	extern struct WsaBuf from "WSABUF" { len: uint32; buf: Ptr<uint8> | null; }
+	extern struct WsaData from "WSADATA" {}
+	extern struct SockaddrStorage from "struct sockaddr_storage" { ss_family: uint16; }
+	extern struct FileNotifyInfo from "FILE_NOTIFY_INFORMATION" { NextEntryOffset: uint32; Action: uint32; FileNameLength: uint32; }
+	extern type SockLen: int32 from "int";
+	extern type ULong: uint32 from "ULONG";
+	extern type Dword: uint32 from "DWORD";
+
+	@threadLocal extern let msIsPoolWorker: boolean;
+	@threadLocal extern let msMySchedulerID: int32;
+	extern const INVALID_SOCKET: uint64;
+	extern const INVALID_HANDLE_VALUE: Ptr<void>;
+	extern const MS_IOCP_ENGINE_KEY: uint64;
+	extern const INFINITE: uint32;
+	extern const WSA_FLAG_OVERLAPPED: uint32;
+	extern const WSA_IO_PENDING: int32;
+	extern const SOCKET_ERROR: int32;
+	extern const SOL_SOCKET: int32;
+	extern const SO_UPDATE_ACCEPT_CONTEXT: int32;
+	extern const SOCK_STREAM: int32;
+	extern const IPPROTO_TCP: int32;
+	extern const TCP_NODELAY: int32;
+	extern const SIO_GET_EXTENSION_FUNCTION_POINTER: uint32;
+	extern const ERROR_IO_PENDING: int32;
+	extern const ERROR_SHARING_VIOLATION: uint32;
+	extern const CP_UTF8: uint32;
+	extern const FILE_LIST_DIRECTORY: uint32;
+	extern const FILE_SHARE_READ: uint32;
+	extern const FILE_SHARE_WRITE: uint32;
+	extern const FILE_SHARE_DELETE: uint32;
+	extern const OPEN_EXISTING: uint32;
+	extern const FILE_FLAG_BACKUP_SEMANTICS: uint32;
+	extern const FILE_FLAG_OVERLAPPED: uint32;
+	extern const FILE_ATTRIBUTE_NORMAL: uint32;
+	extern const GENERIC_READ: uint32;
+	extern const FILE_NOTIFY_CHANGE_FILE_NAME: uint32;
+	extern const FILE_NOTIFY_CHANGE_DIR_NAME: uint32;
+	extern const FILE_NOTIFY_CHANGE_LAST_WRITE: uint32;
+	extern const FILE_NOTIFY_CHANGE_SIZE: uint32;
+	extern const FILE_ACTION_RENAMED_NEW_NAME: uint32;
+	extern const MS_IO_ACCEPT: int32;
+	extern const MS_IO_RECV: int32;
+	extern const MS_IO_SEND: int32;
+	extern const MS_IO_CLOSE: int32;
+	extern const MS_IO_WATCH: int32;
+
+	extern function WSAStartup(version: uint16, ref data: WsaData): int32;
+	extern function WSAGetLastError(): int32;
+	extern function WSASocketW(family: int32, kind: int32, protocol: int32, info: Ptr<void> | null, group: uint32, flags: uint32): uint64;
+	extern function WSAIoctl(
+		fd: uint64, code: uint32, input: Ptr<void>, inputSize: uint32, output: Ptr<void>, outputSize: uint32,
+		ref returned: Dword, overlapped: Ptr<void> | null, completion: Ptr<void> | null,
+	): int32;
+	extern function WSARecv(
+		fd: int32, ref buffers: WsaBuf, count: uint32, received: Ptr<Dword> | null, ref flags: Dword,
+		overlapped: Ptr<void>, completion: Ptr<void> | null,
+	): int32;
+	extern function WSASend(
+		fd: int32, ref buffers: WsaBuf, count: uint32, sent: Ptr<Dword> | null, flags: uint32,
+		overlapped: Ptr<void>, completion: Ptr<void> | null,
+	): int32;
+	extern function getsockname(fd: int32, address: Ptr<void>, ref length: SockLen): int32;
+	extern function setsockopt(fd: uint64, level: int32, name: int32, value: Readonly<Ptr<void>>, length: int32): int32;
+	extern function closesocket(fd: uint64): int32;
+	extern function CreateIoCompletionPort(file: Ptr<void>, existing: Ptr<void> | null, key: uint64, threads: uint32): Ptr<void> | null;
+	extern function PostQueuedCompletionStatus(port: Ptr<void>, bytes: uint32, key: uint64, overlapped: Ptr<void> | null): int32;
+	extern function GetQueuedCompletionStatusEx(port: Ptr<void>, entries: Ptr<OverlappedEntry>, capacity: uint32, ref removed: ULong, waitMs: uint32, alertable: int32): int32;
+	extern function CancelIoEx(handle: Ptr<void>, overlapped: Ptr<void> | null): int32;
+	extern function CloseHandle(handle: Ptr<void>): int32;
+	extern function GetLastError(): uint32;
+	extern function GetModuleHandleA(name: cstring): Ptr<void> | null;
+	extern function GetProcAddress(module: Ptr<void> | null, name: cstring): Ptr<void> | null;
+	extern function CreateFileW(
+		name: Ptr<uint16>, access: uint32, share: uint32, security: Ptr<void> | null, disposition: uint32, flags: uint32,
+		template: Ptr<void> | null,
+	): Ptr<void>;
+	extern function ReadDirectoryChangesW(
+		dir: Ptr<void>, buffer: Ptr<void>, size: uint32, subtree: int32, filter: uint32, returned: Ptr<Dword> | null,
+		overlapped: Ptr<void>, completion: Ptr<void> | null,
+	): int32;
+	extern function MultiByteToWideChar(
+		page: uint32, flags: uint32, from: Readonly<Ptr<uint8>>, fromSize: int32, to: Ptr<uint16> | null, toSize: int32,
+	): int32;
+	extern function WideCharToMultiByte(
+		page: uint32, flags: uint32, from: Readonly<Ptr<uint16>>, fromSize: int32, to: Ptr<uint8> | null, toSize: int32,
+		fallback: Ptr<void> | null, usedFallback: Ptr<void> | null,
+	): int32;
+	extern function memset(at: Ptr<void>, value: int32, size: uint64): Ptr<void>;
+	extern function msMemAlloc(size: uint64): Ptr<void>;
+	extern function msMemAlloc0(size: uint64): Ptr<void>;
+	extern function msMemFree(at: Ptr<void>): void;
+	extern function msRealloc(at: Ptr<void>, oldSize: uint64, newSize: uint64): Ptr<void>;
+	extern function msIoOpsAdd(delta: int32): void;
+	extern function msIoHoldFuture(req: Ptr<IoRequest>, fut: Ptr<void>): void;
+	extern function msIoReleaseFuture(request: Ptr<IoRequest>): void;
+	extern function msIoNewInt32Future(): Ptr<void>;
+	extern function msIoStringFutureCreate(): Ptr<void>;
+	extern function msIoCompleteInt32(fut: Ptr<void>, value: int32): void;
+	extern function msIoCompleteString(fut: Ptr<void>, value: string): void;
+	extern function msFutureCompleteVoid(fut: Ptr<void>): void;
+	extern function msStringNew(data: Readonly<Ptr<uint8>>, length: int64): string;
+	extern function textBytes(this s: string): Ptr<uint8> from "&msStrData";
+	extern function msSchedWakeRegister(schedulerId: int32, engine: Ptr<void>): void;
+	extern function msSchedWakeUnregisterEngine(engine: Ptr<void>): void;
+	extern function msGetWakePipeFd(): int32;
+	extern function msDispatcherWatchIoEngine(engineFd: int32, poll: NoThrow<CFunction<(timeoutMs: int32) => int32>>): void;
+	extern function msDispatcherShareIocp(entry: NoThrow<CFunction<(entry: Ptr<OverlappedEntry>) => void>>): Ptr<void> | null;
+	extern function msDispatcherCompleteEntry(entry: Ptr<OverlappedEntry>): void;
+	extern function msOnThreadDestruction(handler: NoThrow<CFunction<() => void>>): void;
+	extern function msPoolSetIoWake(
+		wake: NoThrow<CFunction<(engine: Ptr<void>) => void>>,
+		current: NoThrow<CFunction<() => Ptr<void> | null>>,
+	): void;
+
+	type AcceptExFn = NoThrow<CFunction<(
+		listen: uint64, accepted: uint64, buffer: Ptr<void>, receiveSize: uint32, localSize: uint32, remoteSize: uint32,
+		received: Ptr<void>, overlapped: Ptr<void>,
+	) => int32>>;
+	type NtSetInformationFileFn = NoThrow<CFunction<(
+		file: Ptr<void>, status: Ptr<StatusBlock>, info: Ptr<void>, size: uint32, kind: int32,
+	) => int32>>;
+
+	const POOL_INITIAL = 64;
+	const POLL_MAX = 64;
+	const RECV_DEFAULT: int32 = 4096;
+	const RECV_LIMIT: int32 = 16777216;
+	const ACCEPT_ADDRS_BYTES = 288;
+	const WATCH_BUFFER: int32 = 65536;
+	const WATCH_STATUS_OVERFLOW: uint64 = 0x10C;
+	const NOTIFY_NAME_AT: int64 = 12;
+	const FILE_REPLACE_COMPLETION_INFORMATION: int32 = 61;
+
+	struct PtrBox { value: Ptr<void> | null; }
+	struct IntBox { value: int32; }
+	struct DwordBox { value: uint32; }
+	struct SocketBox { value: uint64; }
+	struct Guid { first: uint32; second: uint16; third: uint16; rest: uint64; }
+	struct CompletionInfo { port: Ptr<void> | null; key: uint64; }
+	struct StatusBlock { status: int64; information: uint64; }
+
+	struct Ov {
+		ov: Overlapped;
+		req: Ptr<IoRequest> | null;
+		wsaBuf: WsaBuf;
+		acceptSocket: uint64;
+		acceptBuf: uint8[288];
+		owner: Ptr<Engine> | null;
+	}
+
+	struct Engine {
+		iocp: Ptr<void> | null;
+		freeList: Ptr<IoRequest> | null;
+		freeCount: int32;
+		ovFreeList: Ptr<Ov> | null;
+		ovFreeCount: int32;
+	}
+
+	@threadLocal let threadEngine: Ptr<Engine> | null;
+	@threadLocal let lastWatchError: uint32;
+	let wsaReady = false;
+	let acceptEx: Ptr<void> | null = null;
+	let setInformationFile: Ptr<void> | null = null;
+
+	// ===== Request pool =====
+
+	@checks(false)
+	function allocRequest(e: Ptr<Engine>): Ptr<IoRequest> {
+		msIoOpsAdd(1);
+		const pooled = e[0].freeList;
+		if (pooled != null) {
+			e[0].freeList = pooled[0].next;
+			e[0].freeCount--;
+			memset(pooled as Ptr<void>, 0, sizeof IoRequest as uint64);
+			return pooled;
+		}
+		return msMemAlloc0(sizeof IoRequest as uint64) as Ptr<IoRequest>;
+	}
+
+	@checks(false)
+	function freeRequest(e: Ptr<Engine>, r: Ptr<IoRequest>): void {
+		msIoReleaseFuture(r);
+		msIoOpsAdd(-1);
+		r[0].next = e[0].freeList;
+		e[0].freeList = r;
+		e[0].freeCount++;
+	}
+
+	// ===== OVERLAPPED wrapper pool =====
+
+	@checks(false)
+	function allocOv(e: Ptr<Engine>, req: Ptr<IoRequest>): Ptr<Ov> {
+		let iov: Ptr<Ov>;
+		const pooled = e[0].ovFreeList;
+		if (pooled != null) {
+			iov = pooled;
+			e[0].ovFreeList = (iov as Ptr<Ptr<Ov> | null>)[0];
+			e[0].ovFreeCount--;
+			memset(iov as Ptr<void>, 0, sizeof Ov as uint64);
+		} else {
+			iov = msMemAlloc0(sizeof Ov as uint64) as Ptr<Ov>;
+		}
+		iov[0].req = req;
+		iov[0].owner = e;
+		return iov;
+	}
+
+	@checks(false)
+	function freeOv(e: Ptr<Engine>, iov: Ptr<Ov>): void {
+		(iov as Ptr<Ptr<Ov> | null>)[0] = e[0].ovFreeList;
+		e[0].ovFreeList = iov;
+		e[0].ovFreeCount++;
+	}
+
+	// ===== Socket association =====
+
+	// A socket completes on one port, so a read an actor starts on another thread's visit moves the socket to that
+	// thread's port and completes there, as the readiness and io_uring engines do (ULTRALOCK A9). CreateIoCompletionPort
+	// binds a socket once; FileReplaceCompletionInformation (Windows 8.1) moves a bound socket, and refuses while any
+	// operation on it is pending, as on a listen socket several serve loops accept on. The socket then stays on its
+	// port, and that port's engine hands each completion to the engine that issued it (completeEntries).
+	@checks(false)
+	function associate(e: Ptr<Engine>, fd: int32): void {
+		const port = e[0].iocp as Ptr<void>;
+		if (CreateIoCompletionPort((fd as int64) as Ptr<void>, port, MS_IOCP_ENGINE_KEY, 0) != null) return;
+		let setInfo = setInformationFile;
+		if (setInfo == null) {
+			setInfo = GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtSetInformationFile");
+			setInformationFile = setInfo;
+		}
+		let info: CompletionInfo = { port: port, key: MS_IOCP_ENGINE_KEY };
+		@noInit let status: StatusBlock;
+		(setInfo as Ptr<void> as NtSetInformationFileFn)(
+			(fd as int64) as Ptr<void>, status as Ptr<StatusBlock>, (info as Ptr<CompletionInfo>) as Ptr<void>,
+			sizeof CompletionInfo as uint32, FILE_REPLACE_COMPLETION_INFORMATION,
+		);
+	}
+
+	@checks(false)
+	function loadAcceptEx(listen: int32): Ptr<void> | null {
+		const had = acceptEx;
+		if (had != null) return had;
+		let guid: Guid = { first: 0xb5367df1, second: 0xcbac, third: 0x11cf, rest: 0x92a1485f8000ca95 };
+		let loaded: PtrBox = { value: null };
+		let returned: Dword = 0;
+		WSAIoctl(
+			(listen as int64) as uint64, SIO_GET_EXTENSION_FUNCTION_POINTER, (guid as Ptr<Guid>) as Ptr<void>,
+			sizeof Guid as uint32, (loaded as Ptr<PtrBox>) as Ptr<void>, sizeof Ptr<void> as uint32, returned, null, null,
+		);
+		acceptEx = loaded.value;
+		return loaded.value;
+	}
+
+	// ===== Create, destroy and the thread's engine =====
+
+	@checks(false)
+	function ensureWsa(): void {
+		if (wsaReady) return;
+		let data: WsaData = {};
+		WSAStartup(0x0202, data);
+		wsaReady = true;
+	}
+
+	@checks(false)
+	@exportName("msIoEngineCreate")
+	function engineCreate(): Ptr<Engine> | null {
+		ensureWsa();
+		const e = msMemAlloc0(sizeof Engine as uint64) as Ptr<Engine>;
+		const port = msDispatcherShareIocp(entryFromPort);
+		e[0].iocp = port;
+		if (port == null) {
+			msMemFree(e as Ptr<void>);
+			return null;
+		}
+		for (let i = 0; i < POOL_INITIAL; i++) {
+			const r = msMemAlloc0(sizeof IoRequest as uint64) as Ptr<IoRequest>;
+			r[0].next = e[0].freeList;
+			e[0].freeList = r;
+			e[0].freeCount++;
+
+			const iov = msMemAlloc0(sizeof Ov as uint64) as Ptr<Ov>;
+			(iov as Ptr<Ptr<Ov> | null>)[0] = e[0].ovFreeList;
+			e[0].ovFreeList = iov;
+			e[0].ovFreeCount++;
+		}
+		return e;
+	}
+
+	@checks(false)
+	@exportName("msIoEngineDestroy")
+	function engineDestroy(e: Ptr<Engine> | null): void {
+		if (e == null) return;
+		msSchedWakeUnregisterEngine(e as Ptr<void>);
+		let r = e[0].freeList;
+		while (r != null) {
+			const next = r[0].next;
+			msMemFree(r as Ptr<void>);
+			r = next;
+		}
+		msMemFree(e as Ptr<void>);
+	}
+
+	@checks(false)
+	function threadDestroy(): void {
+		engineDestroy(threadEngine);
+		threadEngine = null;
+	}
+
+	@checks(false)
+	@exportName("msGetIoEngineIfExists")
+	function engineIfExists(): Ptr<Engine> | null {
+		return threadEngine;
+	}
+
+	@checks(false)
+	function pollThreadEngine(timeoutMs: int32): int32 {
+		const e = threadEngine;
+		return e == null ? 0 : enginePoll(e, timeoutMs);
+	}
+
+	@checks(false)
+	function wakeEngine(engine: Ptr<void>): void {
+		engineWake(engine as Ptr<Engine>);
+	}
+
+	@checks(false)
+	function currentEngine(): Ptr<void> | null {
+		const e = threadEngine;
+		return e == null ? null : (e as Ptr<void>);
+	}
+
+	// A pool thread parks in its engine while a read is pending (ULTRALOCK A9), wired as a serve loop wires its
+	// engine, so a loop message or a targeted wake breaks the poll.
+	@checks(false)
+	@exportName("msGetIoEngine")
+	function getEngine(): Ptr<Engine> | null {
+		const had = threadEngine;
+		if (had != null) return had;
+		const e = engineCreate();
+		threadEngine = e;
+		if (e != null) {
+			msOnThreadDestruction(threadDestroy);
+			msPoolSetIoWake(wakeEngine, currentEngine);
+			msDispatcherWatchIoEngine(-1, pollThreadEngine);
+			if (msIsPoolWorker) engineAddWakeFd(e, msGetWakePipeFd());
+		}
+		return e;
+	}
+
+	// ===== Submit =====
+
+	@checks(false)
+	function failSubmit(e: Ptr<Engine>, req: Ptr<IoRequest>, iov: Ptr<Ov>): void {
+		freeRequest(e, req);
+		freeOv(e, iov);
+	}
+
+	@exportName("msIoAccept")
+	@checks(false)
+	function ioAccept(e: Ptr<Engine>, listenFd: int32): Ptr<void> {
+		const req = allocRequest(e);
+		req[0].op = MS_IO_ACCEPT;
+		req[0].fd = listenFd;
+		const fut = msIoNewInt32Future();
+		msIoHoldFuture(req, fut);
+
+		const iov = allocOv(e, req);
+		associate(e, listenFd);
+
+		@noInit let bound: SockaddrStorage;
+		let boundLen: SockLen = sizeof SockaddrStorage as SockLen;
+		const accepted = getsockname(listenFd, (bound as Ptr<SockaddrStorage>) as Ptr<void>, boundLen) == 0
+			? WSASocketW(bound.ss_family, SOCK_STREAM, 0, null, 0, WSA_FLAG_OVERLAPPED)
+			: INVALID_SOCKET;
+		iov[0].acceptSocket = accepted;
+		if (accepted == INVALID_SOCKET) {
+			msIoCompleteInt32(fut, -1);
+			failSubmit(e, req, iov);
+			return fut;
+		}
+
+		const fn = loadAcceptEx(listenFd);
+		if (fn == null) {
+			closesocket(accepted);
+			msIoCompleteInt32(fut, -1);
+			failSubmit(e, req, iov);
+			return fut;
+		}
+
+		let bytes: DwordBox = { value: 0 };
+		const addrLen: uint32 = ACCEPT_ADDRS_BYTES / 2;
+		const ok = (fn as Ptr<void> as AcceptExFn)(
+			(listenFd as int64) as uint64, accepted, (iov[0].acceptBuf as Span<uint8>) as Ptr<void>, 0, addrLen, addrLen,
+			(bytes as Ptr<DwordBox>) as Ptr<void>, iov as Ptr<void>,
+		);
+		if (ok == 0 && WSAGetLastError() != ERROR_IO_PENDING) {
+			closesocket(accepted);
+			msIoCompleteInt32(fut, -1);
+			failSubmit(e, req, iov);
+		}
+		return fut;
+	}
+
+	@exportName("msIoRecv")
+	@checks(false)
+	function ioRecv(e: Ptr<Engine>, fd: int32, maxBytesIn: int32): Ptr<void> {
+		let maxBytes = maxBytesIn;
+		if (maxBytes <= 0) maxBytes = RECV_DEFAULT;
+		if (maxBytes > RECV_LIMIT) maxBytes = RECV_LIMIT;
+
+		const req = allocRequest(e);
+		req[0].op = MS_IO_RECV;
+		req[0].fd = fd;
+		req[0].buf = msMemAlloc((maxBytes as uint64) + 1) as Ptr<uint8>;
+		req[0].len = maxBytes;
+		const fut = msIoStringFutureCreate();
+		msIoHoldFuture(req, fut);
+
+		const iov = allocOv(e, req);
+		iov[0].wsaBuf.buf = req[0].buf;
+		iov[0].wsaBuf.len = maxBytes as uint32;
+
+		associate(e, fd);
+
+		let flags: Dword = 0;
+		const rc = WSARecv(fd, iov[0].wsaBuf, 1, null, flags, iov as Ptr<void>, null);
+		if (rc == SOCKET_ERROR && WSAGetLastError() != WSA_IO_PENDING) {
+			msMemFree(req[0].buf as Ptr<void>);
+			req[0].buf = null;
+			msIoCompleteString(fut, "");
+			failSubmit(e, req, iov);
+		}
+		return fut;
+	}
+
+	@exportName("msIoSend")
+	@checks(false)
+	function ioSend(e: Ptr<Engine>, fd: int32, data: Ptr<uint8>, len: int32): Ptr<void> {
+		const req = allocRequest(e);
+		req[0].op = MS_IO_SEND;
+		req[0].fd = fd;
+		req[0].buf = data;
+		req[0].len = len;
+		const fut = msIoNewInt32Future();
+		msIoHoldFuture(req, fut);
+
+		const iov = allocOv(e, req);
+		iov[0].wsaBuf.buf = data;
+		iov[0].wsaBuf.len = len as uint32;
+
+		associate(e, fd);
+
+		const rc = WSASend(fd, iov[0].wsaBuf, 1, null, 0, iov as Ptr<void>, null);
+		if (rc == SOCKET_ERROR && WSAGetLastError() != WSA_IO_PENDING) {
+			msIoCompleteInt32(fut, -1);
+			failSubmit(e, req, iov);
+		}
+		return fut;
+	}
+
+	// The request holds a count on `data` until it completes, so the bytes outlive the send.
+	@exportName("msIoSendString")
+	@checks(false)
+	function ioSendString(e: Ptr<Engine>, fd: int32, data: string): Ptr<void> {
+		const req = allocRequest(e);
+		req[0].op = MS_IO_SEND;
+		req[0].fd = fd;
+		req[0].strRef = data;
+		req[0].buf = data.textBytes();
+		req[0].len = data.byteLength as int32;
+		const fut = msIoNewInt32Future();
+		msIoHoldFuture(req, fut);
+
+		const iov = allocOv(e, req);
+		iov[0].wsaBuf.buf = req[0].buf;
+		iov[0].wsaBuf.len = req[0].len as uint32;
+
+		associate(e, fd);
+
+		const rc = WSASend(fd, iov[0].wsaBuf, 1, null, 0, iov as Ptr<void>, null);
+		if (rc == SOCKET_ERROR && WSAGetLastError() != WSA_IO_PENDING) {
+			req[0].strRef = "";
+			msIoCompleteInt32(fut, -1);
+			failSubmit(e, req, iov);
+		}
+		return fut;
+	}
+
+	// ===== File watches =====
+
+	@checks(false)
+	function wideOf(path: string): Ptr<uint16> {
+		const bytes = path.textBytes() as Readonly<Ptr<uint8>>;
+		const size = path.byteLength as int32;
+		const wideLen = MultiByteToWideChar(CP_UTF8, 0, bytes, size, null, 0);
+		const wide = msMemAlloc(((wideLen as uint64) + 1) * 2) as Ptr<uint16>;
+		MultiByteToWideChar(CP_UTF8, 0, bytes, size, wide, wideLen);
+		wide[wideLen] = 0;
+		return wide;
+	}
+
+	@checks(false)
+	@exportName("msFsWatchLastError")
+	function watchLastError(): int32 {
+		return lastWatchError as int32;
+	}
+
+	@checks(false)
+	@exportName("msFsWatchOpen")
+	function watchOpen(e: Ptr<Engine>, path: string): int32 {
+		lastWatchError = 0;
+		const wide = wideOf(path);
+		const dir = CreateFileW(
+			wide, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null, OPEN_EXISTING,
+			FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, null,
+		);
+		msMemFree(wide as Ptr<void>);
+		if (dir == INVALID_HANDLE_VALUE) {
+			lastWatchError = GetLastError();
+			return -1;
+		}
+		if (CreateIoCompletionPort(dir, e[0].iocp, MS_IOCP_ENGINE_KEY, 0) == null) {
+			lastWatchError = GetLastError();
+			CloseHandle(dir);
+			return -1;
+		}
+		return (dir as int64) as int32;
+	}
+
+	@checks(false)
+	@exportName("msIoWatchNext")
+	function ioWatchNext(e: Ptr<Engine>, handle: int32, recursive: int32): Ptr<void> {
+		const req = allocRequest(e);
+		req[0].op = MS_IO_WATCH;
+		req[0].fd = handle;
+		req[0].buf = msMemAlloc(WATCH_BUFFER as uint64) as Ptr<uint8>;
+		req[0].len = WATCH_BUFFER;
+		const fut = msIoStringFutureCreate();
+		msIoHoldFuture(req, fut);
+		const iov = allocOv(e, req);
+		const armed = ReadDirectoryChangesW(
+			(handle as int64) as Ptr<void>, req[0].buf as Ptr<void>, WATCH_BUFFER as uint32, recursive != 0 ? 1 : 0,
+			FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE,
+			null, iov as Ptr<void>, null,
+		);
+		if (armed == 0) {
+			lastWatchError = GetLastError();
+			msMemFree(req[0].buf as Ptr<void>);
+			req[0].buf = null;
+			msIoCompleteString(fut, "");
+			failSubmit(e, req, iov);
+		}
+		return fut;
+	}
+
+	@checks(false)
+	@exportName("msFsWatchClose")
+	function watchClose(handle: int32): void {
+		CloseHandle((handle as int64) as Ptr<void>);
+	}
+
+	@checks(false)
+	@exportName("msFsWriteSettled")
+	function writeSettled(path: string): int32 {
+		const wide = wideOf(path);
+		const file = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, null);
+		msMemFree(wide as Ptr<void>);
+		if (file == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION ? 0 : 1;
+		CloseHandle(file);
+		return 1;
+	}
+
+	@checks(false)
+	function completeWatch(fut: Ptr<void>, buf: Ptr<uint8>, bytes: uint32, status: uint64): void {
+		if (status == WATCH_STATUS_OVERFLOW || (status == 0 && bytes == 0)) {
+			msIoCompleteString(fut, "*");
+			return;
+		}
+		if (status != 0) {
+			msIoCompleteString(fut, "");
+			return;
+		}
+		let cap: uint64 = 256;
+		let used: uint64 = 0;
+		let text = msMemAlloc(cap) as Ptr<uint8>;
+		let offset: uint32 = 0;
+		while (true) {
+			const info = (buf + (offset as int64)) as Ptr<FileNotifyInfo>;
+			const name = ((info as Ptr<uint8>) + NOTIFY_NAME_AT) as Ptr<uint16>;
+			const wideLen = (info[0].FileNameLength / 2) as int32;
+			const utf8Len = WideCharToMultiByte(CP_UTF8, 0, name as Readonly<Ptr<uint16>>, wideLen, null, 0, null, null);
+			if (used + (utf8Len as uint64) + 3 > cap) {
+				const oldCap = cap;
+				while (used + (utf8Len as uint64) + 3 > cap) cap *= 2;
+				text = msRealloc(text as Ptr<void>, oldCap, cap) as Ptr<uint8>;
+			}
+			if (used > 0) {
+				text[used] = 10;
+				used++;
+			}
+			text[used] = info[0].Action == FILE_ACTION_RENAMED_NEW_NAME ? 119 : 99;
+			used++;
+			WideCharToMultiByte(CP_UTF8, 0, name as Readonly<Ptr<uint16>>, wideLen, text + (used as int64), utf8Len, null, null);
+			for (let i = 0; i < utf8Len; i++) {
+				if (text[used + (i as uint64)] == 92) text[used + (i as uint64)] = 47;
+			}
+			used += utf8Len as uint64;
+			if (info[0].NextEntryOffset == 0) break;
+			offset += info[0].NextEntryOffset;
+		}
+		const result = msStringNew(text as Readonly<Ptr<uint8>>, used as int64);
+		msMemFree(text as Ptr<void>);
+		msIoCompleteString(fut, result);
+	}
+
+	// ===== Cancel and wake =====
+
+	@checks(false)
+	@exportName("msIoEngineCancelFd")
+	function engineCancelFd(e: Ptr<Engine> | null, fd: int32): void {
+		if (e != null && fd >= 0) CancelIoEx((fd as int64) as Ptr<void>, null);
+	}
+
+	// The wake fd is not watched: a loop message reaches this engine through its port, so only the scheduler's
+	// targeted wake is registered.
+	@checks(false)
+	@exportName("msIoEngineAddWakeFd")
+	function engineAddWakeFd(e: Ptr<Engine> | null, fd: int32): void {
+		if (e == null) return;
+		msSchedWakeRegister(msMySchedulerID, e as Ptr<void>);
+	}
+
+	// A completion with no overlapped breaks a thread parked in the port's poll, which skips it.
+	@checks(false)
+	@exportName("msIoEngineWake")
+	function engineWake(e: Ptr<Engine> | null): void {
+		if (e != null) PostQueuedCompletionStatus(e[0].iocp as Ptr<void>, 0, 0, null);
+	}
+
+	// ===== Completions =====
+
+	@checks(false)
+	function completeEntries(e: Ptr<Engine>, entries: Ptr<OverlappedEntry>, count: uint32): int32 {
+		let processed = 0;
+		for (let i: uint32 = 0; i < count; i++) {
+			const entry = entries + (i as int64);
+			const lpOv = entry[0].lpOverlapped;
+			if (lpOv == null) continue;
+
+			const iov = lpOv as Ptr<Ov>;
+			const owner = iov[0].owner as Ptr<Engine>;
+			if (owner != e) {
+				PostQueuedCompletionStatus(owner[0].iocp as Ptr<void>, entry[0].dwNumberOfBytesTransferred, MS_IOCP_ENGINE_KEY, lpOv);
+				continue;
+			}
+			const req = iov[0].req as Ptr<IoRequest>;
+			const bytes = entry[0].dwNumberOfBytesTransferred;
+			const failed = iov[0].ov.Internal != 0;
+			const op = req[0].op;
+			const fut = req[0].fut as Ptr<void>;
+
+			if (op == MS_IO_RECV) {
+				const buf = req[0].buf as Ptr<uint8>;
+				let result = "";
+				if (!failed && bytes != 0) {
+					buf[bytes] = 0;
+					result = msStringNew(buf as Readonly<Ptr<uint8>>, bytes as int64);
+				}
+				msIoCompleteString(fut, result);
+				msMemFree(buf as Ptr<void>);
+				req[0].buf = null;
+			} else if (op == MS_IO_ACCEPT) {
+				const accepted = iov[0].acceptSocket;
+				if (failed) {
+					closesocket(accepted);
+					msIoCompleteInt32(fut, -1);
+				} else {
+					let listenSock: SocketBox = { value: (req[0].fd as int64) as uint64 };
+					setsockopt(accepted, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, (listenSock as Ptr<SocketBox>) as Readonly<Ptr<void>>, sizeof SocketBox as int32);
+					let flag: IntBox = { value: 1 };
+					setsockopt(accepted, IPPROTO_TCP, TCP_NODELAY, (flag as Ptr<IntBox>) as Readonly<Ptr<void>>, sizeof IntBox as int32);
+					msIoCompleteInt32(fut, accepted as int32);
+				}
+			} else if (op == MS_IO_SEND) {
+				req[0].strRef = "";
+				msIoCompleteInt32(fut, failed ? -1 : bytes as int32);
+			} else if (op == MS_IO_CLOSE) {
+				closesocket((req[0].fd as int64) as uint64);
+				msFutureCompleteVoid(fut);
+			} else if (op == MS_IO_WATCH) {
+				const buf = req[0].buf as Ptr<uint8>;
+				completeWatch(fut, buf, bytes, entry[0].Internal);
+				msMemFree(buf as Ptr<void>);
+				req[0].buf = null;
+			}
+
+			freeRequest(e, req);
+			freeOv(e, iov);
+			processed++;
+		}
+		return processed;
+	}
+
+	@checks(false)
+	function entryFromPort(entry: Ptr<OverlappedEntry>): void {
+		const e = threadEngine;
+		if (e != null) completeEntries(e, entry, 1);
+	}
+
+	// ===== Poll =====
+
+	@checks(false)
+	@exportName("msIoEnginePoll")
+	function enginePoll(e: Ptr<Engine>, timeoutMs: int32): int32 {
+		@noInit let entries: OverlappedEntry[64];
+		let count: ULong = 0;
+		const ok = GetQueuedCompletionStatusEx(e[0].iocp as Ptr<void>, entries as Ptr<OverlappedEntry>, POLL_MAX, count, timeoutMs >= 0 ? timeoutMs as uint32 : INFINITE, 0);
+		if (ok == 0 || count == 0) return 0;
+
+		let processed = 0;
+		for (let i: uint32 = 0; i < count; i++) {
+			const entry = (entries as Ptr<OverlappedEntry>) + (i as int64);
+			if (entry[0].lpCompletionKey == MS_IOCP_ENGINE_KEY) processed += completeEntries(e, entry, 1);
+			else msDispatcherCompleteEntry(entry);
+		}
+		return processed;
+	}
+}

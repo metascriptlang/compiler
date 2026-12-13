@@ -6,10 +6,8 @@ extern function newBytes(length: int64): string from "msStringNewUninit";
 extern function copyTo(dst: Ptr<uint8>, at: int64, src: Readonly<Span<uint8>>, from: int64, n: int64): void from "msMemCopyTo";
 extern function msStringKnownAscii(s: string): boolean;
 extern function msStringMarkAscii(s: string): void;
-extern function msStringInheritAsciiJoin(to: string, a: string, b: string): void;
 extern function msStringAsciiBits(s: string): int64;
 extern function msStringSetAsciiBits(s: string, bits: int64): void;
-extern function msAsciiBitsJoin(a: int64, b: int64): int64;
 extern function newParts(capacity: int64): string[] from "msStringArrayNew";
 extern function asciiUnit(byte: uint8): string from "msCharTableAt";
 extern function msMemChr(hay: Readonly<Span<uint8>>, from: int64, end: int64, byte: uint8): int64;
@@ -18,6 +16,18 @@ extern function msStrCommit(s: Ptr<string>, n: int64): void;
 extern function msBytesAscii(bytes: Readonly<Ptr<uint8>>, length: int64): boolean;
 extern const asciiKnown: int64 from "MS_ASCII_BITS";
 extern const nonAsciiKnown: int64 from "MS_ASCII_CHECKED";
+
+@inline
+function asciiBitsJoin(a: int64, b: int64): int64 {
+	if ((a & b) == asciiKnown) return asciiKnown;
+	if (a == nonAsciiKnown || b == nonAsciiKnown) return nonAsciiKnown;
+	return 0;
+}
+
+@inline
+function inheritAsciiJoin(to: string, a: string, b: string): void {
+	msStringSetAsciiBits(to, asciiBitsJoin(msStringAsciiBits(a), msStringAsciiBits(b)));
+}
 
 @inline
 function writable(value: string): Ptr<uint8> {
@@ -124,7 +134,7 @@ function concatPair(a: string, b: string): string {
 	const dst = writable(out);
 	copyTo(dst, 0, ab, 0, ab.length);
 	copyTo(dst, ab.length, bb, 0, bb.length);
-	msStringInheritAsciiJoin(out, a, b);
+	inheritAsciiJoin(out, a, b);
 	return out;
 }
 
@@ -140,7 +150,7 @@ function concatParts(parts: Readonly<Span<string>>): string {
 		const pb = parts[i].asBytes();
 		copyTo(dst, at, pb, 0, pb.length);
 		at += pb.length;
-		bits = msAsciiBitsJoin(bits, msStringAsciiBits(parts[i]));
+		bits = asciiBitsJoin(bits, msStringAsciiBits(parts[i]));
 	}
 	msStringSetAsciiBits(out, bits);
 	return out;
@@ -148,7 +158,7 @@ function concatParts(parts: Readonly<Span<string>>): string {
 
 @exportName("msStringAppendCharSlow")
 function appendCharSlow(dest: Ptr<string>, c: char): void {
-	const bits = msAsciiBitsJoin(msStringAsciiBits(dest[0]), (c as uint8) < 0x80 ? asciiKnown : nonAsciiKnown);
+	const bits = asciiBitsJoin(msStringAsciiBits(dest[0]), (c as uint8) < 0x80 ? asciiKnown : nonAsciiKnown);
 	const at = msStrReserve(dest, 1);
 	at[0] = c as uint8;
 	msStrCommit(dest, 1);
@@ -172,7 +182,7 @@ function appendParts(dest: Ptr<string>, parts: Readonly<Span<string>>): void {
 		const length = parts[i].asBytes().length;
 		if (length == 0) continue;
 		added += length;
-		bits = msAsciiBitsJoin(bits, scannedAsciiBits(parts[i]));
+		bits = asciiBitsJoin(bits, scannedAsciiBits(parts[i]));
 	}
 	if (added == 0) return;
 	const origin = dest[0].asBytes() as Readonly<Ptr<void>>;

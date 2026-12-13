@@ -1,7 +1,7 @@
-1	_msThreadExitRun
-10	_msHeapReceive
-2	_msHeapFreeRemote
-2	_msHeapReturn
-3	_main
-6	_msHeapSendFree
+1	_exitRun__SstdZcoreZpromiseZpoolOcms_u0
+2	_freeRemote__SstdZcoreZsystemZheapZregionU49ndexOcms_u0
+2	_msHeapReceive
+2	_msHeapReturnMost
+3	_msHeapSendFreeSlow
+6	_main
 8	_msHeapPostBatches

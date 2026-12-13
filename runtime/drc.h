@@ -16,6 +16,10 @@
 #ifndef MSGC_DRC_H
 #define MSGC_DRC_H
 
+#ifdef MSGC_MANUAL
+#error "runtime/drc.h is the counting memory manager: a manual build includes runtime/core/system.h, which picks its manager through runtime/mm.h"
+#endif
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,7 +37,6 @@
  * ALL rc operations use MS_RC_INCREMENT to preserve the lower bits.
  * The unowned field counts the Unowned<T> edges that point at the object. The strong
  * count sits on top because trial deletion takes it below zero for a moment. */
-typedef int64_t msRc;
 #define MS_RC_MASK      15   /* lower 4 bits: color + flags */
 #define MS_RC_SHIFT          27
 #define MS_UNOWNED_INCREMENT ((msRc)16)
@@ -41,10 +44,6 @@ typedef int64_t msRc;
 #define MS_UNOWNED_EDGE_LIMIT (MS_UNOWNED_MASK - MS_UNOWNED_INCREMENT)  /* the last count is the destroy's own */
 #define MS_RC_INCREMENT      ((msRc)1 << MS_RC_SHIFT)
 #define MS_RC_STRONG_MASK    (~(msRc)MS_RC_MASK & ~MS_UNOWNED_MASK)
-/* An immortal count sits halfway between the floor and the sign bit ORC's trial deletion uses, so a
- * stray plain increment or decrement leaves it immortal (PEP 683 _Py_IMMORTAL_REFCNT). */
-#define MS_RC_IMMORTAL_FLOOR ((msRc)1 << 62)
-#define MS_RC_IMMORTAL       ((msRc)3 << 61)
 
 #define MS_COL_BLACK   0
 #define MS_COL_GRAY    1
@@ -54,14 +53,6 @@ typedef int64_t msRc;
 #define MS_COLOR_MASK  3
 
 /* ===== Reference Header ===== */
-
-typedef struct {
-	_Alignas(8) msRc rc;     /* Reference count (0 = unique, >0 = shared). Plain word: only the SHARE helpers use __atomic builtins on it. */
-	const msTypeInfo* type;  /* RTTI (NULL for untyped allocs) */
-	int32_t rootIdx;         /* ORC rootset index (-1 = not registered) */
-	uint32_t allocSize;      /* Total allocation size (header + payload) — for slab recycling */
-} msRefHeader;
-_Static_assert(sizeof(msRefHeader) == 24, "msRefHeader is 24 bytes on every target");
 
 /* A destroyed object stays a husk, dead to its Unowned<T> edges, until the last edge goes. Keep the mark
  * out of rc: workers read it during a lend while the owner and its collector count (ULTRALOCK V5). */
@@ -80,11 +71,6 @@ static inline uint32_t msCellSize(const msRefHeader* h) {
 
 static inline bool msIsDeadToEdges(const msRefHeader* h) {
 	return (h->allocSize & MS_HDR_DEAD) != 0;
-}
-
-/* Get header from user pointer: header lives right before the object */
-static inline msRefHeader* msHeader(void* p) {
-	return (msRefHeader*)((char*)p - sizeof(msRefHeader));
 }
 
 static inline bool msIsImmortal(void* p) {
@@ -214,6 +200,7 @@ void msLedgerDestroy(void* p, const msTypeInfo* type);
  * stack the thread did not report) has no known headroom and must drain, never recurse. */
 typedef void (*msDropCont)(void* owner, int32_t resume);
 typedef union { void* p; msDropCont fn; intptr_t n; } msDropSlot;
+_Static_assert(sizeof(msDropSlot) == sizeof(void*), "std/core/system/drc/drop.cms reads each slot as one pointer word");
 typedef struct {
 	uintptr_t floor;
 	uintptr_t span;
@@ -820,12 +807,6 @@ static inline void msCellSeqResize(msCellSeq* s, int32_t newCap) {
 	s->data = (msCell*)msRealloc(s->data, (size_t)s->cap * sizeof(msCell), (size_t)newCap * sizeof(msCell));
 	s->cap = newCap;
 }
-static inline void msTypeTraceVisit(const msTypeInfo* t, void* p, void* j) { if (t != NULL && t->traceFn != NULL) t->traceFn(p, j); }
-static inline void msTypeCustodyVisit(const msTypeInfo* t, void* p, void* j) { if (t != NULL && t->custodyFn != NULL) t->custodyFn(p, j); }
-static inline void msTypeReachVisit(const msTypeInfo* t, void* p, void* j) { if (t != NULL && t->reachFn != NULL) t->reachFn(p, j); }
-static inline bool msTypeHasFinalize(const msTypeInfo* t) { return t != NULL && t->finalizeFn != NULL; }
-static inline void msTypeFinalize(const msTypeInfo* t, void* p) { t->finalizeFn(p); }
-static inline void msProcVisit(msTraceProc fn, void* p, void* env) { fn(p, env); }
 static inline void msDestroyDispatch(const msTypeInfo* t, void* p) { MS_DESTROY_DISPATCH(t, p); }
 static inline void msReleaseDispatch(const msTypeInfo* t, void* p) { MS_RELEASE_DISPATCH(t, p); }
 static inline void msStatCellSeqGrow(void) { MS_DRC_STAT_ADD(MS_DS_CELLSEQ_GROW, 1); }
@@ -859,23 +840,8 @@ static inline void msImmortalsReleasingBegin(void) {
 	msImmortalsReleasing = true;
 #endif
 }
-static inline int32_t msThresholdShrunk(int32_t t) { t = t / 3 * 2; return t < 16 ? 16 : t; }
-static inline int32_t msThresholdGrown(int32_t t) { if (t <= 0) t = 128; return t / 2 + t; }
 
-/* The ported dispose and drop routines read the union slots and the stack through these. */
 void msDropBounds(msDropState* d);
-static inline msDropSlot* msDropSlotAt(msDropState* d, int32_t i) { return d->data + i; }
-static inline void msDropSlotSwap(msDropState* d, int32_t i, int32_t j) { msDropSlot t = d->data[i]; d->data[i] = d->data[j]; d->data[j] = t; }
-static inline void* msDropSlotPtr(const msDropSlot* s) { return s->p; }
-static inline void msDropSlotSetPtr(msDropSlot* s, void* p) { s->p = p; }
-static inline void msDropSlotSetFn(msDropSlot* s, msDropCont fn) { s->fn = fn; }
-static inline intptr_t msDropSlotN(const msDropSlot* s) { return s->n; }
-static inline void msDropSlotSetN(msDropSlot* s, intptr_t n) { s->n = n; }
-static inline void msDropResize(msDropState* d, int32_t cap) {
-	d->data = (msDropSlot*)msRealloc(d->data, (size_t)d->cap * sizeof(msDropSlot), (size_t)cap * sizeof(msDropSlot));
-	d->cap = cap;
-}
-static inline void msDropCallSlot(const msDropSlot* s, void* owner, int32_t resume) { s->fn(owner, resume); }
 static inline void msStatFree(void) { MS_DRC_STAT_ADD(MS_DS_FREE, 1); }
 static inline void msHcrCountDown(const msTypeInfo* t) { MS_HCR_COUNT(t, -1); (void)t; }
 

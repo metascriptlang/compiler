@@ -1,5 +1,6 @@
-10	msHeapReceive
-2	msHeapFreeRemote
-2	msHeapReturn
-6	msHeapSendFree
+2	freeRemote__SstdZcoreZsystemZheapZregionU49ndexOcms_u0
+2	main
+2	msHeapReceive
+2	msHeapReturnMost
+3	msHeapSendFreeSlow
 8	msHeapPostBatches

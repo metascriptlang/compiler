@@ -17,7 +17,6 @@ import {
 	netSendBytes, netRecvBytes, netRecvNonBlockBytes, netSendNonBlockBytes, netLastRecvTimedOut, netClose,
 	netSetTimeout, netSetNonBlocking, netSetBlocking, netAcceptNonBlock,
 } from "./sys";
-@compile("runtime/io/engineSelect.c");
 
 export { IpAddress, parseIp, ipFromBytes, family, bytes, toString } from "./ip";
 
@@ -132,6 +131,7 @@ function sendNonBlockSpan(fd: int32, data: Readonly<Span<uint8>>, offset: int32)
 
 import "../io/engineReadiness";
 import "../io/engineUring";
+import "../io/engineIocp";
 
 @include("runtime/io/engine.h");
 

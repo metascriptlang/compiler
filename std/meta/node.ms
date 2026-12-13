@@ -719,7 +719,7 @@ export type NodeData =
 	| { typExprParams: Owned<Node>[], typExprReturn: Owned<Node>, typExprParamNames: string[] } // TypeFunction
 	| { typExprFieldNames: string[], typExprFieldTypes: Owned<Node>[], typExprIndexKey: Owned<Node>, typExprIndexValue: Owned<Node>, typExprFieldDecorators: Owned<Node>[][], typExprTypeName: string, typExprOptionalFields: string[] }   // TypeObject
 	// Program root
-	| { programStmts: Owned<Node>[] }                                     // Program
+	| { programStmts: Owned<Node>[], whenReadNames?: string[], whenReadLocations?: SourceLocation[] } // Program
 	// Actor (appended after Program to preserve union discriminant ordering)
 	| { actorName: string, actorBody: Owned<Node>[], nameLocation: SourceLocation } // ActorDecl
 	// SERIALIZE A2 — macro multi-decl emission
@@ -936,7 +936,7 @@ export type ConstructorDeclData = { ctorParams: string[], ctorParamTypes: string
 export type ExternDeclData = { externKind: ExternKind, externName: string, nativeName: string, externType: string };
 export type MacroDeclData = { macroDeclName: string, macroDeclParams: string[], macroDeclParamTypes: string[], macroDeclTypeParams: string, macroDeclReturnType: string, macroDeclBody: Owned<Node> };
 export type DecoratedDeclData = { decorators: Owned<Node>[], decoratedNode: Owned<Node> };
-export type ProgramData = { programStmts: Owned<Node>[] };
+export type ProgramData = { programStmts: Owned<Node>[], whenReadNames?: string[], whenReadLocations?: SourceLocation[] };
 export type SpliceManyData = { spliceNodes: Owned<Node>[] };
 export type DeferStmtData = { deferExpr: Owned<Node> };
 export type ThrowStmtData = { throwArg: Owned<Node> };

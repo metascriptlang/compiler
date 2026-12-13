@@ -1,6 +1,6 @@
 // @maxrss: 30
-// @maxatomics(darwin-arm64) 31
-// @maxatomics(linux-x86_64) 28
+// @maxatomics(darwin-arm64) 23
+// @maxatomics(linux-x86_64) 19
 // @stdout: clean-loop acc=669994
 // note: Real program: 3M-iteration string/array work that must stay flat. The always-green control — if this leaks, the harness or a core RC path regressed.
 

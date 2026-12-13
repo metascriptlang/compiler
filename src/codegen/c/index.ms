@@ -328,7 +328,7 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 
 const CLAIM_LOOP_THREAD = "  msClaimLoopThread();";
 
-// Targets linked with dispatchFull.c, the only dispatcher that has a loop thread.
+// Targets linked with the threaded dispatcher (std/core/promise/loop.cms), the only one that has a loop thread.
 function claimsLoopThread(targetOs: string): boolean {
 	return targetOs != "solana" && targetOs != "bare" && targetOs != "wasm" && targetOs != "emcc";
 }
@@ -380,14 +380,9 @@ export function genProjectDispatcher(
 		if (output.immortalizes) immortalizes = true;
 	}
 
-	// Include stdint.h for int32_t, drc.h for msOrcCollect, system.h for msTestErrorFlag + async futures
+	// Include stdint.h for int32_t, the runtime header for msOrcCollect, msTestErrorFlag + async futures
 	addLine(b, "#include <stdint.h>");
-	if (manualMemory) {
-		addLine(b, "#include \"runtime/manual.h\"");
-	} else {
-		addLine(b, "#include \"runtime/drc.h\"");
-		addLine(b, "#include \"runtime/core/system.h\"");
-	}
+	addLine(b, manualMemory ? "#include \"runtime/manual.h\"" : "#include \"runtime/core/system.h\"");
 	if (targetOs == "solana") addLine(b, "#include \"runtime/solana/solana.h\"");
 	const loadsItself = noMain && loadsLibraryItself(targetOs);
 	if (noMain) {

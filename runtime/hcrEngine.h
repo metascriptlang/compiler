@@ -5,8 +5,6 @@
 #include "runtime/core/system.h"
 
 void msHcrLaunch(const char* dir, const char* stem);
-msString msHcrLaunchDir(void);
-msString msHcrLaunchStem(void);
 
 int32_t msHcrGuardRun(msClosure body);
 int32_t msHcrGuardInit(void* raw);

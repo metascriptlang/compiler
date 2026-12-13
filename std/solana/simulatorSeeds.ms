@@ -1,10 +1,7 @@
 import { msSolLoadU64, msSolSeedRowAddress, msSolSeedRowLength, msSolSeedRowSet, msSolSpanAddress, msSolStoreU8, msSolStringAddress, msSolStringLength, msSolWordsAddress } from "./memory";
 
 when (solana) {
-	@include("runtime/solana/solana.h");
-
-	extern function msSolSha256(slices: uint64, count: uint64, out: uint64): uint64;
-	extern function msSolCurveValidatePoint(curve: uint64, point: uint64, result: uint64): uint64;
+	import { msSolCurveValidatePoint, msSolSha256 } from "./syscalls";
 }
 
 when (!solana) {
@@ -87,7 +84,6 @@ const MAX_SEED_LENGTH: uint64 = 32;
 	return 1;
 }
 
-@exportName("msSolSeedStageInPlaceAt")
 export function seedStageInPlace(table: uint64, count: uint64, bump: uint64, program: uint64): uint64 {
 	const used = count - 3;
 	if (count < 3 || !lengthsFit(table, used, MAX_SEEDS - 1)) { return MAX_SEEDS; }
@@ -105,19 +101,17 @@ export function seedStageInPlace(table: uint64, count: uint64, bump: uint64, pro
 	return 0;
 }
 
-@exportName("msSolDeriveAddressAt")
 export function deriveAddressAt(input: uint64, last: uint64, table: uint64, count: uint64, bump: uint64, program: uint64, out: uint64): uint64 {
 	if (hashAddress(input, last, table, count, bump, program, out) != 0) { return 2; }
 	return offCurve(out) ? 0 : 1;
 }
 
 @inline export function deriveAddress(table: uint64, count: uint64, bump: uint64, program: uint64, out: uint64): uint64 {
-	let words: uint64[36] = [];
-	let last: uint8[1] = [];
+	@noInit let words: uint64[36];
+	@noInit let last: uint8[1];
 	return deriveAddressAt(msSolWordsAddress(words), msSolSpanAddress(last), table, count, bump, program, out);
 }
 
-@exportName("msSolFindAddressAt")
 export function findAddressAt(input: uint64, table: uint64, count: uint64, program: uint64, out: uint64, bumpOut: uint64): uint64 {
 	if (!stage(input, table, count, MAX_SEEDS - 1)) { return 2; }
 	slot(input, count, bumpOut, program);
@@ -125,11 +119,10 @@ export function findAddressAt(input: uint64, table: uint64, count: uint64, progr
 }
 
 @inline export function findAddress(table: uint64, count: uint64, program: uint64, out: uint64, bumpOut: uint64): uint64 {
-	let words: uint64[36] = [];
+	@noInit let words: uint64[36];
 	return findAddressAt(msSolWordsAddress(words), table, count, program, out, bumpOut);
 }
 
-@exportName("msSolFindExpectedAddressAt")
 export function findExpectedAddressAt(input: uint64, hash: uint64, table: uint64, count: uint64, program: uint64, expected: uint64, bumpOut: uint64): uint64 {
 	if (!stage(input, table, count, MAX_SEEDS - 1)) { return 2; }
 	slot(input, count, bumpOut, program);
@@ -137,12 +130,11 @@ export function findExpectedAddressAt(input: uint64, hash: uint64, table: uint64
 }
 
 @inline export function findExpectedAddress(table: uint64, count: uint64, program: uint64, expected: uint64, bumpOut: uint64): uint64 {
-	let words: uint64[36] = [];
-	let hash: uint8[32] = [];
+	@noInit let words: uint64[36];
+	@noInit let hash: uint8[32];
 	return findExpectedAddressAt(msSolWordsAddress(words), msSolSpanAddress(hash), table, count, program, expected, bumpOut);
 }
 
-@exportName("msSolFindCanonicalAddressAt")
 export function findCanonicalAddressAt(input: uint64, hash: uint64, table: uint64, count: uint64, program: uint64, expected: uint64, bumpOut: uint64): uint64 {
 	if (!stage(input, table, count, MAX_SEEDS - 1)) { return 2; }
 	slot(input, count, bumpOut, program);
@@ -150,34 +142,31 @@ export function findCanonicalAddressAt(input: uint64, hash: uint64, table: uint6
 }
 
 @inline export function findCanonicalAddress(table: uint64, count: uint64, program: uint64, expected: uint64, bumpOut: uint64): uint64 {
-	let words: uint64[36] = [];
-	let hash: uint8[32] = [];
+	@noInit let words: uint64[36];
+	@noInit let hash: uint8[32];
 	return findCanonicalAddressAt(msSolWordsAddress(words), msSolSpanAddress(hash), table, count, program, expected, bumpOut);
 }
 
-@exportName("msSolFindExpectedStagedAt")
 export function findExpectedStagedAt(hash: uint64, table: uint64, used: uint64, expected: uint64): uint64 {
 	if (used >= MAX_SEEDS) { return 2; }
 	return walkExpected(table, used, expected, msSolLoadU64(table + used * 16), hash);
 }
 
 @inline export function findExpectedStaged(table: uint64, used: uint64, expected: uint64): uint64 {
-	let hash: uint8[32] = [];
+	@noInit let hash: uint8[32];
 	return findExpectedStagedAt(msSolSpanAddress(hash), table, used, expected);
 }
 
-@exportName("msSolFindCanonicalStagedAt")
 export function findCanonicalStagedAt(hash: uint64, table: uint64, used: uint64, expected: uint64): uint64 {
 	if (used >= MAX_SEEDS) { return 2; }
 	return walkCanonical(table, used, expected, msSolLoadU64(table + used * 16), hash);
 }
 
 @inline export function findCanonicalStaged(table: uint64, used: uint64, expected: uint64): uint64 {
-	let hash: uint8[32] = [];
+	@noInit let hash: uint8[32];
 	return findCanonicalStagedAt(msSolSpanAddress(hash), table, used, expected);
 }
 
-@exportName("msSolHashIsStagedAt")
 export function hashIsStagedAt(out: uint64, table: uint64, used: uint64, bump: uint64, expected: uint64): uint64 {
 	if (used >= MAX_SEEDS) { return 2; }
 	msSolStoreU8(msSolLoadU64(table + used * 16), bump as uint8);
@@ -186,6 +175,6 @@ export function hashIsStagedAt(out: uint64, table: uint64, used: uint64, bump: u
 }
 
 @inline export function hashIsStaged(table: uint64, used: uint64, bump: uint64, expected: uint64): uint64 {
-	let hash: uint8[32] = [];
+	@noInit let hash: uint8[32];
 	return hashIsStagedAt(msSolSpanAddress(hash), table, used, bump, expected);
 }

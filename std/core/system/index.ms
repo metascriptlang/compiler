@@ -112,6 +112,9 @@ import "./drc/immortal";
 import "./drc/dispose";
 import "./drc/drop";
 import "./drc/lock";
+import "./drc/ledger";
+import "./drc/stat";
+import "./heap/pages";
 import "./numLitConv";
 when (hcr && c) {
 	import "../../hcr/threadVars";
@@ -123,34 +126,10 @@ import "./raise";
 extern function msAssertFail(msg: cstring, file: cstring, line: int32): void from "msAssertFail";
 
 @compilerFunc @throws
-extern function msAwaitSlotResult(slot: Ptr<void>): Ptr<void> from "msAwaitSlotResult";
-
-@compilerFunc @throws
 extern function msAwaitGroupCheckFailed(group: Ptr<void>): void from "msAwaitGroupCheckFailed";
 
 @compilerFunc @throws
-extern function msFutureCheckErr(fut: Ptr<void>): boolean from "msFutureCheckErr";
-
-@compilerFunc @throws
-extern function msFutureRead(fut: Ptr<void>): Ptr<void> from "msFutureRead";
-
-@compilerFunc @throws
 extern function msWaitFor(fut: Ptr<void>): Ptr<void> from "msWaitFor";
-
-@compilerFunc @throws
-extern function msFutureReadDouble(fut: Ptr<void>): number from "msFutureReadDouble";
-
-@compilerFunc @throws
-extern function msFutureReadInt32(fut: Ptr<void>): int32 from "msFutureReadInt32";
-
-@compilerFunc @throws
-extern function msFutureReadInt64(fut: Ptr<void>): int64 from "msFutureReadInt64";
-
-@compilerFunc @throws
-extern function msFutureReadBool(fut: Ptr<void>): boolean from "msFutureReadBool";
-
-@compilerFunc @throws
-extern function msFutureReadString(fut: Ptr<void>): string from "msFutureReadString";
 
 @compilerFunc
 extern function msFutureCompleteT(fut: Ptr<void>, sink value: Ptr<void>): void from "msFutureCompleteT";
@@ -211,27 +190,6 @@ extern function msStringAppendArr(dest: Ptr<void>, count: int32, ...parts: strin
 
 @compilerFunc @builtin("StringArrayFromArr")
 extern function msStringArrayFromArr(count: int32, ...parts: string[]): string[];
-
-@compilerFunc
-extern function msMsgCompleteDouble(fut: Ptr<void>, sink val: float64): void from "msMsgCompleteDouble";
-
-@compilerFunc
-extern function msMsgCompleteInt32(fut: Ptr<void>, sink val: int32): void from "msMsgCompleteInt32";
-
-@compilerFunc
-extern function msMsgCompleteInt64(fut: Ptr<void>, sink val: int64): void from "msMsgCompleteInt64";
-
-@compilerFunc
-extern function msMsgCompleteBool(fut: Ptr<void>, sink val: boolean): void from "msMsgCompleteBool";
-
-@compilerFunc
-extern function msMsgCompletePtr(fut: Ptr<void>, sink val: Ptr<void>): void from "msMsgCompletePtr";
-
-@compilerFunc
-extern function msMsgCompleteString(fut: Ptr<void>, sink val: string): void from "msMsgCompleteString";
-
-@compilerFunc
-extern function msMsgCompleteVoid(fut: Ptr<void>): void from "msMsgCompleteVoid";
 
 extern function codePointString(cp: int64): string from "msStringFromCodePoint";
 
@@ -1277,8 +1235,6 @@ extern function msShrAssignF64(lv: Ptr<void>, b: Ptr<void>): void;
 @compilerFunc
 extern function msArrDataAt(p: Ptr<void>, i: int64): Ptr<void>;
 @compilerFunc
-extern function msArrDataAtEither(c: boolean, a: Ptr<void>, b: Ptr<void>, i: int64): Ptr<void>;
-@compilerFunc
 extern function msBlockEnd(b: int64, len: int64): int64;
 @compilerFunc
 extern function msBlockEndOf(b: int64, len: int64, size: int64): int64;
@@ -1535,30 +1491,6 @@ extern function msDotSubI64(acc: Ptr<void>, a: Ptr<void>, b: Ptr<void>, s: Ptr<v
 extern function msShrUAssignF64(lv: Ptr<void>, b: Ptr<void>): void;
 
 @compilerFunc
-extern function msBoxDouble(v: float64): Ptr<void>;
-
-@compilerFunc
-extern function msBoxInt32(v: int32): Ptr<void>;
-
-@compilerFunc
-extern function msBoxInt64(v: int64): Ptr<void>;
-
-@compilerFunc
-extern function msBoxBool(v: boolean): Ptr<void>;
-
-@compilerFunc
-extern function msUnboxDouble(p: Ptr<void>): float64;
-
-@compilerFunc
-extern function msUnboxInt32(p: Ptr<void>): int32;
-
-@compilerFunc
-extern function msUnboxInt64(p: Ptr<void>): int64;
-
-@compilerFunc
-extern function msUnboxBool(p: Ptr<void>): boolean;
-
-@compilerFunc
 extern function msUnboxString(p: Ptr<void>): string;
 
 @compilerFunc
@@ -1574,9 +1506,6 @@ extern function msFutureCompleteVoid(fp: Ptr<void>): void;
 extern function msFutureFail(fp: Ptr<void>, err: Ptr<void>): void;
 
 @compilerFunc
-extern function msFutureFinished(fp: Ptr<void>): boolean;
-
-@compilerFunc
 extern function msFutureDrcDestroy(f: Ptr<void>): void;
 
 @compilerFunc
@@ -1586,34 +1515,13 @@ extern function msMaybeAccess(m: Ptr<void>, head: string, labels: string): Ptr<v
 extern function msMaybeAccessVal(m: Ptr<void>, head: string, labels: string): Ptr<void>;
 
 @compilerFunc
-extern function msFutureValueAt(fp: Ptr<void>): Ptr<void>;
-
-@compilerFunc
-extern function msFutureBoxAt(fp: Ptr<void>): Ptr<void>;
-
-@compilerFunc
-extern function msFutureOwnsValue(fp: Ptr<void>): boolean;
-
-@compilerFunc
 extern function msFutureSetValueDrop(fp: Ptr<void>, drop: () => void): void;
-
-@compilerFunc
-extern function msFutureDropUnread(sink fp: Ptr<void>, drop: () => void): Ptr<void>;
-
-@compilerFunc
-extern function msFutureValueTracedAsRef(fp: Ptr<void>): void;
-
-@compilerFunc
-extern function msFutureValueTracedAsClosure(fp: Ptr<void>): void;
 
 @compilerFunc
 extern function msActorLendFuture(sink fp: Ptr<void>): Ptr<void>;
 
 @compilerFunc
 extern function msFutureKeepLent(fp: Ptr<void>, sink lent: Ptr<void>, op: int32): void;
-
-@compilerFunc
-extern function msFutureTakeRaw(fp: Ptr<void>): Ptr<void>;
 
 @compilerFunc
 extern function msFutureTakeStringRaw(fp: Ptr<void>): string;
@@ -1742,9 +1650,6 @@ extern function msSpawnSlotSubmit(s: Ptr<void>, slot: int32, fn: () => void): vo
 extern function msSpawnTaskSubmit(group: Ptr<void>, slot: int32, fn: () => void): void;
 
 @compilerFunc
-extern function msSpawnCheckCancel(g: Ptr<void>): boolean;
-
-@compilerFunc
 extern function msAwaitGroupInit(n: int32): Ptr<void>;
 
 @compilerFunc
@@ -1761,15 +1666,6 @@ extern function msAwaitGroupArmDeadline(g: Ptr<void>, timeoutMs: int64): void;
 
 @compilerFunc
 extern function msAwaitGroupDisarmDeadline(g: Ptr<void>): void;
-
-@compilerFunc
-extern function msAwaitGroupResult(g: Ptr<void>, slot: int32): Ptr<void>;
-
-@compilerFunc
-extern function msAwaitGroupSetDoneFut(g: Ptr<void>, fut: Ptr<void>): void;
-
-@compilerFunc
-extern function msAwaitGroupTimedOut(g: Ptr<void>): boolean;
 
 @compilerFunc
 extern function msAwaitSlotCreate(n: int32): Ptr<void>;
@@ -1840,9 +1736,6 @@ extern function msActorCtorEnter(pid: int64): void;
 @compilerFunc
 extern function msActorCtorLeave(pid: int64): void;
 
-@compilerFunc
-extern function msActorSendOrDrop(a: Ptr<void>, msg: Ptr<void>, drop: Ptr<void>): void;
-
 when (c) {
 	extern struct msActor { trapExits: boolean; }
 	extern function msHazardClear(p: Ptr<msActor>): void;
@@ -1867,15 +1760,6 @@ extern function msActorSetSystemMsgHandler(actor: Ptr<void>, fn: Ptr<void>): voi
 
 @compilerFunc
 extern function msMsgAllocSized(kind: int32, replyFut: Ptr<void>, argCount: int32): Ptr<void>;
-
-@compilerFunc
-extern function msMsgKind(msg: Ptr<void>): int32;
-
-@compilerFunc
-extern function msMsgReplyFuture(msg: Ptr<void>): Ptr<void>;
-
-@compilerFunc
-extern function msMsgCompleteFailed(fut: Ptr<void>, err: Ptr<void>): void;
 
 @compilerFunc
 extern function msNoteOrphanError(err: Ptr<void>): void;
@@ -1915,9 +1799,6 @@ extern function msMsgSetString(m: Ptr<void>, idx: int32, s: string): void;
 
 @compilerFunc
 extern function msMsgSetPtr(m: Ptr<void>, idx: int32, val: Ptr<void>): void;
-
-@compilerFunc
-extern function msMsgSetPtrShared(m: Ptr<void>, idx: int32, val: Ptr<void>): void;
 
 @compilerFunc
 extern function msPrintln(s: string): void;
@@ -1962,3 +1843,129 @@ export template `!=`<T>(a: T, b: T): boolean { return !(a == b); }
 export template `>`<T>(a: T, b: T): boolean { return b < a; }
 export template `>=`<T>(a: T, b: T): boolean { return b <= a; }
 
+when (bare || solana || wasm || emcc) {
+	@compilerFunc
+	extern function msMsgCompleteDouble(fut: Ptr<void>, sink val: float64): void from "msMsgCompleteDouble";
+
+	@compilerFunc
+	extern function msMsgCompleteInt32(fut: Ptr<void>, sink val: int32): void from "msMsgCompleteInt32";
+
+	@compilerFunc
+	extern function msMsgCompleteInt64(fut: Ptr<void>, sink val: int64): void from "msMsgCompleteInt64";
+
+	@compilerFunc
+	extern function msMsgCompleteBool(fut: Ptr<void>, sink val: boolean): void from "msMsgCompleteBool";
+
+	@compilerFunc
+	extern function msMsgCompletePtr(fut: Ptr<void>, sink val: Ptr<void>): void from "msMsgCompletePtr";
+
+	@compilerFunc
+	extern function msMsgCompleteString(fut: Ptr<void>, sink val: string): void from "msMsgCompleteString";
+
+	@compilerFunc
+	extern function msMsgCompleteBigInt(fut: Ptr<void>, sink val: bigint): void from "msMsgCompleteBigInt";
+
+	@compilerFunc
+	extern function msMsgCompleteVoid(fut: Ptr<void>): void from "msMsgCompleteVoid";
+
+	@compilerFunc
+	extern function msActorSendOrDrop(a: Ptr<void>, msg: Ptr<void>, drop: Ptr<void>): void;
+
+	@compilerFunc
+	extern function msMsgKind(msg: Ptr<void>): int32;
+
+	@compilerFunc
+	extern function msMsgReplyFuture(msg: Ptr<void>): Ptr<void>;
+
+	@compilerFunc
+	extern function msMsgCompleteFailed(fut: Ptr<void>, err: Ptr<void>): void;
+
+	@compilerFunc
+	extern function msMsgSetPtrShared(m: Ptr<void>, idx: int32, val: Ptr<void>): void;
+}
+
+when (!c) {
+	@compilerFunc @throws
+	extern function msFutureRead(fut: Ptr<void>): Ptr<void> from "msFutureRead";
+
+	@compilerFunc @throws
+	extern function msFutureReadDouble(fut: Ptr<void>): number from "msFutureReadDouble";
+
+	@compilerFunc @throws
+	extern function msFutureReadInt32(fut: Ptr<void>): int32 from "msFutureReadInt32";
+
+	@compilerFunc @throws
+	extern function msFutureReadInt64(fut: Ptr<void>): int64 from "msFutureReadInt64";
+
+	@compilerFunc @throws
+	extern function msFutureReadBool(fut: Ptr<void>): boolean from "msFutureReadBool";
+
+	@compilerFunc @throws
+	extern function msFutureReadString(fut: Ptr<void>): string from "msFutureReadString";
+
+	@compilerFunc
+	extern function msFutureValueAt(fp: Ptr<void>): Ptr<void>;
+
+	@compilerFunc
+	extern function msFutureBoxAt(fp: Ptr<void>): Ptr<void>;
+
+	@compilerFunc
+	extern function msFutureOwnsValue(fp: Ptr<void>): boolean;
+
+	@compilerFunc
+	extern function msFutureDropUnread(sink fp: Ptr<void>, drop: () => void): Ptr<void>;
+
+	@compilerFunc
+	extern function msFutureValueTracedAsRef(fp: Ptr<void>): void;
+
+	@compilerFunc
+	extern function msFutureValueTracedAsClosure(fp: Ptr<void>): void;
+
+	@compilerFunc
+	extern function msFutureTakeRaw(fp: Ptr<void>): Ptr<void>;
+
+	@compilerFunc @throws
+	extern function msAwaitSlotResult(slot: Ptr<void>): Ptr<void> from "msAwaitSlotResult";
+
+	@compilerFunc @throws
+	extern function msFutureCheckErr(fut: Ptr<void>): boolean from "msFutureCheckErr";
+
+	@compilerFunc
+	extern function msBoxDouble(v: float64): Ptr<void>;
+
+	@compilerFunc
+	extern function msBoxInt32(v: int32): Ptr<void>;
+
+	@compilerFunc
+	extern function msBoxInt64(v: int64): Ptr<void>;
+
+	@compilerFunc
+	extern function msBoxBool(v: boolean): Ptr<void>;
+
+	@compilerFunc
+	extern function msUnboxDouble(p: Ptr<void>): float64;
+
+	@compilerFunc
+	extern function msUnboxInt32(p: Ptr<void>): int32;
+
+	@compilerFunc
+	extern function msUnboxInt64(p: Ptr<void>): int64;
+
+	@compilerFunc
+	extern function msUnboxBool(p: Ptr<void>): boolean;
+
+	@compilerFunc
+	extern function msFutureFinished(fp: Ptr<void>): boolean;
+
+	@compilerFunc
+	extern function msSpawnCheckCancel(g: Ptr<void>): boolean;
+
+	@compilerFunc
+	extern function msAwaitGroupResult(g: Ptr<void>, slot: int32): Ptr<void>;
+
+	@compilerFunc
+	extern function msAwaitGroupSetDoneFut(g: Ptr<void>, fut: Ptr<void>): void;
+
+	@compilerFunc
+	extern function msAwaitGroupTimedOut(g: Ptr<void>): boolean;
+}

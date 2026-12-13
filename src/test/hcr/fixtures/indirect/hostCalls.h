@@ -2,15 +2,19 @@
 #define HCR_FIXTURE_HOST_CALLS_H
 
 #include <string.h>
-#include "runtime/hcr.h"
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+#include <stdint.h>
 #include "runtime/core/string.h"
 
 #if defined(_WIN32)
-static inline void* hcrFixtureCore(void) { return (void*)GetModuleHandleA("module.core" MS_HCR_IMAGE_EXT); }
+static inline void* hcrFixtureCore(const char* name) { return (void*)GetModuleHandleA(name); }
 #else
-static inline void* hcrFixtureCore(void) { return dlopen("module.core" MS_HCR_IMAGE_EXT, RTLD_NOW | RTLD_NOLOAD); }
+static inline void* hcrFixtureCore(const char* name) { return dlopen(name, RTLD_NOW | RTLD_NOLOAD); }
 #endif
-static inline msString hcrFixtureImageExt(void) { return msStringFromCStr(MS_HCR_IMAGE_EXT); }
 static inline void hcrFixtureCallName(void* raw, const char* name) { ((void (*)(const char*))raw)(name); }
 static inline int32_t hcrFixtureCallNameInt(void* raw, const char* name) { return ((int32_t (*)(const char*))raw)(name); }
 

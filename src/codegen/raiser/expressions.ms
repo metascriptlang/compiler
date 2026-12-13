@@ -3865,13 +3865,17 @@ function compileTypedArraySpan(s: RaiserCompState, view: Node): int32 {
 
 // The bytes a view reads: its own until it is shared, then its buffer's.
 function typedArrayPayload(s: RaiserCompState, viewReg: int32, viewType: Type | null): int32 {
+	const storageType = declaredFieldType(viewType, "storage");
+	const storageReg = loadFieldOf(s, viewReg, viewType, "storage");
 	const bytesReg = allocRef(s);
-	const storeReg = loadFieldOf(s, viewReg, viewType, "store");
+	const storeReg = loadFieldOf(s, storageReg, storageType, "store");
 	const unshared = emitBranchIfFalsy(s, storeReg);
-	emitInst(s, raiserABC(RaiserOpcode.Move, bytesReg, loadFieldOf(s, storeReg, nonNullMemberOfNullable(declaredFieldType(viewType, "store")), "bytes"), 0));
+	const storeType = nonNullMemberOfNullable(declaredFieldType(storageType, "store"));
+	const payloadReg = loadFieldOf(s, storeReg, storeType, "payload");
+	emitInst(s, raiserABC(RaiserOpcode.Move, bytesReg, loadFieldOf(s, payloadReg, declaredFieldType(storeType, "payload"), "bytes"), 0));
 	const done = emitJumpPlaceholder(s);
 	patchJumpTo(s, unshared, codeLen(s));
-	emitInst(s, raiserABC(RaiserOpcode.Move, bytesReg, loadFieldOf(s, viewReg, viewType, "own"), 0));
+	emitInst(s, raiserABC(RaiserOpcode.Move, bytesReg, loadFieldOf(s, storageReg, storageType, "own"), 0));
 	patchJumpTo(s, done, codeLen(s));
 	return bytesReg;
 }

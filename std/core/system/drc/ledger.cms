@@ -1,0 +1,241 @@
+when (drcLedger) {
+	@include("runtime/drc.h");
+	@include("pthread.h");
+
+	extern struct TypeInfo from "msTypeInfo" { name: cstring | null; destroyFn: Ptr<void> | null; }
+	extern struct RefHeader from "msRefHeader" { type: Readonly<Ptr<TypeInfo>> | null; }
+	extern struct FILE;
+	extern const stderr: Ptr<FILE>;
+	extern struct Lock from "pthread_mutex_t" {}
+	extern type Count: int64 from "long long";
+	type TypeRef = Readonly<Ptr<TypeInfo>> | null;
+
+	extern const MS_LEDGER_RC_INC: int32;
+	extern const MS_LEDGER_RC_DEC: int32;
+	extern const MS_LEDGER_SHARE_INC: int32;
+	extern const MS_LEDGER_SHARE_DEC: int32;
+	extern const MS_LEDGER_ROOT_REG: int32;
+	extern const MS_LEDGER_THREAD_START: int32;
+	extern const MS_LEDGER_COUNTERS: int32;
+	extern const __ATOMIC_RELAXED: int32;
+
+	extern function msHeader(p: Ptr<void>): Ptr<RefHeader>;
+	extern function pthread_mutex_lock(ref lock: Lock): int32;
+	extern function pthread_mutex_unlock(ref lock: Lock): int32;
+	extern function atexit(handler: CFunction<() => void>): int32;
+	extern function abort(): never;
+	extern function flushErrors(file: Ptr<FILE>): int32 from "fflush";
+	extern function __atomic_fetch_add<T>(ref slot: T, value: T, order: int32): T;
+	extern function __atomic_load_n<T>(ref slot: T, order: int32): T;
+	extern function errorText(format: cstring): void from "msErrorf";
+	extern function errorSetFull(format: cstring): void from "msErrorf";
+	extern function errorDoubleDestroy(format: cstring, name: cstring, cell: Ptr<void>): void from "msErrorf";
+	extern function errorFamily(format: cstring, op: cstring, name: cstring, cell: Ptr<void>, state: cstring): void from "msErrorf";
+	extern function errorImmortal(format: cstring, op: cstring, name: cstring, cell: Ptr<void>): void from "msErrorf";
+	extern function errorRow(format: cstring, name: cstring, allocated: Count, destroyed: Count, hooks: int32): void from "msErrorf";
+	extern function errorCounts(format: cstring, a: Count, b: Count, c: Count, d: Count, e: Count, f: Count): void from "msErrorf";
+	extern function errorTotal(format: cstring, allocated: Count, destroyed: Count): void from "msErrorf";
+
+	const SET_EMPTY: uint8 = 0;
+	const SET_USED: uint8 = 1;
+	const SET_TOMB: uint8 = 2;
+	const ROWS = 4096;
+	const COUNTERS = 6;
+
+	@codegenDecl("$# $# = PTHREAD_MUTEX_INITIALIZER")
+	let ledgerMutex: Lock;
+
+	@intDefine const drcLedgerSetSize: uint64 = 1048576;
+	let setKey: Ptr<void>[drcLedgerSetSize];
+	let setState: uint8[drcLedgerSetSize];
+	let rowType: TypeRef[4096];
+	let rowAllocated: int64[4096];
+	let rowDestroyed: int64[4096];
+	let rowCount: int32 = 0;
+	let counter: int64[6];
+	let dumpRegistered: boolean = false;
+
+	@exportName("msImmortalsReleasing")
+	let immortalsReleasing: boolean = false;
+
+	@checks(false)
+	function failLoud(format: cstring): never {
+		errorSetFull(format);
+		flushErrors(stderr);
+		abort();
+	}
+
+	@inline @checks(false)
+	function setMask(): uint64 {
+		return drcLedgerSetSize - 1;
+	}
+
+	@inline @checks(false)
+	function hashSlot(p: Ptr<void>): uint64 {
+		let x = p as uint64;
+		x = x ^ (x >> 33);
+		x = x * 0xff51afd7ed558ccd;
+		x = x ^ (x >> 33);
+		return x & setMask();
+	}
+
+	@checks(false)
+	function setContains(p: Ptr<void>): boolean {
+		let i = hashSlot(p);
+		for (let n: uint64 = 0; n < drcLedgerSetSize; n += 1) {
+			if (setState[i] == SET_EMPTY) return false;
+			if (setState[i] == SET_USED && setKey[i] == p) return true;
+			i = (i + 1) & setMask();
+		}
+		return false;
+	}
+
+	@checks(false)
+	function setInsert(p: Ptr<void>): void {
+		let i = hashSlot(p);
+		for (let n: uint64 = 0; n < drcLedgerSetSize; n += 1) {
+			if (setState[i] != SET_USED) {
+				setKey[i] = p;
+				setState[i] = SET_USED;
+				return;
+			}
+			if (setKey[i] == p) return;
+			i = (i + 1) & setMask();
+		}
+		failLoud("\nNIM-GUARD LEDGER: pointer set full — raise -d:drcLedgerSetSize\n");
+	}
+
+	@checks(false)
+	function setRemove(p: Ptr<void>): void {
+		let i = hashSlot(p);
+		for (let n: uint64 = 0; n < drcLedgerSetSize; n += 1) {
+			if (setState[i] == SET_EMPTY) return;
+			if (setState[i] == SET_USED && setKey[i] == p) {
+				setState[i] = SET_TOMB;
+				return;
+			}
+			i = (i + 1) & setMask();
+		}
+	}
+
+	@checks(false)
+	function rowIdx(type: TypeRef): int32 {
+		for (let i: int32 = 0; i < rowCount; i += 1) {
+			if (rowType[i] == type) return i;
+		}
+		if (rowCount < ROWS) {
+			const i = rowCount;
+			rowCount += 1;
+			rowType[i] = type;
+			rowAllocated[i] = 0;
+			rowDestroyed[i] = 0;
+			return i;
+		}
+		return -1;
+	}
+
+	@checks(false)
+	function rowName(type: TypeRef): cstring {
+		if (type == null) return "<untyped>";
+		const name = type[0].name;
+		return name != null ? name : "<unnamed>";
+	}
+
+	@exportName("msLedgerCount")
+	@checks(false)
+	function ledgerCount(which: int32): void {
+		__atomic_fetch_add(counter[which], 1, __ATOMIC_RELAXED);
+	}
+
+	@checks(false)
+	function counterRead(which: int32): int64 {
+		return __atomic_load_n(counter[which], __ATOMIC_RELAXED);
+	}
+
+	@checks(false)
+	function dump(): void {
+		pthread_mutex_lock(ledgerMutex);
+		let totalAllocated: int64 = 0;
+		let totalDestroyed: int64 = 0;
+		for (let i: int32 = 0; i < rowCount; i += 1) {
+			const type = rowType[i];
+			errorRow("LEDGER %s alloc=%lld destroy=%lld hooks=%d\n", rowName(type), rowAllocated[i] as Count, rowDestroyed[i] as Count,
+				type != null && type[0].destroyFn != null ? 1 : 0);
+			totalAllocated += rowAllocated[i];
+			totalDestroyed += rowDestroyed[i];
+		}
+		errorCounts("LEDGER COUNTS rc_inc=%lld rc_dec=%lld share_inc=%lld share_dec=%lld root_reg=%lld thread_start=%lld\n",
+			counterRead(MS_LEDGER_RC_INC) as Count, counterRead(MS_LEDGER_RC_DEC) as Count,
+			counterRead(MS_LEDGER_SHARE_INC) as Count, counterRead(MS_LEDGER_SHARE_DEC) as Count,
+			counterRead(MS_LEDGER_ROOT_REG) as Count, counterRead(MS_LEDGER_THREAD_START) as Count);
+		errorTotal("LEDGER TOTAL alloc=%lld destroy=%lld\n", totalAllocated as Count, totalDestroyed as Count);
+		flushErrors(stderr);
+		pthread_mutex_unlock(ledgerMutex);
+	}
+
+	@exportName("msLedgerReport")
+	@checks(false)
+	function ledgerReport(): void {
+		dump();
+	}
+
+	@checks(false)
+	function registerDump(): void {
+		if (!dumpRegistered) {
+			dumpRegistered = true;
+			atexit(dump);
+		}
+	}
+
+	@exportName("msLedgerAlloc")
+	@checks(false)
+	function ledgerAlloc(p: Ptr<void> | null, type: TypeRef): void {
+		if (p == null) return;
+		pthread_mutex_lock(ledgerMutex);
+		registerDump();
+		setRemove(p);
+		const idx = rowIdx(type);
+		if (idx >= 0) rowAllocated[idx] += 1;
+		pthread_mutex_unlock(ledgerMutex);
+	}
+
+	@exportName("msLedgerDestroy")
+	@checks(false)
+	function ledgerDestroy(p: Ptr<void> | null, type: TypeRef): void {
+		if (p == null) return;
+		pthread_mutex_lock(ledgerMutex);
+		if (setContains(p)) failDoubleDestroy(type, p);
+		setInsert(p);
+		const idx = rowIdx(type);
+		if (idx >= 0) rowDestroyed[idx] += 1;
+		pthread_mutex_unlock(ledgerMutex);
+	}
+
+	@checks(false)
+	function failDoubleDestroy(type: TypeRef, p: Ptr<void>): never {
+		errorDoubleDestroy("\nNIM-GUARD LEDGER: DOUBLE-DESTROY of %s at %p\n", rowName(type), p);
+		flushErrors(stderr);
+		abort();
+	}
+
+	@exportName("msRcFamilyMismatch")
+	@checks(false)
+	function rcFamilyMismatch(p: Ptr<void>, wantAtomic: boolean, op: cstring): void {
+		errorFamily("\nNIM-GUARD LEDGER: RC-FAMILY MISMATCH %s of %s at %p: the cell's rc is %s\n", op, rowName(msHeader(p)[0].type), p,
+			wantAtomic ? "plain" : "atomic");
+		flushErrors(stderr);
+		abort();
+	}
+
+	@exportName("msPlainRcOnImmortal")
+	@checks(false)
+	function plainRcOnImmortal(p: Ptr<void>, op: cstring): void {
+		errorImmortal("\nNIM-GUARD LEDGER: PLAIN RC OP ON IMMORTAL %s of %s at %p: a count reached through Readonly took an op without the Ro flavor\n",
+			op, rowName(msHeader(p)[0].type), p);
+		flushErrors(stderr);
+		abort();
+	}
+
+	if (MS_LEDGER_COUNTERS != COUNTERS) failLoud("\nNIM-GUARD LEDGER: the counter enum changed — raise COUNTERS in std/core/system/drc/ledger.cms\n");
+	registerDump();
+}

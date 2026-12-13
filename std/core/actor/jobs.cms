@@ -10,9 +10,12 @@ when (!bare && !solana && !wasm && !emcc) {
 	extern struct msActor { jobs: Ptr<msActorJobs> | null; }
 	@threadLocal extern let msCurrentActor: Ptr<msActor> | null;
 
+	extern const actorBatch: int32 from "MS_ACTOR_BATCH";
+
 	extern function atomic_store_explicit(ref p: AtomicBool, v: uint8, order: int32): void;
 	extern function msActorJobPost(r: Ptr<msActorJob>): void;
 	extern function msActorJobUnref(r: Ptr<msActorJob>): void;
+	extern function msActorRunJobs(a: Ptr<msActor>, j: Ptr<msActorJobs>, budget: int32, awaited: Readonly<Ptr<void>> | null): int32;
 	extern function msActorPostJob(pid: int64, r: Ptr<msActorJob>): void;
 	extern function msActorJobsCancelTimer(j: Ptr<msActorJobs>, id: int64): void;
 	extern function msActorLendJoin(j: Ptr<msActorJobs>, chain: Ptr<void>): void;
@@ -73,5 +76,16 @@ when (!bare && !solana && !wasm && !emcc) {
 			const j = a.jobs;
 			if (j != null && j.lentLen > 0) msActorLendJoin(j, chain);
 		}
+	}
+
+	@exportName("msActorCurrentNoHoist")
+	function currentNoHoist(): Ptr<msActor> | null {
+		return msCurrentActor;
+	}
+
+	@exportName("msActorVisitRunJobs")
+	function visitRunJobs(a: Ptr<msActor>, awaited: Readonly<Ptr<void>> | null): boolean {
+		const j = a.jobs;
+		return j != null && msActorRunJobs(a, j, actorBatch, awaited) > 0;
 	}
 }

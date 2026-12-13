@@ -1,0 +1,238 @@
+when (drcStat) {
+	@include("runtime/drc.h");
+	@include("pthread.h");
+
+	extern struct TypeInfo from "msTypeInfo" { name: cstring | null; }
+	extern struct FILE;
+	extern struct Lock from "pthread_mutex_t" {}
+	extern type Count: uint64 from "unsigned long long";
+	type TypeRef = Readonly<Ptr<TypeInfo>> | null;
+
+	extern const MS_DS_COUNT: int32;
+	extern const MS_DS_ALLOC_BYTES: int32;
+	extern const MS_DS_CYC_REG: int32;
+	extern const MS_DS_ORC_DEC_LAST: int32;
+
+	extern function msMemAllocN0(count: uint64, size: uint64): Ptr<void>;
+	extern function msMemFree(p: Ptr<void> | null): void;
+	extern function pthread_mutex_lock(ref lock: Lock): int32;
+	extern function pthread_mutex_unlock(ref lock: Lock): int32;
+	extern function atexit(handler: CFunction<() => void>): int32;
+	extern function abort(): never;
+	extern function getenv(name: cstring): cstring | null;
+	extern function fopen(path: cstring, mode: cstring): Ptr<FILE> | null;
+	extern function fclose(file: Ptr<FILE>): int32;
+	extern function strlen(text: cstring): uint64;
+	extern function strcmp(a: cstring, b: cstring): int32;
+	extern function strcmpTail(a: Ptr<uint8>, b: cstring): int32 from "strcmp";
+	extern function memcmp(a: Readonly<Ptr<void>>, ref b: int64, size: uint64): int32;
+	extern function qsort(base: Ptr<void>, count: uint64, size: uint64, compare: CFunction<(a: Ptr<void>, b: Ptr<void>) => int32>): void;
+	extern function printCount(file: Ptr<FILE>, format: cstring, value: Count): int32 from "fprintf";
+	extern function printNamedCount(file: Ptr<FILE>, format: cstring, name: cstring, value: Count): int32 from "fprintf";
+	extern function printFlowCount(file: Ptr<FILE>, format: cstring, flow: cstring, metric: cstring, value: Count): int32 from "fprintf";
+	extern function printRowCount(file: Ptr<FILE>, format: cstring, flow: cstring, name: cstring, value: Count): int32 from "fprintf";
+
+	const TYPE_SLOTS = 1024;
+	const TOP_TYPES = 32;
+	const FLOWS = 17;
+
+	struct Block {
+		c: uint64[17];
+		cycOther: uint64;
+		cycType: TypeRef[1024];
+		cycCount: uint64[1024];
+		trcOther: uint64;
+		trcArray: uint64;
+		trcArrayEmpty: uint64;
+		trcType: TypeRef[1024];
+		trcCount: uint64[1024];
+		next: Ptr<Block> | null;
+	}
+	struct Row { name: cstring; count: uint64; }
+
+	let blocks: Ptr<Block> | null;
+	let zeroWord: int64 = 0;
+	@codegenDecl("$# $# = PTHREAD_MUTEX_INITIALIZER")
+	let statMutex: Lock;
+	@threadLocal let localBlock: Ptr<Block> | null;
+
+	@checks(false)
+	function local(): Ptr<Block> {
+		const mine = localBlock;
+		if (mine != null) return mine;
+		const b = msMemAllocN0(1, sizeof(Block) as uint64) as Ptr<Block>;
+		if (b == null) abort();
+		pthread_mutex_lock(statMutex);
+		b[0].next = blocks;
+		blocks = b;
+		pthread_mutex_unlock(statMutex);
+		localBlock = b;
+		return b;
+	}
+
+	@exportName("msDrcStatAdd")
+	@checks(false)
+	function statAdd(id: int32, n: uint64): void {
+		local()[0].c[id] += n;
+	}
+
+	@checks(false)
+	function bump(b: Ptr<Block>, traced: boolean, type: TypeRef): void {
+		let i = ((type as uint64) >> 4) & (TYPE_SLOTS - 1);
+		for (let n = 0; n < TYPE_SLOTS; n += 1) {
+			if (traced) {
+				if (b[0].trcType[i] == type || b[0].trcType[i] == null) {
+					b[0].trcType[i] = type;
+					b[0].trcCount[i] += 1;
+					return;
+				}
+			} else {
+				if (b[0].cycType[i] == type || b[0].cycType[i] == null) {
+					b[0].cycType[i] = type;
+					b[0].cycCount[i] += 1;
+					return;
+				}
+			}
+			i = (i + 1) & (TYPE_SLOTS - 1);
+		}
+		if (traced) b[0].trcOther += 1;
+		else b[0].cycOther += 1;
+	}
+
+	@exportName("msDrcStatCycle")
+	@checks(false)
+	function statCycle(type: TypeRef): void {
+		const b = local();
+		b[0].c[MS_DS_CYC_REG] += 1;
+		bump(b, false, type);
+	}
+
+	@exportName("msDrcStatTraced")
+	@checks(false)
+	function statTraced(p: Readonly<Ptr<void>>, type: TypeRef): void {
+		const b = local();
+		bump(b, true, type);
+		const named = type != null ? type[0].name : null;
+		const n = named != null ? strlen(named) : 0;
+		if (named == null || n < 12 || strcmpTail((named as Ptr<uint8>) + (n - 12), "ArrayRefCell") != 0) return;
+		b[0].trcArray += 1;
+		if (memcmp(p, zeroWord, 8) == 0) b[0].trcArrayEmpty += 1;
+	}
+
+	@checks(false)
+	function rowCompare(a: Ptr<void>, b: Ptr<void>): int32 {
+		const x = a as Ptr<Row>;
+		const y = b as Ptr<Row>;
+		if (x[0].count != y[0].count) return x[0].count < y[0].count ? 1 : -1;
+		return strcmp(x[0].name, y[0].name);
+	}
+
+	@checks(false)
+	function rows(traced: boolean, cap: uint64, nrows: Ptr<uint64>): Ptr<Row> {
+		const out = msMemAllocN0(cap + 1, sizeof(Row) as uint64) as Ptr<Row>;
+		let n: uint64 = 0;
+		let b = blocks;
+		while (b != null) {
+			for (let i = 0; i < TYPE_SLOTS; i += 1) {
+				const type = traced ? b[0].trcType[i] : b[0].cycType[i];
+				if (type == null) continue;
+				const named = type[0].name;
+				const name: cstring = named != null ? named : "<unnamed>";
+				let k: uint64 = 0;
+				while (k < n && strcmp(out[k].name, name) != 0) k += 1;
+				if (k == n) {
+					out[k].name = name;
+					n += 1;
+				}
+				out[k].count += traced ? b[0].trcCount[i] : b[0].cycCount[i];
+			}
+			b = b[0].next;
+		}
+		qsort(out, n, sizeof(Row) as uint64, rowCompare);
+		nrows[0] = n;
+		return out;
+	}
+
+	@checks(false)
+	function printRows(file: Ptr<FILE>, flow: cstring, table: Ptr<Row>, nrows: uint64, other: uint64): void {
+		let rest = other;
+		for (let k: uint64 = 0; k < nrows; k += 1) {
+			if (k < TOP_TYPES) printRowCount(file, "drc\t%s.%s\tcount\t%llu\n", flow, table[k].name, table[k].count as Count);
+			else rest += table[k].count;
+		}
+		printNamedCount(file, "drc\t%s.other\tcount\t%llu\n", flow, rest as Count);
+	}
+
+	@checks(false)
+	function flowName(i: int32): cstring {
+		switch (i) {
+			case 0: return "alloc";
+			case 1: return "alloc";
+			case 2: return "free";
+			case 3: return "rc.inc";
+			case 4: return "rc.dec";
+			case 5: return "rc.incAtomic";
+			case 6: return "rc.decAtomic";
+			case 7: return "rc.incCyclic";
+			case 8: return "orc.decLast";
+			case 9: return "orc.decLast.true";
+			case 10: return "cycle.register";
+			case 11: return "collect";
+			case 12: return "collect.traced";
+			case 13: return "collect.freed";
+			case 14: return "collect.bufferGrow";
+			case 15: return "rc.roInc";
+			default: return "rc.roDec";
+		}
+	}
+
+	@checks(false)
+	function dump(): void {
+		const path = getenv("MS_DRC_STAT");
+		if (path == null || strlen(path) == 0) return;
+		const file = fopen(path, "a");
+		if (file == null) return;
+		pthread_mutex_lock(statMutex);
+		let total: uint64[17] = [];
+		let other: uint64 = 0;
+		let cap: uint64 = 0;
+		let b = blocks;
+		while (b != null) {
+			for (let i = 0; i < FLOWS; i += 1) total[i] += b[0].c[i];
+			other += b[0].cycOther;
+			for (let i = 0; i < TYPE_SLOTS; i += 1) if (b[0].cycType[i] != null) cap += 1;
+			b = b[0].next;
+		}
+		const nrows = msMemAllocN0(1, 8) as Ptr<uint64>;
+		let table = rows(false, cap, nrows);
+		for (let i = 0; i < FLOWS; i += 1) {
+			printFlowCount(file, "drc\t%s\t%s\t%llu\n", flowName(i), i == MS_DS_ALLOC_BYTES ? "bytes" : "count", total[i] as Count);
+		}
+		printCount(file, "drc\trc.decCyclic\tcount\t%llu\n", total[MS_DS_ORC_DEC_LAST] as Count);
+		printRows(file, "cycle.register", table, nrows[0], other);
+		msMemFree(table);
+		let trcOther: uint64 = 0;
+		let trcArray: uint64 = 0;
+		let trcArrayEmpty: uint64 = 0;
+		let trcCap: uint64 = 0;
+		b = blocks;
+		while (b != null) {
+			trcOther += b[0].trcOther;
+			trcArray += b[0].trcArray;
+			trcArrayEmpty += b[0].trcArrayEmpty;
+			for (let i = 0; i < TYPE_SLOTS; i += 1) if (b[0].trcType[i] != null) trcCap += 1;
+			b = b[0].next;
+		}
+		table = rows(true, trcCap, nrows);
+		printCount(file, "drc\tcollect.traced.arrayCell\tcount\t%llu\n", trcArray as Count);
+		printCount(file, "drc\tcollect.traced.arrayCellEmpty\tcount\t%llu\n", trcArrayEmpty as Count);
+		printRows(file, "collect.traced", table, nrows[0], trcOther);
+		msMemFree(table);
+		msMemFree(nrows);
+		pthread_mutex_unlock(statMutex);
+		fclose(file);
+	}
+
+	if (MS_DS_COUNT != FLOWS) abort();
+	atexit(dump);
+}
