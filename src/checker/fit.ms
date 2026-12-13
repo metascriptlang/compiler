@@ -3473,6 +3473,12 @@ export function storesUnionTag(t: Readonly<Type>): boolean {
 	return false;
 }
 
+export function nullTakesSlot(expr: Node, exprType: Type, formal: Type): boolean {
+	if (exprType.kind != TypeKind.Null || formal.kind != TypeKind.Union || !flatUnionTakesNull(formal)) return false;
+	expr.nodeType = formal;
+	return true;
+}
+
 function flatUnionTakesNull(t: Type): boolean {
 	if (t.typeChildren == null) return false;
 	for (const m of t.typeChildren) {
@@ -3996,10 +4002,7 @@ function fitSlot(ctx: CheckerContext, expr: Node, formal: Type | null, exprType:
 		}
 		return synthMaybeWrap(expr, formal, exprType, ctx);
 	}
-	if (exprType.kind == TypeKind.Null && formal.kind == TypeKind.Union && flatUnionTakesNull(formal)) {
-		expr.nodeType = formal;
-		return expr;
-	}
+	if (nullTakesSlot(expr, exprType, formal)) return expr;
 	if (exprType.kind != TypeKind.GenericInstance && exprType.kind != TypeKind.Union && instantiatedUnionBehind(formal) != formal) {
 		const widened = widenVariantToUnion(expr, formal, exprType, ctx);
 		if (widened != null as unknown as Node) return widened;
