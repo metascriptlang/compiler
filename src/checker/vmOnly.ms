@@ -3,8 +3,9 @@ import { Node, NodeKind, Symbol, SymbolKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { lookupModuleProgram } from "./instantiate";
 import { hasFlag, isDeclaredCompileTime, markInferredCompileTime, SymbolFlag } from "./symbol";
+import { flowTally } from "../compiler/flows";
 
-interface Reference {
+export interface Reference {
 	owner: Symbol | null;
 	callee: Symbol;
 	modulePath: string;
@@ -33,6 +34,11 @@ function collectReferences(program: Node, modulePath: string): Reference[] {
 	return refs;
 }
 
+export interface KeptReferences {
+	program: Node;
+	refs: Reference[];
+}
+
 class VmOnlyGroup {
 	members: string[] = [];
 	remaining: int32 = 0;
@@ -53,14 +59,15 @@ export class VmOnlyPass {
 	groups: VmOnlyGroup[] = [];
 	groupOf = new HashMap<string, int32>();
 	done = new HashSet<string>();
+	rechecked = new HashSet<string>();
 	inferred = new HashMap<Symbol, string>();
 	errors: VmOnlyError[] = [];
 
-	constructor(public graph: ModuleGraph, public stdPath: string) {}
+	constructor(public graph: ModuleGraph, public stdPath: string, public kept: HashMap<string, KeptReferences> | null) {}
 }
 
-export function createVmOnlyPass(graph: ModuleGraph, stdPath: string): VmOnlyPass {
-	const pass = new VmOnlyPass(graph, stdPath);
+export function createVmOnlyPass(graph: ModuleGraph, stdPath: string, kept: HashMap<string, KeptReferences> | null = null): VmOnlyPass {
+	const pass = new VmOnlyPass(graph, stdPath, kept);
 	const order = new HashMap<string, int32>();
 	const low = new HashMap<string, int32>();
 	const onStack = new HashSet<string>();
@@ -119,10 +126,13 @@ export function createVmOnlyPass(graph: ModuleGraph, stdPath: string): VmOnlyPas
 	return pass;
 }
 
-export function vmOnlyModuleChecked(pass: VmOnlyPass, path: string): void {
+// `rechecked` is false only for a module whose check this build kept from an earlier one, so its tree still holds the
+// references read from it then.
+export function vmOnlyModuleChecked(pass: VmOnlyPass, path: string, rechecked: boolean = true): void {
 	if (!pass.groupOf.has(path)) throw new Error(`internal: the vm-only pass was told '${path}' is checked, a module of no group`);
 	if (pass.done.has(path)) return;
 	pass.done.add(path);
+	if (rechecked) pass.rechecked.add(path);
 	const g = pass.groupOf.get(path)!;
 	pass.groups[g].remaining -= 1;
 	runReadyGroup(pass, g);
@@ -151,13 +161,23 @@ function runReadyGroup(pass: VmOnlyPass, g: int32): void {
 	}
 }
 
+// A module the build did not check again keeps its checked tree, so the references read from that tree stand.
+function referencesKept(pass: VmOnlyPass, program: Node, modulePath: string): Reference[] {
+	const held = pass.kept != null ? pass.kept.get(modulePath) : null;
+	if (held != null && held.program == program && !pass.rechecked.has(modulePath)) return held.refs;
+	flowTally("vmOnly.walked", 1);
+	const refs = collectReferences(program, modulePath);
+	if (pass.kept != null) pass.kept.set(modulePath, { program, refs });
+	return refs;
+}
+
 function decideGroup(pass: VmOnlyPass, group: VmOnlyGroup): void {
 	const refs: Reference[] = [];
 	for (const mod of pass.graph.modules) {
 		if (!group.members.includes(mod.path)) continue;
 		const program = lookupModuleProgram(mod.path);
 		if (program == null) continue;
-		for (const r of collectReferences(program, mod.path)) refs.push(r);
+		for (const r of referencesKept(pass, program, mod.path)) refs.push(r);
 	}
 	const inferred = pass.inferred;
 	let changed = true;

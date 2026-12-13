@@ -22,7 +22,7 @@ import { findAllExtensionsByNameProfile } from "./context";
 import { checkCallExprProfile } from "./callResolve";
 import { instantiateProfile, instantiateTimings, lookupModuleCtx, lookupModuleProgram, resetInstantiationState } from "./instantiate";
 import { CheckedModuleUnit, judgeGraphModuleConsts } from "./effects";
-import { createVmOnlyPass, vmOnlyModuleChecked, vmOnlyFinish } from "./vmOnly";
+import { createVmOnlyPass, vmOnlyModuleChecked, vmOnlyFinish, KeptReferences } from "./vmOnly";
 import { KeptRuntimeUse } from "./importElision";
 import { createTransAmDb, dbSetResolverConfig, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckCurrent, TransAmDb } from "../compiler/transam/index";
 import { opMark, opsFrom, replayOps, KeyedOp, typeKey } from "../codegen/c/types";
@@ -42,6 +42,7 @@ export class CheckSession {
 	unit: StdUnitLoaded | null;         // the std unit the first build restored
 	preludeStale: string;               // a prelude module a later build would check again, "" when none
 	runtimeUses: HashMap<string, KeptRuntimeUse>;
+	vmOnlyReferences: HashMap<string, KeptReferences>;
 }
 
 export function createCheckSession(keep: boolean): CheckSession {
@@ -58,6 +59,7 @@ export function createCheckSession(keep: boolean): CheckSession {
 		unit: null,
 		preludeStale: "",
 		runtimeUses: new HashMap<string, KeptRuntimeUse>(),
+		vmOnlyReferences: new HashMap<string, KeptReferences>(),
 	};
 }
 
@@ -229,11 +231,13 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	flowAddMs("check.unit", performance.now() - _tu0);
 	const _tc0 = performance.now();
 	let tDb: number = 0;
+	let tDbKept: number = 0;
+	let tVmOnly: number = 0;
 	let tReplay: number = 0;
 	let tExports: number = 0;
 	if (modulePasses().length > 0) setModulePassExempt(globalImportClosure(graph), resolverConfig.stdPath);
 	const checked: { mod: Module, ctx: CheckerContext }[] = [];
-	const vmOnly = createVmOnlyPass(graph, stdPath);
+	const vmOnly = createVmOnlyPass(graph, stdPath, session != null && session.keep ? session.vmOnlyReferences : null);
 	for (const path of preludeOwned) if (findModule(graph, path) != null) vmOnlyModuleChecked(vmOnly, path);
 	const checkOrder = segments != null ? segmentCheckOrder(graph, segments.groups) : graph.loadOrder;
 	for (let index = 0; index < checkOrder.length; index += 1) {
@@ -256,11 +260,14 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		const heldMark0 = heldNoteMark();
 		if (segments != null && !mod.stdPrelude) segments.beginTurn(path);
 		const ctx = dbTypeCheck(db, path);
-		vmOnlyModuleChecked(vmOnly, path);
+		const fresh = session == null || session.checks.get(path) != ctx;
+		const _tvm = performance.now();
+		vmOnlyModuleChecked(vmOnly, path, fresh);
 		const _tdb = performance.now();
 		tDb += _tdb - _tm0;
+		tVmOnly += _tdb - _tvm;
 		if (segments != null && !mod.stdPrelude) segments.endTurn(path, ctx);
-		const fresh = session == null || session.checks.get(path) != ctx;
+		if (!fresh) tDbKept += _tvm - _tm0;
 		if (session != null && ctx != null && fresh) {
 			session.checks.set(path, ctx);
 			session.instances.set(path, ctx.generatedInstances);
@@ -304,6 +311,8 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	refuseDifferingExternViews(checked);
 	const tCheck = performance.now() - _tc0;
 	flowAddMs("check.db", tDb);
+	flowAddMs("check.dbKept", tDbKept);
+	flowAddMs("check.vmOnly", tVmOnly);
 	flowAddMs("check.replay", tReplay);
 	flowAddMs("check.exports", tExports);
 	flowAddMs("check.mirror", performance.now() - _tmi0);
