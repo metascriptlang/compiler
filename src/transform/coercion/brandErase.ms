@@ -51,6 +51,10 @@ function eraseBrandType(t: Type | null, depth: int32): Type | null {
 	return t;
 }
 
+export function brandErasedType(t: Type): Type {
+	return eraseBrandType(t, 0) as Type;
+}
+
 let seenFacts = 0 as BitSet<ModuleFact>;
 
 function walkErase(node: Node): void {
