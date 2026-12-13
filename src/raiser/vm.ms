@@ -3494,7 +3494,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 			}
 			case RaiserOpcode.CallHost: {
 				const hostAt = ((word >> 24) & 65535) as int32;
-				const entry = func.hostCache[hostAt];
+				const entry: Cursor<HostEntry | null> = func.hostCache[hostAt];
 				if (entry == null || !entry.leaf || vm.hostCallsRestricted || vm.sandboxed || func.hostCacheBy[hostAt] != hostRoutinesStamp(vm.routines)) {
 					slow = true;
 					break;
@@ -6967,7 +6967,12 @@ export function hostReturnTextToFill(vm: RaiserVM, len: int64): int64 {
 }
 
 function hostArgOperand(vm: RaiserVM, i: int32): int32 {
-	return getModuleFunc(vm.mod, vm.funcIdx).blocks[vm.hostArgsAt + i] as int32;
+	const site: Cursor<RaiserFunction> = vm.mod.functions[vm.funcIdx];
+	return site.blocks[vm.hostArgsAt + i] as int32;
+}
+
+function hostArgSlot(vm: RaiserVM, t: int32): int32 {
+	return (t >> 3) + vm.base;
 }
 
 export function hostArg(vm: RaiserVM, i: int32): RaiserValue {
@@ -6976,12 +6981,12 @@ export function hostArg(vm: RaiserVM, i: int32): RaiserValue {
 
 export function hostArgFloat(vm: RaiserVM, i: int32): number {
 	const t = hostArgOperand(vm, i);
-	return (t & 7) == CLS_FLOAT ? msBitsFloat64(vm.regs.slots[absOf(vm, t)]) : unboxFloat(getDyn(vm, t));
+	return (t & 7) == CLS_FLOAT ? msBitsFloat64(vm.regs.slots[hostArgSlot(vm, t)]) : unboxFloat(getDyn(vm, t));
 }
 
 export function hostArgInt(vm: RaiserVM, i: int32): int64 {
 	const t = hostArgOperand(vm, i);
-	return (t & 7) == CLS_WORD ? vm.regs.slots[absOf(vm, t)] : getDyn(vm, t).intVal;
+	return (t & 7) == CLS_WORD ? vm.regs.slots[hostArgSlot(vm, t)] : getDyn(vm, t).intVal;
 }
 
 // A call site whose result is a packed `int64 | null`, `uint64 | null` or `float64 | null` holds it in two Word slots at the
@@ -7027,7 +7032,8 @@ export function hostReturnInt(vm: RaiserVM, n: int64): void {
 }
 
 export function hostArgCount(vm: RaiserVM): int32 {
-	return getModuleFunc(vm.mod, vm.funcIdx).blocks[vm.hostArgsAt - 2] as int32;
+	const site: Cursor<RaiserFunction> = vm.mod.functions[vm.funcIdx];
+	return site.blocks[vm.hostArgsAt - 2] as int32;
 }
 
 export function hostArgString(vm: RaiserVM, i: int32): string {
