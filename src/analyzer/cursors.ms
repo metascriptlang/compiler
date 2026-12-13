@@ -35,7 +35,7 @@ import { setFlag, hasFlag, isCursorSym, SymbolFlag, routineFlagSet, RoutineFlag 
 import { routineFlags } from "../checker/context";
 import { parseSource } from "../parser/statements/validation";
 import { checkProgram } from "../checker/checkPass";
-import { CK_ROOT_OF, Partitions, createPartitions, variableId, registerVariable as registerPartitionVariable, ufRoot, ufConnect, potentialMutation, dangerousMutation, containsPointer } from "../checker/varPartitions";
+import { CK_ROOT_OF, Partitions, createPartitions, variableId, registerVariable as registerPartitionVariable, ufRoot, ufConnect, potentialMutation, dangerousMutation, containsPointer, holdsRefOrPtr } from "../checker/varPartitions";
 import { calledRoutineType, judgedImmutableModuleConst, isViewCall, receiverOf, routineBody, viewCallSources } from "../checker/effects";
 import { ANY_HEAP_SLOT, APPEND_SLOT, UNOWNED_TARGET_SLOT, addressSlots, callerDefsOf, callsPlainRoutine, canAlias, canOwn, collectsHeld, createRoutineDecls, createWriteSummaries, holdsUnownedRead, LocalDefs, mayWrite, noteHeldAcrossCallbacks, reachesModuleState, readsArrayData, readsUnownedEdge, releasesAnything, retainsArg, runsCallbacks, runsHooks, stepSlot, storesUnownedEdge, valueFieldSlots, viewReturnSlots, WriteEffects } from "./writeEffects";
 import { makeCtx } from "../transform/testUtil";
@@ -469,7 +469,7 @@ function isViewArg(arg: Node): boolean {
 
 function potentialMutationViaArg(p: Partitions, arg: Node): void {
 	if (arg == null || arg.kind == NodeKind.HiddenAddr) return;
-	if (!containsPointer(arg.nodeType, 0)) return;
+	if (!holdsRefOrPtr(arg.nodeType, 0)) return;
 	const roots: Symbol[] = [];
 	allRoots(p, arg, roots);
 	for (const r of roots) { potentialMutation(p, r); }
@@ -1661,6 +1661,23 @@ test "passing the array an element was borrowed from mutates its graph" {
 test "passing a value without references keeps the borrow a cursor" {
 	const body = inferredNamed(BOXES + "function f(h: Holder): void { const c = h.child; show(\"x\"); show(c.v); }", "f");
 	assert isCursorNamed(body, "c");
+}
+
+const SYS = "struct Curve { keys: Vec<float32>; }\nstruct Sys { curve: Curve; count: int32; }\nfunction alive(s: Sys): boolean { return s.count > 0; }\n";
+
+test "passing a value struct that holds a Vec by value keeps the borrow a cursor" {
+	const body = inferredNamed(SYS + "function f(all: Vec<Sys>): boolean { const s = all[0]; return alive(s); }", "f");
+	assert isCursorNamed(body, "s");
+}
+
+test "passing a struct that holds a class by value ends the borrow" {
+	const body = inferredNamed(BOXES + "struct Pack { box: Box; tags: Vec<int32>; }\nfunction look(p: Pack): void { show(p.box.v); }\nfunction f(all: Vec<Pack>): void { const p = all[0]; look(p); show(p.box.v); }", "f");
+	assert !isCursorNamed(body, "p");
+}
+
+test "passing a struct that holds a Vec of class refs by value ends the borrow" {
+	const body = inferredNamed(BOXES + "struct Bag { boxes: Vec<Box>; }\nfunction look(b: Bag): void { show(b.boxes[0].v); }\nfunction f(all: Vec<Bag>): void { const b = all[0]; look(b); show(b.boxes[0].v); }", "f");
+	assert !isCursorNamed(body, "b");
 }
 
 test "pushing the borrow into another array keeps it a cursor" {
