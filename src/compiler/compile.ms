@@ -6479,6 +6479,7 @@ resetLiftedOps();
 	flowStop("phase.B", fB);
 	const tC = performance.now();
 	const fC = flowStart();
+	const fRuntime = flowStart();
 
 	// Compile prelude @compile directives — unconditional.
 	// These are C runtime files, not application code. The linker strips unused sections.
@@ -6504,11 +6505,16 @@ resetLiftedOps();
 		for (const oFile of rtObjs) oFiles.push(oFile);
 	}
 
+	flowStop("c.runtime", fRuntime);
+
 	// Phase C: Codegen + compile each module
+	const fStorage = flowStart();
 	registerItemPaths(buildModuleNameRoots(), moduleItemPaths());
 	const emissionFacts = new CEmissionFacts();
 	emissionFacts.trimPaths = opts.trimpath;
+	const fAliveKey = flowStart();
 	const aliveKey = session.keep ? aliveSetFingerprint(aliveSet) : "";
+	flowStop("c.aliveKey", fAliveKey);
 	const hcrStorage = createHcrStorageTable();
 	const hcrShapeKey = hcrModules.map((module: HcrIndirectModule): string => `${module.modulePath}=${module.moduleId}`).join("\n");
 	if (opts.isHcr) {
@@ -6525,6 +6531,8 @@ resetLiftedOps();
 			}
 		}
 	}
+	flowStop("c.storage", fStorage);
+	const fInline = flowStart();
 	const inlineHeldAt = new HashMap<Symbol, string>();
 	const inlineRowsOf = new HashMap<string, string[]>();
 	const preparedFromRows = new HashMap<string, string[]>();
@@ -6559,6 +6567,8 @@ resetLiftedOps();
 			if (aliveSetHasModule(aliveSet, p.modPath) && !hcrModulePaths.includes(p.modPath)) factCoreUnit(emissionFacts, p.modPath);
 		}
 	}
+	flowStop("c.inline", fInline);
+	const fPrepare = flowStart();
 	setConcurrentTypeQueries(true);
 	const claimPaths: string[] = [];
 	const claimWrites: string[][] = [];
@@ -6620,7 +6630,10 @@ resetLiftedOps();
 			flowStop("c.aUnits.late", fLate);
 			if (opts.showTime) console.log(`    ${lateLine}`);
 		}
+		flowStop("c.prepare", fPrepare);
+		const fBind = flowStart();
 		if (opts.isHcr) bindHcrUnits(graph, hcrModules, processed, aliveSet, emissionFacts, gcModeOf(opts.gcMode) == GcMode.Drc, hcrStorage, session, aliveKey);
+		flowStop("c.bind", fBind);
 	} catch (e) {
 		setConcurrentTypeQueries(false);
 		throw e;
@@ -6787,11 +6800,13 @@ resetLiftedOps();
 	if (greenCountOn()) noteGreenTrees("emit", reuse!, freshJobs.map((job: ModuleEmissionJob): string => job.modPath));
 	flowTally("emit.modules", freshJobs.length);
 	let freshResults: ModuleEmissionResult[] = [];
+	const fEmit = flowStart();
 	try {
 		freshResults = emitModulesBounded(freshJobs, aliveSet, emissionFacts, emitWidth, false, opts.isHcr ? entryPath : "");
 	} finally {
 		setConcurrentTypeQueries(false);
 	}
+	flowStop("c.emit", fEmit);
 	const emissionResults: ModuleEmissionResult[] = [];
 	for (let ei = 0; ei < emissionJobs.length; ei += 1) {
 		const job = emissionJobs[ei];
@@ -6903,7 +6918,9 @@ resetLiftedOps();
 			}
 			eMods.push(m);
 		}
+		const fRecords = flowStart();
 		const eLine = writeEmittedRecords(loweredUnitsDir(), eMods, loweredConfigText(opts), compilerStamp());
+		flowStop("c.records", fRecords);
 		if (opts.showTime) console.log(`    ${eLine}`);
 	}
 	for (const p of processed) {
@@ -6938,7 +6955,9 @@ resetLiftedOps();
 		const nativeFlags = nativeCore ? coreFlags
 			: nativeStd ? appendFlag(allFlags, "-DMS_HCR_CORE") : sideFlags;
 		const sourceFlags = ownedBySupportRoot(dirname(p.modPath), resolveRuntimeDir()) ? nativeFlags : foreignSourceFlags(nativeFlags);
+		const fDirectives = flowStart();
 		const compileObjs = processCompileDirectives(p.ctx.compileDirectives, dirname(p.modPath), includePaths, sourceFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
+		flowStop("c.directives", fDirectives);
 		moduleSlots.push(oSlots.length);
 		if (nativeCore) {
 			for (const object of compileObjs) oSlots[0].push(object);
@@ -6948,6 +6967,7 @@ resetLiftedOps();
 		}
 
 		const recordObject = recordObjects.get(p.modPath);
+		const fUnit = flowStart();
 		if (opts.emitC) {
 			// Flat, mangled filename keeps every module's C inside out/ — a
 			// path-relative name climbs `..` out of out/ for stdlib/runtime
@@ -7001,6 +7021,7 @@ resetLiftedOps();
 				recompiledModulePaths.push(p.modPath);
 			}
 		}
+		flowStop(opts.emitC ? "c.write" : "c.objects", fUnit);
 		compiled = compiled + 1;
 		// Release per-module AST + context after codegen so DRC can free memory.
 		// Without this, all 250 module ASTs stay alive (~20GB for self-compile).
@@ -7008,6 +7029,7 @@ resetLiftedOps();
 		p.ctx = null as unknown as CheckerContext;
 	}
 	flowTally("cc.modules", modulesRecompiled);
+	const fPlan = flowStart();
 
 	// Filter load order to alive modules only (module-level DCE).
 	// Dead modules have no codegen output — dispatcher must not call their init functions.
@@ -7020,6 +7042,7 @@ resetLiftedOps();
 	const dynamicPlan = planDynamicModules(graph, entryPath, aliveModules, config.stdPath);
 	for (const mp of asyncBodies) dynamicPlan.topLevelAwait.add(mp);
 
+	flowStop("c.plan", fPlan);
 	// Skip link step if --emit=c (only writing C source files)
 	if (opts.emitC) flowStop("phase.C", fC);
 	if (opts.emitC && opts.isHcr) {
@@ -7076,6 +7099,7 @@ resetLiftedOps();
 	// configs (drc vs orc emit different teardown in the dispatcher TU) must
 	// not rename over each other's object right before the other's link —
 	// that linked an orc dispatcher into a drc build (undefined msOrcCollect).
+	const fDispatch = flowStart();
 	const hcrImageSlots: int32[] = [];
 	let hcrCoreSlot: int32 = -1;
 	let dispatcherSource = "";
@@ -7111,6 +7135,7 @@ resetLiftedOps();
 		pushDispatcherJob(cJobs, oSlots, "_dispatch", dispatcherSource, allFlags, opts);
 	}
 
+	flowStop("c.dispatch", fDispatch);
 	// DISPATCH + COLLECT — parallel cc over the runtime thread pool, publish
 	// results in input order from the main thread. Dispatcher failure is fatal
 	// (as before); module failures print and fall through to the linker so the
