@@ -223,6 +223,34 @@ export function integerLiteralFits(s: string): boolean {
 	return scanInteger(s).fits;
 }
 
+export function integerDefineText(text: string): boolean {
+	let i = text.startsWith("-") || text.startsWith("+") ? 1 : 0;
+	if (i >= text.byteLength || text.byteAt(i) < "0".code || text.byteAt(i) > "9".code) return false;
+	for (; i < text.byteLength; i += 1) {
+		const c = text.byteAt(i);
+		if ((c < "0".code || c > "9".code) && c != "_".code) return false;
+	}
+	return true;
+}
+
+export function defineInteger(text: string): int64 | null {
+	if (!integerDefineText(text)) return null;
+	const negative = text.startsWith("-");
+	const digits = negative || text.startsWith("+") ? text.slice(1, text.length) : text;
+	const scanned = scanInteger(negative ? "-" + digits : digits);
+	if (!scanned.fits || (negative ? scanned.value > 0 : scanned.value < 0)) return null;
+	return scanned.value;
+}
+
+test "defineInteger reads a signed decimal define as int64 and refuses anything else" {
+	assert defineInteger("-5") == -5 && defineInteger("+7") == 7 && defineInteger("1_000") == 1000 && defineInteger("09") == 9;
+	assert defineInteger("4294967296") == 4294967296 && defineInteger("9223372036854775807") == 9223372036854775807;
+	assert defineInteger("-9223372036854775808") == -9223372036854775807 - 1;
+	for (const bad of ["", "-", "abc", "true", "1.5", "0x10", " 1", "1x", "9223372036854775808", "-9223372036854775809", "18446744073709551615", "99999999999999999999"]) {
+		assert defineInteger(bad) == null, bad;
+	}
+}
+
 // Hex/binary/octal literals denote a BIT PATTERN, so they may fill the whole
 // unsigned width of the target and still be legal (0x80 as int8 is -128).
 // Decimal literals get the signed range instead.
