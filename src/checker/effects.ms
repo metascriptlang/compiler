@@ -263,16 +263,7 @@ export function judgeGraphModuleConsts(graph: ModuleGraph, units: CheckedModuleU
 }
 
 function judgeModuleConsts(dispatchRegistry: DispatchRegistry, u: CheckedModuleUnit): void {
-	for (const stmt of stmtsOf(u.program)) {
-		let n: Node | null = stmt;
-		if (n != null && n.kind == NodeKind.DecoratedDecl) n = (n.data as DecoratedDeclData).decoratedNode;
-		if (n != null && n.kind == NodeKind.ExportDecl) n = (n.data as ExportDeclData).exportedDecl;
-		if (n == null) continue;
-		if (n.kind == NodeKind.VariableDecl && n.resolvedSym != null) judgeModuleConst(dispatchRegistry, n.resolvedSym);
-		if (n.kind == NodeKind.DestructuringDecl && u.ctx != null) {
-			for (const sym of moduleBindingsOf(u.ctx!, n)) judgeModuleConst(dispatchRegistry, sym);
-		}
-	}
+	for (const sym of moduleConstsOf(u)) judgeModuleConst(dispatchRegistry, sym);
 }
 
 function judgeModuleConst(dispatchRegistry: DispatchRegistry, sym: Symbol): void {
@@ -295,9 +286,10 @@ function judgeModuleConstsAgain(dispatchRegistry: DispatchRegistry, u: CheckedMo
 	forgetModuleWalks();
 	const consts = moduleConstsOf(u);
 	for (const sym of consts) forgetImmutableModuleConst(sym);
+	for (const sym of consts) judgeModuleConst(dispatchRegistry, sym);
 	const immutable: string[] = [];
 	for (const sym of consts) {
-		if (isImmutableModuleConst(dispatchRegistry, sym)) immutable.push(sym.name);
+		if (isFlaggedImmutableModuleConst(sym)) immutable.push(sym.name);
 	}
 	return immutable.join(",");
 }
