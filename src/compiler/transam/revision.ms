@@ -17,6 +17,7 @@ export enum TaQueryKind {
 	Lower,
 	Impl, // derived: module implementation digest, the NeedsImpl edge target
 	Dispatch,
+	Consts, // derived: the immutable-const verdicts of a module's consts, judged after every check
 }
 
 // ===== Query State — red-green verification state =====

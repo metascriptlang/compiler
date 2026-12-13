@@ -107,9 +107,11 @@ export class StoodRaises {
 	keys: UnitKeys = new UnitKeys();
 }
 let _finallyUnit: int32 = -1;
+let _liftedOpsRaise: boolean = true;
 
 export function resetRaises(dispatchRegistry: DispatchRegistry = createDispatchRegistry()): void {
 	_tables = freshRaiseTables(hookOps(), buildModuleNameRoots(), dispatchRegistry);
+	_liftedOpsRaise = true;
 }
 
 export class RaisesState {
@@ -309,12 +311,33 @@ function classifyTarget(sym: Readonly<Symbol | null>, args: Readonly<Node[]>): C
 function verdictApartFromBodies(sym: Readonly<Symbol | null>, args: Readonly<Node[]>): CallRaise {
 	if (sym == null) return CallRaise.Can;
 	if (hasFlag(sym, SymbolFlag.Throws)) return CallRaise.Can;
-	if (hasFlag(sym, SymbolFlag.DestroyOp) || hasFlag(sym, SymbolFlag.GeneratedOp) || hasFlag(sym, SymbolFlag.WasMovedOp)) return CallRaise.Never;
-	if (hasFlag(sym, SymbolFlag.ImportC)) return passesRoutine(sym, args) ? CallRaise.Can : CallRaise.Never;
+	if (hasFlag(sym, SymbolFlag.DestroyOp)) return CallRaise.Never;
+	if (isLiftedOp(sym)) return _tables.bodies.has(sym) ? CallRaise.AsBody : hasFlag(sym, SymbolFlag.NeverRaises) ? CallRaise.Never : CallRaise.Can;
 	if (hasFlag(sym, SymbolFlag.NeverRaises)) return CallRaise.Never;
+	if (hasFlag(sym, SymbolFlag.ImportC)) return passesRoutine(sym, args) ? CallRaise.Can : CallRaise.Never;
 	if (hasFlag(sym, SymbolFlag.Async) || hasFlag(sym, SymbolFlag.StateMachine)) return CallRaise.Can;
 	if (isDispatched(sym)) return CallRaise.Can;
 	return CallRaise.AsBody;
+}
+
+// A destroy op stays Never only because onDestroy and onTrace refuse a throw (NO_THROW_HOOKS, NIM-REF AN-48).
+function isLiftedOp(sym: Readonly<Symbol>): boolean {
+	return (hasFlag(sym, SymbolFlag.GeneratedOp) || hasFlag(sym, SymbolFlag.WasMovedOp)) && !hasFlag(sym, SymbolFlag.DestroyOp) && !hasFlag(sym, SymbolFlag.ImportC);
+}
+
+export function liftedOpsMayRaise(): boolean {
+	return _liftedOpsRaise;
+}
+
+const OP_RAISES_READ = "opRaises";
+
+export function liftedOpMayRaise(op: Symbol): boolean {
+	if (!isLiftedOp(op)) return false;
+	const unit = _tables.bodyUnits.get(op);
+	if (unit == null || !_tables.bodies.has(op)) return !hasFlag(op, SymbolFlag.NeverRaises);
+	const raises = !_tables.raisesNothing.has(op);
+	if (lowerReadsOn() && unit < _tables.unitPaths.length) recordLowerRead(_tables.unitPaths[unit], OP_RAISES_READ, lowerSymKey(op), raises ? "1" : "0");
+	return raises;
 }
 
 function isNestedRoutine(node: Node): boolean {
@@ -848,6 +871,7 @@ function standEdges(): void {
 }
 
 // The raise reads a standing unit's walk would take: each read it stored, its callee's verdict now; a read of a routine no unit holds a body of is left to its producer.
+// Its analysis's reads of a lifted op's verdict are taken again with the verdict now, apart from the walk's, which the oracle holds against the walk of its tree.
 function recordStoodRaiseReads(unitPaths: string[], stood: (StoodRaises | null)[]): void {
 	let keyed: HashMap<string, RoutineInfo> | null = null;
 	let named: HashSet<string> | null = null;
@@ -867,9 +891,15 @@ function recordStoodRaiseReads(unitPaths: string[], stood: (StoodRaises | null)[
 		for (const row of s.reads) {
 			const at = row.indexOf("\t");
 			const last = row.lastIndexOf("\t");
-			if (row.substring(0, at) != "raises") continue;
+			const kind = row.substring(0, at);
+			if (kind != "raises" && kind != OP_RAISES_READ) continue;
 			const key = row.substring(at + 1, last);
 			const value = row.substring(last + 1);
+			if (kind == OP_RAISES_READ) {
+				const info = keyed!.get(key);
+				if (info != null) recordLowerRead(unitPaths[info.unit], OP_RAISES_READ, key, info.raises ? "1" : "0");
+				continue;
+			}
 			let producer = "";
 			let now = "";
 			if (value.endsWith("-")) {
@@ -1270,6 +1300,11 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 			if (lowerOracleOn() && reloadable.length == 0) checkRaiseRows(rows, pass != "raises");
 			flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.settle`, fSettle);
 		}
+	}
+	_liftedOpsRaise = false;
+	for (const info of _order) {
+		if (isLiftedOp(info.sym) && info.raises) _liftedOpsRaise = true;
+		if (isLiftedOp(info.sym)) info.sym.symFlags = info.raises ? info.sym.symFlags.excl(SymbolFlag.NeverRaises) : info.sym.symFlags.incl(SymbolFlag.NeverRaises);
 	}
 	if (rows != null && unitPaths.length == programs.length) for (let unit = 0; unit < rows.length; unit += 1) if (wanted == null || wanted[unit]) recordUnitFacts(pass, unitPaths[unit], rows[unit]);
 	if (rows != null && unitPaths.length == programs.length) for (let unit = 0; unit < stood.length; unit += 1) if (stood[unit] != null) recordUnitFacts(pass, unitPaths[unit], stood[unit]!.rows);

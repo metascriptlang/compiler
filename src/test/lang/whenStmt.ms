@@ -81,6 +81,43 @@ test "when: value flag compares numerically" {
 	assert topLevel("when (tier == 3) { const a = 1; }", ["tier=3"]).length == 1;
 }
 
+function refusal(source: string, flags: string[]): string {
+	setParserDefines(withFlags(flags));
+	const parsed = parseSource(source);
+	resetParserDefines();
+	return parsed.ok ? "" : parsed.error;
+}
+
+test "when: a negative define compares as the negative number" {
+	assert topLevel("when (level < 0) { const a = 1; }", ["level=-5"]).length == 1;
+	assert topLevel("when (level == 5) { const a = 1; }", ["level=-5"]).length == 0;
+	assert topLevel("when (level == -5) { const a = 1; }", ["level=-5"]).length == 1;
+	assert topLevel("when (level > -6) { const a = 1; }", ["level=-5"]).length == 1;
+}
+
+test "when: a define past int32 compares as the number written" {
+	assert topLevel("when (big > 2147483647) { const a = 1; }", ["big=4294967296"]).length == 1;
+	assert topLevel("when (big < 3) { const a = 1; }", ["big=4294967296"]).length == 0;
+	assert topLevel("when (big == 9223372036854775807) { const a = 1; }", ["big=9223372036854775807"]).length == 1;
+}
+
+test "when: a define that is not an int64 is refused in a comparison with a number" {
+	for (const bad of ["level=abc", "level", "level=", "level=1.5", "level=0x10", "level=9223372036854775808"]) {
+		assert refusal("when (level < 3) { const a = 1; }", [bad]).contains("define 'level'"), bad;
+	}
+}
+
+test "when: a number compared with a define is a decimal integer" {
+	for (const bad of ["0x10", "1.5"]) {
+		assert refusal(`when (level < ${bad}) { const a = 1; }`, ["level=3"]).contains(`not '${bad}'`), bad;
+	}
+}
+
+test "when: an unset define compared with a number is false, not an error" {
+	assert refusal("when (nope == 6) { const a = 1; }", []) == "";
+	assert topLevel("when (nope == 6) { const a = 1; }", []).length == 0;
+}
+
 test "when: value flag compares as string when not numeric" {
 	assert topLevel(`when (mode == "danger") { const a = 1; }`, ["mode=danger"]).length == 1;
 	assert topLevel(`when (mode == "debug") { const a = 1; }`, ["mode=danger"]).length == 0;

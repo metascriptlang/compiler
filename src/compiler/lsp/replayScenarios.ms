@@ -153,7 +153,7 @@ export function notification(method: string, params: string): string {
 
 export function initializeDrain(): string[] {
 	return frames([
-		request("1", "initialize", "{}"),
+		request("1", "initialize", "{\"capabilities\":{}}"),
 		notification("initialized", "{}"),
 	]);
 }
@@ -4485,6 +4485,150 @@ function signatureHelpCountsCommas(): LspScenario {
 	};
 }
 
+const PARAMS_SOURCE = "const a = 1;  \nconst b: int32 = \"x\";\n";
+
+function codeActionRows(r: LspReplay, key: string): string {
+	const result = answerResult(r, key);
+	if (result.kind != JsonKind.Array) {
+		return "not a code action list: " + render(result);
+	}
+	const rows: string[] = [];
+	for (const action of result.items) {
+		const title = scalarText(action.getDynamicField("title"));
+		const changes = action.getDynamicField("edit").getDynamicField("changes");
+		if (changes.kind != JsonKind.Object) {
+			rows.push(title + " without changes");
+			continue;
+		}
+		for (const edits of changes.values) {
+			if (edits.kind != JsonKind.Array) {
+				rows.push(title + " edits " + render(edits));
+				continue;
+			}
+			for (const edit of edits.items) {
+				rows.push(`${title} ${spanOf(edit)} ${field(edit, "newText")}`);
+			}
+		}
+	}
+	return "[" + rows.join("; ") + "]";
+}
+
+// Neovim 0.11.6 sent `context`, whose diagnostics carry ranges of their own, before `range` in
+// 6 of 12 sessions (its key order follows a Lua table); a visual selection from line 0 down to
+// line 1 sends the diagnostics of line 1.
+function codeActionReadsItsOwnRange(): LspScenario {
+	const uri = "file:///lspwire/params/action.ms";
+	const doc = `"textDocument":{"uri":${lspJsonString(uri)}}`;
+	const range = `"range":{"start":{"line":0,"character":0},"end":{"line":1,"character":5}}`;
+	const diagnostic = `{"range":{"start":{"line":1,"character":17},"end":{"line":1,"character":20}},"severity":1,"source":"metascript","message":${lspJsonString(NOT_ASSIGNABLE)}}`;
+	const context = `"context":{"triggerKind":1,"diagnostics":[${diagnostic}]}`;
+	const fix = `[Fix: Remove trailing whitespace 0:0-0:14 "const a = 1;"]`;
+	return {
+		name: "a code action reads its own range when the context's diagnostics come first",
+		batching: "any",
+		drains: [
+			initializeDrain(),
+			frames([notification("textDocument/didOpen", openParams(uri, PARAMS_SOURCE))]),
+			frames([
+				request("10", "textDocument/codeAction", `{${doc},${range},${context}}`),
+				request("11", "textDocument/codeAction", `{${doc},${context},${range}}`),
+			]),
+		],
+		check: (r: LspReplay) =>
+			firstFailure([
+				sameText("range before context", fix, codeActionRows(r, "n:10")),
+				sameText("context before range", fix, codeActionRows(r, "n:11")),
+			]),
+		checkAnyBatching: null,
+		checkpoints: null,
+		project: null,
+	};
+}
+
+function spacedParamsReadAsCompactOnes(): LspScenario {
+	const uri = "file:///lspwire/params/spaced.ms";
+	const spaced = `{"textDocument" : {"uri" : ${lspJsonString(uri)}} , "position" : {"line" : 0 , "character" : 6}}`;
+	return {
+		name: "params spaced around their colons read as compact params do",
+		batching: "any",
+		drains: [
+			initializeDrain(),
+			frames([notification("textDocument/didOpen", openParams(uri, PARAMS_SOURCE))]),
+			frames([
+				request("10", "textDocument/hover", positionParams(uri, 0, 6)),
+				request("11", "textDocument/hover", spaced),
+			]),
+		],
+		check: (r: LspReplay) =>
+			firstFailure([
+				sameText(
+					"compact hover",
+					"```metascript\nconst a: int32\n``` @ 0:6-0:7",
+					hoverSummary(r, "n:10"),
+				),
+				sameText("spaced hover", hoverSummary(r, "n:10"), hoverSummary(r, "n:11")),
+			]),
+		checkAnyBatching: null,
+		checkpoints: null,
+		project: null,
+	};
+}
+
+function paramsThatDoNotDecodeAreRefused(): LspScenario {
+	const uri = "file:///lspwire/params/refused.ms";
+	const doc = `"textDocument":{"uri":${lspJsonString(uri)}}`;
+	const at = `"position":{"line":0,"character":6}`;
+	const refused: string[][] = [
+		["20", "textDocument/hover", `{${doc}}`],
+		["21", "textDocument/hover", `{${doc},"context":{${at}}}`],
+		["22", "textDocument/hover", `{${doc},"position":{"line":"0","character":6}}`],
+		["23", "textDocument/hover", `{${doc},"position":{"line":0,"character":-1}}`],
+		["24", "textDocument/codeAction", `{${doc},"context":{"diagnostics":[]}}`],
+		["25", "textDocument/rename", `{${doc},${at},"newName":7}`],
+		["26", "textDocument/onTypeFormatting", `{${doc},${at},"options":{"tabSize":4,"insertSpaces":false}}`],
+		["27", "completionItem/resolve", `{"label":"a","data":{"k":1}}`],
+	];
+	const bodies = [
+		notification(
+			"textDocument/didChange",
+			`{"textDocument":{"uri":${lspJsonString(uri)},"version":2},"contentChanges":[{"text":5}]}`,
+		),
+		request("10", "textDocument/hover", positionParams(uri, 0, 6)),
+	];
+	for (const row of refused) bodies.push(request(row[0], row[1], row[2]));
+	const sameTextPublishesOnce = notification("textDocument/didChange", changeParams(uri, 3, PARAMS_SOURCE));
+	bodies.push(sameTextPublishesOnce);
+	return {
+		name: "a request whose params lack or mistype a field it reads answers InvalidParams, a notification's changes nothing",
+		batching: "any",
+		drains: [
+			initializeDrain(),
+			frames([notification("textDocument/didOpen", openParams(uri, PARAMS_SOURCE))]),
+			frames(bodies),
+		],
+		check: (r: LspReplay) => {
+			const failures = [
+				sameText(
+					"hover after the mistyped didChange",
+					"```metascript\nconst a: int32\n``` @ 0:6-0:7",
+					hoverSummary(r, "n:10"),
+				),
+			];
+			for (const row of refused) {
+				failures.push(sameText(
+					`${row[1]} ${row[2]}`,
+					"-32602",
+					answerField(r, "n:" + row[0], "error.code"),
+				));
+			}
+			return firstFailure(failures);
+		},
+		checkAnyBatching: null,
+		checkpoints: null,
+		project: null,
+	};
+}
+
 export function lspScenarios(): LspScenario[] {
 	return [
 		openWithErrorThenFix(),
@@ -4558,6 +4702,9 @@ export function lspScenarios(): LspScenario[] {
 		closingAnOverlayRestoresDiskMembers(),
 		closingAnUnsavedPreferredModuleFallsBack(false),
 		closingAnUnsavedPreferredModuleFallsBack(true),
+		codeActionReadsItsOwnRange(),
+		spacedParamsReadAsCompactOnes(),
+		paramsThatDoNotDecodeAreRefused(),
 	];
 }
 

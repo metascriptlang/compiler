@@ -43,6 +43,12 @@ sources at every step. The format follows the reference compiler's metamorphic I
   had their analysed tree decoded (sorted; empty for none). The others stand by their stored rows in the pass after analysis,
   the alive set, the C facts and the claims, and take their C from their record; a module that emits and copies an @inline
   body of a reused module has that module's tree decoded. The step must print the line counting those decodes.
+- `elision-walked: <n>` pins how many module trees the warm build's import elision walked (the `typeOnly.walked` tally of
+  `MSC_FLOWS`); a module not checked again keeps the use read from its kept tree.
+- `parsed: <n>` pins how many modules the warm build's loader parsed (the `load.parse` count of `MSC_FLOWS`); a kept
+  session reads the imports of a module whose text did not change from its import record.
+- `vmonly-walked: <n>` pins how many module trees the warm build's vm-only pass walked (the `vmOnly.walked` tally of
+  `MSC_FLOWS`); a module not checked again keeps the references read from its kept tree.
 - `#!VERIFY` runs the warm session under `MSC_IC_VERIFY=1`: after each warm build the session builds the
   same sources cold in a child process and compares every C unit and the diagnostics, in order; a failed
   warm build is compared by its diagnostics alone. The runner checks that verdict against
@@ -65,6 +71,13 @@ its external input changes a held fixed-size array layout; it must not make a re
 (`MSC_LOWER_UNITS=<dir> MSC_LOWER_UNITS_MODE=rw`): a module whose unit is valid is loaded in place of its transform,
 and the C and the diagnostics of every step must equal those of a build with no units. A case that carries
 `lowered-loaded` runs a second time under `--danger`.
+
+The builds of the `lowered` replay, and the `run` of a step after the first, start from one store of the std unit and std
+objects that is private to the run (`out/ic/sharedStore`), so std is checked once per run instead of once per build. The
+first step's cold build and its `run` keep no store: std is checked from source against the build with the unit, as
+before. A cold `--hcr` build of the watch replay is kept and the `segments` replay of the same step reads it instead of
+building the same sources again (C target). `IC_TIMES=<file>` appends one row per msc process: label, wall ms, graph ms,
+std unit state, units loaded, units transformed.
 
 At every step the warm build's C must equal the cold build's byte for byte, its diagnostics (from its
 build event) must equal those the cold build prints, in order, and a step after the

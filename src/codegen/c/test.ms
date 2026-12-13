@@ -95,6 +95,7 @@ export function genTestDispatcher(
 	entryPath: string,
 	timings: boolean = false,
 	plan: DynamicModulePlan = new DynamicModulePlan(),
+	evaluatedAlone: HashSet<string>[] = [],
 ): string {
 	const b = createBuilder();
 
@@ -123,19 +124,43 @@ export function genTestDispatcher(
 
 	emitModuleRecords(b, plan, new HashSet<string>(), new HashSet<string>());
 
+	const initPaths = modulePaths.filter((mp: string): boolean => !plan.lazy.has(mp));
+	if (evaluatedAlone.length > 0) {
+		addLine(b, "static void (*const __ms_inits[])(void) = {");
+		for (const mp of initPaths) addLine(b, `  ${mangleModuleName(buildModuleNameRoots(), mp)}__Init000,`);
+		addLine(b, "};");
+		for (let t = 0; t < testedPaths.length; t++) {
+			const evaluated: string[] = [];
+			for (let i = 0; i < initPaths.length; i++) if (evaluatedAlone[t].has(initPaths[i])) evaluated.push(`${i}`);
+			addLine(b, `static const int __ms_evaluated_${t}[] = {${evaluated.concat(["-1"]).join(", ")}};`);
+		}
+		addLine(b, "static const struct { const char* path; const int* inits; } __ms_alone[] = {");
+		for (let t = 0; t < testedPaths.length; t++) addLine(b, `  {"${escapeCString(testedPaths[t])}", __ms_evaluated_${t}},`);
+		addLine(b, "  {NULL, NULL}");
+		addLine(b, "};");
+		addNewline(b);
+	}
+
 	addLine(b, "int main(int argc, char** argv, char** env) {");
 	addLine(b, "  cmdLine = argv;");
 	addLine(b, "  cmdCount = argc;");
 	addLine(b, "  gEnv = env;");
 	addNewline(b);
 
-	// Init all modules
 	if (plan.records.length > 0) addLine(b, `  msModuleTableRegister(msModuleRecords, ${plan.records.length});`);
 	for (const mp of modulePaths) {
 		addLine(b, `  ${mangleModuleName(buildModuleNameRoots(), mp)}__DatInit000();`);
 	}
-	for (const mp of modulePaths) {
-		if (!plan.lazy.has(mp)) addLine(b, `  ${mangleModuleName(buildModuleNameRoots(), mp)}__Init000();`);
+	if (evaluatedAlone.length > 0) {
+		addLine(b, "  const int* alone = NULL;");
+		addLine(b, "  for (int a = 1; a < argc; a++) {");
+		addLine(b, "    if (strncmp(argv[a], \"--module=\", 9) != 0) continue;");
+		addLine(b, "    for (int m = 0; __ms_alone[m].path != NULL; m++) if (strcmp(argv[a] + 9, __ms_alone[m].path) == 0) alone = __ms_alone[m].inits;");
+		addLine(b, "  }");
+		addLine(b, "  if (alone != NULL) for (int i = 0; alone[i] >= 0; i++) __ms_inits[alone[i]]();");
+		addLine(b, `  else for (int i = 0; i < ${initPaths.length}; i++) __ms_inits[i]();`);
+	} else {
+		for (const mp of initPaths) addLine(b, `  ${mangleModuleName(buildModuleNameRoots(), mp)}__Init000();`);
 	}
 	addNewline(b);
 
@@ -171,6 +196,20 @@ test "test dispatcher registers module records and leaves a lazy module's body t
 	assert generated.includes("msModuleTableRegister(msModuleRecords, 1);");
 	assert generated.includes("__Init000, .deinit = NULL");
 	assert generated.split("__Init000();").length == 2;
+}
+
+test "a test dispatcher given what each tested module evaluates alone runs only that for the module --module= names" {
+	const whole = genTestDispatcher(["/shared.ms", "/a.ms", "/b.ms", "/main.ms"], ["/a.ms", "/b.ms"], "/main.ms");
+	assert whole.split("__Init000();").length == 5 && !whole.includes("__ms_alone");
+	const aAlone = new HashSet<string>();
+	aAlone.add("/shared.ms");
+	aAlone.add("/a.ms");
+	const bAlone = new HashSet<string>();
+	bAlone.add("/b.ms");
+	const generated = genTestDispatcher(["/shared.ms", "/a.ms", "/b.ms", "/main.ms"], ["/a.ms", "/b.ms"], "/main.ms", false, new DynamicModulePlan(), [aAlone, bAlone]);
+	assert generated.includes("static const int __ms_evaluated_0[] = {0, 1, -1};") && generated.includes("static const int __ms_evaluated_1[] = {2, -1};"), generated;
+	assert generated.includes('{"/b.ms", __ms_evaluated_1},') && generated.includes("else for (int i = 0; i < 4; i++) __ms_inits[i]();"), generated;
+	assert !generated.includes("__Init000();"), generated;
 }
 
 test "timed test dispatcher preserves the native argv" {

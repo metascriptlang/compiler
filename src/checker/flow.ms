@@ -21,7 +21,7 @@ import {
 	BlockStmtData, MatchStmtData, MatchExprData, MatchCaseData, SatisfiesExprData,
 } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
-import { isLogicalAssignOp } from "../ast/operators";
+import { isAssignOp, isLogicalAssignOp } from "../ast/operators";
 import {
 	createUnion, createUnionInOrder, inferredType, nullType, neverType,
 	createStringLiteral, createBooleanLiteral, booleanLiteralValue, createEnumLiteral, literalDiscValue, createNumberLiteral, integerLiteralName, fractionLiteralName, numberLiteralBase, isFloatType, float64Type, int32Type,
@@ -2047,7 +2047,7 @@ function extendsAssignment(node: Node): boolean {
 function writtenNames(node: Node, out: Node[]): void {
 	if (node.kind == NodeKind.BinaryExpr) {
 		const d = node.data as BinaryExprData;
-		if (isAssignmentOperator(d.operator)) collectTargets(d.left, out);
+		if (isAssignOp(d.operator)) collectTargets(d.left, out);
 	} else if (node.kind == NodeKind.UpdateExpr) {
 		collectName((node.data as UpdateExprData).updateArg, out);
 	} else if (node.kind == NodeKind.OutExpr) {
@@ -2066,10 +2066,6 @@ function writtenNames(node: Node, out: Node[]): void {
 function argumentMayBeRef(fnType: Type | null, i: int32): boolean {
 	if (fnType == null) return true;
 	return i < fnType.typeChildren.length && fnType.typeChildren[i] != null && fnType.typeChildren[i].kind == TypeKind.Var;
-}
-
-function isAssignmentOperator(op: string): boolean {
-	return op.endsWith("=") && op != "==" && op != "===" && op != "!=" && op != "!==" && op != "<=" && op != ">=";
 }
 
 function collectTargets(target: Node | null, out: Node[]): void {

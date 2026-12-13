@@ -278,6 +278,19 @@ Until 2026-12-06 the store evicted its least recently used record at a capacity,
 
 The counts are exact; the two times come from different hosts and say only seconds against milliseconds. Below the limit the old store behaved as the new one does (`src/binder/index.ms`, 128 records: 1 bind per edit). Pins: `src/compiler/lsp/handlers/lifecycle.ms` "a body edit of a file with 300 imports binds and recomputes that file alone" and "a comment edit of one of 300 imports binds that import and its importer", both `bound=602` under the limit. A memory limit, when a profile asks for one, drops values (the db's `trees`, `contexts`, `parses`) and keeps their records.
 
+### What a replaced check leaves alive
+
+A new check of a module adopts the previous check's Symbols (`adopt.ms`), and its context keeps the collect hook that did it. `settleAdoption` therefore verifies the pairs and empties the previous program's declaration maps, and refuses a statement collected after it (pin "a settled adoption holds none of the previous program's declarations and refuses a later statement"). Before, each live context reached the previous program's declarations through that hook, and they reached the one before: m1m, 2026-12-12, `msc lsp` with the module context's prelude views fixed (`wt/ic-finetune-lane-lsp`), open and 6 edits, a walk from every root of the db, Symbols and Types the edits made that only the hook reached, and the live Nodes no walked root reaches (a heap scan after edit 6):
+
+| file | Symbols / Types reached only through the hook | live Nodes outside the walk |
+|---|---|---|
+| `src/analyzer/index.ms`, kept / settled | 534 / 188 -> 2 / 0 | 3494 -> 72 |
+| `src/compiler/lsp/handlers/completion.ms`, kept / settled | 1514 / 255 -> 2 / 0 | 8769 -> 187 |
+
+Resident memory over 20 edits on rtx with the views fixed: 3.53 -> 3.05 MB per edit (analyzer) and 5.53 -> 4.11 (completion.ms); every diagnostics digest equal. On a tree without the views fix the settled adoption changes nothing measurable, because the views keep every replaced check whole.
+
+What still grows is the process arena: every Symbol and Type a check makes stays in it, and after the fix over 99 % of each edit's new Symbols and 50-59 % of its Types are reached by nothing once the next edit replaces the check. The rest of the Types, about 1000 per edit (41-49 %), are reached only by the wrapper interner (`TypeHold.wrappers`, keyed by the inner Type). It is not evicted when a check is replaced: a key the replaced check made can still be live (a type a new check retains, an `_instances` instance matched by the identity of its arguments, a kept importer's tree), and a wrapper made again for a live key is another object, so `_instances` misses and `isSharedType` turns false, after which `resolvePass` stamps a name on the old wrapper in place. Telling a dead key from a live one is the reachability the arena's release needs too, so the interner's entries go with that release, not before it.
+
 ### Left out
 
 | Feature | Reference file | Why |

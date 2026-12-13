@@ -44,6 +44,7 @@ import { isAbsolute, dirname, join, normalize } from "std/fs/path";
 import { env, platform } from "std/process";
 import { hashContent } from "../utils/contentHash";
 import { TIER_EXTENSIONS, TIER_NAMES, raiserRefusal } from "./tiers";
+import { flowAddMs, flowsEnabled } from "../compiler/flows";
 
 // ===== Source Provider =====
 
@@ -305,6 +306,14 @@ function finalizeModule(graph: ModuleGraph, mod: Module, path: string): void {
 
 let _moduleParses: int32 = 0;
 
+function loadStart(): float64 {
+	return flowsEnabled() ? performance.now() : -1;
+}
+
+function loadStop(flow: string, since: float64): void {
+	if (since >= 0) flowAddMs(flow, performance.now() - since);
+}
+
 export function moduleParseCount(): int32 {
 	return _moduleParses;
 }
@@ -343,9 +352,11 @@ export function parsedImports(program: Node, sawImportCall: boolean): ImportEntr
 // order) is a function of its source text and the build's parse defines, so it is kept per module
 // in the header store, as the reference keeps one deps file per module. Resolution is not kept: a
 // hit replays every import through processImport, which resolves against the disk as it is, so
-// the graph, its load order and its cycles come out as a parse would give them. Only the std
-// prelude closure uses records (compile.ms loadPreludeModules): a hit leaves `program` null, as
-// the deps seed this replaced did.
+// the graph, its load order and its cycles come out as a parse would give them. The std prelude
+// closure uses records (compile.ms loadPreludeModules), and so does every module a kept session
+// loads (loadAndCheckGraph), because its checker holds the parse of each module whose text did not
+// change: a hit leaves `program` null, as the deps seed this replaced did, and the checker parses a
+// module it needs and holds no tree for.
 interface ImportRow {
 	specifier: string;
 	names: string[];
@@ -457,12 +468,15 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 	addModule(graph, mod);
 	pushImportStack(graph, path);
 
+	const tSource = loadStart();
 	if (isCHeaderPath(path)) {
 		const headerErrors: ModuleError[] = [];
 		mod.rawSource = headerModuleSource(path, provider, graph, headerErrors);
 		for (const he of headerErrors) mod.errors.push(he);
+		loadStop("load.header", tSource);
 	} else {
 		const sourceResult = provideSource(provider, path);
+		loadStop("load.source", tSource);
 		if (!sourceResult.ok) {
 			mod.errors.push(createModuleError(sourceResult.error, 0, 0, ErrorSeverity.Error));
 			finalizeModule(graph, mod, path);
@@ -472,9 +486,13 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 	}
 	mod.source = mod.rawSource;
 
+	const tKey = loadStart();
 	const recordKey = _irOn && useConfig == 1 && mod.errors.length == 0 ? importRecordKey(mod.source, provider) : "";
+	loadStop("load.recordKey", tKey);
 	if (recordKey != "") {
+		const tRead = loadStart();
 		const kept = _hcLookupFn(recordKey);
+		loadStop("load.recordRead", tRead);
 		const rows = kept.ok && kept.value != "" ? importRowsOf(kept.value) : null;
 		if (rows != null) {
 			_irHits += 1;
@@ -488,6 +506,7 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 	}
 
 	// Parse with recovery — always get partial AST, errors in state.errors
+	const tParse = loadStart();
 	_moduleParses += 1;
 	const lr = lex(mod.source);
 	if (!lr.ok) {
@@ -523,6 +542,7 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 			else _hcStoreFn(recordKey, [], text);
 		}
 	}
+	loadStop("load.parse", tParse);
 	const pd = program.data as ProgramData;
 	for (const stmt of pd.programStmts) {
 		if (stmt.kind == NodeKind.ImportDecl) {
@@ -602,7 +622,9 @@ export function moduleIdentity(path: string, config: ResolverConfig, provider: S
 
 // useConfig: 0 = bare (skip std, .ms only), 1 = full (use ResolverConfig)
 export function loadModule(graph: ModuleGraph, path: string, provider: SourceProvider, config: ResolverConfig, useConfig: int32): Result<boolean, string> {
+	const tIdentity = loadStart();
 	path = moduleIdentity(path, config, provider);
+	loadStop("load.identity", tIdentity);
 	// Already in graph — check if still loading (circular import)
 	if (hasModule(graph, path)) {
 		const existing = findModule(graph, path);
@@ -697,6 +719,7 @@ function processImport(graph: ModuleGraph, mod: Module, specifier: string, impor
 		}
 	} else {
 		// Config-aware mode: resolve all imports including std/
+		const tResolve = loadStart();
 		const candidates = resolveImportWithConfig(specifier, mod.path, config);
 
 		let resolved = "";
@@ -719,6 +742,7 @@ function processImport(graph: ModuleGraph, mod: Module, specifier: string, impor
 			return;
 		}
 		resolved = moduleIdentity(resolved, config, provider);
+		loadStop("load.resolve", tResolve);
 
 		const entry = createImportEntry(importNames, importAliases, resolved, specifier, dynamic);
 		mod.imports.push(entry);

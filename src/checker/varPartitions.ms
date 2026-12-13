@@ -9,6 +9,8 @@ import {
 	MatchExprData, MatchCaseData, TryExprData, ExprStmtData, IfStmtData, TryCatchStmtData, DestructuringDeclData, ObjectPatternData,
 	ObjectPatternPropData, ArrayPatternData, ActorDeclData, createNodeAt, BuiltinKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
+import { isAssignOp } from "../ast/operators";
+import { isScopeBoundary } from "../ast/shape";
 import { receiverOf, returnsView, routineBody, viewCallSources, isViewCall, aliasTarget, boundRoutine, isImmortalModuleConst, moduleSourceOf, moduleStateCause, mayStoreIntoReceiver, runsVisibleBody, calledRoutine, unpackDecl, installResultReach, noteSourceCut, EffectCause, cause, through, LentUse, installLentUse, foreignTakesNothing, calledRoutineType, isExternalRoutine } from "./effects";
 import { hasGenericParams, valueCopyRepr, isAwaitable, isOwnedRef, ownsNoStorage, typeVisitAdd, viewStructChangesInPlace, isPrimitiveKind, isViewType, isViewStruct, findViewType, nestedViewType, nestedViewShown, ownedAlternativeOf, holdsViewSkippingClear, TypeVisitSet, isReadonlyView, isStructType, typeDisplayName, isLockedRef, isAtomicRef, typeCarriesRef, withoutReadonlyView, withoutNullMember, isSendableFunction } from "./types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "./symbol";
@@ -328,6 +330,18 @@ export function containsPointer(t: Type | null, depth: int32): boolean {
 	};
 }
 
+export function holdsRefOrPtr(t: Type | null, depth: int32): boolean {
+	if (t == null || depth > 8) return true;
+	if (isPrimitiveKind(t.kind)) return false;
+	return match (t.kind) {
+		TypeKind.String | TypeKind.BigInt => false,
+		TypeKind.Struct => !isStructType(t) || t.typeChildren.some((c: Type): boolean => holdsRefOrPtr(c, depth + 1)),
+		TypeKind.Tuple | TypeKind.Union => t.typeChildren.some((c: Type): boolean => holdsRefOrPtr(c, depth + 1)),
+		TypeKind.Array | TypeKind.SizedArray | TypeKind.Set | TypeKind.Alias | TypeKind.Distinct => holdsRefOrPtr(t.typeReturn, depth + 1),
+		_ => true,
+	};
+}
+
 interface HandleKey {
 	any: boolean;
 	text: boolean;
@@ -374,6 +388,9 @@ export function resetResizeSummaries(): void {
 	reachSettling = 0;
 	reachLate = [];
 	leaverScansOpen = [];
+	madeDone = new HashMap<Node, boolean>();
+	madeScansOpen = [];
+	madeCuts = 0;
 	idleReach = emptyReachTables();
 	lentScan = false;
 	lentMemo = [];
@@ -401,6 +418,9 @@ export class ResizeSummariesState {
 	reachSettling: int32;
 	reachLate: Node[];
 	leaverScansOpen: Node[];
+	madeDone: HashMap<Node, boolean>;
+	madeScansOpen: Node[];
+	madeCuts: int32;
 	idleReach: ReachTables;
 	lentScan: boolean;
 	lentMemo: LentMemo[];
@@ -409,7 +429,7 @@ export class ResizeSummariesState {
 }
 
 export function swapResizeSummaries(next: ResizeSummariesState | null): ResizeSummariesState {
-	const prev: ResizeSummariesState = { resizeDone: resizeDone, resizeOpen: resizeOpen, resizeStack: resizeStack, resizeCyclic: resizeCyclic, pendingDone: pendingDone, pendingOpen: pendingOpen, pendingStack: pendingStack, pendingCyclic: pendingCyclic, reachDone: reachDone, reachOpen: reachOpen, reachIndex: reachIndex, reachLow: reachLow, reachStack: reachStack, reachCounter: reachCounter, reachCurrent: reachCurrent, reachSelf: reachSelf, reachSettling: reachSettling, reachLate: reachLate, leaverScansOpen: leaverScansOpen, idleReach: idleReach, lentScan: lentScan, lentMemo: lentMemo, lentOpen: lentOpen, lentCut: lentCut };
+	const prev: ResizeSummariesState = { resizeDone: resizeDone, resizeOpen: resizeOpen, resizeStack: resizeStack, resizeCyclic: resizeCyclic, pendingDone: pendingDone, pendingOpen: pendingOpen, pendingStack: pendingStack, pendingCyclic: pendingCyclic, reachDone: reachDone, reachOpen: reachOpen, reachIndex: reachIndex, reachLow: reachLow, reachStack: reachStack, reachCounter: reachCounter, reachCurrent: reachCurrent, reachSelf: reachSelf, reachSettling: reachSettling, reachLate: reachLate, leaverScansOpen: leaverScansOpen, madeDone: madeDone, madeScansOpen: madeScansOpen, madeCuts: madeCuts, idleReach: idleReach, lentScan: lentScan, lentMemo: lentMemo, lentOpen: lentOpen, lentCut: lentCut };
 	resetResizeSummaries();
 	if (next != null) {
 		resizeDone = next.resizeDone;
@@ -431,6 +451,9 @@ export function swapResizeSummaries(next: ResizeSummariesState | null): ResizeSu
 		reachSettling = next.reachSettling;
 		reachLate = next.reachLate;
 		leaverScansOpen = next.leaverScansOpen;
+		madeDone = next.madeDone;
+		madeScansOpen = next.madeScansOpen;
+		madeCuts = next.madeCuts;
 		idleReach = next.idleReach;
 		lentScan = next.lentScan;
 		lentMemo = next.lentMemo;
@@ -824,7 +847,7 @@ function newSummary(dispatchRegistry: DispatchRegistry, node: Node): ResizeSumma
 		const body = routineBody(ctor);
 		const fresh: Symbol[] = [];
 		if (node.resolvedSym != null) fresh.push(node.resolvedSym);
-		freshLocals(body, fresh);
+		freshLocals(dispatchRegistry, body, fresh);
 		const declared: Symbol[] = [];
 		declaredIn(ctor, declared);
 		scanResizes(dispatchRegistry, body, s, fresh, declared);
@@ -845,13 +868,114 @@ function joinSummary(s: ResizeSummary, c: ResizeSummary): void {
 	if (c.writes) s.writes = true;
 }
 
-function freshLocals(node: Node | null, out: Symbol[]): void {
-	if (node == null) return;
-	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null && !hasFlag(node.resolvedSym, SymbolFlag.Mutable)) {
-		const init = peelConv((node.data as VariableDeclData).initializer);
-		if (init != null && (init.kind == NodeKind.NewExpr || init.kind == NodeKind.ObjectLiteral || init.kind == NodeKind.ArrayLiteral)) out.push(node.resolvedSym);
+function freshLocals(dispatchRegistry: DispatchRegistry, node: Node | null, out: Symbol[]): void {
+	const made: Symbol[] = [];
+	madeLocals(dispatchRegistry, node, made);
+	for (const sym of made) {
+		if (!hasFlag(sym, SymbolFlag.Mutable) || !reboundToOther(dispatchRegistry, node, sym)) out.push(sym);
 	}
-	forEachChild(node, (child: Node): void => { freshLocals(child, out); });
+}
+
+function madeLocals(dispatchRegistry: DispatchRegistry, node: Node | null, out: Symbol[]): void {
+	if (node == null) return;
+	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null && isMadeBy(dispatchRegistry, (node.data as VariableDeclData).initializer)) out.push(node.resolvedSym);
+	forEachChild(node, (child: Node): void => { madeLocals(dispatchRegistry, child, out); });
+}
+
+function isMadeValue(value: Node | null): boolean {
+	const v = peelConv(value);
+	return v != null && (v.kind == NodeKind.NewExpr || v.kind == NodeKind.ObjectLiteral || v.kind == NodeKind.ArrayLiteral);
+}
+
+function isMadeBy(dispatchRegistry: DispatchRegistry, value: Node | null): boolean {
+	return isMadeValue(value) || returnsOnlyMade(dispatchRegistry, peelConv(value));
+}
+
+let madeDone = new HashMap<Node, boolean>();
+let madeScansOpen: Node[] = [];
+let madeCuts: int32 = 0;
+
+function visibleCallee(dispatchRegistry: DispatchRegistry, call: Node): Node | null {
+	const sym = call.resolvedSym;
+	if (sym == null || (sym.symbolKind != SymbolKind.Function && sym.symbolKind != SymbolKind.Method) || hasFlag(sym, SymbolFlag.ImportC)) return null;
+	const impl = calledRoutine(call) ?? sym;
+	if (impl.declNode == null || hasFlag(impl, SymbolFlag.ImportC) || isDispatched(dispatchRegistry, impl) || routineBody(impl.declNode) == null) return null;
+	recordBodyRead(impl.modulePath);
+	return impl.declNode;
+}
+
+function returnsOnlyMade(dispatchRegistry: DispatchRegistry, call: Node | null): boolean {
+	if (call == null || call.kind != NodeKind.CallExpr) return false;
+	const decl = visibleCallee(dispatchRegistry, call);
+	if (decl == null) return false;
+	const known = madeDone.get(decl);
+	if (known != null) return known;
+	if (madeScansOpen.includes(decl)) {
+		madeCuts += 1;
+		return false;
+	}
+	const cutsBefore = madeCuts;
+	const body = routineBody(decl)!;
+	madeScansOpen.push(decl);
+	const fresh: Symbol[] = [];
+	freshLocals(dispatchRegistry, body, fresh);
+	const returned: Node[] = [];
+	if (body.kind == NodeKind.BlockStmt) returnedValues(body, returned);
+	else returned.push(body);
+	const made = returned.length > 0 && returned.every((r: Node): boolean => isMadeValue(r) || madeByTheCall(r, fresh) || returnsOnlyMade(dispatchRegistry, peelConv(r)));
+	madeScansOpen.pop();
+	if (made || madeCuts == cutsBefore) madeDone.set(decl, made);
+	return made;
+}
+
+function isSym(node: Node | null, sym: Symbol): boolean {
+	const n = peelConv(node);
+	return n != null && n.kind == NodeKind.Identifier && n.resolvedSym == sym;
+}
+
+function reboundToOther(dispatchRegistry: DispatchRegistry, node: Node | null, sym: Symbol): boolean {
+	if (node == null) return false;
+	if (node.kind == NodeKind.BinaryExpr && isAssignOp((node.data as BinaryExprData).operator)) {
+		const d = node.data as BinaryExprData;
+		const left = peelConv(d.left);
+		if (isSym(left, sym) && !isMadeBy(dispatchRegistry, d.right)) return true;
+		if (left != null && (left.kind == NodeKind.ArrayLiteral || left.kind == NodeKind.ObjectLiteral) && mentions(left, sym)) return true;
+	}
+	if (node.kind == NodeKind.OutExpr && mentions(node, sym)) return true;
+	if (node.kind == NodeKind.CallExpr) {
+		const fnType = calledRoutineType(node);
+		const recv = receiverOf(node);
+		const ext = node.flags.has(NodeFlag.ExtCall) && recv != null;
+		if (ext && isSym(recv, sym) && isRefOrOut(formalAt(fnType, 0)) && rebindsThroughParam(dispatchRegistry, node, 0)) return true;
+		const args = (node.data as CallExprData).arguments;
+		for (let i = 0; i < args.length; i += 1) {
+			const at = (i as int32) + (ext ? 1 : 0);
+			if (isSym(args[i], sym) && (fnType == null || (isRefOrOut(formalAt(fnType, at)) && rebindsThroughParam(dispatchRegistry, node, at)))) return true;
+		}
+	}
+	let found = false;
+	forEachChild(node, (child: Node): void => { if (!found) found = reboundToOther(dispatchRegistry, child, sym); });
+	return found;
+}
+
+function rebindsThroughParam(dispatchRegistry: DispatchRegistry, call: Node, at: int32): boolean {
+	const decl = visibleCallee(dispatchRegistry, call);
+	if (decl == null || decl.paramSyms == null) return true;
+	if (madeScansOpen.includes(decl)) {
+		madeCuts += 1;
+		return true;
+	}
+	const receiverFirst = call.flags.has(NodeFlag.ExtCall) || decl.kind == NodeKind.MethodDecl || decl.kind == NodeKind.ConstructorDecl;
+	const i = receiverFirst && !call.flags.has(NodeFlag.ExtCall) ? at + 1 : at;
+	if (i >= decl.paramSyms.length) return true;
+	madeScansOpen.push(decl);
+	const rebinds = reboundToOther(dispatchRegistry, routineBody(decl), decl.paramSyms[i]);
+	madeScansOpen.pop();
+	return rebinds;
+}
+
+function isRefOrOut(formal: Type | null): boolean {
+	return formal != null && formal.kind == TypeKind.Var;
 }
 
 function writesShared(target: Node | null, fresh: Symbol[]): boolean {
@@ -896,7 +1020,7 @@ function mentions(node: Node | null, sym: Symbol): boolean {
 function onlyCalls(node: Node | null, routine: Symbol): boolean {
 	if (node == null) return true;
 	if (node.kind == NodeKind.Identifier) return node.resolvedSym != routine;
-	if (isNestedRoutineNode(node)) return !mentions(node, routine);
+	if (isScopeBoundary(node)) return !mentions(node, routine);
 	const callee = node.kind == NodeKind.CallExpr ? peelConv((node.data as CallExprData).callee) : null;
 	const calledHere = callee != null && callee.kind == NodeKind.Identifier && callee.resolvedSym == routine;
 	let only = true;
@@ -1098,7 +1222,7 @@ function scanRoutine(dispatchRegistry: DispatchRegistry, sym: Symbol): ResizeSum
 	resizeStack.push(sym);
 	const body = routineBody(sym.declNode);
 	const fresh: Symbol[] = [];
-	freshLocals(body, fresh);
+	freshLocals(dispatchRegistry, body, fresh);
 	const declared: Symbol[] = [];
 	declaredIn(sym.declNode, declared);
 	scanResizes(dispatchRegistry, body, s, fresh, declared, NOT_JOINED, stableParams(sym.declNode, body));
@@ -1205,11 +1329,6 @@ function pendingLends(dispatchRegistry: DispatchRegistry, decl: Node): PendingLe
 	return pendingDone.get(decl)!;
 }
 
-function isNestedRoutineNode(n: Node): boolean {
-	return n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr
-		|| n.kind == NodeKind.ClassDecl || n.kind == NodeKind.MethodDecl || n.kind == NodeKind.ConstructorDecl;
-}
-
 function declaredIn(node: Node | null, out: Symbol[]): void {
 	if (node == null) return;
 	if (node.paramSyms != null) {
@@ -1284,7 +1403,7 @@ function lendInput(s: PendingScan, root: Symbol, task: Node, seen: Symbol[]): vo
 }
 
 function scanPendingBody(dispatchRegistry: DispatchRegistry, s: PendingScan, node: Node | null): void {
-	if (node == null || isNestedRoutineNode(node)) return;
+	if (node == null || isScopeBoundary(node)) return;
 	if (node.kind == NodeKind.CallExpr) {
 		const args = (node.data as CallExprData).arguments;
 		if (isSpawnCall(node)) {
@@ -1525,13 +1644,6 @@ function ownsStorage(t: Type | null, depth: int32 = 0): boolean {
 		TypeKind.SizedArray | TypeKind.Alias | TypeKind.Distinct | TypeKind.Sink => ownsStorage(t.typeReturn, depth + 1),
 		TypeKind.GenericInstance => t.typeReturn != null ? ownsStorage(t.typeReturn, depth + 1) : true,
 		TypeKind.GenericParam | TypeKind.Unknown => true,
-		_ => false,
-	};
-}
-
-function isAssignOp(op: string): boolean {
-	return match (op) {
-		"=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "<<=" | ">>=" | ">>>=" | "&=" | "|=" | "^=" | "&&=" | "||=" | "??=" => true,
 		_ => false,
 	};
 }
@@ -2576,7 +2688,7 @@ function returnedValues(node: Node, out: Node[]): void {
 		if (value != null) out.push(value);
 		return;
 	}
-	forEachChild(node, (child: Node): void => { if (!isNestedRoutineNode(child)) returnedValues(child, out); });
+	forEachChild(node, (child: Node): void => { if (!isScopeBoundary(child)) returnedValues(child, out); });
 }
 
 let reachContext: CheckerContext | null = null;
@@ -2994,7 +3106,7 @@ function recordClosure(u: BorrowUnit, node: Node): void {
 	const body = routineBody(node);
 	const s = noResize();
 	const fresh: Symbol[] = [];
-	freshLocals(body, fresh);
+	freshLocals(u.ctx.dispatchRegistry, body, fresh);
 	const declared: Symbol[] = [];
 	declaredIn(node, declared);
 	scanResizes(u.ctx.dispatchRegistry, body, s, fresh, declared);
@@ -3743,7 +3855,7 @@ function collectLeavers(node: Node | null, out: Node[]): void {
 			const made = madeRoutine(peelConv(child));
 			if (made != null) out.push(made);
 		}
-		if (!isNestedRoutineNode(child)) collectLeavers(child, out);
+		if (!isScopeBoundary(child)) collectLeavers(child, out);
 	});
 }
 
@@ -3942,7 +4054,7 @@ function refuseLeavingLends(ctx: CheckerContext, node: Node | null, up: Node[]):
 		if (pending.length > 0 && !onlyActorCaptureLends(pending)) refuseLendingValue(ctx, node, "this async function value cannot be made", node, pending);
 		return;
 	}
-	if (isNestedRoutineNode(node)) return;
+	if (isScopeBoundary(node)) return;
 	if ((node.kind == NodeKind.Identifier || node.kind == NodeKind.MemberExpr) && !asCallee && node.resolvedSym != null) {
 		const sym = node.resolvedSym;
 		const pending = pendingOfRoutine(ctx.dispatchRegistry, sym);
@@ -4730,7 +4842,7 @@ function lentUseAt(w: LentWalk, node: Node, parent: Node | null): LentUse | null
 }
 
 function lentWalk(w: LentWalk, node: Node | null, parent: Node | null): LentUse | null {
-	if (node == null || isNestedRoutineNode(node)) return null;
+	if (node == null || isScopeBoundary(node)) return null;
 	const here = lentUseAt(w, node, parent);
 	if (here != null) return here;
 	const transparent = node.kind == NodeKind.HiddenStdConv || node.kind == NodeKind.HiddenSubConv;
@@ -4759,7 +4871,7 @@ function scanLent(ctx: CheckerContext, decl: Node, body: Node, lent: Symbol[], r
 		if (!roots.includes(root)) roots.push(root);
 	}
 	const fresh: Symbol[] = [];
-	freshLocals(body, fresh);
+	freshLocals(ctx.dispatchRegistry, body, fresh);
 	const w: LentWalk = { u, roots, fresh };
 	const use = (receiver ? keptByReceiver(w, lent, body) : null) ?? lentWalk(w, body, null);
 	if (entered) {

@@ -7,8 +7,8 @@ import { ParserState, current, advance, peek, isAtEnd, consumeSemicolon, addErro
 import { captureGenericTypeArgs } from "../generics";
 import { isGenericCallAhead } from "../typeAnnotation";
 import { getParserDefines } from "../context";
-import { isDefined, definedValue } from "../../compiler/defines";
-import { parseIntStr } from "../../utils/string";
+import { isDefined, definedValue, hasSymbol } from "../../compiler/defines";
+import { defineInteger } from "../../utils/string";
 import { parseExpressionFromState } from "../expressions/core";
 import { parseIfStmt, parseWhileStmt, parseForStmt, parseBreakStmt, parseContinueStmt, parseReturnStmt, parseDoWhileStmt, parseSwitchStmt, parseDeferStmt, parseUnreachableStmt, parseTestDecl, parseAssertStmt } from "./control";
 import { parseVariableDecl, parseStaticVariableDecl, parseFunctionDecl, parseImportDecl, parseExportDecl, parseTypeAliasDecl, parseEnumDecl, parseInterfaceDecl, parseStructDecl, parseClassDecl, parseActorDecl, parseMacroInvocation, parseExternDecl, parseMacroDecl, parseConverterDecl, distinctModifierRemoved } from "./declaration";
@@ -221,16 +221,6 @@ function startsWhen(state: ParserState): boolean {
 // statement list: the reference splices a statement list, never a scope-bearing block, so a
 // `when` must not introduce a scope of its own.
 
-function isNumericStr(s: string): boolean {
-	if (s.length == 0) return false;
-	for (let i = 0; i < s.length; i += 1) {
-		const c = s.charAt(i);
-		if (i == 0 && c == "-" && s.length > 1) continue;
-		if (c < "0" || c > "9") return false;
-	}
-	return true;
-}
-
 function cmpStr(a: string, b: string): int32 {
 	const n = a.length < b.length ? a.length : b.length;
 	for (let i = 0; i < n; i += 1) {
@@ -242,15 +232,18 @@ function cmpStr(a: string, b: string): int32 {
 	return a.length < b.length ? -1 : 1;
 }
 
-function applyCmp(lhs: string, rhs: string, op: TokenKind): boolean {
-	let c = 0;
-	if (isNumericStr(lhs) && isNumericStr(rhs)) {
-		const a = parseIntStr(lhs);
-		const b = parseIntStr(rhs);
-		c = a == b ? 0 : (a < b ? -1 : 1);
-	} else {
-		c = cmpStr(lhs, rhs);
-	}
+function defineOrder(name: string, rhs: string, rhsIsNumber: boolean, line: int32): Result<int32, string> {
+	const defines = getParserDefines();
+	const lhs = definedValue(defines, name);
+	const a = defineInteger(lhs);
+	const b = defineInteger(rhs);
+	if (a != null && b != null) return Result.ok(a == b ? 0 : (a < b ? -1 : 1));
+	if (rhsIsNumber && b == null) return Result.err(`A 'when' condition compares a define with a decimal integer, not '${rhs}', at line ${line}`);
+	if (!rhsIsNumber || !hasSymbol(defines, name)) return Result.ok(cmpStr(lhs, rhs));
+	return Result.err(`A 'when' condition compares the define '${name}' with ${rhs} as a number, but its value '${lhs}' is not a decimal integer in int64, at line ${line}`);
+}
+
+function applyCmp(c: int32, op: TokenKind): boolean {
 	if (op == TokenKind.EqEq || op == TokenKind.EqEqEq) return c == 0;
 	if (op == TokenKind.BangEq || op == TokenKind.BangEqEq) return c != 0;
 	if (op == TokenKind.Lt) return c < 0;
@@ -322,12 +315,15 @@ function parseWhenPrimary(state: ParserState): NodeResult {
 		if (isCmpOp(current(state).kind)) {
 			const op = current(state).kind;
 			advance(state);
+			const negative = current(state).kind == TokenKind.Minus && peek(state, 1).kind == TokenKind.Number;
+			if (negative) advance(state);
 			const rhsTok = current(state);
 			if (rhsTok.kind != TokenKind.String && rhsTok.kind != TokenKind.Number && rhsTok.kind != TokenKind.Ident) {
 				return Result.err(`Expected a literal after the comparison in 'when' condition at line ${rhsTok.line}`);
 			}
 			advance(state);
-			return Result.ok(whenFlag(applyCmp(definedValue(getParserDefines(), name), rhsTok.value, op), tok));
+			const order = try defineOrder(name, negative ? "-" + rhsTok.value : rhsTok.value, rhsTok.kind == TokenKind.Number, rhsTok.line);
+			return Result.ok(whenFlag(applyCmp(order, op), tok));
 		}
 		return Result.ok(whenFlag(isDefined(getParserDefines(), name), tok));
 	}

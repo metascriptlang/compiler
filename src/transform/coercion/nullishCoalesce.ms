@@ -40,7 +40,7 @@ function lowerNullishStmt(stmt: Node, ctx: TransformContext): Node[] {
 
 // ===== Logical assignment =====
 
-function lowerLogicalAssign(stmt: Node, ctx: TransformContext): Node[] {
+export function lowerLogicalAssign(stmt: Node, ctx: TransformContext): Node[] {
 	if (stmt.kind != NodeKind.ExprStmt) return [stmt];
 	const assign = (stmt.data as ExprStmtData).expr;
 	if (assign == null || assign.kind != NodeKind.BinaryExpr) return [stmt];
@@ -54,7 +54,7 @@ function lowerLogicalAssign(stmt: Node, ctx: TransformContext): Node[] {
 		return out;
 	}
 	const test = match (d.operator) {
-		"??=" => makeBinary(cloneNodeKeepSem(d.left), "===", makeAbsent(d.left.nodeType, loc), loc),
+		"??=" => makeBinary(ctx.jsBackend ? asUnknown(cloneNodeKeepSem(d.left), loc) : cloneNodeKeepSem(d.left), "===", makeAbsent(d.left.nodeType, loc), loc),
 		"||=" => makeUnary("!", cloneNodeKeepSem(d.left), loc),
 		_ => cloneNodeKeepSem(d.left),
 	};

@@ -5,6 +5,7 @@ when (debug && !wasm && !emcc && !manual) {
 	extern function msClockRelease(): int32 from "msClockRelease";
 	extern function msClockSettleAdmit(): int32 from "msClockSettleAdmit";
 	extern function msClockPending(kind: int32): int32 from "msClockPending";
+	extern function msClockNextDueMs(): number from "msClockNextDueMs";
 	extern function msNothingCanSettle(): boolean from "msNothingCanSettle";
 	extern function msRunOnce(timeoutMs: int32): boolean from "msRunOnce";
 	extern function msMonoTimeMs(): int64 from "msMonoTimeMs";
@@ -32,6 +33,11 @@ when (debug && !wasm && !emcc && !manual) {
 	export function advanceClock(ms: number): void {
 		const status = msClockAdvance(ms);
 		if (status != 0) throw new Error(refusal("advanceClock", status));
+	}
+
+	/** The due time of the next held timer, on the clock performance.now() reads while held; -1 when no timer is held. */
+	export function nextTimerDueMs(): number {
+		return msClockNextDueMs();
 	}
 
 	export interface ClockSettle {
@@ -98,6 +104,7 @@ when (debug && !wasm && !emcc && !manual) {
 	export macro holdClock(epochMs: Node): Node { error(`holdClock: ${DEBUG_ONLY}`, epochMs); }
 	export macro advanceClock(ms: Node): Node { error(`advanceClock: ${DEBUG_ONLY}`, ms); }
 	export macro releaseClock(): Node { error(`releaseClock: ${DEBUG_ONLY}`); }
+	export macro nextTimerDueMs(): Node { error(`nextTimerDueMs: ${DEBUG_ONLY}`); }
 	export macro settleClock(withinMs: Node): Node { error(`settleClock: ${DEBUG_ONLY}`, withinMs); }
 	export macro settleClockUntil(withinMs: Node, until: Node): Node { error(`settleClockUntil: ${DEBUG_ONLY}`, withinMs); }
 }

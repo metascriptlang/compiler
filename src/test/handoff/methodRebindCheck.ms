@@ -50,8 +50,8 @@ test "a generic method read as a value needs a destination that binds its type p
 
 test "a generic function read as a value needs a destination that binds its type parameters" {
 	const generic = "function id<T>(x: T): T { return x; }\nfunction two<T, U>(x: T): U { throw new Error(\"x\"); }\nfunction main(): void {\n";
-	assert refusedOnEveryBackend(generic + "\tconst f = id;\n}", "cannot instantiate: 'T' — annotate the destination type") == "";
-	assert refusedOnEveryBackend(generic + "\tconst f = two;\n}", "cannot instantiate: 'T'") == "";
+	assert refusedOnEveryBackend(generic + "\tconst f = id;\n}", "'id' is generic, so as a value it has no concrete type until its type parameters are known") == "";
+	assert refusedOnEveryBackend(generic + "\tconst f = two;\n}", "'two' is generic") == "";
 	assert compileToC(generic + "\tconst f: (x: int32) => int32 = id;\n\tconsole.log(f(1));\n}").ok;
 	assert compileToJS(generic + "\tconst f: (x: int32) => int32 = id;\n\tconsole.log(f(1));\n}").ok;
 }

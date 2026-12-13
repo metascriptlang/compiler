@@ -1,6 +1,6 @@
 import { Node, NodeKind, NodeFlag, DeclKind, TypeKind, TypeFlag, Type, Symbol, SymbolKind, SourceLocation, HiddenStdConvData, BinaryExprData, ProgramData, CallExprData, ArrayLiteralData, ObjectLiteralData, BooleanLiteralData, BuiltinKind } from "../../ast/node";
 import { instantiatedUnionBehind, isTagCarriedUnion, inlineVariantStruct, storesNothing, peelToStruct, unwrapRef, peelTransparentInstance, typeDisplayName, unionMemberDisplay, jsMemberKind, jsValueKind, runtimeClassSym, classParentOf, int32Type, booleanType, stringType, createArray, unknownType, isNumeric, booleanLiteralValue, isFloatType, numberLiteralBase, isDiscriminatedUnion, getDiscriminantName } from "../../checker/types";
-import { convertsBetweenUnions, instanceUnionBodies, unionMemberSlots, storesUnionTag, nullableUnionPayloads, isSlotUnion, wrapInConv, convertStoredUnionRead, brandArrayBase } from "../../checker/fit";
+import { convertsBetweenUnions, convertedUnionBodies, unionMemberSlots, storesUnionTag, nullableUnionPayloads, isSlotUnion, wrapInConv, convertStoredUnionRead, brandArrayBase } from "../../checker/fit";
 import { hashToBase36, typeKey } from "../../codegen/c/types";
 import { sameType } from "../../checker/compat";
 import { parseIntegerLiteral, parseNumberLiteral } from "../../utils/string";
@@ -45,7 +45,7 @@ function unionPair(node: Node): Type[] | null {
 	const target = peelTransparentInstance(d.convType);
 	if (nullableUnionPayloads(source, target) != null) return [source, target];
 	if (node.flags.has(NodeFlag.ConvCheck) && target.kind != TypeKind.Union && isSlotUnion(source)) return [source, target];
-	return convertsBetweenUnions(source, target) || instanceUnionBodies(source, target) != null ? [source, target] : null;
+	return convertsBetweenUnions(source, target) || convertedUnionBodies(source, target) != null ? [source, target] : null;
 }
 
 function targetMembers(target: Type): readonly Unowned<Type>[] {
@@ -256,7 +256,7 @@ function comparisonRoutine(left: Type, right: Type, unionOnLeft: boolean, ctx: T
 
 function passesUnchanged(source: Type, target: Type, ctx: TransformContext): boolean {
 	if (!ctx.jsBackend && !ctx.raiserBackend) return false;
-	const bodies = instanceUnionBodies(source, target);
+	const bodies = convertedUnionBodies(source, target);
 	if (bodies != null) return passesUnchanged(bodies[0], bodies[1], ctx);
 	if (target.kind != TypeKind.Union || storesUnionTag(source) || storesUnionTag(target)) return false;
 	const slots = unionMemberSlots(source, target);
@@ -276,7 +276,7 @@ function conversionRoutine(source: Type, target: Type, ctx: TransformContext, lo
 	_convNames.push(name);
 	_convSyms.push(sym);
 	const valueSym = mintSym(ctx, SymbolKind.Parameter, "x", source);
-	const bodies = instanceUnionBodies(source, target);
+	const bodies = convertedUnionBodies(source, target);
 	const arms = bodies != null ? conversionArms(bodies[0], bodies[1], source, target, valueSym, ctx, loc) : conversionArms(source, target, source, target, valueSym, ctx, loc);
 	return declareRoutine(sym, name, [valueSym], [source], target, arms, loc);
 }
@@ -474,7 +474,7 @@ export function holdsMember(source: Type, valueSym: Symbol, vi: int32, ctx: Tran
 		tag.nodeType = int32Type();
 		test = makeBinary(tag, "==", makeIntNumber(vi as int64, loc), loc);
 	} else if (isDiscriminatedUnion(source)) {
-		const want = discriminantValue(source, vi, loc);
+		const want = memberDiscriminantValue(source, vi, loc);
 		if (want == null) throw new Error(`internal: member ${vi} of '${typeDisplayName(source)}' has no discriminant value`);
 		const disc = makeMember(read(valueSym, from, loc), getDiscriminantName(source), loc);
 		disc.nodeType = source.typeExtra;
@@ -497,6 +497,15 @@ export function holdsMember(source: Type, valueSym: Symbol, vi: int32, ctx: Tran
 	}
 	test.nodeType = booleanType();
 	return test;
+}
+
+function memberDiscriminantValue(source: Type, vi: int32, loc: SourceLocation): Node | null {
+	const keyed = discriminantValue(source, vi, loc);
+	if (keyed != null || source.typeExtra == null || source.typeExtra.kind != TypeKind.Boolean) return keyed;
+	const variant = peelToStruct(source.typeChildren[vi]);
+	const at = variant != null && variant.typeNames != null ? variant.typeNames.indexOf(getDiscriminantName(source)) : -1;
+	const field = at >= 0 && at < variant!.typeChildren.length ? variant!.typeChildren[at] : null;
+	return field != null && field.kind == TypeKind.BooleanLiteral ? makeBool(booleanLiteralValue(field), loc) : null;
 }
 
 // The class an instantiation is emitted as, named as its instance declaration names it.

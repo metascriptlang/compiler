@@ -1,9 +1,11 @@
 import { Node, NodeKind, NodeFlag, TypeKind, Type, SourceLocation, HiddenStdConvData, TypeAssertionData, MemberExprData, BinaryExprData, HiddenDerefData, ArrayAccessData } from "../../ast/node";
-import { narrowUnionToVariant, isSlotUnion, projectTagUnionMember, objectHolderSlots } from "../../checker/fit";
-import { isMaybeType, isTagCarriedUnion, instantiatedUnionBehind, unwrapRefNullUnion, typeDisplayName, unionMemberDisplay, isDiscriminatedUnion, getDiscriminantName, int32Type, booleanType, stringType, isLiteralSet } from "../../checker/types";
+import { isSlotUnion, projectTagUnionMember, objectHolderSlots, declaredTagUnionOf } from "../../checker/fit";
+import { isMaybeType, isTagCarriedUnion, peelTransparentInstance, instantiatedUnionBehind, unwrapRefNullUnion, typeDisplayName, unionMemberDisplay, isDiscriminatedUnion, getDiscriminantName, int32Type, booleanType, stringType, isLiteralSet } from "../../checker/types";
 import { forEachChild } from "../../ast/visitor";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { TransformContext } from "../context";
+import { brandErasedType, eraseBrandTypes } from "../coercion/brandErase";
+import { checkedFnBodyStmts } from "../testUtil";
 import { walkNode, uncheckedRoutine } from "../walker";
 import { makeBinary, makeBool, makeCall, makeConditional, makeTypedIdentResolved, makeMember, makeNumber, makeString, runtimeRef, generatedRef, enumToStringSym } from "../util";
 
@@ -23,7 +25,11 @@ function projectNode(node: Node): Node {
 
 function projectNarrowedRead(node: Node): Node {
 	if (node.nodeType == null || (node.nodeType.kind == TypeKind.Union && !isLiteralSet(node.nodeType))) return node;
-	const projected = narrowUnionToVariant(node, node.nodeType);
+	const read = instantiatedUnionBehind(peelTransparentInstance(node.nodeType));
+	if (read.kind == TypeKind.Union && !isLiteralSet(read)) return node;
+	const declared = declaredTagUnionOf(node);
+	if (declared == null) return node;
+	const projected = projectTagUnionMember(node, brandErasedType(declared), read);
 	if (projected != null as unknown as Node) return projected;
 	return node;
 }
@@ -242,4 +248,27 @@ function guardProjectionJS(p: Node, field: string, ctx: TransformContext, ut: Ty
 	const guarded = makeConditional(same, u, fail, loc);
 	guarded.nodeType = ut;
 	d.convExpr = guarded;
+}
+
+function slotReads(n: Node, found: Node[]): void {
+	if (n.kind == NodeKind.HiddenSubConv && n.variantSlot > 0) found.push(n);
+	forEachChild(n, (c: Node): void => slotReads(c, found));
+}
+
+test "a read narrowed to a brand's base is projected from the declared union's brand slot" {
+	const body = checkedFnBodyStmts(`function holds(h: Holds): int32 {
+		if (typeof h == "string") return 1;
+		return h.length as int32;
+	}
+	type Bytes = uint8[] & { __brand: "Bytes" };
+	type Holds = string | Bytes;`, (p: Node, ctx: TransformContext): Node => projectNarrowedUnions(eraseBrandTypes(p, ctx), ctx));
+	assert body != null && body.length == 2;
+	const found: Node[] = [];
+	slotReads(body[1], found);
+	assert found.length == 1, `slot reads: ${found.length}`;
+	const read = (found[0].data as HiddenStdConvData).convExpr;
+	const slot = found[0].variantSlot - 1;
+	const declared = read.resolvedSym!.symbolType!.typeChildren[slot];
+	assert declared.kind == TypeKind.Distinct, `slot ${slot} holds ${declared.kind}`;
+	assert found[0].nodeType == declared.typeReturn && read.nodeType!.typeChildren[slot] == declared.typeReturn;
 }

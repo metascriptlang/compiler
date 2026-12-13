@@ -7,6 +7,7 @@
 import { reportShareIfRequested } from "../transform/shareCount";
 import { Node, NodeKind, NodeFlag, ProgramData, BlockStmtData, ExportDeclData, FunctionDeclData, Symbol, SymbolKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
+import { isScopeBoundary } from "../ast/shape";
 import { flowLap, flowMark } from "../compiler/flows";
 import { RoutineFlag, hasFlag, routineFlagSet, SymbolFlag, holdSymbol } from "../checker/symbol";
 import { CheckerContext, GcMode, createDispatchRegistry, dispatchEntryFor, nextDisamb } from "../checker/context";
@@ -136,11 +137,6 @@ function cloneRoutine(w: WriteEffects, decl: Node): Node {
 	return copy;
 }
 
-function isRoutineNode(n: Node): boolean {
-	return n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.MethodDecl || n.kind == NodeKind.ConstructorDecl
-		|| n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr || n.kind == NodeKind.ClassDecl;
-}
-
 function heldAcrossCallbacks(w: WriteEffects, decl: Node, params: int32[], held: string[], forwards: Symbol[]): void {
 	const callbacks: Symbol[] = [];
 	for (const i of params) callbacks.push(decl.paramSyms![i]);
@@ -149,7 +145,7 @@ function heldAcrossCallbacks(w: WriteEffects, decl: Node, params: int32[], held:
 	try {
 		const defs = inferCursors(w, body) ?? callerDefsOf(w, body);
 		const step = (n: Node): void => {
-			if (isRoutineNode(n)) return;
+			if (isScopeBoundary(n)) return;
 			if (n.kind == NodeKind.CallExpr) {
 				borrowedArgsToCopy(w, n, defs);
 				addressedHoldersToKeep(w, n, defs);

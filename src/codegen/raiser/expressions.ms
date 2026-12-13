@@ -4,6 +4,7 @@
 import { ctorBodyPosition, ctorVariantIndex, isCtorSignature } from "../../checker/ctorRoutine";
 import { isRuntimeProcSym, isRuntimeProcCall } from "../../transform/util";
 import { forEachChild } from "../../ast/visitor";
+import { isAssignOp, isEagerAssignOp } from "../../ast/operators";
 import { resolveOverloadWinner, overloadAt } from "../c/names";
 import { getOpByKey } from "../c/types";
 import { refuseOwnershipCall, refuseUnknownRuntimeProc, ownershipRow, ROW_HELD, ROW_STR_CONCAT, ROW_STR_TEXT, ROW_UNOWNED_TAKE, ROW_UNOWNED_GIVE, ROW_UNOWNED_PEEK } from "./drcRows";
@@ -376,16 +377,8 @@ function bitwiseOpcode(op: string): RaiserOpcode {
 	};
 }
 
-export function isAssignOp(op: string): boolean {
-	return op == "=" || isCompoundAssignOp(op);
-}
-
 function isCompoundAssignOp(op: string): boolean {
-	return match (op) {
-		"+=" | "-=" | "*=" | "/=" | "%=" | "**=" => true,
-		"&=" | "|=" | "^=" | "<<=" | ">>=" | ">>>=" => true,
-		_ => false,
-	};
+	return op != "=" && isEagerAssignOp(op);
 }
 
 function emitBitwise(s: RaiserCompState, op: string, dest: int32, lReg: int32, rReg: int32, t: Type | null): void {
@@ -1318,7 +1311,6 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			return reg;
 		},
 		NodeKind.Identifier => {
-			const d = node.data as IdentifierData;
 			const global = resolveGlobal(s, node.resolvedSym);
 			if (global >= 0) {
 				const loaded = resolveLocal(s, node.resolvedSym);
@@ -1365,25 +1357,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 					return compileExpr(s, vd.initializer);
 				}
 			}
-			if (node.resolvedSym != null && node.resolvedSym.symbolKind == SymbolKind.Variable
-				&& node.resolvedSym.symFlags.has(SymbolFlag.ImportC)) {
-				const externMsg = `cannot read extern '${d.name}' in the Raiser VM: an extern let or const has no host value`;
-				queueRaiserCompileError(externMsg, node.location.line, node.location.column);
-				return emitTrapValue(s, externMsg, node.nodeType);
-			}
-			// Nothing the bytecode compiler can execute bound this name (module-
-			// level vars and other non-routine symbols land here). Report it
-			// instead of silently splicing nil into the macro's output.
-			let why = "no local, function, enum constant, or builtin binding reached the bytecode compiler";
-			if (node.resolvedSym == null) why = "symbol did not resolve";
-			else if (node.resolvedSym.symbolKind != SymbolKind.Variable) why = `symbol kind is ${node.resolvedSym.symbolKind}`;
-			else if (node.resolvedSym.declNode == null) why = "symbol has no declaration node";
-			else if (node.resolvedSym.declNode.kind != NodeKind.VariableDecl) why = `declaration node is ${node.resolvedSym.declNode.kind}`;
-			else if (node.resolvedSym.symFlags.has(SymbolFlag.Mutable)) why = "symbol is mutable";
-			else if ((node.resolvedSym.declNode.data as VariableDeclData).initializer == null) why = "declaration has no initializer";
-			const msg = `cannot evaluate '${d.name}' at comptime: ${why}`;
-			queueRaiserCompileError(msg, node.location.line, node.location.column);
-			return emitTrapValue(s, msg, node.nodeType);
+			return refuseUnboundIdentifier(s, node);
 		},
 		NodeKind.BinaryExpr => { return compileBinaryExpr(s, node); },
 		NodeKind.UnaryExpr => { return compileUnaryExpr(s, node); },
@@ -1817,6 +1791,28 @@ function compileAddress(s: RaiserCompState, place: Node): int32 {
 	return emitTrapNil(s, msg);
 }
 
+// A name no local, global slot, routine or constant binds: a module `let` read or written by code that runs at comptime,
+// whose state the VM does not hold. Refused at the site instead of reading nil or dropping the store.
+export function refuseUnboundIdentifier(s: RaiserCompState, node: Node): int32 {
+	const name = (node.data as IdentifierData).name;
+	const sym = node.resolvedSym;
+	if (sym != null && sym.symbolKind == SymbolKind.Variable && sym.symFlags.has(SymbolFlag.ImportC)) {
+		const externMsg = `cannot read extern '${name}' in the Raiser VM: an extern let or const has no host value`;
+		queueRaiserCompileError(externMsg, node.location.line, node.location.column);
+		return emitTrapValue(s, externMsg, node.nodeType);
+	}
+	let why = "no local, function, enum constant, or builtin binding reached the bytecode compiler";
+	if (sym == null) why = "symbol did not resolve";
+	else if (sym.symbolKind != SymbolKind.Variable) why = `symbol kind is ${sym.symbolKind}`;
+	else if (sym.declNode == null) why = "symbol has no declaration node";
+	else if (sym.declNode.kind != NodeKind.VariableDecl) why = `declaration node is ${sym.declNode.kind}`;
+	else if (sym.symFlags.has(SymbolFlag.Mutable)) why = "symbol is mutable";
+	else if ((sym.declNode.data as VariableDeclData).initializer == null) why = "declaration has no initializer";
+	const msg = `cannot evaluate '${name}' at comptime: ${why}`;
+	queueRaiserCompileError(msg, node.location.line, node.location.column);
+	return emitTrapValue(s, msg, node.nodeType);
+}
+
 function refuseByteView(s: RaiserCompState, node: Node, source: Type | null, target: Type | null): int32 {
 	const refusal = byteViewRefusal(source, target, true);
 	if (refusal == null) return -1;
@@ -2199,7 +2195,7 @@ function writesLocals(node: Node): boolean {
 	if (node.kind == NodeKind.UpdateExpr || node.kind == NodeKind.OutExpr || node.kind == NodeKind.HiddenAddr || node.kind == NodeKind.BlockStmt) return true;
 	if (node.kind == NodeKind.BinaryExpr) {
 		const op = (node.data as BinaryExprData).operator;
-		if (op == "=" || isCompoundAssignOp(op)) return true;
+		if (isAssignOp(op)) return true;
 	}
 	let found = false;
 	forEachChild(node, (child: Node): void => {
@@ -2286,6 +2282,7 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 				landResult(s, targetReg, startPc, firstTemp, srcReg);
 				return targetReg;
 			}
+			refuseUnboundIdentifier(s, d.left);
 		}
 		return srcReg;
 	}

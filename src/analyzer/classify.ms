@@ -236,7 +236,7 @@ function classifyArray(t: Type, ctx: TransformContext, requireOps: boolean): RcI
 		return makeRcInfo(RcKind.Named, "", "msArrayRefDestroy", "msArrayRefCopy", "msArrayRefWasMoved", "msArrayRefSink", true);
 	}
 	let structElem = elem;
-	if (elem.kind == TypeKind.GenericInstance && elem.typeExtra != null && elem.typeExtra.kind == TypeKind.Struct) {
+	if (elem.kind == TypeKind.GenericInstance && elem.typeExtra != null && (elem.typeExtra.kind == TypeKind.Struct || elem.typeExtra.kind == TypeKind.Union)) {
 		structElem = elem.typeExtra;
 	}
 	const isManaged = (structElem.kind == TypeKind.Struct || structElem.kind == TypeKind.Union)

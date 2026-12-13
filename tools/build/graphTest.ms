@@ -12,7 +12,7 @@ import { resolve } from "std/fs/path";
 import { cwd, env, execFileCapture, pid, ProcessError } from "std/process";
 import { failedBuildLog, failedLaneLogs, laneNodesIn, NodeLog } from "../gate/drive";
 import { builtDirectory, CORE_TIERS, fullTier, laneLog, SLOW_TIERS, TIERS } from "../gate/lanes";
-import { needsCandidate, TIER_SUBJECTS, TierSubject } from "./tierSubjects";
+import { needsCandidate, SPAWNS_A_COMPILER, TIER_SUBJECTS, TierSubject } from "./tierSubjects";
 
 const COMPILER = resolve(env.get("MSC") ?? "msc", cwd());
 
@@ -410,7 +410,7 @@ test "a tier named slow is in slowTests and not in tests" {
 }
 
 const LANE_FIXTURE = `
-import { writeFiles } from "std/build";
+import { path, writeFiles } from "std/build";
 import { lane, lanes as laneLogs } from "../../tools/build/laneGraph";
 
 export const lanes = laneLogs;
@@ -421,6 +421,9 @@ lane("slow", ["bash", "-c", 'echo ran >> ran.slow; sleep 30'], {}, []);
 lane("mix.a", ["bash", "-c", 'echo ran >> ran.mixa; echo out a'], {}, []);
 lane("mix.b", ["bash", "-c", 'echo ran >> ran.mixb; echo out b; exit 4'], {}, []);
 lane("mix.c", ["bash", "-c", 'echo ran >> ran.mixc; echo out c'], {}, []);
+lane("script", ["bash", "tools/x.sh"], {}, []);
+lane("scriptNamed", ["bash", "tools/x.sh"], {}, [path("tools/x.sh")]);
+lane("scriptUnderADirectory", ["bash", "tools/x.sh"], {}, [path("tools")]);
 `;
 
 function prepareLanes(name: string): string {
@@ -460,6 +463,20 @@ test "a red lane node fails its build and reruns, the green one beside it is reu
 		return body.ok ? body.value : null;
 	});
 	assert kept.rc == 0 && kept.text.trim() == "fine", kept.text;
+}
+
+test "a lane that runs a file its inputs do not name is refused, and one that names the file or its directory runs" {
+	const dir = prepareLanes("undeclared script");
+	defer removeAll(dir);
+	assert ensureDir(`${dir}/tools`).ok && writeFile(`${dir}/tools/x.sh`, "echo fine\n").ok;
+	const refused = build(["-Dlanes=script", "lanes"], dir);
+	assert !refused.ok && diagnostic(refused.error).includes("lane script runs tools/x.sh, which its inputs do not name"), refused.ok ? refused.value : diagnostic(refused.error);
+	for (const named of ["scriptNamed", "scriptUnderADirectory"]) {
+		const ran = build([`-Dlanes=${named}`, "lanes"], dir);
+		assert ran.ok, ran.ok ? "" : diagnostic(ran.error);
+	}
+	const real = dryRun(["-Dlanes=wasmmix,toolchain,crypto"]);
+	assert real.ok, real.ok ? "" : diagnostic(real.error);
 }
 
 test "a lane killed at its limit fails its node, with its trailer in the build output, and runs again" {
@@ -570,7 +587,7 @@ test "every tier is classified, and a tier compiled by the running compiler hold
 			continue;
 		}
 		const target = subject.file.endsWith("/index.ms") ? subject.file.substring(0, subject.file.length - 8) : subject.file;
-		const found = execFileCapture("grep", ["-rlE", "builtModuleC\\(|env\\.get\\(\"MSC\"\\)|execPath", target], cwd());
+		const found = execFileCapture("grep", ["-rlE", SPAWNS_A_COMPILER, target], cwd());
 		const hits = found.ok ? found.value.split("\n").filter((line: string): boolean => line != "" && line != "src/test/helpers.ms") : [];
 		assert hits.length == 0, `${subject.file} is built without the candidate but ${hits.join(", ")} spawns a compiler`;
 	}
@@ -580,7 +597,7 @@ test "coreTests runs the core indexes, tests none of them, and a core is a lane 
 	const core = build(["--dry-run", "coreTests"], cwd());
 	assert core.ok, core.ok ? "" : diagnostic(core.error);
 	for (const tier of CORE_TIERS) assert core.value.includes(`${tier} --tests-in-dir`), `coreTests does not run ${tier}`;
-	assert core.value.includes("src/test/handoff/core.ms --tests-in-dir --tests-shard=2/3");
+	assert core.value.includes("src/test/handoff/core.ms --tests-in-dir") && !core.value.includes("src/test/handoff/core.ms --tests-in-dir --tests-shard"), "the handoff core runs whole";
 	assert !core.value.includes("index.ms --tests-in-dir"), "coreTests runs a full tier index";
 	const fast = build(["--dry-run", "tests"], cwd());
 	assert fast.ok, fast.ok ? "" : diagnostic(fast.error);
@@ -590,9 +607,9 @@ test "coreTests runs the core indexes, tests none of them, and a core is a lane 
 	const slow = build(["--dry-run", "slowTests"], cwd());
 	assert slow.ok, slow.ok ? "" : diagnostic(slow.error);
 	assert !slow.value.includes("core.ms --tests-in-dir") && slow.value.includes("src/test/handoffSlow/index.ms --tests-in-dir");
-	const node = dryRun(["-Dlanes=tests.handoffCore0", "-DtestShards=3"]);
+	const node = dryRun(["-Dlanes=tests.handoffCore", "-DtestShards=3"]);
 	assert node.ok, node.ok ? "" : diagnostic(node.error);
-	assert node.value.includes("src/test/handoff/core.ms --tests-in-dir --tests-shard=0/3") && !node.value.includes("src/test/handoff/index.ms");
+	assert node.value.includes("src/test/handoff/core.ms --tests-in-dir") && !node.value.includes("--tests-shard") && !node.value.includes("src/test/handoff/index.ms");
 }
 
 test "the suite lane leaves out the tests of the file it is given, and the lane and the standalone suite run whole without one" {
@@ -610,3 +627,47 @@ test "the suite lane leaves out the tests of the file it is given, and the lane 
 	assert standalone.value.includes("src/index.ms") && !standalone.value.includes("--tests-skip-from");
 	removeAll(dir);
 }
+
+test "a slice's own test modules and guards are lane nodes, refused without their option, and the suite lane writes its depfile beside its log" {
+	const plan = dryRun(["-Dlanes=suite,own,ownGuard", "-DownTests=src/test/c/viewArgs.ms,std/fs/dir.ms", "-DownGuards=a,b"]);
+	assert plan.ok, plan.ok ? "" : diagnostic(plan.error);
+	assert plan.value.includes("test --time --release --lto=off src/test/c/viewArgs.ms --tests-in-dir") && plan.value.includes("std/fs/dir.ms --tests-in-dir"), plan.value;
+	assert plan.value.includes("GUARD_ONLY=a,b") && plan.value.includes("src/index.ms --depfile="), plan.value;
+	for (const written of ["suite.log", "suite.d", "own.src_test_c_viewArgs_ms.log", "own.std_fs_dir_ms.log", "ownGuard.log"]) assert plan.value.includes(`write ${written}\n`), written;
+	for (const lane of ["own", "ownGuard"]) {
+		const absent = dryRun([`-Dlanes=${lane}`]);
+		assert !absent.ok && diagnostic(absent.error).includes(`-Dlanes: '${lane}' selects no enabled gate node`), lane;
+	}
+	const others = dryRun(["-Dlanes=lsp", "-DownTests=src/test/c/viewArgs.ms", "-DownGuards=a"]);
+	assert others.ok && !others.value.includes("viewArgs") && !others.value.includes("GUARD_ONLY"), others.ok ? others.value : diagnostic(others.error);
+}
+
+const SPAWNER_FIXTURE_GRAPH = `
+import { path } from "std/build";
+import { spawnsNoCompiler } from "../../tools/build/tests";
+
+export const clean = spawnsNoCompiler(path("src/test/a"));
+export const spawning = spawnsNoCompiler(path("src/test/b"));
+`;
+
+test "a directory the running compiler compiles fails its check, naming the file, once a file under it spawns a compiler" {
+	const dir = prepareTiers("spawner");
+	defer removeAll(dir);
+	assert writeFile(`${dir}/build.ms`, SPAWNER_FIXTURE_GRAPH).ok && writeFile(`${dir}/src/test/b/late.ms`, 'const subject = env.get("MSC");\n').ok;
+	const clean = build(["clean"], dir);
+	assert clean.ok, clean.ok ? "" : diagnostic(clean.error);
+	const spawning = build(["spawning"], dir);
+	assert !spawning.ok && diagnostic(spawning.error).includes("FAIL the running compiler compiles ") && diagnostic(spawning.error).includes("src/test/b/late.ms"), spawning.ok ? spawning.value : diagnostic(spawning.error);
+	assert !diagnostic(spawning.error).includes("src/test/b/y.ms"), diagnostic(spawning.error);
+}
+
+test "a tier the running compiler compiles waits on the check of its directory at a gate and alone, once for its core and shards, and a candidate's tier on none" {
+	const checked = (plan: string): string[] => plan.split("\n").filter((line: string): boolean => line.includes("bash -c hits=")).map((line: string): string => line.substring(line.lastIndexOf("/src/test/") + 1));
+	const lanes = dryRun(["-Dlanes=tests.handoff0,tests.handoffCore,tests.c,tests.checker3pass,tests.helpers"]);
+	assert lanes.ok, lanes.ok ? "" : diagnostic(lanes.error);
+	assert checked(lanes.value).map((line: string): string => line.split(")")[0]).sort().join(" ") == "src/test/checker3pass src/test/handoff", lanes.value;
+	const standalone = build(["--dry-run", "coreTests"], cwd());
+	assert standalone.ok, standalone.ok ? "" : diagnostic(standalone.error);
+	assert checked(standalone.value).map((line: string): string => line.split(")")[0]).join(" ") == "src/test/handoff", standalone.value;
+}
+

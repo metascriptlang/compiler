@@ -3,6 +3,7 @@
 
 import { Node, NodeKind, FunctionDeclData, BinaryExprData, UnaryExprData, UpdateExprData, CallExprData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ConditionalExprData, SpreadExprData, NewExprData, TryExprData, MatchExprData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, PropertyDeclData, AwaitExprData, YieldExprData } from "../ast/node";
 import { Visitor, mapChildren, isFuncBoundary } from "../ast/visitor";
+import { isLogicalAssignOp } from "../ast/operators";
 import { TransformContext } from "./context";
 import { decodeRoutineFlags, RoutineFlag } from "../checker/symbol";
 
@@ -272,7 +273,7 @@ export function containsConditionalEval(expr: Node): boolean {
 		if (node.kind == NodeKind.ConditionalExpr) { found = true; }
 		if (node.kind == NodeKind.BinaryExpr) {
 			const op = (node.data as BinaryExprData).operator;
-			if (op == "&&" || op == "||") { found = true; }
+			if (op == "&&" || op == "||" || isLogicalAssignOp(op)) { found = true; }
 		}
 		return node;
 	});

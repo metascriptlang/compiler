@@ -1,14 +1,19 @@
 // LSP Handlers — Completion, completion resolve, import path/name completion.
 
+import { asString } from "std/serialize/json/accessors";
 import { TransAmDb, createTransAmDb, dbSetFileText, dbParse, dbTypeCheck, dbEnsureModuleExports, dbEnsurePrelude, dbResolveImport, dbSetStdPath, dbSetGlobalImports } from "../../transam/index";
 import { resolveRuntimeDir } from "../../../utils/path";
 import { readDir } from "std/fs";
 import {
 	lspJsonString,
-	lspGetField,
+	lspDecodeParams,
+	lspJsonOf,
+	lspJsonItems,
 	lspUriToPath, dirname,
 	lspResponse
 } from "../protocol";
+import { JsonValue } from "std/serialize/json/types";
+import { stringify } from "std/serialize/json/stringify";
 import {
 	lspFmtCompletionItem, lspFmtMultiLineTextEdit,
 } from "../format";
@@ -36,7 +41,7 @@ import { lineOffset, LineIndex } from "../../../utils/sourceLines";
 import { lspPositionIn } from "../position";
 import { isMsModuleExtension, stripMsModuleExtension } from "../../../module/resolver";
 import {
-	dbGetSource, lspExtractPosition, lspEnsureFileLoaded,
+	dbGetSource, lspExtractPosition, lspEnsureFileLoaded, lspInvalidParams,
 	lspHasBuiltinDoc,
 	CompletionCache, CompletionSnapshot, createCompletionCache, LspCursorParams, completionCacheServes,
 	completionSnapshotOf, completionSnapshotCurrent, fillCompletionCache, markDocumentOpen, markDocumentClosed,
@@ -199,8 +204,14 @@ const RESOLVE_MODULE = "module";
 const RESOLVE_PRELUDE = "prelude";
 
 // The file a completion item was listed for, which picks the project a resolve runs in.
-export function completionResolvePath(params: string): string {
-	const fields = lspGetField(params, "data").split("\t");
+interface LspCompletionItemData {
+	data: string | null;
+}
+
+export function completionResolvePath(params: JsonValue): string {
+	const item = lspDecodeParams<LspCompletionItemData>(params);
+	const data = item.ok ? item.value.data : null;
+	const fields = data != null ? data.split("\t") : [];
 	return fields.length > 1 ? fields[1] : "";
 }
 
@@ -277,9 +288,11 @@ function lspCrossModuleCandidates(
 	return items;
 }
 
-export function handleCompletion(id: string, params: string, db: TransAmDb, cache: CompletionCache, entryRoots: string[] | null = null): string {
+export function handleCompletion(id: string, params: JsonValue, db: TransAmDb, cache: CompletionCache, entryRoots: string[] | null = null): string {
 	const t0 = performance.now();
-	const pos = lspExtractPosition(params, db);
+	const cursor = lspExtractPosition(params, db);
+	if (!cursor.ok) return lspInvalidParams(id, "textDocument/completion", cursor.error);
+	const pos = cursor.value;
 	const path = lspUriToPath(pos.uri);
 	const source = dbGetSource(db, path);
 	if (source == "") return lspResponse(id, "[]");
@@ -484,9 +497,12 @@ export function handleCompletion(id: string, params: string, db: TransAmDb, cach
 
 // completionItem/resolve: the documentation of a name in scope; the type and the import edit
 // of an auto-import, computed against the file as it is now.
-export function handleCompletionResolve(id: string, params: string, db: TransAmDb): string {
-	const data = lspGetField(params, "data");
-	if (data == "") return lspResponse(id, params);
+export function handleCompletionResolve(id: string, params: JsonValue, db: TransAmDb): string {
+	const decoded = lspDecodeParams<LspCompletionItemData>(params);
+	if (!decoded.ok) return lspInvalidParams(id, "completionItem/resolve", decoded.error);
+	const item = stringify(params);
+	const data = decoded.value.data;
+	if (data == null || data == "") return lspResponse(id, item);
 	const fields = data.split("\t");
 	const kind = fields[0];
 	let added = "";
@@ -513,7 +529,7 @@ export function handleCompletionResolve(id: string, params: string, db: TransAmD
 	} else {
 		throw new Error(`internal: completionItem/resolve got data this server never lists: ${data}`);
 	}
-	return lspResponse(id, params.slice(0, params.length - 1) + added + "}");
+	return lspResponse(id, item.slice(0, item.length - 1) + added + "}");
 }
 
 function lspModuleExport(db: TransAmDb, modulePath: string, name: string): Symbol | null {
@@ -781,7 +797,7 @@ function completionFixtureAt(tail: string, line: int32, col: int32): string {
 	const db = createTransAmDb();
 	dbSetFileText(db, lspUriToPath("file:///objcomp.ms"), `${COMPLETION_FIXTURE}${tail}`);
 	const params = `{"textDocument":{"uri":"file:///objcomp.ms"},"position":{"line":${line},"character":${col}}}`;
-	return handleCompletion("1", params, db, createCompletionCache());
+	return handleCompletion("1", lspJsonOf(params), db, createCompletionCache());
 }
 
 test "object completion: annotated variable" {
@@ -869,7 +885,7 @@ test "cross-module macro body compiles in LSP db" {
 test "object completion: macro argument literal (Neon createStyles shape)" {
 	const db = macroFixtureDb();
 	const params = `{"textDocument":{"uri":"file:///macuse.ms"},"position":{"line":2,"character":25}}`;
-	const r = handleCompletion("1", params, db, createCompletionCache());
+	const r = handleCompletion("1", lspJsonOf(params), db, createCompletionCache());
 	assert r.indexOf("colorX", 0) >= 0;
 }
 
@@ -907,7 +923,7 @@ test "object completion: JSX style attribute literal (Neon element shape)" {
 	dbSetFileText(db, lspUriToPath("file:///jeluse.ms"), JSX_USE_FIXTURE);
 	dbEnsureModuleExports(db, lspUriToPath("file:///jelmod.ms"));
 	const params = `{"textDocument":{"uri":"file:///jeluse.ms"},"position":{"line":2,"character":28}}`;
-	const r = handleCompletion("1", params, db, createCompletionCache());
+	const r = handleCompletion("1", lspJsonOf(params), db, createCompletionCache());
 	assert r.indexOf("colorX", 0) >= 0;
 }
 
@@ -917,15 +933,15 @@ test "object completion: JSX style attribute literal (Neon element shape)" {
 test "object completion: macro module edit refreshes the expansion" {
 	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
-	handleDidOpen(`{"textDocument":{"uri":"file:///macmod.ms","text":${lspJsonString(MACRO_MOD_FIXTURE)}}}`, db);
-	handleDidOpen(`{"textDocument":{"uri":"file:///macuse.ms","text":${lspJsonString(MACRO_USE_FIXTURE)}}}`, db);
+	handleDidOpen(lspJsonOf(`{"textDocument":{"uri":"file:///macmod.ms","text":${lspJsonString(MACRO_MOD_FIXTURE)}}}`), db);
+	handleDidOpen(lspJsonOf(`{"textDocument":{"uri":"file:///macuse.ms","text":${lspJsonString(MACRO_USE_FIXTURE)}}}`), db);
 	const params = `{"textDocument":{"uri":"file:///macuse.ms"},"position":{"line":2,"character":25}}`;
-	const r1 = handleCompletion("1", params, db, createCompletionCache());
+	const r1 = handleCompletion("1", lspJsonOf(params), db, createCompletionCache());
 	assert r1.indexOf("colorX", 0) >= 0;
 	assert r1.indexOf("padX", 0) < 0;
 	const v2 = MACRO_MOD_FIXTURE.replace("colorX: string;", "colorX: string; padX: number;");
-	handleDidChange(`{"textDocument":{"uri":"file:///macmod.ms"},"contentChanges":[{"text":${lspJsonString(v2)}}]}`, db);
-	const r2 = handleCompletion("2", params, db, createCompletionCache());
+	handleDidChange(lspJsonOf(`{"textDocument":{"uri":"file:///macmod.ms"},"contentChanges":[{"text":${lspJsonString(v2)}}]}`), db);
+	const r2 = handleCompletion("2", lspJsonOf(params), db, createCompletionCache());
 	assert r2.indexOf("padX", 0) >= 0;
 }
 
@@ -1023,16 +1039,24 @@ test "keyword completion: prebuilt empty-prefix includes const" {
 	dbSetFileText(db, lspUriToPath("file:///kwpre.ms"), "const a = 1;\n\n");
 	prebuildCompletionCache(db, lspUriToPath("file:///kwpre.ms"), "file:///kwpre.ms");
 	const params = `{"textDocument":{"uri":"file:///kwpre.ms"},"position":{"line":1,"character":0}}`;
-	const r = handleCompletion("1", params, db, createCompletionCache());
+	const r = handleCompletion("1", lspJsonOf(params), db, createCompletionCache());
 	assert r.indexOf("\"label\":\"const\"", 0) >= 0;
+}
+
+export function completionDataOf(response: string, label: string): string[] {
+	const data: string[] = [];
+	for (const item of lspJsonItems(lspJsonOf(response).result)) {
+		if (item.label.asString() == label) data.push(item.data.asString());
+	}
+	return data;
 }
 
 // completionItem/resolve of the listed item labelled `label` in a completion response.
 function resolveListed(db: TransAmDb, response: string, label: string): string {
-	const at = response.indexOf(`"label":${lspJsonString(label)}`, 0);
-	if (at < 0) return "no item " + label;
-	const data = lspGetField(response.slice(at, response.length), "data");
-	return handleCompletionResolve("9", `{"label":${lspJsonString(label)},"data":${lspJsonString(data)}}`, db);
+	const listed = completionDataOf(response, label);
+	if (listed.length == 0) return "no item " + label;
+	const data = listed[0];
+	return handleCompletionResolve("9", lspJsonOf(`{"label":${lspJsonString(label)},"data":${lspJsonString(data)}}`), db);
 }
 
 test "completion resolve: same-named exports of two modules keep their own import edit" {
@@ -1041,13 +1065,11 @@ test "completion resolve: same-named exports of two modules keep their own impor
 	dbSetFileText(db, "/twin/b.ms", "export function twinShared(): string { return \"b\"; }\n");
 	dbSetFileText(db, "/twin/main.ms", "import { } from \"./a\";\nimport { } from \"./b\";\ntwin");
 	recordFixtureImports(db, "/twin/main.ms");
-	const r = handleCompletion("1", cacheProbeParams("file:///twin/main.ms", 2, 4), db, createCompletionCache());
-	const first = r.indexOf("\"label\":\"twinShared\"", 0);
-	const second = r.indexOf("\"label\":\"twinShared\"", first + 1);
-	assert first >= 0 && second > first, r;
-	const dataOf = (at: int32): string => lspGetField(r.slice(at, r.length), "data");
-	const resolved = [dataOf(first), dataOf(second)].map((data: string): string =>
-		handleCompletionResolve("2", `{"label":"twinShared","data":${lspJsonString(data)}}`, db));
+	const r = handleCompletion("1", lspJsonOf(cacheProbeParams("file:///twin/main.ms", 2, 4)), db, createCompletionCache());
+	const listed = completionDataOf(r, "twinShared");
+	assert listed.length == 2, r;
+	const resolved = listed.map((data: string): string =>
+		handleCompletionResolve("2", lspJsonOf(`{"label":"twinShared","data":${lspJsonString(data)}}`), db));
 	const fromA = resolved.find((x: string): boolean => x.indexOf("(from ./a)", 0) >= 0);
 	const fromB = resolved.find((x: string): boolean => x.indexOf("(from ./b)", 0) >= 0);
 	assert fromA != null && fromA.indexOf("\"detail\":\"() => int32 (from ./a)\"", 0) >= 0, resolved.join("\n");
@@ -1061,7 +1083,7 @@ test "completion resolve: a listed auto-import resolves its import edit against 
 	const before = resolveListed(db, listed, "alpLib");
 	assert before.indexOf("\"detail\":\"() => int32 (from ./lib)\"", 0) >= 0, before;
 	assert before.indexOf("\"newText\":\", alpLib\"", 0) >= 0, before;
-	handleDidChange(`{"textDocument":{"uri":"file:///resolveedited/main.ms","version":2},"contentChanges":[{"text":${lspJsonString("// moved\n" + SOURCES_MAIN + "L")}}]}`, db);
+	handleDidChange(lspJsonOf(`{"textDocument":{"uri":"file:///resolveedited/main.ms","version":2},"contentChanges":[{"text":${lspJsonString("// moved\n" + SOURCES_MAIN + "L")}}]}`), db);
 	const after = resolveListed(db, listed, "alpLib");
 	assert after.indexOf("\"detail\":\"() => int32 (from ./lib)\"", 0) >= 0, after;
 	assert after.indexOf("\"start\":{\"line\":1,", 0) >= 0 && after.indexOf("\"newText\":\", alpLib\"", 0) >= 0, after;
@@ -1069,10 +1091,10 @@ test "completion resolve: a listed auto-import resolves its import edit against 
 
 test "completion resolve: an item without data is returned as sent, and data this server never lists fails loud" {
 	const db = createTransAmDb();
-	assert handleCompletionResolve("1", `{"label":"alpLib"}`, db) == lspResponse("1", `{"label":"alpLib"}`);
+	assert handleCompletionResolve("1", lspJsonOf(`{"label":"alpLib"}`), db) == lspResponse("1", `{"label":"alpLib"}`);
 	let refused = "";
 	try {
-		handleCompletionResolve("2", `{"label":"alpLib","data":"7:12"}`, db);
+		handleCompletionResolve("2", lspJsonOf(`{"label":"alpLib","data":"7:12"}`), db);
 	} catch (e) {
 		refused = "" + e;
 	}
@@ -1082,7 +1104,7 @@ test "completion resolve: an item without data is returned as sent, and data thi
 test "completion resolve: a name in scope lists no documentation and resolves its doc comment" {
 	const db = createTransAmDb();
 	dbSetFileText(db, "/resolvedoc/main.ms", "/** Counts the docs. */\nconst docCount = 1;\ndocC");
-	const r = handleCompletion("1", cacheProbeParams("file:///resolvedoc/main.ms", 2, 4), db, createCompletionCache());
+	const r = handleCompletion("1", lspJsonOf(cacheProbeParams("file:///resolvedoc/main.ms", 2, 4)), db, createCompletionCache());
 	assert r.indexOf("\"label\":\"docCount\"", 0) >= 0 && r.indexOf("documentation", 0) < 0, r;
 	assert resolveListed(db, r, "docCount").indexOf("Counts the docs.", 0) >= 0;
 }
@@ -1097,10 +1119,10 @@ test "completion cache: an input edit that keeps the line and prefix drops the c
 	const db = createTransAmDb();
 	const cache = createCompletionCache();
 	dbSetFileText(db, path, "const alpone = 1;\nconst alptwo = 2;\nalp");
-	const first = handleCompletion("1", cacheProbeParams(uri, 2, 3), db, cache);
+	const first = handleCompletion("1", lspJsonOf(cacheProbeParams(uri, 2, 3)), db, cache);
 	assert first.indexOf("\"label\":\"alpone\"", 0) >= 0;
 	dbSetFileText(db, path, "const alpone = 1;\nconst alpnew = 2;\nalp");
-	const second = handleCompletion("2", cacheProbeParams(uri, 2, 3), db, cache);
+	const second = handleCompletion("2", lspJsonOf(cacheProbeParams(uri, 2, 3)), db, cache);
 	assert second.indexOf("\"label\":\"alpnew\"", 0) >= 0;
 	assert second.indexOf("\"label\":\"alptwo\"", 0) < 0;
 }
@@ -1111,12 +1133,12 @@ test "completion cache: an extended prefix reuses unprefixed scope candidates" {
 	const db = createTransAmDb();
 	const cache = createCompletionCache();
 	dbSetFileText(db, path, "const alpone = 1;\nconst betone = 2;\nal");
-	handleCompletion("1", cacheProbeParams(uri, 2, 1), db, cache);
-	handleCompletion("2", cacheProbeParams(uri, 2, 1), db, cache);
+	handleCompletion("1", lspJsonOf(cacheProbeParams(uri, 2, 1)), db, cache);
+	handleCompletion("2", lspJsonOf(cacheProbeParams(uri, 2, 1)), db, cache);
 	assert cache.snapshot != null;
 	const firstCandidate = cache.scopeCandidates[0];
 	assert cache.prefix == "a";
-	const narrowed = handleCompletion("3", cacheProbeParams(uri, 2, 2), db, cache);
+	const narrowed = handleCompletion("3", lspJsonOf(cacheProbeParams(uri, 2, 2)), db, cache);
 	assert cache.scopeCandidates[0] == firstCandidate;
 	assert cache.prefix == "al";
 	assert narrowed.indexOf("\"label\":\"alpone\"", 0) >= 0;
@@ -1130,11 +1152,11 @@ test "completion cache: stable prefixes keep case and substring matches" {
 		const db = createTransAmDb();
 		const cache = createCompletionCache();
 		dbSetFileText(db, path, "const Foobar = 1;\n" + prefix + "\n");
-		handleCompletion("0", cacheProbeParams(uri, 1, 1), db, cache);
-		handleCompletion("0", cacheProbeParams(uri, 1, 1), db, cache);
+		handleCompletion("0", lspJsonOf(cacheProbeParams(uri, 1, 1)), db, cache);
+		handleCompletion("0", lspJsonOf(cacheProbeParams(uri, 1, 1)), db, cache);
 		assert cache.snapshot != null;
-		const cached = handleCompletion("1", cacheProbeParams(uri, 1, 2), db, cache);
-		const direct = handleCompletion("1", cacheProbeParams(uri, 1, 2), db, createCompletionCache());
+		const cached = handleCompletion("1", lspJsonOf(cacheProbeParams(uri, 1, 2)), db, cache);
+		const direct = handleCompletion("1", lspJsonOf(cacheProbeParams(uri, 1, 2)), db, createCompletionCache());
 		assert direct.indexOf("\"label\":\"Foobar\"", 0) >= 0;
 		assert cached == direct;
 	}
@@ -1167,8 +1189,8 @@ test "completion cache: another db never reuses the list of the first" {
 	const cache = createCompletionCache();
 	dbSetFileText(first, path, "const alpone = 1;\nal");
 	dbSetFileText(second, path, "const alpzzz = 1;\nal");
-	handleCompletion("1", cacheProbeParams(uri, 1, 2), first, cache);
-	const fromSecond = handleCompletion("2", cacheProbeParams(uri, 1, 2), second, cache);
+	handleCompletion("1", lspJsonOf(cacheProbeParams(uri, 1, 2)), first, cache);
+	const fromSecond = handleCompletion("2", lspJsonOf(cacheProbeParams(uri, 1, 2)), second, cache);
 	assert fromSecond.indexOf("\"label\":\"alpzzz\"", 0) >= 0;
 	assert fromSecond.indexOf("\"label\":\"alpone\"", 0) < 0;
 }
@@ -1180,7 +1202,7 @@ test "completion cache: a prebuilt list built before an edit is not served after
 	dbSetFileText(db, path, "const oldname = 1;\n\n");
 	prebuildCompletionCache(db, path, uri);
 	dbSetFileText(db, path, "const newname = 1;\n\n");
-	const r = handleCompletion("1", cacheProbeParams(uri, 1, 0), db, createCompletionCache());
+	const r = handleCompletion("1", lspJsonOf(cacheProbeParams(uri, 1, 0)), db, createCompletionCache());
 	assert r.indexOf("\"label\":\"newname\"", 0) >= 0;
 	assert r.indexOf("\"label\":\"oldname\"", 0) < 0;
 }
@@ -1203,9 +1225,9 @@ test "completion cache: a prebuilt list built before a dependency edit is not cu
 test "completion cache: closing a document drops its prebuilt list" {
 	const uri = "file:///prebuiltclose.ms";
 	const db = createTransAmDb();
-	handleDidOpen(`{"textDocument":{"uri":"${uri}","text":"const closename = 1;\\n"}}`, db);
+	handleDidOpen(lspJsonOf(`{"textDocument":{"uri":"${uri}","text":"const closename = 1;\\n"}}`), db);
 	assert _prebuiltCache.has(uri);
-	handleDidClose(`{"textDocument":{"uri":"${uri}"}}`, db);
+	handleDidClose(lspJsonOf(`{"textDocument":{"uri":"${uri}"}}`), db);
 	assert !_prebuiltCache.has(uri);
 }
 
@@ -1215,9 +1237,9 @@ test "completion cache: a prebuilt list of an unchanged snapshot is served" {
 	const db = createTransAmDb();
 	const cache = createCompletionCache();
 	dbSetFileText(db, path, "const keepname = 1;\n\n");
-	handleCompletion("0", cacheProbeParams(uri, 1, 0), db, cache);
+	handleCompletion("0", lspJsonOf(cacheProbeParams(uri, 1, 0)), db, cache);
 	prebuildCompletionCache(db, path, uri);
-	const r = handleCompletion("1", cacheProbeParams(uri, 1, 0), db, cache);
+	const r = handleCompletion("1", lspJsonOf(cacheProbeParams(uri, 1, 0)), db, cache);
 	assert r.indexOf("\"label\":\"keepname\"", 0) >= 0;
 	assert cache.snapshot != null;
 	assert cache.prefix == "";
@@ -1234,13 +1256,13 @@ test "completion cache: a prebuilt list answers the payload an uncached completi
 	const db = createTransAmDb();
 	dbSetFileText(db, path, globals.join("\n") +
 		"\nfunction pinfn(pinparam: int32): void {\n\tconst pinlocal = pinparam;\n\t\n}\n");
-	handleCompletion("0", params, db, createCompletionCache());
+	handleCompletion("0", lspJsonOf(params), db, createCompletionCache());
 	prebuildCompletionCache(db, path, uri);
 	const cache = createCompletionCache();
-	const viaPrebuilt = handleCompletion("1", params, db, cache);
+	const viaPrebuilt = handleCompletion("1", lspJsonOf(params), db, cache);
 	assert cache.snapshot != null;
 	_prebuiltCache = new HashMap<string, PrebuiltCompletion>();
-	const uncached = handleCompletion("1", params, db, createCompletionCache());
+	const uncached = handleCompletion("1", lspJsonOf(params), db, createCompletionCache());
 	assert viaPrebuilt == uncached;
 	assert viaPrebuilt.indexOf("\"label\":\"pinglobal\"", 0) >= 0;
 	assert viaPrebuilt.indexOf("\"label\":\"pinlocal\"", 0) >= 0;
@@ -1289,7 +1311,7 @@ function sourcesDb(dir: string): TransAmDb {
 }
 
 function sourcesComplete(db: TransAmDb, cache: CompletionCache, dir: string): string {
-	return handleCompletion("1", cacheProbeParams("file://" + dir + "/main.ms", 2, 3), db, cache);
+	return handleCompletion("1", lspJsonOf(cacheProbeParams("file://" + dir + "/main.ms", 2, 3)), db, cache);
 }
 
 test "auto-import sources: a module no import reaches stays out whatever earlier queries registered" {
@@ -1350,7 +1372,7 @@ test "auto-import sources: a re-export under an alias and a reachable unopened m
 	dbSetFileText(db, "/srcpin5/barrel.ms", "export { alpReal as alpAlias } from \"./lib\";\nexport const alpZ = 1;\n");
 	dbSetFileText(db, "/srcpin5/main.ms", "import { alpOther } from \"./lib\";\nimport { alpZ } from \"./barrel\";\nconst alpmain = alpOther() + alpZ;\nalp");
 	recordFixtureImports(db, "/srcpin5/main.ms");
-	const r = handleCompletion("1", cacheProbeParams("file:///srcpin5/main.ms", 3, 3), db, createCompletionCache());
+	const r = handleCompletion("1", lspJsonOf(cacheProbeParams("file:///srcpin5/main.ms", 3, 3)), db, createCompletionCache());
 	assert r.indexOf("\"label\":\"alpAlias\"", 0) >= 0;
 	assert r.indexOf("\"description\":\"./barrel\"", 0) >= 0;
 	assert r.indexOf("\"label\":\"alpLib\"", 0) >= 0;
@@ -1362,7 +1384,7 @@ test "auto-import sources: a std module a file imports explicitly stays offered"
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/srcpin6/main.ms", "import { readFile } from \"std/fs\";\nconst readback = readFile;\nwriteFi");
 	recordFixtureImports(db, "/srcpin6/main.ms");
-	const r = handleCompletion("1", cacheProbeParams("file:///srcpin6/main.ms", 2, 7), db, createCompletionCache());
+	const r = handleCompletion("1", lspJsonOf(cacheProbeParams("file:///srcpin6/main.ms", 2, 7)), db, createCompletionCache());
 	assert r.indexOf("\"label\":\"writeFile\"", 0) >= 0;
 	assert r.indexOf("\"description\":\"std/fs\"", 0) >= 0;
 }
@@ -1372,8 +1394,8 @@ test "auto-import sources: the configured entry roots the sources of a file the 
 	dbSetFileText(db, "/srcpin7/app.ms", "import { alpUse } from \"./use\";\nalpUse;\n");
 	dbSetFileText(db, "/srcpin7/use.ms", "export const alpUse = 1;\n");
 	const params = cacheProbeParams("file:///srcpin7/main.ms", 2, 3);
-	const inferred = handleCompletion("1", params, db, createCompletionCache());
-	const configured = handleCompletion("1", params, db, createCompletionCache(), ["/srcpin7/app.ms"]);
+	const inferred = handleCompletion("1", lspJsonOf(params), db, createCompletionCache());
+	const configured = handleCompletion("1", lspJsonOf(params), db, createCompletionCache(), ["/srcpin7/app.ms"]);
 	assert inferred.indexOf("\"label\":\"alpUse\"", 0) < 0;
 	assert configured.indexOf("\"label\":\"alpUse\"", 0) >= 0 && configured.indexOf("\"description\":\"./use\"", 0) >= 0;
 	assert configured.indexOf("\"label\":\"alpLib\"", 0) >= 0;

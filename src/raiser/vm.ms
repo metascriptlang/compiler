@@ -437,9 +437,9 @@ let vmLoopLimitDefault: int64 = DEFAULT_LOOP_LIMIT;
 let vmLoopLimitChosen = false;
 const NO_LOOP_LIMIT: int64 = 9223372036854775807;
 
-export function setDefaultLoopLimit(n: number): void {
+export function setDefaultLoopLimit(n: int64): void {
 	if (n > 0) {
-		vmLoopLimitDefault = n as int64;
+		vmLoopLimitDefault = n;
 		vmLoopLimitChosen = true;
 	}
 }

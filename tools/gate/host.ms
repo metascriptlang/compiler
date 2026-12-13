@@ -69,9 +69,13 @@ function kilobytes(meminfo: string, key: string): number | null {
 	return found;
 }
 
-export function ramRoom(meminfo: string, peakKb: number, owedKb: number): boolean {
+export function roomKb(meminfo: string, owedKb: number): number {
 	const available = kilobytes(meminfo, "MemAvailable") ?? kilobytes(meminfo, "MemFree") ?? 0;
-	return available - peakKb - owedKb >= (kilobytes(meminfo, "MemTotal") ?? 0) / 10;
+	return Math.floor(available - owedKb - (kilobytes(meminfo, "MemTotal") ?? 0) / 10);
+}
+
+export function ramRoom(meminfo: string, peakKb: number, owedKb: number): boolean {
+	return roomKb(meminfo, owedKb) >= peakKb;
 }
 
 export function owedKb(ticketKbs: number[], heldKb: number): number {
@@ -126,6 +130,7 @@ test "a test starts only while a tenth of the RAM stays free past its peak and w
 	assert !ramRoom(meminfo, TEST_JOB_KB, owedKb([7000000, 1000000], 0));
 	assert ramRoom(meminfo, TEST_JOB_KB, owedKb([7000000, 1000000], 6000000));
 	assert owedKb([1000], 5000) == 0;
+	assert roomKb(meminfo, 0) == 11000000 && roomKb(meminfo, owedKb([7000000, 1000000], 0)) == 3000000 && roomKb(meminfo, 12000000) == -1000000;
 }
 
 test "on Windows, whose meminfo has no MemAvailable, MemFree is the RAM a test may take" {

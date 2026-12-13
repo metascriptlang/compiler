@@ -10,8 +10,12 @@
 //   isAnalysableFieldAccess(n)        — ownership gatekeeper
 //   deepAliases(dest, ri): boolean     — recursive self-alias check
 //   skipConvDfa(n): Node               — strip transparent wrappers
+//   collectWrites(n, writes)          — roots a node may write, through casts and conversions
+//   readsAnyOf(n, writes): boolean     — whether a node reads one of those roots
 
-import { Node, NodeKind, Symbol, Type, TypeKind, IdentifierData, MemberExprData, ArrayAccessData, NumberLiteralData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, CallExprData, ObjectLiteralData, ArrayLiteralData, NewExprData, SpreadExprData, BinaryExprData, UnaryExprData, ConditionalExprData, ExprStmtData, MoveExprData, OutExprData, SymbolKind } from "../ast/node";
+import { Node, NodeKind, Symbol, Type, TypeKind, IdentifierData, MemberExprData, ArrayAccessData, NumberLiteralData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, CallExprData, ObjectLiteralData, ArrayLiteralData, NewExprData, SpreadExprData, BinaryExprData, UnaryExprData, ConditionalExprData, ExprStmtData, MoveExprData, OutExprData, UpdateExprData, SymbolKind } from "../ast/node";
+import { forEachChild, isFuncBoundary } from "../ast/visitor";
+import { isAssignOp } from "../ast/operators";
 import { SymbolFlag, hasFlag, setFlag, isCursorSym, makeSymbol } from "../checker/symbol";
 import { noneType, peelToStructOrUnion, isDiscriminatedUnion, getDiscriminantName, findSharedUnitDiscriminant, findSharedEnumDiscriminant, unwrapRefNullUnion, isMaybeType, unwrapMaybeType, isTagCarriedUnion, matchUnionBehindInstance, instantiatedUnionBehind, isCountedRef, isLiteralSet, createRef, createArray } from "../checker/types";
 import { makeHiddenDeref } from "../transform/util";
@@ -140,6 +144,39 @@ export function getRootSym(node: Node): Symbol | null {
 		};
 	}
 	return null;
+}
+
+function isWasMovedCall(n: Node): boolean {
+	if (n.kind != NodeKind.CallExpr) return false;
+	const cd = n.data as CallExprData;
+	return cd.arguments.length == 1 && cd.callee != null && cd.callee.resolvedSym != null
+		&& hasFlag(cd.callee.resolvedSym, SymbolFlag.WasMovedOp);
+}
+
+function writtenPlace(n: Node): Node | null {
+	if (n.kind == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator)) return (n.data as BinaryExprData).left;
+	if (n.kind == NodeKind.UpdateExpr) return (n.data as UpdateExprData).updateArg;
+	if (n.kind == NodeKind.OutExpr) return (n.data as OutExprData).outArg;
+	if (n.kind == NodeKind.HiddenAddr) return (n.data as HiddenDerefData).expr;
+	return isWasMovedCall(n) ? (n.data as CallExprData).arguments[0] : null;
+}
+
+export function collectWrites(n: Node | null, writes: Symbol[]): void {
+	if (n == null || isFuncBoundary(n)) return;
+	const place = writtenPlace(n);
+	const root = place != null ? getRootSym(place) : null;
+	if (root != null && !writes.includes(root)) writes.push(root);
+	forEachChild(n, (c: Node): void => { collectWrites(c, writes); });
+}
+
+export function readsAnyOf(n: Node | null, writes: Symbol[]): boolean {
+	if (n == null || writes.length == 0 || isFuncBoundary(n)) return false;
+	if (n.kind == NodeKind.Identifier) return n.resolvedSym != null && writes.includes(n.resolvedSym!);
+	let found = false;
+	forEachChild(n, (c: Node): void => {
+		if (!found && readsAnyOf(c, writes)) found = true;
+	});
+	return found;
 }
 
 // ===== Path Decomposition =====
@@ -621,4 +658,15 @@ test "deepAliases: x behind a move or out argument = true" {
 
 test "deepAliases: null = false" {
 	assert !deepAliases(null as unknown as Node, null as unknown as Node);
+}
+
+test "collectWrites: a write through a cast is a write of the cast's root" {
+	const symX = makeTestSym("x");
+	for (const src of ["x.f++;", "(x as T).f++;", "(x as T)[0]++;"]) {
+		const n = getExpr(src);
+		attachSymAll(n, "x", symX);
+		const writes: Symbol[] = [];
+		collectWrites(n, writes);
+		assert writes.length == 1 && writes[0] == symX, src;
+	}
 }

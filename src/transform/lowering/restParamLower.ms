@@ -12,18 +12,28 @@
 
 import {
 	Node, NodeKind, NodeFlag, Type, TypeKind,
-	CallExprData, IdentifierData, NewExprData, TypeAssertionData, ArrowFunctionData, FunctionExprData,
+	CallExprData, IdentifierData, NewExprData, TypeAssertionData, ArrowFunctionData, FunctionExprData, SpreadExprData,
 	createNode, BuiltinKind } from "../../ast/node";
-import { TransformContext } from "../context";
+import { TransformContext, reportTransformError } from "../context";
 import { walkNode } from "../walker";
 import { createToken, TokenKind } from "../../lexer/token";
 import { hasFlag, SymbolFlag, overloadRoutine } from "../../checker/symbol";
 import { ctorFormalTypes } from "../../checker/ctorRoutine";
-import { peelTransparentInstance, functionSlotOf } from "../../checker/types";
+import { peelTransparentInstance, functionSlotOf, typeDisplayName } from "../../checker/types";
 
-export function lowerRestParams(program: Node, _ctx: TransformContext): Node {
-	walkNode(program, lowerRest);
+export function lowerRestParams(program: Node, ctx: TransformContext): Node {
+	walkNode(program, (node: Node): Node => lowerRest(node, ctx));
 	return program;
+}
+
+// A C variadic function takes its arguments one by one (NIM-REF TR-28); the checker expands a tuple spread into
+// them, and a spread of any other source reaching here is refused.
+function refuseForeignSpread(args: Node[], callee: string, ctx: TransformContext): void {
+	for (const arg of args) {
+		if (arg.kind != NodeKind.SpreadExpr) continue;
+		const source = (arg.data as SpreadExprData).spreadArg;
+		reportTransformError(ctx, `a spread of '${typeDisplayName(source.nodeType)}' cannot fill the variadic parameter of the C function '${callee}': C takes those arguments one by one; pass the elements one by one`, arg.location);
+	}
 }
 
 function isConsoleLogCallee(callee: Node): boolean {
@@ -83,7 +93,7 @@ function stripLiteralRestMark(params: string[]): void {
 	if (last >= 0 && params[last].length > 3 && params[last].slice(0, 3) == "...") params[last] = params[last].slice(3, params[last].length);
 }
 
-function lowerRest(node: Node): Node {
+function lowerRest(node: Node, ctx: TransformContext): Node {
 	if (node.kind == NodeKind.ArrowFunction) stripLiteralRestMark((node.data as ArrowFunctionData).arrowParams);
 	if (node.kind == NodeKind.FunctionExpr) stripLiteralRestMark((node.data as FunctionExprData).funcExprParams);
 	if (node.kind == NodeKind.NewExpr) return lowerRestNew(node);
@@ -106,6 +116,7 @@ function lowerRest(node: Node): Node {
 		let sym = node.flags.has(NodeFlag.ExtCall) && node.resolvedSym != null ? node.resolvedSym : named.resolvedSym;
 		if (sym == null) return node;
 		sym = overloadRoutine(sym, d.resolvedOverloadIdx);
+		if (hasFlag(sym, SymbolFlag.ImportC) && sym.builtinKind == BuiltinKind.None && !ctx.jsBackend) refuseForeignSpread(d.arguments, sym.name, ctx);
 		if (sym.builtinKind != BuiltinKind.None || hasFlag(sym, SymbolFlag.ImportC)) return node;
 		if (sym.declNode != null && sym.declNode.kind == NodeKind.ConstructorDecl) return node;
 		fnType = functionSlotOf(sym.symbolType);

@@ -128,6 +128,17 @@ function use(): int32 {
 console.log(use(), useOther());
 `]];
 
+// The tests that only read the units a write build of HOOK_FILES made share that one build; none of them changes a unit.
+let hookDir = "";
+let hookBuilt: Built | null = null;
+function hookWritten(): Built {
+	if (hookBuilt == null) {
+		hookDir = project("hookWritten", HOOK_FILES);
+		hookBuilt = build(hookDir, "write");
+	}
+	return hookBuilt!;
+}
+
 const CALLBACK_FILES = [
 	["a.ms", `let saved: ((s: string) => int32) | null = null;
 export function each(xs: string[], fn: (s: string) => int32): int32 {
@@ -299,8 +310,8 @@ function claimOwner(u: UnitAt): string {
 }
 
 test "a unit lists each module whose items it names, and an item row with the identity it depended on for each" {
-	const dir = project("owners", HOOK_FILES);
-	const built = build(dir, "write");
+	const built = hookWritten();
+	const dir = hookDir;
 	assert built.ok, built.log;
 	const units = unitsIn(dir);
 	let claimed = 0;
@@ -333,8 +344,8 @@ test "a unit lists each module whose items it names, and an item row with the id
 }
 
 test "no symbol that has an identity of its own is held in full by two units" {
-	const dir = project("single", HOOK_FILES);
-	const built = build(dir, "write");
+	const built = hookWritten();
+	const dir = hookDir;
 	assert built.ok, built.log;
 	const holder = new HashMap<string, string>();
 	let rows = 0;
@@ -356,8 +367,8 @@ test "no symbol that has an identity of its own is held in full by two units" {
 }
 
 test "a unit whose owner is not in the build is refused by name" {
-	const dir = project("absent", HOOK_FILES);
-	const built = build(dir, "write");
+	const built = hookWritten();
+	const dir = hookDir;
 	assert built.ok, built.log;
 	setModuleNameRoots({ compiler: root, packages: "", project: root, uniqueNames: new HashMap<string, string>() });
 	let tried = 0;

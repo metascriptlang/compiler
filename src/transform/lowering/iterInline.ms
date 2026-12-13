@@ -13,6 +13,7 @@ import { forEachChild } from "../../ast/visitor";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { isLoopKind } from "./jumpRetarget";
 import { isRoutineOrTestNode } from "../../ast/shape";
+import { isAssignOp } from "../../ast/operators";
 import { hasFlag, hasSymbolKey, symbolKey, overloadRoutine } from "../../checker/symbol";
 import { placedInstanceOf, placedInstances, declaresUserHook } from "../../checker/instantiate";
 import { isStaticExtensionFlag } from "../../checker/context";
@@ -1993,14 +1994,6 @@ function readCount(node: Node, sym: Symbol): int32 {
 function freshLabel(ctx: TransformContext, prefix: string): string {
 	ctx.tempCounter += 1;
 	return `__${prefix}${ctx.tempCounter}`;
-}
-
-function isAssignOp(op: string): boolean {
-	return match (op) {
-		"=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=" => true,
-		"&=" | "|=" | "^=" | "<<=" | ">>=" | ">>>=" | "&&=" | "||=" | "??=" => true,
-		_ => false,
-	};
 }
 
 function holdsYield(node: Node): boolean {

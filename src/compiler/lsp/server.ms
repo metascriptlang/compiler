@@ -5,7 +5,7 @@
 
 import {
 	lspParseContentLength, lspFormatMessage, lspUriToPath, lspPathToUri,
-	lspGetField, lspGetObjectField, lspJsonString, lspIdOf, lspErrorResponse,
+	lspJsonString, lspIdOf, lspErrorResponse, lspJsonOf,
 } from "./protocol";
 import { parseJson } from "std/serialize/json/parser";
 import { JsonKind, JsonValue } from "std/serialize/json/types";
@@ -20,18 +20,18 @@ import { registrySrcPath } from "../package/cache";
 import { newCliOptions, applyProjectConfig } from "../options";
 import { buildResolverConfig, installModuleNameRoots } from "../compile";
 import { resetCancel } from "../transam/cancel";
-import { CompletionCache, createCompletionCache, clearCompletionCache, markDependentsStale, markDocumentOpen, markDocumentClosed } from "./handlers/shared";
+import { CompletionCache, createCompletionCache, clearCompletionCache, markDependentsStale, markDocumentOpen, markDocumentClosed, lspInvalidParams } from "./handlers/shared";
 import { buildTransitiveDiagnosticsWire } from "./handlers/diagnostics";
-import { completionResolvePath } from "./handlers/completion";
+import { completionResolvePath, completionDataOf } from "./handlers/completion";
 import { projectUniverse, entryRoots } from "./projectUniverse";
 
 import {
 	lspDispatch, publishPendingDiagnostics,
-	clientSupportsWatchedFileRegistration, watchedFilesRegistration, checkDependentsUnlessStopped,
+	clientSupportsWatchedFileRegistration, decodeInitializeParams, LspInitializeParams, watchedFilesRegistration, checkDependentsUnlessStopped,
 } from "./handlers/lifecycle";
 import { writeStderr, stdinDisableBuffering } from "std/io";
 import {
-	LspTransport, FrameEnd, lspReadFrame, stdioTransport, memoryTransport, createMemoryWire, createLateInputWire,
+	LspTransport, FrameEnd, lspReadFrame, lspSplitFrames, stdioTransport, memoryTransport, createMemoryWire, createLateInputWire,
 } from "./transport";
 import {
 	LspReplay,
@@ -45,6 +45,7 @@ import {
 	frames, request, notification, initializeDrain, openParams, changeParams, positionParams, idKey, hasKey,
 } from "./replayScenarios";
 import { getDynamicField, at, length, asString, asInt32 } from "std/serialize/json/accessors";
+import { jsonNull } from "std/serialize/json/builder";
 import { resolveRuntimeDir, tmpDir } from "../../utils/path";
 
 
@@ -118,7 +119,7 @@ function flushWithoutYielding(db: TransAmDb): string {
 	return flushed;
 }
 
-function refreshEveryProject(state: LspServerState, params: string): string {
+function refreshEveryProject(state: LspServerState, params: JsonValue): string {
 	let flushed = "";
 	for (const root of state.dbs) {
 		flushed += selectProject(state, root);
@@ -137,6 +138,7 @@ function lspLog(msg: string): void {
 
 struct QueuedMessage {
 	body: string;
+	params: JsonValue;
 	malformed: boolean;
 	method: string;
 	id: string;
@@ -152,13 +154,14 @@ function parseQueuedMessage(body: string): QueuedMessage {
 	const receivedAt = performance.now();
 	const parsed = parseJson(body);
 	if (!parsed.ok || parsed.value.kind != JsonKind.Object) {
-		return { body, malformed: true, method: "", id: "", cancelTarget: "", fileUri: "", receivedAt };
+		return { body, params: jsonNull(), malformed: true, method: "", id: "", cancelTarget: "", fileUri: "", receivedAt };
 	}
 	const root = parsed.value;
 	const method = root.getDynamicField("method").asString();
 	const params = root.getDynamicField("params");
 	return {
 		body,
+		params,
 		malformed: false,
 		method,
 		id: lspIdOf(root.getDynamicField("id")),
@@ -342,10 +345,10 @@ export function lspServe(io: LspTransport): int32 {
 
 // ===== Message Processing =====
 
-function trackLifecycle(state: LspServerState, method: string, params: string): void {
-	if (method == "initialize") {
+function trackLifecycle(state: LspServerState, method: string, initialize: LspInitializeParams | null): void {
+	if (initialize != null) {
 		state.initialized = true;
-		state.watchFilesThroughClient = clientSupportsWatchedFileRegistration(params);
+		state.watchFilesThroughClient = clientSupportsWatchedFileRegistration(initialize);
 		const root = resolveRuntimeDir();
 		if (root.length > 0) {
 			dbSetStdPath(state.db, root + "/std");
@@ -394,8 +397,17 @@ function processQueued(qm: QueuedMessage, state: LspServerState): string {
 		const refusal = lspErrorResponse(idStr, SERVER_NOT_INITIALIZED, "ServerNotInitialized: " + method + " before initialize");
 		return idStr == "" ? "" : lspFormatMessage(refusal);
 	}
-	const params = lspGetObjectField(qm.body, "params");
-	trackLifecycle(state, method, params);
+	const params = qm.params;
+	let initialize: LspInitializeParams | null = null;
+	if (method == "initialize") {
+		const decoded = decodeInitializeParams(params);
+		if (!decoded.ok) {
+			const refusal = lspInvalidParams(idStr, method, decoded.error);
+			return refusal == "" ? "" : lspFormatMessage(refusal);
+		}
+		initialize = decoded.value;
+	}
+	trackLifecycle(state, method, initialize);
 	if (method == "initialized") {
 		return state.watchFilesThroughClient ? lspFormatMessage(watchedFilesRegistration()) : "";
 	}
@@ -465,11 +477,18 @@ test "create state" {
 
 test "initialize sets flag" {
 	const state = createServerState();
-	const initMsg = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}";
+	const initMsg = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}";
 	const response = processMessage(initMsg, state);
 	assert state.initialized;
 	assert response.length > 0;
-	assert lspParseContentLength(lspGetField(response, "")) >= 0 || response.length > 20;
+	assert response.startsWith("Content-Length: ");
+}
+
+test "an initialize without capabilities answers InvalidParams and leaves the server uninitialized" {
+	const state = createServerState();
+	const response = processMessage("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}", state);
+	assert !state.initialized;
+	assert response.includes("\"code\":-32602"), response;
 }
 
 test "shutdown sets flag" {
@@ -479,7 +498,7 @@ test "shutdown sets flag" {
 	assert state.shutdownRequested;
 }
 
-const INITIALIZE_MESSAGE = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}";
+const INITIALIZE_MESSAGE = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}";
 
 function initializedState(): LspServerState {
 	const state = createServerState();
@@ -527,7 +546,7 @@ test "content length parsing" {
 }
 
 function queued(body: string, method: string, fileUri: string): QueuedMessage {
-	return { body, method, id: "", cancelTarget: "", fileUri, receivedAt: 0 };
+	return { body, params: jsonNull(), method, id: "", cancelTarget: "", fileUri, receivedAt: 0 };
 }
 
 test "coalesce empty queue" {
@@ -623,7 +642,7 @@ const KW_WIRE_TEXT = "conv\\nlet v: uin\\n";
 
 function kwWireState(): LspServerState {
 	const state = createServerState();
-	processMessage("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}", state);
+	processMessage("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}", state);
 	processMessage("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + KW_WIRE_URI + "\",\"languageId\":\"metascript\",\"version\":1,\"text\":\"" + KW_WIRE_TEXT + "\"}}}", state);
 	return state;
 }
@@ -692,9 +711,12 @@ test "completion resolve runs in the project of the file it was listed for" {
 	};
 	open(roots[0], "import { } from \"./lib\";\nresolveT");
 	const listed = processMessage(`{"jsonrpc":"2.0","id":5,"method":"textDocument/completion","params":{"textDocument":{"uri":${lspJsonString(`file://${roots[0]}/main.ms`)}},"position":{"line":1,"character":8}}}`, state);
-	const at = listed.indexOf("\"label\":\"resolveTwin\"", 0);
-	assert at >= 0, listed;
-	const data = lspGetField(listed.slice(at, listed.length), "data");
+	let data = "";
+	for (const body of lspSplitFrames(listed)) {
+		const found = completionDataOf(body, "resolveTwin");
+		if (found.length > 0) data = found[0];
+	}
+	assert data != "", listed;
 	open(roots[1], "const other = 1;\n");
 	const resolved = processMessage(`{"jsonrpc":"2.0","id":6,"method":"completionItem/resolve","params":{"label":"resolveTwin","data":${lspJsonString(data)}}}`, state);
 	assert resolved.indexOf("\"detail\":\"() => int32 (from ./lib)\"", 0) >= 0, resolved;
@@ -897,6 +919,15 @@ test "replay: a cached identifier completion does not answer a member completion
 
 test "replay: an unknown request answers MethodNotFound and an unknown notification is dropped" {
 	assert runMemoryScenario("an unknown request answers MethodNotFound and an unknown notification is dropped") == "";
+}
+
+test "replay: params are read by field, whatever their key order or spacing" {
+	assert runMemoryScenario("a code action reads its own range when the context's diagnostics come first") == "";
+	assert runMemoryScenario("params spaced around their colons read as compact params do") == "";
+}
+
+test "replay: params that lack or mistype a field it reads are refused" {
+	assert runMemoryScenario("a request whose params lack or mistype a field it reads answers InvalidParams, a notification's changes nothing") == "";
 }
 
 test "replay: a request before initialize answers ServerNotInitialized and does not end the session" {

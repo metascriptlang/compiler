@@ -8,6 +8,7 @@ import {
 	ClassDeclData, MethodDeclData, ConstructorDeclData, PropertyDeclData
 } from "../../ast/node";
 import { forEachChild, anyDescendant, Visit } from "../../ast/visitor";
+import { isScopeBoundary } from "../../ast/shape";
 import { parseSource } from "../../parser/statements/validation";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC } from "../../raiser/bytecode";
 import {
@@ -280,10 +281,6 @@ function callReturnsCountedBlock(scan: CountedScan, call: CallExprData): boolean
 	return idx == scan.selfIdx && scan.resultCounted;
 }
 
-function isFunctionLike(kind: NodeKind): boolean {
-	return kind == NodeKind.FunctionDecl || kind == NodeKind.ArrowFunction || kind == NodeKind.FunctionExpr || kind == NodeKind.MethodDecl || kind == NodeKind.ConstructorDecl || kind == NodeKind.ClassDecl;
-}
-
 function scanCountedUses(node: Node, up: Node[], inFunction: boolean, scan: CountedScan): void {
 	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null && scan.candidates.has(node.resolvedSym)) {
 		const init = (node.data as VariableDeclData).initializer;
@@ -292,7 +289,7 @@ function scanCountedUses(node: Node, up: Node[], inFunction: boolean, scan: Coun
 	if (node.kind == NodeKind.Identifier && node.resolvedSym != null && scan.candidates.has(node.resolvedSym) && (inFunction || !admitsCountedUse(node, up, scan))) {
 		scan.candidates.delete(node.resolvedSym);
 	}
-	const nested = inFunction || isFunctionLike(node.kind);
+	const nested = inFunction || isScopeBoundary(node);
 	up.push(node);
 	forEachChild(node, (child: Node): void => scanCountedUses(child, up, nested, scan));
 	up.pop();
@@ -372,7 +369,7 @@ function admitsCountedUse(id: Node, up: Node[], scan: CountedScan): boolean {
 }
 
 function countedReturnsOk(s: RaiserCompState, node: Node, scan: CountedScan): boolean {
-	if (isFunctionLike(node.kind)) return true;
+	if (isScopeBoundary(node)) return true;
 	if (node.kind == NodeKind.ReturnStmt) {
 		const arg = (node.data as ReturnStmtData).argument;
 		if (arg == null) return true;

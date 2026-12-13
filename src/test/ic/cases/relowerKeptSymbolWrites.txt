@@ -1,0 +1,110 @@
+A kept session's checks and lowerings see the check's symbols and types as a cold build shows them at that point.
+Step 2 lowers act.ms, cls.ms and vb.ms again without a recheck (a body they read in w.ms changes): actor handle types
+and method proxies, a class constructor pointed at its lowered routine, a bound void result retyped to null.
+Step 3 checks main.ms again against act.ms and sp.ms, whose lowering in an earlier build rewrote what main reads:
+the actor method proxies, the handle types inside an exported function's type, and an extern's flattened span parameter.
+#!VERIFY
+#!FILE w.ms
+export class Box { s: string = ""; }
+export function each(xs: Box[], f: (t: string) => void): number {
+	const b = xs[0];
+	f("x");
+	return b.s.length;
+}
+#!FILE act.ms
+import { Box, each } from "./w";
+export actor Counter {
+	n: int32 = 0;
+	bump(): void {
+		this.n = this.n + 1;
+	}
+	get(): int32 {
+		return this.n;
+	}
+}
+export function tally(cs: Counter[], c: Counter | null): int32 {
+	let k = 0;
+	for (const x of cs) if (x != c) k = k + 1;
+	return k;
+}
+export async function actorRound(): Promise<string> {
+	const c = new Counter();
+	const cs: Counter[] = [c, new Counter()];
+	await c.bump();
+	for (const x of cs) await x.bump();
+	const v = await cs[0].get();
+	return `${v}${tally(cs, c)}`;
+}
+export function actorTag(cs: Counter[]): string {
+	let r = "";
+	each([new Box()], (t: string): void => { r = t; });
+	return `${r}${tally(cs, cs[0])}`;
+}
+#!FILE cls.ms
+import { Box, each } from "./w";
+export class Pair {
+	a: int32;
+	b: int32;
+	constructor(a: int32, b: int32) {
+		this.a = a;
+		this.b = b;
+	}
+	sum(): int32 {
+		return this.a + this.b;
+	}
+}
+export class Plain { k: int32 = 4; }
+export function classRound(): string {
+	const p = new Pair(1, 2);
+	const q = new Plain();
+	let r = "";
+	each([new Box()], (t: string): void => { r = t; });
+	return `${r}${p.sum() + q.k}`;
+}
+#!FILE vb.ms
+import { Box, each } from "./w";
+function note(): void {}
+export function voidRound(): string {
+	const n = note();
+	const xs = [note(), note()];
+	let r = "";
+	each([new Box()], (t: string): void => { r = t; });
+	return `${r}${n == null}${xs[0] == null}`;
+}
+#!FILE sp.ms
+export extern function newBytes(length: int64): string from "msStringNewUninit";
+export extern function copyBytes(dst: Ptr<uint8>, at: int64, src: Readonly<Span<uint8>>, from: int64, n: int64): void from "msMemCopyTo";
+#!FILE main.ms
+import { actorRound, actorTag, Counter, tally } from "./act";
+import { classRound, Pair } from "./cls";
+import { voidRound } from "./vb";
+import { newBytes, copyBytes } from "./sp";
+const c = new Counter();
+await c.bump();
+const p = new Pair(3, 4);
+let scratch: uint8[4] = [65, 66, 67, 68];
+const s = newBytes(2);
+copyBytes((s as cstring) as Ptr<uint8>, 0, scratch, 1, 2);
+console.log(actorTag([c]), await actorRound(), classRound(), voidRound(), await c.get(), tally([c, new Counter()], c), p.sum(), s);
+#!STEP expect: x0 21 x7 xtruetrue 1 1 7 BC
+#!FILE w.ms
+export class Box { s: string = ""; }
+export function each(xs: Box[], f: (t: string) => void): number {
+	const b = xs[0];
+	f("y");
+	return b.s.length;
+}
+#!STEP expect: y0 21 y7 ytruetrue 1 1 7 BC; rechecked: main.ms w.ms
+#!FILE main.ms
+import { actorRound, actorTag, Counter, tally } from "./act";
+import { classRound, Pair } from "./cls";
+import { voidRound } from "./vb";
+import { newBytes, copyBytes } from "./sp";
+const c = new Counter();
+await c.bump();
+const p = new Pair(3, 4);
+let scratch: uint8[4] = [65, 66, 67, 68];
+const s = newBytes(2);
+copyBytes((s as cstring) as Ptr<uint8>, 0, scratch, 1, 2);
+console.log(actorTag([c]), await actorRound(), classRound(), voidRound(), await c.get(), tally([c, new Counter()], c), p.sum(), s, "!");
+#!STEP expect: y0 21 y7 ytruetrue 1 1 7 BC !; rechecked: main.ms

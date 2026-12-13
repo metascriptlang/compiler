@@ -1,0 +1,27 @@
+A warm build of a kept session reads the imports of every module whose text did not change from its import record, a global import's closure included, so its loader parses only the edited module; the C equals a cold build.
+#!VERIFY
+#!FILE build.ms
+export default { globalImports: ["./ambient"] };
+#!FILE ambientType.ms
+export type AmbientValue = int32;
+#!FILE ambient.ms
+export { AmbientValue } from "./ambientType";
+#!FILE shape.ms
+export interface Shape { w: AmbientValue; h: AmbientValue; }
+#!FILE area.ms
+import { Shape } from "./shape";
+export function area(s: Shape): AmbientValue { return s.w * s.h; }
+#!FILE main.ms
+import { Shape } from "./shape";
+import { area } from "./area";
+const s: Shape = { w: 2, h: 3 };
+console.log(`${area(s)}`);
+#!STEP expect: 6
+#!FILE area.ms
+import { Shape } from "./shape";
+export function area(s: Shape): AmbientValue { return s.w * s.h; }
+#!STEP expect: 6; noop; parsed: 0
+#!FILE area.ms
+import { Shape } from "./shape";
+export function area(s: Shape): AmbientValue { return s.w * s.h + 1; }
+#!STEP expect: 7; body-edit; parsed: 1

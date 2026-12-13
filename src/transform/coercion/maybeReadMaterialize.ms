@@ -17,6 +17,7 @@
 // (synthMaybeWrap), so the store writes the whole struct. Bottom-up walking wraps the
 // LHS before the assignment node is visited — undo it there.
 
+import { brandErasedType } from "./brandErase";
 import { Node, NodeKind, NodeFlag, TypeKind, BinaryExprData, MemberExprData, ArrayAccessData, OutExprData, HiddenStdConvData, TypeAssertionData, Type } from "../../ast/node";
 import { isMaybeType, unwrapMaybeType, isTagCarriedUnion, unwrapRefNullUnion, peelTransparentInstance } from "../../checker/types";
 import { projectTagUnionMember, narrowMaybePayload, checkedProjection, storesUnionTag, tagUnionMemberSlot, heldInTarget, convertUnionToUnion, nullableUnionPayloads, isSlotUnion, convertsBetweenUnions } from "../../checker/fit";
@@ -194,7 +195,7 @@ function visitMaybeRead(node: Node, projectAll: boolean): Node {
 		if (nilable != null as unknown as Node) return nilable;
 	}
 	const val = makeMember(node, "value", node.location);
-	const payload = unwrapMaybeType(carrier);
+	const payload = brandErasedType(unwrapMaybeType(carrier));
 	val.nodeType = project ? payload : nt;
 	if (unwrapRefusesNull(nt)) val.flags = val.flags.incl(NodeFlag.ConvCheck);
 	if (project && nt != payload && isTagCarriedUnion(payload)) {

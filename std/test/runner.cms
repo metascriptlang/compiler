@@ -22,6 +22,9 @@ extern const stdout: Ptr<FILE>;
 extern function isatty(fd: int32): int32;
 extern function fileno(file: Ptr<FILE>): int32;
 extern function getenv(name: cstring): cstring | null;
+extern function fopen(path: cstring, mode: cstring): Ptr<FILE> | null;
+extern function fputs(text: cstring, file: Ptr<FILE>): int32;
+extern function fclose(file: Ptr<FILE>): int32;
 extern function msTestCall(fn: Ptr<void>): void;
 extern function msTestRaised(): boolean;
 extern function msTestRaise(): void;
@@ -134,8 +137,33 @@ function countLine(label: string, passed: int32, failed: int32, total: int32): s
 	return `${line} (${total})\n`;
 }
 
+function optionValue(argc: int32, argv: Ptr<cstring>, name: string): string | null {
+	for (let i: int32 = 1; i < argc; i++) {
+		const arg = argv[i] as string;
+		if (arg.startsWith(name)) return arg.substring(name.length);
+	}
+	return null;
+}
+
+function nameFilter(argc: int32, argv: Ptr<cstring>): string | null {
+	for (let i: int32 = 1; i < argc; i++) {
+		const arg = argv[i] as string;
+		if (!arg.startsWith("--")) return arg;
+	}
+	return null;
+}
+
+function writeCounts(path: string, passed: int32, failed: int32): boolean {
+	const file = fopen(path as cstring, "w" as cstring);
+	if (file == null) return false;
+	const written = fputs(`${passed} ${failed}\n` as cstring, file) >= 0;
+	return fclose(file) == 0 && written;
+}
+
 function run(modules: Ptr<TestModule>, argc: int32, argv: Ptr<cstring>, timings: boolean): int32 {
-	const filter = argc > 1 ? argv[1] as string : null;
+	const filter = nameFilter(argc, argv);
+	const only = optionValue(argc, argv, "--module=");
+	const counts = optionValue(argc, argv, "--counts=");
 	const startAll = clockMs();
 	let testsPassed: int32 = 0;
 	let testsFailed: int32 = 0;
@@ -144,6 +172,7 @@ function run(modules: Ptr<TestModule>, argc: int32, argv: Ptr<cstring>, timings:
 	for (let m = 0; modules[m].entries != null; m++) {
 		const module = modules[m];
 		const filePath = module.file_path as string;
+		if (only != null && filePath != only) continue;
 		const startModule = clockMs();
 		let passed: int32 = 0;
 		let failed: int32 = 0;
@@ -167,6 +196,7 @@ function run(modules: Ptr<TestModule>, argc: int32, argv: Ptr<cstring>, timings:
 		testsFailed += failed;
 	}
 	writeStdout(failureReport());
+	if (counts != null) return writeCounts(counts, testsPassed, testsFailed) ? (testsFailed > 0 ? 1 : 0) : 2;
 	const files = filesPassed + filesFailed;
 	const tests = testsPassed + testsFailed;
 	const duration = `${paint("36")}${clockMs() - startAll}ms${paint("0")}`;

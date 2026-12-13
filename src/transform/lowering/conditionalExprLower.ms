@@ -31,9 +31,12 @@
 // Runs AFTER optionalChain/nullishCoalesce (which produce ternaries) and
 // lowerOperators (so overloaded struct-returning operators are CallExprs here).
 
-import { Node, NodeKind, DeclKind, TypeKind, AttachedOp, Symbol, FunctionDeclData, BlockStmtData, createNode, SourceLocation, ExprStmtData, ConditionalExprData, VariableDeclData, ReturnStmtData, BinaryExprData, WhileStmtData, DoWhileStmtData, ArrayAccessData, MemberExprData, HiddenDerefData, UpdateExprData, OutExprData, IfStmtData, SwitchStmtData, SpreadExprData, CallExprData, NodeFlag, Type, ArrayLiteralData, ObjectLiteralData, ExportDeclData, MoveExprData, TypeAssertionData } from "../../ast/node";
+import { Node, NodeKind, DeclKind, TypeKind, AttachedOp, Symbol, FunctionDeclData, BlockStmtData, createNode, SourceLocation, ExprStmtData, ConditionalExprData, VariableDeclData, ReturnStmtData, BinaryExprData, WhileStmtData, DoWhileStmtData, ArrayAccessData, MemberExprData, HiddenDerefData, UpdateExprData, IfStmtData, SwitchStmtData, SpreadExprData, CallExprData, NodeFlag, Type, ArrayLiteralData, ObjectLiteralData, ExportDeclData, MoveExprData, TypeAssertionData } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym, createTransformContextWithChecker, reportTransformError } from "../context";
-import { forEachChild, anyDescendant, Visit } from "../../ast/visitor";
+import { forEachChild, anyDescendant, isFuncBoundary, Visit } from "../../ast/visitor";
+import { isAssignOp, isLogicalAssignOp } from "../../ast/operators";
+import { collectWrites, readsAnyOf } from "../../analyzer/alias";
+import { lowerLogicalAssign } from "../coercion/nullishCoalesce";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { setFlag, SymbolFlag } from "../../checker/symbol";
 import { callMayRaise, newMayRaise } from "../../checker/raises";
@@ -43,6 +46,8 @@ import { firstStmtKindAfter, stmtCountAfter, firstExprKindAfter, parseInput, get
 import { checkProgram } from "../../checker/checkPass";
 import { peelTransparentInstance, PEEL_MAX_DEPTH, isMaybeType, unwrapMaybeType, isBoolType, isNumeric, isIntegerType, int32Type, createPrimitive, isStringLike, isStructType, skipModifier, distinctBody, valueCopyRepr } from "../../checker/types";
 import { readonlyDataConstBinding } from "../../checker/constFold";
+import { isNilableValueType, typeKey } from "../../codegen/c/types";
+import { sameUpToDistinct } from "../../checker/checkExprPass";
 import { nodeHasPositionalNew } from "./newExprLower";
 import { armReadsItsOwnValue, parkArmSources } from "./armTemps";
 import { moveDoWhileTestIntoBody, moveWhileTestIntoBody, wrapElseIfWhen } from "./jumpRetarget";
@@ -53,7 +58,7 @@ import { needsIntegerCompoundRewrite, needsIntegerUpdateRewrite, cloneIfPure } f
 import { cloneTargetIfPure } from "../place";
 import { isImpureArrayOp } from "./bitSetLower";
 import { needsUint64CompoundWrap } from "../coercion/bigIntJS";
-import { readsBeforeHoist, arrayHandleRead, snapshotsLikeJs, isNeverType, isStorageRead } from "./operandOrder";
+import { readsBeforeHoist, arrayHandleRead, snapshotsLikeJs, isNeverType, isStorageRead, noteWrittenLocals } from "./operandOrder";
 import { readsArraySlot } from "./spanLower";
 import { fitJoinedBranch, shortCircuitLeftShare, shortCircuitRightRuns } from "../../checker/fit";
 import { truthinessTest } from "../coercion/stringTruthiness";
@@ -145,6 +150,11 @@ function hoistTernaries(expr: Node, hoisted: Node[], ctx: TransformContext): Nod
 		if (expr.kind == NodeKind.SpreadExpr) return hoistSpreadOperand(expr, hoisted, ctx);
 	}
 	hoistChildrenInOrder(expr, hoisted, ctx);
+	if (!ctx.jsBackend && readsCallResultInPlace(expr)) {
+		const ad = expr.data as TypeAssertionData;
+		ad.asExpr = bindToStatement(ad.asExpr, "call", hoisted, ctx);
+		return expr;
+	}
 	if (callsToStatements > 0 && isNeverType(expr.nodeType)) {
 		hoisted.push(makeExprStmt(shallowCopy(expr), expr.location));
 		return expr;
@@ -172,9 +182,28 @@ function hoistNestedRaisingCalls(expr: Node, hoisted: Node[], ctx: TransformCont
 	return expr;
 }
 
+function readsCallResultInPlace(n: Node): boolean {
+	if (n.kind != NodeKind.TypeAssertion || n.flags.has(NodeFlag.ObjCheck) || n.flags.has(NodeFlag.ConvCheck)) return false;
+	const operand = (n.data as TypeAssertionData).asExpr;
+	const to = n.nodeType;
+	const from = operand.nodeType;
+	if (operand.kind != NodeKind.CallExpr || to == null || from == null || !isNilableValueType(to) || !isNilableValueType(from)) return false;
+	return sameUpToDistinct(from, to) && typeKey(cRepresentation(to)) != typeKey(cRepresentation(from));
+}
+
+function cRepresentation(t: Type): Type {
+	let s = t;
+	for (let depth = 0; depth < PEEL_MAX_DEPTH; depth += 1) {
+		const body = s.kind == TypeKind.Alias ? s.typeReturn : distinctBody(s);
+		if (body == null) return s;
+		s = body;
+	}
+	return s;
+}
+
 function topLevelCall(expr: Node | null): Node | null {
 	let n = expr;
-	while (n != null && n.kind == NodeKind.TypeAssertion) n = (n.data as TypeAssertionData).asExpr;
+	while (n != null && n.kind == NodeKind.TypeAssertion && !readsCallResultInPlace(n)) n = (n.data as TypeAssertionData).asExpr;
 	return n != null && (n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr) ? n : null;
 }
 
@@ -479,7 +508,7 @@ function captureSibling(parent: Node, index: int32, child: Node, pre: Node[], wr
 	}
 	const isLocation = index == 0 && (parent.kind == NodeKind.MemberExpr || parent.kind == NodeKind.ArrayAccess
 		|| parent.kind == NodeKind.HiddenDeref || parent.kind == NodeKind.HiddenAddr
-		|| (parent.kind == NodeKind.BinaryExpr && isAssignOperator((parent.data as BinaryExprData).operator)));
+		|| (parent.kind == NodeKind.BinaryExpr && isAssignOp((parent.data as BinaryExprData).operator)));
 	if (isLocation) return hoistAssignTargetEffects(child, pre, ctx, writes);
 	if (child.kind == NodeKind.SpreadExpr) {
 		const sd = child.data as SpreadExprData;
@@ -530,7 +559,7 @@ function bindViewHandles(view: Node, pre: Node[], ctx: TransformContext): Symbol
 	const bound: Node[] = [];
 	const temps: Symbol[] = [];
 	const visit = (n: Node): void => {
-		if (isFunctionNode(n)) return;
+		if (isFuncBoundary(n)) return;
 		const handle = heldArrayHandle(n);
 		if (handle == null) {
 			forEachChild(n, visit);
@@ -605,7 +634,7 @@ function bindsRefFormal(parent: Node, arg: int32): boolean {
 }
 
 function callVerdict(n: Node): Visit {
-	if (isFunctionNode(n)) return Visit.Skip;
+	if (isFuncBoundary(n)) return Visit.Skip;
 	if (n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr) return Visit.Hit;
 	return Visit.Descend;
 }
@@ -615,7 +644,7 @@ function holdsCall(n: Node): boolean {
 }
 
 function storageReadVerdict(n: Node): Visit {
-	if (isFunctionNode(n) || n.kind == NodeKind.HiddenAddr || n.kind == NodeKind.MoveExpr) return Visit.Skip;
+	if (isFuncBoundary(n) || n.kind == NodeKind.HiddenAddr || n.kind == NodeKind.MoveExpr) return Visit.Skip;
 	if (readsBeforeHoist(n) || readsValueStorage(n)) return Visit.Hit;
 	return Visit.Descend;
 }
@@ -648,61 +677,6 @@ function holdsStorageRead(n: Node): boolean {
 function isLiteral(n: Node): boolean {
 	return n.kind == NodeKind.NumberLiteral || n.kind == NodeKind.StringLiteral
 		|| n.kind == NodeKind.BooleanLiteral || n.kind == NodeKind.NullLiteral;
-}
-
-function isFunctionNode(n: Node): boolean {
-	return n.kind == NodeKind.FunctionDecl || n.kind == NodeKind.FunctionExpr || n.kind == NodeKind.ArrowFunction;
-}
-
-function writtenRoot(target: Node): Symbol | null {
-	let cur = target;
-	while (cur != null) {
-		if (cur.kind == NodeKind.Identifier) return cur.resolvedSym;
-		if (cur.kind == NodeKind.MemberExpr) {
-			cur = (cur.data as MemberExprData).object;
-		} else if (cur.kind == NodeKind.ArrayAccess) {
-			cur = (cur.data as ArrayAccessData).array;
-		} else if (cur.kind == NodeKind.HiddenDeref || cur.kind == NodeKind.HiddenAddr) {
-			cur = (cur.data as HiddenDerefData).expr;
-		} else {
-			return null;
-		}
-	}
-	return null;
-}
-
-function collectWrites(n: Node, writes: Symbol[]): void {
-	if (n == null || isFunctionNode(n)) return;
-	let target: Node | null = null;
-	if (n.kind == NodeKind.BinaryExpr && isAssignOperator((n.data as BinaryExprData).operator)) {
-		target = (n.data as BinaryExprData).left;
-	} else if (n.kind == NodeKind.UpdateExpr) {
-		target = (n.data as UpdateExprData).updateArg;
-	} else if (n.kind == NodeKind.OutExpr) {
-		target = (n.data as OutExprData).outArg;
-	} else if (n.kind == NodeKind.HiddenAddr) {
-		target = (n.data as HiddenDerefData).expr;
-	}
-	if (target != null) {
-		const root = writtenRoot(target);
-		if (root != null) { writes.push(root); }
-	}
-	forEachChild(n, (c: Node): void => collectWrites(c, writes));
-}
-
-function readsAnyOf(n: Node, writes: Symbol[]): boolean {
-	if (n == null || writes.length == 0 || isFunctionNode(n)) return false;
-	if (n.kind == NodeKind.Identifier && n.resolvedSym != null) {
-		for (const w of writes) {
-			if (w == n.resolvedSym) return true;
-		}
-		return false;
-	}
-	let found = false;
-	forEachChild(n, (c: Node): void => {
-		if (!found && readsAnyOf(c, writes)) { found = true; }
-	});
-	return found;
 }
 
 // a && rhs → const $sclhs = a; let $scres; if ($sclhs) { $scres = rhs; } else { $scres = $sclhs; }
@@ -762,7 +736,7 @@ export function fitShortCircuitArm(arm: Node, resultType: Type | null, ctx: Tran
 // read its operand twice: then the operand's effects are hoisted as on C, the
 // statement-level form of the reference's maybeMakeTempAssignable.
 function impureIntegerUpdateVerdict(n: Node): Visit {
-	if (isFunctionNode(n) || n.kind == NodeKind.BlockStmt) return Visit.Skip;
+	if (isFuncBoundary(n) || n.kind == NodeKind.BlockStmt) return Visit.Skip;
 	if (n.kind == NodeKind.UpdateExpr) {
 		const d = n.data as UpdateExprData;
 		if (needsIntegerUpdateRewrite(d) && cloneIfPure(d.updateArg) == null) return Visit.Hit;
@@ -780,7 +754,7 @@ function hasImpureIntegerUpdate(n: Node): boolean {
 // BLOCKS — so the direct shapes must hoist from their ternary's CONDITION
 // themselves (the generated IfStmt is never re-expanded).
 function hasGuardedImpureArrayOp(node: Node, guarded: boolean = false): boolean {
-	if (node == null || isFunctionNode(node)) return false;
+	if (node == null || isFuncBoundary(node)) return false;
 	if (guarded && isImpureArrayOp(node)) return true;
 	if (node.kind == NodeKind.ConditionalExpr) {
 		const d = node.data as ConditionalExprData;
@@ -790,7 +764,7 @@ function hasGuardedImpureArrayOp(node: Node, guarded: boolean = false): boolean 
 	}
 	if (node.kind == NodeKind.BinaryExpr) {
 		const d = node.data as BinaryExprData;
-		if (d.operator == "&&" || d.operator == "||") {
+		if (d.operator == "&&" || d.operator == "||" || isLogicalAssignOp(d.operator)) {
 			return hasGuardedImpureArrayOp(d.left, guarded)
 				|| hasGuardedImpureArrayOp(d.right, true);
 		}
@@ -808,7 +782,7 @@ function isCompoundStmt(n: Node): boolean {
 }
 
 function raisingCallVerdict(n: Node): Visit {
-	if (isFunctionNode(n)) return Visit.Skip;
+	if (isFuncBoundary(n)) return Visit.Skip;
 	return callMayRaiseValue(n) ? Visit.Hit : Visit.Descend;
 }
 
@@ -817,7 +791,7 @@ function isScalarResult(t: Type | null): boolean {
 }
 
 function ownedTempVerdict(n: Node): Visit {
-	if (isFunctionNode(n)) return Visit.Skip;
+	if (isFuncBoundary(n)) return Visit.Skip;
 	const makesValue = n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr || n.kind == NodeKind.ArrayLiteral
 		|| n.kind == NodeKind.ObjectLiteral || n.kind == NodeKind.BinaryExpr;
 	return makesValue && !isScalarResult(n.nodeType) ? Visit.Hit : Visit.Descend;
@@ -845,7 +819,7 @@ function ownExpressionsNeedPass(stmt: Node): boolean {
 
 function expressionNeedsPass(n: Node, inCall: boolean, inLiteral: boolean): boolean {
 	if (n.kind == NodeKind.ConditionalExpr || n.kind == NodeKind.SpreadExpr || tdzFlagOf(n) != null) return true;
-	if (isFunctionNode(n)) return false;
+	if (isFuncBoundary(n)) return false;
 	if (inCall && n.kind == NodeKind.BinaryExpr && (n.data as BinaryExprData).operator == "=") return true;
 	if ((inLiteral || inCall) && callMayRaiseValue(n)) return true;
 	if (n.kind == NodeKind.ArrayAccess && handleReadPrecedesCall(n)) return true;
@@ -940,7 +914,8 @@ function expandConditionalStmt(stmt: Node, ctx: TransformContext): Node[] {
 			}
 			if (d.expr.kind == NodeKind.BinaryExpr) {
 				const bd = d.expr.data as BinaryExprData;
-				if (isAssignOperator(bd.operator)) { return expandAssignStmt(stmt, ctx); }
+				if (isLogicalAssignOp(bd.operator)) return expandLogicalAssign(stmt, ctx);
+				if (isAssignOp(bd.operator)) { return expandAssignStmt(stmt, ctx); }
 			}
 			if (d.expr.kind == NodeKind.UpdateExpr) {
 				const ud = d.expr.data as UpdateExprData;
@@ -1036,12 +1011,16 @@ function expandWhileCond(stmt: Node, ctx: TransformContext): Node[] {
 	return [stmt];
 }
 
-function isAssignOperator(op: string): boolean {
-	return match (op) {
-		"=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=" => true,
-		"&=" | "|=" | "^=" | "<<=" | ">>=" | ">>>=" => true,
-		_ => false,
-	};
+function expandLogicalAssign(stmt: Node, ctx: TransformContext): Node[] {
+	const out: Node[] = [];
+	for (const piece of lowerLogicalAssign(stmt, ctx)) {
+		if (piece.kind == NodeKind.IfStmt) {
+			out.push(piece);
+		} else {
+			for (const expanded of expandConditionalStmt(piece, ctx)) out.push(expanded);
+		}
+	}
+	return out;
 }
 
 // Assignment statement: TS evaluates the target reference BEFORE the RHS.
@@ -1147,7 +1126,7 @@ function hoistTargetObject(object: Node, pre: Node[], ctx: TransformContext, wri
 }
 
 function collectCalleeWritable(n: Node, writes: Symbol[]): void {
-	if (n == null || isFunctionNode(n)) return;
+	if (n == null || isFuncBoundary(n)) return;
 	if (n.kind == NodeKind.Identifier && n.resolvedSym != null && n.resolvedSym.symFlags.has(SymbolFlag.Mutable)
 		&& (n.resolvedSym.symFlags.has(SymbolFlag.Global) || n.resolvedSym.symFlags.has(SymbolFlag.Static))) writes.push(n.resolvedSym);
 	forEachChild(n, (c: Node): void => collectCalleeWritable(c, writes));
@@ -1199,7 +1178,7 @@ function expandSwitchDisc(stmt: Node, ctx: TransformContext): Node[] {
 }
 
 function condLowersVerdict(n: Node): Visit {
-	if (isFunctionNode(n)) return Visit.Skip;
+	if (isFuncBoundary(n)) return Visit.Skip;
 	if (tdzFlagOf(n) != null) return Visit.Hit;
 	if (n.kind == NodeKind.ConditionalExpr || n.kind == NodeKind.UpdateExpr || callMayRaiseValue(n)
 		|| n.kind == NodeKind.ArrayLiteral || n.kind == NodeKind.ObjectLiteral) return Visit.Hit;
@@ -1272,13 +1251,18 @@ export function lowerConditionalExpr(program: Node, ctx: TransformContext): Node
 	tdzFlags = ctx.tdzFlags;
 	tdzGuards = new HashSet<Node>();
 	movePathAccesses = new HashSet<Node>();
-	walkExpandBlocksHooked(
-		program,
-		expandConditionalStmt,
-		ctx,
-		(fn: Node): void => { functionDepth += 1; },
-		(fn: Node): void => { functionDepth -= 1; },
-	);
+	noteWrittenLocals(program);
+	try {
+		walkExpandBlocksHooked(
+			program,
+			expandConditionalStmt,
+			ctx,
+			(fn: Node): void => { functionDepth += 1; },
+			(fn: Node): void => { functionDepth -= 1; },
+		);
+	} finally {
+		noteWrittenLocals(null);
+	}
 	return program;
 }
 

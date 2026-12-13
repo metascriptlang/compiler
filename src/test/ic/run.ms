@@ -6,6 +6,7 @@
 // lowered the same replay with a lowered-unit directory kept across the steps),
 // IC_SLICE=<index>/<count> (instead of IC_ONLY: the checks whose position in the sorted cases, then the other checks,
 // is index modulo count; segments and lowered replay only the slice's cases).
+// IC_TIMES=<file> appends one row per msc process (cases/README.md).
 import { execFileResult, ExecFileResult, exit, env, cwd } from "std/process";
 import { spawn as spawnChild, ChildProcess, ChildStream } from "std/process/child";
 import { ProcessErrorKind } from "std/process/errors";
@@ -36,6 +37,21 @@ env.set("NO_COLOR", "1");
 env.set("MSC_NO_GLOBAL_CACHE", "1");
 const CASES = `${ROOT}/src/test/ic/cases`;
 const TMP = `${ROOT}/out/ic`;
+// One store for the std unit and the std objects, private to this run: a build that starts from nothing of the case under test still starts from std checked once.
+const SHARED_STORE = `${TMP}/sharedStore`;
+
+function sharedStoreOn(): void {
+	env.delete("MSC_NO_GLOBAL_CACHE");
+	env.set("MSC_GLOBAL_CACHE_DIR", SHARED_STORE);
+}
+
+function sharedStoreOff(): void {
+	env.set("MSC_NO_GLOBAL_CACHE", "1");
+	env.delete("MSC_GLOBAL_CACHE_DIR");
+}
+
+// A cold hcr build of the watch replay, kept for the segments replay of the same step: the same command on the same sources.
+const keptColds = new HashSet<string>();
 
 interface IcStep {
 	writes: HashMap<string, string>;
@@ -50,6 +66,31 @@ class CaseFailure {
 
 function both(r: ExecFileResult): string {
 	return r.output + r.errorOutput;
+}
+
+const TIMES = env.get("IC_TIMES");
+
+function afterMarker(text: string, marker: string, stop: string): string {
+	const at = text.indexOf(marker);
+	if (at < 0) return "";
+	const from = at + marker.length;
+	const end = text.indexOf(stop, from);
+	return text.slice(from, end < 0 ? text.length : end);
+}
+
+// IC_TIMES=<file> appends one row per msc process: label, wall ms, graph ms, std unit state, units loaded and transformed.
+function timed(label: string, args: string[], cwd: string): ExecFileResult {
+	if (TIMES == "") return execFileResult(MSC, args, cwd);
+	const watching = args.some((a: string): boolean => a.startsWith("--watch"));
+	const timeArgs = args.includes("--time") || args[0] != "build" || watching ? args : [...args, "--time"];
+	const t0 = performance.now();
+	const r = execFileResult(MSC, timeArgs, cwd);
+	const wall = performance.now() - t0;
+	const text = both(r);
+	const row = [label, `${Math.round(wall)}`, afterMarker(text, "graph load+check in ", "ms"), afterMarker(text, "stdUnit: state=", " "), afterMarker(text, "lowered: loaded=", " "), afterMarker(text, " transformed=", " ")].join("\t") + "\n";
+	const old = readFile(TIMES);
+	writeFile(TIMES, (old.ok ? old.value : "") + row);
+	return r;
 }
 
 function succeeded(r: ExecFileResult): boolean {
@@ -95,7 +136,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free", "analysed-decoded"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free", "analysed-decoded", "elision-walked", "parsed", "vmonly-walked"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -344,6 +385,19 @@ function verifyVerdict(log: string, build: int32): string {
 	return "";
 }
 
+// One count per build the flows file records, each build's rows starting at its phase.setup row; 0 when a build has no such tally.
+function tallyPerBuild(path: string, name: string): int32[] {
+	const counts: int32[] = [];
+	if (!exists(path)) return counts;
+	for (const line of read(path).split("\n")) {
+		const f = line.split("\t");
+		if (f.length != 4) continue;
+		if (f[1] == "phase.setup" && f[2] == "ms") counts.push(0);
+		else if (f[1] == name && f[2] == "count" && counts.length > 0) counts[counts.length - 1] = parseInt(f[3]) as int32;
+	}
+	return counts;
+}
+
 function emittedDiffers(warmDir: string, coldDir: string): boolean {
 	const warmFiles = cFilesIn(warmDir);
 	const coldFiles = cFilesIn(coldDir);
@@ -386,8 +440,15 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 	env.set("MSC_CACHE_DIR", `${dir}/warmCache`);
 	if (verify) env.set("MSC_IC_VERIFY", "1");
 	applyStepEnv(steps[0]);
-	const watched = execFileResult(MSC, ["build", "main.ms", "--hcr", `--watch-replay=${dir}/replay.txt`, "--emit=c", `--events=${dir}/events.jsonl`, ...defineArgs(steps, 0)], work);
+	const flowsFile = `${dir}/flows.tsv`;
+	const countsFlows = steps.some((s: IcStep): boolean => s.attrs.has("elision-walked") || s.attrs.has("parsed") || s.attrs.has("vmonly-walked"));
+	if (countsFlows) env.set("MSC_FLOWS", flowsFile);
+	const watched = timed(`${name} watch`, ["build", "main.ms", "--hcr", `--watch-replay=${dir}/replay.txt`, "--emit=c", `--events=${dir}/events.jsonl`, ...defineArgs(steps, 0)], work);
 	env.delete("MSC_IC_VERIFY");
+	env.delete("MSC_FLOWS");
+	const walkedPerBuild = countsFlows ? tallyPerBuild(flowsFile, "typeOnly.walked") : [] as int32[];
+	const parsedPerBuild = countsFlows ? tallyPerBuild(flowsFile, "load.parse") : [] as int32[];
+	const vmOnlyPerBuild = countsFlows ? tallyPerBuild(flowsFile, "vmOnly.walked") : [] as int32[];
 	const statuses: WarmStatus[] = [];
 	const warmLogs: string[] = [];
 	let log = "";
@@ -415,7 +476,12 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 		for (const f of cFilesIn(debug)) remove(`${debug}/${f}`);
 		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
 		applyStepEnv(step);
-		const cold = execFileResult(MSC, ["build", "main.ms", "--hcr", "--emit=c", ...defineArgs(steps, k)], work);
+		const cold = timed(`${name} step${k + 1} cold`, ["build", "main.ms", "--hcr", "--emit=c", ...defineArgs(steps, k)], work);
+		if (SEGMENTS_TARGET != "js") {
+			for (const f of cFilesIn(debug)) put(`${dir}/cold${k}/${f}`, read(`${debug}/${f}`));
+			put(`${dir}/cold${k}.txt`, `${succeeded(cold) ? "1" : "0"}${both(cold)}`);
+			keptColds.add(`${name}:${k}`);
+		}
 		const warm = statuses[k];
 		if (k > 0 && warm.label == "rebuilt") console.log(`     ${name} ${where}: ${lineWith(warmLogs[k], "watch: rebuilding from scratch:")}`);
 		if (warm.label != "failed") {
@@ -481,10 +547,27 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 			if (step.attrs.has("lowered") && `${warm.lowered}` != step.attrs.get("lowered")!) fail.reasons.push(`${where}: relowered ${warm.lowered}, declared ${step.attrs.get("lowered")!}: ${warm.text}`);
 		}
 
+		if (step.attrs.has("elision-walked")) {
+			const walked = k < walkedPerBuild.length ? `${walkedPerBuild[k]}` : "no row";
+			if (walked != step.attrs.get("elision-walked")!) fail.reasons.push(`${where}: import elision walked ${walked} module trees, declared ${step.attrs.get("elision-walked")!}`);
+		}
+
+		if (step.attrs.has("parsed")) {
+			const parsed = k < parsedPerBuild.length ? `${parsedPerBuild[k]}` : "no row";
+			if (parsed != step.attrs.get("parsed")!) fail.reasons.push(`${where}: the loader parsed ${parsed} modules, declared ${step.attrs.get("parsed")!}`);
+		}
+
+		if (step.attrs.has("vmonly-walked")) {
+			const walked = k < vmOnlyPerBuild.length ? `${vmOnlyPerBuild[k]}` : "no row";
+			if (walked != step.attrs.get("vmonly-walked")!) fail.reasons.push(`${where}: the vm-only pass walked ${walked} module trees, declared ${step.attrs.get("vmonly-walked")!}`);
+		}
+
 		if (step.attrs.has("expect")) {
 			const want = step.attrs.get("expect")!.replaceAll("\\n", "\n").trim();
 			env.set("MSC_CACHE_DIR", `${dir}/runCache${k}`);
-			const ran = execFileResult(MSC, ["run", ...defineArgs(steps, k), "main.ms"], work);
+			if (k > 0) sharedStoreOn();
+			const ran = timed(`${name} step${k + 1} run`, ["run", ...defineArgs(steps, k), "main.ms"], work);
+			sharedStoreOff();
 			if (!succeeded(ran) || ran.output.trim() != want) fail.reasons.push(`${where}: expected '${want}', the program printed:\n${both(ran)}`);
 		}
 	}
@@ -924,7 +1007,10 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 	const reasons: string[] = [];
 	const dir = `${TMP}/${SEGMENTS_CHECK}${SEGMENTS_TARGET == "js" ? "-js" : ""}/${name.replace(".txt", "")}`;
 	removeAll(dir);
-	const work = `${dir}/work`;
+	const caseDir = `${TMP}/${name.replace(".txt", "")}`;
+	const takesKeptColds = SEGMENTS_TARGET != "js" && keptColds.has(`${name}:0`);
+	const work = takesKeptColds ? `${caseDir}/work` : `${dir}/work`;
+	if (takesKeptColds) removeAll(work);
 	ensureDir(work);
 	const debug = `${work}/out/debug`;
 	ensureDir(debug);
@@ -955,7 +1041,7 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 		env.set("MSC_GLOBAL_CACHE_DIR", `${dir}/globalCache`);
 		env.set("MSC_SEGMENTS", "1");
 		env.set("MSC_CACHE_DIR", `${dir}/segmentCache${k}`);
-		const warm = execFileResult(MSC, [...build, "--time", ...defineArgs(steps, k)], work);
+		const warm = timed(`${name} segments step${k + 1} warm`, [...build, "--time", ...defineArgs(steps, k)], work);
 		env.delete("MSC_SEGMENTS");
 		env.delete("MSC_GLOBAL_CACHE_DIR");
 		env.set("MSC_NO_GLOBAL_CACHE", "1");
@@ -964,8 +1050,21 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 			put(`${dir}/segments${k}/${f}`, read(`${debug}/${f}`));
 			remove(`${debug}/${f}`);
 		}
-		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
-		const cold = execFileResult(MSC, [...build, ...defineArgs(steps, k)], work);
+		const kept = takesKeptColds && keptColds.has(`${name}:${k}`);
+		let coldOk = false;
+		let coldText = "";
+		let coldDir = debug;
+		if (kept) {
+			const record = read(`${caseDir}/cold${k}.txt`);
+			coldOk = record.startsWith("1");
+			coldText = record.slice(1, record.length);
+			coldDir = `${caseDir}/cold${k}`;
+		} else {
+			env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
+			const cold = timed(`${name} segments step${k + 1} cold`, [...build, ...defineArgs(steps, k)], work);
+			coldOk = succeeded(cold);
+			coldText = both(cold);
+		}
 		totals.steps += 1;
 		const restored = segmentCount(both(warm), "restored");
 		totals.restored += restored;
@@ -975,23 +1074,24 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 			reasons.push(`${where}: restored ${restored} modules, declared ${expectedRestored}; ${lineWith(both(warm), "segments:")}`);
 		}
 		const warmKeys = renderedDiagnostics(both(warm));
-		const coldKeys = renderedDiagnostics(both(cold));
+		const coldKeys = renderedDiagnostics(coldText);
 		if (warmKeys.join("\n") != coldKeys.join("\n")) reasons.push(`${where}: diagnostics differ from a cold build:\nwith segments:\n${warmKeys.join("\n")}\ncold:\n${coldKeys.join("\n")}`);
-		if (succeeded(warm) != succeeded(cold)) {
-			reasons.push(segmentFailure(where, warm, cold));
+		if (succeeded(warm) != coldOk) {
+			reasons.push(`${where}: the build with segments ${succeeded(warm) ? "passed" : "failed"}, the cold build ${coldOk ? "passed" : "failed"}:\nwith segments: exit=${warm.exitCode} signal=${warm.signal}\n${both(warm)}\ncold:\n${coldText}`);
 			continue;
 		}
-		if (!succeeded(cold)) {
-			if (!step.attrs.has("fails")) reasons.push(`${where}: the cold build failed:\n${both(cold)}`);
+		if (!coldOk) {
+			if (!step.attrs.has("fails")) reasons.push(`${where}: the cold build failed:\n${coldText}`);
 			continue;
 		}
-		const coldFiles = segmentFiles(debug);
-		if (coldFiles.length == 0) reasons.push(`${where}: the cold build wrote no output to ${debug}, so nothing was compared`);
+		const coldFiles = segmentFiles(coldDir);
+		if (coldFiles.length == 0) reasons.push(`${where}: the cold build wrote no output to ${coldDir}, so nothing was compared`);
 		if (warmFiles.join(",") != coldFiles.join(",")) reasons.push(`${where}: with segments the build emitted [${warmFiles.join(", ")}], cold [${coldFiles.join(", ")}]`);
 		for (const f of coldFiles) {
-			if (warmFiles.includes(f) && read(`${dir}/segments${k}/${f}`) != read(`${debug}/${f}`)) reasons.push(`${where}: ${f} differs from a cold build (diff ${dir}/segments${k}/${f} ${debug}/${f}); ${lineWith(both(warm), "segments:")}`);
+			if (warmFiles.includes(f) && read(`${dir}/segments${k}/${f}`) != read(`${coldDir}/${f}`)) reasons.push(`${where}: ${f} differs from a cold build (diff ${dir}/segments${k}/${f} ${coldDir}/${f}); ${lineWith(both(warm), "segments:")}`);
 		}
 	}
+	if (takesKeptColds) for (let k = 0; k < steps.length; k += 1) removeAll(`${caseDir}/cold${k}`);
 	clearStepEnv(steps);
 	return reasons;
 }
@@ -1044,7 +1144,7 @@ function objectBuildReasons(work: string, dir: string, k: int32, step: IcStep, w
 	env.set("MSC_NO_STD_UNIT", "1");
 	const args = ["build", "main.ms", "--time", "--output=objects"];
 	if (danger) args.push("--danger");
-	const built = execFileResult(MSC, [...args, ...defines], work);
+	const built = timed(`${where} objects`, [...args, ...defines], work);
 	env.set("MSC_NO_GLOBAL_CACHE", "1");
 	env.delete("MSC_GLOBAL_CACHE_DIR");
 	env.delete("MSC_NO_STD_UNIT");
@@ -1117,7 +1217,8 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			const why = breakStoredRead(`${dir}/units`, broken);
 			if (why != "") reasons.push(`${where}: break-read ${broken}: ${why}`);
 		}
-		const warm = execFileResult(MSC, [...build, "--time", ...defineArgs(steps, k)], work);
+		sharedStoreOn();
+		const warm = timed(`${name}${danger ? " danger" : ""} lowered step${k + 1} warm`, [...build, "--time", ...defineArgs(steps, k)], work);
 		const warmFiles: string[] = [];
 		cFilesUnder(emitted, "", warmFiles);
 		for (const f of warmFiles) put(`${dir}/warm${k}/${f}`, read(`${emitted}/${f}`));
@@ -1136,7 +1237,10 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
 		env.set("MSC_LOWER_UNITS", `${dir}/coldUnits${k}`);
 		env.set("MSC_LOWER_UNITS_MODE", "rw");
-		const cold = execFileResult(MSC, [...build, ...defineArgs(steps, k)], work);
+		if (k > 0) sharedStoreOn();
+		else sharedStoreOff();
+		const cold = timed(`${name}${danger ? " danger" : ""} lowered step${k + 1} cold`, [...build, ...defineArgs(steps, k)], work);
+		sharedStoreOff();
 		env.delete("MSC_LOWER_UNITS");
 		env.delete("MSC_LOWER_UNITS_MODE");
 		totals.steps += 1;
@@ -1552,6 +1656,7 @@ if (only.length > 0 && checks != only.length) {
 let failed = 0;
 let expected = 0;
 let skipped = 0;
+removeAll(SHARED_STORE);
 for (const name of names) {
 	const c = parseCase(`${CASES}/${name}`);
 	const result = runCase(name, c.steps, c.verify);

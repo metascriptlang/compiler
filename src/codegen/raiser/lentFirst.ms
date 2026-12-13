@@ -4,6 +4,7 @@
 
 import { Node, NodeKind, Type, TypeKind, Symbol, CallExprData, HiddenDerefData, ReturnStmtData } from "../../ast/node";
 import { mapChildren } from "../../ast/visitor";
+import { isRoutineNode } from "../../ast/shape";
 import { skipModifier, createBorrow } from "../../checker/types";
 import { passedByValue } from "../../checker/varPartitions";
 import { makeHiddenAddr, makeHiddenDeref } from "../../transform/util";
@@ -45,10 +46,6 @@ function lentParamOf(node: Node): Symbol | null {
 		throw new Error(`internal: a routine returning a Borrow reached the Raiser without one symbol per parameter`);
 	}
 	return params[0];
-}
-
-function isRoutineNode(node: Node): boolean {
-	return node.kind == NodeKind.FunctionDecl || node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.FunctionExpr || node.kind == NodeKind.MethodDecl;
 }
 
 // A routine that returns a Borrow of a struct of scalars hands back an address: its `return` operand is the place the borrow points at.

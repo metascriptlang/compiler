@@ -82,6 +82,37 @@ test "E2E C: an extern's rest arguments are passed to C one by one" {
 	assert !c.value.contains("msGenericArrayPush");
 }
 
+test "E2E C: a spread of an array into an extern's rest is refused by its type, since C takes those arguments one by one" {
+	const src = "extern function printf(fmt: cstring, ...args: unknown[]): int32;\n" +
+		"const xs: int32[] = [1, 2];\nprintf(\"%d %d\", ...xs);";
+	const c = compileToC(src);
+	assert !c.ok;
+	assert c.error.contains("a spread of 'int32[]' cannot fill the variadic parameter of the C function 'printf'");
+}
+
+function echoSpreadError(decls: string, spread: string): string {
+	const c = compileToC(decls + "\nconsole.log(..." + spread + ");");
+	return c.ok ? "" : c.error;
+}
+
+test "E2E C: console.log refuses a spread whose elements need the text conversion a direct argument gets" {
+	assert echoSpreadError("struct P { x: int32; }\nconst ps: P[] = [{ x: 1 }];", "ps").contains("console.log cannot print the elements of a spread of 'P[]'");
+	assert echoSpreadError("const xss: int32[][] = [[1]];", "xss").contains("an element of type 'int32[]' needs the text conversion");
+	assert echoSpreadError("const us: (int32 | string)[] = [1, \"a\"];", "us").contains("console.log cannot print the elements of a spread of");
+}
+
+test "E2E C: console.log takes a spread of scalars, enums and bigints" {
+	assert echoSpreadError("enum E { A, B }\nconst es: E[] = [E.A];\nconst bs: bigint[] = [5n];", "es, ...bs") == "";
+}
+
+test "E2E C: a tuple spread into an extern's rest passes each element" {
+	const src = "extern function printf(fmt: cstring, ...args: unknown[]): int32;\n" +
+		"const t: [int32, int32] = [1, 2];\nprintf(\"%d %d\", ...t);";
+	const c = compileToC(src);
+	assert c.ok, c.error;
+	assert !c.value.contains("SpreadExpr");
+}
+
 test "E2E C: the refusal names the previous declaration with no call" {
 	const src = "function pick(a: int32): int32 { return a; }\nfunction pick(a: int32): string { return \"s\"; }";
 	const c = compileToC(src);

@@ -12,6 +12,7 @@ import { CheckerContext } from "../checker/context";
 import { createTransformContextWithChecker, TransformContext, ModuleFact } from "./context";
 import { lowerStaticInit } from "./lowering/staticLower";
 import { lowerEnumNames, lowerArrayLengthAssign } from "./native/builtinLower";
+import { lowerEchoSpreadsRaiser } from "./native/debugLower";
 import { lowerEnumToString } from "./native/enumToStringLower";
 import { lowerDefer } from "./lowering/deferLower";
 import { lowerConstFold } from "./coercion/constantFolding";
@@ -112,6 +113,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = materializeMaybeReads(result, ctx);
 	result = lowerTypeCoercion(result, ctx);
 	result = lowerRestParams(result, ctx);
+	result = lowerEchoSpreadsRaiser(result, ctx);
 	result = lowerDestructuring(result, ctx);
 	result = markCounterProofs(result, true);
 	result = lowerForLoop(result, ctx);

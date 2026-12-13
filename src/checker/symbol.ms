@@ -91,6 +91,46 @@ export function setFlag(sym: Symbol, flag: SymbolFlag): void {
 // shares the bit of a class-only flag: a variable never meets the sites that read InheritsConstructor.
 export const noInitFlag = SymbolFlag.InheritsConstructor;
 
+// A routine never is a module const and a module const never is a routine, so the 64th-bit budget gives them
+// one bit: on a Function it marks CompileTime as inferred from a vm-only callee, on a Variable or a static Property it is the const proof.
+const inferredCompileTimeFlag = SymbolFlag.ImmutableModuleConst;
+
+export function isDeclaredCompileTime(sym: Readonly<Symbol>): boolean {
+	return sym.symbolKind == SymbolKind.Function && hasFlag(sym, SymbolFlag.CompileTime) && !hasFlag(sym, inferredCompileTimeFlag);
+}
+
+export function isInferredCompileTime(sym: Readonly<Symbol>): boolean {
+	return sym.symbolKind == SymbolKind.Function && hasFlag(sym, SymbolFlag.CompileTime) && hasFlag(sym, inferredCompileTimeFlag);
+}
+
+export function markInferredCompileTime(sym: Symbol): void {
+	if (sym.symbolKind != SymbolKind.Function) throw new Error(`internal: '${sym.name}' is not a function, so it cannot be inferred compile-time-only`);
+	setFlag(sym, SymbolFlag.CompileTime);
+	setFlag(sym, inferredCompileTimeFlag);
+}
+
+function carriesConstProof(sym: Readonly<Symbol>): boolean {
+	return sym.symbolKind == SymbolKind.Variable || sym.symbolKind == SymbolKind.Property;
+}
+
+export function isFlaggedImmutableModuleConst(sym: Readonly<Symbol>): boolean {
+	return carriesConstProof(sym) && hasFlag(sym, SymbolFlag.ImmutableModuleConst);
+}
+
+export function markImmutableModuleConst(sym: Symbol): void {
+	if (!carriesConstProof(sym)) throw new Error(`internal: '${sym.name}' is not a variable or a static property, so it cannot be an immutable module const`);
+	setFlag(sym, SymbolFlag.ImmutableModuleConst);
+}
+
+export function withLiveConstVerdict(live: Readonly<Symbol>, flags: BitSet<SymbolFlag>): BitSet<SymbolFlag> {
+	if (!carriesConstProof(live)) return flags;
+	return isFlaggedImmutableModuleConst(live) ? flags.incl(SymbolFlag.ImmutableModuleConst) : flags.excl(SymbolFlag.ImmutableModuleConst);
+}
+
+export function forgetImmutableModuleConst(sym: Symbol): void {
+	if (carriesConstProof(sym)) sym.symFlags = sym.symFlags.excl(SymbolFlag.ImmutableModuleConst);
+}
+
 export enum RoutineFlag {
 	Async,
 	Generator,

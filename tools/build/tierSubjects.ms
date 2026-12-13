@@ -21,6 +21,8 @@ export const TIER_SUBJECTS: TierSubject[] = [
 	{ file: "src/test/crypto/index.ms", candidate: false },
 ];
 
+export const SPAWNS_A_COMPILER = 'builtModuleC\\(|env\\.get\\("MSC"\\)|execPath';
+
 export function needsCandidate(tiers: string[], subjects: TierSubject[], file: string): boolean {
 	for (const tier of tiers) {
 		if (!subjects.some((s: TierSubject): boolean => s.file == tier)) throw new Error(`tier '${tier}' is not classified in TIER_SUBJECTS`);

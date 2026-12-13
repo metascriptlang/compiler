@@ -15,7 +15,7 @@ import { getParserDefines } from "../parser/context";
 import { definedValue, hasSymbol } from "../compiler/defines";
 import { isCHeaderPath } from "../module/loader";
 import { tiersDeclaring, raiserRefusal } from "../module/tiers";
-import { getModuleDir, appendFlag, findChar, parseIntegerLiteral, integerLiteralFits } from "../utils/string";
+import { getModuleDir, appendFlag, findChar, parseIntegerLiteral, integerLiteralFits, integerDefineText } from "../utils/string";
 import { isDigit } from "../lexer/chars";
 import { normalize } from "std/fs/path";
 import { quoteCcArg } from "../utils/commandLine";
@@ -428,16 +428,6 @@ function intDefineMisuse(md: MacroInvocationData, decorated: Node): string {
 	if (!intDefineKinds.has(d.declType.trim())) return `@intDefine const '${d.declName}' takes an integer type (int8 to uint64), not '${d.declType}'`;
 	if (d.initializer == null || d.initializer.kind != NodeKind.NumberLiteral || (d.initializer.data as NumberLiteralData).isFloat) return `@intDefine const '${d.declName}' takes an integer literal initializer, the value used when no define is given`;
 	return "";
-}
-
-function integerDefineText(text: string): boolean {
-	let i = text.startsWith("-") || text.startsWith("+") ? 1 : 0;
-	if (i >= text.length || !isDigit(text.charCodeAt(i) as int32)) return false;
-	for (; i < text.length; i += 1) {
-		const c = text.charCodeAt(i) as int32;
-		if (!isDigit(c) && c != 95) return false;
-	}
-	return true;
 }
 
 function applyIntDefine(ctx: CheckerContext, dd: DecoratedDeclData): void {

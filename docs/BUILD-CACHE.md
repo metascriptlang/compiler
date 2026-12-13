@@ -448,6 +448,48 @@ file exists. The seals above go further than Zig and rustc on purpose: an entry 
 across worktrees, jobs and compilers through one global root, so a damaged payload must cost a
 miss, not a wrong program.
 
+### Lowered unit files: the head, the node file, and the late miss
+
+A stage-T unit (`.lt`) and an analysed unit (`.a`, with its decision file `.am`) keep their node
+rows apart. The head holds every other row and one marker row `V<TAB>count<TAB>digest` where the
+node rows stood (a unit with no node rows has no marker); the node rows are the file
+`<sha256 of the rows>.ln` in the same directory, published (temp file and rename) before the head
+that names it. The `.a` and `.am` heads also carry `V<TAB>digest`, so the decision, the head and the
+node file chain by digest. The unit key is unchanged. `src/compiler/transam/lowered.ms`
+(`splitNodes`, `readNodeText`, `joinNodes`), `src/checker/rowCodec.ms` (`materializeNodesFrom`).
+
+- **A hit reads and seals the head only.** The node file is not read, and so not verified, until a
+  tree of the unit is decoded (the emit of a module whose stored C record is not taken, an `@inline`
+  copy, an analysis of a module whose T unit loaded but whose analysed unit did not). Then the file
+  is read and checked before any row is decoded: its own seal, and the digest in its name and in the
+  head, so a damaged, truncated, missing or another write's file is refused.
+  Measured (rtx, load 12, small program, reuse-mode leaf edit, `MSC_FLOWS`): `t.file.bytes`
+  21469022 + `a.file.bytes` 30211774 + `am.file.bytes` 7354909 read, no `n.file.bytes`, against
+  68.8 MB + 72.1 MB before (P2 census of the same program); `c/unitIntegrity.ms` "a reuse-mode edit
+  build reads under half of its unit bytes and no node file" is red on the tree before
+  ("159479531 bytes read of 164865067 stored").
+- **A node file that fails when its tree is decoded restarts the build once** in a new process with
+  `MSC_LOWER_NODES_EAGER=1` (`rebuildWithEagerNodes`, `src/compiler/compile.ms`), under which the
+  probes read and verify the node file at plan time, so the bad file is a counted miss of its module
+  and the unit and node file are written again. The `lowered:` and `analysed-reused:` lines end in
+  `restarted=1`; the next build prints `restarted=0` and loads the unit. Measured on a small program
+  (m1m, `zprobe/P/e2.sh`): flip, truncate, delete and swap of the node file of `main.ms`, tree
+  decoded from its analysed unit and from its stage-T unit: `lowered units: the node rows of .../a.ms
+  fail when its tree is wanted (node rows payload checksum); building again with node rows read at
+  plan time`, `restarted=1`, C equal to a cold build in the same mode, then `restarted=0
+  loaded=191`. What the first process had written before the decode (stage-T units, analysed units,
+  late rows) is sealed and computed from sealed heads; no C file or object is written before the
+  decode sites. A kept session (watch, HCR) cannot restart and reads node files at plan time; a late
+  miss in a build already reading at plan time is `internal:`.
+- **Every verify mode reads at plan time**: `MSC_IC_VERIFY`, `MSC_LOWER_A_PROBE_VERIFY`,
+  `MSC_LOWER_A_ROUNDTRIP` and `MSC_LOWER_NODES_EAGER=1` read and seal every node file as a unit is
+  probed, so a damaged one is a miss in the build that meets it (`analysed reuse: red .../a.ms (unit
+  unreadable: node rows payload checksum)`, restarted=0) and the verify comparisons run on the whole
+  text.
+- **Not verified**: the JS target (units are native C only), the self-build, and Windows: on d87 the
+  trimmed pins differed from Linux (see the report of P6). Node files are never collected; a stale
+  one stays until the unit directory is cleaned, as a stale `.lt` does.
+
 Cost on a hit, measured on rtx Linux 2026-12-02 (load 10 to 23), the base `5e6a532c8b4` against
 it with the seals, both built `--danger --lto=off` by one builder in one job, 7 interleaved rounds,
 medians (`--time` fields):

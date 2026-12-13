@@ -2,10 +2,10 @@ import { argv, cwd, envPairs, execFileCapture, exit, findOnPath, pid, platform }
 import { tmpDir } from "std/os";
 import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
 import { resolve } from "std/fs/path";
-import { blindToTiers, compilerPath, CORE_TIERS, fullTier, GRAPH_LANES_WINDOWS, laneLog, optionalTiers, partName, scopeTiers, SLOW_TIERS, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
+import { blindToTiers, compilerPath, CORE_TIERS, fmtRoots, fullTier, GRAPH_LANES_WINDOWS, laneLog, optionalTiers, partName, scopeTiers, SLOW_TIERS, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
 import { failedBuildLog, laneNodesIn, liveTickets, testPeakKb, Ticket } from "./gate/drive";
-import { scopeKnown } from "./gate/verdict";
+import { rerunJudges, rerunLanes, scopeKnown } from "./gate/verdict";
 import { suiteScope } from "./gate/select";
 import { busy, digestOf, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./gate/resume";
 import { acquire, lockQueue, release, scanQueue } from "./gate/queue";
@@ -234,14 +234,19 @@ function unjudged(reason: string, main: string[][], slice: string[][]): string {
 }
 const redRun = ["FAIL hookOrder: the ledger differs"];
 const threeRed = runs("slice", "guard", [redRun, redRun, redRun]);
-record("a run that is missing, names nothing, never ran the subject or timed out judges nothing",
-	"guard.3.log is missing|guard.2.log: exit 1 with no named failure|guard.1.log never ran hookOrder|guard.2.log timed out",
+record("a run that is missing, names nothing or timed out judges nothing",
+	"guard.3.log is missing|guard.2.log: exit 1 with no named failure|guard.2.log timed out",
 	[
 		unjudged("guard.3.log is missing", runs("main", "guard", [redRun, redRun]), threeRed),
 		unjudged("guard.2.log: exit 1 with no named failure", runs("main", "guard", [redRun, ["FAILED to start hookOrder"], redRun]), threeRed),
-		unjudged("guard.1.log never ran hookOrder", threeRed, runs("main", "guard", [["ok other"], redRun, redRun])),
 		unjudged("guard.2.log timed out", runs("main", "guard", [redRun, redRun.concat(["TIMEOUT after 5s, process tree killed"]), redRun]), threeRed),
 	].join("|"));
+
+record("a subject one run never ran keeps its reds on the slice and the other subjects are judged",
+	"gate: corpus 3s · 2 red · 0 known · 1 new · 1 not the slice's|a rerun never ran never, so its reds stay the slice's|new: never [c]|not the slice's: once [c] (red 1/3 on this candidate, 0/3 on main)|gate: RED (corpus)|exit 1",
+	verdict("{}", [["corpus", log(["  ✗ FAIL once [c] exit 1", "  ✗ FAIL never [c] exit 1"], 1)]], "{}", [["changed.paths", "src/checker/checkPass.ms\n"]]
+		.concat(runs("main", "corpus", [["ran once"], ["ran once never"], ["ran once never"]]))
+		.concat(runs("slice", "corpus", [["ran once never", "  ✗ FAIL once [c] exit 1"], ["ran once never"], ["ran once never"]])), "run logs"));
 
 const tsanRaceLog = log(["  \u2717 FAIL actorFoo [tsan] exit 66"], 1);
 function tsanUnjudged(reason: string, main: string[][], slice: string[][]): string {
@@ -251,10 +256,11 @@ function tsanUnjudged(reason: string, main: string[][], slice: string[][]): stri
 const threeRaceMain = runs("main", "tsan", [["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"]]);
 const threeRaceSlice = runs("slice", "tsan", [["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"]]);
 record("a TSan rerun missing its SAN list stays owed: missing log, never ran the subject",
-	"tsan.3.log is missing|tsan.1.log never ran actorFoo",
+	"tsan.3.log is missing|gate: tsan 3s \u00b7 1 red \u00b7 0 known \u00b7 1 new|a rerun never ran actorFoo, so its reds stay the slice's|new: actorFoo [tsan]|gate: RED (tsan)|exit 1",
 	[
 		tsanUnjudged("tsan.3.log is missing", runs("main", "tsan", [["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"]]), threeRaceSlice),
-		tsanUnjudged("tsan.1.log never ran actorFoo", threeRaceMain, runs("slice", "tsan", [["ran something"], ["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"]])),
+		verdict("{}", [["tsan", tsanRaceLog]], "{}", [["changed.paths", "src/checker/checkPass.ms\n"] as string[]].concat(threeRaceMain)
+			.concat(runs("slice", "tsan", [["ran something"], ["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"]])), "run logs"),
 	].join("|"));
 record("a TSan rerun that finds the same race on both sides exonerates the slice",
 	"gate: tsan 3s \u00b7 1 red \u00b7 0 known \u00b7 0 new \u00b7 1 not the slice's|not the slice's: actorFoo [tsan] (red on main 3/3)|gate: GREEN (tsan)",
@@ -463,6 +469,47 @@ const directGraph = shFunctions(["run_tool_test", "run_tools_lane"], `OUT=${root
 record("the direct tools lane tests the root graph with the candidate once and propagates its failure",
 	"test tools/build/graphTest.ms --tests-in-dir|FAIL tools/build/graphTest.ms: run|exit 1", directGraph.join("|").trim());
 
+const triageNames = [
+	"spanLendResize", "spanLendResize [c]", "wasmmix setup: emsdk not found at ~/projects/emsdk", "src/test/wasmmix/spec.ms", "hookOrder", "711-http [c]", "edited [c]",
+	"src/test/c/json.ms > parses numbers", "src/test/c/edited.ms > adds", "src/test/c/index.ms > no result", "guard.1: exit 2 with no named failure", "timed out",
+	"setup: build the fixture", "self-host: gen2 differs from gen3", "hcrRun", "a scenario that hovers",
+];
+const triagePaths = ["src/checker/flow.ms", "src/test/corpus/programs/edited.ms", "src/test/c/edited.ms"];
+const triageLanes = ["corpus", "san", "tsan", "guard", "hcr", "lsp", "tests", "suite", "wasmmix", "crypto", "fmt"];
+put(`${root}/triage.names`, triageNames.join("\n") + "\n");
+const eligibleBySh = shFunctions(["TRIAGE_LANES", "triage_subject", "triage_eligible"],
+	`paths='${triagePaths.join("\n")}'; for lane in ${triageLanes.join(" ")}; do case "$TRIAGE_LANES" in *" $lane "*) triage_eligible "$lane" <${root}/triage.names | sed "s/^/$lane\t/" ;; esac; done`);
+const eligibleByMs: string[] = [];
+for (const lane of triageLanes) {
+	if (!rerunLanes.includes(lane)) continue;
+	for (const name of triageNames) if (rerunJudges(lane, name, triagePaths)) eligibleByMs.push(`${lane}\t${name}`);
+}
+record("the reds a rerun may judge are those tools/gate.sh sends to triage, lane by lane",
+	"more than 50 rows|the same rows",
+	`${eligibleBySh.length > 50 ? "more than 50" : `${eligibleBySh.length}`} rows|${firstDifference(eligibleBySh, eligibleByMs.concat([""]))}`);
+
+const cachedRun = log(["  ✗ FAIL standing [c] exit 1", "  ✗ FAIL fresh [c] exit 1"], 1);
+const cachedFiles = [["changed.paths", ""], ["corpus.reruns.cached", "standing [c]\nother [js]\n"]];
+put(`${root}/triageCached/names`, "standing [c]\nfresh [c]\n");
+put(`${root}/triageCached/cache`, "standing [c]\nother [js]\n");
+const cachedBySh = shFunctions(["triage_cached"], `triage_cached ${root}/triageCached/names ${root}/triageCached/cache | cut -f1 | paste -sd, -; paste -sd, ${root}/triageCached/names`);
+const cachedVerdict = verdict("{}", [["corpus", cachedRun]], "{}", cachedFiles);
+const cachedByMs = `${cachedVerdict.split("|").filter((l: string): boolean => l.startsWith("not the slice's: ")).map((l: string): string => l.substring(17).split(" (")[0]).join(",")}#${news(cachedVerdict).split("|").join(",")}`;
+record("a red an earlier gate saw on this main is not the slice's without a rerun and the others wait for one, as tools/gate.sh judges them",
+	"standing [c]#fresh [c]|the same",
+	`${cachedByMs}|${cachedByMs == `${cachedBySh[0]}#${cachedBySh[1]}` ? "the same" : `gate.sh ${cachedBySh.join("#")}`}`);
+record("the reruns leave out a red an earlier gate saw on this main",
+	"corpus=fresh", verdict("{}", [["corpus", cachedRun]], "{}", cachedFiles, "plan"));
+
+put(`${root}/triageUnran/names`, "once [c]\nnever [c]\nnever [js]\nonMain [c]\n");
+put(`${root}/triageUnran/unran`, "never\n");
+const unranBySh = shFunctions(["triage_subject", "triage_unran"], `triage_unran corpus ${root}/triageUnran/names ${root}/triageUnran/unran | paste -sd'|' -; true`).join("");
+const unranByMs = news(verdict("{}", [["corpus", log(["  ✗ FAIL once [c] exit 1", "  ✗ FAIL never [c] exit 1", "  ✗ FAIL never [js] exit 1", "  ✗ FAIL onMain [c] exit 1"], 1)]], "{}", [
+	["changed.paths", ""], ["corpus.reruns.main", "onMain [c]\n"], ["corpus.reruns.slice", ""], ["corpus.reruns.unran", "never\n"],
+]));
+record("a subject a rerun never ran keeps on the slice exactly the reds tools/gate.sh keeps",
+	"never [c]|never [js]#the same", `${unranByMs}#${unranByMs == unranBySh ? "the same" : `gate.sh ${unranBySh}`}`);
+
 const windowsLanesBySh = shFunctions(["GRAPH_LANES_WINDOWS"], `echo $GRAPH_LANES_WINDOWS`);
 record("the lanes a Windows gate runs through the build graph are those of tools/gate.sh",
 	"the same",
@@ -474,7 +521,7 @@ const jobsByMs: string[] = [];
 for (const shards of [3, 1]) for (const job of testJobs(shards)) jobsByMs.push(`${job.file} ${job.shard} ${testNode(job.file, job.shard)} o/${partName("tests", job)}`);
 jobsByMs.push(`${testNode("src/index.ms", "-")} o/${partName("suite", { file: "src/index.ms", shard: "-" })}`);
 record("the tiers, their shards, their nodes and their part files are those of tools/gate.sh",
-	"35 rows|the same rows", `${jobsBySh.length - 1} rows|${firstDifference(jobsBySh, jobsByMs.concat([""]))}`);
+	"33 rows|the same rows", `${jobsBySh.length - 1} rows|${firstDifference(jobsBySh, jobsByMs.concat([""]))}`);
 
 const keptSets: (string[] | null)[] = [null, ["src/test/c/core.ms", "src/test/helpers.ms"], ["src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/js/core.ms"]];
 const wholeSets: string[][] = [[], ["src/test/c/index.ms", "src/test/cSlow/index.ms"], optionalTiers()];
@@ -484,6 +531,12 @@ const scopeByMs: string[] = [];
 for (const kept of keptSets) for (const whole of wholeSets) scopeByMs.push(scopeTiers(kept, whole).join(","));
 record("the tiers a land gate keeps, with a tier whole or only its core, are those of tools/gate.sh",
 	"9 rows|the same rows", `${scopeBySh.length - 1} rows|${firstDifference(scopeBySh, scopeByMs.concat([""]))}`);
+const fmtDiffs: string[][] = [["1", "src/utils/a.ms", "std/x/b.ms", "src/utils/gone.ms", "runtime/drc.h"], ["1", "src/utils/a.ms", "src/parser/x.ms"], ["1", "src/test/fmt/run.ms", "std/x/b.ms"], ["0", "src/utils/a.ms"]];
+const fmtBySh = shFunctions(["FMT_OWN", "fmt_roots"], `d=${root}/fmtRoots; mkdir -p $d/src/utils $d/std/x; touch $d/src/utils/a.ms $d/std/x/b.ms; cd $d; `
+	+ fmtDiffs.map((diff: string[]): string => `echo "[$(land=${diff[0]} paths=$'${diff.slice(1).join("\\n")}' fmt_roots)]"`).join("; "));
+const fmtByMs = fmtDiffs.map((diff: string[]): string => `[${fmtRoots(diff[0] == "1", diff.slice(1), (path: string): boolean => path == "src/utils/a.ms" || path == "std/x/b.ms")}]`);
+record("the files a land's fmt lane formats are those of tools/gate.sh",
+	"4 rows|the same rows", `${fmtBySh.length - 1} rows|${firstDifference(fmtBySh, fmtByMs.concat([""]))}`);
 const suiteList = ["src/a.ms > one", "src/a.ms > two > three", "src/b.ms > slow"];
 const suitePaths: string[][] = [["src/x.ms", "src/a.md"], ["src/a.ms"], ["src/b.ms", "src/a.ms", "docs/a.md"]];
 const suiteBySh = shFunctions(["INERT", "SUITE_SLOW", "whole_flag", "suite_whole", "suite_slow_entries", "suite_edited", "suite_skips"],
@@ -849,10 +902,20 @@ record("a gate that cannot read the registry stops with the file's name and leav
 	"gate queue: unparseable registry file <q>/1001, row 'none', left ./1001|said: |at each pause: |after release: left ./1001",
 	waits("junk", [["1001", "junk\n"]], (dir: string, live: string[]): string => "paused"));
 
-for (const module of ["select", "known", "jobs", "lanes", "host", "resume", "verdict", "suiteSlow"]) {
-	const inline = execFileCapture(compiler, ["test", `tools/gate/${module}.ms`, "--tests-in-dir"], cwd());
-	record(`the tests inside tools/gate/${module}.ms pass`, "passed", inline.ok ? "passed" : `${inline.error.output}${inline.error.errorOutput}`.trim());
+const inline = execFileCapture(compiler, ["test", "tools/gate/own.ms", "--tests-in-dir"], cwd());
+const inlineOut = inline.ok ? inline.value : `${inline.error.output}${inline.error.errorOutput}`;
+function hasTests(path: string): boolean {
+	const text = readFile(path);
+	return text.ok && text.value.split("\n").some((line: string): boolean => line.startsWith('test "'));
 }
+const listedGate = readDirNames("tools/gate");
+const gateModules = (listedGate.ok ? listedGate.value : []).filter((name: string): boolean => name.endsWith(".ms") && hasTests(`tools/gate/${name}`))
+	.map((name: string): string => name.substring(0, name.length - 3));
+if (gateModules.length == 0) record("tools/gate lists its test modules", "listed", "none listed");
+const untested = gateModules.filter((module: string): boolean => !inlineOut.includes(`tools/gate/${module}.ms (`));
+record("the tests inside every tools/gate module pass in one build that reaches them all",
+	"passed",
+	!inline.ok ? inlineOut.trim() : untested.length > 0 ? `not reached: ${untested.join(", ")}` : "passed");
 
 let failures = 0;
 console.log(`root ${root}`);

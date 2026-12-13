@@ -1,0 +1,58 @@
+A module const is judged immutable when no statement before it starts a task. The statement before it
+calls a method through its base class; the override it may dispatch into lives in a module the const's
+module does not import, and starts an actor after the edit, so the const is no longer immutable and the
+reader must copy it. The reader is edited in the same step so it is lowered again and reads the verdict afresh.
+The actor type exists in both versions, so the edit changes a body, not a type layout.
+#!VERIFY
+#!FILE job.ms
+export class Job {
+	run(): int32 {
+		return 1;
+	}
+}
+export function pickJob(fast: boolean): Job {
+	return new Job();
+}
+#!FILE fast.ms
+import { Job } from "./job";
+actor Ticker {
+	n: int32 = 0;
+}
+export class Fast extends Job {
+	override run(): int32 {
+		return 3;
+	}
+}
+#!FILE a.ms
+import { pickJob } from "./job";
+export const started = pickJob(false).run();
+export const WORD: string = "alpha" + "beta";
+#!FILE main.ms
+import { WORD, started } from "./a";
+import { Fast } from "./fast";
+function wordLength(): int32 {
+	const w = WORD;
+	return w.length;
+}
+console.log(wordLength(), started, new Fast().run());
+#!STEP expect: 9 1 3
+#!FILE fast.ms
+import { Job } from "./job";
+actor Ticker {
+	n: int32 = 0;
+}
+export class Fast extends Job {
+	override run(): int32 {
+		const t = new Ticker();
+		return 4;
+	}
+}
+#!FILE main.ms
+import { WORD, started } from "./a";
+import { Fast } from "./fast";
+function wordLength(): int32 {
+	const w = WORD;
+	return w.length;
+}
+console.log(wordLength(), started, new Fast().run(), "!");
+#!STEP expect: 9 1 4 !

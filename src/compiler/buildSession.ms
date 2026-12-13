@@ -10,6 +10,7 @@ import { swapDuVariantRegistry, DuVariantRegistry, swapHeldTypes, TypeHold, swap
 import { swapDuHashes, DuHashesState } from "../analyzer/classify";
 import { swapLinkState, LinkState } from "../utils/linkState";
 import { swapLiftedOps, LiftedOpsState } from "../transform/lowering/destructorLifting";
+import { CheckedWrite, undoCheckedWrites } from "../transform/context";
 import { swapTakenOverDecls, TakenOverDeclsState } from "../transform/util";
 import { swapReachMemo, ReachMemoState } from "../checker/places";
 import { swapSummaryDigests, SummaryDigestsState } from "../analyzer/writeEffects";
@@ -20,7 +21,7 @@ import { swapLowerKeyMemos, LowerKeyMemosState } from "./transam/lowerReads";
 import { swapEngine, EngineState } from "../codegen/raiser/eval";
 import { ModuleError } from "../module/graph";
 import { monoTypeKey } from "../monomorphize/registry";
-import { HcrIndirectModule } from "../transform/native/hcrIndirect";
+import { HcrIndirectModule, HcrStorageEntry } from "../transform/native/hcrIndirect";
 import { TaText, createText, hS, hI, hNull, textOf, nodeText } from "./transam/hash";
 import { sha256 } from "std/crypto/sha256";
 import { KeyedOp, swapOpMemos, OpMemosState } from "../codegen/c/types";
@@ -95,6 +96,26 @@ export interface EmitMemo {
 	baseFp: string;
 }
 
+// What binding a reloadable module to the image indirection made of it, held while the module's tree and everything the binding read are the same.
+export interface BindMemo {
+	program: Node;
+	key: string;
+	lowered: Node;
+	imports: string[];
+	boundNames: string[];
+}
+
+export interface StorageMemo {
+	program: Node;
+	key: string;
+	entries: HcrStorageEntry[];
+}
+
+export interface CoreUseMemo {
+	program: Node;
+	key: string;
+}
+
 export interface DispatchFamilyRead {
 	owner: Symbol;
 	method: string;
@@ -144,6 +165,9 @@ export class BuildSession {
 	lowerFingerprints: HashMap<string, string>;
 	lowerDiagnostics: HashMap<string, ModuleError[]>;
 	lowerClaims: HashMap<string, LowerClaims>;
+	analysedCursors: HashMap<string, Symbol[]>; // per module: the locals its last analysis inferred as cursors, cleared before it is lowered again
+	loweredWrites: HashMap<string, CheckedWrite[]>; // per module: what its last lowering rewrote of the check's Symbols and Types, replayed where that lowering is kept
+	appliedWrites: CheckedWrite[][]; // this build's logged writes in the order they were made, undone in reverse before the next build checks
 	hcrTypeLayouts: HashMap<string, string>;
 	hcrCoreModules: string[];
 	staleReason: string;
@@ -155,6 +179,9 @@ export class BuildSession {
 	layoutDigests: HashMap<Type, string>;
 	prepareMemos: HashMap<string, PrepareMemo>;
 	emitMemos: HashMap<string, EmitMemo>;
+	bindMemos: HashMap<string, BindMemo>;
+	storageMemos: HashMap<string, StorageMemo>;
+	coreUseMemos: HashMap<string, CoreUseMemo>;
 	directiveMemos: HashMap<string, DirectiveHit[]>;
 	raiserUnits: HashMap<string, RaiserUnitMemo>;
 	raiserBuilds: int32;
@@ -171,6 +198,9 @@ export function createBuildSession(keep: boolean): BuildSession {
 		lowerFingerprints: new HashMap<string, string>(),
 		lowerDiagnostics: new HashMap<string, ModuleError[]>(),
 		lowerClaims: new HashMap<string, LowerClaims>(),
+		analysedCursors: new HashMap<string, Symbol[]>(),
+		loweredWrites: new HashMap<string, CheckedWrite[]>(),
+		appliedWrites: [],
 		hcrTypeLayouts: new HashMap<string, string>(),
 		hcrCoreModules: [],
 		staleReason: "",
@@ -182,6 +212,9 @@ export function createBuildSession(keep: boolean): BuildSession {
 		layoutDigests: new HashMap<Type, string>(),
 		prepareMemos: new HashMap<string, PrepareMemo>(),
 		emitMemos: new HashMap<string, EmitMemo>(),
+		bindMemos: new HashMap<string, BindMemo>(),
+		storageMemos: new HashMap<string, StorageMemo>(),
+		coreUseMemos: new HashMap<string, CoreUseMemo>(),
 		directiveMemos: new HashMap<string, DirectiveHit[]>(),
 		raiserUnits: new HashMap<string, RaiserUnitMemo>(),
 		raiserBuilds: 0,
@@ -255,6 +288,8 @@ export function startSessionBuild(session: BuildSession): void {
 		takeBuildState(session, session.check.db != null ? session.setAside : null);
 		session.setAside = null;
 	} else if (session.check.db == null) resetBuildState();
+	for (let i = session.appliedWrites.length - 1; i >= 0; i -= 1) undoCheckedWrites(session.appliedWrites[i]);
+	session.appliedWrites = [];
 	session.staleReason = "";
 	session.moduleCount = 0;
 	session.loweredCount = 0;

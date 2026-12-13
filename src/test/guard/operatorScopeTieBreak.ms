@@ -10,10 +10,10 @@
 //   `calleeScope`, `cmpScopes`, `cmpCandidates`, `resolveOperatorCall`), so no
 //   intentional divergence covers it.
 //   `cmpCandidates` (compat.ms) already carried step 9 on `calleeScope`, and
-//   both non-operator resolvers fill it (checkExprPass.ms, compat.ms
-//   `resolveOverloadIdx`). `pickBestOperatorCandidate` (context.ms) left it 0 on
-//   every candidate, so every operator tie fell through to `> 0` against the
-//   first-pushed candidate — and `resolveOperatorCall` pushes the extension
+//   the extension resolver fills it (callResolve.ms `resolveExtensionOverloadIdx`).
+//   `pickBestOperatorCandidate` (context.ms) left it 0 on every candidate, so
+//   every operator tie fell through to `> 0` against the first-pushed
+//   candidate — and `resolveOperatorCall` pushes the extension
 //   registry (prelude, scopeDepth 0) before the symbol table.
 //   -> DIVERGE-UNINTENTIONAL.
 //

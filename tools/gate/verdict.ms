@@ -106,7 +106,7 @@ export function trailer(lines: string[], key: string): number | null {
 	return null;
 }
 
-export const rerunLanes = ["corpus", "san", "tsan", "guard", "hcr", "lsp", "tests", "suite"];
+export const rerunLanes = ["corpus", "san", "tsan", "guard", "hcr", "lsp", "tests", "suite", "wasmmix"];
 export const rerunCount = 3;
 
 export function mainRerunFailure(root: string): string {
@@ -131,7 +131,8 @@ export function rerunsWholeLane(lane: string): boolean {
 }
 
 export function rerunJudges(lane: string, red: string, changed: string[]): boolean {
-	if (red.endsWith("no result") || red.includes("no named failure") || red == "timed out" || red.startsWith("setup:") || red.startsWith("self-host: ")) return false;
+	if (red.endsWith("no result") || red.includes("no named failure") || red == "timed out" || red.startsWith("setup:") || red.startsWith("self-host: ") || red.startsWith("wasmmix setup: ")) return false;
+	if (lane == "wasmmix" && red.endsWith(".ms")) return false;
 	const subject = subjectOf(lane, red);
 	if (subject == "" || (!rerunsWholeLane(lane) && (subject.includes(",") || subject.includes(";")))) return false;
 	return !changed.some((path: string): boolean => path.includes(subject));
@@ -146,8 +147,14 @@ export function rerunSubjects(lane: string, fresh: string[], changed: string[]):
 	return subjects.sort();
 }
 
-export function rerunReds(lane: string, root: string, subjects: string[]): Result<string[], string> {
+export interface Reruns {
+	names: string[];
+	unran: string[];
+}
+
+export function rerunReds(lane: string, root: string, subjects: string[]): Result<Reruns, string> {
 	const names: string[] = [];
+	const unran: string[] = [];
 	for (let run = 1; run <= rerunCount; run++) {
 		const path = `${root}/out/reruns/${lane}.${run}.log`;
 		const text = readFile(path);
@@ -159,11 +166,25 @@ export function rerunReds(lane: string, root: string, subjects: string[]): Resul
 		const reds = redsOf(lane, lines, `${root}/`);
 		if (rc != 0 && reds.length == 0) return Result.err(`${path}: exit ${rc} with no named failure`);
 		for (const subject of subjects) {
-			if (!text.value.includes(subject)) return Result.err(`${path} never ran ${subject}`);
+			if (!text.value.includes(subject) && !unran.includes(subject)) unran.push(subject);
 		}
 		for (const red of reds) names.push(red);
 	}
-	return Result.ok(names);
+	return Result.ok({ names, unran: unran.sort() });
+}
+
+export const redOnMainBefore = "red on main in an earlier gate of this main";
+
+export function mainRedsPath(dir: string, tree: string, lane: string): string {
+	return `${dir}/${tree}.red.${lane}`;
+}
+
+export function rerunWanted(lane: string, red: string, changed: string[] | null): boolean {
+	return changed != null && rerunLanes.includes(lane) && rerunJudges(lane, red, changed);
+}
+
+export function notRemembered(lane: string, fresh: string[], changed: string[], remembered: string[]): string[] {
+	return fresh.filter((red: string): boolean => !(remembered.includes(red) && rerunWanted(lane, red, changed)));
 }
 
 export function notTheSlices(red: string, onMain: string[], onSlice: string[]): string | null {
@@ -337,20 +358,20 @@ export interface Judged {
 	slow: string[];
 }
 
-export function judge(lane: Lane, known: Map<string, string[]>, changed: string[] | null, onMain: string[] | null, onSlice: string[] | null, scope: Scope | null = null): Judged {
+export function judge(lane: Lane, known: Map<string, string[]>, changed: string[] | null, onMain: string[] | null, onSlice: string[] | null, scope: Scope | null = null, remembered: string[] = [], unran: string[] = []): Judged {
 	const flaky = known.get("flaky") ?? [];
 	const listed = listedOf(lane, known, scope);
 	const reds = lane.reds.filter((red: string): boolean => steady(flaky, red)).sort();
 	const fresh = freshOf(lane, known, scope);
 	if ((onMain == null) != (onSlice == null)) throw new Error(`gate: ${lane.name} has the reruns of one side only`);
+	if (onMain != null && changed == null) throw new Error(`gate: ${lane.name} has reruns and the changed paths are missing`);
 	const owed: string[] = [];
 	const others: string[] = [];
 	for (const red of fresh) {
 		let why: string | null = null;
-		if (onMain != null && onSlice != null) {
-			if (changed == null) throw new Error(`gate: ${lane.name} has reruns and the changed paths are missing`);
-			if (rerunJudges(lane.name, red, changed)) why = notTheSlices(red, onMain, onSlice);
-		}
+		const wanted = rerunWanted(lane.name, red, changed);
+		if (wanted && remembered.includes(red)) why = redOnMainBefore;
+		else if (wanted && onMain != null && onSlice != null && !unran.includes(subjectOf(lane.name, red))) why = notTheSlices(red, onMain, onSlice);
 		if (why == null) owed.push(red);
 		else others.push(`${red} (${why})`);
 	}
