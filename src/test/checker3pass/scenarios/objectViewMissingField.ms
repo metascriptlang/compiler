@@ -113,3 +113,23 @@ test "as between two instantiations of one object type, class or interface with 
 		assert errors.length == 0, use + " must check: " + errors.join("\n");
 	}
 }
+
+const RELATED = `
+class Base { name: string = "b"; }
+class Sub extends Base { extra: int32 = 5; }
+class CBox<T> { value: T; constructor(v: T) { this.value = v; } }
+const sub = new CBox<Sub>(new Sub());
+const base = new CBox<Base>(new Base());
+`;
+
+test "as between two instantiations of one class whose arguments are related classes is refused, since a write through the view could store the other class" {
+	const cases: string[][] = [
+		["const z = sub as CBox<Base>;", "cannot convert CBox<Sub> to CBox<Base>: it holds Sub where CBox<Base> holds Base, so no CBox<Sub> is a CBox<Base>"],
+		["const z = base as CBox<Sub>;", "cannot convert CBox<Base> to CBox<Sub>: it holds Base where CBox<Sub> holds Sub, so no CBox<Base> is a CBox<Sub>"],
+	];
+	for (const c of cases) {
+		const errors = checkOnly(RELATED + c[0]).errors;
+		const text = errors.join("\n");
+		assert text.contains(c[1]) && errors.length == 1, c[0] + " must be refused once: " + text;
+	}
+}
