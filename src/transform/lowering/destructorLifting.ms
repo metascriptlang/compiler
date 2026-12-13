@@ -792,7 +792,7 @@ function endHookLift(lctx: LiftCtx, outer: HookLiftScope, hook: string, sym: Sym
 // Reference parity: Named-type hooks take pointer params (ccgIntroducedPtr).
 // Wrap field accesses in HiddenAddr so codegen emits &(self.field).
 function namedObjOp(hook: string, t: Type, xf: Node, yf: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
-	if (hook == "sink") {
+	if (hook == "sink" && !sinkRunsUserOnMove(t)) {
 		const old = storeKeepingOld(xf, yf, lctx, buf, loc);
 		buf.items.push(makeExprStmt(makeCall(makeTypedIdentResolved(requireOpByKey(t, AttachedOp.AttachedDestructor), null, loc), [makeHiddenAddr(old, loc)], loc), loc));
 		return;
@@ -1352,6 +1352,17 @@ function hasAnyUserHook(t: Type, lctx: LiftCtx): boolean {
 		|| hasUserDefinedHook(t, "trace", lctx);
 }
 
+export function sinkRunsUserOnMove(t: Type | null): boolean {
+	if (t == null) return false;
+	if (t.kind == TypeKind.Alias) return sinkRunsUserOnMove(t.typeReturn);
+	if (userHookOf(t, AttachedOp.AttachedSink) != null) return true;
+	if (userHookOf(t, AttachedOp.AttachedDestructor) != null) return false;
+	if (t.kind == TypeKind.SizedArray || distinctBody(t) != null) return sinkRunsUserOnMove(distinctBody(t) != null ? distinctBody(t) : t.typeReturn);
+	const body = t.kind == TypeKind.GenericInstance ? unwrapGenericInstance(t).body : t;
+	if (body == null || (body.kind != TypeKind.Struct && body.kind != TypeKind.Tuple && body.kind != TypeKind.Union)) return false;
+	return body.typeChildren.some((held: Type): boolean => sinkRunsUserOnMove(held));
+}
+
 // The outermost layer of `t` (through aliases, distincts and generic distinct instances) that
 // runs its own `hook`, or null when every layer is its body for that hook.
 function hookedDistinctLayer(t: Type, hook: string, lctx: LiftCtx): Type | null {
@@ -1653,8 +1664,16 @@ function maybeNullSkippingSink(maybe: Type, x1: Node, x2: Node, lctx: LiftCtx, b
 	into.nodeType = payload;
 	const from = makeMember(clonePath(x2, loc), "value", loc);
 	from.nodeType = payload;
-	const emptyDest = makeExprStmt(makeAssign(into, from, loc), loc);
-	buf.items.push(makeIf(maybePresent(clonePath(x1, loc), loc), makeBlock(held.items, loc), makeBlock([emptyDest], loc), loc));
+	const absent = newBuf();
+	let bothHeld = maybePresent(clonePath(x1, loc), loc);
+	if (sinkRunsUserOnMove(payload)) {
+		const dropped = newBuf();
+		fillBody("destroy", clonePath(x1, loc), clonePath(x1, loc), "value", payload, lctx, dropped, createNameSet(), loc);
+		if (dropped.items.length > 0) absent.items.push(makeIf(maybePresent(clonePath(x1, loc), loc), makeBlock(dropped.items, loc), null as unknown as Node, loc));
+		bothHeld = makeBinary(bothHeld, "&&", maybePresent(clonePath(x2, loc), loc), loc);
+	}
+	absent.items.push(makeExprStmt(makeAssign(into, from, loc), loc));
+	buf.items.push(makeIf(bothHeld, makeBlock(held.items, loc), makeBlock(absent.items, loc), loc));
 	fillBody("sink", clonePath(x1, loc), clonePath(x2, loc), "present", booleanType(), lctx, buf, createNameSet(), loc);
 }
 
@@ -1992,7 +2011,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 		} else if (hook == "copy" && isMaybeType(objType) && (lctx.raiserBackend ? maybePayloadRunsCopyHook(objType) : maybePayloadHasUserHook(objType))) {
 			if (lctx.raiserBackend) maybePayloadCopy(objType, x1, x2, lctx, buf, loc);
 			else maybeNullSkippingCopy(objType, x1, x2, lctx, buf, loc);
-		} else if (hook == "sink" && !lctx.raiserBackend && isMaybeType(objType) && maybePayloadHasUserHook(objType)) {
+		} else if (hook == "sink" && !lctx.raiserBackend && isMaybeType(objType) && (maybePayloadHasUserHook(objType) || sinkRunsUserOnMove(unwrapMaybeType(objType)))) {
 			maybeNullSkippingSink(objType, x1, x2, lctx, buf, loc);
 		} else if (walk == "destroy") {
 			const releaseBase = (): void => {
