@@ -347,6 +347,15 @@ bench("struct with string field 1k", 0, () => {
 	}
 	sink += s as float64;
 });
+bench("scalar struct element 1k", 0, () => {
+	let s: int64 = 0;
+	const a: Point[] = [{ x: 0, y: 1 }, { x: 2, y: 3 }];
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		a[i & 1] = { x: i, y: i + 1 };
+		s = s + a[i & 1].x + a[(i + 1) & 1].y;
+	}
+	sink += s as float64;
+});
 bench("struct with string element 1k", 0, () => {
 	let s: int64 = 0;
 	const a: NamedCount[] = [{ name: "ab", n: 0 }, { name: "cd", n: 1 }];
