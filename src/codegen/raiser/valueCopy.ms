@@ -5,7 +5,7 @@ import { TAG_FIELD, VALUE_FIELD } from "../../transform/lowering/unionTagLower";
 import { getOpByKey } from "../c/types";
 import { isSlotUnion, storesUnionTag } from "../../checker/fit";
 import { RaiserCopyPlan, RaiserCopyKind } from "../../raiser/valueCopy";
-import { peelTransparentInstance, classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, findUnionVariant, setRepr, isAwaitable, numberLiteralBase, literalBase, literalUnionBase, typeDisplayName, offsetOfField, peelToRepr, unwrapRef, isUncountedElement, getElementType, unwrapRefNullUnion, isPlainFunctionPointer, isCountedRef, isUnownedSlot, runtimeClassSym } from "../../checker/types";
+import { peelTransparentInstance, classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, findUnionVariant, setRepr, isAwaitable, numberLiteralBase, literalBase, literalUnionBase, typeDisplayName, offsetOfField, peelToRepr, unwrapRef, isUncountedElement, getElementType, unwrapRefNullUnion, isPlainFunctionPointer, isCountedRef, isUnownedSlot, runtimeClassSym, storesNothing } from "../../checker/types";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET, immField, RaiserSlotShape, TYPED_SLOTS } from "../../raiser/bytecode";
 import { MemKind, VmPlacement, NOT_MAYBE } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, structPlacementFits, isScalarClass } from "./layout";
@@ -626,7 +626,7 @@ export function countedStructOf(s: RaiserCompState, t: Type | null): Type | null
 	if (bare == null || !raiserCountedBlockEligible(bare)) return null;
 	let body: Type = bare;
 	while ((body.kind == TypeKind.Alias || body.kind == TypeKind.Distinct || body.kind == TypeKind.GenericInstance) && body.typeReturn != null) body = body.typeReturn;
-	if (body.kind != TypeKind.Struct || body.typeNames.length != body.typeChildren.length || (body.sym != null && hasFlag(body.sym, SymbolFlag.ClosureEnv))) return null;
+	if (body.kind != TypeKind.Struct || body.typeNames.length != body.typeChildren.length || (body.sym != null && hasFlag(body.sym, SymbolFlag.ClosureEnv)) || keepsOmittedField(body)) return null;
 	const placement = slotPlacementOf(s, body, slotKindsOf(s, body));
 	if (placement == null || placement.size > MAX_PLACE_OFFSET) return null;
 	for (const present of placement.maybePresent) if (present != NOT_MAYBE) return null;
@@ -637,13 +637,21 @@ function inlineStructOf(s: RaiserCompState, t: Type | null, slot: int32): Type |
 	return addressedStructOf(s, t) ?? (slot < TYPED_SLOTS ? countedStructOf(s, t) : null);
 }
 
+// A match arm whose C struct omits a one-value field keeps that field in its cell (structPlacementFits), so a part sits at another offset in the cell than at
+// the C offset an address reaches it at: such an arm is held as a cell and reached by slot, never by address.
+function keepsOmittedField(body: Type): boolean {
+	if (!body.typeFlags.has(TypeFlag.DuVariant)) return false;
+	for (const field of body.typeChildren) if (storesNothing(body, field)) return true;
+	return false;
+}
+
 function scalarTreeOf(s: RaiserCompState, t: Type | null): Type | null {
 	const bare = skipModifier(t);
 	if (bare == null || !raiserPackedEligible(bare)) return null;
 	let body: Type = bare;
 	while ((body.kind == TypeKind.Alias || body.kind == TypeKind.Distinct || body.kind == TypeKind.GenericInstance) && body.typeReturn != null) body = body.typeReturn;
 	if (body.kind != TypeKind.Struct || !isStructType(body) || isMaybeType(body) || body.typeNames.length == 0 || body.typeNames.length != body.typeChildren.length) return null;
-	if (body.sym != null && hasFlag(body.sym, SymbolFlag.ClosureEnv)) return null;
+	if (body.sym != null && hasFlag(body.sym, SymbolFlag.ClosureEnv) || keepsOmittedField(body)) return null;
 	for (const field of body.typeChildren) {
 		if (memKindOf(field) == MemKind.Block) {
 			if (scalarTreeOf(s, field) == null) return null;
