@@ -97,9 +97,14 @@ export function noteHostSignature(s: RaiserCompState, sym: Symbol, hostName: str
 	if (isNativeExtern(sym)) return;
 	const entry = lookupHost(hostName);
 	if (entry != null && entry.runtime) return;
+	const signature = hostSignatureText(sym.symbolType);
+	if (entry != null && entry.declared && entry.signature != "" && entry.signature != signature) {
+		const at = sym.declNode;
+		queueRaiserCompileError(`the program declares host routine '${hostName}' as ${signature}; the host declared it as ${entry.signature}`, at != null ? at.location.line : 0, at != null ? at.location.column : 0, true);
+	}
 	for (let i = 0; i < s.hostSignatures.length; i += 2) if (s.hostSignatures[i] == hostName) return;
 	s.hostSignatures.push(hostName);
-	s.hostSignatures.push(hostSignatureText(sym.symbolType));
+	s.hostSignatures.push(signature);
 }
 
 export function hostSignatureText(fnType: Type): string {

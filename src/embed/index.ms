@@ -19,7 +19,7 @@ import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
 import { RaiserValue, RaiserValueKind, classTypesInUse } from "../raiser/value";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, unboxString, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
-import { HostCapability, HostRoutines, registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps, createHostRoutines, addHostRoutine, activeHostRoutines, setActiveHostRoutines } from "../raiser/hostRegistry";
+import { HostCapability, HostRoutines, declareHostRoutine, registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps, createHostRoutines, addHostRoutine, activeHostRoutines, setActiveHostRoutines } from "../raiser/hostRegistry";
 import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmNextTimerDueMs, vmDropPendingWork } from "../raiser/vm";
 import { liveCellBlocks } from "../raiser/memory";
 import { ledgerAudits } from "../raiser/ledger";
@@ -636,6 +636,18 @@ export function pendingHostPromises(interp: Interpreter): number {
 }
 
 // `signature` is the extern's type as a loaded program records it, `(int32, string) => int32`; a loaded program refuses a routine whose signature differs or was not declared.
+// A routine a compile may call and the interpreter running the program implements: plain data, so it copies into a task that compiles.
+export interface HostDeclaration {
+	name: string;
+	signature: string;
+}
+
+// The compile resolves the call and records `signature`; running it in this interpreter, or loading a program that calls it into this interpreter, is refused by name.
+export function declareRoutine(interp: Interpreter, name: string, signature: string = ""): void {
+	declareHostRoutine(interp.routines, name, signature);
+}
+
+// Deprecated: process-wide, and read by every compile. Use `implementRoutine(interp, …)` where the program runs and `declareRoutine` where it compiles.
 export function implementRoutine(nativeName: string, impl: RaiserHostFn, signature: string = ""): void {
 	registerHostFn(nativeName, raisingFromHost(impl), HostCapability.Unsafe, signature);
 	routeHostFnThroughSystem(nativeName);
@@ -645,6 +657,7 @@ export function implementRoutine(interp: Interpreter, nativeName: string, impl: 
 	addHostRoutine(interp.routines, nativeName, raisingFromHost(impl), signature);
 }
 
+// Deprecated: process-wide, as the overload of implementRoutine without an interpreter.
 export function implementRoutineInPlace(nativeName: string, impl: RaiserInPlaceHostFn, signature: string = ""): void {
 	registerInPlaceHostFn(nativeName, raisingInPlace(impl), HostCapability.Unsafe, signature);
 	routeHostFnThroughSystem(nativeName);
@@ -1786,6 +1799,37 @@ test "a saved program loads without its sources, runs its module bodies and serv
 	const refused = loadProgram(saved.value);
 	assert !refused.ok && refused.error.kind == LoadErrorKind.UnknownHost, refused.ok ? "loaded" : refused.error.message;
 	implementRoutine("embedTest.savedTwice", twice, "(int32) => int32");
+}
+
+test "a declared routine compiles with the guest's macro and comptime block, and runs or passes the load check only where it is implemented" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, `console.log("plain");\n`);
+	const plain = saveProgram(testInterpreter(), `${dir}/main.ms`);
+	assert plain.ok, plain.ok ? "" : plain.error[0].message;
+	writeFile(`${dir}/main.ms`, `import { Node, NodeKind } from "std/meta";\n`
+		+ `extern function setStyle(n: int32): int32 from "embedTest.declaredStyle";\n`
+		+ `macro sameTag(): Node { return { kind: NodeKind.BooleanLiteral, line: 1, column: 1, boolValue: 1 + 1 == 2 }; }\n`
+		+ `const atCompile = @comptime { return 6 * 7; };\n`
+		+ `console.log(\`\${sameTag()} \${atCompile} \${setStyle(3)}\`);\n`);
+	const compiler = testInterpreter();
+	declareRoutine(compiler, "embedTest.declaredStyle", "(int32) => int32");
+	const saved = saveProgram(compiler, `${dir}/main.ms`);
+	assert saved.ok, saved.ok ? "" : saved.error[0].message;
+	const ran = outputOf(compiler, `${dir}/main.ms`);
+	assert ran.includes("host routine 'embedTest.declaredStyle' is declared for compile only"), ran;
+	const drifted = testInterpreter();
+	declareRoutine(drifted, "embedTest.declaredStyle", "(string) => int32");
+	const refused = saveProgram(drifted, `${dir}/main.ms`);
+	assert !refused.ok && refused.error[0].message.includes("the program declares host routine 'embedTest.declaredStyle' as (int32) => int32; the host declared it as (string) => int32"), refused.ok ? "saved" : refused.error[0].message;
+	const ui = loadProgram(plain.value);
+	assert ui.ok, ui.ok ? "" : ui.error.message;
+	declareRoutine(ui.value, "embedTest.declaredStyle", "(int32) => int32");
+	const declaredOnly = reloadProgram(ui.value, saved.value);
+	assert !declaredOnly.ok && declaredOnly.error.message.includes("host routine 'embedTest.declaredStyle' is declared for compile only"), declaredOnly.ok ? "reloaded" : declaredOnly.error.message;
+	implementRoutine(ui.value, "embedTest.declaredStyle", (args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) * 2), "(int32) => int32");
+	const implemented = reloadProgram(ui.value, saved.value);
+	assert implemented.ok || !implemented.error.message.includes("host routine"), implemented.ok ? "" : implemented.error.message;
+	removeAll(dir);
 }
 
 const LAYOUTS_GUEST = `class Shape {\n\tconstructor(public sides: int32) {}\n\tarea(): int32 { return this.sides; }\n}\n`
