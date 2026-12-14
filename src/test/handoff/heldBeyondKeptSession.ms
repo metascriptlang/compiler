@@ -7,6 +7,7 @@ import { hostTargetInfo, heldBeyond, resetHeldBeyond, unwrapRef } from "../../ch
 import { lookupSymbol } from "../../checker/symbol";
 import { MapEntry, createMapProvider, loadModuleGraph } from "../../module/loader";
 import { resetBuildState } from "../../compiler/buildSession";
+import { BUILD_STOPPED } from "../../compiler/io";
 
 const LINK = "export interface Holder { id: int32; }\nexport class Box { id: int32 = 0; other: Holder | null = null; }\nexport function pair(): Box {\n\tconst a = new Box();\n\tconst b = new Box();\n\ta.other = b;\n\tb.other = a;\n\treturn a;\n}\n";
 const MAIN = (n: int32): string => `import { pair } from "./link";\nconst p = pair();\np.id = ${n};\n`;
@@ -43,5 +44,24 @@ test "a module checked again that accepts other types behind an interface marks 
 	check(session, LINK.replace("\tb.other = a;\n", ""), 1);
 	assert session.heldChanged == "", session.heldChanged;
 	check(session, LINK.replace("\ta.other = b;\n\tb.other = a;\n", ""), 1);
+	assert session.heldChanged == "/h/link.ms", session.heldChanged;
+}
+
+test "a build stopped after a module was checked again leaves that module and its changed notes to the next build" {
+	resetBuildState();
+	const session = createCheckSession(true);
+	check(session, LINK, 1);
+	const unlinked = LINK.replace("\ta.other = b;\n\tb.other = a;\n", "");
+	session.stopRequested = (): boolean => session.rechecked.has("/h/link.ms");
+	let ended = "";
+	try {
+		check(session, unlinked, 1);
+	} catch (e) {
+		ended = e.message;
+	}
+	session.stopRequested = null;
+	assert ended == BUILD_STOPPED, ended;
+	check(session, unlinked, 1);
+	assert session.rechecked.has("/h/link.ms");
 	assert session.heldChanged == "/h/link.ms", session.heldChanged;
 }
