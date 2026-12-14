@@ -2,9 +2,10 @@
 // @stdout: cc7 bb3 cc!7 bb30
 // @stdout: bb30 cc!7 bb3 cc7
 // @stdout: bb30 z9 cc7
-// @stdout: z9 cc7 | bb30 changed9 cc7
+// @stdout: z9 cc7| bb30 changed9 cc7
 // @stdout: cc7 bb3 aa1
-// @stdout: bb3 cc7 | aa1aa
+// @stdout: bb3 cc7| aa1aa
+// @stdout: 77 4 40
 // note: array elements that are structs, scalar and with strings, are values: an element assigned from another element or pushed from one is its own copy, and reverse, splice, a view and a slice keep every string counted
 
 struct Pt { x: int64; y: int64; }
