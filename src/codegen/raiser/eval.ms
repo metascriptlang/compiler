@@ -29,7 +29,7 @@ import { RaiserInstruction, raiserABC, RaiserOpcode, RaiserRegClass, getSignedAx
 import { disasmFunc, opName } from "../../raiser/disasm";
 import { RaiserContext, createContext, load, execute } from "../../raiser/context";
 import { ModuleGraph, createModuleGraph } from "../../module/graph";
-import { RaiserVM, execModule, execLoop, createVM, vmReleaseHeaps, vmDumpStack, registerInPlaceHostFn, hostArgInt, hostArgFloat, hostReturnInt, hostReturnFloat, hostReturnNull } from "../../raiser/vm";
+import { RaiserVM, HostCall, execModule, execLoop, createVM, vmReleaseHeaps, vmDumpStack, registerInPlaceHostFn, hostArgInt, hostArgFloat, hostReturnInt, hostReturnFloat, hostReturnNull } from "../../raiser/vm";
 import { registerHostFn, HostCapability } from "../../raiser/hostRegistry";
 import { RaiserModule, RaiserFunction, createRaiserModule, createRaiserFunction, makeTestModule } from "../../raiser/module";
 import { RaiserFuncMap, createFuncMap, registerRaiserOnDemand, isRoutineSym, constructorKey, takeRaiserCompileErrors, restoreRaiserCompileErrors, queueRaiserCompileError } from "./context";
@@ -4497,19 +4497,19 @@ const NULLABLE_HOST = "extern function probeInt(x: int64): int64 | null from \"t
 function registerNullableHosts(inPlace: boolean): void {
 	ensureHostTableLoaded();
 	if (inPlace) {
-		registerInPlaceHostFn("test.nullInt", (vm: RaiserVM): void => {
-			const n = hostArgInt(vm, 0);
-			if (n < 0) hostReturnNull(vm);
-			else hostReturnInt(vm, n * 2 + 1);
+		registerInPlaceHostFn("test.nullInt", (call: HostCall): void => {
+			const n = hostArgInt(call, 0);
+			if (n < 0) hostReturnNull(call);
+			else hostReturnInt(call, n * 2 + 1);
 		}, HostCapability.Pure);
-		registerInPlaceHostFn("test.nullFloat", (vm: RaiserVM): void => {
-			const x = hostArgFloat(vm, 0);
-			if (x < 0.0) hostReturnNull(vm);
-			else hostReturnFloat(vm, x * 0.5);
+		registerInPlaceHostFn("test.nullFloat", (call: HostCall): void => {
+			const x = hostArgFloat(call, 0);
+			if (x < 0.0) hostReturnNull(call);
+			else hostReturnFloat(call, x * 0.5);
 		}, HostCapability.Pure);
 	} else {
-		registerHostFn("test.nullInt", (args: RaiserValue[]): RaiserValue => args[0].intVal < 0 ? raiserNil() : raiserInt(args[0].intVal * 2 + 1), HostCapability.Pure);
-		registerHostFn("test.nullFloat", (args: RaiserValue[]): RaiserValue => args[0].floatVal < 0.0 ? raiserNil() : raiserFloat(args[0].floatVal * 0.5), HostCapability.Pure);
+		registerHostFn("test.nullInt", (call: HostCall, args: RaiserValue[]): RaiserValue => args[0].intVal < 0 ? raiserNil() : raiserInt(args[0].intVal * 2 + 1), HostCapability.Pure);
+		registerHostFn("test.nullFloat", (call: HostCall, args: RaiserValue[]): RaiserValue => args[0].floatVal < 0.0 ? raiserNil() : raiserFloat(args[0].floatVal * 0.5), HostCapability.Pure);
 	}
 }
 

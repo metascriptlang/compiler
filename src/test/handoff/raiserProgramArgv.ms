@@ -1,5 +1,5 @@
 import { ensureHostTableLoaded, _resetBridgeStateForTests } from "../../compiler/meta/hostTable";
-import { _resetHostRegistryForTests, setActiveProgramArgv, activeProgramArgv } from "../../raiser/hostRegistry";
+import { _resetHostRegistryForTests } from "../../raiser/hostRegistry";
 import { RaiserValueKind, raiserConstString, heapArrayLen, heapArrayGet, heapStringText } from "../../raiser/value";
 import { RaiserModule, makeTestModule } from "../../raiser/module";
 import { RaiserOpcode, RaiserInstruction, raiserABC } from "../../raiser/bytecode";
@@ -57,22 +57,8 @@ test "raiserProgramArgv: a run without a program argv reads the host argv" {
 	}
 }
 
-test "raiserProgramArgv: the program argv does not outlive its host call" {
+test "raiserProgramArgv: the program argv does not outlive its run" {
 	prepareProgramArgvHost();
 	argvSeenBy(["x.ms", "a"]);
-	assert activeProgramArgv() == null;
 	assert argvSeenBy(null).length == argv.length;
-}
-
-test "raiserProgramArgv: a nested run restores the argv the outer host call published" {
-	prepareProgramArgvHost();
-	setActiveProgramArgv(["outer.ms"]);
-	argvSeenBy(["inner.ms", "a"]);
-	const restored = activeProgramArgv();
-	assert restored != null;
-	if (restored != null) {
-		assert restored.length == 1;
-		assert restored[0] == "outer.ms";
-	}
-	setActiveProgramArgv(null);
 }

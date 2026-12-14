@@ -8,15 +8,14 @@
 // deprecated process-wide `implementRoutine` overloads put there; a table
 // lookup falls back to it until those overloads go.
 //
-import { RaiserValue, RaiserObjectHeap, RaiserArrayHeap, createStructHeap, createArrayHeap, raiserNil } from "./value";
+import { RaiserValue, raiserNil } from "./value";
 import { Atomic } from "std/atomic";
-import { RaiserInPlaceHostFn } from "./vm";
+import { RaiserInPlaceHostFn, RaiserVM, HostCall } from "./vm";
 import { ChildCore } from "std/process/native";
 import { ZipReader, ZipWriter } from "std/compress/zip";
 
-// Every registered host call has this shape. Wrappers handle per-native
-// type-specific marshalling internally.
-export type RaiserHostFn = (args: RaiserValue[]) => RaiserValue;
+// Every registered host call has this shape: the call it serves, then its boxed arguments.
+export type RaiserHostFn = (call: HostCall, args: RaiserValue[]) => RaiserValue;
 
 
 export enum HostCapability {
@@ -174,7 +173,7 @@ export function declaredOnlyMessage(name: string): string {
 
 // A name and signature a compile may call without the routine: the call compiles and records its signature; the VM refuses to run it by name.
 export function declareHostRoutine(routines: HostRoutines, name: string, signature: string): HostEntry {
-	const entry = addHostRoutine(routines, name, (args: RaiserValue[]): RaiserValue => raiserNil(), signature);
+	const entry = addHostRoutine(routines, name, (call: HostCall, args: RaiserValue[]): RaiserValue => raiserNil(), signature);
 	entry.declared = true;
 	return entry;
 }
@@ -231,75 +230,25 @@ export function hostRegistrySize(): number {
 	return _registry.entries.size;
 }
 
-// --- Active VM heaps ---
-// A boxed bridge receives RaiserValue args with no VM, so vmHandleCallHost
-// publishes the executing VM's heaps here before it and restores the previous
-// pair after, which leaves the outer VM's heaps active when a bridge that ran a
-// nested VM resumes. An in-place bridge reads only the VM it is handed: nothing
-// is published for it, so its calls save and restore nothing.
+// --- Host raise ---
+// A routine raises on the call it serves: the VM's check after the call takes it.
 
-let _activeObjectHeap: RaiserObjectHeap | null = null;
-let _activeArrayHeap: RaiserArrayHeap | null = null;
-let _activeProgramArgv: string[] | null = null;
-let _activeSelfCommand: string[] | null = null;
-
-export function setActiveHostHeaps(objHeap: RaiserObjectHeap | null, arrHeap: RaiserArrayHeap | null): void {
-	_activeObjectHeap = objHeap;
-	_activeArrayHeap = arrHeap;
+export function raiseFromHost(call: HostCall, message: string, fatal: boolean): void {
+	call.hostRaise = message;
+	call.hostRaiseFatal = fatal;
+	call.hostRaised = true;
 }
 
-export function activeHostObjectHeap(): RaiserObjectHeap | null {
-	return _activeObjectHeap;
+export function hostRaiseIsFatal(vm: RaiserVM): boolean {
+	return vm.hostRaiseFatal;
 }
 
-export function activeHostArrayHeap(): RaiserArrayHeap | null {
-	return _activeArrayHeap;
-}
-
-export function hostStateActive(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, programArgv: string[] | null, selfCommand: string[] | null): boolean {
-	return _activeObjectHeap == objHeap && _activeArrayHeap == arrHeap && _activeProgramArgv == programArgv && _activeSelfCommand == selfCommand;
-}
-
-let _hostRaise: string | null = null;
-let _hostRaiseFatal: boolean = false;
-let _hostRaised: boolean = false;
-
-export function raiseFromHost(message: string, fatal: boolean): void {
-	_hostRaise = message;
-	_hostRaiseFatal = fatal;
-	_hostRaised = true;
-}
-
-export function hostRaised(): boolean {
-	return _hostRaised;
-}
-
-export function hostRaiseIsFatal(): boolean {
-	return _hostRaiseFatal;
-}
-
-export function takeHostRaise(): string | null {
-	const message = _hostRaise;
-	_hostRaise = null;
-	_hostRaiseFatal = false;
-	_hostRaised = false;
+export function takeHostRaise(vm: RaiserVM): string | null {
+	const message = vm.hostRaise;
+	vm.hostRaise = null;
+	vm.hostRaiseFatal = false;
+	vm.hostRaised = false;
 	return message;
-}
-
-export function setActiveProgramArgv(programArgv: string[] | null): void {
-	_activeProgramArgv = programArgv;
-}
-
-export function activeProgramArgv(): string[] | null {
-	return _activeProgramArgv;
-}
-
-export function setActiveSelfCommand(command: string[] | null): void {
-	_activeSelfCommand = command;
-}
-
-export function activeSelfCommand(): string[] | null {
-	return _activeSelfCommand;
 }
 
 // Test-only: reset state between test runs.
@@ -310,28 +259,27 @@ export function _resetHostRegistryForTests(): void {
 		entry.leaf = false;
 	}
 	_registry.entries.clear();
-	_activeObjectHeap = createStructHeap();
-	_activeArrayHeap = createArrayHeap();
-	_activeProgramArgv = null;
-	_activeSelfCommand = null;
-	_hostRaise = null;
-	_hostRaiseFatal = false;
-	_hostRaised = false;
 }
 
 // --- Tests ---
 
-import { raiserConstString, raiserInt, RaiserValueKind, heapStringText } from "./value";
+import { raiserConstString, raiserInt, RaiserValueKind, heapStringText, createArrayHeap } from "./value";
+import { createVM } from "./vm";
+import { createRaiserModule } from "./module";
+
+function testCall(): HostCall {
+	return createVM(createRaiserModule("host", [], -1));
+}
 
 test "register and lookup host fn" {
 	_resetHostRegistryForTests();
-	const echoFn: RaiserHostFn = (args: RaiserValue[]): RaiserValue => {
+	const echoFn: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		return args[0];
 	};
 	registerHostFn("echo", echoFn);
 	const entry = lookupHost("echo");
 	assert entry != null;
-	const result = entry!.fn([raiserConstString("hello")]);
+	const result = entry!.fn(testCall(), [raiserConstString("hello")]);
 	assert result.kind == RaiserValueKind.String;
 	assert heapStringText(createArrayHeap(), result) == "hello";
 }
@@ -344,8 +292,8 @@ test "lookup missing returns null" {
 test "registry size tracks entries" {
 	_resetHostRegistryForTests();
 	assert hostRegistrySize() == 0;
-	const fn1: RaiserHostFn = (args: RaiserValue[]): RaiserValue => args[0];
-	const fn2: RaiserHostFn = (args: RaiserValue[]): RaiserValue => args[0];
+	const fn1: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => args[0];
+	const fn2: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => args[0];
 	registerHostFn("a", fn1);
 	registerHostFn("b", fn2);
 	assert hostRegistrySize() == 2;
@@ -353,17 +301,17 @@ test "registry size tracks entries" {
 
 test "re-registration overwrites" {
 	_resetHostRegistryForTests();
-	const fnA: RaiserHostFn = (args: RaiserValue[]): RaiserValue => raiserInt(1);
-	const fnB: RaiserHostFn = (args: RaiserValue[]): RaiserValue => raiserInt(2);
+	const fnA: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(1);
+	const fnB: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(2);
 	registerHostFn("dup", fnA);
 	registerHostFn("dup", fnB);
 	assert hostRegistrySize() == 1;
 	const first = lookupHost("dup")!;
 	registerHostFn("dup", fnA);
-	assert first.fn([]).intVal == 1;
-	assert lookupHost("dup")!.fn([]).intVal == 1;
+	assert first.fn(testCall(), []).intVal == 1;
+	assert lookupHost("dup")!.fn(testCall(), []).intVal == 1;
 	registerHostFn("dup", fnB);
-	assert first.fn([]).intVal == 2;
+	assert first.fn(testCall(), []).intVal == 2;
 	assert first.live;
 	_resetHostRegistryForTests();
 	assert !first.live;
@@ -372,7 +320,7 @@ test "re-registration overwrites" {
 
 test "restricted host access allows only classified pure and file-read hosts" {
 	_resetHostRegistryForTests();
-	const fn: RaiserHostFn = (args: RaiserValue[]): RaiserValue => raiserInt(args.length);
+	const fn: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(args.length);
 	registerHostFn("unsafe", fn);
 	registerHostFn("pure", fn, HostCapability.Pure);
 	registerHostFn("read", fn, HostCapability.FileRead);
@@ -382,24 +330,3 @@ test "restricted host access allows only classified pure and file-read hosts" {
 	assert lookupHost("missing") == null;
 }
 
-test "active host heaps publish and read back" {
-	const oh = createStructHeap();
-	const ah = createArrayHeap();
-	setActiveHostHeaps(oh, ah);
-	assert activeHostObjectHeap() != null;
-	assert activeHostArrayHeap() != null;
-}
-
-test "active program argv publishes, reads back and resets" {
-	_resetHostRegistryForTests();
-	assert activeProgramArgv() == null;
-	setActiveProgramArgv(["tool.ms", "a"]);
-	const got = activeProgramArgv();
-	assert got != null;
-	if (got != null) {
-		assert got.length == 2;
-		assert got[1] == "a";
-	}
-	_resetHostRegistryForTests();
-	assert activeProgramArgv() == null;
-}

@@ -20,8 +20,8 @@ import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
 import { RaiserValue, RaiserValueKind, classTypesInUse } from "../raiser/value";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, unboxString, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
-import { HostCapability, HostRoutines, declareHostRoutine, registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps, createHostRoutines, addHostRoutine, activeHostRoutines, setActiveHostRoutines } from "../raiser/hostRegistry";
-import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmNextTimerDueMs, vmDropPendingWork } from "../raiser/vm";
+import { HostCapability, HostRoutines, declareHostRoutine, registerHostFn, routeHostFnThroughSystem, raiseFromHost, createHostRoutines, addHostRoutine, activeHostRoutines, setActiveHostRoutines } from "../raiser/hostRegistry";
+import { RaiserVM, HostCall, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmNextTimerDueMs, vmDropPendingWork } from "../raiser/vm";
 import { liveCellBlocks } from "../raiser/memory";
 import { ledgerAudits } from "../raiser/ledger";
 import { setHostRuntimeDir, resolveRuntimeDir } from "../utils/path";
@@ -105,6 +105,7 @@ export { LoadError, LoadErrorKind } from "./load";
 export { System, machineSystem } from "../utils/system";
 export {
 	RaiserVM,
+	HostCall,
 	RaiserInPlaceHostFn,
 	hostArgCount,
 	hostArgInt,
@@ -299,8 +300,8 @@ function printingTo(hearing: HostHearing, lines: string[]): RaiserPrintSink {
 // `console.error` and `console.warn` both reach the host as `msEprintln`.
 function hearingStderr(interp: Interpreter): Interpreter {
 	const hearing = interp.hearing;
-	addHostRoutine(interp.routines, "msEprintln", (args: RaiserValue[]): RaiserValue => {
-		const text = unboxString(args[0]);
+	addHostRoutine(interp.routines, "msEprintln", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+		const text = unboxString(call, args[0]);
 		const sink = hearing.sink;
 		if (sink != null) sink(text, PrintStream.Err);
 		else writeStderr(`${text}\n`);
@@ -673,42 +674,32 @@ export function implementRoutineInPlace(interp: Interpreter, nativeName: string,
 }
 
 function raisingFromHost(impl: RaiserHostFn): RaiserHostFn {
-	return (args: RaiserValue[]): RaiserValue => {
+	return (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		try {
-			return impl(args);
+			return impl(call, args);
 		} catch (e) {
-			raiseFromHost(e.message, false);
+			raiseFromHost(call, e.message, false);
 			return boxVoid();
 		}
 	};
 }
 
 function raisingInPlace(impl: RaiserInPlaceHostFn): RaiserInPlaceHostFn {
-	return (call: RaiserVM): void => {
-		const outerObjects = activeHostObjectHeap();
-		const outerArrays = activeHostArrayHeap();
-		setActiveHostHeaps(call.objectHeap, call.arrayHeap);
+	return (call: HostCall): void => {
 		try {
 			impl(call);
 		} catch (e) {
-			raiseFromHost(e.message, false);
+			raiseFromHost(call, e.message, false);
 		}
-		setActiveHostHeaps(outerObjects, outerArrays);
 	};
 }
 
-export function unboxValue(v: RaiserValue): RaiserHostValue {
-	const arrays = activeHostArrayHeap();
-	const objects = activeHostObjectHeap();
-	if (arrays == null || objects == null) throw new Error("unboxValue reads an argument of a host routine, and no script has called one");
-	return copyToHost(arrays, objects, v);
+export function unboxValue(call: HostCall, v: RaiserValue): RaiserHostValue {
+	return copyToHost(call.arrayHeap, call.objectHeap, v);
 }
 
-export function boxValue(v: RaiserHostValue): RaiserValue {
-	const arrays = activeHostArrayHeap();
-	const objects = activeHostObjectHeap();
-	if (arrays == null || objects == null) throw new Error("boxValue builds the result of a host routine, and no script has called one");
-	return returnToVm(arrays, objects, v);
+export function boxValue(call: HostCall, v: RaiserHostValue): RaiserValue {
+	return returnToVm(call.arrayHeap, call.objectHeap, v);
 }
 
 function scratchDir(): string {
@@ -1253,7 +1244,7 @@ test "callRoutine returns a runtime error of the routine and the host keeps call
 
 test "a script calls a function the host implements" {
 	const seen: number[] = [];
-	implementRoutine("embedTest.record", (args: RaiserValue[]): RaiserValue => {
+	implementRoutine("embedTest.record", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		seen.push(unboxInt(args[0]));
 		return boxVoid();
 	});
@@ -1270,8 +1261,8 @@ test "a script calls a function the host implements" {
 
 test "a host call, a ref argument and a host call nested in one audit no heap, keep the module's state and leave its heap as they found it" {
 	const nested: Interpreter[] = [];
-	implementRoutine("embedTest.reenter", (args: RaiserValue[]): RaiserValue => {
-		const inner = callRoutine(nested[0], routineOf(nested[0], "size"), [hostString(unboxValue(args[0]).text())]);
+	implementRoutine("embedTest.reenter", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+		const inner = callRoutine(nested[0], routineOf(nested[0], "size"), [hostString(unboxValue(call, args[0]).text())]);
 		if (!inner.ok) throw new Error(inner.error);
 		return boxInt(unboxInt(inner.value.root) * 10);
 	});
@@ -1308,7 +1299,7 @@ test "a host call, a ref argument and a host call nested in one audit no heap, k
 }
 
 test "a host routine that throws raises into the script's catch" {
-	implementRoutine("embedTest.fail", (args: RaiserValue[]): RaiserValue => {
+	implementRoutine("embedTest.fail", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		throw new Error("host refused");
 	});
 	const dir = scratchDir();
@@ -1321,13 +1312,13 @@ test "a host routine that throws raises into the script's catch" {
 }
 
 test "an in-place host routine reads int, float, bool and string arguments where the VM keeps them and writes its result there" {
-	implementRoutineInPlace("embedTest.mix", (call: RaiserVM): void => {
+	implementRoutineInPlace("embedTest.mix", (call: HostCall): void => {
 		hostReturnString(call, `${hostArgInt(call, 0)} ${hostArgFloat(call, 1)} ${hostArgBool(call, 2)} ${hostArgString(call, 3)} ${hostArgCount(call)}`);
 	});
-	implementRoutineInPlace("embedTest.scale", (call: RaiserVM): void => {
+	implementRoutineInPlace("embedTest.scale", (call: HostCall): void => {
 		hostReturnFloat(call, hostArgFloat(call, 0) * (hostArgInt(call, 1) as number));
 	});
-	implementRoutineInPlace("embedTest.odd", (call: RaiserVM): void => {
+	implementRoutineInPlace("embedTest.odd", (call: HostCall): void => {
 		hostReturnBool(call, hostArgInt(call, 0) % 2 == 1);
 	});
 	const dir = scratchDir();
@@ -1342,7 +1333,7 @@ test "an in-place host routine reads int, float, bool and string arguments where
 }
 
 test "an in-place host routine that throws raises into the script's catch, and the next call runs" {
-	implementRoutineInPlace("embedTest.failInPlace", (call: RaiserVM): void => {
+	implementRoutineInPlace("embedTest.failInPlace", (call: HostCall): void => {
 		if (hostArgInt(call, 0) < 0) throw new Error(`in-place refused ${hostArgInt(call, 0)}`);
 		hostReturnInt(call, hostArgInt(call, 0) + 1);
 	});
@@ -1356,7 +1347,7 @@ test "an in-place host routine that throws raises into the script's catch, and t
 }
 
 test "a host routine's throw, uncaught two script frames deep, comes back as Result.err and the host keeps calling" {
-	implementRoutine("embedTest.failDeep", (args: RaiserValue[]): RaiserValue => {
+	implementRoutine("embedTest.failDeep", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		throw new Error("deep refusal");
 	});
 	const dir = scratchDir();
@@ -1370,7 +1361,7 @@ test "a host routine's throw, uncaught two script frames deep, comes back as Res
 }
 
 test "an uncaught throw of the script, of a host routine or of a module's error leaves the heap as it found it" {
-	implementRoutine("embedTest.refuse", (args: RaiserValue[]): RaiserValue => {
+	implementRoutine("embedTest.refuse", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		throw new Error("host refusal");
 	});
 	const dir = scratchDir();
@@ -1603,8 +1594,8 @@ test "a save that meets an internal error says its session was replaced, and the
 }
 
 test "a sandboxed guest calls the routines its embedder implements" {
-	implementRoutine("embedTest.sandboxPing", (args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) + 1));
-	implementRoutineInPlace("embedTest.sandboxPong", (vm: RaiserVM): void => { hostReturnInt(vm, hostArgInt(vm, 0) * 2); });
+	implementRoutine("embedTest.sandboxPing", (call: HostCall, args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) + 1));
+	implementRoutineInPlace("embedTest.sandboxPong", (call: HostCall): void => { hostReturnInt(call, hostArgInt(call, 0) * 2); });
 	const files = new Map<string, string>();
 	files.set("/virtual/app/main.ms", `extern function ping(n: int32): int32 from "embedTest.sandboxPing";\n`
 		+ `extern function pong(n: int32): int32 from "embedTest.sandboxPong";\n`
@@ -1640,29 +1631,23 @@ test "an interpreter created without a system reads the real disk beside one giv
 	removeAll(dir);
 }
 
-test "with no host routine active a host passes a string it built, and boxString is refused" {
-	setActiveHostHeaps(null, null);
+test "outside a host routine a host passes a string it built" {
 	const dir = scratchDir();
 	writeFile(`${dir}/main.ms`, `console.log(JSON.stringify({ ran: [1] }));\n` + HARO_SCRIPT);
 	const interp = evaluatedInterpreter(`${dir}/main.ms`);
 	assert interp.output[0] == `{"ran":[1]}`;
-	assert activeHostArrayHeap() == null;
-	let refused = "";
-	try { boxString("KeyA"); } catch (e) { refused = e.message; }
-	assert refused == "boxString and unboxString work inside a host routine; outside one, build a string argument with hostString";
 	const got = routineValue(interp, "onKey", [keyEvent("KeyA", 2)]);
 	assert got.field("send").text() == "KeyA:2";
-	assert activeHostArrayHeap() == null;
 	removeAll(dir);
 }
 
 test "a host routine receives a nested struct with a nullable field and returns a struct" {
-	implementRoutine("embedTest.decorate", (args: RaiserValue[]): RaiserValue => {
-		const d = unboxValue(args[0]);
+	implementRoutine("embedTest.decorate", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+		const d = unboxValue(call, args[0]);
 		const color = d.field("style").field("color");
 		const shown = color.root.kind == RaiserValueKind.Nil ? "none" : color.text();
 		const echo = `${unboxInt(d.field("row").root)} ${unboxBool(d.field("style").field("bold").root)} ${shown}`;
-		return boxValue(hostObject(["accepted", "echo"], [hostValue(boxBool(true)), hostString(echo)]));
+		return boxValue(call, hostObject(["accepted", "echo"], [hostValue(boxBool(true)), hostString(echo)]));
 	});
 	const dir = scratchDir();
 	writeFile(`${dir}/main.ms`, `extern function decorate(d: { row: int32; style: { bold: boolean; color: string | null } }): `
@@ -1678,8 +1663,8 @@ test "a host routine receives a nested struct with a nullable field and returns 
 }
 
 test "a guest reads and writes a nullable scalar field of a struct the host built" {
-	implementRoutine("embedTest.counted", (args: RaiserValue[]): RaiserValue => {
-		return boxValue(hostObject(["count", "none"], [hostValue(boxInt(0)), hostValue(boxVoid())]));
+	implementRoutine("embedTest.counted", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+		return boxValue(call, hostObject(["count", "none"], [hostValue(boxInt(0)), hostValue(boxVoid())]));
 	});
 	const dir = scratchDir();
 	writeFile(`${dir}/main.ms`, `extern function counted(): { count: int32 | null; none: int32 | null } from "embedTest.counted";\n`
@@ -1787,7 +1772,7 @@ test "an overlay module pass that resolves to no module, or names no macro, is a
 }
 
 test "a saved program loads without its sources, runs its module bodies and serves its routines" {
-	const twice = (args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) * 2);
+	const twice = (call: HostCall, args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) * 2);
 	implementRoutine("embedTest.savedTwice", twice, "(int32) => int32");
 	const dir = scratchDir();
 	writeFile(`${dir}/main.ms`, `extern function twice(n: int32): int32 from "embedTest.savedTwice";\n`
@@ -1833,7 +1818,7 @@ test "a declared routine compiles with the guest's macro and comptime block, and
 	declareRoutine(ui.value, "embedTest.declaredStyle", "(int32) => int32");
 	const declaredOnly = reloadProgram(ui.value, saved.value);
 	assert !declaredOnly.ok && declaredOnly.error.message.includes("host routine 'embedTest.declaredStyle' is declared for compile only"), declaredOnly.ok ? "reloaded" : declaredOnly.error.message;
-	implementRoutine(ui.value, "embedTest.declaredStyle", (args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) * 2), "(int32) => int32");
+	implementRoutine(ui.value, "embedTest.declaredStyle", (call: HostCall, args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) * 2), "(int32) => int32");
 	const implemented = reloadProgram(ui.value, saved.value);
 	assert implemented.ok, implemented.ok ? "" : implemented.error.message;
 	removeAll(dir);

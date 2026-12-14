@@ -2,11 +2,10 @@
 //
 // Registers wrappers for the std/* native externs Raiser can call from
 // bytecode via the `CallHost` opcode into one table (`registerRuntimeHosts`). An
-// `addRuntimeHost` bridge unboxes its RaiserValue arguments, boxes its return,
-// and reaches objects, arrays and bytes through the heaps vmHandleCallHost
-// publishes via setActiveHostHeaps. An `addRuntimeInPlace` bridge reads and
-// writes only the VM it is handed (`hostArg*` / `hostReturn*`); nothing is
-// published for it.
+// `addRuntimeHost` bridge is handed the call it serves with its boxed arguments,
+// and reaches objects, arrays and bytes through that call's heaps. An
+// `addRuntimeInPlace` bridge reads and writes its arguments and result in place
+// (`hostArg*` / `hostReturn*`).
 //
 // For natives that use the errno-poll pattern (`msFsReadFile` + `msFsLastErrno`),
 // the bridge stores last-error in its table's slots (`HostSlots`) that the
@@ -28,14 +27,13 @@ import {
 	heapAllocBytesOf, heapArrayAssignBytes, heapAllocStringOfBytes, asciiCharString,
 } from "./value";
 import {
-	RaiserVM, addRuntimeInPlace, hostArg, hostArgCount, hostArgFloat, hostArgInt, hostArgString, hostArgBytes, hostArgText,
+	RaiserVM, HostCall, addRuntimeInPlace, hostArg, hostArgCount, hostArgFloat, hostArgInt, hostArgString, hostArgBytes, hostArgText,
 	hostReturn, hostReturnFloat, hostReturnInt, hostReturnString, hostReturnBool, hostReturnBytesToFill, hostReturnTextToFill,
 	HostPromise, hostPromise, hostPromiseValue, resolveHostPromise,
 } from "./vm";
 import { copyBytes } from "./memory";
 import {
-	RaiserHostFn, HostCapability, HostRoutines, HostSlots, CompileTimeObserver, addRuntimeHost, registerHostFn, routeHostIn, createHostRoutines, activeHostRoutines, setActiveHostRoutines, setActiveHostHeaps,
-	activeHostObjectHeap, activeHostArrayHeap, activeProgramArgv, activeSelfCommand, raiseFromHost,
+	RaiserHostFn, HostCapability, HostRoutines, HostSlots, CompileTimeObserver, addRuntimeHost, registerHostFn, routeHostIn, createHostRoutines, activeHostRoutines, setActiveHostRoutines, raiseFromHost,
 } from "./hostRegistry";
 import {
 	unboxString, unboxInt, unboxFloat, unboxBool,
@@ -144,11 +142,8 @@ function _vmIoError(e: IoError): RaiserHostValue {
 	return hostObject(["kind", "path", "message"], [hostValue(boxInt(e.kind as number)), hostString(e.path), hostString(e.message)]);
 }
 
-function _toVm(v: RaiserHostValue): RaiserValue {
-	const arrays = activeHostArrayHeap();
-	const objects = activeHostObjectHeap();
-	if (arrays == null || objects == null) throw new Error("internal: a std routine callback ran with no active VM heaps");
-	return returnToVm(arrays, objects, v);
+function _toVm(call: HostCall, v: RaiserHostValue): RaiserValue {
+	return returnToVm(call.arrayHeap, call.objectHeap, v);
 }
 
 function _vmFailure(e: IoError): RaiserHostValue {
@@ -167,23 +162,20 @@ function _vmVoidValue(r: Result<void, IoError>): RaiserHostValue {
 	return r.ok ? hostObject(["ok"], [hostValue(boxBool(true))]) : _vmFailure(r.error);
 }
 
-function _vmVoidResult(r: Result<void, IoError>): RaiserValue {
-	return _toVm(_vmVoidValue(r));
+function _vmVoidResult(call: HostCall, r: Result<void, IoError>): RaiserValue {
+	return _toVm(call, _vmVoidValue(r));
 }
 
-function _vmStringResult(r: Result<string, IoError>): RaiserValue {
-	return _toVm(r.ok ? _vmSuccess(hostString(r.value)) : _vmFailure(r.error));
+function _vmStringResult(call: HostCall, r: Result<string, IoError>): RaiserValue {
+	return _toVm(call, r.ok ? _vmSuccess(hostString(r.value)) : _vmFailure(r.error));
 }
 
-function _vmStringsResult(r: Result<string[], IoError>): RaiserValue {
-	return _toVm(r.ok ? _vmSuccess(_vmStrings(r.value)) : _vmFailure(r.error));
+function _vmStringsResult(call: HostCall, r: Result<string[], IoError>): RaiserValue {
+	return _toVm(call, r.ok ? _vmSuccess(_vmStrings(r.value)) : _vmFailure(r.error));
 }
 
-function _hostValueOf(v: RaiserValue): RaiserHostValue {
-	const arrays = activeHostArrayHeap();
-	const objects = activeHostObjectHeap();
-	if (arrays == null || objects == null) throw new Error("internal: a std routine callback ran with no active VM heaps");
-	return copyToHost(arrays, objects, v);
+function _hostValueOf(call: HostCall, v: RaiserValue): RaiserHostValue {
+	return copyToHost(call.arrayHeap, call.objectHeap, v);
 }
 
 function _hostTexts(items: RaiserHostValue): string[] {
@@ -192,8 +184,8 @@ function _hostTexts(items: RaiserHostValue): string[] {
 	return result;
 }
 
-function _hostStrings(v: RaiserValue): string[] {
-	return _hostTexts(_hostValueOf(v));
+function _hostStrings(call: HostCall, v: RaiserValue): string[] {
+	return _hostTexts(_hostValueOf(call, v));
 }
 
 function _readForBuild(slots: HostSlots, path: string): string {
@@ -201,25 +193,25 @@ function _readForBuild(slots: HostSlots, path: string): string {
 	return path;
 }
 
-function _stdFsReadFile(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	return _vmStringResult(readFile(_readForBuild(slots, unboxString(args[0]))));
+function _stdFsReadFile(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmStringResult(call, readFile(_readForBuild(slots, unboxString(call, args[0]))));
 }
 
-function _stdFsReadRaw(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const r = readFileBytes(_readForBuild(slots, unboxString(args[0])));
-	return _toVm(r.ok ? _vmSuccess(hostString(rawString(r.value))) : _vmFailure(r.error));
+function _stdFsReadRaw(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const r = readFileBytes(_readForBuild(slots, unboxString(call, args[0])));
+	return _toVm(call, r.ok ? _vmSuccess(hostString(rawString(r.value))) : _vmFailure(r.error));
 }
 
-function _stdFsReadLines(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	return _vmStringsResult(readLines(_readForBuild(slots, unboxString(args[0]))));
+function _stdFsReadLines(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmStringsResult(call, readLines(_readForBuild(slots, unboxString(call, args[0]))));
 }
 
-function _stdFsReadDir(args: RaiserValue[]): RaiserValue {
-	return _toVm(_vmStrings(readDir(unboxString(args[0]))));
+function _stdFsReadDir(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _toVm(call, _vmStrings(readDir(unboxString(call, args[0]))));
 }
 
-function _stdFsWriteFile(args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(writeFile(unboxString(args[0]), unboxString(args[1])));
+function _stdFsWriteFile(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, writeFile(unboxString(call, args[0]), unboxString(call, args[1])));
 }
 
 function _stdFsWriteFileBytes(vm: RaiserVM): void {
@@ -235,106 +227,104 @@ function bufferData(bytes: Readonly<Span<uint8>>): Readonly<Ptr<uint8>> {
 	return (bytes as Readonly<Ptr<void>>) as Readonly<Ptr<uint8>>;
 }
 
-function _vmBytesText(bytes: Readonly<Span<uint8>>): RaiserValue {
-	const heap = activeHostArrayHeap();
-	if (heap == null) throw new Error("internal: a std routine callback ran with no active VM heaps");
-	return heapAllocStringOfBytes(heap, bufferData(bytes) as int64, bytes.length as int64);
+function _vmBytesText(call: HostCall, bytes: Readonly<Span<uint8>>): RaiserValue {
+	return heapAllocStringOfBytes(call.arrayHeap, bufferData(bytes) as int64, bytes.length as int64);
 }
 
-function _stdFsAppendFile(args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(appendFile(unboxString(args[0]), unboxString(args[1])));
+function _stdFsAppendFile(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, appendFile(unboxString(call, args[0]), unboxString(call, args[1])));
 }
 
-function _stdFsWriteLines(args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(writeLines(unboxString(args[0]), _hostStrings(args[1])));
+function _stdFsWriteLines(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, writeLines(unboxString(call, args[0]), _hostStrings(call, args[1])));
 }
 
-function _stdFsCopyFile(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(copyFile(_readForBuild(slots, unboxString(args[0])), unboxString(args[1])));
+function _stdFsCopyFile(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, copyFile(_readForBuild(slots, unboxString(call, args[0])), unboxString(call, args[1])));
 }
 
-function _stdFsCopyFileExclusive(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(copyFileExclusive(_readForBuild(slots, unboxString(args[0])), unboxString(args[1])));
+function _stdFsCopyFileExclusive(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, copyFileExclusive(_readForBuild(slots, unboxString(call, args[0])), unboxString(call, args[1])));
 }
 
-function _stdFsWriteFileExclusive(args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(writeFileExclusive(unboxString(args[0]), unboxString(args[1])));
+function _stdFsWriteFileExclusive(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, writeFileExclusive(unboxString(call, args[0]), unboxString(call, args[1])));
 }
 
-function _stdFsChmod(args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(chmod(unboxString(args[0]), unboxInt(args[1]) as int32));
+function _stdFsChmod(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, chmod(unboxString(call, args[0]), unboxInt(args[1]) as int32));
 }
 
-function _stdFsMkdir(args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(mkdir(unboxString(args[0])));
+function _stdFsMkdir(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, mkdir(unboxString(call, args[0])));
 }
 
-function _stdFsMkdirExclusive(args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(mkdirExclusive(unboxString(args[0])));
+function _stdFsMkdirExclusive(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, mkdirExclusive(unboxString(call, args[0])));
 }
 
-function _stdFsEnsureDir(args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(ensureDir(unboxString(args[0])));
+function _stdFsEnsureDir(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, ensureDir(unboxString(call, args[0])));
 }
 
-function _stdFsRmdir(args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(rmdir(unboxString(args[0])));
+function _stdFsRmdir(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, rmdir(unboxString(call, args[0])));
 }
 
-function _stdFsRemove(args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(remove(unboxString(args[0])));
+function _stdFsRemove(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, remove(unboxString(call, args[0])));
 }
 
-function _stdFsRemoveAll(args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(removeAll(unboxString(args[0])));
+function _stdFsRemoveAll(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, removeAll(unboxString(call, args[0])));
 }
 
-function _stdFsRename(args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(rename(unboxString(args[0]), unboxString(args[1])));
+function _stdFsRename(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, rename(unboxString(call, args[0]), unboxString(call, args[1])));
 }
 
-function _stdFsSymlink(args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(symlink(unboxString(args[0]), unboxString(args[1])));
+function _stdFsSymlink(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, symlink(unboxString(call, args[0]), unboxString(call, args[1])));
 }
 
-function _stdFsExists(args: RaiserValue[]): RaiserValue {
-	return boxBool(exists(unboxString(args[0])));
+function _stdFsExists(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxBool(exists(unboxString(call, args[0])));
 }
 
-function _stdFsIsFile(args: RaiserValue[]): RaiserValue {
-	return boxBool(isFile(unboxString(args[0])));
+function _stdFsIsFile(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxBool(isFile(unboxString(call, args[0])));
 }
 
-function _stdFsIsDir(args: RaiserValue[]): RaiserValue {
-	return boxBool(isDir(unboxString(args[0])));
+function _stdFsIsDir(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxBool(isDir(unboxString(call, args[0])));
 }
 
-function _stdFsIsExecutable(args: RaiserValue[]): RaiserValue {
-	return boxBool(isExecutable(unboxString(args[0])));
+function _stdFsIsExecutable(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxBool(isExecutable(unboxString(call, args[0])));
 }
 
-function _stdFsRealpath(args: RaiserValue[]): RaiserValue {
-	return boxString(realpath(unboxString(args[0])));
+function _stdFsRealpath(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, realpath(unboxString(call, args[0])));
 }
 
-function _stdFsFileSize(args: RaiserValue[]): RaiserValue {
-	return boxInt(fileSize(unboxString(args[0])));
+function _stdFsFileSize(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(fileSize(unboxString(call, args[0])));
 }
 
-function _stdFsModifiedTime(args: RaiserValue[]): RaiserValue {
-	return boxInt(modifiedTime(unboxString(args[0])));
+function _stdFsModifiedTime(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(modifiedTime(unboxString(call, args[0])));
 }
 
-function _stdFsChangedTime(args: RaiserValue[]): RaiserValue {
-	return boxInt(changedTime(unboxString(args[0])));
+function _stdFsChangedTime(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(changedTime(unboxString(call, args[0])));
 }
 
-function _stdFsChangeStamp(args: RaiserValue[]): RaiserValue {
-	return boxString(changeStamp(unboxString(args[0])));
+function _stdFsChangeStamp(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, changeStamp(unboxString(call, args[0])));
 }
 
-function _vmExecFileResult(r: ExecFileResult): RaiserValue {
-	return _toVm(hostObject(
+function _vmExecFileResult(call: HostCall, r: ExecFileResult): RaiserValue {
+	return _toVm(call, hostObject(
 		["started", "pipeOk", "exitCode", "signal", "output", "errorOutput", "startErrno"],
 		[
 			hostValue(boxBool(r.started)), hostValue(boxBool(r.pipeOk)), hostValue(boxInt(r.exitCode as number)), hostValue(boxInt(r.signal)),
@@ -343,40 +333,40 @@ function _vmExecFileResult(r: ExecFileResult): RaiserValue {
 	));
 }
 
-function _stdProcessCaptureShell(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	return _vmExecFileResult(compileTimeCapture(slots, "captureShell", [unboxString(args[0])]));
+function _stdProcessCaptureShell(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmExecFileResult(call, compileTimeCapture(slots, "captureShell", [unboxString(call, args[0])]));
 }
 
-function _stdProcessCaptureArgv(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	return _vmExecFileResult(compileTimeCapture(slots, "captureArgv", [unboxString(args[0]), unboxString(args[2]), ..._unboxStringArrayArg(args[1])]));
+function _stdProcessCaptureArgv(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmExecFileResult(call, compileTimeCapture(slots, "captureArgv", [unboxString(call, args[0]), unboxString(call, args[2]), ..._unboxStringArrayArg(call, args[1])]));
 }
 
-function _stdProcessRunInherited(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _stdProcessRunInherited(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	registerCompileTimeProcess(slots);
-	return boxFloat(runInherited(unboxString(args[0]), _unboxStringArrayArg(args[1])));
+	return boxFloat(runInherited(unboxString(call, args[0]), _unboxStringArrayArg(call, args[1])));
 }
 
-function _stdProcessSpawnUnsupported(args: RaiserValue[]): RaiserValue {
+function _stdProcessSpawnUnsupported(call: HostCall, args: RaiserValue[]): RaiserValue {
 	return boxBool(spawnUnsupported(unboxInt(args[0]) as int32));
 }
 
-function _stdProcessSetEnv(args: RaiserValue[]): RaiserValue {
-	return boxBool(machineEnv.set(unboxString(args[0]), unboxString(args[1])));
+function _stdProcessSetEnv(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxBool(machineEnv.set(unboxString(call, args[0]), unboxString(call, args[1])));
 }
 
-function _stdProcessUnsetEnv(args: RaiserValue[]): RaiserValue {
-	return boxBool(machineEnv.delete(unboxString(args[0])));
+function _stdProcessUnsetEnv(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxBool(machineEnv.delete(unboxString(call, args[0])));
 }
 
-function _stdProcessExecFileResult(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	return _vmExecFileResult(compileTimeCapture(slots, "execFileResult", [unboxString(args[0]), args.length > 2 ? unboxString(args[2]) : "", ...(args.length > 1 ? _unboxStringArrayArg(args[1]) : [])]));
+function _stdProcessExecFileResult(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmExecFileResult(call, compileTimeCapture(slots, "execFileResult", [unboxString(call, args[0]), args.length > 2 ? unboxString(call, args[2]) : "", ...(args.length > 1 ? _unboxStringArrayArg(call, args[1]) : [])]));
 }
 
 // --- Network ---
 
-function _hostFetchOptions(v: RaiserValue): FetchOptions | null {
+function _hostFetchOptions(call: HostCall, v: RaiserValue): FetchOptions | null {
 	if (v.kind == RaiserValueKind.Nil) return null;
-	const options = _hostValueOf(v);
+	const options = _hostValueOf(call, v);
 	const headers = options.field("headers");
 	return {
 		method: options.field("method").text(),
@@ -405,14 +395,14 @@ async function _settleFetch(promise: HostPromise, url: string, options: FetchOpt
 }
 
 // The guest's `fetch`: a promise the C fetch settles on a later turn of the host's loop.
-export function stdFetchRequest(args: RaiserValue[]): RaiserValue {
-	const promise = hostPromise();
-	asyncCheck(_settleFetch(promise, unboxString(args[0]), _hostFetchOptions(args[1])));
+export function stdFetchRequest(call: HostCall, args: RaiserValue[]): RaiserValue {
+	const promise = hostPromise(call);
+	asyncCheck(_settleFetch(promise, unboxString(call, args[0]), _hostFetchOptions(call, args[1])));
 	return hostPromiseValue(promise);
 }
 
-export function stdFetchRequestSync(args: RaiserValue[]): RaiserValue {
-	return _toVm(_fetchReplied(fetchSync(unboxString(args[0]), _hostFetchOptions(args[1]))));
+export function stdFetchRequestSync(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _toVm(call, _fetchReplied(fetchSync(unboxString(call, args[0]), _hostFetchOptions(call, args[1]))));
 }
 
 // --- WebSocket ---
@@ -422,9 +412,9 @@ export function stdFetchRequestSync(args: RaiserValue[]): RaiserValue {
 const _wsLinks: Map<int32, WsClient> = new Map<int32, WsClient>();
 let _wsNextLink: int32 = 1;
 
-function _wsOptions(v: RaiserValue): ConnectOptions | null {
+function _wsOptions(call: HostCall, v: RaiserValue): ConnectOptions | null {
 	if (v.kind == RaiserValueKind.Nil) return null;
-	const options = _hostValueOf(v);
+	const options = _hostValueOf(call, v);
 	return {
 		subprotocols: _hostTexts(options.field("subprotocols")),
 		extraHeaders: _hostTexts(options.field("extraHeaders")),
@@ -508,61 +498,61 @@ async function _wsSettleClose(promise: HostPromise, link: int32, ws: WsClient, c
 	resolveHostPromise(promise, _wsReplied(_wsStateAfter(link, ws), closed));
 }
 
-function _stdWsConnect(args: RaiserValue[]): RaiserValue {
-	const promise = hostPromise();
-	asyncCheck(_wsSettleConnect(promise, unboxString(args[0]), _wsOptions(args[1])));
+function _stdWsConnect(call: HostCall, args: RaiserValue[]): RaiserValue {
+	const promise = hostPromise(call);
+	asyncCheck(_wsSettleConnect(promise, unboxString(call, args[0]), _wsOptions(call, args[1])));
 	return hostPromiseValue(promise);
 }
 
-function _stdWsConnectSync(args: RaiserValue[]): RaiserValue {
-	return _toVm(_wsLinked(wsConnectSync(unboxString(args[0]), _wsOptions(args[1]))));
+function _stdWsConnectSync(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _toVm(call, _wsLinked(wsConnectSync(unboxString(call, args[0]), _wsOptions(call, args[1]))));
 }
 
-function _stdWsSend(args: RaiserValue[]): RaiserValue {
-	const promise = hostPromise();
+function _stdWsSend(call: HostCall, args: RaiserValue[]): RaiserValue {
+	const promise = hostPromise(call);
 	const link = _wsLinkOf(args[0]);
 	if (!_wsLinks.has(link)) resolveHostPromise(promise, _wsGoneReplied("send"));
-	else asyncCheck(_wsSettleSend(promise, link, _wsLinks.get(link)!, unboxBool(args[1]), unboxString(args[2])));
+	else asyncCheck(_wsSettleSend(promise, link, _wsLinks.get(link)!, unboxBool(args[1]), unboxString(call, args[2])));
 	return hostPromiseValue(promise);
 }
 
-function _stdWsSendSync(args: RaiserValue[]): RaiserValue {
+function _stdWsSendSync(call: HostCall, args: RaiserValue[]): RaiserValue {
 	const link = _wsLinkOf(args[0]);
-	if (!_wsLinks.has(link)) return _toVm(_wsGoneReplied("send"));
+	if (!_wsLinks.has(link)) return _toVm(call, _wsGoneReplied("send"));
 	const ws = _wsLinks.get(link)!;
-	const payload = unboxString(args[2]);
+	const payload = unboxString(call, args[2]);
 	const sent = unboxBool(args[1]) ? ws.wsSendBinarySync(wsStringToBytes(payload)) : ws.wsSendTextSync(payload);
-	return _toVm(_wsReplied(_wsStateAfter(link, ws), sent));
+	return _toVm(call, _wsReplied(_wsStateAfter(link, ws), sent));
 }
 
-function _stdWsRecv(args: RaiserValue[]): RaiserValue {
-	const promise = hostPromise();
+function _stdWsRecv(call: HostCall, args: RaiserValue[]): RaiserValue {
+	const promise = hostPromise(call);
 	const link = _wsLinkOf(args[0]);
 	if (!_wsLinks.has(link)) resolveHostPromise(promise, _wsGoneReceived());
 	else asyncCheck(_wsSettleRecv(promise, link, _wsLinks.get(link)!));
 	return hostPromiseValue(promise);
 }
 
-function _stdWsRecvSync(args: RaiserValue[]): RaiserValue {
+function _stdWsRecvSync(call: HostCall, args: RaiserValue[]): RaiserValue {
 	const link = _wsLinkOf(args[0]);
-	if (!_wsLinks.has(link)) return _toVm(_wsGoneReceived());
+	if (!_wsLinks.has(link)) return _toVm(call, _wsGoneReceived());
 	const ws = _wsLinks.get(link)!;
-	return _toVm(_wsReceived(_wsStateAfter(link, ws), ws.wsRecvSync()));
+	return _toVm(call, _wsReceived(_wsStateAfter(link, ws), ws.wsRecvSync()));
 }
 
-function _stdWsClose(args: RaiserValue[]): RaiserValue {
-	const promise = hostPromise();
+function _stdWsClose(call: HostCall, args: RaiserValue[]): RaiserValue {
+	const promise = hostPromise(call);
 	const link = _wsLinkOf(args[0]);
 	if (!_wsLinks.has(link)) resolveHostPromise(promise, _wsGoneReplied("close"));
-	else asyncCheck(_wsSettleClose(promise, link, _wsLinks.get(link)!, unboxInt(args[1]) as int32, unboxString(args[2])));
+	else asyncCheck(_wsSettleClose(promise, link, _wsLinks.get(link)!, unboxInt(args[1]) as int32, unboxString(call, args[2])));
 	return hostPromiseValue(promise);
 }
 
-function _stdWsCloseSync(args: RaiserValue[]): RaiserValue {
+function _stdWsCloseSync(call: HostCall, args: RaiserValue[]): RaiserValue {
 	const link = _wsLinkOf(args[0]);
-	if (!_wsLinks.has(link)) return _toVm(_wsGoneReplied("close"));
+	if (!_wsLinks.has(link)) return _toVm(call, _wsGoneReplied("close"));
 	const ws = _wsLinks.get(link)!;
-	return _toVm(_wsReplied(_wsStateAfter(link, ws), ws.wsCloseSync(unboxInt(args[1]) as int32, unboxString(args[2]))));
+	return _toVm(call, _wsReplied(_wsStateAfter(link, ws), ws.wsCloseSync(unboxInt(args[1]) as int32, unboxString(call, args[2]))));
 }
 
 // The network a host gives its guests: `msc run` registers it for every program, an embedder per interpreter
@@ -587,217 +577,215 @@ export function registerNetworkHosts(): void {
 
 // --- File system bridges ---
 
-function _bridgeMsFsExists(args: RaiserValue[]): RaiserValue {
-	return boxInt(exists(unboxString(args[0])) ? 1 : 0);
+function _bridgeMsFsExists(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(exists(unboxString(call, args[0])) ? 1 : 0);
 }
 
-function _bridgeMsFsRealPath(args: RaiserValue[]): RaiserValue {
-	return boxString(realpath(unboxString(args[0])));
+function _bridgeMsFsRealPath(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, realpath(unboxString(call, args[0])));
 }
 
-function _bridgeMsFsIsFile(args: RaiserValue[]): RaiserValue {
-	return boxInt(isFile(unboxString(args[0])) ? 1 : 0);
+function _bridgeMsFsIsFile(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(isFile(unboxString(call, args[0])) ? 1 : 0);
 }
 
-function _bridgeMsFsIsDir(args: RaiserValue[]): RaiserValue {
-	return boxInt(isDir(unboxString(args[0])) ? 1 : 0);
+function _bridgeMsFsIsDir(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(isDir(unboxString(call, args[0])) ? 1 : 0);
 }
 
-function _bridgeMsFsIsExecutable(args: RaiserValue[]): RaiserValue {
-	return boxInt(isExecutable(unboxString(args[0])) ? 1 : 0);
+function _bridgeMsFsIsExecutable(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(isExecutable(unboxString(call, args[0])) ? 1 : 0);
 }
 
-function _bridgeMsFsFileSize(args: RaiserValue[]): RaiserValue {
-	return boxInt(fileSize(unboxString(args[0])));
+function _bridgeMsFsFileSize(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(fileSize(unboxString(call, args[0])));
 }
 
-function _bridgeMsFsModifiedTime(args: RaiserValue[]): RaiserValue {
-	return boxInt(modifiedTime(unboxString(args[0])));
+function _bridgeMsFsModifiedTime(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(modifiedTime(unboxString(call, args[0])));
 }
 
-function _bridgeMsFsChangedTime(args: RaiserValue[]): RaiserValue {
-	return boxInt(changedTime(unboxString(args[0])));
+function _bridgeMsFsChangedTime(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(changedTime(unboxString(call, args[0])));
 }
 
-function _bridgeMsFsChmod(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const r = chmod(unboxString(args[0]), unboxInt(args[1]) as int32);
+function _bridgeMsFsChmod(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const r = chmod(unboxString(call, args[0]), unboxInt(args[1]) as int32);
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
-function _bridgeMsFsChangeStamp(args: RaiserValue[]): RaiserValue {
-	return boxString(changeStamp(unboxString(args[0])));
+function _bridgeMsFsChangeStamp(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, changeStamp(unboxString(call, args[0])));
 }
 
-function _bridgeMsFsReadFile(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const path = unboxString(args[0]);
+function _bridgeMsFsReadFile(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const path = unboxString(call, args[0]);
 	const r = readFileBytes(path);
 	registerCompileTimeRead(slots, resolve(path, cwd()));
 	if (r.ok) {
 		slots.lastFsErrno = 0;
-		return _vmBytesText(r.value);
+		return _vmBytesText(call, r.value);
 	}
 	_setFsErrno(slots, r.error.kind);
-	return boxString("");
+	return boxString(call, "");
 }
 
-function _bridgeMsFsLastErrno(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsFsLastErrno(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	return boxInt(slots.lastFsErrno);
 }
 
-function _bridgeMsFsWriteFileMode(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsFsWriteFileMode(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	// args[2] = the fopen mode the C native would use ("wb" overwrite,
 	// "ab" append — std/fs writeFile/appendFile pass exactly those). Honor it:
 	// ignoring the mode made appendFile silently TRUNCATE inside the VM.
-	const path = unboxString(args[0]);
-	const content = unboxString(args[1]);
-	const mode = args.length > 2 ? unboxString(args[2]) : "wb";
+	const path = unboxString(call, args[0]);
+	const content = unboxString(call, args[1]);
+	const mode = args.length > 2 ? unboxString(call, args[2]) : "wb";
 	const r = mode.startsWith("a")
 		? appendFile(path, content)
 		: mode.endsWith("x") ? writeFileExclusive(path, content) : writeFile(path, content);
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
-function _bridgeMsFsCopyFile(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const src = unboxString(args[0]);
-	const r = copyFile(src, unboxString(args[1]));
+function _bridgeMsFsCopyFile(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const src = unboxString(call, args[0]);
+	const r = copyFile(src, unboxString(call, args[1]));
 	registerCompileTimeRead(slots, resolve(src, cwd()));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
-function _bridgeMsFsCopyFileExclusive(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const src = unboxString(args[0]);
-	const r = copyFileExclusive(src, unboxString(args[1]));
+function _bridgeMsFsCopyFileExclusive(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const src = unboxString(call, args[0]);
+	const r = copyFileExclusive(src, unboxString(call, args[1]));
 	registerCompileTimeRead(slots, resolve(src, cwd()));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
-function _bridgeMsFsMkdir(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const r = mkdir(unboxString(args[0]));
+function _bridgeMsFsMkdir(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const r = mkdir(unboxString(call, args[0]));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
-function _bridgeMsFsMkdirExclusive(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const r = mkdirExclusive(unboxString(args[0]));
+function _bridgeMsFsMkdirExclusive(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const r = mkdirExclusive(unboxString(call, args[0]));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
-function _bridgeMsFsRmdir(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const r = rmdir(unboxString(args[0]));
+function _bridgeMsFsRmdir(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const r = rmdir(unboxString(call, args[0]));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
-function _bridgeMsFsRemove(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const r = remove(unboxString(args[0]));
+function _bridgeMsFsRemove(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const r = remove(unboxString(call, args[0]));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
-function _bridgeMsFsRename(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const r = rename(unboxString(args[0]), unboxString(args[1]));
+function _bridgeMsFsRename(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const r = rename(unboxString(call, args[0]), unboxString(call, args[1]));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
-function _bridgeMsFsSymlink(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const r = symlink(unboxString(args[0]), unboxString(args[1]));
+function _bridgeMsFsSymlink(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const r = symlink(unboxString(call, args[0]), unboxString(call, args[1]));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
-function _bridgeMsFsReadDirEntries(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsFsReadDirEntries(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	// C contract: returns lines separated by "\n", empty on error
 	// (caller polls errno). MS readDir returns string[]; join with "\n".
 	// readDir returns [] silently on failure — pre-check via
 	// exists+isDir so callers polling errno see a non-zero value when path
 	// is missing or not a directory.
-	const path = unboxString(args[0]);
+	const path = unboxString(call, args[0]);
 	if (!exists(path) || !isDir(path)) {
 		_setFsErrno(slots, IoErrorKind.NotFound);
-		return boxString("");
+		return boxString(call, "");
 	}
 	slots.lastFsErrno = 0;
 	const entries = readDir(path);
-	return boxString(entries.join("\n"));
+	return boxString(call, entries.join("\n"));
 }
 
 // --- Process bridges ---
 
-function _bridgeMsProcessCwd(args: RaiserValue[]): RaiserValue {
-	return boxString(cwd());
+function _bridgeMsProcessCwd(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, cwd());
 }
 
-function _bridgeMsProcessPlatform(args: RaiserValue[]): RaiserValue {
-	return boxString(platform);
+function _bridgeMsProcessPlatform(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, platform);
 }
 
-function _bridgeMsProcessArch(args: RaiserValue[]): RaiserValue {
-	return boxString(arch);
+function _bridgeMsProcessArch(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, arch);
 }
 
-function _bridgeMsProcessExecPath(args: RaiserValue[]): RaiserValue {
-	return boxString(execPath());
+function _bridgeMsProcessExecPath(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, execPath());
 }
 
-function _bridgeMsProcessPid(args: RaiserValue[]): RaiserValue {
+function _bridgeMsProcessPid(call: HostCall, args: RaiserValue[]): RaiserValue {
 	return boxInt(ownPid);
 }
 
-function _bridgeMsProcessGetEnv(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const name = unboxString(args[0]);
+function _bridgeMsProcessGetEnv(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const name = unboxString(call, args[0]);
 	registerCompileTimeEnv(slots, name);
-	return boxString(env.get(name));
+	return boxString(call, env.get(name));
 }
 
 // Spawn-result state machine. The MS wrapper calls msProcessSpawnSync(cmd)
 // to run the child, then polls these getters individually for status.
 
 
-function _bridgeMsProcessSpawnSync(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const r = compileTimeCapture(slots, "exec", [unboxString(args[0])]);
+function _bridgeMsProcessSpawnSync(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const r = compileTimeCapture(slots, "exec", [unboxString(call, args[0])]);
 	slots.spawnStdout = r.output;
 	slots.spawnStderr = r.errorOutput;
 	slots.spawnExitCode = r.exitCode as number;
 	slots.spawnSignal = r.signal;
 	slots.spawnOk = r.started ? 1 : 0;
 	slots.spawnPipeOk = r.pipeOk ? 1 : 0;
-	return boxString(slots.spawnStdout);
+	return boxString(call, slots.spawnStdout);
 }
 
-function _bridgeMsProcSpawnGetOk(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsProcSpawnGetOk(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	return boxInt(slots.spawnOk);
 }
 
-function _bridgeMsProcSpawnGetPipeOk(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsProcSpawnGetPipeOk(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	return boxInt(slots.spawnPipeOk);
 }
 
-function _bridgeMsProcSpawnGetErrno(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsProcSpawnGetErrno(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	return boxInt(slots.spawnErrno);
 }
 
-function _bridgeMsProcSpawnGetUnsupported(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsProcSpawnGetUnsupported(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	return boxInt(spawnUnsupported(slots.spawnErrno as int32) ? 1 : 0);
 }
 
-function _bridgeMsProcSpawnGetExitCode(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsProcSpawnGetExitCode(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	return boxInt(slots.spawnExitCode);
 }
 
-function _bridgeMsProcSpawnGetSignal(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsProcSpawnGetSignal(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	return boxInt(slots.spawnSignal);
 }
 
-function _bridgeMsProcSpawnGetStderr(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	return boxString(slots.spawnStderr);
+function _bridgeMsProcSpawnGetStderr(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, slots.spawnStderr);
 }
 
 // --- Process bridges (envvars get/exists/put/del all registered; execCmdEx
 // registered behind the danger flag; quit is deliberately NOT an op — exit is
 // handled at the codegen tier, see the Halt intercept) ---
 
-function _bridgeMsProcessArgv(args: RaiserValue[]): RaiserValue {
-	const heapOrNull = activeHostArrayHeap();
-	if (heapOrNull == null) return raiserNil();
-	const heap: RaiserArrayHeap = heapOrNull;
+function _bridgeMsProcessArgv(call: HostCall, args: RaiserValue[]): RaiserValue {
+	const heap = call.arrayHeap;
 	const h = heapAllocArray(heap);
-	const program = activeProgramArgv();
+	const program = call.programArgv;
 	if (program != null) {
 		for (const a of program) {
 			heapArrayPush(heap, h, heapAllocStoredString(heap, a));
@@ -810,13 +798,11 @@ function _bridgeMsProcessArgv(args: RaiserValue[]): RaiserValue {
 	return raiserArray(h);
 }
 
-function _bridgeMsProcessSelfCommand(args: RaiserValue[]): RaiserValue {
-	const heapOrNull = activeHostArrayHeap();
-	if (heapOrNull == null) return raiserNil();
-	const heap: RaiserArrayHeap = heapOrNull;
-	const command = activeSelfCommand();
+function _bridgeMsProcessSelfCommand(call: HostCall, args: RaiserValue[]): RaiserValue {
+	const heap = call.arrayHeap;
+	const command = call.selfCommand;
 	if (command == null) {
-		raiseFromHost("selfCommand has no program to start again: only a program run by `msc run` or `msc x` has one", true);
+		raiseFromHost(call, "selfCommand has no program to start again: only a program run by `msc run` or `msc x` has one", true);
 		return raiserNil();
 	}
 	const h = heapAllocArray(heap);
@@ -824,45 +810,43 @@ function _bridgeMsProcessSelfCommand(args: RaiserValue[]): RaiserValue {
 	return raiserArray(h);
 }
 
-function _bridgeMsProcessSetEnv(args: RaiserValue[]): RaiserValue {
-	return boxInt(machineEnv.set(unboxString(args[0]), unboxString(args[1])) ? 1 : 0);
+function _bridgeMsProcessSetEnv(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(machineEnv.set(unboxString(call, args[0]), unboxString(call, args[1])) ? 1 : 0);
 }
 
-function _bridgeMsProcessUnsetEnv(args: RaiserValue[]): RaiserValue {
-	return boxInt(machineEnv.delete(unboxString(args[0])) ? 1 : 0);
+function _bridgeMsProcessUnsetEnv(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(machineEnv.delete(unboxString(call, args[0])) ? 1 : 0);
 }
 
-function _bridgeMsProcessEnvAt(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsProcessEnvAt(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	registerCompileTimeProcess(slots);
 	const variables = envPairs();
 	const names = variables.keys().toArray();
 	const index = unboxInt(args[0]);
-	return boxString(index < names.length ? `${names[index]}=${variables.get(names[index]) ?? ""}` : "");
+	return boxString(call, index < names.length ? `${names[index]}=${variables.get(names[index]) ?? ""}` : "");
 }
 
-function _unboxStringArrayArg(v: RaiserValue): string[] {
+function _unboxStringArrayArg(call: HostCall, v: RaiserValue): string[] {
 	const out: string[] = [];
 	if (v.kind != RaiserValueKind.Array) return out;
-	const heapOrNull = activeHostArrayHeap();
-	if (heapOrNull == null) return out;
-	const heap: RaiserArrayHeap = heapOrNull;
+	const heap = call.arrayHeap;
 	const n = heapArrayLen(heap, v.intVal);
 	let i = 0;
 	while (i < n) {
-		out.push(unboxString(heapArrayGet(heap, v.intVal, i)));
+		out.push(unboxString(call, heapArrayGet(heap, v.intVal, i)));
 		i = i + 1;
 	}
 	return out;
 }
 
-function _bridgeMsProcessExecFile(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsProcessExecFile(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	registerCompileTimeProcess(slots);
-	const r = execFile(unboxString(args[0]), _unboxStringArrayArg(args[1]));
+	const r = execFile(unboxString(call, args[0]), _unboxStringArrayArg(call, args[1]));
 	return boxInt(r);
 }
 
-function _bridgeMsProcessSpawnSyncArgv(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const r = compileTimeCapture(slots, "execFileResult", [unboxString(args[0]), unboxString(args[2]), ..._unboxStringArrayArg(args[1])]);
+function _bridgeMsProcessSpawnSyncArgv(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const r = compileTimeCapture(slots, "execFileResult", [unboxString(call, args[0]), unboxString(call, args[2]), ..._unboxStringArrayArg(call, args[1])]);
 	slots.spawnStdout = r.output;
 	slots.spawnStderr = r.errorOutput;
 	slots.spawnExitCode = r.exitCode as number;
@@ -870,7 +854,7 @@ function _bridgeMsProcessSpawnSyncArgv(slots: HostSlots, args: RaiserValue[]): R
 	slots.spawnOk = r.started ? 1 : 0;
 	slots.spawnPipeOk = r.pipeOk ? 1 : 0;
 	slots.spawnErrno = r.startErrno;
-	return boxString(slots.spawnStdout);
+	return boxString(call, slots.spawnStdout);
 }
 
 
@@ -880,10 +864,10 @@ function _bridgeMsProcessSpawnSyncArgv(slots: HostSlots, args: RaiserValue[]): R
 // reaps whatever the program left open when its run ends.
 
 
-function _childOf(slots: HostSlots, v: RaiserValue): ChildCore | null {
+function _childOf(call: HostCall, slots: HostSlots, v: RaiserValue): ChildCore | null {
 	const id = unboxInt(v) as int64;
 	const child = id >= 1 && id <= slots.children.length ? slots.children[id - 1] : null;
-	if (child == null) raiseFromHost(`ChildProcess handle ${id} is not a live child of this run`, true);
+	if (child == null) raiseFromHost(call, `ChildProcess handle ${id} is not a live child of this run`, true);
 	return child;
 }
 
@@ -902,96 +886,96 @@ function _trackHostChild(slots: HostSlots, started: Result<ChildCore, int32>): R
 	return raiserInt(slots.children.length as int64);
 }
 
-function _bridgeMsProcChildSpawn(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsProcChildSpawn(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	registerCompileTimeProcess(slots);
 	return _trackHostChild(slots, spawnChild(
-		unboxString(args[0]), _unboxStringArrayArg(args[1]),
-		unboxString(args[2]), unboxInt(args[3]) as int32, null,
+		unboxString(call, args[0]), _unboxStringArrayArg(call, args[1]),
+		unboxString(call, args[2]), unboxInt(args[3]) as int32, null,
 	));
 }
 
-function _bridgeMsProcChildSpawnEnv(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsProcChildSpawnEnv(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	registerCompileTimeProcess(slots);
 	return _trackHostChild(slots, spawnChild(
-		unboxString(args[0]), _unboxStringArrayArg(args[1]),
-		unboxString(args[2]), unboxInt(args[3]) as int32,
-		_unboxStringArrayArg(args[4]),
+		unboxString(call, args[0]), _unboxStringArrayArg(call, args[1]),
+		unboxString(call, args[2]), unboxInt(args[3]) as int32,
+		_unboxStringArrayArg(call, args[4]),
 	));
 }
 
-function _bridgeMsProcChildIsUnsupported(args: RaiserValue[]): RaiserValue {
+function _bridgeMsProcChildIsUnsupported(call: HostCall, args: RaiserValue[]): RaiserValue {
 	return boxInt(spawnUnsupported(-(unboxInt(args[0]) as int32)) ? 1 : 0);
 }
 
-function _bridgeMsProcChildPid(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const c = _childOf(slots, args[0]);
+function _bridgeMsProcChildPid(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const c = _childOf(call, slots, args[0]);
 	return c == null ? raiserNil() : boxInt(c.pid);
 }
 
-function _bridgeMsProcChildErrno(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const c = _childOf(slots, args[0]);
+function _bridgeMsProcChildErrno(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const c = _childOf(call, slots, args[0]);
 	return c == null ? raiserNil() : boxInt(c.lastErrno);
 }
 
-function _bridgeMsProcChildWritten(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const c = _childOf(slots, args[0]);
+function _bridgeMsProcChildWritten(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const c = _childOf(call, slots, args[0]);
 	return c == null ? raiserNil() : raiserInt(c.written);
 }
 
-function _bridgeMsProcChildWrite(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const c = _childOf(slots, args[0]);
-	return c == null ? raiserNil() : boxInt(c.write(unboxString(args[1]), unboxInt(args[2]) as int64));
+function _bridgeMsProcChildWrite(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const c = _childOf(call, slots, args[0]);
+	return c == null ? raiserNil() : boxInt(c.write(unboxString(call, args[1]), unboxInt(args[2]) as int64));
 }
 
-function _bridgeMsProcChildCloseStdin(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const c = _childOf(slots, args[0]);
+function _bridgeMsProcChildCloseStdin(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const c = _childOf(call, slots, args[0]);
 	if (c != null) c.closeStdin();
 	return raiserNil();
 }
 
-function _bridgeMsProcChildRead(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const c = _childOf(slots, args[0]);
+function _bridgeMsProcChildRead(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const c = _childOf(call, slots, args[0]);
 	return c == null ? raiserNil() : boxInt(c.read(unboxInt(args[1]) as int32, unboxInt(args[2]) as int64));
 }
 
-function _bridgeMsProcChildTake(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const c = _childOf(slots, args[0]);
-	return c == null ? raiserNil() : boxString(c.take(unboxInt(args[1]) as int32));
+function _bridgeMsProcChildTake(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const c = _childOf(call, slots, args[0]);
+	return c == null ? raiserNil() : boxString(call, c.take(unboxInt(args[1]) as int32));
 }
 
-function _bridgeMsProcChildWait(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const c = _childOf(slots, args[0]);
+function _bridgeMsProcChildWait(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const c = _childOf(call, slots, args[0]);
 	return c == null ? raiserNil() : boxInt(c.wait(unboxInt(args[1]) as int64));
 }
 
-function _bridgeMsProcChildKill(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const c = _childOf(slots, args[0]);
+function _bridgeMsProcChildKill(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const c = _childOf(call, slots, args[0]);
 	return c == null ? raiserNil() : boxInt(c.kill());
 }
 
-function _bridgeMsProcChildExitCode(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const c = _childOf(slots, args[0]);
+function _bridgeMsProcChildExitCode(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const c = _childOf(call, slots, args[0]);
 	return c == null ? raiserNil() : boxInt(c.exitCode() as number);
 }
 
-function _bridgeMsProcChildSignal(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const c = _childOf(slots, args[0]);
+function _bridgeMsProcChildSignal(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const c = _childOf(call, slots, args[0]);
 	return c == null ? raiserNil() : boxInt(c.signal());
 }
 
-function _bridgeMsProcChildPeakRss(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const c = _childOf(slots, args[0]);
+function _bridgeMsProcChildPeakRss(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const c = _childOf(call, slots, args[0]);
 	return c == null ? raiserNil() : boxInt(c.peakRss() as number);
 }
 
-function _bridgeMsProcChildClose(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const c = _childOf(slots, args[0]);
+function _bridgeMsProcChildClose(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const c = _childOf(call, slots, args[0]);
 	if (c != null) c.close();
 	return raiserNil();
 }
 
-function _bridgeMsProcChildFree(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const c = _childOf(slots, args[0]);
+function _bridgeMsProcChildFree(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const c = _childOf(call, slots, args[0]);
 	if (c != null) {
 		c.close();
 		slots.children[(unboxInt(args[0]) as int64) - 1] = null;
@@ -1004,8 +988,8 @@ function _bridgeMsProcChildFree(slots: HostSlots, args: RaiserValue[]): RaiserVa
 // reached through msc's own std/io import — writeStdout/Stderr flush
 // immediately (LSP framing), readLine strips \n or \r\n.
 
-function _bridgeMsReadLine(args: RaiserValue[]): RaiserValue {
-	return boxString(readLine());
+function _bridgeMsReadLine(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, readLine());
 }
 
 function _bridgeMsReadBytes(vm: RaiserVM): void {
@@ -1013,26 +997,26 @@ function _bridgeMsReadBytes(vm: RaiserVM): void {
 	hostReturn(vm, raiserArray(heapAllocBytesOf(vm.arrayHeap, bufferData(bytes) as int64, bytes.length as int64)));
 }
 
-function _bridgeMsStdinHasData(args: RaiserValue[]): RaiserValue {
+function _bridgeMsStdinHasData(call: HostCall, args: RaiserValue[]): RaiserValue {
 	return boxInt(stdinHasData() ? 1 : 0);
 }
 
-function _bridgeMsWriteStdout(args: RaiserValue[]): RaiserValue {
-	writeStdout(unboxString(args[0]));
+function _bridgeMsWriteStdout(call: HostCall, args: RaiserValue[]): RaiserValue {
+	writeStdout(unboxString(call, args[0]));
 	return raiserNil();
 }
 
-function _bridgeMsWriteStderr(args: RaiserValue[]): RaiserValue {
-	writeStderr(unboxString(args[0]));
+function _bridgeMsWriteStderr(call: HostCall, args: RaiserValue[]): RaiserValue {
+	writeStderr(unboxString(call, args[0]));
 	return raiserNil();
 }
 
-function _bridgeMsEprintln(args: RaiserValue[]): RaiserValue {
-	writeStderr(unboxString(args[0]) + "\n");
+function _bridgeMsEprintln(call: HostCall, args: RaiserValue[]): RaiserValue {
+	writeStderr(unboxString(call, args[0]) + "\n");
 	return raiserNil();
 }
 
-function _bridgeMsStdinDisableBuffering(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsStdinDisableBuffering(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	stdinDisableBuffering();
 	return raiserNil();
 }
@@ -1042,62 +1026,62 @@ function _bridgeMsStdinDisableBuffering(slots: HostSlots, args: RaiserValue[]): 
 // the handle a closed or failed open leaves, and answers as no archive does.
 
 
-function _zipReaderOf(slots: HostSlots, v: RaiserValue): ZipReader | null {
+function _zipReaderOf(call: HostCall, slots: HostSlots, v: RaiserValue): ZipReader | null {
 	const id = unboxInt(v) as int64;
 	if (id == 0) return null;
 	const reader = id >= 1 && id <= slots.zipReaders.length ? slots.zipReaders[id - 1] : null;
-	if (reader == null) raiseFromHost(`zip reader handle ${id} is not an open archive of this run`, true);
+	if (reader == null) raiseFromHost(call, `zip reader handle ${id} is not an open archive of this run`, true);
 	return reader;
 }
 
-function _zipWriterOf(slots: HostSlots, v: RaiserValue): ZipWriter | null {
+function _zipWriterOf(call: HostCall, slots: HostSlots, v: RaiserValue): ZipWriter | null {
 	const id = unboxInt(v) as int64;
 	if (id == 0) return null;
 	const writer = id >= 1 && id <= slots.zipWriters.length ? slots.zipWriters[id - 1] : null;
-	if (writer == null) raiseFromHost(`zip writer handle ${id} is not an open writer of this run`, true);
+	if (writer == null) raiseFromHost(call, `zip writer handle ${id} is not an open writer of this run`, true);
 	return writer;
 }
 
-function _bridgeMsZipReaderOpen(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsZipReaderOpen(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	const reader = new ZipReader();
-	if (!reader.start(unboxString(args[0]).asBytes())) return raiserInt(0);
+	if (!reader.start(unboxString(call, args[0]).asBytes())) return raiserInt(0);
 	slots.zipReaders.push(reader);
 	return raiserInt(slots.zipReaders.length as int64);
 }
 
-function _bridgeMsZipReaderCount(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const reader = _zipReaderOf(slots, args[0]);
+function _bridgeMsZipReaderCount(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const reader = _zipReaderOf(call, slots, args[0]);
 	return boxInt(reader != null ? reader.count() : -1);
 }
 
-function _bridgeMsZipReaderEntryName(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const reader = _zipReaderOf(slots, args[0]);
-	return boxString(reader != null ? reader.entryName(unboxInt(args[1]) as int32) : "");
+function _bridgeMsZipReaderEntryName(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const reader = _zipReaderOf(call, slots, args[0]);
+	return boxString(call, reader != null ? reader.entryName(unboxInt(args[1]) as int32) : "");
 }
 
-function _bridgeMsZipReaderEntrySize(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const reader = _zipReaderOf(slots, args[0]);
+function _bridgeMsZipReaderEntrySize(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const reader = _zipReaderOf(call, slots, args[0]);
 	return raiserInt(reader != null ? reader.entrySize(unboxInt(args[1]) as int32) : -1);
 }
 
-function _bridgeMsZipReaderEntryIsDir(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const reader = _zipReaderOf(slots, args[0]);
+function _bridgeMsZipReaderEntryIsDir(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const reader = _zipReaderOf(call, slots, args[0]);
 	return boxInt(reader != null ? reader.entryIsDir(unboxInt(args[1]) as int32) : -1);
 }
 
-function _bridgeMsZipReaderFind(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const reader = _zipReaderOf(slots, args[0]);
-	return boxInt(reader != null ? reader.find(unboxString(args[1])) : -1);
+function _bridgeMsZipReaderFind(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const reader = _zipReaderOf(call, slots, args[0]);
+	return boxInt(reader != null ? reader.find(unboxString(call, args[1])) : -1);
 }
 
-function _bridgeMsZipReaderExtract(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const reader = _zipReaderOf(slots, args[0]);
+function _bridgeMsZipReaderExtract(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const reader = _zipReaderOf(call, slots, args[0]);
 	const data = reader != null ? reader.extract(unboxInt(args[1]) as int32) : null;
-	return boxString(data != null ? rawString(data) : "");
+	return boxString(call, data != null ? rawString(data) : "");
 }
 
-function _bridgeMsZipReaderClose(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const reader = _zipReaderOf(slots, args[0]);
+function _bridgeMsZipReaderClose(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const reader = _zipReaderOf(call, slots, args[0]);
 	if (reader != null) {
 		reader.close();
 		slots.zipReaders[(unboxInt(args[0]) as int64) - 1] = null;
@@ -1105,27 +1089,27 @@ function _bridgeMsZipReaderClose(slots: HostSlots, args: RaiserValue[]): RaiserV
 	return raiserNil();
 }
 
-function _bridgeMsZipWriterNew(slots: HostSlots, args: RaiserValue[]): RaiserValue {
+function _bridgeMsZipWriterNew(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	const writer = new ZipWriter();
 	if (!writer.isOpen()) return raiserInt(0);
 	slots.zipWriters.push(writer);
 	return raiserInt(slots.zipWriters.length as int64);
 }
 
-function _bridgeMsZipWriterAdd(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const writer = _zipWriterOf(slots, args[0]);
-	const added = writer != null && writer.add(unboxString(args[1]), unboxString(args[2]).asBytes(), unboxInt(args[3]) as int32);
+function _bridgeMsZipWriterAdd(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const writer = _zipWriterOf(call, slots, args[0]);
+	const added = writer != null && writer.add(unboxString(call, args[1]), unboxString(call, args[2]).asBytes(), unboxInt(args[3]) as int32);
 	return boxInt(added ? 0 : -1);
 }
 
-function _bridgeMsZipWriterFinalize(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const writer = _zipWriterOf(slots, args[0]);
+function _bridgeMsZipWriterFinalize(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const writer = _zipWriterOf(call, slots, args[0]);
 	const data = writer != null ? writer.finalize() : null;
-	return boxString(data != null ? rawString(data) : "");
+	return boxString(call, data != null ? rawString(data) : "");
 }
 
-function _bridgeMsZipWriterClose(slots: HostSlots, args: RaiserValue[]): RaiserValue {
-	const writer = _zipWriterOf(slots, args[0]);
+function _bridgeMsZipWriterClose(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	const writer = _zipWriterOf(call, slots, args[0]);
 	if (writer != null) {
 		writer.close();
 		slots.zipWriters[(unboxInt(args[0]) as int64) - 1] = null;
@@ -1135,17 +1119,17 @@ function _bridgeMsZipWriterClose(slots: HostSlots, args: RaiserValue[]): RaiserV
 
 // --- std/crypto bridges (hash family) ---
 
-function _bridgeMsCryptoInit(args: RaiserValue[]): RaiserValue {
+function _bridgeMsCryptoInit(call: HostCall, args: RaiserValue[]): RaiserValue {
 	return boxBool(cryptoInit());
 }
 
-function _bridgeMsCryptoCleanup(args: RaiserValue[]): RaiserValue {
+function _bridgeMsCryptoCleanup(call: HostCall, args: RaiserValue[]): RaiserValue {
 	cryptoCleanup();
 	return raiserNil();
 }
 
-function _bridgeMsCryptoHashString(args: RaiserValue[]): RaiserValue {
-	return boxString(encodedHash(unboxString(args[0]), unboxString(args[1]), unboxString(args[2])));
+function _bridgeMsCryptoHashString(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, encodedHash(unboxString(call, args[0]), unboxString(call, args[1]), unboxString(call, args[2])));
 }
 
 function _bridgeMsCryptoDigest(vm: RaiserVM): void {
@@ -1158,7 +1142,7 @@ function _bridgeMsCryptoDigest(vm: RaiserVM): void {
 	const view = (data.at as Readonly<Ptr<uint8>>)[0..data.len];
 	const digest = digestSync(algorithm as HashAlgorithm, view);
 	if (!digest.ok) {
-		raiseFromHost(`internal: the ${algorithm} digest failed on ${data.len} bytes`, true);
+		raiseFromHost(vm, `internal: the ${algorithm} digest failed on ${data.len} bytes`, true);
 		return;
 	}
 	const bytes: Readonly<Span<uint8>> = digest.value;
@@ -1170,14 +1154,14 @@ function _bridgeMsCryptoDigest(vm: RaiserVM): void {
 function _bridgeMsCryptoRandomBytes(vm: RaiserVM): void {
 	const size = hostArgInt(vm, 0);
 	if (size < 0 || size > 2147483647) {
-		raiseFromHost(`internal: the host function 'msCryptoRandomBytes' is asked for ${size} bytes`, true);
+		raiseFromHost(vm, `internal: the host function 'msCryptoRandomBytes' is asked for ${size} bytes`, true);
 		return;
 	}
 	const out = (hostReturnBytesToFill(vm, size) as Ptr<uint8>)[0..size];
 	try {
 		randomInto(out, size as int32);
 	} catch (e) {
-		raiseFromHost(e.message, false);
+		raiseFromHost(vm, e.message, false);
 	}
 }
 
@@ -1343,14 +1327,14 @@ function _bridgeSqrt(vm: RaiserVM): void { hostReturnFloat(vm, Math.sqrt(hostArg
 function _bridgeCbrt(vm: RaiserVM): void { hostReturnFloat(vm, Math.cbrt(hostArgFloat(vm, 0))); }
 function _bridgePow(vm: RaiserVM): void { hostReturnFloat(vm, Math.pow(hostArgFloat(vm, 0), hostArgFloat(vm, 1))); }
 
-function _powOverflow(): void {
-	raiseFromHost("over- or underflow", true);
+function _powOverflow(call: HostCall): void {
+	raiseFromHost(call, "over- or underflow", true);
 }
 
 function _bridgePowSigned(vm: RaiserVM, exponentMax: int64): void {
 	const exponent = hostArgInt(vm, 1);
 	if (exponent < 0) {
-		raiseFromHost(`value ${exponent} not in range 0 .. ${exponentMax}`, true);
+		raiseFromHost(vm, `value ${exponent} not in range 0 .. ${exponentMax}`, true);
 		return;
 	}
 	let result: int64 = 1;
@@ -1358,12 +1342,12 @@ function _bridgePowSigned(vm: RaiserVM, exponentMax: int64): void {
 	let rest = exponent;
 	while (true) {
 		if ((rest & 1) != 0) {
-			if (mulOverflowsI64(result, base)) { _powOverflow(); return; }
+			if (mulOverflowsI64(result, base)) { _powOverflow(vm); return; }
 			result = int64Bits((result as uint64) * (base as uint64));
 		}
 		rest = rest >> 1;
 		if (rest == 0) { hostReturnInt(vm, result); return; }
-		if (mulOverflowsI64(base, base)) { _powOverflow(); return; }
+		if (mulOverflowsI64(base, base)) { _powOverflow(vm); return; }
 		base = int64Bits((base as uint64) * (base as uint64));
 	}
 }
@@ -1665,14 +1649,14 @@ function _bridgeNumberArrayAt(vm: RaiserVM): void {
 	const idx = hostArgFloat(vm, 1);
 	const i = idx < 0.0 ? xs.length + idx : idx;
 	if (i < 0.0 || i >= xs.length) {
-		raiseFromHost(`index ${idx} out of bounds (length ${xs.length})`, true);
+		raiseFromHost(vm, `index ${idx} out of bounds (length ${xs.length})`, true);
 		return;
 	}
 	hostReturnFloat(vm, xs[i as int32]);
 }
 
 function _bridgeRaiseRange(vm: RaiserVM): void {
-	raiseFromHost(`value ${hostArg(vm, 0).intVal} not in range ${hostArg(vm, 1).intVal} .. ${hostArg(vm, 2).intVal}`, true);
+	raiseFromHost(vm, `value ${hostArg(vm, 0).intVal} not in range ${hostArg(vm, 1).intVal} .. ${hostArg(vm, 2).intVal}`, true);
 }
 
 function _hostFloat(v: RaiserValue): float64 {
@@ -1680,30 +1664,30 @@ function _hostFloat(v: RaiserValue): float64 {
 }
 
 function _bridgeRaiseRangeF(vm: RaiserVM): void {
-	raiseFromHost(`value ${_hostFloat(hostArg(vm, 0))} not in range ${hostArg(vm, 1).intVal} .. ${hostArg(vm, 2).intVal}`, true);
+	raiseFromHost(vm, `value ${_hostFloat(hostArg(vm, 0))} not in range ${hostArg(vm, 1).intVal} .. ${hostArg(vm, 2).intVal}`, true);
 }
 
 function _bridgeRaiseRangeU64(vm: RaiserVM): void {
-	raiseFromHost(`value ${hostArg(vm, 0).intVal as uint64} not in range ${hostArg(vm, 1).intVal} .. ${hostArg(vm, 2).intVal}`, true);
+	raiseFromHost(vm, `value ${hostArg(vm, 0).intVal as uint64} not in range ${hostArg(vm, 1).intVal} .. ${hostArg(vm, 2).intVal}`, true);
 }
 
 function _bridgeRaiseRangeFToU64(vm: RaiserVM): void {
-	raiseFromHost(`value ${_hostFloat(hostArg(vm, 0))} not in range 0 .. 18446744073709551615`, true);
+	raiseFromHost(vm, `value ${_hostFloat(hostArg(vm, 0))} not in range 0 .. 18446744073709551615`, true);
 }
 
 function _bridgeRaiseIndexNotInteger(vm: RaiserVM): void {
-	raiseFromHost(`index ${_hostFloat(hostArg(vm, 0))} is not an integer`, true);
+	raiseFromHost(vm, `index ${_hostFloat(hostArg(vm, 0))} is not an integer`, true);
 }
 
 function _bridgeRaiseSlice(vm: RaiserVM): void {
-	raiseFromHost(`slice ${hostArg(vm, 0).intVal}..${hostArg(vm, 1).intVal} out of bounds (length ${hostArg(vm, 2).intVal})`, true);
+	raiseFromHost(vm, `slice ${hostArg(vm, 0).intVal}..${hostArg(vm, 1).intVal} out of bounds (length ${hostArg(vm, 2).intVal})`, true);
 }
 
 function _bridgeRaiseField(vm: RaiserVM): void {
 	const labels = hostArgString(vm, 1).split("|");
 	const tag = unboxInt(hostArg(vm, 2));
 	const label = tag >= 0 && tag < labels.length ? labels[tag as int32] : "";
-	raiseFromHost(`${hostArgString(vm, 0)}${label}'`, true);
+	raiseFromHost(vm, `${hostArgString(vm, 0)}${label}'`, true);
 }
 
 function _bridgeStringArrayIndexOf(vm: RaiserVM): void {
@@ -1732,7 +1716,7 @@ function _bridgeGenericArrayCheckedIndex(vm: RaiserVM): void {
 	const idx = hostArgFloat(vm, 1);
 	const i = idx < 0.0 ? len + idx : idx;
 	if (i < 0.0 || i >= len) {
-		raiseFromHost(`index ${idx} out of bounds (length ${len})`, true);
+		raiseFromHost(vm, `index ${idx} out of bounds (length ${len})`, true);
 		return;
 	}
 	hostReturnInt(vm, i as int64);
@@ -1820,7 +1804,7 @@ function _unionRead(vm: RaiserVM, maybe: boolean): void {
 	const tag = wireGet(arrHeap, objHeap, u.intVal, "$tag").intVal;
 	if (!_unionSlotAllowed(arrHeap, hostArg(vm, 1), tag)) {
 		const label = heapArrayGet(arrHeap, hostArg(vm, 3).intVal, tag);
-		raiseFromHost(hostArgString(vm, 2) + heapStringText(arrHeap, label) + "'", true);
+		raiseFromHost(vm, hostArgString(vm, 2) + heapStringText(arrHeap, label) + "'", true);
 		return;
 	}
 	hostReturn(vm, wireGet(arrHeap, objHeap, u.intVal, "$v"));
@@ -1844,7 +1828,7 @@ function _bridgeMsCheckRangeI32(vm: RaiserVM): void {
 	const hi = _rangeBound(hostArg(vm, 2));
 	const inRange = v.kind == RaiserValueKind.Float ? v.floatVal > (lo as float64) - 1.0 && v.floatVal < (hi as float64) + 1.0 : v.intVal >= lo && v.intVal <= hi;
 	if (!inRange) {
-		raiseFromHost(`value ${v.kind == RaiserValueKind.Float ? `${v.floatVal}` : `${v.intVal}`} not in range ${lo} .. ${hi}`, true);
+		raiseFromHost(vm, `value ${v.kind == RaiserValueKind.Float ? `${v.floatVal}` : `${v.intVal}`} not in range ${lo} .. ${hi}`, true);
 		return;
 	}
 	hostReturn(vm, v.kind == RaiserValueKind.Float ? raiserInt(v.floatVal as int64) : v);
@@ -1853,7 +1837,7 @@ function _bridgeMsCheckRangeI32(vm: RaiserVM): void {
 function _bridgeMsCheckRangeI32FromU64(vm: RaiserVM): void {
 	const v = hostArg(vm, 0);
 	if (v.intVal >= 0) { _bridgeMsCheckRangeI32(vm); return; }
-	raiseFromHost(`value ${v.intVal as uint64} not in range ${_rangeBound(hostArg(vm, 1))} .. ${_rangeBound(hostArg(vm, 2))}`, true);
+	raiseFromHost(vm, `value ${v.intVal as uint64} not in range ${_rangeBound(hostArg(vm, 1))} .. ${_rangeBound(hostArg(vm, 2))}`, true);
 }
 
 function _bridgeMsCheckIndexI64(vm: RaiserVM): void {
@@ -1861,12 +1845,12 @@ function _bridgeMsCheckIndexI64(vm: RaiserVM): void {
 	if (v.kind != RaiserValueKind.Float) { hostReturn(vm, v); return; }
 	const f = v.floatVal;
 	if (!(f >= -9223372036854775808.0 && f < 9223372036854775808.0)) {
-		raiseFromHost(`value ${f} not in range -9223372036854775808 .. 9223372036854775807`, true);
+		raiseFromHost(vm, `value ${f} not in range -9223372036854775808 .. 9223372036854775807`, true);
 		return;
 	}
 	const i = f as int64;
 	if ((i as float64) != f) {
-		raiseFromHost(`index ${f} is not an integer`, true);
+		raiseFromHost(vm, `index ${f} is not an integer`, true);
 		return;
 	}
 	hostReturn(vm, raiserInt(i));
@@ -1903,7 +1887,7 @@ function _bridgeMsClosureSame(vm: RaiserVM): void {
 function _bridgeMsMaybeGet(vm: RaiserVM): void {
 	const v = hostArg(vm, 0);
 	if (v.kind == RaiserValueKind.Nil) {
-		raiseFromHost(hostArgString(vm, 1) + hostArgString(vm, 2) + "'", true);
+		raiseFromHost(vm, hostArgString(vm, 1) + hostArgString(vm, 2) + "'", true);
 		return;
 	}
 	hostReturn(vm, v);
@@ -1973,14 +1957,14 @@ export function registerRuntimeHosts(routines: HostRoutines): void {
 	addRuntimeHost(routines, "msFsFileSize",       _bridgeMsFsFileSize, HostCapability.FileRead);
 	addRuntimeHost(routines, "msFsModifiedTime",   _bridgeMsFsModifiedTime, HostCapability.FileRead);
 	// fs read/write/mutate + errno polling
-	addRuntimeHost(routines, "msFsReadFile",       (args: RaiserValue[]): RaiserValue => _bridgeMsFsReadFile(slots, args), HostCapability.FileRead);
-	addRuntimeHost(routines, "msFsLastErrno",      (args: RaiserValue[]): RaiserValue => _bridgeMsFsLastErrno(slots, args), HostCapability.FileRead);
-	addRuntimeHost(routines, "msFsWriteFileMode",  (args: RaiserValue[]): RaiserValue => _bridgeMsFsWriteFileMode(slots, args));
+	addRuntimeHost(routines, "msFsReadFile",       (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsReadFile(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "msFsLastErrno",      (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsLastErrno(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "msFsWriteFileMode",  (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsWriteFileMode(slots, call, args));
 	addRuntimeHost(routines, "msFsChangedTime",    _bridgeMsFsChangedTime, HostCapability.FileRead);
 	addRuntimeHost(routines, "msFsChangeStamp",    _bridgeMsFsChangeStamp, HostCapability.FileRead);
-	addRuntimeHost(routines, "std/fs.readFile",    (args: RaiserValue[]): RaiserValue => _stdFsReadFile(slots, args), HostCapability.FileRead);
-	addRuntimeHost(routines, "std/fs.readRaw",     (args: RaiserValue[]): RaiserValue => _stdFsReadRaw(slots, args), HostCapability.FileRead);
-	addRuntimeHost(routines, "std/fs.readLines",   (args: RaiserValue[]): RaiserValue => _stdFsReadLines(slots, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "std/fs.readFile",    (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsReadFile(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "std/fs.readRaw",     (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsReadRaw(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "std/fs.readLines",   (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsReadLines(slots, call, args), HostCapability.FileRead);
 	addRuntimeHost(routines, "std/fs.readDir",     _stdFsReadDir, HostCapability.FileRead);
 	addRuntimeHost(routines, "std/fs.exists",      _stdFsExists, HostCapability.FileRead);
 	addRuntimeHost(routines, "std/fs.isFile",      _stdFsIsFile, HostCapability.FileRead);
@@ -1995,8 +1979,8 @@ export function registerRuntimeHosts(routines: HostRoutines): void {
 	addRuntimeInPlace(routines, "std/fs.writeFileBytes", _stdFsWriteFileBytes);
 	addRuntimeHost(routines, "std/fs.appendFile",  _stdFsAppendFile);
 	addRuntimeHost(routines, "std/fs.writeLines",  _stdFsWriteLines);
-	addRuntimeHost(routines, "std/fs.copyFile",    (args: RaiserValue[]): RaiserValue => _stdFsCopyFile(slots, args));
-	addRuntimeHost(routines, "std/fs.copyFileExclusive", (args: RaiserValue[]): RaiserValue => _stdFsCopyFileExclusive(slots, args));
+	addRuntimeHost(routines, "std/fs.copyFile",    (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsCopyFile(slots, call, args));
+	addRuntimeHost(routines, "std/fs.copyFileExclusive", (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsCopyFileExclusive(slots, call, args));
 	addRuntimeHost(routines, "std/fs.writeFileExclusive", _stdFsWriteFileExclusive);
 	addRuntimeHost(routines, "std/fs.chmod",       _stdFsChmod);
 	addRuntimeHost(routines, "std/fs.mkdir",       _stdFsMkdir);
@@ -2007,32 +1991,32 @@ export function registerRuntimeHosts(routines: HostRoutines): void {
 	addRuntimeHost(routines, "std/fs.removeAll",   _stdFsRemoveAll);
 	addRuntimeHost(routines, "std/fs.rename",      _stdFsRename);
 	addRuntimeHost(routines, "std/fs.symlink",     _stdFsSymlink);
-	addRuntimeHost(routines, "msFsChmod",          (args: RaiserValue[]): RaiserValue => _bridgeMsFsChmod(slots, args));
-	addRuntimeHost(routines, "msFsCopyFile",       (args: RaiserValue[]): RaiserValue => _bridgeMsFsCopyFile(slots, args));
-	addRuntimeHost(routines, "msFsCopyFileExclusive", (args: RaiserValue[]): RaiserValue => _bridgeMsFsCopyFileExclusive(slots, args));
-	addRuntimeHost(routines, "msFsMkdir",          (args: RaiserValue[]): RaiserValue => _bridgeMsFsMkdir(slots, args));
-	addRuntimeHost(routines, "msFsMkdirExclusive", (args: RaiserValue[]): RaiserValue => _bridgeMsFsMkdirExclusive(slots, args));
-	addRuntimeHost(routines, "msFsRmdir",          (args: RaiserValue[]): RaiserValue => _bridgeMsFsRmdir(slots, args));
-	addRuntimeHost(routines, "msFsRemove",         (args: RaiserValue[]): RaiserValue => _bridgeMsFsRemove(slots, args));
-	addRuntimeHost(routines, "msFsRename",         (args: RaiserValue[]): RaiserValue => _bridgeMsFsRename(slots, args));
-	addRuntimeHost(routines, "msFsSymlink",        (args: RaiserValue[]): RaiserValue => _bridgeMsFsSymlink(slots, args));
-	addRuntimeHost(routines, "msFsReadDirEntries", (args: RaiserValue[]): RaiserValue => _bridgeMsFsReadDirEntries(slots, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "msFsChmod",          (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsChmod(slots, call, args));
+	addRuntimeHost(routines, "msFsCopyFile",       (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsCopyFile(slots, call, args));
+	addRuntimeHost(routines, "msFsCopyFileExclusive", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsCopyFileExclusive(slots, call, args));
+	addRuntimeHost(routines, "msFsMkdir",          (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsMkdir(slots, call, args));
+	addRuntimeHost(routines, "msFsMkdirExclusive", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsMkdirExclusive(slots, call, args));
+	addRuntimeHost(routines, "msFsRmdir",          (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsRmdir(slots, call, args));
+	addRuntimeHost(routines, "msFsRemove",         (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsRemove(slots, call, args));
+	addRuntimeHost(routines, "msFsRename",         (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsRename(slots, call, args));
+	addRuntimeHost(routines, "msFsSymlink",        (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsSymlink(slots, call, args));
+	addRuntimeHost(routines, "msFsReadDirEntries", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsReadDirEntries(slots, call, args), HostCapability.FileRead);
 	// process accessors
 	addRuntimeHost(routines, "msProcessCwd",       _bridgeMsProcessCwd);
 	addRuntimeHost(routines, "msProcessPlatform",  _bridgeMsProcessPlatform, HostCapability.Local);
 	addRuntimeHost(routines, "msProcessArch",      _bridgeMsProcessArch, HostCapability.Local);
 	addRuntimeHost(routines, "msProcessExecPath",  _bridgeMsProcessExecPath);
 	addRuntimeHost(routines, "msProcessPid",       _bridgeMsProcessPid, HostCapability.Local);
-	addRuntimeHost(routines, "msProcessGetEnv",    (args: RaiserValue[]): RaiserValue => _bridgeMsProcessGetEnv(slots, args));
+	addRuntimeHost(routines, "msProcessGetEnv",    (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcessGetEnv(slots, call, args));
 	// process spawn/exec
-	addRuntimeHost(routines, "msProcessSpawnSync",    (args: RaiserValue[]): RaiserValue => _bridgeMsProcessSpawnSync(slots, args));
-	addRuntimeHost(routines, "msProcSpawnGetOk",      (args: RaiserValue[]): RaiserValue => _bridgeMsProcSpawnGetOk(slots, args));
-	addRuntimeHost(routines, "msProcSpawnGetPipeOk",  (args: RaiserValue[]): RaiserValue => _bridgeMsProcSpawnGetPipeOk(slots, args));
-	addRuntimeHost(routines, "msProcSpawnGetErrno",   (args: RaiserValue[]): RaiserValue => _bridgeMsProcSpawnGetErrno(slots, args));
-	addRuntimeHost(routines, "msProcSpawnGetUnsupported", (args: RaiserValue[]): RaiserValue => _bridgeMsProcSpawnGetUnsupported(slots, args));
-	addRuntimeHost(routines, "msProcSpawnGetExitCode", (args: RaiserValue[]): RaiserValue => _bridgeMsProcSpawnGetExitCode(slots, args));
-	addRuntimeHost(routines, "msProcSpawnGetSignal",  (args: RaiserValue[]): RaiserValue => _bridgeMsProcSpawnGetSignal(slots, args));
-	addRuntimeHost(routines, "msProcSpawnGetStderr",  (args: RaiserValue[]): RaiserValue => _bridgeMsProcSpawnGetStderr(slots, args));
+	addRuntimeHost(routines, "msProcessSpawnSync",    (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcessSpawnSync(slots, call, args));
+	addRuntimeHost(routines, "msProcSpawnGetOk",      (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcSpawnGetOk(slots, call, args));
+	addRuntimeHost(routines, "msProcSpawnGetPipeOk",  (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcSpawnGetPipeOk(slots, call, args));
+	addRuntimeHost(routines, "msProcSpawnGetErrno",   (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcSpawnGetErrno(slots, call, args));
+	addRuntimeHost(routines, "msProcSpawnGetUnsupported", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcSpawnGetUnsupported(slots, call, args));
+	addRuntimeHost(routines, "msProcSpawnGetExitCode", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcSpawnGetExitCode(slots, call, args));
+	addRuntimeHost(routines, "msProcSpawnGetSignal",  (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcSpawnGetSignal(slots, call, args));
+	addRuntimeHost(routines, "msProcSpawnGetStderr",  (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcSpawnGetStderr(slots, call, args));
 	// macro Node child accessors (std/meta childCount/childAt)
 	addRuntimeInPlace(routines, "msNodeChildCount",      _bridgeMsNodeChildCount, HostCapability.Pure);
 	addRuntimeInPlace(routines, "msNodeChildAt",         _bridgeMsNodeChildAt, HostCapability.Pure);
@@ -2056,47 +2040,47 @@ export function registerRuntimeHosts(routines: HostRoutines): void {
 	addRuntimeHost(routines, "msProcessSelfCommand",  _bridgeMsProcessSelfCommand, HostCapability.Local);
 	addRuntimeHost(routines, "msProcessSetEnv",       _bridgeMsProcessSetEnv);
 	addRuntimeHost(routines, "msProcessUnsetEnv",     _bridgeMsProcessUnsetEnv);
-	addRuntimeHost(routines, "msProcessEnvAt",        (args: RaiserValue[]): RaiserValue => _bridgeMsProcessEnvAt(slots, args));
-	addRuntimeHost(routines, "msProcessExecFile",     (args: RaiserValue[]): RaiserValue => _bridgeMsProcessExecFile(slots, args));
-	addRuntimeHost(routines, "msProcessSpawnSyncArgv", (args: RaiserValue[]): RaiserValue => _bridgeMsProcessSpawnSyncArgv(slots, args));
-	addRuntimeHost(routines, "std/process.execFileResult", (args: RaiserValue[]): RaiserValue => _stdProcessExecFileResult(slots, args));
+	addRuntimeHost(routines, "msProcessEnvAt",        (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcessEnvAt(slots, call, args));
+	addRuntimeHost(routines, "msProcessExecFile",     (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcessExecFile(slots, call, args));
+	addRuntimeHost(routines, "msProcessSpawnSyncArgv", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcessSpawnSyncArgv(slots, call, args));
+	addRuntimeHost(routines, "std/process.execFileResult", (call: HostCall, args: RaiserValue[]): RaiserValue => _stdProcessExecFileResult(slots, call, args));
 	// The C tier's OS leaves, keyed by routine: a @comptime in a C build runs std/process's .cms bodies.
 	addRuntimeHost(routines, "std/process/host.currentDirectory", _bridgeMsProcessCwd);
 	addRuntimeHost(routines, "std/process/host.platformName", _bridgeMsProcessPlatform, HostCapability.Local);
 	addRuntimeHost(routines, "std/process/host.archName", _bridgeMsProcessArch, HostCapability.Local);
 	addRuntimeHost(routines, "std/process/host.executablePath", _bridgeMsProcessExecPath);
 	addRuntimeHost(routines, "std/process/host.processId", _bridgeMsProcessPid, HostCapability.Local);
-	addRuntimeHost(routines, "std/process/host.getEnv", (args: RaiserValue[]): RaiserValue => _bridgeMsProcessGetEnv(slots, args));
+	addRuntimeHost(routines, "std/process/host.getEnv", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcessGetEnv(slots, call, args));
 	addRuntimeHost(routines, "std/process/host.setEnv", _stdProcessSetEnv);
 	addRuntimeHost(routines, "std/process/host.unsetEnv", _stdProcessUnsetEnv);
 	addRuntimeHost(routines, "std/process/host.argvList", _bridgeMsProcessArgv, HostCapability.Local);
 	addRuntimeHost(routines, "std/process/native.spawnUnsupported", _stdProcessSpawnUnsupported, HostCapability.Pure);
 	for (const side of ["posix", "windows"]) {
-		addRuntimeHost(routines, `std/process/${side}.captureShell`, (args: RaiserValue[]): RaiserValue => _stdProcessCaptureShell(slots, args));
-		addRuntimeHost(routines, `std/process/${side}.captureArgv`, (args: RaiserValue[]): RaiserValue => _stdProcessCaptureArgv(slots, args));
-		addRuntimeHost(routines, `std/process/${side}.runInherited`, (args: RaiserValue[]): RaiserValue => _stdProcessRunInherited(slots, args));
+		addRuntimeHost(routines, `std/process/${side}.captureShell`, (call: HostCall, args: RaiserValue[]): RaiserValue => _stdProcessCaptureShell(slots, call, args));
+		addRuntimeHost(routines, `std/process/${side}.captureArgv`, (call: HostCall, args: RaiserValue[]): RaiserValue => _stdProcessCaptureArgv(slots, call, args));
+		addRuntimeHost(routines, `std/process/${side}.runInherited`, (call: HostCall, args: RaiserValue[]): RaiserValue => _stdProcessRunInherited(slots, call, args));
 	}
-	addRuntimeHost(routines, "msProcChildSpawn", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildSpawn(slots, args), HostCapability.ChildProcess);
+	addRuntimeHost(routines, "msProcChildSpawn", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildSpawn(slots, call, args), HostCapability.ChildProcess);
 	addRuntimeHost(routines, 
-		"msProcChildSpawnEnv", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildSpawnEnv(slots, args),
+		"msProcChildSpawnEnv", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildSpawnEnv(slots, call, args),
 		HostCapability.ChildProcess,
 	);
 	addRuntimeHost(routines, "msProcChildIsUnsupported", _bridgeMsProcChildIsUnsupported);
-	addRuntimeHost(routines, "msProcChildPid", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildPid(slots, args));
-	addRuntimeHost(routines, "msProcChildErrno", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildErrno(slots, args));
-	addRuntimeHost(routines, "msProcChildWritten", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildWritten(slots, args));
-	addRuntimeHost(routines, "msProcChildWrite", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildWrite(slots, args));
-	addRuntimeHost(routines, "msProcChildCloseStdin", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildCloseStdin(slots, args));
-	addRuntimeHost(routines, "msProcChildRead", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildRead(slots, args));
-	addRuntimeHost(routines, "msProcChildTake", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildTake(slots, args));
-	addRuntimeHost(routines, "msProcChildWait", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildWait(slots, args));
-	addRuntimeHost(routines, "msProcChildKill", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildKill(slots, args));
-	addRuntimeHost(routines, "msProcChildExitCode", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildExitCode(slots, args));
-	addRuntimeHost(routines, "msProcChildSignal", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildSignal(slots, args));
-	addRuntimeHost(routines, "msProcChildPeakRss", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildPeakRss(slots, args));
-	addRuntimeHost(routines, "msProcChildClose", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildClose(slots, args));
-	addRuntimeHost(routines, "msProcChildFree", (args: RaiserValue[]): RaiserValue => _bridgeMsProcChildFree(slots, args));
-	addRuntimeHost(routines, "msStdinDisableBuffering", (args: RaiserValue[]): RaiserValue => _bridgeMsStdinDisableBuffering(slots, args));
+	addRuntimeHost(routines, "msProcChildPid", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildPid(slots, call, args));
+	addRuntimeHost(routines, "msProcChildErrno", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildErrno(slots, call, args));
+	addRuntimeHost(routines, "msProcChildWritten", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildWritten(slots, call, args));
+	addRuntimeHost(routines, "msProcChildWrite", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildWrite(slots, call, args));
+	addRuntimeHost(routines, "msProcChildCloseStdin", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildCloseStdin(slots, call, args));
+	addRuntimeHost(routines, "msProcChildRead", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildRead(slots, call, args));
+	addRuntimeHost(routines, "msProcChildTake", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildTake(slots, call, args));
+	addRuntimeHost(routines, "msProcChildWait", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildWait(slots, call, args));
+	addRuntimeHost(routines, "msProcChildKill", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildKill(slots, call, args));
+	addRuntimeHost(routines, "msProcChildExitCode", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildExitCode(slots, call, args));
+	addRuntimeHost(routines, "msProcChildSignal", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildSignal(slots, call, args));
+	addRuntimeHost(routines, "msProcChildPeakRss", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildPeakRss(slots, call, args));
+	addRuntimeHost(routines, "msProcChildClose", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildClose(slots, call, args));
+	addRuntimeHost(routines, "msProcChildFree", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcChildFree(slots, call, args));
+	addRuntimeHost(routines, "msStdinDisableBuffering", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsStdinDisableBuffering(slots, call, args));
 	addRuntimeHost(routines, "msReadLine",            _bridgeMsReadLine);
 	addRuntimeInPlace(routines, "msReadBytes",    _bridgeMsReadBytes);
 	addRuntimeHost(routines, "msStdinHasData",        _bridgeMsStdinHasData);
@@ -2104,18 +2088,18 @@ export function registerRuntimeHosts(routines: HostRoutines): void {
 	addRuntimeHost(routines, "msWriteStderr",        _bridgeMsWriteStderr, HostCapability.Local);
 	addRuntimeHost(routines, "msEprintln",           _bridgeMsEprintln, HostCapability.Local);
 	addRuntimeHost(routines, "msWarnln",             _bridgeMsEprintln, HostCapability.Local);
-	addRuntimeHost(routines, "msZipReaderOpen",       (args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderOpen(slots, args));
-	addRuntimeHost(routines, "msZipReaderCount",      (args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderCount(slots, args));
-	addRuntimeHost(routines, "msZipReaderEntryName",  (args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderEntryName(slots, args));
-	addRuntimeHost(routines, "msZipReaderEntrySize",  (args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderEntrySize(slots, args));
-	addRuntimeHost(routines, "msZipReaderEntryIsDir", (args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderEntryIsDir(slots, args));
-	addRuntimeHost(routines, "msZipReaderFind",       (args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderFind(slots, args));
-	addRuntimeHost(routines, "msZipReaderExtract",    (args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderExtract(slots, args));
-	addRuntimeHost(routines, "msZipReaderClose",      (args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderClose(slots, args));
-	addRuntimeHost(routines, "msZipWriterNew",        (args: RaiserValue[]): RaiserValue => _bridgeMsZipWriterNew(slots, args));
-	addRuntimeHost(routines, "msZipWriterAdd",        (args: RaiserValue[]): RaiserValue => _bridgeMsZipWriterAdd(slots, args));
-	addRuntimeHost(routines, "msZipWriterFinalize",   (args: RaiserValue[]): RaiserValue => _bridgeMsZipWriterFinalize(slots, args));
-	addRuntimeHost(routines, "msZipWriterClose",      (args: RaiserValue[]): RaiserValue => _bridgeMsZipWriterClose(slots, args));
+	addRuntimeHost(routines, "msZipReaderOpen",       (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderOpen(slots, call, args));
+	addRuntimeHost(routines, "msZipReaderCount",      (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderCount(slots, call, args));
+	addRuntimeHost(routines, "msZipReaderEntryName",  (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderEntryName(slots, call, args));
+	addRuntimeHost(routines, "msZipReaderEntrySize",  (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderEntrySize(slots, call, args));
+	addRuntimeHost(routines, "msZipReaderEntryIsDir", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderEntryIsDir(slots, call, args));
+	addRuntimeHost(routines, "msZipReaderFind",       (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderFind(slots, call, args));
+	addRuntimeHost(routines, "msZipReaderExtract",    (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderExtract(slots, call, args));
+	addRuntimeHost(routines, "msZipReaderClose",      (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsZipReaderClose(slots, call, args));
+	addRuntimeHost(routines, "msZipWriterNew",        (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsZipWriterNew(slots, call, args));
+	addRuntimeHost(routines, "msZipWriterAdd",        (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsZipWriterAdd(slots, call, args));
+	addRuntimeHost(routines, "msZipWriterFinalize",   (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsZipWriterFinalize(slots, call, args));
+	addRuntimeHost(routines, "msZipWriterClose",      (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsZipWriterClose(slots, call, args));
 	addRuntimeHost(routines, "msCryptoInit",          _bridgeMsCryptoInit, HostCapability.Local);
 	addRuntimeHost(routines, "msCryptoCleanup",       _bridgeMsCryptoCleanup, HostCapability.Local);
 	addRuntimeHost(routines, "msCryptoHashString",    _bridgeMsCryptoHashString, HostCapability.Local);
@@ -2190,9 +2174,13 @@ export function registerRuntimeHosts(routines: HostRoutines): void {
 import { raiserInt, raiserFloat, raiserConstString, RaiserValueKind } from "./value";
 import { lookupHost, _resetHostRegistryForTests, takeHostRaise, addHostRoutine } from "./hostRegistry";
 import { int64Bits } from "../utils/stdBackport";
-import { mulOverflowsI64, execModule } from "./vm";
+import { mulOverflowsI64, execModule, createVM } from "./vm";
 import { RaiserOpcode, RaiserInstruction, raiserABC, raiserABx } from "./bytecode";
-import { makeTestModule } from "./module";
+import { makeTestModule, createRaiserModule } from "./module";
+
+function testCall(): HostCall {
+	return createVM(createRaiserModule("host", [], -1));
+}
 
 function runtimeHostsFresh(): HostRoutines {
 	const routines = createHostRoutines();
@@ -2239,7 +2227,6 @@ test "registerRuntimeHosts registers process accessors" {
 
 test "string padding bridges preserve native semantics" {
 	runtimeHostsFresh();
-	setActiveHostHeaps(createStructHeap(), createArrayHeap());
 	assert lookupHost("msStringPadStart") != null;
 	assert lookupHost("msStringPadEnd") != null;
 	assert callHostText("msStringPadStart", [raiserConstString("42"), raiserInt(6), raiserConstString("0")]) == "000042";
@@ -2268,6 +2255,7 @@ test "the index bridge stops a fractional, NaN or out-of-int64 number and passes
 }
 
 test "the raise routines the std range checks call report as the C runtime does" {
+	const call = testCall();
 	runtimeHostsFresh();
 	assert callHost("msRaiseRangeErrorF", [raiserFloat(2.5), raiserInt(0), raiserInt(2)]).error == "value 2.5 not in range 0 .. 2";
 	assert callHost("msRaiseRangeErrorU64", [raiserInt(int64Bits(18446744073709551613)), raiserInt(-5), raiserInt(1)]).error == "value 18446744073709551613 not in range -5 .. 1";
@@ -2287,127 +2275,139 @@ test "the enum range bridge for a uint64 source reports a value past int64 unsig
 }
 
 test "registerRuntimeHosts fills a table once, and keeps a routine its embedder put there first" {
+	const call = testCall();
 	const routines = createHostRoutines();
-	const own = (args: RaiserValue[]): RaiserValue => raiserInt(7);
+	const own = (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(7);
 	addHostRoutine(routines, "msEprintln", own, "");
 	registerRuntimeHosts(routines);
 	const size = routines.entries.size;
 	registerRuntimeHosts(routines);
 	assert routines.runtimeLoaded && routines.entries.size == size;
-	assert routines.entries.get("msEprintln")!.fn([]).intVal == 7 && !routines.entries.get("msEprintln")!.runtime;
+	assert routines.entries.get("msEprintln")!.fn(call, []).intVal == 7 && !routines.entries.get("msEprintln")!.runtime;
 	assert routines.entries.get("msFsExists")!.runtime;
 }
 
 test "two tables keep their own errno, so a failed read in one leaves the other's poll at zero" {
+	const call = testCall();
 	const a = createHostRoutines();
 	const b = createHostRoutines();
 	registerRuntimeHosts(a);
 	registerRuntimeHosts(b);
-	a.entries.get("msFsReadFile")!.fn([raiserConstString("/nonexistent/hostTable-slots")]);
-	assert a.entries.get("msFsLastErrno")!.fn([]).intVal != 0;
-	assert b.entries.get("msFsLastErrno")!.fn([]).intVal == 0;
+	a.entries.get("msFsReadFile")!.fn(call, [raiserConstString("/nonexistent/hostTable-slots")]);
+	assert a.entries.get("msFsLastErrno")!.fn(call, []).intVal != 0;
+	assert b.entries.get("msFsLastErrno")!.fn(call, []).intVal == 0;
 }
 
 test "bridgeMsFsRealPath resolves the working directory to itself" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	runtimeHostsFresh();
 	const fn = lookupHost("msFsRealPath")!.fn;
 	assert fn != null;
-	const result = fn([raiserConstString(".")]);
+	const result = fn(call, [raiserConstString(".")]);
 	assert result.kind == RaiserValueKind.String;
-	assert unboxString(result) == cwd();
+	assert unboxString(call, result) == cwd();
 }
 
 test "bridgeMsFsRealPath returns empty for a missing path" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	runtimeHostsFresh();
 	const fn = lookupHost("msFsRealPath")!.fn;
 	assert fn != null;
-	const result = fn([raiserConstString("/tmp/__nope_xyz__")]);
+	const result = fn(call, [raiserConstString("/tmp/__nope_xyz__")]);
 	assert result.kind == RaiserValueKind.String;
-	assert unboxString(result) == "";
+	assert unboxString(call, result) == "";
 }
 
 test "bridgeMsFsExists returns 1 for present file" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	runtimeHostsFresh();
 	const fn = lookupHost("msFsExists")!.fn;
 	assert fn != null;
 	// README.md is in the project root, where tests run from.
-	const result = fn([raiserConstString("README.md")]);
+	const result = fn(call, [raiserConstString("README.md")]);
 	assert result.kind == RaiserValueKind.Int;
 	assert result.intVal == 1;
 }
 
 test "bridgeMsFsExists returns 0 for missing file" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	runtimeHostsFresh();
 	const fn = lookupHost("msFsExists")!.fn;
-	const result = fn([raiserConstString("/tmp/__definitely_does_not_exist_xyz123__")]);
+	const result = fn(call, [raiserConstString("/tmp/__definitely_does_not_exist_xyz123__")]);
 	assert result.kind == RaiserValueKind.Int;
 	assert result.intVal == 0;
 }
 
 test "bridgeMsProcessCwd returns non-empty string" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	runtimeHostsFresh();
 	const fn = lookupHost("msProcessCwd")!.fn;
-	const result = fn([]);
+	const result = fn(call, []);
 	assert result.kind == RaiserValueKind.String;
-	assert unboxString(result).length > 0;
+	assert unboxString(call, result).length > 0;
 }
 
 test "bridgeMsProcessPlatform returns known platform" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	runtimeHostsFresh();
 	const fn = lookupHost("msProcessPlatform")!.fn;
-	const result = fn([]);
+	const result = fn(call, []);
 	assert result.kind == RaiserValueKind.String;
 	// Platform is one of darwin/linux/windows in practice.
-	assert unboxString(result).length > 0;
+	assert unboxString(call, result).length > 0;
 }
 
 test "bridgeMsProcessGetEnv missing var returns empty" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	runtimeHostsFresh();
 	const fn = lookupHost("msProcessGetEnv")!.fn;
-	const result = fn([raiserConstString("__NEVER_SET_VAR_QWXTY__")]);
+	const result = fn(call, [raiserConstString("__NEVER_SET_VAR_QWXTY__")]);
 	assert result.kind == RaiserValueKind.String;
-	assert unboxString(result) == "";
+	assert unboxString(call, result) == "";
 }
 
 // --- Phase 7 bridges: errno-poll pattern ---
 
 test "bridgeMsFsReadFile present file + errno 0" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	runtimeHostsFresh();
 	const read = lookupHost("msFsReadFile")!.fn;
 	const errno = lookupHost("msFsLastErrno")!.fn;
-	const r = read([raiserConstString("README.md")]);
+	const r = read(call, [raiserConstString("README.md")]);
 	assert r.kind == RaiserValueKind.String;
-	assert unboxString(r).length > 0;
-	const e = errno([]);
+	assert unboxString(call, r).length > 0;
+	const e = errno(call, []);
 	assert e.intVal == 0;
 }
 
 test "bridgeMsFsReadFile missing file + non-zero errno" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	runtimeHostsFresh();
 	const read = lookupHost("msFsReadFile")!.fn;
 	const errno = lookupHost("msFsLastErrno")!.fn;
-	const r = read([raiserConstString("/tmp/__missing_xyz__")]);
-	assert unboxString(r) == "";
-	const e = errno([]);
+	const r = read(call, [raiserConstString("/tmp/__missing_xyz__")]);
+	assert unboxString(call, r) == "";
+	const e = errno(call, []);
 	assert e.intVal != 0;
 }
 
 test "bridgeMsFsReadDirEntries returns newline-separated entries" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	runtimeHostsFresh();
 	const fn = lookupHost("msFsReadDirEntries")!.fn;
-	const r = fn([raiserConstString(".")]);
+	const r = fn(call, [raiserConstString(".")]);
 	assert r.kind == RaiserValueKind.String;
-	assert unboxString(r).length > 0;
+	assert unboxString(call, r).length > 0;
 }
 
 test "bridgeMsProcessSpawnSync registered" {
@@ -2432,52 +2432,57 @@ test "bridgeMsProcSpawnGet* state slots registered" {
 // --- Audit-driven regression tests ---
 
 test "I4 regression: msFsReadDirEntries missing path sets errno" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	_resetBridgeStateForTests(activeHostRoutines()!);
 	runtimeHostsFresh();
 	const readDirFn = lookupHost("msFsReadDirEntries")!.fn;
 	const errno = lookupHost("msFsLastErrno")!.fn;
-	const r = readDirFn([raiserConstString("/tmp/__never_exists_qpqp__")]);
+	const r = readDirFn(call, [raiserConstString("/tmp/__never_exists_qpqp__")]);
 	assert r.kind == RaiserValueKind.String;
-	assert unboxString(r) == "";
+	assert unboxString(call, r) == "";
 	// Bug pre-fix: errno would be 0 here, masking failure
-	assert errno([]).intVal != 0;
+	assert errno(call, []).intVal != 0;
 }
 
 test "I4 regression: msFsReadDirEntries on file (not dir) sets errno" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	_resetBridgeStateForTests(activeHostRoutines()!);
 	runtimeHostsFresh();
 	const readDirFn = lookupHost("msFsReadDirEntries")!.fn;
 	const errno = lookupHost("msFsLastErrno")!.fn;
-	readDirFn([raiserConstString("README.md")]);  // path exists but is a file
-	assert errno([]).intVal != 0;
+	readDirFn(call, [raiserConstString("README.md")]);  // path exists but is a file
+	assert errno(call, []).intVal != 0;
 }
 
 test "I5 regression: bridge state reset clears errno" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	runtimeHostsFresh();
 	const read = lookupHost("msFsReadFile")!.fn;
 	const errno = lookupHost("msFsLastErrno")!.fn;
-	read([raiserConstString("/tmp/__missing_yyy__")]);
-	assert errno([]).intVal != 0;
+	read(call, [raiserConstString("/tmp/__missing_yyy__")]);
+	assert errno(call, []).intVal != 0;
 	_resetBridgeStateForTests(activeHostRoutines()!);
-	assert errno([]).intVal == 0;
+	assert errno(call, []).intVal == 0;
 }
 
 test "errno cleared after successful read following failed read" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	_resetBridgeStateForTests(activeHostRoutines()!);
 	runtimeHostsFresh();
 	const read = lookupHost("msFsReadFile")!.fn;
 	const errno = lookupHost("msFsLastErrno")!.fn;
-	read([raiserConstString("/tmp/__missing_first__")]);
-	assert errno([]).intVal != 0;
-	read([raiserConstString("README.md")]);  // success — should clear errno
-	assert errno([]).intVal == 0;
+	read(call, [raiserConstString("/tmp/__missing_first__")]);
+	assert errno(call, []).intVal != 0;
+	read(call, [raiserConstString("README.md")]);  // success — should clear errno
+	assert errno(call, []).intVal == 0;
 }
 
 test "spawn state preserved across getter calls" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	_resetBridgeStateForTests(activeHostRoutines()!);
 	runtimeHostsFresh();
@@ -2487,33 +2492,34 @@ test "spawn state preserved across getter calls" {
 	const exitFn = lookupHost("msProcSpawnGetExitCode")!.fn;
 	const stderrFn = lookupHost("msProcSpawnGetStderr")!.fn;
 	// Initial state after reset
-	assert okFn([]).intVal == 0;
-	assert exitFn([]).intVal == 0;
-	assert unboxString(stderrFn([])) == "";
+	assert okFn(call, []).intVal == 0;
+	assert exitFn(call, []).intVal == 0;
+	assert unboxString(call, stderrFn(call, [])) == "";
 }
 
 test "closeHostChildren ends every child left open and the table refuses handles it did not issue" {
+	const call = testCall();
 	_resetHostRegistryForTests();
 	runtimeHostsFresh();
 	const spawnFn = lookupHost("msProcChildSpawn")!.fn;
 	const pidFn = lookupHost("msProcChildPid")!.fn;
-	const heap = activeHostArrayHeap()!;
+	const heap = call.arrayHeap;
 	const argv = heapAllocArray(heap);
 	heapArrayPush(heap, argv, heapAllocStoredString(heap, "1000"));
-	const id = spawnFn([raiserConstString(platform == "windows" ? "sleep" : "/bin/sleep"), raiserArray(argv), raiserConstString(""), raiserInt(0)]);
+	const id = spawnFn(call, [raiserConstString(platform == "windows" ? "sleep" : "/bin/sleep"), raiserArray(argv), raiserConstString(""), raiserInt(0)]);
 	assert id.intVal == activeHostRoutines()!.slots.children.length;
-	const pid = pidFn([id]).intVal;
+	const pid = pidFn(call, [id]).intVal;
 	assert pid > 0;
-	assert takeHostRaise() == null;
-	pidFn([raiserInt(id.intVal + 1)]);
-	assert takeHostRaise()!.contains("is not a live child");
+	assert takeHostRaise(call) == null;
+	pidFn(call, [raiserInt(id.intVal + 1)]);
+	assert takeHostRaise(call)!.contains("is not a live child");
 	closeHostChildren(activeHostRoutines());
 	const listing = platform == "windows"
 		? execFileResult("tasklist", ["/FI", `PID eq ${pid}`, "/NH", "/FO", "CSV"]).output.contains(`","${pid}",`) ? "running" : ""
 		: execFileResult("/bin/ps", ["-o", "stat=", "-p", `${pid}`]).output.trim();
 	assert listing == "";
-	pidFn([id]);
-	assert takeHostRaise()!.contains("is not a live child");
+	pidFn(call, [id]);
+	assert takeHostRaise(call)!.contains("is not a live child");
 }
 
 // --- .rms closure guard ---

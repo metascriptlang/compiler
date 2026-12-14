@@ -7,6 +7,7 @@ import { RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, loadOnlyClosure, closure
 import { RaiserModule } from "../../raiser/module";
 import { RaiserValue, RaiserValueKind, raiserInt } from "../../raiser/value";
 import { registerHostFn, HostCapability } from "../../raiser/hostRegistry";
+import { HostCall } from "../../raiser/vm";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
 
@@ -56,7 +57,7 @@ console.log(absent(1));
 const TWICE = "(int32) => int32";
 
 function registerTwice(signature: string): void {
-	registerHostFn("test.twice", (args: RaiserValue[]): RaiserValue => raiserInt(args[0].intVal * 2), HostCapability.Pure, signature);
+	registerHostFn("test.twice", (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(args[0].intVal * 2), HostCapability.Pure, signature);
 }
 
 function project(main: string): string {
@@ -151,7 +152,7 @@ console.log(spans(["a", null]));
 `;
 
 test "a host routine whose parameter is an array of a union loads with the signature written as TypeScript spells it" {
-	registerHostFn("test.spans", (args: RaiserValue[]): RaiserValue => raiserInt(2), HostCapability.Pure, "((string | null)[]) => int32");
+	registerHostFn("test.spans", (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(2), HostCapability.Pure, "((string | null)[]) => int32");
 	const dir = project(SPANS);
 	try {
 		assert refusal(saved(dir)) == "", refusal(saved(dir));

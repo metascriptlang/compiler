@@ -1,5 +1,5 @@
 import {
-	Interpreter, RaiserValue,
+	Interpreter, RaiserValue, HostCall,
 	createInterpreter, evalModule, selectRoutine, callRoutine, implementRoutine,
 	runDueTimers, runReadyWork, nextTimerDelayMs, pendingHostPromises, hostString, unboxString,
 	HostPromise, hostPromise, hostPromiseValue, resolveHostPromise, rejectHostPromise,
@@ -32,14 +32,14 @@ function evaluated(file: string, held: HostPromise[]): Interpreter {
 	const created = createInterpreter(resolveRuntimeDir());
 	if (!created.ok) throw new Error(created.error);
 	const interp = created.value;
-	implementRoutine(interp, "embedHostReplyLands.later", (args: RaiserValue[]): RaiserValue => {
-		const promise = hostPromise();
+	implementRoutine(interp, "embedHostReplyLands.later", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+		const promise = hostPromise(call);
 		held.push(promise);
 		return hostPromiseValue(promise);
 	});
-	implementRoutine(interp, "embedHostReplyLands.answered", (args: RaiserValue[]): RaiserValue => {
-		const promise = hostPromise();
-		resolveHostPromise(promise, hostString(unboxString(args[0])));
+	implementRoutine(interp, "embedHostReplyLands.answered", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+		const promise = hostPromise(call);
+		resolveHostPromise(promise, hostString(unboxString(call, args[0])));
 		return hostPromiseValue(promise);
 	});
 	const r = evalModule(interp, file);

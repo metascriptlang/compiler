@@ -1,4 +1,4 @@
-import { createInterpreter, evalModule, selectRoutine, callRoutine, implementRoutine, implementRoutineInPlace, Interpreter, Routine, RaiserValue, RaiserVM, RaiserHostValue, hostValue, boxInt, boxFloat, boxVoid, unboxInt, unboxFloat, hostArgFloat, hostReturnFloat } from "../../src/embed/index";
+import { createInterpreter, evalModule, selectRoutine, callRoutine, implementRoutine, implementRoutineInPlace, Interpreter, Routine, RaiserValue, HostCall, RaiserHostValue, hostValue, boxInt, boxFloat, boxVoid, unboxInt, unboxFloat, hostArgFloat, hostReturnFloat } from "../../src/embed/index";
 import { argv, exit } from "std/process";
 
 const BALLS: int32 = 1000;
@@ -36,15 +36,15 @@ if (!created.ok) {
 const interp = created.value;
 
 let spawnedCount = 0;
-implementRoutine("game.spawned", (args: RaiserValue[]): RaiserValue => {
+implementRoutine("game.spawned", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 	spawnedCount += 1;
 	return boxVoid();
 });
 
-implementRoutineInPlace("game.sqrtInPlace", (call: RaiserVM): void => {
+implementRoutineInPlace("game.sqrtInPlace", (call: HostCall): void => {
 	hostReturnFloat(call, Math.sqrt(hostArgFloat(call, 0)));
 });
-implementRoutine("game.sqrtBoxed", (args: RaiserValue[]): RaiserValue => boxFloat(Math.sqrt(unboxFloat(args[0]))));
+implementRoutine("game.sqrtBoxed", (call: HostCall, args: RaiserValue[]): RaiserValue => boxFloat(Math.sqrt(unboxFloat(args[0]))));
 
 const script = argv.length > 2 ? argv[2] : "examples/embedGameLoop/game.ms";
 const t0 = performance.now();

@@ -6,9 +6,10 @@ function diagnostics(source: string): string[] {
 
 const tableInTask = "import { createHostRoutines, addHostRoutine } from \"./raiser/hostRegistry\";\n"
 	+ "import { RaiserValue } from \"./raiser/value\";\n"
+	+ "import { HostCall } from \"./raiser/vm\";\n"
 	+ "function made(): int32 {\n"
 	+ "\tconst r = createHostRoutines();\n"
-	+ "\taddHostRoutine(r, \"probe.one\", (args: RaiserValue[]): RaiserValue => args[0], \"\");\n"
+	+ "\taddHostRoutine(r, \"probe.one\", (call: HostCall, args: RaiserValue[]): RaiserValue => args[0], \"\");\n"
 	+ "\treturn r.stamp;\n"
 	+ "}\n"
 	+ "const n = await spawn(() => made());\n"

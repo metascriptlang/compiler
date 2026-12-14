@@ -93,8 +93,8 @@ An embedder (`src/embed/index.ms`) implements a function a script declares as `e
 
 | Form | Signature | Use it for |
 |---|---|---|
-| `implementRoutineInPlace(nativeName, impl)` | `impl(call: RaiserVM): void` reads its arguments with `hostArgInt`, `hostArgFloat`, `hostArgBool`, `hostArgString` (`hostArgCount`, `hostArg` for any value) and writes its result with `hostReturnInt`, `hostReturnFloat`, `hostReturnBool`, `hostReturnString` (`hostReturn` for any value) | numbers, booleans and strings: the arguments are read in the caller's registers and the result is written in place, the shape of std's own in-place bridges |
-| `implementRoutine(nativeName, impl)` | `impl(args: RaiserValue[]): RaiserValue` | structs, arrays and nested values, through `unboxValue` / `boxValue` (a deep copy) |
+| `implementRoutineInPlace(nativeName, impl)` | `impl(call: HostCall): void` reads its arguments with `hostArgInt`, `hostArgFloat`, `hostArgBool`, `hostArgString` (`hostArgCount`, `hostArg` for any value) and writes its result with `hostReturnInt`, `hostReturnFloat`, `hostReturnBool`, `hostReturnString` (`hostReturn` for any value) | numbers, booleans and strings: the arguments are read in the caller's registers and the result is written in place, the shape of std's own in-place bridges |
+| `implementRoutine(nativeName, impl)` | `impl(call: HostCall, args: RaiserValue[]): RaiserValue` | structs, arrays and nested values, through `unboxValue(call, v)` / `boxValue(call, v)` (a deep copy) |
 
 In both forms a `throw` inside `impl` raises into the script's `catch`; uncaught, it comes back to the host as `Result.err` of `callRoutine`. An in-place routine must not call back into the VM (`callRoutine`), because the registers it reads would move; the VM stops the run with an internal error (`src/raiser/vm.ms` test "an in-place host call that runs the VM again is refused").
 

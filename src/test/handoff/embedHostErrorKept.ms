@@ -1,5 +1,5 @@
 import {
-	Interpreter, RaiserValue, RaiserHostValue,
+	Interpreter, RaiserValue, RaiserHostValue, HostCall,
 	createInterpreter, evalModule, selectRoutine, callRoutine, implementRoutine, runDueTimers, boxBool, hostValue,
 } from "../../embed/index";
 import { resolveRuntimeDir } from "../../utils/path";
@@ -42,7 +42,7 @@ function loaded(file: string): Interpreter {
 	const created = createInterpreter(resolveRuntimeDir());
 	if (!created.ok) throw new Error(created.error);
 	const interp = created.value;
-	implementRoutine(interp, "embedHostErrorKept.refuse", (args: RaiserValue[]): RaiserValue => {
+	implementRoutine(interp, "embedHostErrorKept.refuse", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		throw new Error("refused by the host");
 	});
 	const evaluated = evalModule(interp, file);

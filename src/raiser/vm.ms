@@ -30,7 +30,7 @@ import { ledgerAudit } from "./ledger";
 import { RaiserCopyKind, RaiserCopyPlan, copyTypedValue, elementPlanAt } from "./valueCopy";
 import { parseIntStr } from "../utils/string";
 import { activeSystem } from "../utils/system";
-import { HostCapability, HostEntry, HostRoutines, declaredOnlyMessage, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, addHostRoutine, storeHostIn, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, inPlaceHostName, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, setActiveHostHeaps, activeHostObjectHeap, activeHostArrayHeap, setActiveProgramArgv, activeProgramArgv, setActiveSelfCommand, activeSelfCommand, takeHostRaise, hostRaiseIsFatal, hostRaised, hostStateActive, raiseFromHost } from "./hostRegistry";
+import { HostCapability, HostEntry, HostRoutines, declaredOnlyMessage, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, addHostRoutine, storeHostIn, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, inPlaceHostName, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, takeHostRaise, hostRaiseIsFatal, raiseFromHost } from "./hostRegistry";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxString, unboxFloat, copyToVm } from "./marshal";
 import { int64Bits } from "../utils/stdBackport";
 
@@ -310,7 +310,14 @@ export interface RaiserVM {
 	hostResultWords: int32;
 	floorPending: boolean;
 	inPlaceHost: int32;
+	hostRaise: string | null;   // what a host routine of this VM raised, until the call's check takes it
+	hostRaiseFatal: boolean;
+	hostRaised: boolean;
+	hostCalling: boolean;   // a boxed host routine of this VM is running
 }
+
+// What a host routine is handed: the VM whose guest calls it, borrowed for the call.
+export type HostCall = RaiserVM;
 
 interface RaiserRun {
 	floor: number;
@@ -469,7 +476,7 @@ export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM 
 	const thenRuns: RaiserThen[] = [];
 	const sched: RaiserSched = { strands, futures, timers, hostHeld: [] as int64[], hostAnswered: [] as RaiserHostAnswer[], nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	const safePoints: number[] = [];
-	const vm: RaiserVM = { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, sinkOnly: false, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", errorTrace: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), nowHost: null, nowHostBy: 0, restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
+	const vm: RaiserVM = { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, sinkOnly: false, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", errorTrace: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), nowHost: null, nowHostBy: 0, restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1, hostRaise: null, hostRaiseFatal: false, hostRaised: false, hostCalling: false };
 	return vm;
 }
 
@@ -1016,7 +1023,7 @@ function settleFloor(vm: RaiserVM): void {
 
 function refusedInPlaceRerun(vm: RaiserVM): boolean {
 	if (vm.inPlaceHost < 0) return false;
-	raiseFromHost(`internal: the in-place host function '${inPlaceHostName(vm.routines, vm.inPlaceHost)}' tried to run the VM again, which would move the arguments and views it reads`, true);
+	raiseFromHost(vm, `internal: the in-place host function '${inPlaceHostName(vm.routines, vm.inPlaceHost)}' tried to run the VM again, which would move the arguments and views it reads`, true);
 	return true;
 }
 
@@ -1756,13 +1763,13 @@ function suppliedNowMs(vm: RaiserVM, entry: HostEntry): number {
 		vm.hostResultWords = outerWords;
 		vm.inPlaceHost = outerInPlace;
 	} else {
-		const outerCaller = _hostCaller;
-		_hostCaller = vm;
-		now = entry.fn([]);
-		_hostCaller = outerCaller;
+		const outerCalling = vm.hostCalling;
+		vm.hostCalling = true;
+		now = entry.fn(vm, []);
+		vm.hostCalling = outerCalling;
 	}
-	if (hostRaised()) {
-		vmError(vm, `the embedder's msPerformanceNow failed while the VM read the time of its timers: ${takeHostRaise() ?? ""}`);
+	if (vm.hostRaised) {
+		vmError(vm, `the embedder's msPerformanceNow failed while the VM read the time of its timers: ${takeHostRaise(vm) ?? ""}`);
 		return 0;
 	}
 	if (now.kind == RaiserValueKind.Float) return now.floatVal;
@@ -1851,7 +1858,7 @@ export function vmRunReadyWork(vm: RaiserVM): number {
 function vmHostTurn(vm: RaiserVM, fireDueTimers: boolean): number {
 	if (!vm.hostTurns) throw new Error("internal: a host turn on a VM its host does not drive");
 	if (vm.suspendedRuns.length > 0 || vm.inPlaceHost >= 0) {
-		raiseFromHost("a host turn ran while a host function was still inside the guest: run it from the host's loop, after the call returns", true);
+		raiseFromHost(vm, "a host turn ran while a host function was still inside the guest: run it from the host's loop, after the call returns", true);
 		return vmNextTimerDelayMs(vm);
 	}
 	vm.error = "";
@@ -1897,7 +1904,7 @@ function dropFailedStrand(vm: RaiserVM): void {
 // pending is dropped, as replacing the event loop's dispatcher drops what it held.
 export function vmDropPendingWork(vm: RaiserVM): void {
 	if (vm.suspendedRuns.length > 0 || vm.inPlaceHost >= 0) {
-		raiseFromHost("pending guest work was dropped while a host function was still inside the guest: drop it from the host's loop, after the call returns", true);
+		raiseFromHost(vm, "pending guest work was dropped while a host function was still inside the guest: drop it from the host's loop, after the call returns", true);
 		return;
 	}
 	for (const timer of vm.sched.timers.items) {
@@ -2009,17 +2016,9 @@ export interface HostPromise {
 
 const HOST_LOOP_POLL_MS = 500;
 
-let _hostCaller: RaiserVM | null = null;
-
-export function hostPromise(): HostPromise {
-	const vm = _hostCaller;
-	if (vm == null) throw new Error("hostPromise is called by a host routine while a guest calls it, and no guest is calling one");
-	return hostPromise(vm);
-}
-
-export function hostPromise(vm: RaiserVM): HostPromise {
+export function hostPromise(vm: HostCall): HostPromise {
 	if (vm.comptime) {
-		raiseFromHost("a host promise is not available in compile-time evaluation: its result would depend on when the host settles it", true);
+		raiseFromHost(vm, "a host promise is not available in compile-time evaluation: its result would depend on when the host settles it", true);
 		return { vm, sched: vm.sched, future: -1, settled: true };
 	}
 	const future = newFuture(vm);
@@ -2074,7 +2073,7 @@ function takeHostPromise(p: HostPromise): boolean {
 // a run nested in a host call has set aside until that call returns.
 function settleHostPromise(p: HostPromise, failed: boolean): void {
 	const vm = p.vm;
-	if (vm.hostTurns && _hostCaller != vm && vm.inPlaceHost < 0) {
+	if (vm.hostTurns && !vm.hostCalling && vm.inPlaceHost < 0) {
 		p.sched.hostAnswered.push({ future: p.future, failed });
 		return;
 	}
@@ -3551,7 +3550,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				entry.inPlaceFn!(vm);
 				vm.inPlaceHost = outerInPlace;
 				slots = vm.regs.slots;
-				if (hostRaised()) slow = true;
+				if (vm.hostRaised) slow = true;
 				break;
 			}
 			case RaiserOpcode.CallClosureTyped: {
@@ -4646,7 +4645,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 			const ta = retag(OPERAND_KINDS[k], ((word >> 8) & 65535) as int32, func.regOps);
 			const tb = placed ? retag(laidOutKind(OPERAND_KINDS[k + 1]), func.code[pc].b as int32, func.regOps) : retag(OPERAND_KINDS[k + 1], ((word >> 24) & 65535) as int32, func.regOps);
 			const tc = placed ? retag(laidOutKind(OPERAND_KINDS[k + 2]), func.code[pc].c as int32, func.regOps) : retag(OPERAND_KINDS[k + 2], ((word >> 40) & 65535) as int32, func.regOps);
-			if (op == RaiserOpcode.CallHost && hostRaised()) {
+			if (op == RaiserOpcode.CallHost && vm.hostRaised) {
 				vmFinishHostRaise(vm);
 				if (vm.halted) { vmNoteSite(vm, func, pc); break; }
 			} else if (vmStepHeap(vm, op, ta, tb, tc, func, pc)) {
@@ -7033,22 +7032,6 @@ function vmHandleCallHost(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 	const resultWords: int32 = func.blocks[ic + 2] == SHAPED_BLOCK_SITE ? 2 : 1;
 	vm.hostResultWords = resultWords;
 
-	// Save/restore so a bridge that re-enters a nested VM leaves the outer
-	// VM's heaps active when it resumes.
-	const swapState = inPlace < 0 && !hostStateActive(vm.objectHeap, vm.arrayHeap, vm.programArgv, vm.selfCommand);
-	let prevObjHeap: RaiserObjectHeap | null = null;
-	let prevArrHeap: RaiserArrayHeap | null = null;
-	let prevArgv: string[] | null = null;
-	let prevSelf: string[] | null = null;
-	if (swapState) {
-		prevObjHeap = activeHostObjectHeap();
-		prevArrHeap = activeHostArrayHeap();
-		prevArgv = activeProgramArgv();
-		prevSelf = activeSelfCommand();
-		setActiveHostHeaps(vm.objectHeap, vm.arrayHeap);
-		setActiveProgramArgv(vm.programArgv);
-		setActiveSelfCommand(vm.selfCommand);
-	}
 	const outerFloor = vm.floor;
 	const outerPending = vm.floorPending;
 	const suspended = vm.suspendedRuns.length;
@@ -7066,10 +7049,10 @@ function vmHandleCallHost(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 			args.push(getDyn(vm, func.blocks[ic + 3 + i] as int32));
 			i = i + 1;
 		}
-		const outerCaller = _hostCaller;
-		_hostCaller = vm;
-		result = entry.fn(args);
-		_hostCaller = outerCaller;
+		const outerCalling = vm.hostCalling;
+		vm.hostCalling = true;
+		result = entry.fn(vm, args);
+		vm.hostCalling = outerCalling;
 	}
 	if (vm.suspendedRuns.length > suspended) {
 		resumeRun(vm, vm.suspendedRuns[suspended]);
@@ -7078,26 +7061,21 @@ function vmHandleCallHost(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 	vm.floor = outerFloor;
 	vm.floorPending = outerPending;
 	vm.inPlaceHost = outerInPlace;
-	if (swapState) {
-		setActiveHostHeaps(prevObjHeap, prevArrHeap);
-		setActiveProgramArgv(prevArgv);
-		setActiveSelfCommand(prevSelf);
-	}
 
-	if (!hostRaised()) {
+	if (!vm.hostRaised) {
 		if (inPlace < 0) setHostResult(vm, ia, resultWords, result);
-		if (!hostRaised()) return;
+		if (!vm.hostRaised) return;
 	}
 	vmFinishHostRaise(vm);
 }
 
 function vmFinishHostRaise(vm: RaiserVM): void {
 	if (vm.halted) {
-		takeHostRaise();
+		takeHostRaise(vm);
 		return;
 	}
-	const fatal = hostRaiseIsFatal();
-	const raised = takeHostRaise();
+	const fatal = hostRaiseIsFatal(vm);
+	const raised = takeHostRaise(vm);
 	if (raised != null) {
 		if (fatal) {
 			vmError(vm, raised);
@@ -7112,10 +7090,10 @@ function vmFinishHostRaise(vm: RaiserVM): void {
 	}
 }
 
-export type RaiserInPlaceHostFn = (vm: RaiserVM) => void;
+export type RaiserInPlaceHostFn = (call: HostCall) => void;
 
-function boxedCallOfInPlace(args: RaiserValue[]): RaiserValue {
-	raiseFromHost("internal: an in-place host function was called with boxed arguments", true);
+function boxedCallOfInPlace(call: HostCall, args: RaiserValue[]): RaiserValue {
+	raiseFromHost(call, "internal: an in-place host function was called with boxed arguments", true);
 	return raiserNil();
 }
 
@@ -7140,7 +7118,7 @@ export struct HostView {
 }
 
 function refuseHostArg(vm: RaiserVM, i: int32, what: string): HostView {
-	raiseFromHost(`internal: the host function '${inPlaceHostName(vm.routines, vm.inPlaceHost)}' reads argument ${i} as ${what}`, true);
+	raiseFromHost(vm, `internal: the host function '${inPlaceHostName(vm.routines, vm.inPlaceHost)}' reads argument ${i} as ${what}`, true);
 	return { at: vm.regs.slots as int64, len: 0 };
 }
 
@@ -7205,7 +7183,7 @@ export function hostArgInt(vm: RaiserVM, i: int32): int64 {
 // writes typed result slots the same way. Every hostReturn below fills that block when the site has one and the register otherwise.
 function setHostBlock(vm: RaiserVM, t: int32, bits: int64, present: boolean): void {
 	if ((t & 7) != CLS_WORD) {
-		raiseFromHost("internal: a host call's packed result block does not start in a Word register", true);
+		raiseFromHost(vm, "internal: a host call's packed result block does not start in a Word register", true);
 		return;
 	}
 	const at = absOf(vm, t);
@@ -7221,7 +7199,7 @@ function setHostResult(vm: RaiserVM, t: int32, words: int32, v: RaiserValue): vo
 	if (v.kind == RaiserValueKind.Nil) setHostBlock(vm, t, 0, false);
 	else if (v.kind == RaiserValueKind.Float) setHostBlock(vm, t, msFloat64Bits(v.floatVal), true);
 	else if (v.kind == RaiserValueKind.Int || v.kind == RaiserValueKind.Bool) setHostBlock(vm, t, v.intVal, true);
-	else raiseFromHost(`internal: a host call returned a value of kind ${v.kind as int32} to a packed \`T | null\` result`, true);
+	else raiseFromHost(vm, `internal: a host call returned a value of kind ${v.kind as int32} to a packed \`T | null\` result`, true);
 }
 
 export function hostReturn(vm: RaiserVM, v: RaiserValue): void {
@@ -7284,7 +7262,7 @@ export function hostClassType(vm: RaiserVM, i: int32): RaiserClassType {
 export function hostFatalExit(vm: RaiserVM, message: string): void {
 	writeStderr(`fatal error: ${message}\n`);
 	finishProgram(vm, raiserInt(2), true);
-	raiseFromHost(message, false);
+	raiseFromHost(vm, message, false);
 }
 
 export function hostArgIsFloat(vm: RaiserVM, i: int32): boolean {
@@ -8560,7 +8538,7 @@ test "stack trace with function calls" {
 
 test "CallHost echo string roundtrip" {
 	_resetHostRegistryForTests();
-	const echoFn: RaiserHostFn = (args: RaiserValue[]): RaiserValue => {
+	const echoFn: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		return args[0];
 	};
 	registerHostFn("echo", echoFn);
@@ -8581,7 +8559,7 @@ test "CallHost echo string roundtrip" {
 
 test "CallHost two-arg native" {
 	_resetHostRegistryForTests();
-	const addFn: RaiserHostFn = (args: RaiserValue[]): RaiserValue => {
+	const addFn: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		return raiserInt(args[0].intVal + args[1].intVal);
 	};
 	registerHostFn("add", addFn);
@@ -8600,8 +8578,8 @@ test "CallHost two-arg native" {
 
 test "an in-place host call reads its arguments in the caller's registers and writes the call's destination" {
 	_resetHostRegistryForTests();
-	registerInPlaceHostFn("add", (vm: RaiserVM): void => { hostReturnInt(vm, hostArgInt(vm, 0) + hostArgInt(vm, 1)); });
-	registerInPlaceHostFn("sqrt", (vm: RaiserVM): void => { hostReturnFloat(vm, Math.sqrt(hostArgFloat(vm, 0))); });
+	registerInPlaceHostFn("add", (call: HostCall): void => { hostReturnInt(call, hostArgInt(call, 0) + hostArgInt(call, 1)); });
+	registerInPlaceHostFn("sqrt", (call: HostCall): void => { hostReturnFloat(call, Math.sqrt(hostArgFloat(call, 0))); });
 	const add: RaiserInstruction[] = [
 		raiserABx(RaiserOpcode.LoadConst, 1, 1),
 		raiserABx(RaiserOpcode.LoadConst, 2, 2),
@@ -8623,8 +8601,8 @@ test "an in-place host call reads its arguments in the caller's registers and wr
 
 test "an in-place host call reads an argument as the word its register holds and tells a float from an integer" {
 	_resetHostRegistryForTests();
-	registerInPlaceHostFn("bits", (vm: RaiserVM): void => { hostReturnInt(vm, hostArgBits(vm, 0)); });
-	registerInPlaceHostFn("isFloat", (vm: RaiserVM): void => { hostReturnBool(vm, hostArgIsFloat(vm, 0)); });
+	registerInPlaceHostFn("bits", (call: HostCall): void => { hostReturnInt(call, hostArgBits(call, 0)); });
+	registerInPlaceHostFn("isFloat", (call: HostCall): void => { hostReturnBool(call, hostArgIsFloat(call, 0)); });
 	for (const name of ["bits", "isFloat"]) {
 		for (const arg of [raiserInt(-7), raiserFloat(2.5), raiserBool(true)]) {
 			const vm = execModule(makeTestModule([
@@ -8639,58 +8617,38 @@ test "an in-place host call reads an argument as the word its register holds and
 	}
 }
 
-test "a host call leaves the active host heaps as it found them, none included" {
+test "a boxed host routine is handed the VM that calls it, and one a nested VM calls is handed that VM" {
 	_resetHostRegistryForTests();
-	let during: RaiserArrayHeap | null = null;
-	registerHostFn("peek", (args: RaiserValue[]): RaiserValue => {
-		during = activeHostArrayHeap();
+	const inner = makeTestModule([
+		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
+		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
+	], [raiserConstString("innerPeek")]);
+	const seen: RaiserVM[] = [];
+	registerHostFn("innerPeek", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+		seen.push(call);
+		return raiserInt(2);
+	});
+	registerHostFn("peek", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+		seen.push(call);
+		const nested = execModule(inner);
+		seen.push(nested);
+		seen.push(call);
 		return raiserInt(1);
 	});
-	const code: RaiserInstruction[] = [
+	const vm = execModule(makeTestModule([
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
-	];
-	const consts: RaiserValue[] = [raiserConstString("peek")];
-	setActiveHostHeaps(null, null);
-	const vm = execModule(makeTestModule(code, consts));
+	], [raiserConstString("peek")]));
 	assert vm.error == "", vm.error;
-	assert during == vm.arrayHeap;
-	assert activeHostArrayHeap() == null;
-	assert activeHostObjectHeap() == null;
-	const outerArrays = createArrayHeap();
-	const outerObjects = createStructHeap();
-	setActiveHostHeaps(outerObjects, outerArrays);
-	const again = execModule(makeTestModule(code, consts));
-	assert during == again.arrayHeap;
-	assert activeHostArrayHeap() == outerArrays;
-	assert activeHostObjectHeap() == outerObjects;
-}
-
-test "an in-place host call reads only the VM it is handed: no call from its site publishes the active heaps" {
-	_resetHostRegistryForTests();
-	let during: RaiserArrayHeap | null = null;
-	registerInPlaceHostFn("peek", (vm: RaiserVM): void => {
-		during = activeHostArrayHeap();
-		hostReturnInt(vm, 1);
-	});
-	const mod = makeTestModule([
-		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
-		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
-	], [raiserConstString("peek")]);
-	const outer = createArrayHeap();
-	setActiveHostHeaps(createStructHeap(), outer);
-	for (const run of [0, 1]) {
-		during = null;
-		const vm = execModule(mod);
-		assert vm.error == "", vm.error;
-		assert during == outer;
-	}
-	setActiveHostHeaps(null, null);
+	assert vm.exitValue.intVal == 1;
+	assert seen.length == 4;
+	assert seen[0] == vm && seen[3] == vm;
+	assert seen[1] == seen[2] && seen[1] != vm;
 }
 
 test "CallHost zero-arg native" {
 	_resetHostRegistryForTests();
-	const constFn: RaiserHostFn = (args: RaiserValue[]): RaiserValue => {
+	const constFn: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		return raiserInt(7);
 	};
 	registerHostFn("seven", constFn);
@@ -8718,8 +8676,8 @@ test "CallHost unknown name errors" {
 }
 
 function execHostRaiseInCatch(fatal: boolean): RaiserVM {
-	registerHostFn("raise", (args: RaiserValue[]): RaiserValue => {
-		raiseFromHost("host failure", fatal);
+	registerHostFn("raise", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+		raiseFromHost(call, "host failure", fatal);
 		return raiserNil();
 	});
 	return execModule(hostRaiseInCatchModule());
@@ -8747,7 +8705,7 @@ function hostRaiseInCatchModule(): RaiserModule {
 
 test "a pure in-place host error ends the same on a site's cached call as on its first" {
 	_resetHostRegistryForTests();
-	registerInPlaceHostFn("raise", (vm: RaiserVM): void => { raiseFromHost("host failure", false); }, HostCapability.Pure);
+	registerInPlaceHostFn("raise", (call: HostCall): void => { raiseFromHost(call, "host failure", false); }, HostCapability.Pure);
 	const caught = hostRaiseInCatchModule();
 	for (const run of [0, 1]) {
 		const vm = execModule(caught);
@@ -8755,7 +8713,7 @@ test "a pure in-place host error ends the same on a site's cached call as on its
 		assert vm.output == "host failure\nfinally\n", vm.output;
 		assert vm.safePoints.length == 0;
 	}
-	registerInPlaceHostFn("raise", (vm: RaiserVM): void => { raiseFromHost("host failure", true); }, HostCapability.Pure);
+	registerInPlaceHostFn("raise", (call: HostCall): void => { raiseFromHost(call, "host failure", true); }, HostCapability.Pure);
 	const fatal = hostRaiseInCatchModule();
 	for (const run of [0, 1]) {
 		const vm = execModule(fatal);
@@ -8769,8 +8727,8 @@ test "a fatal host error bypasses the guest catch and finally" {
 	const vm = execHostRaiseInCatch(true);
 	assert vm.error == "host failure";
 	assert vm.output == "";
-	assert takeHostRaise() == null;
-	assert !hostRaiseIsFatal();
+	assert takeHostRaise(vm) == null;
+	assert !hostRaiseIsFatal(vm);
 }
 
 test "a recoverable host error reaches the guest catch after a fatal host error" {
@@ -8787,9 +8745,9 @@ test "a recoverable host error reaches the guest catch after a fatal host error"
 test "a recoverable host error with a new message each run adds nothing to the constant table" {
 	_resetHostRegistryForTests();
 	const runs = [0];
-	registerHostFn("raise", (args: RaiserValue[]): RaiserValue => {
+	registerHostFn("raise", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		runs[0] = runs[0] + 1;
-		raiseFromHost(`host failure ${runs[0]}`, false);
+		raiseFromHost(call, `host failure ${runs[0]}`, false);
 		return raiserNil();
 	});
 	const mod = makeTestModule(
@@ -8816,9 +8774,9 @@ test "a recoverable host error with a new message each run adds nothing to the c
 test "a host function returning a new string each run adds nothing to the constant table in either gc mode" {
 	_resetHostRegistryForTests();
 	const runs = [0];
-	registerHostFn("mint", (args: RaiserValue[]): RaiserValue => {
+	registerHostFn("mint", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		runs[0] = runs[0] + 1;
-		return boxString(`minted ${runs[0]}`);
+		return boxString(call, `minted ${runs[0]}`);
 	});
 	const mod = makeTestModule(
 		[raiserABC(RaiserOpcode.CallHost, 0, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)],
@@ -8836,7 +8794,7 @@ test "a host function returning a new string each run adds nothing to the consta
 
 test "restricted CallHost rejects an unclassified host" {
 	_resetHostRegistryForTests();
-	const fn: RaiserHostFn = (args: RaiserValue[]): RaiserValue => raiserInt(1);
+	const fn: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(1);
 	registerHostFn("unsafe", fn);
 	const code: RaiserInstruction[] = [
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
@@ -8852,7 +8810,7 @@ test "restricted CallHost rejects an unclassified host" {
 
 test "restricted CallHost allows a classified pure host" {
 	_resetHostRegistryForTests();
-	const fn: RaiserHostFn = (args: RaiserValue[]): RaiserValue => raiserInt(7);
+	const fn: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(7);
 	registerHostFn("pure", fn, HostCapability.Pure);
 	const code: RaiserInstruction[] = [
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
@@ -8868,9 +8826,9 @@ test "restricted CallHost allows a classified pure host" {
 
 test "CallHost site resolves its entry once and follows re-registration and reset" {
 	_resetHostRegistryForTests();
-	const fnA: RaiserHostFn = (args: RaiserValue[]): RaiserValue => raiserInt(1);
-	const fnB: RaiserHostFn = (args: RaiserValue[]): RaiserValue => raiserInt(2);
-	const fnC: RaiserHostFn = (args: RaiserValue[]): RaiserValue => raiserInt(3);
+	const fnA: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(1);
+	const fnB: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(2);
+	const fnC: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(3);
 	registerHostFn("swap", fnA);
 	const mod = makeTestModule([
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
@@ -8901,12 +8859,12 @@ test "CallHost site resolves its entry once and follows re-registration and rese
 
 test "a CallHost site run by two interpreters' VMs calls each one's own routine, boxed and in place" {
 	_resetHostRegistryForTests();
-	registerHostFn("who", (args: RaiserValue[]): RaiserValue => raiserInt(0));
-	registerInPlaceHostFn("place", (v: RaiserVM): void => { hostReturnInt(v, 0); });
+	registerHostFn("who", (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(0));
+	registerInPlaceHostFn("place", (call: HostCall): void => { hostReturnInt(call, 0); });
 	const a = createHostRoutines();
 	const b = createHostRoutines();
-	addHostRoutine(a, "who", (args: RaiserValue[]): RaiserValue => raiserInt(1), "");
-	addInPlaceHostRoutine(a, "place", (v: RaiserVM): void => { hostReturnInt(v, 1); }, "");
+	addHostRoutine(a, "who", (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(1), "");
+	addInPlaceHostRoutine(a, "place", (call: HostCall): void => { hostReturnInt(call, 1); }, "");
 	const sites: RaiserModule[] = [];
 	for (const name of ["who", "place"]) {
 		sites.push(makeTestModule([
@@ -8930,8 +8888,8 @@ test "a CallHost site run by two interpreters' VMs calls each one's own routine,
 		assert ran(mod, null) == 0;
 		assert ran(mod, a) == 1;
 	}
-	addHostRoutine(b, "who", (args: RaiserValue[]): RaiserValue => raiserInt(2), "");
-	addInPlaceHostRoutine(b, "place", (v: RaiserVM): void => { hostReturnInt(v, 2); }, "");
+	addHostRoutine(b, "who", (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(2), "");
+	addInPlaceHostRoutine(b, "place", (call: HostCall): void => { hostReturnInt(call, 2); }, "");
 	for (const mod of sites) {
 		assert ran(mod, b) == 2;
 		assert ran(mod, a) == 1;
@@ -8942,7 +8900,7 @@ test "a CallHost site run by two interpreters' VMs calls each one's own routine,
 
 test "restricted CallHost refuses at a site an unrestricted run already cached" {
 	_resetHostRegistryForTests();
-	const fn: RaiserHostFn = (args: RaiserValue[]): RaiserValue => raiserInt(1);
+	const fn: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(1);
 	registerHostFn("unsafe", fn);
 	const mod = makeTestModule([
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
@@ -9251,7 +9209,7 @@ test "vmCallFunction: a host call that runs the VM again resumes the run that ma
 	const outer = createRaiserFunction("outer", outerCode, outerConsts, 1, 0, 8);
 	const funcs: RaiserFunction[] = [inner, outer];
 	const vm = createVM(createRaiserModule("t", funcs, 0));
-	registerHostFn("reenter", (args: RaiserValue[]): RaiserValue => {
+	registerHostFn("reenter", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		const first = vmCallFunction(vm, 0, [raiserInt(args[0].intVal)]);
 		const second = vmCallFunction(vm, 0, [raiserInt(args[0].intVal + 1)]);
 		return raiserInt(first.intVal + second.intVal);
@@ -9272,7 +9230,7 @@ test "a pure in-place host call that tries to run the VM again is refused on a s
 		raiserABC(RaiserOpcode.Ret, 2, 0, 0),
 	], [raiserConstString("reenter"), raiserInt(7)], 1, 0, 8);
 	const mod = createRaiserModule("t", [inner, outer], 0);
-	registerInPlaceHostFn("reenter", (v: RaiserVM): void => { hostReturnInt(v, vmCallFunction(v, 0, [raiserInt(1)]).intVal); }, HostCapability.Pure);
+	registerInPlaceHostFn("reenter", (call: HostCall): void => { hostReturnInt(call, vmCallFunction(call, 0, [raiserInt(1)]).intVal); }, HostCapability.Pure);
 	for (const run of [0, 1]) {
 		const vm = createVM(mod);
 		vmCallFunction(vm, 1, [raiserInt(5)]);
@@ -9292,7 +9250,7 @@ test "an in-place host call that tries to run the VM again is refused before any
 	const outer = createRaiserFunction("outer", outerCode, [raiserConstString("reenter"), raiserInt(7)], 1, 0, 8);
 	const funcs: RaiserFunction[] = [inner, outer];
 	const vm = createVM(createRaiserModule("t", funcs, 0));
-	registerInPlaceHostFn("reenter", (v: RaiserVM): void => { hostReturnInt(v, vmCallFunction(v, 0, [raiserInt(1)]).intVal); });
+	registerInPlaceHostFn("reenter", (call: HostCall): void => { hostReturnInt(call, vmCallFunction(call, 0, [raiserInt(1)]).intVal); });
 	vmCallFunction(vm, 1, [raiserInt(5)]);
 	assert vm.output == "", vm.output;
 	assert vm.error.startsWith("internal: the in-place host function 'reenter' tried to run the VM again"), vm.error;
@@ -9317,11 +9275,11 @@ function int32Array(vm: RaiserVM): RaiserValue {
 
 test "a host view reads an array argument's elements where the VM keeps them, at their width, and refuses another width naming the bridge" {
 	_resetHostRegistryForTests();
-	registerInPlaceHostFn("sumI32", (v: RaiserVM): void => {
-		const view = hostArgElems(v, 0, ElemWidth.I32);
+	registerInPlaceHostFn("sumI32", (call: HostCall): void => {
+		const view = hostArgElems(call, 0, ElemWidth.I32);
 		let sum: int64 = 0;
 		for (let i: int64 = 0; i < view.len; i += 1) sum += (view.at as Ptr<int32>)[i] as int64;
-		hostReturnInt(v, sum);
+		hostReturnInt(call, sum);
 	});
 	const ints = hostCallVM("sumI32", int32Array);
 	assert ints.error == "", ints.error;
@@ -9334,7 +9292,7 @@ test "a host view reads an array argument's elements where the VM keeps them, at
 
 test "a host function reading a nil argument as a word is refused naming the function and the argument" {
 	_resetHostRegistryForTests();
-	registerInPlaceHostFn("wordOf", (v: RaiserVM): void => { hostReturnInt(v, hostArgBits(v, 0)); });
+	registerInPlaceHostFn("wordOf", (call: HostCall): void => { hostReturnInt(call, hostArgBits(call, 0)); });
 	const nil = hostCallVM("wordOf", (vm: RaiserVM): RaiserValue => raiserNil());
 	assert nil.error.startsWith("internal: the host function 'wordOf' reads argument 0 as a word, got nil"), nil.error;
 	const boxed = hostCallVM("wordOf", (vm: RaiserVM): RaiserValue => raiserInt(12));
@@ -9344,9 +9302,9 @@ test "a host function reading a nil argument as a word is refused naming the fun
 
 test "a host bridge reads a string argument's bytes where the VM keeps them and fills a fresh uint8 result in place" {
 	_resetHostRegistryForTests();
-	registerInPlaceHostFn("reversed", (v: RaiserVM): void => {
-		const text = hostArgText(v, 0);
-		const out = hostReturnBytesToFill(v, text.len) as Ptr<uint8>;
+	registerInPlaceHostFn("reversed", (call: HostCall): void => {
+		const text = hostArgText(call, 0);
+		const out = hostReturnBytesToFill(call, text.len) as Ptr<uint8>;
 		for (let i: int64 = 0; i < text.len; i += 1) out[i] = (text.at as Ptr<uint8>)[text.len - 1 - i];
 	});
 	const vm = hostCallVM("reversed", (vm: RaiserVM): RaiserValue => heapAllocString(vm.arrayHeap, "abé"));
@@ -9359,9 +9317,9 @@ test "a host bridge reads a string argument's bytes where the VM keeps them and 
 test "a host bridge holding a view that tries to run the VM again is refused, and the view still reads what it took" {
 	_resetHostRegistryForTests();
 	const seen: int64[] = [];
-	registerInPlaceHostFn("viewThenRun", (v: RaiserVM): void => {
-		const view = hostArgElems(v, 0, ElemWidth.I32);
-		vmCallFunction(v, 0, [raiserInt(1)]);
+	registerInPlaceHostFn("viewThenRun", (call: HostCall): void => {
+		const view = hostArgElems(call, 0, ElemWidth.I32);
+		vmCallFunction(call, 0, [raiserInt(1)]);
 		seen.push((view.at as Ptr<int32>)[2] as int64);
 	});
 	const vm = hostCallVM("viewThenRun", int32Array);
@@ -9398,7 +9356,7 @@ test "vmCallFunction: a host call made two frames deep returns through the frame
 		raiserABC(RaiserOpcode.Ret, 1, 0, 0),
 	], [], 1, 0, 8);
 	const vm = createVM(createRaiserModule("t", [addOne, addTwo, hosted, top], 0));
-	registerHostFn("reenter", (args: RaiserValue[]): RaiserValue => {
+	registerHostFn("reenter", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		const first = vmCallFunction(vm, 1, [raiserInt(args[0].intVal)]);
 		const second = vmCallFunction(vm, 1, [raiserInt(args[0].intVal + 1)]);
 		return raiserInt(first.intVal + second.intVal);

@@ -1,5 +1,5 @@
 import {
-	Interpreter, RaiserValue, RaiserVM, System,
+	Interpreter, RaiserValue, RaiserVM, HostCall, System,
 	createInterpreter, evalModule, selectRoutine, callRoutine, machineSystem,
 	implementRoutine, implementRoutineInPlace, runDueTimers, runReadyWork, nextTimerDelayMs, nextTimerDueMs, pendingHostPromises,
 	boxString, boxVoid, unboxInt, boxInt, boxFloat, hostValue, hostString, hostArgInt, hostReturnInt, hostReturnFloat,
@@ -33,8 +33,8 @@ function opened(system: System | null): Interpreter {
 }
 
 function given(interp: Interpreter, label: string, factor: int32): Interpreter {
-	implementRoutine(interp, "embedRoutines.greet", (args: RaiserValue[]): RaiserValue => boxString(`${label} ${unboxInt(args[0])}`));
-	implementRoutineInPlace(interp, "embedRoutines.scaled", (vm: RaiserVM): void => { hostReturnInt(vm, hostArgInt(vm, 0) * factor); });
+	implementRoutine(interp, "embedRoutines.greet", (call: HostCall, args: RaiserValue[]): RaiserValue => boxString(call, `${label} ${unboxInt(args[0])}`));
+	implementRoutineInPlace(interp, "embedRoutines.scaled", (call: HostCall): void => { hostReturnInt(call, hostArgInt(call, 0) * factor); });
 	return interp;
 }
 
@@ -96,8 +96,8 @@ test "a sandboxed guest given no routine draws random bytes and signs with Ed255
 }
 
 test "two interpreters given the same routine name each call their own, and one given none calls the process's" {
-	implementRoutine("embedRoutines.greet", (args: RaiserValue[]): RaiserValue => boxString(`process ${unboxInt(args[0])}`));
-	implementRoutineInPlace("embedRoutines.scaled", (vm: RaiserVM): void => { hostReturnInt(vm, hostArgInt(vm, 0)); });
+	implementRoutine("embedRoutines.greet", (call: HostCall, args: RaiserValue[]): RaiserValue => boxString(call, `process ${unboxInt(args[0])}`));
+	implementRoutineInPlace("embedRoutines.scaled", (call: HostCall): void => { hostReturnInt(call, hostArgInt(call, 0)); });
 	const file = guestFile();
 	const a = given(opened(machineSystem()), "a", 2);
 	const b = given(opened(machineSystem()), "b", 3);
@@ -126,8 +126,8 @@ test "a guest awaits a promise its embedder's routine settles on a later host tu
 	const file = guestFile(PENDING_GUEST);
 	const interp = opened(machineSystem());
 	const held: HostPromise[] = [];
-	implementRoutine(interp, "embedRoutines.later", (args: RaiserValue[]): RaiserValue => {
-		const promise = hostPromise();
+	implementRoutine(interp, "embedRoutines.later", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+		const promise = hostPromise(call);
 		held.push(promise);
 		return hostPromiseValue(promise);
 	});
@@ -163,12 +163,12 @@ function runPrints(source: string): string {
 }
 
 test "a program run waits on the host's loop for the promise a routine settles there, and ends unsettled when nothing can" {
-	registerHostFn("embedRoutines.soon", (args: RaiserValue[]): RaiserValue => {
-		const promise = hostPromise();
+	registerHostFn("embedRoutines.soon", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+		const promise = hostPromise(call);
 		setTimeout((): void => { resolveHostPromise(promise, hostString("from the loop")); }, 20);
 		return hostPromiseValue(promise);
 	});
-	registerHostFn("embedRoutines.never", (args: RaiserValue[]): RaiserValue => hostPromiseValue(hostPromise()));
+	registerHostFn("embedRoutines.never", (call: HostCall, args: RaiserValue[]): RaiserValue => hostPromiseValue(hostPromise(call)));
 	const soon = runPrints(`extern function soon(): Promise<string> from "embedRoutines.soon";\n`
 		+ `async function main(): Promise<void> { console.log("got " + await soon()); }\nmain();\n`);
 	assert soon == "got from the loop", soon;
@@ -196,13 +196,13 @@ let jumpedAt: number = 0;
 function clocked(boxed: boolean): Interpreter {
 	const interp = opened(null);
 	if (boxed) {
-		implementRoutine(interp, "msPerformanceNow", (args: RaiserValue[]): RaiserValue => boxFloat(suppliedMs));
-		implementRoutine(interp, "msTimeNow", (args: RaiserValue[]): RaiserValue => boxFloat(EPOCH_MS + suppliedMs));
+		implementRoutine(interp, "msPerformanceNow", (call: HostCall, args: RaiserValue[]): RaiserValue => boxFloat(suppliedMs));
+		implementRoutine(interp, "msTimeNow", (call: HostCall, args: RaiserValue[]): RaiserValue => boxFloat(EPOCH_MS + suppliedMs));
 	} else {
-		implementRoutineInPlace(interp, "msPerformanceNow", (vm: RaiserVM): void => { hostReturnFloat(vm, suppliedMs); });
-		implementRoutineInPlace(interp, "msTimeNow", (vm: RaiserVM): void => { hostReturnFloat(vm, EPOCH_MS + suppliedMs); });
+		implementRoutineInPlace(interp, "msPerformanceNow", (call: HostCall): void => { hostReturnFloat(call, suppliedMs); });
+		implementRoutineInPlace(interp, "msTimeNow", (call: HostCall): void => { hostReturnFloat(call, EPOCH_MS + suppliedMs); });
 	}
-	implementRoutine(interp, "embedRoutines.jump", (args: RaiserValue[]): RaiserValue => {
+	implementRoutine(interp, "embedRoutines.jump", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		suppliedMs += 100000;
 		jumpedAt = performance.now();
 		return boxVoid();
@@ -282,7 +282,7 @@ test "an interpreter given no time routine keeps the host clock beside one given
 	suppliedMs = 0;
 	const given = clocked(false);
 	const plain = opened(null);
-	implementRoutine(plain, "embedRoutines.jump", (args: RaiserValue[]): RaiserValue => boxVoid());
+	implementRoutine(plain, "embedRoutines.jump", (call: HostCall, args: RaiserValue[]): RaiserValue => boxVoid());
 	assert evaluated(given, file) == "", evaluated(given, file);
 	assert evaluated(plain, file) == "", evaluated(plain, file);
 	ran(given, "start");
@@ -310,8 +310,8 @@ const SETTLE_GUEST = `extern function later(tag: string): Promise<string> from "
 	+ `export function seen(): string { return log.join(","); }\n`;
 
 function replying(interp: Interpreter, held: HostPromise[]): Interpreter {
-	implementRoutine(interp, "embedRoutines.later", (args: RaiserValue[]): RaiserValue => {
-		const promise = hostPromise();
+	implementRoutine(interp, "embedRoutines.later", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+		const promise = hostPromise(call);
 		held.push(promise);
 		return hostPromiseValue(promise);
 	});

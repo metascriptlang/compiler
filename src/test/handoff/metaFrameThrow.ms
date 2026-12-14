@@ -5,12 +5,13 @@ import { activeMetaCtx } from "../../compiler/meta/callbacks";
 import { ensureHostTableLoaded } from "../../compiler/meta/hostTable";
 import { storeHostIn, HostCapability, RaiserHostFn, setActiveHostRoutines } from "../../raiser/hostRegistry";
 import { RaiserValue } from "../../raiser/value";
+import { HostCall } from "../../raiser/vm";
 
 const THROWN = "internal: test host call refused";
 
 function compileMacroWithThrowingHost(): string {
 	setActiveHostRoutines(null);
-	const refuse: RaiserHostFn = (args: RaiserValue[]): RaiserValue => { throw new Error(THROWN); };
+	const refuse: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => { throw new Error(THROWN); };
 	storeHostIn(ensureHostTableLoaded(), "std/core/string/caseText.trim", refuse, HostCapability.Pure, true);
 	const result = compileToCWithStd(`
 import { Node, NodeKind } from "std/meta";

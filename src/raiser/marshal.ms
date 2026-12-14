@@ -1,8 +1,8 @@
 // Raiser VM — Marshalling helpers for host-call boundary
 //
 // Defines the uniform ABI between Raiser bytecode and native host functions:
-// every registered host function takes `RaiserValue[]` and returns one
-// `RaiserValue`. These helpers extract typed values from the boxed register
+// every registered host function takes the call it serves and `RaiserValue[]`,
+// and returns one `RaiserValue`. These helpers extract typed values from the boxed register
 // representation and box returns back into the register file.
 //
 // Auto-generated wrappers (see codegen/raiser/hostTable.ms) call into these
@@ -23,7 +23,7 @@ import {
 	heapAllocString, heapStringText, heapAllocBigInt, heapBigIntText, handleIndex, handleKind, heapStringHandles,
 	rcIncref, rcCountOf, OWNED_BY_RECEIVER_RC,
 } from "./value";
-import { activeHostArrayHeap, setActiveHostHeaps } from "./hostRegistry";
+import { HostCall } from "./vm";
 
 // The field of a lowered adapter closure's env that holds the closure it adapts.
 export const ADAPTEE_FIELD: string = "$adaptee";
@@ -34,25 +34,19 @@ export type RaiserPrintSink = (text: string) => void;
 
 // --- Unbox helpers ---
 
-// A host function sees a string as a handle on the running strand's heap; these two
-// are where text crosses to and from a host string.
-function hostStringHeap(): RaiserArrayHeap {
-	const heap = activeHostArrayHeap();
-	if (heap == null) throw new Error("boxString and unboxString work inside a host routine; outside one, build a string argument with hostString");
-	return heap;
-}
-
 function wrongKind(expected: string, v: RaiserValue): Error {
 	return new Error(`internal: a host routine expected ${expected} but got a ${v.kind.toString()} value`);
 }
 
-export function unboxString(v: RaiserValue): string {
+// A host function sees a string as a handle on the running strand's heap; these four
+// are where text crosses to and from a host string, on the call that holds it.
+export function unboxString(call: HostCall, v: RaiserValue): string {
 	if (v.kind != RaiserValueKind.String) throw wrongKind("a string", v);
-	return heapStringText(hostStringHeap(), v);
+	return heapStringText(call.arrayHeap, v);
 }
 
-export function unboxBigInt(v: RaiserValue): string {
-	return heapBigIntText(hostStringHeap(), v);
+export function unboxBigInt(call: HostCall, v: RaiserValue): string {
+	return heapBigIntText(call.arrayHeap, v);
 }
 
 export function unboxInt(v: RaiserValue): number {
@@ -78,12 +72,12 @@ export function boxVoid(): RaiserValue {
 	return raiserNil();
 }
 
-export function boxString(s: string): RaiserValue {
-	return heapAllocString(hostStringHeap(), s);
+export function boxString(call: HostCall, s: string): RaiserValue {
+	return heapAllocString(call.arrayHeap, s);
 }
 
-export function boxBigInt(text: string): RaiserValue {
-	return heapAllocBigInt(hostStringHeap(), text);
+export function boxBigInt(call: HostCall, text: string): RaiserValue {
+	return heapAllocBigInt(call.arrayHeap, text);
 }
 
 export function boxInt(n: number): RaiserValue {
@@ -235,22 +229,29 @@ export function returnToVm(
 
 // --- Tests ---
 
+import { createVM } from "./vm";
+import { createRaiserModule } from "./module";
+
+function testCall(): HostCall {
+	return createVM(createRaiserModule("host", [], -1));
+}
+
 test "unboxString from string value" {
-	setActiveHostHeaps(createStructHeap(), createArrayHeap());
-	const v = boxString("hello");
-	assert unboxString(v) == "hello";
+	const call = testCall();
+	const v = boxString(call, "hello");
+	assert unboxString(call, v) == "hello";
 }
 
 test "a host read of the wrong kind is refused by name, with the kind it got" {
-	setActiveHostHeaps(createStructHeap(), createArrayHeap());
+	const call = testCall();
 	let got = "";
-	try { unboxString(raiserInt(42)); } catch (e) { got = e.message; }
+	try { unboxString(call, raiserInt(42)); } catch (e) { got = e.message; }
 	assert got == "internal: a host routine expected a string but got a Int value";
 	got = "";
 	try { unboxInt(raiserNil()); } catch (e) { got = e.message; }
 	assert got == "internal: a host routine expected an int but got a Nil value";
 	got = "";
-	try { unboxFloat(boxString("1.5")); } catch (e) { got = e.message; }
+	try { unboxFloat(boxString(call, "1.5")); } catch (e) { got = e.message; }
 	assert got == "internal: a host routine expected a float but got a String value";
 	got = "";
 	try { unboxBool(raiserNil()); } catch (e) { got = e.message; }
@@ -278,18 +279,18 @@ test "unboxBool from int" {
 }
 
 test "boxString roundtrip keeps non-ASCII bytes" {
-	setActiveHostHeaps(createStructHeap(), createArrayHeap());
-	const v = boxString("hi é 日本");
+	const call = testCall();
+	const v = boxString(call, "hi é 日本");
 	assert v.kind == RaiserValueKind.String;
-	assert unboxString(v) == "hi é 日本";
+	assert unboxString(call, v) == "hi é 日本";
 }
 
 test "a boxed bigint is its own kind and unboxes to the text it was boxed with" {
-	setActiveHostHeaps(createStructHeap(), createArrayHeap());
-	const v = boxBigInt("-1f");
+	const call = testCall();
+	const v = boxBigInt(call, "-1f");
 	assert v.kind == RaiserValueKind.BigInt && handleKind(v.intVal) == RaiserValueKind.BigInt;
-	assert unboxBigInt(v) == "-1f";
-	assert handleKind(boxString("-1f").intVal) == RaiserValueKind.String;
+	assert unboxBigInt(call, v) == "-1f";
+	assert handleKind(boxString(call, "-1f").intVal) == RaiserValueKind.String;
 }
 
 test "boxInt roundtrip" {
@@ -330,8 +331,7 @@ test "a host value built from scalars crosses into a VM heap and back with its c
 }
 
 test "a host string leaves no string live on the strand's heap until it is copied in" {
-	const strandArrays = createArrayHeap();
-	setActiveHostHeaps(createStructHeap(), strandArrays);
+	const strandArrays = testCall().arrayHeap;
 	const taken = hostString("hello");
 	assert taken.text() == "hello";
 	assert heapStringHandles(strandArrays).length == 0;
@@ -348,14 +348,13 @@ test "a host value refuses a walk its kind does not have" {
 	assert refused == "element 0 of an array of 0";
 	try { hostValue(raiserObject(0)); } catch (e) { refused = e.message; }
 	assert refused.startsWith("hostValue takes a boxed scalar, not a handle of kind Object");
-	setActiveHostHeaps(createStructHeap(), createArrayHeap());
-	try { hostValue(boxString("haro")); } catch (e) { refused = e.message; }
+	const call = testCall();
+	try { hostValue(boxString(call, "haro")); } catch (e) { refused = e.message; }
 	assert refused == "hostValue takes a boxed number, boolean or nil: build a string with hostString";
 }
 
 test "a host string is built on its own heap and never on the heap of a running host routine" {
-	const running = createArrayHeap();
-	setActiveHostHeaps(createStructHeap(), running);
+	const running = testCall().arrayHeap;
 	const key = hostObject(["code"], [hostString("KeyA")]);
 	assert heapStringHandles(running).length == 0;
 	const vmArrays = createArrayHeap();

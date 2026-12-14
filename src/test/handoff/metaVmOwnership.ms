@@ -3,7 +3,7 @@
 import { compileToCWithStd } from "../helpers";
 import { observeComptimeRuns } from "../../compiler/meta/hostPolicy";
 import { rcCountOf, heapAllocObject } from "../../raiser/value";
-import { RaiserVM, createVM, vmCallFunction, vmReleaseHeaps } from "../../raiser/vm";
+import { RaiserVM, HostCall, createVM, vmCallFunction, vmReleaseHeaps } from "../../raiser/vm";
 import { RaiserOpcode, RaiserInstruction, raiserABC } from "../../raiser/bytecode";
 import { createRaiserFunction, createRaiserModule } from "../../raiser/module";
 import { raiserConstString, raiserNil } from "../../raiser/value";
@@ -49,7 +49,7 @@ test "a nested run on a VM with a floor held keeps the heap until the outer run 
 	const fns = [createRaiserFunction("outer", outer, [raiserConstString("floorProbe")], 0, 0, 16), createRaiserFunction("inner", inner, [], 0, 0, 16)];
 	const vm = createVM(createRaiserModule("floor", fns, 0));
 	let seen = "";
-	const probe: RaiserHostFn = (args: RaiserValue[]): RaiserValue => {
+	const probe: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		heapAllocObject(vm.objectHeap);
 		seen = "before " + heapRcs(vm);
 		vmCallFunction(vm, 1, []);

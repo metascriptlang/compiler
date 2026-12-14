@@ -1,4 +1,4 @@
-import { RaiserVM, registerInPlaceHostFn, hostArgInt, hostArgFloat, hostArgString, hostReturnInt, hostReturnFloat } from "./vm";
+import { HostCall, registerInPlaceHostFn, hostArgInt, hostArgFloat, hostArgString, hostReturnInt, hostReturnFloat } from "./vm";
 import { imageOpen, imageSymbol, imageFailure } from "std/hcr/image";
 
 @include("runtime/raiser/bridge.h")
@@ -50,24 +50,24 @@ function registerBridge(name: string, sig: string, fn: Ptr<void>): void {
 	const argWords: int64[] = [];
 	for (let i: int32 = 0; i < n; i += 1) argWords.push(0);
 	const outWord: int64[] = [0];
-	const call = fn as BridgeCall;
-	registerInPlaceHostFn(name, (vm: RaiserVM): void => {
+	const native = fn as BridgeCall;
+	registerInPlaceHostFn(name, (call: HostCall): void => {
 		const args = (argWords as Span<int64>) as Ptr<int64>;
 		const out = (outWord as Span<int64>) as Ptr<int64>;
 		const held: string[] = [];
 		for (let i: int32 = 0; i < n; i += 1) {
 			const c = params[i];
-			if (c == CLASS_INT) args[i] = hostArgInt(vm, i);
-			else if (c == CLASS_FLOAT) args[i] = msRaiserBridgeBits(hostArgFloat(vm, i));
+			if (c == CLASS_INT) args[i] = hostArgInt(call, i);
+			else if (c == CLASS_FLOAT) args[i] = msRaiserBridgeBits(hostArgFloat(call, i));
 			else {
-				held.push(hostArgString(vm, i));
+				held.push(hostArgString(call, i));
 				args[i] = ((held[held.length - 1] as cstring) as Ptr<void>) as uint64 as int64;
 			}
 		}
-		call(args, out);
+		native(args, out);
 		const word = out[0];
-		if (result == CLASS_INT) hostReturnInt(vm, word);
-		else if (result == CLASS_FLOAT) hostReturnFloat(vm, msRaiserBridgeF64(word));
+		if (result == CLASS_INT) hostReturnInt(call, word);
+		else if (result == CLASS_FLOAT) hostReturnFloat(call, msRaiserBridgeF64(word));
 	});
 }
 

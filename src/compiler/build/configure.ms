@@ -9,7 +9,7 @@ import { RAISER_RUNTIME_FINGERPRINT } from "../../raiser/fingerprint";
 import { definedValue, defineIdentity } from "../defines";
 import { RaiserContext } from "../../raiser/context";
 import { RaiserValueKind } from "../../raiser/value";
-import { RaiserHostValue, field, length, at, text, boxString, unboxString, unboxFloat } from "../../raiser/marshal";
+import { RaiserHostValue, RaiserHostFn, field, length, at, text, boxString, unboxString, unboxFloat } from "../../raiser/marshal";
 import { RaiserValue } from "../../raiser/value";
 import { storeHostIn, HostCapability } from "../../raiser/hostRegistry";
 import { ensureHostTableLoaded } from "../meta/hostTable";
@@ -19,6 +19,7 @@ import { exists, readFile, readFileBytes, readDir, realpath, rename, writeFileBy
 import { compileGlob, globMatch, globReachesInto, Glob } from "std/fs/glob";
 import { execPath, env, pid, platform } from "std/process";
 import { raiseFromHost } from "../../raiser/hostRegistry";
+import { HostCall } from "../../raiser/vm";
 import { parseJson, jsonStringify, jsonValueOf, jsonValueToStruct } from "std/serialize/json";
 import { hashFile, compilerStamp } from "../cache";
 import { hashContent } from "../../utils/contentHash";
@@ -196,41 +197,41 @@ function listGlob(base: string, pattern: string): Result<string, string> {
 	return Result.ok(found.sort().join("\n"));
 }
 
-function hostBuildGlob(args: RaiserValue[]): RaiserValue {
-	const base = unboxString(args[0]);
-	const pattern = unboxString(args[1]);
+function hostBuildGlob(call: HostCall, args: RaiserValue[]): RaiserValue {
+	const base = unboxString(call, args[0]);
+	const pattern = unboxString(call, args[1]);
 	const listed = listGlob(base, pattern);
 	if (!listed.ok) {
-		raiseFromHost(listed.error, false);
-		return boxString("");
+		raiseFromHost(call, listed.error, false);
+		return boxString(call, "");
 	}
 	globsListed.push({ base, pattern, listing: listed.value });
-	return boxString(listed.value);
+	return boxString(call, listed.value);
 }
 
-function hostBuildMscExe(args: RaiserValue[]): RaiserValue {
+function hostBuildMscExe(call: HostCall, args: RaiserValue[]): RaiserValue {
 	exeRead = true;
-	return boxString(execPath);
+	return boxString(call, execPath);
 }
 
-function hostBuildOption(args: RaiserValue[]): RaiserValue {
-	const name = unboxString(args[0]);
-	if (!declaredOptions.some((o: GraphOption): boolean => o.name == name)) declaredOptions.push({ name, description: unboxString(args[1]) });
+function hostBuildOption(call: HostCall, args: RaiserValue[]): RaiserValue {
+	const name = unboxString(call, args[0]);
+	if (!declaredOptions.some((o: GraphOption): boolean => o.name == name)) declaredOptions.push({ name, description: unboxString(call, args[1]) });
 	const value = givenOptions.get(name);
-	return boxString(value == null ? "" : `=${value}`);
+	return boxString(call, value == null ? "" : `=${value}`);
 }
 
 // `systemIntegrationOption`: whether build.ms uses the system's copy of a library. A name already
 // declared answers as it did; otherwise the command line decides, then the fallback ("yes", "no" or "" for no).
-function hostBuildSystemIntegration(args: RaiserValue[]): RaiserValue {
-	const name = unboxString(args[0]);
+function hostBuildSystemIntegration(call: HostCall, args: RaiserValue[]): RaiserValue {
+	const name = unboxString(call, args[0]);
 	const declared = declaredSystemLibs.find((l: SystemLibrary): boolean => l.name == name);
-	if (declared != null) return boxString(declared.enabled ? "yes" : "no");
+	if (declared != null) return boxString(call, declared.enabled ? "yes" : "no");
 	const given = givenSystemLibs.get(name);
-	const fallback = unboxString(args[1]);
+	const fallback = unboxString(call, args[1]);
 	const enabled = given != null ? given : fallback == "yes";
 	declaredSystemLibs.push({ name, enabled });
-	return boxString(enabled ? "yes" : "no");
+	return boxString(call, enabled ? "yes" : "no");
 }
 
 const WINDOWS_PROGRAM_EXTENSIONS = [".bat", ".cmd", ".com", ".exe"];
@@ -247,9 +248,9 @@ function programIn(dir: string, name: string): string {
 }
 
 // `findProgram`: each search prefix's bin/ first, then PATH, then the given directories; an absolute name is itself.
-function hostBuildFindProgram(args: RaiserValue[]): RaiserValue {
-	const names = unboxString(args[0]).split("\n");
-	const paths = unboxString(args[1]) == "" ? [] : unboxString(args[1]).split("\n");
+function hostBuildFindProgram(call: HostCall, args: RaiserValue[]): RaiserValue {
+	const names = unboxString(call, args[0]).split("\n");
+	const paths = unboxString(call, args[1]) == "" ? [] : unboxString(call, args[1]).split("\n");
 	const found = ((): string => {
 		for (const name of names) if (isAbsolute(name)) return name;
 		for (const prefix of searchPrefixes) {
@@ -275,9 +276,9 @@ function hostBuildFindProgram(args: RaiserValue[]): RaiserValue {
 	})();
 	if (found == "") {
 		const prefixes = searchPrefixes.length == 0 ? "no --search-prefix given" : `--search-prefix ${searchPrefixes.map((p: string): string => join(p, "bin")).join(", ")}`;
-		raiseFromHost(`findProgram: no program named ${names.map((n: string): string => `'${n}'`).join(" or ")} found; searched ${prefixes}; PATH; ${paths.length == 0 ? "no extra directories" : paths.join(", ")}`, false);
+		raiseFromHost(call, `findProgram: no program named ${names.map((n: string): string => `'${n}'`).join(" or ")} found; searched ${prefixes}; PATH; ${paths.length == 0 ? "no extra directories" : paths.join(", ")}`, false);
 	}
-	return boxString(found);
+	return boxString(call, found);
 }
 
 // What the command line gives build.ms: every -Dname=value, then the flags msc already has
@@ -550,7 +551,7 @@ export function nodeById(g: BuildGraph, id: int32): GraphNode {
 
 // Every host function build.ms can call while it is configured, and what makes a cached graph
 // stay true to what the function returned: a function not covered here is refused by a test.
-const HOST_FUNCTIONS: { name: string; fn: (args: RaiserValue[]) => RaiserValue; capability: HostCapability; covered: string }[] = [
+const HOST_FUNCTIONS: { name: string; fn: RaiserHostFn; capability: HostCapability; covered: string }[] = [
 	{ name: "msBuildOption", fn: hostBuildOption, capability: HostCapability.Pure, covered: "configureKey: the -D options" },
 	{ name: "msBuildGlob", fn: hostBuildGlob, capability: HostCapability.Pure, covered: "CachedGraph.globs: each listing is taken again" },
 	{ name: "msBuildMscExe", fn: hostBuildMscExe, capability: HostCapability.Pure, covered: "CachedGraph.exe: the path read, compared with the running compiler's" },

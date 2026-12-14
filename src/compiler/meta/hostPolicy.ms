@@ -1,5 +1,5 @@
 import { RaiserValue } from "../../raiser/value";
-import { RaiserVM, vmCallFunction } from "../../raiser/vm";
+import { RaiserVM, HostCall, vmCallFunction } from "../../raiser/vm";
 import { takeTouched, retouch } from "../../raiser/module";
 import { canonicalModulePath } from "../../module/loader";
 import { cacheRoot } from "../package/cache";
@@ -83,7 +83,7 @@ import { registerHostFn, HostCapability, _resetHostRegistryForTests, RaiserHostF
 
 test "a host call that throws leaves the host-policy flags as the caller set them" {
 	_resetHostRegistryForTests();
-	const refuse: RaiserHostFn = (args: RaiserValue[]): RaiserValue => { throw new Error("internal: test host call refused"); };
+	const refuse: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => { throw new Error("internal: test host call refused"); };
 	registerHostFn("hostPolicyTestRefuse", refuse, HostCapability.Pure);
 	const code: RaiserInstruction[] = [raiserABC(RaiserOpcode.CallHost, 0, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)];
 	const vm = createVM(makeTestModule(code, [raiserConstString("hostPolicyTestRefuse")]));

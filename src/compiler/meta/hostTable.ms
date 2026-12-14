@@ -50,23 +50,23 @@ function _bridgeMsNodeIntValue(vm: RaiserVM): void {
 	const objHeap = vm.objectHeap;
 	const arrHeap = vm.arrayHeap;
 	if (hostArgCount(vm) < 1) {
-		raiseFromHost("intValue needs an integer literal node", true);
+		raiseFromHost(vm, "intValue needs an integer literal node", true);
 		return;
 	}
 	const n = hostArg(vm, 0);
 	const ordinal = enumMemberOrdinal(arrHeap, objHeap, n);
 	if (ordinal.kind == RaiserValueKind.Int) { hostReturn(vm, ordinal); return; }
 	if (!isWireNode(arrHeap, objHeap, n, NodeKind.NumberLiteral)) {
-		raiseFromHost("intValue needs an integer literal or an enum member, got " + wireNodeKindText(arrHeap, objHeap, n), true);
+		raiseFromHost(vm, "intValue needs an integer literal or an enum member, got " + wireNodeKindText(arrHeap, objHeap, n), true);
 		return;
 	}
 	if (wireLiteralIsFloat(arrHeap, objHeap, n.intVal)) {
-		raiseFromHost("intValue needs an integer literal, got a float literal; read it with floatValue", true);
+		raiseFromHost(vm, "intValue needs an integer literal, got a float literal; read it with floatValue", true);
 		return;
 	}
 	const refusal = wireLiteralIntegerRefusal(arrHeap, objHeap, n.intVal);
 	if (refusal != "") {
-		raiseFromHost("intValue: " + refusal, true);
+		raiseFromHost(vm, "intValue: " + refusal, true);
 		return;
 	}
 	hostReturnInt(vm, wireLiteralInteger(arrHeap, objHeap, n.intVal));
@@ -76,16 +76,16 @@ function _bridgeMsNodeFloatValue(vm: RaiserVM): void {
 	const objHeap = vm.objectHeap;
 	const arrHeap = vm.arrayHeap;
 	if (hostArgCount(vm) < 1) {
-		raiseFromHost("floatValue needs a float literal node", true);
+		raiseFromHost(vm, "floatValue needs a float literal node", true);
 		return;
 	}
 	const n = hostArg(vm, 0);
 	if (!isWireNode(arrHeap, objHeap, n, NodeKind.NumberLiteral)) {
-		raiseFromHost("floatValue needs a float literal, got " + wireNodeKindText(arrHeap, objHeap, n), true);
+		raiseFromHost(vm, "floatValue needs a float literal, got " + wireNodeKindText(arrHeap, objHeap, n), true);
 		return;
 	}
 	if (!wireLiteralIsFloat(arrHeap, objHeap, n.intVal) && !isTypedAsFloat(arrHeap, objHeap, n.intVal)) {
-		raiseFromHost("floatValue needs a float literal, got an integer literal; read it with intValue", true);
+		raiseFromHost(vm, "floatValue needs a float literal, got an integer literal; read it with intValue", true);
 		return;
 	}
 	hostReturnFloat(vm, wireLiteralFloat(arrHeap, objHeap, n.intVal));
@@ -95,7 +95,7 @@ function _bridgeMsNodeStringValue(vm: RaiserVM): void {
 	const objHeap = vm.objectHeap;
 	const arrHeap = vm.arrayHeap;
 	if (hostArgCount(vm) < 1) {
-		raiseFromHost("stringValue needs a string literal node", true);
+		raiseFromHost(vm, "stringValue needs a string literal node", true);
 		return;
 	}
 	const n = hostArg(vm, 0);
@@ -106,7 +106,7 @@ function _bridgeMsNodeStringValue(vm: RaiserVM): void {
 		return;
 	}
 	if (!isWireNode(arrHeap, objHeap, n, NodeKind.StringLiteral)) {
-		raiseFromHost("stringValue needs a string literal or an identifier, got " + wireNodeKindText(arrHeap, objHeap, n), true);
+		raiseFromHost(vm, "stringValue needs a string literal or an identifier, got " + wireNodeKindText(arrHeap, objHeap, n), true);
 		return;
 	}
 	hostReturnString(vm, heapStringText(arrHeap, wireGet(arrHeap, objHeap, n.intVal, "value")));

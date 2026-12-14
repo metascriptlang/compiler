@@ -2,7 +2,7 @@
 
 import { RaiserValue, raiserInt, heapAllocString, heapAllocBigInt, heapBigIntText } from "./value";
 import { HostCapability, HostRoutines, raiseFromHost } from "./hostRegistry";
-import { RaiserVM, addRuntimeInPlace, hostArg, hostArgFloat, hostArgInt, hostArgString, hostReturn, hostReturnInt, hostReturnFloat, hostReturnString, hostReturnBool } from "./vm";
+import { RaiserVM, HostCall, addRuntimeInPlace, hostArg, hostArgFloat, hostArgInt, hostArgString, hostReturn, hostReturnInt, hostReturnFloat, hostReturnString, hostReturnBool } from "./vm";
 import {
 	bigFromLit, bigParses, bigParse, bigToString, bigToDebug, bigFromInt64, bigFromUint64, bigFromFloat64,
 	bigToInt64, bigToSigned, bigToFloat32, bigToFloat64, bigAsIntN, bigAsUintN, bigAdd, bigSub, bigMul,
@@ -14,7 +14,7 @@ function guarded(vm: RaiserVM, run: () => RaiserValue): void {
 	try {
 		hostReturn(vm, run());
 	} catch (e) {
-		raiseFromHost(e.message, true);
+		raiseFromHost(vm, e.message, true);
 	}
 }
 
@@ -23,15 +23,15 @@ function bigArg(vm: RaiserVM, i: int32): string {
 }
 
 function binary(op: (a: string, b: string) => string): (vm: RaiserVM) => void {
-	return (vm: RaiserVM): void => guarded(vm, (): RaiserValue => heapAllocBigInt(vm.arrayHeap, op(bigArg(vm, 0), bigArg(vm, 1))));
+	return (call: HostCall): void => guarded(call, (): RaiserValue => heapAllocBigInt(call.arrayHeap, op(bigArg(call, 0), bigArg(call, 1))));
 }
 
 function unary(op: (a: string) => string): (vm: RaiserVM) => void {
-	return (vm: RaiserVM): void => guarded(vm, (): RaiserValue => heapAllocBigInt(vm.arrayHeap, op(bigArg(vm, 0))));
+	return (call: HostCall): void => guarded(call, (): RaiserValue => heapAllocBigInt(call.arrayHeap, op(bigArg(call, 0))));
 }
 
 function parsed(op: (text: string) => string): (vm: RaiserVM) => void {
-	return (vm: RaiserVM): void => guarded(vm, (): RaiserValue => heapAllocBigInt(vm.arrayHeap, op(hostArgString(vm, 0))));
+	return (call: HostCall): void => guarded(call, (): RaiserValue => heapAllocBigInt(call.arrayHeap, op(hostArgString(call, 0))));
 }
 
 export function registerBigIntKernels(routines: HostRoutines): void {
@@ -50,20 +50,20 @@ export function registerBigIntKernels(routines: HostRoutines): void {
 	addRuntimeInPlace(routines, "msBigIntNot", unary(bigNot), HostCapability.Pure);
 	addRuntimeInPlace(routines, "msBigIntFromLit", parsed(bigFromLit), HostCapability.Pure);
 	addRuntimeInPlace(routines, "msBigIntParse", parsed(bigParse), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntToDebugString", (vm: RaiserVM): void => hostReturnString(vm, bigToDebug(bigArg(vm, 0))), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntParses", (vm: RaiserVM): void => hostReturnBool(vm, bigParses(hostArgString(vm, 0))), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntIsZero", (vm: RaiserVM): void => hostReturnBool(vm, bigIsZero(bigArg(vm, 0))), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntCmp", (vm: RaiserVM): void => hostReturnInt(vm, bigCmp(bigArg(vm, 0), bigArg(vm, 1))), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntToString", (vm: RaiserVM): void => guarded(vm, (): RaiserValue => heapAllocString(vm.arrayHeap, bigToString(bigArg(vm, 0), hostArgInt(vm, 1) as int32))), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntFromInt64", (vm: RaiserVM): void => hostReturn(vm, heapAllocBigInt(vm.arrayHeap, bigFromInt64(hostArgInt(vm, 0)))), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntFromUint64", (vm: RaiserVM): void => hostReturn(vm, heapAllocBigInt(vm.arrayHeap, bigFromUint64(hostArgInt(vm, 0)))), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntFromFloat64", (vm: RaiserVM): void => guarded(vm, (): RaiserValue => heapAllocBigInt(vm.arrayHeap, bigFromFloat64(hostArgFloat(vm, 0)))), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntToInt64", (vm: RaiserVM): void => hostReturnInt(vm, bigToInt64(bigArg(vm, 0))), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntToSigned", (vm: RaiserVM): void => guarded(vm, (): RaiserValue => raiserInt(bigToSigned(bigArg(vm, 0), hostArgInt(vm, 1) as int32))), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntToFloat32", (vm: RaiserVM): void => hostReturnFloat(vm, bigToFloat32(bigArg(vm, 0))), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntToFloat64", (vm: RaiserVM): void => hostReturnFloat(vm, bigToFloat64(bigArg(vm, 0))), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntAsIntN", (vm: RaiserVM): void => guarded(vm, (): RaiserValue => heapAllocBigInt(vm.arrayHeap, bigAsIntN(hostArgInt(vm, 0), bigArg(vm, 1)))), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntAsUintN", (vm: RaiserVM): void => guarded(vm, (): RaiserValue => heapAllocBigInt(vm.arrayHeap, bigAsUintN(hostArgInt(vm, 0), bigArg(vm, 1)))), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msBigIntCompareFloat64", (vm: RaiserVM): void => hostReturnInt(vm, bigCompareFloat64(bigArg(vm, 0), hostArgFloat(vm, 1), hostArgInt(vm, 2) as int32)), HostCapability.Pure);
-	addRuntimeInPlace(routines, "msFloat64CompareBigInt", (vm: RaiserVM): void => hostReturnInt(vm, float64CompareBig(hostArgFloat(vm, 0), bigArg(vm, 1), hostArgInt(vm, 2) as int32)), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntToDebugString", (call: HostCall): void => hostReturnString(call, bigToDebug(bigArg(call, 0))), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntParses", (call: HostCall): void => hostReturnBool(call, bigParses(hostArgString(call, 0))), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntIsZero", (call: HostCall): void => hostReturnBool(call, bigIsZero(bigArg(call, 0))), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntCmp", (call: HostCall): void => hostReturnInt(call, bigCmp(bigArg(call, 0), bigArg(call, 1))), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntToString", (call: HostCall): void => guarded(call, (): RaiserValue => heapAllocString(call.arrayHeap, bigToString(bigArg(call, 0), hostArgInt(call, 1) as int32))), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntFromInt64", (call: HostCall): void => hostReturn(call, heapAllocBigInt(call.arrayHeap, bigFromInt64(hostArgInt(call, 0)))), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntFromUint64", (call: HostCall): void => hostReturn(call, heapAllocBigInt(call.arrayHeap, bigFromUint64(hostArgInt(call, 0)))), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntFromFloat64", (call: HostCall): void => guarded(call, (): RaiserValue => heapAllocBigInt(call.arrayHeap, bigFromFloat64(hostArgFloat(call, 0)))), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntToInt64", (call: HostCall): void => hostReturnInt(call, bigToInt64(bigArg(call, 0))), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntToSigned", (call: HostCall): void => guarded(call, (): RaiserValue => raiserInt(bigToSigned(bigArg(call, 0), hostArgInt(call, 1) as int32))), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntToFloat32", (call: HostCall): void => hostReturnFloat(call, bigToFloat32(bigArg(call, 0))), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntToFloat64", (call: HostCall): void => hostReturnFloat(call, bigToFloat64(bigArg(call, 0))), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntAsIntN", (call: HostCall): void => guarded(call, (): RaiserValue => heapAllocBigInt(call.arrayHeap, bigAsIntN(hostArgInt(call, 0), bigArg(call, 1)))), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntAsUintN", (call: HostCall): void => guarded(call, (): RaiserValue => heapAllocBigInt(call.arrayHeap, bigAsUintN(hostArgInt(call, 0), bigArg(call, 1)))), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msBigIntCompareFloat64", (call: HostCall): void => hostReturnInt(call, bigCompareFloat64(bigArg(call, 0), hostArgFloat(call, 1), hostArgInt(call, 2) as int32)), HostCapability.Pure);
+	addRuntimeInPlace(routines, "msFloat64CompareBigInt", (call: HostCall): void => hostReturnInt(call, float64CompareBig(hostArgFloat(call, 0), bigArg(call, 1), hostArgInt(call, 2) as int32)), HostCapability.Pure);
 }
