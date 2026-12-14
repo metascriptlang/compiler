@@ -1,0 +1,42 @@
+A reader's stored analysed unit records the verdict of a module const it borrows. While the verdict holds, an edit
+elsewhere leaves the reader reused; when a callee in another module starts an actor before the const, the verdict
+moves, the reader is analysed again although its text and its imports' texts did not change, and it copies the const.
+#!FILE b.ms
+actor Ticker {
+	n: int32 = 0;
+}
+export function kick(): int32 {
+	return 1;
+}
+#!FILE a.ms
+import { kick } from "./b";
+export const started = kick();
+export const WORD: string = "alpha" + "beta";
+#!FILE other.ms
+export function seven(): int32 {
+	return 7;
+}
+#!FILE main.ms
+import { WORD, started } from "./a";
+import { seven } from "./other";
+function wordLength(): int32 {
+	const w = WORD;
+	return w.length;
+}
+console.log(wordLength(), started, seven());
+#!STEP expect: 9 1 7; analysed-reused:
+#!FILE other.ms
+// the value stays
+export function seven(): int32 {
+	return 7;
+}
+#!STEP expect: 9 1 7; analysed-reused: a.ms b.ms main.ms
+#!FILE b.ms
+actor Ticker {
+	n: int32 = 0;
+}
+export function kick(): int32 {
+	const t = new Ticker();
+	return 2;
+}
+#!STEP expect: 9 2 7; analysed-reused: other.ms

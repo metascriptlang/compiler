@@ -1,0 +1,17 @@
+A library function copies an extern global of the runtime into a local: the cursor analysis asks whether the variable
+is an immutable module const, a read no lowering takes, so it lives only in the library's stored analysed unit. An
+edit of the entry alone leaves the library reused, because this build's verdict of the extern answers that read.
+#!FILE lib.ms
+extern let msModuleEvalDepth: int32;
+export function depth(): int32 {
+	const d = msModuleEvalDepth;
+	return d;
+}
+#!FILE main.ms
+import { depth } from "./lib";
+console.log(depth());
+#!STEP expect: 0; analysed-reused:
+#!FILE main.ms
+import { depth } from "./lib";
+console.log(depth(), 1);
+#!STEP expect: 0 1; analysed-reused: lib.ms
