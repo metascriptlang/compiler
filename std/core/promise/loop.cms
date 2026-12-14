@@ -1,0 +1,394 @@
+when (!wasm && !emcc) {
+	@include("stdatomic.h");
+	@include("stdio.h");
+	@include("stdlib.h");
+	@include("unistd.h");
+	@include("runtime/promise/dispatchMs.h");
+	@include("runtime/promise/pool.h");
+	import { Atomic, MemoryOrder } from "../../atomic";
+	import { lockedSelf } from "./locked";
+
+	extern type AtomicPtr: uint64 from "void* _Atomic";
+	extern function atomic_load_ptr(ref location: AtomicPtr, order: int32): Ptr<void> | null from "atomic_load_explicit";
+	extern function atomic_store_ptr(ref location: AtomicPtr, value: Ptr<void> | null, order: int32): void from "atomic_store_explicit";
+	extern const memory_order_acquire: int32;
+	extern const memory_order_relaxed: int32;
+	extern type ThreadCell: int64 from "_Atomic int64_t";
+	extern function atomic_load_thread(ref location: ThreadCell, order: int32): int64 from "atomic_load_explicit";
+	extern function atomic_claim_thread(ref location: ThreadCell, ref expected: int64, desired: int64, success: int32, failure: int32): boolean from "atomic_compare_exchange_strong_explicit";
+	extern const memory_order_release: int32;
+
+	extern struct Closure from "msClosure" {
+		fn: Ptr<void>;
+		env: Ptr<void> | null;
+	}
+
+	extern struct CallbackDeque from "msCallbackDeque" {
+		items: Ptr<Closure>;
+		head: int32;
+		tail: int32;
+		cap: int32;
+	}
+
+	extern struct Dispatcher from "msDispatcher" {
+		callbacks: CallbackDeque;
+		selector: Ptr<void> | null;
+	}
+
+	extern struct ReadyEvent from "msReadyEvent" {
+		fd: int32;
+		events: uint32;
+		userdata: Ptr<void> | null;
+	}
+
+	extern struct File from "FILE" {}
+	extern struct TaskFrame from "msTaskFrame" {}
+	extern struct TypeInfo from "msTypeInfo" { size: uint64; }
+	extern struct RefHeader from "msRefHeader" { type: Readonly<Ptr<TypeInfo>> | null; }
+	extern const stderr: Ptr<File>;
+	extern const MS_EVENT_READ: uint32;
+
+	@threadLocal extern let msIsPoolWorker: boolean;
+	@threadLocal extern let msCallSoonProc: Ptr<void> | null;
+	@emit("MS_TLS_EXTERN(int, msMySchedulerID);");
+	@threadLocal extern let msMySchedulerID: int32;
+
+	extern function abort(): void;
+	extern function fputs(text: cstring, file: Ptr<File>): int32;
+	extern function read(fd: int32, buf: Ptr<void>, count: uint64): int64;
+	extern function msMemAlloc0(size: uint64): Ptr<void>;
+	extern function msMemFree(p: Ptr<void> | null): void;
+	extern function msSleepMs(ms: int32): void;
+	extern function msArmExitDrain(): void;
+	extern function msEnsureWakePipe(): void;
+	extern function msGetWakePipeFd(): int32;
+	@emit("bool msCompletionQueueDrain(void);");
+	extern function msCompletionQueueDrain(): boolean;
+	extern function msOnThreadDestruction(handler: NoThrow<CFunction<() => void>>): void;
+	extern function msSelectorCreate(): Ptr<void> | null;
+	extern function msSelectorDestroy(sel: Ptr<void>): void;
+	extern function msSelectorRegister(sel: Ptr<void>, fd: int32, events: uint32, userdata: Ptr<void> | null): int32;
+	extern function msSelectorUnregister(sel: Ptr<void>, fd: int32): int32;
+	extern function msSelectorPoll(sel: Ptr<void>, timeoutMs: int32, out: Ptr<ReadyEvent>, maxEvents: int32): int32;
+	extern function msSelectorGetFd(sel: Ptr<void>): int32;
+	extern function msDispatchFinished(fut: Ptr<void>): boolean;
+	extern function msFutureCompleteVoid(fut: Ptr<void>): void;
+	extern function msFutureReleaseFlush(): void;
+	@emit("void msSettleWorkerWork(void);");
+	extern function msSettleWorkerWork(): void;
+	extern function msPoolFrameSwap(frame: Readonly<Ptr<TaskFrame>> | null): Readonly<Ptr<TaskFrame>> | null;
+	extern function msActorStepOut(): Ptr<void> | null;
+	extern function msActorStepBack(actor: Ptr<void> | null): void;
+	extern function msMainTimersLive(): boolean;
+	extern function msTimersDestroyMain(): void;
+	extern function msProcessTimers(d: Ptr<Dispatcher>, ref didWork: boolean): int32;
+	extern function msProcessCallbacks(d: Ptr<Dispatcher>, ref didWork: boolean): void;
+	extern function msDispatcherInstallCallSoon(): void;
+	extern function msDispatcherCloseIo(d: Ptr<Dispatcher>): void;
+	extern function msLoopReturnUnused(): void;
+	extern function msLoopIdleWaitMs(waitMs: int32): int32;
+	extern function msHeader(p: Ptr<void>): Ptr<RefHeader>;
+	extern function msDecRefIsLast(p: Ptr<void>): boolean;
+	extern function MS_DESTROY_DISPATCH(t: Readonly<Ptr<TypeInfo>> | null, p: Ptr<void>): void;
+	extern function msDestroyAndDispose(p: Ptr<void>): void;
+	when (windows) {
+		extern function msIocpTurn(d: Ptr<Dispatcher>, didWork: boolean, adj: int32): boolean;
+		extern function getDispatcher(): Ptr<Dispatcher> from "msGetDispatcher";
+	}
+
+	@inline
+	@checks(false)
+	function ringLen(q: Ptr<CallbackDeque>): int32 {
+		if (q.cap == 0) return 0;
+		return (q.tail - q.head + q.cap) & (q.cap - 1);
+	}
+
+	@threadLocal @exportName("msLoopDispatcher") export let dispatcher: Ptr<Dispatcher> | null;
+	@threadLocal @exportName("msLoopOwnWoken") export let ownLoopWoken: boolean;
+	@threadLocal extern let msLoopWorkerChannel: Ptr<void> | null;
+	@threadLocal @exportName("msWorkerIoStarted") export let workerIoStarted: int32;
+	@threadLocal @exportName("msWorkerIoDone") export let workerIoDone: int32;
+	@threadLocal let ioEnginePoll: Ptr<void> | null;
+	@threadLocal let ioEngineFdPlusOne: int32;
+
+	let actorPollHook: AtomicPtr;
+	let actorIdleHook: AtomicPtr;
+	let actorParkReadyHook: AtomicPtr;
+	let actorIdleCapMs = Atomic.create<int32>(0);
+	@exportName("msLoopThread") export let loopThread: ThreadCell;
+	let workerIoOps = Atomic.create<int32>(0);
+	let mainIoOps: int32 = 0;
+
+	@checks(false)
+	export function ioOpsInFlight(): int32 {
+		return mainIoOps + workerIoOps.load(MemoryOrder.Relaxed);
+	}
+
+	@exportName("msSetActorPollHook")
+	@checks(false)
+	function setActorPollHook(hook: CFunction<() => boolean>): void {
+		atomic_store_ptr(actorPollHook, hook as Ptr<void>, memory_order_release);
+	}
+
+	@exportName("msSetActorIdleHook")
+	@checks(false)
+	function setActorIdleHook(hook: CFunction<() => boolean>): void {
+		atomic_store_ptr(actorIdleHook, hook as Ptr<void>, memory_order_release);
+	}
+
+	@exportName("msSetActorParkReadyHook")
+	@checks(false)
+	function setActorParkReadyHook(hook: CFunction<() => boolean>): void {
+		atomic_store_ptr(actorParkReadyHook, hook as Ptr<void>, memory_order_release);
+	}
+
+	@exportName("msSetActorIdleCap")
+	@checks(false)
+	function setActorIdleCap(ms: int32): void {
+		actorIdleCapMs.store(ms, MemoryOrder.Relaxed);
+	}
+
+	@inline
+	@checks(false)
+	export function isLoopThreadHere(): boolean {
+		return atomic_load_thread(loopThread, memory_order_relaxed) == lockedSelf();
+	}
+
+	@exportName("msIsLoopThread")
+	@checks(false)
+	function isLoopThread(): boolean {
+		return isLoopThreadHere();
+	}
+
+	@exportName("msTryClaimLoopThread")
+	@checks(false)
+	function tryClaimLoopThread(): boolean {
+		const self = lockedSelf();
+		let owner: int64 = 0;
+		if (!atomic_claim_thread(loopThread, owner, self, memory_order_relaxed, memory_order_relaxed) && owner != self) return false;
+		msMySchedulerID = 0;
+		return true;
+	}
+
+	@exportName("msClaimLoopThread")
+	@checks(false)
+	function claimLoopThread(): void {
+		if (!tryClaimLoopThread()) {
+			fputs("internal: an event loop or an await was started on a thread that is neither the main loop thread nor a pool worker\n", stderr);
+			abort();
+		}
+	}
+
+	@exportName("msReleaseEnvOnLoop")
+	@checks(false)
+	function releaseEnvOnLoop(env: Ptr<void> | null): void {
+		if (env == null) return;
+		const t = msHeader(env).type;
+		if (msDecRefIsLast(env)) {
+			MS_DESTROY_DISPATCH(t, env);
+			msDestroyAndDispose(env);
+		}
+	}
+
+	@exportName("msSettleWorkerIo")
+	@checks(false)
+	function settleWorkerIo(): void {
+		workerIoOps.fetchSub(workerIoDone, MemoryOrder.Release);
+		workerIoDone = 0;
+	}
+
+	@exportName("msIoOpsAdd")
+	@checks(false)
+	function ioOpsAdd(delta: int32): void {
+		if (msIsPoolWorker) {
+			workerIoStarted += delta;
+			if (delta > 0) workerIoOps.fetchAdd(delta, MemoryOrder.Relaxed);
+			else workerIoDone -= delta;
+			return;
+		}
+		if (atomic_load_thread(loopThread, memory_order_relaxed) != lockedSelf()) claimLoopThread();
+		mainIoOps += delta;
+	}
+
+	@exportName("msWorkerEnginePoll")
+	@checks(false)
+	function workerEnginePoll(timeoutMs: int32): int32 {
+		const poll = ioEnginePoll;
+		return poll != null ? (poll as NoThrow<CFunction<(timeoutMs: int32) => int32>>)(timeoutMs) : 0;
+	}
+
+	@exportName("msLoopNoteIoEngine")
+	@checks(false)
+	function noteIoEngine(engineFd: int32, poll: NoThrow<CFunction<(timeoutMs: int32) => int32>>): void {
+		ioEngineFdPlusOne = engineFd + 1;
+		ioEnginePoll = poll as Ptr<void>;
+	}
+
+	when (!windows) {
+		@checks(false)
+		function threadDestroy(): void {
+			const d = dispatcher;
+			if (d == null || ringLen(d.callbacks as Ptr<CallbackDeque>) > 0) return;
+			msMemFree(d.callbacks.items as Ptr<void>);
+			if (d.selector != null) msSelectorDestroy(d.selector as Ptr<void>);
+			msMemFree(d as Ptr<void>);
+			dispatcher = null;
+		}
+
+		@exportName("msGetDispatcher")
+		@checks(false)
+		function getDispatcher(): Ptr<Dispatcher> {
+			if (dispatcher == null) {
+				if (!msIsPoolWorker) claimLoopThread();
+				const d = msMemAlloc0(sizeof Dispatcher as uint64) as Ptr<Dispatcher>;
+				dispatcher = d;
+				msOnThreadDestruction(threadDestroy);
+				d.selector = msSelectorCreate();
+				msEnsureWakePipe();
+				if (d.selector != null && (!msIsPoolWorker || msLoopWorkerChannel != null)) {
+					msSelectorRegister(d.selector as Ptr<void>, msGetWakePipeFd(), MS_EVENT_READ, null);
+				}
+				msDispatcherInstallCallSoon();
+				msArmExitDrain();
+			}
+			return dispatcher as Ptr<Dispatcher>;
+		}
+	}
+
+	@exportName("msHasDispatcher")
+	@checks(false)
+	function hasDispatcher(): boolean {
+		return dispatcher != null;
+	}
+
+	@exportName("msGetDispatcherSelectorFd")
+	@checks(false)
+	function getDispatcherSelectorFd(): int32 {
+		when (windows) {
+			return -1;
+		} else {
+			const d = dispatcher;
+			if (d == null || d.selector == null) return -1;
+			return msSelectorGetFd(d.selector as Ptr<void>);
+		}
+	}
+
+	@exportName("msLoopHasReadyWork")
+	@checks(false)
+	function loopHasReadyWork(): boolean {
+		if (ownLoopWoken) {
+			ownLoopWoken = false;
+			return true;
+		}
+		const d = dispatcher;
+		if (d != null && ringLen(d.callbacks as Ptr<CallbackDeque>) > 0) return true;
+		const ready = atomic_load_ptr(actorParkReadyHook, memory_order_acquire);
+		return ready != null && (ready as NoThrow<CFunction<() => boolean>>)();
+	}
+
+	@exportName("msAdjustTimeout")
+	@checks(false)
+	function adjustTimeout(d: Ptr<Dispatcher>, pollTimeout: int32, nextTimerMs: int32): int32 {
+		if (loopHasReadyWork()) return 0;
+		let timeout = pollTimeout;
+		const cap = actorIdleCapMs.load(MemoryOrder.Relaxed);
+		if (cap > 0 && (timeout < 0 || cap < timeout)) timeout = cap;
+		timeout = msLoopIdleWaitMs(timeout);
+		if (nextTimerMs < 0) return timeout;
+		if (timeout < 0) return nextTimerMs;
+		return nextTimerMs < timeout ? nextTimerMs : timeout;
+	}
+
+	@checks(false)
+	function runOnceIn(timeoutMs: int32): boolean {
+		const d = getDispatcher();
+		let didWork = false;
+		const nextTimer = ringLen(d.callbacks as Ptr<CallbackDeque>) == 0 ? msProcessTimers(d, didWork) : -1;
+		const actorPoll = atomic_load_ptr(actorPollHook, memory_order_acquire);
+		if (actorPoll != null) {
+			const actorWork = (actorPoll as NoThrow<CFunction<() => boolean>>)();
+			didWork = actorWork || didWork;
+		}
+		if (ownLoopWoken) {
+			ownLoopWoken = false;
+			didWork = true;
+		}
+		msLoopReturnUnused();
+		const adj = didWork ? 0 : adjustTimeout(d, timeoutMs, nextTimer);
+		when (windows) {
+			didWork = msIocpTurn(d, didWork, adj);
+		} else {
+			const wakeFd = msGetWakePipeFd();
+			if (msCompletionQueueDrain()) didWork = true;
+			if (d.selector != null) {
+				@noInit let readyBuf: ReadyEvent[64];
+				const nready = msSelectorPoll(d.selector as Ptr<void>, didWork ? 0 : adj, readyBuf as Ptr<ReadyEvent>, 64);
+				let ioEngineReady = false;
+				for (let i: int32 = 0; i < nready; i++) {
+					didWork = true;
+					const fd = readyBuf[i].fd;
+					if (fd == wakeFd) {
+						@noInit let drained: uint8[64];
+						read(wakeFd, drained as Ptr<void>, 64);
+						continue;
+					}
+					if (fd == ioEngineFdPlusOne - 1 && ioEngineFdPlusOne != 0) {
+						ioEngineReady = true;
+						continue;
+					}
+					const ud = readyBuf[i].userdata;
+					if (ud != null && !msDispatchFinished(ud as Ptr<void>)) {
+						msSelectorUnregister(d.selector as Ptr<void>, fd);
+						msFutureCompleteVoid(ud as Ptr<void>);
+					}
+				}
+				if (ioEngineReady) (ioEnginePoll as NoThrow<CFunction<(timeoutMs: int32) => int32>>)(0);
+				if (msCompletionQueueDrain()) didWork = true;
+			} else if (adj > 0 && ringLen(d.callbacks as Ptr<CallbackDeque>) == 0) {
+				msSleepMs(adj);
+			}
+		}
+		msProcessCallbacks(d, didWork);
+		msProcessTimers(d, didWork);
+		msProcessCallbacks(d, didWork);
+		msFutureReleaseFlush();
+		msSettleWorkerWork();
+		return didWork;
+	}
+
+	@exportName("msRunOnce")
+	@checks(false)
+	function runOnce(timeoutMs: int32): boolean {
+		const frame = msPoolFrameSwap(null);
+		const actor = msActorStepOut();
+		const didWork = runOnceIn(timeoutMs);
+		msActorStepBack(actor);
+		msPoolFrameSwap(frame);
+		return didWork;
+	}
+
+	@exportName("msMainLoopIdle")
+	@checks(false)
+	function mainLoopIdle(): boolean {
+		const d = getDispatcher();
+		if (ringLen(d.callbacks as Ptr<CallbackDeque>) != 0 || mainIoOps != 0 || workerIoOps.load(MemoryOrder.Relaxed) != 0) return false;
+		if (msMainTimersLive()) return false;
+		const idle = atomic_load_ptr(actorIdleHook, memory_order_acquire);
+		return idle == null || (idle as NoThrow<CFunction<() => boolean>>)();
+	}
+
+	@exportName("msDestroyDispatcher")
+	@checks(false)
+	function destroyDispatcher(): void {
+		const d = dispatcher;
+		if (d == null) return;
+		msTimersDestroyMain();
+		let ran = false;
+		msProcessCallbacks(d, ran);
+		msMemFree(d.callbacks.items as Ptr<void>);
+		msDispatcherCloseIo(d);
+		msCallSoonProc = null;
+		msMemFree(d as Ptr<void>);
+		dispatcher = null;
+	}
+}

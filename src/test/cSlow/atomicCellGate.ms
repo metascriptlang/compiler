@@ -11,16 +11,17 @@ const RULE = "module state crosses threads only as a const value, a Locked<T> or
 const HEAD = `import { Atomic } from "std/atomic";
 let n = Atomic.create<int32>(0);
 let on = Atomic.create<boolean>(false);
+let p = Atomic.create<Ptr<void> | null>(null);
 `;
 
 const ACCEPTED: [string, string][] = [
 	["spawn direct", HEAD + `async function main(): Promise<void> {
-	const t = spawn(() => { on.store(true); return n.fetchAdd(1 as int32); });
+	const t = spawn(() => { on.store(true); p.exchange(null); return n.fetchAdd(1 as int32); });
 	await t;
 }
 main();
 `],
-	["callee of a spawn", HEAD + `function bump(): int32 { on.store(true); return n.fetchAdd(1 as int32); }
+	["callee of a spawn", HEAD + `function bump(): int32 { on.store(true); p.exchange(null); return n.fetchAdd(1 as int32); }
 async function main(): Promise<void> {
 	const t = spawn(() => bump());
 	await t;
@@ -28,7 +29,7 @@ async function main(): Promise<void> {
 main();
 `],
 	["actor handler", HEAD + `actor Tally {
-	add(): int32 { on.store(true); return n.fetchAdd(1 as int32); }
+	add(): int32 { on.store(true); p.exchange(null); return n.fetchAdd(1 as int32); }
 }
 async function main(): Promise<void> {
 	const a = new Tally();
@@ -37,7 +38,7 @@ async function main(): Promise<void> {
 main();
 `],
 	["Sendable function", HEAD + `function run(h: Sendable<() => int32>): int32 { return h(); }
-const r = run((): int32 => { on.store(true); return n.fetchAdd(1 as int32); });
+const r = run((): int32 => { on.store(true); p.exchange(null); return n.fetchAdd(1 as int32); });
 `],
 ];
 
@@ -45,6 +46,9 @@ const REFUSED: [string, string, string][] = [
 	["a whole-cell write", "n", "n = Atomic.create<int32>(1);"],
 	["a copy", "n", "const c = n;"],
 	["a field read", "n", "const v = n.value;"],
+	["a pointer whole-cell write", "p", "p = Atomic.create<Ptr<void> | null>(null);"],
+	["a pointer copy", "p", "const d = p;"],
+	["a pointer field read", "p", "const v = p.value;"],
 	["a plain let int32", "k", "k = k + 1;"],
 	["a struct-wrapped cell", "w", "w.c.fetchAdd(1 as int32);"],
 ];
@@ -93,3 +97,16 @@ function refused(onActor: boolean): string {
 test "atomic gate: a cell used through its operations is accepted from a spawn, a callee, an actor and a Sendable function" { const why = accepted(); assert why == "", why; }
 test "atomic gate: a whole write, a copy, a field read, a plain int32 and a struct-wrapped cell are refused from a spawn" { const why = refused(false); assert why == "", why; }
 test "atomic gate: a whole write, a copy, a field read, a plain int32 and a struct-wrapped cell are refused from an actor" { const why = refused(true); assert why == "", why; }
+
+const REFUSED_CELL_TYPES: [string, string, string][] = [
+	["a string", "string", "a raw address (a Ptr<U>, with or without null)"],
+	["a number", "number", "a raw address (a Ptr<U>, with or without null)"],
+];
+
+test "atomic gate: a cell of a string or a number is refused where Atomic<T> is written, naming the case" {
+	for (const [name, t, said] of REFUSED_CELL_TYPES) {
+		const r = build("type-" + name.replace(" ", "-").replace(" ", "-"), `import { Atomic } from "std/atomic";\nlet c: Atomic<${t}> | null = null;\n`);
+		assert r.code != 0, name + " accepted";
+		assert r.text.contains(said), name + " not named: " + r.text;
+	}
+}

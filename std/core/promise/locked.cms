@@ -1,0 +1,135 @@
+@include("runtime/promise/locked.h");
+
+when (manual) {
+	export struct TicketLock {
+		nextTicket: int32;
+		nowServing: int32;
+		holder: int64;
+	}
+
+	@inline
+	@checks(false)
+	export function lockedHeldHere<T>(cell: Locked<T>): boolean {
+		const lock = cell as Ptr<TicketLock>;
+		return lock.holder != 0;
+	}
+
+	@inline
+	@checks(false)
+	export function lockedAcquire<T>(cell: Locked<T>): void {
+		const lock = cell as Ptr<TicketLock>;
+		lock.holder = 1;
+	}
+
+	@inline
+	@checks(false)
+	export function lockedRelease<T>(cell: Locked<T>): void {
+		const lock = cell as Ptr<TicketLock>;
+		lock.holder = 0;
+	}
+} else {
+	import { Atomic, MemoryOrder } from "../../atomic";
+
+	extern function msCpuRelax(): void;
+	extern function msFutexWait(ref addr: Atomic<int32>, expected: int32): void;
+	extern function msFutexWakeAll(ref addr: Atomic<int32>): void;
+
+	export struct TicketLock {
+		nextTicket: Atomic<int32>;
+		nowServing: Atomic<int32>;
+		holder: Atomic<int64>;
+	}
+
+	export function newTicketLock(): TicketLock {
+		return { nextTicket: Atomic.create<int32>(0), nowServing: Atomic.create<int32>(0), holder: Atomic.create<int64>(0) };
+	}
+
+	const spinBudget: int32 = 40;
+	const spinDelay: int32 = 30;
+
+	@inline
+	@checks(false)
+	export function ticketAcquire(ref lock: TicketLock): void {
+		const myTicket = lock.nextTicket.fetchAdd(1, MemoryOrder.SequentiallyConsistent);
+		let spins: int32 = 0;
+		while (true) {
+			const current = lock.nowServing.load(MemoryOrder.SequentiallyConsistent);
+			if (current == myTicket) return;
+			if (spins < spinBudget) {
+				let delay = spinDelay;
+				while (delay > 0) {
+					msCpuRelax();
+					delay--;
+				}
+				spins++;
+			} else {
+				msFutexWait(lock.nowServing, current);
+			}
+		}
+	}
+
+	@inline
+	@checks(false)
+	export function ticketRelease(ref lock: TicketLock): void {
+		const current = lock.nowServing.load(MemoryOrder.SequentiallyConsistent);
+		lock.nowServing.store(current + 1, MemoryOrder.SequentiallyConsistent);
+		if (lock.nextTicket.load(MemoryOrder.SequentiallyConsistent) != lock.nowServing.load(MemoryOrder.SequentiallyConsistent)) msFutexWakeAll(lock.nowServing);
+	}
+
+	when (bare) {
+		@inline
+		@checks(false)
+		export function lockedSelf(): int64 { return 1; }
+	}
+
+	when (!bare && windows) {
+		@include("windows.h");
+		extern function GetCurrentThreadId(): uint32;
+
+		@inline
+		@checks(false)
+		export function lockedSelf(): int64 { return GetCurrentThreadId() as int64; }
+	}
+
+	when (!bare && !windows) {
+		@include("pthread.h");
+		extern type PThread: uint64 from "pthread_t";
+		extern function pthread_self(): PThread;
+
+		@inline
+		@checks(false)
+		export function lockedSelf(): int64 { return pthread_self() as int64; }
+	}
+
+	@inline
+	@checks(false)
+	function heldHere(lock: Ptr<TicketLock>): boolean {
+		return lock.holder.load(MemoryOrder.Relaxed) == lockedSelf();
+	}
+
+	@inline
+	@checks(false)
+	function acquireAt(lock: Ptr<TicketLock>): void {
+		ticketAcquire(lock[0]);
+		lock.holder.store(lockedSelf(), MemoryOrder.Relaxed);
+	}
+
+	@inline
+	@checks(false)
+	function releaseAt(lock: Ptr<TicketLock>): void {
+		lock.holder.store(0, MemoryOrder.Relaxed);
+		ticketRelease(lock[0]);
+	}
+
+	@inline
+	@checks(false)
+	export function lockedHeldHere<T>(cell: Locked<T>): boolean { return heldHere(cell as Ptr<TicketLock>); }
+
+	@inline
+	@checks(false)
+	export function lockedAcquire<T>(cell: Locked<T>): void { acquireAt(cell as Ptr<TicketLock>); }
+
+	@inline
+	@checks(false)
+	export function lockedRelease<T>(cell: Locked<T>): void { releaseAt(cell as Ptr<TicketLock>); }
+}

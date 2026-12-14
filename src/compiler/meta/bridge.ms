@@ -1952,7 +1952,7 @@ export function valueToTypedNode(val: RaiserValue, t: Type | null, objHeap: Rais
 	};
 }
 
-const TYPED_ARRAY_FIELDS = ["own", "store", "byteStart", "count", "data"];
+const TYPED_ARRAY_FIELDS = ["storage", "byteStart", "count", "data"];
 
 function holdsOnlyTypedArrayFields(handle: int64, objHeap: RaiserObjectHeap): boolean {
 	const count = heapObjectFieldCount(objHeap, handle);
@@ -1965,8 +1965,12 @@ function holdsOnlyTypedArrayFields(handle: int64, objHeap: RaiserObjectHeap): bo
 // A typed array has no literal form, because its constructor sets the address it reads its bytes through:
 // it comes back as `new C(Uint8Array.from([bytes]).buffer, byteStart, count)` over a copy of the bytes it views.
 function typedArrayConstruction(handle: int64, t: Type, objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, loc: SourceLocation): Node {
-	const store = wireGet(arrHeap, objHeap, handle, "store");
-	const bytes = store.kind == RaiserValueKind.Object ? wireGet(arrHeap, objHeap, store.intVal, "bytes") : wireGet(arrHeap, objHeap, handle, "own");
+	const storage = wireGet(arrHeap, objHeap, handle, "storage");
+	if (storage.kind != RaiserValueKind.Object) throw new Error(`internal: a typed array value at ${loc.line}:${loc.column} has no storage`);
+	const store = wireGet(arrHeap, objHeap, storage.intVal, "store");
+	const bytes = store.kind == RaiserValueKind.Object
+		? wireGet(arrHeap, objHeap, wireGet(arrHeap, objHeap, store.intVal, "payload").intVal, "bytes")
+		: wireGet(arrHeap, objHeap, storage.intVal, "own");
 	if (bytes.kind != RaiserValueKind.Array) throw new Error(`internal: a typed array value at ${loc.line}:${loc.column} has no byte array`);
 	const elements: Node[] = [];
 	for (let i = 0; i < heapArrayLen(arrHeap, bytes.intVal); i += 1) elements.push(mkInt(heapArrayGet(arrHeap, bytes.intVal, i).intVal, loc));

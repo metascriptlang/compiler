@@ -82,9 +82,7 @@ export extern function msSolContext(): Ptr<SolContext>;
 }
 
 when (solana) {
-	export extern function msSolCopy(destination: uint64, source: uint64, length: uint64): void;
-	export extern function msSolFill(destination: uint64, value: uint8, length: uint64): void;
-	export extern function msSolCompare(left: uint64, right: uint64, length: uint64): int32;
+	export { msSolCompare, msSolCopy, msSolFill } from "./syscalls";
 } else {
 	export extern function msSolCopy(destination: uint64, source: uint64, length: uint64): void from "msSolHostCopy";
 	export extern function msSolFill(destination: uint64, value: uint8, length: uint64): void from "msSolHostFill";

@@ -2,7 +2,6 @@
 // Wraps kqueue (macOS/BSD), epoll (Linux), poll (POSIX fallback).
 // Used for event-loop-per-core HTTP server architecture.
 
-@emit("#define MS_SELECTOR_BRIDGE");
 @include("runtime/actor/selector.h");
 
 // Event flags (bitmask)
@@ -10,22 +9,29 @@ export const EVENT_READ: int32 = 1;
 export const EVENT_WRITE: int32 = 2;
 export const EVENT_ERROR: int32 = 4;
 
-// C bindings (bridge layer — int64 handles instead of raw pointers)
-extern function msSelectorOpen(): int64;
-extern function msSelectorClose(sel: int64): void;
-extern function msSelectorAdd(sel: int64, fd: int32, events: int32): int32;
-extern function msSelectorModify(sel: int64, fd: int32, events: int32): int32;
-extern function msSelectorRemove(sel: int64, fd: int32): int32;
-extern function msSelectorWait(sel: int64, timeoutMs: int32): int32;
-extern function msSelectorEventFd(index: int32): int32;
-extern function msSelectorEventFlags(index: int32): int32;
+extern struct ReadyEvent from "msReadyEvent" {
+	fd: int32;
+	events: uint32;
+	userdata: Ptr<void> | null;
+}
 
-// Public API
-export function createSelector(): int64 { return msSelectorOpen(); }
-export function destroySelector(sel: int64): void { msSelectorClose(sel); }
-export function selectorRegister(sel: int64, fd: int32, events: int32): int32 { return msSelectorAdd(sel, fd, events); }
-export function selectorUpdate(sel: int64, fd: int32, events: int32): int32 { return msSelectorModify(sel, fd, events); }
-export function selectorUnregister(sel: int64, fd: int32): int32 { return msSelectorRemove(sel, fd); }
-export function selectorPoll(sel: int64, timeoutMs: int32): int32 { return msSelectorWait(sel, timeoutMs); }
-export function eventFd(index: int32): int32 { return msSelectorEventFd(index); }
-export function eventFlags(index: int32): int32 { return msSelectorEventFlags(index); }
+extern function msSelectorCreate(): Ptr<void> | null;
+extern function msSelectorDestroy(sel: Ptr<void>): void;
+extern function msSelectorRegister(sel: Ptr<void>, fd: int32, events: uint32, userdata: Ptr<void> | null): int32;
+extern function msSelectorUpdate(sel: Ptr<void>, fd: int32, events: uint32, userdata: Ptr<void> | null): int32;
+extern function msSelectorUnregister(sel: Ptr<void>, fd: int32): int32;
+extern function msSelectorPoll(sel: Ptr<void>, timeoutMs: int32, out: Ptr<ReadyEvent>, maxEvents: int32): int32;
+
+// The ready events of this thread's last selectorPoll, which eventFd and eventFlags read by index.
+const EVENT_BATCH = 64;
+@threadLocal let events: ReadyEvent[64];
+
+// A selector crosses the API as an int64 handle; 0 is a selector that could not be created.
+export function createSelector(): int64 { return msSelectorCreate() as int64; }
+export function destroySelector(sel: int64): void { msSelectorDestroy(sel as Ptr<void>); }
+export function selectorRegister(sel: int64, fd: int32, flags: int32): int32 { return msSelectorRegister(sel as Ptr<void>, fd, flags as uint32, null); }
+export function selectorUpdate(sel: int64, fd: int32, flags: int32): int32 { return msSelectorUpdate(sel as Ptr<void>, fd, flags as uint32, null); }
+export function selectorUnregister(sel: int64, fd: int32): int32 { return msSelectorUnregister(sel as Ptr<void>, fd); }
+export function selectorPoll(sel: int64, timeoutMs: int32): int32 { return msSelectorPoll(sel as Ptr<void>, timeoutMs, events as Ptr<ReadyEvent>, EVENT_BATCH); }
+export function eventFd(index: int32): int32 { return events[index].fd; }
+export function eventFlags(index: int32): int32 { return events[index].events as int32; }

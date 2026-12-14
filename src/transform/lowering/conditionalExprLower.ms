@@ -529,6 +529,7 @@ function captureSibling(parent: Node, index: int32, child: Node, pre: Node[], wr
 	}
 	const readsBeforeCall = calls && !isReceiver && snapshotsLikeJs(child.nodeType) && holdsStorageRead(child);
 	if (!hasEffect(child) && !readsAnyOf(child, writes) && !readsBeforeCall) return child;
+	if (child.kind == NodeKind.HiddenAddr) return hoistAssignTargetEffects(child, pre, ctx, writes);
 	return bindOrdered(child, pre, ctx);
 }
 

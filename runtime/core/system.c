@@ -105,23 +105,6 @@ void msErrorf(const char* format, ...) {
 }
 #endif
 
-#ifdef _WIN32
-#include <io.h>
-#include <fcntl.h>
-/* stdout/stderr stay in the CRT's default TEXT mode on Windows: every '\n'
- * becomes CRLF on redirect, while the JS lane (node) and every POSIX target
- * emit plain LF — byte-parity across lanes breaks (corpus c-vs-js diff was
- * exactly the trailing \r set). Node writes LF everywhere even on Windows;
- * matching it is the one-right-place fix (runtime once), not a runner
- * normalization. Runs before main via the constructor the runtime already
- * relies on elsewhere. */
-__attribute__((constructor)) static void msStdStreamsBinaryMode(void) {
-	_setmode(_fileno(stdin), _O_BINARY);
-	_setmode(_fileno(stdout), _O_BINARY);
-	_setmode(_fileno(stderr), _O_BINARY);
-}
-#endif
-
 /* DRC / exception globals — thread-local for multi-threaded safety */
 MS_THREAD_LOCAL bool msErr = false;
 MS_TLS_PUBLISH(msErr)
@@ -187,7 +170,7 @@ static void msFutexResolve(void) {
 		while (msFutexFnState == 1) msCpuRelax();
 	}
 }
-void msFutexWait(int* addr, int expected) {
+void msFutexWait(void* addr, int expected) {
 	msFutexResolve();
 	if (msWaitOnAddressP != NULL) {
 		int cmp = expected;
@@ -195,68 +178,25 @@ void msFutexWait(int* addr, int expected) {
 	} else {
 		/* No WaitOnAddress on this OS: keep polling like the pre-Tier-1 spin
 	   * path. The acquire load pairs with the release store in
-	   * msTicketLockRelease, so we never sleep past our turn. */
-		while (msAtomicLoad(addr) == expected) msCpuRelax();
+	   * ticketRelease (std/core/promise/locked.cms), so we never sleep past our turn. */
+		while (msAtomicLoad((int*)addr) == expected) msCpuRelax();
 	}
 }
-void msFutexWakeAll(int* addr) {
+void msFutexWakeAll(void* addr) {
 	if (msWakeByAddressAllP != NULL) msWakeByAddressAllP((void*)addr);
 }
-void msFutexWaitUs(int* addr, int expected, uint32_t us) {
+void msFutexWaitUs(void* addr, int expected, uint32_t us) {
 	msFutexResolve();
 	int cmp = expected;
 	if (msWaitOnAddressP != NULL) msWaitOnAddressP((volatile void*)addr, &cmp, sizeof(int), (DWORD)((us + 999u) / 1000u));
 	else msCpuRelax();
 }
-
-int64_t msLockedSelf(void) { return (int64_t)GetCurrentThreadId(); }
-#endif
-
-#ifdef _WIN32
-static SRWLOCK _msLineLock = SRWLOCK_INIT;
-void msLineLockTake(void) { AcquireSRWLockExclusive(&_msLineLock); }
-void msLineLockRelease(void) { ReleaseSRWLockExclusive(&_msLineLock); }
 #endif
 
 int32_t msModuleEvalDepth = 0;
 void (*msModuleGuard)(msModuleRecord* record, void (*fn)(void)) = NULL;
 
 void msFutureDecref(void* fut) { msFutureDeferredRelease(fut); }
-
-void msFutureRaiseFrom(msFutureBase* f) {
-	if (f != NULL) {
-		atomic_store_explicit(&f->errorObserved, true, memory_order_relaxed);
-#ifndef MSOS_BARE
-		msClearOrphanFailure(f);
-#endif
-	}
-	void* err = (f != NULL) ? f->error : NULL;
-	if (f != NULL && f->crossThreadPublished) f->error = NULL;
-	else msIncRef(err);
-	msRaiseAwaitedError(err);
-}
-
-void msFutureDropError(msFutureBase* f) {
-	void* err = f->error;
-	f->error = NULL;
-	msDecrefAny(err);
-}
-
-void msFutureReturnLent(msFutureBase* f) {
-	msFutureLent* l = f->lent;
-	f->lent = NULL;
-	while (l != NULL) {
-		msFutureLent* next = l->next;
-		switch (l->op) {
-			case 0: msDecref(l->ref); break;
-			case MS_LENT_CYCLIC: msDecrefCyclic(l->ref); break;
-			case MS_LENT_READONLY: msDecrefRo(l->ref); break;
-			default: msDecrefCyclicRo(l->ref); break;
-		}
-		msMemFree(l);
-		l = next;
-	}
-}
 
 void (*msFatalTrap)(void) = NULL;
 

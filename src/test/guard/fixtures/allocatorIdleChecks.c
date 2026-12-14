@@ -28,9 +28,31 @@
 static int64_t probeNowMs = 1000300;
 static unsigned probeClockReads;
 static unsigned probeClockEvery = 1;
-#define MS_HEAP_NOW_MS() (__atomic_add_fetch(&probeClockReads, 1, __ATOMIC_RELAXED), probeNowMs)
 #define MS_HEAP_CLOCK_EVERY probeClockEvery
+#if defined(_WIN32)
+#include <windows.h>
+ULONGLONG probeTickCount(void);
+#define GetTickCount64 probeTickCount
+#else
+#include <time.h>
+int probeClockGettime(clockid_t id, struct timespec* t);
+#define clock_gettime probeClockGettime
+#endif
 #include "../../../../runtime/allocator.c"
+#if defined(_WIN32)
+ULONGLONG probeTickCount(void) {
+    __atomic_add_fetch(&probeClockReads, 1, __ATOMIC_RELAXED);
+    return (ULONGLONG)probeNowMs;
+}
+#else
+int probeClockGettime(clockid_t id, struct timespec* t) {
+    (void)id;
+    __atomic_add_fetch(&probeClockReads, 1, __ATOMIC_RELAXED);
+    t->tv_sec = probeNowMs / 1000;
+    t->tv_nsec = (probeNowMs % 1000) * 1000000;
+    return 0;
+}
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -1,5 +1,5 @@
 /*
- * The request layout and future helpers of the async I/O engine: what std/io/engineReadiness.cms and the C backends share.
+ * The request layout and future helpers of the async I/O engine: what the std backends (std/io/engine*.cms) share.
  */
 #ifndef MS_IO_REQUEST_H
 #define MS_IO_REQUEST_H
@@ -71,14 +71,11 @@ static inline msFuture_msString* msIoStringFutureCreate(void) {
 	return fut;
 }
 
-/* dispatchFull.c: counts a request in flight, so a pool worker knows it has I/O pending. */
+/* std/core/promise/loop.cms: counts a request in flight, so a pool worker knows it has I/O pending. */
 void msIoOpsAdd(int32_t delta);
 
 /* Defined in pool.c: the engine a scheduler's cross-thread wake targets, and its removal. */
 void msSchedWakeRegister(int sid, void* engine);
 void msSchedWakeUnregisterEngine(void* engine);
-
-/* The macOS file-watch half in engineWatchMac.c: completes a watch request; 1 when it armed the request again. */
-int msFsWatchComplete(void* engine, msIoRequest* req);
 
 #endif /* MS_IO_REQUEST_H */

@@ -1187,10 +1187,18 @@ function coreGroup(): void {
 		// The runtime C still in runtime/promise and runtime/actor calls these modules' exports by name, so they are core
 		// like combinator and moduleEval; they leave this list as that C ports.
 		const calledByKeptC = ["core/promise/combinator.cms", "core/promise/moduleEval.cms", "core/promise/dispatch.cms",
-			"core/promise/drain.cms", "core/promise/pool.cms", "core/promise/selectorEpoll.cms", "core/promise/selectorKqueue.cms"];
+			"core/promise/drain.cms", "core/promise/pool.cms", "core/promise/awaitGroup.cms", "core/promise/selectorEpoll.cms", "core/promise/selectorKqueue.cms", "core/promise/selectorPoll.cms",
+			"core/promise/asyncStep.cms", "core/promise/loop.cms", "core/promise/loopChannel.cms", "core/promise/loopIocp.cms"];
+		// future.cms stays: it declares the inline routines every unit copies for its synthesized future reads.
+		// locked.cms stays likewise: the Locked entry points are inline routines every unit copies, and its
+		// TicketLock and newTicketLock are what the core pool and dispatcher modules take and build.
+		const declaresCompilerRoutines = ["core/promise/future.cms", "core/promise/locked.cms"];
+		// spawn.cms defines the held-spawn list and the slot settle that emitted spawn code calls by name, which core/system declares extern.
+		const definesEmittedCalls = ["core/promise/spawn.cms"];
+		need(tag, group.includes("core/promise/spawn.cms"), "the module defining msSpawnHeldSubmit, which emitted spawn code calls by name, is not in hcr-core");
 		need(tag, group.includes("core/promise/drain.cms"), "the module defining msDrainUntilIdle, which the kept dispatcher C calls by name, is not in hcr-core");
 		for (const member of group) {
-			if (calledByKeptC.includes(member)) continue;
+			if (calledByKeptC.includes(member) || declaresCompilerRoutines.includes(member) || definesEmittedCalls.includes(member)) continue;
 			for (const excluded of ["core/promise/", "actor/", "crypto/", "core/fetch/",
 				"core/websocket/", "net/"]) {
 				need(tag, !member.startsWith(excluded), `hcr-core includes '${member}'`);
@@ -1328,7 +1336,7 @@ function stdFirstUse(): void {
 function sharedNativeFlags(): void {
 	const tag = "hcrSharedNativeFlags";
 	let index = 0;
-	for (const source of ["vendor/miniz/miniz_tinfl.c", "vendor/miniz/miniz.c", "runtime/io/engineSelect.c"]) {
+	for (const source of ["vendor/miniz/miniz_tinfl.c", "vendor/miniz/miniz.c"]) {
 		const dir = freshDir(`${TMP}/nativeFlags${index}`);
 		index = index + 1;
 		put(`${dir}/providerConfig.h`, "#if HCR_PROVIDER_CONFIG != 1\n#error missing provider configuration\n#endif\n");

@@ -1,4 +1,5 @@
 import { Buffer } from "std/core/buffer";
+import { adoptBytes } from "../typed/core";
 import { wellFormedString } from "../string/bytes";
 
 export type Bytes = string | uint8[];
@@ -22,7 +23,5 @@ export function rawBuffer(raw: string): Buffer {
 
 /** A Buffer over bytes the runtime produced, without a copy. */
 export function adoptBuffer(sink bytes: Vec<uint8>): Buffer {
-	const store = new ArrayBuffer(0);
-	store.bytes = move bytes;
-	return new Buffer(store);
+	return new Buffer(adoptBytes(move bytes));
 }

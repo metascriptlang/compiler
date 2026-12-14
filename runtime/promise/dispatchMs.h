@@ -33,9 +33,47 @@ static inline void msDispatchDrcDestroy(void* f) { msFutureDrcDestroy(f); }
 
 void msDispatchCallSoon(msClosure cb);
 
+#if MS_ACTOR_JOBS
+static inline msClosure msTimerStampActorClosure(msClosure cb, int64_t id, bool periodic) {
+	return (msClosure){ .fn = (msClosureFn)msActorJobFire, .env = msActorStampTimer(cb, id, periodic) };
+}
+#endif
+
 static inline void msDispatchInstallCallSoon(void) { msCallSoonProc = msDispatchCallSoon; }
 
 static inline bool msDispatchCallSoonIdle(void) { return msCallSoonProc == NULL; }
+
+#if !defined(MSOS_EMCC) && !defined(MSOS_WASM) && !defined(MSOS_BARE)
+#include "runtime/allocator.h"
+
+static inline void msDispatcherInstallCallSoon(void) { msCallSoonProc = msDispatcherCallSoon; }
+
+static inline void msLoopReturnUnused(void) {
+#if MS_HEAP_THREADS
+	msHeapReturnUnused();
+#endif
+}
+
+static inline int msLoopIdleWaitMs(int waitMs) {
+#if MS_HEAP_THREADS
+	return msHeapIdleWaitMs(waitMs);
+#else
+	return waitMs;
+#endif
+}
+
+void msDispatcherCloseIo(msDispatcher* d);
+extern MS_THREAD_LOCAL msDispatcher* msLoopDispatcher;  /* std/core/promise/loop.cms */
+extern MS_THREAD_LOCAL bool msLoopOwnWoken;  /* std/core/promise/loop.cms */
+extern MS_THREAD_LOCAL void* msLoopWorkerChannel;  /* std/core/promise/loopChannel.cms */
+extern MS_THREAD_LOCAL int32_t msWorkerTakenWork;  /* std/core/promise/dispatch.cms */
+#ifndef _WIN32
+#include <pthread.h>
+#endif
+#ifdef _WIN32
+bool msIocpTurn(msDispatcher* d, bool didWork, int adj);
+#endif
+#endif
 
 static inline void* msDispatchStep(msClosure stepper) {
 	return stepper.env != NULL

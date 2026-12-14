@@ -5,22 +5,14 @@ when (!manual && !solana) {
 	extern struct DropSlot from "msDropSlot" {}
 	extern struct DropState from "msDropState" { floor: UIntPtr; span: UIntPtr; cur: Ptr<void>; data: Ptr<DropSlot>; len: int32; cap: int32; base: int32; }
 	extern struct Slab from "msSlab" { drop: DropState; }
-	type DropCont = CFunction<(owner: Ptr<void>, resume: int32) => void>;
+	type DropCont = NoThrow<CFunction<(owner: Ptr<void>, resume: int32) => void>>;
 
 	@threadLocal extern let msSlabTLS: Slab;
 
 	extern function msStackPointer(): UIntPtr;
 	extern function msDropDispose(slab: Ptr<Slab>, p: Ptr<void>): void;
 	extern function msMemFree(p: Ptr<void> | null): void;
-	extern function msDropSlotAt(d: Ptr<DropState>, i: int32): Ptr<DropSlot>;
-	extern function msDropSlotSwap(d: Ptr<DropState>, i: int32, j: int32): void;
-	extern function msDropSlotPtr(s: Ptr<DropSlot>): Ptr<void>;
-	extern function msDropSlotSetPtr(s: Ptr<DropSlot>, p: Ptr<void>): void;
-	extern function msDropSlotSetFn(s: Ptr<DropSlot>, fn: DropCont): void;
-	extern function msDropSlotN(s: Ptr<DropSlot>): int64;
-	extern function msDropSlotSetN(s: Ptr<DropSlot>, n: int64): void;
-	extern function msDropResize(d: Ptr<DropState>, cap: int32): void;
-	extern function msDropCallSlot(s: Ptr<DropSlot>, owner: Ptr<void>, resume: int32): void;
+	extern function msRealloc(old: Ptr<void> | null, oldSize: uint64, newSize: uint64): Ptr<void>;
 
 
 	when (macos || ios) {
@@ -123,6 +115,21 @@ when (!manual && !solana) {
 	const TAG: uint64 = 3;
 
 	@inline @checks(false)
+	function slots(d: Ptr<DropState>): Ptr<Ptr<void>> {
+		return d[0].data as Ptr<Ptr<void>>;
+	}
+
+	@inline @checks(false)
+	function slotN(d: Ptr<DropState>, i: int32): int32 {
+		return (slots(d)[i] as uint64) as int32;
+	}
+
+	@inline @checks(false)
+	function setSlotN(d: Ptr<DropState>, i: int32, n: int32): void {
+		slots(d)[i] = ((n as int64) as uint64) as Ptr<void>;
+	}
+
+	@inline @checks(false)
 	function noPointer(): Ptr<void> {
 		return (0 as uint64) as Ptr<void>;
 	}
@@ -137,7 +144,9 @@ when (!manual && !solana) {
 		if (d[0].len + extra <= d[0].cap) return;
 		let cap = d[0].cap < 64 ? 64 : d[0].cap;
 		while (cap < d[0].len + extra) cap = cap * 2;
-		msDropResize(d, cap);
+		const word = sizeof(Ptr<void>) as uint64;
+		d[0].data = msRealloc(d[0].data as Ptr<void>, (d[0].cap as uint64) * word, (cap as uint64) * word) as Ptr<DropSlot>;
+		d[0].cap = cap;
 	}
 
 	@checks(false)
@@ -145,7 +154,9 @@ when (!manual && !solana) {
 		let a = first;
 		let b = last;
 		while (a < b) {
-			msDropSlotSwap(d, a, b);
+			const t = slots(d)[a];
+			slots(d)[a] = slots(d)[b];
+			slots(d)[b] = t;
 			a = a + 1;
 			b = b - 1;
 		}
@@ -166,14 +177,14 @@ when (!manual && !solana) {
 				msDropDispose(s, p);
 			} else {
 				reserve(d, 1);
-				msDropSlotSetPtr(msDropSlotAt(d, d[0].len), (((p as uint64) | FRAME)) as Ptr<void>);
+				slots(d)[d[0].len] = ((p as uint64) | FRAME) as Ptr<void>;
 				d[0].len = d[0].len + 1;
 				reverse(d, d[0].base, d[0].len - 1);
 			}
 			p = noPointer();
 			while (p == null && d[0].len > floor) {
 				d[0].len = d[0].len - 1;
-				const word = msDropSlotPtr(msDropSlotAt(d, d[0].len)) as uint64;
+				const word = slots(d)[d[0].len] as uint64;
 				const tag = word & TAG;
 				const obj = (word - tag) as Ptr<void>;
 				if (tag == 0) {
@@ -182,12 +193,12 @@ when (!manual && !solana) {
 					msDropDispose(s, obj);
 				} else {
 					d[0].len = d[0].len - 1;
-					const fnSlot = msDropSlotAt(d, d[0].len);
+					const fn = slots(d)[d[0].len];
 					d[0].len = d[0].len - 1;
-					const resume = msDropSlotN(msDropSlotAt(d, d[0].len)) as int32;
+					const resume = slotN(d, d[0].len);
 					d[0].cur = obj;
 					d[0].base = d[0].len;
-					msDropCallSlot(fnSlot, obj, resume);
+					(fn as DropCont)(obj, resume);
 					if (d[0].len - d[0].base > 1) reverse(d, d[0].base, d[0].len - 1);
 				}
 			}
@@ -217,7 +228,7 @@ when (!manual && !solana) {
 		}
 		if (owner != null && owner == d[0].cur) {
 			reserve(d, 1);
-			msDropSlotSetPtr(msDropSlotAt(d, d[0].len), p);
+			slots(d)[d[0].len] = p;
 			d[0].len = d[0].len + 1;
 			return true;
 		}
@@ -230,11 +241,11 @@ when (!manual && !solana) {
 	function dropDefer(owner: Ptr<void>, fn: DropCont, resume: int32): void {
 		const d = msSlabTLS.drop as Ptr<DropState>;
 		reserve(d, 3);
-		msDropSlotSetPtr(msDropSlotAt(d, d[0].len), (((owner as uint64) | CONT)) as Ptr<void>);
+		slots(d)[d[0].len] = ((owner as uint64) | CONT) as Ptr<void>;
 		d[0].len = d[0].len + 1;
-		msDropSlotSetFn(msDropSlotAt(d, d[0].len), fn);
+		slots(d)[d[0].len] = fn as Ptr<void>;
 		d[0].len = d[0].len + 1;
-		msDropSlotSetN(msDropSlotAt(d, d[0].len), resume as int64);
+		setSlotN(d, d[0].len, resume);
 		d[0].len = d[0].len + 1;
 	}
 

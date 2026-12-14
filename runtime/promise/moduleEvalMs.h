@@ -10,7 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include "runtime/core/system.h"
-#include "runtime/promise/locked.h"
 
 #define MS_PTR sizeof(void*)
 #define MS_UP(x) (((x) + MS_PTR - 1) / MS_PTR * MS_PTR)
@@ -36,10 +35,6 @@ _Static_assert(offsetof(msModuleRecord, name) == 0 && offsetof(msModuleRecord, i
 
 void msModuleAsyncSettled(void* env);
 void msModuleRunPending(void* env);
-
-static msTicketLock gModuleQueueLock = { 0, 0 };
-static inline void msModuleQueueLock(void) { msTicketLockAcquire(&gModuleQueueLock); }
-static inline void msModuleQueueUnlock(void) { msTicketLockRelease(&gModuleQueueLock); }
 
 static inline int32_t msModuleIndexOf(void* base, void* record) {
 	return (int32_t)((msModuleRecord*)record - (msModuleRecord*)base);

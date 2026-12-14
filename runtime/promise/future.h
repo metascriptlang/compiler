@@ -305,6 +305,7 @@ typedef msFutureBase msFuture_void;
 
 /* Future<ptr> — fallback for reference/pointer types (void* value) */
 MS_FUTURE_STRUCT(msFuture_ptr, void*);
+MS_FUTURE_STRUCT(msFuture_bigint, struct msBigInt*);
 
 /* Backward compat: msFuture = msFuture_ptr (used by combinators, dispatch) */
 typedef msFuture_ptr msFuture;
@@ -354,9 +355,6 @@ typedef msFuture_ptr msFuture;
 static inline void* msFutureCreate(void) {
 	return msFutureCreateT(msFuture_ptr);
 }
-
-/* Alias for combinator code clarity */
-#define msFutureCreateUntyped msFutureCreate
 
 void msFutureDropError(msFutureBase* f);
 
@@ -438,20 +436,12 @@ static inline void msFutureDestroyInner(void* fp) {
 	msDestroyAndDispose(fp);
 }
 
-/* Non-DRC destroy (direct call) */
-static inline void msFutureDestroy(void* f) { msFutureDestroyInner(f); }
-
 /* Orphan-failure tracking (std/core/promise/drain.cms). A future that completes FAILED with no
  * callback attached and is never awaited/rejection-read is an unhandled
  * rejection: reported at process exit with exit code 1 (Node parity). */
 void msNoteOrphanFailure(void* fut);
 void msClearOrphanFailure(void* fut);
 void msNoteOrphanError(void* err);
-
-/* Standard reference future.finished parity */
-static inline bool msFutureFinished(void* fp) {
-	return atomic_load_explicit(&((msFutureBase*)fp)->finished, memory_order_acquire);
-}
 
 /* Global completion notification — wakes worker threads blocking on futures.
  * Implemented in dispatch.c (Change 4: global completion condvar). */
@@ -527,12 +517,6 @@ static inline void msFutureCancel(void* fp) {
 	atomic_store_explicit(&f->finished, true, memory_order_release);
 	msNotifyFutureComplete();
 }
-
-/* Check if future was failed */
-static inline bool msFutureFailed(void* fp) { return ((msFutureBase*)fp)->failed; }
-
-/* Check if future was cancelled */
-static inline bool msFutureCancelled(void* fp) { return ((msFutureBase*)fp)->cancelled; }
 
 /* The owner thread makes its dispatcher at the first callback registration, so a callback
  * of a finished future is queued behind the code that registered it (Promise.resolve(1).then(f)
@@ -633,89 +617,10 @@ MS_TLS_EXTERN(void*, msErrPayload);
  * exception object types). */
 void msFutureRaiseFrom(msFutureBase* f);
 
-/* Check error status on a future base (used before typed read) */
-static inline bool msFutureCheckErr(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	assert(atomic_load_explicit(&f->finished, memory_order_acquire) && "Future not yet finished");
-	if (f->cancelled || f->failed) { msFutureRaiseFrom(f); return true; }
-	return false;
-}
-
-/* Read typed value. Usage: double v = msFutureReadT(myDoubleFut, 0.0);
- * Sets msErr if failed/cancelled and returns zeroval. */
-#define msFutureReadT(f, zeroval) \
-	(msFutureCheckErr(f) ? (zeroval) : (f)->value)
-
-/* ===== Value Boxing — Inline (zero-copy, zero-malloc) =====
- * Store small values directly in the void* bits instead of heap-allocating.
- * Safe on 64-bit: sizeof(void*) = 8 >= sizeof(double) = sizeof(int64_t).
- * Double uses memcpy to avoid strict aliasing violation.
- * String boxing (msBoxString in native.h) still heap-allocates (16 bytes > pointer). */
-
-#include <string.h> /* memcpy */
-
-static inline void* msBoxDouble(double v) { void* p = NULL; memcpy(&p, &v, sizeof(double)); return p; }
-static inline double msUnboxDouble(void* p) { double v; memcpy(&v, &p, sizeof(double)); return v; }
-static inline void* msBoxInt32(int32_t v) { return (void*)(intptr_t)v; }
-static inline int32_t msUnboxInt32(void* p) { return (int32_t)(intptr_t)p; }
-static inline void* msBoxInt64(int64_t v) { return (void*)(intptr_t)v; }
-static inline int64_t msUnboxInt64(void* p) { return (int64_t)(intptr_t)p; }
-static inline void* msBoxBool(bool v) { return (void*)(intptr_t)v; }
-static inline bool msUnboxBool(void* p) { return (bool)(intptr_t)p; }
-
-/* ===== Per-Type Read Functions =====
- * All futures now store values inline (typed field). No boxing/unboxing.
- * Primitive spawns: msBoxDouble stores double bits IN the void*, which are
- * bit-compatible with the typed field on little-endian (arm64/x86_64).
- * String/struct spawns: msSpawnInto memcpys from heap box into inline slot. */
-
-static inline double msFutureReadDouble(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	assert(atomic_load_explicit(&f->finished, memory_order_acquire) && "Future not yet finished");
-	if (f->cancelled || f->failed) { msFutureRaiseFrom(f); return 0.0; }
-	return ((msFuture_double*)fp)->value;
-}
-
-static inline int32_t msFutureReadInt32(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	assert(atomic_load_explicit(&f->finished, memory_order_acquire) && "Future not yet finished");
-	if (f->cancelled || f->failed) { msFutureRaiseFrom(f); return 0; }
-	return ((msFuture_int32*)fp)->value;
-}
-
-static inline int64_t msFutureReadInt64(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	assert(atomic_load_explicit(&f->finished, memory_order_acquire) && "Future not yet finished");
-	if (f->cancelled || f->failed) { msFutureRaiseFrom(f); return 0; }
-	return ((msFuture_int64*)fp)->value;
-}
-
-static inline bool msFutureReadBool(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	assert(atomic_load_explicit(&f->finished, memory_order_acquire) && "Future not yet finished");
-	if (f->cancelled || f->failed) { msFutureRaiseFrom(f); return false; }
-	return ((msFuture_bool*)fp)->value;
-}
-
-/* msString needs forward declaration from string header — defined after msBoxString in native.h.
- * For now, use msFutureRead (void*) + cast for string reads. */
-
-/* Legacy untyped read (for combinators, backward compat) */
-static inline void* msFutureRead(void* fp) {
-	msFuture* f = (msFuture*)fp;
-	assert(atomic_load_explicit(&f->base.finished, memory_order_acquire) && "Future not yet finished");
-	if (f->base.cancelled || f->base.failed) { msFutureRaiseFrom(&f->base); return NULL; }
-	void* v = f->value;
-	f->value = NULL;
-	return v;
-}
+/* ===== Value ownership ===== */
 
 /* Owning futures (valueDrop set). The drop routine takes the slot without the
  * finished/failed checks: an unfinished or failed future holds an empty slot. */
-static inline bool msFutureOwnsValue(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	return f->valueDrop != NULL && !f->failed && (!f->crossThreadPublished || f->actorReply);
-}
 static inline void msFutureSetValueDrop(void* fp, msClosure drop) {
 	((msFutureBase*)fp)->valueDrop = (void (*)(void*))drop.fn;
 }
@@ -728,38 +633,6 @@ static inline void msFutureTraceRefValue(void* fp, void* visit) {
 static inline void msFutureTraceClosureValue(void* fp, void* visit) {
 	msClosure* box = (msClosure*)((msFuture*)fp)->value;
 	if (box != NULL) msFutureTraceCell(&box->env, visit);
-}
-static inline void msFutureValueTracedAsRef(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	if (f->valueDrop != NULL) f->valueTrace = msFutureTraceRefValue;
-}
-static inline void msFutureValueTracedAsClosure(void* fp) {
-	msFutureBase* f = (msFutureBase*)fp;
-	if (f->valueDrop != NULL) f->valueTrace = msFutureTraceClosureValue;
-}
-static inline void* msFutureDropUnread(void* fp, msClosure drop) {
-	((msFutureBase*)fp)->valueDrop = (void (*)(void*))drop.fn;
-	return fp;
-}
-static inline void* msFutureTakeRaw(void* fp) {
-	msFuture* f = (msFuture*)fp;
-	void* v = f->value;
-	f->value = NULL;
-	return v;
-}
-/* Where an owning future's reader copies from: the slot itself (string, reference)
- * or the heap box the slot points at (boxed values). Neither moves the value. */
-static inline void* msFutureValueAt(void* fp) {
-	msFuture* f = (msFuture*)fp;
-	assert(atomic_load_explicit(&f->base.finished, memory_order_acquire) && "Future not yet finished");
-	if (f->base.cancelled || f->base.failed) { msFutureRaiseFrom(&f->base); return NULL; }
-	return &f->value;
-}
-static inline void* msFutureBoxAt(void* fp) {
-	msFuture* f = (msFuture*)fp;
-	assert(atomic_load_explicit(&f->base.finished, memory_order_acquire) && "Future not yet finished");
-	if (f->base.cancelled || f->base.failed) { msFutureRaiseFrom(&f->base); return NULL; }
-	return f->value;
 }
 
 /* ===== DRC lifecycle ===== */

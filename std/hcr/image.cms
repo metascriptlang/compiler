@@ -1,9 +1,7 @@
-@include("runtime/hcr.h");
 import { platform, pid } from "../process";
 import { changeStamp } from "../fs";
 
 extern function msStringFromCStr(s: cstring): string;
-extern function hcrIsNull(value: Ptr<void>): int32 from "msHcrImageIsNull";
 
 let failureText = "";
 
@@ -44,7 +42,6 @@ when (windows) {
 	extern function OpenProcess(access: uint32, inherit: int32, id: uint32): Ptr<void> | null;
 	extern function WaitForSingleObject(handle: Ptr<void>, ms: uint32): uint32;
 	extern function CloseHandle(handle: Ptr<void>): int32;
-	extern function hcrNull(): Ptr<void> from "msHcrImageNull";
 
 	extern function CopyFileA(from: cstring, to: cstring, failIfExists: int32): int32;
 	extern function CreateDirectoryA(path: cstring, security: Ptr<void> | null): int32;
@@ -75,10 +72,10 @@ when (windows) {
 		const length = GetFullPathNameA(path as cstring, MAX_PATH, (full as Span<uint8>) as Ptr<uint8>, null) as uint32;
 		if (length == 0 || length >= MAX_PATH) {
 			failureText = `error ${GetLastError() as uint32}`;
-			return hcrNull();
+			return null as Ptr<void>;
 		}
 		const handle = LoadLibraryExA(((full as Span<uint8>) as Ptr<uint8>) as cstring, null, LOAD_WITH_ALTERED_SEARCH_PATH);
-		if (hcrIsNull(handle) != 0) failureText = `error ${GetLastError() as uint32}`;
+		if (handle == null) failureText = `error ${GetLastError() as uint32}`;
 		return handle;
 	}
 
@@ -201,9 +198,9 @@ when (windows) {
 
 	export function imageOpen(path: string): Ptr<void> {
 		const handle = dlopen(path as cstring, RTLD_NOW | RTLD_LOCAL);
-		if (hcrIsNull(handle) != 0) {
+		if (handle == null) {
 			const reason = dlerror();
-			failureText = hcrIsNull(reason) != 0 ? "dlopen failed" : msStringFromCStr(reason as cstring);
+			failureText = reason == null ? "dlopen failed" : msStringFromCStr(reason as cstring);
 		}
 		return handle;
 	}

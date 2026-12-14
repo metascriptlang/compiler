@@ -1,6 +1,7 @@
 // The readiness backend of the async I/O engine (macOS and the BSDs): every operation waits for its fd to become
 // ready in the thread's kqueue selector, performs its syscall then, and completes its future, so callers see the
-// completion semantics runtime/io/engine.h describes. Linux and Windows have their own backends in C.
+// completion semantics runtime/io/engine.h describes. On macOS the file watches are FSEvents streams whose batches
+// signal a pipe this engine polls. Linux and Windows have their own backends.
 //
 // The request layout and its future helpers are runtime/io/request.h's; the C prototypes of every export below are
 // runtime/io/engine.h's.
@@ -101,10 +102,6 @@ when ((macos || ios || freebsd) && !manual) {
 		wake: CFunction<(engine: Ptr<void>) => void>,
 		current: CFunction<() => Ptr<void> | null>,
 	): void;
-
-	when (macos) {
-		extern function msFsWatchComplete(engine: Ptr<void>, request: Ptr<IoRequest>): int32;
-	}
 
 	const FD_MAP_INITIAL = 1024;
 	const POOL_INITIAL = 64;
@@ -446,6 +443,436 @@ when ((macos || ios || freebsd) && !manual) {
 		if (writer != null) cancelRequest(e, writer);
 	}
 
+	// ===== File watches (macOS) =====
+
+	when (macos) {
+		@include("dispatch/dispatch.h");
+		@include("dlfcn.h");
+		@include("limits.h");
+		@include("pthread.h");
+		@include("stdlib.h");
+		@include("strings.h");
+		@include("sys/stat.h");
+
+		extern struct Stat from "struct stat" { st_mode: uint32; }
+		extern struct PMutex from "pthread_mutex_t";
+		extern const ENOENT: int32;
+		extern const EACCES: int32;
+		extern const ENOTDIR: int32;
+		extern const ENOSYS: int32;
+		extern const ENOMEM: int32;
+		extern const EIO: int32;
+		extern const S_IFMT: uint32;
+		extern const S_IFDIR: uint32;
+		extern const F_OK: int32;
+		extern const PATH_MAX: int32;
+		extern const RTLD_NOW: int32;
+		extern const RTLD_LOCAL: int32;
+		extern const DISPATCH_QUEUE_SERIAL: Ptr<void> | null;
+
+		extern function access(path: Readonly<Ptr<uint8>>, mode: int32): int32;
+		extern function stat(path: Readonly<Ptr<uint8>>, into: Ptr<Stat>): int32;
+		extern function lstat(path: Readonly<Ptr<uint8>>, into: Ptr<Stat>): int32;
+		extern function realpath(path: Readonly<Ptr<uint8>>, resolved: Ptr<uint8>): Ptr<uint8> | null;
+		extern function msPipeCloexec(fds: Ptr<int32>): int32;
+		extern function read(fd: int32, into: Ptr<void>, size: uint64): int64;
+		extern function writeByte(fd: int32, ref data: uint8, size: uint64): int64 from "write";
+		extern function strlen(s: Readonly<Ptr<uint8>>): uint64;
+		extern function strchr(s: Readonly<Ptr<uint8>>, c: int32): Ptr<uint8> | null;
+		extern function strncasecmp(a: Readonly<Ptr<uint8>>, b: Readonly<Ptr<uint8>>, size: uint64): int32;
+		extern function memcpy(to: Ptr<void>, from: Readonly<Ptr<void>>, size: uint64): Ptr<void>;
+		extern function dlopen(path: cstring, mode: int32): Ptr<void> | null;
+		extern function dlsym(handle: Ptr<void>, name: cstring): Ptr<void> | null;
+		extern function dlerror(): cstring;
+		extern function errorOne(format: cstring, text: cstring): void from "msErrorf";
+		extern function pthread_mutex_init(lock: Ptr<PMutex>, attr: Ptr<void> | null): int32;
+		extern function pthread_mutex_lock(lock: Ptr<PMutex>): int32;
+		extern function pthread_mutex_unlock(lock: Ptr<PMutex>): int32;
+		extern function pthread_mutex_destroy(lock: Ptr<PMutex>): int32;
+		extern function dispatch_queue_create(label: cstring, attr: Ptr<void> | null): Ptr<void>;
+		extern function dispatch_sync_f(queue: Ptr<void>, context: Ptr<void> | null, work: CFunction<(context: Ptr<void> | null) => void>): void;
+		extern function dispatch_release(queue: Ptr<void>): void;
+		extern function growBatch(at: Ptr<uint8> | null, oldSize: uint64, newSize: uint64): Ptr<uint8> from "msRealloc";
+		extern function growWatchers(at: Ptr<Ptr<Watcher> | null> | null, oldSize: uint64, newSize: uint64): Ptr<Ptr<Watcher> | null> from "msRealloc";
+
+		const FSE_LATENCY: float64 = 0.01;
+		const BATCH_LIMIT: uint64 = 1048576;
+		const FSE_SINCE_NOW: uint64 = 0xFFFFFFFFFFFFFFFF;
+		const FSE_CREATE_NO_DEFER: uint32 = 0x00000002;
+		const FSE_CREATE_WATCH_ROOT: uint32 = 0x00000004;
+		const FSE_CREATE_FILE_EVENTS: uint32 = 0x00000010;
+		const FSE_MUST_SCAN_SUB_DIRS: uint32 = 0x00000001;
+		const FSE_USER_DROPPED: uint32 = 0x00000002;
+		const FSE_KERNEL_DROPPED: uint32 = 0x00000004;
+		const FSE_ITEM_RENAMED: uint32 = 0x00000800;
+		const FSE_ITEM_IS_FILE: uint32 = 0x00010000;
+		const CF_UTF8: uint32 = 0x08000100;
+
+		struct FseContext {
+			version: int64;
+			info: Ptr<void> | null;
+			retain: Ptr<void> | null;
+			release: Ptr<void> | null;
+			copyDescription: Ptr<void> | null;
+		}
+
+		struct PointerCell { value: Ptr<void> | null; }
+		struct PipeFds { read: int32; write: int32; }
+		struct DrainBuf { bytes: uint8[64]; }
+
+		type FseCallback = CFunction<(stream: Ptr<void>, info: Ptr<void>, count: uint64, paths: Ptr<void>, flags: Ptr<uint32>, ids: Ptr<uint64>) => void>;
+
+		// The CoreServices entry points, bound on first use by dlopen. A watch is opened, polled and closed on one
+		// thread, so each thread binds its own table and no thread reads another's.
+		struct Fse {
+			loaded: int32;
+			streamCreate: Ptr<void>;
+			setDispatchQueue: Ptr<void>;
+			start: Ptr<void>;
+			flushSync: Ptr<void>;
+			stop: Ptr<void>;
+			invalidate: Ptr<void>;
+			release: Ptr<void>;
+			stringCreate: Ptr<void>;
+			arrayCreate: Ptr<void>;
+			cfRelease: Ptr<void>;
+		}
+
+		@threadLocal let fse: Fse;
+		@threadLocal let fseTried: boolean;
+
+		function fseLoad(): void {
+			fseTried = true;
+			const lib = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW | RTLD_LOCAL);
+			if (lib == null) {
+				errorOne("std/fs/watch: cannot load CoreServices: %s\n", dlerror());
+				return;
+			}
+			const streamCreate = dlsym(lib, "FSEventStreamCreate");
+			if (streamCreate == null) { errorOne("std/fs/watch: CoreServices has no %s\n", "FSEventStreamCreate"); return; }
+			const setDispatchQueue = dlsym(lib, "FSEventStreamSetDispatchQueue");
+			if (setDispatchQueue == null) { errorOne("std/fs/watch: CoreServices has no %s\n", "FSEventStreamSetDispatchQueue"); return; }
+			const start = dlsym(lib, "FSEventStreamStart");
+			if (start == null) { errorOne("std/fs/watch: CoreServices has no %s\n", "FSEventStreamStart"); return; }
+			const flushSync = dlsym(lib, "FSEventStreamFlushSync");
+			if (flushSync == null) { errorOne("std/fs/watch: CoreServices has no %s\n", "FSEventStreamFlushSync"); return; }
+			const stop = dlsym(lib, "FSEventStreamStop");
+			if (stop == null) { errorOne("std/fs/watch: CoreServices has no %s\n", "FSEventStreamStop"); return; }
+			const invalidate = dlsym(lib, "FSEventStreamInvalidate");
+			if (invalidate == null) { errorOne("std/fs/watch: CoreServices has no %s\n", "FSEventStreamInvalidate"); return; }
+			const release = dlsym(lib, "FSEventStreamRelease");
+			if (release == null) { errorOne("std/fs/watch: CoreServices has no %s\n", "FSEventStreamRelease"); return; }
+			const stringCreate = dlsym(lib, "CFStringCreateWithCString");
+			if (stringCreate == null) { errorOne("std/fs/watch: CoreServices has no %s\n", "CFStringCreateWithCString"); return; }
+			const arrayCreate = dlsym(lib, "CFArrayCreate");
+			if (arrayCreate == null) { errorOne("std/fs/watch: CoreServices has no %s\n", "CFArrayCreate"); return; }
+			const cfRelease = dlsym(lib, "CFRelease");
+			if (cfRelease == null) { errorOne("std/fs/watch: CoreServices has no %s\n", "CFRelease"); return; }
+			fse.streamCreate = streamCreate;
+			fse.setDispatchQueue = setDispatchQueue;
+			fse.start = start;
+			fse.flushSync = flushSync;
+			fse.stop = stop;
+			fse.invalidate = invalidate;
+			fse.release = release;
+			fse.stringCreate = stringCreate;
+			fse.arrayCreate = arrayCreate;
+			fse.cfRelease = cfRelease;
+			fse.loaded = 1;
+		}
+
+		struct Watcher {
+			readFd: int32;
+			writeFd: int32;
+			open: int32;
+			recursive: int32;
+			overflow: int32;
+			root: Ptr<uint8> | null;
+			rootLen: uint64;
+			stream: Ptr<void> | null;
+			queue: Ptr<void> | null;
+			pending: Ptr<IoRequest> | null;
+			lock: Ptr<PMutex>;
+			batch: Ptr<uint8> | null;
+			used: uint64;
+			cap: uint64;
+		}
+
+		@threadLocal let watchers: Ptr<Ptr<Watcher> | null> | null;
+		@threadLocal let watcherCount: int32;
+		@threadLocal let watchLastError: int32;
+
+		function watchErrorCode(err: int32): int32 {
+			if (err == ENOENT) return 2;
+			if (err == EACCES) return 5;
+			if (err == ENOTDIR) return 267;
+			return err;
+		}
+
+		@exportName("msFsWatchLastError")
+		function watchLastErrorCode(): int32 {
+			return watchLastError;
+		}
+
+		function cstringOf(s: string): Ptr<uint8> {
+			const n = s.byteLength;
+			const dst = msMemAlloc((n as uint64) + 1) as Ptr<uint8>;
+			if (n > 0) memcpy(dst as Ptr<void>, s.textBytes() as Readonly<Ptr<void>>, n as uint64);
+			dst[n] = 0;
+			return dst;
+		}
+
+		function watchAppend(w: Ptr<Watcher>, kind: uint8, rel: Readonly<Ptr<uint8>>): void {
+			const length = strlen(rel);
+			if (w[0].used + length + 2 > BATCH_LIMIT) {
+				w[0].overflow = 1;
+				return;
+			}
+			if (w[0].used + length + 2 > w[0].cap) {
+				const oldCap = w[0].cap;
+				while (w[0].used + length + 2 > w[0].cap) w[0].cap = w[0].cap == 0 ? 256 : w[0].cap * 2;
+				w[0].batch = growBatch(w[0].batch, oldCap, w[0].cap);
+			}
+			const batch = w[0].batch as Ptr<uint8>;
+			if (w[0].used > 0) {
+				batch[w[0].used] = 10;
+				w[0].used++;
+			}
+			batch[w[0].used] = kind;
+			w[0].used++;
+			memcpy((batch + (w[0].used as int64)) as Ptr<void>, rel as Readonly<Ptr<void>>, length);
+			w[0].used += length;
+		}
+
+		// Runs on the stream's dispatch queue thread, which the engine's thread never shares a watcher field with
+		// except under the watcher's lock.
+		@checks(false)
+		function watchCollect(stream: Ptr<void>, info: Ptr<void>, count: uint64, paths: Ptr<void>, flags: Ptr<uint32>, ids: Ptr<uint64>): void {
+			const w = info as Ptr<Watcher>;
+			const names = paths as Ptr<Ptr<uint8>>;
+			const root = w[0].root as Readonly<Ptr<uint8>>;
+			pthread_mutex_lock(w[0].lock);
+			const wasEmpty = w[0].used == 0 && w[0].overflow == 0;
+			for (let i: uint64 = 0; i < count; i++) {
+				if ((flags[i] & (FSE_MUST_SCAN_SUB_DIRS | FSE_USER_DROPPED | FSE_KERNEL_DROPPED)) != 0) {
+					w[0].overflow = 1;
+					continue;
+				}
+				const path = names[i];
+				if (strncasecmp(path as Readonly<Ptr<uint8>>, root, w[0].rootLen) != 0 || path[w[0].rootLen] != 47) continue;
+				const rel = (path + (w[0].rootLen as int64) + 1) as Readonly<Ptr<uint8>>;
+				if (rel[0] == 0 || (w[0].recursive == 0 && strchr(rel, 47) != null)) continue;
+				let entry: Stat = {};
+				const renamedIn = (flags[i] & FSE_ITEM_IS_FILE) != 0 && (flags[i] & FSE_ITEM_RENAMED) != 0
+					&& lstat(path as Readonly<Ptr<uint8>>, (entry as Ptr<Stat>)) == 0;
+				watchAppend(w, renamedIn ? 119 : 99, rel);
+			}
+			const signal = wasEmpty && (w[0].used > 0 || w[0].overflow != 0);
+			pthread_mutex_unlock(w[0].lock);
+			if (signal) {
+				let one: uint8 = 1;
+				writeByte(w[0].writeFd, one, 1);
+			}
+		}
+
+		function watchQueueDrained(context: Ptr<void> | null): void {}
+
+		function watchStop(w: Ptr<Watcher>): void {
+			const stream = w[0].stream;
+			if (stream != null) {
+				(fse.stop as CFunction<(stream: Ptr<void>) => void>)(stream);
+				(fse.invalidate as CFunction<(stream: Ptr<void>) => void>)(stream);
+				(fse.release as CFunction<(stream: Ptr<void>) => void>)(stream);
+				w[0].stream = null;
+			}
+			const queue = w[0].queue;
+			if (queue != null) {
+				dispatch_sync_f(queue, null, watchQueueDrained);
+				dispatch_release(queue);
+				w[0].queue = null;
+			}
+		}
+
+		function watchRelease(handle: int32): void {
+			const table = watchers as Ptr<Ptr<Watcher> | null>;
+			const w = table[handle] as Ptr<Watcher>;
+			watchStop(w);
+			if (w[0].readFd >= 0) close(w[0].readFd);
+			if (w[0].writeFd >= 0) close(w[0].writeFd);
+			pthread_mutex_destroy(w[0].lock);
+			msMemFree(w[0].lock as Ptr<void>);
+			msMemFree(w[0].root as Ptr<void>);
+			msMemFree(w[0].batch as Ptr<void>);
+			msMemFree(w as Ptr<void>);
+			table[handle] = null;
+		}
+
+		@exportName("msFsWatchOpen")
+		function watchOpen(e: Ptr<Engine> | null, path: string): int32 {
+			watchLastError = 0;
+			const given = cstringOf(path);
+			let info: Stat = {};
+			const resolved = msMemAlloc(PATH_MAX as uint64) as Ptr<uint8>;
+			let err: int32 = 0;
+			if (stat(given as Readonly<Ptr<uint8>>, (info as Ptr<Stat>)) != 0) err = errno;
+			else if ((info.st_mode & S_IFMT) != S_IFDIR) err = ENOTDIR;
+			else if (realpath(given as Readonly<Ptr<uint8>>, resolved) == null) err = errno;
+			msMemFree(given as Ptr<void>);
+			if (err != 0) {
+				msMemFree(resolved as Ptr<void>);
+				watchLastError = watchErrorCode(err);
+				return -1;
+			}
+			if (!fseTried) fseLoad();
+			if (fse.loaded == 0) {
+				msMemFree(resolved as Ptr<void>);
+				watchLastError = ENOSYS;
+				return -1;
+			}
+			let fds: PipeFds = {};
+			if (msPipeCloexec((fds as Ptr<PipeFds>) as Ptr<int32>) != 0) {
+				msMemFree(resolved as Ptr<void>);
+				watchLastError = watchErrorCode(errno);
+				return -1;
+			}
+			fcntl(fds.read, F_SETFL, fcntl(fds.read, F_GETFL, 0) | O_NONBLOCK);
+			fcntl(fds.write, F_SETFL, fcntl(fds.write, F_GETFL, 0) | O_NONBLOCK);
+			const w = msMemAlloc0(sizeof Watcher as uint64) as Ptr<Watcher>;
+			w[0].readFd = fds.read;
+			w[0].writeFd = fds.write;
+			w[0].open = 1;
+			w[0].rootLen = strlen(resolved as Readonly<Ptr<uint8>>);
+			w[0].root = msMemAlloc(w[0].rootLen + 1) as Ptr<uint8>;
+			memcpy(w[0].root as Ptr<void>, resolved as Readonly<Ptr<void>>, w[0].rootLen + 1);
+			msMemFree(resolved as Ptr<void>);
+			w[0].lock = msMemAlloc0(sizeof PMutex as uint64) as Ptr<PMutex>;
+			pthread_mutex_init(w[0].lock, null);
+			let handle = watcherCount;
+			for (let i = 0; i < watcherCount; i++) {
+				if ((watchers as Ptr<Ptr<Watcher> | null>)[i] == null) {
+					handle = i;
+					break;
+				}
+			}
+			if (handle == watcherCount) {
+				const size = sizeof Ptr<Watcher> as uint64;
+				watchers = growWatchers(watchers, (watcherCount as uint64) * size, ((watcherCount + 1) as uint64) * size);
+				watcherCount++;
+			}
+			(watchers as Ptr<Ptr<Watcher> | null>)[handle] = w;
+			const root = msMemAlloc0(sizeof PointerCell as uint64) as Ptr<PointerCell>;
+			root[0].value = (fse.stringCreate as CFunction<(allocator: Ptr<void> | null, text: Ptr<uint8>, encoding: uint32) => Ptr<void> | null>)(null, w[0].root as Ptr<uint8>, CF_UTF8);
+			let roots: Ptr<void> | null = null;
+			if (root[0].value != null) {
+				roots = (fse.arrayCreate as CFunction<(allocator: Ptr<void> | null, values: Ptr<PointerCell>, count: int64, callbacks: Ptr<void> | null) => Ptr<void> | null>)(null, root, 1, null);
+			}
+			const context = msMemAlloc0(sizeof FseContext as uint64) as Ptr<FseContext>;
+			context[0].info = w as Ptr<void>;
+			if (roots != null) {
+				w[0].stream = (fse.streamCreate as CFunction<(allocator: Ptr<void> | null, callback: FseCallback, context: Ptr<FseContext>, roots: Ptr<void>, since: uint64, latency: float64, flags: uint32) => Ptr<void> | null>)(
+					null, watchCollect, context, roots, FSE_SINCE_NOW, FSE_LATENCY,
+					FSE_CREATE_NO_DEFER | FSE_CREATE_WATCH_ROOT | FSE_CREATE_FILE_EVENTS);
+				(fse.cfRelease as CFunction<(object: Ptr<void>) => void>)(roots);
+			}
+			msMemFree(context as Ptr<void>);
+			const rootString = root[0].value;
+			msMemFree(root as Ptr<void>);
+			if (rootString != null) (fse.cfRelease as CFunction<(object: Ptr<void>) => void>)(rootString);
+			const stream = w[0].stream;
+			if (stream == null) {
+				watchLastError = ENOMEM;
+				watchRelease(handle);
+				return -1;
+			}
+			const queue = dispatch_queue_create("metascript.fs.watch", DISPATCH_QUEUE_SERIAL);
+			w[0].queue = queue;
+			(fse.setDispatchQueue as CFunction<(stream: Ptr<void>, queue: Ptr<void>) => void>)(stream, queue);
+			if ((fse.start as CFunction<(stream: Ptr<void>) => uint8>)(stream) == 0) {
+				watchLastError = EIO;
+				watchRelease(handle);
+				return -1;
+			}
+			(fse.flushSync as CFunction<(stream: Ptr<void>) => void>)(stream);
+			return handle;
+		}
+
+		function watchArm(e: Ptr<Engine>, w: Ptr<Watcher>, req: Ptr<IoRequest>): void {
+			w[0].pending = req;
+			armRequest(e, req);
+		}
+
+		@exportName("msIoWatchNext")
+		function watchNext(e: Ptr<Engine>, handle: int32, recursive: int32): Ptr<void> {
+			const fut = msIoStringFutureCreate();
+			const w = handle >= 0 && handle < watcherCount ? (watchers as Ptr<Ptr<Watcher> | null>)[handle] : null;
+			if (w == null || w[0].open == 0) {
+				msIoCompleteString(fut, "");
+				return fut;
+			}
+			pthread_mutex_lock(w[0].lock);
+			w[0].recursive = recursive != 0 ? 1 : 0;
+			pthread_mutex_unlock(w[0].lock);
+			const req = allocRequest(e);
+			req[0].op = MS_IO_WATCH;
+			req[0].fd = w[0].readFd;
+			req[0].offset = handle;
+			msIoHoldFuture(req, fut);
+			watchArm(e, w, req);
+			return fut;
+		}
+
+		@exportName("msFsWriteSettled")
+		function writeSettled(path: string): int32 {
+			const name = cstringOf(path);
+			const absent = access(name as Readonly<Ptr<uint8>>, F_OK) != 0;
+			msMemFree(name as Ptr<void>);
+			return absent ? 1 : 0;
+		}
+
+		@exportName("msFsWatchClose")
+		function watchClose(handle: int32): void {
+			if (handle < 0 || handle >= watcherCount) return;
+			const table = watchers as Ptr<Ptr<Watcher> | null>;
+			const w = table[handle];
+			if (w == null || w[0].open == 0) return;
+			w[0].open = 0;
+			watchStop(w);
+			if (w[0].pending == null) {
+				watchRelease(handle);
+				return;
+			}
+			let one: uint8 = 1;
+			writeByte(w[0].writeFd, one, 1);
+		}
+
+		// True when the watch was armed again instead of completed.
+		function watchComplete(e: Ptr<Engine>, req: Ptr<IoRequest>): boolean {
+			const handle = req[0].offset;
+			const w = (watchers as Ptr<Ptr<Watcher> | null>)[handle] as Ptr<Watcher>;
+			w[0].pending = null;
+			let drained: DrainBuf = {};
+			while (read(w[0].readFd, ((drained.bytes as Span<uint8>) as Ptr<uint8>) as Ptr<void>, 64) > 0) {}
+			if (w[0].open == 0) {
+				watchRelease(handle);
+				msIoCompleteString(req[0].fut as Ptr<void>, "");
+				return false;
+			}
+			pthread_mutex_lock(w[0].lock);
+			const overflow = w[0].overflow != 0;
+			const empty = w[0].used == 0;
+			const changes = overflow ? "*" : empty ? "" : msStringNew(w[0].batch as Readonly<Ptr<uint8>>, w[0].used as int64);
+			w[0].overflow = 0;
+			w[0].used = 0;
+			pthread_mutex_unlock(w[0].lock);
+			if (!overflow && empty) {
+				watchArm(e, w, req);
+				return true;
+			}
+			msIoCompleteString(req[0].fut as Ptr<void>, changes);
+			return false;
+		}
+	}
+
 	// ===== Poll =====
 
 	@checks(false)
@@ -478,7 +905,7 @@ when ((macos || ios || freebsd) && !manual) {
 					msFutureCompleteVoid(req[0].fut as Ptr<void>);
 				}
 				when (macos) {
-					if (op == MS_IO_WATCH && msFsWatchComplete(e as Ptr<void>, req) != 0) continue;
+					if (op == MS_IO_WATCH && watchComplete(e, req)) continue;
 				}
 				freeRequest(e, req);
 			}

@@ -23,7 +23,7 @@ import { ModuleError, ErrorSeverity } from "../../module/graph";
 import { HeldNote, heldNoteMark, heldNotesFrom, maybeMark, duVariantMark, duVariantsFrom } from "../../checker/types";
 import { forEachChild } from "../../ast/visitor";
 import { ContractClaim, FactClaim, StoragePath, unitDeclSymbols } from "../../analyzer/writeEffects";
-import { hookScanMark, hookChangeMark, localGenericCount } from "../../checker/instantiate";
+import { hookScanMark, hookChangeMark, localGenericCount, checkedInstanceHooks, instanceHookKey } from "../../checker/instantiate";
 import { DispatchRegistry, defaultsMark, routineFlagTextMark, routineFlagTextKeysFrom, dispatchRegistryVersion, mintJournalOpen, mintJournalTake } from "../../checker/context";
 import { routineFlagMark, hasFlag, hasSymbolKey, symbolKey, SymbolFlag, withLiveConstVerdict } from "../../checker/symbol";
 import { ctorVariantRoutines } from "../../checker/ctorRoutine";
@@ -1870,6 +1870,7 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 	flowStop(`${flowOf}.names.keys`, fNames);
 	const fClaimSyms = flowStart();
 	const seenSymNames = new HashMap<string, int32>();
+	let checkedHooks: HashMap<string, Symbol> | null = null;
 	for (let k = 0; k < p.claimedSyms.length; k += 1) {
 		const i = p.claimedSyms[k];
 		if (i < 0 || i >= syms.length) throw new Error(`internal: lowered unit of ${modPath} claims a symbol outside it`);
@@ -1884,6 +1885,16 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			if (full) u.objs.shellOfSym.set(live, syms[i]);
 			syms[i] = live;
 			continue;
+		}
+		if (checkedHooks == null) checkedHooks = checkedInstanceHooks();
+		const hook = checkedHooks.get(instanceHookKey(syms[i].modulePath, syms[i].name));
+		if (hook != null && hook != syms[i]) {
+			const moved = sameIdentity(syms[i], hook);
+			if (moved != "") throw new Error(`internal: lowered unit of ${modPath} reads the instance hook ${name} back with another ${moved}`);
+			p.adoptSym.push(i);
+			p.adoptSymShell.push(syms[i]);
+			if (full) u.objs.shellOfSym.set(hook, syms[i]);
+			syms[i] = hook;
 		}
 		if (!reg.homes.homeSym(name, syms[i])) throw new Error(`internal: lowered unit of ${modPath} claims ${name} twice`);
 		if (log != null) log.push(`s\t${name}`);

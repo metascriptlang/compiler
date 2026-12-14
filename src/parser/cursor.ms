@@ -2,7 +2,7 @@
 
 import { Token, TokenKind, tokenKindToString } from "../lexer/token";
 import { lex } from "../lexer/lexer";
-import { Node, SourceLocation } from "../ast/node";
+import { Node, SourceLocation, makeLoc } from "../ast/node";
 
 // ===== Parser State =====
 
@@ -24,6 +24,9 @@ export class ParserState {
 	splits: TokenSplit[];
 	sawImportCall: boolean;
 	typeOnlySpecifiers: SourceLocation[] | null;
+	intDefineConstTexts: Map<string, string>;
+	whenReadNames: string[];
+	whenReadLocations: SourceLocation[];
 }
 
 export interface TokenSplit {
@@ -32,7 +35,7 @@ export interface TokenSplit {
 }
 
 export function createState(tokens: Token[]): ParserState {
-	return { tokens, position: 0, errors: [], panicMode: false, pendingTypeArg: "", noBareArrow: 0, noArrowReturnType: 0, trailingDecls: [], splits: [], sawImportCall: false, typeOnlySpecifiers: null };
+	return { tokens, position: 0, errors: [], panicMode: false, pendingTypeArg: "", noBareArrow: 0, noArrowReturnType: 0, trailingDecls: [], splits: [], sawImportCall: false, typeOnlySpecifiers: null, intDefineConstTexts: new Map<string, string>(), whenReadNames: [], whenReadLocations: [] };
 }
 
 export interface ParserMark {
@@ -44,6 +47,7 @@ export interface ParserMark {
 	noArrowReturnType: int32;
 	trailingDeclCount: int32;
 	splitCount: int32;
+	whenReadCount: int32;
 }
 
 export function markState(state: ParserState): ParserMark {
@@ -56,6 +60,7 @@ export function markState(state: ParserState): ParserMark {
 		noArrowReturnType: state.noArrowReturnType,
 		trailingDeclCount: state.trailingDecls.length,
 		splitCount: state.splits.length,
+		whenReadCount: state.whenReadNames.length,
 	};
 }
 
@@ -67,6 +72,10 @@ export function rewindState(state: ParserState, mark: ParserMark): void {
 	state.noBareArrow = mark.noBareArrow;
 	state.noArrowReturnType = mark.noArrowReturnType;
 	while (state.trailingDecls.length > mark.trailingDeclCount) state.trailingDecls.pop();
+	while (state.whenReadNames.length > mark.whenReadCount) {
+		state.whenReadNames.pop();
+		state.whenReadLocations.pop();
+	}
 }
 
 export function restoreTokenCursor(state: ParserState, mark: ParserMark): void {

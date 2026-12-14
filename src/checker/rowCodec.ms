@@ -830,7 +830,7 @@ function buildNodeData(kind: NodeKind, rd: PackReader, nodes: Node[], types: Typ
 	if (kind == NodeKind.TypeIntersection) return { typExprMembers: rd.nodeList(nodes) } as NodeData;
 	if (kind == NodeKind.TypeFunction) return { typExprParams: rd.nodeList(nodes), typExprReturn: rd.nodeRef(nodes) as Node, typExprParamNames: rd.strList() } as NodeData;
 	if (kind == NodeKind.TypeObject) return { typExprFieldNames: rd.strList(), typExprFieldTypes: rd.nodeList(nodes), typExprIndexKey: rd.nodeRef(nodes) as Node, typExprIndexValue: rd.nodeRef(nodes) as Node, typExprFieldDecorators: rd.nodeRows(nodes), typExprTypeName: rd.text(), typExprOptionalFields: rd.strList() } as NodeData;
-	if (kind == NodeKind.Program) return { programStmts: rd.nodeList(nodes) } as NodeData;
+	if (kind == NodeKind.Program) return { programStmts: rd.nodeList(nodes), whenReadNames: rd.strList(), whenReadLocations: rd.locList() } as NodeData;
 	if (kind == NodeKind.ActorDecl) return { actorName: rd.text(), actorBody: rd.nodeList(nodes), nameLocation: rd.location() as SourceLocation } as NodeData;
 	if (kind == NodeKind.SpliceMany) return { spliceNodes: rd.nodeList(nodes) } as NodeData;
 	if (kind == NodeKind.JSXElement) return { jsxTag: rd.text(), jsxAttrs: rd.nodeList(nodes), jsxChildren: rd.nodeList(nodes), jsxSelfClosing: rd.flag() } as NodeData;

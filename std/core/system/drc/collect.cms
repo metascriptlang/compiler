@@ -1,6 +1,6 @@
 when (!manual && !solana) {
 	import {
-		IntPtr, TypeInfo, Cell, CellSeq, GcEnv, RefHeader, msHeader, msMemFree, msMemAlloc, msCellSeqPushCell, msTypeTraceVisit,
+		IntPtr, TypeInfo, Cell, CellSeq, GcEnv, RefHeader, msHeader, msMemFree, msMemAlloc, msCellSeqPushCell, traceVisit, hasFinalize, finalize,
 		MS_RC_SHIFT, MS_RC_INCREMENT, MS_RC_MASK, MS_UNOWNED_MASK, MS_COLOR_MASK, MS_COLLECTING, MS_COL_BLACK, MS_COL_GRAY, MS_COL_WHITE,
 		MS_TYPE_FLAG_FINALIZER, MS_TYPE_FLAG_OWNED_CYCLE, MS_OWNED_CYCLE_NAMES,
 	} from "./types";
@@ -15,8 +15,6 @@ when (!manual && !solana) {
 	extern function msDestroyAndDispose(p: Ptr<void>): void;
 	extern function msRaiseDestroyKeptSelf(p: Ptr<void>): never;
 	extern function msOwnedCycleStop(ids: Ptr<uint64>, count: int32): never;
-	extern function msTypeHasFinalize(t: Readonly<Ptr<TypeInfo>>): boolean;
-	extern function msTypeFinalize(t: Readonly<Ptr<TypeInfo>>, p: Ptr<void>): void;
 	extern function msDestroyDispatch(t: Readonly<Ptr<TypeInfo>>, p: Ptr<void>): void;
 	extern function msReleaseDispatch(t: Readonly<Ptr<TypeInfo>>, p: Ptr<void>): void;
 	extern function msStatTraced(p: Ptr<void>, t: Readonly<Ptr<TypeInfo>>): void;
@@ -24,8 +22,18 @@ when (!manual && !solana) {
 	extern function msStatCollectFreed(freed: int32): void;
 	extern function msRootGuardCollect(p: Ptr<void>): void;
 	extern function msOrcStatCollected(freed: int32): void;
-	extern function msThresholdShrunk(t: int32): int32;
-	extern function msThresholdGrown(t: int32): int32;
+
+	@inline @checks(false)
+	function thresholdShrunk(t: int32): int32 {
+		const shrunk = t / 3 * 2;
+		return shrunk < 16 ? 16 : shrunk;
+	}
+
+	@inline @checks(false)
+	function thresholdGrown(t: int32): int32 {
+		const base = t <= 0 ? 128 : t;
+		return base / 2 + base;
+	}
 
 	@inline @checks(false)
 	function colorOf(h: Ptr<RefHeader>): int64 {
@@ -79,7 +87,7 @@ when (!manual && !solana) {
 		if (type != null) j[0].typeFlags = (j[0].typeFlags | type[0].flags) as uint8;
 		msStatTraced(p, type);
 		j[0].rcSum = ((j[0].rcSum as int64) + countOf(h) + 1) as IntPtr;
-		msTypeTraceVisit(type, p, j);
+		traceVisit(type, p, j);
 		while (j[0].traceStack.len > 0) {
 			const entry = popEntry(j);
 			const child = slotOf(entry)[0];
@@ -94,7 +102,7 @@ when (!manual && !solana) {
 				if (entry.type != null) j[0].typeFlags = (j[0].typeFlags | entry.type[0].flags) as uint8;
 				msStatTraced(child, entry.type);
 				j[0].rcSum = ((j[0].rcSum as int64) + countOf(ch) + 2) as IntPtr;
-				msTypeTraceVisit(entry.type, child, j);
+				traceVisit(entry.type, child, j);
 			}
 		}
 	}
@@ -103,7 +111,7 @@ when (!manual && !solana) {
 	function scanBlack(j: Ptr<GcEnv>, p: Ptr<void>, type: Readonly<Ptr<TypeInfo>>): void {
 		setColor(msHeader(p), MS_COL_BLACK);
 		const until = j[0].traceStack.len;
-		msTypeTraceVisit(type, p, j);
+		traceVisit(type, p, j);
 		while (j[0].traceStack.len > until) {
 			const entry = popEntry(j);
 			const child = slotOf(entry)[0];
@@ -112,7 +120,7 @@ when (!manual && !solana) {
 			incCount(ch);
 			if (colorOf(ch) != MS_COL_BLACK) {
 				setColor(ch, MS_COL_BLACK);
-				msTypeTraceVisit(entry.type, child, j);
+				traceVisit(entry.type, child, j);
 			}
 		}
 	}
@@ -127,7 +135,7 @@ when (!manual && !solana) {
 			return;
 		}
 		setColor(h, MS_COL_WHITE);
-		msTypeTraceVisit(type, p, j);
+		traceVisit(type, p, j);
 		while (j[0].traceStack.len > 0) {
 			const entry = popEntry(j);
 			const child = slotOf(entry)[0];
@@ -138,7 +146,7 @@ when (!manual && !solana) {
 					scanBlack(j, child, entry.type);
 				} else {
 					setColor(ch, MS_COL_WHITE);
-					msTypeTraceVisit(entry.type, child, j);
+					traceVisit(entry.type, child, j);
 				}
 			}
 		}
@@ -151,7 +159,7 @@ when (!manual && !solana) {
 		if (colorOf(h) != col || h[0].rootIdx >= 0) return;
 		setColor(h, MS_COL_BLACK);
 		msCellSeqPushCell(j[0].toFree as Ptr<CellSeq>, p, type);
-		msTypeTraceVisit(type, p, j);
+		traceVisit(type, p, j);
 		while (j[0].traceStack.len > 0) {
 			const entry = popEntry(j);
 			const slot = slotOf(entry);
@@ -162,14 +170,14 @@ when (!manual && !solana) {
 			if (colorOf(ch) == col && ch[0].rootIdx < 0) {
 				setColor(ch, MS_COL_BLACK);
 				msCellSeqPushCell(j[0].toFree as Ptr<CellSeq>, child, entry.type);
-				msTypeTraceVisit(entry.type, child, j);
+				traceVisit(entry.type, child, j);
 			}
 		}
 	}
 
 	@checks(false)
 	function forEachEdge(j: Ptr<GcEnv>, p: Ptr<void>, type: Readonly<Ptr<TypeInfo>>, drop: boolean): void {
-		msTypeTraceVisit(type, p, j);
+		traceVisit(type, p, j);
 		while (j[0].traceStack.len > 0) {
 			const entry = popEntry(j);
 			const slot = slotOf(entry);
@@ -202,7 +210,7 @@ when (!manual && !solana) {
 		}
 		for (let i: int32 = 0; i < set[0].len; i = i + 1) {
 			const type = set[0].data[i].type;
-			if (msTypeHasFinalize(type)) msTypeFinalize(type, set[0].data[i].ptr);
+			finalize(type, set[0].data[i].ptr);
 		}
 		for (let i: int32 = 0; i < set[0].len; i = i + 1) forEachEdge(j, set[0].data[i].ptr, set[0].data[i].type, true);
 		for (let i: int32 = 0; i < set[0].len; i = i + 1) {
@@ -214,7 +222,7 @@ when (!manual && !solana) {
 			const h = msHeader(p);
 			h[0].rc = h[0].rc & ~MS_COLLECTING;
 			setLastRefCount(h);
-			if (msTypeHasFinalize(type)) msReleaseDispatch(type, p);
+			if (hasFinalize(type)) msReleaseDispatch(type, p);
 			else msDestroyDispatch(type, p);
 			msDestroyAndDispose(p);
 		}
@@ -249,7 +257,7 @@ when (!manual && !solana) {
 		let adj = msMemAlloc(adjCap as uint64 * 4) as Ptr<int32>;
 		for (let i: int32 = 0; i < n; i = i + 1) {
 			start[i] = adjLen;
-			msTypeTraceVisit(set[0].data[i].type, set[0].data[i].ptr, j);
+			traceVisit(set[0].data[i].type, set[0].data[i].ptr, j);
 			while (j[0].traceStack.len > 0) {
 				const entry = popEntry(j);
 				const child = slotOf(entry)[0];
@@ -342,7 +350,7 @@ when (!manual && !solana) {
 
 	@checks(false)
 	function nilEdges(j: Ptr<GcEnv>, p: Ptr<void>, type: Readonly<Ptr<TypeInfo>>): void {
-		msTypeTraceVisit(type, p, j);
+		traceVisit(type, p, j);
 		while (j[0].traceStack.len > 0) slotOf(popEntry(j))[0] = (0 as uint64) as Ptr<void>;
 	}
 
@@ -409,9 +417,9 @@ when (!manual && !solana) {
 		msOrcStatCollected(j.freed);
 		if (!j.keepThreshold) {
 			if (j.freed * 2 >= j.touched) {
-				msRootsThreshold = msThresholdShrunk(msRootsThreshold);
+				msRootsThreshold = thresholdShrunk(msRootsThreshold);
 			} else if (msRootsThreshold < 536870911) {
-				msRootsThreshold = msThresholdGrown(msRootsThreshold);
+				msRootsThreshold = thresholdGrown(msRootsThreshold);
 			}
 		}
 	}

@@ -2590,10 +2590,10 @@ export function boxedReferenceRefusal(instance: string, binding: string, pointee
 // allocation: atomic-rc header + inline ticket lock + typed payload, so the
 // handle IS an atomic Ref and every mechanism Arc already drives (atomic
 // incref/decref in classify, the boundary incref at the msgSetter, the
-// write-block) applies unchanged. The pointee is a generated struct whose two
-// leading int32 fields ARE the ticket lock: they sit at offset 0, so the
-// runtime's acquire/release cast the handle straight to msTicketLock* and need
-// no knowledge of T. The payload is reached only through the load/store
+// write-block) applies unchanged. The pointee is a generated struct whose three
+// leading fields (two int32 tickets and an int64 holder) ARE the ticket lock: they
+// sit at offset 0, so std/core/promise/locked.cms casts the handle straight to its
+// TicketLock and needs no knowledge of T. The payload is reached only through the load/store
 // intercepts, which read the field offset off this same struct.
 export function lockedCellName(payload: Type | null): string {
 	return "msLockedCell_" + _stdHashToBase36(payload != null ? typeKey(payload) : "void");
@@ -2695,9 +2695,15 @@ function isPodFieldType(t: Readonly<Type | null>, depth: int32, pidIsValue: bool
 		TypeKind.Distinct | TypeKind.SizedArray | TypeKind.Set | TypeKind.Alias => isPodFieldType(t.typeReturn, depth + 1, pidIsValue),
 		TypeKind.Ref => isAtomicRef(t) || (pidIsValue && t.sym != null && t.sym.symbolKind == SymbolKind.Actor),
 		TypeKind.Struct | TypeKind.Union => !structCarriesRef(t, depth + 1, pidIsValue),
-		TypeKind.GenericInstance => valueStructBodyOrPhantomDecl(t) != null && isPodFieldType(valueStructBodyOrPhantomDecl(t), depth + 1, pidIsValue),
+		TypeKind.GenericInstance => isAtomicCellInstance(t) || (valueStructBodyOrPhantomDecl(t) != null && isPodFieldType(valueStructBodyOrPhantomDecl(t), depth + 1, pidIsValue)),
 		_ => false,
 	};
+}
+
+// An Atomic<T> cell is read and written only through its operations (the module-state gate in effects.ms),
+// so a raw address inside it is no alias a thunk could reach around them.
+function isAtomicCellInstance(t: Readonly<Type>): boolean {
+	return t.typeExtra != null && t.typeExtra.sym != null && t.typeExtra.sym.builtinKind == BuiltinKind.AtomicCell;
 }
 
 function valueStructBodyOrPhantomDecl(t: Readonly<Type>): Readonly<Type | null> {
@@ -2788,7 +2794,7 @@ function readonlyViewOf(t: Type): Type {
 		|| t.kind == TypeKind.Ptr || (t.kind == TypeKind.Ref && !isAtomicRef(t))
 		|| ((t.kind == TypeKind.Struct || t.kind == TypeKind.Union) && structCarriesRef(t, 0))
 		|| (t.kind == TypeKind.GenericInstance && typeCarriesRef(t.typeReturn != null ? t.typeReturn : t.typeExtra));
-	if (!viewable) return t;
+	if (!viewable || isAtomicCellInstance(t)) return t;
 	const c = copyTypeShallow(t);
 	c.typeFlags = c.typeFlags.incl(TypeFlag.IsReadonly);
 	if (t.kind == TypeKind.Union) c.typeChildren = t.typeChildren.map((m) => createReadonlyView(m));
@@ -3219,8 +3225,14 @@ export function createBrandDistinct(brandKey: string, inner: Type): Type {
 
 export function importedScalarSym(t: Readonly<Type | null>): Readonly<Symbol> | null {
 	if (t == null || t.sym == null || t.sym.symbolKind != SymbolKind.TypeAlias || !t.sym.symFlags.has(SymbolFlag.ImportC)) return null;
-	if (!isNumeric(t) && t.kind != TypeKind.Boolean) return null;
+	if (!isNumeric(t) && t.kind != TypeKind.Boolean && !isRawPointerBase(t)) return null;
 	return t.sym;
+}
+
+function isRawPointerBase(t: Readonly<Type>): boolean {
+	if (t.kind == TypeKind.Ptr) return true;
+	const held = unwrapRefNullUnion(t);
+	return held != null && held.kind == TypeKind.Ptr;
 }
 
 export function isBrandDistinct(t: Readonly<Type | null>): boolean {
@@ -6325,7 +6337,7 @@ function bodyWaitsForKey(args: readonly Unowned<Type>[]): boolean {
 function unionOfParts(all: Type[]): Type {
 	const parts: Type[] = [];
 	for (const p of all) {
-		if (p.kind != TypeKind.Never) parts.push(p);
+		if (p.kind != TypeKind.Never && !parts.includes(p)) parts.push(p);
 	}
 	if (parts.length == 0) return neverType();
 	if (parts.length == 1) return parts[0];
@@ -6529,7 +6541,7 @@ function substituteAllParamsWalk(t: Type, params: Type[], concretes: readonly Un
 				fn.typeReturn = substituteAllParamsInner(t.typeReturn, params, concretes, active);
 				fn
 			},
-			TypeKind.Union | TypeKind.Tuple => t.kind == TypeKind.Union && t.typeName != "" && !hasGenericParams(t)
+			TypeKind.Union | TypeKind.Tuple => t.kind == TypeKind.Union && (t.typeName != "" || importedScalarSym(t) != null) && !hasGenericParams(t)
 				? t
 				: substitutedUnionOrTupleAll(t, params, concretes, active),
 			TypeKind.Ref => rebuildRefLike(t, substituteAllParamsInner(refSubstInner(t), params, concretes, active)),

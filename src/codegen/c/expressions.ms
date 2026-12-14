@@ -19,7 +19,7 @@ import {
 	isIndirectRef,
 } from "./context";
 import { mangle, paramCName, classInitCName, mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, isModuleGlobalVar, isExportedStaticConst, exportedConstArrayType, threadStorageOf, resolveOverloadWinner, overloadAt, safeName, staticFieldCName, referenceName } from "./names";
-import { getTypeDesc, globalDeclaration, noteEmitSym, emitSymKey, hasNoRuntimeRepr, isNrvoReturnType, getCalleeReturnType, getCalleeFuncType, isPointerType, isNilableValueType, annotationToC, genClHalfCast, genClFullCast, genClHalfCastNrvo, genClFullCastNrvo, shouldIndirectParam, isOpenArrayParam, returnsBorrow, borrowIsPointer, typeInfoRef, ensureForwardDecl, ensureRefArrayCellTypeInfo, ensureArcCellTypeInfo, valueCustodyRef, getArrayContentType, ensurePromiseAllInstance, ensurePromiseFirstInstance, ensureFutureThenBoxedInstance, ensureDrcProto, zeroInit, typeKeyIn, mayCarryForeignAlignment, cellNeedsAlignment, typeInfoSubject } from "./types";
+import { getTypeDesc, globalDeclaration, noteEmitSym, emitSymKey, hasNoRuntimeRepr, isNrvoReturnType, getCalleeReturnType, getCalleeFuncType, isPointerType, isNilableValueType, annotationToC, genClHalfCast, genClFullCast, genClHalfCastNrvo, genClFullCastNrvo, shouldIndirectParam, isOpenArrayParam, returnsBorrow, borrowIsPointer, typeInfoRef, ensureForwardDecl, ensureRefArrayCellTypeInfo, ensureArcCellTypeInfo, valueCustodyRef, getArrayContentType, ensurePromiseAllInstance, ensurePromiseFirstInstance, ensureFutureThenBoxedInstance, ensureDrcProto, zeroInit, typeKeyIn, mayCarryForeignAlignment, cellNeedsAlignment, typeInfoSubject, ccgIntroducedPtr, ensureFutureStruct } from "./types";
 import { formatCNumberLit, cBoolLiteral, cNullLiteral, msStringPoolRef, cStringByteLen } from "./literals";
 import { int64ToDecimal, parseIntegerLiteral, findChar } from "../../utils/string";
 import { ensureCrossModuleProto, copiesInline, declareClassInit } from "./forward";
@@ -3037,11 +3037,7 @@ function emitCallExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<Ex
 		const innerT = awaitedType(node.nodeType);
 		if (innerT != null) {
 			const innerC = getTypeDesc(g, innerT);
-			const futStructName = "msFuture_" + mangle(innerC);
-			addLine(sec(g, CSection.Types), `#ifndef ${futStructName}_DEFINED`);
-			addLine(sec(g, CSection.Types), `#define ${futStructName}_DEFINED`);
-			addLine(sec(g, CSection.Types), `MS_FUTURE_STRUCT(${futStructName}, ${innerC});`);
-			addLine(sec(g, CSection.Types), `#endif`);
+			const futStructName = ensureFutureStruct(g, innerT);
 			if (mayCarryForeignAlignment(innerT)) throw new Error(`internal: future of over-aligned C type ${innerC} shares msFutureTypeInfo, which records no alignment, so its free cannot find the block`);
 			ctx.results.push(`(${futStructName}*)msAllocTyped(sizeof(${futStructName}), &msFutureTypeInfo)`);
 			return;
@@ -3055,13 +3051,9 @@ function emitCallExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<Ex
 	// differs from msFuture_ptr.value on 32-bit WASM due to alignment.
 	if (magic == CallMagic.SpawnInto && cd.arguments.length >= 1 && cd.arguments[0].nodeType != null) {
 		const arg0T = cd.arguments[0].nodeType;
-		const innerT = awaitedType(arg0T) != null ? awaitedType(arg0T) : arg0T;
+		const innerT = awaitedType(arg0T) ?? arg0T;
 		const innerC = getTypeDesc(g, innerT);
-		const futStructName = "msFuture_" + mangle(innerC);
-		addLine(sec(g, CSection.Types), `#ifndef ${futStructName}_DEFINED`);
-		addLine(sec(g, CSection.Types), `#define ${futStructName}_DEFINED`);
-		addLine(sec(g, CSection.Types), `MS_FUTURE_STRUCT(${futStructName}, ${innerC});`);
-		addLine(sec(g, CSection.Types), `#endif`);
+		const futStructName = ensureFutureStruct(g, innerT);
 		ctx.results.push(`${callee}(${argsStr}, sizeof(${innerC}), offsetof(${futStructName}, value))`);
 		return;
 	}
@@ -3074,12 +3066,7 @@ function emitCallExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<Ex
 	// double/struct alignment differs from void* alignment.
 	if (magic == CallMagic.WaitForStruct && node.nodeType != null) {
 		const structType = getTypeDesc(g, node.nodeType);
-		const futStructName = "msFuture_" + mangle(structType);
-		// Ensure the typed future struct is defined
-		addLine(sec(g, CSection.Types), `#ifndef ${futStructName}_DEFINED`);
-		addLine(sec(g, CSection.Types), `#define ${futStructName}_DEFINED`);
-		addLine(sec(g, CSection.Types), `MS_FUTURE_STRUCT(${futStructName}, ${structType});`);
-		addLine(sec(g, CSection.Types), `#endif`);
+		const futStructName = ensureFutureStruct(g, node.nodeType!);
 		const futTmp = getTemp(p, "void*");
 		const valTmp = getTemp(p, structType);
 		emitStmtsLine(p, `${futTmp.snippet} = ${argsStr};`);
