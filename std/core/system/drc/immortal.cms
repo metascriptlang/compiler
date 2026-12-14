@@ -17,6 +17,7 @@ when (!manual && !solana) {
 	extern function msOrphanRootsAcquire(): void;
 	extern function msOrphanRootsRelease(): void;
 	extern function msImmortalsReleasingBegin(): void;
+	extern function msOrcDisownPlainCheck(p: Ptr<void>): void;
 
 	@inline @checks(false)
 	function popEntry(j: Ptr<GcEnv>): Cell {
@@ -71,7 +72,9 @@ when (!manual && !solana) {
 	@exportName("msOrcDisown")
 	@checks(false)
 	function orcDisown(p: Ptr<void>): void {
-		if (p == null || msRoots.len == 0) return;
+		if (p == null) return;
+		msOrcDisownPlainCheck(p);
+		if (msRoots.len == 0) return;
 		const h = msHeader(p);
 		let j: GcEnv = {};
 		const env = j as Ptr<GcEnv>;

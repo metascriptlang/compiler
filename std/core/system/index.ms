@@ -378,6 +378,9 @@ extern function msDropDefer(owner: Ptr<void>, fn: Ptr<void>, resume: int32): voi
 @compilerFunc
 extern function msOrcDisown(p: Ptr<void>): void;
 
+@compilerFunc
+extern function msOrcDisownRo(p: Ptr<void>): void;
+
 @compilerFunc @builtin("OrcDisownValue")
 extern function msOrcDisownValue(value: Ptr<void>): void;
 
@@ -768,6 +771,9 @@ extern function msClosureTrace(c: () => void, env: Ptr<void>): void;
 
 @compilerFunc
 extern function msClosureDisown(c: () => void): void;
+
+@compilerFunc
+extern function msClosureDisownRo(c: () => void): void;
 
 @compilerFunc
 function msSetCard32(v: uint32): int32 {

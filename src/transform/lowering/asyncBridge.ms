@@ -37,6 +37,7 @@ import { StateCollector, allocState, splitStmts, convertDeclsToAssigns, localsSp
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { statementCanRaise } from "../../checker/raises";
 import { stmtCountAfter } from "../testUtil";
+import { DISOWN_PROCS } from "./spawnLower";
 
 // ===== Variable Type Collection =====
 // Walk body to collect binding → Type BEFORE rewriting. Used to set nodeType
@@ -324,7 +325,7 @@ function markBeforeDisownedReturn(block: Node, releaseSym: Symbol | null): boole
 	const call = (stmts[n - 2].data as ExprStmtData).expr;
 	if (call.kind != NodeKind.CallExpr) return false;
 	const callee = (call.data as CallExprData).callee.resolvedSym;
-	if (callee == null || (callee != runtimeProcSym("msOrcDisown") && callee != runtimeProcSym("msOrcDisownValue") && callee != runtimeProcSym("msClosureDisown"))) return false;
+	if (callee == null || !DISOWN_PROCS.some((name: string): boolean => callee == runtimeProcSym(name))) return false;
 	stmts.splice(n - 2, 0, releaseMarker(releaseSym, block.location));
 	return true;
 }

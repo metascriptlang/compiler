@@ -748,6 +748,12 @@ static inline void msMarkMaybeCycle(void* p) {
 void msOrcCollect(void);
 void msOrcDisown(void* p);
 void msOrcDisownValue(void* p, msTraceProc custody);
+static inline void msOrcDisownRo(void* p) {
+	if (p != NULL && !msIsImmortal(p)) msOrcDisown(p);
+}
+static inline void msOrcDisownPlainCheck(void* p) {
+	MS_PLAIN_ON_IMMORTAL_CHECK(p, "msOrcDisown");
+}
 void msImmortalize(void* p);
 void* msImmortalBegin(void);
 void msImmortalEnd(void);

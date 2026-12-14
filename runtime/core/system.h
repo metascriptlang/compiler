@@ -324,6 +324,7 @@ static inline void msStringCopy(msString* dest, msString src) { *dest = src; }
 #define msClosureSinkRo(d, ...) do { (d) = (__VA_ARGS__); } while(0)
 #define msClosureTrace(c, e)  ((void)0)
 #define msClosureDisown(c)  ((void)0)
+#define msClosureDisownRo(c) ((void)0)
 
 /* Cyclic ref =copy - system.h:347 without the refcount traffic. */
 #define msRefCopyCyclic(d, s) do { (d) = (s); } while(0)
@@ -735,6 +736,7 @@ static inline void* msUnownedGiveRo(void* p) {
 #define msClosureSinkRo(d, ...) do { msClosure __clold = (d); (d) = (__VA_ARGS__); msClosureDestroyRo(__clold); } while(0)
 #define msClosureTrace(c, _env) do { if ((c).env != NULL) msOrcTraceRef(&(c).env, (_env)); } while(0)
 #define msClosureDisown(c) msOrcDisown((c).env)
+#define msClosureDisownRo(c) msOrcDisownRo((c).env)
 
 /* AwaitGroup — structured fan-out primitive (PARALOCK Phase 2). Must precede
  * thread.h because msSpawnCtx carries an optional msAwaitGroup* completion target. */
