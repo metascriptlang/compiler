@@ -23,6 +23,7 @@ import { instanceArgsOf, sameInstanceArgs } from "./instantiate";
 import { flowStart, flowStop } from "../compiler/flows";
 import { lowerOracleOn, lowerRowsOn, lowerSymKeyOf, recordUnitFacts } from "../compiler/transam/lowerReads";
 import { settleReachRows } from "./reachRows";
+import { lateRowKey } from "./raises";
 
 export function functionDeclIsAlive(aliveSet: Readonly<AliveSet>, modulePath: string, node: Readonly<Node>): boolean {
 	if (!aliveSet.computed) return true;
@@ -1201,7 +1202,7 @@ export function topDeclRows(program: Node): string[] {
 	for (let s = 0; s < stmts.length; s += 1) {
 		const decl = topDecl(stmts[s]);
 		if (decl == null) continue;
-		rows.push(`${s}\t${topDeclName(decl)}\t${decl.resolvedSym != null ? lowerSymKeyOf(decl.resolvedSym!) : "-"}`);
+		rows.push(`${s}\t${topDeclName(decl)}\t${decl.resolvedSym != null ? lateRowKey(decl.resolvedSym!) : "-"}`);
 	}
 	return rows;
 }

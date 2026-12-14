@@ -68,7 +68,7 @@ import { genTestDispatcher } from "../codegen/c/test";
 import { registerCoreParsers } from "../parser/statements/core";
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { computeAliveSet, reachRowModulesExtracted, StoredReach, HeldDecls, topDeclRows, topDeclSyms } from "../checker/reachability";
-import { inferRaises, raiseRowUnitsCollected, StoodRaises, UnitKeys, captureStoodRaiseReads, raiseProducts, markStoodUnit, captureRaiseMarks, raiseMarks, keepRaiseRowsB, standingCallFlags, checkStoodTree, KeptRaiseWalk, raiseUnitsLeftMarked } from "../checker/raises";
+import { inferRaises, raiseRowUnitsCollected, StoodRaises, UnitKeys, captureStoodRaiseReads, raiseProducts, markStoodUnit, captureRaiseMarks, raiseMarks, keepRaiseRowsB, standingCallFlags, checkStoodTree, KeptRaiseWalk, raiseUnitsLeftMarked, lateRowKey } from "../checker/raises";
 import { collectFreestandingAsync, collectWritableModuleBindings, emptyTopLevelMessage, freestandingAsyncLoc, refusesAsync, topLevelCallsAnything, writableModuleBindingMessage, FREESTANDING_ASYNC_MSG } from "../checker/freestanding";
 import { refuseSyncAwaitOnJs } from "../checker/syncAwait";
 import { refusePointerOpsOnJs } from "../checker/byteViews";
@@ -5946,7 +5946,7 @@ resetLiftedOps();
 	};
 	const unitSymsByName = new HashMap<string, HashMap<string, Symbol[]>>();
 	// A symbol a stored row of a reused module names by its key, among the symbols its analysed unit holds; null when none of that name spells the key.
-	const unitSymOf = (path: string, name: string, key: string): Symbol | null => {
+	const unitSymOf = (path: string, name: string, key: string, keyOf: (sym: Readonly<Symbol>) => string = lowerSymKeyOf): Symbol | null => {
 		let byName = unitSymsByName.get(path);
 		if (byName == null) {
 			const made = new HashMap<string, Symbol[]>();
@@ -5958,7 +5958,7 @@ resetLiftedOps();
 			unitSymsByName.set(path, made);
 			byName = made;
 		}
-		for (const sym of byName!.get(name) ?? []) if (lowerSymKeyOf(sym) == key) return sym;
+		for (const sym of byName!.get(name) ?? []) if (keyOf(sym) == key) return sym;
 		return null;
 	};
 	// Under the oracle a reused module is walked, and the rows it stored for a reader that does not decode its tree must be what the walk gives.
@@ -6201,7 +6201,7 @@ resetLiftedOps();
 		for (const row of decls!) {
 			const cols = row.split("\t");
 			if (cols[2] == "-") continue;
-			const sym = unitSymOf(path, cols[1], cols[2]);
+			const sym = unitSymOf(path, cols[1], cols[2], lateRowKey);
 			if (sym == null) return null;
 			if (sym.symbolKind == SymbolKind.Function || sym.symbolKind == SymbolKind.Method) own.push(sym!);
 		}
@@ -6407,7 +6407,7 @@ resetLiftedOps();
 				let unresolved = "";
 				for (const row of rows!) {
 					const cols = row.split("\t");
-					const sym = cols[2] == "-" ? null : unitSymOf(path, cols[1], cols[2]);
+					const sym = cols[2] == "-" ? null : unitSymOf(path, cols[1], cols[2], lateRowKey);
 					if (cols[2] != "-" && sym == null) {
 						unresolved = cols[2];
 						break;

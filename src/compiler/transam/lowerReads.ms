@@ -438,7 +438,7 @@ export function lowerSymKeyOf(sym: Readonly<Symbol> | null): string {
 }
 
 function symKeyText(sym: Readonly<Symbol>): string {
-	if (!hasSymbolKey(sym)) return localKeyText(sym, lowerTypeKey(sym.symbolType));
+	if (!hasSymbolKey(sym)) return localKeyText(sym.symFlags.toItems().join(","), sym, lowerTypeKey(sym.symbolType));
 	try {
 		const base = symbolKey(sym);
 		if (sym.instantiatedFrom == null || sym.symbolType == null) return base;
@@ -448,8 +448,8 @@ function symKeyText(sym: Readonly<Symbol>): string {
 	}
 }
 
-function localKeyText(sym: Readonly<Symbol>, typeText: string): string {
-	return `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${sym.symFlags.toItems().join(",")}:${typeText}`;
+export function localKeyText(flags: string, sym: Readonly<Symbol>, typeText: string): string {
+	return `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${flags}:${typeText}`;
 }
 
 export function lowerTypeKey(t: Readonly<Type> | null): string {
@@ -497,7 +497,7 @@ function treeLines(tree: Node, emit: (line: string) => void): void {
 		if (sym == null || hasSymbolKey(sym)) return lowerSymKey(sym);
 		const known = localKeys.get(sym);
 		if (known != null) return known;
-		const key = localKeyText(sym, typeKeyOf(sym.symbolType));
+		const key = localKeyText(sym.symFlags.toItems().join(","), sym, typeKeyOf(sym.symbolType));
 		localKeys.set(sym, key);
 		return key;
 	};

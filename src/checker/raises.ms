@@ -5,7 +5,7 @@ import { isMaybeType, isNoThrowFunction, peelTransparentInstance } from "./types
 import { DispatchRegistry, createDispatchRegistry, dispatchEntryFor, dispatchOverridesFor } from "./context";
 import { getOpByKeyIn, hookOps, opKeyOfSym, opKeysOfSyms } from "../codegen/c/types";
 import { buildModuleNameRoots, ModuleNameRoots } from "../codegen/c/names";
-import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerReadsOn, lowerRowsOn, settleFromRows, lowerSymKey, lowerSymKeyOf, keyIsFixed, recordLowerRead, recordUnitFacts, recordUnitReadsB } from "../compiler/transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerReadsOn, lowerRowsOn, settleFromRows, lowerSymKey, lowerSymKeyOf, localKeyText, lowerTypeKey, keyIsFixed, recordLowerRead, recordUnitFacts, recordUnitReadsB } from "../compiler/transam/lowerReads";
 import { flowStart, flowStop, flowTally } from "../compiler/flows";
 
 enum CallRaise { Never, Can, AsBody }
@@ -1000,7 +1000,7 @@ function keyNames(key: string): string[] {
 function spellAt(u: UnitKeys, i: int32): string {
 	const held = u.spelled.get(i);
 	if (held != null) return held;
-	const key = lowerSymKey(u.syms[i]);
+	const key = keyIsFixed(u.syms[i]) ? lowerSymKey(u.syms[i]) : lateRowKey(u.syms[i]);
 	u.spelled.set(i, key);
 	return key;
 }
@@ -1248,12 +1248,18 @@ function unseenOrRaisingBaseRaisesDerived(): void {
 	}
 }
 
+// The key a row written after this pass names a symbol by, read back before it runs: a lifted operation's local spelling leaves out the verdict this pass sets on it.
+export function lateRowKey(sym: Readonly<Symbol>): string {
+	if (hasSymbolKey(sym) || !isLiftedOp(sym)) return lowerSymKeyOf(sym);
+	return localKeyText(sym.symFlags.excl(SymbolFlag.NeverRaises).toItems().join(","), sym, lowerTypeKey(sym.symbolType));
+}
+
 export function unitRowKey(sym: Readonly<Symbol>, unit: int32, home: int32, rows: string): string {
 	if (hasSymbolKey(sym)) return lowerSymKeyOf(sym);
 	const op = opKeyOfSym(sym);
 	if (op != null) return `O:${op}`;
 	if (home >= 0 && home != unit) throw new Error(`internal: ${rows} rows: unit ${unit} names '${sym.name}', a routine only unit ${home} can name`);
-	return lowerSymKeyOf(sym);
+	return lateRowKey(sym);
 }
 
 function rowKey(sym: Readonly<Symbol> | null, unit: int32): string {
