@@ -140,10 +140,15 @@ export class RaiserUnitMemo {
 	calls: Node[] = [];
 	raises: string = "";
 	dispatch: DispatchFamilyRead[] = [];
+	reads: string[] = [];                // the modules whose bodies or lowered facts its lowering, analysis and chunk read
 	chunk: RaiserChunk | null = null;
 	notes: RaiserFunctionNote[] = [];
 	declRows: ChunkDeclRows | null = null;
 	built: int32 = 0;
+	readOutputs: string[] = [];          // per read module, the `output` it had when this memo was kept
+	readAnalyzed: string[] = [];         // per read module, the `analyzedOutput` it had when this memo was kept
+	output: string = "";                 // its lowered tree, lifted ops and offered bodies, as its readers' lowering reads them
+	analyzedOutput: string = "";         // its analyzed tree and callback contracts, as its readers' analysis reads them
 	constructor(ctx: CheckerContext, shape: string, unanalyzed: Node, analyzed: Node) {
 		this.ctx = ctx;
 		this.shape = shape;
@@ -184,8 +189,8 @@ export class BuildSession {
 	coreUseMemos: HashMap<string, CoreUseMemo>;
 	directiveMemos: HashMap<string, DirectiveHit[]>;
 	raiserUnits: HashMap<string, RaiserUnitMemo>;
+	raiserVariants: HashMap<string, RaiserUnitMemo[]>; // per path, the memos of the readings kept, the one last used first
 	raiserBuilds: int32;
-	recheckedAt: HashMap<string, int32>;
 	raiserBodies: HashMap<RaiserChunk, HeldBody>;
 	raiseWalks: HashMap<Node, KeptRaiseWalk>; // per kept tree after analysis: what the raise inference's walk of it added, taken again while the tree is kept
 	setAside: BuildState | null;
@@ -218,8 +223,8 @@ export function createBuildSession(keep: boolean): BuildSession {
 		coreUseMemos: new HashMap<string, CoreUseMemo>(),
 		directiveMemos: new HashMap<string, DirectiveHit[]>(),
 		raiserUnits: new HashMap<string, RaiserUnitMemo>(),
+		raiserVariants: new HashMap<string, RaiserUnitMemo[]>(),
 		raiserBuilds: 0,
-		recheckedAt: new HashMap<string, int32>(),
 		raiserBodies: new HashMap<RaiserChunk, HeldBody>(),
 		raiseWalks: new HashMap<Node, KeptRaiseWalk>(),
 		setAside: null,
