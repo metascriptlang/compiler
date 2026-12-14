@@ -191,9 +191,9 @@ static inline int64_t msBlockEndOf(int64_t b, int64_t len, int64_t size) {
 /* After k of a block's n terms, each in [lo, hi], the partial sum lies between acc + n * min(lo, 0) and
    acc + n * max(hi, 0), so when both ends fit no step of the block overflows. */
 static inline int msBlockRangeFits(int64_t acc, int64_t n, int64_t lo, int64_t hi, int sub, int64_t min, int64_t max) {
-	if (n > (1LL << 20) || lo < -(1LL << 40) || hi > (1LL << 40)) return 0;
-	int64_t down = n * (lo < 0 ? lo : 0), up = n * (hi > 0 ? hi : 0);
-	return sub ? acc - up >= min && acc - down <= max : acc + down >= min && acc + up <= max;
+	int64_t down, up;
+	if (n > (1LL << 20) || __builtin_mul_overflow(n, lo < 0 ? lo : 0, &down) || __builtin_mul_overflow(n, hi > 0 ? hi : 0, &up)) return 0;
+	return sub ? acc >= min + up && acc <= max + down : acc >= min - down && acc <= max - up;
 }
 /* Every block is still tested by msBlockRangeFits, so a wrong answer here costs speed only. */
 static inline int64_t msBlockSizeOf(int64_t acc, int64_t n, int64_t lo, int64_t hi, int sub, int64_t min, int64_t max, int64_t fallback) {

@@ -1,4 +1,4 @@
-// @stdout: mismatches 0 stops 21316 fast blocks 46643
+// @stdout: mismatches 0 stops 22885 fast blocks 53376
 // @skip-js: binds the C fixture guardFuzz.c, which drives the runtime's block-reduction helpers
 // note: a fixed-seed differential fuzz of the block guard: per block, msSumTry, msDotFits and the plain sum, and the
 // sticky block's msBlockMagnitude and msBlockRangeFits, against the checked loop, every width and += / -=; equal value

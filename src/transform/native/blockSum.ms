@@ -1,6 +1,7 @@
 // Block versioning of any checked integer reduction on C:
 //
-//   while (i < E [&& i < F]) { DECLS; acc op= TERM; i += 1 }      op is += or -=, acc a signed local of 32 bits or less
+//   while (i < E [&& i < F]) { DECLS; if (C) unreachable; acc op= TERM; i += 1 }      in any order; op is += or -=,
+//                                                                                    acc a signed local
 //   → while (i < E [&& i < F]) {
 //       const $end = msBlockEndOf(i, min(E, F), 1024);
 //       DECLS and TERM over $j in [i, $end) with every raising operation sticky, the terms summed in $sum and
@@ -11,7 +12,8 @@
 //
 // DECLS and TERM are integer expressions of locals, element reads, conversions and checked add, subtract,
 // multiply, negate and range checks, so the sticky block changes nothing but its own locals and the checked
-// BODY re-runs a block it refuses and stops at the exact element.
+// BODY re-runs a block it refuses and stops at the exact element. C reads nothing the block changes, so the
+// block tests it once, as it tests that its reads stay inside their arrays.
 
 import { Node, NodeKind, Symbol, SymbolFlag, Type, TypeKind, DeclKind, SourceLocation, BinaryExprData, UnaryExprData, UpdateExprData, CallExprData, IfStmtData, BooleanLiteralData, BreakStmtData, BlockStmtData, ExprStmtData, VariableDeclData, MemberExprData, ArrayAccessData, WhileStmtData, HiddenStdConvData, HiddenDerefData, NumberLiteralData, TypeAssertionData, ConditionalExprData, NodeFlag } from "../../ast/node";
 import { peelToRepr, peelTransparentInstance, getSysType, booleanType, createSpan } from "../../checker/types";
@@ -22,12 +24,13 @@ import { makeIntNumber, makeBool } from "../../checker/literalNodes";
 import { clonePlace } from "../place";
 import { isSignedKind, bitsOfKind } from "../numKinds";
 import { forEachChild } from "../../ast/visitor";
+import { walkNodeChecked } from "../walker";
 import { cloneFresh } from "../lowering/iterInline";
-import { checkedAccumulation } from "./intCheckInject";
+import { checkedAccumulation, CheckedAccumulation } from "./intCheckInject";
 import { hasFlag } from "../../checker/symbol";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 
-type SumLoop = { acc: Node, sub: boolean, index: Node, bounds: Node[], guard: Node[], decls: Node[], term: Node };
+type SumLoop = { acc: Node, sub: boolean, index: Node, bounds: Node[], guard: Node[], decls: Node[], asserts: Node[], term: Node };
 type Guard = { cond: Node, length: int32 };
 type BlockSpan = { array: Symbol, source: Node, span: Symbol };
 type Fast = { bad: Symbol, counters: HashSet<Symbol>, guarded: Node[], spans: BlockSpan[], ranges: HashMap<Symbol, Range>, counterChecks: Range[], products: Symbol[] | null, ctx: TransformContext, loc: SourceLocation };
@@ -37,9 +40,16 @@ type BoundedBody = { index: Node, bounds: Node[], guard: Node[], stmts: Node[] }
 type Range = { lo: int64, hi: int64 };
 type Wrapped = { op: string, a: Symbol, b: Symbol | null, overflow: Symbol | null, fixed: Range | null, fixedFirst: boolean, varyingNonNegative: boolean };
 
-export function versionSumLoop(loop: Node, ctx: TransformContext): Node | null {
-	const s = matchSumLoop(loop);
-	return s == null ? null : sumLoop(s, loop, ctx);
+export function versionReductions(program: Node, ctx: TransformContext): Node {
+	if (!ctx.rangeChecks || ctx.jsBackend || ctx.raiserBackend) return program;
+	return walkNodeChecked(program, ctx, (n: Node): Node => n.kind == NodeKind.WhileStmt ? versionLoop(n, ctx) : n);
+}
+
+function versionLoop(loop: Node, ctx: TransformContext): Node {
+	const sum = matchSumLoop(loop);
+	if (sum != null) return sumLoop(sum, loop, ctx);
+	const stored = matchStoreLoop(loop);
+	return stored != null ? storeLoop(stored, loop, ctx) : loop;
 }
 
 function boundedBody(loop: Node): BoundedBody | null {
@@ -65,24 +75,56 @@ function matchSumLoop(loop: Node): SumLoop | null {
 	const b = boundedBody(loop);
 	if (b == null) return null;
 	const { index, bounds, stmts } = b;
-	const guardStmts = b.guard;
-	if (stmts.length < 2 || !isStep(stmts[stmts.length - 1], index)) return null;
-	const reduce = stmts[stmts.length - 2];
-	if (reduce.kind != NodeKind.ExprStmt) return null;
-	const step = checkedAccumulation((reduce.data as ExprStmtData).expr);
-	if (step == null || !isSmallSignedLocal(step.acc) || sameLocal(step.acc, index)) return null;
+	const stepAt = soleStepAt(stmts, index);
+	if (stepAt < 0) return null;
+	let step: CheckedAccumulation | null = null;
+	const decls: Node[] = [];
+	const asserts: Node[] = [];
+	for (let k: int32 = 0; k < stmts.length; k++) {
+		const st = stmts[k];
+		if (k == stepAt) continue;
+		const update = st.kind == NodeKind.ExprStmt ? checkedAccumulation((st.data as ExprStmtData).expr) : null;
+		if (update != null) {
+			if (step != null) return null;
+			step = update;
+		} else if (st.kind == NodeKind.VariableDecl) {
+			decls.push(st);
+		} else {
+			const cond = raisedWhen(st);
+			if (cond == null) return null;
+			asserts.push(cond);
+		}
+	}
+	if (step == null || !isSignedLocal(step.acc) || sameLocal(step.acc, index)) return null;
 	const acc = step.acc;
-	const decls = stmts.slice(0, stmts.length - 2);
 	for (const d of decls) {
-		if (d.kind != NodeKind.VariableDecl || d.resolvedSym == null || !isScalar(d.resolvedSym.symbolType)) return null;
+		if (d.resolvedSym == null || !isScalar(d.resolvedSym.symbolType)) return null;
 		const init = (d.data as VariableDeclData).initializer;
 		if (init == null || !isPure(init, acc)) return null;
 	}
 	if (!isPure(step.term, acc)) return null;
+	const blockLocals = [acc.resolvedSym!, index.resolvedSym!];
+	for (const d of decls) blockLocals.push(d.resolvedSym!);
+	for (const c of asserts) {
+		if (!isPure(c, acc)) return null;
+		for (const sym of blockLocals) {
+			if (reads(c, sym)) return null;
+		}
+	}
 	for (const b of bounds) {
 		if (reads(b, acc.resolvedSym!) || reads(b, index.resolvedSym!)) return null;
 	}
-	return { acc, sub: step.sub, index, bounds, guard: guardStmts, decls, term: step.term };
+	return { acc, sub: step.sub, index, bounds, guard: b.guard, decls, asserts, term: step.term };
+}
+
+function raisedWhen(st: Node): Node | null {
+	if (st.kind != NodeKind.IfStmt) return null;
+	const d = st.data as IfStmtData;
+	if (!isBoolean(d.condition.nodeType) || d.consequent.kind != NodeKind.BlockStmt) return null;
+	const stops = flatStatements(d.consequent);
+	if (stops.length != 1 || stops[0].kind != NodeKind.UnreachableStmt) return null;
+	if (d.alternate != null && (d.alternate.kind != NodeKind.BlockStmt || flatStatements(d.alternate).length != 0)) return null;
+	return d.condition;
 }
 
 function isTrue(n: Node): boolean {
@@ -164,7 +206,7 @@ function flatStatements(block: Node): Node[] {
 	return out;
 }
 
-export function isStep(stmt: Node, index: Node): boolean {
+function isStep(stmt: Node, index: Node): boolean {
 	if (stmt.kind != NodeKind.ExprStmt) return false;
 	const e = (stmt.data as ExprStmtData).expr;
 	if (e.kind == NodeKind.UpdateExpr) {
@@ -349,7 +391,7 @@ function counterOf(n: Node, counters: HashSet<Symbol>): Symbol | null {
 // ===== Ranges =====
 
 const MAX_SAFE: int64 = 9007199254740991;
-export const REDUCE_BLOCK: int64 = 1024;
+const REDUCE_BLOCK: int64 = 1024;
 
 function cannotRaise(n: Node, f: Fast): boolean {
 	const accepted = acceptedRange(n, f);
@@ -503,6 +545,33 @@ function typeRange(t: Type | null): Range | null {
 	return signed ? { lo: -2147483648, hi: 2147483647 } : { lo: 0, hi: 4294967295 };
 }
 
+const INT64_MIN: int64 = -9223372036854775808;
+const INT64_MAX: int64 = 9223372036854775807;
+
+function signedRange(t: Type): Range {
+	const r = typeRange(t);
+	return r != null ? r : { lo: INT64_MIN, hi: INT64_MAX };
+}
+
+function narrowIndexMax(index: Node, bounds: Node[]): int64 | null {
+	const own = typeRange(index.nodeType);
+	if (own == null) return null;
+	for (const b of bounds) {
+		const r = typeRange(b.nodeType);
+		if (r != null && r.hi <= own.hi && !readsInt64Length(b)) return null;
+	}
+	return own.hi;
+}
+
+function readsInt64Length(n: Node): boolean {
+	if (n.kind == NodeKind.MemberExpr && (n.data as MemberExprData).property == "length") return true;
+	let found = false;
+	forEachChild(n, (c: Node): void => {
+		if (!found && readsInt64Length(c)) found = true;
+	});
+	return found;
+}
+
 function widens(from: Type | null, to: Type | null): boolean {
 	const a = peelToRepr(from);
 	const b = peelToRepr(to);
@@ -573,7 +642,7 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 	const narrowTerm = narrowRange(termRange);
 	const pre: Node[] = [];
 	if (narrowTerm) {
-		const accBounds = typeRange(s.acc.nodeType!)!;
+		const accBounds = signedRange(s.acc.nodeType!);
 		const span = typed(makeBinary(cloneNodeKeepSem(bound), "-", wide(cloneIdent(s.index, loc), loc), loc), i64);
 		const sizeCall = typed(makeCall(runtimeRef("msBlockSizeOf", loc), [cloneIdent(s.acc, loc), span, int64(termRange!.lo, loc), int64(termRange!.hi, loc), makeBool(s.sub, loc), int64(accBounds.lo, loc), int64(accBounds.hi, loc), int64(REDUCE_BLOCK, loc)], loc), i64);
 		const size = declareLocal(pre, ctx, "size", i64, sizeCall, DeclKind.Const, loc);
@@ -586,7 +655,7 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 	const wrapped = folded != null ? wrappedOperands(termCopy, f, head, fast, ctx, loc) : null;
 	const value = narrowTerm ? convert(sticky(termCopy, f), i32, loc) : wrapped != null ? wrappedValue(wrapped, loc) : folded != null ? wideValue(termCopy, f, loc) : sticky(termCopy, f);
 	const termType = value.nodeType!;
-	const sumType = narrowTerm ? i32 : wrappingSumType(termType);
+	const sumType = narrowTerm ? i32 : wrappingSumType(bitsOfKind(peelToRepr(s.acc.nodeType)!.kind) == 64 ? s.acc.nodeType! : termType);
 	const sum = declareLocal(head, ctx, "sum", sumType, zero(sumType, loc), DeclKind.Let, loc);
 	const termSym = freshTempSym(ctx, "t", termType);
 	const termDecl = makeVarDecl(termSym.name, value, DeclKind.Const, loc);
@@ -613,6 +682,9 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 		const above = typed(makeBinary(makeIdentResolved(end, loc), ">", int64(r.hi + 1, loc), loc), booleanType());
 		head.push(markBad(bad, typed(makeBinary(below, "||", above, loc), booleanType()), loc));
 	}
+	for (const c of s.asserts) head.push(markBad(bad, cloneNodeKeepSem(c), loc));
+	const indexMax = narrowIndexMax(s.index, s.bounds);
+	if (indexMax != null) head.push(markBad(bad, typed(makeBinary(makeIdentResolved(end, loc), ">", int64(indexMax, loc), loc), booleanType()), loc));
 	const fastLoop = makeWhile(typed(makeBinary(wide(makeIdentResolved(j, loc), loc), "<", makeIdentResolved(end, loc), loc), booleanType()), makeBlock(fast, loc), loc);
 	const u32 = getSysType(TypeKind.Uint32);
 	for (const m of f.products!) {
@@ -648,7 +720,7 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 
 	const guard = s.guard.length > 0 ? (cloneFresh(makeBlock(s.guard, loc), new HashMap<Symbol, Symbol>(), ctx, true).data as BlockStmtData).statements : [];
 	const accType = s.acc.nodeType!;
-	const accRange = typeRange(accType)!;
+	const accRange = signedRange(accType);
 	const count = typed(makeBinary(makeIdentResolved(end, loc), "-", wide(cloneIdent(s.index, loc), loc), loc), i64);
 	const fitsCall = typed(makeCall(runtimeRef("msBlockRangeFits", loc), [cloneIdent(s.acc, loc), count, low, high, makeBool(s.sub, loc), int64(accRange.lo, loc), int64(accRange.hi, loc)], loc), booleanType());
 	const clean = typed(makeUnaryNot(makeIdentResolved(bad, loc), loc), booleanType());
@@ -665,11 +737,6 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 	head.push(makeIf(fits, take, checked, loc));
 	const outer = makeWhile(w.whileCondition, makeBlock(guard.concat(head), loc), loc);
 	return pre.length == 0 ? outer : makeBlock(pre.concat([outer]), loc);
-}
-
-export function versionStoreLoop(loop: Node, ctx: TransformContext): Node | null {
-	const s = matchStoreLoop(loop);
-	return s == null ? null : storeLoop(s, loop, ctx);
 }
 
 function matchStoreLoop(loop: Node): StoreLoop | null {
@@ -1142,21 +1209,16 @@ function isBoolean(t: Type | null): boolean {
 	return r != null && (r.kind == TypeKind.Boolean || r.kind == TypeKind.BooleanLiteral);
 }
 
-export function signedKindOf(t: Type | null): TypeKind | null {
+function signedKindOf(t: Type | null): TypeKind | null {
 	const r = peelToRepr(t);
 	return r != null && isSignedKind(r.kind) ? r.kind : null;
 }
 
-export function isSignedLocal(n: Node): boolean {
+function isSignedLocal(n: Node): boolean {
 	return n.kind == NodeKind.Identifier && n.resolvedSym != null && signedKindOf(n.nodeType) != null;
 }
 
-function isSmallSignedLocal(n: Node): boolean {
-	const k = isSignedLocal(n) ? signedKindOf(n.nodeType) : null;
-	return k != null && bitsOfKind(k) <= 32;
-}
-
-export function sameLocal(n: Node, local: Node): boolean {
+function sameLocal(n: Node, local: Node): boolean {
 	return n.kind == NodeKind.Identifier && n.resolvedSym != null && n.resolvedSym == local.resolvedSym;
 }
 
@@ -1199,7 +1261,7 @@ function declareBlockSpans(head: Node[], f: Fast, loc: SourceLocation): void {
 	}
 }
 
-export function arrayValue(a: Node, loc: SourceLocation): Node {
+function arrayValue(a: Node, loc: SourceLocation): Node {
 	const c = clonePlace(a, loc);
 	if (c.nodeType != null && c.nodeType.kind == TypeKind.Ref) return makeHiddenDeref(c, loc);
 	return c;

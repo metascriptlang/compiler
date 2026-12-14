@@ -21,6 +21,7 @@ test "E2E C: a checked reduction of any pure integer term runs in sticky blocks"
 		"function f(xs: int32[], n: int32): int32 { let t: int32 = 0; for (let i = 0; i < n; i++) t += xs[i]; return t; }",
 		"function f(xs: int32[], n: int32): int32 { let t: int32 = 0; let i: int64 = 0; while (i < xs.length && i < n) { t += xs[i] * 3; i += 1; } return t; }",
 		"function f(xs: int32[], n: int32): int32 { let t: int32 = 0; for (const [x, y] of Iterator.zip([xs.values(), xs.values()])) t += (x * y) & 1023; return t; }",
+		"function f(xs: int32[], n: int32): int64 { let t: int64 = 0; for (const x of upTo(n)) t += x & 7; return t; }",
 	];
 	for (const fn of fns) {
 		const c = built("sticky", fn);
@@ -29,12 +30,11 @@ test "E2E C: a checked reduction of any pure integer term runs in sticky blocks"
 	}
 }
 
-test "E2E C: a reduction with a call, a division, a read of its sum, a wide sum or another statement keeps the checked loop alone" {
+test "E2E C: a reduction with a call, a division, a read of its sum or another statement keeps the checked loop alone" {
 	const fns: string[] = [
 		"function f(xs: int32[], n: int32): int32 { let t: int32 = 0; for (const x of upTo(n)) t += g(x); return t; }",
 		"function f(xs: int32[], n: int32): int32 { let t: int32 = 0; for (const x of upTo(n)) t += 100 / (x + 1); return t; }",
 		"function f(xs: int32[], n: int32): int32 { let t: int32 = 0; for (const x of upTo(n)) t += t & x; return t; }",
-		"function f(xs: int32[], n: int32): int64 { let t: int64 = 0; for (const x of upTo(n)) t += x & 7; return t; }",
 		"function f(xs: int32[], n: int32): int32 { let t: int32 = 0; for (const x of upTo(n)) { if (x > 2) t += x; } return t; }",
 	];
 	for (const fn of fns) {

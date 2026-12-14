@@ -95,21 +95,21 @@ GF_SUM(I64, int64_t, 64, I16, int16_t, 16)
 GF_SUM(I64, int64_t, 64, I32, int32_t, 32)
 GF_SUM(I64, int64_t, 64, I64, int64_t, 64)
 
-#define GF_MAG(A, AT, AW, E, ET, EW) \
+#define GF_MAG(A, AT, AMIN, AMAX, UA, E, ET, EW) \
 static int gfMag##A##E(AT acc, gfArr##A##E a, int sub, AT* out, int64_t* at) { \
 	for (int64_t i = 0; i < a.len;) { \
 		int64_t e = msBlockEndOf(i, a.len, 1024); \
-		uint32_t s = 0; \
+		UA s = 0; \
 		ET m = 0; \
 		for (int64_t j = i; j < e; j++) { \
 			ET x = a.p->data[j]; \
-			s += (uint32_t)x; \
+			s += (UA)x; \
 			m |= (ET)(x ^ (x >> (EW - 1))); \
 		} \
 		int64_t hi = msBlockMagnitude(m); \
-		if (msBlockRangeFits(acc, e - i, -1 - hi, hi, sub, -((int64_t)1 << (AW - 1)), ((int64_t)1 << (AW - 1)) - 1)) { \
+		if (msBlockRangeFits(acc, e - i, -1 - hi, hi, sub, AMIN, AMAX)) { \
 			gfFast++; \
-			acc = (AT)(sub ? (uint32_t)acc - s : (uint32_t)acc + s); \
+			acc = (AT)(sub ? (UA)acc - s : (UA)acc + s); \
 			i = e; \
 			continue; \
 		} \
@@ -120,10 +120,12 @@ static int gfMag##A##E(AT acc, gfArr##A##E a, int sub, AT* out, int64_t* at) { \
 	*out = acc; \
 	return 0; \
 }
-GF_MAG(I8, int8_t, 8, I8, int8_t, 8)
-GF_MAG(I16, int16_t, 16, I16, int16_t, 16)
-GF_MAG(I32, int32_t, 32, I16, int16_t, 16)
-GF_MAG(I32, int32_t, 32, I32, int32_t, 32)
+GF_MAG(I8, int8_t, INT8_MIN, INT8_MAX, uint32_t, I8, int8_t, 8)
+GF_MAG(I16, int16_t, INT16_MIN, INT16_MAX, uint32_t, I16, int16_t, 16)
+GF_MAG(I32, int32_t, INT32_MIN, INT32_MAX, uint32_t, I16, int16_t, 16)
+GF_MAG(I32, int32_t, INT32_MIN, INT32_MAX, uint32_t, I32, int32_t, 32)
+GF_MAG(I64, int64_t, INT64_MIN, INT64_MAX, uint64_t, I32, int32_t, 32)
+GF_MAG(I64, int64_t, INT64_MIN, INT64_MAX, uint64_t, I64, int64_t, 64)
 
 #define GF_DOT(T, ET, W) \
 typedef MS_ARRAY(ET) gfDot##T; \
@@ -231,7 +233,7 @@ int64_t msTestBlockReduceMismatches(int64_t cases) {
 		+ gfFuzzI64I8(cases, gfBlkI64I8) + gfFuzzI64I16(cases, gfBlkI64I16) + gfFuzzI64I32(cases, gfBlkI64I32)
 		+ gfFuzzI64I64(cases, gfBlkI64I64)
 		+ gfFuzzI8I8(cases, gfMagI8I8) + gfFuzzI16I16(cases, gfMagI16I16) + gfFuzzI32I16(cases, gfMagI32I16)
-		+ gfFuzzI32I32(cases, gfMagI32I32)
+		+ gfFuzzI32I32(cases, gfMagI32I32) + gfFuzzI64I32(cases, gfMagI64I32) + gfFuzzI64I64(cases, gfMagI64I64)
 		+ gfDotFuzzI8(cases) + gfDotFuzzI16(cases) + gfDotFuzzI32(cases) + gfDotFuzzI64(cases);
 }
 
