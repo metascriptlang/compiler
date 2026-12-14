@@ -367,6 +367,10 @@ merging by shape gives that result without intercepting calls (`keepOne`,
   …/out/app|b|b`). A macOS dynamic library target prints `Built dyn → …/out/libdyn.dylib` after
   `Built 61 module(s) → …/store/build/tmp/<scratch>/libdyn.dylib`. Not verified: Windows import
   libraries and debug-info side files (`.dSYM`, `.pdb`), which stay beside the stored file.
+  A build into a new scratch path each time keeps the plain build's reuse: `msc build msc` on rtx
+  (load uncontrolled, store and object cache fresh per arm, 2026-12-14), installed `8562afbb7020`
+  against the candidate: first build 84.4 / 89.5 s, no change 0.3 / 0.3 s, after a one-line edit
+  of `src/utils/sourceLines.ms` 81.3 / 81.7 s, back to the earlier state 0.3 / 0.5 s.
   Measured 2026-11-12 on recompiler's own `build.ms`, candidate of tree `d74493c1a6e2`, rtx at
   load 1.5–2.3, one run each: `msc build msc` after a one-line compiler edit 37.0 s, back at the
   previous state 2.5 s, forward again 1.9 s, no change 1.9 s; before this layer the return took
