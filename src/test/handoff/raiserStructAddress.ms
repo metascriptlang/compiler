@@ -41,6 +41,26 @@ function viaLocal(): int32 {
 console.log(viaLocal());
 `;
 
+const COUNTED_PTR = `struct Tag { name: string; n: int64; }
+function setName(p: Ptr<Tag>, v: string): int64 {
+	p[].name = v;
+	return p[].n;
+}
+function viaLocal(): int64 {
+	let t: Tag = { name: "a", n: 4 };
+	const p = t as Ptr<Tag>;
+	return setName(p, "b") + t.n;
+}
+function viaVoid(): int64 {
+	let t: Tag = { name: "a", n: 4 };
+	const raw = t as Ptr<void>;
+	const q = raw as Ptr<Tag>;
+	q[].name = "c";
+	return t.name.length;
+}
+console.log(viaLocal(), viaVoid());
+`;
+
 const NESTED = `struct Pt { x: int32; y: int32; }
 struct Pair { a: Pt; label: string; }
 function peek(p: Ptr<void>): boolean { return p == null; }
@@ -223,6 +243,16 @@ test "the string part of a struct held by its address is passed on as a typed ad
 	assert count(f, RaiserOpcode.Box) == 1 && count(f, RaiserOpcode.AddrField) == 0 && count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
 	const g = named(mod, "viaCell");
 	assert count(g, RaiserOpcode.Box) == 1 && count(g, RaiserOpcode.AddrField) == 0, disasmFunc(g);
+}
+
+test "a Ptr of a struct with a string is the address of its frame block, read and written with typed loads and stores" {
+	const mod = compiled(COUNTED_PTR);
+	const f = named(mod, "viaLocal");
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.AddrSlot) == 1 && count(f, RaiserOpcode.AddrCell) == 0, disasmFunc(f);
+	const g = named(mod, "setName");
+	assert count(g, RaiserOpcode.StoreAt) == 1 && count(g, RaiserOpcode.LoadAt) >= 1 && count(g, RaiserOpcode.LoadSlot) == 0 && count(g, RaiserOpcode.LoadDeref) == 0, disasmFunc(g);
+	const v = named(mod, "viaVoid");
+	assert count(v, RaiserOpcode.NewObject) == 0 && count(v, RaiserOpcode.AddrSlot) == 1, disasmFunc(v);
 }
 
 function refusedWith(source: string): string {
