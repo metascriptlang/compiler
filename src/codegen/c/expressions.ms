@@ -312,6 +312,7 @@ function variantStructCName(g: CGen, unionType: Readonly<Type>, varIdx: number, 
 			const cached = typeCacheGet(g.typeCache, typeKeyIn(g.emissionFacts.moduleNameRoots!, v));
 			if (cached != "") return cached;
 		}
+		if (v != null && v.kind == TypeKind.GenericInstance) return getTypeDesc(g, v);
 	}
 	return `${unionName}_v${varIdx}`;}
 
