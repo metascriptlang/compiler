@@ -4,6 +4,7 @@ import { Buffer } from "std/core/buffer";
 import { bench } from "../harness";
 import { CryptoError, digestSync } from "std/crypto";
 import { benchNativeSqrt } from "./benchNative.h";
+import { env } from "std/process";
 
 let sink: number = 0;
 
@@ -213,6 +214,11 @@ bench("user C sqrt call 1k", 0, () => {
 	let acc: float64 = 0;
 	for (let i: int64 = 0; i < 1000; i = i + 1) acc = benchNativeSqrt(acc + 2.0);
 	sink += acc;
+});
+bench("env.get host call 1k", 0, () => {
+	let n: int64 = 0;
+	for (let i: int64 = 0; i < 1000; i = i + 1) n = n + env.get("HOME").length;
+	sink += n as float64;
 });
 bench("array push 1k", 0, () => {
 	const out: int64[] = [];
