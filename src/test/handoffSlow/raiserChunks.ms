@@ -1,9 +1,11 @@
 import { compileRaiser, compileRaiserChunks, runRaiser } from "../../compiler/compile";
 import { newCliOptions } from "../../compiler/options";
-import { createBuildSession, BuildSession } from "../../compiler/buildSession";
+import { createBuildSession, BuildSession, CompileArena } from "../../compiler/buildSession";
 import { RaiserBuiltChunks, linkRaiserChunks } from "../../codegen/raiser/chunks";
 import { encodeRaiserChunk, encodeRaiserProgram } from "../../raiser/chunk";
 import { RaiserModule } from "../../raiser/module";
+import { KeyedOp } from "../../codegen/c/types";
+import { Symbol } from "../../ast/node";
 import { mkdirExclusive, ensureDir, removeAll, writeFile, readFile } from "std/fs";
 import { tmpDir } from "std/os";
 import { setRecoverableBuild, BUILD_STOPPED } from "../../compiler/io";
@@ -650,6 +652,44 @@ test "a module lowered again lifts the hooks it lifted before as the same routin
 	const files = [["main.ms", HOOK_MAIN], ["reader.ms", HOOK_READER], ["owner.ms", HOOK_OWNER], ["leaf.ms", CHAIN_LEAF]];
 	const steps = rebuiltSteps(files, "main.ms", [[["leaf.ms", CHAIN_LEAF + "const unused: int32 = 3;\n"]], [["leaf.ms", CHAIN_LEAF + "const unused: int32 = 4;\n"]]]);
 	assert steps == "leaf.ms,owner.ms | leaf.ms,owner.ms", steps;
+}
+
+function heldByGenerations(session: BuildSession): HashSet<Symbol> {
+	const gens = new HashSet<CompileArena>();
+	const reach = (gen: CompileArena | null): void => {
+		if (gen == null || gens.has(gen)) return;
+		gens.add(gen);
+		for (const used of gen.uses) reach(used);
+	};
+	reach(session.lowering);
+	for (const held of session.raiserVariants.values()) for (const memo of held) reach(memo.arena);
+	const syms = new HashSet<Symbol>();
+	for (const gen of gens) for (const sym of gen.symbols) syms.add(sym);
+	return syms;
+}
+
+test "a hook lifted again as the same routine stays held after every unit of the build that first lifted it is lowered again" {
+	const dir = freshDir("hookHeld");
+	try {
+		const owner = (n: int32): string => `${HOOK_OWNER}const unused: int32 = ${n};\n`;
+		const reader = (n: int32): string => `${HOOK_READER}const unused: int32 = ${n};\n`;
+		const entry = writeProject(dir, [["main.ms", "import { score } from \"./owner\";\n\nconsole.log(score());\n"], ["owner.ms", CHAIN_LEAF.replace("leaf", "score")], ["leaf.ms", CHAIN_LEAF]]);
+		const session = createBuildSession(true);
+		compileRaiserChunks(entry, newCliOptions(), session);
+		writeProject(dir, [["main.ms", HOOK_MAIN], ["reader.ms", reader(0)], ["owner.ms", owner(0)]]);
+		compileRaiserChunks(entry, newCliOptions(), session);
+		const ownerPath = [...session.raiserUnits.keys()].find((path: string): boolean => path.endsWith("/owner.ms"))!;
+		const lifted = session.raiserUnits.get(ownerPath)!.ops.map((op: KeyedOp): Symbol => op.sym);
+		writeProject(dir, [["main.ms", HOOK_MAIN + "console.log(1);\n"], ["reader.ms", reader(1)], ["owner.ms", owner(1)], ["leaf.ms", CHAIN_LEAF + "const unused: int32 = 1;\n"]]);
+		const warm = encoded(compileRaiserChunks(entry, newCliOptions(), session));
+		const again = session.raiserUnits.get(ownerPath)!.ops.map((op: KeyedOp): Symbol => op.sym);
+		const held = heldByGenerations(session);
+		const unheld = lifted.filter((sym: Symbol): boolean => !held.has(sym)).map((sym: Symbol): string => sym.name);
+		const drift = changed(chunksOf(entry), warm);
+		assert `${lifted.length > 0} ${again.every((sym: Symbol): boolean => lifted.includes(sym))} [${unheld.join(",")}] [${drift}]` == "true true [] []", `${lifted.length} lifted, again ${again.length}, unheld [${unheld.join(",")}], differs from a fresh compile [${drift}]`;
+	} finally {
+		removeAll(dir);
+	}
 }
 
 const AWAITS = `export class Link {
