@@ -58,13 +58,16 @@ test "standalone CI targets use the supplied compiler without rebuilding it" {
 	}
 }
 
-test "the standalone and gate targets run the c tier whole and shard the cSlow and handoff tiers" {
+test "the standalone and gate targets shard the c, cSlow and handoff tiers, and one shard runs a tier whole" {
 	const standalone = build(["--dry-run", "tests"], cwd());
 	assert standalone.ok, standalone.ok ? "" : diagnostic(standalone.error);
-	assert standalone.value.includes("src/test/c/index.ms --tests-in-dir") && !standalone.value.includes("src/test/c/index.ms --tests-in-dir --tests-shard=");
-	const whole = dryRun(["-Dlanes=tests.c", "-DtestShards=3"]);
+	assert standalone.value.includes("src/test/c/index.ms --tests-in-dir --tests-shard=2/3");
+	const whole = dryRun(["-Dlanes=tests.c", "-DtestShards=1"]);
 	assert whole.ok, whole.ok ? "" : diagnostic(whole.error);
 	assert whole.value.includes("src/test/c/index.ms --tests-in-dir") && !whole.value.includes("--tests-shard=");
+	const third = dryRun(["-Dlanes=tests.c2", "-DtestShards=3"]);
+	assert third.ok, third.ok ? "" : diagnostic(third.error);
+	assert third.value.includes("src/test/c/index.ms --tests-in-dir --tests-shard=2/3");
 	const slow = "src/test/cSlow/index.ms --tests-in-dir";
 	const unsharded = dryRun(["-Dlanes=tests.cSlow", "-DtestShards=1"]);
 	assert unsharded.ok, unsharded.ok ? "" : diagnostic(unsharded.error);
@@ -674,7 +677,7 @@ test "a directory the running compiler compiles fails its check, naming the file
 
 test "a tier the running compiler compiles waits on the check of its directory at a gate and alone, once for its core and shards, and a candidate's tier on none" {
 	const checked = (plan: string): string[] => plan.split("\n").filter((line: string): boolean => line.includes("bash -c hits=")).map((line: string): string => line.substring(line.lastIndexOf("/src/test/") + 1));
-	const lanes = dryRun(["-Dlanes=tests.handoff0,tests.handoffCore,tests.c,tests.checker3pass,tests.helpers"]);
+	const lanes = dryRun(["-Dlanes=tests.handoff0,tests.handoffCore,tests.c0,tests.checker3pass,tests.helpers"]);
 	assert lanes.ok, lanes.ok ? "" : diagnostic(lanes.error);
 	assert checked(lanes.value).map((line: string): string => line.split(")")[0]).sort().join(" ") == "src/test/checker3pass src/test/handoff", lanes.value;
 	const standalone = build(["--dry-run", "coreTests"], cwd());

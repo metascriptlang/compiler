@@ -1,7 +1,7 @@
 import { readFile } from "std/fs";
 export const TIERS = ["src/test/c/index.ms", "src/test/c/core.ms", "src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/js/core.ms", "src/test/handoff/index.ms", "src/test/handoff/core.ms", "src/test/handoffSlow/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/lang/core.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
 export const GRAPH_LANES_WINDOWS = ["boundary", "build", "cache", "corpus", "crypto", "fmt", "guard", "lsp", "san", "solana", "suite", "tests", "toolchain", "tools"];
-const SHARDED_TIERS = ["src/test/cSlow/index.ms", "src/test/handoff/index.ms"];
+const SHARDED_TIERS = ["src/test/c/index.ms", "src/test/cSlow/index.ms", "src/test/handoff/index.ms"];
 export const SLOW_TIERS = ["src/test/cSlow/index.ms", "src/test/handoffSlow/index.ms"];
 export const CORE_TIERS = ["src/test/c/core.ms", "src/test/js/core.ms", "src/test/handoff/core.ms", "src/test/lang/core.ms"];
 
@@ -286,17 +286,17 @@ export function tierCompiles(deps: string, top: string, changed: string[]): bool
 	return changed.some((path: string): boolean => modules.includes(`${top}/${path}`));
 }
 
-test "only the cSlow and handoff tiers are sharded, and the handoff core, whose three builds cost more than its run, runs whole" {
-	assert testJobs(3).map((j: TestJob): string => `${j.file} ${j.shard}`).slice(0, 6).join("|") == "src/test/c/index.ms -|src/test/c/core.ms -|src/test/cSlow/index.ms 0/3|src/test/cSlow/index.ms 1/3|src/test/cSlow/index.ms 2/3|src/test/js/index.ms -";
-	assert testJobs(3).length == 18 && testJobs(1).length == 14 && testJobs(1)[2].shard == "-";
-	assert testJobs(3).filter((j: TestJob): boolean => j.shard != "-").every((j: TestJob): boolean => j.file == "src/test/cSlow/index.ms" || j.file == "src/test/handoff/index.ms");
+test "only the c, cSlow and handoff tiers are sharded, and the handoff core, whose three builds cost more than its run, runs whole" {
+	assert testJobs(3).map((j: TestJob): string => `${j.file} ${j.shard}`).slice(0, 6).join("|") == "src/test/c/index.ms 0/3|src/test/c/index.ms 1/3|src/test/c/index.ms 2/3|src/test/c/core.ms -|src/test/cSlow/index.ms 0/3|src/test/cSlow/index.ms 1/3";
+	assert testJobs(3).length == 20 && testJobs(1).length == 14 && testJobs(1)[2].shard == "-";
+	assert testJobs(3).filter((j: TestJob): boolean => j.shard != "-").every((j: TestJob): boolean => j.file == "src/test/c/index.ms" || j.file == "src/test/cSlow/index.ms" || j.file == "src/test/handoff/index.ms");
 	assert testJobs(3).filter((j: TestJob): boolean => j.file == "src/test/handoff/core.ms").map((j: TestJob): string => j.shard).join(",") == "-";
 }
 
 test "the kept members of the joined tier run as its one job, where the first stood, each filtered by its directory or file" {
 	const scoped = scopeTiers(null, ["src/test/c/index.ms"]);
 	const jobs = joinedJobs(testJobs(3).filter((job: TestJob): boolean => scoped.includes(job.file)));
-	assert jobs.map((job: TestJob): string => `${job.file} ${job.shard}`).join("|") == "src/test/c/index.ms -|src/test/core.ms -";
+	assert jobs.map((job: TestJob): string => `${job.file} ${job.shard}`).join("|") == "src/test/c/index.ms 0/3|src/test/c/index.ms 1/3|src/test/c/index.ms 2/3|src/test/core.ms -";
 	assert joinedTiers(scoped) == "src/test/js/core.ms,src/test/handoff/core.ms,src/test/lang/core.ms,src/test/checker3pass/index.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms";
 	assert joinedTiers(scopeTiers(null, [])) == "" && testNode(JOINED_TIER, "-") == "tests.core";
 	assert joinedJobs([{ file: "src/test/cSlow/index.ms", shard: "0/3" }]).length == 1;
