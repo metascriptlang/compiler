@@ -175,12 +175,12 @@ function fatal(message: string): void {
 // no program has to link it.
 when (android) {
 	@include("dlfcn.h");
-	@include("fcntl.h");
 	@include("pthread.h");
 	@include("stdio.h");
 	@include("stdlib.h");
 	@include("string.h");
 	@include("unistd.h");
+	@include("runtime/core/cloexec.h");
 
 	extern type PThread: uint64 from "pthread_t";
 	extern struct File from "FILE" {}
@@ -191,8 +191,7 @@ when (android) {
 	extern const _IONBF: int32;
 	extern function dlopen(path: cstring, mode: int32): Ptr<void> | null;
 	extern function dlsym(handle: Ptr<void>, name: cstring): Ptr<void> | null;
-	extern const O_CLOEXEC: int32;
-	extern function pipe2(fds: Ptr<int32>, flags: int32): int32;
+	extern function msPipeCloexec(fds: Ptr<int32>): int32;
 	extern function dup2(fd: int32, target: int32): int32;
 	extern function close(fd: int32): int32;
 	extern function read(fd: int32, into: Ptr<void>, size: uint64): int64;
@@ -275,7 +274,7 @@ when (android) {
 		if (logWrite == null) return;
 		for (let i: int32 = 0; i < 2; i++) {
 			@noInit let ends: int32[2];
-			if (pipe2(ends as Ptr<int32>, O_CLOEXEC) != 0) continue;
+			if (msPipeCloexec(ends as Ptr<int32>) != 0) continue;
 			dup2(ends[1], i + 1);
 			close(ends[1]);
 			logReadEnd[i] = ends[0];
