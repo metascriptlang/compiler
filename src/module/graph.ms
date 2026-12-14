@@ -270,7 +270,8 @@ function evaluates(imp: ImportEntry): boolean {
 }
 
 // An import() target keeps the place the loader gave it, before its importer, because a JS bundle
-// declares a lazy module's bindings there; only a type-only import orders nothing.
+// declares a lazy module's bindings there. A type-only import orders nothing, but a module whose code
+// the importer runs (runtimeDeps) still comes first.
 export function evaluationOrder(graph: ModuleGraph, modules: string[]): string[] {
 	const listed = new HashSet<string>();
 	for (const path of modules) listed.add(path);
@@ -280,7 +281,10 @@ export function evaluationOrder(graph: ModuleGraph, modules: string[]): string[]
 		if (visited.has(path)) return;
 		visited.add(path);
 		const mod = findModule(graph, path);
-		if (mod != null) for (const imp of mod.imports) if (!imp.typeOnly) visit(imp.sourcePath);
+		if (mod != null) {
+			for (const imp of mod.imports) if (!imp.typeOnly) visit(imp.sourcePath);
+			for (const dep of mod.runtimeDeps) visit(dep);
+		}
 		if (listed.has(path)) order.push(path);
 	};
 	for (const root of graph.roots) visit(root);
@@ -540,6 +544,20 @@ test "evaluationOrder runs a module after the module it registers into, whatever
 	assert evaluationOrder(g, ["/main.ms", "/session.ms"]).join(",") == "/session.ms,/main.ms";
 	sessionType.typeOnly = false;
 	assert evaluationOrder(g, g.loadOrder).join(",") == "/session.ms,/registry.ms,/main.ms";
+}
+
+test "evaluationOrder runs a module whose code a module runs before it, though the import naming it was elided" {
+	const g = createModuleGraph();
+	for (const p of ["/tally.ms", "/a.ms", "/main.ms"]) addModule(g, createModule(p));
+	g.roots.push("/main.ms");
+	g.loadOrder = ["/tally.ms", "/a.ms", "/main.ms"];
+	const tallyType = createImportEntry(["Tally"], ["Tally"], "/tally.ms", "./tally");
+	tallyType.typeOnly = true;
+	findModule(g, "/a.ms").imports.push(tallyType);
+	findModule(g, "/main.ms").imports.push(createImportEntry(["first"], ["first"], "/a.ms", "./a"));
+	assert evaluationOrder(g, g.loadOrder).join(",") == "/a.ms,/main.ms,/tally.ms";
+	findModule(g, "/a.ms").runtimeDeps.push("/tally.ms");
+	assert evaluationOrder(g, g.loadOrder).join(",") == "/tally.ms,/a.ms,/main.ms";
 }
 
 test "evaluationOrder runs a module only a type-only import reaches after every root" {
