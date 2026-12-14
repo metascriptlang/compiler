@@ -1,0 +1,16 @@
+A library whose initialisation can raise keeps its stored C while its importer is edited: the program's entry still
+tests the error flag after the inits run, as the cold build's does.
+#!FILE lib.ms
+function checked(x: int32): int32 {
+	if (x < 0) throw new Error("negative");
+	return x;
+}
+export const base: int32 = checked(3);
+#!FILE main.ms
+import { base } from "./lib";
+console.log(`${base}`);
+#!STEP expect: 3; emitted-reused:
+#!FILE main.ms
+import { base } from "./lib";
+console.log(`${base + 1}`);
+#!STEP expect: 4; emitted-reused: lib.ms
