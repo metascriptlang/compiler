@@ -165,6 +165,7 @@ import "./testsFilter";
 import "./testsSkipFrom";
 import "./testsIsolated";
 import "./testsOwnPackage";
+import "./testsNoExec";
 import "./raiserRunFailures";
 import "./macFsWatchInStd";
 import "./dispatchLoopIsStd";
