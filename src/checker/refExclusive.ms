@@ -33,11 +33,15 @@ function isViewFormal(t: Type | null): boolean {
 	return f != null && f.kind == TypeKind.Span;
 }
 
+function isBorrowFormal(t: Type | null): boolean {
+	return t != null && t.kind == TypeKind.Borrow;
+}
+
 export function needsExclusivityCheck(call: Node): boolean {
 	const fnType = calledRoutineType(call);
 	if (fnType == null) return false;
 	for (const formal of fnType.typeChildren) {
-		if (isRefFormal(formal) || isViewFormal(formal)) return true;
+		if (isRefFormal(formal) || isViewFormal(formal) || isBorrowFormal(formal)) return true;
 	}
 	return false;
 }
@@ -204,10 +208,43 @@ function checkView(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: P
 	}
 }
 
+function elementOf(p: Place, elem: Type | null): Place {
+	const steps: PlaceStep[] = p.steps.slice();
+	steps.push({ kind: StepKind.Index, field: "", index: IndexKind.Unknown, constant: 0, indexSym: null, checked: false, inUnion: false, type: elem });
+	return { root: p.root, rootKind: p.rootKind, steps, aliasSteps: p.aliasSteps, written: p.written };
+}
+
+function borrowedPlaces(scope: PlaceScope, r: Passed): Place[] {
+	const own = placeOf(scope, r.node);
+	if (own != null) return own.root != null ? [own] : [];
+	const elem = skipModifier(r.formal)!.typeReturn;
+	return sourcesOf(scope, r.node).filter((p: Place): boolean => p.root != null).map((p: Place): Place => elementOf(p, elem));
+}
+
+function checkBorrow(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Passed[], ri: int32): void {
+	const r = passed[ri];
+	const g = calleeName(call);
+	for (const rp of borrowedPlaces(scope, r)) {
+		const b = bufferOf(rp);
+		if (b == null) continue;
+		for (let ai = ri + 1; ai < passed.length; ai += 1) {
+			const change = laterResize(ctx, scope, rp, b, passed[ai].node);
+			if (change == "") continue;
+			addOnce(ctx, `cannot pass '${pathText(r.node)}' as a Borrow to ${g}: a later argument ${change}, which moves the element — do that before the call, into a local`, r.node);
+			return;
+		}
+		if (calleeMayResize(ctx.dispatchRegistry, call, b.elem) && othersResize(scope, rp, b, passed, ri)) {
+			addOnce(ctx, `cannot pass '${pathText(r.node)}' as a Borrow to ${g}: it is an element of an array ${g} can reach another way and may resize or replace, which moves or frees the element — pass a copy, or read it before the call`, r.node);
+			return;
+		}
+	}
+}
+
 export function checkCallExclusivity(ctx: CheckerContext, scope: PlaceScope, call: Node): void {
 	const passed = passedOf(call);
 	for (let i = 0; i < passed.length; i += 1) {
 		if (isRefFormal(passed[i].formal)) checkRef(ctx, scope, call, passed, i);
 		else if (isViewFormal(passed[i].formal)) checkView(ctx, scope, call, passed, i);
+		else if (isBorrowFormal(passed[i].formal)) checkBorrow(ctx, scope, call, passed, i);
 	}
 }
