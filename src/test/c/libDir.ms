@@ -24,7 +24,7 @@ function storedCompiler(name: string): Stored {
 }
 
 function run(s: Stored, vars: string[]): string {
-	const r = execFileCapture("env", vars.concat(["MSC_NO_UPDATE_CHECK=1", s.compiler, "run", "--colors=off", "main.ms"]), s.work);
+	const r = execFileCapture("env", ["-u", "MSC_LIB_DIR"].concat(vars).concat(["MSC_NO_UPDATE_CHECK=1", s.compiler, "run", "--colors=off", "main.ms"]), s.work);
 	return r.ok ? r.value : "FAILED " + r.error.output + r.error.errorOutput;
 }
 
