@@ -35,6 +35,7 @@ import { SymSet, createSymSet, symSetAdd, symSetContains } from "../context";
 import { asyncIteratorYield, createPromise, createClosureType, createPtr, createPrimitive, voidType, booleanType, numberType, isAwaitable, awaitedType, isStructType } from "../../checker/types";
 import { StateCollector, allocState, splitStmts, convertDeclsToAssigns, localsSpanningStates, localsOutlivingSuspension, collectStateLocals, makeStateAssign, hasExcLanding, wrapExcRouting, makeCurExcDecl, containsYield, stdErrorType, spillAssignedYields, isAssignedYieldTemp, holdClosureEnv, refuseUnliftedClosure, outlivesSuspension } from "./generatorLower";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
+import { asyncGeneratorIter } from "./asyncDesugar";
 import { statementCanRaise } from "../../checker/raises";
 import { stmtCountAfter } from "../testUtil";
 
@@ -986,10 +987,8 @@ function rewriteAsyncFnBody(fn: Node, body: Node, fnReturnInner: Type | null, ke
 	if (body != null && body.kind != NodeKind.BlockStmt) {
 		throw "internal: async fn body reached asyncBridge un-normalized (expected BlockStmt)";
 	}
-	const iter = ctx.asyncGeneratorIters.get(fn);
-	if (iter != null) return rewriteAsyncGeneratorBody(body, iter, keptParams, ctx);
 	if (fn.nodeType != null && fn.nodeType.kind == TypeKind.Function && asyncIteratorYield(fn.nodeType.typeReturn) != null) {
-		throw new Error("internal: an async generator reached asyncBridge without the iterator its driver hands back");
+		return rewriteAsyncGeneratorBody(body, asyncGeneratorIter(body), keptParams, ctx);
 	}
 	if (body != null) keepOutOfTree(ctx, body);
 	if (!containsYield(body)) {

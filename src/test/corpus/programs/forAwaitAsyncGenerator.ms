@@ -4,6 +4,7 @@
 // @stdout: throw boom log=finally,finally,finally
 // @stdout: source failed: gen
 // @stdout: log=finally,finally,finally,finally
+// @stdout: method 3,4 static 5
 const log: string[] = [];
 
 async function value(n: int32): Promise<int32> {
@@ -30,6 +31,13 @@ async function* failing(): AsyncGenerator<int32> {
 	} finally {
 		log.push("finally");
 	}
+}
+
+class Steps {
+	from: int32;
+	constructor(from: int32) { this.from = from; }
+	async *count() { yield await value(this.from); yield this.from + 1; }
+	static async *one(): AsyncGenerator<int32> { yield 5; }
 }
 
 async function main(): Promise<void> {
@@ -62,6 +70,12 @@ async function main(): Promise<void> {
 		console.log(`source failed: ${(e as Error).message}`);
 	}
 	console.log(`log=${log.join(",")}`);
+
+	const steps: string[] = [];
+	for await (const n of new Steps(3).count()) steps.push(`${n}`);
+	let fixed = 0;
+	for await (const n of Steps.one()) fixed += n;
+	console.log(`method ${steps.join(",")} static ${fixed}`);
 }
 
 main();
