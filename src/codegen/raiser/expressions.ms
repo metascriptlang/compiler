@@ -1019,7 +1019,7 @@ function compilePackedExprRaw(s: RaiserCompState, node: Node, valueType: Type): 
 		}
 		let sym = call.callee.resolvedSym;
 		if (sym != null && sym.overloads.length > 0) sym = overloadAt(sym, resolveOverloadWinner(sym, call.resolvedOverloadIdx));
-		const idx = call.callee.kind == NodeKind.Identifier ? routineIndex(s, sym) : -1;
+		const idx = call.callee.kind == NodeKind.Identifier && mapKernelCall(node) == null ? routineIndex(s, sym) : -1;
 		const packed = s.funcMap.packed.get(idx);
 		if (packed != null && packed.shape.result.block) {
 			if (packed.resultType == null || typeKey(packed.resultType) != typeKey(valueType)) throw new Error("internal: packed source result schema mismatch");
