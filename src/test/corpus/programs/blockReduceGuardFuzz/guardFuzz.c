@@ -95,16 +95,16 @@ GF_SUM(I64, int64_t, 64, I16, int16_t, 16)
 GF_SUM(I64, int64_t, 64, I32, int32_t, 32)
 GF_SUM(I64, int64_t, 64, I64, int64_t, 64)
 
-#define GF_MAG(A, AT, AMIN, AMAX, UA, E, ET, EW) \
+#define GF_MAG(A, AT, AMIN, AMAX, UA, E, ET, UM) \
 static int gfMag##A##E(AT acc, gfArr##A##E a, int sub, AT* out, int64_t* at) { \
 	for (int64_t i = 0; i < a.len;) { \
 		int64_t e = msBlockEndOf(i, a.len, 1024); \
 		UA s = 0; \
-		ET m = 0; \
+		UM m = 0; \
 		for (int64_t j = i; j < e; j++) { \
 			ET x = a.p->data[j]; \
 			s += (UA)x; \
-			m |= (ET)(x ^ (x >> (EW - 1))); \
+			m |= msAbsOf_(UM, x); \
 		} \
 		int64_t hi = msBlockMagnitude(m); \
 		if (msBlockRangeFits(acc, e - i, -1 - hi, hi, sub, AMIN, AMAX)) { \
@@ -120,12 +120,50 @@ static int gfMag##A##E(AT acc, gfArr##A##E a, int sub, AT* out, int64_t* at) { \
 	*out = acc; \
 	return 0; \
 }
-GF_MAG(I8, int8_t, INT8_MIN, INT8_MAX, uint32_t, I8, int8_t, 8)
-GF_MAG(I16, int16_t, INT16_MIN, INT16_MAX, uint32_t, I16, int16_t, 16)
-GF_MAG(I32, int32_t, INT32_MIN, INT32_MAX, uint32_t, I16, int16_t, 16)
-GF_MAG(I32, int32_t, INT32_MIN, INT32_MAX, uint32_t, I32, int32_t, 32)
-GF_MAG(I64, int64_t, INT64_MIN, INT64_MAX, uint64_t, I32, int32_t, 32)
-GF_MAG(I64, int64_t, INT64_MIN, INT64_MAX, uint64_t, I64, int64_t, 64)
+GF_MAG(I8, int8_t, INT8_MIN, INT8_MAX, uint32_t, I8, int8_t, uint32_t)
+GF_MAG(I16, int16_t, INT16_MIN, INT16_MAX, uint32_t, I16, int16_t, uint32_t)
+GF_MAG(I32, int32_t, INT32_MIN, INT32_MAX, uint32_t, I16, int16_t, uint32_t)
+GF_MAG(I32, int32_t, INT32_MIN, INT32_MAX, uint32_t, I32, int32_t, uint32_t)
+GF_MAG(I64, int64_t, INT64_MIN, INT64_MAX, uint64_t, I32, int32_t, uint32_t)
+GF_MAG(I64, int64_t, INT64_MIN, INT64_MAX, uint64_t, I64, int64_t, uint64_t)
+
+#define GE_CASE(A, E, blk, acc, ...) do { \
+	ET##E##_ v[] = {__VA_ARGS__}; \
+	int64_t n = (int64_t)(sizeof(v) / sizeof(v[0])); \
+	gfArr##A##E a; \
+	a.p = malloc(sizeof(*a.p) + sizeof(v)); \
+	memcpy(a.p->data, v, sizeof(v)); \
+	a.len = n; \
+	for (int sub = 0; sub < 2; sub++) { \
+		AT##A##_ r1 = 0, r2 = 0; \
+		int64_t i1 = -1, i2 = -1; \
+		int s1 = gfRef##A##E(acc, a.p->data, n, sub, &r1, &i1); \
+		int s2 = blk(acc, a, sub, &r2, &i2); \
+		if (s1 != s2 || (!s1 && r1 != r2) || (s1 && i1 != i2)) bad++; \
+	} \
+	free(a.p); \
+} while (0)
+typedef int32_t ETI32_;
+typedef int64_t ETI64_;
+typedef int32_t ATI32_;
+typedef int64_t ATI64_;
+
+int64_t msTestBlockReduceEdgeMismatches(void) {
+	int64_t bad = 0;
+	GE_CASE(I64, I64, gfBlkI64I64, 0, INT64_MIN);
+	GE_CASE(I64, I64, gfBlkI64I64, -1, INT64_MIN, 0);
+	GE_CASE(I64, I64, gfBlkI64I64, 0, INT64_MIN + 1, INT64_MAX);
+	GE_CASE(I64, I64, gfMagI64I64, 0, INT64_MIN);
+	GE_CASE(I64, I64, gfMagI64I64, -1, INT64_MIN, 0);
+	GE_CASE(I64, I32, gfBlkI64I32, 0, INT32_MIN, INT32_MIN, INT32_MAX);
+	GE_CASE(I64, I32, gfMagI64I32, INT64_MAX - 1, INT32_MIN, 1);
+	GE_CASE(I32, I32, gfBlkI32I32, 0, INT32_MIN);
+	GE_CASE(I32, I32, gfBlkI32I32, -1, INT32_MIN, 0);
+	GE_CASE(I32, I32, gfMagI32I32, 0, INT32_MIN);
+	GE_CASE(I32, I32, gfMagI32I32, 1, INT32_MIN, -1);
+	GE_CASE(I32, I32, gfMagI32I32, 0, -1073741824, -1073741824);
+	return bad;
+}
 
 #define GF_DOT(T, ET, W) \
 typedef MS_ARRAY(ET) gfDot##T; \

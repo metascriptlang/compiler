@@ -1101,10 +1101,10 @@ function magnitudeBits(term: Symbol, nonNegative: boolean, loc: SourceLocation):
 	const t = term.symbolType!;
 	const k = peelToRepr(t)!.kind;
 	if (nonNegative || !isSignedKind(k)) return makeIdentResolved(term, loc);
-	const sign = makeIntNumber(bitsOfKind(k) - 1, loc);
-	sign.nodeType = t;
-	const fill = typed(makeBinary(makeIdentResolved(term, loc), ">>", sign, loc), t);
-	return typed(makeBinary(makeIdentResolved(term, loc), "^", fill, loc), t);
+	const u = wrappingSumType(t);
+	const negative = typed(makeBinary(makeIdentResolved(term, loc), "<", zero(t, loc), loc), booleanType());
+	const negated = typed(makeBinary(zero(u, loc), "-", makeHiddenStdConv(makeIdentResolved(term, loc), u, loc), loc), u);
+	return typed(makeConditional(negative, negated, makeHiddenStdConv(makeIdentResolved(term, loc), u, loc), loc), u);
 }
 
 function blockLow(hi: Symbol | null, nonNegative: boolean, r: Range | null, loc: SourceLocation): Node {

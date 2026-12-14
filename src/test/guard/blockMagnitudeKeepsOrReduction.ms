@@ -1,11 +1,11 @@
 // A checked int32 sum block ORs the magnitude of its terms into one word per block, and the loop vectorizes it as
-// an OR reduction of x ^ (x >> 31). Compiled at -O2, the optimized IR of the three loop functions in
-// fixtures/blockMagnitudeLoop.ms holds no vector freeze, which is what keeps the xor and the or of that
-// reduction fusable into one instruction per vector on a target with a three-input logic op.
+// an OR reduction of |x|. Compiled at -O2, the optimized IR of the three loop functions in
+// fixtures/blockMagnitudeLoop.ms holds a vector abs and no vector freeze, which is what keeps the check at two
+// operations per vector (abs, or) on NEON and AVX-512 alike.
 //
 // RED MEANS the helper that turns the OR word into a bound (msBlockMagnitude in runtime/core/checkedArith.h) tests
 // its argument for zero before counting leading zeros again, and the optimizer froze the OR reduction to
-// keep that test defined: entries() then pays 3 vector ops per vector for its check where keys() pays 2.
+// keep that test defined; or the term's magnitude went back to x ^ (x >> 31), 3 NEON ops per vector where |x| costs 2.
 
 import { execFileResult, cwd, exit, env } from "std/process";
 import { removeAll, ensureDir, readDir, readFile, exists } from "std/fs";
@@ -54,7 +54,7 @@ if (emit.exitCode != 0) {
 		for (const name of functions) {
 			const body = definition(ir, name);
 			if (body == "") report(`${name} is not defined in the optimized IR`);
-			else if (!body.includes("ashr <")) report(`${name}'s magnitude loop did not vectorize, so the check proves nothing`);
+			else if (!body.includes("@llvm.abs.v")) report(`${name}'s magnitude loop has no vector abs, so it did not vectorize |x|`);
 			else if (body.includes("freeze <")) report(`${name}'s loop freezes a vector: ${body.split("\n").filter((l: string): boolean => l.includes("freeze <"))[0].trim()}`);
 		}
 	}

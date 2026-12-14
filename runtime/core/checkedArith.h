@@ -221,7 +221,6 @@ static inline int msBlockFits_(uint64_t acc, uint64_t term, int64_t n, uint64_t 
 #define msAbsOf_(U, v) ((v) < 0 ? (U)0 - (U)(v) : (U)(v))
 #define msArrayData_(a) ((a).len > 0 ? (a).p->data : NULL)
 
-#define msOnesAbs_(x) ((x) ^ ((x) >> (sizeof(x) * 8 - 1)))
 #define MS_SUM_TRY_(A, AT, UA, AMAX, E, ET, UE) \
 static inline int msSumTry##A##E##_(AT* acc, int sub, int64_t len, const ET* p, int64_t b, int64_t e) { \
 	if (b < 0 || e > len || e <= b) return 0; \
@@ -229,12 +228,12 @@ static inline int msSumTry##A##E##_(AT* acc, int sub, int64_t len, const ET* p, 
 	UA s = 0; \
 	for (int64_t i = b; i < e; i++) { \
 		ET x = p[i]; \
-		o |= (UE)msOnesAbs_(x); \
+		o |= msAbsOf_(UE, x); \
 		s += (UA)(AT)x; \
 	} \
 	uint64_t a = msAbsOf_(uint64_t, *acc); \
 	int k = o == 0 ? 0 : 64 - __builtin_clzll((uint64_t)o); \
-	if (a > (uint64_t)(AMAX) || (uint64_t)(e - b) > ((uint64_t)(AMAX) - a) >> k) return 0; \
+	if (k > 63 || a > (uint64_t)(AMAX) || (uint64_t)(e - b) > ((uint64_t)(AMAX) - a) >> k) return 0; \
 	*acc = (AT)(sub ? (UA)*acc - s : (UA)*acc + s); \
 	return 1; \
 }
