@@ -2422,6 +2422,9 @@ graph_lanes_default() {
   case "$1" in Linux) printf '%s' "$GRAPH_LANES" ;; Darwin) printf '%s' "${GRAPH_LANES/ tsan/}" ;; MINGW*|MSYS*|CYGWIN*) printf '%s' "$GRAPH_LANES_WINDOWS" ;; esac
 }
 through_graph() { case " ${GATE_GRAPH_LANES:-} " in *" $1 "*) return 0 ;; esac; return 1; }
+# A part the host's memory pressure killed runs again; one its time limit killed exits 137 too, prints TIMEOUT after, and would
+# only time out again: the c tier did, to the lane limit, on d87 and on iter-fusion's Mac land (2026-12-14).
+killed_for_memory() { case "$(cat "$1.rc" 2>/dev/null)" in 137|143) ! grep -q '^TIMEOUT after ' "$1" ;; *) return 1 ;; esac; }
 
 graph_lane_log() {
   local dir=$1 lane=$2 f prc rc=0 seen=0 shard
@@ -3498,9 +3501,6 @@ run_wasmmix_lane() {
 }
 
 part_of() { printf '%s/%s.%s.part' "$OUT" "$1" "$(printf '%s' "$2" | tr '/.' '__')"; }
-# A part the host's memory pressure killed runs again; one its time limit killed exits 137 too, prints TIMEOUT after, and would
-# only time out again: the c tier did, to the lane limit, on d87 and on iter-fusion's Mac land (2026-12-14).
-killed_for_memory() { case "$(cat "$1.rc" 2>/dev/null)" in 137|143) ! grep -q '^TIMEOUT after ' "$1" ;; *) return 1 ;; esac; }
 
 run_test_lane() {
   local rc=0 f shard part jobs="src/index.ms -" noresult=" "
