@@ -119,10 +119,45 @@ export class KeptRaiseWalk {
 	callValues: int32[] = [];
 	writes: Symbol[] = [];
 	writeValues: (Node | null)[] = [];
+	classes: int32[] = [];
+	settled: SettledRaises | null = null;
+}
+
+// A held unit's call verdicts from the build that last marked its tree, with the whole-program facts they were classified from.
+export class SettledRaises {
+	verdicts: CallRaise[] = [];
+	targets: (Symbol | null)[] = [];
+	destroys: int32[] = [];       // per call: index in `consulted` of the routine its destroy edge reaches, -1 none
+	consulted: Cursor<Readonly<Symbol>>[] = [];
+	facts: string[] = [];
+	bounds: int32[] = [];         // per consulted symbol: index of the closure it is bound to, -1 none
+	destroyTypes: Cursor<Readonly<Type>>[] = [];
+	destroyOps: int32[] = [];     // per destroy type: index of the op found for it, -1 none
+	finals: Symbol[] = [];
+	finalRaises: boolean[] = [];
+}
+
+class HeldUnit {
+	walk: KeptRaiseWalk;
+	unit: int32;
+	routineAt: int32;
+	callAt: int32;
+	constructor(walk: KeptRaiseWalk, unit: int32, routineAt: int32, callAt: int32) {
+		this.walk = walk;
+		this.unit = unit;
+		this.routineAt = routineAt;
+		this.callAt = callAt;
+	}
 }
 
 let _walkRepeated = false;
 let _walkWrites: KeptRaiseWalk | null = null;
+let _settle = false;
+let _callees: Cursor<Readonly<Symbol>>[] = [];
+let _callCallees: int32[] = [];
+let _heldUnits: HeldUnit[] = [];
+let _settledUnits: HeldUnit[] = [];
+let _leftMarked: boolean[] = [];
 let _finallyUnit: int32 = -1;
 let _liftedOpsRaise: boolean = true;
 
@@ -405,6 +440,10 @@ function resetWalk(): void {
 	_stoodRowKeys = new HashMap<RoutineInfo, string>();
 	_stoodUnits = [];
 	_opKeysNow = null;
+	_callees = [];
+	_callCallees = [];
+	_heldUnits = [];
+	_settledUnits = [];
 }
 
 function ownsRoutine(node: Node): boolean {
@@ -514,7 +553,10 @@ function walkProgram(node: Node): void {
 // A unit whose walk repeated a body another unit walked first depends on that unit, so it is held only when its walk stood alone.
 function walkKeptUnit(program: Node, unit: int32, kept: HashMap<Node, KeptRaiseWalk>, next: HashMap<Node, KeptRaiseWalk>): void {
 	const held = kept.get(program) ?? null;
-	if (held != null && replayKeptWalk(held, unit)) {
+	if (held != null && !heldRoutinesSeen(held)) {
+		const r0 = replayKeptRoutines(held, unit);
+		if (_settle && held.settled != null) _settledUnits.push(new HeldUnit(held, unit, r0, -1));
+		else replayKeptCalls(held, unit, r0);
 		next.set(program, held);
 		return;
 	}
@@ -522,6 +564,7 @@ function walkKeptUnit(program: Node, unit: int32, kept: HashMap<Node, KeptRaiseW
 	const r0 = _order.length;
 	const c0 = _calls.length;
 	const v0 = _statementValues.length;
+	const k0 = _walkedClasses.length;
 	const made = new KeptRaiseWalk();
 	_walkRepeated = false;
 	_walkWrites = made;
@@ -542,18 +585,31 @@ function walkKeptUnit(program: Node, unit: int32, kept: HashMap<Node, KeptRaiseW
 		made.callOwners.push(_callOwners[i] < 0 ? -1 : (_callOwners[i] - r0) as int32);
 		made.callValues.push(_callValues[i] < 0 ? -1 : (_callValues[i] - v0) as int32);
 	}
+	for (let i = k0; i < _walkedClasses.length; i += 1) made.classes.push((_walkedClasses[i].id - r0) as int32);
+	if (_settle) _heldUnits.push(new HeldUnit(made, unit, r0, c0));
 	next.set(program, made);
 }
 
-function replayKeptWalk(held: KeptRaiseWalk, unit: int32): boolean {
-	for (const sym of held.routines) if (_routines.has(sym)) return false;
+function heldRoutinesSeen(held: KeptRaiseWalk): boolean {
+	for (const sym of held.routines) if (_routines.has(sym)) return true;
+	return false;
+}
+
+function replayKeptRoutines(held: KeptRaiseWalk, unit: int32): int32 {
 	const r0 = _order.length;
-	const v0 = _statementValues.length;
 	for (let i = 0; i < held.routines.length; i += 1) {
 		const info: RoutineInfo = { id: _order.length, sym: held.routines[i], unit: unit, raises: held.routineRaises[i], readsErrorFlag: held.routineReads[i], callers: [], destroyCallers: [] };
 		_routines.set(info.sym, info);
 		_order.push(info);
 	}
+	for (let i = 0; i < held.writes.length; i += 1) noteTempWrite(held.writes[i], held.writeValues[i]);
+	for (const at of held.classes) _walkedClasses.push(_order[r0 + at]);
+	return r0 as int32;
+}
+
+function replayKeptCalls(held: KeptRaiseWalk, unit: int32, r0: int32): void {
+	if (_settle) _heldUnits.push(new HeldUnit(held, unit, r0, _calls.length as int32));
+	const v0 = _statementValues.length;
 	for (let i = 0; i < held.values.length; i += 1) {
 		_statementValues.push(held.values[i]);
 		_valueParents.push(held.valueParents[i] < 0 ? -1 : (v0 + held.valueParents[i]) as int32);
@@ -565,9 +621,8 @@ function replayKeptWalk(held: KeptRaiseWalk, unit: int32): boolean {
 		_callValues.push(held.callValues[i] < 0 ? -1 : (v0 + held.callValues[i]) as int32);
 		_callOwners.push(held.callOwners[i] < 0 ? -1 : (r0 + held.callOwners[i]) as int32);
 		_callUnits.push(unit);
+		if (_settle) held.calls[i].flags = held.calls[i].flags.excl(NodeFlag.RaisingCall).excl(NodeFlag.NonRaisingCall);
 	}
-	for (let i = 0; i < held.writes.length; i += 1) noteTempWrite(held.writes[i], held.writeValues[i]);
-	return true;
 }
 
 function classifyWalkedCalls(propagate: boolean): void {
@@ -575,6 +630,8 @@ function classifyWalkedCalls(propagate: boolean): void {
 		const call = _calls[i];
 		const isNew = call.kind == NodeKind.NewExpr;
 		const callee = isNew ? newTarget(call) : walkedClassBaseOfSuperCall(call, _callOwners[i]) ?? calleeTarget(_tables, call, _callUnits[i]);
+		if (callee != null) _callees.push(callee!);
+		_callCallees.push(callee != null ? (_callees.length - 1) as int32 : -1);
 		const classified = isNew ? classifyNew(call) : classifyCallTo(call, callee);
 		const reached = classified == CallRaise.AsBody ? _routines.get(callee!) : null;
 		const apart = reached != null && reloadsApart(reached, _callUnits[i]);
@@ -634,6 +691,174 @@ function raiseValue(index: int32): void {
 		_valueRaises[v] = true;
 		v = _valueParents[v];
 	}
+}
+
+const FACT_FLAGS: SymbolFlag[] = [SymbolFlag.Throws, SymbolFlag.DestroyOp, SymbolFlag.NeverRaises, SymbolFlag.ImportC, SymbolFlag.Async, SymbolFlag.StateMachine, SymbolFlag.OverloadSig, SymbolFlag.ClassInit];
+
+// Every whole-program fact classifyCallTo, calleeTarget and classifyNew read about a symbol: a read added there must be added here
+// (or to boundTarget / the destroy types), or a settled unit keeps a stale verdict; checkSettledRaises catches the miss.
+function raiseFactOf(sym: Readonly<Symbol>, unit: int32): string {
+	let text = "";
+	for (const flag of FACT_FLAGS) text += hasFlag(sym, flag) ? "1" : "0";
+	const routine = _routines.get(sym);
+	return `${text}${_tables.bodies.has(sym) ? 1 : 0}${isDispatched(sym) ? 1 : 0}${routine == null ? "-" : reloadsApart(routine, unit) ? "a" : "b"}`;
+}
+
+function boundTarget(tables: Readonly<RaiseTables>, sym: Readonly<Symbol>, unit: int32): Readonly<Symbol | null> {
+	const bound = tables.closureTargets.readonlyGet(sym);
+	return bound != null && tables.tempWrites.readonlyGet(sym) == 1 && !writtenApart(tables, sym, unit) ? tables.closureTargets.readonlyGet(sym) : null;
+}
+
+function sameSymbolAt(s: SettledRaises, at: int32, sym: Readonly<Symbol | null>): boolean {
+	return at < 0 ? sym == null : sym != null && s.consulted[at] === sym;
+}
+
+function destroyArgType(call: Readonly<Node>): Readonly<Type | null> {
+	if (call.kind != NodeKind.CallExpr) return null;
+	const d = call.data as CallExprData;
+	const sym = d.callee.resolvedSym;
+	if (sym == null || !hasFlag(sym, SymbolFlag.DestroyOp) || d.arguments.length == 0) return null;
+	if (_tables.bodies.has(sym) && !hasFlag(sym, SymbolFlag.ImportC)) return null;
+	return d.arguments[0].nodeType;
+}
+
+function settledHolds(s: SettledRaises, unit: int32): boolean {
+	for (let i = 0; i < s.consulted.length; i += 1) {
+		if (raiseFactOf(s.consulted[i], unit) != s.facts[i]) return false;
+		if (!sameSymbolAt(s, s.bounds[i], boundTarget(_tables, s.consulted[i], unit))) return false;
+	}
+	for (let i = 0; i < s.destroyTypes.length; i += 1) if (!sameSymbolAt(s, s.destroyOps[i], releasedTypeDestroy(_tables.ops, _tables.roots, s.destroyTypes[i]))) return false;
+	return true;
+}
+
+function standSettledUnits(): void {
+	const standing: HeldUnit[] = [];
+	for (const u of _settledUnits) {
+		if (settledHolds(u.walk.settled!, u.unit)) standing.push(u);
+		else replayKeptCalls(u.walk, u.unit, u.routineAt);
+	}
+	_settledUnits = standing;
+}
+
+function settledEdges(): void {
+	for (const u of _settledUnits) {
+		const s = u.walk.settled!;
+		for (let i = 0; i < s.verdicts.length; i += 1) {
+			const owner = u.walk.callOwners[i];
+			if (owner < 0) continue;
+			const target = s.targets[i];
+			noteVerdict(s.verdicts[i], target != null ? _routines.get(target)!.id : -1, u.routineAt + owner);
+			if (s.destroys[i] >= 0) noteDestroyCaller(s.consulted[s.destroys[i]], u.routineAt + owner, u.unit);
+		}
+	}
+}
+
+function markSettledUnits(): void {
+	for (const u of _settledUnits) {
+		const s = u.walk.settled!;
+		let same = true;
+		for (let j = 0; j < s.finals.length && same; j += 1) same = _routines.get(s.finals[j])!.raises == s.finalRaises[j];
+		if (same) {
+			while (_leftMarked.length <= u.unit) _leftMarked.push(false);
+			_leftMarked[u.unit] = true;
+			continue;
+		}
+		const walk = u.walk;
+		const valueRaises: boolean[] = walk.values.map((v: Node): boolean => false);
+		for (let i = 0; i < walk.calls.length; i += 1) {
+			const verdict = s.verdicts[i];
+			const target = s.targets[i];
+			const raises = verdict == CallRaise.Can || (verdict == CallRaise.AsBody && (target == null || _routines.get(target)!.raises));
+			walk.calls[i].flags = walk.calls[i].flags.excl(NodeFlag.RaisingCall).excl(NodeFlag.NonRaisingCall).incl(raises ? NodeFlag.RaisingCall : NodeFlag.NonRaisingCall);
+			let v = raises ? walk.callValues[i] : -1;
+			while (v >= 0 && !valueRaises[v]) {
+				valueRaises[v] = true;
+				v = walk.valueParents[v];
+			}
+		}
+		for (let i = 0; i < walk.values.length; i += 1) {
+			const raises = valueRaises[i];
+			walk.values[i].flags = walk.values[i].flags.excl(raises ? NodeFlag.CannotRaise : NodeFlag.CanRaise).incl(raises ? NodeFlag.CanRaise : NodeFlag.CannotRaise);
+		}
+		for (let j = 0; j < s.finals.length; j += 1) s.finalRaises[j] = _routines.get(s.finals[j])!.raises;
+	}
+}
+
+function settleHeldUnits(): void {
+	for (const u of _heldUnits) {
+		const s = new SettledRaises();
+		const at = new HashMap<Cursor<Readonly<Symbol>>, int32>();
+		const consult = (sym: Readonly<Symbol | null>): int32 => {
+			if (sym == null) return -1;
+			const seen = at.get(sym!);
+			if (seen != null) return seen;
+			const index = s.consulted.length as int32;
+			at.set(sym!, index);
+			s.consulted.push(sym!);
+			s.facts.push(raiseFactOf(sym!, u.unit));
+			s.bounds.push(-1);
+			s.bounds[index] = consult(boundTarget(_tables, sym!, u.unit));
+			return index;
+		};
+		const finalSeen = new HashSet<Symbol>();
+		for (let i = 0; i < u.walk.calls.length; i += 1) {
+			const g = u.callAt + i;
+			const call = _calls[g];
+			const isNew = call.kind == NodeKind.NewExpr;
+			const target = _callTargets[g] >= 0 ? _order[_callTargets[g]] : null;
+			s.verdicts.push(_callVerdicts[g]);
+			s.targets.push(target != null ? target.sym : null);
+			const callee = _callCallees[g] >= 0 ? consult(_callees[_callCallees[g]]) : -1;
+			s.destroys.push(_callOwners[g] >= 0 && !isNew && isDestroyCall(call) ? callee : -1);
+			if (isNew) {
+				consult(call.resolvedSym);
+				const named = (call.data as NewExprData).newCallee;
+				if (named != null) consult(named.resolvedSym);
+			} else consult((call.data as CallExprData).callee.resolvedSym);
+			const released = destroyArgType(call);
+			if (released != null) {
+				s.destroyTypes.push(released!);
+				s.destroyOps.push(consult(releasedTypeDestroy(_tables.ops, _tables.roots, released!)));
+			}
+			if (target != null && !finalSeen.has(target.sym)) {
+				finalSeen.add(target.sym);
+				s.finals.push(target.sym);
+				s.finalRaises.push(target.raises);
+			}
+		}
+		u.walk.settled = s;
+	}
+}
+
+let _checkSettled = false;
+
+export function checkSettledRaises(on: boolean): void {
+	_checkSettled = on;
+}
+
+function checkSettledUnits(): void {
+	for (const u of _settledUnits) {
+		const s = u.walk.settled!;
+		for (let i = 0; i < u.walk.calls.length; i += 1) {
+			const call = u.walk.calls[i];
+			const owner = u.walk.callOwners[i] < 0 ? -1 : (u.routineAt + u.walk.callOwners[i]) as int32;
+			const isNew = call.kind == NodeKind.NewExpr;
+			const callee = isNew ? newTarget(call) : walkedClassBaseOfSuperCall(call, owner) ?? calleeTarget(_tables, call, u.unit);
+			const classified = isNew ? classifyNew(call) : classifyCallTo(call, callee);
+			const reached = classified == CallRaise.AsBody ? _routines.get(callee!) : null;
+			const apart = reached != null && reloadsApart(reached, u.unit);
+			const verdict = apart ? CallRaise.Can : classified;
+			const target = apart ? null : reached;
+			const raises = verdict == CallRaise.Can || (verdict == CallRaise.AsBody && (target == null || target.raises));
+			const where = `unit ${u.unit} ${call.location.line}:${call.location.column}`;
+			if (verdict != s.verdicts[i] || (target != null ? target.sym : null) !== s.targets[i]) throw new Error(`internal: the settled call at ${where} keeps another verdict than the whole walk gives`);
+			if (!call.flags.has(raises ? NodeFlag.RaisingCall : NodeFlag.NonRaisingCall) || call.flags.has(raises ? NodeFlag.NonRaisingCall : NodeFlag.RaisingCall)) throw new Error(`internal: the settled call at ${where} keeps raising=${!raises}, the whole walk gives raising=${raises}`);
+		}
+	}
+}
+
+export function raiseUnitsLeftMarked(): boolean[] {
+	return _leftMarked;
 }
 
 function markWalkedCalls(fromRows: boolean[] | null): void {
@@ -1302,7 +1527,7 @@ export function raiseRowUnitsCollected(): int32 {
 // With `rowUnits` the rows are collected only for the units it names, the ones whose unit file is written; the reads oracle collects every unit.
 // With `kept`, a kept session's walks by tree: a unit whose tree the session held at the last build takes that walk instead of walking the tree, and `kept` is left holding this build's trees.
 // The rows the oracle and a stored unit take are made by the walk, so a build that makes them walks every tree.
-export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = [], unitPaths: string[] = [], pass: string = "raises", rowUnits: HashSet<string> | null = null, views: HashSet<string>[] = [], stood: (StoodRaises | null)[] = [], kept: HashMap<Node, KeptRaiseWalk> | null = null): void {
+export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = [], unitPaths: string[] = [], pass: string = "raises", rowUnits: HashSet<string> | null = null, views: HashSet<string>[] = [], stood: (StoodRaises | null)[] = [], kept: HashMap<Node, KeptRaiseWalk> | null = null, settle: boolean = false): void {
 	resetRaises(dispatchRegistry);
 	resetWalk();
 	_classesHoldRoutines = classesHoldRoutines;
@@ -1314,7 +1539,9 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	_keptCallFlags = null;
 	if (stood.length > 0 && (stood.length != programs.length || (pass != "raises" && pass != "raisesB") || classesHoldRoutines)) throw new Error(`internal: raises inference given ${stood.length} standing units for ${programs.length} units in its ${pass} pass`);
 	const fWalk = flowStart();
-	const keptOn = kept != null && !classesHoldRoutines && stood.length == 0 && !lowerRowsOn();
+	const keptOn = kept != null && stood.length == 0 && !lowerRowsOn();
+	_settle = keptOn && settle && !lowerReadsOn() && !lowerOracleOn() && !settleFromRows();
+	_leftMarked = [];
 	const keptNext = new HashMap<Node, KeptRaiseWalk>();
 	for (let unit: int32 = 0; unit < programs.length; unit += 1) {
 		const standing = stood.length > 0 ? stood[unit] : null;
@@ -1340,6 +1567,7 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 		_tables.bodies.add(info.sym);
 		_tables.bodyUnits.set(info.sym, info.unit);
 	}
+	if (_settle) standSettledUnits();
 	flowStop(`${pass}.walk`, fWalk);
 	const fCollect = flowStart();
 	const fromRows = settleFromRows() && pass == "raises" && !classesHoldRoutines && reloadable.length == 0;
@@ -1355,6 +1583,7 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	unseenOrRaisingBaseRaisesDerived();
 	classifyWalkedCalls(!fromRows);
 	standEdges();
+	if (_settle) settledEdges();
 	flowStop(`${pass}.classify`, fClassify);
 	const fSpread = flowStart();
 	if (fromRows) {
@@ -1392,6 +1621,8 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 		_marking = _marksOn && pass != "raises";
 		_markUnitCount = programs.length as int32;
 		markWalkedCalls(null);
+		if (_settle) markSettledUnits();
+		if (_settle && _checkSettled) checkSettledUnits();
 		flowStop(`${pass}.mark`, fMark);
 		const callFlags = pass == "raisesB" && stood.length > 0 ? stoodCallMarks(stood) : null;
 		_keptCallFlags = callFlags;
@@ -1410,6 +1641,13 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 		if (isLiftedOp(info.sym) && info.raises) _liftedOpsRaise = true;
 		if (isLiftedOp(info.sym)) info.sym.symFlags = info.raises ? info.sym.symFlags.excl(SymbolFlag.NeverRaises) : info.sym.symFlags.incl(SymbolFlag.NeverRaises);
 	}
+	if (_settle) {
+		const fSettle = flowStart();
+		settleHeldUnits();
+		flowStop(`${pass}.settle`, fSettle);
+		flowTally(`${pass}.settled`, _leftMarked.filter((left: boolean): boolean => left).length);
+	}
+	_settle = false;
 	if (rows != null && unitPaths.length == programs.length) for (let unit = 0; unit < rows.length; unit += 1) if (wanted == null || wanted[unit]) recordUnitFacts(pass, unitPaths[unit], rows[unit]);
 	if (rows != null && unitPaths.length == programs.length) for (let unit = 0; unit < stood.length; unit += 1) if (stood[unit] != null) recordUnitFacts(pass, unitPaths[unit], stood[unit]!.rows);
 	if (pass == "raises" && lowerReadsOn() && unitPaths.length == programs.length) recordRaiseReads(unitPaths);

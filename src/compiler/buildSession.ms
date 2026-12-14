@@ -139,6 +139,7 @@ export class RaiserUnitMemo {
 	clonedFns: Symbol[] = [];
 	calls: Node[] = [];
 	raises: string = "";
+	raiseWalk: KeptRaiseWalk | null = null; // the raise walk and settled verdicts of `unanalyzed`, taken again while this memo is reused
 	dispatch: DispatchFamilyRead[] = [];
 	reads: string[] = [];                // the modules whose bodies or lowered facts its lowering, analysis and chunk read
 	chunk: RaiserChunk | null = null;

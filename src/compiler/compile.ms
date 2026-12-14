@@ -68,7 +68,7 @@ import { genTestDispatcher } from "../codegen/c/test";
 import { registerCoreParsers } from "../parser/statements/core";
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { computeAliveSet, reachRowModulesExtracted, StoredReach, HeldDecls, topDeclRows } from "../checker/reachability";
-import { inferRaises, raiseRowUnitsCollected, StoodRaises, UnitKeys, captureStoodRaiseReads, raiseProducts, markStoodUnit, captureRaiseMarks, raiseMarks, keepRaiseRowsB, standingCallFlags, checkStoodTree } from "../checker/raises";
+import { inferRaises, raiseRowUnitsCollected, StoodRaises, UnitKeys, captureStoodRaiseReads, raiseProducts, markStoodUnit, captureRaiseMarks, raiseMarks, keepRaiseRowsB, standingCallFlags, checkStoodTree, KeptRaiseWalk, raiseUnitsLeftMarked } from "../checker/raises";
 import { collectFreestandingAsync, collectWritableModuleBindings, emptyTopLevelMessage, freestandingAsyncLoc, refusesAsync, topLevelCallsAnything, writableModuleBindingMessage, FREESTANDING_ASYNC_MSG } from "../checker/freestanding";
 import { refuseSyncAwaitOnJs } from "../checker/syncAwait";
 import { refusePointerOpsOnJs } from "../checker/byteViews";
@@ -8946,13 +8946,24 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 		}
 		flowStop("r.lower", fLower);
 		const fRaises = flowStart();
-		if (reuse != null) for (let i = 0; i < unitPaths.length; i += 1) if (reuse.clean[i]) clearRaiseVerdicts(reuse.memos[i]!.calls);
-		if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path) && chunkReloadsApart(path)));
-		else if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true);
-		flowStop("r.raises", fRaises);
+		const walks = reuse != null ? new HashMap<Node, KeptRaiseWalk>() : null;
 		if (reuse != null) {
 			for (let i = 0; i < unitPaths.length; i += 1) {
+				if (!reuse.clean[i]) continue;
+				const memo = reuse.memos[i]!;
+				if (memo.raiseWalk != null) walks!.set(memo.unanalyzed, memo.raiseWalk!);
+				else clearRaiseVerdicts(memo.calls);
+			}
+		}
+		if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path) && chunkReloadsApart(path)), [], "raises", null, [], [], walks, true);
+		else if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true, [], [], "raises", null, [], [], walks, true);
+		if (reuse != null) for (let i = 0; i < unitPaths.length; i += 1) if (reuse.clean[i]) reuse.memos[i]!.raiseWalk = walks!.get(reuse.memos[i]!.unanalyzed) ?? null;
+		flowStop("r.raises", fRaises);
+		if (reuse != null) {
+			const leftMarked = raiseUnitsLeftMarked();
+			for (let i = 0; i < unitPaths.length; i += 1) {
 				if (reuse.clean[i]) {
+					if (i < leftMarked.length && leftMarked[i]) continue;
 					if (raiseVerdicts(reuse.memos[i]!.calls) != reuse.memos[i]!.raises) moved.push(unitPaths[i]);
 				} else reuse.lowered[i]!.raises = raiseVerdicts(raiseCalls(lowered[i]));
 			}
