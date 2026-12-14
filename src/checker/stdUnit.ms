@@ -75,6 +75,7 @@ import { ResolverConfig } from "../module/resolver";
 import { defineIdentity } from "../compiler/defines";
 import { globalCacheRoot } from "../utils/cachePaths";
 import { resolveRuntimeDir } from "../utils/path";
+import { Atomic } from "std/atomic";
 import { markUsed, nowSeconds, publishRows, checkedRowPayload, ROW_SEAL_BYTES } from "../utils/stampDirs";
 export { publishRows, checkedRowPayload } from "../utils/stampDirs";
 import { hashContent } from "../utils/contentHash";
@@ -379,42 +380,46 @@ export function stdUnitStoreOff(): boolean {
 	return unitDir() == "";
 }
 
-let _state = "off";
-let _keyMs: float64 = 0;
-let _loadMs: float64 = 0;
-let _writeMs: float64 = 0;
-let _bytes: int64 = 0;
-const _reasons: Map<string, int32> = new Map<string, int32>();
+// What the std unit did for one check session, printed on the `stdUnit:` line of `--time`.
+export class StdUnitStats {
+	state: string = "off";
+	keyMs: float64 = 0;
+	loadMs: float64 = 0;
+	writeMs: float64 = 0;
+	bytes: int64 = 0;
+	reasons: Map<string, int32> = new Map<string, int32>();
+}
 
-function note(state: string, reason: string): void {
-	_state = state;
+function note(stats: StdUnitStats, state: string, reason: string): void {
+	stats.state = state;
 	if (reason == "") return;
 	const label = `${state}: ${reason}`;
-	_reasons.set(label, (_reasons.get(label) ?? 0) + 1);
+	stats.reasons.set(label, (stats.reasons.get(label) ?? 0) + 1);
 }
 
-export function noteStdUnitRefused(reason: string): void {
-	note("refused", reason);
+export function noteStdUnitRefused(stats: StdUnitStats, reason: string): void {
+	note(stats, "refused", reason);
 }
 
-export function stdUnitReport(): string {
-	let out = `state=${_state} key=${_keyMs}ms load=${_loadMs}ms write=${_writeMs}ms bytes=${_bytes}`;
-	for (const [label, count] of _reasons) out = `${out} [${label}]x${count}`;
+export function stdUnitReport(stats: StdUnitStats): string {
+	let out = `state=${stats.state} key=${stats.keyMs}ms load=${stats.loadMs}ms write=${stats.writeMs}ms bytes=${stats.bytes}`;
+	for (const [label, count] of stats.reasons) out = `${out} [${label}]x${count}`;
 	return out;
 }
 
-export function stdUnitTimeKey(started: float64): void {
-	_keyMs = _keyMs + (performance.now() - started);
+export function stdUnitTimeKey(stats: StdUnitStats, started: float64): void {
+	stats.keyMs = stats.keyMs + (performance.now() - started);
 }
 
-let _graphChecks: int32 = 0;
+// Counted for the process, because the tables processFreshness reads are the process's.
+let _graphChecks = Atomic.create<int32>(0);
 
 export function noteGraphCheck(): void {
-	_graphChecks += 1;
+	_graphChecks.fetchAdd(1 as int32);
 }
 
 export function processFreshness(registry: DispatchRegistry | null): string {
-	if (_graphChecks > 0) return "this process ran an earlier graph check";
+	if (_graphChecks.load() > 0) return "this process ran an earlier graph check";
 	if (maybeCacheSize() != 0) return "the Maybe cache is not empty";
 	if (duVariantsSinceReset() != 0) return "the union variant registry holds more than a reset leaves";
 	if (ctorVariantRoutines().length != 0) return "the constructor variant table is not empty";
@@ -1571,7 +1576,7 @@ function putInstCache(o: UnitOut, headTag: string, rowTag: string, cache: HashMa
 	}
 }
 
-export function writeStdUnit(u: StdUnitInput): string {
+export function writeStdUnit(u: StdUnitInput, stats: StdUnitStats): string {
 	const started = performance.now();
 	const path = unitPath(u.keyText);
 	if (path == "") return "the global cache is off";
@@ -1598,16 +1603,16 @@ export function writeStdUnit(u: StdUnitInput): string {
 		o.fail(`the writer threw: ${(e as Error).message}`);
 	}
 	if (o.problem != "") {
-		_writeMs = _writeMs + (performance.now() - started);
+		stats.writeMs = stats.writeMs + (performance.now() - started);
 		return o.problem;
 	}
 	ensureDir(unitDir());
 	const written = publishRows(path, blob);
-	_writeMs = _writeMs + (performance.now() - started);
+	stats.writeMs = stats.writeMs + (performance.now() - started);
 	if (!written) return "the unit could not be published";
-	_bytes = (blob.byteLength + ROW_SEAL_BYTES) as int64;
+	stats.bytes = (blob.byteLength + ROW_SEAL_BYTES) as int64;
 	u.symbols = o.w.syms;
-	note("written", "");
+	note(stats, "written", "");
 	return "";
 }
 
@@ -2806,24 +2811,24 @@ function decodeUnit(u: UnitIn, db: TransAmDb, graph: ModuleGraph): StdUnitLoaded
 	return out;
 }
 
-function loadMiss(started: float64, why: string): StdUnitLoaded | null {
-	_loadMs = _loadMs + (performance.now() - started);
-	note("miss", why);
+function loadMiss(stats: StdUnitStats, started: float64, why: string): StdUnitLoaded | null {
+	stats.loadMs = stats.loadMs + (performance.now() - started);
+	note(stats, "miss", why);
 	return null;
 }
 
-export function loadStdUnit(keyText: string, db: TransAmDb, graph: ModuleGraph): StdUnitLoaded | null {
+export function loadStdUnit(keyText: string, db: TransAmDb, graph: ModuleGraph, stats: StdUnitStats): StdUnitLoaded | null {
 	const started = performance.now();
 	const path = unitPath(keyText);
-	if (path == "") return loadMiss(started, "the global cache is off");
-	if (db.exportRegistry.entries.length != 0 || db.dispatchRegistry.entries.length != 0 || db.contexts.size != 0) return loadMiss(started, "the db already holds checks");
+	if (path == "") return loadMiss(stats, started, "the global cache is off");
+	if (db.exportRegistry.entries.length != 0 || db.dispatchRegistry.entries.length != 0 || db.contexts.size != 0) return loadMiss(stats, started, "the db already holds checks");
 	const stored = try readFile(path) catch "";
-	if (stored == "") return loadMiss(started, "no unit");
+	if (stored == "") return loadMiss(stats, started, "no unit");
 	if (env.get("MSC_STD_UNIT_PHASES") != "") console.log(`    stdUnit phases: read=${performance.now() - started}ms`);
 	const header = unitHeader(keyText);
-	if (!stored.startsWith(header)) return loadMiss(started, "a foreign or mismatched unit");
+	if (!stored.startsWith(header)) return loadMiss(stats, started, "a foreign or mismatched unit");
 	const body = checkedRowPayload(stored);
-	if (body == null) return loadMiss(started, "the unit payload checksum does not match");
+	if (body == null) return loadMiss(stats, started, "the unit payload checksum does not match");
 	if (env.get("MSC_STD_UNIT_PHASES") != "") console.log(`    stdUnit phases: verified=${performance.now() - started}ms`);
 	const u = new UnitIn(body);
 	u.rd.pos = header.byteLength as int32;
@@ -2833,12 +2838,12 @@ export function loadStdUnit(keyText: string, db: TransAmDb, graph: ModuleGraph):
 	} catch (e) {
 		u.miss(`the reader threw: ${(e as Error).message}`);
 	}
-	if (u.problem != "") return loadMiss(started, u.problem);
+	if (u.problem != "") return loadMiss(stats, started, u.problem);
 	if (env.get("MSC_STD_UNIT_PHASES") != "") console.log(`    stdUnit phases: decoded=${performance.now() - started}ms`);
 	markUsed(path, nowSeconds());
-	_bytes = stored.byteLength as int64;
-	_loadMs = _loadMs + (performance.now() - started);
-	note("hit", "");
+	stats.bytes = stored.byteLength as int64;
+	stats.loadMs = stats.loadMs + (performance.now() - started);
+	note(stats, "hit", "");
 	return loaded;
 }
 
@@ -2848,7 +2853,7 @@ export function replayStdUnitBuildTables(loaded: StdUnitLoaded): void {
 	replayOpCanonRows(loaded.opCanon);
 }
 
-export function applyStdUnit(loaded: StdUnitLoaded, db: TransAmDb, graph: ModuleGraph): void {
+export function applyStdUnit(loaded: StdUnitLoaded, db: TransAmDb, graph: ModuleGraph, stats: StdUnitStats): void {
 	const started = performance.now();
 	applyWellKnown(loaded.wellKnown);
 	replayMaybeCache(loaded.maybeKeys, loaded.maybeTypes);
@@ -2882,7 +2887,7 @@ export function applyStdUnit(loaded: StdUnitLoaded, db: TransAmDb, graph: Module
 		const last = loaded.modules[loaded.modules.length - 1];
 		enterComptimeOuter(last.ctx, last.program);
 	}
-	_loadMs = _loadMs + (performance.now() - started);
+	stats.loadMs = stats.loadMs + (performance.now() - started);
 }
 
 export function adoptStdUnitTarget(loaded: StdUnitLoaded): void {

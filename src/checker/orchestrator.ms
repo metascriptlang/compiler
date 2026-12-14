@@ -30,7 +30,7 @@ import { createTransAmDb, dbSetResolverConfig, dbBindGraph, dbTypeCheck, dbCheck
 import { opMark, opsFrom, replayOps, KeyedOp, typeKey } from "../codegen/c/types";
 import { HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes, heldNotesText } from "./types";
 import { dbJudgeConsts } from "../compiler/transam/index";
-import { StdUnitInput, StdUnitModule, StdUnitLoaded, replayStdUnitBuildTables, stdUnitRequested, stdUnitStoreOff, processFreshness, engineMark, noteGraphCheck, noteStdUnitRefused, stdUnitKeyText, stdUnitTimeKey, stdUnitReport, loadStdUnit, applyStdUnit, adoptStdUnitTarget, verifyRestoredExports, writeStdUnit } from "./stdUnit";
+import { StdUnitInput, StdUnitModule, StdUnitLoaded, StdUnitStats, replayStdUnitBuildTables, stdUnitRequested, stdUnitStoreOff, processFreshness, engineMark, noteGraphCheck, noteStdUnitRefused, stdUnitKeyText, stdUnitTimeKey, stdUnitReport, loadStdUnit, applyStdUnit, adoptStdUnitTarget, verifyRestoredExports, writeStdUnit } from "./stdUnit";
 import { createDefineTable } from "../compiler/defines";
 
 export class CheckSession {
@@ -44,6 +44,7 @@ export class CheckSession {
 	heldChanged: string;                // a module checked again whose notes differ from its last check, "" when none
 	rebuildsWhenStale: boolean;         // the driver starts a fresh session when a build reports stale state
 	unit: StdUnitLoaded | null;         // the std unit the first build restored
+	unitStats: StdUnitStats;            // what the std unit did for this session's builds
 	preludeStale: string;               // a prelude module a later build would check again, "" when none
 	runtimeUses: HashMap<string, KeptRuntimeUse>;
 	vmOnlyReferences: HashMap<string, KeptReferences>;
@@ -64,6 +65,7 @@ export function createCheckSession(keep: boolean, routines: HostRoutines = creat
 		heldChanged: "",
 		rebuildsWhenStale: false,
 		unit: null,
+		unitStats: new StdUnitStats(),
 		preludeStale: "",
 		runtimeUses: new HashMap<string, KeptRuntimeUse>(),
 		vmOnlyReferences: new HashMap<string, KeptReferences>(),
@@ -189,6 +191,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	const unitFresh = unitWanted ? processFreshness(kept != null ? kept.dispatchRegistry : null) : "";
 	const unitEngine = unitWanted ? engineMark() : "";
 	noteGraphCheck();
+	const unitStats = session != null ? session.unitStats : new StdUnitStats();
 	const db = kept != null ? kept : createTransAmDb(session != null && session.keep);
 	db.routines = session != null ? session.routines : null;
 	graph.dispatchRegistry = db.dispatchRegistry;
@@ -222,16 +225,16 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	flowAddMs("check.bind", tBind);
 	const _tu0 = performance.now();
 
-	const plan = unitWanted && kept == null ? planStdUnit(graph, session, holdsPrelude, unitFresh, resolverConfig, targetOs, targetInfo, gcMode, strictNullChecks, appMode) : null;
+	const plan = unitWanted && kept == null ? planStdUnit(graph, session, unitStats, holdsPrelude, unitFresh, resolverConfig, targetOs, targetInfo, gcMode, strictNullChecks, appMode) : null;
 	if (plan != null) plan.engineMark = unitEngine;
-	const loaded = plan != null ? loadStdUnit(plan.keyText, db, graph) : null;
+	const loaded = plan != null ? loadStdUnit(plan.keyText, db, graph, unitStats) : null;
 	if (loaded != null) {
 		baseCtx = loaded.base;
 		stampPrelude(baseCtx, targetOs, targetInfo, gcMode, strictNullChecks, appMode, resolverConfig);
 		lastPreludeCtx = baseCtx;
 		db.preludeCtx = baseCtx;
 		adoptStdUnitTarget(loaded);
-		applyStdUnit(loaded, db, graph);
+		applyStdUnit(loaded, db, graph, unitStats);
 		if (session != null && session.keep) session.unit = loaded;
 	}
 	if (kept != null && session != null && session.rebuildsWhenStale) {
@@ -344,7 +347,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		console.log(`    prelude=${tPrelude}ms bind=${tBind}ms check=${tCheck}ms`);
 		const pk = preludePackStats();
 		console.log(`    preludePack: hit=${pk[3]} key=${pk[0]}ms load=${pk[1]}ms write=${pk[2]}ms`);
-		if (unitWanted) console.log(`    stdUnit: ${stdUnitReport()}`);
+		if (unitWanted) console.log(`    stdUnit: ${stdUnitReport(unitStats)}`);
 		if (segments != null) console.log(`    segments: ${segments.segmentsReport()}`);
 		const tp = threePassTimings();
 		console.log(`    3pass: collect=${tp[0]}ms resolve=${tp[1]}ms flow=${tp[2]}ms body=${tp[3]}ms unused=${tp[4]}ms`);
@@ -386,9 +389,14 @@ function stampPrelude(ctx: CheckerContext, targetOs: string, targetInfo: TargetI
 }
 
 class StdUnitPlan {
+	stats: StdUnitStats;
 	keyText: string = "";
 	engineMark: string = "";
 	lastPrelude: int32 = -1;
+
+	constructor(stats: StdUnitStats) {
+		this.stats = stats;
+	}
 }
 
 function checkedUnits(graph: ModuleGraph): CheckedModuleUnit[] {
@@ -425,7 +433,7 @@ function lastPreludeIndex(graph: ModuleGraph): int32 {
 	return last;
 }
 
-function planStdUnit(graph: ModuleGraph, session: CheckSession | null, holdsPrelude: boolean, fresh: string, config: ResolverConfig, targetOs: string, targetInfo: TargetInfo, gcMode: GcMode, strictNullChecks: boolean, appMode: string): StdUnitPlan | null {
+function planStdUnit(graph: ModuleGraph, session: CheckSession | null, stats: StdUnitStats, holdsPrelude: boolean, fresh: string, config: ResolverConfig, targetOs: string, targetInfo: TargetInfo, gcMode: GcMode, strictNullChecks: boolean, appMode: string): StdUnitPlan | null {
 	const started = performance.now();
 	let why = "";
 	if (session != null && session.keep && !session.rebuildsWhenStale) why = "a kept check session whose driver cannot rebuild from scratch";
@@ -438,14 +446,14 @@ function planStdUnit(graph: ModuleGraph, session: CheckSession | null, holdsPrel
 		const keyText = stdUnitKeyText(graph, config, targetOs, targetInfo, gcMode, strictNullChecks, appMode);
 		if (keyText == "") why = "no compiler identity or std path to key the unit by";
 		else {
-			const made = new StdUnitPlan();
+			const made = new StdUnitPlan(stats);
 			made.keyText = keyText;
 			made.lastPrelude = lastPreludeIndex(graph);
 			plan = made;
 		}
 	}
-	stdUnitTimeKey(started);
-	if (why != "") noteStdUnitRefused(why);
+	stdUnitTimeKey(stats, started);
+	if (why != "") noteStdUnitRefused(stats, why);
 	return plan;
 }
 
@@ -487,8 +495,8 @@ function writeUnitAfterPrelude(plan: StdUnitPlan, db: TransAmDb, graph: ModuleGr
 			input.modules.push(m);
 		}
 	}
-	if (why == "") why = writeStdUnit(input);
-	if (why != "") noteStdUnitRefused(why);
+	if (why == "") why = writeStdUnit(input, plan.stats);
+	if (why != "") noteStdUnitRefused(plan.stats, why);
 	return input.symbols;
 }
 
