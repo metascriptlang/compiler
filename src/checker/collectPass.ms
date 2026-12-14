@@ -1039,6 +1039,56 @@ export function mintClass(ctx: CheckerContext, node: Node): void {
 	node.resolvedSym = sym;
 }
 
+function refuseDuplicateMembers(ctx: CheckerContext, owner: string, body: Node[]): void {
+	const first = new Map<string, Node>();
+	for (const raw of body) {
+		const member = classMemberDecl(raw);
+		const name = memberSlotName(member);
+		if (name == "") continue;
+		const key = (memberIsStatic(member) ? "static " : "") + name;
+		const prior = first.get(key);
+		if (prior == null) {
+			first.set(key, member);
+			continue;
+		}
+		if (!membersShareSlot(prior, member)) continue;
+		const at = memberNameLocation(member);
+		addError(ctx, `Duplicate identifier '${name}': ${owner} already declares ${memberKindName(prior)} '${name}' at line ${memberNameLocation(prior).line}`, at.line, at.column);
+	}
+}
+
+function memberSlotName(member: Node): string {
+	if (member.kind == NodeKind.PropertyDecl) return (member.data as PropertyDeclData).propName;
+	if (member.kind != NodeKind.MethodDecl) return "";
+	const name = (member.data as MethodDeclData).methodName;
+	return member.flags.has(NodeFlag.Accessor) ? name.slice(4, name.length) : name;
+}
+
+function memberIsStatic(member: Node): boolean {
+	return member.kind == NodeKind.PropertyDecl ? (member.data as PropertyDeclData).propIsStatic : (member.data as MethodDeclData).methodIsStatic;
+}
+
+function memberNameLocation(member: Node): SourceLocation {
+	return member.kind == NodeKind.MethodDecl ? (member.data as MethodDeclData).nameLocation : member.location;
+}
+
+function memberKindName(member: Node): string {
+	const kind = member.kind == NodeKind.PropertyDecl ? "field" : member.flags.has(NodeFlag.Accessor) ? "accessor" : "method";
+	return memberIsStatic(member) ? "static " + kind : kind;
+}
+
+// Two methods are an overload set (overloadDeclConflict), two accessors a pair (redefinition), and a
+// field beside an accessor is refused by refuseAccessorOverField; every other pair shares one slot.
+function membersShareSlot(prior: Node, member: Node): boolean {
+	const priorField = prior.kind == NodeKind.PropertyDecl;
+	const field = member.kind == NodeKind.PropertyDecl;
+	const priorAccessor = prior.flags.has(NodeFlag.Accessor);
+	const accessor = member.flags.has(NodeFlag.Accessor);
+	if (priorField && field) return !isParamProperty(prior) && !isParamProperty(member);
+	if (priorField || field) return !priorAccessor && !accessor;
+	return priorAccessor != accessor;
+}
+
 export function fillClass(ctx: CheckerContext, node: Node): void {
 	const d = node.data as ClassDeclData;
 	const sym = node.resolvedSym;
@@ -1052,6 +1102,7 @@ export function fillClass(ctx: CheckerContext, node: Node): void {
 			addError(ctx, `Duplicate identifier '${name}': the constructor parameter that declares field '${name}' (line ${member.location.line}) and this member name the same field; keep one`, other.location.line, other.location.column);
 		}
 	}
+	refuseDuplicateMembers(ctx, `class '${d.className}'`, d.classBody);
 	for (const member of d.classBody) {
 		if (member.kind != NodeKind.DecoratedDecl || !isAutoAccessorField((member.data as DecoratedDeclData).decoratedNode)) continue;
 		const field = (member.data as DecoratedDeclData).decoratedNode;
@@ -1129,6 +1180,7 @@ export function fillActor(ctx: CheckerContext, node: Node): void {
 	const d = node.data as ActorDeclData;
 	const sym = node.resolvedSym;
 	if (sym == null || sym.symbolKind != SymbolKind.Actor) return;
+	refuseDuplicateMembers(ctx, `actor '${d.actorName}'`, d.actorBody);
 	for (const member of d.actorBody) {
 		if (member.kind == NodeKind.ConstructorDecl && hasParamProperties(member)) {
 			addError(ctx, `Actor '${d.actorName}': a constructor parameter written public, private, protected or readonly declares a field, which an actor constructor does not do; declare the field in the actor and assign it`, member.location.line, member.location.column);
