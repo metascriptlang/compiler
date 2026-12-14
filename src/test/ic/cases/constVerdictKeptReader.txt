@@ -1,0 +1,58 @@
+A spawn returns a readonly-view module const; the const is immutable while no statement before it can start a task.
+The statement before it calls a method through its base class, and the override lives in a module the entry imports
+first. When that override starts an actor, the const is no longer immutable and the spawn is refused; when the
+override stops starting it, the spawn is accepted again. The entry and the const's module do not change.
+#!FILE job.ms
+export class Job {
+	run(): int32 {
+		return 1;
+	}
+}
+export function pickJob(fast: boolean): Job {
+	return new Job();
+}
+#!FILE fast.ms
+import { Job } from "./job";
+actor Ticker {
+	n: int32 = 0;
+}
+export class Fast extends Job {
+	override run(): int32 {
+		return 3;
+	}
+}
+#!FILE a.ms
+import { pickJob } from "./job";
+export class Node { kids: Node[] = []; }
+export const started = pickJob(false).run();
+export const ROOT: Readonly<Node> = new Node();
+#!FILE main.ms
+import { Fast } from "./fast";
+import { Node, ROOT, started } from "./a";
+const t = spawn((): Readonly<Node> => ROOT);
+const got = await t;
+console.log(got === ROOT, started, new Fast().run());
+#!STEP expect: true 1 3
+#!FILE fast.ms
+import { Job } from "./job";
+actor Ticker {
+	n: int32 = 0;
+}
+export class Fast extends Job {
+	override run(): int32 {
+		const t = new Ticker();
+		return 4;
+	}
+}
+#!STEP fails: module state crosses threads only as a const value
+#!FILE fast.ms
+import { Job } from "./job";
+actor Ticker {
+	n: int32 = 0;
+}
+export class Fast extends Job {
+	override run(): int32 {
+		return 3;
+	}
+}
+#!STEP expect: true 1 3

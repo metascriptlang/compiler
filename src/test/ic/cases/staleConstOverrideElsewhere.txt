@@ -1,8 +1,9 @@
 A module const is judged immutable when no statement before it starts a task. The statement before it
 calls a method through its base class; the override it may dispatch into lives in a module the const's
-module does not import, and starts an actor after the edit, so the const is no longer immutable and the
-reader must copy it. The reader is edited in the same step so it is lowered again and reads the verdict afresh.
-The actor type exists in both versions, so the edit changes a body, not a type layout.
+module does not import, which the entry imports first, and starts an actor after the edit, so the const is
+no longer immutable and the reader must copy it. The reader is edited in the same step so it is lowered again
+and reads the verdict afresh. The actor type exists in both versions, so the edit changes a body, not a type
+layout.
 #!VERIFY
 #!FILE job.ms
 export class Job {
@@ -28,8 +29,8 @@ import { pickJob } from "./job";
 export const started = pickJob(false).run();
 export const WORD: string = "alpha" + "beta";
 #!FILE main.ms
-import { WORD, started } from "./a";
 import { Fast } from "./fast";
+import { WORD, started } from "./a";
 function wordLength(): int32 {
 	const w = WORD;
 	return w.length;
@@ -48,8 +49,8 @@ export class Fast extends Job {
 	}
 }
 #!FILE main.ms
-import { WORD, started } from "./a";
 import { Fast } from "./fast";
+import { WORD, started } from "./a";
 function wordLength(): int32 {
 	const w = WORD;
 	return w.length;

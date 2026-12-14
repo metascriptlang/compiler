@@ -4,6 +4,7 @@
 // Each file isolates a specific handoff route.
 
 import "./helpers";
+import "./hostRoutinesOffThread";
 import "./heldBeyondKeptSession";
 import "./transformSharing";
 import "./checkerTypes";
@@ -86,6 +87,7 @@ import "./arrowInGenericLiteral";
 import "./literalAwaitsBinding";
 import "./functionValueMisuse";
 import "./paramProperty";
+import "./duplicateMember";
 import "./yieldValue";
 import "./yieldDelegateElement";
 import "./overloadValue";

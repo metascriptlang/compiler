@@ -333,13 +333,15 @@ test "int32 increment stores the checked step" {
 	assert !result.value.contains("x++");
 }
 
-test "the counter of a for-of over an array or a string steps without an overflow check" {
-	for (const src of ["function f(xs: int32[]): void { for (const x of xs) console.log(x); }", "function f(s: string): void { for (const c of s) console.log(c); }"]) {
-		const result = compileToJSBare(src);
-		assert result.ok, src;
-		assert !result.value.contains("msOverflowI32"), src;
-		assert result.value.contains(" + 1)"), src;
-	}
+test "the counter of a for-of over an array steps without an overflow check, and a for-of over a string is the host's" {
+	const array = compileToJSBare("function f(xs: int32[]): void { for (const x of xs) console.log(x); }");
+	assert array.ok;
+	assert !array.value.contains("msOverflowI32"), array.value;
+	assert array.value.contains(" + 1)"), array.value;
+	const text = compileToJSBare("function f(s: string): void { for (const c of s) console.log(c); }");
+	assert text.ok;
+	assert !text.value.contains("msOverflowI32"), text.value;
+	assert text.value.contains("for (const c of s)"), text.value;
 }
 
 test "the step of an int32 counter below an int32 bound wraps instead of checking overflow" {

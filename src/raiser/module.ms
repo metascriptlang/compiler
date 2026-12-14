@@ -32,6 +32,8 @@ export interface RaiserFunction {
 	frameSize: int32;     // slots the frame holds: one per register, the parameters first
 	ownRefs: int32[];     // the Ref and Dyn registers, parameters first: the frame holds what each one holds and releases it at exit
 	firstLocalRef: int32; // the index in ownRefs of the first register that is not a parameter; those start at zero
+	dynRefs: int32[];     // the Dyn registers, parameters first: the only places a box shell lives
+	dynParams: int32;     // how many of dynRefs are parameters
 	regClasses: RaiserRegClass[];   // class of each register
 	regOps: int32[];      // the tagged operand of each register
 	blocks: int64[];      // site table: the callee's first slot, argument count, class signature, then a tagged operand per argument
@@ -153,13 +155,18 @@ export function createRaiserFunction(name: string, code: RaiserInstruction[], co
 		nameIds.push(c.kind == RaiserValueKind.String ? c.intVal : -1);
 	}
 	const ownRefs: int32[] = [];
+	const dynRefs: int32[] = [];
 	let firstLocalRef: int32 = 0;
+	let dynParams: int32 = 0;
 	for (let r: int32 = 0; r < regCount; r += 1) {
 		if (!inRefFile(layout.regClasses[r])) continue;
 		ownRefs.push(r);
 		if (r < paramWords) firstLocalRef += 1;
+		if (layout.regClasses[r] != RaiserRegClass.Dyn) continue;
+		dynRefs.push(r);
+		if (r < paramWords) dynParams += 1;
 	}
-	const func: RaiserFunction = { name, code: layout.code, packed, lines, inlined, inlineSites, fieldCache, constants, constWords, hostCache, hostCacheBy, unionPlans, nameIds, names, arity, paramWords, callShape, localsCount, frameSize: regCount as int32, ownRefs, firstLocalRef, regClasses: layout.regClasses, regOps: layout.regOps, blocks: layout.blocks, sigs: callShape == null ? layout.sigs : [], copyPlans: [], classTypes: [], typeLease: null, touched: false, forward: -1 };
+	const func: RaiserFunction = { name, code: layout.code, packed, lines, inlined, inlineSites, fieldCache, constants, constWords, hostCache, hostCacheBy, unionPlans, nameIds, names, arity, paramWords, callShape, localsCount, frameSize: regCount as int32, ownRefs, firstLocalRef, dynRefs, dynParams, regClasses: layout.regClasses, regOps: layout.regOps, blocks: layout.blocks, sigs: callShape == null ? layout.sigs : [], copyPlans: [], classTypes: [], typeLease: null, touched: false, forward: -1 };
 	validateShapeClasses(func);
 	bindReturns(func);
 	return func;
@@ -407,6 +414,15 @@ test "span ABI rejects arity scalar extent block class and frame overflow" {
 		[RaiserRegClass.Word]).includes("result exceeds");
 	assert spanShapeRefusal({ params: [block], result: scalar }, 1,
 		[RaiserRegClass.Word, RaiserRegClass.Ref]).includes("Word storage");
+}
+
+test "a function lists its Dyn registers, parameters first, apart from its Ref ones" {
+	const halt: RaiserInstruction[] = [raiserABC(RaiserOpcode.Halt, 0, 0, 0)];
+	const plain = createRaiserFunction("plain", halt, [], 0, 0, 3, [RaiserRegClass.Word, RaiserRegClass.Ref, RaiserRegClass.Float]);
+	assert plain.dynRefs.length == 0 && plain.dynParams == 0 && plain.ownRefs.length == 1;
+	const dyn = createRaiserFunction("dyn", halt, [], 3, 0, 5, [RaiserRegClass.Ref, RaiserRegClass.Dyn, RaiserRegClass.Word, RaiserRegClass.Dyn, RaiserRegClass.Ref]);
+	assert dyn.ownRefs.length == 4 && dyn.firstLocalRef == 2;
+	assert dyn.dynRefs.length == 2 && dyn.dynRefs[0] == 1 && dyn.dynRefs[1] == 3 && dyn.dynParams == 1;
 }
 
 test "create function" {

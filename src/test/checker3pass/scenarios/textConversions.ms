@@ -27,7 +27,7 @@ const byte = t.byteAt(1);
 const big = "0xff" as bigint;
 const x: string | int32 = 3;
 const n = x as int32;
-for (const c of t) { const k = c as int32; }
+for (const b of t.asBytes()) { const k = b as int32; }
 `;
 
 test "a string element converted with as int32 is a checker error naming the way out" {

@@ -2,9 +2,8 @@
  * MetaScript manual memory manager: --mm=manual. No reference counting, nothing is released.
  * runtime/mm.h includes it where a counting build includes runtime/drc.h.
  *
- * Two sub-modes controlled by MSOS_BARE (set via --os=bare):
- *   Without MSOS_BARE: malloc-backed allocation (like drc.h minus RC). Desktop use.
- *   With MSOS_BARE:    static arena, no malloc, no libc dependency. Freestanding.
+ * The runtime of a target with no OS (--os=bare, --os=solana): a static arena, no malloc, errors and
+ * conversions that trap. A hosted --mm=manual build takes the runtime of --mm=none instead.
  */
 
 #ifndef MS_MANUAL_MM_H
@@ -12,6 +11,10 @@
 
 #ifndef MSGC_MANUAL
 #error "runtime/manualMm.h is the manual memory manager: a manual build includes runtime/manual.h"
+#endif
+
+#ifndef MSOS_BARE
+#error "runtime/manualMm.h is the runtime of a target with no OS (--os=bare, --os=solana): a hosted --mm=manual build takes the runtime of --mm=none"
 #endif
 
 #include <stdint.h>
@@ -26,8 +29,6 @@
 _Noreturn static inline void msRaiseOutOfMemory(void) {
     __builtin_trap();
 }
-
-#ifdef MSOS_BARE
 
 #if defined(MS_FREESTANDING_LIBC)
 
@@ -177,33 +178,6 @@ static inline void* msAllocTyped(size_t size, const msTypeInfo* type) {
     return (void*)(h + 1);
 }
 
-#else /* !MSOS_BARE */
-
-/* --- Desktop: malloc-backed, same as drc.h minus RC --- */
-
-#include <stdlib.h>
-
-static inline void* msAlloc(size_t size) {
-    msRefHeader* h = (msRefHeader*)calloc(1, sizeof(msRefHeader) + size);
-    if (h == NULL) msRaiseOutOfMemory();
-    h->rc = 0;
-    h->rootIdx = -1;
-    h->type = NULL;
-    h->allocSize = (uint32_t)(sizeof(msRefHeader) + size);
-    return (void*)(h + 1);
-}
-
-static inline void* msAllocTyped(size_t size, const msTypeInfo* type) {
-    msRefHeader* h = (msRefHeader*)calloc(1, sizeof(msRefHeader) + size);
-    if (h == NULL) msRaiseOutOfMemory();
-    h->rc = 0;
-    h->rootIdx = -1;
-    h->type = type;
-    h->allocSize = (uint32_t)(sizeof(msRefHeader) + size);
-    return (void*)(h + 1);
-}
-
-#endif /* MSOS_BARE */
 
 /* Cells are never freed in manual mode, so an over-aligned payload is the same cell moved up inside spare room. */
 static inline void* msAllocTypedAligned(size_t size, const msTypeInfo* type, size_t align) {
@@ -338,14 +312,6 @@ void* msReallocNeedsOldSize(void* old, size_t size)
 #include <stdarg.h>
 #include <math.h>
 
-#else
-
-/* Desktop: standard libc */
-#include <string.h>
-#include <stdio.h>
-#include <stdarg.h>
-#include <math.h>
-
 #endif
 
 static inline void* msMemAlloc(size_t size) {
@@ -369,23 +335,6 @@ static inline void* msMemAllocN0(size_t n, size_t size) {
 static inline void msMemFree(void* p) {
     free(p);
 }
-
-#ifndef MSOS_BARE
-/* Desktop: drc.h's realloc without its heap. */
-static inline void* msRealloc(void* old, size_t oldSize, size_t newSize) {
-    (void)oldSize;
-    void* p = realloc(old, newSize);
-    if (p == (void*)0 && newSize != 0) msRaiseOutOfMemory();
-    return p;
-}
-
-static inline void* msRealloc0(void* old, size_t oldSize, size_t newSize) {
-    void* p = realloc(old, newSize);
-    if (p != (void*)0 && newSize > oldSize) memset((char*)p + oldSize, 0, newSize - oldSize);
-    if (p == (void*)0 && newSize != 0) msRaiseOutOfMemory();
-    return p;
-}
-#endif
 
 static inline void* msMemCallocAligned(size_t size, size_t align) {
     if (align > 4096 || (align & (align - 1)) != 0) __builtin_trap();

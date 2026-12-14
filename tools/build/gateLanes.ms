@@ -1,5 +1,5 @@
 import { Arg, mscExe, option } from "std/build";
-import { ownNode, testJobs, testNode, tierArgs } from "../gate/lanes";
+import { JOINED_TIER, memberFilter, ownNode, testJobs, testNode, tierArgs } from "../gate/lanes";
 import { bootstrapCommand, msc, nextGeneration, stage2 } from "./compiler";
 import {
 	addLaneLog,
@@ -53,6 +53,11 @@ export function addGateLanes(): void {
 		"how many runs split the C tier between them; 1 runs it whole",
 		3,
 	);
+	const joinedTiers = option("joinedTiers", `the comma-separated members of ${JOINED_TIER} its one test binary tests, as a land gives when it keeps only some; every member when unset`, "");
+	if (wanted(testNode(JOINED_TIER, "-"))) {
+		const filters = joinedTiers == "" ? [] : joinedTiers.split(",").map((tier: string): string => `--tests-filter=${memberFilter(tier)}`);
+		laneNode(testNode(JOINED_TIER, "-"), testCommand(candidate, [JOINED_TIER, "--tests-in-dir"].concat(filters)), testEnvironment);
+	}
 	for (const job of testJobs(testShards)) {
 		const name = testNode(job.file, job.shard);
 		if (!wanted(name)) continue;

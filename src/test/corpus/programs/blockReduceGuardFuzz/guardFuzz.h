@@ -4,4 +4,5 @@
 int64_t msTestBlockReduceMismatches(int64_t cases);
 int64_t msTestBlockReduceStops(void);
 int64_t msTestBlockReduceFastBlocks(void);
+int64_t msTestBlockReduceEdgeMismatches(void);
 #endif

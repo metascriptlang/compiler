@@ -35,6 +35,7 @@ import { createLegacyEntry } from "./packedCalls";
 import { regClassOf, zeroScalar } from "./valueCopy";
 import { isScalarClass } from "./context";
 import { takeNativeDemands } from "./nativeBridge";
+import { flowStart, flowStop } from "../../compiler/flows";
 import {
 	RaiserChunkRef, RaiserChunkImport, RaiserChunk, RaiserProgramRecord, RaiserChunkSet, RaiserChunkLink,
 	LinkNode, linkChunks, resolveFunc, functionEdges, nodeName, chunkRefKey,
@@ -839,11 +840,14 @@ export interface ChunkReuse {
 }
 
 export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, clonedFrom: HashMap<Symbol, Symbol>, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false, reuse: ChunkReuse | null = null): RaiserBuiltChunks {
+	const fDecls = flowStart();
 	const linkDiagnostics = linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program));
 	const table = collectDecls(modules, dispatchRegistry, clonedFrom, (mi: int32): ChunkDeclRows | null => {
 		const held = reuse != null ? reuse.held(mi) : null;
 		return held != null ? held.rows : null;
 	});
+	flowStop("r.chunks.decls", fDecls);
+	const fModules = flowStart();
 	const hostKeepsGlobals = keepGlobals || exported.length > 0;
 	const paths = modules.map((m: RaiserModuleInput): string => m.modulePath);
 	const programs = modules.map((m: RaiserModuleInput): Node => m.program);
@@ -852,7 +856,9 @@ export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegis
 	// not read again by the next: each module that is emitted again gets its own table over every module's program.
 	const shared = reuse == null ? projectLoopWrites(paths, programs, dispatchRegistry, reloadable) : null;
 	const emit = (mi: int32): RaiserChunk => {
+		const fWrites = flowStart();
 		const writes = shared != null ? shared : projectLoopWrites(paths, programs, dispatchRegistry, reloadable);
+		flowStop("r.chunks.loopWrites", fWrites);
 		writes.unit = paths[mi];
 		const outer = swapLoopWrites(writes);
 		try {
@@ -870,7 +876,10 @@ export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegis
 		} else if (reuse != null) chunks.push(reuse.compiling(mi, (): RaiserChunk => emit(mi)));
 		else chunks.push(emit(mi));
 	}
+	flowStop("r.chunks.modules", fModules);
+	const fProgram = flowStart();
 	const set = compileProgramChunk(table, chunks, plan, exported);
+	flowStop("r.chunks.program", fProgram);
 	return { set, rows: table.rows, notes: table.notes, linkDiagnostics };
 }
 

@@ -160,10 +160,26 @@ function writeCounts(path: string, passed: int32, failed: int32): boolean {
 	return fclose(file) == 0 && written;
 }
 
+// `--shard=<index>/<count>`: the tested modules whose position mod count is index, as `--tests-shard` picks them at compile time
+function shardOf(spec: string | null): int32[] {
+	if (spec == null) return [0, 1];
+	const parts = spec.split("/");
+	if (parts.length != 2) return [];
+	const index = parseInt(parts[0]) as int32;
+	const count = parseInt(parts[1]) as int32;
+	if (`${index}` != parts[0] || `${count}` != parts[1]) return [];
+	return index >= 0 && count > 0 && index < count ? [index, count] : [];
+}
+
 function run(modules: Ptr<TestModule>, argc: int32, argv: Ptr<cstring>, timings: boolean): int32 {
 	const filter = nameFilter(argc, argv);
 	const only = optionValue(argc, argv, "--module=");
 	const counts = optionValue(argc, argv, "--counts=");
+	const shard = shardOf(optionValue(argc, argv, "--shard="));
+	if (shard.length == 0) {
+		writeStdout(`--shard wants <index>/<count> with 0 <= index < count, got '${optionValue(argc, argv, "--shard=")!}'\n`);
+		return 2;
+	}
 	const startAll = clockMs();
 	let testsPassed: int32 = 0;
 	let testsFailed: int32 = 0;
@@ -173,6 +189,7 @@ function run(modules: Ptr<TestModule>, argc: int32, argv: Ptr<cstring>, timings:
 		const module = modules[m];
 		const filePath = module.file_path as string;
 		if (only != null && filePath != only) continue;
+		if (m % shard[1] != shard[0]) continue;
 		const startModule = clockMs();
 		let passed: int32 = 0;
 		let failed: int32 = 0;

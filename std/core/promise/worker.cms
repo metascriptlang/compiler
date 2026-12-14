@@ -1,0 +1,147 @@
+// A pool task's run and settle, copied into the unit of each pool that runs tasks (pool.cms on threaded targets,
+// poolSingle.cms on --os=wasm and --os=emcc). runtime/promise/thread.h keeps the msSpawnCtx layout the kept C reads.
+@include("stdatomic.h");
+@include("string.h");
+@include("runtime/core/system.h");
+@include("runtime/promise/thread.h");
+
+export extern type AtomicPtr: uint64 from "void* _Atomic";
+extern type AtomicBool: uint8 from "_Atomic bool";
+extern const memory_order_acquire: int32;
+extern const memory_order_release: int32;
+
+extern struct FutureBase from "msFutureBase" { finished: AtomicBool; failed: boolean; error: Ptr<void> | null; }
+extern struct FuturePtr from "msFuture_ptr" { value: Ptr<void> | null; }
+export extern struct TaskFrame from "msTaskFrame" { target: Ptr<void> | null; parent: Readonly<Ptr<TaskFrame>> | null; }
+export extern struct AwaitGroup from "msAwaitGroup" { doneFut: AtomicPtr; }
+export extern struct SpawnCtx from "msSpawnCtx" {
+	fn: Ptr<void>;
+	env: Ptr<void> | null;
+	fut: Ptr<void> | null;
+	group: Ptr<AwaitGroup> | null;
+	slot: int32;
+	cancelFlag: Ptr<AtomicBool> | null;
+	slotGroup: Ptr<void> | null;
+	inlineCopySize: uint32;
+	inlineValueOffset: uint32;
+	ownerQueue: Ptr<void> | null;
+	envJob: Ptr<void> | null;
+	claimed: boolean;
+	parent: Readonly<Ptr<TaskFrame>> | null;
+	placeSched: int32;
+}
+extern struct ActorShell from "msActor" { }
+
+@threadLocal extern let msErr: boolean;
+@threadLocal extern let msCurrException: Ptr<void> | null;
+
+extern function atomic_load_bool(ref location: AtomicBool, order: int32): boolean from "atomic_load_explicit";
+extern function atomic_store_bool(ref location: AtomicBool, value: boolean, order: int32): void from "atomic_store_explicit";
+extern function memcpy(dst: Ptr<void>, src: Ptr<void>, n: uint64): Ptr<void>;
+extern function msMemFree(p: Ptr<void> | null): void;
+extern function msDecrefAny(p: Ptr<void>): void;
+extern function msNotifyFutureComplete(): void;
+extern function msAwaitSlotComplete(slot: Ptr<void>, idx: int32, value: Ptr<void> | null): void;
+extern function msAwaitSlotFail(slot: Ptr<void>, error: Ptr<void> | null): void;
+extern function msAwaitGroupCompleteSlot(group: Ptr<AwaitGroup>, slot: int32, value: Ptr<void> | null): void;
+extern function msAwaitGroupFailSlot(group: Ptr<AwaitGroup>, slot: int32, error: Ptr<void> | null): void;
+extern function msCompletionQueuePushOwned(fut: Ptr<void>, isFail: boolean, error: Ptr<void> | null): void;
+extern function msCompletionQueuePushEnvRelease(env: Ptr<void>, ownerQueue: Ptr<void> | null): void;
+extern function msActorJobFire(job: Ptr<void>): void;
+extern function msActorJobEnvIdle(job: Ptr<void>): void;
+extern function msActorStepOut(): Ptr<ActorShell> | null;
+extern function msActorStepBack(a: Ptr<ActorShell> | null): void;
+extern function msPlaceEnter(origin: int32): int32;
+extern function msPlaceLeave(prev: int32): void;
+extern function __builtin_expect(value: boolean, expected: int64): boolean;
+
+type EnvTask = NoThrow<CFunction<(env: Ptr<void>) => Ptr<void> | null>>;
+type BareTask = NoThrow<CFunction<() => Ptr<void> | null>>;
+
+@inline @checks(false)
+function takeError(): Ptr<void> | null {
+	const err = msCurrException;
+	msErr = false;
+	msCurrException = null;
+	return err;
+}
+
+@inline @checks(false)
+function publish(fut: Ptr<void>): void {
+	atomic_store_bool((fut as Ptr<FutureBase>).finished, true, memory_order_release);
+	msNotifyFutureComplete();
+}
+
+// Publishes the task's result, or with msErr set its msCurrException, to its target (ULTRALOCK T4), then hands the
+// env the task held back to the thread that owns it (M1, A4).
+@inline @checks(false)
+export function msSpawnWorkerSettle(ctx: Ptr<SpawnCtx>, result: Ptr<void> | null): void {
+	const slotGroup = ctx.slotGroup;
+	const group = ctx.group;
+	if (slotGroup != null) {
+		if (msErr) msAwaitSlotFail(slotGroup, takeError());
+		else msAwaitSlotComplete(slotGroup, ctx.slot, result);
+	} else if (group != null) {
+		if (msErr) msAwaitGroupFailSlot(group, ctx.slot, takeError());
+		else msAwaitGroupCompleteSlot(group, ctx.slot, result);
+	} else {
+		const fut = ctx.fut!;
+		if (msErr) {
+			const err = msCurrException;
+			const base = fut as Ptr<FutureBase>;
+			base.error = err;
+			base.failed = true;
+			publish(fut);
+			msCompletionQueuePushOwned(fut, true, err);
+			msErr = false;
+			msCurrException = null;
+		} else if (ctx.inlineCopySize > 0 && result != null) {
+			memcpy(((fut as Ptr<uint8>) + (ctx.inlineValueOffset as uint64)) as Ptr<void>, result, ctx.inlineCopySize as uint64);
+			msMemFree(result);
+			publish(fut);
+			msCompletionQueuePushOwned(fut, false, null);
+		} else {
+			(fut as Ptr<FuturePtr>).value = result;
+			publish(fut);
+			msCompletionQueuePushOwned(fut, false, null);
+		}
+	}
+
+	const env = ctx.env;
+	if (slotGroup == null && env != null) {
+		when (!bare && !wasm && !emcc) {
+			const job = ctx.envJob;
+			if (__builtin_expect(job != null, 0)) {
+				msActorJobFire(job!);
+				return;
+			}
+			msCompletionQueuePushEnvRelease(env, ctx.ownerQueue);
+		} else {
+			msDecrefAny(env);
+		}
+	}
+}
+
+@inline @checks(false)
+export function msSpawnWorkerRun(ctx: Ptr<SpawnCtx>): void {
+	let result: Ptr<void> | null = null;
+	const flag = ctx.cancelFlag;
+	const cancelledBeforeStart = flag != null && atomic_load_bool(flag[0], memory_order_acquire);
+	if (!cancelledBeforeStart) {
+		const env = ctx.env;
+		when (!bare && !wasm && !emcc) {
+			const actor = msActorStepOut();
+			const prevPlace = msPlaceEnter(ctx.placeSched);
+			result = env != null ? (ctx.fn as EnvTask)(env) : (ctx.fn as BareTask)();
+			msPlaceLeave(prevPlace);
+			msActorStepBack(actor);
+		} else {
+			result = env != null ? (ctx.fn as EnvTask)(env) : (ctx.fn as BareTask)();
+		}
+	}
+	when (!bare && !wasm && !emcc) {
+		const job = ctx.envJob;
+		if (__builtin_expect(job != null, 0)) msActorJobEnvIdle(job!);
+	}
+	msSpawnWorkerSettle(ctx, result);
+}

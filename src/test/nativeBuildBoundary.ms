@@ -1085,6 +1085,28 @@ function runManualCrossModuleThrow(): void {
 	record("a throw in another module is caught under the default memory mode", expected, value(dir, "probeDrc"));
 }
 
+function runManualHostedRuntime(): void {
+	const dir = `${root}/manual hosted runtime`;
+	ensureDir(dir);
+	put(`${dir}/build.ms`, "const config = {};\nexport default config;\n");
+	put(`${dir}/main.ms`, [
+		"class Animal { name: string = \"x\"; }",
+		"class Dog extends Animal { bark(): string { return \"woof\"; } }",
+		"function asDog(a: Animal): Dog { return a as Dog; }",
+		"function at(xs: int32[], k: int32): int32 { return xs[k]; }",
+		"const pet: Animal = new Dog();",
+		"console.log(`${pet instanceof Dog} ${asDog(pet).bark()}`);",
+		"console.log(`${at([1, 2, 3], 7)}`);",
+		"",
+	].join("\n"));
+	need(build(dir, "manual-hosted", "probe", ["--mm=manual"]) == 0, "manual hosted runtime build");
+	const ran = command(dir, "manual-hosted-run", `${dir}/probe`, []);
+	record("a hosted --mm=manual program checks instanceof and a down conversion", "true woof", ran.stdout.trim());
+	record("a hosted --mm=manual program that throws exits 1", "1", `${ran.code}`);
+	const log = readFile(`${dir}/manual-hosted-run.log`);
+	record("a hosted --mm=manual program that throws prints the error, as under the default memory mode", "true", log.ok && log.value.indexOf("Error: index 7 out of bounds (length 3)", 0) >= 0 ? "true" : "false");
+}
+
 function runManualReadonlyArrayConst(): void {
 	const dir = `${root}/manual readonly array const`;
 	ensureDir(dir);
@@ -2133,11 +2155,12 @@ function runTestScope(): void {
 	ensureDir(`${dir}/lib`);
 	const badTest = "test \"refused\" { const s: string = 1; }\n";
 	const half = "export function half(x: int32): int32 { return x - 2; }\n";
+	put(`${dir}/build.ms`, "const config = {};\nexport default config;\n");
 	put(`${dir}/lib/twice.ms`, `export function twice(x: int32): int32 { return x * 2; }\n${badTest}`);
 	put(`${dir}/app/half.ms`, half);
 	put(`${dir}/app/main.ms`, "import { twice } from \"../lib/twice\";\nimport { half } from \"./half\";\ntest \"app\" { assert twice(half(4)) == 4; }\n");
 	record("a module outside --tests-in-dir does not check its test blocks", "0", `${command(dir, "scope-dir", compiler, ["test", "app/main.ms", "--tests-in-dir"]).code}`);
-	recordTrue("without --tests-in-dir the imported module's test blocks are checked", command(dir, "scope-all", compiler, ["test", "app/main.ms"]).code != 0);
+	recordTrue("without --tests-in-dir an imported module of the entry's package checks its test blocks", command(dir, "scope-all", compiler, ["test", "app/main.ms"]).code != 0);
 	recordTrue("the tested module's own test blocks are checked", command(dir, "scope-lib", compiler, ["test", "lib/twice.ms", "--tests-in-dir"]).code != 0);
 	put(`${dir}/app/half.ms`, `${half}${badTest}`);
 	const shard0 = command(dir, "scope-shard0", compiler, ["test", "app/main.ms", "--tests-in-dir", "--tests-shard=0/2"]).code == 0;
@@ -2244,6 +2267,7 @@ if (group == "manual-cross-module-throw" || group == "all") {
 	runManualCrossModuleThrow();
 	runManualReadonlyArrayConst();
 	runManualClosureEquality();
+	runManualHostedRuntime();
 }
 if (group == "run-cache" || group == "all") runRunCache();
 if (group == "audit" || group == "all") runAudit();

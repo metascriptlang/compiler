@@ -5,11 +5,11 @@ import {
 	isObjectCell, objectCellClass, objectCellHandle, seqCellOf, handleValue, rcCountOf, OWNED_BY_RECEIVER_RC,
 	createArrayHeap, createStructHeap, heapObjectGetField, raiserInt, rcDecref, fieldNameAt, appendField, objectFieldCount, fieldValueAt,
 	RaiserClassType, RaiserObjectData, RAISER_NO_CLASS, createClassType, layOutObject, fieldStoreAt, heapAllocBox, heapBoxValue, raiserFloat, raiserBool,
-	holdsBox, copyMaybeField, isInlineField, copyInlineField, setClassPlacement,
+	holdsBox, copyMaybeField, isInlineField, inlineHeld, copyInlineField, setClassPlacement,
 } from "./value";
 import { RaiserRegClass } from "./bytecode";
 import { MemKind, noMaybeFields } from "./layout";
-import { memLoad, memStore, liveCellBlocks } from "./memory";
+import { memLoad, memStore, ld64, liveCellBlocks } from "./memory";
 import { objectCellNew, objectCellSlot, objectCellSetSlot } from "./objectCell";
 
 export enum RaiserCopyKind {
@@ -97,6 +97,7 @@ function copyCell(arrays: RaiserArrayHeap, objects: RaiserObjectHeap, source: in
 			if (!cls.uncounted[f]) holdCopied(arrays, objects, original, copied);
 		} else if (isInlineField(cls, f)) {
 			copyInlineField(from, cell, cls, f);
+			for (const part of inlineHeld(cls, f)) rcIncref(arrays, objects, handleValue(ld64(from + (part as int64))));
 		} else if (cls.kinds[f] == RaiserRegClass.Dyn) {
 			copyMaybeField(from, cell, cls, f);
 		} else {
@@ -287,7 +288,7 @@ test "a typed copy of an object cell copies the bytes of an inline field and kee
 	const arrays = createArrayHeap();
 	const objects = createStructHeap();
 	const cls: RaiserClassType = createClassType("Holder", -1, [], ["a", "p"], [RaiserRegClass.Word, RaiserRegClass.Word]);
-	setClassPlacement(cls, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 12], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
+	setClassPlacement(cls, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 12], held: [], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
 	const source = objectCellNew(arrays.mem, cls, 1);
 	objectCellSetSlot(source, 0, 5);
 	for (let k = 0; k < 3; k += 1) memStore(source + 8 + ((k * 4) as int64), MemKind.I32, (k + 1) as int64);

@@ -9,7 +9,8 @@
 //   with no error (measured 2026-11-06 on msc ad50eb00424), and `move Buffer.copy(p)` crossing
 //   while `const k = Buffer.copy(p); move k` was refused; and a destructured binding reported as
 //   "declared outside the enclosing function"; and an actor handle beside a shared Buffer making the
-//   whole value pass as isolated.
+//   whole value pass as isolated; and a field of an actor's `this` moved to another actor while a
+//   second field held the same object (measured 2026-12-14 on msc 669ce7a5fd82: it compiled).
 //
 // RED MEANS: one of the shapes below compiles again.
 //
@@ -18,6 +19,7 @@
 // GUARD-CHECK-FAIL cannot move this value: it is not the sole owner
 // GUARD-CHECK-FAIL the value destructured into 'data'
 // GUARD-CHECK-FAIL cannot move 'r.value': it is not the sole owner — a call with side effects may keep an alias of it
+// GUARD-CHECK-FAIL cannot move 'this.held': it is reached through 'this'
 
 struct Read { data: Buffer; }
 
@@ -80,6 +82,19 @@ function relink(this l: Linked): Linked {
 
 function callSharingABufferBesideAnActor(h: Readonly<Holder>, l: Linked): void {
 	h.frame(move l.relink()); // GUARD-REFUSED
+}
+
+actor MaybeSink {
+	frame(data: Buffer | null): void { console.log(`maybe ${data == null ? 0 : data.length}`); }
+}
+
+actor Forwarder {
+	held: Buffer | null = Buffer.alloc(4);
+	alias: Buffer | null = null;
+	forward(sink: Readonly<MaybeSink>): void {
+		this.alias = this.held;
+		sink.frame(move this.held); // GUARD-REFUSED
+	}
 }
 
 const s = new Sink();

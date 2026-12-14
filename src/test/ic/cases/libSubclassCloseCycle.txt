@@ -1,0 +1,25 @@
+A module adds a subclass that closes a cycle to a library class no one extended: the library's stored units classified the class as closed, so they are analysed again and take the cyclic ops a cold build gives them.
+#!FILE lib.ms
+export class Cell {
+	value: int32 = 0;
+}
+export function kept(c: Cell): Cell {
+	const held = c;
+	return held;
+}
+#!FILE main.ms
+import { Cell, kept } from "./lib";
+console.log(kept(new Cell()).value);
+#!STEP expect: 0; analysed-reused:
+#!FILE linked.ms
+import { Cell } from "./lib";
+export class Linked extends Cell {
+	next: Linked | null = null;
+}
+#!FILE main.ms
+import { Cell, kept } from "./lib";
+import { Linked } from "./linked";
+const l = new Linked();
+l.next = l;
+console.log(kept(l).value);
+#!STEP expect: 0; rebuilt; analysed-reused:

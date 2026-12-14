@@ -28,7 +28,7 @@ import {
 	makeIdentResolved, makeTypedIdentResolved, makeBlock, makeExprStmt, makeCall, makeVarDecl,
 	makeReturn, makeAssign, makeTryFinally, makeNull, makeMember, makeConditional, makeHiddenAddr, makeHiddenDeref, makeIf, makeFnDecl, runtimeRef, makeCallResolved, makeBool, isRuntimeProcCall, isRuntimeProcSym,
 } from "../transform/util";
-import { RcInfo, RcKind, isFreshExpr, noRcInfo } from "./classify";
+import { RcInfo, RcKind, isFreshExpr, noRcInfo, raiserCellFieldCounted } from "./classify";
 import {
 	DrcContext, DrcScope, VarInfo, noSym,
 	createDrcContext, pushScope, popScope, currentScope, scopeDepth,
@@ -37,9 +37,9 @@ import {
 	addPre,
 	testStringRc, classifyRc,
 } from "./scope";
-import { AliasKind, aliases, deepAliases, isAnalysableFieldAccess, getRootSym, isUnionProjection, isUnionSlotLocation, collectWrites, readsAnyOf } from "./alias";
+import { AliasKind, aliases, deepAliases, isAnalysableFieldAccess, getRootSym, isUnionProjection, isUnionSlotLocation, collectWrites, readsAnyOf, skipConvDfa } from "./alias";
 import { inferCursors } from "./cursors";
-import { isViewType } from "../checker/types";
+import { isViewType, withoutReadonlyView, createPtr } from "../checker/types";
 import { calledRoutineType, isViewCall, returnsView, runsVisibleBody } from "../checker/effects";
 import { canFormAcycle, holderInGraphOf } from "../transform/cycles";
 import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
@@ -48,7 +48,7 @@ import { APPEND_SLOT, mayWrite, LocalDefs, holderType, borrowedArgsToCopy, refus
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { liftedOpMayRaise, liftedOpsMayRaise } from "../checker/raises";
 import { cloneIfPure, cloneTargetIfPure } from "../transform/place";
-import { respanOver } from "../transform/lowering/spanLower";
+import { arraySpanLiteral, respanOver } from "../transform/lowering/spanLower";
 import { isLastReadCfgNodeCached, clearCfgCache, createCfgCache } from "./cfg";
 import { checkSource, checkProgram } from "../checker/checkPass";
 import { parseSource } from "../parser/statements/validation";
@@ -498,7 +498,8 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	// Recurse on callee
 	cd.callee = processNode(cd.callee, dctx, DrcMode.Normal);
 	if (calleeToCopy(dctx.writes, node, dctx.callerDefs)) cd.callee = keepArgumentAlive(cd.callee, dctx, node);
-	if ((dctx.ctx.raiserBackend && borrowedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) || unownedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) {
+	const cellFieldReceiver = dctx.ctx.raiserBackend && node.flags.has(NodeFlag.ExtCall) && !node.flags.has(NodeFlag.ExtStatic) && cd.callee.kind == NodeKind.MemberExpr && raiserCellFieldCounted(skipConvDfa((cd.callee.data as MemberExprData).object));
+	if ((dctx.ctx.raiserBackend && borrowedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) || cellFieldReceiver || unownedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) {
 		const md = cd.callee.data as MemberExprData;
 		md.object = keepArgumentAlive(md.object, dctx, node);
 	}
@@ -529,6 +530,7 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	let borrows = false;
 	const lent = cloneForCall(dctx.writes, node, dctx.callerDefs);
 	const keepAlive = borrowedArgsToCopy(dctx.writes, node, dctx.callerDefs);
+	const byAddress = dctx.ctx.raiserBackend ? argsByAddress(node) : [];
 	refuseKeptWritableViews(dctx.writes, node, keepAlive, dctx.callerDefs);
 	const keepHolder = addressedHoldersToKeep(dctx.writes, node, dctx.callerDefs);
 	const marks: Node[] = [];
@@ -553,7 +555,14 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 		dctx.handOverInto = argMode != DrcMode.SinkArg ? null : ctorCallee != null && dctx.ctorReceiver != null ? ctorArgHolder(cd.arguments[i], dctx.ctorReceiver.symbolType, dctx) : intoReceiver;
 		cd.arguments[i] = processNode(cd.arguments[i], dctx, argMode);
 		dctx.handOverInto = outerHandOver;
-		if (argMode == DrcMode.Normal && keepAlive[i]) cd.arguments[i] = wholeView ? keepWholeViewAlive(cd.arguments[i], dctx, node) : keepArgumentAlive(cd.arguments[i], dctx, node);
+		const cellField = dctx.ctx.raiserBackend && !byAddress[i] && raiserCellFieldCounted(skipConvDfa(cd.arguments[i]));
+		if (argMode == DrcMode.Normal && cellField && cd.arguments[i].kind == NodeKind.HiddenDeref) {
+			const copied = passCopyToSink(cd.arguments[i], dctx, false);
+			if (copied !== cd.arguments[i] && copied.resolvedSym != null) {
+				registerVar(dctx, classifyRc(cd.arguments[i].nodeType, dctx), false, copied.resolvedSym);
+				cd.arguments[i] = copied;
+			}
+		} else if (argMode == DrcMode.Normal && (keepAlive[i] || cellField)) cd.arguments[i] = wholeView ? keepWholeViewAlive(cd.arguments[i], dctx, node) : keepArgumentAlive(cd.arguments[i], dctx, node);
 		if (keepHolder[i]) keepHolderAlive(cd.arguments[i], dctx, node);
 		marks.push(markOperandEnd(dctx, node.location));
 	}
@@ -604,6 +613,41 @@ function isRawAddress(view: Node): boolean {
 	return t != null && t.kind == TypeKind.Ptr;
 }
 
+function copiedArrayOf(source: Node, call: Node, dctx: DrcContext): Type | null {
+	const t = source.nodeType != null ? skipModifier(source.nodeType) : null;
+	if (t == null) return null;
+	if (t.kind == TypeKind.Array) return t;
+	return mayGrowCellOf(source, call, dctx) ? skipModifier(t.typeReturn) : null;
+}
+
+function keptWindowOf(view: Node, dctx: DrcContext, call: Node): Node | null {
+	const viewType = view.nodeType != null ? skipModifier(view.nodeType) : null;
+	if (dctx.ctx.raiserBackend || viewType == null || withoutReadonlyView(viewType).kind != TypeKind.Span) return null;
+	const elem = withoutReadonlyView(viewType).typeReturn;
+	const sources = viewSources(dctx.writes, view, dctx.callerDefs);
+	if (elem == null || classifyRc(elem, dctx).needsCleanup || sources.length != 1) return null;
+	const array = copiedArrayOf(sources[0], call, dctx);
+	if (array == null) return null;
+	const loc = view.location;
+	const live = freshTempSym(dctx.ctx, "window", view.nodeType);
+	const liveDecl = makeVarDecl(live.name, view, DeclKind.Const, loc);
+	liveDecl.nodeType = view.nodeType;
+	liveDecl.resolvedSym = live;
+	addPre(dctx, liveDecl);
+	const kept = freshTempSym(dctx.ctx, "borrow", array);
+	const keptDecl = makeVarDecl(kept.name, makeNull(loc), DeclKind.Let, loc);
+	keptDecl.nodeType = array;
+	keptDecl.resolvedSym = kept;
+	addPre(dctx, keptDecl);
+	const data = makeMember(makeIdentResolved(live, loc), "data", loc);
+	data.nodeType = createPtr(elem);
+	const len = makeMember(makeIdentResolved(live, loc), "len", loc);
+	len.nodeType = createPrimitive(TypeKind.Int64);
+	addPre(dctx, makeExprStmt(makeCall(runtimeRef("msArrayCopyWindow", loc), [makeIdentResolved(kept, loc), data, len], loc), loc));
+	registerVar(dctx, classifyRc(array, dctx), false, kept);
+	return arraySpanLiteral(makeIdentResolved(kept, loc), elem, view.nodeType!, loc);
+}
+
 // A view reads the buffer of the array or string it was cut from, and a copy of a string or a value array
 // is a new buffer, so the call gets a view cut from the copy, which lives to the end of the scope.
 function rebaseViewOnKeptSource(view: Node, dctx: DrcContext, call: Node): Node {
@@ -612,6 +656,8 @@ function rebaseViewOnKeptSource(view: Node, dctx: DrcContext, call: Node): Node 
 		for (const storage of below) keepArgumentAlive(storage, dctx, call);
 		return copyValueView(view, dctx);
 	}
+	const window = keptWindowOf(view, dctx, call);
+	if (window != null) return copyValueView(window, dctx);
 	const rebuilt = respanOver(view, spanLocalDefinition(dctx.callerDefs), (held: Node): Node => {
 		const source = cloneTargetIfPure(held);
 		if (source == null) throw new Error("internal: the source of the view argument at " + held.location.line + ":" + held.location.column + " is not a pure path");
@@ -1595,13 +1641,15 @@ function assignedSource(stmt: Node, rhs: Node): Node {
 function genSink(stmt: Node, dest: Node, destSym: Symbol | null, rhs: Node, rcInfo: RcInfo,
 		flags: int32, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node {
 	// IsDecl / IsReturn: no old value to destroy — raw assign (Reference: nkFastAsgn optimization)
-	if ((flags & MOC_IS_DECL) != 0 || (flags & MOC_IS_RETURN) != 0) {
+	const replacesZeroCell = (flags & MOC_IS_DECL) != 0 && (flags & MOC_IS_FIELD) != 0 && dctx.ctx.raiserBackend
+		&& rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(dest.nodeType);
+	if (((flags & MOC_IS_DECL) != 0 && !replacesZeroCell) || (flags & MOC_IS_RETURN) != 0) {
 		return stmt;
 	}
 	// IsField (MemberExpr/ArrayAccess LHS): save old → assign → destroy old
 	if ((flags & MOC_IS_FIELD) != 0) {
 		evalSourceFirst(stmt, dest, rhs, dctx);
-		const sinkOpOwnsTheStore = dctx.ctx.raiserBackend ? rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array : rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(dest.nodeType);
+		const sinkOpOwnsTheStore = !replacesZeroCell && (dctx.ctx.raiserBackend ? rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array : rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(dest.nodeType));
 		if (sinkOpOwnsTheStore && rcInfo.sinkFn != null) return makeSinkCallTo(dest, assignedSource(stmt, rhs), rcInfo, loc);
 		return emitSaveAssignDestroySimple(stmt, cloneNodeKeepSem(dest), rcInfo, "oldField", dctx, loc);
 	}
@@ -1815,6 +1863,10 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 		},
 		// Field/element access → analysable + last-read = move, else = copy
 		NodeKind.MemberExpr | NodeKind.ArrayAccess | NodeKind.HiddenDeref => {
+			if (dctx.ctx.raiserBackend && raiserCellFieldCounted(rhs)) {
+				if ((flags & MOC_IS_DECL) != 0) (stmt.data as VariableDeclData).initializer = makeNull(loc);
+				return genCopy(stmt, dest, destSym, rhs, rcInfo, flags, dctx, loc);
+			}
 			const srcOwns = rhs.nodeType != null && classifyRc(rhs.nodeType, dctx).needsCleanup;
 			const sourceRc = ownRcOrDest(rhs.nodeType, rcInfo, dctx);
 			if (srcOwns && sourceRc.wasMovedFn != null && isLastReadFieldSafe(rhs, idx, stmts, dctx)) {
@@ -2561,7 +2613,7 @@ function processVarDecl(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext
 	// (e.g., `const d = node.data as Variant`). If not registered as cursor, field
 	// accesses through it (d.field) won't be recognized as borrows, allowing
 	// field-level moves that corrupt the aliased parent object.
-	const isCursor = isCursorSym(stmt.resolvedSym);
+	const isCursor = isCursorSym(stmt.resolvedSym) && !(dctx.ctx.raiserBackend && d.initializer != null && raiserCellFieldCounted(skipConvDfa(d.initializer)));
 
 	// Pass resolvedSym so generateCleanup emits destroy/wasMoved with the correct symbol.
 	// This lets the C codegen resolve same-named variables in different scopes to unique C names.
@@ -2763,6 +2815,12 @@ function storeInto(stmt: Node, bd: BinaryExprData, rcInfo: RcInfo, flags: int32,
 	return stored;
 }
 
+function fieldStoreFlags(firstWrite: boolean, dest: Node, rcInfo: RcInfo, dctx: DrcContext): int32 {
+	if (!firstWrite) return MOC_IS_FIELD;
+	const sinkOwnsTheStore = dctx.ctx.raiserBackend && (rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array);
+	return sinkOwnsTheStore && !sinkRunsUserOnMove(dest.nodeType) ? MOC_IS_FIELD : MOC_IS_FIELD | MOC_IS_DECL;
+}
+
 function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node {
 	const bd = (stmt.data as ExprStmtData).expr.data as BinaryExprData;
 	// reference parity (sameLocation): self-assignment removal — x = x is a no-op
@@ -2773,7 +2831,6 @@ function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcCont
 	}
 	const firstWriteOfOwnedLocation = (stmt.data as ExprStmtData).expr.flags.has(NodeFlag.FirstWrite)
 		&& bd.left.kind != NodeKind.HiddenDeref;
-	const fieldFlags = firstWriteOfOwnedLocation ? MOC_IS_FIELD | MOC_IS_DECL : MOC_IS_FIELD;
 
 	// Member assignment: obj.field = expr
 	if (bd.left.kind == NodeKind.MemberExpr) {
@@ -2783,7 +2840,7 @@ function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcCont
 			return stmt;
 		}
 		bd.left = stabilizeLocation(bd.left, dctx);
-		return storeInto(stmt, bd, rcInfo, fieldFlags, idx, stmts, dctx, loc);
+		return storeInto(stmt, bd, rcInfo, fieldStoreFlags(firstWriteOfOwnedLocation, bd.left, rcInfo, dctx), idx, stmts, dctx, loc);
 	}
 
 	// Array index assignment: arr[i] = expr
@@ -2794,7 +2851,7 @@ function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcCont
 			return stmt;
 		}
 		bd.left = stabilizeLocation(bd.left, dctx);
-		return storeInto(stmt, bd, rcInfo, fieldFlags, idx, stmts, dctx, loc);
+		return storeInto(stmt, bd, rcInfo, fieldStoreFlags(firstWriteOfOwnedLocation, bd.left, rcInfo, dctx), idx, stmts, dctx, loc);
 	}
 
 	if (bd.left.kind == NodeKind.HiddenDeref) {
@@ -3379,6 +3436,7 @@ function processCtorMember(member: Node, dctx: DrcContext, loc: SourceLocation):
 	const cd = member.data as ConstructorDeclData;
 	if (cd.ctorBody != null) {
 		const ctorParamSyms = ctorSymsWithoutReceiver(member.paramSyms);
+		if (cd.ctorBody.kind == NodeKind.BlockStmt) markFirstFieldWrites((cd.ctorBody.data as BlockStmtData).statements, member.paramSyms != null && member.paramSyms.length > 0 ? member.paramSyms[0] : null);
 		cd.ctorBody = processFuncBodyWithParams(cd.ctorBody, noSym, "constructor", cd.ctorParams, ctorParamSyms, dctx, loc, member.nodeType!, member.resolvedSym);
 	}
 }

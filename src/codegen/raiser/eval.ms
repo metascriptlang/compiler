@@ -3679,7 +3679,7 @@ function countOp(f: RaiserFunction, op: RaiserOpcode): number {
 }
 
 function countMoves(f: RaiserFunction): number {
-	return countOp(f, RaiserOpcode.Move) + countOp(f, RaiserOpcode.MoveW) + countOp(f, RaiserOpcode.MoveR);
+	return countOp(f, RaiserOpcode.Move) + countOp(f, RaiserOpcode.MoveW) + countOp(f, RaiserOpcode.MoveR) + countOp(f, RaiserOpcode.MoveD);
 }
 
 test "engine: a call argument, a local assignment and a branch value land without a Move" {
@@ -3792,7 +3792,7 @@ test "engine: a slot load into a Dyn local keeps its move, because a Dyn write r
 	const f = compiledFunc(rows, "moveLike");
 	let load = 0;
 	while (opName(f.code[load].op) != "LoadSlot") load += 1;
-	assert opName(f.code[load + 1].op) == "MoveR", disasmFunc(f);
+	assert opName(f.code[load + 1].op) == "MoveD", disasmFunc(f);
 	const vm = evalVM(rows);
 	assert vm.error == "" && vm.output == "1\n", `${vm.error} ${vm.output}`;
 }

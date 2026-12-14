@@ -191,9 +191,9 @@ static inline int64_t msBlockEndOf(int64_t b, int64_t len, int64_t size) {
 /* After k of a block's n terms, each in [lo, hi], the partial sum lies between acc + n * min(lo, 0) and
    acc + n * max(hi, 0), so when both ends fit no step of the block overflows. */
 static inline int msBlockRangeFits(int64_t acc, int64_t n, int64_t lo, int64_t hi, int sub, int64_t min, int64_t max) {
-	if (n > (1LL << 20) || lo < -(1LL << 40) || hi > (1LL << 40)) return 0;
-	int64_t down = n * (lo < 0 ? lo : 0), up = n * (hi > 0 ? hi : 0);
-	return sub ? acc - up >= min && acc - down <= max : acc + down >= min && acc + up <= max;
+	int64_t down, up;
+	if (n > (1LL << 20) || __builtin_mul_overflow(n, lo < 0 ? lo : 0, &down) || __builtin_mul_overflow(n, hi > 0 ? hi : 0, &up)) return 0;
+	return sub ? acc >= min + up && acc <= max + down : acc >= min - down && acc <= max - up;
 }
 /* Every block is still tested by msBlockRangeFits, so a wrong answer here costs speed only. */
 static inline int64_t msBlockSizeOf(int64_t acc, int64_t n, int64_t lo, int64_t hi, int sub, int64_t min, int64_t max, int64_t fallback) {
@@ -219,9 +219,17 @@ static inline int msBlockFits_(uint64_t acc, uint64_t term, int64_t n, uint64_t 
 }
 
 #define msAbsOf_(U, v) ((v) < 0 ? (U)0 - (U)(v) : (U)(v))
+/* Keep x ^ (x >> 31) where AVX-512 folds its XOR into the OR: |x| (vpabsd) ran the kit's keys() and entries() 5-8%
+   slower on Zen 5 and its sum rows 17-27% faster on the M1 (rtx and m1m kits, 2026-12-14); SSE2 has no vector abs. */
+#if defined(__AVX512F__) || ((defined(__x86_64__) || defined(__i386__)) && !defined(__SSSE3__))
+#define msTermMagnitude_(U, v) ((U)((v) ^ ((v) >> (sizeof(v) * 8 - 1))))
+#else
+#define msTermMagnitude_(U, v) msAbsOf_(U, v)
+#endif
+#define msTermMagnitudeU32(v) msTermMagnitude_(uint32_t, v)
+#define msTermMagnitudeU64(v) msTermMagnitude_(uint64_t, v)
 #define msArrayData_(a) ((a).len > 0 ? (a).p->data : NULL)
 
-#define msOnesAbs_(x) ((x) ^ ((x) >> (sizeof(x) * 8 - 1)))
 #define MS_SUM_TRY_(A, AT, UA, AMAX, E, ET, UE) \
 static inline int msSumTry##A##E##_(AT* acc, int sub, int64_t len, const ET* p, int64_t b, int64_t e) { \
 	if (b < 0 || e > len || e <= b) return 0; \
@@ -229,12 +237,12 @@ static inline int msSumTry##A##E##_(AT* acc, int sub, int64_t len, const ET* p, 
 	UA s = 0; \
 	for (int64_t i = b; i < e; i++) { \
 		ET x = p[i]; \
-		o |= (UE)msOnesAbs_(x); \
+		o |= msAbsOf_(UE, x); \
 		s += (UA)(AT)x; \
 	} \
 	uint64_t a = msAbsOf_(uint64_t, *acc); \
 	int k = o == 0 ? 0 : 64 - __builtin_clzll((uint64_t)o); \
-	if (a > (uint64_t)(AMAX) || (uint64_t)(e - b) > ((uint64_t)(AMAX) - a) >> k) return 0; \
+	if (k > 63 || a > (uint64_t)(AMAX) || (uint64_t)(e - b) > ((uint64_t)(AMAX) - a) >> k) return 0; \
 	*acc = (AT)(sub ? (UA)*acc - s : (UA)*acc + s); \
 	return 1; \
 }

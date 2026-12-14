@@ -14,7 +14,7 @@ import { Doc, docText, docSourceText, docGroup, docIndent, docSoftLine, docHardL
 import { callPrintNode } from "./callbacks";
 import { isAssignOp } from "../../../ast/operators";
 import { printTypeAnnotation, isObjectTypeAnnotation, inlineObjectType } from "./types";
-import { rawBalancedAt, rawGenericsAt, sourceByteAt, codeByteAfter, sourceSpan, writtenOptional, writtenTypeAfterOptional, unoptionalized, nativeFrom } from "./literals";
+import { rawBalancedAt, rawGenericsAt, sourceByteAt, codeByteAfter, sourceSpan, writtenOptional, writtenTypeAfterOptional, unoptionalized, nativeFrom, writtenSymbolKey } from "./literals";
 
 class ListItem {
 	line: int32;
@@ -566,7 +566,10 @@ export function hugsObjectParam(names: string[], types: string[], defaults: Node
 // `<T, U>` if non-empty, else `""`. Centralises the generic-clause emit
 // pattern used by TypeAlias/Function/Method/Class/Interface decls.
 export function writtenName(options: FormatOptions, loc: SourceLocation, name: string): string {
-	if (loc == null || sourceByteAt(options.source, loc.line, loc.column) != "`".code) return name;
+	if (loc == null) return name;
+	const symbolKey = writtenSymbolKey(options.source, loc.line, loc.column, name);
+	if (symbolKey != "") return symbolKey;
+	if (sourceByteAt(options.source, loc.line, loc.column) != "`".code) return name;
 	return "`" + name + "`";
 }
 

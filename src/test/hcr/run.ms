@@ -1195,10 +1195,13 @@ function coreGroup(): void {
 		const declaresCompilerRoutines = ["core/promise/future.cms", "core/promise/locked.cms"];
 		// spawn.cms defines the held-spawn list and the slot settle that emitted spawn code calls by name, which core/system declares extern.
 		const definesEmittedCalls = ["core/promise/spawn.cms"];
+		// worker.cms holds the task run and settle that pool.cms and poolSingle.cms import as inline copies, with the
+		// spawn context type they share, so it is core because they are.
+		const importedByCore = ["core/promise/worker.cms"];
 		need(tag, group.includes("core/promise/spawn.cms"), "the module defining msSpawnHeldSubmit, which emitted spawn code calls by name, is not in hcr-core");
 		need(tag, group.includes("core/promise/drain.cms"), "the module defining msDrainUntilIdle, which the kept dispatcher C calls by name, is not in hcr-core");
 		for (const member of group) {
-			if (calledByKeptC.includes(member) || declaresCompilerRoutines.includes(member) || definesEmittedCalls.includes(member)) continue;
+			if (calledByKeptC.includes(member) || declaresCompilerRoutines.includes(member) || definesEmittedCalls.includes(member) || importedByCore.includes(member)) continue;
 			for (const excluded of ["core/promise/", "actor/", "crypto/", "core/fetch/",
 				"core/websocket/", "net/"]) {
 				need(tag, !member.startsWith(excluded), `hcr-core includes '${member}'`);
@@ -1206,6 +1209,17 @@ function coreGroup(): void {
 		}
 		if (baseline == "") baseline = group.join("\n");
 		else need(tag, group.join("\n") == baseline, "app imports changed hcr-core");
+	}
+	put(`${dir}/app.ms`, 'import { recvAsync } from "std/net";\nconsole.log(typeof recvAsync);\n' + source);
+	for (const [os, engine] of [["linux", "io/engineReadiness.cms|io/engineUring.cms"], ["windows", "io/engineIocp.cms"]]) {
+		const output = mustBuild(tag, dir, ["build", "app.ms", "--hcr", "--emit=c", "--verbose", `--os=${os}`],
+			`an app reading std/net failed to emit for ${os}`);
+		const owners = engine.split("|");
+		let found = false;
+		for (const line of lines(output)) {
+			if (line.startsWith("  hcr-core ") && owners.includes(line.slice(11, line.length))) found = true;
+		}
+		need(tag, found, `on ${os} the io engine module defining msIoAccept, which the inline runtime/io/engine.h bridges std/net calls reach, is not in hcr-core`);
 	}
 	console.log(`ok   ${tag}`);
 }

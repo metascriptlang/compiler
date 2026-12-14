@@ -1,7 +1,7 @@
 // Project-config boundary test: every command takes the project's build.ms from the project root of the
 // entry file, so it must run the real `msc` over a project whose build.ms is not in the working directory.
 // Run: msc run --target=raiser src/test/projectConfigCommands.ms <msc>
-import { argv, arch, cwd, env, execFileCapture, exit, platform } from "std/process";
+import { argv, arch, cwd, env, execFileCapture, exit, pid, platform } from "std/process";
 import { copyFile, ensureDir, exists, readFile, readFileBytes, removeAll, writeFile } from "std/fs";
 
 interface CaseResult {
@@ -13,10 +13,11 @@ interface CaseResult {
 const params = argv.slice(1).filter((a: string): boolean => !a.startsWith("--"));
 const compiler = params.length > 0 && (params[0].startsWith("/") || params[0].charAt(1) == ":") ? params[0] : `${cwd()}/${params.length > 0 ? params[0] : "msc"}`;
 
+// the process id keeps two runs started together out of one root, where the first to pass removed the other's files
 function makeRoot(): string {
 	let n = performance.now() as int64;
-	while (exists(`/tmp/msc-project-config-${n}`)) n = n + 1;
-	const dir = `/tmp/msc-project-config-${n}`;
+	while (exists(`/tmp/msc-project-config-${pid}-${n}`)) n = n + 1;
+	const dir = `/tmp/msc-project-config-${pid}-${n}`;
 	ensureDir(dir);
 	return dir;
 }
@@ -585,9 +586,20 @@ function dynamicBuild(dir: string, command: string, extra: string[], node: strin
 	return plain(run(dir, [command, "--colors=off", "-j1", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`, ...extra, node])).replaceAll("/private/tmp/", "/tmp/");
 }
 
+// the plan line of the compile that writes the file `output` names, wherever the store keeps it
 function planOf(plan: string, output: string): string[] {
-	const named = plan.split("\n").filter((l: string): boolean => l.split(" ").includes(`--output=${output}`));
+	const file = output.split("/").pop();
+	const named = plan.split("\n").filter((l: string): boolean => l.split(" ").some((w: string): boolean => w.startsWith("--output=") && w.split("/").pop() == file));
 	return named.length == 0 ? [] : named[0].split(" ");
+}
+
+function plannedOutput(plan: string[]): string {
+	const word = plan.find((w: string): boolean => w.startsWith("--output="));
+	return word == null ? "" : word.slice("--output=".length, word.length);
+}
+
+function parentOf(file: string): string {
+	return file.slice(0, file.lastIndexOf("/"));
 }
 
 function elfEntries(file: string, tag: string, dir: string): string[] {
@@ -753,15 +765,17 @@ function dynamicLibraryChecks(): void {
 	}
 	dynamicBuild(dir, "build", [], "app");
 	const appPlan = planOf(dynamicBuild(dir, "build", ["--dry-run"], "app"), `${out}/app`);
-	record("an executable that links it names the library file and the rpath of its directory",
-		"true|true", `${appPlan.includes(`--passL=${out}/${file}`)}|${appPlan.includes(`--passL=-Wl,-rpath,${out}`)}`);
+	const libPlanned = plannedOutput(dynPlan);
+	record("an executable that links it names the library's stored file and the rpath of its directory",
+		"true|true", `${libPlanned != "" && appPlan.includes(`--passL=${libPlanned}`)}|${appPlan.includes(`--passL=-Wl,-rpath,${parentOf(libPlanned)}`)}`);
+	const stored = `${dir}/store/`;
 	if (mac) {
 		const commands = toolOutput("otool", ["-l", `${out}/app`], dir).replaceAll("/private/tmp/", "/tmp/");
 		record("the executable records the install name and an rpath of the library's directory", "true|true",
-			`${commands.includes("@rpath/libdyn.dylib")}|${commands.includes(`path ${out} `)}`);
+			`${commands.includes("@rpath/libdyn.dylib")}|${commands.includes(`path ${stored}`)}`);
 	} else {
-		record("the executable records NEEDED lib<name>.so and a RUNPATH of the library's directory", "libdyn.so|true",
-			`${elfEntries(`${out}/app`, "NEEDED", dir).filter((n: string): boolean => n == "libdyn.so").join(",")}|${elfEntries(`${out}/app`, "RUNPATH", dir).includes(out)}`);
+		record("the executable records NEEDED lib<name>.so and a RUNPATH of the library's stored directory", "libdyn.so|true",
+			`${elfEntries(`${out}/app`, "NEEDED", dir).filter((n: string): boolean => n == "libdyn.so").join(",")}|${elfEntries(`${out}/app`, "RUNPATH", dir).some((p: string): boolean => p.startsWith(stored) && exists(`${p}/${file}`))}`);
 		dynamicBuild(dir, "build", [], "appSta");
 		record("the executable of the static twin records no NEEDED for the library", "",
 			elfEntries(`${out}/appSta`, "NEEDED", dir).filter((n: string): boolean => n.includes("dyn")).join(","));
@@ -807,11 +821,12 @@ function dynamicLibraryChecks(): void {
 	dynamicBuild(dir, "build", [], "app");
 	const moved = `${dir}/moved`;
 	ensureDir(moved);
-	copyFile(`${out}/${file}`, `${moved}/${file}`);
-	removeAll(`${out}/${file}`);
+	const runpath = elfEntries(`${out}/app`, "RUNPATH", dir).find((p: string): boolean => p.startsWith(stored)) ?? `${out}`;
+	copyFile(`${runpath}/${file}`, `${moved}/${file}`);
+	removeAll(`${runpath}/${file}`);
 	const lost = withoutEnvironment(`${out}/app`, dir);
 	const found = toolOutput("env", [`LD_LIBRARY_PATH=${moved}`, `${out}/app`], dir);
-	copyFile(`${moved}/${file}`, `${out}/${file}`);
+	copyFile(`${moved}/${file}`, `${runpath}/${file}`);
 	record("with a soname and an rpath the executable fails once the library file is moved and runs again under LD_LIBRARY_PATH",
 		"true|2", `${lost.includes("cannot open shared object file")}|${found}`);
 }
@@ -1063,6 +1078,107 @@ function configureCacheChecks(): void {
 		externs.filter((n: string): boolean => !configureText.includes(`{ name: "${n}", fn: `) || configureText.includes(`{ name: "${n}", fn: `) && configureText.includes(`covered: ""`)).join(","));
 }
 
+// A compile node's output stays in the store, where every consumer is handed it; only the invocation's target and an
+// install put a copy under out/, as Zig keeps a compile step's output in its cache and fills the prefix by install only
+function compileStoreChecks(): void {
+	const dir = `${root}/compileStore`;
+	ensureDir(dir);
+	put(`${dir}/a.ms`, 'console.log("a");\n');
+	put(`${dir}/b.ms`, 'console.log("b");\n');
+	put(`${dir}/build.ms`, [
+		'import { executable, installArtifact, option, path, runArtifact, systemCommand } from "std/build";',
+		'const entry = option("entry", "the program the executable builds", "a.ms");',
+		"export const app = executable({ entry: path(entry) });",
+		"export const ran = runArtifact(app);",
+		'export const shown = systemCommand(["echo", app]);',
+		"shown.captureStdOut();",
+		"export const placed = installArtifact(app);",
+		"",
+	].join("\n"));
+	const installed = `${dir}/out/app${platform == "windows" ? ".exe" : ""}`;
+	const handed = (entry: string): string => {
+		const out = run(dir, ["build", "--colors=off", `-Dentry=${entry}`, "shown"]);
+		const text = readFile(`${out.split(" → ").pop()}/stdout`);
+		return text.ok ? text.value.trim() : `unreadable: ${out}`;
+	};
+	const ranBy = (program: string): string => {
+		const r = execFileCapture(program, [], dir);
+		return r.ok ? r.value.trim() : `exit ${r.error.exitCode}`;
+	};
+	const same = (a: string, b: string): string => {
+		const left = readFileBytes(a);
+		const right = readFileBytes(b);
+		return left.ok && right.ok && Buffer.compare(left.value, right.value) == 0 ? "same" : left.ok && right.ok ? "differ" : "missing";
+	};
+	const ranOut = run(dir, ["build", "--colors=off", "ran"]);
+	record("a compile node that is only an input of the target leaves nothing under out/", "absent|a", `${exists(installed) ? "present" : "absent"}|${ranOut.split("\n").includes("a") ? "a" : ranOut}`);
+	const first = handed("a.ms");
+	const second = handed("b.ms");
+	record("a consumer is handed the stored output, which a build with other options leaves as it was", "two paths|a|b",
+		`${first != second ? "two paths" : `one path ${first}`}|${ranBy(first)}|${ranBy(second)}`);
+	run(dir, ["build", "--colors=off", "-Dentry=a.ms", "app"]);
+	record("the target of the invocation is installed at out/<name> from the store", "same|a", `${same(installed, first)}|${ranBy(installed)}`);
+	const placed = `${dir}/out/placed`;
+	run(dir, ["build", "--colors=off", "-Dentry=b.ms", "placed"]);
+	record("installArtifact copies the stored output to the prefix under the install's name", "same|b|a", `${same(placed, second)}|${ranBy(placed)}|${ranBy(installed)}`);
+	const store = `${dir}/sharedStore`;
+	const both = execFileCapture("sh", ["-c", `"$0" build ran --colors=off -Dentry=a.ms --global-cache-dir="$1" > one.log 2>&1 & "$0" build ran --colors=off -Dentry=a.ms --global-cache-dir="$1" > two.log 2>&1 & wait`, compiler, store], dir);
+	const reusedBy = ["one.log", "two.log"].filter((log: string): boolean => (try readFile(`${dir}/${log}`) catch "").split("\n").some((line: string): boolean => line.startsWith("reused: ") && line.substring(8).split(", ").includes("app")));
+	record("two builders of one compile node at once compile it once and the other reuses it", "1", both.ok ? `${reusedBy.length}` : `sh failed: ${both.error.output}${both.error.errorOutput}`);
+}
+
+function testArtifactChecks(): void {
+	const dir = `${root}/testArtifact`;
+	ensureDir(dir);
+	put(`${dir}/main.ms`, 'import "./a";\nimport "./b";\n');
+	put(`${dir}/a.ms`, 'test "a passes" { assert 1 + 1 == 2; }\n');
+	put(`${dir}/b.ms`, 'test "b passes" { assert 2 + 2 == 4; }\n');
+	put(`${dir}/build.ms`, [
+		'import { path, runArtifact, testExecutable } from "std/build";',
+		'export const unit = testExecutable({ entry: path("main.ms"), testsInDir: true });',
+		'export const first = runArtifact(unit, ["--shard=0/2"]);',
+		'export const second = runArtifact(unit, ["--shard=1/2"]);',
+		"first.captureStdOut();",
+		"second.captureStdOut();",
+		"",
+	].join("\n"));
+	const shardRun = (node: string): string[] => {
+		const out = run(dir, ["build", "--colors=off", node]);
+		const text = readFile(`${out.split(" → ").pop()}/stdout`);
+		const modules = text.ok ? ["a.ms", "b.ms"].filter((m: string): boolean => text.value.includes(`/${m} (1)`)).join(",") : `unreadable: ${out}`;
+		return [modules, out.split("\n").find((line: string): boolean => line.startsWith("reused:")) ?? out];
+	};
+	const one = shardRun("first");
+	const two = shardRun("second");
+	record("each run of a test node's binary runs the modules of its shard", "a.ms|b.ms", `${one[0]}|${two[0]}`);
+	record("the second run of a test node reuses its binary instead of compiling it again", "reused", two[1].includes("unit") ? "reused" : two[1]);
+	const whole = run(dir, ["run", "--colors=off", "unit"]);
+	record("msc run on a test node runs every test of its binary", "2 passed", whole.includes("Tests  2 passed (2)") ? "2 passed" : whole);
+	put(`${dir}/marked.ms`, 'import { env } from "std/process";\nconst mark = @comptime { return env.get("TEST_MARK"); };\ntest "the mark is one" { assert mark == "one"; }\n');
+	put(`${dir}/build.ms`, [
+		'import { path, runArtifact, testExecutable } from "std/build";',
+		'export const marked = testExecutable({ entry: path("marked.ms"), testsInDir: true });',
+		"export const markedRun = runArtifact(marked, [], { expectExitCode: 0 });",
+		"",
+	].join("\n"));
+	const compiled = (mark: string): string => {
+		const r = execFileCapture("env", [`TEST_MARK=${mark}`, compiler, "build", "markedRun", "--colors=off", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`], dir);
+		const out = r.ok ? r.value : r.error.output + r.error.errorOutput;
+		const reused = (out.split("\n").find((line: string): boolean => line.startsWith("reused: ")) ?? "reused: ").substring(8).split(", ");
+		return `${reused.includes("marked") ? "reused" : "built"}:${r.ok ? "passed" : "failed"}`;
+	};
+	record("a test binary that read a variable at compile time is reused for its value and built again for another",
+		"built:passed|reused:passed|built:failed", ["one", "one", "two"].map(compiled).join("|"));
+}
+
+if (argv.includes("--compile-store")) {
+	compileStoreChecks();
+	report();
+}
+if (argv.includes("--test-artifact")) {
+	testArtifactChecks();
+	report();
+}
 if (argv.includes("--project-binding")) {
 	projectBindingChecks();
 	report();
@@ -1139,6 +1255,8 @@ libraryInitChecks();
 fmtChecks();
 packageCommandChecks();
 foreignRunChecks();
+compileStoreChecks();
+testArtifactChecks();
 
 ensureDir(`${root}/lib`);
 put(`${root}/lib/index.ms`, "export function hello(): string { return \"hi\"; }\n");
@@ -1443,7 +1561,8 @@ record("a checked command that failed runs again", "2|exited with 3, expected 0"
 record("expectExitCode accepts the code it names", "passed", passes(run(checks, ["build", "--colors=off", "three"])));
 record("runArtifact runs the built executable and can capture its stdout", "app second", storedStdout(run(checks, ["build", "--colors=off", "shown"])));
 const namedOut = storedStdout(run(checks, ["build", "--colors=off", "named"]));
-record("addPrefixedArtifactArg passes the built executable's path", "--msc=/tmp/…/checks/out/app", namedOut == `--msc=${withDrive(checks)}/out/app${exeExt}` ? "--msc=/tmp/…/checks/out/app" : namedOut);
+record("addPrefixedArtifactArg passes the built executable's stored path", "--msc=<store>/o/<digest>/app",
+	namedOut.startsWith("--msc=") && namedOut.endsWith(`/o/${namedOut.split("/o/").pop().split("/")[0]}/app${exeExt}`) ? "--msc=<store>/o/<digest>/app" : namedOut);
 record("mscExe() is the msc that runs the build", compiler, storedStdout(run(checks, ["build", "--colors=off", "self"])).replaceAll("\\", "/"));
 record("arguments after -- reach the command node msc build names", "args a b", lastLine(run(checks, ["build", "--colors=off", "echoed", "--", "a", "b"])));
 run(checks, ["build", "--colors=off", "said"]);
@@ -1573,7 +1692,7 @@ put(`${staged}/build.ms`, [
 const stagedPlan = run(staged, ["build", "--colors=off", "--dry-run", "stage2"]).split("\n");
 record("lto: LtoMode.None builds with --lto=off", "--lto=off", stagedPlan[0].split(" ").filter((w: string): boolean => w.startsWith("--lto")).join(" "));
 const stagedBy = stagedPlan.length > 1 ? stagedPlan[1].split(" ")[0] : stagedPlan.join("|");
-record("an executable with a compiler is built by that artifact", `${staged}/out/stage1`, stagedBy.endsWith(`${staged}/out/stage1${exeExt}`) ? `${staged}/out/stage1` : stagedBy);
+record("an executable with a compiler is built by that artifact's stored output", "<store>/tmp/dry-run/stage1", stagedBy.endsWith(`/tmp/dry-run/stage1${exeExt}`) ? "<store>/tmp/dry-run/stage1" : stagedBy);
 put(`${staged}/src/silent.ms`, "console.log(1);\n");
 put(`${staged}/build.ms`, [
 	"import { executable, path, LtoMode } from \"std/build\";",
@@ -1582,7 +1701,7 @@ put(`${staged}/build.ms`, [
 	"",
 ].join("\n"));
 const unwritten = run(staged, ["build", "--colors=off", "unwritten"]);
-record("a compile node whose compiler exits 0 and writes no executable fails the build and names the file", "did not write out/unwritten", unwritten.includes(`did not write ${withDrive(staged)}/out/unwritten${exeExt}`) ? "did not write out/unwritten" : unwritten);
+record("a compile node whose compiler exits 0 and writes no executable fails the build and names the file", "did not write unwritten", unwritten.includes(`did not write unwritten${exeExt}`) ? "did not write unwritten" : unwritten);
 
 const bounded = `${root}/bounded`;
 ensureDir(bounded);

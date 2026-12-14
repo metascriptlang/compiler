@@ -1,10 +1,12 @@
 import { Arg, Command, executable, LazyPath, mscExe, option, systemCommand, UpdateSourceFiles, updateSourceFiles } from "std/build";
-import { bounded, candidate, laneLimit, laneRun, positiveOption, raiser, testModeFlags } from "./laneGraph";
+import { bounded, candidate, laneLimit, laneRun, positiveOption, raiser, testModeFlags, withCandidateLibDir } from "./laneGraph";
 import { repoPath, sources } from "./paths";
 import { corpusEnvironment, corpusRunner } from "./corpus";
 
 const eachFile = `r=0; for file in "\${@:2}"; do "$1" test --time ${testModeFlags.join(" ")} "$file" --tests-in-dir || r=1; done; exit $r`;
-const eachHcrTest = 'r=0; for name in "${@:2}"; do HCR_ONLY=$name "$1" run --target=raiser src/test/hcr/run.ms || r=1; done; exit $r';
+// an hcr case reruns alone; an IC check and case (`lowered: overrideInImporter (danger)`) reruns through the IC runner in
+// seconds, and names itself only when that runner reached its summary, so a run that ended early counts as no finished run
+const eachHcrTest = 'r=0; for name in "${@:2}"; do case $name in hcr*) HCR_ONLY=$name "$1" run --target=raiser src/test/hcr/run.ms || r=1 ;; *) c=${name#*: }; out=$(IC_ONLY="${name%%: *},${c% (danger)}" "$1" run --target=raiser src/test/ic/run.ms 2>&1); rc=$?; printf "%s\\n" "$out"; case $out in *"ic: "*" passed"*) printf "ran %s\\n" "$name" ;; esac; [ $rc = 0 ] || r=1 ;; esac; done; exit $r';
 const keepingTheSanLanesThreadedList = 'list=out/corpus/threaded.txt; [ ! -f $list ] || cp -p $list $list.lane; "$@"; r=$?; [ ! -f $list.lane ] || mv -f $list.lane $list; exit $r';
 const baseRunner = executable({ entry: repoPath("tools/build/baseReruns.ms") });
 const inMainsCheckout = 'base=$1; builder=$2; helper=$3; shift 3; d=out/gate-main; if [ ! -e $d/.git ] || [ "$(git -C $d rev-parse HEAD)" != "$base" ]; then git worktree remove --force $d 2>/dev/null; rm -rf $d; git worktree prune; git worktree add -q -f --detach $d "$base" && mkdir -p $d/vendor && (cd vendor && tar cf - --exclude=.git .) | (cd $d/vendor && tar xf -) || exit 1; fi; cp -p "$builder" "$d/${builder##*/}" && rm -rf $d/out/reruns && cd $d && exec "$helper" "$PWD" "$PWD/${builder##*/}" "" "$@"';
@@ -43,7 +45,7 @@ function rerunEnv(
 
 export function makeSanPrereq(command: Arg[], env: Record<string, Arg>, inputs: LazyPath[]): Command {
 	return systemCommand(command, {
-		env,
+		env: withCandidateLibDir(env),
 		inputs,
 		description: "tsan prereq",
 		timeout: (laneLimit + 60) * 1000,

@@ -193,7 +193,7 @@ function refuseValueYields(node: Node, ctx: TransformContext): void {
 	forEachChild(node, (child: Node): void => { refuseValueYields(child, ctx); });
 }
 
-function desugarAsyncGeneratorBody(fn: Node, body: Node, ctx: TransformContext): void {
+function desugarAsyncGeneratorBody(body: Node, ctx: TransformContext): void {
 	const driver = takeDriver(body, ctx);
 	const block = body.data as BlockStmtData;
 	const loc = body.location;
@@ -215,11 +215,17 @@ function desugarAsyncGeneratorBody(fn: Node, body: Node, ctx: TransformContext):
 	const finish = makeBlock([makeExprStmt(driverCall(driver, "finish", [makeIdentResolved(done, loc), makeDefaultValue(finishedOf(driver), loc)], loc), loc)], loc);
 	const guarded = makeTryCatch(makeBlock([wait, run], loc), caught, report, finish, loc);
 	block.statements = [block.statements[0], doneDecl, guarded];
-	ctx.asyncGeneratorIters.set(fn, driverMember(driver, "iter", loc));
+}
+
+export function asyncGeneratorIter(body: Node): Node {
+	const statements = body.kind == NodeKind.BlockStmt ? (body.data as BlockStmtData).statements : [];
+	const lead = statements.length > 0 ? statements[0] : null;
+	if (lead == null || lead.kind != NodeKind.VariableDecl || lead.resolvedSym == null) throw new Error("internal: an async generator body does not open with the driver asyncDesugar declares");
+	return driverMember(lead.resolvedSym!, "iter", lead.location);
 }
 
 function desugarAsyncBody(fn: Node, body: Node, flags: string, ctx: TransformContext): void {
-	if (routineKindFlag(flags) == "async_generator") desugarAsyncGeneratorBody(fn, body, ctx);
+	if (routineKindFlag(flags) == "async_generator") desugarAsyncGeneratorBody(body, ctx);
 	noteFact(ctx, ModuleFact.Generator);
 	fn.flags = fn.flags.incl(NodeFlag.WasAsync);
 	rewriteAwaits(body);

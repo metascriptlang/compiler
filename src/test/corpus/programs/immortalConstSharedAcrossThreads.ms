@@ -1,6 +1,6 @@
-// @stdout: 8 104 true
+// @stdout: 8 104 true 8
 // @stdout: done
-// note: a module const the checker judges immutable is marked immortal (a deep-Readonly class graph, a Readonly struct, a Sendable function, a const-frozen struct holding one); eight actors store it from their methods and a spawn returns a value reached from it, every count goes through the Ro flavor, so === holds across threads and the SAN ledger stays balanced.
+// note: a module const the checker judges immutable is marked immortal (a deep-Readonly class graph, a Readonly struct, a Sendable function, a const-frozen struct holding one); eight actors store it from their methods and two spawns return a value reached from it and the Sendable function, every count and disown goes through the Ro flavor, so === holds across threads and the SAN ledger stays balanced.
 class Leaf { n: int32 = 1; }
 class Node { next: Node | null = null; leaf: Leaf = new Leaf(); }
 function chain(): Node { const a = new Node(); a.next = new Node(); return a; }
@@ -33,7 +33,8 @@ async function main(): Promise<void> {
 	for (const t of trees) sum += await t.run(1);
 	const next = spawn((): Readonly<Node> | null => EMPTY.next);
 	const got = await next;
-	console.log(ok, sum, got === EMPTY.next);
+	const h = await spawn((): Sendable<Handler> => F);
+	console.log(ok, sum, got === EMPTY.next, h(1));
 }
 await main();
 console.log("done");

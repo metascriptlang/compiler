@@ -1,0 +1,29 @@
+A program that expands the macros of std modules (the JSON encoder and the structural equality fold) is built again with only its own body edited: the std modules that declare those macros load their units, and the C is the cold build's.
+#!FILE main.ms
+import { JsonValue } from "std/serialize/json/types";
+import { jsonString, jsonInt } from "std/serialize/json/builder";
+
+struct Wrap {
+	name: string;
+	inner: JsonValue;
+}
+const w: Wrap = { name: "n", inner: jsonInt(3) };
+const v: Wrap = { name: "n", inner: jsonString("x") };
+console.log(JSON.stringify(w));
+console.log(JSON.stringify(v));
+console.log(w == v);
+#!STEP expect: {"name":"n","inner":3}\n{"name":"n","inner":"x"}\nfalse
+#!FILE main.ms
+import { JsonValue } from "std/serialize/json/types";
+import { jsonString, jsonInt } from "std/serialize/json/builder";
+
+struct Wrap {
+	name: string;
+	inner: JsonValue;
+}
+const w: Wrap = { name: "n", inner: jsonInt(4) };
+const v: Wrap = { name: "n", inner: jsonString("x") };
+console.log(JSON.stringify(w));
+console.log(JSON.stringify(v));
+console.log(w == v);
+#!STEP expect: {"name":"n","inner":4}\n{"name":"n","inner":"x"}\nfalse

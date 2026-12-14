@@ -1,0 +1,42 @@
+A library that declares a macro loads its unit whether an importer expands the macro, stops or starts again, because an expansion prepares its own copy of the body; the macro's own body edited makes the library lower fresh and the importer expand the new body.
+#!FILE lib.ms
+import { Node } from "std/meta";
+export macro five(): Node {
+	return quote { 5 };
+}
+export function plain(): int32 {
+	return 5;
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 7;
+}
+#!FILE main.ms
+import { plain, five } from "./lib";
+import { other } from "./other";
+console.log(plain() + other() + five());
+#!STEP expect: 17; lowered-loaded:
+#!FILE main.ms
+import { plain, five } from "./lib";
+import { other } from "./other";
+console.log(plain() + other() + five() + 1);
+#!STEP expect: 18; lowered-loaded: lib.ms other.ms
+#!FILE main.ms
+import { plain } from "./lib";
+import { other } from "./other";
+console.log(plain() + other());
+#!STEP expect: 12; lowered-loaded: lib.ms other.ms
+#!FILE main.ms
+import { plain, five } from "./lib";
+import { other } from "./other";
+console.log(plain() + other() + five());
+#!STEP expect: 17; lowered-loaded: lib.ms main.ms other.ms
+#!FILE lib.ms
+import { Node } from "std/meta";
+export macro five(): Node {
+	return quote { 6 };
+}
+export function plain(): int32 {
+	return 5;
+}
+#!STEP expect: 18; lowered-loaded: other.ms

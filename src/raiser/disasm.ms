@@ -25,6 +25,7 @@ export function opName(op: RaiserOpcode): string {
 		RaiserOpcode.LoadAt => "LoadAt",
 		RaiserOpcode.StoreAt => "StoreAt",
 		RaiserOpcode.MoveR => "MoveR",
+		RaiserOpcode.MoveD => "MoveD",
 		RaiserOpcode.BeqR => "BeqR",
 		RaiserOpcode.BneR => "BneR",
 		RaiserOpcode.BrEqR => "BrEqR",

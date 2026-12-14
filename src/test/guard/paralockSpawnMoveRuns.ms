@@ -15,8 +15,10 @@
 // RED MEANS: a moved capture reads null, the return is not boxed (C compile
 //   error), a rebound parent binding is confused with the moved one, or the
 //   sole-owner rule (E148) rejects a binding that IS fresh: a call result, a
-//   `new`, an array built by push, a graph moved as a whole, or a binding local
-//   to a lambda.
+//   `new`, an array built by push, a graph moved as a whole, a binding local
+//   to a lambda, a field moved out of a holder that is its sole owner, a fresh
+//   binding moved into a wrapper, or bindings moved into each other in a loop
+//   (that chain crashed `msc check` with rc 139 on msc 669ce7a5fd82, 2026-12-14).
 
 interface Counter { n: int32; }
 interface Config { size: int32; }
@@ -76,6 +78,30 @@ function movedInsideLambda(): int32 {
 	return run();
 }
 
+interface Slot { cur: Counter | null; }
+
+function movedFieldOfSoleHolder(): int32 {
+	const h: Slot = { cur: { n: 2 } };
+	let c = move h.cur;
+	const f = spawn(() => { c!.n += 1; return c!.n; }, { move: [c] });
+	return await f;
+}
+
+function movedIntoWrapper(): int32 {
+	let c: Counter = { n: 4 };
+	let w: Slot = { cur: move c };
+	const f = spawn(() => { w.cur!.n += 1; return w.cur!.n; }, { move: [w] });
+	return await f;
+}
+
+function movedThroughEachOther(): int32 {
+	let a: Counter = { n: 1 };
+	let b: Counter = { n: 2 };
+	for (let i = 0; i < 3; i += 1) { const t = move a; a = move b; b = move t; }
+	const f = spawn(() => { a.n += 10; return a.n; }, { move: [a] });
+	return await f + b.n;
+}
+
 function main(): int32 {
 	const a = movedWrite();
 	const b = movedWithTimeout();
@@ -84,6 +110,9 @@ function main(): int32 {
 	const g = movedBuiltArray();
 	const h = movedGraphTogether();
 	const k = movedInsideLambda();
+	const m = movedFieldOfSoleHolder();
+	const w = movedIntoWrapper();
+	const x = movedThroughEachOther();
 	if (a != 17) { throw "GUARD RED: movedWrite"; }
 	if (b != 6) { throw "GUARD RED: movedWithTimeout"; }
 	if (d != 12) { throw "GUARD RED: movedThenRebound"; }
@@ -91,6 +120,9 @@ function main(): int32 {
 	if (g != 10) { throw "GUARD RED: movedBuiltArray"; }
 	if (h != 5) { throw "GUARD RED: movedGraphTogether"; }
 	if (k != 3) { throw "GUARD RED: movedInsideLambda"; }
+	if (m != 3) { throw "GUARD RED: movedFieldOfSoleHolder"; }
+	if (w != 5) { throw "GUARD RED: movedIntoWrapper"; }
+	if (x != 13) { throw "GUARD RED: movedThroughEachOther"; }
 	console.log("GUARD-OK");
 	return 0;
 }

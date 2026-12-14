@@ -88,7 +88,7 @@ function destructured(): string {
 function chars(s: string): string {
 	let out = "";
 	for (const c of s) {
-		if (c == "b".code) continue;
+		if (c == "b") continue;
 		out += c;
 	}
 	return out;

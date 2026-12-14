@@ -1,0 +1,63 @@
+A readonly-view module const is returned by a spawned thunk. The statement before it calls a method through its base
+class, and the override starts an actor. While the override's module initialises after the const's module, no task can
+start before the const is built, so it crosses threads; once the entry imports the override's module first, it is
+refused. The verdict follows the import order in the warm session as in a cold build: after a comment edit, after the
+swap and after the swap back.
+#!VERIFY
+#!FILE job.ms
+export class Job {
+	run(): int32 {
+		return 1;
+	}
+}
+let registered: Job | null = null;
+export function register(j: Job): void {
+	registered = j;
+}
+export function pickJob(): Job {
+	const r = registered;
+	if (r != null) return r;
+	return new Job();
+}
+#!FILE fast.ms
+import { Job, register } from "./job";
+actor Ticker {
+	n: int32 = 0;
+}
+export class Fast extends Job {
+	override run(): int32 {
+		const t = new Ticker();
+		return 4;
+	}
+}
+register(new Fast());
+#!FILE a.ms
+import { pickJob } from "./job";
+export class Node { kids: Node[] = []; }
+export const started = pickJob().run();
+export const ROOT: Readonly<Node> = new Node();
+#!FILE main.ms
+import { Node, ROOT, started } from "./a";
+import { Fast } from "./fast";
+const r = spawn((): Readonly<Node> => ROOT);
+console.log((await r) === ROOT, started, new Fast().run());
+#!STEP expect: true 1 4
+#!FILE main.ms
+// a comment
+import { Node, ROOT, started } from "./a";
+import { Fast } from "./fast";
+const r = spawn((): Readonly<Node> => ROOT);
+console.log((await r) === ROOT, started, new Fast().run());
+#!STEP expect: true 1 4
+#!FILE main.ms
+import { Fast } from "./fast";
+import { Node, ROOT, started } from "./a";
+const r = spawn((): Readonly<Node> => ROOT);
+console.log((await r) === ROOT, started, new Fast().run());
+#!STEP fails: module state crosses threads only as a const value
+#!FILE main.ms
+import { Node, ROOT, started } from "./a";
+import { Fast } from "./fast";
+const r = spawn((): Readonly<Node> => ROOT);
+console.log((await r) === ROOT, started, new Fast().run());
+#!STEP expect: true 1 4

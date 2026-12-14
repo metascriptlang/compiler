@@ -1,8 +1,9 @@
 import { checkOnly } from "../helpers";
 
 const SRC_FOR_OF = `
+const letters: char[] = [104 as char, 101 as char];
 let n = 0;
-for (const ch of "hello") { if (ch == "e") n += 1; }
+for (const ch of letters) { if (ch == "e") n += 1; }
 `;
 
 const SRC_SIDES = `
@@ -42,6 +43,8 @@ const b = "a".code != c;
 const e = c == d;
 const f = c == 97;
 const g = "a" == "a";
+let n = 0;
+for (const ch of "hello") { if (ch == "e") n += 1; }
 `;
 
 test "a char compared with a one-character string is refused as no overlap" {

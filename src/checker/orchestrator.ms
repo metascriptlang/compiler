@@ -13,7 +13,8 @@ import { createModuleGraph } from "../module/graph";
 import { createFileSystemProvider, provideSource, loadModule, moduleIdentity, SourceProvider } from "../module/loader";
 import { backendOfExtension, createDefaultConfig, resolveImportWithConfig, ResolverConfig } from "../module/resolver";
 import { preludePackStats } from "./preludePack";
-import { flowAddMs } from "../compiler/flows";
+import { flowAddMs, flowTally } from "../compiler/flows";
+import { BUILD_STOPPED } from "../compiler/io";
 import { startCompileTimeCaptures } from "../compiler/meta/compileTimeReads";
 import { GraphSegments, segmentCheckOrder, segmentsRequested, homeLoadedBase, ownWrittenBase, beginTurn, endTurn, finishTurn, segmentsReport } from "./moduleSegment";
 import { isAssignableProfile } from "./compat";
@@ -21,7 +22,7 @@ import { TargetInfo, hostTargetInfo, hasAsgnFlag, isPlainFunctionPointer, typeDi
 import { findAllExtensionsByNameProfile } from "./context";
 import { checkCallExprProfile } from "./callResolve";
 import { instantiateProfile, instantiateTimings, lookupModuleCtx, lookupModuleProgram, resetInstantiationState } from "./instantiate";
-import { CheckedModuleUnit, judgeGraphModuleConsts } from "./effects";
+import { CheckedModuleUnit, immutableModuleConsts, judgeGraphModuleConsts } from "./effects";
 import { createVmOnlyPass, vmOnlyModuleChecked, vmOnlyFinish, KeptReferences } from "./vmOnly";
 import { KeptRuntimeUse } from "./importElision";
 import { createTransAmDb, dbSetResolverConfig, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckCurrent, TransAmDb } from "../compiler/transam/index";
@@ -44,6 +45,8 @@ export class CheckSession {
 	preludeStale: string;               // a prelude module a later build would check again, "" when none
 	runtimeUses: HashMap<string, KeptRuntimeUse>;
 	vmOnlyReferences: HashMap<string, KeptReferences>;
+	stopRequested: (() => boolean) | null;  // the host's stop request, read at each module boundary of a build
+	stopped: boolean;                   // the last build ended at that request, so the next one adds to rechecked and heldChanged
 }
 
 export function createCheckSession(keep: boolean): CheckSession {
@@ -61,7 +64,16 @@ export function createCheckSession(keep: boolean): CheckSession {
 		preludeStale: "",
 		runtimeUses: new HashMap<string, KeptRuntimeUse>(),
 		vmOnlyReferences: new HashMap<string, KeptReferences>(),
+		stopRequested: null,
+		stopped: false,
 	};
+}
+
+export function stopIfRequested(session: CheckSession | null): void {
+	const requested = session != null ? session.stopRequested : null;
+	if (requested == null || !requested()) return;
+	session!.stopped = true;
+	throw new Error(BUILD_STOPPED);
 }
 
 function graphHoldsPrelude(graph: ModuleGraph): boolean {
@@ -191,8 +203,11 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	}
 	if (session != null) {
 		session.db = db;
-		session.rechecked = new HashSet<string>();
-		session.heldChanged = "";
+		if (!session.stopped) {
+			session.rechecked = new HashSet<string>();
+			session.heldChanged = "";
+		}
+		session.stopped = false;
 		session.preludeStale = "";
 	}
 	startCompileTimeCaptures();
@@ -247,6 +262,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 			unitWritten = true;
 			if (segments != null) segments.ownWrittenBase(baseCtx, unitSymbols);
 		}
+		stopIfRequested(session);
 		const path = checkOrder[index];
 		const mod = findModule(graph, path);
 		if (mod == null || (mod.source == "" && mod.program == null) || preludeOwned.has(path)) {
@@ -263,7 +279,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		const ctx = dbTypeCheck(db, path);
 		const fresh = session == null || session.checks.get(path) != ctx;
 		const _tvm = performance.now();
-		vmOnlyModuleChecked(vmOnly, path, fresh);
+		vmOnlyModuleChecked(vmOnly, path, fresh || (session != null && session.rechecked.has(path)));
 		const _tdb = performance.now();
 		tDb += _tdb - _tm0;
 		tVmOnly += _tdb - _tvm;
@@ -278,6 +294,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 			if (before != null && session.heldChanged == "" && heldNotesText(before) != heldNotesText(notes)) session.heldChanged = path;
 			session.held.set(path, notes);
 			session.rechecked.add(path);
+			flowTally("r.rechecked", 1);
 		} else if (session != null && ctx != null) {
 			const warmOps = session.ops.get(path);
 			if (warmOps != null) replayOps(warmOps);
@@ -343,7 +360,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		console.log(`    getProperty: n=${gp[0]} | findVariantByFieldName: n=${fvb[0]} | findAllExtByName: n=${fae[0]}`);
 	}
 	const _tj0 = performance.now();
-	judgeGraphModuleConsts(graph, checkedUnits(graph), session != null && session.keep ? (u: CheckedModuleUnit, judge: () => string, keep: boolean): void => dbJudgeConsts(db, u.path, u.program, judge, keep) : null);
+	judgeGraphModuleConsts(graph, checkedUnits(graph), session != null && session.keep ? (u: CheckedModuleUnit, judge: () => string, keep: boolean): void => dbJudgeConsts(db, u.path, u.program, judge, keep, (): Symbol[] => immutableModuleConsts(u)) : null);
 	flowAddMs("check.consts", performance.now() - _tj0);
 	const _tr0 = performance.now();
 	refuseWrittenSharedTypes();

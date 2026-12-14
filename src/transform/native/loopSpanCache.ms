@@ -4,7 +4,7 @@
 // (it reads and writes scalars or an element, and raises), and one to a routine of this module, named or
 // bound to a const, whose body keeps the same rule with no array of its own. A checked build caches, and
 // drops the length guard of, only a loop that stores an element: a read-only loop gains nothing, and its
-// reduction is blockReduce's, which reads the guard.
+// reduction is blockSum's, whose sum block reads through spans of its own and tests the guard once per block.
 
 import { Node, NodeKind, DeclKind, Symbol, SymbolKind, SymbolFlag, Type, TypeKind, ProgramData, BlockStmtData, HiddenDerefData, HiddenStdConvData, VariableDeclData, BinaryExprData, UnaryExprData, UpdateExprData, ArrayAccessData, MemberExprData, WhileStmtData, CallExprData, FunctionDeclData, ReturnStmtData } from "../../ast/node";
 import { isRoutineNode } from "../../ast/shape";

@@ -68,7 +68,7 @@ test "a kept session saving two entries in turn keeps each entry's own units, an
 		writeProject(dir, [["shared.ms", shared("two")]]);
 		steps.push(step(mainB, session));
 		steps.push(step(mainA, session));
-		assert steps.join(" | ") == "one a 0/0 | two b 0/3 | two a 0/2", steps.join(" | ");
+		assert steps.join(" | ") == "one a 0/0 | two b 0/2 | two a 0/1", steps.join(" | ");
 	} finally {
 		removeAll(dir);
 	}

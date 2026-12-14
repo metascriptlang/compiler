@@ -71,7 +71,7 @@ function reportRound(x: Execution, opts: CliOptions, id: int32, target: GraphNod
 	if (x.dryRun) return 0;
 	printSummary(x, id, opts.graphSummary);
 	if (x.failures > 0) return 1;
-	if (run && target.kind == "executable") return execFile(out, passArgs) as int32;
+	if (run && (target.kind == "executable" || target.kind == "test")) return execFile(out, passArgs) as int32;
 	if (out != "" && target.kind != "step") console.log(success(`Built ${bold(target.name != "" ? target.name : "default")} → ${out}`));
 	return 0;
 }
@@ -107,7 +107,7 @@ export function cmdBuildGraph(buildFile: string, projectRoot: string, opts: CliO
 		}
 		const id = selectNode(g, name);
 		const target = nodeById(g, id);
-		if (run && target.kind != "executable" && target.kind != "command") throw new Error(`msc run takes an executable or command node; '${name}' is a ${target.kind}`);
+		if (run && target.kind != "executable" && target.kind != "test" && target.kind != "command") throw new Error(`msc run takes an executable, test or command node; '${name}' is a ${target.kind}`);
 		if (opts.watch && run) throw new Error("--watch belongs to msc build; msc run starts the program once");
 		if (opts.watch && opts.dryRun) throw new Error("--watch rebuilds, and --dry-run builds nothing, so there is nothing to watch");
 		const passArgs = programArgs(opts.extraArgs);

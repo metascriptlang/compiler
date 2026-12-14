@@ -21,22 +21,6 @@
  * so futures must be allocated via msAlloc (with refcount header). */
 #include "runtime/drc.h"
 
-/* ===== Thread-Local Storage (Standard reference threadvar pattern) ===== */
-
-#ifndef MS_THREAD_LOCAL
-#if defined(MSOS_BARE)
-  #define MS_THREAD_LOCAL
-#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_THREADS__)
-  #define MS_THREAD_LOCAL _Thread_local
-#elif defined(__GNUC__) || defined(__clang__)
-  #define MS_THREAD_LOCAL __thread
-#elif defined(_MSC_VER)
-  #define MS_THREAD_LOCAL __declspec(thread)
-#else
-  #define MS_THREAD_LOCAL /* fallback: single-threaded */
-#endif
-#endif
-
 /* Forward decl — msClosure defined in system.h, but we need it here.
  * Re-declare the struct layout to avoid circular include. */
 #ifndef MS_CLOSURE_DEFINED

@@ -68,7 +68,7 @@ console.log(\`\${await chained()}\`);
 
 test "E2E JS: an async generator leaves the scope at a yield and re-enters when it resumes" {
 	const js = emitScoped(`
-async function* steps(): Iterator<int32> { await sleepAsync(1); yield 1; await sleepAsync(1); yield 2; }
+async function* steps(): AsyncIterator<int32> { await sleepAsync(1); yield 1; await sleepAsync(1); yield 2; }
 actor G { drive(): int32 { const it = steps(); const a = await it.next(); return 1; } }
 const g = new G();
 console.log(\`\${await g.drive()}\`);

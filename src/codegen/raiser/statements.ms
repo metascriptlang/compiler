@@ -22,7 +22,7 @@ import {
 	emitClosurePair,
 	registerRaiserStmtCompiler, resolveGlobal, resolveStaticInitGuard, resolveRoutine, addConst, isScalarClass,
 } from "./context";
-import { compilePackedExpr, movedCountedBlock, movedCellBlock, notePackedMove, compileExpr, compileExprForEffect, condJumps, exprIsString, isStrIndexReadCall } from "./expressions";
+import { compilePackedExpr, movedCountedBlock, movedCellBlock, notePackedMove, compileExpr, compileExprForEffect, condJumps, exprIsString, isStrIndexReadCall, isCountedInline, inlineCountedToCell } from "./expressions";
 import { isAssignOp } from "../../ast/operators";
 import { forEachChild } from "../../ast/visitor";
 import { markBoundedCounterStep } from "../../transform/util";
@@ -229,7 +229,8 @@ function compileVariableDeclValue(s: RaiserCompState, node: Node, d: VariableDec
 			}
 		}
 		const isStr = exprIsString(s, d.initializer);
-		const reg = compileExpr(s, d.initializer);
+		const movesOut = node.resolvedSym != null && hasFlag(node.resolvedSym, SymbolFlag.SinkTemp) && isCountedInline(s, d.initializer);
+		const reg = movesOut ? inlineCountedToCell(s, d.initializer, true) : compileExpr(s, d.initializer);
 		const global = resolveGlobal(s, node.resolvedSym);
 		if (global >= 0) {
 			emitInst(s, raiserABC(RaiserOpcode.StoreGlobal, reg, global, 0));

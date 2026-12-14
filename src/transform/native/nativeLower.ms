@@ -24,7 +24,7 @@ import { makeCall, makeNumber, makeMember, syntheticToken, runtimeRef, generated
 import { checkVariantReads } from "./unionProjectLower";
 import { makeSymbol } from "../../checker/symbol";
 import { checkMaybeReads } from "./nullableLower";
-import { versionReductions } from "./blockReduce";
+import { versionReductions } from "./blockSum";
 
 // reference array: a Ref<Array> receiver reaching access/length lowering (e.g. a node
 // synthesized by forOfLower after the checker already ran) is a msXxxArray* pointer, but

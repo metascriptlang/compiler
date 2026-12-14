@@ -1,0 +1,41 @@
+An importer expands the macro of its library inside a generic function, after the library is lowered: the expansion prepares its own copy of the body, so the library loads its unit whether the generic still expands the macro or stops, with the C of a cold build.
+#!FILE lib.ms
+import { Node } from "std/meta";
+export macro twice(x: Node): Node {
+	const parts: string[] = [];
+	for (let i = 0; i < 2; i += 1) parts.push(`${i}`);
+	return quote { ${x} + ${x} };
+}
+export function join(a: string, b: string): string {
+	const t = `${a}-${b}`;
+	return `${t}:${t.length}`;
+}
+#!FILE user.ms
+import { twice } from "./lib";
+export function dbl<T>(x: T): T {
+	return twice(x);
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 7;
+}
+#!FILE main.ms
+import { dbl } from "./user";
+import { join } from "./lib";
+import { other } from "./other";
+console.log(dbl<int32>(4) + other());
+console.log(join("a", "b"));
+#!STEP expect: 15\na-b:3; lowered-loaded:
+#!FILE main.ms
+import { dbl } from "./user";
+import { join } from "./lib";
+import { other } from "./other";
+console.log(dbl<int32>(4) + other() + 1);
+console.log(join("a", "b"));
+#!STEP expect: 16\na-b:3; lowered-loaded: lib.ms other.ms user.ms
+#!FILE user.ms
+import { twice } from "./lib";
+export function dbl<T>(x: T): T {
+	return x;
+}
+#!STEP expect: 12\na-b:3; lowered-loaded: lib.ms other.ms

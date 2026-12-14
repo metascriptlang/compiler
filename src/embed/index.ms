@@ -1,5 +1,6 @@
 import { compileRaiser, compileRaiserChunks, runRaiser, setDiagnosticHook } from "../compiler/compile";
 import { linkRaiserChunks } from "../codegen/raiser/chunks";
+import { flowStart, flowStop } from "../compiler/flows";
 import { encodeRaiserArtifact, readRaiserArtifact } from "../raiser/artifact";
 import { RaiserOpcode } from "../raiser/bytecode";
 import { RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS } from "../raiser/fingerprint";
@@ -13,12 +14,13 @@ import { DefineTable, defineIdentity, defineSymbol, definedValue, seedProjectDir
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { unboundProjectConfig, installedProjectConfig, installProjectConfig } from "../checker/prelude";
 import { BuildSession, createBuildSession } from "../compiler/buildSession";
+import { CheckSession } from "../checker/orchestrator";
 import { ModuleError, ErrorSeverity } from "../module/graph";
 import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
 import { RaiserValue, RaiserValueKind, classTypesInUse } from "../raiser/value";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, unboxString, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
-import { HostCapability, HostRoutines, registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps, createHostRoutines, addHostRoutine, activeHostRoutines, setActiveHostRoutines } from "../raiser/hostRegistry";
+import { HostCapability, HostRoutines, declareHostRoutine, registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps, createHostRoutines, addHostRoutine, activeHostRoutines, setActiveHostRoutines } from "../raiser/hostRegistry";
 import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmNextTimerDueMs, vmDropPendingWork } from "../raiser/vm";
 import { liveCellBlocks } from "../raiser/memory";
 import { ledgerAudits } from "../raiser/ledger";
@@ -70,6 +72,15 @@ export interface Interpreter {
 	printSink?: PrintSink;   // each line the guest prints, as it prints it, in every later call, timer and reload; while set, no output keeps the line and Err lines leave stderr alone
 	hearing: HostHearing;
 	inputs: string[];   // the files the last evalModule or saveProgram read
+	savers: HashMap<string, Interpreter>;   // by OS: the interpreter that compiles a program saved for another OS, kept so the next save there is warm
+	stopRequested?: () => boolean;   // read at each module boundary of a build; true ends it with STOPPED_AT_REQUEST and keeps the session for the next build
+}
+
+export const STOPPED_AT_REQUEST = "the build stopped because the host asked it to";
+export const SESSION_REPLACED = "the build session was replaced after an internal error, so the next build compiles cold";
+
+interface StopHeard {
+	asked: boolean;
 }
 
 interface HostHearing {
@@ -188,17 +199,49 @@ function raiserOptions(targetOs: string = "", carried: DefineTable | null = null
 	return opts;
 }
 
-// The interpreter that compiles a program saved for `targetOs`: `interp` for its own OS, else one of the same project whose defines answer for that OS.
+// The interpreter that compiles a program saved for `targetOs`: `interp` for its own OS, else the one `interp` keeps for that OS, of the same project
+// and with defines that answer for that OS.
 function savingFor(interp: Interpreter, targetOs: string): Result<Interpreter, string> {
 	if (targetOs == "") return Result.ok(interp);
 	const opts = raiserOptions(try targetOsNamed(targetOs), interp.opts.defines);
-	if (definedValue(opts.defines, "os") == definedValue(interp.opts.defines, "os")) return Result.ok(interp);
+	const os = definedValue(opts.defines, "os");
+	if (os == definedValue(interp.opts.defines, "os")) return Result.ok(interp);
 	opts.projectRoot = interp.opts.projectRoot;
 	opts.resolve = interp.opts.resolve;
 	const projectDirDefine = definedValue(interp.opts.defines, "projectDir");
 	if (projectDirDefine != "") seedProjectDir(opts.defines, projectDirDefine);
 	opts.project = unboundProjectConfig(interp.opts.project);
-	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: interp.system, routines: interp.routines, artifact: null, registry: null, hearing: interp.hearing, inputs: [] });
+	const kept = interp.savers.get(os);
+	if (kept != null) {
+		kept.opts = opts;
+		return Result.ok(kept);
+	}
+	const saver: Interpreter = { opts, session: createBuildSession(true), run: null, output: [], system: interp.system, routines: interp.routines, artifact: null, registry: null, hearing: interp.hearing, inputs: [], savers: new HashMap<string, Interpreter>() };
+	interp.savers.set(os, saver);
+	return Result.ok(saver);
+}
+
+function underStopRequest<T>(interp: Interpreter, requested: (() => boolean) | null, heard: StopHeard, compile: () => T): T {
+	const check = interp.session.check;
+	check.stopRequested = requested == null ? null : (): boolean => {
+		heard.asked = requested();
+		return heard.asked;
+	};
+	try {
+		return compile();
+	} finally {
+		check.stopRequested = null;
+	}
+}
+
+function endedBuild(interp: Interpreter, file: string, e: Error, heard: StopHeard, diagnostics: Diagnostic[]): void {
+	if (e.message == BUILD_STOPPED) {
+		if (heard.asked) diagnostics.push(errorAt(file, STOPPED_AT_REQUEST));
+		return;
+	}
+	diagnostics.push(errorAt(file, `internal: ${e.message}`));
+	diagnostics.push({ file, line: 0, column: 0, message: SESSION_REPLACED, severity: ErrorSeverity.Warning });
+	interp.session = createBuildSession(true);
 }
 
 function underGuestConfig<T>(interp: Interpreter, compile: () => T): T {
@@ -242,7 +285,7 @@ export function createInterpreter(runtimeRoot: string, searchPaths: string[] = [
 	}
 	setHostRuntimeDir(runtimeRoot);
 	const sandbox = system != null ? readingRuntimeFromMachine(system, [runtimeRoot, resolveRuntimeDir()]) : null;
-	return Result.ok(hearingStderr({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null }, inputs: [] }));
+	return Result.ok(hearingStderr({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() }));
 }
 
 function printingTo(hearing: HostHearing, lines: string[]): RaiserPrintSink {
@@ -295,13 +338,11 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	let compiled: RaiserModule | null = null;
 	const loaded: string[] = [];
 	const reads: string[] = [];
+	const heard: StopHeard = { asked: false };
 	try {
-		compiled = readingInputs(reads, (): RaiserModule => underGuestConfig(interp, (): RaiserModule => compileRaiser(path, interp.opts, interp.session, true, false, loaded)));
+		compiled = underStopRequest(interp, interp.stopRequested ?? null, heard, (): RaiserModule => readingInputs(reads, (): RaiserModule => underGuestConfig(interp, (): RaiserModule => compileRaiser(path, interp.opts, interp.session, true, false, loaded))));
 	} catch (e) {
-		if (e.message != BUILD_STOPPED) {
-			diagnostics.push(errorAt(path, `internal: ${e.message}`));
-			interp.session = createBuildSession(true);
-		}
+		endedBuild(interp, path, e, heard, diagnostics);
 	}
 	setRecoverableBuild(false);
 	setDiagnosticHook(null);
@@ -332,12 +373,12 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 export function saveProgram(interp: Interpreter, entryPath: string, targetOs: string = ""): Result<Uint8Array, Diagnostic[]> {
 	const saver = savingFor(interp, targetOs);
 	if (!saver.ok) return Result.err([errorAt(entryPath, saver.error)]);
-	const saved = asInterpreter(saver.value.system, saver.value.routines, () => saveFrom(saver.value, entryPath));
+	const saved = asInterpreter(saver.value.system, saver.value.routines, () => saveFrom(saver.value, entryPath, interp.stopRequested ?? null));
 	interp.inputs = saver.value.inputs;
 	return saved;
 }
 
-function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Diagnostic[]> {
+function saveFrom(interp: Interpreter, entryPath: string, stopRequested: (() => boolean) | null): Result<Uint8Array, Diagnostic[]> {
 	const diagnostics: Diagnostic[] = [];
 	setDiagnosticHook((file: string, e: ModuleError): void => {
 		diagnostics.push({ file, line: e.line, column: e.column, message: e.message, severity: e.severity });
@@ -347,19 +388,21 @@ function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Di
 	const viaChunks = interp.opts.viaChunks;
 	const loaded: string[] = [];
 	const reads: string[] = [];
+	const heard: StopHeard = { asked: false };
 	try {
-		const built = readingInputs(reads, () => underGuestConfig(interp, () => compileRaiserChunks(entryPath, interp.opts, interp.session, true, loaded)));
+		const built = underStopRequest(interp, stopRequested, heard, () => readingInputs(reads, () => underGuestConfig(interp, () => compileRaiserChunks(entryPath, interp.opts, interp.session, true, loaded))));
+		const fLink = flowStart();
 		const linked = linkRaiserChunks(built, true);
+		flowStop("r.link", fLink);
 		for (const e of linked.diagnostics) {
 			diagnostics.push({ file: entryPath, line: e.line, column: e.column, message: e.message, severity: e.fatal ? ErrorSeverity.Error : ErrorSeverity.Warning });
 		}
 		if (linked.nativeDemands.length > 0) diagnostics.push(errorAt(entryPath, `the program builds its own C (${linked.nativeDemands[0].name}), which a saved program cannot carry`));
+		const fEncode = flowStart();
 		if (!diagnostics.some((d: Diagnostic): boolean => d.severity == ErrorSeverity.Error)) bytes = encodeRaiserArtifact(built.set, RAISER_RUNTIME_FINGERPRINT, definedValue(interp.opts.defines, "os"), defineIdentity(interp.opts.defines), interp.session.raiserBodies);
+		flowStop("r.encode", fEncode);
 	} catch (e) {
-		if (e.message != BUILD_STOPPED) {
-			diagnostics.push(errorAt(entryPath, `internal: ${e.message}`));
-			interp.session = createBuildSession(true);
-		}
+		endedBuild(interp, entryPath, e, heard, diagnostics);
 	}
 	interp.opts.viaChunks = viaChunks;
 	setRecoverableBuild(false);
@@ -409,7 +452,7 @@ function startedRun(loaded: LoadedRun): Result<RaiserContext, LoadError> {
 // `printSink` hears what its module bodies print, as `Interpreter.printSink` does later.
 export function loadProgram(bytes: Uint8Array, system: System | null = null, printSink: PrintSink | null = null): Result<Interpreter, LoadError> {
 	ensureHostTableLoaded();
-	const made = hearingStderr({ opts: raiserOptions(), session: createBuildSession(true), run: null, output: [], system, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null }, inputs: [] });
+	const made = hearingStderr({ opts: raiserOptions(), session: createBuildSession(true), run: null, output: [], system, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() });
 	if (printSink != null) made.printSink = printSink;
 	return asHost(made, (): Result<Interpreter, LoadError> => {
 		const loaded = runSavedProgram(rawBytes(bytes), ["program"], printingTo(made.hearing, made.output));
@@ -449,7 +492,7 @@ export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Re
 export function spawnProgram(interp: Interpreter, printSink: PrintSink | null = null): Result<Interpreter, LoadError> {
 	if (interp.run == null || interp.registry == null || interp.artifact == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
 	ensureHostTableLoaded();
-	const made = hearingStderr({ opts: raiserOptions(), session: createBuildSession(true), run: null, output: [], system: interp.system, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null }, inputs: [] });
+	const made = hearingStderr({ opts: raiserOptions(), session: createBuildSession(true), run: null, output: [], system: interp.system, routines: createHostRoutines(), artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() });
 	if (printSink != null) made.printSink = printSink;
 	return asHost(made, (): Result<Interpreter, LoadError> => {
 		const from: LoadedRun = { run: interp.run!, artifact: interp.artifact!, registry: interp.registry! };
@@ -598,6 +641,18 @@ export function pendingHostPromises(interp: Interpreter): number {
 }
 
 // `signature` is the extern's type as a loaded program records it, `(int32, string) => int32`; a loaded program refuses a routine whose signature differs or was not declared.
+// A routine a compile may call and the interpreter running the program implements: plain data, so it copies into a task that compiles.
+export interface HostDeclaration {
+	name: string;
+	signature: string;
+}
+
+// The compile resolves the call and records `signature`; running it in this interpreter, or loading a program that calls it into this interpreter, is refused by name.
+export function declareRoutine(interp: Interpreter, name: string, signature: string = ""): void {
+	declareHostRoutine(interp.routines, name, signature);
+}
+
+// Deprecated: process-wide, and read by every compile. Use `implementRoutine(interp, …)` where the program runs and `declareRoutine` where it compiles.
 export function implementRoutine(nativeName: string, impl: RaiserHostFn, signature: string = ""): void {
 	registerHostFn(nativeName, raisingFromHost(impl), HostCapability.Unsafe, signature);
 	routeHostFnThroughSystem(nativeName);
@@ -607,6 +662,7 @@ export function implementRoutine(interp: Interpreter, nativeName: string, impl: 
 	addHostRoutine(interp.routines, nativeName, raisingFromHost(impl), signature);
 }
 
+// Deprecated: process-wide, as the overload of implementRoutine without an interpreter.
 export function implementRoutineInPlace(nativeName: string, impl: RaiserInPlaceHostFn, signature: string = ""): void {
 	registerInPlaceHostFn(nativeName, raisingInPlace(impl), HostCapability.Unsafe, signature);
 	routeHostFnThroughSystem(nativeName);
@@ -1513,6 +1569,39 @@ test "saveProgram compiles through the interpreter's system, for its own OS and 
 	assert forIos.ok, forIos.ok ? "" : forIos.error[0].message;
 }
 
+test "a save that meets an internal error says its session was replaced, and the next save compiles cold to a fresh save's bytes" {
+	const files = new Map<string, string>();
+	files.set("/virtual/app/main.ms", `export function seven(): int32 { return 7; }\n`);
+	const failing = { on: false };
+	const system = memorySystem(files, "/home/guest");
+	const read = system.readFile;
+	system.readFile = (path: string): Result<string, IoError> => {
+		if (failing.on && path == "/virtual/app/main.ms") throw new Error("injected");
+		return read(path);
+	};
+	const created = createInterpreter(resolveRuntimeDir(), [], system);
+	if (!created.ok) throw new Error(created.error);
+	const interp = created.value;
+	assert saveProgram(interp, "/virtual/app/main.ms").ok;
+	const before = interp.session;
+	files.set("/virtual/app/main.ms", `export function seven(): int32 { return 3 + 4; }\n`);
+	failing.on = true;
+	const failed = saveProgram(interp, "/virtual/app/main.ms");
+	failing.on = false;
+	assert !failed.ok;
+	if (!failed.ok) {
+		const messages = failed.error.map((d: Diagnostic): string => d.message).join(" | ");
+		assert messages.includes("internal: injected") && failed.error.some((d: Diagnostic): boolean => d.message == SESSION_REPLACED), messages;
+	}
+	assert interp.session !== before;
+	const after = saveProgram(interp, "/virtual/app/main.ms");
+	const freshMade = createInterpreter(resolveRuntimeDir(), [], memorySystem(files, "/home/guest"));
+	if (!freshMade.ok) throw new Error(freshMade.error);
+	const fresh = saveProgram(freshMade.value, "/virtual/app/main.ms");
+	assert after.ok && fresh.ok;
+	if (after.ok && fresh.ok) assert sameSaved(after.value, fresh.value), "the replaced session saved other bytes than a fresh one";
+}
+
 test "a sandboxed guest calls the routines its embedder implements" {
 	implementRoutine("embedTest.sandboxPing", (args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) + 1));
 	implementRoutineInPlace("embedTest.sandboxPong", (vm: RaiserVM): void => { hostReturnInt(vm, hostArgInt(vm, 0) * 2); });
@@ -1717,6 +1806,37 @@ test "a saved program loads without its sources, runs its module bodies and serv
 	implementRoutine("embedTest.savedTwice", twice, "(int32) => int32");
 }
 
+test "a declared routine compiles with the guest's macro and comptime block, and runs or passes the load check only where it is implemented" {
+	const dir = projectDir();
+	writeFile(`${dir}/main.ms`, `console.log("plain");\n`);
+	const plain = saveProgram(testInterpreter(), `${dir}/main.ms`);
+	assert plain.ok, plain.ok ? "" : plain.error[0].message;
+	writeFile(`${dir}/main.ms`, `import { Node, NodeKind } from "std/meta";\n`
+		+ `extern function setStyle(n: int32): int32 from "embedTest.declaredStyle";\n`
+		+ `macro sameTag(): Node { return { kind: NodeKind.BooleanLiteral, line: 1, column: 1, boolValue: 1 + 1 == 2 }; }\n`
+		+ `const atCompile = @comptime { return 6 * 7; };\n`
+		+ `console.log(\`\${sameTag()} \${atCompile} \${setStyle(3)}\`);\n`);
+	const compiler = testInterpreter();
+	declareRoutine(compiler, "embedTest.declaredStyle", "(int32) => int32");
+	const saved = saveProgram(compiler, `${dir}/main.ms`);
+	assert saved.ok, saved.ok ? "" : saved.error[0].message;
+	const ran = outputOf(compiler, `${dir}/main.ms`);
+	assert ran.includes("host routine 'embedTest.declaredStyle' is declared for compile only"), ran;
+	const drifted = testInterpreter();
+	declareRoutine(drifted, "embedTest.declaredStyle", "(string) => int32");
+	const refused = saveProgram(drifted, `${dir}/main.ms`);
+	assert !refused.ok && refused.error[0].message.includes("the program declares host routine 'embedTest.declaredStyle' as (int32) => int32; the host declared it as (string) => int32"), refused.ok ? "saved" : refused.error[0].message;
+	const ui = loadProgram(plain.value);
+	assert ui.ok, ui.ok ? "" : ui.error.message;
+	declareRoutine(ui.value, "embedTest.declaredStyle", "(int32) => int32");
+	const declaredOnly = reloadProgram(ui.value, saved.value);
+	assert !declaredOnly.ok && declaredOnly.error.message.includes("host routine 'embedTest.declaredStyle' is declared for compile only"), declaredOnly.ok ? "reloaded" : declaredOnly.error.message;
+	implementRoutine(ui.value, "embedTest.declaredStyle", (args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) * 2), "(int32) => int32");
+	const implemented = reloadProgram(ui.value, saved.value);
+	assert implemented.ok, implemented.ok ? "" : implemented.error.message;
+	removeAll(dir);
+}
+
 const LAYOUTS_GUEST = `class Shape {\n\tconstructor(public sides: int32) {}\n\tarea(): int32 { return this.sides; }\n}\n`
 	+ `class Square extends Shape {\n\tconstructor() { super(4); }\n}\n`
 	+ `interface Point { x: int32; label: string; }\n`
@@ -1789,6 +1909,49 @@ test "a kept interpreter saves an edited entry as a fresh interpreter does, addi
 	assert kept.ok && fresh.ok;
 	if (kept.ok && fresh.ok) assert sameSaved(kept.value, fresh.value), "the kept interpreter saved other bytes than a fresh one";
 	assert perEdit * 20 < program, `${perEdit} symbols per entry edit against ${program} for the program`;
+}
+
+function checkedAgain(check: CheckSession, name: string): boolean {
+	for (const path of check.rechecked) if (path.endsWith(name)) return true;
+	return false;
+}
+
+function stoppedAtRequest(saved: Result<Uint8Array, Diagnostic[]>): boolean {
+	return !saved.ok && saved.error.some((d: Diagnostic): boolean => d.message == STOPPED_AT_REQUEST);
+}
+
+const TWICE = (factor: int32): string => `export function twice(n: int32): int32 { return n * ${factor}; }\n`;
+const DOUBLED = (edit: int32): string => `import { twice } from "./lib";\n// edit ${edit}\nexport function doubled(n: int32): int32 { return twice(n); }\n`;
+
+test "a stop the host asks for ends a save at a module boundary in check and in lowering, and the next save equals a fresh one" {
+	const dir = scratchDir();
+	const entry = `${dir}/main.ms`;
+	writeFile(`${dir}/lib.ms`, TWICE(2));
+	writeFile(entry, DOUBLED(0));
+	const interp = testInterpreter();
+	interp.stopRequested = (): boolean => false;
+	assert saveProgram(interp, entry).ok;
+	const check = interp.session.check;
+	const lowerings = interp.session.raiserBuilds;
+	writeFile(`${dir}/lib.ms`, TWICE(3));
+	interp.stopRequested = (): boolean => checkedAgain(check, "/lib.ms");
+	assert stoppedAtRequest(saveProgram(interp, entry)), "no stop in check";
+	assert interp.session.raiserBuilds == lowerings, "the stop in check reached lowering";
+	interp.stopRequested = (): boolean => false;
+	const afterCheck = saveProgram(interp, entry);
+	const freshAfterCheck = saveProgram(testInterpreter(), entry);
+	writeFile(entry, DOUBLED(1));
+	const lowered = interp.session.raiserBuilds;
+	interp.stopRequested = (): boolean => checkedAgain(check, "/main.ms");
+	assert stoppedAtRequest(saveProgram(interp, entry)), "no stop in lowering";
+	assert interp.session.raiserBuilds == lowered + 1, "the stop came before lowering";
+	interp.stopRequested = (): boolean => false;
+	const afterLowering = saveProgram(interp, entry);
+	const freshAfterLowering = saveProgram(testInterpreter(), entry);
+	removeAll(dir);
+	assert afterCheck.ok && freshAfterCheck.ok && afterLowering.ok && freshAfterLowering.ok;
+	if (afterCheck.ok && freshAfterCheck.ok) assert sameSaved(afterCheck.value, freshAfterCheck.value), "the save after a stop in check differs from a fresh one";
+	if (afterLowering.ok && freshAfterLowering.ok) assert sameSaved(afterLowering.value, freshAfterLowering.value), "the save after a stop in lowering differs from a fresh one";
 }
 
 function projectInputs(dir: string, inputs: string[]): string {
@@ -2005,6 +2168,23 @@ test "saveProgram refuses an OS --os does not name, listing the ones it does" {
 	assert !saved.ok;
 	if (!saved.ok) assert saved.error[0].message.includes(`unknown --os target: "plan9"`) && saved.error[0].message.includes("ios, android"), saved.error[0].message;
 	removeAll(dir);
+}
+
+test "a save for another OS twice in a row, with a save for the interpreter's own OS between, is warm the second time" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, PER_OS);
+	const interp = testInterpreter();
+	const first = saveProgram(interp, `${dir}/main.ms`, "ios");
+	const saver = interp.savers.get("ios");
+	assert first.ok && saver != null;
+	assert saver!.session.check.rechecked.size > 0;
+	assert saveProgram(interp, `${dir}/main.ms`).ok;
+	const second = saveProgram(interp, `${dir}/main.ms`, "ios");
+	removeAll(dir);
+	assert interp.savers.get("ios") === saver;
+	assert saver!.session.check.rechecked.size == 0, `${saver!.session.check.rechecked.size} modules checked again`;
+	assert second.ok;
+	if (first.ok && second.ok) assert sameSaved(first.value, second.value), "the warm save for ios differs from the first";
 }
 
 const PER_DEFINE = `let style = "plain";\nwhen (fancy) { style = "fancy"; }\nexport function step(): string { return style; }\n`;

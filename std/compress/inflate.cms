@@ -281,8 +281,8 @@ export class InflateStream {
 		const flags = last ? zlib : zlib | HAS_MORE_INPUT;
 		const window = (this.window as Span<uint8>) as Ptr<uint8>;
 		while (this.phase == Phase.Body && (at < input.length || last)) {
-			let inputSize: CSize = (input.length as int64 - at) as uint64;
-			let outputSize: CSize = (WINDOW_SIZE - this.windowNext) as uint64;
+			let inputSize = (input.length as int64 - at) as CSize;
+			let outputSize = (WINDOW_SIZE - this.windowNext) as CSize;
 			const rest = input[at .. input.length];
 			const status = inflateSome(
 				this.state(),

@@ -6,7 +6,7 @@
 import { execFileResult, cwd, env } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
 
-const FUNCTIONS = ["msActorCurrentNoHoist", "msActorVisitRunJobs"];
+const FUNCTIONS = ["msActorCurrentNoHoist", "msActorVisitRunJobs", "msActorProcess", "msActorJobsEnsure", "msActorJobsTeardown", "msActorJobsFree"];
 const KEPT = ["msActorEntered", "msActorSystemLive", "msNextActorRR", "msActorStealCount", "msActorsWithTimeout",
 	"msActorsStopPending", "msActorsRetirePending", "msPidFreeHead", "msPidNextSlot", "msHazardHead", "msNextMonitorRef",
 	"msSchedulerCount", "msNameRegistry", "msNameRegistryCap", "msNameRegistryCount", "msCycleDetectorActor", "msCurrentActor", "msMySchedulerID", "msSchedulers", "msActorSystemOnce", "msPidSegs", "msPidSegLock", "msMyHazard",
@@ -58,6 +58,40 @@ test "actorAnchorIsStd: the kept actor C defines neither and still defines every
 	const kept = readFile(`${cwd()}/runtime/actor/actor.c`);
 	assert kept.ok;
 	const text = kept.ok ? kept.value : "";
-	for (const name of FUNCTIONS) assert !text.contains(name), `${name} is still in runtime/actor/actor.c`;
+	for (const name of FUNCTIONS) assert !definesIn(text, name), `${name} is still defined by runtime/actor/actor.c`;
 	for (const name of KEPT) assert definesVariable(text, name), `${name} is gone from runtime/actor/actor.c`;
+}
+
+test "actorAnchorIsStd: the kept actor header declares the visit and the job queue and defines neither" {
+	const kept = readFile(`${cwd()}/runtime/actor/actor.h`);
+	assert kept.ok;
+	const text = kept.ok ? kept.value : "";
+	for (const name of FUNCTIONS) assert !definesIn(text, name), `${name} is still defined by runtime/actor/actor.h`;
+}
+
+function bodyOf(text: string, name: string): string {
+	let body = "";
+	let depth = -1;
+	for (const line of text.split("\n")) {
+		if (depth < 0) {
+			if (definesIn(line, name)) depth = 1;
+			continue;
+		}
+		for (const ch of line) {
+			if (ch == "{") depth++;
+			else if (ch == "}") depth--;
+		}
+		if (depth <= 0) return body;
+		body = body + line + "\n";
+	}
+	return "";
+}
+
+test "actorAnchorIsStd: the visit pops the mailbox through its own inline copy, not the exported pop" {
+	const jobs = moduleC("ZactorZjobsOcms.c");
+	assert !jobs.startsWith("error:"), jobs;
+	const body = bodyOf(jobs, "msActorProcess");
+	assert body != "", `no msActorProcess body\n${jobs}`;
+	assert body.contains("msMpscPop__SstdZcoreZactorZmailboxOcms"), `msActorProcess does not pop through the inline copy\n${body}`;
+	assert !body.contains(" msMpscPop("), `msActorProcess calls the exported pop\n${body}`;
 }

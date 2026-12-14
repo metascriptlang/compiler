@@ -1,8 +1,37 @@
+import { readFile } from "std/fs";
 export const TIERS = ["src/test/c/index.ms", "src/test/c/core.ms", "src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/js/core.ms", "src/test/handoff/index.ms", "src/test/handoff/core.ms", "src/test/handoffSlow/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/lang/core.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
-export const GRAPH_LANES_WINDOWS = ["boundary", "build", "cache", "crypto", "guard", "suite", "tests", "toolchain"];
+export const GRAPH_LANES_WINDOWS = ["boundary", "build", "cache", "corpus", "crypto", "fmt", "guard", "lsp", "san", "solana", "suite", "tests", "toolchain", "tools"];
 const SHARDED_TIERS = ["src/test/cSlow/index.ms", "src/test/handoff/index.ms"];
 export const SLOW_TIERS = ["src/test/cSlow/index.ms", "src/test/handoffSlow/index.ms"];
 export const CORE_TIERS = ["src/test/c/core.ms", "src/test/js/core.ms", "src/test/handoff/core.ms", "src/test/lang/core.ms"];
+
+export const JOINED_TIER = "src/test/core.ms";
+export const JOINED_MEMBERS = CORE_TIERS.concat(["src/test/checker3pass/index.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"]);
+
+// the kept members of the joined tier compile as one test binary: their jobs become its one job, where the first stood
+export function joinedJobs(jobs: TestJob[]): TestJob[] {
+	const out: TestJob[] = [];
+	let joined = false;
+	for (const job of jobs) {
+		if (!JOINED_MEMBERS.includes(job.file)) out.push(job);
+		else if (!joined) {
+			out.push({ file: JOINED_TIER, shard: "-" });
+			joined = true;
+		}
+	}
+	return out;
+}
+
+// the members the joined binary tests, comma-joined, when the scope keeps only some of them; "" when it keeps them all
+export function joinedTiers(kept: string[]): string {
+	const members = JOINED_MEMBERS.filter((tier: string): boolean => kept.includes(tier));
+	return members.length == JOINED_MEMBERS.length ? "" : members.join(",");
+}
+
+export function memberFilter(tier: string): string {
+	if (!JOINED_MEMBERS.includes(tier)) throw new Error(`memberFilter: '${tier}' is not a member of ${JOINED_TIER}`);
+	return tier.endsWith("/index.ms") || tier.endsWith("/core.ms") ? `/${tierDirectory(tier)}` : `/${tier} > `;
+}
 
 export function fullTier(core: string): string {
 	return `${core.substring(0, core.length - "core.ms".length)}index.ms`;
@@ -45,6 +74,12 @@ export function tierArgs(job: TestJob): string[] {
 	const args = [job.file, "--tests-in-dir"];
 	if (job.shard != "-") args.push(`--tests-shard=${job.shard}`);
 	return args;
+}
+
+// A part the host's memory pressure killed runs again; one its time limit killed exits 137 too, prints TIMEOUT after, and would
+// only time out again: the c tier did, to the lane limit, on d87 and on iter-fusion's Mac land (2026-12-14).
+export function killedForMemory(code: number, output: string): boolean {
+	return (code == 137 || code == 143) && !output.split("\n").some((line: string): boolean => line.startsWith("TIMEOUT after "));
 }
 
 export function testNode(file: string, shard: string): string {
@@ -134,10 +169,12 @@ export interface LaneRun {
 	hcrIcOracle: boolean;
 	suiteSkip: string;
 	fmtRoots: string;
+	joined: string;
 }
 
 export function laneOptions(lane: string, r: LaneRun): string[] {
 	if (lane == "build") return ["-DcandidateLto=1"];
+	if (lane == testNode(JOINED_TIER, "-") && r.joined != "") return [`-DtestShards=${r.testShards}`, `-DjoinedTiers=${r.joined}`, "--summary=all"];
 	if (lane.startsWith("tests.")) return [`-DtestShards=${r.testShards}`, "--summary=all"];
 	if (lane == "suite") return r.suiteSkip == "" ? ["--summary=all"] : [`-DsuiteSkip=${r.suiteSkip}`, "--summary=all"];
 	if (lane == "corpus" || lane == "san" || lane == "tsan") {
@@ -256,6 +293,23 @@ test "only the cSlow and handoff tiers are sharded, and the handoff core, whose 
 	assert testJobs(3).filter((j: TestJob): boolean => j.file == "src/test/handoff/core.ms").map((j: TestJob): string => j.shard).join(",") == "-";
 }
 
+test "the kept members of the joined tier run as its one job, where the first stood, each filtered by its directory or file" {
+	const scoped = scopeTiers(null, ["src/test/c/index.ms"]);
+	const jobs = joinedJobs(testJobs(3).filter((job: TestJob): boolean => scoped.includes(job.file)));
+	assert jobs.map((job: TestJob): string => `${job.file} ${job.shard}`).join("|") == "src/test/c/index.ms -|src/test/core.ms -";
+	assert joinedTiers(scoped) == "src/test/js/core.ms,src/test/handoff/core.ms,src/test/lang/core.ms,src/test/checker3pass/index.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms";
+	assert joinedTiers(scopeTiers(null, [])) == "" && testNode(JOINED_TIER, "-") == "tests.core";
+	assert joinedJobs([{ file: "src/test/cSlow/index.ms", shard: "0/3" }]).length == 1;
+	assert memberFilter("src/test/c/core.ms") == "/src/test/c/" && memberFilter("src/test/helpers.ms") == "/src/test/helpers.ms > ";
+}
+
+test "the joined tier imports exactly its members" {
+	const text = readFile(JOINED_TIER);
+	assert text.ok;
+	const imported = text.value.split("\n").filter((line: string): boolean => line.startsWith("import ")).map((line: string): string => `src/test/${line.substring(line.indexOf("\"./") + 3, line.lastIndexOf("\""))}.ms`);
+	assert imported.join(",") == JOINED_MEMBERS.join(","), `${JOINED_TIER} imports ${imported.join(",")}`;
+}
+
 test "a tier names its node by its directory or file, and a shard by its index" {
 	assert testNode("src/index.ms", "-") == "suite";
 	assert testNode("src/test/c/index.ms", "-") == "tests.c" && testNode("src/test/cSlow/index.ms", "1/3") == "tests.cSlow1";
@@ -278,7 +332,7 @@ test "a changed tool selects its checks, and the gate's own modules run the gate
 }
 
 test "a lane's build names its nodes, the candidate, its limit and what the lane asks for" {
-	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "a,b", release: false, solanaReplays: false, hcrIcOracle: true, suiteSkip: "", fmtRoots: "" };
+	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "a,b", release: false, solanaReplays: false, hcrIcOracle: true, suiteSkip: "", fmtRoots: "", joined: "" };
 	assert graphArgs("corpus", "corpus", r).join(" ") == "build --colors=off -Dlanes=corpus -Dsubject=/c/msc -DlaneLimit=5400 -DtestMode=release -DcorpusRaiser=1 -DcorpusOnly=a,b lanes";
 	assert laneOptions("san", r).join(" ") == "-DcorpusOnly=a,b" && laneOptions("guard", r).join(" ") == "-DguardShards=4" && laneOptions("hcr", r).join(" ") == "-DhcrShards=2";
 	assert laneOptions("hcr", { ...r, hcrIcOracle: false }).join(" ") == "-DhcrShards=2 -DhcrIcOracle=0";
@@ -289,6 +343,8 @@ test "a lane's build names its nodes, the candidate, its limit and what the lane
 	assert graphArgs("suite", "suite", { ...r, release: true }).join(" ") == "build --colors=off -Dlanes=suite -Dsubject=/c/msc -DlaneLimit=5400 -DtestMode=debug --summary=all lanes";
 	assert graphArgs("suite", "suite", { ...r, suiteSkip: "/t/out/gate/suite.skip" }).join(" ") == "build --colors=off -Dlanes=suite -Dsubject=/c/msc -DlaneLimit=5400 -DtestMode=release -DsuiteSkip=/t/out/gate/suite.skip --summary=all lanes";
 	assert laneOptions("tests.c", { ...r, suiteSkip: "/t/out/gate/suite.skip" }).join(" ") == "-DtestShards=3 --summary=all";
+	assert laneOptions("tests.core", r).join(" ") == "-DtestShards=3 --summary=all" && laneOptions("tests.core", { ...r, joined: "src/test/helpers.ms" }).join(" ") == "-DtestShards=3 -DjoinedTiers=src/test/helpers.ms --summary=all";
+	assert laneOptions("tests.c", { ...r, joined: "src/test/helpers.ms" }).join(" ") == "-DtestShards=3 --summary=all";
 }
 
 test "a land that changes no formatter path formats only its own .ms files, and a formatter path or a full gate every root" {
@@ -296,7 +352,7 @@ test "a land that changes no formatter path formats only its own .ms files, and 
 	assert fmtRoots(true, ["src/utils/a.ms", "std/x/b.ms", "src/utils/gone.ms", "runtime/drc.h", "docs/a.md"], there) == "src/utils/a.ms,std/x/b.ms";
 	assert fmtRoots(true, ["src/utils/a.ms", "src/parser/x.ms"], there) == "" && fmtRoots(true, ["src/test/fmt/run.ms"], there) == "";
 	assert fmtRoots(false, ["src/utils/a.ms"], there) == "";
-	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "", release: false, solanaReplays: false, hcrIcOracle: true, suiteSkip: "", fmtRoots: "src/utils/a.ms,std/x/b.ms" };
+	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "", release: false, solanaReplays: false, hcrIcOracle: true, suiteSkip: "", fmtRoots: "src/utils/a.ms,std/x/b.ms", joined: "" };
 	assert laneOptions("fmt", r).join(" ") == "-DfmtRoots=src/utils/a.ms,std/x/b.ms" && laneOptions("fmt", { ...r, fmtRoots: "" }).length == 0;
 }
 
@@ -327,4 +383,11 @@ test "a land gate runs the cores and the small tiers, and a tier whole only when
 	assert scopeTiers(null, optionalTiers()).join(",") == "src/test/c/index.ms,src/test/cSlow/index.ms,src/test/js/index.ms,src/test/handoff/index.ms,src/test/handoffSlow/index.ms,src/test/checker3pass/index.ms,src/test/lang/index.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms";
 	assert scopeTiers(["src/test/c/core.ms", "src/test/lang/core.ms", "src/test/lang/index.ms"], ["src/test/cSlow/index.ms"]).join(",") == "src/test/c/core.ms,src/test/cSlow/index.ms,src/test/lang/core.ms";
 	assert CORE_TIERS.every((core: string): boolean => TIERS.includes(core) && TIERS.includes(fullTier(core))) && SLOW_TIERS.every((tier: string): boolean => TIERS.includes(tier));
+}
+
+test "a part killed at its time limit is not run again as one killed for memory" {
+	assert killedForMemory(137, "gate: test job=x\n(exit 137)\n");
+	assert killedForMemory(143, "");
+	assert !killedForMemory(137, "ok\n\nTIMEOUT after 5400s, process tree killed\n\nSECS=5400\nRC=137\nEND\n");
+	assert !killedForMemory(1, "FAIL a\n");
 }

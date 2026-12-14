@@ -122,6 +122,12 @@ export function initDefines(t: DefineTable, backendName: string, targetOs: strin
 	seed(t, "mode", modeName);
 }
 
+// A target with no OS runs the trap-only manual runtime; every other target asked for manual memory gets
+// the runtime of --mm=none (type info, instanceof, checked conversions, the hosted error model).
+export function memoryModeOnTarget(os: string, gcMode: string): string {
+	return gcMode == "manual" && os != "bare" && os != "solana" ? "none" : gcMode;
+}
+
 function seed(t: DefineTable, name: string, value: string): void {
 	t.seeded.push(normalizeDefineName(name));
 	if (hasSymbol(t, name)) return;
@@ -361,4 +367,12 @@ test "cpu32 and cpu64 follow the target cpu's pointer width" {
 	const v = createDefineTable();
 	applyDefineSwitch(v, "-d:cpu=arm");
 	assert isDefined(v, "cpu32");
+}
+
+test "memoryModeOnTarget: manual memory keeps the trap-only runtime on bare and solana only" {
+	assert memoryModeOnTarget("bare", "manual") == "manual";
+	assert memoryModeOnTarget("solana", "manual") == "manual";
+	assert memoryModeOnTarget("linux", "manual") == "none";
+	assert memoryModeOnTarget("macos", "manual") == "none";
+	assert memoryModeOnTarget("linux", "drc") == "drc";
 }

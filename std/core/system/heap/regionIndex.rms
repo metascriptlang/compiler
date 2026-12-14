@@ -1,0 +1,1 @@
+// Raiser tier: the VM owns its memory; the region index of the native heap is native only.

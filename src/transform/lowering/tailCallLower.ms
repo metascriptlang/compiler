@@ -24,7 +24,7 @@
 // (a generic template, never emitted) is left unlowered.
 
 import {
-	Node, NodeKind, DeclKind, Type, TypeKind, TypeFlag, SourceLocation, Symbol, SymbolKind, SymbolFlag,
+	Node, NodeKind, DeclKind, Type, TypeKind, SourceLocation, Symbol, SymbolKind, SymbolFlag,
 	FunctionDeclData, ReturnStmtData, CallExprData, ConditionalExprData,
 	IdentifierData, BlockStmtData, IfStmtData, BinaryExprData,
 	ClassDeclData, MethodDeclData, MemberExprData,
@@ -33,6 +33,7 @@ import {
 } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym } from "../context";
 import { peelToStruct, mayHoldAddress } from "../../checker/types";
+import { isOpenClass } from "../cycles";
 import { isScalarPrimitive } from "../../checker/fit";
 import { walkNode, mapChildren, isFuncBoundary } from "../walker";
 import { forEachChild, anyChild } from "../../ast/visitor";
@@ -111,7 +112,7 @@ function holdsLoweredLoop(body: Node): boolean {
 function lowerClassMethods(node: Node, ctx: TransformContext): Node {
 	const classStruct = peelToStruct(node.nodeType);
 	if (classStruct == null) return node;
-	if (classStruct.typeFlags.has(TypeFlag.OpenClass)) return node;
+	if (isOpenClass(classStruct)) return node;
 	const cd = node.data as ClassDeclData;
 	for (const member of cd.classBody) {
 		if (member.kind != NodeKind.MethodDecl) continue;

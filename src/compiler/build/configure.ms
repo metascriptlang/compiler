@@ -429,7 +429,7 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 		const dep = readNode(r, deps.at(i));
 		if (!node.deps.includes(dep)) node.deps.push(dep);
 	}
-	if (node.kind == "executable" || node.kind == "library") {
+	if (node.kind == "executable" || node.kind == "test" || node.kind == "library") {
 		const entry = optionalField(v, "entry");
 		if (entry != null) node.entry = readPath(r, entry);
 		const target = v.field("target");
@@ -441,7 +441,7 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 		for (let i = 0; i < defines.length(); i += 1) node.defines.push(defines.at(i).text());
 		readArgv(r, v, node);
 	}
-	if (node.kind == "executable") {
+	if (node.kind == "executable" || node.kind == "test") {
 		const link = v.field("link");
 		for (let i = 0; i < link.length(); i += 1) {
 			const lib = readNode(r, link.at(i));

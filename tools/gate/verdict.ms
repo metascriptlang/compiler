@@ -12,6 +12,7 @@ export interface Lane {
 	xpass: number;
 	timed: Timed[];
 	unreadTimes: string[];
+	explained: Map<string, string[]>;
 }
 
 export interface Timed {
@@ -42,6 +43,44 @@ export function between(line: string, head: string, tail: string): string | null
 	return end < 0 ? null : line.substring(head.length, end);
 }
 
+// hcr's cases are all named hcr…, so a `FAIL <check>: <case>: …` line naming none is the IC runner's, printed inside an IC
+// oracle's output, and its red is `<check>: <case>`, which reruns in seconds where the oracle takes 15-22 min
+export function icRed(line: string): string | null {
+	if (!line.startsWith("FAIL ") || line.startsWith("FAIL hcr")) return null;
+	const first = line.indexOf(": ", 5);
+	const second = first < 0 ? -1 : line.indexOf(":", first + 2);
+	return second < 0 ? null : line.substring(5, second);
+}
+
+export function isIcOracle(red: string): boolean {
+	return red.startsWith("hcrIcOracle");
+}
+
+// An IC oracle's red is explained by the IC FAIL lines its own output printed, when that output ran to the IC runner's
+// summary on those failures alone; an oracle red with no such line, or with any other failure signal, is not
+function oracleExplanations(lines: string[]): Map<string, string[]> {
+	const explained = new Map<string, string[]>();
+	let ic: string[] = [];
+	let summed = false;
+	let clean = true;
+	for (const line of lines) {
+		const own = icRed(line);
+		if (own != null) {
+			if (!ic.includes(own)) ic.push(own);
+			continue;
+		}
+		if (line.startsWith("ic: ") && line.includes(" failed")) summed = true;
+		if (line.startsWith("TIMEOUT after ") || line.startsWith("(exit 137)") || line.startsWith("(exit 143)") || line.includes("no result")) clean = false;
+		if (!line.startsWith("ok   hcr") && !line.startsWith("FAIL hcr")) continue;
+		const oracle = line.startsWith("FAIL ") ? between(line, "FAIL ", ":") : null;
+		if (oracle != null && isIcOracle(oracle) && ic.length > 0 && summed && clean) explained.set(oracle, ic);
+		ic = [];
+		summed = false;
+		clean = true;
+	}
+	return explained;
+}
+
 export function redsOf(lane: string, lines: string[], top: string): string[] {
 	const reds: string[] = [];
 	let file = "";
@@ -59,7 +98,9 @@ export function redsOf(lane: string, lines: string[], top: string): string[] {
 			const mark = line.indexOf("✗ FAIL ");
 			const close = line.indexOf("]", mark);
 			if (mark >= 0 && close > mark && line.substring(0, mark).trim() == "") red = line.substring(mark + 7, close + 1);
-		} else if (lane == "guard" || lane == "hcr" || lane == "lsp") {
+		} else if (lane == "hcr") {
+			red = icRed(line) ?? between(line, "FAIL ", ":");
+		} else if (lane == "guard" || lane == "lsp") {
 			red = between(line, "FAIL ", ":");
 		} else if (lane == "toolchain") {
 			if (line.startsWith("FAIL matrix ")) red = line.substring(12);
@@ -133,6 +174,7 @@ export function rerunsWholeLane(lane: string): boolean {
 export function rerunJudges(lane: string, red: string, changed: string[]): boolean {
 	if (red.endsWith("no result") || red.includes("no named failure") || red == "timed out" || red.startsWith("setup:") || red.startsWith("self-host: ") || red.startsWith("wasmmix setup: ")) return false;
 	if (lane == "wasmmix" && red.endsWith(".ms")) return false;
+	if (lane == "hcr" && isIcOracle(red)) return false;
 	const subject = subjectOf(lane, red);
 	if (subject == "" || (!rerunsWholeLane(lane) && (subject.includes(",") || subject.includes(";")))) return false;
 	return !changed.some((path: string): boolean => path.includes(subject));
@@ -147,14 +189,17 @@ export function rerunSubjects(lane: string, fresh: string[], changed: string[]):
 	return subjects.sort();
 }
 
+// finished: a subject once for each rerun that ran it to the end; a rerun that timed out is named and counts for nothing
 export interface Reruns {
 	names: string[];
-	unran: string[];
+	finished: string[];
+	timedOut: string[];
 }
 
 export function rerunReds(lane: string, root: string, subjects: string[]): Result<Reruns, string> {
 	const names: string[] = [];
-	const unran: string[] = [];
+	const finished: string[] = [];
+	const timedOut: string[] = [];
 	for (let run = 1; run <= rerunCount; run++) {
 		const path = `${root}/out/reruns/${lane}.${run}.log`;
 		const text = readFile(path);
@@ -162,15 +207,38 @@ export function rerunReds(lane: string, root: string, subjects: string[]): Resul
 		const lines = plain(text.value).split("\n");
 		const rc = trailer(lines, "RC");
 		if (rc == null) return Result.err(`${path} has no RC trailer`);
-		if (lines.some((line: string): boolean => line.startsWith("TIMEOUT after "))) return Result.err(`${path} timed out`);
+		const late = lines.find((line: string): boolean => line.startsWith("TIMEOUT after "));
+		if (late != null) {
+			timedOut.push(`run ${run} in ${root} timed out after ${late.substring("TIMEOUT after ".length).split(",")[0]}`);
+			continue;
+		}
 		const reds = redsOf(lane, lines, `${root}/`);
 		if (rc != 0 && reds.length == 0) return Result.err(`${path}: exit ${rc} with no named failure`);
-		for (const subject of subjects) {
-			if (!text.value.includes(subject) && !unran.includes(subject)) unran.push(subject);
-		}
+		for (const subject of subjects) if (text.value.includes(subject)) finished.push(subject);
 		for (const red of reds) names.push(red);
 	}
-	return Result.ok({ names, unran: unran.sort() });
+	return Result.ok({ names, finished, timedOut });
+}
+
+export interface Finished {
+	main: string[];
+	slice: string[];
+}
+
+function finishedRuns(finished: string[] | null, subject: string): number {
+	return finished == null ? rerunCount : finished.filter((s: string): boolean => s == subject).length;
+}
+
+// the subjects of the rerun reds that ran in fewer than two finished reruns on a side, whose reds stay the slice's
+export function shortSubjects(lane: string, reds: string[], finished: Finished | null, changed: string[] | null): string[] {
+	const short: string[] = [];
+	if (finished == null) return short;
+	for (const red of reds) {
+		if (!rerunWanted(lane, red, changed)) continue;
+		const subject = subjectOf(lane, red);
+		if ((finishedRuns(finished.main, subject) < 2 || finishedRuns(finished.slice, subject) < 2) && !short.includes(subject)) short.push(subject);
+	}
+	return short.sort();
 }
 
 export const redOnMainBefore = "red on main in an earlier gate of this main";
@@ -187,11 +255,12 @@ export function notRemembered(lane: string, fresh: string[], changed: string[], 
 	return fresh.filter((red: string): boolean => !(remembered.includes(red) && rerunWanted(lane, red, changed)));
 }
 
-export function notTheSlices(red: string, onMain: string[], onSlice: string[]): string | null {
+// a red is main's when one finished rerun of main shows it, and not the slice's when fewer than two finished reruns of it do
+export function notTheSlices(red: string, onMain: string[], onSlice: string[], mainRuns: number = rerunCount, sliceRuns: number = rerunCount): string | null {
 	const main = onMain.filter((name: string): boolean => name == red).length;
 	const slice = onSlice.filter((name: string): boolean => name == red).length;
-	if (main > 0) return `red on main ${main}/${rerunCount}`;
-	return slice < 2 ? `red ${slice}/${rerunCount} on this candidate, 0/${rerunCount} on main` : null;
+	if (main > 0) return `red on main ${main}/${mainRuns}`;
+	return slice < 2 ? `red ${slice}/${sliceRuns} on this candidate, 0/${mainRuns} on main` : null;
 }
 
 export function digits(text: string): boolean {
@@ -264,7 +333,7 @@ export function addLog(lanes: Lane[], entry: string, content: string, top: strin
 	const lines = plain(content).split("\n");
 	let lane = lanes.find((l: Lane): boolean => l.name == name);
 	if (lane == null) {
-		lane = { name, reds: [], secs: 0, passed: 0, cases: 0, counted: false, xpass: 0, timed: [], unreadTimes: [] };
+		lane = { name, reds: [], secs: 0, passed: 0, cases: 0, counted: false, xpass: 0, timed: [], unreadTimes: [], explained: new Map<string, string[]>() };
 		lanes.push(lane);
 	}
 	const rc = trailer(lines, "RC");
@@ -278,6 +347,7 @@ export function addLog(lanes: Lane[], entry: string, content: string, top: strin
 		lane.counted = true;
 	}
 	lane.xpass += xpassOf(content.split("\n"));
+	if (name == "hcr") for (const [oracle, ic] of oracleExplanations(lines)) lane.explained.set(oracle, ic);
 	if (name == "tests") {
 		for (const line of lines) {
 			if (!line.startsWith("TESTTIME\t")) continue;
@@ -358,7 +428,7 @@ export interface Judged {
 	slow: string[];
 }
 
-export function judge(lane: Lane, known: Map<string, string[]>, changed: string[] | null, onMain: string[] | null, onSlice: string[] | null, scope: Scope | null = null, remembered: string[] = [], unran: string[] = []): Judged {
+export function judge(lane: Lane, known: Map<string, string[]>, changed: string[] | null, onMain: string[] | null, onSlice: string[] | null, scope: Scope | null = null, remembered: string[] = [], finished: Finished | null = null): Judged {
 	const flaky = known.get("flaky") ?? [];
 	const listed = listedOf(lane, known, scope);
 	const reds = lane.reds.filter((red: string): boolean => steady(flaky, red)).sort();
@@ -371,9 +441,18 @@ export function judge(lane: Lane, known: Map<string, string[]>, changed: string[
 		let why: string | null = null;
 		const wanted = rerunWanted(lane.name, red, changed);
 		if (wanted && remembered.includes(red)) why = redOnMainBefore;
-		else if (wanted && onMain != null && onSlice != null && !unran.includes(subjectOf(lane.name, red))) why = notTheSlices(red, onMain, onSlice);
+		else if (wanted && onMain != null && onSlice != null && !shortSubjects(lane.name, [red], finished, changed).includes(subjectOf(lane.name, red))) {
+			const subject = subjectOf(lane.name, red);
+			why = notTheSlices(red, onMain, onSlice, finishedRuns(finished == null ? null : finished.main, subject), finishedRuns(finished == null ? null : finished.slice, subject));
+		}
 		if (why == null) owed.push(red);
 		else others.push(`${red} (${why})`);
+	}
+	for (const red of owed.slice()) {
+		const ic = lane.explained.get(red);
+		if (ic == null || !ic.every((one: string): boolean => others.some((other: string): boolean => other.startsWith(`${one} (`)))) continue;
+		owed.splice(owed.indexOf(red), 1);
+		others.push(`${red} (its IC failures ${ic.join(", ")} are not the slice's)`);
 	}
 	return {
 		reds, fresh, owed, others,
