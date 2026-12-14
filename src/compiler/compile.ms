@@ -6362,7 +6362,8 @@ resetLiftedOps();
 	const rowModules = stageAWrites ? new HashSet<string>() : null;
 	if (rowModules != null) for (const late of lateMods) rowModules.add(late.modPath);
 	let storedReach: StoredReach | null = null;
-	if (reuse != null && loweredAReuseOn() && stageAWrites && !opts.isHcr && reuse.loaded.size > 0) {
+	const reusedTreesHeld = analysedDeferred.size == 0 && !lowerOracleOn() && !loweredAProbeVerifyOn() && transformedPrograms.every((program: Node): boolean => program != null);
+	if (reuse != null && loweredAReuseOn() && stageAWrites && !opts.isHcr && reuse.loaded.size > 0 && !reusedTreesHeld) {
 		const fRows = flowStart();
 		storedReach = new StoredReach();
 		storedReach.walkToo = lowerOracleOn() || loweredAProbeVerifyOn();

@@ -15,7 +15,7 @@ export function make(): int32 {
 #!FILE main.ms
 import { make } from "./lib";
 console.log(make());
-#!STEP expect: 4; analysed-reused:
+#!STEP env: MSC_UNIT_BUILD=1; expect: 4; analysed-reused:
 #!FILE main.ms
 import { make } from "./lib";
 console.log(make() + 1);

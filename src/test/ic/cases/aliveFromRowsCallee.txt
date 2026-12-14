@@ -15,7 +15,7 @@ export function mid(): int32 {
 #!FILE main.ms
 import { mid } from "./b";
 console.log(mid());
-#!STEP expect: 41; analysed-reused:
+#!STEP env: MSC_UNIT_BUILD=1; expect: 41; analysed-reused:
 #!FILE main.ms
 import { mid } from "./b";
 console.log(mid() + 1);
