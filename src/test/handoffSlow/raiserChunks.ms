@@ -9,6 +9,8 @@ import { Symbol } from "../../ast/node";
 import { mkdirExclusive, ensureDir, removeAll, writeFile, readFile } from "std/fs";
 import { tmpDir } from "std/os";
 import { setRecoverableBuild, BUILD_STOPPED } from "../../compiler/io";
+import { flowsEnable, flowRowsText } from "../../compiler/flows";
+import { checkSettledRaises } from "../../checker/raises";
 
 const FIXTURES = "src/test/hcr/fixtures";
 
@@ -795,6 +797,63 @@ test "an override the entry adds or makes throw builds the library chunk that di
 	assert !steps.includes("differs"), steps;
 	const out = sameOutput([["main.ms", dispatchMain(THROWS)], ["lib.ms", DISPATCH_LIB]]);
 	assert out == "", out;
+}
+
+function flowCount(name: string): int32 {
+	for (const line of flowRowsText().split("\n")) {
+		const f = line.split("\t");
+		if (f.length >= 4 && f[1] == name && f[2] == "count") return parseInt(f[3]) as int32;
+	}
+	return 0;
+}
+
+// Per edit: the chunks built again, whether the raise inference walked few of the program's trees or all of them, and whether
+// some units stood on the verdicts they settled before;
+// each step's chunks are then held against a fresh compile of the same sources.
+function walkSteps(files: string[][], entryAt: string, edits: string[][][]): string {
+	const dir = freshDir("walks");
+	checkSettledRaises(true);
+	try {
+		writeProject(dir, files);
+		const entry = `${dir}/${entryAt}`;
+		const session = createBuildSession(true);
+		let before = compileRaiserChunks(entry, newCliOptions(), session);
+		const steps: string[] = [];
+		const kept: Encoded[] = [];
+		for (const edit of edits) {
+			writeProject(dir, edit);
+			flowsEnable(true);
+			const after = compileRaiserChunks(entry, newCliOptions(), session);
+			const walked = flowCount("raises.walked");
+			const settled = flowCount("raises.settled");
+			flowsEnable(false);
+			steps.push(`${rebuilt(before, after)} ${walked * 4 < session.raiserUnits.size ? "few" : "all"}${settled > 0 ? " settled" : ""}`);
+			kept.push(encoded(after));
+			before = after;
+		}
+		writeProject(dir, files);
+		for (let i = 0; i < edits.length; i += 1) {
+			writeProject(dir, edits[i]);
+			const drift = changed(chunksOf(entry), kept[i]);
+			if (drift != "") steps[i] = `${steps[i]} differs from a fresh compile: ${drift}`;
+		}
+		return steps.join(" | ");
+	} finally {
+		checkSettledRaises(false);
+		removeAll(dir);
+	}
+}
+
+test "a kept save walks for its raise verdicts only the modules it lowered again, and they stay a fresh compile's" {
+	const throwing = CHAIN_LEAF.replace("return 1", "if (Math.random() > 2) throw new Error(\"never\");\n\treturn 1");
+	const steps = walkSteps(chainFiles(), "main.ms", [[["main.ms", chainMain(1)]], [["main.ms", chainMain(2)]], [["main.ms", chainMain(3)]], [["leaf.ms", throwing]], [["main.ms", chainMain(4)]]]);
+	assert steps == "main.ms all | main.ms few settled | main.ms few settled | leaf.ms,mid.ms few settled | main.ms few settled", steps;
+}
+
+test "a raise verdict that moves in a module lowered again redoes the kept modules that call it, the same as a fresh compile" {
+	const twice = OVERRIDES.replace("return 2", "return 3");
+	const steps = walkSteps([["main.ms", dispatchMain(OVERRIDES)], ["lib.ms", DISPATCH_LIB]], "main.ms", [[["main.ms", dispatchMain(twice)]], [["main.ms", dispatchMain(OVERRIDES)]], [["main.ms", dispatchMain(THROWS)]]]);
+	assert steps == "lib.ms,main.ms all | lib.ms,main.ms few settled | lib.ms,main.ms few settled", steps;
 }
 
 test "a kept session's later compiles run what a fresh compile runs" {
