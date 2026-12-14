@@ -1169,7 +1169,8 @@ function namedFromDir(name: string): boolean {
 }
 
 function queryRecord(sources: string[], spelledDeps: string[], search: HeaderSearch, includers: string[]): QueryRecord {
-	const deps = spelledDeps.map((path) => absoluteSlashed(path));
+	const own = sources.map((path) => absoluteSlashed(path));
+	const deps = spelledDeps.map((path) => absoluteSlashed(path)).filter((path) => !own.includes(path));
 	const dirs = searchedDirs(search.dirs, includers, deps);
 	const names: string[] = [];
 	let bounded = search.complete;
@@ -3556,6 +3557,17 @@ test "a source or dependency that cannot be read leaves the header query record 
 	assert queryRecord([`${dir}/entry.c`], [], search, []).bounded;
 	assert !queryRecord([`${dir}/gone.c`], [], search, []).bounded;
 	assert !queryRecord([`${dir}/entry.c`], [`${dir}/dep.h`], search, []).bounded;
+}
+
+test "a source its compiler lists among its dependencies records the header queries a store manifest records" {
+	const dir = `${cwd()}/out/test/sourceAmongDeps${performance.now()}`;
+	ensureDir(`${dir}/sub`);
+	writeFile(`${dir}/sub/entry.c`, "int a;\n");
+	const search: HeaderSearch = { dirs: [dir], frameworks: [`${dir}/fw`], complete: true };
+	const listed = queryRecord([`${dir}/sub/entry.c`], [`${dir}/sub/entry.c`], search, [`${dir}/sub`]);
+	const manifest = queryRecord([`${dir}/sub/entry.c`], [], search, [`${dir}/sub`]);
+	assert listed.rels.join("\n") == manifest.rels.join("\n");
+	assert listed.paths.join("\n") == manifest.paths.join("\n");
 }
 
 function versionFixture(modPath: string, baseFp: string, objectFp: string): string[] {
