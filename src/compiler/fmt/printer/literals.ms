@@ -345,6 +345,13 @@ function writtenNameEnd(source: string, start: int32, name: string): int32 {
 	return ch == "\"".code || ch == "'".code ? skipQuoted(source, start) : start + name.byteLength;
 }
 
+export function writtenSymbolKey(source: string, line: int32, column: int32, name: string): string {
+	if (sourceByteAt(source, line, column) != "[".code) return "";
+	if (name == "toItems") return "[Symbol.iterator]";
+	if (name == "toItemsAsync") return "[Symbol.asyncIterator]";
+	throw new Error(`internal: fmt found the member '${name}' written at a '[' that is no iterator symbol key`);
+}
+
 // A declared member name as written: a quoted name keeps its quotes unless it is a plain identifier.
 export function writtenMemberName(source: string, line: int32, column: int32, name: string, singleQuote: boolean): string {
 	const key = rawObjectKeyAt(source, line, column, singleQuote);

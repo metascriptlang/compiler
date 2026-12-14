@@ -13,7 +13,7 @@ import {
 } from "../doc";
 import { isAssignOp } from "../../../ast/operators";
 import { callPrintNode, isStatementExpression, printedAncestor } from "./callbacks";
-import { rawTemplateAt, blankLineBefore, sourceSpan } from "./literals";
+import { rawTemplateAt, blankLineBefore, sourceSpan, writtenSymbolKey } from "./literals";
 import {
 	printAtom, writtenTypeArgs, listBody, writtenArrowBody,
 	ArgHug, arrowPieces, headWithoutSoftLines, assembleArrow, functionExprPieces, assembleFunctionExpr,
@@ -555,9 +555,15 @@ function newMember(kind: ChainKind, node: Node, position: CallPosition): ChainMe
 	return { kind, node, position, leading: hasLeadingComments(node), trailing: hasTrailingComments(node), moved: [] };
 }
 
+function memberAccessText(node: Node, options: FormatOptions): string {
+	const d = node.data as MemberExprData;
+	const symbolKey = writtenSymbolKey(options.source, node.location.line, node.location.column, d.property);
+	return symbolKey != "" ? symbolKey : (d.isOptional ? "?." : ".") + d.property;
+}
+
 export function printMemberExpr(node: Node, options: FormatOptions): Doc {
 	const d = node.data as MemberExprData;
-	const op = d.isOptional ? "?." : ".";
+	const access = memberAccessText(node, options);
 	const ownLine = takeOwnLineTrailing(d.object);
 	if (ownLine.length > 0) {
 		const lines: Doc[] = [];
@@ -566,11 +572,11 @@ export function printMemberExpr(node: Node, options: FormatOptions): Doc {
 			lines.push(docSourceText(c.text));
 		}
 		lines.push(docHardLine());
-		lines.push(docText(op + d.property));
+		lines.push(docText(access));
 		return docGroup([printAtom(d.object, options), docIndent(lines)]);
 	}
-	if (!staticMemberBreaksAfterObject(node, d.object, options)) return docGroup([printAtom(d.object, options), docText(op + d.property)]);
-	return docGroup([printAtom(d.object, options), docGroup([docIndent([docSoftLine(), docText(op + d.property)])])]);
+	if (!staticMemberBreaksAfterObject(node, d.object, options)) return docGroup([printAtom(d.object, options), docText(access)]);
+	return docGroup([printAtom(d.object, options), docGroup([docIndent([docSoftLine(), docText(access)])])]);
 }
 
 function isMemberLike(node: Node): boolean {
@@ -769,8 +775,7 @@ function memberDocs(m: ChainMember, isRoot: boolean, options: FormatOptions): Do
 	for (const d of leadingDocs(m.moved)) docs.push(d);
 	if (!isRoot) for (const d of commentLeading(m.node)) docs.push(d);
 	if (m.kind == ChainKind.Static) {
-		const d = m.node.data as MemberExprData;
-		docs.push(docText((d.isOptional ? "?." : ".") + d.property));
+		docs.push(docText(memberAccessText(m.node, options)));
 	} else if (m.kind == ChainKind.Computed) {
 		const d = m.node.data as ArrayAccessData;
 		docs.push(docText(m.node.flags.has(NodeFlag.OptionalLink) ? "?.[" : "["));
