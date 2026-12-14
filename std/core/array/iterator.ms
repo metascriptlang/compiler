@@ -1,4 +1,4 @@
-import { lessThan } from "./iteratorBase";
+import { lessThan, ReturningIterator } from "./iteratorBase";
 
 function closeSource<T>(it: Iterator<T>): void {
 	if (it.return != null) it.return();
@@ -7,6 +7,19 @@ function closeSource<T>(it: Iterator<T>): void {
 function limitError(limit: number): Error | null {
 	if (limit != limit || limit <= -1) return new RangeError(`${limit} must be positive`);
 	return null;
+}
+
+// The yields of an iterator that finishes with a value, as the Iterator<T> an Iterator<T> slot takes: R is ignored,
+// and closing it closes the source, as closing the generator itself does.
+when (msSteppedIteratorHelper) {
+	@iteratorHelper
+	export function* yields<T, R>(this it: ReturningIterator<T, R>): Iterator<T> {
+		for (const x of it) yield x;
+	}
+} else {
+	export function* yields<T, R>(this it: ReturningIterator<T, R>): Iterator<T> {
+		for (const x of it) yield x;
+	}
 }
 
 @iteratorHelper

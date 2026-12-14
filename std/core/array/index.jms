@@ -79,7 +79,7 @@ export function* keys<T>(this arr: T[]): Iterator<number> {
 export function* entries<T>(this arr: T[]): Iterator<[number, T]> {
 	for (let i = 0; i < arr.length; i += 1) yield [i, arr[i]];
 }
-export { map, filter, take, drop, flatMap, reduce, toArray, forEach, some, every, find, chunks, windows, cycle, stepBy, scan, sum } from "./iterator";
+export { yields, map, filter, take, drop, flatMap, reduce, toArray, forEach, some, every, find, chunks, windows, cycle, stepBy, scan, sum } from "./iterator";
 export function indexOf(this view: Readonly<Span<uint8>>, value: uint8, fromIndex: int32 = 0): number {
 	@emit(`var s = ${fromIndex} < 0 ? Math.max(0, ${view}.len + ${fromIndex}) : ${fromIndex};
 	var i = ${view}.base.indexOf(${value}, ${view}.off + s);

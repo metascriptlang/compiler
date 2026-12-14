@@ -25,6 +25,8 @@ export function createDefineTable(): DefineTable {
 	defineSymbol(t, "msRefArrayPayload", "true");
 	// std names IteratorResult a builtin only for the compiler that resolves it; the guard goes one sync cycle after it lands.
 	defineSymbol(t, "msIteratorResultBuiltin", "true");
+	// std declares an iterator helper over a ReturningIterator only for the compiler whose helpers accept one; the guard goes one sync cycle after it lands.
+	defineSymbol(t, "msSteppedIteratorHelper", "true");
 	return t;
 }
 
@@ -235,7 +237,7 @@ test "define: bare flag stores true" {
 
 test "define: a fresh table carries only the capability symbols std reads while a builder predates them" {
 	const names = createDefineTable().names;
-	assert names.join(",") == "msRefArrayPayload,msIteratorResultBuiltin", names.join(",");
+	assert names.join(",") == "msRefArrayPayload,msIteratorResultBuiltin,msSteppedIteratorHelper", names.join(",");
 }
 
 test "define: unknown flag is false, never an error" {

@@ -741,7 +741,7 @@ export function includes<T>(this arr: Vec<T>, value: T, fromIndex: int32 = 0): b
 }
 
 export { flat, lastIndexOf, findIndex, findLastIndex, filter, some, find, findLast, every, reduce, flatMap } from "./shared";
-export { map, filter, take, drop, flatMap, reduce, toArray, forEach, some, every, find, chunks, windows, cycle, stepBy, scan, sum } from "./iterator";
+export { yields, map, filter, take, drop, flatMap, reduce, toArray, forEach, some, every, find, chunks, windows, cycle, stepBy, scan, sum } from "./iterator";
 
 extern function msMemChr(hay: Readonly<Span<uint8>>, from: int64, end: int64, byte: uint8): int64;
 
