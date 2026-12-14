@@ -668,7 +668,7 @@ export function hasSymbolKey(sym: Readonly<Symbol>): boolean {
 	const local = hasFlag(sym, SymbolFlag.Anon) || hasFlag(sym, SymbolFlag.StaticLocal)
 		|| sym.symbolKind == SymbolKind.Parameter || sym.symbolKind == SymbolKind.Temp
 		|| (sym.symbolKind == SymbolKind.Variable && !hasFlag(sym, SymbolFlag.Global) && !hasFlag(sym, SymbolFlag.ImportC) && !moduleStatic)
-		|| (sym.symbolType != null && sym.symbolType.kind == TypeKind.GenericParam);
+		|| (sym.symbolType != null && sym.symbolType.kind == TypeKind.GenericParam && sym.typeParams.length == 0);
 	return !local && sym.modulePath != "";
 }
 
