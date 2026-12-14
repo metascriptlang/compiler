@@ -330,14 +330,19 @@ export function containsPointer(t: Type | null, depth: int32): boolean {
 	};
 }
 
-export function holdsRefOrPtr(t: Type | null, depth: int32): boolean {
-	if (t == null || depth > 8) return true;
+export function holdsRefOrPtr(t: Type | null): boolean {
+	return refOrPtrIn(t, new TypeVisitSet());
+}
+
+function refOrPtrIn(t: Type | null, seen: TypeVisitSet): boolean {
+	if (t == null) return true;
+	if (!typeVisitAdd(seen, t)) return false;
 	if (isPrimitiveKind(t.kind)) return false;
 	return match (t.kind) {
 		TypeKind.String | TypeKind.BigInt => false,
-		TypeKind.Struct => !isStructType(t) || t.typeChildren.some((c: Type): boolean => holdsRefOrPtr(c, depth + 1)),
-		TypeKind.Tuple | TypeKind.Union => t.typeChildren.some((c: Type): boolean => holdsRefOrPtr(c, depth + 1)),
-		TypeKind.Array | TypeKind.SizedArray | TypeKind.Set | TypeKind.Alias | TypeKind.Distinct => holdsRefOrPtr(t.typeReturn, depth + 1),
+		TypeKind.Struct => !isStructType(t) || t.typeChildren.some((c: Type): boolean => refOrPtrIn(c, seen)),
+		TypeKind.Tuple | TypeKind.Union => t.typeChildren.some((c: Type): boolean => refOrPtrIn(c, seen)),
+		TypeKind.Array | TypeKind.SizedArray | TypeKind.Set | TypeKind.Alias | TypeKind.Distinct => refOrPtrIn(t.typeReturn, seen),
 		_ => true,
 	};
 }
