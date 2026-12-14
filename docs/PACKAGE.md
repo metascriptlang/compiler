@@ -503,6 +503,18 @@ merging by shape gives that result without intercepting calls (`keepOne`,
   changed" gives `ran|reused|failed|failed|reused|ran|reused`; recompiler's `msc build tests`
   (the gate's tests lane as ten nodes) ran 5645 tests in 402.3 s at host load 55–60 and a
   second run reused all ten in 4.0 s. Not verified: `--target=js`, Windows.
+- `testExecutable({ entry })` is Zig's `addTest` itself: a compile node of kind `test` that runs
+  `msc test <entry> --tests-no-exec --output=<store>` and links the binary without running it;
+  `runArtifact(unit, ["--shard=0/2"])` runs it, so several runs share one compile. The binary's
+  `--shard=<i>/<n>` picks the modules `--tests-shard=<i>/<n>` picks at compile time. The binary is
+  stored only when `msc test` wrote the read set `msc build` writes (`writeProjectDepFile`, with the
+  variables and queries read at compile time), so it is rebuilt when such a variable changes. An
+  engine older than the kind refuses it by name (`does not know the node kind 'test'`). Measured
+  2026-12-14 on rtx, candidate of this change, `projectConfigCommands.ms --test-artifact`: the two
+  shard runs print `a.ms` and `b.ms`, the second build reuses the binary, `msc run unit` gives
+  `Tests  2 passed (2)`, and a test reading `TEST_MARK` at compile time gives
+  `built:passed|reused:passed|built:failed` for `one`, `one`, `two`; on a candidate without the read
+  set the binary is built every time. Not verified: Windows, macOS.
 - A depfile input that changed after its job started keeps the output out of the store, because
   its hash would vouch for content the job may not have read (`readSetUnchangedSinceStart`,
   `execute.ms`); before, a command that appended to its own input was reused on the next run.
