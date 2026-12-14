@@ -1633,7 +1633,7 @@ function genSink(stmt: Node, dest: Node, destSym: Symbol | null, rhs: Node, rcIn
 		flags: int32, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node {
 	// IsDecl / IsReturn: no old value to destroy — raw assign (Reference: nkFastAsgn optimization)
 	const replacesZeroCell = (flags & MOC_IS_DECL) != 0 && (flags & MOC_IS_FIELD) != 0 && dctx.ctx.raiserBackend
-		&& (rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array);
+		&& rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(dest.nodeType);
 	if (((flags & MOC_IS_DECL) != 0 && !replacesZeroCell) || (flags & MOC_IS_RETURN) != 0) {
 		return stmt;
 	}
@@ -2802,6 +2802,12 @@ function storeInto(stmt: Node, bd: BinaryExprData, rcInfo: RcInfo, flags: int32,
 	return stored;
 }
 
+function fieldStoreFlags(firstWrite: boolean, dest: Node, rcInfo: RcInfo, dctx: DrcContext): int32 {
+	if (!firstWrite) return MOC_IS_FIELD;
+	const sinkOwnsTheStore = dctx.ctx.raiserBackend && (rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array);
+	return sinkOwnsTheStore && !sinkRunsUserOnMove(dest.nodeType) ? MOC_IS_FIELD : MOC_IS_FIELD | MOC_IS_DECL;
+}
+
 function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node {
 	const bd = (stmt.data as ExprStmtData).expr.data as BinaryExprData;
 	// reference parity (sameLocation): self-assignment removal — x = x is a no-op
@@ -2812,7 +2818,6 @@ function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcCont
 	}
 	const firstWriteOfOwnedLocation = (stmt.data as ExprStmtData).expr.flags.has(NodeFlag.FirstWrite)
 		&& bd.left.kind != NodeKind.HiddenDeref;
-	const fieldFlags = firstWriteOfOwnedLocation ? MOC_IS_FIELD | MOC_IS_DECL : MOC_IS_FIELD;
 
 	// Member assignment: obj.field = expr
 	if (bd.left.kind == NodeKind.MemberExpr) {
@@ -2822,7 +2827,7 @@ function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcCont
 			return stmt;
 		}
 		bd.left = stabilizeLocation(bd.left, dctx);
-		return storeInto(stmt, bd, rcInfo, fieldFlags, idx, stmts, dctx, loc);
+		return storeInto(stmt, bd, rcInfo, fieldStoreFlags(firstWriteOfOwnedLocation, bd.left, rcInfo, dctx), idx, stmts, dctx, loc);
 	}
 
 	// Array index assignment: arr[i] = expr
@@ -2833,7 +2838,7 @@ function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcCont
 			return stmt;
 		}
 		bd.left = stabilizeLocation(bd.left, dctx);
-		return storeInto(stmt, bd, rcInfo, fieldFlags, idx, stmts, dctx, loc);
+		return storeInto(stmt, bd, rcInfo, fieldStoreFlags(firstWriteOfOwnedLocation, bd.left, rcInfo, dctx), idx, stmts, dctx, loc);
 	}
 
 	if (bd.left.kind == NodeKind.HiddenDeref) {
