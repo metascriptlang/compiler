@@ -92,6 +92,17 @@ function viaLocal(): int64 {
 console.log(viaLocal());
 `;
 
+const COUNTED_FIELD = `struct Tag { name: string; n: int64; }
+class Holder { t: Tag = { name: "a", n: 0 }; }
+function bump(ref t: Tag): void { t.n += 1; }
+function viaCell(): int64 {
+	const h = new Holder();
+	bump(h.t);
+	return h.t.n;
+}
+console.log(viaCell());
+`;
+
 function compiled(source: string): RaiserModule {
 	const dir = tmpDir() + "/ms-structAddress-" + String(Math.floor(Math.random() * 1000000000));
 	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
@@ -185,6 +196,12 @@ test "a ref parameter of a struct with a string reads and writes its parts at it
 	const g = named(mod, "rename");
 	assert count(g, RaiserOpcode.StoreAt) == 2 && count(g, RaiserOpcode.RcDec) >= 1, disasmFunc(g);
 	assert count(g, RaiserOpcode.StoreSlot) == 0, disasmFunc(g);
+}
+
+test "a struct with a string held in a cell passes the address of the cell's memory, with no copy" {
+	const mod = compiled(COUNTED_FIELD);
+	const f = named(mod, "viaCell");
+	assert count(f, RaiserOpcode.AddrCell) == 1 && count(f, RaiserOpcode.AddrSlot) == 0 && count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
 }
 
 function refusedWith(source: string): string {
