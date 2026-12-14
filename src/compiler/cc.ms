@@ -1875,7 +1875,25 @@ test "a prepared Linux executable link that names a sanitizer takes the C++ conf
 	}
 }
 
+export function zeroObjectDatesInMachOLinks(targetOs: string): void {
+	if (objectFormatOf(targetOs) == ObjectFormat.MachO && env.get("ZERO_AR_DATE") != "1") env.set("ZERO_AR_DATE", "1");
+}
+
+test "a Mach-O link runs with ZERO_AR_DATE so its debug map names no object's mtime" {
+	const saved = env.get("ZERO_AR_DATE");
+	env.delete("ZERO_AR_DATE");
+	zeroObjectDatesInMachOLinks("linux");
+	assert env.get("ZERO_AR_DATE") == "";
+	for (const os of ["macos", "darwin", "ios"]) {
+		env.delete("ZERO_AR_DATE");
+		zeroObjectDatesInMachOLinks(os);
+		assert env.get("ZERO_AR_DATE") == "1";
+	}
+	if (saved == "") env.delete("ZERO_AR_DATE"); else env.set("ZERO_AR_DATE", saved);
+}
+
 function linkCommand(extraFlags: string, ccOption: number, ccBinary: string, targetOs: string): Result<LinkCommand, ProcessError> {
+	zeroObjectDatesInMachOLinks(targetOs);
 	const base = compilerInvocation(ccOption, ccBinary);
 	if (!base.ok) return Result.err(base.error);
 	const flagArgs: string[] = [];
