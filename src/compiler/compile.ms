@@ -94,7 +94,7 @@ import { resetLiftedOps, setJsProgramScope, swapLiftedOps, copyLiftedOps } from 
 import { offerReadNow } from "../transform/lowering/iterInline";
 import { ifaceDigest } from "./transam/digest";
 import { setOwnedCycleCheck } from "../transform/cycles";
-import { createModuleGraph, findModule, addModule, ModuleGraph, Module, createModule, ModuleError, ErrorSeverity, planDynamicModules, evaluatedAlone, DynamicModulePlan } from "../module/graph";
+import { createModuleGraph, findModule, addModule, ModuleGraph, Module, createModule, ModuleError, ErrorSeverity, planDynamicModules, evaluatedAlone, evaluationOrder, evaluationPositions, DynamicModulePlan } from "../module/graph";
 import { canonicalModulePath, createFileSystemProvider, isCHeaderPath, loadModule, provideSource, SourceProvider, takeHeaderTimings, registerHeaderCache, useImportRecords, importRecordReport } from "../module/loader";
 import { registerStdUnitStamps } from "../checker/stdUnit";
 import { registerPreludeStampFn, preludePackKey } from "../checker/preludePack";
@@ -2763,6 +2763,7 @@ function placeWasmModules(
 }
 
 interface BundledModule {
+	modulePath: string;
 	moduleId: string;
 	firstUnit: int32;
 	unitCount: int32;
@@ -2969,7 +2970,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		}
 		if (modPath == entryPath) entryExports = bundleExportList(result.exportedNames, result.exportedLocals, entryReexports!);
 
-		bundled.push({ moduleId, firstUnit: units.length as int32, unitCount: result.units.length as int32, bound, smap: result.smap });
+		bundled.push({ modulePath: modPath, moduleId, firstUnit: units.length as int32, unitCount: result.units.length as int32, bound, smap: result.smap });
 		for (const unit of result.units) units.push(unit);
 		compiled = compiled + 1;
 	}
@@ -2998,7 +2999,8 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 			if (!extImportNames[at].includes(n)) extImportNames[at].push(n);
 		}
 	}
-	for (const part of bundled) {
+	for (const at of evaluationPositions(dynamicPlan, bundled.map((part: BundledModule): string => part.modulePath))) {
+		const part = bundled[at];
 		let code = "";
 		const keptLines: boolean[] = [];
 		for (let u = part.firstUnit; u < part.firstUnit + part.unitCount; u += 1) {
@@ -7047,7 +7049,7 @@ resetLiftedOps();
 	// Filter load order to alive modules only (module-level DCE).
 	// Dead modules have no codegen output — dispatcher must not call their init functions.
 	let aliveModules: string[] = [];
-	for (const mp of graph.loadOrder) {
+	for (const mp of evaluationOrder(graph, graph.loadOrder)) {
 		if (aliveSetHasModule(aliveSet, mp)) {
 			aliveModules.push(mp);
 		}
@@ -7569,13 +7571,14 @@ resetLiftedOps();
 	// Generate test dispatcher (runs all module inits + test tables)
 	if (opts.verbose) verboseLog("generating test dispatcher");
 	const tested = testedModules(graph.loadOrder, filePath, config.stdPath, opts);
+	const inits = evaluationOrder(graph, graph.loadOrder);
 	const dispatcher = genTestDispatcher(
-		graph.loadOrder,
+		inits,
 		tested,
 		filePath,
 		opts.showTime,
-		planDynamicModules(graph, filePath, graph.loadOrder, config.stdPath, tested),
-		opts.testsIsolated ? evaluatedAlone(graph, filePath, graph.loadOrder, tested) : [],
+		planDynamicModules(graph, filePath, inits, config.stdPath, tested),
+		opts.testsIsolated ? evaluatedAlone(graph, filePath, inits, tested) : [],
 	);
 	pushDispatcherJob(cJobs, oSlots, "_test_dispatch", dispatcher, allFlags, opts);
 
