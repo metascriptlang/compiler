@@ -220,6 +220,12 @@ function judgeBinary(who: string, path: string, coldPath: string, bad: string[])
 	if (got != cold) bad.push(`${who}: linked program differs from cold (${got} against ${cold}; ${differenceHint(path, coldPath)})`);
 }
 
+function outputNames(dir: string): string[] {
+	const names: string[] = [];
+	for (let i = 0; i < WRITERS; i += 1) names.push(`${dir}/prog${i}`);
+	return names;
+}
+
 function runNativeGroup(base: string, results: ConcurrentCase[]): void {
 	const global = `${base}/global`;
 	const flags = ["--trimpath", "--cc=clang"];
@@ -238,7 +244,12 @@ function runNativeGroup(base: string, results: ConcurrentCase[]): void {
 		const coldBinary = `${base}/r${round}/coldBinary`;
 		need(coldOutcomes[round].code == 0, `build the cold oracle: ${coldOutcomes[round].text.slice(0, 300)}`);
 		need(execFileResult("cp", [`${dir}/prog0`, coldBinary]).exitCode == 0, "keep the cold program");
-		need(execFileResult("rm", ["-rf", `${dir}/out`, `${dir}/prog0`]).exitCode == 0, "clear the cold build");
+		for (let i = 1; i < WRITERS; i += 1) {
+			const named = build(["build", `${work}/main.ms`, `--output=prog${i}`, ...flags], dir, [["MSC_GLOBAL_CACHE_DIR", `${base}/r${round}/coldGlobal`], ["MSC_NO_GLOBAL_CACHE", "1"]]);
+			need(named.code == 0, `build the cold oracle of prog${i}: ${named.text.slice(0, 300)}`);
+			need(execFileResult("cp", [`${dir}/prog${i}`, `${coldBinary}${i}`]).exitCode == 0, `keep the cold prog${i}`);
+		}
+		need(execFileResult("rm", ["-rf", `${dir}/out`, ...outputNames(dir)]).exitCode == 0, "clear the cold build");
 	}
 	for (let round = 0; round < ROUNDS; round += 1) {
 		const work = `${base}/r${round}/work`;
@@ -259,7 +270,7 @@ function runNativeGroup(base: string, results: ConcurrentCase[]): void {
 			finished += 1;
 			judgeRun(`writer ${i}`, outcomes[i], coldDiagnostics, bad);
 			judgeProgram(`writer ${i}`, `${dir}/prog${i}`, outputOf(round + 1), bad);
-			judgeBinary(`writer ${i}`, `${dir}/prog${i}`, coldBinary, bad);
+			judgeBinary(`writer ${i}`, `${dir}/prog${i}`, i == 0 ? coldBinary : `${coldBinary}${i}`, bad);
 		}
 		const again = build(["build", entry, "--output=prog0", ...flags], dir, shared);
 		judgeRun("reader in the shared tree", again, coldDiagnostics, bad);
