@@ -1206,6 +1206,16 @@ export function topDeclRows(program: Node): string[] {
 	return rows;
 }
 
+// A module's top-level declarations' symbols in statement order, the order its declaration rows hold them.
+export function topDeclSyms(program: Node): (Symbol | null)[] {
+	const syms: (Symbol | null)[] = [];
+	for (const stmt of (program.data as ProgramData).programStmts) {
+		const decl = topDecl(stmt);
+		if (decl != null) syms.push(decl.resolvedSym);
+	}
+	return syms;
+}
+
 let _keySyms = new HashMap<string, Symbol[]>();
 let _keyTypes = new HashMap<string, Type>();
 let _typeHomesDone = new HashSet<string>();

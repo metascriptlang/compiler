@@ -17,7 +17,9 @@ import { lowerTreeDigest, lowerDigest, lowerReadsOf, settledRead, producedFactsO
 const LOWERED_A_MAGIC = "MSLA8";
 const LOWERED_R_MAGIC = "MSLR1";
 // The passes that run after the unit is written: the alive walk and the preparation of each module for emission.
-export const LATE_FACT_KINDS = ["reach", "claims", "topDecls", "inline", "raisesB"];
+// The claim rows a module prepared hold for the alive set they were prepared under: the digest of its alive symbols is stored beside them.
+export const CLAIMS_ALIVE = "claimsAlive";
+export const LATE_FACT_KINDS = ["reach", "claims", CLAIMS_ALIVE, "topDecls", "inline", "raisesB"];
 
 // "" writes nothing, "write" writes the units, "check" also reads each back and compares it with the tree and reads that were written.
 export function loweredAMode(): string {

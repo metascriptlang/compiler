@@ -28,7 +28,7 @@ import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordUnitFacts, recordLowerOracle, recordLowerRead, lowerSymKeyOf, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, recordSeenReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis, publishedOf, armSettledReads, muteUnitFacts, captureSinkFormalsRows, lowerTypeKey } from "./transam/lowerReads";
-import { loweredAMode, AProbe, probeLoweredA, standingFacts, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, loweredAReuseOn, probeLoweredALate, loadAnalysedAt, dropLoadedAnalysed, encodeAnalysedAt, applyAnalysedMoves, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, greenCountBegin, greenCountOn, noteGreen, noteGreenTrees, greenCountsLine, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
+import { loweredAMode, AProbe, probeLoweredA, standingFacts, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, loweredAReuseOn, probeLoweredALate, loadAnalysedAt, dropLoadedAnalysed, encodeAnalysedAt, applyAnalysedMoves, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, greenCountBegin, greenCountOn, noteGreen, noteGreenTrees, greenCountsLine, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, CLAIMS_ALIVE, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
 import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, emittedTreeRow, emittedUnitTreeRow, standOnUnit, EmittedRecord, takeEmittedText, hitSourcesLine } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwGuard, rwSensitive } from "./transam/loweredRw";
@@ -62,12 +62,12 @@ import { RaiserValueKind } from "../raiser/value";
 import { factInlineDecls, factHeldInline, inlineFactRows, hcrBoundKey } from "../codegen/c/forward";
 import { CModuleOutput, generatePreparedCModuleOutput, genHcrCoreDispatcher, genHcrImageDispatcher, genProjectDispatcher, prepareCModuleEmission, replayCModuleEmission, prepareTreeForEmission } from "../codegen/c/index";
 import { isModuleGlobalVar, mangledFunctionName, mangledGlobalName, mangleModuleName, mangleProcName, safeName, setModuleNameRoots, moduleDisplayPath, buildModuleNameRoots, rootedModuleKey, registerModuleNames, registerItemPaths, overloadAt } from "../codegen/c/names";
-import { aliveSetHasDecl, aliveSetHasModule, aliveSetImportsC, createAliveSet, AliveSet, CEmissionFacts, aliveSetFingerprint, factCoreUnit, sealEmissionTrace, TypeInfoKind } from "../codegen/c/context";
+import { aliveSetHasDecl, aliveSetHasSym, aliveSetHasModule, aliveSetImportsC, createAliveSet, AliveSet, CEmissionFacts, aliveSetFingerprint, factCoreUnit, sealEmissionTrace, TypeInfoKind } from "../codegen/c/context";
 import { checkClaimRows } from "../codegen/c/claimRows";
 import { genTestDispatcher } from "../codegen/c/test";
 import { registerCoreParsers } from "../parser/statements/core";
 import { getParserDefines, setParserDefines } from "../parser/context";
-import { computeAliveSet, reachRowModulesExtracted, StoredReach, HeldDecls, topDeclRows } from "../checker/reachability";
+import { computeAliveSet, reachRowModulesExtracted, StoredReach, HeldDecls, topDeclRows, topDeclSyms } from "../checker/reachability";
 import { inferRaises, raiseRowUnitsCollected, StoodRaises, UnitKeys, captureStoodRaiseReads, raiseProducts, markStoodUnit, captureRaiseMarks, raiseMarks, keepRaiseRowsB, standingCallFlags, checkStoodTree, KeptRaiseWalk, raiseUnitsLeftMarked } from "../checker/raises";
 import { collectFreestandingAsync, collectWritableModuleBindings, emptyTopLevelMessage, freestandingAsyncLoc, refusesAsync, topLevelCallsAnything, writableModuleBindingMessage, FREESTANDING_ASYNC_MSG } from "../checker/freestanding";
 import { refuseSyncAwaitOnJs } from "../checker/syncAwait";
@@ -6594,12 +6594,20 @@ resetLiftedOps();
 	setConcurrentTypeQueries(true);
 	const claimPaths: string[] = [];
 	const claimWrites: string[][] = [];
+	const claimAlive: string[] = [];
+	const declsAliveText = (syms: (Symbol | null)[]): string => lowerDigest(syms.map((sym: Symbol | null): string => sym == null ? "-" : aliveSetHasSym(aliveSet, sym) ? "1" : "0").join(""));
+	const claimsHeldAlive = (modPath: string, now: string): boolean => {
+		const held = lateRows.has(modPath) ? lateRows.get(modPath)!.get(CLAIMS_ALIVE) : null;
+		return held != null && held.length == 1 && held[0] == now;
+	};
 	try {
 		for (const p of processed) {
 			if (!aliveSetHasModule(aliveSet, p.modPath)) continue;
 			const prepared = session.keep ? session.prepareMemos.get(p.modPath) : null;
 			let writes: string[];
-			const heldClaims = analysedDeferred.has(p.modPath) && lateRows.has(p.modPath) ? lateRows.get(p.modPath)!.get("claims") : null;
+			const heldDecls = storedReach != null && analysedDeferred.has(p.modPath) ? storedReach.decls.get(p.modPath) ?? null : null;
+			let aliveNow = heldDecls != null ? declsAliveText(heldDecls.syms) : "";
+			const heldClaims = heldDecls != null && lateRows.has(p.modPath) && claimsHeldAlive(p.modPath, aliveNow) ? lateRows.get(p.modPath)!.get("claims") : null;
 			if (prepared != null && prepared.program == p.program && prepared.alive == aliveKey) {
 				writes = prepared.writes;
 				replayCModuleEmission(aliveSet, emissionFacts, writes, p.ctx);
@@ -6612,11 +6620,12 @@ resetLiftedOps();
 				emissionFacts.writes = [];
 				if (greenCountOn() && reuse!.loaded.has(p.modPath)) noteGreen("green.tree.prepare", 1);
 				prepareCModuleEmission(program, p.ctx, p.modPath, aliveSet, emissionFacts);
+				if (lowerRowsOn()) aliveNow = declsAliveText(topDeclSyms(program));
 				const recorded = emissionFacts.writes;
 				writes = recorded != null ? recorded : [];
 				emissionFacts.writes = null;
 				if (rowsOracle && reuse!.loaded.has(p.modPath)) {
-					const held = lateRows.has(p.modPath) ? lateRows.get(p.modPath)!.get("claims") : null;
+					const held = lateRows.has(p.modPath) && claimsHeldAlive(p.modPath, declsAliveText(topDeclSyms(program))) ? lateRows.get(p.modPath)!.get("claims") : null;
 					if (held != null) {
 						const stored = held!.filter((row: string): boolean => row.startsWith("q\t")).sort();
 						const now = writes.filter((row: string): boolean => row.startsWith("q\t")).sort();
@@ -6628,6 +6637,7 @@ resetLiftedOps();
 			if (lowerRowsOn()) {
 				claimPaths.push(p.modPath);
 				claimWrites.push(writes);
+				claimAlive.push(aliveNow != "" ? aliveNow : p.program != null ? declsAliveText(topDeclSyms(p.program)) : "-");
 			}
 		}
 		if (session.keep) sealEmissionTrace(emissionFacts);
@@ -6635,6 +6645,7 @@ resetLiftedOps();
 		if (lowerRowsOn()) {
 			const fClaims = flowStart();
 			checkClaimRows(emissionFacts, claimPaths, claimWrites);
+			for (let i = 0; i < claimPaths.length; i += 1) recordUnitFacts(CLAIMS_ALIVE, claimPaths[i], [claimAlive[i]]);
 			flowStop("c.claimRows", fClaims);
 		}
 		if (lateMods.length > 0) {
