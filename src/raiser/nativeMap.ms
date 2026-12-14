@@ -5,14 +5,14 @@
 // the callback does the whole operation (probe, insert, growth, the writing guard): none of them hands back to the std body.
 // `std/core/struct` names the routines the Set and the indirect calls still use (`mapEntryScalar`, `setEntryScalar`, `mapSetExisting`).
 
-import { RaiserClassType, seqCellOf, classTypeAt, objectCellHandle } from "./value";
-import { RaiserVM, registerInPlaceHostFn, hostArgBits, hostArgIsFloat, hostClassType, hostFatalExit, hostReturnInt, hostReturnBool } from "./vm";
+import { RaiserClassType, seqCellOf, classTypeAt, objectCellHandle, raiserInt, raiserFloat, raiserBool } from "./value";
+import { RaiserVM, registerInPlaceHostFn, hostArgBits, hostArgIsFloat, hostClassType, hostFatalExit, hostReturn, hostReturnNull, hostReturnInt, hostReturnBool } from "./vm";
 import { HostCapability } from "./hostRegistry";
 import { seqLen, seqLoad, seqDataAt, seqWidth, seqPush, seqSetLen } from "./vmSeq";
 import { ld64, memLoad, memStore, cellTypeIndex } from "./memory";
 import { objectCellNew } from "./objectCell";
 import { MemKind } from "./layout";
-import { ElemWidth } from "./bytecode";
+import { ElemWidth, RaiserRegClass } from "./bytecode";
 import { hashWangYi1, hashNumber } from "std/core/struct";
 
 @include("runtime/core/hashBits.h")
@@ -22,6 +22,7 @@ extern function msFloat64Bits(d: float64): int64;
 
 export const MAP_SET_KERNEL = "std/core/struct.mapSetNative";
 export const MAP_HAS_KERNEL = "std/core/struct.mapHasNative";
+export const MAP_GET_KERNEL = "std/core/struct.mapGetNative";
 
 let hostCalls = 0;
 
@@ -213,10 +214,33 @@ function mapHas(vm: RaiserVM): void {
 	hostReturnBool(vm, entryIndexOf(map, mapType, keyHashOf(bits, isFloat), bits, isFloat) >= 0);
 }
 
+function mapGet(vm: RaiserVM): void {
+	hostCalls += 1;
+	const map = seqCellOf(hostArgBits(vm, 0));
+	const mapType = classTypeAt(cellTypeIndex(map));
+	if (slotWord(map, mapType, WRITING_SLOT) != 0) {
+		hostFatalExit(vm, "concurrent map read and map write");
+		return;
+	}
+	const bits = hostArgBits(vm, 1);
+	const isFloat = hostArgIsFloat(vm, 1);
+	const index = entryIndexOf(map, mapType, keyHashOf(bits, isFloat), bits, isFloat);
+	if (index < 0) {
+		hostReturnNull(vm);
+		return;
+	}
+	const entry = seqCellOf(seqLoad(seqCellOf(slotWord(map, mapType, ENTRIES_SLOT)), index as number));
+	const entryType = classTypeAt(cellTypeIndex(entry));
+	const value = slotWord(entry, entryType, VALUE_SLOT);
+	const cls = entryType.kinds[VALUE_SLOT];
+	hostReturn(vm, cls == RaiserRegClass.Float ? raiserFloat(msBitsFloat64(value)) : cls == RaiserRegClass.Bool ? raiserBool(value != 0) : raiserInt(value));
+}
+
 export function registerNativeMapKernels(): void {
 	registerInPlaceHostFn("std/core/struct.mapEntryScalar", entryIndex, HostCapability.Pure);
 	registerInPlaceHostFn("std/core/struct.setEntryScalar", entryIndex, HostCapability.Pure);
 	registerInPlaceHostFn("std/core/struct.mapSetExisting", mapSetExisting, HostCapability.Pure);
 	registerInPlaceHostFn(MAP_SET_KERNEL, mapSet, HostCapability.Pure);
 	registerInPlaceHostFn(MAP_HAS_KERNEL, mapHas, HostCapability.Pure);
+	registerInPlaceHostFn(MAP_GET_KERNEL, mapGet, HostCapability.Pure);
 }
