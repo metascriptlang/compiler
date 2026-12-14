@@ -12,7 +12,7 @@ import {
 } from "../../ast/node";
 import { isViewBinding } from "../../checker/symbol";
 import { isRuntimeProcCall } from "../../transform/util";
-import { findSharedUnitDiscriminant, isAllStringLiteralUnion, isNullableShape, isStructType, needsValueCopy, peelToStruct, setRepr, valueCopyRepr, isGeneratorResult } from "../../checker/types";
+import { findSharedUnitDiscriminant, isAllStringLiteralUnion, isNullableShape, isStructType, needsValueCopy, peelToStruct, setRepr, valueCopyRepr, isGeneratorResult, asyncIteratorYield } from "../../checker/types";
 import { emit, emitNode, JSGenerator, jsTypedArrayName, jsPropertyKey, jsPropertyAccess, escapeJSString, identFromKey } from "./emit";
 
 export function jsDefaultValue(t: Type | null): string {
@@ -138,10 +138,10 @@ function isMixedUnion(t: Type | null): boolean {
 	return t.typeChildren.some((c) => needsValueCopy(c));
 }
 
-// A generator's iterator is the host's generator object, which its next() needs as its receiver: it is held by
-// reference, as Iterator<T> is.
+// A generator's iterator, sync or async, is the host's generator object, which its next() needs as its receiver: it
+// is held by reference, as Iterator<T> is.
 function copies(t: Type | null): boolean {
-	if (isGeneratorResult(t)) return false;
+	if (isGeneratorResult(t) || asyncIteratorYield(t) != null) return false;
 	return needsValueCopy(t) || isMixedUnion(valueCopyRepr(t));
 }
 
@@ -217,7 +217,7 @@ function armDiscriminant(union: Type, key: string): string {
 function unionCopyBody(gen: JSGenerator, union: Type): string {
 	let body = "switch (v." + union.typeNames[0] + ") { ";
 	for (let i = 0; i < union.typeChildren.length; i += 1) {
-		body = body + "case " + armDiscriminant(union, union.typeNames[i + 1]) + ": return " + copyFnName(gen, union.typeChildren[i]) + "(v); ";
+		body = body + "case " + armDiscriminant(union, union.typeNames[i + 1]) + ": return " + copyFnName(gen, valueCopyRepr(union.typeChildren[i]) as Type) + "(v); ";
 	}
 	return body + "default: throw new globalThis.Error(\"copy of a union whose discriminant matches no arm\"); }";
 }
@@ -230,7 +230,7 @@ function mixedUnionCopyBody(gen: JSGenerator, union: Type): string {
 		const struct = peelToStruct(arm) as Type;
 		const lit = struct.typeChildren[struct.typeNames.indexOf(field)];
 		const key = lit.kind == TypeKind.StringLiteral ? "\"" + escapeJSString(lit.typeName) + "\"" : lit.typeName;
-		body = body + "case " + key + ": return " + copyFnName(gen, arm) + "(v); ";
+		body = body + "case " + key + ": return " + copyFnName(gen, valueCopyRepr(arm) as Type) + "(v); ";
 	}
 	return body + "default: return v; }";
 }
