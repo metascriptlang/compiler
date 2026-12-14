@@ -57,3 +57,16 @@ test "E2E C: a typed array built from a length or over a buffer moves its bytes 
 		}
 	}
 }
+
+test "E2E C: no module outside std reaches the bytes a typed array keeps the address of" {
+	const reaches = [
+		"const u = new Uint8Array(4);\nu.storage.own.push(1);\nconsole.log(u[0]);\n",
+		"const u = new Uint8Array(4);\nconsole.log(u.buffer.payload.bytes.length);\n",
+		"const u = new Uint8Array(4);\nu.storage = new Uint8Array(2).storage;\nconsole.log(u[0]);\n",
+		"const own: Vec<uint8> = new Array<uint8>(3);\nconst forged: Uint8Array = { storage: new Uint8Array(3).storage, byteStart: 0, count: 3 };\nconsole.log(forged[0]);\n",
+	];
+	for (let i = 0; i < reaches.length; i++) {
+		const c = builtModuleC("typedArraySpan", `sealed${i}`, reaches[i], ["--release"]);
+		assert c.startsWith("error:") && (c.contains("private field") || c.contains("read-only property")), `${i}: ${c.slice(0, 400)}`;
+	}
+}

@@ -1099,6 +1099,21 @@ function runManualReadonlyArrayConst(): void {
 	record("a module-level Readonly array const builds and reads under --mm=manual", "2 b 5", value(dir));
 }
 
+function runManualClosureEquality(): void {
+	const dir = `${root}/manual closure equality`;
+	ensureDir(dir);
+	put(`${dir}/build.ms`, "const config = {};\nexport default config;\n");
+	put(`${dir}/main.ms`, [
+		"const f = (x: int32): int32 => x + 1;",
+		"const g = f;",
+		"const h = (x: int32): int32 => x + 2;",
+		"console.log(`${f == g} ${f == h}`);",
+		"",
+	].join("\n"));
+	need(build(dir, "manual-closure", "probe", ["--mm=manual"]) == 0, "manual closure equality build");
+	record("two closure values compare under --mm=manual as under the default memory mode", "true false", value(dir));
+}
+
 function ranLoadedGraph(dir: string, label: string): string {
 	const r = command(dir, label, compiler, ["run", "--verbose", "main.ms"]);
 	need(r.code == 0, `${label} run`);
@@ -2228,6 +2243,7 @@ if (group == "link-store" || group == "all") runLinkStore();
 if (group == "manual-cross-module-throw" || group == "all") {
 	runManualCrossModuleThrow();
 	runManualReadonlyArrayConst();
+	runManualClosureEquality();
 }
 if (group == "run-cache" || group == "all") runRunCache();
 if (group == "audit" || group == "all") runAudit();

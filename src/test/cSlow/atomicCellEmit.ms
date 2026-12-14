@@ -21,11 +21,31 @@ let e = 1 as int32;
 console.log(a.compareExchange(e, 2 as int32), a.compareExchangeWeak(e, 2 as int32, MemoryOrder.Release, MemoryOrder.Relaxed));
 `;
 
+const POINTER_PROGRAM = `import { Atomic } from "std/atomic";
+let head = Atomic.create<Ptr<void> | null>(null);
+let seen: Ptr<void> | null = null;
+head.store(seen);
+console.log(head.exchange(seen) == null, head.load() == null, head.compareExchange(seen, null), head.compareExchangeWeak(seen, null));
+`;
+
+const TYPED_POINTER_PROGRAM = `import { Atomic } from "std/atomic";
+struct Node { v: int32; }
+let nodes: Node[1] = [{ v: 1 }];
+let head = Atomic.create<Ptr<Node> | null>(null);
+let seen: Ptr<Node> | null = null;
+head.store(nodes[0] as Ptr<Node>);
+console.log(head.exchange(seen) == null, head.load() == null, head.compareExchange(seen, null), head.compareExchangeWeak(seen, null));
+`;
+
 function emittedC(): string {
+	return emittedCOf(PROGRAM);
+}
+
+function emittedCOf(program: string): string {
 	const dir = `${root}/out/atomicCellEmit`;
 	removeAll(dir);
 	ensureDir(dir);
-	writeFile(`${dir}/p.ms`, PROGRAM);
+	writeFile(`${dir}/p.ms`, program);
 	const r = execFileResult(msc, ["build", "p.ms", "--danger", "--emit=c"], dir);
 	if (r.exitCode != 0) return "";
 	let all = "";
@@ -62,6 +82,25 @@ test "atomic emit: store, exchange, compare-exchange and fetch operations are th
 	const c = emittedC();
 	assert c != "";
 	for (const name of ["store", "exchange", "fetch_add", "fetch_sub", "fetch_and", "fetch_or", "fetch_xor", "compare_exchange_strong", "compare_exchange_weak"]) {
-		assert c.contains("atomic_" + name + "_explicit((&((*a_p0).value))"), name;
+		assert c.contains("atomic_" + name + (name.startsWith("compare") ? "_explicit(" : "_explicit((&((*a_p0).value))")), name;
+	}
+}
+
+test "atomic emit: a pointer cell is a void* _Atomic field and each operation is the same C11 explicit call on it, as an extern type spelled void* _Atomic emits" {
+	const c = emittedCOf(POINTER_PROGRAM);
+	assert c != "";
+	assert c.contains("void* _Atomic value;"), c;
+	assert !c.contains("_Atomic uint64_t value;"), c;
+	for (const name of ["store", "exchange", "load", "compare_exchange_strong", "compare_exchange_weak"]) {
+		assert c.contains("atomic_" + name + (name.startsWith("compare") ? "_explicit(" : "_explicit((&((*a_p0).value))")), name;
+	}
+}
+
+test "atomic emit: a typed pointer cell is the same void* _Atomic field and the same explicit calls as a Ptr<void> cell" {
+	const c = emittedCOf(TYPED_POINTER_PROGRAM);
+	assert c != "";
+	assert c.contains("void* _Atomic value;"), c;
+	for (const name of ["store", "exchange", "load", "compare_exchange_strong", "compare_exchange_weak"]) {
+		assert c.contains("atomic_" + name + (name.startsWith("compare") ? "_explicit(" : "_explicit((&((*a_p0).value))")), name;
 	}
 }

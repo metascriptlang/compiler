@@ -1,19 +1,98 @@
 @include("runtime/arbitrum/arbitrum.h");
-@compile("runtime/arbitrum/arbitrum.c");
 @passL("-Wl,--no-entry -Wl,--export=user_entrypoint -Wl,--export-memory");
 
-extern function msArbCalldataAddress(): uint32;
-extern function msArbCalldataLength(): uint32;
-extern function msArbScratch(): uint32;
-extern function msArbAllocate(length: uint32): uint32;
-extern function msArbSetResult(address: uint32, length: uint32, status: int32): void;
-extern function msArbStorageLoad(key: uint32, destination: uint32): void;
-extern function msArbStorageStore(key: uint32, value: uint32): void;
-extern function msArbMsgSender(destination: uint32): void;
-extern function msArbContractAddress(destination: uint32): void;
-extern function msArbMsgValue(destination: uint32): void;
-extern function msArbLoadByte(address: uint32): uint8;
-extern function msArbStoreByte(address: uint32, value: uint8): void;
+extern function msArenaReset(): void;
+extern function msArenaAlloc(size: uint64): Ptr<uint8>;
+extern function msStrLen(value: string): int64;
+@codegenDecl("$# $#$#")
+extern function MsMain(): void;
+extern function trap(): void from "__builtin_trap";
+
+@codegenDecl("__attribute__((import_module(\"vm_hooks\"), import_name(\"read_args\"))) $# $#$#")
+extern function readArgs(destination: Ptr<uint8>): void from "msArbReadArgs";
+@codegenDecl("__attribute__((import_module(\"vm_hooks\"), import_name(\"write_result\"))) $# $#$#")
+extern function writeResult(data: Ptr<uint8>, length: uint32): void from "msArbWriteResult";
+@codegenDecl("__attribute__((import_module(\"vm_hooks\"), import_name(\"storage_load_bytes32\"))) $# $#$#")
+extern function loadStorage(key: Ptr<uint8>, destination: Ptr<uint8>): void from "msArbLoadStorage";
+@codegenDecl("__attribute__((import_module(\"vm_hooks\"), import_name(\"storage_cache_bytes32\"))) $# $#$#")
+extern function cacheStorage(key: Ptr<uint8>, value: Ptr<uint8>): void from "msArbCacheStorage";
+@codegenDecl("__attribute__((import_module(\"vm_hooks\"), import_name(\"storage_flush_cache\"))) $# $#$#")
+extern function flushStorage(clear: uint32): void from "msArbFlushStorage";
+@codegenDecl("__attribute__((import_module(\"vm_hooks\"), import_name(\"msg_sender\"))) $# $#$#")
+extern function readSender(destination: Ptr<uint8>): void from "msArbReadSender";
+@codegenDecl("__attribute__((import_module(\"vm_hooks\"), import_name(\"contract_address\"))) $# $#$#")
+extern function readAddress(destination: Ptr<uint8>): void from "msArbReadAddress";
+@codegenDecl("__attribute__((import_module(\"vm_hooks\"), import_name(\"msg_value\"))) $# $#$#")
+extern function readValue(destination: Ptr<uint8>): void from "msArbReadValue";
+@codegenDecl("__attribute__((import_module(\"vm_hooks\"), import_name(\"pay_for_memory_grow\"))) $# $#$#")
+extern function payForMemoryGrow(pages: uint16): void from "msArbPayForMemoryGrow";
+@codegenDecl("__attribute__((import_module(\"vm_hooks\"), import_name(\"emit_log\"))) $# $#$#")
+extern function emitLog(data: Ptr<uint8>, length: uint32, topics: uint32): void from "msArbEmitLog";
+
+struct Context {
+	calldata: uint32;
+	length: uint32;
+	status: int32;
+	finished: boolean;
+}
+
+let context: Context;
+let scratchBytes: uint8[64];
+
+@codegenDecl("__attribute__((export_name(\"mark_used\"))) $# $#$#")
+@exportName("mark_used")
+function markUsed(): void {
+	payForMemoryGrow(0);
+}
+
+@codegenDecl("__attribute__((export_name(\"user_entrypoint\"))) $# $#$#")
+@exportName("user_entrypoint")
+function userEntrypoint(argsLength: uint32): int32 {
+	msArenaReset();
+	context.calldata = allocateAddress(argsLength);
+	if (context.calldata == 0) { trap(); }
+	context.length = argsLength;
+	context.status = 1;
+	context.finished = false;
+	readArgs(pointerAt(context.calldata));
+	MsMain();
+	flushStorage(0);
+	return context.status;
+}
+
+function allocateAddress(length: uint32): uint32 {
+	if (length > 0xffffffff - 7) { return 0; }
+	return addressOf(msArenaAlloc(length == 0 ? 1 : length));
+}
+
+function addressOf(pointer: Ptr<uint8>): uint32 {
+	return pointer as uint64 as uint32;
+}
+
+function pointerAt(address: uint32): Ptr<uint8> {
+	return address as uint64 as Ptr<uint8>;
+}
+
+function scratchAddress(): uint32 {
+	return addressOf(scratchBytes as Ptr<uint8>);
+}
+
+function setResult(address: uint32, length: uint32, status: int32): void {
+	if (context.finished) { trap(); }
+	writeResult(pointerAt(address), length);
+	context.status = status;
+	context.finished = true;
+}
+
+function loadByte(address: uint32): uint8 { return pointerAt(address)[0]; }
+function storeByte(address: uint32, value: uint8): void { pointerAt(address)[0] = value; }
+
+@exportName("msPrintln")
+function printLine(value: string): void {
+	const length = msStrLen(value);
+	if (length < 0 || length > 0xffffffff) { trap(); }
+	emitLog(value as cstring as Ptr<uint8>, length as uint32, 0);
+}
 
 export struct Address {
 	high: uint32;
@@ -50,7 +129,7 @@ export enum ArbitrumError {
 function loadBigEndian(address: uint32, length: int32): uint64 {
 	let value: uint64 = 0;
 	for (let index: int32 = 0; index < length; index++) {
-		value = (value << 8) | (msArbLoadByte(address + (index as uint32)) as uint64);
+		value = (value << 8) | (loadByte(address + (index as uint32)) as uint64);
 	}
 	return value;
 }
@@ -58,7 +137,7 @@ function loadBigEndian(address: uint32, length: int32): uint64 {
 function storeBigEndian(address: uint32, value: uint64, length: int32): void {
 	for (let index: int32 = 0; index < length; index++) {
 		const shift = ((length - index - 1) * 8) as uint64;
-		msArbStoreByte(address + (index as uint32), ((value >> shift) & 255) as uint8);
+		storeByte(address + (index as uint32), ((value >> shift) & 255) as uint8);
 	}
 }
 
@@ -123,11 +202,11 @@ export function toAddress(this value: Word): Result<Address, ArbitrumError> {
 }
 
 export function calldata(): Bytes {
-	return { address: msArbCalldataAddress(), length: msArbCalldataLength() };
+	return { address: context.calldata, length: context.length };
 }
 
 export function allocate(this typeof Bytes, length: uint32): Result<Bytes, ArbitrumError> {
-	const address = msArbAllocate(length);
+	const address = allocateAddress(length);
 	if (address == 0) { return Result.err(ArbitrumError.OutOfMemory); }
 	const bytes: Bytes = { address: address, length: length };
 	return Result.ok(bytes);
@@ -153,7 +232,7 @@ export function slice(
 
 export function byteAt(this bytes: Bytes, offset: uint32): Result<uint8, ArbitrumError> {
 	const view = try bytes.slice(offset, 1);
-	return Result.ok(msArbLoadByte(view.address));
+	return Result.ok(loadByte(view.address));
 }
 
 export function selector(this bytes: Bytes): Result<uint32, ArbitrumError> {
@@ -202,34 +281,34 @@ export function slot(this typeof StorageKey, index: uint64): StorageKey {
 }
 
 export function load(this key: StorageKey): Word {
-	const scratch = msArbScratch();
+	const scratch = scratchAddress();
 	key.word.storeAt(scratch);
-	msArbStorageLoad(scratch, scratch + 32);
+	loadStorage(pointerAt(scratch), pointerAt(scratch + 32));
 	return loadWord(scratch + 32);
 }
 
 export function store(this key: StorageKey, value: Word): void {
-	const scratch = msArbScratch();
+	const scratch = scratchAddress();
 	key.word.storeAt(scratch);
 	value.storeAt(scratch + 32);
-	msArbStorageStore(scratch, scratch + 32);
+	cacheStorage(pointerAt(scratch), pointerAt(scratch + 32));
 }
 
 export function msgSender(): Address {
-	const scratch = msArbScratch();
-	msArbMsgSender(scratch);
+	const scratch = scratchAddress();
+	readSender(pointerAt(scratch));
 	return loadAddress(scratch);
 }
 
 export function contractAddress(): Address {
-	const scratch = msArbScratch();
-	msArbContractAddress(scratch);
+	const scratch = scratchAddress();
+	readAddress(pointerAt(scratch));
 	return loadAddress(scratch);
 }
 
 export function msgValue(): Word {
-	const scratch = msArbScratch();
-	msArbMsgValue(scratch);
+	const scratch = scratchAddress();
+	readValue(pointerAt(scratch));
 	return loadWord(scratch);
 }
 
@@ -240,26 +319,26 @@ export function nonPayable(): Result<Word, ArbitrumError> {
 }
 
 export function returnBytes(this bytes: Bytes): void {
-	msArbSetResult(bytes.address, bytes.length, 0);
+	setResult(bytes.address, bytes.length, 0);
 }
 
 export function revertBytes(this bytes: Bytes): void {
-	msArbSetResult(bytes.address, bytes.length, 1);
+	setResult(bytes.address, bytes.length, 1);
 }
 
 export function returnWord(this value: Word): void {
-	const scratch = msArbScratch();
+	const scratch = scratchAddress();
 	value.storeAt(scratch);
-	msArbSetResult(scratch, 32, 0);
+	setResult(scratch, 32, 0);
 }
 
 export function revertError(error: ArbitrumError): void {
-	const scratch = msArbScratch();
+	const scratch = scratchAddress();
 	const selector: uint64 = 0xb7d7fc7e;
 	storeBigEndian(scratch, selector, 4);
 	const code = Word.fromUint64((error as int32) as uint64);
 	code.storeAt(scratch + 4);
-	msArbSetResult(scratch, 36, 1);
+	setResult(scratch, 36, 1);
 }
 
 export function finish(result: Result<Word, ArbitrumError>): void {

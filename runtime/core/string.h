@@ -10,7 +10,7 @@
 #ifndef MS_STRING_H
 #define MS_STRING_H
 
-#include "runtime/drc.h"
+#include "runtime/mm.h"
 #include "runtime/core/stringRep.h"
 #include <stddef.h>
 #include <stdio.h>
@@ -19,18 +19,6 @@
 
 /* Forward declare array type for split/join */
 typedef struct msStringArray msStringArray;
-
-/* Answer bits of a ++ b: ASCII when both are, non-ASCII when either is, unknown otherwise. */
-static inline int64_t msAsciiBitsJoin(int64_t a, int64_t b) {
-	if ((a & b) == MS_ASCII_BITS) return MS_ASCII_BITS;
-	if ((a == MS_ASCII_CHECKED) | (b == MS_ASCII_CHECKED)) return MS_ASCII_CHECKED;
-	return 0;
-}
-
-/* The ASCII answer of `to`, a fresh a ++ b. */
-static inline void msStringInheritAsciiJoin(msString to, msString a, msString b) {
-	msStringSetAsciiBits(to, msAsciiBitsJoin(msStringAsciiBits(a), msStringAsciiBits(b)));
-}
 
 /* DJB2 hash — used by match lowering for string switch optimization.
  * Must match the compile-time djb2Hash in matchLower.ms. */
@@ -46,14 +34,6 @@ static inline int32_t msStringHash(msString s) {
 /* `.length` is int32 on every backend, so no string, array or buffer grows past
    it: the allocation sites refuse a larger count instead of wrapping the length. */
 #define MS_LEN_MAX INT32_MAX
-
-/* Capacity growth — Standard reference resize pattern */
-static inline int64_t msStringResizeCap(int64_t old) {
-	if (old <= 0) return 4;
-	if (old <= 32767) return old * 2;
-	int64_t grown = old + old / 2;  /* x3/2 for large strings */
-	return grown < MS_LEN_MAX ? grown : MS_LEN_MAX;
-}
 
 /* ===== Lifecycle Functions ===== */
 

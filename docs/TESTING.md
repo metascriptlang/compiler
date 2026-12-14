@@ -664,7 +664,7 @@ The `solana` lane runs after `san`, offline, with the candidate: `msc test` on
 `examples/anchorBench/helloworld/program.ms`, one command per entry, each red named by its path.
 `std/solana`, `runtime/solana` and `tools/solana` changes also bring in the `guard` lane
 (every `solana*` guard lives there). It joins when a path under `std/{solana,crypto,meta,serialize/json}`,
-`runtime/solana`, `runtime/manual.h`, `tools/solana`, `examples/{escrow,anchorBench}` or
+`runtime/solana`, `runtime/{manual,manualMm,mm,types}.h`, `runtime/core/system.h`, `tools/solana`, `examples/{escrow,anchorBench}` or
 `src/test/c/solana*` changes, or the compiler passes SDK expansion and `--os=solana` go through change:
 `src/{checker,codegen/c,monomorphize}/`, `src/compiler/meta/`,
 `src/compiler/{buildConfig,cc,compile,defines,options,toolchain}.ms`, `src/module/cparse/target.ms`.

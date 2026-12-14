@@ -21,7 +21,6 @@ extern function msRealloc(old: Ptr<void>, oldSize: uint64, newSize: uint64): Ptr
 extern function msRaiseRangeError(value: int64, lo: int64, hi: int64): never;
 extern function msStrNeedsNoFree(s: Str): boolean;
 extern function msStrCapLoad(p: Ptr<StrPayload>): int64;
-extern function msStringResizeCap(old: int64): int64;
 extern function msStringKnownAscii(s: Str): boolean;
 extern function msStringMarkAscii(s: Str): void;
 extern function msStringMarkNonAscii(s: Str): void;
@@ -32,6 +31,14 @@ extern function cStrlen(text: cstring): uint64 from "strlen";
 extern function cMemcmp(a: Readonly<Ptr<void>>, b: Readonly<Ptr<void>>, size: uint64): int32 from "memcmp";
 
 const headerSize: int64 = 8;
+
+@inline
+function resizeCap(old: int64): int64 {
+	if (old <= 0) return 4;
+	if (old <= 32767) return old * 2;
+	const grown = old + old / 2;
+	return grown < lenMax ? grown : lenMax;
+}
 
 @inline
 function dataOf(p: Ptr<StrPayload>): Ptr<uint8> {
@@ -129,7 +136,7 @@ function stringPrepareAdd(s: Ptr<Str>, addLen: int64): void {
 	} else {
 		const oldCap = s.p!.cap & capMask;
 		if (newLen > oldCap) {
-			const resized = msStringResizeCap(oldCap);
+			const resized = resizeCap(oldCap);
 			const newCap = resized > newLen ? resized : newLen;
 			const p = reallocPayload(s.p!, oldCap, newCap);
 			s.p = p;

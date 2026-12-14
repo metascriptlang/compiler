@@ -373,7 +373,7 @@ A bare DRC build runs the same DRC runtime as a desktop build (`runtime/drc.h`, 
 `core/system.c`), single-threaded: thread-local storage is plain storage, the lock and futex
 helpers are no-ops, and the drop stack never probes an OS stack. Every allocation goes to the
 bare heap (`runtime/allocator.c`): `-include runtime/bareHeap.h` redirects `malloc`, `calloc`
-and `free` to `msHeap*` and refuses a `realloc` without its old size, the redirect `manual.h`
+and `free` to `msHeap*` and refuses a `realloc` without its old size, the redirect `manualMm.h`
 shares; a freestanding wasm32 build reaches the same heap through `runtime/freestanding/libc.c`.
 Under ASan the heap is libc's (`MS_HEAP_USE_MALLOC`), so LeakSanitizer sees every free.
 
@@ -446,7 +446,7 @@ TUs carry it at line 6. It compiles because `-DMSOS_BARE -include runtime/manual
 clang command line for every `.c`. Whether the dispatcher SHOULD emit the define (and the drc.h
 include under manual) was **not investigated** — recorded as observed, not as intended.
 
-**Arena configuration:** Default 256KB (`MS_ARENA_SIZE`, `runtime/manual.h:55-56`). Override via
+**Arena configuration:** Default 256KB (`MS_ARENA_SIZE`, `runtime/manualMm.h`). Override via
 `--passC="-DMS_ARENA_SIZE=N"`.
 
 **Measured 2026-09-06 (mscF6, Windows/zig host) — the three modes are NOT equally green:**
@@ -463,11 +463,11 @@ The `--os=bare` failure is two stacked problems, both from the same cause — **
 alive-module set still contains `std/net`, `std/crypto` and `std/core/websocket/*`** (10 emitted
 TUs, see the Phase 3b module-DCE TODO, which is the same gap):
 
-1. `runtime/io/engineSelect.c` `#include`s `engineIOCP.c` (line 14), which under the bare defines
-   loses the future-type machinery: 22 `error:` lines, `call to undeclared function
-   'msFutureCreateT'`, `unexpected type name 'msFuture_int32'`. The compiler's own freestanding
-   skip then drops the object — `skip @compile runtime/io/engineSelect.c (freestanding: no libc)`
-   — which is the designed behaviour and works.
+1. (Measured before the port, not re-measured since.) `runtime/io/engineSelect.c` `#include`d `engineIOCP.c`, which under
+   the bare defines lost the future-type machinery: 22 `error:` lines, `call to undeclared function
+   'msFutureCreateT'`, and the freestanding skip dropped the object. Both files are gone: the Windows engine is
+   `std/io/engineIocp.cms` under `when (windows && !manual)`, so whether `std/net` still pulls anything of the engine
+   into a bare build is open.
 2. The link then dies on what survived: `lld-link: error: undefined symbol: BCryptGenRandom`,
    referenced from `vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/platform_util.c:303`. That
    object is on the link line only because `std/crypto/index.cms` `@compile`s mbedtls and std/crypto
@@ -476,7 +476,7 @@ TUs, see the Phase 3b module-DCE TODO, which is the same gap):
 So Phase 2's mechanism (arena, defines, entry point, codegen) is real and emits correctly; what is
 **not** verified is an end-to-end bare binary on this host. The 2026-08-29 "hello world" claim for
 the third row is not reproducible here and is left standing only as history. **Not measured**: this
-same command on macOS/Linux, where the engine selection resolves to `engineSelect`/`engineUring`
+same command on macOS/Linux, where the engine is `engineReadiness`/`engineUring`
 rather than IOCP — the failure may well be Windows-specific.
 
 ## Phase 3: Blockchain / Contract Mode
@@ -502,7 +502,7 @@ Toolchain integration, entry points, freestanding headers, CLI automation.
 
 | File | Change |
 |------|--------|
-| `runtime/manual.h` | `MSOS_SOLANA` sub-mode: `msPrintln` → `sol_log_()` syscall (`runtime/manual.h:142`, `:282`) |
+| `runtime/core/system.h` | `MSOS_SOLANA` sub-mode: `msPrintln` → `sol_log_()` syscall (the `MSGC_MANUAL` branch of §I/O; the syscall hash is `MS_SOL_LOG_STATIC_SYSCALL_MURMUR3` in `runtime/manualMm.h`) |
 | `runtime/freestanding/` | Stub headers (stdio.h, string.h, math.h, ctype.h, stdarg.h, stdlib.h) for BPF |
 | `src/codegen/c/index.ms` | `#define MSOS_SOLANA`/`MSOS_BARE` in generated C (`:46-55`); `entrypoint()` in dispatcher; skip libc headers |
 | `src/codegen/c/literals.ms` | `static const` string literals (`.rodata`, COW-safe) — correctness fix for all targets |
@@ -843,7 +843,7 @@ probed. `console.log` + `string` are covered transitively by the green `--gc=man
 | `interface` (heap ref type) | Arena-allocated, same pointer layout as the RC mode |
 | `string` operations | Same `msString` type, arena-backed allocation |
 | `Array<T>` operations | Same array types, arena-backed allocation |
-| `console.log` | `msPrintln` provided by manual.h (weak symbol, overridable) |
+| `console.log` | `msPrintln` provided by the `MSGC_MANUAL` branch of `runtime/core/system.h` (weak symbol, overridable) |
 
 ## Target Matrix
 
@@ -878,7 +878,7 @@ A library compiled with `--mm=manual` is importable from RC (`--mm=drc`) code. T
 ## Runtime owners
 
 The native runtime lives under `runtime/`; use the tree itself instead of a copied file map.
-Memory mode owners are `runtime/drc.h`/`drc.c` and `runtime/manual.h`; HCR architecture is in
+Memory mode owners are `runtime/drc.h`/`drc.c` and `runtime/manualMm.h`, picked in `runtime/mm.h`; `runtime/manual.h` is the entry a manual build includes, and the rest of its runtime is the `MSGC_MANUAL` branches of `runtime/core/system.h`; HCR architecture is in
 [HCR.md](HCR.md). A source path identifies implementation, not a host/ABI or safety certificate.
 For retained addresses, callbacks and mixed ownership, use the independent obligations in
 [Advanced contracts](CONTRACTS.md).

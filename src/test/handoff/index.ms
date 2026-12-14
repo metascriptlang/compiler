@@ -369,3 +369,4 @@ import "./interfaceMethodSignature";
 import "./objectLiteralMethodShorthand";
 import "./emccSidecar";
 import "./generatorNext";
+import "./throwawayPassInstanceHooks";

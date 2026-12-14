@@ -4,7 +4,7 @@ export LC_ALL=C
 
 INERT='\.md$|^docs/|^\.claude/|^\.github/|^\.gitignore$|^LICENSE|^src/test/known-red\.json$'
 FLOOR_EXEMPT='^tools/'
-SOLANA_SDK='^(std/(solana|crypto|meta|serialize/json)|runtime/(solana|freestanding)|tools/solana|examples/(escrow|anchorBench))/|^runtime/manual\.h$|^src/test/c/solana'
+SOLANA_SDK='^(std/(solana|crypto|meta|serialize/json)|runtime/(solana|freestanding)|tools/solana|examples/(escrow|anchorBench))/|^runtime/((manual|manualMm|mm|types)\.h|core/system\.h)$|^src/test/c/solana'
 SOLANA_COMPILER='^src/(checker|codegen/c|monomorphize)/|^src/module/cparse/target\.ms$|^src/compiler/(meta/|(buildConfig|cc|compile|defines|options|toolchain)\.ms$)|^src/raiser/(hostTable|wire|bigintHost)\.ms$'
 WASMMIX_OWN='^src/compiler/wasmBoundary/|^src/test/wasmmix/'
 LSP_OWN='^src/compiler/lsp/|^src/test/lsp/'
@@ -27,7 +27,7 @@ RULES=(
   'guard|^(std|runtime)/solana/'
   'guard|^src/test/guard/|^src/compiler/meta/|^src/raiser/(hostTable|wire|bigintHost)\.ms$|^std/meta/|^src/checker/bindNames\.ms$'
   'corpus,san|^src/test/corpus/'
-  'san,guard|^src/analyzer/|^runtime/(drc\.|arena\.h|manual\.h|promise/|actor/)|^src/transform/lowering/(destructorLifting|deferLower|ctorLower)\.ms$'
+  'san,guard|^src/analyzer/|^runtime/(drc\.|arena\.h|manual\.h|manualMm\.h|mm\.h|types\.h|core/system\.h|promise/|actor/)|^src/transform/lowering/(destructorLifting|deferLower|ctorLower)\.ms$'
   'fmt|^src/(compiler/fmt|parser|lexer)/|^src/test/fmt/|^std/meta/|^(src|std)/.*\.ms$'
   'cache|^src/compiler/(cache|cc|compile|toolchain)\.ms$|^src/test/cache/'
   'boundary|^src/compiler/(buildConfig|cache|cc|commands|compile|defines|options|toolchain)\.ms$|^src/compiler/(meta/(hostTable|typeQuery)\.ms$|package/)|^src/raiser/hostTable\.ms$|^src/index\.ms$|^src/test/(nativeBuildBoundary|projectConfigCommands|preludePackKey|packageGitDeps)\.ms$|^src/compiler/build/|^std/build/|^(runtime|vendor)/|^std/(fs|process)/'
@@ -2746,6 +2746,9 @@ std/crypto/sha256.ms|build corpus fmt hcr solana suite tests wasmmix
 std/crypto/pure/sha512.ms|build corpus crypto fmt hcr solana suite tests wasmmix
 src/test/crypto/suite.sh|build crypto suite tests
 runtime/manual.h|boundary build corpus guard hcr san solana suite tests wasmmix
+runtime/manualMm.h|boundary build corpus guard hcr san solana suite tests wasmmix
+runtime/mm.h|boundary build corpus guard hcr san solana suite tests wasmmix
+runtime/core/system.h|boundary build corpus guard hcr san solana suite tests wasmmix
 std/solana/hostMemory.cms|build corpus guard hcr solana suite tests wasmmix
 std/solana/core.ms|build corpus fmt guard hcr solana suite tests wasmmix
 std/solana/test.ms|build corpus fmt guard hcr solana suite tests wasmmix

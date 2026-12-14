@@ -70,7 +70,7 @@ function expect(program: string, small: Map<string, int64>, big: Map<string, int
 ensureDir(OUT);
 for (const program of ["collectGraph", "collectRing", "cycleRegister", "closureVisit", "forOfObjectElement"]) {
 	const exe = `${OUT}/${program}`;
-	const b = execFileResult(MSC, ["build", `${ROOT}/src/test/drcStat/programs/${program}.ms`, `--passC=${DEFINE}`, `--output=${exe}`], OUT);
+	const b = execFileResult(MSC, ["build", `${ROOT}/src/test/drcStat/programs/${program}.ms`, `--passC=${DEFINE}`, "-d:drcStat", `--output=${exe}`], OUT);
 	if (!ok(b)) {
 		console.log(`FAIL build ${program}\n${b.output}${b.errorOutput}`);
 		fails++;
@@ -106,7 +106,7 @@ for (const program of ["collectGraph", "collectRing", "cycleRegister", "closureV
 }
 for (const program of ["collectGraph", "cycleRegister"]) {
 	const exe = `${OUT}/${program}.ledger`;
-	const b = execFileResult(MSC, ["build", `${ROOT}/src/test/drcStat/programs/${program}.ms`, "--passC=-DMS_DRC_LEDGER", `--output=${exe}`], OUT);
+	const b = execFileResult(MSC, ["build", `${ROOT}/src/test/drcStat/programs/${program}.ms`, "--passC=-DMS_DRC_LEDGER", "-d:drcLedger", `--output=${exe}`], OUT);
 	const r = ok(b) ? execFileResult(exe, [`${SMALL}`]) : b;
 	if (!ok(r)) {
 		console.log(`FAIL ledger build ${program}\n${r.output}${r.errorOutput}`);

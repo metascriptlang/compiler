@@ -12,19 +12,6 @@ import {
 } from "./simulatorSeeds";
 import { derivedDigest, findAddress as walkedAddress, isOffCurve } from "./simulatorCryptoCore";
 
-when (c) {
-	import {
-		msSolDeriveAddress,
-		msSolFindAddress,
-		msSolFindCanonicalAddress,
-		msSolFindCanonicalStaged,
-		msSolFindExpectedAddress,
-		msSolFindExpectedStaged,
-		msSolHashIsStaged,
-		msSolSeedStageInPlace,
-	} from "./kernel";
-}
-
 const POOL_STRIDE = 40;
 
 let failure = "";
@@ -58,10 +45,10 @@ function sameBytes(left: Readonly<Span<uint8>>, right: Readonly<Span<uint8>>): b
 	return left.length == right.length;
 }
 
-function agree(count: int32, length: int32): void {
+function agree(count: int32, length: int32, stride: int32, base: int32): void {
 	let pool: uint8[704] = [];
 	let program: uint8[32] = [];
-	for (let k = 0; k < 32; k++) { program[k] = (k + 1) as uint8; }
+	for (let k = 0; k < 32; k++) { program[k] = (k * stride + base) as uint8; }
 	let table: SeedSlice[19] = [];
 	fillSeeds(pool, table, count, length);
 	const at = msSolTableAddress(table);
@@ -133,82 +120,28 @@ function agree(count: int32, length: int32): void {
 
 test "the seed walks agree with the hashing and curve check they are built from, with no seeds and with one" {
 	failure = "";
-	agree(0, 0);
-	agree(1, 5);
-	agree(1, 32);
+	agree(0, 0, 1, 1);
+	agree(1, 5, 1, 1);
+	agree(1, 32, 1, 1);
 	assert failure == "";
 }
 
 test "the seed walks agree at the largest table and refuse the one past it and a seed over 32 bytes" {
 	failure = "";
-	agree(15, 1);
-	agree(16, 1);
-	agree(3, 33);
-	agree(2, 0);
+	agree(15, 1, 1, 1);
+	agree(16, 1, 1, 1);
+	agree(3, 33, 1, 1);
+	agree(2, 0, 1, 1);
 	assert failure == "";
 }
 
-function sameAsC(count: int32, length: int32, expectCanonical: int32): void {
-	when (c) {
-		let pool: uint8[704] = [];
-		let program: uint8[32] = [];
-		for (let k = 0; k < 32; k++) { program[k] = (k * 3 + 5) as uint8; }
-		let table: SeedSlice[19] = [];
-		fillSeeds(pool, table, count, length);
-		const at = msSolTableAddress(table);
-		const programAt = msSolSpanAddress(program);
-		let mine: uint8[32] = [];
-		let theirs: uint8[32] = [];
-		let mineBump: uint8[1] = [];
-		let theirBump: uint8[1] = [];
-		const a = findAddress(at, count as uint64, programAt, msSolSpanAddress(mine), msSolSpanAddress(mineBump));
-		const b = msSolFindAddress(at, count as uint64, programAt, msSolSpanAddress(theirs), msSolSpanAddress(theirBump));
-		expect(a == b && sameBytes(mine, theirs) && mineBump[0] == theirBump[0], `check 21 at ${count}/${length}`);
-		expect((a == 0 ? 1 : 0) == expectCanonical, `check 22 at ${count}/${length}`);
-		for (let bumpValue: uint64 = 254; bumpValue <= 256; bumpValue++) {
-			const x = deriveAddress(at, count as uint64, bumpValue, programAt, msSolSpanAddress(mine));
-			const y = msSolDeriveAddress(at, count as uint64, bumpValue, programAt, msSolSpanAddress(theirs));
-			expect(x == y && sameBytes(mine, theirs), `check 23 at ${count}/${length}`);
-		}
-		let zeros: uint8[32] = [];
-		const expecteds: uint64[] = [msSolSpanAddress(mine), msSolSpanAddress(zeros)];
-		for (let pick = 0; pick < 2; pick++) {
-			const expected = expecteds[pick];
-			expect(findExpectedAddress(at, count as uint64, programAt, expected, msSolSpanAddress(mineBump)) == msSolFindExpectedAddress(at, count as uint64, programAt, expected, msSolSpanAddress(theirBump)), `check 24 at ${count}/${length}`);
-			expect(mineBump[0] == theirBump[0], `check 25 at ${count}/${length}`);
-			expect(findCanonicalAddress(at, count as uint64, programAt, expected, msSolSpanAddress(mineBump)) == msSolFindCanonicalAddress(at, count as uint64, programAt, expected, msSolSpanAddress(theirBump)), `check 26 at ${count}/${length}`);
-			expect(mineBump[0] == theirBump[0], `check 27 at ${count}/${length}`);
-		}
-		let first: SeedSlice[19] = [];
-		let second: SeedSlice[19] = [];
-		fillSeeds(pool, first, count, length);
-		fillSeeds(pool, second, count, length);
-		const firstAt = msSolTableAddress(first);
-		const secondAt = msSolTableAddress(second);
-		let firstBump: uint8[1] = [];
-		let secondBump: uint8[1] = [];
-		const used = seedStageInPlace(firstAt, (count + 3) as uint64, msSolSpanAddress(firstBump), programAt);
-		expect(used == msSolSeedStageInPlace(secondAt, (count + 3) as uint64, msSolSpanAddress(secondBump), programAt), `check 28 at ${count}/${length}`);
-		for (let pick = 0; pick < 2; pick++) {
-			const expected = expecteds[pick];
-			expect(findExpectedStaged(firstAt, used, expected) == msSolFindExpectedStaged(secondAt, used, expected), `check 29 at ${count}/${length}`);
-			expect(firstBump[0] == secondBump[0], `check 30 at ${count}/${length}`);
-			expect(findCanonicalStaged(firstAt, used, expected) == msSolFindCanonicalStaged(secondAt, used, expected), `check 31 at ${count}/${length}`);
-			expect(firstBump[0] == secondBump[0], `check 32 at ${count}/${length}`);
-			for (let tried: uint64 = 0; tried < 3; tried++) {
-				expect(hashIsStaged(firstAt, used, tried * 100, expected) == msSolHashIsStaged(secondAt, used, tried * 100, expected), `check 33 at ${count}/${length}`);
-			}
-		}
-	}
-}
-
-test "the C kernel's inline walks and the shared walks answer alike on the same tables" {
+test "the seed walks agree with the hashing and curve check under a program id of another stride" {
 	failure = "";
-	sameAsC(0, 0, 1);
-	sameAsC(1, 5, 1);
-	sameAsC(4, 32, 1);
-	sameAsC(15, 2, 1);
-	sameAsC(16, 1, 0);
-	sameAsC(2, 33, 0);
+	agree(0, 0, 3, 5);
+	agree(1, 5, 3, 5);
+	agree(4, 32, 3, 5);
+	agree(15, 2, 3, 5);
+	agree(16, 1, 3, 5);
+	agree(2, 33, 3, 5);
 	assert failure == "";
 }

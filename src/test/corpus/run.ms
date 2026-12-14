@@ -189,7 +189,7 @@ const SOLO = SAN || TSAN;
 // 8M ledger-set entries: ASan quarantines freed addresses (no reuse), so the
 // finalized-pointer set degrades to append-only under slab-off — the default
 // 1M overflows on 3M-iteration churn programs. Overflow still aborts LOUDLY.
-const SAN_PASSC = "-O0 -g -fsanitize=address -Wno-error=incompatible-pointer-types -DMS_SLAB_MAX=0 -DMS_DRC_LEDGER -DMS_LEDGER_SET_SIZE=8388608u";
+const SAN_PASSC = "-O0 -g -fsanitize=address -Wno-error=incompatible-pointer-types -DMS_SLAB_MAX=0 -DMS_DRC_LEDGER";
 // -pthread on Windows: the DRC ledger's pthread_mutex (runtime/drc.c) needs
 // winpthreads linked explicitly under a mingw-targeting clang (zig cc bundles
 // it implicitly, llvm-mingw and scoop's MinGW gcc do not). --stack gives the
@@ -313,10 +313,10 @@ const EXIT_SAN_HOST_BLOCKED = 77;
 // and clang refuses its minimal runtime beside ASan.
 function sanBuildCmd(entry: string, bin: string): string {
 	if (BUNDLE_COMPILES_SAN) {
-		return MSC_CMD + " build " + entry + " --sanitize=address --passC=\"" + SAN_PASSC.replace("-fsanitize=address ", "") + "\" --output=" + bin;
+		return MSC_CMD + " build " + entry + " --sanitize=address -d:drcLedger -d:drcLedgerSetSize=8388608 --passC=\"" + SAN_PASSC.replace("-fsanitize=address ", "") + "\" --output=" + bin;
 	}
 	const extra = SAN_WIN != "" ? " " + SAN_WIN : "";
-	return MSC_CMD + " build " + entry + SAN_CC + " --passC=\"" + SAN_PASSC + extra + "\" --passL=\"" + SAN_PASSL + extra + "\" --output=" + bin;
+	return MSC_CMD + " build " + entry + SAN_CC + " -d:drcLedger -d:drcLedgerSetSize=8388608 --passC=\"" + SAN_PASSC + extra + "\" --passL=\"" + SAN_PASSL + extra + "\" --output=" + bin;
 }
 
 function asanLinkGap(): string {

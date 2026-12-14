@@ -3053,8 +3053,9 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	printDiag(success(`${compiled} module(s) bundled → ${bold(outPath)}`));
 }
 
+const HCR_CORE_STD_ROOTS: string[] = ["hcr/engine.cms", "io/engineUring.cms", "io/engineReadiness.cms", "io/engineIocp.cms"];
+
 const HCR_SHARED_NATIVE_SOURCES: string[] = [
-	"runtime/io/engineSelect.c",
 	"vendor/miniz/miniz.c",
 	"vendor/miniz/miniz_tdef.c",
 	"vendor/miniz/miniz_tinfl.c",
@@ -3118,9 +3119,7 @@ function compilePlatformRuntime(includePaths: HashSet<string>, allFlags: string,
 		// Desktop: full dispatcher + thread pool + selectors
 		rtFiles = "runtime/promise/dispatchFull.c";
 		rtFiles = rtFiles + "\n" + "runtime/promise/pool.c";
-		if (sharedDirectives == "") rtFiles = rtFiles + "\n" + "runtime/io/engineSelect.c";
 		rtFiles = rtFiles + "\n" + "runtime/promise/awaitGroup.c";
-		rtFiles = rtFiles + "\n" + "runtime/promise/selectorPoll.c";
 		rtFiles = rtFiles + "\n" + "runtime/actor/actor.c";
 	}
 
@@ -3836,8 +3835,10 @@ function hcrCoreModules(
 		cExterns.set(paths[i], externs);
 	}
 	let group: string[] = [];
-	const engine = canonicalModulePath(join(stdPath, "hcr/engine.cms"));
-	if (findModule(graph, engine) != null) group.push(engine);
+	for (const root of HCR_CORE_STD_ROOTS) {
+		const path = canonicalModulePath(join(stdPath, root));
+		if (findModule(graph, path) != null) group.push(path);
+	}
 	for (const name of compilerCalls) {
 		const owner = cExports.get(name);
 		if (owner != null && !group.includes(owner) && !raiserOnlyStd(owner, stdPath)) group.push(owner);

@@ -29,6 +29,12 @@ typedef struct msCallbackDeque {
 	int cap;
 } msCallbackDeque;
 
+#if !defined(MSOS_EMCC) && !defined(MSOS_WASM) && !defined(MSOS_BARE)
+/* std/core/promise/dispatch.cms */
+int msDequeLen(msCallbackDeque* d);
+void msDispatcherCallSoon(msClosure cb);
+#endif
+
 /* ===== Timer Heap (Standard reference pattern) ===== */
 
 typedef struct msTimer {
@@ -97,6 +103,16 @@ int msGetDispatcherSelectorFd(void);
 
 int msProcessTimers(msDispatcher* d, bool* didWork);
 int msNextTimerDelayMs(void);
+#if !defined(MSOS_EMCC) && !defined(MSOS_WASM) && !defined(MSOS_BARE)
+/* std/core/promise/dispatch.cms: the timer heaps and their locked operations */
+int msProcessTimersIn(msDispatcher* d, msTimerHeap* heap, bool* didWork);
+bool msMainTimersLive(void);
+void msTimersDestroyMain(void);
+/* std/core/promise/loopChannel.cms: the heaps that live in a worker's loop channel */
+msTimerHeap* msWorkerTimers(void);
+msTimerHeap* msWorkerTimerHeapAfter(msTimerHeap* heap);
+void msReleaseEnvOnLoop(void* env);
+#endif
 void msProcessCallbacks(msDispatcher* d, bool* didWork);
 
 /* ===== Timers (the JS-shaped surface behind std setTimeout/setInterval) ===== */
@@ -106,7 +122,7 @@ void msClearTimeout(double id);
 void msClearInterval(double id);
 int msAdjustTimeout(msDispatcher* d, int pollTimeout, int nextTimerMs);
 
-/* The main loop thread (dispatchFull.c): MsMain claims it; the first claimer wins and a second
+/* The main loop thread (std/core/promise/loop.cms): MsMain claims it; the first claimer wins and a second
  * thread's claim aborts. msIsLoopThread is false for every other thread. */
 void msClaimLoopThread(void);
 bool msTryClaimLoopThread(void);
@@ -134,6 +150,8 @@ int32_t msPoolThreadPeek(void);
 bool msPoolSetWorkerCount(int32_t count);
 
 bool msRunOnce(int timeoutMs);
+bool msMainLoopIdle(void);
+void msSettleWorkerIo(void);
 bool msNothingCanSettle(void);
 int32_t msGetWakePipeFd(void);
 void msPoll(int timeoutMs);
@@ -173,9 +191,9 @@ void msDispatcherWatchIoEngine(int engineFd, msIoPollFn poll);
 
 #if defined(_WIN32) && !defined(MSOS_EMCC) && !defined(MSOS_WASM) && !defined(MSOS_BARE)
 #define MS_IOCP_ENGINE_KEY 1
-typedef void (*msIocpEntryFn)(const struct _OVERLAPPED_ENTRY* entry);
+typedef void (*msIocpEntryFn)(struct _OVERLAPPED_ENTRY* entry);
 void* msDispatcherShareIocp(msIocpEntryFn engineEntry);
-void msDispatcherCompleteEntry(const struct _OVERLAPPED_ENTRY* entry);
+void msDispatcherCompleteEntry(struct _OVERLAPPED_ENTRY* entry);
 #endif
 
 #endif /* MS_DISPATCH_H */

@@ -734,7 +734,7 @@ static void sendSpareBatches(void* arg) {
     }
     __atomic_store_n(&spareStep, 1, __ATOMIC_RELEASE);
     while (__atomic_load_n(&spareStep, __ATOMIC_ACQUIRE) != 2) {}
-    msHeapReturn(MS_HEAP_REGION(here), MS_HEAP_NOW_MS());
+    msHeapReturn(MS_HEAP_REGION(here), msHeapNowMs());
     CHECK(countBatches(here->idle) + countBatches(__atomic_load_n(&here->returned, __ATOMIC_ACQUIRE)) == MS_HEAP_OPEN_BATCHES);
     int inUse = 0;
     for (int i = 0; i < SPARE_BATCHES; ++i) inUse += batchInUse(spare[i]);

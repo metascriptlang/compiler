@@ -1,6 +1,5 @@
 #include "runtime/bigint/bigint.h"
 #include "runtime/core/errorf.h"
-#include "runtime/drc.h"
 #include "runtime/core/system.h"
 
 #include <stdlib.h>

@@ -155,6 +155,30 @@ test "a library routine that starts to throw changes the raise fact its importer
 	assert quiet.hash != loud.hash, "the raise fact moves the importer's analysed tree";
 }
 
+const NOTHROW_LIB = `export type Visit = NoThrow<CFunction<(n: int32) => void>>;
+export struct Table { visit: Visit | null; n: int32; }
+export function visitOf(t: Table): void {
+	if (t.visit != null) t.visit(t.n);
+}
+export function run(v: Visit, n: int32): void {
+	v(n);
+}
+`;
+
+const NOTHROW_MAIN = `import { Table, visitOf, run } from "./lib";
+function calm(n: int32): void { }
+const t: Table = { visit: calm, n: 2 };
+visitOf(t);
+run(calm, 3);
+console.log(t.n);
+`;
+
+test "a call through a NoThrow function value settles from the raise rows as it does from the trees" {
+	const rows = rowsOf(project("noThrowRows", NOTHROW_LIB, NOTHROW_MAIN), "/lib.ms");
+	assert rows.built, "the build whose oracle settles every routine from its raise rows succeeds";
+	assert rows.found, "lib.ms has a row";
+}
+
 function unitRowsOf(dir: string, kind: string, file: string): string {
 	for (const folder of readDir(`${dir}/reads`)) {
 		const text = readFile(`${dir}/reads/${folder.replace("/", "")}/rows.tsv.facts`);

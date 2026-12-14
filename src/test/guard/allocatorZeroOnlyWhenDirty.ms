@@ -4,7 +4,7 @@
 //   from a reused page are zeroed every time.
 // RED MEANS: calloc handed out reused memory with stale bytes, or zeroed fresh memory again
 //   (the page source here fills pages with 0xa5 while claiming zero, so a skip shows).
-// GUARD-OS bare
+// GUARD-OS bare -d:allocProbePages --passC=-DMS_HEAP_PROBE_PAGES=1 --passC=-DMS_HEAP_USE_MALLOC=0 --passC=-DMS_HEAP_FRESH_PAGES_ZERO=1
 // GUARD-ASAN
 @compile("./fixtures/allocatorZeroChecks.c", "-O3");
 @include("./fixtures/bareHeapChecks.h");

@@ -14,15 +14,12 @@
 #include "runtime/core/system.h"  /* pulls in DRC + futures + msString (needed by actor.h) */
 #include "runtime/actor/actor.h"
 #include "runtime/actor/mailbox.h"
-#include "runtime/actor/selector.h"  /* _msEvtBuf extern definition */
 
 /* Per-thread current actor — set inside msActorProcess. */
 MS_THREAD_LOCAL msActor* msCurrentActor = NULL;
 MS_TLS_PUBLISH(msCurrentActor)
 
 _Atomic(bool) msActorEntered = false;
-
-msActor* msActorCurrentNoHoist(void) { return msCurrentActor; }
 
 /* Per-thread scheduler ID — main thread = 0, pool worker N = N (1..workerCount).
  * Default -1 means "this thread is not a registered actor poller" so
@@ -71,16 +68,5 @@ pthread_once_t msNameRegistryOnce = PTHREAD_ONCE_INIT;
 
 /* Cycle detector actor (pinned to scheduler 0, created by msCDInit). */
 msActor* msCycleDetectorActor = NULL;
-
-/* Selector per-thread poll result buffer (selector.h). Single TU-shared
- * TLS slot so msSelectorWait/EventFd/EventFlags called across TUs on the
- * same thread share the same event data. */
-MS_THREAD_LOCAL msReadyEvent _msEvtBuf[64];
-MS_TLS_PUBLISH(_msEvtBuf)
-
-
-bool msActorVisitRunJobs(msActor* a, const void* awaited) {
-    return a->jobs != NULL && msActorRunJobs(a, a->jobs, MS_ACTOR_BATCH, awaited) > 0;
-}
 
 #endif /* !MSOS_BARE && !MSOS_WASM && !MSOS_EMCC */

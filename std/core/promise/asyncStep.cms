@@ -1,0 +1,175 @@
+when (!wasm && !emcc) {
+	@include("stdatomic.h");
+	@include("runtime/promise/dispatchMs.h");
+	@include("runtime/promise/pool.h");
+
+	extern struct Closure from "msClosure" {
+		fn: Ptr<void>;
+		env: Ptr<void> | null;
+	}
+
+	extern struct ActorScope from "msActorScope" {
+		methodCall: uint64;
+		startOrder: uint64;
+	}
+
+	extern struct AsyncCbEnv from "msAsyncCbEnv" {
+		stepper: Closure;
+		retFut: Ptr<void>;
+		scope: ActorScope;
+	}
+
+	type CbDrop = NoThrow<CFunction<(env: Ptr<void>) => void>>;
+	type CbTrace = CFunction<(slot: Ptr<Ptr<void>>, visit: Ptr<void>) => void>;
+
+	extern struct FutureCbOps from "msFutureCbOps" {
+		drop: CbDrop;
+		trace: CbTrace;
+	}
+
+	extern struct TaskFrame from "msTaskFrame" {}
+
+	@threadLocal extern let msIsPoolWorker: boolean;
+	@threadLocal extern let msCallSoonProc: Ptr<void> | null;
+
+	extern function __builtin_expect(value: boolean, expected: int64): boolean;
+	extern function msMemAlloc(size: uint64): Ptr<void>;
+	extern function msMemFree(p: Ptr<void>): void;
+	extern function msIncRef(p: Ptr<void>): void;
+	extern function msGetDispatcher(): Ptr<void>;
+	extern function msDispatchFinished(fut: Ptr<void>): boolean;
+	extern function msDispatchDecref(p: Ptr<void>): void;
+	extern function msDispatchDrcDestroy(fut: Ptr<void>): void;
+	extern function msDispatchStep(stepper: Closure): Ptr<void> | null;
+	extern function msFutureAddCallbackOwned(fut: Ptr<void>, cb: Closure, ops: Readonly<Ptr<FutureCbOps>> | null): void;
+	extern function msActorStamp(cb: Closure, drop: CbDrop, chain: Ptr<void>, source: Ptr<void> | null): Closure;
+	extern function msFutureDecref(fut: Ptr<void>): void;
+	extern function msFutureEdgeAwait(retFut: Ptr<void>, awaited: Ptr<void> | null): void;
+	extern function msFutureTraceCell(ref slot: Ptr<void> | null, visit: Ptr<void>): void;
+	extern function msPoolFrameSwap(frame: Readonly<Ptr<TaskFrame>> | null): Readonly<Ptr<TaskFrame>> | null;
+	extern function msActorMaybeCurrent(): boolean;
+	extern function msActorCurrentNoHoist(): Ptr<void> | null;
+	extern function msActorCurrentForJobs(): Ptr<void> | null;
+	extern function msActorScopeNew(): ActorScope;
+	extern function msActorScopeSwap(next: ActorScope): ActorScope;
+	extern function msActorLendStepped(chain: Ptr<void>): void;
+
+	@threadLocal let asyncChain: Ptr<void> | null;
+
+	@exportName("msAsyncCurrentChain")
+	@checks(false)
+	function asyncCurrentChain(): Ptr<void> | null {
+		return asyncChain;
+	}
+
+	@checks(false)
+	function envRelease(e: Ptr<AsyncCbEnv>): void {
+		if (e.stepper.env != null) msDispatchDecref(e.stepper.env as Ptr<void>);
+		msFutureDecref(e.retFut);
+		msMemFree(e as Ptr<void>);
+	}
+
+	@exportName("msAsyncCbEnvDrop")
+	@checks(false)
+	function envDrop(raw: Ptr<void>): void {
+		const e = raw as Ptr<AsyncCbEnv>;
+		msFutureEdgeAwait(e.retFut, null);
+		envRelease(e);
+	}
+
+	@exportName("msAsyncCbEnvTrace")
+	@checks(false)
+	function envTrace(slot: Ptr<Ptr<void>>, visit: Ptr<void>): void {
+		const e = slot[0] as Ptr<AsyncCbEnv>;
+		msFutureTraceCell(e.stepper.env, visit);
+	}
+
+	@exportName("msAsyncCb")
+	@checks(false)
+	function asyncCb(raw: Ptr<void>): void {
+		const frame = msPoolFrameSwap(null);
+		asyncStep(raw as Ptr<AsyncCbEnv>);
+		msPoolFrameSwap(frame);
+	}
+
+	const ASYNC_CB_OPS: FutureCbOps = { drop: envDrop, trace: envTrace };
+
+	@inline @checks(false)
+	function asyncWatch(e: Ptr<AsyncCbEnv>, next: Ptr<void>, inActor: boolean): void {
+		let resume: Closure = { fn: asyncCb as Ptr<void>, env: e as Ptr<void> };
+		let held: Readonly<Ptr<FutureCbOps>> | null = ASYNC_CB_OPS as Ptr<FutureCbOps>;
+		if (__builtin_expect(inActor, 0)) {
+			resume = msActorStamp(resume, envDrop, e as Ptr<void>, null);
+			held = null;
+		}
+		msFutureAddCallbackOwned(next, resume, held);
+	}
+
+	@checks(false)
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	function asyncStepAs(e: Ptr<AsyncCbEnv>, inActor: boolean): void {
+		msFutureEdgeAwait(e.retFut, null);
+		let outerChain: Ptr<void> | null = null;
+		let outerScope: ActorScope = { methodCall: 0, startOrder: 0 };
+		if (__builtin_expect(inActor, 0)) {
+			outerChain = asyncChain;
+			asyncChain = e as Ptr<void>;
+			outerScope = msActorScopeSwap(e.scope);
+		}
+
+		let next = msDispatchStep(e.stepper);
+		// The owner thread registers on a finished future like on any other, so its continuation runs behind
+		// the code after the call; a pool worker has no queue and would recurse once per await.
+		while (msCallSoonProc == null && next != null && msDispatchFinished(next as Ptr<void>)) {
+			msDispatchDrcDestroy(next as Ptr<void>);
+			next = msDispatchStep(e.stepper);
+		}
+		if (__builtin_expect(inActor, 0)) {
+			msActorLendStepped(e as Ptr<void>);
+			asyncChain = outerChain;
+			msActorScopeSwap(outerScope);
+		}
+
+		if (next == null) {
+			envRelease(e);
+			return;
+		}
+
+		msFutureEdgeAwait(e.retFut, next as Ptr<void>);
+		asyncWatch(e, next as Ptr<void>, inActor);
+		msDispatchDrcDestroy(next as Ptr<void>);
+	}
+
+	@noinline
+	@checks(false)
+	function asyncStepActor(e: Ptr<AsyncCbEnv>): void {
+		asyncStepAs(e, msActorCurrentNoHoist() != null);
+	}
+
+	@checks(false)
+	function asyncStep(e: Ptr<AsyncCbEnv>): void {
+		if (msActorMaybeCurrent()) asyncStepActor(e);
+		else asyncStepAs(e, false);
+	}
+
+	@exportName("msEnsureOwnerDispatcher")
+	@checks(false)
+	function ensureOwnerDispatcher(): void {
+		if (!msIsPoolWorker) msGetDispatcher();
+	}
+
+	@exportName("msAsyncStart")
+	@checks(false)
+	function asyncStart(retFut: Ptr<void>, stepper: Closure): void {
+		// A pool worker never makes a dispatcher of its own: on Windows its port would be registered in the
+		// wake registry and no thread drains it, so the steppers riding its completions never fire.
+		if (!msIsPoolWorker) msGetDispatcher();
+		const env = msMemAlloc(sizeof AsyncCbEnv as uint64) as Ptr<AsyncCbEnv>;
+		env.stepper = stepper;
+		env.retFut = retFut;
+		env.scope = msActorCurrentForJobs() != null ? msActorScopeNew() : { methodCall: 0, startOrder: 0 };
+		if (stepper.env != null) msIncRef(stepper.env as Ptr<void>);
+		msIncRef(retFut);
+		asyncCb(env as Ptr<void>);
+	}
+}

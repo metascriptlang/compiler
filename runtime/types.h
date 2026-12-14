@@ -40,6 +40,30 @@ typedef struct msTypeInfo {
 	uint32_t align;           /* The type's C alignment when above 8, which the free needs to find the block; 0 otherwise */
 } msTypeInfo;
 
+typedef struct {
+	const char* message;
+	int code;
+} msException;
+
+typedef int64_t msRc;
+/* An immortal count sits halfway between the floor and the sign bit ORC's trial deletion uses, so a
+ * stray plain increment or decrement leaves it immortal (PEP 683 _Py_IMMORTAL_REFCNT). */
+#define MS_RC_IMMORTAL_FLOOR ((msRc)1 << 62)
+#define MS_RC_IMMORTAL       ((msRc)3 << 61)
+
+typedef struct {
+	_Alignas(8) msRc rc;     /* Reference count (0 = unique, >0 = shared). Plain word: only the SHARE helpers use __atomic builtins on it. */
+	const msTypeInfo* type;  /* RTTI (NULL for untyped allocs) */
+	int32_t rootIdx;         /* ORC rootset index (-1 = not registered) */
+	uint32_t allocSize;      /* Total allocation size (header + payload) — for slab recycling */
+} msRefHeader;
+_Static_assert(sizeof(msRefHeader) == 24, "msRefHeader is 24 bytes on every target");
+
+/* Get header from user pointer: header lives right before the object */
+static inline msRefHeader* msHeader(void* p) {
+	return (msRefHeader*)((char*)p - sizeof(msRefHeader));
+}
+
 #define MS_TYPE_FLAG_FUTURE 1  /* Object is a future — msDecref routes to msFutureDeferredRelease */
 #define MS_TYPE_FLAG_ARITY_ADAPTER 2  /* Closure env whose first field is the closure it forwards to */
 #define MS_TYPE_FLAG_HCR 4

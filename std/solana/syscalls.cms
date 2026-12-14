@@ -1,0 +1,110 @@
+type Call0 = NoThrow<CFunction<() => void>>;
+type Call1 = NoThrow<CFunction<(a: uint64) => void>>;
+type Call2 = NoThrow<CFunction<(a: uint64, b: uint64) => void>>;
+type Call3 = NoThrow<CFunction<(a: uint64, b: uint64, c: uint64) => void>>;
+type Call4 = NoThrow<CFunction<(a: uint64, b: uint64, c: uint64, d: uint64) => void>>;
+type Call5 = NoThrow<CFunction<(a: uint64, b: uint64, c: uint64, d: uint64, e: uint64) => void>>;
+type Word0 = NoThrow<CFunction<() => uint64>>;
+type Word1 = NoThrow<CFunction<(a: uint64) => uint64>>;
+type Word3 = NoThrow<CFunction<(a: uint64, b: uint64, c: uint64) => uint64>>;
+type Word4 = NoThrow<CFunction<(a: uint64, b: uint64, c: uint64, d: uint64) => uint64>>;
+type Word5 = NoThrow<CFunction<(a: uint64, b: uint64, c: uint64, d: uint64, e: uint64) => uint64>>;
+
+const RENT_ID: uint8[32] = [
+	0x06, 0xa7, 0xd5, 0x17, 0x19, 0x2c, 0x5c, 0x51, 0x21, 0x8c, 0xc9, 0x4c, 0x3d, 0x4a, 0xf1, 0x7f,
+	0x58, 0xda, 0xee, 0x08, 0x9b, 0xa1, 0xfd, 0x44, 0xe3, 0xdb, 0xd9, 0x8a, 0x00, 0x00, 0x00, 0x00,
+];
+
+@inline export function msSolCopy(destination: uint64, source: uint64, length: uint64): void {
+	const call = 0x717cc4a3 as uint64 as Ptr<void> as Call3;
+	call(destination, source, length);
+}
+
+@inline export function msSolFill(destination: uint64, value: uint8, length: uint64): void {
+	const call = 0x3770fb22 as uint64 as Ptr<void> as Call3;
+	call(destination, value as uint64, length);
+}
+
+@inline export function msSolCompare(left: uint64, right: uint64, length: uint64): int32 {
+	@noInit let result: int32[1];
+	result[0] = 0;
+	const call = 0x5fdcde31 as uint64 as Ptr<void> as Call4;
+	call(left, right, length, (result as Span<int32>) as Ptr<void> as uint64);
+	return result[0];
+}
+
+@inline export function msSolLog(address: uint64, length: uint64): void {
+	const call = 0x207559bd as uint64 as Ptr<void> as Call2;
+	call(address, length);
+}
+
+@inline export function msSolLog64(a: uint64, b: uint64, c: uint64, d: uint64, e: uint64): void {
+	const call = 0x5c2a3178 as uint64 as Ptr<void> as Call5;
+	call(a, b, c, d, e);
+}
+
+@inline export function msSolLogPubkey(address: uint64): void {
+	const call = 0x7ef088ca as uint64 as Ptr<void> as Call1;
+	call(address);
+}
+
+@inline export function msSolLogData(address: uint64, length: uint64): void {
+	let slice: uint64[2] = [address, length];
+	const call = 0x7317b434 as uint64 as Ptr<void> as Call2;
+	call((slice as Span<uint64>) as Ptr<void> as uint64, 1);
+}
+
+@inline export function msSolLogComputeUnits(): void {
+	const call = 0x52ba5096 as uint64 as Ptr<void> as Call0;
+	call();
+}
+
+@inline export function msSolRemainingComputeUnits(): uint64 {
+	const call = 0xedef5aee as uint64 as Ptr<void> as Word0;
+	return call();
+}
+
+@inline export function msSolCreateProgramAddress(seeds: uint64, count: uint64, program: uint64, out: uint64): uint64 {
+	const call = 0x9377323c as uint64 as Ptr<void> as Word4;
+	return call(seeds, count, program, out);
+}
+
+@inline export function msSolTryFindProgramAddress(seeds: uint64, count: uint64, program: uint64, out: uint64, bump: uint64): uint64 {
+	const call = 0x48504a38 as uint64 as Ptr<void> as Word5;
+	return call(seeds, count, program, out, bump);
+}
+
+@inline export function msSolInvokeSigned(instruction: uint64, infos: uint64, count: uint64, signers: uint64, signerCount: uint64): uint64 {
+	const call = 0xa22b9c85 as uint64 as Ptr<void> as Word5;
+	return call(instruction, infos, count, signers, signerCount);
+}
+
+@inline export function msSolGetClock(out: uint64): uint64 {
+	const call = 0xd56b5fe9 as uint64 as Ptr<void> as Word1;
+	return call(out);
+}
+
+@inline export function msSolGetRent(out: uint64): uint64 {
+	const call = 0x13c1b505 as uint64 as Ptr<void> as Word4;
+	return call((RENT_ID as Readonly<Span<uint8>>) as Readonly<Ptr<void>> as uint64, out, 0, 16);
+}
+
+@inline export function msSolSha256(slices: uint64, count: uint64, out: uint64): uint64 {
+	const call = 0x11f49d86 as uint64 as Ptr<void> as Word3;
+	return call(slices, count, out);
+}
+
+@inline export function msSolCurveValidatePoint(curve: uint64, point: uint64, result: uint64): uint64 {
+	const call = 0xaa2607ca as uint64 as Ptr<void> as Word3;
+	return call(curve, point, result);
+}
+
+@inline export function msSolSetReturnData(data: Readonly<Span<uint8>>): void {
+	const call = 0xa226d3eb as uint64 as Ptr<void> as Call2;
+	call((data as Readonly<Ptr<void>>) as uint64, data.length as uint64);
+}
+
+@inline export function msSolGetReturnData(data: uint64, length: uint64, programId: uint64): uint64 {
+	const call = 0x5d2245e4 as uint64 as Ptr<void> as Word3;
+	return call(data, length, programId);
+}

@@ -2,7 +2,7 @@
  * Checked integer arithmetic, division and modulo, ToInt32, the float power, and the
  * compound assignments C has no operator for on a float target (integer power is
  * std/core/system). The includer declares msRaiseDivByZero and msRaiseOverflow first
- * (runtime/core/system.h, runtime/manual.h).
+ * (runtime/core/system.h).
  */
 #ifndef MS_CHECKED_ARITH_H
 #define MS_CHECKED_ARITH_H

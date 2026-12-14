@@ -997,7 +997,10 @@ function raiseRows(units: int32, flagRows: boolean, wanted: boolean[] | null): s
 		} else {
 			const d = call.data as CallExprData;
 			const sym = d.callee.resolvedSym;
-			if (d.callee.kind == NodeKind.CallExpr) {
+			if (isNoThrowValue(d.callee.nodeType)) {
+				spec = ["N"];
+				flag = spec;
+			} else if (d.callee.kind == NodeKind.CallExpr) {
 				spec = ["C"];
 				flag = spec;
 			} else if (sym == null) {

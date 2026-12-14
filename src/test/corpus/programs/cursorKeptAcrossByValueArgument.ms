@@ -1,4 +1,4 @@
-// @stdout: by-value plain=true method=true constCall=false param=true ref=leaf-xxxx:2 var=1:0 sink=2:2 stored=2:2 closure=2:2 fnArg=1.5 fnLocal=1.5 global=4.5 async=4
+// @stdout: by-value plain=true method=true constCall=false param=true deep=4 tree=3 ref=leaf-xxxx:2 var=1:0 sink=2:2 stored=2:2 closure=2:2 fnArg=1.5 fnLocal=1.5 global=4.5 async=4
 struct Curve { keys: Vec<float32>; }
 struct Sys { curve: Curve; count: int32; playing: boolean; }
 
@@ -25,6 +25,38 @@ function paramCall(sys: Sys): boolean { return alive(sys); }
 
 const v: Vec<Sys> = [mk(0), mk(1)];
 out += ` plain=${viaPlainCall(v)} method=${viaMethod(v)} constCall=${constThenCall(v)} param=${paramCall(v[1])}`;
+
+struct D1 { k: Vec<float32>; }
+struct D2 { a: D1; }
+struct D3 { a: D2; }
+struct D4 { a: D3; }
+struct D5 { a: D4; }
+struct D6 { a: D5; }
+struct D7 { a: D6; }
+struct D8 { a: D7; }
+struct D9 { a: D8; }
+struct D10 { a: D9; }
+function deepKeys(x: D10): int32 { return x.a.a.a.a.a.a.a.a.a.k.length; }
+function viaDeep(all: Vec<D10>): int32 {
+	let n = 0;
+	for (const x of all) { n += deepKeys(x); }
+	return n;
+}
+const d: D10 = { a: { a: { a: { a: { a: { a: { a: { a: { a: { k: [1.5, 2.5] } } } } } } } } } };
+out += ` deep=${viaDeep([d, d])}`;
+
+struct Tree { v: int32; kids: Vec<Tree>; }
+function treeSize(t: Tree): int32 {
+	let n = 1;
+	for (const k of t.kids) { n += treeSize(k); }
+	return n;
+}
+function viaRecursive(all: Vec<Tree>): int32 {
+	let n = 0;
+	for (const t of all) { n += treeSize(t); }
+	return n;
+}
+out += ` tree=${viaRecursive([{ v: 1, kids: [{ v: 2, kids: [] }] }, { v: 3, kids: [] }])}`;
 
 class Leaf { v: string; constructor(v: string) { this.v = v; } }
 class Node { leaf: Leaf | null; constructor(l: Leaf) { this.leaf = l; } }

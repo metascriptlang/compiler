@@ -321,7 +321,7 @@ function inCheckout(program: string, args: string[]): string[] {
 const imagined = [
 	"LICENSE-MIT", "LICENSES/a.txt", ".gitignore", ".github/workflows/a.yml", "notes/x.md", "x.rms", "deep/in/a/tree.rms", "vendor/x/y.c",
 	"src/test/c/solanaLayout.ms", "src/test/c/solanaKit/a.ms", "src/transform/native/hcrPatch.ms", "src/transform/native/hcrKit/a.ms",
-	"runtime/drc.c", "runtime/drc.d/a.h", "runtime/arena.hpp", "runtime/manual.h", "runtime/manual.hx/a", "runtime/process.h", "runtime/processEnv.h",
+	"runtime/drc.c", "runtime/drc.d/a.h", "runtime/arena.hpp", "runtime/manual.h", "runtime/manual.hx/a", "runtime/manualMm.hx/a", "runtime/mm.hx/a", "runtime/types.hx/a", "runtime/core/system.hx/a", "runtime/core/systemic.h", "runtime/process.h", "runtime/processEnv.h",
 	"src/compiler/meta/hostTable.ms", "src/compiler/deep/a.ms", "src/compiler/a.txt", "std/serialize/json/a.ms", "examples/hcrProbe/a.ms", "tools/a/b/c.ms", "tools/a.msx",
 	"src/test/known-red.json", "src/test/corpus/run.ms", "src/test/corpus/programs/p/main.ms", "src/index.ms", "src/indexer.ms", "build.ms",
 ];

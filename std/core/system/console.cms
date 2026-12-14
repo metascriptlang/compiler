@@ -11,10 +11,21 @@ when (!manual && !solana) {
 
 	when (windows) {
 		@include("windows.h");
-		extern function msLineLockTake(): void;
-		extern function msLineLockRelease(): void;
-		@inline function lockLine(file: Ptr<FILE>): void { msLineLockTake(); }
-		@inline function unlockLine(file: Ptr<FILE>): void { msLineLockRelease(); }
+		import { lockedAcquire, lockedRelease } from "../promise/locked";
+		@include("io.h");
+		@include("fcntl.h");
+		extern const stdin: Ptr<FILE>;
+		extern const _O_BINARY: int32;
+		extern function _setmode(descriptor: int32, mode: int32): int32;
+		extern function _fileno(file: Ptr<FILE>): int32;
+
+		const lineGate: Locked<int32> = new Locked<int32>(0);
+		@inline function lockLine(file: Ptr<FILE>): void { lockedAcquire(lineGate); }
+		@inline function unlockLine(file: Ptr<FILE>): void { lockedRelease(lineGate); }
+
+		_setmode(_fileno(stdin), _O_BINARY);
+		_setmode(_fileno(stdout), _O_BINARY);
+		_setmode(_fileno(stderr), _O_BINARY);
 	}
 
 	when (!windows && (wasm || emcc || bare || android)) {

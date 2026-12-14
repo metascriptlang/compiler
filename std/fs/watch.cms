@@ -1,10 +1,10 @@
 @include("runtime/io/engine.h");
-@compile("runtime/io/engineSelect.c");
 
 import { IoError, IoErrorKind, ioError, notFound, permissionDenied, notDirectory } from "../io/errors";
 import { platform } from "../process";
 import "../io/engineReadiness";
 import "../io/engineUring";
+import "../io/engineIocp";
 
 extern function msFsWatchOpen_ms(path: string): int32;
 extern function msFsWatchLastError(): int32;

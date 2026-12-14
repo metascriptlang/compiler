@@ -8,6 +8,9 @@
 // $MSC, else `./msc`; the C is read from `--emit=c`.
 //
 // RED PRE-FIX: viaPlainCall, viaMethod and constThenCall each called Sys's Copy once.
+// RED PRE-FIX (type depth cap): viaDeep copied a struct nested ten levels deep, and treeSize and
+// viaRecursive copied a struct holding a Vec of itself, because the walk answered "holds a ref" past
+// eight levels instead of marking the types it had visited.
 // GREEN POST-FIX: GUARD-OK.
 
 import { execFileResult, cwd, exit, env } from "std/process";
@@ -75,7 +78,7 @@ if (!text.ok) {
 }
 const lines = text.value.split("\n");
 
-for (const name of ["viaPlainCall", "viaMethod", "constThenCall", "paramCall"]) {
+for (const name of ["viaPlainCall", "viaMethod", "constThenCall", "paramCall", "viaDeep", "treeSize", "viaRecursive"]) {
 	const b = body(lines, name);
 	if (b.length == 0) report(`no C body for ${name}`);
 	else if (count(b, "Copy(") != 0) report(`${name} copies a by-value argument whose type holds no ref`);

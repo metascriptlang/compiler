@@ -843,7 +843,7 @@ The prior frozen d589 identity remains valid for its own snapshot, not this one.
 ### Fixed context-base materialization — measured 2026-10-08
 
 The v1.57 SBF disassembly (`prop-r2.asm`, `entrypoint`) materializes a separate
-64-bit heap address for each context field. `runtime/manual.h`
+64-bit heap address for each context field. `runtime/manualMm.h`
 `msSolanaCurrentContext` now uses an empty, tied-register compiler hint: no
 instruction or memory operation, no pointer change, no context-layout or heap
 change. This makes one register base available for ordinary field offsets.

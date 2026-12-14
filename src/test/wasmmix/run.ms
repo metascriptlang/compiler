@@ -57,7 +57,9 @@ const RUN_PAGE = "src/test/wasmmix/browser/runPage.mjs";
 const SLOTS = "src/test/wasmmix/slotTable.mjs";
 const LEDGER_HOOK = "./src/test/wasmmix/ledgerHook.mjs";
 const LEDGER_FLAGS = [
-	"--passC=-DMS_DRC_LEDGER -DMS_LEDGER_SET_SIZE=65536u",
+	"--passC=-DMS_DRC_LEDGER",
+	"-d:drcLedger",
+	"-d:drcLedgerSetSize=65536",
 ];
 const BROWSER =
 	env.get("WASMMIX_BROWSER") == "1" || env.get("WASMMIX_BROWSER") == "firefox" ||

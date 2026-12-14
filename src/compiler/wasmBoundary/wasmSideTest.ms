@@ -541,9 +541,9 @@ test "wasm entry: a typed array result is handed to msb_rt only when it is exact
 	assert s.includes("const msbClassFloat32Array = new Float32Array(0);");
 	assert s.includes("\tif (msHeldCount(r as Ptr<void>) != 0) {");
 	assert s.includes("\tif (!msbSameClass(r as Ptr<void>, msbClassFloat32Array as Ptr<void>)) {");
-	assert s.includes("\tif (msbBufferHeld(r.store!) != 0) {");
-	assert s.includes("\t\tmsb_rt(own, r.own.length as int32, 0, r.length as int32);");
-	assert s.includes("\tmsb_rt(bytes, r.store!.bytes.length as int32, r.byteOffset as int32, r.length as int32);");
+	assert s.split('import { leavingPayload } from "std/core/typed/core";').length == 2;
+	assert s.includes("\tconst payload = leavingPayload(r);\n\tif (payload.shared) {");
+	assert s.includes("\tmsb_rt(payload.first as int32, payload.size as int32, r.byteOffset as int32, r.length as int32);");
 	assert e.jsLibrary.includes("\tmsb_rt: (a0, a1, a2, a3) => Module['msb'].takes.pop()(a0, a1, a2, a3),"), e.jsLibrary;
 	assert e.runtimeMethods.includes("HEAPU8");
 }
