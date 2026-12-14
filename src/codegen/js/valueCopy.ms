@@ -12,7 +12,7 @@ import {
 } from "../../ast/node";
 import { isViewBinding } from "../../checker/symbol";
 import { isRuntimeProcCall } from "../../transform/util";
-import { findSharedUnitDiscriminant, isAllStringLiteralUnion, isNullableShape, isStructType, needsValueCopy, peelToStruct, setRepr, valueCopyRepr } from "../../checker/types";
+import { findSharedUnitDiscriminant, isAllStringLiteralUnion, isNullableShape, isStructType, needsValueCopy, peelToStruct, setRepr, valueCopyRepr, isGeneratorResult } from "../../checker/types";
 import { emit, emitNode, JSGenerator, jsTypedArrayName, jsPropertyKey, jsPropertyAccess, escapeJSString, identFromKey } from "./emit";
 
 export function jsDefaultValue(t: Type | null): string {
@@ -138,7 +138,10 @@ function isMixedUnion(t: Type | null): boolean {
 	return t.typeChildren.some((c) => needsValueCopy(c));
 }
 
+// A generator's iterator is the host's generator object, which its next() needs as its receiver: it is held by
+// reference, as Iterator<T> is.
 function copies(t: Type | null): boolean {
+	if (isGeneratorResult(t)) return false;
 	return needsValueCopy(t) || isMixedUnion(valueCopyRepr(t));
 }
 
