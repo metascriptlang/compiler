@@ -561,12 +561,12 @@ export function borrowHoldsReference(t: Type | null): boolean {
 	return b != null && b.kind == TypeKind.Borrow && isCountedRef(b.typeReturn);
 }
 
-export function hookedUnionArm(t: Type | null, keys: string[], valueTypes: Type[]): Type | null {
+export function placedUnionArm(s: RaiserCompState, t: Type | null, keys: string[], valueTypes: Type[]): Type | null {
 	const shape = peelToStructOrUnion(valueCopyRepr(skipModifier(t)));
 	if (shape == null || shape.kind != TypeKind.Union || !raiserStructSlotUnion(shape)) return null;
 	const at = findUnionVariant(shape, keys, valueTypes);
 	const arm = at >= 0 ? shape.typeChildren[at] : null;
-	return arm != null && arm.kind == TypeKind.Struct && userHookOf(arm, AttachedOp.AttachedDestructor) != null ? arm : null;
+	return arm != null && arm.kind == TypeKind.Struct && (userHookOf(arm, AttachedOp.AttachedDestructor) != null || addressedStructOf(s, arm) != null) ? arm : null;
 }
 
 function isStructSlotUnion(t: Readonly<Type>): boolean {
