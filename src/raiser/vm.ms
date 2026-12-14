@@ -14,7 +14,7 @@ import {
 	heapAllocViewAs, raiserNil, raiserInt, raiserFloat, raiserBool, raiserConstString, raiserArray, raiserToString,
 	RaiserArrayHeap, createArrayHeap, heapAllocArray, heapAllocArrayOf, arrayRefusal, arrayHoldsHandles, arrayHeldCount, arrayHeldAt, arrayHeldRemove, arrayHeldStore, arrayHeldInsert, arrayHeldReverse, arrayHeldSort, heapAllocView, heapArrayIsView, isSeqHandle, addressOfHandle, addressHandle, raiserAddress, seqCellOf, heapArrayClass, heapArrayCyclic, heapArrayUncounted, heapArrayUnowned, heapUnownedRc, heapUnownedElements, heapKeepsHusk, heapIsDeadToEdges, heapArraySetFlags, heapAllocArrayLike, heapArrayRc, heapArrayGet, heapArraySet, heapArrayPush, heapArraySetLen, heapArrayLen,
 	RaiserObjectHeap, RaiserObjectData, RaiserClassType, createClassType, fieldIndex, layOutObject, slotKind, createStructHeap, heapAllocObject, raiserObject, heapObjectGetField, raiserIsInstance, RAISER_NO_CLASS, heapSeqHandles, heapObjectCellHandles,
-	heapNewObjectCell, isInlineField, swapInlineField, setClassPlacement, objectCellHandle, objectCellFieldValue, objectCellStoreField, OWNED_BY_RECEIVER_RC, isObjectCell, objectCellClass, heapObjectClass, heapObjectFieldIndex, heapObjectFieldValueAt, heapObjectFieldNameAt, heapObjectFieldCount, heapObjectFieldRefusal, heapObjectStoreFieldAt, heapObjectAppendField, heapObjectSetRc, heapObjectLaidCount,
+	heapNewObjectCell, isInlineField, inlineHeld, holdsInlineString, swapInlineField, setClassPlacement, objectCellHandle, objectCellFieldValue, objectCellStoreField, OWNED_BY_RECEIVER_RC, isObjectCell, objectCellClass, heapObjectClass, heapObjectFieldIndex, heapObjectFieldValueAt, heapObjectFieldNameAt, heapObjectFieldCount, heapObjectFieldRefusal, heapObjectStoreFieldAt, heapObjectAppendField, heapObjectSetRc, heapObjectLaidCount,
 	raiserFuture, raiserElemAddr, raiserFieldAddrAt, fieldAddrName, heapObjectSetField, heapAllocString, heapStringText, heapStringLive, stringHandleRc, heapBoxLive,
 	rcIncref, rcDecref, holdsCount, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcFreeHandle, rcCountOf, copyGraph, copiesAsValue, raiserToBool, constStringText, constStringCount, raiserEqual, heapStringEquals, heapStringLess, heapStringLessEq, heapStringLength, heapStringByteLength, heapStringDataAt, heapAllocStringUnfilled, heapAllocBytes, heapStringSlice, heapStringSliceEquals, heapHandleSliceEquals, heapConcat, heapAppend, heapStringHeldOnce, asciiCharString, heapConcatHandles, heapAppendHandle, heapHandleHeldOnce, heapHandleByteAt, heapHandleCharCodeAt, heapHandleLength, clearArrayHeap, clearObjectHeap, ORC_DEFAULT_THRESHOLD,
 	RaiserFutureCounts, RaiserFutureEdges, createFutureCounts, rcForgetRoot, futureHandle, futureSlot, futureHandleLive, futureCountUp, futureCountDown, CLOSURE_LAYOUT,
@@ -760,12 +760,14 @@ function storeRefSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: 
 // name or placement is a fault of the compiler, which a build that trusts the opcode reads wrong, so it stops.
 function cellSlotAgrees(handle: int64, idx: int32, place: int32, cls: int32, name: string): boolean {
 	const t = objectCellClass(handle);
-	if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) return false;
-	if (t.fields[idx] != name) throw new Error(`internal: a slot opcode reads field '${name}' at slot ${idx} of class '${t.name}', which holds '${t.fields[idx]}' there, so a build that trusts the opcode reads the wrong field`);
+	if (idx >= t.kinds.length || cls == CLS_DYN) return false;
 	const extent = t.placement.extents[idx];
+	if (extent == 0 ? (t.kinds[idx] as int32) != cls : cls != CLS_WORD && cls != CLS_REF) return false;
+	if (t.fields[idx] != name) throw new Error(`internal: a slot opcode reads field '${name}' at slot ${idx} of class '${t.name}', which holds '${t.fields[idx]}' there, so a build that trusts the opcode reads the wrong field`);
 	if (extent != 0) {
 		const at = place >> 4;
 		if (at < t.placement.offsets[idx] || at + (cellPartWidth((place & 15) as MemKind) as int32) > t.placement.offsets[idx] + extent) throw new Error(`internal: a slot opcode reads a part of field '${name}' of class '${t.name}' at offset ${at} kind ${place & 15}, outside the ${extent} bytes its cell holds it in from offset ${t.placement.offsets[idx]}`);
+		if ((cls == CLS_REF) != holdsInlineString(t, at)) throw new Error(`internal: a slot opcode reads the part of field '${name}' of class '${t.name}' at offset ${at} as ${cls == CLS_REF ? "a string handle" : "a scalar"}, which its cell holds there as ${cls == CLS_REF ? "a scalar" : "a string handle"}`);
 		return true;
 	}
 	if (slotPlace(t.placement.offsets[idx], t.placement.mems[idx]) != place) throw new Error(`internal: a slot opcode reads field '${name}' of class '${t.name}' at offset ${place >> 4} kind ${place & 15}, while its cell holds it at offset ${t.placement.offsets[idx]} kind ${t.placement.mems[idx] as int32}, so a build that trusts the opcode reads it wrong`);
@@ -5571,6 +5573,16 @@ function vmDestroyWalk(vm: RaiserVM, handle: int64): void {
 	vmNestOut(vm);
 }
 
+function vmReleaseInlineHeld(vm: RaiserVM, cell: int64, t: RaiserClassType, f: number): void {
+	const held = inlineHeld(t, f);
+	for (let k = held.length - 1; k >= 0; k -= 1) {
+		const at = cell + (held[k] as int64);
+		const child = ld64(at);
+		st64(at, 0);
+		vmReleaseChild(vm, child, false);
+	}
+}
+
 function vmReleaseContents(vm: RaiserVM, handle: int64): void {
 	const index = handleIndex(handle);
 	match (handleHeapKind(handle)) {
@@ -5598,6 +5610,10 @@ function vmReleaseContents(vm: RaiserVM, handle: int64): void {
 			if (isObjectCell(handle)) {
 				const t = objectCellClass(handle);
 				for (let i = t.kinds.length - 1; i >= 0; i -= 1) {
+					if (t.placement.held.length > 0 && isInlineField(t, i)) {
+						vmReleaseInlineHeld(vm, c, t, i);
+						continue;
+					}
 					if (holdsBox(t, i)) {
 						const held = objectCellFieldValue(vm.arrayHeap, handle, i);
 						if (holdsCount(held.kind)) {
@@ -5766,7 +5782,10 @@ function vmReleaseByPlan(vm: RaiserVM, handle: int64, plans: RaiserCopyPlan[], p
 		const laid = heapObjectLaidCount(vm.objectHeap, handle);
 		const count = heapObjectFieldCount(vm.objectHeap, handle);
 		for (let f = count - 1; f >= 0; f -= 1) {
-			if (f < laid && isInlineField(classType, f)) continue;
+			if (f < laid && isInlineField(classType, f)) {
+				if (classType.placement.held.length > 0 && isObjectCell(handle)) vmReleaseInlineHeld(vm, seqCellOf(handle), classType, f);
+				continue;
+			}
 			const held = heapObjectFieldValueAt(vm.arrayHeap, vm.objectHeap, handle, f);
 			if (!holdsCount(held.kind)) continue;
 			if (f < laid && classType.uncounted[f]) continue;
@@ -6006,7 +6025,7 @@ function vmLoadTyped(vm: RaiserVM, ia: int32, ptr: RaiserValue): void {
 	const kind = ptr.floatVal as int64;
 	const at = addressOfHandle(ptr.intVal);
 	const cls = ia & 7;
-	if (cls != CLS_WORD && cls != CLS_FLOAT && cls != CLS_BOOL) { vmError(vm, `internal: a typed address is read into a Word, Float or Bool register, not ${cls as RaiserRegClass}`); return; }
+	if (cls != CLS_WORD && cls != CLS_FLOAT && cls != CLS_BOOL && !(cls == CLS_REF && kind == (MemKind.Ptr as int64))) { vmError(vm, `internal: a typed address is read into a Word, Float or Bool register, or a string handle into a Ref register, not ${cls as RaiserRegClass}`); return; }
 	when (mode != "danger") {
 		const why = vmAddressRefusal(vm, 0, at, kindWidth(kind), false, "LoadDeref");
 		if (why != "") { vmError(vm, why); return; }
@@ -6019,7 +6038,7 @@ function vmStoreTyped(vm: RaiserVM, ptr: RaiserValue, ic: int32): void {
 	const kind = ptr.floatVal as int64;
 	const at = addressOfHandle(ptr.intVal);
 	const cls = ic & 7;
-	if (cls != CLS_WORD && cls != CLS_FLOAT && cls != CLS_BOOL) { vmError(vm, `internal: a typed address is written from a Word, Float or Bool register, not ${cls as RaiserRegClass}`); return; }
+	if (cls != CLS_WORD && cls != CLS_FLOAT && cls != CLS_BOOL && !(cls == CLS_REF && kind == (MemKind.Ptr as int64))) { vmError(vm, `internal: a typed address is written from a Word, Float or Bool register, or a string handle from a Ref register, not ${cls as RaiserRegClass}`); return; }
 	when (mode != "danger") {
 		const why = vmAddressRefusal(vm, 0, at, kindWidth(kind), true, "StoreDeref");
 		if (why != "") { vmError(vm, why); return; }
@@ -11922,7 +11941,7 @@ test "a typed address is a location LoadDeref reads and StoreDeref writes with t
 test "AssignInPlace swaps the bytes of an inline field with its source's and frees the source" {
 	const word = RaiserRegClass.Word;
 	const holder = createClassType("Holder", -1, [], ["a", "p"], [word, word]);
-	setClassPlacement(holder, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 12], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
+	setClassPlacement(holder, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 12], held: [], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
 	const main = mainWithClasses([
 		raiserABC(RaiserOpcode.NewObject, 0, 1, 0),
 		raiserABC(RaiserOpcode.NewObject, 1, 1, 0),

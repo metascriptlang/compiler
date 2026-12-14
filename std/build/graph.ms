@@ -644,6 +644,16 @@ export interface TestOptions {
 	maxRss?: number;
 }
 
+// The test binary of an entry, linked and not run (`msc test --tests-no-exec`); hand it to runArtifact to run it.
+export function testExecutable(o: TestOptions): Executable {
+	const made = new Executable(o.entry, host(), o.optimize ?? Optimize.Debug, [], null, o.compiler ?? null);
+	made.kind = "test";
+	made.maxRss = o.maxRss ?? 0;
+	if (o.testsInDir ?? false) addCompileText(made, "--tests-in-dir");
+	for (const arg of o.args ?? []) addCompileText(made, arg);
+	return made;
+}
+
 export function test(o: TestOptions): Command {
 	const compiler = o.compiler ?? null;
 	const c = compiler == null ? systemCommand([mscExe(), "test"]) : runArtifact(compiler, ["test"]);

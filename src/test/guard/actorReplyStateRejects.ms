@@ -5,7 +5,8 @@
 //
 // WHAT IT CATCHES: a reply of the actor's own state: a class field, a nullable class field, an
 //   array field, a local alias of a field, a fallback between two of its fields, a fresh local the
-//   actor also stored, and a generic method whose replies no per-type check reaches. The caller
+//   actor also stored, a field moved out while another field still holds the same object, and a
+//   generic method whose replies no per-type check reaches. The caller
 //   would then write what the actor reads, from another thread.
 //
 // RED MEANS: one of the shapes compiled. Accepted neighbours: actorReplyCopiesRun.ms.
@@ -22,6 +23,7 @@
 // GUARD-CHECK-FAIL the reply of 'refs' may cross to the caller while the actor still reaches it
 // GUARD-CHECK-FAIL the reply of 'holder' may cross to the caller while the actor still reaches it
 // GUARD-CHECK-FAIL the reply of 'pushedState' may cross to the caller while the actor still reaches it
+// GUARD-CHECK-FAIL the reply of 'taken' may cross to the caller while the actor still reaches it — 'this.last' is reached through 'this'
 // GUARD-CHECK-FAIL actor method 'echo' is generic, so the reply of each instance cannot be checked before it crosses to the caller
 
 import { stop, ExitReason } from "std/actor";
@@ -67,6 +69,10 @@ actor Scene {
 		const n = new Node();
 		this.last = n;
 		return n; // GUARD-REFUSED
+	}
+	taken(): Node | null {
+		this.top = this.last!;
+		return move this.last; // GUARD-REFUSED
 	}
 }
 

@@ -3,6 +3,10 @@ import { dirname, resolve } from "std/fs/path";
 
 const root = path("../..").resolved();
 
+// A compiler the graph builds stands in the store, where no std or runtime lies beside it, so a command that runs one
+// names this tree's for it
+export const treeLibDir = root;
+
 // A compiler beside this tree's std and runtime reads them; one elsewhere reads its own. Compared lexically: a symlinked tree reads as outside, which keeps the slower, safe choice.
 export function runsAtRoot(running: string, at: string = root): boolean {
 	return dirname(resolve(running, root)) == resolve(at, root);

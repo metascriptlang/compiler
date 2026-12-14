@@ -140,12 +140,22 @@ export function setHostRuntimeDir(root: string): void {
 	_hostRuntimeDir = root == "" ? "" : canonicalRootDir(root);
 }
 
+export const LIB_DIR_ENV = "MSC_LIB_DIR";
+
+export function namedLibDirProblem(): string {
+	const named = env.get(LIB_DIR_ENV);
+	if (named == "" || exists(join(named, "std/core/system/index.ms"))) return "";
+	return `${LIB_DIR_ENV}=${named}: no std/core/system/index.ms under it; name the directory that holds std/ and runtime/`;
+}
+
 // Find the compiler root directory (the one containing std/).
 // Walks up from the running executable, then from argv[0] (resolved via $PATH if bare),
 // then falls back to cwd(). A bare argv[0] looked up on PATH can name another install
 // than the one running, which then compiles against that install's std.
 export function resolveRuntimeDir(): string {
 	if (_hostRuntimeDir != "") return _hostRuntimeDir;
+	const named = env.get(LIB_DIR_ENV);
+	if (named != "") return canonicalRootDir(named);
 	if (execPath != "") {
 		const fromExe = runtimeDirFrom(execPath);
 		if (fromExe != "") return fromExe;

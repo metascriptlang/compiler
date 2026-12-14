@@ -115,6 +115,7 @@ import "./drc/lock";
 import "./drc/ledger";
 import "./drc/stat";
 import "./heap/pages";
+import "./heap/regionIndex";
 import "./numLitConv";
 when (hcr && c) {
 	import "../../hcr/threadVars";
@@ -376,6 +377,9 @@ extern function msDropDefer(owner: Ptr<void>, fn: Ptr<void>, resume: int32): voi
 
 @compilerFunc
 extern function msOrcDisown(p: Ptr<void>): void;
+
+@compilerFunc
+extern function msOrcDisownRo(p: Ptr<void>): void;
 
 @compilerFunc @builtin("OrcDisownValue")
 extern function msOrcDisownValue(value: Ptr<void>): void;
@@ -773,6 +777,9 @@ extern function msClosureTrace(c: () => void, env: Ptr<void>): void;
 
 @compilerFunc
 extern function msClosureDisown(c: () => void): void;
+
+@compilerFunc
+extern function msClosureDisownRo(c: () => void): void;
 
 @compilerFunc
 function msSetCard32(v: uint32): int32 {
@@ -1315,6 +1322,10 @@ extern function msBlockSameData(a: Ptr<void>, b: Ptr<void>): boolean;
 extern function msBlockSumOf(acc: int64, sum: int64, sub: boolean): int64;
 @compilerFunc
 extern function msBlockMagnitude(bits: int64): int64;
+@compilerFunc
+extern function msTermMagnitudeU32(v: int64): uint32;
+@compilerFunc
+extern function msTermMagnitudeU64(v: int64): uint64;
 @compilerFunc
 extern function msBlockProductFits(ma: uint32, mb: uint32): boolean;
 @compilerFunc

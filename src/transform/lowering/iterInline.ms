@@ -2677,7 +2677,9 @@ function foreignLeaf(sym: Symbol, st: LeafState): Node | null {
 	const origin = sym.instantiatedFrom != null ? sym.instantiatedFrom : sym;
 	if (st.inlining.reloadable.includes(sym.modulePath) || st.inlining.reloadable.includes(origin.modulePath)) return null;
 	const key = offerKey(sym);
-	return key != null ? st.inlining.leaves.get(key) : null;
+	if (key == null) return null;
+	recordBodyRead(sym.modulePath);
+	return st.inlining.leaves.get(key);
 }
 
 function inlineLeafCalls(node: Node, st: LeafState): Node {

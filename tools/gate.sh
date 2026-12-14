@@ -524,6 +524,9 @@ TIERS="src/test/c/index.ms src/test/c/core.ms src/test/cSlow/index.ms src/test/j
 SHARDED_TIERS="src/test/cSlow/index.ms src/test/handoff/index.ms"
 SLOW_TIERS="src/test/cSlow/index.ms src/test/handoffSlow/index.ms"
 CORE_TIERS="src/test/c/core.ms src/test/js/core.ms src/test/handoff/core.ms src/test/lang/core.ms"
+JOINED_TIER=src/test/core.ms
+JOINED_MEMBERS="$CORE_TIERS src/test/checker3pass/index.ms src/test/fmt/index.ms src/test/helpers.ms src/test/crypto/index.ms"
+joined_csv=""
 TEST_SHARDS=${GATE_TEST_SHARDS:-3}
 
 guard_probe_names() {
@@ -552,6 +555,25 @@ test_jobs() {
     printf '%s -\n' "$f"
   done
 }
+
+# the kept members of the joined tier compile as one test binary: their jobs become its one job, where the first stood
+joined_jobs() { awk -v m=" $JOINED_MEMBERS " -v j="$JOINED_TIER" 'index(m, " " $1 " ") { if (!d++) print j " -"; next } { print }'; }
+
+# joined_tiers KEEP: the members the joined binary tests, comma-joined, when KEEP holds only some; empty when it holds them all
+joined_tiers() {
+  local t kept="" n=0 all=0
+  for t in $JOINED_MEMBERS; do
+    all=$((all + 1))
+    grep -qxF "$t" "$1" 2>/dev/null || continue
+    n=$((n + 1)); kept="${kept:+$kept,}$t"
+  done
+  [ "$n" -eq "$all" ] || printf '%s' "$kept"
+}
+
+member_filter() { case $1 in */index.ms | */core.ms) printf '/%s/' "${1%/*}" ;; *) printf '/%s > ' "$1" ;; esac; }
+
+# the --tests-filter of each member joined_csv keeps, one a line, for a joined binary run directly
+joined_filter_args() { local t; for t in ${joined_csv//,/ }; do printf -- '--tests-filter=%s\n' "$(member_filter "$t")"; done; }
 
 full_tier() { printf '%s' "${1%core.ms}index.ms"; }
 
@@ -1318,15 +1340,18 @@ triage_eligible() {
   done
 }
 
-# names main slice runs: the names that are not the slice's, each with its evidence
+# lane names main slice main-finished slice-finished: a red is main's when one finished rerun of main shows it, and not the
+# slice's when fewer than two finished reruns of the slice show it
 triage_judge() {
-  local name m s
+  local name s m sl fm fs
   while IFS= read -r name; do
-    m=$(grep -cxF -- "$name" "$2"); s=$(grep -cxF -- "$name" "$3")
-    if [ "$m" -gt 0 ]; then printf '%s\tred on main %s/%s\n' "$name" "$m" "$4"
-    elif [ "$s" -lt 2 ]; then printf '%s\tred %s/%s on this candidate, 0/%s on main\n' "$name" "$s" "$4" "$4"
+    s=$(triage_subject "$1" "$name")
+    m=$(grep -cxF -- "$name" "$3"); sl=$(grep -cxF -- "$name" "$4")
+    fm=$(grep -cxF -- "$s" "$5"); fs=$(grep -cxF -- "$s" "$6")
+    if [ "$m" -gt 0 ]; then printf '%s\tred on main %s/%s\n' "$name" "$m" "$fm"
+    elif [ "$sl" -lt 2 ]; then printf '%s\tred %s/%s on this candidate, 0/%s on main\n' "$name" "$sl" "$fs" "$fm"
     fi
-  done <"$1"
+  done <"$2"
 }
 
 copy_vendor() {
@@ -1385,7 +1410,7 @@ reruns_through_graph() {
 triage_side() (
   local lane=$1 tree=$2 cmp=$3 bld=$4 runs=$6 out=$7 csv i log rc f graph=0 list="$7.tsanlist"
   csv=$(while IFS= read -r f; do triage_subject "$lane" "$f"; done <"$5" | sort -u | paste -sd, -)
-  : >"$out"; : >"$out.unran"
+  : >"$out"; : >"$out.finished"; : >"$out.timedout"
   if through_graph "$lane"; then
     graph=1
     if [ "$lane" = tsan ] && [ "$tree" != "$TOP" ]; then
@@ -1436,26 +1461,34 @@ triage_side() (
       esac
     ) >"$log" 2>&1; rc=$?
     fi
+    if grep -q '^TIMEOUT after ' "$log"; then
+      printf 'triage: run %s in %s timed out after %s\n' "$i" "$tree" "$(sed -n 's/^TIMEOUT after \([0-9]*s\).*/\1/p' "$log" | head -1)" | tee -a "$out.timedout"
+      continue
+    fi
     (TOP=$tree; reds_of "$lane" "$log" "$rc") >"$log.reds"
     if [ "$rc" -ne 0 ] && [ ! -s "$log.reds" ]; then printf 'triage: run %s in %s: exit %s with no named failure\n' "$i" "$tree" "$rc"; return 1; fi
     for f in ${csv//,/ }; do
-      grep -F -- "$f" "$log" >/dev/null || { printf 'triage: run %s in %s never ran %s\n' "$i" "$tree" "$f"; echo "$f" >>"$out.unran"; }
+      if grep -F -- "$f" "$log" >/dev/null; then echo "$f" >>"$out.finished"; else printf 'triage: run %s in %s never ran %s\n' "$i" "$tree" "$f"; fi
     done
     cat "$log.reds" >>"$out"
   done
 )
 
-# lane triage unran: the names of triage whose subject some rerun never ran; a name absent from both sides' reds would
-# otherwise be judged "red 0/N on this candidate" and leave the slice, while it never ran at all (q1127214452-rtx)
-triage_unran() {
-  local f
-  while IFS= read -r f; do triage_subject "$1" "$f" | grep -qxF -f "$3" && printf '%s\n' "$f"; done <"$2"
+# lane names main-finished slice-finished: the names whose subject ran in fewer than two finished reruns on a side, which
+# stay the slice's: a name absent from both sides' reds would otherwise be judged "red 0/N on this candidate" and leave the
+# slice while it never ran at all (q1127214452-rtx), and a run that timed out is no evidence (q1213231934-mac)
+triage_short() {
+  local name s
+  while IFS= read -r name; do
+    s=$(triage_subject "$1" "$name")
+    [ "$(grep -cxF -- "$s" "$3")" -ge 2 ] && [ "$(grep -cxF -- "$s" "$4")" -ge 2 ] || printf '%s\n' "$name"
+  done <"$2"
 }
 
 # lane: moves the new reds that are not the slice's from $OUT/<lane>.new to $OUT/<lane>.notyours
 triage_lane() {
   local lane=$1 n d slice main limit=$TRIAGE_LIMIT cache
-  : >"$OUT/$lane.notyours"; rm -f "$OUT/$lane.judged" "$OUT/$lane.unran" "$OUT/$lane.notyours.cached" "$OUT/$lane.tri.main" "$OUT/$lane.tri.slice"
+  : >"$OUT/$lane.notyours"; rm -f "$OUT/$lane.judged" "$OUT/$lane.unjudged" "$OUT/$lane.notyours.cached" "$OUT/$lane.tri.main" "$OUT/$lane.tri.slice"
   [ "$record" -eq 0 ] && [ "$release" -eq 0 ] && [ "${GATE_TRIAGE:-1}" != 0 ] || return 0
   case "$TRIAGE_LANES" in *" $lane "*) ;; *) return 0 ;; esac
   triage_eligible "$lane" <"$OUT/$lane.new" >"$OUT/$lane.triage"
@@ -1481,14 +1514,14 @@ triage_lane() {
   wait "$slice"; slice=$?; wait "$main"; main=$?
   rm -rf "$d/out/corpus" "$d/out/hcr" "$d.lock"
   if [ "$slice" -ne 0 ] || [ "$main" -ne 0 ]; then say "  triage: a rerun could not judge ($OUT/$lane.triage.log), so the new reds stay the slice's"; return 0; fi
-  sort -u "$OUT/$lane.tri.slice.unran" "$OUT/$lane.tri.main.unran" | grep . >"$OUT/$lane.unran"
-  if [ -s "$OUT/$lane.unran" ]; then
-    triage_unran "$lane" "$OUT/$lane.triage" "$OUT/$lane.unran" >"$OUT/$lane.unjudged"
-    say "  triage: a rerun never ran $(paste -sd' ' "$OUT/$lane.unran"), so $(grep -c . "$OUT/$lane.unjudged" | tr -d ' ') red(s) of it stay the slice's"
+  cat "$OUT/$lane.tri.slice.timedout" "$OUT/$lane.tri.main.timedout" | while IFS= read -r n; do say "  $n"; done
+  triage_short "$lane" "$OUT/$lane.triage" "$OUT/$lane.tri.main.finished" "$OUT/$lane.tri.slice.finished" >"$OUT/$lane.unjudged"
+  if [ -s "$OUT/$lane.unjudged" ]; then
+    say "  triage: $(while IFS= read -r n; do triage_subject "$lane" "$n"; done <"$OUT/$lane.unjudged" | sort -u | paste -sd' ' -) finished fewer than two reruns on a side, so $(grep -c . "$OUT/$lane.unjudged" | tr -d ' ') red(s) of it stay the slice's"
     grep -vxF -f "$OUT/$lane.unjudged" "$OUT/$lane.triage" >"$OUT/$lane.triage.next"; mv "$OUT/$lane.triage.next" "$OUT/$lane.triage"
   fi
   [ -z "$cache" ] || [ ! -f "$OUT/$lane.tri.main" ] || sort -u "$OUT/$lane.tri.main" >>"$cache"
-  triage_judge "$OUT/$lane.triage" "$OUT/$lane.tri.main" "$OUT/$lane.tri.slice" "$TRIAGE_RUNS" >>"$OUT/$lane.notyours"
+  triage_judge "$lane" "$OUT/$lane.triage" "$OUT/$lane.tri.main" "$OUT/$lane.tri.slice" "$OUT/$lane.tri.main.finished" "$OUT/$lane.tri.slice.finished" >>"$OUT/$lane.notyours"
   : >"$OUT/$lane.judged"
   cut -f1 "$OUT/$lane.notyours" | grep -vxF -f - "$OUT/$lane.new" >"$OUT/$lane.new.next"
   mv "$OUT/$lane.new.next" "$OUT/$lane.new"
@@ -1510,8 +1543,13 @@ triage_self_test() (
   printf '%s\n' 'onMain [c]' 'once [c]' 'twice [c]' 'never [c]' >"$d/names"
   printf '%s\n' 'onMain [c]' >"$d/main"
   printf '%s\n' 'once [c]' 'twice [c]' 'twice [c]' 'onMain [c]' >"$d/slice"
-  got=$(triage_judge "$d/names" "$d/main" "$d/slice" 3 | cut -f1 | paste -sd'|' -)
-  [ "$got" = 'onMain [c]|once [c]|never [c]' ] || { echo "FAIL triage: judged not the slice's '$got', want onMain, once, never"; bad=1; }
+  printf '%s\n' onMain once twice never onMain once twice never >"$d/finished"
+  got=$(triage_judge corpus "$d/names" "$d/main" "$d/slice" "$d/finished" "$d/finished" | paste -sd'|' -)
+  [ "$got" = $'onMain [c]\tred on main 1/2|once [c]\tred 1/2 on this candidate, 0/2 on main|never [c]\tred 0/2 on this candidate, 0/2 on main' ] \
+    || { echo "FAIL triage: judged not the slice's '$got', want onMain, once, never, each over its two finished runs"; bad=1; }
+  printf '%s\n' onMain once onMain once >"$d/once"
+  got=$(triage_short corpus "$d/names" "$d/finished" "$d/once" | paste -sd'|' -)
+  [ "$got" = 'twice [c]|never [c]' ] || { echo "FAIL triage: a name that finished fewer than two reruns on a side stays unjudged: '$got'"; bad=1; }
   mkdir -p "$d/tree/out/corpus"; echo 'only=' >"$d/tree/out/corpus/threaded.txt"; printf '%s\n' 'p1 [c]' >"$d/new"
   printf '#!/bin/bash\necho "only=$MSCORPUS_ONLY" >out/corpus/threaded.txt\necho "  ✗ FAIL p1 [c] exit 1"\nexit 1\n' >"$d/bld"; chmod +x "$d/bld"
   triage_side san "$d/tree" "$d/bld" "$d/bld" "$d/new" 1 "$d/tri" >/dev/null
@@ -1539,9 +1577,12 @@ triage_self_test() (
     || { echo "FAIL triage: an hcr rerun of two names, the first red, judged '$(cat "$d/hcrTri" 2>/dev/null)', want hcrFirst with hcrSecond run"; bad=1; }
   printf '%s\n' 'guardRed [drc]' 'inRunner' >"$d/guardNew"
   printf '#!/bin/bash\necho "FAIL guardRed [drc]: still red"\nexit 1\n' >"$d/guard"; chmod +x "$d/guard"
-  got=$(triage_side guard "$d/tree" "$d/guard" "$d/guard" "$d/guardNew" 1 "$d/guardTri" >/dev/null; echo "rc=$?|$(paste -sd, "$d/guardTri")|$(paste -sd, "$d/guardTri.unran")|$(triage_unran guard "$d/guardNew" "$d/guardTri.unran" | paste -sd, -)")
-  [ "$got" = 'rc=0|guardRed [drc]|inRunner|inRunner' ] \
-    || { echo "FAIL triage: a guard rerun that never runs one name still judges the others and keeps that one the slice's: $got"; bad=1; }
+  got=$(triage_side guard "$d/tree" "$d/guard" "$d/guard" "$d/guardNew" 1 "$d/guardTri" >/dev/null; echo "rc=$?|$(paste -sd, "$d/guardTri")|$(paste -sd, "$d/guardTri.finished")")
+  [ "$got" = 'rc=0|guardRed [drc]|guardRed' ] \
+    || { echo "FAIL triage: a guard rerun that never runs one name still judges the others and counts only what ran: $got"; bad=1; }
+  printf '#!/bin/bash\nmkdir -p out/reruns\nprintf "FAIL guardRed [drc]: red\\nTIMEOUT after 400s, process tree killed\\n\\nSECS=400\\nRC=137\\nEND\\n" >out/reruns/guard.1.log\nprintf "FAIL guardRed [drc]: red\\n\\nSECS=9\\nRC=1\\nEND\\n" >out/reruns/guard.2.log\n' >"$d/graphGuard"; chmod +x "$d/graphGuard"
+  got=$(GATE_GRAPH_LANES=guard GRAPH_RUN=7 TRIAGE_LIMIT=1200 triage_side guard "$d/tree" /cand "$d/graphGuard" "$d/guardNew" 2 "$d/timedTri" 2>&1 | grep -c 'triage: run 1 in .* timed out after 400s'; echo "|$(paste -sd, "$d/timedTri")|$(paste -sd, "$d/timedTri.finished")|$(grep -c . "$d/timedTri.timedout")")
+  [ "$got" = $'1\n|guardRed [drc]|guardRed|1' ] || { echo "FAIL triage: a rerun that timed out is named and counts for nothing: $got"; bad=1; }
   return $bad
 )
 
@@ -2375,12 +2416,15 @@ lane_cmd() {
 
 GRAPH_RUN="$(date +%s).$$"
 GRAPH_LANES="boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests toolchain tools tsan wasmmix"
-GRAPH_LANES_WINDOWS="boundary build cache crypto guard suite tests toolchain"
+GRAPH_LANES_WINDOWS="boundary build cache corpus crypto fmt guard lsp san solana suite tests toolchain tools"
 graph_lanes_default() {
   [ "$3" -eq 0 ] || return 0
   case "$1" in Linux) printf '%s' "$GRAPH_LANES" ;; Darwin) printf '%s' "${GRAPH_LANES/ tsan/}" ;; MINGW*|MSYS*|CYGWIN*) printf '%s' "$GRAPH_LANES_WINDOWS" ;; esac
 }
 through_graph() { case " ${GATE_GRAPH_LANES:-} " in *" $1 "*) return 0 ;; esac; return 1; }
+# A part the host's memory pressure killed runs again; one its time limit killed exits 137 too, prints TIMEOUT after, and would
+# only time out again: the c tier did, to the lane limit, on d87 and on iter-fusion's Mac land (2026-12-14).
+killed_for_memory() { case "$(cat "$1.rc" 2>/dev/null)" in 137|143) ! grep -q '^TIMEOUT after ' "$1" ;; *) return 1 ;; esac; }
 
 graph_lane_log() {
   local dir=$1 lane=$2 f prc rc=0 seen=0 shard
@@ -2453,6 +2497,25 @@ lane_nodes_in() {
   printf '%s\n' "$out" | awk -v states=" $* " '{ i = index($0, "- lane "); if (i == 0) next; split(substr($0, i + 7), w, " "); if (w[2] != "" && index(states, " " w[2] " ")) s = s (s == "" ? "" : ",") w[1] } END { print s }'
 }
 
+failure_tail() {
+  sed $'s/\x1b\\[[0-9;]*m//g' | awk -v count="$1" -v shown=20 '
+    { l[NR] = $0 }
+    END {
+      n = NR; while (n > 0 && l[n] == "") n--
+      from = n > count ? n - count : 0
+      for (i = 1; i <= from; i++) {
+        if (index(l[i], "error") != 1) continue
+        if (++errors > shown) continue
+        kept[++k] = l[i]
+        if (i < from && l[i + 1] ~ /^[ \t]*-->/) kept[++k] = l[i + 1]
+      }
+      if (k) printf "---- error lines above the last %d lines\n", count
+      for (i = 1; i <= k; i++) print kept[i]
+      if (errors > shown) printf "---- %d more error line(s) not shown\n", errors - shown
+      for (i = from + 1; i <= n; i++) print l[i]
+    }'
+}
+
 # graph_build NODES: the build of the lanes' nodes with the caller's `more` options
 graph_build() {
   env -u NO_COLOR -u FORCE_COLOR "$BUILDER" build --colors=off "-Dlanes=$1" "-Dsubject=$CAND" "-DlaneLimit=$LANE_LIMIT" "-DtestMode=$(test_mode)" ${more[@]+"${more[@]}"} lanes 2>&1
@@ -2466,6 +2529,7 @@ run_lane_through_graph() {
     tools)
       nodes=$(tools_nodes | sort -u | paste -sd, -)
       [ -n "$nodes" ] || return 0 ;;
+    tests.core) more=("-DtestShards=$TEST_SHARDS"); [ -z "$joined_csv" ] || more+=("-DjoinedTiers=$joined_csv") ;;
     tests.*) more=("-DtestShards=$TEST_SHARDS") ;;
     suite) [ -z "$suite_skip" ] || more=("-DsuiteSkip=$suite_skip") ;;
     corpus|san|tsan)
@@ -2501,10 +2565,10 @@ run_lane_through_graph() {
       [ -z "$note" ] || printf '%s\n' "$note"
       [ "$rc" -eq 0 ] || return "$rc"
     else rm -rf "$red"; fi
-    printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s failed\n' "$lane"; return 1
+    printf '%s\n' "$out" | failure_tail 40; printf 'graph: the build of lane %s failed\n' "$lane"; return 1
   }
   dir=$(printf '%s\n' "$out" | sed -n 's/^.*Built lanes → //p' | tail -1)
-  [ -n "$dir" ] && [ -d "$dir" ] || { printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s named no log directory\n' "$lane"; return 1; }
+  [ -n "$dir" ] && [ -d "$dir" ] || { printf '%s\n' "$out" | failure_tail 40; printf 'graph: the build of lane %s named no log directory\n' "$lane"; return 1; }
   graph_dir=$dir
   case "$lane" in suite|tests.*) record_test_peak "$lane" "$out" ;; esac
   graph_lane_log "$dir" "$lane"
@@ -2534,7 +2598,7 @@ graph_lane_self_test() (
   got="$(test_node src/index.ms) $(test_node src/test/helpers.ms --tests-in-dir) $(test_node src/test/js/index.ms --tests-in-dir) $(test_node src/test/c/index.ms --tests-in-dir --tests-shard=2/3)"
   [ "$got" = "suite tests.helpers tests.js tests.c2" ] || { printf 'FAIL graph lanes: the node of a test job: %s\n' "$got"; bad=1; }
   got="$(graph_lanes_default Linux 0 0)|$(graph_lanes_default Darwin 0 0)|$(graph_lanes_default MINGW64_NT-10.0 0 0)|$(graph_lanes_default Linux 1 0)|$(graph_lanes_default Linux 0 1)|$(graph_lanes_default Darwin 1 1)"
-  [ "$got" = "$GRAPH_LANES|boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests toolchain tools wasmmix|boundary build cache crypto guard suite tests toolchain|$GRAPH_LANES||" ] || { printf 'FAIL graph lanes: the default by platform and mode: %s\n' "$got"; bad=1; }
+  [ "$got" = "$GRAPH_LANES|boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests toolchain tools wasmmix|boundary build cache corpus crypto fmt guard lsp san solana suite tests toolchain tools|$GRAPH_LANES||" ] || { printf 'FAIL graph lanes: the default by platform and mode: %s\n' "$got"; bad=1; }
   OUT=$d
   printf 'tools\ttools/gate.sh\ntools\ttools/gate.ms\nbuild\ttools/release.sh\ntools\ttools/wt.sh\ntools\ttools/managedToolchain/archiveTest.ms\ntools\ttools/managedToolchain/archiveBatchContractTest.ms\ntools\ttools/gone.sh\ntools\tsrc/test/js/declarationBundlers/run.mjs\n' >"$d/why"
   got=$(tools_nodes | tr '\n' ' ')
@@ -2550,7 +2614,12 @@ graph_lane_self_test() (
     || { printf 'FAIL graph lanes: a test job killed through the graph: %s\n' "$got"; bad=1; }
   test_one_through_graph cand src/test/c/index.ms "$d/c.part" --tests-in-dir --tests-shard=0/3
   grep -qx 'ran tests.c0 with 1 argument(s)' "$d/c.part" || { printf 'FAIL graph lanes: the second run of a killed test job is a plain run of its node: %s\n' "$(sed -n 2p "$d/c.part")"; bad=1; }
-  rm -f "$d"/c.part*
+  printf 'gate: test job=c.part\nok\n\nTIMEOUT after 5400s, process tree killed\n(exit 137)\n' >"$d/t.part"; echo 137 >"$d/t.part.rc"
+  printf 'gate: test job=m.part\n(exit 137)\n' >"$d/m.part"; echo 137 >"$d/m.part.rc"
+  printf 'gate: test job=f.part\nFAIL x\n' >"$d/f.part"; echo 1 >"$d/f.part.rc"
+  ! killed_for_memory "$d/t.part" && killed_for_memory "$d/m.part" && ! killed_for_memory "$d/f.part" \
+    || { printf 'FAIL graph lanes: only a 137 with no TIMEOUT after line is a memory kill that runs again\n'; bad=1; }
+  rm -f "$d"/c.part* "$d"/[tmf].part*
   through_graph lsp && through_graph boundary && ! through_graph ls && ! through_graph suite \
     || { printf 'FAIL graph lanes: lsp and boundary are named, ls and suite are not\n'; bad=1; }
   printf 'one\nEND\nFAIL first: broke\n\nSECS=3\nRC=0\nEND\n' >"$d/boundary.a.log"
@@ -3442,11 +3511,10 @@ run_test_lane() {
       part=$(part_of suite src/index.ms)
       suite_skip=$(suite_skip_file)
       with_test_binary ticketed_test suite with_slot "$one" "$BUILDER" src/index.ms "$part" ${suite_skip:+"--tests-skip-from=$suite_skip"}
-      case "$(cat "$part.rc" 2>/dev/null)" in
-        137|143)
-          printf 'gate: %s was killed under host memory pressure; running it again once the RAM holds it\n' "${part##*/}"
-          with_test_binary ticketed_test suite with_slot "$one" "$BUILDER" src/index.ms "$part" ${suite_skip:+"--tests-skip-from=$suite_skip"} ;;
-      esac ;;
+      if killed_for_memory "$part"; then
+        printf 'gate: %s was killed under host memory pressure; running it again once the RAM holds it\n' "${part##*/}"
+        with_test_binary ticketed_test suite with_slot "$one" "$BUILDER" src/index.ms "$part" ${suite_skip:+"--tests-skip-from=$suite_skip"}
+      fi ;;
     tests)
       jobs=$(test_jobs)
       if [ -z "$lanes_arg" ] && [ "$release" -eq 0 ] && [ "$record" -eq 0 ] && tier_select; then :
@@ -3455,12 +3523,16 @@ run_test_lane() {
       fi
       tier_scope
       [ ! -f "$OUT/tier/keep" ] || jobs=$(awk -v k="$OUT/tier/keep" 'BEGIN { while ((getline l < k) > 0) w[l] = 1 } w[$1] { print }' <<<"$jobs")
+      joined_csv=$(joined_tiers "$OUT/tier/keep")
+      jobs=$(joined_jobs <<<"$jobs")
       local ticket
+      local -a extra=()
       while read -r f shard; do
         [ -n "$f" ] || continue
         if [ "$shard" = - ]; then
           ticket=$(test_ticket "$(test_node "$f")")
-          { with_slot "$one" "$CAND" "$f" "$(part_of tests "$f")" --tests-in-dir; rm -f "$ticket"; } &
+          extra=(); [ "$f" != "$JOINED_TIER" ] || [ "$one" != test_one ] || mapfile -t extra < <(joined_filter_args)
+          { with_slot "$one" "$CAND" "$f" "$(part_of tests "$f")" --tests-in-dir ${extra[@]+"${extra[@]}"}; rm -f "$ticket"; } &
         else
           ticket=$(test_ticket "$(test_node "$f" - "--tests-shard=$shard")")
           { with_slot "$one" "$CAND" "$f" "$(part_of tests "$f.$shard")" --tests-in-dir "--tests-shard=$shard"; rm -f "$ticket"; } &
@@ -3470,10 +3542,11 @@ run_test_lane() {
       while read -r f shard; do
         [ -n "$f" ] || continue
         if [ "$shard" = - ]; then part=$(part_of tests "$f"); else part=$(part_of tests "$f.$shard"); fi
-        case "$(cat "$part.rc" 2>/dev/null)" in 137|143) ;; *) continue ;; esac
+        killed_for_memory "$part" || continue
         printf 'gate: %s was killed under host memory pressure; running it again once the RAM holds it\n' "${part##*/}"
         if [ "$shard" = - ]; then
-          ticketed_test "$(test_node "$f")" with_slot "$one" "$CAND" "$f" "$part" --tests-in-dir
+          extra=(); [ "$f" != "$JOINED_TIER" ] || [ "$one" != test_one ] || mapfile -t extra < <(joined_filter_args)
+          ticketed_test "$(test_node "$f")" with_slot "$one" "$CAND" "$f" "$part" --tests-in-dir ${extra[@]+"${extra[@]}"}
         else
           ticketed_test "$(test_node "$f" - "--tests-shard=$shard")" with_slot "$one" "$CAND" "$f" "$part" --tests-in-dir "--tests-shard=$shard"
         fi
@@ -3882,7 +3955,7 @@ shadow_verdict() {
     cp "$OUT/$lane.log" "$d/" 2>/dev/null
     [ ! -f "$OUT/$lane.judged" ] || { cp "$OUT/$lane.tri.main" "$d/$lane.reruns.main"; cp "$OUT/$lane.tri.slice" "$d/$lane.reruns.slice"; } 2>/dev/null
     [ ! -s "$OUT/$lane.notyours.cached" ] || cut -f1 "$OUT/$lane.notyours.cached" >"$d/$lane.reruns.cached"
-    [ ! -s "$OUT/$lane.unran" ] || cp "$OUT/$lane.unran" "$d/$lane.reruns.unran"
+    [ ! -f "$OUT/$lane.judged" ] || { cp "$OUT/$lane.tri.main.finished" "$d/$lane.reruns.main.finished"; cp "$OUT/$lane.tri.slice.finished" "$d/$lane.reruns.slice.finished"; } 2>/dev/null
   done
   env -u NO_COLOR -u FORCE_COLOR "$CAND" build tools/gate.ms --output="$d/verdict$EXE_SUFFIX" >"$d/build.txt" 2>&1 \
     || { say "gate: shadow verdict: tools/gate.ms did not build ($d/build.txt)"; return 0; }

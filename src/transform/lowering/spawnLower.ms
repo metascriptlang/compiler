@@ -6,7 +6,7 @@
 // C runtime can store them as void* in msFuture.value.
 
 import { Node, NodeKind, NodeFlag, SourceLocation, CallExprData, ArrowFunctionData, FunctionExprData, BlockStmtData, ReturnStmtData, IfStmtData, WhileStmtData, ForOfStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, ObjectLiteralData, IdentifierData, Type, TypeKind, TypeFlag, SymbolKind, DeclKind, createNode, BuiltinKind } from "../../ast/node";
-import { createFunction, createPtr, voidType, isAwaitable, awaitedType, literalBase, skipModifier, unwrapRefNullUnion, isAtomicRef, copyTypeShallow, withoutReadonlyView, isReadonlyView } from "../../checker/types";
+import { createFunction, createPtr, voidType, isAwaitable, awaitedType, literalBase, skipModifier, unwrapRefNullUnion, isAtomicRef, copyTypeShallow, withoutReadonlyView, isReadonlyView, isReadonlyArray, isSendableFunction } from "../../checker/types";
 import { returnsView } from "../../checker/effects";
 import { GcMode } from "../../checker/context";
 import { TransformContext, freshOwnedSym, newLoweredSym } from "../context";
@@ -147,12 +147,21 @@ function isCountedRefTo(t: Type | null): boolean {
 	return ref != null && ref.kind == TypeKind.Ref && !isAtomicRef(ref) && !(ref.sym != null && ref.sym.symbolKind == SymbolKind.Actor);
 }
 
+// NIM-REF AN-40: a Readonly or Sendable value may be an immortal const, whose header the Ro flavor leaves unwritten.
 export function disownStmt(value: Node, t: Type | null, loc: SourceLocation): Node {
 	const bare = skipModifier(t);
-	const proc = bare != null && bare.kind == TypeKind.Function ? "msClosureDisown"
+	const proc = bare != null && bare.kind == TypeKind.Function ? (isSendableFunction(bare) ? "msClosureDisownRo" : "msClosureDisown")
 		: bare != null && isHeldInline(bare) && !isCountedRefTo(bare) ? "msOrcDisownValue"
+		: bare != null && reachedThroughView(bare) ? "msOrcDisownRo"
 		: "msOrcDisown";
 	return makeExprStmt(makeCall(runtimeRef(proc, loc), [value], loc), loc);
+}
+
+export const DISOWN_PROCS = ["msOrcDisown", "msOrcDisownRo", "msOrcDisownValue", "msClosureDisown", "msClosureDisownRo"];
+
+function reachedThroughView(t: Type): boolean {
+	const ref = unwrapRefNullUnion(t);
+	return isReadonlyView(t) || isReadonlyArray(t) || isReadonlyView(ref) || isReadonlyArray(ref);
 }
 
 function prependStmts(fn: Node, stmts: Node[], loc: SourceLocation): void {

@@ -4,11 +4,11 @@ import {
 } from "std/build";
 import { CORE_TIERS, fullTier, SLOW_TIERS, testJobs, tierArgs, TIERS } from "../gate/lanes";
 import { msc } from "./compiler";
-import { candidate, positiveOption } from "./laneGraph";
+import { candidate, positiveOption, withCandidateLibDir } from "./laneGraph";
 import { needsCandidate, SPAWNS_A_COMPILER, TIER_SUBJECTS } from "./tierSubjects";
-import { readAtRunTime, repoPath, runsAtRoot, sources } from "./paths";
+import { readAtRunTime, repoPath, runsAtRoot, sources, treeLibDir } from "./paths";
 
-export const test = runArtifact(msc, ["test"], { expectExitCode: 0, inputs: sources });
+export const test = runArtifact(msc, ["test"], { expectExitCode: 0, inputs: sources, env: { MSC_LIB_DIR: treeLibDir } });
 export function suiteCommand(compiler: Arg, flags: string[] = []): Arg[] {
 	const command: Arg[] = [compiler, "test"];
 	for (const flag of flags) command.push(flag);
@@ -17,14 +17,17 @@ export function suiteCommand(compiler: Arg, flags: string[] = []): Arg[] {
 }
 
 export const suite = systemCommand(suiteCommand(candidate), {
-	env: { MSC: candidate },
+	env: withCandidateLibDir({ MSC: candidate }),
 	expectExitCode: 0,
 	inputs: sources,
 });
 
 export function tierNode(compiler: Executable | null, entry: LazyPath, args: string[], readAtRun: LazyPath[]): Command {
 	const c = runTest(compiler == null ? { entry, testsInDir: true, args } : { entry, testsInDir: true, compiler, args });
-	if (compiler != null) c.setEnvironmentVariable("MSC", compiler);
+	if (compiler != null) {
+		c.setEnvironmentVariable("MSC", compiler);
+		c.setEnvironmentVariable("MSC_LIB_DIR", treeLibDir);
+	}
 	for (const p of readAtRun) c.addFileInput(p);
 	return c;
 }
@@ -88,9 +91,9 @@ export const guardShards = positiveOption(
 const shards: BuildNode[] = [];
 for (let i: int32 = 0; i < guardShards; i++) {
 	shards.push(systemCommand([mscExe(), "run", "--target=raiser", "src/test/guard/run.ms"], {
-		env: { MSC: msc, GUARD_SHARD: `${i}/${guardShards}` },
+		env: { MSC: msc, GUARD_SHARD: `${i}/${guardShards}`, MSC_LIB_DIR: treeLibDir },
 	}));
 }
 export const guard = step({ description: "every lifecycle guard", inputs: shards });
-export const fmt = runArtifact(msc, ["run", "src/test/fmt/run.ms"]);
-export const lsp = runArtifact(msc, ["run", "--target=raiser", "src/test/lsp/run.ms"], { env: { MSC: msc } });
+export const fmt = runArtifact(msc, ["run", "src/test/fmt/run.ms"], { env: { MSC_LIB_DIR: treeLibDir } });
+export const lsp = runArtifact(msc, ["run", "--target=raiser", "src/test/lsp/run.ms"], { env: { MSC: msc, MSC_LIB_DIR: treeLibDir } });

@@ -153,7 +153,7 @@ export function vmStructPlacement(layouts: VmLayouts, shape: Type, kinds: Raiser
 	if (cached != null) return cached.size < 0 ? null : cached;
 	const placed = buildStructPlacement(layouts, shape, kinds, maybeValues, inline);
 	const built = placed == null && base != null ? extendPacked(base, kinds.length) : placed;
-	layouts.placements.set(shape, built != null ? built : { offsets: [], mems: [], maybePresent: [], extents: [], size: -1 });
+	layouts.placements.set(shape, built != null ? built : { offsets: [], mems: [], maybePresent: [], extents: [], held: [], size: -1 });
 	return built;
 }
 
@@ -162,6 +162,7 @@ function extendPacked(base: VmPlacement, count: number): VmPlacement {
 	const mems = base.mems.slice();
 	const maybePresent = base.maybePresent.slice();
 	const extents = base.extents.slice();
+	const held = base.held.slice();
 	let at = (base.size + 7) & ~7;
 	for (let i = offsets.length; i < count; i += 1) {
 		offsets.push(at);
@@ -170,7 +171,7 @@ function extendPacked(base: VmPlacement, count: number): VmPlacement {
 		extents.push(0);
 		at += 8;
 	}
-	return { offsets, mems, maybePresent, extents, size: at };
+	return { offsets, mems, maybePresent, extents, held, size: at };
 }
 
 export function isScalarClass(cls: RaiserRegClass): boolean {
@@ -183,7 +184,20 @@ export function structPlacementFits(layouts: VmLayouts, shape: Type, kinds: Rais
 	return buildStructPlacement(layouts, shape, kinds, maybeValues, inline) != null;
 }
 
-// A field marked inline holds a struct of scalars in the cell itself, `sizeof` bytes from its C offset, in a Word slot that no slot opcode reads.
+function heldStringOffsets(tg: TargetInfo, t: Type, at: int32, out: int32[]): void {
+	const body = stripped(t);
+	if (body.kind == TypeKind.String) {
+		out.push(at);
+		return;
+	}
+	if (body.kind != TypeKind.Struct) return;
+	for (let i = 0; i < body.typeChildren.length; i += 1) {
+		if (storesNothing(body, body.typeChildren[i])) continue;
+		heldStringOffsets(tg, body.typeChildren[i], at + offsetOfField(tg, body, body.typeNames[i]), out);
+	}
+}
+
+// A field marked inline holds a struct of scalars and strings in the cell itself, `sizeof` bytes from its C offset, in a Word slot that no whole-slot opcode reads.
 function buildStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegClass[], maybeValues: RaiserRegClass[], inline: boolean[]): VmPlacement | null {
 	const tg = layouts.target;
 	if (shape.typeNames.length != kinds.length || shape.typeChildren.length != kinds.length || maybeValues.length != kinds.length) return null;
@@ -192,6 +206,7 @@ function buildStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegC
 	const mems: MemKind[] = [];
 	const maybePresent = noMaybeFields(kinds.length);
 	const extents = noExtents(kinds.length);
+	const held: int32[] = [];
 	let end: int32 = 0;
 	let maxAlign: int32 = 1;
 	for (let i = 0; i < kinds.length; i += 1) {
@@ -209,6 +224,9 @@ function buildStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegC
 			offsets.push(offset);
 			mems.push(MemKind.Block);
 			extents[i] = width;
+			const before = held.length;
+			heldStringOffsets(tg, child, offset, held);
+			if (held.length > before && offset + width > MAX_PLACE_OFFSET + 1) return null;
 			continue;
 		}
 		if (isScalarClass(maybeValues[i])) {
@@ -227,5 +245,5 @@ function buildStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegC
 	}
 	const size = keepsOmitted ? (end == 0 ? 0 : (end + maxAlign - 1) & ~(maxAlign - 1)) : sizeOfType(tg, shape);
 	if (size < 0 || (keepsOmitted ? maxAlign : alignOfType(tg, shape)) > 8) return null;
-	return { offsets, mems, maybePresent, extents, size };
+	return { offsets, mems, maybePresent, extents, held, size };
 }

@@ -1358,8 +1358,9 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 	for (const a of fnArgs) linkFunctionValue(w, s, a, params, assigned, d);
 	const fresh = freshLocals(w, s, d);
 	if (isHookOfReceiver(w, s, params)) fresh.add(params![0]);
+	const frame = frameStructLocals(d);
 	for (const t of targets) {
-		writeTarget(w, s, t, params, inCtor, fresh);
+		if (!storesIntoFrame(t, frame)) writeTarget(w, s, t, params, inCtor, fresh);
 		const captured = capturedLocalWritten(t, d);
 		if (captured != null) addSlot(s, capturedSlot(captured));
 	}
@@ -1629,6 +1630,28 @@ function appendThroughCell(w: WriteEffects, s: WriteSummary, pair: Node, params:
 	const named = makeIdentResolved(sym, pair.location);
 	named.nodeType = sym.symbolType;
 	return !freshBase(named, fresh) && !ownsItsBuffer(named, params) && isArrayStorage(named.nodeType) && addSlot(s, appendSlot(w, named));
+}
+
+function heldInline(t: Type | null): boolean {
+	return t != null && t.kind != TypeKind.Var && t.kind != TypeKind.Ref && t.kind != TypeKind.Ptr && t.kind != TypeKind.Sink && t.kind != TypeKind.Lent && isValueStruct(holderType(t));
+}
+
+function frameStructLocals(d: LocalDefs): HashSet<Symbol> {
+	const frame = new HashSet<Symbol>();
+	for (const sym of d.syms) {
+		if (isLocal(sym) && !d.spoiled.has(sym) && heldInline(sym.symbolType)) frame.add(sym);
+	}
+	return frame;
+}
+
+function storesIntoFrame(target: Node, frame: HashSet<Symbol>): boolean {
+	let t = skipConvDfa(target);
+	if (t.kind != NodeKind.MemberExpr) return false;
+	while (t.kind == NodeKind.MemberExpr) {
+		t = skipConvDfa((t.data as MemberExprData).object);
+		if (!heldInline(t.nodeType)) return false;
+	}
+	return t.kind == NodeKind.Identifier && t.resolvedSym != null && frame.has(t.resolvedSym!);
 }
 
 function freshBase(n: Node, fresh: HashSet<Symbol> | null): boolean {

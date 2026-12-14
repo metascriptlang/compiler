@@ -8,10 +8,10 @@ import {
 	RaiserArrayHeap, RaiserObjectHeap, createArrayHeap, createStructHeap, heapAllocString, heapStringText, heapAllocArray, heapAllocArrayOf, heapAllocObject, heapAllocBox, heapBoxHandles, heapBoxValue, heapBoxRc,
 	heapArrayPush, rcIncref, rcDecref, objectFieldCount, fieldNameAt, fieldValueAt, arrayHoldsHandles, arrayHeldCount, arrayHeldAt, stringBytesHandles, heapStringHandles, heapSeqHandles, heapObjectCellHandles, raiserInt, objectCellClass, objectCellFieldValue, objectCellRawSlot, stringHandleRc,
 	heapArrayIsView, heapArrayRc, makeHandle, createClassType, objectCellHandle, holdsCount, isObjectCell, seqCellOf, heapObjectSetField, raiserNil,
-	holdsBox, isInlineField, setClassPlacement, rcDecIsLast, rcFreeHandle,
+	holdsBox, isInlineField, inlineHeld, handleValue, setClassPlacement, rcDecIsLast, rcFreeHandle, rcDecrefHandle, RaiserClassType,
 } from "./value";
 import { MemKind, noMaybeFields } from "./layout";
-import { liveCellBlocks } from "./memory";
+import { liveCellBlocks, ld64, st64 } from "./memory";
 import { RaiserRegClass, regClassLetter } from "./bytecode";
 import { objectCellNew, objectCellSetSlot } from "./objectCell";
 import { seqBase, seqClass, seqLen, seqLoad, seqPush, seqDynKind, seqDynBits } from "./vmSeq";
@@ -88,6 +88,12 @@ function cellFieldRef(arr: RaiserArrayHeap, handle: int64, f: int32): RaiserValu
 	return box != 0 ? { kind: RaiserValueKind.Box, intVal: box, floatVal: 0.0 } : raiserNil();
 }
 
+function inlineStrings(handle: int64, f: int32): RaiserValue[] {
+	const strings: RaiserValue[] = [];
+	for (const part of inlineHeld(objectCellClass(handle), f)) strings.push(handleValue(ld64(seqCellOf(handle) + (part as int64))));
+	return strings;
+}
+
 function namesNoLiveItem(known: HashMap<int64, boolean>, word: int64): boolean {
 	if (word == 0 || known.has(word)) return false;
 	const tag = handleTag(word);
@@ -114,7 +120,11 @@ function itemRefs(arr: RaiserArrayHeap, obj: RaiserObjectHeap, handle: int64, ou
 	match (handleHeapKind(handle)) {
 		RaiserHeapKind.Seq => {
 			if (isObjectCell(handle)) {
-				for (let f = 0; f < objectCellClass(handle).kinds.length; f += 1) if (!cellFieldBorrows(handle, f)) out.push(cellFieldRef(arr, handle, f));
+				for (let f = 0; f < objectCellClass(handle).kinds.length; f += 1) {
+					if (cellFieldBorrows(handle, f)) continue;
+					out.push(cellFieldRef(arr, handle, f));
+					for (const held of inlineStrings(handle, f)) out.push(held);
+				}
 			} else if (heapArrayIsView(arr, handle)) {
 				out.push(raiserArray(seqBase(seqCellOf(handle))));
 			} else if (arrayHoldsHandles(arr, handle)) {
@@ -213,7 +223,11 @@ export function ledgerAudit(arr: RaiserArrayHeap, obj: RaiserObjectHeap, roots: 
 	}
 	for (const handle of cellHandles) {
 		const kinds = objectCellClass(handle).kinds;
-		for (let f = 0; f < kinds.length; f += 1) if (!cellFieldBorrows(handle, f)) tallyRef(tally, cellFieldRef(arr, handle, f), `cell ${objectCellClass(handle).name}#${handle} field ${f}`);
+		for (let f = 0; f < kinds.length; f += 1) {
+			if (cellFieldBorrows(handle, f)) continue;
+			tallyRef(tally, cellFieldRef(arr, handle, f), `cell ${objectCellClass(handle).name}#${handle} field ${f}`);
+			for (const held of inlineStrings(handle, f)) tallyRef(tally, held, `cell ${objectCellClass(handle).name}#${handle} field ${f}`);
+		}
 	}
 	for (let i = 0; i < obj.objects.length; i += 1) {
 		if (freeObjects[i]) continue;
@@ -450,11 +464,30 @@ test "the audit skips a field laid inline in a cell and accepts the cell, which 
 	const arr = createArrayHeap();
 	const obj = createStructHeap();
 	const holder = createClassType("Holder", -1, [], ["a", "p"], [RaiserRegClass.Word, RaiserRegClass.Word]);
-	setClassPlacement(holder, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 12], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
+	setClassPlacement(holder, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 12], held: [], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
 	const cell = objectCellNew(arr.mem, holder, 1);
 	const root = raiserObject(objectCellHandle(cell));
 	assert ledgerAudit(arr, obj, [root], "program") == "", ledgerAudit(arr, obj, [root], "program");
 	assert rcDecIsLast(arr, obj, objectCellHandle(cell));
 	rcFreeHandle(arr, obj, objectCellHandle(cell));
+	assert liveCellBlocks(arr.mem).length == 0;
+}
+
+function namedHolder(): RaiserClassType {
+	const holder = createClassType("NamedHolder", -1, [], ["a", "t"], [RaiserRegClass.Word, RaiserRegClass.Word]);
+	setClassPlacement(holder, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 24], held: [8], size: 32 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
+	return holder;
+}
+
+test "the audit counts the string an inline field holds as one holder of that string, and the cell frees it" {
+	const arr = createArrayHeap();
+	const obj = createStructHeap();
+	const cell = objectCellNew(arr.mem, namedHolder(), 1);
+	const name = heapAllocString(arr, "kept");
+	st64(cell + 8, name.intVal);
+	const root = raiserObject(objectCellHandle(cell));
+	assert ledgerAudit(arr, obj, [root], "program") == "", ledgerAudit(arr, obj, [root], "program");
+	assert ledgerAudit(arr, obj, [root, name], "program").includes("counts 1 holders but 2 hold it at program end");
+	rcDecrefHandle(arr, obj, objectCellHandle(cell));
 	assert liveCellBlocks(arr.mem).length == 0;
 }

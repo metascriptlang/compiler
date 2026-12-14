@@ -28,7 +28,7 @@ import {
 	makeIdentResolved, makeTypedIdentResolved, makeBlock, makeExprStmt, makeCall, makeVarDecl,
 	makeReturn, makeAssign, makeTryFinally, makeNull, makeMember, makeConditional, makeHiddenAddr, makeHiddenDeref, makeIf, makeFnDecl, runtimeRef, makeCallResolved, makeBool, isRuntimeProcCall, isRuntimeProcSym,
 } from "../transform/util";
-import { RcInfo, RcKind, isFreshExpr, noRcInfo } from "./classify";
+import { RcInfo, RcKind, isFreshExpr, noRcInfo, raiserCellFieldCounted } from "./classify";
 import {
 	DrcContext, DrcScope, VarInfo, noSym,
 	createDrcContext, pushScope, popScope, currentScope, scopeDepth,
@@ -37,7 +37,7 @@ import {
 	addPre,
 	testStringRc, classifyRc,
 } from "./scope";
-import { AliasKind, aliases, deepAliases, isAnalysableFieldAccess, getRootSym, isUnionProjection, isUnionSlotLocation, collectWrites, readsAnyOf } from "./alias";
+import { AliasKind, aliases, deepAliases, isAnalysableFieldAccess, getRootSym, isUnionProjection, isUnionSlotLocation, collectWrites, readsAnyOf, skipConvDfa } from "./alias";
 import { inferCursors } from "./cursors";
 import { isViewType, withoutReadonlyView, createPtr } from "../checker/types";
 import { calledRoutineType, isViewCall, returnsView, runsVisibleBody } from "../checker/effects";
@@ -498,7 +498,8 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	// Recurse on callee
 	cd.callee = processNode(cd.callee, dctx, DrcMode.Normal);
 	if (calleeToCopy(dctx.writes, node, dctx.callerDefs)) cd.callee = keepArgumentAlive(cd.callee, dctx, node);
-	if ((dctx.ctx.raiserBackend && borrowedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) || unownedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) {
+	const cellFieldReceiver = dctx.ctx.raiserBackend && node.flags.has(NodeFlag.ExtCall) && !node.flags.has(NodeFlag.ExtStatic) && cd.callee.kind == NodeKind.MemberExpr && raiserCellFieldCounted(skipConvDfa((cd.callee.data as MemberExprData).object));
+	if ((dctx.ctx.raiserBackend && borrowedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) || cellFieldReceiver || unownedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) {
 		const md = cd.callee.data as MemberExprData;
 		md.object = keepArgumentAlive(md.object, dctx, node);
 	}
@@ -529,6 +530,7 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	let borrows = false;
 	const lent = cloneForCall(dctx.writes, node, dctx.callerDefs);
 	const keepAlive = borrowedArgsToCopy(dctx.writes, node, dctx.callerDefs);
+	const byAddress = dctx.ctx.raiserBackend ? argsByAddress(node) : [];
 	refuseKeptWritableViews(dctx.writes, node, keepAlive, dctx.callerDefs);
 	const keepHolder = addressedHoldersToKeep(dctx.writes, node, dctx.callerDefs);
 	const marks: Node[] = [];
@@ -553,7 +555,14 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 		dctx.handOverInto = argMode != DrcMode.SinkArg ? null : ctorCallee != null && dctx.ctorReceiver != null ? ctorArgHolder(cd.arguments[i], dctx.ctorReceiver.symbolType, dctx) : intoReceiver;
 		cd.arguments[i] = processNode(cd.arguments[i], dctx, argMode);
 		dctx.handOverInto = outerHandOver;
-		if (argMode == DrcMode.Normal && keepAlive[i]) cd.arguments[i] = wholeView ? keepWholeViewAlive(cd.arguments[i], dctx, node) : keepArgumentAlive(cd.arguments[i], dctx, node);
+		const cellField = dctx.ctx.raiserBackend && !byAddress[i] && raiserCellFieldCounted(skipConvDfa(cd.arguments[i]));
+		if (argMode == DrcMode.Normal && cellField && cd.arguments[i].kind == NodeKind.HiddenDeref) {
+			const copied = passCopyToSink(cd.arguments[i], dctx, false);
+			if (copied !== cd.arguments[i] && copied.resolvedSym != null) {
+				registerVar(dctx, classifyRc(cd.arguments[i].nodeType, dctx), false, copied.resolvedSym);
+				cd.arguments[i] = copied;
+			}
+		} else if (argMode == DrcMode.Normal && (keepAlive[i] || cellField)) cd.arguments[i] = wholeView ? keepWholeViewAlive(cd.arguments[i], dctx, node) : keepArgumentAlive(cd.arguments[i], dctx, node);
 		if (keepHolder[i]) keepHolderAlive(cd.arguments[i], dctx, node);
 		marks.push(markOperandEnd(dctx, node.location));
 	}
@@ -1633,7 +1642,7 @@ function genSink(stmt: Node, dest: Node, destSym: Symbol | null, rhs: Node, rcIn
 		flags: int32, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node {
 	// IsDecl / IsReturn: no old value to destroy — raw assign (Reference: nkFastAsgn optimization)
 	const replacesZeroCell = (flags & MOC_IS_DECL) != 0 && (flags & MOC_IS_FIELD) != 0 && dctx.ctx.raiserBackend
-		&& (rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array);
+		&& rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(dest.nodeType);
 	if (((flags & MOC_IS_DECL) != 0 && !replacesZeroCell) || (flags & MOC_IS_RETURN) != 0) {
 		return stmt;
 	}
@@ -1854,6 +1863,10 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 		},
 		// Field/element access → analysable + last-read = move, else = copy
 		NodeKind.MemberExpr | NodeKind.ArrayAccess | NodeKind.HiddenDeref => {
+			if (dctx.ctx.raiserBackend && raiserCellFieldCounted(rhs)) {
+				if ((flags & MOC_IS_DECL) != 0) (stmt.data as VariableDeclData).initializer = makeNull(loc);
+				return genCopy(stmt, dest, destSym, rhs, rcInfo, flags, dctx, loc);
+			}
 			const srcOwns = rhs.nodeType != null && classifyRc(rhs.nodeType, dctx).needsCleanup;
 			const sourceRc = ownRcOrDest(rhs.nodeType, rcInfo, dctx);
 			if (srcOwns && sourceRc.wasMovedFn != null && isLastReadFieldSafe(rhs, idx, stmts, dctx)) {
@@ -2600,7 +2613,7 @@ function processVarDecl(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext
 	// (e.g., `const d = node.data as Variant`). If not registered as cursor, field
 	// accesses through it (d.field) won't be recognized as borrows, allowing
 	// field-level moves that corrupt the aliased parent object.
-	const isCursor = isCursorSym(stmt.resolvedSym);
+	const isCursor = isCursorSym(stmt.resolvedSym) && !(dctx.ctx.raiserBackend && d.initializer != null && raiserCellFieldCounted(skipConvDfa(d.initializer)));
 
 	// Pass resolvedSym so generateCleanup emits destroy/wasMoved with the correct symbol.
 	// This lets the C codegen resolve same-named variables in different scopes to unique C names.
@@ -2802,6 +2815,12 @@ function storeInto(stmt: Node, bd: BinaryExprData, rcInfo: RcInfo, flags: int32,
 	return stored;
 }
 
+function fieldStoreFlags(firstWrite: boolean, dest: Node, rcInfo: RcInfo, dctx: DrcContext): int32 {
+	if (!firstWrite) return MOC_IS_FIELD;
+	const sinkOwnsTheStore = dctx.ctx.raiserBackend && (rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array);
+	return sinkOwnsTheStore && !sinkRunsUserOnMove(dest.nodeType) ? MOC_IS_FIELD : MOC_IS_FIELD | MOC_IS_DECL;
+}
+
 function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node {
 	const bd = (stmt.data as ExprStmtData).expr.data as BinaryExprData;
 	// reference parity (sameLocation): self-assignment removal — x = x is a no-op
@@ -2812,7 +2831,6 @@ function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcCont
 	}
 	const firstWriteOfOwnedLocation = (stmt.data as ExprStmtData).expr.flags.has(NodeFlag.FirstWrite)
 		&& bd.left.kind != NodeKind.HiddenDeref;
-	const fieldFlags = firstWriteOfOwnedLocation ? MOC_IS_FIELD | MOC_IS_DECL : MOC_IS_FIELD;
 
 	// Member assignment: obj.field = expr
 	if (bd.left.kind == NodeKind.MemberExpr) {
@@ -2822,7 +2840,7 @@ function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcCont
 			return stmt;
 		}
 		bd.left = stabilizeLocation(bd.left, dctx);
-		return storeInto(stmt, bd, rcInfo, fieldFlags, idx, stmts, dctx, loc);
+		return storeInto(stmt, bd, rcInfo, fieldStoreFlags(firstWriteOfOwnedLocation, bd.left, rcInfo, dctx), idx, stmts, dctx, loc);
 	}
 
 	// Array index assignment: arr[i] = expr
@@ -2833,7 +2851,7 @@ function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcCont
 			return stmt;
 		}
 		bd.left = stabilizeLocation(bd.left, dctx);
-		return storeInto(stmt, bd, rcInfo, fieldFlags, idx, stmts, dctx, loc);
+		return storeInto(stmt, bd, rcInfo, fieldStoreFlags(firstWriteOfOwnedLocation, bd.left, rcInfo, dctx), idx, stmts, dctx, loc);
 	}
 
 	if (bd.left.kind == NodeKind.HiddenDeref) {

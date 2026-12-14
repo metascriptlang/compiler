@@ -36,7 +36,7 @@ import {
 import { linkExternsToExports } from "./exportLink";
 import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads, swapLoopWrites, projectLoopWrites } from "./statements";
 import { bodyIsErrorBlind } from "../../checker/raises";
-import { compilePackedExpr, compileExpr, staticCalleeIndex, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature, wordAddressNode } from "./expressions";
+import { compilePackedExpr, compileExpr, staticCalleeIndex, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature, wordAddressNode, isCountedInlineSlot, zeroInlineCountedSlot, isCountedInline } from "./expressions";
 import { createLegacyEntry, locationResult } from "./packedCalls";
 import { packedSlotShapeOf, countedSlotShapeOf } from "./valueCopy";
 import { createVmLayouts } from "./layout";
@@ -45,11 +45,11 @@ import { HiddenDerefData, HiddenStdConvData, ArrayAccessData, ReturnStmtData, Ca
 import { skipModifier, TypeVisitSet, typeKey, isSinkTypeForParam } from "../../checker/types";
 import { isFrameOwnershipCall, countedBlockHook } from "./drcLower";
 import { raiserCountedBlockEligible } from "../../analyzer/classify";
-import { emitZeroValue, allocFor, regClassOf, zeroScalar, fieldInst, layoutOf, slotKindsOf, addressedStructOf, isInlineSlot } from "./valueCopy";
+import { emitZeroValue, allocFor, regClassOf, zeroScalar, fieldInst, layoutOf, slotKindsOf, addressedStructOf, addressedRefTo, isInlineSlot } from "./valueCopy";
 import { registerCoreParsers } from "../../parser/statements/core";
 import { checkProgram } from "../../checker/checkPass";
 import { lowerStaticFieldReads } from "../../transform/lowering/staticLower";
-import { lowerLentFirst, lentFirstLocation, lentFirstClass } from "./lentFirst";
+import { lowerLentFirst, lentFirstLocation, lentFirstClass, lentFirstParam } from "./lentFirst";
 import { ctorBodiesOnDemand, isCtorSignature } from "../../checker/ctorRoutine";
 import { transformForRaiser } from "../../transform/raiserLowering";
 import { CallInlining } from "../../transform/lowering/iterInline";
@@ -315,6 +315,24 @@ function passesToCountedBlock(scan: CountedScan, call: CallExprData, id: Node): 
 	return found;
 }
 
+// The argument `arg` of the call sits in a by-address position of its callee: a `ref`, `out` or borrowed parameter of a struct the
+// Raiser holds by its address, or the lent-first parameter, so the callee reads and writes the local's frame block through its address.
+function passesByAddress(scan: CountedScan, call: CallExprData, arg: Node): boolean {
+	const fnType = skipModifier(call.callee.nodeType);
+	if (fnType == null || fnType.kind != TypeKind.Function || fnType.typeChildren.length != call.arguments.length) return false;
+	const at = call.arguments.indexOf(arg);
+	if (at < 0) return false;
+	return addressedRefTo(scan.s, fnType.typeChildren[at]) != null || at == 0 && lentFirstLocation(scan.s, fnType) && lentFirstParam(fnType) != null && addressedStructOf(scan.s, lentFirstParam(fnType)) != null;
+}
+
+// The conversion `node` makes a `Ptr` of a struct the Raiser holds by its address, or a `Ptr<void>`, out of the address of a local.
+function isAddressPointer(scan: CountedScan, node: Node): boolean {
+	const t = skipModifier(node.nodeType);
+	if (t == null || t.kind != TypeKind.Ptr || t.typeReturn == null) return false;
+	const pointee = skipModifier(t.typeReturn);
+	return pointee != null && (pointee.kind == TypeKind.Void || addressedStructOf(scan.s, pointee) != null);
+}
+
 function isParam(scan: CountedScan, id: Node): boolean {
 	return id.resolvedSym != null && scan.selfParams.includes(id.resolvedSym);
 }
@@ -336,13 +354,17 @@ function admitsCountedUse(id: Node, up: Node[], scan: CountedScan): boolean {
 		if (d.operator == "=" && d.left.kind == NodeKind.Identifier && d.right.kind == NodeKind.Identifier && d.left.resolvedSym == d.right.resolvedSym) return grand != null && grand.kind == NodeKind.ExprStmt;
 		return d.operator == "=" && d.left == id && !isParam(scan, id) && (d.right.kind == NodeKind.ObjectLiteral || d.right.kind == NodeKind.CallExpr && callReturnsCountedBlock(scan, d.right.data as CallExprData)) && grand != null && grand.kind == NodeKind.ExprStmt;
 	}
+	if (parent.kind == NodeKind.TypeAssertion) return isAddressPointer(scan, parent);
 	if (parent.kind == NodeKind.HiddenAddr) {
+		if (grand != null && grand.kind != NodeKind.CallExpr) return isAddressPointer(scan, grand);
 		if (grand == null || grand.kind != NodeKind.CallExpr) return false;
 		const call = grand.data as CallExprData;
 		const hook = countedBlockHook(call);
+		if (hook == 0) return call.callee != parent && !isParam(scan, id) && passesByAddress(scan, call, parent);
 		if (hook == 3) {
 			if (call.arguments[0] == parent && isParam(scan, id)) return false;
 			const other = unwrapAddr(call.arguments[call.arguments[0] == parent ? 1 : 0]);
+			if (call.arguments[0] == parent && other.kind == NodeKind.MemberExpr && isCountedInline(scan.s, other)) return true;
 			return other.kind == NodeKind.Identifier && other.resolvedSym != null && candidates.has(other.resolvedSym);
 		}
 		if (call.arguments[0] == parent) {
@@ -489,7 +511,9 @@ function storeZeroFields(s: RaiserCompState, thisReg: int32, thisType: Type | nu
 	for (let ci = 0; ci < classBody.length; ci += 1) {
 		if (classBody[ci].kind == NodeKind.PropertyDecl) {
 			const pd = classBody[ci].data as PropertyDeclData;
-			if (pd.propIsStatic || isInlineSlot(s, thisType, layoutOf(thisType).indexOf(pd.propName)) || fresh && zeroedByNewObject(s, thisType, pd.propName, classBody[ci].nodeType)) continue;
+			const slot = layoutOf(thisType).indexOf(pd.propName);
+			if (!pd.propIsStatic && isCountedInlineSlot(s, thisType, slot)) zeroInlineCountedSlot(s, thisReg, thisType, slot);
+			if (pd.propIsStatic || isInlineSlot(s, thisType, slot) || fresh && zeroedByNewObject(s, thisType, pd.propName, classBody[ci].nodeType)) continue;
 			const fieldReg = emitZeroValue(s, classBody[ci].nodeType);
 			const nameIdx = addConst(s, raiserConstString(pd.propName));
 			emitInst(s, fieldInst(s, thisType, pd.propName, RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, thisReg, nameIdx, fieldReg));

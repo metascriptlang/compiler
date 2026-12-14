@@ -164,7 +164,22 @@ function replyScope(ctx: CheckerContext): FreshScope {
 		moveNames: [],
 		table: null,
 		buildsAlone: (site: Node): boolean => (site.kind == NodeKind.NewExpr ? newEffect(ctx.dispatchRegistry, site, Effect.SideEffect) : callEffect(ctx.dispatchRegistry, site, Effect.SideEffect)) == null,
+		movesAlone: (mv: Node): boolean => {
+			if (movesOutOfThis(mv)) followMoveRoot(ctx, mv, mv.location, []);
+			return true;
+		},
 	};
+}
+
+function replyValueScope(ctx: CheckerContext, result: Node, method: string): FreshScope {
+	const s = replyScope(ctx);
+	s.movesAlone = (mv: Node): boolean => {
+		if (!movesOutOfThis(mv)) return true;
+		const label = followMoveRoot(ctx, mv, mv.location, [])!;
+		rewordSoleOwnerAsReply(ctx, label, method, mv.location);
+		return true;
+	};
+	return s;
 }
 
 function sharedReplyPart(ctx: CheckerContext, n: Node | null, result: Node, method: string): Node | null {
@@ -191,7 +206,7 @@ function sharedReplyPart(ctx: CheckerContext, n: Node | null, result: Node, meth
 		},
 		NodeKind.CallExpr when (p.resolvedSym != null && (p.resolvedSym!.builtinKind == BuiltinKind.ResultOk || p.resolvedSym!.builtinKind == BuiltinKind.ResultErr)) =>
 			firstSharedReplyPart(ctx, (p.data as CallExprData).arguments, result, method),
-		_ => isFreshValue(p, replyScope(ctx)) ? null : p,
+		_ => isFreshValue(p, replyValueScope(ctx, result, method)) ? null : p,
 	};
 }
 
@@ -331,7 +346,7 @@ function recordActorMove(ctx: CheckerContext, mv: Node): void {
 			return;
 		}
 		if (!isFreshValue(arg, replyScope(ctx))) {
-			addError(ctx, "cannot move this value: it is not the sole owner — it is not a fresh value (a literal, `new`, `move`, or a call whose receiver and arguments are fresh); only a value nothing else can reach may cross to the actor" + SOLE_OWNER_TAG, mv.location.line, mv.location.column);
+			addError(ctx, "cannot move this value: it is not the sole owner — it is not a fresh value (a literal, `new`, a `move` of a sole owner, or a call whose receiver and arguments are fresh); only a value nothing else can reach may cross to the actor" + SOLE_OWNER_TAG, mv.location.line, mv.location.column);
 		}
 		return;
 	}
@@ -2803,6 +2818,7 @@ interface OwnerWalk {
 	at: SourceLocation;
 	declared: boolean;
 	reported: boolean;
+	chain: Symbol[];
 }
 
 function enclosingBody(ctx: CheckerContext): Node | null {
@@ -2919,25 +2935,41 @@ function requireFresh(rhs: Node | null, what: string, w: OwnerWalk): void {
 			requireNoSideEffect(site, w);
 			return true;
 		},
+		movesAlone: (mv: Node): boolean => {
+			if (w.reported) return true;
+			const before = w.ctx.errors.length;
+			const followed = followMoveRoot(w.ctx, mv, w.at, w.chain) != null;
+			if (w.ctx.errors.length > before) w.reported = true;
+			return followed;
+		},
 	};
 	if (rhs == null || w.reported) return;
-	if (followMovedSource(rhs, w)) return;
 	if (isFreshValue(rhs, scope)) return;
-	reportNotSoleOwner(w, what + " at " + rhs.location.line + ":" + rhs.location.column + " is not a fresh value (a literal, `new`, `move`, or a call whose receiver and arguments are fresh)");
+	reportNotSoleOwner(w, what + " at " + rhs.location.line + ":" + rhs.location.column + " is not a fresh value (a literal, `new`, a `move` of a sole owner, or a call whose receiver and arguments are fresh)");
 }
 
-// `move a` hands over a's graph, so the receiver is the sole owner only when `a` was: the check
-// follows the chain to the source binding, whose own escapes before the move are refused.
-function followMovedSource(rhs: Node, w: OwnerWalk): boolean {
-	const p = peelView(rhs);
-	if (p.kind != NodeKind.MoveExpr) return false;
-	const arg = peelHidden((p.data as MoveExprData).moveArg);
-	const src = arg.kind == NodeKind.Identifier ? arg.resolvedSym : null;
-	if (src == null || src == w.sym || !typeCarriesRef(src.symbolType)) return false;
-	const before = w.ctx.errors.length;
-	checkMoveSoleOwner(w.ctx, src, [], p, w.at);
-	if (w.ctx.errors.length > before) w.reported = true;
-	return true;
+// `move a` and `move a.b` hand over a's graph or a part of it, so the moved value is the sole owner only when `a`
+// was: the check follows the move to its root binding, whose own escapes before the move are refused. Returns the
+// label of what moves, or null when the operand has no root binding to follow. A binding already on the chain is
+// being walked, which reports its escapes.
+function followMoveRoot(ctx: CheckerContext, mv: Node, at: SourceLocation, chain: Symbol[]): string | null {
+	const arg = peelOperand((mv.data as MoveExprData).moveArg);
+	const root = moveRoot(mv);
+	const src = root != null ? root.resolvedSym : null;
+	if (src == null) return null;
+	const label = root == arg ? src.name : describeExpr(arg);
+	if (!chain.includes(src)) checkMoveSoleOwner(ctx, src, [], mv, at, root == arg ? "" : label, chain);
+	return label;
+}
+
+function moveRoot(mv: Node): Node | null {
+	const arg = peelOperand((mv.data as MoveExprData).moveArg);
+	return arg.kind == NodeKind.Identifier ? arg : pathRoot(arg);
+}
+
+function movesOutOfThis(mv: Node): boolean {
+	const root = moveRoot(mv);
+	return root != null && root.resolvedSym != null && root.resolvedSym!.name == "this";
 }
 
 function ownsAnEnvOfCopies(ctx: CheckerContext, closure: Node): boolean {
@@ -3083,9 +3115,13 @@ function isActorRef(t: Type | null): boolean {
 	return bare.kind == TypeKind.Ref && bare.sym != null && bare.sym.symbolKind == SymbolKind.Actor;
 }
 
-export function checkMoveSoleOwner(ctx: CheckerContext, sym: Symbol, moveNames: string[], thunk: Node, at: SourceLocation, path: string = ""): void {
+export function checkMoveSoleOwner(ctx: CheckerContext, sym: Symbol, moveNames: string[], thunk: Node, at: SourceLocation, path: string = "", chain: Symbol[] = []): void {
 	const label = path == "" ? sym.name : path;
-	if (!typeCarriesRef(sym.symbolType) || isActorRef(sym.symbolType)) return;
+	if (!typeCarriesRef(sym.symbolType) || (path == "" && isActorRef(sym.symbolType))) return;
+	if (path != "" && sym.name == "this") {
+		addError(ctx, "cannot move '" + label + "': it is reached through 'this', whose fields another field or any holder of the object may alias, so this method cannot prove it is the sole owner — build a fresh value in this method and move that" + SOLE_OWNER_TAG, at.line, at.column);
+		return;
+	}
 	const sinkParam = sym.symbolKind == SymbolKind.Parameter && hasFlag(sym, SymbolFlag.Sink);
 	const ownedParam = sinkParam && isValueOnlyType(sym.symbolType);
 	if (sym.symbolKind == SymbolKind.Parameter && !ownedParam) {
@@ -3100,7 +3136,7 @@ export function checkMoveSoleOwner(ctx: CheckerContext, sym: Symbol, moveNames: 
 		return;
 	}
 	const body = ctx.currentFunction == null ? ctx.topProgram : enclosingBody(ctx);
-	const w: OwnerWalk = { ctx, sym, name: sym.name, label, moveNames, thunk, site: thunk.location, at, declared: ownedParam, reported: false };
+	const w: OwnerWalk = { ctx, sym, name: sym.name, label, moveNames, thunk, site: thunk.location, at, declared: ownedParam, reported: false, chain: chain.concat([sym]) };
 	if (body != null && body.kind == NodeKind.Program) {
 		for (const stmt of stmtsOf(body)) walkOwner(stmt, w);
 	} else if (body != null) walkOwner(body, w);

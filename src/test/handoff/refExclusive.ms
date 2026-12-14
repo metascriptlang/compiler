@@ -135,3 +135,28 @@ test "refExclusive: a value array passed by value beside a ref into it is refuse
 		assert errors == "", item.name + ": " + errors;
 	}
 }
+
+test "refExclusive: a Borrow of an element of an array the callee can reach and may resize is refused on every backend" {
+	const refused = [
+		{ name: "an element beside its shared array", body: "function g(p: Borrow<S>, a: S[]): int32 { a.push({ a: 0, b: 0 }); return p.a; }\nexport function run(): int32 { const xs: S[] = [{ a: 7, b: 8 }]; return g(xs[0], xs); }" },
+		{ name: "an element a call returns as a Borrow", body: "function g(p: Borrow<S>, a: S[]): int32 { a.push({ a: 0, b: 0 }); return p.a; }\nfunction pick(a: S[]): Borrow<S> { return a[0]; }\nexport function run(xs: S[]): int32 { return g(pick(xs), xs); }" },
+		{ name: "an element of a module-level array", body: "let G: Vec<S> = [{ a: 1, b: 2 }];\nfunction g(p: Borrow<S>): int32 { G.push({ a: 0, b: 0 }); return p.a; }\nexport function run(): int32 { return g(G[0]); }" },
+		{ name: "an int32 element beside its shared array", body: "function g(p: Borrow<int32>, a: int32[]): int32 { a.push(0); return p; }\nexport function run(xs: int32[]): int32 { return g(xs[0], xs); }" },
+	];
+	for (const item of refused) {
+		const why = refusedTwice(SHAPES + item.body, "can reach another way and may resize");
+		assert why == "", item.name + ": " + why;
+	}
+	const later = refusedTwice(SHAPES + "function g(p: Borrow<S>, n: int32): int32 { return p.a + n; }\nexport function run(xs: Vec<S>): int32 { return g(xs[0], xs.push({ a: 0, b: 0 }) as int32); }", "a later argument resizes");
+	assert later == "", "a later argument that grows the array: " + later;
+	const kept = [
+		{ name: "an element when the callee resizes nothing", body: "function g(p: Borrow<S>, a: S[]): int32 { return p.a + a.length as int32; }\nexport function run(xs: S[]): int32 { return g(xs[0], xs); }" },
+		{ name: "an element beside another array the callee grows", body: "function g(p: Borrow<S>, other: S[]): int32 { other.push({ a: 0, b: 0 }); return p.a; }\nexport function run(): int32 { let mine: Vec<S> = [{ a: 3, b: 4 }]; const other: S[] = []; return g(mine[0], other); }" },
+		{ name: "a local struct", body: "function g(p: Borrow<S>, a: S[]): int32 { a.push({ a: 0, b: 0 }); return p.a; }\nexport function run(xs: S[]): int32 { const s: S = { a: 1, b: 2 }; return g(s, xs); }" },
+		{ name: "a copy of the element", body: "function g(p: Borrow<S>, a: S[]): int32 { a.push({ a: 0, b: 0 }); return p.a; }\nexport function run(xs: S[]): int32 { const s: S = xs[0]; return g(s, xs); }" },
+	];
+	for (const item of kept) {
+		const errors = errorsOnBothBackends(SHAPES + item.body);
+		assert errors == "", item.name + ": " + errors;
+	}
+}

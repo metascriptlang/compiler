@@ -15,6 +15,7 @@
 //   left cells before it unfreed, a budget counted runs, a second free went through or was refused twice,
 //   a remotely emptied small chunk kept its page,
 //   a retired region was lost or adopted twice, a batch carried a block of another owner, or TSan saw a race on the shared lists.
+// GUARD-FLAGS -d:allocProbePages --passC=-DMS_HEAP_USE_MALLOC=0 --passC=-DMS_HEAP_KEPT_FIRST_PAGES=2
 // GUARD-TSAN
 @compile("./fixtures/allocatorThreadChecks.c", "-O2");
 @include("./fixtures/allocatorThreadChecks.h");

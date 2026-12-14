@@ -1394,6 +1394,7 @@ function constInitScope(dispatchRegistry: DispatchRegistry): FreshScope {
 		moveNames: [],
 		table: null,
 		buildsAlone: (site: Node): boolean => (site.kind == NodeKind.NewExpr ? newEffect(dispatchRegistry, site, Effect.SideEffect) : callEffect(dispatchRegistry, site, Effect.SideEffect)) == null,
+		movesAlone: (mv: Node): boolean => false,
 	};
 }
 
@@ -1401,6 +1402,7 @@ export interface FreshScope {
 	moveNames: string[];
 	table: SymbolTable | null;
 	buildsAlone: (site: Node) => boolean;
+	movesAlone: (mv: Node) => boolean;
 }
 
 export function peelView(n: Node): Node {
@@ -1418,8 +1420,9 @@ export function isFreshValue(n: Node | null, s: FreshScope): boolean {
 	if (p != n) return isFreshValue(p, s);
 	return match (p.kind) {
 		NodeKind.NumberLiteral | NodeKind.StringLiteral | NodeKind.BooleanLiteral | NodeKind.NullLiteral
-			| NodeKind.BigIntLiteral | NodeKind.RegexLiteral | NodeKind.MoveExpr | NodeKind.UnaryExpr
+			| NodeKind.BigIntLiteral | NodeKind.RegexLiteral | NodeKind.UnaryExpr
 			| NodeKind.UpdateExpr | NodeKind.SizeofExpr => true,
+		NodeKind.MoveExpr => isFreshValue((p.data as MoveExprData).moveArg, s) || s.movesAlone(p),
 		NodeKind.Identifier => {
 			const name = (p.data as IdentifierData).name;
 			if (s.moveNames.includes(name)) return true;

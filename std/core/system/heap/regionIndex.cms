@@ -1,0 +1,1344 @@
+when (!solana && !wasm && !emcc) {
+	@include("runtime/allocatorInternals.h");
+	@include("stdint.h");
+	@include("string.h");
+	@emit("#ifndef MS_HEAP_DISCARD_STRICT\n#define MS_HEAP_DISCARD_STRICT 0\n#endif");
+
+	import { CSize, UIntPtr } from "std/ffi/cTypes";
+
+	extern const SIZE_MAX: CSize;
+	extern const MS_HEAP_PAGE_SIZE: uint64;
+	extern const MS_HEAP_MAX_BIG: uint64;
+	extern const MS_HEAP_FL_OFFSET: uint32;
+	extern const MS_HEAP_SL_COUNT: uint32;
+	extern const MS_HEAP_TRUNK_SHIFT: UIntPtr;
+	extern const MS_HEAP_TRUNK_BITS: uint64;
+	extern const MS_HEAP_WORD_BITS: uint64;
+	extern const MS_HEAP_MIN_PAGES: uint64;
+	extern const MS_HEAP_TURN_CELLS: uint64;
+	extern const MS_HEAP_DISCARD_MIN_BYTES: uint64;
+	extern const MS_HEAP_RETURN_AFTER_MS: int64;
+	extern const MS_HEAP_RETURN_STEP_MS: int64;
+	extern const MS_HEAP_ALIGN: uint64;
+	extern const MS_HEAP_SMALL_ROOM: uint64;
+	extern const MS_HEAP_EMPTIED_END: Ptr<Small>;
+	extern const MS_HEAP_TAKE_POPS: uint64;
+	extern const MS_HEAP_SPREAD_STEP: uint64;
+	extern const MS_HEAP_SPREAD_SLOTS: uint64;
+	extern const MS_HEAP_SPREAD_STRIDE: uint32;
+	extern const MS_HEAP_RECEIVE_BLOCKS: uint64;
+	extern const MS_HEAP_BIG_DATA_OFFSET: uint64;
+	extern const MS_HEAP_DISCARD_STRICT: int32;
+	extern const MS_HEAP_ZEROED: uint64;
+	extern const MS_HEAP_DISCARDED: uint64;
+	extern const MS_HEAP_BIG_IN_USE: uint64;
+	extern const MS_HEAP_FRESH_PAGES_ZERO: uint64;
+	extern function msHeapOutOfMemory(): never;
+	extern function msHeapSlabPages(bytes: CSize): Ptr<void> | null;
+	extern function msHeapTryPages(bytes: CSize): Ptr<void> | null;
+	extern function msHeapAllocPages(bytes: CSize): Ptr<void>;
+	extern function msHeapReleasePages(p: Ptr<void>, bytes: CSize): void;
+	extern function msHeapEmptyRelease(a: Ptr<Region>, most: CSize): int32;
+	extern function msHeapFreedTwice(p: Ptr<void>): never;
+	extern function msHeapBigData(chunk: Ptr<Big>): Ptr<void>;
+	extern function msHeapBigState(chunk: Ptr<Big>): CSize;
+	extern function msHeapSetBigState(chunk: Ptr<Big>, state: CSize): void;
+
+	extern struct Batch from "msHeapBatch" { next: Ptr<Batch> | null; home: Ptr<Ptr<Batch> | null>; owner: Ptr<Handle> | null; count: CSize; bytes: CSize; }
+	extern struct Handle from "msHeapHandle" { inbox: Ptr<Batch> | null; returned: Ptr<Batch> | null; idle: Ptr<Batch> | null; open: (Ptr<Batch> | null)[8]; heldBytes: CSize; nextRetired: Ptr<Handle> | null; region: Region; }
+	extern struct Cell from "msHeapCell" { next: Ptr<Cell> | null; mark: UIntPtr; }
+	extern struct Small from "msHeapSmall" { base: Chunk; next: Ptr<Small> | null; prev: Ptr<Small> | null; freeList: Ptr<Cell> | null; emptiedNext: Ptr<Small> | null; free: uint32; acc: uint16; bumpZeroed: uint16; }
+	extern struct Chunk from "msHeapChunk" { prevSize: CSize; size: CSize; owner: Ptr<Handle> | null; }
+	extern struct Big from "msHeapBig" { base: Chunk; next: Ptr<Big> | null; prev: Ptr<Big> | null; zeroed: CSize; }
+	extern struct Trunk from "msHeapTrunk" { next: Ptr<Trunk> | null; key: UIntPtr; bits: UIntPtr[16]; }
+	extern struct Slab from "msHeapSlab" { remaining: CSize; acc: CSize; next: Ptr<Slab> | null; }
+	const ALL_BITS: uint32 = 0xFFFFFFFF;
+	type Row = (Ptr<Big> | null)[32];
+	extern struct Region from "msHeapRegion" {
+		flBitmap: uint32;
+		slBitmap: uint32[24];
+		matrix: Row[24];
+		metadata: Ptr<Slab> | null;
+		starts: (Ptr<Trunk> | null)[256];
+		small: (Ptr<Small> | null)[256];
+		empties: Ptr<Small> | null;
+		agedEmpties: Ptr<Small> | null;
+		emptied: Ptr<Small> | null;
+		occupied: CSize;
+		nextChunkSize: CSize;
+		lastSize: CSize;
+		blockChunkGrowth: int32;
+		spreadSeq: uint32;
+		returnDue: int64;
+		clockMs: int64;
+		stampMs: int64;
+		clockLeft: uint32;
+		received: Ptr<Batch> | null;
+		receivedAt: CSize;
+		regionHandle: Ptr<Handle> | null;
+	}
+
+	extern function msHeapOwnerOf(a: Ptr<Region>): Ptr<Handle>;
+	extern function msHeapSetSize(ref base: Chunk, size: CSize): void;
+	extern function msHeapSetOwner(ref base: Chunk, owner: Ptr<Handle>): void;
+
+	@exportName("msHeapRound")
+	@checks(false)
+	function round(size: CSize, alignment: CSize): CSize {
+		if (size > SIZE_MAX - (alignment - 1)) msHeapOutOfMemory();
+		return (size + alignment - 1) & ~(alignment - 1);
+	}
+
+	@checks(false)
+	function allocPages(bytes: CSize): Ptr<void> {
+		const p = msHeapSlabPages(bytes);
+		if (p == null) msHeapOutOfMemory();
+		return p as Ptr<void>;
+	}
+
+	@checks(false)
+	function metadata(a: Ptr<Region>, size: CSize): Ptr<void> {
+		let slab = a.metadata;
+		if (slab == null || size > slab.remaining) {
+			const fresh = allocPages(MS_HEAP_PAGE_SIZE as CSize) as Ptr<Slab>;
+			fresh.next = a.metadata;
+			fresh.remaining = (MS_HEAP_PAGE_SIZE as CSize) - (sizeof Slab as CSize);
+			fresh.acc = sizeof Slab as CSize;
+			a.metadata = fresh;
+			slab = fresh;
+		}
+		const result = ((slab as uint64) + (slab.acc as uint64)) as Ptr<uint8>;
+		slab.acc += size;
+		slab.remaining -= size;
+		for (let i: CSize = 0; i < size; ++i) result[i] = 0;
+		return result as Ptr<void>;
+	}
+
+	@checks(false)
+	function findTrunk(a: Ptr<Region>, key: UIntPtr): Ptr<Trunk> | null {
+		let trunk = a.starts[key & 255];
+		while (trunk != null && trunk.key != key) trunk = trunk.next;
+		return trunk;
+	}
+
+	@exportName("msHeapContains")
+	@checks(false)
+	function contains(a: Ptr<Region>, address: UIntPtr): int32 {
+		const page = address / (MS_HEAP_PAGE_SIZE as UIntPtr);
+		const trunk = findTrunk(a, page >> MS_HEAP_TRUNK_SHIFT);
+		const bit = page & ((MS_HEAP_TRUNK_BITS as UIntPtr) - 1);
+		if (trunk == null) return 0;
+		return (trunk.bits[bit / (MS_HEAP_WORD_BITS as UIntPtr)] & ((1 as UIntPtr) << (bit % (MS_HEAP_WORD_BITS as UIntPtr)))) != 0 ? 1 : 0;
+	}
+
+	@exportName("msHeapInclude")
+	@checks(false)
+	function include(a: Ptr<Region>, address: UIntPtr): void {
+		const page = address / (MS_HEAP_PAGE_SIZE as UIntPtr);
+		const key = page >> MS_HEAP_TRUNK_SHIFT;
+		let trunk = findTrunk(a, key);
+		if (trunk == null) {
+			const fresh = metadata(a, sizeof Trunk as CSize) as Ptr<Trunk>;
+			fresh.key = key;
+			fresh.next = a.starts[key & 255];
+			a.starts[key & 255] = fresh;
+			trunk = fresh;
+		}
+		const bit = page & ((MS_HEAP_TRUNK_BITS as UIntPtr) - 1);
+		trunk.bits[bit / (MS_HEAP_WORD_BITS as UIntPtr)] |= (1 as UIntPtr) << (bit % (MS_HEAP_WORD_BITS as UIntPtr));
+	}
+
+	@exportName("msHeapExclude")
+	@checks(false)
+	function exclude(a: Ptr<Region>, address: UIntPtr): void {
+		excludeBody(a, address);
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function excludeBody(a: Ptr<Region>, address: UIntPtr): void {
+		const page = address / (MS_HEAP_PAGE_SIZE as UIntPtr);
+		const trunk = findTrunk(a, page >> MS_HEAP_TRUNK_SHIFT);
+		const bit = page & ((MS_HEAP_TRUNK_BITS as UIntPtr) - 1);
+		if (trunk != null) trunk.bits[bit / (MS_HEAP_WORD_BITS as UIntPtr)] &= ~((1 as UIntPtr) << (bit % (MS_HEAP_WORD_BITS as UIntPtr)));
+	}
+
+	@checks(false)
+	function msBit(value: uint32): uint32 {
+		let bits = value;
+		let result: uint32 = 0;
+		bits >>= 1;
+		while (bits != 0) {
+			++result;
+			bits >>= 1;
+		}
+		return result;
+	}
+
+	@checks(false)
+	function lsBit(bits: uint32): uint32 {
+		return msBit(bits & ((0 as uint32) - bits));
+	}
+
+	@checks(false)
+	function mapping(size: CSize, out fl: uint32, out sl: uint32): void {
+		const high = msBit(size as uint32);
+		sl = ((size >> ((high - 5) as CSize)) as uint32) - MS_HEAP_SL_COUNT;
+		fl = high - MS_HEAP_FL_OFFSET;
+	}
+
+	@exportName("msHeapSearchMapping")
+	@checks(false)
+	function searchMapping(request: CSize, out fl: uint32, out sl: uint32): CSize {
+		const high = msBit(request as uint32);
+		const step = round((1 as CSize) << ((high - 5) as CSize), MS_HEAP_PAGE_SIZE as CSize);
+		let size = round(request, step);
+		if (size > (MS_HEAP_MAX_BIG as CSize)) size = MS_HEAP_MAX_BIG as CSize;
+		mapping(size, fl, sl);
+		return size;
+	}
+
+	@exportName("msHeapInsertBig")
+	@checks(false)
+	function insertBig(a: Ptr<Region>, chunk: Ptr<Big>): void {
+		let fl: uint32 = 0;
+		let sl: uint32 = 0;
+		mapping(chunk.base.size, fl, sl);
+		chunk.prev = null;
+		chunk.next = a.matrix[fl][sl];
+		if (chunk.next != null) chunk.next.prev = chunk;
+		a.matrix[fl][sl] = chunk;
+		a.slBitmap[fl] |= (1 as uint32) << sl;
+		a.flBitmap |= (1 as uint32) << fl;
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function removeBigFrom(a: Ptr<Region>, chunk: Ptr<Big>, fl: uint32, sl: uint32): void {
+		if (chunk.next != null) chunk.next.prev = chunk.prev;
+		if (chunk.prev != null) chunk.prev.next = chunk.next;
+		else a.matrix[fl][sl] = chunk.next;
+		if (a.matrix[fl][sl] == null) {
+			a.slBitmap[fl] &= ~((1 as uint32) << sl);
+			if (a.slBitmap[fl] == 0) a.flBitmap &= ~((1 as uint32) << fl);
+		}
+		chunk.next = null;
+		chunk.prev = null;
+	}
+
+	@exportName("msHeapRemoveBigHead")
+	@checks(false)
+	function removeBigHead(a: Ptr<Region>, chunk: Ptr<Big>, fl: uint32, sl: uint32): void {
+		const next = chunk.next;
+		a.matrix[fl][sl] = next;
+		if (next != null) next.prev = null;
+		else {
+			a.slBitmap[fl] &= ~((1 as uint32) << sl);
+			if (a.slBitmap[fl] == 0) a.flBitmap &= ~((1 as uint32) << fl);
+		}
+		chunk.next = null;
+		chunk.prev = null;
+	}
+
+	@exportName("msHeapRemoveBig")
+	@checks(false)
+	function removeBig(a: Ptr<Region>, chunk: Ptr<Big>): void {
+		removeBigBody(a, chunk);
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function removeBigBody(a: Ptr<Region>, chunk: Ptr<Big>): void {
+		let fl: uint32 = 0;
+		let sl: uint32 = 0;
+		mapping(chunk.base.size, fl, sl);
+		removeBigFrom(a, chunk, fl, sl);
+	}
+
+	@exportName("msHeapFindBig")
+	@checks(false)
+	function findBig(a: Ptr<Region>, fl: uint32, sl: uint32, ref foundFl: uint32, ref foundSl: uint32): Ptr<Big> | null {
+		let level = fl;
+		let bits = a.slBitmap[level] & (ALL_BITS << sl);
+		if (bits == 0) {
+			bits = a.flBitmap & (ALL_BITS << (level + 1));
+			if (bits == 0) return null;
+			level = lsBit(bits);
+			bits = a.slBitmap[level];
+		}
+		foundFl = level;
+		foundSl = lsBit(bits);
+		return a.matrix[level][foundSl];
+	}
+
+	@exportName("msHeapSetNextPrevSize")
+	@checks(false)
+	function setNextPrevSize(chunk: Ptr<Big>, address: UIntPtr): void {
+		const next = (address as uint64) as Ptr<Chunk>;
+		next.prevSize = chunk.base.size | (next.prevSize & 1);
+	}
+
+	@exportName("msHeapUpdateNext")
+	@checks(false)
+	function updateNext(a: Ptr<Region>, chunk: Ptr<Big>): void {
+		const address = ((chunk as uint64) + (chunk.base.size as uint64)) as UIntPtr;
+		if (contains(a, address) != 0) setNextPrevSize(chunk, address);
+	}
+
+	@exportName("msHeapSplit")
+	@checks(false)
+	function split(a: Ptr<Region>, chunk: Ptr<Big>, size: CSize): Ptr<Big> {
+		const rest = ((chunk as uint64) + (size as uint64)) as Ptr<Big>;
+		msHeapSetSize(rest.base, chunk.base.size - size);
+		rest.base.prevSize = size;
+		msHeapSetOwner(rest.base, msHeapOwnerOf(a));
+		rest.next = null;
+		rest.prev = null;
+		rest.zeroed = chunk.zeroed;
+		msHeapSetSize(chunk.base, size);
+		include(a, (rest as uint64) as UIntPtr);
+		updateNext(a, rest);
+		return rest;
+	}
+
+	@checks(false)
+	function addr(p: Ptr<Big>): UIntPtr {
+		return (p as uint64) as UIntPtr;
+	}
+
+	when (!bare) {
+		extern function msHeapUnusedSince(chunk: Ptr<Big>): Ptr<int64>;
+		extern function msHeapOldReturn(a: Ptr<Region>, now: int64, most: CSize): void;
+		extern function msHeapHugeRelease(p: Ptr<void>, bytes: CSize): void;
+		extern function msHeapRearmPages(p: Ptr<void>, bytes: CSize): int32;
+		extern const MS_HEAP_CLOCK_EVERY: uint32;
+
+		when (allocProbeClock) {
+			@emit("int64_t msProbeNowMs(void);\nextern unsigned msProbeClockEvery;\n#undef MS_HEAP_CLOCK_EVERY\n#define MS_HEAP_CLOCK_EVERY msProbeClockEvery");
+			extern function msProbeNowMs(): int64;
+
+			@checks(false)
+			function nowMs(): int64 {
+				return msProbeNowMs();
+			}
+		} else when (windows) {
+			@include("windows.h");
+			extern function GetTickCount64(): uint64;
+
+			@checks(false)
+			function nowMs(): int64 {
+				return GetTickCount64() as int64;
+			}
+		} else {
+			@include("time.h");
+			extern struct Timespec from "struct timespec" { tv_sec: int64; tv_nsec: int64; }
+			extern const MS_HEAP_CLOCK: int32;
+			extern function clock_gettime(clock: int32, ref at: Timespec): int32;
+
+			@checks(false)
+			function nowMs(): int64 {
+				let at: Timespec = {};
+				clock_gettime(MS_HEAP_CLOCK, at);
+				return at.tv_sec * 1000 + at.tv_nsec / 1000000;
+			}
+		}
+
+		@exportName("msHeapReadClock")
+		@checks(false)
+		function readClock(a: Ptr<Region>): int64 {
+			a.clockLeft = MS_HEAP_CLOCK_EVERY;
+			a.clockMs = nowMs();
+			a.stampMs = a.clockMs - a.clockMs % MS_HEAP_RETURN_STEP_MS;
+			return a.clockMs;
+		}
+
+		@exportName("msHeapUnusedNow")
+		@checks(false)
+		function unusedNow(): int64 {
+			const now = nowMs();
+			return now - now % MS_HEAP_RETURN_STEP_MS;
+		}
+
+		@checks(false)
+		function unusedAtBigOp(a: Ptr<Region>): int64 {
+			if (a.clockLeft > 1) --a.clockLeft;
+			else readClock(a);
+			return a.stampMs;
+		}
+
+		@checks(false)
+		function unusedSinceOf(chunk: Ptr<Big>): int64 {
+			return msHeapUnusedSince(chunk)[0];
+		}
+
+		@checks(false)
+		function joinedSince(joined: Ptr<Big>, size: CSize, since: int64): int64 {
+			return joined.zeroed == 0 && joined.base.size >= size ? unusedSinceOf(joined) : since;
+		}
+
+		@exportName("msHeapFreeDiscarded")
+		@checks(false)
+		function freeDiscarded(a: Ptr<Region>, address: UIntPtr): int32 {
+			if (contains(a, address) == 0) return 0;
+			const chunk = (address as uint64) as Ptr<Big>;
+			return (chunk.base.prevSize & 1) == 0 && (chunk.zeroed & (MS_HEAP_DISCARDED as CSize)) != 0 ? 1 : 0;
+		}
+
+		@checks(false)
+		function nearDiscarded(a: Ptr<Region>, chunk: Ptr<Big>): boolean {
+			const prevSize = chunk.base.prevSize & ~(1 as CSize);
+			const before = ((chunk as uint64) - (prevSize as uint64)) as UIntPtr;
+			const after = ((chunk as uint64) + (chunk.base.size as uint64)) as UIntPtr;
+			return (prevSize != 0 && freeDiscarded(a, before) != 0) || freeDiscarded(a, after) != 0;
+		}
+
+		@exportName("msHeapReturnable")
+		@checks(false)
+		function returnable(a: Ptr<Region>, chunk: Ptr<Big>): int32 {
+			return chunk.base.size - (MS_HEAP_PAGE_SIZE as CSize) >= (MS_HEAP_DISCARD_MIN_BYTES as CSize) || nearDiscarded(a, chunk) ? 1 : 0;
+		}
+
+		@exportName("msHeapInsertUnused")
+		@checks(false)
+		function insertUnused(a: Ptr<Region>, chunk: Ptr<Big>, since: int64): void {
+			msHeapUnusedSince(chunk)[0] = since;
+			insertBig(a, chunk);
+			const due = since + MS_HEAP_RETURN_AFTER_MS + MS_HEAP_RETURN_STEP_MS;
+			if ((a.returnDue == 0 || due < a.returnDue) && returnable(a, chunk) != 0) a.returnDue = due;
+		}
+
+		@exportName("msHeapRearmDiscarded")
+		@noinline
+		@checks(false)
+		function rearmDiscarded(a: Ptr<Region>, chunk: Ptr<Big>, bytes: CSize): void {
+			let front = bytes < (MS_HEAP_DISCARD_MIN_BYTES as CSize) ? (MS_HEAP_DISCARD_MIN_BYTES as CSize) : bytes;
+			const keepsRest = chunk.base.size >= front + (MS_HEAP_PAGE_SIZE as CSize) + (MS_HEAP_DISCARD_MIN_BYTES as CSize);
+			if (!keepsRest) front = chunk.base.size - (MS_HEAP_PAGE_SIZE as CSize);
+			if (msHeapRearmPages((((chunk as uint64) + MS_HEAP_PAGE_SIZE) as Ptr<void>), front) == 0) msHeapOutOfMemory();
+			if (keepsRest) insertBig(a, split(a, chunk, front));
+			chunk.zeroed = 0;
+			msHeapUnusedSince(chunk)[0] = unusedNow();
+		}
+
+		@checks(false)
+		function rearm(a: Ptr<Region>, chunk: Ptr<Big>, bytes: CSize): void {
+			if ((chunk.zeroed & (MS_HEAP_DISCARDED as CSize)) != 0) rearmDiscarded(a, chunk, bytes);
+		}
+
+		@checks(false)
+		function returnOld(a: Ptr<Region>, most: CSize): void {
+			let now: int64 = 0;
+			if (a.clockLeft > 1) {
+				--a.clockLeft;
+				now = a.clockMs;
+			} else now = readClock(a);
+			if ((a.returnDue != 0 && now >= a.returnDue) || a.empties != null || (a.emptied != null && most != 0)) msHeapOldReturn(a, now, most);
+		}
+
+		@checks(false)
+		function releaseHuge(chunk: Ptr<Big>): void {
+			msHeapHugeRelease(chunk as Ptr<void>, chunk.base.size);
+		}
+	} else {
+
+		@checks(false)
+		function unusedAtBigOp(a: Ptr<Region>): int64 {
+			return 0;
+		}
+
+		@checks(false)
+		function unusedSinceOf(chunk: Ptr<Big>): int64 {
+			return 0;
+		}
+
+		@checks(false)
+		function joinedSince(joined: Ptr<Big>, size: CSize, since: int64): int64 {
+			return since;
+		}
+
+		@checks(false)
+		function insertUnused(a: Ptr<Region>, chunk: Ptr<Big>, since: int64): void {
+			insertBig(a, chunk);
+		}
+
+		@checks(false)
+		function rearm(a: Ptr<Region>, chunk: Ptr<Big>, bytes: CSize): void {}
+
+		@checks(false)
+		function returnOld(a: Ptr<Region>, most: CSize): void {}
+
+		@checks(false)
+		function releaseHuge(chunk: Ptr<Big>): void {
+			msHeapReleasePages(chunk as Ptr<void>, chunk.base.size);
+		}
+	}
+
+	@checks(false)
+	function adopt(a: Ptr<Region>, chunk: Ptr<Big>, size: CSize): Ptr<Big> {
+		msHeapSetSize(chunk.base, size);
+		msHeapSetOwner(chunk.base, msHeapOwnerOf(a));
+		chunk.base.prevSize = 0;
+		chunk.next = null;
+		chunk.prev = null;
+		chunk.zeroed = MS_HEAP_FRESH_PAGES_ZERO != 0 ? (MS_HEAP_ZEROED as CSize) : 0;
+		const lastSize = a.lastSize != 0 ? a.lastSize : (MS_HEAP_PAGE_SIZE as CSize);
+		const left = ((chunk as uint64) - (lastSize as uint64)) as UIntPtr;
+		if (contains(a, left) != 0 && (((left as uint64) as Ptr<Chunk>).size == lastSize)) chunk.base.prevSize = lastSize;
+		a.lastSize = size;
+		updateNext(a, chunk);
+		return chunk;
+	}
+
+	@checks(false)
+	function request(a: Ptr<Region>, size: CSize): Ptr<Big> {
+		if (a.blockChunkGrowth == 0) {
+			if (a.occupied < 64 * 1024) a.nextChunkSize = (MS_HEAP_PAGE_SIZE as CSize) * 4;
+			else {
+				let next = round(a.occupied >> 2, MS_HEAP_PAGE_SIZE as CSize);
+				if (next > a.nextChunkSize * 2) next = a.nextChunkSize * 2;
+				if (next > (MS_HEAP_MAX_BIG as CSize)) next = MS_HEAP_MAX_BIG as CSize;
+				a.nextChunkSize = next;
+			}
+		}
+		if (size > a.nextChunkSize) return adopt(a, msHeapAllocPages(size) as Ptr<Big>, size);
+		const tried = msHeapTryPages(a.nextChunkSize);
+		if (tried != null) return adopt(a, tried as Ptr<Big>, a.nextChunkSize);
+		const last = msHeapAllocPages(size) as Ptr<Big>;
+		a.blockChunkGrowth = 1;
+		return adopt(a, last, size);
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function finishBig(a: Ptr<Region>, chunk: Ptr<Big>, size: CSize): Ptr<Big> {
+		if (chunk.base.size >= size + (MS_HEAP_PAGE_SIZE as CSize)) {
+			const rest = split(a, chunk, size);
+			if (rest.zeroed != 0) insertBig(a, rest);
+			else insertUnused(a, rest, unusedSinceOf(chunk));
+		}
+		chunk.base.prevSize |= 1;
+		include(a, addr(chunk));
+		return chunk;
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function getBigBody(a: Ptr<Region>, want: CSize, turnMost: CSize, releaseMost: CSize): Ptr<Big> {
+		let fl: uint32 = 0;
+		let sl: uint32 = 0;
+		returnOld(a, turnMost);
+		const size = searchMapping(want, fl, sl);
+		let foundFl: uint32 = 0;
+		let foundSl: uint32 = 0;
+		let found = findBig(a, fl, sl, foundFl, foundSl);
+		if (found == null && msHeapEmptyRelease(a, releaseMost) != 0) found = findBig(a, fl, sl, foundFl, foundSl);
+		if (found != null) {
+			removeBigHead(a, found, foundFl, foundSl);
+			rearm(a, found, size);
+			return finishBig(a, found, size);
+		}
+		let bytes = (MS_HEAP_MIN_PAGES as CSize) * (MS_HEAP_PAGE_SIZE as CSize);
+		if (bytes < size) bytes = size;
+		return finishBig(a, request(a, bytes), size);
+	}
+
+	@exportName("msHeapGetBigShelving")
+	@noinline
+	@checks(false)
+	function getBigShelving(a: Ptr<Region>, size: CSize, turnMost: CSize, releaseMost: CSize): Ptr<Big> {
+		return getBigBody(a, size, turnMost, releaseMost);
+	}
+
+	@exportName("msHeapGetBig")
+	@checks(false)
+	function getBig(a: Ptr<Region>, size: CSize): Ptr<Big> {
+		return getBigBody(a, size, MS_HEAP_TURN_CELLS as CSize, SIZE_MAX);
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function releaseBigSinceBody(a: Ptr<Region>, first: Ptr<Big>, firstSince: int64): void {
+		let chunk = first;
+		let since = firstSince;
+		chunk.base.prevSize &= ~(1 as CSize);
+		msHeapSetBigState(chunk, 0);
+		if (chunk.base.size > (MS_HEAP_MAX_BIG as CSize)) {
+			excludeBody(a, addr(chunk));
+			releaseHuge(chunk);
+			return;
+		}
+		let joined = false;
+		const prevSize = chunk.base.prevSize;
+		if (prevSize != 0) {
+			const leftAt = ((chunk as uint64) - (prevSize as uint64)) as UIntPtr;
+			if (contains(a, leftAt) != 0) {
+				const left = (leftAt as uint64) as Ptr<Big>;
+				if ((left.base.prevSize & 1) == 0 && left.base.size == prevSize && (left.zeroed & (MS_HEAP_DISCARDED as CSize)) == 0 &&
+					left.base.size < (MS_HEAP_MAX_BIG as CSize)) {
+					removeBigBody(a, left);
+					joined = true;
+					since = joinedSince(left, chunk.base.size, since);
+					msHeapSetSize(left.base, left.base.size + chunk.base.size);
+					excludeBody(a, addr(chunk));
+					chunk = left;
+					chunk.zeroed = 0;
+					if (chunk.base.size > (MS_HEAP_MAX_BIG as CSize)) {
+						const rest = split(a, chunk, MS_HEAP_MAX_BIG as CSize);
+						insertUnused(a, chunk, since);
+						chunk = rest;
+					}
+				}
+			}
+		}
+		const rightAt = ((chunk as uint64) + (chunk.base.size as uint64)) as UIntPtr;
+		const rightHeld = contains(a, rightAt) != 0;
+		let rightJoined = false;
+		if (rightHeld) {
+			const right = (rightAt as uint64) as Ptr<Big>;
+			if ((right.base.prevSize & 1) == 0 && (right.zeroed & (MS_HEAP_DISCARDED as CSize)) == 0 && chunk.base.size < (MS_HEAP_MAX_BIG as CSize)) {
+				removeBigBody(a, right);
+				joined = true;
+				rightJoined = true;
+				since = joinedSince(right, chunk.base.size, since);
+				msHeapSetSize(chunk.base, chunk.base.size + right.base.size);
+				excludeBody(a, rightAt);
+				if (chunk.base.size > (MS_HEAP_MAX_BIG as CSize)) insertUnused(a, split(a, chunk, MS_HEAP_MAX_BIG as CSize), since);
+			}
+		}
+		if (joined) {
+			if (rightJoined) updateNext(a, chunk);
+			else if (rightHeld) setNextPrevSize(chunk, rightAt);
+		}
+		insertUnused(a, chunk, since);
+	}
+
+	@exportName("msHeapReleaseBigSince")
+	@noinline
+	@checks(false)
+	function releaseBigSince(a: Ptr<Region>, chunk: Ptr<Big>, since: int64): void {
+		releaseBigSinceBody(a, chunk, since);
+	}
+
+	@exportName("msHeapReleaseBig")
+	@checks(false)
+	function releaseBig(a: Ptr<Region>, chunk: Ptr<Big>): void {
+		releaseBigSinceBody(a, chunk, unusedAtBigOp(a));
+	}
+
+	@exportName("msHeapDeallocBig")
+	@noinline
+	@checks(false)
+	function deallocBig(a: Ptr<Region>, chunk: Ptr<Big>): void {
+		if ((chunk.base.prevSize & 1) == 0 || msHeapBigState(chunk) != (MS_HEAP_BIG_IN_USE as CSize)) msHeapFreedTwice(msHeapBigData(chunk));
+		a.occupied -= chunk.base.size;
+		releaseBig(a, chunk);
+	}
+
+	@exportName("msHeapNoteEmptied")
+	@noinline
+	@checks(false)
+	function noteEmptied(a: Ptr<Region>, chunk: Ptr<Small>): void {
+		if (chunk.emptiedNext != null) return;
+		chunk.emptiedNext = a.emptied != null ? a.emptied : MS_HEAP_EMPTIED_END;
+		a.emptied = chunk;
+	}
+
+	@exportName("msHeapRelistSmall")
+	@noinline
+	@checks(false)
+	function relistSmall(a: Ptr<Region>, chunk: Ptr<Small>): void {
+		const slot = chunk.base.size / (MS_HEAP_ALIGN as CSize);
+		const head = a.small[slot];
+		if (head == null) {
+			chunk.prev = null;
+			chunk.next = null;
+			a.small[slot] = chunk;
+			return;
+		}
+		chunk.prev = head;
+		chunk.next = head.next;
+		if (chunk.next != null) chunk.next.prev = chunk;
+		head.next = chunk;
+		if (chunk.free == (MS_HEAP_SMALL_ROOM as uint32)) noteEmptied(a, chunk);
+	}
+
+	when (!bare) {
+		extern const MS_HEAP_BIG_SENT: uint64;
+		extern const MS_HEAP_BATCH_BLOCKS: uint64;
+		extern const MS_HEAP_BATCH_CELL: uint64;
+		extern const MS_HEAP_OPEN_BATCHES: uint64;
+		extern const MS_HEAP_REMOTE_BATCH_BYTES: uint64;
+		extern const __ATOMIC_RELAXED: int32;
+		extern const __ATOMIC_ACQUIRE: int32;
+		extern const __ATOMIC_RELEASE: int32;
+		extern function msHeapSentMark(chunk: Ptr<Small>): UIntPtr;
+		extern function msHeapOpenSlot(owner: Ptr<Handle> | null): CSize;
+		extern function msHeapBatchBlocks(batch: Ptr<Batch>): Ptr<Ptr<void>>;
+		extern function msHeapReturnedOf(here: Ptr<Handle>): Ptr<Ptr<Batch> | null>;
+		extern function loadBatch(ref slot: Ptr<Batch> | null, order: int32): Ptr<Batch> | null from "__atomic_load_n";
+		extern function exchangeBatch(ref slot: Ptr<Batch> | null, value: Ptr<Batch> | null, order: int32): Ptr<Batch> | null from "__atomic_exchange_n";
+		extern function casBatch(ref slot: Ptr<Batch> | null, ref expected: Ptr<Batch> | null, desired: Ptr<Batch>, weak: boolean, success: int32, failure: int32): boolean from "__atomic_compare_exchange_n";
+
+		@checks(false)
+		function pushBatch(ref stack: Ptr<Batch> | null, batch: Ptr<Batch>): void {
+			let head = loadBatch(stack, __ATOMIC_RELAXED);
+			do {
+				batch.next = head;
+			} while (!casBatch(stack, head, batch, true, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+		}
+
+		@checks(false)
+		function takeBatches(ref stack: Ptr<Batch> | null): Ptr<Batch> | null {
+			if (loadBatch(stack, __ATOMIC_RELAXED) == null) return null;
+			return exchangeBatch(stack, null, __ATOMIC_ACQUIRE);
+		}
+
+		@checks(false)
+		function reuseBatch(ref idle: Ptr<Batch> | null, ref returned: Ptr<Batch> | null): Ptr<Batch> | null {
+			if (idle == null) idle = takeBatches(returned);
+			const batch = idle;
+			if (batch != null) idle = batch.next;
+			return batch;
+		}
+
+		@checks(false)
+		function openBatch(batch: Ptr<Batch>, home: Ptr<Ptr<Batch> | null>, owner: Ptr<Handle> | null): Ptr<Batch> {
+			batch.home = home;
+			batch.owner = owner;
+			batch.count = 0;
+			batch.bytes = 0;
+			return batch;
+		}
+
+		@checks(false)
+		function postBatch(here: Ptr<Handle>, ref open: Ptr<Batch> | null): void {
+			const batch = open as Ptr<Batch>;
+			open = null;
+			here.heldBytes -= batch.bytes;
+			const owner = batch.owner as Ptr<Handle>;
+			pushBatch(owner.inbox, batch);
+		}
+
+		@exportName("msHeapPostBatches")
+		@checks(false)
+		function postBatches(here: Ptr<Handle>): void {
+			for (let i: CSize = 0; i < (MS_HEAP_OPEN_BATCHES as CSize); ++i)
+				if (here.open[i] != null) postBatch(here, here.open[i]);
+		}
+
+		@checks(false)
+		function newBatch(): Ptr<Batch> {
+			let zeroed: int32 = 0;
+			return takeTracked(MS_HEAP_BATCH_CELL as CSize, zeroed) as Ptr<Batch>;
+		}
+
+		@exportName("msHeapDropBatches")
+		@checks(false)
+		function dropBatches(here: Ptr<Handle>, most: CSize): void {
+			let keep = most;
+			let kept: Ptr<Batch> | null = null;
+			for (;;) {
+				const batch = reuseBatch(here.idle, here.returned);
+				if (batch == null) break;
+				if (keep != 0) {
+					--keep;
+					batch.next = kept;
+					kept = batch;
+				} else free(batch as Ptr<void>);
+			}
+			here.idle = kept;
+		}
+
+		@exportName("msHeapSendFreeSlow")
+		@noinline
+		@checks(false)
+		function sendFreeSlow(here: Ptr<Handle>, owner: Ptr<Handle> | null, p: Ptr<void>, bytes: CSize): void {
+			const slot = msHeapOpenSlot(owner);
+			const posted = here.open[slot];
+			if (posted != null && posted.owner != owner) postBatch(here, here.open[slot]);
+			if (here.open[slot] == null) {
+				const reused = reuseBatch(here.idle, here.returned);
+				here.open[slot] = openBatch(reused != null ? reused : newBatch(), msHeapReturnedOf(here), owner);
+			}
+			const batch = here.open[slot] as Ptr<Batch>;
+			msHeapBatchBlocks(batch)[batch.count] = p;
+			batch.count += 1;
+			batch.bytes += bytes;
+			here.heldBytes += bytes;
+			if (batch.count == (MS_HEAP_BATCH_BLOCKS as CSize)) postBatch(here, here.open[slot]);
+			if (here.heldBytes >= (MS_HEAP_REMOTE_BATCH_BYTES as CSize)) postBatches(here);
+		}
+
+		@checks(false)
+		function freeOwnedBig(a: Ptr<Region>, chunk: Ptr<Big>): void {
+			if (msHeapBigState(chunk) != (MS_HEAP_BIG_SENT as CSize)) msHeapFreedTwice(msHeapBigData(chunk));
+			msHeapSetBigState(chunk, MS_HEAP_BIG_IN_USE as CSize);
+			deallocBig(a, chunk);
+		}
+
+		struct Run {
+			chunk: Ptr<Small> | null;
+			head: Ptr<Cell> | null;
+			tail: Ptr<Cell> | null;
+			count: CSize;
+		}
+
+		@checks(false)
+		function endRun(a: Ptr<Region>, ref run: Run): void {
+			const chunk = run.chunk;
+			if (chunk == null) return;
+			const size = chunk.base.size;
+			const total = run.count * size;
+			(run.tail as Ptr<Cell>).next = chunk.freeList;
+			chunk.freeList = run.head;
+			a.occupied -= total;
+			const before = chunk.free;
+			chunk.free = before + (total as uint32);
+			msHeapGainedRoom(a, chunk, size, before);
+			run.chunk = null;
+		}
+
+		@exportName("msHeapReceive")
+		@checks(false)
+		function receive(a: Ptr<Region>, limit: CSize): int32 {
+			let most = limit;
+			const here = msHeapOwnerOf(a);
+			const noCell: Ptr<Cell> | null = null;
+			const noChunk: Ptr<Small> | null = null;
+			let run: Run = { chunk: noChunk, head: noCell, tail: noCell, count: 0 };
+			for (;;) {
+				let batch = a.received;
+				if (batch == null) {
+					batch = takeBatches(here.inbox);
+					a.received = batch;
+					if (batch == null) return 0;
+					a.receivedAt = 0;
+				}
+				const blocks = msHeapBatchBlocks(batch);
+				while (a.receivedAt < batch.count) {
+					if (most == 0) {
+						endRun(a, run);
+						return 1;
+					}
+					--most;
+					const p = blocks[a.receivedAt];
+					a.receivedAt += 1;
+					const base = msHeapPage(p);
+					if (base.size > (MS_HEAP_SMALL_ROOM as CSize)) {
+						endRun(a, run);
+						freeOwnedBig(a, base as Ptr<Big>);
+						continue;
+					}
+					const chunk = base as Ptr<Small>;
+					const cell = p as Ptr<Cell>;
+					if (base.size == 0 || base.size % (MS_HEAP_ALIGN as CSize) != 0 || msHeapMarkOf(cell) != msHeapSentMark(chunk) ||
+						((p as uint64) - (msHeapSmallData(chunk) as uint64)) >= (chunk.acc as uint64)) {
+						endRun(a, run);
+						msHeapFreedTwice(p);
+					}
+					if (run.chunk != chunk) {
+						endRun(a, run);
+						run.chunk = chunk;
+						run.head = noCell;
+						run.tail = cell;
+						run.count = 0;
+					}
+					msHeapSetMark(cell, msHeapHomeMark(chunk));
+					cell.next = run.head;
+					run.head = cell;
+					++run.count;
+				}
+				endRun(a, run);
+				a.received = batch.next;
+				a.receivedAt = 0;
+				pushBatch(batch.home[0], batch);
+			}
+		}
+	}
+
+	extern function msHeapHandedOut(chunk: Ptr<Small>): uint32;
+	extern function msHeapSetAcc(chunk: Ptr<Small>, acc: uint16): void;
+	extern function msHeapOwnerRead(base: Ptr<Chunk>): Ptr<Handle> | null;
+	extern function msHeapNotCellSize(size: CSize): int32;
+	extern function msHeapPage(p: Ptr<void>): Ptr<Chunk>;
+	extern function msHeapMarkOf(cell: Ptr<Cell>): UIntPtr;
+	extern function msHeapSetMark(cell: Ptr<Cell>, mark: UIntPtr): void;
+	extern function msHeapHomeMark(chunk: Ptr<Small>): UIntPtr;
+	extern function msHeapGainedRoom(a: Ptr<Region>, chunk: Ptr<Small>, size: CSize, before: uint32): void;
+
+	extern function __builtin_expect(value: boolean, expected: int64): boolean;
+	extern function msHeapSmallData(chunk: Ptr<Small>): Ptr<void>;
+	extern function msHeapSizeOf(base: Ptr<Chunk>): CSize;
+
+	when (bare) {
+		@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+		@checks(false)
+		function threadOrOnlyRegion(): Ptr<Region> {
+			return hereRegion();
+		}
+	} else {
+		@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+		@checks(false)
+		function threadOrOnlyRegion(): Ptr<Region> {
+			return threadRegion as Ptr<Region>;
+		}
+	}
+
+	when (bare) {
+		extern function msHeapOnlyRegion(): Ptr<Region>;
+
+		@checks(false)
+		function hereRegion(): Ptr<Region> {
+			return msHeapOnlyRegion();
+		}
+
+		@checks(false)
+		function zero(p: Ptr<void>, size: CSize): void {
+			const out = p as Ptr<uint8>;
+			for (let i: CSize = 0; i < size; ++i) out[i] = 0;
+		}
+
+		@checks(false)
+		function receiveSome(a: Ptr<Region>, most: CSize): void {}
+
+		@checks(false)
+		function receiveBeforeBig(a: Ptr<Region>): void {}
+
+		@checks(false)
+		function removeSmallLinkPrev(chunk: Ptr<Small>, prev: Ptr<Small> | null): void {
+			chunk.prev = prev;
+		}
+	} else {
+		extern function memcpy(dest: Ptr<void>, source: Ptr<void>, size: CSize): Ptr<void>;
+		extern function memset(dest: Ptr<void>, value: int32, size: CSize): Ptr<void>;
+		extern function msHeapPoolPop(): Ptr<Handle> | null;
+		extern function msHeapPoolPush(handle: Ptr<Handle>): void;
+		extern function msHeapReturnIdle(): void;
+		extern function msThreadAttach(): void;
+		extern function msHeapSendFree(here: Ptr<Handle>, owner: Ptr<Handle> | null, p: Ptr<void>, bytes: CSize): void;
+		extern function msHeapClaimCell(chunk: Ptr<Small>, cell: Ptr<Cell>): int32;
+		extern function msHeapClaimBig(chunk: Ptr<Big>): int32;
+
+		@exportName("msHeapThreadRegion")
+		@threadLocal let threadRegion: Region;
+		@threadLocal let strictFrees: uint32;
+
+		@checks(false)
+		function zero(p: Ptr<void>, size: CSize): void {
+			memset(p, 0, size);
+		}
+
+		@checks(false)
+		function moveRegion(dest: Ptr<Region>, source: Ptr<Region>): void {
+			memcpy(dest as Ptr<void>, source as Ptr<void>, sizeof Region as CSize);
+			memset(source as Ptr<void>, 0, sizeof Region as CSize);
+		}
+
+		@noinline
+		@checks(false)
+		function acquire(a: Ptr<Region>): void {
+			let handle = msHeapPoolPop();
+			if (handle == null) {
+				const bytes = round(sizeof Handle as CSize, MS_HEAP_PAGE_SIZE as CSize);
+				const fresh = msHeapAllocPages(bytes) as Ptr<Handle>;
+				zero(fresh as Ptr<void>, sizeof Handle as CSize);
+				handle = fresh;
+			} else moveRegion(a, handle.region as Ptr<Region>);
+			handle.nextRetired = null;
+			a.regionHandle = handle;
+			msThreadAttach();
+		}
+
+		@exportName("msHeapReleaseRegion")
+		@checks(false)
+		function releaseRegion(): void {
+			const a = threadRegion as Ptr<Region>;
+			const handle = a.regionHandle;
+			if (handle == null) return;
+			msHeapReturnIdle();
+			a.clockLeft = 0;
+			moveRegion(handle.region as Ptr<Region>, a);
+			msHeapPoolPush(handle);
+		}
+
+		@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+		@checks(false)
+		function hereRegion(): Ptr<Region> {
+			const a = threadRegion as Ptr<Region>;
+			if (__builtin_expect(a.regionHandle == null, 0)) acquire(a);
+			return a;
+		}
+
+		@checks(false)
+		function receiveSome(a: Ptr<Region>, most: CSize): void {
+			receive(a, most);
+		}
+
+		@checks(false)
+		function receiveBeforeBig(a: Ptr<Region>): void {
+			if (a.received != null || loadBatch(msHeapOwnerOf(a).inbox, __ATOMIC_RELAXED) != null) receive(a, MS_HEAP_RECEIVE_BLOCKS as CSize);
+		}
+
+		@checks(false)
+		function removeSmallLinkPrev(chunk: Ptr<Small>, prev: Ptr<Small> | null): void {
+			if (chunk.prev != prev) chunk.prev = prev;
+		}
+	}
+
+	@exportName("msHeapRemoveSmall")
+	@checks(false)
+	function removeSmall(a: Ptr<Region>, chunk: Ptr<Small>): void {
+		const slot = chunk.base.size / (MS_HEAP_ALIGN as CSize);
+		if (chunk.next != null) removeSmallLinkPrev(chunk.next, chunk.prev);
+		if (chunk.prev != null) chunk.prev.next = chunk.next;
+		else a.small[slot] = chunk.next;
+		chunk.next = null;
+		chunk.prev = null;
+	}
+
+	@exportName("msHeapShelveSmall")
+	@noinline
+	@checks(false)
+	function shelveSmall(a: Ptr<Region>, chunk: Ptr<Small>): void {
+		removeSmall(a, chunk);
+		chunk.next = a.empties;
+		a.empties = chunk;
+	}
+
+	@exportName("msHeapShelveEmptied")
+	@checks(false)
+	function shelveEmptied(a: Ptr<Region>, keepHeads: int32, most: CSize): int32 {
+		let left = most;
+		let shelved: Ptr<Small> | null = null;
+		let last: Ptr<Small> | null = null;
+		while (a.emptied != null && left != 0) {
+			--left;
+			const chunk = a.emptied as Ptr<Small>;
+			const following = chunk.emptiedNext;
+			if (following == MS_HEAP_EMPTIED_END) a.emptied = null;
+			else a.emptied = following;
+			chunk.emptiedNext = null;
+			if (chunk.free != (MS_HEAP_SMALL_ROOM as uint32) || (keepHeads != 0 && chunk == a.small[chunk.base.size / (MS_HEAP_ALIGN as CSize)])) continue;
+			removeSmall(a, chunk);
+			if (last == null) shelved = chunk;
+			else last.next = chunk;
+			last = chunk;
+		}
+		if (last != null) {
+			last.next = a.empties;
+			a.empties = shelved;
+		}
+		return a.emptied != null ? 1 : 0;
+	}
+
+	@exportName("msHeapCheckFree")
+	@codegenDecl("__attribute__((noinline, cold)) $# $#$#")
+	@checks(false)
+	function checkFree(chunk: Ptr<Small>, cell: Ptr<Cell>): void {
+		for (let home = chunk.freeList; home != null; home = home.next) if (home == cell) msHeapFreedTwice(cell as Ptr<void>);
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function linkHome(a: Ptr<Region>, chunk: Ptr<Small>, cell: Ptr<Cell>, size: CSize): void {
+		a.occupied -= size;
+		msHeapSetMark(cell, msHeapHomeMark(chunk));
+		cell.next = chunk.freeList;
+		chunk.freeList = cell;
+		const before = chunk.free;
+		chunk.free = before + (size as uint32);
+		msHeapGainedRoom(a, chunk, size, before);
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function putHome(a: Ptr<Region>, chunk: Ptr<Small>, cell: Ptr<Cell>, size: CSize): void {
+		if (__builtin_expect(((cell as uint64) - (msHeapSmallData(chunk) as uint64)) >= (msHeapHandedOut(chunk) as uint64), 0)) msHeapFreedTwice(cell as Ptr<void>);
+		if (__builtin_expect(msHeapMarkOf(cell) == msHeapHomeMark(chunk), 0)) checkFree(chunk, cell);
+		linkHome(a, chunk, cell, size);
+	}
+
+	@noinline
+	@checks(false)
+	function openSmall(a: Ptr<Region>, cellSize: CSize): Ptr<Small> {
+		const slot = cellSize / (MS_HEAP_ALIGN as CSize);
+		receiveSome(a, MS_HEAP_RECEIVE_BLOCKS as CSize);
+		if (a.small[slot] != null) return a.small[slot] as Ptr<Small>;
+		for (let pops = MS_HEAP_TAKE_POPS; pops != 0 && a.empties == null && a.agedEmpties == null && a.emptied != null; --pops) shelveEmptied(a, 1, 1);
+		let chunk: Ptr<Small>;
+		let zeroed: uint16 = 0;
+		if (a.empties != null) {
+			chunk = a.empties as Ptr<Small>;
+			a.empties = chunk.next;
+		} else if (a.agedEmpties != null) {
+			chunk = a.agedEmpties as Ptr<Small>;
+			a.agedEmpties = chunk.next;
+		} else {
+			const page = getBigShelving(a, MS_HEAP_PAGE_SIZE as CSize, 0, 0);
+			zeroed = (page.zeroed & (MS_HEAP_ZEROED as CSize)) != 0 ? 1 : 0;
+			chunk = page as Ptr<Small>;
+		}
+		msHeapSetSize(chunk.base, cellSize);
+		chunk.freeList = null;
+		chunk.emptiedNext = null;
+		msHeapSetAcc(chunk, 0);
+		chunk.free = MS_HEAP_SMALL_ROOM as uint32;
+		chunk.bumpZeroed = zeroed;
+		relistSmall(a, chunk);
+		return chunk;
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function takeBigAt(size: CSize, ref zeroed: int32): Ptr<void> {
+		const a = hereRegion();
+		receiveBeforeBig(a);
+		if (size > SIZE_MAX - (sizeof Big as CSize)) msHeapOutOfMemory();
+		const bytes = round(size + (sizeof Big as CSize), MS_HEAP_PAGE_SIZE as CSize);
+		let chunk: Ptr<Big>;
+		if (bytes > (MS_HEAP_MAX_BIG as CSize)) {
+			chunk = msHeapAllocPages(bytes) as Ptr<Big>;
+			msHeapSetSize(chunk.base, bytes);
+			chunk.base.prevSize = 1;
+			msHeapSetOwner(chunk.base, msHeapOwnerOf(a));
+			chunk.next = null;
+			chunk.prev = null;
+			chunk.zeroed = MS_HEAP_FRESH_PAGES_ZERO != 0 ? (MS_HEAP_ZEROED as CSize) : 0;
+			include(a, addr(chunk));
+		} else chunk = getBigBody(a, bytes, MS_HEAP_TURN_CELLS as CSize, SIZE_MAX);
+		a.occupied += chunk.base.size;
+		zeroed = (chunk.zeroed & (MS_HEAP_ZEROED as CSize)) != 0 ? 1 : 0;
+		msHeapSetBigState(chunk, MS_HEAP_BIG_IN_USE as CSize);
+		let slots = (chunk.base.size - (MS_HEAP_BIG_DATA_OFFSET as CSize) - size) / (MS_HEAP_SPREAD_STEP as CSize) + 1;
+		if (slots > (MS_HEAP_SPREAD_SLOTS as CSize)) slots = MS_HEAP_SPREAD_SLOTS as CSize;
+		const seq = a.spreadSeq;
+		a.spreadSeq = seq + 1;
+		const mixed: uint32 = seq * MS_HEAP_SPREAD_STRIDE;
+		return ((chunk as uint64) + (MS_HEAP_BIG_DATA_OFFSET as uint64) + ((mixed as CSize) % slots) * (MS_HEAP_SPREAD_STEP as CSize)) as Ptr<void>;
+	}
+
+	@noinline
+	@checks(false)
+	function takeBig(size: CSize, ref zeroed: int32): Ptr<void> {
+		return takeBigAt(size, zeroed);
+	}
+
+	@noinline
+	@checks(false)
+	function takeBigPlain(size: CSize): Ptr<void> {
+		let unused: int32 = 0;
+		return takeBigAt(size, unused);
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function takeCell(a: Ptr<Region>, chunk: Ptr<Small>, cellSize: CSize, ref zeroed: int32): Ptr<void> {
+		let result: Ptr<Cell>;
+		if (__builtin_expect(chunk.freeList != null, 1)) {
+			result = chunk.freeList as Ptr<Cell>;
+			chunk.freeList = result.next;
+			zeroed = 0;
+		} else {
+			result = ((msHeapSmallData(chunk) as uint64) + (chunk.acc as uint64)) as Ptr<Cell>;
+			zeroed = chunk.bumpZeroed as int32;
+			msHeapSetAcc(chunk, (chunk.acc + (cellSize as uint16)) as uint16);
+		}
+		if (zeroed == 0) msHeapSetMark(result, 0);
+		chunk.free -= cellSize as uint32;
+		a.occupied += cellSize;
+		if (chunk.free < (cellSize as uint32)) removeSmall(a, chunk);
+		return result as Ptr<void>;
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function takeSlowAt(size: CSize, ref zeroed: int32): Ptr<void> {
+		const a = hereRegion();
+		const cellSize = round(size != 0 ? size : 1, MS_HEAP_ALIGN as CSize);
+		if (cellSize > (MS_HEAP_SMALL_ROOM as CSize)) return takeBig(size, zeroed);
+		let chunk = a.small[cellSize / (MS_HEAP_ALIGN as CSize)];
+		if (chunk == null) chunk = openSmall(a, cellSize);
+		return takeCell(a, chunk as Ptr<Small>, cellSize, zeroed);
+	}
+
+	@noinline
+	@checks(false)
+	function takeSlow(size: CSize, ref zeroed: int32): Ptr<void> {
+		return takeSlowAt(size, zeroed);
+	}
+
+	@noinline
+	@checks(false)
+	function takeSlowPlain(size: CSize): Ptr<void> {
+		let unused: int32 = 0;
+		return takeSlowAt(size, unused);
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function smallCell(size: CSize): CSize {
+		return (size + (MS_HEAP_ALIGN as CSize) - 1) & ~((MS_HEAP_ALIGN as CSize) - 1);
+	}
+
+	@exportName("msHeapRegionAlloc")
+	@checks(false)
+	function alloc(size: CSize): Ptr<void> {
+		if (__builtin_expect(size > (MS_HEAP_SMALL_ROOM as CSize), 0)) return takeBigPlain(size);
+		const a = threadOrOnlyRegion();
+		const cellSize = smallCell(size);
+		const chunk = a.small[cellSize / (MS_HEAP_ALIGN as CSize)];
+		if (__builtin_expect(chunk == null, 0)) return takeSlowPlain(size);
+		let zeroed: int32 = 0;
+		return takeCell(a, chunk as Ptr<Small>, cellSize, zeroed);
+	}
+
+	@exportName("msHeapRegionTakeTracked")
+	@noinline
+	@checks(false)
+	function takeTracked(size: CSize, ref zeroed: int32): Ptr<void> {
+		if (__builtin_expect(size > (MS_HEAP_SMALL_ROOM as CSize), 0)) return takeBig(size, zeroed);
+		const a = threadOrOnlyRegion();
+		const cellSize = smallCell(size);
+		const chunk = a.small[cellSize / (MS_HEAP_ALIGN as CSize)];
+		if (__builtin_expect(chunk == null, 0)) return takeSlow(size, zeroed);
+		return takeCell(a, chunk as Ptr<Small>, cellSize, zeroed);
+	}
+
+	@noinline
+	@checks(false)
+	function callocSlow(bytes: CSize): Ptr<void> {
+		let zeroed: int32 = 0;
+		const p = bytes > (MS_HEAP_SMALL_ROOM as CSize) ? takeBig(bytes, zeroed) : takeSlow(bytes, zeroed);
+		if (zeroed == 0) zero(p, bytes);
+		return p;
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function takeZeroed(bytes: CSize): Ptr<void> {
+		if (__builtin_expect(bytes > (MS_HEAP_SMALL_ROOM as CSize), 0)) return callocSlow(bytes);
+		const a = threadOrOnlyRegion();
+		const cellSize = smallCell(bytes);
+		const chunk = a.small[cellSize / (MS_HEAP_ALIGN as CSize)];
+		if (__builtin_expect(chunk == null, 0)) return callocSlow(bytes);
+		let zeroed: int32 = 0;
+		const p = takeCell(a, chunk as Ptr<Small>, cellSize, zeroed);
+		if (zeroed == 0) zero(p, bytes);
+		return p;
+	}
+
+	@checks(false)
+	function product(count: CSize, size: CSize): CSize {
+		if ((count | size) <= (SIZE_MAX >> ((sizeof CSize as CSize) * 4))) return count * size;
+		if (size != 0 && count > SIZE_MAX / size) msHeapOutOfMemory();
+		return count * size;
+	}
+
+	@exportName("msHeapRegionCalloc")
+	@checks(false)
+	function calloc(count: CSize, size: CSize): Ptr<void> {
+		return takeZeroed(product(count, size));
+	}
+
+	when (!bare) {
+		@exportName("msHeapRegionAlloc0")
+		@checks(false)
+		function alloc0(size: CSize): Ptr<void> {
+			return takeZeroed(size);
+		}
+
+		@noinline
+		@checks(false)
+		function freeRemote(here: Ptr<Handle> | null, owner: Ptr<Handle> | null, p: Ptr<void>, size: CSize): void {
+			if (here == null) {
+				freeSlow(p);
+				return;
+			}
+			const base = msHeapPage(p);
+			if (size <= (MS_HEAP_SMALL_ROOM as CSize)) {
+				if (size == 0 || size % (MS_HEAP_ALIGN as CSize) != 0) msHeapFreedTwice(p);
+				const chunk = base as Ptr<Small>;
+				if (((p as uint64) - (msHeapSmallData(chunk) as uint64)) >= (msHeapHandedOut(chunk) as uint64)) msHeapFreedTwice(p);
+				if (msHeapClaimCell(chunk, p as Ptr<Cell>) == 0) msHeapFreedTwice(p);
+			} else if (msHeapClaimBig(base as Ptr<Big>) == 0) msHeapFreedTwice(p);
+			msHeapSendFree(here, owner, p, size);
+		}
+	}
+
+	@exportName("msHeapRegionFree")
+	@checks(false)
+	function free(p: Ptr<void> | null): void {
+		if (__builtin_expect(p == null, 0)) return;
+		const q = p as Ptr<void>;
+		const base = msHeapPage(q);
+		const size = msHeapSizeOf(base);
+		const a = threadOrOnlyRegion();
+		when (!bare) {
+			const owner = msHeapOwnerRead(base);
+			const here = a.regionHandle;
+			if (owner != here) {
+				freeRemote(here, owner, q, size);
+				return;
+			}
+			if (__builtin_expect(here == null, 0)) {
+				freeSlow(q);
+				return;
+			}
+		}
+		if (msHeapNotCellSize(size) != 0) {
+			if (MS_HEAP_DISCARD_STRICT == 0 && size > (MS_HEAP_SMALL_ROOM as CSize)) {
+				deallocBig(a, base as Ptr<Big>);
+				return;
+			}
+			freeSlow(q);
+			return;
+		}
+		const chunk = base as Ptr<Small>;
+		const cell = q as Ptr<Cell>;
+		if (((cell as uint64) - (msHeapSmallData(chunk) as uint64)) >= (chunk.acc as uint64)) {
+			freeSlow(q);
+			return;
+		}
+		if (__builtin_expect(msHeapMarkOf(cell) == msHeapHomeMark(chunk), 0)) {
+			freeSlow(q);
+			return;
+		}
+		linkHome(a, chunk, cell, size);
+	}
+
+	@noinline
+	@checks(false)
+	function freeSlow(p: Ptr<void> | null): void {
+		if (p == null) return;
+		const base = msHeapPage(p);
+		const owner = msHeapOwnerRead(base);
+		const size = msHeapSizeOf(base);
+		const a = hereRegion();
+		when (!bare) {
+			const here = a.regionHandle;
+			if (size <= (MS_HEAP_SMALL_ROOM as CSize)) {
+				if (size == 0 || size % (MS_HEAP_ALIGN as CSize) != 0) msHeapFreedTwice(p);
+				if (owner != here) {
+					freeRemote(here, owner, p, size);
+					return;
+				}
+				putHome(a, base as Ptr<Small>, p as Ptr<Cell>, size);
+			} else {
+				if (owner != here) {
+					freeRemote(here, owner, p, size);
+					return;
+				}
+				deallocBig(a, base as Ptr<Big>);
+				if (MS_HEAP_DISCARD_STRICT != 0) {
+					strictFrees += 1;
+					if (strictFrees % 8 == 0) msHeapReturnIdle();
+				}
+			}
+		} else {
+			if (size <= (MS_HEAP_SMALL_ROOM as CSize)) {
+				if (size == 0 || size % (MS_HEAP_ALIGN as CSize) != 0) msHeapFreedTwice(p);
+				putHome(a, base as Ptr<Small>, p as Ptr<Cell>, size);
+			} else deallocBig(a, base as Ptr<Big>);
+		}
+	}
+}

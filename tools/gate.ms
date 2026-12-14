@@ -6,7 +6,7 @@ import { JsonKind, JsonValue } from "std/serialize/json/types";
 import { builderSkipsTests, drive, rootBuilder } from "./gate/drive";
 import { driveOwn } from "./gate/own";
 import { caughtBy, listText, RECENT_GATES, regenerated, slowEntries, SLOW_RUNS, SuiteRun, suiteRunOf, SUITE_SLOW } from "./gate/suiteSlow";
-import { freshOf, judge, Lane, linesOf, notRemembered, readKnown, readLanes, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, summary, mainRerunFailure } from "./gate/verdict";
+import { Finished, freshOf, judge, Lane, linesOf, notRemembered, readKnown, readLanes, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, shortSubjects, summary, mainRerunFailure } from "./gate/verdict";
 
 function git(args: string[]): string[] {
 	const ran = execFileCapture("git", args, cwd());
@@ -289,7 +289,10 @@ for (const lane of lanes) {
 	let onMain = rerunLanes.includes(lane.name) ? linesOf(`${dir}/${lane.name}.reruns.main`) : null;
 	let onSlice = rerunLanes.includes(lane.name) ? linesOf(`${dir}/${lane.name}.reruns.slice`) : null;
 	const remembered = rememberedOf(lane.name);
-	let unran = linesOf(`${dir}/${lane.name}.reruns.unran`) ?? [];
+	const mainFinished = linesOf(`${dir}/${lane.name}.reruns.main.finished`);
+	const sliceFinished = linesOf(`${dir}/${lane.name}.reruns.slice.finished`);
+	let finished: Finished | null = mainFinished != null && sliceFinished != null ? { main: mainFinished, slice: sliceFinished } : null;
+	let timedOut: string[] = [];
 	let unjudged = rerunFailure;
 	if (mainRoot != null) {
 		if (changed == null) throw new Error(`gate: --main needs ${dir}/changed.paths`);
@@ -304,14 +307,17 @@ for (const lane of lanes) {
 			else {
 				onMain = main.value.names;
 				onSlice = slice.value.names;
-				unran = main.value.unran.concat(slice.value.unran);
+				finished = { main: main.value.finished, slice: slice.value.finished };
+				timedOut = slice.value.timedOut.concat(main.value.timedOut);
 			}
 		}
 	}
-	const judged = judge(lane, known, changed, onMain, onSlice, null, remembered, unran);
+	const judged = judge(lane, known, changed, onMain, onSlice, null, remembered, finished);
+	const short = shortSubjects(lane.name, judged.owed, finished, changed);
 	console.log(summary(lane, judged, `${lane.secs}s`));
 	if (unjudged != "") console.log(`  reruns could not judge, so the new reds stay the slice's: ${unjudged}`);
-	if (unran.length > 0) console.log(`  a rerun never ran ${unran.join(" ")}, so its reds stay the slice's`);
+	for (const late of timedOut) console.log(`  triage: ${late}`);
+	if (short.length > 0) console.log(`  ${short.join(" ")} finished fewer than two reruns on a side, so its reds stay the slice's`);
 	for (const red of judged.owed) console.log(`  new: ${red}`);
 	for (const other of judged.others) console.log(`  not the slice's: ${other}`);
 	for (const row of judged.fixed) console.log(`  known-now-green: ${row}`);

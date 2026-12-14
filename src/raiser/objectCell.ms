@@ -1,7 +1,7 @@
 import { VmMemory, createVmMemory, memLoad, memStore, disposeCell, cellRc, cellTypeIndex, cellAllocSize, isLiveCell, liveCellBlocks } from "./memory";
 import { RaiserRegClass } from "./bytecode";
 import { MemKind, noMaybeFields } from "./layout";
-import { RaiserClassType, RaiserValueKind, createClassType, copyGraph, heapNewObjectCell, setClassPlacement, seqCellOf, objectCellHandle, raiserObject, createArrayHeap, createStructHeap, handleKind, handleAgrees, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcCountOf, rcFreeHandle, raiserInt, raiserFloat, heapObjectSetField, heapObjectGetField, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectFieldRefusal, heapObjectFieldIndex, heapObjectClass, cellSlotLoad, cellSlotStore, classTypeAt, raiserNil, heapAllocString, heapBoxLive, heapStringText } from "./value";
+import { RaiserClassType, RaiserValueKind, createClassType, copyGraph, heapNewObjectCell, setClassPlacement, seqCellOf, objectCellHandle, raiserObject, createArrayHeap, createStructHeap, handleKind, handleAgrees, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcCountOf, rcFreeHandle, raiserInt, raiserFloat, heapObjectSetField, heapObjectGetField, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectFieldRefusal, heapObjectFieldIndex, heapObjectClass, cellSlotLoad, cellSlotStore, classTypeAt, raiserNil, heapAllocString, heapBoxLive, heapStringText, handleValue } from "./value";
 
 // An object with a layout is a cell: the reference header, then the laid fields at the offsets and widths its class places them.
 // The header's type word indexes the class type table, so a cell knows its class and its destroy routine without a handle
@@ -155,7 +155,7 @@ test "a copied cell takes its own box for a Dyn slot and keeps the references th
 
 function holderType(): RaiserClassType {
 	const t = createClassType("Holder", -1, [], ["a", "p", "b"], [RaiserRegClass.Word, RaiserRegClass.Word, RaiserRegClass.Word]);
-	setClassPlacement(t, { offsets: [0, 8, 24], mems: [MemKind.I64, MemKind.Block, MemKind.I64], maybePresent: noMaybeFields(3), extents: [0, 12, 0], size: 32 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
+	setClassPlacement(t, { offsets: [0, 8, 24], mems: [MemKind.I64, MemKind.Block, MemKind.I64], maybePresent: noMaybeFields(3), extents: [0, 12, 0], held: [], size: 32 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
 	return t;
 }
 
@@ -198,7 +198,7 @@ test "a field laid inline is refused by name and by slot, and a placement that c
 	const bad = createClassType("Bad", -1, [], ["p"], [RaiserRegClass.Ref]);
 	let refused = "";
 	try {
-		setClassPlacement(bad, { offsets: [0], mems: [MemKind.Block], maybePresent: noMaybeFields(1), extents: [8], size: 8 }, [RaiserRegClass.Dyn]);
+		setClassPlacement(bad, { offsets: [0], mems: [MemKind.Block], maybePresent: noMaybeFields(1), extents: [8], held: [], size: 8 }, [RaiserRegClass.Dyn]);
 	} catch (e) {
 		refused = (e as Error).message;
 	}
@@ -206,9 +206,47 @@ test "a field laid inline is refused by name and by slot, and a placement that c
 	const past = createClassType("Past", -1, [], ["p"], [RaiserRegClass.Word]);
 	let overran = "";
 	try {
-		setClassPlacement(past, { offsets: [8], mems: [MemKind.Block], maybePresent: noMaybeFields(1), extents: [12], size: 16 }, [RaiserRegClass.Dyn]);
+		setClassPlacement(past, { offsets: [8], mems: [MemKind.Block], maybePresent: noMaybeFields(1), extents: [12], held: [], size: 16 }, [RaiserRegClass.Dyn]);
 	} catch (e) {
 		overran = (e as Error).message;
 	}
 	assert overran.includes("laid inline for 12 bytes"), overran;
+}
+
+function namedType(): RaiserClassType {
+	const t = createClassType("Named", -1, [], ["a", "t"], [RaiserRegClass.Word, RaiserRegClass.Word]);
+	setClassPlacement(t, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 24], held: [8], size: 32 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
+	return t;
+}
+
+test "a cell frees the strings its inline field holds with the last release, and a copy into another heap takes its own" {
+	const sArr = createArrayHeap();
+	const sObj = createStructHeap();
+	const dArr = createArrayHeap();
+	const dObj = createStructHeap();
+	const cell = objectCellNew(sArr.mem, namedType(), 1);
+	const name = heapAllocString(sArr, "kept");
+	memStore(cell + 8, MemKind.I64, name.intVal);
+	memStore(cell + 24, MemKind.I64, 9);
+	const copied = copyGraph(sArr, sObj, dArr, dObj, raiserObject(objectCellHandle(cell)));
+	const to = seqCellOf(copied.intVal);
+	const there = memLoad(to + 8, MemKind.I64);
+	assert there != name.intVal && memLoad(to + 24, MemKind.I64) == 9 && heapStringText(dArr, handleValue(there)) == "kept";
+	assert liveCellBlocks(sArr.mem).length == 2 && liveCellBlocks(dArr.mem).length == 2;
+	rcDecrefHandle(sArr, sObj, objectCellHandle(cell));
+	assert liveCellBlocks(sArr.mem).length == 0;
+	assert heapStringText(dArr, handleValue(memLoad(to + 8, MemKind.I64))) == "kept";
+	rcDecrefHandle(dArr, dObj, copied.intVal);
+	assert liveCellBlocks(dArr.mem).length == 0;
+}
+
+test "a placement that holds a string handle outside every inline field is refused by name" {
+	const t = createClassType("Stray", -1, [], ["a", "t"], [RaiserRegClass.Word, RaiserRegClass.Word]);
+	let message = "";
+	try {
+		setClassPlacement(t, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 16], held: [0], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
+	} catch (e) {
+		message = (e as Error).message;
+	}
+	assert message.includes("holds a string handle at 0"), message;
 }

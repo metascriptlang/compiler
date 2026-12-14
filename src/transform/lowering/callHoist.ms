@@ -43,8 +43,8 @@
 // ternary branch is still left untouched (a flag rewrite can't express it), and
 // short-circuit in a VariableDecl/assignment initializer is left to the analyzer.
 
-import { Node, NodeKind, DeclKind, Symbol, SourceLocation, VariableDeclData, BinaryExprData, ExprStmtData, IfStmtData, WhileStmtData, DoWhileStmtData, ConditionalExprData, Type, TypeKind } from "../../ast/node";
-import { isResult, isAwaitable, noneType, booleanType, isBoolType, isViewType, isPrimitiveKind } from "../../checker/types";
+import { Node, NodeKind, DeclKind, Symbol, SourceLocation, VariableDeclData, BinaryExprData, ExprStmtData, IfStmtData, WhileStmtData, DoWhileStmtData, CallExprData, ConditionalExprData, Type, TypeKind } from "../../ast/node";
+import { isResult, isAwaitable, noneType, booleanType, isBoolType, isViewType, isPrimitiveKind, isStructType, skipModifier } from "../../checker/types";
 import { TransformContext, freshTempSym } from "../context";
 import { walkExpandBlocks, replaceInExpr, containsConditionalEval } from "../walker";
 import { liftArmTemps } from "./armTemps";
@@ -349,7 +349,7 @@ function expandWhile(stmt: Node, ctx: TransformContext): Node[] {
 function loopCondLowered(cond: Node, ctx: TransformContext): CondLower | null {
 	const lowered = lowerBoolCond(cond, ctx);
 	if (lowered != null) return lowered;
-	const holdsFresh = buildsString(cond) || (ctx.raiserBackend && callsForStorage(cond));
+	const holdsFresh = buildsString(cond) || (ctx.raiserBackend && (callsForStorage(cond) || passesStructValue(cond)));
 	return holdsFresh ? { pre: [], expr: cond } : null;
 }
 
@@ -359,6 +359,19 @@ function callsForStorage(expr: Node): boolean {
 		const t = node.nodeType;
 		if ((node.kind == NodeKind.CallExpr || node.kind == NodeKind.NewExpr) && t != null
 			&& !isPrimitiveKind(t.kind) && !isViewType(t) && !isAwaitable(t)) found = true;
+		return node;
+	});
+	return found;
+}
+
+function passesStructValue(expr: Node): boolean {
+	let found = false;
+	replaceInExpr(expr, (node: Node): Node => {
+		if (node.kind != NodeKind.CallExpr) return node;
+		for (const arg of (node.data as CallExprData).arguments) {
+			const t = skipModifier(arg.nodeType);
+			if (t != null && isStructType(t.kind == TypeKind.GenericInstance ? t.typeReturn : t)) found = true;
+		}
 		return node;
 	});
 	return found;

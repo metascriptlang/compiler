@@ -13,7 +13,7 @@ import { createModuleGraph } from "../module/graph";
 import { createFileSystemProvider, provideSource, loadModule, moduleIdentity, SourceProvider } from "../module/loader";
 import { backendOfExtension, createDefaultConfig, resolveImportWithConfig, ResolverConfig } from "../module/resolver";
 import { preludePackStats } from "./preludePack";
-import { flowAddMs } from "../compiler/flows";
+import { flowAddMs, flowTally } from "../compiler/flows";
 import { BUILD_STOPPED } from "../compiler/io";
 import { startCompileTimeCaptures } from "../compiler/meta/compileTimeReads";
 import { GraphSegments, segmentCheckOrder, segmentsRequested, homeLoadedBase, ownWrittenBase, beginTurn, endTurn, finishTurn, segmentsReport } from "./moduleSegment";
@@ -294,6 +294,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 			if (before != null && session.heldChanged == "" && heldNotesText(before) != heldNotesText(notes)) session.heldChanged = path;
 			session.held.set(path, notes);
 			session.rechecked.add(path);
+			flowTally("r.rechecked", 1);
 		} else if (session != null && ctx != null) {
 			const warmOps = session.ops.get(path);
 			if (warmOps != null) replayOps(warmOps);

@@ -1,5 +1,6 @@
 import { compileRaiser, compileRaiserChunks, runRaiser, setDiagnosticHook } from "../compiler/compile";
 import { linkRaiserChunks } from "../codegen/raiser/chunks";
+import { flowStart, flowStop } from "../compiler/flows";
 import { encodeRaiserArtifact, readRaiserArtifact } from "../raiser/artifact";
 import { RaiserOpcode } from "../raiser/bytecode";
 import { RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS } from "../raiser/fingerprint";
@@ -390,12 +391,16 @@ function saveFrom(interp: Interpreter, entryPath: string, stopRequested: (() => 
 	const heard: StopHeard = { asked: false };
 	try {
 		const built = underStopRequest(interp, stopRequested, heard, () => readingInputs(reads, () => underGuestConfig(interp, () => compileRaiserChunks(entryPath, interp.opts, interp.session, true, loaded))));
+		const fLink = flowStart();
 		const linked = linkRaiserChunks(built, true);
+		flowStop("r.link", fLink);
 		for (const e of linked.diagnostics) {
 			diagnostics.push({ file: entryPath, line: e.line, column: e.column, message: e.message, severity: e.fatal ? ErrorSeverity.Error : ErrorSeverity.Warning });
 		}
 		if (linked.nativeDemands.length > 0) diagnostics.push(errorAt(entryPath, `the program builds its own C (${linked.nativeDemands[0].name}), which a saved program cannot carry`));
+		const fEncode = flowStart();
 		if (!diagnostics.some((d: Diagnostic): boolean => d.severity == ErrorSeverity.Error)) bytes = encodeRaiserArtifact(built.set, RAISER_RUNTIME_FINGERPRINT, definedValue(interp.opts.defines, "os"), defineIdentity(interp.opts.defines), interp.session.raiserBodies);
+		flowStop("r.encode", fEncode);
 	} catch (e) {
 		endedBuild(interp, entryPath, e, heard, diagnostics);
 	}

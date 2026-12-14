@@ -3,10 +3,10 @@ import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, 
 import { availableParallelism } from "std/os";
 import { BUILDER_PREDATES, Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
-import { blindToTiers, builtDirectory, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
+import { killedForMemory, blindToTiers, builtDirectory, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, roomKb, shareOfCores, TEST_JOB_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
-import { addLog, freshOf, judge, Judged, Lane, linesOf as fileLines, mainRedsPath, notRemembered, plain, readKnown, redOnMainBefore, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, subjectOf, summary, mainRerunFailure } from "./verdict";
+import { addLog, Finished, freshOf, judge, Judged, shortSubjects, Lane, linesOf as fileLines, mainRedsPath, notRemembered, plain, readKnown, redOnMainBefore, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, subjectOf, summary, mainRerunFailure } from "./verdict";
 import { formatKnown, heldRows, recordedKnown, unnotedRows } from "./known";
 import { acquire, liveGates as liveGatesIn, release } from "./queue";
 
@@ -68,6 +68,27 @@ function tail(text: string, count: number): string {
 	if (lines.length > 0 && lines[lines.length - 1] == "") lines.pop();
 	const kept = lines.slice(lines.length > count ? lines.length - count : 0);
 	return kept.length == 0 ? "" : `${kept.join("\n")}\n`;
+}
+
+const ERRORS_SHOWN = 20;
+
+export function failureTail(output: string, count: number): string {
+	const lines = plain(output).split("\n");
+	while (lines.length > 0 && lines[lines.length - 1] == "") lines.pop();
+	const from = lines.length > count ? lines.length - count : 0;
+	const kept: string[] = [];
+	let errors = 0;
+	for (let i = 0; i < from; i++) {
+		if (!lines[i].startsWith("error")) continue;
+		errors++;
+		if (errors > ERRORS_SHOWN) continue;
+		kept.push(lines[i]);
+		if (i + 1 < from && lines[i + 1].trimStart().startsWith("-->")) kept.push(lines[i + 1]);
+	}
+	if (errors > ERRORS_SHOWN) kept.push(`---- ${errors - ERRORS_SHOWN} more error line(s) not shown`);
+	const head = kept.length > 0 ? [`---- error lines above the last ${count} lines`] : [];
+	const shown = head.concat(kept).concat(lines.slice(from));
+	return shown.length == 0 ? "" : `${shown.join("\n")}\n`;
 }
 
 export interface NodeLog {
@@ -542,7 +563,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			subject: cand, limitSecs: laneLimit, par: slots, guardShards: setting("GATE_GUARD_SHARDS", slots), hcrShards: setting("GATE_HCR_SHARDS", slots),
 			testShards: setting("GATE_TEST_SHARDS", 3), raiser: choice.raiser, only, release: asked.release, solanaReplays: solanaWantsReplays(asked.release, solanaPaths),
 			hcrIcOracle: hcrWantsIcOracle(asked.release, hcrPaths), suiteSkip,
-			fmtRoots: fmtRoots(choice.land, asked.paths, (path: string): boolean => isFile(`${top}/${path}`)),
+			fmtRoots: fmtRoots(choice.land, asked.paths, (path: string): boolean => isFile(`${top}/${path}`)), joined: joinedTiers(tiersKept ?? []),
 		});
 		const buildArgs = (node: string, nodes: string, only: string): string[] => {
 			const args = graphArgs(node, nodes, laneRun(only));
@@ -575,10 +596,10 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 					const red = failedBuildLog(node, e.output, green.logs);
 					if (red != null) return { text: `${red.text}${green.note}`, rc: red.rc };
 				}
-				return { text: `${tail(e.output, 40)}graph: the build of lane ${node} failed\n`, rc: 1 };
+				return { text: `${failureTail(e.output, 40)}graph: the build of lane ${node} failed\n`, rc: 1 };
 			}
 			const dir = builtDirectory(e.output);
-			if (dir == null || !isDir(dir)) return { text: `${tail(e.output, 40)}graph: the build of lane ${node} named no log directory\n`, rc: 1 };
+			if (dir == null || !isDir(dir)) return { text: `${failureTail(e.output, 40)}graph: the build of lane ${node} named no log directory\n`, rc: 1 };
 			const names = readDirNames(dir);
 			const made = laneLog(node, names.ok ? names.value : [], (name: string): string | null => read(`${dir}/${name}`));
 			if (made.rc < 0) return { text: `graph: the build wrote no log of lane ${node} in ${dir}\n`, rc: 1 };
@@ -664,7 +685,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				ensureDir(`${out}/tier`);
 				put(`${out}/tier/keep`, scoped.map((tier: string): string => `${tier}\n`).join(""));
 				tiersKept = scoped;
-				const tiers = testJobs(setting("GATE_TEST_SHARDS", 3)).filter((job: TestJob): boolean => scoped.includes(job.file));
+				const tiers = joinedJobs(testJobs(setting("GATE_TEST_SHARDS", 3)).filter((job: TestJob): boolean => scoped.includes(job.file)));
 				for (const job of tiers) parts.push(testPart(lane, job));
 			} else {
 				jobs.push(graphJob(lane, lane, lane, only));
@@ -711,8 +732,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		};
 		runJobs(jobs, slots, room, ended);
 		for (const part of parts) {
-			const code = partCode.get(part.file) ?? 1;
-			if (code != 137 && code != 143) continue;
+			if (!killedForMemory(partCode.get(part.file) ?? 1, partText.get(part.file) ?? "")) continue;
 			const held = state.get(part.lane);
 			if (held != null) held.text += `gate: ${part.file} was killed under host memory pressure; running it again once the RAM holds it\n`;
 			runJobs([testJob(part)], 1, room, ended);
@@ -825,7 +845,8 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			}
 			let onMain: string[] | null = null;
 			let onSlice: string[] | null = null;
-			let unran: string[] = [];
+			let finished: Finished | null = null;
+			let timedOut: string[] = [];
 			const remembered = triaging ? rememberedOf(lane.name) : [];
 			const subjects = wanting.length > 0 && unjudged == "" ? subjectsOf(lane) : [];
 			let cannot = unjudged;
@@ -837,17 +858,20 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				else {
 					onMain = main.value.names;
 					onSlice = slice.value.names;
-					unran = main.value.unran.concat(slice.value.unran.filter((subject: string): boolean => !main.value.unran.includes(subject))).sort();
+					finished = { main: main.value.finished, slice: slice.value.finished };
+					timedOut = slice.value.timedOut.concat(main.value.timedOut);
 					if (memoryOf(lane.name) != "") {
 						ensureDir(mainRedsDir);
 						appendFile(memoryOf(lane.name), onMain.filter((red: string, at: number): boolean => onMain!.indexOf(red) == at).sort().map((red: string): string => `${red}\n`).join(""));
 					}
 				}
 			}
-			const judged = judge(lane, rows, asked.paths, onMain, onSlice, scopeOf(lane.name), remembered, unran);
+			const judged = judge(lane, rows, asked.paths, onMain, onSlice, scopeOf(lane.name), remembered, finished);
+			for (const late of timedOut) say(`  triage: ${late}`);
+			const short = shortSubjects(lane.name, judged.owed, finished, asked.paths);
 			const fromMemory = judged.others.filter((other: string): boolean => other.endsWith(`(${redOnMainBefore})`)).length;
 			if (fromMemory > 0) say(`  triage: ${fromMemory} red(s) an earlier gate saw on this main stay off this slice without a rerun (${memoryOf(lane.name)})`);
-			if (unran.length > 0) say(`  triage: a rerun never ran ${unran.join(" ")}, so ${judged.owed.filter((red: string): boolean => unran.includes(subjectOf(lane.name, red))).length} red(s) of it stay the slice's`);
+			if (short.length > 0) say(`  triage: ${short.join(" ")} finished fewer than two reruns on a side, so ${judged.owed.filter((red: string): boolean => short.includes(subjectOf(lane.name, red))).length} red(s) of it stay the slice's`);
 			judgedOf.set(lane.name, judged);
 			const only = scopes.get(lane.name) ?? [];
 			const reused = `${asked.reuse ? "(reused log) " : kept.includes(lane.name) ? "(kept from the BUSY run) " : ""}${only.length > 0 ? `on ${only.length} program(s) ` : ""}`;

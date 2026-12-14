@@ -70,8 +70,6 @@ void msWarnln(msString s);
 
 /* ===== DRC Lifecycle Stubs ===== */
 
-/* Error flag — declared later (after MS_THREAD_LOCAL is defined by future.h) */
-
 /* Closure function pointer types — with env (for lifted closures) */
 typedef void (*msClosureFn)(void*, ...);
 typedef double (*msClosureFnD)(void*, ...);
@@ -181,7 +179,6 @@ void msReportUnhandledError(void);
 /* Async dispatcher (event loop, msWaitFor, sleepAsync) */
 #include "runtime/promise/dispatch.h"
 
-/* MS_THREAD_LOCAL becomes available via future.h above. */
 MS_TLS_EXTERN(bool, msErr);
 /* clang's unroll(enable) leaves a loop with a second exit alone, so the count is named. */
 #if defined(__clang__)
@@ -335,6 +332,7 @@ static inline void msStringCopy(msString* dest, msString src) { *dest = src; }
 #define msClosureSinkRo(d, ...) do { (d) = (__VA_ARGS__); } while(0)
 #define msClosureTrace(c, e)  ((void)0)
 #define msClosureDisown(c)  ((void)0)
+#define msClosureDisownRo(c) ((void)0)
 
 /* Cyclic ref =copy - system.h:347 without the refcount traffic. */
 #define msRefCopyCyclic(d, s) do { (d) = (s); } while(0)
@@ -746,6 +744,7 @@ static inline void* msUnownedGiveRo(void* p) {
 #define msClosureSinkRo(d, ...) do { msClosure __clold = (d); (d) = (__VA_ARGS__); msClosureDestroyRo(__clold); } while(0)
 #define msClosureTrace(c, _env) do { if ((c).env != NULL) msOrcTraceRef(&(c).env, (_env)); } while(0)
 #define msClosureDisown(c) msOrcDisown((c).env)
+#define msClosureDisownRo(c) msOrcDisownRo((c).env)
 
 /* AwaitGroup — structured fan-out primitive (PARALOCK Phase 2). Must precede
  * thread.h because msSpawnCtx carries an optional msAwaitGroup* completion target. */

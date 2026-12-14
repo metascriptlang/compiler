@@ -8,13 +8,17 @@
 //   the sole owner (E148): bound and rebound only from fresh values, never
 //   aliased into another binding, field, literal, call, closure or defer
 //   before the spawn, never a parameter, a for..of element or a module-level
-//   binding.
+//   binding. A `move` in the moved value hands over its root's graph, so the
+//   root binding must be the sole owner too, and a path under `this` is refused.
 //
 // WHAT IT CATCHES: the move list degrading back into the pre-M state, where
 //   `{ move: [c] }` built clean and ran as a borrow (measured 2026-09-10 on the
 //   HEAD binary: rc=0, the thunk saw the parent's object); and the sole-owner
 //   rule degrading to the 81179fe9 state, where `const a = c` before the move
-//   built clean and the parent read the thunk's write through `a` (v=7 a=7).
+//   built clean and the parent read the thunk's write through `a` (v=7 a=7);
+//   and every `move` counted as a fresh value, so `let c = move this.held`
+//   built clean while `this.alias` held the same object (measured 2026-12-14
+//   on msc 669ce7a5fd82: the inbox repro's actor and task wrote one Session).
 //
 // RED MEANS: one of the diagnostics stopped firing.
 //
@@ -34,6 +38,8 @@
 // GUARD-CHECK-FAIL module-level binding
 // GUARD-CHECK-FAIL it is stored in an object literal
 // GUARD-CHECK-FAIL the argument passed into 'bag.items.push'
+// GUARD-CHECK-FAIL cannot move 'this.held': it is reached through 'this'
+// GUARD-CHECK-FAIL cannot move 'h.cur': it is not the sole owner — it is bound to 'keep'
 
 interface Counter { n: int32; }
 interface Box { c: Counter; }
@@ -226,4 +232,35 @@ function closureAliasBeforeMove(): int32 {
 	const c = move a;
 	const f = spawn(() => { c.n = 1; return c.n; }, { move: [c] }); // GUARD-REFUSED
 	return await f + peek();
+}
+
+interface Slot { cur: Counter | null; }
+
+// 19 — a field of the actor moved into a spawn while a second field aliases the same object,
+// directly and inside a wrapper built for the move.
+actor Service {
+	held: Counter | null = null;
+	alias: Counter | null = null;
+	init(): void { const c: Counter = { n: 0 }; this.held = c; this.alias = c; }
+	direct(): int32 {
+		let c = move this.held;
+		const f = spawn(() => { c!.n = 1; return c!.n; }, { move: [c] }); // GUARD-REFUSED
+		this.alias!.n = 2;
+		return await f;
+	}
+	wrapped(): int32 {
+		let r: Slot = { cur: move this.held };
+		const f = spawn(() => { r.cur!.n = 1; return r.cur!.n; }, { move: [r] }); // GUARD-REFUSED
+		this.alias!.n = 2;
+		return await f;
+	}
+}
+
+// 20 — a field of a local holder moved while a local still aliases it.
+function holderFieldAliased(): int32 {
+	const h: Slot = { cur: { n: 0 } };
+	const keep = h.cur;
+	let c = move h.cur;
+	const f = spawn(() => { c!.n = 1; return c!.n; }, { move: [c] }); // GUARD-REFUSED
+	return await f + keep!.n;
 }
