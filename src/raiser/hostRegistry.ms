@@ -6,6 +6,7 @@
 // that calls registerHostFn for every reachable extern).
 //
 import { RaiserValue, RaiserObjectHeap, RaiserArrayHeap, createStructHeap, createArrayHeap } from "./value";
+import { Atomic } from "std/atomic";
 
 // Every registered host call has this shape. Wrappers handle per-native
 // type-specific marshalling internally.
@@ -51,12 +52,15 @@ export interface HostRoutines {
 	stamp: int32;
 }
 
-let _routineStamps: int32 = 0;
+let _routineStamps = Atomic.create<int32>(0);
 let _activeRoutines: HostRoutines | null = null;
 
+function nextRoutineStamp(): int32 {
+	return _routineStamps.fetchAdd(1 as int32) + 1;
+}
+
 export function createHostRoutines(): HostRoutines {
-	_routineStamps += 1;
-	return { entries: new Map<string, HostEntry>(), stamp: _routineStamps };
+	return { entries: new Map<string, HostEntry>(), stamp: nextRoutineStamp() };
 }
 
 export function setActiveHostRoutines(routines: HostRoutines | null): void {
@@ -101,10 +105,7 @@ export function registerHostFn(
 }
 
 export function addHostRoutine(routines: HostRoutines, name: string, fn: RaiserHostFn, signature: string): HostEntry {
-	if (!routines.entries.has(name)) {
-		_routineStamps += 1;
-		routines.stamp = _routineStamps;
-	}
+	if (!routines.entries.has(name)) routines.stamp = nextRoutineStamp();
 	const entry = storeHostEntry(routines.entries, name, fn, HostCapability.Unsafe, signature, false);
 	entry.viaSystem = true;
 	return entry;
