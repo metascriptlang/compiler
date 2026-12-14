@@ -1808,7 +1808,9 @@ test "a saved program loads without its sources, runs its module bodies and serv
 
 test "a declared routine compiles with the guest's macro and comptime block, and runs or passes the load check only where it is implemented" {
 	const dir = projectDir();
-	writeFile(`${dir}/main.ms`, `console.log("plain");\n`);
+	const macroed = `import { Node, NodeKind } from "std/meta";\n`
+		+ `macro sameTag(): Node { return { kind: NodeKind.BooleanLiteral, line: 1, column: 1, boolValue: 1 + 1 == 2 }; }\n`;
+	writeFile(`${dir}/main.ms`, macroed + `console.log(\`plain \${sameTag()}\`);\n`);
 	const plain = saveProgram(testInterpreter(), `${dir}/main.ms`);
 	assert plain.ok, plain.ok ? "" : plain.error[0].message;
 	writeFile(`${dir}/main.ms`, `import { Node, NodeKind } from "std/meta";\n`

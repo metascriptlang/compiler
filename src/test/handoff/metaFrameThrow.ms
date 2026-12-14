@@ -3,16 +3,15 @@
 import { compileToCWithStd } from "../helpers";
 import { activeMetaCtx } from "../../compiler/meta/callbacks";
 import { ensureHostTableLoaded } from "../../compiler/meta/hostTable";
-import { registerHostFn, HostCapability, _resetHostRegistryForTests, RaiserHostFn } from "../../raiser/hostRegistry";
+import { storeHostIn, HostCapability, RaiserHostFn, setActiveHostRoutines } from "../../raiser/hostRegistry";
 import { RaiserValue } from "../../raiser/value";
 
 const THROWN = "internal: test host call refused";
 
 function compileMacroWithThrowingHost(): string {
-	_resetHostRegistryForTests();
-	ensureHostTableLoaded();
+	setActiveHostRoutines(null);
 	const refuse: RaiserHostFn = (args: RaiserValue[]): RaiserValue => { throw new Error(THROWN); };
-	registerHostFn("std/core/string/caseText.trim", refuse, HostCapability.Pure);
+	storeHostIn(ensureHostTableLoaded(), "std/core/string/caseText.trim", refuse, HostCapability.Pure, true);
 	const result = compileToCWithStd(`
 import { Node, NodeKind } from "std/meta";
 
@@ -23,8 +22,7 @@ export macro trimmed(node: Node): Node {
 
 console.log(trimmed(0));
 `);
-	_resetHostRegistryForTests();
-	ensureHostTableLoaded();
+	setActiveHostRoutines(null);
 	return result.ok ? "" : result.error;
 }
 
