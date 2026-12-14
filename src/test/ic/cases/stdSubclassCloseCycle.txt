@@ -1,0 +1,14 @@
+An importer adds a subclass of a std class that closes a cycle and overrides nothing: the std modules whose stored units classified that class without the subclass are analysed again and take the cyclic ops a cold build gives them.
+#!FILE main.ms
+console.log("plain");
+#!STEP expect: plain; analysed-reused:
+#!FILE loop.ms
+import { TlsTransport } from "std/crypto/tls/client";
+export abstract class LoopTransport extends TlsTransport {
+	next: LoopTransport | null = null;
+}
+#!FILE main.ms
+import { LoopTransport } from "./loop";
+const t: LoopTransport | null = null;
+console.log(t == null);
+#!STEP expect: true; rebuilt; analysed-reused:
