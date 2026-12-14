@@ -18,6 +18,69 @@ prebuilt: Rust 1.98.1 for darwin arm64, Nim 2.2.2 for darwin arm64 (Apple clang)
 -target x86_64-linux-gnu.2.28`, zig 0.16.0, `-O3`). The hosts are shared, so a table carries its load; compare a new
 run against the table of the same host only.
 
+## Main `4fb8cb042ab7`, 2026-12-15: rtx and m1m, `--release` and `--danger` against Rust
+
+`src/bench/run.sh iter 7` (median of seven runs) in a `run-remote.sh --quiet 25` window on each host, arms `candidate rust`,
+`candidate` built once `--release` and once `--danger`; `rust` is `rustc -C opt-level=3 -C target-cpu=native` (rtx: rustc
+1.99.1 on the host; m1m: rustc 1.98.1 built on the Mac for darwin arm64 and passed in). Both ratios divide by the same Rust
+column: Rust's release build has no overflow checks, MetaScript's `--release` keeps them and `--danger` drops them.
+Load (1 min): rtx release 13.6 before, 3.5 after; danger 3.4 / 1.6. m1m release 15.5 / 2.5; danger 4.2 / 1.2. Raw outputs:
+`~/metascript/.wt/wt-iter-fusion.scratch/kit-final-{rtx,m1m}.out`.
+
+rtx, AMD Ryzen 9 9950X, Linux x86_64:
+
+| row | release | danger | rust | release/rust | danger/rust |
+|---|---|---|---|---|---|
+| indexed for int32[] | 1.033 | 1.004 | 1.01 | 1.02 | 0.99 |
+| for-of int32[] | 1.011 | 0.989 | 1.015 | 1.00 | 0.97 |
+| for-of Vec<int32> | 1.004 | 0.998 | 1.015 | 0.99 | 0.98 |
+| for-of values() | 1.002 | 0.992 | 1.013 | 0.99 | 0.98 |
+| for-of keys() | 1.029 | 0.995 | 0.995 | 1.03 | 1.00 |
+| for-of entries() | 1.257 | 1.018 | 1.026 | 1.23 **slower** | 0.99 |
+| for-of nested 256x256 | 2.245 | 1.82 | 1.721 | 1.30 **slower** | 1.06 |
+| generator | 0.606 | 0.606 | 0.607 | 1.00 | 1.00 |
+| nested generator | 0.606 | 0.602 | 0.604 | 1.00 | 1.00 |
+| Iterator.range float64 | 33.987 | 33.53 | 32.516 | 1.05 | 1.03 |
+| chain for-of | 17.661 | 13.639 | 15.253 | 1.16 **slower** | 0.89 |
+| chain reduce | 17.65 | 13.75 | 15.28 | 1.16 **slower** | 0.90 |
+| chain stored in a function | 17.419 | 13.754 | 15.274 | 1.14 **slower** | 0.90 |
+| map toArray | 3.075 | 2.587 | 2.571 | 1.20 **slower** | 1.01 |
+| zip product | 1.749 | 1.717 | 1.715 | 1.02 | 1.00 |
+| eager map filter reduce | 17.869 | 16.921 | 16.285 | 1.10 | 1.04 |
+
+m1m, Apple M1 Pro, macOS arm64:
+
+| row | release | danger | rust | release/rust | danger/rust |
+|---|---|---|---|---|---|
+| indexed for int32[] | 4.136 | 3.185 | 3.103 | 1.33 **slower** | 1.03 |
+| for-of int32[] | 4.139 | 3.141 | 3.103 | 1.33 **slower** | 1.01 |
+| for-of Vec<int32> | 4.108 | 3.14 | 3.097 | 1.33 **slower** | 1.01 |
+| for-of values() | 4.129 | 3.143 | 3.087 | 1.34 **slower** | 1.02 |
+| for-of keys() | 4.165 | 3.144 | 3.12 | 1.33 **slower** | 1.01 |
+| for-of entries() | 6.127 | 5.266 | 5.368 | 1.14 **slower** | 0.98 |
+| for-of nested 256x256 | 5.457 | 5.022 | 4.361 | 1.25 **slower** | 1.15 **slower** |
+| generator | 5.929 | 5.45 | 5.894 | 1.01 | 0.92 |
+| nested generator | 5.909 | 5.451 | 5.824 | 1.01 | 0.94 |
+| Iterator.range float64 | 60.981 | 60.935 | 61.378 | 0.99 | 0.99 |
+| chain for-of | 34.318 | 30.524 | 28.11 | 1.22 **slower** | 1.09 |
+| chain reduce | 33.912 | 30.523 | 28.174 | 1.20 **slower** | 1.08 |
+| chain stored in a function | 33.998 | 30.52 | 28.026 | 1.21 **slower** | 1.09 |
+| map toArray | 10.22 | 8.927 | 8.762 | 1.17 **slower** | 1.02 |
+| zip product | 9.109 | 6.173 | 6.276 | 1.45 **slower** | 0.98 |
+| eager map filter reduce | 31.118 | 29.542 | 46.131 | 0.67 | 0.64 |
+
+Reasons for the rows more than 10% behind Rust:
+- `--release` vs `--danger` on the same row is the cost of the overflow check that the language keeps and Rust's release drops.
+  With checks off, every rtx row is within 10% of Rust (nested 1.06), and `chain` is faster than Rust (0.89-0.90). On m1m only
+  nested (1.15) stays behind with checks off.
+- The M1 release sum rows (1.33) pay for the block guard's per-term magnitude on NEON, 2 ops per vector where AVX-512 needs 1
+  (traces/iter-fusion/o-5-arm64-checks.md, after the `|x|` change of 9c07328de9d6; it was 1.72 before).
+- `chain` release on rtx (1.14-1.16; 1.37 on 2026-12-14) comes from the fused loop's second exit, now unrolled behind MS_LOOP_UNROLL
+  (traces/iter-fusion/o-4-chain.md), plus the check.
+- nested 256x256 is behind even with checks off (1.06 rtx, 1.15 m1m): traces/iter-fusion/o-3-nested.md found no cause the row
+  layout explains; it is still open.
+- zip product release on m1m (1.45, 0.98 with checks off) is the check alone; not decomposed.
+
 ## rtx, both arms for the host CPU — AMD Ryzen 9 9950X, Linux x86_64, rustc 1.99.1
 
 Main `d08a69b819d`, 2026-12-01, `src/bench/run.sh iter 7` (median of seven runs) in a quiet window
