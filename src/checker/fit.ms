@@ -2,7 +2,7 @@
 // Split out of checkExprPass.ms — depends on the expression dispatcher only
 // through the checkerCallbacks door.
 
-import { ArrayAccessData, BinaryExprData, CallingConvention, HiddenDerefData, IdentifierData, MemberExprData, Node, NodeData, NodeFlag, NodeKind, NumberLiteralData, SourceLocation, Symbol, Type, TypeAssertionData, TypeKind, TypeFlag, UnaryExprData, VariableDeclData, createNode, createNodeAt, CallExprData, StringLiteralData, YieldExprData, ArrayLiteralData, ConditionalExprData, HiddenStdConvData, ObjectLiteralData, SymbolKind, SymbolFlag, SizeofExprData, UpdateExprData, BuiltinKind, MethodDeclData, DecoratedDeclData } from "../ast/node";
+import { ArrayAccessData, BinaryExprData, CallingConvention, HiddenDerefData, IdentifierData, MemberExprData, Node, NodeData, NodeFlag, NodeKind, NumberLiteralData, SourceLocation, Symbol, Type, TypeAssertionData, TypeKind, TypeFlag, UnaryExprData, VariableDeclData, createNode, createNodeAt, CallExprData, StringLiteralData, YieldExprData, ArrayLiteralData, ConditionalExprData, HiddenStdConvData, ObjectLiteralData, SymbolKind, SymbolFlag, SizeofExprData, UpdateExprData, BuiltinKind, MethodDeclData, DecoratedDeclData, ReturnStmtData } from "../ast/node";
 import { refusePrivateField, hiddenPrivateField, declaringSymOf } from "./visibility";
 import { TokenKind, createToken } from "../lexer/token";
 import { variantIndexInUnion, TypeRelation, maybePayloadWidenSlot, structuralMemberIndex, keyDroppedIntoUnion, sameNominal, typeRelation, convertsImplicitly, numericConvRefuses, numericRefusalReason, refusesIntConv, isUnsignedIntegerType, dropsReadonlyView, explainStructuralPrefix, isAnonStructAdoption, isAssignable, isValueStructDecl, valueStructBaseDepth, isNominalMismatch, isReinterpretUnsafe, isStructIntoPtr, needsStdConv, nonNullMemberOfNullable, sameType, unionOrderHint, isStructIntoRef, isRefIntoValue, isAnonLiteralName, crossesCharBoundary, returnReprRefusal, unownedElementsRefusal, arityAdapts, runtimeParams, fixedTupleRest, referenceIntoValue, functionRefusalReason, jsKeptRefusalReason, sameGenericBase } from "./compat";
@@ -4658,12 +4658,52 @@ export function settleYields(ctx: CheckerContext, name: string, at: SourceLocati
 		return errorType();
 	}
 	const elem = closureStorageType(ctx.inferredReturn);
+	const returns: Node[] = [];
 	for (const y of ctx.inferredReturnStmts) {
+		if (y.kind == NodeKind.ReturnStmt) {
+			returns.push(y);
+			continue;
+		}
 		const yd = y.data as YieldExprData;
 		yd.yieldArg = fitJoinedBranch(ctx, yd.yieldArg, elem);
 	}
 	ctx.inferredReturnStmts = [];
-	return isAsync ? asyncIteratorOf(ctx, elem, at) : createIterator(elem);
+	if (isAsync) return asyncIteratorOf(ctx, elem, at);
+	const returned = joinedReturnValue(ctx, returns);
+	return returned == null ? createIterator(elem) : returningIteratorOf(ctx, elem, returned, at);
+}
+
+// The R an unannotated generator's returns give its result, as an unannotated function joins its return values:
+// a bare `return;` among valued ones adds null, and none with a value leaves it a plain Iterator<T>.
+function joinedReturnValue(ctx: CheckerContext, returns: Node[]): Type | null {
+	const valued: Type[] = [];
+	let bare = false;
+	for (const rs of returns) {
+		const arg = (rs.data as ReturnStmtData).argument;
+		if (arg == null) bare = true;
+		else if (arg.nodeType != null && !isUnresolvedType(arg.nodeType)) valued.push(arg.nodeType);
+	}
+	if (valued.length == 0) return null;
+	if (bare) valued.push(nullType());
+	const joined = closureStorageType(valued.length == 1 ? valued[0] : joinBranchTypes(valued));
+	if (isUnresolvedType(joined)) return null;
+	for (const rs of returns) {
+		const rsd = rs.data as ReturnStmtData;
+		let arg = rsd.argument;
+		if (arg == null) {
+			arg = createNodeAt(NodeKind.NullLiteral, { nullPlaceholder: true }, rs.location);
+			arg.nodeType = nullType();
+		}
+		rsd.argument = fitJoinedBranch(ctx, arg, joined);
+	}
+	return joined;
+}
+
+function returningIteratorOf(ctx: CheckerContext, elem: Type, returned: Type, at: SourceLocation): Type {
+	const sym = stdSymbol(ctx, "ReturningIterator");
+	if (sym == null) throw new Error("internal: the prelude declares no ReturningIterator for a generator that returns a value");
+	ensureShaped(sym, ctx);
+	return genericInstanceOf(ctx, sym, symGenericParams(sym), [elem, returned], at.line, at.column);
 }
 
 import { makeSymbol, hasFlag, RoutineFlag, routineFlagSet } from "./symbol";

@@ -659,9 +659,63 @@ export function isIteratorResult(t: Readonly<Type | null>): boolean {
 	return t.typeFlags.has(TypeFlag.Spelled) && t.typeName == "IteratorResult";
 }
 
+// A step result told apart by `done`, as TS's `IteratorYieldResult<T> | IteratorReturnResult<R>`: the index of
+// the arm whose `done` is `finished`, when both arms carry a `value`.
+function stepArm(result: Readonly<Type | null>, finished: boolean): int32 {
+	const u = peelToStructOrUnion(result);
+	if (u == null || u.kind != TypeKind.Union || u.typeChildren.length != 2) return -1;
+	const arm = findVariantByBooleanDiscriminant(u, "done", finished);
+	const other = findVariantByBooleanDiscriminant(u, "done", !finished);
+	if (arm < 0 || other < 0 || findFieldInVariant(u.typeChildren[other], "value") == null) return -1;
+	return findFieldInVariant(u.typeChildren[arm], "value") != null ? arm : -1;
+}
+
+export function isStepUnion(result: Readonly<Type | null>): boolean {
+	return stepArm(result, false) >= 0;
+}
+
+export function isStepResult(result: Readonly<Type | null>): boolean {
+	return isIteratorResult(result) || isStepUnion(result);
+}
+
+// The arm of a step union whose `done` is `finished`, as its 0-based variant index in the union body.
+export function stepArmIndex(result: Readonly<Type | null>, finished: boolean): int32 {
+	return stepArm(result, finished);
+}
+
+// The value a step result carries: the yielded T when not `finished`, the returned R when `finished`; an
+// IteratorResult<T> has no R.
+export function stepValueType(result: Type | null, finished: boolean): Type | null;
+export function stepValueType(result: Readonly<Type | null>, finished: boolean): Readonly<Type | null>;
+export function stepValueType(result: Readonly<Type | null>, finished: boolean): Readonly<Type | null> {
+	if (result == null) return null;
+	if (isIteratorResult(result)) return finished ? null : declaredFieldType(result, "value");
+	const arm = stepArm(result, finished);
+	return arm < 0 ? null : findFieldInVariant(peelToStructOrUnion(result)!.typeChildren[arm], "value");
+}
+
+function syncStepFn(t: Type | null): Type | null {
+	if (t == null) return null;
+	const held = peelTransparentInstance(t);
+	if (held.kind != TypeKind.Struct && held.kind != TypeKind.GenericInstance && held.kind != TypeKind.Ref) return null;
+	const step = getProperty(held, "next");
+	return step != null && step.kind == TypeKind.Function && step.typeReturn != null && isStepResult(step.typeReturn) ? step : null;
+}
+
+// An iterator whose next() takes nothing and finishes with a value: what `Generator<T, R>` is for an R other than void.
+export function isReturningIterator(t: Type | null): boolean {
+	const step = syncStepFn(t);
+	return step != null && step.typeChildren.length == 0 && isStepUnion(step.typeReturn);
+}
+
+// An iterator a for-of steps with next(): an Iterator<T>, or one that finishes with a value it ignores.
+export function isSteppedIterator(t: Type | null): boolean {
+	return isIterator(t) || isReturningIterator(t);
+}
+
 export function getIteratorNextFnType(t: Type | null): Type | null {
-	if (t == null || !isIterator(t)) return null;
-	return getProperty(t, "next");
+	if (t == null || !isSteppedIterator(t)) return null;
+	return getProperty(peelTransparentInstance(t), "next");
 }
 
 export function getIteratorReturnFnType(t: Type | null): Type | null {
@@ -674,7 +728,7 @@ export function sendingIteratorSent(t: Type | null): Type | null {
 	const held = peelTransparentInstance(t);
 	if (held.kind != TypeKind.Struct && held.kind != TypeKind.GenericInstance && held.kind != TypeKind.Ref) return null;
 	const step = getProperty(held, "next");
-	if (step == null || step.kind != TypeKind.Function || step.typeChildren.length != 1 || step.typeReturn == null || !isIteratorResult(step.typeReturn)) return null;
+	if (step == null || step.kind != TypeKind.Function || step.typeChildren.length != 1 || step.typeReturn == null || !isStepResult(step.typeReturn)) return null;
 	return step.typeChildren[0];
 }
 
@@ -688,11 +742,21 @@ export function sendingAsyncIteratorSent(t: Type | null): Type | null {
 }
 
 export function isGeneratorResult(t: Type | null): boolean {
-	return isIterator(t) || sendingIteratorSent(t) != null;
+	return isSteppedIterator(t) || sendingIteratorSent(t) != null;
 }
 
 export function generatorYieldType(t: Type): Type | null {
-	return isIterator(t) ? getIteratorYieldType(t) : asyncIteratorYield(t);
+	if (isIterator(t)) return getIteratorYieldType(t);
+	const step = generatorNextFnType(t);
+	if (step != null && isStepUnion(step.typeReturn)) return stepValueType(step.typeReturn, false);
+	return asyncIteratorYield(t);
+}
+
+// What a synchronous generator's `return v` gives the result that finishes it: R of `Generator<T, R, N>`, or null
+// when its type finishes with no value.
+export function generatorReturnType(t: Type | null): Type | null {
+	const step = generatorNextFnType(t);
+	return step != null ? stepValueType(step.typeReturn, true) : null;
 }
 
 export function generatorNextFnType(t: Type | null): Type | null {
@@ -715,6 +779,11 @@ export function getIteratorYieldType(t: Type): Type | null;
 export function getIteratorYieldType(t: Readonly<Type>): Readonly<Type | null>;
 export function getIteratorYieldType(t: Readonly<Type>): Readonly<Type | null> {
 	if (t == null) return null;
+	const step = declaredFieldType(t, "next");
+	if (step != null && step.kind == TypeKind.Function && step.typeChildren.length == 0 && isStepUnion(step.typeReturn)) {
+		const yielded = stepValueType(step.typeReturn, false);
+		if (yielded != null) return yielded;
+	}
 	const next = isIterator(t) ? declaredFieldType(t, "next") : null;
 	if (next != null && next.typeReturn != null) {
 		const value = declaredFieldType(next.typeReturn, "value");
@@ -9172,7 +9241,7 @@ export function iterableElemType(t: Type | null): Type {
 			&& (it.typeReturn.kind == TypeKind.Array || it.typeReturn.kind == TypeKind.SizedArray || it.typeReturn.kind == TypeKind.Span)) {
 		it = it.typeReturn;
 	}
-	const iteratorYield = isIterator(it) ? getIteratorYieldType(it) : null;
+	const iteratorYield = isSteppedIterator(it) ? getIteratorYieldType(it) : null;
 	return match (it.kind) {
 		TypeKind.Array | TypeKind.SizedArray | TypeKind.Span =>
 			it.typeReturn != null ? it.typeReturn : inferredType(),
