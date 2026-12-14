@@ -51,7 +51,7 @@ import { widenArrayBrand, releaseOwnedRead, convertStoredUnionRead, storedTypeOf
 import { checkActorMethodModuleState, checkActorNonisolatedField, checkActorStoredClosures, checkActorReplies, checkActorStaticField, checkWasmFunctions, dropsJsSideCode, isJsSideCode } from "./sendable";
 import { DispatchRegistry, createDispatchRegistry, copyDispatchRegistry } from "./dispatchRegistry";
 import { replayDispatchRecords } from "./context";
-import type { CheckSession } from "./orchestrator";
+import type { HostRoutines } from "../raiser/hostRegistry";
 import { preludePackKey, preludePackStamp, tryLoadPreludePack, writePreludePack, PreludeTables, replayPreludeTables } from "./preludePack";
 import { boundModuleCtx, callApplyDecorators, callApplyModulePasses, callDecoratorDefers, callExpandMacroInvocation, callApplyDecoratedStmt, registerCheckStmt, registerCheckFunctionBody, registerCheckLocalInstance, registerCheckActorInstance, registerDemandReturn, registerDemandBinding, registerDemandField, registerSelfReadType, registerUndefinedVariableMessage } from "./checkerCallbacks";
 import "./instantiate"; // side-effect: registers instantiateGenericFunction callback
@@ -5050,14 +5050,14 @@ export function bindModuleForCheck(
 	applyModulePasses: boolean,
 	globalImports: CheckerContext | null = null,
 	dispatchRegistry: DispatchRegistry | null = null,
-	session: CheckSession | null = null,
+	routines: HostRoutines | null = null,
 ): BoundModule {
 	// Use shared IdentCache from prelude (one cache per compilation)
 	const sharedCache = preludeCtx.table.identCache;
 	const ctx = graph != null && mod != null
 		? createModuleContextWithCache(graph, mod, sharedCache)
 		: createContextWithCache(sharedCache, dispatchRegistry ?? copyDispatchRegistry(preludeCtx.dispatchRegistry));
-	ctx.session = session;
+	ctx.routines = routines;
 	if (dispatchRegistry != null && ctx.dispatchRegistry != dispatchRegistry) throw new Error("internal: module graph and checker have different dispatch owners");
 	if ((graph != null && mod != null) || dispatchRegistry != null) {
 		const records = preludeCtx.preludeDispatchRecords;

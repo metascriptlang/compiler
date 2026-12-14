@@ -272,10 +272,10 @@ function inEngineCompilation(token: CheckerContext): boolean {
 
 // The table a compile-time run reads: its compile's own, or one the engine owns when the compile has none.
 function engineRoutines(token: CheckerContext): HostRoutines {
-	const session = token.session;
-	if (session == null) return compileHostRoutines(token.moduleGraph != null ? token.moduleGraph.system : null);
-	loadCompileHosts(session.routines);
-	return session.routines;
+	const routines = token.routines;
+	if (routines == null) return compileHostRoutines(token.moduleGraph != null ? token.moduleGraph.system : null);
+	loadCompileHosts(routines);
+	return routines;
 }
 
 function freshEngine(dispatchRegistry: DispatchRegistry, routines: HostRoutines): ComptimeEngine {

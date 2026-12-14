@@ -190,7 +190,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	noteGraphCheck();
 	const kept: TransAmDb | null = session != null ? session.db : null;
 	const db = kept != null ? kept : createTransAmDb(session != null && session.keep);
-	db.session = session;
+	db.routines = session != null ? session.routines : null;
 	graph.dispatchRegistry = db.dispatchRegistry;
 	const _tpre0 = performance.now();
 	const resolverConfig = config != null ? config : createDefaultConfig(backendOfExtension(backendExt), stdPath);
