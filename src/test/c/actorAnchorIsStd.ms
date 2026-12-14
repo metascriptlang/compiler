@@ -78,8 +78,8 @@ function bodyOf(text: string, name: string): string {
 			continue;
 		}
 		for (const ch of line) {
-			if (ch == "{".code) depth++;
-			else if (ch == "}".code) depth--;
+			if (ch == "{") depth++;
+			else if (ch == "}") depth--;
 		}
 		if (depth <= 0) return body;
 		body = body + line + "\n";
