@@ -1123,8 +1123,56 @@ function compileStoreChecks(): void {
 	record("installArtifact copies the stored output to the prefix under the install's name", "same|b|a", `${same(placed, second)}|${ranBy(placed)}|${ranBy(installed)}`);
 }
 
+function testArtifactChecks(): void {
+	const dir = `${root}/testArtifact`;
+	ensureDir(dir);
+	put(`${dir}/main.ms`, 'import "./a";\nimport "./b";\n');
+	put(`${dir}/a.ms`, 'test "a passes" { assert 1 + 1 == 2; }\n');
+	put(`${dir}/b.ms`, 'test "b passes" { assert 2 + 2 == 4; }\n');
+	put(`${dir}/build.ms`, [
+		'import { path, runArtifact, testExecutable } from "std/build";',
+		'export const unit = testExecutable({ entry: path("main.ms"), testsInDir: true });',
+		'export const first = runArtifact(unit, ["--shard=0/2"]);',
+		'export const second = runArtifact(unit, ["--shard=1/2"]);',
+		"first.captureStdOut();",
+		"second.captureStdOut();",
+		"",
+	].join("\n"));
+	const shardRun = (node: string): string[] => {
+		const out = run(dir, ["build", "--colors=off", node]);
+		const text = readFile(`${out.split(" → ").pop()}/stdout`);
+		const modules = text.ok ? ["a.ms", "b.ms"].filter((m: string): boolean => text.value.includes(`/${m} (1)`)).join(",") : `unreadable: ${out}`;
+		return [modules, out.split("\n").find((line: string): boolean => line.startsWith("reused:")) ?? out];
+	};
+	const one = shardRun("first");
+	const two = shardRun("second");
+	record("each run of a test node's binary runs the modules of its shard", "a.ms|b.ms", `${one[0]}|${two[0]}`);
+	record("the second run of a test node reuses its binary instead of compiling it again", "reused", two[1].includes("unit") ? "reused" : two[1]);
+	const whole = run(dir, ["run", "--colors=off", "unit"]);
+	record("msc run on a test node runs every test of its binary", "2 passed", whole.includes("Tests  2 passed (2)") ? "2 passed" : whole);
+	put(`${dir}/marked.ms`, 'import { env } from "std/process";\nconst mark = @comptime { return env.get("TEST_MARK"); };\ntest "the mark is one" { assert mark == "one"; }\n');
+	put(`${dir}/build.ms`, [
+		'import { path, runArtifact, testExecutable } from "std/build";',
+		'export const marked = testExecutable({ entry: path("marked.ms"), testsInDir: true });',
+		"export const markedRun = runArtifact(marked, [], { expectExitCode: 0 });",
+		"",
+	].join("\n"));
+	const compiled = (mark: string): string => {
+		const r = execFileCapture("env", [`TEST_MARK=${mark}`, compiler, "build", "markedRun", "--colors=off", `--global-cache-dir=${dir}/store`, `--cache-dir=${dir}/cache`], dir);
+		const out = r.ok ? r.value : r.error.output + r.error.errorOutput;
+		const reused = (out.split("\n").find((line: string): boolean => line.startsWith("reused: ")) ?? "reused: ").substring(8).split(", ");
+		return `${reused.includes("marked") ? "reused" : "built"}:${r.ok ? "passed" : "failed"}`;
+	};
+	record("a test binary that read a variable at compile time is reused for its value and built again for another",
+		"built:passed|reused:passed|built:failed", ["one", "one", "two"].map(compiled).join("|"));
+}
+
 if (argv.includes("--compile-store")) {
 	compileStoreChecks();
+	report();
+}
+if (argv.includes("--test-artifact")) {
+	testArtifactChecks();
 	report();
 }
 if (argv.includes("--project-binding")) {
@@ -1204,6 +1252,7 @@ fmtChecks();
 packageCommandChecks();
 foreignRunChecks();
 compileStoreChecks();
+testArtifactChecks();
 
 ensureDir(`${root}/lib`);
 put(`${root}/lib/index.ms`, "export function hello(): string { return \"hi\"; }\n");
