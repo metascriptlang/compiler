@@ -272,6 +272,7 @@ function freshEngine(dispatchRegistry: DispatchRegistry): ComptimeEngine {
 	const functions: RaiserFunction[] = [entryFn];
 	const image = createRaiserModule("comptime-engine", functions, 0);
 	const funcMap = createFuncMap(dispatchRegistry);
+	ensureHostTableLoaded();
 	const vm = createVM(image, true);
 	vm.printSink = (text: string): void => { writeToolchainLine(text); };
 	const bodyCtxs = new HashMap<CheckerContext, CheckerContext>();
