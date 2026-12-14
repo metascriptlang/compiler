@@ -87,6 +87,7 @@ import "./arrowInGenericLiteral";
 import "./literalAwaitsBinding";
 import "./functionValueMisuse";
 import "./paramProperty";
+import "./duplicateMember";
 import "./yieldValue";
 import "./yieldDelegateElement";
 import "./overloadValue";
