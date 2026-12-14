@@ -1,0 +1,20 @@
+A library stays unchanged while the entry starts calling a second function of it: the library's analysed unit is
+reused, but more of it is alive, so the C facts its stored claim rows hold were prepared for a smaller alive set and
+the claims of this build must be prepared for the alive set it computed.
+#!FILE lib.ms
+export function a(): int32 {
+	return 1;
+}
+export function b(): string {
+	const m = new Map<string, string>();
+	m.set("k", "v");
+	return m.get("k") ?? "";
+}
+#!FILE main.ms
+import { a } from "./lib";
+console.log(a());
+#!STEP env: MSC_UNIT_BUILD=1; expect: 1; analysed-reused:
+#!FILE main.ms
+import { a, b } from "./lib";
+console.log(a(), b());
+#!STEP expect: 1 v; analysed-reused: lib.ms; analysed-unverified
