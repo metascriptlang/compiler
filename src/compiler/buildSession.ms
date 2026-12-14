@@ -163,6 +163,7 @@ export class CompileArena {
 	symbols: Symbol[] = [];
 	types: TypeHold = new TypeHold();
 	uses: CompileArena[] = [];  // a lowering generation's: the generations whose kept units its build lowered beside
+	nodes: Node[] = [];         // a lowering generation's: what its passes took out of a unit's tree that its symbols still name
 }
 
 // A generation lives while a memo it lowered or a later generation that reused one of its memos lives: anything that

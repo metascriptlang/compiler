@@ -103,7 +103,7 @@ import { ResolverConfig, createDefaultConfig, Backend } from "../module/resolver
 import { readLockfile, entryName } from "./package/lockfile";
 import { SourceKind } from "./package/version";
 import { registrySrcPath, gitSrcPath, cacheRoot } from "./package/cache";
-import { BuildSession, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, startSessionBuild, startSessionlessBuild, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims, beginLoweringGeneration, readsGeneration } from "./buildSession";
+import { BuildSession, CompileArena, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, startSessionBuild, startSessionlessBuild, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims, beginLoweringGeneration, readsGeneration } from "./buildSession";
 import { dbAnalyzeLowered, dbLower, dbStoreLowered } from "./transam/index";
 import { logInferredCursors } from "../analyzer/cursors";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
@@ -8562,10 +8562,13 @@ interface RaiserUnits {
 
 // A kept session's next build lowers from what its check left, not from what this build's lowering adds: the lowering and
 // codegen write copies of the lifted ops and of each unit's disambiguation table, and `restore` puts the check's back.
-function lowerFromCheck(ctxs: CheckerContext[], kept: boolean): () => void {
+// The nodes a pass took out of a unit's tree go to the build's lowering generation, which its symbols belong to.
+function lowerFromCheck(ctxs: CheckerContext[], kept: boolean, generation: CompileArena | null): () => void {
 	if (!kept) return (): void => {};
 	const tables: HashMap<string, int32>[] = [];
+	const outOfTree: int32[] = [];
 	for (const ctx of ctxs) {
+		outOfTree.push(ctx.outOfTree.length as int32);
 		tables.push(ctx.disambTable);
 		const copy = new HashMap<string, int32>();
 		for (const [name, count] of ctx.disambTable) copy.set(name, count);
@@ -8576,7 +8579,13 @@ function lowerFromCheck(ctxs: CheckerContext[], kept: boolean): () => void {
 	return (): void => {
 		restoreCheckedDecls(swapCheckedDecls(outerDecls)!);
 		swapLiftedOps(checked);
-		for (let i = 0; i < ctxs.length; i += 1) ctxs[i].disambTable = tables[i];
+		for (let i = 0; i < ctxs.length; i += 1) {
+			ctxs[i].disambTable = tables[i];
+			const taken = ctxs[i].outOfTree;
+			if (generation == null || taken.length <= outOfTree[i]) continue;
+			for (let k = outOfTree[i] as int64; k < taken.length; k += 1) generation.nodes.push(taken[k]);
+			taken.shrink(outOfTree[i]);
+		}
 	};
 }
 
@@ -8839,7 +8848,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 }
 
 function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutines: boolean, entryCanonical: string, stdPath: string, reloadable: string[], unitPaths: string[], unitPrograms: Node[], unitCtxs: CheckerContext[], kept: boolean, reuse: RaiserReuse | null, byOwner: HashMap<string, Node[]> | null, moved: string[], check: CheckSession | null, relowered: (i: int32) => Node): RaiserUnits {
-	const restore = lowerFromCheck(unitCtxs, kept);
+	const restore = lowerFromCheck(unitCtxs, kept, reuse != null ? reuse.session.lowering : null);
 	try {
 		const writeTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
 		const liftTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
