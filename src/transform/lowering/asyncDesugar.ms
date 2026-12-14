@@ -6,14 +6,15 @@ import {
 } from "../../ast/node";
 import { forEachChild } from "../../ast/visitor";
 import { isGenericFn, routineKindFlag } from "../../checker/context";
-import { asyncIteratorYield, awaitedType, booleanType, getProperty, peelTransparentInstance } from "../../checker/types";
+import { asyncIteratorYield, asyncGeneratorReturnType, awaitedType, booleanType, getProperty, peelTransparentInstance } from "../../checker/types";
 import { TransformContext, ModuleFact, noteFact, reportTransformError, freshOwnedSym } from "../context";
 import {
 	syntheticToken, makeReturn, makeBlock, makeVarDecl, makeIdentResolved, makeMember, makeCall, makeExprStmt, makeIf, makeUnary, makeTryCatch, makeCatchSym, makeDefaultValue, makeAssign,
 } from "../util";
 import { mapChildren, isFuncBoundary, walkExpandBlocksHooked } from "../walker";
 import { stdErrorType } from "./generatorLower";
-import { expandForAwait } from "../desugar/forAwaitLower";
+import { expandForAwait, stepAsyncDelegate } from "../desugar/forAwaitLower";
+import { stepValueRead } from "./forOfLower";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, makeCtx } from "../testUtil";
 
 function rewriteAwaits(node: Node): Node {
@@ -85,6 +86,31 @@ function yieldedOf(driver: Symbol): Type {
 	return asyncIteratorYield(getProperty(peelTransparentInstance(driver.symbolType), "iter"))!;
 }
 
+// What the generator finishes with: R of a driver over a returning iterator, else its element type.
+function finishedOf(driver: Symbol): Type {
+	const finish = getProperty(peelTransparentInstance(driver.symbolType), "finish");
+	if (finish == null || finish.typeChildren.length == 0) throw new Error("internal: an async generator's driver '" + driver.name + "' has no finish(value, zero)");
+	return finish.typeChildren[0];
+}
+
+function delegateOperand(expr: Node | null): YieldExprData | null {
+	if (expr == null || expr.kind != NodeKind.YieldExpr) return null;
+	const y = expr.data as YieldExprData;
+	return y.isDelegate ? y : null;
+}
+
+// `const r = yield* source` and `r = yield* source`: the source is stepped by hand, each value handed over as this
+// generator's own, and r reads the value of the result that finished it.
+function delegateValue(driver: Symbol, y: YieldExprData, loc: SourceLocation, ctx: TransformContext): DelegatedValue {
+	const stepped = stepAsyncDelegate(y.yieldArg, (value: Node): Node[] => handOver(driver, value, loc, ctx), loc, ctx);
+	return { stmts: stepped.stmts, value: stepValueRead(stepped.result, stepped.resultType, true, asyncGeneratorReturnType(y.yieldArg.nodeType), loc) };
+}
+
+interface DelegatedValue {
+	stmts: Node[];
+	value: Node;
+}
+
 function handOver(driver: Symbol, value: Node, loc: SourceLocation, ctx: TransformContext): Node[] {
 	const wait = turnToWait(driver, loc, ctx);
 	const stop = makeIf(makeIdentResolved(wait.resolvedSym!, loc), makeBlock([makeReturn(null, loc)], loc), null as unknown as Node, loc);
@@ -123,6 +149,12 @@ function expandYield(driver: Symbol, done: Symbol, depth: number[]): (stmt: Node
 		}
 		if (stmt.kind == NodeKind.VariableDecl) {
 			const decl = stmt.data as VariableDeclData;
+			const delegated = delegateOperand(decl.initializer);
+			if (delegated != null) {
+				const read = delegateValue(driver, delegated, loc, ctx);
+				decl.initializer = read.value;
+				return [...read.stmts, stmt];
+			}
 			const y = yieldOperand(decl.initializer);
 			if (y == null) return [stmt];
 			const turn = handOver(driver, y.yieldArg, loc, ctx);
@@ -133,6 +165,12 @@ function expandYield(driver: Symbol, done: Symbol, depth: number[]): (stmt: Node
 		const expr = (stmt.data as ExprStmtData).expr;
 		if (expr.kind == NodeKind.BinaryExpr && (expr.data as BinaryExprData).operator == "=") {
 			const assign = expr.data as BinaryExprData;
+			const delegated = delegateOperand(assign.right);
+			if (delegated != null) {
+				const read = delegateValue(driver, delegated, loc, ctx);
+				assign.right = read.value;
+				return [...read.stmts, stmt];
+			}
 			const y = yieldOperand(assign.right);
 			if (y == null) return [stmt];
 			const turn = handOver(driver, y.yieldArg, loc, ctx);
@@ -161,8 +199,8 @@ function desugarAsyncGeneratorBody(fn: Node, body: Node, ctx: TransformContext):
 	const loc = body.location;
 	const inner = makeBlock(block.statements.slice(1, block.statements.length), loc);
 	const depth: number[] = [0];
-	const done = freshOwnedSym(ctx, "agenDone", yieldedOf(driver));
-	const doneDecl = makeVarDecl(done.name, makeDefaultValue(yieldedOf(driver), loc), DeclKind.Let, loc);
+	const done = freshOwnedSym(ctx, "agenDone", finishedOf(driver));
+	const doneDecl = makeVarDecl(done.name, makeDefaultValue(finishedOf(driver), loc), DeclKind.Let, loc);
 	doneDecl.resolvedSym = done;
 	walkExpandBlocksHooked(inner, expandYield(driver, done, depth), ctx, (_f: Node): void => { depth[0] += 1; }, (_f: Node): void => { depth[0] -= 1; });
 	refuseValueYields(inner, ctx);
@@ -174,7 +212,7 @@ function desugarAsyncGeneratorBody(fn: Node, body: Node, ctx: TransformContext):
 	const caught = makeCatchSym(ctx, "$e");
 	caught.symbolType = errorType;
 	const report = makeBlock([makeExprStmt(driverCall(driver, "fail", [makeIdentResolved(caught, loc)], loc), loc)], loc);
-	const finish = makeBlock([makeExprStmt(driverCall(driver, "finish", [makeIdentResolved(done, loc), makeDefaultValue(yieldedOf(driver), loc)], loc), loc)], loc);
+	const finish = makeBlock([makeExprStmt(driverCall(driver, "finish", [makeIdentResolved(done, loc), makeDefaultValue(finishedOf(driver), loc)], loc), loc)], loc);
 	const guarded = makeTryCatch(makeBlock([wait, run], loc), caught, report, finish, loc);
 	block.statements = [block.statements[0], doneDecl, guarded];
 	ctx.asyncGeneratorIters.set(fn, driverMember(driver, "iter", loc));
