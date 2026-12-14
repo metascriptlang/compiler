@@ -4,9 +4,8 @@
 when (wasm || emcc) {
 	@include("runtime/promise/thread.h");
 	@include("runtime/promise/poolLayout.h");
-	extern struct SpawnCtx from "msSpawnCtx" {}
+	import { SpawnCtx, msSpawnWorkerRun } from "./worker";
 	extern struct TaskFrame from "msTaskFrame" {}
-	extern function msSpawnWorkerRun(ctx: Ptr<SpawnCtx>): void;
 
 	@exportName("msIsPoolWorker") @threadLocal let isPoolWorker: boolean;
 	@exportName("msPoolWorkerSchedId") @threadLocal let poolWorkerSchedId: int32;
