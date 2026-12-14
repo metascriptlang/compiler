@@ -230,6 +230,11 @@ export function depRoots(projectRoot: string, manifests: string[] | null = null)
 	return roots;
 }
 
+function runtimeStdPath(): string {
+	const root = resolveRuntimeDir();
+	return root != "" ? join(root, "std") : "std";
+}
+
 export function buildResolverConfig(
 	target: Target,
 	opts: Readonly<CliOptions>,
@@ -241,10 +246,7 @@ export function buildResolverConfig(
 		Target.JS => Backend.JS,
 		Target.Raiser => Backend.Raiser,
 	};
-	// Resolve stdPath from project root.
-	const root = resolveRuntimeDir();
-	const stdPath = root != "" ? join(root, "std") : "std";
-	const config = createDefaultConfig(backend, stdPath);
+	const config = createDefaultConfig(backend, runtimeStdPath());
 	// Override with build.ms settings if provided
 	if (resolve.extensions.length > 0) {
 		config.extensions = [...resolve.extensions];
@@ -671,7 +673,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	reportGraphErrors(graph);
 	if (graph.errors.length > 0) stopBuild();
 	exitOnModuleErrors(graph, "error");
-	if (testBuild && (opts.testsInDir || opts.testsShards > 1)) dropUntestedTestDecls(graph, testedModules(graph.loadOrder, entryPath, opts));
+	if (testBuild) dropUntestedTestDecls(graph, testedModules(graph.loadOrder, entryPath, config.stdPath, opts));
 	if (testBuild && opts.testsSkipFrom != "") dropListedTestDecls(graph, opts.testsSkipFrom);
 	if (testBuild && opts.testsFilters.length > 0) dropUnfilteredTestDecls(graph, opts.testsFilters);
 
@@ -7562,7 +7564,7 @@ resetLiftedOps();
 
 	// Generate test dispatcher (runs all module inits + test tables)
 	if (opts.verbose) verboseLog("generating test dispatcher");
-	const tested = testedModules(graph.loadOrder, filePath, opts);
+	const tested = testedModules(graph.loadOrder, filePath, config.stdPath, opts);
 	const dispatcher = genTestDispatcher(
 		graph.loadOrder,
 		tested,
@@ -7882,11 +7884,55 @@ test "only a module under the entry's directory counts as under it" {
 	assert !underEntryDir("/w/std/serialize/json/parser.ms", "/w/probe/entry.ms");
 }
 
-function testedModules(loadOrder: string[], entryPath: string, opts: CliOptions): string[] {
+// The package `msc test <entry>` tests: the directory of the nearest build.ms above the entry, or
+// the entry's own directory when none is. A module under another build.ms, under a file: dependency
+// root, or in a std that is not this package's own `std/` belongs to another package, whose tests run
+// from there.
+interface TestPackage {
+	root: string;
+	manifestDir: string;
+	foreignRoots: string[];
+	manifestDirs: HashMap<string, string>;
+}
+
+function manifestDirAbove(dir: string, memo: HashMap<string, string>): string {
+	const known = memo.get(dir);
+	if (known != null) return known;
+	const parent = dirname(dir);
+	const found = exists(join(dir, "build.ms")) ? dir : parent == dir ? "" : manifestDirAbove(parent, memo);
+	memo.set(dir, found);
+	return found;
+}
+
+function withSlash(dir: string): string {
+	return dir.endsWith("/") ? dir : `${dir}/`;
+}
+
+function entryPackage(entryPath: string, stdPath: string): TestPackage {
+	const manifestDirs = new HashMap<string, string>();
+	const manifestDir = manifestDirAbove(dirname(entryPath), manifestDirs);
+	const root = manifestDir != "" ? manifestDir : dirname(entryPath);
+	const foreignRoots: string[] = [];
+	if (manifestDir != "") {
+		for (const dep of fileDepRoots(manifestDir).values) foreignRoots.push(withSlash(canonicalModulePath(dep)));
+	}
+	const std = stdPath != "" ? canonicalModulePath(stdPath) : "";
+	if (std != "" && dirname(std) != root) foreignRoots.push(withSlash(std));
+	return { root: withSlash(root), manifestDir, foreignRoots, manifestDirs };
+}
+
+function inPackage(pkg: TestPackage, modulePath: string): boolean {
+	if (!modulePath.startsWith(pkg.root)) return false;
+	for (const foreign of pkg.foreignRoots) if (modulePath.startsWith(foreign)) return false;
+	return manifestDirAbove(dirname(modulePath), pkg.manifestDirs) == pkg.manifestDir;
+}
+
+function testedModules(loadOrder: string[], entryPath: string, stdPath: string, opts: CliOptions): string[] {
+	const pkg = entryPackage(entryPath, stdPath);
 	const tested: string[] = [];
 	let candidates = 0;
 	for (const p of loadOrder) {
-		if (opts.testsInDir && !underEntryDir(p, entryPath)) continue;
+		if (!inPackage(pkg, p) || opts.testsInDir && !underEntryDir(p, entryPath)) continue;
 		if (candidates % opts.testsShards == opts.testsShard) tested.push(p);
 		candidates += 1;
 	}
@@ -8441,10 +8487,11 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 
 	const listed = opts.testsSkipFrom != "" ? listedTests(opts.testsSkipFrom) : [];
 	const filters = testFilters(opts.testsFilters);
+	const pkg = entryPackage(filePath, runtimeStdPath());
 	let entries = "";
 	for (let i = 0; i < tree.modulePaths.length; i += 1) {
 		if (tree.testFuncs[i].length == 0) continue;
-		if (opts.testsInDir && !underEntryDir(tree.modulePaths[i], filePath)) continue;
+		if (!inPackage(pkg, tree.modulePaths[i]) || opts.testsInDir && !underEntryDir(tree.modulePaths[i], filePath)) continue;
 		const spec = relSpecBetween(harnessRel, tree.moduleOutRels[i]);
 		let funcs = "";
 		let names = "";
