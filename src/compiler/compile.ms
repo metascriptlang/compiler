@@ -18,7 +18,7 @@ import { isAssignOp } from "../ast/operators";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
 import { CheckerContext, CheckerError, stdSymbol, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryEntries, dispatchDeclaredEntry, installDispatchReadSink, DispatchRegistry, DispatchReadSink, DispMethodEntry, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry, moduleItemPaths } from "../checker/context";
-import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, CheckSession, stopIfRequested } from "../checker/orchestrator";
+import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, CheckSession, createCheckSession, stopIfRequested } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramMiddle, transformProgramFinish, TransformHead } from "../transform/index";
 import { snapshotJsValueParams } from "../transform/lowering/valueParamSnapshot";
@@ -104,14 +104,14 @@ import { ResolverConfig, createDefaultConfig, Backend } from "../module/resolver
 import { readLockfile, entryName } from "./package/lockfile";
 import { SourceKind } from "./package/version";
 import { registrySrcPath, gitSrcPath, cacheRoot } from "./package/cache";
-import { BuildSession, CompileArena, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, sessionRoutines, startSessionBuild, startSessionlessBuild, enterNameRoot, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims, beginLoweringGeneration, readsGeneration } from "./buildSession";
+import { BuildSession, CompileArena, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, startSessionBuild, startSessionlessBuild, enterNameRoot, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims, beginLoweringGeneration, readsGeneration } from "./buildSession";
 import { dbAnalyzeLowered, dbLower, dbStoreLowered } from "./transam/index";
 import { logInferredCursors } from "../analyzer/cursors";
 import { cloneNodeKeepSem, cloneNodeKeepSemInto } from "../monomorphize/clone";
 import { DepsSection, defaultDepsSection, loadBuildConfig, targetMemoryMode } from "./buildConfig";
 import { evaluateComptimeBlocks } from "./meta/comptime";
 import { expandMacros } from "./meta/expand";
-import { compileHostRoutines, closeHostChildren } from "./meta/hostTable";
+import { compileHostRoutines, loadCompileHosts, closeHostChildren } from "./meta/hostTable";
 import { CliOptions, Target, CC_PREPARED, MODE_DANGER, MODE_RELEASE, MODE_DEBUG } from "./options";
 import { emitDeclarations, DeclarationModule } from "./declarations";
 import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutWasmFunctions } from "./wasmBoundary/placement";
@@ -8816,15 +8816,18 @@ function raiserShape(opts: CliOptions, exportRoutines: boolean, reloadsApart: bo
 	return `${loweredConfigText(opts)}|${exportRoutines}|${reloadsApart}`;
 }
 
-function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSession | null, exportRoutines: boolean, loaded: string[] | null): RaiserUnits {
+// A compile with no build session checks under a check session of its own, which owns no arena and carries the table its compile-time runs, lowering and run read.
+function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSession | null, exportRoutines: boolean, loaded: string[] | null, given: HostRoutines | null): RaiserUnits {
 	if (session != null) {
 		enterNameRoot(session, moduleNameProjectRoot(opts.system, filePath, opts.projectRoot));
 		startSessionBuild(session);
 	} else startSessionlessBuild();
-	const routines = session != null ? sessionRoutines(session) : compileHostRoutines(opts.system);
+	const check = session != null ? session.check : createCheckSession(false, given != null ? given : compileHostRoutines(opts.system));
+	const routines = check.routines;
+	loadCompileHosts(routines);
 	const config = buildResolverConfig(Target.Raiser, opts, loaded);
 	const fCheck = flowStart();
-	const graph = loadAndCheckGraph(filePath, config, opts, hostTargetInfo(), GcMode.Drc, session != null ? session.check : null);
+	const graph = loadAndCheckGraph(filePath, config, opts, hostTargetInfo(), GcMode.Drc, check);
 	flowStop("r.check", fCheck);
 	if (loaded != null) for (const modPath of graph.loadOrder) loaded.push(modPath);
 
@@ -8888,7 +8891,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 		const unitPrograms: Node[] = [];
 		for (let i = 0; i < unitPaths.length; i += 1) unitPrograms.push(kept == null || (reuse != null && reuse.clean[i]) ? checkedPrograms[i] : relowered(i as int32));
 		const moved: string[] = [];
-		const units = lowerRaiserUnitsOnce(graph, opts, exportRoutines, entryCanonical, config.stdPath, reloadable, unitPaths, unitPrograms, unitCtxs, kept != null, reuse, byOwner, moved, session != null ? session.check : null, relowered, routines);
+		const units = lowerRaiserUnitsOnce(graph, opts, exportRoutines, entryCanonical, config.stdPath, reloadable, unitPaths, unitPrograms, unitCtxs, kept != null, reuse, byOwner, moved, check, relowered, routines);
 		if (moved.length == 0) return units;
 		flowTally("r.moved", moved.length);
 		units.restore();
@@ -9112,7 +9115,7 @@ function keepRaiserUnits(units: RaiserUnits, built: RaiserBuiltChunks): void {
 
 export function compileRaiserChunks(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false, loaded: string[] | null = null): RaiserBuiltChunks {
 	opts.viaChunks = true;
-	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, loaded);
+	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, loaded, null);
 	try {
 		const built = generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.routines, units.clonedFrom, units.plan, units.exported, exportRoutines, raiserChunkReuse(units));
 		const fKeep = flowStart();
@@ -9124,8 +9127,8 @@ export function compileRaiserChunks(filePath: string, opts: CliOptions, session:
 	}
 }
 
-export function compileRaiser(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false, buildNative: boolean = false, loaded: string[] | null = null, savedArtifact: uint8[][] | null = null): RaiserModule {
-	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, loaded);
+export function compileRaiser(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false, buildNative: boolean = false, loaded: string[] | null = null, routines: HostRoutines | null = null, savedArtifact: uint8[][] | null = null): RaiserModule {
+	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, loaded, routines);
 	const graph = units.graph;
 	const modules = units.modules;
 	const unitPaths = units.unitPaths;
@@ -9359,13 +9362,13 @@ function raiserSelfCommand(opts: CliOptions, filePath: string, commandSpec: stri
 export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string = "", commandSpec: string = ""): void {
 	const t0 = performance.now();
 	registerNetworkHosts();
-	const session = createBuildSession(false);
-	const raiserMod = compileRaiser(filePath, opts, session, false, true);
+	const routines = compileHostRoutines(opts.system);
+	const raiserMod = compileRaiser(filePath, opts, null, false, true, null, routines);
 	if (opts.showTime) printTiming("compiled", t0);
 
 	const programArgv: string[] = [argv0 != "" ? argv0 : filePath];
 	for (const a of opts.extraArgs) programArgv.push(a);
-	const ctx = runRaiser(raiserMod, programArgv, (text: string): void => { console.log(text); }, opts.mode != MODE_DANGER, "", false, raiserSelfCommand(opts, filePath, commandSpec), false, sessionRoutines(session));
+	const ctx = runRaiser(raiserMod, programArgv, (text: string): void => { console.log(text); }, opts.mode != MODE_DANGER, "", false, raiserSelfCommand(opts, filePath, commandSpec), false, routines);
 
 	if (ctx.lastError != "") {
 		const vm = ctx.vm;

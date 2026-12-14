@@ -12,7 +12,7 @@ import { RaiserValueKind } from "../../raiser/value";
 import { RaiserHostValue, RaiserHostFn, field, length, at, text, boxString, unboxString, unboxFloat } from "../../raiser/marshal";
 import { RaiserValue } from "../../raiser/value";
 import { storeHostIn, HostCapability, HostRoutines, unrecordedHostCallCount } from "../../raiser/hostRegistry";
-import { createBuildSession, sessionRoutines } from "../buildSession";
+import { compileHostRoutines } from "../meta/hostTable";
 import { MODE_RELEASE, MODE_DANGER } from "../options";
 import { resolve, join, dirname, basename, isAbsolute } from "std/fs/path";
 import { exists, readFile, readFileBytes, readDir, realpath, rename, writeFileBytes } from "std/fs";
@@ -621,8 +621,7 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 	searchPrefixes = opts.graphSearchPrefixes;
 	globsListed = [];
 	exeRead = false;
-	const session = createBuildSession(false);
-	const routines = sessionRoutines(session);
+	const routines = compileHostRoutines(raiser.system);
 	for (const h of HOST_FUNCTIONS) storeHostIn(routines, h.name, h.fn, h.capability, false);
 	setParserDefines(raiser.defines);
 	defer setParserDefines(opts.defines);
@@ -636,7 +635,7 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 		const artifact: uint8[][] = [];
 		const unrecordedBefore = unrecordedHostCallCount();
 		try {
-			compiled = compileRaiser(buildFile, raiser, session, true, false, loaded, artifact);
+			compiled = compileRaiser(buildFile, raiser, null, true, false, loaded, routines, artifact);
 		} catch (e) {
 			if (e.message != BUILD_STOPPED) problems.push({ file: buildFile, line: 0, message: `internal: ${e.message}` });
 		}

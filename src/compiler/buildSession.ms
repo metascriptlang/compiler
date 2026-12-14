@@ -36,7 +36,6 @@ import { RaiserFunctionNote, ChunkDeclRows } from "../codegen/raiser/chunks";
 import { CheckedDecl } from "../transform/context";
 import { PublishedOffers } from "../transform/lowering/iterInline";
 import { HostRoutines, createHostRoutines } from "../raiser/hostRegistry";
-import { loadCompileHosts } from "./meta/hostTable";
 
 export enum BuildStatus {
 	Built,
@@ -275,12 +274,6 @@ export function createBuildSession(keep: boolean, routines: HostRoutines = creat
 		setAside: null,
 		nameRoot: "",
 	};
-}
-
-// The session's host routine table, with the runtime and compile-time bridges in it.
-export function sessionRoutines(session: BuildSession): HostRoutines {
-	loadCompileHosts(session.check.routines);
-	return session.check.routines;
 }
 
 export class BuildState {
