@@ -3881,6 +3881,53 @@ test "a cancelled first check of a bound-only importing module keeps the class i
 	assert messages.length == 0, messages.join("; ");
 }
 
+const DISCARD_STD = "/discardStd";
+const DISCARD_LIB = "/discardStd/enc.ms";
+const DISCARD_TEXT = "export class Value {\n\tv: int32 = 1;\n}\nexport function namesValue(x: Value): int32 {\n\treturn x.v;\n}\n";
+
+function stopAtProbe(db: TransAmDb, probe: int32): int32[] {
+	const probes: int32[] = [0];
+	db.cancelCtx.inputPending = (): boolean => {
+		probes[0] += 1;
+		return probe > 0 && probes[0] >= probe;
+	};
+	return probes;
+}
+
+function stdCheckStoppedAt(probe: int32): string {
+	resetInstantiationState();
+	const db = createTransAmDb();
+	dbSetStdPath(db, DISCARD_STD);
+	dbSetFileText(db, DISCARD_LIB, DISCARD_TEXT);
+	dbEnsureModuleExports(db, DISCARD_LIB);
+	dbSetFileText(db, DISCARD_LIB, getFileText(db.fileInput, getFileId(db.fileInput, DISCARD_LIB)) + "// edited\n");
+	stopAtProbe(db, probe);
+	dbTypeCheck(db, DISCARD_LIB);
+	db.cancelCtx.inputPending = null;
+	resetCancel(db.cancelCtx);
+	return checkMessages(db, DISCARD_LIB);
+}
+
+function probesOfOneCheck(): int32 {
+	resetInstantiationState();
+	const db = createTransAmDb();
+	dbSetStdPath(db, DISCARD_STD);
+	dbSetFileText(db, DISCARD_LIB, DISCARD_TEXT);
+	const probes = stopAtProbe(db, 0);
+	dbTypeCheck(db, DISCARD_LIB);
+	db.cancelCtx.inputPending = null;
+	return probes[0];
+}
+
+test "a std module whose exports were collected checks again after a check stopped at any point" {
+	const total = probesOfOneCheck();
+	assert total > 1, `${total}`;
+	for (let probe = 1; probe <= total; probe += 1) {
+		const messages = stdCheckStoppedAt(probe);
+		assert messages == "", `probe ${probe} of ${total}: ${messages}`;
+	}
+}
+
 function throwAtProbe(db: TransAmDb, probe: int32): void {
 	const probes: int32[] = [0];
 	db.cancelCtx.inputPending = (): boolean => {
