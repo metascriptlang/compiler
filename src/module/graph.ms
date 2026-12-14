@@ -87,6 +87,7 @@ export class ModuleGraph {
 	modulePaths: string[];     // parallel: absolute paths (for lookup)
 	moduleIndex: HashMap<string, int32>;
 	loadOrder: string[];       // topological order for checking
+	roots: string[];           // modules loaded from outside any import, in load order
 	importStack: string[];     // current loading stack (cycle detection)
 	errors: string[];          // graph-level errors
 	circularDeps: CircularDep[];  // detected circular imports (for LSP warnings)
@@ -102,6 +103,7 @@ export function createModuleGraph(dispatchRegistry: DispatchRegistry = createDis
 		modulePaths: [],
 		moduleIndex: new HashMap<string, int32>(),
 		loadOrder: [],
+		roots: [],
 		importStack: [],
 		errors: [],
 		circularDeps: [],
@@ -256,6 +258,7 @@ export function hasExportName(mod: Module, name: string): boolean {
 // and the import edges do not record that.
 
 export class DynamicModulePlan {
+	evaluation: string[] = [];
 	records: string[] = [];
 	lazy: HashSet<string> = new HashSet<string>();
 	requested: int32[][] = [];
@@ -264,6 +267,43 @@ export class DynamicModulePlan {
 
 function evaluates(imp: ImportEntry): boolean {
 	return !imp.dynamic && !imp.typeOnly;
+}
+
+// An import() target keeps the place the loader gave it, before its importer, because a JS bundle
+// declares a lazy module's bindings there; only a type-only import orders nothing.
+export function evaluationOrder(graph: ModuleGraph, modules: string[]): string[] {
+	const listed = new HashSet<string>();
+	for (const path of modules) listed.add(path);
+	const visited = new HashSet<string>();
+	const order: string[] = [];
+	const visit = (path: string): void => {
+		if (visited.has(path)) return;
+		visited.add(path);
+		const mod = findModule(graph, path);
+		if (mod != null) for (const imp of mod.imports) if (!imp.typeOnly) visit(imp.sourcePath);
+		if (listed.has(path)) order.push(path);
+	};
+	for (const root of graph.roots) visit(root);
+	for (const path of graph.loadOrder) visit(path);
+	for (const path of modules) visit(path);
+	return order;
+}
+
+// A plan built without a graph orders nothing, and `paths` run as given.
+export function evaluationPositions(plan: DynamicModulePlan, paths: string[]): int32[] {
+	const order: int32[] = [];
+	if (plan.evaluation.length == 0) {
+		for (let i = 0; i < paths.length; i += 1) order.push(i as int32);
+		return order;
+	}
+	const at = new HashMap<string, int32>();
+	for (let i = 0; i < paths.length; i += 1) at.set(paths[i], i as int32);
+	for (const path of plan.evaluation) {
+		const i = at.get(path);
+		if (i != null) order.push(i);
+	}
+	if (order.length != paths.length) throw new Error(`internal: the evaluation plan orders ${order.length} of ${paths.length} modules`);
+	return order;
 }
 
 function evaluationClosure(graph: ModuleGraph, roots: string[]): HashSet<string> {
@@ -303,6 +343,7 @@ export function evaluatedAlone(graph: ModuleGraph, entryPath: string, order: str
 
 export function planDynamicModules(graph: ModuleGraph, entryPath: string, order: string[], stdPath: string, eagerRoots: string[] = []): DynamicModulePlan {
 	const plan = new DynamicModulePlan();
+	plan.evaluation = evaluationOrder(graph, order);
 	const targets: string[] = [];
 	let typeOnlyEdges = false;
 	for (const mod of graph.modules) {
@@ -482,6 +523,34 @@ test "planDynamicModules is empty without import()" {
 	const g = createModuleGraph();
 	addModule(g, createModule("/main.ms"));
 	assert planDynamicModules(g, "/main.ms", ["/main.ms"], "").records.length == 0;
+}
+
+test "evaluationOrder runs a module after the module it registers into, whatever imports the latter's types" {
+	const g = createModuleGraph();
+	for (const p of ["/session.ms", "/registry.ms", "/main.ms"]) addModule(g, createModule(p));
+	g.roots.push("/main.ms");
+	g.loadOrder = ["/session.ms", "/registry.ms", "/main.ms"];
+	const sessionType = createImportEntry(["Session"], ["Session"], "/session.ms", "./session");
+	sessionType.typeOnly = true;
+	findModule(g, "/registry.ms").imports.push(sessionType);
+	findModule(g, "/session.ms").imports.push(createImportEntry(["register"], ["register"], "/registry.ms", "./registry"));
+	findModule(g, "/main.ms").imports.push(createImportEntry(["call"], ["call"], "/registry.ms", "./registry"));
+	findModule(g, "/main.ms").imports.push(createImportEntry([], [], "/session.ms", "./session"));
+	assert evaluationOrder(g, g.loadOrder).join(",") == "/registry.ms,/session.ms,/main.ms";
+	assert evaluationOrder(g, ["/main.ms", "/session.ms"]).join(",") == "/session.ms,/main.ms";
+	sessionType.typeOnly = false;
+	assert evaluationOrder(g, g.loadOrder).join(",") == "/session.ms,/registry.ms,/main.ms";
+}
+
+test "evaluationOrder runs a module only a type-only import reaches after every root" {
+	const g = createModuleGraph();
+	for (const p of ["/types.ms", "/main.ms", "/tail.ms"]) addModule(g, createModule(p));
+	g.roots = ["/main.ms", "/tail.ms"];
+	g.loadOrder = ["/types.ms", "/main.ms", "/tail.ms"];
+	const typeOnly = createImportEntry(["T"], ["T"], "/types.ms", "./types");
+	typeOnly.typeOnly = true;
+	findModule(g, "/main.ms").imports.push(typeOnly);
+	assert evaluationOrder(g, g.loadOrder).join(",") == "/main.ms,/tail.ms,/types.ms";
 }
 
 test "planDynamicModules leaves a module reached only through type-only imports unevaluated" {

@@ -13,6 +13,7 @@
 import {
 	Module, ModuleGraph, ModuleState, createModuleGraph, createModule, createImportEntry, ImportEntry, ParsedModule,
 	findModule, hasModule, addModule, pushImportStack, popImportStack, createModuleError, ModuleError, ErrorSeverity,
+	evaluationOrder,
 } from "./graph";
 import {
 	resolveImport,
@@ -650,6 +651,7 @@ export function loadModule(graph: ModuleGraph, path: string, provider: SourcePro
 	}
 
 	// Regular source module
+	if (graph.importStack.length == 0) graph.roots.push(path);
 	const loaded = loadSourceModule(graph, path, provider, config, useConfig);
 	return Result.ok(loaded);
 }
@@ -1108,6 +1110,20 @@ test "loadOrder is topological" {
 	assert graph.loadOrder[0] == "/src/b.ms";
 	assert graph.loadOrder[1] == "/src/a.ms";
 	assert graph.loadOrder[2] == "/src/main.ms";
+}
+
+test "the evaluation order is the load order while no import is type-only, through cycles and import()" {
+	const entries: MapEntry[] = [];
+	entries.push(makeEntry("/src/main.ms", "import { a } from \"./a\"; import { c } from \"./c\"; export const m = 0; async function f(): Promise<void> { await import(\"./lazy\"); }"));
+	entries.push(makeEntry("/src/a.ms", "import { b } from \"./b\"; import { m } from \"./main\"; export const a = 1;"));
+	entries.push(makeEntry("/src/b.ms", "import { a } from \"./a\"; export const b = 2;"));
+	entries.push(makeEntry("/src/c.ms", "import { b } from \"./b\"; export const c = 3;"));
+	entries.push(makeEntry("/src/lazy.ms", "import { c } from \"./c\"; import { d } from \"./d\"; export const l = 4;"));
+	entries.push(makeEntry("/src/d.ms", "export const d = 5;"));
+	const graph = loadModuleGraph("/src/main.ms", createMapProvider(entries));
+	assert graph.roots.join(",") == "/src/main.ms";
+	assert graph.loadOrder.join(",") == "/src/b.ms,/src/a.ms,/src/c.ms,/src/d.ms,/src/lazy.ms,/src/main.ms";
+	assert evaluationOrder(graph, graph.loadOrder).join(",") == graph.loadOrder.join(",");
 }
 
 test "module source stored" {
