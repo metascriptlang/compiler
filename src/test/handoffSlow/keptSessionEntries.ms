@@ -73,3 +73,36 @@ test "a kept session saving two entries in turn keeps each entry's own units, an
 		removeAll(dir);
 	}
 }
+
+// Each step's printed text and whether it encodes other bytes than a compile outside the session, without the count of units lowered again.
+function printedSteps(dir: string, entries: string[], edits: string[][][], session: BuildSession): string {
+	const out: string[] = [];
+	for (let i = 0; i < entries.length; i += 1) {
+		if (i < edits.length) writeProject(dir, edits[i]);
+		try {
+			const s = step(`${dir}/${entries[i]}`, session);
+			const slash = s.lastIndexOf("/");
+			out.push(`${s.slice(0, slash)}${s.endsWith(" differs") ? " differs" : ""}`);
+		} catch (e) {
+			out.push(`threw ${e.message}`);
+		}
+	}
+	return out.join(" | ");
+}
+
+const KIND = "export enum Kind { Loading, Errored }\n";
+
+function kindEntry(from: string, name: string, member: string): string {
+	return `import { Kind } from "${from}";\n\nconst k: Kind = Kind.${member};\nconsole.log(\`${name} \${k}\`);\n`;
+}
+
+test "a kept session saving entries in two directories in turn builds each, the same as a fresh compile, where a type's text op was lifted under the other entry's names" {
+	const dir = freshDir();
+	try {
+		writeProject(dir, [["kind.ms", KIND], ["mainA.ms", kindEntry("./kind", "a", "Errored")], ["out/mainB.ms", kindEntry("../kind", "b", "Loading")]]);
+		const steps = printedSteps(dir, ["out/mainB.ms", "mainA.ms", "out/mainB.ms"], [], createBuildSession(true));
+		assert steps == "b Loading | a Errored | b Loading", steps;
+	} finally {
+		removeAll(dir);
+	}
+}
