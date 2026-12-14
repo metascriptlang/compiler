@@ -599,11 +599,15 @@ test "an edit to the entry builds only the entry's chunk again, the same as a fr
 	assert steps == "main.ms | main.ms", steps;
 }
 
-test "an edit to an imported module builds that module and every module importing it again, the same as a fresh compile" {
+test "an edit to an imported module builds that module and the modules whose lowering read it again, the same as a fresh compile" {
 	const leaf = rebuiltSteps(chainFiles(), "main.ms", [[["leaf.ms", CHAIN_LEAF.replace("return 1", "return 7")]]]);
-	assert leaf == "leaf.ms,mid.ms,main.ms", leaf;
 	const mid = rebuiltSteps(chainFiles(), "main.ms", [[["mid.ms", CHAIN_MID.replace("+ 1", "+ 5")]]]);
-	assert mid == "mid.ms,main.ms", mid;
+	assert `${leaf} / ${mid}` == "leaf.ms,mid.ms / mid.ms", `${leaf} / ${mid}`;
+}
+
+test "an edit that leaves a module's lowered output as it was builds again only the modules that read it, the same as a fresh compile" {
+	const steps = rebuiltSteps(chainFiles(), "main.ms", [[["leaf.ms", CHAIN_LEAF + "const unused: int32 = 3;\n"]], [["leaf.ms", CHAIN_LEAF + "const unused: int32 = 4;\n"]]]);
+	assert steps == "leaf.ms,mid.ms | leaf.ms,mid.ms", steps;
 }
 
 const AWAITS = `export class Link {
@@ -729,9 +733,8 @@ test "a kept session's later compiles run what a fresh compile runs" {
 
 test "an app edit that starts and stops using library generics builds in a kept session what a fresh compile builds" {
 	const names = rebuiltSteps(flowFiles(FLOW, PLAIN_VIEW), "app/main.ms", [[["app/view.ms", NAMES_VIEW]], [["app/view.ms", ITEMS_VIEW]], [["app/view.ms", PLAIN_VIEW]]]);
-	assert names == "view.ms,main.ms | view.ms,main.ms | view.ms,main.ms", names;
 	const literal = rebuiltSteps(flowFiles(FLOW, NAMES_VIEW), "app/main.ms", [[["app/view.ms", NAMES_VIEW.replace("\"yy\"", "\"zzz\"")]]]);
-	assert literal == "view.ms,main.ms", literal;
+	assert `${names} / ${literal}` == "view.ms | view.ms | view.ms / view.ms", `${names} / ${literal}`;
 	const boxes = rebuiltSteps(flowFiles(BOX_WITH_LATER_ASYNC, PLAIN_VIEW), "app/main.ms", [[["app/view.ms", BOX_VIEW]], [["app/view.ms", PLAIN_VIEW]]]);
 	assert !boxes.includes("differs"), boxes;
 	const slots = rebuiltSteps(viewFiles(), "app/main.ms", [[["app/view.ms", THROWING_VIEW]], [["app/view.ms", PRESSING_VIEW]]]);
