@@ -44,7 +44,8 @@ test "loop span cache: a checked read-only loop keeps the heap cell" {
 	for (const body of ["n += a[i];", "n += a[i] * out[i];"]) {
 		const c = emitted(loopIn(`for (let i: int32 = 0; i < a.length; i++) ${body}`), false);
 		assert !c.startsWith("error:"), c.slice(0, 400);
-		assert !c.includes("dollarspan_"), `a checked read-only loop was rewritten: ${body}`;
+		assert !c.includes("msSpanAccess(dollarspan_"), `a checked read-only loop was rewritten: ${body}`;
+		assert c.includes("msArrayAccess((*a_p0)"), `the checked loop no longer reads the heap cell: ${body}`;
 	}
 }
 
