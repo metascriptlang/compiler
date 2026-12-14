@@ -192,7 +192,7 @@ function emittedBy(x: Execution, n: GraphNode): GraphNode | null {
 	const program = n.argv[0];
 	if (program.kind != ArgKind.File || program.text != "" || program.path == null || program.path.producer < 0) return null;
 	const producer = nodeById(x.graph, program.path.producer);
-	return producer.kind == "executable" ? producer : null;
+	return producer.kind == "executable" || producer.kind == "test" ? producer : null;
 }
 
 function builtForAnotherTarget(x: Execution, n: GraphNode): boolean {
@@ -548,7 +548,8 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	const installed = dynamicLib ? dynamicLibraryPath(x, n, targetOs) : archive ? unsuffixed : windowsOutputPath(unsuffixed, targetOs, "", false);
 	const file = basename(installed);
 	const importLib = dynamicLib && targetOs == "windows" ? basename(importLibraryPath(installed)) : "";
-	const args = ["build", entry, `--output=${file}`];
+	const args = [n.kind == "test" ? "test" : "build", entry, `--output=${file}`];
+	if (n.kind == "test") args.push("--tests-no-exec");
 	const mode = modeFlag(n.optimize);
 	if (mode != "") args.push(mode);
 	for (const flag of targetFlags(n)) args.push(flag);
@@ -624,7 +625,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	if (importLib != "") args.push(`--passL=-Wl,--out-implib,${join(tmp, importLib)}`);
 	const depFile = join(tmp, "inputs.d");
 	args.push(`--depfile=${depFile}`);
-	const shown = `${n.compiler >= 0 ? compiler : "msc"} build ${entry}`;
+	const shown = `${n.compiler >= 0 ? compiler : "msc"} ${args[0]} ${entry}`;
 	const kept = (): void => {
 		storeKeepScratch(tmp);
 		handOut(x, n, built, installed, importLib);
@@ -1357,7 +1358,7 @@ function runStep(x: Execution, n: GraphNode): void {
 }
 
 function startNode(x: Execution, n: GraphNode): Job | null {
-	if (n.kind == "executable") return runCompile(x, n, false);
+	if (n.kind == "executable" || n.kind == "test") return runCompile(x, n, false);
 	if (n.kind == "library") return runLibrary(x, n);
 	if (n.kind == "command") return runCommand(x, n);
 	if (n.kind == "install") installNode(x, n);
