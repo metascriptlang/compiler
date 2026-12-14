@@ -5,7 +5,9 @@
 //
 // WHAT IT CATCHES: a reply of the actor's own state: a class field, a nullable class field, an
 //   array field, a local alias of a field, a fallback between two of its fields, a fresh local the
-//   actor also stored, a field moved out while another field still holds the same object, and a
+//   actor also stored, replied with or without `move` and whole or by a field, a field of a moved-in
+//   parameter the actor stored (measured 2026-12-14 on msc 122b98c85300: the moves compiled), a field
+//   moved out while another field still holds the same object, and a
 //   generic method whose replies no per-type check reaches. The caller
 //   would then write what the actor reads, from another thread.
 //
@@ -24,12 +26,17 @@
 // GUARD-CHECK-FAIL the reply of 'holder' may cross to the caller while the actor still reaches it
 // GUARD-CHECK-FAIL the reply of 'pushedState' may cross to the caller while the actor still reaches it
 // GUARD-CHECK-FAIL the reply of 'taken' may cross to the caller while the actor still reaches it — 'this.last' is reached through 'this'
+// GUARD-CHECK-FAIL the reply of 'storedMoved' may cross to the caller while the actor still reaches it — 'n' is not the sole owner — it is assigned to 'this.last'
+// GUARD-CHECK-FAIL the reply of 'storedPart' may cross to the caller while the actor still reaches it — 'n.next' is not the sole owner — it is assigned to 'this.last'
+// GUARD-CHECK-FAIL the reply of 'keptParam' may cross to the caller while the actor still reaches it — 'x.next' is not the sole owner — it is assigned to 'this.last'
+// GUARD-CHECK-FAIL the reply of 'keptParamPart' may cross to the caller while the actor still reaches it — 'x.next' is not the sole owner — it is assigned to 'this.last'
 // GUARD-CHECK-FAIL actor method 'echo' is generic, so the reply of each instance cannot be checked before it crosses to the caller
 
 import { stop, ExitReason } from "std/actor";
 
 class Node { hits: int32 = 0; next: Node | null = null; }
 struct Holder { n: Node; tag: int32; }
+struct Reply { tag: int32; body: Node | null; }
 
 actor Scene {
 	top: Node = new Node();
@@ -69,6 +76,25 @@ actor Scene {
 		const n = new Node();
 		this.last = n;
 		return n; // GUARD-REFUSED
+	}
+	storedMoved(): Node {
+		const n = new Node();
+		this.last = n;
+		return move n; // GUARD-REFUSED
+	}
+	storedPart(): Node | null {
+		const n = new Node();
+		n.next = new Node();
+		this.last = n;
+		return move n.next; // GUARD-REFUSED
+	}
+	keptParam(x: Node): Node | null {
+		this.last = x;
+		return move x.next; // GUARD-REFUSED
+	}
+	keptParamPart(x: Node): Reply {
+		this.last = x.next;
+		return { tag: 1, body: move x.next }; // GUARD-REFUSED
 	}
 	taken(): Node | null {
 		this.top = this.last!;

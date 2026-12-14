@@ -10,7 +10,9 @@
 //   while `const k = Buffer.copy(p); move k` was refused; and a destructured binding reported as
 //   "declared outside the enclosing function"; and an actor handle beside a shared Buffer making the
 //   whole value pass as isolated; and a field of an actor's `this` moved to another actor while a
-//   second field held the same object (measured 2026-12-14 on msc 669ce7a5fd82: it compiled).
+//   second field held the same object (measured 2026-12-14 on msc 669ce7a5fd82: it compiled); and a
+//   local moved into a value built for the actor while another local still held it (2026-12-14 on
+//   msc 122b98c85300: it compiled).
 //
 // RED MEANS: one of the shapes below compiles again.
 //
@@ -20,6 +22,7 @@
 // GUARD-CHECK-FAIL the value destructured into 'data'
 // GUARD-CHECK-FAIL cannot move 'r.value': it is not the sole owner — a call with side effects may keep an alias of it
 // GUARD-CHECK-FAIL cannot move 'this.held': it is reached through 'this'
+// GUARD-CHECK-FAIL cannot move 'a': it is not the sole owner — it is bound to 'k'
 
 struct Read { data: Buffer; }
 
@@ -97,6 +100,19 @@ actor Forwarder {
 	}
 }
 
+class Wrap { data: Buffer; constructor(data: Buffer) { this.data = data; } }
+
+actor WrapSink {
+	take(w: Wrap): void { console.log(`wrap ${w.data.length}`); }
+}
+
+function nestedMoveOfAnAlias(sink: Readonly<WrapSink>): void {
+	let a = Buffer.alloc(2);
+	const k = a;
+	sink.take(move new Wrap(move a)); // GUARD-REFUSED
+	console.log(k.length);
+}
+
 const s = new Sink();
 fieldOfAShared(s);
 fieldStoredTwice(s);
@@ -104,3 +120,4 @@ callOfAParameter(s, Buffer.alloc(2));
 destructuredFromALiveLocal(s);
 resultOfAShared(new Keeper());
 callSharingABufferBesideAnActor(new Holder(), { peer: s, data: Buffer.alloc(3) });
+nestedMoveOfAnAlias(new WrapSink());
