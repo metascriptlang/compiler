@@ -1053,6 +1053,11 @@ function deps(w: WriteEffects, p: Partitions, dest: Symbol | null, src: Node): v
 				p.vars[srcId].aliveEnd < p.vars[destId].aliveEnd) {
 				p.vars[destId].flags = p.vars[destId].flags | VF_PREVENT_CURSOR;
 			}
+			if ((p.vars[srcId].flags & VF_ALIASES_GLOBAL) != 0 && lentModuleElement(dest!)) {
+				for (const slot of borrowedSlots[srcId]) {
+					if (slot.startsWith("G:") && !borrowedSlots[destId].includes(slot)) borrowedSlots[destId].push(slot);
+				}
+			}
 			// Source is reassigned or prevented → can't borrow
 			const srcStops = VF_IS_REASSIGNED | VF_PREVENT_CURSOR | (lentModuleElement(dest!) ? 0 : VF_ALIASES_GLOBAL);
 			if ((p.vars[srcId].flags & srcStops) != 0 && !(hasFlag(dest!, SymbolFlag.ForVar) && unassignedTemp(p, srcId))) {
