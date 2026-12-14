@@ -41,6 +41,38 @@ function copyOut(h: H): int64 {
 console.log(whole(new H(), 3), part(new H(), 3), byValue(new H()), second(new K()), copyOut(new H()));
 `;
 
+const COUNTED = `struct Named { name: string; n: int64; }
+struct Pair2 { a: string; b: string; n: int32; }
+class NH { before: int64 = 1; t: Named = { name: "", n: 0 }; after: int64 = 2; }
+class PH { p: Pair2 = { a: "", b: "", n: 0 }; }
+function whole(h: NH, names: string[], n: int64): int64 {
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < n; i += 1) {
+		h.t = { name: names[i & 1], n: i };
+		s += h.t.name.length + h.t.n;
+	}
+	return s;
+}
+function part(h: NH): int64 {
+	h.t.n += 2;
+	h.t.name = "pp";
+	return h.t.name.length + h.t.n + h.after;
+}
+function twoStrings(h: PH, x: string, y: string): int32 {
+	h.p = { a: x, b: y, n: 3 };
+	return h.p.a.length + h.p.b.length + h.p.n;
+}
+function weigh(t: Named): int64 { return t.name.length + t.n; }
+function passed(h: NH): int64 { return weigh(h.t); }
+function copyOut(h: NH): string {
+	const q = h.t;
+	h.t.n = 9;
+	return q.name + q.n;
+}
+const nh = new NH();
+console.log(whole(nh, ["ab", "cd"], 5), part(nh), twoStrings(new PH(), "x", "yz"), passed(nh), copyOut(nh));
+`;
+
 const NESTED = `struct Pt { x: int32; y: int32; }
 struct Pair { a: Pt; b: Pt; n: int32; }
 class H { before: int32 = 3; pr: Pair = { a: { x: 0, y: 0 }, b: { x: 0, y: 0 }, n: 0 }; after: int32 = 5; }
@@ -202,4 +234,26 @@ test "an inline struct field 12 bytes into its cell is exchanged through a final
 test "an inline struct field 4 bytes into its cell is exchanged through a finally, assigned by ref and reassigned in chunks aligned at their offsets" {
 	const ran = ranOutput(AT_FOUR);
 	assert ran == "|6 22 l30 31", ran;
+}
+
+test "a whole write of a struct with a string part into a class field allocates no cell and counts the strings in place" {
+	const f = named(compiled(COUNTED), "whole");
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.AddrCell) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.RcInc) == 1 && count(f, RaiserOpcode.StoreSlotR) == 1 && count(f, RaiserOpcode.LoadSlotR) == 2, disasmFunc(f);
+}
+
+test "a write of a struct of two strings into a class field counts each string once and allocates no cell" {
+	const f = named(compiled(COUNTED), "twoStrings");
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.RcInc) == 2 && count(f, RaiserOpcode.StoreSlotR) == 2 && count(f, RaiserOpcode.LoadSlotR) == 4, disasmFunc(f);
+}
+
+test "a part of a struct with a string part in a class field is one slot opcode with a place inside the field's extent" {
+	const f = named(compiled(COUNTED), "part");
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.AddrCell) == 0 && count(f, RaiserOpcode.LoadAt) == 0 && count(f, RaiserOpcode.StoreAt) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.LoadSlotR) == 2 && count(f, RaiserOpcode.StoreSlotR) == 1, disasmFunc(f);
+}
+
+test "a struct with a string part read from a class field into a local and passed by value runs and leaves no string uncounted" {
+	const vm = execModule(compiled(COUNTED), false);
+	assert vm.error == "" && vm.output.trim() == "20 10 6 8 pp6", `${vm.error}\n${vm.output}`;
 }
