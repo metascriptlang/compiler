@@ -1583,9 +1583,18 @@ function dbBindModule(db: TransAmDb, filePath: string, program: Node, imports: I
 		leaveModuleOwner(owner);
 	}
 	const unit = bound!;
-	if (!isCancelled(db.cancelCtx, startVersion)) settleAdoption(adoption);
-	if (!isCancelled(db.cancelCtx, startVersion)) db.bound.set(filePath, { revision: db.revision.value, inputs: bindInputs(db, filePath), unit });
+	if (isCancelled(db.cancelCtx, startVersion)) {
+		holdDiscardedTree(db, filePath, program);
+		return unit;
+	}
+	settleAdoption(adoption);
+	db.bound.set(filePath, { revision: db.revision.value, inputs: bindInputs(db, filePath), unit });
 	return unit;
+}
+
+function holdDiscardedTree(db: TransAmDb, filePath: string, program: Node): void {
+	if (findModuleExports(db.exportRegistry, filePath) == null && previousExports(db.exportStore, filePath) == null) return;
+	db.trees.set(exportNodeKey(getFileId(db.fileInput, filePath)), program);
 }
 
 let _checkingDb: TransAmDb | null = null;
@@ -1777,6 +1786,7 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 			forgetClientsOfDiscardedUnit(db, fileId);
 			db.contexts.delete(checkCtxKey(fileId));
 			db.trees.delete(checkNodeKey(fileId));
+			holdDiscardedTree(db, filePath, program);
 			return checkerCtx;
 		}
 
@@ -3827,6 +3837,28 @@ function importerErrorsAfterEdit(db: TransAmDb, root: string): string[] {
 	const messages: string[] = [];
 	for (const e of dbTypeCheck(db, use).errors) messages.push(e.message);
 	return messages;
+}
+
+function bindDiscarded(db: TransAmDb, path: string): void {
+	const program = treeForCheck(db, path, "bindDiscarded")!;
+	dbBindModule(db, path, program, buildImportEntries(db, path), [], getCancelVersion(db.cancelCtx));
+}
+
+test "a module bound twice under a cancelled check reads only declarations the db still holds" {
+	const deps = [
+		"export function one(): int32 {\n\treturn two();\n}\nfunction two(): int32 {\n\treturn 2;\n}\nexport class Box {\n\tv: int32 = 1;\n\tget(): int32 {\n\t\treturn this.v;\n\t}\n}\n",
+		MACRO_TWICE + "export function one(): int32 {\n\treturn 1;\n}\n",
+	];
+	for (const depText of deps) {
+		const db = macroDb(depText, 'import { one } from "./mac";\nexport const a: int32 = one();\n');
+		assert checkMessages(db, "/m/use.ms") == "";
+		db.cancelCtx.cancelled = true;
+		bindDiscarded(db, "/m/mac.ms");
+		bindDiscarded(db, "/m/mac.ms");
+		resetCancel(db.cancelCtx);
+		const messages = checkMessages(db, "/m/mac.ms");
+		assert messages == "", messages;
+	}
 }
 
 test "a cancelled first check of a bound-only module keeps the class its importer names" {
