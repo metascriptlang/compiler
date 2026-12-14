@@ -74,7 +74,7 @@ import { refusePointerOpsOnJs } from "../checker/byteViews";
 import { checkJsBundleExports, BundleExport } from "../checker/jsBundleExports";
 import { jsBundleReferenceName, jsTreeFunctionName } from "../codegen/js/expressions";
 import { jsEnumObject } from "../codegen/js/declarations";
-import { KeyedOp, sealHookSyms, opMark, opsFrom, replayOps, opsReplayable, reuseOps, rankOpModules, setEmitEverywhere, seededNamesOf, replaySeededNames, sharedOpRead, opCanonRows, hookHomes, rebindOps, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
+import { KeyedOp, sealHookSyms, opMark, opsFrom, replayOps, opsReplayable, reuseOps, dropReusedOps, rankOpModules, setEmitEverywhere, seededNamesOf, replaySeededNames, sharedOpRead, opCanonRows, hookHomes, rebindOps, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
 import { sealRuntimeProcs, compilerFuncSym, bindCompilerFuncs } from "../transform/util";
 import { TargetInfo, hostTargetInfo, hasGenericParams, setConcurrentTypeQueries, typeNameOf } from "../checker/types";
 import { sameType } from "../checker/compat";
@@ -8906,12 +8906,15 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 				reuse.reads[i].clear();
 				for (const sym of reuse.session.analysedCursors.get(unitPaths[i]) ?? []) sym.symFlags = sym.symFlags.excl(SymbolFlag.Cursor);
 			}
+			const earlier = reuse != null ? reuse.memos[i] : null;
+			if (earlier != null) reuseOps(earlier.ops);
 			const transformed = noticingCompileTimeReads(reuse != null ? externalReads : null, (): Node => readingBodies(reuse != null ? reuse.reads[i] : null, unitPaths[i], (): Node => {
 				const macroExpanded = expandMacros(unitPrograms[i], modCtx);
 				if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
 				const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
 				return readingFamilies(graph.dispatchRegistry, reuse != null ? reuse.families[i] : null, (): Node => transformForRaiser(comptimeResolved, modCtx, true, true, liftTables, opts.mode != MODE_DANGER, inlining));
 			}));
+			dropReusedOps();
 			if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
 			noteUnitDecls(liftTables, unitPaths[i], transformed);
 			lowered.push(transformed);
@@ -8993,6 +8996,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 		for (const [clone, contract] of writeTables.cloneContracts) clonedFrom.set(clone, contract.fn);
 		return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [], clonedFrom, reuse, restore };
 	} catch (e) {
+		dropReusedOps();
 		restore();
 		throw e;
 	}

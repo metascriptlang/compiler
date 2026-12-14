@@ -354,6 +354,10 @@ export function reuseOps(ops: KeyedOp[]): void {
 	}
 }
 
+export function dropReusedOps(): void {
+	_reusedOps = new HashMap<string, Symbol>();
+}
+
 function attachedOpName(op: AttachedOp): string {
 	return match (op) {
 		AttachedOp.AttachedWasMoved => "wasMoved",
