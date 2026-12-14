@@ -1934,7 +1934,7 @@ export class CheckerContext {
 	preludeExports: HashSet<Symbol>;
 	preludeModuleScopes: HashMap<string, Symbol[]>;
 	ownModules: HashSet<string>;
-	session: CheckSession | null;    // the check session this module is checked for; null outside one
+	session: Unowned<CheckSession> | null;    // back edge to the check session this module is checked for (it owns the context); null outside one
 }
 
 // ===== Constructors =====

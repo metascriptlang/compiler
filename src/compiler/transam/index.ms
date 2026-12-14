@@ -195,7 +195,7 @@ export class TransAmDb {
 	stdPath: string;
 	resolverConfig: ResolverConfig;
 	preludeCtx: CheckerContext | null;
-	session: CheckSession | null;              // the check session whose compiles this database serves; each context it makes reaches it
+	session: Unowned<CheckSession> | null;     // back edge to the check session that owns this database; each context it makes reaches it
 	absent: TaAbsentProbes;
 	externalReads: TaExternalReads;            // files a compile-time evaluation read, re-read at every bind
 	externalValues: TaExternalReads;
