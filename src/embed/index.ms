@@ -71,9 +71,15 @@ export interface Interpreter {
 	hearing: HostHearing;
 	inputs: string[];   // the files the last evalModule or saveProgram read
 	savers: HashMap<string, Interpreter>;   // by OS: the interpreter that compiles a program saved for another OS, kept so the next save there is warm
+	stopRequested?: () => boolean;   // read at each module boundary of a build; true ends it with STOPPED_AT_REQUEST and keeps the session for the next build
 }
 
+export const STOPPED_AT_REQUEST = "the build stopped because the host asked it to";
 export const SESSION_REPLACED = "the build session was replaced after an internal error, so the next build compiles cold";
+
+interface StopHeard {
+	asked: boolean;
+}
 
 interface HostHearing {
 	sink: PrintSink | null;
@@ -213,8 +219,24 @@ function savingFor(interp: Interpreter, targetOs: string): Result<Interpreter, s
 	return Result.ok(saver);
 }
 
-function endedBuild(interp: Interpreter, file: string, e: Error, diagnostics: Diagnostic[]): void {
-	if (e.message == BUILD_STOPPED) return;
+function underStopRequest<T>(interp: Interpreter, requested: (() => boolean) | null, heard: StopHeard, compile: () => T): T {
+	const check = interp.session.check;
+	check.stopRequested = requested == null ? null : (): boolean => {
+		heard.asked = requested();
+		return heard.asked;
+	};
+	try {
+		return compile();
+	} finally {
+		check.stopRequested = null;
+	}
+}
+
+function endedBuild(interp: Interpreter, file: string, e: Error, heard: StopHeard, diagnostics: Diagnostic[]): void {
+	if (e.message == BUILD_STOPPED) {
+		if (heard.asked) diagnostics.push(errorAt(file, STOPPED_AT_REQUEST));
+		return;
+	}
 	diagnostics.push(errorAt(file, `internal: ${e.message}`));
 	diagnostics.push({ file, line: 0, column: 0, message: SESSION_REPLACED, severity: ErrorSeverity.Warning });
 	interp.session = createBuildSession(true);
@@ -314,10 +336,11 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	let compiled: RaiserModule | null = null;
 	const loaded: string[] = [];
 	const reads: string[] = [];
+	const heard: StopHeard = { asked: false };
 	try {
-		compiled = readingInputs(reads, (): RaiserModule => underGuestConfig(interp, (): RaiserModule => compileRaiser(path, interp.opts, interp.session, true, false, loaded)));
+		compiled = underStopRequest(interp, interp.stopRequested ?? null, heard, (): RaiserModule => readingInputs(reads, (): RaiserModule => underGuestConfig(interp, (): RaiserModule => compileRaiser(path, interp.opts, interp.session, true, false, loaded))));
 	} catch (e) {
-		endedBuild(interp, path, e, diagnostics);
+		endedBuild(interp, path, e, heard, diagnostics);
 	}
 	setRecoverableBuild(false);
 	setDiagnosticHook(null);
@@ -348,12 +371,12 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 export function saveProgram(interp: Interpreter, entryPath: string, targetOs: string = ""): Result<Uint8Array, Diagnostic[]> {
 	const saver = savingFor(interp, targetOs);
 	if (!saver.ok) return Result.err([errorAt(entryPath, saver.error)]);
-	const saved = asInterpreter(saver.value.system, saver.value.routines, () => saveFrom(saver.value, entryPath));
+	const saved = asInterpreter(saver.value.system, saver.value.routines, () => saveFrom(saver.value, entryPath, interp.stopRequested ?? null));
 	interp.inputs = saver.value.inputs;
 	return saved;
 }
 
-function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Diagnostic[]> {
+function saveFrom(interp: Interpreter, entryPath: string, stopRequested: (() => boolean) | null): Result<Uint8Array, Diagnostic[]> {
 	const diagnostics: Diagnostic[] = [];
 	setDiagnosticHook((file: string, e: ModuleError): void => {
 		diagnostics.push({ file, line: e.line, column: e.column, message: e.message, severity: e.severity });
@@ -363,8 +386,9 @@ function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Di
 	const viaChunks = interp.opts.viaChunks;
 	const loaded: string[] = [];
 	const reads: string[] = [];
+	const heard: StopHeard = { asked: false };
 	try {
-		const built = readingInputs(reads, () => underGuestConfig(interp, () => compileRaiserChunks(entryPath, interp.opts, interp.session, true, loaded)));
+		const built = underStopRequest(interp, stopRequested, heard, () => readingInputs(reads, () => underGuestConfig(interp, () => compileRaiserChunks(entryPath, interp.opts, interp.session, true, loaded))));
 		const linked = linkRaiserChunks(built, true);
 		for (const e of linked.diagnostics) {
 			diagnostics.push({ file: entryPath, line: e.line, column: e.column, message: e.message, severity: e.fatal ? ErrorSeverity.Error : ErrorSeverity.Warning });
@@ -372,7 +396,7 @@ function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Di
 		if (linked.nativeDemands.length > 0) diagnostics.push(errorAt(entryPath, `the program builds its own C (${linked.nativeDemands[0].name}), which a saved program cannot carry`));
 		if (!diagnostics.some((d: Diagnostic): boolean => d.severity == ErrorSeverity.Error)) bytes = encodeRaiserArtifact(built.set, RAISER_RUNTIME_FINGERPRINT, definedValue(interp.opts.defines, "os"), defineIdentity(interp.opts.defines), interp.session.raiserBodies);
 	} catch (e) {
-		endedBuild(interp, entryPath, e, diagnostics);
+		endedBuild(interp, entryPath, e, heard, diagnostics);
 	}
 	interp.opts.viaChunks = viaChunks;
 	setRecoverableBuild(false);
