@@ -43,7 +43,7 @@ import { listMovePaths } from "./movePathsList";
 import { checkActorHookEffects, runDeferredEffectChecks, deferredEffectMark, settleDeferredChecksSince } from "./effects";
 import { checkPointerEscapes } from "./pointerAddress";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
-import { REST_NOT_LAST, checkExpr, checkDefaultInParamScope, carryDefaults, checkComptimeStmt, refuseFallingOffEnd, refuseBareAsyncReturn, formatTypeBrief, awaitReturnedPromise, awaitOperand, asyncGeneratorElement, checkGeneratorReturn, refuseGeneratorReturnValue, checkBareReturn, giveBareReturnsNull, refuseReturnedPromise, readIsDeferred, usedBeforeDeclaration, enterOwnInitializer, exitOwnInitializer, returnsFromAsyncBody, jsxTagPath, recordJsxTagSym, insideObjectLiteralFunction } from "./checkExprPass";
+import { REST_NOT_LAST, checkExpr, checkDefaultInParamScope, carryDefaults, checkComptimeStmt, refuseFallingOffEnd, refuseBareAsyncReturn, formatTypeBrief, awaitReturnedPromise, awaitOperand, checkGeneratorReturn, checkBareReturn, giveBareReturnsNull, refuseReturnedPromise, readIsDeferred, usedBeforeDeclaration, enterOwnInitializer, exitOwnInitializer, returnsFromAsyncBody, jsxTagPath, recordJsxTagSym, insideObjectLiteralFunction } from "./checkExprPass";
 import { engineNodeVirtualKeyType, resolveBorrow, checkEnumExhaustiveness, checkDuplicatePatterns, engineIsCompileErrorSentinel, engineReturnMarshalsToNode, estimateExprEndCol, foldComptimeNodeAliasArgs, macroDepthExceeded, resolveCalleeIdent, rewriteCallAsMacroInvocation, stampCallSite, spliceEndsInValue, unwrapSpliceManyAtExpr, hoistedPrefixSyms, bindRefsTo, coversEveryLiteral, mustCoverEveryValue, reportUncoveredMatch, checkPropagatedErrorAgainst, invokedMacroSym, isDirectiveInvocation, macroDeclOf, markNamesUsed, adoptExpansionResult, foldUserOperatorConstant, typeTraitOf, takeDefaultArgTemps, refusesTypeArm, refuseUnwrittenOut, awaitReturnedThenable, raisedOperand, carriesLength, checkOverloadSets } from "./callResolve";
 import { gensymSplicePrefix, rewindTemplateGensym, beginGensymUnit, templateGensymMark } from "./template";
 import { attachAsyncGeneratorDriver } from "./fit";
@@ -3203,16 +3203,8 @@ function checkReturnStmt(ctx: CheckerContext, node: Node): void {
 		addError(ctx, "return outside of function", node.location.line, node.location.column);
 	}
 	if (checkGeneratorReturn(ctx, node)) return;
-	if (refuseGeneratorReturnValue(ctx, node)) return;
 	if (d.argument == null) {
 		checkBareReturn(ctx, node);
-		return;
-	}
-	const generated = asyncGeneratorElement(ctx);
-	if (generated != null) {
-		checkExpr(ctx, d.argument, generated);
-		d.argument = awaitOperand(d.argument, generated);
-		if (d.argument.nodeType != null) d.argument = fitNode(ctx, d.argument, generated, d.argument.nodeType);
 		return;
 	}
 

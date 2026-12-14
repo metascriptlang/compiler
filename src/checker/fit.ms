@@ -13,7 +13,7 @@ import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { callCheckExpr, callInstantiateGeneric } from "./checkerCallbacks";
 import { BlockStmtData } from "../ast/node";
 import { routineKindFlag } from "./context";
-import { asyncIteratorYield, sendingAsyncIteratorSent, typeDisplayName } from "./types";
+import { asyncIteratorYield, sendingAsyncIteratorSent, typeDisplayName, asyncGeneratorReturnType } from "./types";
 import { ensureShaped, genericInstanceOf } from "./resolvePass";
 import { constBindingInitializer, constantLiteralOf, enumMemberLiteral, isUntypedConstant, isUntypedIntegerConstant, exactUntypedInteger, integerValueOf, integerValueFits, typedIntegerLiteral, constHoldsFloat, constFloatValue, floatTruncatesInto } from "./constFold";
 import { int64ToDecimal, uint64ToDecimal } from "../utils/string";
@@ -414,22 +414,25 @@ export function attachAsyncGeneratorDriver(ctx: CheckerContext, body: Node, retu
 		return;
 	}
 	const sent = returned == null ? null : sendingAsyncIteratorSent(returned);
-	const entry = sent == null ? "asyncGeneratorDriver" : "asyncSendingGeneratorDriver";
+	const finished = asyncGeneratorReturnType(returned);
+	const entry = finished == null ? (sent == null ? "asyncGeneratorDriver" : "asyncSendingGeneratorDriver")
+		: sent == null ? "asyncReturningGeneratorDriver" : "asyncSendingReturningGeneratorDriver";
 	const driver = ctx.compilerFuncs.get(entry);
 	if (driver == null) return;
 	if (yielded == null || body.kind != NodeKind.BlockStmt) throw new Error("internal: an async generator settled to '" + (returned == null ? "no type" : typeDisplayName(returned)) + "', which is not an async iterator over a block body");
-	const operand = createNodeAt(NodeKind.Identifier, { name: typeDisplayName(yielded) }, at);
-	operand.nodeType = yielded;
 	const call = boundCallOf(driver, [], at);
-	call.typeExprs = [operand];
-	if (sent != null) {
-		const sentOperand = createNodeAt(NodeKind.Identifier, { name: typeDisplayName(sent) }, at);
-		sentOperand.nodeType = sent;
-		call.typeExprs.push(sentOperand);
-	}
+	call.typeExprs = [typeOperand(yielded, at)];
+	if (finished != null) call.typeExprs.push(typeOperand(finished, at));
+	if (sent != null) call.typeExprs.push(typeOperand(sent, at));
 	callCheckExpr(ctx, call, null);
 	const block = body.data as BlockStmtData;
 	block.statements = [createNodeAt(NodeKind.ExprStmt, { expr: call }, at), ...block.statements];
+}
+
+function typeOperand(t: Type, at: SourceLocation): Node {
+	const operand = createNodeAt(NodeKind.Identifier, { name: typeDisplayName(t) }, at);
+	operand.nodeType = t;
+	return operand;
 }
 
 export function attachAsyncGeneratorDriverTo(ctx: CheckerContext, body: Node, fnType: Type, flags: string, at: SourceLocation): void {
@@ -4668,9 +4671,9 @@ export function settleYields(ctx: CheckerContext, name: string, at: SourceLocati
 		yd.yieldArg = fitJoinedBranch(ctx, yd.yieldArg, elem);
 	}
 	ctx.inferredReturnStmts = [];
-	if (isAsync) return asyncIteratorOf(ctx, elem, at);
 	const returned = joinedReturnValue(ctx, returns);
-	return returned == null ? createIterator(elem) : returningIteratorOf(ctx, elem, returned, at);
+	if (returned != null) return stdIteratorOf(ctx, isAsync ? "ReturningAsyncIterator" : "ReturningIterator", [elem, returned], at);
+	return isAsync ? asyncIteratorOf(ctx, elem, at) : createIterator(elem);
 }
 
 // The R an unannotated generator's returns give its result, as an unannotated function joins its return values:
@@ -4699,11 +4702,11 @@ function joinedReturnValue(ctx: CheckerContext, returns: Node[]): Type | null {
 	return joined;
 }
 
-function returningIteratorOf(ctx: CheckerContext, elem: Type, returned: Type, at: SourceLocation): Type {
-	const sym = stdSymbol(ctx, "ReturningIterator");
-	if (sym == null) throw new Error("internal: the prelude declares no ReturningIterator for a generator that returns a value");
+function stdIteratorOf(ctx: CheckerContext, name: string, args: Unowned<Type>[], at: SourceLocation): Type {
+	const sym = stdSymbol(ctx, name);
+	if (sym == null) throw new Error("internal: the prelude declares no " + name + " for a generator that returns a value");
 	ensureShaped(sym, ctx);
-	return genericInstanceOf(ctx, sym, symGenericParams(sym), [elem, returned], at.line, at.column);
+	return genericInstanceOf(ctx, sym, symGenericParams(sym), args, at.line, at.column);
 }
 
 import { makeSymbol, hasFlag, RoutineFlag, routineFlagSet } from "./symbol";

@@ -771,8 +771,21 @@ export function asyncIteratorYield(t: Type | null): Type | null {
 	const step = getProperty(held, "next");
 	if (step == null || step.typeReturn == null) return null;
 	const result = awaitedType(step.typeReturn);
+	if (isStepUnion(result)) return stepValueType(result, false);
 	if (!isIteratorResult(result) || result!.typeChildren == null || result!.typeChildren.length == 0) return null;
 	return result!.typeChildren[0];
+}
+
+// What an async generator's `return v` gives the result that finishes it: R of `AsyncGenerator<T, R, N>`, or null when
+// its type finishes with no value.
+export function asyncGeneratorReturnType(t: Type | null): Type | null {
+	if (t == null) return null;
+	const held = peelTransparentInstance(t);
+	if (held.kind != TypeKind.Struct && held.kind != TypeKind.GenericInstance && held.kind != TypeKind.Ref) return null;
+	const step = getProperty(held, "next");
+	if (step == null || step.typeReturn == null) return null;
+	const result = awaitedType(step.typeReturn);
+	return isStepUnion(result) ? stepValueType(result, true) : null;
 }
 
 export function getIteratorYieldType(t: Type): Type | null;
