@@ -173,6 +173,24 @@ test "a conditional joining Unowned reads stays a view when nothing can release 
 	assert bodyOf(released, "f").contains("msIncref"), bodyOf(released, "f");
 }
 
+function reachingHook(hubField: string, genCtx: string): string {
+	return emitted("class Sink { bufs: int32[2] = [0, 0]; close(): void { for (let s = 0; s < 2; s++) this.bufs[s] = 0; } onDestroy(): void { this.close(); } }\n"
+		+ "class Hub { sink: Sink | null = null; }\nclass T { id: int32 = 4; up: Unowned<T> | null = null; }\n"
+		+ `class Ctx { hub: ${hubField} = null; }\nclass Gen { ctx: ${genCtx}; n: int32 = 0; constructor(c: ${genCtx}) { this.ctx = c; } }\n`
+		+ "function desc(g: Gen, t: Readonly<T> | null): int32 { if (t == null) return 0; g.n += 1; return desc(g, t.up) + 1; }\n"
+		+ "function f(g: Gen, t: Readonly<T>): int32 { return desc(g, t.up); }\n"
+		+ "const a = new T();\nconst b = new T();\nb.up = a;\nconsole.log(f(new Gen(new Ctx()), b));\n");
+}
+
+test "an Unowned read passed beside a value that reaches a hooked class only through an Unowned edge or a Cursor takes no count" {
+	const unowned = reachingHook("Unowned<Hub> | null", "Cursor<Readonly<Ctx>>");
+	assert !bodyOf(unowned, "f").contains("msIncref"), bodyOf(unowned, "f");
+	const cursor = reachingHook("Hub | null", "Cursor<Readonly<Ctx>>");
+	assert !bodyOf(cursor, "f").contains("msIncref"), bodyOf(cursor, "f");
+	const owning = reachingHook("Hub | null", "Ctx");
+	assert bodyOf(owning, "f").contains("msIncref"), bodyOf(owning, "f");
+}
+
 const HOLDERS_HEAD = "class T { id: int32 = 4; }\nclass S { t: T | null = null; }\nclass H { at: Unowned<T> | null = null; ss: S[] = []; }\n";
 const HOLDERS_TAIL = "const t = new T();\nconst h = new H();\nh.at = t;\nconst s = new S();\ns.t = t;\nh.ss.push(s);\nconsole.log(f(h));\n";
 
