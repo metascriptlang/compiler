@@ -1102,9 +1102,8 @@ function magnitudeBits(term: Symbol, nonNegative: boolean, loc: SourceLocation):
 	const k = peelToRepr(t)!.kind;
 	if (nonNegative || !isSignedKind(k)) return makeIdentResolved(term, loc);
 	const u = wrappingSumType(t);
-	const negative = typed(makeBinary(makeIdentResolved(term, loc), "<", zero(t, loc), loc), booleanType());
-	const negated = typed(makeBinary(zero(u, loc), "-", makeHiddenStdConv(makeIdentResolved(term, loc), u, loc), loc), u);
-	return typed(makeConditional(negative, negated, makeHiddenStdConv(makeIdentResolved(term, loc), u, loc), loc), u);
+	const name = bitsOfKind(k) == 64 ? "msTermMagnitudeU64" : "msTermMagnitudeU32";
+	return typed(makeCall(runtimeRef(name, loc), [makeIdentResolved(term, loc)], loc), u);
 }
 
 function blockLow(hi: Symbol | null, nonNegative: boolean, r: Range | null, loc: SourceLocation): Node {

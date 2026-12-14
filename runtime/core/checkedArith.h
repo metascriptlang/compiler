@@ -219,6 +219,15 @@ static inline int msBlockFits_(uint64_t acc, uint64_t term, int64_t n, uint64_t 
 }
 
 #define msAbsOf_(U, v) ((v) < 0 ? (U)0 - (U)(v) : (U)(v))
+/* Keep x ^ (x >> 31) where AVX-512 folds its XOR into the OR: |x| (vpabsd) ran the kit's keys() and entries() 5-8%
+   slower on Zen 5 and its sum rows 17-27% faster on the M1 (rtx and m1m kits, 2026-12-14); SSE2 has no vector abs. */
+#if defined(__AVX512F__) || ((defined(__x86_64__) || defined(__i386__)) && !defined(__SSSE3__))
+#define msTermMagnitude_(U, v) ((U)((v) ^ ((v) >> (sizeof(v) * 8 - 1))))
+#else
+#define msTermMagnitude_(U, v) msAbsOf_(U, v)
+#endif
+#define msTermMagnitudeU32(v) msTermMagnitude_(uint32_t, v)
+#define msTermMagnitudeU64(v) msTermMagnitude_(uint64_t, v)
 #define msArrayData_(a) ((a).len > 0 ? (a).p->data : NULL)
 
 #define MS_SUM_TRY_(A, AT, UA, AMAX, E, ET, UE) \

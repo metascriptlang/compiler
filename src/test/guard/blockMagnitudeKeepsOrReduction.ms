@@ -1,11 +1,13 @@
-// A checked int32 sum block ORs the magnitude of its terms into one word per block, and the loop vectorizes it as
-// an OR reduction of |x|. Compiled at -O2, the optimized IR of the three loop functions in
-// fixtures/blockMagnitudeLoop.ms holds a vector abs and no vector freeze, which is what keeps the check at two
-// operations per vector (abs, or) on NEON and AVX-512 alike.
+// A checked int32 sum block ORs the magnitude of its terms into one word per block, through msTermMagnitudeU32 of
+// runtime/core/checkedArith.h, and the loop vectorizes it as an OR reduction. Compiled at -O2 for arm64, the
+// optimized IR of the three loop functions in fixtures/blockMagnitudeLoop.ms holds a vector abs (abs, or: 2 NEON ops
+// per vector); compiled for an AVX-512 x86 (znver5) it holds the sign shift of x ^ (x >> 31) (shift, then xor and or
+// in one vpternlogd: 2 ops per vector, measured faster on Zen 5 than vpabsd, or); on both, no vector freeze.
 //
-// RED MEANS the helper that turns the OR word into a bound (msBlockMagnitude in runtime/core/checkedArith.h) tests
-// its argument for zero before counting leading zeros again, and the optimizer froze the OR reduction to
-// keep that test defined; or the term's magnitude went back to x ^ (x >> 31), 3 NEON ops per vector where |x| costs 2.
+// RED MEANS the helper that turns the OR word into a bound (msBlockMagnitude) tests its argument for zero before
+// counting leading zeros again, and the optimizer froze the OR reduction to keep that test defined; or
+// msTermMagnitude_ no longer picks |x| where the vector unit has an abs and no three-input logic op, or no longer
+// picks x ^ (x >> 31) where AVX-512 folds its xor into the or.
 
 import { execFileResult, cwd, exit, env } from "std/process";
 import { removeAll, ensureDir, readDir, readFile, exists } from "std/fs";
@@ -46,16 +48,24 @@ if (emit.exitCode != 0) {
 		if (text.includes("guardEntries")) source = `${dir}/out/release/${f}`;
 	}
 	if (source == "") report("the fixture's C module was not emitted");
-	const cc = source == "" ? emit : execFileResult(msc, ["cc", "-O2", "-w", "-DNDEBUG", `-I${include}`, "-S", "-emit-llvm", source, "-o", `${dir}/fixture.ll`], dir);
-	if (cc.exitCode != 0) {
-		report(`cc failed: ${cc.output}${cc.errorOutput}`);
-	} else if (source != "") {
-		const ir = try readFile(`${dir}/fixture.ll`) catch "";
+	const targets: string[][] = [
+		["arm64", "@llvm.abs.v", "--os=linux", "--cpu=arm64"],
+		["x86-64 AVX-512", "ashr <", "--os=linux", "--cpu=x86_64", "-march=znver5"],
+	];
+	for (const t of targets) {
+		if (source == "") break;
+		const ll = `${dir}/fixture.${t[1] == "ashr <" ? "x86" : "arm64"}.ll`;
+		const cc = execFileResult(msc, ["cc"].concat(t.slice(2)).concat(["-O2", "-w", "-DNDEBUG", `-I${include}`, "-S", "-emit-llvm", source, "-o", ll]), dir);
+		if (cc.exitCode != 0) {
+			report(`cc for ${t[0]} failed: ${cc.output}${cc.errorOutput}`);
+			continue;
+		}
+		const ir = try readFile(ll) catch "";
 		for (const name of functions) {
 			const body = definition(ir, name);
-			if (body == "") report(`${name} is not defined in the optimized IR`);
-			else if (!body.includes("@llvm.abs.v")) report(`${name}'s magnitude loop has no vector abs, so it did not vectorize |x|`);
-			else if (body.includes("freeze <")) report(`${name}'s loop freezes a vector: ${body.split("\n").filter((l: string): boolean => l.includes("freeze <"))[0].trim()}`);
+			if (body == "") report(`${name} is not defined in the optimized IR for ${t[0]}`);
+			else if (!body.includes(t[1])) report(`${name}'s magnitude loop for ${t[0]} has no ${t[1]}, so it did not vectorize the magnitude that target should pick`);
+			else if (body.includes("freeze <")) report(`${name}'s loop for ${t[0]} freezes a vector: ${body.split("\n").filter((l: string): boolean => l.includes("freeze <"))[0].trim()}`);
 		}
 	}
 }
