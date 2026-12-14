@@ -13,7 +13,7 @@ import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { callCheckExpr, callInstantiateGeneric } from "./checkerCallbacks";
 import { BlockStmtData } from "../ast/node";
 import { routineKindFlag } from "./context";
-import { asyncIteratorYield, sendingAsyncIteratorSent, typeDisplayName, asyncGeneratorReturnType } from "./types";
+import { asyncIteratorYield, sendingAsyncIteratorSent, typeDisplayName, iteratorSlotView, isIterator, asyncGeneratorReturnType } from "./types";
 import { ensureShaped, genericInstanceOf } from "./resolvePass";
 import { constBindingInitializer, constantLiteralOf, enumMemberLiteral, isUntypedConstant, isUntypedIntegerConstant, exactUntypedInteger, integerValueOf, integerValueFits, typedIntegerLiteral, constHoldsFloat, constFloatValue, floatTruncatesInto } from "./constFold";
 import { int64ToDecimal, uint64ToDecimal } from "../utils/string";
@@ -4108,11 +4108,24 @@ export function reportedErrorSince(ctx: CheckerContext, mark: int32): boolean {
 	return false;
 }
 
+// A returning iterator in an Iterator<T> slot is read through std `yields`, the Iterator<T> of its yields.
+function yieldsOf(ctx: CheckerContext, source: Node): Node | null {
+	const loc = source.location;
+	const callee = createNodeAt(NodeKind.MemberExpr, { object: source, property: "yields", isOptional: false }, loc);
+	const call = createNodeAt(NodeKind.CallExpr, { callee, arguments: [], isDirectCall: true, resolvedOverloadIdx: -1 }, loc);
+	callCheckExpr(ctx, call, null);
+	return call.nodeType != null && isIterator(call.nodeType) ? call : null;
+}
+
 function fitSlot(ctx: CheckerContext, expr: Node, formal: Type | null, exprType: Type | null): Node {
 	if (formal == null || exprType == null) return expr;
 	const peeledFormal = peelTransparentInstance(formal);
 	const peeledExpr = peelTransparentInstance(exprType);
 	if (peeledFormal != formal || peeledExpr != exprType) return fitSlot(ctx, expr, peeledFormal, peeledExpr);
+	if (iteratorSlotView(formal, exprType) != null) {
+		const adapted = yieldsOf(ctx, expr);
+		if (adapted != null) return fitSlot(ctx, adapted, formal, adapted.nodeType);
+	}
 	if (isEngineCheckMode() && isOwnedElementArray(formal)) return fitSlot(ctx, expr, createArray(withoutOwned(formal.typeReturn!)), exprType);
 	if (isEngineCheckMode() && formal.kind == TypeKind.Array && exprType.kind == TypeKind.Ref && exprType.typeReturn != null && exprType.typeReturn.kind == TypeKind.Array) return fitSlot(ctx, expr, formal, exprType.typeReturn);
 	if (isEngineCheckMode() && isOwnedElementArray(exprType)) return fitSlot(ctx, expr, formal, createArray(withoutOwned(exprType.typeReturn!)));

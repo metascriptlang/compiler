@@ -713,6 +713,14 @@ export function isSteppedIterator(t: Type | null): boolean {
 	return isIterator(t) || isReturningIterator(t);
 }
 
+// What a returning iterator is in an Iterator<T> slot: the Iterator<T> of its yields, as TS assigns a
+// Generator<T, R> to Iterator<T>. The checker fills the slot through the std adapter `yields`, which ignores R.
+export function iteratorSlotView(formal: Type | null, actual: Type | null): Type | null {
+	if (formal == null || actual == null || !isIterator(peelTransparentInstance(formal)) || !isReturningIterator(actual)) return null;
+	const yielded = getIteratorYieldType(actual);
+	return yielded != null && !isUnresolvedType(yielded) ? createIterator(yielded) : null;
+}
+
 export function getIteratorNextFnType(t: Type | null): Type | null {
 	if (t == null || !isSteppedIterator(t)) return null;
 	return getProperty(peelTransparentInstance(t), "next");
@@ -3855,11 +3863,11 @@ export function destrPositionalElemType(srcType: Type | null, i: int32): Type | 
 export function destrIteratedElemType(srcType: Type | null): Type | null {
 	if (srcType == null) return null;
 	const bt = peelDestrSource(srcType);
-	return isIterator(bt) ? getIteratorYieldType(bt) : null;
+	return isSteppedIterator(bt) ? getIteratorYieldType(bt) : null;
 }
 
 export function destrIterates(srcType: Type | null): boolean {
-	return srcType != null && isIterator(peelDestrSource(srcType));
+	return srcType != null && isSteppedIterator(peelDestrSource(srcType));
 }
 
 function peelDestrSource(srcType: Type): Type {
@@ -6710,6 +6718,8 @@ export function unifyTypeUnprofiled(formal: Type | null, concrete: Type | null, 
 }
 function unifyTypeGuard(formal: Type | null, concrete: Type | null, bindings: UnifyBindings): void {
 	if (formal == null || concrete == null) return;
+	const asIterator = iteratorSlotView(formal, concrete);
+	if (asIterator != null) concrete = asIterator;
 	// Identity check — break circular type references (e.g., Doc → DocData → Doc)
 	if (formal == concrete) return;
 	if (!hasGenericParams(formal)) return;

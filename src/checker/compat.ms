@@ -3,7 +3,7 @@
 import { membersOf } from "./unitsInCheck";
 import { Type, TypeKind, TypeFlag, SymbolKind, CallingConvention, Node, NodeKind, NodeFlag, MethodDeclData, DecoratedDeclData } from "../ast/node";
 import { makeSymbol, classDeclNodeOf } from "./symbol";
-import { isJsKeptFunction, isNoThrowFunction, withoutNullMember, isLiteralKind, positionalFieldsOf, signatureText, paramModeWord, isReadonlyArray, createReadonlyArray, noteHeldBeyond, classDistance, isNumeric, createPromise, neverType, isIntegerType, isFloatType, integerRank, skipModifier, numberType, stringType, booleanType, voidType, nullType, inferredType, createPrimitive, createArray, createFunction, createStruct, createUnion, createEnum, createResult, createRef, createPtr, createCursor, createDistinct, createGenericParam, createSizedArray, createSpan, createEnumLiteral, getMinArity, isAtomicRef, isReadonlyView, createReadonlyView, propagateReadonlyView, isAllStringLiteralUnion, isBrandDistinct, distinctWidenBody, unwrapRefBase, isMaybeType, unwrapRef, isTagCarriedUnion, isPrimitiveUnionMember, primitiveMemberIndexInUnion, peelToStruct, peelTransparentInstance, hasGenericParams, unwrapRefNullUnion, createBitSet, isUnresolvedType, isUnknownType, unknownType, isNonPrimitiveType, unknownRefusal, UnknownRefusal, substituteParams, typeDisplayName, isValuePointee, classAncestorInstance, isAwaitable, variantKeyMember, literalUnionBase, numberLiteralBase, storesNothing, createBooleanLiteral, int32Type, classBodyOf, derivesFromClass, peelToStructOrUnion, isVarargs, unwrapVarargs, UnifyBindings, instantiatedUnionBehind, createUnifyBindings, sameDeclaredSym, isOwnedRef, isUnownedSlot, withoutUnowned, isOutParam, isStringLike, isArrayType, typedArrayElement, nullableUnionOf, heldAt, functionSlotOf } from "./types";
+import { iteratorSlotView, isJsKeptFunction, isNoThrowFunction, withoutNullMember, isLiteralKind, positionalFieldsOf, signatureText, paramModeWord, isReadonlyArray, createReadonlyArray, noteHeldBeyond, classDistance, isNumeric, createPromise, neverType, isIntegerType, isFloatType, integerRank, skipModifier, numberType, stringType, booleanType, voidType, nullType, inferredType, createPrimitive, createArray, createFunction, createStruct, createUnion, createEnum, createResult, createRef, createPtr, createCursor, createDistinct, createGenericParam, createSizedArray, createSpan, createEnumLiteral, getMinArity, isAtomicRef, isReadonlyView, createReadonlyView, propagateReadonlyView, isAllStringLiteralUnion, isBrandDistinct, distinctWidenBody, unwrapRefBase, isMaybeType, unwrapRef, isTagCarriedUnion, isPrimitiveUnionMember, primitiveMemberIndexInUnion, peelToStruct, peelTransparentInstance, hasGenericParams, unwrapRefNullUnion, createBitSet, isUnresolvedType, isUnknownType, unknownType, isNonPrimitiveType, unknownRefusal, UnknownRefusal, substituteParams, typeDisplayName, isValuePointee, classAncestorInstance, isAwaitable, variantKeyMember, literalUnionBase, numberLiteralBase, storesNothing, createBooleanLiteral, int32Type, classBodyOf, derivesFromClass, peelToStructOrUnion, isVarargs, unwrapVarargs, UnifyBindings, instantiatedUnionBehind, createUnifyBindings, sameDeclaredSym, isOwnedRef, isUnownedSlot, withoutUnowned, isOutParam, isStringLike, isArrayType, typedArrayElement, nullableUnionOf, heldAt, functionSlotOf } from "./types";
 import { resolveRuntimeDir } from "../utils/path";
 import { join } from "std/fs/path";
 
@@ -513,6 +513,8 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 	if (source.kind == TypeKind.GenericInstance && target.kind == TypeKind.GenericInstance && sameType(source, target)) return true;
 	source = peelTransparentInstance(source);
 	target = peelTransparentInstance(target);
+	const asIterator = iteratorSlotView(target, source);
+	if (asIterator != null) return isAssignable(asIterator, target);
 	if (isReadonlyView(source) && !isReadonlyView(target)
 			&& (target.kind == TypeKind.Ref || target.kind == TypeKind.Array || target.kind == TypeKind.Span
 				|| target.kind == TypeKind.Ptr)) return false;
@@ -2046,6 +2048,8 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 	}
 	formal = peelTransparentInstance(formal);
 	actual = peelTransparentInstance(actual);
+	const asIterator = iteratorSlotView(formal, actual);
+	if (asIterator != null) return typeRelation(formal, asIterator) == TypeRelation.None ? TypeRelation.None : TypeRelation.Convertible;
 	// Never is the bottom type — relates to everything. After exhaustive
 	// narrowing eliminates all union variants, the residual is never.
 	if (actual.kind == TypeKind.Never) return TypeRelation.Exact;

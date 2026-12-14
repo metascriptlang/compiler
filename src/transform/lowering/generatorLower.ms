@@ -31,7 +31,7 @@ import { isScopeBoundary } from "../../ast/shape";
 import { forEachChild, anyChild, anyDescendant, Visit } from "../../ast/visitor";
 import { mapChildren } from "../walker";
 import { setFlag, hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
-import { isIterator, getIteratorYieldType, generatorNextFnType, sendingIteratorSent, isGeneratorResult, hasGenericParams, createIteratorResult, getProperty, isMaybeType, isStepUnion, stepArmIndex, stepValueType } from "../../checker/types";
+import { isIterator, getIteratorYieldType, generatorNextFnType, sendingIteratorSent, isGeneratorResult, hasGenericParams, createIteratorResult, getProperty, isMaybeType, isStepUnion, stepArmIndex, stepValueType, isSteppedIterator } from "../../checker/types";
 import { wrapMaybeValue } from "../maybeCarrier";
 import { TransformContext, SymSet, createSymSet, symSetAdd, symSetContains, reportTransformError, newLoweredSym, mintSym } from "../context";
 import {
@@ -650,7 +650,7 @@ function helperSource(node: Node, fnType: Type | null): Symbol | null {
 	if (sym == null || !hasFlag(sym, SymbolFlag.IteratorHelper)) return null;
 	const params = node.paramSyms;
 	const source = params != null && params.length > 0 ? params[0] : null;
-	if (source == null || source.symbolType == null || !isIterator(peelTransparentInstance(source.symbolType))) {
+	if (source == null || source.symbolType == null || !isSteppedIterator(peelTransparentInstance(source.symbolType))) {
 		throw new Error(`internal: iterator helper '${sym.name}' has no iterator as its first parameter`);
 	}
 	if (fnType == null || fnType.typeReturn == null || !isIterator(fnType.typeReturn)) {

@@ -9,9 +9,9 @@ import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { nullishLowered } from "../coercion/nullishCoalesce";
 import { boundPushStmt } from "./arraySpreadLower";
 import { cloneIfPure } from "../place";
-import { closeIterator } from "../lowering/forOfLower";
+import { closeIterator, stepValueRead } from "../lowering/forOfLower";
 import {
-	booleanType, getIteratorNextFnType, peelTransparentInstance, destrRestElemType, isUnresolvedType, typeDisplayName,
+	booleanType, getIteratorNextFnType, peelTransparentInstance, destrRestElemType, isUnresolvedType, typeDisplayName, isStepUnion, stepValueType,
 } from "../../checker/types";
 import {
 	makeIdentResolved, makeVarDecl, makeBlock, makeIf, makeWhile, makeUnary, makeAssign, makeExprStmt, makeMember, makeCall,
@@ -62,7 +62,8 @@ export function lowerIteratorPattern(
 	const nextFnType = getIteratorNextFnType(peelTransparentInstance(iterType));
 	if (nextFnType == null || nextFnType.typeReturn == null) throw new Error("internal: an array pattern over an iterator found no next() on '" + typeDisplayName(iterType) + "'");
 	const resultType = nextFnType.typeReturn;
-	const itemType = resultType.typeChildren != null && resultType.typeChildren.length > 0 ? resultType.typeChildren[0] : null;
+	const itemType = isStepUnion(resultType) ? stepValueType(resultType, false)
+		: resultType.typeChildren != null && resultType.typeChildren.length > 0 ? resultType.typeChildren[0] : null;
 	if (itemType == null || isUnresolvedType(itemType)) throw new Error("internal: an array pattern over an iterator found no element type");
 
 	const iterSym = freshOwnedSym(ctx, "destr", iterType);
@@ -81,11 +82,7 @@ export function lowerIteratorPattern(
 		ctx.deferPending = true;
 	}
 	const doneOf = (sym: Symbol): Node => makeMember(makeIdentResolved(sym, loc), "done", loc);
-	const valueOf = (sym: Symbol): Node => {
-		const read = makeMember(makeIdentResolved(sym, loc), "value", loc);
-		read.nodeType = itemType;
-		return read;
-	};
+	const valueOf = (sym: Symbol): Node => stepValueRead(sym, resultType, false, itemType, loc);
 	const stepInto = (previous: Symbol | null): Symbol => {
 		const resultSym = freshOwnedSym(ctx, "destrStep", resultType);
 		let advance = nextCall(iterSym, resultType, loc);
