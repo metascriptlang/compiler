@@ -1,0 +1,26 @@
+In the unit mode a reused module that subclasses a std class with overloaded constructors stands by its stored reach
+rows: each overload its rows name resolves to a symbol this build holds.
+#!FILE lib.ms
+export class Bytes extends Uint8Array {
+	tag: string = "";
+}
+export function sized(n: int32): int32 {
+	const b = new Bytes(n);
+	b.tag = "t";
+	return b.length as int32;
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 5;
+}
+#!FILE main.ms
+import { sized } from "./lib";
+import { other } from "./other";
+console.log(sized(3) + other());
+#!STEP env: MSC_UNIT_BUILD=1; expect: 8; analysed-reused:
+#!FILE other.ms
+export function other(): int32 {
+	const k = 5;
+	return k;
+}
+#!STEP expect: 8; analysed-reused: lib.ms main.ms; analysed-unverified

@@ -1229,6 +1229,7 @@ function noteKeySym(sym: Symbol, keys: HashMap<Symbol, string>): void {
 	const held = _keySyms.get(key);
 	if (held == null) _keySyms.set(key, [sym]);
 	else held.push(sym);
+	for (const overload of sym.overloads) noteKeySym(overload, keys);
 }
 
 function treeSyms(node: Node, out: Symbol[]): void {
