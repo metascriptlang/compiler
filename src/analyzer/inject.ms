@@ -28,7 +28,7 @@ import {
 	makeIdentResolved, makeTypedIdentResolved, makeBlock, makeExprStmt, makeCall, makeVarDecl,
 	makeReturn, makeAssign, makeTryFinally, makeNull, makeMember, makeConditional, makeHiddenAddr, makeHiddenDeref, makeIf, makeFnDecl, runtimeRef, makeCallResolved, makeBool, isRuntimeProcCall, isRuntimeProcSym,
 } from "../transform/util";
-import { RcInfo, RcKind, isFreshExpr, noRcInfo } from "./classify";
+import { RcInfo, RcKind, isFreshExpr, noRcInfo, raiserCellFieldCounted } from "./classify";
 import {
 	DrcContext, DrcScope, VarInfo, noSym,
 	createDrcContext, pushScope, popScope, currentScope, scopeDepth,
@@ -37,7 +37,7 @@ import {
 	addPre,
 	testStringRc, classifyRc,
 } from "./scope";
-import { AliasKind, aliases, deepAliases, isAnalysableFieldAccess, getRootSym, isUnionProjection, isUnionSlotLocation, collectWrites, readsAnyOf } from "./alias";
+import { AliasKind, aliases, deepAliases, isAnalysableFieldAccess, getRootSym, isUnionProjection, isUnionSlotLocation, collectWrites, readsAnyOf, skipConvDfa } from "./alias";
 import { inferCursors } from "./cursors";
 import { isViewType, withoutReadonlyView, createPtr } from "../checker/types";
 import { calledRoutineType, isViewCall, returnsView, runsVisibleBody } from "../checker/effects";
@@ -498,7 +498,8 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	// Recurse on callee
 	cd.callee = processNode(cd.callee, dctx, DrcMode.Normal);
 	if (calleeToCopy(dctx.writes, node, dctx.callerDefs)) cd.callee = keepArgumentAlive(cd.callee, dctx, node);
-	if ((dctx.ctx.raiserBackend && borrowedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) || unownedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) {
+	const cellFieldReceiver = dctx.ctx.raiserBackend && node.flags.has(NodeFlag.ExtCall) && !node.flags.has(NodeFlag.ExtStatic) && cd.callee.kind == NodeKind.MemberExpr && raiserCellFieldCounted(skipConvDfa((cd.callee.data as MemberExprData).object));
+	if ((dctx.ctx.raiserBackend && borrowedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) || cellFieldReceiver || unownedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) {
 		const md = cd.callee.data as MemberExprData;
 		md.object = keepArgumentAlive(md.object, dctx, node);
 	}
@@ -529,6 +530,7 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	let borrows = false;
 	const lent = cloneForCall(dctx.writes, node, dctx.callerDefs);
 	const keepAlive = borrowedArgsToCopy(dctx.writes, node, dctx.callerDefs);
+	const byAddress = dctx.ctx.raiserBackend ? argsByAddress(node) : [];
 	refuseKeptWritableViews(dctx.writes, node, keepAlive, dctx.callerDefs);
 	const keepHolder = addressedHoldersToKeep(dctx.writes, node, dctx.callerDefs);
 	const marks: Node[] = [];
@@ -553,7 +555,8 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 		dctx.handOverInto = argMode != DrcMode.SinkArg ? null : ctorCallee != null && dctx.ctorReceiver != null ? ctorArgHolder(cd.arguments[i], dctx.ctorReceiver.symbolType, dctx) : intoReceiver;
 		cd.arguments[i] = processNode(cd.arguments[i], dctx, argMode);
 		dctx.handOverInto = outerHandOver;
-		if (argMode == DrcMode.Normal && keepAlive[i]) cd.arguments[i] = wholeView ? keepWholeViewAlive(cd.arguments[i], dctx, node) : keepArgumentAlive(cd.arguments[i], dctx, node);
+		const cellField = dctx.ctx.raiserBackend && !byAddress[i] && raiserCellFieldCounted(skipConvDfa(cd.arguments[i]));
+		if (argMode == DrcMode.Normal && (keepAlive[i] || cellField)) cd.arguments[i] = wholeView ? keepWholeViewAlive(cd.arguments[i], dctx, node) : keepArgumentAlive(cd.arguments[i], dctx, node);
 		if (keepHolder[i]) keepHolderAlive(cd.arguments[i], dctx, node);
 		marks.push(markOperandEnd(dctx, node.location));
 	}
@@ -1854,6 +1857,10 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 		},
 		// Field/element access → analysable + last-read = move, else = copy
 		NodeKind.MemberExpr | NodeKind.ArrayAccess | NodeKind.HiddenDeref => {
+			if (dctx.ctx.raiserBackend && raiserCellFieldCounted(rhs)) {
+				if ((flags & MOC_IS_DECL) != 0) (stmt.data as VariableDeclData).initializer = makeNull(loc);
+				return genCopy(stmt, dest, destSym, rhs, rcInfo, flags, dctx, loc);
+			}
 			const srcOwns = rhs.nodeType != null && classifyRc(rhs.nodeType, dctx).needsCleanup;
 			const sourceRc = ownRcOrDest(rhs.nodeType, rcInfo, dctx);
 			if (srcOwns && sourceRc.wasMovedFn != null && isLastReadFieldSafe(rhs, idx, stmts, dctx)) {
@@ -2600,7 +2607,7 @@ function processVarDecl(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext
 	// (e.g., `const d = node.data as Variant`). If not registered as cursor, field
 	// accesses through it (d.field) won't be recognized as borrows, allowing
 	// field-level moves that corrupt the aliased parent object.
-	const isCursor = isCursorSym(stmt.resolvedSym);
+	const isCursor = isCursorSym(stmt.resolvedSym) && !(dctx.ctx.raiserBackend && d.initializer != null && raiserCellFieldCounted(skipConvDfa(d.initializer)));
 
 	// Pass resolvedSym so generateCleanup emits destroy/wasMoved with the correct symbol.
 	// This lets the C codegen resolve same-named variables in different scopes to unique C names.

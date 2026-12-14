@@ -11,14 +11,14 @@ import { isSlotUnion, storesUnionTag } from "../checker/fit";
 import { TransformContext, NameSet, createNameSet, nameSetAdd, nameSetContains, createTransformContext } from "../transform/context";
 import { attachedOpSym, generatedProcSym } from "../transform/util";
 import { makeCtx } from "../transform/testUtil";
-import { NodeKind, Type, TypeKind, TypeFlag, Symbol, SymbolKind, AttachedOp, CallingConvention } from "../ast/node";
+import { Node, NodeKind, MemberExprData, Type, TypeKind, TypeFlag, Symbol, SymbolKind, AttachedOp, CallingConvention } from "../ast/node";
 import { canFormAcycle, isAcyclicRefElement } from "../transform/cycles";
 import { monoInstanceName } from "../monomorphize/registry";
 import { anonTypeName, isAnonTypeName, arrayCTypeName, anonUnionCName, hashToBase36, typeKey, requireOpByKey, getOpByKey, liftedOp, resetHookSyms } from "../codegen/c/types";
 
 import { declaresUserHook } from "../checker/instantiate";
 import {
-	hostTargetInfo, sizeOfType, alignOfType, storesNothing,
+	hostTargetInfo, sizeOfType, alignOfType, storesNothing, skipModifier,
 } from "../checker/types";
 
 const PACKED_MAX_DEPTH = 12;
@@ -74,6 +74,14 @@ export function raiserCountedBlockEligible(t: Type | null): boolean {
 	const target = hostTargetInfo();
 	const size = sizeOfType(target, body);
 	return strings > 0 && size >= 0 && size <= PACKED_MAX_BYTES && alignOfType(target, body) > 0;
+}
+
+export function raiserCellFieldCounted(node: Node | null): boolean {
+	if (node == null || node.kind != NodeKind.MemberExpr || !raiserCountedBlockEligible(node.nodeType)) return false;
+	const object = (node.data as MemberExprData).object;
+	if (object.kind == NodeKind.HiddenDeref) return true;
+	const owner = object.nodeType == null ? null : skipModifier(object.nodeType);
+	return owner != null && owner.kind == TypeKind.Ref;
 }
 
 function packedHasUserHook(t: Type): boolean {
