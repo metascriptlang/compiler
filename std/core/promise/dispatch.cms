@@ -3,7 +3,7 @@ when (!wasm && !emcc) {
 	@include("stdatomic.h");
 	@include("runtime/promise/dispatchMs.h");
 	import { Atomic, MemoryOrder } from "../../atomic";
-	import { workerIoStarted, workerIoDone, isLoopThreadHere, ioOpsInFlight } from "./loop";
+	import { workerIoStarted, workerIoDone } from "./loop";
 	import { TicketLock, newTicketLock, ticketAcquire, ticketRelease } from "./locked";
 
 	extern type AtomicBool: uint8 from "_Atomic bool";
@@ -545,6 +545,7 @@ when (!wasm && !emcc) {
 	}
 
 	when (debug) {
+		import { isLoopThreadHere, ioOpsInFlight } from "./loop";
 		extern function msTryClaimLoopThread(): boolean;
 		extern function msPoolPendingPeek(): int32;
 		@threadLocal extern let msPoolFrame: Ptr<void> | null;
