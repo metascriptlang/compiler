@@ -5411,7 +5411,7 @@ export function isMaybeWrappable(t: Type | null): boolean {
 	if (t.kind == TypeKind.StringLiteral) return true;
 	if (literalUnionBase(t) != null) return true;
 	if (t.kind == TypeKind.SizedArray || t.kind == TypeKind.Tuple || t.kind == TypeKind.Array || t.kind == TypeKind.Span) return true;
-	if (t.kind == TypeKind.GenericInstance) return t.typeExtra != null && (isStructType(t.typeExtra) || t.typeExtra.kind == TypeKind.Struct || peelToStructOrUnion(t.typeExtra)?.kind == TypeKind.Union);
+	if (t.kind == TypeKind.GenericInstance) return t.typeExtra != null && (isStructType(t.typeExtra) || (t.typeExtra.kind == TypeKind.Struct && t.typeExtra.sym == null && !isAwaitable(t)) || peelToStructOrUnion(t.typeExtra)?.kind == TypeKind.Union);
 	return false;
 }
 
