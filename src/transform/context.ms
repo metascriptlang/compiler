@@ -221,9 +221,13 @@ export interface CheckedDecl {
 let _checkedDecls: CheckedDecl[] | null = null;
 
 export function pointDeclAt(sym: Symbol, decl: Node, symType: Type | null = null): void {
-	if (_checkedDecls != null) _checkedDecls.push({ sym, decl: sym.declNode, symType: sym.symbolType });
+	const checked = sym.declNode;
+	const checkedType = sym.symbolType;
+	const pointedType = symType ?? checkedType;
+	if (_checkedDecls != null) _checkedDecls.push({ sym, decl: checked, symType: checkedType });
+	if (_checkedWrites != null) _checkedWrites!.push({ undo: (): void => { sym.declNode = checked; sym.symbolType = checkedType; }, redo: (): void => { sym.declNode = decl; sym.symbolType = pointedType; } });
 	sym.declNode = decl;
-	if (symType != null) sym.symbolType = symType;
+	sym.symbolType = pointedType;
 }
 
 export function checkedDeclMark(): int32 {
@@ -279,13 +283,6 @@ export function retypeChecked(sym: Symbol, t: Type): void {
 	if (checked == t) return;
 	if (_checkedWrites != null) _checkedWrites!.push({ undo: (): void => { sym.symbolType = checked; }, redo: (): void => { sym.symbolType = t; } });
 	sym.symbolType = t;
-}
-
-export function pointCheckedDeclAt(sym: Symbol, decl: Node): void {
-	const checked = sym.declNode;
-	if (checked == decl) return;
-	if (_checkedWrites != null) _checkedWrites!.push({ undo: (): void => { sym.declNode = checked; }, redo: (): void => { sym.declNode = decl; } });
-	sym.declNode = decl;
 }
 
 export function flagChecked(sym: Symbol, flag: SymbolFlag): void {

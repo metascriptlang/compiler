@@ -90,7 +90,7 @@ import { hcrTypeCounts } from "./hcrCount";
 import { lookupModuleCtx, lookupModuleProgram, registerModuleProgram, drainPendingInstances, distinctInstances, placeInstance, retainCheckedInstances, setInstanceHome, placedInstanceOf } from "../checker/instantiate";
 import { setOuterProgramForComptime, setOuterCheckContext } from "./meta/callbacks";
 import { markTypeOnlyImports } from "../checker/importElision";
-import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, restoreCheckedDecls, checkedDeclMark, pointedSince, pointDeclAt, pointCheckedDeclAt, CheckedWrite, logCheckedWrites, redoCheckedWrites } from "../transform/context";
+import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, restoreCheckedDecls, checkedDeclMark, pointedSince, pointDeclAt, CheckedWrite, logCheckedWrites, redoCheckedWrites } from "../transform/context";
 import { resetLiftedOps, setJsProgramScope, swapLiftedOps, copyLiftedOps } from "../transform/lowering/destructorLifting";
 import { offerReadNow } from "../transform/lowering/iterInline";
 import { ifaceDigest } from "./transam/digest";
@@ -1240,7 +1240,7 @@ function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 		for (const inst of job.instances) (program.data as ProgramData).programStmts.push(cloneNodeKeepSemInto(inst, clones));
 		clones.forEach((copy: Node, original: Node): void => {
 			const sym = original.resolvedSym;
-			if (sym != null && sym.declNode === original) pointCheckedDeclAt(sym, copy);
+			if (sym != null && sym.declNode === original) pointDeclAt(sym, copy);
 		});
 	}
 	const errBase = ctx.errors.length;
