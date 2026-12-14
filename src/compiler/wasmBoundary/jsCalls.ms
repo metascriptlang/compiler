@@ -753,9 +753,9 @@ function declNamed(program: Node, name: string): Node {
 
 function reachOf(main: string, others: MapEntry[] = []): (name: string) => boolean {
 	resetBuildState();
-	const entryPath = canonicalModulePath("src/m.ms");
+	const entryPath = canonicalModulePath(null, "src/m.ms");
 	const entries: MapEntry[] = [{ entryPath, entrySource: main }];
-	for (const o of others) entries.push({ entryPath: canonicalModulePath(o.entryPath), entrySource: o.entrySource });
+	for (const o of others) entries.push({ entryPath: canonicalModulePath(null, o.entryPath), entrySource: o.entrySource });
 	const provider = createMapProvider(entries);
 	provider.useFileSystem = true;
 	const root = resolveRuntimeDir();
@@ -838,8 +838,8 @@ test "a getter, a constructor, a field initializer and a lifecycle hook that run
 
 function jmsPlan(domSource: string, reachedNames: string[], wasmNames: string[], bindNamed: boolean = false, reversed: boolean = false, isNamed: (decl: Node) => boolean = (decl: Node): boolean => true): JsCallPlan {
 	resetBuildState();
-	const entryPath = canonicalModulePath("src/m.ms");
-	const domPath = canonicalModulePath("src/dom.jms");
+	const entryPath = canonicalModulePath(null, "src/m.ms");
+	const domPath = canonicalModulePath(null, "src/dom.jms");
 	const provider = createMapProvider([
 		{ entryPath, entrySource: 'import { hyp } from "./dom";' },
 		{ entryPath: domPath, entrySource: domSource },

@@ -36,7 +36,7 @@ import "../parser/statements/core";
 import { Node, NodeKind, ProgramData, ImportDeclData, ExportDeclData, CallExprData, IdentifierData, StringLiteralData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { writeFile, ensureDir, readDir, removeAll } from "std/fs";
-import { readFile, realpath, cwd, activeSystem } from "../utils/system";
+import { System, readFile, realpath, cwd } from "../utils/system";
 import { translateHeaderModule, HeaderTranslation, registerCompleteStruct, completeStructKey, registerHeaderIncludes } from "./cimport/emit";
 import { Diagnostic, DiagSeverity } from "./cparse/error";
 import { TargetInfo, targetFor, hostTarget } from "./cparse/target";
@@ -64,6 +64,7 @@ export class SourceProvider {
 	useFileSystem: boolean;
 	taReadFn: TaReadFn;  // null for map/filesystem providers; non-null for Trans-Am-backed
 	readLog: string[] | null;   // set per-call by the header-inline cache wrapper to record every probe as "<path>\t<hash>" / "<path>\t-"
+	system: System | null;      // what a path is read and canonicalized through: the compile's sandbox, or null for the machine
 }
 
 export function createMapProvider(entries: MapEntry[]): SourceProvider {
@@ -71,18 +72,18 @@ export function createMapProvider(entries: MapEntry[]): SourceProvider {
 	for (const e of entries) {
 		if (!sources.has(e.entryPath)) sources.set(e.entryPath, e.entrySource);
 	}
-	return { sources, stdRoots: new HashMap<string, string>(), useFileSystem: false, taReadFn: null as unknown as TaReadFn, readLog: null };
+	return { sources, stdRoots: new HashMap<string, string>(), useFileSystem: false, taReadFn: null as unknown as TaReadFn, readLog: null, system: null };
 }
 
-export function createFileSystemProvider(): SourceProvider {
-	return { sources: new HashMap<string, string>(), stdRoots: new HashMap<string, string>(), useFileSystem: true, taReadFn: null as unknown as TaReadFn, readLog: null };
+export function createFileSystemProvider(system: System | null = null): SourceProvider {
+	return { sources: new HashMap<string, string>(), stdRoots: new HashMap<string, string>(), useFileSystem: true, taReadFn: null as unknown as TaReadFn, readLog: null, system };
 }
 
 // Trans-Am-backed provider. The callback MUST load the file into Trans-Am, record a
 // FileText dependency on the current query frame, and return the source read result.
 // Constructed by transam/index.ms:createTaSourceProvider.
-export function createTaReadProvider(readFn: TaReadFn): SourceProvider {
-	return { sources: new HashMap<string, string>(), stdRoots: new HashMap<string, string>(), useFileSystem: false, taReadFn: readFn, readLog: null };
+export function createTaReadProvider(readFn: TaReadFn, system: System | null): SourceProvider {
+	return { sources: new HashMap<string, string>(), stdRoots: new HashMap<string, string>(), useFileSystem: false, taReadFn: readFn, readLog: null, system };
 }
 
 export function provideSource(provider: SourceProvider, path: string): Result<string, string> {
@@ -95,7 +96,7 @@ export function provideSource(provider: SourceProvider, path: string): Result<st
 		return Result.ok(known);
 	}
 	if (provider.useFileSystem) {
-		const read = readFile(activeSystem(), path);
+		const read = readFile(provider.system, path);
 		if (read.ok) {
 			if (provider.readLog != null) provider.readLog.push(`${path}\t${hashContent(read.value)}`);
 			provider.sources.set(path, read.value);
@@ -220,7 +221,7 @@ export function headerModuleSource(path: string, provider: SourceProvider, graph
 		const diags: Diagnostic[] = [];
 		const reads: string[] = [];
 		const completeKeys: string[] = [];
-		const translated = translateHeaderModule(raw.value, path, search, diags, reads, target, completeKeys, canonicalModulePath);
+		const translated = translateHeaderModule(raw.value, path, search, diags, reads, target, completeKeys, (spelled: string): string => canonicalModulePath(provider.system, spelled));
 		entry = packHeaderEntry(completeKeys, translated, headerDirectives(path, provider) + translated.source);
 		provider.readLog = prevLog;
 		for (const d of diags) {
@@ -572,16 +573,16 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 // files emitted with overlapping global symbols → linker duplicate-symbol
 // error. Map-provider test paths like `/src/a.ms` already absolute → pass
 // through unchanged.
-export function canonicalModulePath(path: string): string {
-	const spelled = isAbsolute(path) ? normalize(path) : normalize(join(cwd(activeSystem()), path));
-	const physical = realpath(activeSystem(), spelled);
+export function canonicalModulePath(system: Readonly<System> | null, path: string): string {
+	const spelled = isAbsolute(path) ? normalize(path) : normalize(join(cwd(system), path));
+	const physical = realpath(system, spelled);
 	return physical != "" ? normalize(physical) : spelled;
 }
 
 test "canonicalModulePath — two spellings of one directory share an identity" {
-	if (platform == "darwin") assert canonicalModulePath("/tmp") == canonicalModulePath("/private/tmp");
-	assert canonicalModulePath("/src/a.ms") == "/src/a.ms";
-	assert canonicalModulePath("a/../b/c.ms") == normalize(join(cwd(activeSystem()), "b/c.ms"));
+	if (platform == "darwin") assert canonicalModulePath(null, "/tmp") == canonicalModulePath(null, "/private/tmp");
+	assert canonicalModulePath(null, "/src/a.ms") == "/src/a.ms";
+	assert canonicalModulePath(null, "a/../b/c.ms") == normalize(join(cwd(null), "b/c.ms"));
 }
 
 function canonicalizeStdModule(path: string, stdPath: string, provider: SourceProvider): string {
@@ -618,7 +619,7 @@ function stdRootAbove(start: string, provider: SourceProvider): string {
 }
 
 export function moduleIdentity(path: string, config: ResolverConfig, provider: SourceProvider): string {
-	return canonicalizeStdModule(canonicalModulePath(path), config.stdPath, provider);
+	return canonicalizeStdModule(canonicalModulePath(provider.system, path), config.stdPath, provider);
 }
 
 // useConfig: 0 = bare (skip std, .ms only), 1 = full (use ResolverConfig)
@@ -850,7 +851,7 @@ test "a header two includers read differently is an error" {
 	writeFile("/tmp/msshape/cfg.h", "#ifndef CFG_H\n#define CFG_H\n#ifdef WIDE\ntypedef long long N;\n#else\ntypedef int N;\n#endif\n#endif\n");
 	writeFile("/tmp/msshape/wide.h", "#define WIDE\n#include \"cfg.h\"\nN wide(void);\n");
 	writeFile("/tmp/msshape/main.ms", "import { N } from " + "\"./cfg.h\";\nimport { wide } from \"./wide.h\";\n");
-	const dir = canonicalModulePath("/tmp/msshape");
+	const dir = canonicalModulePath(null, "/tmp/msshape");
 	const graph = loadModuleGraph(dir + "/main.ms", createFileSystemProvider());
 	const wide = findModule(graph, dir + "/wide.h");
 	const cfg = findModule(graph, dir + "/cfg.h");
@@ -866,7 +867,7 @@ test "a header another header includes is read with the search paths of its incl
 	writeFile("/tmp/mssearch/include/lib/sub/use.h", "#ifndef LU_H\n#define LU_H\n#include <lib/types.h>\nHandle useHandle(void);\n#endif\n");
 	writeFile("/tmp/mssearch/include/lib/top.h", "#include <lib/types.h>\n#include <lib/sub/use.h>\n");
 	writeFile("/tmp/mssearch/main.ms", "import { useHandle } from " + "\"./include/lib/top.h\";\n");
-	const dir = canonicalModulePath("/tmp/mssearch");
+	const dir = canonicalModulePath(null, "/tmp/mssearch");
 	const graph = loadModuleGraph(dir + "/main.ms", createFileSystemProvider());
 	const use = findModule(graph, dir + "/include/lib/sub/use.h");
 	assert use != null && use.errors.length == 0, use != null ? use.errors[0].message : "use.h not loaded";
@@ -937,7 +938,7 @@ function collectStdHeaderImports(dir: string, found: string[], scanned: int32[])
 		}
 		if (!(entry.endsWith(".ms") || entry.endsWith(".cms") || entry.endsWith(".jms") || entry.endsWith(".rms") || entry.endsWith(".wms"))) continue;
 		scanned[0] = scanned[0] + 1;
-		const src = try readFile(activeSystem(), dir + "/" + entry) catch "";
+		const src = try readFile(null, dir + "/" + entry) catch "";
 		for (const line of src.split("\n")) {
 			if (line.indexOf(fromQuote) >= 0 && line.indexOf(headerQuote) >= 0) found.push(`${dir}/${entry}: ${line}`);
 		}

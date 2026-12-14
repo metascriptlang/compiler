@@ -1,7 +1,7 @@
 import { Node, NodeKind, Symbol, SymbolKind, ProgramData, ExportDeclData, ImportDeclData, FunctionDeclData, ClassDeclData, VariableDeclData, ExternDeclData, DecoratedDeclData } from "../ast/node";
 import { parseSource } from "../parser/statements/validation";
 import "../parser/statements/core";
-import { exists, readFile, activeSystem } from "../utils/system";
+import { System, exists, readFile } from "../utils/system";
 import { dirname, join, normalize } from "std/fs/path";
 import { resolveRuntimeDir } from "../utils/path";
 
@@ -21,8 +21,8 @@ function declName(decl: Node): string {
 
 const REEXPORT_DEPTH_LIMIT: int32 = 8;
 
-function exportsName(path: string, name: string, depth: int32 = 0): boolean {
-	const source = readFile(activeSystem(), path);
+function exportsName(system: Readonly<System> | null, path: string, name: string, depth: int32 = 0): boolean {
+	const source = readFile(system, path);
 	if (!source.ok) return false;
 	const parsed = parseSource(source.value);
 	if (!parsed.ok) return false;
@@ -31,7 +31,7 @@ function exportsName(path: string, name: string, depth: int32 = 0): boolean {
 		const from = reexportSource(stmt, name);
 		if (from == null) continue;
 		if (from.names) return true;
-		if (depth < REEXPORT_DEPTH_LIMIT && starTargetExports(path, from.source, name, depth + 1)) return true;
+		if (depth < REEXPORT_DEPTH_LIMIT && starTargetExports(system, path, from.source, name, depth + 1)) return true;
 	}
 	return false;
 }
@@ -51,12 +51,12 @@ function reexportSource(stmt: Node, name: string): Reexport | null {
 	return d.importAliases.includes(name) ? { source: d.importSource, names: true } : null;
 }
 
-function starTargetExports(fromPath: string, source: string, name: string, depth: int32): boolean {
+function starTargetExports(system: Readonly<System> | null, fromPath: string, source: string, name: string, depth: int32): boolean {
 	const base = source.startsWith("std/") ? resolveRuntimeDir() + "/" + source : source.startsWith(".") ? normalize(join(dirname(fromPath), source)) : "";
 	if (base == "") return false;
 	const tierExt = fromPath.slice(stemOf(fromPath).length);
 	for (const candidate of [base + ".ms", base + tierExt, base + "/index.ms", base + "/index" + tierExt]) {
-		if (exists(activeSystem(), candidate)) return exportsName(candidate, name, depth);
+		if (exists(system, candidate)) return exportsName(system, candidate, name, depth);
 	}
 	return false;
 }
@@ -71,13 +71,13 @@ function stemOf(modulePath: string): string {
 	return dot > modulePath.lastIndexOf("/") ? modulePath.slice(0, dot) : modulePath;
 }
 
-export function tiersDeclaring(modulePath: string, name: string): string[] {
+export function tiersDeclaring(system: Readonly<System> | null, modulePath: string, name: string): string[] {
 	const stem = stemOf(modulePath);
 	const sharedByEveryBackend = modulePath.endsWith(".ms");
 	const tiers: string[] = [];
 	for (let i = 0; i < TIER_EXTENSIONS.length; i += 1) {
 		const path = stem + TIER_EXTENSIONS[i];
-		const declares = path == modulePath || exportsName(path, name) || (sharedByEveryBackend && !exists(activeSystem(), path));
+		const declares = path == modulePath || exportsName(system, path, name) || (sharedByEveryBackend && !exists(system, path));
 		if (declares) tiers.push(TIER_NAMES[i]);
 	}
 	return tiers;
@@ -109,11 +109,11 @@ export function raiserRefusal(subject: string, reason: string, tiers: string[]):
 
 test "tiersDeclaring names the C and JS tiers that export the routine and nothing for a name no tier has" {
 	const std = resolveRuntimeDir() + "/std/";
-	assert tiersDeclaring(std + "os/index.cms", "cpus").join(",") == "C";
-	assert tiersDeclaring(std + "os/index.rms", "cpus").join(",") == "C";
-	assert tiersDeclaring(std + "crypto/index.rms", "randomUUIDSync").join(",") == "C,JS";
-	assert tiersDeclaring(std + "core/promise/index.rms", "spawn").join(",") == "C,JS";
-	assert tiersDeclaring(std + "os/index.rms", "noSuchRoutine").length == 0;
+	assert tiersDeclaring(null, std + "os/index.cms", "cpus").join(",") == "C";
+	assert tiersDeclaring(null, std + "os/index.rms", "cpus").join(",") == "C";
+	assert tiersDeclaring(null, std + "crypto/index.rms", "randomUUIDSync").join(",") == "C,JS";
+	assert tiersDeclaring(null, std + "core/promise/index.rms", "spawn").join(",") == "C,JS";
+	assert tiersDeclaring(null, std + "os/index.rms", "noSuchRoutine").length == 0;
 	assert stdModuleName(std + "crypto/blake2b/index.cms") == "std/crypto/blake2b";
 	assert stdModuleName("/elsewhere/os/index.cms") == "";
 }

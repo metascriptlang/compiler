@@ -2,6 +2,7 @@
 
 import { Node } from "../ast/node";
 import { DispatchRegistry, createDispatchRegistry } from "../checker/dispatchRegistry";
+import { System } from "../utils/system";
 
 // ===== Module State Machine =====
 
@@ -92,6 +93,7 @@ export class ModuleGraph {
 	errors: string[];          // graph-level errors
 	circularDeps: CircularDep[];  // detected circular imports (for LSP warnings)
 	headerShapes: HashMap<string, string>;  // C header path -> "<hash of its declarations>\t<header that read it first>"
+	system: System | null;     // what the compile that loaded this graph reads through: an embedder's sandbox, or null for the machine
 }
 
 // ===== Constructors =====
@@ -108,6 +110,7 @@ export function createModuleGraph(dispatchRegistry: DispatchRegistry = createDis
 		errors: [],
 		circularDeps: [],
 		headerShapes: new HashMap<string, string>(),
+		system: null,
 	};
 }
 

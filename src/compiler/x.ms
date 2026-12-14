@@ -27,7 +27,7 @@ function dirEntryName(entry: string): string {
 function searchRoots(projectRoot: string, withOwn: boolean): { keys: string[], values: string[] } {
 	const keys: string[] = withOwn ? ["project"] : [];
 	const values: string[] = withOwn ? [projectRoot] : [];
-	const local = depRoots(projectRoot);
+	const local = depRoots(null, projectRoot);
 	for (let l = 0; l < local.keys.length; l++) {
 		if (!values.includes(local.values[l])) {
 			keys.push(local.keys[l]);
@@ -36,7 +36,7 @@ function searchRoots(projectRoot: string, withOwn: boolean): { keys: string[], v
 	}
 	const globalRoot = globalManifestRoot();
 	if (globalRoot != "" && globalRoot != projectRoot && exists(join(globalRoot, "build.ms"))) {
-		const globals = depRoots(globalRoot);
+		const globals = depRoots(null, globalRoot);
 		for (let g = 0; g < globals.keys.length; g++) {
 			if (!values.includes(globals.values[g])) {
 				keys.push(globals.keys[g]);

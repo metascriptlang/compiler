@@ -26,7 +26,7 @@ function projectImage(codes: string[], reloadable: string[]): RaiserModule {
 	const names: string[] = ["a", "b", "c", "d", "e", "f"];
 	const entries: MapEntry[] = [];
 	for (let i = 0; i < codes.length; i += 1) {
-		entries.push({ entryPath: canonicalModulePath(`/raiserProject/${names[i]}.ms`), entrySource: codes[i] });
+		entries.push({ entryPath: canonicalModulePath(null, `/raiserProject/${names[i]}.ms`), entrySource: codes[i] });
 	}
 	const graph = loadModuleGraph(entries[0].entryPath, createMapProvider(entries));
 	checkModuleGraph(graph, "");
@@ -60,7 +60,7 @@ test "raiserProject: a leaf routine of another module is inlined unless that mod
 		"export function incC(x: int64): int64 { return x + 2; }",
 	];
 	assert callsIn(projectImage(codes, []), "run") == 0;
-	const reloading = projectImage(codes, [canonicalModulePath("/raiserProject/c.ms")]);
+	const reloading = projectImage(codes, [canonicalModulePath(null, "/raiserProject/c.ms")]);
 	assert callsIn(reloading, "run") == 1;
 	const ctx = createContext();
 	load(ctx, reloading);

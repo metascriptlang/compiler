@@ -27,6 +27,7 @@ import { ProjectConfig, newProjectConfig, installProjectConfig, addGlobalImport,
 import { setDefaultLoopLimit } from "../raiser/vm";
 import { TargetInfo, hostTargetInfo, floatInt64Align } from "../checker/types";
 import { ModuleError } from "../module/graph";
+import { System } from "../utils/system";
 
 // -- Types --
 
@@ -146,6 +147,7 @@ export interface CliOptions {
 	project: ProjectConfig;    // build.ms globalImports and module passes of projectRoot, with a host's overlay, set by applyProjectConfig
 	structuredErrorHook: ((file: string, e: ModuleError) => void) | null;  // a host that takes each diagnostic instead of the printed report
 	recoverable: boolean;      // a stop throws BUILD_STOPPED to the host instead of exiting the process
+	system: System | null;     // the file system and environment the compile reads: an embedder's sandbox, or null for the machine
 	extraArgs: string[];       // remaining args passed through for package manager commands (add, remove, etc.)
 }
 
@@ -292,6 +294,7 @@ export function newCliOptions(): CliOptions {
 		project: newProjectConfig(),
 		structuredErrorHook: null,
 		recoverable: false,
+		system: null,
 		extraArgs: [],
 	};
 }

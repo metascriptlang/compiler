@@ -39,7 +39,7 @@ export function checkOnly(source: string): CheckResult {
 // Runs `edit` on the parsed program before Pass 3, to set what the parser cannot yet spell.
 export function checkOnlyEdited(source: string, edit: (program: Node) => void): CheckResult {
 	resetBuildState();
-	const modPath = canonicalModulePath("test/checker3pass.ms");
+	const modPath = canonicalModulePath(null, "test/checker3pass.ms");
 	const entries: MapEntry[] = [{ entryPath: modPath, entrySource: source }];
 	const provider = createMapProvider(entries);
 	const graph = loadModuleGraph(modPath, provider);

@@ -41,8 +41,8 @@ const ok2 = fn((x) => x * 2);
 function extensionErrors(entrySource: string): string {
 	resetBuildState();
 	const entries: MapEntry[] = [
-		{ entryPath: canonicalModulePath("/overloadRanking/a.ms"), entrySource },
-		{ entryPath: canonicalModulePath("/overloadRanking/b.ms"), entrySource: "export class Box { size(): int32 { return 1; } grow(n: int32): int32 { return n; } }\nexport class Animal { speak(): string { return \"a\"; } }\nexport class Dog extends Animal { }\n" },
+		{ entryPath: canonicalModulePath(null, "/overloadRanking/a.ms"), entrySource },
+		{ entryPath: canonicalModulePath(null, "/overloadRanking/b.ms"), entrySource: "export class Box { size(): int32 { return 1; } grow(n: int32): int32 { return n; } }\nexport class Animal { speak(): string { return \"a\"; } }\nexport class Dog extends Animal { }\n" },
 	];
 	checkModuleGraph(loadModuleGraph(entries[0].entryPath, createMapProvider(entries)), "");
 	const ctx = lookupModuleCtx(entries[0].entryPath);

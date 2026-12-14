@@ -13,10 +13,10 @@ import { createContext, load, execute } from "../../raiser/context";
 test "packed source: a namespace producer supplies its actual body result to packed consumers" {
 	resetBuildState();
 	const entries: MapEntry[] = [
-		{ entryPath: canonicalModulePath("/sourceNamespace/a.ms"), entrySource:
+		{ entryPath: canonicalModulePath(null, "/sourceNamespace/a.ms"), entrySource:
 			`import * as api from "./b";
 			 const p = api.make(4); export default p.x * 10 + p.y;` },
-		{ entryPath: canonicalModulePath("/sourceNamespace/b.ms"), entrySource:
+		{ entryPath: canonicalModulePath(null, "/sourceNamespace/b.ms"), entrySource:
 			`export struct Pair { x: int64; y: int64; }
 			 @noinline export function make(n: int64): Pair { return { x: n, y: n + 1 }; }` },
 	];

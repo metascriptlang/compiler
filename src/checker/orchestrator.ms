@@ -85,7 +85,7 @@ function graphHoldsPrelude(graph: ModuleGraph): boolean {
 
 function preludeClosure(graph: ModuleGraph, config: ResolverConfig): HashSet<string> {
 	const owned = new HashSet<string>();
-	const provider = createFileSystemProvider();
+	const provider = createFileSystemProvider(graph.system);
 	const pending: string[] = [];
 	for (const entry of defaultGlobalImports()) {
 		for (const candidate of resolveImportWithConfig(entry, "virtual:prelude", config)) {

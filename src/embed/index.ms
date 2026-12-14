@@ -25,7 +25,7 @@ import { RaiserVM, HostCall, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPl
 import { liveCellBlocks } from "../raiser/memory";
 import { ledgerAudits } from "../raiser/ledger";
 import { setHostRuntimeDir, resolveRuntimeDir } from "../utils/path";
-import { System, machineSystem, activeSystem, setActiveSystem } from "../utils/system";
+import { System, machineSystem } from "../utils/system";
 import { writeFile, ensureDir, removeAll, exists } from "std/fs";
 import { tmpDir } from "std/os";
 import { writeStderr } from "std/io";
@@ -190,8 +190,9 @@ function readingRuntimeFromMachine(system: System, runtimeRoots: string[]): Syst
 }
 
 // Options for a guest compiled for `targetOs` ("" for the OS this runtime was compiled for), keeping the defines `carried` holds beyond the ones msc seeds.
-function raiserOptions(targetOs: string = "", carried: DefineTable | null = null): CliOptions {
+function raiserOptions(system: System | null, targetOs: string = "", carried: DefineTable | null = null): CliOptions {
 	const opts = newCliOptions();
+	opts.system = system;
 	opts.target = Target.Raiser;
 	opts.targetExplicit = true;
 	opts.targetOs = targetOs != "" ? targetOs : RAISER_RUNTIME_OS;
@@ -204,7 +205,7 @@ function raiserOptions(targetOs: string = "", carried: DefineTable | null = null
 // and with defines that answer for that OS.
 function savingFor(interp: Interpreter, targetOs: string): Result<Interpreter, string> {
 	if (targetOs == "") return Result.ok(interp);
-	const opts = raiserOptions(try targetOsNamed(targetOs), interp.opts.defines);
+	const opts = raiserOptions(interp.system, try targetOsNamed(targetOs), interp.opts.defines);
 	const os = definedValue(opts.defines, "os");
 	if (os == definedValue(interp.opts.defines, "os")) return Result.ok(interp);
 	opts.projectRoot = interp.opts.projectRoot;
@@ -261,15 +262,12 @@ function underGuestConfig<T>(interp: Interpreter, compile: () => T): T {
 	}
 }
 
-function asInterpreter<T>(system: System | null, routines: HostRoutines, work: () => T): T {
-	const outerSystem = activeSystem();
+function asInterpreter<T>(routines: HostRoutines, work: () => T): T {
 	const outerRoutines = activeHostRoutines();
-	setActiveSystem(system);
 	setActiveHostRoutines(routines);
 	try {
 		return work();
 	} finally {
-		setActiveSystem(outerSystem);
 		setActiveHostRoutines(outerRoutines);
 	}
 }
@@ -278,7 +276,7 @@ export function createInterpreter(runtimeRoot: string, searchPaths: string[] = [
 	if (!exists(join(runtimeRoot, "std/core/system/index.ms"))) {
 		return Result.err(`no MetaScript std under ${runtimeRoot}: expected ${runtimeRoot}/std/core/system/index.ms`);
 	}
-	const opts = raiserOptions();
+	const opts = raiserOptions(null);
 	for (const dir of searchPaths) {
 		const present = system != null ? system.isDir(dir) : exists(dir);
 		if (!present) return Result.err(`no search path ${dir}: the directory does not exist`);
@@ -286,6 +284,7 @@ export function createInterpreter(runtimeRoot: string, searchPaths: string[] = [
 	}
 	setHostRuntimeDir(runtimeRoot);
 	const sandbox = system != null ? readingRuntimeFromMachine(system, [runtimeRoot, resolveRuntimeDir()]) : null;
+	opts.system = sandbox;
 	return Result.ok(hearingStderr({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, routines: compileHostRoutines(sandbox), artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() }));
 }
 
@@ -316,7 +315,7 @@ function asHost<T>(interp: Interpreter, work: () => T): T {
 	const sink = interp.printSink;
 	hearing.sink = sink != null ? sink : null;
 	try {
-		return asInterpreter(interp.system, interp.routines, work);
+		return asInterpreter(interp.routines, work);
 	} finally {
 		hearing.sink = outer;
 	}
@@ -374,7 +373,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 export function saveProgram(interp: Interpreter, entryPath: string, targetOs: string = ""): Result<Uint8Array, Diagnostic[]> {
 	const saver = savingFor(interp, targetOs);
 	if (!saver.ok) return Result.err([errorAt(entryPath, saver.error)]);
-	const saved = asInterpreter(saver.value.system, saver.value.routines, () => saveFrom(saver.value, entryPath, interp.stopRequested ?? null));
+	const saved = asInterpreter(saver.value.routines, () => saveFrom(saver.value, entryPath, interp.stopRequested ?? null));
 	interp.inputs = saver.value.inputs;
 	return saved;
 }
@@ -453,7 +452,7 @@ function startedRun(loaded: LoadedRun): Result<RaiserContext, LoadError> {
 // `printSink` hears what its module bodies print, as `Interpreter.printSink` does later.
 export function loadProgram(bytes: Uint8Array, system: System | null = null, printSink: PrintSink | null = null): Result<Interpreter, LoadError> {
 	ensureHostTableLoaded();
-	const made = hearingStderr({ opts: raiserOptions(), session: createBuildSession(true), run: null, output: [], system, routines: compileHostRoutines(system), artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() });
+	const made = hearingStderr({ opts: raiserOptions(system), session: createBuildSession(true), run: null, output: [], system, routines: compileHostRoutines(system), artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() });
 	if (printSink != null) made.printSink = printSink;
 	return asHost(made, (): Result<Interpreter, LoadError> => {
 		const loaded = runSavedProgram(rawBytes(bytes), ["program"], printingTo(made.hearing, made.output));
@@ -493,7 +492,7 @@ export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Re
 export function spawnProgram(interp: Interpreter, printSink: PrintSink | null = null): Result<Interpreter, LoadError> {
 	if (interp.run == null || interp.registry == null || interp.artifact == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
 	ensureHostTableLoaded();
-	const made = hearingStderr({ opts: raiserOptions(), session: createBuildSession(true), run: null, output: [], system: interp.system, routines: compileHostRoutines(interp.system), artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() });
+	const made = hearingStderr({ opts: raiserOptions(interp.system), session: createBuildSession(true), run: null, output: [], system: interp.system, routines: compileHostRoutines(interp.system), artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() });
 	if (printSink != null) made.printSink = printSink;
 	return asHost(made, (): Result<Interpreter, LoadError> => {
 		const from: LoadedRun = { run: interp.run!, artifact: interp.artifact!, registry: interp.registry! };

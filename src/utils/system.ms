@@ -61,113 +61,103 @@ export function machineSystem(): System {
 	};
 }
 
-let _active: System | null = null;
-
-export function activeSystem(): System | null {
-	return _active;
-}
-
-export function setActiveSystem(system: System | null): void {
-	_active = system;
-}
-
-export function readFile(system: System | null, path: string): Result<string, IoError> {
+export function readFile(system: Readonly<System> | null, path: string): Result<string, IoError> {
 	return system != null ? system.readFile(path) : os.readFile(path);
 }
 
-export function readFileBytes(system: System | null, path: string): Result<Buffer, IoError> {
+export function readFileBytes(system: Readonly<System> | null, path: string): Result<Buffer, IoError> {
 	return system != null ? system.readFileBytes(path) : os.readFileBytes(path);
 }
 
-export function writeFile(system: System | null, path: string, content: string): Result<void, IoError> {
+export function writeFile(system: Readonly<System> | null, path: string, content: string): Result<void, IoError> {
 	return system != null ? system.writeFile(path, content) : os.writeFile(path, content);
 }
 
-export function appendFile(system: System | null, path: string, content: string): Result<void, IoError> {
+export function appendFile(system: Readonly<System> | null, path: string, content: string): Result<void, IoError> {
 	return system != null ? system.appendFile(path, content) : os.appendFile(path, content);
 }
 
-export function exists(system: System | null, path: string): boolean {
+export function exists(system: Readonly<System> | null, path: string): boolean {
 	return system != null ? system.exists(path) : os.exists(path);
 }
 
-export function isFile(system: System | null, path: string): boolean {
+export function isFile(system: Readonly<System> | null, path: string): boolean {
 	return system != null ? system.isFile(path) : os.isFile(path);
 }
 
-export function isDir(system: System | null, path: string): boolean {
+export function isDir(system: Readonly<System> | null, path: string): boolean {
 	return system != null ? system.isDir(path) : os.isDir(path);
 }
 
-export function isExecutable(system: System | null, path: string): boolean {
+export function isExecutable(system: Readonly<System> | null, path: string): boolean {
 	return system != null ? system.isExecutable(path) : os.isExecutable(path);
 }
 
-export function readDir(system: System | null, path: string): string[] {
+export function readDir(system: Readonly<System> | null, path: string): string[] {
 	return system != null ? system.readDir(path) : os.readDir(path);
 }
 
-export function realpath(system: System | null, path: string): string {
+export function realpath(system: Readonly<System> | null, path: string): string {
 	return system != null ? system.realpath(path) : os.realpath(path);
 }
 
-export function ensureDir(system: System | null, path: string): Result<void, IoError> {
+export function ensureDir(system: Readonly<System> | null, path: string): Result<void, IoError> {
 	return system != null ? system.ensureDir(path) : os.ensureDir(path);
 }
 
-export function mkdir(system: System | null, path: string): Result<void, IoError> {
+export function mkdir(system: Readonly<System> | null, path: string): Result<void, IoError> {
 	return system != null ? system.mkdir(path) : os.mkdir(path);
 }
 
-export function remove(system: System | null, path: string): Result<void, IoError> {
+export function remove(system: Readonly<System> | null, path: string): Result<void, IoError> {
 	return system != null ? system.remove(path) : os.remove(path);
 }
 
-export function removeAll(system: System | null, path: string): Result<void, IoError> {
+export function removeAll(system: Readonly<System> | null, path: string): Result<void, IoError> {
 	return system != null ? system.removeAll(path) : os.removeAll(path);
 }
 
-export function rmdir(system: System | null, path: string): Result<void, IoError> {
+export function rmdir(system: Readonly<System> | null, path: string): Result<void, IoError> {
 	return system != null ? system.rmdir(path) : os.rmdir(path);
 }
 
-export function rename(system: System | null, oldPath: string, newPath: string): Result<void, IoError> {
+export function rename(system: Readonly<System> | null, oldPath: string, newPath: string): Result<void, IoError> {
 	return system != null ? system.rename(oldPath, newPath) : os.rename(oldPath, newPath);
 }
 
-export function symlink(system: System | null, target: string, path: string): Result<void, IoError> {
+export function symlink(system: Readonly<System> | null, target: string, path: string): Result<void, IoError> {
 	return system != null ? system.symlink(target, path) : os.symlink(target, path);
 }
 
-export function copyFile(system: System | null, src: string, dst: string): Result<void, IoError> {
+export function copyFile(system: Readonly<System> | null, src: string, dst: string): Result<void, IoError> {
 	return system != null ? system.copyFile(src, dst) : os.copyFile(src, dst);
 }
 
-export function fileSize(system: System | null, path: string): number {
+export function fileSize(system: Readonly<System> | null, path: string): number {
 	return system != null ? system.fileSize(path) : os.fileSize(path);
 }
 
-export function modifiedTime(system: System | null, path: string): number {
+export function modifiedTime(system: Readonly<System> | null, path: string): number {
 	return system != null ? system.modifiedTime(path) : os.modifiedTime(path);
 }
 
-export function changedTime(system: System | null, path: string): number {
+export function changedTime(system: Readonly<System> | null, path: string): number {
 	return system != null ? system.changedTime(path) : os.changedTime(path);
 }
 
-export function changeStamp(system: System | null, path: string): string {
+export function changeStamp(system: Readonly<System> | null, path: string): string {
 	return system != null ? system.changeStamp(path) : os.changeStamp(path);
 }
 
-export function cwd(system: System | null): string {
+export function cwd(system: Readonly<System> | null): string {
 	return system != null ? system.cwd() : osCwd();
 }
 
-export function execPath(system: System | null): string {
+export function execPath(system: Readonly<System> | null): string {
 	return system != null ? system.execPath() : osExecPath;
 }
 
-export function getEnv(system: System | null, name: string): string {
+export function getEnv(system: Readonly<System> | null, name: string): string {
 	return system != null ? system.getEnv(name) : osEnv.get(name);
 }
 

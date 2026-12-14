@@ -1881,7 +1881,7 @@ function collectImport(ctx: CheckerContext, node: Node): void {
 				}
 				propagateImportedExtensions(ctx, localAlias, exportInfo, sourcePath, primarySym);
 			} else {
-				const tiers = sourcePath.endsWith(".rms") ? tiersDeclaring(sourcePath, importName) : [];
+				const tiers = sourcePath.endsWith(".rms") ? tiersDeclaring(ctx.moduleGraph != null ? ctx.moduleGraph.system : null, sourcePath, importName) : [];
 				if (tiers.length > 0) {
 					const at = i < d.nameLocations.length ? d.nameLocations[i] : node.location;
 					addError(ctx, raiserRefusal(`'${importName}' from '${d.importSource}'`, "its Raiser tier does not declare it", tiers), at.line, at.column);

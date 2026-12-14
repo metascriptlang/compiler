@@ -1,4 +1,5 @@
 import { canonicalModulePath } from "../module/loader";
+import { System } from "../utils/system";
 
 export interface ListedTest {
 	path: string;
@@ -7,7 +8,7 @@ export interface ListedTest {
 	skipped: boolean;
 }
 
-export function parseListedTests(text: string): Result<ListedTest[], string> {
+export function parseListedTests(system: Readonly<System> | null, text: string): Result<ListedTest[], string> {
 	const listed: ListedTest[] = [];
 	const lines = text.split("\n");
 	for (let i: int32 = 0; i < lines.length; i += 1) {
@@ -18,7 +19,7 @@ export function parseListedTests(text: string): Result<ListedTest[], string> {
 			return Result.err(`line ${i + 1}: expected '<path> > <test name>', got '${line}'`);
 		}
 		listed.push({
-			path: canonicalModulePath(line.slice(0, at)),
+			path: canonicalModulePath(system, line.slice(0, at)),
 			name: line.slice(at + 3, line.length),
 			line: i + 1,
 			skipped: false,
@@ -76,7 +77,7 @@ export function unmatchedTestFilters(filters: TestFilter[]): string[] {
 }
 
 test "a list names one test a line by module path and name, past blank lines and # comments" {
-	const listed = parseListedTests("# slow\n\n/w/a.ms > adds two\r\n  /w/b.ms > a name with > inside  \n");
+	const listed = parseListedTests(null, "# slow\n\n/w/a.ms > adds two\r\n  /w/b.ms > a name with > inside  \n");
 	assert listed.ok;
 	assert listed.value.length == 2;
 	assert listed.value[0].path == "/w/a.ms" && listed.value[0].name == "adds two" && listed.value[0].line == 3;
@@ -85,14 +86,14 @@ test "a list names one test a line by module path and name, past blank lines and
 
 test "a line without a path or a name is refused by its number" {
 	for (const bad of ["/w/a.ms", " > name", "/w/a.ms > "]) {
-		const listed = parseListedTests(`# c\n${bad}\n`);
+		const listed = parseListedTests(null, `# c\n${bad}\n`);
 		assert !listed.ok, bad;
 		assert listed.error.startsWith("line 2: "), listed.error;
 	}
 }
 
 test "only the listed test of the listed module is skipped, and the report counts it and names the rest" {
-	const parsed = parseListedTests("/w/a.ms > slow\n/w/a.ms > gone\n");
+	const parsed = parseListedTests(null, "/w/a.ms > slow\n/w/a.ms > gone\n");
 	assert parsed.ok;
 	const listed = parsed.value;
 	assert skipsListedTest(listed, "/w/a.ms", "slow");

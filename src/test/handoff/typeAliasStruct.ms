@@ -39,7 +39,7 @@ test "cross-module as-cast with overlapping union fields" {
 	const graph = loadModuleGraph(modB, provider);
 	const registry = checkModuleGraph(graph, "");
 	const preludeCtx = getPreludeContext();
-	const mod = findModule(graph, canonicalModulePath(modB));
+	const mod = findModule(graph, canonicalModulePath(null, modB));
 	assert mod != null;
 	const pr = parseSource(mod.source);
 	assert pr.ok;

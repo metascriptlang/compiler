@@ -114,6 +114,7 @@ export function dbSetResolverConfig(db: TransAmDb, config: ResolverConfig): void
 
 export function dbBindGraph(db: TransAmDb, graph: ModuleGraph): void {
 	db.graph = graph;
+	if (db.identityProvider.system != graph.system) db.identityProvider = createFileSystemProvider(graph.system);
 	for (const consts of db.constsImmutable.values()) {
 		for (const sym of consts) forgetImmutableModuleConst(sym);
 	}
@@ -200,6 +201,7 @@ export class TransAmDb {
 	checkInProgress: HashSet<string>;          // cycle guard for macro-dep pre-checks
 	verifying: HashSet<string>;                // modules whose recorded imports are being rechecked for early cutoff
 	graph: ModuleGraph | null;                 // loaded graph whose modules this db checks
+	identityProvider: SourceProvider;          // canonicalizes a probed import through the bound graph's System
 	editGraph: ModuleGraph;                    // the graph of every module bound outside `graph`; one compilation for the db's life, a rebind replaces the module
 	parses: HashMap<int32, ParsedModule>;      // fileId → its parse
 	trees: HashMap<int32, Node>;               // tree key → checked, transformed or analyzed tree
@@ -276,6 +278,7 @@ export function createTransAmDb(kept: boolean = true): TransAmDb {
 		backEdges: 0,
 		stdPath: "",
 		resolverConfig: createDefaultConfig(Backend.C, ""),
+		identityProvider: createFileSystemProvider(),
 		preludeCtx: null,
 		absent: createAbsentProbes(),
 		externalReads: createExternalReads(),
@@ -586,7 +589,7 @@ function createTaSourceProvider(db: TransAmDb, currentFileId: int32): SourceProv
 		// Also record module edge (eager invalidation — getTransitiveDependents)
 		if (currentFileId >= 0) recordModuleImport(db.moduleDeps, currentFileId, headerId);
 		return Result.ok(getFileText(db.fileInput, headerId));
-	});
+	}, db.graph != null ? db.graph!.system : null);
 }
 
 export function dbPreprocess(db: TransAmDb, filePath: string): string {
@@ -819,14 +822,12 @@ export function dbResolveImport(db: TransAmDb, basePath: string, importSpec: str
 	return resolveProbing(db, basePath, importSpec, null);
 }
 
-const _identityProvider = createFileSystemProvider();
-
 // `probed` collects the input of each candidate that holds no file, so the check that resolved the import depends on them.
 function resolveProbing(db: TransAmDb, basePath: string, importSpec: string, probed: int32[] | null): string {
 	for (const c of resolveImportWithConfig(importSpec, basePath, db.resolverConfig)) {
 		if (getFileId(db.fileInput, c) < 0 && !knownAbsentAt(db.absent, c, db.revision.value)) {
 			recordDiskProbe(db.absent);
-			const identity = moduleIdentity(c, db.resolverConfig, _identityProvider);
+			const identity = moduleIdentity(c, db.resolverConfig, db.identityProvider);
 			if (identity != c && getFileId(db.fileInput, identity) >= 0) return identity;
 			dbEnsureFileLoaded(db, c);
 		}

@@ -45,7 +45,7 @@ test "source providers distinguish empty success from missing and unreadable inp
 	assert provideSource(mapped, path).ok;
 	const tracked = createTaReadProvider((name: string): Result<string, string> => {
 		return name == path ? Result.ok("") : Result.err("tracked missing");
-	});
+	}, null);
 	assert provideSource(tracked, path).ok;
 	const missing = provideSource(tracked, "absent");
 	assert !missing.ok;

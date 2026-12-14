@@ -176,8 +176,8 @@ test "constructorOrigin: new of an actor carries the actor's constructor routine
 
 test "constructorOrigin: new of a class from another module carries that module's constructor routine" {
 	resetBuildState();
-	const shape = canonicalModulePath("/proj/shape.ms");
-	const main = canonicalModulePath("/proj/main.ms");
+	const shape = canonicalModulePath(null, "/proj/shape.ms");
+	const main = canonicalModulePath(null, "/proj/main.ms");
 	const entries: MapEntry[] = [
 		{ entryPath: shape, entrySource: "export class Shape { n: number; constructor(n: number = 2) { this.n = n; } }" },
 		{ entryPath: main, entrySource: "import { Shape } from \"./shape\";\nfunction userMake(): Shape { return new Shape(); }" },

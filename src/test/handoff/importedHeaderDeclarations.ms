@@ -21,7 +21,7 @@ function declaredNames(mod: Module): string[] {
 }
 
 test "each header module declares what its own file writes, once" {
-	const root = canonicalModulePath(cwd() + "/out/headerDeclarations-" + performance.now().toString());
+	const root = canonicalModulePath(null, cwd() + "/out/headerDeclarations-" + performance.now().toString());
 	ensureDir(root + "/lib/sub");
 	defer removeAll(root);
 	assert writeFile(root + "/lib/a.h", "typedef struct Resource* ResourceRef;\nint openResource(ResourceRef r);\n").ok, "write lib/a.h";

@@ -143,7 +143,7 @@ import { lineText } from "../utils/sourceLines";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
 import { error, success, bold, dim, green, red, yellow, cyan, blue } from "../utils/color";
 import { resolveRuntimeDir, resolveArgv0, findProjectRoot } from "../utils/path";
-import { exitCodeBits } from "../utils/system";
+import { System, exitCodeBits } from "../utils/system";
 import { join, isAbsolute, dirname, basename, relative, normalize, extname } from "std/fs/path";
 import { HcrAbiExport, HcrModuleAbi, HcrReloadDecision, HcrReloadKind, HcrReloadReason, buildHcrModuleAbi, classifyHcrReload, createHcrAbiExport, hcrAbiFingerprint, hcrLayoutKey, hcrReloadDiagnostic, hcrSignatureKey, parseHcrAbiBundle, serializeHcrAbiBundle } from "./hcrAbi";
 import { VERSION } from "./usage";
@@ -160,6 +160,7 @@ registerStdUnitStamps(compilerStamp);
 // Build ResolverConfig from CLI target + optional build.ms resolve section.
 
 function addFileDepRoots(
+	system: Readonly<System> | null,
 	deps: DepsSection,
 	baseDir: string,
 	roots: DepsSection,
@@ -183,10 +184,10 @@ function addFileDepRoots(
 				const depBuildMs = join(absPath, "build.ms");
 				if (manifests != null) manifests.push(depBuildMs);
 				if (exists(depBuildMs)) {
-					const depCfg = loadBuildConfig(depBuildMs, false);
+					const depCfg = loadBuildConfig(depBuildMs, false, system);
 					if (depCfg.valid) {
-						addFileDepRoots(depCfg.deps, absPath, roots, depth + 1, manifests);
-						addFileDepRoots(depCfg.devDeps, absPath, roots, depth + 1, manifests);
+						addFileDepRoots(system, depCfg.deps, absPath, roots, depth + 1, manifests);
+						addFileDepRoots(system, depCfg.devDeps, absPath, roots, depth + 1, manifests);
 					}
 				}
 			}
@@ -195,22 +196,22 @@ function addFileDepRoots(
 	}
 }
 
-export function fileDepRoots(projectRoot: string, manifests: string[] | null = null): DepsSection {
+export function fileDepRoots(system: Readonly<System> | null, projectRoot: string, manifests: string[] | null = null): DepsSection {
 	const roots = defaultDepsSection();
 	if (projectRoot != "") {
 		const manifest = join(projectRoot, "build.ms");
 		if (manifests != null) manifests.push(manifest);
-		const cfg = loadBuildConfig(manifest, false);
+		const cfg = loadBuildConfig(manifest, false, system);
 		if (cfg.valid) {
-			addFileDepRoots(cfg.deps, projectRoot, roots, 0, manifests);
-			addFileDepRoots(cfg.devDeps, projectRoot, roots, 0, manifests);
+			addFileDepRoots(system, cfg.deps, projectRoot, roots, 0, manifests);
+			addFileDepRoots(system, cfg.devDeps, projectRoot, roots, 0, manifests);
 		}
 	}
 	return roots;
 }
 
-export function depRoots(projectRoot: string, manifests: string[] | null = null): DepsSection {
-	const roots = fileDepRoots(projectRoot, manifests);
+export function depRoots(system: Readonly<System> | null, projectRoot: string, manifests: string[] | null = null): DepsSection {
+	const roots = fileDepRoots(system, projectRoot, manifests);
 	const lockPath = projectRoot != "" ? join(projectRoot, "msc.lock") : "msc.lock";
 	if (manifests != null) manifests.push(lockPath);
 	const lock = readLockfile(lockPath);
@@ -260,7 +261,7 @@ export function buildResolverConfig(
 		config.aliasKeys = [...resolve.aliasKeys];
 		config.aliasValues = [...resolve.aliasValues];
 	}
-	const roots = depRoots(opts.projectRoot, manifests);
+	const roots = depRoots(opts.system, opts.projectRoot, manifests);
 	let ri = 0;
 	while (ri < roots.keys.length) {
 		config.aliasKeys.push(roots.keys[ri]);
@@ -554,10 +555,10 @@ export function setGraphLoadTiming(on: boolean): void {
 	graphLoadTiming = on;
 }
 
-function moduleNameProjectRoot(entryPath: string, projectRoot: string): string {
-	const entry = canonicalModulePath(entryPath);
+function moduleNameProjectRoot(system: Readonly<System> | null, entryPath: string, projectRoot: string): string {
+	const entry = canonicalModulePath(system, entryPath);
 	if (projectRoot != "" && exists(join(projectRoot, "build.ms"))) {
-		const root = canonicalModulePath(projectRoot);
+		const root = canonicalModulePath(system, projectRoot);
 		if (entry.startsWith(`${root}/`)) return root;
 	}
 	return dirname(entry);
@@ -607,8 +608,8 @@ function appendWasmPlan(provider: SourceProvider, opts: CliOptions): void {
 	for (const a of readWasmPlan(opts).appends) appendToModule(provider, a.modulePath, `\n${a.source}\n`);
 }
 
-function testRunnerPath(stdPath: string): string {
-	return canonicalModulePath(join(stdPath, "test/runner.cms"));
+function testRunnerPath(system: Readonly<System> | null, stdPath: string): string {
+	return canonicalModulePath(system, join(stdPath, "test/runner.cms"));
 }
 
 export function installModuleNameRoots(stdPath: string, project: string): void {
@@ -624,11 +625,11 @@ export function installModuleNameRoots(stdPath: string, project: string): void {
 function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliOptions, targetInfo: TargetInfo = hostTargetInfo(), gcMode: GcMode = GcMode.Drc, session: CheckSession | null = null, testBuild: boolean = false): ModuleGraph {
 	if (opts.verbose) verboseLog(`loading module graph from ${entryPath}`);
 	setOwnedCycleCheck(opts.mode == MODE_DEBUG);
-	installModuleNameRoots(config.stdPath, moduleNameProjectRoot(entryPath, opts.projectRoot));
-	const provider = createFileSystemProvider();
+	installModuleNameRoots(config.stdPath, moduleNameProjectRoot(opts.system, entryPath, opts.projectRoot));
+	const provider = createFileSystemProvider(opts.system);
 	if (opts.wasmHalf) appendWasmPlan(provider, opts);
-	setWasmGlueModule(opts.wasmHalf ? canonicalModulePath(join(dirname(opts.wasmInits), `${JS_CALLS_MODULE}.ms`)) : "");
-	setWasmHalfEntry(opts.wasmHalf ? canonicalModulePath(entryPath) : "");
+	setWasmGlueModule(opts.wasmHalf ? canonicalModulePath(opts.system, join(dirname(opts.wasmInits), `${JS_CALLS_MODULE}.ms`)) : "");
+	setWasmHalfEntry(opts.wasmHalf ? canonicalModulePath(opts.system, entryPath) : "");
 
 	// Load preludes FIRST so they end up at the start of graph.loadOrder.
 	// loadOrder is the init order (see genProjectDispatcher in codegen/c/index.ms);
@@ -636,6 +637,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	// globals (e.g. INITIAL_CAPACITY in std/core/struct.ms) must be ready
 	// before any user-module __Init000 touches them.
 	const graph = createModuleGraph();
+	graph.system = opts.system;
 	// Split the "graph load+check" phase: this block is the LOADER half
 	// (parse of every module in the closure — prelude tree included), the
 	// orchestrator PROFILE line covers the check half. Build-perf §1.
@@ -645,7 +647,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	const keptParses = session != null && session.keep && !testBuild && config.stdPath != "";
 	if (config.stdPath != "") {
 		loadPreludeModules(graph, provider, config, keptParses);
-		if (testBuild) loadModule(graph, testRunnerPath(config.stdPath), provider, config, 1);
+		if (testBuild) loadModule(graph, testRunnerPath(opts.system, config.stdPath), provider, config, 1);
 	}
 	const _pl0 = performance.now();
 	flowAddMs("graph.loadPrelude", _pl0 - _gl0);
@@ -653,7 +655,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	try {
 		const _r = loadModule(graph, entryPath, provider, config, 1);
 		for (const path of opts.jsEntries) {
-			loadModule(graph, canonicalModulePath(path), provider, config, 1);
+			loadModule(graph, canonicalModulePath(opts.system, path), provider, config, 1);
 		}
 	} finally {
 		useImportRecords(false, config);
@@ -1763,12 +1765,12 @@ function isUnder(path: string, dir: string): boolean {
 	return next == "/" || next == "\\";
 }
 
-function userProjectFlag(path: string, projectRoot: string, compilerRoot: string): string {
+function userProjectFlag(system: Readonly<System> | null, path: string, projectRoot: string, compilerRoot: string): string {
 	if (projectRoot == "" || projectRoot == compilerRoot) return "";
 	if (path == "" || path == ".") return "";
 	if (isUnder(path, compilerRoot)) return "";
-	const physical = canonicalModulePath(path);
-	for (const home of physicalSupportHomes(compilerRoot)) {
+	const physical = canonicalModulePath(system, path);
+	for (const home of physicalSupportHomes(system, compilerRoot)) {
 		if (isUnder(physical, home)) return "";
 	}
 	return quoteCcArg(`-I${projectRoot}`);
@@ -1777,13 +1779,13 @@ function userProjectFlag(path: string, projectRoot: string, compilerRoot: string
 let _supportHomesRoot = "";
 let _supportHomes: string[] = [];
 
-function physicalSupportHomes(compilerRoot: string): string[] {
+function physicalSupportHomes(system: Readonly<System> | null, compilerRoot: string): string[] {
 	if (_supportHomesRoot == compilerRoot) return _supportHomes;
-	const homes = [canonicalModulePath(compilerRoot)];
+	const homes = [canonicalModulePath(system, compilerRoot)];
 	for (const entry of readDir(compilerRoot)) {
 		const at = join(compilerRoot, entry);
 		if (!isDir(at)) continue;
-		const home = canonicalModulePath(at);
+		const home = canonicalModulePath(system, at);
 		if (!homes.includes(home)) homes.push(home);
 	}
 	_supportHomesRoot = compilerRoot;
@@ -1901,7 +1903,7 @@ function resolveCompileSource(opts: CliOptions, cPath: string, moduleDir: string
 		printError(`@compile cannot find: ${fullPath}`);
 		stopBuild(opts);
 	}
-	return canonicalModulePath(fullPath);
+	return canonicalModulePath(opts.system, fullPath);
 }
 
 function processCompileDirectives(opts: CliOptions, directives: string, moduleDir: string, includePaths: HashSet<string>, allFlags: string, mode: number, ccOption: number, ccBinary: string, verbose: boolean, targetOs: string, projectRoot: string, compilerRoot: string): string[] {
@@ -1917,7 +1919,7 @@ function processCompileDirectives(opts: CliOptions, directives: string, moduleDi
 			for (const hit of memo) {
 				markCppCompile(hit.source);
 				if (_compiledOFiles.has(hit.dependencyFile)
-					|| _compiledOFiles.has("hcr-native:" + canonicalModulePath(hit.source))) continue;
+					|| _compiledOFiles.has("hcr-native:" + canonicalModulePath(opts.system, hit.source))) continue;
 				_compiledOFiles.add(hit.dependencyFile);
 				replayed.push(hit.oFile);
 			}
@@ -1957,7 +1959,7 @@ function processCompileDirectives(opts: CliOptions, directives: string, moduleDi
 				// See cc.ms `markCppCompile` for the why.
 				markCppCompile(fullPath);
 				let probeFlags = allFlags;
-				const upFlag = userProjectFlag(fullPath, projectRoot, compilerRoot);
+				const upFlag = userProjectFlag(opts.system, fullPath, projectRoot, compilerRoot);
 				if (upFlag != "") probeFlags = appendFlag(probeFlags, upFlag);
 				if (customFlags != "") probeFlags = appendFlag(probeFlags, customFlags);
 				const probeKey = fullCompileCmd(ccOption, mode, probeFlags, ccBinary, isCppFile(fullPath));
@@ -1965,7 +1967,7 @@ function processCompileDirectives(opts: CliOptions, directives: string, moduleDi
 				const probeFp = computeFingerprint(fullPath, probeKey);
 				const probeOFile = stableOFileFp(fullPath, probeFp);
 				if (!_compiledOFiles.has(dependencyFile)
-					&& !_compiledOFiles.has("hcr-native:" + canonicalModulePath(fullPath))) {
+					&& !_compiledOFiles.has("hcr-native:" + canonicalModulePath(opts.system, fullPath))) {
 					_compiledOFiles.add(dependencyFile);
 					const fileFlags = probeFlags;
 					const fp = probeFp;
@@ -2353,9 +2355,9 @@ function sourceDeclarationOutRel(sourcePath: string): string {
 }
 
 function jsExplicitEntries(primary: string, opts: CliOptions): string[] {
-	const entries = [canonicalModulePath(primary)];
+	const entries = [canonicalModulePath(opts.system, primary)];
 	for (const path of opts.jsEntries) {
-		const canonical = canonicalModulePath(path);
+		const canonical = canonicalModulePath(opts.system, path);
 		if (!entries.includes(canonical)) entries.push(canonical);
 	}
 	return entries;
@@ -2363,7 +2365,7 @@ function jsExplicitEntries(primary: string, opts: CliOptions): string[] {
 
 function checkedDeclarationSourceRoot(entries: string[], opts: CliOptions): string {
 	if (opts.declarationSourceRoot == "") return "";
-	const root = canonicalModulePath(opts.declarationSourceRoot);
+	const root = canonicalModulePath(opts.system, opts.declarationSourceRoot);
 	if (!isDir(root)) {
 		printError(`--declaration-source-root must be an existing directory: ${root}`);
 		stopBuild(opts);
@@ -2464,16 +2466,16 @@ function publishJsDeclarations(opts: CliOptions, root: string, files: JsDeclarat
 function jsInputDependencies(graph: ModuleGraph, opts: CliOptions): string[] {
 	const paths = new Set<string>();
 	for (const mod of graph.modules) {
-		if (exists(mod.path)) paths.add(canonicalModulePath(mod.path));
+		if (exists(mod.path)) paths.add(canonicalModulePath(opts.system, mod.path));
 	}
 	const root = opts.projectRoot != "" ? opts.projectRoot : cwd();
 	for (const name of ["build.ms", "msc.lock"]) {
 		const path = join(root, name);
-		if (exists(path)) paths.add(canonicalModulePath(path));
+		if (exists(path)) paths.add(canonicalModulePath(opts.system, path));
 	}
-	for (const depRoot of fileDepRoots(root).values) {
+	for (const depRoot of fileDepRoots(opts.system, root).values) {
 		const path = join(depRoot, "build.ms");
-		if (exists(path)) paths.add(canonicalModulePath(path));
+		if (exists(path)) paths.add(canonicalModulePath(opts.system, path));
 	}
 	const dependencies: string[] = [];
 	for (const path of paths) dependencies.push(path);
@@ -2795,7 +2797,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	if (opts.splitModules) {
 		const splitRoot = opts.outputPath != "" ? opts.outputPath : (outputDir != "" ? outputDir : "out/esm");
 		const t0 = performance.now();
-		const entryCanon = canonicalModulePath(entryPath);
+		const entryCanon = canonicalModulePath(opts.system, entryPath);
 		const tree = emitJSModuleTree(entryCanon, opts, false, splitRoot);
 		// The source→output mapping is the compiler's to state: a bundler
 		// plugin that re-derives it has to replicate project-root discovery
@@ -2831,7 +2833,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		printDiag(success(`${tree.modulePaths.length} module(s) → ${bold(splitRoot)}`));
 		return;
 	}
-	entryPath = canonicalModulePath(entryPath);
+	entryPath = canonicalModulePath(opts.system, entryPath);
 	registerCoreParsers();
 	const config = buildResolverConfig(Target.JS, opts);
 	const graph = loadAndCheckGraph(entryPath, config, opts, opts.targetInfo);
@@ -2888,7 +2890,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		const supportRoot = entryName.slice(0, entryName.lastIndexOf(".")) + ".types";
 		for (const path of unitPaths) {
 			layout.outRelOf.set(path, path == entryPath ? entryName
-				: `${supportRoot}/${outRelForModule(path, moduleNameProjectRoot(entryPath, opts.projectRoot), config.stdPath)}`);
+				: `${supportRoot}/${outRelForModule(path, moduleNameProjectRoot(opts.system, entryPath, opts.projectRoot), config.stdPath)}`);
 		}
 		declarations = snapshotJsDeclarations(opts, graph, unitPaths, unitPrograms,
 			unitCtxs, layout, [entryPath]);
@@ -3078,10 +3080,10 @@ function hcrSharedNativeDirectives(modules: ProcessedModule[], includePaths: Has
 			const tab = entry.indexOf("\t");
 			if (tab < 0) continue;
 			const dir = dirname(module.modPath);
-			const source = canonicalModulePath(resolveCompileSource(opts, entry.slice(0, tab), dir, includePaths, root));
+			const source = canonicalModulePath(opts.system, resolveCompileSource(opts, entry.slice(0, tab), dir, includePaths, root));
 			for (const shared of HCR_SHARED_NATIVE_SOURCES) {
-				if (source != canonicalModulePath(join(root, shared))) continue;
-				const config = appendFlag(entry.slice(tab + 1, entry.length), userProjectFlag(source, opts.projectRoot, root));
+				if (source != canonicalModulePath(opts.system, join(root, shared))) continue;
+				const config = appendFlag(entry.slice(tab + 1, entry.length), userProjectFlag(opts.system, source, opts.projectRoot, root));
 				const previous = flags.get(shared);
 				if (previous != null && previous != config) {
 					printError(`HCR shared native source '${shared}' has conflicting @compile flags`);
@@ -3141,7 +3143,7 @@ function compilePlatformRuntime(includePaths: HashSet<string>, allFlags: string,
 	const objects = processCompileDirectives(opts, rtFiles, resolveRuntimeDir(), includePaths, allFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
 	if (opts.isHcr) {
 		for (const source of HCR_SHARED_NATIVE_SOURCES) {
-			_compiledOFiles.add("hcr-native:" + canonicalModulePath(join(resolveRuntimeDir(), source)));
+			_compiledOFiles.add("hcr-native:" + canonicalModulePath(opts.system, join(resolveRuntimeDir(), source)));
 		}
 	}
 	return objects;
@@ -3154,7 +3156,7 @@ function compilePlatformRuntime(includePaths: HashSet<string>, allFlags: string,
 // exits on any module or type error.
 
 export function cmdCheckC(entryPath: string, opts: CliOptions): void {
-	entryPath = canonicalModulePath(entryPath);
+	entryPath = canonicalModulePath(opts.system, entryPath);
 	registerCoreParsers();
 	_renderErrorMax = opts.errorMax;
 	resolveTargetGcMode(opts);
@@ -3287,7 +3289,7 @@ function buildHcrCandidateAbi(
 	coreModules: string[],
 ): Result<HcrCandidateAbi, string> {
 	const root = hcrBuildRoot(entryPath, opts.projectRoot);
-	const deps = depRoots(opts.projectRoot != "" ? opts.projectRoot : root);
+	const deps = depRoots(opts.system, opts.projectRoot != "" ? opts.projectRoot : root);
 	const cpu = opts.targetInfo.cpu != "" ? opts.targetInfo.cpu : "host";
 	const targetKey = `${opts.targetOs}:${cpu}:${opts.targetInfo.ptrSize}:${opts.targetInfo.floatSize}`;
 	const toolchainKey = `${VERSION}:${toolchainStamp()}:${getCompilerName(opts.ccCompiler, opts.ccBinary)}:${hashContent(compileFlags)}`;
@@ -3573,7 +3575,7 @@ function collectCFunctionNames(node: Node, exports: HashMap<string, string>, ext
 
 function hcrReloadablePaths(graph: ModuleGraph, entryPath: string, opts: CliOptions, stdPath: string): string[] {
 	const root = hcrBuildRoot(entryPath, opts.projectRoot);
-	const deps = depRoots(opts.projectRoot != "" ? opts.projectRoot : root);
+	const deps = depRoots(opts.system, opts.projectRoot != "" ? opts.projectRoot : root);
 	const paths: string[] = [];
 	for (const path of graph.loadOrder) {
 		if (hcrModuleId(path, root, stdPath, deps, []) != "") paths.push(path);
@@ -3583,7 +3585,7 @@ function hcrReloadablePaths(graph: ModuleGraph, entryPath: string, opts: CliOpti
 
 function hcrCoreUserModules(graph: ModuleGraph, entryPath: string, opts: CliOptions, stdPath: string): string[] {
 	const root = hcrBuildRoot(entryPath, opts.projectRoot);
-	const deps = depRoots(opts.projectRoot != "" ? opts.projectRoot : root);
+	const deps = depRoots(opts.system, opts.projectRoot != "" ? opts.projectRoot : root);
 	const users: string[] = [];
 	for (const path of graph.loadOrder) {
 		if (!isUnder(path, stdPath) && hcrModuleId(path, root, stdPath, deps, []) == "") users.push(path);
@@ -3758,7 +3760,7 @@ function keptCHeader(opts: CliOptions, kept: KeptCUse, header: string, includer:
 	let path = join(dirname(includer), header);
 	if (!exists(path)) path = join(resolveRuntimeDir(), header);
 	if (!exists(path)) return;
-	path = canonicalModulePath(path);
+	path = canonicalModulePath(opts.system, path);
 	if (kept.headers.has(path)) return;
 	kept.headers.add(path);
 	const scan = keptCScan(kept, path);
@@ -3844,7 +3846,7 @@ function hcrCoreModules(
 	}
 	let group: string[] = [];
 	for (const root of HCR_CORE_STD_ROOTS) {
-		const path = canonicalModulePath(join(stdPath, root));
+		const path = canonicalModulePath(opts.system, join(stdPath, root));
 		if (findModule(graph, path) != null) group.push(path);
 	}
 	for (const name of compilerCalls) {
@@ -4252,12 +4254,12 @@ function addFeedWatch(feed: WatchFeed, dir: string, recursive: boolean, prefix: 
 }
 
 function isBuildOutputDir(feed: WatchFeed, dir: string): boolean {
-	return canonicalModulePath(dir) == feed.outputRoot;
+	return canonicalModulePath(null, dir) == feed.outputRoot;
 }
 
 function watchProjectRoot(feed: WatchFeed, root: string, mode: number): string {
 	feed.projectRoot = root;
-	feed.outputRoot = canonicalModulePath(outDirForMode(mode).split("/")[0]);
+	feed.outputRoot = canonicalModulePath(null, outDirForMode(mode).split("/")[0]);
 	const failed = addFeedWatch(feed, root, false, "");
 	if (failed != "") return failed;
 	for (const entry of readDir(root)) {
@@ -4443,7 +4445,7 @@ interface WatchRun {
 function manifestState(entryArg: string): string[] {
 	const root = findProjectRoot(entryArg);
 	const paths: string[] = [];
-	fileDepRoots(root, paths);
+	fileDepRoots(null, root, paths);
 	const state: string[] = [root];
 	for (const path of paths) {
 		state.push(path);
@@ -4461,9 +4463,9 @@ function sameTexts(a: Readonly<string[]>, b: Readonly<string[]>): boolean {
 }
 
 function watchedRoots(opts: Readonly<CliOptions>, entryPath: string): string[] {
-	const root = opts.projectRoot != "" ? opts.projectRoot : dirname(canonicalModulePath(entryPath));
+	const root = opts.projectRoot != "" ? opts.projectRoot : dirname(canonicalModulePath(opts.system, entryPath));
 	const roots: string[] = [root];
-	for (const depRoot of fileDepRoots(root).values) {
+	for (const depRoot of fileDepRoots(opts.system, root).values) {
 		if (!isUnder(depRoot, root)) roots.push(depRoot);
 	}
 	return roots;
@@ -4889,7 +4891,7 @@ function buildHcrHost(dir: string): string {
 }
 
 function hcrHostMissesEngine(graph: ModuleGraph, stdPath: string): boolean {
-	return findModule(graph, canonicalModulePath(`${stdPath}/hcr/engine.cms`)) == null;
+	return findModule(graph, canonicalModulePath(graph.system, `${stdPath}/hcr/engine.cms`)) == null;
 }
 
 export function cmdRunHcr(entryPath: string, opts: CliOptions, reload: WatchOptions, entryArg: string): void {
@@ -5016,13 +5018,13 @@ function nativeCtxDirty(nc: TransformContext): string {
 
 function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession): BuildStatus {
 	const fSetup = flowStart();
-	enterNameRoot(session, moduleNameProjectRoot(entryPath, opts.projectRoot));
+	enterNameRoot(session, moduleNameProjectRoot(opts.system, entryPath, opts.projectRoot));
 	startSessionBuild(session);
 	_hcrWarmJobs = [];
 	_hcrWarmLinks = [];
 	const lastBuilt = session.lastBuilt;
 	session.lastBuilt = false;
-	entryPath = canonicalModulePath(entryPath);
+	entryPath = canonicalModulePath(opts.system, entryPath);
 	emitOnlyMode = opts.emitC;
 	icVerifyDump = icVerifyWarmDir != "" ? icVerifyWarmDir : env.get("MSC_IC_VERIFY_DUMP");
 	icVerifyDiagnosticsFile = session.keep ? "" : env.get("MSC_IC_VERIFY_DIAGNOSTICS");
@@ -6667,7 +6669,7 @@ resetLiftedOps();
 		// Per-module MS→.c: add -I<projectRoot> only for user modules (paths
 		// under projectRoot, not under compilerRoot). Stdlib modules get
 		// stable command text so ccache can dedupe across projects.
-		const upFlag = userProjectFlag(modPath, opts.projectRoot, resolveRuntimeDir());
+		const upFlag = userProjectFlag(opts.system, modPath, opts.projectRoot, resolveRuntimeDir());
 		if (upFlag != "") modFlags = appendFlag(modFlags, upFlag);
 		return modFlags;
 	};
@@ -7331,7 +7333,7 @@ resetLiftedOps();
 // Compiles all modules, suppresses user's main(), executes test binary.
 
 export function cmdTest(filePath: string, opts: CliOptions): void {
-	filePath = canonicalModulePath(filePath);
+	filePath = canonicalModulePath(opts.system, filePath);
 	initCache(opts, trimRootList(opts));
 	resetCompiledOFiles();
 	registerCoreParsers();
@@ -7547,7 +7549,7 @@ resetLiftedOps();
 
 		let testModFlags = appendFlag(allFlags, quoteCcArg(`-iquote${dirname(p.modPath)}`));
 		testModFlags = appendFlag(testModFlags, quoteCcArg(`-iquote${tcd}`));
-		const upFlag = userProjectFlag(p.modPath, opts.projectRoot, resolveRuntimeDir());
+		const upFlag = userProjectFlag(opts.system, p.modPath, opts.projectRoot, resolveRuntimeDir());
 		if (upFlag != "") testModFlags = appendFlag(testModFlags, upFlag);
 		const compileCmd = fullCompileCmd(opts.ccCompiler, opts.mode, testModFlags, opts.ccBinary);
 		const baseFp = moduleCompileFp(cCode, compileCmd);
@@ -7926,15 +7928,15 @@ function withSlash(dir: string): string {
 	return dir.endsWith("/") ? dir : `${dir}/`;
 }
 
-function entryPackage(entryPath: string, stdPath: string): TestPackage {
+function entryPackage(system: Readonly<System> | null, entryPath: string, stdPath: string): TestPackage {
 	const manifestDirs = new HashMap<string, string>();
 	const manifestDir = manifestDirAbove(dirname(entryPath), manifestDirs);
 	const root = manifestDir != "" ? manifestDir : dirname(entryPath);
 	const foreignRoots: string[] = [];
 	if (manifestDir != "") {
-		for (const dep of fileDepRoots(manifestDir).values) foreignRoots.push(withSlash(canonicalModulePath(dep)));
+		for (const dep of fileDepRoots(system, manifestDir).values) foreignRoots.push(withSlash(canonicalModulePath(system, dep)));
 	}
-	const std = stdPath != "" ? canonicalModulePath(stdPath) : "";
+	const std = stdPath != "" ? canonicalModulePath(system, stdPath) : "";
 	if (std != "" && dirname(std) != root) foreignRoots.push(withSlash(std));
 	return { root: withSlash(root), manifestDir, foreignRoots, manifestDirs };
 }
@@ -7946,7 +7948,7 @@ function inPackage(pkg: TestPackage, modulePath: string): boolean {
 }
 
 function testedModules(loadOrder: string[], entryPath: string, stdPath: string, opts: CliOptions): string[] {
-	const pkg = entryPackage(entryPath, stdPath);
+	const pkg = entryPackage(opts.system, entryPath, stdPath);
 	const tested: string[] = [];
 	let candidates = 0;
 	for (const p of loadOrder) {
@@ -7982,7 +7984,7 @@ function listedTests(opts: CliOptions, file: string): ListedTest[] {
 		stopBuild(opts);
 		return [];
 	}
-	const listed = parseListedTests(text.value);
+	const listed = parseListedTests(opts.system, text.value);
 	if (!listed.ok) {
 		printError(`${file}: ${listed.error}`);
 		stopBuild(opts);
@@ -8395,7 +8397,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 }
 
 export function cmdRunJS(filePath: string, opts: CliOptions): void {
-	filePath = canonicalModulePath(filePath);
+	filePath = canonicalModulePath(opts.system, filePath);
 	const t0 = performance.now();
 	const tree = emitJSModuleTree(filePath, opts, false, "");
 
@@ -8499,7 +8501,7 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 		printError("--tests-no-exec links a C test binary; the JS test flow links none");
 		exit(1);
 	}
-	filePath = canonicalModulePath(filePath);
+	filePath = canonicalModulePath(opts.system, filePath);
 	const t0 = performance.now();
 	const tree = emitJSModuleTree(filePath, opts, true, "");
 
@@ -8509,7 +8511,7 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 
 	const listed = opts.testsSkipFrom != "" ? listedTests(opts, opts.testsSkipFrom) : [];
 	const filters = testFilters(opts.testsFilters);
-	const pkg = entryPackage(filePath, runtimeStdPath());
+	const pkg = entryPackage(opts.system, filePath, runtimeStdPath());
 	let entries = "";
 	for (let i = 0; i < tree.modulePaths.length; i += 1) {
 		if (tree.testFuncs[i].length == 0) continue;
@@ -8798,7 +8800,7 @@ function raiserShape(opts: CliOptions, exportRoutines: boolean, reloadsApart: bo
 
 function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSession | null, exportRoutines: boolean, loaded: string[] | null): RaiserUnits {
 	if (session != null) {
-		enterNameRoot(session, moduleNameProjectRoot(filePath, opts.projectRoot));
+		enterNameRoot(session, moduleNameProjectRoot(opts.system, filePath, opts.projectRoot));
 		startSessionBuild(session);
 	} else startSessionlessBuild();
 	const config = buildResolverConfig(Target.Raiser, opts, loaded);
@@ -8807,7 +8809,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	flowStop("r.check", fCheck);
 	if (loaded != null) for (const modPath of graph.loadOrder) loaded.push(modPath);
 
-	const entryCanonical = canonicalModulePath(filePath);
+	const entryCanonical = canonicalModulePath(opts.system, filePath);
 	const unitPaths: string[] = [];
 	const checkedPrograms: Node[] = [];
 	const unitCtxs: CheckerContext[] = [];
@@ -9377,7 +9379,7 @@ export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string =
 test "msc run --hcr needs the std/hcr engine in the program's graph" {
 	const graph = createModuleGraph();
 	assert hcrHostMissesEngine(graph, "/std");
-	addModule(graph, createModule(canonicalModulePath("/std/hcr/engine.cms")));
+	addModule(graph, createModule(canonicalModulePath(null, "/std/hcr/engine.cms")));
 	assert !hcrHostMissesEngine(graph, "/std");
 }
 

@@ -121,7 +121,7 @@ function compileToCIn(source: string, target: TargetInfo, manualGc: boolean, low
 	resetBuildState();
 	// loadModule canonicalizes the entry path to absolute (loader.ms:393) —
 	// findModule uses string equality, so we must canonicalize here too.
-	const modPath = canonicalModulePath("test/e2e.ms");
+	const modPath = canonicalModulePath(null, "test/e2e.ms");
 	const entries: MapEntry[] = [{ entryPath: modPath, entrySource: source }];
 	const provider = createMapProvider(entries);
 	const graph = loadModuleGraph(modPath, provider);
@@ -223,7 +223,7 @@ export function builtModuleC(dir: string, name: string, source: string, flags: s
 // compileToC keeps stdPath empty — std imports resolve only via prelude there.
 export function compileToCWithStd(source: string): CompileResult {
 	resetBuildState();
-	const modPath = canonicalModulePath("test/e2e.ms");
+	const modPath = canonicalModulePath(null, "test/e2e.ms");
 	const entries: MapEntry[] = [{ entryPath: modPath, entrySource: source }];
 	const provider = createMapProvider(entries);
 	// Map provider alone never touches disk — std modules must load from the
@@ -287,7 +287,7 @@ function lowerJsUnit(program: Node, ctx: CheckerContext, graph: ModuleGraph, ove
 // Full JS pipeline: parse → check → transform(jsBackend=true) → codegen
 export function compileToJS(source: string, target: TargetInfo = hostTargetInfo(), danger: boolean = false): CompileResult {
 	resetBuildState();
-	const modPath = canonicalModulePath("test/e2e.ms");
+	const modPath = canonicalModulePath(null, "test/e2e.ms");
 	const entries: MapEntry[] = [{ entryPath: modPath, entrySource: source }];
 	const provider = createMapProvider(entries);
 	const graph = loadModuleGraph(modPath, provider);
@@ -324,7 +324,7 @@ export function compileToJSWithStd(source: string, target: TargetInfo = hostTarg
 	resetBuildState();
 	const root = resolveRuntimeDir();
 	const stdPath = root != "" ? join(root, "std") : "std";
-	const modPath = stdModule ? join(stdPath, "e2eProbe.ms") : canonicalModulePath("test/e2e.ms");
+	const modPath = stdModule ? join(stdPath, "e2eProbe.ms") : canonicalModulePath(null, "test/e2e.ms");
 	const entries: MapEntry[] = [{ entryPath: modPath, entrySource: source }];
 	const provider = createMapProvider(entries);
 	provider.useFileSystem = true;
@@ -425,7 +425,7 @@ export function refusedOnEveryBackend(source: string, needle: string): string {
 
 export function compileTestBuildToJS(source: string): CompileResult {
 	resetBuildState();
-	const modPath = canonicalModulePath("test/e2e.ms");
+	const modPath = canonicalModulePath(null, "test/e2e.ms");
 	const entries: MapEntry[] = [{ entryPath: modPath, entrySource: source }];
 	const provider = createMapProvider(entries);
 	provider.useFileSystem = true;
@@ -488,9 +488,9 @@ export function compileProjectToC(entries: MapEntry[], entryPath: string): strin
 	// Mirrors compileToC, which canonicalizes its single key the same way.
 	const canonEntries: MapEntry[] = [];
 	for (const e of entries) {
-		canonEntries.push({ entryPath: canonicalModulePath(e.entryPath), entrySource: e.entrySource });
+		canonEntries.push({ entryPath: canonicalModulePath(null, e.entryPath), entrySource: e.entrySource });
 	}
-	entryPath = canonicalModulePath(entryPath);
+	entryPath = canonicalModulePath(null, entryPath);
 	const provider = createMapProvider(canonEntries);
 	const graph = loadModuleGraph(entryPath, provider);
 	if (graph.errors.length > 0) {
@@ -612,9 +612,9 @@ export function checkProjectDiagnostics(entries: MapEntry[], entryPath: string):
 	resetBuildState();
 	const canonEntries: MapEntry[] = [];
 	for (const e of entries) {
-		canonEntries.push({ entryPath: canonicalModulePath(e.entryPath), entrySource: e.entrySource });
+		canonEntries.push({ entryPath: canonicalModulePath(null, e.entryPath), entrySource: e.entrySource });
 	}
-	entryPath = canonicalModulePath(entryPath);
+	entryPath = canonicalModulePath(null, entryPath);
 	const provider = createMapProvider(canonEntries);
 	provider.useFileSystem = true;
 	const root = resolveRuntimeDir();
@@ -646,9 +646,9 @@ export function compileProjectToCWithStd(entries: MapEntry[], entryPath: string)
 	resetBuildState();
 	const canonEntries: MapEntry[] = [];
 	for (const e of entries) {
-		canonEntries.push({ entryPath: canonicalModulePath(e.entryPath), entrySource: e.entrySource });
+		canonEntries.push({ entryPath: canonicalModulePath(null, e.entryPath), entrySource: e.entrySource });
 	}
-	entryPath = canonicalModulePath(entryPath);
+	entryPath = canonicalModulePath(null, entryPath);
 	const provider = createMapProvider(providerEntries(canonEntries));
 	provider.useFileSystem = true;
 	const root = resolveRuntimeDir();
@@ -738,9 +738,9 @@ export function compileProjectToJS(entries: MapEntry[], entryPath: string): stri
 	// Canonicalize map keys so relative imports resolve — see compileProjectToC.
 	const canonEntries: MapEntry[] = [];
 	for (const e of entries) {
-		canonEntries.push({ entryPath: canonicalModulePath(e.entryPath), entrySource: e.entrySource });
+		canonEntries.push({ entryPath: canonicalModulePath(null, e.entryPath), entrySource: e.entrySource });
 	}
-	entryPath = canonicalModulePath(entryPath);
+	entryPath = canonicalModulePath(null, entryPath);
 	const provider = createMapProvider(canonEntries);
 	const graph = loadModuleGraph(entryPath, provider);
 	if (graph.errors.length > 0) {
@@ -863,9 +863,9 @@ export function compileProjectToJSWithStd(entries: MapEntry[], entryPath: string
 	resetBuildState();
 	const canonEntries: MapEntry[] = [];
 	for (const e of entries) {
-		canonEntries.push({ entryPath: canonicalModulePath(e.entryPath), entrySource: e.entrySource });
+		canonEntries.push({ entryPath: canonicalModulePath(null, e.entryPath), entrySource: e.entrySource });
 	}
-	entryPath = canonicalModulePath(entryPath);
+	entryPath = canonicalModulePath(null, entryPath);
 	const provider = createMapProvider(providerEntries(canonEntries));
 	provider.useFileSystem = true;
 	const root = resolveRuntimeDir();

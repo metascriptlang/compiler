@@ -3,7 +3,7 @@ import { lookupModuleCtx } from "../../checker/instantiate";
 import { canonicalModulePath } from "../../module/loader";
 
 function errorsIn(path: string): string[] {
-	const ctx = lookupModuleCtx(canonicalModulePath(path));
+	const ctx = lookupModuleCtx(canonicalModulePath(null, path));
 	const messages: string[] = [];
 	if (ctx == null) {
 		messages.push(`internal: ${path} was not checked`);

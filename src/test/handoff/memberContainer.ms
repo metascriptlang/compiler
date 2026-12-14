@@ -10,9 +10,9 @@ import { forEachChild } from "../../ast/visitor";
 function memberModuleOf(boxModule: string): string {
 	resetBuildState();
 	const entries: MapEntry[] = [
-		{ entryPath: canonicalModulePath("/memberContainer/a.ms"), entrySource: "import \"./c\";\nimport { make } from \"./b\";\nconst s = make().size;\n" },
-		{ entryPath: canonicalModulePath("/memberContainer/b.ms"), entrySource: boxModule },
-		{ entryPath: canonicalModulePath("/memberContainer/c.ms"), entrySource: "export class Box { size: int32 = 4; }\n" },
+		{ entryPath: canonicalModulePath(null, "/memberContainer/a.ms"), entrySource: "import \"./c\";\nimport { make } from \"./b\";\nconst s = make().size;\n" },
+		{ entryPath: canonicalModulePath(null, "/memberContainer/b.ms"), entrySource: boxModule },
+		{ entryPath: canonicalModulePath(null, "/memberContainer/c.ms"), entrySource: "export class Box { size: int32 = 4; }\n" },
 	];
 	const graph = loadModuleGraph(entries[0].entryPath, createMapProvider(entries));
 	checkModuleGraph(graph, "");
@@ -29,8 +29,8 @@ const promiseModule = "export function wait(): Promise<int32> { return Promise.r
 function entryErrors(entrySource: string, libSource: string): string[] {
 	resetBuildState();
 	const entries: MapEntry[] = [
-		{ entryPath: canonicalModulePath("/memberContainer/a.ms"), entrySource },
-		{ entryPath: canonicalModulePath("/memberContainer/b.ms"), entrySource: libSource },
+		{ entryPath: canonicalModulePath(null, "/memberContainer/a.ms"), entrySource },
+		{ entryPath: canonicalModulePath(null, "/memberContainer/b.ms"), entrySource: libSource },
 	];
 	const graph = loadModuleGraph(entries[0].entryPath, createMapProvider(entries));
 	checkModuleGraph(graph, "");
@@ -49,12 +49,12 @@ function memberAccesses(node: Node, found: Node[]): Node[] {
 
 test "memberContainer: a class field names the module of the class the value has, not of another class spelled the same" {
 	const where = memberModuleOf("export class Box { size: int32 = 3; }\nexport function make(): Box { return new Box(); }\n");
-	assert where == canonicalModulePath("/memberContainer/b.ms"), where;
+	assert where == canonicalModulePath(null, "/memberContainer/b.ms"), where;
 }
 
 test "memberContainer: an interface field names the module of the interface the value has, not of another type spelled the same" {
 	const where = memberModuleOf("export interface Box { size: int32; }\nexport function make(): Box { return { size: 3 }; }\n");
-	assert where == canonicalModulePath("/memberContainer/b.ms"), where;
+	assert where == canonicalModulePath(null, "/memberContainer/b.ms"), where;
 }
 
 test "memberContainer: a field the value's class lacks is refused, not read from a class in scope spelled the same" {

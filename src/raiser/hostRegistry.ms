@@ -105,9 +105,13 @@ export function activeHostRoutines(): HostRoutines | null {
 	return _activeRoutines;
 }
 
+export function hostRoutinesSystem(routines: HostRoutines | null): System | null {
+	return routines != null ? routines.slots.system : null;
+}
+
 // A VM reading this table is sandboxed when the table's bridges reach the embedder's system instead of the machine.
 export function hostRoutinesSandboxed(routines: HostRoutines | null): boolean {
-	return routines != null && routines.slots.system != null;
+	return hostRoutinesSystem(routines) != null;
 }
 
 export function hostRoutinesStamp(routines: HostRoutines | null): int32 {

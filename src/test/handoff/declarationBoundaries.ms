@@ -252,8 +252,8 @@ test "declarationBoundaries: a generic type is written with its type arguments w
 function inheritanceErrors(entrySource: string): string[] {
 	resetBuildState();
 	const entries: MapEntry[] = [
-		{ entryPath: canonicalModulePath("/declarationBoundaries/a.ms"), entrySource },
-		{ entryPath: canonicalModulePath("/declarationBoundaries/b.ms"), entrySource: "class Base { tag(): string { return \"b\"; } }\nexport class Mid extends Base { }\n" },
+		{ entryPath: canonicalModulePath(null, "/declarationBoundaries/a.ms"), entrySource },
+		{ entryPath: canonicalModulePath(null, "/declarationBoundaries/b.ms"), entrySource: "class Base { tag(): string { return \"b\"; } }\nexport class Mid extends Base { }\n" },
 	];
 	checkModuleGraph(loadModuleGraph(entries[0].entryPath, createMapProvider(entries)), "");
 	const ctx = lookupModuleCtx(entries[0].entryPath);

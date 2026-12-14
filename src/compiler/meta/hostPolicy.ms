@@ -3,7 +3,8 @@ import { RaiserVM, HostCall, vmCallFunction } from "../../raiser/vm";
 import { takeTouched, retouch } from "../../raiser/module";
 import { canonicalModulePath } from "../../module/loader";
 import { cacheRoot } from "../package/cache";
-import { hostRoutinesSandboxed } from "../../raiser/hostRegistry";
+import { hostRoutinesSandboxed, hostRoutinesSystem } from "../../raiser/hostRegistry";
+import { System } from "../../utils/system";
 
 function isPathInsideRoot(path: string, root: string): boolean {
 	if (path.length <= root.length || !path.startsWith(root)) return false;
@@ -11,11 +12,11 @@ function isPathInsideRoot(path: string, root: string): boolean {
 	return separator == "/" || separator == "\\";
 }
 
-export function restrictedComptimeSource(modulePath: string): string {
+export function restrictedComptimeSource(system: Readonly<System> | null, modulePath: string): string {
 	const root = cacheRoot();
 	if (root == "" || modulePath == "") return "";
-	const canonicalRoot = canonicalModulePath(root);
-	const canonicalSource = canonicalModulePath(modulePath);
+	const canonicalRoot = canonicalModulePath(system, root);
+	const canonicalSource = canonicalModulePath(system, modulePath);
 	return isPathInsideRoot(canonicalSource, canonicalRoot) ? canonicalSource : "";
 }
 
@@ -45,7 +46,7 @@ export function callWithComptimeHostPolicy(
 	const previousSource = vm.hostPolicySource;
 	const previousSandboxed = vm.sandboxed;
 	vm.sandboxed = hostRoutinesSandboxed(vm.routines);
-	const restrictedSource = restrictedComptimeSource(modulePath);
+	const restrictedSource = restrictedComptimeSource(hostRoutinesSystem(vm.routines), modulePath);
 	vm.hostCallsRestricted = restrictedSource != "";
 	vm.hostPolicySource = restrictedSource;
 	defer {
@@ -71,8 +72,8 @@ test "cache path boundary requires a separator" {
 
 test "cached dependency module is a restricted compile-time source" {
 	const root = cacheRoot();
-	assert restrictedComptimeSource(root + "/extracted/p@1.0.0/index.ms") != "";
-	assert restrictedComptimeSource(root + "-copy/extracted/p@1.0.0/index.ms") == "";
+	assert restrictedComptimeSource(null, root + "/extracted/p@1.0.0/index.ms") != "";
+	assert restrictedComptimeSource(null, root + "-copy/extracted/p@1.0.0/index.ms") == "";
 }
 
 import { createVM } from "../../raiser/vm";

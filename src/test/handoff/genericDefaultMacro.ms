@@ -19,9 +19,9 @@ import { canonicalModulePath } from "../../module/loader";
 
 test "genericDefaultMacro: defining scope records exact foreign body-read identity" {
 	const caller = createContext();
-	caller.modulePath = canonicalModulePath("test/defaultCaller.ms");
+	caller.modulePath = canonicalModulePath(null, "test/defaultCaller.ms");
 	const home = createContext();
-	home.modulePath = canonicalModulePath("test/defaultHome.ms");
+	home.modulePath = canonicalModulePath(null, "test/defaultHome.ms");
 	const original = makeSymbol("Original", SymbolKind.TypeAlias, unknownType(), false);
 	original.modulePath = home.modulePath;
 	const seen: string[] = [];
@@ -38,7 +38,7 @@ test "genericDefaultMacro: defining scope records exact foreign body-read identi
 		original.modulePath = "";
 		assert declaringModuleCtx(caller, original) == caller;
 		assert seen.length == 1;
-		original.modulePath = canonicalModulePath("test/missingDefaultHome.ms");
+		original.modulePath = canonicalModulePath(null, "test/missingDefaultHome.ms");
 		assert declaringModuleCtx(caller, original) == null;
 		assert seen.length == 2 && seen[1] == original.modulePath;
 	} finally {
@@ -135,7 +135,7 @@ function generatedDefaults(macroSource: string, publicDeclaration: boolean = tru
 			!message.endsWith("is declared but never used") &&
 			!message.endsWith("is imported but never used"));
 	if (problems.length != 0) return problems.join(" | ");
-	const ctx = lookupModuleCtx(canonicalModulePath("test/main.ms"));
+	const ctx = lookupModuleCtx(canonicalModulePath(null, "test/main.ms"));
 	if (ctx == null) return "no expansion module";
 	const produced = lookupSymbol(ctx.table, "Produced");
 	if (produced == null) return "no Produced declaration";
@@ -158,7 +158,7 @@ function generatedDefaults(macroSource: string, publicDeclaration: boolean = tru
 	if (peelToRepr(tuple.typeChildren[1])!.kind != TypeKind.String) {
 		return "tuple foreign name captured caller's Foreign";
 	}
-	const home = lookupModuleCtx(canonicalModulePath("test/mac.ms"));
+	const home = lookupModuleCtx(canonicalModulePath(null, "test/mac.ms"));
 	if (home == null) return "no source module";
 	const original = lookupSymbol(home.table, "Original");
 	if (original != null) {
@@ -272,7 +272,7 @@ const force = [] as Produced<int32, string, string, [int32, string]>[];
 				!message.endsWith("is declared but never used") &&
 				!message.endsWith("is imported but never used"));
 		assert problems.length == 0, keyword + ": " + problems.join(" | ");
-		const ctx = lookupModuleCtx(canonicalModulePath("test/adoption.ms"));
+		const ctx = lookupModuleCtx(canonicalModulePath(null, "test/adoption.ms"));
 		assert ctx != null, keyword;
 		const produced = lookupSymbol(ctx.table, "Produced");
 		assert produced != null && produced.typeParams.length == 4, keyword;

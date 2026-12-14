@@ -21,10 +21,10 @@ function graphDeclarations(
 	entryPath: string,
 ): DeclarationResult {
 	resetBuildState();
-	const root = canonicalModulePath(entryPath);
+	const root = canonicalModulePath(null, entryPath);
 	const canonicalEntries: MapEntry[] = [];
 	for (const source of entries) {
-		canonicalEntries.push({ entryPath: canonicalModulePath(source.entryPath),
+		canonicalEntries.push({ entryPath: canonicalModulePath(null, source.entryPath),
 			entrySource: source.entrySource });
 	}
 	const graph = loadModuleGraphWithConfig(root, createMapProvider(canonicalEntries),
@@ -32,7 +32,7 @@ function graphDeclarations(
 	checkModuleGraph(graph, "", ".jms", platform);
 	const modules: DeclarationModule[] = [];
 	for (const source of entries) {
-		const path = canonicalModulePath(source.entryPath);
+		const path = canonicalModulePath(null, source.entryPath);
 		const program = lookupModuleProgram(path);
 		const ctx = lookupModuleCtx(path);
 		if (program == null || ctx == null) {
@@ -320,8 +320,8 @@ export function right(value: Right): Right { return value; }
 	const text = result.files[0].text;
 	assert text.contains("Shape as __declarationType0");
 	assert text.contains("Shape as __declarationType1");
-	assert text.contains("mapped:" + canonicalModulePath("test/left.ms"));
-	assert text.contains("mapped:" + canonicalModulePath("test/right.ms"));
+	assert text.contains("mapped:" + canonicalModulePath(null, "test/left.ms"));
+	assert text.contains("mapped:" + canonicalModulePath(null, "test/right.ms"));
 }
 
 test "declarations named type reexports select only reachable module API" {
