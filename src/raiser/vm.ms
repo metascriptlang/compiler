@@ -1,6 +1,7 @@
 import { elemWidthBytes, seqSwapContents, seqPointViewInto, seqCyclic, seqUncounted, seqUnowned, seqClass, seqLen, seqLoad, seqStore, seqPush, seqBase, seqViewOffset, seqCount, seqClassWidth, seqLoadWide, seqPushWideInPlace, seqDataAt, seqWidth } from "./vmSeq";
 import { ld64, st64, cellTypeIndex, cellAllocSize, isLiveCell, accessRefusal, staleCellAt, VmMemory, createVmMemory, reserveSlots, copyBytes, memLoad, memStore } from "./memory";
 import { MemKind, NOT_MAYBE, CELL_HEADER_SIZE, noMaybeFields } from "./layout";
+import { writeStderr } from "std/io";
 // Raiser VM — Bytecode executor
 
 import {
@@ -3512,7 +3513,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				_inPlaceHostFns[entry.inPlace](vm);
 				vm.inPlaceHost = outerInPlace;
 				slots = vm.regs.slots;
-				if (hostRaised()) slow = true;
+				if (hostRaised() || vm.halted) slow = true;
 				break;
 			}
 			case RaiserOpcode.CallClosureTyped: {
@@ -4593,7 +4594,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 			const ta = retag(OPERAND_KINDS[k], ((word >> 8) & 65535) as int32, func.regOps);
 			const tb = placed ? retag(laidOutKind(OPERAND_KINDS[k + 1]), func.code[pc].b as int32, func.regOps) : retag(OPERAND_KINDS[k + 1], ((word >> 24) & 65535) as int32, func.regOps);
 			const tc = placed ? retag(laidOutKind(OPERAND_KINDS[k + 2]), func.code[pc].c as int32, func.regOps) : retag(OPERAND_KINDS[k + 2], ((word >> 40) & 65535) as int32, func.regOps);
-			if (op == RaiserOpcode.CallHost && hostRaised()) {
+			if (op == RaiserOpcode.CallHost && (hostRaised() || vm.halted)) {
 				vmFinishHostRaise(vm);
 				if (vm.halted) { vmNoteSite(vm, func, pc); break; }
 			} else if (vmStepHeap(vm, op, ta, tb, tc, func, pc)) {
@@ -7066,6 +7067,20 @@ export function hostArgBits(vm: RaiserVM, i: int32): int64 {
 	const v = getDyn(vm, t);
 	if (v.kind == RaiserValueKind.Nil) refuseHostArg(vm, i, "a word, got nil");
 	return v.kind == RaiserValueKind.Float ? msFloat64Bits(v.floatVal) : v.intVal;
+}
+
+// The class type a call site names in the Word argument `i`: the 1-based operand NewObject carries, an entry of the calling function's table.
+export function hostClassType(vm: RaiserVM, i: int32): RaiserClassType {
+	const site: Cursor<RaiserFunction> = vm.mod.functions[vm.funcIdx];
+	const operand = hostArgInt(vm, i);
+	if (operand < 1 || operand > (site.classTypes.length as int64)) throw new Error(`internal: the host function '${_inPlaceHostNames[vm.inPlaceHost]}' names class type ${operand - 1} of the ${site.classTypes.length} of ${site.name}`);
+	return site.classTypes[(operand - 1) as number];
+}
+
+// A runtime fatal the way `msMapFatal` ends a program: the message on stderr, then an abrupt exit 2 no catch can see.
+export function hostFatalExit(vm: RaiserVM, message: string): void {
+	writeStderr(`fatal error: ${message}\n`);
+	finishProgram(vm, raiserInt(2), true);
 }
 
 export function hostArgIsFloat(vm: RaiserVM, i: int32): boolean {
