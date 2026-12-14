@@ -6824,7 +6824,7 @@ resetLiftedOps();
 			const fresh = freshResults[freshSlots[ei]];
 			fresh.slot = ei as int32;
 			const taken = stored.get(job.modPath);
-			if (taken != null && fresh.completed && fresh.failure == "" && fresh.output.errors.length == 0 && (hashContent(fresh.output.code) != taken.textHash || `${fresh.output.code.byteLength}` != taken.textBytes || fresh.output.hasDatInit != taken.hasDatInit || fresh.output.hasInit != taken.hasInit || fresh.output.hasDeinit != taken.hasDeinit || fresh.output.immortalizes != taken.immortalizes)) {
+			if (taken != null && fresh.completed && fresh.failure == "" && fresh.output.errors.length == 0 && (hashContent(fresh.output.code) != taken.textHash || `${fresh.output.code.byteLength}` != taken.textBytes || fresh.output.hasDatInit != taken.hasDatInit || fresh.output.hasInit != taken.hasInit || fresh.output.hasDeinit != taken.hasDeinit || fresh.output.immortalizes != taken.immortalizes || fresh.output.testsErrorFlag != taken.testsErrorFlag)) {
 				throw new Error(`internal: ${job.modPath} took its stored C record, and emitting it gives other C (${hashContent(fresh.output.code)} ${fresh.output.code.byteLength} bytes, the record ${taken.textHash} ${taken.textBytes})`);
 			}
 			emissionResults.push(fresh);
@@ -6844,6 +6844,7 @@ resetLiftedOps();
 			reused.output.hasInit = record.hasInit;
 			reused.output.hasDeinit = record.hasDeinit;
 			reused.output.immortalizes = record.immortalizes;
+			reused.output.testsErrorFlag = record.testsErrorFlag;
 		} else {
 			reused.output = copyModuleOutput(session.emitMemos.get(job.modPath)!.output);
 		}
@@ -6919,6 +6920,7 @@ resetLiftedOps();
 			m.hasInit = out.hasInit;
 			m.hasDeinit = out.hasDeinit;
 			m.immortalizes = out.immortalizes;
+			m.testsErrorFlag = out.testsErrorFlag;
 			m.reads = out.reads.slice();
 			m.readsRecorded = emitReadsOn();
 			if (m.readsRecorded) {

@@ -15,9 +15,9 @@ import { placedInstanceOf } from "../../checker/instantiate";
 import { TypeInfoKind } from "../../codegen/c/context";
 import { flowStart, flowStop, flowTally, flowAddMs } from "../flows";
 
-// A module's emitted C beside its lowered unit: the text, its digest, its content hash and byte length (which name its object), the four init flags the dispatcher reads, the unit key it was emitted from and the emission reads that text took.
+// A module's emitted C beside its lowered unit: the text, its digest, its content hash and byte length (which name its object), the five init flags the dispatcher reads, the unit key it was emitted from and the emission reads that text took.
 // The inline bodies other modules copy stay in the unit of the same key, which a later reader decodes on demand.
-const EMITTED_MAGIC = "MSE2";
+const EMITTED_MAGIC = "MSE3";
 
 // "" writes nothing; any other value writes a record per module after C emission, beside the units of MSC_LOWER_UNITS in rw or write mode.
 export function emittedMode(): string {
@@ -33,6 +33,7 @@ export class EmittedToWrite {
 	hasInit: boolean = false;
 	hasDeinit: boolean = false;
 	immortalizes: boolean = false;
+	testsErrorFlag: boolean = false;
 	reads: string[] = [];
 	readsRecorded: boolean = false;
 	program: Node = null as unknown as Node;
@@ -48,6 +49,7 @@ export class EmittedRecord {
 	hasInit: boolean = false;
 	hasDeinit: boolean = false;
 	immortalizes: boolean = false;
+	testsErrorFlag: boolean = false;
 	inlineUnit: string = "";
 	readsRecorded: boolean = false;
 	readsId: string = "";
@@ -78,7 +80,7 @@ function headerLines(modPath: string, guard: LoweredGuard): string[] {
 
 function encodeRecord(m: EmittedToWrite, guard: LoweredGuard): string {
 	const lines = headerLines(m.modPath, guard);
-	lines.push(`F\t${flag(m.hasDatInit)}${flag(m.hasInit)}${flag(m.hasDeinit)}${flag(m.immortalizes)}`);
+	lines.push(`F\t${flag(m.hasDatInit)}${flag(m.hasInit)}${flag(m.hasDeinit)}${flag(m.immortalizes)}${flag(m.testsErrorFlag)}`);
 	lines.push(`U\t${m.key}`);
 	lines.push(`P\t${flag(m.readsRecorded)}\t${loweredTextId(readsText(m.reads))}\t${m.reads.length}`);
 	for (const row of m.reads) {
@@ -115,12 +117,13 @@ export function writeEmittedRecords(dir: string, mods: EmittedToWrite[], config:
 }
 
 function flagsOf(text: string, rec: EmittedRecord): boolean {
-	if (text.length != 4) return false;
-	for (let i = 0; i < 4; i += 1) if (text.charAt(i) != "0" && text.charAt(i) != "1") return false;
+	if (text.length != 5) return false;
+	for (let i = 0; i < 5; i += 1) if (text.charAt(i) != "0" && text.charAt(i) != "1") return false;
 	rec.hasDatInit = text.charAt(0) == "1";
 	rec.hasInit = text.charAt(1) == "1";
 	rec.hasDeinit = text.charAt(2) == "1";
 	rec.immortalizes = text.charAt(3) == "1";
+	rec.testsErrorFlag = text.charAt(4) == "1";
 	return true;
 }
 
