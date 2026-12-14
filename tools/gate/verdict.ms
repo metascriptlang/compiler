@@ -12,6 +12,7 @@ export interface Lane {
 	xpass: number;
 	timed: Timed[];
 	unreadTimes: string[];
+	explained: Map<string, string[]>;
 }
 
 export interface Timed {
@@ -42,6 +43,44 @@ export function between(line: string, head: string, tail: string): string | null
 	return end < 0 ? null : line.substring(head.length, end);
 }
 
+// hcr's cases are all named hcr…, so a `FAIL <check>: <case>: …` line naming none is the IC runner's, printed inside an IC
+// oracle's output, and its red is `<check>: <case>`, which reruns in seconds where the oracle takes 15-22 min
+export function icRed(line: string): string | null {
+	if (!line.startsWith("FAIL ") || line.startsWith("FAIL hcr")) return null;
+	const first = line.indexOf(": ", 5);
+	const second = first < 0 ? -1 : line.indexOf(":", first + 2);
+	return second < 0 ? null : line.substring(5, second);
+}
+
+export function isIcOracle(red: string): boolean {
+	return red.startsWith("hcrIcOracle");
+}
+
+// An IC oracle's red is explained by the IC FAIL lines its own output printed, when that output ran to the IC runner's
+// summary on those failures alone; an oracle red with no such line, or with any other failure signal, is not
+function oracleExplanations(lines: string[]): Map<string, string[]> {
+	const explained = new Map<string, string[]>();
+	let ic: string[] = [];
+	let summed = false;
+	let clean = true;
+	for (const line of lines) {
+		const own = icRed(line);
+		if (own != null) {
+			if (!ic.includes(own)) ic.push(own);
+			continue;
+		}
+		if (line.startsWith("ic: ") && line.includes(" failed")) summed = true;
+		if (line.startsWith("TIMEOUT after ") || line.startsWith("(exit 137)") || line.startsWith("(exit 143)") || line.includes("no result")) clean = false;
+		if (!line.startsWith("ok   hcr") && !line.startsWith("FAIL hcr")) continue;
+		const oracle = line.startsWith("FAIL ") ? between(line, "FAIL ", ":") : null;
+		if (oracle != null && isIcOracle(oracle) && ic.length > 0 && summed && clean) explained.set(oracle, ic);
+		ic = [];
+		summed = false;
+		clean = true;
+	}
+	return explained;
+}
+
 export function redsOf(lane: string, lines: string[], top: string): string[] {
 	const reds: string[] = [];
 	let file = "";
@@ -59,7 +98,9 @@ export function redsOf(lane: string, lines: string[], top: string): string[] {
 			const mark = line.indexOf("✗ FAIL ");
 			const close = line.indexOf("]", mark);
 			if (mark >= 0 && close > mark && line.substring(0, mark).trim() == "") red = line.substring(mark + 7, close + 1);
-		} else if (lane == "guard" || lane == "hcr" || lane == "lsp") {
+		} else if (lane == "hcr") {
+			red = icRed(line) ?? between(line, "FAIL ", ":");
+		} else if (lane == "guard" || lane == "lsp") {
 			red = between(line, "FAIL ", ":");
 		} else if (lane == "toolchain") {
 			if (line.startsWith("FAIL matrix ")) red = line.substring(12);
@@ -133,6 +174,7 @@ export function rerunsWholeLane(lane: string): boolean {
 export function rerunJudges(lane: string, red: string, changed: string[]): boolean {
 	if (red.endsWith("no result") || red.includes("no named failure") || red == "timed out" || red.startsWith("setup:") || red.startsWith("self-host: ") || red.startsWith("wasmmix setup: ")) return false;
 	if (lane == "wasmmix" && red.endsWith(".ms")) return false;
+	if (lane == "hcr" && isIcOracle(red)) return false;
 	const subject = subjectOf(lane, red);
 	if (subject == "" || (!rerunsWholeLane(lane) && (subject.includes(",") || subject.includes(";")))) return false;
 	return !changed.some((path: string): boolean => path.includes(subject));
@@ -291,7 +333,7 @@ export function addLog(lanes: Lane[], entry: string, content: string, top: strin
 	const lines = plain(content).split("\n");
 	let lane = lanes.find((l: Lane): boolean => l.name == name);
 	if (lane == null) {
-		lane = { name, reds: [], secs: 0, passed: 0, cases: 0, counted: false, xpass: 0, timed: [], unreadTimes: [] };
+		lane = { name, reds: [], secs: 0, passed: 0, cases: 0, counted: false, xpass: 0, timed: [], unreadTimes: [], explained: new Map<string, string[]>() };
 		lanes.push(lane);
 	}
 	const rc = trailer(lines, "RC");
@@ -305,6 +347,7 @@ export function addLog(lanes: Lane[], entry: string, content: string, top: strin
 		lane.counted = true;
 	}
 	lane.xpass += xpassOf(content.split("\n"));
+	if (name == "hcr") for (const [oracle, ic] of oracleExplanations(lines)) lane.explained.set(oracle, ic);
 	if (name == "tests") {
 		for (const line of lines) {
 			if (!line.startsWith("TESTTIME\t")) continue;
@@ -404,6 +447,12 @@ export function judge(lane: Lane, known: Map<string, string[]>, changed: string[
 		}
 		if (why == null) owed.push(red);
 		else others.push(`${red} (${why})`);
+	}
+	for (const red of owed.slice()) {
+		const ic = lane.explained.get(red);
+		if (ic == null || !ic.every((one: string): boolean => others.some((other: string): boolean => other.startsWith(`${one} (`)))) continue;
+		owed.splice(owed.indexOf(red), 1);
+		others.push(`${red} (its IC failures ${ic.join(", ")} are not the slice's)`);
 	}
 	return {
 		reds, fresh, owed, others,
