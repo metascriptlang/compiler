@@ -54,17 +54,19 @@ function client(port: int32): boolean {
 	return false;
 }
 
-const server = createServer((req: HttpRequest, res: ServerResponse): void => {
+function detachAndRead(req: HttpRequest, res: ServerResponse): void {
 	const fd = res.detach();
 	send(fd, "HTTP/1.1 101 Switching Protocols\r\n\r\n");
 	readOnce(fd);
-});
+}
+
+const server = createServer(detachAndRead);
 server.keepAliveTimeout = 0;
 const port = freePort();
 const l = server.listen("127.0.0.1", port);
 if (!l.ok) throw new Error(l.error.message);
 const c = spawn(() => client(port));
 const timer = setInterval(() => { if (lockedRead(done, (v: int32): int32 => v) > 0) stop(server); }, 5);
-serveConcurrent(server, 1);
+serveConcurrent(server, detachAndRead, 1);
 clearInterval(timer);
 console.log(`client saw 101: ${await c}`);

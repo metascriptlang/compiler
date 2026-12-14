@@ -2,7 +2,7 @@
 
 Each table is one `src/bench/run.sh http 3` run: the median of three runs per arm, each run itself the median of
 three rounds of at least 250 ms. `candidate` is the std/http server on the C backend built `--release`, serving on one
-thread (`serveConcurrent(server, 1)`); `node` is a `node:http` server, also one thread. The command:
+thread (`serveConcurrent(server, handle, 1)`); `node` is a `node:http` server, also one thread. The command:
 
 ```
 ~/metascript/.gate-host/run-remote.sh <host flags> -- sh -c 'cp "$(command -v msc)" builder && \

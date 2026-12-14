@@ -82,7 +82,7 @@ function syncServer(): void {
 	const port = listenFree(server);
 	const c = spawn(() => exchange(port));
 	const timer = setInterval(() => { if (servedCount() >= 2) stop(server); }, 5);
-	serveConcurrent(server, 2);
+	serveConcurrent(server, reply, 2);
 	clearInterval(timer);
 	console.log(`sync: ${await c}`);
 }

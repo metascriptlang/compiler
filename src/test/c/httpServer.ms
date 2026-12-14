@@ -51,13 +51,15 @@ import { HttpRequest, ServerResponse } from "std/http";
 import { createServer, sendText, serveConcurrent } from "std/http/server";
 import { cpuCount } from "std/os";
 
+function onRequest(req: HttpRequest, res: ServerResponse): void {
+	sendText(res, "ok");
+}
+
 function main(): void {
-	const server = createServer((req: HttpRequest, res: ServerResponse): void => {
-		sendText(res, "ok");
-	});
+	const server = createServer(onRequest);
 	const lr = server.listen("127.0.0.1", 9999);
 	if (!lr.ok) { return; }
-	serveConcurrent(server, cpuCount());
+	serveConcurrent(server, onRequest, cpuCount());
 }
 `;
 	const c = compileToCWithStd(src);
@@ -109,13 +111,15 @@ import { HttpRequest, ServerResponse } from "std/http";
 import { createServer, sendJson, serveConcurrent } from "std/http/server";
 import { cpuCount } from "std/os";
 
+function onRequest(req: HttpRequest, res: ServerResponse): void {
+	sendJson(res, req.bodyText());
+}
+
 function main(): void {
-	const server = createServer((req: HttpRequest, res: ServerResponse): void => {
-		sendJson(res, req.bodyText());
-	});
+	const server = createServer(onRequest);
 	const lr = server.listen("127.0.0.1", 9999);
 	if (!lr.ok) { return; }
-	serveConcurrent(server, cpuCount());
+	serveConcurrent(server, onRequest, cpuCount());
 }
 `;
 	const c = compileToCWithStd(src);

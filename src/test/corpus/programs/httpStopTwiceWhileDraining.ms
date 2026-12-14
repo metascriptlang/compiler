@@ -106,7 +106,7 @@ function stopTwice(): void {
 	const port = freePort();
 	server.listen("127.0.0.1", port);
 	const timer = setInterval(() => { if (servedCount() >= 4) { stop(server); stop(server); } }, 5);
-	round("stop twice 4 threads", port, (): void => { serveConcurrent(server, 4); });
+	round("stop twice 4 threads", port, (): void => { serveConcurrent(server, handle, 4); });
 	clearInterval(timer);
 	console.log(`stop twice 4 threads: served=${servedCount()} running=${server.running}`);
 }

@@ -73,7 +73,7 @@ client.closeStdin();
 const timer = setInterval(() => {
 	if (stopAsked() || client.wait(0).ok) stop(server);
 }, 5);
-serveConcurrent(server, 1);
+serveConcurrent(server, handle, 1);
 clearInterval(timer);
 
 let rows = "";

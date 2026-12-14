@@ -61,18 +61,20 @@ function concurrentClient(port: int32): int32 {
 	return 0;
 }
 
-const concurrent = createServer((req: HttpRequest, res: ServerResponse): void => {
+function detachAndHold(req: HttpRequest, res: ServerResponse): void {
 	const fd = res.detach();
 	send(fd, "HTTP/1.1 101 Switching Protocols\r\n\r\n");
 	lockedUpdate(held, (h: int32): int32 => fd);
-});
+}
+
+const concurrent = createServer(detachAndHold);
 concurrent.keepAliveTimeout = 200;
 concurrent.address = "127.0.0.1";
 const concurrentPort = freePort();
 concurrent.port = concurrentPort;
 const c = spawn(() => concurrentClient(concurrentPort));
 const timer = setInterval(() => { if (lockedRead(waited, (w: boolean): boolean => w)) stop(concurrent); }, 5);
-serveConcurrent(concurrent, 1);
+serveConcurrent(concurrent, detachAndHold, 1);
 clearInterval(timer);
 const heldFd = lockedRead(held, (h: int32): int32 => h);
 setBlocking(heldFd);

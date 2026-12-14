@@ -94,7 +94,7 @@ function syncTwo(): void {
 	const a = spawn(() => slowGet(port, 6000000));
 	const b = spawn(() => slowGet(port, 6000000));
 	const timer = setInterval(() => { if (servedCount() >= 2) stop(server); }, 5);
-	serveConcurrent(server, 2);
+	serveConcurrent(server, handle, 2);
 	clearInterval(timer);
 	console.log(`sync two clients: ${await a} | ${await b}`);
 	console.log(`sync two clients: served=${servedCount()} running=${server.running}`);

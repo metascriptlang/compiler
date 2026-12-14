@@ -124,7 +124,7 @@ function round(threads: int32): void {
 	const w = spawn(() => watchdog(`serveConcurrent(threads=${threads})`));
 	const c = spawn(() => client(port));
 	const timer = setInterval(() => { if (servedCount() >= 3) stop(server); }, 5);
-	serveConcurrent(server, threads);
+	serveConcurrent(server, handle, threads);
 	clearInterval(timer);
 	await c;
 	lockedUpdate(finished, (d: Done): Done => { return { done: true }; });

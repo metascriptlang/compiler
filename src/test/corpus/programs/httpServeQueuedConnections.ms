@@ -87,7 +87,7 @@ function queuedTwo(): void {
 	const c = spawn(() => sequential(port));
 	const timer = setInterval(() => { if (servedCount() >= 2) stop(server); }, 5);
 	settle();
-	serveConcurrent(server, 2);
+	serveConcurrent(server, handle, 2);
 	clearInterval(timer);
 	console.log(`queued 2 threads: ${await c}`);
 	console.log(`queued 2 threads: served=${servedCount()} running=${server.running}`);
@@ -108,7 +108,7 @@ function queuedFour(): void {
 	const port = freePort();
 	server.listen("127.0.0.1", port);
 	const timer = setInterval(() => { if (servedCount() >= 4) stop(server); }, 5);
-	burst("queued 4 threads", port, (): void => { serveConcurrent(server, 4); });
+	burst("queued 4 threads", port, (): void => { serveConcurrent(server, handle, 4); });
 	clearInterval(timer);
 	console.log(`queued 4 threads: served=${servedCount()} running=${server.running}`);
 }

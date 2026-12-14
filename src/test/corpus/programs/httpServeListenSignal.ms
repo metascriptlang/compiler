@@ -114,7 +114,7 @@ function abortedRound(): void {
 	const w = spawn(() => watchdog("serveConcurrent"));
 	const c = spawn(() => client(port));
 	const timer = setInterval(() => { if (servedCount() >= 2) controller.abort("enough"); }, 5);
-	serveConcurrent(server, 2);
+	serveConcurrent(server, handle, 2);
 	clearInterval(timer);
 	await c;
 	endRound();
@@ -143,7 +143,7 @@ function abortedBeforeServe(): void {
 	const controller = new AbortController();
 	controller.abort("early");
 	server.listen("127.0.0.1", freePort(), { signal: controller.signal });
-	serveConcurrent(server, 2);
+	serveConcurrent(server, handle, 2);
 	console.log(`aborted before serve: served=${servedCount()} running=${server.running}`);
 }
 
