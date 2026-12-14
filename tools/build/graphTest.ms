@@ -197,7 +197,7 @@ test "the build lane compiles two generations and leaves the third to its check"
 		line.includes(" build ") && line.includes("/src/index.ms --output="),
 	);
 	assert compiles.length == 2, ran.value;
-	assert !ran.value.includes("out/stage3"), ran.value;
+	assert !ran.value.includes("out/gen3"), ran.value;
 }
 
 test "a third generation that does not build is a named self-host red" {

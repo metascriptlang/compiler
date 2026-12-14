@@ -1,5 +1,5 @@
 import { chmod, ensureDir, readFileBytes, remove, writeFile, writeFileBytes } from "std/fs";
-import { dirname, join } from "std/fs/path";
+import { basename, dirname, join } from "std/fs/path";
 import { argv, cwd, execFileCapture, exit } from "std/process";
 
 function generation(path: string): Result<Buffer, string> {
@@ -17,7 +17,7 @@ function sameBytes(gen2: Buffer, otherPath: string): Result<boolean, string> {
 }
 
 function buildGen3(next: string[], gen2Path: string): Result<string, string> {
-	const gen3Path = join(cwd(), `out/stage3${gen2Path.endsWith(".exe") ? ".exe" : ""}`);
+	const gen3Path = join(join(cwd(), "out/gen3"), basename(gen2Path));
 	ensureDir(dirname(gen3Path));
 	remove(gen3Path);
 	const built = execFileCapture(next[0], next.slice(1).concat([`--output=${gen3Path}`]));
