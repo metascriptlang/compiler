@@ -2,8 +2,9 @@
 //
 // INVARIANT (ULTRALOCK V0, V7): eight actors and eight spawns store, copy, push, splice and release a
 //   deep-Readonly class graph, a value reached from it, a Readonly struct, a Sendable function, a
-//   const-frozen struct holding one and an Unowned<Readonly<T>> edge to it; every op takes the Ro flavor
-//   and skips the immortal header, so no thread writes it, === holds and the ledger stays balanced.
+//   const-frozen struct holding one and an Unowned<Readonly<T>> edge to it, and spawns return a value reached
+//   from it and the Sendable function; every op, a result's disown included, takes the Ro flavor and skips
+//   the immortal header, so no thread writes it, === holds and the ledger stays balanced.
 //
 // WHAT IT CATCHES: a choice point that reaches the const with a plain op: TSan reports the header write,
 //   and the ledger build aborts with PLAIN RC OP ON IMMORTAL.
@@ -67,6 +68,9 @@ async function main(): Promise<void> {
 		const tasks: Promise<Readonly<Node> | null>[] = [];
 		for (let i = 0; i < 8; i += 1) tasks.push(spawn((): Readonly<Node> | null => EMPTY.next));
 		for (const t of tasks) { if ((await t) !== EMPTY.next) total = -1; }
+		const fns: Promise<Sendable<Handler>>[] = [];
+		for (let i = 0; i < 8; i += 1) fns.push(spawn((): Sendable<Handler> => F));
+		for (const f of fns) { const g = await f; if (g(1) != 8) total = -1; }
 	}
 	let same = 0;
 	for (const a of actors) { if (await a.same()) same += 1; }
