@@ -28,6 +28,10 @@ export function namesStruct(n: Node): boolean {
 	return n.kind == NodeKind.Identifier && typeKind(n) == TypeKind.Struct;
 }
 
+export function isTupleType(n: Node): boolean {
+	return n.kind == NodeKind.TypeGeneric && typeKind(n) == TypeKind.Tuple;
+}
+
 export function bitSetMember(n: Node): Node | null {
 	if (n.kind != NodeKind.TypeGeneric || typeKind(n) != TypeKind.Set) return null;
 	return implementationOf((n as TypeGenericData).typExprArgs[0]);

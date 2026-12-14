@@ -1647,7 +1647,7 @@ export function promiseAllShape(inner: Readonly<Type | null>): PromiseAllShape {
 	return match (inner.kind) {
 		TypeKind.Enum => PromiseAllShape.Integer,
 		TypeKind.Ref | TypeKind.Ptr | TypeKind.Borrow | TypeKind.Cursor | TypeKind.Var
-			| TypeKind.Array | TypeKind.SizedArray | TypeKind.Span => PromiseAllShape.None,
+			| TypeKind.SizedArray | TypeKind.Span => PromiseAllShape.None,
 		TypeKind.Union => unwrapRefNullUnion(inner) != null ? PromiseAllShape.None : PromiseAllShape.Boxed,
 		_ => PromiseAllShape.Boxed,
 	};
@@ -1969,7 +1969,8 @@ function gateFlaglessUnknown(g: CGen, t: Readonly<Type>): void {
 
 function typeInfoFlags(info: Readonly<CTypeInfoDemand>): string {
 	if (info.kind == TypeInfoKind.ArcCell) return "MS_TYPE_FLAG_ATOMIC";
-	return info.subject != null && info.subject.typeFlags.has(TypeFlag.ArityAdapter) ? "MS_TYPE_FLAG_ARITY_ADAPTER" : "0";
+	if (info.subject != null && info.subject.typeFlags.has(TypeFlag.ArityAdapter)) return "MS_TYPE_FLAG_ARITY_ADAPTER";
+	return info.subject != null && runtimeClassSym(info.subject) != null ? "MS_TYPE_FLAG_CLASS" : "0";
 }
 
 export function getTypeDesc(g: CGen, t: Readonly<Type | null>): string {
@@ -2978,6 +2979,7 @@ function genTupleType(g: CGen, t: Readonly<Type>): string {
 		addLine(b, `${fieldDescs[i]} _${i};`);
 		i += 1;
 	}
+	if (fieldDescs.length == 0) addLine(b, "char dummy;");
 	b.indent -= 1;
 	addLine(b, "};");
 	addLine(b, "#endif");

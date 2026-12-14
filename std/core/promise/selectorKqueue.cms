@@ -7,6 +7,7 @@ when (macos || ios || freebsd) {
 	@include("unistd.h");
 	@include("errno.h");
 	@include("stdlib.h");
+	@include("runtime/core/cloexec.h");
 
 	extern struct ReadyEvent from "msReadyEvent" {
 		fd: int32;
@@ -44,6 +45,7 @@ when (macos || ios || freebsd) {
 	extern const MS_EVENT_ERROR: uint32;
 
 	extern function kqueue(): int32;
+	extern function msCloexecOrClose(fd: int32): int32;
 	extern function kevent(kq: int32, changes: Ptr<Kevent> | null, nchanges: int32, events: Ptr<Kevent> | null, nevents: int32, timeout: Ptr<Timespec> | null): int32;
 	extern function EV_SET(ref kev: Kevent, ident: uint64, filter: int32, flags: int32, fflags: uint32, data: int64, udata: Ptr<void> | null): void;
 	extern function close(fd: int32): int32;
@@ -62,7 +64,7 @@ when (macos || ios || freebsd) {
 
 	@exportName("msSelectorCreate")
 	function selectorCreate(): Ptr<Selector> | null {
-		const kqfd = kqueue();
+		const kqfd = msCloexecOrClose(kqueue());
 		if (kqfd < 0) return null;
 		const sel = msMemAlloc(sizeof Selector as uint64) as Ptr<Selector>;
 		sel.kqfd = kqfd;

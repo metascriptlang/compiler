@@ -10,11 +10,18 @@ import { Node, NodeKind, Type, TypeKind, CallExprData, OutExprData, HiddenDerefD
 import { TransformContext } from "../context";
 import { mapChildren } from "../walker";
 import { makeHiddenDeref, makeHiddenAddr } from "../util";
-import { hasFlag, SymbolFlag } from "../../checker/symbol";
+import { hasFlag, SymbolFlag, overloadWinner } from "../../checker/symbol";
 import { isVarType, calleeFormals } from "../lowering/jsVarParamLower";
 
 function isGeneratedOp(n: Node): boolean {
 	return n.resolvedSym != null && hasFlag(n.resolvedSym, SymbolFlag.GeneratedOp);
+}
+
+// A `from "&name"` extern takes the address of its first argument at the call, which is the implicit
+// ADDR a Var first formal asks for: taking it here too would pass the address of an address.
+function externTakesReceiverAddress(d: CallExprData): boolean {
+	const sym = d.callee.resolvedSym;
+	return sym != null && overloadWinner(sym, d.resolvedOverloadIdx).nativeName.startsWith("&");
 }
 
 function readsThroughPointer(t: Type): boolean {
@@ -41,6 +48,17 @@ function isForwardingVarIdent(n: Node): boolean {
 	// checker-typed user idents always carry nodeType, so null means synthetic.
 	if (n.nodeType == null) return true;
 	return isVarType(n.nodeType);
+}
+
+function isHeapArray(t: Type | null): boolean {
+	return t != null && t.kind == TypeKind.Ref && t.typeReturn != null && t.typeReturn.kind == TypeKind.Array;
+}
+
+// A `T[]` bound to a `ref Vec<T>` formal passes its payload: addr(deref(arg)) is the pointer
+// the Ref already holds (Reference takeImplicitAddr: nkDerefExpr returns n[0]).
+function takeArrayPayload(arg: Node, formal: Type): Node | null {
+	if (formal.typeReturn == null || formal.typeReturn.kind != TypeKind.Array || !isHeapArray(arg.nodeType)) return null;
+	return makeHiddenAddr(makeHiddenDeref(visit(arg), arg.location), arg.location);
 }
 
 function takeImplicitAddr(arg: Node): Node {
@@ -78,12 +96,13 @@ function visit(node: Node): Node {
 		const d = node.data as CallExprData;
 		d.callee = visit(d.callee);
 		const formals = calleeFormals(d);
+		const addressedByNative = externTakesReceiverAddress(d);
 		let i = 0;
 		while (i < d.arguments.length) {
 			const a = d.arguments[i];
-			const varFormal = formals != null && i < formals.length && isVarType(formals[i]);
+			const varFormal = formals != null && i < formals.length && isVarType(formals[i]) && !(i == 0 && addressedByNative);
 			if (a != null) {
-				d.arguments[i] = varFormal ? takeImplicitAddr(a) : visit(a);
+				d.arguments[i] = varFormal ? (takeArrayPayload(a, formals[i]) ?? takeImplicitAddr(a)) : visit(a);
 			}
 			i += 1;
 		}

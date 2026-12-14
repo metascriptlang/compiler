@@ -142,6 +142,7 @@ export enum RoutineFlag {
 	Override,
 	Inline,
 	NoInline,
+	Weak,
 	ImplicitDerivedConstructor,
 }
 
@@ -239,6 +240,7 @@ export function decodeRoutineFlags(text: string): BitSet<RoutineFlag> {
 			"noinline" => { set = set.incl(RoutineFlag.NoInline); }
 			"implicitDerivedConstructor" => { set = set.incl(RoutineFlag.ImplicitDerivedConstructor); }
 			"template" => { set = set.incl(RoutineFlag.Template); }
+			"weak" => { set = set.incl(RoutineFlag.Weak); }
 			"gen:" => { set = set.incl(RoutineFlag.Generic); }
 			"ext:" | "sext:" | "out:" | "ref:" | "sink:" => {}
 			_ => {

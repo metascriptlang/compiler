@@ -10,7 +10,7 @@ import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, M
 import { MemKind, VmPlacement, NOT_MAYBE } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, structPlacementFits, isScalarClass } from "./layout";
 import { raiserPackedEligible, raiserCountedBlockEligible, raiserStructSlotUnion } from "../../analyzer/classify";
-import { RaiserValue, RaiserValueKind, createClassType, setClassPlacement, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS } from "../../raiser/value";
+import { RaiserValue, RaiserValueKind, createClassType, setClassPlacement, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS, ARITY_ADAPTER_LAYOUT } from "../../raiser/value";
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
 import { createNameSet } from "../../transform/context";
 import { canFormAcycle } from "../../transform/cycles";
@@ -62,6 +62,12 @@ function copyPlan(s: RaiserCompState, valueType: Readonly<Type | null>): int32 {
 		const repr = valueCopyRepr(valueType);
 		if (repr != valueType) return copyPlan(s, repr);
 		if (valueType.typeReturn != null && valueType.typeReturn.kind == TypeKind.Union) return copyPlan(s, valueType.typeReturn);
+	}
+	if (valueType != null && valueType.kind == TypeKind.GenericInstance) {
+		const peeled = peelTransparentInstance(valueType);
+		const body = peeled.kind == TypeKind.Ref && peeled.typeReturn != null
+			&& (peeled.typeReturn.kind == TypeKind.Array || peeled.typeReturn.kind == TypeKind.SizedArray) ? peeled.typeReturn : peeled;
+		if (body != valueType) return copyPlan(s, body);
 	}
 	if (valueType == null) return -1;
 	const byShape = compilingChunk();
@@ -398,6 +404,11 @@ function isValueStruct(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Struct && !t.typeFlags.has(TypeFlag.IsMaybe);
 }
 
+function isArityAdapterEnv(t: Type | null): boolean {
+	const env = t != null && t.kind == TypeKind.Ref ? t.typeReturn : t;
+	return env != null && env.typeFlags.has(TypeFlag.ArityAdapter);
+}
+
 // `laid` is the type `fields` and `kinds` come from, so the cell's placement and slot flags are the ones a slot
 // opcode on that type carries; `t` names the value's own type, whose hooks the cell runs.
 export function structShapeOperand(s: RaiserCompState, t: Type | null, laid: Type | null, fields: string[], kinds: RaiserRegClass[]): int32 {
@@ -406,7 +417,7 @@ export function structShapeOperand(s: RaiserCompState, t: Type | null, laid: Typ
 	const destroyOp = held != null && body != null && (body.kind != TypeKind.Union || userHookOf(held, AttachedOp.AttachedDestructor) != null) ? getOpByKey(held, AttachedOp.AttachedDestructor) : null;
 	if (fields.length == 0 && destroyOp == null) return 0;
 	const tagged = fields.length == 0 && body != null && body.kind == TypeKind.Union;
-	const classType = tagged ? createClassType("", -1, [], [TAG_FIELD, VALUE_FIELD], [RaiserRegClass.Word, RaiserRegClass.Dyn]) : createClassType(isClosureValue(t) ? CLOSURE_LAYOUT : "", -1, [], fields, kinds);
+	const classType = tagged ? createClassType("", -1, [], [TAG_FIELD, VALUE_FIELD], [RaiserRegClass.Word, RaiserRegClass.Dyn]) : createClassType(isClosureValue(t) ? CLOSURE_LAYOUT : isArityAdapterEnv(t) ? ARITY_ADAPTER_LAYOUT : "", -1, [], fields, kinds);
 	if (!tagged) {
 		const placement = slotPlacementOf(s, laid, kinds);
 		if (placement != null) setClassPlacement(classType, placement, placedMaybeValues(s, laid, placement));

@@ -14,6 +14,7 @@
 
 import { Node, NodeKind, Type, BinaryExprData, UnaryExprData, MemberExprData, StringLiteralData } from "../../ast/node";
 import { foldConstantExpression, foldBinaryLiterals, foldUnaryLiteral, foldConstInitializer, foldConstAggregateLeaves } from "../../checker/constFold";
+import { booleanType, getMinArity, int32Type } from "../../checker/types";
 import { declaresUserHook } from "../../checker/instantiate";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";

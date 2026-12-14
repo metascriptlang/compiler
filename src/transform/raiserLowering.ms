@@ -9,20 +9,21 @@ import { walkNode } from "./walker";
 import { pickWhenRaiser } from "./lowering/whenRaiserPick";
 import { WriteSummaries } from "../analyzer/writeEffects";
 import { CheckerContext } from "../checker/context";
-import { createTransformContextWithChecker, TransformContext } from "./context";
+import { createTransformContextWithChecker, TransformContext, ModuleFact } from "./context";
 import { lowerStaticInit } from "./lowering/staticLower";
 import { lowerEnumNames, lowerArrayLengthAssign } from "./native/builtinLower";
 import { lowerEchoSpreadsRaiser } from "./native/debugLower";
 import { lowerEnumToString } from "./native/enumToStringLower";
 import { lowerDefer } from "./lowering/deferLower";
 import { lowerConstFold } from "./coercion/constantFolding";
+import { lowerTupleLength } from "./coercion/tupleLength";
 import { lowerImplicitConv } from "./coercion/implicitConvLower";
 import { unwrapMaybe } from "./native/maybeUnwrap";
 import { lowerOptionalChain } from "./coercion/optionalChain";
 import { lowerNullishCoalesce } from "./coercion/nullishCoalesce";
 import { lowerTypeCoercion } from "./coercion/typeCoercion";
 import { lowerRestParams } from "./lowering/restParamLower";
-import { lowerDestructuring } from "./desugar/destructuringLower";
+import { lowerDestructuring, lowerMethodDestructuring } from "./desugar/destructuringLower";
 import { eraseVoidParamReads } from "./desugar/voidBindLower";
 import { lowerForLoop } from "./lowering/forLoopLower";
 import { lowerForOf } from "./lowering/forOfLower";
@@ -70,6 +71,7 @@ import { lowerAwaitSpill } from "./lowering/awaitSpill";
 import { lowerMethodDispatch } from "./lowering/methodDispatchLower";
 import { CallInlining, lowerCallInline } from "./lowering/iterInline";
 import { flowAddMs } from "../compiler/flows";
+import { collectFacts } from "./moduleFacts";
 
 export function transformForRaiser(program: Node, checkerCtx: CheckerContext, placed: boolean = false, namesEnums: boolean = true, liftTables: WriteSummaries | null = null, rangeChecks: boolean = true, inlining: CallInlining = new CallInlining([])): Node {
 	const outer = enterCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
@@ -95,13 +97,16 @@ function dropUnionTextMemberTexts(program: Node): Node {
 }
 
 function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, namesEnums: boolean, inlining: CallInlining): Node {
+	const facts = collectFacts(program);
 	let result = dropUnionTextMemberTexts(eraseVoidParamReads(planModuleTdz(pickWhenRaiser(program, true), ctx)));
 	result = noteLendsJs(result, ctx, true);
 	result = lowerBorrow(result, ctx);
+	if (facts.has(ModuleFact.MethodDestructuring)) result = lowerMethodDestructuring(result, ctx);
 	result = lowerImplicitConv(result, ctx);
 	result = lowerDefer(result, ctx);
 	result = lowerConstFold(result, ctx);
 	result = lowerStaticInit(result, ctx);
+	if (facts.has(ModuleFact.TupleLength)) result = lowerTupleLength(result, ctx);
 	result = lowerObjectSpread(result, ctx);
 	result = lowerOptionalChain(result, ctx);
 	result = lowerNullishCoalesce(result, ctx);
@@ -143,6 +148,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = lowerExtensionMethod(result, ctx);
 	result = lowerCtorInit(result, ctx);
 	result = registerActorTerminators(result, ctx);
+	if (facts.has(ModuleFact.TupleLength)) result = lowerTupleLength(result, ctx);
 	result = lowerNullishCoalesce(lowerOptionalChain(result, ctx), ctx);
 	result = lowerNewExpr(result, ctx);
 	result = lowerUserOperators(result, ctx);

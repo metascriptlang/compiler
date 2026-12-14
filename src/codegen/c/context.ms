@@ -137,9 +137,9 @@ export class CBlock {
 	stmts: Builder;        // cpsStmts for this block
 	isLoop: boolean;
 	nestedTryDepth: number;  // snapshot of CProc.nestedTryStmts.length at block entry
-	breakUsed: boolean;    // a labeled break targeted this block — emit the `<label>_x_:` landing after it
-	continueUsed: boolean; // a labeled continue targeted this block — emit the `<label>:` landing inside it
-	landing: string;       // non-empty: a labeled break jumps to this label instead of `<label>_x_`
+	breakUsed: boolean;    // a labeled break targeted this block — emit the `<label>_x<id>:` landing after it
+	continueUsed: boolean; // a labeled continue targeted this block — emit the `<label>_c<id>:` landing inside it
+	landing: string;       // non-empty: a labeled break jumps to this label instead of `<label>_x<id>`
 }
 
 export function createBlock(id: number, isLoop: boolean): CBlock {

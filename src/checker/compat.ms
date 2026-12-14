@@ -368,11 +368,12 @@ export function unmetConstraint(param: Type, bound: Type, params: Type[], types:
 	if (raw == null) return null;
 	const constraint = substituteParams(raw, params, types);
 	if (constraint == null || isUnresolvedType(constraint) || hasGenericParams(constraint)) return null;
+	if (tupleFitsArray(bound, constraint)) return null;
 	return meetsConstraint(bound, constraint) ? null : constraint;
 }
 
 function meetsConstraint(bound: Type, constraint: Type): boolean {
-	if (isAssignable(bound, constraint) || literalHoldsFields(bound, constraint) || holdsOnlyLength(bound, constraint)) return true;
+	if (isAssignable(bound, constraint) || literalHoldsFields(bound, constraint) || holdsConstraintMembers(bound, constraint)) return true;
 	if (bound.kind != TypeKind.Union || bound.typeChildren.length == 0) return false;
 	for (const member of bound.typeChildren) {
 		if (member == null || !meetsConstraint(member, constraint)) return false;
@@ -380,12 +381,48 @@ function meetsConstraint(bound: Type, constraint: Type): boolean {
 	return true;
 }
 
-// A `{ length: number }` constraint is met by a string or an array: the bound keeps its own type and no value is converted to the object type.
-function holdsOnlyLength(bound: Type, constraint: Type): boolean {
-	if (!isStringLike(bound) && !isArrayType(bound)) return false;
-	const shape = peelToStruct(constraint);
-	if (shape == null || shape.kind != TypeKind.Struct || shape.typeNames.length != 1 || shape.typeNames[0] != "length") return false;
-	return isAssignable(int32Type(), shape.typeChildren[0]);
+// The member type a built-in value carries without a declaration, or null.
+export function builtinMemberType(objType: Type, property: string): Type | null {
+	if (property == "length" && (objType.kind == TypeKind.Array || objType.kind == TypeKind.SizedArray || objType.kind == TypeKind.Span
+		|| isStringLike(objType) || objType.kind == TypeKind.CString)) return int32Type();
+	return null;
+}
+
+// A generic is instantiated per type argument, so a constraint only asks that the argument
+// has each member, by name, with a type that fits; no value crosses into a slot of another layout.
+// The body may write a declared member through the constraint's type, so that type must fit back
+// into the member and the member must hold no narrower value; an actor's fields are no members.
+function holdsConstraintMembers(bound: Type, constraint: Type): boolean {
+	const shape = peelToStructOrUnion(constraint);
+	const source = skipModifier(bound);
+	if (shape == null || source == null || shape.kind != TypeKind.Struct || isMaybeType(source)) return false;
+	if (classBodyOf(constraint) != null && missingRoutine(source, constraint) != "") return false;
+	const body = unwrapRefBase(source);
+	if (isActorDecl(body)) return false;
+	for (let i = 0; i < shape.typeNames.length && i < shape.typeChildren.length; i += 1) {
+		const want = shape.typeChildren[i];
+		const builtin = builtinMemberType(body, shape.typeNames[i]);
+		if (builtin != null) {
+			if (!isAssignable(builtin, want)) return false;
+			continue;
+		}
+		const at = body.kind == TypeKind.Struct ? body.typeNames.indexOf(shape.typeNames[i]) : -1;
+		if (at < 0 || at >= body.typeChildren.length) return false;
+		const have = body.typeChildren[at];
+		if (!isAssignable(have, want) || !isAssignable(want, have)) return false;
+		if (heldAt(body, at as int32) != null && heldAt(shape, i as int32) == null) return false;
+	}
+	return true;
+}
+
+function tupleFitsArray(tuple: Type, array: Type): boolean {
+	const held = unwrapRef(array);
+	if (tuple.kind != TypeKind.Tuple || held.kind != TypeKind.Array || held.typeReturn == null) return false;
+	if (isUnknownType(held.typeReturn)) return true;
+	for (const element of tuple.typeChildren) {
+		if (!isAssignable(element, held.typeReturn)) return false;
+	}
+	return true;
 }
 
 export function isAssignable(source: Type | null, target: Type | null): boolean {
@@ -431,6 +468,17 @@ function openNullableUnionPayload(union: Type, carrier: Type): Type | null {
 
 function isOpenSlot(t: Type): boolean {
 	return t.kind == TypeKind.None || t.kind == TypeKind.Inferred || t.kind == TypeKind.GenericParam || t.kind == TypeKind.Error;
+}
+
+function isDeclaredReference(pointee: Type): boolean {
+	const decl = pointee.kind == TypeKind.GenericInstance && pointee.typeExtra != null ? pointee.typeExtra : pointee;
+	return decl.sym != null;
+}
+
+export function referenceIntoValue(source: Type, target: Type): boolean {
+	return source.kind == TypeKind.Ref && !isAtomicRef(source) && source.typeReturn != null && !isValuePointee(source.typeReturn)
+		&& isDeclaredReference(source.typeReturn) && !isMaybeType(target) && !sameType(source.typeReturn, target)
+		&& (target.kind == TypeKind.Struct || (target.kind == TypeKind.GenericInstance && target.typeFlags.has(TypeFlag.Spelled)));
 }
 
 function isAssignableInner(source: Type | null, target: Type | null): boolean {
@@ -691,6 +739,7 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 	if (source.kind == TypeKind.Ref && !isAtomicRef(source) && source.typeReturn != null) {
 		if (source.typeReturn.kind == TypeKind.Array && target.kind == TypeKind.Array) return false;
 		if (isValuePointee(source.typeReturn)) return false;
+		if (referenceIntoValue(source, target)) return false;
 		return isAssignable(source.typeReturn, target);
 	}
 
@@ -1099,9 +1148,36 @@ function isFunctionAssignable(source: Type | null, target: Type | null): boolean
 	return true;
 }
 
+// The tuple a function takes as its last rest parameter when every element is required: such a
+// function is called with those elements one by one, so a fixed-parameter function can stand in for it.
+export function fixedTupleRest(fn: Type): Type | null {
+	const params = runtimeParams(fn);
+	const at = params.length - 1;
+	if (at < 0 || !isVarargs(params[at])) return null;
+	const tuple = peelTransparentInstance(unwrapVarargs(params[at]));
+	return tuple.kind == TypeKind.Tuple && getMinArity(tuple) >= tuple.typeChildren.length ? tuple : null;
+}
+
+function tupleRestExpanded(fn: Type, tuple: Type): Type {
+	const params = runtimeParams(fn);
+	const flat = params.slice(0, params.length - 1);
+	for (const element of tuple.typeChildren) flat.push(element);
+	const names: string[] = [];
+	for (let i = 0; i < flat.length; i += 1) names.push("p" + String(i));
+	const expanded = createFunction(flat, names, fn.typeReturn);
+	expanded.callConv = fn.callConv;
+	return expanded;
+}
+
 export function arityAdapts(source: Type | null, target: Type | null): boolean {
 	if (source == null || target == null || source.kind != TypeKind.Function || target.kind != TypeKind.Function) return false;
 	if (target.callConv != CallingConvention.CcClosure || hasGenericParams(source) || hasGenericParams(target)) return false;
+	const slotTuple = fixedTupleRest(target);
+	if (slotTuple != null) {
+		if (isFunctionAssignable(source, target)) return false;
+		const expanded = tupleRestExpanded(target, slotTuple);
+		return isFunctionAssignable(source, expanded) || arityAdapts(source, expanded);
+	}
 	const sourceParams = runtimeParams(source);
 	const targetParams = runtimeParams(target);
 	if (takesVarargs(targetParams) || runtimeMinArity(source) > targetParams.length) return false;
@@ -1109,6 +1185,14 @@ export function arityAdapts(source: Type | null, target: Type | null): boolean {
 	if (sourceParams.length == targetParams.length) return false;
 	const shared = sourceParams.length < targetParams.length ? sourceParams.length : targetParams.length;
 	return isFunctionAssignable(leadingParams(source, shared), leadingParams(target, shared));
+}
+
+// A callback that takes fewer parameters than a generic slot is assignable to it, as in TS: the
+// shared leading parameters and the return decide, and the slot's type parameters bind from them.
+function shortensGenericSlot(actual: Type, formal: Type, formalParams: Type[], actualParams: Type[]): boolean {
+	if (!hasGenericParams(formal) || hasGenericParams(actual) || formal.callConv != CallingConvention.CcClosure) return false;
+	if (takesVarargs(formalParams) || takesVarargs(actualParams) || fixedTupleRest(formal) != null) return false;
+	return actualParams.length < formalParams.length && runtimeMinArity(actual) <= actualParams.length;
 }
 
 function adaptedRelation(formal: Type, actual: Type, formalParams: Type[], actualParams: Type[]): TypeRelation {
@@ -1509,6 +1593,12 @@ function objectShapeTarget(source: Type | null, target: Type | null): Type | nul
 // the wrong slots, "got A, expected B" reads like a compiler bug. Name the field
 // that moved. Empty string when the plain message already explains the rejection.
 export function explainStructuralPrefix(source: Type | null, target: Type | null): string {
+	const reference = skipModifier(source);
+	const value = skipModifier(target);
+	if (reference != null && value != null && referenceIntoValue(reference, value)) {
+		return " — an interface or class value is a reference and '" + typeDisplayName(value)
+			+ "' is a value: write the fields you keep into a new '" + typeDisplayName(value) + "'";
+	}
 	const param = paramRefusal(skipModifier(source), skipModifier(target));
 	if (param != "") return param;
 	if (dropsReadonlyView(source, target)) {
@@ -1556,7 +1646,12 @@ export function explainMemberPrefix(source: Type | null, target: Type | null): s
 			if (sProp == tProp) foundAt = si;
 			si += 1;
 		}
-		if (foundAt < 0) return "";
+		if (foundAt < 0) {
+			if (!answersTo(s0, [], tProp)) return "";
+			return " (a class method is not a function-typed member: '" + t.typeName + "." + tProp
+				+ "' is read as a field, so write '" + tProp + "' in " + s.typeName + " as the property `"
+				+ tProp + " = () => ...`)";
+		}
 		if (foundAt != ti) {
 			return " ('" + tProp + "' is field " + String(ti) + " of " + t.typeName
 				+ " but field " + String(foundAt) + " of " + s.typeName
@@ -2020,9 +2115,14 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 				// callConv as getProcConvMismatch folds it: an inline routine fits only an
 				// inline slot, and a closure never fits a plain function pointer.
 				if (callConvMismatch(actual, formal)) return TypeRelation.None;
+				const slotTuple = fixedTupleRest(formal);
+				if (slotTuple != null && arityAdapts(actual, formal)) return typeRelation(tupleRestExpanded(formal, slotTuple), actual);
 				const formalParams = runtimeParams(formal);
 				const actualParams = runtimeParams(actual);
-				if (formalParams.length != actualParams.length) return arityAdapts(actual, formal) ? adaptedRelation(formal, actual, formalParams, actualParams) : TypeRelation.None;
+				if (formalParams.length != actualParams.length) {
+					if (arityAdapts(actual, formal) || shortensGenericSlot(actual, formal, formalParams, actualParams)) return adaptedRelation(formal, actual, formalParams, actualParams);
+					return TypeRelation.None;
+				}
 				let worst = TypeRelation.Exact;
 				for (let pi = 0; pi < formalParams.length; pi += 1) {
 					if (paramModeDiffers(formalParams[pi], actualParams[pi])) return TypeRelation.None;
@@ -2408,6 +2508,37 @@ export function cmpCandidates(a: CandidateScore, b: CandidateScore,
 	return result;
 }
 
+// The relation of one candidate's formal to the other's with nothing bound: a type parameter
+// on the formal side takes anything, a type parameter on the actual side fits only a
+// type parameter, and a callback, instance or element type is related part by part.
+function specializationRelation(formal: Type, actual: Type): TypeRelation {
+	if (formal.kind == TypeKind.GenericParam) return TypeRelation.Generic;
+	if (actual.kind == TypeKind.GenericParam) return TypeRelation.None;
+	if (formal.kind != actual.kind) return typeRelation(formal, actual);
+	if (formal.kind == TypeKind.Function) {
+		if (formal.typeChildren.length != actual.typeChildren.length) return typeRelation(formal, actual);
+		let worst = TypeRelation.Exact;
+		for (let i = 0; i < formal.typeChildren.length; i += 1) {
+			const rel = specializationRelation(formal.typeChildren[i], actual.typeChildren[i]);
+			if (rel == TypeRelation.None) return TypeRelation.None;
+			if (rel < worst) worst = rel;
+		}
+		if (formal.typeReturn == null || actual.typeReturn == null) return worst;
+		const ret = specializationRelation(formal.typeReturn, actual.typeReturn);
+		return ret < worst ? ret : worst;
+	}
+	if (formal.kind == TypeKind.GenericInstance && sameGenericBase(formal, actual) && formal.typeChildren.length == actual.typeChildren.length) {
+		let worst = TypeRelation.Exact;
+		for (let i = 0; i < formal.typeChildren.length; i += 1) {
+			const rel = specializationRelation(formal.typeChildren[i], actual.typeChildren[i]);
+			if (rel == TypeRelation.None) return TypeRelation.None;
+			if (rel < worst) worst = rel;
+		}
+		return worst;
+	}
+	return typeRelation(formal, actual);
+}
+
 // Generic specialization: cross-test formal types for specificity.
 // Returns >0 if A is more specific, <0 if B, 0 if equal/contradictory.
 export function checkGenericSpecialization(typeA: Type, typeB: Type): number {
@@ -2422,8 +2553,8 @@ export function checkGenericSpecialization(typeA: Type, typeB: Type): number {
 	while (i < lenA) {
 		const pA = typeA.typeChildren[i];
 		const pB = typeB.typeChildren[i];
-		const bTakesA = typeRelation(pB, pA);
-		const aTakesB = typeRelation(pA, pB);
+		const bTakesA = specializationRelation(pB, pA);
+		const aTakesB = specializationRelation(pA, pB);
 		if (bTakesA == TypeRelation.Generic && aTakesB == TypeRelation.None) {
 			aWins = aWins + 1;
 		} else if (aTakesB == TypeRelation.Generic && bTakesA == TypeRelation.None) {
@@ -2570,6 +2701,15 @@ test "a generic container formal is more specific than an unknown one" {
 	const unknownFormal = createFunction([unknownType()], ["x"], stringType());
 	assert checkGenericSpecialization(arrayFormal, unknownFormal) > 0;
 	assert checkGenericSpecialization(unknownFormal, arrayFormal) < 0;
+}
+
+test "a callback formal on a concrete parameter is more specific than one on a type parameter" {
+	const fd = createRef(createStruct("FD", ["x"], [createPrimitive(TypeKind.Int32)], true));
+	const r = createGenericParam("R");
+	const concrete = createFunction([createFunction([fd], ["input"], createPromise(r))], ["fn"], stringType());
+	const general = createFunction([createFunction([createGenericParam("I")], ["input"], createPromise(r))], ["fn"], stringType());
+	assert checkGenericSpecialization(concrete, general) > 0;
+	assert checkGenericSpecialization(general, concrete) < 0;
 }
 
 test "a function taking a class does not stand in for one taking unknown" {

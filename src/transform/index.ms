@@ -13,6 +13,7 @@ import { flowLap, flowMark, flowTally } from "../compiler/flows";
 import { lowerDefer } from "./lowering/deferLower";
 import { lowerBitSet } from "./lowering/bitSetLower";
 import { lowerConstFold } from "./coercion/constantFolding";
+import { lowerTupleLength } from "./coercion/tupleLength";
 import { lowerVoidBind } from "./desugar/voidBindLower";
 import { lowerStringLengthJS } from "./coercion/stringLengthJS";
 import { lowerIntConvJS, injectRangeChecksJS } from "./coercion/intConvJS";
@@ -30,7 +31,7 @@ import { materializeMaybeReads } from "./coercion/maybeReadMaterialize";
 import { lowerStringTruthiness, instanceFieldInitializers, lowerMovedFieldInitTruthiness } from "./coercion/stringTruthiness";
 import { eraseBrandTypes } from "./coercion/brandErase";
 import { lowerImplicitConv } from "./coercion/implicitConvLower";
-import { lowerDestructuring } from "./desugar/destructuringLower";
+import { lowerDestructuring, lowerMethodDestructuring } from "./desugar/destructuringLower";
 import { lowerObjectSpread } from "./desugar/objectSpreadLower";
 import { lowerArraySpread } from "./desugar/arraySpreadLower";
 import { lowerForLoop } from "./lowering/forLoopLower";
@@ -99,12 +100,13 @@ import { lowerActorPre, lowerActor, lowerActorHandles } from "./lowering/actorLo
 import { lowerEnumToString } from "./native/enumToStringLower";
 import { reportShareIfRequested } from "./shareCount";
 
-// An instance field initializer is evaluated by the constructor, so its `?.`, `??` and
-// truthiness tests bind their temps there, after lowerCtorInit has moved it; on C the moved
+// An instance field initializer is evaluated by the constructor, so its tuple `.length`, `?.`,
+// `??` and truthiness tests bind their temps there, after lowerCtorInit has moved it; on C the moved
 // expression also spills what a folded null comparison would drop.
 function lowerFieldInitializers(program: Node, ctx: TransformContext): Node {
 	const inits: Node[] = ctx.jsBackend ? [] : instanceFieldInitializers(program);
 	let result = lowerMovedFieldInitTruthiness(lowerCtorInit(program, ctx), ctx, inits);
+	if (runs(result, ctx, fact(ModuleFact.TupleLength), "pass.lowerFieldInitializers.lowerTupleLength")) result = lowerTupleLength(result, ctx);
 	if (runs(result, ctx, fact(ModuleFact.OptionalChain), "pass.lowerFieldInitializers.lowerOptionalChain")) result = lowerOptionalChain(result, ctx);
 	if (runs(result, ctx, fact(ModuleFact.Nullish), "pass.lowerFieldInitializers.lowerNullishCoalesce")) result = lowerNullishCoalesce(result, ctx);
 	return ctx.jsBackend ? result : lowerAwaitSpill(result, ctx);
@@ -211,6 +213,8 @@ export function transformProgramHead(program: Node, checkerCtx: CheckerContext, 
 	if (!jsBackend) { result = planModuleTdz(result, ctx); flowLap("pass.planModuleTdz"); }
 	result = lowerBorrow(result, ctx);
 	flowLap("pass.lowerBorrow");
+	if (runs(result, ctx, fact(ModuleFact.MethodDestructuring), "pass.lowerMethodDestructuring")) result = lowerMethodDestructuring(result, ctx);
+	flowLap("pass.lowerMethodDestructuring");
 	result = lowerImplicitConv(result, ctx);
 	flowLap("pass.lowerImplicitConv");
 	result = jsBackend ? lowerPowerAssert(result, ctx) : lowerAssert(result, ctx);
@@ -219,6 +223,8 @@ export function transformProgramHead(program: Node, checkerCtx: CheckerContext, 
 	flowLap("pass.lowerDefer");
 	result = lowerConstFold(result, ctx);
 	flowLap("pass.lowerConstFold");
+	if (runs(result, ctx, fact(ModuleFact.TupleLength), "pass.lowerTupleLength")) result = lowerTupleLength(result, ctx);
+	flowLap("pass.lowerTupleLength");
 	if (!jsBackend) { result = lowerStaticInit(result, ctx); flowLap("pass.lowerStaticInit"); }
 	result = lowerVoidBind(result, ctx);
 	flowLap("pass.lowerVoidBind");

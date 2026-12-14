@@ -1,12 +1,15 @@
 // Native callbacks of the std Map and Set for scalar keys and scalar values (T1: std known at host build time runs native).
-// Storage stays the VM's own cells and seqs; a callback only reads and overwrites slots and runs no VM code.
+// Storage stays the VM's own cells and seqs; a callback reads its arguments where the call's registers hold them, reads and
+// overwrites slots at their placed offsets, and runs no VM code.
 // `std/core/struct` names each routine (`mapEntryScalar`, `setEntryScalar`, `mapSetExisting`) and keeps the same body for C.
 
-import { RaiserValue, RaiserValueKind, seqCellOf } from "./value";
-import { RaiserVM, registerInPlaceHostFn, hostArg, hostReturnInt, hostReturnBool } from "./vm";
+import { RaiserClassType, seqCellOf, classTypeAt } from "./value";
+import { RaiserVM, registerInPlaceHostFn, hostArgBits, hostArgIsFloat, hostReturnInt, hostReturnBool } from "./vm";
 import { HostCapability } from "./hostRegistry";
-import { seqLen, seqLoad } from "./vmSeq";
-import { objectCellSlot, objectCellSetSlot } from "./objectCell";
+import { seqLen, seqLoad, seqDataAt, seqWidth } from "./vmSeq";
+import { ld64, memLoad, memStore, cellTypeIndex } from "./memory";
+import { MemKind } from "./layout";
+import { ElemWidth } from "./bytecode";
 import { hashWangYi1, hashNumber } from "std/core/struct";
 
 @include("runtime/core/hashBits.h")
@@ -31,62 +34,64 @@ const HCODE_SLOT = 0;
 const KEY_SLOT = 1;
 const VALUE_SLOT = 2;
 
-function keyHashOf(key: RaiserValue): int64 {
-	if (key.kind == RaiserValueKind.Float) return hashNumber(key.floatVal);
-	return hashWangYi1(key.intVal as uint64);
+function slotWord(cell: int64, type: RaiserClassType, i: number): int64 {
+	const p = type.placement;
+	const mem = p.mems[i];
+	const at = cell + (p.offsets[i] as int64);
+	return mem == MemKind.I64 ? ld64(at) : memLoad(at, mem);
 }
 
-function sameKeyOf(key: RaiserValue, slotBits: int64): boolean {
-	if (key.kind == RaiserValueKind.Float) {
-		const stored = msBitsFloat64(slotBits);
-		return stored == key.floatVal || (stored != stored && key.floatVal != key.floatVal);
-	}
-	return slotBits == key.intVal;
+function sameKey(stored: int64, bits: int64, isFloat: boolean): boolean {
+	if (!isFloat) return stored == bits;
+	const a = msBitsFloat64(stored);
+	const b = msBitsFloat64(bits);
+	return a == b || (a != a && b != b);
 }
 
-function entryIndexOf(container: int64, key: RaiserValue): int32 {
-	const indices = seqCellOf(objectCellSlot(container, INDICES_SLOT));
+function entryIndexOf(map: int64, mapType: RaiserClassType, bits: int64, isFloat: boolean): int32 {
+	const indices = seqCellOf(slotWord(map, mapType, INDICES_SLOT));
 	const mask: int32 = (seqLen(indices) as int32) - 1;
 	if (mask < 0) return -1;
-	const entries = seqCellOf(objectCellSlot(container, ENTRIES_SLOT));
-	const hc = keyHashOf(key);
+	if (seqWidth(indices) != ElemWidth.I32) throw new Error("internal: the index table of a Map or Set is not an int32 array");
+	const entries = seqCellOf(slotWord(map, mapType, ENTRIES_SLOT));
+	const hc = isFloat ? hashNumber(msBitsFloat64(bits)) : hashWangYi1(bits as uint64);
+	const indexAt = seqDataAt(indices);
+	let entryType: RaiserClassType | null = null;
 	let h: int32 = (hc & (mask as int64)) as int32;
 	while (true) {
-		const slot = seqLoad(indices, h as number) as int32;
+		const slot = ((indexAt + ((h as int64) << 2)) as Ptr<int32>)[0];
 		if (slot == -1) return -1;
 		if (slot != -2) {
 			const entry = seqCellOf(seqLoad(entries, slot as number));
-			if (objectCellSlot(entry, HCODE_SLOT) == hc && sameKeyOf(key, objectCellSlot(entry, KEY_SLOT))) return slot;
+			if (entryType == null) entryType = classTypeAt(cellTypeIndex(entry));
+			if (slotWord(entry, entryType, HCODE_SLOT) == hc && sameKey(slotWord(entry, entryType, KEY_SLOT), bits, isFloat)) return slot;
 		}
 		h = (h + 1) & mask;
 	}
 }
 
-function bitsOf(v: RaiserValue): int64 {
-	if (v.kind == RaiserValueKind.Float) return msFloat64Bits(v.floatVal);
-	if (v.kind == RaiserValueKind.Int || v.kind == RaiserValueKind.Bool) return v.intVal;
-	throw new Error(`internal: a value of kind ${v.kind as int32} reached the native scalar set`);
-}
-
 function entryIndex(vm: RaiserVM): void {
 	hostCalls += 1;
-	hostReturnInt(vm, entryIndexOf(seqCellOf(hostArg(vm, 0).intVal), hostArg(vm, 1)) as int64);
+	const map = seqCellOf(hostArgBits(vm, 0));
+	hostReturnInt(vm, entryIndexOf(map, classTypeAt(cellTypeIndex(map)), hostArgBits(vm, 1), hostArgIsFloat(vm, 1)) as int64);
 }
 
 function mapSetExisting(vm: RaiserVM): void {
 	hostCalls += 1;
-	const map = seqCellOf(hostArg(vm, 0).intVal);
-	if (objectCellSlot(map, WRITING_SLOT) != 0) {
+	const map = seqCellOf(hostArgBits(vm, 0));
+	const mapType = classTypeAt(cellTypeIndex(map));
+	if (slotWord(map, mapType, WRITING_SLOT) != 0) {
 		hostReturnBool(vm, false);
 		return;
 	}
-	const index = entryIndexOf(map, hostArg(vm, 1));
+	const index = entryIndexOf(map, mapType, hostArgBits(vm, 1), hostArgIsFloat(vm, 1));
 	if (index < 0) {
 		hostReturnBool(vm, false);
 		return;
 	}
-	const entry = seqCellOf(seqLoad(seqCellOf(objectCellSlot(map, ENTRIES_SLOT)), index as number));
-	objectCellSetSlot(entry, VALUE_SLOT, bitsOf(hostArg(vm, 2)));
+	const entry = seqCellOf(seqLoad(seqCellOf(slotWord(map, mapType, ENTRIES_SLOT)), index as number));
+	const p = classTypeAt(cellTypeIndex(entry)).placement;
+	memStore(entry + (p.offsets[VALUE_SLOT] as int64), p.mems[VALUE_SLOT], hostArgBits(vm, 2));
 	hostReturnBool(vm, true);
 }
 

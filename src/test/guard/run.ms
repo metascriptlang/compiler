@@ -827,8 +827,8 @@ function calledBody(text: string, caller: string, prefix: string): string {
 }
 
 function evictionReach(text: string, caller: string): string {
-	const splice = calledBody(text, caller, "TXX_splice_");
-	const shrink = splice == "" ? "" : calledBody(text, splice, "TXX_shrink_");
+	const splice = calledBody(text, caller, "Vec_splice_");
+	const shrink = splice == "" ? "" : calledBody(text, splice, "Vec_shrink_");
 	return shrink == "" ? "" : splice + shrink;
 }
 
@@ -928,7 +928,7 @@ function arrayRelocatesByMove(): void {
 	}
 	const cases = [["_ref_Node_", "msIncref"], ["__Cell_", "Copy("]];
 	for (const c of cases) {
-		for (const prefix of ["TXX_splice_", "TXX_reverseInPlace_", "TXX_shift_", "mergeRuns_", "TXX_sortBy_"]) {
+		for (const prefix of ["Vec_splice_", "TXX_reverseInPlace_", "Vec_shift_", "mergeRuns_", "TXX_sortBy_"]) {
 			const bodies = instanceBodies(text, prefix, c[0]);
 			if (bodies.length == 0) {
 				fail(tag, `no ${prefix} instance over ${c[0]} emitted`);

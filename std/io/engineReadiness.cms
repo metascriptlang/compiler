@@ -20,6 +20,7 @@ when ((macos || ios || freebsd) && !manual) {
 	@include("sys/socket.h");
 	@include("netinet/in.h");
 	@include("netinet/tcp.h");
+	@include("runtime/core/cloexec.h");
 
 	extern struct IoRequest from "msIoRequest" {
 		op: int32; fd: int32; buf: Ptr<uint8> | null; len: int32; offset: int32; fut: Ptr<void> | null;
@@ -60,6 +61,7 @@ when ((macos || ios || freebsd) && !manual) {
 	extern function recv(fd: int32, into: Ptr<void>, size: uint64, flags: int32): int64;
 	extern function send(fd: int32, data: Readonly<Ptr<void>>, size: uint64, flags: int32): int64;
 	extern function accept(fd: int32, address: Ptr<void>, ref length: SockLen): int32;
+	extern function msCloexecOrClose(fd: int32): int32;
 	extern function setsockopt(fd: int32, level: int32, name: int32, ref value: int32, length: uint32): int32;
 	extern function fcntl(fd: int32, command: int32, arg: int32): int32;
 	extern function close(fd: int32): int32;
@@ -368,7 +370,7 @@ when ((macos || ios || freebsd) && !manual) {
 		let addrLen: SockLen = sizeof SockaddrStorage as SockLen;
 		let client: int32;
 		do {
-			client = accept(req[0].fd, (addr as Ptr<SockaddrStorage>) as Ptr<void>, addrLen);
+			client = msCloexecOrClose(accept(req[0].fd, (addr as Ptr<SockaddrStorage>) as Ptr<void>, addrLen));
 		} while (client < 0 && errno == EINTR);
 		if (client < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
 			armRequest(e, req);
@@ -463,8 +465,6 @@ when ((macos || ios || freebsd) && !manual) {
 		extern const S_IFMT: uint32;
 		extern const S_IFDIR: uint32;
 		extern const F_OK: int32;
-		extern const F_SETFD: int32;
-		extern const FD_CLOEXEC: int32;
 		extern const PATH_MAX: int32;
 		extern const RTLD_NOW: int32;
 		extern const RTLD_LOCAL: int32;
@@ -474,7 +474,7 @@ when ((macos || ios || freebsd) && !manual) {
 		extern function stat(path: Readonly<Ptr<uint8>>, into: Ptr<Stat>): int32;
 		extern function lstat(path: Readonly<Ptr<uint8>>, into: Ptr<Stat>): int32;
 		extern function realpath(path: Readonly<Ptr<uint8>>, resolved: Ptr<uint8>): Ptr<uint8> | null;
-		extern function pipe(fds: Ptr<int32>): int32;
+		extern function msPipeCloexec(fds: Ptr<int32>): int32;
 		extern function read(fd: int32, into: Ptr<void>, size: uint64): int64;
 		extern function writeByte(fd: int32, ref data: uint8, size: uint64): int64 from "write";
 		extern function strlen(s: Readonly<Ptr<uint8>>): uint64;
@@ -730,15 +730,13 @@ when ((macos || ios || freebsd) && !manual) {
 				return -1;
 			}
 			let fds: PipeFds = {};
-			if (pipe((fds as Ptr<PipeFds>) as Ptr<int32>) != 0) {
+			if (msPipeCloexec((fds as Ptr<PipeFds>) as Ptr<int32>) != 0) {
 				msMemFree(resolved as Ptr<void>);
 				watchLastError = watchErrorCode(errno);
 				return -1;
 			}
 			fcntl(fds.read, F_SETFL, fcntl(fds.read, F_GETFL, 0) | O_NONBLOCK);
-			fcntl(fds.read, F_SETFD, FD_CLOEXEC);
 			fcntl(fds.write, F_SETFL, fcntl(fds.write, F_GETFL, 0) | O_NONBLOCK);
-			fcntl(fds.write, F_SETFD, FD_CLOEXEC);
 			const w = msMemAlloc0(sizeof Watcher as uint64) as Ptr<Watcher>;
 			w[0].readFd = fds.read;
 			w[0].writeFd = fds.write;

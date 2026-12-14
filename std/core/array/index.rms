@@ -28,9 +28,16 @@ export extern function setLength<T>(this arr: T[], newLen: number): void from "&
 
 extern function raiseRange(value: int64, lo: int64, hi: int64): never from "msRaiseRangeError";
 
-export function shrink<T>(this arr: T[], n: int64): void {
-	if (n < 0 || n > arr.length) raiseRange(n, 0, arr.length);
-	arr.setLength(n as number);
+when (msRefArrayPayload) {
+	export function shrink<T>(this ref arr: Vec<T>, n: int64): void {
+		if (n < 0 || n > arr.length) raiseRange(n, 0, arr.length);
+		arr.setLength(n as number);
+	}
+} else {
+	export function shrink<T>(this arr: T[], n: int64): void {
+		if (n < 0 || n > arr.length) raiseRange(n, 0, arr.length);
+		arr.setLength(n as number);
+	}
 }
 
 // Negative index support (C kernel contract): -1 reads the last element.
@@ -55,19 +62,37 @@ extern function replaceHeld<T>(this arr: T[], start: int64, count: int64, item: 
 extern function reverseInPlace<T>(this arr: T[]): void from "&msGenericArrayReverse";
 
 // Removes deleteCount elements starting at start; a negative start counts from the end.
-export function splice<T>(this arr: T[], start: number, deleteCount: number): void {
-	const n = arr.length as int64;
-	const s = spliceStart(start, n);
-	const k = spliceCount(deleteCount, n - s);
-	if (k == 0) return;
-	arr.removeHeld(s, k);
+when (msRefArrayPayload) {
+	export function splice<T>(this ref arr: Vec<T>, start: number, deleteCount: number): void {
+		const n = arr.length as int64;
+		const s = spliceStart(start, n);
+		const k = spliceCount(deleteCount, n - s);
+		if (k == 0) return;
+		arr.removeHeld(s, k);
+	}
+} else {
+	export function splice<T>(this arr: T[], start: number, deleteCount: number): void {
+		const n = arr.length as int64;
+		const s = spliceStart(start, n);
+		const k = spliceCount(deleteCount, n - s);
+		if (k == 0) return;
+		arr.removeHeld(s, k);
+	}
 }
 
 // Removes deleteCount elements at start, then inserts item at start; a negative start counts from the end.
-export function splice<T>(this arr: T[], start: number, deleteCount: number, item: T): void {
-	const n = arr.length as int64;
-	const s = spliceStart(start, n);
-	arr.replaceHeld(s, spliceCount(deleteCount, n - s), item);
+when (msRefArrayPayload) {
+	export function splice<T>(this ref arr: Vec<T>, start: number, deleteCount: number, item: T): void {
+		const n = arr.length as int64;
+		const s = spliceStart(start, n);
+		arr.replaceHeld(s, spliceCount(deleteCount, n - s), item);
+	}
+} else {
+	export function splice<T>(this arr: T[], start: number, deleteCount: number, item: T): void {
+		const n = arr.length as int64;
+		const s = spliceStart(start, n);
+		arr.replaceHeld(s, spliceCount(deleteCount, n - s), item);
+	}
 }
 
 export function reverse<T>(this arr: T[]): Borrow<T[]> {
@@ -75,48 +100,180 @@ export function reverse<T>(this arr: T[]): Borrow<T[]> {
 	return arr;
 }
 
-function mergeRuns<T>(a: T[], b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
-	if (cmp(a[m], a[m + 1]) <= 0) return;
-	let j = lo;
-	let bb = 0;
-	while (j <= m) {
-		b[bb] = a[j];
-		bb = bb + 1;
-		j = j + 1;
-	}
+export function reverse(this arr: number[]): Borrow<number[]> {
+	arr.reverseInPlace();
+	return arr;
+}
+
+export function fill(this arr: number[], value: number): Borrow<number[]> {
+	const n = arr.length;
 	let i = 0;
-	let k = lo;
-	while (k < j && j <= hi) {
-		if (cmp(b[i], a[j]) <= 0) {
-			a[k] = b[i];
-			i = i + 1;
-		} else {
-			a[k] = a[j];
+	while (i < n) {
+		arr[i] = value;
+		i = i + 1;
+	}
+	return arr;
+}
+
+export function reverse(this arr: string[]): Borrow<string[]> {
+	arr.reverseInPlace();
+	return arr;
+}
+
+export function fill(this arr: string[], value: string): Borrow<string[]> {
+	const n = arr.length;
+	let i = 0;
+	while (i < n) {
+		arr[i] = value;
+		i = i + 1;
+	}
+	return arr;
+}
+
+when (msRefArrayPayload) {
+	function mergeRuns<T>(a: Span<T>, b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
+		if (cmp(a[m], a[m + 1]) <= 0) return;
+		let j = lo;
+		let bb = 0;
+		while (j <= m) {
+			b[bb] = a[j];
+			bb = bb + 1;
 			j = j + 1;
 		}
-		k = k + 1;
+		let i = 0;
+		let k = lo;
+		while (k < j && j <= hi) {
+			if (cmp(b[i], a[j]) <= 0) {
+				a[k] = b[i];
+				i = i + 1;
+			} else {
+				a[k] = a[j];
+				j = j + 1;
+			}
+			k = k + 1;
+		}
+		while (k < j) {
+			a[k] = b[i];
+			k = k + 1;
+			i = i + 1;
+		}
 	}
-	while (k < j) {
-		a[k] = b[i];
-		k = k + 1;
-		i = i + 1;
+} else {
+	function mergeRuns<T>(a: T[], b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
+		if (cmp(a[m], a[m + 1]) <= 0) return;
+		let j = lo;
+		let bb = 0;
+		while (j <= m) {
+			b[bb] = a[j];
+			bb = bb + 1;
+			j = j + 1;
+		}
+		let i = 0;
+		let k = lo;
+		while (k < j && j <= hi) {
+			if (cmp(b[i], a[j]) <= 0) {
+				a[k] = b[i];
+				i = i + 1;
+			} else {
+				a[k] = a[j];
+				j = j + 1;
+			}
+			k = k + 1;
+		}
+		while (k < j) {
+			a[k] = b[i];
+			k = k + 1;
+			i = i + 1;
+		}
 	}
 }
 
-export function sortBy<T>(this arr: T[], cmp: (a: T, b: T) => number): void {
-	const n = arr.length;
-	if (n < 2) return;
-	const half = n / 2;
-	const buf: T[] = [];
-	for (let q = 0; q < half; q = q + 1) buf.push(arr[0]);
-	let s = 1;
-	while (s < n) {
-		let m = n - 1 - s;
-		while (m >= 0) {
-			mergeRuns(arr, buf, m - s + 1 > 0 ? m - s + 1 : 0, m, m + s, cmp);
-			m = m - s * 2;
+when (msRefArrayPayload) {
+	function sortSpan<T>(arr: Span<T>, cmp: (a: T, b: T) => number): void {
+		const n = arr.length;
+		if (n < 2) return;
+		const half = n / 2;
+		const buf: T[] = [];
+		for (let q = 0; q < half; q = q + 1) buf.push(arr[0]);
+		let s = 1;
+		while (s < n) {
+			let m = n - 1 - s;
+			while (m >= 0) {
+				mergeRuns(arr, buf, m - s + 1 > 0 ? m - s + 1 : 0, m, m + s, cmp);
+				m = m - s * 2;
+			}
+			s = s * 2;
 		}
-		s = s * 2;
+	}
+
+	export function sortBy<T>(this arr: Span<T>, cmp: (a: T, b: T) => number): void {
+		sortSpan(arr, cmp);
+	}
+
+	export function sortBy<T>(this arr: T[], cmp: (a: T, b: T) => number): void {
+		arr.sortHeld(cmp);
+	}
+
+	function mergeHeldRuns<T>(ref a: Vec<T>, b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
+		if (cmp(a[m], a[m + 1]) <= 0) return;
+		let j = lo;
+		let bb = 0;
+		while (j <= m) {
+			b[bb] = a[j];
+			bb = bb + 1;
+			j = j + 1;
+		}
+		let i = 0;
+		let k = lo;
+		while (k < j && j <= hi) {
+			if (cmp(b[i], a[j]) <= 0) {
+				a[k] = b[i];
+				i = i + 1;
+			} else {
+				a[k] = a[j];
+				j = j + 1;
+			}
+			k = k + 1;
+		}
+		while (k < j) {
+			a[k] = b[i];
+			k = k + 1;
+			i = i + 1;
+		}
+	}
+
+	function sortHeld<T>(this ref arr: Vec<T>, cmp: (a: T, b: T) => number): void {
+		const n = arr.length;
+		if (n < 2) return;
+		const half = n / 2;
+		const buf: T[] = [];
+		for (let q = 0; q < half; q = q + 1) buf.push(arr[0]);
+		let s = 1;
+		while (s < n) {
+			let m = n - 1 - s;
+			while (m >= 0) {
+				mergeHeldRuns(arr, buf, m - s + 1 > 0 ? m - s + 1 : 0, m, m + s, cmp);
+				m = m - s * 2;
+			}
+			s = s * 2;
+		}
+	}
+} else {
+	export function sortBy<T>(this arr: T[], cmp: (a: T, b: T) => number): void {
+		const n = arr.length;
+		if (n < 2) return;
+		const half = n / 2;
+		const buf: T[] = [];
+		for (let q = 0; q < half; q = q + 1) buf.push(arr[0]);
+		let s = 1;
+		while (s < n) {
+			let m = n - 1 - s;
+			while (m >= 0) {
+				mergeRuns(arr, buf, m - s + 1 > 0 ? m - s + 1 : 0, m, m + s, cmp);
+				m = m - s * 2;
+			}
+			s = s * 2;
+		}
 	}
 }
 
@@ -133,6 +290,81 @@ export function sort(this arr: string[]): Borrow<string[]> {
 export function sort<T>(this arr: T[], cmp: (a: T, b: T) => number): Borrow<T[]> {
 	arr.sortBy(cmp);
 	return arr;
+}
+
+when (msRefArrayPayload) {
+	export function sort(this arr: Span<number>): void {
+		arr.sortBy((a: number, b: number): number => a < b ? -1 : (a > b ? 1 : 0));
+	}
+
+	export function sort(this arr: Span<string>): void {
+		arr.sortBy((a: string, b: string): number => a < b ? -1 : (a > b ? 1 : 0));
+	}
+
+	export function sort<T>(this arr: Span<T>, cmp: (a: T, b: T) => number): void {
+		arr.sortBy(cmp);
+	}
+
+	export function sort<T>(this ref arr: Vec<T>, cmp: (a: T, b: T) => number): Borrow<Vec<T>> {
+		arr.sortHeld(cmp);
+		return arr;
+	}
+
+	export function sort(this ref arr: Vec<number>): Borrow<Vec<number>> {
+		arr.sortHeld((a: number, b: number): number => a < b ? -1 : (a > b ? 1 : 0));
+		return arr;
+	}
+
+	export function reverse(this ref arr: Vec<number>): Borrow<Vec<number>> {
+		let lo = 0;
+		let hi = arr.length - 1;
+		while (lo < hi) {
+			const tmp = arr[lo];
+			arr[lo] = arr[hi];
+			arr[hi] = tmp;
+			lo = lo + 1;
+			hi = hi - 1;
+		}
+		return arr;
+	}
+
+	export function fill(this ref arr: Vec<number>, value: number): Borrow<Vec<number>> {
+		const n = arr.length;
+		let i = 0;
+		while (i < n) {
+			arr[i] = value;
+			i = i + 1;
+		}
+		return arr;
+	}
+
+	export function sort(this ref arr: Vec<string>): Borrow<Vec<string>> {
+		arr.sortHeld((a: string, b: string): number => a < b ? -1 : (a > b ? 1 : 0));
+		return arr;
+	}
+
+	export function reverse(this ref arr: Vec<string>): Borrow<Vec<string>> {
+		let lo = 0;
+		let hi = arr.length - 1;
+		while (lo < hi) {
+			const tmp = arr[lo];
+			arr[lo] = arr[hi];
+			arr[hi] = tmp;
+			lo = lo + 1;
+			hi = hi - 1;
+		}
+		return arr;
+	}
+
+	export function fill(this ref arr: Vec<string>, value: string): Borrow<Vec<string>> {
+		const n = arr.length;
+		let i = 0;
+		while (i < n) {
+			arr[i] = value;
+			i = i + 1;
+		}
+		return arr;
+	}
 }
 
 
@@ -283,13 +515,14 @@ export function count<T>(this arr: Vec<T>, value: T): number {
 	return c;
 }
 
-export function fill<T>(this arr: T[], value: T): void {
+export function fill<T>(this arr: T[], value: T): Borrow<T[]> {
 	const n = arr.length;
 	let i = 0;
 	while (i < n) {
 		arr[i] = value;
 		i = i + 1;
 	}
+	return arr;
 }
 
 export function shift(this arr: string[]): string {
@@ -306,11 +539,64 @@ export function shift(this arr: number[]): number {
 	return v;
 }
 
+when (msRefArrayPayload) {
+	export function fill<T>(this ref arr: Vec<T>, value: T): Borrow<Vec<T>> {
+		const n = arr.length;
+		let i = 0;
+		while (i < n) {
+			arr[i] = value;
+			i = i + 1;
+		}
+		return arr;
+	}
+
+	export function reverse<T>(this ref arr: Vec<T>): Borrow<Vec<T>> {
+		let lo = 0;
+		let hi = arr.length - 1;
+		while (lo < hi) {
+			const tmp = arr[lo];
+			arr[lo] = arr[hi];
+			arr[hi] = tmp;
+			lo = lo + 1;
+			hi = hi - 1;
+		}
+		return arr;
+	}
+
+	export function fill<T>(this arr: Span<T>, value: T): void {
+		const n = arr.length;
+		let i = 0;
+		while (i < n) {
+			arr[i] = value;
+			i = i + 1;
+		}
+	}
+
+	export function reverse<T>(this arr: Span<T>): void {
+		let lo = 0;
+		let hi = arr.length - 1;
+		while (lo < hi) {
+			const tmp = arr[lo];
+			arr[lo] = arr[hi];
+			arr[hi] = tmp;
+			lo = lo + 1;
+			hi = hi - 1;
+		}
+	}
+}
+
 extern function shiftHeld<T>(this arr: T[]): T from "&msGenericArrayShift";
 
-export function shift<T>(this arr: T[]): T {
-	if (arr.length == 0) return arr.pop();
-	return arr.shiftHeld();
+when (msRefArrayPayload) {
+	export function shift<T>(this ref arr: Vec<T>): T {
+		if (arr.length == 0) return arr.pop();
+		return arr.shiftHeld();
+	}
+} else {
+	export function shift<T>(this arr: T[]): T {
+		if (arr.length == 0) return arr.pop();
+		return arr.shiftHeld();
+	}
 }
 
 // string ← uint8[] kernel (host bridge; mirrors array/index.cms asString)

@@ -4,13 +4,13 @@
 import { iterateThroughProxy } from "./proxy";
 import { enterOwner, leaveOwner, recordConsumed, recordsConsumed } from "./bodyReads";
 import { isSuperReceiver, requiresInit, noDefaultReason, hiddenHolder, refusePrivateField, refuseActorAsObject, hiddenPrivateField, declaringSymOf, befriend, unfriend, expansionFriendsOf, expansionOf, markExpansion, methodOwnerClass } from "./visibility";
-import { Node, NodeKind, NodeFlag, DeclKind, SourceLocation, createNodeAt, ExprStmtData, ThrowStmtData, DeferStmtData, DecoratedDeclData, IdentifierData, BinaryExprData, MemberExprData, UnaryExprData, ArrayAccessData, VariableDeclData, TypeAssertionData, SizeofExprData, TypeAnnotationData, FunctionDeclData, FunctionExprData, ArrowFunctionData, ClassDeclData, ActorDeclData, MethodDeclData, ConstructorDeclData, PropertyDeclData, ExportDeclData, ImportDeclData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, DoWhileStmtData, BlockStmtData, ReturnStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, MatchStmtData, MatchCaseData, DestructuringDeclData, ArrayPatternData, ObjectPatternData, ObjectPatternPropData, ObjectLiteralData, ProgramData, MacroInvocationData, MacroDeclData, SpliceManyData, StringLiteralData, CallExprData, AwaitExprData, TestDeclData, AssertStmtData, HiddenStdConvData, TypeAliasDeclData, Type, TypeKind, Symbol, SymbolKind, SymbolState, SpreadExprData, BooleanLiteralData, BuiltinKind } from "../ast/node";
+import { Node, NodeKind, NodeFlag, DeclKind, SourceLocation, createNodeAt, ExprStmtData, ThrowStmtData, DeferStmtData, DecoratedDeclData, IdentifierData, BinaryExprData, MemberExprData, UnaryExprData, ArrayAccessData, VariableDeclData, TypeAssertionData, SizeofExprData, TypeAnnotationData, FunctionDeclData, FunctionExprData, ArrowFunctionData, ClassDeclData, ActorDeclData, MethodDeclData, ConstructorDeclData, PropertyDeclData, ExportDeclData, ImportDeclData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, DoWhileStmtData, BlockStmtData, ReturnStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, MatchStmtData, MatchCaseData, DestructuringDeclData, ArrayPatternData, ObjectPatternData, ObjectPatternPropData, ObjectLiteralData, ProgramData, MacroInvocationData, MacroDeclData, SpliceManyData, StringLiteralData, CallExprData, AwaitExprData, TestDeclData, AssertStmtData, HiddenStdConvData, TypeAliasDeclData, Type, TypeKind, Symbol, SymbolKind, SymbolState, SpreadExprData, BooleanLiteralData, BuiltinKind, BreakStmtData, ContinueStmtData } from "../ast/node";
 import { linkFlags, linkObjects } from "../utils/linkState";
 
-import { heldForProcess, iterableElemType, errorType, stringType, booleanType, inferredType, noneType, isUnresolvedType, propagateReadonlyView, isReadonlyView, float64Type, voidType, nullType, createClosureType, closureStorageType, withoutUnowned, withoutOwned, createPromise, typeDisplayName, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, detectUnionDiscriminant, collectStringDiscriminantValues, destrPositionalElemType, destrNamedFieldType, destrRestElemType, destrObjectRestType, destrDefaultedType, PEEL_MAX_DEPTH, isMaybeType, peelToStructOrUnion, hasGenericParams, createArray, substituteParams, unwrapRef, numberType, findViewType, viewShown, ownedAlternativeOf, getProperty, declGenericParams, duVariantMark, duVariantsFrom, peelTransparentInstance, withoutReadonlyView, symGenericParams, classParentOf, classDeclaredParentOf, isOutParam, typedArrayElement, createSpan, isPlainDataType } from "./types";
+import { heldForProcess, iterableElemType, errorType, stringType, booleanType, inferredType, noneType, isUnresolvedType, propagateReadonlyView, isReadonlyView, float64Type, voidType, nullType, createClosureType, closureStorageType, withoutUnowned, withoutOwned, createPromise, typeDisplayName, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, detectUnionDiscriminant, collectStringDiscriminantValues, destrPositionalElemType, destrNamedFieldType, destrRestElemType, destrObjectRestType, destrDefaultedType, PEEL_MAX_DEPTH, isMaybeType, peelToStructOrUnion, hasGenericParams, createArray, substituteParams, unwrapRef, numberType, findViewType, viewShown, ownedAlternativeOf, getProperty, declGenericParams, duVariantMark, duVariantsFrom, peelTransparentInstance, withoutReadonlyView, symGenericParams, classParentOf, classDeclaredParentOf, isOutParam, typedArrayElement, createSpan, isPlainDataType} from "./types";
 import { AffineTracker, saveConsumeState, restoreConsumeState, collectNewConsumes, mergeConsumeBranches, isConsumedName, removeConsumedName, symbolConsumeKey, leaveConsumeScope, markConsumedName, isMovedKey, MOVED_PREFIX } from "./spawnAffinity";
-import { Scope, ScopeKind, classDeclNodeOf, defineSymbol, lookupSymbol, lookupLocal, isFrameValue, makeSymbol, openScope, closeScope, addSymbolToScope, setFlag, hasFlag, isDeclaredCompileTime, noInitFlag, markConsumed, SymbolFlag, globalScope, moduleScopeSymbols, RoutineFlag, routineFlagSet, NamedSymbol, parentClassSymOf } from "./symbol";
-import { findAllExtensionsByName, getExtFnType, getExtTypeName, isStaticExtensionFlag, markUsedIn, CheckerContext, CheckerError, startDispatchCapture, endDispatchCapture, isExportedBy, isPreludeExport, CancelCtx, addRuntimeConverter, JsImportEntry, createContext, createContextWithCache, createModuleContextWithCache, addError, addFatalError, addWarning, addWarningRange, addHintRange, hasErrors, errorCount, createExtensionRegistry, registerExtension, reexportExt, ExtensionMethod, ExportRegistry, ExportedSymInfo, registerModuleExports, findModuleExports, buildExportInfo, collectExports, isCancelled, stopForInput, isGenericFn, sgRecordSym, isEngineCheckMode, dispatchOverriddenEntry, dispatchDeclaredEntry, DispMethodEntry, isLifecycleHookName, getExtReceiverType, stampOwner, nextDisamb, stdSymbol, createExportRegistry, createLayeredExtensionRegistry, exportedExtensionLayer, extensionsOf, ExtensionRegistry, filterExtsByReceiverType, hasAccessor, extDeclaresReceiver } from "./context";
+import { Scope, ScopeKind, classDeclNodeOf, defineSymbol, lookupSymbol, lookupLocal, isFrameValue, makeSymbol, openScope, closeScope, addSymbolToScope, setFlag, hasFlag, noInitFlag, markConsumed, SymbolFlag, globalScope, moduleScopeSymbols, RoutineFlag, routineFlagSet, NamedSymbol, parentClassSymOf, isDeclaredCompileTime } from "./symbol";
+import { findAllExtensionsByName, getExtFnType, getExtTypeName, isStaticExtensionFlag, markUsedIn, CheckerContext, CheckerError, startDispatchCapture, endDispatchCapture, isExportedBy, isPreludeExport, CancelCtx, addRuntimeConverter, JsImportEntry, createContext, createContextWithCache, createModuleContextWithCache, addError, addFatalError, addWarning, addWarningRange, addHintRange, hasErrors, errorCount, createExtensionRegistry, registerExtension, reexportExt, ExtensionMethod, ExportRegistry, ExportedSymInfo, registerModuleExports, findModuleExports, buildExportInfo, collectExports, isCancelled, stopForInput, isGenericFn, sgRecordSym, isEngineCheckMode, dispatchOverriddenEntry, dispatchDeclaredEntry, DispMethodEntry, isLifecycleHookName, getExtReceiverType, stampOwner, nextDisamb, stdSymbol, createExportRegistry, createLayeredExtensionRegistry, exportedExtensionLayer, extensionsOf, ExtensionRegistry, filterExtsByReceiverType, hasAccessor, extDeclaresReceiver, dispatchMethodOf } from "./context";
 import { collectFunction, collectClass, collectActor, collectInterface, collectStruct, collectEnumDecl, collectTypeAlias, collectExtern, collectMacro, collectExport, collectDecorated, collectVariable, mintClass, fillClass, mintActor, fillActor, collectTopLevel, collectTopLevelStmt, isComptimeNodeAliasDecl, defineOrError, declSymbol, registerConverter, getDeclName, classMemberDecl, declOfStatement } from "./collectPass";
 import { IdentCache, createIdentCache, getIdentId } from "./idents";
 import { Module, ModuleGraph, createModuleGraph, createModule } from "../module/graph";
@@ -24,7 +24,8 @@ import { join, normalize, isAbsolute } from "std/fs/path";
 import { defaultGlobalImports, modulePasses, ModulePassState } from "./prelude";
 import { setOuterProgramForComptime, setOuterCheckContext, clearOuterCheckContext, getComptimeOuterCtx, ComptimeOuterCtx } from "../compiler/meta/callbacks";
 import { isAssignable, nonNullMemberOfNullable, sameType, sinkModeDiffers, fieldReprMismatch, explainMemberPrefix, holdsMembersOf } from "./compat";
-import { fillForwardSymbol, resolveDeclarations, resolveAnnotation, resolveTypeAlias, resolveInterface, resolveClass, resolveActor, resolveExtern, resolveFunction, refuseHookInferredReturn, resolveTypeExpr, ensureShaped, defineTypeParams, refuseNestedView, returnedSpan, refuseUnownedPosition, refuseUsedSuspendingViewParams, annotatedType, operandAt, predicateReturnOf } from "./resolvePass";
+import { fillForwardSymbol, resolveDeclarations, resolveAnnotation, resolveTypeAlias, resolveInterface, resolveClass, resolveActor, resolveExtern, resolveFunction, refuseHookInferredReturn, resolveTypeExpr, ensureShaped, defineTypeParams, refuseNestedView, refuseUnownedPosition, refuseUsedSuspendingViewParams, annotatedType, operandAt, predicateReturnOf, declAnnotationLocation, returnedSpan } from "./resolvePass";
+import { monoBaseName } from "../monomorphize/registry";
 import { takeUnits, putUnits, membersOf } from "./unitsInCheck";
 import { lookupModuleCtx, registerModuleCtx, enterModuleCheck, leaveModuleCheck, forgetInstances, swapModuleCtxRegistry, createModuleCtxRegistry, preludeBodyCtx, instantiateParentClass, pickBodyCtx, lookupModuleProgram, declareLocalGeneric, takeLocalInstances, declaresUserHook, mintCtorVariants } from "./instantiate";
 import { startCtorCapture, endCtorCapture, isCtorSignature, isRefusedActorBody } from "./ctorRoutine";
@@ -42,10 +43,10 @@ import { listMovePaths } from "./movePathsList";
 import { checkActorHookEffects, runDeferredEffectChecks, deferredEffectMark, settleDeferredChecksSince } from "./effects";
 import { checkPointerEscapes } from "./pointerAddress";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
-import { REST_NOT_LAST, checkExpr, checkDefaultInParamScope, carryDefaults, checkComptimeStmt, refuseFallingOffEnd, refuseBareAsyncReturn, formatTypeBrief, awaitReturnedPromise, refuseGeneratorReturnValue, checkBareReturn, giveBareReturnsNull, refuseReturnedPromise, readIsDeferred, usedBeforeDeclaration, enterOwnInitializer, exitOwnInitializer, returnsFromAsyncBody, jsxTagPath, recordJsxTagSym } from "./checkExprPass";
+import { REST_NOT_LAST, checkExpr, checkDefaultInParamScope, carryDefaults, checkComptimeStmt, refuseFallingOffEnd, refuseBareAsyncReturn, formatTypeBrief, awaitReturnedPromise, refuseGeneratorReturnValue, checkBareReturn, giveBareReturnsNull, refuseReturnedPromise, readIsDeferred, usedBeforeDeclaration, enterOwnInitializer, exitOwnInitializer, returnsFromAsyncBody, jsxTagPath, recordJsxTagSym, insideObjectLiteralFunction } from "./checkExprPass";
 import { engineNodeVirtualKeyType, resolveBorrow, checkEnumExhaustiveness, checkDuplicatePatterns, engineIsCompileErrorSentinel, engineReturnMarshalsToNode, estimateExprEndCol, foldComptimeNodeAliasArgs, macroDepthExceeded, resolveCalleeIdent, rewriteCallAsMacroInvocation, stampCallSite, spliceEndsInValue, unwrapSpliceManyAtExpr, hoistedPrefixSyms, bindRefsTo, coversEveryLiteral, mustCoverEveryValue, reportUncoveredMatch, checkPropagatedErrorAgainst, invokedMacroSym, isDirectiveInvocation, macroDeclOf, markNamesUsed, adoptExpansionResult, foldUserOperatorConstant, typeTraitOf, takeDefaultArgTemps, refusesTypeArm, refuseUnwrittenOut, awaitReturnedThenable, raisedOperand, carriesLength, checkOverloadSets } from "./callResolve";
 import { gensymSplicePrefix, rewindTemplateGensym, beginGensymUnit, templateGensymMark } from "./template";
-import { widenArrayBrand, releaseOwnedRead, convertStoredUnionRead, storedTypeOfNullRead, fitNode, refuseGenericRoutineBinding, fitViewLocal, wrapInConv, joinBranchTypes, fitJoinedBranch, settleYields, isSyncGeneratorFlags, valueOfInPlace, ReadNeed, refuseFunctionTruthiness, checkSwitchCase, kindArmHandled, offersProtocol, widenNumberLiteral, projectNarrowedRead, comparedUnion, widenToSlotUnion, readInStoredLayout } from "./fit";
+import { widenArrayBrand, releaseOwnedRead, convertStoredUnionRead, storedTypeOfNullRead, fitNode, fitViewLocal, wrapInConv, joinBranchTypes, fitJoinedBranch, settleYields, isSyncGeneratorFlags, valueOfInPlace, ReadNeed, refuseFunctionTruthiness, checkSwitchCase, kindArmHandled, offersProtocol, widenNumberLiteral, projectNarrowedRead, comparedUnion, widenToSlotUnion, readInStoredLayout, refuseUninstantiatedGenericValue, refuseGenericRoutineBinding } from "./fit";
 import { checkActorMethodModuleState, checkActorNonisolatedField, checkActorStoredClosures, checkActorReplies, checkActorStaticField, checkWasmFunctions, dropsJsSideCode, isJsSideCode } from "./sendable";
 import { DispatchRegistry, createDispatchRegistry, copyDispatchRegistry } from "./dispatchRegistry";
 import { replayDispatchRecords } from "./context";
@@ -636,8 +637,57 @@ export function checkStmt(ctx: CheckerContext, node: Node): void {
 function checkStmtNode(ctx: CheckerContext, node: Node): void {
 	const recordsWereOff = ctx.symRecordsOff;
 	ctx.symRecordsOff = node.flags.has(NodeFlag.FromTemplate);
-	checkStmtKind(ctx, node);
+	checkLabelledStmt(ctx, node);
 	ctx.symRecordsOff = recordsWereOff;
+}
+
+function checkLabelledStmt(ctx: CheckerContext, node: Node): void {
+	const label = loopLabelOf(node);
+	if (label == "") {
+		checkStmtKind(ctx, node);
+		return;
+	}
+	ctx.jumpLabels.push(label);
+	ctx.jumpOwners.push(ctx.currentFunction);
+	checkStmtKind(ctx, node);
+	ctx.jumpOwners.pop();
+	ctx.jumpLabels.pop();
+}
+
+function loopLabelOf(node: Node): string {
+	return match (node.kind) {
+		NodeKind.WhileStmt => (node.data as WhileStmtData).whileLabel,
+		NodeKind.DoWhileStmt => (node.data as DoWhileStmtData).dwLabel,
+		NodeKind.ForStmt => (node.data as ForStmtData).forLabel,
+		NodeKind.ForOfStmt => (node.data as ForOfStmtData).forOfLabel,
+		NodeKind.ForInStmt => (node.data as ForInStmtData).forInLabel,
+		_ => "",
+	};
+}
+
+function checkBreakStmt(ctx: CheckerContext, node: Node): void {
+	const label = (node.data as BreakStmtData).breakLabel;
+	if (label != "") {
+		checkJumpLabel(ctx, node, label, "A 'break' statement can only jump to a label of an enclosing statement");
+	} else if (!ctx.inLoop && !ctx.inSwitch) {
+		addError(ctx, "break outside of loop or switch", node.location.line, node.location.column);
+	}
+}
+
+function checkContinueStmt(ctx: CheckerContext, node: Node): void {
+	const label = (node.data as ContinueStmtData).continueLabel;
+	if (label != "") {
+		checkJumpLabel(ctx, node, label, "A 'continue' statement can only jump to a label of an enclosing iteration statement");
+	} else if (!ctx.inLoop) {
+		addError(ctx, "continue outside of loop", node.location.line, node.location.column);
+	}
+}
+
+function checkJumpLabel(ctx: CheckerContext, node: Node, label: string, unknownMessage: string): void {
+	for (let i = ctx.jumpLabels.length - 1; i >= 0; i -= 1) {
+		if (ctx.jumpLabels[i] == label && ctx.jumpOwners[i] == ctx.currentFunction) return;
+	}
+	addError(ctx, ctx.currentFunction != null ? "Jump target cannot cross function boundary" : unknownMessage, node.location.line, node.location.column);
 }
 
 function checkStmtKind(ctx: CheckerContext, node: Node): void {
@@ -683,8 +733,8 @@ function checkStmtKind(ctx: CheckerContext, node: Node): void {
 		NodeKind.DoWhileStmt => checkDoWhileStmt(ctx, node),
 		NodeKind.BlockStmt => checkBlock(ctx, node),
 		NodeKind.ReturnStmt => { checkReturnStmt(ctx, node); refuseUnwrittenOut(ctx, node.location, "this return"); },
-		NodeKind.BreakStmt => { if (!ctx.inLoop && !ctx.inSwitch) { addError(ctx, "break outside of loop or switch", node.location.line, node.location.column); } },
-		NodeKind.ContinueStmt => { if (!ctx.inLoop) { addError(ctx, "continue outside of loop", node.location.line, node.location.column); } },
+		NodeKind.BreakStmt => checkBreakStmt(ctx, node),
+		NodeKind.ContinueStmt => checkContinueStmt(ctx, node),
 		NodeKind.ExprStmt => {
 			const d = node.data as ExprStmtData;
 			if (ctx.armTails.includes(node)) {
@@ -847,7 +897,7 @@ function checkVariableDecl(ctx: CheckerContext, node: Node): void {
 	// Resolve declared type FIRST so it can flow as expectedType into initializer (Implementation parity)
 	let declType: Type | null = null;
 	if (d.declType != "") {
-		const typeLoc = node.typeExpr != null ? node.typeExpr.location : d.nameLocation;
+		const typeLoc = declAnnotationLocation(node, d);
 		declType = annotatedType(d.declType, node.typeExpr, ctx, typeLoc.line, typeLoc.column);
 		resolveTypeExpr(node.typeExpr, ctx);
 	}
@@ -899,6 +949,7 @@ function checkVariableDecl(ctx: CheckerContext, node: Node): void {
 		foldUserOperatorConstant(ctx, d.initializer, declType);
 	}
 	if (declType == null && d.initializer != null) d.initializer = projectNarrowedRead(d.initializer);
+	if (declType == null && d.initializer != null) refuseUninstantiatedGenericValue(ctx, d.initializer);
 	const initType = declType == null && d.initializer != null && d.initializer.nodeType != null
 		? storedTypeOfNullRead(d.initializer, d.initializer.nodeType, d.initializer.nodeType)
 		: d.initializer != null ? d.initializer.nodeType : null;
@@ -1919,6 +1970,7 @@ function unimplementedReason(d: ClassDeclData, own: Type, shape: Type, classType
 	if (missing.length == 0) return explainMemberPrefix(classType, implemented);
 	const listed = "'" + missing.join("', '") + "'";
 	const routines: string[] = [];
+	const plainMethods: string[] = [];
 	for (const raw of d.classBody) {
 		const member = classMemberDecl(raw);
 		if (member.kind != NodeKind.MethodDecl) continue;
@@ -1926,10 +1978,11 @@ function unimplementedReason(d: ClassDeclData, own: Type, shape: Type, classType
 		for (const name of missing) {
 			const named = routine == name || routine == "get_" + name || routine == "set_" + name;
 			if (named && !routines.includes(name)) routines.push(name);
+			if (routine == name && !plainMethods.includes(name)) plainMethods.push(name);
 		}
 	}
 	const asRoutine = routines.length == 0 ? ""
-		: ` ('${routines.join("', '")}' is declared there as a method or accessor, which is not a field of the instance)`;
+		: ` ('${routines.join("', '")}' is declared there as a method or accessor, which is not a field of the instance${plainMethods.length == 0 ? "" : `; write it as the property \`${plainMethods[0]} = () => ...\``})`;
 	return missing.length == 1
 		? `: property ${listed} is missing in '${d.className}'${asRoutine}`
 		: `: properties ${listed} are missing in '${d.className}'${asRoutine}`;
@@ -2769,7 +2822,7 @@ function defineForOfPatternBindings(ctx: CheckerContext, pattern: Node, iterType
 			if (prop.kind != NodeKind.ObjectPatternProp) continue;
 			const p = prop.data as ObjectPatternPropData;
 			if (p.propAlias.kind == NodeKind.Identifier || isNestedPattern(p.propAlias)) {
-				const derivedField = destrNamedFieldType(iterType, p.propKey) ?? engineNodeVirtualKeyType(peelToStructOrUnion(iterType) ?? iterType, p.propKey);
+				const derivedField = destrNamedFieldType(iterType, p.propKey) ?? engineNodeVirtualKeyType(peelToStructOrUnion(iterType) ?? iterType, p.propKey) ?? methodValueBinding(ctx, prop, iterType, sourceOwner, declaring);
 				if (derivedField == null) {
 					const settled = iterType != null && !isUnresolvedType(iterType) && iterType.kind != TypeKind.Unknown && !hasGenericParams(iterType);
 					if (sourceStruct != null) {
@@ -2813,6 +2866,28 @@ function destructuredFieldIsMissing(ctx: CheckerContext, source: Type | null, so
 		if (extDeclaresReceiver(e, source)) return false;
 	}
 	return true;
+}
+
+// A pattern key naming a method reads it as `source.key` does: the member read answers the
+// method and the closure type, and the prop keeps both for the lowering to rebuild the read.
+function methodValueBinding(ctx: CheckerContext, prop: Node, source: Type | null, owner: Symbol | null, declaring: Node | null): Type | null {
+	if (owner == null || source == null) return null;
+	const key = (prop.data as ObjectPatternPropData).propKey;
+	if (dispatchMethodOf(ctx.dispatchRegistry, owner, key) == null) return null;
+	if (declaring == null) {
+		addError(ctx, "destructuring the method '" + key + "' in a 'for...of' pattern is not supported yet; bind the element and read '" + key + "' from it", prop.location.line, prop.location.column);
+		return null;
+	}
+	const object = createNodeAt(NodeKind.Identifier, { name: "$destr" }, prop.location);
+	object.nodeType = source;
+	object.flags = object.flags.incl(NodeFlag.Sem);
+	const probe = createNodeAt(NodeKind.MemberExpr, { object, property: key, isOptional: false }, prop.location);
+	checkExpr(ctx, probe, null);
+	if (probe.kind != NodeKind.HiddenStdConv) throw new Error("internal: destructured method '" + key + "' was not read as a method value");
+	const conv = probe.data as HiddenStdConvData;
+	prop.resolvedSym = conv.convExpr.resolvedSym;
+	prop.nodeType = conv.convType;
+	return conv.convType;
 }
 
 function destructuredStruct(t: Type | null): Type | null {
@@ -2996,6 +3071,7 @@ function forwardDeclareLocal(ctx: CheckerContext, node: Node): void {
 }
 
 function undefinedVariableMessage(ctx: CheckerContext, name: string): string {
+	if (name == "this" && insideObjectLiteralFunction()) return "'this' in a function inside an object literal is not supported: write an arrow function or a class";
 	const undefinedName = "Undefined variable '" + name + "'";
 	for (let b = _blocksInFlight.length - 1; b >= 0; b -= 1) {
 		const pos = _blocksInFlight[b];
@@ -3146,6 +3222,7 @@ function checkReturnStmt(ctx: CheckerContext, node: Node): void {
 		checkExpr(ctx, d.argument, returnExpected);
 		if (returnsFromAsyncBody(ctx)) d.argument = awaitReturnedThenable(ctx, awaitReturnedPromise(ctx, d.argument, returnExpected));
 	}
+	if (!errSentinel && returnExpected == null && d.argument != null) refuseUninstantiatedGenericValue(ctx, d.argument);
 	const retType = d.argument != null ? d.argument.nodeType : null;
 	if (retType != null && isAffineAwaitable(retType) && d.argument.kind == NodeKind.Identifier && d.argument.resolvedSym != null) {
 		markConsumedName(ctx.affineTracker, symbolConsumeKey(d.argument.resolvedSym!));

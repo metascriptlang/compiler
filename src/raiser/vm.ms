@@ -3494,7 +3494,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 			}
 			case RaiserOpcode.CallHost: {
 				const hostAt = ((word >> 24) & 65535) as int32;
-				const entry = func.hostCache[hostAt];
+				const entry: Cursor<HostEntry | null> = func.hostCache[hostAt];
 				if (entry == null || !entry.leaf || vm.hostCallsRestricted || vm.sandboxed || func.hostCacheBy[hostAt] != hostRoutinesStamp(vm.routines)) {
 					slow = true;
 					break;
@@ -6967,7 +6967,12 @@ export function hostReturnTextToFill(vm: RaiserVM, len: int64): int64 {
 }
 
 function hostArgOperand(vm: RaiserVM, i: int32): int32 {
-	return getModuleFunc(vm.mod, vm.funcIdx).blocks[vm.hostArgsAt + i] as int32;
+	const site: Cursor<RaiserFunction> = vm.mod.functions[vm.funcIdx];
+	return site.blocks[vm.hostArgsAt + i] as int32;
+}
+
+function hostArgSlot(vm: RaiserVM, t: int32): int32 {
+	return (t >> 3) + vm.base;
 }
 
 export function hostArg(vm: RaiserVM, i: int32): RaiserValue {
@@ -6976,12 +6981,12 @@ export function hostArg(vm: RaiserVM, i: int32): RaiserValue {
 
 export function hostArgFloat(vm: RaiserVM, i: int32): number {
 	const t = hostArgOperand(vm, i);
-	return (t & 7) == CLS_FLOAT ? msBitsFloat64(vm.regs.slots[absOf(vm, t)]) : unboxFloat(getDyn(vm, t));
+	return (t & 7) == CLS_FLOAT ? msBitsFloat64(vm.regs.slots[hostArgSlot(vm, t)]) : unboxFloat(getDyn(vm, t));
 }
 
 export function hostArgInt(vm: RaiserVM, i: int32): int64 {
 	const t = hostArgOperand(vm, i);
-	return (t & 7) == CLS_WORD ? vm.regs.slots[absOf(vm, t)] : getDyn(vm, t).intVal;
+	return (t & 7) == CLS_WORD ? vm.regs.slots[hostArgSlot(vm, t)] : getDyn(vm, t).intVal;
 }
 
 // A call site whose result is a packed `int64 | null`, `uint64 | null` or `float64 | null` holds it in two Word slots at the
@@ -7027,7 +7032,8 @@ export function hostReturnInt(vm: RaiserVM, n: int64): void {
 }
 
 export function hostArgCount(vm: RaiserVM): int32 {
-	return getModuleFunc(vm.mod, vm.funcIdx).blocks[vm.hostArgsAt - 2] as int32;
+	const site: Cursor<RaiserFunction> = vm.mod.functions[vm.funcIdx];
+	return site.blocks[vm.hostArgsAt - 2] as int32;
 }
 
 export function hostArgString(vm: RaiserVM, i: int32): string {
@@ -7045,6 +7051,19 @@ export function hostReturnBool(vm: RaiserVM, b: boolean): void {
 
 export function hostArgBool(vm: RaiserVM, i: int32): boolean {
 	return hostArgInt(vm, i) != 0;
+}
+
+export function hostArgBits(vm: RaiserVM, i: int32): int64 {
+	const t = hostArgOperand(vm, i);
+	if ((t & 7) != CLS_DYN) return vm.regs.slots[hostArgSlot(vm, t)];
+	const v = getDyn(vm, t);
+	if (v.kind == RaiserValueKind.Nil) refuseHostArg(vm, i, "a word, got nil");
+	return v.kind == RaiserValueKind.Float ? msFloat64Bits(v.floatVal) : v.intVal;
+}
+
+export function hostArgIsFloat(vm: RaiserVM, i: int32): boolean {
+	const t = hostArgOperand(vm, i);
+	return (t & 7) == CLS_FLOAT || ((t & 7) == CLS_DYN && getDyn(vm, t).kind == RaiserValueKind.Float);
 }
 
 // --- Stack trace ---
@@ -8376,6 +8395,24 @@ test "an in-place host call reads its arguments in the caller's registers and wr
 	assert r.exitValue.floatVal == 1.5;
 }
 
+test "an in-place host call reads an argument as the word its register holds and tells a float from an integer" {
+	_resetHostRegistryForTests();
+	registerInPlaceHostFn("bits", (vm: RaiserVM): void => { hostReturnInt(vm, hostArgBits(vm, 0)); });
+	registerInPlaceHostFn("isFloat", (vm: RaiserVM): void => { hostReturnBool(vm, hostArgIsFloat(vm, 0)); });
+	for (const name of ["bits", "isFloat"]) {
+		for (const arg of [raiserInt(-7), raiserFloat(2.5), raiserBool(true)]) {
+			const vm = execModule(makeTestModule([
+				raiserABx(RaiserOpcode.LoadConst, 1, 1),
+				raiserABC(RaiserOpcode.CallHost, 0, 0, 1),
+				raiserABC(RaiserOpcode.Halt, 0, 0, 0),
+			], [raiserConstString(name), arg]));
+			assert vm.error == "", vm.error;
+			if (name == "bits") assert vm.exitValue.intVal == (arg.kind == RaiserValueKind.Float ? msFloat64Bits(arg.floatVal) : arg.intVal), `bits of kind ${arg.kind as int32}`;
+			else assert (vm.exitValue.intVal != 0) == (arg.kind == RaiserValueKind.Float), `isFloat of kind ${arg.kind as int32}`;
+		}
+	}
+}
+
 test "a host call leaves the active host heaps as it found them, none included" {
 	_resetHostRegistryForTests();
 	let during: RaiserArrayHeap | null = null;
@@ -9064,6 +9101,16 @@ test "a host view reads an array argument's elements where the VM keeps them, at
 	assert bytes.error.startsWith("internal: the host function 'sumI32' reads argument 0 as an array of width 1, got one of class W and width 6"), bytes.error;
 	const tagged = hostCallVM("sumI32", (vm: RaiserVM): RaiserValue => raiserArray(heapAllocArray(vm.arrayHeap)));
 	assert tagged.error.indexOf("got one of class D") >= 0, tagged.error;
+}
+
+test "a host function reading a nil argument as a word is refused naming the function and the argument" {
+	_resetHostRegistryForTests();
+	registerInPlaceHostFn("wordOf", (v: RaiserVM): void => { hostReturnInt(v, hostArgBits(v, 0)); });
+	const nil = hostCallVM("wordOf", (vm: RaiserVM): RaiserValue => raiserNil());
+	assert nil.error.startsWith("internal: the host function 'wordOf' reads argument 0 as a word, got nil"), nil.error;
+	const boxed = hostCallVM("wordOf", (vm: RaiserVM): RaiserValue => raiserInt(12));
+	assert boxed.error == "", boxed.error;
+	assert boxed.exitValue.intVal == 12, `${boxed.exitValue.intVal}`;
 }
 
 test "a host bridge reads a string argument's bytes where the VM keeps them and fills a fresh uint8 result in place" {

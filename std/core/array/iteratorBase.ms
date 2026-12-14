@@ -1,6 +1,14 @@
-export struct IteratorResult<T> {
-	value: T;
-	done: boolean;
+when (msIteratorResultBuiltin) {
+	@builtin("IteratorResult")
+	export struct IteratorResult<T> {
+		value: T;
+		done: boolean;
+	}
+} else {
+	export struct IteratorResult<T> {
+		value: T;
+		done: boolean;
+	}
 }
 
 @builtin("Iterator")

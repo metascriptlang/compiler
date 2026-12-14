@@ -1360,6 +1360,8 @@ export function classTypesInUse(): int32 {
 	return (classTypes.length - freeClassTypeSlots.length) as int32;
 }
 
+export const ARITY_ADAPTER_LAYOUT: string = "$arityAdapter";
+
 export const RAISER_NO_CLASS: RaiserClassType = createClassType("", -1, [], [], []);
 const RELEASED_CLASS_TYPE: RaiserClassType = createClassType("(released)", -1, [], [], []);
 

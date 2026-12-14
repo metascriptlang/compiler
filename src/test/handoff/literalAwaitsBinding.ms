@@ -27,6 +27,17 @@ test "a parameter whose type parameter no argument binds is refused" {
 	assert strictErrorCount(DECLS + "const s = seed((n) => \"x\");\nconst t: string = s;") == 0;
 }
 
+const OVERLOADED = "function g<T>(compute: (prev: T | null) => T): string { return \"fn\"; }\n"
+	+ "function g<T>(value: T): string { return \"value\"; }\n"
+	+ "function g2<T, U>(compute: (prev: T | null, u: U) => T, u: U): string { return \"fn\"; }\n"
+	+ "function g2<T, U>(value: T, u: U): string { return \"value\"; }\n";
+
+test "an overloaded call refuses the winner's parameter that no argument binds, as a single signature does" {
+	assert hasError(OVERLOADED + "const a = g((prev) => 2);", "cannot instantiate: 'T' — no argument binds it before parameter 'prev'");
+	assert hasError(OVERLOADED + "const a = g2((prev, u) => 2, 1);", "before parameter 'prev'");
+	assert strictErrorCount(OVERLOADED + "const a = g(() => 2);\nconst b = g((prev: int32 | null) => 2);\nconst c = g(5);") == 0;
+}
+
 test "a type parameter that no argument binds is refused by name" {
 	assert hasError(DECLS + "none(() => { needsStr(\"x\"); });", "cannot instantiate: 'T' — annotate the destination type or pass an explicit type argument");
 	assert hasError(DECLS + "const w = watch(() => { needsStr(\"x\"); });", "cannot instantiate: 'T' — annotate the destination type or pass an explicit type argument");

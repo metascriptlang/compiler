@@ -24,6 +24,8 @@ export enum ModuleFact {
 	Spread,
 	Switch,
 	WhenRaiser,
+	TupleLength,
+	MethodDestructuring,
 }
 
 export class TransformContext {

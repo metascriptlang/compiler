@@ -77,11 +77,17 @@ const SRC_EMPTY = `
 function none(...args: []): int32 { return 0; }
 type Picked<T> = T extends string ? [] : [T];
 function some<T>(...args: Picked<T>): int32 { return 0; }
+const a = none();
 `;
 
-test "the empty tuple is refused where it is written" {
+test "the empty tuple is a type where it is written" {
 	const text = checkOnly(SRC_EMPTY).errors.join("\n");
-	assert text.contains("the empty tuple type '[]' has no value representation"), "'[]' must be refused: " + text;
+	assert text == "", "'[]' must be accepted: " + text;
+}
+
+test "the empty tuple takes no argument" {
+	const text = checkOnly(SRC_EMPTY + "const b = none(1);\n").errors.join("\n");
+	assert text != "", "an argument to '...args: []' must be refused";
 }
 
 const SRC_METHOD = SRC_PARAMS + `
@@ -139,4 +145,21 @@ const g = box.opt("a");
 	assert text.contains("Too few arguments: expected at least 1, got 0"), "box.opt() must be refused: " + text;
 	assert text.contains("Too many arguments: expected at most 2, got 3"), "box.opt(a, 1, 2) must be refused: " + text;
 	assert !text.contains("got 1"), "box.opt(a) must check: " + text;
+}
+
+const SRC_GENERIC_LITERAL = `
+function opt<A, B>(x: [A, B?]): string { return "" + x[0]; }
+function spr<A, B>(x: [A, B]): string { return "" + x[0]; }
+function short<A, B>(x: [A, B]): string { return "" + x[0]; }
+const t: [int32, string] = [1, "a"];
+const a = opt([1]);
+const b = spr([...t]);
+const c = short([1]);
+`;
+
+test "a literal for a generic tuple parameter that cannot infer a slot is refused with a message" {
+	const text = checkOnly(SRC_GENERIC_LITERAL).errors.join("\n");
+	assert text.contains("optional slot 1 of '[A, B | null?]' has no element to infer its type parameter from"), "an omitted generic optional slot must be named: " + text;
+	assert text.contains("a spread element cannot fill the slots of a generic tuple parameter '[A, B]'"), "a spread must be named: " + text;
+	assert text.contains("Source has 1 element(s) but target '[A, B]' requires 2"), "a short literal must be refused: " + text;
 }

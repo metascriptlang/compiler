@@ -336,16 +336,16 @@ export function nodeFields(n: Node, V: FieldSink): void {
 	if (kind == NodeKind.VariableDecl) { const d = n.data as VariableDeclData; V.str("declName", d.declName); V.str("declType", d.declType); V.node("initializer", d.initializer); V.integer("declKind", d.declKind as int32 as int64); V.loc("nameLocation", d.nameLocation); return; }
 	if (kind == NodeKind.IfStmt) { const d = n.data as IfStmtData; V.node("condition", d.condition); V.node("consequent", d.consequent); V.node("alternate", d.alternate); return; }
 	if (kind == NodeKind.WhileStmt) { const d = n.data as WhileStmtData; V.node("whileCondition", d.whileCondition); V.node("whileBody", d.whileBody); V.str("whileLabel", d.whileLabel); return; }
-	if (kind == NodeKind.ForStmt) { const d = n.data as ForStmtData; V.node("forInit", d.forInit); V.node("forCondition", d.forCondition); V.node("forUpdate", d.forUpdate); V.node("forBody", d.forBody); return; }
-	if (kind == NodeKind.ForOfStmt) { const d = n.data as ForOfStmtData; V.str("forOfBinding", d.forOfBinding); V.bool("forOfIsConst", d.forOfIsConst); V.node("forOfIterable", d.forOfIterable); V.node("forOfBody", d.forOfBody); V.node("forOfPattern", d.forOfPattern); V.loc("bindingLocation", d.bindingLocation); return; }
-	if (kind == NodeKind.ForInStmt) { const d = n.data as ForInStmtData; V.str("forInBinding", d.forInBinding); V.bool("forInIsConst", d.forInIsConst); V.node("forInObject", d.forInObject); V.node("forInBody", d.forInBody); return; }
+	if (kind == NodeKind.ForStmt) { const d = n.data as ForStmtData; V.node("forInit", d.forInit); V.node("forCondition", d.forCondition); V.node("forUpdate", d.forUpdate); V.node("forBody", d.forBody); V.str("forLabel", d.forLabel); return; }
+	if (kind == NodeKind.ForOfStmt) { const d = n.data as ForOfStmtData; V.str("forOfBinding", d.forOfBinding); V.bool("forOfIsConst", d.forOfIsConst); V.node("forOfIterable", d.forOfIterable); V.node("forOfBody", d.forOfBody); V.node("forOfPattern", d.forOfPattern); V.loc("bindingLocation", d.bindingLocation); V.str("forOfLabel", d.forOfLabel); return; }
+	if (kind == NodeKind.ForInStmt) { const d = n.data as ForInStmtData; V.str("forInBinding", d.forInBinding); V.bool("forInIsConst", d.forInIsConst); V.node("forInObject", d.forInObject); V.node("forInBody", d.forInBody); V.str("forInLabel", d.forInLabel); return; }
 	if (kind == NodeKind.BlockStmt) { const d = n.data as BlockStmtData; V.nodes("statements", d.statements); return; }
 	if (kind == NodeKind.ExprStmt) { const d = n.data as ExprStmtData; V.node("expr", d.expr); return; }
 	if (kind == NodeKind.ReturnStmt) { const d = n.data as ReturnStmtData; V.node("argument", d.argument); return; }
 	if (kind == NodeKind.BreakStmt) { const d = n.data as BreakStmtData; V.str("breakLabel", d.breakLabel); return; }
 	if (kind == NodeKind.ContinueStmt) { const d = n.data as ContinueStmtData; V.str("continueLabel", d.continueLabel); return; }
 	if (kind == NodeKind.FunctionDecl) { const d = n.data as FunctionDeclData; V.str("fnName", d.fnName); V.strArr("params", d.params); V.strArr("fnParamTypes", d.fnParamTypes); V.node("fnBody", d.fnBody); V.str("fnFlags", d.fnFlags); V.str("fnReturnType", d.fnReturnType); V.nodes("fnDefaults", d.fnDefaults); V.str("nativeName", d.nativeName); V.loc("nameLocation", d.nameLocation); return; }
-	if (kind == NodeKind.DoWhileStmt) { const d = n.data as DoWhileStmtData; V.node("doBody", d.doBody); V.node("doCondition", d.doCondition); return; }
+	if (kind == NodeKind.DoWhileStmt) { const d = n.data as DoWhileStmtData; V.node("doBody", d.doBody); V.node("doCondition", d.doCondition); V.str("dwLabel", d.dwLabel); return; }
 	if (kind == NodeKind.SwitchStmt) { const d = n.data as SwitchStmtData; V.node("switchDisc", d.switchDisc); V.nodes("switchCases", d.switchCases); return; }
 	if (kind == NodeKind.SwitchCase) { const d = n.data as SwitchCaseData; V.nodes("caseTests", d.caseTests); V.nodes("caseStmts", d.caseStmts); V.bool("isDefault", d.isDefault); return; }
 	if (kind == NodeKind.UnreachableStmt) { const d = n.data as UnreachableStmtData; V.str("unreachableMsg", d.unreachableMsg); return; }
@@ -482,16 +482,16 @@ export function pkSamples(rootSym: Symbol, nodeTypeSample: Type, convTypeSample:
 	out.push(createNodeAt(NodeKind.VariableDecl, { declName: "v", declType: "int32", initializer: n1, declKind: 2 as int32 as DeclKind, nameLocation: pkLoc(6) } as NodeData, makeLoc(17, 38)));
 	out.push(createNodeAt(NodeKind.IfStmt, { condition: a, consequent: block, alternate: a } as NodeData, makeLoc(17, 39)));
 	out.push(createNodeAt(NodeKind.WhileStmt, { whileCondition: a, whileBody: block, whileLabel: "lbl" } as NodeData, makeLoc(17, 40)));
-	out.push(createNodeAt(NodeKind.ForStmt, { forInit: a, forCondition: a, forUpdate: a, forBody: block } as NodeData, makeLoc(17, 41)));
-	out.push(createNodeAt(NodeKind.ForOfStmt, { forOfBinding: "x", forOfIsConst: true, forOfIterable: a, forOfBody: block, forOfPattern: a, bindingLocation: pkLoc(7) } as NodeData, makeLoc(17, 42)));
-	out.push(createNodeAt(NodeKind.ForInStmt, { forInBinding: "y", forInIsConst: true, forInObject: a, forInBody: block } as NodeData, makeLoc(17, 43)));
+	out.push(createNodeAt(NodeKind.ForStmt, { forInit: a, forCondition: a, forUpdate: a, forBody: block, forLabel: "fl" } as NodeData, makeLoc(17, 41)));
+	out.push(createNodeAt(NodeKind.ForOfStmt, { forOfBinding: "x", forOfIsConst: true, forOfIterable: a, forOfBody: block, forOfPattern: a, bindingLocation: pkLoc(7), forOfLabel: "fo" } as NodeData, makeLoc(17, 42)));
+	out.push(createNodeAt(NodeKind.ForInStmt, { forInBinding: "y", forInIsConst: true, forInObject: a, forInBody: block, forInLabel: "fi" } as NodeData, makeLoc(17, 43)));
 	out.push(block);
 	out.push(createNodeAt(NodeKind.ExprStmt, { expr: a } as NodeData, makeLoc(17, 45)));
 	out.push(createNodeAt(NodeKind.ReturnStmt, { argument: n1 } as NodeData, makeLoc(17, 46)));
 	out.push(createNodeAt(NodeKind.BreakStmt, { breakLabel: "bk" } as NodeData, makeLoc(17, 47)));
 	out.push(createNodeAt(NodeKind.ContinueStmt, { continueLabel: "ct" } as NodeData, makeLoc(17, 48)));
 	out.push(fnDecl);
-	out.push(createNodeAt(NodeKind.DoWhileStmt, { doBody: block, doCondition: a } as NodeData, makeLoc(17, 50)));
+	out.push(createNodeAt(NodeKind.DoWhileStmt, { doBody: block, doCondition: a, dwLabel: "dw" } as NodeData, makeLoc(17, 50)));
 	out.push(createNodeAt(NodeKind.SwitchStmt, { switchDisc: a, switchCases: [switchCase] } as NodeData, makeLoc(17, 51)));
 	out.push(switchCase);
 	out.push(createNodeAt(NodeKind.UnreachableStmt, { unreachableMsg: "um" } as NodeData, makeLoc(17, 53)));

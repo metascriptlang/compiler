@@ -707,13 +707,28 @@ A macro can take a `this` receiver too (`macro whereM(this src: Node, fn: Node)`
 
 An extension on an actor is a free function on the caller's side, not a message: `a.describe()` for `function describe(this a: A): string` is a `string` with no `await`, its body reaches the actor only through its messages (a field read there is refused), and an `async` one is `Promise<T>` as declared. Measured 2026-10-31 on C, `--danger`, JS and ESM (corpus `actorExtensionIsCallerSide`, handoff `actorFieldIsolation`): `a.describe()` prints `A ext` and `b.describe()` on a second actor prints `B ext`; the Raiser has no actors.
 
-An array receiver says whether the method writes. `this arr: T[]` may write the array (`push`,
-`arr[i] = …`), so a value `Vec<T>` reaches it only from a writable place: a `const`, a value parameter
-or a `for..of` binding is refused (`cannot mutate 'v' with 'zero' — 'v' is const (use 'let')`), and a
-`Readonly<T[]>` is refused as a read-only view (PARALOCK E24). `this arr: Vec<T>` only reads and takes
-a `T[]`, a `Vec<T>` and a `Readonly<T[]>` alike; the std array readers (`indexOf`, `includes`, `join`,
-`slice`, `at`, `concat`, `map`, …) are declared that way. Measured 2026-10-05 on C, JS and Raiser
-(corpus `arrayReaderReceivers`, handoff `storageMutability`).
+An array receiver says what the method does with the array, and a value `Vec<T>` (no RC header) never
+reaches a body that could keep it:
+
+| receiver written in MetaScript | takes | body may |
+|---|---|---|
+| `this arr: Vec<T>` | `Vec<T>`, `T[]`, `Readonly<T[]>` | read |
+| `this arr: Span<T>` | `Vec<T>`, `T[]` (a `const` Vec is refused: `cannot view 'v' as a writable Span`) | write elements; cannot store or capture the view |
+| `this ref arr: Vec<T>` | `Vec<T>` local or struct field, `T[]` local or class field (a `const` is refused: `cannot pass 'v' to a 'ref' parameter`) | resize (`push`, `pop`, `splice`); cannot store or capture it |
+| `this arr: T[]` | `T[]` only | keep (store, capture, return) |
+
+A `Vec<T>` called on a `this arr: T[]` function is a checker error naming the three forms above. An
+`extern function … this arr: T[] … from "&…"` (std's `push`, `pop`, native `sort`) borrows the array for
+the call and never keeps it, so it takes a `Vec<T>` too. The std array readers (`indexOf`, `includes`,
+`join`, `slice`, `at`, `concat`, `map`, …) are `Vec<T>`, the element-wise mutators (`sort`, `reverse`,
+`fill`) are `Span<T>` with no result, except on a `Vec` of numbers or strings, where they are
+`this ref arr: Vec<T>` and return the receiver as TS does (`const s = v.sort(); s.length`), and on a
+`T[]`, where they return the array; the resizers (`shift`, `splice`, `shrink`, `setLength`) are
+`this ref arr: Vec<T>`. Measured 2026-12-02 on C, danger, JS, ESM and the Raiser on a candidate of arc
+iter-fusion (corpus `sortReverseOnInlineVec`, `arrayMutatorReceiverShapes`,
+`arrayMutatorsReturnTheirReceiver`: 47 cells pass).
+Measured 2026-10-25 on C and JS (corpus `arrayMutatorReceiverShapes`, `refVecReceiverOnHeapArray`,
+`arrayReaderReceivers`, handoff `storageMutability`); not measured on Raiser.
 
 ### Classes
 ```typescript
@@ -811,19 +826,40 @@ body. Not covered: an `abstract` property, since a subclass cannot redeclare an 
 
 ### Interfaces
 
-Interfaces describe reference-shaped data. The current body syntax declares fields; use a
-function-typed field when the shape carries callable behavior.
+Interfaces are **reference types** — heap-allocated, reference-counted via DRC. They work identically across JS and C backends. A method signature is the function-typed property of the same name (see below).
 
 ```typescript
-interface Shape { area: () => number; }
-const shape: Shape = { area: () => 4 };
-console.log(shape.area());
+// Data shape (fields only)
+interface Point {
+    x: number;
+    y: number;
+    label?: string;        // Optional property
+}
+
+// Behavioral contract (with methods)
+interface Shape {
+    area(): number;
+    perimeter(): number;
+}
+
+// Both (fields + methods)
+interface ISerializable {
+    id: string;
+    serialize(): string;
+}
+
+// Extends
+interface Circle extends Shape {
+    radius: number;
+}
+
+// Construction — object literals (heap-allocated, reference-counted)
+const p: Point = { x: 1.0, y: 2.0 };
 ```
 
-A TS-style method signature (`interface Shape { area(): number; }`) was refused with
-`Parse: Expected field name in interface at line 1` on installed binary/support `56ad1fdf80f`;
-the function-field control above passed `msc check`. This is an unsupported syntax shape,
-not proof of runtime dispatch parity or a decision to keep the TS incompatibility.
+**Method signatures**: `onPress(): void` means exactly `onPress: () => void`, and `label?(n: int32): string` means `label?: (n: int32) => string`: one member with a function type, so layout, calls, assignability and optional narrowing are the property's. A handler is a function value in the literal, `{ onPress: () => { ... } }`; parameters compare strictly, as for the property, so `f(e: Ev): void` refuses `(e: MouseEv) => ...` (`parameter 'e' takes MouseEv, but the expected function passes it Ev`). Refused at the declaration: a generic signature (`m<T>(x: T): T`), two signatures of one name, a signature and a property of one name, a signature without a return type, `function m(): T`, and any signature in a `struct`. A class method does not satisfy such a member, because the member is a field of the instance; write the class's member as the property `onPress = () => ...`. Object-literal method shorthand is described below. Measured 2026-10-25 on C and `--target=js` (corpus `interfaceMethodSignature`, handoff `interfaceMethodSignature`): `interface Props { onPress(): void; label?(n: int32): string; }` with `const p: Props = { onPress: () => { console.log("x"); } }; p.onPress();` prints `x`; a `Shape { area(): number; perimeter(): number; }` extended by `Circle` is built by the literal `{ radius: 2, area: () => 12.5, perimeter: () => 6.25 }`; `class Sq implements Shape { area(): number { return 4; } }` is `Class 'Sq' incorrectly implements interface 'Shape': property 'area' is missing in 'Sq'`. Not measured on the Raiser.
+
+**Object-literal method shorthand**: `{ f(n: int32): int32 { ... } }` and `{ async f() { ... } }` mean exactly `{ f: function (n: int32): int32 { ... } }` and `{ f: async function () { ... } }`: the same node, so the return type is declared, contextual or inferred as for the function expression, and `this` follows the function expression's rule. `this` and `super` in either form are refused with `'this' in a function inside an object literal is not supported: write an arrow function or a class` (and the `'super'` twin); write an arrow or a class. Refused with a named parse error: `*g() {}` and `async *g() {}` (a generator function expression in a literal does not compile on C: `YieldExpr reached C codegen unlowered`) and a computed name `["f"]() {}`; `get x() {}` and `set x(v) {}` stay parse errors. The formatter prints the shorthand as written. Measured 2026-10-25 on C and `--target=js` (corpus `objectLiteralMethodShorthand`, handoff `objectLiteralMethodShorthand`): `const typed = { f(): int32 { return 7; } }; const inferred = { g() { return 4; } };` prints `typed=7 inferred=4`, and `const props: Props = { onPress(): void { ... }, label(n: int32): string { return `#${n}`; } }` through an interface with method signatures prints `press=1/#7`. Not measured on the Raiser.
 
 **Optional fields**: `label?: string` desugars to `label: (string) | null` — omitting the field at construction stores `null`, and a null check narrows back to the base type (verified 2026-08-13, corpus `015-optionalFieldNull`, C+JS):
 
@@ -1398,6 +1434,7 @@ function longest<T extends { length: number }>(a: T, b: T): T { ... }
 // Default type parameters
 type Result<T, E = Error> = { ok: true; value: T } | { ok: false; error: E };
 ```
+**Default type parameters** (measured 2026-10-25 on C and `--target=js`, corpus `genericTypeParamDefault`, handoff `typeParamDefault`): a type argument left out takes its default on a type alias, interface, class and function, and a default may name a parameter before it. `type Pair<T, E = string>` makes `Pair<int32>` a `{ a: int32; b: string }`; `interface Holder<T = int32>` and `class Box<T = int32>` make a bare `Holder` and `Box` mean `Holder<int32>` and `Box<int32>`; `function make<T = int32>(): T[]` called as `make()` returns `int32[]`; with `<T, U = T[]>` the default of `U` follows the `T` given. A type parameter that inference leaves unbound takes its default before the call fails, and an explicit argument overrides it (`Box<string>`). A default naming a later or its own parameter, a required parameter after an optional one, a default that breaks its constraint, and a count of type arguments outside the fewest and the most are errors. A class has no inference from constructor arguments, so `new Box("s")` with no destination type takes the default `int32` and then refuses the argument; write `new Box<string>("s")`. Not measured: a default on a method's own type parameter, a default read across modules, and the Raiser backend.
 **Declaration identity across module checks.** Re-reading a generic declaration must not turn
 it into a different type. This matters when a generic class method calls another module's
 generic method: `Shelf<Item>.put` can call `Map<string, Item>.set` without a spurious

@@ -4,8 +4,8 @@
 import { recordConsumed, recordsConsumed } from "./bodyReads";
 import { membersOf } from "./unitsInCheck";
 import { macroTakesReceiver } from "../ast/macroParams";
-import { fieldDeclarer, refuseUnassignedRead, requiresInit, noDefaultReason, hiddenHolder, refuseMemberAccess, refuseHiddenConstructor, isSuperReceiver, declaringSymOf, refuseHiddenMethodCall, refuseHookCall, hiddenPrivateField, abstractMethodOwnerName, befriend, unfriend, expansionOf, markExpansion, unwrapDecl } from "./visibility";
-import { AwaitExprData, HiddenStdConvData, UnaryExprData, ArrayAccessData, ArrayLiteralData, ArrowFunctionData, BlockStmtData, BooleanLiteralData, ConditionalExprData, ExprStmtData, IfStmtData, isEmptyBlock, CallExprData, TypeGenericData, CallingConvention, ClassDeclData, ConstructorDeclData, DecoratedDeclData, PropertyDeclData, FunctionDeclData, FunctionExprData, IdentifierData, MacroDeclData, MacroInvocationData, MatchCaseData, MatchExprData, MemberExprData, MethodDeclData, NewExprData, SpreadExprData, Node, NodeFlag, NodeKind, NumberLiteralData, ObjectLiteralData, OutExprData, SourceLocation, SpliceManyData, StringLiteralData, Symbol, SymbolKind, SymbolState, TryExprData, Type, TypeAssertionData, TypeKind, VariableDeclData, createNode, createNodeAt, BuiltinKind, strongNodes } from "../ast/node";
+import { fieldDeclarer, refuseUnassignedRead, requiresInit, noDefaultReason, hiddenHolder, refuseMemberAccess, refuseHiddenConstructor, isSuperReceiver, declaringSymOf, refuseHiddenMethodCall, refuseHookCall, hiddenPrivateField, abstractMethodOwnerName, befriend, unfriend, expansionOf, markExpansion, unwrapDecl, refuseHookValue } from "./visibility";
+import { AwaitExprData, HiddenStdConvData, UnaryExprData, ArrayAccessData, ArrayLiteralData, ArrowFunctionData, BlockStmtData, BooleanLiteralData, ConditionalExprData, ExprStmtData, IfStmtData, isEmptyBlock, CallExprData, TypeGenericData, CallingConvention, ClassDeclData, ConstructorDeclData, DecoratedDeclData, PropertyDeclData, FunctionDeclData, FunctionExprData, IdentifierData, MacroDeclData, MacroInvocationData, MatchCaseData, MatchExprData, MemberExprData, MethodDeclData, NewExprData, SpreadExprData, Node, NodeData, NodeFlag, NodeKind, NumberLiteralData, ObjectLiteralData, OutExprData, SourceLocation, SpliceManyData, StringLiteralData, Symbol, SymbolKind, SymbolState, TryExprData, Type, TypeAssertionData, TypeKind, VariableDeclData, createNode, createNodeAt, BuiltinKind, strongNodes, ExportDeclData } from "../ast/node";
 import { TokenKind, createToken } from "../lexer/token";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../monomorphize/clone";
 import { findCallTypeArg } from "../parser/context";
@@ -13,9 +13,9 @@ import { findChar, splitTopLevel } from "../utils/string";
 import { WriteSite, isLocation, placeBehindAssertions, lvalueText, viewRefusal, writeRefusal, readonlyRootType, writeThroughArc } from "./assignable";
 import { callCheckStmt, callReadonlyFieldWrite, callDemandReturn, callDemandField, callSelfReadType, callEvalComptimeBlock, callExpandMacroInvocation, callInstantiateGeneric, callCheckExpr, checkInTypeSlot, boundModuleCtx } from "./checkerCallbacks";
 import { isCompileTimeValue, isUserOperatorConstant } from "./constFold";
-import { macroPreludeKind, markUsedIn, noteImported, shadowedImportOf, refusesTypeAsValue, CheckerContext, ExtensionMethod, addError, addErrorRange, addWarning, extractGenericNames, filterExtsByReceiverType, findAllExtensionsByName, findExportedSymbol, findFirstMatchingExt, getExtFnType, isEngineCheckMode, isGenericFn, sgRecordSym, stripReceiverParam, errorCount, extDeclaresReceiver, extReceiverDisplay, extReceiverSym, filterStaticExtsByOwner, nominalTypeSym, stampItem, defaultCheckedAtDeclaration, sourceOfDefault, hasAccessor, accessorNamesOf, dispatchMethodOf, dispatchEntryFor, declaredKeyHash, stdSymbol, assignTemp, boundRead, hoistedTemp, getExtTypeName, isStaticExtensionFlag, ExtensionRegistry, resolveUserOperator } from "./context";
-import { duVariantIndexOfType, findVariantByEnumMember, CandidateScore, convertsImplicitly, numericConvRefuses, numericRefusalReason, checkGenericSpecialization, cmpCandidates, complexDisambiguation, emptyCandidateScore, explainStructuralPrefix, findFirstMismatch, isAssignable, foldTypeParamCandidates, TypeParamFold, isNoMatch, isNominalMismatch, needsStdConv, expectsEnumMember, sameType, scoreCandidateWithSkip, takesAddressAtCArg, TypeRelation, countRelation, unmetConstraint, typeRelation, unknownReturnRefusal, returnReprRefusal, unownedElementsRefusal, arityAdapts, dropsReadonlyView, nonNullMemberOfNullable, functionRefusalReason } from "./compat";
-import { pickOverloadAsValue, refuseGenericRoutineBinding, heldOfPlace, nullTakesSlot, declaredTypeOfLocation, branchFitsSlot, nullConstantOfRead, comparesAtBase, convertsBetweenUnions, convertUnionToUnion, fitUnionIntoUnion, numericUnionRefusal, checkSwitchCase, recordOverloadArgContexts, convertIntoUnknown, fitIntegerConstant, storedTypeOfNullRead, fitJoinedBranch, fitNode, slotRefuses, instantiateGenericFnValue, isFittingNumericConstant, float32ConstantLiteral, widenNumberLiteral, numericConstantForCarrier, fitNumericIntoUnion, reportNumericConvConstAware, isNodeIntLit, intLiteralExactInFloat, joinBranchTypes, literalFitsInType, narrowUnionToVariant, synthCStringConv, synthClosureThunk, synthMaybeWrap, tryAdoptAnonStruct, tryApplyConverter, valueOfInPlace, widenMaybePayload, viewNullablePayload, widenVariantToUnion, declaredTagUnionOf, propagatedErrorConverter, synthStringify, refDerefHint, cstringIntoStringHint, adoptLiteralArms, adoptLiteralTo, kindArmHandled, distinctText, refuseNamespaceText, distinctTextRefusal, textlessValue, wrappedFnText, wrapInConv, tryStructUpcast, boundCallOf, variantIntoObjectRefusal, offersProtocol, fitSendable, fitNoThrow, refuseDanglingCString, fitOwnership, checkedProjection, isSlotUnion, tagUnionMemberSlot, convertsUnionImplicitly, formsOwnedClosure } from "./fit";
+import { macroPreludeKind, markUsedIn, noteImported, shadowedImportOf, refusesTypeAsValue, CheckerContext, ExtensionMethod, addError, addErrorRange, addWarning, extractGenericNames, filterExtsByReceiverType, findAllExtensionsByName, findExportedSymbol, findFirstMatchingExt, getExtFnType, isEngineCheckMode, isGenericFn, sgRecordSym, stripReceiverParam, errorCount, extDeclaresReceiver, extReceiverDisplay, extReceiverSym, filterStaticExtsByOwner, nominalTypeSym, stampItem, defaultCheckedAtDeclaration, sourceOfDefault, hasAccessor, accessorNamesOf, dispatchMethodOf, dispatchEntryFor, declaredKeyHash, stdSymbol, assignTemp, boundRead, hoistedTemp, getExtTypeName, isStaticExtensionFlag, ExtensionRegistry, resolveUserOperator, findVecRefusedExt, vecRefusalMessage } from "./context";
+import { duVariantIndexOfType, findVariantByEnumMember, CandidateScore, convertsImplicitly, numericConvRefuses, numericRefusalReason, checkGenericSpecialization, cmpCandidates, complexDisambiguation, emptyCandidateScore, explainStructuralPrefix, findFirstMismatch, isAssignable, foldTypeParamCandidates, TypeParamFold, isNoMatch, isNominalMismatch, needsStdConv, expectsEnumMember, sameType, scoreCandidateWithSkip, takesAddressAtCArg, TypeRelation, countRelation, unmetConstraint, typeRelation, unknownReturnRefusal, returnReprRefusal, unownedElementsRefusal, arityAdapts, dropsReadonlyView, nonNullMemberOfNullable, functionRefusalReason, builtinMemberType } from "./compat";
+import { heldOfPlace, declaredTypeOfLocation, branchFitsSlot, nullConstantOfRead, comparesAtBase, convertsBetweenUnions, convertUnionToUnion, fitUnionIntoUnion, numericUnionRefusal, checkSwitchCase, recordOverloadArgContexts, convertIntoUnknown, fitIntegerConstant, storedTypeOfNullRead, fitJoinedBranch, fitNode, slotRefuses, instantiateGenericFnValue, isFittingNumericConstant, float32ConstantLiteral, widenNumberLiteral, numericConstantForCarrier, fitNumericIntoUnion, reportNumericConvConstAware, isNodeIntLit, intLiteralExactInFloat, joinBranchTypes, literalFitsInType, narrowUnionToVariant, synthCStringConv, synthClosureThunk, synthMaybeWrap, tryAdoptAnonStruct, tryApplyConverter, valueOfInPlace, widenMaybePayload, viewNullablePayload, widenVariantToUnion, declaredTagUnionOf, propagatedErrorConverter, synthStringify, refDerefHint, cstringIntoStringHint, adoptLiteralArms, adoptLiteralTo, kindArmHandled, distinctText, refuseNamespaceText, distinctTextRefusal, textlessValue, wrappedFnText, wrapInConv, tryStructUpcast, boundCallOf, variantIntoObjectRefusal, offersProtocol, fitSendable, fitNoThrow, refuseDanglingCString, fitOwnership, checkedProjection, isSlotUnion, tagUnionMemberSlot, convertsUnionImplicitly, formsOwnedClosure, pickOverloadAsValue, refuseGenericRoutineBinding, nullTakesSlot } from "./fit";
 import { checkImportCall } from "./importCall";
 import { isImportKeyword } from "../module/loader";
 import { getFlowTypeOfReference, isDefinitelyNonNullAt } from "./flow";
@@ -31,7 +31,7 @@ import { forEachChild, bodyAwaits, isFuncBoundary } from "../ast/visitor";
 import { ScopeKind, moduleScopeOf, openScope, closeScope, SymbolFlag, findOverloadImpl, hasFlag, isDeclaredCompileTime, hasOverloads, isTypeSymbol, lookupSymbol, makeSymbol, makeSymbolState, markConsumed, setFlag, symbolCarried, parentClassSymOf, enumMemberName, RoutineFlag, routineFlagSet, classDeclNodeOf, builtinKindName } from "./symbol";
 import { isBuiltinDirective } from "./decoratorHelpers";
 import { expandTemplate, isTemplateSym, gensymSplicePrefix, referencedParams, substituteParams } from "./template";
-import { isJsKeptFunction, withoutNullMember, heldProperty, typeAsReadName, isReadonlyArray, READONLY_ARRAY_WRITE, unwrapCursor, boxedCountedReference, boxedReferenceRefusal, boundParamName, enterSpeculation, leaveSpeculation, TypeVisitSet, typeVisitAdd, isOutParam, widenNumberLiteralType, unionHasMemberOfKind, isArrayType, nonPrimitiveType, isPlainDataType, needsValueCopy, peelTransparentInstance, skipModifier, peelSink, isPlainFunctionPointer, symGenericParams, builtinGenericParams, genericParamsOf, genericParamNamesOf, distinctCallTarget, distinctBody, borrowedDotBase, createVar, UnifyBindings, booleanType, collectStringDiscriminantValues, createArc, isReadonlyView, withoutReadonlyView, createReadonlyView, createArray, createEnumLiteral, createFunction, createGenericInstance, createLocked, createPrimitive, createPromise, createRef, createSpawnHandle, createUnifyBindings, detectUnionDiscriminant, duFieldRequiresNarrowing, duSharedFieldOffsetDiffers, errorType, findFieldInVariant, enumMemberLiteralOf, findVariantByFieldName, float64Type, getDiscriminantName, getElementType, getMinArity, getProperty, getResultOkType, getReturnType, hasGenericParams, inferredType, instantiateGenericBody, int32Type, isAffineAwaitable, isAtomicRef, isAwaitable, isBrandDistinct, isDiscriminatedUnion, isIntegerType, isLockedRef, isMaybeType, isNumeric, lockedPayloadType, unknownRefusal, unknownRefusalText, UnknownRefusal, isResult, isStringLike, isUnknownType, isUnresolvedType, acceptsVoid, mergeUnifyBindings, nullType, peelToStructOrUnion, positionalFieldsOf, setMinArity, stringType, typeDisplayName, typeNameOf, unifyType, unionVariantHasProperty, createUnion, unwrapRef, unwrapRefBase, unwrapRefNullUnion, unwrapVarargs, voidType, findVariantByBooleanDiscriminant, booleanLiteralValue, createBooleanLiteral, peelThrough, PEEL_ALL, duSharedFieldSlotDiffers, awaitedType, getResultErrType, isPrimitiveKindName, isTypeofTag, createStringLiteral, callMinArity, functionSlotOf, duVariantIndexOfType, derivesFromClass, isIterator, PEEL_ALIAS, isStdCollection, isPlainObjectType, isBuiltinKeyType, bindParam, bindAt, boundSlot, substituteBound, substituteParams as substituteTypeParams, declaredTypeParams, declaredParamsOf, defaultTypeArg, isArrayShaped, createTuple, instantiatedUnionBehind, createSink, mappedIsGeneric, primitiveThroughMapped, literalBase, mappedModifiers, MappedModifier, literalUnionBase, holdsInferred, createBorrow, typedArrayElement, withoutUnowned } from "./types";
+import { withoutNullMember, heldProperty, typeAsReadName, isReadonlyArray, READONLY_ARRAY_WRITE, unwrapCursor, boxedCountedReference, boxedReferenceRefusal, boundParamName, enterSpeculation, leaveSpeculation, TypeVisitSet, typeVisitAdd, isOutParam, widenNumberLiteralType, unionHasMemberOfKind, isArrayType, nonPrimitiveType, isPlainDataType, needsValueCopy, peelTransparentInstance, skipModifier, peelSink, isPlainFunctionPointer, symGenericParams, builtinGenericParams, genericParamsOf, genericParamNamesOf, distinctCallTarget, distinctBody, borrowedDotBase, createVar, UnifyBindings, booleanType, collectStringDiscriminantValues, createArc, isReadonlyView, withoutReadonlyView, createReadonlyView, createArray, createEnumLiteral, createFunction, createGenericInstance, createLocked, createPrimitive, createPromise, createRef, createSpawnHandle, createUnifyBindings, detectUnionDiscriminant, duFieldRequiresNarrowing, duSharedFieldOffsetDiffers, errorType, findFieldInVariant, enumMemberLiteralOf, findVariantByFieldName, float64Type, getDiscriminantName, getElementType, getMinArity, getProperty, getResultOkType, getReturnType, hasGenericParams, inferredType, instantiateGenericBody, int32Type, isAffineAwaitable, isAtomicRef, isAwaitable, isBrandDistinct, isDiscriminatedUnion, isIntegerType, isLockedRef, isMaybeType, isNumeric, lockedPayloadType, unknownRefusal, unknownRefusalText, UnknownRefusal, isResult, isStringLike, isUnknownType, isUnresolvedType, acceptsVoid, mergeUnifyBindings, nullType, peelToStructOrUnion, positionalFieldsOf, setMinArity, stringType, typeDisplayName, typeNameOf, unifyType, unionVariantHasProperty, createUnion, unwrapRef, unwrapRefBase, unwrapRefNullUnion, unwrapVarargs, voidType, findVariantByBooleanDiscriminant, booleanLiteralValue, createBooleanLiteral, peelThrough, PEEL_ALL, duSharedFieldSlotDiffers, awaitedType, getResultErrType, isPrimitiveKindName, isTypeofTag, createStringLiteral, callMinArity, functionSlotOf, duVariantIndexOfType, derivesFromClass, isIterator, PEEL_ALIAS, isStdCollection, isPlainObjectType, isBuiltinKeyType, bindParam, bindAt, boundSlot, substituteBound, substituteParams as substituteTypeParams, declaredTypeParams, declaredParamsOf, defaultTypeArg, isArrayShaped, createTuple, instantiatedUnionBehind, createSink, mappedIsGeneric, primitiveThroughMapped, literalBase, mappedModifiers, MappedModifier, literalUnionBase, holdsInferred, createBorrow, typedArrayElement, withoutUnowned, closureStorageType, bindTypeParamDefaults, withDefaultTypeArgs, minTypeArgCount, tupleLengthType, isJsKeptFunction } from "./types";
 import { receiverOf, routineBody, unpackDecl } from "./effects";
 import { deferGetterViewRead, isGetterRoutine } from "./getterReceiver";
 import { locBefore, checkActorArgSendable, checkArcPointeeSendable, checkLockedPayloadSendable, checkMoveSoleOwner, checkSpawnCaptures, hasNonisolatedField, refuseUnownedCrossing, isCurrentActorRef, refuseSuspendingLockCallback, refuseKeptView } from "./sendable";
@@ -200,11 +200,14 @@ function resolveGenericNewExpr(ctx: CheckerContext, newNode: Node, callee: Node,
 			&& instantiates(giCtx, calleeSym, calleeName)
 			&& giCtx.typeChildren != null
 			&& giCtx.typeChildren.length == paramNames.length;
+		if (calleeSym != null && !fromContext && minTypeArgCount(calleeSym.declNode, paramNames.length) == 0) ensureShaped(calleeSym, ctx);
 		const fromArguments = fromContext || calleeSym == null ? null : inferClassArgsFromConstructor(ctx, newNode, calleeSym, paramNames);
-		if (!fromContext && fromArguments == null) return { type: calleeType, instance: null };
+		const defaulted = !fromContext && fromArguments == null && calleeSym != null && minTypeArgCount(calleeSym.declNode, paramNames.length) == 0 && calleeSym.typeParams.length == paramNames.length
+			? withDefaultTypeArgs(calleeSym.typeParams, []) : null;
+		if (!fromContext && fromArguments == null && defaulted == null) return { type: calleeType, instance: null };
 		for (let pi = 0; pi < paramNames.length; pi += 1) {
 			trimmedParamNames.push(paramNames[pi].trim());
-			concreteTypes.push(fromArguments != null ? fromArguments[pi] : giCtx!.typeChildren[pi]);
+			concreteTypes.push(fromContext ? giCtx!.typeChildren[pi] : fromArguments != null ? fromArguments[pi] : defaulted![pi]);
 		}
 	}
 	const declared = calleeSym != null ? declaredTypeParams(calleeSym, trimmedParamNames.length) : [];
@@ -1614,7 +1617,8 @@ function spreadTupleType(ctx: CheckerContext, a: Node): Type | null {
 	const source = (a.data as SpreadExprData).spreadArg;
 	callCheckExpr(ctx, source, null);
 	const t = bareSpreadSource(source.nodeType);
-	return t != null && t.kind == TypeKind.Tuple && t.typeChildren.length > 0 ? t : null;
+	if (t == null || t.kind != TypeKind.Tuple) return null;
+	return t.typeChildren.length > 0 || readsWithoutEffect(source) ? t : null;
 }
 
 interface SpreadRead { first: Node; again: Node; }
@@ -2170,9 +2174,213 @@ export function checkPropagatedErrorAgainst(ctx: CheckerContext, node: Node, ret
 		+ "' or handle the error", node.location.line, node.location.column);
 }
 
+// `m.call(o, …)`, `m.apply(o, [...])` and `m.bind(o)` on a method or function value. The call forms
+// become the plain call of `m` with `o` as the first argument of a callee typed with its receiver,
+// so every later pass reads an ordinary call; `bind` keeps its callee and takes `o` as its one argument.
+export function isPureRead(node: Node): boolean {
+	if (node.kind == NodeKind.Identifier || node.kind == NodeKind.NullLiteral) return true;
+	if (node.kind == NodeKind.MemberExpr) return isPureRead((node.data as MemberExprData).object);
+	if (node.kind == NodeKind.HiddenDeref) return isPureRead((node.data as { expr: Node }).expr);
+	return false;
+}
+
+function methodDeclOfSym(sym: Symbol | null): MethodDeclData | null {
+	let decl = sym != null ? sym.declNode : null;
+	if (sym != null && sym.instantiatedFrom != null && (decl == null || decl.kind != NodeKind.MethodDecl)) decl = sym.instantiatedFrom.declNode;
+	while (decl != null) {
+		if (decl.kind == NodeKind.ExportDecl) decl = (decl.data as ExportDeclData).exportedDecl;
+		else if (decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
+		else break;
+	}
+	return decl != null && decl.kind == NodeKind.MethodDecl ? decl.data as MethodDeclData : null;
+}
+
+function rebindSubject(ctx: CheckerContext, node: Node): Node | null {
+	if (node.flags.has(NodeFlag.Rebound)) return null;
+	const d = node.data as CallExprData;
+	if (d.callee == null || d.callee.kind != NodeKind.MemberExpr) return null;
+	const m = d.callee.data as MemberExprData;
+	if (m.isOptional || (m.property != "call" && m.property != "apply" && m.property != "bind")) return null;
+	const subject = m.object;
+	if (subject.kind == NodeKind.Identifier) {
+		const sym = resolveCalleeIdent(ctx, subject);
+		if (sym == null || (sym.symbolKind != SymbolKind.Variable && sym.symbolKind != SymbolKind.Parameter && sym.symbolKind != SymbolKind.Function)) return null;
+	} else if (subject.kind != NodeKind.MemberExpr) return null;
+	const prev = ctx.calleeExpr;
+	ctx.calleeExpr = subject;
+	callCheckExpr(ctx, subject, null);
+	ctx.calleeExpr = prev;
+	return subject.nodeType != null && subject.nodeType.kind == TypeKind.Function ? subject : null;
+}
+
+function thisContextError(ctx: CheckerContext, at: Node, given: string, wanted: string): void {
+	addError(ctx, "The 'this' context of type '" + given + "' is not assignable to method's 'this' of type '" + wanted + "'.", at.location.line, at.location.column);
+}
+
+function rebindArguments(ctx: CheckerContext, node: Node, mode: string, args: Node[]): Node[] | null {
+	if (args.length == 0) {
+		addError(ctx, "'" + mode + "' needs the 'this' argument first", node.location.line, node.location.column);
+		return null;
+	}
+	if (mode == "call") return args;
+	if (mode == "bind") return args;
+	if (args.length > 2 || (args.length == 2 && args[1].kind != NodeKind.ArrayLiteral)) {
+		addError(ctx, "'apply' takes its arguments as an array literal: '.apply(o, [a, b])'", args[args.length - 1].location.line, args[args.length - 1].location.column);
+		return null;
+	}
+	const list: Node[] = [args[0]];
+	if (args.length == 2) for (const e of (args[1].data as ArrayLiteralData).elements) list.push(e);
+	return list;
+}
+
+// The leading arguments of `bind` stand in for the first parameters of the method or function: each is
+// checked against its parameter as a call would, and the value is a function of the parameters left.
+function bindLeading(ctx: CheckerContext, name: string, lead: Node[], stripped: Type, at: Node): Type | null {
+	if (lead.length > stripped.typeChildren.length) {
+		addError(ctx, "Too many arguments to '" + name + "'", at.location.line, at.location.column);
+		return null;
+	}
+	for (let i = 0; i < lead.length; i += 1) {
+		const param = stripped.typeChildren[i];
+		callCheckExpr(ctx, lead[i], param);
+		const given = lead[i].nodeType;
+		if (given != null && slotRefuses(given, param)) {
+			addError(ctx, "Argument type mismatch in '" + name + "' arg " + String(i) + ": got " + typeDisplayName(given) + ", expected " + typeDisplayName(param), lead[i].location.line, lead[i].location.column);
+			return null;
+		}
+		lead[i] = fitNode(ctx, lead[i], param, given != null ? given : param);
+	}
+	const left = createFunction(stripped.typeChildren.slice(lead.length), stripped.typeNames.slice(lead.length), stripped.typeReturn);
+	const remaining = getMinArity(stripped) - lead.length;
+	setMinArity(left, remaining > 0 ? remaining : 0);
+	return closureStorageType(left);
+}
+
+function checkRebind(ctx: CheckerContext, node: Node, subject: Node, expectedType: Type | null): Type {
+	const d = node.data as CallExprData;
+	const mode = (d.callee.data as MemberExprData).property;
+	const args = rebindArguments(ctx, node, mode, d.arguments);
+	if (args == null) return errorType();
+	const thisArg = args[0];
+	let sym = subject.resolvedSym;
+	const calleeName = subject.kind == NodeKind.MemberExpr ? (subject.data as MemberExprData).property : "";
+	const method = subject.kind == NodeKind.MemberExpr ? methodDeclOfSym(sym) : null;
+	if (method == null && subject.kind == NodeKind.MemberExpr && sym != null && sym.symbolKind == SymbolKind.Function) {
+		addError(ctx, "'" + mode + "' on '" + calleeName + "' is not supported: it is an extension or a built-in function", node.location.line, node.location.column);
+		return errorType();
+	}
+	if (method != null && isGenericFn(method.methodFlags)) {
+		const receiverGeneric = !method.methodIsStatic && hasGenericParams(sym!.symbolType.typeChildren[0]);
+		if (mode == "bind" || receiverGeneric) {
+			addError(ctx, "'" + mode + "' on the generic method '" + calleeName + "' is not supported: " + (mode == "bind" ? "its type arguments come from a call, which a bound method value has not made" : "it is a method of a generic class with type parameters of its own") + "; call it through an arrow function", node.location.line, node.location.column);
+			return errorType();
+		}
+	}
+	if (method != null && !method.methodIsStatic && !hasThisParam(sym!)) {
+		addError(ctx, "internal: method '" + sym!.name + "' read as a value has no receiver parameter", node.location.line, node.location.column);
+		return errorType();
+	}
+	let receiver: Type | null = null;
+	if (method != null && !method.methodIsStatic) {
+		const owner = (subject.data as MemberExprData).object.nodeType;
+		if (owner != null && (owner.sym != null && owner.sym.symbolKind == SymbolKind.Actor)) {
+			addError(ctx, "'" + mode + "' on a method of an actor is not supported: an actor method is reached by sending a message", node.location.line, node.location.column);
+			return errorType();
+		}
+		receiver = sym!.symbolType.typeChildren[0];
+		callCheckExpr(ctx, thisArg, receiver);
+		const given = thisArg.nodeType;
+		if (given == null || !isAssignable(given, receiver)) {
+			thisContextError(ctx, thisArg, typeDisplayName(given), typeDisplayName(receiver));
+			return errorType();
+		}
+		args[0] = fitNode(ctx, thisArg, receiver, given);
+	} else if (method != null) {
+		const cls = (subject.data as MemberExprData).object.resolvedSym;
+		const named = thisArg.kind == NodeKind.Identifier ? resolveCalleeIdent(ctx, thisArg) : null;
+		if (named == null || named.symbolKind != SymbolKind.Class || cls == null || !derivesFromClass(named.symbolType, cls)) {
+			if (named == null || named.symbolKind != SymbolKind.Class) callCheckExpr(ctx, thisArg, null);
+			thisContextError(ctx, thisArg, named != null && named.symbolKind == SymbolKind.Class ? "typeof " + named.name : typeDisplayName(thisArg.nodeType), "typeof " + (cls != null ? cls.name : "?"));
+			return errorType();
+		}
+	} else {
+		callCheckExpr(ctx, thisArg, null);
+		if (!isPureRead(thisArg)) {
+			addError(ctx, "the 'this' argument of '" + mode + "' on a function value is ignored, so it must be a name or a field read, not an expression with effects", thisArg.location.line, thisArg.location.column);
+			return errorType();
+		}
+	}
+	const stripped = subject.nodeType!;
+	if (mode == "bind") {
+		const lead = args.slice(1);
+		const value = bindLeading(ctx, method != null ? calleeName : functionValueName(subject), lead, stripped, lead.length > 0 ? lead[0] : node);
+		if (value == null) return errorType();
+		const leadTypes: Type[] = [];
+		for (const a of lead) leadTypes.push(a.nodeType!);
+		if (method == null) {
+			d.callee = subject;
+			d.arguments = lead;
+		} else if (!method.methodIsStatic) {
+			const names: string[] = ["this"];
+			for (let i = 0; i < lead.length; i += 1) names.push("a" + String(i));
+			subject.resolvedSym = null as unknown as Symbol;
+			subject.nodeType = createFunction([receiver!, ...leadTypes], names, value);
+			d.callee = subject;
+			d.arguments = [args[0], ...lead];
+			node.resolvedSym = sym;
+		} else {
+			subject.resolvedSym = null as unknown as Symbol;
+			const names: string[] = [];
+			for (let i = 0; i < lead.length; i += 1) names.push("a" + String(i));
+			subject.nodeType = createFunction(leadTypes, names, value);
+			d.callee = subject;
+			d.arguments = lead;
+			node.resolvedSym = sym;
+		}
+		d.isDirectCall = false;
+		node.flags = node.flags.incl(NodeFlag.Rebound).incl(NodeFlag.Bound).incl(NodeFlag.Sem);
+		node.nodeType = value;
+		return value;
+	}
+	d.callee = subject;
+	d.arguments = args.slice(1);
+	const result = checkCallExpr(ctx, node, expectedType);
+	if (method == null || method.methodIsStatic || isUnresolvedType(result)) return result;
+	if (node.resolvedSym != null && node.resolvedSym.instantiatedFrom != null) sym = node.resolvedSym;
+	const calleeType = (node.data as CallExprData).callee.nodeType;
+	const shown = calleeType != null && calleeType.kind == TypeKind.Function && !hasGenericParams(calleeType) ? calleeType : stripped;
+	const names: string[] = ["this"];
+	const types: Type[] = [sym!.symbolType.typeChildren[0]];
+	for (let i = 0; i < shown.typeChildren.length; i += 1) types.push(shown.typeChildren[i]);
+	for (let i = 0; i < shown.typeNames.length; i += 1) names.push(shown.typeNames[i]);
+	const full = createFunction(types, names, shown.typeReturn);
+	setMinArity(full, getMinArity(shown) + 1);
+	const callData = node.data as CallExprData;
+	const final = createNodeAt(NodeKind.MemberExpr, callData.callee.data, callData.callee.location);
+	final.nodeType = full;
+	final.flags = callData.callee.flags;
+	callData.callee = final;
+	const ordered: Node[] = [args[0]];
+	for (const a of callData.arguments) ordered.push(a);
+	callData.arguments = ordered;
+	callData.isDirectCall = false;
+	node.resolvedSym = sym;
+	node.flags = node.flags.incl(NodeFlag.Rebound);
+	return result;
+}
+
+function functionValueName(subject: Node): string {
+	if (subject.kind == NodeKind.MemberExpr) return (subject.data as MemberExprData).property;
+	return subject.kind == NodeKind.Identifier ? (subject.data as IdentifierData).name : "function";
+}
+
 let _cceCount: float64 = 0;
 export function checkCallExprProfile(): float64[] { return [_cceCount]; }
 export function checkCallExpr(ctx: CheckerContext, node: Node, expectedType: Type | null): Type {
+	if (node.kind == NodeKind.CallExpr) {
+		const subject = rebindSubject(ctx, node);
+		if (subject != null) return checkRebind(ctx, node, subject, expectedType);
+	}
 	_cceCount = _cceCount + 1;
 	if (node.kind == NodeKind.CallExpr && (node.data as CallExprData).callee == null) {
 		addError(ctx, "a call has a null callee (a macro returned a CallExpr without one)", node.location.line, node.location.column);
@@ -2839,18 +3047,24 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 				}
 				paramExpected = applySubstitutions(paramExpected, unbound);
 			}
-			// Non-empty array/object literal under a still-generic formal:
-			// drop the expected type so the literal infers bottom-up and the
+			// Non-empty array literal under a non-tuple formal, or object literal under a non-struct formal,
+			// under a still-generic formal: drop the expected type so the literal infers bottom-up and the
 			// forward unify below can bind T (a pushed GenericParam contaminates
-			// the literal's type instead). Empty literals keep it — nothing to
+			// the literal's type instead). A tuple formal stays: the literal builds a tuple
+			// from its own elements. Empty literals keep it — nothing to
 			// infer from, the unbound-T gate must stay loud.
 			if (_isGenericCall && hasGenericParams(paramExpected)) {
 				const nonEmptyArrayLit = d.arguments[ai].kind == NodeKind.ArrayLiteral
 					&& (d.arguments[ai].data as ArrayLiteralData).elements.length > 0;
 				const nonEmptyObjectLit = d.arguments[ai].kind == NodeKind.ObjectLiteral
 					&& (d.arguments[ai].data as ObjectLiteralData).properties.length > 0;
-				if (nonEmptyObjectLit) paramExpected = null;
-				else if (nonEmptyArrayLit) paramExpected = tupleContextOf(paramExpected);
+				if (nonEmptyObjectLit) {
+					if (!isStructFormal(paramExpected)) paramExpected = null;
+				} else if (nonEmptyArrayLit) {
+					const written = paramExpected != null ? skipModifier(paramExpected) : null;
+					const genericTuple = written != null && written.kind == TypeKind.Tuple && hasGenericParams(written);
+					if (!genericTuple) paramExpected = tupleContextOf(paramExpected);
+				}
 			}
 		}
 		const calleeSym = node.resolvedSym != null ? node.resolvedSym : d.callee.resolvedSym;
@@ -3200,6 +3414,7 @@ function reportRefArgWrite(ctx: CheckerContext, lvArg: Node, paramType: Type): v
 
 function reportArrayReceiverWrite(ctx: CheckerContext, me: MemberExprData, recvFormal: Type): void {
 	if (recvFormal.kind == TypeKind.Var) {
+		if ((skipModifier(recvFormal) ?? recvFormal).kind == TypeKind.Array && passesArrayPayload(me.object)) return;
 		if (!isLocation(me.object)) {
 			addError(ctx, "'" + me.property + "' receiver: " + (isOutParam(recvFormal) ? "out" : "ref") + " parameter requires a variable, not an expression", me.object.location.line, me.object.location.column);
 			return;
@@ -3220,6 +3435,15 @@ function reportArrayReceiverWrite(ctx: CheckerContext, me: MemberExprData, recvF
 	const refusal = formal.kind == TypeKind.Span ? viewRefusal(me.object, formal)
 		: writesThroughReceiver(formal) ? writeRefusal(me.object, WriteSite.Receiver, me.property) : null;
 	if (refusal != null) addError(ctx, refusal, me.object.location.line, me.object.location.column);
+}
+
+function passesArrayPayload(receiver: Node): boolean {
+	return receiver.nodeType != null && receiver.nodeType.kind == TypeKind.Ref;
+}
+
+function writesThroughReceiverFormal(recvFormal: Type): boolean {
+	const formal = skipModifier(recvFormal) ?? recvFormal;
+	return writesThroughReceiver(formal) || (recvFormal.kind == TypeKind.Var && formal.kind == TypeKind.Array && !isReadonlyView(formal));
 }
 
 function writesThroughReceiver(formal: Type): boolean {
@@ -3649,7 +3873,8 @@ function inferGenericReturnWithExplicit(fnType: Type, argTypes: Type[], expected
 	const explicitArg = findCallTypeArg(node);
 	const argNames = supplied != null ? [] : splitTopLevel(explicitArg, ",");
 	const given = supplied != null ? supplied.length : argNames.length;
-	if (given > 1) {
+	const declaresDefault = node.resolvedSym != null && node.resolvedSym.typeParams.some((gp: Type): boolean => gp.typeParamDefault != null);
+	if (given > 1 || declaresDefault) {
 		let params: Type[] = [];
 		if (node.resolvedSym != null) {
 			params = ownTypeParams(node.resolvedSym, extractGenericNames(getGenericDeclFlags(node.resolvedSym.declNode)));
@@ -3674,6 +3899,7 @@ function inferGenericReturnWithExplicit(fnType: Type, argTypes: Type[], expected
 			const resolved = supplied != null ? supplied[i] : resolveAnnotation(argNames[i].trim(), ctx, node.location.line, node.location.column);
 			if (resolved != null && !isUnresolvedType(resolved)) bindParam(eb, params[i], resolved);
 		}
+		bindTypeParamDefaults(eb, params);
 		if (eb.names.length == 0) {
 			return inferGenericReturn(ctx, fnType, argTypes, expectedType, node);
 		}
@@ -3875,6 +4101,7 @@ export function inferGenericReturn(ctx: CheckerContext, fnType: Type, argTypes: 
 		mergeUnifyBindings(argBindings, bindFromExpectedReturn(fnType, expectedType));
 	}
 
+	if (callNode != null && callNode.resolvedSym != null) bindTypeParamDefaults(argBindings, callNode.resolvedSym.typeParams);
 	returnType = applySubstitutions(returnType, argBindings);
 	// With bindings final, a variant arg meeting a now-concrete union formal
 	// gets its conversion here — same wrap every other fit position takes.
@@ -3886,6 +4113,7 @@ export function inferGenericReturn(ctx: CheckerContext, fnType: Type, argTypes: 
 			if (arg == null || arg.nodeType == null) continue;
 			const formal = applySubstitutions(fnType.typeChildren[ai], argBindings);
 			const formalValue = skipModifier(formal);
+			if (formalValue != null && !hasGenericParams(formalValue)) instantiateGenericFnValue(ctx, arg, formalValue);
 			if (formalValue != null && instantiatedUnionBehind(formalValue).kind == TypeKind.Union) {
 				const uw = widenVariantToUnion(arg, formalValue, arg.nodeType, ctx);
 				if (uw != null as unknown as Node) cd.arguments[ai] = uw;
@@ -4134,7 +4362,7 @@ function bindFromOmittedDefaults(cd: CallExprData, calleeType: Type, given: int3
 // A type parameter read only through `Readonly<T>` (or another homomorphic mapped type) has
 // nothing to infer from a primitive argument; the call names the type argument to write.
 function refusePrimitiveThroughMapped(ctx: CheckerContext, cd: CallExprData, calleeType: Type, argTypes: Type[], limit: int32, eb: UnifyBindings, typeParamCount: int32): boolean {
-	for (let i = 0; i < limit && i < calleeType.typeChildren.length; i += 1) {
+	for (let i = 0; i < limit && i < calleeType.typeChildren.length && i < argTypes.length; i += 1) {
 		if (argTypes[i] == null) continue;
 		const formal = calleeType.typeChildren[i];
 		const param = primitiveThroughMapped(formal, argTypes[i]);
@@ -4276,6 +4504,17 @@ function refuseUnboundLiteralParam(ctx: CheckerContext, lit: Node, slot: Type | 
 	}
 }
 
+// The winner of an overloaded call takes the refusal a single signature gives: a callback
+// parameter typed only by a type parameter no argument binds has no type to instantiate with.
+function refuseUnboundContextParams(ctx: CheckerContext, args: Node[], skipMask: boolean[], winner: Type): void {
+	if (winner.kind != TypeKind.Function || winner.typeChildren == null) return;
+	for (let ai = 0; ai < args.length && ai < winner.typeChildren.length; ai += 1) {
+		if (!skipMask[ai] || !literalParamsAwaitFormal(args[ai])) continue;
+		const bound = bindFromLiteralAnnotations(ctx, args[ai], winner.typeChildren[ai]);
+		refuseUnboundLiteralParam(ctx, args[ai], bound.names.length > 0 ? substituteBound(winner.typeChildren[ai], bound) : winner.typeChildren[ai]);
+	}
+}
+
 function inDeclaredOrder(eb: UnifyBindings, receiverBindings: UnifyBindings | null, own: Type[]): UnifyBindings {
 	const out = createUnifyBindings();
 	if (receiverBindings != null) {
@@ -4317,7 +4556,7 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 	const cd = node.data as CallExprData;
 
 	const genericNames = extractGenericNames(flags);
-	checkExplicitTypeArgArity(ctx, node, genericNames, getCalleeName(cd.callee));
+	checkExplicitTypeArgArity(ctx, node, genericNames, getCalleeName(cd.callee), declaredTypeParams(sym, genericNames.length));
 	const eb = createUnifyBindings();
 	const ebFrom: int32[] = [];
 	const conflicted: int32[] = [];
@@ -4331,7 +4570,9 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 	const deferredRest = declRest != null && declRest.kind == TypeKind.Varargs && restAwaitsInstance(declRest);
 	const tupleRest = restTupleOf(calleeType) != null;
 	const elementRest = declRest != null && declRest.kind == TypeKind.Varargs && !deferredRest && !tupleRest;
+	const emptyDeferredRest = deferredRest && argTypes.length == restIdx;
 	const limit = tupleRest || elementRest ? argTypes.length
+		: emptyDeferredRest ? restIdx + 1
 		: argTypes.length < calleeType.typeChildren.length ? argTypes.length : calleeType.typeChildren.length;
 	const candParams: Type[] = [];
 	const candTypes: Type[] = [];
@@ -4343,7 +4584,7 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 		if (deferredRest && i == restIdx) {
 			const ab = createUnifyBindings();
 			unifyType(unwrapVarargs(declRest!), restArgsTuple(argTypes, restIdx), ab);
-			collectArgCandidates(eb, ab, i, cd.arguments[i], candParams, candTypes, candFrom, candSkip, candLiteral, candMapped);
+			collectArgCandidates(eb, ab, i, emptyDeferredRest ? null as unknown as Node : cd.arguments[i], candParams, candTypes, candFrom, candSkip, candLiteral, candMapped);
 		} else if (tupleRest && i >= restIdx) {
 			const element = formalAtPosition(calleeType, i);
 			if (element == null || argTypes[i] == null) continue;
@@ -4402,6 +4643,7 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 	// weak), explicit <T> not present in macro emit. Pass 2 binds T=Color from
 	// return Array<T> vs expected Array<Color>.
 	if (argumentsMatchFormals(calleeType, argTypes, eb)) mergeUnifyBindings(eb, bindFromExpectedReturn(calleeType, expectedType));
+	bindTypeParamDefaults(eb, own);
 	if (eb.names.length == 0) return null as unknown as Type;
 	if (reportUnmetConstraints(ctx, node, eb, ebFrom, receiverBindings)) return null as unknown as Type;
 
@@ -5039,6 +5281,11 @@ function literalRelations(paramTypes: readonly Unowned<Type>[], args: Node[], ar
 	return rels;
 }
 
+function isStructFormal(formal: Type | null): boolean {
+	const peeled = peelToStructOrUnion(skipModifier(formal));
+	return peeled != null && peeled.kind == TypeKind.Struct;
+}
+
 function literalRelation(arg: Node, argType: Type | null, slot: Type | null): int32 {
 	const formal = skipModifier(slot);
 	if (formal == null) return -1;
@@ -5281,11 +5528,11 @@ function contextArgsFit(ctx: CheckerContext, args: Node[], skipMask: boolean[], 
 }
 
 function fitsFormal(argType: Type, formal: Type): boolean {
-	if (!hasGenericParams(formal)) return isAssignable(argType, formal);
+	if (!hasGenericParams(formal)) return isAssignable(argType, formal) || arityAdapts(argType, formal);
 	const bindings = createUnifyBindings();
 	unifyType(formal, argType, bindings);
 	const bound = bindings.names.length > 0 ? substituteBound(formal, bindings) : formal;
-	return isAssignable(argType, bound);
+	return isAssignable(argType, bound) || arityAdapts(argType, bound);
 }
 
 function signatureReturn(sigType: Type, argTypes: Type[]): Type | null {
@@ -5476,6 +5723,7 @@ function resolveOverloadCall(ctx: CheckerContext, primary: Symbol, callNode: Nod
 	}
 	let winnerType = formals.checked;
 	const explicitWinner = formals.explicit;
+	if (skipMask.includes(true)) refuseUnboundContextParams(ctx, args, skipMask, winnerType);
 
 	if (winnerType.kind == TypeKind.Function && winnerType.typeChildren != null) {
 		for (let ai = 0; ai < args.length; ai += 1) {
@@ -6129,6 +6377,11 @@ function resolveExtensionOverloadCall(ctx: CheckerContext, exts: ExtensionMethod
 			}
 		}
 	}
+	if (extWinnerSym != null && exts[idx].isStatic && callNode.resolvedSym == extWinnerSym && extWinnerSym.builtinKind == BuiltinKind.None
+			&& extWinnerSym.declNode != null && extWinnerSym.declNode.kind == NodeKind.FunctionDecl && isGenericRoutine(winnerType, extWinnerSym)) {
+		const staticInst = tryInstantiateGenericCallee(ctx, callNode, winnerType, argTypes, getGenericDeclFlags(extWinnerSym.declNode), expectedType);
+		if (staticInst != null) winnerType = staticInst;
+	}
 	const callee = (callNode.data as CallExprData).callee;
 	callee.resolvedSym = callNode.resolvedSym;
 	callee.nodeType = winnerType;
@@ -6224,6 +6477,11 @@ function receiverRelation(formal: Type, objType: Type | null): TypeRelation {
 	if (objType == null) return TypeRelation.None;
 	const recvT = withoutArrayEnvelope(formal);
 	const objT = withoutArrayEnvelope(objType);
+	const rel = strippedReceiverRelation(recvT, objT);
+	return formal.kind == TypeKind.Var && objT !== objType && rel >= TypeRelation.Generic ? TypeRelation.Subtype : rel;
+}
+
+function strippedReceiverRelation(recvT: Type, objT: Type): TypeRelation {
 	const rel = typeRelation(recvT, objT);
 	if (rel == TypeRelation.None && hasGenericParams(recvT)) return recvT.kind != TypeKind.GenericParam && dropsReadonlyView(objT, recvT) ? TypeRelation.None : TypeRelation.Generic;
 	return rel == TypeRelation.Generic && recvT.kind != TypeKind.Unknown && !isUnresolvedType(recvT) && dropsReadonlyView(recvT, objT) ? TypeRelation.Subtype : rel;
@@ -6656,6 +6914,34 @@ function bindSuperReceiver(ctx: CheckerContext, receiver: Node): boolean {
 	return true;
 }
 
+function readsSuperMethod(ctx: CheckerContext, node: Node, d: MemberExprData): boolean {
+	return isSuperReceiver(d.object) && ctx.calleeExpr != node && ctx.initTracker.leftPartOfAsgn == 0;
+}
+
+// A method read without a call is a value: the read becomes a closure conversion of the
+// method, and `super.m` carries `this` as its receiver and names the parent's method itself.
+function readAsMethodValue(ctx: CheckerContext, node: Node, d: MemberExprData, method: Type): Type {
+	if (ctx.calleeExpr == node || ctx.initTracker.leftPartOfAsgn > 0) return method;
+	refuseHookValue(ctx, node);
+	const viaSuper = isSuperReceiver(d.object);
+	if (viaSuper) {
+		const self = createNodeAt(NodeKind.Identifier, { name: "this" }, node.location);
+		callCheckExpr(ctx, self, null);
+		d.object = self;
+	}
+	const read = createNodeAt(NodeKind.MemberExpr, node.data, node.location);
+	read.resolvedSym = node.resolvedSym;
+	read.nodeType = method;
+	read.flags = node.flags.incl(NodeFlag.Sem);
+	const closure = closureStorageType(method);
+	node.kind = NodeKind.HiddenStdConv;
+	node.data = { convExpr: read, convType: closure } as NodeData;
+	node.resolvedSym = null as unknown as Symbol;
+	node.flags = node.flags.incl(NodeFlag.Sem);
+	if (viaSuper) node.flags = node.flags.incl(NodeFlag.DirectMethod);
+	return closure;
+}
+
 export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: Type | null): Type {
 	const d = node.data as MemberExprData;
 	checkInTypeSlot(ctx, d.object);
@@ -6818,7 +7104,7 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 	// skip instance field resolution — go to static method lookup.
 	// Allows field/method name coexistence: result.ok (field) vs Result.ok() (static method).
 	// TypeAlias included for patterns like Buffer.alloc() where Buffer is `type Buffer = uint8[]`.
-	const isStaticClassAccess = isTypeLevelAccess(ctx, d.object, d.property);
+	const isStaticClassAccess = isTypeLevelAccess(ctx, d.object, d.property) && !readsSuperMethod(ctx, node, d);
 	let propType = isStaticClassAccess ? inferredType() : getProperty(resolvedObjType, d.property);
 	const abstractOwner = superReceiver ? abstractMethodOwnerName(resolvedObjType, d.property) : "";
 	const superRefusal = !superReceiver ? ""
@@ -7085,7 +7371,13 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 			derefNode.nodeType = resolvedObjType;
 			d.object = derefNode;
 		}
-		return int32Type();
+		return builtinMemberType(resolvedObjType, "length")!;
+	}
+	if (d.property == "length" && resolvedObjType.kind == TypeKind.Tuple) {
+		const lengthSym = makeSymbol("length", SymbolKind.Property, int32Type(), false);
+		lengthSym.state = SymbolState.Shaped;
+		node.resolvedSym = lengthSym;
+		return tupleLengthType(resolvedObjType);
 	}
 	// String .code — compile-time char code, folded by constantFolding transform
 	if (d.property == "code" && resolvedObjType.kind == TypeKind.String) {
@@ -7098,7 +7390,7 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 	// Skip when accessed on a TYPE (e.g., Buffer.byteLength(json)) — that's a static extension call.
 	// Only resolve as property when accessed on an instance (e.g., str.byteLength).
 	const isByteArray = resolvedObjType.kind == TypeKind.Array && resolvedObjType.typeReturn != null && resolvedObjType.typeReturn.kind == TypeKind.Uint8;
-	if ((d.property == "byteLength" && (resolvedObjType.kind == TypeKind.String || isByteArray)) || (d.property == "unicodeLength" && resolvedObjType.kind == TypeKind.String)) {
+	if (node != ctx.calleeExpr && ((d.property == "byteLength" && (resolvedObjType.kind == TypeKind.String || isByteArray)) || (d.property == "unicodeLength" && resolvedObjType.kind == TypeKind.String))) {
 		const isTypeAccess = d.object.resolvedSym != null
 			&& (d.object.resolvedSym.symbolKind == SymbolKind.TypeAlias
 				|| d.object.resolvedSym.symbolKind == SymbolKind.Class
@@ -7182,9 +7474,9 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 				for (let ci = 1; ci < methType.typeNames.length; ci += 1) {
 					callNames.push(methType.typeNames[ci]);
 				}
-				return createFunction(callParams, callNames, substituteBound(methType.typeReturn, eb));
+				return readAsMethodValue(ctx, node, d, createFunction(callParams, callNames, substituteBound(methType.typeReturn, eb)));
 			}
-			return methType;
+			return readAsMethodValue(ctx, node, d, methType);
 		}
 	}
 	// Fall back to extension registry — standard-aligned type-based lookup
@@ -7251,7 +7543,7 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 			const extFnT = getExtFnType(ext);
 			const arrayView = resolvedObjType.kind == TypeKind.Array || resolvedObjType.kind == TypeKind.SizedArray || resolvedObjType.kind == TypeKind.Span;
 			if (!ext.isStatic && (isReadonlyView(objType) || isReadonlyArray(objType)) && arrayView && extFnT.typeChildren.length > 0
-					&& writesThroughReceiver(skipModifier(extFnT.typeChildren[0]) ?? extFnT.typeChildren[0])) {
+					&& writesThroughReceiverFormal(extFnT.typeChildren[0])) {
 				addError(ctx, "'" + d.property + "' mutates its receiver, and " + typeDisplayName(objType)
 					+ (isReadonlyView(objType) ? " is a read-only view (PARALOCK E24)" : " is a readonly array"), node.location.line, node.location.column);
 			}
@@ -7422,7 +7714,10 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 		}
 		const engineVirtual = resolveEngineNodeVirtualProp(ctx, resolvedObjType, d.property, node);
 		if (engineVirtual != null) return engineVirtual;
-		if (!suppressDynWrite) {
+		const vecRefused = ctx.extensionRegistry != null && !suppressDynWrite && !isStaticClassAccess ? findVecRefusedExt(findAllExtensionsByName(ctx.extensionRegistry, d.property), resolvedObjType) : null;
+		if (vecRefused != null) {
+			addError(ctx, vecRefusalMessage(vecRefused, d.property, resolvedObjType), node.location.line, node.location.column);
+		} else if (!suppressDynWrite) {
 			const typeName = typeAsReadName(resolvedObjType);
 			const available: string[] = [];
 			if (resolvedObjType.typeNames != null) {

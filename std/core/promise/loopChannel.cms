@@ -9,6 +9,7 @@ when (!wasm && !emcc && !windows) {
 	@include("runtime/promise/dispatchMs.h");
 	@include("runtime/promise/pool.h");
 	@include("runtime/actor/mailbox.h");
+	@include("runtime/core/cloexec.h");
 	import { isLoopThreadHere } from "./loop";
 
 	extern type AtomicPtr: uint64 from "void* _Atomic";
@@ -63,7 +64,7 @@ when (!wasm && !emcc && !windows) {
 	extern const O_NONBLOCK: int32;
 
 	extern function abort(): void;
-	extern function pipe(fds: Ptr<int32>): int32;
+	extern function msPipeCloexec(fds: Ptr<int32>): int32;
 	extern function fcntl(fd: int32, command: int32, arg: int32): int32;
 	extern function close(fd: int32): int32;
 	extern function read(fd: int32, buf: Ptr<void>, count: uint64): int64;
@@ -145,7 +146,7 @@ when (!wasm && !emcc && !windows) {
 	function openChannel(c: Ptr<LoopChannel>): void {
 		if (c.wakeReadPlusOne == 0) {
 			let fds: int32[2] = [];
-			if (pipe(fds as Ptr<int32>) < 0) {
+			if (msPipeCloexec(fds as Ptr<int32>) < 0) {
 				fputs("internal: the wake pipe of a loop channel cannot be created\n", stderr);
 				abort();
 			}

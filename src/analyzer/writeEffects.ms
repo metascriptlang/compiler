@@ -1129,7 +1129,8 @@ function jsArrayResize(w: WriteEffects, s: WriteSummary, call: Node, sym: Symbol
 	const generic = sym.instantiatedFrom ?? sym;
 	if (!w.tables.jsArrayResizes || !JS_ARRAY_RESIZERS.includes(generic.name) || !generic.modulePath.includes("core/array")) return false;
 	const args = (call.data as CallExprData).arguments;
-	const array = receiverOf(call) ?? (args.length > 0 ? args[0] : null);
+	const passed = receiverOf(call) ?? (args.length > 0 ? args[0] : null);
+	const array = passed != null ? jsBoxedVariable(passed) ?? passed : null;
 	if (array == null || !isArrayStorage(array.nodeType)) return false;
 	appendWrite(w, s, array, appends);
 	if (generic.name != "push") elementWrite(w, s, array, stores);
@@ -1505,6 +1506,19 @@ function ownedLocalKind(n: Node, params: Symbol[] | null): TypeKind | null {
 	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
 	if (sym == null || !isLocal(sym) || hasFlag(sym!, SymbolFlag.Cursor) || paramIndex(params, sym!) >= 0 || sym!.symbolType == null) return null;
 	return sym!.symbolType!.kind;
+}
+
+// A `ref Vec<T>` parameter also takes a `T[]`'s payload, so a write through it resizes and rewrites that shared
+// array, not the variable holding it.
+function refParamWriteAt(w: WriteEffects, s: WriteSummary, arg: Node | null, params: Symbol[] | null): boolean {
+	if (arg == null) return false;
+	let t = skipConvDfa(arg);
+	while (t.kind == NodeKind.HiddenAddr || t.kind == NodeKind.HiddenDeref) t = skipConvDfa((t.data as HiddenDerefData).expr);
+	if (!isSharedArray(withoutAddress(t.nodeType))) return writeTarget(w, s, arg, params, false, null);
+	const before = s.slots.length;
+	appendWrite(w, s, t, null);
+	elementWrite(w, s, t, null);
+	return s.slots.length != before;
 }
 
 // The index of the `ref` parameter whose array an element store writes, read through the parameter on C or
@@ -1970,7 +1984,7 @@ function absorb(w: WriteEffects, s: WriteSummary, e: Edge): boolean {
 		const params = decl != null ? decl.paramSyms : null;
 		const args = (e.call.data as CallExprData).arguments;
 		for (let i = 0; i < args.length && i < 31; i += 1) {
-			if ((c.refParamWrites & (1 << i)) != 0 && writeTarget(w, s, args[i], params, false, null)) changed = true;
+			if ((c.refParamWrites & (1 << i)) != 0 && refParamWriteAt(w, s, args[i], params)) changed = true;
 			if ((c.refParamElementWrites & (1 << i)) != 0 && args[i] != null && elementWritesAt(w, s, args[i], params, refParamTarget(w, c, i))) changed = true;
 		}
 		leaveWalkUnit(w, outer);
@@ -2524,7 +2538,7 @@ function captureLocal(w: WriteEffects, rows: WriteRows, s: WriteSummary): void {
 			const args = (e.call.data as CallExprData).arguments;
 			for (let i = 0; i < args.length && i < 31; i += 1) {
 				const scratch = newSummary(SummaryKind.Routine, null, []);
-				writeTarget(w, scratch, args[i], params, false, null);
+				refParamWriteAt(w, scratch, args[i], params);
 				if (scratch.slots.length > 0 || scratch.refParamWrites != 0 || scratch.unknown) effects.push({ arg: i, slots: scratch.slots.map((x: string): string => x), refParamWrites: scratch.refParamWrites, unknown: scratch.unknown });
 				if (args[i] == null) continue;
 				const element = newSummary(SummaryKind.Routine, null, []);
@@ -3301,7 +3315,7 @@ function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null, byS
 		const c = settled(w, known);
 		parts.push(c);
 		for (let i = 0; i < args.length && i < 31; i += 1) {
-			if ((c.refParamWrites & (1 << i)) != 0 && args[i] != null) writeTarget(w, s, args[i], null, false, null);
+			if ((c.refParamWrites & (1 << i)) != 0 && args[i] != null) refParamWriteAt(w, s, args[i], null);
 			if (i != ownView && (c.refParamElementWrites & (1 << i)) != 0 && args[i] != null) elementWritesAt(w, s, args[i], null, refParamTarget(w, c, i));
 		}
 		if (call.kind == NodeKind.CallExpr) vecResizedByAddress(w, s, call, c, null);

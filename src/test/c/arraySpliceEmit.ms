@@ -54,7 +54,7 @@ test "E2E C: splice insert on a ref array calls the generic splice body" {
 		}
 	`);
 	assert c.ok;
-	assert c.value.contains("TXX_splice_");
+	assert c.value.contains("Vec_splice_");
 	assert !c.value.contains("msRefArraySplice3(");
 }
 
@@ -72,6 +72,6 @@ test "E2E C: splice insert on int32, float32 and struct arrays calls the generic
 		}
 	`);
 	assert c.ok;
-	assert c.value.contains("TXX_splice_");
+	assert c.value.contains("Vec_splice_");
 	assert !c.value.contains("msRefArraySplice3("), c.value.slice(c.value.indexOf("msRefArraySplice3(") - 40, c.value.indexOf("msRefArraySplice3(") + 60);
 }

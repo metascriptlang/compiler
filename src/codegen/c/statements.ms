@@ -1196,6 +1196,9 @@ function genBreakStmt(g: CGen, p: CProc, node: Readonly<Node>): void {
 	} else {
 		while (idx >= 0 && !p.blocks[idx].isLoop) { idx -= 1; }
 	}
+	if (idx < 0 && d.breakLabel != "") {
+		throw new Error(`internal: break ${d.breakLabel} reached C codegen with no enclosing block of that label`);
+	}
 	if (idx >= 0) {
 		const delta = p.nestedTryStmts.length - p.blocks[idx].nestedTryDepth;
 		blockLeaveActions(g, p, delta);
@@ -1216,6 +1219,9 @@ function genContinueStmt(g: CGen, p: CProc, node: Readonly<Node>): void {
 		while (idx >= 0 && p.blocks[idx].label != d.continueLabel) { idx -= 1; }
 	} else {
 		while (idx >= 0 && !p.blocks[idx].isLoop) { idx -= 1; }
+	}
+	if (idx < 0 && d.continueLabel != "") {
+		throw new Error(`internal: continue ${d.continueLabel} reached C codegen with no enclosing block of that label`);
 	}
 	if (idx >= 0) {
 		const delta = p.nestedTryStmts.length - p.blocks[idx].nestedTryDepth;

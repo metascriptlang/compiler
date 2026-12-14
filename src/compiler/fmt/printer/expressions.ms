@@ -426,6 +426,11 @@ function commentsBeforeColon(prop: Node, key: SourceLocation, options: FormatOpt
 	return out;
 }
 
+function isMethodShorthand(prop: Node | null, d: ObjectLiteralData, i: int32): boolean {
+	return prop != null && prop.kind == NodeKind.FunctionExpr && i < d.keyLocations.length
+		&& d.keyLocations[i].line == prop.location.line && d.keyLocations[i].column == prop.location.column;
+}
+
 export function printObjectLiteral(node: Node, options: FormatOptions): Doc {
 	const d = node.data as ObjectLiteralData;
 	if (d.keys.length == 0) {
@@ -451,6 +456,8 @@ export function printObjectLiteral(node: Node, options: FormatOptions): Doc {
 		const writtenKey = i < d.keyLocations.length ? rawObjectKeyAt(options.source, d.keyLocations[i].line, d.keyLocations[i].column, options.singleQuote) : "";
 		if (d.keys[i] == "..." || (prop != null && prop.kind == NodeKind.ComputedProperty)) {
 			entryDoc = callPrintNode(prop, options);
+		} else if (isMethodShorthand(prop, d, i)) {
+			entryDoc = printMethodShorthand(prop, d.keys[i], options);
 		} else if (writtenKey != "") {
 			entryDoc = prop != null ? objectProperty([docText(writtenKey), ...keyComments], writtenKey.length, prop, options) : docGroup([docText(writtenKey + ": "), callPrintNode(prop, options)]);
 		} else if (d.keys[i] != "") {
@@ -845,16 +852,16 @@ export function printMacroInvocation(node: Node, options: FormatOptions): Doc {
 	return docGroup(parts);
 }
 
-export function functionExprPieces(node: Node, options: FormatOptions): FunctionPieces {
+export function functionExprPieces(node: Node, options: FormatOptions, methodName: string = ""): FunctionPieces {
 	const d = node.data as FunctionExprData;
 	const hasComments = hasCommentsOutside(node) || danglingOf(node).length > 0;
-	const asWritten = headerAsWritten(node, d.funcExprBody, options, null);
+	const asWritten = methodName == "" ? headerAsWritten(node, d.funcExprBody, options, null) : null;
 	if (asWritten != null) {
 		return { head: [asWritten], body: printCollapsibleBody(d.funcExprBody, options), verbatimHead: true, inlineBody: true, conditionalBody: false, hasComments };
 	}
 	const isAsync = flagHas(d.funcExprFlags, "async") || flagHas(d.funcExprFlags, "async_generator");
 	const isGen = flagHas(d.funcExprFlags, "generator") || flagHas(d.funcExprFlags, "async_generator");
-	const head: Doc[] = [docText((isAsync ? "async " : "") + "function" + (isGen ? "*" : "") + " ")];
+	const head: Doc[] = [docText((isAsync ? "async " : "") + (methodName != "" ? (isGen ? "*" : "") + methodName : "function" + (isGen ? "*" : "") + " "))];
 	const params = buildParamList(modeNames(d.funcExprParams, d.funcExprFlags), d.funcExprParamTypes, d.funcExprDefaults, options, node.paramLocations, node.typeExprs, parameterPatterns(d.funcExprBody, d.funcExprParams));
 	const returnType: Doc[] = [];
 	if (d.funcExprReturnType != "") {
@@ -875,4 +882,8 @@ export function assembleFunctionExpr(p: FunctionPieces, hug: ArgHug): Doc {
 
 export function printFunctionExpr(node: Node, options: FormatOptions): Doc {
 	return assembleFunctionExpr(functionExprPieces(node, options), ArgHug.None);
+}
+
+function printMethodShorthand(node: Node, name: string, options: FormatOptions): Doc {
+	return assembleFunctionExpr(functionExprPieces(node, options, name), ArgHug.None);
 }

@@ -1,4 +1,4 @@
-export function toString<T>(this arr: T[]): string {
+export function toString<T>(this arr: Vec<T>): string {
 	let out = "";
 	for (let i = 0; i < arr.length; i += 1) {
 		if (i > 0) out += ",";

@@ -1734,7 +1734,7 @@ function inlineVariantStructFrom(t: Readonly<Type | null>, depth: int32): Readon
 
 export function storesNothing(owner: Readonly<Type>, field: Readonly<Type | null>): boolean {
 	if (field == null) return false;
-	if (field.kind == TypeKind.Void) return true;
+	if (field.kind == TypeKind.Void || field.kind == TypeKind.Never) return true;
 	return (field.kind == TypeKind.BooleanLiteral || field.kind == TypeKind.EnumLiteral)
 		&& owner.kind == TypeKind.Struct && owner.typeFlags.has(TypeFlag.DuVariant);
 }
@@ -2944,6 +2944,14 @@ export function createSink(inner: Type): Type {
 	return sharedWrapper(Wrapper.Sink, inner, carriesAsgn(inner) ? (0 as BitSet<TypeFlag>).incl(TypeFlag.HasAsgn) : 0 as BitSet<TypeFlag>);
 }
 
+export function tupleLengthType(tuple: Type): Type {
+	const lengths: Type[] = [];
+	for (let n = getMinArity(tuple); n <= tuple.typeChildren.length; n += 1) {
+		lengths.push(createNumberLiteral(integerLiteralName(n as int64), int32Type()));
+	}
+	return lengths.length == 1 ? lengths[0] : createUnionInOrder(lengths);
+}
+
 export function createTuple(elementTypes: Unowned<Type>[]): Type {
 	const t = emptyType();
 	t.kind = TypeKind.Tuple;
@@ -3276,6 +3284,23 @@ export function genericParamNamesOf(params: string): string {
 	const names: string[] = [];
 	for (const param of splitTopLevel(params, ",")) names.push(splitTopLevel(param, ":")[0].trim());
 	return names.join(",");
+}
+
+export function minTypeArgCount(decl: Node | null, count: int32): int32 {
+	if (decl == null || decl.genericDefaults == null) return count;
+	const defaults = decl.genericDefaults!;
+	let min = 0;
+	for (let i = 0; i < count; i += 1) {
+		if (i >= defaults.length || defaults[i] == null) min = i + 1;
+	}
+	return min;
+}
+
+export function bindTypeParamDefaults(b: UnifyBindings, params: Type[]): void {
+	for (const gp of params) {
+		if (gp.typeParamDefault == null || boundSlot(b, gp) >= 0) continue;
+		bindParam(b, gp, substituteBound(gp.typeParamDefault!, b));
+	}
 }
 
 interface MadeInstance {
@@ -5525,14 +5550,31 @@ export function typedArrayElement(t: Type | null): Type | null {
 export function declaredAncestorInstance(t: Type | null, target: Type): Type | null {
 	const tgt = target.kind == TypeKind.Ref && target.typeReturn != null ? target.typeReturn : target;
 	const origin = tgt.kind == TypeKind.GenericInstance ? genericInstanceClass(tgt) : null;
-	if (origin == null || origin.sym == null) return null;
+	if (origin == null) return null;
 	let level = declaredBasesOf(t);
 	for (let depth = 0; level.length > 0 && depth < PEEL_MAX_DEPTH; depth += 1) {
 		const next: Type[] = [];
 		for (const cur of level) {
 			const body = cur.kind == TypeKind.Ref && cur.typeReturn != null ? cur.typeReturn : cur;
 			const base = body.kind == TypeKind.GenericInstance ? genericInstanceClass(body) : null;
-			if (base != null && base.sym != null && sameDeclaredSym(base.sym, origin.sym)) return body;
+			// A built-in base such as Iterator<T> has no declaring symbol, so only its spelling names it.
+			if (base != null && (origin.sym == null ? sameGenericBaseKey(body, tgt) : base.sym != null && sameDeclaredSym(base.sym, origin.sym))) return body;
+			for (const parent of declaredBasesOf(body)) next.push(parent);
+		}
+		level = next;
+	}
+	return null;
+}
+
+// The declared base of `t`, at any depth, that is the non-generic-instance struct `target` (a built-in
+// generic such as Iterator<T> is a struct carrying its arguments), with `t`'s arguments substituted.
+export function declaredAncestorStruct(t: Type | null, target: Type): Type | null {
+	let level = declaredBasesOf(t);
+	for (let depth = 0; level.length > 0 && depth < PEEL_MAX_DEPTH; depth += 1) {
+		const next: Type[] = [];
+		for (const cur of level) {
+			const body = cur.kind == TypeKind.Ref && cur.typeReturn != null ? cur.typeReturn : cur;
+			if (body.kind == TypeKind.Struct && sameGenericBaseKey(body, target)) return body;
 			for (const parent of declaredBasesOf(body)) next.push(parent);
 		}
 		level = next;
@@ -6494,12 +6536,37 @@ function genericBaseSym(t: Type): Symbol | null {
 
 // Affine and plain Promises share a typeName and carry no declaring symbol, so
 // the spelling only decides between types that have none.
-function sameGenericBaseKey(a: Type, b: Type): boolean {
+export function sameGenericBaseKey(a: Type, b: Type): boolean {
 	if (a.typeName != b.typeName) return false;
 	const sa = genericBaseSym(a);
 	const sb = genericBaseSym(b);
 	if (sa == null || sb == null) return true;
 	return sa == sb || (sa.modulePath == sb.modulePath && sa.name == sb.name && sa.disamb == sb.disamb);
+}
+
+function restTypeParam(slot: Type): Type | null {
+	if (slot.kind != TypeKind.Varargs) return null;
+	const inner = unwrapVarargs(slot);
+	return inner.kind == TypeKind.GenericParam ? inner : null;
+}
+
+// What a rest slot at `pos` receives from `source`: its own rest type when that sits exactly at `pos`,
+// otherwise the tuple of the parameters from `pos` on (the reference's getRestTypeAtPosition).
+// A rest element that follows fixed ones is not a tuple element, so it binds nothing.
+function restTypeAtPosition(source: Type, pos: int32): Type | null {
+	const count = source.typeChildren.length;
+	const last = count > 0 ? source.typeChildren[count - 1] : null;
+	const sourceRest = last != null && last.kind == TypeKind.Varargs;
+	if (sourceRest && pos == count - 1) return unwrapVarargs(last!);
+	if (sourceRest) return null;
+	const elements: Unowned<Type>[] = [];
+	for (let i = pos; i < count; i += 1) {
+		if (source.typeChildren[i].kind != TypeKind.Void) elements.push(source.typeChildren[i]);
+	}
+	const tuple = createTuple(elements);
+	const required = getMinArity(source) - pos;
+	if (required < elements.length) setMinArity(tuple, required > 0 ? required : 0);
+	return tuple;
 }
 
 let _unifyCount: float64 = 0;
@@ -6623,7 +6690,12 @@ function unifyTypeInner(formal: Type | null, concrete: Type | null, bindings: Un
 	if (formal.kind == TypeKind.Struct && concrete.kind == TypeKind.GenericInstance) {
 		// Struct("Map") with generic params vs GenericInstance("Map", [string, string])
 		// Unify by matching formal's fields against the instantiated body's fields
-		if (sameGenericBaseKey(formal, concrete) && concrete.typeReturn != null) {
+		if (!sameGenericBaseKey(formal, concrete)) {
+			const ancestor = declaredAncestorStruct(concrete, formal);
+			if (ancestor != null) unifyType(formal, ancestor, bindings);
+			return;
+		}
+		if (concrete.typeReturn != null) {
 			const body = unwrapRef(concrete.typeReturn);
 			if (body.kind == TypeKind.Struct) {
 				const limit = formal.typeChildren.length < body.typeChildren.length ? formal.typeChildren.length : body.typeChildren.length;
@@ -6694,9 +6766,16 @@ function unifyTypeInner(formal: Type | null, concrete: Type | null, bindings: Un
 	}
 	// Result and Promise are now GenericInstance — handled above
 	if (formal.kind == TypeKind.Function) {
-		const fnLimit = formal.typeChildren.length < concrete.typeChildren.length ? formal.typeChildren.length : concrete.typeChildren.length;
-		for (let i = 0; i < fnLimit; i += 1) {
+		const restAt = formal.typeChildren.length - 1;
+		const restParam = restAt >= 0 ? restTypeParam(formal.typeChildren[restAt]) : null;
+		const fnLimit = restParam != null ? restAt
+			: formal.typeChildren.length < concrete.typeChildren.length ? formal.typeChildren.length : concrete.typeChildren.length;
+		for (let i = 0; i < fnLimit && i < concrete.typeChildren.length; i += 1) {
 			unifyTypeGuard(formal.typeChildren[i], concrete.typeChildren[i], bindings);
+		}
+		if (restParam != null) {
+			const rest = restTypeAtPosition(concrete, restAt);
+			if (rest != null) bindParam(bindings, restParam, rest);
 		}
 		unifyTypeGuard(formal.typeReturn, concrete.typeReturn, bindings);
 		return;

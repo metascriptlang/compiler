@@ -6228,8 +6228,8 @@ resetLiftedOps();
 		}
 		if (flagsFromRows == null) throw new Error(`internal: the pass after analysis stood reused modules by their rows and kept no call flags`);
 		for (let i = 0; i < oracleB.length; i += 1) if (oracleB[i] != null && transformedPrograms[i] != null) checkStoodTree(transformedPrograms[i], i as int32, flagsFromRows);
-	} else if (opts.isHcr) inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => (unitBuild ? boundaryUnits : hcrModulePaths).includes(path)));
-	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, reloadableB, transformedPaths, "raisesB", unitRows, viewsB, stoodB);
+	} else if (opts.isHcr) inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => (unitBuild ? boundaryUnits : hcrModulePaths).includes(path)), [], "raises", null, [], [], session.keep ? session.raiseWalks : null);
+	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, reloadableB, transformedPaths, "raisesB", unitRows, viewsB, stoodB, session.keep ? session.raiseWalks : null);
 	keepRaiseRowsB(false);
 	for (let i = 0; i < stoodB.length; i += 1) if (stoodB[i] != null) stoodInB.add(transformedPaths[i]);
 	const unitTrees = new HashMap<string, string>();
@@ -6404,8 +6404,12 @@ resetLiftedOps();
 			flowStop("b.alive.declRows", fDecls);
 		}
 	}
-	const aliveSet = computeAliveSet(transformedPrograms, transformedPaths, entryPath, false, graph, exportRootModules, hcrRootFunctions(hcrModulePaths), hcrModulePaths,
-		false, false, compileTimeModules(transformedPaths, config.stdPath), rowModules, storedReach, session.keep);
+	const fAliveArgs = flowStart();
+	const aliveRootFunctions = hcrRootFunctions(hcrModulePaths);
+	const aliveCompileTime = compileTimeModules(transformedPaths, config.stdPath);
+	flowStop("alive.args", fAliveArgs);
+	const aliveSet = computeAliveSet(transformedPrograms, transformedPaths, entryPath, false, graph, exportRootModules, aliveRootFunctions, hcrModulePaths,
+		false, false, aliveCompileTime, rowModules, storedReach, session.keep);
 	flowStop("b.alive", fAlive);
 	const fromRows = storedReach != null && storedReach.used;
 	const aliveWalked = transformedPaths.filter((path: string, at: number): boolean => transformedPrograms[at] != null && !(fromRows && !storedReach!.walkToo && storedReach!.rows.has(path)));

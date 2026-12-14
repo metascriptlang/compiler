@@ -61,10 +61,11 @@ import {
 	// JSX (compile-time only — needs round-trip through macro VM)
 	JSXElementData, JSXFragmentData, JSXTextData, JSXExpressionContainerData, JSXAttributeData, JSXSpreadAttributeData, ComputedPropertyData, SatisfiesExprData, BuiltinKind, backEdges, strongNodes } from "../../ast/node";
 import { Token, TokenKind, createToken } from "../../lexer/token";
-import { holdType, actorHandleIndex, instantiateGenericBody, isMaybeType, genericParamsOf, nullType, voidType, unwrapRefBase, skipModifier, peelToRepr, unwrapMaybeType, isFloatType, numberLiteralBase, typedArrayElement } from "../../checker/types";
+import { holdType, actorHandleIndex, instantiateGenericBody, isMaybeType, genericParamsOf, nullType, voidType, unwrapRefBase, skipModifier, peelToRepr, unwrapMaybeType, isFloatType, numberLiteralBase, typedArrayElement, hasGenericParams, isUnresolvedType } from "../../checker/types";
 import { isUnsignedIntegerType } from "../../checker/compat";
 import { adaptedValueOf } from "../../checker/fit";
 import { hasFlag, isTypeSymbol, SymbolFlag, overloadWinner, holdSymbol } from "../../checker/symbol";
+import { monoConcreteTypeName } from "../../monomorphize/clone";
 import { forEachChild } from "../../ast/visitor";
 import { parseSource } from "../../parser/statements/validation";
 import { FieldSink, nodeFields, nodeKindName } from "../../ast/fieldspec";
@@ -163,6 +164,8 @@ function atomicTypeName(t: Type): string {
 		TypeKind.Float32 => "float32",
 		TypeKind.Float64 => "float64",
 		TypeKind.CString => "cstring",
+		TypeKind.Unknown => "unknown",
+		TypeKind.NonPrimitive => "object",
 		TypeKind.Error   => "<error>",
 		_ => "",
 	};
@@ -1198,6 +1201,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			const d = node.data as DoWhileStmtData;
 			setNode(objHeap, arrHeap, handle, "doBody", d.doBody);
 			setNode(objHeap, arrHeap, handle, "doCondition", d.doCondition);
+			setStr(objHeap, arrHeap, handle, "dwLabel", d.dwLabel);
 		},
 		NodeKind.ForStmt => {
 			const d = node.data as ForStmtData;
@@ -1205,6 +1209,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setNode(objHeap, arrHeap, handle, "forCondition", d.forCondition);
 			setNode(objHeap, arrHeap, handle, "forUpdate", d.forUpdate);
 			setNode(objHeap, arrHeap, handle, "forBody", d.forBody);
+			setStr(objHeap, arrHeap, handle, "forLabel", d.forLabel);
 		},
 		NodeKind.ForOfStmt => {
 			const d = node.data as ForOfStmtData;
@@ -1213,6 +1218,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setNode(objHeap, arrHeap, handle, "forOfIterable", d.forOfIterable);
 			setNode(objHeap, arrHeap, handle, "forOfBody", d.forOfBody);
 			setNode(objHeap, arrHeap, handle, "forOfPattern", d.forOfPattern);
+			setStr(objHeap, arrHeap, handle, "forOfLabel", d.forOfLabel);
 			setLoc(objHeap, arrHeap, handle, "bindingLocation", d.bindingLocation);
 		},
 		NodeKind.ForInStmt => {
@@ -1221,6 +1227,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setBool(arrHeap, objHeap, handle, "forInIsConst", d.forInIsConst);
 			setNode(objHeap, arrHeap, handle, "forInObject", d.forInObject);
 			setNode(objHeap, arrHeap, handle, "forInBody", d.forInBody);
+			setStr(objHeap, arrHeap, handle, "forInLabel", d.forInLabel);
 		},
 		NodeKind.BreakStmt => {
 			const d = node.data as BreakStmtData;
@@ -1751,6 +1758,15 @@ function wireParamSyms(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, h: i
 	return out;
 }
 
+function annotateUnwrittenParams(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, h: int64, paramTypes: string[]): void {
+	const fnType = boundTypeOfObject(arrHeap, objHeap, h);
+	if (fnType == null || fnType.kind != TypeKind.Function || fnType.typeChildren.length != paramTypes.length) return;
+	for (let i = 0; i < paramTypes.length; i += 1) {
+		const t = fnType.typeChildren[i];
+		if (paramTypes[i] == "" && !isUnresolvedType(t) && !hasGenericParams(t)) paramTypes[i] = monoConcreteTypeName(t);
+	}
+}
+
 function rebindRedeclaredLocals(params: Symbol[], body: Node): void {
 	if (body == null) return;
 	const declared: Symbol[] = [];
@@ -2156,6 +2172,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 		NodeKind.ArrowFunction => {
 			const arrowParams = gensymNames(arrHeap, objHeap, h, readStrs(objHeap, arrHeap, h, "arrowParams"));
 			const arrowParamTypes = readStrs(objHeap, arrHeap, h, "arrowParamTypes");
+			annotateUnwrittenParams(arrHeap, objHeap, h, arrowParamTypes);
 			const arrowBody = readNode(objHeap, arrHeap, h, "arrowBody", loc);
 			const arrowFlags = readStr(objHeap, arrHeap, h, "arrowFlags");
 			const arrowReturnType = readStr(objHeap, arrHeap, h, "arrowReturnType");
@@ -2171,6 +2188,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 		NodeKind.FunctionExpr => {
 			const funcExprParams = gensymNames(arrHeap, objHeap, h, readStrs(objHeap, arrHeap, h, "funcExprParams"));
 			const funcExprParamTypes = readStrs(objHeap, arrHeap, h, "funcExprParamTypes");
+			annotateUnwrittenParams(arrHeap, objHeap, h, funcExprParamTypes);
 			const funcExprBody = readNode(objHeap, arrHeap, h, "funcExprBody", loc);
 			const funcExprFlags = readStr(objHeap, arrHeap, h, "funcExprFlags");
 			const funcExprReturnType = readStr(objHeap, arrHeap, h, "funcExprReturnType");
@@ -2335,14 +2353,14 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 		NodeKind.DoWhileStmt => {
 			const doBody = readNode(objHeap, arrHeap, h, "doBody", loc);
 			const doCondition = readNode(objHeap, arrHeap, h, "doCondition", loc);
-			return createNodeAt(NodeKind.DoWhileStmt, { doBody, doCondition, dwLabel: "", dwSwitchWrapper: false }, loc);
+			return createNodeAt(NodeKind.DoWhileStmt, { doBody, doCondition, dwLabel: readStr(objHeap, arrHeap, h, "dwLabel"), dwSwitchWrapper: false }, loc);
 		},
 		NodeKind.ForStmt => {
 			const forInit = readNode(objHeap, arrHeap, h, "forInit", loc);
 			const forCondition = readNode(objHeap, arrHeap, h, "forCondition", loc);
 			const forUpdate = readNode(objHeap, arrHeap, h, "forUpdate", loc);
 			const forBody = readNode(objHeap, arrHeap, h, "forBody", loc);
-			return createNodeAt(NodeKind.ForStmt, { forInit, forCondition, forUpdate, forBody, forLabel: "" }, loc);
+			return createNodeAt(NodeKind.ForStmt, { forInit, forCondition, forUpdate, forBody, forLabel: readStr(objHeap, arrHeap, h, "forLabel") }, loc);
 		},
 		NodeKind.ForOfStmt => {
 			const forOfBinding = gensymName(arrHeap, objHeap, h, readStr(objHeap, arrHeap, h, "forOfBinding"));
@@ -2352,7 +2370,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const forOfPattern = readNode(objHeap, arrHeap, h, "forOfPattern", loc);
 			return createNodeAt(NodeKind.ForOfStmt, {
 				forOfBinding, forOfIsConst, forOfIterable, forOfBody,
-				forOfPattern, bindingLocation: readLocOr(objHeap, arrHeap, h, "bindingLocation", loc), forOfLabel: "",
+				forOfPattern, bindingLocation: readLocOr(objHeap, arrHeap, h, "bindingLocation", loc), forOfLabel: readStr(objHeap, arrHeap, h, "forOfLabel"),
 			}, loc);
 		},
 		NodeKind.ForInStmt => {
@@ -2360,7 +2378,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const forInIsConst = readBool(arrHeap, objHeap, h, "forInIsConst");
 			const forInObject = readNode(objHeap, arrHeap, h, "forInObject", loc);
 			const forInBody = readNode(objHeap, arrHeap, h, "forInBody", loc);
-			return createNodeAt(NodeKind.ForInStmt, { forInBinding, forInIsConst, forInObject, forInBody, forInLabel: "" }, loc);
+			return createNodeAt(NodeKind.ForInStmt, { forInBinding, forInIsConst, forInObject, forInBody, forInLabel: readStr(objHeap, arrHeap, h, "forInLabel") }, loc);
 		},
 		NodeKind.BreakStmt => {
 			return createNodeAt(NodeKind.BreakStmt, { breakLabel: readStr(objHeap, arrHeap, h, "breakLabel") }, loc);
@@ -3215,7 +3233,7 @@ test "round-trip drops pipeline flags and keeps the syntax beside them" {
 	const arrH = createArrayHeap();
 	const loc = makeLoc(3, 0);
 	const orig = mkNumber(1, loc);
-	orig.flags = orig.flags.incl(NodeFlag.Sem).incl(NodeFlag.Transf).incl(NodeFlag.LastRead).incl(NodeFlag.Parenthesized);
+	orig.flags = orig.flags.incl(NodeFlag.Sem).incl(NodeFlag.FirstWrite).incl(NodeFlag.ConstData).incl(NodeFlag.Parenthesized);
 	const back = valueToNode(nodeToValue(orig, objH, arrH), objH, arrH, loc);
 	assert back.flags == (0 as BitSet<NodeFlag>).incl(NodeFlag.Parenthesized);
 }
@@ -3236,7 +3254,7 @@ test "a pipeline flag forged by a macro is refused and does not reach the node" 
 	const arrH = createArrayHeap();
 	const loc = makeLoc(3, 0);
 	const val = nodeToValue(mkNumber(1, loc), objH, arrH);
-	const forged = (0 as BitSet<NodeFlag>).incl(NodeFlag.Sem).incl(NodeFlag.LL).incl(NodeFlag.StaticStorage);
+	const forged = (0 as BitSet<NodeFlag>).incl(NodeFlag.Sem).incl(NodeFlag.FirstWrite).incl(NodeFlag.StaticStorage);
 	wireSet(arrH, objH, val.intVal, "flags", raiserInt((forged as uint32) as int64));
 	const back = valueToNode(val, objH, arrH, loc);
 	assert back.flags == (0 as BitSet<NodeFlag>).incl(NodeFlag.StaticStorage);

@@ -12,7 +12,7 @@
 
 import {
 	Node, NodeKind, NodeFlag, Type, TypeKind,
-	CallExprData, IdentifierData, NewExprData, TypeAssertionData, SpreadExprData,
+	CallExprData, IdentifierData, NewExprData, TypeAssertionData, ArrowFunctionData, FunctionExprData, SpreadExprData,
 	createNode, BuiltinKind } from "../../ast/node";
 import { TransformContext, reportTransformError } from "../context";
 import { walkNode } from "../walker";
@@ -86,7 +86,16 @@ function packCtorRest(args: Node[], ctorTypes: readonly Unowned<Type>[] | null, 
 	return regularArgs;
 }
 
+// A function literal keeps the parser's "..." mark on its rest parameter through checking, because
+// a literal can be checked again; the type already carries the rest-ness, so the name is cleaned here.
+function stripLiteralRestMark(params: string[]): void {
+	const last = params.length - 1;
+	if (last >= 0 && params[last].length > 3 && params[last].slice(0, 3) == "...") params[last] = params[last].slice(3, params[last].length);
+}
+
 function lowerRest(node: Node, ctx: TransformContext): Node {
+	if (node.kind == NodeKind.ArrowFunction) stripLiteralRestMark((node.data as ArrowFunctionData).arrowParams);
+	if (node.kind == NodeKind.FunctionExpr) stripLiteralRestMark((node.data as FunctionExprData).funcExprParams);
 	if (node.kind == NodeKind.NewExpr) return lowerRestNew(node);
 	if (node.kind != NodeKind.CallExpr) return node;
 
@@ -102,13 +111,18 @@ function lowerRest(node: Node, ctx: TransformContext): Node {
 	}
 	let named: Node = callee;
 	while (named.kind == NodeKind.TypeAssertion && (named.data as TypeAssertionData).asType == "!") named = (named.data as TypeAssertionData).asExpr;
-	let sym = node.flags.has(NodeFlag.ExtCall) && node.resolvedSym != null ? node.resolvedSym : named.resolvedSym;
-	if (sym == null) return node;
-	sym = overloadRoutine(sym, d.resolvedOverloadIdx);
-	if (hasFlag(sym, SymbolFlag.ImportC) && sym.builtinKind == BuiltinKind.None && !ctx.jsBackend) refuseForeignSpread(d.arguments, sym.name, ctx);
-	if (sym.builtinKind != BuiltinKind.None || hasFlag(sym, SymbolFlag.ImportC)) return node;
-	if (sym.declNode != null && sym.declNode.kind == NodeKind.ConstructorDecl) return node;
-	const fnType = functionSlotOf(sym.symbolType);
+	let fnType: Type | null = null;
+	if (named.kind == NodeKind.Identifier || named.kind == NodeKind.MemberExpr) {
+		let sym = node.flags.has(NodeFlag.ExtCall) && node.resolvedSym != null ? node.resolvedSym : named.resolvedSym;
+		if (sym == null) return node;
+		sym = overloadRoutine(sym, d.resolvedOverloadIdx);
+		if (hasFlag(sym, SymbolFlag.ImportC) && sym.builtinKind == BuiltinKind.None && !ctx.jsBackend) refuseForeignSpread(d.arguments, sym.name, ctx);
+		if (sym.builtinKind != BuiltinKind.None || hasFlag(sym, SymbolFlag.ImportC)) return node;
+		if (sym.declNode != null && sym.declNode.kind == NodeKind.ConstructorDecl) return node;
+		fnType = functionSlotOf(sym.symbolType);
+	} else if (named.nodeType != null) {
+		fnType = functionSlotOf(peelTransparentInstance(named.nodeType));
+	}
 	if (fnType == null) return node;
 
 	const typeChildren = fnType.typeChildren;

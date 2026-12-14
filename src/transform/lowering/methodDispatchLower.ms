@@ -106,7 +106,7 @@ export function lowerMethodDispatch(program: Node, ctx: TransformContext): Node 
 			if (callee != null && callee.kind == NodeKind.Identifier && callee.resolvedSym != null && minted.has(callee.resolvedSym)) node.resolvedSym = callee.resolvedSym;
 			return node;
 		}
-		if (node.kind != NodeKind.Identifier || node.flags.has(NodeFlag.NoDispatch)) return node;
+		if (node.kind != NodeKind.Identifier || node.flags.has(NodeFlag.NoDispatch) || node.flags.has(NodeFlag.DirectMethod)) return node;
 		const sym = node.resolvedSym;
 		if (sym == null || sym.symbolKind != SymbolKind.Function || sym.nativeName != "") return node;
 		if (hasFlag(sym, SymbolFlag.UnionMethod)) {

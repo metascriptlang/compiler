@@ -145,6 +145,24 @@ export function reqArray(this v: JsonValue, pfx: string, field: string, errs: st
 	return jsonNull();
 }
 
+export function reqTuple(this v: JsonValue, path: string, minSize: int32, size: int32, errs: string[]): JsonValue {
+	const label = path == "" ? "value" : "field '" + path + "'";
+	if (v != null && v.kind == JsonKind.Array) {
+		if (v.items.length >= minSize && v.items.length <= size) return v;
+		const expected = minSize == size ? size.toString() : "between " + minSize.toString() + " and " + size.toString();
+		errs.push(label + ": expected " + expected + " elements, got " + v.items.length.toString());
+		return jsonNull();
+	}
+	pushKindErr(errs, path, "", "array", v);
+	return jsonNull();
+}
+
+export function tupleAt(this v: JsonValue, idx: int32, path: string, minSize: int32, size: int32, errs: string[]): JsonValue {
+	if (idx == 0) return v.reqTuple(path, minSize, size, errs).at(idx);
+	if (v != null && v.kind == JsonKind.Array && v.items.length >= minSize && v.items.length <= size) return v.at(idx);
+	return jsonNull();
+}
+
 export function reqObject(this v: JsonValue, pfx: string, field: string, errs: string[]): JsonValue {
 	if (v != null && v.kind == JsonKind.Object) return v;
 	pushKindErr(errs, pfx, field, "object", v);

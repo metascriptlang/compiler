@@ -39,6 +39,7 @@ import { moduleScopeNamed, enclosingScopeNamed, NamedSymbol, makeSymbolState, gl
 import { metaTypeSeeds, isMetaSeedName, seedsComplete } from "../../compiler/meta/stdTags";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
 import { lookupModuleCtx, moduleCtxInCheck, preludeModuleCtx, preludeBodyCtx, registerEngineBodyCtxFn, instanceArgsOf, instanceParamsOf, instantiateGenericFunction, instantiateClassConstructor, instanceCtorBody } from "../../checker/instantiate";
+import { boundModuleCtx } from "../../checker/checkerCallbacks";
 import { synthToken } from "../../compiler/meta/bridge";
 import { generateRaiser, generateRaiserProject, RaiserModuleInput, appendProgramToImage, lowerForRaiser, underLiftedOps, unwrapToFuncDecl } from "./rgen";
 import { LiftedOpsState, freshLiftedOps } from "../../transform/lowering/destructorLifting";
@@ -542,6 +543,16 @@ function isVmStdHelper(sym: Symbol): boolean {
 	return _vmStdHelpers!.has(origin);
 }
 
+// A module bound but not yet registered (inside an import cycle) is the scope its routines compile against, unless its check already reported an error: a body read from it would run with the error's holes, so the helper is rechecked instead and the error names it.
+function cleanBoundModuleCtx(modulePath: string): CheckerContext | null {
+	const bound = boundModuleCtx(modulePath);
+	if (bound == null) return null;
+	for (const e of bound.errors) {
+		if (e.severity == Severity.Error) return null;
+	}
+	return bound;
+}
+
 function engineBodyCtx(definingModulePath: string, owner: Symbol | null, moduleInCheck: boolean = false): CheckerContext | null {
 	if (_engine == null || _raiserPreludeBuilding) return null;
 	const outer = getComptimeOuterCtx();
@@ -737,10 +748,8 @@ function seedCtxForSym(sym: Symbol): CheckerContext {
 		if (host != null && host != _engineToken && sym.modulePath == host.modulePath) return host;
 	}
 	if (sym.modulePath != "" && _engineToken != null && sym.modulePath != _engineToken.modulePath) {
-		const mc = lookupModuleCtx(sym.modulePath);
+		const mc = lookupModuleCtx(sym.modulePath) ?? preludeModuleCtx(_engineToken, sym.modulePath) ?? cleanBoundModuleCtx(sym.modulePath);
 		if (mc != null) return mc;
-		const held = preludeModuleCtx(_engineToken, sym.modulePath);
-		if (held != null) return held;
 	}
 	if (_engineToken != null) return _engineToken;
 	return null as unknown as CheckerContext;
@@ -4567,6 +4576,14 @@ test "engine: a host result of int64 | null stored in an array or passed on as a
 		+ " console.log(`${show(all[0])} ${show(all[1])} ${show(all[2])} ${show(probeInt(-9))} ${show(probeInt(2))}`);");
 	assert vm.error == "", vm.error;
 	assert vm.output == "3 null 11 null 5\n", vm.output;
+}
+
+test "registers: the temporaries of a statement in a block are reusable by the next" {
+	let steps = "";
+	for (let i = 0; i < 300; i += 1) steps = steps + "t = t + one(1) + one(2) + one(3) + one(4) + one(5) + one(6) + one(7) + one(8);";
+	const flat = evalFull("function one(n: int64): int64 { return n; } function run(): int64 { let t: int64 = 0; { " + steps + " } return t; } return run();");
+	assert flat.lastError == "", flat.lastError;
+	assert flat.lastResult.intVal == 10800;
 }
 
 const HOISTED_FIELD_CLASS = "class N { children: N[] = []; tag: number = 0; } @noinline function grow(n: N): void { n.children.push(new N()); } @noinline function reset(n: N): void { n.children = []; } @noinline function tagOf(n: N): number { return n.tag; } ";

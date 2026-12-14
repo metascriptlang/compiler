@@ -114,6 +114,48 @@ export function g(n: number) { return n <= 0 ? 1 : f(n - 1); }
 	assert hasMessage(messages, "cannot infer the return type of 'g': 'f' reads it while 'g' is still being checked (g -> f -> g)"), messages.join("\n");
 }
 
+const rosterModule = `import { firstName } from "./reader";
+export class Roster {
+	names: HashMap<string, string>;
+	constructor() { this.names = new HashMap<string, string>(); }
+	describe(): string { return firstName(this); }
+}
+export function tally(): HashMap<string, number> { return new HashMap<string, number>(); }
+`;
+
+function readerModule(imported: string, read: string): string {
+	return `import { ${imported} } from "./roster";
+export function firstName(r: Roster): string { const seen: boolean = ${read}; return \`\${seen}\`; }
+`;
+}
+
+// The roster module imports the reader first, so the reader is checked before the roster
+// and reads the roster's declarations as the cycle registered them.
+function rosterProject(reader: string): MapEntry[] {
+	return [
+		{ entryPath: "src/main.ms", entrySource: `import { Roster } from "./roster";
+import { firstName } from "./reader";
+console.log(firstName(new Roster()));
+` },
+		{ entryPath: "src/roster.ms", entrySource: rosterModule },
+		{ entryPath: "src/reader.ms", entrySource: reader },
+	];
+}
+
+test "importCycleInference: a field typed by a prelude class is read with its declared type by the module checked first" {
+	checkProjectDiagnostics(rosterProject(readerModule("Roster", `r.names.get("first")`)), "src/main.ms");
+	const messages = errorsIn("src/reader.ms");
+	assert hasMessage(messages, "is not assignable to type 'boolean'"), messages.join("\n");
+	assert errorsIn("src/roster.ms").length == 0, errorsIn("src/roster.ms").join("\n");
+}
+
+test "importCycleInference: a function return typed by a prelude class is read with its declared type by the module checked first" {
+	checkProjectDiagnostics(rosterProject(readerModule("Roster, tally", `tally().get("n")`)), "src/main.ms");
+	const messages = errorsIn("src/reader.ms");
+	assert hasMessage(messages, "is not assignable to type 'boolean'"), messages.join("\n");
+	assert errorsIn("src/roster.ms").length == 0, errorsIn("src/roster.ms").join("\n");
+}
+
 const cycleHost = `import { Plan } from "./ir";
 export struct Failure { detail: string; }
 export function planned(p: Plan): int32 { return p.n; }

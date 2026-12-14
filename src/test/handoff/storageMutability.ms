@@ -22,6 +22,20 @@ run();
 	}
 }
 
+test "a const Vec<T> is refused on a user this ref arr: Vec<T> receiver, a let Vec<T> and a field are not" {
+	const head = "struct Bag { items: Vec<int32>; }\nfunction grow(this ref arr: Vec<int32>): void { arr.push(1); }\n";
+	for (const body of ["const v: Vec<int32> = [1]; v.grow();", "const bag: Bag = { items: [] }; bag.items.grow();"]) {
+		const source = head + `function run(): void { ${body} } run();`;
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/mutator.ms", entrySource: source }], "test/mutator.ms");
+		assert !c.ok && c.error.contains("is const (use 'let')"), body;
+		assert js.startsWith("ERROR:") && js.contains("is const (use 'let')"), body;
+	}
+	const legal = head + "function run(): void { let v: Vec<int32> = [1]; v.grow(); let bag: Bag = { items: [] }; bag.items.grow(); } run();";
+	const c = compileToCWithStd(legal);
+	assert c.ok, c.ok ? "" : c.error;
+}
+
 test "a mutating array method writes the value storage of its receiver" {
 	const head = "struct Bag { items: Vec<int32>; shared: int32[]; }\nclass Box { items: Vec<int32> = []; }\ntype Loose = { items: Vec<int32> };\n";
 	const refused = [
@@ -53,8 +67,8 @@ test "a mutating array method writes the value storage of its receiver" {
 	assert !js.startsWith("ERROR:"), js;
 }
 
-test "an array receiver declared T[] writes the value storage it is called on, Vec<T> only reads it" {
-	const head = "struct Bag { items: Vec<int32>; }\nclass C { n: int32 = 1; }\nfunction zero(this arr: int32[]): void { arr[0] = 0; }\nfunction firstOf<T>(this arr: Vec<T>): T { return arr[0]; }\n";
+test "an array receiver declared Span<T> writes the value storage it is called on, Vec<T> only reads it" {
+	const head = "struct Bag { items: Vec<int32>; }\nclass C { n: int32 = 1; }\nfunction zero(this arr: Span<int32>): void { arr[0] = 0; }\nfunction firstOf<T>(this arr: Vec<T>): T { return arr[0]; }\n";
 	const refused = [
 		"const v: Vec<int32> = [1, 2]; v.zero();",
 		"const bag: Bag = { items: [1] }; bag.items.zero();",
@@ -64,7 +78,7 @@ test "an array receiver declared T[] writes the value storage it is called on, V
 		const source = head + `function run(): void { ${body} } run();`;
 		const c = compileToCWithStd(source);
 		const js = compileProjectToJSWithStd([{ entryPath: "test/receiver.ms", entrySource: source }], "test/receiver.ms");
-		assert !c.ok && c.error.contains("cannot mutate") && c.error.contains("with 'zero'") && c.error.contains("is const (use 'let')"), body;
+		assert !c.ok && c.error.contains("cannot view") && c.error.contains("as a writable Span") && c.error.contains("is const (use 'let')"), body;
 		assert js.startsWith("ERROR:") && js.contains("is const (use 'let')"), body;
 	}
 	const param = head + "function relay(v: Vec<int32>): void { v.zero(); }";
@@ -84,6 +98,31 @@ test "an array receiver declared T[] writes the value storage it is called on, V
 	const js = compileProjectToJSWithStd([{ entryPath: "test/receiver.ms", entrySource: legal }], "test/receiver.ms");
 	assert !js.startsWith("ERROR:"), js;
 }
+
+test "a value Vec<T> is refused where the receiver is a heap T[] written in MetaScript" {
+	const head = "struct Bag { items: Vec<int32>; }\nclass Keeper { a: int32[]; constructor(a: int32[]) { this.a = a; } }\nfunction zero(this arr: int32[]): void { arr[0] = 0; }\nfunction keep(this arr: int32[]): Keeper { return new Keeper(arr); }\nfunction keepAll<T>(this arr: T[]): T[] { return arr; }\nfunction* valuesOf<T>(this arr: T[]): Iterator<T> { for (let i = 0; i < arr.length; i += 1) yield arr[i]; }\n";
+	const refused = [
+		"let v: Vec<int32> = [1, 2]; v.zero();",
+		"let bag: Bag = { items: [1] }; bag.items.zero();",
+		"let v: Vec<int32> = [1, 2]; v.keep();",
+		"let bag: Bag = { items: [1] }; bag.items.keep();",
+		"let v: Vec<int32> = [1, 2]; v.keepAll();",
+		"let v: Vec<int32> = [1, 2]; for (const x of v.valuesOf()) console.log(x);",
+	];
+	for (const body of refused) {
+		const source = head + `function run(): void { ${body} } run();`;
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/receiver.ms", entrySource: source }], "test/receiver.ms");
+		assert !c.ok && c.error.contains("' takes a heap array receiver (") && c.error.contains("cannot take the value Vec<int32>") && c.error.contains("'this arr: Vec<T>' to read") && c.error.contains("'this arr: Span<T>' to write elements") && c.error.contains("'this ref arr: Vec<T>' to resize"), body;
+		assert js.startsWith("ERROR:") && js.contains("takes a heap array receiver"), body;
+	}
+	const legal = head + "function run(): void { const shared: int32[] = [3, 4]; shared.zero(); shared.keep(); shared.keepAll(); for (const x of shared.valuesOf()) console.log(x); } run();";
+	const c = compileToCWithStd(legal);
+	assert c.ok, c.ok ? "" : c.error;
+	const js = compileProjectToJSWithStd([{ entryPath: "test/receiver.ms", entrySource: legal }], "test/receiver.ms");
+	assert !js.startsWith("ERROR:"), js;
+}
+
 
 test "a ref array receiver is the write a ref argument is, through every field path of a const" {
 	const head = "struct Inner { columns: Vec<string>; n: int32; }\nstruct Account { name: string; columns: Vec<string>; inner: Inner; }\nclass Box { items: Vec<string> = []; }\nfunction grow(this ref v: Vec<string>): void { v.push(\"x\"); }\nfunction bump(this ref i: Inner): void { i.n = i.n + 1; }\nconst accounts: Account = { name: \"a\", columns: [\"id\"], inner: { columns: [\"id\"], n: 1 } };\n";
@@ -694,6 +733,16 @@ test "an expression passed to a ref parameter is refused as a ref parameter, to 
 	assert !refBad.ok && refBad.error.contains("'bump' arg 0: ref parameter requires a variable, not an expression"), refBad.ok ? "accepted" : refBad.error;
 	const outBad = compileToCWithStd("function put(out count: int32): void { count = 1; }\nput(41);\n");
 	assert !outBad.ok && outBad.error.contains("'put' arg 0: out parameter requires a variable, not an expression"), outBad.ok ? "accepted" : outBad.error;
+}
+
+test "a ref receiver refuses a struct or a Vec a call returns and takes the heap array a T[] call returns" {
+	const head = "struct Box { n: int32; }\nfunction bump(this ref b: Box): void { b.n += 1; }\nfunction grow(this ref arr: Vec<int32>, x: int32): void { arr.push(x); }\nfunction mkBox(): Box { return { n: 1 }; }\nfunction mkVec(): Vec<int32> { return [1]; }\nconst held: int32[] = [1];\nfunction heldArr(): int32[] { return held; }\n";
+	for (const call of ["mkBox().bump();", "mkVec().grow(2);"]) {
+		const c = compileToCWithStd(head + call + "\n");
+		assert !c.ok && c.error.contains("receiver: ref parameter requires a variable, not an expression"), c.ok ? `accepted: ${call}` : c.error;
+	}
+	const ok = compileToCWithStd(head + "heldArr().grow(2);\nconsole.log(held.length);\n");
+	assert ok.ok, ok.ok ? "" : ok.error;
 }
 
 test "a const binding of a reference type is rebound neither by an assignment nor by a ref argument" {

@@ -13,7 +13,7 @@
 //
 // Runtime macros are GCC statement expressions returning lvalues (read + write).
 
-import { Node, NodeKind, NodeFlag, ArrayAccessData, CallExprData, MemberExprData, ArrayLiteralData, VariableDeclData, BinaryExprData, NumberLiteralData, NewExprData, Symbol, Type, TypeKind, SymbolKind, SourceLocation, createNode, makeLoc } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, ArrayAccessData, HiddenDerefData, CallExprData, MemberExprData, ArrayLiteralData, VariableDeclData, BinaryExprData, NumberLiteralData, NewExprData, Symbol, Type, TypeKind, SymbolKind, SourceLocation, createNode, makeLoc } from "../../ast/node";
 import { isNumeric, distinctWidenBody, unwrapRefNullUnion, isPlainFunctionPointer, isAtomicRef, isLockedRef, peelTransparentInstance, setRepr, countedEvictElement, readonlyCountedElement, isUnownedSlot, isReadonlyUnownedSlot, isReadonlyView, createArray, createSizedArray, createSpan, createRef, createStruct, int32Type, getSysType } from "../../checker/types";
 import { findChar } from "../../utils/string";
 import { TransformContext } from "../context";
@@ -303,9 +303,19 @@ function rewriteArrayEvictCall(node: Node, ctx: TransformContext): Node {
 	if (arrT.kind != TypeKind.Array) return node;
 	const helper = evictHelperName(native, arrT.typeReturn, ctx, arrT);
 	if (helper == "") return node;
-	const call = makeCall(runtimeRef(helper, node.location), d.arguments, node.location);
+	const args = d.arguments.slice();
+	if (sym.nativeName.startsWith("&")) args[0] = receiverAddress(args[0]);
+	const call = makeCall(runtimeRef(helper, node.location), args, node.location);
 	call.nodeType = node.nodeType;
 	return call;
+}
+
+// A `from "&name"` receiver passes its address: a ref receiver already holds it, so the deref the ref read put
+// around it is taken back off (Reference takeImplicitAddr: a deref yields its operand).
+function receiverAddress(arg: Node): Node {
+	if (arg.kind != NodeKind.HiddenDeref) return arg;
+	const inner = (arg.data as HiddenDerefData).expr;
+	return inner.resolvedSym != null && inner.resolvedSym.symbolType != null && inner.resolvedSym.symbolType.kind == TypeKind.Var ? inner : arg;
 }
 
 // ===== Property Remapping =====

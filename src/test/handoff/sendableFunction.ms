@@ -25,6 +25,16 @@ test "sendableFunction: a function declaration and a closure over constants conv
 	}
 }
 
+test "sendableFunction: a spawn thunk that calls an undeclared function value is refused, naming Sendable" {
+	const FACTORY = "function adder(n: int32): (x: int32) => int32 { const base: int32[] = [n]; return (x: int32): int32 => x + base[0]; }\n";
+	const moved = FACTORY + "async function go(): Promise<int32> { const add = adder(5); return await spawn(() => add(1), { move: [add] }); }";
+	assert hasError(moved, "calls a function value at 2:"), "the call is named";
+	assert hasError(moved, "declare the function value Sendable<...> to call it there"), "the refusal names what the author writes";
+	const declared = "function adder(n: int32): Sendable<(x: int32) => int32> { return (x: int32): int32 => x + n; }\n" +
+		"async function go(): Promise<int32> { const add = adder(5); return await spawn(() => add(1)); }";
+	assert strictErrorCount(declared) == 0, "a function value declared Sendable is called in the thunk";
+}
+
 test "sendableFunction: a closure capturing mutable state is refused, naming the capture" {
 	const mutableLocal = HANDLER + "function f(): int32 {\n\tlet counter: int32 = 0;\n" +
 		"\treturn run((n: int32): int32 => { counter = counter + n; return counter; }, 1);\n}";

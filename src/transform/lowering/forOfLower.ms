@@ -124,6 +124,7 @@ function lowerIteratorForOf(d: ForOfStmtData, ctx: TransformContext, loc: Source
 	for (const s of extractBodyStmts(d.forOfBody)) { bodyStmts.push(s); }
 
 	const loop = makeWhile(makeBool(true, loc), makeBlock(bodyStmts, loc), loc);
+	(loop.data as WhileStmtData).whileLabel = d.forOfLabel;
 	const liveDecl = makeVarDecl(liveSym.name, makeBool(false, loc), DeclKind.Let, loc);
 	liveDecl.resolvedSym = liveSym;
 	stmts.push(liveDecl);
@@ -266,7 +267,7 @@ function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLoc
 	}
 
 	// The length check, then the step, close the body and a `continue` reaches them, so the latch tests the bound right after the step.
-	const tail = appendLoopTail(extractBodyStmts(d.forOfBody), lengthCanChange ? lengthCheck(iterExpr, lenSym, isString, loc) : incStmt, ctx, loc);
+	const tail = appendLoopTail(extractBodyStmts(d.forOfBody), lengthCanChange ? lengthCheck(iterExpr, lenSym, isString, loc) : incStmt, ctx, loc, d.forOfLabel);
 	for (const s of tail.tailStmts) whileStmts.push(s);
 	if (lengthCanChange) whileStmts.push(incStmt);
 	const whileLabel = tail.tailLabel;
