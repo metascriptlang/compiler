@@ -188,3 +188,4 @@ import "./awaitGroupIsStd";
 import "./hcrGuardIsStd";
 import "./hcrLogcatIsStd";
 import "./poolSingleIsStd";
+import "./moduleForOfCursor";
