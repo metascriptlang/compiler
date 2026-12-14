@@ -1,7 +1,7 @@
 import { Node, NodeKind, Symbol, SymbolKind, ProgramData, ExportDeclData, ImportDeclData, FunctionDeclData, ClassDeclData, VariableDeclData, ExternDeclData, DecoratedDeclData } from "../ast/node";
 import { parseSource } from "../parser/statements/validation";
 import "../parser/statements/core";
-import { exists, readFile } from "../utils/system";
+import { exists, readFile, activeSystem } from "../utils/system";
 import { dirname, join, normalize } from "std/fs/path";
 import { resolveRuntimeDir } from "../utils/path";
 
@@ -22,7 +22,7 @@ function declName(decl: Node): string {
 const REEXPORT_DEPTH_LIMIT: int32 = 8;
 
 function exportsName(path: string, name: string, depth: int32 = 0): boolean {
-	const source = readFile(path);
+	const source = readFile(activeSystem(), path);
 	if (!source.ok) return false;
 	const parsed = parseSource(source.value);
 	if (!parsed.ok) return false;
@@ -56,7 +56,7 @@ function starTargetExports(fromPath: string, source: string, name: string, depth
 	if (base == "") return false;
 	const tierExt = fromPath.slice(stemOf(fromPath).length);
 	for (const candidate of [base + ".ms", base + tierExt, base + "/index.ms", base + "/index" + tierExt]) {
-		if (exists(candidate)) return exportsName(candidate, name, depth);
+		if (exists(activeSystem(), candidate)) return exportsName(candidate, name, depth);
 	}
 	return false;
 }
@@ -77,7 +77,7 @@ export function tiersDeclaring(modulePath: string, name: string): string[] {
 	const tiers: string[] = [];
 	for (let i = 0; i < TIER_EXTENSIONS.length; i += 1) {
 		const path = stem + TIER_EXTENSIONS[i];
-		const declares = path == modulePath || exportsName(path, name) || (sharedByEveryBackend && !exists(path));
+		const declares = path == modulePath || exportsName(path, name) || (sharedByEveryBackend && !exists(activeSystem(), path));
 		if (declares) tiers.push(TIER_NAMES[i]);
 	}
 	return tiers;

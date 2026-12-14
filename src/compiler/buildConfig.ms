@@ -4,7 +4,7 @@
 import { platform } from "std/process";
 import { memoryModeOnTarget } from "./defines";
 import { ensureDir, writeFile, removeAll } from "std/fs";
-import { exists, readFile } from "../utils/system";
+import { exists, readFile, activeSystem } from "../utils/system";
 import { registerCoreParsers } from "../parser/statements/core";
 import { parseSource } from "../parser/statements/validation";
 import { resolveImportWithConfig, createDefaultConfig, Backend } from "../module/resolver";
@@ -814,9 +814,9 @@ export function loadBuildConfig(filePath: string, showTime: boolean): BuildConfi
 	const defGi: string[] = [];
 	const defCfg: BuildConfig = { entry: "", build: defBs, resolve: defRs, fmt: defFmt, lsp: defLsp, cc: defCc, package: defPkg, deps: defDeps, devDeps: defDevDeps, globalImports: defGi, defines: defaultDefinesSection(), modulePassFrom: [], modulePassMacro: [], valid: false, graph: false };
 
-	if (!exists(filePath)) return defCfg;
+	if (!exists(activeSystem(), filePath)) return defCfg;
 
-	const read = readFile(filePath);
+	const read = readFile(activeSystem(), filePath);
 	if (!read.ok) {
 		defBs.cacheError = `build: cannot read configuration: ${read.error.message}`;
 		return defCfg;
@@ -911,7 +911,7 @@ export function validateBuildConfig(dir: string, source: string): BuildWarning[]
 			const candidates = resolveImportWithConfig(entry, buildFile, createDefaultConfig(Backend.C, dir));
 			let found = false;
 			for (const c of candidates) {
-				if (exists(c)) { found = true; break; }
+				if (exists(activeSystem(), c)) { found = true; break; }
 			}
 			if (!found) {
 				warnings.push({ message: `Entry '${entry}' not found — build/run may fail unless entry is provided via command args`, line: entryNode.location.line });
@@ -942,8 +942,8 @@ export function validateBuildConfig(dir: string, source: string): BuildWarning[]
 // Returns default if build.ms not found or has no fmt section.
 export function loadFmtSection(dir: string): FmtSection {
 	const buildPath = dir + "/build.ms";
-	if (!exists(buildPath)) return defaultFmtSection();
-	const fmtSource = try readFile(buildPath) catch "";
+	if (!exists(activeSystem(), buildPath)) return defaultFmtSection();
+	const fmtSource = try readFile(activeSystem(), buildPath) catch "";
 	if (fmtSource.length == 0) return defaultFmtSection();
 	const configObj = parseBuildSource(fmtSource);
 	if (configObj == null) return defaultFmtSection();
@@ -954,8 +954,8 @@ export function loadFmtSection(dir: string): FmtSection {
 // Returns default (empty os/gc = host platform, inferred gc) if absent or unparseable.
 export function loadLspSection(dir: string): LspSection {
 	const buildPath = dir + "/build.ms";
-	if (!exists(buildPath)) return defaultLspSection();
-	const lspSource = try readFile(buildPath) catch "";
+	if (!exists(activeSystem(), buildPath)) return defaultLspSection();
+	const lspSource = try readFile(activeSystem(), buildPath) catch "";
 	if (lspSource.length == 0) return defaultLspSection();
 	const configObj = parseBuildSource(lspSource);
 	if (configObj == null) return defaultLspSection();

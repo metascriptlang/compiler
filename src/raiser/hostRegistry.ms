@@ -13,6 +13,7 @@ import { Atomic } from "std/atomic";
 import { RaiserInPlaceHostFn, RaiserVM, HostCall } from "./vm";
 import { ChildCore } from "std/process/native";
 import { ZipReader, ZipWriter } from "std/compress/zip";
+import { System } from "../utils/system";
 
 // Every registered host call has this shape: the call it serves, then its boxed arguments.
 export type RaiserHostFn = (call: HostCall, args: RaiserValue[]) => RaiserValue;
@@ -57,7 +58,9 @@ export interface CompileTimeObserver {
 
 // What the runtime bridges of one table keep between calls, as the C runtime keeps it per thread: the errno a poll
 // reads, the last spawn's result, the children and zip handles it issued, and the build that records what it reads.
+// `system` is the file system and environment the bridges reach: the embedder's sandbox, or null for the machine.
 export interface HostSlots {
+	system: System | null;
 	lastFsErrno: number;
 	spawnStdout: string;
 	spawnStderr: string;
@@ -72,8 +75,8 @@ export interface HostSlots {
 	compileTime: CompileTimeObserver | null;
 }
 
-export function createHostSlots(): HostSlots {
-	return { lastFsErrno: 0, spawnStdout: "", spawnStderr: "", spawnExitCode: 0, spawnSignal: 0, spawnOk: 0, spawnPipeOk: 1, spawnErrno: 0, children: [], zipReaders: [], zipWriters: [], compileTime: null };
+export function createHostSlots(system: System | null = null): HostSlots {
+	return { system, lastFsErrno: 0, spawnStdout: "", spawnStderr: "", spawnExitCode: 0, spawnSignal: 0, spawnOk: 0, spawnPipeOk: 1, spawnErrno: 0, children: [], zipReaders: [], zipWriters: [], compileTime: null };
 }
 
 export interface HostRoutines {
@@ -90,8 +93,8 @@ function nextRoutineStamp(): int32 {
 	return _routineStamps.fetchAdd(1 as int32) + 1;
 }
 
-export function createHostRoutines(): HostRoutines {
-	return { entries: new Map<string, HostEntry>(), stamp: nextRoutineStamp(), slots: createHostSlots(), runtimeLoaded: false };
+export function createHostRoutines(system: System | null = null): HostRoutines {
+	return { entries: new Map<string, HostEntry>(), stamp: nextRoutineStamp(), slots: createHostSlots(system), runtimeLoaded: false };
 }
 
 export function setActiveHostRoutines(routines: HostRoutines | null): void {
@@ -100,6 +103,11 @@ export function setActiveHostRoutines(routines: HostRoutines | null): void {
 
 export function activeHostRoutines(): HostRoutines | null {
 	return _activeRoutines;
+}
+
+// A VM reading this table is sandboxed when the table's bridges reach the embedder's system instead of the machine.
+export function hostRoutinesSandboxed(routines: HostRoutines | null): boolean {
+	return routines != null && routines.slots.system != null;
 }
 
 export function hostRoutinesStamp(routines: HostRoutines | null): int32 {

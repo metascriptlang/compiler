@@ -10,6 +10,7 @@ import { nodeKindName } from "../../ast/fieldspec";
 import { NodeKind, TypeKind, SymbolKind } from "../../ast/node";
 import { distinctNumericBase, enumMemberValue } from "../../checker/types";
 import { registerCompileTimeRead, registerCompileTimeEnv, registerCompileTimeProcess, registerCompileTimeCapture } from "../cache";
+import { System } from "../../utils/system";
 
 export { closeHostChildren, _resetBridgeStateForTests } from "../../raiser/hostTable";
 
@@ -120,9 +121,10 @@ export function ensureHostTableLoaded(): HostRoutines {
 	return routines;
 }
 
-// A table an interpreter owns from its creation, loaded before its first compile, so every compile of it sees the same routines.
-export function compileHostRoutines(): HostRoutines {
-	const routines = createHostRoutines();
+// A table an interpreter owns from its creation, loaded before its first compile, so every compile of it sees the same routines,
+// with the bridges reaching `system` (the interpreter's sandbox, or null for the machine).
+export function compileHostRoutines(system: System | null): HostRoutines {
+	const routines = createHostRoutines(system);
 	loadCompileHosts(routines);
 	return routines;
 }

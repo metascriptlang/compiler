@@ -49,7 +49,7 @@ import {
 	exists, isFile, isDir, isExecutable, fileSize, modifiedTime, realpath,
 	readFile, readFileBytes, writeFile, appendFile, changeStamp, changedTime,
 	mkdir, rmdir, remove, rename, symlink, readDir,
-	ensureDir, removeAll, copyFile, cwd, env, execPath,
+	ensureDir, removeAll, copyFile, cwd, getEnv, execPath,
 } from "../utils/system";
 import { writeFileBytes, writeFileExclusive, copyFileExclusive, chmod, mkdirExclusive, readLines, writeLines } from "std/fs";
 import { platform, arch, pid as ownPid, env as machineEnv, envPairs, argv, execFile, execFileResult } from "std/process";
@@ -189,16 +189,16 @@ function _hostStrings(call: HostCall, v: RaiserValue): string[] {
 }
 
 function _readForBuild(slots: HostSlots, path: string): string {
-	registerCompileTimeRead(slots, resolve(path, cwd()));
+	registerCompileTimeRead(slots, resolve(path, cwd(slots.system)));
 	return path;
 }
 
 function _stdFsReadFile(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
-	return _vmStringResult(call, readFile(_readForBuild(slots, unboxString(call, args[0]))));
+	return _vmStringResult(call, readFile(slots.system, _readForBuild(slots, unboxString(call, args[0]))));
 }
 
 function _stdFsReadRaw(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
-	const r = readFileBytes(_readForBuild(slots, unboxString(call, args[0])));
+	const r = readFileBytes(slots.system, _readForBuild(slots, unboxString(call, args[0])));
 	return _toVm(call, r.ok ? _vmSuccess(hostString(rawString(r.value))) : _vmFailure(r.error));
 }
 
@@ -206,12 +206,12 @@ function _stdFsReadLines(slots: HostSlots, call: HostCall, args: RaiserValue[]):
 	return _vmStringsResult(call, readLines(_readForBuild(slots, unboxString(call, args[0]))));
 }
 
-function _stdFsReadDir(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return _toVm(call, _vmStrings(readDir(unboxString(call, args[0]))));
+function _stdFsReadDir(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _toVm(call, _vmStrings(readDir(slots.system, unboxString(call, args[0]))));
 }
 
-function _stdFsWriteFile(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(call, writeFile(unboxString(call, args[0]), unboxString(call, args[1])));
+function _stdFsWriteFile(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, writeFile(slots.system, unboxString(call, args[0]), unboxString(call, args[1])));
 }
 
 function _stdFsWriteFileBytes(vm: RaiserVM): void {
@@ -231,8 +231,8 @@ function _vmBytesText(call: HostCall, bytes: Readonly<Span<uint8>>): RaiserValue
 	return heapAllocStringOfBytes(call.arrayHeap, bufferData(bytes) as int64, bytes.length as int64);
 }
 
-function _stdFsAppendFile(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(call, appendFile(unboxString(call, args[0]), unboxString(call, args[1])));
+function _stdFsAppendFile(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, appendFile(slots.system, unboxString(call, args[0]), unboxString(call, args[1])));
 }
 
 function _stdFsWriteLines(call: HostCall, args: RaiserValue[]): RaiserValue {
@@ -240,7 +240,7 @@ function _stdFsWriteLines(call: HostCall, args: RaiserValue[]): RaiserValue {
 }
 
 function _stdFsCopyFile(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(call, copyFile(_readForBuild(slots, unboxString(call, args[0])), unboxString(call, args[1])));
+	return _vmVoidResult(call, copyFile(slots.system, _readForBuild(slots, unboxString(call, args[0])), unboxString(call, args[1])));
 }
 
 function _stdFsCopyFileExclusive(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
@@ -255,72 +255,72 @@ function _stdFsChmod(call: HostCall, args: RaiserValue[]): RaiserValue {
 	return _vmVoidResult(call, chmod(unboxString(call, args[0]), unboxInt(args[1]) as int32));
 }
 
-function _stdFsMkdir(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(call, mkdir(unboxString(call, args[0])));
+function _stdFsMkdir(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, mkdir(slots.system, unboxString(call, args[0])));
 }
 
 function _stdFsMkdirExclusive(call: HostCall, args: RaiserValue[]): RaiserValue {
 	return _vmVoidResult(call, mkdirExclusive(unboxString(call, args[0])));
 }
 
-function _stdFsEnsureDir(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(call, ensureDir(unboxString(call, args[0])));
+function _stdFsEnsureDir(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, ensureDir(slots.system, unboxString(call, args[0])));
 }
 
-function _stdFsRmdir(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(call, rmdir(unboxString(call, args[0])));
+function _stdFsRmdir(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, rmdir(slots.system, unboxString(call, args[0])));
 }
 
-function _stdFsRemove(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(call, remove(unboxString(call, args[0])));
+function _stdFsRemove(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, remove(slots.system, unboxString(call, args[0])));
 }
 
-function _stdFsRemoveAll(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(call, removeAll(unboxString(call, args[0])));
+function _stdFsRemoveAll(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, removeAll(slots.system, unboxString(call, args[0])));
 }
 
-function _stdFsRename(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(call, rename(unboxString(call, args[0]), unboxString(call, args[1])));
+function _stdFsRename(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, rename(slots.system, unboxString(call, args[0]), unboxString(call, args[1])));
 }
 
-function _stdFsSymlink(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return _vmVoidResult(call, symlink(unboxString(call, args[0]), unboxString(call, args[1])));
+function _stdFsSymlink(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return _vmVoidResult(call, symlink(slots.system, unboxString(call, args[0]), unboxString(call, args[1])));
 }
 
-function _stdFsExists(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxBool(exists(unboxString(call, args[0])));
+function _stdFsExists(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxBool(exists(slots.system, unboxString(call, args[0])));
 }
 
-function _stdFsIsFile(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxBool(isFile(unboxString(call, args[0])));
+function _stdFsIsFile(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxBool(isFile(slots.system, unboxString(call, args[0])));
 }
 
-function _stdFsIsDir(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxBool(isDir(unboxString(call, args[0])));
+function _stdFsIsDir(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxBool(isDir(slots.system, unboxString(call, args[0])));
 }
 
-function _stdFsIsExecutable(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxBool(isExecutable(unboxString(call, args[0])));
+function _stdFsIsExecutable(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxBool(isExecutable(slots.system, unboxString(call, args[0])));
 }
 
-function _stdFsRealpath(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxString(call, realpath(unboxString(call, args[0])));
+function _stdFsRealpath(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, realpath(slots.system, unboxString(call, args[0])));
 }
 
-function _stdFsFileSize(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxInt(fileSize(unboxString(call, args[0])));
+function _stdFsFileSize(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(fileSize(slots.system, unboxString(call, args[0])));
 }
 
-function _stdFsModifiedTime(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxInt(modifiedTime(unboxString(call, args[0])));
+function _stdFsModifiedTime(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(modifiedTime(slots.system, unboxString(call, args[0])));
 }
 
-function _stdFsChangedTime(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxInt(changedTime(unboxString(call, args[0])));
+function _stdFsChangedTime(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(changedTime(slots.system, unboxString(call, args[0])));
 }
 
-function _stdFsChangeStamp(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxString(call, changeStamp(unboxString(call, args[0])));
+function _stdFsChangeStamp(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, changeStamp(slots.system, unboxString(call, args[0])));
 }
 
 function _vmExecFileResult(call: HostCall, r: ExecFileResult): RaiserValue {
@@ -577,36 +577,36 @@ export function registerNetworkHosts(): void {
 
 // --- File system bridges ---
 
-function _bridgeMsFsExists(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxInt(exists(unboxString(call, args[0])) ? 1 : 0);
+function _bridgeMsFsExists(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(exists(slots.system, unboxString(call, args[0])) ? 1 : 0);
 }
 
-function _bridgeMsFsRealPath(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxString(call, realpath(unboxString(call, args[0])));
+function _bridgeMsFsRealPath(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, realpath(slots.system, unboxString(call, args[0])));
 }
 
-function _bridgeMsFsIsFile(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxInt(isFile(unboxString(call, args[0])) ? 1 : 0);
+function _bridgeMsFsIsFile(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(isFile(slots.system, unboxString(call, args[0])) ? 1 : 0);
 }
 
-function _bridgeMsFsIsDir(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxInt(isDir(unboxString(call, args[0])) ? 1 : 0);
+function _bridgeMsFsIsDir(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(isDir(slots.system, unboxString(call, args[0])) ? 1 : 0);
 }
 
-function _bridgeMsFsIsExecutable(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxInt(isExecutable(unboxString(call, args[0])) ? 1 : 0);
+function _bridgeMsFsIsExecutable(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(isExecutable(slots.system, unboxString(call, args[0])) ? 1 : 0);
 }
 
-function _bridgeMsFsFileSize(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxInt(fileSize(unboxString(call, args[0])));
+function _bridgeMsFsFileSize(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(fileSize(slots.system, unboxString(call, args[0])));
 }
 
-function _bridgeMsFsModifiedTime(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxInt(modifiedTime(unboxString(call, args[0])));
+function _bridgeMsFsModifiedTime(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(modifiedTime(slots.system, unboxString(call, args[0])));
 }
 
-function _bridgeMsFsChangedTime(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxInt(changedTime(unboxString(call, args[0])));
+function _bridgeMsFsChangedTime(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxInt(changedTime(slots.system, unboxString(call, args[0])));
 }
 
 function _bridgeMsFsChmod(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
@@ -614,14 +614,14 @@ function _bridgeMsFsChmod(slots: HostSlots, call: HostCall, args: RaiserValue[])
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
-function _bridgeMsFsChangeStamp(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxString(call, changeStamp(unboxString(call, args[0])));
+function _bridgeMsFsChangeStamp(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, changeStamp(slots.system, unboxString(call, args[0])));
 }
 
 function _bridgeMsFsReadFile(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	const path = unboxString(call, args[0]);
-	const r = readFileBytes(path);
-	registerCompileTimeRead(slots, resolve(path, cwd()));
+	const r = readFileBytes(slots.system, path);
+	registerCompileTimeRead(slots, resolve(path, cwd(slots.system)));
 	if (r.ok) {
 		slots.lastFsErrno = 0;
 		return _vmBytesText(call, r.value);
@@ -642,27 +642,27 @@ function _bridgeMsFsWriteFileMode(slots: HostSlots, call: HostCall, args: Raiser
 	const content = unboxString(call, args[1]);
 	const mode = args.length > 2 ? unboxString(call, args[2]) : "wb";
 	const r = mode.startsWith("a")
-		? appendFile(path, content)
-		: mode.endsWith("x") ? writeFileExclusive(path, content) : writeFile(path, content);
+		? appendFile(slots.system, path, content)
+		: mode.endsWith("x") ? writeFileExclusive(path, content) : writeFile(slots.system, path, content);
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
 function _bridgeMsFsCopyFile(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	const src = unboxString(call, args[0]);
-	const r = copyFile(src, unboxString(call, args[1]));
-	registerCompileTimeRead(slots, resolve(src, cwd()));
+	const r = copyFile(slots.system, src, unboxString(call, args[1]));
+	registerCompileTimeRead(slots, resolve(src, cwd(slots.system)));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
 function _bridgeMsFsCopyFileExclusive(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	const src = unboxString(call, args[0]);
 	const r = copyFileExclusive(src, unboxString(call, args[1]));
-	registerCompileTimeRead(slots, resolve(src, cwd()));
+	registerCompileTimeRead(slots, resolve(src, cwd(slots.system)));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
 function _bridgeMsFsMkdir(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
-	const r = mkdir(unboxString(call, args[0]));
+	const r = mkdir(slots.system, unboxString(call, args[0]));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
@@ -672,22 +672,22 @@ function _bridgeMsFsMkdirExclusive(slots: HostSlots, call: HostCall, args: Raise
 }
 
 function _bridgeMsFsRmdir(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
-	const r = rmdir(unboxString(call, args[0]));
+	const r = rmdir(slots.system, unboxString(call, args[0]));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
 function _bridgeMsFsRemove(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
-	const r = remove(unboxString(call, args[0]));
+	const r = remove(slots.system, unboxString(call, args[0]));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
 function _bridgeMsFsRename(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
-	const r = rename(unboxString(call, args[0]), unboxString(call, args[1]));
+	const r = rename(slots.system, unboxString(call, args[0]), unboxString(call, args[1]));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
 function _bridgeMsFsSymlink(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
-	const r = symlink(unboxString(call, args[0]), unboxString(call, args[1]));
+	const r = symlink(slots.system, unboxString(call, args[0]), unboxString(call, args[1]));
 	return _fsResultToInt(slots, r.ok, r.ok ? IoErrorKind.NotFound : r.error.kind);
 }
 
@@ -698,19 +698,19 @@ function _bridgeMsFsReadDirEntries(slots: HostSlots, call: HostCall, args: Raise
 	// exists+isDir so callers polling errno see a non-zero value when path
 	// is missing or not a directory.
 	const path = unboxString(call, args[0]);
-	if (!exists(path) || !isDir(path)) {
+	if (!exists(slots.system, path) || !isDir(slots.system, path)) {
 		_setFsErrno(slots, IoErrorKind.NotFound);
 		return boxString(call, "");
 	}
 	slots.lastFsErrno = 0;
-	const entries = readDir(path);
+	const entries = readDir(slots.system, path);
 	return boxString(call, entries.join("\n"));
 }
 
 // --- Process bridges ---
 
-function _bridgeMsProcessCwd(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxString(call, cwd());
+function _bridgeMsProcessCwd(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, cwd(slots.system));
 }
 
 function _bridgeMsProcessPlatform(call: HostCall, args: RaiserValue[]): RaiserValue {
@@ -721,8 +721,8 @@ function _bridgeMsProcessArch(call: HostCall, args: RaiserValue[]): RaiserValue 
 	return boxString(call, arch);
 }
 
-function _bridgeMsProcessExecPath(call: HostCall, args: RaiserValue[]): RaiserValue {
-	return boxString(call, execPath());
+function _bridgeMsProcessExecPath(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
+	return boxString(call, execPath(slots.system));
 }
 
 function _bridgeMsProcessPid(call: HostCall, args: RaiserValue[]): RaiserValue {
@@ -732,7 +732,7 @@ function _bridgeMsProcessPid(call: HostCall, args: RaiserValue[]): RaiserValue {
 function _bridgeMsProcessGetEnv(slots: HostSlots, call: HostCall, args: RaiserValue[]): RaiserValue {
 	const name = unboxString(call, args[0]);
 	registerCompileTimeEnv(slots, name);
-	return boxString(call, env.get(name));
+	return boxString(call, getEnv(slots.system, name));
 }
 
 // Spawn-result state machine. The MS wrapper calls msProcessSpawnSync(cmd)
@@ -1949,48 +1949,48 @@ export function registerRuntimeHosts(routines: HostRoutines): void {
 	addRuntimeInPlace(routines, "std/core/system.msCheckIndexI64", _bridgeMsCheckIndexI64, HostCapability.Pure);
 
 	// fs predicates
-	addRuntimeHost(routines, "msFsExists",         _bridgeMsFsExists, HostCapability.FileRead);
-	addRuntimeHost(routines, "msFsRealPath",       _bridgeMsFsRealPath, HostCapability.FileRead);
-	addRuntimeHost(routines, "msFsIsFile",         _bridgeMsFsIsFile, HostCapability.FileRead);
-	addRuntimeHost(routines, "msFsIsDir",          _bridgeMsFsIsDir, HostCapability.FileRead);
-	addRuntimeHost(routines, "msFsIsExecutable",   _bridgeMsFsIsExecutable, HostCapability.FileRead);
-	addRuntimeHost(routines, "msFsFileSize",       _bridgeMsFsFileSize, HostCapability.FileRead);
-	addRuntimeHost(routines, "msFsModifiedTime",   _bridgeMsFsModifiedTime, HostCapability.FileRead);
+	addRuntimeHost(routines, "msFsExists",         (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsExists(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "msFsRealPath",       (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsRealPath(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "msFsIsFile",         (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsIsFile(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "msFsIsDir",          (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsIsDir(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "msFsIsExecutable",   (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsIsExecutable(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "msFsFileSize",       (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsFileSize(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "msFsModifiedTime",   (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsModifiedTime(slots, call, args), HostCapability.FileRead);
 	// fs read/write/mutate + errno polling
 	addRuntimeHost(routines, "msFsReadFile",       (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsReadFile(slots, call, args), HostCapability.FileRead);
 	addRuntimeHost(routines, "msFsLastErrno",      (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsLastErrno(slots, call, args), HostCapability.FileRead);
 	addRuntimeHost(routines, "msFsWriteFileMode",  (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsWriteFileMode(slots, call, args));
-	addRuntimeHost(routines, "msFsChangedTime",    _bridgeMsFsChangedTime, HostCapability.FileRead);
-	addRuntimeHost(routines, "msFsChangeStamp",    _bridgeMsFsChangeStamp, HostCapability.FileRead);
+	addRuntimeHost(routines, "msFsChangedTime",    (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsChangedTime(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "msFsChangeStamp",    (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsChangeStamp(slots, call, args), HostCapability.FileRead);
 	addRuntimeHost(routines, "std/fs.readFile",    (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsReadFile(slots, call, args), HostCapability.FileRead);
 	addRuntimeHost(routines, "std/fs.readRaw",     (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsReadRaw(slots, call, args), HostCapability.FileRead);
 	addRuntimeHost(routines, "std/fs.readLines",   (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsReadLines(slots, call, args), HostCapability.FileRead);
-	addRuntimeHost(routines, "std/fs.readDir",     _stdFsReadDir, HostCapability.FileRead);
-	addRuntimeHost(routines, "std/fs.exists",      _stdFsExists, HostCapability.FileRead);
-	addRuntimeHost(routines, "std/fs.isFile",      _stdFsIsFile, HostCapability.FileRead);
-	addRuntimeHost(routines, "std/fs.isDir",       _stdFsIsDir, HostCapability.FileRead);
-	addRuntimeHost(routines, "std/fs.isExecutable", _stdFsIsExecutable, HostCapability.FileRead);
-	addRuntimeHost(routines, "std/fs.realpath",    _stdFsRealpath, HostCapability.FileRead);
-	addRuntimeHost(routines, "std/fs.fileSize",    _stdFsFileSize, HostCapability.FileRead);
-	addRuntimeHost(routines, "std/fs.modifiedTime", _stdFsModifiedTime, HostCapability.FileRead);
-	addRuntimeHost(routines, "std/fs.changedTime", _stdFsChangedTime, HostCapability.FileRead);
-	addRuntimeHost(routines, "std/fs.changeStamp", _stdFsChangeStamp, HostCapability.FileRead);
-	addRuntimeHost(routines, "std/fs.writeFile",   _stdFsWriteFile);
+	addRuntimeHost(routines, "std/fs.readDir",     (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsReadDir(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "std/fs.exists",      (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsExists(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "std/fs.isFile",      (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsIsFile(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "std/fs.isDir",       (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsIsDir(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "std/fs.isExecutable", (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsIsExecutable(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "std/fs.realpath",    (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsRealpath(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "std/fs.fileSize",    (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsFileSize(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "std/fs.modifiedTime", (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsModifiedTime(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "std/fs.changedTime", (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsChangedTime(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "std/fs.changeStamp", (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsChangeStamp(slots, call, args), HostCapability.FileRead);
+	addRuntimeHost(routines, "std/fs.writeFile",   (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsWriteFile(slots, call, args));
 	addRuntimeInPlace(routines, "std/fs.writeFileBytes", _stdFsWriteFileBytes);
-	addRuntimeHost(routines, "std/fs.appendFile",  _stdFsAppendFile);
+	addRuntimeHost(routines, "std/fs.appendFile",  (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsAppendFile(slots, call, args));
 	addRuntimeHost(routines, "std/fs.writeLines",  _stdFsWriteLines);
 	addRuntimeHost(routines, "std/fs.copyFile",    (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsCopyFile(slots, call, args));
 	addRuntimeHost(routines, "std/fs.copyFileExclusive", (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsCopyFileExclusive(slots, call, args));
 	addRuntimeHost(routines, "std/fs.writeFileExclusive", _stdFsWriteFileExclusive);
 	addRuntimeHost(routines, "std/fs.chmod",       _stdFsChmod);
-	addRuntimeHost(routines, "std/fs.mkdir",       _stdFsMkdir);
+	addRuntimeHost(routines, "std/fs.mkdir",       (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsMkdir(slots, call, args));
 	addRuntimeHost(routines, "std/fs.mkdirExclusive", _stdFsMkdirExclusive);
-	addRuntimeHost(routines, "std/fs.ensureDir",   _stdFsEnsureDir);
-	addRuntimeHost(routines, "std/fs.rmdir",       _stdFsRmdir);
-	addRuntimeHost(routines, "std/fs.remove",      _stdFsRemove);
-	addRuntimeHost(routines, "std/fs.removeAll",   _stdFsRemoveAll);
-	addRuntimeHost(routines, "std/fs.rename",      _stdFsRename);
-	addRuntimeHost(routines, "std/fs.symlink",     _stdFsSymlink);
+	addRuntimeHost(routines, "std/fs.ensureDir",   (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsEnsureDir(slots, call, args));
+	addRuntimeHost(routines, "std/fs.rmdir",       (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsRmdir(slots, call, args));
+	addRuntimeHost(routines, "std/fs.remove",      (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsRemove(slots, call, args));
+	addRuntimeHost(routines, "std/fs.removeAll",   (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsRemoveAll(slots, call, args));
+	addRuntimeHost(routines, "std/fs.rename",      (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsRename(slots, call, args));
+	addRuntimeHost(routines, "std/fs.symlink",     (call: HostCall, args: RaiserValue[]): RaiserValue => _stdFsSymlink(slots, call, args));
 	addRuntimeHost(routines, "msFsChmod",          (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsChmod(slots, call, args));
 	addRuntimeHost(routines, "msFsCopyFile",       (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsCopyFile(slots, call, args));
 	addRuntimeHost(routines, "msFsCopyFileExclusive", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsCopyFileExclusive(slots, call, args));
@@ -2002,10 +2002,10 @@ export function registerRuntimeHosts(routines: HostRoutines): void {
 	addRuntimeHost(routines, "msFsSymlink",        (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsSymlink(slots, call, args));
 	addRuntimeHost(routines, "msFsReadDirEntries", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsFsReadDirEntries(slots, call, args), HostCapability.FileRead);
 	// process accessors
-	addRuntimeHost(routines, "msProcessCwd",       _bridgeMsProcessCwd);
+	addRuntimeHost(routines, "msProcessCwd",       (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcessCwd(slots, call, args));
 	addRuntimeHost(routines, "msProcessPlatform",  _bridgeMsProcessPlatform, HostCapability.Local);
 	addRuntimeHost(routines, "msProcessArch",      _bridgeMsProcessArch, HostCapability.Local);
-	addRuntimeHost(routines, "msProcessExecPath",  _bridgeMsProcessExecPath);
+	addRuntimeHost(routines, "msProcessExecPath",  (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcessExecPath(slots, call, args));
 	addRuntimeHost(routines, "msProcessPid",       _bridgeMsProcessPid, HostCapability.Local);
 	addRuntimeHost(routines, "msProcessGetEnv",    (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcessGetEnv(slots, call, args));
 	// process spawn/exec
@@ -2045,10 +2045,10 @@ export function registerRuntimeHosts(routines: HostRoutines): void {
 	addRuntimeHost(routines, "msProcessSpawnSyncArgv", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcessSpawnSyncArgv(slots, call, args));
 	addRuntimeHost(routines, "std/process.execFileResult", (call: HostCall, args: RaiserValue[]): RaiserValue => _stdProcessExecFileResult(slots, call, args));
 	// The C tier's OS leaves, keyed by routine: a @comptime in a C build runs std/process's .cms bodies.
-	addRuntimeHost(routines, "std/process/host.currentDirectory", _bridgeMsProcessCwd);
+	addRuntimeHost(routines, "std/process/host.currentDirectory", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcessCwd(slots, call, args));
 	addRuntimeHost(routines, "std/process/host.platformName", _bridgeMsProcessPlatform, HostCapability.Local);
 	addRuntimeHost(routines, "std/process/host.archName", _bridgeMsProcessArch, HostCapability.Local);
-	addRuntimeHost(routines, "std/process/host.executablePath", _bridgeMsProcessExecPath);
+	addRuntimeHost(routines, "std/process/host.executablePath", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcessExecPath(slots, call, args));
 	addRuntimeHost(routines, "std/process/host.processId", _bridgeMsProcessPid, HostCapability.Local);
 	addRuntimeHost(routines, "std/process/host.getEnv", (call: HostCall, args: RaiserValue[]): RaiserValue => _bridgeMsProcessGetEnv(slots, call, args));
 	addRuntimeHost(routines, "std/process/host.setEnv", _stdProcessSetEnv);
@@ -2306,7 +2306,7 @@ test "bridgeMsFsRealPath resolves the working directory to itself" {
 	assert fn != null;
 	const result = fn(call, [raiserConstString(".")]);
 	assert result.kind == RaiserValueKind.String;
-	assert unboxString(call, result) == cwd();
+	assert unboxString(call, result) == cwd(null);
 }
 
 test "bridgeMsFsRealPath returns empty for a missing path" {
@@ -2586,7 +2586,7 @@ test "rms extern closure: declared externs are bridged, intercepted, or listed d
 	runtimeHostsFresh();
 	let checked = 0;
 	for (const f of rmsFiles) {
-		const r = readFile(f);
+		const r = readFile(null, f);
 		assert r.ok;
 		if (!r.ok) continue;
 		for (const name of scanRmsExternNames(r.value)) {
@@ -2634,7 +2634,7 @@ test "cms extern closure: declared externs are bridged, intercepted, or listed u
 	runtimeHostsFresh();
 	let checked = 0;
 	for (const f of cmsFiles) {
-		const r = readFile(f);
+		const r = readFile(null, f);
 		assert r.ok;
 		if (!r.ok) continue;
 		for (const name of scanRmsExternNames(r.value)) {

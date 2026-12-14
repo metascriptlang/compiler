@@ -36,7 +36,7 @@ import "../parser/statements/core";
 import { Node, NodeKind, ProgramData, ImportDeclData, ExportDeclData, CallExprData, IdentifierData, StringLiteralData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { writeFile, ensureDir, readDir, removeAll } from "std/fs";
-import { readFile, realpath, cwd } from "../utils/system";
+import { readFile, realpath, cwd, activeSystem } from "../utils/system";
 import { translateHeaderModule, HeaderTranslation, registerCompleteStruct, completeStructKey, registerHeaderIncludes } from "./cimport/emit";
 import { Diagnostic, DiagSeverity } from "./cparse/error";
 import { TargetInfo, targetFor, hostTarget } from "./cparse/target";
@@ -95,7 +95,7 @@ export function provideSource(provider: SourceProvider, path: string): Result<st
 		return Result.ok(known);
 	}
 	if (provider.useFileSystem) {
-		const read = readFile(path);
+		const read = readFile(activeSystem(), path);
 		if (read.ok) {
 			if (provider.readLog != null) provider.readLog.push(`${path}\t${hashContent(read.value)}`);
 			provider.sources.set(path, read.value);
@@ -573,15 +573,15 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 // error. Map-provider test paths like `/src/a.ms` already absolute → pass
 // through unchanged.
 export function canonicalModulePath(path: string): string {
-	const spelled = isAbsolute(path) ? normalize(path) : normalize(join(cwd(), path));
-	const physical = realpath(spelled);
+	const spelled = isAbsolute(path) ? normalize(path) : normalize(join(cwd(activeSystem()), path));
+	const physical = realpath(activeSystem(), spelled);
 	return physical != "" ? normalize(physical) : spelled;
 }
 
 test "canonicalModulePath — two spellings of one directory share an identity" {
 	if (platform == "darwin") assert canonicalModulePath("/tmp") == canonicalModulePath("/private/tmp");
 	assert canonicalModulePath("/src/a.ms") == "/src/a.ms";
-	assert canonicalModulePath("a/../b/c.ms") == normalize(join(cwd(), "b/c.ms"));
+	assert canonicalModulePath("a/../b/c.ms") == normalize(join(cwd(activeSystem()), "b/c.ms"));
 }
 
 function canonicalizeStdModule(path: string, stdPath: string, provider: SourceProvider): string {
@@ -937,7 +937,7 @@ function collectStdHeaderImports(dir: string, found: string[], scanned: int32[])
 		}
 		if (!(entry.endsWith(".ms") || entry.endsWith(".cms") || entry.endsWith(".jms") || entry.endsWith(".rms") || entry.endsWith(".wms"))) continue;
 		scanned[0] = scanned[0] + 1;
-		const src = try readFile(dir + "/" + entry) catch "";
+		const src = try readFile(activeSystem(), dir + "/" + entry) catch "";
 		for (const line of src.split("\n")) {
 			if (line.indexOf(fromQuote) >= 0 && line.indexOf(headerQuote) >= 0) found.push(`${dir}/${entry}: ${line}`);
 		}

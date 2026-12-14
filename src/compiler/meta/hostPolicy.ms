@@ -3,7 +3,7 @@ import { RaiserVM, HostCall, vmCallFunction } from "../../raiser/vm";
 import { takeTouched, retouch } from "../../raiser/module";
 import { canonicalModulePath } from "../../module/loader";
 import { cacheRoot } from "../package/cache";
-import { activeSystem } from "../../utils/system";
+import { hostRoutinesSandboxed } from "../../raiser/hostRegistry";
 
 function isPathInsideRoot(path: string, root: string): boolean {
 	if (path.length <= root.length || !path.startsWith(root)) return false;
@@ -44,7 +44,7 @@ export function callWithComptimeHostPolicy(
 	const previousRestricted = vm.hostCallsRestricted;
 	const previousSource = vm.hostPolicySource;
 	const previousSandboxed = vm.sandboxed;
-	vm.sandboxed = activeSystem() != null;
+	vm.sandboxed = hostRoutinesSandboxed(vm.routines);
 	const restrictedSource = restrictedComptimeSource(modulePath);
 	vm.hostCallsRestricted = restrictedSource != "";
 	vm.hostPolicySource = restrictedSource;
