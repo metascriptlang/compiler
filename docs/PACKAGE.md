@@ -350,7 +350,23 @@ merging by shape gives that result without intercepting calls (`keepOne`,
   its manifest lists every file the build read, which `msc build --depfile=<path>` writes from
   the project record (`writeProjectDepFile`, `src/compiler/cache.ms`). A manifest keeps up to
   16 input states (`MANIFEST_ENTRIES`, `store.ms`), so a tree back at an earlier state (a
-  revert, a branch switch) gets that state's binary copied to `out/<name>` instead of a build.
+  revert, a branch switch) gets that state's binary from the store instead of a build.
+- A compile node builds into a scratch directory of the store and is published as
+  `build/o/<digest>/<file>`, which every consumer is handed and no later build replaces, as a
+  command's output is (`runCompile`, `handOut`). Only the node the invocation names (by name, or
+  the `export default`) is installed at `out/<file>` and handed that place, so `msc build <node>`
+  and `msc run <node>` keep their result; a node that is only an input of it leaves nothing under
+  `out/`. An executable linking a dynamic library gets the rpath of the library's stored
+  directory. A compiler the graph builds therefore stands in the store, where it finds no std
+  beside it, so recompiler's `tools/build/*` give every command that runs the graph's own `msc`
+  `MSC_LIB_DIR=<the tree>`. Measured 2026-12-14 on a candidate of tree `cbdf8499151e` plus this
+  change (`projectConfigCommands.ms --compile-store`): `msc build ran` leaves no `out/app`; two
+  builds with `-Dentry=a.ms` and `-Dentry=b.ms` hand two paths that still print `a` and `b`;
+  `msc build app` writes `out/app` equal to the stored file; 4 of 4 on rtx (Linux) and d87
+  (Windows); on the installed `8562afbb7020` the first two fail (`present|a`, `one path
+  …/out/app|b|b`). A macOS dynamic library target prints `Built dyn → …/out/libdyn.dylib` after
+  `Built 61 module(s) → …/store/build/tmp/<scratch>/libdyn.dylib`. Not verified: Windows import
+  libraries and debug-info side files (`.dSYM`, `.pdb`), which stay beside the stored file.
   Measured 2026-11-12 on recompiler's own `build.ms`, candidate of tree `d74493c1a6e2`, rtx at
   load 1.5–2.3, one run each: `msc build msc` after a one-line compiler edit 37.0 s, back at the
   previous state 2.5 s, forward again 1.9 s, no change 1.9 s; before this layer the return took
@@ -695,9 +711,12 @@ module's `@include`, and an install over a tree that already holds other headers
 
 | target | file | what the build records |
 |---|---|---|
-| Linux, FreeBSD, Android | `out/lib<name>.so` | `-Wl,-soname,lib<name>.so` |
-| macOS, iOS | `out/lib<name>.dylib` | `-Wl,-install_name,@rpath/lib<name>.dylib` |
-| Windows | `out/<name>.dll` and an import library `out/<name>.lib` | `-Wl,--out-implib,<name>.lib` |
+| Linux, FreeBSD, Android | `lib<name>.so` | `-Wl,-soname,lib<name>.so` |
+| macOS, iOS | `lib<name>.dylib` | `-Wl,-install_name,@rpath/lib<name>.dylib` |
+| Windows | `<name>.dll` and an import library `<name>.lib` | `-Wl,--out-implib,<name>.lib` |
+
+The file stays in the store and is installed under `out/` when it is the invocation's target or
+an `installArtifact` names it (above).
 
 Any other target stops with an error naming it. An `executable({ link: [lib] })` links the one file
 by path, and off Windows adds `-Wl,-rpath,<the library's directory>`; on Windows it links the import
@@ -756,7 +775,8 @@ On the installed `e55a47351bb0` the group fails at its first case (the plan has 
 at the next, which finds no `libdyn.so`; the node still builds the archive `out/dyn`. On the
 candidate 17 cases pass on Linux and 14 on macOS: `file` reports a shared object with SONAME
 `libdyn.so` (macOS: `otool -D` prints `@rpath/libdyn.dylib`); the executable records `NEEDED
-libdyn.so` and a RUNPATH of `out/`, runs from `env -i` and through `runArtifact`; the static twin
+libdyn.so` and a RUNPATH of `out/` (of the library's stored directory since 2026-12-14: 16 of 16
+cases on rtx and no failing case on m1m with a candidate of the compile-store change), runs from `env -i` and through `runArtifact`; the static twin
 records no NEEDED; with a dynamic library the executable's plan has no `--passL=-lm` and with the
 static twin it has; an edit of the library's source rebuilds the library and the executable, and
 `-Dshared=false` rebuilds the library as an archive. A prediction outside the pins held: with
@@ -1025,7 +1045,12 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   -Dsubject=<compiler> reruns` once in the gating checkout and once in
   `~/.metascript/gate-main/<tree>` under that directory's lock, no `-DrerunBase`, then the same
   judgement over `out/reruns/<lane>.<run>.log`. Each run has a third of `GATE_TRIAGE_LIMIT` (400 s),
-  where the direct reruns share the whole of it. Two fresh checkouts of `d44461f9a` on rtx at once,
+  where the direct reruns share the whole of it. A run that timed out is named (`triage: run 1 in
+  <tree> timed out after 400s`) and left out, and a red is judged on the runs that finished, two a
+  side at least; with fewer its reds stay the slice's (`<subject> finished fewer than two reruns on
+  a side`). On q1213231934-mac the first run of both sides timed out on the cold build of the
+  guard programs and the second and third took 197 s, so `jsDeclarationConsumers [drc]`, red on
+  main in both finished runs, was kept on the slice as "never ran". Two fresh checkouts of `d44461f9a` on rtx at once,
   2026-11-18, `--lanes build,guard,corpus,san`, the host otherwise idle at the start:
 
   ```
