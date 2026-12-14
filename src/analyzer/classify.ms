@@ -5,7 +5,7 @@
 //
 // The RcInfo result carries enough info to emit the correct AST calls.
 
-import { isUnownedSlot, isReadonlyUnownedSlot, isPlainFunctionPointer, peelTransparentInstance, distinctBody, distinctLayerBody, isPrimitiveKind, hasAsgnFlag, isAwaitable, isAtomicRef, createPrimitive, createStruct, createArray, createFunction, createClosureType, createPtr, createRef, createUnion, createStringLiteral, numberType, stringType, booleanType, voidType, nullType, unknownType, unwrapRefNullUnion, isAllStringLiteralUnion, tupleTypeName, duVariantRegistry, isCountedRef, isForeignPointer, isUncountedElement, createPromise, isMaybeType, unwrapMaybeType, isIteratorResult, isStructType, setRepr, instantiateGenericBody, genericParamsOf, createUnionInOrder, spelled, markDuVariant, isReadonlyArray, isReadonlyView, isSendableFunction, readonlyCountedElement } from "../checker/types";
+import { valueCopyRepr, isUnownedSlot, isReadonlyUnownedSlot, isPlainFunctionPointer, peelTransparentInstance, distinctBody, distinctLayerBody, isPrimitiveKind, hasAsgnFlag, isAwaitable, isAtomicRef, createPrimitive, createStruct, createArray, createFunction, createClosureType, createPtr, createRef, createUnion, createStringLiteral, numberType, stringType, booleanType, voidType, nullType, unknownType, unwrapRefNullUnion, isAllStringLiteralUnion, tupleTypeName, duVariantRegistry, isCountedRef, isForeignPointer, isUncountedElement, createPromise, isMaybeType, unwrapMaybeType, isIteratorResult, isStructType, setRepr, instantiateGenericBody, genericParamsOf, createUnionInOrder, spelled, markDuVariant, isReadonlyArray, isReadonlyView, isSendableFunction, readonlyCountedElement } from "../checker/types";
 import { hasFlag, setFlag, SymbolFlag, makeSymbol } from "../checker/symbol";
 import { isSlotUnion, storesUnionTag } from "../checker/fit";
 import { TransformContext, NameSet, createNameSet, nameSetAdd, nameSetContains, createTransformContext } from "../transform/context";
@@ -377,13 +377,19 @@ function classifyObject(t: Type, ctx: TransformContext, requireOps: boolean): Rc
 	return noRcInfo();
 }
 
+// A union arm held as a value struct: a struct, or a generic instance whose body is one.
+export function raiserStructArm(arm: Readonly<Type>): boolean {
+	const held = valueCopyRepr(arm);
+	return held != null && held.kind == TypeKind.Struct;
+}
+
 // A Raiser union whose members are value structs, beside closures at most, is the member's cell, with no tag beside
 // it; the cell is released and copied through the analyzer's cell rows.
 export function raiserFlatCellUnion(t: Readonly<Type>): boolean {
 	if (!isSlotUnion(t) || storesUnionTag(t)) return false;
 	let structs = 0;
 	for (const child of t.typeChildren) {
-		if (child.kind == TypeKind.Struct) structs += 1;
+		if (raiserStructArm(child)) structs += 1;
 		else if (child.kind != TypeKind.Function) return false;
 	}
 	return structs > 0;
@@ -396,7 +402,7 @@ export function raiserStructSlotUnion(t: Readonly<Type>): boolean {
 	if (!isSlotUnion(t) || storesUnionTag(t)) return false;
 	let structs = 0;
 	for (const child of t.typeChildren) {
-		if (child.kind == TypeKind.Struct) structs += 1;
+		if (raiserStructArm(child)) structs += 1;
 		else if (child.kind == TypeKind.Ref) {
 			if (isAtomicRef(child) || (child.sym != null && child.sym.symbolKind == SymbolKind.Actor)) return false;
 		} else if (child.kind != TypeKind.String && child.kind != TypeKind.StringLiteral && child.kind != TypeKind.BigInt && !isPrimitiveKind(child.kind)) {

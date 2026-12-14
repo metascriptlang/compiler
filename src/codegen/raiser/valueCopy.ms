@@ -9,7 +9,7 @@ import { peelTransparentInstance, classParentOf, distinctBody, enumMemberValue, 
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET, immField, RaiserSlotShape } from "../../raiser/bytecode";
 import { MemKind, VmPlacement, NOT_MAYBE } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, structPlacementFits, isScalarClass } from "./layout";
-import { raiserPackedEligible, raiserCountedBlockEligible, raiserStructSlotUnion } from "../../analyzer/classify";
+import { raiserPackedEligible, raiserCountedBlockEligible, raiserStructSlotUnion, raiserStructArm } from "../../analyzer/classify";
 import { RaiserValue, RaiserValueKind, createClassType, setClassPlacement, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS, ARITY_ADAPTER_LAYOUT } from "../../raiser/value";
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
 import { createNameSet } from "../../transform/context";
@@ -573,7 +573,7 @@ function isStructSlotUnion(t: Readonly<Type>): boolean {
 	if (!isSlotUnion(t)) return false;
 	let structs = 0;
 	for (const child of t.typeChildren) {
-		if (child.kind == TypeKind.Struct) structs += 1;
+		if (raiserStructArm(child)) structs += 1;
 		else if (child.kind != TypeKind.Function) return false;
 	}
 	return structs > 0;
