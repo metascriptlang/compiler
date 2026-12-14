@@ -234,18 +234,25 @@ function unjudged(reason: string, main: string[][], slice: string[][]): string {
 }
 const redRun = ["FAIL hookOrder: the ledger differs"];
 const threeRed = runs("slice", "guard", [redRun, redRun, redRun]);
-record("a run that is missing, names nothing or timed out judges nothing",
-	"guard.3.log is missing|guard.2.log: exit 1 with no named failure|guard.2.log timed out",
+record("a run that is missing or names nothing judges nothing",
+	"guard.3.log is missing|guard.2.log: exit 1 with no named failure",
 	[
 		unjudged("guard.3.log is missing", runs("main", "guard", [redRun, redRun]), threeRed),
 		unjudged("guard.2.log: exit 1 with no named failure", runs("main", "guard", [redRun, ["FAILED to start hookOrder"], redRun]), threeRed),
-		unjudged("guard.2.log timed out", runs("main", "guard", [redRun, redRun.concat(["TIMEOUT after 5s, process tree killed"]), redRun]), threeRed),
 	].join("|"));
+const lateRun = redRun.concat(["TIMEOUT after 5s, process tree killed"]);
+const oneLate = verdict("{}", [["guard", log(redRun, 1)]], "{}", [["changed.paths", ""]].concat(runs("main", "guard", [lateRun, redRun, redRun])).concat(threeRed), "run logs");
+const twoLate = verdict("{}", [["guard", log(redRun, 1)]], "{}", [["changed.paths", ""]].concat(runs("main", "guard", [lateRun, redRun, lateRun])).concat(threeRed), "run logs");
+const lateLines = (out: string): string => out.split("|").filter((l: string): boolean => l.startsWith("triage: run ")).map((l: string): string => `${l.split(" in ")[0]}${l.substring(l.indexOf(" timed out"))}`).join(",");
+record("a run that timed out is named and left out, and a red is judged on the runs that finished, two at least",
+	"triage: run 1 timed out after 5s|not the slice's: hookOrder (red on main 2/2)|GREEN#triage: run 1 timed out after 5s,triage: run 3 timed out after 5s|hookOrder finished fewer than two reruns on a side, so its reds stay the slice's|new: hookOrder",
+	`${lateLines(oneLate)}|${oneLate.split("|").filter((l: string): boolean => l.startsWith("not the slice's: ")).join("")}|${oneLate.includes("gate: GREEN") ? "GREEN" : oneLate}#`
+	+ `${lateLines(twoLate)}|${twoLate.split("|").filter((l: string): boolean => l.includes("finished fewer than two") || l.startsWith("new: ")).join("|")}`);
 
-record("a subject one run never ran keeps its reds on the slice and the other subjects are judged",
-	"gate: corpus 3s · 2 red · 0 known · 1 new · 1 not the slice's|a rerun never ran never, so its reds stay the slice's|new: never [c]|not the slice's: once [c] (red 1/3 on this candidate, 0/3 on main)|gate: RED (corpus)|exit 1",
+record("a subject fewer than two runs of a side ran keeps its reds on the slice and the other subjects are judged",
+	"gate: corpus 3s · 2 red · 0 known · 1 new · 1 not the slice's|never finished fewer than two reruns on a side, so its reds stay the slice's|new: never [c]|not the slice's: once [c] (red 1/3 on this candidate, 0/3 on main)|gate: RED (corpus)|exit 1",
 	verdict("{}", [["corpus", log(["  ✗ FAIL once [c] exit 1", "  ✗ FAIL never [c] exit 1"], 1)]], "{}", [["changed.paths", "src/checker/checkPass.ms\n"]]
-		.concat(runs("main", "corpus", [["ran once"], ["ran once never"], ["ran once never"]]))
+		.concat(runs("main", "corpus", [["ran once"], ["ran once"], ["ran once never"]]))
 		.concat(runs("slice", "corpus", [["ran once never", "  ✗ FAIL once [c] exit 1"], ["ran once never"], ["ran once never"]])), "run logs"));
 
 const tsanRaceLog = log(["  \u2717 FAIL actorFoo [tsan] exit 66"], 1);
@@ -255,12 +262,12 @@ function tsanUnjudged(reason: string, main: string[][], slice: string[][]): stri
 }
 const threeRaceMain = runs("main", "tsan", [["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"]]);
 const threeRaceSlice = runs("slice", "tsan", [["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"]]);
-record("a TSan rerun missing its SAN list stays owed: missing log, never ran the subject",
-	"tsan.3.log is missing|gate: tsan 3s \u00b7 1 red \u00b7 0 known \u00b7 1 new|a rerun never ran actorFoo, so its reds stay the slice's|new: actorFoo [tsan]|gate: RED (tsan)|exit 1",
+record("a TSan rerun missing its SAN list stays owed: missing log, the subject ran in fewer than two runs",
+	"tsan.3.log is missing|gate: tsan 3s \u00b7 1 red \u00b7 0 known \u00b7 1 new|actorFoo finished fewer than two reruns on a side, so its reds stay the slice's|new: actorFoo [tsan]|gate: RED (tsan)|exit 1",
 	[
 		tsanUnjudged("tsan.3.log is missing", runs("main", "tsan", [["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"]]), threeRaceSlice),
 		verdict("{}", [["tsan", tsanRaceLog]], "{}", [["changed.paths", "src/checker/checkPass.ms\n"] as string[]].concat(threeRaceMain)
-			.concat(runs("slice", "tsan", [["ran something"], ["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"]])), "run logs"),
+			.concat(runs("slice", "tsan", [["ran something"], ["ran something"], ["  \u2717 FAIL actorFoo [tsan] exit 66"]])), "run logs"),
 	].join("|"));
 record("a TSan rerun that finds the same race on both sides exonerates the slice",
 	"gate: tsan 3s \u00b7 1 red \u00b7 0 known \u00b7 0 new \u00b7 1 not the slice's|not the slice's: actorFoo [tsan] (red on main 3/3)|gate: GREEN (tsan)",
@@ -501,14 +508,22 @@ record("a red an earlier gate saw on this main is not the slice's without a reru
 record("the reruns leave out a red an earlier gate saw on this main",
 	"corpus=fresh", verdict("{}", [["corpus", cachedRun]], "{}", cachedFiles, "plan"));
 
-put(`${root}/triageUnran/names`, "once [c]\nnever [c]\nnever [js]\nonMain [c]\n");
-put(`${root}/triageUnran/unran`, "never\n");
-const unranBySh = shFunctions(["triage_subject", "triage_unran"], `triage_unran corpus ${root}/triageUnran/names ${root}/triageUnran/unran | paste -sd'|' -; true`).join("");
-const unranByMs = news(verdict("{}", [["corpus", log(["  ✗ FAIL once [c] exit 1", "  ✗ FAIL never [c] exit 1", "  ✗ FAIL never [js] exit 1", "  ✗ FAIL onMain [c] exit 1"], 1)]], "{}", [
-	["changed.paths", ""], ["corpus.reruns.main", "onMain [c]\n"], ["corpus.reruns.slice", ""], ["corpus.reruns.unran", "never\n"],
-]));
-record("a subject a rerun never ran keeps on the slice exactly the reds tools/gate.sh keeps",
-	"never [c]|never [js]#the same", `${unranByMs}#${unranByMs == unranBySh ? "the same" : `gate.sh ${unranBySh}`}`);
+const finishedFiles: string[][] = [["names", "once [c]\nnever [c]\nnever [js]\nonMain [c]\ntwice [c]\n"], ["main", "onMain [c]\n"], ["slice", "once [c]\ntwice [c]\ntwice [c]\n"],
+	["mainFinished", "once\nonce\nnever\nonMain\nonMain\ntwice\ntwice\n"], ["sliceFinished", "once\nonce\nnever\nnever\nonMain\nonMain\ntwice\ntwice\n"]];
+for (const f of finishedFiles) put(`${root}/triageFinished/${f[0]}`, f[1]);
+const t = `${root}/triageFinished`;
+const finishedBySh = shFunctions(["triage_subject", "triage_short", "triage_judge"],
+	`triage_short corpus ${t}/names ${t}/mainFinished ${t}/sliceFinished >${t}/short; grep -vxF -f ${t}/short ${t}/names >${t}/rest; `
+	+ `triage_judge corpus ${t}/rest ${t}/main ${t}/slice ${t}/mainFinished ${t}/sliceFinished | sed 's/\t/ (/; s/$/)/' >${t}/judged; `
+	+ `grep -vxF -f <(sed 's/ (.*//' ${t}/judged) ${t}/names | sort | paste -sd'|' -; paste -sd'|' ${t}/judged`);
+const finishedVerdict = verdict("{}", [["corpus", log(["  ✗ FAIL once [c] exit 1", "  ✗ FAIL never [c] exit 1", "  ✗ FAIL never [js] exit 1", "  ✗ FAIL onMain [c] exit 1", "  ✗ FAIL twice [c] exit 1"], 1)]], "{}", [
+	["changed.paths", ""], ["corpus.reruns.main", "onMain [c]\n"], ["corpus.reruns.slice", "once [c]\ntwice [c]\ntwice [c]\n"],
+	["corpus.reruns.main.finished", finishedFiles[3][1]], ["corpus.reruns.slice.finished", finishedFiles[4][1]],
+]);
+const finishedByMs = `${news(finishedVerdict)}#${finishedVerdict.split("|").filter((l: string): boolean => l.startsWith("not the slice's: ")).map((l: string): string => l.substring(17)).sort().join("|")}`;
+record("a red is judged on the reruns that finished, at least two a side, as tools/gate.sh judges it",
+	"never [c]|never [js]|twice [c]#onMain [c] (red on main 1/2)|once [c] (red 1/2 on this candidate, 0/2 on main)#the same",
+	`${finishedByMs}#${finishedByMs == `${finishedBySh[0]}#${finishedBySh[1].split("|").sort().join("|")}` ? "the same" : `gate.sh ${finishedBySh.join("#")}`}`);
 
 const windowsLanesBySh = shFunctions(["GRAPH_LANES_WINDOWS"], `echo $GRAPH_LANES_WINDOWS`);
 record("the lanes a Windows gate runs through the build graph are those of tools/gate.sh",
