@@ -220,6 +220,14 @@ export class TransAmDb {
 	lexAhead: TaLexAhead;
 	constsJudged: HashMap<int32, Node>;        // fileId → the checked program its const verdicts were judged on
 	constsImmutable: HashMap<int32, Symbol[]>; // fileId → its consts that judgment found immutable
+	loweredFacts: HashMap<int32, KeptSubclassFact[]>;  // fileId → the subclass facts its lowering read, asked again before the lowering is reused
+	analysedFacts: HashMap<int32, KeptSubclassFact[]>; // fileId → the subclass facts its analysis read
+}
+
+interface KeptSubclassFact {
+	holder: Symbol;
+	digest: string;
+	now: () => string;
 }
 
 // The modules whose import closure holds a file open in the editor, at a revision: each surface edit collects them again.
@@ -305,6 +313,8 @@ export function createTransAmDb(kept: boolean = true): TransAmDb {
 		lexAhead: createLexAhead(),
 		constsJudged: new HashMap<int32, Node>(),
 		constsImmutable: new HashMap<int32, Symbol[]>(),
+		loweredFacts: new HashMap<int32, KeptSubclassFact[]>(),
+		analysedFacts: new HashMap<int32, KeptSubclassFact[]>(),
 	};
 }
 
@@ -2035,6 +2045,7 @@ export function dbLower<T>(db: TransAmDb, filePath: string, lower: (checked: Nod
 	if (fileId < 0) return null;
 	const key = createQueryKey(TaQueryKind.Lower, fileId);
 	prepareDispatch(db.dispatch, db.cache, db.fileInput, db.depStack, db.revision.value);
+	if (subclassFactsMoved(db, key)) cacheRemove(db.cache, key);
 	if (dbMarkGreen(db, key)) return dbTree(db, lowerNodeKey(fileId));
 	const ctx = checkedUnlessCancelled(db, filePath);
 	if (ctx == null) return null;
@@ -2057,6 +2068,8 @@ export function dbLower<T>(db: TransAmDb, filePath: string, lower: (checked: Nod
 	const outerDispatch = trackDispatchReads(db.dispatch, db.cache, db.fileInput, db.depStack);
 	const verdictReads = new HashSet<string>();
 	const outerVerdicts = installVerdictReadSink((modulePath: string): void => { verdictReads.add(modulePath); });
+	const facts: KeptSubclassFact[] = [];
+	const outerFacts = installSubclassFactSink(keptFactSink(facts));
 	let lowered: Node;
 	try {
 		lowered = lower(checked, ctx, arg);
@@ -2068,8 +2081,10 @@ export function dbLower<T>(db: TransAmDb, filePath: string, lower: (checked: Nod
 		installBodyReadSink(outerSink);
 		installCompileTimeReadSink(outerTimeReads);
 		installVerdictReadSink(outerVerdicts);
+		installSubclassFactSink(outerFacts);
 		ctx.disambTable = checkTable;
 	}
+	db.loweredFacts.set(fileId, facts);
 	for (const read of lowerReads) {
 		const readId = getFileId(db.fileInput, read);
 		if (readId >= 0 && readId != fileId) recordImplRead(db, readId);
@@ -2078,6 +2093,38 @@ export function dbLower<T>(db: TransAmDb, filePath: string, lower: (checked: Nod
 	db.trees.set(lowerNodeKey(fileId), lowered);
 	executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, db.revision.value, true);
 	return lowered;
+}
+
+function keptFactSink(facts: KeptSubclassFact[]): SubclassFactSink {
+	const asked = new HashMap<Symbol, HashSet<string>>();
+	return (question: string, holder: Symbol, digest: string, now: () => string): void => {
+		let questions = asked.get(holder);
+		if (questions == null) {
+			questions = new HashSet<string>();
+			asked.set(holder, questions);
+		}
+		if (questions.has(question)) return;
+		questions.add(question);
+		facts.push({ holder, digest, now });
+	};
+}
+
+// A reused lowering is the cold one only while every subclass fact it read still has the answer it took; a holder whose
+// module was checked again since is a new symbol, so its old answer says nothing and the lowering runs again. A holder
+// the db never checked (std restored from its store) keeps its symbol across builds and is asked.
+function subclassFactsMoved(db: TransAmDb, key: TaQueryKey): boolean {
+	const entry = cacheGet(db.cache, key);
+	if (entry == null) return false;
+	for (const facts of [db.loweredFacts.get(key.fileId), db.analysedFacts.get(key.fileId)]) {
+		if (facts == null) continue;
+		for (const fact of facts) {
+			const holderId = getFileId(db.fileInput, fact.holder.modulePath);
+			const holderCheck = holderId >= 0 ? cacheGet(db.cache, createQueryKey(TaQueryKind.TypeCheck, holderId)) : null;
+			if (holderCheck != null && holderCheck.computedAt > entry.verifiedAt) return true;
+			if (fact.now() != fact.digest) return true;
+		}
+	}
+	return false;
 }
 
 function recordInputsOfBackdatedCheck(db: TransAmDb, checkKey: TaQueryKey): void {
@@ -2093,7 +2140,11 @@ export function dbAnalyzeLowered(db: TransAmDb, filePath: string, analyze: () =>
 	const verdictReads = new HashSet<string>();
 	const outerVerdicts = installVerdictReadSink((modulePath: string): void => { verdictReads.add(modulePath); });
 	defer installVerdictReadSink(outerVerdicts);
+	const facts: KeptSubclassFact[] = [];
+	const outerFacts = installSubclassFactSink(keptFactSink(facts));
+	defer installSubclassFactSink(outerFacts);
 	const analyzed = analyze();
+	db.analysedFacts.set(key.fileId, facts);
 	pushFrame(db.depStack, key);
 	for (const dep of entry.dependencies) recordDependency(db.depStack, dep);
 	recordDurability(db.depStack, entry.durability);
@@ -2939,6 +2990,7 @@ test "two dbs keep their own trees and contexts for the same file id" {
 }
 
 import { typeDisplayName, withoutSubclassNotes } from "../../checker/types";
+import { installSubclassFactSink, SubclassFactSink } from "../../transform/cycles";
 
 function checkChain(db: TransAmDb, paths: string[]): CheckerContext {
 	for (const path of paths) dbParse(db, path);

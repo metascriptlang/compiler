@@ -263,6 +263,17 @@ let _recomputing = false;
 let _factsModule = "";
 let _factsTaken = new HashSet<string>();
 
+// A kept session's lowering is reused across builds, so it takes each subclass fact it read with the walk that answers it
+// again; the session asks the walk before it reuses the lowering, as a stored unit's reads are asked before it loads.
+export type SubclassFactSink = (key: string, holder: Symbol, digest: string, now: () => string) => void;
+let _keptFacts: SubclassFactSink | null = null;
+
+export function installSubclassFactSink(sink: SubclassFactSink | null): SubclassFactSink | null {
+	const outer = _keptFacts;
+	_keptFacts = sink;
+	return outer;
+}
+
 function subclassPart(walk: string, args: string, noted: Type, each: (sub: Type) => boolean): boolean {
 	const holder = genericOwnerOf(noted);
 	if (holder != null) noteSubclassFact(walk, args, holder);
@@ -278,7 +289,7 @@ function subclassPart(walk: string, args: string, noted: Type, each: (sub: Type)
 }
 
 function notingSubclassFacts(holder: Symbol): boolean {
-	return holder.symbolKind == SymbolKind.Class && notingFacts();
+	return holder.symbolKind == SymbolKind.Class && (notingFacts() || (_keptFacts != null && _inPart == 0 && !_recomputing));
 }
 
 function notingFacts(): boolean {
@@ -355,11 +366,15 @@ export function heldFactNow(key: string, symOf: (key: string) => Symbol | null):
 
 function noteSubclassFact(walk: string, args: string, holder: Symbol): void {
 	if (!notingSubclassFacts(holder)) return;
+	const owned = _checkOwnedCycles;
+	const question = `${walk}|${owned ? "o" : "r"}|${args.length}|${args}`;
+	if (_keptFacts != null) _keptFacts(question, holder, subclassFactOf(walk, owned, args, holder), (): string => subclassFactOf(walk, owned, args, holder));
+	if (!notingFacts()) return;
 	takeFactsOf(lowerReadsModule());
-	const key = `${walk}|${_checkOwnedCycles ? "o" : "r"}|${args.length}|${args}${lowerSymKey(holder)}`;
+	const key = question + lowerSymKey(holder);
 	if (_factsTaken.has(key)) return;
 	_factsTaken.add(key);
-	recordLowerRead("", SUBCLASSES_READ, key, subclassFactOf(walk, _checkOwnedCycles, args, holder));
+	recordLowerRead("", SUBCLASSES_READ, key, subclassFactOf(walk, owned, args, holder));
 }
 
 // The answer a recorded subclass fact has in the program as it stands, or null when its class is not one this build holds.
