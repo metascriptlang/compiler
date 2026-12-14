@@ -1526,6 +1526,39 @@ test "saveProgram compiles through the interpreter's system, for its own OS and 
 	assert forIos.ok, forIos.ok ? "" : forIos.error[0].message;
 }
 
+test "a save that meets an internal error says its session was replaced, and the next save compiles cold to a fresh save's bytes" {
+	const files = new Map<string, string>();
+	files.set("/virtual/app/main.ms", `export function seven(): int32 { return 7; }\n`);
+	const failing = { on: false };
+	const system = memorySystem(files, "/home/guest");
+	const read = system.readFile;
+	system.readFile = (path: string): Result<string, IoError> => {
+		if (failing.on && path == "/virtual/app/main.ms") throw new Error("injected");
+		return read(path);
+	};
+	const created = createInterpreter(resolveRuntimeDir(), [], system);
+	if (!created.ok) throw new Error(created.error);
+	const interp = created.value;
+	assert saveProgram(interp, "/virtual/app/main.ms").ok;
+	const before = interp.session;
+	files.set("/virtual/app/main.ms", `export function seven(): int32 { return 3 + 4; }\n`);
+	failing.on = true;
+	const failed = saveProgram(interp, "/virtual/app/main.ms");
+	failing.on = false;
+	assert !failed.ok;
+	if (!failed.ok) {
+		const messages = failed.error.map((d: Diagnostic): string => d.message).join(" | ");
+		assert messages.includes("internal: injected") && failed.error.some((d: Diagnostic): boolean => d.message == SESSION_REPLACED), messages;
+	}
+	assert interp.session !== before;
+	const after = saveProgram(interp, "/virtual/app/main.ms");
+	const freshMade = createInterpreter(resolveRuntimeDir(), [], memorySystem(files, "/home/guest"));
+	if (!freshMade.ok) throw new Error(freshMade.error);
+	const fresh = saveProgram(freshMade.value, "/virtual/app/main.ms");
+	assert after.ok && fresh.ok;
+	if (after.ok && fresh.ok) assert sameSaved(after.value, fresh.value), "the replaced session saved other bytes than a fresh one";
+}
+
 test "a sandboxed guest calls the routines its embedder implements" {
 	implementRoutine("embedTest.sandboxPing", (args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) + 1));
 	implementRoutineInPlace("embedTest.sandboxPong", (vm: RaiserVM): void => { hostReturnInt(vm, hostArgInt(vm, 0) * 2); });
@@ -2018,6 +2051,23 @@ test "saveProgram refuses an OS --os does not name, listing the ones it does" {
 	assert !saved.ok;
 	if (!saved.ok) assert saved.error[0].message.includes(`unknown --os target: "plan9"`) && saved.error[0].message.includes("ios, android"), saved.error[0].message;
 	removeAll(dir);
+}
+
+test "a save for another OS twice in a row, with a save for the interpreter's own OS between, is warm the second time" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, PER_OS);
+	const interp = testInterpreter();
+	const first = saveProgram(interp, `${dir}/main.ms`, "ios");
+	const saver = interp.savers.get("ios");
+	assert first.ok && saver != null;
+	assert saver!.session.check.rechecked.size > 0;
+	assert saveProgram(interp, `${dir}/main.ms`).ok;
+	const second = saveProgram(interp, `${dir}/main.ms`, "ios");
+	removeAll(dir);
+	assert interp.savers.get("ios") === saver;
+	assert saver!.session.check.rechecked.size == 0, `${saver!.session.check.rechecked.size} modules checked again`;
+	assert second.ok;
+	if (first.ok && second.ok) assert sameSaved(first.value, second.value), "the warm save for ios differs from the first";
 }
 
 const PER_DEFINE = `let style = "plain";\nwhen (fancy) { style = "fancy"; }\nexport function step(): string { return style; }\n`;
