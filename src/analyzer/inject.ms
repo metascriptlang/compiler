@@ -1595,13 +1595,15 @@ function assignedSource(stmt: Node, rhs: Node): Node {
 function genSink(stmt: Node, dest: Node, destSym: Symbol | null, rhs: Node, rcInfo: RcInfo,
 		flags: int32, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node {
 	// IsDecl / IsReturn: no old value to destroy — raw assign (Reference: nkFastAsgn optimization)
-	if ((flags & MOC_IS_DECL) != 0 || (flags & MOC_IS_RETURN) != 0) {
+	const replacesZeroCell = (flags & MOC_IS_DECL) != 0 && (flags & MOC_IS_FIELD) != 0 && dctx.ctx.raiserBackend
+		&& (rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array);
+	if (((flags & MOC_IS_DECL) != 0 && !replacesZeroCell) || (flags & MOC_IS_RETURN) != 0) {
 		return stmt;
 	}
 	// IsField (MemberExpr/ArrayAccess LHS): save old → assign → destroy old
 	if ((flags & MOC_IS_FIELD) != 0) {
 		evalSourceFirst(stmt, dest, rhs, dctx);
-		const sinkOpOwnsTheStore = dctx.ctx.raiserBackend ? rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array : rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(dest.nodeType);
+		const sinkOpOwnsTheStore = !replacesZeroCell && (dctx.ctx.raiserBackend ? rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array : rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(dest.nodeType));
 		if (sinkOpOwnsTheStore && rcInfo.sinkFn != null) return makeSinkCallTo(dest, assignedSource(stmt, rhs), rcInfo, loc);
 		return emitSaveAssignDestroySimple(stmt, cloneNodeKeepSem(dest), rcInfo, "oldField", dctx, loc);
 	}
@@ -3379,6 +3381,7 @@ function processCtorMember(member: Node, dctx: DrcContext, loc: SourceLocation):
 	const cd = member.data as ConstructorDeclData;
 	if (cd.ctorBody != null) {
 		const ctorParamSyms = ctorSymsWithoutReceiver(member.paramSyms);
+		if (cd.ctorBody.kind == NodeKind.BlockStmt) markFirstFieldWrites((cd.ctorBody.data as BlockStmtData).statements, member.paramSyms != null && member.paramSyms.length > 0 ? member.paramSyms[0] : null);
 		cd.ctorBody = processFuncBodyWithParams(cd.ctorBody, noSym, "constructor", cd.ctorParams, ctorParamSyms, dctx, loc, member.nodeType!, member.resolvedSym);
 	}
 }
