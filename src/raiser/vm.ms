@@ -6025,7 +6025,7 @@ function vmLoadTyped(vm: RaiserVM, ia: int32, ptr: RaiserValue): void {
 	const kind = ptr.floatVal as int64;
 	const at = addressOfHandle(ptr.intVal);
 	const cls = ia & 7;
-	if (cls != CLS_WORD && cls != CLS_FLOAT && cls != CLS_BOOL) { vmError(vm, `internal: a typed address is read into a Word, Float or Bool register, not ${cls as RaiserRegClass}`); return; }
+	if (cls != CLS_WORD && cls != CLS_FLOAT && cls != CLS_BOOL && !(cls == CLS_REF && kind == (MemKind.Ptr as int64))) { vmError(vm, `internal: a typed address is read into a Word, Float or Bool register, or a string handle into a Ref register, not ${cls as RaiserRegClass}`); return; }
 	when (mode != "danger") {
 		const why = vmAddressRefusal(vm, 0, at, kindWidth(kind), false, "LoadDeref");
 		if (why != "") { vmError(vm, why); return; }
@@ -6038,7 +6038,7 @@ function vmStoreTyped(vm: RaiserVM, ptr: RaiserValue, ic: int32): void {
 	const kind = ptr.floatVal as int64;
 	const at = addressOfHandle(ptr.intVal);
 	const cls = ic & 7;
-	if (cls != CLS_WORD && cls != CLS_FLOAT && cls != CLS_BOOL) { vmError(vm, `internal: a typed address is written from a Word, Float or Bool register, not ${cls as RaiserRegClass}`); return; }
+	if (cls != CLS_WORD && cls != CLS_FLOAT && cls != CLS_BOOL && !(cls == CLS_REF && kind == (MemKind.Ptr as int64))) { vmError(vm, `internal: a typed address is written from a Word, Float or Bool register, or a string handle from a Ref register, not ${cls as RaiserRegClass}`); return; }
 	when (mode != "danger") {
 		const why = vmAddressRefusal(vm, 0, at, kindWidth(kind), true, "StoreDeref");
 		if (why != "") { vmError(vm, why); return; }

@@ -2036,14 +2036,9 @@ function compileAddress(s: RaiserCompState, place: Node): int32 {
 	} else if (place.kind == NodeKind.MemberExpr) {
 		const d = place.data as MemberExprData;
 		const part = inlinePartOf(s, place);
-		if (part != null && place.nodeType != null && isCountedString(place.nodeType)) {
-			const msg = `the string part '${d.property}' of an inline struct field cannot be passed by reference by the Raiser VM yet`;
-			queueRaiserCompileError(msg, place.location.line, place.location.column);
-			return emitTrapNil(s, msg);
-		}
 		if (part != null) {
 			const address = inlineAddressAt(s, compileFieldOwner(s, part.owner), placeOffset(part.place) as number);
-			emitInst(s, raiserABC(RaiserOpcode.Box, dest, address, (part.place & 15) + 1));
+			emitInst(s, raiserABC(RaiserOpcode.Box, dest, address, (place.nodeType != null && isCountedString(place.nodeType) ? MemKind.Ptr as int32 : part.place & 15) + 1));
 			return dest;
 		}
 		const body = d.object.nodeType != null && holdsAddress(s, d.object) ? addressedStructOf(s, d.object.nodeType) : null;
@@ -2051,12 +2046,7 @@ function compileAddress(s: RaiserCompState, place: Node): int32 {
 			const k = body.typeNames.indexOf(d.property);
 			const offset = offsetOfField(s.layouts.target, body, d.property);
 			if (k < 0 || offset < 0) throw new Error(`internal: struct ${typeDisplayName(body)} has no field '${d.property}' to take the address of`);
-			if (body.typeChildren[k].kind == TypeKind.String) {
-				const msg = `the string part '${d.property}' of a struct held by its address cannot be passed by reference by the Raiser VM yet`;
-				queueRaiserCompileError(msg, place.location.line, place.location.column);
-				return emitTrapNil(s, msg);
-			}
-			const mem = memKindOf(body.typeChildren[k]);
+			const mem = body.typeChildren[k].kind == TypeKind.String ? MemKind.Ptr : memKindOf(body.typeChildren[k]);
 			if (mem == MemKind.Block) throw new Error(`internal: field '${d.property}' of ${typeDisplayName(body)} is a struct held in place, whose address is its owner's plus its offset, not a typed scalar address`);
 			emitInst(s, raiserABC(RaiserOpcode.Box, dest, emitAddressPlus(s, compileFieldOwner(s, d.object), offset), (mem as int32) + 1));
 			return dest;
