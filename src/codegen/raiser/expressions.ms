@@ -805,8 +805,8 @@ function mapKernelCall(node: Node): MapKernelCall | null {
 	if (name == MAP_GET_KERNEL && isReadonlyView(unwrapRef(params[0]))) return null;
 	const map = unwrapRef(params[0]);
 	if (map.kind != TypeKind.GenericInstance || map.typeChildren.length != 2 || !isBuiltinKeyType(map.typeChildren[0]) || !isBuiltinKeyType(map.typeChildren[1])) return null;
-	const entries = declaredFieldType(params[0], "entries");
-	const entry = entries != null && entries.kind == TypeKind.Array ? entries.typeReturn : null;
+	const log = declaredFieldType(params[0], "log");
+	const entry = log != null && log.kind == TypeKind.Array ? log.typeReturn : null;
 	if (entry == null) throw new Error("internal: the Map of '" + typeDisplayName(map) + "' has no entry array type");
 	return { name, params, entry: name == MAP_SET_KERNEL ? entry : null };
 }
