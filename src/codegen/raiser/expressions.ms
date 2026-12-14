@@ -1893,11 +1893,6 @@ export function isAddressIdentifier(s: RaiserCompState, node: Node): boolean {
 // passed on as it is, the slot of the frame block that holds the value, the memory of the cell that holds it, or a frame
 // block built for a value that is no place.
 function compileStructAddress(s: RaiserCompState, place: Node): int32 {
-	if (isCountedInline(s, place)) {
-		const msg = `the address of the struct field '${(place.data as MemberExprData).property}' with string parts, held in its owner's cell, cannot be taken by the Raiser VM yet`;
-		queueRaiserCompileError(msg, place.location.line, place.location.column);
-		return emitTrapNil(s, msg);
-	}
 	if (place.kind == NodeKind.OutExpr) return compileStructAddress(s, (place.data as OutExprData).outArg);
 	const dereferenced = pointerDerefOf(s, place);
 	if (dereferenced != null) return compileAddressOperand(s, dereferenced);
