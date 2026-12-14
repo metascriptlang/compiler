@@ -3,7 +3,7 @@ import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, 
 import { availableParallelism } from "std/os";
 import { BUILDER_PREDATES, Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
-import { blindToTiers, builtDirectory, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
+import { blindToTiers, builtDirectory, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, roomKb, shareOfCores, TEST_JOB_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, freshOf, judge, Judged, Lane, linesOf as fileLines, mainRedsPath, notRemembered, plain, readKnown, redOnMainBefore, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, subjectOf, summary, mainRerunFailure } from "./verdict";
@@ -563,7 +563,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			subject: cand, limitSecs: laneLimit, par: slots, guardShards: setting("GATE_GUARD_SHARDS", slots), hcrShards: setting("GATE_HCR_SHARDS", slots),
 			testShards: setting("GATE_TEST_SHARDS", 3), raiser: choice.raiser, only, release: asked.release, solanaReplays: solanaWantsReplays(asked.release, solanaPaths),
 			hcrIcOracle: hcrWantsIcOracle(asked.release, hcrPaths), suiteSkip,
-			fmtRoots: fmtRoots(choice.land, asked.paths, (path: string): boolean => isFile(`${top}/${path}`)),
+			fmtRoots: fmtRoots(choice.land, asked.paths, (path: string): boolean => isFile(`${top}/${path}`)), joined: joinedTiers(tiersKept ?? []),
 		});
 		const buildArgs = (node: string, nodes: string, only: string): string[] => {
 			const args = graphArgs(node, nodes, laneRun(only));
@@ -685,7 +685,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				ensureDir(`${out}/tier`);
 				put(`${out}/tier/keep`, scoped.map((tier: string): string => `${tier}\n`).join(""));
 				tiersKept = scoped;
-				const tiers = testJobs(setting("GATE_TEST_SHARDS", 3)).filter((job: TestJob): boolean => scoped.includes(job.file));
+				const tiers = joinedJobs(testJobs(setting("GATE_TEST_SHARDS", 3)).filter((job: TestJob): boolean => scoped.includes(job.file)));
 				for (const job of tiers) parts.push(testPart(lane, job));
 			} else {
 				jobs.push(graphJob(lane, lane, lane, only));

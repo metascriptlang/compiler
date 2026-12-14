@@ -524,6 +524,9 @@ TIERS="src/test/c/index.ms src/test/c/core.ms src/test/cSlow/index.ms src/test/j
 SHARDED_TIERS="src/test/cSlow/index.ms src/test/handoff/index.ms"
 SLOW_TIERS="src/test/cSlow/index.ms src/test/handoffSlow/index.ms"
 CORE_TIERS="src/test/c/core.ms src/test/js/core.ms src/test/handoff/core.ms src/test/lang/core.ms"
+JOINED_TIER=src/test/core.ms
+JOINED_MEMBERS="$CORE_TIERS src/test/checker3pass/index.ms src/test/fmt/index.ms src/test/helpers.ms src/test/crypto/index.ms"
+joined_csv=""
 TEST_SHARDS=${GATE_TEST_SHARDS:-3}
 
 guard_probe_names() {
@@ -552,6 +555,25 @@ test_jobs() {
     printf '%s -\n' "$f"
   done
 }
+
+# the kept members of the joined tier compile as one test binary: their jobs become its one job, where the first stood
+joined_jobs() { awk -v m=" $JOINED_MEMBERS " -v j="$JOINED_TIER" 'index(m, " " $1 " ") { if (!d++) print j " -"; next } { print }'; }
+
+# joined_tiers KEEP: the members the joined binary tests, comma-joined, when KEEP holds only some; empty when it holds them all
+joined_tiers() {
+  local t kept="" n=0 all=0
+  for t in $JOINED_MEMBERS; do
+    all=$((all + 1))
+    grep -qxF "$t" "$1" 2>/dev/null || continue
+    n=$((n + 1)); kept="${kept:+$kept,}$t"
+  done
+  [ "$n" -eq "$all" ] || printf '%s' "$kept"
+}
+
+member_filter() { case $1 in */index.ms | */core.ms) printf '/%s/' "${1%/*}" ;; *) printf '/%s > ' "$1" ;; esac; }
+
+# the --tests-filter of each member joined_csv keeps, one a line, for a joined binary run directly
+joined_filter_args() { local t; for t in ${joined_csv//,/ }; do printf -- '--tests-filter=%s\n' "$(member_filter "$t")"; done; }
 
 full_tier() { printf '%s' "${1%core.ms}index.ms"; }
 
@@ -2485,6 +2507,7 @@ run_lane_through_graph() {
     tools)
       nodes=$(tools_nodes | sort -u | paste -sd, -)
       [ -n "$nodes" ] || return 0 ;;
+    tests.core) more=("-DtestShards=$TEST_SHARDS"); [ -z "$joined_csv" ] || more+=("-DjoinedTiers=$joined_csv") ;;
     tests.*) more=("-DtestShards=$TEST_SHARDS") ;;
     suite) [ -z "$suite_skip" ] || more=("-DsuiteSkip=$suite_skip") ;;
     corpus|san|tsan)
@@ -3474,12 +3497,16 @@ run_test_lane() {
       fi
       tier_scope
       [ ! -f "$OUT/tier/keep" ] || jobs=$(awk -v k="$OUT/tier/keep" 'BEGIN { while ((getline l < k) > 0) w[l] = 1 } w[$1] { print }' <<<"$jobs")
+      joined_csv=$(joined_tiers "$OUT/tier/keep")
+      jobs=$(joined_jobs <<<"$jobs")
       local ticket
+      local -a extra=()
       while read -r f shard; do
         [ -n "$f" ] || continue
         if [ "$shard" = - ]; then
           ticket=$(test_ticket "$(test_node "$f")")
-          { with_slot "$one" "$CAND" "$f" "$(part_of tests "$f")" --tests-in-dir; rm -f "$ticket"; } &
+          extra=(); [ "$f" != "$JOINED_TIER" ] || [ "$one" != test_one ] || mapfile -t extra < <(joined_filter_args)
+          { with_slot "$one" "$CAND" "$f" "$(part_of tests "$f")" --tests-in-dir ${extra[@]+"${extra[@]}"}; rm -f "$ticket"; } &
         else
           ticket=$(test_ticket "$(test_node "$f" - "--tests-shard=$shard")")
           { with_slot "$one" "$CAND" "$f" "$(part_of tests "$f.$shard")" --tests-in-dir "--tests-shard=$shard"; rm -f "$ticket"; } &
@@ -3492,7 +3519,8 @@ run_test_lane() {
         case "$(cat "$part.rc" 2>/dev/null)" in 137|143) ;; *) continue ;; esac
         printf 'gate: %s was killed under host memory pressure; running it again once the RAM holds it\n' "${part##*/}"
         if [ "$shard" = - ]; then
-          ticketed_test "$(test_node "$f")" with_slot "$one" "$CAND" "$f" "$part" --tests-in-dir
+          extra=(); [ "$f" != "$JOINED_TIER" ] || [ "$one" != test_one ] || mapfile -t extra < <(joined_filter_args)
+          ticketed_test "$(test_node "$f")" with_slot "$one" "$CAND" "$f" "$part" --tests-in-dir ${extra[@]+"${extra[@]}"}
         else
           ticketed_test "$(test_node "$f" - "--tests-shard=$shard")" with_slot "$one" "$CAND" "$f" "$part" --tests-in-dir "--tests-shard=$shard"
         fi
