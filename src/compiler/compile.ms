@@ -79,7 +79,7 @@ import { KeyedOp, sealHookSyms, opMark, opsFrom, replayOps, opsReplayable, reuse
 import { sealRuntimeProcs, compilerFuncSym, bindCompilerFuncs } from "../transform/util";
 import { TargetInfo, hostTargetInfo, hasGenericParams, setConcurrentTypeQueries, typeNameOf } from "../checker/types";
 import { sameType } from "../checker/compat";
-import { SymbolFlag, hasFlag, sealRoutineFlags, sealSymbols } from "../checker/symbol";
+import { SymbolFlag, hasFlag, isFlaggedImmutableModuleConst, moduleScopeSymbols, sealRoutineFlags, sealSymbols } from "../checker/symbol";
 import { transformForNative } from "../transform/native/index";
 import { transformForRaiser } from "../transform/raiserLowering";
 import { CallInlining, PublishedOffers, publishedOffers, replayOffers } from "../transform/lowering/iterInline";
@@ -5473,6 +5473,11 @@ resetLiftedOps();
 		for (const cm of checkedMods) raws.set(cm.modPath, cm.source);
 		const verdicts = new HashMap<string, string>();
 		for (const cm of checkedMods) moduleConstVerdicts({ path: cm.modPath, program: cm.program, ctx: cm.ctx }, verdicts);
+		for (const cm of checkedMods) for (const sym of moduleScopeSymbols(cm.ctx.table)) {
+			if (sym.symbolKind != SymbolKind.Variable || sym.modulePath != cm.modPath) continue;
+			const key = lowerSymKey(sym);
+			if (!verdicts.has(key)) verdicts.set(key, isFlaggedImmutableModuleConst(sym) ? "1" : "0");
+		}
 		rwProbeAll(rw, rwOrder, raws, asyncBodies, rwClosures, overridesNow, rwCtorBound, verdicts, deferOn);
 		rwRegistryStart = dispatchRegistryVersion(graph.dispatchRegistry);
 		flowStop("a.rw.probe", fProbe);

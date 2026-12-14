@@ -67,6 +67,7 @@ export function recordProducedReads(on: boolean): void {
 	_produce = on;
 	_producedAt = null;
 	_programNow.clear();
+	_constVerdictsNow = null;
 	_produced.clear();
 	_published.clear();
 	_kindKeys.clear();
@@ -96,6 +97,10 @@ export function settledRead(kind: string, key: string, value: string): int32 {
 		const now = programNow(key);
 		return now == null ? 0 : now == value ? 1 : 2;
 	}
+	if (kind == CONST_VERDICT_READ && _constVerdictsNow != null) {
+		const now = _constVerdictsNow.get(key) ?? null;
+		return now == null ? 0 : now == value ? 1 : 2;
+	}
 	const keys = _kindKeys.get(kind);
 	if (keys == null) return 0;
 	const id: int32 = keys.get(key) ?? -1;
@@ -108,7 +113,10 @@ export function settledRead(kind: string, key: string, value: string): int32 {
 let _nowOf: ((kind: string, key: string) => string | null) | null = null;
 const _programNow = new HashMap<string, (key: string) => string | null>();
 
+let _constVerdictsNow: HashMap<string, string> | null = null;
+
 export const SUBCLASSES_READ = "subclasses";
+export const CONST_VERDICT_READ = "constVerdict";
 export const HELD_READ = "held";
 export const PROGRAM_READ_KINDS = [SUBCLASSES_READ, HELD_READ];
 
@@ -121,6 +129,11 @@ export function programReadNow(kind: string, key: string): string | null {
 	const now = _programNow.get(kind);
 	if (now == null) throw new Error(`internal: the ${kind} fact '${key}' is asked before the build can answer it`);
 	return now(key);
+}
+
+// A module const's verdict is settled once the whole graph is checked: from there a stored read of it is answered by the verdicts this build judged.
+export function answerConstVerdictReads(verdicts: HashMap<string, string>): void {
+	_constVerdictsNow = verdicts;
 }
 
 // The module whose reads are being recorded, "" outside one.
@@ -551,7 +564,7 @@ export function lowerTreeDigest(node: Node): string {
 }
 
 // The reads of a module's head and tail that a stored unit records and checks again before it is loaded.
-export const UNIT_READ_KINDS: readonly string[] = ["overrides", "asyncBody", "ctorBound", "iterOffer", "iterOffersAny", "hookOp", "constVerdict", SUBCLASSES_READ, HELD_READ];
+export const UNIT_READ_KINDS: readonly string[] = ["overrides", "asyncBody", "ctorBound", "iterOffer", "iterOffersAny", "hookOp", CONST_VERDICT_READ, SUBCLASSES_READ, HELD_READ];
 
 export function recordLowerOracle(modulePath: string, source: string, closureText: string, config: string, instances: string, entry: string, lowered: Node, unitKey: string, preHash: string): void {
 	const reads = oracleReadsOf(modulePath);

@@ -8,7 +8,7 @@ import {
 	snapMoved, noteMinter, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, unitModuleKey, loweredSourceDigest, loweredReadRows, nodesRestarted,
 } from "./lowered";
 
-import { answerProgramReads, programReadNow, SUBCLASSES_READ, HELD_READ, PROGRAM_READ_KINDS } from "./lowerReads";
+import { answerProgramReads, answerConstVerdictReads, programReadNow, SUBCLASSES_READ, HELD_READ, CONST_VERDICT_READ, PROGRAM_READ_KINDS } from "./lowerReads";
 import { subclassFactNow, heldFactNow } from "../../transform/cycles";
 import { flowStart, flowStop } from "../flows";
 
@@ -115,6 +115,7 @@ export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, s
 	const symOf = (name: string): Symbol | null => rw.reg.homes.symsByName.get(name) ?? null;
 	answerProgramReads(SUBCLASSES_READ, (key: string): string | null => subclassFactNow(key, symOf));
 	answerProgramReads(HELD_READ, (key: string): string | null => heldFactNow(key, symOf));
+	answerConstVerdictReads(verdicts);
 	const own = new HashMap<string, boolean>();
 	for (const modPath of order) {
 		const key = rw.keys.get(modPath) ?? "";
@@ -137,7 +138,7 @@ export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, s
 				if (now == null || now != r[2]) why = "overrides changed";
 			} else if (r[0] == "ctorBound") {
 				if (r[2] != (ctorBound.get(modPath) ?? "")) why = "constructor bindings changed";
-			} else if (r[0] == "constVerdict") {
+			} else if (r[0] == CONST_VERDICT_READ) {
 				if (r[2] != (verdicts.get(r[1]) ?? "0")) why = "a const verdict changed";
 			} else if (r[0] == "iterOffer" || r[0] == "iterOffersAny" || r[0] == "hookOp" || PROGRAM_READ_KINDS.includes(r[0])) {
 				continue;
