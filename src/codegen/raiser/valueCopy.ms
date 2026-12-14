@@ -561,9 +561,7 @@ export function borrowHoldsReference(t: Type | null): boolean {
 	return b != null && b.kind == TypeKind.Borrow && isCountedRef(b.typeReturn);
 }
 
-// The struct arm of a struct-slot union that a literal written into the union is built as: an arm with a user destroy runs it, and an arm held by its address
-// is a placed cell, which its copy and destroy reach at the cell's memory.
-export function hookedUnionArm(s: RaiserCompState, t: Type | null, keys: string[], valueTypes: Type[]): Type | null {
+export function placedUnionArm(s: RaiserCompState, t: Type | null, keys: string[], valueTypes: Type[]): Type | null {
 	const shape = peelToStructOrUnion(valueCopyRepr(skipModifier(t)));
 	if (shape == null || shape.kind != TypeKind.Union || !raiserStructSlotUnion(shape)) return null;
 	const at = findUnionVariant(shape, keys, valueTypes);
