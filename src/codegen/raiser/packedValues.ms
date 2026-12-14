@@ -15,7 +15,7 @@ import {
 import { VmLayouts, vmLayoutOf } from "./layout";
 import {
 	packedSlotShapeOf, frameSlotShapeOf, regClassOf, zeroScalar, structShapeOperand,
-	slotClassesOf, fieldInst, newArrayInst, layoutOf, slotKindsOf, slotPlaceOf, slotPlacementOf, inlineSlotOffset, emitCellAddress,
+	slotClassesOf, fieldInst, newArrayInst, blockElementStride, layoutOf, slotKindsOf, slotPlaceOf, slotPlacementOf, inlineSlotOffset, emitCellAddress,
 } from "./valueCopy";
 import {
 	RaiserCompState, allocPackedBlock, allocReg, allocWord, allocBool,
@@ -248,6 +248,17 @@ function rawKind(width: int32): MemKind {
 		2 => MemKind.U16,
 		_ => MemKind.U8,
 	};
+}
+
+// The frame block `place` appended to the block array `array`: an element is opened at the end and written at its address.
+export function emitBlockPushPacked(
+	s: RaiserCompState, layouts: VmLayouts, array: int32, place: RaiserFramePlace,
+): void {
+	const len = allocWord(s);
+	emitInst(s, raiserABC(RaiserOpcode.ArrayLen, len, array, 0));
+	const at = allocWord(s);
+	emitInst(s, raiserABC(RaiserOpcode.ArrayOpen, array, at, len));
+	emitPackedToAddress(s, layouts, at, place);
 }
 
 export function emitAddressOfBlock(
@@ -636,6 +647,14 @@ function packInto(
 	emitInst(s, raiserABC(RaiserOpcode.BeqI64, len,
 		constant(s, count as int64), 1));
 	emitTrap(s, "invalid legacy fixed aggregate length at packed data boundary");
+	if (body.kind != TypeKind.Tuple && blockElementStride(s, body.typeReturn) > 0) {
+		for (let i = 0; i < count; i += 1) {
+			const at = allocWord(s);
+			emitInst(s, raiserABC(RaiserOpcode.AddrElem, at, legacy, constant(s, i as int64)));
+			emitAddressIntoPlace(s, layouts, at, packedIndex(s, layouts, place, i));
+		}
+		return;
+	}
 	for (let i = 0; i < count; i += 1) {
 		const field = allocDyn(s);
 		emitInst(s, raiserABC(RaiserOpcode.LoadIndex, field, legacy,
@@ -767,9 +786,13 @@ function unpack(
 	}
 	const element = body.kind == TypeKind.Tuple ? getElementType(body)
 		: body.typeReturn;
-	emitInst(s, newArrayInst(s, result, 0, element));
+	emitInst(s, newArrayInst(s, result, 0, element, body.kind == TypeKind.Tuple));
 	const count = body.kind == TypeKind.Tuple
 		? body.typeChildren.length : body.typeValue;
+	if (body.kind != TypeKind.Tuple && blockElementStride(s, element) > 0) {
+		for (let i = 0; i < count; i += 1) emitBlockPushPacked(s, layouts, result, packedIndex(s, layouts, place, i));
+		return result;
+	}
 	for (let i = 0; i < count; i += 1) {
 		const value = body.kind == TypeKind.Tuple && storesNothing(body, body.typeChildren[i])
 			? literalValue(s, body.typeChildren[i])

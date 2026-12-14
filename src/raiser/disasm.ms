@@ -29,6 +29,7 @@ export function opName(op: RaiserOpcode): string {
 		RaiserOpcode.NewBlockArray => "NewBlockArray",
 		RaiserOpcode.AddrElem => "AddrElem",
 		RaiserOpcode.ArrayOpen => "ArrayOpen",
+		RaiserOpcode.ArrayCopyBlocks => "ArrayCopyBlocks",
 		RaiserOpcode.BeqR => "BeqR",
 		RaiserOpcode.BneR => "BneR",
 		RaiserOpcode.BrEqR => "BrEqR",

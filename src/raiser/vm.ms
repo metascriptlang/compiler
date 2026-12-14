@@ -2151,7 +2151,8 @@ function unhandledException(vm: RaiserVM): void {
 		vm.yielded = true;
 		return;
 	}
-	vmError(vm, `unhandled exception: ${msg}`);
+	const site = msg.includes("internal:") && !msg.includes(" (in ") ? ` (in ${getModuleFunc(vm.mod, vm.funcIdx).name} at instruction ${vm.ip > 0 ? vm.ip - 1 : 0})` : "";
+	vmError(vm, `unhandled exception: ${msg}${site}`);
 	if (vm.hostTurns) vm.errorTrace = vmDumpStack(vm);
 }
 
@@ -4596,7 +4597,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.LoadFieldRequired:
-			case RaiserOpcode.NewBlockArray: case RaiserOpcode.ArrayOpen:
+			case RaiserOpcode.NewBlockArray: case RaiserOpcode.ArrayOpen: case RaiserOpcode.ArrayCopyBlocks:
 			case RaiserOpcode.CallClosure: case RaiserOpcode.Move: case RaiserOpcode.Halt: case RaiserOpcode.Print: case RaiserOpcode.NewArray: case RaiserOpcode.StoreIndex: case RaiserOpcode.ArrayLen: case RaiserOpcode.ArraySetLen: case RaiserOpcode.ConcatStr: case RaiserOpcode.StrCharAt: case RaiserOpcode.StrSlice: case RaiserOpcode.LtStr: case RaiserOpcode.LeStr: case RaiserOpcode.Yield: case RaiserOpcode.Spawn: case RaiserOpcode.Await: case RaiserOpcode.Catch: case RaiserOpcode.Throw: case RaiserOpcode.Trap: case RaiserOpcode.Conv: case RaiserOpcode.StrByteLen: case RaiserOpcode.Sleep: case RaiserOpcode.ArraySlice: case RaiserOpcode.AddrReg: case RaiserOpcode.AddrGlobal: case RaiserOpcode.AddrIndex: case RaiserOpcode.AddrField: case RaiserOpcode.LoadDeref: case RaiserOpcode.StoreDeref: case RaiserOpcode.SameLoc: case RaiserOpcode.InstanceOf: case RaiserOpcode.ObjConv: case RaiserOpcode.UnionConv: case RaiserOpcode.ModuleImport: case RaiserOpcode.FutureNew: case RaiserOpcode.FutureSettle: case RaiserOpcode.FutureFail: case RaiserOpcode.FutureCombine: case RaiserOpcode.FutureThen: case RaiserOpcode.FutureRead: case RaiserOpcode.CollectCycles: case RaiserOpcode.EqVal: case RaiserOpcode.NeVal: case RaiserOpcode.Box: case RaiserOpcode.Unbox: case RaiserOpcode.LitConv: case RaiserOpcode.ConcatStrR: case RaiserOpcode.DestroyValue: case RaiserOpcode.SinkValue: case RaiserOpcode.AssignInPlace: case RaiserOpcode.RcHeld: case RaiserOpcode.RcKeptCheck: case RaiserOpcode.UnownedRc: case RaiserOpcode.ArrayPop: case RaiserOpcode.ArrayShift: case RaiserOpcode.ArraySplice: case RaiserOpcode.ArraySplice3: case RaiserOpcode.ArrayReverse: case RaiserOpcode.ArraySort: case RaiserOpcode.ArrayFill: case RaiserOpcode.ArraySliceCopy: case RaiserOpcode.ArrayConcat: case RaiserOpcode.AddrSlot: case RaiserOpcode.AddrCell: case RaiserOpcode.LoadAt: case RaiserOpcode.StoreAt: {
 				slow = true;
 				break;
@@ -4899,6 +4900,9 @@ function vmStepHeap(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: in
 		RaiserOpcode.ArrayOpen => {
 			vmArrayOpen(vm, ia, ib, ic);
 		},
+		RaiserOpcode.ArrayCopyBlocks => {
+			vmArrayCopyBlocks(vm, ia, ib);
+		},
 		RaiserOpcode.AddrSlot => {
 			vm.regs.slots[absOf(vm, ia)] = (vm.regs.slots as int64) + ((absOf(vm, ib) as int64) << 3) + (ic as int64);
 		},
@@ -4996,6 +5000,18 @@ function vmAddrElem(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 	const idx = getDyn(vm, ic).intVal;
 	if (!vmElemIndex(vm, handle, idx)) return;
 	setRegInt(vm, ia, seqElemAddr(seqCellOf(handle), idx));
+}
+
+function vmArrayCopyBlocks(vm: RaiserVM, ia: int32, ib: int32): void {
+	const into = vmBlockArray(vm, ia, "ArrayCopyBlocks");
+	if (into < 0) return;
+	const from = vmBlockArray(vm, ib, "ArrayCopyBlocks");
+	if (from < 0 || into == from) return;
+	const intoCell = seqCellOf(into);
+	if (seqBase(intoCell) != 0) { vmError(vm, "cannot assign over a slice"); return; }
+	if (seqStride(intoCell) != seqStride(seqCellOf(from))) { vmError(vm, "internal: ArrayCopyBlocks between block arrays of different element layouts"); return; }
+	heapArraySetLen(vm.arrayHeap, into, 0);
+	heapArrayAppendBlocks(vm.arrayHeap, into, from, 0, heapArrayLen(vm.arrayHeap, from) as int64);
 }
 
 function vmArrayOpen(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
@@ -6290,7 +6306,6 @@ function vmHandleArraySplice(vm: RaiserVM, ia: int32, itemReg: int32, ic: int32)
 	const handle = vmPlainArray(vm, ia, "splice");
 	if (handle < 0) return;
 	const block = heapArrayIsBlock(vm.arrayHeap, handle);
-	if (block && itemReg >= 0) { vmError(vm, "internal: ArraySplice3 of a block array: open the element with ArrayOpen"); return; }
 	const uncounted = heapArrayUncounted(vm.arrayHeap, handle);
 	const n = arrayHeldCount(vm.arrayHeap, handle) as int64;
 	let start = getDyn(vm, ic).intVal;
@@ -6299,14 +6314,21 @@ function vmHandleArraySplice(vm: RaiserVM, ia: int32, itemReg: int32, ic: int32)
 	let count = getDyn(vm, ic + 8).intVal;
 	const inserting = itemReg >= 0;
 	let item = raiserNil();
-	if (inserting) {
+	if (inserting && !block) {
 		item = getDyn(vm, itemReg);
 		if (vmElemRefused(vm, handle, item)) return;
 	}
 	if (block) {
+		const cell = seqCellOf(handle);
+		const source = itemReg >= 0 ? vm.regs.slots[absOf(vm, itemReg)] : 0;
 		if (start < n && count > 0) {
 			if (count > n - start) count = n - start;
-			seqRemove(seqCellOf(handle), start as number, count as number);
+			seqRemove(cell, start as number, count as number);
+		}
+		if (itemReg >= 0) {
+			const length = seqLen(cell) as int64;
+			const at = seqOpen(vm.arrayHeap.mem, cell, (start < length ? start : length) as number);
+			copyBytes(at, source, seqStride(cell));
 		}
 		return;
 	}
@@ -12283,5 +12305,33 @@ test "AddrElem past the end of a block array and on an array of registers' value
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		], [], BLOCK_CLASSES, inferred);
 		assert plain.error.includes("AddrElem") && plain.error.includes("not blocks"), plain.error;
+	}
+}
+
+test "ArrayCopyBlocks gives a block array the elements of another, and splice with an item inserts the bytes at an address" {
+	for (const inferred of [false, true]) {
+		const copied = execFrameData(blockCode([
+			raiserABC(RaiserOpcode.NewBlockArray, 8, 16, 0),
+			raiserABC(RaiserOpcode.ArrayCopyBlocks, 8, 0, 0),
+			raiserABC(RaiserOpcode.LoadInt, 1, immField(2), 0),
+			raiserABC(RaiserOpcode.AddrElem, 2, 8, 1),
+			frameField(RaiserOpcode.LoadAt, 4, 2, 8, MemKind.I64),
+			raiserABC(RaiserOpcode.ArrayLen, 7, 8, 0),
+			raiserABC(RaiserOpcode.Halt, 4, 0, 0),
+		]), [], BLOCK_CLASSES, inferred);
+		assert copied.error == "" && copied.regs.slots[4] == 32 && copied.regs.slots[7] == 3, copied.error;
+		const inserted = execFrameData(blockCode([
+			raiserABC(RaiserOpcode.LoadInt, 1, immField(0), 0),
+			raiserABC(RaiserOpcode.AddrElem, 2, 0, 1),
+			raiserABC(RaiserOpcode.LoadInt, 5, immField(1), 0),
+			raiserABC(RaiserOpcode.LoadInt, 6, immField(1), 0),
+			raiserABC(RaiserOpcode.ArraySplice3, 0, 2, 5),
+			raiserABC(RaiserOpcode.LoadInt, 1, immField(1), 0),
+			raiserABC(RaiserOpcode.AddrElem, 2, 0, 1),
+			frameField(RaiserOpcode.LoadAt, 4, 2, 8, MemKind.I64),
+			raiserABC(RaiserOpcode.ArrayLen, 7, 0, 0),
+			raiserABC(RaiserOpcode.Halt, 4, 0, 0),
+		]), [], BLOCK_CLASSES, inferred);
+		assert inserted.error == "" && inserted.regs.slots[4] == 12 && inserted.regs.slots[7] == 3, inserted.error;
 	}
 }

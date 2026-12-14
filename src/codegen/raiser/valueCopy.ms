@@ -16,6 +16,7 @@ import { createNameSet } from "../../transform/context";
 import { canFormAcycle } from "../../transform/cycles";
 import { RaiserCompState, emitInst, allocReg, allocWord, allocBool, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, classOfConstant, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, queueRaiserCompileError, emitTrap, emitTrapNil, resolveRoutine, slotInst, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, classSymOfType, compilingChunk } from "./context";
 import { sameType, nonNullMemberOfNullable } from "../../checker/compat";
+import { sizeOfType, alignOfType } from "../../checker/types";
 
 export function packedSlotShapeOf(
 	layouts: VmLayouts,
@@ -290,6 +291,8 @@ export function emitValueAssign(s: RaiserCompState, destination: int32, source: 
 			const assigned = emitValueAssign(s, held, next, fieldType);
 			emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, destination, name, assigned));
 		}
+	} else if (blockElementStride(s, t.typeReturn) > 0) {
+		emitInst(s, raiserABC(RaiserOpcode.ArrayCopyBlocks, destination, source, 0));
 	} else {
 		const nextLen = allocWord(s);
 		emitInst(s, raiserABC(RaiserOpcode.ArrayLen, nextLen, source, 0));
@@ -445,7 +448,7 @@ function emitZeroOf(s: RaiserCompState, valueType: Type | null, open: Type[]): i
 	}
 	if (t != null && t.kind == TypeKind.Tuple) {
 		const tuple = allocRef(s);
-		emitInst(s, newArrayInst(s, tuple, 0, getElementType(t)));
+		emitInst(s, newArrayInst(s, tuple, 0, getElementType(t), true));
 		for (const member of t.typeChildren) {
 			emitInst(s, raiserABC(RaiserOpcode.ArrayPush, tuple, emitZeroOf(s, member, open), 0));
 		}
@@ -477,6 +480,10 @@ function emitZeroOf(s: RaiserCompState, valueType: Type | null, open: Type[]): i
 }
 
 function emitZeroElements(s: RaiserCompState, array: int32, count: int32, elementType: Type | null, open: Type[]): void {
+	if (blockElementStride(s, elementType) > 0) {
+		emitInst(s, raiserABC(RaiserOpcode.ArraySetLen, array, count, 0));
+		return;
+	}
 	const at = allocWord(s);
 	emitLoadConst(s, at, raiserInt(0));
 	const one = allocWord(s);
@@ -514,6 +521,7 @@ export function emitTrapValue(s: RaiserCompState, message: string, valueType: Ty
 export function emitZeroNilElements(s: RaiserCompState, array: int32, arrayType: Type | null): void {
 	const t = zeroArrayType(arrayType);
 	if (t == null || !(nullIsZeroValue(t.typeReturn) || zeroArrayType(t.typeReturn) != null)) return;
+	if (blockElementStride(s, t.typeReturn) > 0) return;
 	const count = allocWord(s);
 	emitInst(s, raiserABC(RaiserOpcode.ArrayLen, count, array, 0));
 	const at = allocWord(s);
@@ -954,7 +962,32 @@ export function elemWidthOf(cls: RaiserRegClass, t: Type | null): ElemWidth {
 	};
 }
 
-export function newArrayInst(s: RaiserCompState, dest: number, count: number, elementType: Type | null): RaiserInstruction {
+// The entry structs of the std Map and Set: the native table callbacks (`nativeMap.ms`) read their entries as cells of a handle
+// array, so those arrays stay cell arrays until the callbacks read block elements.
+const NATIVE_TABLE_ENTRIES: string[] = ["HashMapEntry", "HashSetEntry", "OrderedMapEntry", "OrderedSetEntry"];
+
+function isNativeTableEntry(body: Type): boolean {
+	for (const name of NATIVE_TABLE_ENTRIES) if (body.typeName.startsWith(name)) return true;
+	return false;
+}
+
+// The bytes one element takes in an array that holds its scalar structs in its own memory (a block array), 0 for any
+// other element: a struct of scalars at its C layout, whose address is the array's memory plus the index times this.
+export function blockElementStride(s: RaiserCompState, t: Type | null): number {
+	if (t == null || (t.kind != TypeKind.Struct && t.kind != TypeKind.Alias && t.kind != TypeKind.Distinct && t.kind != TypeKind.GenericInstance)) return 0;
+	const body = scalarAddressedOf(s, t);
+	if (body == null || isNativeTableEntry(body)) return 0;
+	const size = sizeOfType(s.layouts.target, body);
+	const align = alignOfType(s.layouts.target, body);
+	return size > 0 && size <= 65535 && align >= 1 && align <= 8 && size % align == 0 ? size : 0;
+}
+
+export function newArrayInst(s: RaiserCompState, dest: number, count: number, elementType: Type | null, tuple: boolean = false): RaiserInstruction {
+	const stride = tuple ? 0 : blockElementStride(s, elementType);
+	if (stride > 0) {
+		if (count != 0) throw new Error("internal: a block array is made empty and its elements opened one by one");
+		return raiserABC(RaiserOpcode.NewBlockArray, dest, stride, 0);
+	}
 	const cls = regClassOf(s, elementType);
 	return slotInst(RaiserOpcode.NewArray, dest, count, 0, arrayClassSlot(cls, isCyclicType(elementType), isUncountedElement(elementType), elemWidthOf(cls, elementType), isUnownedSlot(elementType)));
 }

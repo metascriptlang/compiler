@@ -10,7 +10,7 @@ import { makeCall, makeTypedIdentResolved } from "../../transform/util";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
 import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf, maybePayloadRunsCopyHook, sinkRunsUserOnMove } from "../../transform/lowering/destructorLifting";
-import { refuseUnboundIdentifier, storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, isAddressValue, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, compileFieldOwner, storeInlineField, releaseSunkCell, addressedMemberOf, storeInlinePart, isCountedInline, storeInlineCounted, countedStoreMode, zeroInlineCountedField, destroyInlineCounted, holdInlineCounted, inlineCountedToCell, storeCountedAt, zeroCountedAt, holdCountedAt, addressCountedToCell } from "./expressions";
+import { blockElementAccess, refuseUnboundIdentifier, storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, isAddressValue, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, compileFieldOwner, storeInlineField, releaseSunkCell, addressedMemberOf, storeInlinePart, isCountedInline, storeInlineCounted, countedStoreMode, zeroInlineCountedField, destroyInlineCounted, holdInlineCounted, inlineCountedToCell, storeCountedAt, zeroCountedAt, holdCountedAt, addressCountedToCell } from "./expressions";
 import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted, emitPackedToAddress, emitAddressToPacked, emitPackedToLegacy } from "./packedValues";
 import { allocFor, fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf, slotUncountedOf, slotCyclicOf, isInlineSlot, regClassOf, countedStructOf } from "./valueCopy";
 import {
@@ -630,7 +630,7 @@ export function isFrameOwnershipCall(d: CallExprData): boolean {
 function addressOperand(s: RaiserCompState, arg: Node): Node | null {
 	const place = placeOf(arg);
 	if (addressedStructOf(s, place.nodeType) == null) return null;
-	if (addressedMemberOf(s, place) >= 0) return place;
+	if (addressedMemberOf(s, place) >= 0 || blockElementAccess(s, place) != null) return place;
 	const dereferenced = pointerDerefOf(s, place);
 	if (dereferenced != null) return dereferenced;
 	if (place.kind == NodeKind.HiddenDeref) {

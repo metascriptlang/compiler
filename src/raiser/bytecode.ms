@@ -264,9 +264,10 @@ export enum RaiserOpcode {
 	NewBlockArray,    // ABC: refs[A] = a new empty array whose elements are B-byte blocks in the array's own memory (a block array); read and written only through AddrElem and ArrayOpen addresses
 	AddrElem,         // ABC: words[A] = the address of element words[C] of the block array refs[B]; fatal outside 0..length or for an array that is no block array
 	ArrayOpen,        // ABC: words[B] = the address of a new zeroed element opened in the block array refs[A] at index words[C] (the length appends); the later elements move up one
+	ArrayCopyBlocks,  // ABC: the block array refs[A] takes the length and the element bytes of the block array refs[B] of the same stride; both stay their own arrays
 }
 
-export const LAST_RAISER_OPCODE: RaiserOpcode = RaiserOpcode.ArrayOpen;
+export const LAST_RAISER_OPCODE: RaiserOpcode = RaiserOpcode.ArrayCopyBlocks;
 
 export const FINALLY_LEAVE: int32 = 1;
 
@@ -371,6 +372,7 @@ export function opRoleLetters(op: RaiserOpcode): string {
 		RaiserOpcode.MoveR => "rr-",
 		RaiserOpcode.MoveD => "dd-",
 		RaiserOpcode.NewBlockArray => "r--",
+		RaiserOpcode.ArrayCopyBlocks => "rr-",
 		RaiserOpcode.AddrElem => "iri",
 		RaiserOpcode.ArrayOpen => "rii",
 		RaiserOpcode.AddI64 | RaiserOpcode.SubI64 | RaiserOpcode.MulI64 | RaiserOpcode.DivI64 | RaiserOpcode.ModI64
@@ -1017,8 +1019,8 @@ test "the last opcodes have their roles in the table" {
 	assert opRole(RaiserOpcode.LoadFieldRequired, 1) == RaiserRole.Ref;
 	assert opRole(RaiserOpcode.LoadFieldRequired, 2) == RaiserRole.None;
 	assert opRole(RaiserOpcode.HiXorLo, 0) == RaiserRole.Int && opRole(RaiserOpcode.HiXorLo, 1) == RaiserRole.Int && opRole(RaiserOpcode.HiXorLo, 2) == RaiserRole.Int;
-	assert LAST_RAISER_OPCODE == RaiserOpcode.ArrayOpen && (RaiserOpcode.MoveD as int32) == (RaiserOpcode.StoreAt as int32) + 1;
-	assert opRoleLetters(RaiserOpcode.NewBlockArray) == "r--" && opRoleLetters(RaiserOpcode.AddrElem) == "iri" && opRoleLetters(RaiserOpcode.ArrayOpen) == "rii";
+	assert LAST_RAISER_OPCODE == RaiserOpcode.ArrayCopyBlocks && (RaiserOpcode.MoveD as int32) == (RaiserOpcode.StoreAt as int32) + 1;
+	assert opRoleLetters(RaiserOpcode.NewBlockArray) == "r--" && opRoleLetters(RaiserOpcode.AddrElem) == "iri" && opRoleLetters(RaiserOpcode.ArrayOpen) == "rii" && opRoleLetters(RaiserOpcode.ArrayCopyBlocks) == "rr-";
 	assert opRoleLetters(RaiserOpcode.MoveR) == "rr-" && opRoleLetters(RaiserOpcode.MoveD) == "dd-";
 	assert (RaiserOpcode.AddrSlot as int32) == (RaiserOpcode.BrNotInstance as int32) + 1;
 	assert opRoleLetters(RaiserOpcode.AddrSlot) == "ii-" && opRoleLetters(RaiserOpcode.AddrCell) == "xx-";

@@ -50,3 +50,9 @@ const first = q.shift()!;
 q.push(first);
 const last = q.pop()!;
 console.log(line(q) + "| " + last.name + last.n + first.name);
+
+function viaView(v: Span<Pt>): string {
+	return `${v[1].x} ${v.length} ${v[v.length - 1].y}`;
+}
+p[1].x = 77;
+console.log(viaView(p));

@@ -27,7 +27,7 @@ import { declaringSymOf } from "../../checker/visibility";
 import { opName } from "../../raiser/disasm";
 import { raiserRefusal, stdModuleName, hostRoutineKey } from "../../module/tiers";
 import { demandNativeBridge, isNativeExtern } from "./nativeBridge";
-import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, placedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus, countedStructOf } from "./valueCopy";
+import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, blockElementStride, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, placedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus, countedStructOf } from "./valueCopy";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { nonNullMemberOfNullable } from "../../checker/compat";
 import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, storesNothing, typeKey, offsetOfField, isBuiltinKeyType, isReadonlyView } from "../../checker/types";
@@ -42,6 +42,7 @@ import {
 	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, knownRoutineIndex, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
 	callRaiserStmtCompiler, enterSite, emitTrap, emitTrapNil, emitClosurePair, RAISER_KIND_CLOSURE, RAISER_KIND_PLAIN_OBJECT, slotInst, resolveGlobal, raiserClassKey, raiserClassId, classSymOfType, landResult, emitAbxPlaceholder, patchAbxTo,
 } from "./context";
+import { emitBlockPushPacked } from "./packedValues";
 import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue, cellMaybeFieldOf, emitCellMaybeLoad, emitCellMaybeStore, isCountedString, isCountedBlock, emitReleaseCounted, emitCountedCopy, emitCountedCellPack, emitCountedBlockToCell, emitAddressOfBlock, emitAddressToPacked, emitPackedToAddress, emitCountedHold } from "./packedValues";
 import { nullAccessHead } from "../../transform/maybeCarrier";
 import { projectedPlace } from "../../transform/place";
@@ -1100,6 +1101,7 @@ function compilePackedExprRaw(s: RaiserCompState, node: Node, valueType: Type): 
 		return emitAddressToPacked(s, s.layouts, compileAddressOperand(s, dereferenced), valueType);
 	}
 	if (addressedMemberOf(s, node) >= 0 && typeKey(skipModifier(node.nodeType)!) == typeKey(valueType)) return emitAddressToPacked(s, s.layouts, compileFieldOwner(s, node), valueType);
+	if (blockElementAccess(s, node) != null && typeKey(skipModifier(node.nodeType)!) == typeKey(valueType)) return emitAddressToPacked(s, s.layouts, compileBlockElementAddress(s, node), valueType);
 	if (node.kind == NodeKind.HiddenDeref && addressedStructOf(s, node.nodeType) != null && typeKey(node.nodeType!) == typeKey(valueType)) {
 		const inner = (node.data as HiddenDerefData).expr;
 		if (isAddressValue(s, inner)) return emitAddressToPacked(s, s.layouts, compileExpr(s, inner), valueType);
@@ -1215,7 +1217,7 @@ function holdsCell(s: RaiserCompState, node: Node): boolean {
 }
 
 function holdsAddress(s: RaiserCompState, node: Node): boolean {
-	if (pointerDerefOf(s, node) != null || isAddressIdentifier(s, node)) return true;
+	if (pointerDerefOf(s, node) != null || isAddressIdentifier(s, node) || blockElementAccess(s, node) != null) return true;
 	if (node.kind == NodeKind.HiddenDeref) {
 		const inner = (node.data as HiddenDerefData).expr;
 		return addressedStructOf(s, node.nodeType) != null && (isAddressValue(s, inner));
@@ -1905,6 +1907,7 @@ function compileStructAddress(s: RaiserCompState, place: Node): int32 {
 	const dereferenced = pointerDerefOf(s, place);
 	if (dereferenced != null) return compileAddressOperand(s, dereferenced);
 	if (isAddressIdentifier(s, place)) return compileExpr(s, place);
+	if (blockElementAccess(s, place) != null) return compileBlockElementAddress(s, place);
 	if (addressedMemberOf(s, place) >= 0) return compileFieldOwner(s, place);
 	if (place.kind == NodeKind.HiddenDeref) {
 		const inner = (place.data as HiddenDerefData).expr;
@@ -1955,6 +1958,7 @@ function emitVoidPointer(s: RaiserCompState, address: int32, target: Type | null
 
 // The Word register that holds the address `pointer` names; a nullable pointer's register is unboxed, which stops the VM when it holds null.
 export function compileAddressOperand(s: RaiserCompState, pointer: Node): int32 {
+	if (blockElementAccess(s, pointer) != null) return compileBlockElementAddress(s, pointer);
 	const inlineAt = inlineFieldOffset(s, pointer);
 	if (inlineAt >= 0) return compileInlineAddress(s, pointer, inlineAt);
 	if (addressedMemberOf(s, pointer) >= 0) return compileFieldOwner(s, pointer);
@@ -1975,6 +1979,7 @@ export function compileFieldOwner(s: RaiserCompState, object: Node): int32 {
 	if (partAt >= 0) return emitAddressPlus(s, compileFieldOwner(s, (object.data as MemberExprData).object), partAt);
 	const dereferenced = pointerDerefOf(s, object);
 	if (dereferenced != null) return compileAddressOperand(s, dereferenced);
+	if (blockElementAccess(s, object) != null) return compileBlockElementAddress(s, object);
 	if (object.kind == NodeKind.HiddenDeref && addressedStructOf(s, object.nodeType) != null) {
 		const inner = (object.data as HiddenDerefData).expr;
 		if (isAddressValue(s, inner)) return compileExpr(s, inner);
@@ -2539,6 +2544,13 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 			const writes = writesLocals(d.right);
 			const arrReg = keepAcross(s, compileExpr(s, ad.array), writes);
 			const idxReg = keepAcross(s, compileIndex(s, ad.index), writes);
+			if (blockElementAccess(s, d.left) != null) {
+				const source = compilePackedExpr(s, d.right, d.left.nodeType!);
+				const at = allocWord(s);
+				emitInst(s, raiserABC(RaiserOpcode.AddrElem, at, arrReg, idxReg));
+				emitPackedToAddress(s, s.layouts, at, source);
+				return forEffect ? arrReg : emitPackedToLegacy(s, s.layouts, source).reg;
+			}
 			const srcReg = compileExpr(s, d.right);
 			emitInst(s, raiserABC(RaiserOpcode.StoreIndex, arrReg, idxReg, srcReg));
 			return srcReg;
@@ -2546,6 +2558,15 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 		if (d.left.kind == NodeKind.MemberExpr) {
 			const md = d.left.data as MemberExprData;
 			const part = inlinePartOf(s, d.left);
+			const root = part == null ? blockRootOf(s, d.left) : null;
+			if (root != null) {
+				prepareBlockRoot(s, root, writesLocals(d.right));
+				const srcReg = compileExpr(s, d.right);
+				const objReg = memberOwner(s, d.left, null);
+				preparedElement = null;
+				emitInst(s, memberInst(s, d.left, null, false, objReg, addConst(s, raiserConstString(md.property)), srcReg));
+				return srcReg;
+			}
 			const objReg = keepAcross(s, memberOwner(s, d.left, part), writesLocals(d.right));
 			const nameIdx = addConst(s, raiserConstString(md.property));
 			const srcReg = forEffect && d.right.kind == NodeKind.NullLiteral ? nilRegister(s, RaiserRegClass.Ref) : compileExpr(s, d.right);
@@ -2925,10 +2946,27 @@ function compileCompoundAssign(s: RaiserCompState, node: Node): int32 {
 	if (d.left.kind == NodeKind.MemberExpr) {
 		const md = d.left.data as MemberExprData;
 		const part = inlinePartOf(s, d.left);
-		const objReg = memberOwner(s, d.left, part);
+		const root = part == null ? blockRootOf(s, d.left) : null;
+		if (root != null) prepareBlockRoot(s, root, writesLocals(d.right));
+		let objReg = memberOwner(s, d.left, part);
 		const nameIdx = addConst(s, raiserConstString(md.property));
 		const tmpReg = allocFor(s, d.left.nodeType);
 		emitInst(s, memberInst(s, d.left, part, true, tmpReg, objReg, nameIdx));
+		if (root != null && !compoundImmStep(s, op, d)) {
+			const strConcat = op == "+=" && (exprIsString(s, d.left) || exprIsString(s, d.right));
+			const rhsReg = strConcat ? compileStringPart(s, d.right) : compileCompoundOperand(s, op, d.right);
+			if (strConcat) {
+				emitInst(s, raiserABC(RaiserOpcode.ConcatStr, tmpReg, tmpReg, rhsReg));
+				releaseStringPart(s, d.right, rhsReg);
+			} else {
+				emitCompoundArith(s, op, tmpReg, tmpReg, rhsReg, d.left);
+			}
+			objReg = memberOwner(s, d.left, part);
+			preparedElement = null;
+			emitInst(s, memberInst(s, d.left, part, false, objReg, nameIdx, tmpReg));
+			return tmpReg;
+		}
+		preparedElement = null;
 		if (compoundImmStep(s, op, d)) {
 			emitCompoundImm(s, node, op, tmpReg, d);
 			emitInst(s, memberInst(s, d.left, part, false, objReg, nameIdx, tmpReg));
@@ -3104,7 +3142,7 @@ function materializesFramePlace(s: RaiserCompState, node: Node): boolean {
 	const inner = convertedFrom(node);
 	const frame = storedFramePlace(s, inner, false);
 	if (frame != null) return vmLayoutOf(s.layouts, frame.valueType).kind == MemKind.Block;
-	if (inlineFieldOffset(s, inner) >= 0) return true;
+	if (inlineFieldOffset(s, inner) >= 0 || blockElementAccess(s, inner) != null) return true;
 	return rootsInPackedRvalue(s, inner) && vmLayoutOf(s.layouts, inner.nodeType!).kind == MemKind.Block;
 }
 
@@ -4059,6 +4097,19 @@ function compileArrayLiteral(s: RaiserCompState, node: Node): int32 {
 		if (e.kind == NodeKind.SpreadExpr) return compileSpreadArrayLiteral(s, node);
 	}
 	const elemCount = d.elements.length;
+	const literalElement = node.nodeType != null ? getElementType(unwrapRef(node.nodeType)) : null;
+	if (node.nodeType != null && blockStrideOfArray(s, node.nodeType) > 0) {
+		const array = allocRef(s);
+		emitInst(s, newArrayInst(s, array, 0, literalElement));
+		for (const e of d.elements) emitBlockPushPacked(s, s.layouts, array, compilePackedExpr(s, e, literalElement!));
+		const sized = unwrapRef(node.nodeType);
+		if (sized.kind == TypeKind.SizedArray && sized.typeValue > elemCount) {
+			const total = allocWord(s);
+			emitLoadConst(s, total, raiserInt(sized.typeValue as int64));
+			emitInst(s, raiserABC(RaiserOpcode.ArraySetLen, array, total, 0));
+		}
+		return array;
+	}
 
 	// Reserve dest + N element slots upfront
 	const elementClasses: RaiserRegClass[] = [RaiserRegClass.Ref];
@@ -4099,6 +4150,10 @@ function compileSpreadArrayLiteral(s: RaiserCompState, node: Node): int32 {
 			appendSpreadSource(s, dest, (e.data as SpreadExprData).spreadArg, elementType);
 			continue;
 		}
+		if (blockElementStride(s, elementType) > 0) {
+			emitBlockPushPacked(s, s.layouts, dest, compilePackedExpr(s, e, elementType!));
+			continue;
+		}
 		const item = compileExpr(s, e);
 		emitInst(s, raiserABC(RaiserOpcode.ArrayPush, dest, item, 0));
 	}
@@ -4123,12 +4178,19 @@ function appendSpreadSource(s: RaiserCompState, dest: int32, source: Node, eleme
 	emitLoadConst(s, idx, raiserInt(0));
 	const len = allocWord(s);
 	emitInst(s, raiserABC(RaiserOpcode.ArrayLen, len, sourceReg, 0));
-	const item = allocFor(s, elementType);
+	const blocks = blockElementStride(s, elementType) > 0;
+	const item = blocks ? -1 : allocFor(s, elementType);
 	const loopStart = codeLen(s);
 	emitInst(s, raiserABC(RaiserOpcode.BltI64, idx, len, 1));
 	const exit = emitJumpPlaceholder(s);
-	emitInst(s, raiserABC(RaiserOpcode.LoadIndex, item, sourceReg, idx));
-	emitInst(s, raiserABC(RaiserOpcode.ArrayPush, dest, item, 0));
+	if (blocks) {
+		const from = allocWord(s);
+		emitInst(s, raiserABC(RaiserOpcode.AddrElem, from, sourceReg, idx));
+		emitBlockPushPacked(s, s.layouts, dest, emitAddressToPacked(s, s.layouts, from, elementType!));
+	} else {
+		emitInst(s, raiserABC(RaiserOpcode.LoadIndex, item, sourceReg, idx));
+		emitInst(s, raiserABC(RaiserOpcode.ArrayPush, dest, item, 0));
+	}
 	emitInst(s, raiserABC(RaiserOpcode.AddI64Imm, idx, idx, immField(1)));
 	emitInst(s, raiserAx(RaiserOpcode.Jump, loopStart - codeLen(s) - 1));
 	patchJumpTo(s, exit, codeLen(s));
@@ -4216,6 +4278,58 @@ function compileArraySlice(s: RaiserCompState, node: Node, d: ArrayAccessData, b
 	return dest;
 }
 
+// The bytes an element takes when the array type holds its scalar structs in its own memory, else 0.
+function blockStrideOfArray(s: RaiserCompState, arrayType: Type | null): number {
+	if (arrayType == null) return 0;
+	const held = skipModifier(arrayType);
+	if (held == null) return 0;
+	const bare = peelTransparentInstance(unwrapRef(held));
+	if (bare.kind != TypeKind.Array && bare.kind != TypeKind.SizedArray && bare.kind != TypeKind.Span) return 0;
+	return blockElementStride(s, getElementType(bare));
+}
+
+// `a[i]` where `a` holds its scalar structs in its own memory: the element is the struct itself, at an address.
+export function blockElementAccess(s: RaiserCompState, node: Node): ArrayAccessData | null {
+	if (node.kind != NodeKind.ArrayAccess || node.nodeType == null) return null;
+	const d = node.data as ArrayAccessData;
+	if (d.index.kind == NodeKind.BinaryExpr) {
+		const op = (d.index.data as BinaryExprData).operator;
+		if (op == ".." || op == "...") return null;
+	}
+	return blockStrideOfArray(s, d.array.nodeType) > 0 ? d : null;
+}
+
+// An element address is only good until the array next grows, so a write through one reads its array and index first, evaluates the
+// value, and forms the address after: the element `preparedElement` names has its array and index already in these registers.
+let preparedElement: Node | null = null;
+let preparedArray: int32 = -1;
+let preparedIndex: int32 = -1;
+
+// The element of a block array a member expression's owner chain starts at, `a[i]` of `a[i].p.x`, else null.
+function blockRootOf(s: RaiserCompState, member: Node): Node | null {
+	let cur = (member.data as MemberExprData).object;
+	while (cur.kind == NodeKind.MemberExpr) cur = (cur.data as MemberExprData).object;
+	return blockElementAccess(s, cur) != null ? cur : null;
+}
+
+function prepareBlockRoot(s: RaiserCompState, root: Node, writes: boolean): void {
+	const ad = root.data as ArrayAccessData;
+	preparedArray = keepAcross(s, compileExpr(s, ad.array), writes);
+	preparedIndex = keepAcross(s, compileIndex(s, ad.index), writes);
+	preparedElement = root;
+}
+
+// The Word register that holds the address of element `a[i]` of a block array, bounds checked.
+function compileBlockElementAddress(s: RaiserCompState, node: Node): int32 {
+	const d = node.data as ArrayAccessData;
+	const prepared = preparedElement == node;
+	const arrReg = prepared ? preparedArray : compileExpr(s, d.array);
+	const idxReg = prepared ? preparedIndex : compileIndex(s, d.index);
+	const dest = allocWord(s);
+	emitInst(s, raiserABC(RaiserOpcode.AddrElem, dest, arrReg, idxReg));
+	return dest;
+}
+
 function compileArrayAccess(s: RaiserCompState, node: Node): int32 {
 	const refusedOp = refusePointerOp(s, node);
 	if (refusedOp >= 0) return refusedOp;
@@ -4233,6 +4347,7 @@ function compileArrayAccess(s: RaiserCompState, node: Node): int32 {
 		const bd = d.index.data as BinaryExprData;
 		if (bd.operator == ".." || bd.operator == "...") return compileArraySlice(s, node, d, bd);
 	}
+	if (blockElementAccess(s, node) != null) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileBlockElementAddress(s, node), skipModifier(node.nodeType)!)).reg;
 	const arrReg = compileExpr(s, d.array);
 	const idxReg = compileIndex(s, d.index);
 	if (exprIsString(s, d.array)) {
@@ -4373,10 +4488,77 @@ function compileWordPair(s: RaiserCompState, first: Node, second: Node): int32 {
 	return block;
 }
 
+// pop, shift, take, fill and splice of an array that holds its scalar structs in its own memory: an element is read at its address into a block before the array moves.
+function compileBlockKernelCall(s: RaiserCompState, node: Node, native: string, arrReg: int32): int32 {
+	const d = node.data as CallExprData;
+	const md = d.callee.data as MemberExprData;
+	const element = getElementType(peelTransparentInstance(unwrapRef(md.object.nodeType!)));
+	if (ARRAY_POP_NATIVES.includes(native) || ARRAY_SHIFT_NATIVES.includes(native)) {
+		const dest = allocFor(s, node.nodeType);
+		emitInst(s, raiserABC(RaiserOpcode.LoadNil, dest, 0, 0));
+		const len = allocWord(s);
+		emitInst(s, raiserABC(RaiserOpcode.ArrayLen, len, arrReg, 0));
+		const toEnd = codeLen(s);
+		emitInst(s, raiserABC(RaiserOpcode.BrEqI64Imm, len, immField(0), 0));
+		const range = allocBlock(s, [RaiserRegClass.Word, RaiserRegClass.Word]);
+		if (ARRAY_POP_NATIVES.includes(native)) emitInst(s, raiserABC(RaiserOpcode.AddI64Imm, range, len, immField(-1)));
+		else emitLoadConst(s, range, raiserInt(0));
+		emitLoadConst(s, range + 1, raiserInt(1));
+		const at = allocWord(s);
+		emitInst(s, raiserABC(RaiserOpcode.AddrElem, at, arrReg, range));
+		const held = emitAddressToPacked(s, s.layouts, at, element);
+		emitInst(s, raiserABC(RaiserOpcode.ArraySplice, arrReg, 0, range));
+		emitInst(s, raiserABC(RaiserOpcode.Move, dest, emitPackedToLegacy(s, s.layouts, held).reg, 0));
+		patchJumpTo(s, toEnd, codeLen(s));
+		return dest;
+	}
+	if (native == ARRAY_TAKE_NATIVE) {
+		const at = allocWord(s);
+		emitInst(s, raiserABC(RaiserOpcode.Conv, at, compileExpr(s, d.arguments[0]), RaiserConvClass.I64));
+		const address = allocWord(s);
+		emitInst(s, raiserABC(RaiserOpcode.AddrElem, address, arrReg, at));
+		const taken = emitAddressToPacked(s, s.layouts, address, element);
+		emitPackedToAddress(s, s.layouts, address, allocPackedValue(s, s.layouts, element));
+		return emitPackedToLegacy(s, s.layouts, taken).reg;
+	}
+	if (ARRAY_FILL_NATIVES.includes(native)) {
+		const source = compilePackedExpr(s, d.arguments[0], element);
+		emitInst(s, raiserABC(RaiserOpcode.ArrayFill, arrReg, emitAddressOfBlock(s, s.layouts, source), 0));
+		return arrReg;
+	}
+	if (ARRAY_REVERSE_NATIVES.includes(native)) {
+		emitInst(s, raiserABC(RaiserOpcode.ArrayReverse, arrReg, 0, 0));
+		return arrReg;
+	}
+	if (ARRAY_CONCAT_NATIVES.includes(native)) {
+		const dest = allocRef(s);
+		emitInst(s, raiserABC(RaiserOpcode.ArrayConcat, dest, arrReg, compileExpr(s, d.arguments[0])));
+		return dest;
+	}
+	if (ARRAY_SLICE_NATIVES.includes(native)) {
+		const range = compileWordPair(s, d.arguments[0], d.arguments[1]);
+		const dest = allocRef(s);
+		emitInst(s, raiserABC(RaiserOpcode.ArraySliceCopy, dest, arrReg, range));
+		return dest;
+	}
+	if (ARRAY_SPLICE_NATIVES.includes(native)) {
+		emitInst(s, raiserABC(RaiserOpcode.ArraySplice, arrReg, 0, compileWordPair(s, d.arguments[0], d.arguments[1])));
+		return arrReg;
+	}
+	if (ARRAY_SPLICE3_NATIVES.includes(native)) {
+		const item = emitAddressOfBlock(s, s.layouts, compilePackedExpr(s, d.arguments[2], element));
+		emitInst(s, raiserABC(RaiserOpcode.ArraySplice3, arrReg, item, compileWordPair(s, d.arguments[0], d.arguments[1])));
+		return arrReg;
+	}
+	queueRaiserCompileError(`'${native}' of an array of scalar structs is not supported by the Raiser bytecode compiler`, node.location.line, node.location.column);
+	return emitTrapNil(s, `unsupported array operation ${native} on an array of scalar structs`);
+}
+
 function compileArrayKernelCall(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as CallExprData;
 	const native = memberCallSym(node)!.nativeName;
 	const arrReg = compileExpr(s, (d.callee.data as MemberExprData).object);
+	if (blockStrideOfArray(s, (d.callee.data as MemberExprData).object.nodeType) > 0) return compileBlockKernelCall(s, node, native, arrReg);
 	if (ARRAY_POP_NATIVES.includes(native) || ARRAY_SHIFT_NATIVES.includes(native)) {
 		const dest = allocFor(s, node.nodeType);
 		if (ARRAY_POP_NATIVES.includes(native)) emitInst(s, raiserABC(RaiserOpcode.ArrayPop, dest, arrReg, 0));
@@ -4485,7 +4667,12 @@ function compileArrayPushCall(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as CallExprData;
 	const md = d.callee.data as MemberExprData;
 	const arrReg = compileExpr(s, md.object);
+	const pushed = blockStrideOfArray(s, md.object.nodeType) > 0 ? getElementType(peelTransparentInstance(unwrapRef(md.object.nodeType!))) : null;
 	for (let i = 0; i < d.arguments.length; i = i + 1) {
+		if (pushed != null) {
+			emitBlockPushPacked(s, s.layouts, arrReg, compilePackedExpr(s, d.arguments[i], pushed));
+			continue;
+		}
 		const valReg = compileExpr(s, d.arguments[i]);
 		emitInst(s, raiserABC(RaiserOpcode.ArrayPush, arrReg, valReg, 0));
 	}
