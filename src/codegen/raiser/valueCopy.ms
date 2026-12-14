@@ -593,7 +593,7 @@ export function addressedStructOf(s: RaiserCompState, t: Type | null): Type | nu
 	return scalarAddressedOf(s, t) ?? countedStructOf(s, t);
 }
 
-export function scalarAddressedOf(s: RaiserCompState, t: Type | null): Type | null {
+function scalarAddressedOf(s: RaiserCompState, t: Type | null): Type | null {
 	const body = scalarTreeOf(s, t);
 	if (body == null) return null;
 	const kinds = slotKindsOf(s, body);
@@ -661,7 +661,7 @@ export function addressedPtrTo(s: RaiserCompState, t: Type | null): Type | null 
 	if (bare == null) return null;
 	const nonNull = nonNullMemberOfNullable(bare);
 	if (nonNull != null) bare = skipModifier(nonNull);
-	return bare != null && bare.kind == TypeKind.Ptr ? scalarAddressedOf(s, bare.typeReturn) : null;
+	return bare != null && bare.kind == TypeKind.Ptr ? addressedStructOf(s, bare.typeReturn) : null;
 }
 
 export function heldByLocation(s: RaiserCompState, pointee: Type | null): boolean {
@@ -984,7 +984,7 @@ function classOfType(s: RaiserCompState, t: Type | null, depth: int32): RaiserRe
 		},
 		TypeKind.Ref | TypeKind.Ptr | TypeKind.Var | TypeKind.Borrow => {
 			if (t.kind == TypeKind.Ptr && skipModifier(t.typeReturn) != null && skipModifier(t.typeReturn)!.kind == TypeKind.Void) return RaiserRegClass.Ref;
-			if ((t.kind == TypeKind.Var || t.kind == TypeKind.Borrow) && addressedStructOf(s, t.typeReturn) != null || t.kind == TypeKind.Ptr && scalarAddressedOf(s, t.typeReturn) != null) return RaiserRegClass.Word;
+			if ((t.kind == TypeKind.Var || t.kind == TypeKind.Borrow || t.kind == TypeKind.Ptr) && addressedStructOf(s, t.typeReturn) != null) return RaiserRegClass.Word;
 			if (heldByLocation(s, t.typeReturn) && !borrowHoldsReference(t)) return RaiserRegClass.Dyn;
 			return classOfType(s, t.typeReturn, depth + 1);
 		},

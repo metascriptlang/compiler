@@ -325,6 +325,14 @@ function passesByAddress(scan: CountedScan, call: CallExprData, arg: Node): bool
 	return addressedRefTo(scan.s, fnType.typeChildren[at]) != null || at == 0 && lentFirstLocation(scan.s, fnType) && lentFirstParam(fnType) != null && addressedStructOf(scan.s, lentFirstParam(fnType)) != null;
 }
 
+// The conversion `node` makes a `Ptr` of a struct the Raiser holds by its address, or a `Ptr<void>`, out of the address of a local.
+function isAddressPointer(scan: CountedScan, node: Node): boolean {
+	const t = skipModifier(node.nodeType);
+	if (t == null || t.kind != TypeKind.Ptr || t.typeReturn == null) return false;
+	const pointee = skipModifier(t.typeReturn);
+	return pointee != null && (pointee.kind == TypeKind.Void || addressedStructOf(scan.s, pointee) != null);
+}
+
 function isParam(scan: CountedScan, id: Node): boolean {
 	return id.resolvedSym != null && scan.selfParams.includes(id.resolvedSym);
 }
@@ -346,7 +354,9 @@ function admitsCountedUse(id: Node, up: Node[], scan: CountedScan): boolean {
 		if (d.operator == "=" && d.left.kind == NodeKind.Identifier && d.right.kind == NodeKind.Identifier && d.left.resolvedSym == d.right.resolvedSym) return grand != null && grand.kind == NodeKind.ExprStmt;
 		return d.operator == "=" && d.left == id && !isParam(scan, id) && (d.right.kind == NodeKind.ObjectLiteral || d.right.kind == NodeKind.CallExpr && callReturnsCountedBlock(scan, d.right.data as CallExprData)) && grand != null && grand.kind == NodeKind.ExprStmt;
 	}
+	if (parent.kind == NodeKind.TypeAssertion) return isAddressPointer(scan, parent);
 	if (parent.kind == NodeKind.HiddenAddr) {
+		if (grand != null && grand.kind != NodeKind.CallExpr) return isAddressPointer(scan, grand);
 		if (grand == null || grand.kind != NodeKind.CallExpr) return false;
 		const call = grand.data as CallExprData;
 		const hook = countedBlockHook(call);
