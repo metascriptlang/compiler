@@ -3,6 +3,12 @@ import { lookupHost, _resetHostRegistryForTests } from "../../raiser/hostRegistr
 import { raiserConstString, raiserInt, RaiserValueKind } from "../../raiser/value";
 import { exists, isDir, readFile, writeFile, removeAll, join } from "std/fs";
 import { env } from "std/process";
+import { HostCall, createVM } from "../../raiser/vm";
+import { createRaiserModule } from "../../raiser/module";
+
+function testCall(): HostCall {
+	return createVM(createRaiserModule("host", [], -1));
+}
 
 function comptimeTempDir(): string {
 	const t = env.get("TMP");
@@ -28,25 +34,27 @@ function prepareComptimeHost(): void {
 }
 
 test "comptime host effects: mkdir return code agrees with filesystem and errno" {
+	const call = testCall();
 	prepareComptimeHost();
 	const path = freshComptimePath("msc-comptime-mkdir-contract");
 	const mkdirFn = lookupHost("msFsMkdir")!.fn;
 	const errno = lookupHost("msFsLastErrno")!.fn;
-	const result = mkdirFn([raiserConstString(path)]);
+	const result = mkdirFn(call, [raiserConstString(path)]);
 	assert result.kind == RaiserValueKind.Int;
 	assert result.intVal == 1;
-	assert errno([]).intVal == 0;
+	assert errno(call, []).intVal == 0;
 	assert exists(path) && isDir(path);
 	removeAll(path);
 	const missing = join(path, "absent/child");
-	const refused = mkdirFn([raiserConstString(missing)]);
+	const refused = mkdirFn(call, [raiserConstString(missing)]);
 	assert refused.kind == RaiserValueKind.Int;
 	assert refused.intVal == 0;
-	assert errno([]).intVal != 0;
+	assert errno(call, []).intVal != 0;
 	assert !exists(missing);
 }
 
 test "comptime host effects: append and replace modes produce their promised bytes" {
+	const call = testCall();
 	prepareComptimeHost();
 	const path = freshComptimePath("msc-comptime-write-contract.txt");
 	const writeFn = lookupHost("msFsWriteFileMode")!.fn;
@@ -57,23 +65,23 @@ test "comptime host effects: append and replace modes produce their promised byt
 		{ mode: "wb", input: "c", expected: "c" },
 	];
 	for (const item of cases) {
-		const result = writeFn([raiserConstString(path), raiserConstString(item.input), raiserConstString(item.mode)]);
+		const result = writeFn(call, [raiserConstString(path), raiserConstString(item.input), raiserConstString(item.mode)]);
 		assert result.kind == RaiserValueKind.Int;
 		assert result.intVal == 1, item.mode;
-		assert errno([]).intVal == 0, item.mode;
+		assert errno(call, []).intVal == 0, item.mode;
 		const back = readFile(path);
 		assert back.ok;
 		assert back.value == item.expected, item.mode;
 	}
 	const chmodFn = lookupHost("msFsChmod")!.fn;
 	assert chmodFn != null;
-	const changed = chmodFn([raiserConstString(path), raiserInt(420)]);
+	const changed = chmodFn(call, [raiserConstString(path), raiserInt(420)]);
 	assert changed.kind == RaiserValueKind.Int;
 	assert changed.intVal == 1;
 	removeAll(path);
 	const executable = lookupHost("msFsIsExecutable")!.fn;
 	assert executable != null;
-	const missing = executable([raiserConstString(path)]);
+	const missing = executable(call, [raiserConstString(path)]);
 	assert missing.kind == RaiserValueKind.Int;
 	assert missing.intVal == 0;
 }
