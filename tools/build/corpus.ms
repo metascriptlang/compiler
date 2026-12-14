@@ -1,13 +1,13 @@
 import {
 	Arg, executable, option, runArtifact, updateSourceFiles,
 } from "std/build";
-import { candidate, lane, laneNode, lanes, wanted } from "./laneGraph";
+import { candidate, lane, laneNode, lanes, wanted, withCandidateLibDir } from "./laneGraph";
 import { repoPath } from "./paths";
 
 export const corpusRunner = executable({
 	entry: repoPath("src/test/corpus/run.ms"),
 });
-export const corpus = runArtifact(corpusRunner, [], { env: { MSC: candidate } });
+export const corpus = runArtifact(corpusRunner, [], { env: withCandidateLibDir({ MSC: candidate }) });
 const corpusRaiser = option(
 	"corpusRaiser", "0 skips the corpus Raiser cells", 1,
 );

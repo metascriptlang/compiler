@@ -1,5 +1,5 @@
 import { Arg, Command, executable, LazyPath, mscExe, option, systemCommand, UpdateSourceFiles, updateSourceFiles } from "std/build";
-import { bounded, candidate, laneLimit, laneRun, positiveOption, raiser, testModeFlags } from "./laneGraph";
+import { bounded, candidate, laneLimit, laneRun, positiveOption, raiser, testModeFlags, withCandidateLibDir } from "./laneGraph";
 import { repoPath, sources } from "./paths";
 import { corpusEnvironment, corpusRunner } from "./corpus";
 
@@ -43,7 +43,7 @@ function rerunEnv(
 
 export function makeSanPrereq(command: Arg[], env: Record<string, Arg>, inputs: LazyPath[]): Command {
 	return systemCommand(command, {
-		env,
+		env: withCandidateLibDir(env),
 		inputs,
 		description: "tsan prereq",
 		timeout: (laneLimit + 60) * 1000,

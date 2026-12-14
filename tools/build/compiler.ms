@@ -9,7 +9,7 @@ import {
 	option,
 	systemCommand,
 } from "std/build";
-import { repoPath } from "./paths";
+import { repoPath, treeLibDir } from "./paths";
 
 export const optimize = Optimize.ReleaseFast;
 const candidateLto = option(
@@ -63,7 +63,7 @@ export function bootstrapCommand(
 	runName: string,
 	checker: Executable = bootstrapChecker,
 ): Command {
-	const env: Record<string, Arg> = {};
+	const env: Record<string, Arg> = { MSC_LIB_DIR: treeLibDir };
 	if (runName != "") env.set("LANE_RUN", runName);
 	const check = systemCommand([checker], {
 		env,

@@ -1,11 +1,16 @@
 import { Arg, Command, LazyPath, option, systemCommand, writeFiles } from "std/build";
 import { roomOverTheMeasuredPeak } from "../gate/lanes";
 import { msc } from "./compiler";
-import { repoPath, sources } from "./paths";
+import { repoPath, sources, treeLibDir } from "./paths";
 
 const subject = option("subject", "the compiler the gate lanes and standalone suite and corpus test; the graph's own msc when unset", "");
 export const candidate: Arg = subject == "" ? msc : repoPath(subject);
 export const raiser: Arg[] = [candidate, "run", "--target=raiser"];
+
+export function withCandidateLibDir(env: Record<string, Arg>): Record<string, Arg> {
+	if (subject == "") env.set("MSC_LIB_DIR", treeLibDir);
+	return env;
+}
 export const laneLimit = positiveOption(
 	"laneLimit",
 	"seconds a gate lane may run before it is killed",
@@ -89,7 +94,7 @@ function boundedBy(
 	if (!exitsWithLane && laneRun != "") colour.push(`LANE_RUN=${laneRun}`);
 	const argv: Arg[] = ["bash", "-c", exitsWithLane ? exitsWithItsLane : withTrailer, lane, `${limit}`, "env", "-u", "FORCE_COLOR"];
 	return systemCommand(argv.concat(colour).concat(command), {
-		env, inputs, description, timeout: (limit + 60) * 1000, maxRss: roomOverTheMeasuredPeak(lane),
+		env: withCandidateLibDir(env), inputs, description, timeout: (limit + 60) * 1000, maxRss: roomOverTheMeasuredPeak(lane),
 	});
 }
 
