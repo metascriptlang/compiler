@@ -524,11 +524,19 @@ function runRenamed(): void {
 	ensureDir(dir);
 	put(`${dir}/build.ms`, "const config = {};\nexport default config;\n");
 	put(`${dir}/main.ms`, "console.log(`${40 + 2}`);\n");
+	const store = env.get("MSC_GLOBAL_CACHE_DIR");
+	env.set("MSC_GLOBAL_CACHE_DIR", `${dir}/store`);
 	const first = renamedBuild(dir, "one");
 	const second = renamedBuild(dir, "two");
+	rename(`${dir}/two`, `${dir}/two.warm`);
 	const again = renamedBuild(dir, "two");
+	removeAll(`${dir}/store`);
+	const cold = renamedBuild(dir, "two");
+	env.set("MSC_GLOBAL_CACHE_DIR", store);
 	const tail = (name: string): string => macos ? ` Identifier=${name}` : "";
-	results.push({ name: `store: ${RENAMED}: the second links its own image and the third restores it`, expected: `linked${tail("one")} linked${tail("two")} restored${tail("two")}`, actual: `${first} ${second} ${again}` });
+	results.push({ name: `store: ${RENAMED}: the second links its own image and the third restores it`, expected: `linked${tail("one")} linked${tail("two")} restored${tail("two")} linked${tail("two")}`, actual: `${first} ${second} ${again} ${cold}` });
+	const compared = execFileCapture("bash", ["-c", "echo \"$(cmp -l \"$1\" \"$2\" 2>&1 | wc -l | tr -d ' ') bytes differ\"", "bash", `${dir}/two.warm`, `${dir}/two`]);
+	results.push({ name: `store: ${RENAMED}: the second, linked from objects the first published, equals a cold build of it`, expected: "0 bytes differ", actual: compared.ok ? compared.value.trim() : "cmp failed" });
 }
 
 if (only.length == 0 || only.some((name) => RENAMED.includes(name))) runRenamed();
