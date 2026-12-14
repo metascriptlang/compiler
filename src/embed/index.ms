@@ -13,7 +13,7 @@ import { CliOptions, ProjectOverlay, Target, applyProjectConfig, newCliOptions, 
 import { DefineTable, defineIdentity, defineSymbol, definedValue, seedProjectDir } from "../compiler/defines";
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { unboundProjectConfig, installedProjectConfig, installProjectConfig } from "../checker/prelude";
-import { BuildSession, createBuildSession } from "../compiler/buildSession";
+import { BuildSession, createBuildSession, heldCounts } from "../compiler/buildSession";
 import { CheckSession } from "../checker/orchestrator";
 import { ModuleError, ErrorSeverity } from "../module/graph";
 import { RaiserModule } from "../raiser/module";
@@ -1909,6 +1909,28 @@ test "a kept interpreter saves an edited entry as a fresh interpreter does, addi
 	assert kept.ok && fresh.ok;
 	if (kept.ok && fresh.ok) assert sameSaved(kept.value, fresh.value), "the kept interpreter saved other bytes than a fresh one";
 	assert perEdit * 20 < program, `${perEdit} symbols per entry edit against ${program} for the program`;
+}
+
+const SCALED = (factor: int32): string => `export function scaled(xs: int32[]): int32[] { return xs.map((x: int32): int32 => x * ${factor}).filter((x: int32): boolean => x > 0); }\n`;
+
+test "a kept interpreter saving an edited library again and again holds no more of its lowering's symbols and types after the eighth save than after the fourth" {
+	const dir = scratchDir();
+	const entry = `${dir}/main.ms`;
+	writeFile(`${dir}/lib.ms`, SCALED(2));
+	writeFile(entry, `import { scaled } from "./lib";\nexport function total(): int32 { let n = 0; for (const x of scaled([1, 2, 3])) n += x; return n; }\n`);
+	const interp = testInterpreter();
+	const held: int32[][] = [];
+	for (let edit = 0; edit <= 8; edit += 1) {
+		writeFile(`${dir}/lib.ms`, SCALED(edit + 2));
+		assert saveProgram(interp, entry).ok;
+		held.push(heldCounts(interp.session));
+	}
+	const fresh = saveProgram(testInterpreter(), entry);
+	const kept = saveProgram(interp, entry);
+	removeAll(dir);
+	assert held[8][2] == held[4][2] && held[8][3] == held[4][3], `the lowering held ${held[4][2]} symbols and ${held[4][3]} types after the fourth save, ${held[8][2]} and ${held[8][3]} after the eighth`;
+	assert fresh.ok && kept.ok;
+	if (fresh.ok && kept.ok) assert sameSaved(kept.value, fresh.value), "the kept interpreter saved other bytes than a fresh one";
 }
 
 function checkedAgain(check: CheckSession, name: string): boolean {
