@@ -24,7 +24,7 @@ import { lowerMovedFieldInitTruthiness } from "../coercion/stringTruthiness";
 import { isSuperReceiver } from "../../checker/visibility";
 import { isStaticExtensionFlag } from "../../checker/context";
 import { bodyIsErrorBlind } from "../../checker/raises";
-import { isIterator, isMaybeType, peelTransparentInstance, destrPositionalElemType, getIteratorYieldType, isFloatType, isIntegerType, isNumeric, isNarrowingIntConv, isWideningInt64Conv, peelToRepr, withoutUnowned, booleanType, declGenericParams } from "../../checker/types";
+import { isIterator, isSteppedIterator, isMaybeType, peelTransparentInstance, destrPositionalElemType, getIteratorYieldType, isFloatType, isIntegerType, isNumeric, isNarrowingIntConv, isWideningInt64Conv, peelToRepr, withoutUnowned, booleanType, declGenericParams } from "../../checker/types";
 import { expandArrayRet, expandObjectRet } from "../desugar/destructuringLower";
 import { Spiller, lowerAssign, lowerOperandList } from "./operandOrder";
 import { sameType, numericConvRefuses } from "../../checker/compat";
@@ -859,7 +859,7 @@ function matchIterable(iterable: Node, st: InlineState): InlineCall | null {
 	if (stored != null) return matchIterable(stored.init, st);
 	if (iterable.kind != NodeKind.CallExpr) return null;
 	const iterType = iterable.nodeType != null ? peelTransparentInstance(iterable.nodeType) : null;
-	if (iterType == null || !isIterator(iterType)) return null;
+	if (iterType == null || !isSteppedIterator(iterType)) return null;
 	const target = callTarget(iterable);
 	if (target == null) return null;
 	const sym = target.sym;

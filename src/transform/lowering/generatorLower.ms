@@ -22,7 +22,7 @@ import {
 	ProgramData, BlockStmtData, FunctionDeclData, FunctionExprData,
 	VariableDeclData, IfStmtData, WhileStmtData, DoWhileStmtData,
 	SwitchStmtData, SwitchCaseData, BreakStmtData, ContinueStmtData,
-	ExprStmtData, TryCatchStmtData, YieldExprData, BinaryExprData,
+	ExprStmtData, TryCatchStmtData, YieldExprData, BinaryExprData, ReturnStmtData,
 	MethodDeclData, Type, TypeKind,
 	IdentifierData, NumberLiteralData, Symbol, SymbolKind, HiddenDerefData, HiddenStdConvData, MemberExprData, ArrayAccessData, TypeAssertionData,
 	isEmptyBlock, makeLoc,
@@ -31,7 +31,7 @@ import { isScopeBoundary } from "../../ast/shape";
 import { forEachChild, anyChild, anyDescendant, Visit } from "../../ast/visitor";
 import { mapChildren } from "../walker";
 import { setFlag, hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
-import { isIterator, getIteratorYieldType, generatorNextFnType, sendingIteratorSent, isGeneratorResult, hasGenericParams, createIteratorResult, getProperty, isMaybeType } from "../../checker/types";
+import { isIterator, getIteratorYieldType, generatorNextFnType, sendingIteratorSent, isGeneratorResult, hasGenericParams, createIteratorResult, getProperty, isMaybeType, isStepUnion, stepArmIndex, stepValueType } from "../../checker/types";
 import { wrapMaybeValue } from "../maybeCarrier";
 import { TransformContext, SymSet, createSymSet, symSetAdd, symSetContains, reportTransformError, newLoweredSym, mintSym } from "../context";
 import {
@@ -97,6 +97,8 @@ export interface StateCollector {
 	closeOpSym?: Symbol;
 	sentSym?: Symbol;
 	absentYield?: boolean;
+	returnedSym?: Symbol;
+	ctx?: TransformContext;
 }
 
 interface SplitDiag {
@@ -275,6 +277,8 @@ function buildIterResultType(returnNodeType: Type | null): Type | null {
 	return createIteratorResult(yieldType);
 }
 
+// A step result: the IteratorResult<T> literal, or the arm of `IteratorYieldResult<T> | IteratorReturnResult<R>`
+// that `done` names, stamped with its slot as the checker stamps an object literal into a union.
 function makeIterResult(value: Node, done: boolean, loc: SourceLocation, resultType: Type | null): Node {
 	const obj = makeObjectLiteral(
 		["value", "done"],
@@ -282,11 +286,17 @@ function makeIterResult(value: Node, done: boolean, loc: SourceLocation, resultT
 		loc,
 	);
 	if (resultType != null) obj.nodeType = resultType;
+	const arm = stepArmIndex(resultType, done);
+	if (arm >= 0) obj.variantSlot = arm + 1;
 	return obj;
 }
 
-function makeDoneResult(loc: SourceLocation, resultType: Type | null): Node {
-	return makeIterResult(resultType != null ? makeDefaultValue(getProperty(resultType, "value"), loc) : makeNull(loc), true, loc, resultType);
+// The result a finished generator gives: the value of `return v` when it carries one, else the zero of what the
+// result's value holds once done (R of a step union, T of an IteratorResult<T>).
+function makeDoneResult(loc: SourceLocation, resultType: Type | null, value: Node | null = null): Node {
+	if (value != null) return makeIterResult(value, true, loc, resultType);
+	const held = resultType == null ? null : isStepUnion(resultType) ? stepValueType(resultType, true) : getProperty(resultType, "value");
+	return makeIterResult(resultType != null ? makeDefaultValue(held, loc) : makeNull(loc), true, loc, resultType);
 }
 
 export function makeStateAssign(stateNum: number, loc: SourceLocation, stateSym: Symbol): Node {
@@ -329,9 +339,10 @@ function isStateJump(stmt: Node, sc: StateCollector): boolean {
 	return false;
 }
 
-function jumpExit(stmt: Node, sc: StateCollector, frameIdx: number, loc: SourceLocation): Node[] {
+function jumpExit(stmt: Node, sc: StateCollector, frameIdx: number, loc: SourceLocation, returned: Node | null = null): Node[] {
 	if (stmt.kind == NodeKind.ReturnStmt) {
-		return [makeStateAssign(-1, loc, sc.stateSym), makeReturn(makeDoneResult(loc, sc.genResultType), loc)];
+		const value = returned != null ? returned : returnedValue(stmt, sc);
+		return [makeStateAssign(-1, loc, sc.stateSym), makeReturn(makeDoneResult(loc, sc.genResultType, value), loc)];
 	}
 	const frame = sc.loopStack[frameIdx];
 	if (stmt.kind == NodeKind.BreakStmt) return [makeStateAssign(frame.breakState, loc, sc.stateSym)];
@@ -563,11 +574,12 @@ function emitInline(stmts: Node[], sc: StateCollector, from: number, loc: Source
 
 function splitJump(stmt: Node, sc: StateCollector, currentState: number, loc: SourceLocation, resultType: Type | null): void {
 	const frameIdx = stmt.kind == NodeKind.ReturnStmt ? -1 : jumpFrame(sc, stmt, false, false);
-	const exits = jumpExit(stmt, sc, frameIdx, loc);
 	const loops = sc.loopStack;
 	const fins = sc.finallyStack;
 	const landings = sc.landings;
 	let cur = currentState;
+	const kept = stmt.kind == NodeKind.ReturnStmt && crossesFinally(sc, frameIdx) ? keepReturnedValue(stmt, sc, cur, loc) : null;
+	const exits = jumpExit(stmt, sc, frameIdx, loc, kept);
 	for (let f = fins.length - 1; f >= 0; f -= 1) {
 		if (fins[f].loopDepth > frameIdx) {
 			sc.loopStack = loopPrefix(loops, fins[f].loopDepth);
@@ -586,6 +598,26 @@ function splitJump(stmt: Node, sc: StateCollector, currentState: number, loc: So
 	sc.finallyStack = fins;
 	sc.landings = landings;
 	for (const s of exits) sc.items[cur].stmts.push(s);
+}
+
+// The value a `return v` gives the finished result: only a result that finishes with a value carries it.
+function returnedValue(stmt: Node, sc: StateCollector): Node | null {
+	return sc.genResultType != null && isStepUnion(sc.genResultType) ? (stmt.data as ReturnStmtData).argument : null;
+}
+
+// A `return v` that runs a finally first evaluates v before it, as TS does, into a frame slot the finished
+// result reads after the finally ran.
+function keepReturnedValue(stmt: Node, sc: StateCollector, state: number, loc: SourceLocation): Node | null {
+	const value = returnedValue(stmt, sc);
+	if (value == null || value.nodeType == null) return null;
+	if (sc.returnedSym == null) {
+		const held = sc.genResultType != null ? stepValueType(sc.genResultType, true) : null;
+		if (held == null) throw new Error("internal: a generator's return value reached the state split without a type that finishes with one");
+		sc.returnedSym = newLoweredSym(sc.ctx!, SymbolKind.Variable, "$returned", held, true);
+	}
+	const slot = sc.returnedSym!;
+	sc.items[state].stmts.push(makeExprStmt(makeAssign(makeTypedIdentResolved(slot, slot.symbolType, loc), value, loc), loc));
+	return makeTypedIdentResolved(slot, slot.symbolType, loc);
 }
 
 const CLOSE_OP: int32 = 2;
@@ -1397,7 +1429,7 @@ function transformGeneratorFn(params: string[], paramTypes: string[], body: Node
 	const opSym = newLoweredSym(ctx, SymbolKind.Variable, "$op", int32Type(), true);
 
 	// 4. Split at yield points
-	const sc: StateCollector = { items: [], loopStack: [], excType: stdErrorType(ctx), finallyStack: [], landings: [], stateSym, curExcSym, genReturns: true, genResultType: iterResultType, absentYield: sentType == null };
+	const sc: StateCollector = { items: [], loopStack: [], excType: stdErrorType(ctx), finallyStack: [], landings: [], stateSym, curExcSym, genReturns: true, genResultType: iterResultType, absentYield: sentType == null, ctx };
 	if (closable) sc.closeOpSym = opSym;
 	if (sentSym != null) sc.sentSym = sentSym;
 	const entryState = allocState(sc);
@@ -1486,6 +1518,13 @@ function transformGeneratorFn(params: string[], paramTypes: string[], body: Node
 	runDecl.resolvedSym = runSym;
 	newBodyStmts.push(runDecl);
 	if (hasExc) newBodyStmts.push(makeCurExcDecl(sc, loc));
+	if (sc.returnedSym != null) {
+		const held = sc.returnedSym!.symbolType;
+		const keptDecl = makeVarDecl(sc.returnedSym!.name, makeDefaultValue(held, loc), DeclKind.Let, loc);
+		keptDecl.resolvedSym = sc.returnedSym!;
+		keptDecl.nodeType = held;
+		newBodyStmts.push(keptDecl);
+	}
 	for (const sym of lifted.items) {
 		// Stamp original nodeType so lambda lifting creates correctly-typed env fields.
 		// Reference parity: captureVar always adds field with original type.

@@ -17,7 +17,7 @@ import { forEachChild } from "../../ast/visitor";
 import { hasFlag, setFlag, makeSymbol, SymbolFlag } from "../../checker/symbol";
 import { appendLoopTail } from "./forLoopLower";
 import { collectRebound } from "./operandOrder";
-import { withoutOwned, int32Type, stringType, noneType, booleanType, getIteratorReturnFnType, createArray, createSizedArray, createRef, isIterator, isMaybeType, getIteratorNextFnType, peelTransparentInstance, isReadonlyView, createReadonlyView } from "../../checker/types";
+import { withoutOwned, int32Type, stringType, noneType, booleanType, getIteratorReturnFnType, createArray, createSizedArray, createRef, isMaybeType, getIteratorNextFnType, peelTransparentInstance, isReadonlyView, createReadonlyView, isSteppedIterator, isStepUnion, stepArmIndex, stepValueType, peelToStructOrUnion } from "../../checker/types";
 import { expandArrayRet, expandObjectRet } from "../desugar/destructuringLower";
 import { walkNode } from "../walker";
 import { clonePlace, isVariantRead } from "../place";
@@ -26,7 +26,7 @@ import {
 	makeIdentResolved, makeNumber, makeBlock, makeVarDecl, makeWhile,
 	makeBinary, makeAssign, makeExprStmt, makeMember, makeArrayAccess, makeCall,
 	makeIf, runtimeRef, extractBodyStmts, boolToDeclKind, counterType, makeCounterStep,
-	makeBool, makeNull, makeBreak, makeTryCatch, makeTryFinally, makeCatchSym,
+	makeBool, makeNull, makeBreak, makeTryCatch, makeTryFinally, makeCatchSym, makeHiddenSubConv,
 } from "../util";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, getStmts, makeCtx } from "../testUtil";
 
@@ -50,7 +50,7 @@ function forOfVisitor(ctx: TransformContext, program: Node): (node: Node) => Nod
 
 		// Iterator<T>: while + next() pattern (for function* generators)
 		const iterType = d.forOfIterable.nodeType != null ? peelTransparentInstance(d.forOfIterable.nodeType) : null;
-		if (iterType != null && isIterator(iterType)) {
+		if (iterType != null && isSteppedIterator(iterType)) {
 			return lowerIteratorForOf(d, ctx, loc, bindingSym);
 		}
 
@@ -99,13 +99,10 @@ function lowerIteratorForOf(d: ForOfStmtData, ctx: TransformContext, loc: Source
 	const setLive = (on: boolean): Node => makeExprStmt(makeAssign(makeIdentResolved(liveSym, loc), makeBool(on, loc), loc), loc);
 	const finished = makeIf(makeMember(makeIdentResolved(rSym, loc), "done", loc), makeBlock([makeBreak(loc)], loc), makeBlock([], loc), loc);
 	const bodyStmts: Node[] = [setLive(false), rDecl, finished, setLive(true)];
-	const itemType = resultType != null && resultType.typeChildren != null && resultType.typeChildren.length > 0 ? resultType.typeChildren[0] : null;
+	const itemType = isStepUnion(resultType) ? stepValueType(resultType, false)
+		: resultType != null && resultType.typeChildren != null && resultType.typeChildren.length > 0 ? resultType.typeChildren[0] : null;
 	const itemDk = boolToDeclKind(d.forOfIsConst);
-	const readValue = (): Node => {
-		const value = makeMember(makeIdentResolved(rSym, loc), "value", loc);
-		if (itemType != null) value.nodeType = itemType;
-		return value;
-	};
+	const readValue = (): Node => stepValueRead(rSym, resultType, false, itemType, loc);
 	const patKind = d.forOfPattern != null ? d.forOfPattern.kind : NodeKind.Identifier;
 	if (patKind == NodeKind.ArrayPattern || patKind == NodeKind.ObjectPattern) {
 		const elemSym = freshTempSym(ctx, "elem", itemType != null ? itemType : noneType());
@@ -136,6 +133,23 @@ function lowerIteratorForOf(d: ForOfStmtData, ctx: TransformContext, loc: Source
 	stmts.push(liveDecl);
 	stmts.push(closeOnAbruptExit(makeBlock([loop], loc), iterSym, liveSym, ctx, loc));
 	return makeBlock(stmts, loc);
+}
+
+// `r.value` of a step result typed `t`. On `IteratorYieldResult<T> | IteratorReturnResult<R>` the arm `done` names
+// is projected first, as the checker projects a read narrowed by `done`.
+export function stepValueRead(rSym: Symbol, resultType: Type | null, finished: boolean, t: Type | null, loc: SourceLocation): Node {
+	let held: Node = makeIdentResolved(rSym, loc);
+	const arm = stepArmIndex(resultType, finished);
+	if (arm >= 0) {
+		held.nodeType = resultType;
+		const conv = makeHiddenSubConv(held, peelToStructOrUnion(resultType)!.typeChildren[arm], loc);
+		conv.flags = conv.flags.incl(NodeFlag.Sem);
+		conv.variantSlot = arm + 1;
+		held = conv;
+	}
+	const value = makeMember(held, "value", loc);
+	if (t != null) value.nodeType = t;
+	return value;
 }
 
 export function closeIterator(iterSym: Symbol, loc: SourceLocation): Node {
