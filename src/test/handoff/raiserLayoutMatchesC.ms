@@ -236,10 +236,10 @@ test "a class whose Maybe field is not laid in place refuses a placement that sa
 	const t = createClassType("Bad", -1, [], ["a"], [RaiserRegClass.Float]);
 	let refused = "";
 	try {
-		setClassPlacement(t, { offsets: [0], mems: [MemKind.F64], maybePresent: [8], extents: noExtents(1), size: 16 }, [RaiserRegClass.Float]);
+		setClassPlacement(t, { offsets: [0], mems: [MemKind.F64], maybePresent: [8], extents: noExtents(1), held: [], size: 16 }, [RaiserRegClass.Float]);
 	} catch (e) {
 		refused = e.message;
 	}
 	assert refused.contains("laid as a Maybe"), refused;
-	setClassPlacement(t, { offsets: [0], mems: [MemKind.F64], maybePresent: noMaybeFields(1), extents: noExtents(1), size: 8 }, [RaiserRegClass.Dyn]);
+	setClassPlacement(t, { offsets: [0], mems: [MemKind.F64], maybePresent: noMaybeFields(1), extents: noExtents(1), held: [], size: 8 }, [RaiserRegClass.Dyn]);
 }

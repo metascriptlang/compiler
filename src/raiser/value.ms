@@ -1277,7 +1277,7 @@ function packedPlacement(kinds: RaiserRegClass[]): VmPlacement {
 		offsets.push((i * 8) as int32);
 		mems.push(MemKind.I64);
 	}
-	return { offsets, mems, maybePresent: noMaybeFields(kinds.length), extents: noExtents(kinds.length), size: (kinds.length * 8) as int32 };
+	return { offsets, mems, maybePresent: noMaybeFields(kinds.length), extents: noExtents(kinds.length), held: [], size: (kinds.length * 8) as int32 };
 }
 
 function dynClasses(count: number): RaiserRegClass[] {
@@ -1295,6 +1295,11 @@ export function setClassPlacement(t: RaiserClassType, placement: VmPlacement, ma
 		if (inline != scalar || inline && t.kinds[i] != RaiserRegClass.Dyn) throw new Error(`internal: field '${t.fields[i]}' of class ${t.name} is laid as a Maybe without a scalar value in a Dyn slot`);
 		const extent = placement.extents[i];
 		if (extent < 0 || extent > 0 && (inline || t.kinds[i] != RaiserRegClass.Word || placement.mems[i] != MemKind.Block || placement.offsets[i] + extent > placement.size)) throw new Error(`internal: field '${t.fields[i]}' of class ${t.name} is laid inline for ${extent} bytes at ${placement.offsets[i]}, which is not a Block field of a Word slot inside a ${placement.size} byte cell`);
+	}
+	for (const at of placement.held) {
+		let inside = false;
+		for (let i = 0; i < t.fields.length; i += 1) if (placement.extents[i] != 0 && at >= placement.offsets[i] && at + 8 <= placement.offsets[i] + placement.extents[i]) inside = true;
+		if (!inside || at % 8 != 0) throw new Error(`internal: class ${t.name} holds a string handle at ${at}, which is no aligned word of an inline field`);
 	}
 	t.placement = placement;
 	t.maybeValues = maybeValues;
@@ -1324,6 +1329,18 @@ export function swapInlineField(a: int64, b: int64, t: RaiserClassType, i: numbe
 		memStore(a + at + (k as int64), MemKind.U8, memLoad(b + at + (k as int64), MemKind.U8));
 		memStore(b + at + (k as int64), MemKind.U8, byte);
 	}
+}
+
+export function inlineHeld(t: RaiserClassType, i: number): int32[] {
+	const at: int32[] = [];
+	const p = t.placement;
+	if (p.extents[i] == 0) return at;
+	for (const held of p.held) if (held >= p.offsets[i] && held < p.offsets[i] + p.extents[i]) at.push(held);
+	return at;
+}
+
+export function holdsInlineString(t: RaiserClassType, offset: int32): boolean {
+	return t.placement.held.indexOf(offset) >= 0;
 }
 
 function inlineFieldRefusal(t: RaiserClassType, i: number): string {
@@ -2005,6 +2022,15 @@ function rcDestroyObjectCell(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap
 	const t = classTypeAt(cellTypeIndex(cell));
 	for (let i = 0; i < t.kinds.length; i += 1) {
 		const cls = t.kinds[i];
+		if (t.placement.held.length > 0 && isInlineField(t, i)) {
+			for (const part of inlineHeld(t, i)) {
+				const string = ld64(cell + (part as int64));
+				if (string == 0) continue;
+				rcDecrefHandle(arrHeap, objHeap, string);
+				if (husk) st64(cell + (part as int64), 0);
+			}
+			continue;
+		}
 		if (cls != RaiserRegClass.Ref && !holdsBox(t, i)) continue;
 		if (cls == RaiserRegClass.Ref && t.uncounted[i]) continue;
 		const at = cell + (t.placement.offsets[i] as int64);
@@ -2177,6 +2203,11 @@ function fillObject(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: R
 		for (let i = 0; i < kinds.length; i += 1) {
 			if (isInlineField(cls, i)) {
 				copyInlineField(from, to, cls, i);
+				for (const part of inlineHeld(cls, i)) {
+					const copied = copyShell(srcArr, srcObj, dstArr, dstObj, handleValue(ld64(from + (part as int64))), map);
+					st64(to + (part as int64), copied.kind == RaiserValueKind.Nil ? 0 : copied.intVal);
+					rcIncref(dstArr, dstObj, copied);
+				}
 				continue;
 			}
 			if (cls.placement.maybePresent[i] != NOT_MAYBE) {
