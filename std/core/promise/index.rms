@@ -3,7 +3,7 @@
 // any other extern here reaches CallHost and needs a bridge in
 // src/compiler/meta/hostTable.ms.
 
-import { Map, AsyncGenDriver, AsyncSendingGenDriver, IteratorResult } from "../struct";
+import { Map, AsyncGenDriver, AsyncSendingGenDriver, AsyncReturningGenDriver, AsyncSendingReturningGenDriver, IteratorResult, IteratorYieldResult, IteratorReturnResult } from "../struct";
 
 @builtin("Promise")
 export class Promise<T> {
@@ -122,33 +122,35 @@ function raisedError(reason: string | Error): Error {
 	return reason;
 }
 
-class AsyncGenRequest<T, N> {
+class AsyncGenRequest<S, N> {
 	closes: boolean = false;
 	sent: N[] = [];
-	answer: Promise<IteratorResult<T>> | null = null;
+	answer: Promise<S> | null = null;
 }
 
-struct AsyncGenQueue<T, N> {
-	enqueue: (closes: boolean, sent: N[]) => Promise<IteratorResult<T>>;
+// The queue behind an async generator's iterator: S is the result its next() settles, built from a yielded T or
+// from the R it finished with.
+struct AsyncGenQueue<T, N, R, S> {
+	enqueue: (closes: boolean, sent: N[]) => Promise<S>;
 	put: (value: T) => void;
 	wait: () => Promise<boolean>;
 	fail: (reason: Error) => void;
-	finish: (value: T, zero: T) => void;
+	finish: (value: R, zero: R) => void;
 	sent: () => N;
 }
 
-function asyncGeneratorQueue<T, N>(): AsyncGenQueue<T, N> {
-	const queue: AsyncGenRequest<T, N>[] = [];
-	const rest: T[] = [];
+function asyncGeneratorQueue<T, N, R, S>(yielded: (value: T) => S, finished: (value: R) => S): AsyncGenQueue<T, N, R, S> {
+	const queue: AsyncGenRequest<S, N>[] = [];
+	const rest: R[] = [];
 	const parked: Promise<boolean>[] = [];
 	return {
-		enqueue: (closes: boolean, sent: N[]): Promise<IteratorResult<T>> => {
-			const answer = msPromisePending<IteratorResult<T>>();
+		enqueue: (closes: boolean, sent: N[]): Promise<S> => {
+			const answer = msPromisePending<S>();
 			if (rest.length > 0) {
-				msPromiseSettle(answer, { value: rest[0], done: true });
+				msPromiseSettle(answer, finished(rest[0]));
 				return answer;
 			}
-			const request = new AsyncGenRequest<T, N>();
+			const request = new AsyncGenRequest<S, N>();
 			request.closes = closes;
 			request.sent = sent;
 			request.answer = answer;
@@ -158,7 +160,7 @@ function asyncGeneratorQueue<T, N>(): AsyncGenQueue<T, N> {
 		},
 		put: (value: T): void => {
 			const head = queue.shift()!;
-			msPromiseSettle(head.answer!, { value: value, done: false });
+			msPromiseSettle(head.answer!, yielded(value));
 		},
 		wait: (): Promise<boolean> => {
 			const turn = msPromisePending<boolean>();
@@ -169,18 +171,38 @@ function asyncGeneratorQueue<T, N>(): AsyncGenQueue<T, N> {
 		fail: (reason: Error): void => {
 			if (queue.length > 0) msPromiseFail(queue.shift()!.answer!, reason);
 		},
-		finish: (value: T, zero: T): void => {
+		finish: (value: R, zero: R): void => {
 			rest.push(zero);
-			if (queue.length > 0) msPromiseSettle(queue.shift()!.answer!, { value: value, done: true });
-			while (queue.length > 0) msPromiseSettle(queue.shift()!.answer!, { value: zero, done: true });
+			if (queue.length > 0) msPromiseSettle(queue.shift()!.answer!, finished(value));
+			while (queue.length > 0) msPromiseSettle(queue.shift()!.answer!, finished(zero));
 		},
 		sent: (): N => queue[0].sent[0],
 	};
 }
 
+function yieldStep<T>(value: T): IteratorResult<T> {
+	const step: IteratorResult<T> = { value: value, done: false };
+	return step;
+}
+
+function doneStep<T>(value: T): IteratorResult<T> {
+	const step: IteratorResult<T> = { value: value, done: true };
+	return step;
+}
+
+function yieldArm<T, R>(value: T): IteratorYieldResult<T> | IteratorReturnResult<R> {
+	const arm: IteratorYieldResult<T> = { done: false, value: value };
+	return arm;
+}
+
+function returnArm<T, R>(value: R): IteratorYieldResult<T> | IteratorReturnResult<R> {
+	const arm: IteratorReturnResult<R> = { done: true, value: value };
+	return arm;
+}
+
 @compilerFunc
 export function asyncGeneratorDriver<T>(): AsyncGenDriver<T> {
-	const q = asyncGeneratorQueue<T, boolean>();
+	const q = asyncGeneratorQueue<T, boolean, T, IteratorResult<T>>((v: T): IteratorResult<T> => yieldStep(v), (v: T): IteratorResult<T> => doneStep(v));
 	return {
 		put: q.put,
 		wait: q.wait,
@@ -195,7 +217,7 @@ export function asyncGeneratorDriver<T>(): AsyncGenDriver<T> {
 
 @compilerFunc
 export function asyncSendingGeneratorDriver<T, N>(): AsyncSendingGenDriver<T, N> {
-	const q = asyncGeneratorQueue<T, N>();
+	const q = asyncGeneratorQueue<T, N, T, IteratorResult<T>>((v: T): IteratorResult<T> => yieldStep(v), (v: T): IteratorResult<T> => doneStep(v));
 	return {
 		put: q.put,
 		wait: q.wait,
@@ -205,6 +227,43 @@ export function asyncSendingGeneratorDriver<T, N>(): AsyncSendingGenDriver<T, N>
 		iter: {
 			next: (value: N): Promise<IteratorResult<T>> => q.enqueue(false, [value]),
 			return: (): Promise<IteratorResult<T>> => q.enqueue(true, []),
+		},
+	};
+}
+
+@compilerFunc
+export function asyncReturningGeneratorDriver<T, R>(): AsyncReturningGenDriver<T, R> {
+	const q = asyncGeneratorQueue<T, boolean, R, IteratorYieldResult<T> | IteratorReturnResult<R>>(
+		(v: T): IteratorYieldResult<T> | IteratorReturnResult<R> => yieldArm<T, R>(v),
+		(v: R): IteratorYieldResult<T> | IteratorReturnResult<R> => returnArm<T, R>(v),
+	);
+	return {
+		put: q.put,
+		wait: q.wait,
+		fail: q.fail,
+		finish: q.finish,
+		iter: {
+			next: (): Promise<IteratorYieldResult<T> | IteratorReturnResult<R>> => q.enqueue(false, []),
+			return: (): Promise<IteratorYieldResult<T> | IteratorReturnResult<R>> => q.enqueue(true, []),
+		},
+	};
+}
+
+@compilerFunc
+export function asyncSendingReturningGeneratorDriver<T, R, N>(): AsyncSendingReturningGenDriver<T, R, N> {
+	const q = asyncGeneratorQueue<T, N, R, IteratorYieldResult<T> | IteratorReturnResult<R>>(
+		(v: T): IteratorYieldResult<T> | IteratorReturnResult<R> => yieldArm<T, R>(v),
+		(v: R): IteratorYieldResult<T> | IteratorReturnResult<R> => returnArm<T, R>(v),
+	);
+	return {
+		put: q.put,
+		wait: q.wait,
+		fail: q.fail,
+		finish: q.finish,
+		sent: q.sent,
+		iter: {
+			next: (value: N): Promise<IteratorYieldResult<T> | IteratorReturnResult<R>> => q.enqueue(false, [value]),
+			return: (): Promise<IteratorYieldResult<T> | IteratorReturnResult<R>> => q.enqueue(true, []),
 		},
 	};
 }

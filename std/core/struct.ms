@@ -58,11 +58,36 @@ export struct AsyncSendingGenDriver<T, N> {
 	sent: () => N;
 	iter: SendingAsyncIterator<T, N>;
 }
+export struct AsyncReturningGenDriver<T, R> {
+	put: (value: T) => void;
+	wait: () => Promise<boolean>;
+	fail: (reason: Error) => void;
+	finish: (value: R, zero: R) => void;
+	iter: ReturningAsyncIterator<T, R>;
+}
+export struct AsyncSendingReturningGenDriver<T, R, N> {
+	put: (value: T) => void;
+	wait: () => Promise<boolean>;
+	fail: (reason: Error) => void;
+	finish: (value: R, zero: R) => void;
+	sent: () => N;
+	iter: SendingReturningAsyncIterator<T, R, N>;
+}
 export struct SendingAsyncIterator<T, TNext> {
 	next: (value: TNext) => Promise<IteratorResult<T>>;
 	return: (() => Promise<IteratorResult<T>>) | null;
 }
-export type AsyncGenerator<T, TReturn = unknown, TNext = unknown> = unknown extends TNext ? AsyncIterator<T> : [TNext] extends [void] ? AsyncIterator<T> : [TNext] extends [null] ? AsyncIterator<T> : SendingAsyncIterator<T, TNext>;
+export struct ReturningAsyncIterator<T, R> {
+	next: () => Promise<IteratorYieldResult<T> | IteratorReturnResult<R>>;
+	return: (() => Promise<IteratorYieldResult<T> | IteratorReturnResult<R>>) | null;
+}
+export struct SendingReturningAsyncIterator<T, R, TNext> {
+	next: (value: TNext) => Promise<IteratorYieldResult<T> | IteratorReturnResult<R>>;
+	return: (() => Promise<IteratorYieldResult<T> | IteratorReturnResult<R>>) | null;
+}
+type ValuelessAsyncGenerator<T, TNext> = unknown extends TNext ? AsyncIterator<T> : [TNext] extends [void] ? AsyncIterator<T> : [TNext] extends [null] ? AsyncIterator<T> : SendingAsyncIterator<T, TNext>;
+type ReturningAsyncGenerator<T, R, TNext> = unknown extends TNext ? ReturningAsyncIterator<T, R> : [TNext] extends [void] ? ReturningAsyncIterator<T, R> : [TNext] extends [null] ? ReturningAsyncIterator<T, R> : SendingReturningAsyncIterator<T, R, TNext>;
+export type AsyncGenerator<T, TReturn = unknown, TNext = unknown> = unknown extends TReturn ? ValuelessAsyncGenerator<T, TNext> : [TReturn] extends [void] ? ValuelessAsyncGenerator<T, TNext> : ReturningAsyncGenerator<T, TReturn, TNext>;
 export type AsyncIterableIterator<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;
 export type AsyncIteratorObject<T, TReturn = unknown, TNext = unknown> = AsyncIterator<T>;
 
