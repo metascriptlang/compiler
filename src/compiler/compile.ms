@@ -8711,7 +8711,9 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	if (session != null) startSessionBuild(session);
 	else startSessionlessBuild();
 	const config = buildResolverConfig(Target.Raiser, opts, loaded);
+	const fCheck = flowStart();
 	const graph = loadAndCheckGraph(filePath, config, opts, hostTargetInfo(), GcMode.Drc, session != null ? session.check : null);
+	flowStop("r.check", fCheck);
 	if (loaded != null) for (const modPath of graph.loadOrder) loaded.push(modPath);
 
 	const entryCanonical = canonicalModulePath(filePath);
@@ -8735,6 +8737,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	const reloadable = opts.isHcr || opts.viaChunks ? hcrReloadablePaths(graph, entryCanonical, opts, config.stdPath) : [];
 	const kept = session != null && session.keep ? session : null;
 	let byOwner: HashMap<string, Node[]> | null = null;
+	const fRoute = flowStart();
 	if (kept != null) {
 		const routeOrder: Node[] = [];
 		const homes = new HashMap<Node, string>();
@@ -8751,11 +8754,14 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	} else {
 		placePendingInstances((path: string): Node | null => unitProgramAt(unitPaths, checkedPrograms, path), unitCtxs, false, true);
 	}
+	flowStop("r.route", fRoute);
 	let reuse: RaiserReuse | null = null;
+	const fPlan = flowStart();
 	if (kept != null && opts.viaChunks) {
 		const shapes = unitPaths.map((path: string): string => raiserShape(opts, exportRoutines, reloadable.includes(path) && chunkReloadsApart(path)));
 		reuse = planRaiserReuse(kept, graph, unitPaths, unitCtxs, byOwner!, shapes);
 	} else if (kept != null) kept.raiserUnits.clear();
+	flowStop("r.plan", fPlan);
 	for (;;) {
 		const unitPrograms: Node[] = [];
 		for (let i = 0; i < unitPaths.length; i += 1) {
@@ -8771,6 +8777,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 		const moved: string[] = [];
 		const units = lowerRaiserUnitsOnce(graph, opts, exportRoutines, entryCanonical, config.stdPath, reloadable, unitPaths, unitPrograms, unitCtxs, kept != null, reuse, byOwner, moved, session != null ? session.check : null);
 		if (moved.length == 0) return units;
+		flowTally("r.moved", moved.length);
 		units.restore();
 		relowerWithImporters(reuse!, moved);
 	}
@@ -8786,6 +8793,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 		const inlining = new CallInlining(reloadable);
 		inlining.keepsCarriedBodies = opts.viaChunks;
 		const lowered: Node[] = [];
+		const fLower = flowStart();
 		const relowering = (): RaiserUnits => ({ graph, modules: [], unitPaths, unitCtxs, plan: new DynamicModulePlan(), exported: [], clonedFrom: new HashMap<Symbol, Symbol>(), reuse, restore });
 		for (let i = 0; i < unitPrograms.length; i += 1) {
 			stopIfRequested(check);
@@ -8806,6 +8814,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 				lowered.push(memo.unanalyzed);
 				continue;
 			}
+			flowTally("r.relowered", 1);
 			const opsAt = opMark();
 			const declsAt = checkedDeclMark();
 			const leavesBefore = new HashSet<string>();
@@ -8836,9 +8845,12 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 			reuse.external[i] = externalReads.length > 0;
 			reuse.lowered[i] = fresh;
 		}
+		flowStop("r.lower", fLower);
+		const fRaises = flowStart();
 		if (reuse != null) for (let i = 0; i < unitPaths.length; i += 1) if (reuse.clean[i]) clearRaiseVerdicts(reuse.memos[i]!.calls);
 		if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path) && chunkReloadsApart(path)));
 		else if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true);
+		flowStop("r.raises", fRaises);
 		if (reuse != null) {
 			for (let i = 0; i < unitPaths.length; i += 1) {
 				if (reuse.clean[i]) {
@@ -8848,6 +8860,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 			if (moved.length > 0) return relowering();
 		}
 		if (!kept && !opts.isHcr && !opts.viaChunks) noteProgramEdgeReads(writeTables, lowered);
+		const fAnalyze = flowStart();
 		const modules: RaiserModuleInput[] = [];
 		for (let i = 0; i < unitPrograms.length; i += 1) {
 			stopIfRequested(check);
@@ -8871,6 +8884,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 			modules.push({ modulePath: unitPaths[i], program: analyzed });
 		}
 
+		flowStop("r.analyze", fAnalyze);
 		// Before bytecodegen: the coverage check inside generateRaiserProject
 		// resolves every extern's bridge at the call site, and execution dispatches
 		// through the same registry — load it first or both see an empty table.
@@ -8929,7 +8943,9 @@ export function compileRaiserChunks(filePath: string, opts: CliOptions, session:
 	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, loaded);
 	try {
 		const built = generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.clonedFrom, units.plan, units.exported, exportRoutines, raiserChunkReuse(units));
+		const fKeep = flowStart();
 		keepRaiserUnits(units, built);
+		flowStop("r.keep", fKeep);
 		return built;
 	} finally {
 		units.restore();
