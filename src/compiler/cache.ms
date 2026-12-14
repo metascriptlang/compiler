@@ -2614,19 +2614,24 @@ test "an archive named in the link flags at a path with a space keys the link by
 	const archive = `${dir}/lib native.a`;
 	const flags = `-O0 "${archive}"`;
 	assert writeFile(archive, "seven").ok;
-	const seven = linkStoreKey([], flags, 0, "", 0, platform, "console");
+	const seven = linkStoreKey([], flags, 0, "", 0, platform, "console", "app");
 	assert writeFile(archive, "eight").ok;
-	const eight = linkStoreKey([], flags, 0, "", 0, platform, "console");
+	const eight = linkStoreKey([], flags, 0, "", 0, platform, "console", "app");
 	removeAll(dir);
 	assert seven != "" && seven != eight, seven;
-	assert linkStoreKey([], `-O0 "${archive}`, 0, "", 0, platform, "console") == "";
+	assert linkStoreKey([], `-O0 "${archive}`, 0, "", 0, platform, "console", "app") == "";
+}
+
+test "a link key names the output, which a Mach-O signature and a Windows PDB path carry" {
+	assert linkStoreKey([], "-O0", 0, "", 0, platform, "console", "out/one") != linkStoreKey([], "-O0", 0, "", 0, platform, "console", "out/two");
+	assert linkStoreKey([], "-O0", 0, "", 0, platform, "console", "a/app") == linkStoreKey([], "-O0", 0, "", 0, platform, "console", "b/app");
 }
 
 /** "" when the flags do not parse as the link parses them: such a link is not stored. */
-export function linkStoreKey(oFiles: string[], linkFlags: string, ccOption: number, ccBinary: string, mode: number, targetOs: string, appMode: string): string {
+export function linkStoreKey(oFiles: string[], linkFlags: string, ccOption: number, ccBinary: string, mode: number, targetOs: string, appMode: string, outBinary: string): string {
 	const tokens = splitCcFlags(linkFlags);
 	if (!tokens.ok) return "";
-	let key = `link1\n${platform}\n${targetOs}\n${mode}\n${appMode}\n${linkToolchainKey(ccOption, ccBinary)}\n${linkFlagsKey(tokens.value)}\n`;
+	let key = `link2\n${platform}\n${targetOs}\n${mode}\n${appMode}\n${basename(outBinary)}\n${linkToolchainKey(ccOption, ccBinary)}\n${linkFlagsKey(tokens.value)}\n`;
 	for (const path of oFiles) key = `${key}${hashFile(path)}\n`;
 	for (const path of linkedFilesOf(tokens.value, targetOs)) key = `${key}${path}:${hashFile(path)}\n`;
 	return key;

@@ -7255,7 +7255,7 @@ resetLiftedOps();
 
 	if (opts.verbose) verboseLog("linking → " + outBinary);
 	const linkedAs = opts.appMode == "staticlib" ? "staticlib-localised" : opts.appMode;
-	const storeKey = linkStorable(opts, outBinary, hcrBuildAbi != null) ? linkStoreKey(oFiles, linkFlags, opts.ccCompiler, opts.ccBinary, opts.mode, opts.targetOs, linkedAs) : "";
+	const storeKey = linkStorable(opts, outBinary, hcrBuildAbi != null) ? linkStoreKey(oFiles, linkFlags, opts.ccCompiler, opts.ccBinary, opts.mode, opts.targetOs, linkedAs, outBinary) : "";
 	const restored = storeKey != "" && restoreLinked(storeKey, outBinary);
 	if (restored) {
 		if (opts.verbose) verboseLog("  restored the linked image from the store");
