@@ -153,7 +153,7 @@ export function main(): int32 {
 		"" | "help" => printUsage(),
 		"clean" => cmdClean(),
 		"lsp" => lspRunServer(),
-		"init" => cmdInit(opts.inputFile),
+		"init" => cmdInit(opts, opts.inputFile),
 		"version" => console.log(`${bold("Metascript")} ${green(`v${VERSION}`)}`),
 		"check" => {
 			requireFile(opts);

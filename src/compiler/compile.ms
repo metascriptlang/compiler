@@ -130,7 +130,7 @@ import {
 	ListedTest, keepsFilteredTest, listedTestsReport, parseListedTests,
 	skipsListedTest, testFilters, unmatchedTestFilters,
 } from "./testSkip";
-import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
+import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, BUILD_STOPPED } from "./io";
 import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, localiseStaticObjects, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
 import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined, isOptionDefine } from "./defines";
 import { resolveCC, requirePreparedToolchain } from "./toolchain";
@@ -469,7 +469,7 @@ function exitOnFatalCheckerErrors(opts: CliOptions, ctx: CheckerContext, modPath
 			});
 		}
 	}
-	stopBuild();
+	stopBuild(opts);
 }
 
 // Macro-machinery diagnostics (body compile failures, evaluator unavailable) are
@@ -485,7 +485,7 @@ function exitOnCheckerErrors(opts: CliOptions, ctx: CheckerContext, modPath: str
 			severity: ErrorSeverity.Error,
 		});
 	}
-	stopBuild();
+	stopBuild(opts);
 }
 
 // Report per-module ERRORS and exit if any found. Warning-severity entries
@@ -504,7 +504,7 @@ function exitOnModuleErrors(opts: CliOptions, graph: ModuleGraph, prefix: string
 			rendered = rendered + 1;
 		}
 	}
-	if (hasErr) stopBuild();
+	if (hasErr) stopBuild(opts);
 }
 
 // Load module graph, validate, and cross-module type check. Exits on errors.
@@ -667,10 +667,10 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 
 	const fLoadErrors = flowStart();
 	reportGraphErrors(opts, graph);
-	if (graph.errors.length > 0) stopBuild();
+	if (graph.errors.length > 0) stopBuild(opts);
 	exitOnModuleErrors(opts, graph, "error");
 	if (testBuild) dropUntestedTestDecls(graph, testedModules(graph.loadOrder, entryPath, config.stdPath, opts));
-	if (testBuild && opts.testsSkipFrom != "") dropListedTestDecls(graph, opts.testsSkipFrom);
+	if (testBuild && opts.testsSkipFrom != "") dropListedTestDecls(opts, graph, opts.testsSkipFrom);
 	if (testBuild && opts.testsFilters.length > 0) dropUnfilteredTestDecls(graph, opts.testsFilters);
 
 	flowStop("graph.errors", fLoadErrors);
@@ -697,7 +697,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	}
 	if (graphErrors > 0) {
 		if (opts.structuredErrorHook == null) printError(`${graphErrors} type error(s) found, stopping before codegen`);
-		stopBuild();
+		stopBuild(opts);
 	}
 	flowStop("graph.errors", fErrors);
 	const fTypeOnly = flowStart();
@@ -1677,11 +1677,11 @@ interface CBuildState {
 	includePaths: HashSet<string>;
 }
 
-function flagArgsOrExit(flags: string): string[] {
+function flagArgsOrExit(opts: CliOptions, flags: string): string[] {
 	const parsed = splitCcFlags(flags);
 	if (parsed.ok) return parsed.value;
 	printError(`${parsed.error}`);
-	stopBuild();
+	stopBuild(opts);
 	return [];
 }
 
@@ -1690,14 +1690,14 @@ function flagArgsOrExit(flags: string): string[] {
 // them raw duplicated each dir hundreds of times until the cc command line
 // crossed CreateProcessW's 32767-char ceiling — spawn then fails with a bare
 // "fork/exec failed" (exit -1). Keep first occurrence, preserve order.
-function mergeFlagsDeduped(base: string, add: string): string {
+function mergeFlagsDeduped(opts: CliOptions, base: string, add: string): string {
 	if (add == "") return base;
 	const seen: HashSet<string> = new HashSet<string>();
-	for (const tok of flagArgsOrExit(base)) {
+	for (const tok of flagArgsOrExit(opts, base)) {
 		if (tok != "") seen.add(tok);
 	}
 	let result = base;
-	for (const tok of flagArgsOrExit(add)) {
+	for (const tok of flagArgsOrExit(opts, add)) {
 		if (tok == "") continue;
 		if (seen.has(tok)) continue;
 		seen.add(tok);
@@ -1811,10 +1811,10 @@ function resolveIncludeDir(dir: string, includePaths: HashSet<string>, ownerDir:
 
 // Resolve relative -I/-iquote/-isystem paths in a flags string using the
 // same rule as @compile.
-function resolveIncludeFlags(flags: string, includePaths: HashSet<string>, ownerDir: string, compilerRoot: string): string {
+function resolveIncludeFlags(opts: CliOptions, flags: string, includePaths: HashSet<string>, ownerDir: string, compilerRoot: string): string {
 	if (flags == "") return flags;
 	let result = "";
-	for (const p of flagArgsOrExit(flags)) {
+	for (const p of flagArgsOrExit(opts, flags)) {
 		let resolved = p;
 		if (p.length > 2 && p.slice(0, 2) == "-I") {
 			resolved = "-I" + resolveIncludeDir(p.slice(2, p.length), includePaths, ownerDir, compilerRoot);
@@ -1829,9 +1829,9 @@ function resolveIncludeFlags(flags: string, includePaths: HashSet<string>, owner
 }
 
 // Register -I/-iquote paths from a module's compiler flags into the include path set.
-function registerIncludePaths(flags: string, paths: HashSet<string>): void {
+function registerIncludePaths(opts: CliOptions, flags: string, paths: HashSet<string>): void {
 	if (flags == "") return;
-	for (const p of flagArgsOrExit(flags)) {
+	for (const p of flagArgsOrExit(opts, flags)) {
 		if (p.length > 2 && p.slice(0, 2) == "-I") paths.add(p.slice(2, p.length));
 		else if (p.length > 7 && p.slice(0, 7) == "-iquote") paths.add(p.slice(7, p.length));
 	}
@@ -1871,10 +1871,10 @@ let emitOnlyMode = false;
 let icVerifyDump = "";
 let icVerifyWarmDir = "";
 
-function dumpForVerify(name: string, text: string): void {
+function dumpForVerify(opts: CliOptions, name: string, text: string): void {
 	if (icVerifyDump == "") return;
 	ensureDir(icVerifyDump);
-	writeOutput(`${icVerifyDump}/${name}.c`, text);
+	writeOutput(opts, `${icVerifyDump}/${name}.c`, text);
 }
 
 function memoReplays(memo: DirectiveHit[]): boolean {
@@ -1884,7 +1884,7 @@ function memoReplays(memo: DirectiveHit[]): boolean {
 	return true;
 }
 
-function resolveCompileSource(cPath: string, moduleDir: string, includePaths: HashSet<string>, compilerRoot: string): string {
+function resolveCompileSource(opts: CliOptions, cPath: string, moduleDir: string, includePaths: HashSet<string>, compilerRoot: string): string {
 	let fullPath = cPath;
 	if (cPath.slice(0, 2) == "./" || cPath.slice(0, 3) == "../") {
 		fullPath = `${moduleDir}/${cPath}`;
@@ -1899,12 +1899,12 @@ function resolveCompileSource(cPath: string, moduleDir: string, includePaths: Ha
 	fullPath = normalize(fullPath);
 	if (!exists(fullPath)) {
 		printError(`@compile cannot find: ${fullPath}`);
-		stopBuild();
+		stopBuild(opts);
 	}
 	return canonicalModulePath(fullPath);
 }
 
-function processCompileDirectives(directives: string, moduleDir: string, includePaths: HashSet<string>, allFlags: string, mode: number, ccOption: number, ccBinary: string, verbose: boolean, targetOs: string, projectRoot: string, compilerRoot: string): string[] {
+function processCompileDirectives(opts: CliOptions, directives: string, moduleDir: string, includePaths: HashSet<string>, allFlags: string, mode: number, ccOption: number, ccBinary: string, verbose: boolean, targetOs: string, projectRoot: string, compilerRoot: string): string[] {
 	if (emitOnlyMode) return [];
 	if (directives == "") return [];
 	const memoKey = _directiveMemos != null && compilerRoot != "" && isUnder(moduleDir, join(compilerRoot, "std"))
@@ -1951,7 +1951,7 @@ function processCompileDirectives(directives: string, moduleDir: string, include
 				// ./ or ../ prefix: resolve relative to the declaring module's directory.
 				// Bare paths: the support tree for its own modules, else CWD, then
 				// the registered include paths.
-				const fullPath = resolveCompileSource(cPath, moduleDir, includePaths, compilerRoot);
+				const fullPath = resolveCompileSource(opts, cPath, moduleDir, includePaths, compilerRoot);
 				// Mark C++ at directive-resolution time (main thread, sequential)
 				// so the flag is set regardless of cache-hit / dedup / fresh-compile.
 				// See cc.ms `markCppCompile` for the why.
@@ -2007,7 +2007,7 @@ function processCompileDirectives(directives: string, moduleDir: string, include
 	// Result<void, ProcessError> wrapping across the spawn boundary. Stderr loss
 	// at this boundary is acceptable: per-job stderr was already streamed to the
 	// parent terminal by the spawn dispatcher in previous versions, and the
-	// failure path here just stopBuild()s after logging. Direct serial compile/link
+	// failure path here just stopBuild(opts)s after logging. Direct serial compile/link
 	// paths (cmdBuildC body) preserve full Result + stderr display.
 	const startMark = buildStartMark();
 	const futures: Promise<number>[] = [];
@@ -2047,7 +2047,7 @@ function processCompileDirectives(directives: string, moduleDir: string, include
 		if (code != 0) {
 
 			printError(`@compile failed for ${j.fullPath} ${dim(`(exit ${code})`)}`);
-			stopBuild();
+			stopBuild(opts);
 		}
 		const compileCmd = fullCompileCmd(ccOption, mode, j.fileFlags, ccBinary, isCppFile(j.fullPath));
 		registerNativeDependencies(j.fullPath, compileCmd);
@@ -2058,7 +2058,7 @@ function processCompileDirectives(directives: string, moduleDir: string, include
 			oFiles[j.slot] = published.value;
 		} else {
 			printError(`@compile ${j.fullPath}: ${published.error}`);
-			stopBuild();
+			stopBuild(opts);
 		}
 		ci = ci + 1;
 	}
@@ -2190,13 +2190,13 @@ function dispatchCompileJobs(jobs: ModuleCompileJob[], mode: number, ccOption: n
 
 // ===== Dependency File Output =====
 
-function writeDepsFile(graph: ModuleGraph, entryPath: string, outDir: string): void {
+function writeDepsFile(opts: CliOptions, graph: ModuleGraph, entryPath: string, outDir: string): void {
 	let depsContent = "";
 	for (const modPath of graph.loadOrder) {
 		depsContent = depsContent + modPath + "\n";
 	}
 	const depsPath = `${outDir}/${replaceExt(basename(entryPath), ".deps")}`;
-	writeOutput(depsPath, depsContent);
+	writeOutput(opts, depsPath, depsContent);
 	printDiag(dim(`  wrote deps → ${depsPath}`));
 }
 
@@ -2366,31 +2366,31 @@ function checkedDeclarationSourceRoot(entries: string[], opts: CliOptions): stri
 	const root = canonicalModulePath(opts.declarationSourceRoot);
 	if (!isDir(root)) {
 		printError(`--declaration-source-root must be an existing directory: ${root}`);
-		stopBuild();
+		stopBuild(opts);
 	}
 	for (const path of entries) {
 		if (!path.startsWith(root.endsWith("/") ? root : `${root}/`)
 			|| (!path.endsWith(".ms") && !path.endsWith(".jms"))) {
 			printError(`source declaration entry ${path} must be under ${root} and end in .ms or .jms`);
-			stopBuild();
+			stopBuild(opts);
 		}
 	}
 	return root;
 }
 
-function reserveJsTreeOutput(taken: HashMap<string, string>, path: string): void {
+function reserveJsTreeOutput(opts: CliOptions, taken: HashMap<string, string>, path: string): void {
 	const key = path.toLowerCase();
 	const previous = taken.get(key) ?? taken.get(`${key}/`);
 	if (previous != null) {
 		printError(`output collision: ${previous} and ${path}`);
-		stopBuild();
+		stopBuild(opts);
 	}
 	let parent = dirname(key);
 	while (parent != "." && parent != "" && parent != "/") {
 		const file = taken.get(parent);
 		if (file != null) {
 			printError(`output collision: ${file} and ${path}`);
-			stopBuild();
+			stopBuild(opts);
 		}
 		taken.set(`${parent}/`, path);
 		parent = dirname(parent);
@@ -2399,19 +2399,20 @@ function reserveJsTreeOutput(taken: HashMap<string, string>, path: string): void
 }
 
 function checkJsTreeOutputs(
+	opts: CliOptions,
 	layout: JsTreeLayout, declarations: JsDeclarationOutput[],
 	sourceDeclarations: JsDeclarationOutput[], sourcePackage: string,
 	sourcemap: boolean,
 ): void {
 	const taken = new HashMap<string, string>();
-	reserveJsTreeOutput(taken, "_manifest.json");
+	reserveJsTreeOutput(opts, taken, "_manifest.json");
 	for (const path of layout.outRelOf.values()) {
-		reserveJsTreeOutput(taken, path);
-		if (sourcemap) reserveJsTreeOutput(taken, `${path}.map`);
+		reserveJsTreeOutput(opts, taken, path);
+		if (sourcemap) reserveJsTreeOutput(opts, taken, `${path}.map`);
 	}
-	for (const file of declarations) reserveJsTreeOutput(taken, file.outRel);
-	for (const file of sourceDeclarations) reserveJsTreeOutput(taken, file.outRel);
-	if (sourcePackage != "") reserveJsTreeOutput(taken, sourcePackage);
+	for (const file of declarations) reserveJsTreeOutput(opts, taken, file.outRel);
+	for (const file of sourceDeclarations) reserveJsTreeOutput(opts, taken, file.outRel);
+	if (sourcePackage != "") reserveJsTreeOutput(opts, taken, sourcePackage);
 }
 
 function snapshotJsDeclarations(
@@ -2437,7 +2438,7 @@ function snapshotJsDeclarations(
 			column: diagnostic.column, severity: ErrorSeverity.Error,
 		});
 	}
-	if (result.diagnostics.length > 0) stopBuild();
+	if (result.diagnostics.length > 0) stopBuild(opts);
 	const outputs: JsDeclarationOutput[] = [];
 	for (const file of result.files) {
 		outputs.push({ sourcePath: file.sourcePath,
@@ -2449,13 +2450,13 @@ function snapshotJsDeclarations(
 	return outputs;
 }
 
-function publishJsDeclarations(root: string, files: JsDeclarationOutput[]): void {
+function publishJsDeclarations(opts: CliOptions, root: string, files: JsDeclarationOutput[]): void {
 	for (const file of files) {
 		const path = join(root, file.outRel);
 		ensureDir(dirname(path));
 		if (!atomicWriteFile(path, file.text)) {
 			printError(`cannot publish declaration ${path}`);
-			stopBuild();
+			stopBuild(opts);
 		}
 	}
 }
@@ -2735,7 +2736,7 @@ function placeWasmModules(
 	}
 	if (errors.length > 0) {
 		for (const e of errors) printBoundaryRefusal(opts, graph, e);
-		stopBuild();
+		stopBuild(opts);
 	}
 	const callsModule = jsCallsModulePath(outStem);
 	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule, jsCalls.calls.map((c) => wasmPlaceOf(c.modulePath).path), objectViews(jsObjects), errorClasses);
@@ -2743,7 +2744,7 @@ function placeWasmModules(
 	const built = buildWasmHalf(entry.source, entry.exportedFunctions, entry.runtimeMethods, entry.jsLibrary, plan, entry.jsCalls, outStem, opts);
 	if (!built.ok) {
 		printError(built.error);
-		stopBuild();
+		stopBuild(opts);
 	}
 	const symOf = (f: BoundaryFunction): Symbol => {
 		for (const e of exportsOf(f.modulePath)) {
@@ -2825,7 +2826,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 			}
 		}
 		manifest = `${manifest}  ],\n  "dependencies": [${tree.dependencies.map((path: string): string => "\"" + escapeJSString(path) + "\"").join(", ")}]\n}\n`;
-		publishJsDeclarations(splitRoot, [{ sourcePath: "", outRel: "_manifest.json", text: manifest }]);
+		publishJsDeclarations(opts, splitRoot, [{ sourcePath: "", outRel: "_manifest.json", text: manifest }]);
 		if (opts.showTime) printTiming("emitted", t0);
 		printDiag(success(`${tree.modulePaths.length} module(s) → ${bold(splitRoot)}`));
 		return;
@@ -2892,9 +2893,9 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		declarations = snapshotJsDeclarations(opts, graph, unitPaths, unitPrograms,
 			unitCtxs, layout, [entryPath]);
 		const taken = new HashMap<string, string>();
-		reserveJsTreeOutput(taken, entryName);
-		if (opts.sourcemap) reserveJsTreeOutput(taken, `${entryName}.map`);
-		for (const file of declarations) reserveJsTreeOutput(taken, file.outRel);
+		reserveJsTreeOutput(opts, taken, entryName);
+		if (opts.sourcemap) reserveJsTreeOutput(opts, taken, `${entryName}.map`);
+		for (const file of declarations) reserveJsTreeOutput(opts, taken, file.outRel);
 	}
 	placePendingInstances((path: string): Node | null => unitProgramAt(unitPaths, unitPrograms, path), unitCtxs, true);
 	const dynamicPlan = planDynamicModules(graph, entryPath, unitPaths, config.stdPath);
@@ -3052,11 +3053,11 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		}
 		const stdRootForMap = config.stdPath;
 		const stdIgnored = ignoredFileIndexes(combined, (p: string): boolean => stdRootForMap != "" && p.startsWith(stdRootForMap));
-		writeOutput(`${outPath}.map`, toSourceMapJson(combined, basename(outPath), mapDirOf(outPath), readSourceText, stdIgnored));
+		writeOutput(opts, `${outPath}.map`, toSourceMapJson(combined, basename(outPath), mapDirOf(outPath), readSourceText, stdIgnored));
 		output = `${output}\n//# sourceMappingURL=${mapName}\n`;
 	}
-	writeOutput(outPath, output);
-	publishJsDeclarations(dirname(outPath), declarations);
+	writeOutput(opts, outPath, output);
+	publishJsDeclarations(opts, dirname(outPath), declarations);
 	printDiag(success(`${compiled} module(s) bundled → ${bold(outPath)}`));
 }
 
@@ -3077,14 +3078,14 @@ function hcrSharedNativeDirectives(modules: ProcessedModule[], includePaths: Has
 			const tab = entry.indexOf("\t");
 			if (tab < 0) continue;
 			const dir = dirname(module.modPath);
-			const source = canonicalModulePath(resolveCompileSource(entry.slice(0, tab), dir, includePaths, root));
+			const source = canonicalModulePath(resolveCompileSource(opts, entry.slice(0, tab), dir, includePaths, root));
 			for (const shared of HCR_SHARED_NATIVE_SOURCES) {
 				if (source != canonicalModulePath(join(root, shared))) continue;
 				const config = appendFlag(entry.slice(tab + 1, entry.length), userProjectFlag(source, opts.projectRoot, root));
 				const previous = flags.get(shared);
 				if (previous != null && previous != config) {
 					printError(`HCR shared native source '${shared}' has conflicting @compile flags`);
-					stopBuild();
+					stopBuild(opts);
 				}
 				flags.set(shared, config);
 			}
@@ -3102,14 +3103,14 @@ function hcrSharedNativeDirectives(modules: ProcessedModule[], includePaths: Has
 
 function compilePlatformRuntime(includePaths: HashSet<string>, allFlags: string, opts: CliOptions, sharedDirectives: string = "", sourcesOnly: boolean = false): string[] {
 	if (opts.targetOs == "bare" && opts.cpuTarget == "wasm32") {
-		return processCompileDirectives(
+		return processCompileDirectives(opts, 
 			"runtime/freestanding/libc.c", resolveRuntimeDir(), includePaths, allFlags,
 			opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose,
 			opts.targetOs, opts.projectRoot, resolveRuntimeDir(),
 		);
 	}
 	if (opts.targetOs == "solana") {
-		return processCompileDirectives(
+		return processCompileDirectives(opts, 
 			"runtime/freestanding/musl/pow.c\nruntime/freestanding/musl/pow_data.c\nruntime/freestanding/musl/exp_data.c", resolveRuntimeDir(), includePaths, allFlags,
 			opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose,
 			opts.targetOs, opts.projectRoot, resolveRuntimeDir(),
@@ -3137,7 +3138,7 @@ function compilePlatformRuntime(includePaths: HashSet<string>, allFlags: string,
 
 	if (rtFiles == "") return [];
 	if (sourcesOnly) return rtFiles.split("\n");
-	const objects = processCompileDirectives(rtFiles, resolveRuntimeDir(), includePaths, allFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
+	const objects = processCompileDirectives(opts, rtFiles, resolveRuntimeDir(), includePaths, allFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
 	if (opts.isHcr) {
 		for (const source of HCR_SHARED_NATIVE_SOURCES) {
 			_compiledOFiles.add("hcr-native:" + canonicalModulePath(join(resolveRuntimeDir(), source)));
@@ -3340,7 +3341,7 @@ function buildHcrCandidateAbi(
 
 
 function pushDispatcherJob(cJobs: ModuleCompileJob[], oSlots: string[][], key: string, source: string, flags: string, opts: CliOptions): void {
-	dumpForVerify(key, source);
+	dumpForVerify(opts, key, source);
 	const fp = moduleCompileFp(source, fullCompileCmd(opts.ccCompiler, opts.mode, flags, opts.ccBinary));
 	if (isCCodeCached(key, fp)) {
 		oSlots.push([stableOFileFp(key, fp)]);
@@ -3426,7 +3427,7 @@ function namedSourceIdentity(opts: CliOptions): string {
 
 function compileNamedSources(opts: CliOptions, ownerDir: string, includePaths: HashSet<string>, flags: string): string[] {
 	if (opts.compileEntries.length == 0) return [];
-	return processCompileDirectives(opts.compileEntries.join("\n"), ownerDir, includePaths, foreignSourceFlags(flags), opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
+	return processCompileDirectives(opts, opts.compileEntries.join("\n"), ownerDir, includePaths, foreignSourceFlags(flags), opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
 }
 
 function linkInputs(opts: CliOptions): string[] {
@@ -3452,7 +3453,7 @@ function linkHcrImages(
 	coreBaseFlags: string,
 	opts: CliOptions,
 ): string[] {
-	let linkFlags = cliLinkFlags(withoutPreprocessorArgs(flagArgsOrExit(allFlags)).join(" "), opts);
+	let linkFlags = cliLinkFlags(withoutPreprocessorArgs(flagArgsOrExit(opts, allFlags)).join(" "), opts);
 	for (const flag of globalLinkFlags()) linkFlags = appendFlag(linkFlags, flag);
 	const externalInputs = linkInputs(opts);
 
@@ -3738,7 +3739,7 @@ function keptCScan(kept: KeptCUse, path: string): CScan {
 	return scan;
 }
 
-function keptCUse(kept: KeptCUse, name: string, strict: boolean): void {
+function keptCUse(opts: CliOptions, kept: KeptCUse, name: string, strict: boolean): void {
 	if (kept.used.has(name)) return;
 	kept.used.add(name);
 	const owner = kept.exports.get(name);
@@ -3746,14 +3747,14 @@ function keptCUse(kept: KeptCUse, name: string, strict: boolean): void {
 		if (raiserOnlyStd(owner, kept.stdPath)) {
 			if (!strict) return;
 			printError(`${kept.root} is compiled into the --hcr core image and reaches '${name}', which ${owner} defines; that module only runs while macros expand and cannot be in the core image`);
-			stopBuild();
+			stopBuild(opts);
 		}
 		if (!kept.owners.includes(owner)) kept.owners.push(owner);
 	}
-	for (const word of kept.defs.get(name) ?? []) keptCUse(kept, word, strict);
+	for (const word of kept.defs.get(name) ?? []) keptCUse(opts, kept, word, strict);
 }
 
-function keptCHeader(kept: KeptCUse, header: string, includer: string): void {
+function keptCHeader(opts: CliOptions, kept: KeptCUse, header: string, includer: string): void {
 	let path = join(dirname(includer), header);
 	if (!exists(path)) path = join(resolveRuntimeDir(), header);
 	if (!exists(path)) return;
@@ -3765,25 +3766,25 @@ function keptCHeader(kept: KeptCUse, header: string, includer: string): void {
 		const known = kept.defs.get(def);
 		if (known == null) kept.defs.set(def, words.slice());
 		else for (const word of words) if (!known.includes(word)) known.push(word);
-		if (kept.used.has(def)) for (const word of words) keptCUse(kept, word, true);
+		if (kept.used.has(def)) for (const word of words) keptCUse(opts, kept, word, true);
 	}
-	for (const inner of scan.includes) keptCHeader(kept, inner, path);
+	for (const inner of scan.includes) keptCHeader(opts, kept, inner, path);
 }
 
-function keptCSource(kept: KeptCUse, source: string): void {
+function keptCSource(opts: CliOptions, kept: KeptCUse, source: string): void {
 	kept.root = source;
 	const scan = keptCScan(kept, source);
-	for (const header of scan.includes) keptCHeader(kept, header, source);
-	for (const name of scan.names) keptCUse(kept, name, true);
+	for (const header of scan.includes) keptCHeader(opts, kept, header, source);
+	for (const name of scan.names) keptCUse(opts, kept, name, true);
 }
 
 // The C sources an --hcr core image compiles from `moduleDir`'s directives: one resolved path per `@compile` entry.
-function hcrCoreCSources(directives: string, moduleDir: string): string[] {
+function hcrCoreCSources(opts: CliOptions, directives: string, moduleDir: string): string[] {
 	const sources: string[] = [];
 	for (const entry of directives.split("\n")) {
 		if (entry == "") continue;
 		const tab = entry.indexOf("\t");
-		sources.push(resolveCompileSource(tab < 0 ? entry : entry.slice(0, tab), moduleDir, new HashSet<string>(), resolveRuntimeDir()));
+		sources.push(resolveCompileSource(opts, tab < 0 ? entry : entry.slice(0, tab), moduleDir, new HashSet<string>(), resolveRuntimeDir()));
 	}
 	return sources;
 }
@@ -3856,11 +3857,11 @@ function hcrCoreModules(
 	const kept = new KeptCUse();
 	kept.exports = cExports;
 	kept.stdPath = stdPath;
-	keptCHeader(kept, "runtime/core/system.h", resolveRuntimeDir());
-	const baseSources = hcrCoreCSources(graphPreludeCtx != null ? graphPreludeCtx.compileDirectives : "", resolveRuntimeDir());
+	keptCHeader(opts, kept, "runtime/core/system.h", resolveRuntimeDir());
+	const baseSources = hcrCoreCSources(opts, graphPreludeCtx != null ? graphPreludeCtx.compileDirectives : "", resolveRuntimeDir());
 	if (opts.targetOs != "bare" && opts.targetOs != "solana") {
 		for (const entry of compilePlatformRuntime(new HashSet<string>(), "", opts, "", true)) {
-			for (const source of hcrCoreCSources(entry, resolveRuntimeDir())) baseSources.push(source);
+			for (const source of hcrCoreCSources(opts, entry, resolveRuntimeDir())) baseSources.push(source);
 		}
 	}
 	while (true) {
@@ -3874,21 +3875,21 @@ function hcrCoreModules(
 		for (const path of paths) {
 			if (isUnder(path, stdPath) && aliveSetHasModule(alive, path) && !raiserOnlyStd(path, stdPath)) next.push(path);
 		}
-		for (const source of baseSources) keptCSource(kept, source);
+		for (const source of baseSources) keptCSource(opts, kept, source);
 		for (const path of coreUsers) {
 			const ctx = lookupModuleCtx(path);
 			if (ctx == null) continue;
-			for (const source of hcrCoreCSources(ctx.compileDirectives, dirname(path))) keptCSource(kept, source);
+			for (const source of hcrCoreCSources(opts, ctx.compileDirectives, dirname(path))) keptCSource(opts, kept, source);
 		}
 		for (let i = 0; i < next.length; i += 1) {
 			for (const name of cExterns.get(next[i]) ?? []) {
 				const owner = cExports.get(name);
 				if (owner != null && !next.includes(owner) && !raiserOnlyStd(owner, stdPath)) next.push(owner);
-				keptCUse(kept, name, false);
+				keptCUse(opts, kept, name, false);
 			}
 			const ctx = lookupModuleCtx(next[i]);
 			if (ctx != null) {
-				for (const source of hcrCoreCSources(ctx.compileDirectives, dirname(next[i]))) keptCSource(kept, source);
+				for (const source of hcrCoreCSources(opts, ctx.compileDirectives, dirname(next[i]))) keptCSource(opts, kept, source);
 			}
 			for (const owner of kept.owners) {
 				if (!next.includes(owner)) next.push(owner);
@@ -4187,7 +4188,7 @@ export function cmdBuildC(entryPath: string, opts: CliOptions): void {
 		icVerifyWarmDir = warmDir;
 		icVerifyDiagnostics = [];
 		icVerifyCollecting = true;
-		setRecoverableBuild(true);
+		opts.recoverable = true;
 	}
 	let status = BuildStatus.Built;
 	let stopped = false;
@@ -4202,7 +4203,7 @@ export function cmdBuildC(entryPath: string, opts: CliOptions): void {
 	}
 	icVerifyWarmDir = "";
 	icVerifyCollecting = false;
-	setRecoverableBuild(false);
+	opts.recoverable = false;
 	if (!stopped && status == BuildStatus.Stale) {
 		printError(`internal: a fresh build session reported stale state (${session.staleReason})`);
 		exit(1);
@@ -4479,6 +4480,7 @@ function reloadChangedManifests(run: WatchRun): Result<boolean, string> {
 	}
 	run.manifests = now;
 	for (const define of run.replayDefines) applyDefineSwitch(opts.defines, define);
+	opts.recoverable = true;
 	run.opts = opts;
 	run.session = watchSession();
 	const feed = run.feed;
@@ -4516,7 +4518,7 @@ function openWatch(entryPath: string, opts: CliOptions, reload: WatchOptions, en
 		}
 		feed = opened;
 	}
-	setRecoverableBuild(true);
+	opts.recoverable = true;
 	return { entryPath, opts, reload, entryArg, manifests: manifestState(entryArg), replayDefines: [], session: watchSession(), feed, replay, step: 0, changed: [], verify: env.get("MSC_IC_VERIFY") == "1", verifiedDir: "" };
 }
 
@@ -5024,7 +5026,7 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 	emitOnlyMode = opts.emitC;
 	icVerifyDump = icVerifyWarmDir != "" ? icVerifyWarmDir : env.get("MSC_IC_VERIFY_DUMP");
 	icVerifyDiagnosticsFile = session.keep ? "" : env.get("MSC_IC_VERIFY_DIAGNOSTICS");
-	initCache(opts.mode, opts.forceRebuild, trimRootList(opts));
+	initCache(opts, trimRootList(opts));
 	resetCompiledOFiles();
 	_directiveMemos = session.keep && opts.isHcr ? session.directiveMemos : null;
 	registerCoreParsers();
@@ -5050,7 +5052,7 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 	if (opts.targetOs == "solana" && opts.mode == 0) opts.mode = 1;
 	if (opts.targetOs == "solana" && !opts.emitC) {
 		if (opts.ccBinary == "") {
-			const sbfClang = resolveBpfClang();
+			const sbfClang = resolveBpfClang(opts);
 			if (sbfClang == "") {
 				printError(`--os=solana requires a clang with the ${bold("sbf")} target registered`);
 				console.log(`  System clang carries ${bold("bpf")}/${bold("bpfel")} (Linux kernel BPF) — a different ABI, not this.`);
@@ -5060,12 +5062,12 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 			}
 			opts.ccBinary = sbfClang;
 		}
-		if (resolveSbfLinker() == "") {
+		if (resolveSbfLinker(opts) == "") {
 			printError(`--os=solana requires ${bold("ld.lld")} beside the SBF clang`);
 			console.log(`  Expected it in the same platform-tools ${bold("llvm/bin")} directory.`);
 			throw new Error(BUILD_STOPPED);
 		}
-		if (resolveSbfObjcopy() == "") {
+		if (resolveSbfObjcopy(opts) == "") {
 			printError(`--os=solana requires ${bold("llvm-objcopy")} beside the SBF clang`);
 			console.log(`  Expected it in the same platform-tools ${bold("llvm/bin")} directory.`);
 			throw new Error(BUILD_STOPPED);
@@ -5107,7 +5109,7 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 		session.lastBuilt = true;
 		return BuildStatus.UpToDate;
 	}
-	requirePreparedToolchain();
+	requirePreparedToolchain(opts);
 	flowStop("graph.setup", fGraph);
 	const fReset = flowStart();
 
@@ -5125,7 +5127,7 @@ resetLiftedOps();
 	session.moduleCount = graph.loadOrder.length as int32;
 	if (opts.hcrHost && hcrHostMissesEngine(graph, config.stdPath)) {
 		printError(`${basename(entryPath)} never imports std/hcr, so nothing calls reload() and an edit would never reach the running program; import { reload } from "std/hcr" and call reload() once per pass of the main loop`);
-		stopBuild();
+		stopBuild(opts);
 	}
 
 	const projectDeps: string[] = [];
@@ -5185,7 +5187,7 @@ resetLiftedOps();
 		if (opts.genDeps) {
 			const depsDir = outDirForMode(opts.mode);
 			ensureDir(depsDir);
-			writeDepsFile(graph, entryPath, depsDir);
+			writeDepsFile(opts, graph, entryPath, depsDir);
 		}
 		session.lastBuilt = true;
 		return BuildStatus.UpToDate;
@@ -6124,15 +6126,15 @@ resetLiftedOps();
 
 		// Accumulate compiler flags (@passC). Relative -I paths resolved using same
 		// rule as @compile.
-		const resolved = resolveIncludeFlags(ctx.compilerFlags, includePaths, dirname(modPath), resolveRuntimeDir());
-		allFlags = mergeFlagsDeduped(allFlags, resolved);
+		const resolved = resolveIncludeFlags(opts, ctx.compilerFlags, includePaths, dirname(modPath), resolveRuntimeDir());
+		allFlags = mergeFlagsDeduped(opts, allFlags, resolved);
 		const sourceModule = findModule(graph, modPath);
 		if (!isUnder(modPath, config.stdPath) || hcrCore.includes(modPath)
 			|| (sourceModule != null && sourceModule.stdPrelude)) {
-			coreBaseFlags = mergeFlagsDeduped(coreBaseFlags, resolved);
+			coreBaseFlags = mergeFlagsDeduped(opts, coreBaseFlags, resolved);
 		}
 		// @passL/@link go directly to global linkState — no per-module merge
-		registerIncludePaths(resolved, includePaths);
+		registerIncludePaths(opts, resolved, includePaths);
 
 	}
 
@@ -6505,7 +6507,7 @@ resetLiftedOps();
 		for (const oFile of rtObjs) oFiles.push(oFile);
 	}
 	if (graphPreludeCtx != null && graphPreludeCtx.compileDirectives != "") {
-		const preludeObjs = processCompileDirectives(graphPreludeCtx.compileDirectives, resolveRuntimeDir(), includePaths, coreFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
+		const preludeObjs = processCompileDirectives(opts, graphPreludeCtx.compileDirectives, resolveRuntimeDir(), includePaths, coreFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
 		for (const oFile of preludeObjs) oFiles.push(oFile);
 	}
 	if (hcrImages && opts.compileEntries.length > 0) {
@@ -6960,7 +6962,7 @@ resetLiftedOps();
 		const cCode = output.code;
 		output.code = "";
 		moduleOutputs.push(output);
-		dumpForVerify(mangleModuleName(buildModuleNameRoots(), p.modPath), cCode);
+		dumpForVerify(opts, mangleModuleName(buildModuleNameRoots(), p.modPath), cCode);
 
 		const sideFlags = sideFlagsOf(p.modPath);
 		// Process @compile("foo.c") directives
@@ -6972,7 +6974,7 @@ resetLiftedOps();
 			: nativeStd ? appendFlag(allFlags, "-DMS_HCR_CORE") : sideFlags;
 		const sourceFlags = ownedBySupportRoot(dirname(p.modPath), resolveRuntimeDir()) ? nativeFlags : foreignSourceFlags(nativeFlags);
 		const fDirectives = flowStart();
-		const compileObjs = processCompileDirectives(p.ctx.compileDirectives, dirname(p.modPath), includePaths, sourceFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
+		const compileObjs = processCompileDirectives(opts, p.ctx.compileDirectives, dirname(p.modPath), includePaths, sourceFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
 		flowStop("c.directives", fDirectives);
 		moduleSlots.push(oSlots.length);
 		if (nativeCore) {
@@ -6993,7 +6995,7 @@ resetLiftedOps();
 			const emitDir = emitDirOf(opts);
 			ensureDir(emitDir);
 			const emitPath = `${emitDir}/${mangleModuleName(buildModuleNameRoots(), p.modPath)}.c`;
-			writeOutput(emitPath, cCode);
+			writeOutput(opts, emitPath, cCode);
 			printDiag(`${green("  Wrote")} ${bold(emitPath)}`);
 		} else if (recordObject != null) {
 			oSlots.push([recordObject]);
@@ -7068,16 +7070,16 @@ resetLiftedOps();
 			if (!hcrModulePaths.includes(mp)) coreModules.push(mp);
 		}
 		const coreSource = genHcrCoreDispatcher(coreModules, moduleOutputs, dynamicPlan);
-		dumpForVerify("_hcrcore", coreSource);
-		writeOutput(`${emitDir}/_hcrcore.c`, coreSource);
+		dumpForVerify(opts, "_hcrcore", coreSource);
+		writeOutput(opts, `${emitDir}/_hcrcore.c`, coreSource);
 		printDiag(`${green("  Wrote")} ${bold(`${emitDir}/_hcrcore.c`)}`);
 		for (const mp of hcrModulePaths) {
 			const output = moduleOutputFor(moduleOutputs, mp);
 			if (output == null) continue;
 			const imagePath = `${emitDir}/_hcrimage_${mangleModuleName(buildModuleNameRoots(), mp)}.c`;
 			const imageSource = genHcrImageDispatcher(output, mp == entryPath, dynamicPlan);
-			dumpForVerify(`_hcrimage_${mangleModuleName(buildModuleNameRoots(), mp)}`, imageSource);
-			writeOutput(imagePath, imageSource);
+			dumpForVerify(opts, `_hcrimage_${mangleModuleName(buildModuleNameRoots(), mp)}`, imageSource);
+			writeOutput(opts, imagePath, imageSource);
 			printDiag(`${green("  Wrote")} ${bold(imagePath)}`);
 		}
 		printDiag(success(`Emitted ${compiled + 1 + hcrModulePaths.length} C module(s)`));
@@ -7097,13 +7099,13 @@ resetLiftedOps();
 		);
 		const emitDir = emitDirOf(opts);
 		const dispPath = `${emitDir}/_dispatch.c`;
-		dumpForVerify("_dispatch", dispatcher);
-		writeOutput(dispPath, dispatcher);
+		dumpForVerify(opts, "_dispatch", dispatcher);
+		writeOutput(opts, dispPath, dispatcher);
 		printDiag(`${green("  Wrote")} ${bold(dispPath)}`);
 		printDiag(success(`Emitted ${compiled + 1} C module(s)`));
 		if (opts.genDeps) {
 			const depsDir = outDirForMode(opts.mode);
-			writeDepsFile(graph, entryPath, depsDir);
+			writeDepsFile(opts, graph, entryPath, depsDir);
 		}
 		if (opts.showTime) printTiming("emitted", t0);
 		session.lastBuilt = true;
@@ -7221,7 +7223,7 @@ resetLiftedOps();
 		if (opts.genDeps) {
 			const depsDir = outDirForMode(opts.mode);
 			ensureDir(depsDir);
-			writeDepsFile(graph, entryPath, depsDir);
+			writeDepsFile(opts, graph, entryPath, depsDir);
 		}
 		if (hcrBuildAbi != null) publishHcrBuildAbi(hcrBuildAbi, recompiledModulePaths);
 		writeProjectCache(projectDeps, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags, outputSidecars(opts, outBinary));
@@ -7271,7 +7273,7 @@ resetLiftedOps();
 			throw new Error(BUILD_STOPPED);
 		}
 	} else if (opts.targetOs == "solana") {
-		let linkRes = linkSolana(oFiles, outBinary, opts.ccBinary, opts.lto, opts.mode, opts.strip);
+		let linkRes = linkSolana(opts, oFiles, outBinary, opts.ccBinary, opts.lto, opts.mode, opts.strip);
 		if (!linkRes.ok && dispatcherSlot >= 0 && reportsSbfFrameOverflow(linkRes.error)) {
 			printDiag(`${yellow("note")}: the entry frame overflowed with MsMain inlined; rebuilding MsMain out of line`);
 			const retryJobs: ModuleCompileJob[] = [];
@@ -7287,7 +7289,7 @@ resetLiftedOps();
 			const retried = retryJobs.length > 0 ? retryJobs[0].oFile : retrySlots[0][0];
 			const stale = oSlots[dispatcherSlot][0];
 			oFiles = oFiles.map((o: string): string => o == stale ? retried : o);
-			linkRes = linkSolana(oFiles, outBinary, opts.ccBinary, opts.lto, opts.mode, opts.strip);
+			linkRes = linkSolana(opts, oFiles, outBinary, opts.ccBinary, opts.lto, opts.mode, opts.strip);
 		}
 		if (!linkRes.ok) {
 			printError(`SBF link failed ${dim(`(exit ${linkRes.error.exitCode})`)}`);
@@ -7310,7 +7312,7 @@ resetLiftedOps();
 
 	if (opts.genDeps) {
 		const depsDir = outDirForMode(opts.mode);
-		writeDepsFile(graph, entryPath, depsDir);
+		writeDepsFile(opts, graph, entryPath, depsDir);
 	}
 
 	// Reference-aligned: writeJsonBuildInstructions — persist project cache after successful build
@@ -7330,7 +7332,7 @@ resetLiftedOps();
 
 export function cmdTest(filePath: string, opts: CliOptions): void {
 	filePath = canonicalModulePath(filePath);
-	initCache(opts.mode, opts.forceRebuild, trimRootList(opts));
+	initCache(opts, trimRootList(opts));
 	resetCompiledOFiles();
 	registerCoreParsers();
 	const t0 = performance.now();
@@ -7345,7 +7347,7 @@ export function cmdTest(filePath: string, opts: CliOptions): void {
 	resolveSanitizerCC(opts);
 	setToolchainHeaderRoot(toolchainHeaderRoot(opts.ccCompiler, opts.ccBinary));
 	resolveLto(opts);
-	requirePreparedToolchain();
+	requirePreparedToolchain(opts);
 	const config = buildResolverConfig(Target.C, opts);
 // Reference parity: global hook ownership registry shared across all modules.
 // Before the graph check: enum toString ops register during checking, and this resets the op table.
@@ -7464,9 +7466,9 @@ resetLiftedOps();
 		transformedPrograms.push(nativeLowered);
 		transformedPaths.push(modPath);
 
-		const resolved = resolveIncludeFlags(ctx.compilerFlags, includePaths, dirname(modPath), resolveRuntimeDir());
-		allFlags = mergeFlagsDeduped(allFlags, resolved);
-		registerIncludePaths(resolved, includePaths);
+		const resolved = resolveIncludeFlags(opts, ctx.compilerFlags, includePaths, dirname(modPath), resolveRuntimeDir());
+		allFlags = mergeFlagsDeduped(opts, allFlags, resolved);
+		registerIncludePaths(opts, resolved, includePaths);
 	}
 
 	flowStop("phase.A", fA);
@@ -7480,7 +7482,7 @@ resetLiftedOps();
 
 	// Compile prelude @compile directives — unconditional (reference-aligned: all @compile are always built)
 	if (graphPreludeCtx != null && graphPreludeCtx.compileDirectives != "") {
-		const preludeObjs = processCompileDirectives(graphPreludeCtx.compileDirectives, resolveRuntimeDir(), includePaths, allFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
+		const preludeObjs = processCompileDirectives(opts, graphPreludeCtx.compileDirectives, resolveRuntimeDir(), includePaths, allFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
 		for (const oFile of preludeObjs) oFiles.push(oFile);
 	}
 	for (const oFile of compileNamedSources(opts, dirname(filePath), includePaths, allFlags)) oFiles.push(oFile);
@@ -7540,7 +7542,7 @@ resetLiftedOps();
 		const cCode = output.code;
 		output.code = "";
 
-		const compileObjs = processCompileDirectives(p.ctx.compileDirectives, dirname(p.modPath), includePaths, allFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
+		const compileObjs = processCompileDirectives(opts, p.ctx.compileDirectives, dirname(p.modPath), includePaths, allFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
 		oSlots.push(compileObjs);
 
 		let testModFlags = appendFlag(allFlags, quoteCcArg(`-iquote${dirname(p.modPath)}`));
@@ -7973,17 +7975,17 @@ function dropUntestedTestDecls(graph: ModuleGraph, tested: string[]): void {
 	}
 }
 
-function listedTests(file: string): ListedTest[] {
+function listedTests(opts: CliOptions, file: string): ListedTest[] {
 	const text = readFile(file);
 	if (!text.ok) {
 		printError(`--tests-skip-from: cannot read ${file}: ${text.error.message}`);
-		stopBuild();
+		stopBuild(opts);
 		return [];
 	}
 	const listed = parseListedTests(text.value);
 	if (!listed.ok) {
 		printError(`${file}: ${listed.error}`);
-		stopBuild();
+		stopBuild(opts);
 		return [];
 	}
 	return listed.value;
@@ -8002,8 +8004,8 @@ function dropTestDecls(graph: ModuleGraph, drops: (path: string, name: string) =
 	}
 }
 
-function dropListedTestDecls(graph: ModuleGraph, file: string): void {
-	const listed = listedTests(file);
+function dropListedTestDecls(opts: CliOptions, graph: ModuleGraph, file: string): void {
+	const listed = listedTests(opts, file);
 	dropTestDecls(graph, (path: string, name: string): boolean => skipsListedTest(listed, path, name));
 	for (const line of listedTestsReport(listed, file)) console.log(line);
 }
@@ -8119,7 +8121,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		layout.outRelOf.set(file, outRel);
 	}
 
-	checkJsTreeOutputs(layout, declarations, sourceDeclarations,
+	checkJsTreeOutputs(opts, layout, declarations, sourceDeclarations,
 		sourceDeclarationPackage, opts.sourcemap);
 
 	// Export-name surface per module — jsMultiFileName keys public naming off
@@ -8191,7 +8193,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		bound = `${bound}export { ${boundNames.join(", ")} };\n`;
 		boundCode = bound;
 		ensureDir(dirname(`${outRoot}/${placedBoundRel}`));
-		writeOutput(`${outRoot}/${placedBoundRel}`, bound);
+		writeOutput(opts, `${outRoot}/${placedBoundRel}`, bound);
 	}
 
 	const fileKeys: string[] = [];
@@ -8368,25 +8370,25 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 			const mapName = `${basename(outPath)}.map`;
 			const smap = fileResults[fi].smap;
 			const stdIgnored = ignoredFileIndexes(smap, (p: string): boolean => stdRoot != "" && p.startsWith(stdRoot));
-			writeOutput(`${outPath}.map`, toSourceMapJson(smap, basename(outPath), mapDirOf(outPath), readSourceText, stdIgnored));
+			writeOutput(opts, `${outPath}.map`, toSourceMapJson(smap, basename(outPath), mapDirOf(outPath), readSourceText, stdIgnored));
 			code = `${code}\n//# sourceMappingURL=${mapName}\n`;
 		}
-		writeOutput(outPath, code);
+		writeOutput(opts, outPath, code);
 	}
 	if (boundClassImports.length > 0) {
 		let head = "";
 		for (const c of boundClassImports) {
 			head = `${head}import { ${c[1]} as ${c[2]} } from "${relSpecBetween(placedBoundRel, layout.outRelOf.get(c[0])!)}";\n`;
 		}
-		writeOutput(`${outRoot}/${placedBoundRel}`, head + boundCode);
+		writeOutput(opts, `${outRoot}/${placedBoundRel}`, head + boundCode);
 	}
 
 	const outRels: string[] = [];
 	for (const mp of unitPaths) { outRels.push(layout.outRelOf.get(mp) ?? ""); }
-	publishJsDeclarations(outRoot, declarations);
-	publishJsDeclarations(outRoot, sourceDeclarations);
+	publishJsDeclarations(opts, outRoot, declarations);
+	publishJsDeclarations(opts, outRoot, sourceDeclarations);
 	if (sourceDeclarationPackage != "") {
-		publishJsDeclarations(outRoot, [{ sourcePath: "", outRel: sourceDeclarationPackage, text: '{"type":"module"}\n' }]);
+		publishJsDeclarations(opts, outRoot, [{ sourcePath: "", outRel: sourceDeclarationPackage, text: '{"type":"module"}\n' }]);
 	}
 	resetProgramActorsJs();
 	return { outRoot, entries, sourceDeclarations, sourceDeclarationRoot, sourceDeclarationPackage, modulePaths: unitPaths, moduleOutRels: outRels, instanceOwners, instanceOutRels, declarations, dependencies, testNames: moduleTestNames, testFuncs: moduleTestFuncs };
@@ -8503,9 +8505,9 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 
 	const harnessRel = "_test/harness.js";
 	ensureDir(`${tree.outRoot}/_test`);
-	writeOutput(`${tree.outRoot}/${harnessRel}`, jsTestHarnessSource());
+	writeOutput(opts, `${tree.outRoot}/${harnessRel}`, jsTestHarnessSource());
 
-	const listed = opts.testsSkipFrom != "" ? listedTests(opts.testsSkipFrom) : [];
+	const listed = opts.testsSkipFrom != "" ? listedTests(opts, opts.testsSkipFrom) : [];
 	const filters = testFilters(opts.testsFilters);
 	const pkg = entryPackage(filePath, runtimeStdPath());
 	let entries = "";
@@ -8530,7 +8532,7 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 	}
 	for (const line of unmatchedTestFilters(filters)) console.log(line);
 	const mainSrc = `import { run } from "./harness.js";\nawait run([\n${entries}]);\n`;
-	writeOutput(`${tree.outRoot}/_test/main.js`, mainSrc);
+	writeOutput(opts, `${tree.outRoot}/_test/main.js`, mainSrc);
 
 	if (opts.showTime) printTiming("compiled", t0);
 
@@ -9150,7 +9152,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 		if (hook != null) hook("", { message: e.message, line: e.line, column: e.column, severity });
 		else printDiag(`${e.fatal ? red("raiser error") : yellow("raiser warning")}: ${e.message} at ${e.line}:${e.column}`);
 	}
-	if (refused > 0) stopBuild();
+	if (refused > 0) stopBuild(opts);
 	if (demands.length > 0) loadNativeBridges(demands, unitPaths, unitCtxs, opts);
 	return raiserMod!;
 }
@@ -9221,7 +9223,7 @@ function quotedFlag(flag: string): string {
 
 function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: CheckerContext[], opts: CliOptions): void {
 	resolveCC(opts, stampMemoRoot());
-	requirePreparedToolchain();
+	requirePreparedToolchain(opts);
 	const root = resolveRuntimeDir();
 	const includes: string[] = [];
 	const sources: string[] = [];
@@ -9236,7 +9238,7 @@ function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: Che
 		const ctx = unitCtxs[at];
 		const dir = dirname(modPath);
 		flags.push(quotedFlag(`-I${dir}`));
-		const passC = resolveIncludeFlags(ctx.compilerFlags, new HashSet<string>(), dir, root);
+		const passC = resolveIncludeFlags(opts, ctx.compilerFlags, new HashSet<string>(), dir, root);
 		if (passC != "" && !flags.includes(passC)) flags.push(passC);
 		for (const header of ctx.includeDirectives.split("\n")) {
 			if (header == "") continue;
@@ -9246,7 +9248,7 @@ function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: Che
 		for (const entry of ctx.compileDirectives.split("\n")) {
 			if (entry == "") continue;
 			const tab = entry.indexOf("\t");
-			const source = resolveCompileSource(tab < 0 ? entry : entry.slice(0, tab), dir, new HashSet<string>(), root);
+			const source = resolveCompileSource(opts, tab < 0 ? entry : entry.slice(0, tab), dir, new HashSet<string>(), root);
 			if (sources.includes(source)) continue;
 			sources.push(source);
 			if (tab >= 0) flags.push(entry.slice(tab + 1));
@@ -9268,25 +9270,25 @@ function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: Che
 		const staged = writeTmp(lib, "");
 		if (staged == "") {
 			printDiag(`${red("raiser error")}: cannot create a temp file beside ${lib}`);
-			stopBuild();
+			stopBuild(opts);
 		}
 		let ccFlags = `${flags.join(" ")} ${opts.passC} ${opts.passL}`;
 		for (const source of sources) ccFlags = ccFlags + " " + quotedFlag(source);
 		const built = compileC(cFile, staged, ccFlags, opts.mode == MODE_DANGER ? MODE_DANGER : MODE_RELEASE, opts.ccCompiler, opts.ccBinary, opts.targetOs);
 		if (!built.ok) {
 			printDiag(`${red("raiser error")}: cannot build the native bridges of ${demands.map((d) => `'${d.nativeName}'`).join(", ")}: ${built.error.message}\n${built.error.errorOutput}`);
-			stopBuild();
+			stopBuild(opts);
 		}
 		const moved = rename(staged, lib);
 		if (!moved.ok && !exists(lib)) {
 			printDiag(`${red("raiser error")}: cannot place the native bridge library at ${lib}: ${moved.error.message}`);
-			stopBuild();
+			stopBuild(opts);
 		}
 	}
 	const refusal = loadBridgeLibrary(lib);
 	if (refusal != null) {
 		printDiag(`${red("raiser error")}: ${refusal}`);
-		stopBuild();
+		stopBuild(opts);
 	}
 }
 

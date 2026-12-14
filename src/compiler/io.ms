@@ -6,6 +6,7 @@ import { writeTmp, copyTmp } from "../utils/stampDirs";
 import { error, dim } from "../utils/color";
 import { tmpDir } from "../utils/path";
 import { msModuleExtensions, stripMsModuleExtension } from "../module/resolver";
+import { CliOptions } from "./options";
 
 
 export function printTiming(label: string, t0: float64): void {
@@ -102,14 +103,8 @@ export function soSuffix(): string {
 }
 
 export const BUILD_STOPPED = "msc: build stopped";
-let _recoverableBuild = false;
-
-export function setRecoverableBuild(on: boolean): void {
-	_recoverableBuild = on;
-}
-
-export function stopBuild(): void {
-	if (_recoverableBuild) throw new Error(BUILD_STOPPED);
+export function stopBuild(opts: CliOptions): void {
+	if (opts.recoverable) throw new Error(BUILD_STOPPED);
 	exit(1);
 }
 
@@ -129,11 +124,11 @@ export function readSource(filePath: string): string {
 	return result.value;
 }
 
-export function writeOutput(filePath: string, content: string): void {
+export function writeOutput(opts: CliOptions, filePath: string, content: string): void {
 	const result = writeFile(filePath, content);
 	if (!result.ok) {
 		console.log(error("error") + ": " + result.error.message);
-		stopBuild();
+		stopBuild(opts);
 	}
 }
 

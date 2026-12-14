@@ -1,5 +1,5 @@
 import { compileRaiser, compileRaiserChunks, runRaiser } from "../../compiler/compile";
-import { newCliOptions } from "../../compiler/options";
+import { CliOptions, newCliOptions } from "../../compiler/options";
 import { createBuildSession, BuildSession, CompileArena } from "../../compiler/buildSession";
 import { RaiserBuiltChunks, linkRaiserChunks } from "../../codegen/raiser/chunks";
 import { encodeRaiserChunk, encodeRaiserProgram } from "../../raiser/chunk";
@@ -8,7 +8,7 @@ import { KeyedOp } from "../../codegen/c/types";
 import { Symbol, Type } from "../../ast/node";
 import { mkdirExclusive, ensureDir, removeAll, writeFile, readFile } from "std/fs";
 import { tmpDir } from "std/os";
-import { setRecoverableBuild, BUILD_STOPPED } from "../../compiler/io";
+import { BUILD_STOPPED } from "../../compiler/io";
 import { flowsEnable, flowRowsText } from "../../compiler/flows";
 import { checkSettledRaises } from "../../checker/raises";
 
@@ -311,8 +311,8 @@ function changed(before: Encoded, after: Encoded): string {
 	return out.join(",");
 }
 
-function chunksOf(entry: string, session: BuildSession = createBuildSession(true)): Encoded {
-	return encoded(compileRaiserChunks(entry, newCliOptions(), session));
+function chunksOf(entry: string, session: BuildSession = createBuildSession(true), opts: CliOptions = newCliOptions()): Encoded {
+	return encoded(compileRaiserChunks(entry, opts, session));
 }
 
 function bothWays(files: string[][]): string {
@@ -527,13 +527,12 @@ test "a compile the lowering refuses leaves the session's next compile the same 
 		chunksOf(entry, session);
 		writeFile(entry, REGISTRY_MAIN + REFUSED_WHILE_LOWERING);
 		let stopped = "compiled";
-		setRecoverableBuild(true);
+		const opts = newCliOptions();
+		opts.recoverable = true;
 		try {
-			chunksOf(entry, session);
+			chunksOf(entry, session, opts);
 		} catch (e) {
 			stopped = e.message;
-		} finally {
-			setRecoverableBuild(false);
 		}
 		assert stopped == BUILD_STOPPED, stopped;
 		writeFile(entry, REGISTRY_MAIN);

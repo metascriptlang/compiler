@@ -23,7 +23,7 @@ import { writeFile, ensureDir, exists, readDir, remove, removeAll, readFileBytes
 import { join, dirname, basename } from "std/fs/path";
 import { writeStderr } from "std/io";
 import { CliOptions, CC_PREPARED, MODE_DEBUG, MODE_DANGER, MODE_RELEASE, DEBUG_UB_CHECKS, debugUbChecks, buildCpu, namesTarget, newCliOptions, applyArgs } from "./options";
-import { renameReplace, atomicWriteFile, stopBuild, setRecoverableBuild, BUILD_STOPPED, exeSuffix } from "./io";
+import { renameReplace, atomicWriteFile, stopBuild, BUILD_STOPPED, exeSuffix } from "./io";
 import { writeTmp } from "../utils/stampDirs";
 import { resolveRuntimeDir } from "../utils/path";
 import { bundledNativeTool } from "./toolchain";
@@ -131,7 +131,7 @@ function cachedPlatformToolsClang(): string {
 	return best;
 }
 
-export function resolveBpfClang(): string {
+export function resolveBpfClang(opts: CliOptions): string {
 	if (_sbfClangChecked) return _sbfClang;
 
 	const override = env.get("MSC_SBF_CLANG");
@@ -140,7 +140,7 @@ export function resolveBpfClang(): string {
 		if (refusal != "") {
 			writeStderr(`error: MSC_SBF_CLANG=${override} ${refusal}.\n`);
 			writeStderr("  → point it at the clang in a platform-tools llvm/bin, or unset it to search ~/.cache/solana and PATH.\n");
-			stopBuild();
+			stopBuild(opts);
 		}
 		_sbfClangChecked = true;
 		_sbfClang = override;
@@ -165,16 +165,16 @@ export function resolveBpfClang(): string {
 // `ld.lld` from the same LLVM bin/ as the resolved clang. Deliberately not a
 // PATH lookup: a system ld.lld is a different LLVM version than the clang that
 // produced the objects, and platform-tools always ships the pair together.
-export function resolveSbfLinker(): string {
-	return sbfToolBesideClang("ld.lld");
+export function resolveSbfLinker(opts: CliOptions): string {
+	return sbfToolBesideClang(opts, "ld.lld");
 }
 
-export function resolveSbfObjcopy(): string {
-	return sbfToolBesideClang("llvm-objcopy");
+export function resolveSbfObjcopy(opts: CliOptions): string {
+	return sbfToolBesideClang(opts, "llvm-objcopy");
 }
 
-function sbfToolBesideClang(tool: string): string {
-	const clang = resolveBpfClang();
+function sbfToolBesideClang(opts: CliOptions, tool: string): string {
+	const clang = resolveBpfClang(opts);
 	if (clang == "") return "";
 	const path = join(dirname(clang), `${tool}${exeSuffix()}`);
 	if (exists(path)) return path;
@@ -225,8 +225,8 @@ SECTIONS
 }
 `;
 
-function sbfCompilerBuiltins(): string {
-	const clang = resolveBpfClang();
+function sbfCompilerBuiltins(opts: CliOptions): string {
+	const clang = resolveBpfClang(opts);
 	if (clang == "") return "";
 	const libDir = join(dirname(dirname(dirname(clang))), `rust/lib/rustlib/${SBF_TARGET}/lib`);
 	if (!exists(libDir)) return "";
@@ -247,8 +247,8 @@ function sbfCompilerBuiltins(): string {
 // The deploy artifact is the linked file passed through `llvm-objcopy --strip-all`, as
 // `cargo build-sbf` does; the unstripped link stays beside it as `<out>.debug`, the name
 // `cargo build-sbf --debug` gives its copy, unless `strip` asks for none.
-export function linkSolana(oFiles: string[], outBinary: string, clang: string, lto: string, mode: number, strip: boolean): Result<void, ProcessError> {
-	const lld = resolveSbfLinker();
+export function linkSolana(opts: CliOptions, oFiles: string[], outBinary: string, clang: string, lto: string, mode: number, strip: boolean): Result<void, ProcessError> {
+	const lld = resolveSbfLinker(opts);
 	if (lld == "") {
 		return Result.err({
 			kind: ProcessErrorKind.NotFound,
@@ -280,7 +280,7 @@ export function linkSolana(oFiles: string[], outBinary: string, clang: string, l
 			message: `cannot write linker script ${scriptPath}`,
 		});
 	}
-	const objcopy = resolveSbfObjcopy();
+	const objcopy = resolveSbfObjcopy(opts);
 	if (objcopy == "") {
 		return Result.err({
 			kind: ProcessErrorKind.NotFound,
@@ -309,7 +309,7 @@ export function linkSolana(oFiles: string[], outBinary: string, clang: string, l
 		unstripped,
 	];
 	for (const oFile of inputs) args.push(oFile);
-	const builtins = sbfCompilerBuiltins();
+	const builtins = sbfCompilerBuiltins(opts);
 	if (builtins != "") args.push(builtins);
 	const r = execFileCapture(lld, args);
 	if (!r.ok) return Result.err(r.error);
@@ -604,7 +604,7 @@ export function resolveLto(opts: CliOptions): void {
 		if (opts.lto != "" && opts.lto != "off") {
 			writeStderr(`error: --lto=${opts.lto} cannot build a static library: its archive holds native objects a host's linker reads and the library renames.\n`);
 			writeStderr("  → drop --lto.\n");
-			stopBuild();
+			stopBuild(opts);
 		}
 		opts.lto = "off";
 		return;
@@ -626,7 +626,7 @@ export function resolveLto(opts: CliOptions): void {
 		const hint = mac ? "re-run with --cc=clang, or drop --lto" : "drop --lto";
 		writeStderr(`error: ${ccName} cannot link with LTO targeting ${opts.targetOs}.\n`);
 		writeStderr(`  → ${hint}.\n`);
-		stopBuild();
+		stopBuild(opts);
 	}
 }
 
@@ -652,13 +652,13 @@ export function resolveSanitizerCC(opts: CliOptions): void {
 	const gap = wasmSanitizerGap(opts);
 	if (gap != "") {
 		writeStderr(`error: ${gap}\n`);
-		stopBuild();
+		stopBuild(opts);
 	}
 	if (!opts.sanitize.split(",").includes("thread")) return;
 	if (!tsanBroken(getCompilerName(opts.ccCompiler, opts.ccBinary), opts.targetOs)) return;
 	writeStderr(`error: zig cc cannot run --sanitize=thread targeting ${opts.targetOs}.\n`);
 	writeStderr(`  → build without --cc=zig, or drop --sanitize=thread.\n`);
-	stopBuild();
+	stopBuild(opts);
 }
 
 // -- LTO strategy flags --
@@ -2351,14 +2351,14 @@ test "an MSC_SBF_CLANG that cannot run stops the build instead of falling throug
 	const saved = env.get("MSC_SBF_CLANG");
 	env.set("MSC_SBF_CLANG", "/nonexistent/clang");
 	_sbfClangChecked = false;
-	setRecoverableBuild(true);
+	const opts = newCliOptions();
+	opts.recoverable = true;
 	let stopped = false;
 	try {
-		resolveBpfClang();
+		resolveBpfClang(opts);
 	} catch (e) {
 		stopped = e.message == BUILD_STOPPED;
 	}
-	setRecoverableBuild(false);
 	env.set("MSC_SBF_CLANG", saved);
 	assert stopped;
 }

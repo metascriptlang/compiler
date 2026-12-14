@@ -8,7 +8,7 @@ import { LoadError, LoadErrorKind, LoadedArtifact, LoadedRun, runSavedProgram, r
 import { RaiserRegistry } from "../raiser/registry";
 import { ensureHostTableLoaded, compileHostRoutines } from "../compiler/meta/hostTable";
 import { Uint8Array } from "std/core/typed/core";
-import { setRecoverableBuild, BUILD_STOPPED } from "../compiler/io";
+import { BUILD_STOPPED } from "../compiler/io";
 import { CliOptions, ProjectOverlay, Target, applyProjectConfig, newCliOptions, seedOptionDefines, targetOsNamed } from "../compiler/options";
 import { DefineTable, defineIdentity, defineSymbol, definedValue, seedProjectDir } from "../compiler/defines";
 import { getParserDefines, setParserDefines } from "../parser/context";
@@ -334,7 +334,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	interp.opts.structuredErrorHook = (file: string, e: ModuleError): void => {
 		diagnostics.push({ file, line: e.line, column: e.column, message: e.message, severity: e.severity });
 	};
-	setRecoverableBuild(true);
+	interp.opts.recoverable = true;
 	let compiled: RaiserModule | null = null;
 	const loaded: string[] = [];
 	const reads: string[] = [];
@@ -344,7 +344,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	} catch (e) {
 		endedBuild(interp, path, e, heard, diagnostics);
 	}
-	setRecoverableBuild(false);
+	interp.opts.recoverable = false;
 	interp.opts.structuredErrorHook = null;
 	if (compiled == null) return Result.err(diagnostics);
 
@@ -383,7 +383,7 @@ function saveFrom(interp: Interpreter, entryPath: string, stopRequested: (() => 
 	interp.opts.structuredErrorHook = (file: string, e: ModuleError): void => {
 		diagnostics.push({ file, line: e.line, column: e.column, message: e.message, severity: e.severity });
 	};
-	setRecoverableBuild(true);
+	interp.opts.recoverable = true;
 	let bytes: uint8[] | null = null;
 	const viaChunks = interp.opts.viaChunks;
 	const loaded: string[] = [];
@@ -405,7 +405,7 @@ function saveFrom(interp: Interpreter, entryPath: string, stopRequested: (() => 
 		endedBuild(interp, entryPath, e, heard, diagnostics);
 	}
 	interp.opts.viaChunks = viaChunks;
-	setRecoverableBuild(false);
+	interp.opts.recoverable = false;
 	interp.opts.structuredErrorHook = null;
 	if (bytes == null) return Result.err(diagnostics);
 	interp.inputs = buildInputs(interp, loaded, reads);

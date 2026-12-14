@@ -1,5 +1,5 @@
 import { compileRaiser } from "../../compiler/compile";
-import { setRecoverableBuild, BUILD_STOPPED } from "../../compiler/io";
+import { BUILD_STOPPED } from "../../compiler/io";
 import { ModuleError } from "../../module/graph";
 import { CliOptions, newCliOptions } from "../../compiler/options";
 import { RaiserModule, RaiserFunction } from "../../raiser/module";
@@ -259,7 +259,7 @@ function refusedWith(source: string): string {
 	const refusals: string[] = [];
 	const opts = newCliOptions();
 	opts.structuredErrorHook = (path: string, e: ModuleError): void => { refusals.push(e.message); };
-	setRecoverableBuild(true);
+	opts.recoverable = true;
 	try {
 		compiled(source, opts);
 		return "compiled";
@@ -267,7 +267,6 @@ function refusedWith(source: string): string {
 		if (e.message != BUILD_STOPPED) throw e;
 		return refusals.join("; ");
 	} finally {
-		setRecoverableBuild(false);
 	}
 }
 

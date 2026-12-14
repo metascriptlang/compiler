@@ -1,6 +1,6 @@
 // MetaScript Compiler — managed C toolchain provisioning (locate + install Zig).
 
-import { stopBuild, setRecoverableBuild, atomicWriteFile } from "./io";
+import { stopBuild, atomicWriteFile } from "./io";
 import { exec, execFileCapture, env, platform, arch, cwd, cmdExists } from "std/process";
 import { exists, ensureDir, remove, readFile, readDir, realpath, isDir, isExecutable, rmdir, rename, changeStamp, changedTime, modifiedTime, writeFile, removeAll, symlink, readFileBytes } from "std/fs";
 import { quoteCcArg } from "../utils/commandLine";
@@ -798,11 +798,11 @@ function verifySelectedToolchain(): string {
 	return "";
 }
 
-export function requirePreparedToolchain(): void {
+export function requirePreparedToolchain(opts: CliOptions): void {
 	const error = verifySelectedToolchain();
 	if (error != "") {
 		eprintln(`error: ${error}`);
-		stopBuild();
+		stopBuild(opts);
 	}
 }
 
@@ -1582,7 +1582,7 @@ function selectZig(opts: CliOptions): void {
 		return;
 	}
 	const zig = ensureZig(opts.autoYes);
-	if (zig == "") stopBuild();
+	if (zig == "") stopBuild(opts);
 	opts.ccBinary = `${quoteCcArg(zig)} cc`;
 }
 
@@ -1621,7 +1621,7 @@ function resolveCCIn(opts: CliOptions, stampRoot: string, compilerRoot: string, 
 	const selected: Result<void, string> = native.ok ? selectNativeToolchain(opts, native.value, stampRoot) : Result.err(native.error);
 	if (!selected.ok) {
 		eprintln(`error: ${selected.error}`);
-		stopBuild();
+		stopBuild(opts);
 	}
 	opts.ccCompiler = CC_PREPARED;
 }
@@ -1791,14 +1791,13 @@ test "an adjacent bundle builds by default the target it carries, and refuses a 
 	const wasm = linuxOptions();
 	wasm.targetOs = "wasm";
 	wasm.cpuTarget = "wasm32";
-	setRecoverableBuild(true);
+	wasm.recoverable = true;
 	let stopped = false;
 	try {
 		resolveCCIn(wasm, "", root, "");
 	} catch (error) {
 		stopped = true;
 	}
-	setRecoverableBuild(false);
 	env.set("HOME", home);
 	unpin(pinned);
 	assert stopped;

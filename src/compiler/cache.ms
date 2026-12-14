@@ -13,13 +13,14 @@
 //   writeJsonBuildInstructions   → writeProjectCache
 //   BuildCache                   → project cache file (key=value format)
 
-import { env, platform, argv, cwd, execFileCapture, execFileResult, findOnPath } from "std/process";
+import { env, exit, platform, argv, cwd, execFileCapture, execFileResult, findOnPath } from "std/process";
 import { exists, isDir, readFile, readFileBytes, writeFile, writeFileBytes, fileSize, modifiedTime, changedTime, changeStamp, remove, removeAll, readDir, realpath } from "std/fs";
 import { join, dirname, basename, normalize, isAbsolute } from "std/fs/path";
 import { resolveRuntimeDir, resolveArgv0 } from "../utils/path";
 import { localCacheDir, globalCacheRoot, stampMemoRoot } from "../utils/cachePaths";
 import { collectStaleEntries, collectStaleFlatEntries, markUsed, nowSeconds, copyTmp, publishRows, checkedRowPayload } from "../utils/stampDirs";
 import { ensureDir, atomicWriteFile, atomicCopyFile, renameReplace, stopBuild } from "./io";
+import { CliOptions } from "./options";
 import { stepStoreRoot, storedOutput, storeScratch, storePublish, collectStepStore } from "./build/store";
 import { getCompilerName, compilerInvocation, objectCompileKey, objectCompileArgsKey, objectCompileArgs, objectSearchDirs, buildPch, installedBundleClang, prefixMapsByToken } from "./cc";
 import { hashContent, hashBytesContent, collectFilesSorted } from "../utils/contentHash";
@@ -255,14 +256,14 @@ let _compileTimeProcessRan = false;
 
 // Initialize cache with build mode and force flag. Must be called before any cache operations.
 // Reference-aligned: cacheSuffix (_d/_r), optForceFullMake (force bypass).
-export function initCache(mode: number, forceRebuild: boolean, trimRoots: string[] = []): void {
+export function initCache(opts: CliOptions, trimRoots: string[] = []): void {
 	_stemRoots = stemRootsOf(trimRoots);
 	_projectInputKey = "";
 	_projectInputHashes = [];
-	_cacheDir = localCacheDir(mode >= 1);
+	_cacheDir = localCacheDir(opts.mode >= 1);
 	ensureDir(_cacheDir);
-	ensureLocalSchema();
-	_forceRebuild = forceRebuild;
+	if (!ensureLocalSchema()) stopBuild(opts);
+	_forceRebuild = opts.forceRebuild;
 	_nativeProjectDeps = [];
 	_nativeProjectDepSet = new HashSet<string>();
 	_queryRecordDeps = [];
@@ -283,7 +284,7 @@ function getCacheDir(): string {
 	if (_cacheDir != "") return _cacheDir;
 	_cacheDir = localCacheDir();
 	ensureDir(_cacheDir);
-	ensureLocalSchema();
+	if (!ensureLocalSchema()) exit(1);
 	return _cacheDir;
 }
 
@@ -574,13 +575,11 @@ export function stableCFileFp(modPath: string, fp: string): string {
 	return `${getCacheDir()}/${cacheStem(modPath)}.${fpKey(fp)}.c`;
 }
 
-function ensureLocalSchema(): void {
+function ensureLocalSchema(): boolean {
 	const marker = `${getCacheDir()}/.schema-fpkey`;
-	if (exists(marker)) return;
-	if (!atomicWriteFile(marker, "v1")) {
-		console.log(`error: cannot initialize local cache marker: ${marker}`);
-		stopBuild();
-	}
+	if (exists(marker) || atomicWriteFile(marker, "v1")) return true;
+	console.log(`error: cannot initialize local cache marker: ${marker}`);
+	return false;
 }
 
 export function fullCompileCmd(ccOption: number, mode: number, extraFlags: string, ccBinary: string, isCpp: boolean = false): string {

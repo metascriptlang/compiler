@@ -1,5 +1,5 @@
 import { compileRaiser, runRaiser } from "../../compiler/compile";
-import { setRecoverableBuild, BUILD_STOPPED } from "../../compiler/io";
+import { BUILD_STOPPED } from "../../compiler/io";
 import { ModuleError } from "../../module/graph";
 import { newCliOptions } from "../../compiler/options";
 import { registerNetworkHosts, eachNetworkRoutine } from "../../raiser/hostTable";
@@ -93,7 +93,7 @@ function raiserPrints(source: string): string {
 		const refusals: string[] = [];
 		const opts = newCliOptions();
 		opts.structuredErrorHook = (path: string, e: ModuleError): void => { refusals.push(e.message); };
-		setRecoverableBuild(true);
+		opts.recoverable = true;
 		try {
 			const printed: string[] = [];
 			const ctx = runRaiser(compileRaiser(file, opts), [file], (text: string): void => { printed.push(text); }, false);
@@ -102,7 +102,6 @@ function raiserPrints(source: string): string {
 			if (e.message != BUILD_STOPPED) throw e;
 			return `compile refused: ${refusals.join("; ")}`;
 		} finally {
-			setRecoverableBuild(false);
 		}
 	});
 }

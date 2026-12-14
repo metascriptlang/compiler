@@ -63,7 +63,7 @@ export function cmdCompilerTool(opts: CliOptions): int32 {
 	opts.mode = MODE_RELEASE;
 	resolveCC(opts, stampMemoRoot());
 	if (opts.ccCompiler != CC_PREPARED) return fail(`msc ${tool} runs the prepared toolchain bundle, which does not build --os=${opts.targetOs}`);
-	requirePreparedToolchain();
+	requirePreparedToolchain(opts);
 	if (tool == "ar") {
 		const ar = bundledNativeTool("llvm-ar");
 		if (ar == "") return fail("the prepared toolchain bundle ships no llvm-ar");

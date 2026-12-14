@@ -172,7 +172,7 @@ function fmtFile(filePath: string, opts: CliOptions, fmtCfg: FmtSection): boolea
 		console.log(red("Unformatted") + " " + path(filePath));
 		return false;
 	}
-	writeOutput(filePath, formatted);
+	writeOutput(opts, filePath, formatted);
 	console.log(success("Formatted") + " " + path(filePath));
 	return true;
 }
@@ -217,15 +217,15 @@ export function cmdFmt(paths: string[], opts: CliOptions, fmtCfg: FmtSection): v
 
 // -- init --
 
-export function cmdInit(name: string): void {
+export function cmdInit(opts: CliOptions, name: string): void {
 	if (name == "") name = ".";
 	ensureDir(name == "." ? "src" : name + "/src");
 	const buildPath = name + "/build.ms";
 	const srcPath = name + "/src/index.ms";
 	const buildContent = "import { executable, path } from \"std/build\";\nexport default executable({ entry: path(\"src/index.ms\") });\n";
 	const srcContent = "function main(): void {\n\tconsole.log(\"hello, metascript!\");\n}\n\nmain();\n";
-	writeOutput(buildPath, buildContent);
-	writeOutput(srcPath, srcContent);
+	writeOutput(opts, buildPath, buildContent);
+	writeOutput(opts, srcPath, srcContent);
 	console.log(success("Created") + " project in " + bold(name));
 	console.log(dim("  " + buildPath));
 	console.log(dim("  " + srcPath));

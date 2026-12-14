@@ -1,7 +1,7 @@
 import { compileRaiser, compileRaiserChunks, runRaiser } from "../../compiler/compile";
 import { linkRaiserChunks } from "../../codegen/raiser/chunks";
 import { RaiserModule } from "../../raiser/module";
-import { setRecoverableBuild, BUILD_STOPPED } from "../../compiler/io";
+import { BUILD_STOPPED } from "../../compiler/io";
 import { ModuleError } from "../../module/graph";
 import { CliOptions, newCliOptions } from "../../compiler/options";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
@@ -26,7 +26,7 @@ function raiserPrintsFiles(source: string, defs: string, chunked: boolean): stri
 	const refusals: string[] = [];
 	const opts = newCliOptions();
 	opts.structuredErrorHook = (path: string, e: ModuleError): void => { refusals.push(e.message); };
-	setRecoverableBuild(true);
+	opts.recoverable = true;
 	try {
 		const printed: string[] = [];
 		const mod: RaiserModule = chunked ? linkedChunks(file, opts) : compileRaiser(file, opts);
@@ -36,7 +36,6 @@ function raiserPrintsFiles(source: string, defs: string, chunked: boolean): stri
 		if (e.message != BUILD_STOPPED) return `compile refused: ${e.message}`;
 		return `compile refused: ${refusals.join("; ")}`;
 	} finally {
-		setRecoverableBuild(false);
 		removeAll(dir);
 	}
 }
