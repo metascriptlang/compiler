@@ -8924,6 +8924,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 			fresh.arena = reuse.session.lowering;
 			fresh.instances = byOwner!.get(unitPaths[i]) ?? [];
 			fresh.ops = opsFrom(opsAt);
+			if (earlier != null) for (const op of fresh.ops) if (earlier.ops.some((o: KeyedOp): boolean => o.sym === op.sym)) fresh.arena!.symbols.push(op.sym);
 			fresh.offers = publishedOffers(unitPaths[i]);
 			for (const [key, body] of inlining.leaves) {
 				if (leavesBefore.has(key)) continue;
