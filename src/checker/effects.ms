@@ -83,6 +83,9 @@ let startsByModule = new HashMap<string, boolean>();
 let cycles = new HashMap<string, string[]>();
 let freshConsts = new HashMap<Symbol, boolean>();
 let pidConsts = new HashMap<Symbol, boolean>();
+let initHorizon = "";
+let initWalks = new HashMap<string, WalkCaches>();
+let loadPositions = new HashMap<string, int32>();
 let heldCalled = new HashMap<Node, string[]>();
 let heldQuiet = new HashMap<Node, string[]>();
 let heldOpen: HeldSlot[] = [];
@@ -362,33 +365,124 @@ export function settleDeferredChecksSince(ctx: CheckerContext, mark: int32): voi
 }
 
 function forgetModuleWalks(): void {
-	sideTable = emptyTable();
-	spawnTable = emptyTable();
-	actorReachTable = emptyTable();
-	elsewhereTable = emptyTable();
-	suspendTable = emptyTable();
-	sharedConstTable = emptyTable();
-	startTable = emptyTable();
-	throwTable = emptyTable();
-	runsJsTable = emptyTable();
-	startsByModule = new HashMap<string, boolean>();
+	swapWalkCaches(emptyWalkCaches());
 	cycles = new HashMap<string, string[]>();
 	freshConsts = new HashMap<Symbol, boolean>();
 	pidConsts = new HashMap<Symbol, boolean>();
-	heldCalled = new HashMap<Node, string[]>();
-	heldQuiet = new HashMap<Node, string[]>();
-	heldOpen = [];
-	paramStoreTables = [];
-	paramForeignTables = [];
-	forOfSources = new HashMap<Symbol, Node>();
-	assignedSources = new HashMap<Symbol, Node[]>();
-	heldSources = new HashMap<Symbol, Node[]>();
-	fieldSources = new HashMap<Symbol, Node[]>();
-	flowScanned = new HashMap<Node, boolean>();
-	resultSourceFound = new HashMap<Node, EffectCause>();
-	resultSourceNone = new HashMap<Node, boolean>();
-	sourceCuts = 0;
-	returnedByBody = new HashMap<Node, Node[]>();
+	initWalks = new HashMap<string, WalkCaches>();
+	loadPositions = new HashMap<string, int32>();
+}
+
+interface WalkCaches {
+	tables: EffectTable[];
+	startsByModule: HashMap<string, boolean>;
+	heldCalled: HashMap<Node, string[]>;
+	heldQuiet: HashMap<Node, string[]>;
+	heldOpen: HeldSlot[];
+	paramStoreTables: EffectTable[];
+	paramForeignTables: EffectTable[];
+	forOfSources: HashMap<Symbol, Node>;
+	assignedSources: HashMap<Symbol, Node[]>;
+	heldSources: HashMap<Symbol, Node[]>;
+	fieldSources: HashMap<Symbol, Node[]>;
+	flowScanned: HashMap<Node, boolean>;
+	resultSourceFound: HashMap<Node, EffectCause>;
+	resultSourceNone: HashMap<Node, boolean>;
+	sourceCuts: int32;
+	returnedByBody: HashMap<Node, Node[]>;
+}
+
+function emptyWalkCaches(): WalkCaches {
+	return {
+		tables: [emptyTable(), emptyTable(), emptyTable(), emptyTable(), emptyTable(), emptyTable(), emptyTable(), emptyTable(), emptyTable()],
+		startsByModule: new HashMap<string, boolean>(),
+		heldCalled: new HashMap<Node, string[]>(),
+		heldQuiet: new HashMap<Node, string[]>(),
+		heldOpen: [],
+		paramStoreTables: [],
+		paramForeignTables: [],
+		forOfSources: new HashMap<Symbol, Node>(),
+		assignedSources: new HashMap<Symbol, Node[]>(),
+		heldSources: new HashMap<Symbol, Node[]>(),
+		fieldSources: new HashMap<Symbol, Node[]>(),
+		flowScanned: new HashMap<Node, boolean>(),
+		resultSourceFound: new HashMap<Node, EffectCause>(),
+		resultSourceNone: new HashMap<Node, boolean>(),
+		sourceCuts: 0,
+		returnedByBody: new HashMap<Node, Node[]>(),
+	};
+}
+
+function swapWalkCaches(next: WalkCaches): WalkCaches {
+	const held: WalkCaches = {
+		tables: [sideTable, spawnTable, actorReachTable, elsewhereTable, suspendTable, sharedConstTable, startTable, throwTable, runsJsTable],
+		startsByModule, heldCalled, heldQuiet, heldOpen, paramStoreTables, paramForeignTables, forOfSources, assignedSources,
+		heldSources, fieldSources, flowScanned, resultSourceFound, resultSourceNone, sourceCuts, returnedByBody,
+	};
+	sideTable = next.tables[0];
+	spawnTable = next.tables[1];
+	actorReachTable = next.tables[2];
+	elsewhereTable = next.tables[3];
+	suspendTable = next.tables[4];
+	sharedConstTable = next.tables[5];
+	startTable = next.tables[6];
+	throwTable = next.tables[7];
+	runsJsTable = next.tables[8];
+	startsByModule = next.startsByModule;
+	heldCalled = next.heldCalled;
+	heldQuiet = next.heldQuiet;
+	heldOpen = next.heldOpen;
+	paramStoreTables = next.paramStoreTables;
+	paramForeignTables = next.paramForeignTables;
+	forOfSources = next.forOfSources;
+	assignedSources = next.assignedSources;
+	heldSources = next.heldSources;
+	fieldSources = next.fieldSources;
+	flowScanned = next.flowScanned;
+	resultSourceFound = next.resultSourceFound;
+	resultSourceNone = next.resultSourceNone;
+	sourceCuts = next.sourceCuts;
+	returnedByBody = next.returnedByBody;
+	return held;
+}
+
+function atModuleInit(modulePath: string, judge: () => boolean): boolean {
+	if (initHorizon == modulePath) return judge();
+	const outerHorizon = initHorizon;
+	const outerOpen = assumedOpen;
+	const outer = swapWalkCaches(initWalks.get(modulePath) ?? emptyWalkCaches());
+	initHorizon = modulePath;
+	assumedOpen = false;
+	try {
+		return judge();
+	} finally {
+		initWalks.set(modulePath, swapWalkCaches(outer));
+		initHorizon = outerHorizon;
+		assumedOpen = outerOpen;
+	}
+}
+
+function overridesSeen(dispatchRegistry: DispatchRegistry, classSym: Symbol, methodName: string): DispMethodEntry[] {
+	const all = dispatchOverridesFor(dispatchRegistry, classSym, methodName);
+	if (initHorizon == "") return all;
+	return all.filter((o: DispMethodEntry): boolean => initialisedBy(o.classSym.modulePath, initHorizon));
+}
+
+function initialisedBy(path: string, horizon: string): boolean {
+	if (path == horizon || moduleGraph == null) return true;
+	recordImportShapeRead();
+	const at = loadPosition(path);
+	const by = loadPosition(horizon);
+	if (at < 0 || by < 0) return true;
+	return at <= by || importCycleOf(moduleGraph!, horizon).includes(path);
+}
+
+function loadPosition(path: string): int32 {
+	if (loadPositions.size == 0) {
+		const order = moduleGraph!.loadOrder;
+		for (let i = 0; i < order.length; i += 1) loadPositions.set(order[i], i as int32);
+	}
+	return loadPositions.get(path) ?? -1;
 }
 
 function isUncheckedGeneric(sym: Symbol): boolean {
@@ -799,7 +893,7 @@ function slotOf(dispatchRegistry: DispatchRegistry, site: Node, part: Node): Hel
 	const sym = calledRoutine(site);
 	if (sym == null || isExternalRoutine(sym)) return none;
 	const entry = dispatchEntryFor(dispatchRegistry, sym);
-	if (entry != null && !entry.overloaded && dispatchOverridesFor(dispatchRegistry, entry.classSym, entry.methodName).length > 0) return none;
+	if (entry != null && !entry.overloaded && overridesSeen(dispatchRegistry, entry.classSym, entry.methodName).length > 0) return none;
 	const decl = unpackDecl(sym.declNode);
 	if (decl == null) return none;
 	recordBodyRead(sym.modulePath);
@@ -1042,8 +1136,8 @@ function immutableConstValue(dispatchRegistry: DispatchRegistry, sym: Symbol, t:
 		recordVerdictRead(sym.modulePath);
 		return true;
 	}
-	const immutable = isReadonlyView(t) || isReadonlyArrayOfFrozen(t) ? builtFresh(dispatchRegistry, sym)
-		: sym.symbolKind == SymbolKind.Variable && !hasFlag(sym, SymbolFlag.Mutable) && isFrozenByConst(t) && noTaskStartsBefore(dispatchRegistry, sym, Effect.StartsTask);
+	const immutable = atModuleInit(sym.modulePath, (): boolean => isReadonlyView(t) || isReadonlyArrayOfFrozen(t) ? builtFresh(dispatchRegistry, sym)
+		: sym.symbolKind == SymbolKind.Variable && !hasFlag(sym, SymbolFlag.Mutable) && isFrozenByConst(t) && noTaskStartsBefore(dispatchRegistry, sym, Effect.StartsTask));
 	if (immutable) markImmutableModuleConst(sym);
 	return immutable;
 }
@@ -1095,7 +1189,7 @@ function isPidConst(dispatchRegistry: DispatchRegistry, sym: Symbol): boolean {
 	const known = pidConsts.get(sym);
 	if (known != null) return known;
 	const init = constBindingInitializer(sym);
-	const ok = init != null && isFreshValue(init, constInitScope(dispatchRegistry)) && noTaskStartsBefore(dispatchRegistry, sym, Effect.RunsElsewhere);
+	const ok = init != null && atModuleInit(sym.modulePath, (): boolean => isFreshValue(init, constInitScope(dispatchRegistry)) && noTaskStartsBefore(dispatchRegistry, sym, Effect.RunsElsewhere));
 	pidConsts.set(sym, ok);
 	return ok;
 }
@@ -1507,7 +1601,7 @@ function initializerEffect(dispatchRegistry: DispatchRegistry, property: Node, e
 export function overridersOf(dispatchRegistry: DispatchRegistry, sym: Symbol): DispMethodEntry[] {
 	const entry = dispatchEntryFor(dispatchRegistry, sym);
 	if (entry == null || entry.overloaded) return [];
-	return dispatchOverridesFor(dispatchRegistry, entry.classSym, entry.methodName);
+	return overridesSeen(dispatchRegistry, entry.classSym, entry.methodName);
 }
 
 function dispatchedEffect(dispatchRegistry: DispatchRegistry, call: Node, sym: Symbol, e: Effect): EffectCause | null {
@@ -1807,7 +1901,7 @@ function callResultModuleSource(dispatchRegistry: DispatchRegistry, call: Node):
 	if (own != null) return own;
 	const entry = dispatchEntryFor(dispatchRegistry, sym!);
 	if (entry != null && !entry.overloaded) {
-		for (const o of dispatchOverridesFor(dispatchRegistry, entry.classSym, entry.methodName)) {
+		for (const o of overridesSeen(dispatchRegistry, entry.classSym, entry.methodName)) {
 			const c = through(call, "calls '" + entry.methodName + "' as overridden in '" + o.classSym.name + "'", routineResultSource(dispatchRegistry, o.sym));
 			if (c != null) return c;
 		}
@@ -2271,7 +2365,7 @@ function viewArgEffect(dispatchRegistry: DispatchRegistry, call: Node): EffectCa
 	const targets: Symbol[] = [sym!];
 	const entry = dispatchEntryFor(dispatchRegistry, sym!);
 	if (entry != null && !entry.overloaded) {
-		for (const o of dispatchOverridesFor(dispatchRegistry, entry.classSym, entry.methodName)) targets.push(o.sym);
+		for (const o of overridesSeen(dispatchRegistry, entry.classSym, entry.methodName)) targets.push(o.sym);
 	}
 	return passedViewEffect(dispatchRegistry, call, passed, targets, name);
 }

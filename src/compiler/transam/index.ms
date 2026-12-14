@@ -154,6 +154,7 @@ function importEdgesText(graph: ModuleGraph): string {
 	for (const m of graph.modules) {
 		for (const imp of m.imports) if (!imp.typeOnly) lines.push(`${m.path}\t${imp.sourcePath}`);
 	}
+	lines.push(graph.loadOrder.join("\t"));
 	return lines.join("\n");
 }
 
