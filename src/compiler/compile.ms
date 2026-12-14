@@ -7606,7 +7606,7 @@ resetLiftedOps();
 	// Link and execute
 	ensureDir("out/debug");
 	const shardTag = opts.testsShards > 1 ? `_s${opts.testsShard}of${opts.testsShards}` : "";
-	const testBin = windowsOutputPath(`out/debug/${testRootName(filePath)}${shardTag}`, opts.targetOs, opts.cpuTarget, false);
+	const testBin = opts.outputPath != "" ? opts.outputPath : windowsOutputPath(`out/debug/${testRootName(filePath)}${shardTag}`, opts.targetOs, opts.cpuTarget, false);
 	// Same link flags as cmdBuildC. cmdTest used to assemble its own and so
 	// silently dropped everything cliLinkFlags contributes: the per-target
 	// system libraries and --passL. On Windows that is fatal — without
@@ -7634,11 +7634,16 @@ resetLiftedOps();
 		if (buildFile != "" && exists(buildFile)) sources.push(buildFile);
 		writeBuildDepFile(opts.depFile, testBin, sources, opts.ccCompiler, opts.ccBinary);
 	}
-	if (opts.verbose) verboseLog("running tests");
 	if (!exists(testBin)) {
 		printError(`test binary not found at ${testBin}: the link reported success but wrote no such file`);
 		exit(1);
 	}
+	if (opts.testsNoExec) {
+		flowStop("total", fTotal);
+		flowsWrite();
+		exit(0);
+	}
+	if (opts.verbose) verboseLog("running tests");
 	const fRun = flowStart();
 	const runCode = opts.testsIsolated ? runEachModule(testBin, tested) : execFile(testBin);
 	flowStop("test.run", fRun);
@@ -8475,6 +8480,10 @@ function jsTestHarnessSource(): string {
 export function cmdTestJS(filePath: string, opts: CliOptions): void {
 	if (opts.testsIsolated) {
 		printError("--tests-isolated runs a C test binary once per module; the JS test flow has no such run");
+		exit(1);
+	}
+	if (opts.testsNoExec) {
+		printError("--tests-no-exec links a C test binary; the JS test flow links none");
 		exit(1);
 	}
 	filePath = canonicalModulePath(filePath);

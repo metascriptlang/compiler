@@ -113,6 +113,7 @@ export interface CliOptions {
 	testsSkipFrom: string;     // --tests-skip-from=<file>: test leaves out the tests the file lists, one "<path> > <name>" a line
 	testsFilters: string[];    // --tests-filter=<text>, repeatable: test keeps only the tests whose "<path> > <name>" contains a text
 	testsIsolated: boolean;    // --tests-isolated: test links one binary and runs it once per tested module, each in its own process
+	testsNoExec: boolean;      // --tests-no-exec: test links its binary (at --output= when given) and does not run it
 	gcMode: string;            // --mm=drc|manual|none: memory management mode
 	gcExplicit: boolean;       // true when --mm= was passed. Distinguishes an explicit
 	                           // --mm=drc from the default, so target-implied modes
@@ -258,6 +259,7 @@ export function newCliOptions(): CliOptions {
 		testsSkipFrom: "",
 		testsFilters: [],
 		testsIsolated: false,
+		testsNoExec: false,
 		gcMode: "drc",
 		gcExplicit: false,
 		lto: "",
@@ -757,6 +759,8 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			opts.testsShards = shard[1];
 		} else if (arg == "--tests-isolated") {
 			opts.testsIsolated = true;
+		} else if (arg == "--tests-no-exec") {
+			opts.testsNoExec = true;
 		} else if (arg.startsWith("--tests-skip-from=")) {
 			opts.testsSkipFrom = arg.slice(18, arg.length);
 			if (opts.testsSkipFrom == "") return Result.err("--tests-skip-from wants a file: --tests-skip-from=<file>");
